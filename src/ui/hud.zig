@@ -44,6 +44,12 @@ pub const State = struct {
     jam_octave: u8 = 3, // keyboard base octave (0..7)
     jam_ready: bool = false,
     swm_ptns: [3]usize = @splat(0), // 0-based pattern per SWM track
+    // M7 hybrid: bit per pattern channel bound to a SID voice
+    sid_mask: u64 = 0,
+
+    pub fn isSidChan(self: *const State, chan: usize) bool {
+        return (self.sid_mask >> @intCast(chan)) & 1 != 0;
+    }
 
     /// Total entries in the unified instrument list (IT first, then SID).
     pub fn insCount(self: *const State) usize {
@@ -173,8 +179,16 @@ pub fn drawText(c: *TextCanvas, st: *const State) void {
     var col: usize = 0;
     while (col < vis) : (col += 1) {
         const chan = st.chan_scroll + col;
-        const label = std.fmt.bufPrint(&buf, "CH{d:0>2}", .{chan + 1}) catch "????";
-        const color = if (chan == st.cursor_chan) theme.accent_hot else theme.chan_hdr;
+        const sid = st.isSidChan(chan);
+        const label = std.fmt.bufPrint(&buf, "{s}{d:0>2}", .{
+            @as([]const u8, if (sid) "SD" else "CH"), chan + 1,
+        }) catch "????";
+        const color = if (chan == st.cursor_chan)
+            theme.accent_hot
+        else if (sid)
+            theme.sid_hdr
+        else
+            theme.chan_hdr;
         c.putStr(4 + col * CHAN_W, PATTERN_TOP, label, color, theme.bg);
         c.putRepeat(4 + col * CHAN_W + 5, PATTERN_TOP, CHAN_W - 6, '·', theme.dots, theme.bg);
     }

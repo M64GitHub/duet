@@ -14,6 +14,7 @@
 const std = @import("std");
 const itf = @import("../it/format.zig");
 const tables = @import("tables.zig");
+const swhy = @import("../sid/swhybrid.zig");
 
 const SENTINEL_ROW: u32 = 0xFFFE; // "advance to next order" (schism PROCESS_NEXT_ORDER)
 const MAX_VOL: i32 = 64;
@@ -162,6 +163,19 @@ pub const Player = struct {
     channels: [64]Channel = @splat(.{}),
     bg: [BG_VOICES]Voice = @splat(.{}),
 
+    // ---- M7 hybrid: SID channels driven tick-locked (all null/0 = pure IT).
+    // Set up before audio starts, carried across restart().
+    sid: ?*swhy.HybridSid = null,
+    sid_mask: u64 = 0, // bit per pattern channel designated SID
+    sid_voice_chan: [3]u8 = @splat(255), // SID voice -> pattern channel
+    /// Renders the SID engine into a span; called inside mixSpan so chip
+    /// audio follows the register writes at tick-boundary precision, and
+    /// on the idle path so jam lanes / release tails keep sounding.
+    sid_render_fn: ?*const fn (ctx: *anyopaque, out: []f32) void = null,
+    sid_render_ctx: *anyopaque = undefined,
+    sid_fetch_armed: bool = false, // stage A done for the upcoming row
+    tick_was_new_row: bool = false,
+
     pub fn init(mod: *const itf.Module, rate: u32) Player {
         var p = Player{ .mod = mod, .rate = rate };
         p.speed = mod.speed;
@@ -182,8 +196,19 @@ pub const Player = struct {
         const rate = self.rate;
         const loop_song = self.loop_song;
         const was_playing = self.playing.load(.acquire);
+        const sid = self.sid;
+        const sid_mask = self.sid_mask;
+        const sid_voice_chan = self.sid_voice_chan;
+        const sid_render_fn = self.sid_render_fn;
+        const sid_render_ctx = self.sid_render_ctx;
         self.* = Player.init(mod, rate);
         self.loop_song = loop_song;
+        self.sid = sid;
+        self.sid_mask = sid_mask;
+        self.sid_voice_chan = sid_voice_chan;
+        self.sid_render_fn = sid_render_fn;
+        self.sid_render_ctx = sid_render_ctx;
+        if (sid) |hs| hs.hardReset();
         self.playing.store(was_playing, .release);
     }
 
@@ -193,7 +218,12 @@ pub const Player = struct {
     pub fn render(self: *Player, out: []f32) void {
         if (self.reset_request.swap(false, .acq_rel)) self.restart();
         if (self.ended) self.playing.store(false, .release);
-        if (!self.playing.load(.acquire) or self.ended) return;
+        if (!self.playing.load(.acquire) or self.ended) {
+            // SID keeps rendering while stopped: jam lanes fire inside the
+            // engine's own render, release tails ring out
+            if (self.sid_render_fn) |f| f(self.sid_render_ctx, out);
+            return;
+        }
 
         const total = out.len / 2;
         var frame: usize = 0;
@@ -202,6 +232,7 @@ pub const Player = struct {
                 self.processTick();
                 if (self.ended) break;
                 self.updateVoices();
+                self.sidTick();
                 self.samples_until_tick = self.nextTickSamples();
             }
             const n = @min(total - frame, self.samples_until_tick);
@@ -228,6 +259,7 @@ pub const Player = struct {
     // ------------------------------------------------------- tick machine
 
     fn processTick(self: *Player) void {
+        self.tick_was_new_row = false;
         self.tick_count -= 1;
         if (self.tick_count == 0) {
             // every play of a row (original or SEx repeat) starts from base
@@ -249,6 +281,7 @@ pub const Player = struct {
                 if (self.ended) return;
                 self.row = self.process_row;
                 self.latchRow();
+                self.tick_was_new_row = true;
                 self.processRowEffects(false);
             } else {
                 // -------- SEx pattern-delay repeat: same row again,
@@ -264,6 +297,120 @@ pub const Player = struct {
     fn patternRows(self: *const Player) u32 {
         if (self.cur_pattern >= self.mod.patterns.len) return 64;
         return self.mod.patterns[self.cur_pattern].rows;
+    }
+
+    // ------------------------------------------- M7: SID channel binding
+
+    inline fn isSidChan(self: *const Player, chan: usize) bool {
+        return (self.sid_mask >> @intCast(chan)) & 1 != 0;
+    }
+
+    /// One tracker tick for the SID channels: SID-Wizard's tick-role
+    /// spread (fetch+HR / HR / note start) run against the row grid, two
+    /// ticks EARLY so notes land on the row boundary, tight with PCM
+    /// (see swhybrid.zig header). Runs right after processTick, so row
+    /// latches and all transport decisions are already made.
+    fn sidTick(self: *Player) void {
+        const hs = self.sid orelse return;
+        var in = swhy.TickIn{};
+        if (self.tick_was_new_row) {
+            self.sid_fetch_armed = false;
+            in.new_row = true;
+            for (0..3) |v| {
+                const c = self.sid_voice_chan[v];
+                if (c >= itf.MAX_CHANNELS) continue;
+                const ch = &self.channels[c];
+                in.row[v] = .{
+                    .note = ch.cell.note,
+                    .ins = ch.cell.ins,
+                    .delay = ch.note_delay,
+                };
+            }
+        }
+        // stage scheduling: fetch 2 ticks before the next NEW row (SEx
+        // repeat boundaries don't retrigger), HR again 1 tick before.
+        // Short rows (speed <= 2) compress the spread into what exists.
+        const until = self.tick_count;
+        const will_new_row = self.row_count <= 1;
+        if (will_new_row) {
+            if (until == 2 and !self.sid_fetch_armed) {
+                if (self.peekRowCells()) |cells| {
+                    in.fetch = cells;
+                    in.fetch_mask = 2;
+                    self.sid_fetch_armed = true;
+                }
+            } else if (until == 1) {
+                if (self.sid_fetch_armed) {
+                    in.hr1 = true;
+                } else if (self.peekRowCells()) |cells| {
+                    in.fetch = cells;
+                    in.fetch_mask = 3;
+                    self.sid_fetch_armed = true;
+                }
+            }
+        }
+        hs.tick(&in);
+    }
+
+    fn peekRowCells(self: *const Player) ?[3]swhy.RowIn {
+        const np = self.peekNextPosition() orelse return null;
+        const pat = &self.mod.patterns[np.pattern];
+        var cells: [3]swhy.RowIn = @splat(.{});
+        for (0..3) |v| {
+            const c = self.sid_voice_chan[v];
+            if (c >= itf.MAX_CHANNELS) continue;
+            const cell = pat.at(np.row, c);
+            cells[v] = .{ .note = cell.note, .ins = cell.ins };
+        }
+        return cells;
+    }
+
+    pub const NextPos = struct { pattern: u32, row: u32 };
+
+    /// Where will the next row latch? Read-only mirror of the new-row
+    /// path in processTick + incrementOrder. null = the song ends there
+    /// (or the order walk is corrupt). All IT control flow (Bxx/Cxx/SBx)
+    /// is decided on row tick 0, so from any later tick of a row the
+    /// answer is exact — that is what makes the two-tick hard-restart
+    /// lookahead safe.
+    pub fn peekNextPosition(self: *const Player) ?NextPos {
+        var row: u32 = undefined;
+        if (self.process_row == SENTINEL_ROW) {
+            row = self.break_row;
+        } else {
+            const nr = self.process_row +% 1; // pattern-loop wrap via maxInt
+            if (nr < self.patternRows()) {
+                return .{ .pattern = self.cur_pattern, .row = nr };
+            }
+            row = self.break_row;
+        }
+        // mirror of incrementOrder's walk, without state changes
+        var order = self.process_order;
+        var guard: usize = 0;
+        while (true) {
+            guard += 1;
+            if (guard > self.mod.orders.len + 2) return null;
+            order += 1;
+            if (order >= self.mod.orders.len) {
+                if (!self.loop_song) return null;
+                order = -1;
+                continue;
+            }
+            const o = self.mod.orders[@intCast(order)];
+            switch (o) {
+                0xFE => continue, // +++
+                0xFF => {
+                    if (!self.loop_song) return null;
+                    order = -1;
+                    continue;
+                },
+                else => {
+                    if (o >= self.mod.patterns.len) return null;
+                    const rows = self.mod.patterns[o].rows;
+                    return .{ .pattern = o, .row = if (row >= rows) 0 else row };
+                },
+            }
+        }
     }
 
     fn endSong(self: *Player) void {
@@ -337,7 +484,7 @@ pub const Player = struct {
         self.pending_break = null;
         self.patloop_this_row = false;
 
-        for (&self.channels) |*ch| {
+        for (&self.channels, 0..) |*ch, ci| {
             const cell = ch.cell;
 
             // SDx note delay: defer everything about this cell
@@ -354,7 +501,11 @@ pub const Player = struct {
                 cell.volcmd == .tone_porta);
 
             self.latchRowMemories(ch);
-            if (!repeat) self.triggerCell(ch);
+            // SID channels: notes belong to the hybrid driver (sidTick);
+            // the effect column still runs so global FX (Axx/Bxx/Cxx/Txx/
+            // SEx/SBx...) work from SID rows — channel-local FX mutate a
+            // voice that never activates, which keeps them inert.
+            if (!repeat and !self.isSidChan(ci)) self.triggerCell(ch);
             self.handleVolCol(ch, true);
             self.handleEffect(ch, true);
         }
@@ -379,13 +530,16 @@ pub const Player = struct {
     }
 
     fn processLaterTick(self: *Player) void {
-        for (&self.channels) |*ch| {
-            // pending SDx trigger
+        for (&self.channels, 0..) |*ch, ci| {
+            // pending SDx trigger (SID channels: the hybrid driver runs
+            // its own SDx countdown from the row-tick handoff)
             if (ch.note_delay != 0 and ch.note_delay == self.ticks_since_row) {
                 ch.note_delay = 0;
-                self.latchRowMemories(ch);
-                self.triggerCell(ch);
-                self.handleVolCol(ch, true); // cell's vol applies at trigger
+                if (!self.isSidChan(ci)) {
+                    self.latchRowMemories(ch);
+                    self.triggerCell(ch);
+                    self.handleVolCol(ch, true); // cell's vol applies at trigger
+                }
                 continue;
             }
             self.handleVolCol(ch, false);
@@ -1240,6 +1394,9 @@ pub const Player = struct {
     fn mixSpan(self: *Player, out: []f32) void {
         for (&self.channels) |*ch| self.mixVoice(&ch.v, out);
         for (&self.bg) |*v| self.mixVoice(v, out);
+        // SID chips render the same span: register writes from this tick
+        // boundary land sample-accurately, like the engine's own lanes
+        if (self.sid_render_fn) |f| f(self.sid_render_ctx, out);
     }
 
     fn mixVoice(self: *Player, v: *Voice, out: []f32) void {
@@ -1427,6 +1584,294 @@ pub fn slideFreq(linear: bool, freq: i32, slide: i32) i32 {
         const new = @divTrunc(big * f, div);
         return @intCast(std.math.clamp(new, 1, std.math.maxInt(i32)));
     }
+}
+
+test "peekNextPosition predicts every row transition (jump/loop/delay corpus)" {
+    const itl = @import("../it/loader.zig");
+    const gpa = std.testing.allocator;
+    var total_checked: usize = 0;
+    for ([_][]const u8{
+        "tests/corpus/classics/dk-tune.it",
+        "tests/corpus/openmpt-tests/LoopBreak.it",
+        "tests/corpus/openmpt-tests/sbx-priority.it",
+        "tests/corpus/openmpt-tests/PatternDelays.it",
+        "tests/corpus/openmpt-tests/PatternDelay-NoteDelay.it",
+    }) |path| {
+        const bytes = try std.fs.cwd().readFileAlloc(gpa, path, 256 << 20);
+        defer gpa.free(bytes);
+        const m = try itl.load(gpa, bytes);
+        defer m.deinit();
+
+        const p = try gpa.create(Player);
+        defer gpa.destroy(p);
+        p.* = Player.init(m, 48000);
+        p.loop_song = false;
+        p.playing.store(true, .release);
+
+        // drive the tick machine bare and check each stage-A prediction
+        // (same condition sidTick uses) against the row that then latches
+        var predicted: ?Player.NextPos = null;
+        var ticks: usize = 0;
+        while (!p.ended and ticks < 200000) : (ticks += 1) {
+            p.processTick();
+            if (p.ended) break;
+            if (p.tick_was_new_row) {
+                if (predicted) |np| {
+                    try std.testing.expectEqual(np.pattern, p.cur_pattern);
+                    try std.testing.expectEqual(np.row, p.row);
+                    total_checked += 1;
+                }
+                predicted = null;
+            }
+            if (p.tick_count == 2 and p.row_count <= 1)
+                predicted = p.peekNextPosition();
+        }
+    }
+    try std.testing.expect(total_checked > 200);
+}
+
+test "M7 oracle: hybrid binding is call-exact vs the SWM transport (speed 6)" {
+    // The proof that SID channels inside an IT song behave EXACTLY like
+    // the (M6c register-exact) SID-Wizard player: the same three-voice
+    // note script is authored twice — as an in-memory .swm played by
+    // SwPlayer, and as IT pattern cells on three SID channels played by
+    // the hybrid binding at speed 6. SW spreads a row over calls
+    // (fetch+HR / HR / start), the hybrid runs the same spread two ticks
+    // early, so SW call c must equal hybrid tick c-2, write for write.
+    const swplayer = @import("../sid/swplayer.zig");
+    const swmod = @import("../sid/swmod.zig");
+    const swinst = @import("../sid/swinst.zig");
+    const gpa = std.testing.allocator;
+
+    var insts: [3]swinst.SwInstrument = undefined;
+    for ([_][]const u8{
+        "tests/corpus/swi/bass-drum.swi", // HR drum (ctrl bit1)
+        "tests/corpus/swi/bass-funkfil.swi", // filter controller
+        "tests/corpus/swi/arp-major.swi", // WF-arp/chord path
+    }, 0..) |path, k| {
+        const bytes = try std.fs.cwd().readFileAlloc(gpa, path, 4096);
+        defer gpa.free(bytes);
+        insts[k] = try swinst.parseSwiFile(bytes);
+    }
+
+    // ---- the shared three-track note script (SW notes; $7E = gate off)
+    const ROWS = 32;
+    const OFF: u8 = 0x7E;
+    const RowSpec = struct { note: u8 = 0, ins: u8 = 0 };
+    var spec: [3][ROWS]RowSpec = @splat(@splat(.{}));
+    spec[0][0] = .{ .note = 0x25, .ins = 1 };
+    spec[0][4] = .{ .note = 0x25 };
+    spec[0][6] = .{ .note = OFF };
+    spec[0][8] = .{ .note = 0x25, .ins = 1 };
+    spec[0][12] = .{ .note = 0x27 };
+    spec[0][16] = .{ .note = 0x25, .ins = 1 };
+    spec[0][20] = .{ .note = 0x25 };
+    spec[0][22] = .{ .note = OFF };
+    spec[0][24] = .{ .note = 0x25, .ins = 1 };
+    spec[0][28] = .{ .note = 0x29 };
+    spec[1][0] = .{ .note = 0x20, .ins = 2 };
+    spec[1][8] = .{ .note = 0x23 };
+    spec[1][14] = .{ .note = OFF };
+    spec[1][16] = .{ .note = 0x1E, .ins = 2 };
+    spec[1][26] = .{ .note = 0x22 };
+    spec[2][0] = .{ .note = 0x2C, .ins = 3 };
+    spec[2][20] = .{ .note = 0x2E };
+
+    // ---- SWM side: pack per-track patterns, hand-built module
+    var pdata: [3]std.ArrayList(u8) = @splat(.{});
+    defer for (&pdata) |*d| d.deinit(gpa);
+    for (0..3) |t| {
+        for (spec[t]) |r| {
+            if (r.ins != 0) {
+                try pdata[t].append(gpa, r.note | 0x80);
+                try pdata[t].append(gpa, r.ins);
+            } else {
+                try pdata[t].append(gpa, r.note);
+            }
+        }
+        try pdata[t].append(gpa, 0xFF);
+    }
+    var seqs_store = [3][2]u8{ .{ 1, 0xFE }, .{ 2, 0xFE }, .{ 3, 0xFE } };
+    var seqs = [3][]u8{ &seqs_store[0], &seqs_store[1], &seqs_store[2] };
+    var pats = [3]swmod.Pattern{
+        .{ .data = pdata[0].items, .rows = ROWS },
+        .{ .data = pdata[1].items, .rows = ROWS },
+        .{ .data = pdata[2].items, .rows = ROWS },
+    };
+    var tempos = [1][2]u8{.{ 0x86, 0x06 }}; // single tempo 6 = IT speed 6
+    var sm = swmod.SwModule{
+        .allocator = undefined, // never deinit'd: all storage is test-local
+        .header = .{
+            .fspeed = 1,
+            .highlight = 4,
+            .default_pattern_len = ROWS,
+            .driver_type = 2,
+            .tuning_type = 0,
+            .author = @splat(' '),
+        },
+        .sequences = &seqs,
+        .patterns = &pats,
+        .instruments = &insts,
+        .chords = &.{},
+        .chord_bases = @splat(0),
+        .tempo_table = &.{},
+        .tempo_prog_bases = @splat(0),
+        .subtune_tempos = &tempos,
+    };
+
+    const Rec = struct { call: u32, addr: u8, val: u8 };
+    const SwCap = struct {
+        recs: std.ArrayList(Rec) = .{},
+        call: u32 = 0,
+        gpa: std.mem.Allocator,
+        pub fn write(self: *@This(), sid_idx: usize, addr: u8, value: u8) void {
+            _ = sid_idx;
+            self.recs.append(self.gpa, .{ .call = self.call, .addr = addr, .val = value }) catch
+                @panic("oom");
+        }
+    };
+    var swcap = SwCap{ .gpa = gpa };
+    defer swcap.recs.deinit(gpa);
+    var swp = swplayer.SwPlayer.init(&sm, 0);
+    swp.playing.store(true, .release);
+    // rows 0..29 stay clear of pattern-end bookkeeping on both sides
+    const SW_CALLS: u32 = 30 * 6;
+    var call: u32 = 0;
+    while (call < SW_CALLS) : (call += 1) {
+        swcap.call = call;
+        swp.playerCall(&swcap);
+    }
+
+    // ---- IT side: same script as cells on channels 0..2 (+12 note offset)
+    var cells: [ROWS * itf.MAX_CHANNELS]itf.Cell = @splat(.{});
+    for (0..3) |t| {
+        for (spec[t], 0..) |r, row| {
+            if (r.note == 0 and r.ins == 0) continue;
+            cells[row * itf.MAX_CHANNELS + t] = .{
+                .note = if (r.note == OFF) itf.NOTE_OFF else r.note + 12,
+                .ins = r.ins,
+            };
+        }
+    }
+    var it_pats = [1]itf.Pattern{.{ .rows = ROWS, .cells = &cells }};
+    var it_orders = [1]u8{0};
+    var it_mod = itf.Module{
+        .gpa = undefined, // never deinit'd
+        .arena = undefined,
+        .orders = &it_orders,
+        .patterns = &it_pats,
+    };
+
+    const HyCap = struct {
+        recs: std.ArrayList(Rec) = .{},
+        call: u32 = 0,
+        gpa: std.mem.Allocator,
+        fn writeFn(ctx: *anyopaque, addr: u8, val: u8) void {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.recs.append(self.gpa, .{ .call = self.call, .addr = addr, .val = val }) catch
+                @panic("oom");
+        }
+    };
+    var hycap = HyCap{ .gpa = gpa };
+    defer hycap.recs.deinit(gpa);
+    var hs = swhy.HybridSid{
+        .pool = &insts,
+        .write_fn = HyCap.writeFn,
+        .write_ctx = &hycap,
+    };
+    const p = try gpa.create(Player);
+    defer gpa.destroy(p);
+    p.* = Player.init(&it_mod, 48000);
+    p.loop_song = true;
+    p.playing.store(true, .release);
+    p.sid = &hs;
+    p.sid_mask = 0b111;
+    p.sid_voice_chan = .{ 0, 1, 2 };
+
+    var tick: u32 = 0;
+    while (tick < SW_CALLS - 2) : (tick += 1) {
+        p.processTick();
+        try std.testing.expect(!p.ended);
+        hycap.call = tick;
+        p.sidTick();
+    }
+
+    // ---- compare: SW call c (c >= 2) must equal hybrid tick c-2
+    var sw_windowed: std.ArrayList(Rec) = .{};
+    defer sw_windowed.deinit(gpa);
+    for (swcap.recs.items) |r| {
+        if (r.call >= 2) try sw_windowed.append(gpa, .{
+            .call = r.call - 2,
+            .addr = r.addr,
+            .val = r.val,
+        });
+    }
+    try std.testing.expect(hycap.recs.items.len > 1000); // nontrivial stream
+    const n = @min(sw_windowed.items.len, hycap.recs.items.len);
+    for (sw_windowed.items[0..n], hycap.recs.items[0..n], 0..) |a, b, k| {
+        if (a.call != b.call or a.addr != b.addr or a.val != b.val) {
+            std.debug.print(
+                "M7 oracle diverges at write {d}: SW call {d} ${x:0>2}={x:0>2}  " ++
+                    "vs hybrid tick {d} ${x:0>2}={x:0>2}\n",
+                .{ k, a.call, a.addr, a.val, b.call, b.addr, b.val },
+            );
+            return error.OracleMismatch;
+        }
+    }
+    try std.testing.expectEqual(sw_windowed.items.len, hycap.recs.items.len);
+}
+
+test "hybrid corpus demo drives all three SID voices (loop wrap included)" {
+    const itl = @import("../it/loader.zig");
+    const swinst = @import("../sid/swinst.zig");
+    const gpa = std.testing.allocator;
+
+    const bytes = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/hybrid/hybrid-demo.it", 1 << 20);
+    defer gpa.free(bytes);
+    const m = try itl.load(gpa, bytes);
+    defer m.deinit();
+
+    var insts: [3]swinst.SwInstrument = undefined;
+    for ([_][]const u8{
+        "tests/corpus/swi/bass-funkfil.swi",
+        "tests/corpus/swi/brass-synth.swi",
+        "tests/corpus/swi/bell-glassy.swi",
+    }, 0..) |path, k| {
+        const b = try std.fs.cwd().readFileAlloc(gpa, path, 4096);
+        defer gpa.free(b);
+        insts[k] = try swinst.parseSwiFile(b);
+    }
+
+    const Cap = struct {
+        var writes: [3]usize = @splat(0); // per-voice register writes
+        var common: usize = 0;
+        fn writeFn(ctx: *anyopaque, addr: u8, val: u8) void {
+            _ = ctx;
+            _ = val;
+            if (addr < 21) writes[addr / 7] += 1 else common += 1;
+        }
+    };
+    Cap.writes = @splat(0);
+    Cap.common = 0;
+
+    var hs = swhy.HybridSid{ .pool = &insts, .write_fn = Cap.writeFn };
+    const p = try gpa.create(Player);
+    defer gpa.destroy(p);
+    p.* = Player.init(m, 48000);
+    p.loop_song = true; // wraps after 64 rows -> peek walks the order loop
+    p.playing.store(true, .release);
+    p.sid = &hs;
+    p.sid_mask = 0b111000; // channels 4,5,6 (0-based 3,4,5)
+    p.sid_voice_chan = .{ 3, 4, 5 };
+
+    var tick: u32 = 0;
+    while (tick < 64 * 6 * 3) : (tick += 1) { // three loops of the pattern
+        p.processTick();
+        try std.testing.expect(!p.ended);
+        p.sidTick();
+    }
+    for (Cap.writes) |w| try std.testing.expect(w > 500); // every voice plays
+    try std.testing.expect(Cap.common > 1000); // COMMONREGS every tick
 }
 
 test "note frequencies" {

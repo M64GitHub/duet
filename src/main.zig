@@ -2,14 +2,18 @@
 //!
 //! Usage:
 //!   sid-movy song.it              interactive (kitty-class terminal)
+//!   sid-movy --sid-channels 4,5,6 song.it a.swi b.swi c.swi
+//!                                 M7 hybrid: those pattern channels play
+//!                                 SID voices; ins column = .swi pool 1-based
+//!   sid-movy song.swm             SID-Wizard song playback
+//!   sid-movy --render out.wav …   headless render (any of the above)
 //!   sid-movy --dump song.it       module info -> stdout
 //!   sid-movy --dump-pat N song.it pattern N as text -> stdout
 //!   sid-movy --dump-screen [song.it]   headless: text layer -> stdout
 //!   sid-movy --shot N out.png     headless: pixel/glow layer -> PNG
 //!   sid-movy --audio-test         init audio device, report callback stats
 //!
-//! M1: full .it loader + dump verification modes; pattern view shows real
-//! data. Playback lands in M2 (see docs/DESIGN.md).
+//! Full mode list + oracle workflow: CLAUDE.md / docs/DESIGN.md.
 
 const std = @import("std");
 const movy = @import("movy");
@@ -28,6 +32,7 @@ const swinst = @import("sid/swinst.zig");
 const swmod = @import("sid/swmod.zig");
 const swplayer = @import("sid/swplayer.zig");
 const swrig = @import("sid/swrig.zig");
+const swhy = @import("sid/swhybrid.zig");
 
 const MIN_COLS: usize = 80;
 const MIN_ROWS: usize = 24;
@@ -164,6 +169,10 @@ pub fn main() !void {
     var start_page: hud.Page = .pattern;
     var swi_files: std.ArrayList([]const u8) = .{};
     defer swi_files.deinit(allocator);
+    // --sid-channels: M7 hybrid — pattern channels bound to SID voices
+    // (order given = voice 1..3), 0-based internally
+    var sid_channels: [3]u8 = @splat(255);
+    var sid_chan_count: usize = 0;
 
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
@@ -235,6 +244,26 @@ pub fn main() !void {
             if (i + 1 >= args.len) return usageError("--swi-dir <path>");
             swi_dir = args[i + 1];
             i += 1;
+        } else if (std.mem.eql(u8, a, "--sid-channels")) {
+            if (i + 1 >= args.len)
+                return usageError("--sid-channels <c1[,c2[,c3]]> (1-based pattern channels)");
+            var it = std.mem.splitScalar(u8, args[i + 1], ',');
+            while (it.next()) |tok| {
+                if (tok.len == 0) continue;
+                if (sid_chan_count >= 3)
+                    return usageError("--sid-channels: at most 3 (one SID)");
+                const n = std.fmt.parseInt(u8, tok, 10) catch
+                    return usageError("--sid-channels: bad channel number");
+                if (n < 1 or n > 64)
+                    return usageError("--sid-channels: channels are 1..64");
+                for (sid_channels[0..sid_chan_count]) |prev| {
+                    if (prev == n - 1)
+                        return usageError("--sid-channels: duplicate channel");
+                }
+                sid_channels[sid_chan_count] = n - 1;
+                sid_chan_count += 1;
+            }
+            i += 1;
         } else if (std.mem.eql(u8, a, "--page")) {
             if (i + 1 >= args.len) return usageError("--page <pattern|ins>");
             start_page = if (std.mem.eql(u8, args[i + 1], "ins"))
@@ -253,6 +282,8 @@ pub fn main() !void {
 
     var swi_pool = try loadSwiPool(allocator, swi_files.items, swi_dir);
     defer swi_pool.deinit(allocator);
+    if (sid_chan_count > 0 and swi_pool.insts.len == 0)
+        return usageError("--sid-channels needs SWI instruments (.swi args or --swi-dir)");
 
     // load the module (when given) before any terminal state exists;
     // .swm loads as a SID-Wizard song, everything else as Impulse Tracker
@@ -314,7 +345,7 @@ pub fn main() !void {
                 try dumpSwi(inst, fname);
             }
         },
-        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, &swi_pool, start_page),
+        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, &swi_pool, start_page, sid_channels, sid_chan_count),
         .sid_test => |maybe_wav| try runSidTest(allocator, maybe_wav, sid_model orelse .mos6581),
         .swi_test => |maybe_wav| try runSwiTest(allocator, maybe_wav, &swi_pool, sid_model orelse .mos8580),
         .render => {
@@ -322,10 +353,10 @@ pub fn main() !void {
                 try runRenderSwm(allocator, sm, render_path.?, render_seconds, subtune, sid_model orelse .mos8580);
             } else {
                 const m = module orelse return usageError("--render needs a module file");
-                try runRender(allocator, m, render_path.?, render_seconds);
+                try runRender(allocator, m, render_path.?, render_seconds, &swi_pool, sid_channels, sid_chan_count, sid_model orelse .mos8580);
             }
         },
-        .run => try runTerminal(allocator, module, sw_module, module_path, &swi_pool, start_page, sid_model orelse .mos8580),
+        .run => try runTerminal(allocator, module, sw_module, module_path, &swi_pool, start_page, sid_model orelse .mos8580, sid_channels, sid_chan_count),
     }
 }
 
@@ -381,17 +412,80 @@ fn runRenderSwm(
 
 // -------------------------------------------------------------- renderer
 
+/// M7 hybrid glue: HybridSid register writes -> engine SID 0, and the
+/// player's span renderer -> engine audio (no lanes; the tracker tick IS
+/// the SID frame clock).
+const HybridWiring = struct {
+    fn write(ctx: *anyopaque, addr: u8, val: u8) void {
+        const e: *sid_eng.SidEngine = @ptrCast(@alignCast(ctx));
+        e.write(0, addr, val);
+    }
+    fn render(ctx: *anyopaque, out: []f32) void {
+        const e: *sid_eng.SidEngine = @ptrCast(@alignCast(ctx));
+        e.render(out);
+    }
+};
+
+fn wireHybrid(
+    p: *pl.Player,
+    hs: *swhy.HybridSid,
+    engine: *sid_eng.SidEngine,
+    pool: []const swinst.SwInstrument,
+    chans: [3]u8,
+    count: usize,
+) void {
+    hs.* = .{
+        .pool = pool,
+        .write_fn = HybridWiring.write,
+        .write_ctx = engine,
+    };
+    var mask: u64 = 0;
+    var vc: [3]u8 = @splat(255);
+    for (0..count) |v| {
+        vc[v] = chans[v];
+        mask |= @as(u64, 1) << @intCast(chans[v]);
+    }
+    p.sid = hs;
+    p.sid_mask = mask;
+    p.sid_voice_chan = vc;
+    p.sid_render_fn = HybridWiring.render;
+    p.sid_render_ctx = engine;
+}
+
 fn runRender(
     allocator: std.mem.Allocator,
     m: *itf.Module,
     path: []const u8,
     max_seconds: u32,
+    swi_pool: *const SwiPool,
+    sid_channels: [3]u8,
+    sid_chan_count: usize,
+    model: sid_eng.Model,
 ) !void {
     const p = try allocator.create(pl.Player);
     defer allocator.destroy(p);
     p.* = pl.Player.init(m, SAMPLE_RATE);
     p.loop_song = false;
     p.playing.store(true, .release);
+
+    // M7 hybrid: designated SID channels play SWI instruments
+    var engine: ?*sid_eng.SidEngine = null;
+    defer if (engine) |e| {
+        e.deinit();
+        allocator.destroy(e);
+    };
+    var hybrid: ?*swhy.HybridSid = null;
+    defer if (hybrid) |h| allocator.destroy(h);
+    if (sid_chan_count > 0) {
+        const e = try allocator.create(sid_eng.SidEngine);
+        e.* = sid_eng.SidEngine.init(SAMPLE_RATE);
+        engine = e;
+        _ = try e.addSid(model, .interpolate);
+        e.enabled.store(true, .release); // no lanes: player spans clock it
+        const hs = try allocator.create(swhy.HybridSid);
+        hybrid = hs;
+        wireHybrid(p, hs, e, swi_pool.insts, sid_channels, sid_chan_count);
+    }
 
     const chunk_frames = 4096;
     var buf: [chunk_frames * 2]f32 = undefined;
@@ -410,7 +504,13 @@ fn runRender(
     }
     try wav.writeStereo16(path, SAMPLE_RATE, out.items);
     const secs = @as(f64, @floatFromInt(total)) / @as(f64, SAMPLE_RATE);
-    std.debug.print("rendered {d:.2}s  peak {d:.3}  -> {s}\n", .{ secs, peak, path });
+    if (sid_chan_count > 0) {
+        std.debug.print("rendered {d:.2}s  peak {d:.3}  sid-chans {d}  -> {s}\n", .{
+            secs, peak, sid_chan_count, path,
+        });
+    } else {
+        std.debug.print("rendered {d:.2}s  peak {d:.3}  -> {s}\n", .{ secs, peak, path });
+    }
 }
 
 /// Dump the transport's raw register writes (6-byte records:
@@ -514,11 +614,14 @@ fn runDumpScreen(
     module_path: ?[]const u8,
     swi_pool: *const SwiPool,
     page: hud.Page,
+    sid_channels: [3]u8,
+    sid_chan_count: usize,
 ) !void {
     var canvas = try canvas_mod.TextCanvas.init(allocator, 120, 40);
     defer canvas.deinit();
 
     var st = hud.State{ .module = module, .swm = sw_module, .module_path = module_path };
+    for (sid_channels[0..sid_chan_count]) |ch| st.sid_mask |= @as(u64, 1) << @intCast(ch);
     if (sw_module) |sm| {
         st.used_chans = 3;
         initSwmView(&st, sm);
@@ -998,6 +1101,8 @@ fn runTerminal(
     swi_pool: *const SwiPool,
     start_page: hud.Page,
     model: sid_eng.Model,
+    sid_channels: [3]u8,
+    sid_chan_count: usize,
 ) !void {
     const term = try movy.terminal.getSize();
     if (term.width < MIN_COLS or term.height < MIN_ROWS) {
@@ -1080,6 +1185,21 @@ fn runTerminal(
         rig.song = p;
     }
 
+    // M7 hybrid: IT module + --sid-channels + SWI pool. The IT player
+    // clocks the SID from its tick spans and renders the engine itself,
+    // so the callback's engine pass stays off (active_sid = null); the
+    // jam lane still lives inside those spans while the song is stopped.
+    var hybrid: ?*swhy.HybridSid = null;
+    defer if (hybrid) |h| allocator.destroy(h);
+    if (module != null and sid_chan_count > 0 and sid_ok and swi_pool.insts.len > 0) {
+        const hs = try allocator.create(swhy.HybridSid);
+        hybrid = hs;
+        wireHybrid(player_inst.?, hs, engine, swi_pool.insts, sid_channels, sid_chan_count);
+        rig.it_playing = &player_inst.?.playing;
+        rig.setMode(.hybrid);
+        engine.enabled.store(true, .release);
+    }
+
     if (sid_ok) {
         engine.setLane(0, 50.0); // jam lane
         if (sw_module) |sm| {
@@ -1092,7 +1212,8 @@ fn runTerminal(
         }
         engine.frame_ctx = rig;
         engine.frame_fn = swrig.SidRig.frameFn;
-        audio.active_sid = engine;
+        // hybrid: the player renders the engine inside its own spans
+        audio.active_sid = if (hybrid != null) null else engine;
     }
     defer audio.active_sid = null;
 
@@ -1114,6 +1235,10 @@ fn runTerminal(
     };
     st.used_chans = if (module) |m| m.usedChannels() else if (sw_module != null) 3 else 8;
     if (sw_module) |sm| initSwmView(&st, sm);
+    if (hybrid != null) {
+        for (sid_channels[0..sid_chan_count]) |ch|
+            st.sid_mask |= @as(u64, 1) << @intCast(ch);
+    }
     st.jam_ready = sid_ok and swi_pool.insts.len > 0;
     st.ins_sel = st.itInsCount(); // land on the first SID instrument
     if (st.ins_sel >= st.insCount()) st.ins_sel = 0;
@@ -1131,7 +1256,7 @@ fn runTerminal(
             s.page = .instruments;
             if (ok) {
                 r.jam.reset_request.store(true, .release);
-                if (r.song == null) r.setMode(.jam);
+                if (r.song == null and r.getMode() != .hybrid) r.setMode(.jam);
                 e.enabled.store(true, .release);
             }
         }
@@ -1140,6 +1265,7 @@ fn runTerminal(
             if (ok) {
                 r.jam.pushAllOff();
                 if (r.song != null) return; // stay in .song
+                if (r.getMode() == .hybrid) return; // song SID stays live
                 r.setMode(.off);
                 e.enabled.store(false, .release);
             }

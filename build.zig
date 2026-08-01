@@ -84,7 +84,11 @@ pub fn build(b: *std.Build) void {
 
     // loader tests run against tests/corpus/, so cwd must be the project root
     const test_step = b.step("test", "Run IT + SWI tests over the corpus");
-    const test_roots = [_][]const u8{ "src/it/tests.zig", "src/sid/tests.zig" };
+    const test_roots = [_][]const u8{
+        "src/it/tests.zig",
+        "src/sid/tests.zig",
+        "src/player_tests.zig", // pitch math + M7 hybrid scheduling tests
+    };
     for (test_roots) |root| {
         const test_mod = b.createModule(.{
             .root_source_file = b.path(root),

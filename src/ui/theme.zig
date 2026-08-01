@@ -35,6 +35,7 @@ pub const cursor_bg_blink = Rgb{ .r = 96, .g = 140, .b = 190 };
 pub const cursor_fg = Rgb{ .r = 4, .g = 12, .b = 28 };
 pub const playhead_bg = Rgb{ .r = 10, .g = 28, .b = 58 };
 pub const chan_hdr = Rgb{ .r = 70, .g = 110, .b = 170 };
+pub const sid_hdr = Rgb{ .r = 255, .g = 196, .b = 96 }; // SID channel badge (warm amber vs the blue PCM scheme)
 
 // ------------------------------------------------------------ pixels (V3)
 pub const BG_TOP = v3(0.004, 0.010, 0.030);

@@ -58,12 +58,16 @@ pub const ScriptPlayer = struct {
 
 /// The one engine FrameFn for the whole app.
 pub const SidRig = struct {
-    pub const Mode = enum(u8) { off = 0, jam = 2, song = 3 };
+    pub const Mode = enum(u8) { off = 0, jam = 2, song = 3, hybrid = 4 };
 
     mode: std.atomic.Value(u8) = std.atomic.Value(u8).init(0),
     jam: swjam.SwJam = .{},
     /// Set before audio starts (never swapped while running).
     song: ?*swplayer.SwPlayer = null,
+    /// Hybrid mode: the IT player's `playing` atomic — the song transport
+    /// drives the SID from its tick spans, the rig only keeps jam alive
+    /// on the 50 Hz lane while the song is stopped.
+    it_playing: ?*const std.atomic.Value(bool) = null,
 
     pub fn setMode(self: *SidRig, m: Mode) void {
         self.mode.store(@intFromEnum(m), .release);
@@ -86,6 +90,21 @@ pub const SidRig = struct {
                 } else if (lane == LANE_JAM) {
                     const song_playing = if (self.song) |p|
                         p.playing.load(.acquire)
+                    else
+                        false;
+                    if (song_playing) {
+                        self.jam.discardPending();
+                    } else {
+                        self.jam.frame(e);
+                    }
+                }
+            },
+            .hybrid => {
+                // register writes + audio come from the IT player's tick
+                // spans (player.sidTick / mixSpan); only jam lives here
+                if (lane == LANE_JAM) {
+                    const song_playing = if (self.it_playing) |a|
+                        a.load(.acquire)
                     else
                         false;
                     if (song_playing) {

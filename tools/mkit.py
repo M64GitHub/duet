@@ -1,0 +1,291 @@
+#!/usr/bin/env python3
+"""mkit — minimal Impulse Tracker writer for authoring test/demo songs.
+
+sid-movy has a loader but no editor yet (that's M8); corpus songs that
+need exact, reproducible content are generated here. Sample-mode IT only
+(no instrument headers), uncompressed 8-bit PCM, full-mask pattern
+packing (no RLE compression — loaders must accept it, ITTECH allows it).
+
+Library use:
+    s = Song("name", speed=6, tempo=125)
+    k = s.add_sample("kick", kick())          # 1-based sample number
+    p = s.pattern(rows=64)
+    p.set(0, 0, note="C-5", ins=k)            # row, 0-based channel
+    s.orders = [0]
+    s.write("out.it")
+
+CLI:
+    python3 tools/mkit.py hybrid-demo out.it  # the M7 hybrid demo song
+"""
+
+import math
+import random
+import struct
+import sys
+
+NOTE_OFF = 255  # ===
+NOTE_CUT = 254  # ^^^
+NOTE_FADE = 253  # ~~~
+SEMIS = {"C-": 0, "C#": 1, "D-": 2, "D#": 3, "E-": 4, "F-": 5,
+         "F#": 6, "G-": 7, "G#": 8, "A-": 9, "A#": 10, "B-": 11}
+
+
+def note_val(s):
+    """'C-5' -> IT file note byte (0..119); OFF/CUT/FADE pass through."""
+    if isinstance(s, int):
+        return s
+    u = s.upper()
+    if u in ("OFF", "==="):
+        return NOTE_OFF
+    if u in ("CUT", "^^^"):
+        return NOTE_CUT
+    if u in ("FADE", "~~~"):
+        return NOTE_FADE
+    return int(u[2]) * 12 + SEMIS[u[:2]]
+
+
+class Pattern:
+    def __init__(self, rows):
+        self.rows = rows
+        self.cells = {}  # (row, chan) -> [note, ins, vol, fx, fxparam]
+
+    def set(self, row, chan, note=None, ins=0, vol=None, fx=None):
+        """fx: 'D0F' style — letter + two hex digits."""
+        assert 0 <= row < self.rows and 0 <= chan < 64
+        c = [None, 0, None, 0, 0]
+        if note is not None:
+            c[0] = note_val(note)
+        c[1] = ins
+        if vol is not None:
+            c[2] = vol
+        if fx:
+            c[3] = ord(fx[0].upper()) - ord("A") + 1
+            c[4] = int(fx[1:], 16)
+        self.cells[(row, chan)] = c
+
+    def pack(self):
+        out = bytearray()
+        for row in range(self.rows):
+            for chan in range(64):
+                c = self.cells.get((row, chan))
+                if not c:
+                    continue
+                note, ins, vol, fx, fxp = c
+                mask = 0
+                data = bytearray()
+                if note is not None:
+                    mask |= 1
+                    data.append(note)
+                if ins:
+                    mask |= 2
+                    data.append(ins)
+                if vol is not None:
+                    mask |= 4
+                    data.append(vol)
+                if fx:
+                    mask |= 8
+                    data += bytes((fx, fxp))
+                out.append(0x80 | (chan + 1))
+                out.append(mask)
+                out += data
+            out.append(0)  # end of row
+        return bytes(out)
+
+
+class Song:
+    def __init__(self, name, speed=6, tempo=125, gvol=128, mixvol=48):
+        self.name = name.encode()[:25]
+        self.speed = speed
+        self.tempo = tempo
+        self.gvol = gvol
+        self.mixvol = mixvol
+        self.samples = []  # (name, bytes, c5speed, vol, loop)
+        self.patterns = []
+        self.orders = []
+        self.message = b""
+
+    def add_sample(self, name, data, c5speed=8363, vol=64, loop=None):
+        # data: iterable of signed ints -128..127 (converted at write time)
+        self.samples.append((name.encode()[:25], list(data), c5speed, vol, loop))
+        return len(self.samples)  # 1-based
+
+    def pattern(self, rows=64):
+        p = Pattern(rows)
+        self.patterns.append(p)
+        return p
+
+    def write(self, path):
+        orders = list(self.orders) + [255]  # terminating ---
+        n_ord, n_smp, n_pat = len(orders), len(self.samples), len(self.patterns)
+
+        hdr = bytearray(0xC0)
+        hdr[0:4] = b"IMPM"
+        hdr[4:4 + len(self.name)] = self.name
+        struct.pack_into("<H", hdr, 0x1E, 4)  # pattern highlight
+        struct.pack_into("<HHHH", hdr, 0x20, n_ord, 0, n_smp, n_pat)
+        struct.pack_into("<HH", hdr, 0x28, 0x1402, 0x0200)  # cwtv, cmwt
+        # flags: stereo | linear slides  (sample mode: no instruments bit)
+        struct.pack_into("<HH", hdr, 0x2C, 0x0001 | 0x0008, 0)
+        hdr[0x30] = self.gvol
+        hdr[0x31] = self.mixvol
+        hdr[0x32] = self.speed
+        hdr[0x33] = self.tempo
+        hdr[0x34] = 128  # pan separation
+        for i in range(64):
+            hdr[0x40 + i] = 32  # pan center
+            hdr[0x80 + i] = 64  # channel vol
+
+        pos = 0xC0 + n_ord + 4 * n_smp + 4 * n_pat
+        body = bytearray()
+        smp_offsets, pat_offsets = [], []
+
+        smp_data_offsets = []
+        for name, data, c5, vol, loop in self.samples:
+            smp_offsets.append(pos + len(body))
+            sh = bytearray(0x50)
+            sh[0:4] = b"IMPS"
+            sh[4:12] = b"mkit.smp"
+            sh[0x11] = 64  # global vol
+            flg = 1  # has data, 8-bit, uncompressed
+            if loop:
+                flg |= 16
+            sh[0x12] = flg
+            sh[0x13] = vol
+            sh[0x14:0x14 + len(name)] = name
+            sh[0x2E] = 1  # signed PCM
+            struct.pack_into("<I", sh, 0x30, len(data))
+            if loop:
+                struct.pack_into("<II", sh, 0x34, loop[0], loop[1])
+            struct.pack_into("<I", sh, 0x3C, c5)
+            smp_data_offsets.append(len(body) + 0x48)  # patch later
+            body += sh
+
+        for p in self.patterns:
+            pat_offsets.append(pos + len(body))
+            packed = p.pack()
+            body += struct.pack("<HH4x", len(packed), p.rows)
+            body += packed
+
+        for i, (name, data, c5, vol, loop) in enumerate(self.samples):
+            struct.pack_into("<I", body, smp_data_offsets[i], pos + len(body))
+            body += bytes((b + 256) % 256 for b in data)  # signed -> raw
+
+        out = bytearray()
+        out += hdr
+        out += bytes(orders)
+        for o in smp_offsets:
+            out += struct.pack("<I", o)
+        for o in pat_offsets:
+            out += struct.pack("<I", o)
+        out += body
+        with open(path, "wb") as f:
+            f.write(out)
+        return len(out)
+
+
+# ------------------------------------------------------- sample generators
+
+def _env(t, rate):
+    return math.exp(-t * rate)
+
+
+def kick(length=4200, rate=8363):
+    out = []
+    phase = 0.0
+    for i in range(length):
+        t = i / rate
+        f = 45 + 130 * math.exp(-t * 35)  # pitch sweep 175 -> 45 Hz
+        phase += 2 * math.pi * f / rate
+        out.append(int(110 * math.sin(phase) * _env(t, 14)))
+    return out
+
+
+def snare(length=5200, rate=8363, seed=0x5EED):
+    rng = random.Random(seed)
+    out = []
+    phase = 0.0
+    for i in range(length):
+        t = i / rate
+        phase += 2 * math.pi * 185 / rate
+        tone = 0.45 * math.sin(phase) * _env(t, 30)
+        nz = 0.75 * (rng.random() * 2 - 1) * _env(t, 17)
+        out.append(int(110 * max(-1.0, min(1.0, tone + nz))))
+    return out
+
+
+def hat(length=1700, rate=8363, seed=0xC10):
+    rng = random.Random(seed)
+    out, prev = [], 0.0
+    for i in range(length):
+        t = i / rate
+        n = rng.random() * 2 - 1
+        hp = n - prev  # cheap high-pass
+        prev = n
+        out.append(int(95 * max(-1.0, min(1.0, hp)) * _env(t, 55)))
+    return out
+
+
+# ------------------------------------------------------------ demo songs
+
+def hybrid_demo(path):
+    """The M7 demo: PCM drums on channels 1-3, SID on channels 4-6.
+
+    Play with:
+      sid-movy --sid-channels 4,5,6 hybrid-demo.it \
+          bass-funkfil.swi brass-synth.swi bell-glassy.swi
+    (SID ins column = 1-based index into the loaded .swi pool.)
+    """
+    s = Song("m7 hybrid demo", speed=6, tempo=125)
+    k = s.add_sample("kick", kick())
+    sn = s.add_sample("snare", snare())
+    h = s.add_sample("hat", hat())
+
+    p = s.pattern(rows=64)
+    CH_KICK, CH_SNARE, CH_HAT = 0, 1, 2
+    CH_BASS, CH_STAB, CH_BELL = 3, 4, 5  # --sid-channels 4,5,6
+
+    for r in range(0, 64, 8):
+        p.set(r, CH_KICK, note="C-5", ins=k)
+    for r in (12, 28, 44, 60):
+        p.set(r, CH_SNARE, note="C-5", ins=sn)
+    for r in range(0, 64, 2):
+        p.set(r, CH_HAT, note="C-6", ins=h, vol=48 if r % 4 else 26)
+
+    # SID bass: 16-row funk figure x4 (bass-funkfil = pool ins 1).
+    # BASSGUIT carries octave -36 — author three octaves up, like SW
+    # composers do (G-6 sounds at ~98 Hz).
+    figure = [(0, "G-6"), (3, "G-6"), (6, "A#6"), (8, "OFF"),
+              (10, "G-6"), (12, "F-6"), (14, "A#6")]
+    for base in range(0, 64, 16):
+        for off, n in figure:
+            p.set(base + off, CH_BASS, note=n, ins=1 if off == 0 else 0)
+    # last figure walks up instead
+    p.set(60, CH_BASS, note="C-7")
+    p.set(62, CH_BASS, note="D-7")
+
+    # SID stabs (brass-synth = pool ins 2), held 3 rows
+    for r, n in ((4, "D-5"), (20, "D#5"), (36, "D-5"), (52, "F-5")):
+        p.set(r, CH_STAB, note=n, ins=2)
+        p.set(r + 3, CH_STAB, note="OFF")
+
+    # SID bell answers in the second half (bell-glassy = pool ins 3)
+    for r, n in ((32, "G-5"), (36, "A#5"), (40, "D-6"), (44, "A#5"),
+                 (48, "G-5"), (54, "F-5"), (58, "G-5")):
+        p.set(r, CH_BELL, note=n, ins=3)
+    p.set(62, CH_BELL, note="OFF")
+
+    s.orders = [0]
+    n = s.write(path)
+    print(f"wrote {path} ({n} bytes)")
+
+
+def main():
+    if len(sys.argv) == 3 and sys.argv[1] == "hybrid-demo":
+        hybrid_demo(sys.argv[2])
+        return
+    print(__doc__)
+    sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

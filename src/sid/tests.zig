@@ -15,3 +15,6 @@ test {
 test {
     _ = @import("swplayer.zig");
 }
+test {
+    _ = @import("swhybrid.zig");
+}
