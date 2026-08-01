@@ -1,0 +1,77 @@
+//! Engine-facing SID rig: the single FrameFn dispatcher (M5 test player
+//! vs jam, switched by an atomic — no fn-pointer swapping while the
+//! audio thread runs) and the headless --swi-test script player.
+//!
+//! Split from swjam.zig so the pure jam/voice code stays free of the
+//! engine's C imports (keeps `zig build test` free of reSID).
+
+const std = @import("std");
+const eng = @import("engine.zig");
+const swjam = @import("swjam.zig");
+const testplayer = @import("testplayer.zig");
+
+/// Headless --swi-test driver: for each instrument in the pool, two notes
+/// (base and base+12) with held gates and release tails. Deterministic.
+pub const ScriptPlayer = struct {
+    jam: swjam.SwJam = .{},
+    frame_no: u32 = 0,
+    base_note: u8 = 0x2C,
+    frames_per_inst: u32 = 150, // 3 s per instrument at 50 Hz
+
+    pub fn totalFrames(self: *const ScriptPlayer) u32 {
+        return @intCast(self.jam.pool.len * self.frames_per_inst);
+    }
+
+    /// Play near the same audible pitch regardless of the instrument's
+    /// built-in octave shift (composers do the same on the real thing).
+    fn noteFor(self: *const ScriptPlayer, idx: usize, offset: u8) u8 {
+        const shift = self.jam.pool[idx].octaveShift();
+        var n: i16 = @as(i16, self.base_note) + offset - shift;
+        while (n > 0x5F) n -= 12;
+        while (n < 1) n += 12;
+        return @intCast(n);
+    }
+
+    pub fn frameFn(ctx: *anyopaque, e: *eng.SidEngine, lane: usize) void {
+        if (lane != 0) return;
+        const self: *ScriptPlayer = @ptrCast(@alignCast(ctx));
+        const per = self.frames_per_inst;
+        const idx = self.frame_no / per;
+        if (idx < self.jam.pool.len) {
+            switch (self.frame_no % per) {
+                0 => self.jam.pushNoteOn(self.noteFor(idx, 0), idx),
+                60 => self.jam.pushNoteOff(self.noteFor(idx, 0)),
+                75 => self.jam.pushNoteOn(self.noteFor(idx, 12), idx),
+                135 => self.jam.pushNoteOff(self.noteFor(idx, 12)),
+                else => {},
+            }
+        }
+        self.jam.frame(e);
+        self.frame_no += 1;
+    }
+};
+
+/// The one engine FrameFn for the whole app.
+pub const SidRig = struct {
+    pub const Mode = enum(u8) { off = 0, sid_test = 1, jam = 2 };
+
+    mode: std.atomic.Value(u8) = std.atomic.Value(u8).init(0),
+    test_player: testplayer.TestPlayer = .{},
+    jam: swjam.SwJam = .{},
+
+    pub fn setMode(self: *SidRig, m: Mode) void {
+        self.mode.store(@intFromEnum(m), .release);
+    }
+    pub fn getMode(self: *const SidRig) Mode {
+        return @enumFromInt(self.mode.load(.acquire));
+    }
+
+    pub fn frameFn(ctx: *anyopaque, e: *eng.SidEngine, lane: usize) void {
+        const self: *SidRig = @ptrCast(@alignCast(ctx));
+        switch (self.getMode()) {
+            .off => {},
+            .sid_test => testplayer.TestPlayer.frameFn(&self.test_player, e, lane),
+            .jam => if (lane == 0) self.jam.frame(e),
+        }
+    }
+};

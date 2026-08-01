@@ -1,0 +1,266 @@
+//! Jam mode — play SID-Wizard instruments live from the keyboard.
+//!
+//! UI thread pushes note events into a lock-free SPSC ring; the audio
+//! thread drains it at 50 Hz lane boundaries and drives a SwChip with the
+//! authentic note pipeline: hard restart fires `hr_timer` frames before
+//! the note start, exactly like the player's tick 0/1/2 spread (during
+//! those frames only the old note's WF table runs — NORMAL player rules).
+//!
+//! Also home of ScriptPlayer (--swi-test): a deterministic headless jam
+//! sequence over a set of instruments, for WAV renders and regression.
+
+const std = @import("std");
+const ins = @import("swinst.zig");
+const swv = @import("swvoice.zig");
+
+/// Register sink for any engine-shaped type (`write(sid, addr, val)`).
+/// Writes land sample-accurate at the current lane boundary.
+fn SinkFor(comptime E: type) type {
+    return struct {
+        e: *E,
+        sid: usize,
+        pub inline fn vwrite(self: *const @This(), voice: u8, reg: u8, val: u8) void {
+            self.e.write(self.sid, voice * 7 + reg, val);
+        }
+        pub inline fn write(self: *const @This(), reg: u8, val: u8) void {
+            self.e.write(self.sid, reg, val);
+        }
+    };
+}
+
+// ------------------------------------------------------------- commands
+
+pub const CmdKind = enum(u8) { note_on = 1, note_off = 2, all_off = 3 };
+
+pub fn cmdNoteOn(note: u8, inst_idx: u16) u32 {
+    return (@as(u32, @intFromEnum(CmdKind.note_on)) << 24) |
+        (@as(u32, inst_idx) << 8) | note;
+}
+pub fn cmdNoteOff(note: u8) u32 {
+    return (@as(u32, @intFromEnum(CmdKind.note_off)) << 24) | note;
+}
+pub fn cmdAllOff() u32 {
+    return @as(u32, @intFromEnum(CmdKind.all_off)) << 24;
+}
+
+/// Lock-free single-producer (UI) single-consumer (audio) ring.
+const Ring = struct {
+    const CAP = 32;
+    buf: [CAP]std.atomic.Value(u32) = @splat(std.atomic.Value(u32).init(0)),
+    head: std.atomic.Value(u32) = std.atomic.Value(u32).init(0), // consumer
+    tail: std.atomic.Value(u32) = std.atomic.Value(u32).init(0), // producer
+
+    fn push(self: *Ring, v: u32) bool {
+        const t = self.tail.load(.monotonic);
+        const h = self.head.load(.acquire);
+        if (t -% h >= CAP) return false; // full: drop (jam events are best-effort)
+        self.buf[t % CAP].store(v, .monotonic);
+        self.tail.store(t +% 1, .release);
+        return true;
+    }
+
+    fn pop(self: *Ring) ?u32 {
+        const h = self.head.load(.monotonic);
+        const t = self.tail.load(.acquire);
+        if (h == t) return null;
+        const v = self.buf[h % CAP].load(.monotonic);
+        self.head.store(h +% 1, .release);
+        return v;
+    }
+};
+
+// ------------------------------------------------------------------ jam
+
+const Pending = struct {
+    note: u8,
+    inst_idx: u16,
+    countdown: u8, // frames until note start
+    fresh: bool, // HR/immediate-start not applied yet
+    staccato: bool, // chain fully skipped during the HR phase
+};
+
+pub const SwJam = struct {
+    chip: swv.SwChip = .{},
+    /// Immutable after load, shared read-only with the UI thread.
+    pool: []const ins.SwInstrument = &.{},
+    ring: Ring = .{},
+    note_voice: [128]u8 = @splat(0), // note -> voice+1 (0 = none)
+    next_voice: u8 = 0,
+    pending: [3]?Pending = @splat(null),
+    /// UI sets this when (re)entering jam mode; the audio thread resets
+    /// chip state and silences stale voice registers at the next frame.
+    reset_request: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+
+    // ---- UI-thread producers ----
+    pub fn pushNoteOn(self: *SwJam, note: u8, inst_idx: usize) void {
+        if (note == 0 or note > 0x5F) return;
+        if (inst_idx >= self.pool.len or inst_idx > 0xFFFF) return;
+        _ = self.ring.push(cmdNoteOn(note, @intCast(inst_idx)));
+    }
+    pub fn pushNoteOff(self: *SwJam, note: u8) void {
+        _ = self.ring.push(cmdNoteOff(note & 0x7F));
+    }
+    pub fn pushAllOff(self: *SwJam) void {
+        _ = self.ring.push(cmdAllOff());
+    }
+
+    // ---- audio-thread consumer ----
+
+    /// One 50 Hz frame. `e` is anything engine-shaped (write(sid,addr,val)).
+    pub fn frame(self: *SwJam, e: anytype) void {
+        const sink = SinkFor(std.meta.Child(@TypeOf(e))){ .e = e, .sid = 0 };
+        if (self.reset_request.swap(false, .acq_rel)) {
+            self.chip = .{};
+            self.pending = @splat(null);
+            @memset(&self.note_voice, 0);
+            self.next_voice = 0;
+            for (0..3) |v| sink.vwrite(@intCast(v), 4, 0); // waveform+gate off
+        }
+        while (self.ring.pop()) |raw| self.applyCmd(raw);
+
+        // 6502 channel order 3->2->1 keeps the leftmost-wins filter
+        // arbitration on simultaneous starts
+        var vi: i8 = 2;
+        while (vi >= 0) : (vi -= 1) {
+            self.voiceFrame(@intCast(vi), &sink);
+        }
+        self.chip.writeCommon(&sink);
+    }
+
+    fn applyCmd(self: *SwJam, raw: u32) void {
+        const kind: CmdKind = @enumFromInt(@as(u8, @truncate(raw >> 24)));
+        const note: u8 = @truncate(raw);
+        switch (kind) {
+            .note_on => {
+                const inst_idx: u16 = @truncate(raw >> 8);
+                const voice = self.next_voice % 3;
+                self.next_voice +%= 1;
+                // forget any previous note mapped to this voice
+                for (&self.note_voice) |*nv| {
+                    if (nv.* == voice + 1) nv.* = 0;
+                }
+                self.note_voice[note & 0x7F] = voice + 1;
+                self.pending[voice] = .{
+                    .note = note,
+                    .inst_idx = inst_idx,
+                    .countdown = 0,
+                    .fresh = true,
+                    .staccato = false,
+                };
+            },
+            .note_off => {
+                const nv = self.note_voice[note & 0x7F];
+                if (nv == 0) return;
+                const voice = nv - 1;
+                self.note_voice[note & 0x7F] = 0;
+                if (self.pending[voice]) |p| {
+                    if (p.note == note) {
+                        // released before the start: cancel; the HR state
+                        // (gate off) already silences the voice
+                        self.pending[voice] = null;
+                        return;
+                    }
+                }
+                self.chip.voices[voice].gateOff(&self.chip, voice);
+            },
+            .all_off => {
+                for (0..3) |v| {
+                    self.pending[v] = null;
+                    self.chip.voices[v].gateOff(&self.chip, @intCast(v));
+                }
+                @memset(&self.note_voice, 0);
+            },
+        }
+    }
+
+    fn voiceFrame(self: *SwJam, voice: u8, sink: anytype) void {
+        const v = &self.chip.voices[voice];
+        if (self.pending[voice]) |*p| {
+            if (p.fresh) {
+                p.fresh = false;
+                const inst_ = &self.pool[p.inst_idx];
+                const hr: u8 = inst_.byte(ins.OFF_CTRL) & 3;
+                if (hr != 0 and v.inst != null) {
+                    // tick-0 equivalent: HR now, start hr frames later
+                    p.countdown = @min(hr, 2);
+                    p.staccato = v.hardRestart(sink, voice);
+                    if (p.staccato) return; // staccato HR frame: rts path
+                    v.tickTablesOnly(&self.chip, sink, voice);
+                    return;
+                }
+                // no HR (or silent voice): start immediately this frame
+                v.noteStart(&self.chip, sink, voice, p.note, inst_, true);
+                self.pending[voice] = null;
+                return;
+            }
+            p.countdown -= 1;
+            if (p.countdown == 0) {
+                const inst_ = &self.pool[p.inst_idx];
+                v.noteStart(&self.chip, sink, voice, p.note, inst_, true);
+                self.pending[voice] = null;
+                return; // tick-2: no tables on the start frame
+            }
+            // HR phase continues: old note's WF table only
+            if (!p.staccato) v.tickTablesOnly(&self.chip, sink, voice);
+            return;
+        }
+        v.tickFull(&self.chip, sink, voice);
+    }
+};
+
+// ---------------------------------------------------------------- tests
+
+test "ring is FIFO and drops when full" {
+    var r = Ring{};
+    try std.testing.expect(r.pop() == null);
+    var i: u32 = 0;
+    while (i < Ring.CAP) : (i += 1) try std.testing.expect(r.push(i));
+    try std.testing.expect(!r.push(999)); // full
+    i = 0;
+    while (i < Ring.CAP) : (i += 1) try std.testing.expectEqual(i, r.pop().?);
+    try std.testing.expect(r.pop() == null);
+}
+
+/// Engine-shaped register capture for jam tests.
+const FakeEngine = struct {
+    regs: [32]u8 = @splat(0),
+    pub fn write(self: *FakeEngine, sid_idx: usize, addr: u8, value: u8) void {
+        _ = sid_idx;
+        if (addr < 32) self.regs[addr] = value;
+    }
+};
+
+test "jam: first note starts immediately; retrigger runs the HR pipeline" {
+    const gpa = std.testing.allocator;
+    const bytes = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/swi/bass-drum.swi", 4096);
+    defer gpa.free(bytes);
+    var pool = [_]ins.SwInstrument{try ins.parseSwiFile(bytes)};
+    const inst_ = &pool[0];
+
+    var jam = SwJam{ .pool = &pool };
+    var fe = FakeEngine{};
+
+    // note 1 -> voice 0, silent voice: starts this very frame
+    jam.pushNoteOn(0x30, 0);
+    jam.frame(&fe);
+    try std.testing.expectEqual(inst_.byte(ins.OFF_AD), fe.regs[5]);
+    try std.testing.expectEqual(inst_.byte(ins.OFF_SR), fe.regs[6]);
+
+    // notes 2,3 occupy voices 1,2; note 4 wraps to the busy voice 0
+    jam.pushNoteOn(0x32, 0);
+    jam.frame(&fe);
+    jam.pushNoteOn(0x34, 0);
+    jam.frame(&fe);
+
+    // bass-drum has hr_timer=2: the retrigger frame must write HR-ADSR
+    jam.pushNoteOn(0x36, 0);
+    jam.frame(&fe);
+    try std.testing.expectEqual(inst_.byte(ins.OFF_HR_AD), fe.regs[5]); // $0F
+    try std.testing.expectEqual(inst_.byte(ins.OFF_HR_SR), fe.regs[6]); // $F0
+    try std.testing.expect(fe.regs[4] & 1 == 0); // gate masked off
+
+    jam.frame(&fe); // HR phase frame 2
+    jam.frame(&fe); // note start: real ADSR back
+    try std.testing.expectEqual(inst_.byte(ins.OFF_AD), fe.regs[5]);
+    try std.testing.expectEqual(inst_.byte(ins.OFF_SR), fe.regs[6]);
+}

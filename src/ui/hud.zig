@@ -7,8 +7,11 @@ const std = @import("std");
 const movy = @import("movy");
 const theme = @import("theme.zig");
 const itf = @import("../it/format.zig");
+const swinst = @import("../sid/swinst.zig");
 const TextCanvas = @import("canvas.zig").TextCanvas;
 const Rgb = theme.Rgb;
+
+pub const Page = enum { pattern, instruments };
 
 pub const State = struct {
     module: ?*const itf.Module = null,
@@ -32,6 +35,22 @@ pub const State = struct {
     play_order: usize = 0,
     play_row: usize = 0,
     play_pattern: usize = 0,
+    // instrument mode (M6a)
+    page: Page = .pattern,
+    sid_pool: []const swinst.SwInstrument = &.{},
+    sid_files: []const []const u8 = &.{}, // basenames, parallel to sid_pool
+    ins_sel: usize = 0,
+    ins_scroll: usize = 0,
+    jam_octave: u8 = 3, // keyboard base octave (0..7)
+    jam_ready: bool = false,
+
+    /// Total entries in the unified instrument list (IT first, then SID).
+    pub fn insCount(self: *const State) usize {
+        return self.itInsCount() + self.sid_pool.len;
+    }
+    pub fn itInsCount(self: *const State) usize {
+        return if (self.module) |m| m.instruments.len else 0;
+    }
 };
 
 pub const PATTERN_TOP: usize = 3; // title, song line, separator
@@ -69,16 +88,20 @@ pub fn firstVisibleRow(st: *const State, visible: usize) usize {
 
 // ------------------------------------------------------------------- text
 
-pub fn drawText(c: *TextCanvas, st: *const State) void {
+/// Rows 0-2: title bar, song line, separator — shared by both pages.
+pub fn drawHeader(c: *TextCanvas, st: *const State) void {
     const w = c.w;
-    const h = c.h;
     var buf: [192]u8 = undefined;
     var abuf: [24]u8 = undefined;
 
     // title bar
     c.fillRow(0, theme.text, theme.header_bg);
     c.putStr(1, 0, "SID-MOVY 0.1", theme.text_bright, theme.header_bg);
-    c.putStr(14, 0, ":: IMPULSE//SID TERMINAL TRACKER", theme.text_dim, theme.header_bg);
+    const tagline: []const u8 = if (st.page == .instruments)
+        ":: INSTRUMENTS // IT + SID-WIZARD"
+    else
+        ":: IMPULSE//SID TERMINAL TRACKER";
+    c.putStr(14, 0, tagline, theme.text_dim, theme.header_bg);
     const audio_s = if (st.audio_rate > 0)
         (std.fmt.bufPrint(&abuf, "{d}Hz", .{st.audio_rate}) catch "ERR")
     else
@@ -113,15 +136,22 @@ pub fn drawText(c: *TextCanvas, st: *const State) void {
         if (pinfo.len + 1 < w) c.putStr(w - pinfo.len - 1, 1, pinfo, theme.text, theme.header_bg);
     } else {
         c.putStr(7, 1, "<none - pass a .it file>", theme.text_bright, theme.header_bg);
-        const pinfo = std.fmt.bufPrint(&buf, "PAT {d:0>2}/{d:0>2}  SPD 06  BPM 125", .{
+        const pinfo = std.fmt.bufPrint(&buf, "SWI {d}  PAT {d:0>2}/{d:0>2}  SPD 06 BPM 125", .{
+            st.sid_pool.len,
             st.pattern_idx,
             st.n_patterns,
         }) catch "";
         if (pinfo.len + 1 < w) c.putStr(w - pinfo.len - 1, 1, pinfo, theme.text, theme.header_bg);
     }
-
-    // separators
     c.putRepeat(0, 2, w, '─', theme.sep, theme.bg);
+}
+
+pub fn drawText(c: *TextCanvas, st: *const State) void {
+    const w = c.w;
+    const h = c.h;
+    var buf: [192]u8 = undefined;
+
+    drawHeader(c, st);
     c.putRepeat(0, h - 2, w, '─', theme.sep, theme.bg);
 
     // channel header (with scroll indicators)
@@ -314,7 +344,7 @@ pub fn drawPixels(f: *movy.Frame, st: *const State) void {
     const visible = patternHeight(rows);
     const first = firstVisibleRow(st, visible);
     const focus = focusRow(st);
-    if (focus >= first and focus < first + visible) {
+    if (st.page == .pattern and focus >= first and focus < first + visible) {
         const line = ROWS_TOP + (focus - first);
         const py: i32 = @intCast(line * 2 + 1);
         const cols: usize = @intCast(fw);

@@ -83,13 +83,17 @@ pub fn build(b: *std.Build) void {
     b.step("run", "Run sid-movy").dependOn(&run_cmd.step);
 
     // loader tests run against tests/corpus/, so cwd must be the project root
-    const test_mod = b.createModule(.{
-        .root_source_file = b.path("src/it/tests.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
-    const unit_tests = b.addTest(.{ .root_module = test_mod });
-    const run_tests = b.addRunArtifact(unit_tests);
-    run_tests.setCwd(b.path("."));
-    b.step("test", "Run IT loader tests over the corpus").dependOn(&run_tests.step);
+    const test_step = b.step("test", "Run IT + SWI tests over the corpus");
+    const test_roots = [_][]const u8{ "src/it/tests.zig", "src/sid/tests.zig" };
+    for (test_roots) |root| {
+        const test_mod = b.createModule(.{
+            .root_source_file = b.path(root),
+            .target = target,
+            .optimize = optimize,
+        });
+        const unit_tests = b.addTest(.{ .root_module = test_mod });
+        const run_tests = b.addRunArtifact(unit_tests);
+        run_tests.setCwd(b.path("."));
+        test_step.dependOn(&run_tests.step);
+    }
 }
