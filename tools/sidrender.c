@@ -45,6 +45,19 @@ int main (int argc, char** argv) {
  cRSID.MainVolume = 255; /* we bypass cRSID_init (SDL); set its defaults */
  cRSID.Paused = 0;
  cRSID.PlaybackSpeed = 1;
+ { /* the bare-emulation path never applies the header's SID model
+    * (cRSID_setSIDmodels lives in the SDL front-end) — do it here;
+    * model 0 would render as a 6581/8580 chimera */
+  int m = (header->ModelFormatStandard & 0x30) >= 0x20 ? 8580 : 6581;
+  cRSID_setSIDmodel(1, (unsigned short)m);
+ }
+ /* actual player-call period (vblank raster frame or the CIA timer the
+  * exported player's init programmed) — feed this to regplay/trace_diff.
+  * Also the SID model cRSID chose from the header — regplay must match
+  * (nearly all SW exports are 8580; regplay's old default was 6581). */
+ fprintf(stderr, "sidrender: framecycles %d (%.4f Hz) model %d\n",
+         cRSID.FrameCycles, 985248.0 / cRSID.FrameCycles,
+         cRSID_getSIDmodel(1));
 
  long long total = (long long)seconds * SAMPLERATE;
  FILE* out = fopen(wavpath, "wb");

@@ -52,6 +52,27 @@ s = s.replace(
 s = s.replace(
     'static INLINE void wr2 (FASTVAR unsigned short address, FASTVAR unsigned char data) { //PSID-hack specific memory-write\n FASTVAR int Tmp;\n *cRSID_getMemWritePtr(address)=data;',
     'static INLINE void wr2 (FASTVAR unsigned short address, FASTVAR unsigned char data) { //PSID-hack specific memory-write\n FASTVAR int Tmp;\n regtrace(address, data);\n *cRSID_getMemWritePtr(address)=data;')
+
+# patch 3: CPU-state probe (CPROBE=<hex PC> env on sidrender) — dumps the
+# C flag + X + two player variables into the REGTRACE file whenever the
+# emulated 6502 reaches that PC. This is how the M6c HARDRST carry quirk
+# was pinned down: probe the shipped player's WRPITCH adc, bisect the C
+# flag along the path. (tools/dis6502.py finds the PCs to probe.)
+probe = '''
+ PrevPC = cRSID_C64.CPU.PC;
+ { /* sid-movy oracle: C-flag probe at a given PC (env CPROBE=hex) */
+  static int probe_pc = -2;
+  if (probe_pc == -2) { const char* e = getenv("CPROBE"); probe_pc = e ? (int)strtol(e, 0, 16) : -1; }
+  if ((int)cRSID_C64.CPU.PC == probe_pc && g_regtrace_file)
+   fprintf(g_regtrace_file, "# probe s=%lld PC=%04X C=%d X=%d FREQLO=%02X DET=%02X\\n",
+           g_regtrace_sample, cRSID_C64.CPU.PC, cRSID_C64.CPU.ST & 1, cRSID_C64.CPU.X,
+           cRSID_C64.RAMbank[0x1021 + cRSID_C64.CPU.X], cRSID_C64.RAMbank[0x1090 + cRSID_C64.CPU.X]);
+ }
+'''
+old = " PrevPC = cRSID_C64.CPU.PC;    //if (cRSID_C64.CPU.PC==cRSID.InitAddress)"
+s = s.replace(old, probe + "    //if (cRSID_C64.CPU.PC==cRSID.InitAddress)")
+s = s.replace('/* --- sid-movy oracle: optional SID register write trace ------------- */\n#include <stdio.h>',
+              '/* --- sid-movy oracle: optional SID register write trace ------------- */\n#include <stdio.h>\n#include <stdlib.h>')
 open(p, 'w').write(s)
 PYEOF
 

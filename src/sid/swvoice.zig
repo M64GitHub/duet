@@ -444,9 +444,13 @@ pub const SwVoice = struct {
         // no CLC before adc DETUNER — wr_carry is whatever the path left
         const sum = @as(u16, self.freq_lo) + self.detuner +
             @as(u16, @intFromBool(self.wr_carry));
+        const hi = @as(u16, self.freq_hi) + @as(u16, @intFromBool(sum > 0xFF));
         w.vwrite(voice, R_FREQ_LO, @truncate(sum));
-        w.vwrite(voice, R_FREQ_HI, self.freq_hi +% @as(u8, if (sum > 0xFF) 1 else 0));
+        w.vwrite(voice, R_FREQ_HI, @truncate(hi));
         w.vwrite(voice, R_CTRL, self.wf_ghost);
+        // C after WRPITCH's `adc #0` on the hi byte — the next multispeed
+        // voice in the sub-call chain inherits it (MULCNTP has no C ops).
+        self.wr_carry = hi > 0xFF;
     }
 
     // ----------------------------------------------------- chain entries

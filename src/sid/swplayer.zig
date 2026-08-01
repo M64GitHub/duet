@@ -31,8 +31,11 @@ const Track = struct {
     cur_ifx: u8 = 0, // CURIFX
     cur_fx2: u8 = 0, // CURFX2
     cur_val: u8 = 0, // CURVAL
-    cur_ins: u8 = 1, // CURINS (1-based; player defaults to instrument 1
-    // when none was ever selected — SWM_INSTRUMENT_NUMBER_DEFAULT)
+    cur_ins: u8 = 0, // CURINS (1-based; 0 = none selected yet — INITER
+    // zeroes it and CNTPLAY skips the whole voice chain until a pattern
+    // selects one: "ONLY PERFORM CNTPLAY IF THERE'S ANY INSTRUMENT
+    // SELECTED", player.asm 2058-2061. Defaulting to 1 ran instrument
+    // 1's header bytes as table programs before the first note.)
     transp: u8 = 0, // TRANSP (2's compl, applied to notes)
     transp2: u8 = 0, // TRANSP2 (delay shadow from orderlist FX)
     seq_tempo: u8 = 0, // SEQTEMPO (delayed track tempo, 0 = none)
@@ -171,10 +174,16 @@ pub const SwPlayer = struct {
         if (sub == 0) {
             self.fullTick(&sink);
         } else {
+            // Multispeed sub-call: the dispatcher's counter `cmp` leaves
+            // C=0, then C chains voice-to-voice through each WRPITCH tail
+            // (MULCNTP/jsr/ldx touch no flags) — Q-1 "caller-dependent".
+            var carry = false;
             var vi: i8 = 2;
             while (vi >= 0) : (vi -= 1) {
                 const v: u8 = @intCast(vi);
+                self.chip.voices[v].wr_carry = carry;
                 self.chip.voices[v].tickMulti(&self.chip, &sink, v);
+                carry = self.chip.voices[v].wr_carry;
             }
             self.chip.writeCommon(&sink);
         }
@@ -212,7 +221,7 @@ pub const SwPlayer = struct {
         const v = &self.chip.voices[ti];
         if (t.halted) {
             // end of tune: the last state keeps sounding (SPDCNT frozen)
-            v.tickFull(&self.chip, sink, ti);
+            if (t.cur_ins != 0) v.tickFull(&self.chip, sink, ti);
             return;
         }
 
@@ -235,6 +244,9 @@ pub const SwPlayer = struct {
             2 => self.tick2(t, v, sink, ti),
             else => .full,
         };
+        // CNTPLAY guard (2058-2061): no chain until an instrument was
+        // ever selected on this track (CURINS still 0 from INITER).
+        if (t.cur_ins == 0) return;
         switch (action) {
             .full => v.tickFull(&self.chip, sink, ti),
             .tables_only => v.tickTablesOnly(&self.chip, sink, ti),
@@ -308,6 +320,14 @@ pub const SwPlayer = struct {
         if (t.cur_fx2 == 0x03) return .full; // portamento row
         if (v.slidevib == 0xFF) return .full; // pending note-FX portamento
         if (t.cur_ifx == 0x3F) return .full; // legato
+        // HARDRST leaves the C flag from its dispatch compares (cpy #$03
+        // on CURFX2, then cpy #$3F when the ins column is nonzero), and
+        // nothing on the HR/HRENDER->WFARPTB path touches it — so a WF
+        // hold tick feeds it into WRPITCH's un-normalized adc DETUNER
+        // (+1 freq LSB when the pending row carries an ins small-FX).
+        // Verified against cRSID with a C-flag probe at the shipped
+        // player's $164F (flashitback voice 3, tick-1 holds).
+        v.wr_carry = if (t.cur_ifx != 0) t.cur_ifx >= 0x3F else t.cur_fx2 >= 0x03;
         const insnum = if (t.cur_ifx != 0 and t.cur_ifx < 0x3F) t.cur_ifx else t.cur_ins;
         const upcoming = self.instrument(insnum) orelse return .tables_only;
         if (upcoming.byte(swinst.OFF_CTRL) & mask != 0) {
@@ -505,7 +525,11 @@ pub const SwPlayer = struct {
                 v.arp_scnt = 0xFF;
             },
             0xD => v.detuner = x *% 8, // detune
-            0xE => v.wf_ghost = (v.wf_ghost & 0xF0) | x, // control nibble
+            // $Ex ctrl-nibble: DEAD CODE in the real player — SMALFXE
+            // computes (WFGHOST & $F0) | x into A and rts's without
+            // storing ("rts ;jmp WRITEWF", 3405-3412). Verified: futuco
+            // p$24 uses $E0 and the .sid export's ghost is unchanged.
+            0xE => {},
             0xF => self.chip.reso_nib = x << 4, // resonance
             else => {},
         }

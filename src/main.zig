@@ -152,6 +152,7 @@ pub fn main() !void {
     defer std.process.argsFree(allocator, args);
 
     var mode: Mode = .run;
+    var subtune: u8 = 0; // --subtune N (SWM playback, 0-based)
     var module_path: ?[]const u8 = null;
     var render_path: ?[]const u8 = null;
     var render_seconds: u32 = 600;
@@ -167,6 +168,10 @@ pub fn main() !void {
             if (i + 1 >= args.len) return usageError("--render <out.wav>");
             render_path = args[i + 1];
             mode = .render;
+            i += 1;
+        } else if (std.mem.eql(u8, a, "--subtune")) {
+            if (i + 1 >= args.len) return usageError("--subtune <n> (0-based)");
+            subtune = try std.fmt.parseInt(u8, args[i + 1], 10);
             i += 1;
         } else if (std.mem.eql(u8, a, "--seconds")) {
             if (i + 1 >= args.len) return usageError("--seconds <n>");
@@ -285,7 +290,7 @@ pub fn main() !void {
         },
         .swm_trace => |path| {
             const sm = sw_module orelse return usageError("--swm-trace needs a .swm file");
-            try runSwmTrace(allocator, sm, path, render_seconds);
+            try runSwmTrace(allocator, sm, path, render_seconds, subtune);
         },
         .swi_dump => {
             if (swi_pool.insts.len == 0)
@@ -300,7 +305,7 @@ pub fn main() !void {
         .swi_test => |maybe_wav| try runSwiTest(allocator, maybe_wav, &swi_pool),
         .render => {
             if (sw_module) |sm| {
-                try runRenderSwm(allocator, sm, render_path.?, render_seconds);
+                try runRenderSwm(allocator, sm, render_path.?, render_seconds, subtune);
             } else {
                 const m = module orelse return usageError("--render needs a module file");
                 try runRender(allocator, m, render_path.?, render_seconds);
@@ -316,6 +321,7 @@ fn runRenderSwm(
     sm: *swmod.SwModule,
     path: []const u8,
     max_seconds: u32,
+    subtune: u8,
 ) !void {
     const engine = try allocator.create(sid_eng.SidEngine);
     defer allocator.destroy(engine);
@@ -326,7 +332,7 @@ fn runRenderSwm(
 
     const player = try allocator.create(swplayer.SwPlayer);
     defer allocator.destroy(player);
-    player.* = swplayer.SwPlayer.init(sm, 0);
+    player.* = swplayer.SwPlayer.init(sm, subtune);
     player.playing.store(true, .release);
 
     const rig = try allocator.create(swrig.SidRig);
@@ -400,6 +406,7 @@ fn runSwmTrace(
     sm: *swmod.SwModule,
     path: []const u8,
     seconds: u32,
+    subtune: u8,
 ) !void {
     const TraceEngine = struct {
         out: std.ArrayList(u8) = .{},
@@ -419,14 +426,35 @@ fn runSwmTrace(
 
     const player = try allocator.create(swplayer.SwPlayer);
     defer allocator.destroy(player);
-    player.* = swplayer.SwPlayer.init(sm, 0);
+    player.* = swplayer.SwPlayer.init(sm, subtune);
     player.playing.store(true, .release);
 
     const calls: u32 = seconds * 50 * sm.header.fspeed;
+    // SWM_ROWLOG=1: log row/orderlist transitions (call number + per-track
+    // seqpos/pattern/row) to stderr — maps trace_diff call numbers to
+    // musical events when hunting transport divergences.
+    const rowlog = std.process.hasNonEmptyEnvVar(allocator, "SWM_ROWLOG") catch false;
+    var prev_state: [3][3]u8 = @splat(@splat(0xAA));
     var i: u32 = 0;
     while (i < calls) : (i += 1) {
         te.call = i;
         player.playerCall(&te);
+        if (rowlog) {
+            var state: [3][3]u8 = undefined;
+            for (&player.tracks, 0..) |*t, ti|
+                state[ti] = .{ t.seq_pos, t.cur_ptn, t.row };
+            if (!std.mem.eql(u8, @as([]const u8, @ptrCast(&state)), @as([]const u8, @ptrCast(&prev_state)))) {
+                const v0 = &player.chip.voices[0];
+                const t0 = &player.tracks[0];
+                std.debug.print("rowlog call={d}", .{i});
+                for (state) |s|
+                    std.debug.print("  s{d} p{X:0>2} r{d}", .{ s[0], s[1], s[2] });
+                std.debug.print("  | t0 not={X:0>2} ifx={X:0>2} ins={X:0>2} spd={d}  v0 pwt={X:0>2} pw={X:0>2}{X:0>2}\n", .{
+                    t0.cur_not, t0.cur_ifx, t0.cur_ins, t0.spd_cnt, v0.pwt_pos, v0.pw_hi, v0.pw_lo,
+                });
+                prev_state = state;
+            }
+        }
     }
     try std.fs.cwd().writeFile(.{ .sub_path = path, .data = te.out.items });
     std.debug.print("swm-trace: {d} calls ({d}s, fspeed {d}x), {d} writes -> {s}\n", .{
