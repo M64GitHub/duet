@@ -1,12 +1,13 @@
-//! The player core — IT tick/row state machine, effects, and the mixer.
+//! The player core — IT tick/row state machine, effects, envelopes, NNA,
+//! and the mixer.
 //!
 //! Runs entirely on the audio thread (or the offline --render loop): no
 //! locks, no allocations after init. The UI talks to it through atomics
 //! only (`playing`, `reset_request`, `snapshot`).
 //!
-//! M2 scope: sample-mode playback with the common effect set. Instrument
-//! envelopes / NNA / fadeout are M4; instrument note-maps are honored so
-//! instrument-mode modules play their right samples (without envelopes).
+//! M4 scope: sample-mode + instrument-mode playback. A channel owns a
+//! foreground Voice; NNA moves voices into a background pool where their
+//! envelopes/fadeout keep running (IT's 256-voice model: 64 fg + 192 bg).
 //! Timing structure mirrors schismtracker's csf_process_tick trio
 //! (tick_count / row_count / frame_delay) — see docs/RESEARCH-NOTES.md.
 
@@ -16,6 +17,52 @@ const tables = @import("tables.zig");
 
 const SENTINEL_ROW: u32 = 0xFFFE; // "advance to next order" (schism PROCESS_NEXT_ORDER)
 const MAX_VOL: i32 = 64;
+const BG_VOICES: usize = 192;
+
+// ---------------------------------------------------------------- voice
+
+const EnvState = struct {
+    /// IT increments the position BEFORE evaluating (EnvLoops.it), so the
+    /// pre-first-tick position is intentionally invalid.
+    pos: i32 = -1,
+    enabled: bool = false,
+};
+
+/// One playing sound: a channel's foreground voice, or a background (NNA)
+/// voice whose envelopes/fade keep running after the channel moved on.
+const Voice = struct {
+    active: bool = false,
+    smp: ?*const itf.Sample = null,
+    ins: ?*const itf.Instrument = null,
+    ins_idx: u8 = 0, // 1-based, for duplicate checks
+    note: u8 = 0, // internal 1..120, for duplicate checks
+    nna: u8 = 0, // action if a new note arrives while this voice plays
+    host_chan: u8 = 255,
+    muted: bool = false,
+
+    pos: u64 = 0, // 32.32 fixed
+    reverse: bool = false,
+    keyoff: bool = false,
+    fading: bool = false,
+    fadeout_vol: i32 = 65536,
+    vol: i32 = 64, // note volume 0-64
+    sample_gvl: i32 = 64,
+    ins_gbv: i32 = 128,
+    chan_vol: i32 = 64, // live for fg (mirrored), frozen for bg
+    pan: i32 = 32, // live for fg (mirrored), frozen for bg
+    freq: i32 = 0, // persistent Hz
+    out_freq: i32 = 0, // this tick, after modulation
+
+    env_vol: EnvState = .{},
+    env_pan: EnvState = .{},
+    env_pitch: EnvState = .{},
+
+    // per-tick computed gains (declick ramp targets)
+    tgt_l: f32 = 0,
+    tgt_r: f32 = 0,
+    cur_l: f32 = 0,
+    cur_r: f32 = 0,
+};
 
 // -------------------------------------------------------------- channel
 
@@ -25,21 +72,14 @@ const Channel = struct {
     pan: i32 = 32, // 0-64
     muted: bool = false,
 
-    // current voice (sample mode: channel == voice)
-    smp: ?*const itf.Sample = null,
-    pending_smp: u8 = 0, // 1-based sample number for next trigger
-    playing: bool = false,
-    keyoff: bool = false,
-    pos: u64 = 0, // 32.32 fixed
-    reverse: bool = false, // pingpong direction
-    freq: i32 = 0, // current Hz (persistent, slides land here)
-    out_freq: i32 = 0, // this tick's effective Hz (vib/arp applied)
-    target_freq: i32 = 0, // tone portamento goal
-    c5speed: u32 = 8363,
-    note: u8 = 0, // last real note (internal 1..120)
-    vol: i32 = 64, // 0-64
-    out_vol: i32 = 64, // this tick's effective vol (tremolo/tremor)
-    sample_gvl: i32 = 64,
+    v: Voice = .{}, // foreground voice
+    pending_smp: u8 = 0, // 1-based instrument/sample number for next trigger
+    target_freq: i32 = 0, // tone portamento goal (fg voice)
+    nna_override: u8 = 255, // S73-S76 (255 = none)
+    note_ok: bool = false, // last trigger was a real note (not cut/off/fade)
+
+    // channel-level modulation of the fg voice
+    mod_vol: i32 = 64, // after tremolo/tremor, before envelopes
 
     // row latch
     cell: itf.Cell = .{},
@@ -47,7 +87,8 @@ const Channel = struct {
     toneporta: bool = false, // this row uses G / vol-col g
 
     // effect memories (shared families, per IT)
-    mem_vol_slide: u8 = 0, // Dxy (+ vol column a-d, K, L)
+    mem_vol_slide: u8 = 0, // Dxy, K, L
+    mem_vc_vol: u8 = 0, // vol column a/b/c/d — own memory (VolColMemory.it)
     mem_porta: u8 = 0, // Exx/Fxx (+ Gxx when not compat_gxx, vol-col e/f)
     mem_g: u8 = 0, // Gxx when compat_gxx
     mem_vib_speed: u8 = 0,
@@ -119,6 +160,7 @@ pub const Player = struct {
     patloop_this_row: bool = false,
 
     channels: [64]Channel = @splat(.{}),
+    bg: [BG_VOICES]Voice = @splat(.{}),
 
     pub fn init(mod: *const itf.Module, rate: u32) Player {
         var p = Player{ .mod = mod, .rate = rate };
@@ -311,6 +353,7 @@ pub const Player = struct {
             ch.toneporta = (cell.fx == fxIdx('G') or cell.fx == fxIdx('L') or
                 cell.volcmd == .tone_porta);
 
+            self.latchRowMemories(ch);
             if (!repeat) self.triggerCell(ch);
             self.handleVolCol(ch, true);
             self.handleEffect(ch, true);
@@ -340,12 +383,36 @@ pub const Player = struct {
             // pending SDx trigger
             if (ch.note_delay != 0 and ch.note_delay == self.ticks_since_row) {
                 ch.note_delay = 0;
+                self.latchRowMemories(ch);
                 self.triggerCell(ch);
                 self.handleVolCol(ch, true); // cell's vol applies at trigger
                 continue;
             }
             self.handleVolCol(ch, false);
             self.handleEffect(ch, false);
+        }
+    }
+
+    /// IT initializes effect memories once per row, before effects run.
+    /// Porta family in this exact order (DoubleSlide.it):
+    /// Gxx -> vol-col g -> vol-col e/f -> Exx/Fxx. Vol-col e/f parameters
+    /// are stored as x*4 — that is why e01 ≡ E04 (VolColMemory.it).
+    fn latchRowMemories(self: *Player, ch: *Channel) void {
+        const cell = ch.cell;
+        if (cell.fx == fxIdx('G')) _ = self.gParam(ch, cell.fxparam);
+        if (cell.volcmd == .tone_porta)
+            _ = self.gParam(ch, tables.vc_portamento[@min(cell.volparam, 9)]);
+        if (cell.volcmd == .porta_down or cell.volcmd == .porta_up)
+            _ = self.portaParam(ch, cell.volparam * 4);
+        if (cell.fx == fxIdx('E') or cell.fx == fxIdx('F'))
+            _ = self.portaParam(ch, cell.fxparam);
+        // vol-col a/b/c/d share one memory, separate from Dxy; it latches
+        // even when the slide can't run this row (e.g. speed 1)
+        switch (cell.volcmd) {
+            .fine_vol_up, .fine_vol_down, .vol_slide_up, .vol_slide_down => {
+                if (cell.volparam != 0) ch.mem_vc_vol = cell.volparam;
+            },
+            else => {},
         }
     }
 
@@ -360,83 +427,252 @@ pub const Player = struct {
         return .{ .smp = map.sample, .note = if (map.note < 120) map.note + 1 else note };
     }
 
+    fn instrumentFor(self: *Player, ins_idx: u8) ?*const itf.Instrument {
+        if (!self.mod.flags.instruments) return null;
+        if (ins_idx == 0 or ins_idx > self.mod.instruments.len) return null;
+        return &self.mod.instruments[ins_idx - 1];
+    }
+
+    fn allocBgVoice(self: *Player) *Voice {
+        var quietest: *Voice = &self.bg[0];
+        var quietest_gain: f32 = std.math.floatMax(f32);
+        for (&self.bg) |*v| {
+            if (!v.active) return v;
+            const g = v.tgt_l + v.tgt_r;
+            if (g < quietest_gain) {
+                quietest_gain = g;
+                quietest = v;
+            }
+        }
+        return quietest; // steal the quietest
+    }
+
+    /// Move the channel's foreground voice into the background pool with the
+    /// given action (1 = continue, 2 = note off, 3 = fade).
+    fn moveToBackground(self: *Player, ch: *Channel, action: u8) void {
+        if (!ch.v.active) return;
+        const bgv = self.allocBgVoice();
+        bgv.* = ch.v;
+        bgv.cur_l = ch.v.cur_l; // keep ramp state, no click at the handoff
+        bgv.cur_r = ch.v.cur_r;
+        switch (action) {
+            2 => self.voiceKeyOff(bgv),
+            3 => bgv.fading = true,
+            else => {},
+        }
+    }
+
+    fn voiceKeyOff(self: *Player, v: *Voice) void {
+        _ = self;
+        v.keyoff = true;
+        if (!v.env_vol.enabled) v.fading = true;
+    }
+
+    /// DCT/DCA duplicate check across this channel's voices (fg + bg).
+    fn duplicateCheck(
+        self: *Player,
+        ch: *Channel,
+        chan_idx: u8,
+        ins: *const itf.Instrument,
+        ins_idx: u8,
+        note: u8,
+        smp_idx: u8,
+    ) void {
+        if (ins.dct == 0) return;
+        // DCT sample matches by the resolved sample
+        const target_smp: ?*const itf.Sample =
+            if (smp_idx != 0 and smp_idx <= self.mod.samples.len)
+                &self.mod.samples[smp_idx - 1]
+            else
+                null;
+
+        if (ch.v.active and self.dctHit(&ch.v, ins.dct, ins_idx, note, target_smp))
+            self.applyDca(&ch.v, ins.dca);
+        for (&self.bg) |*v| {
+            if (!v.active or v.host_chan != chan_idx) continue;
+            if (self.dctHit(v, ins.dct, ins_idx, note, target_smp))
+                self.applyDca(v, ins.dca);
+        }
+    }
+
+    fn dctHit(self: *Player, v: *const Voice, dct: u8, ins_idx: u8, note: u8, target_smp: ?*const itf.Sample) bool {
+        _ = self;
+        return switch (dct) {
+            1 => v.ins_idx == ins_idx and v.note == note, // note
+            2 => target_smp != null and v.smp == target_smp, // sample
+            3 => v.ins_idx == ins_idx, // instrument
+            else => false,
+        };
+    }
+
+    fn applyDca(self: *Player, v: *Voice, dca: u8) void {
+        switch (dca) {
+            0 => v.active = false, // cut
+            1 => self.voiceKeyOff(v), // off
+            2 => v.fading = true, // fade
+            else => {},
+        }
+    }
+
     fn triggerCell(self: *Player, ch: *Channel) void {
         const cell = ch.cell;
+        const chan_idx: u8 = @intCast((@intFromPtr(ch) - @intFromPtr(&self.channels[0])) / @sizeOf(Channel));
 
-        // instrument column: remember sample, reset volume
+        // instrument column: remember instrument, reset volume
         if (cell.ins != 0) {
             ch.pending_smp = cell.ins;
-            const mapped = self.sampleForNote(cell.ins, if (cell.note >= 1 and cell.note <= 120) cell.note else ch.note);
+            const mapped = self.sampleForNote(cell.ins, if (cell.note >= 1 and cell.note <= 120) cell.note else ch.v.note);
             if (mapped.smp != 0 and mapped.smp <= self.mod.samples.len) {
                 const smp = &self.mod.samples[mapped.smp - 1];
-                ch.vol = smp.vol;
-                ch.sample_gvl = smp.global_vol;
+                ch.v.vol = smp.vol;
             }
         }
 
         switch (cell.note) {
-            0 => {},
-            itf.NOTE_OFF, itf.NOTE_FADE => {
-                // M2 sample mode: release sustain; no sustain -> stop
-                ch.keyoff = true;
-                if (ch.smp) |s| {
-                    if (!s.flags.sustain) ch.playing = false;
-                } else ch.playing = false;
-                return;
+            0 => {
+                // instrument/sample number without a note retriggers the
+                // previous note — unless it ended by cut/off/fade
+                // (OffsetWithInstr.it; the test module is sample mode)
+                if (cell.ins != 0 and ch.note_ok and
+                    ch.v.note >= 1 and ch.v.note <= 120)
+                {
+                    self.noteOn(ch, ch.v.note, cell.ins);
+                }
+            },
+            itf.NOTE_OFF => {
+                ch.note_ok = false;
+                if (self.mod.flags.instruments) {
+                    self.voiceKeyOff(&ch.v);
+                } else {
+                    ch.v.keyoff = true;
+                    if (ch.v.smp) |s| {
+                        if (!s.flags.sustain) ch.v.active = false;
+                    } else ch.v.active = false;
+                }
+            },
+            itf.NOTE_FADE => {
+                ch.note_ok = false;
+                if (self.mod.flags.instruments) {
+                    ch.v.keyoff = true;
+                    ch.v.fading = true;
+                } else {
+                    // no instrument = no fadeout concept: ~~~ cuts (IT sample mode)
+                    ch.v.active = false;
+                }
             },
             itf.NOTE_CUT => {
-                ch.playing = false;
-                ch.vol = 0;
-                return;
+                ch.note_ok = false;
+                ch.v.active = false;
+                ch.v.vol = 0;
             },
             else => {
-                const ins = if (cell.ins != 0) cell.ins else ch.pending_smp;
-                const mapped = self.sampleForNote(ins, cell.note);
-                if (mapped.smp == 0 or mapped.smp > self.mod.samples.len) {
-                    ch.playing = false;
-                    return;
-                }
-                const smp = &self.mod.samples[mapped.smp - 1];
-                if (smp.length == 0) {
-                    ch.playing = false;
-                    return;
-                }
-                ch.note = mapped.note;
-                const freq = frequencyFromNote(mapped.note, smp.c5speed);
-
-                if (ch.toneporta and ch.playing and ch.smp == smp) {
-                    ch.target_freq = freq; // glide, no retrigger
-                    return;
-                }
-
-                ch.smp = smp;
-                ch.c5speed = smp.c5speed;
-                ch.sample_gvl = smp.global_vol;
-                ch.freq = freq;
-                ch.target_freq = freq;
-                ch.playing = true;
-                ch.keyoff = false;
-                ch.reverse = false;
-                ch.vib_pos = 0;
-                ch.trem_pos = 0;
-                ch.tremor_count = 0;
-                ch.tremor_on = true;
-                ch.retrig_count = 0;
-
-                // start position (Oxx handled here so it applies to the trigger)
-                var start: u64 = 0;
-                if (cell.fx == fxIdx('O')) {
-                    const p = if (cell.fxparam != 0) cell.fxparam else ch.mem_offset;
-                    if (cell.fxparam != 0) ch.mem_offset = cell.fxparam;
-                    start = (@as(u64, p) << 8) + ch.high_offset;
-                    if (start >= smp.length) start = 0; // VERIFY: oldfx clamp variant
-                }
-                ch.pos = start << 32;
-
-                if (smp.default_pan & 128 != 0) ch.pan = @min(@as(i32, smp.default_pan & 127), 64);
-                if (cell.ins != 0) ch.vol = smp.vol;
+                const ins_idx = if (cell.ins != 0) cell.ins else ch.pending_smp;
+                self.noteOn(ch, cell.note, ins_idx);
             },
         }
+        _ = chan_idx;
+    }
+
+    fn noteOn(self: *Player, ch: *Channel, note_in: u8, ins_idx: u8) void {
+        const cell = ch.cell;
+        const chan_idx: u8 = @intCast((@intFromPtr(ch) - @intFromPtr(&self.channels[0])) / @sizeOf(Channel));
+
+        const mapped = self.sampleForNote(ins_idx, note_in);
+        if (mapped.smp == 0 or mapped.smp > self.mod.samples.len) {
+            ch.v.active = false;
+            return;
+        }
+        const smp = &self.mod.samples[mapped.smp - 1];
+        if (smp.length == 0) {
+            ch.v.active = false;
+            return;
+        }
+        const inst = self.instrumentFor(ins_idx);
+        const freq = frequencyFromNote(mapped.note, smp.c5speed);
+
+        if (ch.toneporta and ch.v.active and ch.v.smp == smp) {
+            ch.target_freq = freq; // glide, no retrigger
+            ch.v.note = mapped.note;
+            ch.note_ok = true;
+            return;
+        }
+
+        // ---- NNA: what happens to the currently playing voice
+        if (self.mod.flags.instruments and ch.v.active) {
+            if (inst) |ip| self.duplicateCheck(ch, chan_idx, ip, ins_idx, mapped.note, mapped.smp);
+            if (ch.v.active) {
+                const nna = if (ch.nna_override != 255) ch.nna_override else ch.v.nna;
+                if (nna != 0) self.moveToBackground(ch, nna);
+            }
+        }
+        ch.nna_override = 255;
+
+        // envelope carry: keep positions from the previous voice
+        const old_env_vol = ch.v.env_vol;
+        const old_env_pan = ch.v.env_pan;
+        const old_env_pitch = ch.v.env_pitch;
+        const was_active = ch.v.active;
+        const old_ramp_l = ch.v.cur_l;
+        const old_ramp_r = ch.v.cur_r;
+
+        const keep_vol = ch.v.vol; // possibly set by the ins column already
+        ch.v = .{};
+        ch.v.active = true;
+        ch.v.smp = smp;
+        ch.v.ins = inst;
+        ch.v.ins_idx = ins_idx;
+        ch.v.note = mapped.note;
+        ch.v.host_chan = chan_idx;
+        ch.v.muted = ch.muted;
+        ch.v.vol = if (cell.ins != 0) smp.vol else keep_vol;
+        ch.v.sample_gvl = smp.global_vol;
+        ch.v.freq = freq;
+        ch.v.cur_l = old_ramp_l; // ramp from the old gain, no click
+        ch.v.cur_r = old_ramp_r;
+        ch.target_freq = freq;
+        ch.note_ok = true;
+
+        if (inst) |ip| {
+            ch.v.nna = ip.nna;
+            ch.v.ins_gbv = ip.global_vol;
+            ch.v.env_vol.enabled = ip.vol_env.on;
+            ch.v.env_pan.enabled = ip.pan_env.on;
+            ch.v.env_pitch.enabled = ip.pitch_env.on and !ip.pitch_env.filter;
+            if (was_active) {
+                if (ip.vol_env.carry) ch.v.env_vol.pos = old_env_vol.pos;
+                if (ip.pan_env.carry) ch.v.env_pan.pos = old_env_pan.pos;
+                if (ip.pitch_env.carry) ch.v.env_pitch.pos = old_env_pitch.pos;
+            }
+            // instrument default pan (bit7 CLEAR = use)
+            if (ip.default_pan & 0x80 == 0) ch.pan = @min(@as(i32, ip.default_pan & 127), 64);
+        }
+
+        ch.vib_pos = 0;
+        ch.trem_pos = 0;
+        ch.tremor_count = 0;
+        ch.tremor_on = true;
+        ch.retrig_count = 0;
+
+        // start position (Oxx handled here so it applies to the trigger)
+        var start: u64 = 0;
+        if (cell.fx == fxIdx('O')) {
+            const p = if (cell.fxparam != 0) cell.fxparam else ch.mem_offset;
+            if (cell.fxparam != 0) ch.mem_offset = cell.fxparam;
+            start = (@as(u64, p) << 8) + ch.high_offset;
+            if (start >= smp.length) {
+                if (self.mod.flags.old_effects) {
+                    start = if (smp.length > 0) smp.length - 1 else 0;
+                } else {
+                    // new-effects IT: offset past the end -> note not played
+                    // (OffsetWithInstr.it "should remain silent")
+                    ch.v.active = false;
+                    return;
+                }
+            }
+        }
+        ch.v.pos = start << 32;
+
+        if (smp.default_pan & 128 != 0) ch.pan = @min(@as(i32, smp.default_pan & 127), 64);
     }
 
     // ----------------------------------------------------------- effects
@@ -450,50 +686,38 @@ pub const Player = struct {
         switch (cell.volcmd) {
             .none => {},
             .vol => if (tick0) {
-                ch.vol = @min(@as(i32, cell.volparam), MAX_VOL);
+                ch.v.vol = @min(@as(i32, cell.volparam), MAX_VOL);
             },
             .pan => if (tick0) {
                 ch.pan = @min(@as(i32, cell.volparam), 64);
             },
+            // memories latched at row start (latchRowMemories)
             .fine_vol_up => if (tick0) {
-                const p = self.volParamShared(ch, cell.volparam);
-                ch.vol = @min(ch.vol + p, MAX_VOL);
+                ch.v.vol = @min(ch.v.vol + @as(i32, ch.mem_vc_vol), MAX_VOL);
             },
             .fine_vol_down => if (tick0) {
-                const p = self.volParamShared(ch, cell.volparam);
-                ch.vol = @max(ch.vol - p, 0);
+                ch.v.vol = @max(ch.v.vol - @as(i32, ch.mem_vc_vol), 0);
             },
             .vol_slide_up => if (!tick0) {
-                const p = self.volParamShared(ch, cell.volparam);
-                ch.vol = @min(ch.vol + p, MAX_VOL);
+                ch.v.vol = @min(ch.v.vol + @as(i32, ch.mem_vc_vol), MAX_VOL);
             },
             .vol_slide_down => if (!tick0) {
-                const p = self.volParamShared(ch, cell.volparam);
-                ch.vol = @max(ch.vol - p, 0);
+                ch.v.vol = @max(ch.v.vol - @as(i32, ch.mem_vc_vol), 0);
             },
             .porta_down => if (!tick0) {
-                const p: i32 = @as(i32, self.portaParam(ch, cell.volparam)) * 4;
-                self.freqSlide(ch, -p, false);
+                self.freqSlide(ch, -@as(i32, ch.mem_porta) * 4);
             },
             .porta_up => if (!tick0) {
-                const p: i32 = @as(i32, self.portaParam(ch, cell.volparam)) * 4;
-                self.freqSlide(ch, p, false);
+                self.freqSlide(ch, @as(i32, ch.mem_porta) * 4);
             },
             .tone_porta => if (!tick0) {
-                const rate = tables.vc_portamento[@min(cell.volparam, 9)];
-                self.doTonePorta(ch, self.gParam(ch, rate));
+                self.doTonePorta(ch, self.gParam(ch, 0));
             },
             .vibrato => {
                 if (cell.volparam != 0) ch.mem_vib_depth = cell.volparam * 4;
                 self.doVibrato(ch, tick0);
             },
         }
-    }
-
-    fn volParamShared(self: *Player, ch: *Channel, p: u8) i32 {
-        _ = self;
-        if (p != 0) ch.mem_vol_slide = p;
-        return ch.mem_vol_slide;
     }
 
     fn portaParam(self: *Player, ch: *Channel, p: u8) u8 {
@@ -532,12 +756,11 @@ pub const Player = struct {
                 self.pending_break = param;
             },
             fxIdx('D') => self.volSlide(ch, param, tick0),
-            fxIdx('E') => self.portaEffect(ch, param, tick0, false),
-            fxIdx('F') => self.portaEffect(ch, param, tick0, true),
+            fxIdx('E') => self.portaEffect(ch, tick0, false),
+            fxIdx('F') => self.portaEffect(ch, tick0, true),
             fxIdx('G') => if (!tick0) {
-                self.doTonePorta(ch, self.gParam(ch, param));
-            } else {
-                _ = self.gParam(ch, param); // latch memory on tick0
+                // memory latched in row order by latchPortaMemories
+                self.doTonePorta(ch, self.gParam(ch, 0));
             },
             fxIdx('H'), fxIdx('U') => {
                 if (x != 0) ch.mem_vib_speed = @intCast(x);
@@ -614,6 +837,25 @@ pub const Player = struct {
                 self.frame_delay += y;
                 self.tick_count += y;
             },
+            0x7 => if (tick0) { // past-note actions & envelope switches
+                const chan_idx: u8 = @intCast((@intFromPtr(ch) - @intFromPtr(&self.channels[0])) / @sizeOf(Channel));
+                switch (y) {
+                    0 => self.pastNote(chan_idx, 0), // cut
+                    1 => self.pastNote(chan_idx, 1), // off
+                    2 => self.pastNote(chan_idx, 2), // fade
+                    3 => ch.nna_override = 0, // NNA cut
+                    4 => ch.nna_override = 1, // NNA continue
+                    5 => ch.nna_override = 2, // NNA off
+                    6 => ch.nna_override = 3, // NNA fade
+                    7 => ch.v.env_vol.enabled = false, // S77
+                    8 => ch.v.env_vol.enabled = if (ch.v.ins) |ip| ip.vol_env.on else false,
+                    9 => ch.v.env_pan.enabled = false,
+                    0xA => ch.v.env_pan.enabled = if (ch.v.ins) |ip| ip.pan_env.on else false,
+                    0xB => ch.v.env_pitch.enabled = false,
+                    0xC => ch.v.env_pitch.enabled = if (ch.v.ins) |ip| ip.pitch_env.on and !ip.pitch_env.filter else false,
+                    else => {},
+                }
+            },
             0x8 => if (tick0) { // pan 0-15 -> 0-64
                 ch.pan = @divTrunc(@as(i32, y) * 64 + 7, 15);
             },
@@ -639,13 +881,25 @@ pub const Player = struct {
                 }
             },
             0xC => if (!tick0 and self.ticks_since_row == y) { // note cut
-                ch.vol = 0;
+                ch.v.vol = 0;
             },
             // 0xD note delay is handled in processRowEffects
             0xE => if (tick0) { // pattern delay (first channel wins)
                 if (self.row_count == 0) self.row_count = @as(i32, y) + 1;
             },
             else => {},
+        }
+    }
+
+    fn pastNote(self: *Player, chan_idx: u8, action: u8) void {
+        for (&self.bg) |*v| {
+            if (!v.active or v.host_chan != chan_idx) continue;
+            switch (action) {
+                0 => v.active = false,
+                1 => self.voiceKeyOff(v),
+                2 => v.fading = true,
+                else => {},
+            }
         }
     }
 
@@ -663,7 +917,7 @@ pub const Player = struct {
     fn volSlide(self: *Player, ch: *Channel, param: u8, tick0: bool) void {
         _ = self;
         const s = volSlideAmount(&ch.mem_vol_slide, param);
-        if (s.fine == tick0) ch.vol = std.math.clamp(ch.vol + s.delta, 0, MAX_VOL);
+        if (s.fine == tick0) ch.v.vol = std.math.clamp(ch.v.vol + s.delta, 0, MAX_VOL);
     }
 
     fn chanVolSlide(self: *Player, ch: *Channel, param: u8, tick0: bool) void {
@@ -684,31 +938,32 @@ pub const Player = struct {
         if (s.fine == tick0) self.global_vol = std.math.clamp(self.global_vol + s.delta, 0, 128);
     }
 
-    fn portaEffect(self: *Player, ch: *Channel, param: u8, tick0: bool, up: bool) void {
-        const p = self.portaParam(ch, param);
+    fn portaEffect(self: *Player, ch: *Channel, tick0: bool, up: bool) void {
+        // memory latched in row order by latchPortaMemories
+        const p = ch.mem_porta;
         const sign: i32 = if (up) 1 else -1;
         switch (p >> 4) {
             0xF => { // fine: x*4 once, on tick0
-                if (tick0) self.freqSlide(ch, sign * @as(i32, p & 0xF) * 4, true);
+                if (tick0) self.freqSlide(ch, sign * @as(i32, p & 0xF) * 4);
             },
             0xE => { // extra fine: x*1 once, on tick0
-                if (tick0) self.freqSlide(ch, sign * @as(i32, p & 0xF), true);
+                if (tick0) self.freqSlide(ch, sign * @as(i32, p & 0xF));
             },
             else => {
-                if (!tick0) self.freqSlide(ch, sign * @as(i32, p) * 4, false);
+                if (!tick0) self.freqSlide(ch, sign * @as(i32, p) * 4);
             },
         }
     }
 
     fn doTonePorta(self: *Player, ch: *Channel, rate: u8) void {
-        if (!ch.playing or ch.target_freq == 0 or rate == 0) return;
+        if (!ch.v.active or ch.target_freq == 0 or rate == 0) return;
         const step: i32 = @as(i32, rate) * 4;
-        if (ch.freq < ch.target_freq) {
-            self.freqSlide(ch, step, false);
-            if (ch.freq > ch.target_freq) ch.freq = ch.target_freq;
-        } else if (ch.freq > ch.target_freq) {
-            self.freqSlide(ch, -step, false);
-            if (ch.freq < ch.target_freq) ch.freq = ch.target_freq;
+        if (ch.v.freq < ch.target_freq) {
+            self.freqSlide(ch, step);
+            if (ch.v.freq > ch.target_freq) ch.v.freq = ch.target_freq;
+        } else if (ch.v.freq > ch.target_freq) {
+            self.freqSlide(ch, -step);
+            if (ch.v.freq < ch.target_freq) ch.v.freq = ch.target_freq;
         }
     }
 
@@ -748,28 +1003,28 @@ pub const Player = struct {
         ch.retrig_count += 1;
         if (ch.retrig_count >= y) {
             ch.retrig_count = 0;
-            ch.pos = 0;
-            ch.reverse = false;
-            ch.playing = ch.smp != null;
-            ch.vol = switch (x) {
-                0, 8 => ch.vol,
-                1 => ch.vol - 1,
-                2 => ch.vol - 2,
-                3 => ch.vol - 4,
-                4 => ch.vol - 8,
-                5 => ch.vol - 16,
-                6 => @divTrunc(ch.vol * 2, 3),
-                7 => ch.vol >> 1,
-                9 => ch.vol + 1,
-                0xA => ch.vol + 2,
-                0xB => ch.vol + 4,
-                0xC => ch.vol + 8,
-                0xD => ch.vol + 16,
-                0xE => @divTrunc(ch.vol * 3, 2),
-                0xF => ch.vol << 1,
-                else => ch.vol,
+            ch.v.pos = 0;
+            ch.v.reverse = false;
+            ch.v.active = ch.v.smp != null;
+            ch.v.vol = switch (x) {
+                0, 8 => ch.v.vol,
+                1 => ch.v.vol - 1,
+                2 => ch.v.vol - 2,
+                3 => ch.v.vol - 4,
+                4 => ch.v.vol - 8,
+                5 => ch.v.vol - 16,
+                6 => @divTrunc(ch.v.vol * 2, 3),
+                7 => ch.v.vol >> 1,
+                9 => ch.v.vol + 1,
+                0xA => ch.v.vol + 2,
+                0xB => ch.v.vol + 4,
+                0xC => ch.v.vol + 8,
+                0xD => ch.v.vol + 16,
+                0xE => @divTrunc(ch.v.vol * 3, 2),
+                0xF => ch.v.vol << 1,
+                else => ch.v.vol,
             };
-            ch.vol = std.math.clamp(ch.vol, 0, MAX_VOL);
+            ch.v.vol = std.math.clamp(ch.v.vol, 0, MAX_VOL);
         }
     }
 
@@ -787,18 +1042,151 @@ pub const Player = struct {
 
     // -------------------------------------------------- frequency helpers
 
-    fn freqSlide(self: *Player, ch: *Channel, slide: i32, fine: bool) void {
-        _ = fine;
-        ch.freq = slideFreq(self.mod.flags.linear_slides, ch.freq, slide);
+    fn freqSlide(self: *Player, ch: *Channel, slide: i32) void {
+        const nf = slideFreq(self.mod.flags.linear_slides, ch.v.freq, slide);
+        // IT cuts notes whose frequency slides out of range (DoubleSlide.it:
+        // "the last few rows should stay silent")
+        if (nf >= FREQ_CUT_HI or nf <= FREQ_CUT_LO) {
+            ch.v.active = false;
+            return;
+        }
+        ch.v.freq = nf;
+    }
+
+    const FREQ_CUT_HI: i32 = 1 << 30; // ~1 GHz: far past audio, IT would overflow
+    const FREQ_CUT_LO: i32 = 1; // slid down to nothing
+
+    // ---------------------------------------------------------- envelopes
+
+    fn envEval(env: *const itf.Envelope, pos: i32) i32 {
+        const last: usize = env.nodes - 1;
+        if (pos <= 0) return env.points[0].value;
+        if (pos >= env.points[last].tick) return env.points[last].value;
+        var i: usize = 0;
+        while (i < last and @as(i32, env.points[i + 1].tick) <= pos) : (i += 1) {}
+        const t0: i32 = env.points[i].tick;
+        const t1: i32 = env.points[i + 1].tick;
+        const v0: i32 = env.points[i].value;
+        const v1: i32 = env.points[i + 1].value;
+        if (t1 <= t0) return v0;
+        return v0 + @divTrunc((v1 - v0) * (pos - t0), t1 - t0);
+    }
+
+    const EnvResult = struct { value: i32, ended: bool };
+
+    /// One envelope tick, IT-style: increment BEFORE evaluating (EnvLoops.it),
+    /// sustain loop while held, normal loop otherwise — except that a released
+    /// sustain point sitting exactly on the loop end stops the loop.
+    fn envTick(env: *const itf.Envelope, st: *EnvState, keyoff: bool) EnvResult {
+        st.pos += 1;
+        const last_tick: i32 = env.points[env.nodes - 1].tick;
+        var holding = false;
+        if (env.sustain and !keyoff) {
+            const se: i32 = env.points[env.sus_end].tick;
+            if (st.pos > se) st.pos = env.points[env.sus_begin].tick;
+            holding = true;
+        } else if (env.loop) {
+            const sus_on_loop_end = env.sustain and keyoff and
+                env.points[env.sus_end].tick == env.points[env.loop_end].tick;
+            if (!sus_on_loop_end) {
+                const le: i32 = env.points[env.loop_end].tick;
+                if (st.pos > le) st.pos = env.points[env.loop_begin].tick;
+                holding = true;
+            }
+        }
+        if (st.pos > last_tick) st.pos = last_tick;
+        return .{
+            .value = envEval(env, st.pos),
+            .ended = !holding and st.pos >= last_tick,
+        };
+    }
+
+    /// Per-tick envelope/fade processing + final gain computation for one
+    /// voice. `pan`/`chan_vol`/`note_vol` come live from the channel for fg
+    /// voices, frozen from the voice itself for bg voices.
+    fn voiceTick(self: *Player, v: *Voice, note_vol: i32, chan_vol: i32, pan_in: i32) void {
+        if (!v.active) return;
+
+        var env_vol: i32 = 64;
+        var pan = pan_in;
+
+        if (v.ins) |ip| {
+            if (v.env_vol.enabled) {
+                const r = envTick(&ip.vol_env, &v.env_vol, v.keyoff);
+                env_vol = std.math.clamp(r.value, 0, 64);
+                if (r.ended) {
+                    v.fading = true;
+                    // envelope ended at zero -> voice is done
+                    if (env_vol == 0) v.active = false;
+                }
+            } else if (v.keyoff) {
+                v.fading = true;
+            }
+            if (v.env_pan.enabled) {
+                const r = envTick(&ip.pan_env, &v.env_pan, v.keyoff); // -32..32
+                pan = std.math.clamp(pan + r.value, 0, 64);
+            }
+            if (v.env_pitch.enabled) {
+                const r = envTick(&ip.pitch_env, &v.env_pitch, v.keyoff); // -32..32
+                v.out_freq = slideFreq(self.mod.flags.linear_slides, v.out_freq, r.value * 16);
+            }
+            if (v.fading) {
+                v.fadeout_vol -= @intCast(@min(ip.fadeout << 1, 65536));
+                if (v.fadeout_vol <= 0) {
+                    v.fadeout_vol = 0;
+                    v.active = false;
+                }
+            }
+        } else if (v.fading) {
+            // no instrument (sample mode ~~~): fade at a fixed brisk rate
+            v.fadeout_vol -= 4096;
+            if (v.fadeout_vol <= 0) {
+                v.fadeout_vol = 0;
+                v.active = false;
+            }
+        }
+
+        if (!v.active or v.muted) {
+            v.tgt_l = 0;
+            v.tgt_r = 0;
+            return;
+        }
+
+        const master: f32 = 0.5 *
+            (@as(f32, @floatFromInt(self.global_vol)) / 128.0) *
+            (@as(f32, @floatFromInt(self.mod.mix_vol)) / 128.0);
+        var amp: f32 = @as(f32, @floatFromInt(std.math.clamp(note_vol, 0, 64))) / 64.0;
+        amp *= @as(f32, @floatFromInt(env_vol)) / 64.0;
+        amp *= @as(f32, @floatFromInt(v.fadeout_vol)) / 65536.0;
+        amp *= @as(f32, @floatFromInt(v.sample_gvl)) / 64.0;
+        amp *= @as(f32, @floatFromInt(v.ins_gbv)) / 128.0;
+        amp *= @as(f32, @floatFromInt(std.math.clamp(chan_vol, 0, 64))) / 64.0;
+        amp *= master;
+
+        // pan separation; mono modules (header stereo flag clear) mix center
+        const sep: i32 = self.mod.pan_sep;
+        var p2 = 32 + @divTrunc((pan - 32) * sep, 128);
+        if (!self.mod.flags.stereo) p2 = 32;
+        const fpan: f32 = @as(f32, @floatFromInt(std.math.clamp(p2, 0, 64))) / 64.0;
+        v.tgt_l = amp * (1.0 - fpan);
+        v.tgt_r = amp * fpan;
     }
 
     // -------------------------------------------------- per-tick voice update
 
     fn updateVoices(self: *Player) void {
         for (&self.channels) |*ch| {
-            if (!ch.playing) continue;
+            const v = &ch.v;
+            if (!v.active) {
+                v.tgt_l = 0;
+                v.tgt_r = 0;
+                continue;
+            }
+            v.muted = ch.muted;
+            v.chan_vol = ch.chan_vol;
+            v.pan = ch.pan;
 
-            var f: i64 = ch.freq;
+            var f: i64 = v.freq;
 
             // arpeggio (Jxy): tick % 3 -> +0 / +x / +y semitones
             if (ch.cell.fx == fxIdx('J') and ch.mem_arp != 0) {
@@ -824,83 +1212,96 @@ pub const Player = struct {
                 f = slideFreq(self.mod.flags.linear_slides, @intCast(f), delta);
             }
 
-            ch.out_freq = @intCast(std.math.clamp(f, 1, std.math.maxInt(i32)));
+            v.out_freq = @intCast(std.math.clamp(f, 1, std.math.maxInt(i32)));
 
             // tremolo: temporary volume delta
-            var v: i32 = ch.vol;
+            var nv: i32 = v.vol;
             if (ch.cell.fx == fxIdx('R') and ch.mem_trem != 0) {
                 ch.trem_pos +%= (ch.mem_trem >> 4) *% 4;
                 const raw: i32 = waveValue(ch, ch.trem_waveform, ch.trem_pos);
-                v += @divTrunc(raw * @as(i32, ch.mem_trem & 0xF), 32);
+                nv += @divTrunc(raw * @as(i32, ch.mem_trem & 0xF), 32);
             }
             // tremor gate
-            if (ch.cell.fx == fxIdx('I') and !ch.tremor_on) v = 0;
-            ch.out_vol = std.math.clamp(v, 0, MAX_VOL);
+            if (ch.cell.fx == fxIdx('I') and !ch.tremor_on) nv = 0;
+            ch.mod_vol = std.math.clamp(nv, 0, MAX_VOL);
+
+            self.voiceTick(v, ch.mod_vol, ch.chan_vol, ch.pan);
+        }
+
+        for (&self.bg) |*v| {
+            if (!v.active) continue;
+            v.out_freq = v.freq;
+            self.voiceTick(v, v.vol, v.chan_vol, v.pan);
         }
     }
 
     // ------------------------------------------------------------- mixing
 
     fn mixSpan(self: *Player, out: []f32) void {
+        for (&self.channels) |*ch| self.mixVoice(&ch.v, out);
+        for (&self.bg) |*v| self.mixVoice(v, out);
+    }
+
+    fn mixVoice(self: *Player, v: *Voice, out: []f32) void {
+        if (!v.active) return;
+        const smp = v.smp orelse return;
+        if (smp.data.len == 0) return;
         const frames = out.len / 2;
-        const master: f32 = 0.5 *
-            (@as(f32, @floatFromInt(self.global_vol)) / 128.0) *
-            (@as(f32, @floatFromInt(self.mod.mix_vol)) / 128.0);
 
-        for (&self.channels) |*ch| {
-            if (!ch.playing or ch.muted) continue;
-            const smp = ch.smp orelse continue;
-            if (smp.data.len == 0) continue;
-
-            const vol: f32 = @as(f32, @floatFromInt(ch.out_vol)) / 64.0 *
-                @as(f32, @floatFromInt(ch.sample_gvl)) / 64.0 *
-                @as(f32, @floatFromInt(ch.chan_vol)) / 64.0 * master;
-            if (vol <= 0.0) {
-                // still need to advance position
-                self.advanceOnly(ch, frames);
-                continue;
-            }
-            // pan separation
-            var pan = ch.pan;
-            const sep: i32 = self.mod.pan_sep;
-            pan = 32 + @divTrunc((pan - 32) * sep, 128);
-            const fpan: f32 = @as(f32, @floatFromInt(std.math.clamp(pan, 0, 64))) / 64.0;
-            const lvol = vol * (1.0 - fpan);
-            const rvol = vol * fpan;
-
-            const inc: u64 = (@as(u64, @intCast(ch.out_freq)) << 32) / self.rate;
-            const nch = smp.channels;
-
-            var i: usize = 0;
-            while (i < frames) : (i += 1) {
-                const idx: usize = @min(@as(usize, @intCast(ch.pos >> 32)), smp.length - 1);
-                const frac: f32 = @as(f32, @floatFromInt(@as(u32, @truncate(ch.pos)))) /
-                    4294967296.0;
-                const idx2 = self.nextIndex(ch, idx);
-                if (nch == 1) {
-                    const s0: f32 = @floatFromInt(smp.data[idx]);
-                    const s1: f32 = @floatFromInt(smp.data[idx2]);
-                    const s = (s0 + (s1 - s0) * frac) / 32768.0;
-                    out[i * 2] += s * lvol;
-                    out[i * 2 + 1] += s * rvol;
-                } else {
-                    const l0: f32 = @floatFromInt(smp.data[idx * 2]);
-                    const l1: f32 = @floatFromInt(smp.data[idx2 * 2]);
-                    const r0: f32 = @floatFromInt(smp.data[idx * 2 + 1]);
-                    const r1: f32 = @floatFromInt(smp.data[idx2 * 2 + 1]);
-                    out[i * 2] += (l0 + (l1 - l0) * frac) / 32768.0 * lvol;
-                    out[i * 2 + 1] += (r0 + (r1 - r0) * frac) / 32768.0 * rvol;
-                }
-                if (!self.advance(ch, inc)) break;
-            }
+        if (v.tgt_l <= 0.0000001 and v.tgt_r <= 0.0000001 and
+            v.cur_l <= 0.0000001 and v.cur_r <= 0.0000001)
+        {
+            self.advanceOnly(v, frames);
+            return;
         }
+
+        const inc: u64 = (@as(u64, @intCast(@max(v.out_freq, 1))) << 32) / self.rate;
+        const nch = smp.channels;
+
+        // ~1ms declick ramp from the previous gains to this tick's targets
+        const ramp_frames: f32 = @floatFromInt(@max(self.rate / 1000, 1));
+        const dl = (v.tgt_l - v.cur_l) / ramp_frames;
+        const dr = (v.tgt_r - v.cur_r) / ramp_frames;
+        var l = v.cur_l;
+        var r = v.cur_r;
+
+        var i: usize = 0;
+        while (i < frames) : (i += 1) {
+            if (l != v.tgt_l or r != v.tgt_r) {
+                l += dl;
+                r += dr;
+                if ((dl > 0 and l > v.tgt_l) or (dl < 0 and l < v.tgt_l)) l = v.tgt_l;
+                if ((dr > 0 and r > v.tgt_r) or (dr < 0 and r < v.tgt_r)) r = v.tgt_r;
+            }
+            const idx: usize = @min(@as(usize, @intCast(v.pos >> 32)), smp.length - 1);
+            const frac: f32 = @as(f32, @floatFromInt(@as(u32, @truncate(v.pos)))) /
+                4294967296.0;
+            const idx2 = nextIndex(v, idx);
+            if (nch == 1) {
+                const s0: f32 = @floatFromInt(smp.data[idx]);
+                const s1: f32 = @floatFromInt(smp.data[idx2]);
+                const s = (s0 + (s1 - s0) * frac) / 32768.0;
+                out[i * 2] += s * l;
+                out[i * 2 + 1] += s * r;
+            } else {
+                const l0: f32 = @floatFromInt(smp.data[idx * 2]);
+                const l1: f32 = @floatFromInt(smp.data[idx2 * 2]);
+                const r0: f32 = @floatFromInt(smp.data[idx * 2 + 1]);
+                const r1: f32 = @floatFromInt(smp.data[idx2 * 2 + 1]);
+                out[i * 2] += (l0 + (l1 - l0) * frac) / 32768.0 * l;
+                out[i * 2 + 1] += (r0 + (r1 - r0) * frac) / 32768.0 * r;
+            }
+            if (!advance(v, inc)) break;
+        }
+        v.cur_l = l;
+        v.cur_r = r;
     }
 
     const LoopInfo = struct { begin: u64, end: u64, pingpong: bool, active: bool };
 
-    fn activeLoop(ch: *const Channel) LoopInfo {
-        const smp = ch.smp.?;
-        if (smp.flags.sustain and !ch.keyoff) {
+    fn activeLoop(v: *const Voice) LoopInfo {
+        const smp = v.smp.?;
+        if (smp.flags.sustain and !v.keyoff) {
             return .{
                 .begin = smp.sus_begin,
                 .end = smp.sus_end,
@@ -919,61 +1320,59 @@ pub const Player = struct {
         return .{ .begin = 0, .end = smp.length, .pingpong = false, .active = false };
     }
 
-    /// Advance ch.pos by inc (respecting loops). Returns false if the voice ended.
-    fn advance(self: *Player, ch: *Channel, inc: u64) bool {
-        _ = self;
-        const smp = ch.smp.?;
-        const lp = activeLoop(ch);
+    /// Advance v.pos by inc (respecting loops). Returns false if the voice ended.
+    fn advance(v: *Voice, inc: u64) bool {
+        const smp = v.smp.?;
+        const lp = activeLoop(v);
         const end: u64 = lp.end << 32;
         const begin: u64 = lp.begin << 32;
         const total: u64 = @as(u64, smp.length) << 32;
 
-        if (ch.reverse) {
-            if (ch.pos >= begin + inc) {
-                ch.pos -= inc;
+        if (v.reverse) {
+            if (v.pos >= begin + inc) {
+                v.pos -= inc;
             } else {
-                ch.pos = begin + (begin + inc - ch.pos);
-                ch.reverse = false;
-                if (ch.pos >= end) ch.pos = if (end > 0) end - 1 else 0;
+                v.pos = begin + (begin + inc - v.pos);
+                v.reverse = false;
+                if (v.pos >= end) v.pos = if (end > 0) end - 1 else 0;
             }
         } else {
-            ch.pos += inc;
-            if (lp.active and ch.pos >= end) {
+            v.pos += inc;
+            if (lp.active and v.pos >= end) {
                 if (lp.pingpong) {
-                    const over = ch.pos - end;
-                    ch.pos = if (end > over + (1 << 32)) end - over - (1 << 32) else begin;
-                    ch.reverse = true;
-                    if (ch.pos < begin) ch.pos = begin;
+                    const over = v.pos - end;
+                    v.pos = if (end > over + (1 << 32)) end - over - (1 << 32) else begin;
+                    v.reverse = true;
+                    if (v.pos < begin) v.pos = begin;
                 } else {
                     const span = end - begin;
                     if (span == 0) {
-                        ch.playing = false;
+                        v.active = false;
                         return false;
                     }
-                    ch.pos = begin + (ch.pos - end) % span;
+                    v.pos = begin + (v.pos - end) % span;
                 }
-            } else if (ch.pos >= total) {
-                ch.playing = false;
+            } else if (v.pos >= total) {
+                v.active = false;
                 return false;
             }
         }
         return true;
     }
 
-    fn advanceOnly(self: *Player, ch: *Channel, frames: usize) void {
-        if (!ch.playing or ch.out_freq <= 0) return;
-        const inc: u64 = (@as(u64, @intCast(ch.out_freq)) << 32) / self.rate;
+    fn advanceOnly(self: *Player, v: *Voice, frames: usize) void {
+        if (!v.active or v.out_freq <= 0) return;
+        const inc: u64 = (@as(u64, @intCast(v.out_freq)) << 32) / self.rate;
         var i: usize = 0;
         while (i < frames) : (i += 1) {
-            if (!self.advance(ch, inc)) return;
+            if (!advance(v, inc)) return;
         }
     }
 
     /// index of the "next" sample for interpolation, honoring the active loop
-    fn nextIndex(self: *Player, ch: *const Channel, idx: usize) usize {
-        _ = self;
-        const smp = ch.smp.?;
-        const lp = activeLoop(ch);
+    fn nextIndex(v: *const Voice, idx: usize) usize {
+        const smp = v.smp.?;
+        const lp = activeLoop(v);
         if (lp.active) {
             if (idx + 1 >= lp.end)
                 return if (lp.pingpong) idx else @intCast(lp.begin);
