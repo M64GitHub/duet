@@ -830,9 +830,6 @@ fn handlePatternKey(
     quit: *bool,
     player_inst: ?*pl.Player,
     sw_player: ?*swplayer.SwPlayer,
-    rig: *swrig.SidRig,
-    engine: *sid_eng.SidEngine,
-    sid_ok: bool,
 ) void {
     switch (k.type) {
         .Up => st.cursor_row = if (st.cursor_row > 0) st.cursor_row - 1 else 0,
@@ -849,22 +846,6 @@ fn handlePatternKey(
         .End => st.cursor_row = st.n_rows - 1,
         .Char => if (k.sequence.len > 0) switch (k.sequence[0]) {
             'q', 'Q' => quit.* = true,
-            't', 'T' => {
-                st.tone_on = !st.tone_on;
-                audio.setTone(st.tone_on);
-            },
-            'x', 'X' => if (sid_ok) {
-                st.sid_on = !st.sid_on;
-                if (st.sid_on) {
-                    rig.test_player = .{}; // restart the test tune
-                    engine.resetAll(); // safe: engine was disabled
-                    rig.setMode(.sid_test);
-                    engine.enabled.store(true, .release);
-                } else {
-                    rig.setMode(.off);
-                    engine.enabled.store(false, .release);
-                }
-            },
             ' ' => togglePlay(player_inst, sw_player),
             's', 'S' => {
                 if (player_inst) |p| {
@@ -1027,10 +1008,9 @@ fn runTerminal(
         audio.active_player = p;
     }
 
-    // SID rig: one 6581 + the 1x/2x/4x lanes. One dispatcher FrameFn for
-    // both the M5 register test player (X key) and SW instrument jam
-    // (instrument page) — switched by an atomic, so the audio thread
-    // never sees a torn fn pointer.
+    // SID rig: one 6581 + the frame lanes. One dispatcher FrameFn for
+    // jam (instrument page) and SWM song playback — switched by an
+    // atomic, so the audio thread never sees a torn fn pointer.
     const engine = try allocator.create(sid_eng.SidEngine);
     defer allocator.destroy(engine);
     engine.* = sid_eng.SidEngine.init(SAMPLE_RATE);
@@ -1055,9 +1035,7 @@ fn runTerminal(
     }
 
     if (sid_ok) {
-        engine.setLane(0, 50.0);
-        engine.setLane(1, 100.0);
-        engine.setLane(2, 200.0);
+        engine.setLane(0, 50.0); // jam lane
         if (sw_module) |sm| {
             engine.setLane(
                 swrig.LANE_SONG,
@@ -1116,12 +1094,8 @@ fn runTerminal(
             if (ok) {
                 r.jam.pushAllOff();
                 if (r.song != null) return; // stay in .song
-                if (s.sid_on) {
-                    r.setMode(.sid_test);
-                } else {
-                    r.setMode(.off);
-                    e.enabled.store(false, .release);
-                }
+                r.setMode(.off);
+                e.enabled.store(false, .release);
             }
         }
     };
@@ -1167,7 +1141,7 @@ fn runTerminal(
                         else => {},
                     }
                     switch (st.page) {
-                        .pattern => handlePatternKey(&st, k, &quit, player_inst, sw_player, rig, engine, sid_ok),
+                        .pattern => handlePatternKey(&st, k, &quit, player_inst, sw_player),
                         .instruments => handleInsKey(&st, k, player_inst, sw_player, rig, kitty, &jam_hold),
                     }
                 },

@@ -9,10 +9,9 @@ const std = @import("std");
 const eng = @import("engine.zig");
 const swjam = @import("swjam.zig");
 const swplayer = @import("swplayer.zig");
-const testplayer = @import("testplayer.zig");
 
-/// Lane assignments: 0 = 50 Hz (jam + M5 test bass), 1/2 = the M5
-/// 100/200 Hz test lanes, 3 = the SWM song lane at fspeed x 50 Hz.
+/// Lane assignments: 0 = the 50 Hz jam lane, 3 = the SWM song lane at
+/// fspeed x 50 Hz (lanes 1/2 are free; --sid-test configures its own).
 pub const LANE_JAM: usize = 0;
 pub const LANE_SONG: usize = 3;
 
@@ -59,10 +58,9 @@ pub const ScriptPlayer = struct {
 
 /// The one engine FrameFn for the whole app.
 pub const SidRig = struct {
-    pub const Mode = enum(u8) { off = 0, sid_test = 1, jam = 2, song = 3 };
+    pub const Mode = enum(u8) { off = 0, jam = 2, song = 3 };
 
     mode: std.atomic.Value(u8) = std.atomic.Value(u8).init(0),
-    test_player: testplayer.TestPlayer = .{},
     jam: swjam.SwJam = .{},
     /// Set before audio starts (never swapped while running).
     song: ?*swplayer.SwPlayer = null,
@@ -78,7 +76,6 @@ pub const SidRig = struct {
         const self: *SidRig = @ptrCast(@alignCast(ctx));
         switch (self.getMode()) {
             .off => {},
-            .sid_test => testplayer.TestPlayer.frameFn(&self.test_player, e, lane),
             .jam => if (lane == LANE_JAM) self.jam.frame(e),
             .song => {
                 // song lane drives the transport; the 50 Hz lane keeps
