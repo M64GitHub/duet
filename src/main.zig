@@ -153,6 +153,10 @@ pub fn main() !void {
 
     var mode: Mode = .run;
     var subtune: u8 = 0; // --subtune N (SWM playback, 0-based)
+    // --sid-model override; per-mode defaults otherwise (SW content =
+    // 8580, SID-Wizard's home chip; --sid-test stays 6581 = the M5
+    // regression numbers).
+    var sid_model: ?sid_eng.Model = null;
     var module_path: ?[]const u8 = null;
     var render_path: ?[]const u8 = null;
     var render_seconds: u32 = 600;
@@ -172,6 +176,16 @@ pub fn main() !void {
         } else if (std.mem.eql(u8, a, "--subtune")) {
             if (i + 1 >= args.len) return usageError("--subtune <n> (0-based)");
             subtune = try std.fmt.parseInt(u8, args[i + 1], 10);
+            i += 1;
+        } else if (std.mem.eql(u8, a, "--sid-model")) {
+            if (i + 1 >= args.len) return usageError("--sid-model <6581|8580>");
+            const m = args[i + 1];
+            sid_model = if (std.mem.eql(u8, m, "6581"))
+                .mos6581
+            else if (std.mem.eql(u8, m, "8580"))
+                .mos8580
+            else
+                return usageError("--sid-model <6581|8580>");
             i += 1;
         } else if (std.mem.eql(u8, a, "--seconds")) {
             if (i + 1 >= args.len) return usageError("--seconds <n>");
@@ -301,17 +315,17 @@ pub fn main() !void {
             }
         },
         .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, &swi_pool, start_page),
-        .sid_test => |maybe_wav| try runSidTest(allocator, maybe_wav),
-        .swi_test => |maybe_wav| try runSwiTest(allocator, maybe_wav, &swi_pool),
+        .sid_test => |maybe_wav| try runSidTest(allocator, maybe_wav, sid_model orelse .mos6581),
+        .swi_test => |maybe_wav| try runSwiTest(allocator, maybe_wav, &swi_pool, sid_model orelse .mos8580),
         .render => {
             if (sw_module) |sm| {
-                try runRenderSwm(allocator, sm, render_path.?, render_seconds, subtune);
+                try runRenderSwm(allocator, sm, render_path.?, render_seconds, subtune, sid_model orelse .mos8580);
             } else {
                 const m = module orelse return usageError("--render needs a module file");
                 try runRender(allocator, m, render_path.?, render_seconds);
             }
         },
-        .run => try runTerminal(allocator, module, sw_module, module_path, &swi_pool, start_page),
+        .run => try runTerminal(allocator, module, sw_module, module_path, &swi_pool, start_page, sid_model orelse .mos8580),
     }
 }
 
@@ -322,12 +336,13 @@ fn runRenderSwm(
     path: []const u8,
     max_seconds: u32,
     subtune: u8,
+    model: sid_eng.Model,
 ) !void {
     const engine = try allocator.create(sid_eng.SidEngine);
     defer allocator.destroy(engine);
     engine.* = sid_eng.SidEngine.init(SAMPLE_RATE);
     defer engine.deinit();
-    _ = try engine.addSid(.mos6581, .interpolate);
+    _ = try engine.addSid(model, .interpolate);
     engine.setLane(swrig.LANE_SONG, 50.0 * @as(f64, @floatFromInt(sm.header.fspeed)));
 
     const player = try allocator.create(swplayer.SwPlayer);
@@ -652,6 +667,7 @@ fn runSwiTest(
     allocator: std.mem.Allocator,
     maybe_wav: ?[]const u8,
     swi_pool: *const SwiPool,
+    model: sid_eng.Model,
 ) !void {
     if (swi_pool.insts.len == 0)
         return usageError("--swi-test needs .swi files (args or --swi-dir)");
@@ -660,7 +676,7 @@ fn runSwiTest(
     defer allocator.destroy(engine);
     engine.* = sid_eng.SidEngine.init(SAMPLE_RATE);
     defer engine.deinit();
-    _ = try engine.addSid(.mos6581, .interpolate);
+    _ = try engine.addSid(model, .interpolate);
     engine.setLane(0, 50.0);
 
     const sp = try allocator.create(swrig.ScriptPlayer);
@@ -727,12 +743,12 @@ fn runSwiTest(
 /// M5 smoke test: reSID + the multispeed frame lanes (50/100/200 Hz),
 /// driven by the hardcoded register test player. With a wav path it runs
 /// headless; without, it plays 6 seconds on the audio device.
-fn runSidTest(allocator: std.mem.Allocator, maybe_wav: ?[]const u8) !void {
+fn runSidTest(allocator: std.mem.Allocator, maybe_wav: ?[]const u8, model: sid_eng.Model) !void {
     const engine = try allocator.create(sid_eng.SidEngine);
     defer allocator.destroy(engine);
     engine.* = sid_eng.SidEngine.init(SAMPLE_RATE);
     defer engine.deinit();
-    _ = try engine.addSid(.mos6581, .interpolate);
+    _ = try engine.addSid(model, .interpolate);
     engine.setLane(0, 50.0);
     engine.setLane(1, 100.0);
     engine.setLane(2, 200.0);
@@ -981,6 +997,7 @@ fn runTerminal(
     module_path: ?[]const u8,
     swi_pool: *const SwiPool,
     start_page: hud.Page,
+    model: sid_eng.Model,
 ) !void {
     const term = try movy.terminal.getSize();
     if (term.width < MIN_COLS or term.height < MIN_ROWS) {
@@ -1036,7 +1053,8 @@ fn runTerminal(
         audio.active_player = p;
     }
 
-    // SID rig: one 6581 + the frame lanes. One dispatcher FrameFn for
+    // SID rig: one SID (8580 default for SW content, --sid-model
+    // overrides) + the frame lanes. One dispatcher FrameFn for
     // jam (instrument page) and SWM song playback — switched by an
     // atomic, so the audio thread never sees a torn fn pointer.
     const engine = try allocator.create(sid_eng.SidEngine);
@@ -1044,7 +1062,7 @@ fn runTerminal(
     engine.* = sid_eng.SidEngine.init(SAMPLE_RATE);
     defer engine.deinit();
     var sid_ok = true;
-    _ = engine.addSid(.mos6581, .interpolate) catch {
+    _ = engine.addSid(model, .interpolate) catch {
         sid_ok = false;
     };
     const rig = try allocator.create(swrig.SidRig);
