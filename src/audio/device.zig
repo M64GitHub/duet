@@ -7,6 +7,10 @@
 
 const std = @import("std");
 const c = @cImport(@cInclude("ma_shim.h"));
+const player_mod = @import("../player/player.zig");
+
+/// Set on the main thread BEFORE start(); never changed while the device runs.
+pub var active_player: ?*player_mod.Player = null;
 
 pub const State = struct {
     tone_on: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
@@ -24,22 +28,26 @@ export fn sm_audio_callback(out: [*]f32, frame_count: u32, channels: u32) void {
     _ = state.frames.fetchAdd(frame_count, .monotonic);
 
     const n: usize = @as(usize, frame_count) * channels;
-    if (!state.tone_on.load(.acquire)) {
-        @memset(out[0..n], 0);
-        return;
+    @memset(out[0..n], 0);
+
+    // the tracker player renders (adds) into the buffer
+    if (channels == 2) {
+        if (active_player) |p| p.render(out[0..n]);
     }
 
-    // Quiet A440 — proves the UI -> atomic -> audio-thread roundtrip.
-    const sr: f32 = @floatFromInt(@max(state.sample_rate.load(.monotonic), 1));
-    const step: f32 = 440.0 * 2.0 * std.math.pi / sr;
-    var i: u32 = 0;
-    while (i < frame_count) : (i += 1) {
-        const s: f32 = 0.08 * @sin(state.phase);
-        state.phase += step;
-        if (state.phase > 2.0 * std.math.pi) state.phase -= 2.0 * std.math.pi;
-        var ch: u32 = 0;
-        while (ch < channels) : (ch += 1) {
-            out[@as(usize, i) * channels + ch] = s;
+    // quiet A440 test tone on top (T key)
+    if (state.tone_on.load(.acquire)) {
+        const sr: f32 = @floatFromInt(@max(state.sample_rate.load(.monotonic), 1));
+        const step: f32 = 440.0 * 2.0 * std.math.pi / sr;
+        var i: u32 = 0;
+        while (i < frame_count) : (i += 1) {
+            const s: f32 = 0.08 * @sin(state.phase);
+            state.phase += step;
+            if (state.phase > 2.0 * std.math.pi) state.phase -= 2.0 * std.math.pi;
+            var ch: u32 = 0;
+            while (ch < channels) : (ch += 1) {
+                out[@as(usize, i) * channels + ch] += s;
+            }
         }
     }
 }

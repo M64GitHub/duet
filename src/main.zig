@@ -19,6 +19,8 @@ const canvas_mod = @import("ui/canvas.zig");
 const itl = @import("it/loader.zig");
 const itf = @import("it/format.zig");
 const itd = @import("it/dump.zig");
+const pl = @import("player/player.zig");
+const wav = @import("audio/wav.zig");
 
 const MIN_COLS: usize = 80;
 const MIN_ROWS: usize = 24;
@@ -50,6 +52,7 @@ const Mode = union(enum) {
     audio_test,
     dump,
     dump_pat: usize,
+    render,
 };
 
 pub fn main() !void {
@@ -62,11 +65,22 @@ pub fn main() !void {
 
     var mode: Mode = .run;
     var module_path: ?[]const u8 = null;
+    var render_path: ?[]const u8 = null;
+    var render_seconds: u32 = 600;
 
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         const a = args[i];
-        if (std.mem.eql(u8, a, "--shot")) {
+        if (std.mem.eql(u8, a, "--render")) {
+            if (i + 1 >= args.len) return usageError("--render <out.wav>");
+            render_path = args[i + 1];
+            mode = .render;
+            i += 1;
+        } else if (std.mem.eql(u8, a, "--seconds")) {
+            if (i + 1 >= args.len) return usageError("--seconds <n>");
+            render_seconds = try std.fmt.parseInt(u32, args[i + 1], 10);
+            i += 1;
+        } else if (std.mem.eql(u8, a, "--shot")) {
             if (i + 2 >= args.len) return usageError("--shot <frames> <out.png>");
             mode = .{ .shot = .{
                 .frames = try std.fmt.parseInt(u32, args[i + 1], 10),
@@ -121,8 +135,46 @@ pub fn main() !void {
             try std.fs.File.stdout().writeAll(text);
         },
         .dump_screen => try runDumpScreen(allocator, module, module_path),
+        .render => {
+            const m = module orelse return usageError("--render needs a module file");
+            try runRender(allocator, m, render_path.?, render_seconds);
+        },
         .run => try runTerminal(allocator, module, module_path),
     }
+}
+
+// -------------------------------------------------------------- renderer
+
+fn runRender(
+    allocator: std.mem.Allocator,
+    m: *itf.Module,
+    path: []const u8,
+    max_seconds: u32,
+) !void {
+    const p = try allocator.create(pl.Player);
+    defer allocator.destroy(p);
+    p.* = pl.Player.init(m, SAMPLE_RATE);
+    p.loop_song = false;
+    p.playing.store(true, .release);
+
+    const chunk_frames = 4096;
+    var buf: [chunk_frames * 2]f32 = undefined;
+    var out: std.ArrayList(f32) = .{};
+    defer out.deinit(allocator);
+
+    const max_frames: u64 = @as(u64, max_seconds) * SAMPLE_RATE;
+    var total: u64 = 0;
+    var peak: f32 = 0;
+    while (!p.ended and total < max_frames) {
+        @memset(buf[0..], 0);
+        p.render(buf[0..]);
+        try out.appendSlice(allocator, buf[0..]);
+        for (buf) |s| peak = @max(peak, @abs(s));
+        total += chunk_frames;
+    }
+    try wav.writeStereo16(path, SAMPLE_RATE, out.items);
+    const secs = @as(f64, @floatFromInt(total)) / @as(f64, SAMPLE_RATE);
+    std.debug.print("rendered {d:.2}s  peak {d:.3}  -> {s}\n", .{ secs, peak, path });
 }
 
 fn usageError(what: []const u8) void {
@@ -141,7 +193,7 @@ fn runShot(allocator: std.mem.Allocator, frames: u32, path: [:0]const u8) !void 
     defer frame.deinit();
 
     var st = hud.State{};
-    st.n_chans = hud.channelsThatFit(120);
+    st.used_chans = 8;
 
     var i: u32 = 0;
     while (i < frames) : (i += 1) {
@@ -164,7 +216,7 @@ fn runDumpScreen(
     defer canvas.deinit();
 
     var st = hud.State{ .module = module, .module_path = module_path };
-    st.n_chans = hud.channelsThatFit(120);
+    st.used_chans = if (module) |m| m.usedChannels() else 8;
     st.cursor_row = 4;
     st.cursor_chan = 1;
     syncPattern(&st);
@@ -251,6 +303,19 @@ fn runTerminal(
     var canvas = try canvas_mod.TextCanvas.init(allocator, cols, rows);
     defer canvas.deinit();
 
+    // the player lives on the audio thread once the device starts; it must
+    // exist (and be registered) before audio.start(), and outlive audio.stop()
+    var player_inst: ?*pl.Player = null;
+    defer if (player_inst) |p| allocator.destroy(p);
+    defer audio.active_player = null;
+    if (module) |m| {
+        const p = try allocator.create(pl.Player);
+        p.* = pl.Player.init(m, SAMPLE_RATE);
+        p.loop_song = true;
+        player_inst = p;
+        audio.active_player = p;
+    }
+
     // audio: keep running for the whole session; UI talks to it via atomics only
     var audio_ok = true;
     audio.start(SAMPLE_RATE) catch {
@@ -264,8 +329,11 @@ fn runTerminal(
         .kitty = kitty,
         .audio_rate = if (audio_ok) audio.actualRate() else 0,
     };
-    st.n_chans = hud.channelsThatFit(cols);
+    st.used_chans = if (module) |m| m.usedChannels() else 8;
     syncPattern(&st);
+
+    // start playing right away when a module was given
+    if (player_inst) |p| p.playing.store(true, .release);
 
     var next_deadline: i128 = std.time.nanoTimestamp();
     var quit = false;
@@ -285,7 +353,7 @@ fn runTerminal(
                         },
                         .Left => st.cursor_chan = if (st.cursor_chan > 0) st.cursor_chan - 1 else 0,
                         .Right => {
-                            if (st.cursor_chan + 1 < st.n_chans) st.cursor_chan += 1;
+                            if (st.cursor_chan + 1 < st.used_chans) st.cursor_chan += 1;
                         },
                         .PageUp => st.cursor_row = if (st.cursor_row >= 16) st.cursor_row - 16 else 0,
                         .PageDown => st.cursor_row = @min(st.cursor_row + 16, st.n_rows - 1),
@@ -297,14 +365,30 @@ fn runTerminal(
                                 st.tone_on = !st.tone_on;
                                 audio.setTone(st.tone_on);
                             },
+                            ' ' => if (player_inst) |p| {
+                                if (p.playing.load(.acquire)) {
+                                    p.playing.store(false, .release);
+                                } else {
+                                    if (p.ended_atomic.load(.acquire))
+                                        p.reset_request.store(true, .release);
+                                    p.playing.store(true, .release);
+                                }
+                            },
+                            's', 'S' => if (player_inst) |p| {
+                                p.playing.store(false, .release);
+                                p.reset_request.store(true, .release);
+                            },
+                            'f', 'F' => st.follow = !st.follow,
                             // kitty reports base codepoints, so accept both
                             '+', '=' => {
                                 st.pattern_idx = (st.pattern_idx + 1) % st.n_patterns;
+                                st.follow = false;
                                 syncPattern(&st);
                             },
                             '-', '_' => {
                                 st.pattern_idx =
                                     (st.pattern_idx + st.n_patterns - 1) % st.n_patterns;
+                                st.follow = false;
                                 syncPattern(&st);
                             },
                             else => {},
@@ -315,6 +399,27 @@ fn runTerminal(
                 .mouse => {},
             }
         }
+
+        // mirror the player's position for the playhead display
+        if (player_inst) |p| {
+            const snap = p.snapshot.load(.acquire);
+            st.play_order = @intCast((snap >> 32) & 0xFFFF);
+            st.play_pattern = @intCast((snap >> 16) & 0xFFFF);
+            st.play_row = @intCast(snap & 0xFFFF);
+            st.playing = p.playing.load(.acquire);
+            if (st.playing and st.follow and st.play_pattern < st.n_patterns and
+                st.pattern_idx != st.play_pattern)
+            {
+                st.pattern_idx = st.play_pattern;
+                syncPattern(&st);
+            }
+        }
+
+        // keep the cursor's channel inside the scrolled window
+        const cap = hud.channelsThatFit(cols);
+        if (st.cursor_chan >= st.used_chans) st.cursor_chan = st.used_chans - 1;
+        if (st.cursor_chan < st.chan_scroll) st.chan_scroll = st.cursor_chan;
+        if (st.cursor_chan >= st.chan_scroll + cap) st.chan_scroll = st.cursor_chan + 1 - cap;
 
         st.frame_no += 1;
         st.blink_on = (st.frame_no / 30) % 2 == 0;

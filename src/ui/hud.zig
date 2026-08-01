@@ -1,8 +1,7 @@
-//! HUD — header/info bar, pattern grid, footer, and the pixel/glow backdrop.
+//! HUD — header/info bar, channel header, pattern grid (with horizontal
+//! channel scrolling), playhead, footer, and the pixel/glow backdrop.
 //!
-//! M0 note: the pattern content is deterministic MOCK data (the loader lands
-//! in M1); everything else — layout, scrolling, cursor, blink, theme — is the
-//! real thing and stays.
+//! Without a module a deterministic mock pattern is shown (demo mode).
 
 const std = @import("std");
 const movy = @import("movy");
@@ -15,9 +14,10 @@ pub const State = struct {
     module: ?*const itf.Module = null,
     module_path: ?[]const u8 = null,
     pattern_idx: usize = 0,
-    n_patterns: usize = 4, // mock
+    n_patterns: usize = 4, // mock default
     n_rows: usize = 64,
-    n_chans: usize = 4,
+    used_chans: usize = 8,
+    chan_scroll: usize = 0, // first visible channel
     cursor_row: usize = 0,
     cursor_chan: usize = 0,
     blink_on: bool = true,
@@ -25,25 +25,45 @@ pub const State = struct {
     audio_rate: u32 = 0,
     tone_on: bool = false,
     frame_no: u64 = 0,
+    // playback view state (mirrored from the player snapshot each frame)
+    playing: bool = false,
+    follow: bool = true,
+    play_order: usize = 0,
+    play_row: usize = 0,
+    play_pattern: usize = 0,
 };
 
 pub const PATTERN_TOP: usize = 3; // title, song line, separator
 pub const CHAN_W: usize = 15; // "C-5 01 v64 A08" + 1 gap
+const ROWS_TOP: usize = PATTERN_TOP + 1; // channel header line sits at PATTERN_TOP
 
 pub fn channelsThatFit(cols: usize) usize {
     if (cols < 5 + CHAN_W) return 1;
-    return @max(1, @min(8, (cols - 5) / CHAN_W));
+    return @max(1, (cols - 5) / CHAN_W);
+}
+
+pub fn visibleChans(st: *const State, cols: usize) usize {
+    const cap = channelsThatFit(cols);
+    if (st.chan_scroll >= st.used_chans) return 1;
+    return @min(cap, st.used_chans - st.chan_scroll);
 }
 
 pub fn patternHeight(rows: usize) usize {
-    return if (rows > PATTERN_TOP + 2) rows - PATTERN_TOP - 2 else 1;
+    return if (rows > ROWS_TOP + 2) rows - ROWS_TOP - 2 else 1;
+}
+
+/// The row the view centers on: the playhead when following, else the cursor.
+fn focusRow(st: *const State) usize {
+    if (st.playing and st.follow and st.play_pattern == st.pattern_idx) return st.play_row;
+    return st.cursor_row;
 }
 
 pub fn firstVisibleRow(st: *const State, visible: usize) usize {
     if (st.n_rows <= visible) return 0;
+    const focus = @min(focusRow(st), st.n_rows - 1);
     const half = visible / 2;
-    if (st.cursor_row <= half) return 0;
-    return @min(st.cursor_row - half, st.n_rows - visible);
+    if (focus <= half) return 0;
+    return @min(focus - half, st.n_rows - visible);
 }
 
 // ------------------------------------------------------------------- text
@@ -51,7 +71,7 @@ pub fn firstVisibleRow(st: *const State, visible: usize) usize {
 pub fn drawText(c: *TextCanvas, st: *const State) void {
     const w = c.w;
     const h = c.h;
-    var buf: [160]u8 = undefined;
+    var buf: [192]u8 = undefined;
     var abuf: [24]u8 = undefined;
 
     // title bar
@@ -71,26 +91,27 @@ pub fn drawText(c: *TextCanvas, st: *const State) void {
 
     // song line
     c.fillRow(1, theme.text, theme.header_bg);
-    c.putStr(1, 1, "SONG", theme.text_dim, theme.header_bg);
+    c.putStr(1, 1, if (st.playing) ">" else " ", theme.accent_hot, theme.header_bg);
+    c.putStr(2, 1, "SONG", theme.text_dim, theme.header_bg);
     if (st.module) |m| {
         const name = if (m.name.len > 0) m.name else if (st.module_path) |p|
             std.fs.path.basename(p)
         else
             "(unnamed)";
-        c.putStr(6, 1, name, theme.text_bright, theme.header_bg);
+        c.putStr(7, 1, name, theme.text_bright, theme.header_bg);
         const pinfo = std.fmt.bufPrint(
             &buf,
-            "ORD {d}  INS {d}  SMP {d}  PAT {d:0>2}/{d:0>2}  SPD {d}  BPM {d}",
+            "ORD {d:0>2}/{d:0>2} ROW {d:0>2}  INS {d} SMP {d}  PAT {d:0>2}/{d:0>2}  SPD {d} BPM {d}",
             .{
-                m.orders.len,     m.instruments.len, m.samples.len,
-                st.pattern_idx,   st.n_patterns,     m.speed,
-                m.tempo,
+                st.play_order,  m.orders.len, st.play_row,
+                m.instruments.len, m.samples.len,
+                st.pattern_idx, st.n_patterns, m.speed, m.tempo,
             },
         ) catch "";
         if (pinfo.len + 1 < w) c.putStr(w - pinfo.len - 1, 1, pinfo, theme.text, theme.header_bg);
     } else {
-        c.putStr(6, 1, "<none - pass a .it file>", theme.text_bright, theme.header_bg);
-        const pinfo = std.fmt.bufPrint(&buf, "ORD --/--  PAT {d:0>2}/{d:0>2}  SPD 06  BPM 125", .{
+        c.putStr(7, 1, "<none - pass a .it file>", theme.text_bright, theme.header_bg);
+        const pinfo = std.fmt.bufPrint(&buf, "PAT {d:0>2}/{d:0>2}  SPD 06  BPM 125", .{
             st.pattern_idx,
             st.n_patterns,
         }) catch "";
@@ -101,51 +122,82 @@ pub fn drawText(c: *TextCanvas, st: *const State) void {
     c.putRepeat(0, 2, w, '─', theme.sep, theme.bg);
     c.putRepeat(0, h - 2, w, '─', theme.sep, theme.bg);
 
-    // pattern area
+    // channel header (with scroll indicators)
+    const vis = visibleChans(st, w);
+    if (st.chan_scroll > 0) c.put(2, PATTERN_TOP, '<', theme.accent_hot, theme.bg);
+    var col: usize = 0;
+    while (col < vis) : (col += 1) {
+        const chan = st.chan_scroll + col;
+        const label = std.fmt.bufPrint(&buf, "CH{d:0>2}", .{chan + 1}) catch "????";
+        const color = if (chan == st.cursor_chan) theme.accent_hot else theme.chan_hdr;
+        c.putStr(4 + col * CHAN_W, PATTERN_TOP, label, color, theme.bg);
+        c.putRepeat(4 + col * CHAN_W + 5, PATTERN_TOP, CHAN_W - 6, '·', theme.dots, theme.bg);
+    }
+    if (st.chan_scroll + vis < st.used_chans) {
+        const xr = @min(4 + vis * CHAN_W, w - 1);
+        c.put(xr, PATTERN_TOP, '>', theme.accent_hot, theme.bg);
+    }
+
+    // pattern rows
     const visible = patternHeight(h);
     const first = firstVisibleRow(st, visible);
     var i: usize = 0;
     while (i < visible) : (i += 1) {
         const row = first + i;
         if (row >= st.n_rows) break;
-        drawPatternRow(c, st, PATTERN_TOP + i, row);
+        drawPatternRow(c, st, ROWS_TOP + i, row, vis);
     }
 
     // footer
     c.fillRow(h - 1, theme.text, theme.header_bg);
-    c.putStr(1, h - 1, "Q quit   T tone   ARROWS move   +/- pattern", theme.text, theme.header_bg);
+    c.putStr(
+        1,
+        h - 1,
+        "SPACE play  S stop  F follow  T tone  ARROWS move  +/- pattern  Q quit",
+        theme.text,
+        theme.header_bg,
+    );
     const tag: []const u8 = if (st.module != null)
-        "[M1 loader - playback lands in M2]"
+        (if (st.follow and st.playing) "[following]" else "[M2 - sample playback]")
     else
-        "[no module - mock pattern data]";
+        "[no module - mock data]";
     if (tag.len + 1 < w) c.putStr(w - tag.len - 1, h - 1, tag, theme.text_dim, theme.header_bg);
 }
 
-fn drawPatternRow(c: *TextCanvas, st: *const State, y: usize, row: usize) void {
+fn drawPatternRow(c: *TextCanvas, st: *const State, y: usize, row: usize, vis: usize) void {
     var buf: [4]u8 = undefined;
+    const on_playhead = st.playing and st.play_pattern == st.pattern_idx and row == st.play_row;
     const label = std.fmt.bufPrint(&buf, "{X:0>2}", .{row}) catch "??";
-    const is_cursor_row = row == st.cursor_row;
-    const lcol = if (is_cursor_row)
+    const lcol = if (row == st.cursor_row or on_playhead)
         theme.text_bright
     else if (row % 4 == 0)
         theme.rownum_beat
     else
         theme.rownum;
-    c.putStr(1, y, label, lcol, theme.bg);
+    const lbg = if (on_playhead) theme.playhead_bg else theme.bg;
+    c.putStr(1, y, label, lcol, lbg);
 
-    var chan: usize = 0;
-    while (chan < st.n_chans) : (chan += 1) {
-        drawCell(c, st, 4 + chan * CHAN_W, y, row, chan);
+    var col: usize = 0;
+    while (col < vis) : (col += 1) {
+        drawCell(c, st, 4 + col * CHAN_W, y, row, st.chan_scroll + col, on_playhead);
     }
 }
 
-fn drawCell(c: *TextCanvas, st: *const State, x: usize, y: usize, row: usize, chan: usize) void {
+fn drawCell(
+    c: *TextCanvas,
+    st: *const State,
+    x: usize,
+    y: usize,
+    row: usize,
+    chan: usize,
+    on_playhead: bool,
+) void {
     const cur = row == st.cursor_row and chan == st.cursor_chan;
     const bg_cur = if (st.blink_on) theme.cursor_bg else theme.cursor_bg_blink;
+    const bg = if (cur) bg_cur else if (on_playhead) theme.playhead_bg else theme.bg;
+    if (cur or on_playhead) c.putRepeat(x, y, CHAN_W - 1, ' ', theme.cursor_fg, bg);
 
     if (st.module) |m| {
-        const bg = if (cur) bg_cur else theme.bg;
-        if (cur) c.putRepeat(x, y, CHAN_W - 1, ' ', theme.cursor_fg, bg);
         if (st.pattern_idx < m.patterns.len) {
             const pat = &m.patterns[st.pattern_idx];
             if (row < pat.rows and chan < itf.MAX_CHANNELS) {
@@ -176,7 +228,6 @@ fn drawCell(c: *TextCanvas, st: *const State, x: usize, y: usize, row: usize, ch
                 return;
             }
         }
-        // out of pattern range: blank dots
         drawPiece(c, x, y, "", 3, theme.dots, bg, cur);
         drawPiece(c, x + 4, y, "", 2, theme.dots, bg, cur);
         drawPiece(c, x + 7, y, "", 3, theme.dots, bg, cur);
@@ -184,8 +235,8 @@ fn drawCell(c: *TextCanvas, st: *const State, x: usize, y: usize, row: usize, ch
         return;
     }
 
-    const r = row + st.pattern_idx * 2; // pattern number visibly changes content
-
+    // ------------------------------------------------ mock data (no module)
+    const r = row + st.pattern_idx * 2;
     var note: []const u8 = "";
     var ins: []const u8 = "";
     var vol: []const u8 = "";
@@ -218,10 +269,6 @@ fn drawCell(c: *TextCanvas, st: *const State, x: usize, y: usize, row: usize, ch
             vol = "v32";
         },
     }
-
-    const bg = if (cur) bg_cur else theme.bg;
-    if (cur) c.putRepeat(x, y, CHAN_W - 1, ' ', theme.cursor_fg, bg);
-
     drawPiece(c, x, y, note, 3, if (cur) theme.cursor_fg else theme.note_col, bg, cur);
     drawPiece(c, x + 4, y, ins, 2, if (cur) theme.cursor_fg else theme.ins_col, bg, cur);
     drawPiece(c, x + 7, y, vol, 3, if (cur) theme.cursor_fg else theme.vol_col, bg, cur);
@@ -250,24 +297,28 @@ pub fn drawPixels(f: *movy.Frame, st: *const State) void {
         f.hline(0, y, fw, theme.BG_TOP.lerp(theme.BG_BOT, ny));
     }
 
-    // breathing glow strip under the header separator (text line 2 -> px 5)
+    // breathing glow strip under the header separator (text line 2 -> px 5);
+    // pulses harder while playing
     const t = @as(f32, @floatFromInt(st.frame_no)) / 60.0;
-    const breathe = 0.045 + 0.02 * @sin(t * 1.6);
+    const base: f32 = if (st.playing) 0.07 else 0.045;
+    const breathe = base + 0.02 * @sin(t * if (st.playing) @as(f32, 4.0) else 1.6);
     f.ghline(0, 5, fw, theme.GLOW_STRIP.scale(breathe));
 
     // faint footer strip
     f.ghline(0, fh - 4, fw, theme.GLOW_STRIP.scale(0.03));
 
-    // soft glow behind the cursor row — persists a moment, so moving the
-    // cursor leaves a subtle trail (the glow buffer working for us)
+    // soft glow behind the focus row (cursor, or playhead when following)
     const rows: usize = @intCast(@divTrunc(fh, 2));
     const visible = patternHeight(rows);
     const first = firstVisibleRow(st, visible);
-    if (st.cursor_row >= first and st.cursor_row < first + visible) {
-        const line = PATTERN_TOP + (st.cursor_row - first);
+    const focus = focusRow(st);
+    if (focus >= first and focus < first + visible) {
+        const line = ROWS_TOP + (focus - first);
         const py: i32 = @intCast(line * 2 + 1);
-        const cw: i32 = @intCast(@min(4 + st.n_chans * CHAN_W, @as(usize, @intCast(fw))));
-        f.ghline(0, py, cw, theme.CURSOR_GLOW.scale(0.10));
+        const cols: usize = @intCast(fw);
+        const vis = visibleChans(st, cols);
+        const cw: i32 = @intCast(@min(4 + vis * CHAN_W, cols));
+        f.ghline(0, py, cw, theme.CURSOR_GLOW.scale(if (st.playing) 0.14 else 0.10));
     }
 
     // ambient motes over the pattern area

@@ -168,6 +168,25 @@ pub const Module = struct {
         self.arena.deinit();
         gpa.destroy(self);
     }
+
+    /// Highest channel with any pattern content, +1 (min 4, max 64).
+    pub fn usedChannels(self: *const Module) usize {
+        var max_chan: usize = 0;
+        var any = false;
+        for (self.patterns) |*pat| {
+            var row: usize = 0;
+            while (row < pat.rows) : (row += 1) {
+                var chan: usize = 0;
+                while (chan < MAX_CHANNELS) : (chan += 1) {
+                    if (!pat.at(row, chan).isEmpty()) {
+                        any = true;
+                        if (chan > max_chan) max_chan = chan;
+                    }
+                }
+            }
+        }
+        return if (any) @max(max_chan + 1, 4) else 4;
+    }
 };
 
 // ------------------------------------------------------ display helpers
