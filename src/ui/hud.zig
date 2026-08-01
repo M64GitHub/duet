@@ -24,6 +24,7 @@ pub const State = struct {
     kitty: bool = false,
     audio_rate: u32 = 0,
     tone_on: bool = false,
+    sid_on: bool = false,
     frame_no: u64 = 0,
     // playback view state (mirrored from the player snapshot each frame)
     playing: bool = false,
@@ -82,9 +83,10 @@ pub fn drawText(c: *TextCanvas, st: *const State) void {
         (std.fmt.bufPrint(&abuf, "{d}Hz", .{st.audio_rate}) catch "ERR")
     else
         "OFF";
-    const status = std.fmt.bufPrint(&buf, "KITTY {s}  AUDIO {s}  TONE {s}", .{
+    const status = std.fmt.bufPrint(&buf, "KITTY {s}  AUDIO {s}  SID {s}  TONE {s}", .{
         if (st.kitty) "ON" else "OFF",
         audio_s,
+        if (st.sid_on) "ON" else "--",
         if (st.tone_on) "ON" else "--",
     }) catch "";
     if (status.len + 1 < w) c.putStr(w - status.len - 1, 0, status, theme.text, theme.header_bg);
@@ -153,7 +155,7 @@ pub fn drawText(c: *TextCanvas, st: *const State) void {
     c.putStr(
         1,
         h - 1,
-        "SPACE play  S stop  F follow  T tone  ARROWS move  +/- pattern  Q quit",
+        "SPACE play  S stop  F follow  X sid-test  ARROWS move  +/- pattern  Q quit",
         theme.text,
         theme.header_bg,
     );

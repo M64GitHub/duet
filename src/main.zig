@@ -21,6 +21,8 @@ const itf = @import("it/format.zig");
 const itd = @import("it/dump.zig");
 const pl = @import("player/player.zig");
 const wav = @import("audio/wav.zig");
+const sid_eng = @import("sid/engine.zig");
+const sid_test = @import("sid/testplayer.zig");
 
 const MIN_COLS: usize = 80;
 const MIN_ROWS: usize = 24;
@@ -53,6 +55,7 @@ const Mode = union(enum) {
     dump,
     dump_pat: usize,
     render,
+    sid_test: ?[]const u8, // optional wav path; null = live playback
 };
 
 pub fn main() !void {
@@ -97,6 +100,14 @@ pub fn main() !void {
             mode = .dump_screen;
         } else if (std.mem.eql(u8, a, "--audio-test")) {
             mode = .audio_test;
+        } else if (std.mem.eql(u8, a, "--sid-test")) {
+            // optional out.wav follows
+            if (i + 1 < args.len and args[i + 1].len > 0 and args[i + 1][0] != '-') {
+                mode = .{ .sid_test = args[i + 1] };
+                i += 1;
+            } else {
+                mode = .{ .sid_test = null };
+            }
         } else if (a.len > 0 and a[0] == '-') {
             return usageError(a);
         } else {
@@ -135,6 +146,7 @@ pub fn main() !void {
             try std.fs.File.stdout().writeAll(text);
         },
         .dump_screen => try runDumpScreen(allocator, module, module_path),
+        .sid_test => |maybe_wav| try runSidTest(allocator, maybe_wav),
         .render => {
             const m = module orelse return usageError("--render needs a module file");
             try runRender(allocator, m, render_path.?, render_seconds);
@@ -227,6 +239,57 @@ fn runDumpScreen(
     try std.fs.File.stdout().writeAll(text);
 }
 
+/// M5 smoke test: reSID + the multispeed frame lanes (50/100/200 Hz),
+/// driven by the hardcoded register test player. With a wav path it runs
+/// headless; without, it plays 6 seconds on the audio device.
+fn runSidTest(allocator: std.mem.Allocator, maybe_wav: ?[]const u8) !void {
+    const engine = try allocator.create(sid_eng.SidEngine);
+    defer allocator.destroy(engine);
+    engine.* = sid_eng.SidEngine.init(SAMPLE_RATE);
+    defer engine.deinit();
+    _ = try engine.addSid(.mos6581, .interpolate);
+    engine.setLane(0, 50.0);
+    engine.setLane(1, 100.0);
+    engine.setLane(2, 200.0);
+
+    const tp = try allocator.create(sid_test.TestPlayer);
+    defer allocator.destroy(tp);
+    tp.* = .{};
+    engine.frame_ctx = tp;
+    engine.frame_fn = sid_test.TestPlayer.frameFn;
+    engine.enabled.store(true, .release);
+
+    if (maybe_wav) |path| {
+        const seconds = 6;
+        var out: std.ArrayList(f32) = .{};
+        defer out.deinit(allocator);
+        var buf: [4096 * 2]f32 = undefined;
+        var total: u64 = 0;
+        var peak: f32 = 0;
+        while (total < seconds * SAMPLE_RATE) {
+            @memset(buf[0..], 0);
+            engine.render(buf[0..]);
+            try out.appendSlice(allocator, buf[0..]);
+            for (buf) |s| peak = @max(peak, @abs(s));
+            total += 4096;
+        }
+        try wav.writeStereo16(path, SAMPLE_RATE, out.items);
+        std.debug.print(
+            "sid-test: rendered {d}s  peak {d:.3}  frames 1x={d} 2x={d} 4x={d}  -> {s}\n",
+            .{ seconds, peak, tp.f50, tp.f100, tp.f200, path },
+        );
+        if (peak < 0.01) return error.SidSilent;
+    } else {
+        audio.active_sid = engine;
+        defer audio.active_sid = null;
+        try audio.start(SAMPLE_RATE);
+        defer audio.stop();
+        std.debug.print("sid-test: playing 6s — bass @50Hz, pw+hats @100Hz, arp @200Hz...\n", .{});
+        std.Thread.sleep(6 * std.time.ns_per_s);
+        std.debug.print("sid-test: done ({d}/{d}/{d} lane frames)\n", .{ tp.f50, tp.f100, tp.f200 });
+    }
+}
+
 fn runAudioTest() !void {
     std.debug.print("audio: starting device ({d} Hz, 2ch, f32)...\n", .{SAMPLE_RATE});
     try audio.start(SAMPLE_RATE);
@@ -316,6 +379,29 @@ fn runTerminal(
         audio.active_player = p;
     }
 
+    // SID rig: one 6581 + the 1x/2x/4x lanes with the register test player,
+    // toggled with X — proves SID voices run beside the IT channels (M5)
+    const engine = try allocator.create(sid_eng.SidEngine);
+    defer allocator.destroy(engine);
+    engine.* = sid_eng.SidEngine.init(SAMPLE_RATE);
+    defer engine.deinit();
+    var sid_ok = true;
+    _ = engine.addSid(.mos6581, .interpolate) catch {
+        sid_ok = false;
+    };
+    const tp = try allocator.create(sid_test.TestPlayer);
+    defer allocator.destroy(tp);
+    tp.* = .{};
+    if (sid_ok) {
+        engine.setLane(0, 50.0);
+        engine.setLane(1, 100.0);
+        engine.setLane(2, 200.0);
+        engine.frame_ctx = tp;
+        engine.frame_fn = sid_test.TestPlayer.frameFn;
+        audio.active_sid = engine;
+    }
+    defer audio.active_sid = null;
+
     // audio: keep running for the whole session; UI talks to it via atomics only
     var audio_ok = true;
     audio.start(SAMPLE_RATE) catch {
@@ -364,6 +450,14 @@ fn runTerminal(
                             't', 'T' => {
                                 st.tone_on = !st.tone_on;
                                 audio.setTone(st.tone_on);
+                            },
+                            'x', 'X' => if (sid_ok) {
+                                st.sid_on = !st.sid_on;
+                                if (st.sid_on) {
+                                    tp.* = .{}; // restart the test tune
+                                    engine.resetAll();
+                                }
+                                engine.enabled.store(st.sid_on, .release);
                             },
                             ' ' => if (player_inst) |p| {
                                 if (p.playing.load(.acquire)) {

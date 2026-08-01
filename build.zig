@@ -27,12 +27,36 @@ pub fn build(b: *std.Build) void {
         .flags = &.{"-std=c99"},
     });
 
+    // reSID 0.16 (C++, GPL-2+) + our minimal C ABI shim.
+    // (.cc/.cpp are C++ to clang by extension; no -x needed)
+    const resid_flags = [_][]const u8{"-DVERSION=\"0.16\""};
+    const resid_sources = [_][]const u8{
+        "vendor/resid/envelope.cc",  "vendor/resid/extfilt.cc",
+        "vendor/resid/filter.cc",    "vendor/resid/pot.cc",
+        "vendor/resid/sid.cc",       "vendor/resid/version.cc",
+        "vendor/resid/voice.cc",     "vendor/resid/wave.cc",
+        "vendor/resid/wave6581_PS_.cc", "vendor/resid/wave6581_PST.cc",
+        "vendor/resid/wave6581_P_T.cc", "vendor/resid/wave6581__ST.cc",
+        "vendor/resid/wave8580_PS_.cc", "vendor/resid/wave8580_PST.cc",
+        "vendor/resid/wave8580_P_T.cc", "vendor/resid/wave8580__ST.cc",
+    };
+    exe_mod.addIncludePath(b.path("vendor/resid"));
+    exe_mod.addIncludePath(b.path("src/sid"));
+    inline for (resid_sources) |src| {
+        exe_mod.addCSourceFile(.{ .file = b.path(src), .flags = &resid_flags });
+    }
+    exe_mod.addCSourceFile(.{
+        .file = b.path("src/sid/sid_shim.cpp"),
+        .flags = &resid_flags,
+    });
+
     const exe = b.addExecutable(.{
         .name = "sid-movy",
         .root_module = exe_mod,
     });
     // movy compiles its own lodepng (C) into the module; miniaudio needs libc too.
     exe.linkLibC();
+    exe.linkLibCpp(); // reSID
 
     switch (target.result.os.tag) {
         .macos => {

@@ -8,9 +8,11 @@
 const std = @import("std");
 const c = @cImport(@cInclude("ma_shim.h"));
 const player_mod = @import("../player/player.zig");
+const sid_mod = @import("../sid/engine.zig");
 
 /// Set on the main thread BEFORE start(); never changed while the device runs.
 pub var active_player: ?*player_mod.Player = null;
+pub var active_sid: ?*sid_mod.SidEngine = null;
 
 pub const State = struct {
     tone_on: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
@@ -30,9 +32,10 @@ export fn sm_audio_callback(out: [*]f32, frame_count: u32, channels: u32) void {
     const n: usize = @as(usize, frame_count) * channels;
     @memset(out[0..n], 0);
 
-    // the tracker player renders (adds) into the buffer
+    // the tracker player and the SID engine render (add) into the buffer
     if (channels == 2) {
         if (active_player) |p| p.render(out[0..n]);
+        if (active_sid) |s| s.render(out[0..n]);
     }
 
     // quiet A440 test tone on top (T key)

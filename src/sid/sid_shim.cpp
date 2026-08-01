@@ -1,0 +1,62 @@
+// sid_shim.cpp — see sid_shim.h. The only C++ translation unit we own;
+// everything else C++ is vanilla reSID 0.16 in vendor/resid (GPL-2+).
+
+#include <new>
+
+#include "sid.h"
+#include "sid_shim.h"
+
+extern "C" {
+
+struct SmSid {
+    SID sid;
+};
+
+SmSid *sm_sid_create(void)
+{
+    return new (std::nothrow) SmSid();
+}
+
+void sm_sid_destroy(SmSid *s)
+{
+    delete s;
+}
+
+void sm_sid_reset(SmSid *s)
+{
+    s->sid.reset();
+}
+
+void sm_sid_set_model(SmSid *s, int model)
+{
+    s->sid.set_chip_model(model == 1 ? MOS8580 : MOS6581);
+}
+
+int sm_sid_set_sampling(SmSid *s, double clock_hz, int method, int sample_rate)
+{
+    sampling_method m = method == 0   ? SAMPLE_FAST
+                        : method == 2 ? SAMPLE_RESAMPLE_INTERPOLATE
+                        : method == 3 ? SAMPLE_RESAMPLE_FAST
+                                      : SAMPLE_INTERPOLATE;
+    return s->sid.set_sampling_parameters(clock_hz, m, (double)sample_rate) ? 0 : -1;
+}
+
+void sm_sid_write(SmSid *s, unsigned char addr, unsigned char value)
+{
+    s->sid.write(addr & 0x1f, value);
+}
+
+unsigned char sm_sid_read(SmSid *s, unsigned char addr)
+{
+    return s->sid.read(addr & 0x1f);
+}
+
+int sm_sid_clock(SmSid *s, int *cycles_inout, short *buf, int buflen)
+{
+    cycle_count delta_t = *cycles_inout;
+    int n = s->sid.clock(delta_t, buf, buflen);
+    *cycles_inout = (int)delta_t; // residual cycles back to the caller
+    return n;
+}
+
+} // extern "C"
