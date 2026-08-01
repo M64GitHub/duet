@@ -8,7 +8,13 @@
 const std = @import("std");
 const eng = @import("engine.zig");
 const swjam = @import("swjam.zig");
+const swplayer = @import("swplayer.zig");
 const testplayer = @import("testplayer.zig");
+
+/// Lane assignments: 0 = 50 Hz (jam + M5 test bass), 1/2 = the M5
+/// 100/200 Hz test lanes, 3 = the SWM song lane at fspeed x 50 Hz.
+pub const LANE_JAM: usize = 0;
+pub const LANE_SONG: usize = 3;
 
 /// Headless --swi-test driver: for each instrument in the pool, two notes
 /// (base and base+12) with held gates and release tails. Deterministic.
@@ -53,11 +59,13 @@ pub const ScriptPlayer = struct {
 
 /// The one engine FrameFn for the whole app.
 pub const SidRig = struct {
-    pub const Mode = enum(u8) { off = 0, sid_test = 1, jam = 2 };
+    pub const Mode = enum(u8) { off = 0, sid_test = 1, jam = 2, song = 3 };
 
     mode: std.atomic.Value(u8) = std.atomic.Value(u8).init(0),
     test_player: testplayer.TestPlayer = .{},
     jam: swjam.SwJam = .{},
+    /// Set before audio starts (never swapped while running).
+    song: ?*swplayer.SwPlayer = null,
 
     pub fn setMode(self: *SidRig, m: Mode) void {
         self.mode.store(@intFromEnum(m), .release);
@@ -71,7 +79,25 @@ pub const SidRig = struct {
         switch (self.getMode()) {
             .off => {},
             .sid_test => testplayer.TestPlayer.frameFn(&self.test_player, e, lane),
-            .jam => if (lane == 0) self.jam.frame(e),
+            .jam => if (lane == LANE_JAM) self.jam.frame(e),
+            .song => {
+                // song lane drives the transport; the 50 Hz lane keeps
+                // jam alive while the song is paused (discarding queued
+                // jam events while it plays, so they don't replay stale)
+                if (lane == LANE_SONG) {
+                    if (self.song) |p| p.playerCall(e);
+                } else if (lane == LANE_JAM) {
+                    const song_playing = if (self.song) |p|
+                        p.playing.load(.acquire)
+                    else
+                        false;
+                    if (song_playing) {
+                        self.jam.discardPending();
+                    } else {
+                        self.jam.frame(e);
+                    }
+                }
+            },
         }
     }
 };

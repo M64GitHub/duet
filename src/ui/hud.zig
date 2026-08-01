@@ -8,6 +8,7 @@ const movy = @import("movy");
 const theme = @import("theme.zig");
 const itf = @import("../it/format.zig");
 const swinst = @import("../sid/swinst.zig");
+const swmod = @import("../sid/swmod.zig");
 const TextCanvas = @import("canvas.zig").TextCanvas;
 const Rgb = theme.Rgb;
 
@@ -15,6 +16,7 @@ pub const Page = enum { pattern, instruments };
 
 pub const State = struct {
     module: ?*const itf.Module = null,
+    swm: ?*const swmod.SwModule = null,
     module_path: ?[]const u8 = null,
     pattern_idx: usize = 0,
     n_patterns: usize = 4, // mock default
@@ -43,6 +45,7 @@ pub const State = struct {
     ins_scroll: usize = 0,
     jam_octave: u8 = 3, // keyboard base octave (0..7)
     jam_ready: bool = false,
+    swm_ptns: [3]usize = @splat(0), // 0-based pattern per SWM track
 
     /// Total entries in the unified instrument list (IT first, then SID).
     pub fn insCount(self: *const State) usize {
@@ -118,7 +121,21 @@ pub fn drawHeader(c: *TextCanvas, st: *const State) void {
     c.fillRow(1, theme.text, theme.header_bg);
     c.putStr(1, 1, if (st.playing) ">" else " ", theme.accent_hot, theme.header_bg);
     c.putStr(2, 1, "SONG", theme.text_dim, theme.header_bg);
-    if (st.module) |m| {
+    if (st.swm) |sm| {
+        const name = if (st.module_path) |p| std.fs.path.basename(p) else "(swm)";
+        c.putStr(7, 1, name, theme.text_bright, theme.header_bg);
+        c.putStr(8 + name.len, 1, swmod.authorTrim(&sm.header), theme.text_dim, theme.header_bg);
+        const pinfo = std.fmt.bufPrint(
+            &buf,
+            "SID-WIZARD {d}x  ORD {d:0>2} ROW {d:0>2}  INS {d}  PAT {d:0>2}/{d:0>2}  SUBT {d}",
+            .{
+                sm.header.fspeed,  st.play_order, st.play_row,
+                sm.instruments.len, st.pattern_idx + 1, st.n_patterns,
+                sm.subtuneCount(),
+            },
+        ) catch "";
+        if (pinfo.len + 1 < w) c.putStr(w - pinfo.len - 1, 1, pinfo, theme.text, theme.header_bg);
+    } else if (st.module) |m| {
         const name = if (m.name.len > 0) m.name else if (st.module_path) |p|
             std.fs.path.basename(p)
         else
@@ -229,6 +246,11 @@ fn drawCell(
     const bg = if (cur) bg_cur else if (on_playhead) theme.playhead_bg else theme.bg;
     if (cur or on_playhead) c.putRepeat(x, y, CHAN_W - 1, ' ', theme.cursor_fg, bg);
 
+    if (st.swm) |sm| {
+        drawSwmCell(c, st, sm, x, y, row, chan, bg, cur);
+        return;
+    }
+
     if (st.module) |m| {
         if (st.pattern_idx < m.patterns.len) {
             const pat = &m.patterns[st.pattern_idx];
@@ -305,6 +327,67 @@ fn drawCell(
     drawPiece(c, x + 4, y, ins, 2, if (cur) theme.cursor_fg else theme.ins_col, bg, cur);
     drawPiece(c, x + 7, y, vol, 3, if (cur) theme.cursor_fg else theme.vol_col, bg, cur);
     drawPiece(c, x + 11, y, fx, 3, if (cur) theme.cursor_fg else theme.fx_col, bg, cur);
+}
+
+/// SW pattern cell: NOTE(3) INS(2) FX(4) — the three SID voice tracks.
+fn drawSwmCell(
+    c: *TextCanvas,
+    st: *const State,
+    sm: *const swmod.SwModule,
+    x: usize,
+    y: usize,
+    row: usize,
+    chan: usize,
+    bg: Rgb,
+    cur: bool,
+) void {
+    if (chan >= 3) {
+        drawPiece(c, x, y, "", 3, theme.dots, bg, cur);
+        return;
+    }
+    const pidx = st.swm_ptns[chan];
+    if (pidx >= sm.patterns.len) {
+        drawPiece(c, x, y, "", 3, theme.dots, bg, cur);
+        return;
+    }
+    var it = swmod.rowIter(&sm.patterns[pidx]);
+    var r: usize = 0;
+    var cell: ?swmod.Row = null;
+    while (it.next()) |rv| : (r += 1) {
+        if (r == row) {
+            cell = rv;
+            break;
+        }
+    }
+    var nb: [3]u8 = undefined;
+    var ib: [2]u8 = undefined;
+    var fb: [4]u8 = undefined;
+    var note: []const u8 = "";
+    var insx: []const u8 = "";
+    var fx: []const u8 = "";
+    var ins_col = theme.ins_col;
+    if (cell) |cv| {
+        if (cv.note != 0) note = swmod.noteText(cv.note, &nb);
+        if (cv.ins != 0) {
+            if (cv.ins == 0x3F) {
+                insx = "L=";
+                ins_col = theme.accent_hot;
+            } else {
+                insx = std.fmt.bufPrint(&ib, "{X:0>2}", .{cv.ins}) catch "";
+                if (cv.ins >= 0x40) ins_col = theme.fx_col; // small-FX
+            }
+        }
+        if (cv.fx != 0) {
+            fx = if (cv.fx < 0x20)
+                std.fmt.bufPrint(&fb, "{X:0>2}{X:0>2}", .{ cv.fx, cv.val }) catch ""
+            else
+                std.fmt.bufPrint(&fb, "{X:0>2}", .{cv.fx}) catch "";
+        }
+    }
+    const nc = if (cur) theme.cursor_fg else if (std.mem.eql(u8, note, "===")) theme.text_dim else theme.note_col;
+    drawPiece(c, x, y, note, 3, nc, bg, cur);
+    drawPiece(c, x + 4, y, insx, 2, if (cur) theme.cursor_fg else ins_col, bg, cur);
+    drawPiece(c, x + 7, y, fx, 4, if (cur) theme.cursor_fg else theme.fx_col, bg, cur);
 }
 
 fn drawPiece(c: *TextCanvas, x: usize, y: usize, s: []const u8, width: usize, fg: Rgb, bg: Rgb, cur: bool) void {

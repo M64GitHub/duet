@@ -9,3 +9,9 @@ test {
     _ = @import("swvoice.zig");
     _ = @import("swjam.zig");
 }
+test {
+    _ = @import("swmod.zig");
+}
+test {
+    _ = @import("swplayer.zig");
+}

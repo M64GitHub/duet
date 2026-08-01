@@ -104,6 +104,12 @@ pub const SwJam = struct {
         _ = self.ring.push(cmdAllOff());
     }
 
+    /// Audio-thread: drop queued events without playing them (used while
+    /// the song transport owns the voices).
+    pub fn discardPending(self: *SwJam) void {
+        while (self.ring.pop()) |_| {}
+    }
+
     // ---- audio-thread consumer ----
 
     /// One 50 Hz frame. `e` is anything engine-shaped (write(sid,addr,val)).
@@ -183,20 +189,22 @@ pub const SwJam = struct {
                 if (hr != 0 and v.inst != null) {
                     // tick-0 equivalent: HR now, start hr frames later
                     p.countdown = @min(hr, 2);
-                    p.staccato = v.hardRestart(sink, voice);
+                    p.staccato = v.hardRestartWith(&self.pool[p.inst_idx], sink, voice);
                     if (p.staccato) return; // staccato HR frame: rts path
                     v.tickTablesOnly(&self.chip, sink, voice);
                     return;
                 }
                 // no HR (or silent voice): start immediately this frame
-                v.noteStart(&self.chip, sink, voice, p.note, inst_, true);
+                v.noteStart(&self.chip, sink, voice, p.note, 0, inst_, true);
+                v.writeWaveOnly(sink, voice);
                 self.pending[voice] = null;
                 return;
             }
             p.countdown -= 1;
             if (p.countdown == 0) {
                 const inst_ = &self.pool[p.inst_idx];
-                v.noteStart(&self.chip, sink, voice, p.note, inst_, true);
+                v.noteStart(&self.chip, sink, voice, p.note, 0, inst_, true);
+                v.writeWaveOnly(sink, voice);
                 self.pending[voice] = null;
                 return; // tick-2: no tables on the start frame
             }

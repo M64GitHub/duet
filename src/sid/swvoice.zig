@@ -80,16 +80,21 @@ pub const SwVoice = struct {
 
     // ---------------------------------------------------- note lifecycle
 
-    /// HRGTOFF (player.asm 1568-1586): gate off + HR-ADSR; staccato
-    /// variant parks the oscillator on $18. Returns true when the chain
-    /// must be skipped entirely this frame (staccato rts path).
-    pub fn hardRestart(self: *SwVoice, w: anytype, voice: u8) bool {
-        const inst_ = self.inst orelse return false;
+    /// HRGTOFF (player.asm 1568-1586): gate off + HR-ADSR taken from the
+    /// UPCOMING note's instrument (which may differ from self.inst);
+    /// staccato variant parks the oscillator on $18. Returns true when
+    /// the chain must be skipped entirely this frame (staccato rts path).
+    pub fn hardRestartWith(
+        self: *SwVoice,
+        upcoming: *const ins.SwInstrument,
+        w: anytype,
+        voice: u8,
+    ) bool {
         self.ptn_gate = 0xFE;
         self.wf_ghost &= 0xFE;
-        w.vwrite(voice, R_SR, inst_.byte(ins.OFF_HR_SR));
-        w.vwrite(voice, R_AD, inst_.byte(ins.OFF_HR_AD));
-        if (inst_.byte(ins.OFF_CTRL) & 4 != 0) { // staccato HR type
+        w.vwrite(voice, R_SR, upcoming.byte(ins.OFF_HR_SR));
+        w.vwrite(voice, R_AD, upcoming.byte(ins.OFF_HR_AD));
+        if (upcoming.byte(ins.OFF_CTRL) & 4 != 0) { // staccato HR type
             self.wf_ghost = 0x18;
             w.vwrite(voice, R_CTRL, 0x18);
             return true;
@@ -97,23 +102,26 @@ pub const SwVoice = struct {
         return false;
     }
 
-    /// STRTSND (1820-2054). `note` is the SW note value 1..$5F (already
-    /// without transpose; we add the instrument octave shift here).
-    /// `ins_selected` = an instrument number appeared in this row
-    /// (forces PW/filter table resets by masking ctrl bits 6/7).
-    /// Writes FREQ-HI (conditionally), SR, AD, CTRL — and nothing else;
-    /// no table row executes on the note-start frame.
+    /// STRTSND (1820-2054). `note` is the SW note value 1..$5F; the
+    /// instrument octave shift and the orderlist transpose are added
+    /// here (both 2's-complement byte adds). `ins_selected` = an
+    /// instrument number appeared in this row (forces PW/filter table
+    /// resets by masking ctrl bits 6/7). Writes FREQ-HI (conditionally),
+    /// SR, AD — the caller runs INSPTFX and then writeWaveOnly() (the
+    /// 6502 order: STRTSND -> INSPTFX -> WRWFGHO). No table row executes
+    /// on the note-start frame.
     pub fn noteStart(
         self: *SwVoice,
         chip: *SwChip,
         w: anytype,
         voice: u8,
         note: u8,
+        transpose: u8,
         instrument: *const ins.SwInstrument,
         ins_selected: bool,
     ) void {
         self.inst = instrument;
-        self.dpitch = note +% instrument.data[ins.OFF_OCTAVE]; // 2's-compl add
+        self.dpitch = note +% instrument.data[ins.OFF_OCTAVE] +% transpose;
         const mask: u8 = if (ins_selected) 0x3F else 0xFF;
         const ctrl_m = instrument.byte(ins.OFF_CTRL) & mask;
         self.slidevib = ctrl_m & 0x30; // vibrato type; cancels slide
@@ -142,7 +150,11 @@ pub const SwVoice = struct {
         }
         w.vwrite(voice, R_SR, instrument.byte(ins.OFF_SR));
         w.vwrite(voice, R_AD, instrument.byte(ins.OFF_AD));
-        w.vwrite(voice, R_CTRL, self.wf_ghost); // WRWFGHO tail of tick 2
+    }
+
+    /// WRWFGHO alone (LEGATOO / end-of-tick-2 paths).
+    pub fn writeWaveOnly(self: *const SwVoice, w: anytype, voice: u8) void {
+        w.vwrite(voice, R_CTRL, self.wf_ghost);
     }
 
     /// NGATEOF (3117-3175) — the release path.
@@ -456,6 +468,23 @@ pub const SwVoice = struct {
         self.wfArp(chip);
         self.writePitchWave(w, voice);
     }
+
+    /// Multispeed sub-call (MULCNTP 1292-1327): skipped on a note's first
+    /// frame; chain entry chosen by the instrument's arp-speed bits
+    /// (bit7 filter+pulse+wf, bit6 pulse+wf, else wf only).
+    pub fn tickMulti(self: *SwVoice, chip: *SwChip, w: anytype, voice: u8) void {
+        if (self.arp_scnt & 0x80 != 0) return; // note frame-1 marker
+        const inst_ = self.inst orelse return;
+        const b7 = inst_.byte(ins.OFF_ARP_SPEED);
+        if (b7 & 0x80 != 0) {
+            if (chip.flt_ctrl == voice) chip.filterProg(self);
+            self.pulseProg(w, voice);
+        } else if (b7 & 0x40 != 0) {
+            self.pulseProg(w, voice);
+        }
+        self.wfArp(chip);
+        self.writePitchWave(w, voice);
+    }
 };
 
 // ------------------------------------------------------------------ chip
@@ -618,7 +647,8 @@ test "note start writes ADSR + frame-1 waveform, tables start next frame" {
     var sink = CaptureSink{};
 
     const note: u8 = 0x30 + 12; // something mid-range; octave shift lands it low
-    chip.voices[0].noteStart(&chip, &sink, 0, note, &inst_, true);
+    chip.voices[0].noteStart(&chip, &sink, 0, note, 0, &inst_, true);
+    chip.voices[0].writeWaveOnly(&sink, 0);
     // frame1 waveform (ctrl bit3 set on bass-drum) written to CTRL
     try std.testing.expectEqual(inst_.byte(ins.OFF_FRAME1_WF), sink.regs[R_CTRL]);
     try std.testing.expectEqual(inst_.byte(ins.OFF_AD), sink.regs[R_AD]);
@@ -653,7 +683,7 @@ test "gate off with gate-off pointers redirects tables, keeps gate (Q-2)" {
         found = true;
         var chip = SwChip{};
         var sink = CaptureSink{};
-        chip.voices[0].noteStart(&chip, &sink, 0, 0x20, &inst_, true);
+        chip.voices[0].noteStart(&chip, &sink, 0, 0x20, 0, &inst_, true);
         chip.voices[0].tickFull(&chip, &sink, 0);
         chip.voices[0].gateOff(&chip, 0);
         try std.testing.expectEqual(inst_.byte(ins.OFF_GATEOFF_WF), chip.voices[0].wft_pos);
@@ -688,7 +718,7 @@ test "pulse sweep row: N adds over N+1 frames, then col3 loads" {
     var chip = SwChip{};
     var sink = CaptureSink{};
     var v = &chip.voices[0];
-    v.noteStart(&chip, &sink, 0, 0x20, &inst_, true);
+    v.noteStart(&chip, &sink, 0, 0x20, 0, &inst_, true);
     v.tickFull(&chip, &sink, 0); // frame 1: set row -> PW $800, advance
     try std.testing.expectEqual(@as(u8, 0x08), v.pw_hi);
     try std.testing.expectEqual(@as(u8, 0x00), v.pw_lo);

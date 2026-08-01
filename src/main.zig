@@ -25,6 +25,8 @@ const wav = @import("audio/wav.zig");
 const sid_eng = @import("sid/engine.zig");
 const sid_test = @import("sid/testplayer.zig");
 const swinst = @import("sid/swinst.zig");
+const swmod = @import("sid/swmod.zig");
+const swplayer = @import("sid/swplayer.zig");
 const swrig = @import("sid/swrig.zig");
 
 const MIN_COLS: usize = 80;
@@ -61,6 +63,7 @@ const Mode = union(enum) {
     sid_test: ?[]const u8, // optional wav path; null = live playback
     swi_test: ?[]const u8, // optional wav path; null = live playback
     swi_dump,
+    swm_trace: []const u8, // register-trace output path
 };
 
 /// SID-Wizard instruments loaded for this session (immutable after load;
@@ -203,6 +206,10 @@ pub fn main() !void {
             } else {
                 mode = .{ .swi_test = null };
             }
+        } else if (std.mem.eql(u8, a, "--swm-trace")) {
+            if (i + 1 >= args.len) return usageError("--swm-trace <out.trace>");
+            mode = .{ .swm_trace = args[i + 1] };
+            i += 1;
         } else if (std.mem.eql(u8, a, "--swi-dump")) {
             mode = .swi_dump;
         } else if (std.mem.eql(u8, a, "--swi-dir")) {
@@ -228,35 +235,57 @@ pub fn main() !void {
     var swi_pool = try loadSwiPool(allocator, swi_files.items, swi_dir);
     defer swi_pool.deinit(allocator);
 
-    // load the module (when given) before any terminal state exists
+    // load the module (when given) before any terminal state exists;
+    // .swm loads as a SID-Wizard song, everything else as Impulse Tracker
     var module: ?*itf.Module = null;
     defer if (module) |m| m.deinit();
+    var sw_module: ?*swmod.SwModule = null;
+    defer if (sw_module) |m| m.deinit();
     if (module_path) |p| {
         const bytes = std.fs.cwd().readFileAlloc(allocator, p, 256 << 20) catch |err| {
             std.debug.print("cannot read {s}: {}\n", .{ p, err });
             std.process.exit(1);
         };
         defer allocator.free(bytes);
-        module = itl.load(allocator, bytes) catch |err| {
-            std.debug.print("failed to load {s}: {}\n", .{ p, err });
-            std.process.exit(1);
-        };
+        if (std.mem.endsWith(u8, p, ".swm")) {
+            sw_module = swmod.load(allocator, bytes) catch |err| {
+                std.debug.print("failed to load {s}: {}\n", .{ p, err });
+                std.process.exit(1);
+            };
+        } else {
+            module = itl.load(allocator, bytes) catch |err| {
+                std.debug.print("failed to load {s}: {}\n", .{ p, err });
+                std.process.exit(1);
+            };
+        }
     }
 
     switch (mode) {
         .shot => |s| try runShot(allocator, s.frames, s.path),
         .audio_test => try runAudioTest(),
         .dump => {
-            const m = module orelse return usageError("--dump needs a module file");
-            const text = try itd.infoText(allocator, m);
-            defer allocator.free(text);
-            try std.fs.File.stdout().writeAll(text);
+            if (sw_module) |sm| {
+                try dumpSwm(sm);
+            } else {
+                const m = module orelse return usageError("--dump needs a module file");
+                const text = try itd.infoText(allocator, m);
+                defer allocator.free(text);
+                try std.fs.File.stdout().writeAll(text);
+            }
         },
         .dump_pat => |idx| {
-            const m = module orelse return usageError("--dump-pat needs a module file");
-            const text = try itd.patternText(allocator, m, idx);
-            defer allocator.free(text);
-            try std.fs.File.stdout().writeAll(text);
+            if (sw_module) |sm| {
+                try dumpSwmPattern(sm, idx);
+            } else {
+                const m = module orelse return usageError("--dump-pat needs a module file");
+                const text = try itd.patternText(allocator, m, idx);
+                defer allocator.free(text);
+                try std.fs.File.stdout().writeAll(text);
+            }
+        },
+        .swm_trace => |path| {
+            const sm = sw_module orelse return usageError("--swm-trace needs a .swm file");
+            try runSwmTrace(allocator, sm, path, render_seconds);
         },
         .swi_dump => {
             if (swi_pool.insts.len == 0)
@@ -266,15 +295,67 @@ pub fn main() !void {
                 try dumpSwi(inst, fname);
             }
         },
-        .dump_screen => try runDumpScreen(allocator, module, module_path, &swi_pool, start_page),
+        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, &swi_pool, start_page),
         .sid_test => |maybe_wav| try runSidTest(allocator, maybe_wav),
         .swi_test => |maybe_wav| try runSwiTest(allocator, maybe_wav, &swi_pool),
         .render => {
-            const m = module orelse return usageError("--render needs a module file");
-            try runRender(allocator, m, render_path.?, render_seconds);
+            if (sw_module) |sm| {
+                try runRenderSwm(allocator, sm, render_path.?, render_seconds);
+            } else {
+                const m = module orelse return usageError("--render needs a module file");
+                try runRender(allocator, m, render_path.?, render_seconds);
+            }
         },
-        .run => try runTerminal(allocator, module, module_path, &swi_pool, start_page),
+        .run => try runTerminal(allocator, module, sw_module, module_path, &swi_pool, start_page),
     }
+}
+
+/// Headless SWM render: the transport on lane 3 at fspeed x 50 Hz.
+fn runRenderSwm(
+    allocator: std.mem.Allocator,
+    sm: *swmod.SwModule,
+    path: []const u8,
+    max_seconds: u32,
+) !void {
+    const engine = try allocator.create(sid_eng.SidEngine);
+    defer allocator.destroy(engine);
+    engine.* = sid_eng.SidEngine.init(SAMPLE_RATE);
+    defer engine.deinit();
+    _ = try engine.addSid(.mos6581, .interpolate);
+    engine.setLane(swrig.LANE_SONG, 50.0 * @as(f64, @floatFromInt(sm.header.fspeed)));
+
+    const player = try allocator.create(swplayer.SwPlayer);
+    defer allocator.destroy(player);
+    player.* = swplayer.SwPlayer.init(sm, 0);
+    player.playing.store(true, .release);
+
+    const rig = try allocator.create(swrig.SidRig);
+    defer allocator.destroy(rig);
+    rig.* = .{ .song = player };
+    rig.setMode(.song);
+    engine.frame_ctx = rig;
+    engine.frame_fn = swrig.SidRig.frameFn;
+    engine.enabled.store(true, .release);
+
+    var out: std.ArrayList(f32) = .{};
+    defer out.deinit(allocator);
+    var buf: [4096 * 2]f32 = undefined;
+    const max_frames: u64 = @as(u64, max_seconds) * SAMPLE_RATE;
+    var total: u64 = 0;
+    var peak: f32 = 0;
+    while (total < max_frames and !player.ended()) {
+        const n: usize = @intCast(@min(buf.len / 2, max_frames - total));
+        @memset(buf[0 .. n * 2], 0);
+        engine.render(buf[0 .. n * 2]);
+        try out.appendSlice(allocator, buf[0 .. n * 2]);
+        for (buf[0 .. n * 2]) |s| peak = @max(peak, @abs(s));
+        total += n;
+    }
+    try wav.writeStereo16(path, SAMPLE_RATE, out.items);
+    const secs = @as(f64, @floatFromInt(total)) / @as(f64, SAMPLE_RATE);
+    std.debug.print("swm: rendered {d:.2}s  peak {d:.3}  fspeed {d}x  \"{s}\"  -> {s}\n", .{
+        secs, peak, sm.header.fspeed, swmod.authorTrim(&sm.header), path,
+    });
 }
 
 // -------------------------------------------------------------- renderer
@@ -311,6 +392,48 @@ fn runRender(
     std.debug.print("rendered {d:.2}s  peak {d:.3}  -> {s}\n", .{ secs, peak, path });
 }
 
+/// Dump the transport's raw register writes (6-byte records:
+/// u32le player-call number, u8 reg, u8 val) for oracle replay through
+/// cRSID's SID (tools/regplay.c) — same-emulator A/B isolation.
+fn runSwmTrace(
+    allocator: std.mem.Allocator,
+    sm: *swmod.SwModule,
+    path: []const u8,
+    seconds: u32,
+) !void {
+    const TraceEngine = struct {
+        out: std.ArrayList(u8) = .{},
+        allocator: std.mem.Allocator,
+        call: u32 = 0,
+        pub fn write(self: *@This(), sid_idx: usize, addr: u8, value: u8) void {
+            _ = sid_idx;
+            var rec: [6]u8 = undefined;
+            std.mem.writeInt(u32, rec[0..4], self.call, .little);
+            rec[4] = addr;
+            rec[5] = value;
+            self.out.appendSlice(self.allocator, &rec) catch {};
+        }
+    };
+    var te = TraceEngine{ .allocator = allocator };
+    defer te.out.deinit(allocator);
+
+    const player = try allocator.create(swplayer.SwPlayer);
+    defer allocator.destroy(player);
+    player.* = swplayer.SwPlayer.init(sm, 0);
+    player.playing.store(true, .release);
+
+    const calls: u32 = seconds * 50 * sm.header.fspeed;
+    var i: u32 = 0;
+    while (i < calls) : (i += 1) {
+        te.call = i;
+        player.playerCall(&te);
+    }
+    try std.fs.cwd().writeFile(.{ .sub_path = path, .data = te.out.items });
+    std.debug.print("swm-trace: {d} calls ({d}s, fspeed {d}x), {d} writes -> {s}\n", .{
+        calls, seconds, sm.header.fspeed, te.out.items.len / 6, path,
+    });
+}
+
 fn usageError(what: []const u8) void {
     std.debug.print(
         "sid-movy: bad/missing argument: {s}\n" ++
@@ -344,6 +467,7 @@ fn runShot(allocator: std.mem.Allocator, frames: u32, path: [:0]const u8) !void 
 fn runDumpScreen(
     allocator: std.mem.Allocator,
     module: ?*itf.Module,
+    sw_module: ?*swmod.SwModule,
     module_path: ?[]const u8,
     swi_pool: *const SwiPool,
     page: hud.Page,
@@ -351,7 +475,11 @@ fn runDumpScreen(
     var canvas = try canvas_mod.TextCanvas.init(allocator, 120, 40);
     defer canvas.deinit();
 
-    var st = hud.State{ .module = module, .module_path = module_path };
+    var st = hud.State{ .module = module, .swm = sw_module, .module_path = module_path };
+    if (sw_module) |sm| {
+        st.used_chans = 3;
+        initSwmView(&st, sm);
+    }
     st.used_chans = if (module) |m| m.usedChannels() else 8;
     st.cursor_row = 4;
     st.cursor_chan = 1;
@@ -369,6 +497,77 @@ fn runDumpScreen(
     const text = try canvas.dumpAlloc(allocator);
     defer allocator.free(text);
     try std.fs.File.stdout().writeAll(text);
+}
+
+/// SWM module info dump (headless verification vs SID-Wizard's editor).
+fn dumpSwm(sm: *const swmod.SwModule) !void {
+    var bw = std.fs.File.stdout().writer(&.{});
+    const w = &bw.interface;
+    const h = &sm.header;
+    try w.print(
+        "SWM \"{s}\"  fspeed {d}x  driver {d}  tuning {d}  hilite {d}\n",
+        .{ swmod.authorTrim(h), h.fspeed, h.driver_type, h.tuning_type, h.highlight },
+    );
+    try w.print("subtunes {d}  patterns {d}  instruments {d}  chords {d}B  tempoprogs {d}B\n", .{
+        sm.subtuneCount(),  sm.patterns.len, sm.instruments.len,
+        sm.chords.len,      sm.tempo_table.len,
+    });
+    for (sm.subtune_tempos, 0..) |pair, st| {
+        try w.print("subtune {d} tempo pair {X:0>2} {X:0>2}\n", .{ st, pair[0], pair[1] });
+    }
+    for (sm.sequences, 0..) |seq, i| {
+        try w.print("seq {d} (subtune {d} trk {d}):", .{ i, i / 3, i % 3 });
+        for (seq) |b| try w.print(" {X:0>2}", .{b});
+        try w.print("\n", .{});
+    }
+    try w.flush();
+    for (sm.instruments, 0..) |*inst, i| {
+        var nbuf: [16]u8 = undefined;
+        const tag = std.fmt.bufPrint(&nbuf, "ins {d:0>2}", .{i + 1}) catch "ins ??";
+        try dumpSwi(inst, tag);
+    }
+    if (sm.chords.len > 0) {
+        try w.print("chords:", .{});
+        for (sm.chords) |b| try w.print(" {X:0>2}", .{b});
+        try w.print("\n", .{});
+    }
+    if (sm.tempo_table.len > 0) {
+        try w.print("tempotable:", .{});
+        for (sm.tempo_table) |b| try w.print(" {X:0>2}", .{b});
+        try w.print("\n", .{});
+    }
+    try w.flush();
+}
+
+/// SWM pattern dump (1-based pattern number like the orderlist).
+fn dumpSwmPattern(sm: *const swmod.SwModule, num: usize) !void {
+    var bw = std.fs.File.stdout().writer(&.{});
+    const w = &bw.interface;
+    if (num == 0 or num > sm.patterns.len) return usageError("pattern number out of range");
+    const p = &sm.patterns[num - 1];
+    try w.print("pattern {d}: {d} rows, {d} bytes unpacked\n", .{ num, p.rows, p.data.len });
+    var it = swmod.rowIter(p);
+    var r: usize = 0;
+    var nb: [3]u8 = undefined;
+    while (it.next()) |row| : (r += 1) {
+        const note = swmod.noteText(row.note, &nb);
+        try w.print("{X:0>2}| {s: <3} ", .{ r, note });
+        if (row.ins != 0) {
+            try w.print("{X:0>2} ", .{row.ins});
+        } else {
+            try w.print(".. ", .{});
+        }
+        if (row.fx != 0) {
+            if (row.fx < 0x20) {
+                try w.print("{X:0>2}{X:0>2}\n", .{ row.fx, row.val });
+            } else {
+                try w.print("{X:0>2}..\n", .{row.fx});
+            }
+        } else {
+            try w.print("....\n", .{});
+        }
+    }
+    try w.flush();
 }
 
 /// Text dump of a parsed SID-Wizard instrument (headless verification —
@@ -569,7 +768,34 @@ fn runAudioTest() !void {
 // ------------------------------------------------------------ interactive
 
 /// Keep rows/pattern-count in sync with the loaded module; clamp the cursor.
+/// Initial SWM view: each track shows its orderlist's first pattern.
+fn initSwmView(st: *hud.State, sm: *const swmod.SwModule) void {
+    for (0..3) |t| {
+        st.swm_ptns[t] = 0;
+        if (t < sm.sequences.len) {
+            for (sm.sequences[t]) |v| {
+                if (v >= 1 and v < 0x80) {
+                    st.swm_ptns[t] = v - 1;
+                    break;
+                }
+            }
+        }
+    }
+    st.pattern_idx = st.swm_ptns[0];
+    syncPattern(st);
+}
+
 fn syncPattern(st: *hud.State) void {
+    if (st.swm) |sm| {
+        st.n_patterns = @max(sm.patterns.len, 1);
+        if (st.pattern_idx >= st.n_patterns) st.pattern_idx = 0;
+        const p0 = @min(st.swm_ptns[0], sm.patterns.len -| 1);
+        var rows: usize = if (sm.patterns.len > 0) sm.patterns[p0].rows else 32;
+        if (rows == 0) rows = 32;
+        st.n_rows = rows;
+        if (st.cursor_row >= st.n_rows) st.cursor_row = st.n_rows - 1;
+        return;
+    }
     if (st.module) |m| {
         st.n_patterns = @max(m.patterns.len, 1);
         if (st.pattern_idx >= st.n_patterns) st.pattern_idx = 0;
@@ -578,14 +804,23 @@ fn syncPattern(st: *hud.State) void {
     if (st.cursor_row >= st.n_rows) st.cursor_row = st.n_rows - 1;
 }
 
-fn togglePlay(player_inst: ?*pl.Player) void {
-    const p = player_inst orelse return;
-    if (p.playing.load(.acquire)) {
-        p.playing.store(false, .release);
-    } else {
-        if (p.ended_atomic.load(.acquire))
-            p.reset_request.store(true, .release);
-        p.playing.store(true, .release);
+fn togglePlay(player_inst: ?*pl.Player, sw_player: ?*swplayer.SwPlayer) void {
+    if (player_inst) |p| {
+        if (p.playing.load(.acquire)) {
+            p.playing.store(false, .release);
+        } else {
+            if (p.ended_atomic.load(.acquire))
+                p.reset_request.store(true, .release);
+            p.playing.store(true, .release);
+        }
+    }
+    if (sw_player) |p| {
+        if (p.playing.load(.acquire)) {
+            p.playing.store(false, .release);
+        } else {
+            if (p.ended()) p.reset_request.store(true, .release);
+            p.playing.store(true, .release);
+        }
     }
 }
 
@@ -594,6 +829,7 @@ fn handlePatternKey(
     k: anytype,
     quit: *bool,
     player_inst: ?*pl.Player,
+    sw_player: ?*swplayer.SwPlayer,
     rig: *swrig.SidRig,
     engine: *sid_eng.SidEngine,
     sid_ok: bool,
@@ -629,10 +865,16 @@ fn handlePatternKey(
                     engine.enabled.store(false, .release);
                 }
             },
-            ' ' => togglePlay(player_inst),
-            's', 'S' => if (player_inst) |p| {
-                p.playing.store(false, .release);
-                p.reset_request.store(true, .release);
+            ' ' => togglePlay(player_inst, sw_player),
+            's', 'S' => {
+                if (player_inst) |p| {
+                    p.playing.store(false, .release);
+                    p.reset_request.store(true, .release);
+                }
+                if (sw_player) |p| {
+                    p.playing.store(false, .release);
+                    p.reset_request.store(true, .release);
+                }
             },
             'f', 'F' => st.follow = !st.follow,
             // kitty reports base codepoints, so accept both
@@ -657,6 +899,7 @@ fn handleInsKey(
     st: *hud.State,
     k: anytype,
     player_inst: ?*pl.Player,
+    sw_player: ?*swplayer.SwPlayer,
     rig: *swrig.SidRig,
     kitty: bool,
     jam_hold: *[96]u64,
@@ -684,7 +927,7 @@ fn handleInsKey(
             switch (ch) {
                 '[', '{' => st.jam_octave = if (st.jam_octave > 0) st.jam_octave - 1 else 0,
                 ']', '}' => st.jam_octave = @min(st.jam_octave + 1, 7),
-                ' ' => togglePlay(player_inst),
+                ' ' => togglePlay(player_inst, sw_player),
                 else => {
                     // jam keys: trigger on Press only (Repeat = held note)
                     if (k.event != .Press) return;
@@ -725,6 +968,7 @@ fn jamNoteVal(octave: u8, semi: u8) u8 {
 fn runTerminal(
     allocator: std.mem.Allocator,
     module: ?*itf.Module,
+    sw_module: ?*swmod.SwModule,
     module_path: ?[]const u8,
     swi_pool: *const SwiPool,
     start_page: hud.Page,
@@ -799,10 +1043,29 @@ fn runTerminal(
     defer allocator.destroy(rig);
     rig.* = .{};
     rig.jam.pool = swi_pool.insts;
+
+    // SWM song player (audio-thread owned once audio starts)
+    var sw_player: ?*swplayer.SwPlayer = null;
+    defer if (sw_player) |p| allocator.destroy(p);
+    if (sw_module) |sm| {
+        const p = try allocator.create(swplayer.SwPlayer);
+        p.* = swplayer.SwPlayer.init(sm, 0);
+        sw_player = p;
+        rig.song = p;
+    }
+
     if (sid_ok) {
         engine.setLane(0, 50.0);
         engine.setLane(1, 100.0);
         engine.setLane(2, 200.0);
+        if (sw_module) |sm| {
+            engine.setLane(
+                swrig.LANE_SONG,
+                50.0 * @as(f64, @floatFromInt(sm.header.fspeed)),
+            );
+            rig.setMode(.song);
+            engine.enabled.store(true, .release);
+        }
         engine.frame_ctx = rig;
         engine.frame_fn = swrig.SidRig.frameFn;
         audio.active_sid = engine;
@@ -818,13 +1081,15 @@ fn runTerminal(
 
     var st = hud.State{
         .module = module,
+        .swm = sw_module,
         .module_path = module_path,
         .kitty = kitty,
         .audio_rate = if (audio_ok) audio.actualRate() else 0,
         .sid_pool = swi_pool.insts,
         .sid_files = swi_pool.names,
     };
-    st.used_chans = if (module) |m| m.usedChannels() else 8;
+    st.used_chans = if (module) |m| m.usedChannels() else if (sw_module != null) 3 else 8;
+    if (sw_module) |sm| initSwmView(&st, sm);
     st.jam_ready = sid_ok and swi_pool.insts.len > 0;
     st.ins_sel = st.itInsCount(); // land on the first SID instrument
     if (st.ins_sel >= st.insCount()) st.ins_sel = 0;
@@ -832,15 +1097,17 @@ fn runTerminal(
 
     // start playing right away when a module was given
     if (player_inst) |p| p.playing.store(true, .release);
+    if (sw_player) |p| p.playing.store(true, .release);
 
     // page transitions own the SID mode: jam on the instrument page,
-    // test-player (X) or silence on the pattern page
+    // test-player (X) or silence on the pattern page. In song mode the
+    // rig stays in .song — it runs jam on the 50 Hz lane while paused.
     const PageCtl = struct {
         fn enterInstruments(s: *hud.State, r: *swrig.SidRig, e: *sid_eng.SidEngine, ok: bool) void {
             s.page = .instruments;
             if (ok) {
                 r.jam.reset_request.store(true, .release);
-                r.setMode(.jam);
+                if (r.song == null) r.setMode(.jam);
                 e.enabled.store(true, .release);
             }
         }
@@ -848,6 +1115,7 @@ fn runTerminal(
             s.page = .pattern;
             if (ok) {
                 r.jam.pushAllOff();
+                if (r.song != null) return; // stay in .song
                 if (s.sid_on) {
                     r.setMode(.sid_test);
                 } else {
@@ -899,8 +1167,8 @@ fn runTerminal(
                         else => {},
                     }
                     switch (st.page) {
-                        .pattern => handlePatternKey(&st, k, &quit, player_inst, rig, engine, sid_ok),
-                        .instruments => handleInsKey(&st, k, player_inst, rig, kitty, &jam_hold),
+                        .pattern => handlePatternKey(&st, k, &quit, player_inst, sw_player, rig, engine, sid_ok),
+                        .instruments => handleInsKey(&st, k, player_inst, sw_player, rig, kitty, &jam_hold),
                     }
                 },
                 .mouse => {},
@@ -928,6 +1196,21 @@ fn runTerminal(
                 st.pattern_idx != st.play_pattern)
             {
                 st.pattern_idx = st.play_pattern;
+                syncPattern(&st);
+            }
+        }
+        if (sw_player) |p| {
+            const snap = p.snapshot.load(.acquire);
+            st.play_order = @intCast(snap & 0xFF); // track-0 orderlist pos
+            for (0..3) |t| {
+                const ptn: usize = @intCast((snap >> @intCast(8 + t * 8)) & 0xFF);
+                st.swm_ptns[t] = if (ptn > 0) ptn - 1 else 0;
+            }
+            st.play_pattern = st.swm_ptns[0];
+            st.play_row = @intCast((snap >> 32) & 0xFF);
+            st.playing = p.playing.load(.acquire);
+            if (st.pattern_idx != st.swm_ptns[0]) {
+                st.pattern_idx = st.swm_ptns[0];
                 syncPattern(&st);
             }
         }
