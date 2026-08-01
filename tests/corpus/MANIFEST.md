@@ -1,0 +1,53 @@
+# Impulse Tracker (.it) Test Corpus
+
+Corpus for tracker-player testing. All files verified to start with the `IMPM` magic;
+embedded song names are read from the 26-byte field at offset 4 (CP437).
+Fetched 2026-08-01.
+
+## openmpt-tests/ (15 files, 657,730 bytes)
+
+Per-feature IT compatibility test modules from the OpenMPT wiki
+([Development: Test Cases/IT](https://wiki.openmpt.org/Development:_Test_Cases/IT)).
+Each description below is the expected-behavior paragraph from the wiki.
+
+| File | Bytes | Embedded song name | Source URL | Expected behavior (from wiki) |
+|---|---:|---|---|---|
+| LoopBreak.it | 15,136 | *(empty)* | https://resources.openmpt.org/player_tests/it/LoopBreak.it | A pattern break (Cxx) on the same row as the end of a pattern loop (SBx) repeats the pattern loop x times and then jumps to the desired row. However, a position jump (Bxx) on the same row as the end of a pattern loop prevents the loop from being executed if it is right of the SBx effect. In this test, the left and right channel of the module should produce the same click patterns. |
+| sbx-priority.it | 8,244 | 1x high, 4x low | https://resources.openmpt.org/player_tests/it/sbx-priority.it | This is an extension of LoopBreak.it. A position jump (Bxx) on the same row as the end of a pattern loop prevents the loop from being executed if it is right of the SBx effect, but if the position jump is left of the SBx effect, the loop should be prioritized. In this test, the left and right channel of the module should produce the same beep patterns. |
+| PatternDelays.it | 38,262 | Pattern Delays | https://resources.openmpt.org/player_tests/it/PatternDelays.it | Tick delays (S6x) are added up, but when there are multiple row delays (SEx), only the first one is considered. The tricky part here is that Impulse Tracker even ignores all row delays next to a SE0 row delay. I suggest to do the following: • Initialize a row delay variable with 0. • Go through all channels. If there is a row delay on the current row and row delay is 0, set row delay = parameter + 1. • Calculate the complete row length: row length = (speed + tick delay) * max(1, row delay) |
+| PatternDelaysRetrig.it | 28,509 | Pattern Delays | https://resources.openmpt.org/player_tests/it/PatternDelaysRetrig.it | Rows on which a row delay (SEx) effect is placed have multiple “first ticks”, i.e. you should set your “first tick flag” on every tick that is a multiple of speed + tick delay. In this test module, the note pitch is changed multiple times per row, depending on the row and tick delay values. Note: This test case broke in r3520 and was fixed again in r4895. |
+| PatternDelay-NoteDelay.it | 8,544 | PatternDelay vs NoteDelay | https://resources.openmpt.org/player_tests/it/PatternDelay-NoteDelay.it | Delayed notes (using SDx) that are on the same row as a Row Delay effect are retriggered on every repetition. Notes without a note delay are not retriggered. |
+| DoubleSlide.it | 198,062 | *(empty)* | https://resources.openmpt.org/player_tests/it/DoubleSlide.it | Impulse Tracker generally initializes effect parameters, effect working memory and similar stuff once per row, before the effects actually run. When using (tone) portamento commands simultaneously in the effect column and volume column, this can lead to surprising results, and in order to emulate them correctly, it is crucial to implement the effect memory initialization in the exact same order as Impulse Tracker does: • Evaluate effect column Gxx parameter • Evaluate volume column gx parameter • Evaluate volume column ex / fx parameter • Evaluate effect column Exx / Fxx parameter If played correctly, The left and right channel of this module should sound identical. The last few rows should stay silent. |
+| PortaSampleCompat.it | 7,096 | Portamento + Samples | https://resources.openmpt.org/player_tests/it/PortaSampleCompat.it | Impulse Tracker executes the portamento and doesn't switch to the new sample on the second row when compatible Gxx is enabled. |
+| LinearSlides.it | 17,856 | *(empty)* | https://resources.openmpt.org/player_tests/it/LinearSlides.it | Impulse Tracker internally uses actual frequency values, while Fasttracker 2 still uses exponentially scaled fine Amiga periods. When doing fine slides, errors from using periods instead of frequency can add up very quickly, and thus the two channel's frequency in this test will converge noticeably. |
+| vibrato.it | 135,197 | Vibrato Waveforms | https://resources.openmpt.org/player_tests/it/vibrato.it | A test for checking if vibrato tables are implemented correctly when old FX are disabled. |
+| VibratoDouble.it | 22,242 | *(empty)* | https://resources.openmpt.org/player_tests/it/VibratoDouble.it | Vibrato in the volume column should be applied separately from vibrato in the effect column. The two commands will add up when occuring at the same time. However, since there is only one vibrato effect memory for both commands, the volume column’s vibrato parameter has precedence if it is not 0. |
+| VolColMemory.it | 712 | Volume Column Memory | https://resources.openmpt.org/player_tests/it/VolColMemory.it | Volume column commands a, b, c and d (volume slide) share one effect memory, but it should not be shared with Dxy in the effect column. Furthermore, there is no unified effect memory across different kinds of volume column effects (that's how OpenMPT used to handle it up to revision 1544). |
+| OffsetWithInstr.it | 7,647 | Should remain silent | https://resources.openmpt.org/player_tests/it/OffsetWithInstr.it | An offset effect can be triggered if only an instrument number and no note is next to it, if the last triggered note was not a note cut, note off or note fade. |
+| EnvLoops.it | 62,888 | Envelope Loop Tests | https://resources.openmpt.org/player_tests/it/EnvLoops.it | In this test, all possible combinations of the envelope sustain point and envelope loops are tested, and you can see their behaviour on note-off. If the sustain point is at the loop end and the sustain loop has been released, don't loop anymore. Probably the most important thing for this test is that in Impulse Tracker (and Fasttracker 2), envelope position is incremented before the point is evaluated, not afterwards, so when no ticks have been processed yet, the envelope position should be invalid. |
+| s77.it | 104,458 | Envelope pausing | https://resources.openmpt.org/player_tests/it/s77.it | The S77 / S79 / S7B commands pause the instrument envelopes, they do not turn them off. S78 / S7A / S7C should resume the envelope at exactly the position where it was paused. In this test, it is again very important that the envelope position is incremented before the point is evaluated, not afterwards (see EnvLoops.it). |
+| dct_smp_note_test.it | 2,877 | Should remain silent | https://resources.openmpt.org/player_tests/it/dct_smp_note_test.it | Instrument Duplicate Check Type “Sample” should only be carried out if the old and new instrument match (like all other check types). Instrument Duplicate Check Type “Note” should compare the old and new pattern note, not translated notes according to the instrument’s mapping. |
+
+## classics/ (7 files, 9,754,267 bytes)
+
+Real-world scene modules from [The Mod Archive](https://modarchive.org/). Module pages:
+`https://modarchive.org/index.php?request=view_by_moduleid&query=<id>`.
+
+| File | Bytes | Embedded song name | Source URL | Why chosen |
+|---|---:|---|---|---|
+| razorbck.it | 940,416 | Razorback | https://api.modarchive.org/downloads.php?moduleid=65350 | Skaven (Future Crew) - Razorback; canonical IT-era track, appeared in Unreal |
+| beyond_the_network.it | 4,516,958 | Beyond the Network | https://api.modarchive.org/downloads.php?moduleid=156184 | Skaven - Beyond the Network; classic late-90s IT scene track |
+| drmgreen.it | 780,622 | dreaming in green | https://api.modarchive.org/downloads.php?moduleid=40698 | Necros (Five Musicians) - Dreaming in Green; canonical 1996 IT classic |
+| amber.it | 843,274 | amber poison | https://api.modarchive.org/downloads.php?moduleid=33413 | Necros - Amber Poison; well-known Necros IT track |
+| 1_channel_moog.it | 5,624 | 1 channel !!! | https://api.modarchive.org/downloads.php?moduleid=158975 | single-channel minimal module; simplest possible playback test |
+| dk-tune.it | 4,085 | EstEps tune | https://api.modarchive.org/downloads.php?moduleid=195148 | 4mat - EstEps tune; small chiptune by legendary chip musician 4mat |
+| drozerix_-_perfect_pale.it | 2,663,288 | Perfect Pale | https://api.modarchive.org/downloads.php?moduleid=209624 | Drozerix - Perfect Pale; simple public-domain IT chiptune (simple patterns, but 16-bit samples make the file 2.6 MB) |
+
+## Not obtained / substitutions
+
+- **Tempo/speed (Txx/Axx)**: the OpenMPT IT test-case page has no dedicated tempo/speed test module; timing semantics are instead covered here via PatternDelays.it / PatternDelaysRetrig.it (row length = `(speed + tick delay) * row delay`).
+- **PatLoop-Break.it, VibratoReset.it**: these exist only on the XM test-case page, not the IT page. IT-side analogues chosen instead: LoopBreak.it + sbx-priority.it (pattern loop), vibrato.it + VibratoDouble.it (vibrato).
+- **Skaven — "2ND PM"**: on The Mod Archive this is `2nd_pm.s3m` (module 212083), an S3M, not an IT file — skipped.
+- **Karsten Koch**: guessed-artist search on The Mod Archive returned no .it modules (he tracked mostly XM) — substituted second tracks by Skaven and Necros.
+- **Purple Motion**: his classics are S3M-format; the only .it found (`drop_mania_mobile.it`) is a later mobile-game track, not a canonical scene release — skipped.
+- `drozerix_-_perfect_pale.it` is musically a simple chiptune but 2.6 MB on disk (16-bit samples); the genuinely tiny simple files are `1_channel_moog.it` (5.6 KB) and `dk-tune.it` (4.1 KB).

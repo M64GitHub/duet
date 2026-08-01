@@ -1,0 +1,223 @@
+//! Impulse Tracker structures — in-memory model + display helpers.
+//!
+//! Format reference: ITTECH.TXT. schismtracker/OpenMPT are used as
+//! behavioral oracles only (docs/RESEARCH-NOTES.md has the landmark map).
+
+const std = @import("std");
+
+// --------------------------------------------------------------- notes
+// Cell.note: 0 = empty, 1..120 = C-0..B-9 (file value + 1), then:
+pub const NOTE_FADE: u8 = 253; // ~~~
+pub const NOTE_CUT: u8 = 254; // ^^^
+pub const NOTE_OFF: u8 = 255; // ===
+
+pub const VolCmd = enum(u8) {
+    none,
+    vol, // 0-64
+    pan, // 0-64
+    fine_vol_up, // a
+    fine_vol_down, // b
+    vol_slide_up, // c
+    vol_slide_down, // d
+    porta_down, // e
+    porta_up, // f
+    tone_porta, // g (table index 0-9)
+    vibrato, // h (depth)
+};
+
+pub const Cell = struct {
+    note: u8 = 0,
+    ins: u8 = 0, // 0 = empty, 1-based
+    volcmd: VolCmd = .none,
+    volparam: u8 = 0,
+    fx: u8 = 0, // 0 = none, 1..26 = A..Z
+    fxparam: u8 = 0,
+
+    pub fn isEmpty(self: Cell) bool {
+        return self.note == 0 and self.ins == 0 and self.volcmd == .none and self.fx == 0;
+    }
+};
+
+pub const MAX_CHANNELS: usize = 64;
+
+pub const Pattern = struct {
+    rows: u16,
+    /// rows * 64, row-major: cells[row * 64 + chan]
+    cells: []Cell,
+
+    pub fn at(self: *const Pattern, row: usize, chan: usize) Cell {
+        return self.cells[row * MAX_CHANNELS + chan];
+    }
+};
+
+// -------------------------------------------------------------- sample
+pub const SampleFlags = struct {
+    has_data: bool = false,
+    bits16: bool = false,
+    stereo: bool = false,
+    compressed: bool = false,
+    it215: bool = false, // compression variant (cvt bit 2)
+    loop: bool = false,
+    sustain: bool = false,
+    pingpong: bool = false,
+    pingpong_sus: bool = false,
+};
+
+pub const Sample = struct {
+    name: []const u8 = "",
+    filename: []const u8 = "",
+    global_vol: u8 = 64, // 0-64
+    vol: u8 = 64, // default volume 0-64
+    default_pan: u8 = 0, // bit7 = use pan
+    flags: SampleFlags = .{},
+    length: u32 = 0, // in sample frames
+    loop_begin: u32 = 0,
+    loop_end: u32 = 0,
+    c5speed: u32 = 8363,
+    sus_begin: u32 = 0,
+    sus_end: u32 = 0,
+    vib_speed: u8 = 0,
+    vib_depth: u8 = 0,
+    vib_rate: u8 = 0, // sweep
+    vib_type: u8 = 0,
+    channels: u8 = 1,
+    /// interleaved i16 frames (8-bit sources are scaled <<8), len = length*channels
+    data: []i16 = &.{},
+};
+
+// ---------------------------------------------------------- instrument
+pub const Envelope = struct {
+    pub const Node = struct { value: i8 = 0, tick: u16 = 0 };
+    on: bool = false,
+    loop: bool = false,
+    sustain: bool = false,
+    carry: bool = false,
+    filter: bool = false, // pitch envelope doubles as filter env
+    nodes: u8 = 0,
+    loop_begin: u8 = 0,
+    loop_end: u8 = 0,
+    sus_begin: u8 = 0,
+    sus_end: u8 = 0,
+    points: [25]Node = @splat(.{}),
+};
+
+pub const NoteMapEntry = struct { note: u8 = 0, sample: u8 = 0 };
+
+pub const Instrument = struct {
+    name: []const u8 = "",
+    filename: []const u8 = "",
+    nna: u8 = 0, // 0 cut, 1 continue, 2 off, 3 fade
+    dct: u8 = 0, // 0 off, 1 note, 2 sample, 3 instrument
+    dca: u8 = 0, // 0 cut, 1 off, 2 fade
+    /// normalized: file value <<5 (2.x) / <<6 (1.x), like schism
+    fadeout: u32 = 0,
+    pps: i8 = 0, // pitch-pan separation
+    ppc: u8 = 60, // pitch-pan center
+    global_vol: u8 = 128, // 0-128
+    default_pan: u8 = 32 | 128, // bit7 SET = don't use
+    rand_vol: u8 = 0,
+    rand_pan: u8 = 0,
+    filter_cutoff: u8 = 0, // bit7 = enabled
+    filter_resonance: u8 = 0,
+    midi_chan: u8 = 0,
+    midi_prog: u8 = 0,
+    midi_bank: u16 = 0,
+    /// note map: for played note n (0..119) -> {note to use (0..119), sample (1-based, 0=none)}
+    note_map: [120]NoteMapEntry = @splat(.{}),
+    vol_env: Envelope = .{},
+    pan_env: Envelope = .{},
+    pitch_env: Envelope = .{},
+};
+
+// -------------------------------------------------------------- module
+pub const Flags = struct {
+    stereo: bool = false,
+    vol0_mix: bool = false,
+    instruments: bool = false, // instrument mode vs sample mode
+    linear_slides: bool = false,
+    old_effects: bool = false,
+    compat_gxx: bool = false,
+    midi_pitch: bool = false,
+    embedded_midi: bool = false,
+};
+
+pub const Module = struct {
+    gpa: std.mem.Allocator,
+    arena: std.heap.ArenaAllocator,
+
+    name: []const u8 = "",
+    cwtv: u16 = 0, // created-with tracker version
+    cmwt: u16 = 0, // compatible-with version
+    flags: Flags = .{},
+    global_vol: u8 = 128, // 0-128
+    mix_vol: u8 = 48, // 0-128
+    speed: u8 = 6,
+    tempo: u8 = 125,
+    pan_sep: u8 = 128,
+    pwd: u8 = 0,
+    chan_pan: [MAX_CHANNELS]u8 = @splat(32),
+    chan_vol: [MAX_CHANNELS]u8 = @splat(64),
+    orders: []u8 = &.{}, // 0xFE = skip (+++), 0xFF = end (---)
+    patterns: []Pattern = &.{},
+    samples: []Sample = &.{},
+    instruments: []Instrument = &.{},
+    message: []const u8 = "",
+
+    pub fn deinit(self: *Module) void {
+        const gpa = self.gpa;
+        self.arena.deinit();
+        gpa.destroy(self);
+    }
+};
+
+// ------------------------------------------------------ display helpers
+
+const NOTE_NAMES = "C-C#D-D#E-F-F#G-G#A-A#B-";
+
+/// note must be != 0; returns 3 chars into out.
+pub fn noteText(note: u8, out: *[3]u8) []const u8 {
+    switch (note) {
+        NOTE_OFF => out.* = "===".*,
+        NOTE_CUT => out.* = "^^^".*,
+        NOTE_FADE => out.* = "~~~".*,
+        1...120 => {
+            const n = note - 1;
+            const semi = @as(usize, n % 12);
+            out[0] = NOTE_NAMES[semi * 2];
+            out[1] = NOTE_NAMES[semi * 2 + 1];
+            out[2] = '0' + @as(u8, @intCast(n / 12));
+        },
+        else => out.* = "???".*,
+    }
+    return out;
+}
+
+/// volcmd must be != .none; returns 3 chars into out.
+pub fn volText(volcmd: VolCmd, param: u8, out: *[3]u8) []const u8 {
+    const letter: u8 = switch (volcmd) {
+        .none => ' ',
+        .vol => 'v',
+        .pan => 'p',
+        .fine_vol_up => 'a',
+        .fine_vol_down => 'b',
+        .vol_slide_up => 'c',
+        .vol_slide_down => 'd',
+        .porta_down => 'e',
+        .porta_up => 'f',
+        .tone_porta => 'g',
+        .vibrato => 'h',
+    };
+    out[0] = letter;
+    out[1] = '0' + @as(u8, @intCast(@min(param, 99) / 10));
+    out[2] = '0' + @as(u8, @intCast(param % 10));
+    return out;
+}
+
+/// fx must be != 0; returns 3 chars into out ("A08" style).
+pub fn fxText(fx: u8, param: u8, out: *[3]u8) []const u8 {
+    const HEX = "0123456789ABCDEF";
+    out[0] = if (fx >= 1 and fx <= 26) 'A' + fx - 1 else '?';
+    out[1] = HEX[param >> 4];
+    out[2] = HEX[param & 15];
+    return out;
+}
