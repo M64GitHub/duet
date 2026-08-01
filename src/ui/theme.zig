@@ -1,0 +1,42 @@
+//! Theme — oldschool sci-fi: ice blue & white on black. One place to retune.
+//!
+//! Two color spaces: `Rgb` (u8) for text cells, `V3` (linear float) for the
+//! pixel/glow layer. movy has no bold/underline — emphasis is done purely
+//! with color.
+
+const movy = @import("movy");
+
+pub const Rgb = movy.core.types.Rgb;
+pub const V3 = movy.color.V3;
+pub const v3 = movy.color.v3;
+
+// ------------------------------------------------------------- text (Rgb)
+pub const bg = Rgb{ .r = 0, .g = 0, .b = 0 };
+pub const header_bg = Rgb{ .r = 3, .g = 10, .b = 26 };
+
+pub const text = Rgb{ .r = 168, .g = 208, .b = 248 };
+pub const text_dim = Rgb{ .r = 88, .g = 126, .b = 180 };
+pub const text_bright = Rgb{ .r = 236, .g = 246, .b = 255 };
+pub const accent = Rgb{ .r = 86, .g = 168, .b = 255 };
+pub const accent_hot = Rgb{ .r = 150, .g = 224, .b = 255 };
+pub const sep = Rgb{ .r = 46, .g = 90, .b = 148 };
+
+// pattern cell classes
+pub const note_col = Rgb{ .r = 236, .g = 246, .b = 255 };
+pub const ins_col = Rgb{ .r = 120, .g = 200, .b = 255 };
+pub const vol_col = Rgb{ .r = 140, .g = 180, .b = 240 };
+pub const fx_col = Rgb{ .r = 100, .g = 150, .b = 220 };
+pub const dots = Rgb{ .r = 46, .g = 74, .b = 118 };
+pub const rownum = Rgb{ .r = 88, .g = 126, .b = 180 };
+pub const rownum_beat = Rgb{ .r = 150, .g = 200, .b = 255 };
+
+pub const cursor_bg = Rgb{ .r = 188, .g = 226, .b = 255 };
+pub const cursor_bg_blink = Rgb{ .r = 96, .g = 140, .b = 190 };
+pub const cursor_fg = Rgb{ .r = 4, .g = 12, .b = 28 };
+
+// ------------------------------------------------------------ pixels (V3)
+pub const BG_TOP = v3(0.004, 0.010, 0.030);
+pub const BG_BOT = v3(0.010, 0.026, 0.058);
+pub const GLOW_STRIP = v3(0.10, 0.35, 0.80);
+pub const CURSOR_GLOW = v3(0.12, 0.40, 0.85);
+pub const MOTE = v3(0.05, 0.20, 0.42);
