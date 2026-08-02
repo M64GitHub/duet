@@ -1,0 +1,15 @@
+// sid-movy project (v0) — run it:  sid-movy tests/corpus/hybrid/hybrid-demo.zon
+.{
+    .version = 1,
+    .name = "M7 Hybrid Demo",
+    .author = "m64 + claude",
+    .comment = "PCM drums + SID funk bass, brass stabs, glass bell",
+    .it = "hybrid-demo.it",
+    .swi = .{
+        "../swi/bass-funkfil.swi",
+        "../swi/brass-synth.swi",
+        "../swi/bell-glassy.swi",
+    },
+    .sid_channels = .{ 4, 5, 6 },
+    .sid_model = "8580",
+}

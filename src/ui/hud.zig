@@ -9,15 +9,18 @@ const theme = @import("theme.zig");
 const itf = @import("../it/format.zig");
 const swinst = @import("../sid/swinst.zig");
 const swmod = @import("../sid/swmod.zig");
+const proj_mod = @import("../project.zig");
 const TextCanvas = @import("canvas.zig").TextCanvas;
 const Rgb = theme.Rgb;
 
-pub const Page = enum { pattern, instruments };
+pub const Page = enum { pattern, instruments, project };
 
 pub const State = struct {
     module: ?*const itf.Module = null,
     swm: ?*const swmod.SwModule = null,
     module_path: ?[]const u8 = null,
+    swm_path: ?[]const u8 = null,
+    project: ?*const proj_mod.Project = null,
     pattern_idx: usize = 0,
     n_patterns: usize = 4, // mock default
     n_rows: usize = 64,
@@ -43,6 +46,7 @@ pub const State = struct {
     ins_scroll: usize = 0,
     jam_octave: u8 = 3, // keyboard base octave (0..7)
     jam_ready: bool = false,
+    sid_model_name: []const u8 = "8580",
     swm_ptns: [3]usize = @splat(0), // 0-based pattern per SWM track
     // M7 hybrid: bit per pattern channel bound to a SID voice
     sid_mask: u64 = 0,
@@ -52,9 +56,20 @@ pub const State = struct {
     }
 
     /// Total entries in the unified instrument list: IT instruments,
-    /// then PCM samples, then SID instruments.
+    /// then PCM samples, then loose SID instruments (.swi), then the
+    /// SWM's embedded instrument bank.
     pub fn insCount(self: *const State) usize {
-        return self.sidBase() + self.sid_pool.len;
+        return self.sidBase() + self.sid_pool.len + self.swmInsCount();
+    }
+    pub fn swmInsCount(self: *const State) usize {
+        return if (self.swm) |sm| sm.instruments.len else 0;
+    }
+    /// The pattern page shows the SWM 3-track view only when no IT song
+    /// is loaded — with both, the IT song plays (IT = timing master),
+    /// so the IT grid is what's shown. (SWM view toggle: M8.)
+    pub fn swmView(self: *const State) ?*const swmod.SwModule {
+        if (self.module != null) return null;
+        return self.swm;
     }
     pub fn itInsCount(self: *const State) usize {
         return if (self.module) |m| m.instruments.len else 0;
@@ -131,8 +146,8 @@ pub fn drawHeader(c: *TextCanvas, st: *const State) void {
     c.fillRow(1, theme.text, theme.header_bg);
     c.putStr(1, 1, if (st.playing) ">" else " ", theme.accent_hot, theme.header_bg);
     c.putStr(2, 1, "SONG", theme.text_dim, theme.header_bg);
-    if (st.swm) |sm| {
-        const name = if (st.module_path) |p| std.fs.path.basename(p) else "(swm)";
+    if (st.swmView()) |sm| {
+        const name = if (st.swm_path orelse st.module_path) |p| std.fs.path.basename(p) else "(swm)";
         c.putStr(7, 1, name, theme.text_bright, theme.header_bg);
         c.putStr(8 + name.len, 1, swmod.authorTrim(&sm.header), theme.text_dim, theme.header_bg);
         const pinfo = std.fmt.bufPrint(
@@ -264,7 +279,7 @@ fn drawCell(
     const bg = if (cur) bg_cur else if (on_playhead) theme.playhead_bg else theme.bg;
     if (cur or on_playhead) c.putRepeat(x, y, CHAN_W - 1, ' ', theme.cursor_fg, bg);
 
-    if (st.swm) |sm| {
+    if (st.swmView()) |sm| {
         drawSwmCell(c, st, sm, x, y, row, chan, bg, cur);
         return;
     }

@@ -64,10 +64,18 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
             const tag = std.fmt.bufPrint(&buf, "P{d:0>2}", .{si + 1}) catch "P??";
             c.putStr(1, y, tag, if (selected) fg else theme.vol_col, bg);
             c.putStr(5, y, nm[0..@min(nm.len, LIST_W - 6)], fg, bg);
-        } else {
+        } else if (idx < it_ins + it_smp + st.sid_pool.len) {
             const si = idx - it_ins - it_smp;
             const inst = &st.sid_pool[si];
             const tag = std.fmt.bufPrint(&buf, "S{d:0>2}", .{si + 1}) catch "S??";
+            c.putStr(1, y, tag, if (selected) fg else theme.sid_hdr, bg);
+            const nm = inst.nameTrim();
+            c.putStr(5, y, nm[0..@min(nm.len, LIST_W - 6)], fg, bg);
+        } else {
+            // the SWM song's embedded instrument bank
+            const wi = idx - it_ins - it_smp - st.sid_pool.len;
+            const inst = &st.swm.?.instruments[wi];
+            const tag = std.fmt.bufPrint(&buf, "W{d:0>2}", .{wi + 1}) catch "W??";
             c.putStr(1, y, tag, if (selected) fg else theme.sid_hdr, bg);
             const nm = inst.nameTrim();
             c.putStr(5, y, nm[0..@min(nm.len, LIST_W - 6)], fg, bg);
@@ -89,8 +97,14 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         drawItDetail(c, st, st.ins_sel);
     } else if (st.ins_sel < it_ins + it_smp) {
         drawSmpDetail(c, st, st.ins_sel - it_ins);
+    } else if (st.ins_sel < it_ins + it_smp + st.sid_pool.len) {
+        const si = st.ins_sel - it_ins - it_smp;
+        const src = if (si < st.sid_files.len) st.sid_files[si] else "";
+        drawSwiDetail(c, &st.sid_pool[si], src, w);
     } else {
-        drawSwiDetail(c, st, st.ins_sel - it_ins - it_smp, w);
+        const wi = st.ins_sel - it_ins - it_smp - st.sid_pool.len;
+        const src = if (st.swm_path) |p| std.fs.path.basename(p) else "(swm)";
+        drawSwiDetail(c, &st.swm.?.instruments[wi], src, w);
     }
 
     // ---- footer ------------------------------------------------------
@@ -98,11 +112,15 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     var obuf: [96]u8 = undefined;
     const foot = std.fmt.bufPrint(
         &obuf,
-        "TAB pattern  UP/DN select  Z..M Q2W3.. jam (oct {d})  [ ] octave  RET all-off  ESC quit",
+        "TAB next page  UP/DN select  Z..M Q2W3.. jam (oct {d})  [ ] octave  RET all-off  ESC quit",
         .{st.jam_octave},
     ) catch "";
     c.putStr(1, h - 1, foot, theme.text, theme.header_bg);
-    const tag: []const u8 = if (st.jam_ready) "[jam: SID 6581]" else "[jam off]";
+    var tbuf: [24]u8 = undefined;
+    const tag: []const u8 = if (st.jam_ready)
+        std.fmt.bufPrint(&tbuf, "[jam: SID {s}]", .{st.sid_model_name}) catch "[jam]"
+    else
+        "[jam off]";
     if (tag.len + 1 < c.w) c.putStr(c.w - tag.len - 1, h - 1, tag, theme.text_dim, theme.header_bg);
 }
 
@@ -254,18 +272,15 @@ fn onOff(b: bool) []const u8 {
 
 // ------------------------------------------------------------ SWI detail
 
-fn drawSwiDetail(c: *TextCanvas, st: *const hud.State, si: usize, w: usize) void {
+fn drawSwiDetail(c: *TextCanvas, inst: *const swinst.SwInstrument, src: []const u8, w: usize) void {
     var buf: [128]u8 = undefined;
-    const inst = &st.sid_pool[si];
     const x = DETAIL_X;
 
-    // name + source file
+    // name + source (a loose .swi file, or the .swm the bank came from)
     c.putStr(x, 3, inst.nameTrim(), theme.text_bright, theme.bg);
     c.putStr(x + 9, 3, "SID-WIZARD INSTRUMENT", theme.text_dim, theme.bg);
-    if (si < st.sid_files.len) {
-        const f = st.sid_files[si];
-        if (x + 32 + f.len < w) c.putStr(w - f.len - 1, 3, f, theme.text_dim, theme.bg);
-    }
+    if (src.len > 0 and x + 32 + src.len < w)
+        c.putStr(w - src.len - 1, 3, src, theme.text_dim, theme.bg);
 
     const ct = inst.ctrl();
     const vib_type: []const u8 = switch (ct.vib_type) {

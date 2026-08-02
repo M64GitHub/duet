@@ -33,6 +33,8 @@ const swmod = @import("sid/swmod.zig");
 const swplayer = @import("sid/swplayer.zig");
 const swrig = @import("sid/swrig.zig");
 const swhy = @import("sid/swhybrid.zig");
+const project = @import("project.zig");
+const projview = @import("ui/projview.zig");
 
 const MIN_COLS: usize = 80;
 const MIN_ROWS: usize = 24;
@@ -163,6 +165,8 @@ pub fn main() !void {
     // regression numbers).
     var sid_model: ?sid_eng.Model = null;
     var module_path: ?[]const u8 = null;
+    var swm_path: ?[]const u8 = null;
+    var project_path: ?[]const u8 = null;
     var render_path: ?[]const u8 = null;
     var render_seconds: u32 = 600;
     var swi_dir: ?[]const u8 = null;
@@ -265,9 +269,11 @@ pub fn main() !void {
             }
             i += 1;
         } else if (std.mem.eql(u8, a, "--page")) {
-            if (i + 1 >= args.len) return usageError("--page <pattern|ins>");
+            if (i + 1 >= args.len) return usageError("--page <pattern|ins|proj>");
             start_page = if (std.mem.eql(u8, args[i + 1], "ins"))
                 .instruments
+            else if (std.mem.eql(u8, args[i + 1], "proj"))
+                .project
             else
                 .pattern;
             i += 1;
@@ -275,8 +281,40 @@ pub fn main() !void {
             return usageError(a);
         } else if (std.mem.endsWith(u8, a, ".swi")) {
             try swi_files.append(allocator, a);
+        } else if (std.mem.endsWith(u8, a, ".swm")) {
+            swm_path = a; // own slot: .it + .swm can co-load
+        } else if (std.mem.endsWith(u8, a, ".zon")) {
+            project_path = a; // project file (src/project.zig)
         } else {
             module_path = a;
+        }
+    }
+
+    // project file: fills every slot the CLI didn't set explicitly
+    var proj: ?project.Project = null;
+    defer if (proj) |*p| p.deinit();
+    if (project_path) |pp| {
+        proj = project.load(allocator, pp) catch |err| {
+            std.debug.print("project: failed to load {s}: {}\n", .{ pp, err });
+            std.process.exit(1);
+        };
+        const p = &proj.?;
+        if (module_path == null) module_path = p.it;
+        if (swm_path == null) swm_path = p.swm;
+        for (p.swi) |f| try swi_files.append(allocator, f);
+        if (sid_chan_count == 0) {
+            for (p.sid_channels) |ch| {
+                sid_channels[sid_chan_count] = ch - 1;
+                sid_chan_count += 1;
+            }
+        }
+        if (sid_model == null) {
+            if (p.sid_model) |m| {
+                sid_model = if (std.mem.eql(u8, m, "6581"))
+                    sid_eng.Model.mos6581
+                else
+                    sid_eng.Model.mos8580;
+            }
         }
     }
 
@@ -285,8 +323,11 @@ pub fn main() !void {
     if (sid_chan_count > 0 and swi_pool.insts.len == 0)
         return usageError("--sid-channels needs SWI instruments (.swi args or --swi-dir)");
 
-    // load the module (when given) before any terminal state exists;
-    // .swm loads as a SID-Wizard song, everything else as Impulse Tracker
+    // load the referenced modules before any terminal state exists;
+    // an IT song and a SWM song can both be present (project / CLI) —
+    // the IT file is the timing master, so when both exist the IT one
+    // plays and the SWM is loaded for display/instruments (co-playback
+    // with IT as clock source lands with M8)
     var module: ?*itf.Module = null;
     defer if (module) |m| m.deinit();
     var sw_module: ?*swmod.SwModule = null;
@@ -297,41 +338,46 @@ pub fn main() !void {
             std.process.exit(1);
         };
         defer allocator.free(bytes);
-        if (std.mem.endsWith(u8, p, ".swm")) {
-            sw_module = swmod.load(allocator, bytes) catch |err| {
-                std.debug.print("failed to load {s}: {}\n", .{ p, err });
-                std.process.exit(1);
-            };
-        } else {
-            module = itl.load(allocator, bytes) catch |err| {
-                std.debug.print("failed to load {s}: {}\n", .{ p, err });
-                std.process.exit(1);
-            };
-        }
+        module = itl.load(allocator, bytes) catch |err| {
+            std.debug.print("failed to load {s}: {}\n", .{ p, err });
+            std.process.exit(1);
+        };
     }
+    if (swm_path) |p| {
+        const bytes = std.fs.cwd().readFileAlloc(allocator, p, 256 << 20) catch |err| {
+            std.debug.print("cannot read {s}: {}\n", .{ p, err });
+            std.process.exit(1);
+        };
+        defer allocator.free(bytes);
+        sw_module = swmod.load(allocator, bytes) catch |err| {
+            std.debug.print("failed to load {s}: {}\n", .{ p, err });
+            std.process.exit(1);
+        };
+    }
+
+    const proj_ptr: ?*const project.Project = if (proj) |*p| p else null;
 
     switch (mode) {
         .shot => |s| try runShot(allocator, s.frames, s.path),
         .audio_test => try runAudioTest(),
         .dump => {
-            if (sw_module) |sm| {
-                try dumpSwm(sm);
-            } else {
-                const m = module orelse return usageError("--dump needs a module file");
+            // IT first when both are loaded (IT is the timing master)
+            if (module) |m| {
                 const text = try itd.infoText(allocator, m);
                 defer allocator.free(text);
                 try std.fs.File.stdout().writeAll(text);
-            }
+            } else if (sw_module) |sm| {
+                try dumpSwm(sm);
+            } else return usageError("--dump needs a module file");
         },
         .dump_pat => |idx| {
-            if (sw_module) |sm| {
-                try dumpSwmPattern(sm, idx);
-            } else {
-                const m = module orelse return usageError("--dump-pat needs a module file");
+            if (module) |m| {
                 const text = try itd.patternText(allocator, m, idx);
                 defer allocator.free(text);
                 try std.fs.File.stdout().writeAll(text);
-            }
+            } else if (sw_module) |sm| {
+                try dumpSwmPattern(sm, idx);
+            } else return usageError("--dump-pat needs a module file");
         },
         .swm_trace => |path| {
             const sm = sw_module orelse return usageError("--swm-trace needs a .swm file");
@@ -345,18 +391,18 @@ pub fn main() !void {
                 try dumpSwi(inst, fname);
             }
         },
-        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, &swi_pool, start_page, sid_channels, sid_chan_count),
+        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, start_page, sid_channels, sid_chan_count),
         .sid_test => |maybe_wav| try runSidTest(allocator, maybe_wav, sid_model orelse .mos6581),
         .swi_test => |maybe_wav| try runSwiTest(allocator, maybe_wav, &swi_pool, sid_model orelse .mos8580),
         .render => {
-            if (sw_module) |sm| {
-                try runRenderSwm(allocator, sm, render_path.?, render_seconds, subtune, sid_model orelse .mos8580);
-            } else {
-                const m = module orelse return usageError("--render needs a module file");
+            // IT first when both are loaded (IT is the timing master)
+            if (module) |m| {
                 try runRender(allocator, m, render_path.?, render_seconds, &swi_pool, sid_channels, sid_chan_count, sid_model orelse .mos8580);
-            }
+            } else if (sw_module) |sm| {
+                try runRenderSwm(allocator, sm, render_path.?, render_seconds, subtune, sid_model orelse .mos8580);
+            } else return usageError("--render needs a module file");
         },
-        .run => try runTerminal(allocator, module, sw_module, module_path, &swi_pool, start_page, sid_model orelse .mos8580, sid_channels, sid_chan_count),
+        .run => try runTerminal(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, start_page, sid_model orelse .mos8580, sid_channels, sid_chan_count),
     }
 }
 
@@ -612,6 +658,8 @@ fn runDumpScreen(
     module: ?*itf.Module,
     sw_module: ?*swmod.SwModule,
     module_path: ?[]const u8,
+    swm_path: ?[]const u8,
+    proj: ?*const project.Project,
     swi_pool: *const SwiPool,
     page: hud.Page,
     sid_channels: [3]u8,
@@ -620,13 +668,16 @@ fn runDumpScreen(
     var canvas = try canvas_mod.TextCanvas.init(allocator, 120, 40);
     defer canvas.deinit();
 
-    var st = hud.State{ .module = module, .swm = sw_module, .module_path = module_path };
+    var st = hud.State{
+        .module = module,
+        .swm = sw_module,
+        .module_path = module_path,
+        .swm_path = swm_path,
+        .project = proj,
+    };
     for (sid_channels[0..sid_chan_count]) |ch| st.sid_mask |= @as(u64, 1) << @intCast(ch);
-    if (sw_module) |sm| {
-        st.used_chans = 3;
-        initSwmView(&st, sm);
-    }
-    st.used_chans = if (module) |m| m.usedChannels() else 8;
+    if (st.swmView()) |sm| initSwmView(&st, sm);
+    st.used_chans = if (module) |m| m.usedChannels() else if (st.swmView() != null) 3 else 8;
     st.cursor_row = 4;
     st.cursor_chan = 1;
     st.page = page;
@@ -639,6 +690,7 @@ fn runDumpScreen(
     switch (st.page) {
         .pattern => hud.drawText(&canvas, &st),
         .instruments => insview.drawText(&canvas, &st),
+        .project => projview.drawText(&canvas, &st),
     }
     const text = try canvas.dumpAlloc(allocator);
     defer allocator.free(text);
@@ -933,7 +985,7 @@ fn initSwmView(st: *hud.State, sm: *const swmod.SwModule) void {
 }
 
 fn syncPattern(st: *hud.State) void {
-    if (st.swm) |sm| {
+    if (st.swmView()) |sm| {
         st.n_patterns = @max(sm.patterns.len, 1);
         if (st.pattern_idx >= st.n_patterns) st.pattern_idx = 0;
         const p0 = @min(st.swm_ptns[0], sm.patterns.len -| 1);
@@ -1098,6 +1150,8 @@ fn runTerminal(
     module: ?*itf.Module,
     sw_module: ?*swmod.SwModule,
     module_path: ?[]const u8,
+    swm_path: ?[]const u8,
+    proj: ?*const project.Project,
     swi_pool: *const SwiPool,
     start_page: hud.Page,
     model: sid_eng.Model,
@@ -1175,14 +1229,35 @@ fn runTerminal(
     rig.* = .{};
     rig.jam.pool = swi_pool.insts;
 
-    // SWM song player (audio-thread owned once audio starts)
+    // SWM song player (audio-thread owned once audio starts). With an IT
+    // song ALSO loaded, the SWM stays display/instruments-only — IT is
+    // the timing master, and co-playback with IT as the clock source
+    // lands with M8.
     var sw_player: ?*swplayer.SwPlayer = null;
     defer if (sw_player) |p| allocator.destroy(p);
     if (sw_module) |sm| {
-        const p = try allocator.create(swplayer.SwPlayer);
-        p.* = swplayer.SwPlayer.init(sm, 0);
-        sw_player = p;
-        rig.song = p;
+        if (module == null) {
+            const p = try allocator.create(swplayer.SwPlayer);
+            p.* = swplayer.SwPlayer.init(sm, 0);
+            sw_player = p;
+            rig.song = p;
+        }
+    }
+
+    // jam pool: loose .swi files first, then the SWM's embedded bank —
+    // same order as the TAB instrument list (S## then W##)
+    var jam_pool: []swinst.SwInstrument = &.{};
+    defer if (jam_pool.len > 0) allocator.free(jam_pool);
+    if (sw_module) |sm| {
+        if (sm.instruments.len > 0) {
+            jam_pool = try allocator.alloc(
+                swinst.SwInstrument,
+                swi_pool.insts.len + sm.instruments.len,
+            );
+            @memcpy(jam_pool[0..swi_pool.insts.len], swi_pool.insts);
+            @memcpy(jam_pool[swi_pool.insts.len..], sm.instruments);
+            rig.jam.pool = jam_pool;
+        }
     }
 
     // M7 hybrid: IT module + --sid-channels + SWI pool. The IT player
@@ -1202,10 +1277,10 @@ fn runTerminal(
 
     if (sid_ok) {
         engine.setLane(0, 50.0); // jam lane
-        if (sw_module) |sm| {
+        if (sw_player != null) {
             engine.setLane(
                 swrig.LANE_SONG,
-                50.0 * @as(f64, @floatFromInt(sm.header.fspeed)),
+                50.0 * @as(f64, @floatFromInt(sw_module.?.header.fspeed)),
             );
             rig.setMode(.song);
             engine.enabled.store(true, .release);
@@ -1228,18 +1303,21 @@ fn runTerminal(
         .module = module,
         .swm = sw_module,
         .module_path = module_path,
+        .swm_path = swm_path,
+        .project = proj,
         .kitty = kitty,
         .audio_rate = if (audio_ok) audio.actualRate() else 0,
         .sid_pool = swi_pool.insts,
         .sid_files = swi_pool.names,
     };
     st.used_chans = if (module) |m| m.usedChannels() else if (sw_module != null) 3 else 8;
-    if (sw_module) |sm| initSwmView(&st, sm);
+    if (st.swmView()) |sm| initSwmView(&st, sm);
     if (hybrid != null) {
         for (sid_channels[0..sid_chan_count]) |ch|
             st.sid_mask |= @as(u64, 1) << @intCast(ch);
     }
-    st.jam_ready = sid_ok and swi_pool.insts.len > 0;
+    st.jam_ready = sid_ok and rig.jam.pool.len > 0;
+    st.sid_model_name = if (model == .mos6581) "6581" else "8580";
     st.ins_sel = st.sidBase(); // land on the first SID instrument
     if (st.ins_sel >= st.insCount()) st.ins_sel = 0;
     syncPattern(&st);
@@ -1303,10 +1381,13 @@ fn runTerminal(
                         },
                         .Tab => {
                             if (k.event != .Press) continue;
-                            if (st.page == .pattern) {
-                                PageCtl.enterInstruments(&st, rig, engine, sid_ok);
-                            } else {
-                                PageCtl.leaveInstruments(&st, rig, engine, sid_ok);
+                            switch (st.page) {
+                                .pattern => PageCtl.enterInstruments(&st, rig, engine, sid_ok),
+                                .instruments => {
+                                    PageCtl.leaveInstruments(&st, rig, engine, sid_ok);
+                                    st.page = .project;
+                                },
+                                .project => st.page = .pattern,
                             }
                             continue;
                         },
@@ -1315,6 +1396,8 @@ fn runTerminal(
                     switch (st.page) {
                         .pattern => handlePatternKey(&st, k, &quit, player_inst, sw_player),
                         .instruments => handleInsKey(&st, k, player_inst, sw_player, rig, kitty, &jam_hold),
+                        // project page is display-only: transport keys work
+                        .project => handlePatternKey(&st, k, &quit, player_inst, sw_player),
                     }
                 },
                 .mouse => {},
@@ -1392,6 +1475,7 @@ fn runTerminal(
         switch (st.page) {
             .pattern => hud.drawText(&canvas, &st),
             .instruments => insview.drawText(&canvas, &st),
+            .project => projview.drawText(&canvas, &st),
         }
         canvas.blitTo(screen.output_surface);
 
