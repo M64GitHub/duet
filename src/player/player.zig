@@ -20,6 +20,11 @@ const SENTINEL_ROW: u32 = 0xFFFE; // "advance to next order" (schism PROCESS_NEX
 const MAX_VOL: i32 = 64;
 const BG_VOICES: usize = 192;
 
+// PCM jam encodings
+pub const JAM_OFF_ALL: u8 = 0xFF; // note value: release every jam voice
+pub const JAM_RAW_SAMPLE: u8 = 0x80; // ins flag: play sample ins&0x7F directly
+const JAM_HOST: u8 = 254; // host_chan marker for jam voices
+
 // ---------------------------------------------------------------- voice
 
 const EnvState = struct {
@@ -135,6 +140,13 @@ pub const Player = struct {
     /// F3 pattern play: pattern+1 to (re)start looping that pattern
     /// from row 0; consumed at the top of render. 0 = no request.
     pattern_request: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
+    /// PCM jam (UI -> audio SPSC ring): the piano keys play IT
+    /// instruments/samples on background voices — while the song runs
+    /// (jam along) AND while stopped (the idle path ticks/mixes them).
+    jam_ring: [32]u64 = @splat(0),
+    jam_head: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
+    jam_tail: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
+    jam_tick_left: u32 = 0, // idle-path tick clock (transport untouched)
     /// order<<32 | pattern<<16 | row — written by audio thread for the UI
     snapshot: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
 
@@ -239,6 +251,121 @@ pub const Player = struct {
         self.playing.store(was_playing, .release);
     }
 
+    // ------------------------------------------------------------ PCM jam
+
+    /// UI thread: queue a jam event. on=false with note=JAM_OFF_ALL
+    /// releases everything. ins: 1-based instrument/sample number, or
+    /// (sample# | JAM_RAW_SAMPLE) to bypass the instrument note map.
+    pub fn jamPush(self: *Player, on: bool, note: u8, ins: u8) void {
+        const head = self.jam_head.load(.monotonic);
+        const tail = self.jam_tail.load(.acquire);
+        if (head -% tail >= self.jam_ring.len) return; // full: drop
+        const ev: u64 = (@as(u64, @intFromBool(on)) << 16) |
+            (@as(u64, ins) << 8) | note;
+        self.jam_ring[head % self.jam_ring.len] = ev;
+        self.jam_head.store(head +% 1, .release);
+    }
+
+    fn drainJam(self: *Player) void {
+        const head = self.jam_head.load(.acquire);
+        var tail = self.jam_tail.load(.monotonic);
+        while (tail != head) : (tail +%= 1) {
+            const ev = self.jam_ring[tail % self.jam_ring.len];
+            const note: u8 = @truncate(ev);
+            const ins: u8 = @truncate(ev >> 8);
+            if ((ev >> 16) & 1 != 0) self.jamNoteOn(note, ins) else self.jamNoteOff(note);
+        }
+        self.jam_tail.store(tail, .release);
+    }
+
+    fn jamNoteOn(self: *Player, note: u8, ins_code: u8) void {
+        if (note == 0 or note > 120) return;
+        var smp_num: u8 = undefined;
+        var use_note: u8 = note;
+        var inst: ?*const itf.Instrument = null;
+        if (ins_code & JAM_RAW_SAMPLE != 0) {
+            smp_num = ins_code & 0x7F; // P## entry: the sample, unmapped
+        } else {
+            const mapped = self.sampleForNote(ins_code, note);
+            smp_num = mapped.smp;
+            use_note = mapped.note;
+            inst = self.instrumentFor(ins_code);
+        }
+        if (smp_num == 0 or smp_num > self.mod.samples.len) return;
+        const smp = &self.mod.samples[smp_num - 1];
+        if (smp.length == 0) return;
+
+        const v = self.allocBgVoice();
+        v.* = .{};
+        v.active = true;
+        v.smp = smp;
+        v.ins = inst;
+        v.ins_idx = ins_code;
+        v.note = use_note;
+        v.host_chan = JAM_HOST;
+        v.vol = smp.vol;
+        v.sample_gvl = smp.global_vol;
+        v.chan_vol = 64;
+        v.pan = 32;
+        v.freq = frequencyFromNote(use_note, smp.c5speed);
+        v.out_freq = v.freq;
+        if (inst) |ip| {
+            v.ins_gbv = ip.global_vol;
+            v.env_vol.enabled = ip.vol_env.on;
+            v.env_pan.enabled = ip.pan_env.on;
+            v.env_pitch.enabled = ip.pitch_env.on and !ip.pitch_env.filter;
+        }
+    }
+
+    fn jamNoteOff(self: *Player, note: u8) void {
+        for (&self.bg) |*v| {
+            if (!v.active or v.host_chan != JAM_HOST) continue;
+            if (note != JAM_OFF_ALL and (v.note != note or v.keyoff)) continue;
+            v.keyoff = true;
+            // instrument mode: voiceTick runs the envelope release/fade.
+            // sample mode: keyoff exits sustain loops; endless loops need
+            // the brisk fixed-rate fade, one-shots just ring out.
+            if (v.ins == null) {
+                if (v.smp) |s| {
+                    if (s.flags.loop) v.fading = true;
+                }
+            }
+        }
+    }
+
+    fn anyJamVoice(self: *const Player) bool {
+        for (&self.bg) |*v| {
+            if (v.active and v.host_chan == JAM_HOST) return true;
+        }
+        return false;
+    }
+
+    /// Stopped-transport path: tick and mix ONLY the jam voices on a
+    /// local clock — song voices stay frozen, transport state untouched.
+    fn renderIdleJam(self: *Player, out: []f32) void {
+        const total = out.len / 2;
+        const tick_len = @max(self.rate * 5 / (@as(u32, self.tempo) * 2), 1);
+        var frame: usize = 0;
+        while (frame < total) {
+            if (self.jam_tick_left == 0) {
+                for (&self.bg) |*v| {
+                    if (!v.active or v.host_chan != JAM_HOST) continue;
+                    v.out_freq = v.freq;
+                    self.voiceTick(v, v.vol, v.chan_vol, v.pan);
+                }
+                self.jam_tick_left = tick_len;
+            }
+            const n = @min(total - frame, @as(usize, self.jam_tick_left));
+            const span = out[frame * 2 .. (frame + n) * 2];
+            for (&self.bg) |*v| {
+                if (v.active and v.host_chan == JAM_HOST) self.mixVoice(v, span);
+            }
+            if (self.sid_render_fn) |f| f(self.sid_render_ctx, span);
+            frame += n;
+            self.jam_tick_left -= @intCast(n);
+        }
+    }
+
     // ---------------------------------------------------------- rendering
 
     /// out: interleaved stereo f32, ADDED into (caller clears/mixes).
@@ -253,11 +380,16 @@ pub const Player = struct {
             self.process_row = SENTINEL_ROW;
             self.break_row = 0;
         }
+        self.drainJam();
         if (self.ended) self.playing.store(false, .release);
         if (!self.playing.load(.acquire) or self.ended) {
-            // SID keeps rendering while stopped: jam lanes fire inside the
-            // engine's own render, release tails ring out
-            if (self.sid_render_fn) |f| f(self.sid_render_ctx, out);
+            // stopped: PCM jam voices keep sounding on their own clock;
+            // SID renders inside (jam lanes fire, release tails ring)
+            if (self.anyJamVoice()) {
+                self.renderIdleJam(out);
+            } else if (self.sid_render_fn) |f| {
+                f(self.sid_render_ctx, out);
+            }
             return;
         }
 
@@ -1932,6 +2064,68 @@ fn coHookFor(comptime SwPlayerT: type) *const fn (ctx: *anyopaque) void {
             cap.call += 1;
         }
     }.call;
+}
+
+test "PCM jam: voices sound while the transport is stopped, release decays" {
+    const itl = @import("../it/loader.zig");
+    const gpa = std.testing.allocator;
+    const bytes = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/classics/dk-tune.it", 16 << 20);
+    defer gpa.free(bytes);
+    const m = try itl.load(gpa, bytes);
+    defer m.deinit();
+
+    const p = try gpa.create(Player);
+    defer gpa.destroy(p);
+    p.* = Player.init(m, 48000);
+    // NOT playing: the idle path must carry the jam
+
+    const Meter = struct {
+        fn rms(buf: []const f32) f64 {
+            var acc: f64 = 0;
+            for (buf) |s| acc += @as(f64, s) * s;
+            return @sqrt(acc / @as(f64, @floatFromInt(buf.len)));
+        }
+    };
+    var buf: [4800 * 2]f32 = undefined; // 100 ms chunks
+
+    // silence before any jam event
+    @memset(&buf, 0);
+    p.render(&buf);
+    try std.testing.expectEqual(@as(f64, 0), Meter.rms(&buf));
+
+    // instrument 1, C-5: must sound through the mapped sample
+    p.jamPush(true, 61, 1);
+    @memset(&buf, 0);
+    p.render(&buf);
+    const held = Meter.rms(&buf);
+    try std.testing.expect(held > 0.001);
+
+    // release: level must fall well below the held level within 2 s
+    p.jamPush(false, 61, 0);
+    var chunks: usize = 0;
+    var last: f64 = held;
+    while (chunks < 20) : (chunks += 1) {
+        @memset(&buf, 0);
+        p.render(&buf);
+        last = Meter.rms(&buf);
+    }
+    try std.testing.expect(last < held * 0.5);
+
+    // raw-sample form (P## entries) sounds too, and all-off silences
+    p.jamPush(true, 61, 1 | JAM_RAW_SAMPLE);
+    @memset(&buf, 0);
+    p.render(&buf);
+    try std.testing.expect(Meter.rms(&buf) > 0.001);
+    p.jamPush(false, JAM_OFF_ALL, 0);
+    chunks = 0;
+    while (chunks < 20) : (chunks += 1) {
+        @memset(&buf, 0);
+        p.render(&buf);
+    }
+    // transport state untouched by all of this
+    try std.testing.expect(!p.playing.load(.acquire));
+    try std.testing.expectEqual(@as(u32, 1), p.tick_count);
+    try std.testing.expectEqual(SENTINEL_ROW, p.process_row);
 }
 
 test "F3 pattern loop: rows wrap in-pattern, jumps land inside, peek mirrors" {

@@ -1388,6 +1388,21 @@ fn jamNoteVal(octave: u8, semi: u8) u8 {
     return @intCast(@min(n, 0x5F));
 }
 
+/// IT internal note for the same jam key (sw = it - 12, same pitch).
+fn itJamNote(sw_note: u8) u8 {
+    return @min(sw_note + 12, 120);
+}
+
+/// The selected TAB entry as a PCM jam code: I## = instrument number,
+/// P## = sample number with the raw flag. null = a SID entry.
+fn itJamIns(st: *const hud.State) ?u8 {
+    if (st.ins_sel >= st.sidBase()) return null;
+    const it_ins = st.itInsCount();
+    if (st.ins_sel < it_ins) return @intCast(st.ins_sel + 1);
+    const smp = st.ins_sel - it_ins + 1;
+    return @as(u8, @intCast(@min(smp, 0x7F))) | pl.JAM_RAW_SAMPLE;
+}
+
 fn runTerminal(
     allocator: std.mem.Allocator,
     module: ?*itf.Module,
@@ -1612,10 +1627,14 @@ fn runTerminal(
             switch (ev) {
                 .key => |k| {
                     if (k.event == .Release) {
-                        // jam gate-off on key release (kitty protocol)
+                        // jam gate-off on key release (kitty protocol) —
+                        // fan out to both engines (no-op on the idle one)
                         if (st.page() == .instruments and k.type == .Char and k.sequence.len > 0) {
-                            if (jamSemitone(std.ascii.toLower(k.sequence[0]))) |semi|
-                                rig.jam.pushNoteOff(jamNoteVal(st.jam_octave, semi));
+                            if (jamSemitone(std.ascii.toLower(k.sequence[0]))) |semi| {
+                                const swn = jamNoteVal(st.jam_octave, semi);
+                                rig.jam.pushNoteOff(swn);
+                                if (player_inst) |p| p.jamPush(false, itJamNote(swn), 0);
+                            }
                         }
                         continue;
                     }
@@ -1643,11 +1662,17 @@ fn runTerminal(
                         jamSemitone(std.ascii.toLower(k.sequence[0])) != null)
                     {
                         if (k.event != .Press) continue; // Repeat = held note
-                        if (st.jam_ready and st.ins_sel >= st.sidBase()) {
-                            const semi = jamSemitone(std.ascii.toLower(k.sequence[0])).?;
-                            const note = jamNoteVal(st.jam_octave, semi);
-                            rig.jam.pushNoteOn(note, st.ins_sel - st.sidBase());
-                            if (!kitty) jam_hold[note] = st.frame_no + 20;
+                        const semi = jamSemitone(std.ascii.toLower(k.sequence[0])).?;
+                        const swn = jamNoteVal(st.jam_octave, semi);
+                        if (itJamIns(&st)) |ins_code| {
+                            // I##/P## entry -> PCM jam on background voices
+                            if (player_inst) |p| {
+                                p.jamPush(true, itJamNote(swn), ins_code);
+                                if (!kitty) jam_hold[swn] = st.frame_no + 20;
+                            }
+                        } else if (st.jam_ready) {
+                            rig.jam.pushNoteOn(swn, st.ins_sel - st.sidBase());
+                            if (!kitty) jam_hold[swn] = st.frame_no + 20;
                         }
                         continue;
                     }
@@ -1738,6 +1763,7 @@ fn runTerminal(
                             .octave_up => st.jam_octave = @min(st.jam_octave + 1, 7),
                             .jam_all_off => {
                                 rig.jam.pushAllOff();
+                                if (player_inst) |p| p.jamPush(false, pl.JAM_OFF_ALL, 0);
                                 @memset(&jam_hold, 0);
                             },
                             .reload_keys => {
@@ -1756,11 +1782,12 @@ fn runTerminal(
             }
         }
 
-        // non-kitty: expire held jam notes
+        // non-kitty: expire held jam notes (both engines)
         if (!kitty and st.page() == .instruments) {
             for (&jam_hold, 0..) |*dl, note| {
                 if (dl.* != 0 and st.frame_no >= dl.*) {
                     rig.jam.pushNoteOff(@intCast(note));
+                    if (player_inst) |p| p.jamPush(false, itJamNote(@intCast(note)), 0);
                     dl.* = 0;
                 }
             }

@@ -117,7 +117,10 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     ) catch "";
     c.putStr(1, h - 1, foot, theme.text, theme.header_bg);
     var tbuf: [24]u8 = undefined;
-    const tag: []const u8 = if (st.jam_ready)
+    const on_it_entry = st.ins_sel < st.sidBase() and st.module != null;
+    const tag: []const u8 = if (on_it_entry)
+        "[jam: PCM]"
+    else if (st.jam_ready)
         std.fmt.bufPrint(&tbuf, "[jam: SID {s}]", .{st.sid_model_name}) catch "[jam]"
     else
         "[jam off]";
@@ -186,7 +189,7 @@ fn drawItDetail(c: *TextCanvas, st: *const hud.State, idx: usize) void {
     }
     if (inst.filename.len > 0)
         line(c, x, 14, &buf, "FILE {s}", .{inst.filename});
-    c.putStr(x, 16, "(jam keys play SID instruments; IT jam comes later)", theme.text_dim, theme.bg);
+    c.putStr(x, 16, "(the piano rows jam this instrument on background voices)", theme.text_dim, theme.bg);
 }
 
 fn drawEnvLine(
