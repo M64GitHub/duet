@@ -632,7 +632,7 @@ fn runDumpScreen(
     st.page = page;
     st.sid_pool = swi_pool.insts;
     st.sid_files = swi_pool.names;
-    st.ins_sel = st.itInsCount(); // land on the first SID instrument
+    st.ins_sel = st.sidBase(); // land on the first SID instrument
     if (st.ins_sel >= st.insCount()) st.ins_sel = 0;
     syncPattern(&st);
 
@@ -1060,8 +1060,8 @@ fn handleInsKey(
                     // jam keys: trigger on Press only (Repeat = held note)
                     if (k.event != .Press) return;
                     if (!st.jam_ready) return;
-                    if (st.ins_sel < st.itInsCount()) return; // IT selected: no SID jam
-                    const pool_idx = st.ins_sel - st.itInsCount();
+                    if (st.ins_sel < st.sidBase()) return; // IT entry: no SID jam
+                    const pool_idx = st.ins_sel - st.sidBase();
                     if (jamSemitone(std.ascii.toLower(ch))) |semi| {
                         const note = jamNoteVal(st.jam_octave, semi);
                         rig.jam.pushNoteOn(note, pool_idx);
@@ -1240,7 +1240,7 @@ fn runTerminal(
             st.sid_mask |= @as(u64, 1) << @intCast(ch);
     }
     st.jam_ready = sid_ok and swi_pool.insts.len > 0;
-    st.ins_sel = st.itInsCount(); // land on the first SID instrument
+    st.ins_sel = st.sidBase(); // land on the first SID instrument
     if (st.ins_sel >= st.insCount()) st.ins_sel = 0;
     syncPattern(&st);
 

@@ -29,9 +29,10 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     hud.drawHeader(c, st);
     c.putRepeat(0, h - 2, w, '─', theme.sep, theme.bg);
 
-    // ---- left pane: unified list ------------------------------------
+    // ---- left pane: unified list (IT ins, PCM samples, SID) ---------
     const total = st.insCount();
-    const it_count = st.itInsCount();
+    const it_ins = st.itInsCount();
+    const it_smp = st.itSmpCount();
     const label = std.fmt.bufPrint(&buf, "INSTRUMENTS {d}", .{total}) catch "INSTRUMENTS";
     c.putStr(1, 3, label, theme.chan_hdr, theme.bg);
     c.putRepeat(1, LIST_TOP - 1, 0, ' ', theme.text, theme.bg);
@@ -50,17 +51,24 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         const fg = if (selected) theme.cursor_fg else theme.text;
         if (selected) c.putRepeat(1, y, LIST_W - 1, ' ', fg, bg);
 
-        if (idx < it_count) {
+        if (idx < it_ins) {
             const m = st.module.?;
             const nm = m.instruments[idx].name;
             const tag = std.fmt.bufPrint(&buf, "I{d:0>2}", .{idx + 1}) catch "I??";
             c.putStr(1, y, tag, if (selected) fg else theme.ins_col, bg);
             c.putStr(5, y, nm[0..@min(nm.len, LIST_W - 6)], fg, bg);
+        } else if (idx < it_ins + it_smp) {
+            const m = st.module.?;
+            const si = idx - it_ins;
+            const nm = m.samples[si].name;
+            const tag = std.fmt.bufPrint(&buf, "P{d:0>2}", .{si + 1}) catch "P??";
+            c.putStr(1, y, tag, if (selected) fg else theme.vol_col, bg);
+            c.putStr(5, y, nm[0..@min(nm.len, LIST_W - 6)], fg, bg);
         } else {
-            const si = idx - it_count;
+            const si = idx - it_ins - it_smp;
             const inst = &st.sid_pool[si];
             const tag = std.fmt.bufPrint(&buf, "S{d:0>2}", .{si + 1}) catch "S??";
-            c.putStr(1, y, tag, if (selected) fg else theme.accent_hot, bg);
+            c.putStr(1, y, tag, if (selected) fg else theme.sid_hdr, bg);
             const nm = inst.nameTrim();
             c.putStr(5, y, nm[0..@min(nm.len, LIST_W - 6)], fg, bg);
         }
@@ -77,10 +85,12 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         c.putStr(DETAIL_X, 5, "no instruments loaded", theme.text_dim, theme.bg);
         c.putStr(DETAIL_X, 7, "load .swi files:  sid-movy song.it bass.swi lead.swi", theme.text, theme.bg);
         c.putStr(DETAIL_X, 8, "or a directory :  sid-movy --swi-dir path/to/instruments", theme.text, theme.bg);
-    } else if (st.ins_sel < it_count) {
+    } else if (st.ins_sel < it_ins) {
         drawItDetail(c, st, st.ins_sel);
+    } else if (st.ins_sel < it_ins + it_smp) {
+        drawSmpDetail(c, st, st.ins_sel - it_ins);
     } else {
-        drawSwiDetail(c, st, st.ins_sel - it_count, w);
+        drawSwiDetail(c, st, st.ins_sel - it_ins - it_smp, w);
     }
 
     // ---- footer ------------------------------------------------------
@@ -114,12 +124,128 @@ fn drawItDetail(c: *TextCanvas, st: *const hud.State, idx: usize) void {
         else => "FADE",
     };
     line(c, x, 6, &buf, "NNA {s}   DCT {d}  DCA {d}   FADEOUT {d}", .{ nna_s, inst.dct, inst.dca, inst.fadeout });
-    line(c, x, 7, &buf, "ENVELOPES  vol {s}  pan {s}  pitch {s}", .{
-        onOff(inst.vol_env.on), onOff(inst.pan_env.on), onOff(inst.pitch_env.on),
+    line(c, x, 7, &buf, "GLOBAL-VOL {d}   DEFAULT-PAN {s}   RANDOM vol {d}% pan {d}", .{
+        inst.global_vol,
+        if (inst.default_pan & 0x80 == 0) "ON" else "--",
+        inst.rand_vol,
+        inst.rand_pan,
     });
+    drawEnvLine(c, x, 9, &buf, "VOL-ENV  ", &inst.vol_env);
+    drawEnvLine(c, x, 10, &buf, "PAN-ENV  ", &inst.pan_env);
+    drawEnvLine(c, x, 11, &buf, "PITCH-ENV", &inst.pitch_env);
+
+    // note map summary: which samples, over which played-note range
+    var used: [100]bool = @splat(false);
+    var lo: usize = 120;
+    var hi: usize = 0;
+    for (inst.note_map, 0..) |e, n| {
+        if (e.sample == 0 or e.sample > 99) continue;
+        used[e.sample] = true;
+        if (n < lo) lo = n;
+        if (n > hi) hi = n;
+    }
+    var list_buf: [40]u8 = undefined;
+    var pos: usize = 0;
+    var count: usize = 0;
+    for (used, 0..) |u, s| {
+        if (!u) continue;
+        count += 1;
+        if (pos + 4 <= list_buf.len) {
+            const seg = std.fmt.bufPrint(list_buf[pos..], "{s}{d:0>2}", .{
+                if (pos == 0) "" else ",", s,
+            }) catch break;
+            pos += seg.len;
+        }
+    }
+    if (count > 0) {
+        var n0: [3]u8 = undefined;
+        var n1: [3]u8 = undefined;
+        _ = itf.noteText(@intCast(lo + 1), &n0);
+        _ = itf.noteText(@intCast(hi + 1), &n1);
+        line(c, x, 13, &buf, "SAMPLE-MAP  P{s}   notes {s}..{s}", .{ list_buf[0..pos], &n0, &n1 });
+    } else {
+        c.putStr(x, 13, "SAMPLE-MAP  (empty)", theme.text_dim, theme.bg);
+    }
     if (inst.filename.len > 0)
-        line(c, x, 8, &buf, "FILE {s}", .{inst.filename});
-    c.putStr(x, 10, "(jam keys play SID instruments; IT jam comes later)", theme.text_dim, theme.bg);
+        line(c, x, 14, &buf, "FILE {s}", .{inst.filename});
+    c.putStr(x, 16, "(jam keys play SID instruments; IT jam comes later)", theme.text_dim, theme.bg);
+}
+
+fn drawEnvLine(
+    c: *TextCanvas,
+    x: usize,
+    y: usize,
+    buf: []u8,
+    label: []const u8,
+    env: *const itf.Envelope,
+) void {
+    if (!env.on) {
+        const s = std.fmt.bufPrint(buf, "{s} --", .{label}) catch return;
+        c.putStr(x, y, s, theme.text_dim, theme.bg);
+        return;
+    }
+    const s = std.fmt.bufPrint(buf, "{s} ON  {d} nodes{s}{s}{s}", .{
+        label,
+        env.nodes,
+        if (env.sustain) "  sus" else "",
+        if (env.loop) "  loop" else "",
+        if (env.carry) "  carry" else "",
+    }) catch return;
+    c.putStr(x, y, s, theme.text, theme.bg);
+}
+
+// ------------------------------------------------------------ PCM detail
+
+fn drawSmpDetail(c: *TextCanvas, st: *const hud.State, idx: usize) void {
+    var buf: [128]u8 = undefined;
+    const m = st.module.?;
+    const smp = &m.samples[idx];
+    const x = DETAIL_X;
+
+    c.putStr(x, 3, smp.name, theme.text_bright, theme.bg);
+    c.putStr(x, 4, "PCM SAMPLE", theme.text_dim, theme.bg);
+
+    const secs = if (smp.c5speed > 0)
+        @as(f64, @floatFromInt(smp.length)) / @as(f64, @floatFromInt(smp.c5speed))
+    else
+        0;
+    line(c, x, 6, &buf, "LENGTH {d} frames (~{d:.2}s at C-5)   {s}-BIT {s}", .{
+        smp.length,
+        secs,
+        @as([]const u8, if (smp.flags.bits16) "16" else "8"),
+        @as([]const u8, if (smp.channels == 2) "STEREO" else "MONO"),
+    });
+    line(c, x, 7, &buf, "C5SPEED {d} Hz   VOL {d}   GLOBAL-VOL {d}   DEFAULT-PAN {s}", .{
+        smp.c5speed,
+        smp.vol,
+        smp.global_vol,
+        if (smp.default_pan & 0x80 != 0) "ON" else "--",
+    });
+    if (smp.flags.loop) {
+        line(c, x, 9, &buf, "LOOP {d}..{d} {s}", .{
+            smp.loop_begin, smp.loop_end,
+            @as([]const u8, if (smp.flags.pingpong) "PING-PONG" else "FORWARD"),
+        });
+    } else {
+        c.putStr(x, 9, "LOOP --", theme.text_dim, theme.bg);
+    }
+    if (smp.flags.sustain) {
+        line(c, x, 10, &buf, "SUSTAIN {d}..{d} {s}", .{
+            smp.sus_begin, smp.sus_end,
+            @as([]const u8, if (smp.flags.pingpong_sus) "PING-PONG" else "FORWARD"),
+        });
+    } else {
+        c.putStr(x, 10, "SUSTAIN --", theme.text_dim, theme.bg);
+    }
+    if (smp.vib_depth != 0)
+        line(c, x, 11, &buf, "AUTO-VIB depth {d} speed {d} sweep {d} type {d}", .{
+            smp.vib_depth, smp.vib_speed, smp.vib_rate, smp.vib_type,
+        });
+    if (smp.filename.len > 0)
+        line(c, x, 13, &buf, "FILE {s}", .{smp.filename});
+
+    if (!m.flags.instruments)
+        line(c, x, 15, &buf, "(sample mode: ins column {d:0>2} plays this on PCM channels)", .{idx + 1});
 }
 
 fn onOff(b: bool) []const u8 {

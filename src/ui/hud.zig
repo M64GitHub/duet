@@ -51,12 +51,20 @@ pub const State = struct {
         return (self.sid_mask >> @intCast(chan)) & 1 != 0;
     }
 
-    /// Total entries in the unified instrument list (IT first, then SID).
+    /// Total entries in the unified instrument list: IT instruments,
+    /// then PCM samples, then SID instruments.
     pub fn insCount(self: *const State) usize {
-        return self.itInsCount() + self.sid_pool.len;
+        return self.sidBase() + self.sid_pool.len;
     }
     pub fn itInsCount(self: *const State) usize {
         return if (self.module) |m| m.instruments.len else 0;
+    }
+    pub fn itSmpCount(self: *const State) usize {
+        return if (self.module) |m| m.samples.len else 0;
+    }
+    /// Index of the first SID entry (= count of all IT entries).
+    pub fn sidBase(self: *const State) usize {
+        return self.itInsCount() + self.itSmpCount();
     }
 };
 
