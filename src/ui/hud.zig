@@ -48,6 +48,9 @@ pub const State = struct {
     jam_ready: bool = false,
     sid_model_name: []const u8 = "8580",
     swm_ptns: [3]usize = @splat(0), // 0-based pattern per SWM track
+    // M8 co-playback: pattern page shows the SWM grid instead of the IT
+    // grid ('v' toggles; only meaningful when both songs are loaded)
+    swm_view: bool = false,
     // M7 hybrid: bit per pattern channel bound to a SID voice
     sid_mask: u64 = 0,
 
@@ -64,11 +67,11 @@ pub const State = struct {
     pub fn swmInsCount(self: *const State) usize {
         return if (self.swm) |sm| sm.instruments.len else 0;
     }
-    /// The pattern page shows the SWM 3-track view only when no IT song
-    /// is loaded — with both, the IT song plays (IT = timing master),
-    /// so the IT grid is what's shown. (SWM view toggle: M8.)
+    /// The pattern page's SWM 3-track view: always when the SWM is the
+    /// only song; in co-playback (both loaded, IT = timing master) only
+    /// when the user toggled it on ('v').
     pub fn swmView(self: *const State) ?*const swmod.SwModule {
-        if (self.module != null) return null;
+        if (self.module != null and !self.swm_view) return null;
         return self.swm;
     }
     pub fn itInsCount(self: *const State) usize {
@@ -166,6 +169,8 @@ pub fn drawHeader(c: *TextCanvas, st: *const State) void {
         else
             "(unnamed)";
         c.putStr(7, 1, name, theme.text_bright, theme.header_bg);
+        if (st.swm != null) // M8 co-playback: a SWM rides the IT clock
+            c.putStr(8 + name.len, 1, "+SWM", theme.sid_hdr, theme.header_bg);
         const pinfo = std.fmt.bufPrint(
             &buf,
             "ORD {d:0>2}/{d:0>2} ROW {d:0>2}  INS {d} SMP {d}  PAT {d:0>2}/{d:0>2}  SPD {d} BPM {d}",
@@ -232,15 +237,23 @@ pub fn drawText(c: *TextCanvas, st: *const State) void {
 
     // footer
     c.fillRow(h - 1, theme.text, theme.header_bg);
+    const co_play = st.module != null and st.swm != null;
     c.putStr(
         1,
         h - 1,
-        "SPACE play  S stop  F follow  TAB instruments  ARROWS move  +/- pattern  Q quit",
+        if (co_play)
+            "SPACE play  S stop  F follow  V it/swm grid  TAB instruments  +/- pattern  Q quit"
+        else
+            "SPACE play  S stop  F follow  TAB instruments  ARROWS move  +/- pattern  Q quit",
         theme.text,
         theme.header_bg,
     );
-    const tag: []const u8 = if (st.module != null)
+    const tag: []const u8 = if (co_play)
+        (if (st.swm_view) "[co-play: SWM grid]" else "[co-play: IT grid]")
+    else if (st.module != null)
         (if (st.follow and st.playing) "[following]" else "[M2 - sample playback]")
+    else if (st.swm != null)
+        "[SID-Wizard playback]"
     else
         "[no module - mock data]";
     if (tag.len + 1 < w) c.putStr(w - tag.len - 1, h - 1, tag, theme.text_dim, theme.header_bg);

@@ -279,9 +279,48 @@ def hybrid_demo(path):
     print(f"wrote {path} ({n} bytes)")
 
 
+def co_demo(path):
+    """The M8 co-playback demo: PCM drums that ride along SID-Wizard's
+    'Feel The Conga Beat' (tests/corpus/swm/congabeat.swm).
+
+    congabeat runs single-tempo 6 (6 player calls per row); the IT side
+    at speed 6 / 125 BPM makes every tracker tick a bit-authentic 50 Hz
+    player call, so both songs share the same row grid — 32-row
+    patterns, beat = 4 rows, and the backbeat lands on the congas.
+
+      sid-movy tests/corpus/coplay/co-demo.zon
+    """
+    # mixvol 112: the drums sit next to a full-level 3-voice SID tune
+    s = Song("m8 co-play drums", speed=6, tempo=125, mixvol=112)
+    k = s.add_sample("kick", kick())
+    sn = s.add_sample("snare", snare())
+    h = s.add_sample("hat", hat())
+
+    a = s.pattern(rows=32)  # 32 rows = one congabeat pattern
+    for r in range(0, 32, 8):
+        a.set(r, 0, note="C-5", ins=k)  # kick on beats 1/3/5/7
+    for r in range(4, 32, 8):
+        a.set(r, 1, note="C-5", ins=sn, vol=52)  # snare backbeat
+    for r in range(0, 32, 2):
+        a.set(r, 2, note="C-6", ins=h, vol=44 if r % 4 else 24)
+
+    b = s.pattern(rows=32)  # fill variant: kick pickup + snare roll
+    b.cells = dict(a.cells)
+    b.set(26, 0, note="C-5", ins=k)
+    for i, r in enumerate((28, 29, 30, 31)):
+        b.set(r, 1, note="C-5", ins=sn, vol=28 + i * 12)
+
+    s.orders = [0, 0, 0, 1] * 4  # ~61 s before the IT side ends
+    n = s.write(path)
+    print(f"wrote {path} ({n} bytes)")
+
+
 def main():
     if len(sys.argv) == 3 and sys.argv[1] == "hybrid-demo":
         hybrid_demo(sys.argv[2])
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "co-demo":
+        co_demo(sys.argv[2])
         return
     print(__doc__)
     sys.exit(1)

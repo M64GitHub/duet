@@ -89,7 +89,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
             });
             y += 1;
             if (st.module != null) {
-                c.putStr(VAL_X, y, "IT plays, SWM shown — co-playback (IT as clock) lands with M8", theme.text_dim, theme.bg);
+                c.putStr(VAL_X, y, "co-playback: SWM rides the IT clock (Txx bends both; 'v' = grid)", theme.text_dim, theme.bg);
                 y += 1;
             }
         } else {
@@ -133,7 +133,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
 fn footer(c: *TextCanvas) void {
     c.fillRow(c.h - 1, theme.text, theme.header_bg);
     c.putStr(1, c.h - 1, "TAB next page  SPACE play/pause  S stop  ESC quit", theme.text, theme.header_bg);
-    const tag = "[project v0: display only — editing lands with M8]";
+    const tag = "[project v0: display only — editing lands with the M8 editor]";
     if (tag.len + 1 < c.w) c.putStr(c.w - tag.len - 1, c.h - 1, tag, theme.text_dim, theme.header_bg);
 }
 

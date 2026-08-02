@@ -187,6 +187,21 @@ test "project: hybrid swi form parses, paths resolve to the project dir" {
     try std.testing.expectEqualSlices(u8, &.{ 4, 5 }, p.sid_channels);
 }
 
+test "project: it+swm co-playback form (corpus co-demo.zon)" {
+    const gpa = std.testing.allocator;
+    var p = try load(gpa, "tests/corpus/coplay/co-demo.zon");
+    defer p.deinit();
+    try std.testing.expect(p.it != null);
+    try std.testing.expect(std.mem.endsWith(u8, p.it.?, "co-demo.it"));
+    try std.testing.expect(p.swm != null);
+    try std.testing.expect(std.mem.endsWith(u8, p.swm.?, "congabeat.swm"));
+    try std.testing.expectEqual(@as(usize, 0), p.swi.len);
+    try std.testing.expectEqual(@as(usize, 0), p.sid_channels.len);
+    // both referenced files exist relative to the project dir
+    try std.fs.cwd().access(p.it.?, .{});
+    try std.fs.cwd().access(p.swm.?, .{});
+}
+
 test "project: swm form; both-sources and orphan channels are rejected" {
     const gpa = std.testing.allocator;
     var p = try parseInline(gpa,

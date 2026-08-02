@@ -171,6 +171,7 @@ pub fn main() !void {
     var render_seconds: u32 = 600;
     var swi_dir: ?[]const u8 = null;
     var start_page: hud.Page = .pattern;
+    var swm_view: bool = false; // --swm-view: pattern page starts on the SWM grid
     var swi_files: std.ArrayList([]const u8) = .{};
     defer swi_files.deinit(allocator);
     // --sid-channels: M7 hybrid — pattern channels bound to SID voices
@@ -268,6 +269,8 @@ pub fn main() !void {
                 sid_chan_count += 1;
             }
             i += 1;
+        } else if (std.mem.eql(u8, a, "--swm-view")) {
+            swm_view = true;
         } else if (std.mem.eql(u8, a, "--page")) {
             if (i + 1 >= args.len) return usageError("--page <pattern|ins|proj>");
             start_page = if (std.mem.eql(u8, args[i + 1], "ins"))
@@ -318,6 +321,13 @@ pub fn main() !void {
         }
     }
 
+    // either/or (m64, session 5): SID notes live EITHER in IT patterns
+    // (--sid-channels + .swi, M7 hybrid) OR in SWM patterns (M8
+    // co-playback) — never both at once. Projects validate this too;
+    // this catches CLI mixes.
+    if (sid_chan_count > 0 and swm_path != null)
+        return usageError("--sid-channels cannot combine with a .swm (SID notes are either-in-IT or in-SWM)");
+
     var swi_pool = try loadSwiPool(allocator, swi_files.items, swi_dir);
     defer swi_pool.deinit(allocator);
     if (sid_chan_count > 0 and swi_pool.insts.len == 0)
@@ -325,9 +335,8 @@ pub fn main() !void {
 
     // load the referenced modules before any terminal state exists;
     // an IT song and a SWM song can both be present (project / CLI) —
-    // the IT file is the timing master, so when both exist the IT one
-    // plays and the SWM is loaded for display/instruments (co-playback
-    // with IT as clock source lands with M8)
+    // they co-play (M8): the IT player is the timing master and the SWM
+    // transport's player calls ride the tracker ticks (Txx bends both)
     var module: ?*itf.Module = null;
     defer if (module) |m| m.deinit();
     var sw_module: ?*swmod.SwModule = null;
@@ -391,18 +400,18 @@ pub fn main() !void {
                 try dumpSwi(inst, fname);
             }
         },
-        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, start_page, sid_channels, sid_chan_count),
+        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, start_page, sid_channels, sid_chan_count, swm_view),
         .sid_test => |maybe_wav| try runSidTest(allocator, maybe_wav, sid_model orelse .mos6581),
         .swi_test => |maybe_wav| try runSwiTest(allocator, maybe_wav, &swi_pool, sid_model orelse .mos8580),
         .render => {
-            // IT first when both are loaded (IT is the timing master)
+            // both loaded = M8 co-playback (IT is the timing master)
             if (module) |m| {
-                try runRender(allocator, m, render_path.?, render_seconds, &swi_pool, sid_channels, sid_chan_count, sid_model orelse .mos8580);
+                try runRender(allocator, m, render_path.?, render_seconds, &swi_pool, sid_channels, sid_chan_count, sid_model orelse .mos8580, sw_module, subtune);
             } else if (sw_module) |sm| {
                 try runRenderSwm(allocator, sm, render_path.?, render_seconds, subtune, sid_model orelse .mos8580);
             } else return usageError("--render needs a module file");
         },
-        .run => try runTerminal(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, start_page, sid_model orelse .mos8580, sid_channels, sid_chan_count),
+        .run => try runTerminal(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, start_page, sid_model orelse .mos8580, sid_channels, sid_chan_count, subtune, swm_view),
     }
 }
 
@@ -472,6 +481,58 @@ const HybridWiring = struct {
     }
 };
 
+/// M8 co-playback glue: the SWM transport rides the IT player's tick
+/// spans (call 0 on the tick boundary, multispeed sub-calls at sub-tick
+/// offsets), writing into engine SID 0. The render hook doubles as the
+/// span/idle audio path AND drains a pending SWM reset while the IT
+/// transport is stopped — stop/rewind must silence the chip immediately,
+/// not on the next play (playerCall, the usual consumer, no longer runs
+/// while the tracker is paused).
+const CoPlay = struct {
+    sw: *swplayer.SwPlayer,
+    engine: *sid_eng.SidEngine,
+
+    fn call(ctx: *anyopaque) void {
+        const self: *CoPlay = @ptrCast(@alignCast(ctx));
+        self.drainReset();
+        self.sw.playerCall(self.engine);
+    }
+    fn render(ctx: *anyopaque, out: []f32) void {
+        const self: *CoPlay = @ptrCast(@alignCast(ctx));
+        self.drainReset();
+        self.engine.render(out);
+    }
+    fn drainReset(self: *CoPlay) void {
+        if (self.sw.reset_request.swap(false, .acq_rel)) {
+            self.sw.setSubtune(self.sw.subtune);
+            var voice: u8 = 0; // gate-offs: release tails ring out
+            while (voice < 3) : (voice += 1) self.engine.write(0, voice * 7 + 4, 0);
+            self.leadRoll();
+        }
+    }
+    /// SW starts a row's note on SPDCNT tick 2 (tick 0/1 are the
+    /// fetch/HR spread) — the same two ticks M7's hybrid runs early.
+    /// Pre-rolling those 2 x fspeed calls at (re)start shifts the whole
+    /// stream two tracker ticks forward, so SW note-starts land ON the
+    /// row ticks, tight with the PCM drums. Runs on a freshly reset,
+    /// silent chip: the slammed lead writes are the first row's HR
+    /// state, inaudible by construction.
+    fn leadRoll(self: *CoPlay) void {
+        const n = 2 * @as(u32, self.sw.module.header.fspeed);
+        var i: u32 = 0;
+        while (i < n) : (i += 1) self.sw.callUngated(self.engine);
+    }
+};
+
+fn wireCoPlay(p: *pl.Player, cp: *CoPlay, fspeed: u8) void {
+    p.swm_call_fn = CoPlay.call;
+    p.swm_call_ctx = cp;
+    p.swm_fspeed = fspeed;
+    p.sid_render_fn = CoPlay.render;
+    p.sid_render_ctx = cp;
+    cp.leadRoll(); // initial start is a "reset" too: align note-starts
+}
+
 fn wireHybrid(
     p: *pl.Player,
     hs: *swhy.HybridSid,
@@ -507,6 +568,8 @@ fn runRender(
     sid_channels: [3]u8,
     sid_chan_count: usize,
     model: sid_eng.Model,
+    sw_module: ?*swmod.SwModule,
+    subtune: u8,
 ) !void {
     const p = try allocator.create(pl.Player);
     defer allocator.destroy(p);
@@ -533,6 +596,28 @@ fn runRender(
         wireHybrid(p, hs, e, swi_pool.insts, sid_channels, sid_chan_count);
     }
 
+    // M8 co-playback: the SWM transport rides the tracker ticks
+    // (mutually exclusive with --sid-channels — checked at startup)
+    var sw_player: ?*swplayer.SwPlayer = null;
+    defer if (sw_player) |sp| allocator.destroy(sp);
+    var coplay: ?*CoPlay = null;
+    defer if (coplay) |cp| allocator.destroy(cp);
+    if (sw_module) |sm| {
+        const e = try allocator.create(sid_eng.SidEngine);
+        e.* = sid_eng.SidEngine.init(SAMPLE_RATE);
+        engine = e;
+        _ = try e.addSid(model, .interpolate);
+        e.enabled.store(true, .release); // no lanes: player spans clock it
+        const sp = try allocator.create(swplayer.SwPlayer);
+        sp.* = swplayer.SwPlayer.init(sm, subtune);
+        sp.playing.store(true, .release);
+        sw_player = sp;
+        const cp = try allocator.create(CoPlay);
+        cp.* = .{ .sw = sp, .engine = e };
+        coplay = cp;
+        wireCoPlay(p, cp, sm.header.fspeed);
+    }
+
     const chunk_frames = 4096;
     var buf: [chunk_frames * 2]f32 = undefined;
     var out: std.ArrayList(f32) = .{};
@@ -550,7 +635,11 @@ fn runRender(
     }
     try wav.writeStereo16(path, SAMPLE_RATE, out.items);
     const secs = @as(f64, @floatFromInt(total)) / @as(f64, SAMPLE_RATE);
-    if (sid_chan_count > 0) {
+    if (sw_module) |sm| {
+        std.debug.print("rendered {d:.2}s  peak {d:.3}  +swm \"{s}\" {d}x  -> {s}\n", .{
+            secs, peak, swmod.authorTrim(&sm.header), sm.header.fspeed, path,
+        });
+    } else if (sid_chan_count > 0) {
         std.debug.print("rendered {d:.2}s  peak {d:.3}  sid-chans {d}  -> {s}\n", .{
             secs, peak, sid_chan_count, path,
         });
@@ -664,6 +753,7 @@ fn runDumpScreen(
     page: hud.Page,
     sid_channels: [3]u8,
     sid_chan_count: usize,
+    swm_view: bool,
 ) !void {
     var canvas = try canvas_mod.TextCanvas.init(allocator, 120, 40);
     defer canvas.deinit();
@@ -674,6 +764,7 @@ fn runDumpScreen(
         .module_path = module_path,
         .swm_path = swm_path,
         .project = proj,
+        .swm_view = swm_view,
     };
     for (sid_channels[0..sid_chan_count]) |ch| st.sid_mask |= @as(u64, 1) << @intCast(ch);
     if (st.swmView()) |sm| initSwmView(&st, sm);
@@ -986,6 +1077,7 @@ fn initSwmView(st: *hud.State, sm: *const swmod.SwModule) void {
 
 fn syncPattern(st: *hud.State) void {
     if (st.swmView()) |sm| {
+        st.used_chans = 3; // the SWM grid is the three SID voice tracks
         st.n_patterns = @max(sm.patterns.len, 1);
         if (st.pattern_idx >= st.n_patterns) st.pattern_idx = 0;
         const p0 = @min(st.swm_ptns[0], sm.patterns.len -| 1);
@@ -996,6 +1088,7 @@ fn syncPattern(st: *hud.State) void {
         return;
     }
     if (st.module) |m| {
+        st.used_chans = m.usedChannels();
         st.n_patterns = @max(m.patterns.len, 1);
         if (st.pattern_idx >= st.n_patterns) st.pattern_idx = 0;
         st.n_rows = if (m.patterns.len > 0) m.patterns[st.pattern_idx].rows else 64;
@@ -1057,6 +1150,15 @@ fn handlePatternKey(
                 }
             },
             'f', 'F' => st.follow = !st.follow,
+            'v', 'V' => {
+                // M8 co-playback: flip the pattern page between the IT
+                // grid and the SWM 3-track grid
+                if (st.module != null and st.swm != null) {
+                    st.swm_view = !st.swm_view;
+                    st.cursor_chan = 0;
+                    syncPattern(st);
+                }
+            },
             // kitty reports base codepoints, so accept both
             '+', '=' => {
                 st.pattern_idx = (st.pattern_idx + 1) % st.n_patterns;
@@ -1157,6 +1259,8 @@ fn runTerminal(
     model: sid_eng.Model,
     sid_channels: [3]u8,
     sid_chan_count: usize,
+    subtune: u8,
+    swm_view: bool,
 ) !void {
     const term = try movy.terminal.getSize();
     if (term.width < MIN_COLS or term.height < MIN_ROWS) {
@@ -1229,19 +1333,20 @@ fn runTerminal(
     rig.* = .{};
     rig.jam.pool = swi_pool.insts;
 
-    // SWM song player (audio-thread owned once audio starts). With an IT
-    // song ALSO loaded, the SWM stays display/instruments-only — IT is
-    // the timing master, and co-playback with IT as the clock source
-    // lands with M8.
+    // SWM song player (audio-thread owned once audio starts). Alone it
+    // runs on the absolute 50 Hz frame lane; with an IT song ALSO loaded
+    // it CO-PLAYS (M8): the IT player is the timing master and fires the
+    // SWM player calls from its tick spans (fspeed sub-calls at sub-tick
+    // offsets), so Txx bends both halves together.
     var sw_player: ?*swplayer.SwPlayer = null;
     defer if (sw_player) |p| allocator.destroy(p);
+    var coplay: ?*CoPlay = null;
+    defer if (coplay) |cp| allocator.destroy(cp);
     if (sw_module) |sm| {
-        if (module == null) {
-            const p = try allocator.create(swplayer.SwPlayer);
-            p.* = swplayer.SwPlayer.init(sm, 0);
-            sw_player = p;
-            rig.song = p;
-        }
+        const p = try allocator.create(swplayer.SwPlayer);
+        p.* = swplayer.SwPlayer.init(sm, subtune);
+        sw_player = p;
+        if (module == null) rig.song = p; // lane-driven .song mode
     }
 
     // jam pool: loose .swi files first, then the SWM's embedded bank —
@@ -1277,18 +1382,30 @@ fn runTerminal(
 
     if (sid_ok) {
         engine.setLane(0, 50.0); // jam lane
-        if (sw_player != null) {
-            engine.setLane(
-                swrig.LANE_SONG,
-                50.0 * @as(f64, @floatFromInt(sw_module.?.header.fspeed)),
-            );
-            rig.setMode(.song);
+        if (sw_player) |sp| {
+            if (module != null) {
+                // M8 co-playback: NO song lane — the IT player fires the
+                // SWM calls from its tick spans and renders the engine
+                // there; the rig only keeps jam alive while stopped
+                const cp = try allocator.create(CoPlay);
+                cp.* = .{ .sw = sp, .engine = engine };
+                coplay = cp;
+                wireCoPlay(player_inst.?, cp, sw_module.?.header.fspeed);
+                rig.it_playing = &player_inst.?.playing;
+                rig.setMode(.hybrid);
+            } else {
+                engine.setLane(
+                    swrig.LANE_SONG,
+                    50.0 * @as(f64, @floatFromInt(sw_module.?.header.fspeed)),
+                );
+                rig.setMode(.song);
+            }
             engine.enabled.store(true, .release);
         }
         engine.frame_ctx = rig;
         engine.frame_fn = swrig.SidRig.frameFn;
-        // hybrid: the player renders the engine inside its own spans
-        audio.active_sid = if (hybrid != null) null else engine;
+        // hybrid/co-play: the player renders the engine inside its spans
+        audio.active_sid = if (hybrid != null or coplay != null) null else engine;
     }
     defer audio.active_sid = null;
 
@@ -1309,6 +1426,7 @@ fn runTerminal(
         .audio_rate = if (audio_ok) audio.actualRate() else 0,
         .sid_pool = swi_pool.insts,
         .sid_files = swi_pool.names,
+        .swm_view = swm_view,
     };
     st.used_chans = if (module) |m| m.usedChannels() else if (sw_module != null) 3 else 8;
     if (st.swmView()) |sm| initSwmView(&st, sm);
@@ -1414,33 +1532,39 @@ fn runTerminal(
             }
         }
 
-        // mirror the player's position for the playhead display
+        // mirror the players' positions for the playhead display; in
+        // co-playback, whichever grid is on screen drives the playhead
+        const swm_on_screen = st.swmView() != null;
         if (player_inst) |p| {
-            const snap = p.snapshot.load(.acquire);
-            st.play_order = @intCast((snap >> 32) & 0xFFFF);
-            st.play_pattern = @intCast((snap >> 16) & 0xFFFF);
-            st.play_row = @intCast(snap & 0xFFFF);
             st.playing = p.playing.load(.acquire);
-            if (st.playing and st.follow and st.play_pattern < st.n_patterns and
-                st.pattern_idx != st.play_pattern)
-            {
-                st.pattern_idx = st.play_pattern;
-                syncPattern(&st);
+            if (!swm_on_screen) {
+                const snap = p.snapshot.load(.acquire);
+                st.play_order = @intCast((snap >> 32) & 0xFFFF);
+                st.play_pattern = @intCast((snap >> 16) & 0xFFFF);
+                st.play_row = @intCast(snap & 0xFFFF);
+                if (st.playing and st.follow and st.play_pattern < st.n_patterns and
+                    st.pattern_idx != st.play_pattern)
+                {
+                    st.pattern_idx = st.play_pattern;
+                    syncPattern(&st);
+                }
             }
         }
         if (sw_player) |p| {
             const snap = p.snapshot.load(.acquire);
-            st.play_order = @intCast(snap & 0xFF); // track-0 orderlist pos
             for (0..3) |t| {
                 const ptn: usize = @intCast((snap >> @intCast(8 + t * 8)) & 0xFF);
                 st.swm_ptns[t] = if (ptn > 0) ptn - 1 else 0;
             }
-            st.play_pattern = st.swm_ptns[0];
-            st.play_row = @intCast((snap >> 32) & 0xFF);
-            st.playing = p.playing.load(.acquire);
-            if (st.pattern_idx != st.swm_ptns[0]) {
-                st.pattern_idx = st.swm_ptns[0];
-                syncPattern(&st);
+            if (swm_on_screen) {
+                st.play_order = @intCast(snap & 0xFF); // track-0 orderlist pos
+                st.play_pattern = st.swm_ptns[0];
+                st.play_row = @intCast((snap >> 32) & 0xFF);
+                if (player_inst == null) st.playing = p.playing.load(.acquire);
+                if (st.pattern_idx != st.swm_ptns[0]) {
+                    st.pattern_idx = st.swm_ptns[0];
+                    syncPattern(&st);
+                }
             }
         }
 

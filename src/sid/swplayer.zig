@@ -168,6 +168,13 @@ pub const SwPlayer = struct {
             silence(e);
         }
         if (!self.playing.load(.acquire)) return;
+        self.callUngated(e);
+    }
+
+    /// One transport call regardless of the playing gate or reset drain.
+    /// M8 co-playback pre-rolls the two lead ticks (fetch/HR) through
+    /// this so note-starts land ON tracker row ticks (see main.zig).
+    pub fn callUngated(self: *SwPlayer, e: anytype) void {
         const sink = SinkFor(std.meta.Child(@TypeOf(e))){ .e = e, .sid = 0 };
         const sub = self.call_no % self.module.header.fspeed;
         self.call_no +%= 1;

@@ -176,6 +176,20 @@ pub const Player = struct {
     sid_fetch_armed: bool = false, // stage A done for the upcoming row
     tick_was_new_row: bool = false,
 
+    // ---- M8 co-playback: the SWM transport fired from tracker ticks
+    // (fn null = none). The SW player's 50 Hz PAL frame IS the tracker
+    // tick here — at 125 BPM x speed 6 that is bit-authentic 50 Hz, and
+    // Txx bends both halves together. Multispeed tunes (header fspeed
+    // 2..8) get their extra calls at evenly spaced sub-tick sample
+    // offsets inside the span loop, never slammed at one boundary —
+    // hard-restart envelopes need real time between calls (M6c lesson).
+    swm_call_fn: ?*const fn (ctx: *anyopaque) void = null,
+    swm_call_ctx: *anyopaque = undefined,
+    swm_fspeed: u32 = 1, // player calls per tracker tick
+    swm_tick_len: u32 = 0, // samples in the current tick
+    swm_elapsed: u32 = 0, // samples rendered into the current tick
+    swm_sub_idx: u32 = 1, // next sub-call (1..fspeed-1; == fspeed: done)
+
     pub fn init(mod: *const itf.Module, rate: u32) Player {
         var p = Player{ .mod = mod, .rate = rate };
         p.speed = mod.speed;
@@ -201,6 +215,9 @@ pub const Player = struct {
         const sid_voice_chan = self.sid_voice_chan;
         const sid_render_fn = self.sid_render_fn;
         const sid_render_ctx = self.sid_render_ctx;
+        const swm_call_fn = self.swm_call_fn;
+        const swm_call_ctx = self.swm_call_ctx;
+        const swm_fspeed = self.swm_fspeed;
         self.* = Player.init(mod, rate);
         self.loop_song = loop_song;
         self.sid = sid;
@@ -208,6 +225,9 @@ pub const Player = struct {
         self.sid_voice_chan = sid_voice_chan;
         self.sid_render_fn = sid_render_fn;
         self.sid_render_ctx = sid_render_ctx;
+        self.swm_call_fn = swm_call_fn;
+        self.swm_call_ctx = swm_call_ctx;
+        self.swm_fspeed = swm_fspeed;
         if (sid) |hs| hs.hardReset();
         self.playing.store(was_playing, .release);
     }
@@ -234,11 +254,34 @@ pub const Player = struct {
                 self.updateVoices();
                 self.sidTick();
                 self.samples_until_tick = self.nextTickSamples();
+                if (self.swm_call_fn) |f| {
+                    // SWM co-playback, call 0: the full player tick rides
+                    // the tracker tick boundary (register writes land here,
+                    // sample-tight with the IT row like the hybrid's)
+                    self.swm_tick_len = self.samples_until_tick;
+                    self.swm_elapsed = 0;
+                    self.swm_sub_idx = 1;
+                    f(self.swm_call_ctx);
+                }
             }
-            const n = @min(total - frame, self.samples_until_tick);
+            var n = @min(total - frame, self.samples_until_tick);
+            if (self.swm_call_fn != null and self.swm_sub_idx < self.swm_fspeed) {
+                // stop the span at the next multispeed sub-call offset
+                const off = self.swm_tick_len * self.swm_sub_idx / self.swm_fspeed;
+                n = @min(n, @as(usize, off - self.swm_elapsed));
+            }
             self.mixSpan(out[frame * 2 .. (frame + n) * 2]);
             frame += n;
-            self.samples_until_tick -= n;
+            self.samples_until_tick -= @intCast(n);
+            if (self.swm_call_fn) |f| {
+                self.swm_elapsed += @intCast(n);
+                while (self.swm_sub_idx < self.swm_fspeed and
+                    self.swm_elapsed >= self.swm_tick_len * self.swm_sub_idx / self.swm_fspeed)
+                {
+                    f(self.swm_call_ctx); // fspeed sub-call at its sub-tick offset
+                    self.swm_sub_idx += 1;
+                }
+            }
         }
         self.snapshot.store(
             (@as(u64, self.cur_order) << 32) |
@@ -1819,6 +1862,240 @@ test "M7 oracle: hybrid binding is call-exact vs the SWM transport (speed 6)" {
         }
     }
     try std.testing.expectEqual(sw_windowed.items.len, hycap.recs.items.len);
+}
+
+// ---- M8 co-playback test rig ------------------------------------------
+
+/// Register capture that both transports write into: a `write` method for
+/// direct SwPlayer.playerCall use, and a Player swm_call_fn hook that
+/// forwards to a coupled SwPlayer and records the sub-tick fire offset.
+const CoCap = struct {
+    const Rec = struct { call: u32, addr: u8, val: u8 };
+    recs: std.ArrayList(Rec) = .{},
+    offs: std.ArrayList(u32) = .{}, // swm_elapsed at each call (hook side)
+    call: u32 = 0,
+    gpa: std.mem.Allocator,
+    sw: ?*anyopaque = null, // *SwPlayer (anytype-free storage)
+    player: ?*Player = null,
+
+    pub fn write(self: *CoCap, sid_idx: usize, addr: u8, value: u8) void {
+        _ = sid_idx;
+        self.recs.append(self.gpa, .{ .call = self.call, .addr = addr, .val = value }) catch
+            @panic("oom");
+    }
+    fn deinit(self: *CoCap) void {
+        self.recs.deinit(self.gpa);
+        self.offs.deinit(self.gpa);
+    }
+};
+
+fn coHookFor(comptime SwPlayerT: type) *const fn (ctx: *anyopaque) void {
+    return struct {
+        fn call(ctx: *anyopaque) void {
+            const cap: *CoCap = @ptrCast(@alignCast(ctx));
+            const sw: *SwPlayerT = @ptrCast(@alignCast(cap.sw.?));
+            cap.offs.append(cap.gpa, cap.player.?.swm_elapsed) catch @panic("oom");
+            sw.playerCall(cap);
+            cap.call += 1;
+        }
+    }.call;
+}
+
+test "M8 oracle: tick-locked SWM transport == absolute 50 Hz lane (fspeed 1)" {
+    // The co-playback proof: driving the (M6c register-exact) SWM player
+    // from IT tracker ticks at speed 6 / 125 BPM must produce the
+    // IDENTICAL call-for-call register stream as the absolute 50 Hz
+    // frame lane it replaces. congabeat exercises funktempo, tempo
+    // programs and per-track tempos through the coupled transport.
+    const swplayer = @import("../sid/swplayer.zig");
+    const swmod = @import("../sid/swmod.zig");
+    const gpa = std.testing.allocator;
+
+    const bytes = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/swm/congabeat.swm", 1 << 20);
+    defer gpa.free(bytes);
+    const sm = try swmod.load(gpa, bytes);
+    defer sm.deinit();
+    try std.testing.expectEqual(@as(u8, 1), sm.header.fspeed);
+
+    const CALLS: u32 = 50 * 20; // 20 s of transport
+
+    // reference: the absolute 50 Hz lane = a plain playerCall loop
+    var ref = CoCap{ .gpa = gpa };
+    defer ref.deinit();
+    var ref_p = swplayer.SwPlayer.init(sm, 0);
+    ref_p.playing.store(true, .release);
+    var c: u32 = 0;
+    while (c < CALLS) : (c += 1) {
+        ref.call = c;
+        ref_p.playerCall(&ref);
+    }
+
+    // coupled: the same tune fired from IT tracker ticks
+    var cap = CoCap{ .gpa = gpa };
+    defer cap.deinit();
+    var co_p = swplayer.SwPlayer.init(sm, 0);
+    co_p.playing.store(true, .release);
+    cap.sw = &co_p;
+
+    var cells: [64 * itf.MAX_CHANNELS]itf.Cell = @splat(.{});
+    var pats = [1]itf.Pattern{.{ .rows = 64, .cells = &cells }};
+    var orders = [1]u8{0};
+    var it_mod = itf.Module{ .gpa = undefined, .arena = undefined, .orders = &orders, .patterns = &pats };
+
+    const p = try gpa.create(Player);
+    defer gpa.destroy(p);
+    p.* = Player.init(&it_mod, 48000);
+    p.loop_song = true;
+    p.playing.store(true, .release);
+    p.swm_call_fn = coHookFor(swplayer.SwPlayer);
+    p.swm_call_ctx = &cap;
+    p.swm_fspeed = 1;
+    cap.player = p;
+
+    // 512-frame chunks: tick boundaries (960 samples) straddle buffers
+    var buf: [1024]f32 = undefined;
+    while (cap.call < CALLS) {
+        @memset(&buf, 0);
+        p.render(&buf);
+    }
+
+    try std.testing.expect(ref.recs.items.len > 5000); // nontrivial stream
+    const n = @min(ref.recs.items.len, cap.recs.items.len);
+    for (ref.recs.items[0..n], cap.recs.items[0..n], 0..) |a, b, k| {
+        if (a.call >= CALLS) break; // the coupled side may overshoot a call
+        if (a.call != b.call or a.addr != b.addr or a.val != b.val) {
+            std.debug.print(
+                "M8 oracle diverges at write {d}: lane call {d} ${x:0>2}={x:0>2}  " ++
+                    "vs tick call {d} ${x:0>2}={x:0>2}\n",
+                .{ k, a.call, a.addr, a.val, b.call, b.addr, b.val },
+            );
+            return error.OracleMismatch;
+        }
+    }
+    // every call-0 fire sits exactly on a tick boundary
+    for (cap.offs.items) |o| try std.testing.expectEqual(@as(u32, 0), o);
+}
+
+test "M8 oracle: multispeed sub-calls land at sub-tick offsets (fspeed 2)" {
+    // demo-example is a 2x tune: the tracker tick must carry TWO player
+    // calls — call 0 on the boundary, the sub-call exactly half a tick
+    // (480 samples) later — and the register stream must still equal the
+    // absolute 100 Hz lane call for call.
+    const swplayer = @import("../sid/swplayer.zig");
+    const swmod = @import("../sid/swmod.zig");
+    const gpa = std.testing.allocator;
+
+    const bytes = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/swm/demo-example.swm", 1 << 20);
+    defer gpa.free(bytes);
+    const sm = try swmod.load(gpa, bytes);
+    defer sm.deinit();
+    try std.testing.expectEqual(@as(u8, 2), sm.header.fspeed);
+
+    const CALLS: u32 = 100 * 10; // 10 s at 2 x 50 Hz
+
+    var ref = CoCap{ .gpa = gpa };
+    defer ref.deinit();
+    var ref_p = swplayer.SwPlayer.init(sm, 0);
+    ref_p.playing.store(true, .release);
+    var c: u32 = 0;
+    while (c < CALLS) : (c += 1) {
+        ref.call = c;
+        ref_p.playerCall(&ref);
+    }
+
+    var cap = CoCap{ .gpa = gpa };
+    defer cap.deinit();
+    var co_p = swplayer.SwPlayer.init(sm, 0);
+    co_p.playing.store(true, .release);
+    cap.sw = &co_p;
+
+    var cells: [64 * itf.MAX_CHANNELS]itf.Cell = @splat(.{});
+    var pats = [1]itf.Pattern{.{ .rows = 64, .cells = &cells }};
+    var orders = [1]u8{0};
+    var it_mod = itf.Module{ .gpa = undefined, .arena = undefined, .orders = &orders, .patterns = &pats };
+
+    const p = try gpa.create(Player);
+    defer gpa.destroy(p);
+    p.* = Player.init(&it_mod, 48000);
+    p.loop_song = true;
+    p.playing.store(true, .release);
+    p.swm_call_fn = coHookFor(swplayer.SwPlayer);
+    p.swm_call_ctx = &cap;
+    p.swm_fspeed = sm.header.fspeed;
+    cap.player = p;
+
+    var buf: [1024]f32 = undefined; // odd vs 960: boundaries cross buffers
+    while (cap.call < CALLS) {
+        @memset(&buf, 0);
+        p.render(&buf);
+    }
+
+    try std.testing.expect(ref.recs.items.len > 1000);
+    const n = @min(ref.recs.items.len, cap.recs.items.len);
+    for (ref.recs.items[0..n], cap.recs.items[0..n], 0..) |a, b, k| {
+        if (a.call >= CALLS) break;
+        if (a.call != b.call or a.addr != b.addr or a.val != b.val) {
+            std.debug.print(
+                "M8 2x oracle diverges at write {d}: lane call {d} ${x:0>2}={x:0>2}  " ++
+                    "vs tick call {d} ${x:0>2}={x:0>2}\n",
+                .{ k, a.call, a.addr, a.val, b.call, b.addr, b.val },
+            );
+            return error.OracleMismatch;
+        }
+    }
+    // fire offsets alternate 0 (tick boundary) / 480 (half of the
+    // 960-sample tick at 125 BPM) — the M6c write-spacing lesson upheld
+    for (cap.offs.items, 0..) |o, k| {
+        const expect: u32 = if (k % 2 == 0) 0 else 480;
+        try std.testing.expectEqual(expect, o);
+    }
+}
+
+test "M8: Txx bends the SWM transport with the tracker clock" {
+    // T FA = 250 BPM doubles the tick rate: one rendered second must
+    // carry exactly 100 player calls (480-sample ticks) instead of 50.
+    const swplayer = @import("../sid/swplayer.zig");
+    const swmod = @import("../sid/swmod.zig");
+    const gpa = std.testing.allocator;
+
+    const bytes = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/swm/congabeat.swm", 1 << 20);
+    defer gpa.free(bytes);
+    const sm = try swmod.load(gpa, bytes);
+    defer sm.deinit();
+
+    var cap = CoCap{ .gpa = gpa };
+    defer cap.deinit();
+    var co_p = swplayer.SwPlayer.init(sm, 0);
+    co_p.playing.store(true, .release);
+    cap.sw = &co_p;
+
+    var cells: [64 * itf.MAX_CHANNELS]itf.Cell = @splat(.{});
+    cells[0] = .{ .fx = 'T' - 'A' + 1, .fxparam = 0xFA }; // tempo 250
+    var pats = [1]itf.Pattern{.{ .rows = 64, .cells = &cells }};
+    var orders = [1]u8{0};
+    var it_mod = itf.Module{ .gpa = undefined, .arena = undefined, .orders = &orders, .patterns = &pats };
+
+    const p = try gpa.create(Player);
+    defer gpa.destroy(p);
+    p.* = Player.init(&it_mod, 48000);
+    p.loop_song = true;
+    p.playing.store(true, .release);
+    p.swm_call_fn = coHookFor(swplayer.SwPlayer);
+    p.swm_call_ctx = &cap;
+    p.swm_fspeed = 1;
+    cap.player = p;
+
+    var rendered: usize = 0;
+    var buf: [1024]f32 = undefined;
+    while (rendered < 48000) {
+        // @min with a comptime bound range-narrows (the CLAUDE.md gotcha)
+        const take: usize = @min(buf.len / 2, 48000 - rendered);
+        @memset(buf[0 .. take * 2], 0);
+        p.render(buf[0 .. take * 2]);
+        rendered += take;
+    }
+    // ticks at 0, 480, ..., 47520 = exactly 100 boundaries in the second
+    try std.testing.expectEqual(@as(u32, 100), cap.call);
 }
 
 test "hybrid corpus demo drives all three SID voices (loop wrap included)" {
