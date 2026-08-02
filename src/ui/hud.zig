@@ -13,7 +13,44 @@ const proj_mod = @import("../project.zig");
 const TextCanvas = @import("canvas.zig").TextCanvas;
 const Rgb = theme.Rgb;
 
-pub const Page = enum { pattern, instruments, project };
+pub const Page = enum { project, song, pattern, instruments, volfx };
+
+/// The LSDJ-style screen map (m64's spec): every cell is a screen, the
+/// wide screens span their row, and Ctrl+arrows move a virtual cursor
+/// over the map (stopping at the edges). TAB cycles the canonical
+/// cells. The pattern screen is the home cell.
+///
+///     P P P      P project   S song   p pattern
+///     S p I      I instruments   V volume & fx
+///     V V V
+pub const SCREEN_MAP = [3][3]Page{
+    .{ .project, .project, .project },
+    .{ .song, .pattern, .instruments },
+    .{ .volfx, .volfx, .volfx },
+};
+
+/// The cell TAB/setPage land on for each screen.
+pub fn canonicalCell(p: Page) [2]usize {
+    return switch (p) {
+        .project => .{ 1, 0 },
+        .song => .{ 0, 1 },
+        .pattern => .{ 1, 1 },
+        .instruments => .{ 2, 1 },
+        .volfx => .{ 1, 2 },
+    };
+}
+
+pub const TAB_ORDER = [_]Page{ .project, .song, .pattern, .instruments, .volfx };
+
+pub fn pageTitle(p: Page) []const u8 {
+    return switch (p) {
+        .project => "PROJECT",
+        .song => "SONG",
+        .pattern => "PATTERN",
+        .instruments => "INSTRUMENTS",
+        .volfx => "VOLUME/FX",
+    };
+}
 
 /// What the pattern page shows when an IT song and a SWM are co-loaded:
 /// the IT grid, the UNITY grid (IT channels + the 3 SW tracks side by
@@ -45,8 +82,21 @@ pub const State = struct {
     play_order: usize = 0,
     play_row: usize = 0,
     play_pattern: usize = 0,
+    // screen map (LSDJ-style): virtual cursor over SCREEN_MAP; the
+    // shown page derives from it. Home cell = pattern (1,1).
+    map_x: usize = 1,
+    map_y: usize = 1,
+    help_open: bool = false, // '?' popup over the current screen
+    sel_order: usize = 0, // song screen cursor (order list row)
+    // transient status line (keymap reloads etc.), header right side
+    status_buf: [64]u8 = undefined,
+    status_len: usize = 0,
+    status_until: u64 = 0, // frame_no deadline
+    // footer key hint, built from the LOADED keymap (main.zig) so the
+    // line stays truthful when the layout changes
+    key_hint_buf: [112]u8 = undefined,
+    key_hint_len: usize = 0,
     // instrument mode (M6a)
-    page: Page = .pattern,
     sid_pool: []const swinst.SwInstrument = &.{},
     sid_files: []const []const u8 = &.{}, // basenames, parallel to sid_pool
     ins_sel: usize = 0,
@@ -61,6 +111,44 @@ pub const State = struct {
     grid: Grid = .it,
     // M7 hybrid: bit per pattern channel bound to a SID voice
     sid_mask: u64 = 0,
+
+    pub fn page(self: *const State) Page {
+        return SCREEN_MAP[self.map_y][self.map_x];
+    }
+    pub fn setPage(self: *State, p: Page) void {
+        const cell = canonicalCell(p);
+        self.map_x = cell[0];
+        self.map_y = cell[1];
+    }
+    /// Move the map cursor; returns the new page (unchanged at edges).
+    pub fn moveMap(self: *State, dx: i8, dy: i8) Page {
+        const nx = @as(i32, @intCast(self.map_x)) + dx;
+        const ny = @as(i32, @intCast(self.map_y)) + dy;
+        if (nx >= 0 and nx < 3) self.map_x = @intCast(nx);
+        if (ny >= 0 and ny < 3) self.map_y = @intCast(ny);
+        return self.page();
+    }
+    pub fn setKeyHint(self: *State, hint: []const u8) void {
+        const n = @min(hint.len, self.key_hint_buf.len);
+        @memcpy(self.key_hint_buf[0..n], hint[0..n]);
+        self.key_hint_len = n;
+    }
+    pub fn keyHint(self: *const State) []const u8 {
+        if (self.key_hint_len == 0)
+            return "F1 play  F2 cont  F3 pattern  F4 stop  ? help  TAB screens";
+        return self.key_hint_buf[0..self.key_hint_len];
+    }
+
+    pub fn setStatus(self: *State, msg: []const u8) void {
+        const n = @min(msg.len, self.status_buf.len);
+        @memcpy(self.status_buf[0..n], msg[0..n]);
+        self.status_len = n;
+        self.status_until = self.frame_no + 240; // ~4 s at 60 fps
+    }
+    pub fn status(self: *const State) ?[]const u8 {
+        if (self.status_len == 0 or self.frame_no >= self.status_until) return null;
+        return self.status_buf[0..self.status_len];
+    }
 
     pub fn isSidChan(self: *const State, chan: usize) bool {
         return (self.sid_mask >> @intCast(chan)) & 1 != 0;
@@ -147,20 +235,30 @@ pub fn drawHeader(c: *TextCanvas, st: *const State) void {
     // title bar
     c.fillRow(0, theme.text, theme.header_bg);
     c.putStr(1, 0, "SID-MOVY 0.1", theme.text_bright, theme.header_bg);
-    const tagline: []const u8 = if (st.page == .instruments)
-        ":: INSTRUMENTS // IT + SID-WIZARD"
-    else
-        ":: IMPULSE//SID TERMINAL TRACKER";
+    const tagline: []const u8 = switch (st.page()) {
+        .project => ":: PROJECT // SONG SETUP",
+        .song => ":: SONG // ORDER LIST",
+        .pattern => ":: IMPULSE//SID TERMINAL TRACKER",
+        .instruments => ":: INSTRUMENTS // IT + SID-WIZARD",
+        .volfx => ":: VOLUME & FX",
+    };
     c.putStr(14, 0, tagline, theme.text_dim, theme.header_bg);
-    const audio_s = if (st.audio_rate > 0)
-        (std.fmt.bufPrint(&abuf, "{d}Hz", .{st.audio_rate}) catch "ERR")
-    else
-        "OFF";
-    const status = std.fmt.bufPrint(&buf, "KITTY {s}  AUDIO {s}", .{
-        if (st.kitty) "ON" else "OFF",
-        audio_s,
-    }) catch "";
-    if (status.len + 1 < w) c.putStr(w - status.len - 1, 0, status, theme.text, theme.header_bg);
+    // transient status (keymap reload etc.) wins the right side
+    if (st.status()) |msg| {
+        if (msg.len + 1 < w)
+            c.putStr(w - msg.len - 1, 0, msg, theme.accent_hot, theme.header_bg);
+    } else {
+        const audio_s = if (st.audio_rate > 0)
+            (std.fmt.bufPrint(&abuf, "{d}Hz", .{st.audio_rate}) catch "ERR")
+        else
+            "OFF";
+        const status_s = std.fmt.bufPrint(&buf, "KITTY {s}  AUDIO {s}", .{
+            if (st.kitty) "ON" else "OFF",
+            audio_s,
+        }) catch "";
+        if (status_s.len + 1 < w)
+            c.putStr(w - status_s.len - 1, 0, status_s, theme.text, theme.header_bg);
+    }
 
     // song line
     c.fillRow(1, theme.text, theme.header_bg);
@@ -258,19 +356,10 @@ pub fn drawText(c: *TextCanvas, st: *const State) void {
         drawPatternRow(c, st, ROWS_TOP + i, row, vis);
     }
 
-    // footer
+    // footer: key hint from the loaded keymap
     c.fillRow(h - 1, theme.text, theme.header_bg);
     const co_play = st.module != null and st.swm != null;
-    c.putStr(
-        1,
-        h - 1,
-        if (co_play)
-            "SPACE play  S stop  F follow  V grid it>unity>swm  TAB instruments  +/- pattern  Q quit"
-        else
-            "SPACE play  S stop  F follow  TAB instruments  ARROWS move  +/- pattern  Q quit",
-        theme.text,
-        theme.header_bg,
-    );
+    c.putStr(1, h - 1, st.keyHint(), theme.text, theme.header_bg);
     const tag: []const u8 = if (co_play)
         switch (st.grid) {
             .it => "[co-play: IT grid]",
@@ -519,7 +608,7 @@ pub fn drawPixels(f: *movy.Frame, st: *const State) void {
     const visible = patternHeight(rows);
     const first = firstVisibleRow(st, visible);
     const focus = focusRow(st);
-    if (st.page == .pattern and focus >= first and focus < first + visible) {
+    if (st.page() == .pattern and focus >= first and focus < first + visible) {
         const line = ROWS_TOP + (focus - first);
         const py: i32 = @intCast(line * 2 + 1);
         const cols: usize = @intCast(fw);

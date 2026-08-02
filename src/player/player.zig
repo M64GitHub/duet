@@ -132,6 +132,9 @@ pub const Player = struct {
     playing: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     reset_request: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     ended_atomic: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+    /// F3 pattern play: pattern+1 to (re)start looping that pattern
+    /// from row 0; consumed at the top of render. 0 = no request.
+    pattern_request: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
     /// order<<32 | pattern<<16 | row — written by audio thread for the UI
     snapshot: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
 
@@ -149,6 +152,10 @@ pub const Player = struct {
     process_order: i32 = -1,
     process_row: u32 = SENTINEL_ROW,
     break_row: u32 = 0,
+    /// F3 pattern mode: the row walk wraps inside cur_pattern (jumps
+    /// land on their target row there), the order list never advances.
+    /// Cleared by restart() — F1 returns to normal song playback.
+    loop_pattern: bool = false,
     cur_order: u32 = 0,
     cur_pattern: u32 = 0,
     row: u32 = 0,
@@ -237,6 +244,15 @@ pub const Player = struct {
     /// out: interleaved stereo f32, ADDED into (caller clears/mixes).
     pub fn render(self: *Player, out: []f32) void {
         if (self.reset_request.swap(false, .acq_rel)) self.restart();
+        const pat_req = self.pattern_request.swap(0, .acq_rel);
+        if (pat_req != 0) {
+            // F3: fresh transport, then loop pattern pat_req-1 from row 0
+            self.restart();
+            self.loop_pattern = true;
+            if (pat_req - 1 < self.mod.patterns.len) self.cur_pattern = pat_req - 1;
+            self.process_row = SENTINEL_ROW;
+            self.break_row = 0;
+        }
         if (self.ended) self.playing.store(false, .release);
         if (!self.playing.load(.acquire) or self.ended) {
             // SID keeps rendering while stopped: jam lanes fire inside the
@@ -316,10 +332,12 @@ pub const Player = struct {
                 self.row_count = 0;
                 // -------- new row
                 if (self.process_row == SENTINEL_ROW) {
-                    self.incrementOrder();
+                    if (self.loop_pattern) self.wrapInPattern() else self.incrementOrder();
                 } else {
                     self.process_row +%= 1; // pattern loop to row 0 wraps via maxInt
-                    if (self.process_row >= self.patternRows()) self.incrementOrder();
+                    if (self.process_row >= self.patternRows()) {
+                        if (self.loop_pattern) self.wrapInPattern() else self.incrementOrder();
+                    }
                 }
                 if (self.ended) return;
                 self.row = self.process_row;
@@ -340,6 +358,14 @@ pub const Player = struct {
     fn patternRows(self: *const Player) u32 {
         if (self.cur_pattern >= self.mod.patterns.len) return 64;
         return self.mod.patterns[self.cur_pattern].rows;
+    }
+
+    /// F3 pattern mode row wrap: jumps (Bxx/Cxx set break_row) land on
+    /// their target row inside cur_pattern; plain overflow goes to 0.
+    fn wrapInPattern(self: *Player) void {
+        self.process_row = self.break_row;
+        self.break_row = 0;
+        if (self.process_row >= self.patternRows()) self.process_row = 0;
     }
 
     // ------------------------------------------- M7: SID channel binding
@@ -426,6 +452,13 @@ pub const Player = struct {
                 return .{ .pattern = self.cur_pattern, .row = nr };
             }
             row = self.break_row;
+        }
+        // F3 pattern mode: mirror wrapInPattern — same pattern always
+        if (self.loop_pattern) {
+            return .{
+                .pattern = self.cur_pattern,
+                .row = if (row >= self.patternRows()) 0 else row,
+            };
         }
         // mirror of incrementOrder's walk, without state changes
         var order = self.process_order;
@@ -1899,6 +1932,54 @@ fn coHookFor(comptime SwPlayerT: type) *const fn (ctx: *anyopaque) void {
             cap.call += 1;
         }
     }.call;
+}
+
+test "F3 pattern loop: rows wrap in-pattern, jumps land inside, peek mirrors" {
+    // 8-row pattern with a Cxx (break to row 2) on row 6: pattern mode
+    // must latch 0..6 then 2..6,2..6..., never advance the order list,
+    // and peekNextPosition must predict every latch (the M7 hybrid
+    // lookahead stays exact under F3).
+    const gpa = std.testing.allocator;
+    var cells: [8 * itf.MAX_CHANNELS]itf.Cell = @splat(.{});
+    cells[6 * itf.MAX_CHANNELS] = .{ .fx = 'C' - 'A' + 1, .fxparam = 2 };
+    var pats = [2]itf.Pattern{
+        .{ .rows = 4, .cells = cells[0 .. 4 * itf.MAX_CHANNELS] }, // decoy pattern 0
+        .{ .rows = 8, .cells = &cells },
+    };
+    var orders = [2]u8{ 0, 1 };
+    var it_mod = itf.Module{ .gpa = undefined, .arena = undefined, .orders = &orders, .patterns = &pats };
+
+    const p = try gpa.create(Player);
+    defer gpa.destroy(p);
+    p.* = Player.init(&it_mod, 48000);
+    p.loop_song = true;
+    p.playing.store(true, .release);
+    // enter pattern mode the way render() does for a request
+    p.loop_pattern = true;
+    p.cur_pattern = 1;
+    p.process_row = SENTINEL_ROW;
+    p.break_row = 0;
+
+    const expect_rows = [_]u32{ 0, 1, 2, 3, 4, 5, 6, 2, 3, 4, 5, 6, 2, 3 };
+    var predicted: ?Player.NextPos = null;
+    var got: usize = 0;
+    var ticks: usize = 0;
+    while (got < expect_rows.len and ticks < 1000) : (ticks += 1) {
+        p.processTick();
+        try std.testing.expect(!p.ended);
+        if (p.tick_was_new_row) {
+            try std.testing.expectEqual(@as(u32, 1), p.cur_pattern);
+            try std.testing.expectEqual(expect_rows[got], p.row);
+            if (predicted) |np| {
+                try std.testing.expectEqual(np.pattern, p.cur_pattern);
+                try std.testing.expectEqual(np.row, p.row);
+            }
+            got += 1;
+        }
+        if (p.tick_count == 2 and p.row_count <= 1)
+            predicted = p.peekNextPosition();
+    }
+    try std.testing.expectEqual(expect_rows.len, got);
 }
 
 test "M8 oracle: tick-locked SWM transport == absolute 50 Hz lane (fspeed 1)" {

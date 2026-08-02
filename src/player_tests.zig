@@ -8,3 +8,6 @@ test {
 test {
     _ = @import("project.zig");
 }
+test {
+    _ = @import("ui/keymap.zig");
+}

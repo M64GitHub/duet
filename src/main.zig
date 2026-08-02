@@ -36,6 +36,10 @@ const swrig = @import("sid/swrig.zig");
 const swhy = @import("sid/swhybrid.zig");
 const project = @import("project.zig");
 const projview = @import("ui/projview.zig");
+const songview = @import("ui/songview.zig");
+const volfxview = @import("ui/volfxview.zig");
+const helpview = @import("ui/helpview.zig");
+const keymap = @import("ui/keymap.zig");
 
 const MIN_COLS: usize = 80;
 const MIN_ROWS: usize = 24;
@@ -173,7 +177,9 @@ pub fn main() !void {
     var render_seconds: u32 = 600;
     var swi_dir: ?[]const u8 = null;
     var start_page: hud.Page = .pattern;
+    var start_help = false; // --page help: open the '?' popup
     var grid: hud.Grid = .it; // --view: which pattern grid to start on
+    var keys_path_arg: ?[]const u8 = null; // --keys <layout.zon>
     var swi_files: std.ArrayList([]const u8) = .{};
     defer swi_files.deinit(allocator);
     // --sid-channels: M7 hybrid — pattern channels bound to SID voices
@@ -287,13 +293,24 @@ pub fn main() !void {
         } else if (std.mem.eql(u8, a, "--swm-view")) {
             grid = .swm; // alias for --view swm
         } else if (std.mem.eql(u8, a, "--page")) {
-            if (i + 1 >= args.len) return usageError("--page <pattern|ins|proj>");
-            start_page = if (std.mem.eql(u8, args[i + 1], "ins"))
+            if (i + 1 >= args.len) return usageError("--page <pattern|ins|proj|song|volfx|help>");
+            const pg = args[i + 1];
+            start_page = if (std.mem.eql(u8, pg, "ins"))
                 .instruments
-            else if (std.mem.eql(u8, args[i + 1], "proj"))
+            else if (std.mem.eql(u8, pg, "proj"))
                 .project
-            else
-                .pattern;
+            else if (std.mem.eql(u8, pg, "song"))
+                .song
+            else if (std.mem.eql(u8, pg, "volfx"))
+                .volfx
+            else if (std.mem.eql(u8, pg, "help")) blk: {
+                start_help = true;
+                break :blk .pattern;
+            } else .pattern;
+            i += 1;
+        } else if (std.mem.eql(u8, a, "--keys")) {
+            if (i + 1 >= args.len) return usageError("--keys <layout.zon>");
+            keys_path_arg = args[i + 1];
             i += 1;
         } else if (a.len > 0 and a[0] == '-') {
             return usageError(a);
@@ -381,6 +398,26 @@ pub fn main() !void {
 
     const proj_ptr: ?*const project.Project = if (proj) |*p| p else null;
 
+    // key layout: --keys wins; else ~/.config/sid-movy/keys.zon; else the
+    // built-in SID-Wizard layout. A broken file falls back loudly, but the
+    // path is kept so reload_keys (F12) can pick up the fix live.
+    var keys_path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    var keys_path: ?[]const u8 = keys_path_arg;
+    if (keys_path == null) default_cfg: {
+        const home = std.posix.getenv("HOME") orelse break :default_cfg;
+        const p = std.fmt.bufPrint(&keys_path_buf, "{s}/.config/sid-movy/keys.zon", .{home}) catch
+            break :default_cfg;
+        std.fs.cwd().access(p, .{}) catch break :default_cfg;
+        keys_path = p;
+    }
+    const km = if (keys_path) |kp|
+        keymap.loadFile(allocator, kp) catch |err| blk: {
+            std.debug.print("keys: {s}: {} — using the built-in layout\n", .{ kp, err });
+            break :blk keymap.default();
+        }
+    else
+        keymap.default();
+
     switch (mode) {
         .shot => |s| try runShot(allocator, s.frames, s.path),
         .audio_test => try runAudioTest(),
@@ -427,7 +464,7 @@ pub fn main() !void {
                 try dumpSwi(inst, fname);
             }
         },
-        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, start_page, sid_channels, sid_chan_count, grid),
+        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, start_page, sid_channels, sid_chan_count, grid, start_help, &km),
         .sid_test => |maybe_wav| try runSidTest(allocator, maybe_wav, sid_model orelse .mos6581),
         .swi_test => |maybe_wav| try runSwiTest(allocator, maybe_wav, &swi_pool, sid_model orelse .mos8580),
         .render => {
@@ -438,7 +475,94 @@ pub fn main() !void {
                 try runRenderSwm(allocator, sm, render_path.?, render_seconds, subtune, sid_model orelse .mos8580);
             } else return usageError("--render needs a module file");
         },
-        .run => try runTerminal(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, start_page, sid_model orelse .mos8580, sid_channels, sid_chan_count, subtune, grid),
+        .run => try runTerminal(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, start_page, sid_model orelse .mos8580, sid_channels, sid_chan_count, subtune, grid, km, keys_path, start_help),
+    }
+}
+
+// --------------------------------------------------------- key dispatch
+
+/// movy key event -> keymap key (null = not bindable).
+fn movyToInKey(k: anytype) ?keymap.InKey {
+    return switch (k.type) {
+        .Char => if (k.sequence.len > 0 and k.sequence[0] >= 0x20 and k.sequence[0] < 0x7f)
+            .{ .char = k.sequence[0] }
+        else
+            null,
+        .F1 => .{ .special = .f1 },
+        .F2 => .{ .special = .f2 },
+        .F3 => .{ .special = .f3 },
+        .F4 => .{ .special = .f4 },
+        .F5 => .{ .special = .f5 },
+        .F6 => .{ .special = .f6 },
+        .F7 => .{ .special = .f7 },
+        .F8 => .{ .special = .f8 },
+        .F9 => .{ .special = .f9 },
+        .F10 => .{ .special = .f10 },
+        .F11 => .{ .special = .f11 },
+        .F12 => .{ .special = .f12 },
+        .Tab => .{ .special = .tab },
+        .ShiftTab => .{ .special = .shift_tab },
+        .Enter => .{ .special = .enter },
+        .CtrlUp => .{ .special = .ctrl_up },
+        .CtrlDown => .{ .special = .ctrl_down },
+        .CtrlLeft => .{ .special = .ctrl_left },
+        .CtrlRight => .{ .special = .ctrl_right },
+        else => null,
+    };
+}
+
+/// Footer hint from the LIVE layout, so a reload keeps it truthful.
+fn buildKeyHint(st: *hud.State, km: *const keymap.Keymap) void {
+    var buf: [112]u8 = undefined;
+    const s = std.fmt.bufPrint(
+        &buf,
+        "{s} play  {s} cont  {s} pattern  {s} stop  {s} help  {s}/^ARROWS screens",
+        .{
+            km.label(.play_start), km.label(.play_resume),
+            km.label(.play_pattern), km.label(.stop),
+            km.label(.help), km.label(.screen_next),
+        },
+    ) catch return;
+    st.setKeyHint(s);
+}
+
+// ------------------------------------------------------------ transport
+
+fn transportStart(it: ?*pl.Player, sw: ?*swplayer.SwPlayer) void {
+    if (it) |p| {
+        p.reset_request.store(true, .release);
+        p.playing.store(true, .release);
+    }
+    if (sw) |p| {
+        p.reset_request.store(true, .release);
+        p.playing.store(true, .release);
+    }
+}
+
+fn transportResume(it: ?*pl.Player, sw: ?*swplayer.SwPlayer) void {
+    if (it) |p| {
+        if (p.ended_atomic.load(.acquire)) p.reset_request.store(true, .release);
+        p.playing.store(true, .release);
+    }
+    if (sw) |p| {
+        if (p.ended()) p.reset_request.store(true, .release);
+        p.playing.store(true, .release);
+    }
+}
+
+fn transportStop(it: ?*pl.Player, sw: ?*swplayer.SwPlayer) void {
+    if (it) |p| p.playing.store(false, .release);
+    if (sw) |p| p.playing.store(false, .release);
+}
+
+fn transportRewind(it: ?*pl.Player, sw: ?*swplayer.SwPlayer) void {
+    if (it) |p| {
+        p.playing.store(false, .release);
+        p.reset_request.store(true, .release);
+    }
+    if (sw) |p| {
+        p.playing.store(false, .release);
+        p.reset_request.store(true, .release);
     }
 }
 
@@ -781,6 +905,8 @@ fn runDumpScreen(
     sid_channels: [3]u8,
     sid_chan_count: usize,
     grid: hud.Grid,
+    help_open: bool,
+    km: *const keymap.Keymap,
 ) !void {
     var canvas = try canvas_mod.TextCanvas.init(allocator, 120, 40);
     defer canvas.deinit();
@@ -792,27 +918,38 @@ fn runDumpScreen(
         .swm_path = swm_path,
         .project = proj,
         .grid = grid,
+        .help_open = help_open,
     };
+    st.setPage(page);
+    buildKeyHint(&st, km);
     for (sid_channels[0..sid_chan_count]) |ch| st.sid_mask |= @as(u64, 1) << @intCast(ch);
     if (st.swmView()) |sm| initSwmView(&st, sm) else if (st.swm) |sm| initSwmPtns(&st, sm);
     st.used_chans = if (module) |m| m.usedChannels() else if (st.swmView() != null) 3 else 8;
     st.cursor_row = 4;
     st.cursor_chan = 1;
-    st.page = page;
     st.sid_pool = swi_pool.insts;
     st.sid_files = swi_pool.names;
     st.ins_sel = st.sidBase(); // land on the first SID instrument
     if (st.ins_sel >= st.insCount()) st.ins_sel = 0;
     syncPattern(&st);
 
-    switch (st.page) {
-        .pattern => hud.drawText(&canvas, &st),
-        .instruments => insview.drawText(&canvas, &st),
-        .project => projview.drawText(&canvas, &st),
-    }
+    drawPage(&canvas, &st, km);
     const text = try canvas.dumpAlloc(allocator);
     defer allocator.free(text);
     try std.fs.File.stdout().writeAll(text);
+}
+
+/// The one page-draw dispatcher (terminal + dump share it); the help
+/// popup overlays whatever screen is active.
+fn drawPage(canvas: *canvas_mod.TextCanvas, st: *hud.State, km: *const keymap.Keymap) void {
+    switch (st.page()) {
+        .pattern => hud.drawText(canvas, st),
+        .instruments => insview.drawText(canvas, st),
+        .project => projview.drawText(canvas, st),
+        .song => songview.drawText(canvas, st),
+        .volfx => volfxview.drawText(canvas, st),
+    }
+    if (st.help_open) helpview.draw(canvas, st, km);
 }
 
 /// SWM module info dump (headless verification vs SID-Wizard's editor).
@@ -1139,33 +1276,8 @@ fn syncPattern(st: *hud.State) void {
     if (st.cursor_row >= st.n_rows) st.cursor_row = st.n_rows - 1;
 }
 
-fn togglePlay(player_inst: ?*pl.Player, sw_player: ?*swplayer.SwPlayer) void {
-    if (player_inst) |p| {
-        if (p.playing.load(.acquire)) {
-            p.playing.store(false, .release);
-        } else {
-            if (p.ended_atomic.load(.acquire))
-                p.reset_request.store(true, .release);
-            p.playing.store(true, .release);
-        }
-    }
-    if (sw_player) |p| {
-        if (p.playing.load(.acquire)) {
-            p.playing.store(false, .release);
-        } else {
-            if (p.ended()) p.reset_request.store(true, .release);
-            p.playing.store(true, .release);
-        }
-    }
-}
-
-fn handlePatternKey(
-    st: *hud.State,
-    k: anytype,
-    quit: *bool,
-    player_inst: ?*pl.Player,
-    sw_player: ?*swplayer.SwPlayer,
-) void {
+/// Pattern-screen cursor keys. Returns true when the key was consumed.
+fn patternNav(st: *hud.State, k: anytype) bool {
     switch (k.type) {
         .Up => st.cursor_row = if (st.cursor_row > 0) st.cursor_row - 1 else 0,
         .Down => {
@@ -1179,60 +1291,40 @@ fn handlePatternKey(
         .PageDown => st.cursor_row = @min(st.cursor_row + 16, st.n_rows - 1),
         .Home => st.cursor_row = 0,
         .End => st.cursor_row = st.n_rows - 1,
-        .Char => if (k.sequence.len > 0) switch (k.sequence[0]) {
-            'q', 'Q' => quit.* = true,
-            ' ' => togglePlay(player_inst, sw_player),
-            's', 'S' => {
-                if (player_inst) |p| {
-                    p.playing.store(false, .release);
-                    p.reset_request.store(true, .release);
-                }
-                if (sw_player) |p| {
-                    p.playing.store(false, .release);
-                    p.reset_request.store(true, .release);
-                }
-            },
-            'f', 'F' => st.follow = !st.follow,
-            'v', 'V' => {
-                // M8 co-playback: cycle the pattern grid — IT, UNITY
-                // (IT channels + SW tracks on one row axis), pure SWM
-                if (st.module != null and st.swm != null) {
-                    st.grid = switch (st.grid) {
-                        .it => .unity,
-                        .unity => .swm,
-                        .swm => .it,
-                    };
-                    st.cursor_chan = 0;
-                    syncPattern(st);
-                }
-            },
-            // kitty reports base codepoints, so accept both
-            '+', '=' => {
-                st.pattern_idx = (st.pattern_idx + 1) % st.n_patterns;
-                st.follow = false;
-                syncPattern(st);
-            },
-            '-', '_' => {
-                st.pattern_idx =
-                    (st.pattern_idx + st.n_patterns - 1) % st.n_patterns;
-                st.follow = false;
-                syncPattern(st);
-            },
-            else => {},
-        },
-        else => {},
+        else => return false,
     }
+    return true;
 }
 
-fn handleInsKey(
-    st: *hud.State,
-    k: anytype,
-    player_inst: ?*pl.Player,
-    sw_player: ?*swplayer.SwPlayer,
-    rig: *swrig.SidRig,
-    kitty: bool,
-    jam_hold: *[96]u64,
-) void {
+/// Song-screen order-list cursor; Enter shows that order's pattern.
+fn songNav(st: *hud.State, k: anytype, module: ?*const itf.Module) bool {
+    const m = module orelse return false;
+    const total = m.orders.len;
+    if (total == 0) return false;
+    switch (k.type) {
+        .Up => st.sel_order = if (st.sel_order > 0) st.sel_order - 1 else 0,
+        .Down => {
+            if (st.sel_order + 1 < total) st.sel_order += 1;
+        },
+        .PageUp => st.sel_order = if (st.sel_order >= 16) st.sel_order - 16 else 0,
+        .PageDown => st.sel_order = @min(st.sel_order + 16, total - 1),
+        .Home => st.sel_order = 0,
+        .End => st.sel_order = total - 1,
+        .Enter => {
+            const o = m.orders[st.sel_order];
+            if (o < m.patterns.len) {
+                st.pattern_idx = o;
+                st.follow = false;
+                syncPattern(st);
+            }
+        },
+        else => return false,
+    }
+    return true;
+}
+
+/// Instrument-screen list cursor (jam keys are handled before dispatch).
+fn insNav(st: *hud.State, k: anytype) bool {
     const total = st.insCount();
     switch (k.type) {
         .Up => st.ins_sel = if (st.ins_sel > 0) st.ins_sel - 1 else 0,
@@ -1247,31 +1339,33 @@ fn handleInsKey(
         .End => {
             if (total > 0) st.ins_sel = total - 1;
         },
-        .Enter => {
-            rig.jam.pushAllOff();
-            @memset(jam_hold, 0);
-        },
-        .Char => if (k.sequence.len > 0) {
-            const ch = k.sequence[0];
-            switch (ch) {
-                '[', '{' => st.jam_octave = if (st.jam_octave > 0) st.jam_octave - 1 else 0,
-                ']', '}' => st.jam_octave = @min(st.jam_octave + 1, 7),
-                ' ' => togglePlay(player_inst, sw_player),
-                else => {
-                    // jam keys: trigger on Press only (Repeat = held note)
-                    if (k.event != .Press) return;
-                    if (!st.jam_ready) return;
-                    if (st.ins_sel < st.sidBase()) return; // IT entry: no SID jam
-                    const pool_idx = st.ins_sel - st.sidBase();
-                    if (jamSemitone(std.ascii.toLower(ch))) |semi| {
-                        const note = jamNoteVal(st.jam_octave, semi);
-                        rig.jam.pushNoteOn(note, pool_idx);
-                        if (!kitty) jam_hold[note] = st.frame_no + 20;
-                    }
-                },
-            }
-        },
-        else => {},
+        else => return false,
+    }
+    return true;
+}
+
+/// Screen-transition side effects (jam mode enters/leaves with the
+/// instruments screen); call AFTER the map cursor / page moved.
+fn pageTransitions(
+    st: *hud.State,
+    rig: *swrig.SidRig,
+    engine: *sid_eng.SidEngine,
+    sid_ok: bool,
+    old: hud.Page,
+) void {
+    const new = st.page();
+    if (old == new or !sid_ok) return;
+    if (old == .instruments) {
+        rig.jam.pushAllOff();
+        if (rig.song == null and rig.getMode() != .hybrid) {
+            rig.setMode(.off);
+            engine.enabled.store(false, .release);
+        }
+    }
+    if (new == .instruments) {
+        rig.jam.reset_request.store(true, .release);
+        if (rig.song == null and rig.getMode() != .hybrid) rig.setMode(.jam);
+        engine.enabled.store(true, .release);
     }
 }
 
@@ -1308,7 +1402,11 @@ fn runTerminal(
     sid_chan_count: usize,
     subtune: u8,
     grid: hud.Grid,
+    km_in: keymap.Keymap,
+    keys_path: ?[]const u8,
+    start_help: bool,
 ) !void {
+    var km = km_in; // mutable: reload_keys re-reads the layout live
     const term = try movy.terminal.getSize();
     if (term.width < MIN_COLS or term.height < MIN_ROWS) {
         std.debug.print(
@@ -1485,37 +1583,20 @@ fn runTerminal(
     st.sid_model_name = if (model == .mos6581) "6581" else "8580";
     st.ins_sel = st.sidBase(); // land on the first SID instrument
     if (st.ins_sel >= st.insCount()) st.ins_sel = 0;
+    st.help_open = start_help;
+    buildKeyHint(&st, &km);
     syncPattern(&st);
 
     // start playing right away when a module was given
     if (player_inst) |p| p.playing.store(true, .release);
     if (sw_player) |p| p.playing.store(true, .release);
 
-    // page transitions own the SID mode: jam on the instrument page,
-    // test-player (X) or silence on the pattern page. In song mode the
-    // rig stays in .song — it runs jam on the 50 Hz lane while paused.
-    const PageCtl = struct {
-        fn enterInstruments(s: *hud.State, r: *swrig.SidRig, e: *sid_eng.SidEngine, ok: bool) void {
-            s.page = .instruments;
-            if (ok) {
-                r.jam.reset_request.store(true, .release);
-                if (r.song == null and r.getMode() != .hybrid) r.setMode(.jam);
-                e.enabled.store(true, .release);
-            }
-        }
-        fn leaveInstruments(s: *hud.State, r: *swrig.SidRig, e: *sid_eng.SidEngine, ok: bool) void {
-            s.page = .pattern;
-            if (ok) {
-                r.jam.pushAllOff();
-                if (r.song != null) return; // stay in .song
-                if (r.getMode() == .hybrid) return; // song SID stays live
-                r.setMode(.off);
-                e.enabled.store(false, .release);
-            }
-        }
-    };
-    if (start_page == .instruments)
-        PageCtl.enterInstruments(&st, rig, engine, sid_ok);
+    // start on the requested screen (jam mode follows the transition)
+    if (start_page != st.page()) {
+        const old = st.page();
+        st.setPage(start_page);
+        pageTransitions(&st, rig, engine, sid_ok, old);
+    }
 
     // non-kitty terminals never send key releases: auto gate-off deadlines
     // per SW note value (frame numbers; 0 = inactive, ~1/3 s hold)
@@ -1532,37 +1613,143 @@ fn runTerminal(
                 .key => |k| {
                     if (k.event == .Release) {
                         // jam gate-off on key release (kitty protocol)
-                        if (st.page == .instruments and k.type == .Char and k.sequence.len > 0) {
+                        if (st.page() == .instruments and k.type == .Char and k.sequence.len > 0) {
                             if (jamSemitone(std.ascii.toLower(k.sequence[0]))) |semi|
                                 rig.jam.pushNoteOff(jamNoteVal(st.jam_octave, semi));
                         }
                         continue;
                     }
-                    // global keys (any page)
+                    // the help popup swallows input; help key / ESC close
+                    if (st.help_open) {
+                        if (k.type == .Escape or k.type == .CtrlC) {
+                            st.help_open = false;
+                        } else if (movyToInKey(k)) |ik| {
+                            if (km.action(ik)) |act| {
+                                if (act == .help) st.help_open = false;
+                            }
+                        }
+                        continue;
+                    }
                     switch (k.type) {
                         .Escape, .CtrlC => {
                             quit = true;
                             continue;
                         },
-                        .Tab => {
-                            if (k.event != .Press) continue;
-                            switch (st.page) {
-                                .pattern => PageCtl.enterInstruments(&st, rig, engine, sid_ok),
-                                .instruments => {
-                                    PageCtl.leaveInstruments(&st, rig, engine, sid_ok);
-                                    st.page = .project;
-                                },
-                                .project => st.page = .pattern,
-                            }
-                            continue;
-                        },
                         else => {},
                     }
-                    switch (st.page) {
-                        .pattern => handlePatternKey(&st, k, &quit, player_inst, sw_player),
-                        .instruments => handleInsKey(&st, k, player_inst, sw_player, rig, kitty, &jam_hold),
-                        // project page is display-only: transport keys work
-                        .project => handlePatternKey(&st, k, &quit, player_inst, sw_player),
+                    // instruments screen: Char presses are the piano first
+                    if (st.page() == .instruments and k.type == .Char and
+                        k.sequence.len > 0 and
+                        jamSemitone(std.ascii.toLower(k.sequence[0])) != null)
+                    {
+                        if (k.event != .Press) continue; // Repeat = held note
+                        if (st.jam_ready and st.ins_sel >= st.sidBase()) {
+                            const semi = jamSemitone(std.ascii.toLower(k.sequence[0])).?;
+                            const note = jamNoteVal(st.jam_octave, semi);
+                            rig.jam.pushNoteOn(note, st.ins_sel - st.sidBase());
+                            if (!kitty) jam_hold[note] = st.frame_no + 20;
+                        }
+                        continue;
+                    }
+                    if (k.event != .Press) continue; // commands: no auto-repeat
+                    // screen-local structural keys, then configurable actions
+                    const consumed = switch (st.page()) {
+                        .pattern => patternNav(&st, k),
+                        .song => songNav(&st, k, module),
+                        .instruments => insNav(&st, k),
+                        .project, .volfx => false,
+                    };
+                    if (consumed) continue;
+                    if (movyToInKey(k)) |ik| {
+                        if (km.action(ik)) |act| switch (act) {
+                            .play_start => {
+                                st.follow = true;
+                                transportStart(player_inst, sw_player);
+                            },
+                            .play_resume => {
+                                st.follow = true;
+                                transportResume(player_inst, sw_player);
+                            },
+                            .play_pattern => {
+                                st.follow = true;
+                                if (player_inst) |p| {
+                                    p.pattern_request.store(@intCast(st.pattern_idx + 1), .release);
+                                    p.playing.store(true, .release);
+                                    // co-play: SWM restarts too (deterministic)
+                                    if (sw_player) |sp| {
+                                        sp.reset_request.store(true, .release);
+                                        sp.playing.store(true, .release);
+                                    }
+                                } else {
+                                    // SWM has no pattern transport: from the top
+                                    transportStart(null, sw_player);
+                                }
+                            },
+                            .stop => transportStop(player_inst, sw_player),
+                            .rewind => transportRewind(player_inst, sw_player),
+                            .screen_next => {
+                                const old = st.page();
+                                const idx = std.mem.indexOfScalar(hud.Page, &hud.TAB_ORDER, old) orelse 0;
+                                st.setPage(hud.TAB_ORDER[(idx + 1) % hud.TAB_ORDER.len]);
+                                pageTransitions(&st, rig, engine, sid_ok, old);
+                            },
+                            .screen_up, .screen_down, .screen_left, .screen_right => {
+                                const old = st.page();
+                                _ = st.moveMap(
+                                    switch (act) {
+                                        .screen_left => -1,
+                                        .screen_right => 1,
+                                        else => 0,
+                                    },
+                                    switch (act) {
+                                        .screen_up => -1,
+                                        .screen_down => 1,
+                                        else => 0,
+                                    },
+                                );
+                                pageTransitions(&st, rig, engine, sid_ok, old);
+                            },
+                            .help => st.help_open = true,
+                            .quit => quit = true,
+                            .grid_cycle => {
+                                if (st.module != null and st.swm != null) {
+                                    st.grid = switch (st.grid) {
+                                        .it => .unity,
+                                        .unity => .swm,
+                                        .swm => .it,
+                                    };
+                                    st.cursor_chan = 0;
+                                    syncPattern(&st);
+                                }
+                            },
+                            .follow_toggle => st.follow = !st.follow,
+                            .pattern_next => {
+                                st.pattern_idx = (st.pattern_idx + 1) % st.n_patterns;
+                                st.follow = false;
+                                syncPattern(&st);
+                            },
+                            .pattern_prev => {
+                                st.pattern_idx =
+                                    (st.pattern_idx + st.n_patterns - 1) % st.n_patterns;
+                                st.follow = false;
+                                syncPattern(&st);
+                            },
+                            .octave_down => st.jam_octave = if (st.jam_octave > 0) st.jam_octave - 1 else 0,
+                            .octave_up => st.jam_octave = @min(st.jam_octave + 1, 7),
+                            .jam_all_off => {
+                                rig.jam.pushAllOff();
+                                @memset(&jam_hold, 0);
+                            },
+                            .reload_keys => {
+                                if (keys_path) |kp| {
+                                    if (keymap.loadFile(allocator, kp)) |new_km| {
+                                        km = new_km;
+                                        buildKeyHint(&st, &km);
+                                        st.setStatus("KEYS RELOADED");
+                                    } else |_| st.setStatus("KEYS: PARSE ERROR (kept old)");
+                                } else st.setStatus("NO KEYS FILE (built-in layout)");
+                            },
+                        };
                     }
                 },
                 .mouse => {},
@@ -1570,7 +1757,7 @@ fn runTerminal(
         }
 
         // non-kitty: expire held jam notes
-        if (!kitty and st.page == .instruments) {
+        if (!kitty and st.page() == .instruments) {
             for (&jam_hold, 0..) |*dl, note| {
                 if (dl.* != 0 and st.frame_no >= dl.*) {
                     rig.jam.pushNoteOff(@intCast(note));
@@ -1648,11 +1835,7 @@ fn runTerminal(
 
         // ---- text on top (glyph cells override their two pixels)
         canvas.clear();
-        switch (st.page) {
-            .pattern => hud.drawText(&canvas, &st),
-            .instruments => insview.drawText(&canvas, &st),
-            .project => projview.drawText(&canvas, &st),
-        }
+        drawPage(&canvas, &st, &km);
         canvas.blitTo(screen.output_surface);
 
         // ---- dirty rows -> writer thread (drops frames instead of blocking)
