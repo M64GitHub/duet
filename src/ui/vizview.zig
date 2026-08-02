@@ -81,25 +81,43 @@ pub const VizState = struct {
     // scope auto-gain (pixels per unit amplitude), smoothed
     scope_gain: f32 = 24,
 
+    // duo towers: per-channel peak + inner-trace auto-gain
+    peak_lr: [2]f32 = @splat(0),
+    duo_gain: [2]f32 = @splat(12),
+
+    // transient detector (copper kick): fires on an onset, decays
+    beat_env: f32 = 0,
+
     pub fn update(self: *VizState, st: *const hud.State) void {
         // fold stereo -> mono + level metrics
         var sq: [2]f32 = @splat(0);
-        var pk: f32 = 0;
+        var pk: [2]f32 = @splat(0);
         for (0..WIN) |i| {
             const l = self.smp[i * 2];
             const r = self.smp[i * 2 + 1];
             self.mono[i] = (l + r) * 0.5;
             sq[0] += l * l;
             sq[1] += r * r;
-            const a = @max(@abs(l), @abs(r));
-            if (a > pk) pk = a;
+            if (@abs(l) > pk[0]) pk[0] = @abs(l);
+            if (@abs(r) > pk[1]) pk[1] = @abs(r);
         }
         self.rms_lr[0] = @sqrt(sq[0] / @as(f32, WIN));
         self.rms_lr[1] = @sqrt(sq[1] / @as(f32, WIN));
         self.rms = 0.5 * (self.rms_lr[0] + self.rms_lr[1]);
-        self.win_peak = pk;
+        self.peak_lr = pk;
+        self.win_peak = @max(pk[0], pk[1]);
         self.rms_smooth = @max(self.rms, self.rms_smooth * 0.94);
         self.t += (0.55 + @min(self.rms_smooth * 2.0, 1.2)) / 60.0;
+        // transient kick (copper tubes): the newest ~5 ms vs the whole
+        // window — an onset spikes the short RMS well above the long one
+        var s2: f32 = 0;
+        for (self.mono[WIN - 256 ..]) |m| s2 += m * m;
+        const short_rms = @sqrt(s2 / 256.0);
+        if (short_rms > self.rms * 1.5 + 0.02) {
+            self.beat_env = 1.0;
+        } else {
+            self.beat_env *= 0.90;
+        }
 
         // master stereo VU (tamed so it lives in the sweet zone)
         for (0..2) |k| {
@@ -220,14 +238,32 @@ pub const barLayout = vm.barLayout;
 pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     hud.drawHeader(c, st);
     drawSelector(c, st);
-    if (st.viz == .vu) drawVuLabels(c, st);
+    switch (st.viz) {
+        .vu => drawVuLabels(c, st),
+        .duo => drawDuoLabels(c),
+        else => {},
+    }
 
     c.putRepeat(0, c.h - 2, c.w, '─', theme.sep, theme.bg);
     c.fillRow(c.h - 1, theme.text, theme.header_bg);
     c.putStr(1, c.h - 1, st.keyHint(), theme.text, theme.header_bg);
-    const tag = "[<- -> switch visualization]";
+    const tag: []const u8 = switch (st.viz) {
+        .vu, .spectrum => switch (st.bar_style) {
+            .clean => "[<- -> mode   ^ v bars: NORMAL]",
+            .scan => "[<- -> mode   ^ v bars: SCANLINES]",
+            .gap => "[<- -> mode   ^ v bars: GAP]",
+        },
+        else => "[<- -> switch visualization]",
+    };
     if (tag.len + 1 < c.w)
         c.putStr(c.w - tag.len - 1, c.h - 1, tag, theme.text_dim, theme.header_bg);
+}
+
+fn drawDuoLabels(c: *TextCanvas) void {
+    const lay = duoLayout(@intCast(c.w));
+    const ly = c.h - 3;
+    c.putStr(@intCast(lay.xl + @divTrunc(lay.bw, 2)), ly, "L", theme.text, theme.bg);
+    c.putStr(@intCast(lay.xr + @divTrunc(lay.bw, 2)), ly, "R", theme.text, theme.bg);
 }
 
 /// Row 3: "◀  VU BARS · SPECTRUM · SCOPE · PLASMA  ▶", active in pink.
@@ -287,8 +323,10 @@ pub fn drawPixels(f: *movy.Frame, st: *const hud.State, vs: *VizState) void {
     background(f, st, vs);
     switch (st.viz) {
         .vu => drawVu(f, st, vs),
-        .spectrum => drawSpectrum(f, vs),
+        .spectrum => drawSpectrum(f, st, vs),
+        .duo => drawDuo(f, vs),
         .scope => drawScope(f, vs),
+        .copper => drawCopper(f, vs),
         .plasma => drawPlasma(f, vs),
     }
 }
@@ -325,9 +363,10 @@ fn barRamp(q: f32) V3 {
 
 /// One gradient bar: dark slot ghost, ramped fill with soft edges, hot
 /// pink tip with glow (the buffer's decay smears motion), a glow-only
-/// floor reflection, and the falling peak cap. The whole slot is
-/// scanline-exempt (slrect) so the gradient renders clean, not striped
-/// — the CRT stripes stay on the backdrop around it.
+/// floor reflection, and the falling peak cap. Styles: .clean exempts
+/// the slot from the CRT stripes (slrect) for a smooth gradient, .scan
+/// lets the stripes ride the fill, .gap cuts LED segments (2 lit rows,
+/// 1 dark) while staying stripe-exempt.
 fn drawBarColumn(
     f: *movy.Frame,
     x: i32,
@@ -336,15 +375,17 @@ fn drawBarColumn(
     hmax: i32,
     level: f32,
     peak: f32,
+    style: hud.BarStyle,
 ) void {
     const hf: f32 = @floatFromInt(hmax);
     f.rect(x, base - hmax, bw, hmax, theme.VIZ_SLOT);
-    f.slrect(x, base - hmax, bw, hmax + 4); // + the reflection zone
+    if (style != .scan) f.slrect(x, base - hmax, bw, hmax + 4); // + reflection zone
 
     const hpx: i32 = @intFromFloat(std.math.clamp(level, 0.0, 1.0) * hf);
     if (hpx > 0) {
         var i: i32 = 0;
         while (i < hpx) : (i += 1) {
+            if (style == .gap and @mod(i, 3) == 2) continue;
             const col = barRamp(@as(f32, @floatFromInt(i)) / hf);
             f.hline(x, base - 1 - i, bw, col);
             if (bw >= 4) { // soft rounded edges instead of hard slabs
@@ -390,17 +431,17 @@ fn drawVu(f: *movy.Frame, st: *const hud.State, vs: *VizState) void {
 
     for (0..lay.n) |i| {
         const x = lay.x0 + @as(i32, @intCast(i)) * (lay.bw + lay.gap);
-        drawBarColumn(f, x, lay.bw, base, hmax, vs.bars[i], vs.bar_peak[i]);
+        drawBarColumn(f, x, lay.bw, base, hmax, vs.bars[i], vs.bar_peak[i], st.bar_style);
     }
 
     // master stereo pair, right block
     for (0..2) |k| {
         const x = lay.mx + @as(i32, @intCast(k)) * (lay.mw + 2);
-        drawBarColumn(f, x, lay.mw, base, hmax, vs.vu[k], vs.vu_peak[k]);
+        drawBarColumn(f, x, lay.mw, base, hmax, vs.vu[k], vs.vu_peak[k], st.bar_style);
     }
 }
 
-fn drawSpectrum(f: *movy.Frame, vs: *VizState) void {
+fn drawSpectrum(f: *movy.Frame, st: *const hud.State, vs: *VizState) void {
     const fh = f.h;
     const base = pxBase(fh);
     const hmax = base - PX_TOP - 2;
@@ -408,8 +449,103 @@ fn drawSpectrum(f: *movy.Frame, vs: *VizState) void {
 
     for (0..@min(lay.n, N_SPEC)) |i| {
         const x = lay.x0 + @as(i32, @intCast(i)) * (lay.bw + lay.gap);
-        drawBarColumn(f, x, lay.bw, base, hmax, vs.spec[i], vs.spec_peak[i]);
+        drawBarColumn(f, x, lay.bw, base, hmax, vs.spec[i], vs.spec_peak[i], st.bar_style);
     }
+}
+
+// ------------------------------------------------------------ duo towers
+
+/// Two thick master towers hugging the center — L and R, the duet.
+pub const DuoLayout = struct { bw: i32, xl: i32, xr: i32 };
+
+pub fn duoLayout(w: i32) DuoLayout {
+    const bw = @max(@min(42, @divTrunc(w - 22, 2)), 10);
+    return .{ .bw = bw, .xl = @divTrunc(w, 2) - 5 - bw, .xr = @divTrunc(w, 2) + 5 };
+}
+
+/// DUO: the stereo master as two wide gradient towers, each with its
+/// own channel's waveform flowing down the inside as a near-white vein
+/// (time runs top -> bottom, newest at the floor; auto-gained).
+fn drawDuo(f: *movy.Frame, vs: *VizState) void {
+    const fh = f.h;
+    const base = pxBase(fh);
+    const hmax = base - PX_TOP - 2;
+    const lay = duoLayout(f.w);
+    const xs = [2]i32{ lay.xl, lay.xr };
+    const vein = v3(0.93, 0.97, 1.0);
+
+    for (0..2) |k| {
+        const x = xs[k];
+        drawBarColumn(f, x, lay.bw, base, hmax, vs.vu[k], vs.vu_peak[k], .clean);
+
+        const half: i32 = @divTrunc(lay.bw, 2) - 3;
+        const halff: f32 = @floatFromInt(half);
+        const target = halff * 0.9 / @max(vs.peak_lr[k], 0.04);
+        vs.duo_gain[k] += (target - vs.duo_gain[k]) * 0.08;
+        const cx: f32 = @floatFromInt(x + @divTrunc(lay.bw, 2));
+
+        const step: usize = 8; // samples per pixel row (~10 ms per tower)
+        var prev_x: i32 = @intFromFloat(cx);
+        var yy: i32 = 0;
+        while (yy < hmax) : (yy += 1) {
+            const back = @as(usize, @intCast(hmax - 1 - yy)) * step;
+            const idx = WIN - 1 - @min(back, WIN - 1);
+            const s = vs.smp[idx * 2 + k];
+            const dx = std.math.clamp(s * vs.duo_gain[k], -halff, halff);
+            const px_x: i32 = @intFromFloat(cx + dx);
+            const y = base - hmax + yy;
+            var x0 = @min(prev_x, px_x);
+            const x1 = @max(prev_x, px_x);
+            while (x0 <= x1) : (x0 += 1) f.px(x0, y, vein.scale(0.55));
+            f.px(px_x, y, vein.scale(0.95));
+            f.gpx(px_x, y, vein.scale(0.05));
+            prev_x = px_x;
+        }
+    }
+}
+
+// ----------------------------------------------------------- copper bars
+
+/// COPPER: nine weaving raster tubes in the tracker's triad (pink, ice,
+/// amber), C64 copper-list heritage — CRT stripes deliberately ON.
+/// Tubes are always fully lit (copper never dims); the onset kick
+/// throws their reach wide and flashes the white core hotter.
+fn drawCopper(f: *movy.Frame, vs: *VizState) void {
+    const fw = f.w;
+    const fh = f.h;
+    const topf: f32 = @floatFromInt(PX_TOP + 6);
+    const botf: f32 = @floatFromInt(fh - 11);
+    const mid = (topf + botf) * 0.5;
+    const range = (botf - topf) * 0.5;
+    const t = vs.t;
+
+    var i: usize = 0;
+    while (i < 9) : (i += 1) {
+        const fi: f32 = @floatFromInt(i);
+        const col = switch (i % 3) {
+            0 => v3(0.95, 0.30, 0.85), // pink
+            1 => v3(0.25, 0.60, 1.00), // ice
+            else => v3(1.00, 0.62, 0.18), // amber
+        };
+        // each tube swings around its own anchor lane; different speeds
+        // make them cross and weave, the kick stretches the swing
+        const anchor = mid + (fi - 4.0) * range * 0.20;
+        const amp = range * (0.35 + 0.30 * @sin(t * 0.23 + fi * 0.7)) *
+            (0.72 + 0.28 * vs.beat_env);
+        const yc: i32 = @intFromFloat(anchor + amp * @sin(t * (0.9 + 0.13 * fi) + fi * 1.9));
+        drawTube(f, fw, yc, col, 0.55 + 0.45 * vs.beat_env);
+    }
+}
+
+fn drawTube(f: *movy.Frame, fw: i32, yc: i32, col: V3, core: f32) void {
+    var dy: i32 = -4;
+    while (dy <= 4) : (dy += 1) {
+        const d = @abs(@as(f32, @floatFromInt(dy))) / 4.7;
+        const sh = 1.0 - std.math.pow(f32, d, 1.5);
+        f.hline(0, yc + dy, fw, col.scale(sh));
+    }
+    f.hline(0, yc, fw, col.lerp(v3(1, 1, 1), core));
+    f.ghline(0, yc, fw, col.scale(0.05 + 0.05 * core));
 }
 
 fn drawScope(f: *movy.Frame, vs: *VizState) void {

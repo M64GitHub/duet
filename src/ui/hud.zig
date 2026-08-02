@@ -67,18 +67,27 @@ pub const Pulse = enum { full, clipped, off };
 pub const Viz = enum {
     vu,
     spectrum,
+    duo,
     scope,
+    copper,
     plasma,
 
     pub fn title(v: Viz) []const u8 {
         return switch (v) {
             .vu => "VU BARS",
             .spectrum => "SPECTRUM",
+            .duo => "DUO",
             .scope => "SCOPE",
+            .copper => "COPPER",
             .plasma => "PLASMA",
         };
     }
 };
+
+/// VU/SPECTRUM bar rendering variants (UP/DOWN cycle them there):
+/// clean = scanline-exempt smooth fills, scan = the CRT stripes ride
+/// the fills, gap = LED-segmented cells. The other modes own their look.
+pub const BarStyle = enum { clean, scan, gap };
 
 /// What the pattern page shows when an IT song and a SWM are co-loaded:
 /// the IT grid, the UNITY grid (IT channels + the 3 SW tracks side by
@@ -139,9 +148,10 @@ pub const State = struct {
     grid: Grid = .it,
     // M7 hybrid: bit per pattern channel bound to a SID voice
     sid_mask: u64 = 0,
-    // visualizer screen: active mode + SID voice -> pattern channel map
-    // (hybrid; 255 = unbound) so its bars can read the right envelope
+    // visualizer screen: active mode + bar style + SID voice -> pattern
+    // channel map (hybrid; 255 = unbound) for the envelope bars
     viz: Viz = .vu,
+    bar_style: BarStyle = .clean,
     sid_voice_chan: [3]u8 = @splat(255),
     // pattern-grid glow pulses ('g' cycles the mode; main.zig feeds the
     // envelopes each frame, every one decays — nothing accumulates)

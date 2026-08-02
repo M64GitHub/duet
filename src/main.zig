@@ -184,6 +184,7 @@ pub fn main() !void {
     var start_page: hud.Page = .pattern;
     var start_help = false; // --page help: open the '?' popup
     var start_viz: hud.Viz = .vu; // --viz: visualizer mode to start on
+    var start_bars: hud.BarStyle = .clean; // --bars: VU/SPECTRUM style
     var start_logo = false; // --page logo: force the D U E T splash
     var grid: hud.Grid = .it; // --view: which pattern grid to start on
     var keys_path_arg: ?[]const u8 = null; // --keys <layout.zon>
@@ -322,19 +323,36 @@ pub fn main() !void {
             i += 1;
         } else if (std.mem.eql(u8, a, "--viz")) {
             // pick the visualization AND land on the visualizer screen
-            if (i + 1 >= args.len) return usageError("--viz <vu|spectrum|scope|plasma>");
+            if (i + 1 >= args.len) return usageError("--viz <vu|spectrum|duo|scope|copper|plasma>");
             const vz = args[i + 1];
             start_viz = if (std.mem.eql(u8, vz, "spectrum"))
                 .spectrum
+            else if (std.mem.eql(u8, vz, "duo"))
+                .duo
             else if (std.mem.eql(u8, vz, "scope"))
                 .scope
+            else if (std.mem.eql(u8, vz, "copper"))
+                .copper
             else if (std.mem.eql(u8, vz, "plasma"))
                 .plasma
             else if (std.mem.eql(u8, vz, "vu"))
                 .vu
             else
-                return usageError("--viz <vu|spectrum|scope|plasma>");
+                return usageError("--viz <vu|spectrum|duo|scope|copper|plasma>");
             start_page = .visualizer;
+            i += 1;
+        } else if (std.mem.eql(u8, a, "--bars")) {
+            // VU/SPECTRUM bar style (UP/DOWN cycles it in-app)
+            if (i + 1 >= args.len) return usageError("--bars <normal|scanlines|gap>");
+            const bs = args[i + 1];
+            start_bars = if (std.mem.eql(u8, bs, "scanlines") or std.mem.eql(u8, bs, "scan"))
+                .scan
+            else if (std.mem.eql(u8, bs, "gap"))
+                .gap
+            else if (std.mem.eql(u8, bs, "normal"))
+                .clean
+            else
+                return usageError("--bars <normal|scanlines|gap>");
             i += 1;
         } else if (std.mem.eql(u8, a, "--keys")) {
             if (i + 1 >= args.len) return usageError("--keys <layout.zon>");
@@ -447,7 +465,7 @@ pub fn main() !void {
         keymap.default();
 
     switch (mode) {
-        .shot => |s| try runShot(allocator, s.frames, s.path, start_page, start_viz, start_logo),
+        .shot => |s| try runShot(allocator, s.frames, s.path, start_page, start_viz, start_bars, start_logo),
         .audio_test => try runAudioTest(),
         .dump => {
             // IT first when both are loaded (IT is the timing master)
@@ -492,7 +510,7 @@ pub fn main() !void {
                 try dumpSwi(inst, fname);
             }
         },
-        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, start_page, start_viz, sid_channels, sid_chan_count, grid, start_help, &km),
+        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, start_page, start_viz, start_bars, sid_channels, sid_chan_count, grid, start_help, &km),
         .sid_test => |maybe_wav| try runSidTest(allocator, maybe_wav, sid_model orelse .mos6581),
         .swi_test => |maybe_wav| try runSwiTest(allocator, maybe_wav, &swi_pool, sid_model orelse .mos8580),
         .render => {
@@ -503,7 +521,7 @@ pub fn main() !void {
                 try runRenderSwm(allocator, sm, render_path.?, render_seconds, subtune, sid_model orelse .mos8580);
             } else return usageError("--render needs a module file");
         },
-        .run => try runTerminal(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, start_page, start_viz, sid_model orelse .mos8580, sid_channels, sid_chan_count, subtune, grid, km, keys_path, start_help, start_logo),
+        .run => try runTerminal(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, start_page, start_viz, start_bars, sid_model orelse .mos8580, sid_channels, sid_chan_count, subtune, grid, km, keys_path, start_help, start_logo),
     }
 }
 
@@ -908,6 +926,7 @@ fn runShot(
     path: [:0]const u8,
     page: hud.Page,
     viz: hud.Viz,
+    bars: hud.BarStyle,
     logo: bool,
 ) !void {
     const frame = try movy.Frame.init(allocator, 120, 80);
@@ -917,6 +936,7 @@ fn runShot(
     st.used_chans = 8;
     st.setPage(page);
     st.viz = viz;
+    st.bar_style = bars;
 
     if (logo) {
         // the D U E T splash at frame N (glow accumulates like live)
@@ -1023,6 +1043,7 @@ fn runDumpScreen(
     swi_pool: *const SwiPool,
     page: hud.Page,
     viz: hud.Viz,
+    bars: hud.BarStyle,
     sid_channels: [3]u8,
     sid_chan_count: usize,
     grid: hud.Grid,
@@ -1041,6 +1062,7 @@ fn runDumpScreen(
         .grid = grid,
         .help_open = help_open,
         .viz = viz,
+        .bar_style = bars,
     };
     st.setPage(page);
     for (sid_channels[0..sid_chan_count], 0..) |ch, v| st.sid_voice_chan[v] = ch;
@@ -1476,13 +1498,25 @@ fn envLevel(engine: *sid_eng.SidEngine, v: usize) f32 {
     return @as(f32, @floatFromInt(engine.env_pub[@min(v, 2)].load(.monotonic))) / 255.0;
 }
 
-/// Visualizer screen: LEFT/RIGHT cycle the active visualization.
+/// Visualizer screen: LEFT/RIGHT cycle the visualization, UP/DOWN the
+/// bar style (VU/SPECTRUM only — the other modes own their look).
 fn vizNav(st: *hud.State, k: anytype) bool {
     const n = @typeInfo(hud.Viz).@"enum".fields.len;
     const cur: usize = @intFromEnum(st.viz);
     switch (k.type) {
         .Left => st.viz = @enumFromInt((cur + n - 1) % n),
         .Right => st.viz = @enumFromInt((cur + 1) % n),
+        .Up, .Down => {
+            if (st.viz != .vu and st.viz != .spectrum) return false;
+            const m = @typeInfo(hud.BarStyle).@"enum".fields.len;
+            const cs: usize = @intFromEnum(st.bar_style);
+            st.bar_style = @enumFromInt(if (k.type == .Up) (cs + 1) % m else (cs + m - 1) % m);
+            st.setStatus(switch (st.bar_style) {
+                .clean => "BARS: NORMAL",
+                .scan => "BARS: SCANLINES",
+                .gap => "BARS: GAP",
+            });
+        },
         else => return false,
     }
     return true;
@@ -1557,6 +1591,7 @@ fn runTerminal(
     swi_pool: *const SwiPool,
     start_page: hud.Page,
     start_viz: hud.Viz,
+    start_bars: hud.BarStyle,
     model: sid_eng.Model,
     sid_channels: [3]u8,
     sid_chan_count: usize,
@@ -1736,6 +1771,7 @@ fn runTerminal(
     };
     st.used_chans = if (module) |m| m.usedChannels() else if (sw_module != null) 3 else 8;
     st.viz = start_viz;
+    st.bar_style = start_bars;
     if (st.swmView()) |sm| initSwmView(&st, sm) else if (sw_module) |sm| initSwmPtns(&st, sm);
     if (hybrid != null) {
         for (sid_channels[0..sid_chan_count]) |ch|
