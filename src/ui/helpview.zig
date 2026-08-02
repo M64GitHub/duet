@@ -70,10 +70,11 @@ pub fn draw(c: *TextCanvas, st: *const hud.State, km: *const kb.Keymap) void {
     y += 2;
 
     // the LSDJ map, current cell highlighted
-    const letters = [3][3]u8{
+    const letters = [4][3]u8{
         .{ 'P', 'P', 'P' },
         .{ 'S', 'p', 'I' },
         .{ 'V', 'V', 'V' },
+        .{ 'Z', 'Z', 'Z' },
     };
     for (letters, 0..) |row, my| {
         for (row, 0..) |ch, mx| {
@@ -88,7 +89,7 @@ pub fn draw(c: *TextCanvas, st: *const hud.State, km: *const kb.Keymap) void {
         }
     }
     c.putStr(rx + 12, y, hud.pageTitle(st.page()), theme.sid_hdr, theme.bg);
-    y += 4;
+    y += 5;
 
     c.putStr(rx, y, "JAM (instruments)", theme.chan_hdr, theme.bg);
     y += 1;

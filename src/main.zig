@@ -11,6 +11,9 @@
 //!   duetracker --dump-pat N song.it pattern N as text -> stdout
 //!   duetracker --dump-screen [song.it]   headless: text layer -> stdout
 //!   duetracker --shot N out.png     headless: pixel/glow layer -> PNG
+//!   duetracker --viz plasma …       start on the VISUALIZER screen
+//!                                 (vu|spectrum|scope|plasma; with --shot
+//!                                 a synthesized demo mix drives it)
 //!   duetracker --audio-test         init audio device, report callback stats
 //!
 //! Full mode list + oracle workflow: CLAUDE.md / docs/DESIGN.md.
@@ -39,6 +42,7 @@ const projview = @import("ui/projview.zig");
 const songview = @import("ui/songview.zig");
 const volfxview = @import("ui/volfxview.zig");
 const helpview = @import("ui/helpview.zig");
+const vizview = @import("ui/vizview.zig");
 const keymap = @import("ui/keymap.zig");
 
 const MIN_COLS: usize = 80;
@@ -178,6 +182,7 @@ pub fn main() !void {
     var swi_dir: ?[]const u8 = null;
     var start_page: hud.Page = .pattern;
     var start_help = false; // --page help: open the '?' popup
+    var start_viz: hud.Viz = .vu; // --viz: visualizer mode to start on
     var grid: hud.Grid = .it; // --view: which pattern grid to start on
     var keys_path_arg: ?[]const u8 = null; // --keys <layout.zon>
     var swi_files: std.ArrayList([]const u8) = .{};
@@ -293,7 +298,7 @@ pub fn main() !void {
         } else if (std.mem.eql(u8, a, "--swm-view")) {
             grid = .swm; // alias for --view swm
         } else if (std.mem.eql(u8, a, "--page")) {
-            if (i + 1 >= args.len) return usageError("--page <pattern|ins|proj|song|volfx|help>");
+            if (i + 1 >= args.len) return usageError("--page <pattern|ins|proj|song|volfx|viz|help>");
             const pg = args[i + 1];
             start_page = if (std.mem.eql(u8, pg, "ins"))
                 .instruments
@@ -303,10 +308,28 @@ pub fn main() !void {
                 .song
             else if (std.mem.eql(u8, pg, "volfx"))
                 .volfx
+            else if (std.mem.eql(u8, pg, "viz"))
+                .visualizer
             else if (std.mem.eql(u8, pg, "help")) blk: {
                 start_help = true;
                 break :blk .pattern;
             } else .pattern;
+            i += 1;
+        } else if (std.mem.eql(u8, a, "--viz")) {
+            // pick the visualization AND land on the visualizer screen
+            if (i + 1 >= args.len) return usageError("--viz <vu|spectrum|scope|plasma>");
+            const vz = args[i + 1];
+            start_viz = if (std.mem.eql(u8, vz, "spectrum"))
+                .spectrum
+            else if (std.mem.eql(u8, vz, "scope"))
+                .scope
+            else if (std.mem.eql(u8, vz, "plasma"))
+                .plasma
+            else if (std.mem.eql(u8, vz, "vu"))
+                .vu
+            else
+                return usageError("--viz <vu|spectrum|scope|plasma>");
+            start_page = .visualizer;
             i += 1;
         } else if (std.mem.eql(u8, a, "--keys")) {
             if (i + 1 >= args.len) return usageError("--keys <layout.zon>");
@@ -419,7 +442,7 @@ pub fn main() !void {
         keymap.default();
 
     switch (mode) {
-        .shot => |s| try runShot(allocator, s.frames, s.path),
+        .shot => |s| try runShot(allocator, s.frames, s.path, start_page, start_viz),
         .audio_test => try runAudioTest(),
         .dump => {
             // IT first when both are loaded (IT is the timing master)
@@ -464,7 +487,7 @@ pub fn main() !void {
                 try dumpSwi(inst, fname);
             }
         },
-        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, start_page, sid_channels, sid_chan_count, grid, start_help, &km),
+        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, start_page, start_viz, sid_channels, sid_chan_count, grid, start_help, &km),
         .sid_test => |maybe_wav| try runSidTest(allocator, maybe_wav, sid_model orelse .mos6581),
         .swi_test => |maybe_wav| try runSwiTest(allocator, maybe_wav, &swi_pool, sid_model orelse .mos8580),
         .render => {
@@ -475,7 +498,7 @@ pub fn main() !void {
                 try runRenderSwm(allocator, sm, render_path.?, render_seconds, subtune, sid_model orelse .mos8580);
             } else return usageError("--render needs a module file");
         },
-        .run => try runTerminal(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, start_page, sid_model orelse .mos8580, sid_channels, sid_chan_count, subtune, grid, km, keys_path, start_help),
+        .run => try runTerminal(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, start_page, start_viz, sid_model orelse .mos8580, sid_channels, sid_chan_count, subtune, grid, km, keys_path, start_help),
     }
 }
 
@@ -874,23 +897,98 @@ fn usageError(what: []const u8) void {
 
 // ------------------------------------------------------------- headless
 
-fn runShot(allocator: std.mem.Allocator, frames: u32, path: [:0]const u8) !void {
+fn runShot(
+    allocator: std.mem.Allocator,
+    frames: u32,
+    path: [:0]const u8,
+    page: hud.Page,
+    viz: hud.Viz,
+) !void {
     const frame = try movy.Frame.init(allocator, 120, 80);
     defer frame.deinit();
 
     var st = hud.State{};
     st.used_chans = 8;
+    st.setPage(page);
+    st.viz = viz;
 
-    var i: u32 = 0;
-    while (i < frames) : (i += 1) {
-        st.frame_no = i;
-        st.cursor_row = (i / 8) % st.n_rows; // scripted cursor: shows the glow trail
-        frame.beginFrame();
-        hud.drawPixels(frame, &st);
-        frame.composite();
+    if (page == .visualizer) {
+        // headless eye-candy verification: a deterministic synthesized
+        // mix + beat-pulsed channel levels stand in for the live tap
+        const vs = try allocator.create(vizview.VizState);
+        defer allocator.destroy(vs);
+        vs.* = .{};
+        st.playing = true;
+        var i: u32 = 0;
+        while (i < frames) : (i += 1) {
+            st.frame_no = i;
+            synthVizDemo(vs, i);
+            vs.update(&st);
+            frame.beginFrame();
+            vizview.drawPixels(frame, &st, vs);
+            frame.composite();
+        }
+    } else {
+        var i: u32 = 0;
+        while (i < frames) : (i += 1) {
+            st.frame_no = i;
+            st.cursor_row = (i / 8) % st.n_rows; // scripted cursor: shows the glow trail
+            frame.beginFrame();
+            hud.drawPixels(frame, &st);
+            frame.composite();
+        }
     }
     try frame.savePng(allocator, path.ptr, 6);
     std.debug.print("saved {s}\n", .{path});
+}
+
+/// Deterministic demo feed for --shot on the visualizer page: bass with
+/// a 120 BPM beat envelope, a chord stack, hash-noise hats, plus pulsing
+/// channel/SID levels — continuous across frames so scope/FFT/glow
+/// trails render exactly like live playback.
+fn synthVizDemo(vs: *vizview.VizState, frame_i: u32) void {
+    const spf: u64 = SAMPLE_RATE / 60; // samples per UI frame
+    const end: u64 = (@as(u64, frame_i) + 1) * spf;
+    const beat_len: u64 = SAMPLE_RATE / 2; // 120 BPM
+    const rate_f: f32 = @floatFromInt(SAMPLE_RATE);
+    for (0..vizview.WIN) |k| {
+        const n = end -| (vizview.WIN - k); // absolute sample index
+        const t = @as(f32, @floatFromInt(n)) / rate_f;
+        const bt = @as(f32, @floatFromInt(n % beat_len)) / rate_f;
+        const benv = @exp(-bt * 8.0);
+        const bass = 0.5 * benv * @sin(std.math.tau * 55.0 * t + 2.5 * benv);
+        const duck = 1.0 - 0.6 * benv; // sidechain pump
+        const chord = 0.11 * duck * (@sin(std.math.tau * 220.0 * t) +
+            @sin(std.math.tau * 277.2 * t + 0.4) +
+            @sin(std.math.tau * 329.6 * t + 0.9));
+        // hats on the offbeat from integer hash noise
+        const half = n % (beat_len / 2);
+        const henv = if (n % beat_len >= beat_len / 2)
+            @exp(-@as(f32, @floatFromInt(half)) / 1400.0)
+        else
+            0.0;
+        const h = (n *% 0x9E3779B97F4A7C15) >> 40;
+        const noise = (@as(f32, @floatFromInt(h & 0xFFFF)) / 32768.0) - 1.0;
+        const hat = 0.10 * henv * noise;
+        const pan = 0.5 + 0.35 * @sin(std.math.tau * 0.31 * t);
+        const s = bass + chord + hat;
+        vs.smp[k * 2] = s * (1.0 - pan * 0.5);
+        vs.smp[k * 2 + 1] = s * (0.5 + pan * 0.5);
+    }
+    // channel levels: kick / hat / chord voices / arps on beat offsets
+    const beat_f = @as(f32, @floatFromInt(end % beat_len)) /
+        @as(f32, @floatFromInt(beat_len));
+    const beat_no = end / beat_len;
+    for (0..8) |ch| {
+        const phase = @mod(beat_f + @as(f32, @floatFromInt(ch)) * 0.125, 1.0);
+        const on = (beat_no + ch) % @as(u64, if (ch < 2) 1 else 4) == 0;
+        vs.chan_levels[ch] = if (on) 0.9 * @exp(-phase * 5.0) else 0.15 * @exp(-phase * 2.0);
+    }
+    for (8..vizview.MAX_CHAN) |ch| vs.chan_levels[ch] = 0;
+    for (0..3) |v| {
+        const phase = @mod(beat_f + @as(f32, @floatFromInt(v)) * 0.33, 1.0);
+        vs.sid_env[v] = 0.8 * @exp(-phase * 3.0);
+    }
 }
 
 fn runDumpScreen(
@@ -902,6 +1000,7 @@ fn runDumpScreen(
     proj: ?*const project.Project,
     swi_pool: *const SwiPool,
     page: hud.Page,
+    viz: hud.Viz,
     sid_channels: [3]u8,
     sid_chan_count: usize,
     grid: hud.Grid,
@@ -919,8 +1018,10 @@ fn runDumpScreen(
         .project = proj,
         .grid = grid,
         .help_open = help_open,
+        .viz = viz,
     };
     st.setPage(page);
+    for (sid_channels[0..sid_chan_count], 0..) |ch, v| st.sid_voice_chan[v] = ch;
     buildKeyHint(&st, km);
     for (sid_channels[0..sid_chan_count]) |ch| st.sid_mask |= @as(u64, 1) << @intCast(ch);
     if (st.swmView()) |sm| initSwmView(&st, sm) else if (st.swm) |sm| initSwmPtns(&st, sm);
@@ -948,6 +1049,7 @@ fn drawPage(canvas: *canvas_mod.TextCanvas, st: *hud.State, km: *const keymap.Ke
         .project => projview.drawText(canvas, st),
         .song => songview.drawText(canvas, st),
         .volfx => volfxview.drawText(canvas, st),
+        .visualizer => vizview.drawText(canvas, st),
     }
     if (st.help_open) helpview.draw(canvas, st, km);
 }
@@ -1347,6 +1449,18 @@ fn insNav(st: *hud.State, k: anytype) bool {
     return true;
 }
 
+/// Visualizer screen: LEFT/RIGHT cycle the active visualization.
+fn vizNav(st: *hud.State, k: anytype) bool {
+    const n = @typeInfo(hud.Viz).@"enum".fields.len;
+    const cur: usize = @intFromEnum(st.viz);
+    switch (k.type) {
+        .Left => st.viz = @enumFromInt((cur + n - 1) % n),
+        .Right => st.viz = @enumFromInt((cur + 1) % n),
+        else => return false,
+    }
+    return true;
+}
+
 /// Screen-transition side effects (jam mode enters/leaves with the
 /// instruments screen); call AFTER the map cursor / page moved.
 fn pageTransitions(
@@ -1415,6 +1529,7 @@ fn runTerminal(
     proj: ?*const project.Project,
     swi_pool: *const SwiPool,
     start_page: hud.Page,
+    start_viz: hud.Viz,
     model: sid_eng.Model,
     sid_channels: [3]u8,
     sid_chan_count: usize,
@@ -1592,11 +1707,18 @@ fn runTerminal(
         .grid = grid,
     };
     st.used_chans = if (module) |m| m.usedChannels() else if (sw_module != null) 3 else 8;
+    st.viz = start_viz;
     if (st.swmView()) |sm| initSwmView(&st, sm) else if (sw_module) |sm| initSwmPtns(&st, sm);
     if (hybrid != null) {
         for (sid_channels[0..sid_chan_count]) |ch|
             st.sid_mask |= @as(u64, 1) << @intCast(ch);
+        for (sid_channels[0..sid_chan_count], 0..) |ch, v| st.sid_voice_chan[v] = ch;
     }
+
+    // visualizer scratch state (peaks, FFT, smoothing) — heap, it's chunky
+    const vstate = try allocator.create(vizview.VizState);
+    defer allocator.destroy(vstate);
+    vstate.* = .{};
     st.jam_ready = sid_ok and rig.jam.pool.len > 0;
     st.sid_model_name = if (model == .mos6581) "6581" else "8580";
     st.ins_sel = st.sidBase(); // land on the first SID instrument
@@ -1685,6 +1807,7 @@ fn runTerminal(
                         .pattern => patternNav(&st, k),
                         .song => songNav(&st, k, module),
                         .instruments => insNav(&st, k),
+                        .visualizer => vizNav(&st, k),
                         .project, .volfx => false,
                     };
                     if (consumed) continue;
@@ -1854,9 +1977,30 @@ fn runTerminal(
         st.frame_no += 1;
         st.blink_on = (st.frame_no / 30) % 2 == 0;
 
-        // ---- pixels: gradient + glow accents
+        // ---- visualizer: pull the audio tap + level atomics (UI side)
+        if (st.page() == .visualizer) {
+            audio.tap.master.copyLatest(&vstate.smp);
+            if (player_inst) |p| {
+                for (0..vizview.MAX_CHAN) |ci| {
+                    vstate.chan_levels[ci] =
+                        @as(f32, @floatFromInt(p.vu_levels[ci].load(.monotonic))) / 255.0;
+                }
+            } else {
+                vstate.chan_levels = @splat(0);
+            }
+            for (0..3) |v| {
+                vstate.sid_env[v] =
+                    @as(f32, @floatFromInt(engine.env_pub[v].load(.monotonic))) / 255.0;
+            }
+            vstate.update(&st);
+        }
+
+        // ---- pixels: gradient + glow accents (the viz page takes over)
         frame.beginFrame();
-        hud.drawPixels(frame, &st);
+        if (st.page() == .visualizer)
+            vizview.drawPixels(frame, &st, vstate)
+        else
+            hud.drawPixels(frame, &st);
         frame.composite();
 
         try screen.renderInit();

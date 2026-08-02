@@ -182,6 +182,13 @@ pub const Player = struct {
     channels: [64]Channel = @splat(.{}),
     bg: [BG_VOICES]Voice = @splat(.{}),
 
+    /// Per-channel VU levels for the visualizer (0-255), written each
+    /// tick on the audio thread: foreground voice amp with NNA background
+    /// voices folded into their host channel, master mix scale removed so
+    /// a full-volume note reads 255.
+    vu_levels: [itf.MAX_CHANNELS]std.atomic.Value(u8) =
+        @splat(std.atomic.Value(u8).init(0)),
+
     // ---- M7 hybrid: SID channels driven tick-locked (all null/0 = pure IT).
     // Set up before audio starts, carried across restart().
     sid: ?*swhy.HybridSid = null,
@@ -1594,6 +1601,29 @@ pub const Player = struct {
             if (!v.active) continue;
             v.out_freq = v.freq;
             self.voiceTick(v, v.vol, v.chan_vol, v.pan);
+        }
+
+        // per-channel VU for the visualizer: tgt_l + tgt_r is exactly the
+        // voice's amp product (pan splits sum back to 1); dividing the
+        // master mix scale out leaves note*env*fade*gvl*chanvol in 0..1
+        const master: f32 = 0.5 *
+            (@as(f32, @floatFromInt(self.global_vol)) / 128.0) *
+            (@as(f32, @floatFromInt(self.mod.mix_vol)) / 128.0);
+        if (master > 0.0001) {
+            var lv: [itf.MAX_CHANNELS]f32 = @splat(0);
+            for (&self.channels, 0..) |*ch, i| {
+                if (ch.v.active and !ch.v.muted) lv[i] = ch.v.tgt_l + ch.v.tgt_r;
+            }
+            for (&self.bg) |*v| {
+                if (v.active and v.host_chan < itf.MAX_CHANNELS) {
+                    const a = v.tgt_l + v.tgt_r;
+                    if (a > lv[v.host_chan]) lv[v.host_chan] = a;
+                }
+            }
+            for (&self.vu_levels, 0..) |*slot, i| {
+                const u: u8 = @intFromFloat(std.math.clamp(lv[i] / master, 0.0, 1.0) * 255.0);
+                slot.store(u, .monotonic);
+            }
         }
     }
 

@@ -1,0 +1,485 @@
+//! VISUALIZER — the eye-candy floor of the screen map (the 'Z' row):
+//! full movy neon-glow pixel visualizations of the LIVE mix, LEFT/RIGHT
+//! switch modes (VU BARS / SPECTRUM / SCOPE / PLASMA).
+//!
+//! Audio reaches the UI thread through two safe channels only:
+//!   - the master-mix tap (src/audio/tap.zig): what you HEAR — PCM
+//!     channels and reSID output are one interleaved stream by then, so
+//!     scope/spectrum/VU cover SID sound with zero special cases;
+//!   - level atomics: per-channel voice amps from the player and the
+//!     chip's REAL per-voice ADSR envelope counters from the engine
+//!     (reSID read_state) — the SID bars show the actual envelope.
+//! The host (main.zig) copies those into VizState each frame, calls
+//! update(), then drawPixels(); --shot feeds a synthesized signal so the
+//! whole screen can be verified headless.
+
+const std = @import("std");
+const movy = @import("movy");
+const theme = @import("theme.zig");
+const hud = @import("hud.zig");
+const vm = @import("vizmath.zig");
+const TextCanvas = @import("canvas.zig").TextCanvas;
+const V3 = theme.V3;
+const v3 = theme.v3;
+const follow = vm.follow;
+const peakCap = vm.peakCap;
+
+/// Analysis window in stereo frames (~43 ms at 48 kHz).
+pub const WIN: usize = 2048;
+pub const FFT_N = vm.FFT_N;
+pub const MAX_CHAN: usize = 64;
+const N_SPEC: usize = 30;
+const MAX_BARS: usize = MAX_CHAN + 3; // IT channels + the 3 SW voices
+const TAU: f32 = std.math.tau;
+const RATE: f32 = 48000.0;
+
+// pixel geometry: text rows 0-2 header, row 3 mode selector; labels sit
+// at text row h-3, footer at h-2/h-1. Pixel-space: content floor below.
+const PX_TOP: i32 = 8;
+fn pxBase(fh: i32) i32 {
+    return fh - 7;
+}
+
+pub const VizState = struct {
+    // ---- inputs: the host fills these each frame before update()
+    /// Latest master-mix window, interleaved stereo.
+    smp: [WIN * 2]f32 = @splat(0),
+    /// Per-IT-channel voice amp 0..1 (player vu_levels / 255).
+    chan_levels: [MAX_CHAN]f32 = @splat(0),
+    /// Per-SID-voice envelope 0..1 (engine env_pub / 255).
+    sid_env: [3]f32 = @splat(0),
+
+    // ---- derived each update()
+    mono: [WIN]f32 = @splat(0),
+    rms: f32 = 0,
+    rms_smooth: f32 = 0,
+    win_peak: f32 = 0,
+    rms_lr: [2]f32 = @splat(0),
+    /// Frame-locked animation clock; pumps slightly with the music.
+    t: f32 = 0,
+
+    // channel/SID bars (smoothed) + falling peak caps
+    bars: [MAX_BARS]f32 = @splat(0),
+    bar_peak: [MAX_BARS]f32 = @splat(0),
+    bar_vel: [MAX_BARS]f32 = @splat(0),
+    bar_hold: [MAX_BARS]f32 = @splat(0),
+
+    // master stereo VU
+    vu: [2]f32 = @splat(0),
+    vu_peak: [2]f32 = @splat(0),
+    vu_vel: [2]f32 = @splat(0),
+    vu_hold: [2]f32 = @splat(0),
+
+    // spectrum
+    spec: [N_SPEC]f32 = @splat(0),
+    spec_peak: [N_SPEC]f32 = @splat(0),
+    spec_vel: [N_SPEC]f32 = @splat(0),
+    spec_hold: [N_SPEC]f32 = @splat(0),
+    fft_re: [FFT_N]f32 = @splat(0),
+    fft_im: [FFT_N]f32 = @splat(0),
+
+    // scope auto-gain (pixels per unit amplitude), smoothed
+    scope_gain: f32 = 24,
+
+    pub fn update(self: *VizState, st: *const hud.State) void {
+        // fold stereo -> mono + level metrics
+        var sq: [2]f32 = @splat(0);
+        var pk: f32 = 0;
+        for (0..WIN) |i| {
+            const l = self.smp[i * 2];
+            const r = self.smp[i * 2 + 1];
+            self.mono[i] = (l + r) * 0.5;
+            sq[0] += l * l;
+            sq[1] += r * r;
+            const a = @max(@abs(l), @abs(r));
+            if (a > pk) pk = a;
+        }
+        self.rms_lr[0] = @sqrt(sq[0] / @as(f32, WIN));
+        self.rms_lr[1] = @sqrt(sq[1] / @as(f32, WIN));
+        self.rms = 0.5 * (self.rms_lr[0] + self.rms_lr[1]);
+        self.win_peak = pk;
+        self.rms_smooth = @max(self.rms, self.rms_smooth * 0.94);
+        self.t += (0.55 + @min(self.rms_smooth * 2.0, 1.2)) / 60.0;
+
+        // master stereo VU (tamed so it lives in the sweet zone)
+        for (0..2) |k| {
+            follow(&self.vu[k], vm.tame(self.rms_lr[k]));
+            peakCap(&self.vu_peak[k], &self.vu_vel[k], &self.vu_hold[k], self.vu[k]);
+        }
+
+        // channel/SID bars — always smoothed (cheap), so switching onto
+        // the VU page never pops
+        const bc = barCounts(st);
+        for (0..@min(bc.total, MAX_BARS)) |i| {
+            const tgt = std.math.pow(f32, barTarget(self, st, i, bc.n_it), 0.6);
+            follow(&self.bars[i], tgt);
+            peakCap(&self.bar_peak[i], &self.bar_vel[i], &self.bar_hold[i], self.bars[i]);
+        }
+
+        if (st.viz == .spectrum) self.updateSpectrum();
+    }
+
+    fn updateSpectrum(self: *VizState) void {
+        // Hann-windowed FFT over the newest FFT_N mono samples
+        const off = WIN - FFT_N;
+        for (0..FFT_N) |k| {
+            const wv = 0.5 - 0.5 *
+                @cos(TAU * @as(f32, @floatFromInt(k)) / @as(f32, FFT_N - 1));
+            self.fft_re[k] = self.mono[off + k] * wv;
+            self.fft_im[k] = 0;
+        }
+        vm.fft(&self.fft_re, &self.fft_im);
+
+        const bin_hz: f32 = RATE / @as(f32, FFT_N);
+        const f_lo: f32 = 48.0;
+        const f_hi: f32 = 15600.0;
+        for (0..N_SPEC) |b| {
+            const g0 = f_lo * std.math.pow(f32, f_hi / f_lo, @as(f32, @floatFromInt(b)) / @as(f32, N_SPEC));
+            const g1 = f_lo * std.math.pow(f32, f_hi / f_lo, @as(f32, @floatFromInt(b + 1)) / @as(f32, N_SPEC));
+            var bin0: usize = @intFromFloat(g0 / bin_hz);
+            bin0 = std.math.clamp(bin0, 1, FFT_N / 2 - 1);
+            var bin1: usize = @intFromFloat(g1 / bin_hz);
+            bin1 = std.math.clamp(bin1, bin0 + 1, FFT_N / 2);
+            var mag: f32 = 0;
+            for (bin0..bin1) |k| {
+                const m = @sqrt(self.fft_re[k] * self.fft_re[k] +
+                    self.fft_im[k] * self.fft_im[k]);
+                if (m > mag) mag = m;
+            }
+            // 2x spectrum fold, 2x Hann coherent gain
+            const amp = mag * (4.0 / @as(f32, FFT_N));
+            const db = 20.0 * std.math.log10(amp + 1e-8);
+            const norm = std.math.clamp((db + 58.0) / 52.0, 0.0, 1.0);
+            follow(&self.spec[b], norm);
+            peakCap(&self.spec_peak[b], &self.spec_vel[b], &self.spec_hold[b], self.spec[b]);
+        }
+    }
+};
+
+// ----------------------------------------------------------------- bars
+
+pub const BarCounts = struct { n_it: usize, total: usize };
+
+/// How many bars the VU page shows: IT channels (+3 SW voices in
+/// co-play), just the 3 SW voices for standalone SWM, mock channels in
+/// demo mode.
+pub fn barCounts(st: *const hud.State) BarCounts {
+    if (st.module != null) {
+        const extra: usize = if (st.swm != null) 3 else 0;
+        return .{ .n_it = st.used_chans, .total = st.used_chans + extra };
+    }
+    if (st.swm != null) return .{ .n_it = 0, .total = 3 };
+    return .{ .n_it = st.used_chans, .total = st.used_chans };
+}
+
+fn barTarget(vs: *const VizState, st: *const hud.State, i: usize, n_it: usize) f32 {
+    if (i >= n_it) return vs.sid_env[@min(i - n_it, 2)]; // SW voices
+    if (st.module != null and st.isSidChan(i)) {
+        // M7 hybrid channel: the chip's envelope for its bound voice
+        for (st.sid_voice_chan, 0..) |chv, v| {
+            if (chv == i) return vs.sid_env[v];
+        }
+        return 0;
+    }
+    // PCM: player levels go stale when the transport stops — gate them
+    if (st.module != null and !st.playing) return 0;
+    return vs.chan_levels[i];
+}
+
+pub fn barIsSid(st: *const hud.State, i: usize, n_it: usize) bool {
+    return i >= n_it or st.isSidChan(i);
+}
+
+pub fn barLabel(st: *const hud.State, i: usize, n_it: usize, out: *[2]u8) void {
+    if (i >= n_it) {
+        out[0] = 'W';
+        out[1] = '1' + @as(u8, @intCast(@min(i - n_it, 2)));
+        return;
+    }
+    if (st.isSidChan(i)) {
+        for (st.sid_voice_chan, 0..) |chv, v| {
+            if (chv == i) {
+                out[0] = 'S';
+                out[1] = '1' + @as(u8, @intCast(v));
+                return;
+            }
+        }
+        out[0] = 'S';
+        out[1] = '?';
+        return;
+    }
+    const n = i + 1;
+    out[0] = '0' + @as(u8, @intCast((n / 10) % 10));
+    out[1] = '0' + @as(u8, @intCast(n % 10));
+}
+
+pub const barLayout = vm.barLayout;
+
+// ------------------------------------------------------------------ text
+
+pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
+    hud.drawHeader(c, st);
+    drawSelector(c, st);
+    if (st.viz == .vu) drawVuLabels(c, st);
+
+    c.putRepeat(0, c.h - 2, c.w, '─', theme.sep, theme.bg);
+    c.fillRow(c.h - 1, theme.text, theme.header_bg);
+    c.putStr(1, c.h - 1, st.keyHint(), theme.text, theme.header_bg);
+    const tag = "[<- -> switch visualization]";
+    if (tag.len + 1 < c.w)
+        c.putStr(c.w - tag.len - 1, c.h - 1, tag, theme.text_dim, theme.header_bg);
+}
+
+/// Row 3: "◀  VU BARS · SPECTRUM · SCOPE · PLASMA  ▶", active in pink.
+fn drawSelector(c: *TextCanvas, st: *const hud.State) void {
+    const vals = std.enums.values(hud.Viz);
+    var total: usize = 6; // arrows + their padding
+    for (vals) |vz| total += vz.title().len;
+    total += (vals.len - 1) * 3;
+    if (total >= c.w) { // tiny terminal: just the active name
+        const tt = st.viz.title();
+        c.putStr((c.w - tt.len) / 2, 3, tt, theme.accent_pink, theme.bg);
+        return;
+    }
+    var x = (c.w - total) / 2;
+    c.put(x, 3, '◀', theme.accent_hot, theme.bg);
+    x += 3;
+    for (vals, 0..) |vz, i| {
+        const active = vz == st.viz;
+        c.putStr(x, 3, vz.title(), if (active) theme.accent_pink else theme.text_dim, theme.bg);
+        x += vz.title().len;
+        if (i + 1 < vals.len) {
+            c.put(x + 1, 3, '·', theme.dots, theme.bg);
+            x += 3;
+        }
+    }
+    c.put(x + 2, 3, '▶', theme.accent_hot, theme.bg);
+}
+
+fn drawVuLabels(c: *TextCanvas, st: *const hud.State) void {
+    const bc = barCounts(st);
+    const lay = barLayout(c.w, bc.total, true);
+    const ly = c.h - 3;
+    for (0..lay.n) |i| {
+        var lb: [2]u8 = undefined;
+        barLabel(st, i, bc.n_it, &lb);
+        const bx = lay.x0 + @as(i32, @intCast(i)) * (lay.bw + lay.gap);
+        const cx: usize = @intCast(bx + @divTrunc(@max(lay.bw - 2, 0), 2));
+        c.putStr(cx, ly, &lb, if (barIsSid(st, i, bc.n_it)) theme.sid_hdr else theme.chan_hdr, theme.bg);
+    }
+    const mx: usize = @intCast(lay.mx);
+    const mw: usize = @intCast(lay.mw);
+    c.putStr(mx + 2, ly, "L", theme.text, theme.bg);
+    c.putStr(mx + mw + 4, ly, "R", theme.text, theme.bg);
+}
+
+// ---------------------------------------------------------------- pixels
+
+pub fn drawPixels(f: *movy.Frame, st: *const hud.State, vs: *VizState) void {
+    background(f, st, vs);
+    switch (st.viz) {
+        .vu => drawVu(f, st, vs),
+        .spectrum => drawSpectrum(f, vs),
+        .scope => drawScope(f, vs),
+        .plasma => drawPlasma(f, vs),
+    }
+}
+
+/// Same gradient/strips as the other screens, floor darkened so the
+/// neon reads hotter.
+fn background(f: *movy.Frame, st: *const hud.State, vs: *VizState) void {
+    const fw = f.w;
+    const fh = f.h;
+    var y: i32 = 0;
+    while (y < fh) : (y += 1) {
+        const ny = @as(f32, @floatFromInt(y)) / @as(f32, @floatFromInt(@max(fh - 1, 1)));
+        f.hline(0, y, fw, theme.BG_TOP.lerp(theme.BG_BOT, ny));
+    }
+    f.shadeRect(0, PX_TOP, fw, fh - PX_TOP - 5, 0.45);
+
+    const base: f32 = if (st.playing) 0.07 else 0.045;
+    const breathe = base + 0.02 * @sin(vs.t * if (st.playing) @as(f32, 4.0) else 1.6);
+    f.ghline(0, 5, fw, theme.GLOW_STRIP.scale(breathe));
+    f.ghline(0, fh - 4, fw, theme.GLOW_STRIP.scale(0.03));
+}
+
+/// One gradient bar: dark slot ghost, blue->pink fill, hot tip with
+/// glow (the glow buffer's decay turns motion into smears), a glow-only
+/// floor reflection, and the falling peak cap.
+fn drawBarColumn(
+    f: *movy.Frame,
+    x: i32,
+    bw: i32,
+    base: i32,
+    hmax: i32,
+    level: f32,
+    peak: f32,
+    sid: bool,
+) void {
+    const hf: f32 = @floatFromInt(hmax);
+    f.rect(x, base - hmax, bw, hmax, theme.VIZ_SLOT);
+
+    const hpx: i32 = @intFromFloat(std.math.clamp(level, 0.0, 1.0) * hf);
+    if (hpx > 0) {
+        var i: i32 = 0;
+        while (i < hpx) : (i += 1) {
+            const tt = @as(f32, @floatFromInt(i)) / hf;
+            const col = theme.VIZ_BAR_LO.lerp(theme.VIZ_BAR_HI, std.math.pow(f32, tt, 0.85));
+            f.hline(x, base - 1 - i, bw, col);
+        }
+        f.hline(x, base - hpx, bw, if (sid) theme.VIZ_TIP_SID else theme.VIZ_TIP);
+        const gtip = if (sid) theme.VIZ_TIP_SID else theme.VIZ_BAR_HI;
+        f.grect(x, base - hpx, bw, 1, gtip.scale(0.08 + 0.30 * level));
+        // floor reflection, glow only
+        var r: i32 = 0;
+        while (r < 3 and r < hpx) : (r += 1) {
+            const g = (0.020 - 0.006 * @as(f32, @floatFromInt(r))) * level;
+            f.grect(x, base + 1 + r, bw, 1, theme.VIZ_BAR_HI.scale(g));
+        }
+    }
+
+    const ppx: i32 = @intFromFloat(std.math.clamp(peak, 0.0, 1.0) * hf);
+    if (ppx > 1) {
+        f.hline(x, base - 1 - ppx, bw, theme.VIZ_PEAK);
+        f.grect(x, base - 1 - ppx, bw, 1, theme.VIZ_PEAK.scale(0.035));
+    }
+}
+
+fn drawBaseline(f: *movy.Frame, base: i32, pulse: f32) void {
+    f.hline(2, base, f.w - 4, theme.VIZ_BASELINE);
+    f.ghline(2, base, f.w - 4, theme.GLOW_STRIP.scale(0.03 + pulse * 0.12));
+}
+
+fn drawVu(f: *movy.Frame, st: *const hud.State, vs: *VizState) void {
+    const fh = f.h;
+    const base = pxBase(fh);
+    const hmax = base - PX_TOP - 2;
+    const bc = barCounts(st);
+    const lay = barLayout(@intCast(f.w), bc.total, true);
+
+    // faint quarter grid behind the bars (visible in the gaps)
+    var q: i32 = 1;
+    while (q <= 3) : (q += 1) {
+        const gy = base - @divTrunc(hmax * q, 4);
+        f.hline(lay.x0, gy, f.w - lay.x0 - 4, theme.VIZ_SLOT.scale(1.6));
+    }
+
+    for (0..lay.n) |i| {
+        const x = lay.x0 + @as(i32, @intCast(i)) * (lay.bw + lay.gap);
+        drawBarColumn(f, x, lay.bw, base, hmax, vs.bars[i], vs.bar_peak[i], barIsSid(st, i, bc.n_it));
+    }
+
+    // master stereo pair, right block
+    for (0..2) |k| {
+        const x = lay.mx + @as(i32, @intCast(k)) * (lay.mw + 2);
+        drawBarColumn(f, x, lay.mw, base, hmax, vs.vu[k], vs.vu_peak[k], false);
+    }
+
+    drawBaseline(f, base, vs.rms_smooth);
+}
+
+fn drawSpectrum(f: *movy.Frame, vs: *VizState) void {
+    const fh = f.h;
+    const base = pxBase(fh);
+    const hmax = base - PX_TOP - 2;
+    const lay = barLayout(@intCast(f.w), N_SPEC, false);
+
+    for (0..@min(lay.n, N_SPEC)) |i| {
+        const x = lay.x0 + @as(i32, @intCast(i)) * (lay.bw + lay.gap);
+        drawBarColumn(f, x, lay.bw, base, hmax, vs.spec[i], vs.spec_peak[i], false);
+    }
+    drawBaseline(f, base, vs.rms_smooth);
+}
+
+fn drawScope(f: *movy.Frame, vs: *VizState) void {
+    const fw = f.w;
+    const fh = f.h;
+    const base = pxBase(fh);
+    const cy = @divTrunc(PX_TOP + base, 2);
+    const half: i32 = @divTrunc(base - PX_TOP, 2) - 1;
+    const cyf: f32 = @floatFromInt(cy);
+
+    // graticule: center axis + quiet ticks
+    f.hline(4, cy, fw - 8, theme.VIZ_SLOT.scale(1.8));
+    var gx: i32 = 4;
+    while (gx < fw - 4) : (gx += 12) {
+        f.px(gx, cy - half, theme.VIZ_SLOT.scale(2.2));
+        f.px(gx, cy + half, theme.VIZ_SLOT.scale(2.2));
+    }
+
+    // auto-gain: fill ~85% of the half-height at the window's peak
+    const target = std.math.clamp(
+        @as(f32, @floatFromInt(half)) * 0.85 / @max(vs.win_peak, 0.03),
+        4.0,
+        @as(f32, @floatFromInt(half)) * 24.0,
+    );
+    vs.scope_gain += (target - vs.scope_gain) * 0.06;
+
+    // stable phase: rising zero crossing ahead of the display span
+    const span: usize = @min(@as(usize, @intCast(@max(fw - 8, 8))) * 2, WIN - 8);
+    var start: usize = WIN - span - 1;
+    const s0 = if (start > 512) start - 512 else 0;
+    var i = s0;
+    while (i + 1 < start) : (i += 1) {
+        if (vs.mono[i] <= 0 and vs.mono[i + 1] > 0) {
+            start = i;
+            break;
+        }
+    }
+
+    // the beam: ice core + violet phosphor into the glow buffer
+    var prev_y: i32 = cy;
+    var x: i32 = 4;
+    while (x < fw - 4) : (x += 1) {
+        const idx = start + @as(usize, @intCast(x - 4)) * 2;
+        const s = vs.mono[@min(idx, WIN - 1)];
+        var yy: i32 = @intFromFloat(cyf - s * vs.scope_gain);
+        yy = std.math.clamp(yy, PX_TOP + 1, base - 1);
+        var y0 = @min(prev_y, yy);
+        const y1 = @max(prev_y, yy);
+        while (y0 <= y1) : (y0 += 1) f.px(x, y0, theme.VIZ_SCOPE.scale(0.8));
+        f.px(x, yy, theme.VIZ_SCOPE);
+        f.gpx(x, yy, theme.VIZ_SCOPE_GLOW.scale(0.5));
+        prev_y = yy;
+    }
+    drawBaseline(f, base, vs.rms_smooth);
+}
+
+/// Palette: deep blue -> violet -> DUET pink -> near white.
+fn plasmaPal(p: f32) V3 {
+    const deep = v3(0.006, 0.016, 0.10);
+    const violet = v3(0.16, 0.05, 0.38);
+    if (p < 0.45) return deep.lerp(violet, p / 0.45);
+    if (p < 0.8) return violet.lerp(theme.VIZ_BAR_HI, (p - 0.45) / 0.35);
+    return theme.VIZ_BAR_HI.lerp(v3(1.0, 0.9, 1.0), (p - 0.8) / 0.2);
+}
+
+fn drawPlasma(f: *movy.Frame, vs: *VizState) void {
+    const fw = f.w;
+    const fh = f.h;
+    const bot = fh - 5;
+    const t = vs.t;
+    const drive = 0.26 + @min(vs.rms_smooth * 2.2, 0.58);
+    const cx = (@as(f32, @floatFromInt(fw)) / 24.0) * (0.5 + 0.42 * @sin(t * 0.31));
+    const cyc = (@as(f32, @floatFromInt(bot - PX_TOP)) / 24.0) * (0.5 + 0.42 * @cos(t * 0.23));
+
+    var y: i32 = PX_TOP;
+    while (y < bot) : (y += 1) {
+        const ny = @as(f32, @floatFromInt(y - PX_TOP)) / 24.0;
+        var x: i32 = 0;
+        while (x < fw) : (x += 1) {
+            const nx = @as(f32, @floatFromInt(x)) / 24.0;
+            var v = @sin(nx * 1.9 + t * 1.1);
+            v += @sin(ny * 2.6 - t * 0.75);
+            v += @sin((nx + ny) * 1.6 + t * 0.5);
+            const dx = nx - cx;
+            const dy = ny - cyc;
+            v += @sin(@sqrt(dx * dx + dy * dy) * 3.4 - t * 1.6);
+            // bias toward the deep-blue floor so the pink stays a hotspot
+            const p = std.math.pow(f32, (v + 4.0) / 8.0, 1.35);
+            f.px(x, y, plasmaPal(p).scale(drive));
+            if (p > 0.94) f.gpx(x, y, theme.VIZ_BAR_HI.scale(0.06));
+        }
+    }
+}
+

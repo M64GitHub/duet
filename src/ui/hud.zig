@@ -13,7 +13,7 @@ const proj_mod = @import("../project.zig");
 const TextCanvas = @import("canvas.zig").TextCanvas;
 const Rgb = theme.Rgb;
 
-pub const Page = enum { project, song, pattern, instruments, volfx };
+pub const Page = enum { project, song, pattern, instruments, volfx, visualizer };
 
 /// The LSDJ-style screen map (m64's spec): every cell is a screen, the
 /// wide screens span their row, and Ctrl+arrows move a virtual cursor
@@ -22,11 +22,13 @@ pub const Page = enum { project, song, pattern, instruments, volfx };
 ///
 ///     P P P      P project   S song   p pattern
 ///     S p I      I instruments   V volume & fx
-///     V V V
-pub const SCREEN_MAP = [3][3]Page{
+///     V V V      Z visualizer (the eye-candy floor)
+///     Z Z Z
+pub const SCREEN_MAP = [4][3]Page{
     .{ .project, .project, .project },
     .{ .song, .pattern, .instruments },
     .{ .volfx, .volfx, .volfx },
+    .{ .visualizer, .visualizer, .visualizer },
 };
 
 /// The cell TAB/setPage land on for each screen.
@@ -37,10 +39,11 @@ pub fn canonicalCell(p: Page) [2]usize {
         .pattern => .{ 1, 1 },
         .instruments => .{ 2, 1 },
         .volfx => .{ 1, 2 },
+        .visualizer => .{ 1, 3 },
     };
 }
 
-pub const TAB_ORDER = [_]Page{ .project, .song, .pattern, .instruments, .volfx };
+pub const TAB_ORDER = [_]Page{ .project, .song, .pattern, .instruments, .volfx, .visualizer };
 
 pub fn pageTitle(p: Page) []const u8 {
     return switch (p) {
@@ -49,8 +52,26 @@ pub fn pageTitle(p: Page) []const u8 {
         .pattern => "PATTERN",
         .instruments => "INSTRUMENTS",
         .volfx => "VOLUME/FX",
+        .visualizer => "VISUALIZER",
     };
 }
+
+/// The visualizer screen's modes; LEFT/RIGHT cycle them there.
+pub const Viz = enum {
+    vu,
+    spectrum,
+    scope,
+    plasma,
+
+    pub fn title(v: Viz) []const u8 {
+        return switch (v) {
+            .vu => "VU BARS",
+            .spectrum => "SPECTRUM",
+            .scope => "SCOPE",
+            .plasma => "PLASMA",
+        };
+    }
+};
 
 /// What the pattern page shows when an IT song and a SWM are co-loaded:
 /// the IT grid, the UNITY grid (IT channels + the 3 SW tracks side by
@@ -111,6 +132,10 @@ pub const State = struct {
     grid: Grid = .it,
     // M7 hybrid: bit per pattern channel bound to a SID voice
     sid_mask: u64 = 0,
+    // visualizer screen: active mode + SID voice -> pattern channel map
+    // (hybrid; 255 = unbound) so its bars can read the right envelope
+    viz: Viz = .vu,
+    sid_voice_chan: [3]u8 = @splat(255),
 
     pub fn page(self: *const State) Page {
         return SCREEN_MAP[self.map_y][self.map_x];
@@ -124,8 +149,8 @@ pub const State = struct {
     pub fn moveMap(self: *State, dx: i8, dy: i8) Page {
         const nx = @as(i32, @intCast(self.map_x)) + dx;
         const ny = @as(i32, @intCast(self.map_y)) + dy;
-        if (nx >= 0 and nx < 3) self.map_x = @intCast(nx);
-        if (ny >= 0 and ny < 3) self.map_y = @intCast(ny);
+        if (nx >= 0 and nx < SCREEN_MAP[0].len) self.map_x = @intCast(nx);
+        if (ny >= 0 and ny < SCREEN_MAP.len) self.map_y = @intCast(ny);
         return self.page();
     }
     pub fn setKeyHint(self: *State, hint: []const u8) void {
@@ -242,6 +267,7 @@ pub fn drawHeader(c: *TextCanvas, st: *const State) void {
         .pattern => ":: IMPULSE//SID TERMINAL TRACKER",
         .instruments => ":: INSTRUMENTS // IT + SID-WIZARD",
         .volfx => ":: VOLUME & FX",
+        .visualizer => ":: VISUALIZER // NEON FLOOR",
     };
     c.putStr(11, 0, tagline, theme.text_dim, theme.header_bg);
     // transient status (keymap reload etc.) wins the right side

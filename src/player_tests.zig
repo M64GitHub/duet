@@ -11,3 +11,9 @@ test {
 test {
     _ = @import("ui/keymap.zig");
 }
+test {
+    _ = @import("ui/vizmath.zig"); // visualizer FFT/ballistics/geometry
+}
+test {
+    _ = @import("audio/tap.zig"); // the master-mix ring
+}

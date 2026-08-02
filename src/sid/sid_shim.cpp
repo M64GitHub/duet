@@ -59,4 +59,11 @@ int sm_sid_clock(SmSid *s, int *cycles_inout, short *buf, int buflen)
     return n;
 }
 
+void sm_sid_env(SmSid *s, unsigned char env[3])
+{
+    SID::State st = s->sid.read_state();
+    for (int i = 0; i < 3; i++)
+        env[i] = (unsigned char)st.envelope_counter[i];
+}
+
 } // extern "C"

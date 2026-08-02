@@ -27,6 +27,9 @@ unsigned char sm_sid_read(SmSid *s, unsigned char addr);
  * mono i16 samples into buf. Returns samples written; *cycles_inout gets
  * the cycles that were NOT consumed (buffer filled first). */
 int sm_sid_clock(SmSid *s, int *cycles_inout, short *buf, int buflen);
+/* Per-voice envelope counters (0-255) — the chip's live ADSR levels,
+ * via SID::read_state(). Call from the thread that clocks the chip. */
+void sm_sid_env(SmSid *s, unsigned char env[3]);
 
 #ifdef __cplusplus
 }

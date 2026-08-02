@@ -9,6 +9,7 @@ const std = @import("std");
 const c = @cImport(@cInclude("ma_shim.h"));
 const player_mod = @import("../player/player.zig");
 const sid_mod = @import("../sid/engine.zig");
+pub const tap = @import("tap.zig");
 
 /// Set on the main thread BEFORE start(); never changed while the device runs.
 pub var active_player: ?*player_mod.Player = null;
@@ -35,6 +36,8 @@ export fn sm_audio_callback(out: [*]f32, frame_count: u32, channels: u32) void {
     if (channels == 2) {
         if (active_player) |p| p.render(out[0..n]);
         if (active_sid) |s| s.render(out[0..n]);
+        // final mix -> the visualizer's lock-free tap (PCM + SID alike)
+        tap.master.push(out[0..n]);
     }
 
 }

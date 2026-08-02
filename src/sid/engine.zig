@@ -49,6 +49,12 @@ pub const Sid = struct {
         c.sm_sid_write(self.ptr, addr, value);
     }
 
+    /// The chip's live per-voice envelope counters (0-255) — real ADSR
+    /// levels for the visualizer's VU bars, not an approximation.
+    pub fn env(self: *Sid, out3: *[3]u8) void {
+        c.sm_sid_env(self.ptr, out3);
+    }
+
     /// Render exactly out.len mono samples (cycle remainder carried over).
     pub fn render(self: *Sid, out: []i16) void {
         var written: usize = 0;
@@ -90,6 +96,9 @@ pub const SidEngine = struct {
     enabled: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     gain: f32 = 0.55,
     tmp: [4096]i16 = undefined,
+    /// SID 0's per-voice envelope counters, published after each render
+    /// for the UI's VU bars (audio thread writes, UI reads).
+    env_pub: [3]std.atomic.Value(u8) = @splat(std.atomic.Value(u8).init(0)),
 
     pub fn init(sample_rate: u32) SidEngine {
         return .{ .sample_rate = sample_rate };
@@ -134,7 +143,10 @@ pub const SidEngine = struct {
 
     /// Add into an interleaved stereo f32 buffer, slicing at lane frames.
     pub fn render(self: *SidEngine, out: []f32) void {
-        if (!self.enabled.load(.acquire)) return;
+        if (!self.enabled.load(.acquire)) {
+            for (&self.env_pub) |*e| e.store(0, .monotonic);
+            return;
+        }
         const total = out.len / 2;
         var frame: usize = 0;
         while (frame < total) {
@@ -158,6 +170,12 @@ pub const SidEngine = struct {
                 if (ln.active) ln.countdown -= @floatFromInt(n);
             }
             frame += n;
+        }
+        // ship SID 0's live ADSR levels to the UI (visualizer VU bars)
+        if (self.sids[0]) |*s| {
+            var e3: [3]u8 = undefined;
+            s.env(&e3);
+            for (e3, 0..) |e, i| self.env_pub[i].store(e, .monotonic);
         }
     }
 
