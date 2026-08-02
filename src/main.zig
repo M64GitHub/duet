@@ -171,7 +171,7 @@ pub fn main() !void {
     var render_seconds: u32 = 600;
     var swi_dir: ?[]const u8 = null;
     var start_page: hud.Page = .pattern;
-    var swm_view: bool = false; // --swm-view: pattern page starts on the SWM grid
+    var grid: hud.Grid = .it; // --view: which pattern grid to start on
     var swi_files: std.ArrayList([]const u8) = .{};
     defer swi_files.deinit(allocator);
     // --sid-channels: M7 hybrid — pattern channels bound to SID voices
@@ -269,8 +269,17 @@ pub fn main() !void {
                 sid_chan_count += 1;
             }
             i += 1;
+        } else if (std.mem.eql(u8, a, "--view")) {
+            if (i + 1 >= args.len) return usageError("--view <it|unity|swm>");
+            grid = if (std.mem.eql(u8, args[i + 1], "unity"))
+                .unity
+            else if (std.mem.eql(u8, args[i + 1], "swm"))
+                .swm
+            else
+                .it;
+            i += 1;
         } else if (std.mem.eql(u8, a, "--swm-view")) {
-            swm_view = true;
+            grid = .swm; // alias for --view swm
         } else if (std.mem.eql(u8, a, "--page")) {
             if (i + 1 >= args.len) return usageError("--page <pattern|ins|proj>");
             start_page = if (std.mem.eql(u8, args[i + 1], "ins"))
@@ -400,7 +409,7 @@ pub fn main() !void {
                 try dumpSwi(inst, fname);
             }
         },
-        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, start_page, sid_channels, sid_chan_count, swm_view),
+        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, start_page, sid_channels, sid_chan_count, grid),
         .sid_test => |maybe_wav| try runSidTest(allocator, maybe_wav, sid_model orelse .mos6581),
         .swi_test => |maybe_wav| try runSwiTest(allocator, maybe_wav, &swi_pool, sid_model orelse .mos8580),
         .render => {
@@ -411,7 +420,7 @@ pub fn main() !void {
                 try runRenderSwm(allocator, sm, render_path.?, render_seconds, subtune, sid_model orelse .mos8580);
             } else return usageError("--render needs a module file");
         },
-        .run => try runTerminal(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, start_page, sid_model orelse .mos8580, sid_channels, sid_chan_count, subtune, swm_view),
+        .run => try runTerminal(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, start_page, sid_model orelse .mos8580, sid_channels, sid_chan_count, subtune, grid),
     }
 }
 
@@ -753,7 +762,7 @@ fn runDumpScreen(
     page: hud.Page,
     sid_channels: [3]u8,
     sid_chan_count: usize,
-    swm_view: bool,
+    grid: hud.Grid,
 ) !void {
     var canvas = try canvas_mod.TextCanvas.init(allocator, 120, 40);
     defer canvas.deinit();
@@ -764,10 +773,10 @@ fn runDumpScreen(
         .module_path = module_path,
         .swm_path = swm_path,
         .project = proj,
-        .swm_view = swm_view,
+        .grid = grid,
     };
     for (sid_channels[0..sid_chan_count]) |ch| st.sid_mask |= @as(u64, 1) << @intCast(ch);
-    if (st.swmView()) |sm| initSwmView(&st, sm);
+    if (st.swmView()) |sm| initSwmView(&st, sm) else if (st.swm) |sm| initSwmPtns(&st, sm);
     st.used_chans = if (module) |m| m.usedChannels() else if (st.swmView() != null) 3 else 8;
     st.cursor_row = 4;
     st.cursor_chan = 1;
@@ -1057,9 +1066,9 @@ fn runAudioTest() !void {
 
 // ------------------------------------------------------------ interactive
 
-/// Keep rows/pattern-count in sync with the loaded module; clamp the cursor.
-/// Initial SWM view: each track shows its orderlist's first pattern.
-fn initSwmView(st: *hud.State, sm: *const swmod.SwModule) void {
+/// Seed swm_ptns: each track shows its orderlist's first pattern (the
+/// live snapshot mirror takes over once the transport runs).
+fn initSwmPtns(st: *hud.State, sm: *const swmod.SwModule) void {
     for (0..3) |t| {
         st.swm_ptns[t] = 0;
         if (t < sm.sequences.len) {
@@ -1071,11 +1080,27 @@ fn initSwmView(st: *hud.State, sm: *const swmod.SwModule) void {
             }
         }
     }
+}
+
+/// Keep rows/pattern-count in sync with the loaded module; clamp the cursor.
+fn initSwmView(st: *hud.State, sm: *const swmod.SwModule) void {
+    initSwmPtns(st, sm);
     st.pattern_idx = st.swm_ptns[0];
     syncPattern(st);
 }
 
 fn syncPattern(st: *hud.State) void {
+    if (st.unityOn()) {
+        // unity grid: the IT geometry rules the row axis; the three SW
+        // tracks are appended as extra columns
+        const m = st.module.?;
+        st.used_chans = m.usedChannels() + 3;
+        st.n_patterns = @max(m.patterns.len, 1);
+        if (st.pattern_idx >= st.n_patterns) st.pattern_idx = 0;
+        st.n_rows = if (m.patterns.len > 0) m.patterns[st.pattern_idx].rows else 64;
+        if (st.cursor_row >= st.n_rows) st.cursor_row = st.n_rows - 1;
+        return;
+    }
     if (st.swmView()) |sm| {
         st.used_chans = 3; // the SWM grid is the three SID voice tracks
         st.n_patterns = @max(sm.patterns.len, 1);
@@ -1151,10 +1176,14 @@ fn handlePatternKey(
             },
             'f', 'F' => st.follow = !st.follow,
             'v', 'V' => {
-                // M8 co-playback: flip the pattern page between the IT
-                // grid and the SWM 3-track grid
+                // M8 co-playback: cycle the pattern grid — IT, UNITY
+                // (IT channels + SW tracks on one row axis), pure SWM
                 if (st.module != null and st.swm != null) {
-                    st.swm_view = !st.swm_view;
+                    st.grid = switch (st.grid) {
+                        .it => .unity,
+                        .unity => .swm,
+                        .swm => .it,
+                    };
                     st.cursor_chan = 0;
                     syncPattern(st);
                 }
@@ -1260,7 +1289,7 @@ fn runTerminal(
     sid_channels: [3]u8,
     sid_chan_count: usize,
     subtune: u8,
-    swm_view: bool,
+    grid: hud.Grid,
 ) !void {
     const term = try movy.terminal.getSize();
     if (term.width < MIN_COLS or term.height < MIN_ROWS) {
@@ -1426,10 +1455,10 @@ fn runTerminal(
         .audio_rate = if (audio_ok) audio.actualRate() else 0,
         .sid_pool = swi_pool.insts,
         .sid_files = swi_pool.names,
-        .swm_view = swm_view,
+        .grid = grid,
     };
     st.used_chans = if (module) |m| m.usedChannels() else if (sw_module != null) 3 else 8;
-    if (st.swmView()) |sm| initSwmView(&st, sm);
+    if (st.swmView()) |sm| initSwmView(&st, sm) else if (sw_module) |sm| initSwmPtns(&st, sm);
     if (hybrid != null) {
         for (sid_channels[0..sid_chan_count]) |ch|
             st.sid_mask |= @as(u64, 1) << @intCast(ch);
@@ -1556,6 +1585,11 @@ fn runTerminal(
                 const ptn: usize = @intCast((snap >> @intCast(8 + t * 8)) & 0xFF);
                 st.swm_ptns[t] = if (ptn > 0) ptn - 1 else 0;
             }
+            // per-track rows: the unity/SWM grids draw one playhead per
+            // SW track (they merge into one line while in lockstep)
+            st.swm_rows[0] = @intCast((snap >> 32) & 0xFF);
+            st.swm_rows[1] = @intCast((snap >> 43) & 0xFF);
+            st.swm_rows[2] = @intCast((snap >> 51) & 0xFF);
             if (swm_on_screen) {
                 st.play_order = @intCast(snap & 0xFF); // track-0 orderlist pos
                 st.play_pattern = st.swm_ptns[0];

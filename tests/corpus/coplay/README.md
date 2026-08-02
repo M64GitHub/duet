@@ -23,8 +23,16 @@ conga hits, a fill pattern every fourth repeat. 16 orders ≈ 61 s.
 ```sh
 ./zig-out/bin/sid-movy tests/corpus/coplay/co-demo.zon      # the moment!
 # headless: --render /tmp/codemo.wav ... expect 61.53s, peak ~0.52
-# 'v' toggles the pattern page between the IT grid and the SWM grid
+# 'v' cycles the pattern grid: IT -> UNITY -> SWM (--view it|unity|swm)
 ```
+
+The **UNITY grid** shows both songs on one row axis: the IT channels
+plus three amber SW01-03 columns. It is purely a view — playback never
+changes. Each SW column highlights its own transport row, so a
+lockstep pairing (SW tempo == IT speed, matched pattern lengths — the
+4-to-the-floor case this demo is built as) renders one merged playhead
+line, while a free-tempo SWM (funktempo, tempo programs, track tempos)
+drifts honestly with its own highlights.
 
 ## Note-start alignment (the 2-tick lead)
 

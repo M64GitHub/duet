@@ -15,6 +15,13 @@ const Rgb = theme.Rgb;
 
 pub const Page = enum { pattern, instruments, project };
 
+/// What the pattern page shows when an IT song and a SWM are co-loaded:
+/// the IT grid, the UNITY grid (IT channels + the 3 SW tracks side by
+/// side — one visual playhead while the songs run in row-lockstep), or
+/// the pure SWM 3-track grid. 'v' cycles; playback is identical in all
+/// three (the view never changes transport semantics).
+pub const Grid = enum { it, unity, swm };
+
 pub const State = struct {
     module: ?*const itf.Module = null,
     swm: ?*const swmod.SwModule = null,
@@ -48,9 +55,10 @@ pub const State = struct {
     jam_ready: bool = false,
     sid_model_name: []const u8 = "8580",
     swm_ptns: [3]usize = @splat(0), // 0-based pattern per SWM track
-    // M8 co-playback: pattern page shows the SWM grid instead of the IT
-    // grid ('v' toggles; only meaningful when both songs are loaded)
-    swm_view: bool = false,
+    swm_rows: [3]usize = @splat(0), // current row per SWM track (playhead)
+    // M8 co-playback: which grid the pattern page shows ('v' cycles;
+    // only meaningful when both songs are loaded)
+    grid: Grid = .it,
     // M7 hybrid: bit per pattern channel bound to a SID voice
     sid_mask: u64 = 0,
 
@@ -67,12 +75,21 @@ pub const State = struct {
     pub fn swmInsCount(self: *const State) usize {
         return if (self.swm) |sm| sm.instruments.len else 0;
     }
-    /// The pattern page's SWM 3-track view: always when the SWM is the
-    /// only song; in co-playback (both loaded, IT = timing master) only
-    /// when the user toggled it on ('v').
+    /// The pattern page's pure SWM 3-track view: always when the SWM is
+    /// the only song; in co-playback only on the .swm grid ('v' cycles).
     pub fn swmView(self: *const State) ?*const swmod.SwModule {
-        if (self.module != null and !self.swm_view) return null;
+        if (self.module != null and self.grid != .swm) return null;
         return self.swm;
+    }
+    /// The unity grid: IT channels + the 3 SW tracks on one row axis
+    /// (co-playback only — needs both songs).
+    pub fn unityOn(self: *const State) bool {
+        return self.grid == .unity and self.module != null and self.swm != null;
+    }
+    /// How many of the visible channels are IT channels (unity grid:
+    /// the SW tracks are appended after these).
+    pub fn unityItChans(self: *const State) usize {
+        return if (self.module) |m| m.usedChannels() else 0;
     }
     pub fn itInsCount(self: *const State) usize {
         return if (self.module) |m| m.instruments.len else 0;
@@ -201,19 +218,25 @@ pub fn drawText(c: *TextCanvas, st: *const State) void {
     drawHeader(c, st);
     c.putRepeat(0, h - 2, w, '─', theme.sep, theme.bg);
 
-    // channel header (with scroll indicators)
+    // channel header (with scroll indicators); unity grid appends the
+    // three SW tracks after the IT channels
     const vis = visibleChans(st, w);
+    const unity_it = if (st.unityOn()) st.unityItChans() else st.used_chans;
     if (st.chan_scroll > 0) c.put(2, PATTERN_TOP, '<', theme.accent_hot, theme.bg);
     var col: usize = 0;
     while (col < vis) : (col += 1) {
         const chan = st.chan_scroll + col;
-        const sid = st.isSidChan(chan);
-        const label = std.fmt.bufPrint(&buf, "{s}{d:0>2}", .{
-            @as([]const u8, if (sid) "SD" else "CH"), chan + 1,
-        }) catch "????";
+        const sw_track = chan >= unity_it;
+        const sid = !sw_track and st.isSidChan(chan);
+        const label = if (sw_track)
+            std.fmt.bufPrint(&buf, "SW{d:0>2}", .{chan - unity_it + 1}) catch "????"
+        else
+            std.fmt.bufPrint(&buf, "{s}{d:0>2}", .{
+                @as([]const u8, if (sid) "SD" else "CH"), chan + 1,
+            }) catch "????";
         const color = if (chan == st.cursor_chan)
             theme.accent_hot
-        else if (sid)
+        else if (sid or sw_track)
             theme.sid_hdr
         else
             theme.chan_hdr;
@@ -242,14 +265,18 @@ pub fn drawText(c: *TextCanvas, st: *const State) void {
         1,
         h - 1,
         if (co_play)
-            "SPACE play  S stop  F follow  V it/swm grid  TAB instruments  +/- pattern  Q quit"
+            "SPACE play  S stop  F follow  V grid it>unity>swm  TAB instruments  +/- pattern  Q quit"
         else
             "SPACE play  S stop  F follow  TAB instruments  ARROWS move  +/- pattern  Q quit",
         theme.text,
         theme.header_bg,
     );
     const tag: []const u8 = if (co_play)
-        (if (st.swm_view) "[co-play: SWM grid]" else "[co-play: IT grid]")
+        switch (st.grid) {
+            .it => "[co-play: IT grid]",
+            .unity => "[co-play: UNITY grid]",
+            .swm => "[co-play: SWM grid]",
+        }
     else if (st.module != null)
         (if (st.follow and st.playing) "[following]" else "[M2 - sample playback]")
     else if (st.swm != null)
@@ -289,13 +316,32 @@ fn drawCell(
 ) void {
     const cur = row == st.cursor_row and chan == st.cursor_chan;
     const bg_cur = if (st.blink_on) theme.cursor_bg else theme.cursor_bg_blink;
-    const bg = if (cur) bg_cur else if (on_playhead) theme.playhead_bg else theme.bg;
-    if (cur or on_playhead) c.putRepeat(x, y, CHAN_W - 1, ' ', theme.cursor_fg, bg);
+
+    // unity grid: channels past the IT block are the three SW tracks,
+    // each highlighting its OWN transport row — while the songs run in
+    // row-lockstep these merge with the IT playhead into one line, and
+    // a free-tempo SWM (funktempo, track tempos) drifts honestly
+    if (st.unityOn() and chan >= st.unityItChans()) {
+        const track = chan - st.unityItChans();
+        const sw_ph = st.playing and track < 3 and row == st.swm_rows[track];
+        const bg = if (cur) bg_cur else if (sw_ph) theme.playhead_bg else theme.bg;
+        if (cur or sw_ph) c.putRepeat(x, y, CHAN_W - 1, ' ', theme.cursor_fg, bg);
+        if (st.swm) |sm| drawSwmCell(c, st, sm, x, y, row, track, bg, cur);
+        return;
+    }
 
     if (st.swmView()) |sm| {
+        // pure SWM grid: per-track playheads too (tracks may run at
+        // their own tempos — SW's tracks are independent)
+        const sw_ph = st.playing and chan < 3 and row == st.swm_rows[chan];
+        const bg = if (cur) bg_cur else if (sw_ph) theme.playhead_bg else theme.bg;
+        if (cur or sw_ph) c.putRepeat(x, y, CHAN_W - 1, ' ', theme.cursor_fg, bg);
         drawSwmCell(c, st, sm, x, y, row, chan, bg, cur);
         return;
     }
+
+    const bg = if (cur) bg_cur else if (on_playhead) theme.playhead_bg else theme.bg;
+    if (cur or on_playhead) c.putRepeat(x, y, CHAN_W - 1, ' ', theme.cursor_fg, bg);
 
     if (st.module) |m| {
         if (st.pattern_idx < m.patterns.len) {
