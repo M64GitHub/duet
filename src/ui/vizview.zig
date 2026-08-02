@@ -161,8 +161,8 @@ pub const VizState = struct {
 pub const BarCounts = struct { n_it: usize, total: usize };
 
 /// How many bars the VU page shows: IT channels (+3 SW voices in
-/// co-play), just the 3 SW voices for standalone SWM, mock channels in
-/// demo mode.
+/// co-play), just the 3 SW voices for standalone SWM, the empty song's
+/// channels otherwise (they meter the --shot demo feed headlessly).
 pub fn barCounts(st: *const hud.State) BarCounts {
     if (st.module != null) {
         const extra: usize = if (st.swm != null) 3 else 0;

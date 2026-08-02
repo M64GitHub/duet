@@ -1,7 +1,7 @@
 //! HUD — header/info bar, channel header, pattern grid (with horizontal
 //! channel scrolling), playhead, footer, and the pixel/glow backdrop.
 //!
-//! Without a module a deterministic mock pattern is shown (demo mode).
+//! Without a module an empty 64-row pattern is shown (a fresh song).
 
 const std = @import("std");
 const movy = @import("movy");
@@ -87,7 +87,7 @@ pub const State = struct {
     swm_path: ?[]const u8 = null,
     project: ?*const proj_mod.Project = null,
     pattern_idx: usize = 0,
-    n_patterns: usize = 4, // mock default
+    n_patterns: usize = 1, // fresh empty song
     n_rows: usize = 64,
     used_chans: usize = 8,
     chan_scroll: usize = 0, // first visible channel
@@ -398,7 +398,7 @@ pub fn drawText(c: *TextCanvas, st: *const State) void {
     else if (st.swm != null)
         "[SID-Wizard playback]"
     else
-        "[no module - mock data]";
+        "[empty song]";
     if (tag.len + 1 < w) c.putStr(w - tag.len - 1, h - 1, tag, theme.text_dim, theme.header_bg);
 }
 
@@ -547,44 +547,11 @@ fn drawCell(
         return;
     }
 
-    // ------------------------------------------------ mock data (no module)
-    const r = row + st.pattern_idx * 2;
-    var note: []const u8 = "";
-    var ins: []const u8 = "";
-    var vol: []const u8 = "";
-    var fx: []const u8 = "";
-    switch (chan) {
-        0 => if (r % 4 == 0) {
-            note = "C-2";
-            ins = "01";
-            vol = " 64";
-        },
-        1 => if (r % 8 == 6) {
-            note = "A#3";
-            ins = "02";
-            vol = " 52";
-        },
-        2 => if (r % 8 == 2) {
-            note = "F-4";
-            ins = "03";
-            vol = " 40";
-            fx = "J03";
-        },
-        3 => if (r % 16 == 12) {
-            note = "G-5";
-            ins = "04";
-            fx = "SD2";
-        },
-        else => if ((r + chan * 3) % 16 == 0) {
-            note = "C-5";
-            ins = "05";
-            vol = " 32";
-        },
-    }
-    drawPiece(c, x, y, note, 3, if (cur) theme.cursor_fg else theme.note_col, bg, cur);
-    drawPiece(c, x + 4, y, ins, 2, if (cur) theme.cursor_fg else theme.ins_col, bg, cur);
-    drawPiece(c, x + 7, y, vol, 3, if (cur) theme.cursor_fg else theme.vol_col, bg, cur);
-    drawPiece(c, x + 11, y, fx, 3, if (cur) theme.cursor_fg else theme.fx_col, bg, cur);
+    // no module: an empty pattern — a fresh song awaiting the editor
+    drawPiece(c, x, y, "", 3, theme.dots, bg, cur);
+    drawPiece(c, x + 4, y, "", 2, theme.dots, bg, cur);
+    drawPiece(c, x + 7, y, "", 3, theme.dots, bg, cur);
+    drawPiece(c, x + 11, y, "", 3, theme.dots, bg, cur);
 }
 
 /// SW pattern cell: NOTE(3) INS(2) FX(4) — the three SID voice tracks.
