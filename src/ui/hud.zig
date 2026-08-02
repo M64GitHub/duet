@@ -84,6 +84,12 @@ pub const Viz = enum {
     }
 };
 
+/// The modes LEFT/RIGHT actually cycle (and the selector shows). DUO
+/// and COPPER are PARKED for a later refinement pass — add them back
+/// here when their time comes; `--viz duo|copper` still renders them
+/// headless meanwhile.
+pub const VIZ_ENABLED = [_]Viz{ .vu, .spectrum, .scope, .plasma };
+
 /// VU/SPECTRUM bar rendering variants (UP/DOWN cycle them there):
 /// clean = scanline-exempt smooth fills, scan = the CRT stripes ride
 /// the fills, gap = LED-segmented cells. The other modes own their look.

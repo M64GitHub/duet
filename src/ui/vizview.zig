@@ -267,8 +267,10 @@ fn drawDuoLabels(c: *TextCanvas) void {
 }
 
 /// Row 3: "◀  VU BARS · SPECTRUM · SCOPE · PLASMA  ▶", active in pink.
+/// Only the enabled modes appear; a parked mode reached via --viz
+/// renders with no name highlighted.
 fn drawSelector(c: *TextCanvas, st: *const hud.State) void {
-    const vals = std.enums.values(hud.Viz);
+    const vals = &hud.VIZ_ENABLED;
     var total: usize = 6; // arrows + their padding
     for (vals) |vz| total += vz.title().len;
     total += (vals.len - 1) * 3;

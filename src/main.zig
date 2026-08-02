@@ -1498,14 +1498,18 @@ fn envLevel(engine: *sid_eng.SidEngine, v: usize) f32 {
     return @as(f32, @floatFromInt(engine.env_pub[@min(v, 2)].load(.monotonic))) / 255.0;
 }
 
-/// Visualizer screen: LEFT/RIGHT cycle the visualization, UP/DOWN the
-/// bar style (VU/SPECTRUM only — the other modes own their look).
+/// Visualizer screen: LEFT/RIGHT cycle the ENABLED visualizations
+/// (parked ones stay reachable via --viz only), UP/DOWN the bar style
+/// (VU/SPECTRUM only — the other modes own their look).
 fn vizNav(st: *hud.State, k: anytype) bool {
-    const n = @typeInfo(hud.Viz).@"enum".fields.len;
-    const cur: usize = @intFromEnum(st.viz);
+    const n = hud.VIZ_ENABLED.len;
+    var cur: usize = 0; // a parked mode re-enters the cycle at the front
+    for (hud.VIZ_ENABLED, 0..) |e, idx| {
+        if (e == st.viz) cur = idx;
+    }
     switch (k.type) {
-        .Left => st.viz = @enumFromInt((cur + n - 1) % n),
-        .Right => st.viz = @enumFromInt((cur + 1) % n),
+        .Left => st.viz = hud.VIZ_ENABLED[(cur + n - 1) % n],
+        .Right => st.viz = hud.VIZ_ENABLED[(cur + 1) % n],
         .Up, .Down => {
             if (st.viz != .vu and st.viz != .spectrum) return false;
             const m = @typeInfo(hud.BarStyle).@"enum".fields.len;
