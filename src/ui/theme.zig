@@ -59,5 +59,5 @@ pub const VIZ_TIP_SID = v3(1.00, 0.72, 0.30); // SID/SW bar tip: amber twin
 pub const VIZ_PEAK = v3(0.62, 0.86, 1.00); // falling peak caps (ice)
 pub const VIZ_SLOT = v3(0.014, 0.030, 0.075); // empty bar slot ghost
 pub const VIZ_SCOPE = v3(0.55, 0.95, 1.00); // scope beam core
-pub const VIZ_SCOPE_GLOW = v3(0.22, 0.10, 0.45); // beam phosphor (violet)
+pub const VIZ_SCOPE_GLOW = v3(0.42, 0.16, 0.85); // beam phosphor (violet)
 pub const VIZ_BASELINE = v3(0.06, 0.16, 0.38); // baseline / graticule

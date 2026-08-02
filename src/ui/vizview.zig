@@ -275,7 +275,14 @@ fn drawVuLabels(c: *TextCanvas, st: *const hud.State) void {
 
 // ---------------------------------------------------------------- pixels
 
+/// movy's default glow persistence (Frame.glow_decay); the scope raises
+/// it for long phosphor memory, everyone else must put it back.
+pub const GLOW_DECAY_DEFAULT: f32 = 0.72;
+
 pub fn drawPixels(f: *movy.Frame, st: *const hud.State, vs: *VizState) void {
+    // per-mode phosphor: the scope's trail IS glow history, so it keeps
+    // ~3x the memory (applies from next beginFrame; harmless lag)
+    f.glow_decay = if (st.viz == .scope) 0.90 else GLOW_DECAY_DEFAULT;
     background(f, st, vs);
     switch (st.viz) {
         .vu => drawVu(f, st, vs),
@@ -427,7 +434,9 @@ fn drawScope(f: *movy.Frame, vs: *VizState) void {
         }
     }
 
-    // the beam: ice core + violet phosphor into the glow buffer
+    // the beam: ice core + violet phosphor written along the whole
+    // stroke; with the raised glow_decay, yesterday's waveforms linger
+    // as fading ghosts — the trail comes from the buffer's memory
     var prev_y: i32 = cy;
     var x: i32 = 4;
     while (x < fw - 4) : (x += 1) {
@@ -437,9 +446,12 @@ fn drawScope(f: *movy.Frame, vs: *VizState) void {
         yy = std.math.clamp(yy, PX_TOP + 1, base - 1);
         var y0 = @min(prev_y, yy);
         const y1 = @max(prev_y, yy);
-        while (y0 <= y1) : (y0 += 1) f.px(x, y0, theme.VIZ_SCOPE.scale(0.8));
+        while (y0 <= y1) : (y0 += 1) {
+            f.px(x, y0, theme.VIZ_SCOPE.scale(0.8));
+            f.gpx(x, y0, theme.VIZ_SCOPE_GLOW.scale(0.09));
+        }
         f.px(x, yy, theme.VIZ_SCOPE);
-        f.gpx(x, yy, theme.VIZ_SCOPE_GLOW.scale(0.5));
+        f.gpx(x, yy, theme.VIZ_SCOPE_GLOW.scale(0.30));
         prev_y = yy;
     }
     drawBaseline(f, base, vs.rms_smooth);

@@ -1997,10 +1997,13 @@ fn runTerminal(
 
         // ---- pixels: gradient + glow accents (the viz page takes over)
         frame.beginFrame();
-        if (st.page() == .visualizer)
-            vizview.drawPixels(frame, &st, vstate)
-        else
+        if (st.page() == .visualizer) {
+            vizview.drawPixels(frame, &st, vstate);
+        } else {
+            // the scope viz raises the phosphor memory — put it back
+            frame.glow_decay = vizview.GLOW_DECAY_DEFAULT;
             hud.drawPixels(frame, &st);
+        }
         frame.composite();
 
         try screen.renderInit();
