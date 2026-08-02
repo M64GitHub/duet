@@ -277,12 +277,13 @@ fn drawVuLabels(c: *TextCanvas, st: *const hud.State) void {
 
 /// movy's default glow persistence (Frame.glow_decay); the scope raises
 /// it for long phosphor memory, everyone else must put it back.
-pub const GLOW_DECAY_DEFAULT: f32 = 0.72;
+pub const GLOW_DECAY_DEFAULT: f32 = 0.82;
+pub const GLOW_DECAY_SCOPE: f32 = 0.92;
 
 pub fn drawPixels(f: *movy.Frame, st: *const hud.State, vs: *VizState) void {
     // per-mode phosphor: the scope's trail IS glow history, so it keeps
     // ~3x the memory (applies from next beginFrame; harmless lag)
-    f.glow_decay = if (st.viz == .scope) 0.90 else GLOW_DECAY_DEFAULT;
+    f.glow_decay = if (st.viz == .scope) GLOW_DECAY_SCOPE else GLOW_DECAY_DEFAULT;
     background(f, st, vs);
     switch (st.viz) {
         .vu => drawVu(f, st, vs),
@@ -457,13 +458,21 @@ fn drawScope(f: *movy.Frame, vs: *VizState) void {
     drawBaseline(f, base, vs.rms_smooth);
 }
 
-/// Palette: deep blue -> violet -> DUET pink -> near white.
+/// Palette: deep blue -> violet -> DUET pink -> white-hot, as three
+/// smooth per-channel power curves. The old piecewise RGB lerp had two
+/// problems around hotspots: derivative kinks at the color stops (the
+/// eye contours them — Mach bands) and a straight-line path to white
+/// that cut through a desaturated gray/"brown" valley. Power curves are
+/// kink-free and hold the saturated hue until the last ~5% (green only
+/// arrives at q^12), so a hotspot blooms pink and tips white with no
+/// dirty border ring.
 fn plasmaPal(p: f32) V3 {
-    const deep = v3(0.006, 0.016, 0.10);
-    const violet = v3(0.16, 0.05, 0.38);
-    if (p < 0.45) return deep.lerp(violet, p / 0.45);
-    if (p < 0.8) return violet.lerp(theme.VIZ_BAR_HI, (p - 0.45) / 0.35);
-    return theme.VIZ_BAR_HI.lerp(v3(1.0, 0.9, 1.0), (p - 0.8) / 0.2);
+    const q = std.math.clamp(p, 0.0, 1.0);
+    return v3(
+        0.95 * std.math.pow(f32, q, 2.2),
+        0.76 * std.math.pow(f32, q, 12.0),
+        0.06 + 0.94 * std.math.pow(f32, q, 1.4),
+    );
 }
 
 fn drawPlasma(f: *movy.Frame, vs: *VizState) void {
@@ -487,11 +496,10 @@ fn drawPlasma(f: *movy.Frame, vs: *VizState) void {
             const dx = nx - cx;
             const dy = ny - cyc;
             v += @sin(@sqrt(dx * dx + dy * dy) * 3.4 - t * 1.6);
-            // bias toward the deep-blue floor so the pink stays a hotspot
-            const p = std.math.pow(f32, (v + 4.0) / 8.0, 1.35);
+            // the palette's own curves shape the floor/hotspot balance
+            const p = (v + 4.0) / 8.0;
             f.px(x, y, plasmaPal(p).scale(drive));
-            if (p > 0.94) f.gpx(x, y, theme.VIZ_BAR_HI.scale(0.06));
+            if (p > 0.96) f.gpx(x, y, theme.VIZ_BAR_HI.scale(0.05));
         }
     }
 }
-
