@@ -43,6 +43,7 @@ const songview = @import("ui/songview.zig");
 const volfxview = @import("ui/volfxview.zig");
 const helpview = @import("ui/helpview.zig");
 const vizview = @import("ui/vizview.zig");
+const logoview = @import("ui/logoview.zig");
 const keymap = @import("ui/keymap.zig");
 
 const MIN_COLS: usize = 80;
@@ -183,6 +184,7 @@ pub fn main() !void {
     var start_page: hud.Page = .pattern;
     var start_help = false; // --page help: open the '?' popup
     var start_viz: hud.Viz = .vu; // --viz: visualizer mode to start on
+    var start_logo = false; // --page logo: force the D U E T splash
     var grid: hud.Grid = .it; // --view: which pattern grid to start on
     var keys_path_arg: ?[]const u8 = null; // --keys <layout.zon>
     var swi_files: std.ArrayList([]const u8) = .{};
@@ -313,6 +315,9 @@ pub fn main() !void {
             else if (std.mem.eql(u8, pg, "help")) blk: {
                 start_help = true;
                 break :blk .pattern;
+            } else if (std.mem.eql(u8, pg, "logo")) blk: {
+                start_logo = true;
+                break :blk .pattern;
             } else .pattern;
             i += 1;
         } else if (std.mem.eql(u8, a, "--viz")) {
@@ -442,7 +447,7 @@ pub fn main() !void {
         keymap.default();
 
     switch (mode) {
-        .shot => |s| try runShot(allocator, s.frames, s.path, start_page, start_viz),
+        .shot => |s| try runShot(allocator, s.frames, s.path, start_page, start_viz, start_logo),
         .audio_test => try runAudioTest(),
         .dump => {
             // IT first when both are loaded (IT is the timing master)
@@ -498,7 +503,7 @@ pub fn main() !void {
                 try runRenderSwm(allocator, sm, render_path.?, render_seconds, subtune, sid_model orelse .mos8580);
             } else return usageError("--render needs a module file");
         },
-        .run => try runTerminal(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, start_page, start_viz, sid_model orelse .mos8580, sid_channels, sid_chan_count, subtune, grid, km, keys_path, start_help),
+        .run => try runTerminal(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, start_page, start_viz, sid_model orelse .mos8580, sid_channels, sid_chan_count, subtune, grid, km, keys_path, start_help, start_logo),
     }
 }
 
@@ -903,6 +908,7 @@ fn runShot(
     path: [:0]const u8,
     page: hud.Page,
     viz: hud.Viz,
+    logo: bool,
 ) !void {
     const frame = try movy.Frame.init(allocator, 120, 80);
     defer frame.deinit();
@@ -912,7 +918,15 @@ fn runShot(
     st.setPage(page);
     st.viz = viz;
 
-    if (page == .visualizer) {
+    if (logo) {
+        // the D U E T splash at frame N (glow accumulates like live)
+        var i: u32 = 0;
+        while (i < frames) : (i += 1) {
+            frame.beginFrame();
+            logoview.drawPixels(frame, i);
+            frame.composite();
+        }
+    } else if (page == .visualizer) {
         // headless eye-candy verification: a deterministic synthesized
         // mix + beat-pulsed channel levels stand in for the live tap
         const vs = try allocator.create(vizview.VizState);
@@ -1538,6 +1552,7 @@ fn runTerminal(
     km_in: keymap.Keymap,
     keys_path: ?[]const u8,
     start_help: bool,
+    start_logo: bool,
 ) !void {
     var km = km_in; // mutable: reload_keys re-reads the layout live
     const term = try movy.terminal.getSize();
@@ -1742,6 +1757,14 @@ fn runTerminal(
     // per SW note value (frame numbers; 0 = inactive, ~1/3 s hold)
     var jam_hold: [96]u64 = @splat(0);
 
+    // bare launch (nothing to load) = the D U E T splash over the empty
+    // pattern chrome, ~3 s; any key skips. --page logo forces it.
+    var logo_until: u64 = if (start_logo or
+        (module == null and sw_module == null and swi_pool.insts.len == 0 and proj == null))
+        logoview.LOGO_FRAMES
+    else
+        0;
+
     var next_deadline: i128 = std.time.nanoTimestamp();
     var quit = false;
     while (!quit) {
@@ -1780,6 +1803,11 @@ fn runTerminal(
                             continue;
                         },
                         else => {},
+                    }
+                    // splash: any other key dismisses it (and is consumed)
+                    if (st.frame_no < logo_until and k.event == .Press) {
+                        logo_until = 0;
+                        continue;
                     }
                     // instruments screen: Char presses are the piano first
                     if (st.page() == .instruments and k.type == .Char and
@@ -1995,9 +2023,13 @@ fn runTerminal(
             vstate.update(&st);
         }
 
-        // ---- pixels: gradient + glow accents (the viz page takes over)
+        // ---- pixels: gradient + glow accents (the viz page takes over,
+        // the splash before everything)
         frame.beginFrame();
-        if (st.page() == .visualizer) {
+        if (st.frame_no < logo_until) {
+            frame.glow_decay = vizview.GLOW_DECAY_DEFAULT;
+            logoview.drawPixels(frame, st.frame_no);
+        } else if (st.page() == .visualizer) {
             vizview.drawPixels(frame, &st, vstate);
         } else {
             // the scope viz raises the phosphor memory — put it back
@@ -2012,7 +2044,10 @@ fn runTerminal(
 
         // ---- text on top (glyph cells override their two pixels)
         canvas.clear();
-        drawPage(&canvas, &st, &km);
+        if (st.frame_no < logo_until)
+            logoview.drawText(&canvas, &st)
+        else
+            drawPage(&canvas, &st, &km);
         canvas.blitTo(screen.output_surface);
 
         // ---- dirty rows -> writer thread (drops frames instead of blocking)
