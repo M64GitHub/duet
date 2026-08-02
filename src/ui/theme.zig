@@ -61,3 +61,8 @@ pub const VIZ_SLOT = v3(0.014, 0.030, 0.075); // empty bar slot ghost
 pub const VIZ_SCOPE = v3(0.55, 0.95, 1.00); // scope beam core
 pub const VIZ_SCOPE_GLOW = v3(0.42, 0.16, 0.85); // beam phosphor (violet)
 pub const VIZ_BASELINE = v3(0.06, 0.16, 0.38); // baseline / graticule
+
+// ----------------------------- pattern-grid pulses ('g' toggles, V3)
+pub const PULSE_BEAT = v3(0.55, 0.20, 0.75); // beat thump: pink wash
+pub const PULSE_NOTE = v3(0.16, 0.45, 0.95); // PCM note flash: ice
+pub const PULSE_NOTE_SID = v3(0.85, 0.50, 0.12); // SID/SW note flash: amber

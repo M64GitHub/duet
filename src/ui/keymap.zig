@@ -33,6 +33,7 @@ pub const Action = enum {
     quit,
     grid_cycle, // co-play pattern grid: IT > UNITY > SWM
     follow_toggle,
+    pulse_toggle, // pattern grid beat/note glow pulses on/off
     pattern_next,
     pattern_prev,
     octave_down, // jam base octave
@@ -173,6 +174,7 @@ const DEFAULT_BINDINGS = [_]struct { Action, []const u8 }{
     .{ .quit, "q" },
     .{ .grid_cycle, "v" },
     .{ .follow_toggle, "f" },
+    .{ .pulse_toggle, "g" },
     .{ .pattern_next, "+,=" },
     .{ .pattern_prev, "-,_" },
     .{ .octave_down, "[,{" },
@@ -207,6 +209,7 @@ pub fn describe(a: Action) []const u8 {
         .quit => "quit",
         .grid_cycle => "grid IT>UNITY>SWM",
         .follow_toggle => "follow on/off",
+        .pulse_toggle => "grid glow pulse",
         .pattern_next => "next pattern",
         .pattern_prev => "prev pattern",
         .octave_down => "octave down",
@@ -235,6 +238,7 @@ const Raw = struct {
     quit: ?[]const u8 = null,
     grid_cycle: ?[]const u8 = null,
     follow_toggle: ?[]const u8 = null,
+    pulse_toggle: ?[]const u8 = null,
     pattern_next: ?[]const u8 = null,
     pattern_prev: ?[]const u8 = null,
     octave_down: ?[]const u8 = null,

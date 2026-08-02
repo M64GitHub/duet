@@ -136,6 +136,12 @@ pub const State = struct {
     // (hybrid; 255 = unbound) so its bars can read the right envelope
     viz: Viz = .vu,
     sid_voice_chan: [3]u8 = @splat(255),
+    // pattern-grid glow pulses ('g' toggles; main.zig feeds the
+    // envelopes each frame, every one decays — nothing accumulates)
+    pulse_on: bool = true,
+    pulse_beat: f32 = 0, // beat-row thump envelope
+    pulse_rms: f32 = 0, // master-mix RMS (scales the thump)
+    chan_flash: [67]f32 = @splat(0), // per-column note flashes (64 IT + 3 SW)
 
     pub fn page(self: *const State) Page {
         return SCREEN_MAP[self.map_y][self.map_x];
@@ -652,13 +658,48 @@ pub fn drawPixels(f: *movy.Frame, st: *const State) void {
     const visible = patternHeight(rows);
     const first = firstVisibleRow(st, visible);
     const focus = focusRow(st);
+    const cols: usize = @intCast(fw);
+    const vis = visibleChans(st, cols);
+    const cw: i32 = @intCast(@min(4 + vis * CHAN_W, cols));
     if (st.page() == .pattern and focus >= first and focus < first + visible) {
         const line = ROWS_TOP + (focus - first);
         const py: i32 = @intCast(line * 2 + 1);
-        const cols: usize = @intCast(fw);
-        const vis = visibleChans(st, cols);
-        const cw: i32 = @intCast(@min(4 + vis * CHAN_W, cols));
         f.ghline(0, py, cw, theme.CURSOR_GLOW.scale(if (st.playing) 0.14 else 0.10));
+    }
+
+    // beat-row glow pulses ('g' toggles): the grid thumps with the song.
+    // Every feed is a decaying envelope — one-shot light, never a steady
+    // accumulation, so the glow buffer cannot clamp it flat.
+    if (st.pulse_on and st.playing and st.page() == .pattern and
+        st.play_pattern == st.pattern_idx and
+        st.play_row >= first and st.play_row < first + visible)
+    {
+        const pline = ROWS_TOP + (st.play_row - first);
+        const ppy: i32 = @intCast(pline * 2 + 1);
+        // the beat thump: a pink flash over the playhead line, with a
+        // vertical body so it reads as a thump, not a tint (one-shots
+        // never accumulate, so they must outshine the steady blue line)
+        if (st.pulse_beat > 0.02) {
+            f.ghline(0, ppy, cw, theme.PULSE_BEAT.scale(st.pulse_beat * 0.90));
+            f.ghline(0, ppy - 1, cw, theme.PULSE_BEAT.scale(st.pulse_beat * 0.34));
+            f.ghline(0, ppy + 1, cw, theme.PULSE_BEAT.scale(st.pulse_beat * 0.34));
+            f.ghline(0, ppy - 2, cw, theme.PULSE_BEAT.scale(st.pulse_beat * 0.12));
+            f.ghline(0, ppy + 2, cw, theme.PULSE_BEAT.scale(st.pulse_beat * 0.12));
+        }
+        // note flashes: light lands under the columns that just fired
+        const unity_it = if (st.unityOn()) st.unityItChans() else st.used_chans;
+        var col: usize = 0;
+        while (col < vis) : (col += 1) {
+            const chan = st.chan_scroll + col;
+            if (chan >= st.chan_flash.len) break;
+            const fl = st.chan_flash[chan];
+            if (fl < 0.03) continue;
+            const sidc = st.swmView() != null or chan >= unity_it or st.isSidChan(chan);
+            const fcol = if (sidc) theme.PULSE_NOTE_SID else theme.PULSE_NOTE;
+            const fx: i32 = @intCast(4 + col * CHAN_W);
+            f.ghline(fx, ppy, @intCast(CHAN_W - 1), fcol.scale(fl * 0.85));
+            f.ghline(fx, ppy - 1, @intCast(CHAN_W - 1), fcol.scale(fl * 0.30));
+        }
     }
 
     // ambient motes over the pattern area

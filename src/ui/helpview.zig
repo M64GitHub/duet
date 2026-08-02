@@ -53,7 +53,7 @@ pub fn draw(c: *TextCanvas, st: *const hud.State, km: *const kb.Keymap) void {
     y += 1;
     c.putStr(lx, y, "VIEW", theme.chan_hdr, theme.bg);
     y += 1;
-    for ([_]kb.Action{ .grid_cycle, .follow_toggle, .pattern_next, .pattern_prev, .reload_keys, .quit }) |a| {
+    for ([_]kb.Action{ .grid_cycle, .follow_toggle, .pulse_toggle, .pattern_next, .pattern_prev, .reload_keys, .quit }) |a| {
         kv(c, lx, y, lw, km, a);
         y += 1;
     }

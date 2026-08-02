@@ -943,10 +943,18 @@ fn runShot(
             frame.composite();
         }
     } else {
+        // scripted playback: cursor trail + beat thumps + note flashes,
+        // so the 'g' pulse layer is PNG-verifiable headless too
+        st.playing = true;
         var i: u32 = 0;
         while (i < frames) : (i += 1) {
             st.frame_no = i;
-            st.cursor_row = (i / 8) % st.n_rows; // scripted cursor: shows the glow trail
+            st.cursor_row = (i / 8) % st.n_rows;
+            st.play_row = (i / 8) % st.n_rows;
+            if (st.play_row % 4 == 0 and i % 8 == 0) st.pulse_beat = 0.9;
+            st.pulse_beat *= 0.86;
+            if (i % 16 == 0) st.chan_flash[(i / 16) % 8] = 0.85;
+            for (&st.chan_flash) |*fl| fl.* *= 0.80;
             frame.beginFrame();
             hud.drawPixels(frame, &st);
             frame.composite();
@@ -1463,6 +1471,11 @@ fn insNav(st: *hud.State, k: anytype) bool {
     return true;
 }
 
+/// SID voice envelope (engine atomic) as 0..1 — pulse/flash source.
+fn envLevel(engine: *sid_eng.SidEngine, v: usize) f32 {
+    return @as(f32, @floatFromInt(engine.env_pub[@min(v, 2)].load(.monotonic))) / 255.0;
+}
+
 /// Visualizer screen: LEFT/RIGHT cycle the active visualization.
 fn vizNav(st: *hud.State, k: anytype) bool {
     const n = @typeInfo(hud.Viz).@"enum".fields.len;
@@ -1757,6 +1770,12 @@ fn runTerminal(
     // per SW note value (frame numbers; 0 = inactive, ~1/3 s hold)
     var jam_hold: [96]u64 = @splat(0);
 
+    // beat-row glow pulse state ('g' toggles the effect; envelopes are
+    // computed every frame so toggling on lands mid-song without a pop)
+    var pulse_buf: [1024]f32 = undefined; // ~11 ms RMS window off the tap
+    var prev_lvl: [67]f32 = @splat(0);
+    var prev_play_row: usize = std.math.maxInt(usize);
+
     // bare launch (nothing to load) = the D U E T splash over the empty
     // pattern chrome, ~3 s; any key skips. --page logo forces it.
     var logo_until: u64 = if (start_logo or
@@ -1902,6 +1921,10 @@ fn runTerminal(
                                 }
                             },
                             .follow_toggle => st.follow = !st.follow,
+                            .pulse_toggle => {
+                                st.pulse_on = !st.pulse_on;
+                                st.setStatus(if (st.pulse_on) "GRID PULSE ON" else "GRID PULSE OFF");
+                            },
                             .pattern_next => {
                                 st.pattern_idx = (st.pattern_idx + 1) % st.n_patterns;
                                 st.follow = false;
@@ -1985,6 +2008,46 @@ fn runTerminal(
                     st.pattern_idx = st.swm_ptns[0];
                     syncPattern(&st);
                 }
+            }
+        }
+
+        // ---- beat-row glow pulses: decaying envelopes for hud.drawPixels
+        {
+            audio.tap.master.copyLatest(&pulse_buf);
+            var sqsum: f32 = 0;
+            for (pulse_buf) |smp| sqsum += smp * smp;
+            st.pulse_rms = @sqrt(sqsum / @as(f32, @floatFromInt(pulse_buf.len)));
+            // the thump: every 4th row crossing, scaled by what you HEAR
+            if (st.playing and st.play_row != prev_play_row) {
+                prev_play_row = st.play_row;
+                if (st.play_row % 4 == 0)
+                    st.pulse_beat = @min(0.45 + st.pulse_rms * 3.0, 1.0);
+            }
+            st.pulse_beat *= 0.86;
+            // per-column note flashes: an upward level jump = a trigger
+            const unity_it = if (st.unityOn()) st.unityItChans() else st.used_chans;
+            for (0..@min(st.used_chans, st.chan_flash.len)) |c| {
+                var lvl: f32 = 0;
+                if (st.playing) {
+                    if (st.swmView() != null) {
+                        lvl = envLevel(engine, @min(c, 2));
+                    } else if (c >= unity_it) {
+                        lvl = envLevel(engine, c - unity_it);
+                    } else if (st.isSidChan(c)) {
+                        for (st.sid_voice_chan, 0..) |chv, v| {
+                            if (chv == c) {
+                                lvl = envLevel(engine, v);
+                                break;
+                            }
+                        }
+                    } else if (player_inst) |p| {
+                        lvl = @as(f32, @floatFromInt(p.vu_levels[c].load(.monotonic))) / 255.0;
+                    }
+                }
+                if (lvl > prev_lvl[c] + 0.10)
+                    st.chan_flash[c] = @max(st.chan_flash[c], @min(0.35 + lvl, 1.0));
+                prev_lvl[c] = lvl;
+                st.chan_flash[c] *= 0.80;
             }
         }
 
