@@ -56,6 +56,13 @@ pub fn pageTitle(p: Page) []const u8 {
     };
 }
 
+/// Pattern-grid glow pulse mode ('g' cycles): FULL = the beat thump
+/// spans every column (the IT clock crossing SW tracks, same language
+/// as the playhead's dim echo bar); CLIPPED = the thump stops at the
+/// IT block, so on the unity grid the SW columns only ever light at
+/// their own transport rows; OFF = no pulses.
+pub const Pulse = enum { full, clipped, off };
+
 /// The visualizer screen's modes; LEFT/RIGHT cycle them there.
 pub const Viz = enum {
     vu,
@@ -136,9 +143,9 @@ pub const State = struct {
     // (hybrid; 255 = unbound) so its bars can read the right envelope
     viz: Viz = .vu,
     sid_voice_chan: [3]u8 = @splat(255),
-    // pattern-grid glow pulses ('g' toggles; main.zig feeds the
+    // pattern-grid glow pulses ('g' cycles the mode; main.zig feeds the
     // envelopes each frame, every one decays — nothing accumulates)
-    pulse_on: bool = true,
+    pulse: Pulse = .full,
     pulse_beat: f32 = 0, // beat-row thump envelope
     pulse_rms: f32 = 0, // master-mix RMS (scales the thump)
     chan_flash: [67]f32 = @splat(0), // per-column note flashes (64 IT + 3 SW)
@@ -670,21 +677,27 @@ pub fn drawPixels(f: *movy.Frame, st: *const State) void {
     // beat-row glow pulses ('g' toggles): the grid thumps with the song.
     // Every feed is a decaying envelope — one-shot light, never a steady
     // accumulation, so the glow buffer cannot clamp it flat.
-    if (st.pulse_on and st.playing and st.page() == .pattern and
+    if (st.pulse != .off and st.playing and st.page() == .pattern and
         st.play_pattern == st.pattern_idx)
     {
         // the beat thump: a pink flash over the playhead line, with a
         // vertical body so it reads as a thump, not a tint (one-shots
-        // never accumulate, so they must outshine the steady blue line)
+        // never accumulate, so they must outshine the steady blue line).
+        // CLIPPED mode stops it at the IT block on the unity grid (the
+        // 4px row-label margin always thumps — it is the IT row axis).
         if (st.pulse_beat > 0.02 and
             st.play_row >= first and st.play_row < first + visible)
         {
+            const tw: i32 = if (st.pulse == .clipped and st.unityOn()) blk: {
+                const it_cols = @min(vis, st.unityItChans() -| st.chan_scroll);
+                break :blk @intCast(@min(4 + it_cols * CHAN_W, cols));
+            } else cw;
             const ppy: i32 = @intCast((ROWS_TOP + (st.play_row - first)) * 2 + 1);
-            f.ghline(0, ppy, cw, theme.PULSE_BEAT.scale(st.pulse_beat * 0.90));
-            f.ghline(0, ppy - 1, cw, theme.PULSE_BEAT.scale(st.pulse_beat * 0.34));
-            f.ghline(0, ppy + 1, cw, theme.PULSE_BEAT.scale(st.pulse_beat * 0.34));
-            f.ghline(0, ppy - 2, cw, theme.PULSE_BEAT.scale(st.pulse_beat * 0.12));
-            f.ghline(0, ppy + 2, cw, theme.PULSE_BEAT.scale(st.pulse_beat * 0.12));
+            f.ghline(0, ppy, tw, theme.PULSE_BEAT.scale(st.pulse_beat * 0.90));
+            f.ghline(0, ppy - 1, tw, theme.PULSE_BEAT.scale(st.pulse_beat * 0.34));
+            f.ghline(0, ppy + 1, tw, theme.PULSE_BEAT.scale(st.pulse_beat * 0.34));
+            f.ghline(0, ppy - 2, tw, theme.PULSE_BEAT.scale(st.pulse_beat * 0.12));
+            f.ghline(0, ppy + 2, tw, theme.PULSE_BEAT.scale(st.pulse_beat * 0.12));
         }
         // note flashes land at each column's OWN transport row: IT
         // channels follow the IT playhead, SW tracks their per-track

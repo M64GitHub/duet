@@ -1922,8 +1922,16 @@ fn runTerminal(
                             },
                             .follow_toggle => st.follow = !st.follow,
                             .pulse_toggle => {
-                                st.pulse_on = !st.pulse_on;
-                                st.setStatus(if (st.pulse_on) "GRID PULSE ON" else "GRID PULSE OFF");
+                                st.pulse = switch (st.pulse) {
+                                    .full => .clipped,
+                                    .clipped => .off,
+                                    .off => .full,
+                                };
+                                st.setStatus(switch (st.pulse) {
+                                    .full => "GRID PULSE FULL",
+                                    .clipped => "GRID PULSE CLIPPED",
+                                    .off => "GRID PULSE OFF",
+                                });
                             },
                             .pattern_next => {
                                 st.pattern_idx = (st.pattern_idx + 1) % st.n_patterns;
