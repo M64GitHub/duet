@@ -242,7 +242,7 @@ pub fn drawHeader(c: *TextCanvas, st: *const State) void {
         .instruments => ":: INSTRUMENTS // IT + SID-WIZARD",
         .volfx => ":: VOLUME & FX",
     };
-    c.putStr(14, 0, tagline, theme.text_dim, theme.header_bg);
+    c.putStr(11, 0, tagline, theme.text_dim, theme.header_bg);
     // transient status (keymap reload etc.) wins the right side
     if (st.status()) |msg| {
         if (msg.len + 1 < w)
@@ -385,13 +385,44 @@ fn drawPatternRow(c: *TextCanvas, st: *const State, y: usize, row: usize, vis: u
         theme.rownum_beat
     else
         theme.rownum;
-    const lbg = if (on_playhead) theme.playhead_bg else theme.bg;
+    // label margin joins the full-row bars (playhead > cursor row > beat)
+    const lbg = if (on_playhead)
+        theme.playhead_bg
+    else if (row == st.cursor_row)
+        theme.cursor_row_bg
+    else if (row % 4 == 0)
+        theme.row_beat_bg
+    else
+        theme.bg;
+    if (!std.meta.eql(lbg, theme.bg)) c.putRepeat(0, y, 4, ' ', theme.text, lbg);
     c.putStr(1, y, label, lcol, lbg);
 
     var col: usize = 0;
     while (col < vis) : (col += 1) {
         drawCell(c, st, 4 + col * CHAN_W, y, row, st.chan_scroll + col, on_playhead);
     }
+}
+
+/// Background for a cell's row context: playhead > cursor-row bar >
+/// every-4th-row beat lift. `ph_sid` greens the playhead and `bar_sid`
+/// grays the cursor bar for cells on SID voices; the pure SWM grid keeps
+/// the blue bar (whole grid is one SID song, nothing to contrast against)
+/// but green playheads.
+fn rowCtxBg(st: *const State, row: usize, ph: bool, ph_sid: bool, bar_sid: bool) Rgb {
+    if (ph) return if (ph_sid) theme.playhead_sid_bg else theme.playhead_bg;
+    if (row == st.cursor_row)
+        return if (bar_sid) theme.cursor_row_bg_sid else theme.cursor_row_bg;
+    if (row % 4 == 0) return theme.row_beat_bg;
+    return theme.bg;
+}
+
+/// Fill the cell block (plus its trailing gap column, which takes the row
+/// context so the bars run continuous) when anything highlights this cell;
+/// plain cells stay transparent so the pixel motes/glow show through.
+fn paintCellBg(c: *TextCanvas, x: usize, y: usize, block: Rgb, ctx: Rgb) void {
+    if (std.meta.eql(block, theme.bg) and std.meta.eql(ctx, theme.bg)) return;
+    c.putRepeat(x, y, CHAN_W - 1, ' ', theme.cursor_fg, block);
+    c.put(x + CHAN_W - 1, y, ' ', theme.cursor_fg, ctx);
 }
 
 fn drawCell(
@@ -413,24 +444,38 @@ fn drawCell(
     if (st.unityOn() and chan >= st.unityItChans()) {
         const track = chan - st.unityItChans();
         const sw_ph = st.playing and track < 3 and row == st.swm_rows[track];
-        const bg = if (cur) bg_cur else if (sw_ph) theme.playhead_bg else theme.bg;
-        if (cur or sw_ph) c.putRepeat(x, y, CHAN_W - 1, ' ', theme.cursor_fg, bg);
+        // the IT clock crossing the SW tracks: dim echo bar, so the
+        // playhead runs continuous instead of breaking into glow slivers
+        const ctx = if (!sw_ph and on_playhead)
+            theme.playhead_echo_bg
+        else
+            rowCtxBg(st, row, sw_ph, true, true);
+        const bg = if (cur) bg_cur else ctx;
+        paintCellBg(c, x, y, bg, ctx);
         if (st.swm) |sm| drawSwmCell(c, st, sm, x, y, row, track, bg, cur);
         return;
     }
 
     if (st.swmView()) |sm| {
         // pure SWM grid: per-track playheads too (tracks may run at
-        // their own tempos — SW's tracks are independent)
+        // their own tempos — SW's tracks are independent); play_row
+        // mirrors track 0 here, and that reference line echoes dimly
+        // across drifted tracks (same anti-sliver rule as unity)
         const sw_ph = st.playing and chan < 3 and row == st.swm_rows[chan];
-        const bg = if (cur) bg_cur else if (sw_ph) theme.playhead_bg else theme.bg;
-        if (cur or sw_ph) c.putRepeat(x, y, CHAN_W - 1, ' ', theme.cursor_fg, bg);
+        const ctx = if (!sw_ph and on_playhead)
+            theme.playhead_echo_bg
+        else
+            rowCtxBg(st, row, sw_ph, true, false);
+        const bg = if (cur) bg_cur else ctx;
+        paintCellBg(c, x, y, bg, ctx);
         drawSwmCell(c, st, sm, x, y, row, chan, bg, cur);
         return;
     }
 
-    const bg = if (cur) bg_cur else if (on_playhead) theme.playhead_bg else theme.bg;
-    if (cur or on_playhead) c.putRepeat(x, y, CHAN_W - 1, ' ', theme.cursor_fg, bg);
+    const sid = st.isSidChan(chan);
+    const ctx = rowCtxBg(st, row, on_playhead, sid, sid);
+    const bg = if (cur) bg_cur else ctx;
+    paintCellBg(c, x, y, bg, ctx);
 
     if (st.module) |m| {
         if (st.pattern_idx < m.patterns.len) {
@@ -450,13 +495,18 @@ fn drawCell(
                     ib[1] = '0' + v % 10;
                     ins = &ib;
                 }
-                const vol: []const u8 = if (cell.volcmd != .none)
-                    itf.volText(cell.volcmd, cell.volparam, &vb)
-                else
-                    "";
+                var vol: []const u8 = "";
+                if (cell.volcmd != .none) {
+                    vol = itf.volText(cell.volcmd, cell.volparam, &vb);
+                    if (cell.volcmd == .vol) vb[0] = ' '; // 'v' is the default — digits only
+                }
                 const fx: []const u8 =
                     if (cell.fx != 0) itf.fxText(cell.fx, cell.fxparam, &fb) else "";
-                drawPiece(c, x, y, note, 3, if (cur) theme.cursor_fg else theme.note_col, bg, cur);
+                const nc = if (cur) theme.cursor_fg else switch (cell.note) {
+                    itf.NOTE_OFF, itf.NOTE_CUT, itf.NOTE_FADE => theme.pink_dim,
+                    else => theme.note_col,
+                };
+                drawPiece(c, x, y, note, 3, nc, bg, cur);
                 drawPiece(c, x + 4, y, ins, 2, if (cur) theme.cursor_fg else theme.ins_col, bg, cur);
                 drawPiece(c, x + 7, y, vol, 3, if (cur) theme.cursor_fg else theme.vol_col, bg, cur);
                 drawPiece(c, x + 11, y, fx, 3, if (cur) theme.cursor_fg else theme.fx_col, bg, cur);
@@ -480,17 +530,17 @@ fn drawCell(
         0 => if (r % 4 == 0) {
             note = "C-2";
             ins = "01";
-            vol = "v64";
+            vol = " 64";
         },
         1 => if (r % 8 == 6) {
             note = "A#3";
             ins = "02";
-            vol = "v52";
+            vol = " 52";
         },
         2 => if (r % 8 == 2) {
             note = "F-4";
             ins = "03";
-            vol = "v40";
+            vol = " 40";
             fx = "J03";
         },
         3 => if (r % 16 == 12) {
@@ -501,7 +551,7 @@ fn drawCell(
         else => if ((r + chan * 3) % 16 == 0) {
             note = "C-5";
             ins = "05";
-            vol = "v32";
+            vol = " 32";
         },
     }
     drawPiece(c, x, y, note, 3, if (cur) theme.cursor_fg else theme.note_col, bg, cur);
@@ -552,7 +602,7 @@ fn drawSwmCell(
         if (cv.ins != 0) {
             if (cv.ins == 0x3F) {
                 insx = "L=";
-                ins_col = theme.accent_hot;
+                ins_col = theme.accent_pink;
             } else {
                 insx = std.fmt.bufPrint(&ib, "{X:0>2}", .{cv.ins}) catch "";
                 if (cv.ins >= 0x40) ins_col = theme.fx_col; // small-FX
@@ -565,7 +615,7 @@ fn drawSwmCell(
                 std.fmt.bufPrint(&fb, "{X:0>2}", .{cv.fx}) catch "";
         }
     }
-    const nc = if (cur) theme.cursor_fg else if (std.mem.eql(u8, note, "===")) theme.text_dim else theme.note_col;
+    const nc = if (cur) theme.cursor_fg else if (std.mem.eql(u8, note, "===")) theme.pink_dim else theme.note_col;
     drawPiece(c, x, y, note, 3, nc, bg, cur);
     drawPiece(c, x + 4, y, insx, 2, if (cur) theme.cursor_fg else ins_col, bg, cur);
     drawPiece(c, x + 7, y, fx, 4, if (cur) theme.cursor_fg else theme.fx_col, bg, cur);

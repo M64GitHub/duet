@@ -19,6 +19,8 @@ pub const text_dim = Rgb{ .r = 88, .g = 126, .b = 180 };
 pub const text_bright = Rgb{ .r = 236, .g = 246, .b = 255 };
 pub const accent = Rgb{ .r = 86, .g = 168, .b = 255 };
 pub const accent_hot = Rgb{ .r = 150, .g = 224, .b = 255 };
+pub const accent_pink = Rgb{ .r = 224, .g = 128, .b = 255 }; // special markers (SW legato "L=")
+pub const pink_dim = Rgb{ .r = 158, .g = 98, .b = 192 }; // special note values (===/^^^/~~~)
 pub const sep = Rgb{ .r = 46, .g = 90, .b = 148 };
 
 // pattern cell classes
@@ -34,6 +36,11 @@ pub const cursor_bg = Rgb{ .r = 188, .g = 226, .b = 255 };
 pub const cursor_bg_blink = Rgb{ .r = 96, .g = 140, .b = 190 };
 pub const cursor_fg = Rgb{ .r = 4, .g = 12, .b = 28 };
 pub const playhead_bg = Rgb{ .r = 10, .g = 28, .b = 58 };
+pub const playhead_sid_bg = Rgb{ .r = 7, .g = 38, .b = 40 }; // SID playhead: teal-green twin
+pub const playhead_echo_bg = Rgb{ .r = 10, .g = 22, .b = 44 }; // IT clock crossing SW tracks: dim blue echo
+pub const cursor_row_bg = Rgb{ .r = 13, .g = 32, .b = 66 }; // full-row bar under the edit cursor
+pub const cursor_row_bg_sid = Rgb{ .r = 17, .g = 23, .b = 36 }; // ...dimmed/grayed over SID channels
+pub const row_beat_bg = Rgb{ .r = 9, .g = 15, .b = 28 }; // every 4th row, faint lift
 pub const chan_hdr = Rgb{ .r = 70, .g = 110, .b = 170 };
 pub const sid_hdr = Rgb{ .r = 255, .g = 196, .b = 96 }; // SID channel badge (warm amber vs the blue PCM scheme)
 

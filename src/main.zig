@@ -1296,7 +1296,8 @@ fn patternNav(st: *hud.State, k: anytype) bool {
     return true;
 }
 
-/// Song-screen order-list cursor; Enter shows that order's pattern.
+/// Song-screen order-list cursor; Enter jumps to that order's pattern
+/// on the pattern screen.
 fn songNav(st: *hud.State, k: anytype, module: ?*const itf.Module) bool {
     const m = module orelse return false;
     const total = m.orders.len;
@@ -1315,7 +1316,9 @@ fn songNav(st: *hud.State, k: anytype, module: ?*const itf.Module) bool {
             if (o < m.patterns.len) {
                 st.pattern_idx = o;
                 st.follow = false;
+                st.cursor_row = 0;
                 syncPattern(st);
+                st.setPage(.pattern); // land in the editor, top of pattern
             }
         },
         else => return false,
