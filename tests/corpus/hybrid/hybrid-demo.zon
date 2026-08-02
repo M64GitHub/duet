@@ -1,4 +1,4 @@
-// sid-movy project (v0) — run it:  sid-movy tests/corpus/hybrid/hybrid-demo.zon
+// duetracker project (v0) — run it:  duetracker tests/corpus/hybrid/hybrid-demo.zon
 .{
     .version = 1,
     .name = "M7 Hybrid Demo",

@@ -1,4 +1,4 @@
-// sid-movy project (v0) — a SWM-only project: the SID source is the
+// duetracker project (v0) — a SWM-only project: the SID source is the
 // song itself, its instrument bank shows as W## on the TAB page.
 .{
     .version = 1,

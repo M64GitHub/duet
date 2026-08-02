@@ -51,7 +51,7 @@ pub fn build(b: *std.Build) void {
     });
 
     const exe = b.addExecutable(.{
-        .name = "sid-movy",
+        .name = "duetracker",
         .root_module = exe_mod,
     });
     // movy compiles its own lodepng (C) into the module; miniaudio needs libc too.
@@ -80,7 +80,7 @@ pub fn build(b: *std.Build) void {
     const run_cmd = b.addRunArtifact(exe);
     run_cmd.step.dependOn(b.getInstallStep());
     if (b.args) |args| run_cmd.addArgs(args);
-    b.step("run", "Run sid-movy").dependOn(&run_cmd.step);
+    b.step("run", "Run duetracker").dependOn(&run_cmd.step);
 
     // loader tests run against tests/corpus/, so cwd must be the project root
     const test_step = b.step("test", "Run IT + SWI tests over the corpus");

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Diff sid-movy's SWM register trace against the cRSID reference trace.
+"""Diff duetracker's SWM register trace against the cRSID reference trace.
 
 ours: binary records [u32le call][u8 reg][u8 val]  (--swm-trace)
 ref:  text lines "sample reg_hex val_hex"          (REGTRACE= sidrender)

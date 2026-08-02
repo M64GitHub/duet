@@ -91,8 +91,8 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     // ---- right pane: detail -----------------------------------------
     if (total == 0) {
         c.putStr(DETAIL_X, 5, "no instruments loaded", theme.text_dim, theme.bg);
-        c.putStr(DETAIL_X, 7, "load .swi files:  sid-movy song.it bass.swi lead.swi", theme.text, theme.bg);
-        c.putStr(DETAIL_X, 8, "or a directory :  sid-movy --swi-dir path/to/instruments", theme.text, theme.bg);
+        c.putStr(DETAIL_X, 7, "load .swi files:  duetracker song.it bass.swi lead.swi", theme.text, theme.bg);
+        c.putStr(DETAIL_X, 8, "or a directory :  duetracker --swi-dir path/to/instruments", theme.text, theme.bg);
     } else if (st.ins_sel < it_ins) {
         drawItDetail(c, st, st.ins_sel);
     } else if (st.ins_sel < it_ins + it_smp) {

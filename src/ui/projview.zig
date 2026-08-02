@@ -28,7 +28,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         c.putStr(X, 11, "      .swi = .{ \"bass.swi\", \"lead.swi\" },   // or: .swm = \"song.swm\"", theme.text_dim, theme.bg);
         c.putStr(X, 12, "      .sid_channels = .{ 4, 5 },", theme.text_dim, theme.bg);
         c.putStr(X, 13, "  }", theme.text_dim, theme.bg);
-        c.putStr(X, 15, "run it:  sid-movy song.zon", theme.text, theme.bg);
+        c.putStr(X, 15, "run it:  duetracker song.zon", theme.text, theme.bg);
         footer(c);
         return;
     };

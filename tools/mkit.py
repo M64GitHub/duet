@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """mkit — minimal Impulse Tracker writer for authoring test/demo songs.
 
-sid-movy has a loader but no editor yet (that's M8); corpus songs that
+duetracker has a loader but no editor yet (that's M8); corpus songs that
 need exact, reproducible content are generated here. Sample-mode IT only
 (no instrument headers), uncompressed 8-bit PCM, full-mask pattern
 packing (no RLE compression — loaders must accept it, ITTECH allows it).
@@ -231,7 +231,7 @@ def hybrid_demo(path):
     """The M7 demo: PCM drums on channels 1-3, SID on channels 4-6.
 
     Play with:
-      sid-movy --sid-channels 4,5,6 hybrid-demo.it \
+      duetracker --sid-channels 4,5,6 hybrid-demo.it \
           bass-funkfil.swi brass-synth.swi bell-glassy.swi
     (SID ins column = 1-based index into the loaded .swi pool.)
     """
@@ -288,7 +288,7 @@ def co_demo(path):
     player call, so both songs share the same row grid — 32-row
     patterns, beat = 4 rows, and the backbeat lands on the congas.
 
-      sid-movy tests/corpus/coplay/co-demo.zon
+      duetracker tests/corpus/coplay/co-demo.zon
     """
     # mixvol 112: the drums sit next to a full-level 3-voice SID tune
     s = Song("m8 co-play drums", speed=6, tempo=125, mixvol=112)

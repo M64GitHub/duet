@@ -1,7 +1,8 @@
 .{
-    .name = .sid_movy,
+    .name = .duetracker,
     .version = "0.1.0",
-    .fingerprint = 0xaa8ee15124bda375,
+    // renamed from sid_movy: same random id (low half), new name checksum
+    .fingerprint = 0x28b611e824bda375,
     .minimum_zig_version = "0.15.2",
     .dependencies = .{
         // Local co-development: movy lives next door and its edits flow in live.

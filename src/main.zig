@@ -1,17 +1,17 @@
-//! sid-movy — Impulse Tracker × SID terminal tracker.
+//! duetracker (DUET) — the Impulse Tracker × SID duo terminal tracker.
 //!
 //! Usage:
-//!   sid-movy song.it              interactive (kitty-class terminal)
-//!   sid-movy --sid-channels 4,5,6 song.it a.swi b.swi c.swi
+//!   duetracker song.it              interactive (kitty-class terminal)
+//!   duetracker --sid-channels 4,5,6 song.it a.swi b.swi c.swi
 //!                                 M7 hybrid: those pattern channels play
 //!                                 SID voices; ins column = .swi pool 1-based
-//!   sid-movy song.swm             SID-Wizard song playback
-//!   sid-movy --render out.wav …   headless render (any of the above)
-//!   sid-movy --dump song.it       module info -> stdout
-//!   sid-movy --dump-pat N song.it pattern N as text -> stdout
-//!   sid-movy --dump-screen [song.it]   headless: text layer -> stdout
-//!   sid-movy --shot N out.png     headless: pixel/glow layer -> PNG
-//!   sid-movy --audio-test         init audio device, report callback stats
+//!   duetracker song.swm             SID-Wizard song playback
+//!   duetracker --render out.wav …   headless render (any of the above)
+//!   duetracker --dump song.it       module info -> stdout
+//!   duetracker --dump-pat N song.it pattern N as text -> stdout
+//!   duetracker --dump-screen [song.it]   headless: text layer -> stdout
+//!   duetracker --shot N out.png     headless: pixel/glow layer -> PNG
+//!   duetracker --audio-test         init audio device, report callback stats
 //!
 //! Full mode list + oracle workflow: CLAUDE.md / docs/DESIGN.md.
 
@@ -398,14 +398,14 @@ pub fn main() !void {
 
     const proj_ptr: ?*const project.Project = if (proj) |*p| p else null;
 
-    // key layout: --keys wins; else ~/.config/sid-movy/keys.zon; else the
+    // key layout: --keys wins; else ~/.config/duetracker/keys.zon; else the
     // built-in SID-Wizard layout. A broken file falls back loudly, but the
     // path is kept so reload_keys (F12) can pick up the fix live.
     var keys_path_buf: [std.fs.max_path_bytes]u8 = undefined;
     var keys_path: ?[]const u8 = keys_path_arg;
     if (keys_path == null) default_cfg: {
         const home = std.posix.getenv("HOME") orelse break :default_cfg;
-        const p = std.fmt.bufPrint(&keys_path_buf, "{s}/.config/sid-movy/keys.zon", .{home}) catch
+        const p = std.fmt.bufPrint(&keys_path_buf, "{s}/.config/duetracker/keys.zon", .{home}) catch
             break :default_cfg;
         std.fs.cwd().access(p, .{}) catch break :default_cfg;
         keys_path = p;
@@ -865,8 +865,8 @@ fn runSwmTrace(
 
 fn usageError(what: []const u8) void {
     std.debug.print(
-        "sid-movy: bad/missing argument: {s}\n" ++
-            "usage: sid-movy [song.it] [--dump | --dump-pat N | --dump-screen | " ++
+        "duetracker: bad/missing argument: {s}\n" ++
+            "usage: duetracker [song.it] [--dump | --dump-pat N | --dump-screen | " ++
             "--shot N out.png | --audio-test]\n",
         .{what},
     );
@@ -1428,7 +1428,7 @@ fn runTerminal(
     const term = try movy.terminal.getSize();
     if (term.width < MIN_COLS or term.height < MIN_ROWS) {
         std.debug.print(
-            "sid-movy needs at least {d}x{d} cells (yours is {d}x{d}).\n",
+            "duetracker needs at least {d}x{d} cells (yours is {d}x{d}).\n",
             .{ MIN_COLS, MIN_ROWS, term.width, term.height },
         );
         return;

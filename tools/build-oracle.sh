@@ -36,7 +36,7 @@ import sys
 p = sys.argv[1]
 s = open(p).read()
 hook = '''
-/* --- sid-movy oracle: optional SID register write trace ------------- */
+/* --- duetracker oracle: optional SID register write trace ------------- */
 #include <stdio.h>
 FILE* g_regtrace_file = 0;
 long long g_regtrace_sample = 0;
@@ -60,7 +60,7 @@ s = s.replace(
 # flag along the path. (tools/dis6502.py finds the PCs to probe.)
 probe = '''
  PrevPC = cRSID_C64.CPU.PC;
- { /* sid-movy oracle: C-flag probe at a given PC (env CPROBE=hex) */
+ { /* duetracker oracle: C-flag probe at a given PC (env CPROBE=hex) */
   static int probe_pc = -2;
   if (probe_pc == -2) { const char* e = getenv("CPROBE"); probe_pc = e ? (int)strtol(e, 0, 16) : -1; }
   if ((int)cRSID_C64.CPU.PC == probe_pc && g_regtrace_file)
@@ -71,8 +71,8 @@ probe = '''
 '''
 old = " PrevPC = cRSID_C64.CPU.PC;    //if (cRSID_C64.CPU.PC==cRSID.InitAddress)"
 s = s.replace(old, probe + "    //if (cRSID_C64.CPU.PC==cRSID.InitAddress)")
-s = s.replace('/* --- sid-movy oracle: optional SID register write trace ------------- */\n#include <stdio.h>',
-              '/* --- sid-movy oracle: optional SID register write trace ------------- */\n#include <stdio.h>\n#include <stdlib.h>')
+s = s.replace('/* --- duetracker oracle: optional SID register write trace ------------- */\n#include <stdio.h>',
+              '/* --- duetracker oracle: optional SID register write trace ------------- */\n#include <stdio.h>\n#include <stdlib.h>')
 open(p, 'w').write(s)
 PYEOF
 

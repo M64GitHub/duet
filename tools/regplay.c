@@ -1,4 +1,4 @@
-/* regplay — replay a sid-movy --swm-trace register stream through
+/* regplay — replay a duetracker --swm-trace register stream through
  * libcRSID's SID chip (no CPU) and render WAV. The same-emulator half of
  * the M6b control experiment: regplay(trace) vs sidrender(.sid) puts
  * cRSID on BOTH sides, so any difference is the transport's, not the

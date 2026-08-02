@@ -3,7 +3,7 @@
 //! Like a color theme, the layout is swappable: a small ZON file binds
 //! actions to keys, overlaying the built-in default (SID-Wizard
 //! transport: F1 play, F2 follow-play, F3 pattern play, F4 stop —
-//! m64's home layout). `--keys file.zon` or ~/.config/sid-movy/keys.zon
+//! m64's home layout). `--keys file.zon` or ~/.config/duetracker/keys.zon
 //! loads one; the reload_keys action (default F12) re-reads it live.
 //! docs/keymaps/ ships examples (impulse.zon = IT-flavored F5-F8).
 //!

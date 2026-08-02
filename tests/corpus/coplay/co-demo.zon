@@ -1,5 +1,5 @@
-// sid-movy project (v0) — M8 co-playback: IT + SWM playing TOGETHER.
-// Run it:  sid-movy tests/corpus/coplay/co-demo.zon
+// duetracker project (v0) — M8 co-playback: IT + SWM playing TOGETHER.
+// Run it:  duetracker tests/corpus/coplay/co-demo.zon
 .{
     .version = 1,
     .name = "M8 Co-Play Demo",
