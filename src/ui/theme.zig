@@ -55,7 +55,6 @@ pub const MOTE = v3(0.05, 0.20, 0.42);
 pub const VIZ_BAR_LO = v3(0.014, 0.065, 0.38); // bar base: deep blue
 pub const VIZ_BAR_HI = v3(0.88, 0.42, 1.00); // bar tip: the DUET pink
 pub const VIZ_TIP = v3(1.00, 0.68, 1.00); // hot 1px tip highlight
-pub const VIZ_TIP_SID = v3(1.00, 0.72, 0.30); // SID/SW bar tip: amber twin
 pub const VIZ_PEAK = v3(0.62, 0.86, 1.00); // falling peak caps (ice)
 pub const VIZ_SLOT = v3(0.014, 0.030, 0.075); // empty bar slot ghost
 pub const VIZ_SCOPE = v3(0.55, 0.95, 1.00); // scope beam core

@@ -311,9 +311,23 @@ fn background(f: *movy.Frame, st: *const hud.State, vs: *VizState) void {
     f.ghline(0, fh - 4, fw, theme.GLOW_STRIP.scale(0.03));
 }
 
-/// One gradient bar: dark slot ghost, blue->pink fill, hot tip with
-/// glow (the glow buffer's decay turns motion into smears), a glow-only
-/// floor reflection, and the falling peak cap.
+/// The bars' vertical color ramp: deep blue -> electric violet -> DUET
+/// pink as smooth per-channel power curves — saturated the whole way
+/// (a straight RGB lerp crossed a muddy desaturated middle; power
+/// curves ride the hue ridge, the plasma lesson applied to the bars).
+fn barRamp(q: f32) V3 {
+    return v3(
+        0.90 * std.math.pow(f32, q, 1.9),
+        0.05 + 0.38 * std.math.pow(f32, q, 3.5),
+        0.30 + 0.70 * std.math.pow(f32, q, 0.75),
+    );
+}
+
+/// One gradient bar: dark slot ghost, ramped fill with soft edges, hot
+/// pink tip with glow (the buffer's decay smears motion), a glow-only
+/// floor reflection, and the falling peak cap. The whole slot is
+/// scanline-exempt (slrect) so the gradient renders clean, not striped
+/// — the CRT stripes stay on the backdrop around it.
 fn drawBarColumn(
     f: *movy.Frame,
     x: i32,
@@ -322,22 +336,24 @@ fn drawBarColumn(
     hmax: i32,
     level: f32,
     peak: f32,
-    sid: bool,
 ) void {
     const hf: f32 = @floatFromInt(hmax);
     f.rect(x, base - hmax, bw, hmax, theme.VIZ_SLOT);
+    f.slrect(x, base - hmax, bw, hmax + 4); // + the reflection zone
 
     const hpx: i32 = @intFromFloat(std.math.clamp(level, 0.0, 1.0) * hf);
     if (hpx > 0) {
         var i: i32 = 0;
         while (i < hpx) : (i += 1) {
-            const tt = @as(f32, @floatFromInt(i)) / hf;
-            const col = theme.VIZ_BAR_LO.lerp(theme.VIZ_BAR_HI, std.math.pow(f32, tt, 0.85));
+            const col = barRamp(@as(f32, @floatFromInt(i)) / hf);
             f.hline(x, base - 1 - i, bw, col);
+            if (bw >= 4) { // soft rounded edges instead of hard slabs
+                f.px(x, base - 1 - i, col.scale(0.70));
+                f.px(x + bw - 1, base - 1 - i, col.scale(0.70));
+            }
         }
-        f.hline(x, base - hpx, bw, if (sid) theme.VIZ_TIP_SID else theme.VIZ_TIP);
-        const gtip = if (sid) theme.VIZ_TIP_SID else theme.VIZ_BAR_HI;
-        f.grect(x, base - hpx, bw, 1, gtip.scale(0.08 + 0.30 * level));
+        f.hline(x, base - hpx, bw, theme.VIZ_TIP);
+        f.grect(x, base - hpx, bw, 1, theme.VIZ_BAR_HI.scale(0.08 + 0.30 * level));
         // floor reflection, glow only
         var r: i32 = 0;
         while (r < 3 and r < hpx) : (r += 1) {
@@ -374,16 +390,14 @@ fn drawVu(f: *movy.Frame, st: *const hud.State, vs: *VizState) void {
 
     for (0..lay.n) |i| {
         const x = lay.x0 + @as(i32, @intCast(i)) * (lay.bw + lay.gap);
-        drawBarColumn(f, x, lay.bw, base, hmax, vs.bars[i], vs.bar_peak[i], barIsSid(st, i, bc.n_it));
+        drawBarColumn(f, x, lay.bw, base, hmax, vs.bars[i], vs.bar_peak[i]);
     }
 
     // master stereo pair, right block
     for (0..2) |k| {
         const x = lay.mx + @as(i32, @intCast(k)) * (lay.mw + 2);
-        drawBarColumn(f, x, lay.mw, base, hmax, vs.vu[k], vs.vu_peak[k], false);
+        drawBarColumn(f, x, lay.mw, base, hmax, vs.vu[k], vs.vu_peak[k]);
     }
-
-    drawBaseline(f, base, vs.rms_smooth);
 }
 
 fn drawSpectrum(f: *movy.Frame, vs: *VizState) void {
@@ -394,9 +408,8 @@ fn drawSpectrum(f: *movy.Frame, vs: *VizState) void {
 
     for (0..@min(lay.n, N_SPEC)) |i| {
         const x = lay.x0 + @as(i32, @intCast(i)) * (lay.bw + lay.gap);
-        drawBarColumn(f, x, lay.bw, base, hmax, vs.spec[i], vs.spec_peak[i], false);
+        drawBarColumn(f, x, lay.bw, base, hmax, vs.spec[i], vs.spec_peak[i]);
     }
-    drawBaseline(f, base, vs.rms_smooth);
 }
 
 fn drawScope(f: *movy.Frame, vs: *VizState) void {
