@@ -499,7 +499,12 @@ fn drawPlasma(f: *movy.Frame, vs: *VizState) void {
             // the palette's own curves shape the floor/hotspot balance
             const p = (v + 4.0) / 8.0;
             f.px(x, y, plasmaPal(p).scale(drive));
-            if (p > 0.96) f.gpx(x, y, theme.VIZ_BAR_HI.scale(0.05));
+            // whisper of glow at the utmost peaks only. Glow steadies at
+            // scale/(1-glow_decay) — anything generous piles into a blob
+            // that CLAMPS the composite: a flat pink plateau stamped over
+            // the smooth field (the artifact m64 caught). Keep the total
+            // under the clamp: 0.012/(1-0.82) ~ 0.07 of headroom used.
+            if (p > 0.985) f.gpx(x, y, theme.VIZ_BAR_HI.scale(0.012));
         }
     }
 }
