@@ -271,6 +271,10 @@ fn loadPattern(a: std.mem.Allocator, packed_data: []const u8, rows: u16) Error!i
             cell.fx = last_fx[chan];
             cell.fxparam = last_param[chan];
         }
+        // canonicalize: a parameter without a command is dead editor
+        // residue (the player never reads fxparam when fx == 0) — drop
+        // it so cells are canonical and the writer round-trips
+        if (cell.fx == 0) cell.fxparam = 0;
     }
 
     return .{ .rows = rows, .cells = cells };

@@ -4,6 +4,10 @@
 const std = @import("std");
 const loader = @import("loader.zig");
 
+test {
+    _ = @import("writer.zig"); // round-trip corpus tests live there
+}
+
 const CORPUS_DIRS = [_][]const u8{
     "tests/corpus/classics",
     "tests/corpus/openmpt-tests",

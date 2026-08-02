@@ -24,6 +24,7 @@ const canvas_mod = @import("ui/canvas.zig");
 const itl = @import("it/loader.zig");
 const itf = @import("it/format.zig");
 const itd = @import("it/dump.zig");
+const itw = @import("it/writer.zig");
 const pl = @import("player/player.zig");
 const wav = @import("audio/wav.zig");
 const sid_eng = @import("sid/engine.zig");
@@ -71,6 +72,7 @@ const Mode = union(enum) {
     swi_test: ?[]const u8, // optional wav path; null = live playback
     swi_dump,
     swm_trace: []const u8, // register-trace output path
+    resave: []const u8, // load the .it, write it back out (M8b save path)
 };
 
 /// SID-Wizard instruments loaded for this session (immutable after load;
@@ -243,6 +245,10 @@ pub fn main() !void {
             if (i + 1 >= args.len) return usageError("--swm-trace <out.trace>");
             mode = .{ .swm_trace = args[i + 1] };
             i += 1;
+        } else if (std.mem.eql(u8, a, "--resave")) {
+            if (i + 1 >= args.len) return usageError("--resave <out.it>");
+            mode = .{ .resave = args[i + 1] };
+            i += 1;
         } else if (std.mem.eql(u8, a, "--swi-dump")) {
             mode = .swi_dump;
         } else if (std.mem.eql(u8, a, "--swi-dir")) {
@@ -400,6 +406,18 @@ pub fn main() !void {
         .swm_trace => |path| {
             const sm = sw_module orelse return usageError("--swm-trace needs a .swm file");
             try runSwmTrace(allocator, sm, path, render_seconds, subtune);
+        },
+        .resave => |out_path| {
+            const m = module orelse return usageError("--resave needs a .it file");
+            const bytes = itw.write(allocator, m) catch |err| {
+                std.debug.print("resave: write failed: {}\n", .{err});
+                std.process.exit(1);
+            };
+            defer allocator.free(bytes);
+            try std.fs.cwd().writeFile(.{ .sub_path = out_path, .data = bytes });
+            std.debug.print("resaved {s} ({d} bytes) -> {s}\n", .{
+                module_path.?, bytes.len, out_path,
+            });
         },
         .swi_dump => {
             if (swi_pool.insts.len == 0)

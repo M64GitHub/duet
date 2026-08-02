@@ -1,0 +1,453 @@
+//! .it writer — serializes an in-memory Module back to a valid Impulse
+//! Tracker file (the M8b editor's save path; tools/mkit.py was the
+//! prototype spec).
+//!
+//! Output is always IT 2.14-shaped: cwtv/cmwt stamped 0x0214/0x0200,
+//! 2.x IMPI instruments, uncompressed signed 16-bit PCM samples
+//! (8-bit/compressed sources were widened to i16 at load — writing i16
+//! is lossless w.r.t. what plays), full-mask pattern packing (no RLE —
+//! every loader accepts it, ITTECH allows it). The round trip is
+//! SEMANTIC, not byte-identical: load(write(m)) equals m in every
+//! musical field (patterns cell-exact, sample data sample-exact, all
+//! envelopes/flags), while storage details may normalize (bits16,
+//! compression, cwtv). write(load(write(m))) IS byte-identical — the
+//! idempotence the corpus test pins.
+
+const std = @import("std");
+const itf = @import("format.zig");
+
+pub const Error = error{ OutOfMemory, PatternTooBig };
+
+const CWTV: u16 = 0x0214; // what we write; loader needs >= 0x0214 for stereo
+const CMWT: u16 = 0x0200; // 2.x instruments
+
+pub fn write(gpa: std.mem.Allocator, mod: *const itf.Module) Error![]u8 {
+    var out: std.ArrayList(u8) = .{};
+    errdefer out.deinit(gpa);
+
+    // ------------------------------------------------------------ header
+    try out.appendSlice(gpa, "IMPM");
+    try name(gpa, &out, mod.name, 26);
+    try out.append(gpa, 4); // pattern highlight: minor beat
+    try out.append(gpa, 16); // major beat (cosmetic; not in Module)
+    try u16le(gpa, &out, @intCast(mod.orders.len));
+    try u16le(gpa, &out, @intCast(mod.instruments.len));
+    try u16le(gpa, &out, @intCast(mod.samples.len));
+    try u16le(gpa, &out, @intCast(mod.patterns.len));
+    try u16le(gpa, &out, CWTV);
+    try u16le(gpa, &out, CMWT);
+    const f = mod.flags;
+    var flags: u16 = 0;
+    if (f.stereo) flags |= 1;
+    if (f.vol0_mix) flags |= 2;
+    if (f.instruments) flags |= 4;
+    if (f.linear_slides) flags |= 8;
+    if (f.old_effects) flags |= 16;
+    if (f.compat_gxx) flags |= 32;
+    if (f.midi_pitch) flags |= 64;
+    // embedded_midi is not re-emitted: we never carry the embedded data
+    try u16le(gpa, &out, flags);
+    try u16le(gpa, &out, if (mod.message.len > 0) 1 else 0); // special
+    try out.append(gpa, mod.global_vol);
+    try out.append(gpa, mod.mix_vol);
+    try out.append(gpa, mod.speed);
+    try out.append(gpa, mod.tempo);
+    try out.append(gpa, mod.pan_sep);
+    try out.append(gpa, mod.pwd);
+    const msg_len_off = out.items.len;
+    try u16le(gpa, &out, 0); // message length (backpatched)
+    const msg_off_off = out.items.len;
+    try u32le(gpa, &out, 0); // message offset (backpatched)
+    try u32le(gpa, &out, 0); // reserved
+    try out.appendSlice(gpa, &mod.chan_pan);
+    try out.appendSlice(gpa, &mod.chan_vol);
+
+    try out.appendSlice(gpa, mod.orders);
+
+    // parapointer tables (backpatched as the blocks land)
+    const ins_para_off = out.items.len;
+    try out.appendNTimes(gpa, 0, mod.instruments.len * 4);
+    const smp_para_off = out.items.len;
+    try out.appendNTimes(gpa, 0, mod.samples.len * 4);
+    const pat_para_off = out.items.len;
+    try out.appendNTimes(gpa, 0, mod.patterns.len * 4);
+
+    // ----------------------------------------------------------- message
+    if (mod.message.len > 0) {
+        patch16(&out, msg_len_off, @intCast(@min(mod.message.len, 0xFFFF)));
+        patch32(&out, msg_off_off, @intCast(out.items.len));
+        for (mod.message[0..@min(mod.message.len, 0xFFFF)]) |ch|
+            try out.append(gpa, if (ch == '\n') '\r' else ch);
+    }
+
+    // ------------------------------------------------------- instruments
+    for (mod.instruments, 0..) |*ins, i| {
+        patch32(&out, ins_para_off + i * 4, @intCast(out.items.len));
+        try writeInstrument(gpa, &out, ins);
+    }
+
+    // ---------------------------------------------------- sample headers
+    const smp_hdr_base = out.items.len;
+    for (mod.samples) |*smp| try writeSampleHeader(gpa, &out, smp);
+    for (0..mod.samples.len) |i|
+        patch32(&out, smp_para_off + i * 4, @intCast(smp_hdr_base + i * 80));
+
+    // ----------------------------------------------------------- patterns
+    var pack: std.ArrayList(u8) = .{};
+    defer pack.deinit(gpa);
+    for (mod.patterns, 0..) |*pat, i| {
+        if (patternEmpty(pat) and pat.rows == 64) continue; // parapointer 0
+        pack.clearRetainingCapacity();
+        try packPattern(gpa, &pack, pat);
+        if (pack.items.len > 0xFFFF) return error.PatternTooBig;
+        patch32(&out, pat_para_off + i * 4, @intCast(out.items.len));
+        try u16le(gpa, &out, @intCast(pack.items.len));
+        try u16le(gpa, &out, pat.rows);
+        try u32le(gpa, &out, 0); // reserved
+        try out.appendSlice(gpa, pack.items);
+    }
+
+    // -------------------------------------------------------- sample data
+    // (separated channels — all left frames, then all right — to match
+    // the uncompressed-stereo layout the loader reads)
+    for (mod.samples, 0..) |*smp, i| {
+        if (smp.data.len == 0) continue;
+        patch32(&out, smp_hdr_base + i * 80 + 0x48, @intCast(out.items.len));
+        const nch: usize = smp.channels;
+        var ch: usize = 0;
+        while (ch < nch) : (ch += 1) {
+            var fr: usize = 0;
+            while (fr < smp.length) : (fr += 1) {
+                try u16le(gpa, &out, @bitCast(smp.data[fr * nch + ch]));
+            }
+        }
+    }
+
+    return out.toOwnedSlice(gpa);
+}
+
+pub fn writeFile(gpa: std.mem.Allocator, mod: *const itf.Module, path: []const u8) !void {
+    const bytes = try write(gpa, mod);
+    defer gpa.free(bytes);
+    try std.fs.cwd().writeFile(.{ .sub_path = path, .data = bytes });
+}
+
+// ------------------------------------------------------------ instruments
+
+fn writeInstrument(gpa: std.mem.Allocator, out: *std.ArrayList(u8), ins: *const itf.Instrument) Error!void {
+    try out.appendSlice(gpa, "IMPI");
+    try name(gpa, out, ins.filename, 12);
+    try out.append(gpa, 0);
+    try out.append(gpa, ins.nna);
+    try out.append(gpa, ins.dct);
+    try out.append(gpa, ins.dca);
+    try u16le(gpa, out, @intCast(@min(ins.fadeout >> 5, 0xFFFF)));
+    try out.append(gpa, @bitCast(ins.pps));
+    try out.append(gpa, ins.ppc);
+    try out.append(gpa, ins.global_vol);
+    try out.append(gpa, ins.default_pan);
+    try out.append(gpa, ins.rand_vol);
+    try out.append(gpa, ins.rand_pan);
+    try u16le(gpa, out, CWTV); // tracker version
+    try out.append(gpa, 0); // number of samples (informational)
+    try out.append(gpa, 0); // reserved
+    try name(gpa, out, ins.name, 26);
+    try out.append(gpa, ins.filter_cutoff);
+    try out.append(gpa, ins.filter_resonance);
+    try out.append(gpa, ins.midi_chan);
+    try out.append(gpa, ins.midi_prog);
+    try u16le(gpa, out, ins.midi_bank);
+    for (&ins.note_map) |m| {
+        try out.append(gpa, m.note);
+        try out.append(gpa, m.sample);
+    }
+    try writeEnvelope(gpa, out, &ins.vol_env);
+    try writeEnvelope(gpa, out, &ins.pan_env);
+    try writeEnvelope(gpa, out, &ins.pitch_env);
+}
+
+fn writeEnvelope(gpa: std.mem.Allocator, out: *std.ArrayList(u8), env: *const itf.Envelope) Error!void {
+    var flg: u8 = 0;
+    if (env.on) flg |= 1;
+    if (env.loop) flg |= 2;
+    if (env.sustain) flg |= 4;
+    if (env.carry) flg |= 8;
+    if (env.filter) flg |= 128;
+    try out.append(gpa, flg);
+    try out.append(gpa, env.nodes);
+    try out.append(gpa, env.loop_begin);
+    try out.append(gpa, env.loop_end);
+    try out.append(gpa, env.sus_begin);
+    try out.append(gpa, env.sus_end);
+    for (&env.points) |p| {
+        try out.append(gpa, @bitCast(p.value));
+        try u16le(gpa, out, p.tick);
+    }
+    try out.append(gpa, 0); // trailing reserved byte
+}
+
+// ---------------------------------------------------------------- samples
+
+fn writeSampleHeader(gpa: std.mem.Allocator, out: *std.ArrayList(u8), smp: *const itf.Sample) Error!void {
+    const has_data = smp.data.len > 0;
+    try out.appendSlice(gpa, "IMPS");
+    try name(gpa, out, smp.filename, 12);
+    try out.append(gpa, 0);
+    try out.append(gpa, smp.global_vol);
+    var flg: u8 = 0;
+    if (has_data) flg |= 1 | 2; // has data, always 16-bit out
+    if (smp.channels == 2) flg |= 4;
+    if (smp.flags.loop) flg |= 16;
+    if (smp.flags.sustain) flg |= 32;
+    if (smp.flags.pingpong) flg |= 64;
+    if (smp.flags.pingpong_sus) flg |= 128;
+    try out.append(gpa, flg);
+    try out.append(gpa, smp.vol);
+    try name(gpa, out, smp.name, 26);
+    try out.append(gpa, 1); // cvt: signed PCM
+    try out.append(gpa, smp.default_pan);
+    try u32le(gpa, out, if (has_data) smp.length else 0);
+    try u32le(gpa, out, smp.loop_begin);
+    try u32le(gpa, out, smp.loop_end);
+    try u32le(gpa, out, smp.c5speed);
+    try u32le(gpa, out, smp.sus_begin);
+    try u32le(gpa, out, smp.sus_end);
+    try u32le(gpa, out, 0); // sample pointer (backpatched at +0x48)
+    try out.append(gpa, smp.vib_speed);
+    try out.append(gpa, smp.vib_depth);
+    try out.append(gpa, smp.vib_rate);
+    try out.append(gpa, smp.vib_type);
+}
+
+// --------------------------------------------------------------- patterns
+
+fn patternEmpty(pat: *const itf.Pattern) bool {
+    for (pat.cells) |c| {
+        if (!c.isEmpty()) return false;
+    }
+    return true;
+}
+
+/// Volume column (command, param) -> file byte, inverse of the loader's
+/// importVol ranges. (@as widens first — @min with a comptime bound
+/// range-narrows the type, the documented Zig 0.15 gotcha.)
+fn volByte(cmd: itf.VolCmd, param: u8) u8 {
+    const p64 = @as(u8, @min(param, 64));
+    const p9 = @as(u8, @min(param, 9));
+    return switch (cmd) {
+        .none => 255,
+        .vol => p64,
+        .pan => 128 + p64,
+        .fine_vol_up => 65 + p9,
+        .fine_vol_down => 75 + p9,
+        .vol_slide_up => 85 + p9,
+        .vol_slide_down => 95 + p9,
+        .porta_down => 105 + p9,
+        .porta_up => 115 + p9,
+        .tone_porta => 193 + p9,
+        .vibrato => 203 + p9,
+    };
+}
+
+fn packPattern(gpa: std.mem.Allocator, out: *std.ArrayList(u8), pat: *const itf.Pattern) Error!void {
+    var row: usize = 0;
+    while (row < pat.rows) : (row += 1) {
+        var chan: usize = 0;
+        while (chan < itf.MAX_CHANNELS) : (chan += 1) {
+            const cell = pat.at(row, chan);
+            if (cell.isEmpty()) continue;
+            var mask: u8 = 0;
+            if (cell.note != 0) mask |= 1;
+            if (cell.ins != 0) mask |= 2;
+            if (cell.volcmd != .none) mask |= 4;
+            if (cell.fx != 0) mask |= 8;
+            try out.append(gpa, @intCast((chan + 1) | 0x80));
+            try out.append(gpa, mask);
+            if (mask & 1 != 0) try out.append(gpa, switch (cell.note) {
+                1...120 => cell.note - 1,
+                else => cell.note, // 253 fade / 254 cut / 255 off
+            });
+            if (mask & 2 != 0) try out.append(gpa, cell.ins);
+            if (mask & 4 != 0) try out.append(gpa, volByte(cell.volcmd, cell.volparam));
+            if (mask & 8 != 0) {
+                try out.append(gpa, cell.fx & 0x1f);
+                try out.append(gpa, cell.fxparam);
+            }
+        }
+        try out.append(gpa, 0); // end of row
+    }
+}
+
+// ---------------------------------------------------------------- helpers
+
+fn u16le(gpa: std.mem.Allocator, out: *std.ArrayList(u8), v: u16) Error!void {
+    var b: [2]u8 = undefined;
+    std.mem.writeInt(u16, &b, v, .little);
+    try out.appendSlice(gpa, &b);
+}
+
+fn u32le(gpa: std.mem.Allocator, out: *std.ArrayList(u8), v: u32) Error!void {
+    var b: [4]u8 = undefined;
+    std.mem.writeInt(u32, &b, v, .little);
+    try out.appendSlice(gpa, &b);
+}
+
+fn patch16(out: *std.ArrayList(u8), off: usize, v: u16) void {
+    std.mem.writeInt(u16, out.items[off..][0..2], v, .little);
+}
+
+fn patch32(out: *std.ArrayList(u8), off: usize, v: u32) void {
+    std.mem.writeInt(u32, out.items[off..][0..4], v, .little);
+}
+
+/// Fixed-width name field: bytes then zero padding (loader turns NULs
+/// into spaces and right-trims, so trimmed names round-trip exactly).
+fn name(gpa: std.mem.Allocator, out: *std.ArrayList(u8), s: []const u8, width: usize) Error!void {
+    const n = @min(s.len, width);
+    try out.appendSlice(gpa, s[0..n]);
+    try out.appendNTimes(gpa, 0, width - n);
+}
+
+// ------------------------------------------------------------------ tests
+
+const loader = @import("loader.zig");
+
+fn expectModulesEqual(m1: *const itf.Module, m2: *const itf.Module) !void {
+    const t = std.testing;
+    try t.expectEqualStrings(m1.name, m2.name);
+    try t.expectEqualStrings(m1.message, m2.message);
+    // embedded_midi is dropped on write (we never carry the data)
+    var f1 = m1.flags;
+    f1.embedded_midi = false;
+    try t.expectEqual(f1, m2.flags);
+    try t.expectEqual(m1.global_vol, m2.global_vol);
+    try t.expectEqual(m1.mix_vol, m2.mix_vol);
+    try t.expectEqual(m1.speed, m2.speed);
+    try t.expectEqual(m1.tempo, m2.tempo);
+    try t.expectEqual(m1.pan_sep, m2.pan_sep);
+    try t.expectEqual(m1.pwd, m2.pwd);
+    try t.expectEqualSlices(u8, &m1.chan_pan, &m2.chan_pan);
+    try t.expectEqualSlices(u8, &m1.chan_vol, &m2.chan_vol);
+    try t.expectEqualSlices(u8, m1.orders, m2.orders);
+
+    try t.expectEqual(m1.patterns.len, m2.patterns.len);
+    for (m1.patterns, m2.patterns) |*p1, *p2| {
+        try t.expectEqual(p1.rows, p2.rows);
+        try t.expectEqualSlices(itf.Cell, p1.cells, p2.cells);
+    }
+
+    try t.expectEqual(m1.samples.len, m2.samples.len);
+    for (m1.samples, m2.samples) |*s1, *s2| {
+        try t.expectEqualStrings(s1.name, s2.name);
+        try t.expectEqualStrings(s1.filename, s2.filename);
+        try t.expectEqual(s1.global_vol, s2.global_vol);
+        try t.expectEqual(s1.vol, s2.vol);
+        try t.expectEqual(s1.default_pan, s2.default_pan);
+        // storage details (bits16/compressed/it215/has_data) normalize;
+        // the musical loop flags must survive
+        try t.expectEqual(s1.flags.loop, s2.flags.loop);
+        try t.expectEqual(s1.flags.sustain, s2.flags.sustain);
+        try t.expectEqual(s1.flags.pingpong, s2.flags.pingpong);
+        try t.expectEqual(s1.flags.pingpong_sus, s2.flags.pingpong_sus);
+        try t.expectEqual(s1.length, s2.length);
+        try t.expectEqual(s1.loop_begin, s2.loop_begin);
+        try t.expectEqual(s1.loop_end, s2.loop_end);
+        try t.expectEqual(s1.c5speed, s2.c5speed);
+        try t.expectEqual(s1.sus_begin, s2.sus_begin);
+        try t.expectEqual(s1.sus_end, s2.sus_end);
+        try t.expectEqual(s1.vib_speed, s2.vib_speed);
+        try t.expectEqual(s1.vib_depth, s2.vib_depth);
+        try t.expectEqual(s1.vib_rate, s2.vib_rate);
+        try t.expectEqual(s1.vib_type, s2.vib_type);
+        try t.expectEqual(s1.channels, s2.channels);
+        try t.expectEqualSlices(i16, s1.data, s2.data);
+    }
+
+    try t.expectEqual(m1.instruments.len, m2.instruments.len);
+    for (m1.instruments, m2.instruments) |*a, *b| {
+        try t.expectEqualStrings(a.name, b.name);
+        try t.expectEqualStrings(a.filename, b.filename);
+        try t.expectEqual(a.nna, b.nna);
+        try t.expectEqual(a.dct, b.dct);
+        try t.expectEqual(a.dca, b.dca);
+        try t.expectEqual(a.fadeout, b.fadeout);
+        try t.expectEqual(a.pps, b.pps);
+        try t.expectEqual(a.ppc, b.ppc);
+        try t.expectEqual(a.global_vol, b.global_vol);
+        try t.expectEqual(a.default_pan, b.default_pan);
+        try t.expectEqual(a.rand_vol, b.rand_vol);
+        try t.expectEqual(a.rand_pan, b.rand_pan);
+        try t.expectEqual(a.filter_cutoff, b.filter_cutoff);
+        try t.expectEqual(a.filter_resonance, b.filter_resonance);
+        try t.expectEqual(a.midi_chan, b.midi_chan);
+        try t.expectEqual(a.midi_prog, b.midi_prog);
+        try t.expectEqual(a.midi_bank, b.midi_bank);
+        try t.expectEqualSlices(itf.NoteMapEntry, &a.note_map, &b.note_map);
+        try t.expectEqual(a.vol_env, b.vol_env);
+        try t.expectEqual(a.pan_env, b.pan_env);
+        try t.expectEqual(a.pitch_env, b.pitch_env);
+    }
+}
+
+test "writer round-trips the entire corpus (semantic + byte idempotence)" {
+    const gpa = std.testing.allocator;
+    var total: usize = 0;
+    for ([_][]const u8{
+        "tests/corpus/classics",
+        "tests/corpus/openmpt-tests",
+        "tests/corpus/hybrid",
+        "tests/corpus/coplay",
+    }) |dirpath| {
+        var dir = try std.fs.cwd().openDir(dirpath, .{ .iterate = true });
+        defer dir.close();
+        var iter = dir.iterate();
+        while (try iter.next()) |e| {
+            if (e.kind != .file or !std.mem.endsWith(u8, e.name, ".it")) continue;
+            const bytes = try dir.readFileAlloc(gpa, e.name, 64 << 20);
+            defer gpa.free(bytes);
+            const m1 = try loader.load(gpa, bytes);
+            defer m1.deinit();
+
+            const b2 = write(gpa, m1) catch |err| {
+                std.debug.print("WRITE failed for {s}/{s}: {}\n", .{ dirpath, e.name, err });
+                return err;
+            };
+            defer gpa.free(b2);
+            const m2 = loader.load(gpa, b2) catch |err| {
+                std.debug.print("RELOAD failed for {s}/{s}: {}\n", .{ dirpath, e.name, err });
+                return err;
+            };
+            defer m2.deinit();
+
+            expectModulesEqual(m1, m2) catch |err| {
+                std.debug.print("ROUND-TRIP diff in {s}/{s}\n", .{ dirpath, e.name });
+                return err;
+            };
+
+            // writing the reloaded module must reproduce the bytes exactly
+            const b3 = try write(gpa, m2);
+            defer gpa.free(b3);
+            try std.testing.expectEqualSlices(u8, b2, b3);
+            total += 1;
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 24), total); // 22 corpus + 2 demos
+}
+
+test "written files carry our version stamp and stay loadable" {
+    const gpa = std.testing.allocator;
+    const bytes = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/classics/dk-tune.it", 16 << 20);
+    defer gpa.free(bytes);
+    const m1 = try loader.load(gpa, bytes);
+    defer m1.deinit();
+    const b2 = try write(gpa, m1);
+    defer gpa.free(b2);
+    const m2 = try loader.load(gpa, b2);
+    defer m2.deinit();
+    try std.testing.expectEqual(CWTV, m2.cwtv);
+    try std.testing.expectEqual(CMWT, m2.cmwt);
+    // 16-bit normalization: every data-carrying sample is bits16 now
+    for (m2.samples) |s| {
+        if (s.data.len > 0) try std.testing.expect(s.flags.bits16);
+    }
+}
