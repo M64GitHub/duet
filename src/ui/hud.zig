@@ -671,22 +671,25 @@ pub fn drawPixels(f: *movy.Frame, st: *const State) void {
     // Every feed is a decaying envelope — one-shot light, never a steady
     // accumulation, so the glow buffer cannot clamp it flat.
     if (st.pulse_on and st.playing and st.page() == .pattern and
-        st.play_pattern == st.pattern_idx and
-        st.play_row >= first and st.play_row < first + visible)
+        st.play_pattern == st.pattern_idx)
     {
-        const pline = ROWS_TOP + (st.play_row - first);
-        const ppy: i32 = @intCast(pline * 2 + 1);
         // the beat thump: a pink flash over the playhead line, with a
         // vertical body so it reads as a thump, not a tint (one-shots
         // never accumulate, so they must outshine the steady blue line)
-        if (st.pulse_beat > 0.02) {
+        if (st.pulse_beat > 0.02 and
+            st.play_row >= first and st.play_row < first + visible)
+        {
+            const ppy: i32 = @intCast((ROWS_TOP + (st.play_row - first)) * 2 + 1);
             f.ghline(0, ppy, cw, theme.PULSE_BEAT.scale(st.pulse_beat * 0.90));
             f.ghline(0, ppy - 1, cw, theme.PULSE_BEAT.scale(st.pulse_beat * 0.34));
             f.ghline(0, ppy + 1, cw, theme.PULSE_BEAT.scale(st.pulse_beat * 0.34));
             f.ghline(0, ppy - 2, cw, theme.PULSE_BEAT.scale(st.pulse_beat * 0.12));
             f.ghline(0, ppy + 2, cw, theme.PULSE_BEAT.scale(st.pulse_beat * 0.12));
         }
-        // note flashes: light lands under the columns that just fired
+        // note flashes land at each column's OWN transport row: IT
+        // channels follow the IT playhead, SW tracks their per-track
+        // rows (the SW clock may drift from the IT clock — unity shows
+        // it honestly, and the flash must agree with the green bar)
         const unity_it = if (st.unityOn()) st.unityItChans() else st.used_chans;
         var col: usize = 0;
         while (col < vis) : (col += 1) {
@@ -694,11 +697,19 @@ pub fn drawPixels(f: *movy.Frame, st: *const State) void {
             if (chan >= st.chan_flash.len) break;
             const fl = st.chan_flash[chan];
             if (fl < 0.03) continue;
+            const frow = if (st.swmView() != null)
+                st.swm_rows[@min(chan, 2)]
+            else if (chan >= unity_it)
+                st.swm_rows[@min(chan - unity_it, 2)]
+            else
+                st.play_row;
+            if (frow < first or frow >= first + visible) continue;
+            const fy: i32 = @intCast((ROWS_TOP + (frow - first)) * 2 + 1);
             const sidc = st.swmView() != null or chan >= unity_it or st.isSidChan(chan);
             const fcol = if (sidc) theme.PULSE_NOTE_SID else theme.PULSE_NOTE;
             const fx: i32 = @intCast(4 + col * CHAN_W);
-            f.ghline(fx, ppy, @intCast(CHAN_W - 1), fcol.scale(fl * 0.85));
-            f.ghline(fx, ppy - 1, @intCast(CHAN_W - 1), fcol.scale(fl * 0.30));
+            f.ghline(fx, fy, @intCast(CHAN_W - 1), fcol.scale(fl * 0.85));
+            f.ghline(fx, fy - 1, @intCast(CHAN_W - 1), fcol.scale(fl * 0.30));
         }
     }
 
