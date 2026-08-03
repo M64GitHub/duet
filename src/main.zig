@@ -3024,7 +3024,16 @@ fn runTerminal(
                         .project => projNav(allocator, &st, sess, &dlg, &cfg, engine, rig, sid_ok, &audio_ok, model, k),
                         .volfx => false,
                     };
-                    if (consumed) continue;
+                    if (consumed) {
+                        // projNav's NEW rebuilds the whole graph — the
+                        // loop mirrors must never outlive it (the co-play
+                        // NEW segfault: freed Player/SwPlayer snapshots
+                        // read one frame later). Refresh on every consumed
+                        // nav key; two pointer copies is free.
+                        player_inst = sess.player_inst;
+                        sw_player = sess.sw_player;
+                        continue;
+                    }
                     if (k.event != .Press) continue; // repeats never reach commands
                     if (movyToInKey(k)) |ik| {
                         if (km.action(ik)) |act| switch (act) {
