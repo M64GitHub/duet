@@ -1963,12 +1963,20 @@ fn runTerminal(
                             .follow_toggle => st.follow = !st.follow,
                             .pulse_toggle => {
                                 st.pulse = switch (st.pulse) {
-                                    .full => .clipped,
+                                    .full => .halo,
+                                    .halo => .char,
+                                    .char => .line,
+                                    .line => .paper,
+                                    .paper => .clipped,
                                     .clipped => .off,
                                     .off => .full,
                                 };
                                 st.setStatus(switch (st.pulse) {
                                     .full => "GRID PULSE FULL",
+                                    .halo => "GRID PULSE HALO",
+                                    .char => "GRID PULSE CHAR",
+                                    .line => "GRID PULSE LINE",
+                                    .paper => "GRID PULSE PAPER",
                                     .clipped => "GRID PULSE CLIPPED",
                                     .off => "GRID PULSE OFF",
                                 });

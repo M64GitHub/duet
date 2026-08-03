@@ -33,7 +33,7 @@ pub const Action = enum {
     quit,
     grid_cycle, // co-play pattern grid: IT > UNITY > SWM
     follow_toggle,
-    pulse_toggle, // pattern grid glow pulses: FULL > CLIPPED > OFF
+    pulse_toggle, // grid pulses: FULL > HALO > CHAR > LINE > PAPER > CLIPPED > OFF
     pattern_next,
     pattern_prev,
     octave_down, // jam base octave
@@ -209,7 +209,7 @@ pub fn describe(a: Action) []const u8 {
         .quit => "quit",
         .grid_cycle => "grid IT>UNITY>SWM",
         .follow_toggle => "follow on/off",
-        .pulse_toggle => "pulse FULL>CLIP>OFF",
+        .pulse_toggle => "FUL>HAL>CHR>LIN>PAP>CLP>OFF",
         .pattern_next => "next pattern",
         .pattern_prev => "prev pattern",
         .octave_down => "octave down",

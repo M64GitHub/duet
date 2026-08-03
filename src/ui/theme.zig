@@ -4,6 +4,7 @@
 //! pixel/glow layer. movy has no bold/underline — emphasis is done purely
 //! with color.
 
+const std = @import("std");
 const movy = @import("movy");
 
 pub const Rgb = movy.core.types.Rgb;
@@ -61,7 +62,52 @@ pub const VIZ_SCOPE = v3(0.55, 0.95, 1.00); // scope beam core
 pub const VIZ_SCOPE_GLOW = v3(0.42, 0.16, 0.85); // beam phosphor (violet)
 pub const VIZ_BASELINE = v3(0.06, 0.16, 0.38); // baseline / graticule
 
-// ----------------------------- pattern-grid pulses ('g' toggles, V3)
+// ----------------------------- pattern-grid pulses ('g' cycles, V3)
 pub const PULSE_BEAT = v3(0.55, 0.20, 0.75); // beat thump: pink wash
 pub const PULSE_NOTE = v3(0.16, 0.45, 0.95); // PCM note flash: ice
 pub const PULSE_NOTE_SID = v3(0.85, 0.50, 0.12); // SID/SW note flash: amber
+
+// ------------------------ pattern-grid pulse PAPER mode (text cells, Rgb)
+// The pixel pulses live UNDER the glyph grid, so they only shine through
+// the gaps between cells. PAPER mode inks them into the text background
+// itself (ZX slang: ink = glyph, paper = the cell behind it). These are
+// the envelope-peak targets the playhead bars lerp toward — dark enough
+// that the ink stays readable at full slam.
+pub const paper_beat = Rgb{ .r = 92, .g = 28, .b = 104 }; // thump peak: deep magenta
+pub const paper_note = Rgb{ .r = 22, .g = 74, .b = 142 }; // PCM flash peak: ice
+pub const paper_note_sid = Rgb{ .r = 138, .g = 82, .b = 20 }; // SID/SW flash peak: amber
+
+// ---------------------------------------- HALO rasterbar (text layer)
+// HALO mode makes the pulse band read as ONE continuous background
+// across pixel gaps and glyph cells: the text boxes reconstruct the
+// pixel pulses' light from the SAME V3 colors and live envelopes, in
+// movy's own color space (V3.toRgb is clamp*255 — no gamma anywhere).
+// The weights fold in the glow buffer's steady-state gain (decay 0.72
+// re-seeded every frame ≈ x2 at the line after blur). Retune here.
+pub const halo_thump_up: f32 = 0.45; // line above the playhead
+pub const halo_thump_down: f32 = 0.60; // line below (the pixel halo is bottom-heavy)
+pub const halo_flash_center: f32 = 1.40; // a column's own transport row
+pub const halo_flash_side: f32 = 0.55; // the lines flanking it
+
+/// base + light, clamped and quantized exactly like Frame.composite —
+/// the text layer's version of what the pixel path does with glow.
+pub fn addLight(base: Rgb, light: V3) Rgb {
+    return V3.fromRgb(base).add(light).toRgb();
+}
+
+/// Text-cell lerp (u8 space) — the pixel layer has V3.lerp; this is the
+/// same move for ink/paper colors. t clamps to [0,1].
+pub fn mix(a: Rgb, b: Rgb, t: f32) Rgb {
+    const tc = std.math.clamp(t, 0.0, 1.0);
+    return .{
+        .r = mixByte(a.r, b.r, tc),
+        .g = mixByte(a.g, b.g, tc),
+        .b = mixByte(a.b, b.b, tc),
+    };
+}
+
+fn mixByte(a: u8, b: u8, t: f32) u8 {
+    const af: f32 = @floatFromInt(a);
+    const bf: f32 = @floatFromInt(b);
+    return @intFromFloat(af + (bf - af) * t + 0.5);
+}
