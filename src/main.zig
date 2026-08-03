@@ -1323,6 +1323,7 @@ fn runDumpScreen(
         .bar_style = bars,
     };
     st.setPage(page);
+    if (help_open) st.help_page = helpview.pageIndexFor(page);
     st.len_popup = len_popup;
     st.proj_form.widgets = &projview.FORM_WIDGETS;
     for (chans[0..chan_count], 0..) |ch, v| st.sid_voice_chan[v] = ch;
@@ -2823,6 +2824,7 @@ fn runTerminal(
     defer allocator.destroy(vstate);
     vstate.* = .{};
     st.help_open = start_help;
+    if (start_help) st.help_page = helpview.pageIndexFor(st.page());
     st.len_popup = start_len;
     buildKeyHint(&st, &km);
 
@@ -2952,6 +2954,13 @@ fn runTerminal(
                     if (st.help_open) {
                         if (k.type == .Escape or k.type == .CtrlC) {
                             st.help_open = false;
+                        } else if (k.type == .Left) {
+                            st.help_page = if (st.help_page == 0)
+                                helpview.N_PAGES - 1
+                            else
+                                st.help_page - 1;
+                        } else if (k.type == .Right) {
+                            st.help_page = (st.help_page + 1) % helpview.N_PAGES;
                         } else if (movyToInKey(k)) |ik| {
                             if (km.action(ik)) |act| {
                                 if (act == .help) st.help_open = false;
@@ -3143,7 +3152,12 @@ fn runTerminal(
                                 );
                                 pageTransitions(&st, rig, engine, sid_ok, old);
                             },
-                            .help => st.help_open = true,
+                            .help => {
+                                st.help_open = true;
+                                // jump to the current view's page (m64);
+                                // GLOBAL sits one LEFT away
+                                st.help_page = helpview.pageIndexFor(st.page());
+                            },
                             .open_file => dlg.openFor(.any, &cfg),
                             .open_instrument => dlg.openFor(.swi, &cfg),
                             .project_save => saveAction(allocator, sess, &st, &dlg, &cfg),

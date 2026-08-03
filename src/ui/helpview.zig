@@ -1,7 +1,9 @@
 //! Help popup — a rounded-border overlay (neovim-float style) over the
-//! current screen, toggled by the help key ('?'). Renders the LIVE
-//! keymap, so a reconfigured layout documents itself, plus the LSDJ
-//! screen map with the virtual cursor's position highlighted.
+//! current screen, toggled by the help key ('?'). MULTIPAGE (m64's
+//! spec): a GLOBAL page (transport, screens, files — true everywhere)
+//! plus one sparse page per view; ◀ ▶ browse them viz-selector style,
+//! and opening help JUMPS to the current view's page. Renders the
+//! LIVE keymap, so a reconfigured layout documents itself.
 
 const std = @import("std");
 const theme = @import("theme.zig");
@@ -9,6 +11,23 @@ const hud = @import("hud.zig");
 const kb = @import("keymap.zig");
 const widgets = @import("widgets.zig");
 const TextCanvas = @import("canvas.zig").TextCanvas;
+
+pub const N_PAGES: u8 = 7;
+const NAMES = [N_PAGES][]const u8{
+    "GLOBAL", "PROJ", "SONG", "PATTERN", "INS", "VOLFX", "VIZ",
+};
+
+/// The help page a view jumps to when '?' opens (GLOBAL is one ◀ away).
+pub fn pageIndexFor(p: hud.Page) u8 {
+    return switch (p) {
+        .project => 1,
+        .song => 2,
+        .pattern => 3,
+        .instruments => 4,
+        .volfx => 5,
+        .visualizer => 6,
+    };
+}
 
 pub fn draw(c: *TextCanvas, st: *const hud.State, km: *const kb.Keymap) void {
     const bw: usize = @min(c.w -| 4, 70);
@@ -24,36 +43,93 @@ pub fn draw(c: *TextCanvas, st: *const hud.State, km: *const kb.Keymap) void {
     if (close_lab.len + 4 < bw)
         c.putStr(x0 + bw - close_lab.len - 3, y0 + bh - 1, close_lab, theme.text_dim, theme.header_bg);
 
-    // ---- left column: transport + view actions
+    // ---- the page selector strip (the viz idiom)
+    const page = @min(st.help_page, N_PAGES - 1);
+    var strip_w: usize = 4; // arrows + margins
+    for (NAMES) |n| strip_w += n.len;
+    strip_w += (N_PAGES - 1) * 3; // " · "
+    var x = x0 + (bw -| strip_w) / 2;
+    const sy = y0 + 1;
+    c.put(x, sy, 0x25C0, theme.accent, theme.bg); // ◀
+    x += 2;
+    for (NAMES, 0..) |n, i| {
+        if (i > 0) {
+            c.put(x + 1, sy, 0xB7, theme.dots, theme.bg); // ·
+            x += 3;
+        }
+        const cur = i == page;
+        if (cur) c.putRepeat(x -| 1, sy, n.len + 2, ' ', theme.cursor_fg, theme.header_bg);
+        c.putStr(x, sy, n, if (cur) theme.text_bright else theme.text_dim, if (cur) theme.header_bg else theme.bg);
+        x += n.len;
+    }
+    c.put(x + 1, sy, 0x25B6, theme.accent, theme.bg); // ▶
+
+    // ---- page content
     const lx = x0 + 3;
-    const lw = 36; // column width (right column starts past it)
-    var y = y0 + 2;
-    c.putStr(lx, y, "TRANSPORT", theme.chan_hdr, theme.bg);
+    const rx = x0 + 38;
+    const lw = 33;
+    const rw = bw -| 41;
+    const top = y0 + 3;
+    switch (page) {
+        0 => drawGlobal(c, st, km, lx, rx, lw, rw, top),
+        1 => drawProject(c, km, lx, lw, top),
+        2 => drawSong(c, lx, top),
+        3 => drawPattern(c, km, lx, lw, top),
+        4 => drawInstruments(c, km, lx, lw, top),
+        5 => drawVolfx(c, lx, top),
+        else => drawViz(c, lx, top),
+    }
+
+    c.putStr(x0 + 3, y0 + bh - 1, " LT/RT page ", theme.text_dim, theme.header_bg);
+}
+
+fn sec(c: *TextCanvas, x: usize, y: usize, t: []const u8) void {
+    c.putStr(x, y, t, theme.chan_hdr, theme.bg);
+}
+
+fn fixed(c: *TextCanvas, x: usize, y: usize, keys: []const u8, what: []const u8) void {
+    c.putStr(x, y, keys, theme.accent_hot, theme.bg);
+    c.putStr(x + 9, y, what, theme.text, theme.bg);
+}
+
+fn drawGlobal(
+    c: *TextCanvas,
+    st: *const hud.State,
+    km: *const kb.Keymap,
+    lx: usize,
+    rx: usize,
+    lw: usize,
+    rw: usize,
+    top: usize,
+) void {
+    var y = top;
+    sec(c, lx, y, "TRANSPORT");
     y += 1;
     for ([_]kb.Action{ .play_start, .play_resume, .play_pattern, .stop, .rewind }) |a| {
         kv(c, lx, y, lw, km, a);
         y += 1;
     }
     y += 1;
-    c.putStr(lx, y, "VIEW", theme.chan_hdr, theme.bg);
+    sec(c, lx, y, "FILES");
     y += 1;
-    for ([_]kb.Action{ .grid_cycle, .follow_toggle, .pulse_toggle, .pattern_next, .pattern_prev, .reload_keys, .quit }) |a| {
+    for ([_]kb.Action{ .open_file, .open_instrument, .project_save }) |a| {
         kv(c, lx, y, lw, km, a);
         y += 1;
     }
+    y += 1;
+    kv(c, lx, y, lw, km, .reload_keys);
+    y += 1;
+    kv(c, lx, y, lw, km, .quit);
+    c.putStr(lx + 9, y + 1, "(and ESC: press twice)", theme.text_dim, theme.bg);
 
-    // ---- right column: screens, the map, jam
-    const rx = x0 + 41;
-    const rw = bw - 44; // stay inside the right border
-    y = y0 + 2;
-    c.putStr(rx, y, "SCREENS", theme.chan_hdr, theme.bg);
+    // right column: screens + the LSDJ map
+    y = top;
+    sec(c, rx, y, "SCREENS");
     y += 1;
     kv(c, rx, y, rw, km, .screen_next);
     y += 1;
-    c.putStr(rx, y, "^ARROWS  move on map", theme.text, theme.bg);
+    fixed(c, rx, y, "^ARROWS", "move on the map");
     y += 2;
-
-    // the LSDJ map, current cell highlighted
     const letters = [4][3]u8{
         .{ 'P', 'P', 'P' },
         .{ 'S', 'p', 'I' },
@@ -74,34 +150,101 @@ pub fn draw(c: *TextCanvas, st: *const hud.State, km: *const kb.Keymap) void {
     }
     c.putStr(rx + 12, y, hud.pageTitle(st.page()), theme.sid_hdr, theme.bg);
     y += 5;
+    c.putStr(rx, y, "SPACE is free (the", theme.text_dim, theme.bg);
+    c.putStr(rx, y + 1, "editor's, soon)", theme.text_dim, theme.bg);
+}
 
-    c.putStr(rx, y, "FILES", theme.chan_hdr, theme.bg);
+fn drawPattern(c: *TextCanvas, km: *const kb.Keymap, lx: usize, lw: usize, top: usize) void {
+    var y = top;
+    sec(c, lx, y, "PATTERN");
     y += 1;
-    kv(c, rx, y, rw, km, .open_file);
+    fixed(c, lx, y, "ARROWS", "move the cursor (PGUP/PGDN/HOME/END too)");
+    y += 2;
+    for ([_]kb.Action{ .pattern_next, .pattern_prev, .pattern_length }) |a| {
+        kv(c, lx, y, lw + 20, km, a);
+        y += 1;
+    }
+    c.putStr(lx + 9, y, "(popup: digits, SHIFT+arrows nudge, ENTER)", theme.text_dim, theme.bg);
+    y += 2;
+    sec(c, lx, y, "VIEW");
     y += 1;
-    kv(c, rx, y, rw, km, .open_instrument);
-    y += 1;
-    kv(c, rx, y, rw, km, .project_save);
-    y += 1;
+    for ([_]kb.Action{ .grid_cycle, .follow_toggle, .pulse_toggle }) |a| {
+        kv(c, lx, y, lw + 20, km, a);
+        y += 1;
+    }
+}
 
-    c.putStr(rx, y, "JAM (instruments)", theme.chan_hdr, theme.bg);
+fn drawSong(c: *TextCanvas, lx: usize, top: usize) void {
+    var y = top;
+    sec(c, lx, y, "ORDER LIST");
     y += 1;
-    c.putStr(rx, y, "Z../Q.. rows  piano", theme.text, theme.bg);
+    fixed(c, lx, y, "ARROWS", "move in the list (PGUP/PGDN/HOME/END too)");
     y += 1;
-    kv(c, rx, y, rw, km, .octave_down);
-    y += 1;
-    kv(c, rx, y, rw, km, .octave_up);
-    y += 1;
-    kv(c, rx, y, rw, km, .jam_all_off);
+    fixed(c, lx, y, "ENTER", "show that order's pattern");
+    y += 2;
+    c.putStr(lx, y, "order editing lands with the editor", theme.text_dim, theme.bg);
+}
 
-    // ---- fixed keys note
-    c.putStr(
-        lx,
-        y0 + bh - 2,
-        "fixed: ARROWS/PGUP/PGDN/HOME/END move  ESC 2x quits  SPACE free",
-        theme.text_dim,
-        theme.bg,
-    );
+fn drawInstruments(c: *TextCanvas, km: *const kb.Keymap, lx: usize, lw: usize, top: usize) void {
+    var y = top;
+    sec(c, lx, y, "THE RACK");
+    y += 1;
+    fixed(c, lx, y, "UP/DOWN", "select (I## P## S## W##)");
+    y += 1;
+    fixed(c, lx, y, "END", "the [ LOAD INSTRUMENT ] slot - ENTER or i");
+    y += 2;
+    sec(c, lx, y, "JAM PIANO (plays the selection)");
+    y += 1;
+    fixed(c, lx, y, "Z S X D..", "lower octave row");
+    y += 1;
+    fixed(c, lx, y, "Q 2 W 3..", "upper octave row");
+    y += 1;
+    for ([_]kb.Action{ .octave_down, .octave_up, .jam_all_off }) |a| {
+        kv(c, lx, y, lw + 20, km, a);
+        y += 1;
+    }
+    y += 1;
+    c.putStr(lx, y, "the piano owns these keys here - F9/F11 open files", theme.text_dim, theme.bg);
+}
+
+fn drawProject(c: *TextCanvas, km: *const kb.Keymap, lx: usize, lw: usize, top: usize) void {
+    var y = top;
+    sec(c, lx, y, "THE COCKPIT");
+    y += 1;
+    fixed(c, lx, y, "ARROWS", "move focus");
+    y += 1;
+    fixed(c, lx, y, "ENTER", "edit field / run button (ESC reverts text)");
+    y += 1;
+    fixed(c, lx, y, "digits", "type into SPEED/TEMPO");
+    y += 1;
+    fixed(c, lx, y, "SHIFT+..", "LT/RT nudge 1  UP/DN nudge 10");
+    y += 2;
+    sec(c, lx, y, "BUTTONS");
+    y += 1;
+    fixed(c, lx, y, "NEW", "fresh untitled duet (press twice when dirty)");
+    y += 1;
+    kv(c, lx, y, lw + 20, km, .project_save);
+    y += 1;
+    c.putStr(lx + 9, y, "(first save opens the name dialog)", theme.text_dim, theme.bg);
+}
+
+fn drawVolfx(c: *TextCanvas, lx: usize, top: usize) void {
+    c.putStr(lx, top, "VOLUME/FX", theme.chan_hdr, theme.bg);
+    c.putStr(lx, top + 2, "v0 placeholder (channel vol/pan table)", theme.text, theme.bg);
+    c.putStr(lx, top + 3, "the real screen is being specced", theme.text_dim, theme.bg);
+}
+
+fn drawViz(c: *TextCanvas, lx: usize, top: usize) void {
+    var y = top;
+    sec(c, lx, y, "VISUALIZER");
+    y += 1;
+    fixed(c, lx, y, "LT/RT", "cycle VU BARS / SPECTRUM / SCOPE / PLASMA");
+    y += 1;
+    fixed(c, lx, y, "UP/DN", "bar style NORMAL / SCANLINES / GAP");
+    y += 1;
+    c.putStr(lx + 9, y, "(on VU BARS + SPECTRUM)", theme.text_dim, theme.bg);
+    y += 2;
+    c.putStr(lx, y, "DUO + COPPER are parked (--viz reaches them)", theme.text_dim, theme.bg);
 }
 
 fn kv(c: *TextCanvas, x: usize, y: usize, maxw: usize, km: *const kb.Keymap, a: kb.Action) void {

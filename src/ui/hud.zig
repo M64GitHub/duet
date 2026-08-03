@@ -160,6 +160,7 @@ pub const State = struct {
     map_x: usize = 1,
     map_y: usize = 1,
     help_open: bool = false, // '?' popup over the current screen
+    help_page: u8 = 0, // multipage help: 0 = GLOBAL, then one per view
     sel_order: usize = 0, // song screen cursor (order list row)
     // M9 authoring: the project cockpit's form + session mirrors
     proj_form: widgets.Form = .{ .widgets = &.{} }, // main.zig sets the table
