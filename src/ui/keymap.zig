@@ -40,7 +40,8 @@ pub const Action = enum {
     octave_up,
     jam_all_off, // panic: release all jam voices
     reload_keys, // re-read the key layout file
-    open_file, // file dialog (.zon/.it/.swm/.swi)
+    open_file, // file dialog (.zon/.it/.swm/.swi/.wav)
+    open_instrument, // instrument picker (.swi/.wav into the rack)
 };
 
 /// Non-character keys the layout can bind (mirrors the movy KeyTypes
@@ -185,6 +186,9 @@ const DEFAULT_BINDINGS = [_]struct { Action, []const u8 }{
     // 'o' is a jam piano key on the instruments screen (piano wins
     // there) — F9 opens everywhere, IT tradition approves
     .{ .open_file, "o,f9" },
+    // same shadow story: 'i' is jam piano on the instruments screen,
+    // F11 works everywhere (F10 is reserved: IT's save muscle memory)
+    .{ .open_instrument, "i,f11" },
 };
 
 pub fn default() Keymap {
@@ -221,6 +225,7 @@ pub fn describe(a: Action) []const u8 {
         .jam_all_off => "all notes off",
         .reload_keys => "reload key file",
         .open_file => "open file dialog",
+        .open_instrument => "load instrument",
     };
 }
 
@@ -251,6 +256,7 @@ const Raw = struct {
     jam_all_off: ?[]const u8 = null,
     reload_keys: ?[]const u8 = null,
     open_file: ?[]const u8 = null,
+    open_instrument: ?[]const u8 = null,
 };
 
 pub const LoadError = error{ KeymapParse, BadKeyToken, OutOfMemory };
@@ -260,7 +266,7 @@ pub fn loadSlice(gpa: std.mem.Allocator, src: [:0]const u8) LoadError!Keymap {
     var diag: std.zon.parse.Diagnostics = .{};
     defer diag.deinit(gpa);
     // Raw crossed std.zon's default comptime budget at 23 fields
-    @setEvalBranchQuota(4000);
+    @setEvalBranchQuota(5000);
     const raw = std.zon.parse.fromSlice(Raw, gpa, src, &diag, .{}) catch |err|
         switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
@@ -313,6 +319,10 @@ test "default layout: SID-Wizard transport on F1-F4" {
     try std.testing.expectEqual(Action.pattern_next, km.action(.{ .char = '=' }).?);
     // SPACE is deliberately unmapped (m64: freed for the editor)
     try std.testing.expectEqual(@as(?Action, null), km.action(.{ .char = ' ' }));
+    try std.testing.expectEqual(Action.open_instrument, km.action(.{ .char = 'i' }).?);
+    try std.testing.expectEqual(Action.open_instrument, km.action(.{ .special = .f11 }).?);
+    // F10 stays free for the save path (IT muscle memory)
+    try std.testing.expectEqual(@as(?Action, null), km.action(.{ .special = .f10 }));
     try std.testing.expectEqualStrings("F1", km.label(.play_start));
     try std.testing.expectEqualStrings("sidwizard", km.name());
 }

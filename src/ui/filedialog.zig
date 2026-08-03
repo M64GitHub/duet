@@ -124,7 +124,7 @@ pub const FileDialog = struct {
             .project => &.{".zon"},
             .module => &.{".it"},
             .swm => &.{".swm"},
-            .swi => &.{".swi"},
+            .swi => &.{ ".swi", ".wav" }, // the instrument-picker context
         };
     }
 
@@ -451,7 +451,7 @@ pub const FileDialog = struct {
             .project => "PROJECT (.zon)",
             .module => "IT MODULE (.it)",
             .swm => "SWM (.swm)",
-            .swi => "SWI INSTRUMENT (.swi)",
+            .swi => "INSTRUMENT (.swi .wav)",
         }}) catch " OPEN ";
         widgets.frame(c, x0, y0, r.w, r.h, title);
         const hint = " enter open  bksp up  1-8 fav  esc ";

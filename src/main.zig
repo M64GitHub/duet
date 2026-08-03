@@ -2610,6 +2610,7 @@ fn runTerminal(
                             },
                             .help => st.help_open = true,
                             .open_file => dlg.openFor(.any, &cfg),
+                            .open_instrument => dlg.openFor(.swi, &cfg),
                             .quit => quit = true,
                             .grid_cycle => {
                                 if (st.module != null and st.swm != null) {

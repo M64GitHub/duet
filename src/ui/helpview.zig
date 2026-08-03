@@ -79,6 +79,8 @@ pub fn draw(c: *TextCanvas, st: *const hud.State, km: *const kb.Keymap) void {
     y += 1;
     kv(c, rx, y, rw, km, .open_file);
     y += 1;
+    kv(c, rx, y, rw, km, .open_instrument);
+    y += 1;
 
     c.putStr(rx, y, "JAM (instruments)", theme.chan_hdr, theme.bg);
     y += 1;
