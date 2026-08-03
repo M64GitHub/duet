@@ -1955,7 +1955,21 @@ fn runTerminal(
                         }
                         continue;
                     }
-                    if (k.event != .Press) continue; // commands: no auto-repeat
+                    // plain cursor keys auto-repeat where they move a
+                    // cursor: kitty-protocol terminals report held keys
+                    // as Repeat events (legacy input arrives as repeated
+                    // Press and needs no help). Ctrl/Shift+arrows are
+                    // their own KeyTypes so they stay press-only — as do
+                    // all commands and the viz arrows (a mode cycle, not
+                    // a cursor).
+                    const cursor_repeat = switch (k.type) {
+                        .Up, .Down, .Left, .Right => switch (st.page()) {
+                            .pattern, .song, .instruments => true,
+                            else => false,
+                        },
+                        else => false,
+                    };
+                    if (k.event != .Press and !cursor_repeat) continue;
                     // screen-local structural keys, then configurable actions
                     const consumed = switch (st.page()) {
                         .pattern => patternNav(&st, k),
@@ -1965,6 +1979,7 @@ fn runTerminal(
                         .project, .volfx => false,
                     };
                     if (consumed) continue;
+                    if (k.event != .Press) continue; // repeats never reach commands
                     if (movyToInKey(k)) |ik| {
                         if (km.action(ik)) |act| switch (act) {
                             .play_start => {
