@@ -40,6 +40,7 @@ pub const Action = enum {
     octave_up,
     jam_all_off, // panic: release all jam voices
     reload_keys, // re-read the key layout file
+    open_file, // file dialog (.zon/.it/.swm/.swi)
 };
 
 /// Non-character keys the layout can bind (mirrors the movy KeyTypes
@@ -181,6 +182,9 @@ const DEFAULT_BINDINGS = [_]struct { Action, []const u8 }{
     .{ .octave_up, "],}" },
     .{ .jam_all_off, "enter" },
     .{ .reload_keys, "f12" },
+    // 'o' is a jam piano key on the instruments screen (piano wins
+    // there) — F9 opens everywhere, IT tradition approves
+    .{ .open_file, "o,f9" },
 };
 
 pub fn default() Keymap {
@@ -216,6 +220,7 @@ pub fn describe(a: Action) []const u8 {
         .octave_up => "octave up",
         .jam_all_off => "all notes off",
         .reload_keys => "reload key file",
+        .open_file => "open file dialog",
     };
 }
 
@@ -245,6 +250,7 @@ const Raw = struct {
     octave_up: ?[]const u8 = null,
     jam_all_off: ?[]const u8 = null,
     reload_keys: ?[]const u8 = null,
+    open_file: ?[]const u8 = null,
 };
 
 pub const LoadError = error{ KeymapParse, BadKeyToken, OutOfMemory };
@@ -253,6 +259,8 @@ pub const LoadError = error{ KeymapParse, BadKeyToken, OutOfMemory };
 pub fn loadSlice(gpa: std.mem.Allocator, src: [:0]const u8) LoadError!Keymap {
     var diag: std.zon.parse.Diagnostics = .{};
     defer diag.deinit(gpa);
+    // Raw crossed std.zon's default comptime budget at 23 fields
+    @setEvalBranchQuota(4000);
     const raw = std.zon.parse.fromSlice(Raw, gpa, src, &diag, .{}) catch |err|
         switch (err) {
             error.OutOfMemory => return error.OutOfMemory,

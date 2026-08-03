@@ -20,7 +20,9 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     c.putRepeat(0, h - 2, w, '─', theme.sep, theme.bg);
 
     const proj = st.project orelse {
-        c.putStr(X, 4, "no project loaded", theme.text_dim, theme.bg);
+        c.putStr(X, 3, "PROJECT", theme.chan_hdr, theme.bg);
+        c.putStr(VAL_X, 3, " none ", theme.cursor_fg, theme.cursor_bg);
+        c.putStr(VAL_X + 8, 3, "ENTER opens the project picker (.zon)", theme.text_dim, theme.bg);
         c.putStr(X, 6, "a project is a small .zon text file tying the working files together:", theme.text, theme.bg);
         c.putStr(X, 8, "  .{", theme.text_dim, theme.bg);
         c.putStr(X, 9, "      .name = \"My Song\",", theme.text_dim, theme.bg);

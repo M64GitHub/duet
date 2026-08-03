@@ -7,6 +7,7 @@ const std = @import("std");
 const theme = @import("theme.zig");
 const hud = @import("hud.zig");
 const kb = @import("keymap.zig");
+const widgets = @import("widgets.zig");
 const TextCanvas = @import("canvas.zig").TextCanvas;
 
 pub fn draw(c: *TextCanvas, st: *const hud.State, km: *const kb.Keymap) void {
@@ -15,27 +16,10 @@ pub fn draw(c: *TextCanvas, st: *const hud.State, km: *const kb.Keymap) void {
     if (bw < 40 or bh < 12) return; // terminal too small for the popup
     const x0 = (c.w - bw) / 2;
     const y0 = (c.h - bh) / 2;
-    const bord = theme.accent_hot;
-
-    // interior + rounded frame
-    var dy: usize = 0;
-    while (dy < bh) : (dy += 1)
-        c.putRepeat(x0, y0 + dy, bw, ' ', theme.text, theme.bg);
-    c.putRepeat(x0 + 1, y0, bw - 2, '─', bord, theme.bg);
-    c.putRepeat(x0 + 1, y0 + bh - 1, bw - 2, '─', bord, theme.bg);
-    dy = 1;
-    while (dy < bh - 1) : (dy += 1) {
-        c.put(x0, y0 + dy, '│', bord, theme.bg);
-        c.put(x0 + bw - 1, y0 + dy, '│', bord, theme.bg);
-    }
-    c.put(x0, y0, '╭', bord, theme.bg);
-    c.put(x0 + bw - 1, y0, '╮', bord, theme.bg);
-    c.put(x0, y0 + bh - 1, '╰', bord, theme.bg);
-    c.put(x0 + bw - 1, y0 + bh - 1, '╯', bord, theme.bg);
 
     var buf: [80]u8 = undefined;
     const title = std.fmt.bufPrint(&buf, " KEYS: {s} ", .{km.name()}) catch " KEYS ";
-    c.putStr(x0 + 3, y0, title, theme.text_bright, theme.header_bg);
+    widgets.frame(c, x0, y0, bw, bh, title);
     const close_lab = std.fmt.bufPrint(&buf, " {s} or ESC closes ", .{km.label(.help)}) catch "";
     if (close_lab.len + 4 < bw)
         c.putStr(x0 + bw - close_lab.len - 3, y0 + bh - 1, close_lab, theme.text_dim, theme.header_bg);
@@ -90,6 +74,11 @@ pub fn draw(c: *TextCanvas, st: *const hud.State, km: *const kb.Keymap) void {
     }
     c.putStr(rx + 12, y, hud.pageTitle(st.page()), theme.sid_hdr, theme.bg);
     y += 5;
+
+    c.putStr(rx, y, "FILES", theme.chan_hdr, theme.bg);
+    y += 1;
+    kv(c, rx, y, rw, km, .open_file);
+    y += 1;
 
     c.putStr(rx, y, "JAM (instruments)", theme.chan_hdr, theme.bg);
     y += 1;

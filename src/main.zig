@@ -45,6 +45,8 @@ const helpview = @import("ui/helpview.zig");
 const vizview = @import("ui/vizview.zig");
 const logoview = @import("ui/logoview.zig");
 const keymap = @import("ui/keymap.zig");
+const configm = @import("config.zig");
+const filedialog = @import("ui/filedialog.zig");
 
 const MIN_COLS: usize = 80;
 const MIN_ROWS: usize = 24;
@@ -187,6 +189,7 @@ pub fn main() !void {
     var start_bars: hud.BarStyle = .clean; // --bars: VU/SPECTRUM style
     var start_logo = false; // --page logo: force the D U E T splash
     var start_play = false; // --play: autostart playback (player behavior)
+    var start_open = false; // --page open: boot with the file dialog up
     var grid: hud.Grid = .it; // --view: which pattern grid to start on
     var keys_path_arg: ?[]const u8 = null; // --keys <layout.zon>
     var swi_files: std.ArrayList([]const u8) = .{};
@@ -325,6 +328,9 @@ pub fn main() !void {
                 break :blk .pattern;
             } else if (std.mem.eql(u8, pg, "logo")) blk: {
                 start_logo = true;
+                break :blk .pattern;
+            } else if (std.mem.eql(u8, pg, "open")) blk: {
+                start_open = true; // file dialog over the pattern page
                 break :blk .pattern;
             } else .pattern;
             i += 1;
@@ -517,7 +523,7 @@ pub fn main() !void {
                 try dumpSwi(inst, fname);
             }
         },
-        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, start_page, start_viz, start_bars, sid_channels, sid_chan_count, grid, start_help, &km),
+        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, start_page, start_viz, start_bars, sid_channels, sid_chan_count, grid, start_help, start_open, &km),
         .sid_test => |maybe_wav| try runSidTest(allocator, maybe_wav, sid_model orelse .mos6581),
         .swi_test => |maybe_wav| try runSwiTest(allocator, maybe_wav, &swi_pool, sid_model orelse .mos8580),
         .render => {
@@ -528,7 +534,28 @@ pub fn main() !void {
                 try runRenderSwm(allocator, sm, render_path.?, render_seconds, subtune, sid_model orelse .mos8580);
             } else return usageError("--render needs a module file");
         },
-        .run => try runTerminal(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, start_page, start_viz, start_bars, sid_model orelse .mos8580, sid_channels, sid_chan_count, subtune, grid, km, keys_path, start_help, start_logo, start_play),
+        .run => {
+            // the session OWNS the content from here on (the file
+            // dialog can swap every piece); main's defers are disarmed
+            // by nulling the locals after the move
+            var sess = Session{
+                .proj = proj,
+                .module = module,
+                .sw_module = sw_module,
+                .swi_pool = swi_pool,
+                .sid_channels = sid_channels,
+                .sid_chan_count = sid_chan_count,
+                .subtune = subtune,
+            };
+            proj = null;
+            module = null;
+            sw_module = null;
+            swi_pool = .{};
+            if (module_path) |p| sess.module_path = try allocator.dupe(u8, p);
+            if (swm_path) |p| sess.swm_path = try allocator.dupe(u8, p);
+            defer sess.deinitContent(allocator);
+            try runTerminal(allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo, start_play, start_open);
+        },
     }
 }
 
@@ -1123,6 +1150,7 @@ fn runDumpScreen(
     sid_chan_count: usize,
     grid: hud.Grid,
     help_open: bool,
+    open_dlg: bool,
     km: *const keymap.Keymap,
 ) !void {
     var canvas = try canvas_mod.TextCanvas.init(allocator, 120, 40);
@@ -1154,6 +1182,20 @@ fn runDumpScreen(
     syncPattern(&st);
 
     drawPage(&canvas, &st, km);
+    if (open_dlg) {
+        // --page open: the file dialog over the pattern chrome, pinned
+        // to tests/corpus (falls back to cwd) with a BLANK config so
+        // the dump never depends on the user's favorites
+        var cfg = configm.Config{ .gpa = allocator };
+        defer cfg.deinit();
+        var dlg = filedialog.FileDialog{ .gpa = allocator };
+        defer dlg.deinit();
+        const pin = "tests/corpus";
+        const dir_ok = if (std.fs.cwd().access(pin, .{})) true else |_| false;
+        if (dir_ok) dlg.openAt(.any, pin) else dlg.openFor(.any, &cfg);
+        filedialog.FileDialog.setDrawConfig(&cfg);
+        dlg.draw(&canvas, &st);
+    }
     const text = try canvas.dumpAlloc(allocator);
     defer allocator.free(text);
     try std.fs.File.stdout().writeAll(text);
@@ -1671,27 +1713,404 @@ fn itJamIns(st: *const hud.State) ?u8 {
     return @as(u8, @intCast(@min(smp, 0x7F))) | pl.JAM_RAW_SAMPLE;
 }
 
+// ------------------------------------------------------------- session
+
+/// Everything a live terminal session OWNS: the loaded content and the
+/// audio graph built on it. Boot adopts main()'s CLI-loaded content;
+/// the file dialog swaps pieces at runtime — always through the same
+/// teardownGraph -> mutate content -> buildGraph cycle, with the audio
+/// DEVICE STOPPED around it (the callback walks this graph).
+const Session = struct {
+    proj: ?project.Project = null,
+    module: ?*itf.Module = null,
+    sw_module: ?*swmod.SwModule = null,
+    swi_pool: SwiPool = .{},
+    module_path: ?[]u8 = null, // owned dupes — dialog paths are transient
+    swm_path: ?[]u8 = null,
+    sid_channels: [3]u8 = @splat(255),
+    sid_chan_count: usize = 0,
+    subtune: u8 = 0,
+    // the audio graph (visible to the callback via audio.active_*)
+    player_inst: ?*pl.Player = null,
+    sw_player: ?*swplayer.SwPlayer = null,
+    coplay: ?*CoPlay = null,
+    hybrid: ?*swhy.HybridSid = null,
+    jam_pool: []swinst.SwInstrument = &.{},
+
+    fn deinitContent(self: *Session, allocator: std.mem.Allocator) void {
+        if (self.module) |m| m.deinit();
+        self.module = null;
+        if (self.sw_module) |m| m.deinit();
+        self.sw_module = null;
+        self.swi_pool.deinit(allocator);
+        self.swi_pool = .{};
+        if (self.proj) |*p| p.deinit();
+        self.proj = null;
+        if (self.module_path) |p| allocator.free(p);
+        self.module_path = null;
+        if (self.swm_path) |p| allocator.free(p);
+        self.swm_path = null;
+    }
+};
+
+fn loadItFile(allocator: std.mem.Allocator, path: []const u8) !*itf.Module {
+    const bytes = try std.fs.cwd().readFileAlloc(allocator, path, 256 << 20);
+    defer allocator.free(bytes);
+    return try itl.load(allocator, bytes);
+}
+
+fn loadSwmFile(allocator: std.mem.Allocator, path: []const u8) !*swmod.SwModule {
+    const bytes = try std.fs.cwd().readFileAlloc(allocator, path, 256 << 20);
+    defer allocator.free(bytes);
+    return try swmod.load(allocator, bytes);
+}
+
+/// Build the audio graph from the session content — the one recipe boot
+/// and every dialog open share: IT player, SWM player, co-play/hybrid
+/// wiring, jam pool, rig mode + engine lanes, audio.active_* hookup.
+fn buildGraph(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    engine: *sid_eng.SidEngine,
+    rig: *swrig.SidRig,
+    sid_ok: bool,
+) !void {
+    if (sess.module) |m| {
+        const p = try allocator.create(pl.Player);
+        p.* = pl.Player.init(m, SAMPLE_RATE);
+        p.loop_song = true;
+        sess.player_inst = p;
+        audio.active_player = p;
+    }
+    rig.jam.pool = sess.swi_pool.insts;
+    if (sess.sw_module) |sm| {
+        const p = try allocator.create(swplayer.SwPlayer);
+        p.* = swplayer.SwPlayer.init(sm, sess.subtune);
+        sess.sw_player = p;
+        if (sess.module == null) rig.song = p; // lane-driven .song mode
+    }
+    // jam pool: loose .swi files first, then the SWM's embedded bank —
+    // same order as the TAB instrument list (S## then W##)
+    if (sess.sw_module) |sm| {
+        if (sm.instruments.len > 0) {
+            const jp = try allocator.alloc(
+                swinst.SwInstrument,
+                sess.swi_pool.insts.len + sm.instruments.len,
+            );
+            @memcpy(jp[0..sess.swi_pool.insts.len], sess.swi_pool.insts);
+            @memcpy(jp[sess.swi_pool.insts.len..], sm.instruments);
+            sess.jam_pool = jp;
+            rig.jam.pool = jp;
+        }
+    }
+    // M7 hybrid: the IT player clocks the SID from its tick spans
+    if (sess.module != null and sess.sid_chan_count > 0 and sid_ok and
+        sess.swi_pool.insts.len > 0)
+    {
+        const hs = try allocator.create(swhy.HybridSid);
+        sess.hybrid = hs;
+        wireHybrid(
+            sess.player_inst.?,
+            hs,
+            engine,
+            sess.swi_pool.insts,
+            sess.sid_channels,
+            sess.sid_chan_count,
+        );
+        rig.it_playing = &sess.player_inst.?.playing;
+        rig.setMode(.hybrid);
+        engine.enabled.store(true, .release);
+    }
+    if (sid_ok) {
+        engine.setLane(0, 50.0); // jam lane
+        if (sess.sw_player) |sp| {
+            if (sess.module != null) {
+                // M8 co-playback: NO song lane — the IT player fires the
+                // SWM calls from its tick spans and renders the engine
+                const cp = try allocator.create(CoPlay);
+                cp.* = .{ .sw = sp, .engine = engine };
+                sess.coplay = cp;
+                wireCoPlay(sess.player_inst.?, cp, sess.sw_module.?.header.fspeed);
+                rig.it_playing = &sess.player_inst.?.playing;
+                rig.setMode(.hybrid);
+            } else {
+                engine.setLane(
+                    swrig.LANE_SONG,
+                    50.0 * @as(f64, @floatFromInt(sess.sw_module.?.header.fspeed)),
+                );
+                rig.setMode(.song);
+            }
+            engine.enabled.store(true, .release);
+        }
+        engine.frame_ctx = rig;
+        engine.frame_fn = swrig.SidRig.frameFn;
+        // hybrid/co-play: the player renders the engine inside its spans
+        audio.active_sid = if (sess.hybrid != null or sess.coplay != null) null else engine;
+    }
+}
+
+/// Undo buildGraph: unhook the callback, silence the SID, free the
+/// players. Call ONLY with the audio device stopped. Content stays.
+fn teardownGraph(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    engine: *sid_eng.SidEngine,
+    rig: *swrig.SidRig,
+    sid_ok: bool,
+) void {
+    audio.active_player = null;
+    audio.active_sid = null;
+    rig.jam.pushAllOff();
+    rig.song = null;
+    rig.it_playing = null;
+    rig.jam.pool = &.{};
+    rig.setMode(.off); // the boot default; build/pageTransitions re-raise
+    if (sid_ok) engine.resetAll(); // no held gates survive into the next song
+    engine.enabled.store(false, .release);
+    if (sess.coplay) |cp| allocator.destroy(cp);
+    sess.coplay = null;
+    if (sess.hybrid) |h| allocator.destroy(h);
+    sess.hybrid = null;
+    if (sess.sw_player) |p| allocator.destroy(p);
+    sess.sw_player = null;
+    if (sess.player_inst) |p| allocator.destroy(p);
+    sess.player_inst = null;
+    if (sess.jam_pool.len > 0) allocator.free(sess.jam_pool);
+    sess.jam_pool = &.{};
+}
+
+/// Point hud.State at the (re)loaded session content and reset the
+/// per-song UI state. Boot and every dialog open go through here.
+fn syncStateContent(
+    st: *hud.State,
+    sess: *Session,
+    rig: *const swrig.SidRig,
+    sid_ok: bool,
+    model: sid_eng.Model,
+) void {
+    st.module = sess.module;
+    st.swm = sess.sw_module;
+    st.module_path = sess.module_path;
+    st.swm_path = sess.swm_path;
+    st.project = if (sess.proj) |*p| p else null;
+    st.sid_pool = sess.swi_pool.insts;
+    st.sid_files = sess.swi_pool.names;
+    st.used_chans = if (sess.module) |m|
+        m.usedChannels()
+    else if (sess.sw_module != null) 3 else 8;
+    st.sid_mask = 0;
+    st.sid_voice_chan = @splat(255);
+    if (sess.hybrid != null) {
+        for (sess.sid_channels[0..sess.sid_chan_count]) |ch|
+            st.sid_mask |= @as(u64, 1) << @intCast(ch);
+        for (sess.sid_channels[0..sess.sid_chan_count], 0..) |ch, v|
+            st.sid_voice_chan[v] = ch;
+    }
+    // UNITY/POLY/SWM grids need the SWM half; collapse when it is gone
+    if (sess.sw_module == null) st.grid = .it;
+    st.pattern_idx = 0;
+    st.cursor_row = 0;
+    st.cursor_chan = 0;
+    st.chan_scroll = 0;
+    st.sel_order = 0;
+    st.swm_ptns = @splat(0);
+    st.swm_rows = @splat(0);
+    if (st.swmView()) |sm| initSwmView(st, sm) else if (sess.sw_module) |sm| initSwmPtns(st, sm);
+    st.jam_ready = sid_ok and rig.jam.pool.len > 0;
+    st.sid_model_name = if (model == .mos6581) "6581" else "8580";
+    st.ins_sel = st.sidBase();
+    if (st.ins_sel >= st.insCount()) st.ins_sel = 0;
+    st.ins_scroll = 0;
+    syncPattern(st);
+}
+
+/// A file picked in the dialog becomes session content. Validate-first:
+/// the new piece is loaded while the old session still stands, so a bad
+/// file costs nothing. Then stop the device, tear the graph down, swap
+/// the content, rebuild, restart. Loads land STOPPED (tracker rules).
+fn applyOpen(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    engine: *sid_eng.SidEngine,
+    rig: *swrig.SidRig,
+    sid_ok: bool,
+    audio_ok: *bool,
+    model: sid_eng.Model,
+    path: []const u8,
+) void {
+    var buf: [96]u8 = undefined;
+    const base = std.fs.path.basename(path);
+    const Kind = enum { it, swm, swi, zon };
+    const kind: Kind = if (std.ascii.endsWithIgnoreCase(path, ".it"))
+        .it
+    else if (std.ascii.endsWithIgnoreCase(path, ".swm"))
+        .swm
+    else if (std.ascii.endsWithIgnoreCase(path, ".swi"))
+        .swi
+    else if (std.ascii.endsWithIgnoreCase(path, ".zon"))
+        .zon
+    else {
+        st.setStatus("OPEN: unknown file type");
+        return;
+    };
+
+    // either/or (session 5): SID notes live in IT patterns or SWM ones
+    if (kind == .swm and sess.sid_chan_count > 0) {
+        st.setStatus("EITHER/OR: SID channels bound - no .swm on top");
+        return;
+    }
+
+    // ---- validate first (old session untouched on failure)
+    var new_mod: ?*itf.Module = null;
+    var new_swm: ?*swmod.SwModule = null;
+    var new_proj: ?project.Project = null;
+    var new_pool: SwiPool = .{};
+    var new_swi: ?swinst.SwInstrument = null;
+    var new_swi_name: ?[]u8 = null;
+    switch (kind) {
+        .it => new_mod = loadItFile(allocator, path) catch |err| {
+            st.setStatus(std.fmt.bufPrint(&buf, "OPEN FAILED: {s} ({})", .{ base, err }) catch "OPEN FAILED");
+            return;
+        },
+        .swm => new_swm = loadSwmFile(allocator, path) catch |err| {
+            st.setStatus(std.fmt.bufPrint(&buf, "OPEN FAILED: {s} ({})", .{ base, err }) catch "OPEN FAILED");
+            return;
+        },
+        .swi => {
+            const bytes = std.fs.cwd().readFileAlloc(allocator, path, 4096) catch |err| {
+                st.setStatus(std.fmt.bufPrint(&buf, "OPEN FAILED: {s} ({})", .{ base, err }) catch "OPEN FAILED");
+                return;
+            };
+            defer allocator.free(bytes);
+            new_swi = swinst.parseSwiFile(bytes) catch |err| {
+                st.setStatus(std.fmt.bufPrint(&buf, "OPEN FAILED: {s} ({})", .{ base, err }) catch "OPEN FAILED");
+                return;
+            };
+            new_swi_name = allocator.dupe(u8, base) catch return;
+        },
+        .zon => {
+            new_proj = project.load(allocator, path) catch {
+                st.setStatus(std.fmt.bufPrint(&buf, "OPEN FAILED: {s} (project)", .{base}) catch "OPEN FAILED");
+                return;
+            };
+            const p = &new_proj.?;
+            var failed: ?anyerror = null;
+            if (p.it) |ip| {
+                new_mod = loadItFile(allocator, ip) catch |err| blk: {
+                    failed = err;
+                    break :blk null;
+                };
+            }
+            if (failed == null) {
+                if (p.swm) |sp| {
+                    new_swm = loadSwmFile(allocator, sp) catch |err| blk: {
+                        failed = err;
+                        break :blk null;
+                    };
+                }
+            }
+            if (failed == null) {
+                new_pool = loadSwiPool(allocator, p.swi, null) catch |err| blk: {
+                    failed = err;
+                    break :blk .{};
+                };
+            }
+            if (failed) |err| {
+                if (new_mod) |m| m.deinit();
+                if (new_swm) |m| m.deinit();
+                new_pool.deinit(allocator);
+                new_proj.?.deinit();
+                st.setStatus(std.fmt.bufPrint(&buf, "OPEN FAILED: {s} ({})", .{ base, err }) catch "OPEN FAILED");
+                return;
+            }
+        },
+    }
+
+    // ---- the swap: device off, graph down, content in, graph up
+    transportStop(rig, sess.player_inst, sess.sw_player);
+    if (audio_ok.*) audio.stop();
+    teardownGraph(allocator, sess, engine, rig, sid_ok);
+
+    switch (kind) {
+        .it => {
+            if (sess.module) |m| m.deinit();
+            sess.module = new_mod;
+            if (sess.module_path) |p| allocator.free(p);
+            sess.module_path = allocator.dupe(u8, path) catch null;
+        },
+        .swm => {
+            if (sess.sw_module) |m| m.deinit();
+            sess.sw_module = new_swm;
+            if (sess.swm_path) |p| allocator.free(p);
+            sess.swm_path = allocator.dupe(u8, path) catch null;
+            sess.subtune = 0;
+        },
+        .swi => append: {
+            const n = sess.swi_pool.insts.len;
+            const insts = allocator.alloc(swinst.SwInstrument, n + 1) catch {
+                allocator.free(new_swi_name.?);
+                break :append;
+            };
+            const names = allocator.alloc([]const u8, n + 1) catch {
+                allocator.free(insts);
+                allocator.free(new_swi_name.?);
+                break :append;
+            };
+            @memcpy(insts[0..n], sess.swi_pool.insts);
+            @memcpy(names[0..n], sess.swi_pool.names);
+            insts[n] = new_swi.?;
+            names[n] = new_swi_name.?;
+            if (sess.swi_pool.insts.len > 0) allocator.free(sess.swi_pool.insts);
+            if (sess.swi_pool.names.len > 0) allocator.free(sess.swi_pool.names);
+            sess.swi_pool = .{ .insts = insts, .names = names };
+        },
+        .zon => {
+            sess.deinitContent(allocator);
+            sess.proj = new_proj;
+            sess.module = new_mod;
+            sess.sw_module = new_swm;
+            sess.swi_pool = new_pool;
+            const p = &sess.proj.?;
+            if (p.it) |ip| sess.module_path = allocator.dupe(u8, ip) catch null;
+            if (p.swm) |sp| sess.swm_path = allocator.dupe(u8, sp) catch null;
+            sess.sid_channels = @splat(255);
+            sess.sid_chan_count = 0;
+            for (p.sid_channels) |ch| {
+                if (sess.sid_chan_count >= 3 or ch == 0) continue;
+                sess.sid_channels[sess.sid_chan_count] = ch - 1;
+                sess.sid_chan_count += 1;
+            }
+            sess.subtune = 0;
+        },
+    }
+
+    buildGraph(allocator, sess, engine, rig, sid_ok) catch {
+        // OOM mid-build: drop the half-built graph, run silent
+        teardownGraph(allocator, sess, engine, rig, sid_ok);
+    };
+    if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
+        audio_ok.* = false;
+    };
+    st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
+    syncStateContent(st, sess, rig, sid_ok, model);
+    st.setStatus(std.fmt.bufPrint(&buf, "OPENED {s}", .{base}) catch "OPENED");
+}
+
 fn runTerminal(
     allocator: std.mem.Allocator,
-    module: ?*itf.Module,
-    sw_module: ?*swmod.SwModule,
-    module_path: ?[]const u8,
-    swm_path: ?[]const u8,
-    proj: ?*const project.Project,
-    swi_pool: *const SwiPool,
+    sess: *Session,
     start_page: hud.Page,
     start_viz: hud.Viz,
     start_bars: hud.BarStyle,
     model: sid_eng.Model,
-    sid_channels: [3]u8,
-    sid_chan_count: usize,
-    subtune: u8,
     grid: hud.Grid,
     km_in: keymap.Keymap,
     keys_path: ?[]const u8,
     start_help: bool,
     start_logo: bool,
     start_play: bool,
+    start_open: bool,
 ) !void {
     var km = km_in; // mutable: reload_keys re-reads the layout live
     const term = try movy.terminal.getSize();
@@ -1736,23 +2155,10 @@ fn runTerminal(
     var canvas = try canvas_mod.TextCanvas.init(allocator, cols, rows);
     defer canvas.deinit();
 
-    // the player lives on the audio thread once the device starts; it must
-    // exist (and be registered) before audio.start(), and outlive audio.stop()
-    var player_inst: ?*pl.Player = null;
-    defer if (player_inst) |p| allocator.destroy(p);
-    defer audio.active_player = null;
-    if (module) |m| {
-        const p = try allocator.create(pl.Player);
-        p.* = pl.Player.init(m, SAMPLE_RATE);
-        p.loop_song = true;
-        player_inst = p;
-        audio.active_player = p;
-    }
-
     // SID rig: one SID (8580 default for SW content, --sid-model
-    // overrides) + the frame lanes. One dispatcher FrameFn for
-    // jam (instrument page) and SWM song playback — switched by an
-    // atomic, so the audio thread never sees a torn fn pointer.
+    // overrides) + the frame lanes. Engine + rig OUTLIVE content
+    // reloads — the file dialog swap only rebuilds the players around
+    // the persistent chip.
     const engine = try allocator.create(sid_eng.SidEngine);
     defer allocator.destroy(engine);
     engine.* = sid_eng.SidEngine.init(SAMPLE_RATE);
@@ -1764,83 +2170,15 @@ fn runTerminal(
     const rig = try allocator.create(swrig.SidRig);
     defer allocator.destroy(rig);
     rig.* = .{};
-    rig.jam.pool = swi_pool.insts;
 
-    // SWM song player (audio-thread owned once audio starts). Alone it
-    // runs on the absolute 50 Hz frame lane; with an IT song ALSO loaded
-    // it CO-PLAYS (M8): the IT player is the timing master and fires the
-    // SWM player calls from its tick spans (fspeed sub-calls at sub-tick
-    // offsets), so Txx bends both halves together.
-    var sw_player: ?*swplayer.SwPlayer = null;
-    defer if (sw_player) |p| allocator.destroy(p);
-    var coplay: ?*CoPlay = null;
-    defer if (coplay) |cp| allocator.destroy(cp);
-    if (sw_module) |sm| {
-        const p = try allocator.create(swplayer.SwPlayer);
-        p.* = swplayer.SwPlayer.init(sm, subtune);
-        sw_player = p;
-        if (module == null) rig.song = p; // lane-driven .song mode
-    }
-
-    // jam pool: loose .swi files first, then the SWM's embedded bank —
-    // same order as the TAB instrument list (S## then W##)
-    var jam_pool: []swinst.SwInstrument = &.{};
-    defer if (jam_pool.len > 0) allocator.free(jam_pool);
-    if (sw_module) |sm| {
-        if (sm.instruments.len > 0) {
-            jam_pool = try allocator.alloc(
-                swinst.SwInstrument,
-                swi_pool.insts.len + sm.instruments.len,
-            );
-            @memcpy(jam_pool[0..swi_pool.insts.len], swi_pool.insts);
-            @memcpy(jam_pool[swi_pool.insts.len..], sm.instruments);
-            rig.jam.pool = jam_pool;
-        }
-    }
-
-    // M7 hybrid: IT module + --sid-channels + SWI pool. The IT player
-    // clocks the SID from its tick spans and renders the engine itself,
-    // so the callback's engine pass stays off (active_sid = null); the
-    // jam lane still lives inside those spans while the song is stopped.
-    var hybrid: ?*swhy.HybridSid = null;
-    defer if (hybrid) |h| allocator.destroy(h);
-    if (module != null and sid_chan_count > 0 and sid_ok and swi_pool.insts.len > 0) {
-        const hs = try allocator.create(swhy.HybridSid);
-        hybrid = hs;
-        wireHybrid(player_inst.?, hs, engine, swi_pool.insts, sid_channels, sid_chan_count);
-        rig.it_playing = &player_inst.?.playing;
-        rig.setMode(.hybrid);
-        engine.enabled.store(true, .release);
-    }
-
-    if (sid_ok) {
-        engine.setLane(0, 50.0); // jam lane
-        if (sw_player) |sp| {
-            if (module != null) {
-                // M8 co-playback: NO song lane — the IT player fires the
-                // SWM calls from its tick spans and renders the engine
-                // there; the rig only keeps jam alive while stopped
-                const cp = try allocator.create(CoPlay);
-                cp.* = .{ .sw = sp, .engine = engine };
-                coplay = cp;
-                wireCoPlay(player_inst.?, cp, sw_module.?.header.fspeed);
-                rig.it_playing = &player_inst.?.playing;
-                rig.setMode(.hybrid);
-            } else {
-                engine.setLane(
-                    swrig.LANE_SONG,
-                    50.0 * @as(f64, @floatFromInt(sw_module.?.header.fspeed)),
-                );
-                rig.setMode(.song);
-            }
-            engine.enabled.store(true, .release);
-        }
-        engine.frame_ctx = rig;
-        engine.frame_fn = swrig.SidRig.frameFn;
-        // hybrid/co-play: the player renders the engine inside its spans
-        audio.active_sid = if (hybrid != null or coplay != null) null else engine;
-    }
-    defer audio.active_sid = null;
+    // the players live on the audio thread once the device starts; they
+    // must exist (and be registered) before audio.start(), and every
+    // reload stops the device before touching them (applyOpen)
+    try buildGraph(allocator, sess, engine, rig, sid_ok);
+    defer teardownGraph(allocator, sess, engine, rig, sid_ok);
+    // loop-local mirrors of the graph — refreshed after every applyOpen
+    var player_inst: ?*pl.Player = sess.player_inst;
+    var sw_player: ?*swplayer.SwPlayer = sess.sw_player;
 
     // audio: keep running for the whole session; UI talks to it via atomics only
     var audio_ok = true;
@@ -1850,38 +2188,27 @@ fn runTerminal(
     defer if (audio_ok) audio.stop();
 
     var st = hud.State{
-        .module = module,
-        .swm = sw_module,
-        .module_path = module_path,
-        .swm_path = swm_path,
-        .project = proj,
         .kitty = kitty,
         .audio_rate = if (audio_ok) audio.actualRate() else 0,
-        .sid_pool = swi_pool.insts,
-        .sid_files = swi_pool.names,
         .grid = grid,
     };
-    st.used_chans = if (module) |m| m.usedChannels() else if (sw_module != null) 3 else 8;
     st.viz = start_viz;
     st.bar_style = start_bars;
-    if (st.swmView()) |sm| initSwmView(&st, sm) else if (sw_module) |sm| initSwmPtns(&st, sm);
-    if (hybrid != null) {
-        for (sid_channels[0..sid_chan_count]) |ch|
-            st.sid_mask |= @as(u64, 1) << @intCast(ch);
-        for (sid_channels[0..sid_chan_count], 0..) |ch, v| st.sid_voice_chan[v] = ch;
-    }
+    syncStateContent(&st, sess, rig, sid_ok, model);
 
     // visualizer scratch state (peaks, FFT, smoothing) — heap, it's chunky
     const vstate = try allocator.create(vizview.VizState);
     defer allocator.destroy(vstate);
     vstate.* = .{};
-    st.jam_ready = sid_ok and rig.jam.pool.len > 0;
-    st.sid_model_name = if (model == .mos6581) "6581" else "8580";
-    st.ins_sel = st.sidBase(); // land on the first SID instrument
-    if (st.ins_sel >= st.insCount()) st.ins_sel = 0;
     st.help_open = start_help;
     buildKeyHint(&st, &km);
-    syncPattern(&st);
+
+    // the file dialog + its config (shared favorites, last dirs)
+    var cfg = configm.load(allocator);
+    defer cfg.deinit();
+    var dlg = filedialog.FileDialog{ .gpa = allocator };
+    defer dlg.deinit();
+    if (start_open) dlg.openFor(.any, &cfg);
 
     // a tracker loads stopped; --play restores the player behavior
     // (autostart on launch) — F1/F2 are always one key away
@@ -1910,7 +2237,8 @@ fn runTerminal(
     // bare launch (nothing to load) = the D U E T splash over the empty
     // pattern chrome, ~3 s; any key skips. --page logo forces it.
     var logo_until: u64 = if (start_logo or
-        (module == null and sw_module == null and swi_pool.insts.len == 0 and proj == null))
+        (sess.module == null and sess.sw_module == null and
+            sess.swi_pool.insts.len == 0 and sess.proj == null))
         logoview.LOGO_FRAMES
     else
         0;
@@ -1978,6 +2306,24 @@ fn runTerminal(
                         }
                         continue;
                     }
+                    // the file dialog swallows everything while open;
+                    // Ctrl+C stays the emergency exit
+                    if (dlg.open) {
+                        if (k.type == .CtrlC) {
+                            quit = true;
+                            continue;
+                        }
+                        if (dlg.handleKey(k, &cfg, &st) == .picked) {
+                            applyOpen(allocator, sess, &st, engine, rig, sid_ok, &audio_ok, model, dlg.pickedPath());
+                            player_inst = sess.player_inst;
+                            sw_player = sess.sw_player;
+                            // a load while ON the instruments page must
+                            // re-enter jam mode (rig was rebuilt .off)
+                            if (st.page() == .instruments)
+                                pageTransitions(&st, rig, engine, sid_ok, .pattern);
+                        }
+                        continue;
+                    }
                     // the help popup swallows input; help key / ESC close
                     if (st.help_open) {
                         if (k.type == .Escape or k.type == .CtrlC) {
@@ -2039,10 +2385,18 @@ fn runTerminal(
                     // screen-local structural keys, then configurable actions
                     const consumed = switch (st.page()) {
                         .pattern => patternNav(&st, k),
-                        .song => songNav(&st, k, module),
+                        .song => songNav(&st, k, sess.module),
                         .instruments => insNav(&st, k),
                         .visualizer => vizNav(&st, k),
-                        .project, .volfx => false,
+                        .project => blk: {
+                            // PROJECT: none -> Enter opens the picker
+                            if (k.type == .Enter) {
+                                dlg.openFor(.project, &cfg);
+                                break :blk true;
+                            }
+                            break :blk false;
+                        },
+                        .volfx => false,
                     };
                     if (consumed) continue;
                     if (k.event != .Press) continue; // repeats never reach commands
@@ -2096,6 +2450,7 @@ fn runTerminal(
                                 pageTransitions(&st, rig, engine, sid_ok, old);
                             },
                             .help => st.help_open = true,
+                            .open_file => dlg.openFor(.any, &cfg),
                             .quit => quit = true,
                             .grid_cycle => {
                                 if (st.module != null and st.swm != null) {
@@ -2304,6 +2659,19 @@ fn runTerminal(
             frame.glow_decay = vizview.GLOW_DECAY_DEFAULT;
             hud.drawPixels(frame, &st);
         }
+        if (dlg.open) {
+            // dim a soft margin around the popup: the glow bleeding
+            // through the glyph gaps recedes and the box reads as a
+            // layer above the page
+            const r = filedialog.FileDialog.rect(cols, rows);
+            frame.shadeRect(
+                @as(i32, @intCast(r.x0)) - 2,
+                @as(i32, @intCast(r.y0 * 2)) - 2,
+                @intCast(r.w + 4),
+                @intCast(r.h * 2 + 4),
+                0.45,
+            );
+        }
         frame.composite();
 
         try screen.renderInit();
@@ -2316,6 +2684,10 @@ fn runTerminal(
             logoview.drawText(&canvas, &st)
         else
             drawPage(&canvas, &st, &km);
+        if (dlg.open) {
+            filedialog.FileDialog.setDrawConfig(&cfg);
+            dlg.draw(&canvas, &st);
+        }
         canvas.blitTo(screen.output_surface);
 
         // ---- dirty rows -> writer thread (drops frames instead of blocking)
