@@ -30,6 +30,13 @@ pub const LOGO_FRAMES: u64 = 180; // ~3 s at 60 fps
 /// flip to bring it back, nothing else to touch.
 const TECHTECH = false;
 
+/// The NEON STRIKE — two 2-frame stutter flashes before ignition. OFF:
+/// at 33 ms each they can read as a display error (m64); the ghost now
+/// FADES IN calmly instead. Flip to bring the stutter back.
+const STRIKE = false;
+const GHOST_FADE: f32 = 22.0; // frames the ghost takes to appear
+const IGN_START: f32 = 26.0; // ignition begins once the ghost stands
+
 // ------------------------------------------------------ mask (from PNG)
 // Decoded once at startup by movy's lodepng into a coverage mask:
 // max channel, floored so near-black paper is exactly transparent.
@@ -216,15 +223,19 @@ pub fn drawPixels(f: *movy.Frame, frame_no: u64) void {
     const fade_glow = 1.0 - ss((fr - 150.0) / 22.0); // gone by 172
     if (fade_glow <= 0.001) return;
 
-    // neon strike: two stutter flashes of the ghost before ignition
-    const flick: f32 =
-        if (fr >= 3 and fr < 5) 0.22 else if (fr >= 7 and fr < 9) 0.34 else 0.0;
-    const ghost = (0.055 + flick) * ss(fr / 6.0);
+    // the intro head (m64's re-cut): the ghost fades in first — a calm
+    // apparition — then ignition runs; the strike stutter sleeps above
+    const flick: f32 = if (STRIKE)
+        (if (fr >= 3 and fr < 5) 0.22 else if (fr >= 7 and fr < 9) 0.34 else 0.0)
+    else
+        0.0;
+    const ghost = (0.055 + flick) * ss(fr / GHOST_FADE);
 
     // ignition front, eased across the mask (mask-u units)
-    const ign_t = ss((fr - 10.0) / 56.0); // 0..1 over frames 10..66
+    const ign_t = ss((fr - IGN_START) / 56.0); // 0..1 over 56 frames
     const front = -2.5 + ign_t * (mwf + 6.0);
-    const ign_a = ss((fr - 8.0) / 6.0) * (1.0 - ss((fr - 60.0) / 8.0));
+    const ign_a = ss((fr - (IGN_START - 2.0)) / 6.0) *
+        (1.0 - ss((fr - (IGN_START + 50.0)) / 8.0));
 
     // settling row shimmer: +-2.5 px early, dead once fully ignited
     const shim_amp: f32 = if (TECHTECH) 2.5 * (1.0 - ign_t) * (1.0 - ign_t) else 0.0;
