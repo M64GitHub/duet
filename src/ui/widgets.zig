@@ -69,6 +69,9 @@ pub const FormKey = union(enum) {
     esc,
     backspace,
     char: u8,
+    /// Shift+arrows on a num field (LSDJ-style): ±1 left/right, ±10
+    /// up/down. The caller owns the value, so this is an event ask.
+    adjust: i16,
 };
 
 pub const FormEvent = union(enum) {
@@ -76,6 +79,7 @@ pub const FormEvent = union(enum) {
     moved, // consumed: focus or entry state changed
     activated: u8, // button id (ENTER)
     num_commit: struct { id: u8, val: u32 }, // parsed entry; caller clamps
+    num_adjust: struct { id: u8, delta: i16 }, // shift+arrows; caller clamps
     edit_begin: u8, // text field wants editing: call startEdit(current)
     text_commit: u8, // editText() holds the result
     text_cancel,
@@ -137,6 +141,10 @@ pub const Form = struct {
                 }
                 return .moved;
             },
+            .adjust => |d| if (w.kind == .num) {
+                self.num_len = 0; // a pending entry yields to the nudge
+                return .{ .num_adjust = .{ .id = w.id, .delta = d } };
+            },
             .esc => {},
         }
         return .none;
@@ -165,7 +173,7 @@ pub const Form = struct {
                 return .moved;
             },
             // arrows are swallowed while editing (append-only entry)
-            .up, .down, .left, .right => return .moved,
+            .up, .down, .left, .right, .adjust => return .moved,
         }
     }
 
@@ -240,7 +248,8 @@ pub fn valueChip(
     c.putRepeat(x, y, w, ' ', fg, bg);
     const n = @min(value.len, w);
     c.putStr(x, y, value[0..n], fg, bg);
-    if (is_editing and n < w) c.put(x + n, y, 0x2588, theme.accent_hot, bg); // █
+    // the DUET pink — accent_hot vanished against the focus bg (m64)
+    if (is_editing and n < w) c.put(x + n, y, 0x2588, theme.accent_pink, bg); // █
 }
 
 // ---------------------------------------------------------------- tests
@@ -296,6 +305,20 @@ test "form: num entry accumulates, commits on enter and on move" {
     const ev2 = f.key(.right);
     try t.expectEqual(@as(u32, 7), ev2.num_commit.val);
     try t.expectEqual(@as(u8, 4), f.focused().id);
+}
+
+test "form: shift-adjust nudges num fields, falls through elsewhere" {
+    var f = Form{ .widgets = &TEST_WIDGETS, .focus = 3 };
+    const ev = f.key(.{ .adjust = 10 });
+    try t.expectEqual(@as(i16, 10), ev.num_adjust.delta);
+    try t.expectEqual(@as(u8, 3), ev.num_adjust.id);
+    // a pending digit entry yields to the nudge
+    _ = f.key(.{ .char = '9' });
+    _ = f.key(.{ .adjust = -1 });
+    try t.expectEqualStrings("", f.numEntry());
+    // buttons/text: not consumed
+    f.focus = 1;
+    try t.expectEqual(FormEvent.none, f.key(.{ .adjust = 1 }));
 }
 
 test "form: text edit begins, commits, cancels, claims esc" {

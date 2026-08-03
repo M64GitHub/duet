@@ -8,6 +8,7 @@
 const std = @import("std");
 const theme = @import("theme.zig");
 const hud = @import("hud.zig");
+const widgets = @import("widgets.zig");
 const itf = @import("../it/format.zig");
 const swinst = @import("../sid/swinst.zig");
 const TextCanvas = @import("canvas.zig").TextCanvas;
@@ -90,9 +91,11 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
 
     // ---- right pane: detail -----------------------------------------
     if (total == 0) {
-        c.putStr(DETAIL_X, 5, "no instruments loaded", theme.text_dim, theme.bg);
-        c.putStr(DETAIL_X, 7, "load .swi files:  duetracker song.it bass.swi lead.swi", theme.text, theme.bg);
-        c.putStr(DETAIL_X, 8, "or a directory :  duetracker --swi-dir path/to/instruments", theme.text, theme.bg);
+        c.putStr(DETAIL_X, 5, "the rack is empty", theme.text_dim, theme.bg);
+        widgets.button(c, DETAIL_X, 7, "LOAD INSTRUMENT", true);
+        c.putStr(DETAIL_X + 21, 7, "ENTER or i", theme.text_dim, theme.bg);
+        c.putStr(DETAIL_X, 9, ".swi -> SID pool (S##)    .wav -> sample slot (P##)", theme.text, theme.bg);
+        c.putStr(DETAIL_X, 11, "loads land in the untitled duet, ready to jam", theme.text_dim, theme.bg);
     } else if (st.ins_sel < it_ins) {
         drawItDetail(c, st, st.ins_sel);
     } else if (st.ins_sel < it_ins + it_smp) {

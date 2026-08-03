@@ -677,6 +677,11 @@ fn movyToFormKey(k: anytype) ?widgets.FormKey {
         .Down => .down,
         .Left => .left,
         .Right => .right,
+        // LSDJ-style nudges on num fields (m64): ±1 / ±10
+        .ShiftLeft => .{ .adjust = -1 },
+        .ShiftRight => .{ .adjust = 1 },
+        .ShiftUp => .{ .adjust = 10 },
+        .ShiftDown => .{ .adjust = -10 },
         .Enter => .enter,
         .Escape => .esc,
         .Backspace => .backspace,
@@ -1758,9 +1763,15 @@ fn songNav(st: *hud.State, k: anytype, module: ?*const itf.Module) bool {
     return true;
 }
 
-/// Instrument-screen list cursor (jam keys are handled before dispatch).
-fn insNav(st: *hud.State, k: anytype) bool {
+/// Instrument-screen list cursor (jam keys are handled before dispatch —
+/// but only while the rack has entries; an empty rack lets every key
+/// through, so 'i'/'o' work and ENTER hits the LOAD button here).
+fn insNav(st: *hud.State, k: anytype, dlg: *filedialog.FileDialog, cfg: *configm.Config) bool {
     const total = st.insCount();
+    if (total == 0 and k.type == .Enter) {
+        dlg.openFor(.swi, cfg);
+        return true;
+    }
     switch (k.type) {
         .Up => st.ins_sel = if (st.ins_sel > 0) st.ins_sel - 1 else 0,
         .Down => {
@@ -2686,6 +2697,21 @@ fn projNav(
             },
             else => {},
         },
+        .num_adjust => |na| switch (@as(projview.Wid, @enumFromInt(na.id))) {
+            .speed => {
+                const m = sess.module.?;
+                m.speed = @intCast(std.math.clamp(@as(i32, m.speed) + na.delta, 1, 255));
+                sess.dirty = true;
+                st.dirty = true;
+            },
+            .tempo => {
+                const m = sess.module.?;
+                m.tempo = @intCast(std.math.clamp(@as(i32, m.tempo) + na.delta, 31, 255));
+                sess.dirty = true;
+                st.dirty = true;
+            },
+            else => {},
+        },
     }
     return true;
 }
@@ -2981,8 +3007,10 @@ fn runTerminal(
                         continue;
                     }
                     // instruments screen: Char presses are the piano first
+                    // — but only while the rack has something to play; an
+                    // empty rack lets 'i'/'o' reach the keymap (m64)
                     if (st.page() == .instruments and k.type == .Char and
-                        k.sequence.len > 0 and
+                        st.insCount() > 0 and k.sequence.len > 0 and
                         jamSemitone(std.ascii.toLower(k.sequence[0])) != null)
                     {
                         if (k.event != .Press) continue; // Repeat = held note
@@ -3019,7 +3047,7 @@ fn runTerminal(
                     const consumed = switch (st.page()) {
                         .pattern => patternNav(&st, k),
                         .song => songNav(&st, k, sess.module),
-                        .instruments => insNav(&st, k),
+                        .instruments => insNav(&st, k, &dlg, &cfg),
                         .visualizer => vizNav(&st, k),
                         .project => projNav(allocator, &st, sess, &dlg, &cfg, engine, rig, sid_ok, &audio_ok, model, k),
                         .volfx => false,
