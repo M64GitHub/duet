@@ -24,6 +24,12 @@ const v3 = theme.v3;
 
 pub const LOGO_FRAMES: u64 = 180; // ~3 s at 60 fps
 
+/// The TECHTECH — the settling per-row shimmer during ignition (each
+/// row rides its own sine while the metal cools, the demoscene
+/// classic). OFF for now (m64 wants the intro clean for a while);
+/// flip to bring it back, nothing else to touch.
+const TECHTECH = false;
+
 // ------------------------------------------------------ mask (from PNG)
 // Decoded once at startup by movy's lodepng into a coverage mask:
 // max channel, floored so near-black paper is exactly transparent.
@@ -221,7 +227,7 @@ pub fn drawPixels(f: *movy.Frame, frame_no: u64) void {
     const ign_a = ss((fr - 8.0) / 6.0) * (1.0 - ss((fr - 60.0) / 8.0));
 
     // settling row shimmer: +-2.5 px early, dead once fully ignited
-    const shim_amp = 2.5 * (1.0 - ign_t) * (1.0 - ign_t);
+    const shim_amp: f32 = if (TECHTECH) 2.5 * (1.0 - ign_t) * (1.0 - ign_t) else 0.0;
 
     // glow pump: the halo breathes once the logo is lit
     const pump = (0.5 + 0.5 * @sin(fr * 0.11)) * ign_t;
