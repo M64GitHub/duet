@@ -553,7 +553,9 @@ fn paperTint(st: *const State, chan: ?usize, row: usize, on_playhead: bool, base
                         const fcol = if (sid) theme.PULSE_NOTE_SID else theme.PULSE_NOTE;
                         light = light.add(fcol.scale(fl * theme.halo_flash_center));
                     }
-                } else if (mode == .char and (row + 1 == frow or row == frow + 1)) {
+                } else if (mode == .char and frow < st.n_rows and
+                    (row + 1 == frow or row == frow + 1))
+                {
                     const fcol = if (sid) theme.PULSE_NOTE_SID else theme.PULSE_NOTE;
                     light = light.add(fcol.scale(fl * theme.halo_flash_side));
                 }
@@ -589,8 +591,9 @@ fn haloTint(st: *const State, chan: ?usize, row: usize, base: Rgb) Rgb {
             if (fl > 0.03) {
                 const frow = flashRow(st, ch);
                 // the flash's own row lights via paperTint (the bar
-                // slab); here the band's flanking lines get its glow
-                if (row + 1 == frow or row == frow + 1) {
+                // slab); here the band's flanking lines get its glow.
+                // Beyond-grid flash rows are suppressed like the pixels.
+                if ((row + 1 == frow or row == frow + 1) and frow < st.n_rows) {
                     const fcol = if (flashIsSid(st, ch)) theme.PULSE_NOTE_SID else theme.PULSE_NOTE;
                     light = light.add(fcol.scale(fl * theme.halo_flash_side));
                 }
@@ -863,6 +866,11 @@ pub fn drawPixels(f: *movy.Frame, st: *const State) void {
             const fl = st.chan_flash[chan];
             if (fl < 0.03) continue;
             const frow = flashRow(st, chan);
+            // SW transport rows can run past this grid's length (unity
+            // cuts at the IT pattern, SWM tracks can outrun track 0) —
+            // a flash there has no row to land on, so it must not float
+            // in the void below the grid (m64's shrunk-font discovery)
+            if (frow >= st.n_rows) continue;
             if (frow < first or frow >= first + visible) continue;
             const fy: i32 = @intCast((ROWS_TOP + (frow - first)) * 2 + 1);
             const fcol = if (flashIsSid(st, chan)) theme.PULSE_NOTE_SID else theme.PULSE_NOTE;

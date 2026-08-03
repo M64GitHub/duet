@@ -68,6 +68,13 @@ pub const SidRig = struct {
     /// drives the SID from its tick spans, the rig only keeps jam alive
     /// on the 50 Hz lane while the song is stopped.
     it_playing: ?*const std.atomic.Value(bool) = null,
+    /// F4/stop: a stopped player leaves the last register state on the
+    /// chip — a held gate sustains its oscillator forever. The UI sets
+    /// this; the audio thread clears waveform+gate on all three voices
+    /// at the next 50 Hz frame (span-aligned, same sequence as
+    /// SwPlayer's reset silence). Whoever plays next re-writes control
+    /// from its own state, so nothing desyncs.
+    silence_request: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
 
     pub fn setMode(self: *SidRig, m: Mode) void {
         self.mode.store(@intFromEnum(m), .release);
@@ -75,9 +82,16 @@ pub const SidRig = struct {
     pub fn getMode(self: *const SidRig) Mode {
         return @enumFromInt(self.mode.load(.acquire));
     }
+    pub fn requestSilence(self: *SidRig) void {
+        self.silence_request.store(true, .release);
+    }
 
     pub fn frameFn(ctx: *anyopaque, e: *eng.SidEngine, lane: usize) void {
         const self: *SidRig = @ptrCast(@alignCast(ctx));
+        if (lane == LANE_JAM and self.silence_request.swap(false, .acq_rel)) {
+            var v: u8 = 0;
+            while (v < 3) : (v += 1) e.write(0, v * 7 + 4, 0); // wave+gate off
+        }
         switch (self.getMode()) {
             .off => {},
             .jam => if (lane == LANE_JAM) self.jam.frame(e),

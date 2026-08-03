@@ -596,12 +596,18 @@ fn transportResume(it: ?*pl.Player, sw: ?*swplayer.SwPlayer) void {
     }
 }
 
-fn transportStop(it: ?*pl.Player, sw: ?*swplayer.SwPlayer) void {
+fn transportStop(rig: *swrig.SidRig, it: ?*pl.Player, sw: ?*swplayer.SwPlayer) void {
     if (it) |p| p.playing.store(false, .release);
     if (sw) |p| p.playing.store(false, .release);
+    // the players stop calling the chip, but its last written state keeps
+    // sounding — a held gate sustains forever (m64's stuck oscillator).
+    // Kill it: jam voices through their own all-off (keeps the SW voice
+    // state honest), the raw registers via the rig's span-aligned silence.
+    rig.jam.pushAllOff();
+    rig.requestSilence();
 }
 
-fn transportRewind(it: ?*pl.Player, sw: ?*swplayer.SwPlayer) void {
+fn transportRewind(rig: *swrig.SidRig, it: ?*pl.Player, sw: ?*swplayer.SwPlayer) void {
     if (it) |p| {
         p.playing.store(false, .release);
         p.reset_request.store(true, .release);
@@ -610,6 +616,10 @@ fn transportRewind(it: ?*pl.Player, sw: ?*swplayer.SwPlayer) void {
         p.playing.store(false, .release);
         p.reset_request.store(true, .release);
     }
+    // same chip-silence as stop (the SWM reset drain silences too, but
+    // hybrid SID voices and jam tails need the rig's kill as well)
+    rig.jam.pushAllOff();
+    rig.requestSilence();
 }
 
 /// Headless SWM render: the transport on lane 3 at fspeed x 50 Hz.
@@ -1615,8 +1625,9 @@ fn runTerminal(
         );
         return;
     }
-    const cols: usize = @min(term.width, MAX_COLS);
-    const rows: usize = term.height;
+    var cols: usize = @min(term.width, MAX_COLS);
+    var rows: usize = term.height;
+    var term_w: usize = term.width; // last seen terminal width (centering)
 
     try movy.terminal.beginRawMode();
     defer movy.terminal.endRawMode();
@@ -1639,7 +1650,7 @@ fn runTerminal(
     screen.bg_color = .{ .r = 0, .g = 0, .b = 0 };
     screen.setXY(@intCast((term.width - cols) / 2), 0);
 
-    const frame = try movy.Frame.init(allocator, @intCast(cols), @intCast(rows * 2));
+    var frame = try movy.Frame.init(allocator, @intCast(cols), @intCast(rows * 2));
     defer frame.deinit();
 
     var dout = try movy.DiffOutput.init(allocator, &screen, .threaded);
@@ -1829,6 +1840,47 @@ fn runTerminal(
     while (!quit) {
         next_deadline += FRAME_NS;
 
+        // ---- terminal resize: polled every ~2.5 s (one ioctl — m64's
+        // "nothing slowed down unnecessarily"), no SIGWINCH plumbing.
+        // On a change the render stack is rebuilt at the new size; the
+        // fresh DiffOutput repaints every cell on the next frame.
+        if (st.frame_no % 150 == 0) {
+            if (movy.terminal.getSize()) |tsz| {
+                const ncols: usize = @min(tsz.width, MAX_COLS);
+                const nrows: usize = tsz.height;
+                if ((ncols != cols or nrows != rows or tsz.width != term_w) and
+                    tsz.width >= MIN_COLS and tsz.height >= MIN_ROWS)
+                {
+                    // build the new stack first — an error leaves the old
+                    // one intact and alive for the function's defers
+                    var nscreen = try movy.Screen.init(allocator, ncols, nrows);
+                    errdefer nscreen.deinit(allocator);
+                    nscreen.setScreenMode(movy.Screen.Mode.bgcolor);
+                    nscreen.bg_color = .{ .r = 0, .g = 0, .b = 0 };
+                    nscreen.setXY(@intCast((tsz.width - ncols) / 2), 0);
+                    const nframe = try movy.Frame.init(allocator, @intCast(ncols), @intCast(nrows * 2));
+                    errdefer nframe.deinit();
+                    var ncanvas = try canvas_mod.TextCanvas.init(allocator, ncols, nrows);
+                    errdefer ncanvas.deinit();
+                    const ndout = try movy.DiffOutput.init(allocator, &nscreen, .threaded);
+                    dout.deinit(); // joins the old writer thread first
+                    screen.deinit(allocator);
+                    frame.deinit();
+                    canvas.deinit();
+                    screen = nscreen;
+                    frame = nframe;
+                    canvas = ncanvas;
+                    dout = ndout;
+                    cols = ncols;
+                    rows = nrows;
+                    term_w = tsz.width;
+                    // stale glyphs can sit outside the new paint area
+                    // (the centering offset moved) — hard-clear once
+                    _ = std.posix.write(std.posix.STDOUT_FILENO, "\x1b[2J\x1b[H") catch 0;
+                }
+            } else |_| {} // size probe failed: keep the current stack
+        }
+
         // ---- input: drain everything pending (non-blocking)
         while (try movy.input.get()) |ev| {
             switch (ev) {
@@ -1923,8 +1975,8 @@ fn runTerminal(
                                     transportStart(null, sw_player);
                                 }
                             },
-                            .stop => transportStop(player_inst, sw_player),
-                            .rewind => transportRewind(player_inst, sw_player),
+                            .stop => transportStop(rig, player_inst, sw_player),
+                            .rewind => transportRewind(rig, player_inst, sw_player),
                             .screen_next => {
                                 const old = st.page();
                                 const idx = std.mem.indexOfScalar(hud.Page, &hud.TAB_ORDER, old) orelse 0;
