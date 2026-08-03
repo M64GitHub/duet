@@ -80,6 +80,51 @@ const ICE = v3(0.55, 0.85, 1.0);
 const PINK = theme.VIZ_BAR_HI;
 const WHITE = v3(1.0, 1.0, 1.0);
 
+/// The logotype at 1:1 as half-blocks (two mask rows per text line,
+/// ice -> pink gradient truecolor) — the --help masthead. Fully empty
+/// row pairs collapse, trailing blanks are trimmed; `color = false`
+/// emits bare glyphs for pipes / NO_COLOR. Call init() first.
+pub fn writeHelpLogo(w: anytype, color: bool, indent: []const u8) !void {
+    if (mask_w == 0) return;
+    const mh: f32 = @floatFromInt(@max(mask_h - 1, 1));
+    var y: usize = 0;
+    while (y < mask_h) : (y += 2) {
+        var last: usize = 0;
+        var any = false;
+        for (0..mask_w) |x| {
+            if (mask_buf[y * mask_w + x] > 0 or
+                (y + 1 < mask_h and mask_buf[(y + 1) * mask_w + x] > 0))
+            {
+                last = x;
+                any = true;
+            }
+        }
+        if (!any) continue;
+        try w.writeAll(indent);
+        for (0..last + 1) |x| {
+            const top = mask_buf[y * mask_w + x] > 0;
+            const bot = y + 1 < mask_h and mask_buf[(y + 1) * mask_w + x] > 0;
+            if (!top and !bot) {
+                try w.writeAll(" ");
+            } else if (!color) {
+                try w.writeAll(if (top and bot) "█" else if (top) "▀" else "▄");
+            } else {
+                const tc = ICE.lerp(PINK, @as(f32, @floatFromInt(y)) / mh).toRgb();
+                const bc = ICE.lerp(PINK, @as(f32, @floatFromInt(y + 1)) / mh).toRgb();
+                if (top and bot)
+                    try w.print("\x1b[38;2;{d};{d};{d};48;2;{d};{d};{d}m▀\x1b[0m", .{
+                        tc.r, tc.g, tc.b, bc.r, bc.g, bc.b,
+                    })
+                else if (top)
+                    try w.print("\x1b[38;2;{d};{d};{d}m▀\x1b[0m", .{ tc.r, tc.g, tc.b })
+                else
+                    try w.print("\x1b[38;2;{d};{d};{d}m▄\x1b[0m", .{ bc.r, bc.g, bc.b });
+            }
+        }
+        try w.writeAll("\n");
+    }
+}
+
 fn ss(x: f32) f32 {
     const t = std.math.clamp(x, 0.0, 1.0);
     return t * t * (3.0 - 2.0 * t);

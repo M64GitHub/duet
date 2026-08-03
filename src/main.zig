@@ -186,6 +186,7 @@ pub fn main() !void {
     var start_viz: hud.Viz = .vu; // --viz: visualizer mode to start on
     var start_bars: hud.BarStyle = .clean; // --bars: VU/SPECTRUM style
     var start_logo = false; // --page logo: force the D U E T splash
+    var start_play = false; // --play: autostart playback (player behavior)
     var grid: hud.Grid = .it; // --view: which pattern grid to start on
     var keys_path_arg: ?[]const u8 = null; // --keys <layout.zon>
     var swi_files: std.ArrayList([]const u8) = .{};
@@ -198,7 +199,11 @@ pub fn main() !void {
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         const a = args[i];
-        if (std.mem.eql(u8, a, "--render")) {
+        if (std.mem.eql(u8, a, "--help") or std.mem.eql(u8, a, "-h")) {
+            return printHelp(allocator);
+        } else if (std.mem.eql(u8, a, "--play")) {
+            start_play = true;
+        } else if (std.mem.eql(u8, a, "--render")) {
             if (i + 1 >= args.len) return usageError("--render <out.wav>");
             render_path = args[i + 1];
             mode = .render;
@@ -523,7 +528,7 @@ pub fn main() !void {
                 try runRenderSwm(allocator, sm, render_path.?, render_seconds, subtune, sid_model orelse .mos8580);
             } else return usageError("--render needs a module file");
         },
-        .run => try runTerminal(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, start_page, start_viz, start_bars, sid_model orelse .mos8580, sid_channels, sid_chan_count, subtune, grid, km, keys_path, start_help, start_logo),
+        .run => try runTerminal(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, start_page, start_viz, start_bars, sid_model orelse .mos8580, sid_channels, sid_chan_count, subtune, grid, km, keys_path, start_help, start_logo, start_play),
     }
 }
 
@@ -924,9 +929,66 @@ fn runSwmTrace(
 fn usageError(what: []const u8) void {
     std.debug.print(
         "duetracker: bad/missing argument: {s}\n" ++
-            "usage: duetracker [song.it] [--dump | --dump-pat N | --dump-screen | " ++
-            "--shot N out.png | --audio-test]\n",
+            "usage: duetracker [song.it] [tune.swm] [inst.swi ...] [project.zon] [options]\n" ++
+            "       `duetracker --help` lists all options\n",
         .{what},
+    );
+}
+
+/// --help / -h: the logo masthead (1:1 half-blocks) + the option list.
+fn printHelp(allocator: std.mem.Allocator) !void {
+    var bw = std.fs.File.stdout().writer(&.{});
+    const w = &bw.interface;
+    const color = std.posix.isatty(std.posix.STDOUT_FILENO) and
+        (std.posix.getenv("NO_COLOR") orelse "").len == 0;
+    logoview.init(allocator) catch {}; // help still prints without the logo
+    try w.writeAll("\n");
+    try logoview.writeHelpLogo(w, color, "  ");
+    try w.writeAll(
+        \\
+        \\  IMPULSE // SID TERMINAL TRACKER
+        \\
+        \\usage: duetracker [files...] [options]
+        \\
+        \\files, by extension, in any order:
+        \\  song.it              Impulse Tracker module (IT is the only format)
+        \\  tune.swm             SID-Wizard module — alone or co-playing with an .it
+        \\  inst.swi             SID-Wizard instrument (repeatable: the jam/hybrid pool)
+        \\  project.zon          project file tying songs + instruments together
+        \\
+        \\  bare `duetracker` (no files) plays the DUET splash into an empty song.
+        \\
+        \\interactive:
+        \\  --play               start playback on launch (a tracker loads stopped)
+        \\  --page <p>           start screen: pattern|ins|proj|song|volfx|viz|help|logo
+        \\  --view <g>           co-play pattern grid: it|unity|poly|swm ('v' cycles)
+        \\  --viz <m>            visualizer mode, implies --page viz:
+        \\                       vu|spectrum|duo|scope|copper|plasma
+        \\  --bars <s>           VU/SPECTRUM bar style: normal|scanlines|gap
+        \\  --keys <file.zon>    keymap overlay (default: SID-Wizard layout; also
+        \\                       auto-loads ~/.config/duetracker/keys.zon; F12 reloads)
+        \\  --sid-channels <a[,b[,c]]>
+        \\                       hybrid mode: bind 1-based pattern channels to SID
+        \\                       voices; the ins column there picks a .swi (1-based)
+        \\  --swi-dir <path>     load every .swi in a directory (name-sorted)
+        \\  --sid-model <m>      force the chip: 6581|8580 (default: content-driven)
+        \\  --subtune <n>        SWM subtune to play, 0-based
+        \\
+        \\headless:
+        \\  --render <out.wav>   offline render of .it / .swm / .zon (no audio device)
+        \\  --seconds <n>        length cap for --render and traces (default 600)
+        \\  --swm-trace <out>    dump the SWM SID-register stream
+        \\  --resave <out.it>    load the .it, write it back (save-path round-trip)
+        \\  --shot <n> <o.png>   render pixel/glow frame n to PNG
+        \\  --dump-screen        print the full UI text layer
+        \\  --dump               print .it header / samples / instruments
+        \\  --dump-pat <n>       print pattern n as text
+        \\  --swi-dump           print parsed .swi headers + tables
+        \\  --sid-test [o.wav]   SID engine check (1x/2x/4x lanes)
+        \\  --swi-test [o.wav]   SW instruments through the runtime
+        \\  --audio-test         audio device + callback stats
+        \\  -h, --help           this help
+        \\
     );
 }
 
@@ -1629,6 +1691,7 @@ fn runTerminal(
     keys_path: ?[]const u8,
     start_help: bool,
     start_logo: bool,
+    start_play: bool,
 ) !void {
     var km = km_in; // mutable: reload_keys re-reads the layout live
     const term = try movy.terminal.getSize();
@@ -1820,9 +1883,12 @@ fn runTerminal(
     buildKeyHint(&st, &km);
     syncPattern(&st);
 
-    // start playing right away when a module was given
-    if (player_inst) |p| p.playing.store(true, .release);
-    if (sw_player) |p| p.playing.store(true, .release);
+    // a tracker loads stopped; --play restores the player behavior
+    // (autostart on launch) — F1/F2 are always one key away
+    if (start_play) {
+        if (player_inst) |p| p.playing.store(true, .release);
+        if (sw_player) |p| p.playing.store(true, .release);
+    }
 
     // start on the requested screen (jam mode follows the transition)
     if (start_page != st.page()) {
