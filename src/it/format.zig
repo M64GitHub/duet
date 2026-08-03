@@ -169,6 +169,28 @@ pub const Module = struct {
         gpa.destroy(self);
     }
 
+    /// A fresh, playable, saveable song: sample mode, stereo + linear
+    /// slides, one empty 64-row pattern, orderlist [00, ---]. Owned
+    /// exactly like a loaded module (heap + arena, deinit destroys).
+    pub fn createEmpty(gpa: std.mem.Allocator, name: []const u8) !*Module {
+        const mod = try gpa.create(Module);
+        errdefer gpa.destroy(mod);
+        mod.* = .{ .gpa = gpa, .arena = std.heap.ArenaAllocator.init(gpa) };
+        errdefer mod.arena.deinit();
+        const a = mod.arena.allocator();
+        mod.name = try a.dupe(u8, name);
+        mod.cwtv = 0x0214;
+        mod.cmwt = 0x0200;
+        mod.flags = .{ .stereo = true, .linear_slides = true };
+        mod.orders = try a.dupe(u8, &[_]u8{ 0, 0xFF });
+        const cells = try a.alloc(Cell, 64 * MAX_CHANNELS);
+        @memset(cells, .{});
+        const pats = try a.alloc(Pattern, 1);
+        pats[0] = .{ .rows = 64, .cells = cells };
+        mod.patterns = pats;
+        return mod;
+    }
+
     /// Highest channel with any pattern content, +1 (min 4, max 64).
     pub fn usedChannels(self: *const Module) usize {
         var max_chan: usize = 0;

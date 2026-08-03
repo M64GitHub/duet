@@ -434,6 +434,24 @@ test "writer round-trips the entire corpus (semantic + byte idempotence)" {
     try std.testing.expectEqual(@as(usize, 24), total); // 22 corpus + 2 demos
 }
 
+test "a fresh createEmpty song round-trips through write + load" {
+    const gpa = std.testing.allocator;
+    const m1 = try itf.Module.createEmpty(gpa, "untitled");
+    defer m1.deinit();
+    const bytes = try write(gpa, m1);
+    defer gpa.free(bytes);
+    const m2 = try loader.load(gpa, bytes);
+    defer m2.deinit();
+    try expectModulesEqual(m1, m2);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0xFF }, m2.orders);
+    try std.testing.expectEqual(@as(usize, 1), m2.patterns.len);
+    try std.testing.expectEqual(@as(u16, 64), m2.patterns[0].rows);
+    try std.testing.expectEqual(@as(u8, 6), m2.speed);
+    try std.testing.expectEqual(@as(u8, 125), m2.tempo);
+    try std.testing.expect(!m2.flags.instruments); // sample mode
+    try std.testing.expect(m2.flags.stereo and m2.flags.linear_slides);
+}
+
 test "written files carry our version stamp and stay loadable" {
     const gpa = std.testing.allocator;
     const bytes = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/classics/dk-tune.it", 16 << 20);

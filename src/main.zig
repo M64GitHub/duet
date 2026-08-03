@@ -504,7 +504,10 @@ pub fn main() !void {
             try runSwmTrace(allocator, sm, path, render_seconds, subtune);
         },
         .resave => |out_path| {
-            const m = module orelse return usageError("--resave needs a .it file");
+            // no module = write a fresh duet-template song — the
+            // headless check that a from-scratch "untitled" is IT-kosher
+            const m = module orelse try itf.Module.createEmpty(allocator, "untitled");
+            defer if (module == null) m.deinit();
             const bytes = itw.write(allocator, m) catch |err| {
                 std.debug.print("resave: write failed: {}\n", .{err});
                 std.process.exit(1);
@@ -512,7 +515,7 @@ pub fn main() !void {
             defer allocator.free(bytes);
             try std.fs.cwd().writeFile(.{ .sub_path = out_path, .data = bytes });
             std.debug.print("resaved {s} ({d} bytes) -> {s}\n", .{
-                module_path.?, bytes.len, out_path,
+                module_path orelse "(fresh template)", bytes.len, out_path,
             });
         },
         .swi_dump => {
@@ -554,7 +557,21 @@ pub fn main() !void {
             if (module_path) |p| sess.module_path = try allocator.dupe(u8, p);
             if (swm_path) |p| sess.swm_path = try allocator.dupe(u8, p);
             defer sess.deinitContent(allocator);
-            try runTerminal(allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo, start_play, start_open);
+            // a launch with no song gets the DUET TEMPLATE: an untitled
+            // module with channels 05-07 reserved as SID voices 1-3 —
+            // every new song is born a duet. Loose .swi args land in
+            // the pool of that fresh song (hybrid wires up immediately).
+            const fully_bare = sess.module == null and sess.sw_module == null and
+                sess.proj == null and sess.swi_pool.insts.len == 0;
+            if (sess.module == null and sess.sw_module == null and sess.proj == null) {
+                sess.module = try itf.Module.createEmpty(allocator, "untitled");
+                if (sess.sid_chan_count == 0) {
+                    sess.sid_channels = .{ 4, 5, 6 };
+                    sess.sid_chan_count = 3;
+                    sess.template_rig = true;
+                }
+            }
+            try runTerminal(allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open);
         },
     }
 }
@@ -1156,8 +1173,24 @@ fn runDumpScreen(
     var canvas = try canvas_mod.TextCanvas.init(allocator, 120, 40);
     defer canvas.deinit();
 
+    // a contentless dump mirrors the interactive bare launch: the duet
+    // template (untitled song, channels 05-07 = SID voices 1-3) — so
+    // --dump-screen pins show what the user actually sees
+    const template: ?*itf.Module = if (module == null and sw_module == null and proj == null)
+        try itf.Module.createEmpty(allocator, "untitled")
+    else
+        null;
+    defer if (template) |t| t.deinit();
+    const mod = if (template) |t| t else module;
+    var chans = sid_channels;
+    var chan_count = sid_chan_count;
+    if (template != null and chan_count == 0) {
+        chans = .{ 4, 5, 6 };
+        chan_count = 3;
+    }
+
     var st = hud.State{
-        .module = module,
+        .module = mod,
         .swm = sw_module,
         .module_path = module_path,
         .swm_path = swm_path,
@@ -1168,11 +1201,11 @@ fn runDumpScreen(
         .bar_style = bars,
     };
     st.setPage(page);
-    for (sid_channels[0..sid_chan_count], 0..) |ch, v| st.sid_voice_chan[v] = ch;
+    for (chans[0..chan_count], 0..) |ch, v| st.sid_voice_chan[v] = ch;
     buildKeyHint(&st, km);
-    for (sid_channels[0..sid_chan_count]) |ch| st.sid_mask |= @as(u64, 1) << @intCast(ch);
+    for (chans[0..chan_count]) |ch| st.sid_mask |= @as(u64, 1) << @intCast(ch);
     if (st.swmView()) |sm| initSwmView(&st, sm) else if (st.swm) |sm| initSwmPtns(&st, sm);
-    st.used_chans = if (module) |m| m.usedChannels() else if (st.swmView() != null) 3 else 8;
+    st.used_chans = if (mod) |m| m.usedChannels() else if (st.swmView() != null) 3 else 8;
     st.cursor_row = 4;
     st.cursor_chan = 1;
     st.sid_pool = swi_pool.insts;
@@ -1543,6 +1576,11 @@ fn syncPattern(st: *hud.State) void {
     }
     if (st.module) |m| {
         st.used_chans = m.usedChannels();
+        // bound SID columns always show, even with no notes yet (the
+        // duet template reserves 05-07 before instruments arrive)
+        for (st.sid_voice_chan) |ch| {
+            if (ch != 255) st.used_chans = @max(st.used_chans, @as(usize, ch) + 1);
+        }
         st.n_patterns = @max(m.patterns.len, 1);
         if (st.pattern_idx >= st.n_patterns) st.pattern_idx = 0;
         st.n_rows = if (m.patterns.len > 0) m.patterns[st.pattern_idx].rows else 64;
@@ -1730,6 +1768,11 @@ const Session = struct {
     sid_channels: [3]u8 = @splat(255),
     sid_chan_count: usize = 0,
     subtune: u8 = 0,
+    /// sid_channels came from the duet template (bare launch), not the
+    /// user — released when real content replaces the untitled song
+    template_rig: bool = false,
+    /// unsaved mutations (imports, field edits); the save path clears it
+    dirty: bool = false,
     // the audio graph (visible to the callback via audio.active_*)
     player_inst: ?*pl.Player = null,
     sw_player: ?*swplayer.SwPlayer = null,
@@ -1900,7 +1943,10 @@ fn syncStateContent(
     else if (sess.sw_module != null) 3 else 8;
     st.sid_mask = 0;
     st.sid_voice_chan = @splat(255);
-    if (sess.hybrid != null) {
+    // reserved SID columns show even before instruments arrive (the
+    // duet template) — the grid advertises the rig, hybrid wires up
+    // when the pool is non-empty
+    if (sess.sid_chan_count > 0 and sess.module != null) {
         for (sess.sid_channels[0..sess.sid_chan_count]) |ch|
             st.sid_mask |= @as(u64, 1) << @intCast(ch);
         for (sess.sid_channels[0..sess.sid_chan_count], 0..) |ch, v|
@@ -1955,8 +2001,12 @@ fn applyOpen(
         return;
     };
 
-    // either/or (session 5): SID notes live in IT patterns or SWM ones
-    if (kind == .swm and sess.sid_chan_count > 0) {
+    // either/or (session 5): SID notes live in IT patterns or SWM ones.
+    // A pristine duet template doesn't count — opening an .swm from a
+    // bare launch releases the untouched untitled song and its reserved
+    // channels so the SWM plays standalone (the pre-template behavior).
+    const pristine_template = sess.template_rig and !sess.dirty;
+    if (kind == .swm and sess.sid_chan_count > 0 and !pristine_template) {
         st.setStatus("EITHER/OR: SID channels bound - no .swm on top");
         return;
     }
@@ -2038,8 +2088,23 @@ fn applyOpen(
             sess.module = new_mod;
             if (sess.module_path) |p| allocator.free(p);
             sess.module_path = allocator.dupe(u8, path) catch null;
+            if (sess.template_rig) {
+                // the reserved duet columns belong to the template song;
+                // a loaded .it plays as authored (bind via --sid-channels
+                // or the project rig)
+                sess.sid_channels = @splat(255);
+                sess.sid_chan_count = 0;
+                sess.template_rig = false;
+            }
         },
         .swm => {
+            if (pristine_template) {
+                if (sess.module) |m| m.deinit();
+                sess.module = null;
+                sess.sid_channels = @splat(255);
+                sess.sid_chan_count = 0;
+                sess.template_rig = false;
+            }
             if (sess.sw_module) |m| m.deinit();
             sess.sw_module = new_swm;
             if (sess.swm_path) |p| allocator.free(p);
@@ -2082,6 +2147,8 @@ fn applyOpen(
                 sess.sid_chan_count += 1;
             }
             sess.subtune = 0;
+            sess.template_rig = false;
+            sess.dirty = false;
         },
     }
 
@@ -2234,14 +2301,10 @@ fn runTerminal(
     var prev_lvl: [67]f32 = @splat(0);
     var prev_play_row: usize = std.math.maxInt(usize);
 
-    // bare launch (nothing to load) = the D U E T splash over the empty
-    // pattern chrome, ~3 s; any key skips. --page logo forces it.
-    var logo_until: u64 = if (start_logo or
-        (sess.module == null and sess.sw_module == null and
-            sess.swi_pool.insts.len == 0 and sess.proj == null))
-        logoview.LOGO_FRAMES
-    else
-        0;
+    // bare launch = the D U E T splash over the fresh template's
+    // chrome, ~3 s; any key skips. The caller decides (the template
+    // means content is never null here); --page logo forces it.
+    var logo_until: u64 = if (start_logo) logoview.LOGO_FRAMES else 0;
     if (logo_until != 0) try logoview.init(allocator); // decode the mask once
 
     var next_deadline: i128 = std.time.nanoTimestamp();
