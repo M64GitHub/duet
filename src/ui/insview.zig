@@ -19,7 +19,8 @@ const DETAIL_X: usize = LIST_W + 3;
 pub const LIST_TOP: usize = 4; // first list row (below header + pane title)
 
 pub fn listHeight(h: usize) usize {
-    return if (h > LIST_TOP + 2) h - LIST_TOP - 2 else 1;
+    // one row less than the pane: the LOAD button owns the bottom row
+    return if (h > LIST_TOP + 3) h - LIST_TOP - 3 else 1;
 }
 
 pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
@@ -83,18 +84,23 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         }
     }
     if (st.ins_scroll > 0) c.put(LIST_W - 1, LIST_TOP, '^', theme.accent_hot, theme.bg);
-    if (st.ins_scroll + vis < total) c.put(LIST_W - 1, h - 3, 'v', theme.accent_hot, theme.bg);
+    if (st.ins_scroll + vis < total) c.put(LIST_W - 1, h - 4, 'v', theme.accent_hot, theme.bg);
+
+    // the CONSTANT load button — the rack's virtual last slot (m64):
+    // Down past the last entry lands here, ENTER (or 'i': the piano
+    // only claims keys over a real instrument) opens the picker
+    widgets.button(c, 1, h - 3, "LOAD INSTRUMENT", st.ins_sel >= total);
 
     // vertical separator
     var y: usize = 3;
     while (y < h - 2) : (y += 1) c.put(LIST_W + 1, y, '│', theme.sep, theme.bg);
 
     // ---- right pane: detail -----------------------------------------
-    if (total == 0) {
-        c.putStr(DETAIL_X, 5, "the rack is empty", theme.text_dim, theme.bg);
-        widgets.button(c, DETAIL_X, 7, "LOAD INSTRUMENT", true);
-        c.putStr(DETAIL_X + 21, 7, "ENTER or i", theme.text_dim, theme.bg);
-        c.putStr(DETAIL_X, 9, ".swi -> SID pool (S##)    .wav -> sample slot (P##)", theme.text, theme.bg);
+    if (st.ins_sel >= total) {
+        const lead = if (total == 0) "the rack is empty" else "load more instruments";
+        c.putStr(DETAIL_X, 5, lead, theme.text_dim, theme.bg);
+        c.putStr(DETAIL_X, 7, ".swi -> SID pool (S##)    .wav -> sample slot (P##)", theme.text, theme.bg);
+        c.putStr(DETAIL_X, 9, "ENTER or i opens the picker", theme.text_dim, theme.bg);
     } else if (st.ins_sel < it_ins) {
         drawItDetail(c, st, st.ins_sel);
     } else if (st.ins_sel < it_ins + it_smp) {
@@ -120,7 +126,9 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     c.putStr(1, h - 1, foot, theme.text, theme.header_bg);
     var tbuf: [24]u8 = undefined;
     const on_it_entry = st.ins_sel < st.sidBase() and st.module != null;
-    const tag: []const u8 = if (on_it_entry)
+    const tag: []const u8 = if (st.ins_sel >= st.insCount())
+        "[load]" // the button slot: keys fall through to the keymap
+    else if (on_it_entry)
         "[jam: PCM]"
     else if (st.jam_ready)
         std.fmt.bufPrint(&tbuf, "[jam: SID {s}]", .{st.sid_model_name}) catch "[jam]"

@@ -1767,24 +1767,23 @@ fn songNav(st: *hud.State, k: anytype, module: ?*const itf.Module) bool {
 /// but only while the rack has entries; an empty rack lets every key
 /// through, so 'i'/'o' work and ENTER hits the LOAD button here).
 fn insNav(st: *hud.State, k: anytype, dlg: *filedialog.FileDialog, cfg: *configm.Config) bool {
+    // the rack has a VIRTUAL LAST SLOT (index == total): the constant
+    // LOAD INSTRUMENT button — ENTER opens the picker there, and the
+    // jam piano yields all keys, so 'i'/'o' work too
     const total = st.insCount();
-    if (total == 0 and k.type == .Enter) {
+    if (st.ins_sel >= total and k.type == .Enter) {
         dlg.openFor(.swi, cfg);
         return true;
     }
     switch (k.type) {
         .Up => st.ins_sel = if (st.ins_sel > 0) st.ins_sel - 1 else 0,
         .Down => {
-            if (total > 0 and st.ins_sel + 1 < total) st.ins_sel += 1;
+            if (st.ins_sel < total) st.ins_sel += 1; // total = the button
         },
         .PageUp => st.ins_sel = if (st.ins_sel >= 16) st.ins_sel - 16 else 0,
-        .PageDown => {
-            if (total > 0) st.ins_sel = @min(st.ins_sel + 16, total - 1);
-        },
+        .PageDown => st.ins_sel = @min(st.ins_sel + 16, total),
         .Home => st.ins_sel = 0,
-        .End => {
-            if (total > 0) st.ins_sel = total - 1;
-        },
+        .End => st.ins_sel = total,
         else => return false,
     }
     return true;
@@ -2984,6 +2983,23 @@ fn runTerminal(
                                     st.len_entry_n += 1;
                                 }
                             },
+                            // LSDJ nudges on the pending value; ENTER applies
+                            .ShiftLeft, .ShiftRight, .ShiftUp, .ShiftDown => {
+                                const delta: i32 = switch (k.type) {
+                                    .ShiftLeft => -1,
+                                    .ShiftRight => 1,
+                                    .ShiftUp => 10,
+                                    .ShiftDown => -10,
+                                    else => unreachable,
+                                };
+                                const cur: i32 = if (st.len_entry_n > 0)
+                                    std.fmt.parseInt(i32, st.len_entry[0..st.len_entry_n], 10) catch @intCast(st.n_rows)
+                                else
+                                    @intCast(st.n_rows);
+                                const nv: u16 = @intCast(std.math.clamp(cur + delta, 1, 200));
+                                const s = std.fmt.bufPrint(&st.len_entry, "{d}", .{nv}) catch unreachable;
+                                st.len_entry_n = s.len;
+                            },
                             else => {},
                         }
                         continue;
@@ -3021,10 +3037,11 @@ fn runTerminal(
                         continue;
                     }
                     // instruments screen: Char presses are the piano first
-                    // — but only while the rack has something to play; an
-                    // empty rack lets 'i'/'o' reach the keymap (m64)
+                    // — but only while a REAL instrument is selected; the
+                    // LOAD button slot (and the empty rack) lets 'i'/'o'
+                    // reach the keymap (m64)
                     if (st.page() == .instruments and k.type == .Char and
-                        st.insCount() > 0 and k.sequence.len > 0 and
+                        st.ins_sel < st.insCount() and k.sequence.len > 0 and
                         jamSemitone(std.ascii.toLower(k.sequence[0])) != null)
                     {
                         if (k.event != .Press) continue; // Repeat = held note
@@ -3310,11 +3327,16 @@ fn runTerminal(
         if (st.cursor_chan >= st.chan_scroll + cap) st.chan_scroll = st.cursor_chan + 1 - cap;
 
         // keep the instrument selection inside its scrolled window
-        if (st.insCount() > 0) {
-            if (st.ins_sel >= st.insCount()) st.ins_sel = st.insCount() - 1;
-            const lv = insview.listHeight(rows);
-            if (st.ins_sel < st.ins_scroll) st.ins_scroll = st.ins_sel;
-            if (st.ins_sel >= st.ins_scroll + lv) st.ins_scroll = st.ins_sel + 1 - lv;
+        {
+            // ins_sel may sit ONE past the rack: the LOAD button slot
+            const ins_total = st.insCount();
+            if (st.ins_sel > ins_total) st.ins_sel = ins_total;
+            if (ins_total > 0) {
+                const follow = @min(st.ins_sel, ins_total - 1);
+                const lv = insview.listHeight(rows);
+                if (follow < st.ins_scroll) st.ins_scroll = follow;
+                if (follow >= st.ins_scroll + lv) st.ins_scroll = follow + 1 - lv;
+            }
         }
 
         st.frame_no += 1;
