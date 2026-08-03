@@ -162,6 +162,10 @@ pub const State = struct {
     author: []const u8 = "", // points at the Session's author buffer
     dirty: bool = false, // unsaved changes ('*' markers)
     confirm_new: bool = false, // NEW pressed once over unsaved changes
+    // pattern-length popup ('l' on the pattern page): digit entry
+    len_popup: bool = false,
+    len_entry: [3]u8 = undefined,
+    len_entry_n: usize = 0,
     // transient status line (keymap reloads etc.), header right side
     status_buf: [64]u8 = undefined,
     status_len: usize = 0,
@@ -1024,4 +1028,25 @@ pub fn drawPixels(f: *movy.Frame, st: *const State) void {
         const my = 8 + @mod(i * 53, @max(fh - 14, 1));
         f.gpx(mx, my, theme.MOTE.scale(0.05));
     }
+}
+
+/// The pattern-length popup ('l' on the pattern page): a one-field
+/// modal over the grid. main.zig owns the keys; this only draws.
+pub fn drawLenPopup(c: *TextCanvas, st: *const State) void {
+    if (!st.len_popup) return;
+    const w: usize = 36;
+    const h: usize = 5;
+    if (c.w < w + 2 or c.h < h + 2) return;
+    const x0 = (c.w - w) / 2;
+    const y0 = (c.h - h) / 2;
+    widgets.frame(c, x0, y0, w, h, " PATTERN LENGTH ");
+    var buf: [40]u8 = undefined;
+    const cur = std.fmt.bufPrint(&buf, "PAT {d:0>2}: {d} rows  ->", .{
+        st.pattern_idx, st.n_rows,
+    }) catch return;
+    c.putStr(x0 + 3, y0 + 2, cur, theme.text, theme.bg);
+    widgets.valueChip(c, x0 + 4 + cur.len, y0 + 2, 4, st.len_entry[0..st.len_entry_n], true, true);
+    const hint = " 1-200  ENTER sets  ESC ";
+    if (hint.len + 4 < w)
+        c.putStr(x0 + w - hint.len - 3, y0 + h - 1, hint, theme.text_dim, theme.header_bg);
 }

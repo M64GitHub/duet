@@ -220,6 +220,24 @@ pub const Module = struct {
         return @intCast(list.len);
     }
 
+    /// Resize a pattern in place (module surgery — audio graph torn
+    /// down). Rows beyond the new length are dropped; new rows arrive
+    /// empty. The old cell slice stays in the arena until deinit.
+    pub fn resizePattern(self: *Module, idx: usize, rows: u16) !void {
+        if (idx >= self.patterns.len or rows == 0) return error.BadPattern;
+        const pat = &self.patterns[idx];
+        if (pat.rows == rows) return;
+        const a = self.arena.allocator();
+        const cells = try a.alloc(Cell, @as(usize, rows) * MAX_CHANNELS);
+        @memset(cells, .{});
+        const keep: usize = @min(pat.rows, rows);
+        @memcpy(
+            cells[0 .. keep * MAX_CHANNELS],
+            pat.cells[0 .. keep * MAX_CHANNELS],
+        );
+        pat.* = .{ .rows = rows, .cells = cells };
+    }
+
     /// Highest channel with any pattern content, +1 (min 4, max 64).
     pub fn usedChannels(self: *const Module) usize {
         var max_chan: usize = 0;

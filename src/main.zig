@@ -205,6 +205,7 @@ pub fn main() !void {
     var start_logo = false; // --page logo: force the D U E T splash
     var start_play = false; // --play: autostart playback (player behavior)
     var start_open = false; // --page open: boot with the file dialog up
+    var start_len = false; // --page ptnlen: the pattern-length popup up
     var grid: hud.Grid = .it; // --view: which pattern grid to start on
     var keys_path_arg: ?[]const u8 = null; // --keys <layout.zon>
     var swi_files: std.ArrayList([]const u8) = .{};
@@ -352,6 +353,9 @@ pub fn main() !void {
                 break :blk .pattern;
             } else if (std.mem.eql(u8, pg, "open")) blk: {
                 start_open = true; // file dialog over the pattern page
+                break :blk .pattern;
+            } else if (std.mem.eql(u8, pg, "ptnlen")) blk: {
+                start_len = true; // the 'l' popup over the pattern grid
                 break :blk .pattern;
             } else .pattern;
             i += 1;
@@ -599,7 +603,7 @@ pub fn main() !void {
                 try dumpSwi(inst, fname);
             }
         },
-        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, if (wavs_pending) wav_files.items else &.{}, start_page, start_viz, start_bars, sid_channels, sid_chan_count, grid, start_help, start_open, &km),
+        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, if (wavs_pending) wav_files.items else &.{}, start_page, start_viz, start_bars, sid_channels, sid_chan_count, grid, start_help, start_open, start_len, &km),
         .sid_test => |maybe_wav| try runSidTest(allocator, maybe_wav, sid_model orelse .mos6581),
         .swi_test => |maybe_wav| try runSwiTest(allocator, maybe_wav, &swi_pool, sid_model orelse .mos8580),
         .render => {
@@ -659,7 +663,7 @@ pub fn main() !void {
             // imports into a CLI-loaded module happened before the mode
             // switch — the in-memory song differs from its file now
             if (wav_files.items.len > 0 and !wavs_pending) sess.dirty = true;
-            try runTerminal(allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open);
+            try runTerminal(allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len);
         },
     }
 }
@@ -1277,6 +1281,7 @@ fn runDumpScreen(
     grid: hud.Grid,
     help_open: bool,
     open_dlg: bool,
+    len_popup: bool,
     km: *const keymap.Keymap,
 ) !void {
     var canvas = try canvas_mod.TextCanvas.init(allocator, 120, 40);
@@ -1313,6 +1318,7 @@ fn runDumpScreen(
         .bar_style = bars,
     };
     st.setPage(page);
+    st.len_popup = len_popup;
     st.proj_form.widgets = &projview.FORM_WIDGETS;
     for (chans[0..chan_count], 0..) |ch, v| st.sid_voice_chan[v] = ch;
     buildKeyHint(&st, km);
@@ -1358,6 +1364,7 @@ fn drawPage(canvas: *canvas_mod.TextCanvas, st: *hud.State, km: *const keymap.Ke
         .volfx => volfxview.drawText(canvas, st),
         .visualizer => vizview.drawText(canvas, st),
     }
+    if (st.len_popup) hud.drawLenPopup(canvas, st);
     if (st.help_open) helpview.draw(canvas, st, km);
 }
 
@@ -2499,6 +2506,46 @@ fn applySave(
     }) catch "SAVED");
 }
 
+/// Resize the displayed pattern through the full device-stopped cycle
+/// (the audio thread walks pattern cells). UI positions survive — an
+/// edit is not a load.
+fn applyPatternLength(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    engine: *sid_eng.SidEngine,
+    rig: *swrig.SidRig,
+    sid_ok: bool,
+    audio_ok: *bool,
+    rows: u16,
+) void {
+    var buf: [64]u8 = undefined;
+    const m = sess.module orelse {
+        st.setStatus("PATTERN LENGTH: no IT song");
+        return;
+    };
+    if (st.pattern_idx >= m.patterns.len) {
+        st.setStatus("PATTERN LENGTH: pattern not materialized yet");
+        return;
+    }
+    transportStop(rig, sess.player_inst, sess.sw_player);
+    if (audio_ok.*) audio.stop();
+    teardownGraph(allocator, sess, engine, rig, sid_ok);
+    m.resizePattern(st.pattern_idx, rows) catch {};
+    sess.dirty = true;
+    buildGraph(allocator, sess, engine, rig, sid_ok) catch {
+        teardownGraph(allocator, sess, engine, rig, sid_ok);
+    };
+    if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
+        audio_ok.* = false;
+    };
+    st.dirty = true;
+    syncPattern(st);
+    st.setStatus(std.fmt.bufPrint(&buf, "PAT {d:0>2} = {d} rows", .{
+        st.pattern_idx, rows,
+    }) catch "LENGTH SET");
+}
+
 /// F10 / the SAVE button: save to the session's project path, or open
 /// the save dialog on a first save (name defaults to the .it's stem).
 fn saveAction(
@@ -2657,6 +2704,7 @@ fn runTerminal(
     start_logo: bool,
     start_play: bool,
     start_open: bool,
+    start_len: bool,
 ) !void {
     var km = km_in; // mutable: reload_keys re-reads the layout live
     const term = try movy.terminal.getSize();
@@ -2748,6 +2796,7 @@ fn runTerminal(
     defer allocator.destroy(vstate);
     vstate.* = .{};
     st.help_open = start_help;
+    st.len_popup = start_len;
     buildKeyHint(&st, &km);
 
     // the file dialog + its config (shared favorites, last dirs)
@@ -2883,6 +2932,34 @@ fn runTerminal(
                         }
                         continue;
                     }
+                    // pattern-length popup (modal): digit entry, ENTER
+                    // applies through the device-stopped cycle
+                    if (st.len_popup) {
+                        switch (k.type) {
+                            .Escape => st.len_popup = false,
+                            .Enter => {
+                                if (st.len_entry_n > 0) {
+                                    const v = std.fmt.parseInt(u16, st.len_entry[0..st.len_entry_n], 10) catch 0;
+                                    const new_rows: u16 = @intCast(std.math.clamp(@as(u32, v), 1, 200));
+                                    applyPatternLength(allocator, sess, &st, engine, rig, sid_ok, &audio_ok, new_rows);
+                                    player_inst = sess.player_inst;
+                                    sw_player = sess.sw_player;
+                                }
+                                st.len_popup = false;
+                            },
+                            .Backspace => st.len_entry_n -|= 1,
+                            .Char => {
+                                if (k.sequence.len == 1 and k.sequence[0] >= '0' and
+                                    k.sequence[0] <= '9' and st.len_entry_n < 3)
+                                {
+                                    st.len_entry[st.len_entry_n] = k.sequence[0];
+                                    st.len_entry_n += 1;
+                                }
+                            },
+                            else => {},
+                        }
+                        continue;
+                    }
                     // cockpit text editing claims ESC (revert) before the
                     // global quit — Ctrl+C always quits
                     if (k.type == .Escape and st.page() == .project and
@@ -3002,6 +3079,12 @@ fn runTerminal(
                             .open_file => dlg.openFor(.any, &cfg),
                             .open_instrument => dlg.openFor(.swi, &cfg),
                             .project_save => saveAction(allocator, sess, &st, &dlg, &cfg),
+                            .pattern_length => {
+                                if (st.page() == .pattern and sess.module != null and st.grid == .it) {
+                                    st.len_popup = true;
+                                    st.len_entry_n = 0;
+                                } else st.setStatus("PATTERN LENGTH: IT grid only");
+                            },
                             .quit => quit = true,
                             .grid_cycle => {
                                 if (st.module != null and st.swm != null) {

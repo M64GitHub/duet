@@ -43,6 +43,7 @@ pub const Action = enum {
     open_file, // file dialog (.zon/.it/.swm/.swi/.wav)
     open_instrument, // instrument picker (.swi/.wav into the rack)
     project_save, // write <name>.zon + <name>.it (save-as on first save)
+    pattern_length, // the rows popup on the pattern page
 };
 
 /// Non-character keys the layout can bind (mirrors the movy KeyTypes
@@ -191,6 +192,7 @@ const DEFAULT_BINDINGS = [_]struct { Action, []const u8 }{
     // F11 works everywhere (F10 = save, IT's muscle memory)
     .{ .open_instrument, "i,f11" },
     .{ .project_save, "f10" },
+    .{ .pattern_length, "l" },
 };
 
 pub fn default() Keymap {
@@ -229,6 +231,7 @@ pub fn describe(a: Action) []const u8 {
         .open_file => "open file dialog",
         .open_instrument => "load instrument",
         .project_save => "save project (.zon+.it)",
+        .pattern_length => "pattern length (rows)",
     };
 }
 
@@ -261,6 +264,7 @@ const Raw = struct {
     open_file: ?[]const u8 = null,
     open_instrument: ?[]const u8 = null,
     project_save: ?[]const u8 = null,
+    pattern_length: ?[]const u8 = null,
 };
 
 pub const LoadError = error{ KeymapParse, BadKeyToken, OutOfMemory };
