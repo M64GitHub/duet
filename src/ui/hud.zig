@@ -185,8 +185,9 @@ pub const State = struct {
     bar_style: BarStyle = .clean,
     sid_voice_chan: [3]u8 = @splat(255),
     // pattern-grid glow pulses ('g' cycles the mode; main.zig feeds the
-    // envelopes each frame, every one decays — nothing accumulates)
-    pulse: Pulse = .full,
+    // envelopes each frame, every one decays — nothing accumulates).
+    // HALO — the rasterbar — is the boot default (m64's pick).
+    pulse: Pulse = .halo,
     pulse_beat: f32 = 0, // beat-row thump envelope
     pulse_rms: f32 = 0, // master-mix RMS (scales the thump)
     chan_flash: [67]f32 = @splat(0), // per-column note flashes (64 IT + 3 SW)
