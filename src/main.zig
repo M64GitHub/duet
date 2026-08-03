@@ -2133,7 +2133,8 @@ fn syncStateContent(
     st.author = sess.author_buf[0..sess.author_len];
     st.dirty = sess.dirty;
     st.proj_form.editing = false;
-    st.confirm_new = false;
+    st.confirm_new_until = 0;
+    st.confirm_quit_until = 0;
     st.ins_sel = st.sidBase();
     if (st.ins_sel >= st.insCount()) st.ins_sel = 0;
     st.ins_scroll = 0;
@@ -2638,18 +2639,19 @@ fn projNav(
     const fk = movyToFormKey(k) orelse return false;
     const ev = st.proj_form.key(fk);
     // any consumed key other than the second NEW press disarms the confirm
-    const was_confirm = st.confirm_new;
-    st.confirm_new = false;
+    const prev_until = st.confirm_new_until;
+    const was_confirm = st.frame_no < prev_until;
+    st.confirm_new_until = 0;
     switch (ev) {
         .none => {
-            st.confirm_new = was_confirm;
+            st.confirm_new_until = prev_until;
             return false;
         },
         .moved, .text_cancel => {},
         .activated => |id| switch (@as(projview.Wid, @enumFromInt(id))) {
             .new => {
                 if (sess.dirty and !was_confirm) {
-                    st.confirm_new = true;
+                    st.confirm_new_until = st.frame_no + hud.CONFIRM_FRAMES;
                     st.setStatusImportant("NEW: unsaved changes - ENTER again discards them");
                 } else {
                     newProject(allocator, sess, st, engine, rig, sid_ok, audio_ok, model);
@@ -3001,14 +3003,14 @@ fn runTerminal(
                         quit = true;
                         continue;
                     }
-                    const quit_armed = st.confirm_quit;
-                    if (k.event == .Press) st.confirm_quit = false;
+                    const quit_armed = st.frame_no < st.confirm_quit_until;
+                    if (k.event == .Press) st.confirm_quit_until = 0;
                     if (k.type == .Escape) {
                         if (k.event != .Press) continue; // a held ESC never quits
                         if (quit_armed) {
                             quit = true;
                         } else {
-                            st.confirm_quit = true;
+                            st.confirm_quit_until = st.frame_no + hud.CONFIRM_FRAMES;
                             st.setStatusImportant("press again to quit");
                         }
                         continue;
@@ -3138,7 +3140,7 @@ fn runTerminal(
                                 if (quit_armed) {
                                     quit = true;
                                 } else {
-                                    st.confirm_quit = true;
+                                    st.confirm_quit_until = st.frame_no + hud.CONFIRM_FRAMES;
                                     st.setStatusImportant("press again to quit");
                                 }
                             },

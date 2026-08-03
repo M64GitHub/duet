@@ -128,6 +128,10 @@ pub const BarStyle = enum { clean, scan, gap };
 /// identical in all views (the view never changes transport semantics).
 pub const Grid = enum { it, unity, poly, swm };
 
+/// The two-press confirm window: 2 s at 60 fps. Arm deadline and pink
+/// message share it exactly — see setStatusImportant.
+pub const CONFIRM_FRAMES: u64 = 120;
+
 pub const State = struct {
     module: ?*const itf.Module = null,
     swm: ?*const swmod.SwModule = null,
@@ -161,8 +165,11 @@ pub const State = struct {
     proj_form: widgets.Form = .{ .widgets = &.{} }, // main.zig sets the table
     author: []const u8 = "", // points at the Session's author buffer
     dirty: bool = false, // unsaved changes ('*' markers)
-    confirm_new: bool = false, // NEW pressed once over unsaved changes
-    confirm_quit: bool = false, // ESC/quit pressed once (two-press gate)
+    // two-press confirm gates: armed while frame_no < *_until — the SAME
+    // deadline their pink message carries, so the arm can never outlive
+    // what the user sees (m64's ESC ambush: message gone, arm alive)
+    confirm_new_until: u64 = 0,
+    confirm_quit_until: u64 = 0,
     // pattern-length popup ('l' on the pattern page): digit entry
     len_popup: bool = false,
     len_entry: [3]u8 = undefined,
@@ -240,9 +247,12 @@ pub const State = struct {
     }
 
     /// The pink class: safety confirms (NEW over dirty, quit gate).
+    /// Displays for exactly CONFIRM_FRAMES — arm deadlines must use the
+    /// same constant so message and window die together.
     pub fn setStatusImportant(self: *State, msg: []const u8) void {
         self.setStatus(msg);
         self.status_important = true;
+        self.status_until = self.frame_no + CONFIRM_FRAMES;
     }
     pub fn status(self: *const State) ?[]const u8 {
         if (self.status_len == 0 or self.frame_no >= self.status_until) return null;
