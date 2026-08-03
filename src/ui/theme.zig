@@ -42,6 +42,7 @@ pub const playhead_echo_bg = Rgb{ .r = 10, .g = 22, .b = 44 }; // IT clock cross
 pub const cursor_row_bg = Rgb{ .r = 13, .g = 32, .b = 66 }; // full-row bar under the edit cursor
 pub const cursor_row_bg_sid = Rgb{ .r = 17, .g = 23, .b = 36 }; // ...dimmed/grayed over SID channels
 pub const row_beat_bg = Rgb{ .r = 9, .g = 15, .b = 28 }; // every 4th row, faint lift
+pub const lap_bg = Rgb{ .r = 24, .g = 13, .b = 36 }; // POLY lap start: violet wrap marker
 pub const chan_hdr = Rgb{ .r = 70, .g = 110, .b = 170 };
 pub const sid_hdr = Rgb{ .r = 255, .g = 196, .b = 96 }; // SID channel badge (warm amber vs the blue PCM scheme)
 

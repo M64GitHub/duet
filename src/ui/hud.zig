@@ -118,10 +118,14 @@ pub const BarStyle = enum { clean, scan, gap };
 
 /// What the pattern page shows when an IT song and a SWM are co-loaded:
 /// the IT grid, the UNITY grid (IT channels + the 3 SW tracks side by
-/// side — one visual playhead while the songs run in row-lockstep), or
-/// the pure SWM 3-track grid. 'v' cycles; playback is identical in all
-/// three (the view never changes transport semantics).
-pub const Grid = enum { it, unity, swm };
+/// side, cut at the IT pattern length — one visual playhead while the
+/// songs run in row-lockstep), the POLY grid (unity extended to the
+/// LONGEST pattern: shorter blocks wrap at their own length, laps
+/// marked, so a longer SWM pattern is never cut off — m64's wrap
+/// insight: "IT row for unified row r" is r mod it_len, no song info
+/// needed), or the pure SWM 3-track grid. 'v' cycles; playback is
+/// identical in all views (the view never changes transport semantics).
+pub const Grid = enum { it, unity, poly, swm };
 
 pub const State = struct {
     module: ?*const itf.Module = null,
@@ -244,10 +248,18 @@ pub const State = struct {
         if (self.module != null and self.grid != .swm) return null;
         return self.swm;
     }
-    /// The unity grid: IT channels + the 3 SW tracks on one row axis
-    /// (co-playback only — needs both songs).
+    /// The combined grid: IT channels + the 3 SW tracks on one row axis
+    /// (co-playback only — needs both songs). True for UNITY and POLY —
+    /// they share layout, headers and flash indexing; only the row
+    /// mapping differs (see polyOn).
     pub fn unityOn(self: *const State) bool {
-        return self.grid == .unity and self.module != null and self.swm != null;
+        return (self.grid == .unity or self.grid == .poly) and
+            self.module != null and self.swm != null;
+    }
+    /// The POLY grid: the combined grid runs to the LONGEST pattern and
+    /// every block renders at row % its own length (polymeter wrap).
+    pub fn polyOn(self: *const State) bool {
+        return self.grid == .poly and self.module != null and self.swm != null;
     }
     /// How many of the visible channels are IT channels (unity grid:
     /// the SW tracks are appended after these).
@@ -287,7 +299,11 @@ pub fn patternHeight(rows: usize) usize {
 
 /// The row the view centers on: the playhead when following, else the cursor.
 fn focusRow(st: *const State) usize {
-    if (st.playing and st.follow and st.play_pattern == st.pattern_idx) return st.play_row;
+    if (st.playing and st.follow and st.play_pattern == st.pattern_idx) {
+        // POLY: follow the longest block's transport (the anchor) — the
+        // shorter blocks' bright laps gather around it by construction
+        return if (st.polyOn()) polyAnchor(st) else st.play_row;
+    }
     return st.cursor_row;
 }
 
@@ -441,6 +457,7 @@ pub fn drawText(c: *TextCanvas, st: *const State) void {
         switch (st.grid) {
             .it => "[co-play: IT grid]",
             .unity => "[co-play: UNITY grid]",
+            .poly => "[co-play: POLY grid]",
             .swm => "[co-play: SWM grid]",
         }
     else if (st.module != null)
@@ -454,7 +471,9 @@ pub fn drawText(c: *TextCanvas, st: *const State) void {
 
 fn drawPatternRow(c: *TextCanvas, st: *const State, y: usize, row: usize, vis: usize) void {
     var buf: [4]u8 = undefined;
-    const on_playhead = st.playing and st.play_pattern == st.pattern_idx and row == st.play_row;
+    // POLY maps the IT clock line to its bright lap; other views: play_row
+    const on_playhead = st.playing and st.play_pattern == st.pattern_idx and
+        row == itPlayheadRow(st);
     const label = std.fmt.bufPrint(&buf, "{X:0>2}", .{row}) catch "??";
     const lcol = if (row == st.cursor_row or on_playhead)
         theme.text_bright
@@ -495,15 +514,90 @@ fn rowCtxBg(st: *const State, row: usize, ph: bool, ph_sid: bool, bar_sid: bool)
     return theme.bg;
 }
 
+// ------------------------------------------------- POLY lap mapping
+// The POLY grid runs to the longest pattern; each block wraps at its
+// own length. A block's transport row therefore matches SEVERAL
+// unified rows (one per lap) — the BRIGHT one is the lap nearest the
+// anchor (the longest block's transport row), the rest render as dim
+// echoes. Aligned co-play collapses everything onto one line again.
+
+/// The IT block's own pattern length (rows of the shown pattern).
+fn itBlockLen(st: *const State) usize {
+    const m = st.module orelse return @max(st.n_rows, 1);
+    if (st.pattern_idx < m.patterns.len) {
+        const r = m.patterns[st.pattern_idx].rows;
+        if (r > 0) return r;
+    }
+    return @max(st.n_rows, 1);
+}
+
+/// SW track `track`'s current pattern length.
+fn swTrackLen(st: *const State, track: usize) usize {
+    const sm = st.swm orelse return @max(st.n_rows, 1);
+    const pidx = st.swm_ptns[@min(track, 2)];
+    if (pidx < sm.patterns.len) {
+        const r = sm.patterns[pidx].rows;
+        if (r > 0) return r;
+    }
+    return @max(st.n_rows, 1);
+}
+
+/// The unified row of `local` (a block-internal row, block length
+/// `len`) on the lap nearest `anchor`, inside a `total`-row grid.
+fn nearestLap(local: usize, len: usize, anchor: usize, total: usize) usize {
+    if (len == 0) return local;
+    var best = local;
+    var bestd: usize = std.math.maxInt(usize);
+    var r = local;
+    while (r < @max(total, local + 1)) : (r += len) {
+        const d = if (r > anchor) r - anchor else anchor - r;
+        if (d < bestd) {
+            bestd = d;
+            best = r;
+        }
+    }
+    return best;
+}
+
+/// POLY's view anchor: the transport row of the LONGEST block (ties go
+/// to the IT block — it is the clock). The longest block never wraps,
+/// so its transport row IS a unified row; follow-scroll centers here.
+fn polyAnchor(st: *const State) usize {
+    var best_len = itBlockLen(st);
+    var anchor = st.play_row;
+    for (0..3) |t| {
+        const l = swTrackLen(st, t);
+        if (l > best_len) {
+            best_len = l;
+            anchor = st.swm_rows[t];
+        }
+    }
+    return anchor;
+}
+
+/// The unified row the IT playhead renders on (poly: nearest lap).
+fn itPlayheadRow(st: *const State) usize {
+    if (!st.polyOn()) return st.play_row;
+    return nearestLap(st.play_row, itBlockLen(st), polyAnchor(st), st.n_rows);
+}
+
+/// The unified row SW track `track`'s playhead renders on.
+fn swPlayheadRow(st: *const State, track: usize) usize {
+    const r = st.swm_rows[@min(track, 2)];
+    if (!st.polyOn()) return r;
+    return nearestLap(r, swTrackLen(st, track), polyAnchor(st), st.n_rows);
+}
+
 /// The transport row where `chan`'s note flash lands: SW tracks follow
 /// their OWN per-track rows (unity may drift from the IT clock),
-/// everything else rides the IT playhead. Shared by the pixel flashes
-/// and the PAPER text tint so the two layers always agree.
+/// everything else rides the IT playhead — in POLY, mapped to the
+/// bright lap. Shared by the pixel flashes and the text ink so the
+/// layers always agree.
 fn flashRow(st: *const State, chan: usize) usize {
     if (st.swmView() != null) return st.swm_rows[@min(chan, 2)];
     const unity_it = if (st.unityOn()) st.unityItChans() else st.used_chans;
-    if (chan >= unity_it) return st.swm_rows[@min(chan - unity_it, 2)];
-    return st.play_row;
+    if (chan >= unity_it) return swPlayheadRow(st, chan - unity_it);
+    return itPlayheadRow(st);
 }
 
 /// Amber (SID/SW voices) vs ice (PCM) — same split as the pixel flashes.
@@ -535,9 +629,10 @@ fn paperTint(st: *const State, chan: ?usize, row: usize, on_playhead: bool, base
     if (mode == .paper and on_playhead and st.pulse_beat > 0.01)
         out = theme.mix(out, theme.paper_beat, st.pulse_beat);
     if (mode == .char and st.pulse_beat > 0.02) {
-        if (row + 1 == st.play_row)
+        const ph_row = itPlayheadRow(st);
+        if (row + 1 == ph_row)
             light = light.add(theme.PULSE_BEAT.scale(st.pulse_beat * theme.halo_thump_up));
-        if (row == st.play_row + 1)
+        if (row == ph_row + 1)
             light = light.add(theme.PULSE_BEAT.scale(st.pulse_beat * theme.halo_thump_down));
     }
     if (chan) |ch| {
@@ -580,9 +675,10 @@ fn haloTint(st: *const State, chan: ?usize, row: usize, base: Rgb) Rgb {
         return base;
     var light = theme.V3{};
     if (st.pulse_beat > 0.02) {
-        if (row + 1 == st.play_row)
+        const ph_row = itPlayheadRow(st);
+        if (row + 1 == ph_row)
             light = light.add(theme.PULSE_BEAT.scale(st.pulse_beat * theme.halo_thump_up));
-        if (row == st.play_row + 1)
+        if (row == ph_row + 1)
             light = light.add(theme.PULSE_BEAT.scale(st.pulse_beat * theme.halo_thump_down));
     }
     if (chan) |ch| {
@@ -631,18 +727,35 @@ fn drawCell(
     // a free-tempo SWM (funktempo, track tempos) drifts honestly
     if (st.unityOn() and chan >= st.unityItChans()) {
         const track = chan - st.unityItChans();
-        const sw_ph = st.playing and track < 3 and row == st.swm_rows[track];
+        // POLY: this track's cells wrap at its own pattern length; its
+        // playhead brightens the lap nearest the anchor, other laps of
+        // the same transport row echo dimly, and each lap start gets
+        // the lap line so the wrap boundary reads
+        const tlen = swTrackLen(st, track);
+        const lr = if (st.polyOn()) row % tlen else row;
+        const sw_ph = st.playing and track < 3 and row == swPlayheadRow(st, track);
+        // lap decorations only for blocks that meaningfully wrap (a 1-row
+        // pattern would mark EVERY row as a lap start)
+        const lap_echo = st.polyOn() and tlen > 1 and st.playing and !sw_ph and
+            track < 3 and lr == st.swm_rows[track];
+        const lap_line = st.polyOn() and tlen > 1 and lr == 0 and
+            row != 0 and row != st.cursor_row;
         // the IT clock crossing the SW tracks: dim echo bar, so the
         // playhead runs continuous instead of breaking into glow slivers
-        const ctx = paperTint(st, chan, row, on_playhead, if (!sw_ph and on_playhead)
+        const base = if (!sw_ph and on_playhead)
             theme.playhead_echo_bg
+        else if (lap_echo)
+            theme.playhead_echo_bg
+        else if (lap_line and !sw_ph)
+            theme.lap_bg
         else
-            rowCtxBg(st, row, sw_ph, true, true));
+            rowCtxBg(st, row, sw_ph, true, true);
+        const ctx = paperTint(st, chan, row, on_playhead, base);
         // glyph runs take the halo ink; block/gap fill keeps the raw
         // context, so un-barred cells stay transparent for the pixels
         const bg = if (cur) bg_cur else haloTint(st, chan, row, ctx);
         paintCellBg(c, x, y, if (cur) bg_cur else ctx, ctx);
-        if (st.swm) |sm| drawSwmCell(c, st, sm, x, y, row, track, bg, cur);
+        if (st.swm) |sm| drawSwmCell(c, st, sm, x, y, lr, track, bg, cur);
         return;
     }
 
@@ -663,15 +776,31 @@ fn drawCell(
     }
 
     const sid = st.isSidChan(chan);
-    const ctx = paperTint(st, chan, row, on_playhead, rowCtxBg(st, row, on_playhead, sid, sid));
+    // POLY: the IT block wraps at its own pattern length — content
+    // repeats each lap (there IS only one pattern, every lap shows it),
+    // the playhead brightens the nearest lap (via on_playhead), the
+    // other laps of the transport row echo dimly, lap starts get the line
+    const ilen = itBlockLen(st);
+    const lr = if (st.polyOn()) row % ilen else row;
+    const lap_echo = st.polyOn() and ilen > 1 and st.playing and !on_playhead and
+        st.play_pattern == st.pattern_idx and lr == st.play_row;
+    const lap_line = st.polyOn() and ilen > 1 and lr == 0 and row != 0 and
+        row != st.cursor_row and !on_playhead;
+    const base = if (lap_echo)
+        theme.playhead_echo_bg
+    else if (lap_line)
+        theme.lap_bg
+    else
+        rowCtxBg(st, row, on_playhead, sid, sid);
+    const ctx = paperTint(st, chan, row, on_playhead, base);
     const bg = if (cur) bg_cur else haloTint(st, chan, row, ctx);
     paintCellBg(c, x, y, if (cur) bg_cur else ctx, ctx);
 
     if (st.module) |m| {
         if (st.pattern_idx < m.patterns.len) {
             const pat = &m.patterns[st.pattern_idx];
-            if (row < pat.rows and chan < itf.MAX_CHANNELS) {
-                const cell = pat.at(row, chan);
+            if (lr < pat.rows and chan < itf.MAX_CHANNELS) {
+                const cell = pat.at(lr, chan);
                 var nb: [3]u8 = undefined;
                 var vb: [3]u8 = undefined;
                 var fb: [3]u8 = undefined;
@@ -841,14 +970,15 @@ pub fn drawPixels(f: *movy.Frame, st: *const State) void {
         // never accumulate, so they must outshine the steady blue line).
         // CLIPPED mode stops it at the IT block on the unity grid (the
         // 4px row-label margin always thumps — it is the IT row axis).
+        const ph_row = itPlayheadRow(st); // POLY: the bright lap
         if (st.pulse_beat > 0.02 and
-            st.play_row >= first and st.play_row < first + visible)
+            ph_row >= first and ph_row < first + visible)
         {
             const tw: i32 = if (st.pulse == .clipped and st.unityOn()) blk: {
                 const it_cols = @min(vis, st.unityItChans() -| st.chan_scroll);
                 break :blk @intCast(@min(4 + it_cols * CHAN_W, cols));
             } else cw;
-            const ppy: i32 = @intCast((ROWS_TOP + (st.play_row - first)) * 2 + 1);
+            const ppy: i32 = @intCast((ROWS_TOP + (ph_row - first)) * 2 + 1);
             f.ghline(0, ppy, tw, theme.PULSE_BEAT.scale(st.pulse_beat * 0.90));
             f.ghline(0, ppy - 1, tw, theme.PULSE_BEAT.scale(st.pulse_beat * 0.34));
             f.ghline(0, ppy + 1, tw, theme.PULSE_BEAT.scale(st.pulse_beat * 0.34));

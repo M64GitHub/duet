@@ -31,7 +31,7 @@ pub const Action = enum {
     screen_right,
     help, // toggle the help popup
     quit,
-    grid_cycle, // co-play pattern grid: IT > UNITY > SWM
+    grid_cycle, // co-play pattern grid: IT > UNITY > POLY > SWM
     follow_toggle,
     pulse_toggle, // grid pulses: FULL > HALO > CHAR > LINE > PAPER > CLIPPED > OFF
     pattern_next,
@@ -207,7 +207,7 @@ pub fn describe(a: Action) []const u8 {
         .screen_right => "screen map right",
         .help => "this help",
         .quit => "quit",
-        .grid_cycle => "grid IT>UNITY>SWM",
+        .grid_cycle => "grid IT>UNITY>POLY>SWM",
         .follow_toggle => "follow on/off",
         .pulse_toggle => "FUL>HAL>CHR>LIN>PAP>CLP>OFF",
         .pattern_next => "next pattern",

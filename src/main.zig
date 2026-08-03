@@ -290,9 +290,11 @@ pub fn main() !void {
             }
             i += 1;
         } else if (std.mem.eql(u8, a, "--view")) {
-            if (i + 1 >= args.len) return usageError("--view <it|unity|swm>");
+            if (i + 1 >= args.len) return usageError("--view <it|unity|poly|swm>");
             grid = if (std.mem.eql(u8, args[i + 1], "unity"))
                 .unity
+            else if (std.mem.eql(u8, args[i + 1], "poly"))
+                .poly
             else if (std.mem.eql(u8, args[i + 1], "swm"))
                 .swm
             else
@@ -1403,12 +1405,23 @@ fn initSwmView(st: *hud.State, sm: *const swmod.SwModule) void {
 fn syncPattern(st: *hud.State) void {
     if (st.unityOn()) {
         // unity grid: the IT geometry rules the row axis; the three SW
-        // tracks are appended as extra columns
+        // tracks are appended as extra columns. POLY extends the axis to
+        // the LONGEST block — shorter blocks wrap in the draw layer.
         const m = st.module.?;
         st.used_chans = m.usedChannels() + 3;
         st.n_patterns = @max(m.patterns.len, 1);
         if (st.pattern_idx >= st.n_patterns) st.pattern_idx = 0;
-        st.n_rows = if (m.patterns.len > 0) m.patterns[st.pattern_idx].rows else 64;
+        var rows: usize = if (m.patterns.len > 0) m.patterns[st.pattern_idx].rows else 64;
+        if (st.polyOn()) {
+            if (st.swm) |sm| {
+                for (0..3) |t| {
+                    const pidx = st.swm_ptns[t];
+                    if (pidx < sm.patterns.len and sm.patterns[pidx].rows > 0)
+                        rows = @max(rows, sm.patterns[pidx].rows);
+                }
+            }
+        }
+        st.n_rows = rows;
         if (st.cursor_row >= st.n_rows) st.cursor_row = st.n_rows - 1;
         return;
     }
@@ -2005,7 +2018,8 @@ fn runTerminal(
                                 if (st.module != null and st.swm != null) {
                                     st.grid = switch (st.grid) {
                                         .it => .unity,
-                                        .unity => .swm,
+                                        .unity => .poly,
+                                        .poly => .swm,
                                         .swm => .it,
                                     };
                                     st.cursor_chan = 0;
