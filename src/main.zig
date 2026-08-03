@@ -951,7 +951,8 @@ fn runShot(
     st.bar_style = bars;
 
     if (logo) {
-        // the D U E T splash at frame N (glow accumulates like live)
+        // the DUET logo splash at frame N (glow accumulates like live)
+        try logoview.init(allocator);
         var i: u32 = 0;
         while (i < frames) : (i += 1) {
             frame.beginFrame();
@@ -1847,6 +1848,7 @@ fn runTerminal(
         logoview.LOGO_FRAMES
     else
         0;
+    if (logo_until != 0) try logoview.init(allocator); // decode the mask once
 
     var next_deadline: i128 = std.time.nanoTimestamp();
     var quit = false;

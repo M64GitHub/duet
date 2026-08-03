@@ -1,10 +1,18 @@
 //! Logo splash — a bare `duetracker` launch (no song, no instruments,
-//! no project) opens on the empty pattern chrome and ignites D U E T
-//! in the pixel/glow layer for ~3 seconds; any key skips. The letters
-//! are 5x7 glyphs scaled to the terminal, ice -> pink vertical
-//! gradient, staggered fade-in, one light sweep, smooth fade-out.
-//! Glow feeds are budgeted against scale/(1-glow_decay) accumulation
-//! so nothing ever clamps flat (the plasma lesson).
+//! no project) opens on the empty pattern chrome and ignites the
+//! hand-drawn DUET logotype for ~3 seconds; any key skips.
+//!
+//! The logo is assets/duet.png (embedded at build time), used as a
+//! mask: white = solid, black = transparent. It is blown up to the
+//! terminal with box-filter coverage sampling — fractional scale, so
+//! it fills the frame at any size, with soft 1px edges the bloom
+//! loves. The intro stages: two neon strike flickers, an ignition
+//! front wiping left -> right (torch beam + white-hot sparks, a row
+//! shimmer that settles as the metal cools), an ice -> pink gradient
+//! hold with a breathing glow pump, one diagonal light sweep, then a
+//! fade where the solid core dies first and the halo rings out like
+//! phosphor. Glow feeds are budgeted against scale/(1-glow_decay)
+//! accumulation so nothing ever clamps flat (the plasma lesson).
 
 const std = @import("std");
 const movy = @import("movy");
@@ -16,15 +24,57 @@ const v3 = theme.v3;
 
 pub const LOGO_FRAMES: u64 = 180; // ~3 s at 60 fps
 
-// 5x7 glyphs, MSB = leftmost column
-const GLYPHS = [4][7]u8{
-    .{ 0b11110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b11110 }, // D
-    .{ 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110 }, // U
-    .{ 0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111 }, // E
-    .{ 0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100 }, // T
-};
-// letter cell = 5 cols + 2 gap -> step 7, total 4*7 - 2 = 26 units
-const LOGO_UNITS: i32 = 26;
+// ------------------------------------------------------ mask (from PNG)
+// Decoded once at startup by movy's lodepng into a coverage mask:
+// max channel, floored so near-black paper is exactly transparent.
+// Redraw the PNG -> rebuild -> new logo; nothing else to touch.
+const LOGO_PNG = @embedFile("duet_logo_png");
+const MASK_CAP = 128 * 48; // plenty of room for a redrawn, larger logotype
+
+var mask_w: usize = 0;
+var mask_h: usize = 0;
+var mask_buf: [MASK_CAP]u8 = undefined;
+
+pub fn init(allocator: std.mem.Allocator) !void {
+    if (mask_w != 0) return;
+    const surf = try movy.RenderSurface.createFromPngData(allocator, LOGO_PNG);
+    defer surf.deinit(allocator);
+    if (surf.w * surf.h > MASK_CAP) return error.LogoMaskTooBig;
+    for (surf.color_map[0 .. surf.w * surf.h], 0..) |c, i| {
+        const m = @max(c.r, @max(c.g, c.b));
+        mask_buf[i] = if (m < 17) 0 else m;
+    }
+    mask_w = surf.w;
+    mask_h = surf.h;
+}
+
+inline fn maskAt(mx: i32, my: i32) f32 {
+    if (mx < 0 or my < 0) return 0;
+    const ux: usize = @intCast(mx);
+    const uy: usize = @intCast(my);
+    if (ux >= mask_w or uy >= mask_h) return 0;
+    return @as(f32, @floatFromInt(mask_buf[uy * mask_w + ux])) / 255.0;
+}
+
+/// Box-filter coverage of the mask over [ua,ub) x [va,vb) in mask
+/// space. Upscaling only, so the box spans at most 2x2 mask cells.
+fn coverage(ua: f32, va: f32, ub: f32, vb: f32) f32 {
+    var acc: f32 = 0;
+    var my: i32 = @intFromFloat(@floor(va));
+    while (@as(f32, @floatFromInt(my)) < vb) : (my += 1) {
+        const myf: f32 = @floatFromInt(my);
+        const oy = @min(vb, myf + 1.0) - @max(va, myf);
+        if (oy <= 0) continue;
+        var mx: i32 = @intFromFloat(@floor(ua));
+        while (@as(f32, @floatFromInt(mx)) < ub) : (mx += 1) {
+            const mxf: f32 = @floatFromInt(mx);
+            const ox = @min(ub, mxf + 1.0) - @max(ua, mxf);
+            if (ox <= 0) continue;
+            acc += maskAt(mx, my) * ox * oy;
+        }
+    }
+    return acc / ((ub - ua) * (vb - va));
+}
 
 const ICE = v3(0.55, 0.85, 1.0);
 const PINK = theme.VIZ_BAR_HI;
@@ -35,16 +85,28 @@ fn ss(x: f32) f32 {
     return t * t * (3.0 - 2.0 * t);
 }
 
-pub const Geom = struct { s: i32, x0: i32, y0: i32 };
+pub const Geom = struct { s: f32, x0: i32, y0: i32, w: i32, h: i32 };
 
-/// Letter scale + top-left, shared by pixels and the text tagline.
+/// Mask scale + top-left + blown-up size, shared by pixels and the
+/// text tagline. Fractional scale: the logo grows with the terminal.
 pub fn geom(fw: i32, fh: i32) Geom {
-    var s: i32 = @min(@divTrunc(fw - 10, LOGO_UNITS), @divTrunc(fh - 24, 7));
-    s = std.math.clamp(s, 2, 6);
+    const mw: f32 = @floatFromInt(@max(mask_w, 1));
+    const mh: f32 = @floatFromInt(@max(mask_h, 1));
+    const fwf: f32 = @floatFromInt(fw);
+    const fhf: f32 = @floatFromInt(fh);
+    const s = std.math.clamp(
+        @min((fwf - 6.0) / mw, (fhf - 22.0) / mh),
+        1.0,
+        10.0,
+    );
+    const w: i32 = @intFromFloat(@round(mw * s));
+    const h: i32 = @intFromFloat(@round(mh * s));
     return .{
         .s = s,
-        .x0 = @divTrunc(fw - LOGO_UNITS * s, 2),
-        .y0 = @divTrunc(fh - 7 * s, 2) - 2,
+        .x0 = @divTrunc(fw - w, 2),
+        .y0 = @divTrunc(fh - h, 2) - 2,
+        .w = w,
+        .h = h,
     };
 }
 
@@ -60,9 +122,11 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
 
     const g = geom(@intCast(c.w), @intCast(c.h * 2));
     const line = "IMPULSE // SID TERMINAL TRACKER";
-    const tr: usize = @intCast(@divTrunc(g.y0 + 7 * g.s, 2) + 2);
-    if (tr < c.h - 3 and line.len < c.w)
-        c.putStr((c.w - line.len) / 2, tr, line, theme.text_dim, theme.bg);
+    if (g.y0 + g.h > 0) {
+        const tr: usize = @intCast(@divTrunc(g.y0 + g.h, 2) + 2);
+        if (tr < c.h - 3 and line.len < c.w)
+            c.putStr((c.w - line.len) / 2, tr, line, theme.text_dim, theme.bg);
+    }
 }
 
 pub fn drawPixels(f: *movy.Frame, frame_no: u64) void {
@@ -85,39 +149,99 @@ pub fn drawPixels(f: *movy.Frame, frame_no: u64) void {
         f.gpx(mx, my, theme.MOTE.scale(0.05));
     }
 
+    if (mask_w == 0) return; // init() never ran — backdrop only
+
     const g = geom(fw, fh);
-    const sf: f32 = @floatFromInt(g.s);
-    const fade_out = 1.0 - ss((fr - 150.0) / 28.0);
-    if (fade_out <= 0.001) return;
+    const x0f: f32 = @floatFromInt(g.x0);
+    const y0f: f32 = @floatFromInt(g.y0);
+    const inv_s = 1.0 / g.s;
+    const mwf: f32 = @floatFromInt(mask_w);
+    const mhf: f32 = @floatFromInt(mask_h);
 
-    // light sweep: one diagonal band crossing after the letters are lit
-    const sweep_on = fr >= 80.0 and fr <= 140.0;
-    const band = @as(f32, @floatFromInt(g.x0 - 12)) +
-        (fr - 80.0) / 60.0 * (@as(f32, LOGO_UNITS) * sf + 24.0);
+    // ---- timeline ----
+    // fade: the solid core dies first, the glow feed shortly after,
+    // then the persistent buffer rings out on its own (phosphor)
+    const fade_solid = 1.0 - ss((fr - 146.0) / 22.0); // gone by 168
+    const fade_glow = 1.0 - ss((fr - 150.0) / 22.0); // gone by 172
+    if (fade_glow <= 0.001) return;
 
-    for (GLYPHS, 0..) |glyph, li| {
-        // staggered ignition: D, then U, E, T
-        const alpha = ss((fr - @as(f32, @floatFromInt(li)) * 18.0) / 25.0) * fade_out;
-        if (alpha <= 0.001) continue;
-        const lx = g.x0 + @as(i32, @intCast(li)) * 7 * g.s;
-        for (glyph, 0..) |bits, row| {
-            const ry = g.y0 + @as(i32, @intCast(row)) * g.s;
-            const base = ICE.lerp(PINK, @as(f32, @floatFromInt(row)) / 6.0);
-            var cbit: u3 = 0;
-            while (cbit < 5) : (cbit += 1) {
-                if ((bits >> (4 - cbit)) & 1 == 0) continue;
-                const cx = lx + @as(i32, cbit) * g.s;
-                var sweep: f32 = 0;
-                if (sweep_on) {
-                    const d = @abs(@as(f32, @floatFromInt(cx)) + sf * 0.5 +
-                        @as(f32, @floatFromInt(row)) * sf * 0.5 - band);
-                    sweep = ss(1.0 - d / (2.2 * sf)) * 0.85;
-                }
-                const col = base.lerp(WHITE, sweep).scale(alpha);
-                f.rect(cx, ry, g.s, g.s, col);
-                // bloom: steady feed stays small (accumulates ~5-6x)
-                f.grect(cx, ry, g.s, g.s, base.scale((0.028 + sweep * 0.10) * alpha));
+    // neon strike: two stutter flashes of the ghost before ignition
+    const flick: f32 =
+        if (fr >= 3 and fr < 5) 0.22 else if (fr >= 7 and fr < 9) 0.34 else 0.0;
+    const ghost = (0.055 + flick) * ss(fr / 6.0);
+
+    // ignition front, eased across the mask (mask-u units)
+    const ign_t = ss((fr - 10.0) / 56.0); // 0..1 over frames 10..66
+    const front = -2.5 + ign_t * (mwf + 6.0);
+    const ign_a = ss((fr - 8.0) / 6.0) * (1.0 - ss((fr - 60.0) / 8.0));
+
+    // settling row shimmer: +-2.5 px early, dead once fully ignited
+    const shim_amp = 2.5 * (1.0 - ign_t) * (1.0 - ign_t);
+
+    // glow pump: the halo breathes once the logo is lit
+    const pump = (0.5 + 0.5 * @sin(fr * 0.11)) * ign_t;
+
+    // diagonal specular sweep after the letters are lit (dest space);
+    // the band runs the logo's full d = x + y/2 extent, edge to edge
+    const sweep_on = fr >= 98.0 and fr <= 138.0;
+    const band_w = 0.09 * @as(f32, @floatFromInt(g.w));
+    const d_lo = @as(f32, @floatFromInt(g.x0)) +
+        @as(f32, @floatFromInt(g.y0)) * 0.5 - band_w;
+    const d_hi = @as(f32, @floatFromInt(g.x0 + g.w)) +
+        @as(f32, @floatFromInt(g.y0 + g.h)) * 0.5 + band_w;
+    const band = d_lo + (fr - 98.0) / 40.0 * (d_hi - d_lo);
+
+    // gradient phase drifts slowly so the hold never reads static
+    const drift = 0.06 * @sin(fr * 0.021);
+
+    var dy: i32 = g.y0;
+    while (dy < g.y0 + g.h) : (dy += 1) {
+        const dyf: f32 = @floatFromInt(dy);
+        const off = shim_amp * @sin(dyf * 0.33 + fr * 0.31);
+        const ny = dyf / @as(f32, @floatFromInt(@max(fh - 1, 1)));
+        const bgc = theme.BG_TOP.lerp(theme.BG_BOT, ny);
+        var dx: i32 = g.x0 - 3;
+        while (dx < g.x0 + g.w + 3) : (dx += 1) {
+            const dxf: f32 = @floatFromInt(dx);
+            const ua = (dxf - x0f - off) * inv_s;
+            const va = (dyf - y0f) * inv_s;
+            const cov = coverage(ua, va, ua + inv_s, va + inv_s);
+            if (cov <= 0.004) continue;
+
+            const uc = ua + 0.5 * inv_s;
+            const vc = va + 0.5 * inv_s;
+
+            const lit = ss((front - uc) * 0.66); // ~1.5-cell ignition edge
+            const spark = ss(1.0 - @abs(uc - front) / 2.2) * ign_a;
+            var swp: f32 = 0;
+            if (sweep_on) {
+                const d = @abs(dxf + dyf * 0.5 - band);
+                swp = ss(1.0 - d / band_w) * 0.9;
             }
+
+            // fresh pixels flash white-hot, then settle to the gradient
+            const a = @min(lit + (1.0 - lit) * ghost + spark * 0.85, 1.0) * fade_solid;
+            const base = ICE.lerp(
+                PINK,
+                std.math.clamp(vc / mhf * 1.2 - 0.1 + drift, 0.0, 1.0),
+            );
+            const hot = @max(spark, swp);
+            if (a > 0.003)
+                f.px(dx, dy, bgc.lerp(base.lerp(WHITE, hot), a * cov));
+
+            // bloom: the steady feed stays small (accumulates ~5-6x);
+            // spark/sweep/strike are moving transients and may spend more
+            const feed = (0.022 + 0.020 * pump) * lit * fade_solid +
+                spark * 0.11 + swp * 0.09 * fade_solid + flick * 0.05;
+            f.gpx(dx, dy, base.lerp(WHITE, hot).scale(feed * cov * fade_glow));
         }
+    }
+
+    // the torch: a glow-only beam standing on the ignition front
+    if (ign_a > 0.003) {
+        const bx: i32 = @intFromFloat(@round(x0f + front * g.s));
+        f.gvline(bx, g.y0 - 2, g.h + 4, ICE.lerp(WHITE, 0.5).scale(0.10 * ign_a));
+        f.gvline(bx - 1, g.y0 - 1, g.h + 2, ICE.scale(0.05 * ign_a));
+        f.gvline(bx + 1, g.y0 - 1, g.h + 2, PINK.scale(0.04 * ign_a));
     }
 }

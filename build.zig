@@ -18,6 +18,11 @@ pub fn build(b: *std.Build) void {
     });
     exe_mod.addImport("movy", mod_movy);
 
+    // the splash logo rides inside the binary: logoview @embedFile's it
+    exe_mod.addAnonymousImport("duet_logo_png", .{
+        .root_source_file = b.path("assets/duet.png"),
+    });
+
     // miniaudio: the 4MB header never goes through translate-c — a tiny C shim
     // (ma_shim.c) owns MA_IMPLEMENTATION and exposes a 4-function surface.
     exe_mod.addIncludePath(b.path("vendor/miniaudio"));
