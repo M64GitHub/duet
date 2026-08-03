@@ -47,6 +47,7 @@ const logoview = @import("ui/logoview.zig");
 const keymap = @import("ui/keymap.zig");
 const configm = @import("config.zig");
 const filedialog = @import("ui/filedialog.zig");
+const widgets = @import("ui/widgets.zig");
 
 const MIN_COLS: usize = 80;
 const MIN_ROWS: usize = 24;
@@ -575,6 +576,7 @@ pub fn main() !void {
             swi_pool = .{};
             if (module_path) |p| sess.module_path = try allocator.dupe(u8, p);
             if (swm_path) |p| sess.swm_path = try allocator.dupe(u8, p);
+            if (sess.proj) |*p| sess.setAuthor(p.author);
             defer sess.deinitContent(allocator);
             // a launch with no song gets the DUET TEMPLATE: an untitled
             // module with channels 05-07 reserved as SID voices 1-3 —
@@ -609,6 +611,24 @@ pub fn main() !void {
 }
 
 // --------------------------------------------------------- key dispatch
+
+/// movy key event -> form-kit key (null = not a form key).
+fn movyToFormKey(k: anytype) ?widgets.FormKey {
+    return switch (k.type) {
+        .Up => .up,
+        .Down => .down,
+        .Left => .left,
+        .Right => .right,
+        .Enter => .enter,
+        .Escape => .esc,
+        .Backspace => .backspace,
+        .Char => if (k.sequence.len > 0 and k.sequence[0] >= 0x20 and k.sequence[0] < 0x7f)
+            .{ .char = k.sequence[0] }
+        else
+            null,
+        else => null,
+    };
+}
 
 /// movy key event -> keymap key (null = not bindable).
 fn movyToInKey(k: anytype) ?keymap.InKey {
@@ -1237,6 +1257,7 @@ fn runDumpScreen(
         .bar_style = bars,
     };
     st.setPage(page);
+    st.proj_form.widgets = &projview.FORM_WIDGETS;
     for (chans[0..chan_count], 0..) |ch, v| st.sid_voice_chan[v] = ch;
     buildKeyHint(&st, km);
     for (chans[0..chan_count]) |ch| st.sid_mask |= @as(u64, 1) << @intCast(ch);
@@ -1809,12 +1830,20 @@ const Session = struct {
     template_rig: bool = false,
     /// unsaved mutations (imports, field edits); the save path clears it
     dirty: bool = false,
+    /// project author (cockpit-editable; saved into the .zon)
+    author_buf: [26]u8 = undefined,
+    author_len: usize = 0,
     // the audio graph (visible to the callback via audio.active_*)
     player_inst: ?*pl.Player = null,
     sw_player: ?*swplayer.SwPlayer = null,
     coplay: ?*CoPlay = null,
     hybrid: ?*swhy.HybridSid = null,
     jam_pool: []swinst.SwInstrument = &.{},
+
+    fn setAuthor(self: *Session, s: []const u8) void {
+        self.author_len = @min(s.len, self.author_buf.len);
+        @memcpy(self.author_buf[0..self.author_len], s[0..self.author_len]);
+    }
 
     fn deinitContent(self: *Session, allocator: std.mem.Allocator) void {
         if (self.module) |m| m.deinit();
@@ -2014,6 +2043,10 @@ fn syncStateContent(
     if (st.swmView()) |sm| initSwmView(st, sm) else if (sess.sw_module) |sm| initSwmPtns(st, sm);
     st.jam_ready = sid_ok and rig.jam.pool.len > 0;
     st.sid_model_name = if (model == .mos6581) "6581" else "8580";
+    st.author = sess.author_buf[0..sess.author_len];
+    st.dirty = sess.dirty;
+    st.proj_form.editing = false;
+    st.confirm_new = false;
     st.ins_sel = st.sidBase();
     if (st.ins_sel >= st.insCount()) st.ins_sel = 0;
     st.ins_scroll = 0;
@@ -2236,6 +2269,7 @@ fn applyOpen(
             sess.subtune = 0;
             sess.template_rig = false;
             sess.dirty = false;
+            sess.setAuthor(p.author);
         },
     }
 
@@ -2258,6 +2292,125 @@ fn applyOpen(
     } else {
         st.setStatus(std.fmt.bufPrint(&buf, "OPENED {s}", .{base}) catch "OPENED");
     }
+}
+
+/// The NEW button: reset the session to the fresh duet template —
+/// the same stop -> teardown -> swap -> rebuild cycle as every load.
+fn newProject(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    engine: *sid_eng.SidEngine,
+    rig: *swrig.SidRig,
+    sid_ok: bool,
+    audio_ok: *bool,
+    model: sid_eng.Model,
+) void {
+    transportStop(rig, sess.player_inst, sess.sw_player);
+    if (audio_ok.*) audio.stop();
+    teardownGraph(allocator, sess, engine, rig, sid_ok);
+    sess.deinitContent(allocator);
+    sess.module = itf.Module.createEmpty(allocator, "untitled") catch null;
+    sess.sid_channels = .{ 4, 5, 6 };
+    sess.sid_chan_count = 3;
+    sess.template_rig = true;
+    sess.dirty = false;
+    sess.subtune = 0;
+    sess.author_len = 0;
+    buildGraph(allocator, sess, engine, rig, sid_ok) catch {
+        teardownGraph(allocator, sess, engine, rig, sid_ok);
+    };
+    if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
+        audio_ok.* = false;
+    };
+    st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
+    syncStateContent(st, sess, rig, sid_ok, model);
+    st.setStatus("NEW SONG: untitled duet (CH01-04 + SD05-07)");
+}
+
+/// Project-page keys: drive the cockpit form and apply what it commits.
+/// Returns true when the key was consumed.
+fn projNav(
+    allocator: std.mem.Allocator,
+    st: *hud.State,
+    sess: *Session,
+    dlg: *filedialog.FileDialog,
+    cfg: *configm.Config,
+    engine: *sid_eng.SidEngine,
+    rig: *swrig.SidRig,
+    sid_ok: bool,
+    audio_ok: *bool,
+    model: sid_eng.Model,
+    k: anytype,
+) bool {
+    if (sess.module == null) {
+        // SWM-only session: no IT half to edit — ENTER = project picker
+        if (k.type == .Enter) {
+            dlg.openFor(.project, cfg);
+            return true;
+        }
+        return false;
+    }
+    const fk = movyToFormKey(k) orelse return false;
+    const ev = st.proj_form.key(fk);
+    // any consumed key other than the second NEW press disarms the confirm
+    const was_confirm = st.confirm_new;
+    st.confirm_new = false;
+    switch (ev) {
+        .none => {
+            st.confirm_new = was_confirm;
+            return false;
+        },
+        .moved, .text_cancel => {},
+        .activated => |id| switch (@as(projview.Wid, @enumFromInt(id))) {
+            .new => {
+                if (sess.dirty and !was_confirm) {
+                    st.confirm_new = true;
+                    st.setStatus("NEW: unsaved changes — ENTER again discards them");
+                } else {
+                    newProject(allocator, sess, st, engine, rig, sid_ok, audio_ok, model);
+                }
+            },
+            .save, .save_as => st.setStatus("SAVE: the .zon+.it writer is the next slice"),
+            .open => dlg.openFor(.project, cfg),
+            else => {},
+        },
+        .edit_begin => |id| switch (@as(projview.Wid, @enumFromInt(id))) {
+            .name => st.proj_form.startEdit(sess.module.?.name),
+            .author => st.proj_form.startEdit(st.author),
+            else => {},
+        },
+        .text_commit => |id| switch (@as(projview.Wid, @enumFromInt(id))) {
+            .name => {
+                const m = sess.module.?;
+                m.name = m.arena.allocator().dupe(u8, st.proj_form.editText()) catch m.name;
+                sess.dirty = true;
+                st.dirty = true;
+            },
+            .author => {
+                sess.setAuthor(st.proj_form.editText());
+                st.author = sess.author_buf[0..sess.author_len];
+                sess.dirty = true;
+                st.dirty = true;
+            },
+            else => {},
+        },
+        .num_commit => |nc| switch (@as(projview.Wid, @enumFromInt(nc.id))) {
+            // u8 stores; the player re-reads them on the next play-start
+            .speed => {
+                sess.module.?.speed = @intCast(std.math.clamp(nc.val, 1, 255));
+                sess.dirty = true;
+                st.dirty = true;
+            },
+            .tempo => {
+                sess.module.?.tempo = @intCast(std.math.clamp(nc.val, 31, 255));
+                sess.dirty = true;
+                st.dirty = true;
+            },
+            else => {},
+        },
+    }
+    return true;
 }
 
 fn runTerminal(
@@ -2357,6 +2510,7 @@ fn runTerminal(
     };
     st.viz = start_viz;
     st.bar_style = start_bars;
+    st.proj_form.widgets = &projview.FORM_WIDGETS;
     syncStateContent(&st, sess, rig, sid_ok, model);
 
     // visualizer scratch state (peaks, FFT, smoothing) — heap, it's chunky
@@ -2494,6 +2648,14 @@ fn runTerminal(
                         }
                         continue;
                     }
+                    // cockpit text editing claims ESC (revert) before the
+                    // global quit — Ctrl+C always quits
+                    if (k.type == .Escape and st.page() == .project and
+                        st.proj_form.editing)
+                    {
+                        _ = st.proj_form.key(.esc);
+                        continue;
+                    }
                     switch (k.type) {
                         .Escape, .CtrlC => {
                             quit = true;
@@ -2547,14 +2709,7 @@ fn runTerminal(
                         .song => songNav(&st, k, sess.module),
                         .instruments => insNav(&st, k),
                         .visualizer => vizNav(&st, k),
-                        .project => blk: {
-                            // PROJECT: none -> Enter opens the picker
-                            if (k.type == .Enter) {
-                                dlg.openFor(.project, &cfg);
-                                break :blk true;
-                            }
-                            break :blk false;
-                        },
+                        .project => projNav(allocator, &st, sess, &dlg, &cfg, engine, rig, sid_ok, &audio_ok, model, k),
                         .volfx => false,
                     };
                     if (consumed) continue;

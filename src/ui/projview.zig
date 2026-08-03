@@ -1,15 +1,37 @@
-//! Project page (v0: display only) — the tracker's own format made
-//! visible: metadata + every referenced file with its loaded state.
-//! Editing/saving lands with M8; this page is the mental model.
+//! Project page — the DUET COCKPIT (M9): name/author/speed/tempo edit
+//! through the form kit, NEW/SAVE/SAVE AS/OPEN buttons, the SID rig +
+//! file summary below. The first form-kit consumer; main.zig's projNav
+//! drives the form and applies the committed values to the session.
 
 const std = @import("std");
 const theme = @import("theme.zig");
 const hud = @import("hud.zig");
+const widgets = @import("widgets.zig");
 const swmod = @import("../sid/swmod.zig");
 const TextCanvas = @import("canvas.zig").TextCanvas;
 
 const X: usize = 3;
-const VAL_X: usize = 17;
+const VAL_X: usize = 13;
+const NAME_W: usize = widgets.TEXT_MAX; // 26, the IT song-name width
+const NUM_W: usize = 4;
+
+pub const Wid = enum(u8) { name, author, new, save, save_as, open, speed, tempo };
+
+pub const FORM_WIDGETS = [_]widgets.FormWidget{
+    .{ .id = @intFromEnum(Wid.name), .kind = .text, .row = 0, .col = 0 },
+    .{ .id = @intFromEnum(Wid.author), .kind = .text, .row = 1, .col = 0 },
+    .{ .id = @intFromEnum(Wid.new), .kind = .button, .row = 2, .col = 0 },
+    .{ .id = @intFromEnum(Wid.save), .kind = .button, .row = 2, .col = 1 },
+    .{ .id = @intFromEnum(Wid.save_as), .kind = .button, .row = 2, .col = 2 },
+    .{ .id = @intFromEnum(Wid.open), .kind = .button, .row = 2, .col = 3 },
+    .{ .id = @intFromEnum(Wid.speed), .kind = .num, .row = 3, .col = 0 },
+    .{ .id = @intFromEnum(Wid.tempo), .kind = .num, .row = 3, .col = 1 },
+};
+
+fn focusedWid(st: *const hud.State) ?Wid {
+    if (st.proj_form.widgets.len == 0) return null;
+    return @enumFromInt(st.proj_form.focused().id);
+}
 
 pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     const w = c.w;
@@ -19,123 +41,130 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     hud.drawHeader(c, st);
     c.putRepeat(0, h - 2, w, '─', theme.sep, theme.bg);
 
-    const proj = st.project orelse {
+    const m = st.module orelse {
+        // SWM-only session: no IT song to edit — display + picker only
         c.putStr(X, 3, "PROJECT", theme.chan_hdr, theme.bg);
-        c.putStr(VAL_X, 3, " none ", theme.cursor_fg, theme.cursor_bg);
-        c.putStr(VAL_X + 8, 3, "ENTER opens the project picker (.zon)", theme.text_dim, theme.bg);
-        c.putStr(X, 6, "a project is a small .zon text file tying the working files together:", theme.text, theme.bg);
-        c.putStr(X, 8, "  .{", theme.text_dim, theme.bg);
-        c.putStr(X, 9, "      .name = \"My Song\",", theme.text_dim, theme.bg);
-        c.putStr(X, 10, "      .it = \"song.it\",", theme.text_dim, theme.bg);
-        c.putStr(X, 11, "      .swi = .{ \"bass.swi\", \"lead.swi\" },   // or: .swm = \"song.swm\"", theme.text_dim, theme.bg);
-        c.putStr(X, 12, "      .sid_channels = .{ 4, 5 },", theme.text_dim, theme.bg);
-        c.putStr(X, 13, "  }", theme.text_dim, theme.bg);
-        c.putStr(X, 15, "run it:  duetracker song.zon", theme.text, theme.bg);
-        footer(c);
+        if (st.project) |p| {
+            c.putStr(VAL_X, 3, if (p.name.len > 0) p.name else "(unnamed)", theme.text_bright, theme.bg);
+        } else {
+            c.putStr(VAL_X, 3, " none ", theme.cursor_fg, theme.cursor_bg);
+        }
+        c.putStr(X, 5, "SWM session - the SID song owns the chip; no IT half to edit.", theme.text, theme.bg);
+        c.putStr(X, 7, "ENTER opens the project picker (.zon)", theme.text_dim, theme.bg);
+        drawSwmInfo(c, st, &buf, 9);
+        footer(c, st);
         return;
     };
 
-    // ---- metadata ----------------------------------------------------
-    c.putStr(X, 3, "PROJECT", theme.chan_hdr, theme.bg);
-    const name = if (proj.name.len > 0) proj.name else "(unnamed)";
-    c.putStr(VAL_X, 3, name, theme.text_bright, theme.bg);
-    var y: usize = 4;
-    if (proj.author.len > 0) {
-        c.putStr(X, y, "AUTHOR", theme.text_dim, theme.bg);
-        c.putStr(VAL_X, y, proj.author, theme.text, theme.bg);
-        y += 1;
-    }
-    if (proj.comment.len > 0) {
-        c.putStr(X, y, "COMMENT", theme.text_dim, theme.bg);
-        c.putStr(VAL_X, y, proj.comment[0..@min(proj.comment.len, w - VAL_X - 1)], theme.text, theme.bg);
-        y += 1;
-    }
-    y += 1;
+    const fw = focusedWid(st);
+    const editing = st.proj_form.editing;
 
-    // ---- IT half -----------------------------------------------------
-    c.putStr(X, y, "IT SONG", theme.ins_col, theme.bg);
-    if (proj.it) |path| {
-        c.putStr(VAL_X, y, base(path), theme.text_bright, theme.bg);
-        y += 1;
-        if (st.module) |m| {
-            const mode: []const u8 = if (m.flags.instruments) "instrument-mode" else "sample-mode";
-            line(c, VAL_X, y, &buf, "\"{s}\"  {s}  spd {d} bpm {d}", .{ m.name, mode, m.speed, m.tempo });
-            y += 1;
-            line(c, VAL_X, y, &buf, "{d} orders  {d} patterns  {d} instruments  {d} samples", .{
-                m.orders.len, m.patterns.len, m.instruments.len, m.samples.len,
-            });
-            y += 1;
-        } else {
-            c.putStr(VAL_X, y, "NOT LOADED", theme.accent_hot, theme.bg);
-            y += 1;
-        }
+    // ---- the form -----------------------------------------------------
+    c.putStr(X, 3, "NAME", theme.chan_hdr, theme.bg);
+    const name_val = if (editing and fw == .name) st.proj_form.editText() else m.name;
+    widgets.valueChip(c, VAL_X, 3, NAME_W, name_val, fw == .name, editing and fw == .name);
+
+    c.putStr(X, 5, "AUTHOR", theme.chan_hdr, theme.bg);
+    const author_val = if (editing and fw == .author) st.proj_form.editText() else st.author;
+    widgets.valueChip(c, VAL_X, 5, NAME_W, author_val, fw == .author, editing and fw == .author);
+
+    widgets.button(c, VAL_X, 7, "NEW", fw == .new);
+    widgets.button(c, VAL_X + 9, 7, "SAVE", fw == .save);
+    widgets.button(c, VAL_X + 19, 7, "SAVE AS", fw == .save_as);
+    widgets.button(c, VAL_X + 32, 7, "OPEN", fw == .open);
+
+    c.putStr(X, 9, "SPEED", theme.chan_hdr, theme.bg);
+    numChip(c, VAL_X, 9, st, .speed, m.speed);
+    c.putStr(VAL_X + 9, 9, "TEMPO", theme.chan_hdr, theme.bg);
+    numChip(c, VAL_X + 17, 9, st, .tempo, m.tempo);
+
+    // ---- the rig ------------------------------------------------------
+    c.putStr(X, 11, "SID RIG", theme.sid_hdr, theme.bg);
+    var pos: usize = 0;
+    var cbuf: [48]u8 = undefined;
+    var voices: usize = 0;
+    for (st.sid_voice_chan) |ch| {
+        if (ch == 255) continue;
+        const seg = std.fmt.bufPrint(cbuf[pos..], "{s}SD{d:0>2}", .{
+            if (voices == 0) "" else " ", @as(usize, ch) + 1,
+        }) catch break;
+        pos += seg.len;
+        voices += 1;
+    }
+    if (voices > 0) {
+        c.putStr(VAL_X, 11, cbuf[0..pos], theme.text, theme.bg);
+        line(c, VAL_X + pos + 2, 11, &buf, "= voices 1-{d}, {s}", .{ voices, st.sid_model_name });
+    } else if (st.swm != null) {
+        c.putStr(VAL_X, 11, "(SWM owns the chip — co-play)", theme.text_dim, theme.bg);
     } else {
-        c.putStr(VAL_X, y, "(none)", theme.text_dim, theme.bg);
-        y += 1;
+        c.putStr(VAL_X, 11, "(none — plain IT song)", theme.text_dim, theme.bg);
     }
-    y += 1;
 
-    // ---- SID half (either/or by design) -----------------------------
-    c.putStr(X, y, "SID SOURCE", theme.sid_hdr, theme.bg);
-    if (proj.swm) |path| {
-        c.putStr(VAL_X, y, base(path), theme.text_bright, theme.bg);
-        y += 1;
-        if (st.swm) |sm| {
-            line(c, VAL_X, y, &buf, "SWM \"{s}\"  {d}x multispeed  driver {d}  {d} subtunes", .{
-                swmod.authorTrim(&sm.header), sm.header.fspeed,
-                sm.header.driver_type,        sm.subtuneCount(),
-            });
-            y += 1;
-            line(c, VAL_X, y, &buf, "{d} patterns  {d} instruments (W01-W{d:0>2} on the TAB page)", .{
-                sm.patterns.len, sm.instruments.len, sm.instruments.len,
-            });
-            y += 1;
-            if (st.module != null) {
-                c.putStr(VAL_X, y, "co-playback: SWM rides the IT clock (Txx bends both; 'v' = grid)", theme.text_dim, theme.bg);
-                y += 1;
-            }
-        } else {
-            c.putStr(VAL_X, y, "NOT LOADED", theme.accent_hot, theme.bg);
-            y += 1;
-        }
-    } else if (proj.swi.len > 0) {
-        line(c, VAL_X, y, &buf, "{d} SID-WIZARD instruments (.swi)", .{proj.swi.len});
-        y += 1;
-        for (proj.swi, 0..) |path, i| {
-            if (y >= h - 4) break;
-            line(c, VAL_X, y, &buf, "S{d:0>2}  {s}", .{ i + 1, base(path) });
-            y += 1;
-        }
+    c.putRepeat(X, 13, w -| X -| 2, '·', theme.dots, theme.bg);
+
+    // ---- the files ----------------------------------------------------
+    c.putStr(X, 14, "IT SONG", theme.ins_col, theme.bg);
+    if (st.module_path) |p| {
+        line(c, VAL_X, 14, &buf, "{s}{s}", .{ base(p), if (st.dirty) " *" else "" });
     } else {
-        c.putStr(VAL_X, y, "(none)", theme.text_dim, theme.bg);
-        y += 1;
+        line(c, VAL_X, 14, &buf, "(unsaved{s} - SAVE writes .zon + .it)", .{if (st.dirty) " *" else ""});
     }
-    y += 1;
+    line(c, VAL_X + 40, 14, &buf, "{d} patterns  {d} samples  {d} instruments", .{
+        m.patterns.len, m.samples.len, m.instruments.len,
+    });
 
-    if (proj.sid_channels.len > 0) {
-        c.putStr(X, y, "SID CHANNELS", theme.sid_hdr, theme.bg);
-        var pos: usize = 0;
-        var cbuf: [48]u8 = undefined;
-        for (proj.sid_channels, 0..) |ch, i| {
-            const seg = std.fmt.bufPrint(cbuf[pos..], "{s}SD{d:0>2}", .{
-                if (i == 0) "" else " ", ch,
+    c.putStr(X, 15, "SWI POOL", theme.sid_hdr, theme.bg);
+    if (st.sid_files.len > 0) {
+        pos = 0;
+        var fbuf: [96]u8 = undefined;
+        for (st.sid_files, 0..) |f, i| {
+            const seg = std.fmt.bufPrint(fbuf[pos..], "{s}S{d:0>2} {s}", .{
+                if (i == 0) "" else "  ", i + 1, f,
             }) catch break;
             pos += seg.len;
         }
-        c.putStr(VAL_X, y, cbuf[0..pos], theme.text, theme.bg);
-        line(c, VAL_X + pos + 2, y, &buf, "(voices 1-{d}, IT is the timing master)", .{proj.sid_channels.len});
-        y += 1;
+        c.putStr(VAL_X, 15, fbuf[0..pos], theme.text, theme.bg);
+    } else {
+        line(c, VAL_X, 15, &buf, "(empty - i/F11 loads .swi/.wav)", .{});
     }
-    c.putStr(X, y, "SID MODEL", theme.text_dim, theme.bg);
-    c.putStr(VAL_X, y, proj.sid_model orelse "8580 (default)", theme.text, theme.bg);
 
-    footer(c);
+    if (st.swm != null) drawSwmInfo(c, st, &buf, 16);
+
+    c.putStr(X, 17, "PROJECT", theme.chan_hdr, theme.bg);
+    if (st.project) |p| {
+        c.putStr(VAL_X, 17, if (p.name.len > 0) p.name else "(unnamed)", theme.text_bright, theme.bg);
+    } else {
+        c.putStr(VAL_X, 17, "(unsaved session)", theme.text_dim, theme.bg);
+    }
+
+    footer(c, st);
 }
 
-fn footer(c: *TextCanvas) void {
+fn numChip(c: *TextCanvas, x: usize, y: usize, st: *const hud.State, which: Wid, val: u8) void {
+    const fw = focusedWid(st);
+    var nbuf: [8]u8 = undefined;
+    const entry = st.proj_form.numEntry();
+    const is_focused = fw == which;
+    const s = if (is_focused and entry.len > 0)
+        entry
+    else
+        std.fmt.bufPrint(&nbuf, "{d}", .{val}) catch "?";
+    widgets.valueChip(c, x, y, NUM_W, s, is_focused, is_focused and entry.len > 0);
+}
+
+fn drawSwmInfo(c: *TextCanvas, st: *const hud.State, buf: []u8, y: usize) void {
+    const sm = st.swm orelse return;
+    c.putStr(X, y, "SWM", theme.sid_hdr, theme.bg);
+    const s = std.fmt.bufPrint(buf, "\"{s}\"  {d}x multispeed  {d} patterns  {d} instruments (W##)", .{
+        swmod.authorTrim(&sm.header), sm.header.fspeed, sm.patterns.len, sm.instruments.len,
+    }) catch return;
+    c.putStr(VAL_X, y, s, theme.text, theme.bg);
+}
+
+fn footer(c: *TextCanvas, st: *const hud.State) void {
     c.fillRow(c.h - 1, theme.text, theme.header_bg);
-    c.putStr(1, c.h - 1, "TAB next page  SPACE play/pause  S stop  ESC quit", theme.text, theme.header_bg);
-    const tag = "[project v0: display only — editing lands with the M8 editor]";
+    c.putStr(1, c.h - 1, st.keyHint(), theme.text, theme.header_bg);
+    const tag = "[project: UP/DN focus  ENTER edit/run  digits type]";
     if (tag.len + 1 < c.w) c.putStr(c.w - tag.len - 1, c.h - 1, tag, theme.text_dim, theme.header_bg);
 }
 

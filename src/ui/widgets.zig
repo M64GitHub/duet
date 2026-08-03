@@ -113,6 +113,7 @@ pub const Form = struct {
     }
 
     pub fn key(self: *Form, k: FormKey) FormEvent {
+        if (self.widgets.len == 0) return .none;
         if (self.editing) return self.editKey(k);
         const w = self.focused();
         switch (k) {

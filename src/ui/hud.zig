@@ -10,6 +10,7 @@ const itf = @import("../it/format.zig");
 const swinst = @import("../sid/swinst.zig");
 const swmod = @import("../sid/swmod.zig");
 const proj_mod = @import("../project.zig");
+const widgets = @import("widgets.zig");
 const TextCanvas = @import("canvas.zig").TextCanvas;
 const Rgb = theme.Rgb;
 
@@ -156,6 +157,11 @@ pub const State = struct {
     map_y: usize = 1,
     help_open: bool = false, // '?' popup over the current screen
     sel_order: usize = 0, // song screen cursor (order list row)
+    // M9 authoring: the project cockpit's form + session mirrors
+    proj_form: widgets.Form = .{ .widgets = &.{} }, // main.zig sets the table
+    author: []const u8 = "", // points at the Session's author buffer
+    dirty: bool = false, // unsaved changes ('*' markers)
+    confirm_new: bool = false, // NEW pressed once over unsaved changes
     // transient status line (keymap reloads etc.), header right side
     status_buf: [64]u8 = undefined,
     status_len: usize = 0,
