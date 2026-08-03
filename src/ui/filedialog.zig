@@ -120,7 +120,7 @@ pub const FileDialog = struct {
     /// The extensions this context lists (lowercase, with dot).
     fn exts(self: *const FileDialog) []const []const u8 {
         return switch (self.ctx) {
-            .any => &.{ ".zon", ".it", ".swm", ".swi" },
+            .any => &.{ ".zon", ".it", ".swm", ".swi", ".wav" },
             .project => &.{".zon"},
             .module => &.{".it"},
             .swm => &.{".swm"},
@@ -447,7 +447,7 @@ pub const FileDialog = struct {
 
         var tbuf: [96]u8 = undefined;
         const title = std.fmt.bufPrint(&tbuf, " OPEN: {s} ", .{switch (self.ctx) {
-            .any => "FILE (.zon .it .swm .swi)",
+            .any => "FILE (.zon .it .swm .swi .wav)",
             .project => "PROJECT (.zon)",
             .module => "IT MODULE (.it)",
             .swm => "SWM (.swm)",
@@ -616,6 +616,8 @@ fn extBadge(c: *TextCanvas, x: usize, y: usize, shown: []const u8, bg: theme.Rgb
         theme.sid_hdr
     else if (std.ascii.eqlIgnoreCase(ext, ".swi"))
         theme.accent_hot
+    else if (std.ascii.eqlIgnoreCase(ext, ".wav"))
+        theme.vol_col
     else
         return;
     _ = is_sel;

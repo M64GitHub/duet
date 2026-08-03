@@ -194,6 +194,8 @@ pub fn main() !void {
     var keys_path_arg: ?[]const u8 = null; // --keys <layout.zon>
     var swi_files: std.ArrayList([]const u8) = .{};
     defer swi_files.deinit(allocator);
+    var wav_files: std.ArrayList([]const u8) = .{};
+    defer wav_files.deinit(allocator);
     // --sid-channels: M7 hybrid — pattern channels bound to SID voices
     // (order given = voice 1..3), 0-based internally
     var sid_channels: [3]u8 = @splat(255);
@@ -379,6 +381,8 @@ pub fn main() !void {
             swm_path = a; // own slot: .it + .swm can co-load
         } else if (std.mem.endsWith(u8, a, ".zon")) {
             project_path = a; // project file (src/project.zig)
+        } else if (std.mem.endsWith(u8, a, ".wav")) {
+            try wav_files.append(allocator, a); // sample imports (M9)
         } else {
             module_path = a;
         }
@@ -455,6 +459,21 @@ pub fn main() !void {
         };
     }
 
+    // .wav args import into the IT song at launch. With a loaded module
+    // they land now (every mode sees them); a songless .run or
+    // --dump-screen imports into its own fresh template instead.
+    const wavs_pending = wav_files.items.len > 0 and module == null;
+    if (wav_files.items.len > 0) {
+        if (module) |m| {
+            importWavs(allocator, m, wav_files.items) catch |err| {
+                std.debug.print("wav import failed: {}\n", .{err});
+                std.process.exit(1);
+            };
+        } else if (mode != .run and mode != .dump_screen) {
+            return usageError(".wav import needs an IT song (or an interactive launch)");
+        }
+    }
+
     const proj_ptr: ?*const project.Project = if (proj) |*p| p else null;
 
     // key layout: --keys wins; else ~/.config/duetracker/keys.zon; else the
@@ -526,7 +545,7 @@ pub fn main() !void {
                 try dumpSwi(inst, fname);
             }
         },
-        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, start_page, start_viz, start_bars, sid_channels, sid_chan_count, grid, start_help, start_open, &km),
+        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, if (wavs_pending) wav_files.items else &.{}, start_page, start_viz, start_bars, sid_channels, sid_chan_count, grid, start_help, start_open, &km),
         .sid_test => |maybe_wav| try runSidTest(allocator, maybe_wav, sid_model orelse .mos6581),
         .swi_test => |maybe_wav| try runSwiTest(allocator, maybe_wav, &swi_pool, sid_model orelse .mos8580),
         .render => {
@@ -570,7 +589,20 @@ pub fn main() !void {
                     sess.sid_chan_count = 3;
                     sess.template_rig = true;
                 }
+                if (wavs_pending) {
+                    importWavs(allocator, sess.module.?, wav_files.items) catch |err| {
+                        std.debug.print("wav import failed: {}\n", .{err});
+                        std.process.exit(1);
+                    };
+                    sess.dirty = true;
+                }
+            } else if (wavs_pending) {
+                // .wav args with an SWM-only launch have nowhere to live
+                return usageError(".wav import needs an IT song (SWM-only launch)");
             }
+            // imports into a CLI-loaded module happened before the mode
+            // switch — the in-memory song differs from its file now
+            if (wav_files.items.len > 0 and !wavs_pending) sess.dirty = true;
             try runTerminal(allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open);
         },
     }
@@ -1160,6 +1192,7 @@ fn runDumpScreen(
     swm_path: ?[]const u8,
     proj: ?*const project.Project,
     swi_pool: *const SwiPool,
+    wav_paths: []const []const u8,
     page: hud.Page,
     viz: hud.Viz,
     bars: hud.BarStyle,
@@ -1182,6 +1215,9 @@ fn runDumpScreen(
         null;
     defer if (template) |t| t.deinit();
     const mod = if (template) |t| t else module;
+    if (template) |t| {
+        if (wav_paths.len > 0) try importWavs(allocator, t, wav_paths);
+    }
     var chans = sid_channels;
     var chan_count = sid_chan_count;
     if (template != null and chan_count == 0) {
@@ -1808,6 +1844,20 @@ fn loadSwmFile(allocator: std.mem.Allocator, path: []const u8) !*swmod.SwModule 
     return try swmod.load(allocator, bytes);
 }
 
+/// Import .wav files as new sample slots (P##) — launch-time module
+/// surgery, so call before the audio graph exists.
+fn importWavs(allocator: std.mem.Allocator, mod: *itf.Module, paths: []const []const u8) !void {
+    for (paths) |p| {
+        const bytes = try std.fs.cwd().readFileAlloc(allocator, p, 256 << 20);
+        defer allocator.free(bytes);
+        var pcm = try wav.read(allocator, bytes);
+        defer pcm.deinit(allocator);
+        const base = std.fs.path.basename(p);
+        const stem = base[0 .. base.len - 4];
+        _ = try mod.appendSample(stem, base, pcm.rate, pcm.channels, pcm.frames);
+    }
+}
+
 /// Build the audio graph from the session content — the one recipe boot
 /// and every dialog open share: IT player, SWM player, co-play/hybrid
 /// wiring, jam pool, rig mode + engine lanes, audio.active_* hookup.
@@ -1987,7 +2037,7 @@ fn applyOpen(
 ) void {
     var buf: [96]u8 = undefined;
     const base = std.fs.path.basename(path);
-    const Kind = enum { it, swm, swi, zon };
+    const Kind = enum { it, swm, swi, zon, wav };
     const kind: Kind = if (std.ascii.endsWithIgnoreCase(path, ".it"))
         .it
     else if (std.ascii.endsWithIgnoreCase(path, ".swm"))
@@ -1996,10 +2046,17 @@ fn applyOpen(
         .swi
     else if (std.ascii.endsWithIgnoreCase(path, ".zon"))
         .zon
+    else if (std.ascii.endsWithIgnoreCase(path, ".wav"))
+        .wav
     else {
         st.setStatus("OPEN: unknown file type");
         return;
     };
+
+    if (kind == .wav and sess.module == null) {
+        st.setStatus("IMPORT: no IT song to hold samples (SWM-only session)");
+        return;
+    }
 
     // either/or (session 5): SID notes live in IT patterns or SWM ones.
     // A pristine duet template doesn't count — opening an .swm from a
@@ -2018,6 +2075,7 @@ fn applyOpen(
     var new_pool: SwiPool = .{};
     var new_swi: ?swinst.SwInstrument = null;
     var new_swi_name: ?[]u8 = null;
+    var new_wav: ?wav.WavPcm = null;
     switch (kind) {
         .it => new_mod = loadItFile(allocator, path) catch |err| {
             st.setStatus(std.fmt.bufPrint(&buf, "OPEN FAILED: {s} ({})", .{ base, err }) catch "OPEN FAILED");
@@ -2038,6 +2096,17 @@ fn applyOpen(
                 return;
             };
             new_swi_name = allocator.dupe(u8, base) catch return;
+        },
+        .wav => {
+            const bytes = std.fs.cwd().readFileAlloc(allocator, path, 256 << 20) catch |err| {
+                st.setStatus(std.fmt.bufPrint(&buf, "OPEN FAILED: {s} ({})", .{ base, err }) catch "OPEN FAILED");
+                return;
+            };
+            defer allocator.free(bytes);
+            new_wav = wav.read(allocator, bytes) catch |err| {
+                st.setStatus(std.fmt.bufPrint(&buf, "IMPORT FAILED: {s} ({})", .{ base, err }) catch "IMPORT FAILED");
+                return;
+            };
         },
         .zon => {
             new_proj = project.load(allocator, path) catch {
@@ -2078,6 +2147,9 @@ fn applyOpen(
     }
 
     // ---- the swap: device off, graph down, content in, graph up
+    var imported: u8 = 0; // .wav: the new P## number (0 = table full)
+    var imp_rate: u32 = 0;
+    var imp_stereo = false;
     transportStop(rig, sess.player_inst, sess.sw_player);
     if (audio_ok.*) audio.stop();
     teardownGraph(allocator, sess, engine, rig, sid_ok);
@@ -2130,6 +2202,21 @@ fn applyOpen(
             if (sess.swi_pool.names.len > 0) allocator.free(sess.swi_pool.names);
             sess.swi_pool = .{ .insts = insts, .names = names };
         },
+        .wav => {
+            var pcm = new_wav.?;
+            defer pcm.deinit(allocator);
+            const stem = base[0 .. base.len - 4]; // ".wav" matched above
+            imported = sess.module.?.appendSample(
+                stem,
+                base,
+                pcm.rate,
+                pcm.channels,
+                pcm.frames,
+            ) catch 0;
+            if (imported > 0) sess.dirty = true;
+            imp_rate = pcm.rate;
+            imp_stereo = pcm.channels == 2;
+        },
         .zon => {
             sess.deinitContent(allocator);
             sess.proj = new_proj;
@@ -2161,7 +2248,16 @@ fn applyOpen(
     };
     st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
     syncStateContent(st, sess, rig, sid_ok, model);
-    st.setStatus(std.fmt.bufPrint(&buf, "OPENED {s}", .{base}) catch "OPENED");
+    if (kind == .wav) {
+        st.setStatus(if (imported > 0)
+            std.fmt.bufPrint(&buf, "IMPORTED {s} -> P{d:0>2} ({d} Hz {s})", .{
+                base, imported, imp_rate, if (imp_stereo) "stereo" else "mono",
+            }) catch "IMPORTED"
+        else
+            "IMPORT FAILED: sample table full (99)");
+    } else {
+        st.setStatus(std.fmt.bufPrint(&buf, "OPENED {s}", .{base}) catch "OPENED");
+    }
 }
 
 fn runTerminal(

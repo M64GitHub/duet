@@ -191,6 +191,35 @@ pub const Module = struct {
         return mod;
     }
 
+    /// Append PCM as a new sample slot (module surgery — only call with
+    /// the audio graph torn down). Returns the 1-based sample number.
+    pub fn appendSample(
+        self: *Module,
+        name_str: []const u8,
+        filename: []const u8,
+        rate: u32,
+        channels: u8,
+        frames: []const i16,
+    ) !u8 {
+        if (self.samples.len >= 99) return error.TooManySamples; // IT's P## ceiling
+        if (channels == 0 or channels > 2 or frames.len % channels != 0 or frames.len == 0)
+            return error.BadSample;
+        const a = self.arena.allocator();
+        const list = try a.alloc(Sample, self.samples.len + 1);
+        @memcpy(list[0..self.samples.len], self.samples);
+        list[self.samples.len] = .{
+            .name = try a.dupe(u8, name_str),
+            .filename = try a.dupe(u8, filename),
+            .flags = .{ .has_data = true, .bits16 = true, .stereo = channels == 2 },
+            .length = @intCast(frames.len / channels),
+            .c5speed = rate,
+            .channels = channels,
+            .data = try a.dupe(i16, frames),
+        };
+        self.samples = list; // old slice stays in the arena until deinit
+        return @intCast(list.len);
+    }
+
     /// Highest channel with any pattern content, +1 (min 4, max 64).
     pub fn usedChannels(self: *const Module) usize {
         var max_chan: usize = 0;

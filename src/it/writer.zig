@@ -452,6 +452,25 @@ test "a fresh createEmpty song round-trips through write + load" {
     try std.testing.expect(m2.flags.stereo and m2.flags.linear_slides);
 }
 
+test "appendSample round-trips imported PCM (mono + stereo)" {
+    const gpa = std.testing.allocator;
+    const m1 = try itf.Module.createEmpty(gpa, "untitled");
+    defer m1.deinit();
+    const mono = [_]i16{ 0, 1000, -1000, 32767, -32768, 12345 };
+    const stereo = [_]i16{ 100, -100, 200, -200 }; // L R L R
+    try std.testing.expectEqual(@as(u8, 1), try m1.appendSample("kick", "kick.wav", 44100, 1, &mono));
+    try std.testing.expectEqual(@as(u8, 2), try m1.appendSample("pad", "pad.wav", 22050, 2, &stereo));
+    const bytes = try write(gpa, m1);
+    defer gpa.free(bytes);
+    const m2 = try loader.load(gpa, bytes);
+    defer m2.deinit();
+    try expectModulesEqual(m1, m2);
+    try std.testing.expectEqual(@as(u32, 44100), m2.samples[0].c5speed);
+    try std.testing.expectEqualSlices(i16, &mono, m2.samples[0].data);
+    try std.testing.expectEqual(@as(u8, 2), m2.samples[1].channels);
+    try std.testing.expectEqualSlices(i16, &stereo, m2.samples[1].data);
+}
+
 test "written files carry our version stamp and stay loadable" {
     const gpa = std.testing.allocator;
     const bytes = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/classics/dk-tune.it", 16 << 20);
