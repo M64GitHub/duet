@@ -12,7 +12,7 @@ const TextCanvas = @import("canvas.zig").TextCanvas;
 
 pub fn draw(c: *TextCanvas, st: *const hud.State, km: *const kb.Keymap) void {
     const bw: usize = @min(c.w -| 4, 70);
-    const bh: usize = @min(c.h -| 2, 21);
+    const bh: usize = @min(c.h -| 2, 22);
     if (bw < 40 or bh < 12) return; // terminal too small for the popup
     const x0 = (c.w - bw) / 2;
     const y0 = (c.h - bh) / 2;
@@ -80,6 +80,8 @@ pub fn draw(c: *TextCanvas, st: *const hud.State, km: *const kb.Keymap) void {
     kv(c, rx, y, rw, km, .open_file);
     y += 1;
     kv(c, rx, y, rw, km, .open_instrument);
+    y += 1;
+    kv(c, rx, y, rw, km, .project_save);
     y += 1;
 
     c.putStr(rx, y, "JAM (instruments)", theme.chan_hdr, theme.bg);

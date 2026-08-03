@@ -85,6 +85,7 @@ const Mode = union(enum) {
     swi_dump,
     swm_trace: []const u8, // register-trace output path
     resave: []const u8, // load the .it, write it back out (M8b save path)
+    save_proj: []const u8, // write <out>.zon + <out>.it from the session (M9)
 };
 
 /// SID-Wizard instruments loaded for this session (immutable after load;
@@ -92,10 +93,13 @@ const Mode = union(enum) {
 const SwiPool = struct {
     insts: []swinst.SwInstrument = &.{},
     names: [][]const u8 = &.{}, // heap-duped basenames, parallel to insts
+    paths: [][]const u8 = &.{}, // heap-duped full paths (project save)
 
     fn deinit(self: *SwiPool, allocator: std.mem.Allocator) void {
         for (self.names) |n| allocator.free(n);
         if (self.names.len > 0) allocator.free(self.names);
+        for (self.paths) |p| allocator.free(p);
+        if (self.paths.len > 0) allocator.free(self.paths);
         if (self.insts.len > 0) allocator.free(self.insts);
     }
 };
@@ -111,8 +115,10 @@ fn loadSwiPool(
     errdefer insts.deinit(allocator);
     var names: std.ArrayList([]const u8) = .{};
     errdefer names.deinit(allocator);
+    var paths: std.ArrayList([]const u8) = .{};
+    errdefer paths.deinit(allocator);
 
-    for (files) |p| try loadSwiFile(allocator, &insts, &names, std.fs.cwd(), p);
+    for (files) |p| try loadSwiFile(allocator, &insts, &names, &paths, std.fs.cwd(), p, p);
 
     if (dir_path) |dp| {
         var dir = std.fs.cwd().openDir(dp, .{ .iterate = true }) catch |err| {
@@ -135,12 +141,17 @@ fn loadSwiPool(
                 return std.mem.lessThan(u8, a, b);
             }
         }.lt);
-        for (entries.items) |name| try loadSwiFile(allocator, &insts, &names, dir, name);
+        for (entries.items) |name| {
+            var jbuf: [std.fs.max_path_bytes]u8 = undefined;
+            const full = std.fmt.bufPrint(&jbuf, "{s}/{s}", .{ dp, name }) catch name;
+            try loadSwiFile(allocator, &insts, &names, &paths, dir, name, full);
+        }
     }
 
     return .{
         .insts = try insts.toOwnedSlice(allocator),
         .names = try names.toOwnedSlice(allocator),
+        .paths = try paths.toOwnedSlice(allocator),
     };
 }
 
@@ -148,8 +159,10 @@ fn loadSwiFile(
     allocator: std.mem.Allocator,
     insts: *std.ArrayList(swinst.SwInstrument),
     names: *std.ArrayList([]const u8),
+    paths: *std.ArrayList([]const u8),
     dir: std.fs.Dir,
     path: []const u8,
+    full_path: []const u8, // as the project save should reference it
 ) !void {
     const bytes = dir.readFileAlloc(allocator, path, 4096) catch |err| {
         std.debug.print("swi: cannot read {s}: {} (skipped)\n", .{ path, err });
@@ -162,6 +175,7 @@ fn loadSwiFile(
     };
     try insts.append(allocator, inst);
     try names.append(allocator, try allocator.dupe(u8, std.fs.path.basename(path)));
+    try paths.append(allocator, try allocator.dupe(u8, full_path));
 }
 
 pub fn main() !void {
@@ -273,6 +287,10 @@ pub fn main() !void {
         } else if (std.mem.eql(u8, a, "--resave")) {
             if (i + 1 >= args.len) return usageError("--resave <out.it>");
             mode = .{ .resave = args[i + 1] };
+            i += 1;
+        } else if (std.mem.eql(u8, a, "--save-project")) {
+            if (i + 1 >= args.len) return usageError("--save-project <out.zon>");
+            mode = .{ .save_proj = args[i + 1] };
             i += 1;
         } else if (std.mem.eql(u8, a, "--swi-dump")) {
             mode = .swi_dump;
@@ -459,6 +477,8 @@ pub fn main() !void {
             std.process.exit(1);
         };
     }
+    // saved hybrid songs carry their SID columns pan-disabled — re-enable
+    if (module) |m| clearSidPanMute(m, sid_channels[0..sid_chan_count]);
 
     // .wav args import into the IT song at launch. With a loaded module
     // they land now (every mode sees them); a songless .run or
@@ -470,7 +490,7 @@ pub fn main() !void {
                 std.debug.print("wav import failed: {}\n", .{err});
                 std.process.exit(1);
             };
-        } else if (mode != .run and mode != .dump_screen) {
+        } else if (mode != .run and mode != .dump_screen and mode != .save_proj) {
             return usageError(".wav import needs an IT song (or an interactive launch)");
         }
     }
@@ -538,6 +558,39 @@ pub fn main() !void {
                 module_path orelse "(fresh template)", bytes.len, out_path,
             });
         },
+        .save_proj => |out| {
+            // songless launch = the duet template; wav/swi args land
+            // inside first — one-command project creation:
+            //   duetracker --save-project jam.zon kick.wav bass.swi
+            if (module == null and sw_module == null and proj == null) {
+                module = try itf.Module.createEmpty(allocator, "untitled");
+                if (sid_chan_count == 0) {
+                    sid_channels = .{ 4, 5, 6 };
+                    sid_chan_count = 3;
+                }
+                if (wavs_pending) importWavs(allocator, module.?, wav_files.items) catch |err| {
+                    std.debug.print("wav import failed: {}\n", .{err});
+                    std.process.exit(1);
+                };
+            }
+            const m = module orelse
+                return usageError("--save-project needs an IT song (or a songless template launch)");
+            var zbuf: [std.fs.max_path_bytes]u8 = undefined;
+            const zon_path = if (std.ascii.endsWithIgnoreCase(out, ".zon"))
+                out
+            else
+                try std.fmt.bufPrint(&zbuf, "{s}.zon", .{out});
+            var ibuf: [std.fs.max_path_bytes]u8 = undefined;
+            const it_path = try std.fmt.bufPrint(&ibuf, "{s}.it", .{zon_path[0 .. zon_path.len - 4]});
+            const author = if (proj) |*p| p.author else "";
+            saveProjectFiles(allocator, m, author, swi_pool.paths, sid_channels[0..sid_chan_count], zon_path, it_path) catch |err| {
+                std.debug.print("save-project failed: {}\n", .{err});
+                std.process.exit(1);
+            };
+            std.debug.print("saved {s} + {s}  ({d} samples, {d} swi, sid-chans {d})\n", .{
+                zon_path, it_path, m.samples.len, swi_pool.paths.len, sid_chan_count,
+            });
+        },
         .swi_dump => {
             if (swi_pool.insts.len == 0)
                 return usageError("--swi-dump needs .swi files (args or --swi-dir)");
@@ -576,6 +629,7 @@ pub fn main() !void {
             swi_pool = .{};
             if (module_path) |p| sess.module_path = try allocator.dupe(u8, p);
             if (swm_path) |p| sess.swm_path = try allocator.dupe(u8, p);
+            if (project_path) |p| sess.proj_path = try allocator.dupe(u8, p);
             if (sess.proj) |*p| sess.setAuthor(p.author);
             defer sess.deinitContent(allocator);
             // a launch with no song gets the DUET TEMPLATE: an untitled
@@ -1075,6 +1129,8 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\  --seconds <n>        length cap for --render and traces (default 600)
         \\  --swm-trace <out>    dump the SWM SID-register stream
         \\  --resave <out.it>    load the .it, write it back (save-path round-trip)
+        \\  --save-project <out.zon>  write the session as <out>.zon + <out>.it
+        \\                       (bare/wav/swi args = one-command project creation)
         \\  --shot <n> <o.png>   render pixel/glow frame n to PNG
         \\  --dump-screen        print the full UI text layer
         \\  --dump               print .it header / samples / instruments
@@ -1822,6 +1878,7 @@ const Session = struct {
     swi_pool: SwiPool = .{},
     module_path: ?[]u8 = null, // owned dupes — dialog paths are transient
     swm_path: ?[]u8 = null,
+    proj_path: ?[]u8 = null, // the .zon this session saves to (F10)
     sid_channels: [3]u8 = @splat(255),
     sid_chan_count: usize = 0,
     subtune: u8 = 0,
@@ -1858,6 +1915,8 @@ const Session = struct {
         self.module_path = null;
         if (self.swm_path) |p| allocator.free(p);
         self.swm_path = null;
+        if (self.proj_path) |p| allocator.free(p);
+        self.proj_path = null;
     }
 };
 
@@ -1871,6 +1930,16 @@ fn loadSwmFile(allocator: std.mem.Allocator, path: []const u8) !*swmod.SwModule 
     const bytes = try std.fs.cwd().readFileAlloc(allocator, path, 256 << 20);
     defer allocator.free(bytes);
     return try swmod.load(allocator, bytes);
+}
+
+/// A hybrid .it on disk carries its SID columns pan-DISABLED (bit 7)
+/// so foreign trackers play silence there instead of garbage. Our own
+/// player honors that bit as a mute — clear it for the bound channels
+/// whenever a project declares them. Call BEFORE Player.init.
+fn clearSidPanMute(mod: *itf.Module, chans: []const u8) void {
+    for (chans) |ch| {
+        if (ch < itf.MAX_CHANNELS) mod.chan_pan[ch] &= 0x7f;
+    }
 }
 
 /// Import .wav files as new sample slots (P##) — launch-time module
@@ -2218,22 +2287,38 @@ fn applyOpen(
         },
         .swi => append: {
             const n = sess.swi_pool.insts.len;
+            const new_path = allocator.dupe(u8, path) catch {
+                allocator.free(new_swi_name.?);
+                break :append;
+            };
             const insts = allocator.alloc(swinst.SwInstrument, n + 1) catch {
                 allocator.free(new_swi_name.?);
+                allocator.free(new_path);
                 break :append;
             };
             const names = allocator.alloc([]const u8, n + 1) catch {
                 allocator.free(insts);
                 allocator.free(new_swi_name.?);
+                allocator.free(new_path);
+                break :append;
+            };
+            const paths = allocator.alloc([]const u8, n + 1) catch {
+                allocator.free(insts);
+                allocator.free(names);
+                allocator.free(new_swi_name.?);
+                allocator.free(new_path);
                 break :append;
             };
             @memcpy(insts[0..n], sess.swi_pool.insts);
             @memcpy(names[0..n], sess.swi_pool.names);
+            @memcpy(paths[0..n], sess.swi_pool.paths);
             insts[n] = new_swi.?;
             names[n] = new_swi_name.?;
+            paths[n] = new_path;
             if (sess.swi_pool.insts.len > 0) allocator.free(sess.swi_pool.insts);
             if (sess.swi_pool.names.len > 0) allocator.free(sess.swi_pool.names);
-            sess.swi_pool = .{ .insts = insts, .names = names };
+            if (sess.swi_pool.paths.len > 0) allocator.free(sess.swi_pool.paths);
+            sess.swi_pool = .{ .insts = insts, .names = names, .paths = paths };
         },
         .wav => {
             var pcm = new_wav.?;
@@ -2270,6 +2355,9 @@ fn applyOpen(
             sess.template_rig = false;
             sess.dirty = false;
             sess.setAuthor(p.author);
+            sess.proj_path = allocator.dupe(u8, path) catch null;
+            if (sess.module) |m|
+                clearSidPanMute(m, sess.sid_channels[0..sess.sid_chan_count]);
         },
     }
 
@@ -2292,6 +2380,144 @@ fn applyOpen(
     } else {
         st.setStatus(std.fmt.bufPrint(&buf, "OPENED {s}", .{base}) catch "OPENED");
     }
+}
+
+/// The SAVE core: write <stem>.it + <stem>.zon side by side. The
+/// WRITTEN .it carries its SID columns pan-disabled (bit 7) so foreign
+/// trackers play silence there instead of pool-index garbage (HANDOFF
+/// item 5, decided with the save path) — the live module is never
+/// touched; loads clear the bit again (clearSidPanMute). swi
+/// references become basenames when they sit in the .zon's directory,
+/// absolute paths otherwise.
+fn saveProjectFiles(
+    allocator: std.mem.Allocator,
+    m: *const itf.Module,
+    author: []const u8,
+    swi_paths: []const []const u8,
+    sid_channels: []const u8, // 0-based, session order
+    zon_path: []const u8,
+    it_path: []const u8,
+) !void {
+    var wmod = m.*; // shallow copy: chan_pan is an array (by value)
+    for (sid_channels) |ch| {
+        if (ch < itf.MAX_CHANNELS) wmod.chan_pan[ch] |= 128;
+    }
+    const bytes = try itw.write(allocator, &wmod);
+    defer allocator.free(bytes);
+    try std.fs.cwd().writeFile(.{ .sub_path = it_path, .data = bytes });
+
+    const zdir = std.fs.path.dirname(zon_path) orelse ".";
+    var zreal_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const zreal = std.fs.cwd().realpath(zdir, &zreal_buf) catch zdir;
+    const refs = try allocator.alloc([]const u8, swi_paths.len);
+    var nrefs: usize = 0;
+    defer {
+        for (refs[0..nrefs]) |r| allocator.free(r);
+        allocator.free(refs);
+    }
+    for (swi_paths) |p| {
+        var rbuf: [std.fs.max_path_bytes]u8 = undefined;
+        const abs = std.fs.cwd().realpath(p, &rbuf) catch p;
+        const dir_of = std.fs.path.dirname(abs) orelse ".";
+        refs[nrefs] = if (std.mem.eql(u8, dir_of, zreal))
+            try allocator.dupe(u8, std.fs.path.basename(abs))
+        else
+            try allocator.dupe(u8, abs);
+        nrefs += 1;
+    }
+    var chans1: [3]u8 = undefined;
+    const nch = @min(sid_channels.len, 3);
+    for (sid_channels[0..nch], 0..) |ch, i| chans1[i] = ch + 1;
+    try project.save(allocator, zon_path, .{
+        .name = m.name,
+        .author = author,
+        .it = std.fs.path.basename(it_path),
+        .swi = refs[0..nrefs],
+        .sid_channels = chans1[0..nch],
+    });
+}
+
+/// SAVE from the cockpit / F10: write both files, then ADOPT the
+/// result — the freshly written .zon is loaded back as the session's
+/// project (the reader validates the writer immediately), paths and
+/// author sync, dirty clears. UI positions stay (a save is not a load).
+fn applySave(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    target: []const u8,
+) void {
+    var buf: [160]u8 = undefined;
+    const m = sess.module orelse {
+        st.setStatus("SAVE: no IT song in this session");
+        return;
+    };
+    var zbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const zon_path = if (std.ascii.endsWithIgnoreCase(target, ".zon"))
+        target
+    else
+        std.fmt.bufPrint(&zbuf, "{s}.zon", .{target}) catch {
+            st.setStatus("SAVE: path too long");
+            return;
+        };
+    var ibuf: [std.fs.max_path_bytes]u8 = undefined;
+    const it_path = std.fmt.bufPrint(&ibuf, "{s}.it", .{zon_path[0 .. zon_path.len - 4]}) catch {
+        st.setStatus("SAVE: path too long");
+        return;
+    };
+    saveProjectFiles(
+        allocator,
+        m,
+        st.author,
+        sess.swi_pool.paths,
+        sess.sid_channels[0..sess.sid_chan_count],
+        zon_path,
+        it_path,
+    ) catch |err| {
+        st.setStatus(std.fmt.bufPrint(&buf, "SAVE FAILED: {}", .{err}) catch "SAVE FAILED");
+        return;
+    };
+    const new_proj = project.load(allocator, zon_path) catch {
+        st.setStatus("SAVED, but reloading the .zon failed");
+        return;
+    };
+    if (sess.proj) |*p| p.deinit();
+    sess.proj = new_proj;
+    if (sess.proj_path) |p| allocator.free(p);
+    sess.proj_path = allocator.dupe(u8, zon_path) catch null;
+    if (sess.module_path) |p| allocator.free(p);
+    sess.module_path = allocator.dupe(u8, it_path) catch null;
+    sess.dirty = false;
+    sess.template_rig = false; // the rig is project-declared now
+    sess.setAuthor(sess.proj.?.author);
+    st.project = if (sess.proj) |*p| p else null;
+    st.module_path = sess.module_path;
+    st.author = sess.author_buf[0..sess.author_len];
+    st.dirty = false;
+    st.setStatus(std.fmt.bufPrint(&buf, "SAVED {s} + {s}", .{
+        std.fs.path.basename(zon_path), std.fs.path.basename(it_path),
+    }) catch "SAVED");
+}
+
+/// F10 / the SAVE button: save to the session's project path, or open
+/// the save dialog on a first save (name defaults to the .it's stem).
+fn saveAction(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    dlg: *filedialog.FileDialog,
+    cfg: *configm.Config,
+) void {
+    if (sess.proj_path) |pp| {
+        applySave(allocator, sess, st, pp);
+        return;
+    }
+    if (sess.module == null) {
+        st.setStatus("SAVE: no IT song in this session");
+        return;
+    }
+    const def = if (sess.module_path) |mp| std.fs.path.stem(mp) else "untitled";
+    dlg.openForSave(.project, cfg, def);
 }
 
 /// The NEW button: reset the session to the fresh duet template —
@@ -2371,7 +2597,11 @@ fn projNav(
                     newProject(allocator, sess, st, engine, rig, sid_ok, audio_ok, model);
                 }
             },
-            .save, .save_as => st.setStatus("SAVE: the .zon+.it writer is the next slice"),
+            .save => saveAction(allocator, sess, st, dlg, cfg),
+            .save_as => {
+                const def = if (sess.module_path) |mp| std.fs.path.stem(mp) else "untitled";
+                dlg.openForSave(.project, cfg, def);
+            },
             .open => dlg.openFor(.project, cfg),
             else => {},
         },
@@ -2627,13 +2857,18 @@ fn runTerminal(
                             continue;
                         }
                         if (dlg.handleKey(k, &cfg, &st) == .picked) {
-                            applyOpen(allocator, sess, &st, engine, rig, sid_ok, &audio_ok, model, dlg.pickedPath());
-                            player_inst = sess.player_inst;
-                            sw_player = sess.sw_player;
-                            // a load while ON the instruments page must
-                            // re-enter jam mode (rig was rebuilt .off)
-                            if (st.page() == .instruments)
-                                pageTransitions(&st, rig, engine, sid_ok, .pattern);
+                            if (dlg.save_mode) {
+                                // SAVE picked a target — no graph rebuild
+                                applySave(allocator, sess, &st, dlg.pickedPath());
+                            } else {
+                                applyOpen(allocator, sess, &st, engine, rig, sid_ok, &audio_ok, model, dlg.pickedPath());
+                                player_inst = sess.player_inst;
+                                sw_player = sess.sw_player;
+                                // a load while ON the instruments page must
+                                // re-enter jam mode (rig was rebuilt .off)
+                                if (st.page() == .instruments)
+                                    pageTransitions(&st, rig, engine, sid_ok, .pattern);
+                            }
                         }
                         continue;
                     }
@@ -2766,6 +3001,7 @@ fn runTerminal(
                             .help => st.help_open = true,
                             .open_file => dlg.openFor(.any, &cfg),
                             .open_instrument => dlg.openFor(.swi, &cfg),
+                            .project_save => saveAction(allocator, sess, &st, &dlg, &cfg),
                             .quit => quit = true,
                             .grid_cycle => {
                                 if (st.module != null and st.swm != null) {

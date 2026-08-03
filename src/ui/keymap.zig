@@ -42,6 +42,7 @@ pub const Action = enum {
     reload_keys, // re-read the key layout file
     open_file, // file dialog (.zon/.it/.swm/.swi/.wav)
     open_instrument, // instrument picker (.swi/.wav into the rack)
+    project_save, // write <name>.zon + <name>.it (save-as on first save)
 };
 
 /// Non-character keys the layout can bind (mirrors the movy KeyTypes
@@ -187,8 +188,9 @@ const DEFAULT_BINDINGS = [_]struct { Action, []const u8 }{
     // there) — F9 opens everywhere, IT tradition approves
     .{ .open_file, "o,f9" },
     // same shadow story: 'i' is jam piano on the instruments screen,
-    // F11 works everywhere (F10 is reserved: IT's save muscle memory)
+    // F11 works everywhere (F10 = save, IT's muscle memory)
     .{ .open_instrument, "i,f11" },
+    .{ .project_save, "f10" },
 };
 
 pub fn default() Keymap {
@@ -226,6 +228,7 @@ pub fn describe(a: Action) []const u8 {
         .reload_keys => "reload key file",
         .open_file => "open file dialog",
         .open_instrument => "load instrument",
+        .project_save => "save project (.zon+.it)",
     };
 }
 
@@ -257,6 +260,7 @@ const Raw = struct {
     reload_keys: ?[]const u8 = null,
     open_file: ?[]const u8 = null,
     open_instrument: ?[]const u8 = null,
+    project_save: ?[]const u8 = null,
 };
 
 pub const LoadError = error{ KeymapParse, BadKeyToken, OutOfMemory };
@@ -321,8 +325,8 @@ test "default layout: SID-Wizard transport on F1-F4" {
     try std.testing.expectEqual(@as(?Action, null), km.action(.{ .char = ' ' }));
     try std.testing.expectEqual(Action.open_instrument, km.action(.{ .char = 'i' }).?);
     try std.testing.expectEqual(Action.open_instrument, km.action(.{ .special = .f11 }).?);
-    // F10 stays free for the save path (IT muscle memory)
-    try std.testing.expectEqual(@as(?Action, null), km.action(.{ .special = .f10 }));
+    // F10 = save, the IT muscle memory (decided with the save path)
+    try std.testing.expectEqual(Action.project_save, km.action(.{ .special = .f10 }).?);
     try std.testing.expectEqualStrings("F1", km.label(.play_start));
     try std.testing.expectEqualStrings("sidwizard", km.name());
 }

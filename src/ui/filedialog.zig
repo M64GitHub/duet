@@ -64,6 +64,14 @@ pub const FileDialog = struct {
     drop_open: bool = false, // favorites dropdown
     drop_sel: usize = 0,
 
+    // SAVE MODE (M9): the query line becomes the FILENAME input —
+    // ENTER saves dir/<name>.zon (+ the .it sibling implied), an
+    // existing target arms a second-ENTER overwrite confirm. Digit
+    // favorite-jumps are disabled (names may start with digits);
+    // ENTER on a listed file adopts its stem as the name.
+    save_mode: bool = false,
+    overwrite_armed: bool = false,
+
     picked_buf: [std.fs.max_path_bytes]u8 = undefined,
     picked_len: usize = 0,
 
@@ -100,9 +108,27 @@ pub const FileDialog = struct {
         self.ctx = ctx;
         self.open = true;
         self.drop_open = false;
+        self.save_mode = false;
+        self.overwrite_armed = false;
         self.query_len = 0;
         self.setDir(dir_path);
         self.rescan(null);
+    }
+
+    /// Open in SAVE mode with a pre-filled name (editable; doubles as
+    /// the list filter, so an existing same-named file shows up).
+    pub fn openForSave(
+        self: *FileDialog,
+        ctx: Context,
+        cfg: *const config.Config,
+        default_name: []const u8,
+    ) void {
+        self.openFor(ctx, cfg);
+        self.save_mode = true;
+        const n = @min(default_name.len, QUERY_MAX);
+        @memcpy(self.query_buf[0..n], default_name[0..n]);
+        self.query_len = n;
+        self.refilter();
     }
 
     pub fn close(self: *FileDialog) void {
@@ -297,6 +323,11 @@ pub const FileDialog = struct {
 
         if (self.drop_open) return self.handleDropKey(k, cfg, st);
 
+        // the overwrite confirm survives exactly one keypress: the
+        // second ENTER (checked below via was_armed)
+        const was_armed = self.overwrite_armed;
+        self.overwrite_armed = false;
+
         switch (k.type) {
             .Escape => {
                 self.close();
@@ -335,6 +366,7 @@ pub const FileDialog = struct {
                 }
             },
             .Enter => {
+                if (self.save_mode) return self.saveEnter(cfg, was_armed);
                 const e = self.selected() orelse return .none;
                 if (e.is_dir) {
                     if (std.mem.eql(u8, e.name, "..")) self.parent() else self.descend(e.name);
@@ -354,7 +386,7 @@ pub const FileDialog = struct {
             .Char => {
                 if (k.sequence.len != 1) return .none;
                 const ch = k.sequence[0];
-                if (ch >= '1' and ch <= '8' and self.query_len == 0) {
+                if (!self.save_mode and ch >= '1' and ch <= '8' and self.query_len == 0) {
                     self.jumpFavorite(ch - '1', cfg, st);
                     return .none;
                 }
@@ -368,6 +400,49 @@ pub const FileDialog = struct {
         }
         self.followScroll();
         return .none;
+    }
+
+    /// ENTER in save mode: navigate dirs, adopt a selected file's stem
+    /// into the empty name, or save dir/<name>.zon — arming a
+    /// second-ENTER confirm when the .zon or its .it sibling exists.
+    fn saveEnter(self: *FileDialog, cfg: *config.Config, was_armed: bool) Action {
+        if (self.selected()) |e| {
+            if (e.is_dir) {
+                if (std.mem.eql(u8, e.name, "..")) self.parent() else self.descend(e.name);
+                return .none;
+            }
+            if (self.query_len == 0) {
+                // adopt the selected file's stem as the name
+                const stem = std.fs.path.stem(e.name);
+                const n = @min(stem.len, QUERY_MAX);
+                @memcpy(self.query_buf[0..n], stem[0..n]);
+                self.query_len = n;
+                self.refilter();
+                return .none;
+            }
+        }
+        if (self.query_len == 0) return .none;
+        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        const name = self.query();
+        const ext = if (std.ascii.endsWithIgnoreCase(name, ".zon")) "" else ".zon";
+        const joined = std.fmt.bufPrint(&buf, "{s}/{s}{s}", .{
+            self.dir(), name, ext,
+        }) catch return .none;
+        if (!was_armed) {
+            var sib: [std.fs.max_path_bytes]u8 = undefined;
+            const it_path = std.fmt.bufPrint(&sib, "{s}.it", .{joined[0 .. joined.len - 4]}) catch joined;
+            const zon_exists = if (std.fs.cwd().access(joined, .{})) true else |_| false;
+            const it_exists = if (std.fs.cwd().access(it_path, .{})) true else |_| false;
+            if (zon_exists or it_exists) {
+                self.overwrite_armed = true;
+                return .none;
+            }
+        }
+        @memcpy(self.picked_buf[0..joined.len], joined);
+        self.picked_len = joined.len;
+        cfg.setLastDir(self.ctx, self.dir());
+        self.close();
+        return .picked;
     }
 
     fn handleDropKey(self: *FileDialog, k: anytype, cfg: *config.Config, st: *hud.State) Action {
@@ -446,17 +521,29 @@ pub const FileDialog = struct {
         const y0 = r.y0;
 
         var tbuf: [96]u8 = undefined;
-        const title = std.fmt.bufPrint(&tbuf, " OPEN: {s} ", .{switch (self.ctx) {
-            .any => "FILE (.zon .it .swm .swi .wav)",
-            .project => "PROJECT (.zon)",
-            .module => "IT MODULE (.it)",
-            .swm => "SWM (.swm)",
-            .swi => "INSTRUMENT (.swi .wav)",
-        }}) catch " OPEN ";
+        const title = if (self.save_mode)
+            " SAVE PROJECT: name.zon + name.it "
+        else
+            std.fmt.bufPrint(&tbuf, " OPEN: {s} ", .{switch (self.ctx) {
+                .any => "FILE (.zon .it .swm .swi .wav)",
+                .project => "PROJECT (.zon)",
+                .module => "IT MODULE (.it)",
+                .swm => "SWM (.swm)",
+                .swi => "INSTRUMENT (.swi .wav)",
+            }}) catch " OPEN ";
         widgets.frame(c, x0, y0, r.w, r.h, title);
-        const hint = " enter open  bksp up  1-8 fav  esc ";
-        if (hint.len + 4 < r.w)
-            c.putStr(x0 + r.w - hint.len - 2, y0 + r.h - 1, hint, theme.text_dim, theme.header_bg);
+        if (self.save_mode and self.overwrite_armed) {
+            const warn = " EXISTS - ENTER overwrites ";
+            if (warn.len + 4 < r.w)
+                c.putStr(x0 + r.w - warn.len - 2, y0 + r.h - 1, warn, theme.cursor_fg, theme.cursor_bg);
+        } else {
+            const hint = if (self.save_mode)
+                " type name  enter save  bksp edit  esc "
+            else
+                " enter open  bksp up  1-8 fav  esc ";
+            if (hint.len + 4 < r.w)
+                c.putStr(x0 + r.w - hint.len - 2, y0 + r.h - 1, hint, theme.text_dim, theme.header_bg);
+        }
 
         // DIR row
         var pbuf: [96]u8 = undefined;

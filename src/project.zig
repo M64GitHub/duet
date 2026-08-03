@@ -104,7 +104,11 @@ pub fn load(gpa: std.mem.Allocator, path: []const u8) Error!Project {
     if (raw.swm != null and raw.swi.len > 0) return error.ProjectBothSwmAndSwi;
     if (raw.it == null and raw.swm == null and raw.swi.len == 0)
         return error.ProjectNothingReferenced;
-    if (raw.sid_channels.len > 0 and raw.swi.len == 0)
+    // channels need somewhere for SID notes to live: an swi pool, or an
+    // IT song with RESERVED columns (the duet template — instruments
+    // arrive later). Channels next to an .swm stay invalid (either/or).
+    if (raw.sid_channels.len > 0 and (raw.swm != null or
+        (raw.swi.len == 0 and raw.it == null)))
         return error.ProjectChannelsWithoutSwi;
     if (raw.sid_channels.len > 3) return error.ProjectBadChannels;
     for (raw.sid_channels, 0..) |ch, i| {
@@ -150,6 +154,61 @@ pub fn load(gpa: std.mem.Allocator, path: []const u8) Error!Project {
 fn resolve(a: std.mem.Allocator, dir: []const u8, rel: []const u8) ![]const u8 {
     if (std.fs.path.isAbsolute(rel)) return a.dupe(u8, rel);
     return std.fs.path.join(a, &.{ dir, rel });
+}
+
+// ------------------------------------------------------------------ save
+
+/// What a save writes. Paths must already be relative to the .zon's
+/// own directory (or absolute) — the caller decides that policy.
+pub const SaveSpec = struct {
+    name: []const u8 = "",
+    author: []const u8 = "",
+    it: ?[]const u8 = null,
+    swm: ?[]const u8 = null,
+    swi: []const []const u8 = &.{},
+    sid_channels: []const u8 = &.{}, // 1-based, order = voice
+    sid_model: ?[]const u8 = null,
+};
+
+pub const SaveError = error{ ProjectWrite, OutOfMemory };
+
+/// Write a project file (the config.zig std.zon.stringify recipe).
+/// What load() accepts, save() emits — the round-trip test pins it.
+/// The on-disk mirror carries sid_channels as u16 so stringify emits
+/// the documented `.{ 5, 6, 7 }` container instead of a "\x05.."
+/// string (u8 slices are strings to ZON); the parser accepts both.
+pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!void {
+    const Out = struct {
+        version: u32,
+        name: []const u8,
+        author: []const u8 = "",
+        it: ?[]const u8 = null,
+        swm: ?[]const u8 = null,
+        swi: []const []const u8 = &.{},
+        sid_channels: []const u16 = &.{},
+        sid_model: ?[]const u8 = null,
+    };
+    var chans16: [3]u16 = undefined;
+    const nch = @min(spec.sid_channels.len, 3);
+    for (spec.sid_channels[0..nch], 0..) |ch, i| chans16[i] = ch;
+    const out = Out{
+        .version = VERSION,
+        .name = spec.name,
+        .author = spec.author,
+        .it = spec.it,
+        .swm = spec.swm,
+        .swi = spec.swi,
+        .sid_channels = chans16[0..nch],
+        .sid_model = spec.sid_model,
+    };
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    std.zon.stringify.serialize(out, .{
+        .emit_default_optional_fields = false,
+    }, &aw.writer) catch return error.OutOfMemory;
+    aw.writer.writeByte('\n') catch return error.OutOfMemory;
+    std.fs.cwd().writeFile(.{ .sub_path = path, .data = aw.writer.buffered() }) catch
+        return error.ProjectWrite;
 }
 
 // ------------------------------------------------------------------ tests
@@ -214,8 +273,18 @@ test "project: swm form; both-sources and orphan channels are rejected" {
     try std.testing.expectError(error.ProjectBothSwmAndSwi, parseInline(gpa,
         \\.{ .it = "a.it", .swm = "b.swm", .swi = .{ "c.swi" } }
     ));
+    // reserved columns: channels on a plain .it are LEGAL since M9 (the
+    // duet template saves before any .swi arrives)
+    {
+        var rp = try parseInline(gpa,
+            \\.{ .it = "a.it", .sid_channels = .{ 5, 6, 7 } }
+        );
+        defer rp.deinit();
+        try std.testing.expectEqualSlices(u8, &.{ 5, 6, 7 }, rp.sid_channels);
+    }
+    // ...but channels next to an .swm stay invalid (either/or)
     try std.testing.expectError(error.ProjectChannelsWithoutSwi, parseInline(gpa,
-        \\.{ .it = "a.it", .sid_channels = .{ 4 } }
+        \\.{ .swm = "b.swm", .sid_channels = .{ 4 } }
     ));
     try std.testing.expectError(error.ProjectBadChannels, parseInline(gpa,
         \\.{ .it = "a.it", .swi = .{ "c.swi" }, .sid_channels = .{ 4, 4 } }
@@ -226,4 +295,49 @@ test "project: swm form; both-sources and orphan channels are rejected" {
     try std.testing.expectError(error.ProjectBadModel, parseInline(gpa,
         \\.{ .it = "a.it", .sid_model = "6582" }
     ));
+}
+
+test "project: save -> load round-trip (what we emit, we accept)" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try tmp.dir.realpath(".", &buf);
+    var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const zon_path = try std.fmt.bufPrint(&pbuf, "{s}/jam.zon", .{dir});
+
+    try save(gpa, zon_path, .{
+        .name = "untitled",
+        .author = "m64",
+        .it = "jam.it",
+        .swi = &.{ "bass.swi", "/abs/lead.swi" },
+        .sid_channels = &.{ 5, 6, 7 },
+    });
+
+    var p = try load(gpa, zon_path);
+    defer p.deinit();
+    try std.testing.expectEqualStrings("untitled", p.name);
+    try std.testing.expectEqualStrings("m64", p.author);
+    try std.testing.expect(std.mem.endsWith(u8, p.it.?, "jam.it"));
+    try std.testing.expect(std.fs.path.isAbsolute(p.it.?));
+    try std.testing.expectEqual(@as(usize, 2), p.swi.len);
+    try std.testing.expect(std.mem.endsWith(u8, p.swi[0], "bass.swi"));
+    try std.testing.expectEqualStrings("/abs/lead.swi", p.swi[1]);
+    try std.testing.expectEqualSlices(u8, &.{ 5, 6, 7 }, p.sid_channels);
+    try std.testing.expectEqual(@as(?[]const u8, null), p.sid_model);
+}
+
+test "project: reserved-columns save (no swi yet) loads back" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try tmp.dir.realpath(".", &buf);
+    var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const zon_path = try std.fmt.bufPrint(&pbuf, "{s}/t.zon", .{dir});
+    try save(gpa, zon_path, .{ .name = "untitled", .it = "t.it", .sid_channels = &.{ 5, 6, 7 } });
+    var p = try load(gpa, zon_path);
+    defer p.deinit();
+    try std.testing.expectEqualSlices(u8, &.{ 5, 6, 7 }, p.sid_channels);
+    try std.testing.expectEqual(@as(usize, 0), p.swi.len);
 }
