@@ -98,7 +98,7 @@ pub fn draw(c: *TextCanvas, st: *const hud.State, km: *const kb.Keymap) void {
     c.putStr(
         lx,
         y0 + bh - 2,
-        "fixed: ARROWS/PGUP/PGDN/HOME/END move  ESC quits  SPACE free",
+        "fixed: ARROWS/PGUP/PGDN/HOME/END move  ESC 2x quits  SPACE free",
         theme.text_dim,
         theme.bg,
     );

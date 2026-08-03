@@ -2650,7 +2650,7 @@ fn projNav(
             .new => {
                 if (sess.dirty and !was_confirm) {
                     st.confirm_new = true;
-                    st.setStatus("NEW: unsaved changes — ENTER again discards them");
+                    st.setStatusImportant("NEW: unsaved changes - ENTER again discards them");
                 } else {
                     newProject(allocator, sess, st, engine, rig, sid_ok, audio_ok, model);
                 }
@@ -2994,12 +2994,24 @@ fn runTerminal(
                         _ = st.proj_form.key(.esc);
                         continue;
                     }
-                    switch (k.type) {
-                        .Escape, .CtrlC => {
+                    // quit is a TWO-PRESS gate (m64): ESC or the quit key
+                    // arms, the second press exits, any other key disarms.
+                    // Ctrl+C stays the immediate emergency exit.
+                    if (k.type == .CtrlC) {
+                        quit = true;
+                        continue;
+                    }
+                    const quit_armed = st.confirm_quit;
+                    if (k.event == .Press) st.confirm_quit = false;
+                    if (k.type == .Escape) {
+                        if (k.event != .Press) continue; // a held ESC never quits
+                        if (quit_armed) {
                             quit = true;
-                            continue;
-                        },
-                        else => {},
+                        } else {
+                            st.confirm_quit = true;
+                            st.setStatusImportant("press again to quit");
+                        }
+                        continue;
                     }
                     // splash: any other key dismisses it (and is consumed)
                     if (st.frame_no < logo_until and k.event == .Press) {
@@ -3122,7 +3134,14 @@ fn runTerminal(
                                     st.len_entry_n = 0;
                                 } else st.setStatus("PATTERN LENGTH: IT grid only");
                             },
-                            .quit => quit = true,
+                            .quit => {
+                                if (quit_armed) {
+                                    quit = true;
+                                } else {
+                                    st.confirm_quit = true;
+                                    st.setStatusImportant("press again to quit");
+                                }
+                            },
                             .grid_cycle => {
                                 if (st.module != null and st.swm != null) {
                                     st.grid = switch (st.grid) {

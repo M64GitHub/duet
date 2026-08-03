@@ -95,7 +95,6 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         widgets.button(c, DETAIL_X, 7, "LOAD INSTRUMENT", true);
         c.putStr(DETAIL_X + 21, 7, "ENTER or i", theme.text_dim, theme.bg);
         c.putStr(DETAIL_X, 9, ".swi -> SID pool (S##)    .wav -> sample slot (P##)", theme.text, theme.bg);
-        c.putStr(DETAIL_X, 11, "loads land in the untitled duet, ready to jam", theme.text_dim, theme.bg);
     } else if (st.ins_sel < it_ins) {
         drawItDetail(c, st, st.ins_sel);
     } else if (st.ins_sel < it_ins + it_smp) {

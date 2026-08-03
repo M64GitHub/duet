@@ -162,6 +162,7 @@ pub const State = struct {
     author: []const u8 = "", // points at the Session's author buffer
     dirty: bool = false, // unsaved changes ('*' markers)
     confirm_new: bool = false, // NEW pressed once over unsaved changes
+    confirm_quit: bool = false, // ESC/quit pressed once (two-press gate)
     // pattern-length popup ('l' on the pattern page): digit entry
     len_popup: bool = false,
     len_entry: [3]u8 = undefined,
@@ -170,6 +171,7 @@ pub const State = struct {
     status_buf: [64]u8 = undefined,
     status_len: usize = 0,
     status_until: u64 = 0, // frame_no deadline
+    status_important: bool = false, // pink = the safety confirms (m64)
     // footer key hint, built from the LOADED keymap (main.zig) so the
     // line stays truthful when the layout changes
     key_hint_buf: [112]u8 = undefined,
@@ -230,10 +232,17 @@ pub const State = struct {
     }
 
     pub fn setStatus(self: *State, msg: []const u8) void {
+        self.status_important = false;
         const n = @min(msg.len, self.status_buf.len);
         @memcpy(self.status_buf[0..n], msg[0..n]);
         self.status_len = n;
         self.status_until = self.frame_no + 240; // ~4 s at 60 fps
+    }
+
+    /// The pink class: safety confirms (NEW over dirty, quit gate).
+    pub fn setStatusImportant(self: *State, msg: []const u8) void {
+        self.setStatus(msg);
+        self.status_important = true;
     }
     pub fn status(self: *const State) ?[]const u8 {
         if (self.status_len == 0 or self.frame_no >= self.status_until) return null;
@@ -349,8 +358,10 @@ pub fn drawHeader(c: *TextCanvas, st: *const State) void {
     c.putStr(11, 0, tagline, theme.text_dim, theme.header_bg);
     // transient status (keymap reload etc.) wins the right side
     if (st.status()) |msg| {
+        // white so transients stand out; PINK for the safety confirms
+        const col = if (st.status_important) theme.accent_pink else theme.text_bright;
         if (msg.len + 1 < w)
-            c.putStr(w - msg.len - 1, 0, msg, theme.accent_hot, theme.header_bg);
+            c.putStr(w - msg.len - 1, 0, msg, col, theme.header_bg);
     } else {
         const audio_s = if (st.audio_rate > 0)
             (std.fmt.bufPrint(&abuf, "{d}Hz", .{st.audio_rate}) catch "ERR")
