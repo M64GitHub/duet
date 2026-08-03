@@ -38,6 +38,285 @@ pub fn frame(
         c.putStr(x0 + 3, y0, title, theme.text_bright, theme.header_bg);
 }
 
+// ------------------------------------------------------------ form kit
+//
+// Focusable widgets for the editor pages (M9): a PURE reducer in the
+// keymap.zig mold — movy-free, values stay with the caller, this only
+// tracks focus + entry state. The tracker way: ARROWS always navigate
+// (grid-wise over (row, col) positions), DIGITS type directly into a
+// focused num field (commit on ENTER or focus move), ENTER activates
+// buttons / begins-commits text edit. Text edit consumes every
+// printable key and claims ESC (revert) — the caller must route keys
+// here BEFORE the global ESC-quits rule and the keymap.
+
+pub const FormKind = enum { button, num, text };
+
+/// One focusable element: caller's id + a grid position for arrow
+/// navigation. Rows need not be dense; cols order widgets in a row.
+pub const FormWidget = struct {
+    id: u8,
+    kind: FormKind,
+    row: u8,
+    col: u8,
+};
+
+pub const FormKey = union(enum) {
+    up,
+    down,
+    left,
+    right,
+    enter,
+    esc,
+    backspace,
+    char: u8,
+};
+
+pub const FormEvent = union(enum) {
+    none, // not consumed — let the keymap see it
+    moved, // consumed: focus or entry state changed
+    activated: u8, // button id (ENTER)
+    num_commit: struct { id: u8, val: u32 }, // parsed entry; caller clamps
+    edit_begin: u8, // text field wants editing: call startEdit(current)
+    text_commit: u8, // editText() holds the result
+    text_cancel,
+};
+
+pub const TEXT_MAX = 26; // the IT song-name width
+
+pub const Form = struct {
+    widgets: []const FormWidget,
+    focus: usize = 0,
+    editing: bool = false,
+    text_buf: [TEXT_MAX]u8 = @splat(' '),
+    text_len: usize = 0,
+    num_buf: [5]u8 = undefined,
+    num_len: usize = 0,
+
+    pub fn focused(self: *const Form) FormWidget {
+        return self.widgets[self.focus];
+    }
+
+    /// Live num-entry digits ("" when idle) — show instead of the value.
+    pub fn numEntry(self: *const Form) []const u8 {
+        return self.num_buf[0..self.num_len];
+    }
+
+    pub fn editText(self: *const Form) []const u8 {
+        return self.text_buf[0..self.text_len];
+    }
+
+    /// Begin text editing with the current value (answer to .edit_begin).
+    pub fn startEdit(self: *Form, current: []const u8) void {
+        self.editing = true;
+        self.text_len = @min(current.len, TEXT_MAX);
+        @memcpy(self.text_buf[0..self.text_len], current[0..self.text_len]);
+    }
+
+    pub fn key(self: *Form, k: FormKey) FormEvent {
+        if (self.editing) return self.editKey(k);
+        const w = self.focused();
+        switch (k) {
+            .up => return self.move(-1, 0),
+            .down => return self.move(1, 0),
+            .left => return self.move(0, -1),
+            .right => return self.move(0, 1),
+            .enter => switch (w.kind) {
+                .button => return .{ .activated = w.id },
+                .text => return .{ .edit_begin = w.id },
+                .num => return self.commitNum() orelse .moved,
+            },
+            .backspace => if (w.kind == .num and self.num_len > 0) {
+                self.num_len -= 1;
+                return .moved;
+            },
+            .char => |ch| if (w.kind == .num and ch >= '0' and ch <= '9') {
+                if (self.num_len < self.num_buf.len) {
+                    self.num_buf[self.num_len] = ch;
+                    self.num_len += 1;
+                }
+                return .moved;
+            },
+            .esc => {},
+        }
+        return .none;
+    }
+
+    fn editKey(self: *Form, k: FormKey) FormEvent {
+        const id = self.focused().id;
+        switch (k) {
+            .enter => {
+                self.editing = false;
+                return .{ .text_commit = id };
+            },
+            .esc => {
+                self.editing = false;
+                return .text_cancel;
+            },
+            .backspace => {
+                if (self.text_len > 0) self.text_len -= 1;
+                return .moved;
+            },
+            .char => |ch| {
+                if (ch >= 0x20 and ch < 0x7f and self.text_len < TEXT_MAX) {
+                    self.text_buf[self.text_len] = ch;
+                    self.text_len += 1;
+                }
+                return .moved;
+            },
+            // arrows are swallowed while editing (append-only entry)
+            .up, .down, .left, .right => return .moved,
+        }
+    }
+
+    /// Grid move: vertical picks the nearest row in that direction
+    /// (closest col wins inside it); horizontal stays in the row. A
+    /// pending num entry commits first — the caller gets that event.
+    fn move(self: *Form, dr: i8, dc: i8) FormEvent {
+        const pending = self.commitNum();
+        const cur = self.focused();
+        var best: ?usize = null;
+        for (self.widgets, 0..) |w, i| {
+            if (i == self.focus) continue;
+            if (dr != 0) {
+                const below = w.row > cur.row;
+                if ((dr > 0) != below or w.row == cur.row) continue;
+                if (best) |b| {
+                    const bw = self.widgets[b];
+                    const better_row = if (dr > 0) w.row < bw.row else w.row > bw.row;
+                    const same_row = w.row == bw.row;
+                    const closer_col = absDiff(w.col, cur.col) < absDiff(bw.col, cur.col);
+                    if (better_row or (same_row and closer_col)) best = i;
+                } else best = i;
+            } else {
+                if (w.row != cur.row) continue;
+                const right_of = w.col > cur.col;
+                if ((dc > 0) != right_of) continue;
+                if (best) |b| {
+                    const bw = self.widgets[b];
+                    const closer = if (dc > 0) w.col < bw.col else w.col > bw.col;
+                    if (closer) best = i;
+                } else best = i;
+            }
+        }
+        if (best) |b| self.focus = b;
+        return pending orelse .moved;
+    }
+
+    fn commitNum(self: *Form) ?FormEvent {
+        if (self.focused().kind != .num or self.num_len == 0) return null;
+        const val = std.fmt.parseInt(u32, self.num_buf[0..self.num_len], 10) catch 0;
+        self.num_len = 0;
+        return .{ .num_commit = .{ .id = self.focused().id, .val = val } };
+    }
+};
+
+fn absDiff(a: u8, b: u8) u8 {
+    return if (a > b) a - b else b - a;
+}
+
+/// A button chip: "[ LABEL ]", focus inverts to cursor colors.
+pub fn button(c: *TextCanvas, x: usize, y: usize, label: []const u8, is_focused: bool) void {
+    const fg = if (is_focused) theme.cursor_fg else theme.text_bright;
+    const bg = if (is_focused) theme.cursor_bg else theme.header_bg;
+    c.putStr(x, y, "[ ", fg, bg);
+    c.putStr(x + 2, y, label, fg, bg);
+    c.putStr(x + 2 + label.len, y, " ]", fg, bg);
+}
+
+/// A value chip, w cells wide: focused inverts, editing appends a
+/// block cursor. Value is padded/truncated to fit.
+pub fn valueChip(
+    c: *TextCanvas,
+    x: usize,
+    y: usize,
+    w: usize,
+    value: []const u8,
+    is_focused: bool,
+    is_editing: bool,
+) void {
+    const fg = if (is_focused) theme.cursor_fg else theme.text;
+    const bg = if (is_focused) theme.cursor_bg else theme.header_bg;
+    c.putRepeat(x, y, w, ' ', fg, bg);
+    const n = @min(value.len, w);
+    c.putStr(x, y, value[0..n], fg, bg);
+    if (is_editing and n < w) c.put(x + n, y, 0x2588, theme.accent_hot, bg); // █
+}
+
+// ---------------------------------------------------------------- tests
+
+const t = std.testing;
+
+const TEST_WIDGETS = [_]FormWidget{
+    .{ .id = 0, .kind = .text, .row = 0, .col = 0 }, // NAME
+    .{ .id = 1, .kind = .button, .row = 1, .col = 0 }, // NEW
+    .{ .id = 2, .kind = .button, .row = 1, .col = 1 }, // SAVE
+    .{ .id = 3, .kind = .num, .row = 2, .col = 0 }, // SPEED
+    .{ .id = 4, .kind = .num, .row = 2, .col = 1 }, // TEMPO
+};
+
+test "form: grid navigation walks rows and columns" {
+    var f = Form{ .widgets = &TEST_WIDGETS };
+    try t.expectEqual(@as(u8, 0), f.focused().id);
+    _ = f.key(.down);
+    try t.expectEqual(@as(u8, 1), f.focused().id);
+    _ = f.key(.right);
+    try t.expectEqual(@as(u8, 2), f.focused().id);
+    _ = f.key(.down);
+    try t.expectEqual(@as(u8, 4), f.focused().id); // closest col: TEMPO
+    _ = f.key(.left);
+    try t.expectEqual(@as(u8, 3), f.focused().id);
+    _ = f.key(.down); // no row below: stay
+    try t.expectEqual(@as(u8, 3), f.focused().id);
+    _ = f.key(.up);
+    _ = f.key(.up);
+    _ = f.key(.up);
+    try t.expectEqual(@as(u8, 0), f.focused().id);
+}
+
+test "form: buttons activate, unknown keys fall through" {
+    var f = Form{ .widgets = &TEST_WIDGETS, .focus = 1 };
+    const ev = f.key(.enter);
+    try t.expectEqual(@as(u8, 1), ev.activated);
+    try t.expectEqual(FormEvent.none, f.key(.{ .char = 'q' })); // keymap's
+}
+
+test "form: num entry accumulates, commits on enter and on move" {
+    var f = Form{ .widgets = &TEST_WIDGETS, .focus = 3 };
+    _ = f.key(.{ .char = '1' });
+    _ = f.key(.{ .char = '2' });
+    try t.expectEqualStrings("12", f.numEntry());
+    _ = f.key(.backspace);
+    _ = f.key(.{ .char = '5' });
+    const ev = f.key(.enter);
+    try t.expectEqual(@as(u32, 15), ev.num_commit.val);
+    try t.expectEqual(@as(u8, 3), ev.num_commit.id);
+    // commit-on-move: value event arrives, focus has already moved
+    _ = f.key(.{ .char = '7' });
+    const ev2 = f.key(.right);
+    try t.expectEqual(@as(u32, 7), ev2.num_commit.val);
+    try t.expectEqual(@as(u8, 4), f.focused().id);
+}
+
+test "form: text edit begins, commits, cancels, claims esc" {
+    var f = Form{ .widgets = &TEST_WIDGETS };
+    const beg = f.key(.enter);
+    try t.expectEqual(@as(u8, 0), beg.edit_begin);
+    f.startEdit("untitled");
+    try t.expect(f.editing);
+    _ = f.key(.backspace);
+    _ = f.key(.{ .char = '!' });
+    try t.expectEqualStrings("untitle!", f.editText());
+    const ev = f.key(.enter);
+    try t.expectEqual(@as(u8, 0), ev.text_commit);
+    try t.expect(!f.editing);
+    // cancel path
+    _ = f.key(.enter);
+    f.startEdit("abc");
+    _ = f.key(.{ .char = 'x' });
+    try t.expectEqual(FormEvent.text_cancel, f.key(.esc));
+    try t.expect(!f.editing);
+}
+
 /// Right-edge scrollbar for a list: dim track, accent thumb sized and
 /// placed proportionally. Draws nothing when everything is visible.
 pub fn scrollbar(

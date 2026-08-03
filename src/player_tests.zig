@@ -20,6 +20,9 @@ test {
 test {
     _ = @import("audio/wav.zig"); // the sample-import reader
 }
+test {
+    _ = @import("ui/widgets.zig"); // the form kit reducer
+}
 
 // The M9 authoring loop, engine-level: a from-scratch module with an
 // imported sample and one authored note must be audible.
