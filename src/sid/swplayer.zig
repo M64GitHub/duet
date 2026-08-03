@@ -40,6 +40,20 @@ const Track = struct {
     transp2: u8 = 0, // TRANSP2 (delay shadow from orderlist FX)
     seq_tempo: u8 = 0, // SEQTEMPO (delayed track tempo, 0 = none)
     halted: bool = false, // $FE reached
+
+    // ---- UI latches (audible-position reporting; not 6502 state).
+    // row/cur_ptn/seq_pos pre-advance at tick 1 (pattern-end lookahead)
+    // while the fetched row's notes only DISPATCH at tick 2 — publishing
+    // them raw put the SW playhead a full row ahead of what you HEAR
+    // (m64's co-play report; standalone SWM had it too). tick 0 latches
+    // the fetch-time values, tick 2 promotes them to the ui_* fields the
+    // snapshot publishes — the playhead now flips exactly on note start.
+    fetch_row: u8 = 0,
+    fetch_ptn: u8 = 1,
+    fetch_seq: u8 = 0,
+    ui_row: u8 = 0,
+    ui_ptn: u8 = 1,
+    ui_seq: u8 = 0,
 };
 
 /// What a track's tick decided the voice chain should do this call
@@ -124,6 +138,14 @@ pub const SwPlayer = struct {
                 t.ptn_pos = 0;
                 t.row = 0;
                 t.transp = t.transp2; // initial transpose applies at once
+                // UI latches start at the same position (nothing fetched
+                // or audible yet — show the first row of the first pattern)
+                t.fetch_row = 0;
+                t.ui_row = 0;
+                t.fetch_ptn = t.cur_ptn;
+                t.ui_ptn = t.cur_ptn;
+                t.fetch_seq = t.seq_pos;
+                t.ui_seq = t.seq_pos;
                 return;
             }
             if (v == 0xFE or v == 0xFF) { // degenerate start
@@ -203,15 +225,17 @@ pub const SwPlayer = struct {
         for (&self.tracks, 0..) |*t, i| {
             if (t.halted) halted_mask |= @as(u64, 1) << @intCast(i);
         }
+        // the ui_* latches, not the raw counters: the raw row/ptn/seq
+        // pre-advance a full row before the audio (see Track's latches)
         const t = &self.tracks;
-        const snap: u64 = @as(u64, t[0].seq_pos) |
-            (@as(u64, t[0].cur_ptn) << 8) |
-            (@as(u64, t[1].cur_ptn) << 16) |
-            (@as(u64, t[2].cur_ptn) << 24) |
-            (@as(u64, t[0].row) << 32) |
+        const snap: u64 = @as(u64, t[0].ui_seq) |
+            (@as(u64, t[0].ui_ptn) << 8) |
+            (@as(u64, t[1].ui_ptn) << 16) |
+            (@as(u64, t[2].ui_ptn) << 24) |
+            (@as(u64, t[0].ui_row) << 32) |
             (halted_mask << 40) |
-            (@as(u64, t[1].row) << 43) |
-            (@as(u64, t[2].row) << 51);
+            (@as(u64, t[1].ui_row) << 43) |
+            (@as(u64, t[2].ui_row) << 51);
         self.snapshot.store(snap, .release);
     }
 
@@ -266,6 +290,9 @@ pub const SwPlayer = struct {
 
     /// TICK_0 (1388-1524): fetch the row, apply delayed seq-FX, HR mask 2.
     fn tick0(self: *SwPlayer, t: *Track, v: *swv.SwVoice, sink: anytype, ti: u8) ChainAction {
+        t.fetch_row = t.row; // latch the AUDIBLE position (see Track)
+        t.fetch_ptn = t.cur_ptn;
+        t.fetch_seq = t.seq_pos;
         t.cur_ifx = 0;
         t.cur_fx2 = 0;
         self.chip.main_vol = self.seq_volu; // delayed volume orderlist-FX
@@ -407,6 +434,11 @@ pub const SwPlayer = struct {
 
     /// TICK_2 (1736-2054): instrument select, note dispatch, row FX.
     fn tick2(self: *SwPlayer, t: *Track, v: *swv.SwVoice, sink: anytype, ti: u8) ChainAction {
+        // the fetched row becomes AUDIBLE now — promote the UI latch
+        // (before any early return; porta rows are this row too)
+        t.ui_row = t.fetch_row;
+        t.ui_ptn = t.fetch_ptn;
+        t.ui_seq = t.fetch_seq;
         var ins_selected = false;
         if (t.cur_ifx != 0 and t.cur_ifx < MAXINSTAMOUNT) {
             t.cur_ins = t.cur_ifx;
