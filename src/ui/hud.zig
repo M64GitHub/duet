@@ -235,7 +235,7 @@ pub const State = struct {
     }
     pub fn keyHint(self: *const State) []const u8 {
         if (self.key_hint_len == 0)
-            return "F1 play  F2 cont  F3 pattern  F4 stop  ? help  TAB screens";
+            return "F5 play  F7 cont  F6 pattern  F8 stop  ? help  TAB screens";
         return self.key_hint_buf[0..self.key_hint_len];
     }
 

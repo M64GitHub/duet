@@ -172,6 +172,13 @@ fn drawPattern(c: *TextCanvas, km: *const kb.Keymap, lx: usize, lw: usize, top: 
         kv(c, lx, y, lw + 20, km, a);
         y += 1;
     }
+    y += 1;
+    sec(c, lx, y, "JAM INSTRUMENT");
+    y += 1;
+    for ([_]kb.Action{ .ins_prev, .ins_next }) |a| {
+        kv(c, lx, y, lw + 20, km, a);
+        y += 1;
+    }
 }
 
 fn drawSong(c: *TextCanvas, lx: usize, top: usize) void {

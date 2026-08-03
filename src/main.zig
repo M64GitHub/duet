@@ -1872,6 +1872,24 @@ fn itJamNote(sw_note: u8) u8 {
     return @min(sw_note + 12, 120);
 }
 
+/// Flash the selected rack entry in the status line ("INS P02 kick")
+/// — the feedback for ;/' instrument select away from the ins page.
+fn flashInsSelection(st: *hud.State) void {
+    var buf: [96]u8 = undefined;
+    const it_ins = st.itInsCount();
+    const it_smp = st.itSmpCount();
+    const i = st.ins_sel;
+    const msg = if (i < it_ins)
+        std.fmt.bufPrint(&buf, "INS I{d:0>2} {s}", .{ i + 1, st.module.?.instruments[i].name }) catch return
+    else if (i < it_ins + it_smp)
+        std.fmt.bufPrint(&buf, "INS P{d:0>2} {s}", .{ i - it_ins + 1, st.module.?.samples[i - it_ins].name }) catch return
+    else if (i < it_ins + it_smp + st.sid_pool.len)
+        std.fmt.bufPrint(&buf, "INS S{d:0>2} {s}", .{ i - it_ins - it_smp + 1, st.sid_pool[i - it_ins - it_smp].nameTrim() }) catch return
+    else
+        std.fmt.bufPrint(&buf, "INS W{d:0>2} {s}", .{ i - it_ins - it_smp - st.sid_pool.len + 1, st.swm.?.instruments[i - it_ins - it_smp - st.sid_pool.len].nameTrim() }) catch return;
+    st.setStatus(msg);
+}
+
 /// The selected TAB entry as a PCM jam code: I## = instrument number,
 /// P## = sample number with the raw flag. null = a SID entry.
 fn itJamIns(st: *const hud.State) ?u8 {
@@ -3221,6 +3239,21 @@ fn runTerminal(
                             },
                             .octave_down => st.jam_octave = if (st.jam_octave > 0) st.jam_octave - 1 else 0,
                             .octave_up => st.jam_octave = @min(st.jam_octave + 1, 7),
+                            // IT's ;/' — move the jam/entry instrument
+                            // without leaving the page (clamped to the
+                            // real rack, never the LOAD button slot)
+                            .ins_prev, .ins_next => {
+                                const total = st.insCount();
+                                if (total > 0) {
+                                    if (act == .ins_next) {
+                                        if (st.ins_sel + 1 < total) st.ins_sel += 1;
+                                    } else if (st.ins_sel > 0) {
+                                        st.ins_sel -= 1;
+                                    }
+                                    if (st.ins_sel >= total) st.ins_sel = total - 1;
+                                    flashInsSelection(&st);
+                                }
+                            },
                             .jam_all_off => {
                                 rig.jam.pushAllOff();
                                 if (player_inst) |p| p.jamPush(false, pl.JAM_OFF_ALL, 0);

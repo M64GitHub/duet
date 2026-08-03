@@ -1,11 +1,14 @@
 //! Configurable key layout — the tracker's command keys as data.
 //!
 //! Like a color theme, the layout is swappable: a small ZON file binds
-//! actions to keys, overlaying the built-in default (SID-Wizard
-//! transport: F1 play, F2 follow-play, F3 pattern play, F4 stop —
-//! m64's home layout). `--keys file.zon` or ~/.config/duetracker/keys.zon
-//! loads one; the reload_keys action (default F12) re-reads it live.
-//! docs/keymaps/ ships examples (impulse.zon = IT-flavored F5-F8).
+//! actions to keys, overlaying the built-in default (Impulse Tracker
+//! transport: F5 play, F6 pattern, F7 from-position, F8 stop; F1 help;
+//! ;/' select the jam instrument — the editor-era home layout, chosen
+//! because IT's commands live on the PIANO GAP KEYS and F-row, leaving
+//! the letter rows to the notes). `--keys file.zon` or
+//! ~/.config/duetracker/keys.zon loads one; the reload_keys action
+//! (default F12) re-reads it live. docs/keymaps/ ships examples
+//! (sidwizard.zon = F1-F4 transport, m64's old home).
 //!
 //! Deliberately movy-free: main.zig converts movy key events into
 //! `InKey` at the boundary, so this file tests in the pure roots.
@@ -38,6 +41,8 @@ pub const Action = enum {
     pattern_prev,
     octave_down, // jam base octave
     octave_up,
+    ins_prev, // select previous jam/entry instrument (IT: ; or <)
+    ins_next, // select next jam/entry instrument (IT: ' or >)
     jam_all_off, // panic: release all jam voices
     reload_keys, // re-read the key layout file
     open_file, // file dialog (.zon/.it/.swm/.swi/.wav)
@@ -162,31 +167,38 @@ fn parseKey(tok: []const u8) Error!InKey {
     return error.BadKeyToken;
 }
 
-/// The built-in layout: SID-Wizard transport, our established view keys.
+/// The built-in layout: Impulse Tracker transport + instrument select,
+/// our established view keys elsewhere.
 const DEFAULT_BINDINGS = [_]struct { Action, []const u8 }{
-    .{ .play_start, "f1" },
-    .{ .play_resume, "f2" },
-    .{ .play_pattern, "f3" },
-    .{ .stop, "f4" },
+    .{ .play_start, "f5" }, // IT: F5 = play song
+    .{ .play_pattern, "f6" }, // IT: F6 = play pattern
+    .{ .play_resume, "f7" }, // IT: F7 = play from mark/position
+    .{ .stop, "f8" }, // IT: F8 = stop
     .{ .rewind, "s" },
     .{ .screen_next, "tab" },
     .{ .screen_up, "ctrl+up" },
     .{ .screen_down, "ctrl+down" },
     .{ .screen_left, "ctrl+left" },
     .{ .screen_right, "ctrl+right" },
-    .{ .help, "?,/" }, // kitty reports '?' as its base key '/'
+    // kitty reports '?' as its base key '/'; F1 = IT's help key,
+    // freed by the transport's move to F5-F8
+    .{ .help, "?,/,f1" },
     .{ .quit, "q" },
     .{ .grid_cycle, "v" },
     .{ .follow_toggle, "f" },
     .{ .pulse_toggle, "g" },
-    .{ .pattern_next, "+,=" },
+    .{ .pattern_next, "+,=" }, // IT: +/- browse patterns
     .{ .pattern_prev, "-,_" },
     .{ .octave_down, "[,{" },
     .{ .octave_up, "],}" },
+    // IT's instrument select on the pattern editor — ;/' are the
+    // unshifted (kitty-safe) twins of </>, and piano gap keys
+    .{ .ins_prev, ";,<" },
+    .{ .ins_next, "',>" },
     .{ .jam_all_off, "enter" },
     .{ .reload_keys, "f12" },
     // 'o' is a jam piano key on the instruments screen (piano wins
-    // there) — F9 opens everywhere, IT tradition approves
+    // there) — F9 opens everywhere, straight IT tradition
     .{ .open_file, "o,f9" },
     // same shadow story: 'i' is jam piano on the instruments screen,
     // F11 works everywhere (F10 = save, IT's muscle memory)
@@ -197,7 +209,7 @@ const DEFAULT_BINDINGS = [_]struct { Action, []const u8 }{
 
 pub fn default() Keymap {
     var km = Keymap{};
-    km.setName("sidwizard");
+    km.setName("impulse");
     for (DEFAULT_BINDINGS) |b| {
         km.bind(b[0], b[1]) catch unreachable; // defaults must parse
     }
@@ -226,6 +238,8 @@ pub fn describe(a: Action) []const u8 {
         .pattern_prev => "prev pattern",
         .octave_down => "octave down",
         .octave_up => "octave up",
+        .ins_prev => "prev instrument",
+        .ins_next => "next instrument",
         .jam_all_off => "all notes off",
         .reload_keys => "reload key file",
         .open_file => "open file dialog",
@@ -259,6 +273,8 @@ const Raw = struct {
     pattern_prev: ?[]const u8 = null,
     octave_down: ?[]const u8 = null,
     octave_up: ?[]const u8 = null,
+    ins_prev: ?[]const u8 = null,
+    ins_next: ?[]const u8 = null,
     jam_all_off: ?[]const u8 = null,
     reload_keys: ?[]const u8 = null,
     open_file: ?[]const u8 = null,
@@ -274,7 +290,7 @@ pub fn loadSlice(gpa: std.mem.Allocator, src: [:0]const u8) LoadError!Keymap {
     var diag: std.zon.parse.Diagnostics = .{};
     defer diag.deinit(gpa);
     // Raw crossed std.zon's default comptime budget at 23 fields
-    @setEvalBranchQuota(5000);
+    @setEvalBranchQuota(8000);
     const raw = std.zon.parse.fromSlice(Raw, gpa, src, &diag, .{}) catch |err|
         switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
@@ -315,49 +331,62 @@ pub fn loadFile(gpa: std.mem.Allocator, path: []const u8) LoadError!Keymap {
 
 // ------------------------------------------------------------------ tests
 
-test "default layout: SID-Wizard transport on F1-F4" {
+test "default layout: Impulse Tracker transport on F5-F8" {
     const km = default();
-    try std.testing.expectEqual(Action.play_start, km.action(.{ .special = .f1 }).?);
-    try std.testing.expectEqual(Action.play_resume, km.action(.{ .special = .f2 }).?);
-    try std.testing.expectEqual(Action.play_pattern, km.action(.{ .special = .f3 }).?);
-    try std.testing.expectEqual(Action.stop, km.action(.{ .special = .f4 }).?);
+    try std.testing.expectEqual(Action.play_start, km.action(.{ .special = .f5 }).?);
+    try std.testing.expectEqual(Action.play_pattern, km.action(.{ .special = .f6 }).?);
+    try std.testing.expectEqual(Action.play_resume, km.action(.{ .special = .f7 }).?);
+    try std.testing.expectEqual(Action.stop, km.action(.{ .special = .f8 }).?);
     try std.testing.expectEqual(Action.screen_up, km.action(.{ .special = .ctrl_up }).?);
+    // F1 = IT's help key, plus the ?// pair (kitty base-key story)
+    try std.testing.expectEqual(Action.help, km.action(.{ .special = .f1 }).?);
     try std.testing.expectEqual(Action.help, km.action(.{ .char = '?' }).?);
     try std.testing.expectEqual(Action.help, km.action(.{ .char = '/' }).?);
     try std.testing.expectEqual(Action.pattern_next, km.action(.{ .char = '=' }).?);
-    // SPACE is deliberately unmapped (m64: freed for the editor)
+    // IT instrument select: ;/' with their shifted twins </>
+    try std.testing.expectEqual(Action.ins_prev, km.action(.{ .char = ';' }).?);
+    try std.testing.expectEqual(Action.ins_prev, km.action(.{ .char = '<' }).?);
+    try std.testing.expectEqual(Action.ins_next, km.action(.{ .char = '\'' }).?);
+    try std.testing.expectEqual(Action.ins_next, km.action(.{ .char = '>' }).?);
+    // SPACE is deliberately unmapped (m64: reserved for the editor's
+    // EDIT/JAM toggle)
     try std.testing.expectEqual(@as(?Action, null), km.action(.{ .char = ' ' }));
     try std.testing.expectEqual(Action.open_instrument, km.action(.{ .char = 'i' }).?);
     try std.testing.expectEqual(Action.open_instrument, km.action(.{ .special = .f11 }).?);
-    // F10 = save, the IT muscle memory (decided with the save path)
+    // F9/F10 = load/save, the IT muscle memory
+    try std.testing.expectEqual(Action.open_file, km.action(.{ .special = .f9 }).?);
     try std.testing.expectEqual(Action.project_save, km.action(.{ .special = .f10 }).?);
-    try std.testing.expectEqualStrings("F1", km.label(.play_start));
-    try std.testing.expectEqualStrings("sidwizard", km.name());
+    try std.testing.expectEqualStrings("F5", km.label(.play_start));
+    try std.testing.expectEqualStrings("impulse", km.name());
 }
 
-test "zon overlay rebinds, unbinds, and renames" {
+test "zon overlay rebinds, unbinds, and renames (sidwizard)" {
     const gpa = std.testing.allocator;
     const km = try loadSlice(gpa,
         \\.{
-        \\    .name = "impulse",
-        \\    .play_start = "f5",
-        \\    .play_pattern = "f6",
-        \\    .play_resume = "f7",
-        \\    .stop = "f8",
+        \\    .name = "sidwizard",
+        \\    .play_start = "f1",
+        \\    .play_resume = "f2",
+        \\    .play_pattern = "f3",
+        \\    .stop = "f4",
+        \\    .help = "?,/",
         \\    .rewind = "none",
         \\}
     );
-    try std.testing.expectEqualStrings("impulse", km.name());
-    try std.testing.expectEqual(Action.play_start, km.action(.{ .special = .f5 }).?);
-    try std.testing.expectEqual(Action.stop, km.action(.{ .special = .f8 }).?);
-    // the old F1 binding is gone (rebind removes previous keys)
-    try std.testing.expectEqual(@as(?Action, null), km.action(.{ .special = .f1 }));
+    try std.testing.expectEqualStrings("sidwizard", km.name());
+    try std.testing.expectEqual(Action.play_start, km.action(.{ .special = .f1 }).?);
+    try std.testing.expectEqual(Action.stop, km.action(.{ .special = .f4 }).?);
+    // the old F5 binding is gone (rebind removes previous keys)
+    try std.testing.expectEqual(@as(?Action, null), km.action(.{ .special = .f5 }));
+    // help gave F1 back to the transport
+    try std.testing.expectEqual(Action.play_start, km.action(.{ .special = .f1 }).?);
     // unbound action
     try std.testing.expectEqual(@as(?Action, null), km.action(.{ .char = 's' }));
     try std.testing.expectEqualStrings("", km.label(.rewind));
     // untouched defaults survive the overlay
     try std.testing.expectEqual(Action.help, km.action(.{ .char = '?' }).?);
-    try std.testing.expectEqualStrings("F5", km.label(.play_start));
+    try std.testing.expectEqual(Action.ins_next, km.action(.{ .char = '\'' }).?);
+    try std.testing.expectEqualStrings("F1", km.label(.play_start));
 }
 
 test "bad key tokens are rejected loudly" {
