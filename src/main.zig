@@ -1723,32 +1723,28 @@ fn patternNav(st: *hud.State, k: anytype) bool {
         .Down => {
             if (st.cursor_row + 1 < st.n_rows) st.cursor_row += 1;
         },
-        // the editable grid walks FIELDS (note > ins > vol > fx > param,
-        // SD columns their own list), crossing channel boundaries; the
-        // co-play grids keep whole-channel steps
+        // every grid walks FIELDS (note > ins > vol > fx > param; the
+        // SD/SW columns their 4-field list), crossing channel
+        // boundaries — fieldMask() shapes the walk per grid
         .Left => {
-            if (st.grid == .it) {
-                const p = patedit.stepField(
-                    .{ .chan = st.cursor_chan, .idx = st.cursor_field },
-                    -1,
-                    st.used_chans,
-                    st.sid_mask,
-                );
-                st.cursor_chan = p.chan;
-                st.cursor_field = p.idx;
-            } else st.cursor_chan = if (st.cursor_chan > 0) st.cursor_chan - 1 else 0;
+            const p = patedit.stepField(
+                .{ .chan = st.cursor_chan, .idx = st.cursor_field },
+                -1,
+                st.used_chans,
+                st.fieldMask(),
+            );
+            st.cursor_chan = p.chan;
+            st.cursor_field = p.idx;
         },
         .Right => {
-            if (st.grid == .it) {
-                const p = patedit.stepField(
-                    .{ .chan = st.cursor_chan, .idx = st.cursor_field },
-                    1,
-                    st.used_chans,
-                    st.sid_mask,
-                );
-                st.cursor_chan = p.chan;
-                st.cursor_field = p.idx;
-            } else if (st.cursor_chan + 1 < st.used_chans) st.cursor_chan += 1;
+            const p = patedit.stepField(
+                .{ .chan = st.cursor_chan, .idx = st.cursor_field },
+                1,
+                st.used_chans,
+                st.fieldMask(),
+            );
+            st.cursor_chan = p.chan;
+            st.cursor_field = p.idx;
         },
         .PageUp => st.cursor_row = if (st.cursor_row >= 16) st.cursor_row - 16 else 0,
         .PageDown => st.cursor_row = @min(st.cursor_row + 16, st.n_rows - 1),
@@ -1980,6 +1976,34 @@ fn previewEntry(
     }
 }
 
+/// Where does the edit cursor point, grid-aware? The unity/poly IT
+/// block is the SAME editable pattern (poly wraps: every lap IS the
+/// one pattern, so the cell row is cursor_row % rows); SW cells (the
+/// appended columns on unity/poly, the whole SWM grid, a standalone
+/// SWM) are read-only until the .swm writer exists.
+const EditTarget = union(enum) {
+    none, // nothing editable here — keys pass to the hotkeys
+    sw_readonly, // an SWM cell: capture what would type, flash why
+    cell: struct { row: usize, kind: patedit.ColKind },
+};
+
+fn editTarget(st: *const hud.State, sess: *const Session) EditTarget {
+    const m = sess.module orelse {
+        return if (sess.sw_module != null) .sw_readonly else .none;
+    };
+    if (st.swmView() != null) return .sw_readonly;
+    if (st.unityOn() and st.cursor_chan >= st.unityItChans()) return .sw_readonly;
+    if (st.pattern_idx >= m.patterns.len) return .none;
+    const pat = &m.patterns[st.pattern_idx];
+    if (st.cursor_chan >= itf.MAX_CHANNELS or pat.rows == 0) return .none;
+    const row = if (st.polyOn()) st.cursor_row % pat.rows else st.cursor_row;
+    if (row >= pat.rows) return .none;
+    return .{ .cell = .{
+        .row = row,
+        .kind = patedit.kindOf(st.cursor_chan, st.sid_mask),
+    } };
+}
+
 /// Store a reducer Write into the live pattern. Support bytes land
 /// FIRST and the note byte LAST: the audio thread reads pattern memory
 /// live (no locks by design), so a torn cell can only ever be the OLD
@@ -1990,13 +2014,14 @@ fn applyCellWrite(
     rig: *swrig.SidRig,
     player_inst: ?*pl.Player,
     jam_hold: *[96]u64,
+    row: usize,
     kind: patedit.ColKind,
     w: patedit.Write,
     hold: ?u64,
 ) void {
     const m = sess.module orelse return;
     const pat = &m.patterns[st.pattern_idx];
-    const cp = &pat.cells[st.cursor_row * itf.MAX_CHANNELS + st.cursor_chan];
+    const cp = &pat.cells[row * itf.MAX_CHANNELS + st.cursor_chan];
     cp.ins = w.cell.ins;
     cp.volcmd = w.cell.volcmd;
     cp.volparam = w.cell.volparam;
@@ -2006,7 +2031,9 @@ fn applyCellWrite(
     sess.dirty = true;
     st.dirty = true;
     if (w.advance > 0) {
-        const last: usize = if (pat.rows > 0) pat.rows - 1 else 0;
+        // the cursor advances on the GRID's row axis (poly may be
+        // longer than the pattern — later laps edit the same cells)
+        const last: usize = if (st.n_rows > 0) st.n_rows - 1 else 0;
         st.cursor_row = @min(st.cursor_row + w.advance, last);
     }
     if (w.preview) |n|
@@ -2025,21 +2052,34 @@ fn patternEditChar(
     kitty: bool,
     ch: u8,
 ) bool {
-    if (st.grid != .it) return false; // co-play grids stay read-only
-    const m = sess.module orelse return false;
-    if (st.pattern_idx >= m.patterns.len) return false;
-    const pat = &m.patterns[st.pattern_idx];
-    if (st.cursor_row >= pat.rows or st.cursor_chan >= itf.MAX_CHANNELS)
-        return false;
-    const kind = patedit.kindOf(st.cursor_chan, st.sid_mask);
-    const field = patedit.fieldAt(kind, st.cursor_field);
-    const cell = pat.at(st.cursor_row, st.cursor_chan);
-    const stamp = st.stampFor(kind);
-    switch (patedit.key(&st.ed, kind, field, cell, ch, st.jam_octave, stamp)) {
-        .pass => return false,
-        .write => |w| {
-            applyCellWrite(sess, st, rig, player_inst, jam_hold, kind, w, if (kitty) null else 20);
-            return true;
+    switch (editTarget(st, sess)) {
+        .none => return false,
+        .sw_readonly => {
+            // consume what WOULD type (so 'q' can't arm quit mid-flow),
+            // and say why nothing happened
+            var ed = st.ed;
+            const field = patedit.fieldAt(.sd, st.cursor_field);
+            return switch (patedit.key(&ed, .sd, field, .{}, ch, st.jam_octave, 0)) {
+                .pass => false,
+                .write => blk: {
+                    st.setStatus("SWM cells are read-only (the .swm editor comes later)");
+                    break :blk true;
+                },
+            };
+        },
+        .cell => |t| {
+            const m = sess.module.?;
+            const pat = &m.patterns[st.pattern_idx];
+            const field = patedit.fieldAt(t.kind, st.cursor_field);
+            const cell = pat.at(t.row, st.cursor_chan);
+            const stamp = st.stampFor(t.kind);
+            switch (patedit.key(&st.ed, t.kind, field, cell, ch, st.jam_octave, stamp)) {
+                .pass => return false,
+                .write => |w| {
+                    applyCellWrite(sess, st, rig, player_inst, jam_hold, t.row, t.kind, w, if (kitty) null else 20);
+                    return true;
+                },
+            }
         },
     }
 }
@@ -2047,19 +2087,26 @@ fn patternEditChar(
 /// Would this char type into the field under the cursor? (Dry probe
 /// for key-repeat swallowing — must not move editor state.)
 fn patternCharCaptured(st: *const hud.State, sess: *const Session, ch: u8) bool {
-    if (st.grid != .it) return false;
-    const m = sess.module orelse return false;
-    if (st.pattern_idx >= m.patterns.len) return false;
-    const pat = &m.patterns[st.pattern_idx];
-    if (st.cursor_row >= pat.rows or st.cursor_chan >= itf.MAX_CHANNELS)
-        return false;
-    const kind = patedit.kindOf(st.cursor_chan, st.sid_mask);
-    const field = patedit.fieldAt(kind, st.cursor_field);
     var ed = st.ed; // scratch: probing must not touch last_note
-    return switch (patedit.key(&ed, kind, field, pat.at(st.cursor_row, st.cursor_chan), ch, st.jam_octave, 0)) {
-        .pass => false,
-        .write => true,
-    };
+    switch (editTarget(st, sess)) {
+        .none => return false,
+        .sw_readonly => {
+            const field = patedit.fieldAt(.sd, st.cursor_field);
+            return switch (patedit.key(&ed, .sd, field, .{}, ch, st.jam_octave, 0)) {
+                .pass => false,
+                .write => true,
+            };
+        },
+        .cell => |t| {
+            const m = sess.module.?;
+            const pat = &m.patterns[st.pattern_idx];
+            const field = patedit.fieldAt(t.kind, st.cursor_field);
+            return switch (patedit.key(&ed, t.kind, field, pat.at(t.row, st.cursor_chan), ch, st.jam_octave, 0)) {
+                .pass => false,
+                .write => true,
+            };
+        },
+    }
 }
 
 /// Shift+arrows on the pattern page: LSDJ transpose (EDIT mode, IT
@@ -2080,17 +2127,22 @@ fn patternShiftEdit(
         .ShiftDown => -12,
         else => return false,
     };
-    if (!st.edit_mode or st.grid != .it) return false;
-    const m = sess.module orelse return false;
-    if (st.pattern_idx >= m.patterns.len) return false;
-    const pat = &m.patterns[st.pattern_idx];
-    if (st.cursor_row >= pat.rows or st.cursor_chan >= itf.MAX_CHANNELS)
-        return false;
-    const kind = patedit.kindOf(st.cursor_chan, st.sid_mask);
-    const cell = pat.at(st.cursor_row, st.cursor_chan);
-    if (patedit.transpose(&st.ed, cell, delta, st.stampFor(kind))) |w|
-        applyCellWrite(sess, st, rig, player_inst, jam_hold, kind, w, 15);
-    return true;
+    if (!st.edit_mode) return false;
+    switch (editTarget(st, sess)) {
+        .none => return false,
+        .sw_readonly => {
+            st.setStatus("SWM cells are read-only (the .swm editor comes later)");
+            return true;
+        },
+        .cell => |t| {
+            const m = sess.module.?;
+            const pat = &m.patterns[st.pattern_idx];
+            const cell = pat.at(t.row, st.cursor_chan);
+            if (patedit.transpose(&st.ed, cell, delta, st.stampFor(t.kind))) |w|
+                applyCellWrite(sess, st, rig, player_inst, jam_hold, t.row, t.kind, w, 15);
+            return true;
+        },
+    }
 }
 
 // ------------------------------------------------------------- session
@@ -3611,11 +3663,12 @@ fn runTerminal(
         if (st.cursor_chan < st.chan_scroll) st.chan_scroll = st.cursor_chan;
         if (st.cursor_chan >= st.chan_scroll + cap) st.chan_scroll = st.cursor_chan + 1 - cap;
 
-        // editor: the field index must fit the channel's kind, and the
+        // editor: the field index must fit the channel's kind (grid-
+        // aware — SW columns walk the 4-field list too), and the
         // per-kind LAST instrument memory follows the rack selection
         st.cursor_field = patedit.clampIdx(
             st.cursor_field,
-            patedit.kindOf(st.cursor_chan, st.sid_mask),
+            patedit.kindOf(st.cursor_chan, st.fieldMask()),
         );
         st.noteInsSelection();
 

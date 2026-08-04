@@ -320,6 +320,21 @@ pub const State = struct {
         return self.itInsCount() + self.itSmpCount();
     }
 
+    /// The field walker's 4-field-column mask for the CURRENT grid:
+    /// the SD hybrid channels, plus the SW columns on the unity/poly
+    /// and SWM grids (same field shape: note/ins/fx/val).
+    pub fn fieldMask(self: *const State) u64 {
+        if (self.swmView() != null) return 0b111;
+        var m = self.sid_mask;
+        if (self.unityOn()) {
+            const base = self.unityItChans();
+            for (0..3) |t| {
+                if (base + t < 64) m |= @as(u64, 1) << @intCast(base + t);
+            }
+        }
+        return m;
+    }
+
     /// Feed the per-KIND last-selection memory from the current rack
     /// selection (called each frame and after session loads — the
     /// editor's note entry stamps these, never raw ins_sel, so a SID
@@ -563,7 +578,7 @@ pub fn drawText(c: *TextCanvas, st: *const State) void {
         c.putStr(rx, h - 1, tag, theme.text_dim, theme.header_bg);
         rx -|= 1;
     }
-    if (st.module != null and st.grid == .it and rx >= 48) {
+    if (st.module != null and st.swmView() == null and rx >= 48) {
         // "P03 S01" — what note entry writes per column kind; a dim
         // half has nothing of that kind selected yet
         var pb: [3]u8 = .{ '-', '-', '-' };
@@ -878,7 +893,11 @@ fn drawCell(
         // context, so un-barred cells stay transparent for the pixels
         const bg = if (cur) bg_cur else haloTint(st, chan, row, ctx);
         paintCellBg(c, x, y, if (cur) bg_cur else ctx, ctx);
-        if (st.swm) |sm| drawSwmCell(c, st, sm, x, y, lr, track, bg, cur);
+        const fsel: ?patedit.Field = if (cur and st.edit_mode)
+            patedit.fieldAt(.sd, st.cursor_field)
+        else
+            null;
+        if (st.swm) |sm| drawSwmCell(c, st, sm, x, y, lr, track, bg, cur, fsel);
         return;
     }
 
@@ -894,7 +913,11 @@ fn drawCell(
             rowCtxBg(st, row, sw_ph, true, false));
         const bg = if (cur) bg_cur else haloTint(st, chan, row, ctx);
         paintCellBg(c, x, y, if (cur) bg_cur else ctx, ctx);
-        drawSwmCell(c, st, sm, x, y, row, chan, bg, cur);
+        const fsel: ?patedit.Field = if (cur and st.edit_mode)
+            patedit.fieldAt(.sd, st.cursor_field)
+        else
+            null;
+        drawSwmCell(c, st, sm, x, y, row, chan, bg, cur, fsel);
         return;
     }
 
@@ -925,10 +948,11 @@ fn drawCell(
             const pat = &m.patterns[st.pattern_idx];
             if (lr < pat.rows and chan < itf.MAX_CHANNELS) cell = pat.at(lr, chan);
         }
-        // the EDIT cursor is FIELD-level on the editable grid (pink =
-        // typing lands here, the cockpit's edit color); JAM mode and
-        // the co-play grids keep the whole-cell ice block
-        const fsel: ?patedit.Field = if (cur and st.edit_mode and st.grid == .it)
+        // the EDIT cursor is FIELD-level (pink = typing lands here,
+        // the cockpit's edit color) on EVERY grid — the unity/poly IT
+        // block is the same editable pattern; JAM mode keeps the
+        // whole-cell ice block
+        const fsel: ?patedit.Field = if (cur and st.edit_mode)
             patedit.fieldAt(if (sid) .sd else .it, st.cursor_field)
         else
             null;
@@ -957,6 +981,7 @@ fn drawSwmCell(
     chan: usize,
     bg: Rgb,
     cur: bool,
+    fsel: ?patedit.Field,
 ) void {
     if (chan >= 3) {
         drawPiece(c, x, y, "", 3, theme.dots, bg, cur);
@@ -1001,10 +1026,22 @@ fn drawSwmCell(
                 std.fmt.bufPrint(&fb, "{X:0>2}", .{cv.fx}) catch "";
         }
     }
-    const nc = if (cur) theme.cursor_fg else if (std.mem.eql(u8, note, "===")) theme.pink_dim else theme.note_col;
-    drawPiece(c, x, y, note, 3, nc, bg, cur);
-    drawPiece(c, x + 4, y, insx, 2, if (cur) theme.cursor_fg else ins_col, bg, cur);
-    drawPiece(c, x + 7, y, fx, 4, if (cur) theme.cursor_fg else theme.fx_col, bg, cur);
+    // the field cursor rides SW cells too (read-only until the .swm
+    // writer, but where-you-are must never be a guess); the fx piece
+    // splits 2+2 under the cursor like the SD face
+    const nbase = if (std.mem.eql(u8, note, "===")) theme.pink_dim else theme.note_col;
+    const ln = pieceLook(isF(fsel, .note), cur, nbase, bg, bg);
+    drawPiece(c, x, y, note, 3, ln.fg, ln.bg, isF(fsel, .note) or cur);
+    const li = pieceLook(isF(fsel, .ins), cur, ins_col, bg, bg);
+    drawPiece(c, x + 4, y, insx, 2, li.fg, li.bg, isF(fsel, .ins) or cur);
+    if (fsel != null) {
+        const lf = pieceLook(isF(fsel, .fx), cur, theme.fx_col, bg, bg);
+        drawPiece(c, x + 7, y, if (fx.len >= 2) fx[0..2] else fx, 2, lf.fg, lf.bg, true);
+        const lp = pieceLook(isF(fsel, .param), cur, theme.fx_col, bg, bg);
+        drawPiece(c, x + 9, y, if (fx.len == 4) fx[2..4] else "", 2, lp.fg, lp.bg, true);
+    } else {
+        drawPiece(c, x + 7, y, fx, 4, if (cur) theme.cursor_fg else theme.fx_col, bg, cur);
+    }
 }
 
 fn drawPiece(c: *TextCanvas, x: usize, y: usize, s: []const u8, width: usize, fg: Rgb, bg: Rgb, cur: bool) void {

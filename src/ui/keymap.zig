@@ -185,9 +185,12 @@ const DEFAULT_BINDINGS = [_]struct { Action, []const u8 }{
     // freed by the transport's move to F5-F8
     .{ .help, "?,/,f1" },
     .{ .quit, "q" },
-    .{ .grid_cycle, "v" },
+    // v/g are PIANO keys on the note field (alphabet capture eats
+    // them there) — F2/F3, freed by the transport's move to F5-F8,
+    // work from every field
+    .{ .grid_cycle, "v,f2" },
     .{ .follow_toggle, "f" },
-    .{ .pulse_toggle, "g" },
+    .{ .pulse_toggle, "g,f3" },
     .{ .pattern_next, "+,=" }, // IT: +/- browse patterns
     .{ .pattern_prev, "-,_" },
     .{ .octave_down, "[,{" },
