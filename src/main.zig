@@ -5159,7 +5159,17 @@ fn runTerminal(
                         },
                         else => false,
                     };
-                    if (k.event != .Press and !cursor_repeat) continue;
+                    // ... and so does a HELD NUDGE inside an editor
+                    // (m64: dragging a loop marker by 256 frames a press
+                    // is a lot of presses). Only there: Shift+arrows on
+                    // the pattern page TRANSPOSE, which is not a thing
+                    // to hold down.
+                    const nudge_repeat = switch (k.type) {
+                        .ShiftUp, .ShiftDown, .ShiftLeft, .ShiftRight => st.page() == .instruments and
+                            st.ins_focus == .editor,
+                        else => false,
+                    };
+                    if (k.event != .Press and !(cursor_repeat or nudge_repeat)) continue;
                     // screen-local structural keys, then configurable actions
                     const consumed = switch (st.page()) {
                         .pattern => patternShiftEdit(&st, sess, rig, player_inst, &jam_hold, k) or

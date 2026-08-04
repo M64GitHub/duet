@@ -69,14 +69,33 @@ pub const VIZ_BASELINE = v3(0.06, 0.16, 0.38); // baseline / graticule
 // plain accent blue, so which window a marker belongs to is a color,
 // not a label to read.
 pub const WAVE_SLOT = v3(0.010, 0.022, 0.055); // the box behind the wave
-pub const WAVE_BODY = v3(0.10, 0.42, 0.92); // low amplitudes
-pub const WAVE_TIP = v3(0.72, 0.92, 1.00); // ... crests
+pub const WAVE_LO = v3(0.03, 0.09, 0.52); // quiet: deep blue
+pub const WAVE_HI = v3(1.00, 0.60, 0.98); // crest: light pink
 pub const WAVE_BASE = v3(0.05, 0.13, 0.30); // zero line
 pub const WAVE_LOOP_BG = v3(0.075, 0.020, 0.095); // loop span wash
 pub const WAVE_SUS_BG = v3(0.020, 0.045, 0.090); // sustain span wash
 pub const WAVE_MARK = v3(0.88, 0.42, 1.00); // loop markers
 pub const WAVE_MARK_SUS = v3(0.34, 0.72, 1.00); // sustain markers
-pub const WAVE_SEAM = v3(1.00, 0.68, 1.00); // the focused marker / splice seam
+pub const WAVE_SEAM = v3(1.00, 0.82, 1.00); // the focused marker / splice seam
+
+/// The waveform's amplitude ramp, WAVE_LO -> WAVE_HI. Per-channel power
+/// curves rather than a straight lerp: between a deep blue and a light
+/// pink a straight RGB line crosses a muddy grey middle, which is the
+/// lesson the visualizer bars learned first (vizview.barRamp). Red
+/// climbs late so quiet passages stay blue, blue climbs early so the
+/// whole ramp stays saturated. Retune these three exponents.
+pub const wave_gamma_r: f32 = 2.0;
+pub const wave_gamma_g: f32 = 2.6;
+pub const wave_gamma_b: f32 = 0.70;
+
+pub fn waveRamp(q: f32) V3 {
+    const t = std.math.clamp(q, 0.0, 1.0);
+    return .{
+        .r = WAVE_LO.r + (WAVE_HI.r - WAVE_LO.r) * std.math.pow(f32, t, wave_gamma_r),
+        .g = WAVE_LO.g + (WAVE_HI.g - WAVE_LO.g) * std.math.pow(f32, t, wave_gamma_g),
+        .b = WAVE_LO.b + (WAVE_HI.b - WAVE_LO.b) * std.math.pow(f32, t, wave_gamma_b),
+    };
+}
 
 // ----------------------------- pattern-grid pulses ('g' cycles, V3)
 pub const PULSE_BEAT = v3(0.55, 0.20, 0.75); // beat thump: pink wash

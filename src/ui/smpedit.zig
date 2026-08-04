@@ -148,7 +148,26 @@ pub const Editor = struct {
     /// Any move clears it, so the next digit starts fresh instead of
     /// appending to a five-figure frame count.
     typing: bool = false,
+    /// How many digits that number has. BKSP takes one away, and
+    /// reaching ZERO means THE BOX IS EMPTY — it draws blank and the
+    /// next digit starts a new number (m64's catch: deleting down to a
+    /// single leftover digit used to strand it there forever, because
+    /// every further keystroke appended behind it).
+    digits: u8 = 0,
 };
+
+/// The box is focused, in an entry session, and holds nothing — the
+/// state that must LOOK empty, or BKSP feels broken.
+pub fn entryEmpty(ed: *const Editor) bool {
+    return ed.typing and ed.digits == 0 and slotOf(ed.cur.idx).kind != .name;
+}
+
+fn digitCount(v: u32) u8 {
+    var n: u8 = 1;
+    var x = v;
+    while (x >= 10) : (x /= 10) n += 1;
+    return n;
+}
 
 /// Re-derive what hangs off WHERE the cursor is. Call after any jump the
 /// reducer did not make itself (entering the editor, selecting another
@@ -156,6 +175,7 @@ pub const Editor = struct {
 pub fn refocus(ed: *Editor, smp: *const Smp) void {
     ed.cur.idx = @min(ed.cur.idx, FIELDS.len - 1);
     ed.typing = false;
+    ed.digits = 0;
     if (slotOf(ed.cur.idx).kind == .name)
         ed.name_len = @intCast(@min(smp.name.len, NAME_MAX));
 }
@@ -337,7 +357,9 @@ pub fn key(ed: *Editor, smp: *const Smp, ch: u8) Action {
     if (ch == 'z' or ch == 'Z') return snap(ed, smp);
     const cur = value(smp, s.f);
     if (ch == '.') {
-        ed.typing = false;
+        // clear = an EMPTY box you type into, not a zero you type behind
+        ed.typing = true;
+        ed.digits = 0;
         return one(s.f, 0);
     }
     const d = digit(ch) orelse return .pass;
@@ -347,11 +369,15 @@ pub fn key(ed: *Editor, smp: *const Smp, ch: u8) Action {
         const n = maxOf(smp, s);
         if (d > n) return .{ .refuse = "no such setting here" };
         ed.typing = false;
+        ed.digits = 0;
         return applyField(smp, s.f, d);
     }
-    // decimal entry: the FIRST digit replaces, the rest append
-    const raw: u64 = if (ed.typing) @as(u64, cur) * 10 + d else d;
+    // decimal entry: the first digit of an entry REPLACES, the rest
+    // append — and an emptied box (digits == 0) is a first digit again
+    const fresh = !ed.typing or ed.digits == 0;
+    const raw: u64 = if (fresh) d else @as(u64, cur) * 10 + d;
     ed.typing = true;
+    ed.digits = if (fresh) 1 else ed.digits + 1;
     const v: u32 = @intCast(@min(raw, @as(u64, maxOf(smp, s))));
     return applyField(smp, s.f, v);
 }
@@ -391,6 +417,7 @@ pub fn command(ed: *Editor, smp: *const Smp, cmd: Cmd) Action {
                 .cycle => {
                     const n: u32 = if (s.states > 0) s.states else 2;
                     ed.typing = false;
+                    ed.digits = 0;
                     return applyField(smp, s.f, (value(smp, s.f) + 1) % n);
                 },
                 else => return .pass,
@@ -409,8 +436,14 @@ pub fn command(ed: *Editor, smp: *const Smp, cmd: Cmd) Action {
             }
             if (s.kind == .cycle or s.kind == .flag) return .pass;
             // drop the last digit — what BKSP means in every number
-            // field ever, and the way out of a mistyped frame count
+            // field ever, and the way out of a mistyped frame count.
+            // The LAST one leaves the box EMPTY rather than showing a 0
+            // you would then have to type behind: one press from "1" and
+            // the field is yours again.
+            if (!ed.typing) ed.digits = digitCount(value(smp, s.f));
             ed.typing = true;
+            if (ed.digits == 0) return .pass; // already empty
+            ed.digits -= 1;
             return applyField(smp, s.f, value(smp, s.f) / 10);
         },
         .snap => return snap(ed, smp),
@@ -426,6 +459,7 @@ pub fn nudge(ed: *Editor, smp: *const Smp, delta: i16) Action {
     const s = slotOf(ed.cur.idx);
     if (s.kind == .name) return .pass;
     ed.typing = false;
+    ed.digits = 0;
     const coarse = delta > 1 or delta < -1;
     const cur = value(smp, s.f);
     if (s.kind == .hz and coarse) {
@@ -463,6 +497,7 @@ fn snap(ed: *Editor, smp: *const Smp) Action {
     const z = zeroCross(smp, cur) orelse
         return .{ .refuse = "no zero crossing within 8192 frames" };
     ed.typing = false;
+    ed.digits = 0;
     if (z == cur) return .{ .refuse = "already on a zero crossing" };
     return one(s.f, z);
 }
@@ -549,6 +584,9 @@ pub fn peak(smp: *const Smp, a: u32, b: u32) f32 {
 
 pub fn describe(smp: *const Smp, ed: *const Editor, buf: []u8) []const u8 {
     const s = slotOf(ed.cur.idx);
+    // an emptied box has no value to explain yet — say what it wants
+    if (entryEmpty(ed))
+        return fmt(buf, "{s}: empty - type the new number (the old one is gone)", .{fieldLabel(s.f)});
     const v = value(smp, s.f);
     return switch (s.f) {
         .name => "sample name, 25 characters (BKSP deletes; SPACE types here)",
@@ -585,6 +623,28 @@ pub fn describe(smp: *const Smp, ed: *const Editor, buf: []u8) []const u8 {
 
 fn fmt(buf: []u8, comptime f: []const u8, args: anytype) []const u8 {
     return std.fmt.bufPrint(buf, f, args) catch "";
+}
+
+/// What a field is called when the sentence needs to name it.
+pub fn fieldLabel(f: Field) []const u8 {
+    return switch (f) {
+        .name => "NAME",
+        .c5speed => "C5 SPEED",
+        .vol => "DEFAULT VOLUME",
+        .global_vol => "SAMPLE VOLUME",
+        .pan_on => "DEFAULT PAN",
+        .pan => "DEFAULT PAN",
+        .loop_mode => "LOOP",
+        .loop_begin => "LOOP BEGIN",
+        .loop_end => "LOOP END",
+        .sus_mode => "SUSTAIN LOOP",
+        .sus_begin => "SUSTAIN BEGIN",
+        .sus_end => "SUSTAIN END",
+        .vib_type => "AUTO-VIBRATO",
+        .vib_depth => "AUTO-VIBRATO DEPTH",
+        .vib_speed => "AUTO-VIBRATO SPEED",
+        .vib_sweep => "AUTO-VIBRATO SWEEP",
+    };
 }
 
 pub fn panName(v: u32) []const u8 {
@@ -746,6 +806,51 @@ test "decimal entry: first digit replaces, the rest append" {
         else => return error.NotWritten,
     }
     try t.expectEqual(@as(u32, 99), smp.loop_end);
+}
+
+// m64's catch, first ride: BKSP down to a single leftover digit and
+// that digit was stranded — every further keystroke appended BEHIND it
+// (1 -> 14 -> 144 -> ...), so 11025 could never become 44100. BKSP now
+// has a last press that leaves the box EMPTY, and an empty box takes
+// the next digit as a first digit.
+test "BKSP empties the box, and an empty box starts a new number" {
+    var data = [_]i16{0} ** 16;
+    var smp = testSample(&data);
+    var ed = Editor{};
+    ed.cur.idx = indexOf(.c5speed);
+    smp.c5speed = 11025;
+    for (0..4) |_| {
+        switch (command(&ed, &smp, .backspace)) {
+            .write => |p| apply(&smp, p),
+            else => return error.NotWritten,
+        }
+    }
+    try t.expectEqual(@as(u32, 1), smp.c5speed);
+    try t.expect(!entryEmpty(&ed)); // one digit is still a number
+    switch (command(&ed, &smp, .backspace)) {
+        .write => |p| apply(&smp, p),
+        else => return error.NotWritten,
+    }
+    try t.expect(entryEmpty(&ed)); // ... and now the box is empty
+    for ("44100") |ch| {
+        switch (key(&ed, &smp, ch)) {
+            .write => |p| apply(&smp, p),
+            else => return error.NotWritten,
+        }
+    }
+    try t.expectEqual(@as(u32, 44100), smp.c5speed);
+    try t.expect(!entryEmpty(&ed));
+    // '.' reaches the same empty state in one key
+    switch (key(&ed, &smp, '.')) {
+        .write => |p| apply(&smp, p),
+        else => return error.NotWritten,
+    }
+    try t.expect(entryEmpty(&ed));
+    var buf: [200]u8 = undefined;
+    try t.expect(std.mem.indexOf(u8, describe(&smp, &ed, &buf), "empty") != null);
+    // moving away commits and leaves the entry session
+    moveHoriz(&ed, &smp, 1);
+    try t.expect(!entryEmpty(&ed));
 }
 
 test "positions clamp to the PCM, so no edit can point past the data" {

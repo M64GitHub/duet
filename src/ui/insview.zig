@@ -555,6 +555,13 @@ fn sfield(
     };
     const active = st.ins_focus == .editor and
         smpedit.slotOf(st.smp_ed.cur.idx).f == f;
+    // a box BKSP emptied draws empty — the value it used to hold is
+    // gone, and showing a leftover 0 would read as a digit to type
+    // behind (m64's catch)
+    if (active and smpedit.entryEmpty(&st.smp_ed)) {
+        c.putRepeat(x, y, r.w, ' ', theme.bg, theme.accent_pink);
+        return;
+    }
     const fg = if (active) theme.bg else smpFieldColor(f, v, smp);
     const bg = if (active) theme.accent_pink else theme.bg;
     const n = @min(text.len, r.w);
@@ -634,7 +641,7 @@ fn drawOverview(f: *movy.Frame, smp: *const itf.Sample, box: Box, cur: ?smpedit.
         const b: u32 = @intCast(@divTrunc(@as(u64, @intCast(i + 1)) * len, @as(u64, @intCast(pw))));
         const p = smpedit.peak(smp, a, b);
         const hpx: i32 = @intFromFloat(@round(p * half));
-        const col = theme.WAVE_BODY.lerp(theme.WAVE_TIP, p);
+        const col = theme.waveRamp(p);
         if (hpx <= 0) {
             f.px(px + i, mid, col);
             continue;
@@ -715,7 +722,7 @@ fn drawSplice(f: *movy.Frame, smp: *const itf.Sample, box: Box, sus: bool) void 
             }
             const amp = @as(f32, @floatFromInt(@max(mid - top, bot - mid))) /
                 @as(f32, @floatFromInt(@max(@divTrunc(ph, 2), 1)));
-            const col = theme.WAVE_BODY.lerp(theme.WAVE_TIP, amp);
+            const col = theme.waveRamp(amp);
             f.vline(px + i, top, bot - top + 1, col);
             f.gvline(px + i, top, bot - top + 1, col.scale(0.08));
             prev = c;
