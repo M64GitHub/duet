@@ -315,12 +315,172 @@ def co_demo(path):
     print(f"wrote {path} ({n} bytes)")
 
 
+def co3_demo(path):
+    """The session-12 demo: the DUET shape with SD FX EXECUTING — the
+    third 'both worlds together' demo (co-demo/co2 = co-play with an
+    SWM; co3 = the native home: IT + .swi pool + SD columns speaking
+    the SW-in-IT dialect).
+
+      duetracker tests/corpus/coplay/co3-demo.zon
+
+    SID pool (the .zon lists them in this order): 1 bass-funkfil,
+    2 brass-synth, 3 bell-glassy, 4 arp-major. mkit fx letters ARE the
+    dialect bytes (A=$01.. so C=big-FX $03 tone porta, K=$0B filter
+    jump, L=$0C arp speed, M=$0D detune, V=$16 vib type, W=$17 = the
+    small-FX escape with the small byte in the param; SD3 = IT SDx,
+    the sanctioned time-family crossover). ins column: $3F = legato,
+    $5x = sustain small-FX (the echo trick), plain = pool select.
+    """
+    s = Song("co3 sd fx duet", speed=6, tempo=125, mixvol=96)
+    k = s.add_sample("kick", kick())
+    sn = s.add_sample("snare", snare())
+    h = s.add_sample("hat", hat())
+    KICK, SNARE, HAT, BASS, BRASS, BELL = 0, 1, 2, 3, 4, 5
+
+    # ---- P0: INTRO — bell alone, drums assemble, bass takes the stage
+    a = s.pattern(rows=64)
+    for r in range(0, 16, 4):
+        a.set(r, HAT, note="C-6", ins=h, vol=28)
+    for r in range(16, 64, 2):
+        a.set(r, HAT, note="C-6", ins=h, vol=44 if r % 4 == 0 else 24)
+    for r in (16, 24, 32, 40, 48, 56):
+        a.set(r, KICK, note="C-5", ins=k)
+    for r in (44, 60):
+        a.set(r, SNARE, note="C-5", ins=sn, vol=52)
+    # lonely glass bell with a vibrato swell (H = big-FX $08 amp+rate)
+    a.set(8, BELL, note="G-5", ins=3)
+    a.set(10, BELL, fx="H64")
+    a.set(15, BELL, note="OFF")
+    a.set(24, BELL, note="A#5", ins=3)
+    a.set(26, BELL, fx="H64")
+    a.set(30, BELL, note="OFF")
+    # bass enters: the porta figure (C = tone portamento, glides live)
+    for base in (32, 48):
+        a.set(base, BASS, note="G-6", ins=1 if base == 32 else 0)
+        a.set(base + 3, BASS, note="G-6")
+        a.set(base + 6, BASS, note="A#6", fx="C08")  # glide up...
+        a.set(base + 10, BASS, note="G-6", fx="C08")  # ...and back
+        a.set(base + 14, BASS, note="OFF")
+    a.set(62, BASS, note="A#5", fx="A28")  # slide-up riser into P1
+    # brass teases the stab
+    a.set(56, BRASS, note="D-5", ins=2)
+    a.set(59, BRASS, note="OFF")
+
+    # ---- P1: THE GROOVE — every voice carries a legible FX story
+    b = s.pattern(rows=64)
+    for r in range(0, 64, 8):
+        b.set(r, KICK, note="C-5", ins=k)
+    for r in (12, 28, 44, 60):
+        b.set(r, SNARE, note="C-5", ins=sn, vol=52)
+    for r in range(0, 64, 2):
+        b.set(r, HAT, note="C-6", ins=h, vol=44 if r % 4 == 0 else 24)
+    # bass: the figure x4 — glides, a noise rip, filter wahs MID-GLIDE
+    # (a fresh note restarts the filter table anyway — the K re-slam is
+    # only an audible statement on rows without a note)
+    for base in (0, 16, 32, 48):
+        first = 1 if base == 0 else 0
+        b.set(base, BASS, note="G-6", ins=first)
+        b.set(base + 3, BASS, note="G-6")
+        up = "C04" if base == 16 else "C08"  # one slower, darker glide
+        b.set(base + 6, BASS, note="A#6" if base != 16 else "D#6", fx=up)
+        b.set(base + 10, BASS, note="G-6", fx="C08")
+        b.set(base + 14, BASS, note="OFF")
+    b.set(56, BASS, fx="K00")  # filter table re-slam WHILE gliding...
+    b.set(60, BASS, fx="K00")  # ...the porta+wah combo only FX can do
+    b.set(62, BASS, note="A#5", fx="A28")  # the riser hook
+    # brass: stabs, the SUSTAIN ECHO (ins $5x), the LEGATO run (ins $3F)
+    b.set(4, BRASS, note="D-5", ins=2)
+    b.set(7, BRASS, note="OFF")
+    b.set(20, BRASS, note="D#5", ins=2)
+    b.set(22, BRASS, ins=0x41)  # $4x waveform small-FX: the held pulse
+    #   stab ducks to TRIANGLE for a row — the harmonics collapse
+    b.set(23, BRASS, note="OFF")
+    b.set(36, BRASS, note="D-5", ins=2)  # the call...
+    b.set(38, BRASS, note="D-5", ins=0x5A)  # ...and the fading echoes
+    b.set(40, BRASS, note="D-5", ins=0x57)
+    b.set(42, BRASS, note="D-5", ins=0x54)
+    b.set(44, BRASS, note="OFF")
+    b.set(52, BRASS, note="C-5", ins=2)  # legato slur, rising
+    b.set(54, BRASS, note="D-5", ins=0x3F)
+    b.set(56, BRASS, note="F-5", ins=0x3F)
+    b.set(58, BRASS, note="G-5", ins=0x3F)
+    b.set(60, BRASS, note="A#5", ins=0x3F)
+    b.set(62, BRASS, note="OFF")
+    # bell: vibrato workshop + the SDx push
+    b.set(8, BELL, note="D-6", ins=3)
+    b.set(10, BELL, fx="H64")  # vibrato in (early: the bell RINGS out)
+    b.set(12, BELL, fx="W9C")  # ...rate only, doubled (small $9C)
+    b.set(15, BELL, note="OFF")
+    b.set(24, BELL, note="A#5", ins=3)
+    b.set(26, BELL, fx="H85")  # deeper, slower
+    b.set(31, BELL, note="OFF")
+    b.set(40, BELL, note="D-6", ins=3, fx="SD3")  # IT SDx: 60 ms push
+    b.set(43, BELL, note="OFF")
+    b.set(56, BELL, note="G-5", ins=3)
+    b.set(57, BELL, fx="H63")  # vibrato while the strike is loud...
+    b.set(59, BELL, fx="V20")  # ...then the TYPE morph mid-swing ($16)
+    b.set(62, BELL, note="OFF")
+
+    # ---- P2: BREAKDOWN — three spotlights, then the drive back up
+    c = s.pattern(rows=64)
+    c.set(0, KICK, note="C-5", ins=k)
+    for r in range(0, 48, 4):
+        c.set(r, HAT, note="C-6", ins=h, vol=22)
+    for r in (48, 52, 56, 60):
+        c.set(r, KICK, note="C-5", ins=k)
+    for r in range(48, 64, 2):
+        c.set(r, HAT, note="C-6", ins=h, vol=40 if r % 4 == 0 else 22)
+    for i, r in enumerate((60, 61, 62, 63)):
+        c.set(r, SNARE, note="C-5", ins=sn, vol=28 + i * 12)
+    # bass spotlight: the long ladder climbs an octave, then the FALL
+    c.set(0, BASS, note="G-6", ins=1)
+    c.set(2, BASS, note="D-7", fx="C06")
+    c.set(6, BASS, note="G-7", fx="C05")
+    c.set(10, BASS, note="D-7", fx="C03")
+    c.set(14, BASS, fx="B20")  # fall off the cliff (slide down)
+    c.set(18, BASS, note="OFF")
+    # brass spotlight: slow-attack swell (small $2A), legato ladder,
+    # instant vibrato (small $84 — amp now, rate from the instrument)
+    c.set(16, BRASS, note="D-5", ins=2, fx="W2A")
+    c.set(20, BRASS, note="F-5", ins=0x3F)
+    c.set(23, BRASS, note="G-5", ins=0x3F)
+    c.set(26, BRASS, note="A#5", ins=0x3F)
+    c.set(28, BRASS, fx="W84")
+    c.set(30, BRASS, fx="B18")  # brass fall
+    c.set(32, BRASS, note="OFF")
+    # arp spotlight: SD06 SWITCHES INSTRUMENT (pool 4), arp-speed play,
+    # a detune warble — restored on the way out (detune persists!)
+    c.set(32, BELL, note="C-6", ins=4)
+    c.set(36, BELL, fx="L06")  # lazy roll
+    c.set(40, BELL, fx="L01")  # sparkle
+    c.set(42, BELL, note="F-5", ins=4)
+    c.set(44, BELL, fx="L04")
+    c.set(46, BELL, fx="M10")  # tape-warble detune...
+    c.set(47, BELL, note="OFF", fx="M00")  # ...cleaned up at the off
+    # bass returns: glides with mid-glide filter wahs, riser reprise
+    c.set(48, BASS, note="G-6", ins=1)
+    c.set(50, BASS, note="G-6")
+    c.set(52, BASS, note="A#6", fx="C08")
+    c.set(54, BASS, fx="K00")  # wah inside the glide
+    c.set(56, BASS, note="G-6", fx="C08")
+    c.set(58, BASS, fx="K00")
+    c.set(60, BASS, note="F-6", fx="C06")
+    c.set(62, BASS, note="A#5", fx="A28")
+
+    s.orders = [0, 1, 2, 1]  # ~31 s
+    n = s.write(path)
+    print(f"wrote {path} ({n} bytes)")
+
+
 def main():
     if len(sys.argv) == 3 and sys.argv[1] == "hybrid-demo":
         hybrid_demo(sys.argv[2])
         return
     if len(sys.argv) == 3 and sys.argv[1] == "co-demo":
         co_demo(sys.argv[2])
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "co3-demo":
+        co3_demo(sys.argv[2])
         return
     print(__doc__)
     sys.exit(1)

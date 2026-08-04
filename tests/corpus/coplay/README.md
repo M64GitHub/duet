@@ -61,3 +61,64 @@ The `.zon` project is the one-arg demo; the same pairing works from the
 CLI (`duetracker co-demo.it ../swm/congabeat.swm`). `--sid-channels`
 (M7 hybrid form) and a `.swm` refuse to combine — SID notes live either
 in IT patterns or in SWM patterns (m64's either/or rule).
+
+## co3-demo.it + co3-demo.zon — the DUET shape, SD FX executing
+
+The third "both worlds together" demo is NOT a co-play pairing: the
+either/or rule means an SWM session can never carry SD columns, so
+co3 shows the OTHER home — the native DUET (IT + .swi pool +
+`sid_channels`), with the session-12 SW-in-IT dialect FX running.
+PCM drums against three SID voices; every FX in the tune comes from
+the dialect (mkit fx letters ARE the dialect bytes: C = big-FX $03
+tone porta, K = $0B filter jump, L = $0C arp speed, M = $0D detune,
+V = $16 vib type, W = $17 = the small-FX escape; ins column $3F =
+legato, $5x = sustain small-FX, $41 = waveform small-FX; `SD3` =
+IT SDx, the sanctioned time-family crossover).
+
+```sh
+python3 tools/mkit.py co3-demo tests/corpus/coplay/co3-demo.it
+./zig-out/bin/duetracker tests/corpus/coplay/co3-demo.zon   # the flex!
+# headless: --render ... expect 30.81s, peak ~0.31, sid-chans 3
+```
+
+Showcase map (orders [0,1,2,1]; all moments probe-verified in the
+render — numbers from the session-12 verification):
+
+- **P0** (0:00): glass bell alone — `H64` two rows after each strike
+  swells a wide vibrato onto the ring (dominant pitch: steady 392 Hz,
+  then swinging ~310..450). Drums assemble, the bass enters its porta
+  figure (`C08` glides up to A#6 and back), `A28` slide-up riser into
+  the groove.
+- **P1** (0:07.7, reprised at 0:23): the full band.
+  Bass: glide figure ×4 (`C04` = the slower, darker one), `K00` at
+  rows 56/60 = the filter table re-slammed MID-GLIDE (mid-band energy
+  413 → 119 → 257: the wah closes and reopens — a fresh note restarts
+  the filter anyway, so only the FX column can do this).
+  Brass: stabs; row 22 ins `$41` ducks the held pulse to TRIANGLE for
+  one row (600-2500 Hz harmonics 369 → 114); rows 36-42 the SUSTAIN
+  ECHO — the same D-5 re-struck through ins `$5A/$57/$54` (RMS
+  1728 → 1167 → 774 → 503); rows 52-60 the LEGATO run — ins `$3F`
+  slurs C-5→D-5→F-5→G-5→A#5 with no retrigger (measured 262 → 293.5
+  → 350 → 392 → 466.5 Hz, dead on the note table).
+  Bell: row 40 carries `SD3` — IT SDx delays the SID note 3 ticks
+  (bell-band energy 98 at the grid row, 1259 at +60 ms): the push.
+  Row 57 `H63` vibrato, row 59 `V20` type morph mid-swing.
+- **P2** (0:15.4): the breakdown spotlights. Bass: one long crawling
+  ladder (`C06`/`C05`/`C03` portas, fundamental 98 → ~130) then the
+  `B20` FALL off the cliff. Brass: `W2A` slow-attack swell under a
+  legato ladder, `W84` instant vibrato, `B18` fall. Then SD06
+  SWITCHES INSTRUMENT to pool 4 (arp-major): `L06` = lazy roll (the
+  probe locks the actual chord tones G-5/C-6/E-6), `L01` = sparkle
+  blur, `M10` detune warble — restored by `M00` riding the note-off
+  (detune persists across notes; the cleanup is part of the lesson).
+  Kick drives back up, snare roll, reprise.
+
+The IT effect gate is on display too: everything above lives in SD
+cells without ever touching IT semantics — only `SD3` (Sxx) reads as
+IT, exactly the sanctioned time family.
+
+⚠ The bare `.it` is corpus/loader material, not a standalone song: SD
+cells are DIALECT, so playing co3-demo.it without the .zon rig would
+read `$03` portas as IT `Cxx` pattern breaks and so on — precisely the
+collision the session-12 effect gate prevents when the rig is present.
+Always run the `.zon`.
