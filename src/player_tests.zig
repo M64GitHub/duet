@@ -28,6 +28,61 @@ test {
     _ = @import("sid/swexport.zig"); // EXPORT SID -> .SWM (crosses it/ui/sid)
 }
 
+// m64's bam1 catch: a 1.5 s decaying kick retriggered every 4 rows.
+// The voice never stops, so an amp-only VU sat at 255 forever — the
+// meter pinned at maximum and the note flashes (upward level jumps)
+// died after the first hit. The VU must follow the SOUND, and every
+// retrigger must be visible to the UI even when the level does not dip.
+test "VU follows the sound of a retriggered long sample; triggers count" {
+    const std = @import("std");
+    const itf = @import("it/format.zig");
+    const pl = @import("player/player.zig");
+    const gpa = std.testing.allocator;
+    const m = try itf.Module.createEmpty(gpa, "t");
+    defer m.deinit();
+
+    const N = 66150; // 1.5 s at 44100
+    const data = try gpa.alloc(i16, N);
+    defer gpa.free(data);
+    for (data, 0..) |*s, i| {
+        const t = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(N));
+        const env = @exp(-6.0 * t); // a kick's decay
+        const ph = @as(f32, @floatFromInt(i)) * 0.02;
+        s.* = @intFromFloat(env * 30000.0 * @sin(ph));
+    }
+    _ = try m.appendSample("kick", "kick.wav", 44100, 1, data);
+    var r: usize = 0; // C-5 01 every 4 rows = every 480 ms at 6/125
+    while (r < 32) : (r += 4) m.patterns[0].cells[r * itf.MAX_CHANNELS] = .{ .note = 61, .ins = 1 };
+
+    const p = try gpa.create(pl.Player);
+    defer gpa.destroy(p);
+    p.* = pl.Player.init(m, 48000);
+    p.playing.store(true, .release);
+
+    var out: [1920]f32 = undefined; // 20 ms stereo
+    var vu_min: u8 = 255;
+    var vu_max: u8 = 0;
+    var trigs: usize = 0;
+    var last_trig = p.note_trig[0].load(.monotonic);
+    var chunk: usize = 0;
+    while (chunk < 50) : (chunk += 1) { // ~1 s = notes at rows 0, 4, 8
+        @memset(&out, 0);
+        p.render(out[0..]);
+        const t = p.note_trig[0].load(.monotonic);
+        if (t != last_trig) {
+            trigs += 1;
+            last_trig = t;
+        }
+        if (chunk == 0) continue; // the first tick has no measured span yet
+        const v = p.vu_levels[0].load(.monotonic);
+        vu_min = @min(vu_min, v);
+        vu_max = @max(vu_max, v);
+    }
+    try std.testing.expect(vu_max > 200); // each hit reads loud
+    try std.testing.expect(vu_min < 120); // and decays before the next
+    try std.testing.expectEqual(@as(usize, 3), trigs); // rows 0, 4, 8
+}
+
 // The file dialog's AUDITION (SPACE): PCM that lives in no module at
 // all must sound, and the slot must come back when the preview is cut —
 // that handshake is what makes the UI-owned buffer safe to free.

@@ -75,6 +75,10 @@ const Voice = struct {
     tgt_r: f32 = 0,
     cur_l: f32 = 0,
     cur_r: f32 = 0,
+    /// Loudest |sample| this voice READ since the last VU publish (the
+    /// gain product alone says nothing about a decaying one-shot — see
+    /// the VU block in updateVoices).
+    src_peak: f32 = 0,
 };
 
 // -------------------------------------------------------------- channel
@@ -205,6 +209,13 @@ pub const Player = struct {
     /// voices folded into their host channel, master mix scale removed so
     /// a full-volume note reads 255.
     vu_levels: [itf.MAX_CHANNELS]std.atomic.Value(u8) =
+        @splat(std.atomic.Value(u8).init(0)),
+    /// Per-channel NOTE TRIGGER counter (wraps freely): bumped whenever a
+    /// cell actually (re)starts this channel's voice — tone-portamento
+    /// glides don't count, they never retrigger. The UI's note flashes
+    /// read it as "a note happened here", which a level jump cannot see
+    /// when a long sample is retriggered while still sounding.
+    note_trig: [itf.MAX_CHANNELS]std.atomic.Value(u8) =
         @splat(std.atomic.Value(u8).init(0)),
 
     // ---- M7 hybrid: SID channels driven tick-locked (all null/0 = pure IT).
@@ -1090,6 +1101,10 @@ pub const Player = struct {
         ch.v.cur_r = old_ramp_r;
         ch.target_freq = freq;
         ch.note_ok = true;
+        if (chan_idx < itf.MAX_CHANNELS) { // the UI's note flash
+            const t = &self.note_trig[chan_idx];
+            t.store(t.load(.monotonic) +% 1, .monotonic);
+        }
 
         if (inst) |ip| {
             ch.v.nna = ip.nna;
@@ -1701,20 +1716,26 @@ pub const Player = struct {
             self.voiceTick(v, v.vol, v.chan_vol, v.pan);
         }
 
-        // per-channel VU for the visualizer: tgt_l + tgt_r is exactly the
-        // voice's amp product (pan splits sum back to 1); dividing the
-        // master mix scale out leaves note*env*fade*gvl*chanvol in 0..1
+        // Per-channel VU for the visualizer. tgt_l + tgt_r is exactly the
+        // voice's amp product (pan splits sum back to 1), but gain alone
+        // is NOT what you hear: a 1.7 s one-shot retriggered every 480 ms
+        // holds full gain forever, so the meter pinned at maximum and the
+        // note flashes (upward level jumps) died after the first hit —
+        // m64's bam1 catch. Multiplying in src_peak, the loudest |sample|
+        // the voice actually read since the last tick, makes the meter
+        // follow the SOUND: the kick's tail decays, the next hit jumps.
         const master: f32 = 0.5 *
             (@as(f32, @floatFromInt(self.global_vol)) / 128.0) *
             (@as(f32, @floatFromInt(self.mod.mix_vol)) / 128.0);
         if (master > 0.0001) {
             var lv: [itf.MAX_CHANNELS]f32 = @splat(0);
             for (&self.channels, 0..) |*ch, i| {
-                if (ch.v.active and !ch.v.muted) lv[i] = ch.v.tgt_l + ch.v.tgt_r;
+                if (ch.v.active and !ch.v.muted)
+                    lv[i] = (ch.v.tgt_l + ch.v.tgt_r) * ch.v.src_peak;
             }
             for (&self.bg) |*v| {
                 if (v.active and v.host_chan < itf.MAX_CHANNELS) {
-                    const a = v.tgt_l + v.tgt_r;
+                    const a = (v.tgt_l + v.tgt_r) * v.src_peak;
                     if (a > lv[v.host_chan]) lv[v.host_chan] = a;
                 }
             }
@@ -1723,6 +1744,9 @@ pub const Player = struct {
                 slot.store(u, .monotonic);
             }
         }
+        // one tick per measurement window (the spans just mixed)
+        for (&self.channels) |*ch| ch.v.src_peak = 0;
+        for (&self.bg) |*v| v.src_peak = 0;
     }
 
     // ------------------------------------------------------------- mixing
@@ -1757,6 +1781,7 @@ pub const Player = struct {
         const dr = (v.tgt_r - v.cur_r) / ramp_frames;
         var l = v.cur_l;
         var r = v.cur_r;
+        var peak = v.src_peak; // VU: what the voice actually reads, not its gain
 
         var i: usize = 0;
         while (i < frames) : (i += 1) {
@@ -1776,18 +1801,23 @@ pub const Player = struct {
                 const s = (s0 + (s1 - s0) * frac) / 32768.0;
                 out[i * 2] += s * l;
                 out[i * 2 + 1] += s * r;
+                peak = @max(peak, @abs(s));
             } else {
                 const l0: f32 = @floatFromInt(smp.data[idx * 2]);
                 const l1: f32 = @floatFromInt(smp.data[idx2 * 2]);
                 const r0: f32 = @floatFromInt(smp.data[idx * 2 + 1]);
                 const r1: f32 = @floatFromInt(smp.data[idx2 * 2 + 1]);
-                out[i * 2] += (l0 + (l1 - l0) * frac) / 32768.0 * l;
-                out[i * 2 + 1] += (r0 + (r1 - r0) * frac) / 32768.0 * r;
+                const sl = (l0 + (l1 - l0) * frac) / 32768.0;
+                const sr = (r0 + (r1 - r0) * frac) / 32768.0;
+                out[i * 2] += sl * l;
+                out[i * 2 + 1] += sr * r;
+                peak = @max(peak, @max(@abs(sl), @abs(sr)));
             }
             if (!advance(v, inc)) break;
         }
         v.cur_l = l;
         v.cur_r = r;
+        v.src_peak = peak;
     }
 
     const LoopInfo = struct { begin: u64, end: u64, pingpong: bool, active: bool };

@@ -3888,6 +3888,7 @@ fn runTerminal(
     // computed every frame so toggling on lands mid-song without a pop)
     var pulse_buf: [1024]f32 = undefined; // ~11 ms RMS window off the tap
     var prev_lvl: [67]f32 = @splat(0);
+    var prev_trig: [67]u8 = @splat(0); // player note-trigger counters
     var prev_play_row: usize = std.math.maxInt(usize);
 
     // the pink footer clock: anchored on the device's free-running frame
@@ -4457,10 +4458,14 @@ fn runTerminal(
                     st.pulse_beat = @min(0.45 + st.pulse_rms * 3.0, 1.0);
             }
             st.pulse_beat *= 0.86;
-            // per-column note flashes: an upward level jump = a trigger
+            // per-column note flashes: PCM columns flash on the player's
+            // NOTE TRIGGER counter (an upward level jump misses a long
+            // sample retriggered while it still sounds — m64's bam1),
+            // SID/SW columns on their envelope's jump
             const unity_it = if (st.unityOn()) st.unityItChans() else st.used_chans;
             for (0..@min(st.used_chans, st.chan_flash.len)) |c| {
                 var lvl: f32 = 0;
+                var trig = false;
                 if (st.playing) {
                     if (st.swmView() != null) {
                         lvl = envLevel(engine, @min(c, 2));
@@ -4475,8 +4480,13 @@ fn runTerminal(
                         }
                     } else if (player_inst) |p| {
                         lvl = @as(f32, @floatFromInt(p.vu_levels[c].load(.monotonic))) / 255.0;
+                        const t = p.note_trig[c].load(.monotonic);
+                        trig = t != prev_trig[c];
+                        prev_trig[c] = t;
                     }
                 }
+                if (trig)
+                    st.chan_flash[c] = @max(st.chan_flash[c], @max(0.75, @min(0.35 + lvl, 1.0)));
                 if (lvl > prev_lvl[c] + 0.10)
                     st.chan_flash[c] = @max(st.chan_flash[c], @min(0.35 + lvl, 1.0));
                 prev_lvl[c] = lvl;
