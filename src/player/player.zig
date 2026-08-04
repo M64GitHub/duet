@@ -1822,9 +1822,25 @@ pub const Player = struct {
 
     const LoopInfo = struct { begin: u64, end: u64, pingpong: bool, active: bool };
 
+    /// A loop window the mixer can trust: inside the PCM, and not empty.
+    ///
+    /// The sample editor writes loop points into the LIVE sample while
+    /// the song plays — that IS how you loop by ear — so the pair the
+    /// audio thread reads can be mid-edit for a frame. Guarding at the
+    /// READ end makes every such pair safe by construction (an
+    /// unfinished window is simply not a loop, and the sample plays
+    /// through), which is this side's version of SwInstrument.byte()'s
+    /// clamp. The loader already sanitizes files the same way, so
+    /// nothing that loads today changes behavior.
+    fn loopOk(smp: *const itf.Sample, begin: u64, end: u64) bool {
+        return end > begin and end <= smp.length;
+    }
+
     fn activeLoop(v: *const Voice) LoopInfo {
         const smp = v.smp.?;
-        if (smp.flags.sustain and !v.keyoff) {
+        if (smp.flags.sustain and !v.keyoff and
+            loopOk(smp, smp.sus_begin, smp.sus_end))
+        {
             return .{
                 .begin = smp.sus_begin,
                 .end = smp.sus_end,
@@ -1832,7 +1848,7 @@ pub const Player = struct {
                 .active = true,
             };
         }
-        if (smp.flags.loop) {
+        if (smp.flags.loop and loopOk(smp, smp.loop_begin, smp.loop_end)) {
             return .{
                 .begin = smp.loop_begin,
                 .end = smp.loop_end,

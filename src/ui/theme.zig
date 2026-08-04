@@ -63,6 +63,21 @@ pub const VIZ_SCOPE = v3(0.55, 0.95, 1.00); // scope beam core
 pub const VIZ_SCOPE_GLOW = v3(0.42, 0.16, 0.85); // beam phosphor (violet)
 pub const VIZ_BASELINE = v3(0.06, 0.16, 0.38); // baseline / graticule
 
+// --------------------------------- sample-editor waveform (V3, pixels)
+// The wave itself is the page's ice; the LOOP wears the DUET pink it
+// wears everywhere else (markers, ruler, the '═' span) and SUSTAIN the
+// plain accent blue, so which window a marker belongs to is a color,
+// not a label to read.
+pub const WAVE_SLOT = v3(0.010, 0.022, 0.055); // the box behind the wave
+pub const WAVE_BODY = v3(0.10, 0.42, 0.92); // low amplitudes
+pub const WAVE_TIP = v3(0.72, 0.92, 1.00); // ... crests
+pub const WAVE_BASE = v3(0.05, 0.13, 0.30); // zero line
+pub const WAVE_LOOP_BG = v3(0.075, 0.020, 0.095); // loop span wash
+pub const WAVE_SUS_BG = v3(0.020, 0.045, 0.090); // sustain span wash
+pub const WAVE_MARK = v3(0.88, 0.42, 1.00); // loop markers
+pub const WAVE_MARK_SUS = v3(0.34, 0.72, 1.00); // sustain markers
+pub const WAVE_SEAM = v3(1.00, 0.68, 1.00); // the focused marker / splice seam
+
 // ----------------------------- pattern-grid pulses ('g' cycles, V3)
 pub const PULSE_BEAT = v3(0.55, 0.20, 0.75); // beat thump: pink wash
 pub const PULSE_NOTE = v3(0.16, 0.45, 0.95); // PCM note flash: ice

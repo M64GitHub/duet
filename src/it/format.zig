@@ -220,6 +220,37 @@ pub const Module = struct {
         return @intCast(list.len);
     }
 
+    /// Another slot carrying the same PCM and the same settings (module
+    /// surgery — only call with the audio graph torn down, since voices
+    /// point INTO the sample slice). Returns the new 1-based number.
+    pub fn duplicateSample(self: *Module, idx: usize) !u8 {
+        if (idx >= self.samples.len) return error.BadSample;
+        if (self.samples.len >= 99) return error.TooManySamples;
+        const a = self.arena.allocator();
+        const list = try a.alloc(Sample, self.samples.len + 1);
+        @memcpy(list[0..self.samples.len], self.samples);
+        var copy = self.samples[idx];
+        copy.name = try a.dupe(u8, self.samples[idx].name);
+        copy.filename = try a.dupe(u8, self.samples[idx].filename);
+        copy.data = try a.dupe(i16, self.samples[idx].data);
+        list[self.samples.len] = copy;
+        self.samples = list; // old slice stays in the arena until deinit
+        return @intCast(list.len);
+    }
+
+    /// Drop a sample slot (same surgery rules). The CALLER renumbers the
+    /// references first — the 1-based slot number is what a sample-mode
+    /// cell's ins byte and an instrument's note map both store, so a
+    /// silent removal would repoint half a song.
+    pub fn removeSample(self: *Module, idx: usize) !void {
+        if (idx >= self.samples.len) return error.BadSample;
+        const a = self.arena.allocator();
+        const list = try a.alloc(Sample, self.samples.len - 1);
+        @memcpy(list[0..idx], self.samples[0..idx]);
+        @memcpy(list[idx..], self.samples[idx + 1 ..]);
+        self.samples = list;
+    }
+
     /// Resize a pattern in place (module surgery — audio graph torn
     /// down). Rows beyond the new length are dropped; new rows arrive
     /// empty. The old cell slice stays in the arena until deinit.

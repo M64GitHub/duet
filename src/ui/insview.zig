@@ -3,15 +3,23 @@
 //! full SW anatomy: header parameters + the three table programs laid
 //! out like SID-Wizard's editor columns, with gate-off pointer markers.
 //!
-//! Verified headless via `--dump-screen --page ins` (text layer only).
+//! The detail pane holds TWO EDITORS behind one cursor — the SWI editor
+//! (session 15) and the sample editor (session 16) — and which one the
+//! keys reach is decided by what the rack names, never by a mode.
+//!
+//! Verified headless via `--dump-screen --page ins|swi|smp` (text layer)
+//! and `--shot` (the sample editor's waveform is pixels: `--page smp
+//! --shot N out.png` draws a synthesized sample through the same code).
 
 const std = @import("std");
+const movy = @import("movy");
 const theme = @import("theme.zig");
 const hud = @import("hud.zig");
 const widgets = @import("widgets.zig");
 const itf = @import("../it/format.zig");
 const swinst = @import("../sid/swinst.zig");
 const swiedit = @import("swiedit.zig");
+const smpedit = @import("smpedit.zig");
 const TextCanvas = @import("canvas.zig").TextCanvas;
 const Rgb = theme.Rgb;
 
@@ -140,11 +148,18 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     var obuf: [112]u8 = undefined;
     // the editor's keys change with the pane the cursor is in, so the
     // footer says what THIS field does, not what the screen can do
-    const foot = if (st.ins_focus == .editor)
-        (if (st.swi_ed.cur.pane == .header)
-            "arrows move  hex types  ENTER toggle  SPACE test  SH+SPACE off  [ ] oct  ESC back"
+    // (these stay inside 80 columns beside the [test oct N] chip — the
+    // help popup carries the rest)
+    const foot = if (st.ins_focus == .editor and st.smpSel() != null)
+        (if (smpedit.slotOf(st.smp_ed.cur.idx).kind == .frames)
+            "arrows move  digits type  z zero-cross  SPACE test  ESC back"
         else
-            "arrows  hex types  ENTER +row  BKSP -row  g gate-off  SPACE test  ESC back")
+            "arrows move  digits type  ENTER switch  SPACE test  ESC back")
+    else if (st.ins_focus == .editor)
+        (if (st.swi_ed.cur.pane == .header)
+            "arrows move  hex types  ENTER toggle  SPACE test  ESC back"
+        else
+            "arrows  hex types  ENTER +row  BKSP -row  g gate-off  SPACE test")
     else
         std.fmt.bufPrint(
             &obuf,
@@ -257,62 +272,483 @@ fn drawEnvLine(
     c.putStr(x, y, s, theme.text, theme.bg);
 }
 
-// ------------------------------------------------------------ PCM detail
+// ------------------------------------------------------- THE SAMPLE EDITOR
+//
+// (session 16) The P## detail pane is the SWI editor's twin: the same
+// focus shift out of the rack, the same pink field cursor, the same
+// self-explaining line under it. What the SID side spends on three
+// tables this side spends on THE WAVEFORM — the thing a sample actually
+// is — drawn in the pixel layer with the loop and sustain windows shaded
+// into it, and a SPLICE inset that shows the junction the ear hears
+// (the frames before LOOP END meeting the frames after LOOP BEGIN).
+//
+// The text layer stays honest about all of it: a ruler under the wave
+// carries the same markers in characters, so --dump-screen shows the
+// geometry a PNG shows in light.
+
+/// First waveform row. The box grows downward with the terminal — the
+/// grid and the hint line are anchored to the BOTTOM, so a taller
+/// window is a bigger waveform, not more empty space.
+pub const WAVE_Y: usize = 6;
+
+/// How many frames the splice inset shows on each side of the junction.
+pub const SPLICE_FRAMES: i64 = 64;
+
+/// A box in TEXT cells. The pixel layer doubles the rows (half-blocks),
+/// so px = x, py = y * 2.
+pub const Box = struct { x: usize, y: usize, w: usize, h: usize };
+
+fn rulerY(h: usize) usize {
+    return h -| 11;
+}
+
+/// Screen row of a parameter-grid row: the NAME shares the title row,
+/// the rest hang off the bottom above the hint line.
+fn smpRowY(h: usize, row: usize) usize {
+    return if (row == 0) 3 else (h -| 9) + row;
+}
+
+/// What the waveform pane shows right now: the overview always, plus the
+/// splice inset while the cursor sits on a loop point (which is exactly
+/// when you want to see whether the two ends meet).
+pub const WaveLayout = struct {
+    over: Box,
+    splice: ?Box = null,
+    /// The splice belongs to the SUSTAIN window rather than the loop.
+    sus: bool = false,
+};
+
+pub fn waveLayout(st: *const hud.State, cw: usize, ch: usize) ?WaveLayout {
+    const smp = st.smpSel() orelse return null;
+    if (cw <= DETAIL_X + 12 or ch < 18) return null;
+    const ry = rulerY(ch);
+    if (ry <= WAVE_Y + 1) return null;
+    var lay = WaveLayout{ .over = .{
+        .x = DETAIL_X,
+        .y = WAVE_Y,
+        .w = cw - DETAIL_X - 1,
+        .h = ry - WAVE_Y,
+    } };
+    if (smpedit.frames(smp) == 0) return lay;
+    // the inset appears only for a real window — an empty one has no
+    // junction to show, and the hint line is already saying so
+    const f = smpedit.slotOf(st.smp_ed.cur.idx).f;
+    const sus = switch (f) {
+        .sus_begin, .sus_end, .sus_mode => true,
+        else => false,
+    };
+    const shows = st.ins_focus == .editor and switch (f) {
+        .loop_begin, .loop_end, .loop_mode, .sus_begin, .sus_end, .sus_mode => true,
+        else => false,
+    };
+    if (!shows) return lay;
+    const b = if (sus) smp.sus_begin else smp.loop_begin;
+    const e = if (sus) smp.sus_end else smp.loop_end;
+    if (e <= b) return lay;
+    const sw = @min(@as(usize, 24), lay.over.w / 3);
+    if (sw < 8) return lay;
+    lay.over.w -= sw + 2;
+    lay.splice = .{ .x = DETAIL_X + lay.over.w + 2, .y = WAVE_Y, .w = sw, .h = lay.over.h };
+    lay.sus = sus;
+    return lay;
+}
+
+/// Frame -> column inside a box (the overview's one mapping, shared by
+/// the ruler and the pixels so a marker can never sit one column off
+/// from the light behind it).
+fn frameCol(box: Box, len: u32, frame: u32) usize {
+    if (len == 0 or box.w == 0) return box.x;
+    const f = @min(frame, len);
+    return box.x + @min(@as(usize, @intCast(@as(u64, f) * (box.w - 1) / len)), box.w - 1);
+}
 
 fn drawSmpDetail(c: *TextCanvas, st: *const hud.State, idx: usize) void {
-    var buf: [128]u8 = undefined;
+    var buf: [160]u8 = undefined;
     const m = st.module.?;
     const smp = &m.samples[idx];
     const x = DETAIL_X;
+    const w = c.w;
+    const h = c.h;
+    const focused = st.ins_focus == .editor;
 
-    c.putStr(x, 3, smp.name, theme.text_bright, theme.bg);
-    c.putStr(x, 4, "PCM SAMPLE", theme.text_dim, theme.bg);
-
-    const secs = if (smp.c5speed > 0)
-        @as(f64, @floatFromInt(smp.length)) / @as(f64, @floatFromInt(smp.c5speed))
-    else
-        0;
-    line(c, x, 6, &buf, "LENGTH {d} frames (~{d:.2}s at C-5)   {s}-BIT {s}", .{
-        smp.length,
-        secs,
+    // ---- title row: the name IS a field ------------------------------
+    sfield(c, st, .name, smp, &buf);
+    c.putStr(x + 27, 3, "PCM SAMPLE", theme.text_dim, theme.bg);
+    if (smp.filename.len > 0 and x + 40 + smp.filename.len < w) {
+        c.putStr(w - smp.filename.len - 1, 3, smp.filename, theme.text_dim, theme.bg);
+        if (st.dirty) c.put(w - smp.filename.len - 2, 3, '*', theme.accent_pink, theme.bg);
+    }
+    const len = smpedit.frames(smp);
+    line(c, x, 4, &buf, "{d} frames  {d:.3}s  {s}-BIT {s}{s}", .{
+        len,
+        smpedit.seconds(smp, len),
         @as([]const u8, if (smp.flags.bits16) "16" else "8"),
         @as([]const u8, if (smp.channels == 2) "STEREO" else "MONO"),
+        @as([]const u8, if (m.flags.instruments) "" else "   (sample mode: the ins column plays it)"),
     });
-    line(c, x, 7, &buf, "C5SPEED {d} Hz   VOL {d}   GLOBAL-VOL {d}   DEFAULT-PAN {s}", .{
-        smp.c5speed,
-        smp.vol,
-        smp.global_vol,
-        if (smp.default_pan & 0x80 != 0) "ON" else "--",
-    });
-    if (smp.flags.loop) {
-        line(c, x, 9, &buf, "LOOP {d}..{d} {s}", .{
-            smp.loop_begin, smp.loop_end,
-            @as([]const u8, if (smp.flags.pingpong) "PING-PONG" else "FORWARD"),
-        });
-    } else {
-        c.putStr(x, 9, "LOOP --", theme.text_dim, theme.bg);
-    }
-    if (smp.flags.sustain) {
-        line(c, x, 10, &buf, "SUSTAIN {d}..{d} {s}", .{
-            smp.sus_begin, smp.sus_end,
-            @as([]const u8, if (smp.flags.pingpong_sus) "PING-PONG" else "FORWARD"),
-        });
-    } else {
-        c.putStr(x, 10, "SUSTAIN --", theme.text_dim, theme.bg);
-    }
-    if (smp.vib_depth != 0)
-        line(c, x, 11, &buf, "AUTO-VIB depth {d} speed {d} sweep {d} type {d}", .{
-            smp.vib_depth, smp.vib_speed, smp.vib_rate, smp.vib_type,
-        });
-    if (smp.filename.len > 0)
-        line(c, x, 13, &buf, "FILE {s}", .{smp.filename});
 
-    if (!m.flags.instruments)
-        line(c, x, 15, &buf, "(sample mode: ins column {d:0>2} plays this on PCM channels)", .{idx + 1});
+    // ---- the waveform: pixels below, geometry here -------------------
+    if (waveLayout(st, w, h)) |lay| {
+        if (len == 0) {
+            c.putStr(x, WAVE_Y + 1, "(this slot carries no PCM)", theme.text_dim, theme.bg);
+        } else {
+            drawRuler(c, st, smp, lay);
+        }
+    }
+
+    // ---- the parameter grid ------------------------------------------
+    c.putStr(x, smpRowY(h, 1), "C5", theme.chan_hdr, theme.bg);
+    c.putStr(x + 10, smpRowY(h, 1), "Hz", theme.text_dim, theme.bg);
+    c.putStr(x + 14, smpRowY(h, 1), "VOL", theme.chan_hdr, theme.bg);
+    c.putStr(x + 22, smpRowY(h, 1), "SVOL", theme.chan_hdr, theme.bg);
+    c.putStr(x + 31, smpRowY(h, 1), "PAN", theme.chan_hdr, theme.bg);
+    c.putStr(x, smpRowY(h, 2), "LOOP", theme.chan_hdr, theme.bg);
+    c.putStr(x + 24, smpRowY(h, 2), "..", theme.text_dim, theme.bg);
+    c.putStr(x, smpRowY(h, 3), "SUS", theme.chan_hdr, theme.bg);
+    c.putStr(x + 24, smpRowY(h, 3), "..", theme.text_dim, theme.bg);
+    c.putStr(x, smpRowY(h, 4), "VIB", theme.chan_hdr, theme.bg);
+    c.putStr(x + 16, smpRowY(h, 4), "depth", theme.text_dim, theme.bg);
+    c.putStr(x + 26, smpRowY(h, 4), "speed", theme.text_dim, theme.bg);
+    c.putStr(x + 36, smpRowY(h, 4), "sweep", theme.text_dim, theme.bg);
+    inline for (comptime std.enums.values(smpedit.Field)) |f| {
+        if (f != .name) sfield(c, st, f, smp, &buf);
+    }
+
+    // ---- what the value under the cursor DOES ------------------------
+    if (focused) {
+        var hint: [200]u8 = undefined;
+        const text = smpedit.describe(smp, &st.smp_ed, &hint);
+        c.put(x, h - 3, 0x25B8, theme.accent_pink, theme.bg); // ▸
+        const room = w -| (x + 2);
+        c.putStr(x + 2, h - 3, text[0..@min(text.len, room)], theme.text, theme.bg);
+    } else {
+        c.putStr(x, h - 3, "RIGHT edits", theme.text, theme.bg);
+        c.putStr(x + 14, h - 3, "^D copies", theme.text, theme.bg);
+        c.putStr(x + 26, h - 3, "BKSP deletes", theme.text, theme.bg);
+        c.putStr(x + 41, h - 3, "SH+SPACE all off", theme.text_dim, theme.bg);
+    }
 }
 
-fn onOff(b: bool) []const u8 {
-    return if (b) "ON" else "--";
+/// The ruler: the sample's whole length as one line of characters, with
+/// the loop span doubled, the sustain span heavy, and the frame number
+/// of whichever marker the cursor is on written underneath. It is the
+/// waveform's geometry in the TEXT layer — the half a PNG cannot show
+/// and --dump-screen can.
+fn drawRuler(c: *TextCanvas, st: *const hud.State, smp: *const itf.Sample, lay: WaveLayout) void {
+    var buf: [64]u8 = undefined;
+    const h = c.h;
+    const y = rulerY(h);
+    const box = lay.over;
+    const len = smpedit.frames(smp);
+    c.putRepeat(box.x, y, box.w, 0x2500, theme.sep, theme.bg); // ─
+    const cur = smpedit.slotOf(st.smp_ed.cur.idx).f;
+    const focused = st.ins_focus == .editor;
+
+    // sustain first: the loop is the louder mark and wins a shared column
+    if (smp.flags.sustain and smp.sus_end > smp.sus_begin) {
+        const a = frameCol(box, len, smp.sus_begin);
+        const b = frameCol(box, len, smp.sus_end);
+        c.putRepeat(a, y, b - a + 1, 0x2501, theme.accent, theme.bg); // ━
+        c.put(a, y, 'S', markColor(focused and cur == .sus_begin, false), theme.bg);
+        c.put(b, y, 'S', markColor(focused and cur == .sus_end, false), theme.bg);
+    }
+    if (smp.flags.loop and smp.loop_end > smp.loop_begin) {
+        const a = frameCol(box, len, smp.loop_begin);
+        const b = frameCol(box, len, smp.loop_end);
+        c.putRepeat(a, y, b - a + 1, 0x2550, theme.accent_pink, theme.bg); // ═
+        c.put(a, y, 'L', markColor(focused and cur == .loop_begin, true), theme.bg);
+        c.put(b, y, 'L', markColor(focused and cur == .loop_end, true), theme.bg);
+    }
+
+    // the scale line: the ends always, the FOCUSED marker's own frame
+    // number under it (one number, where you are looking)
+    const sy = y + 1;
+    if (sy >= h - 4) return;
+    c.putStr(box.x, sy, "0", theme.text_dim, theme.bg);
+    const end_s = std.fmt.bufPrint(&buf, "{d}", .{len}) catch "";
+    if (end_s.len < box.w)
+        c.putStr(box.x + box.w - end_s.len, sy, end_s, theme.text_dim, theme.bg);
+    if (focused) {
+        const v: ?u32 = switch (cur) {
+            .loop_begin => smp.loop_begin,
+            .loop_end => smp.loop_end,
+            .sus_begin => smp.sus_begin,
+            .sus_end => smp.sus_end,
+            else => null,
+        };
+        if (v) |fr| {
+            const s = std.fmt.bufPrint(&buf, "{d}", .{fr}) catch "";
+            const col = frameCol(box, len, fr);
+            const sx = @min(col -| (s.len / 2), box.x + box.w - s.len);
+            c.putStr(@max(sx, box.x), sy, s, theme.accent_pink, theme.bg);
+        }
+    }
+    if (lay.splice) |sp| {
+        const lbl: []const u8 = if (lay.sus) "SUS SPLICE" else "LOOP SPLICE";
+        if (lbl.len <= sp.w)
+            c.putStr(sp.x + (sp.w - lbl.len) / 2, sy, lbl, theme.text_dim, theme.bg);
+        c.putRepeat(sp.x, y, sp.w, 0x2500, theme.sep, theme.bg);
+        c.put(sp.x + sp.w / 2, y, 0x253C, theme.accent_hot, theme.bg); // ┼
+    }
+}
+
+fn markColor(focused: bool, loop: bool) Rgb {
+    if (focused) return theme.text_bright;
+    return if (loop) theme.accent_pink else theme.accent;
+}
+
+/// Where a sample field draws, relative to the detail pane's left edge.
+/// One table drives the pixels and the cursor, as on the SID side.
+fn smpRectOf(f: smpedit.Field) Rect {
+    return switch (f) {
+        .name => .{ .dx = 0, .row = 0, .w = 25 },
+
+        .c5speed => .{ .dx = 3, .row = 1, .w = 6 },
+        .vol => .{ .dx = 18, .row = 1, .w = 2 },
+        .global_vol => .{ .dx = 27, .row = 1, .w = 2 },
+        .pan_on => .{ .dx = 35, .row = 1, .w = 2 },
+        .pan => .{ .dx = 38, .row = 1, .w = 2 },
+
+        .loop_mode => .{ .dx = 6, .row = 2, .w = 8 },
+        .loop_begin => .{ .dx = 16, .row = 2, .w = 8 },
+        .loop_end => .{ .dx = 27, .row = 2, .w = 8 },
+
+        .sus_mode => .{ .dx = 6, .row = 3, .w = 8 },
+        .sus_begin => .{ .dx = 16, .row = 3, .w = 8 },
+        .sus_end => .{ .dx = 27, .row = 3, .w = 8 },
+
+        .vib_type => .{ .dx = 6, .row = 4, .w = 8 },
+        .vib_depth => .{ .dx = 22, .row = 4, .w = 2 },
+        .vib_speed => .{ .dx = 32, .row = 4, .w = 2 },
+        .vib_sweep => .{ .dx = 42, .row = 4, .w = 3 },
+    };
+}
+
+/// One sample field: right-aligned value in its rect, pink block when
+/// focused (the pattern editor's cursor, everywhere it goes).
+fn sfield(
+    c: *TextCanvas,
+    st: *const hud.State,
+    f: smpedit.Field,
+    smp: *const itf.Sample,
+    buf: []u8,
+) void {
+    const r = smpRectOf(f);
+    const x = DETAIL_X + r.dx;
+    const y = smpRowY(c.h, r.row);
+    const v = smpedit.value(smp, f);
+    const text: []const u8 = switch (f) {
+        .name => smp.name,
+        .pan_on => if (v == 1) "ON" else "--",
+        .loop_mode, .sus_mode => switch (v) {
+            0 => "OFF",
+            1 => "FORWARD",
+            else => "PINGPONG",
+        },
+        .vib_type => switch (v) {
+            0 => "SINE",
+            1 => "RAMPDOWN",
+            2 => "SQUARE",
+            else => "RANDOM",
+        },
+        else => std.fmt.bufPrint(buf, "{d}", .{v}) catch "?",
+    };
+    const active = st.ins_focus == .editor and
+        smpedit.slotOf(st.smp_ed.cur.idx).f == f;
+    const fg = if (active) theme.bg else smpFieldColor(f, v, smp);
+    const bg = if (active) theme.accent_pink else theme.bg;
+    const n = @min(text.len, r.w);
+    c.putRepeat(x, y, r.w, ' ', fg, bg);
+    // numbers sit right in their box (a column of frame counts must line
+    // up); text and switches read from the left
+    const left = switch (f) {
+        .name, .pan_on, .loop_mode, .sus_mode, .vib_type => true,
+        else => false,
+    };
+    c.putStr(if (left) x else x + r.w - n, y, text[0..n], fg, bg);
+    if (active and f == .name and st.smp_ed.name_len < r.w)
+        c.put(x + st.smp_ed.name_len, y, 0x2588, theme.bg, theme.accent_pink); // █
+}
+
+/// A value that is DOING something reads bright; one that is only stored
+/// recedes — the loop points of a disarmed loop, a pan that is switched
+/// off, a vibrato with no depth.
+fn smpFieldColor(f: smpedit.Field, v: u32, smp: *const itf.Sample) Rgb {
+    return switch (f) {
+        .name => theme.text_bright,
+        .pan_on => if (v == 1) theme.note_col else theme.text_dim,
+        .pan => if (smp.default_pan & 0x80 != 0) theme.vol_col else theme.text_dim,
+        .loop_mode, .sus_mode => if (v != 0) theme.note_col else theme.text_dim,
+        .loop_begin, .loop_end => if (smp.flags.loop) theme.accent_pink else theme.text_dim,
+        .sus_begin, .sus_end => if (smp.flags.sustain) theme.accent else theme.text_dim,
+        .vib_type, .vib_speed, .vib_sweep => if (smp.vib_depth != 0) theme.vol_col else theme.text_dim,
+        .vib_depth => if (v != 0) theme.vol_col else theme.text_dim,
+        else => theme.text,
+    };
+}
+
+// ------------------------------------------------------- waveform pixels
+//
+// The neon half. Nothing here is decoration: the shaded spans ARE the
+// loop and sustain windows, the bright columns ARE the marker frames,
+// and the inset IS the junction the mixer will play — end-1 on the left
+// of the seam, begin on its right, so a click you can hear is a step you
+// can see.
+
+pub fn drawPixels(f: *movy.Frame, st: *const hud.State) void {
+    if (st.page() != .instruments) return;
+    const smp = st.smpSel() orelse return;
+    const cw: usize = @intCast(f.w);
+    const ch: usize = @intCast(@divTrunc(f.h, 2));
+    const lay = waveLayout(st, cw, ch) orelse return;
+    if (smpedit.frames(smp) == 0) return;
+    const cur = smpedit.slotOf(st.smp_ed.cur.idx).f;
+    const focused = st.ins_focus == .editor;
+    drawOverview(f, smp, lay.over, if (focused) cur else null);
+    if (lay.splice) |sp| drawSplice(f, smp, sp, lay.sus);
+}
+
+/// The whole sample at a glance: a slot, the loop and sustain spans
+/// washed into it, the peak envelope, and the marker columns.
+fn drawOverview(f: *movy.Frame, smp: *const itf.Sample, box: Box, cur: ?smpedit.Field) void {
+    const len = smpedit.frames(smp);
+    const px: i32 = @intCast(box.x);
+    const py: i32 = @intCast(box.y * 2);
+    const pw: i32 = @intCast(box.w);
+    const ph: i32 = @intCast(box.h * 2);
+    f.rect(px, py, pw, ph, theme.WAVE_SLOT);
+
+    // the windows, behind the wave
+    if (smp.flags.sustain and smp.sus_end > smp.sus_begin)
+        shadeSpan(f, box, len, smp.sus_begin, smp.sus_end, theme.WAVE_SUS_BG);
+    if (smp.flags.loop and smp.loop_end > smp.loop_begin)
+        shadeSpan(f, box, len, smp.loop_begin, smp.loop_end, theme.WAVE_LOOP_BG);
+
+    const mid = py + @divTrunc(ph, 2);
+    f.hline(px, mid, pw, theme.WAVE_BASE);
+
+    const half: f32 = @floatFromInt(@max(@divTrunc(ph, 2) - 1, 1));
+    var i: i32 = 0;
+    while (i < pw) : (i += 1) {
+        const a: u32 = @intCast(@divTrunc(@as(u64, @intCast(i)) * len, @as(u64, @intCast(pw))));
+        const b: u32 = @intCast(@divTrunc(@as(u64, @intCast(i + 1)) * len, @as(u64, @intCast(pw))));
+        const p = smpedit.peak(smp, a, b);
+        const hpx: i32 = @intFromFloat(@round(p * half));
+        const col = theme.WAVE_BODY.lerp(theme.WAVE_TIP, p);
+        if (hpx <= 0) {
+            f.px(px + i, mid, col);
+            continue;
+        }
+        f.vline(px + i, mid - hpx, hpx * 2 + 1, col);
+        f.gvline(px + i, mid - hpx, hpx * 2 + 1, col.scale(0.05 + 0.10 * p));
+    }
+
+    if (smp.flags.sustain and smp.sus_end > smp.sus_begin) {
+        marker(f, box, len, smp.sus_begin, theme.WAVE_MARK_SUS, cur == .sus_begin);
+        marker(f, box, len, smp.sus_end, theme.WAVE_MARK_SUS, cur == .sus_end);
+    }
+    if (smp.flags.loop and smp.loop_end > smp.loop_begin) {
+        marker(f, box, len, smp.loop_begin, theme.WAVE_MARK, cur == .loop_begin);
+        marker(f, box, len, smp.loop_end, theme.WAVE_MARK, cur == .loop_end);
+    }
+}
+
+fn shadeSpan(f: *movy.Frame, box: Box, len: u32, a: u32, b: u32, c: theme.V3) void {
+    const x0 = frameCol(box, len, a);
+    const x1 = frameCol(box, len, b);
+    f.rect(
+        @intCast(x0),
+        @intCast(box.y * 2),
+        @intCast(x1 - x0 + 1),
+        @intCast(box.h * 2),
+        c,
+    );
+}
+
+fn marker(f: *movy.Frame, box: Box, len: u32, frame: u32, c: theme.V3, hot: bool) void {
+    const x: i32 = @intCast(frameCol(box, len, frame));
+    const y: i32 = @intCast(box.y * 2);
+    const h: i32 = @intCast(box.h * 2);
+    const col = if (hot) theme.WAVE_SEAM else c;
+    f.vline(x, y, h, col);
+    f.gvline(x, y, h, col.scale(if (hot) 0.30 else 0.12));
+}
+
+/// The junction, magnified: the last frames before the loop's END on the
+/// left of the seam, the first frames after its BEGIN on the right. That
+/// pair IS what the mixer splices together every time round, so a step
+/// across the seam is the click, drawn.
+///
+/// Traced min-to-max per column and joined to its neighbour, the way a
+/// sampler draws a zoom — isolated dots at this scale read as noise, and
+/// the whole point is to see one continuous line, or the break in it.
+fn drawSplice(f: *movy.Frame, smp: *const itf.Sample, box: Box, sus: bool) void {
+    const b = if (sus) smp.sus_begin else smp.loop_begin;
+    const e = if (sus) smp.sus_end else smp.loop_end;
+    const px: i32 = @intCast(box.x);
+    const py: i32 = @intCast(box.y * 2);
+    const pw: i32 = @intCast(box.w);
+    const ph: i32 = @intCast(box.h * 2);
+    f.rect(px, py, pw, ph, theme.WAVE_SLOT);
+    const mid = py + @divTrunc(ph, 2);
+    f.hline(px, mid, pw, theme.WAVE_BASE);
+
+    const half_w = @max(@divTrunc(pw, 2), 1);
+    const len = smpedit.frames(smp);
+    var prev: ?[2]i32 = null;
+    var i: i32 = 0;
+    while (i < pw) : (i += 1) {
+        // left of the seam ends ON the loop's last frame, right of it
+        // starts on its first — the two the mixer actually joins
+        const side_w = if (i < half_w) half_w else pw - half_w;
+        const j: i64 = if (i < half_w) i else i - half_w;
+        const base: i64 = if (i < half_w) @as(i64, e) - SPLICE_FRAMES else @as(i64, b);
+        const f0 = base + @divTrunc(j * SPLICE_FRAMES, side_w);
+        const f1 = base + @divTrunc((j + 1) * SPLICE_FRAMES, side_w);
+        const cell = spliceColumn(smp, f0, @max(f1, f0 + 1), len, mid, ph);
+        if (cell) |c| {
+            var top = c[0];
+            var bot = c[1];
+            if (prev) |p| { // join to the neighbour: one line, not dots
+                top = @min(top, @divTrunc(p[0] + c[0], 2));
+                bot = @max(bot, @divTrunc(p[1] + c[1], 2));
+            }
+            const amp = @as(f32, @floatFromInt(@max(mid - top, bot - mid))) /
+                @as(f32, @floatFromInt(@max(@divTrunc(ph, 2), 1)));
+            const col = theme.WAVE_BODY.lerp(theme.WAVE_TIP, amp);
+            f.vline(px + i, top, bot - top + 1, col);
+            f.gvline(px + i, top, bot - top + 1, col.scale(0.08));
+            prev = c;
+        } else prev = null;
+    }
+    f.vline(px + half_w, py, ph, theme.WAVE_SEAM);
+    f.gvline(px + half_w, py, ph, theme.WAVE_SEAM.scale(0.22));
+}
+
+/// One splice column as {top, bottom} pixel rows (min/max of its frames
+/// around the zero line), or null when the window falls outside the PCM.
+fn spliceColumn(
+    smp: *const itf.Sample,
+    f0: i64,
+    f1: i64,
+    len: u32,
+    mid: i32,
+    ph: i32,
+) ?[2]i32 {
+    const nch: usize = if (smp.channels == 2) 2 else 1;
+    const half: f32 = @floatFromInt(@max(@divTrunc(ph, 2) - 1, 1));
+    var lo: f32 = 1e9;
+    var hi: f32 = -1e9;
+    var p = @max(f0, 0);
+    while (p < f1 and p < len) : (p += 1) {
+        const s: f32 = @as(f32, @floatFromInt(smp.data[@as(usize, @intCast(p)) * nch])) / 32768.0;
+        lo = @min(lo, s);
+        hi = @max(hi, s);
+    }
+    if (hi < lo) return null;
+    const top = mid - @as(i32, @intFromFloat(@round(hi * half)));
+    const bot = mid - @as(i32, @intFromFloat(@round(lo * half)));
+    return .{ @min(top, bot), @max(top, bot) };
 }
 
 // ------------------------------------------------------------ SWI detail

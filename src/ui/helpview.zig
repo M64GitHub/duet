@@ -75,7 +75,7 @@ pub fn draw(c: *TextCanvas, st: *const hud.State, km: *const kb.Keymap) void {
         1 => drawProject(c, km, lx, lw, top),
         2 => drawSong(c, lx, top),
         3 => drawPattern(c, km, lx, lw, rx, top),
-        4 => drawInstruments(c, km, lx, lw, top),
+        4 => drawInstruments(c, km, lx, lw, rx, top),
         5 => drawVolfx(c, lx, top),
         else => drawViz(c, lx, top),
     }
@@ -219,44 +219,82 @@ fn drawSong(c: *TextCanvas, lx: usize, top: usize) void {
     c.putStr(lx, y, "order editing lands with the editor", theme.text_dim, theme.bg);
 }
 
-fn drawInstruments(c: *TextCanvas, km: *const kb.Keymap, lx: usize, lw: usize, top: usize) void {
+fn drawInstruments(
+    c: *TextCanvas,
+    km: *const kb.Keymap,
+    lx: usize,
+    lw: usize,
+    rx: usize,
+    top: usize,
+) void {
     var y = top;
-    sec(c, lx, y, "THE RACK  (the piano owns the letters here)");
+    sec(c, lx, y, "THE RACK  (letters are the piano)");
     y += 1;
-    fixed(c, lx, y, "UP/DOWN", "select (I## P## S## W##)");
+    fixed(c, lx, y, "UP/DOWN", "select I## P## S## W##");
     y += 1;
-    fixed(c, lx, y, "ZSXDCV..", "jam the selection - lower octave row");
+    fixed(c, lx, y, "ZSXDCV..", "jam it - lower octave");
     y += 1;
-    fixed(c, lx, y, "Q2W3ER..", "... upper octave row");
+    fixed(c, lx, y, "Q2W3ER..", "... upper octave");
     y += 1;
     for ([_]kb.Action{ .octave_down, .octave_up }) |a| {
-        kv(c, lx, y, lw + 20, km, a);
+        kv(c, lx, y, lw, km, a);
         y += 1;
     }
-    fixed(c, lx, y, "SH+SPACE", "all notes off (kitty terminals report it)");
+    fixed(c, lx, y, "SH+SPACE", "all notes off");
     y += 1;
-    fixed(c, lx, y, "^D", "COPY the highlighted instrument");
+    fixed(c, lx, y, "^D", "COPY the highlighted");
     y += 1;
-    fixed(c, lx, y, "BKSP", "DELETE it - press twice, SD cells renumber");
+    fixed(c, lx, y, "BKSP", "DELETE it (press twice)");
     y += 1;
-    fixed(c, lx, y, "END", "the [LOAD] [NEW] row - LT/RT, ENTER");
+    fixed(c, lx, y, "END", "the [LOAD] [NEW] row");
     y += 2;
-    sec(c, lx, y, "THE SWI EDITOR  (S## / W##: RIGHT or ENTER enters)");
+    sec(c, lx, y, "THE SAMPLE EDITOR  (P##)");
     y += 1;
-    fixed(c, lx, y, "arrows", "walk the parameters, then the 3 tables");
+    fixed(c, lx, y, "arrows", "name/tuning/loop/vib");
     y += 1;
-    fixed(c, lx, y, "0-9 A-F", "type; ENTER toggles a switch / adds a row");
+    fixed(c, lx, y, "digits", "type; ENTER switches");
     y += 1;
-    fixed(c, lx, y, "SH+arrow", "nudge the value under the cursor");
+    fixed(c, lx, y, "z", "snap a zero crossing");
     y += 1;
-    fixed(c, lx, y, "BKSP", "delete the row (a character, in the NAME)");
+    fixed(c, lx, y, "SH+arrow", "nudge (C5: a semitone)");
     y += 1;
-    fixed(c, lx, y, "g", "mark this row as the gate-off (release) entry");
+    c.putStr(lx, y, "a sample lives in the .it -", theme.text_dim, theme.bg);
     y += 1;
-    fixed(c, lx, y, "SPACE", "test note; ESC hands the rack back");
+    c.putStr(lx, y, "the PROJECT save writes it", theme.text_dim, theme.bg);
+
+    // right column: the SID half, then what both editors share
+    y = top;
+    sec(c, rx, y, "THE SWI EDITOR (S## W##)");
+    y += 1;
+    fixed(c, rx, y, "arrows", "params, then tables");
+    y += 1;
+    fixed(c, rx, y, "0-9 A-F", "type hex");
+    y += 1;
+    fixed(c, rx, y, "ENTER", "toggle / add a row");
+    y += 1;
+    fixed(c, rx, y, "SH+arrow", "nudge the value");
+    y += 1;
+    fixed(c, rx, y, "BKSP", "delete the row");
+    y += 1;
+    fixed(c, rx, y, "g", "gate-off marker");
     y += 1;
     const save = km.labelAll(.project_save);
-    fixed(c, lx, y, if (save.len > 0) save else "F10", "writes THIS instrument's .swi");
+    fixed(c, rx, y, if (save.len > 0) save else "F10", "write the .swi");
+    y += 2;
+    sec(c, rx, y, "BOTH EDITORS");
+    y += 1;
+    fixed(c, rx, y, "RIGHT", "or ENTER: step in");
+    y += 1;
+    fixed(c, rx, y, "ESC", "hand the rack back");
+    y += 1;
+    fixed(c, rx, y, "LEFT", "... off the 1st field");
+    y += 1;
+    fixed(c, rx, y, "SPACE", "test note");
+    y += 1;
+    fixed(c, rx, y, "[ ]", "its octave");
+    y += 1;
+    c.putStr(rx, y + 1, "the line under the fields", theme.text_dim, theme.bg);
+    c.putStr(rx, y + 2, "reads the value back to you", theme.text_dim, theme.bg);
 }
 
 fn drawProject(c: *TextCanvas, km: *const kb.Keymap, lx: usize, lw: usize, top: usize) void {

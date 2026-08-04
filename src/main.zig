@@ -53,6 +53,7 @@ const filedialog = @import("ui/filedialog.zig");
 const widgets = @import("ui/widgets.zig");
 const patedit = @import("ui/patedit.zig");
 const swiedit = @import("ui/swiedit.zig");
+const smpedit = @import("ui/smpedit.zig");
 
 const MIN_COLS: usize = 80;
 const MIN_ROWS: usize = 24;
@@ -264,6 +265,7 @@ pub fn main() !void {
     var start_open = false; // --page open: boot with the file dialog up
     var start_len = false; // --page ptnlen: the pattern-length popup up
     var start_swi = false; // --page swi: the instruments page, EDITOR focused
+    var start_smp = false; // --page smp: ... with the SAMPLE editor focused
     var grid: hud.Grid = .it; // --view: which pattern grid to start on
     var view_set = false; // explicit --view wins over the co-play default
     var keys_path_arg: ?[]const u8 = null; // --keys <layout.zon>
@@ -398,7 +400,7 @@ pub fn main() !void {
             grid = .swm; // alias for --view swm
             view_set = true;
         } else if (std.mem.eql(u8, a, "--page")) {
-            if (i + 1 >= args.len) return usageError("--page <pattern|ins|swi|proj|song|volfx|viz|help>");
+            if (i + 1 >= args.len) return usageError("--page <pattern|ins|swi|smp|proj|song|volfx|viz|help>");
             const pg = args[i + 1];
             start_page = if (std.mem.eql(u8, pg, "ins"))
                 .instruments
@@ -424,6 +426,9 @@ pub fn main() !void {
                 break :blk .pattern;
             } else if (std.mem.eql(u8, pg, "swi")) blk: {
                 start_swi = true; // the instruments page with the EDITOR focused
+                break :blk .instruments;
+            } else if (std.mem.eql(u8, pg, "smp")) blk: {
+                start_smp = true; // ... the SAMPLE editor's half of it
                 break :blk .instruments;
             } else .pattern;
             i += 1;
@@ -737,7 +742,7 @@ pub fn main() !void {
                 try dumpSwi(inst, fname);
             }
         },
-        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, if (wavs_pending) wav_files.items else &.{}, start_page, start_viz, start_bars, sid_channels, sid_chan_count, sid_model orelse .mos8580, grid, start_help, start_open, start_len, start_swi, &km),
+        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, if (wavs_pending) wav_files.items else &.{}, start_page, start_viz, start_bars, sid_channels, sid_chan_count, sid_model orelse .mos8580, grid, start_help, start_open, start_len, start_swi, start_smp, &km),
         .sid_test => |maybe_wav| try runSidTest(allocator, maybe_wav, sid_model orelse .mos6581),
         .swi_test => |maybe_wav| try runSwiTest(allocator, maybe_wav, &swi_pool, sid_model orelse .mos8580),
         .render => {
@@ -797,7 +802,7 @@ pub fn main() !void {
             // imports into a CLI-loaded module happened before the mode
             // switch — the in-memory song differs from its file now
             if (wav_files.items.len > 0 and !wavs_pending) sess.dirty = true;
-            try runTerminal(allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_swi);
+            try runTerminal(allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_swi, start_smp);
         },
     }
 }
@@ -1260,7 +1265,7 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\
         \\interactive:
         \\  --play               start playback on launch (a tracker loads stopped)
-        \\  --page <p>           start screen: pattern|ins|swi|proj|song|volfx|viz|help|logo
+        \\  --page <p>           start screen: pattern|ins|swi|smp|proj|song|volfx|viz|help|logo
         \\  --view <g>           co-play pattern grid: it|unity|poly|swm ('v' cycles)
         \\  --viz <m>            visualizer mode, implies --page viz:
         \\                       vu|spectrum|duo|scope|copper|plasma
@@ -1343,6 +1348,36 @@ fn runShot(
             vizview.drawPixels(frame, &st, vs);
             frame.composite();
         }
+    } else if (page == .instruments) {
+        // headless WAVEFORM verification: a synthesized sample with a
+        // real loop and sustain window, the cursor parked on LOOP END so
+        // the splice inset is up. The neon half of the sample editor is
+        // PNG-checkable the way the visualizers are (its text half rides
+        // --dump-screen --page smp).
+        const mod = try itf.Module.createEmpty(allocator, "shot");
+        defer mod.deinit();
+        const pcm = try allocator.alloc(i16, 24000);
+        defer allocator.free(pcm);
+        synthShotSample(pcm);
+        _ = try mod.appendSample("waveform", "shot.wav", 16000, 1, pcm);
+        const smp = &mod.samples[0];
+        smp.flags.loop = true;
+        smp.loop_begin = 9000;
+        smp.loop_end = 17000;
+        smp.flags.sustain = true;
+        smp.sus_begin = 2500;
+        smp.sus_end = 6000;
+        st.module = mod;
+        selectFirstSample(&st);
+        st.smp_ed.cur.idx = smpedit.indexOf(.loop_end);
+        var i: u32 = 0;
+        while (i < frames) : (i += 1) {
+            st.frame_no = i;
+            frame.beginFrame();
+            hud.drawPixels(frame, &st);
+            insview.drawPixels(frame, &st);
+            frame.composite();
+        }
     } else {
         // scripted playback: cursor trail + beat thumps + note flashes,
         // so the 'g' pulse layer is PNG-verifiable headless too
@@ -1363,6 +1398,21 @@ fn runShot(
     }
     try frame.savePng(allocator, path.ptr, 6);
     std.debug.print("saved {s}\n", .{path});
+}
+
+/// A sample worth drawing: a struck tone that blooms and decays into a
+/// steady tail, so the peak envelope has shape at both ends of the
+/// waveform box. Deterministic — the PNG is an anchor.
+fn synthShotSample(out: []i16) void {
+    const n: f32 = @floatFromInt(out.len);
+    for (out, 0..) |*s, i| {
+        const fi: f32 = @floatFromInt(i);
+        const t = fi / n;
+        const env = if (t < 0.10) t / 0.10 else 0.30 + 0.70 * @exp(-(t - 0.10) * 5.0);
+        const ph = fi * 0.06;
+        const v = env * (@sin(ph) * 0.70 + @sin(ph * 2.01) * 0.30);
+        s.* = @intFromFloat(std.math.clamp(v, -1.0, 1.0) * 30000.0);
+    }
 }
 
 /// Deterministic demo feed for --shot on the visualizer page: bass with
@@ -1434,6 +1484,7 @@ fn runDumpScreen(
     open_dlg: bool,
     len_popup: bool,
     swi_edit: bool,
+    smp_edit: bool,
     km: *const keymap.Keymap,
 ) !void {
     var canvas = try canvas_mod.TextCanvas.init(allocator, 120, 40);
@@ -1493,6 +1544,7 @@ fn runDumpScreen(
         st.ins_focus = .editor; // --page swi: the cursor starts INSIDE
         swiedit.refocus(&st.swi_ed, st.swiSel().?);
     }
+    if (smp_edit) selectFirstSample(&st); // --page smp: ... the sample's
     st.noteInsSelection(); // seed the LAST chip for headless dumps
     syncPattern(&st);
 
@@ -1984,14 +2036,20 @@ fn insNav(
     // down to a button row could only ever copy the LAST one) — two
     // keys the rack's piano does not want
     if (k.type == .CtrlChar and k.sequence.len == 1 and k.sequence[0] == 'd') {
-        swiAddInstrument(allocator, sess, st, engine, rig, sid_ok, audio_ok, st.ins_sel);
+        if (st.smpSelIdx() != null)
+            smpDuplicate(allocator, sess, st, engine, rig, sid_ok, audio_ok)
+        else
+            swiAddInstrument(allocator, sess, st, engine, rig, sid_ok, audio_ok, st.ins_sel);
         return true;
     }
     if (k.type == .Backspace) {
         if (st.ins_sel >= total) return true; // the button row owns no instrument
         if (st.frame_no < st.confirm_del_until) {
             st.confirm_del_until = 0;
-            swiDeleteInstrument(allocator, sess, st, engine, rig, sid_ok, audio_ok);
+            if (st.smpSelIdx() != null)
+                smpDelete(allocator, sess, st, engine, rig, sid_ok, audio_ok)
+            else
+                swiDeleteInstrument(allocator, sess, st, engine, rig, sid_ok, audio_ok);
         } else {
             st.confirm_del_until = st.frame_no + hud.CONFIRM_FRAMES;
             var nbuf: [40]u8 = undefined;
@@ -2002,15 +2060,23 @@ fn insNav(
         }
         return true;
     }
-    // ... and every SID instrument opens the EDITOR to its right
-    // (session 15). No mode: the cursor moves there, the piano stays
-    // behind on the rack.
-    if ((k.type == .Right or k.type == .Enter) and st.swiSel() != null) {
-        st.ins_focus = .editor;
-        st.swi_ed.cur = .{};
-        st.swi_ed.scroll = 0;
-        swiedit.refocus(&st.swi_ed, st.swiSel().?);
-        return true;
+    // ... and every editable entry opens ITS editor to the right
+    // (session 15 for S##/W##, session 16 for P##). No mode: the cursor
+    // moves there, the piano stays behind on the rack.
+    if (k.type == .Right or k.type == .Enter) {
+        if (st.swiSel()) |inst| {
+            st.ins_focus = .editor;
+            st.swi_ed.cur = .{};
+            st.swi_ed.scroll = 0;
+            swiedit.refocus(&st.swi_ed, inst);
+            return true;
+        }
+        if (st.smpSel()) |smp| {
+            st.ins_focus = .editor;
+            st.smp_ed.cur = .{};
+            smpedit.refocus(&st.smp_ed, smp);
+            return true;
+        }
     }
     switch (k.type) {
         .Up => st.ins_sel = if (st.ins_sel > 0) st.ins_sel - 1 else 0,
@@ -2120,8 +2186,18 @@ fn swiTestNote(st: *hud.State, rig: *swrig.SidRig, jam_hold: *[96]u64) void {
 /// report Shift+SPACE as its own key; a legacy one physically cannot
 /// (both are a single 0x20 byte), which is why the test note also
 /// gates off on its own after TEST_NOTE_FRAMES.
-fn swiKillNotes(st: *hud.State, rig: *swrig.SidRig, jam_hold: *[96]u64) void {
+///
+/// It kills BOTH engines: the same key over a sample has to stop a
+/// looping PCM note, which rings just as forever as a table that never
+/// gates off (session 16 — the SID half alone was only half a kill).
+fn insKillNotes(
+    st: *hud.State,
+    rig: *swrig.SidRig,
+    player_inst: ?*pl.Player,
+    jam_hold: *[96]u64,
+) void {
     rig.jam.pushAllOff();
+    if (player_inst) |p| p.jamPush(false, pl.JAM_OFF_ALL, 0);
     @memset(jam_hold, 0);
     st.setStatus("notes off");
 }
@@ -2396,13 +2472,14 @@ fn swiEditChar(
     sess: *Session,
     st: *hud.State,
     rig: *swrig.SidRig,
+    player_inst: ?*pl.Player,
     jam_hold: *[96]u64,
     ch: u8,
     shift: bool,
 ) bool {
     const slot = swiTarget(sess, st) orelse return false;
     if (ch == ' ' and shift) {
-        swiKillNotes(st, rig, jam_hold);
+        insKillNotes(st, rig, player_inst, jam_hold);
         return true;
     }
     if (swiAct(sess, st, swiedit.key(&st.swi_ed, slot, ch))) return true;
@@ -2420,10 +2497,9 @@ fn swiEditChar(
 /// The editor's non-printable keys. ESC (and LEFT off the first field)
 /// hand focus back to the rack.
 fn swiEditNav(sess: *Session, st: *hud.State, k: anytype) bool {
-    const slot = swiTarget(sess, st) orelse {
-        st.ins_focus = .rack; // the instrument went away under us
-        return false;
-    };
+    // not ours: the sample editor gets its turn, and the per-frame clamp
+    // hands the rack back if NEITHER owns the selection
+    const slot = swiTarget(sess, st) orelse return false;
     switch (k.type) {
         .Escape => st.ins_focus = .rack,
         .Left => {
@@ -2451,6 +2527,295 @@ fn swiEditNav(sess: *Session, st: *hud.State, k: anytype) bool {
         else => return false,
     }
     return true;
+}
+
+/// `--page smp`: put the rack cursor on the first PCM sample and step
+/// into it, the way `--page swi` lands inside an instrument — so the
+/// sample editor has a headless dump of its own.
+fn selectFirstSample(st: *hud.State) void {
+    if (st.itSmpCount() == 0) return;
+    st.ins_sel = st.itInsCount();
+    st.ins_focus = .editor;
+    st.smp_ed = .{};
+    smpedit.refocus(&st.smp_ed, st.smpSel().?);
+    st.noteInsSelection();
+}
+
+// --------------------------------------------- THE SAMPLE EDITOR (M11)
+//
+// The SWI bridge's twin, over PCM. The rack names a sample; the cursor
+// steps INTO it with the same key, wears the same pink block and reads
+// the same kind of sentence underneath. Only the payload differs: an
+// .swi is a byte array that points at itself, a sample is a struct of
+// scalars beside a block of PCM this editor never touches.
+//
+// LIVE EDITING IS SAFE BY CONSTRUCTION HERE TOO, and for the same shape
+// of reason: every write is ONE aligned scalar store (smpedit.store), so
+// the audio thread reads the old value or the new one; and the only pair
+// that has to agree — a loop's two ends — is checked at the READ end, in
+// Player.loopOk, which refuses any window that is not inside the PCM. So
+// a loop can be dragged while the note playing it is still ringing,
+// which is the entire reason to edit a loop by ear.
+
+/// The mutable sample the rack cursor names (P##).
+fn smpTarget(sess: *Session, st: *const hud.State) ?*itf.Sample {
+    const i = st.smpSelIdx() orelse return null;
+    const m = sess.module orelse return null;
+    if (i >= m.samples.len) return null;
+    return &m.samples[i];
+}
+
+/// Publish one editor write into the live sample. A sample's home is the
+/// .it module, so every edit here dirties the SESSION — there is no
+/// per-sample file to save and no per-sample flag to carry (m64's call:
+/// ^S keeps meaning "save the project").
+fn smpApply(sess: *Session, st: *hud.State, patch: smpedit.Patch) void {
+    const smp = smpTarget(sess, st) orelse return;
+    switch (patch) {
+        .set => |s| for (s.items[0..s.n]) |it| smpedit.store(smp, it.f, it.v),
+        .name => |n| {
+            // the name is a slice into the module's own arena, so a
+            // longer one needs new bytes. The arena outlives every
+            // reader and is freed with the module; 25 bytes a keystroke
+            // is nothing, and nothing in the mixer reads a name.
+            const m = sess.module orelse return;
+            const buf = m.arena.allocator().dupe(u8, n.buf[0..n.len]) catch return;
+            smp.name = buf;
+        },
+    }
+    sess.dirty = true;
+    st.dirty = true;
+}
+
+fn smpAct(sess: *Session, st: *hud.State, act: smpedit.Action) bool {
+    switch (act) {
+        .write => |p| {
+            smpApply(sess, st, p);
+            return true;
+        },
+        .refuse => |why| {
+            st.setStatusImportant(why);
+            return true;
+        },
+        .pass => return false,
+    }
+}
+
+/// SPACE in the sample editor: play what you are shaping, at the jam
+/// octave. PCM jams on background voices, so unlike the SID side this
+/// works while the song plays — there is nothing to take away.
+fn smpTestNote(st: *hud.State, player_inst: ?*pl.Player, jam_hold: *[96]u64) void {
+    const p = player_inst orelse {
+        st.setStatus("no PCM engine in this session");
+        return;
+    };
+    const code = itJamIns(st) orelse return;
+    const swn = jamNoteVal(st.jam_octave, 0); // C of the jam octave
+    p.jamPush(true, itJamNote(swn), code);
+    jam_hold[swn] = st.frame_no + TEST_NOTE_FRAMES;
+}
+
+/// One printable key inside the sample editor.
+fn smpEditChar(
+    sess: *Session,
+    st: *hud.State,
+    rig: *swrig.SidRig,
+    player_inst: ?*pl.Player,
+    jam_hold: *[96]u64,
+    ch: u8,
+    shift: bool,
+) bool {
+    const smp = smpTarget(sess, st) orelse return false;
+    if (ch == ' ' and shift) {
+        insKillNotes(st, rig, player_inst, jam_hold);
+        return true;
+    }
+    if (smpAct(sess, st, smpedit.key(&st.smp_ed, smp, ch))) return true;
+    if (ch == ' ') {
+        smpTestNote(st, player_inst, jam_hold);
+        return true;
+    }
+    return false;
+}
+
+/// The sample editor's non-printable keys — the SWI editor's list, with
+/// BKSP dropping a DIGIT instead of a table row.
+fn smpEditNav(sess: *Session, st: *hud.State, k: anytype) bool {
+    const smp = smpTarget(sess, st) orelse return false;
+    switch (k.type) {
+        .Escape => st.ins_focus = .rack,
+        .Left => {
+            if (smpedit.atLeftEdge(&st.smp_ed))
+                st.ins_focus = .rack
+            else
+                smpedit.moveHoriz(&st.smp_ed, smp, -1);
+        },
+        .Right => smpedit.moveHoriz(&st.smp_ed, smp, 1),
+        .Up => smpedit.moveVert(&st.smp_ed, smp, -1),
+        .Down => smpedit.moveVert(&st.smp_ed, smp, 1),
+        .ShiftLeft => return smpAct(sess, st, smpedit.nudge(&st.smp_ed, smp, -1)),
+        .ShiftRight => return smpAct(sess, st, smpedit.nudge(&st.smp_ed, smp, 1)),
+        .ShiftUp => return smpAct(sess, st, smpedit.nudge(&st.smp_ed, smp, 16)),
+        .ShiftDown => return smpAct(sess, st, smpedit.nudge(&st.smp_ed, smp, -16)),
+        .Enter => return smpAct(sess, st, smpedit.command(&st.smp_ed, smp, .activate)),
+        .Backspace, .Delete => return smpAct(sess, st, smpedit.command(&st.smp_ed, smp, .backspace)),
+        .Home => {
+            st.smp_ed.cur = .{};
+            smpedit.refocus(&st.smp_ed, smp);
+        },
+        else => return false,
+    }
+    return true;
+}
+
+/// ^D on a P## entry: another slot with the same PCM and the same
+/// settings — the sample side of the rack's COPY. Loop points, tuning
+/// and volumes all come along; the two slots share nothing afterwards,
+/// so the copy is somewhere to try a different loop.
+///
+/// The sample list is a slice the audio thread's voices point INTO, so
+/// growing it runs the same device-stopped cycle every load uses.
+fn smpDuplicate(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    engine: *sid_eng.SidEngine,
+    rig: *swrig.SidRig,
+    sid_ok: bool,
+    audio_ok: *bool,
+) void {
+    var buf: [96]u8 = undefined;
+    const idx = st.smpSelIdx() orelse {
+        st.setStatus("COPY: select a sample (P##) or a SID instrument (S##)");
+        return;
+    };
+    const m = sess.module orelse return;
+    if (m.samples[idx].data.len == 0) {
+        st.setStatus("COPY: this slot carries no PCM");
+        return;
+    }
+
+    transportStop(rig, sess.player_inst, sess.sw_player);
+    if (audio_ok.*) audio.stop();
+    teardownGraph(allocator, sess, engine, rig, sid_ok);
+    const n = m.duplicateSample(idx) catch |err| blk: {
+        st.setStatusImportant(if (err == error.TooManySamples)
+            "COPY: 99 samples is IT's own ceiling"
+        else
+            "COPY: out of memory");
+        break :blk 0;
+    };
+    buildGraph(allocator, sess, engine, rig, sid_ok) catch {
+        teardownGraph(allocator, sess, engine, rig, sid_ok);
+    };
+    if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
+        audio_ok.* = false;
+    };
+    st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
+    if (n == 0) return;
+    sess.dirty = true;
+    st.dirty = true;
+    st.ins_sel = st.itInsCount() + n - 1;
+    st.noteInsSelection();
+    st.ins_focus = .editor;
+    st.smp_ed = .{};
+    smpedit.refocus(&st.smp_ed, &m.samples[n - 1]);
+    st.setStatus(std.fmt.bufPrint(&buf, "P{d:0>2} COPY of {s} - name it", .{
+        n, m.samples[idx].name,
+    }) catch "sample copied");
+}
+
+/// BACKSPACE on a P## entry (press twice — the rack's gate): remove the
+/// slot from the module.
+///
+/// THE RENUMBERING IS THE POINT, exactly as it was for S## instruments:
+/// the 1-based slot number IS what references store. In sample mode that
+/// is the ins byte of every PCM cell (SID columns are EXCLUDED — theirs
+/// names a .swi pool entry); in instrument mode it is every note map's
+/// sample field. Both move, and the receipt counts both.
+fn smpDelete(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    engine: *sid_eng.SidEngine,
+    rig: *swrig.SidRig,
+    sid_ok: bool,
+    audio_ok: *bool,
+) void {
+    var buf: [96]u8 = undefined;
+    const idx = st.smpSelIdx() orelse return;
+    const m = sess.module orelse return;
+
+    transportStop(rig, sess.player_inst, sess.sw_player);
+    if (audio_ok.*) audio.stop();
+    teardownGraph(allocator, sess, engine, rig, sid_ok);
+
+    var cleared: usize = 0;
+    var shifted: usize = 0;
+    const gone: u8 = @intCast(idx + 1);
+    if (!m.flags.instruments) {
+        for (m.patterns) |*pat| {
+            var r: usize = 0;
+            while (r < pat.rows) : (r += 1) {
+                var ch: usize = 0;
+                while (ch < itf.MAX_CHANNELS) : (ch += 1) {
+                    if (isSidChannel(sess, ch)) continue; // that ins byte is a .swi index
+                    const cell = &pat.cells[r * itf.MAX_CHANNELS + ch];
+                    if (cell.ins == 0) continue;
+                    if (cell.ins == gone) {
+                        cell.ins = 0;
+                        cleared += 1;
+                    } else if (cell.ins > gone) {
+                        cell.ins -= 1;
+                        shifted += 1;
+                    }
+                }
+            }
+        }
+    }
+    for (m.instruments) |*ins| {
+        for (&ins.note_map) |*e| {
+            if (e.sample == 0) continue;
+            if (e.sample == gone) {
+                e.sample = 0;
+                cleared += 1;
+            } else if (e.sample > gone) {
+                e.sample -= 1;
+                shifted += 1;
+            }
+        }
+    }
+    m.removeSample(idx) catch {};
+    sess.dirty = true;
+
+    buildGraph(allocator, sess, engine, rig, sid_ok) catch {
+        teardownGraph(allocator, sess, engine, rig, sid_ok);
+    };
+    if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
+        audio_ok.* = false;
+    };
+    st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
+    st.dirty = true;
+    st.ins_focus = .rack;
+    st.last_pcm_sel = null;
+    if (st.ins_sel >= st.insCount() and st.insCount() > 0)
+        st.ins_sel = st.insCount() - 1
+    else if (st.insCount() == 0) st.ins_sel = 0;
+    st.setStatus((if (cleared + shifted > 0)
+        std.fmt.bufPrint(&buf, "DELETED P{d:0>2} - {d} reference(s) emptied, {d} renumbered", .{
+            gone, cleared, shifted,
+        })
+    else
+        std.fmt.bufPrint(&buf, "DELETED P{d:0>2}", .{gone})) catch "DELETED");
+}
+
+/// Is this pattern channel bound to a SID voice? (Its ins column speaks
+/// the .swi pool, not the sample list.)
+fn isSidChannel(sess: *const Session, ch: usize) bool {
+    for (sess.sid_channels[0..sess.sid_chan_count]) |c| {
+        if (c == ch) return true;
+    }
+    return false;
 }
 
 /// SID voice envelope (engine atomic) as 0..1 — pulse/flash source.
@@ -4341,6 +4706,7 @@ fn runTerminal(
     start_open: bool,
     start_len: bool,
     start_swi: bool,
+    start_smp: bool,
 ) !void {
     var km = km_in; // mutable: reload_keys re-reads the layout live
     const term = try movy.terminal.getSize();
@@ -4444,6 +4810,7 @@ fn runTerminal(
         st.ins_focus = .editor; // --page swi: land inside the instrument
         swiedit.refocus(&st.swi_ed, st.swiSel().?);
     }
+    if (start_smp) selectFirstSample(&st); // --page smp: inside the sample
     buildKeyHint(&st, &km);
 
     // the file dialog + its config (shared favorites, last dirs)
@@ -4716,20 +5083,24 @@ fn runTerminal(
                         k.event == .Press and k.sequence.len == 1 and
                         k.sequence[0] == ' ' and k.shift)
                     {
-                        swiKillNotes(&st, rig, &jam_hold);
+                        insKillNotes(&st, rig, player_inst, &jam_hold);
                         continue;
                     }
-                    // editor focus: the FIELD takes its alphabet (hex,
-                    // the name's text, 'g', SPACE) — no piano reaches
-                    // here, which is the whole point of moving the
-                    // cursor instead of toggling a mode
+                    // editor focus: the FIELD takes its alphabet (hex or
+                    // digits, the name's text, 'g'/'z', SPACE) — no piano
+                    // reaches here, which is the whole point of moving
+                    // the cursor instead of toggling a mode. WHICH editor
+                    // is decided by what the rack names, never by a mode.
                     if (st.page() == .instruments and st.ins_focus == .editor and
                         k.type == .Char and k.sequence.len == 1)
                     {
                         if (k.event != .Press) {
                             // held keys: swallow what would type
-                            if (swiTarget(sess, &st) != null) continue;
-                        } else if (swiEditChar(sess, &st, rig, &jam_hold, k.sequence[0], k.shift)) {
+                            if (swiTarget(sess, &st) != null or
+                                smpTarget(sess, &st) != null) continue;
+                        } else if (swiEditChar(sess, &st, rig, player_inst, &jam_hold, k.sequence[0], k.shift) or
+                            smpEditChar(sess, &st, rig, player_inst, &jam_hold, k.sequence[0], k.shift))
+                        {
                             continue;
                         }
                     }
@@ -4794,7 +5165,8 @@ fn runTerminal(
                         .pattern => patternShiftEdit(&st, sess, rig, player_inst, &jam_hold, k) or
                             patternNav(&st, k),
                         .song => songNav(&st, k, sess.module),
-                        .instruments => (st.ins_focus == .editor and swiEditNav(sess, &st, k)) or
+                        .instruments => (st.ins_focus == .editor and
+                            (swiEditNav(sess, &st, k) or smpEditNav(sess, &st, k))) or
                             (st.ins_focus == .rack and
                                 insNav(allocator, sess, &st, engine, rig, sid_ok, &audio_ok, k, &dlg, &cfg)),
                         .visualizer => vizNav(&st, k),
@@ -5196,13 +5568,19 @@ fn runTerminal(
                 if (follow < st.ins_scroll) st.ins_scroll = follow;
                 if (follow >= st.ins_scroll + lv) st.ins_scroll = follow + 1 - lv;
             }
-            // the SWI editor: the selection can move under it (;/' pick
+            // the editors: the selection can move under them (;/' pick
             // instruments from anywhere), so re-derive the cursor's
-            // limits every frame and keep its table row on screen
+            // limits every frame, keep the SWI table row on screen, and
+            // hand the rack back when the selection is no longer
+            // something either editor can hold
             if (st.ins_focus == .editor) {
                 if (st.swiSel()) |inst| {
                     swiedit.clamp(&st.swi_ed, inst);
                     insview.scrollFollow(&st.swi_ed, rows);
+                } else if (st.smpSel() != null) {
+                    // the sample grid is fixed, so only the index needs
+                    // holding — there is nothing under it that can shrink
+                    st.smp_ed.cur.idx = @min(st.smp_ed.cur.idx, smpedit.FIELDS.len - 1);
                 } else st.ins_focus = .rack;
             }
         }
@@ -5240,6 +5618,9 @@ fn runTerminal(
             // the scope viz raises the phosphor memory — put it back
             frame.glow_decay = vizview.GLOW_DECAY_DEFAULT;
             hud.drawPixels(frame, &st);
+            // ... and the sample editor paints its waveform over the
+            // page backdrop (the instruments screen's own pixel layer)
+            insview.drawPixels(frame, &st);
         }
         if (dlg.open) {
             // dim a soft margin around the popup: the glow bleeding

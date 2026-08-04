@@ -14,6 +14,7 @@ const proj_mod = @import("../project.zig");
 const widgets = @import("widgets.zig");
 const patedit = @import("patedit.zig");
 const swiedit = @import("swiedit.zig");
+const smpedit = @import("smpedit.zig");
 const TextCanvas = @import("canvas.zig").TextCanvas;
 const Rgb = theme.Rgb;
 
@@ -238,6 +239,10 @@ pub const State = struct {
     rack_btn: u8 = 0,
     swi_ed: swiedit.Editor = .{},
     swi_dirty: []const bool = &.{}, // per pool slot, parallel to sid_pool
+    /// THE SAMPLE EDITOR (session 16): the same focus shift over a P##
+    /// entry. Which of the two reducers the keys reach is decided by
+    /// what the rack cursor NAMES, never by a mode.
+    smp_ed: smpedit.Editor = .{},
     jam_octave: u8 = 3, // keyboard base octave (0..7)
     jam_ready: bool = false,
     sid_model_name: []const u8 = "8580",
@@ -382,6 +387,28 @@ pub const State = struct {
         const i = self.ins_sel - base;
         if (i < self.sid_pool.len) return i < self.swi_dirty.len and self.swi_dirty[i];
         return self.dirty;
+    }
+
+    /// The 0-based sample slot the rack cursor names (P##), or null when
+    /// it names anything else. The instruments page has TWO editors
+    /// behind one cursor, and this is the question that picks between
+    /// them — no mode, no toggle: what the cursor NAMES decides.
+    pub fn smpSelIdx(self: *const State) ?usize {
+        const it_ins = self.itInsCount();
+        if (self.ins_sel < it_ins or self.ins_sel >= it_ins + self.itSmpCount())
+            return null;
+        return self.ins_sel - it_ins;
+    }
+
+    pub fn smpSel(self: *const State) ?*const itf.Sample {
+        const i = self.smpSelIdx() orelse return null;
+        return &self.module.?.samples[i];
+    }
+
+    /// True when the rack cursor names something the cursor can step
+    /// INTO (RIGHT/ENTER) — a SID instrument or a PCM sample today.
+    pub fn insEditable(self: *const State) bool {
+        return self.swiSel() != null or self.smpSel() != null;
     }
 
     /// The field walker's 4-field-column mask for the CURRENT grid:

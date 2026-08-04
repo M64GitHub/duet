@@ -24,6 +24,7 @@ test {
     _ = @import("ui/widgets.zig"); // the form kit reducer
     _ = @import("ui/patedit.zig"); // the pattern editor reducer
     _ = @import("ui/swiedit.zig"); // the SWI instrument editor reducer
+    _ = @import("ui/smpedit.zig"); // ... and the IT sample editor reducer
 }
 test {
     _ = @import("sid/swexport.zig"); // EXPORT SID -> .SWM (crosses it/ui/sid)
