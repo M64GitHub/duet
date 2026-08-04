@@ -45,6 +45,13 @@ pub const Sid = struct {
         self.cycle_acc = 0;
     }
 
+    /// Swap the chip model in place (reSID rebinds wave/filter tables;
+    /// register + envelope state carries over). NOT safe against a
+    /// concurrent render — callers use the device-stopped cycle.
+    pub fn setModel(self: *Sid, model: Model) void {
+        c.sm_sid_set_model(self.ptr, @intFromEnum(model));
+    }
+
     pub fn write(self: *Sid, addr: u8, value: u8) void {
         c.sm_sid_write(self.ptr, addr, value);
     }
@@ -132,6 +139,14 @@ pub const SidEngine = struct {
 
     pub fn write(self: *SidEngine, sid_idx: usize, addr: u8, value: u8) void {
         if (self.sids[sid_idx]) |*s| s.write(addr, value);
+    }
+
+    /// Swap every live SID's model (the cockpit's 6581/8580 switch).
+    /// Device-stopped only — see Sid.setModel.
+    pub fn setModelAll(self: *SidEngine, model: Model) void {
+        for (&self.sids) |*slot| {
+            if (slot.*) |*s| s.setModel(model);
+        }
     }
 
     pub fn resetAll(self: *SidEngine) void {

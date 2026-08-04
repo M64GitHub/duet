@@ -617,7 +617,7 @@ pub fn main() !void {
             var ibuf: [std.fs.max_path_bytes]u8 = undefined;
             const it_path = try std.fmt.bufPrint(&ibuf, "{s}.it", .{zon_path[0 .. zon_path.len - 4]});
             const author = if (proj) |*p| p.author else "";
-            saveProjectFiles(allocator, m, author, swi_pool.paths, sid_channels[0..sid_chan_count], zon_path, it_path) catch |err| {
+            saveProjectFiles(allocator, m, author, swi_pool.paths, sid_channels[0..sid_chan_count], sid_model orelse .mos8580, zon_path, it_path) catch |err| {
                 std.debug.print("save-project failed: {}\n", .{err});
                 std.process.exit(1);
             };
@@ -664,7 +664,7 @@ pub fn main() !void {
                 try dumpSwi(inst, fname);
             }
         },
-        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, if (wavs_pending) wav_files.items else &.{}, start_page, start_viz, start_bars, sid_channels, sid_chan_count, grid, start_help, start_open, start_len, &km),
+        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, if (wavs_pending) wav_files.items else &.{}, start_page, start_viz, start_bars, sid_channels, sid_chan_count, sid_model orelse .mos8580, grid, start_help, start_open, start_len, &km),
         .sid_test => |maybe_wav| try runSidTest(allocator, maybe_wav, sid_model orelse .mos6581),
         .swi_test => |maybe_wav| try runSwiTest(allocator, maybe_wav, &swi_pool, sid_model orelse .mos8580),
         .render => {
@@ -1354,6 +1354,7 @@ fn runDumpScreen(
     bars: hud.BarStyle,
     sid_channels: [3]u8,
     sid_chan_count: usize,
+    sid_model: sid_eng.Model,
     grid: hud.Grid,
     help_open: bool,
     open_dlg: bool,
@@ -1400,6 +1401,7 @@ fn runDumpScreen(
         &projview.FORM_WIDGETS_SWM
     else
         &projview.FORM_WIDGETS;
+    st.sid_model_name = modelName(sid_model);
     for (chans[0..chan_count], 0..) |ch, v| st.sid_voice_chan[v] = ch;
     buildKeyHint(&st, km);
     for (chans[0..chan_count]) |ch| st.sid_mask |= @as(u64, 1) << @intCast(ch);
@@ -2295,6 +2297,9 @@ const Session = struct {
     proj_path: ?[]u8 = null, // the .zon this session saves to (F10)
     sid_channels: [3]u8 = @splat(255),
     sid_chan_count: usize = 0,
+    /// The session's chip — the cockpit MODEL switch edits it, saves
+    /// persist it in the .zon. Boot resolves CLI > .zon > 8580.
+    sid_model: sid_eng.Model = .mos8580,
     subtune: u8 = 0,
     /// sid_channels came from the duet template (bare launch), not the
     /// user — released when real content replaces the untitled song
@@ -2495,12 +2500,15 @@ fn teardownGraph(
 
 /// Point hud.State at the (re)loaded session content and reset the
 /// per-song UI state. Boot and every dialog open go through here.
+fn modelName(m: sid_eng.Model) []const u8 {
+    return if (m == .mos6581) "6581" else "8580";
+}
+
 fn syncStateContent(
     st: *hud.State,
     sess: *Session,
     rig: *const swrig.SidRig,
     sid_ok: bool,
-    model: sid_eng.Model,
 ) void {
     st.module = sess.module;
     st.swm = sess.sw_module;
@@ -2547,7 +2555,7 @@ fn syncStateContent(
     st.swm_rows = @splat(0);
     if (st.swmView()) |sm| initSwmView(st, sm) else if (sess.sw_module) |sm| initSwmPtns(st, sm);
     st.jam_ready = sid_ok and rig.jam.pool.len > 0;
-    st.sid_model_name = if (model == .mos6581) "6581" else "8580";
+    st.sid_model_name = modelName(sess.sid_model);
     st.author = sess.author_buf[0..sess.author_len];
     st.dirty = sess.dirty;
     st.proj_form.editing = false;
@@ -2572,7 +2580,6 @@ fn applyOpen(
     rig: *swrig.SidRig,
     sid_ok: bool,
     audio_ok: *bool,
-    model: sid_eng.Model,
     path: []const u8,
 ) void {
     var buf: [96]u8 = undefined;
@@ -2795,12 +2802,23 @@ fn applyOpen(
             sess.dirty = false;
             sess.swm_dirty = false;
             sess.setAuthor(p.author);
+            // the project's chip, or the content default when it
+            // doesn't say (a mid-session open = the project's will;
+            // the CLI override was a boot-time thing)
+            sess.sid_model = if (p.sid_model) |mn|
+                (if (std.mem.eql(u8, mn, "6581")) sid_eng.Model.mos6581 else .mos8580)
+            else
+                .mos8580;
             sess.proj_path = allocator.dupe(u8, path) catch null;
             if (sess.module) |m|
                 clearSidPanMute(m, sess.sid_channels[0..sess.sid_chan_count]);
         },
     }
 
+    // the chip follows the session (idempotent for non-.zon opens);
+    // we are inside the device-stopped window — the one place a
+    // model swap may touch the live SIDs
+    engine.setModelAll(sess.sid_model);
     buildGraph(allocator, sess, engine, rig, sid_ok) catch {
         // OOM mid-build: drop the half-built graph, run silent
         teardownGraph(allocator, sess, engine, rig, sid_ok);
@@ -2809,7 +2827,7 @@ fn applyOpen(
         audio_ok.* = false;
     };
     st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
-    syncStateContent(st, sess, rig, sid_ok, model);
+    syncStateContent(st, sess, rig, sid_ok);
     if (kind == .wav) {
         st.setStatus(if (imported > 0)
             std.fmt.bufPrint(&buf, "IMPORTED {s} -> P{d:0>2} ({d} Hz {s})", .{
@@ -2835,6 +2853,7 @@ fn saveProjectFiles(
     author: []const u8,
     swi_paths: []const []const u8,
     sid_channels: []const u8, // 0-based, session order
+    sid_model: sid_eng.Model,
     zon_path: []const u8,
     it_path: []const u8,
 ) !void {
@@ -2874,6 +2893,7 @@ fn saveProjectFiles(
         .it = std.fs.path.basename(it_path),
         .swi = refs[0..nrefs],
         .sid_channels = chans1[0..nch],
+        .sid_model = modelName(sid_model),
     });
 }
 
@@ -2888,6 +2908,7 @@ fn saveSwmProject(
     allocator: std.mem.Allocator,
     author: []const u8,
     swm_src: []const u8,
+    sid_model: sid_eng.Model,
     zon_path: []const u8,
 ) !void {
     const zdir = std.fs.path.dirname(zon_path) orelse ".";
@@ -2904,7 +2925,7 @@ fn saveSwmProject(
         .swm = ref,
         .swi = &.{},
         .sid_channels = &.{},
-        .sid_model = null,
+        .sid_model = modelName(sid_model),
     });
 }
 
@@ -3084,7 +3105,7 @@ fn applySave(
             st.setStatus("SAVE: nothing to save in this session");
             return;
         };
-        saveSwmProject(allocator, st.author, swm_src, zon_path) catch |err| {
+        saveSwmProject(allocator, st.author, swm_src, sess.sid_model, zon_path) catch |err| {
             st.setStatus(std.fmt.bufPrint(&buf, "SAVE FAILED: {}", .{err}) catch "SAVE FAILED");
             return;
         };
@@ -3118,6 +3139,7 @@ fn applySave(
         st.author,
         sess.swi_pool.paths,
         sess.sid_channels[0..sess.sid_chan_count],
+        sess.sid_model,
         zon_path,
         it_path,
     ) catch |err| {
@@ -3144,6 +3166,32 @@ fn applySave(
     st.setStatus(std.fmt.bufPrint(&buf, "SAVED {s} + {s}", .{
         std.fs.path.basename(zon_path), std.fs.path.basename(it_path),
     }) catch "SAVED");
+}
+
+/// The cockpit's MODEL switch: flip 6581 <-> 8580 on every live SID.
+/// Device-stopped (reSID's table swap must never race the render), but
+/// the TRANSPORT keeps running — the point is A/B-ing the chip while
+/// the song plays. The next save persists it in the .zon.
+fn applySidModel(
+    sess: *Session,
+    st: *hud.State,
+    engine: *sid_eng.SidEngine,
+    audio_ok: *bool,
+    new: sid_eng.Model,
+) void {
+    if (audio_ok.*) audio.stop();
+    engine.setModelAll(new);
+    sess.sid_model = new;
+    if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
+        audio_ok.* = false;
+    };
+    sess.dirty = true;
+    st.dirty = true;
+    st.sid_model_name = modelName(new);
+    var buf: [64]u8 = undefined;
+    st.setStatus(std.fmt.bufPrint(&buf, "SID model: {s} (saves with the project)", .{
+        modelName(new),
+    }) catch "SID model set");
 }
 
 /// Resize the displayed pattern through the full device-stopped cycle
@@ -3319,6 +3367,10 @@ fn newProject(
     sess.swm_dirty = false;
     sess.subtune = 0;
     sess.author_len = 0;
+    // a fresh duet returns to the boot-resolved chip (CLI override
+    // respected, else the template's 8580) — inside the stopped window
+    sess.sid_model = model;
+    engine.setModelAll(model);
     buildGraph(allocator, sess, engine, rig, sid_ok) catch {
         teardownGraph(allocator, sess, engine, rig, sid_ok);
     };
@@ -3326,7 +3378,7 @@ fn newProject(
         audio_ok.* = false;
     };
     st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
-    syncStateContent(st, sess, rig, sid_ok, model);
+    syncStateContent(st, sess, rig, sid_ok);
     st.setStatus("NEW SONG: untitled duet (CH01-04 + SD05-07)");
 }
 
@@ -3384,6 +3436,13 @@ fn projNav(
                     dlg.openForSave(.project, cfg, def);
                 }
             },
+            .model => applySidModel(
+                sess,
+                st,
+                engine,
+                audio_ok,
+                if (sess.sid_model == .mos6581) .mos8580 else .mos6581,
+            ),
             .export_swm => switch (swmVerb(sess)) {
                 // no SID half at all — say what would make one
                 .none => st.setStatus("no SID half here: bind SD columns, or load a .swm"),
@@ -3535,6 +3594,7 @@ fn runTerminal(
     engine.* = sid_eng.SidEngine.init(SAMPLE_RATE);
     defer engine.deinit();
     var sid_ok = true;
+    sess.sid_model = model; // boot-resolved (CLI > .zon > 8580)
     _ = engine.addSid(model, .interpolate) catch {
         sid_ok = false;
     };
@@ -3566,7 +3626,7 @@ fn runTerminal(
     st.viz = start_viz;
     st.bar_style = start_bars;
     st.proj_form.widgets = &projview.FORM_WIDGETS;
-    syncStateContent(&st, sess, rig, sid_ok, model);
+    syncStateContent(&st, sess, rig, sid_ok);
     // syncStateContent picked the content default (co-play -> unity);
     // the CLI's resolved choice (--view, or that same default) wins
     // at boot — but never a grid the content can't show
@@ -3714,7 +3774,7 @@ fn runTerminal(
                                     applySave(allocator, sess, &st, dlg.pickedPath());
                                 }
                             } else {
-                                applyOpen(allocator, sess, &st, engine, rig, sid_ok, &audio_ok, model, dlg.pickedPath());
+                                applyOpen(allocator, sess, &st, engine, rig, sid_ok, &audio_ok, dlg.pickedPath());
                                 player_inst = sess.player_inst;
                                 sw_player = sess.sw_player;
                                 // a load while ON the instruments page must
