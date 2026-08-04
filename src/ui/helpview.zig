@@ -154,6 +154,10 @@ fn drawGlobal(
     y += 5;
     c.putStr(rx, y, "SPACE = EDIT/JAM on", theme.text_dim, theme.bg);
     c.putStr(rx, y + 1, "the pattern page", theme.text_dim, theme.bg);
+    y += 3;
+    sec(c, rx, y, "IN THE FILE DIALOG");
+    c.putStr(rx, y + 1, "SPACE  play the file", theme.text_dim, theme.bg);
+    c.putStr(rx, y + 2, "S-UP/DN  octave", theme.text_dim, theme.bg);
 }
 
 fn drawPattern(c: *TextCanvas, km: *const kb.Keymap, lx: usize, lw: usize, rx: usize, top: usize) void {

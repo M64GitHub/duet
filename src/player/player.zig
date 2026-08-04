@@ -23,7 +23,13 @@ const BG_VOICES: usize = 192;
 
 // PCM jam encodings
 pub const JAM_OFF_ALL: u8 = 0xFF; // note value: release every jam voice
+pub const JAM_CUT_PREVIEW: u8 = 0xFE; // note value: fade the preview voices out
 pub const JAM_RAW_SAMPLE: u8 = 0x80; // ins flag: play sample ins&0x7F directly
+/// Raw-sample numbers $7E/$7F address the two PREVIEW SLOTS instead of a
+/// module sample — the file dialog's audition (SPACE) plays a .wav that
+/// is not loaded. Unreachable as real numbers: IT caps samples at 99.
+pub const JAM_PREVIEW_BASE: u8 = 0x7E;
+pub const N_PREVIEW: usize = 2;
 const JAM_HOST: u8 = 254; // host_chan marker for jam voices
 
 // ---------------------------------------------------------------- voice
@@ -148,6 +154,15 @@ pub const Player = struct {
     jam_head: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
     jam_tail: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
     jam_tick_left: u32 = 0, // idle-path tick clock (transport untouched)
+    /// AUDITION slots (file-dialog preview): two Sample headers the UI
+    /// fills with an unloaded .wav, played through the jam path like any
+    /// other sample. `preview_busy` is the handshake that makes the
+    /// UI-owned PCM safe to free: bit i is set while any voice still
+    /// points at slot i, published after every render. The UI writes a
+    /// slot only when its bit is clear AND it is not the slot it used
+    /// last (a queued note-on has not reached a voice yet).
+    preview_smp: [N_PREVIEW]itf.Sample = @splat(.{}),
+    preview_busy: std.atomic.Value(u8) = std.atomic.Value(u8).init(0),
     /// tempo<<56 | speed<<48 | order<<32 | pattern<<16 | row — written
     /// by the audio thread for the UI (speed/tempo are the LIVE clock,
     /// so the header shows Axx/Txx breathing — session 12)
@@ -301,8 +316,13 @@ pub const Player = struct {
             use_note = mapped.note;
             inst = self.instrumentFor(ins_code);
         }
-        if (smp_num == 0 or smp_num > self.mod.samples.len) return;
-        const smp = &self.mod.samples[smp_num - 1];
+        const smp: *const itf.Sample = if (smp_num >= JAM_PREVIEW_BASE and
+            ins_code & JAM_RAW_SAMPLE != 0)
+            &self.preview_smp[smp_num - JAM_PREVIEW_BASE] // the audition slot
+        else if (smp_num == 0 or smp_num > self.mod.samples.len)
+            return
+        else
+            &self.mod.samples[smp_num - 1];
         if (smp.length == 0) return;
 
         const v = self.allocBgVoice();
@@ -328,6 +348,17 @@ pub const Player = struct {
     }
 
     fn jamNoteOff(self: *Player, note: u8) void {
+        if (note == JAM_CUT_PREVIEW) {
+            // a new audition replaces the old one: brisk fade (2 ticks),
+            // never a hard stop — a cut mid-waveform clicks
+            for (&self.bg) |*v| {
+                if (!v.active or !self.isPreviewVoice(v)) continue;
+                v.keyoff = true;
+                v.fading = true;
+                v.fadeout_vol = @min(v.fadeout_vol, 8192);
+            }
+            return;
+        }
         for (&self.bg) |*v| {
             if (!v.active or v.host_chan != JAM_HOST) continue;
             if (note != JAM_OFF_ALL and (v.note != note or v.keyoff)) continue;
@@ -348,6 +379,34 @@ pub const Player = struct {
             if (v.active and v.host_chan == JAM_HOST) return true;
         }
         return false;
+    }
+
+    fn isPreviewVoice(self: *const Player, v: *const Voice) bool {
+        const smp = v.smp orelse return false;
+        for (&self.preview_smp) |*p| {
+            if (smp == p) return true;
+        }
+        return false;
+    }
+
+    /// Bit i set while a voice still reads audition slot i — the UI's
+    /// permission to overwrite (and free) that slot's PCM. Published
+    /// after every render, so it always reflects drained jam events.
+    fn publishPreviewBusy(self: *Player) void {
+        var mask: u8 = 0;
+        for (&self.bg) |*v| {
+            if (!v.active) continue;
+            const smp = v.smp orelse continue;
+            for (&self.preview_smp, 0..) |*p, i| {
+                if (smp == p) mask |= @as(u8, 1) << @intCast(i);
+            }
+        }
+        self.preview_busy.store(mask, .release);
+    }
+
+    /// UI thread: which audition slots are free to refill (bit clear).
+    pub fn previewBusy(self: *const Player) u8 {
+        return self.preview_busy.load(.acquire);
     }
 
     /// Stopped-transport path: tick and mix ONLY the jam voices on a
@@ -380,6 +439,10 @@ pub const Player = struct {
 
     /// out: interleaved stereo f32, ADDED into (caller clears/mixes).
     pub fn render(self: *Player, out: []f32) void {
+        // every exit republishes the audition handshake (voices only
+        // change in here, so the UI's read is never stale by more than
+        // one callback)
+        defer self.publishPreviewBusy();
         if (self.reset_request.swap(false, .acq_rel)) self.restart();
         const pat_req = self.pattern_request.swap(0, .acq_rel);
         if (pat_req != 0) {

@@ -32,6 +32,16 @@ fn SinkFor(comptime E: type) type {
 
 pub const CmdKind = enum(u8) { note_on = 1, note_off = 2, all_off = 3 };
 
+/// AUDITION (file dialog, SPACE): a .swi that is NOT in the pool, played
+/// from a single preview slot the UI refills. The pool is a slice shared
+/// with the audio thread — it cannot grow while the device runs, so the
+/// slot is a fixed field instead, addressed by this instrument index.
+pub const PREVIEW_IDX: u16 = 0xFFFF;
+/// Previews always take the LAST jam voice: refilling the slot then only
+/// ever races the note that voice is already hard-restarting away (whose
+/// tables are read for at most 2 muted frames, in bounds by .swi design).
+pub const PREVIEW_VOICE: u8 = 2;
+
 pub fn cmdNoteOn(note: u8, inst_idx: u16) u32 {
     return (@as(u32, @intFromEnum(CmdKind.note_on)) << 24) |
         (@as(u32, inst_idx) << 8) | note;
@@ -83,6 +93,8 @@ pub const SwJam = struct {
     chip: swv.SwChip = .{},
     /// Immutable after load, shared read-only with the UI thread.
     pool: []const ins.SwInstrument = &.{},
+    /// The audition slot (see PREVIEW_IDX): UI-written, audio-read.
+    preview: ins.SwInstrument = std.mem.zeroes(ins.SwInstrument),
     ring: Ring = .{},
     note_voice: [128]u8 = @splat(0), // note -> voice+1 (0 = none)
     next_voice: u8 = 0,
@@ -96,6 +108,12 @@ pub const SwJam = struct {
         if (note == 0 or note > 0x5F) return;
         if (inst_idx >= self.pool.len or inst_idx > 0xFFFF) return;
         _ = self.ring.push(cmdNoteOn(note, @intCast(inst_idx)));
+    }
+    /// Play the preview slot (fill `preview` FIRST — same thread, so the
+    /// write is visible before the audio thread sees the queued note).
+    pub fn pushPreviewOn(self: *SwJam, note: u8) void {
+        if (note == 0 or note > 0x5F) return;
+        _ = self.ring.push(cmdNoteOn(note, PREVIEW_IDX));
     }
     pub fn pushNoteOff(self: *SwJam, note: u8) void {
         _ = self.ring.push(cmdNoteOff(note & 0x7F));
@@ -139,8 +157,11 @@ pub const SwJam = struct {
         switch (kind) {
             .note_on => {
                 const inst_idx: u16 = @truncate(raw >> 8);
-                const voice = self.next_voice % 3;
-                self.next_voice +%= 1;
+                const voice = if (inst_idx == PREVIEW_IDX) PREVIEW_VOICE else blk: {
+                    const v = self.next_voice % 3;
+                    self.next_voice +%= 1;
+                    break :blk v;
+                };
                 // forget any previous note mapped to this voice
                 for (&self.note_voice) |*nv| {
                     if (nv.* == voice + 1) nv.* = 0;
@@ -179,17 +200,23 @@ pub const SwJam = struct {
         }
     }
 
+    /// Pool instrument or the audition slot (PREVIEW_IDX).
+    fn instAt(self: *const SwJam, idx: u16) *const ins.SwInstrument {
+        if (idx == PREVIEW_IDX) return &self.preview;
+        return &self.pool[idx];
+    }
+
     fn voiceFrame(self: *SwJam, voice: u8, sink: anytype) void {
         const v = &self.chip.voices[voice];
         if (self.pending[voice]) |*p| {
             if (p.fresh) {
                 p.fresh = false;
-                const inst_ = &self.pool[p.inst_idx];
+                const inst_ = self.instAt(p.inst_idx);
                 const hr: u8 = inst_.byte(ins.OFF_CTRL) & 3;
                 if (hr != 0 and v.inst != null) {
                     // tick-0 equivalent: HR now, start hr frames later
                     p.countdown = @min(hr, 2);
-                    p.staccato = v.hardRestartWith(&self.pool[p.inst_idx], sink, voice);
+                    p.staccato = v.hardRestartWith(inst_, sink, voice);
                     if (p.staccato) return; // staccato HR frame: rts path
                     v.tickTablesOnly(&self.chip, sink, voice);
                     return;
@@ -202,7 +229,7 @@ pub const SwJam = struct {
             }
             p.countdown -= 1;
             if (p.countdown == 0) {
-                const inst_ = &self.pool[p.inst_idx];
+                const inst_ = self.instAt(p.inst_idx);
                 v.noteStart(&self.chip, sink, voice, p.note, 0, inst_, true);
                 v.writeWaveOnly(sink, voice);
                 self.pending[voice] = null;
@@ -237,6 +264,38 @@ const FakeEngine = struct {
         if (addr < 32) self.regs[addr] = value;
     }
 };
+
+test "jam: the audition slot IS the pool path (empty pool, same stream)" {
+    // the file dialog's SPACE plays a .swi that was never loaded. Oracle:
+    // the same instrument from the pool and from the preview slot must
+    // write the same voice registers, frame for frame — the preview is a
+    // slot, not a second code path. (The pool here is EMPTY: indexing it
+    // at all would trap.)
+    const gpa = std.testing.allocator;
+    const bytes = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/swi/bass-drum.swi", 4096);
+    defer gpa.free(bytes);
+    var pool = [_]ins.SwInstrument{try ins.parseSwiFile(bytes)};
+
+    var ref = SwJam{ .pool = &pool }; // loaded: lands on voice 0
+    var prev = SwJam{}; // auditioned: lands on PREVIEW_VOICE
+    prev.preview = pool[0];
+    var fe_ref = FakeEngine{};
+    var fe_prev = FakeEngine{};
+    ref.pushNoteOn(0x30, 0);
+    prev.pushPreviewOn(0x30);
+
+    var f: usize = 0;
+    var wrote_gate = false;
+    while (f < 12) : (f += 1) {
+        ref.frame(&fe_ref);
+        prev.frame(&fe_prev);
+        const a = fe_ref.regs[0..7]; // voice 0
+        const b = fe_prev.regs[PREVIEW_VOICE * 7 ..][0..7];
+        try std.testing.expectEqualSlices(u8, a, b);
+        if (b[4] & 1 == 1) wrote_gate = true;
+    }
+    try std.testing.expect(wrote_gate); // it really sounded
+}
 
 test "jam: first note starts immediately; retrigger runs the HR pipeline" {
     const gpa = std.testing.allocator;

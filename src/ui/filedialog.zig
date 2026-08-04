@@ -18,6 +18,12 @@
 //!   favorites dropdown where 's' stores the current dir in a slot and
 //!   'x' clears it (kitty terminals report shifted digits as their base
 //!   key, so slot management lives in the dropdown, not on Shift+1-8)
+//! - SPACE AUDITIONS the highlighted file without loading it (.wav, .swi
+//!   — the caller decides what playing means): every letter and digit is
+//!   the fuzzy filter, so the one free typing-safe key is the space bar.
+//!   Shift+Up/Down nudge the jam octave the audition plays at, shown as
+//!   the OCT chip and in the hint. In SAVE mode the query line IS the
+//!   filename, so there SPACE stays a character.
 //! - the picked file's directory is remembered per context in the user
 //!   config, so each dialog kind reopens where it left off
 //!
@@ -30,11 +36,13 @@ const theme = @import("theme.zig");
 const hud = @import("hud.zig");
 const config = @import("../config.zig");
 const widgets = @import("widgets.zig");
+const patedit = @import("patedit.zig"); // the piano's note math (audition pitch)
+const itf = @import("../it/format.zig"); // noteText
 const TextCanvas = @import("canvas.zig").TextCanvas;
 
 pub const Context = config.Context;
 
-pub const Action = enum { none, closed, picked };
+pub const Action = enum { none, closed, picked, audition };
 
 const Entry = struct {
     name: []u8, // gpa-owned
@@ -272,6 +280,25 @@ pub const FileDialog = struct {
         return self.entries.items[self.matches.items[self.sel]];
     }
 
+    /// dir/name into picked_buf — what pickedPath() hands the caller for
+    /// both verbs (ENTER opens it, SPACE auditions it).
+    fn fillPicked(self: *FileDialog, name: []const u8) bool {
+        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        const joined = if (std.mem.eql(u8, self.dir(), "/"))
+            std.fmt.bufPrint(&buf, "/{s}", .{name}) catch return false
+        else
+            std.fmt.bufPrint(&buf, "{s}/{s}", .{ self.dir(), name }) catch return false;
+        @memcpy(self.picked_buf[0..joined.len], joined);
+        self.picked_len = joined.len;
+        return true;
+    }
+
+    /// The IT note an audition plays: C at the shared jam octave (the
+    /// piano's own mapping — 'z' would play exactly this).
+    pub fn auditionNote(st: *const hud.State) u8 {
+        return patedit.pianoNote(st.jam_octave, 0);
+    }
+
     fn descend(self: *FileDialog, name: []const u8) void {
         var buf: [std.fs.max_path_bytes]u8 = undefined;
         const joined = if (std.mem.eql(u8, self.dir(), "/"))
@@ -348,6 +375,19 @@ pub const FileDialog = struct {
                 self.drop_open = true;
                 self.drop_sel = 0;
             },
+            // the audition octave: the jam piano's own, so leaving the
+            // dialog keeps the pitch you just picked
+            .ShiftUp, .ShiftDown => {
+                st.jam_octave = if (k.type == .ShiftUp)
+                    @min(st.jam_octave + 1, 7)
+                else
+                    st.jam_octave -| 1;
+                var nb: [3]u8 = undefined;
+                var ob: [24]u8 = undefined;
+                st.setStatus(std.fmt.bufPrint(&ob, "OCTAVE {d} ({s})", .{
+                    st.jam_octave, itf.noteText(auditionNote(st), &nb),
+                }) catch "OCTAVE");
+            },
             .Backspace => {
                 if (self.query_len > 0) {
                     self.query_len -= 1;
@@ -372,13 +412,7 @@ pub const FileDialog = struct {
                     if (std.mem.eql(u8, e.name, "..")) self.parent() else self.descend(e.name);
                     return .none;
                 }
-                var buf: [std.fs.max_path_bytes]u8 = undefined;
-                const joined = if (std.mem.eql(u8, self.dir(), "/"))
-                    std.fmt.bufPrint(&buf, "/{s}", .{e.name}) catch return .none
-                else
-                    std.fmt.bufPrint(&buf, "{s}/{s}", .{ self.dir(), e.name }) catch return .none;
-                @memcpy(self.picked_buf[0..joined.len], joined);
-                self.picked_len = joined.len;
+                if (!self.fillPicked(e.name)) return .none;
                 cfg.setLastDir(self.ctx, self.dir());
                 self.close();
                 return .picked;
@@ -386,6 +420,14 @@ pub const FileDialog = struct {
             .Char => {
                 if (k.sequence.len != 1) return .none;
                 const ch = k.sequence[0];
+                // SPACE = audition the highlighted file (the dialog stays
+                // open and keeps no state — the caller plays it)
+                if (!self.save_mode and ch == ' ') {
+                    const e = self.selected() orelse return .none;
+                    if (e.is_dir) return .none;
+                    if (!self.fillPicked(e.name)) return .none;
+                    return .audition;
+                }
                 if (!self.save_mode and ch >= '1' and ch <= '8' and self.query_len == 0) {
                     self.jumpFavorite(ch - '1', cfg, st);
                     return .none;
@@ -549,19 +591,37 @@ pub const FileDialog = struct {
             if (warn.len + 4 < r.w)
                 c.putStr(x0 + r.w - warn.len - 2, y0 + r.h - 1, warn, theme.cursor_fg, theme.cursor_bg);
         } else {
+            var hbuf: [96]u8 = undefined;
+            var nb: [3]u8 = undefined;
+            const note = itf.noteText(auditionNote(st), &nb);
             const hint = if (self.save_mode)
                 " type name  enter save  bksp edit  esc "
             else
-                " enter open  bksp up  1-8 fav  esc ";
-            if (hint.len + 4 < r.w)
-                c.putStr(x0 + r.w - hint.len - 2, y0 + r.h - 1, hint, theme.text_dim, theme.header_bg);
+                std.fmt.bufPrint(&hbuf, " spc play {s}  enter open  bksp up  1-8 fav  esc ", .{note}) catch
+                    " enter open  bksp up  1-8 fav  esc ";
+            // narrow popups get the short form rather than nothing
+            const shown = if (hint.len + 4 < r.w)
+                hint
+            else if (self.save_mode)
+                " enter save  esc "
+            else
+                " spc play  enter open  esc ";
+            if (shown.len + 4 < r.w)
+                c.putStr(x0 + r.w - shown.len - 2, y0 + r.h - 1, shown, theme.text_dim, theme.header_bg);
         }
 
         // DIR row
         var pbuf: [96]u8 = undefined;
         c.putStr(x0 + 2, y0 + 1, "DIR", theme.text_dim, theme.bg);
         c.put(x0 + 6, y0 + 1, '\u{25BE}', theme.text_dim, theme.bg);
-        c.putStr(x0 + 8, y0 + 1, shortPath(self.dir(), r.w -| 22, &pbuf), theme.accent_hot, theme.bg);
+        const path_w = r.w -| (if (self.save_mode) @as(usize, 22) else 29);
+        c.putStr(x0 + 8, y0 + 1, shortPath(self.dir(), path_w, &pbuf), theme.accent_hot, theme.bg);
+        if (!self.save_mode) {
+            // the octave the audition plays at — Shift+Up/Down nudge it
+            var obuf: [8]u8 = undefined;
+            c.putStr(x0 + r.w - 18, y0 + 1, "OCT", theme.text_dim, theme.bg);
+            c.putStr(x0 + r.w - 14, y0 + 1, std.fmt.bufPrint(&obuf, "{d}", .{st.jam_octave}) catch "?", theme.accent, theme.bg);
+        }
         c.putStr(x0 + r.w - 11, y0 + 1, "[tab favs]", theme.text_dim, theme.bg);
 
         // query row

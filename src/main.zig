@@ -2568,6 +2568,219 @@ fn syncStateContent(
     syncPattern(st);
 }
 
+// ------------------------------------------------------------ audition
+
+/// SPACE in the file dialog: HEAR the highlighted file without loading
+/// it. Both kinds ride the jam engines that already exist — a .wav goes
+/// through the player's preview sample slots, a .swi through the jam
+/// lane's preview instrument — so an audition is a normal jam note on a
+/// fixed slot the UI fills. Nothing is allocated, resized or freed
+/// underneath the audio thread; the note releases itself (jam_hold),
+/// and the pitch is C at the shared jam octave: exactly what pressing
+/// 'z' would play with that file selected.
+const AUDITION_HOLD: u64 = 60; // frames the gate stays down (~1 s)
+const AUDITION_MAX_SECS: usize = 30; // preview head of a long .wav
+const AUDITION_WAIT: u32 = 30; // frames spent waiting for a free slot
+
+const Audition = struct {
+    /// UI-owned PCM behind Player.preview_smp[i], freed only while the
+    /// player reports slot i unreferenced
+    bufs: [pl.N_PREVIEW]?[]i16 = @splat(null),
+    slot: usize = 0, // the slot the last .wav audition took
+    sw_note: u8 = 0, // sounding audition note (released on close)
+    // a .wav that found every slot busy: retried for a few frames while
+    // the cut fades the previous audition out
+    pending: bool = false,
+    waited: u32 = 0,
+    path_buf: [std.fs.max_path_bytes]u8 = undefined,
+    path_len: usize = 0,
+    /// the audition raised the SID jam lane on a page that does not own
+    /// one (viz, project, song): frame deadline to hand it back, so the
+    /// release tail rings out first. 0 = nothing to hand back.
+    lane_off_at: u64 = 0,
+
+    fn path(self: *const Audition) []const u8 {
+        return self.path_buf[0..self.path_len];
+    }
+
+    fn deinit(self: *Audition, allocator: std.mem.Allocator) void {
+        for (&self.bufs) |*b| {
+            if (b.*) |data| allocator.free(data);
+            b.* = null;
+        }
+    }
+};
+
+/// Would a SID jam note be heard right now? In song/hybrid sessions the
+/// transport owns the three voices while it plays (swrig discards jam
+/// events there) — say so instead of playing nothing.
+fn sidJamMuted(rig: *const swrig.SidRig) bool {
+    return switch (rig.getMode()) {
+        .song => if (rig.song) |p| p.playing.load(.acquire) else false,
+        .hybrid => if (rig.it_playing) |a| a.load(.acquire) else false,
+        else => false,
+    };
+}
+
+/// A new audition target: remember it, then try to play it now.
+fn auditionRequest(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    engine: *sid_eng.SidEngine,
+    rig: *swrig.SidRig,
+    sid_ok: bool,
+    aud: *Audition,
+    jam_hold: *[96]u64,
+    path: []const u8,
+) void {
+    aud.path_len = @min(path.len, aud.path_buf.len);
+    @memcpy(aud.path_buf[0..aud.path_len], path[0..aud.path_len]);
+    aud.pending = false;
+    aud.waited = 0;
+    auditionTry(allocator, sess, st, engine, rig, sid_ok, aud, jam_hold);
+}
+
+fn auditionTry(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    engine: *sid_eng.SidEngine,
+    rig: *swrig.SidRig,
+    sid_ok: bool,
+    aud: *Audition,
+    jam_hold: *[96]u64,
+) void {
+    var buf: [128]u8 = undefined;
+    const path = aud.path();
+    const base = std.fs.path.basename(path);
+    const it_note = patedit.pianoNote(st.jam_octave, 0); // C at the jam octave
+    const swn = swhy.mapNote(it_note);
+    var nb: [3]u8 = undefined;
+    const note_name = itf.noteText(it_note, &nb);
+
+    if (std.ascii.endsWithIgnoreCase(path, ".swi")) {
+        if (!sid_ok) {
+            st.setStatus("AUDITION: no SID engine");
+            return;
+        }
+        if (sidJamMuted(rig)) {
+            st.setStatus("AUDITION: stop playback - the song owns the SID voices");
+            return;
+        }
+        const bytes = std.fs.cwd().readFileAlloc(allocator, path, 4096) catch |err| {
+            st.setStatus(std.fmt.bufPrint(&buf, "AUDITION FAILED: {s} ({})", .{ base, err }) catch "AUDITION FAILED");
+            return;
+        };
+        defer allocator.free(bytes);
+        const inst = swinst.parseSwiFile(bytes) catch |err| {
+            st.setStatus(std.fmt.bufPrint(&buf, "AUDITION FAILED: {s} ({})", .{ base, err }) catch "AUDITION FAILED");
+            return;
+        };
+        // a silent session has no jam lane running yet — raise it exactly
+        // like a page move into the instruments screen does (the dialog
+        // opens over ANY page, and pageTransitions turned the lane off
+        // when the user left the pattern/instruments pages)
+        if (rig.getMode() == .off) {
+            rig.jam.reset_request.store(true, .release);
+            rig.setMode(.jam);
+            engine.enabled.store(true, .release);
+        }
+        aud.lane_off_at = 0; // whatever we owe, this audition renews it
+        // fill BEFORE queueing: the ring's release/acquire pair publishes
+        // the instrument bytes along with the note
+        rig.jam.preview = inst;
+        rig.jam.pushPreviewOn(swn);
+        aud.sw_note = swn;
+        jam_hold[swn] = st.frame_no + AUDITION_HOLD;
+        st.setStatus(std.fmt.bufPrint(&buf, "PLAY {s}  {s}", .{ base, note_name }) catch "PLAY");
+        return;
+    }
+
+    if (!std.ascii.endsWithIgnoreCase(path, ".wav")) {
+        st.setStatus("SPACE auditions .wav and .swi (ENTER opens)");
+        return;
+    }
+
+    const p = sess.player_inst orelse {
+        st.setStatus("AUDITION: no IT song to play samples (SWM-only session)");
+        return;
+    };
+    // stop whatever is auditioning (brisk fade, never a hard cut), then
+    // take a slot the audio thread is provably done with — never the one
+    // we used last, whose note-on may still be in the ring
+    p.jamPush(false, pl.JAM_CUT_PREVIEW, 0);
+    const slot = (aud.slot + 1) % pl.N_PREVIEW;
+    if (p.previewBusy() & (@as(u8, 1) << @intCast(slot)) != 0) {
+        if (aud.waited >= AUDITION_WAIT) {
+            aud.pending = false;
+            st.setStatus("AUDITION: preview voices busy");
+            return;
+        }
+        aud.pending = true; // the cut frees it within a couple of ticks
+        aud.waited += 1;
+        return;
+    }
+    aud.pending = false;
+
+    const bytes = std.fs.cwd().readFileAlloc(allocator, path, 256 << 20) catch |err| {
+        st.setStatus(std.fmt.bufPrint(&buf, "AUDITION FAILED: {s} ({})", .{ base, err }) catch "AUDITION FAILED");
+        return;
+    };
+    defer allocator.free(bytes);
+    const pcm = wav.read(allocator, bytes) catch |err| {
+        st.setStatus(std.fmt.bufPrint(&buf, "AUDITION FAILED: {s} ({})", .{ base, err }) catch "AUDITION FAILED");
+        return;
+    };
+    // long files audition their head — the slot stays bounded
+    var data = pcm.frames;
+    const cap = @as(usize, pcm.rate) * AUDITION_MAX_SECS * pcm.channels;
+    if (data.len > cap) data = allocator.realloc(data, cap) catch data[0..cap];
+
+    if (aud.bufs[slot]) |old| allocator.free(old); // unreferenced: busy said so
+    aud.bufs[slot] = data;
+    p.preview_smp[slot] = .{
+        .name = "",
+        .filename = "",
+        .flags = .{ .has_data = true, .bits16 = true, .stereo = pcm.channels == 2 },
+        .length = @intCast(data.len / pcm.channels),
+        .c5speed = pcm.rate,
+        .channels = pcm.channels,
+        .data = data,
+    };
+    p.jamPush(true, it_note, pl.JAM_RAW_SAMPLE | (pl.JAM_PREVIEW_BASE + @as(u8, @intCast(slot))));
+    aud.slot = slot;
+    aud.sw_note = swn;
+    jam_hold[swn] = st.frame_no + AUDITION_HOLD;
+    st.setStatus(std.fmt.bufPrint(&buf, "PLAY {s}  {s}", .{ base, note_name }) catch "PLAY");
+}
+
+/// Leaving the dialog releases the audition's gate — a SID pad would
+/// otherwise sustain forever; PCM one-shots ring out as they are.
+fn auditionRelease(sess: *Session, st: *const hud.State, rig: *swrig.SidRig, aud: *Audition, jam_hold: *[96]u64) void {
+    aud.pending = false;
+    if (aud.sw_note == 0) return;
+    rig.jam.pushNoteOff(aud.sw_note);
+    if (sess.player_inst) |p| p.jamPush(false, itJamNote(aud.sw_note), 0);
+    jam_hold[aud.sw_note] = 0;
+    aud.sw_note = 0;
+    // hand the jam lane back after the release tail (see lane_off_at);
+    // pages that own a lane keep theirs
+    if (rig.getMode() == .jam) aud.lane_off_at = st.frame_no + 120;
+}
+
+/// The deferred half of the above: the lane goes quiet once the tail is
+/// gone — unless a jam page has since claimed it, or a song owns it.
+fn auditionLanePump(st: *const hud.State, engine: *sid_eng.SidEngine, rig: *swrig.SidRig, aud: *Audition) void {
+    if (aud.lane_off_at == 0 or st.frame_no < aud.lane_off_at) return;
+    aud.lane_off_at = 0;
+    if (st.page() == .pattern or st.page() == .instruments) return; // the page owns it
+    if (rig.getMode() != .jam) return; // a song took over
+    rig.jam.pushAllOff();
+    rig.setMode(.off);
+    engine.enabled.store(false, .release);
+}
+
 /// A file picked in the dialog becomes session content. Validate-first:
 /// the new piece is loaded while the old session still stands, so a bad
 /// file costs nothing. Then stop the device, tear the graph down, swap
@@ -3647,6 +3860,10 @@ fn runTerminal(
     defer cfg.deinit();
     var dlg = filedialog.FileDialog{ .gpa = allocator };
     defer dlg.deinit();
+    // SPACE in the dialog plays the highlighted file (the preview PCM
+    // outlives every graph rebuild — it belongs to the UI, not a player)
+    var aud = Audition{};
+    defer aud.deinit(allocator);
     if (start_open) dlg.openFor(.any, &cfg);
 
     // a tracker loads stopped; --play restores the player behavior
@@ -3758,7 +3975,13 @@ fn runTerminal(
                             quit = true;
                             continue;
                         }
-                        if (dlg.handleKey(k, &cfg, &st) == .picked) {
+                        const dlg_act = dlg.handleKey(k, &cfg, &st);
+                        // SPACE: play the highlighted file where it lies
+                        if (dlg_act == .audition)
+                            auditionRequest(allocator, sess, &st, engine, rig, sid_ok, &aud, &jam_hold, dlg.pickedPath());
+                        if (dlg_act == .closed) auditionRelease(sess, &st, rig, &aud, &jam_hold);
+                        if (dlg_act == .picked) {
+                            auditionRelease(sess, &st, rig, &aud, &jam_hold);
                             if (dlg.save_mode) {
                                 if (dlg.ctx == .swm) {
                                     // .swm save mode serves both SWM verbs
@@ -4145,6 +4368,12 @@ fn runTerminal(
                 .mouse => {},
             }
         }
+
+        // an audition that found every preview slot busy retries while
+        // the cut fades the previous one out (a couple of ticks)
+        if (aud.pending)
+            auditionTry(allocator, sess, &st, engine, rig, sid_ok, &aud, &jam_hold);
+        auditionLanePump(&st, engine, rig, &aud);
 
         // expire held jam notes, both engines (non-kitty holds + the
         // editor's transpose/entry previews — deadlines only exist
