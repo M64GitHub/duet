@@ -22,6 +22,7 @@ test {
 }
 test {
     _ = @import("ui/widgets.zig"); // the form kit reducer
+    _ = @import("ui/patedit.zig"); // the pattern editor reducer
 }
 
 // The M9 authoring loop, engine-level: a from-scratch module with an
