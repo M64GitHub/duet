@@ -34,6 +34,8 @@
 
 const std = @import("std");
 const itf = @import("../it/format.zig");
+const swmod = @import("../sid/swmod.zig");
+const swhy = @import("../sid/swhybrid.zig");
 
 // --------------------------------------------------------------- fields
 
@@ -314,6 +316,122 @@ pub fn key(
     }
 }
 
+// ------------------------------------------------------------ SWM cells
+// The same field walker + alphabets serve REAL SwModule rows — the
+// .swm editor. Differences from SD cells: no $17 escape (an SWM row
+// holds small-FX in its fx byte natively), the note byte is SW
+// encoding (piano maps through the hybrid's it-12), and note-column
+// FX bytes ($60-$7E: vib amp, porta, sync/ring, gates) that IT cells
+// cannot express are PRESERVED unless the note field itself retypes.
+
+/// A consumed key on an SWM cell: the new row + what to do next. The
+/// caller stores it support-bytes-first / note-LAST (rows are read
+/// live by the audio thread — the IT cells' torn-read discipline) and
+/// routes the preview through the SID jam lane.
+pub const SwWrite = struct {
+    row: swmod.Row,
+    advance: u8 = 0, // grid rows down after storing
+    preview: ?u8 = null, // SW note to audition (W## jam path)
+};
+
+pub const SwAction = union(enum) { pass, write: SwWrite };
+
+/// One printable key on an SWM cell's field. `stamp` is the 1-based
+/// W## bank number the entry stamps into the ins column (0 = none).
+pub fn swmKey(
+    ed: *Editor,
+    field: Field,
+    row: swmod.Row,
+    ch: u8,
+    octave: u8,
+    stamp: u8,
+) SwAction {
+    var r = row;
+    switch (field) {
+        .note => {
+            if (ch == '.') {
+                r.note = 0;
+                return .{ .write = .{ .row = r, .advance = ed.step } };
+            }
+            if (ch == '`') { // === gate off (SW $7E)
+                r.note = 0x7E;
+                return .{ .write = .{ .row = r, .advance = ed.step } };
+            }
+            if (pianoSemitone(std.ascii.toLower(ch))) |semi| {
+                const it_note = pianoNote(octave, semi);
+                const swn = swhy.mapNote(it_note);
+                r.note = swn;
+                if (stamp != 0) r.ins = stamp;
+                ed.last_note = it_note; // the LAST memory speaks IT
+                return .{ .write = .{ .row = r, .advance = ed.step, .preview = swn } };
+            }
+            return .pass;
+        },
+        .ins => {
+            if (ch == '.') {
+                r.ins = 0;
+                return .{ .write = .{ .row = r } };
+            }
+            if (hexNibble(ch)) |nib| {
+                // $01-$3E bank / $3F legato / $40-$7F small-FX
+                r.ins = (r.ins << 4 | nib) & 0x7F;
+                return .{ .write = .{ .row = r } };
+            }
+            return .pass;
+        },
+        .fx => {
+            if (ch == '.') {
+                r.fx = 0;
+                r.val = 0;
+                return .{ .write = .{ .row = r } };
+            }
+            if (hexNibble(ch)) |nib| {
+                const was_small = r.fx >= 0x20;
+                r.fx = r.fx << 4 | nib;
+                if (r.fx == 0 or (was_small and r.fx < 0x20)) r.val = 0;
+                return .{ .write = .{ .row = r } };
+            }
+            return .pass;
+        },
+        .param => {
+            // the big-FX value; under small/none the byte is dead —
+            // consume hex quietly (the SD param rule), never corrupt
+            if (r.fx == 0 or r.fx >= 0x20) {
+                if (ch == '.' or hexNibble(ch) != null)
+                    return .{ .write = .{ .row = r } };
+                return .pass;
+            }
+            if (ch == '.') {
+                r.val = 0;
+                return .{ .write = .{ .row = r } };
+            }
+            if (hexNibble(ch)) |nib| {
+                r.val = r.val << 4 | nib;
+                return .{ .write = .{ .row = r } };
+            }
+            return .pass;
+        },
+        .vol => return .pass, // the SW walker has no vol stop
+    }
+}
+
+/// Shift+arrow transpose on an SWM cell: ±1/±12 on notes 1..$5F, the
+/// LSDJ empty-insert from the shared (IT-speaking) last note, gate-off
+/// and note-FX bytes immune. Clamps at SW's rails (C-1..A#8).
+pub fn swmTranspose(ed: *Editor, row: swmod.Row, delta: i8, stamp: u8) ?SwWrite {
+    var r = row;
+    const base: i16 = switch (r.note) {
+        1...0x5F => @as(i16, r.note) + 12, // into IT note space
+        0 => ed.last_note,
+        else => return null, // === / note-FX are not pitches
+    };
+    const it_n: u8 = @intCast(std.math.clamp(base + delta, 13, 107));
+    if (r.note == 0 and stamp != 0 and r.ins == 0) r.ins = stamp;
+    r.note = it_n - 12;
+    ed.last_note = it_n;
+    return .{ .row = r, .preview = r.note };
+}
+
 /// Shift+arrow transpose on the cell under the cursor (any field):
 /// ±1 semitone / ±12 octave on a real note; on an EMPTY note inserts
 /// the last entered note first, then applies (m64's LSDJ rule) —
@@ -468,6 +586,71 @@ test "SD fx dialect: big-FX verbatim, small-FX rides the $17 escape" {
     try t.expectEqual(SdFx.none, decodeSdFx(cell));
     cell = key(&ed, .sd, .fx, cell, '1', 3, 0).write.cell;
     try t.expectEqual(SdFx{ .big = .{ .fx = 1, .val = 0 } }, decodeSdFx(cell));
+}
+
+test "swmKey: piano lands SW notes, hex fields shift, val guarded under small-FX" {
+    var ed = Editor{};
+    var row = swmod.Row{};
+    // 'z' at octave 3 = IT 49 = SW $25, stamps W02, previews SW note
+    const a = swmKey(&ed, .note, row, 'z', 3, 2);
+    try t.expectEqual(@as(u8, 0x25), a.write.row.note);
+    try t.expectEqual(@as(u8, 2), a.write.row.ins);
+    try t.expectEqual(@as(u8, 0x25), a.write.preview.?);
+    try t.expectEqual(@as(u8, 49), ed.last_note); // the LAST memory speaks IT
+    // '`' = gate off, '.' clears; both advance
+    try t.expectEqual(@as(u8, 0x7E), swmKey(&ed, .note, row, '`', 3, 0).write.row.note);
+    row.note = 0x30;
+    try t.expectEqual(@as(u8, 0), swmKey(&ed, .note, row, '.', 3, 0).write.row.note);
+    // ins hex shifts, masked to 7 bits ('f' TYPES here)
+    row = .{};
+    row = swmKey(&ed, .ins, row, '3', 3, 0).write.row;
+    row = swmKey(&ed, .ins, row, 'f', 3, 0).write.row;
+    try t.expectEqual(@as(u8, 0x3F), row.ins); // legato
+    // fx: big-FX keeps val typing; crossing small->big resets val
+    row = .{};
+    row = swmKey(&ed, .fx, row, '0', 3, 0).write.row;
+    row = swmKey(&ed, .fx, row, '3', 3, 0).write.row;
+    try t.expectEqual(@as(u8, 0x03), row.fx);
+    row = swmKey(&ed, .param, row, '4', 3, 0).write.row;
+    row = swmKey(&ed, .param, row, '8', 3, 0).write.row;
+    try t.expectEqual(@as(u8, 0x48), row.val);
+    // shift into small-FX: fx byte holds it natively, no escape
+    row = swmKey(&ed, .fx, row, '9', 3, 0).write.row; // $03->$39
+    row = swmKey(&ed, .fx, row, 'c', 3, 0).write.row; // $39->$9C small
+    try t.expectEqual(@as(u8, 0x9C), row.fx);
+    // under a small-FX the param field consumes hex quietly
+    const before = row;
+    row = swmKey(&ed, .param, row, 'f', 3, 0).write.row;
+    try t.expectEqual(before, row);
+    // typing back below $20 = big again with a FRESH val
+    row = swmKey(&ed, .fx, row, '0', 3, 0).write.row; // $C0 small
+    row = swmKey(&ed, .fx, row, '5', 3, 0).write.row; // $05 big
+    try t.expectEqual(@as(u8, 0x05), row.fx);
+    try t.expectEqual(@as(u8, 0), row.val);
+    // gap keys pass everywhere (hotkeys keep working)
+    try t.expectEqual(SwAction.pass, swmKey(&ed, .note, row, 'l', 3, 0));
+    try t.expectEqual(SwAction.pass, swmKey(&ed, .ins, row, 'x', 3, 0));
+}
+
+test "swmTranspose: SW rails, empty-insert from the shared last note, FX immune" {
+    var ed = Editor{ .last_note = 49 }; // IT C-4
+    var row = swmod.Row{ .note = 0x25 }; // SW C-4
+    const up = swmTranspose(&ed, row, 1, 0).?;
+    try t.expectEqual(@as(u8, 0x26), up.row.note);
+    try t.expectEqual(@as(u8, 50), ed.last_note); // IT space
+    // empty inserts from last_note (IT 50 -> SW $26) + delta, stamps
+    row = .{};
+    const ins = swmTranspose(&ed, row, 12, 3).?;
+    try t.expectEqual(@as(u8, 0x32), ins.row.note); // $26 + 12
+    try t.expectEqual(@as(u8, 3), ins.row.ins);
+    // clamps at SW's top rail (A#8 = $5F)
+    row = .{ .note = 0x5F };
+    try t.expectEqual(@as(u8, 0x5F), swmTranspose(&ed, row, 12, 0).?.row.note);
+    // gate-off and note-FX bytes are not pitches
+    row = .{ .note = 0x7E };
+    try t.expectEqual(@as(?SwWrite, null), swmTranspose(&ed, row, 1, 0));
+    row = .{ .note = 0x64 }; // vib-amp note FX
+    try t.expectEqual(@as(?SwWrite, null), swmTranspose(&ed, row, 1, 0));
 }
 
 test "transpose: semitone/octave, LSDJ insert on empty, markers immune" {

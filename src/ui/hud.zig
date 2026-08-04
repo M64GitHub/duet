@@ -157,6 +157,7 @@ pub const State = struct {
     ed: patedit.Editor = .{},
     last_pcm_sel: ?usize = null,
     last_sid_sel: ?usize = null,
+    last_swm_sel: ?usize = null, // W## — the SWM-cell stamp namespace
     blink_on: bool = true,
     kitty: bool = false,
     audio_rate: u32 = 0,
@@ -347,9 +348,10 @@ pub const State = struct {
         if (self.ins_sel >= self.insCount()) return;
         const base = self.sidBase();
         if (self.ins_sel >= base) {
-            // W## (SWM bank) entries jam but are no stamp namespace
             if (self.ins_sel < base + self.sid_pool.len)
-                self.last_sid_sel = self.ins_sel;
+                self.last_sid_sel = self.ins_sel // S## stamps SD cells
+            else
+                self.last_swm_sel = self.ins_sel; // W## stamps SWM cells
         } else {
             self.last_pcm_sel = self.ins_sel;
         }
@@ -376,6 +378,14 @@ pub const State = struct {
                 return 0;
             },
         }
+    }
+
+    /// The 1-based W## bank number SWM-cell entry stamps (0 = none).
+    pub fn stampForSw(self: *const State) u8 {
+        const idx = self.last_swm_sel orelse return 0;
+        const wbase = self.sidBase() + self.sid_pool.len;
+        if (idx < wbase or idx >= self.insCount()) return 0;
+        return @intCast(@min(idx - wbase + 1, 0x3E));
     }
 };
 
@@ -635,6 +645,20 @@ pub fn drawText(c: *TextCanvas, st: *const State) void {
         rx -= tag.len;
         c.putStr(rx, h - 1, tag, theme.text_dim, theme.header_bg);
         rx -|= 1;
+    }
+    if (st.swm != null and rx >= 40) {
+        // "W02" — what SWM-cell entry stamps (the bank namespace)
+        var wb: [3]u8 = .{ '-', '-', '-' };
+        var wcol = theme.text_dim;
+        const wn = st.stampForSw();
+        if (wn != 0) {
+            wb[0] = 'W';
+            wb[1] = '0' + wn / 10;
+            wb[2] = '0' + wn % 10;
+            wcol = theme.sid_hdr;
+        }
+        rx -|= 4;
+        c.putStr(rx, h - 1, &wb, wcol, theme.header_bg);
     }
     if (st.module != null and st.swmView() == null and rx >= 48) {
         // "P03 S01" — what note entry writes per column kind; a dim
@@ -1077,9 +1101,9 @@ fn drawSwmCell(
                 std.fmt.bufPrint(&fb, "{X:0>2}", .{cv.fx}) catch "";
         }
     }
-    // the field cursor rides SW cells too (read-only until the .swm
-    // writer, but where-you-are must never be a guess); the fx piece
-    // splits 2+2 under the cursor like the SD face
+    // the field cursor rides SW cells like every other grid (they EDIT
+    // now — the .swm editor); the fx piece splits 2+2 under the cursor
+    // like the SD face
     const nbase = if (std.mem.eql(u8, note, "===")) theme.pink_dim else theme.note_col;
     const ln = pieceLook(isF(fsel, .note), cur, nbase, bg, bg);
     drawPiece(c, x, y, note, 3, ln.fg, ln.bg, isF(fsel, .note) or cur);

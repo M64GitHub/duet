@@ -2051,19 +2051,22 @@ fn previewEntry(
 /// block is the SAME editable pattern (poly wraps: every lap IS the
 /// one pattern, so the cell row is cursor_row % rows); SW cells (the
 /// appended columns on unity/poly, the whole SWM grid, a standalone
-/// SWM) are read-only until the .swm writer exists.
+/// SWM) resolve to the SHOWN pattern's live rows — the .swm editor:
+/// transport-followed while playing, the orderlist starts stopped.
 const EditTarget = union(enum) {
     none, // nothing editable here — keys pass to the hotkeys
-    sw_readonly, // an SWM cell: capture what would type, flash why
     cell: struct { row: usize, kind: patedit.ColKind },
+    sw_cell: struct { track: usize, row: usize },
 };
 
 fn editTarget(st: *const hud.State, sess: *const Session) EditTarget {
     const m = sess.module orelse {
-        return if (sess.sw_module != null) .sw_readonly else .none;
+        if (sess.sw_module != null) return swTarget(st, sess, st.cursor_chan);
+        return .none;
     };
-    if (st.swmView() != null) return .sw_readonly;
-    if (st.unityOn() and st.cursor_chan >= st.unityItChans()) return .sw_readonly;
+    if (st.swmView() != null) return swTarget(st, sess, st.cursor_chan);
+    if (st.unityOn() and st.cursor_chan >= st.unityItChans())
+        return swTarget(st, sess, st.cursor_chan - st.unityItChans());
     if (st.pattern_idx >= m.patterns.len) return .none;
     const pat = &m.patterns[st.pattern_idx];
     if (st.cursor_chan >= itf.MAX_CHANNELS or pat.rows == 0) return .none;
@@ -2073,6 +2076,21 @@ fn editTarget(st: *const hud.State, sess: *const Session) EditTarget {
         .row = row,
         .kind = patedit.kindOf(st.cursor_chan, st.sid_mask),
     } };
+}
+
+/// Resolve an SW cell on the shown pattern; poly laps wrap onto the
+/// one pattern (session 8's rule, same as the IT block), rows past
+/// the pattern end are not cells.
+fn swTarget(st: *const hud.State, sess: *const Session, track: usize) EditTarget {
+    const sm = sess.sw_module orelse return .none;
+    if (track >= 3) return .none;
+    const pidx = st.swm_ptns[track];
+    if (pidx >= sm.patterns.len) return .none;
+    const plen = sm.patterns[pidx].rows_data.len;
+    if (plen == 0) return .none;
+    const row = if (st.polyOn()) st.cursor_row % plen else st.cursor_row;
+    if (row >= plen) return .none;
+    return .{ .sw_cell = .{ .track = track, .row = row } };
 }
 
 /// Store a reducer Write into the live pattern. Support bytes land
@@ -2111,6 +2129,48 @@ fn applyCellWrite(
         previewEntry(st, rig, player_inst, jam_hold, kind, n, hold);
 }
 
+/// Store an SWM-cell Write into the live SwModule rows — the same
+/// torn-read discipline as IT cells (rows are fixed 4-byte structs the
+/// audio thread reads live): support bytes first, note byte LAST.
+fn applySwCellWrite(
+    sess: *Session,
+    st: *hud.State,
+    rig: *swrig.SidRig,
+    jam_hold: *[96]u64,
+    track: usize,
+    row: usize,
+    w: patedit.SwWrite,
+    hold: ?u64,
+) void {
+    const sm = sess.sw_module orelse return;
+    const pidx = st.swm_ptns[@min(track, 2)];
+    if (pidx >= sm.patterns.len) return;
+    const pat = &sm.patterns[pidx];
+    if (row >= pat.rows_data.len) return;
+    const cp = &pat.rows_data[row];
+    cp.ins = w.row.ins;
+    cp.fx = w.row.fx;
+    cp.val = w.row.val;
+    cp.note = w.row.note;
+    sess.dirty = true;
+    sess.swm_dirty = true;
+    st.dirty = true;
+    if (w.advance > 0) {
+        const last: usize = if (st.n_rows > 0) st.n_rows - 1 else 0;
+        st.cursor_row = @min(st.cursor_row + w.advance, last);
+    }
+    if (w.preview) |swn| previewSwEntry(st, rig, jam_hold, swn, hold);
+}
+
+/// Audition an SWM-cell entry through the SID jam lane with the W##
+/// stamp instrument (the concatenated jam pool: S## first, then W##).
+fn previewSwEntry(st: *hud.State, rig: *swrig.SidRig, jam_hold: *[96]u64, swn: u8, hold: ?u64) void {
+    const stamp = st.stampForSw();
+    if (stamp == 0 or !st.jam_ready) return;
+    rig.jam.pushNoteOn(swn, st.sid_pool.len + @as(usize, stamp) - 1);
+    if (hold) |hf| jam_hold[swn] = st.frame_no + hf;
+}
+
 /// EDIT mode: one printable char through the field router. True when
 /// the field consumed it (alphabet capture); false falls through to
 /// the hotkeys.
@@ -2125,18 +2185,17 @@ fn patternEditChar(
 ) bool {
     switch (editTarget(st, sess)) {
         .none => return false,
-        .sw_readonly => {
-            // consume what WOULD type (so 'q' can't arm quit mid-flow),
-            // and say why nothing happened
-            var ed = st.ed;
+        .sw_cell => |t| {
+            const sm = sess.sw_module.?;
+            const row = sm.patterns[st.swm_ptns[@min(t.track, 2)]].rowAt(t.row);
             const field = patedit.fieldAt(.sd, st.cursor_field);
-            return switch (patedit.key(&ed, .sd, field, .{}, ch, st.jam_octave, 0)) {
-                .pass => false,
-                .write => blk: {
-                    st.setStatus("SWM cells are read-only (the .swm editor comes later)");
-                    break :blk true;
+            switch (patedit.swmKey(&st.ed, field, row, ch, st.jam_octave, st.stampForSw())) {
+                .pass => return false,
+                .write => |w| {
+                    applySwCellWrite(sess, st, rig, jam_hold, t.track, t.row, w, if (kitty) null else 20);
+                    return true;
                 },
-            };
+            }
         },
         .cell => |t| {
             const m = sess.module.?;
@@ -2161,9 +2220,9 @@ fn patternCharCaptured(st: *const hud.State, sess: *const Session, ch: u8) bool 
     var ed = st.ed; // scratch: probing must not touch last_note
     switch (editTarget(st, sess)) {
         .none => return false,
-        .sw_readonly => {
+        .sw_cell => {
             const field = patedit.fieldAt(.sd, st.cursor_field);
-            return switch (patedit.key(&ed, .sd, field, .{}, ch, st.jam_octave, 0)) {
+            return switch (patedit.swmKey(&ed, field, .{}, ch, st.jam_octave, 0)) {
                 .pass => false,
                 .write => true,
             };
@@ -2201,8 +2260,11 @@ fn patternShiftEdit(
     if (!st.edit_mode) return false;
     switch (editTarget(st, sess)) {
         .none => return false,
-        .sw_readonly => {
-            st.setStatus("SWM cells are read-only (the .swm editor comes later)");
+        .sw_cell => |t| {
+            const sm = sess.sw_module.?;
+            const row = sm.patterns[st.swm_ptns[@min(t.track, 2)]].rowAt(t.row);
+            if (patedit.swmTranspose(&st.ed, row, delta, st.stampForSw())) |w|
+                applySwCellWrite(sess, st, rig, jam_hold, t.track, t.row, w, 15);
             return true;
         },
         .cell => |t| {
@@ -2239,6 +2301,8 @@ const Session = struct {
     template_rig: bool = false,
     /// unsaved mutations (imports, field edits); the save path clears it
     dirty: bool = false,
+    /// unsaved SWM-row edits — the save paths rewrite the .swm file
+    swm_dirty: bool = false,
     /// project author (cockpit-editable; saved into the .zon)
     author_buf: [26]u8 = undefined,
     author_len: usize = 0,
@@ -2476,6 +2540,7 @@ fn syncStateContent(
     st.ed = .{};
     st.last_pcm_sel = null; // rack indices die with the old rack
     st.last_sid_sel = null;
+    st.last_swm_sel = null;
     st.chan_scroll = 0;
     st.sel_order = 0;
     st.swm_ptns = @splat(0);
@@ -2654,6 +2719,7 @@ fn applyOpen(
             }
             if (sess.sw_module) |m| m.deinit();
             sess.sw_module = new_swm;
+            sess.swm_dirty = false; // fresh rows from disk
             if (sess.swm_path) |p| allocator.free(p);
             sess.swm_path = allocator.dupe(u8, path) catch null;
             sess.subtune = 0;
@@ -2727,6 +2793,7 @@ fn applyOpen(
             sess.subtune = 0;
             sess.template_rig = false;
             sess.dirty = false;
+            sess.swm_dirty = false;
             sess.setAuthor(p.author);
             sess.proj_path = allocator.dupe(u8, path) catch null;
             if (sess.module) |m|
@@ -3007,6 +3074,9 @@ fn applySave(
             st.setStatus("SAVE: path too long");
             return;
         };
+    // an edited SWM persists to its own file FIRST — the .zon written
+    // below references it (co-play saves carry both halves)
+    if (sess.swm_dirty and !writeSessionSwm(allocator, sess, st)) return;
     const m = sess.module orelse {
         // SWM-only session: the .zon wraps the SWM (it = null is a
         // valid project form) — no .it sibling is written
@@ -3129,17 +3199,78 @@ fn saveAction(
         applySave(allocator, sess, st, pp);
         return;
     }
-    if (sess.module == null and sess.swm_path == null) {
+    // a bare SWM session saves the .swm ITSELF — the .swm editor's
+    // save (the session-11 .zon-wrapper stopgap retired with the
+    // writer; a wrapping project still saves via its .zon above)
+    if (sess.module == null and sess.sw_module != null) {
+        if (sess.swm_path == null) {
+            st.setStatus("SAVE: nothing to save in this session");
+            return;
+        }
+        if (writeSessionSwm(allocator, sess, st)) {
+            var buf: [96]u8 = undefined;
+            sess.dirty = false;
+            st.dirty = false;
+            st.setStatus(std.fmt.bufPrint(&buf, "SAVED {s}", .{
+                std.fs.path.basename(sess.swm_path.?),
+            }) catch "SAVED");
+        }
+        return;
+    }
+    if (sess.module == null) {
         st.setStatus("SAVE: nothing to save in this session");
         return;
     }
     const def = if (sess.module_path) |mp|
         std.fs.path.stem(mp)
-    else if (sess.swm_path) |sp|
-        std.fs.path.stem(sp)
     else
         "untitled";
     dlg.openForSave(.project, cfg, def);
+}
+
+/// SAVE AS for an SWM-only session: write the .swm to the picked path
+/// and adopt it as the session's file.
+fn applySwmSaveAs(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    path: []const u8,
+) void {
+    const sm = sess.sw_module orelse return;
+    var buf: [96]u8 = undefined;
+    sww.writeFile(allocator, sm, path) catch |err| {
+        st.setStatusImportant(std.fmt.bufPrint(&buf, "SWM SAVE FAILED: {s}", .{
+            exportReason(err),
+        }) catch "SWM SAVE FAILED");
+        return;
+    };
+    if (sess.swm_path) |p| allocator.free(p);
+    sess.swm_path = allocator.dupe(u8, path) catch null;
+    st.swm_path = sess.swm_path;
+    sess.swm_dirty = false;
+    sess.dirty = false;
+    st.dirty = false;
+    st.setStatus(std.fmt.bufPrint(&buf, "SAVED {s}", .{
+        std.fs.path.basename(path),
+    }) catch "SAVED");
+}
+
+/// Persist the session's (edited) SWM back to its .swm file.
+fn writeSessionSwm(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) bool {
+    const sm = sess.sw_module orelse return false;
+    const path = sess.swm_path orelse {
+        st.setStatus("SAVE: the SWM has no file path");
+        return false;
+    };
+    sww.writeFile(allocator, sm, path) catch |err| {
+        var buf: [64]u8 = undefined;
+        st.setStatusImportant(std.fmt.bufPrint(&buf, "SWM SAVE FAILED: {s}", .{
+            exportReason(err),
+        }) catch "SWM SAVE FAILED");
+        return false;
+    };
+    sess.swm_dirty = false;
+    return true;
 }
 
 /// The NEW button: reset the session to the fresh duet template —
@@ -3163,6 +3294,7 @@ fn newProject(
     sess.sid_chan_count = 3;
     sess.template_rig = true;
     sess.dirty = false;
+    sess.swm_dirty = false;
     sess.subtune = 0;
     sess.author_len = 0;
     buildGraph(allocator, sess, engine, rig, sid_ok) catch {
@@ -3216,13 +3348,19 @@ fn projNav(
             },
             .save => saveAction(allocator, sess, st, dlg, cfg),
             .save_as => {
-                const def = if (sess.module_path) |mp|
-                    std.fs.path.stem(mp)
-                else if (sess.swm_path) |sp|
-                    std.fs.path.stem(sp)
-                else
-                    "untitled";
-                dlg.openForSave(.project, cfg, def);
+                if (sess.module == null and sess.sw_module != null) {
+                    // the .swm editor's SAVE AS — a new .swm file
+                    const def = if (sess.swm_path) |sp| std.fs.path.stem(sp) else "untitled";
+                    dlg.openForSave(.swm, cfg, def);
+                } else {
+                    const def = if (sess.module_path) |mp|
+                        std.fs.path.stem(mp)
+                    else if (sess.swm_path) |sp|
+                        std.fs.path.stem(sp)
+                    else
+                        "untitled";
+                    dlg.openForSave(.project, cfg, def);
+                }
             },
             .export_swm => {
                 // gate + the reason, the format decision's rule
@@ -3530,8 +3668,13 @@ fn runTerminal(
                         if (dlg.handleKey(k, &cfg, &st) == .picked) {
                             if (dlg.save_mode) {
                                 if (dlg.ctx == .swm) {
-                                    // EXPORT SID -> .SWM picked its target
-                                    applyExportSwm(allocator, sess, &st, dlg.pickedPath());
+                                    // .swm save mode is two verbs: with an
+                                    // IT half it is EXPORT SID -> .SWM;
+                                    // an SWM-only session is SAVE AS
+                                    if (sess.module != null)
+                                        applyExportSwm(allocator, sess, &st, dlg.pickedPath())
+                                    else
+                                        applySwmSaveAs(allocator, sess, &st, dlg.pickedPath());
                                 } else {
                                     // SAVE picked a target — no graph rebuild
                                     applySave(allocator, sess, &st, dlg.pickedPath());

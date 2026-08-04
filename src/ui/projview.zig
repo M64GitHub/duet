@@ -67,7 +67,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         widgets.button(c, VAL_X + 19, 5, "SAVE AS", fw == .save_as);
         widgets.button(c, VAL_X + 32, 5, "OPEN", fw == .open);
         c.putStr(X, 7, "SWM session - the SID song owns the chip; no IT half to edit.", theme.text, theme.bg);
-        c.putStr(X, 8, "NEW starts a fresh duet; SAVE writes a .zon wrapping this SWM.", theme.text_dim, theme.bg);
+        c.putStr(X, 8, "SAVE writes the .swm; SAVE AS picks a new file; NEW = fresh duet.", theme.text_dim, theme.bg);
         drawSwmInfo(c, st, &buf, 10);
         footer(c, st);
         return;
