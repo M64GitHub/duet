@@ -280,6 +280,38 @@ pub fn rowOffset(inst: *const Ins, p: Pane, row: usize) u8 {
     return @intCast(@as(usize, tableBase(inst, p)) + row * 3);
 }
 
+// ------------------------------------------------------------- $FE jumps
+//
+// A jump STORES an instrument-base offset but READS as a row number.
+// SID-Wizard's editor does the conversion in both directions —
+// displayer1.inc subtracts `commonsubs.jmtbase` and calls `div3acu`,
+// datawriter.inc calls `multi3b` and adds the base back — so `FE 00`
+// on its screen is the $10 in the file (m64's arp-major.swi catch).
+// We speak rows too: telling the editor which ROW to jump to is the
+// only useful question, and every one of the 149 jump rows in the
+// 324-instrument corpus is row-aligned, so the two views agree
+// exactly. It also explains the manual's "$FE Jump (>$40: itself)":
+// that threshold is in THESE units — display row $40 is the raw $D0
+// the stock instruments carry to park forever.
+
+pub const JUMP: u8 = 0xFE;
+
+pub fn isJumpRow(inst: *const Ins, p: Pane, row: usize) bool {
+    if (p == .header or row >= rowCount(inst, p)) return false;
+    return inst.data[rowOffset(inst, p, row)] == JUMP;
+}
+
+/// Stored offset -> the row number the editor shows (6502 wrapping,
+/// like the sbc/div3 pair it mirrors).
+pub fn jumpRow(inst: *const Ins, p: Pane, raw: u8) u8 {
+    return (raw -% tableBase(inst, p)) / 3;
+}
+
+/// ... and back, for what the user typed.
+pub fn jumpRaw(inst: *const Ins, p: Pane, row: u8) u8 {
+    return (row *% 3) +% tableBase(inst, p);
+}
+
 /// The gate-off pointer byte that belongs to a table.
 fn gateoffField(p: Pane) u8 {
     return switch (p) {
@@ -534,8 +566,37 @@ pub fn key(ed: *Editor, inst: *const Ins, ch: u8) Action {
         grown.data[off] = nib.?;
         return .{ .write = .{ .inst = grown, .patch = .whole, .restructured = true } };
     }
-    const off = rowOffset(inst, c.pane, c.idx) + @as(u8, @intCast(c.col));
+    const base_off = rowOffset(inst, c.pane, c.idx);
+    const off = base_off + @as(u8, @intCast(c.col));
+    const jump = inst.data[base_off] == JUMP;
+    if (jump and c.col == 2) {
+        // SID-Wizard refuses the third column on a jump row (the byte
+        // is dead there) — consume it so no hotkey fires instead
+        return .{ .write = .{ .inst = out, .patch = .{ .byte = .{
+            .off = off,
+            .val = out.data[off],
+        } } } };
+    }
+    if (jump and c.col == 1) {
+        // the operand is a ROW NUMBER here, in and out
+        const row: u8 = if (ch == '.')
+            0
+        else
+            @truncate(@as(u16, jumpRow(inst, c.pane, out.data[off])) << 4 | nib.?);
+        out.data[off] = jumpRaw(inst, c.pane, row);
+        return .{ .write = .{ .inst = out, .patch = .{ .byte = .{
+            .off = off,
+            .val = out.data[off],
+        } } } };
+    }
     out.data[off] = if (ch == '.') 0 else out.data[off] << 4 | nib.?;
+    if (c.col == 0 and out.data[off] == JUMP and !jump) {
+        // typing $FE INTO the command column zeroes the jump address
+        // (datawriter.inc's `lda #0 ... cheatj1`) — a fresh jump points
+        // at row 0 instead of inheriting whatever byte sat there
+        out.data[base_off + 1] = tableBase(inst, c.pane);
+        return .{ .write = .{ .inst = out, .patch = .whole } };
+    }
     return .{ .write = .{ .inst = out, .patch = .{ .byte = .{
         .off = off,
         .val = out.data[off],
@@ -656,7 +717,17 @@ pub fn nudge(ed: *Editor, inst: *const Ins, delta: i16) Action {
         }
     }
     if (c.idx >= rowCount(inst, c.pane)) return .pass;
-    const off = rowOffset(inst, c.pane, c.idx) + @as(u8, @intCast(c.col));
+    const base_off = rowOffset(inst, c.pane, c.idx);
+    const off = base_off + @as(u8, @intCast(c.col));
+    if (inst.data[base_off] == JUMP and c.col == 1) {
+        // nudge the ROW, not the byte (a row is three of them)
+        const row = @mod(@as(i16, jumpRow(inst, c.pane, inst.data[off])) + delta, 256);
+        out.data[off] = jumpRaw(inst, c.pane, @intCast(row));
+        return .{ .write = .{ .inst = out, .patch = .{ .byte = .{
+            .off = off,
+            .val = out.data[off],
+        } } } };
+    }
     const v = @mod(@as(i16, inst.data[off]) + delta, 256);
     out.data[off] = @intCast(v);
     return .{ .write = .{ .inst = out, .patch = .{ .byte = .{
@@ -823,6 +894,14 @@ pub fn describe(inst: *const Ins, cur: Cursor, buf: []u8) []const u8 {
     const cmd = inst.data[off];
     const par = inst.data[off + 1];
     const c3 = inst.data[off + 2];
+    // on a jump row the other two columns are the TARGET and dead
+    // weight — reading the target as an arp value was the same mistake
+    // as showing it raw (m64)
+    if (cmd == JUMP and cur.col > 0)
+        return if (cur.col == 1)
+            jumpText(inst, cur.pane, off, par, buf)
+        else
+            "unused on a jump row (SID-Wizard will not type here either)";
     return switch (cur.pane) {
         .wf => switch (cur.col) {
             0 => describeWf(inst, cur, cmd, buf),
@@ -850,16 +929,18 @@ fn fmt(buf: []u8, comptime f: []const u8, args: anytype) []const u8 {
 /// A $FE target read back as a row of its own table (or the reason it
 /// is not one).
 fn jumpText(inst: *const Ins, p: Pane, here: u8, target: u8, buf: []u8) []const u8 {
-    if (p == .wf and target >= 0x80)
-        return fmt(buf, "JUMP ${X:0>2}: halt - the table parks here forever", .{target});
-    if (target == here) return "JUMP to itself: hold this row forever";
+    if (target == here) return "JUMP to itself: this row holds forever";
     const base = tableBase(inst, p);
     const end = tableEnd(inst, p);
-    if (target < base or target >= end)
-        return fmt(buf, "JUMP ${X:0>2}: outside this table (reads as end)", .{target});
-    if ((target - base) % 3 != 0)
-        return fmt(buf, "JUMP ${X:0>2}: mid-row (the player lands askew)", .{target});
-    return fmt(buf, "JUMP to row {X:0>2}", .{(target - base) / 3});
+    if (target >= end)
+        return fmt(buf, "JUMP past row {X:0>2}: nothing is there, so the table parks (a HOLD)", .{
+            jumpRow(inst, p, target),
+        });
+    if (target < base or (target - base) % 3 != 0)
+        return fmt(buf, "JUMP ${X:0>2} raw: not a row start (the player lands askew)", .{target});
+    return fmt(buf, "JUMP to row {X:0>2} (stored as ${X:0>2}, the offset the player uses)", .{
+        (target - base) / 3, target,
+    });
 }
 
 fn describeWf(inst: *const Ins, cur: Cursor, v: u8, buf: []u8) []const u8 {
@@ -1215,6 +1296,77 @@ test "table cells: typing on the append slot grows the table" {
     // the filter table still sits right after the grown pulse table
     try t.expectEqual(@as(u8, 0xFF), inst.data[tableEnd(&inst, .pw)]);
     try t.expectEqual(@as(usize, 0), rowCount(&inst, .flt));
+}
+
+// m64's arp-major.swi catch: SID-Wizard shows that instrument's jump
+// as `FE 00`, and the file holds $10 — the WF table's own base. Its
+// editor divides by three and subtracts the base to display, and
+// multiplies back to store (displayer1.inc / datawriter.inc), because
+// the only useful question is WHICH ROW.
+test "a $FE operand reads and writes as a ROW, not the offset it stores" {
+    var ed = Editor{};
+    var buf: [160]u8 = undefined;
+    var inst = try loadCorpus("tests/corpus/swi/arp-major.swi");
+    const off = rowOffset(&inst, .wf, 4);
+    try t.expectEqual(JUMP, inst.data[off]);
+    try t.expectEqual(@as(u8, 0x10), inst.data[off + 1]); // the raw byte
+    try t.expectEqual(@as(u8, 0x00), jumpRow(&inst, .wf, 0x10)); // ... reads as row 0
+    try t.expect(isJumpRow(&inst, .wf, 4));
+
+    // typing "02" lands row 2 = base + 6, digit by digit
+    ed.cur = .{ .pane = .wf, .idx = 4, .col = 1 };
+    inst = key(&ed, &inst, '0').write.inst;
+    inst = key(&ed, &inst, '2').write.inst;
+    try t.expectEqual(@as(u8, C.WF_TABLE + 6), inst.data[off + 1]);
+    try t.expectEqual(@as(u8, 2), jumpRow(&inst, .wf, inst.data[off + 1]));
+    try t.expect(std.mem.indexOf(u8, describe(&inst, ed.cur, &buf), "JUMP to row 02") != null);
+
+    // the nudge moves by ROWS (three bytes at a time)
+    inst = nudge(&ed, &inst, 1).write.inst;
+    try t.expectEqual(@as(u8, C.WF_TABLE + 9), inst.data[off + 1]);
+    inst = nudge(&ed, &inst, -1).write.inst;
+    try t.expectEqual(@as(u8, C.WF_TABLE + 6), inst.data[off + 1]);
+
+    // the third column is dead on a jump row: consumed, never written
+    ed.cur.col = 2;
+    const before = inst;
+    inst = key(&ed, &inst, 'f').write.inst;
+    try t.expectEqualSlices(u8, &before.data, &inst.data);
+    try t.expect(std.mem.indexOf(u8, describe(&inst, ed.cur, &buf), "unused") != null);
+
+    // and typing $FE into a fresh row points it at row 0, not at the
+    // byte that happened to be sitting there (datawriter.inc's rule)
+    ed.cur = .{ .pane = .wf, .idx = 1, .col = 0 };
+    inst.data[rowOffset(&inst, .wf, 1) + 1] = 0x77;
+    inst = key(&ed, &inst, 'f').write.inst;
+    inst = key(&ed, &inst, 'e').write.inst;
+    const r1 = rowOffset(&inst, .wf, 1);
+    try t.expectEqual(JUMP, inst.data[r1]);
+    try t.expectEqual(@as(u8, C.WF_TABLE), inst.data[r1 + 1]);
+    try t.expectEqual(@as(u8, 0), jumpRow(&inst, .wf, inst.data[r1 + 1]));
+}
+
+test "every corpus jump is row-aligned, so the row view is lossless" {
+    // 149 $FE rows across the 324 instruments; if the display could
+    // not reproduce the stored byte, typing near one would corrupt it
+    var dir = try std.fs.cwd().openDir("tests/corpus/swi", .{ .iterate = true });
+    defer dir.close();
+    var buf: [4096]u8 = undefined;
+    var jumps: usize = 0;
+    var iter = dir.iterate();
+    while (try iter.next()) |e| {
+        if (e.kind != .file or !std.mem.endsWith(u8, e.name, ".swi")) continue;
+        const inst = try swinst.parseSwiFile(try dir.readFile(e.name, &buf));
+        for (TABLES) |p| {
+            for (0..rowCount(&inst, p)) |r| {
+                if (!isJumpRow(&inst, p, r)) continue;
+                const raw = inst.data[rowOffset(&inst, p, r) + 1];
+                try t.expectEqual(raw, jumpRaw(&inst, p, jumpRow(&inst, p, raw)));
+                jumps += 1;
+            }
+        }
+    }
+    try t.expectEqual(@as(usize, 149), jumps);
 }
 
 test "'g' marks and unmarks the gate-off row of its own table" {

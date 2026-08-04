@@ -549,9 +549,16 @@ fn drawTable(
             continue;
         }
         const off = swiedit.rowOffset(inst, p, row);
+        const jump = inst.data[off] == swiedit.JUMP;
         var col: usize = 0;
         while (col < 3) : (col += 1) {
-            const v = inst.data[off + col];
+            // a jump's operand READS as a row number — the offset it
+            // stores is the player's business (SID-Wizard shows it the
+            // same way; m64's arp-major.swi catch)
+            const v = if (jump and col == 1)
+                swiedit.jumpRow(inst, p, inst.data[off + 1])
+            else
+                inst.data[off + col];
             const on = cur != null and cur.?.pane == p and cur.?.idx == row and cur.?.col == col;
             const s = std.fmt.bufPrint(buf[4..8], "{X:0>2}", .{v}) catch "??";
             c.putStr(
