@@ -24,6 +24,9 @@ test {
     _ = @import("ui/widgets.zig"); // the form kit reducer
     _ = @import("ui/patedit.zig"); // the pattern editor reducer
 }
+test {
+    _ = @import("sid/swexport.zig"); // EXPORT SID -> .SWM (crosses it/ui/sid)
+}
 
 // The M9 authoring loop, engine-level: a from-scratch module with an
 // imported sample and one authored note must be audible.

@@ -35,6 +35,7 @@ const sid_test = @import("sid/testplayer.zig");
 const swinst = @import("sid/swinst.zig");
 const swmod = @import("sid/swmod.zig");
 const sww = @import("sid/swwriter.zig");
+const swexport = @import("sid/swexport.zig");
 const swplayer = @import("sid/swplayer.zig");
 const swrig = @import("sid/swrig.zig");
 const swhy = @import("sid/swhybrid.zig");
@@ -88,6 +89,7 @@ const Mode = union(enum) {
     swm_trace: []const u8, // register-trace output path
     resave: []const u8, // load the .it, write it back out (M8b save path)
     save_proj: []const u8, // write <out>.zon + <out>.it from the session (M9)
+    export_swm: []const u8, // the duet's SD columns as a real .swm
 };
 
 /// SID-Wizard instruments loaded for this session (immutable after load;
@@ -291,6 +293,10 @@ pub fn main() !void {
         } else if (std.mem.eql(u8, a, "--resave")) {
             if (i + 1 >= args.len) return usageError("--resave <out.it|out.swm>");
             mode = .{ .resave = args[i + 1] };
+            i += 1;
+        } else if (std.mem.eql(u8, a, "--export-swm")) {
+            if (i + 1 >= args.len) return usageError("--export-swm <out.swm>");
+            mode = .{ .export_swm = args[i + 1] };
             i += 1;
         } else if (std.mem.eql(u8, a, "--save-project")) {
             if (i + 1 >= args.len) return usageError("--save-project <out.zon>");
@@ -618,6 +624,37 @@ pub fn main() !void {
             std.debug.print("saved {s} + {s}  ({d} samples, {d} swi, sid-chans {d})\n", .{
                 zon_path, it_path, m.samples.len, swi_pool.paths.len, sid_chan_count,
             });
+        },
+        .export_swm => |out| {
+            // songless launch = the duet template (bare .swi args land
+            // in the pool first) — export an empty-but-valid rig
+            if (module == null and proj == null and sw_module == null) {
+                module = try itf.Module.createEmpty(allocator, "untitled");
+                if (sid_chan_count == 0) {
+                    sid_channels = .{ 4, 5, 6 };
+                    sid_chan_count = 3;
+                }
+            }
+            const m = module orelse
+                return usageError("--export-swm exports SD columns from an IT song (a loaded .swm resaves via --resave)");
+            if (sid_chan_count == 0)
+                return usageError("--export-swm needs a SID rig (--sid-channels N,N,N or a project with one)");
+            var obuf: [std.fs.max_path_bytes]u8 = undefined;
+            const out_path = if (std.ascii.endsWithIgnoreCase(out, ".swm"))
+                out
+            else
+                try std.fmt.bufPrint(&obuf, "{s}.swm", .{out});
+            var ibuf: [40]u8 = undefined;
+            const info = exportInfoLine(&ibuf, m, if (proj) |*p| p.author else "");
+            var stats = swexport.Stats{};
+            exportSwmFiles(allocator, m, sid_channels[0..sid_chan_count], swi_pool.insts, info, out_path, &stats) catch |err| {
+                printExportError(err, m.speed, swi_pool.insts.len);
+                std.process.exit(1);
+            };
+            std.debug.print("exported {s}  ({d} patterns, {d} instruments, tempo {d}, {d} notes)\n", .{
+                out_path, stats.patterns, swi_pool.insts.len, m.speed, stats.notes,
+            });
+            printExportNotes(&stats, m.tempo);
         },
         .swi_dump => {
             if (swi_pool.insts.len == 0)
@@ -1170,6 +1207,8 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\  --swm-trace <out>    dump the SWM SID-register stream
         \\  --resave <out.it>    load the .it, write it back (save-path round-trip)
         \\  --resave <out.swm>   same for a .swm (byte-identical for SW saves)
+        \\  --export-swm <out.swm>  the duet's SD columns as a real SID-Wizard
+        \\                       module (SW ins/FX bytes travel verbatim)
         \\  --save-project <out.zon>  write the session as <out>.zon + <out>.it
         \\                       (bare/wav/swi args = one-command project creation)
         \\  --shot <n> <o.png>   render pixel/glow frame n to PNG
@@ -2802,6 +2841,157 @@ fn saveSwmProject(
     });
 }
 
+/// EXPORT SID -> .SWM: build a standalone SwModule from the SD columns
+/// and write the file. Callers own the voice (CLI receipt vs cockpit
+/// status); constraint failures come back as swexport/swwriter errors.
+fn exportSwmFiles(
+    allocator: std.mem.Allocator,
+    m: *const itf.Module,
+    channels: []const u8,
+    pool: []const swinst.SwInstrument,
+    info: []const u8,
+    out_path: []const u8,
+    stats: *swexport.Stats,
+) !void {
+    const sm = try swexport.build(allocator, m, channels, pool, .{
+        .speed = m.speed,
+        .author = info,
+    }, stats);
+    defer sm.deinit();
+    try sww.writeFile(allocator, sm, out_path);
+}
+
+/// The exported header's 40-char info line, SW convention:
+/// "AUTHOR:TITLE" when the project has an author, else the title.
+fn exportInfoLine(buf: *[40]u8, m: *const itf.Module, proj_author: []const u8) []const u8 {
+    var n: usize = 0;
+    if (proj_author.len > 0) {
+        for (proj_author) |c| {
+            if (n >= buf.len) break;
+            buf[n] = std.ascii.toUpper(c);
+            n += 1;
+        }
+        if (n < buf.len) {
+            buf[n] = ':';
+            n += 1;
+        }
+    }
+    const title = if (m.name.len > 0) m.name else "UNTITLED";
+    for (title) |c| {
+        if (n >= buf.len) break;
+        buf[n] = std.ascii.toUpper(c);
+        n += 1;
+    }
+    return buf[0..n];
+}
+
+/// The cockpit's EXPORT SID -> .SWM verb: build + write with the
+/// status voice (the CLI twin prints the fuller receipt).
+fn applyExportSwm(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    out_path: []const u8,
+) void {
+    const m = sess.module orelse return;
+    var ibuf: [40]u8 = undefined;
+    const info = exportInfoLine(&ibuf, m, sess.author_buf[0..sess.author_len]);
+    var stats = swexport.Stats{};
+    var sbuf: [64]u8 = undefined;
+    exportSwmFiles(
+        allocator,
+        m,
+        sess.sid_channels[0..sess.sid_chan_count],
+        sess.swi_pool.insts,
+        info,
+        out_path,
+        &stats,
+    ) catch |err| {
+        const msg = std.fmt.bufPrint(&sbuf, "EXPORT failed: {s}", .{exportReason(err)}) catch
+            "EXPORT failed";
+        st.setStatusImportant(msg);
+        return;
+    };
+    const bent = stats.dropped_tempo_fx + stats.wrapped_notes + stats.dangling_ins;
+    const msg = (if (bent > 0)
+        std.fmt.bufPrint(&sbuf, "exported {s} - {d} ptn, {d} bent (--export-swm details)", .{
+            std.fs.path.basename(out_path), stats.patterns, bent,
+        })
+    else
+        std.fmt.bufPrint(&sbuf, "exported {s} - {d} patterns, {d} notes", .{
+            std.fs.path.basename(out_path), stats.patterns, stats.notes,
+        })) catch "exported";
+    st.setStatus(msg);
+}
+
+/// Short status-line reasons (the 64-byte flash budget).
+fn exportReason(err: anyerror) []const u8 {
+    return switch (err) {
+        error.SpeedOutOfRange => "speed outside SW's 3..127",
+        error.TooManyInstruments => "pool > 36 instruments (SW cap)",
+        error.TooManyPatterns => "> 127 patterns",
+        error.PatternTooLong => "a pattern > 248 rows",
+        error.PatternTooBig => "a pattern too dense (> 249 bytes)",
+        error.NoSidChannels => "no SID channels",
+        else => "write error",
+    };
+}
+
+/// The honest reasons an export refuses (the format-decision rule:
+/// gate on the check AND show why).
+fn printExportError(err: anyerror, speed: u8, pool_len: usize) void {
+    switch (err) {
+        error.SpeedOutOfRange => std.debug.print(
+            "export-swm: IT speed {d} is outside SW's tempo range (the NORMAL player needs 3..127)\n",
+            .{speed},
+        ),
+        error.TooManyInstruments => std.debug.print(
+            "export-swm: {d} pool instruments — SID-Wizard selects only 36\n",
+            .{pool_len},
+        ),
+        error.TooManyPatterns => std.debug.print(
+            "export-swm: needs more than the orderlist's 127 pattern numbers\n",
+            .{},
+        ),
+        error.PatternTooLong => std.debug.print(
+            "export-swm: an IT pattern exceeds SWM's 248 rows\n",
+            .{},
+        ),
+        error.PatternTooBig => std.debug.print(
+            "export-swm: a pattern's stream exceeds SWM's 249 bytes (too dense)\n",
+            .{},
+        ),
+        error.NoSidChannels => std.debug.print(
+            "export-swm: the session has no SID channels\n",
+            .{},
+        ),
+        else => std.debug.print("export-swm failed: {}\n", .{err}),
+    }
+}
+
+/// The receipt's honesty lines — what the conversion dropped or bent.
+fn printExportNotes(stats: *const swexport.Stats, tempo: u8) void {
+    if (stats.dropped_tempo_fx > 0) std.debug.print(
+        "  note: {d} time-family FX dropped (time belongs to the IT clock — SDx/Txx and the $10-$15 family don't travel)\n",
+        .{stats.dropped_tempo_fx},
+    );
+    if (stats.wrapped_notes > 0) std.debug.print(
+        "  note: {d} notes octave-wrapped into SW's C-1..A#8\n",
+        .{stats.wrapped_notes},
+    );
+    if (stats.dangling_ins > 0) std.debug.print(
+        "  note: {d} ins refs beyond the pool (silent on both sides)\n",
+        .{stats.dangling_ins},
+    );
+    if (tempo != 125) {
+        const hz10 = @as(u32, tempo) * 20 / 5; // tick rate in tenths of Hz
+        std.debug.print(
+            "  note: IT tempo {d} != 125 — the duet ticks at {d}.{d} Hz, a real SWM plays PAL 50 Hz\n",
+            .{ tempo, hz10 / 10, hz10 % 10 },
+        );
+    }
+}
+
 fn applySave(
     allocator: std.mem.Allocator,
     sess: *Session,
@@ -3033,6 +3223,22 @@ fn projNav(
                 else
                     "untitled";
                 dlg.openForSave(.project, cfg, def);
+            },
+            .export_swm => {
+                // gate + the reason, the format decision's rule
+                if (sess.module == null or sess.sid_chan_count == 0) {
+                    st.setStatus("EXPORT: this session has no SD columns (SID rig)");
+                } else if (sess.swi_pool.insts.len > swexport.MAX_SW_INSTRUMENTS) {
+                    st.setStatus("EXPORT: pool > 36 instruments - SID-Wizard's cap");
+                } else {
+                    const def = if (sess.proj_path) |pp|
+                        std.fs.path.stem(pp)
+                    else if (sess.module_path) |mp|
+                        std.fs.path.stem(mp)
+                    else
+                        "untitled";
+                    dlg.openForSave(.swm, cfg, def);
+                }
             },
             .open => dlg.openFor(.project, cfg),
             else => {},
@@ -3323,8 +3529,13 @@ fn runTerminal(
                         }
                         if (dlg.handleKey(k, &cfg, &st) == .picked) {
                             if (dlg.save_mode) {
-                                // SAVE picked a target — no graph rebuild
-                                applySave(allocator, sess, &st, dlg.pickedPath());
+                                if (dlg.ctx == .swm) {
+                                    // EXPORT SID -> .SWM picked its target
+                                    applyExportSwm(allocator, sess, &st, dlg.pickedPath());
+                                } else {
+                                    // SAVE picked a target — no graph rebuild
+                                    applySave(allocator, sess, &st, dlg.pickedPath());
+                                }
                             } else {
                                 applyOpen(allocator, sess, &st, engine, rig, sid_ok, &audio_ok, model, dlg.pickedPath());
                                 player_inst = sess.player_inst;

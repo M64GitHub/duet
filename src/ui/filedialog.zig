@@ -403,8 +403,10 @@ pub const FileDialog = struct {
     }
 
     /// ENTER in save mode: navigate dirs, adopt a selected file's stem
-    /// into the empty name, or save dir/<name>.zon — arming a
-    /// second-ENTER confirm when the .zon or its .it sibling exists.
+    /// into the empty name, or save dir/<name>.<ext> — the extension
+    /// follows the context (.zon for projects with an .it-sibling
+    /// overwrite check, .swm for the SID export) — arming a
+    /// second-ENTER confirm when the target (or sibling) exists.
     fn saveEnter(self: *FileDialog, cfg: *config.Config, was_armed: bool) Action {
         if (self.selected()) |e| {
             if (e.is_dir) {
@@ -424,16 +426,20 @@ pub const FileDialog = struct {
         if (self.query_len == 0) return .none;
         var buf: [std.fs.max_path_bytes]u8 = undefined;
         const name = self.query();
-        const ext = if (std.ascii.endsWithIgnoreCase(name, ".zon")) "" else ".zon";
+        const want_ext: []const u8 = if (self.ctx == .swm) ".swm" else ".zon";
+        const ext = if (std.ascii.endsWithIgnoreCase(name, want_ext)) "" else want_ext;
         const joined = std.fmt.bufPrint(&buf, "{s}/{s}{s}", .{
             self.dir(), name, ext,
         }) catch return .none;
         if (!was_armed) {
-            var sib: [std.fs.max_path_bytes]u8 = undefined;
-            const it_path = std.fmt.bufPrint(&sib, "{s}.it", .{joined[0 .. joined.len - 4]}) catch joined;
-            const zon_exists = if (std.fs.cwd().access(joined, .{})) true else |_| false;
-            const it_exists = if (std.fs.cwd().access(it_path, .{})) true else |_| false;
-            if (zon_exists or it_exists) {
+            const target_exists = if (std.fs.cwd().access(joined, .{})) true else |_| false;
+            var sibling_exists = false;
+            if (self.ctx != .swm) { // a .zon save implies its .it sibling
+                var sib: [std.fs.max_path_bytes]u8 = undefined;
+                const it_path = std.fmt.bufPrint(&sib, "{s}.it", .{joined[0 .. joined.len - 4]}) catch joined;
+                sibling_exists = if (std.fs.cwd().access(it_path, .{})) true else |_| false;
+            }
+            if (target_exists or sibling_exists) {
                 self.overwrite_armed = true;
                 return .none;
             }

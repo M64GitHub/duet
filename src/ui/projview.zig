@@ -15,7 +15,7 @@ const VAL_X: usize = 13;
 const NAME_W: usize = widgets.TEXT_MAX; // 26, the IT song-name width
 const NUM_W: usize = 4;
 
-pub const Wid = enum(u8) { name, author, new, save, save_as, open, speed, tempo };
+pub const Wid = enum(u8) { name, author, new, save, save_as, open, speed, tempo, export_swm };
 
 pub const FORM_WIDGETS = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.name), .kind = .text, .row = 0, .col = 0 },
@@ -24,6 +24,7 @@ pub const FORM_WIDGETS = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.save), .kind = .button, .row = 2, .col = 1 },
     .{ .id = @intFromEnum(Wid.save_as), .kind = .button, .row = 2, .col = 2 },
     .{ .id = @intFromEnum(Wid.open), .kind = .button, .row = 2, .col = 3 },
+    .{ .id = @intFromEnum(Wid.export_swm), .kind = .button, .row = 2, .col = 4 },
     .{ .id = @intFromEnum(Wid.speed), .kind = .num, .row = 3, .col = 0 },
     .{ .id = @intFromEnum(Wid.tempo), .kind = .num, .row = 3, .col = 1 },
 };
@@ -88,6 +89,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     widgets.button(c, VAL_X + 9, 7, "SAVE", fw == .save);
     widgets.button(c, VAL_X + 19, 7, "SAVE AS", fw == .save_as);
     widgets.button(c, VAL_X + 32, 7, "OPEN", fw == .open);
+    widgets.button(c, VAL_X + 42, 7, "EXPORT SID -> .SWM", fw == .export_swm);
 
     c.putStr(X, 9, "SPEED", theme.chan_hdr, theme.bg);
     numChip(c, VAL_X, 9, st, .speed, m.speed);
