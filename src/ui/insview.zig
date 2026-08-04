@@ -134,7 +134,9 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         std.fmt.bufPrint(&tbuf, "[jam: SID {s}]", .{st.sid_model_name}) catch "[jam]"
     else
         "[jam off]";
-    if (tag.len + 1 < c.w) c.putStr(c.w - tag.len - 1, h - 1, tag, theme.text_dim, theme.header_bg);
+    const tw = hud.drawTimeChip(c, st);
+    if (tag.len + 1 + tw < c.w)
+        c.putStr(c.w - tag.len - 1 - tw, h - 1, tag, theme.text_dim, theme.header_bg);
 }
 
 // ------------------------------------------------------------- IT detail

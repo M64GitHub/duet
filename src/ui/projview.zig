@@ -180,8 +180,10 @@ fn drawSwmInfo(c: *TextCanvas, st: *const hud.State, buf: []u8, y: usize) void {
 fn footer(c: *TextCanvas, st: *const hud.State) void {
     c.fillRow(c.h - 1, theme.text, theme.header_bg);
     c.putStr(1, c.h - 1, st.keyHint(), theme.text, theme.header_bg);
+    const tw = hud.drawTimeChip(c, st);
     const tag = "[project: UP/DN focus  ENTER edit/run  digits type]";
-    if (tag.len + 1 < c.w) c.putStr(c.w - tag.len - 1, c.h - 1, tag, theme.text_dim, theme.header_bg);
+    if (tag.len + 1 + tw < c.w)
+        c.putStr(c.w - tag.len - 1 - tw, c.h - 1, tag, theme.text_dim, theme.header_bg);
 }
 
 fn base(path: []const u8) []const u8 {

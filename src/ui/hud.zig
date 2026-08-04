@@ -167,6 +167,10 @@ pub const State = struct {
     play_order: usize = 0,
     play_row: usize = 0,
     play_pattern: usize = 0,
+    live_speed: usize = 6, // the RUNNING clock (Axx/Txx breathe here);
+    live_tempo: usize = 125, // stopped, the header shows module defaults
+    play_secs: usize = 0, // transport clock for the pink footer time
+    swm_subtune: usize = 0, // playing subtune (track 0; seq jumps move it)
     // screen map (LSDJ-style): virtual cursor over SCREEN_MAP; the
     // shown page derives from it. Home cell = pattern (1,1).
     map_x: usize = 1,
@@ -452,7 +456,11 @@ pub fn drawHeader(c: *TextCanvas, st: *const State) void {
             c.putStr(w - status_s.len - 1, 0, status_s, theme.text, theme.header_bg);
     }
 
-    // song line
+    // song line: name left; the right side is per-view IDENTITY with a
+    // transport prefix that joins only while the song RUNS (m64's
+    // session-12 trim — ORD/ROW are meaningless stopped, the inventory
+    // counts live on the instruments page, and the pink footer clock is
+    // the third playing-only voice)
     c.fillRow(1, theme.text, theme.header_bg);
     c.putStr(1, 1, if (st.playing) ">" else " ", theme.accent_hot, theme.header_bg);
     c.putStr(2, 1, "SONG", theme.text_dim, theme.header_bg);
@@ -460,16 +468,6 @@ pub fn drawHeader(c: *TextCanvas, st: *const State) void {
         const name = if (st.swm_path orelse st.module_path) |p| std.fs.path.basename(p) else "(swm)";
         c.putStr(7, 1, name, theme.text_bright, theme.header_bg);
         c.putStr(8 + name.len, 1, swmod.authorTrim(&sm.header), theme.text_dim, theme.header_bg);
-        const pinfo = std.fmt.bufPrint(
-            &buf,
-            "SID-WIZARD {d}x  ORD {d:0>2} ROW {d:0>2}  INS {d}  PAT {d:0>2}/{d:0>2}  SUBT {d}",
-            .{
-                sm.header.fspeed,  st.play_order, st.play_row,
-                sm.instruments.len, st.pattern_idx + 1, st.n_patterns,
-                sm.subtuneCount(),
-            },
-        ) catch "";
-        if (pinfo.len + 1 < w) c.putStr(w - pinfo.len - 1, 1, pinfo, theme.text, theme.header_bg);
     } else if (st.module) |m| {
         const name = if (m.name.len > 0) m.name else if (st.module_path) |p|
             std.fs.path.basename(p)
@@ -478,26 +476,85 @@ pub fn drawHeader(c: *TextCanvas, st: *const State) void {
         c.putStr(7, 1, name, theme.text_bright, theme.header_bg);
         if (st.swm != null) // M8 co-playback: a SWM rides the IT clock
             c.putStr(8 + name.len, 1, "+SWM", theme.sid_hdr, theme.header_bg);
-        const pinfo = std.fmt.bufPrint(
-            &buf,
-            "ORD {d:0>2}/{d:0>2} ROW {d:0>2}  INS {d} SMP {d}  PAT {d:0>2}/{d:0>2}  SPD {d} BPM {d}",
-            .{
-                st.play_order,  m.orders.len, st.play_row,
-                m.instruments.len, m.samples.len,
-                st.pattern_idx, st.n_patterns, m.speed, m.tempo,
-            },
-        ) catch "";
-        if (pinfo.len + 1 < w) c.putStr(w - pinfo.len - 1, 1, pinfo, theme.text, theme.header_bg);
     } else {
         c.putStr(7, 1, "<none - pass a .it file>", theme.text_bright, theme.header_bg);
-        const pinfo = std.fmt.bufPrint(&buf, "SWI {d}  PAT {d:0>2}/{d:0>2}  SPD 06 BPM 125", .{
-            st.sid_pool.len,
-            st.pattern_idx,
-            st.n_patterns,
-        }) catch "";
-        if (pinfo.len + 1 < w) c.putStr(w - pinfo.len - 1, 1, pinfo, theme.text, theme.header_bg);
     }
+    const pinfo = headerInfo(st, &buf);
+    if (pinfo.len + 1 < w) c.putStr(w - pinfo.len - 1, 1, pinfo, theme.text, theme.header_bg);
     c.putRepeat(0, 2, w, '─', theme.sep, theme.bg);
+}
+
+/// The song line's right side: `[ORD aa/bb ROW rr  ]identity`.
+fn headerInfo(st: *const State, buf: []u8) []const u8 {
+    var used: usize = 0;
+    if (st.swmView()) |sm| {
+        if (st.playing) {
+            const s = std.fmt.bufPrint(buf[used..], "ORD {d:0>2} ROW {d:0>2}  ", .{
+                st.play_order, st.play_row,
+            }) catch return buf[0..used];
+            used += s.len;
+        }
+        const s = std.fmt.bufPrint(buf[used..], "SID-WIZARD {d}x  SUBT {d}/{d}", .{
+            sm.header.fspeed, st.swm_subtune, sm.subtuneCount(),
+        }) catch return buf[0..used];
+        return buf[0 .. used + s.len];
+    }
+    if (st.playing) {
+        const total: usize = if (st.module) |m| m.orders.len else 0;
+        const s = std.fmt.bufPrint(buf[used..], "ORD {d:0>2}/{d:0>2} ROW {d:0>2}  ", .{
+            st.play_order, total, st.play_row,
+        }) catch return buf[0..used];
+        used += s.len;
+    }
+    const id = switch (st.page()) {
+        // the musical pages: edit target + the clock (live while playing)
+        .pattern, .song, .volfx => std.fmt.bufPrint(buf[used..], "PAT {d:0>2}/{d:0>2}  SPD {d} BPM {d}", .{
+            st.pattern_idx,                                          st.n_patterns,
+            if (st.playing) st.live_speed else defaultSpeed(st),     if (st.playing) st.live_tempo else defaultTempo(st),
+        }) catch "",
+        // the rack's own vocabulary: pool inventory (W only in co-play)
+        .instruments => blk: {
+            const i_n: usize = if (st.module) |m| m.instruments.len else 0;
+            const p_n: usize = if (st.module) |m| m.samples.len else 0;
+            const s = std.fmt.bufPrint(buf[used..], "I {d:0>2}  P {d:0>2}  S {d:0>2}", .{
+                i_n, p_n, st.sid_pool.len,
+            }) catch "";
+            var l = s.len;
+            if (st.swm) |sm| {
+                const ws = std.fmt.bufPrint(buf[used + l ..], "  W {d:0>2}", .{
+                    sm.instruments.len,
+                }) catch "";
+                l += ws.len;
+            }
+            break :blk buf[used .. used + l];
+        },
+        // the cockpit and the neon floor speak for themselves
+        .project, .visualizer => "",
+    };
+    return buf[0 .. used + id.len];
+}
+
+fn defaultSpeed(st: *const State) usize {
+    return if (st.module) |m| m.speed else 6;
+}
+fn defaultTempo(st: *const State) usize {
+    return if (st.module) |m| m.tempo else 125;
+}
+
+/// The pink playback clock: "m:ss" on the footer's right edge, every
+/// page, only while the song RUNS. Returns the width consumed so the
+/// caller starts its own right-aligned footer content left of it (the
+/// JAM badge keeps its inverted block and slides over — both visible;
+/// m64's session-12 ratification).
+pub fn drawTimeChip(c: *TextCanvas, st: *const State) usize {
+    if (!st.playing) return 0;
+    var buf: [12]u8 = undefined;
+    const s = std.fmt.bufPrint(&buf, "{d}:{d:0>2}", .{
+        st.play_secs / 60, st.play_secs % 60,
+    }) catch return 0;
+    if (s.len + 2 > c.w) return 0;
+    c.putStr(c.w - s.len - 1, c.h - 1, s, theme.accent_pink, theme.header_bg);
+    return s.len + 1;
 }
 
 pub fn drawText(c: *TextCanvas, st: *const State) void {
@@ -568,6 +625,7 @@ pub fn drawText(c: *TextCanvas, st: *const State) void {
     else
         "[empty song]";
     var rx = w -| 1;
+    rx -|= drawTimeChip(c, st); // pink playback clock owns the corner
     if (!st.edit_mode) {
         rx -|= 5;
         c.putStr(rx, h - 1, " JAM ", theme.bg, theme.accent_pink);

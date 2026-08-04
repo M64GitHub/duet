@@ -255,8 +255,9 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         },
         else => "[<- -> switch visualization]",
     };
-    if (tag.len + 1 < c.w)
-        c.putStr(c.w - tag.len - 1, c.h - 1, tag, theme.text_dim, theme.header_bg);
+    const tw = hud.drawTimeChip(c, st);
+    if (tag.len + 1 + tw < c.w)
+        c.putStr(c.w - tag.len - 1 - tw, c.h - 1, tag, theme.text_dim, theme.header_bg);
 }
 
 fn drawDuoLabels(c: *TextCanvas) void {

@@ -77,7 +77,8 @@ pub const SwPlayer = struct {
     reset_request: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     /// snapshot bits: 0-7 t0.seq_pos, 8-15/16-23/24-31 cur_ptn of t0/1/2,
     /// 32-39 t0.row, 40-42 halted mask, 43-50 t1.row, 51-58 t2.row
-    /// (per-track rows: the unity grid draws one playhead per SW track).
+    /// (per-track rows: the unity grid draws one playhead per SW track),
+    /// 59-62 the PLAYING subtune of track 0 (seq jumps move it).
     snapshot: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
 
     const TEMPO_PROGS: u8 = 8;
@@ -235,7 +236,8 @@ pub const SwPlayer = struct {
             (@as(u64, t[0].ui_row) << 32) |
             (halted_mask << 40) |
             (@as(u64, t[1].ui_row) << 43) |
-            (@as(u64, t[2].ui_row) << 51);
+            (@as(u64, t[2].ui_row) << 51) |
+            (@as(u64, @min(t[0].seq_idx / 3, 15)) << 59);
         self.snapshot.store(snap, .release);
     }
 

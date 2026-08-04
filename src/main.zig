@@ -3214,6 +3214,13 @@ fn runTerminal(
     var prev_lvl: [67]f32 = @splat(0);
     var prev_play_row: usize = std.math.maxInt(usize);
 
+    // the pink footer clock: anchored on the device's free-running frame
+    // counter at transport edges (UI-side bookkeeping only — the audio
+    // thread is untouched). F5/F6/rewind zero it, F7 resumes carry.
+    var play_t_carry: u64 = 0; // frames accumulated across pause/resume
+    var play_t_anchor: u64 = 0; // device frames when playing last began
+    var prev_playing = false;
+
     // bare launch = the D U E T splash over the fresh template's
     // chrome, ~3 s; any key skips. The caller decides (the template
     // means content is never null here); --page logo forces it.
@@ -3483,6 +3490,9 @@ fn runTerminal(
                         if (km.action(ik)) |act| switch (act) {
                             .play_start => {
                                 st.follow = true;
+                                // clock to 0:00 even when already playing
+                                play_t_carry = 0;
+                                play_t_anchor = audio.state.frames.load(.monotonic);
                                 transportStart(player_inst, sw_player);
                             },
                             .play_resume => {
@@ -3491,6 +3501,8 @@ fn runTerminal(
                             },
                             .play_pattern => {
                                 st.follow = true;
+                                play_t_carry = 0;
+                                play_t_anchor = audio.state.frames.load(.monotonic);
                                 if (player_inst) |p| {
                                     p.pattern_request.store(@intCast(st.pattern_idx + 1), .release);
                                     p.playing.store(true, .release);
@@ -3505,7 +3517,11 @@ fn runTerminal(
                                 }
                             },
                             .stop => transportStop(rig, player_inst, sw_player),
-                            .rewind => transportRewind(rig, player_inst, sw_player),
+                            .rewind => {
+                                play_t_carry = 0;
+                                play_t_anchor = audio.state.frames.load(.monotonic);
+                                transportRewind(rig, player_inst, sw_player);
+                            },
                             .screen_next => {
                                 const old = st.page();
                                 const idx = std.mem.indexOfScalar(hud.Page, &hud.TAB_ORDER, old) orelse 0;
@@ -3660,8 +3676,10 @@ fn runTerminal(
         const swm_on_screen = st.swmView() != null;
         if (player_inst) |p| {
             st.playing = p.playing.load(.acquire);
+            const snap = p.snapshot.load(.acquire);
+            st.live_speed = @intCast((snap >> 48) & 0xFF); // the RUNNING clock
+            st.live_tempo = @intCast(snap >> 56); // (header shows it playing)
             if (!swm_on_screen) {
-                const snap = p.snapshot.load(.acquire);
                 st.play_order = @intCast((snap >> 32) & 0xFFFF);
                 st.play_pattern = @intCast((snap >> 16) & 0xFFFF);
                 st.play_row = @intCast(snap & 0xFFFF);
@@ -3684,6 +3702,7 @@ fn runTerminal(
             st.swm_rows[0] = @intCast((snap >> 32) & 0xFF);
             st.swm_rows[1] = @intCast((snap >> 43) & 0xFF);
             st.swm_rows[2] = @intCast((snap >> 51) & 0xFF);
+            st.swm_subtune = @intCast((snap >> 59) & 0xF);
             if (swm_on_screen) {
                 st.play_order = @intCast(snap & 0xFF); // track-0 orderlist pos
                 st.play_pattern = st.swm_ptns[0];
@@ -3694,6 +3713,20 @@ fn runTerminal(
                     syncPattern(&st);
                 }
             }
+        }
+
+        // ---- the pink footer clock: device-frame deltas anchored at
+        // transport edges (self-stops fold via the edge; resets happen
+        // at the action sites — see the locals above the loop)
+        {
+            const fnow = audio.state.frames.load(.monotonic);
+            if (st.playing and !prev_playing) play_t_anchor = fnow;
+            if (!st.playing and prev_playing)
+                play_t_carry +|= fnow -| play_t_anchor;
+            prev_playing = st.playing;
+            const total = play_t_carry +|
+                (if (st.playing) fnow -| play_t_anchor else 0);
+            st.play_secs = @intCast(total / @max(audio.actualRate(), 1));
         }
 
         // ---- beat-row glow pulses: decaying envelopes for hud.drawPixels

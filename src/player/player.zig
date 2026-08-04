@@ -148,7 +148,9 @@ pub const Player = struct {
     jam_head: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
     jam_tail: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
     jam_tick_left: u32 = 0, // idle-path tick clock (transport untouched)
-    /// order<<32 | pattern<<16 | row — written by audio thread for the UI
+    /// tempo<<56 | speed<<48 | order<<32 | pattern<<16 | row — written
+    /// by the audio thread for the UI (speed/tempo are the LIVE clock,
+    /// so the header shows Axx/Txx breathing — session 12)
     snapshot: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
 
     // song clock
@@ -440,7 +442,9 @@ pub const Player = struct {
             }
         }
         self.snapshot.store(
-            (@as(u64, self.cur_order) << 32) |
+            (@as(u64, @min(self.tempo, 255)) << 56) |
+                (@as(u64, @min(self.speed, 255)) << 48) |
+                (@as(u64, self.cur_order) << 32) |
                 (@as(u64, self.cur_pattern) << 16) |
                 @as(u64, self.row),
             .release,
