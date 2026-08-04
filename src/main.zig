@@ -1280,8 +1280,8 @@ fn runShot(
             st.play_row = (i / 8) % st.n_rows;
             if (st.play_row % 4 == 0 and i % 8 == 0) st.pulse_beat = 0.9;
             st.pulse_beat *= 0.86;
-            if (i % 16 == 0) st.chan_flash[(i / 16) % 8] = 0.85;
-            for (&st.chan_flash) |*fl| fl.* *= 0.80;
+            if (i % 16 == 0) st.chan_flash[(i / 16) % 8] = hud.FLASH_PEAK;
+            for (&st.chan_flash) |*fl| fl.* *= hud.FLASH_DECAY;
             frame.beginFrame();
             hud.drawPixels(frame, &st);
             frame.composite();
@@ -4509,29 +4509,31 @@ fn runTerminal(
                         exact = true;
                     }
                 }
-                var lit: ?f32 = null;
-                if (exact) {
+                const lit = if (exact)
                     // one flash per note, nothing in between: the level
                     // wobbles as a waveform decays and would re-light the
                     // column at whatever row the playhead has reached
-                    if (trig) lit = @max(0.75, @min(0.35 + lvl, 1.0));
-                } else if (lvl > prev_lvl[c] + 0.10) {
-                    // SID/SW columns have no trigger signal — their real
+                    trig
+                else
+                    // SID/SW columns with no trigger signal: their real
                     // envelope jumping up IS the note start
-                    lit = @min(0.35 + lvl, 1.0);
-                }
-                if (lit) |v| {
-                    if (v > st.chan_flash[c]) {
-                        // the flash belongs to THIS row and fades here
-                        st.chan_flash[c] = v;
-                        st.chan_flash_row[c] = @intCast(@min(hud.liveFlashRow(&st, c), 0xFFFE));
-                    }
+                    lvl > prev_lvl[c] + 0.10;
+                if (lit) {
+                    // full brightness on the row it fired on, held there
+                    // for FLASH_HOLD_FRAMES before the decay starts
+                    st.chan_flash[c] = hud.FLASH_PEAK;
+                    st.chan_flash_hold[c] = hud.FLASH_HOLD_FRAMES;
+                    st.chan_flash_row[c] = @intCast(@min(hud.liveFlashRow(&st, c), 0xFFFE));
                 }
                 prev_lvl[c] = lvl;
-                st.chan_flash[c] *= 0.80;
-                if (st.chan_flash[c] < 0.03) { // below the draw threshold
-                    st.chan_flash[c] = 0;
-                    st.chan_flash_row[c] = hud.NO_FLASH_ROW;
+                if (st.chan_flash_hold[c] > 0) {
+                    st.chan_flash_hold[c] -= 1;
+                } else {
+                    st.chan_flash[c] *= hud.FLASH_DECAY;
+                    if (st.chan_flash[c] < hud.FLASH_MIN) { // nothing drawn below this
+                        st.chan_flash[c] = 0;
+                        st.chan_flash_row[c] = hud.NO_FLASH_ROW;
+                    }
                 }
             }
         }

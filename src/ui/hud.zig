@@ -117,6 +117,20 @@ pub const VIZ_ENABLED = [_]Viz{ .vu, .spectrum, .scope, .plasma };
 /// chan_flash_row: no flash is lit on this column right now.
 pub const NO_FLASH_ROW: u16 = 0xFFFF;
 
+// ---- note-flash envelope (m64's tuning knobs, 60 fps) --------------
+// A note lights its column at FLASH_PEAK, HOLDS there, then decays by
+// FLASH_DECAY per frame until it drops under the 0.03 draw threshold.
+// Total visible time = HOLD + ln(0.03/PEAK)/ln(DECAY) frames:
+//   hold 5 + decay 0.80 = ~19 frames = 0.32 s  (the default)
+//   hold 0 + decay 0.80 = ~14 frames = 0.23 s  (the old instant spike)
+//   hold 8 + decay 0.88 = ~35 frames = 0.58 s  (long, lingering)
+// Keep the total under a row gap or flashes run into each other: at
+// speed 6 / 125 BPM a row is 0.12 s, so a note every 4 rows = 0.48 s.
+pub const FLASH_PEAK: f32 = 1.0;
+pub const FLASH_HOLD_FRAMES: u8 = 5;
+pub const FLASH_DECAY: f32 = 0.80;
+pub const FLASH_MIN: f32 = 0.03; // below this nothing is drawn
+
 /// VU/SPECTRUM bar rendering variants (UP/DOWN cycle them there):
 /// clean = scanline-exempt smooth fills, scan = the CRT stripes ride
 /// the fills, gap = LED-segmented cells. The other modes own their look.
@@ -234,6 +248,8 @@ pub const State = struct {
     /// The grid row each flash fired on — it fades there instead of
     /// following the playhead. NO_FLASH_ROW = none lit (use the live row).
     chan_flash_row: [67]u16 = @splat(NO_FLASH_ROW),
+    /// Frames left at full brightness before the decay starts.
+    chan_flash_hold: [67]u8 = @splat(0),
 
     pub fn page(self: *const State) Page {
         return SCREEN_MAP[self.map_y][self.map_x];
@@ -873,7 +889,7 @@ fn paperTint(st: *const State, chan: ?usize, row: usize, on_playhead: bool, base
     if (chan) |ch| {
         if (ch < st.chan_flash.len) {
             const fl = st.chan_flash[ch];
-            if (fl > 0.03) {
+            if (fl > FLASH_MIN) {
                 const frow = flashRow(st, ch);
                 const sid = flashIsSid(st, ch);
                 if (row == frow) {
@@ -919,7 +935,7 @@ fn haloTint(st: *const State, chan: ?usize, row: usize, base: Rgb) Rgb {
     if (chan) |ch| {
         if (ch < st.chan_flash.len) {
             const fl = st.chan_flash[ch];
-            if (fl > 0.03) {
+            if (fl > FLASH_MIN) {
                 const frow = flashRow(st, ch);
                 // the flash's own row lights via paperTint (the bar
                 // slab); here the band's flanking lines get its glow.
@@ -1350,7 +1366,7 @@ pub fn drawPixels(f: *movy.Frame, st: *const State) void {
             const chan = st.chan_scroll + col;
             if (chan >= st.chan_flash.len) break;
             const fl = st.chan_flash[chan];
-            if (fl < 0.03) continue;
+            if (fl < FLASH_MIN) continue;
             const frow = flashRow(st, chan);
             // SW transport rows can run past this grid's length (unity
             // cuts at the IT pattern, SWM tracks can outrun track 0) —
