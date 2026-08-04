@@ -609,6 +609,14 @@ pub const FileDialog = struct {
             if (shown.len + 4 < r.w)
                 c.putStr(x0 + r.w - shown.len - 2, y0 + r.h - 1, shown, theme.text_dim, theme.header_bg);
         }
+        // second hint line, hanging under the frame: the audition octave
+        // (m64 — the dialog should explain itself without the help popup)
+        if (!self.save_mode) {
+            const oct_hint = " shift+up/dn = audition octave ";
+            const oy = y0 + r.h;
+            if (oct_hint.len + 4 < r.w and oy + 1 < c.h)
+                c.putStr(x0 + r.w - oct_hint.len - 2, oy, oct_hint, theme.text_dim, theme.header_bg);
+        }
 
         // DIR row
         var pbuf: [96]u8 = undefined;

@@ -4555,7 +4555,7 @@ fn runTerminal(
                 @as(i32, @intCast(r.x0)) - 2,
                 @as(i32, @intCast(r.y0 * 2)) - 2,
                 @intCast(r.w + 4),
-                @intCast(r.h * 2 + 4),
+                @intCast(r.h * 2 + 6), // +1 text row: the hanging octave hint
                 0.45,
             );
         }
