@@ -85,6 +85,24 @@ pub const VIZ_BASELINE = v3(0.06, 0.16, 0.38); // baseline / graticule
 // never reaches.
 pub const WAVE_SLOT = v3(0.010, 0.022, 0.055); // the box behind the wave
 pub const WAVE_BASE = v3(0.05, 0.13, 0.30); // zero line
+
+/// HOW THE WAVE GLOWS — and why it is the EDGE that does it.
+///
+/// Frame.composite clamps solid+glow PER CHANNEL, so a bright color
+/// loses its hue from the top down: ice is (0.55, 0.85, 1.00), and once
+/// the glow at a pixel passes ~0.15 both G and B sit at 1.0 together
+/// and the crest reads WHITE, not cyan. A filled waveform feeds the
+/// blur from every interior pixel at once, and the glow buffer's decay
+/// re-seeds each frame (~3.6x in steady state), so the wash gets worse
+/// the WIDER the terminal — which is why a small --shot looked right
+/// while m64's real window did not.
+///
+/// So the body barely feeds the buffer and the ENVELOPE EDGE carries
+/// the light. That is also how neon works: the tube's edge is the
+/// source, the inside is just bright glass.
+pub const wave_glow_body: f32 = 0.020; // per interior pixel (keep small)
+pub const wave_glow_rim: f32 = 0.045; // per edge pixel, at silence
+pub const wave_glow_rim_amp: f32 = 0.110; // ... plus this much at a crest
 pub const WAVE_LOOP_BG = v3(0.075, 0.020, 0.095); // loop span wash
 pub const WAVE_SUS_BG = v3(0.020, 0.045, 0.090); // sustain span wash
 pub const WAVE_MARK = LOGO_PINK; // loop markers

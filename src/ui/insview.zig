@@ -644,14 +644,17 @@ fn drawOverview(f: *movy.Frame, smp: *const itf.Sample, box: Box, cur: ?smpedit.
         const col = theme.waveRamp(p);
         if (hpx <= 0) {
             f.px(px + i, mid, col);
+            f.gpx(px + i, mid, col.scale(theme.wave_glow_rim));
             continue;
         }
         f.vline(px + i, mid - hpx, hpx * 2 + 1, col);
-        // the bloom stays modest on purpose: a solid block of wave feeds
-        // glow from every neighbour at once, and too much of it washes
-        // the crest to white — which is the one color the ramp is
-        // supposed to reach LAST
-        f.gvline(px + i, mid - hpx, hpx * 2 + 1, col.scale(0.025 + 0.055 * p));
+        // the ENVELOPE EDGE carries the light, not the slab — see
+        // theme.wave_glow_body for why a filled shape that glows from
+        // its own interior loses its hue at the top of the ramp
+        f.gvline(px + i, mid - hpx, hpx * 2 + 1, col.scale(theme.wave_glow_body));
+        const rim = col.scale(theme.wave_glow_rim + theme.wave_glow_rim_amp * p);
+        f.gpx(px + i, mid - hpx, rim);
+        f.gpx(px + i, mid + hpx, rim);
     }
 
     if (smp.flags.sustain and smp.sus_end > smp.sus_begin) {
