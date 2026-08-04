@@ -89,8 +89,8 @@ fn coverage(ua: f32, va: f32, ub: f32, vb: f32) f32 {
     return acc / ((ub - ua) * (vb - va));
 }
 
-const ICE = v3(0.55, 0.85, 1.0);
-const PINK = theme.VIZ_BAR_HI;
+const ICE = theme.LOGO_ICE;
+const PINK = theme.LOGO_PINK;
 const WHITE = v3(1.0, 1.0, 1.0);
 
 /// The logotype at 1:1 as half-blocks (two mask rows per text line,

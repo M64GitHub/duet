@@ -647,16 +647,20 @@ fn drawOverview(f: *movy.Frame, smp: *const itf.Sample, box: Box, cur: ?smpedit.
             continue;
         }
         f.vline(px + i, mid - hpx, hpx * 2 + 1, col);
-        f.gvline(px + i, mid - hpx, hpx * 2 + 1, col.scale(0.05 + 0.10 * p));
+        // the bloom stays modest on purpose: a solid block of wave feeds
+        // glow from every neighbour at once, and too much of it washes
+        // the crest to white — which is the one color the ramp is
+        // supposed to reach LAST
+        f.gvline(px + i, mid - hpx, hpx * 2 + 1, col.scale(0.025 + 0.055 * p));
     }
 
     if (smp.flags.sustain and smp.sus_end > smp.sus_begin) {
-        marker(f, box, len, smp.sus_begin, theme.WAVE_MARK_SUS, cur == .sus_begin);
-        marker(f, box, len, smp.sus_end, theme.WAVE_MARK_SUS, cur == .sus_end);
+        marker(f, box, len, smp.sus_begin, theme.WAVE_MARK_SUS, cur == .sus_begin, true);
+        marker(f, box, len, smp.sus_end, theme.WAVE_MARK_SUS, cur == .sus_end, true);
     }
     if (smp.flags.loop and smp.loop_end > smp.loop_begin) {
-        marker(f, box, len, smp.loop_begin, theme.WAVE_MARK, cur == .loop_begin);
-        marker(f, box, len, smp.loop_end, theme.WAVE_MARK, cur == .loop_end);
+        marker(f, box, len, smp.loop_begin, theme.WAVE_MARK, cur == .loop_begin, false);
+        marker(f, box, len, smp.loop_end, theme.WAVE_MARK, cur == .loop_end, false);
     }
 }
 
@@ -672,12 +676,22 @@ fn shadeSpan(f: *movy.Frame, box: Box, len: u32, a: u32, b: u32, c: theme.V3) vo
     );
 }
 
-fn marker(f: *movy.Frame, box: Box, len: u32, frame: u32, c: theme.V3, hot: bool) void {
+/// A marker line. The LOOP's is solid and the SUSTAIN's is dashed —
+/// texture, not just hue, because the wave now runs the whole logo ramp
+/// and a marker can end up standing in its own color. (It also says
+/// something true: the sustain window is the temporary one.)
+fn marker(f: *movy.Frame, box: Box, len: u32, frame: u32, c: theme.V3, hot: bool, dashed: bool) void {
     const x: i32 = @intCast(frameCol(box, len, frame));
     const y: i32 = @intCast(box.y * 2);
     const h: i32 = @intCast(box.h * 2);
     const col = if (hot) theme.WAVE_SEAM else c;
-    f.vline(x, y, h, col);
+    if (dashed) {
+        var i: i32 = 0;
+        while (i < h) : (i += 1) {
+            if (@mod(i, 3) == 2) continue; // 2 lit, 1 dark
+            f.px(x, y + i, col);
+        }
+    } else f.vline(x, y, h, col);
     f.gvline(x, y, h, col.scale(if (hot) 0.30 else 0.12));
 }
 

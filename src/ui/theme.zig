@@ -53,9 +53,18 @@ pub const GLOW_STRIP = v3(0.10, 0.35, 0.80);
 pub const CURSOR_GLOW = v3(0.12, 0.40, 0.85);
 pub const MOTE = v3(0.05, 0.20, 0.42);
 
+// ------------------------------------------------------ THE LOGO PALETTE
+// The two colors the D U E T logo is lerped between (logoview draws the
+// mask as ICE at the top fading to PINK at the bottom). They are the
+// program's identity, so anything that wants "our colors" takes them
+// from here rather than inventing a near-miss: the visualizer bars end
+// on the pink, the sample editor's waveform runs the whole ramp.
+pub const LOGO_ICE = v3(0.55, 0.85, 1.00);
+pub const LOGO_PINK = v3(0.88, 0.42, 1.00);
+
 // ------------------------------------------------- visualizer pixels (V3)
 pub const VIZ_BAR_LO = v3(0.014, 0.065, 0.38); // bar base: deep blue
-pub const VIZ_BAR_HI = v3(0.88, 0.42, 1.00); // bar tip: the DUET pink
+pub const VIZ_BAR_HI = LOGO_PINK; // bar tip: the DUET pink
 pub const VIZ_TIP = v3(1.00, 0.68, 1.00); // hot 1px tip highlight
 pub const VIZ_PEAK = v3(0.62, 0.86, 1.00); // falling peak caps (ice)
 pub const VIZ_SLOT = v3(0.014, 0.030, 0.075); // empty bar slot ghost
@@ -64,37 +73,51 @@ pub const VIZ_SCOPE_GLOW = v3(0.42, 0.16, 0.85); // beam phosphor (violet)
 pub const VIZ_BASELINE = v3(0.06, 0.16, 0.38); // baseline / graticule
 
 // --------------------------------- sample-editor waveform (V3, pixels)
-// The wave itself is the page's ice; the LOOP wears the DUET pink it
-// wears everywhere else (markers, ruler, the '═' span) and SUSTAIN the
-// plain accent blue, so which window a marker belongs to is a color,
-// not a label to read.
+// THE WAVE IS THE LOGO (m64's call): its amplitude ramp runs the same
+// two colors the logotype is lerped between, ordered by brightness —
+// DEEP PINK where the sample is quiet, ICE CYAN at the crests. So a
+// waveform reads as loudness at a glance and wears the program's own
+// face while doing it.
+//
+// The markers keep their jobs: LOOP wears the pink at full strength
+// (against a darkened wave it still shouts), SUSTAIN the accent blue,
+// and the focused one goes near-white — which is the one hue the ramp
+// never reaches.
 pub const WAVE_SLOT = v3(0.010, 0.022, 0.055); // the box behind the wave
-pub const WAVE_LO = v3(0.03, 0.09, 0.52); // quiet: deep blue
-pub const WAVE_HI = v3(1.00, 0.60, 0.98); // crest: light pink
 pub const WAVE_BASE = v3(0.05, 0.13, 0.30); // zero line
 pub const WAVE_LOOP_BG = v3(0.075, 0.020, 0.095); // loop span wash
 pub const WAVE_SUS_BG = v3(0.020, 0.045, 0.090); // sustain span wash
-pub const WAVE_MARK = v3(0.88, 0.42, 1.00); // loop markers
+pub const WAVE_MARK = LOGO_PINK; // loop markers
 pub const WAVE_MARK_SUS = v3(0.34, 0.72, 1.00); // sustain markers
-pub const WAVE_SEAM = v3(1.00, 0.82, 1.00); // the focused marker / splice seam
+pub const WAVE_SEAM = v3(1.00, 0.90, 1.00); // the focused marker / splice seam
 
-/// The waveform's amplitude ramp, WAVE_LO -> WAVE_HI. Per-channel power
-/// curves rather than a straight lerp: between a deep blue and a light
-/// pink a straight RGB line crosses a muddy grey middle, which is the
-/// lesson the visualizer bars learned first (vizview.barRamp). Red
-/// climbs late so quiet passages stay blue, blue climbs early so the
-/// whole ramp stays saturated. Retune these three exponents.
-pub const wave_gamma_r: f32 = 2.0;
-pub const wave_gamma_g: f32 = 2.6;
-pub const wave_gamma_b: f32 = 0.70;
+/// The waveform's amplitude ramp, in TWO independent parts — which is
+/// what makes "pink is the darkest, cyan the brightest" literally true
+/// instead of approximately:
+///
+///   HUE walks the logotype's own path, LOGO_PINK -> LOGO_ICE. The
+///   straight lerp between them IS the logo's gradient (all three
+///   gammas at 1.0); green climbing latest holds the middle on the
+///   pink -> lavender -> periwinkle side of it and saves the cyan for
+///   crests that earned it.
+///
+///   BRIGHTNESS rides amplitude on top: WAVE_QUIET of full at silence,
+///   full at a crest. This is the contrast knob — lower it and quiet
+///   passages sink further into the dark pink.
+pub const wave_gamma_r: f32 = 1.0;
+pub const wave_gamma_g: f32 = 1.6;
+pub const wave_gamma_b: f32 = 0.9;
+pub const wave_gamma_v: f32 = 1.0; // the brightness curve
+pub const WAVE_QUIET: f32 = 0.22; // how dark silence sits
 
 pub fn waveRamp(q: f32) V3 {
     const t = std.math.clamp(q, 0.0, 1.0);
-    return .{
-        .r = WAVE_LO.r + (WAVE_HI.r - WAVE_LO.r) * std.math.pow(f32, t, wave_gamma_r),
-        .g = WAVE_LO.g + (WAVE_HI.g - WAVE_LO.g) * std.math.pow(f32, t, wave_gamma_g),
-        .b = WAVE_LO.b + (WAVE_HI.b - WAVE_LO.b) * std.math.pow(f32, t, wave_gamma_b),
+    const hue = V3{
+        .r = LOGO_PINK.r + (LOGO_ICE.r - LOGO_PINK.r) * std.math.pow(f32, t, wave_gamma_r),
+        .g = LOGO_PINK.g + (LOGO_ICE.g - LOGO_PINK.g) * std.math.pow(f32, t, wave_gamma_g),
+        .b = LOGO_PINK.b + (LOGO_ICE.b - LOGO_PINK.b) * std.math.pow(f32, t, wave_gamma_b),
     };
+    return hue.scale(WAVE_QUIET + (1.0 - WAVE_QUIET) * std.math.pow(f32, t, wave_gamma_v));
 }
 
 // ----------------------------- pattern-grid pulses ('g' cycles, V3)
