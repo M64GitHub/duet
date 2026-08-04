@@ -82,6 +82,11 @@ pub const SwPlayer = struct {
     /// (per-track rows: the unity grid draws one playhead per SW track),
     /// 59-62 the PLAYING subtune of track 0 (seq jumps move it).
     snapshot: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
+    /// Per-track NOTE TRIGGER counter (wraps) — the UI's note flash on
+    /// the SW columns. Only a real note start bumps it (porta/legato
+    /// glide without retriggering), so a flash means a note, not an
+    /// envelope that happened to swing upward.
+    note_trig: [3]std.atomic.Value(u8) = @splat(std.atomic.Value(u8).init(0)),
 
     const TEMPO_PROGS: u8 = 8;
     const TRK_SLOT = [3]u8{ 2, 4, 6 }; // TRKTMPOS per track
@@ -483,6 +488,8 @@ pub const SwPlayer = struct {
         }
 
         v.noteStart(&self.chip, sink, ti, t.cur_not, t.transp, inst_, ins_selected);
+        const nt = &self.note_trig[ti]; // the UI's note flash
+        nt.store(nt.load(.monotonic) +% 1, .monotonic);
         self.insPtFx(t, v, sink, ti);
         v.writeWaveOnly(sink, ti);
         return .none; // no tables on the note-start frame

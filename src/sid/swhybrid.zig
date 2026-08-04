@@ -106,6 +106,11 @@ pub const HybridSid = struct {
     /// UI sets this on stop/rewind; the audio thread clears voice state
     /// and silences the chip at the next opportunity.
     reset_request: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+    /// Per-voice NOTE TRIGGER counter (wraps) — the UI's note flash. Only
+    /// a real note start bumps it: porta and legato rows glide into the
+    /// new pitch without retriggering, and a wobbling envelope is not a
+    /// note (the level-jump heuristic could not tell those apart).
+    note_trig: [3]std.atomic.Value(u8) = @splat(std.atomic.Value(u8).init(0)),
 
     const Sink = struct {
         h: *HybridSid,
@@ -303,6 +308,8 @@ pub const HybridSid = struct {
                     return .none;
                 }
                 v.noteStart(&self.chip, sink, vi, swn, 0, inst_, ins_selected);
+                const t = &self.note_trig[vi]; // the UI's note flash
+                t.store(t.load(.monotonic) +% 1, .monotonic);
                 self.insPtFx(vi, cell, sink);
                 v.writeWaveOnly(sink, vi);
                 return .none; // no tables on the note-start frame

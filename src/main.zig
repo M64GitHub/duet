@@ -4466,15 +4466,38 @@ fn runTerminal(
             for (0..@min(st.used_chans, st.chan_flash.len)) |c| {
                 var lvl: f32 = 0;
                 var trig = false;
+                var exact = false; // this column has a real trigger signal
                 if (st.playing) {
                     if (st.swmView() != null) {
-                        lvl = envLevel(engine, @min(c, 2));
+                        const v = @min(c, 2);
+                        lvl = envLevel(engine, v);
+                        if (sw_player) |sp| {
+                            const t = sp.note_trig[v].load(.monotonic);
+                            trig = t != prev_trig[c];
+                            prev_trig[c] = t;
+                            exact = true;
+                        }
                     } else if (c >= unity_it) {
-                        lvl = envLevel(engine, c - unity_it);
+                        const v = c - unity_it;
+                        lvl = envLevel(engine, v);
+                        if (sw_player) |sp| {
+                            if (v < 3) {
+                                const t = sp.note_trig[v].load(.monotonic);
+                                trig = t != prev_trig[c];
+                                prev_trig[c] = t;
+                                exact = true;
+                            }
+                        }
                     } else if (st.isSidChan(c)) {
                         for (st.sid_voice_chan, 0..) |chv, v| {
                             if (chv == c) {
                                 lvl = envLevel(engine, v);
+                                if (sess.hybrid) |h| {
+                                    const t = h.note_trig[v].load(.monotonic);
+                                    trig = t != prev_trig[c];
+                                    prev_trig[c] = t;
+                                    exact = true;
+                                }
                                 break;
                             }
                         }
@@ -4483,14 +4506,33 @@ fn runTerminal(
                         const t = p.note_trig[c].load(.monotonic);
                         trig = t != prev_trig[c];
                         prev_trig[c] = t;
+                        exact = true;
                     }
                 }
-                if (trig)
-                    st.chan_flash[c] = @max(st.chan_flash[c], @max(0.75, @min(0.35 + lvl, 1.0)));
-                if (lvl > prev_lvl[c] + 0.10)
-                    st.chan_flash[c] = @max(st.chan_flash[c], @min(0.35 + lvl, 1.0));
+                var lit: ?f32 = null;
+                if (exact) {
+                    // one flash per note, nothing in between: the level
+                    // wobbles as a waveform decays and would re-light the
+                    // column at whatever row the playhead has reached
+                    if (trig) lit = @max(0.75, @min(0.35 + lvl, 1.0));
+                } else if (lvl > prev_lvl[c] + 0.10) {
+                    // SID/SW columns have no trigger signal — their real
+                    // envelope jumping up IS the note start
+                    lit = @min(0.35 + lvl, 1.0);
+                }
+                if (lit) |v| {
+                    if (v > st.chan_flash[c]) {
+                        // the flash belongs to THIS row and fades here
+                        st.chan_flash[c] = v;
+                        st.chan_flash_row[c] = @intCast(@min(hud.liveFlashRow(&st, c), 0xFFFE));
+                    }
+                }
                 prev_lvl[c] = lvl;
                 st.chan_flash[c] *= 0.80;
+                if (st.chan_flash[c] < 0.03) { // below the draw threshold
+                    st.chan_flash[c] = 0;
+                    st.chan_flash_row[c] = hud.NO_FLASH_ROW;
+                }
             }
         }
 

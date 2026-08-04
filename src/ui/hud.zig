@@ -114,6 +114,9 @@ pub const Viz = enum {
 /// headless meanwhile.
 pub const VIZ_ENABLED = [_]Viz{ .vu, .spectrum, .scope, .plasma };
 
+/// chan_flash_row: no flash is lit on this column right now.
+pub const NO_FLASH_ROW: u16 = 0xFFFF;
+
 /// VU/SPECTRUM bar rendering variants (UP/DOWN cycle them there):
 /// clean = scanline-exempt smooth fills, scan = the CRT stripes ride
 /// the fills, gap = LED-segmented cells. The other modes own their look.
@@ -228,6 +231,9 @@ pub const State = struct {
     pulse_beat: f32 = 0, // beat-row thump envelope
     pulse_rms: f32 = 0, // master-mix RMS (scales the thump)
     chan_flash: [67]f32 = @splat(0), // per-column note flashes (64 IT + 3 SW)
+    /// The grid row each flash fired on — it fades there instead of
+    /// following the playhead. NO_FLASH_ROW = none lit (use the live row).
+    chan_flash_row: [67]u16 = @splat(NO_FLASH_ROW),
 
     pub fn page(self: *const State) Page {
         return SCREEN_MAP[self.map_y][self.map_x];
@@ -808,16 +814,25 @@ fn swPlayheadRow(st: *const State, track: usize) usize {
     return nearestLap(r, swTrackLen(st, track), polyAnchor(st), st.n_rows);
 }
 
-/// The transport row where `chan`'s note flash lands: SW tracks follow
-/// their OWN per-track rows (unity may drift from the IT clock),
-/// everything else rides the IT playhead — in POLY, mapped to the
-/// bright lap. Shared by the pixel flashes and the text ink so the
-/// layers always agree.
-fn flashRow(st: *const State, chan: usize) usize {
+/// The transport row a note flash STARTS on: SW tracks follow their OWN
+/// per-track rows (unity may drift from the IT clock), everything else
+/// rides the IT playhead — in POLY, mapped to the bright lap. The host
+/// samples this when it lights a flash (see chan_flash_row).
+pub fn liveFlashRow(st: *const State, chan: usize) usize {
     if (st.swmView() != null) return st.swm_rows[@min(chan, 2)];
     const unity_it = if (st.unityOn()) st.unityItChans() else st.used_chans;
     if (chan >= unity_it) return swPlayheadRow(st, chan - unity_it);
     return itPlayheadRow(st);
+}
+
+/// Where `chan`'s flash is DRAWN: the row it fired on, so it fades in
+/// place instead of hopping onto the next row as the playhead moves on
+/// (m64 — a flash marks its note, not the transport). Shared by the
+/// pixel flashes and the text ink so the layers always agree.
+fn flashRow(st: *const State, chan: usize) usize {
+    if (chan < st.chan_flash_row.len and st.chan_flash_row[chan] != NO_FLASH_ROW)
+        return st.chan_flash_row[chan];
+    return liveFlashRow(st, chan);
 }
 
 /// Amber (SID/SW voices) vs ice (PCM) — same split as the pixel flashes.
