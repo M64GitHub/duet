@@ -1,0 +1,1340 @@
+//! SID-Wizard instrument editor core — the field walker, the value
+//! router and the structural table ops, as a pure movy-free reducer in
+//! the patedit.zig mold: state lives with the caller, effects come back
+//! as values, and the unit tests run from the player test root.
+//!
+//! THE MODEL (m64's session-15 ratification):
+//! - FOCUS SHIFT, no mode: the rack keeps the piano (letters jam there),
+//!   RIGHT/ENTER moves the cursor INTO the editor — where nothing jams,
+//!   so hex, 'g' and the structural keys are all free — and ESC (or LEFT
+//!   off the first field) hands focus back.
+//! - The cursor walks FIELDS across four panes: the HEADER parameter
+//!   grid, then the WF / PULSE / FILTER tables. Left/Right cross pane
+//!   boundaries exactly like patedit's stepField crosses channels, so
+//!   the arrows alone reach everything and TAB stays the screen cycle.
+//! - Numeric fields are SHIFT-ENTRY hex (the IT/patedit way); NIBBLE
+//!   fields take one digit; ENTER toggles the flags and cycles the
+//!   enums; Shift+arrows nudge (the LSDJ idiom the form kit started).
+//! - SPACE is not ours: it plays the TEST NOTE (m64 chose manual
+//!   auditioning over retrigger-on-edit) at the jam octave that [ and ]
+//!   already move — except on the NAME field, which is text and takes
+//!   every printable key, the file dialog's save-mode rule.
+//!
+//! THE BYTES ARE THE TRUTH. An instrument is self-referential: the two
+//! table pointers, the three gate-off pointers and every $FE jump target
+//! are INSTRUMENT-BASE-relative offsets (docs/RESEARCH-SIDWIZARD.md —
+//! "the 'relative to table' comments in SWM-spec.src are wrong; player
+//! is ground truth"). Inserting or deleting a row therefore relocates
+//! ALL of them under one rule — every stored pointer at or past the
+//! splice moves with it — which is what makes a row insert an edit
+//! instead of a silent corruption.
+//!
+//! LIVE EDITING. The pool slice is read by the audio thread while the
+//! song plays, and that is the point: an edit must be audible on the
+//! next note. It is safe because every runtime read goes through
+//! `SwInstrument.byte()`, which clamps at MAX_SIZE and returns $FF (=
+//! table end) — no pointer the editor can produce is out of bounds.
+//! `Patch` tells the caller how much has to land: single-byte edits
+//! (the overwhelming majority) are one atomic store, and only the
+//! structural ops republish the whole instrument, where the worst case
+//! is one frame of the wrong row. That is exactly what a C64 does when
+//! SID-Wizard edits an instrument under its own IRQ player.
+
+const std = @import("std");
+const swinst = @import("../sid/swinst.zig");
+const swmod = @import("../sid/swmod.zig");
+
+pub const Ins = swinst.SwInstrument;
+
+/// The real format cap: maxinstsize (128) is the whole slot INCLUDING
+/// the 8-char name (SWM-spec.src line 12 + packdepack.inc's backwards
+/// $FF search), so the body — data bytes plus the size byte that
+/// replaces the last terminator — gets 120. The loader is looser (it
+/// only guards its own buffer); the EDITOR holds the real line so what
+/// we write still loads in SID-Wizard itself.
+pub const MAX_BODY: u8 = swinst.MAX_SIZE - swinst.NAME_LEN; // 120
+pub const MAX_INST_SIZE: u8 = MAX_BODY - 1; // 119 = data[0..size] + [size]
+
+// ---------------------------------------------------------------- panes
+
+pub const Pane = enum {
+    header,
+    wf,
+    pw,
+    flt,
+
+    pub fn label(self: Pane) []const u8 {
+        return switch (self) {
+            .header => "HEADER",
+            .wf => "WF-ARP-DETUNE",
+            .pw => "PULSE",
+            .flt => "FILTER",
+        };
+    }
+};
+
+pub const TABLES = [_]Pane{ .wf, .pw, .flt };
+
+// --------------------------------------------------------- header fields
+
+pub const HField = enum {
+    name,
+    ad_a,
+    ad_d,
+    sr_s,
+    sr_r,
+    hr_a,
+    hr_d,
+    hr_s,
+    hr_r,
+    hr_timer,
+    hr_type,
+    vib_amp,
+    vib_rate,
+    vib_delay,
+    vib_type,
+    octave,
+    chord,
+    arp_speed,
+    ms_pw,
+    ms_flt,
+    frame1_wf,
+    frame1_on,
+    reset_pw,
+    reset_flt,
+};
+
+/// How a field takes input.
+const HKind = enum {
+    name, // 8-char text: append + backspace, no mode
+    nib_hi, // one hex digit replaces the high nibble
+    nib_lo, // ... the low nibble
+    byte, // shift-entry hex over the whole byte
+    bits, // a masked sub-field (HR timer, vibrato type, arp speed)
+    flag, // ENTER toggles; the bit reads as the ON state
+    flag_inv, // ENTER toggles; the bit reads as the OFF state (reset switches)
+    signed, // octave shift: nudge-only, displayed as signed semitones
+};
+
+/// One header field: where it sits in the parameter grid (row/col drive
+/// the arrow navigation, exactly like the form kit's widget grid) and
+/// which bits of which instrument byte it owns.
+const HSlot = struct {
+    f: HField,
+    row: u8,
+    col: u8,
+    kind: HKind,
+    off: u8 = 0, // instrument data offset
+    mask: u8 = 0xFF, // bits owned (bits/flag/flag_inv)
+    shift: u3 = 0, // ... and where they sit
+    cycle: u8 = 0, // ENTER wraps a `bits` field at this value (0 = mask)
+};
+
+const C = swinst;
+
+/// The parameter grid, in reading order. Rows are screen rows; the
+/// arrows walk this like any other grid, so nothing needs a TAB.
+pub const HEADER = [_]HSlot{
+    .{ .f = .name, .row = 0, .col = 0, .kind = .name },
+
+    .{ .f = .ad_a, .row = 1, .col = 0, .kind = .nib_hi, .off = C.OFF_AD },
+    .{ .f = .ad_d, .row = 1, .col = 1, .kind = .nib_lo, .off = C.OFF_AD },
+    .{ .f = .sr_s, .row = 1, .col = 2, .kind = .nib_hi, .off = C.OFF_SR },
+    .{ .f = .sr_r, .row = 1, .col = 3, .kind = .nib_lo, .off = C.OFF_SR },
+    .{ .f = .hr_a, .row = 1, .col = 4, .kind = .nib_hi, .off = C.OFF_HR_AD },
+    .{ .f = .hr_d, .row = 1, .col = 5, .kind = .nib_lo, .off = C.OFF_HR_AD },
+    .{ .f = .hr_s, .row = 1, .col = 6, .kind = .nib_hi, .off = C.OFF_HR_SR },
+    .{ .f = .hr_r, .row = 1, .col = 7, .kind = .nib_lo, .off = C.OFF_HR_SR },
+    .{ .f = .hr_timer, .row = 1, .col = 8, .kind = .bits, .off = C.OFF_CTRL, .mask = 0x03, .cycle = 3 },
+    .{ .f = .hr_type, .row = 1, .col = 9, .kind = .flag, .off = C.OFF_CTRL, .mask = 0x04, .shift = 2 },
+
+    .{ .f = .vib_amp, .row = 2, .col = 0, .kind = .nib_hi, .off = C.OFF_VIB },
+    .{ .f = .vib_rate, .row = 2, .col = 1, .kind = .nib_lo, .off = C.OFF_VIB },
+    .{ .f = .vib_delay, .row = 2, .col = 2, .kind = .byte, .off = C.OFF_VIB_DELAY },
+    .{ .f = .vib_type, .row = 2, .col = 3, .kind = .bits, .off = C.OFF_CTRL, .mask = 0x30, .shift = 4, .cycle = 4 },
+    .{ .f = .octave, .row = 2, .col = 4, .kind = .signed, .off = C.OFF_OCTAVE },
+    .{ .f = .chord, .row = 2, .col = 5, .kind = .byte, .off = C.OFF_DEF_CHORD },
+
+    .{ .f = .arp_speed, .row = 3, .col = 0, .kind = .bits, .off = C.OFF_ARP_SPEED, .mask = 0x3F, .cycle = 0x40 },
+    .{ .f = .ms_pw, .row = 3, .col = 1, .kind = .flag, .off = C.OFF_ARP_SPEED, .mask = 0x40, .shift = 6 },
+    .{ .f = .ms_flt, .row = 3, .col = 2, .kind = .flag, .off = C.OFF_ARP_SPEED, .mask = 0x80, .shift = 7 },
+
+    .{ .f = .frame1_wf, .row = 4, .col = 0, .kind = .byte, .off = C.OFF_FRAME1_WF },
+    .{ .f = .frame1_on, .row = 4, .col = 1, .kind = .flag, .off = C.OFF_CTRL, .mask = 0x08, .shift = 3 },
+    .{ .f = .reset_pw, .row = 4, .col = 2, .kind = .flag_inv, .off = C.OFF_CTRL, .mask = 0x40, .shift = 6 },
+    .{ .f = .reset_flt, .row = 4, .col = 3, .kind = .flag_inv, .off = C.OFF_CTRL, .mask = 0x80, .shift = 7 },
+};
+
+pub const HEADER_ROWS: u8 = 5;
+
+pub fn slotOf(idx: usize) HSlot {
+    return HEADER[@min(idx, HEADER.len - 1)];
+}
+
+pub fn indexOf(f: HField) usize {
+    for (HEADER, 0..) |s, i| {
+        if (s.f == f) return i;
+    }
+    return 0;
+}
+
+/// The field's value as the UI shows it (flags: 0/1 with the reset
+/// switches already un-inverted; signed fields: the raw byte).
+pub fn hvalue(inst: *const Ins, idx: usize) u8 {
+    const s = slotOf(idx);
+    const b = inst.data[s.off];
+    return switch (s.kind) {
+        .name => 0,
+        .nib_hi => b >> 4,
+        .nib_lo => b & 0x0F,
+        .byte, .signed => b,
+        .bits => (b & s.mask) >> s.shift,
+        .flag => @intFromBool(b & s.mask != 0),
+        .flag_inv => @intFromBool(b & s.mask == 0),
+    };
+}
+
+/// Store a UI value back into its bits. Returns the data offset touched
+/// (the caller's atomic single-byte publish).
+fn hstore(inst: *Ins, idx: usize, v: u8) u8 {
+    const s = slotOf(idx);
+    const old = inst.data[s.off];
+    inst.data[s.off] = switch (s.kind) {
+        .name => old,
+        .nib_hi => (old & 0x0F) | (v << 4),
+        .nib_lo => (old & 0xF0) | (v & 0x0F),
+        .byte, .signed => v,
+        .bits => (old & ~s.mask) | (@as(u8, @truncate(@as(u16, v) << s.shift)) & s.mask),
+        .flag => if (v != 0) old | s.mask else old & ~s.mask,
+        .flag_inv => if (v != 0) old & ~s.mask else old | s.mask,
+    };
+    return s.off;
+}
+
+// ------------------------------------------------------------ the cursor
+
+/// Where the editor's cursor sits. In the header `idx` indexes HEADER;
+/// in a table it is the row (rows.len = the virtual APPEND slot, so an
+/// empty table can still be typed into) and `col` the 0..2 byte.
+pub const Cursor = struct {
+    pane: Pane = .header,
+    idx: usize = 0,
+    col: usize = 0,
+};
+
+/// Editor state the caller owns (hud.State embeds one).
+pub const Editor = struct {
+    cur: Cursor = .{},
+    /// The table pane the cursor last visited — where DOWN out of the
+    /// header lands, so walking up and back down returns where you were.
+    last_table: Pane = .wf,
+    /// Rows scrolled off the top of the table columns.
+    scroll: usize = 0,
+    /// Where the next NAME character lands. Held here rather than
+    /// re-derived from the name, because a trailing space is a real
+    /// character while you type ("ZAP 5") and padding once you leave.
+    name_len: u8 = 0,
+};
+
+/// Re-derive the state that hangs off WHERE the cursor is. Call after
+/// any jump the reducer did not make itself (entering the editor,
+/// selecting another instrument).
+pub fn refocus(ed: *Editor, inst: *const Ins) void {
+    clamp(ed, inst);
+    if (ed.cur.pane == .header and slotOf(ed.cur.idx).kind == .name)
+        ed.name_len = @intCast(inst.nameTrim().len);
+}
+
+// ---------------------------------------------------------- table layout
+
+pub fn tableBase(inst: *const Ins, p: Pane) u8 {
+    return switch (p) {
+        .header => 0,
+        .wf => C.WF_TABLE,
+        .pw => inst.data[C.OFF_PW_PTR],
+        .flt => inst.data[C.OFF_FLT_PTR],
+    };
+}
+
+/// Offset of the table's $FF terminator (the filter table's is the byte
+/// the size byte replaces on disk — restored at parse).
+pub fn tableEnd(inst: *const Ins, p: Pane) u8 {
+    return switch (p) {
+        .header => 0,
+        .wf => inst.data[C.OFF_PW_PTR] -| 1,
+        .pw => inst.data[C.OFF_FLT_PTR] -| 1,
+        .flt => inst.size,
+    };
+}
+
+pub fn rowCount(inst: *const Ins, p: Pane) usize {
+    if (p == .header) return 0;
+    const base = tableBase(inst, p);
+    const end = tableEnd(inst, p);
+    if (end <= base) return 0;
+    return (@as(usize, end) - base) / 3;
+}
+
+/// Instrument offset of a table row's first byte.
+pub fn rowOffset(inst: *const Ins, p: Pane, row: usize) u8 {
+    return @intCast(@as(usize, tableBase(inst, p)) + row * 3);
+}
+
+/// The gate-off pointer byte that belongs to a table.
+fn gateoffField(p: Pane) u8 {
+    return switch (p) {
+        .wf => C.OFF_GATEOFF_WF,
+        .pw => C.OFF_GATEOFF_PW,
+        else => C.OFF_GATEOFF_FLT,
+    };
+}
+
+/// Row a table's gate-off pointer selects, or null when unused/stale.
+pub fn gateoffRow(inst: *const Ins, p: Pane) ?usize {
+    if (p == .header) return null;
+    const ptr = inst.data[gateoffField(p)];
+    const base = tableBase(inst, p);
+    if (ptr == 0 or ptr < base or ptr >= tableEnd(inst, p)) return null;
+    return (@as(usize, ptr) - base) / 3;
+}
+
+// ------------------------------------------------------------ navigation
+
+/// Vertical move. Header rows step through the parameter grid keeping
+/// the nearest column; falling off the bottom enters the last-used
+/// table, and rising off a table's first row returns to the header.
+pub fn moveVert(ed: *Editor, inst: *const Ins, dy: i8) void {
+    const c = &ed.cur;
+    if (c.pane == .header) {
+        const s = slotOf(c.idx);
+        if (dy > 0 and s.row + 1 >= HEADER_ROWS) {
+            c.pane = ed.last_table;
+            c.idx = 0;
+            c.col = @min(c.col, 2);
+            return;
+        }
+        if (dy < 0 and s.row == 0) return;
+        const want: u8 = if (dy > 0) s.row + 1 else s.row - 1;
+        c.idx = nearestInRow(want, s.col);
+        refocus(ed, inst);
+        return;
+    }
+    // inside a table
+    const n = rowCount(inst, c.pane); // n = the virtual append slot
+    if (dy < 0) {
+        if (c.idx == 0) {
+            ed.last_table = c.pane;
+            c.pane = .header;
+            c.idx = nearestInRow(HEADER_ROWS - 1, @intCast(c.col));
+            return;
+        }
+        c.idx -= 1;
+    } else if (c.idx < n) {
+        c.idx += 1;
+    }
+}
+
+fn nearestInRow(row: u8, col: u8) usize {
+    var best: usize = 0;
+    var best_d: u16 = 0xFFFF;
+    for (HEADER, 0..) |s, i| {
+        if (s.row != row) continue;
+        const d: u16 = if (s.col > col) s.col - col else col - s.col;
+        if (d < best_d) {
+            best_d = d;
+            best = i;
+        }
+    }
+    return best;
+}
+
+/// Horizontal move. In the header it walks the grid row; in the tables
+/// it walks the three byte columns and CROSSES into the neighbouring
+/// table at the edges — patedit's stepField rule, so the arrows alone
+/// reach every field in the instrument.
+pub fn moveHoriz(ed: *Editor, inst: *const Ins, dx: i8) void {
+    const c = &ed.cur;
+    if (c.pane == .header) {
+        const s = slotOf(c.idx);
+        var best: ?usize = null;
+        for (HEADER, 0..) |o, i| {
+            if (o.row != s.row) continue;
+            const right = o.col > s.col;
+            if (o.col == s.col or (dx > 0) != right) continue;
+            if (best) |b| {
+                const closer = if (dx > 0) o.col < HEADER[b].col else o.col > HEADER[b].col;
+                if (closer) best = i;
+            } else best = i;
+        }
+        if (best) |b| c.idx = b;
+        refocus(ed, inst);
+        return;
+    }
+    if (dx > 0) {
+        if (c.col < 2) {
+            c.col += 1;
+            return;
+        }
+        if (nextTable(c.pane, 1)) |p| {
+            c.pane = p;
+            ed.last_table = p;
+            c.col = 0;
+            c.idx = @min(c.idx, rowCount(inst, p));
+        }
+    } else {
+        if (c.col > 0) {
+            c.col -= 1;
+            return;
+        }
+        if (nextTable(c.pane, -1)) |p| {
+            c.pane = p;
+            ed.last_table = p;
+            c.col = 2;
+            c.idx = @min(c.idx, rowCount(inst, p));
+        }
+    }
+}
+
+fn nextTable(p: Pane, dir: i8) ?Pane {
+    const i: i8 = switch (p) {
+        .wf => 0,
+        .pw => 1,
+        .flt => 2,
+        .header => return null,
+    };
+    const j = i + dir;
+    if (j < 0 or j > 2) return null;
+    return TABLES[@intCast(j)];
+}
+
+/// True when LEFT would leave the editor entirely (the caller hands
+/// focus back to the rack — m64's ratified way out, alongside ESC).
+pub fn atLeftEdge(ed: *const Editor) bool {
+    return switch (ed.cur.pane) {
+        .header => slotOf(ed.cur.idx).col == 0,
+        .wf => ed.cur.col == 0,
+        else => false,
+    };
+}
+
+/// Keep the cursor inside the instrument after a structural change.
+pub fn clamp(ed: *Editor, inst: *const Ins) void {
+    if (ed.cur.pane == .header) {
+        ed.cur.idx = @min(ed.cur.idx, HEADER.len - 1);
+        return;
+    }
+    ed.cur.col = @min(ed.cur.col, 2);
+    ed.cur.idx = @min(ed.cur.idx, rowCount(inst, ed.cur.pane));
+}
+
+// ------------------------------------------------------------- the edits
+
+/// How much of the instrument the caller has to publish. Single-byte
+/// edits are one atomic store into the live pool slot; only structural
+/// ops need the whole value (see the module header).
+pub const Patch = union(enum) {
+    byte: struct { off: u8, val: u8 },
+    name,
+    whole,
+};
+
+pub const Write = struct {
+    inst: Ins,
+    patch: Patch,
+    /// Set when the edit moved rows under the cursor.
+    restructured: bool = false,
+};
+
+pub const Action = union(enum) {
+    pass, // not this field's alphabet — fall through to the hotkeys
+    write: Write,
+    refuse: []const u8, // with the reason, always
+};
+
+fn hexNibble(ch: u8) ?u8 {
+    return switch (ch) {
+        '0'...'9' => ch - '0',
+        'a'...'f' => ch - 'a' + 10,
+        'A'...'F' => ch - 'A' + 10,
+        else => null,
+    };
+}
+
+/// One printable key on the field under the cursor.
+pub fn key(ed: *Editor, inst: *const Ins, ch: u8) Action {
+    var out = inst.*;
+    const c = ed.cur;
+    if (c.pane == .header) {
+        const s = slotOf(c.idx);
+        switch (s.kind) {
+            .name => {
+                // text: append until full, BKSP (handled in `command`)
+                // deletes. Every printable key belongs to the name —
+                // the file dialog's save-mode rule, SPACE included.
+                if (ch < 0x20 or ch > 0x7E) return .pass;
+                if (ed.name_len >= swinst.NAME_LEN)
+                    return .{ .refuse = "the name is full (8 characters)" };
+                out.name[ed.name_len] = std.ascii.toUpper(ch);
+                ed.name_len += 1;
+                var i: usize = ed.name_len;
+                while (i < swinst.NAME_LEN) : (i += 1) out.name[i] = ' ';
+                return .{ .write = .{ .inst = out, .patch = .name } };
+            },
+            .signed => return .pass, // nudge-only (Shift+arrows, ±1/±12)
+            .nib_hi, .nib_lo => {
+                const nib = hexNibble(ch) orelse return .pass;
+                const off = hstore(&out, c.idx, nib);
+                return .{ .write = .{ .inst = out, .patch = .{ .byte = .{
+                    .off = off,
+                    .val = out.data[off],
+                } } } };
+            },
+            .byte, .bits => {
+                if (ch == '.') {
+                    const off = hstore(&out, c.idx, 0);
+                    return .{ .write = .{ .inst = out, .patch = .{ .byte = .{
+                        .off = off,
+                        .val = out.data[off],
+                    } } } };
+                }
+                const nib = hexNibble(ch) orelse return .pass;
+                const v: u8 = @truncate(@as(u16, hvalue(inst, c.idx)) << 4 | nib);
+                const off = hstore(&out, c.idx, v);
+                return .{ .write = .{ .inst = out, .patch = .{ .byte = .{
+                    .off = off,
+                    .val = out.data[off],
+                } } } };
+            },
+            .flag, .flag_inv => {
+                // a flag takes 0/1 as well as ENTER, so the digit rows
+                // never dead-end on it
+                const v: u8 = switch (ch) {
+                    '0' => 0,
+                    '1' => 1,
+                    else => return .pass,
+                };
+                const off = hstore(&out, c.idx, v);
+                return .{ .write = .{ .inst = out, .patch = .{ .byte = .{
+                    .off = off,
+                    .val = out.data[off],
+                } } } };
+            },
+        }
+    }
+    // a table cell: shift-entry hex, '.' clears. Typing on the virtual
+    // APPEND slot GROWS the table first — the way an empty table gets
+    // its first row without reaching for a second key.
+    const nib: ?u8 = hexNibble(ch);
+    if (ch != '.' and nib == null) return .pass;
+    const n = rowCount(inst, c.pane);
+    if (c.idx >= n) {
+        if (ch == '.') return .pass; // nothing to clear in the void
+        var grown = insertRow(inst, c.pane, n) catch |err| return .{ .refuse = reason(err) };
+        const off = rowOffset(&grown, c.pane, n) + @as(u8, @intCast(c.col));
+        grown.data[off] = nib.?;
+        return .{ .write = .{ .inst = grown, .patch = .whole, .restructured = true } };
+    }
+    const off = rowOffset(inst, c.pane, c.idx) + @as(u8, @intCast(c.col));
+    out.data[off] = if (ch == '.') 0 else out.data[off] << 4 | nib.?;
+    return .{ .write = .{ .inst = out, .patch = .{ .byte = .{
+        .off = off,
+        .val = out.data[off],
+    } } } };
+}
+
+/// The non-printable editor commands.
+pub const Cmd = enum {
+    activate, // ENTER: toggle a flag / cycle an enum / append a row
+    backspace, // NAME: drop the last character
+    insert_row,
+    delete_row,
+    gate_off, // 'g': mark this row as the table's release entry
+};
+
+pub fn command(ed: *Editor, inst: *const Ins, cmd: Cmd) Action {
+    var out = inst.*;
+    const c = ed.cur;
+    switch (cmd) {
+        .activate => {
+            if (c.pane == .header) {
+                const s = slotOf(c.idx);
+                switch (s.kind) {
+                    .flag, .flag_inv => {
+                        const off = hstore(&out, c.idx, hvalue(inst, c.idx) ^ 1);
+                        return .{ .write = .{ .inst = out, .patch = .{ .byte = .{
+                            .off = off,
+                            .val = out.data[off],
+                        } } } };
+                    },
+                    .bits => {
+                        const wrap: u16 = if (s.cycle != 0) s.cycle else @as(u16, s.mask >> s.shift) + 1;
+                        const v: u8 = @intCast((@as(u16, hvalue(inst, c.idx)) + 1) % wrap);
+                        const off = hstore(&out, c.idx, v);
+                        return .{ .write = .{ .inst = out, .patch = .{ .byte = .{
+                            .off = off,
+                            .val = out.data[off],
+                        } } } };
+                    },
+                    else => return .pass,
+                }
+            }
+            // in a table ENTER inserts below — the "one more row" key
+            return insertAt(inst, c.pane, @min(c.idx + 1, rowCount(inst, c.pane)));
+        },
+        .backspace => {
+            if (c.pane != .header or slotOf(c.idx).kind != .name) return .pass;
+            if (ed.name_len == 0) return .pass;
+            ed.name_len -= 1;
+            out.name[ed.name_len] = ' ';
+            return .{ .write = .{ .inst = out, .patch = .name } };
+        },
+        .insert_row => {
+            if (c.pane == .header) return .pass;
+            return insertAt(inst, c.pane, c.idx);
+        },
+        .delete_row => {
+            if (c.pane == .header) return .pass;
+            if (c.idx >= rowCount(inst, c.pane)) return .{ .refuse = "no row here to delete" };
+            const cut = deleteRow(inst, c.pane, c.idx) catch |err| return .{ .refuse = reason(err) };
+            return .{ .write = .{ .inst = cut, .patch = .whole, .restructured = true } };
+        },
+        .gate_off => {
+            if (c.pane == .header) return .pass;
+            if (c.idx >= rowCount(inst, c.pane))
+                return .{ .refuse = "gate-off wants a real row" };
+            const fld = gateoffField(c.pane);
+            const here = rowOffset(inst, c.pane, c.idx);
+            // pressing it on the marked row clears the marker
+            out.data[fld] = if (inst.data[fld] == here) 0 else here;
+            return .{ .write = .{ .inst = out, .patch = .{ .byte = .{
+                .off = fld,
+                .val = out.data[fld],
+            } } } };
+        },
+    }
+}
+
+fn insertAt(inst: *const Ins, p: Pane, row: usize) Action {
+    const grown = insertRow(inst, p, row) catch |err| return .{ .refuse = reason(err) };
+    return .{ .write = .{ .inst = grown, .patch = .whole, .restructured = true } };
+}
+
+/// Shift+arrow nudge: ±1 / ±16 on bytes, ±1 / ±12 on the octave shift
+/// (SID-Wizard's own editor steps that field by twelves).
+pub fn nudge(ed: *Editor, inst: *const Ins, delta: i16) Action {
+    var out = inst.*;
+    const c = ed.cur;
+    if (c.pane == .header) {
+        const s = slotOf(c.idx);
+        switch (s.kind) {
+            .name => return .pass,
+            .signed => {
+                const step: i16 = if (delta > 1 or delta < -1) (if (delta > 0) 12 else -12) else delta;
+                const v: i16 = @as(i8, @bitCast(inst.data[s.off]));
+                const n: i8 = @intCast(std.math.clamp(v + step, -128, 127));
+                const off = hstore(&out, c.idx, @bitCast(n));
+                return .{ .write = .{ .inst = out, .patch = .{ .byte = .{
+                    .off = off,
+                    .val = out.data[off],
+                } } } };
+            },
+            else => {
+                const span: i16 = switch (s.kind) {
+                    .nib_hi, .nib_lo => 16,
+                    .flag, .flag_inv => 2,
+                    .bits => @as(i16, s.mask >> s.shift) + 1,
+                    else => 256,
+                };
+                const cur: i16 = hvalue(inst, c.idx);
+                const v = @mod(cur + delta, span);
+                const off = hstore(&out, c.idx, @intCast(v));
+                return .{ .write = .{ .inst = out, .patch = .{ .byte = .{
+                    .off = off,
+                    .val = out.data[off],
+                } } } };
+            },
+        }
+    }
+    if (c.idx >= rowCount(inst, c.pane)) return .pass;
+    const off = rowOffset(inst, c.pane, c.idx) + @as(u8, @intCast(c.col));
+    const v = @mod(@as(i16, inst.data[off]) + delta, 256);
+    out.data[off] = @intCast(v);
+    return .{ .write = .{ .inst = out, .patch = .{ .byte = .{
+        .off = off,
+        .val = out.data[off],
+    } } } };
+}
+
+// -------------------------------------------------------- structural ops
+
+pub const EditError = error{ InstrumentFull, TableEmpty };
+
+pub fn reason(err: EditError) []const u8 {
+    return switch (err) {
+        error.InstrumentFull => "instrument is full (120 bytes is the format's own cap)",
+        error.TableEmpty => "the table has no rows",
+    };
+}
+
+/// Splice three zero bytes into a table and RELOCATE every stored
+/// pointer at or past the splice: the two table pointers, the three
+/// gate-off pointers and every $FE jump target in all three tables.
+/// They are all instrument-base offsets, so one rule covers them.
+pub fn insertRow(inst: *const Ins, p: Pane, row: usize) EditError!Ins {
+    if (p == .header) return error.TableEmpty;
+    if (@as(usize, inst.size) + 3 > MAX_INST_SIZE) return error.InstrumentFull;
+    const at = rowOffset(inst, p, @min(row, rowCount(inst, p)));
+
+    var out = inst.*;
+    // move [at .. size] (the tail INCLUDING the terminator) up by three
+    var i: usize = inst.size;
+    while (i >= at) : (i -= 1) {
+        out.data[i + 3] = inst.data[i];
+        if (i == 0) break;
+    }
+    out.data[at] = 0;
+    out.data[at + 1] = 0;
+    out.data[at + 2] = 0;
+    out.size = inst.size + 3;
+    // ... except the spliced table's OWN start, which is a boundary and
+    // not a byte: inserting a first row must grow the table downward,
+    // not push its base past the row it just gained.
+    relocate(&out, at, 3, ownBase(p));
+    return out;
+}
+
+/// The header byte that holds a table's start offset (WF's is hardwired
+/// at $10, so it has none to move).
+fn ownBase(p: Pane) ?u8 {
+    return switch (p) {
+        .pw => C.OFF_PW_PTR,
+        .flt => C.OFF_FLT_PTR,
+        else => null,
+    };
+}
+
+/// Remove a row and relocate the same pointer set downwards. A gate-off
+/// pointer that named the removed row follows to what took its place;
+/// one that falls off the end of its table is cleared (0 = unused).
+pub fn deleteRow(inst: *const Ins, p: Pane, row: usize) EditError!Ins {
+    if (p == .header) return error.TableEmpty;
+    const n = rowCount(inst, p);
+    if (n == 0 or row >= n) return error.TableEmpty;
+    const at = rowOffset(inst, p, row);
+
+    var out = inst.*;
+    var i: usize = at;
+    while (i + 3 <= inst.size) : (i += 1) out.data[i] = inst.data[i + 3];
+    out.size = inst.size - 3;
+    out.data[out.size] = 0xFF; // the terminator the tail carried down
+    var j: usize = @as(usize, out.size) + 1;
+    while (j < swinst.MAX_SIZE) : (j += 1) out.data[j] = 0xFF;
+    // (a boundary that sat ON the removed row stays put by itself — the
+    // clamp in `shift` already parks it there)
+    relocate(&out, at, -3, null);
+
+    // a gate-off pointer may now sit on (or past) its terminator
+    for (TABLES) |tp| {
+        const fld = gateoffField(tp);
+        const ptr = out.data[fld];
+        if (ptr != 0 and (ptr < tableBase(&out, tp) or ptr >= tableEnd(&out, tp)))
+            out.data[fld] = 0;
+    }
+    return out;
+}
+
+/// Move every instrument-relative pointer at or past `at` by `by`.
+/// Table pointers first — the $FE walk needs the new geometry to find
+/// the rows whose targets it is about to fix.
+fn relocate(inst: *Ins, at: u8, by: i8, keep: ?u8) void {
+    for ([_]u8{ C.OFF_PW_PTR, C.OFF_FLT_PTR }) |f| {
+        if (keep == f and inst.data[f] == at) continue;
+        inst.data[f] = shift(inst.data[f], at, by);
+    }
+    for ([_]u8{ C.OFF_GATEOFF_WF, C.OFF_GATEOFF_PW, C.OFF_GATEOFF_FLT }) |f| {
+        if (inst.data[f] != 0) inst.data[f] = shift(inst.data[f], at, by);
+    }
+    for (TABLES) |tp| {
+        const base = tableBase(inst, tp);
+        const end = tableEnd(inst, tp);
+        var off: usize = base;
+        while (off + 3 <= end and off + 2 < swinst.MAX_SIZE) : (off += 3) {
+            if (inst.data[off] != 0xFE) continue;
+            // targets >= $80 are the player's "halt here" convention,
+            // not positions — leave them exactly as written
+            if (inst.data[off + 1] >= 0x80) continue;
+            inst.data[off + 1] = shift(inst.data[off + 1], at, by);
+        }
+    }
+}
+
+fn shift(ptr: u8, at: u8, by: i8) u8 {
+    if (ptr < at) return ptr;
+    if (by < 0 and ptr < at + 3) return at; // inside the removed row
+    const v = @as(i16, ptr) + by;
+    return @intCast(std.math.clamp(v, 0, 255));
+}
+
+/// SID-Wizard's OWN blank instrument — editor.asm `instbuffer`/`defIbas`,
+/// the buffer its [NEW] starts from, name and all. Hermit's default is
+/// the right blank canvas: one sawtooth WF row, empty pulse and filter
+/// tables, hard restart armed.
+pub fn blank() Ins {
+    var inst = Ins{
+        .data = @splat(0xFF),
+        .size = 0x15,
+        .name = "SAW-SOLO".*,
+    };
+    const body = [_]u8{
+        0x1A, // ctrl: HR timer 2, frame-1 waveform, vibrato type 1
+        0x0F, 0x00, // HR-ADSR (DEFAULTHRADSR = $0F00)
+        0x00, 0xF4, // ADSR on note start
+        0x84, // vibrato amp 8 rate 4
+        0x10, // vibrato delay
+        0x00, // arp speed (1x)
+        0x01, // default chord
+        0x00, // octave shift
+        0x14, 0x15, // PW / filter table pointers
+        0x00, 0x00, 0x00, // gate-off pointers: unused
+        0x09, // 1st-frame waveform (gate|test: the oscillator reset)
+        0x21, 0x00, 0x00, 0xFF, // WF table: sawtooth + gate, then end
+        0xFF, // PW table: empty
+        0xFF, // filter table: empty (the size byte's seat on disk)
+    };
+    @memcpy(inst.data[0..body.len], &body);
+    return inst;
+}
+
+// -------------------------------------------------------- what it MEANS
+//
+// The comfort half of the editor (m64's rule: the UI explains itself).
+// Every table byte gets a plain-language reading of what the PLAYER
+// will do with it, live under the cursor.
+
+/// SID control-register bits, high to low — the WF column's alphabet.
+pub const WAVE_BITS = "NPST-RYG"; // noise pulse saw tri | test ring sync gate
+
+pub fn describe(inst: *const Ins, cur: Cursor, buf: []u8) []const u8 {
+    if (cur.pane == .header) return describeHeader(inst, cur.idx, buf);
+    const n = rowCount(inst, cur.pane);
+    if (cur.idx >= n)
+        return "empty slot - type a hex digit or press ENTER to add a row";
+    const off = rowOffset(inst, cur.pane, cur.idx);
+    const cmd = inst.data[off];
+    const par = inst.data[off + 1];
+    const c3 = inst.data[off + 2];
+    return switch (cur.pane) {
+        .wf => switch (cur.col) {
+            0 => describeWf(inst, cur, cmd, buf),
+            1 => describeArp(par, buf),
+            else => if (c3 == 0xFF)
+                "detune: NOP (keeps the previous value)"
+            else
+                fmt(buf, "detune +{d} (${X:0>2}) added at write-out", .{ c3, c3 }),
+        },
+        .pw => switch (cur.col) {
+            0, 1 => describePw(inst, cur, cmd, par, buf),
+            else => describeKbTrack(c3, buf),
+        },
+        else => switch (cur.col) {
+            0, 1 => describeFlt(inst, cur, cmd, par, buf),
+            else => describeFltCol3(c3, buf),
+        },
+    };
+}
+
+fn fmt(buf: []u8, comptime f: []const u8, args: anytype) []const u8 {
+    return std.fmt.bufPrint(buf, f, args) catch "";
+}
+
+/// A $FE target read back as a row of its own table (or the reason it
+/// is not one).
+fn jumpText(inst: *const Ins, p: Pane, here: u8, target: u8, buf: []u8) []const u8 {
+    if (p == .wf and target >= 0x80)
+        return fmt(buf, "JUMP ${X:0>2}: halt - the table parks here forever", .{target});
+    if (target == here) return "JUMP to itself: hold this row forever";
+    const base = tableBase(inst, p);
+    const end = tableEnd(inst, p);
+    if (target < base or target >= end)
+        return fmt(buf, "JUMP ${X:0>2}: outside this table (reads as end)", .{target});
+    if ((target - base) % 3 != 0)
+        return fmt(buf, "JUMP ${X:0>2}: mid-row (the player lands askew)", .{target});
+    return fmt(buf, "JUMP to row {X:0>2}", .{(target - base) / 3});
+}
+
+fn describeWf(inst: *const Ins, cur: Cursor, v: u8, buf: []u8) []const u8 {
+    if (v == 0xFF) return "END: the table parks, waveform and pitch hold";
+    if (v == 0xFE)
+        return jumpText(inst, .wf, rowOffset(inst, .wf, cur.idx), inst.data[rowOffset(inst, .wf, cur.idx) + 1], buf);
+    if (v <= 0x0F)
+        return fmt(buf, "WAIT {d}: hold this row {d} calls, no waveform written", .{ v, @as(u16, v) + 1 });
+    return fmt(buf, "waveform ${X:0>2} = {s}{s}{s}{s}{s}", .{
+        v,
+        waveName(v),
+        if (v & 0x08 != 0) " +TEST" else "",
+        if (v & 0x04 != 0) " +RING" else "",
+        if (v & 0x02 != 0) " +SYNC" else "",
+        if (v & 0x01 != 0) " +GATE" else " (gate off: the note releases)",
+    });
+}
+
+/// The oscillator's voice, named the way a musician reads it.
+pub fn waveName(v: u8) []const u8 {
+    return switch (v & 0xF0) {
+        0x10 => "TRIANGLE",
+        0x20 => "SAWTOOTH",
+        0x30 => "TRI+SAW",
+        0x40 => "PULSE",
+        0x50 => "TRI+PULSE",
+        0x60 => "SAW+PULSE",
+        0x70 => "TRI+SAW+PULSE",
+        0x80 => "NOISE",
+        0x00 => "silent (no waveform bit)",
+        else => "combined",
+    };
+}
+
+fn describeArp(v: u8, buf: []u8) []const u8 {
+    var nb: [3]u8 = undefined;
+    return switch (v) {
+        0 => "arp: base note (no shift)",
+        0x01...0x7E => fmt(buf, "arp: +{d} semitones from the pattern note", .{v}),
+        0x7F => "arp: RUN THE CHORD (the instrument's default, or the one an FX selected)",
+        0x80 => "arp: NOP - keeps the pitch the previous row set",
+        0x81...0xDF => fmt(buf, "arp: ABSOLUTE {s} (ignores the pattern note)", .{
+            swmod.noteText(v & 0x7F, &nb),
+        }),
+        else => fmt(buf, "arp: -{d} semitones from the pattern note", .{@as(u16, 256) - v}),
+    };
+}
+
+fn describePw(inst: *const Ins, cur: Cursor, cmd: u8, par: u8, buf: []u8) []const u8 {
+    if (cmd == 0xFF) return "END: the pulse width holds where it stands";
+    if (cmd == 0xFE) return jumpText(inst, .pw, rowOffset(inst, .pw, cur.idx), par, buf);
+    if (cmd >= 0x80) {
+        const hi: u16 = cmd & 0x0F;
+        return fmt(buf, "SET pulse width ${X:0>1}{X:0>2} (hi ${X:0>2}, lo ${X:0>2})", .{
+            hi, par, cmd & 0x7F, par,
+        });
+    }
+    if (cmd == 0) return "1-tick pause (still loads the keyboard-tracking column)";
+    return fmt(buf, "SWEEP: add {d} to the pulse width, {d} times", .{
+        @as(i16, @as(i8, @bitCast(par))), cmd,
+    });
+}
+
+fn describeKbTrack(v: u8, buf: []u8) []const u8 {
+    if (v == 0) return "keyboard tracking off";
+    if (v < 0x80) return fmt(buf, "keyboard tracking ${X:0>2}: rises with the note", .{v});
+    return fmt(buf, "keyboard tracking ${X:0>2}: falls with the note", .{v});
+}
+
+/// $D418 band bits, as the player composes them (cmd & $70).
+pub fn bandName(cmd: u8) []const u8 {
+    return switch (cmd & 0x70) {
+        0x00 => "no band",
+        0x10 => "LOWPASS",
+        0x20 => "BANDPASS",
+        0x30 => "LOW+BAND",
+        0x40 => "HIGHPASS",
+        0x50 => "NOTCH (low+high)",
+        0x60 => "BAND+HIGH",
+        else => "ALL BANDS",
+    };
+}
+
+fn describeFlt(inst: *const Ins, cur: Cursor, cmd: u8, par: u8, buf: []u8) []const u8 {
+    if (cmd == 0xFF) return "END: cutoff and resonance hold (row 0 = the instrument is UNFILTERED)";
+    if (cmd == 0xFE) return jumpText(inst, .flt, rowOffset(inst, .flt, cur.idx), par, buf);
+    if (cmd >= 0x80)
+        return fmt(buf, "SET {s}, resonance {X:0>1}, cutoff ${X:0>2}", .{
+            bandName(cmd), cmd & 0x0F, par,
+        });
+    if (cmd == 0 and par == 0 and cur.idx == 0)
+        return "PASSIVE row 0: the voice is filtered but does not steer the filter";
+    if (cmd == 0) return "1-tick pause (still loads the third column)";
+    return fmt(buf, "SWEEP: add {d} to the cutoff, {d} times", .{
+        @as(i16, @as(i8, @bitCast(par))), cmd,
+    });
+}
+
+fn describeFltCol3(v: u8, buf: []u8) []const u8 {
+    if (v >= 0x80 and v <= 0x8F)
+        return fmt(buf, "filter-switch override: route voices {b:0>3} (replaces the whole $D417 nibble)", .{v & 0x0F});
+    return describeKbTrack(v, buf);
+}
+
+fn describeHeader(inst: *const Ins, idx: usize, buf: []u8) []const u8 {
+    const v = hvalue(inst, idx);
+    return switch (slotOf(idx).f) {
+        .name => "instrument name, 8 characters (BKSP deletes; SPACE types here)",
+        .ad_a => fmt(buf, "ATTACK {X:0>1} - how fast the note reaches full volume", .{v}),
+        .ad_d => fmt(buf, "DECAY {X:0>1} - the fall from peak down to the sustain level", .{v}),
+        .sr_s => fmt(buf, "SUSTAIN {X:0>1} - the level the note holds while gated (8 = MIDI velocity)", .{v}),
+        .sr_r => fmt(buf, "RELEASE {X:0>1} - the fade after gate-off", .{v}),
+        .hr_a, .hr_d, .hr_s, .hr_r => "HARD-RESTART ADSR: written during the frames BEFORE the note, to empty the envelope",
+        .hr_timer => fmt(buf, "{d} frame(s) of hard restart before the note starts (0 = none)", .{v}),
+        .hr_type => if (v == 1)
+            "STACCATO hard restart: waveform $18 (test+mute) during the HR frames"
+        else
+            "NORMAL hard restart: gate cleared, tables keep running",
+        .vib_amp => fmt(buf, "vibrato amplitude {X:0>1} (0 = off)", .{v}),
+        .vib_rate => fmt(buf, "vibrato rate {X:0>1} - higher is faster", .{v}),
+        .vib_delay => if (inst.ctrl().vib_type == 0)
+            fmt(buf, "amplitude increment ${X:0>2} - how fast the swing grows (vibrato type INCREASING)", .{v})
+        else
+            fmt(buf, "vibrato delay ${X:0>2} frames after the note start", .{v}),
+        .vib_type => switch (v) {
+            0 => "vibrato INCREASING: the swing grows from nothing",
+            1 => "vibrato NORMAL: full swing after the delay",
+            2 => "vibrato DOWN-oriented: swings below the note",
+            else => "vibrato UP-oriented: swings above the note",
+        },
+        .octave => fmt(buf, "octave shift {d} semitones (SID-Wizard steps this by twelves)", .{@as(i8, @bitCast(inst.data[C.OFF_OCTAVE]))}),
+        .chord => fmt(buf, "default chord {d} - what arp column $7F runs", .{v}),
+        .arp_speed => fmt(buf, "WF-table speed ${X:0>2}: every row is held {d} player call(s)", .{ v, @as(u16, v) + 1 }),
+        .ms_pw => "in a multispeed tune, run the PULSE table at the full call rate",
+        .ms_flt => "in a multispeed tune, run the FILTER table at the full call rate too",
+        .frame1_wf => fmt(buf, "first-frame waveform ${X:0>2} ($09 = gate+test, the oscillator-reset trick)", .{v}),
+        .frame1_on => if (v == 1)
+            "first-frame waveform ON: the byte above is written on the note's own frame"
+        else
+            "first-frame waveform OFF: the waveform is left alone until the table runs",
+        .reset_pw => if (v == 1)
+            "pulse table RESTARTS on every note"
+        else
+            "pulse table KEEPS RUNNING across notes (it restarts only when the row names an instrument)",
+        .reset_flt => if (v == 1)
+            "filter table RESTARTS on every note"
+        else
+            "filter table KEEPS RUNNING across notes (it restarts only when the row names an instrument)",
+    };
+}
+
+// ---------------------------------------------------------------- tests
+
+const t = std.testing;
+
+fn loadCorpus(name: []const u8) !Ins {
+    var buf: [4096]u8 = undefined;
+    const bytes = try std.fs.cwd().readFile(name, &buf);
+    return swinst.parseSwiFile(bytes);
+}
+
+test "blank(): SID-Wizard's own default instrument parses and re-reads" {
+    const b = blank();
+    try t.expectEqualStrings("SAW-SOLO", b.nameTrim());
+    try t.expectEqual(@as(u8, 0x15), b.size);
+    try t.expectEqual(@as(usize, 1), rowCount(&b, .wf));
+    try t.expectEqual(@as(usize, 0), rowCount(&b, .pw));
+    try t.expectEqual(@as(usize, 0), rowCount(&b, .flt));
+    try t.expectEqual(@as(u8, 0x21), b.data[C.WF_TABLE]); // sawtooth + gate
+    // and it survives the format's own round trip (body + size byte)
+    const body = b.data[0 .. @as(usize, b.size) + 1];
+    var copy: [128]u8 = undefined;
+    @memcpy(copy[0..body.len], body);
+    copy[b.size] = b.size; // the size byte takes the terminator's seat
+    const back = try swinst.parseBody(copy[0..body.len], &b.name);
+    try t.expectEqual(b.size, back.size);
+    try t.expectEqualSlices(u8, b.data[0..b.size], back.data[0..back.size]);
+}
+
+test "insert/delete relocate every pointer: table ptrs, gate-offs, $FE targets" {
+    var inst = blank();
+    // build a WF table with a jump back to row 0, a PW row and a filter
+    // row, then mark gate-off rows in all three
+    inst = try insertRow(&inst, .wf, 1);
+    inst.data[rowOffset(&inst, .wf, 1)] = 0xFE; // jump...
+    inst.data[rowOffset(&inst, .wf, 1) + 1] = C.WF_TABLE; // ...to row 0
+    inst = try insertRow(&inst, .pw, 0);
+    inst = try insertRow(&inst, .flt, 0);
+    inst.data[C.OFF_GATEOFF_WF] = rowOffset(&inst, .wf, 1);
+    inst.data[C.OFF_GATEOFF_PW] = rowOffset(&inst, .pw, 0);
+    inst.data[C.OFF_GATEOFF_FLT] = rowOffset(&inst, .flt, 0);
+    const pw0 = inst.data[C.OFF_PW_PTR];
+    const flt0 = inst.data[C.OFF_FLT_PTR];
+
+    // insert ABOVE everything: every later pointer moves by three, the
+    // jump target (row 0, at the splice) moves with the row it names
+    var grown = try insertRow(&inst, .wf, 0);
+    try t.expectEqual(pw0 + 3, grown.data[C.OFF_PW_PTR]);
+    try t.expectEqual(flt0 + 3, grown.data[C.OFF_FLT_PTR]);
+    try t.expectEqual(@as(u8, C.WF_TABLE + 3), grown.data[rowOffset(&grown, .wf, 2) + 1]);
+    try t.expectEqual(@as(?usize, 2), gateoffRow(&grown, .wf)); // was row 1
+    try t.expectEqual(@as(?usize, 0), gateoffRow(&grown, .pw));
+    try t.expectEqual(@as(?usize, 0), gateoffRow(&grown, .flt));
+    try t.expectEqual(inst.size + 3, grown.size);
+    try t.expectEqual(@as(u8, 0xFF), grown.data[grown.size]); // terminator rode along
+
+    // and deleting it puts everything back, byte for byte
+    const shrunk = try deleteRow(&grown, .wf, 0);
+    try t.expectEqual(inst.size, shrunk.size);
+    try t.expectEqualSlices(
+        u8,
+        inst.data[0 .. @as(usize, inst.size) + 1],
+        shrunk.data[0 .. @as(usize, shrunk.size) + 1],
+    );
+}
+
+test "insert refuses at the format's cap, delete refuses an empty table" {
+    var inst = blank();
+    // 119 is the real ceiling: 120 body bytes minus the terminator
+    while (@as(usize, inst.size) + 3 <= MAX_INST_SIZE) inst = try insertRow(&inst, .wf, 0);
+    try t.expect(inst.size + 3 > MAX_INST_SIZE);
+    try t.expectError(error.InstrumentFull, insertRow(&inst, .wf, 0));
+    var empty = blank();
+    try t.expectError(error.TableEmpty, deleteRow(&empty, .pw, 0));
+    // a $FE halt target ($80+) is a convention, not a position: untouched
+    empty.data[C.WF_TABLE] = 0xFE;
+    empty.data[C.WF_TABLE + 1] = 0x80;
+    const moved = try insertRow(&empty, .wf, 0);
+    try t.expectEqual(@as(u8, 0x80), moved.data[rowOffset(&moved, .wf, 1) + 1]);
+}
+
+test "the walker crosses panes with the arrows alone" {
+    var ed = Editor{};
+    const inst = blank();
+    try t.expectEqual(HField.name, slotOf(ed.cur.idx).f);
+    moveVert(&ed, &inst, 1);
+    try t.expectEqual(HField.ad_a, slotOf(ed.cur.idx).f);
+    moveHoriz(&ed, &inst, 1);
+    try t.expectEqual(HField.ad_d, slotOf(ed.cur.idx).f);
+    // down the parameter grid and off the bottom lands in the WF table
+    for (0..4) |_| moveVert(&ed, &inst, 1);
+    try t.expectEqual(Pane.wf, ed.cur.pane);
+    try t.expectEqual(@as(usize, 0), ed.cur.idx);
+    // right off the WF table's last column crosses into PULSE
+    for (0..3) |_| moveHoriz(&ed, &inst, 1);
+    try t.expectEqual(Pane.pw, ed.cur.pane);
+    try t.expectEqual(@as(usize, 0), ed.cur.col);
+    for (0..3) |_| moveHoriz(&ed, &inst, 1);
+    try t.expectEqual(Pane.flt, ed.cur.pane);
+    // ... and clamps at the far edge
+    for (0..4) |_| moveHoriz(&ed, &inst, 1);
+    try t.expectEqual(Pane.flt, ed.cur.pane);
+    try t.expectEqual(@as(usize, 2), ed.cur.col);
+    // up from a table's first row returns to the parameter grid
+    ed.cur = .{ .pane = .wf, .idx = 0, .col = 0 };
+    moveVert(&ed, &inst, -1);
+    try t.expectEqual(Pane.header, ed.cur.pane);
+    try t.expectEqual(@as(u8, HEADER_ROWS - 1), slotOf(ed.cur.idx).row);
+    // LEFT off the first column is the way out to the rack
+    ed.cur = .{ .pane = .wf, .idx = 0, .col = 0 };
+    try t.expect(atLeftEdge(&ed));
+    ed.cur.col = 1;
+    try t.expect(!atLeftEdge(&ed));
+}
+
+test "header fields: nibbles take one digit, bytes shift, ENTER cycles" {
+    var ed = Editor{};
+    var inst = blank();
+    // ATTACK nibble: 'c' replaces the high nibble of $03 alone
+    ed.cur = .{ .pane = .header, .idx = indexOf(.ad_a) };
+    const a = key(&ed, &inst, 'c').write;
+    try t.expectEqual(@as(u8, 0xC0), a.inst.data[C.OFF_AD]);
+    try t.expectEqual(@as(u8, C.OFF_AD), a.patch.byte.off); // one atomic store
+    inst = a.inst;
+    ed.cur.idx = indexOf(.ad_d);
+    inst = key(&ed, &inst, '5').write.inst;
+    try t.expectEqual(@as(u8, 0xC5), inst.data[C.OFF_AD]);
+    // vibrato delay is a whole byte: shift-entry
+    ed.cur.idx = indexOf(.vib_delay);
+    inst = key(&ed, &inst, '4').write.inst;
+    inst = key(&ed, &inst, 'e').write.inst;
+    try t.expectEqual(@as(u8, 0x4E), inst.data[C.OFF_VIB_DELAY]);
+    // ENTER cycles the vibrato type through its two bits, in place
+    ed.cur.idx = indexOf(.vib_type);
+    try t.expectEqual(@as(u8, 1), hvalue(&inst, ed.cur.idx));
+    inst = command(&ed, &inst, .activate).write.inst;
+    try t.expectEqual(@as(u8, 2), hvalue(&inst, ed.cur.idx));
+    // ... and never disturbs its byte-mates (HR timer + frame-1 flag)
+    try t.expectEqual(@as(u2, 2), inst.ctrl().hr_timer);
+    try t.expectEqual(@as(u1, 1), inst.ctrl().frame1_wf);
+    // the reset switches read INVERTED: bit clear = "resets on note"
+    ed.cur.idx = indexOf(.reset_pw);
+    try t.expectEqual(@as(u8, 1), hvalue(&inst, ed.cur.idx));
+    inst = command(&ed, &inst, .activate).write.inst;
+    try t.expectEqual(@as(u8, 0), hvalue(&inst, ed.cur.idx));
+    try t.expectEqual(@as(u1, 1), inst.ctrl().pw_no_reset);
+    // arp speed is six bits; its multispeed neighbours survive
+    ed.cur.idx = indexOf(.ms_flt);
+    inst = command(&ed, &inst, .activate).write.inst;
+    ed.cur.idx = indexOf(.arp_speed);
+    inst = key(&ed, &inst, '5').write.inst;
+    try t.expectEqual(@as(u8, 5), inst.arpSpeed());
+    try t.expect(inst.fltMultispeed());
+    // the octave shift is nudge-only, and steps by twelves
+    ed.cur.idx = indexOf(.octave);
+    try t.expectEqual(Action.pass, key(&ed, &inst, '5'));
+    inst = nudge(&ed, &inst, -16).write.inst;
+    try t.expectEqual(@as(i8, -12), inst.octaveShift());
+    inst = nudge(&ed, &inst, -1).write.inst;
+    try t.expectEqual(@as(i8, -13), inst.octaveShift());
+}
+
+test "the name field is text: it takes every printable key, BKSP deletes" {
+    var ed = Editor{};
+    var inst = blank();
+    ed.cur = .{ .pane = .header, .idx = indexOf(.name) };
+    refocus(&ed, &inst);
+    for (0..8) |_| inst = command(&ed, &inst, .backspace).write.inst;
+    try t.expectEqualStrings("", inst.nameTrim());
+    for ("zap 5") |ch| inst = key(&ed, &inst, ch).write.inst;
+    try t.expectEqualStrings("ZAP 5", inst.nameTrim()); // SPACE types here
+    inst = command(&ed, &inst, .backspace).write.inst;
+    try t.expectEqualStrings("ZAP", inst.nameTrim()); // a trailing space is padding again
+    // ... but it was TYPED, so the next letter still lands after it —
+    // which is the whole reason the edit position is state and not a trim
+    for ("ABCD") |ch| inst = key(&ed, &inst, ch).write.inst;
+    try t.expectEqualStrings("ZAP ABCD", inst.nameTrim());
+    // and the ninth character is refused, not silently truncated
+    try t.expect(std.meta.activeTag(key(&ed, &inst, 'X')) == .refuse);
+}
+
+test "table cells: typing on the append slot grows the table" {
+    var ed = Editor{};
+    var inst = blank();
+    ed.cur = .{ .pane = .pw, .idx = 0, .col = 0 };
+    try t.expectEqual(@as(usize, 0), rowCount(&inst, .pw));
+    const grown = key(&ed, &inst, '8').write;
+    try t.expect(grown.restructured);
+    try t.expect(std.meta.activeTag(grown.patch) == .whole);
+    inst = grown.inst;
+    try t.expectEqual(@as(usize, 1), rowCount(&inst, .pw));
+    try t.expectEqual(@as(u8, 0x08), inst.data[rowOffset(&inst, .pw, 0)]);
+    // and the second digit shifts in as a plain single-byte edit
+    const w = key(&ed, &inst, '8').write;
+    try t.expect(!w.restructured);
+    try t.expectEqual(@as(u8, 0x88), w.patch.byte.val);
+    inst = w.inst;
+    // '.' clears the byte; on the empty slot it has nothing to do
+    inst = key(&ed, &inst, '.').write.inst;
+    try t.expectEqual(@as(u8, 0), inst.data[rowOffset(&inst, .pw, 0)]);
+    ed.cur.idx = 1;
+    try t.expectEqual(Action.pass, key(&ed, &inst, '.'));
+    // the filter table still sits right after the grown pulse table
+    try t.expectEqual(@as(u8, 0xFF), inst.data[tableEnd(&inst, .pw)]);
+    try t.expectEqual(@as(usize, 0), rowCount(&inst, .flt));
+}
+
+test "'g' marks and unmarks the gate-off row of its own table" {
+    var ed = Editor{};
+    var inst = blank();
+    inst = try insertRow(&inst, .wf, 1);
+    ed.cur = .{ .pane = .wf, .idx = 1, .col = 0 };
+    try t.expectEqual(@as(?usize, null), gateoffRow(&inst, .wf));
+    inst = command(&ed, &inst, .gate_off).write.inst;
+    try t.expectEqual(@as(?usize, 1), gateoffRow(&inst, .wf));
+    inst = command(&ed, &inst, .gate_off).write.inst; // again = clear
+    try t.expectEqual(@as(u8, 0), inst.data[C.OFF_GATEOFF_WF]);
+    // deleting the marked row drops a marker that would dangle
+    inst = command(&ed, &inst, .gate_off).write.inst;
+    const cut = try deleteRow(&inst, .wf, 1);
+    try t.expectEqual(@as(u8, 0), cut.data[C.OFF_GATEOFF_WF]);
+    // refusals carry the reason
+    ed.cur = .{ .pane = .pw, .idx = 0, .col = 0 };
+    try t.expect(std.meta.activeTag(command(&ed, &inst, .gate_off)) == .refuse);
+    try t.expect(std.meta.activeTag(command(&ed, &inst, .delete_row)) == .refuse);
+}
+
+test "describe(): the hint line reads the bytes back as sentences" {
+    var buf: [160]u8 = undefined;
+    var inst = try loadCorpus("tests/corpus/swi/bass-drum.swi");
+    // WF row 0 is $81 $D4: noise + gate, absolute pitch
+    try t.expect(std.mem.indexOf(u8, describe(&inst, .{ .pane = .wf, .idx = 0, .col = 0 }, &buf), "NOISE") != null);
+    const arp = describe(&inst, .{ .pane = .wf, .idx = 0, .col = 1 }, &buf);
+    try t.expect(std.mem.indexOf(u8, arp, "ABSOLUTE") != null);
+    try t.expect(std.mem.indexOf(u8, arp, "B-7") != null); // $D4 & $7F = $54
+    // pulse row 0 sets the width
+    try t.expect(std.mem.indexOf(u8, describe(&inst, .{ .pane = .pw, .idx = 0, .col = 0 }, &buf), "SET pulse width") != null);
+    // a relative arp and a chord call
+    inst.data[rowOffset(&inst, .wf, 0) + 1] = 0x0C;
+    try t.expect(std.mem.indexOf(u8, describe(&inst, .{ .pane = .wf, .idx = 0, .col = 1 }, &buf), "+12 semitones") != null);
+    inst.data[rowOffset(&inst, .wf, 0) + 1] = 0x7F;
+    try t.expect(std.mem.indexOf(u8, describe(&inst, .{ .pane = .wf, .idx = 0, .col = 1 }, &buf), "CHORD") != null);
+    inst.data[rowOffset(&inst, .wf, 0) + 1] = 0xFE;
+    try t.expect(std.mem.indexOf(u8, describe(&inst, .{ .pane = .wf, .idx = 0, .col = 1 }, &buf), "-2 semitones") != null);
+    // a jump reads back as the row it lands on
+    inst.data[rowOffset(&inst, .wf, 1)] = 0xFE;
+    inst.data[rowOffset(&inst, .wf, 1) + 1] = C.WF_TABLE;
+    try t.expect(std.mem.indexOf(u8, describe(&inst, .{ .pane = .wf, .idx = 1, .col = 0 }, &buf), "JUMP to row 00") != null);
+    // the empty slot says what to do
+    try t.expect(std.mem.indexOf(u8, describe(&inst, .{ .pane = .flt, .idx = 99, .col = 0 }, &buf), "ENTER") != null);
+    // and the header explains itself too
+    try t.expect(std.mem.indexOf(u8, describe(&inst, .{ .pane = .header, .idx = indexOf(.sr_s) }, &buf), "SUSTAIN") != null);
+}
+
+// The point of the whole session: an edit must be AUDIBLE. This runs
+// the reducer's output through the real jam voice and reads the SID
+// registers back — the byte typed into the table is the byte the chip
+// receives, and it lands by the single-store path the audio thread can
+// only ever see as old-or-new.
+test "an edit reaches the chip: the byte the reducer writes IS what plays" {
+    const swjam = @import("../sid/swjam.zig");
+    const Fake = struct {
+        regs: [32]u8 = @splat(0),
+        pub fn write(self: *@This(), sid: usize, addr: u8, v: u8) void {
+            _ = sid;
+            if (addr < 32) self.regs[addr] = v;
+        }
+    };
+    var ed = Editor{};
+    var pool = [_]Ins{blank()};
+    var jam = swjam.SwJam{ .pool = &pool };
+    var fe = Fake{};
+
+    // (jam notes round-robin the three voices, so each note below is
+    // read from its own register block: 0, 7, 14)
+    jam.pushNoteOn(0x30, 0);
+    for (0..8) |_| jam.frame(&fe);
+    try t.expectEqual(@as(u8, 0x21), fe.regs[4]); // sawtooth + gate
+    try t.expectEqual(@as(u8, 0x00), fe.regs[5]); // AD straight off the header
+    try t.expectEqual(@as(u8, 0xF4), fe.regs[6]); // SR
+
+    // type "41" into WF row 0 while the voice is live — each keystroke
+    // is ONE byte, published exactly the way the UI thread publishes it
+    ed.cur = .{ .pane = .wf, .idx = 0, .col = 0 };
+    for ("41") |ch| {
+        const w = key(&ed, &pool[0], ch).write;
+        try t.expect(!w.restructured);
+        pool[0].data[w.patch.byte.off] = w.patch.byte.val;
+    }
+    jam.pushNoteOn(0x33, 0);
+    for (0..8) |_| jam.frame(&fe);
+    try t.expectEqual(@as(u8, 0x41), fe.regs[7 + 4]); // PULSE + gate, live
+
+    // and a header nibble: ATTACK F reaches $D405's high nibble
+    ed.cur = .{ .pane = .header, .idx = indexOf(.ad_a) };
+    const w = key(&ed, &pool[0], 'f').write;
+    pool[0].data[w.patch.byte.off] = w.patch.byte.val;
+    jam.pushNoteOn(0x35, 0);
+    for (0..8) |_| jam.frame(&fe);
+    try t.expectEqual(@as(u8, 0xF0), fe.regs[14 + 5]);
+}
+
+test "corpus: the walker and the hint line survive all 324 instruments" {
+    var dir = try std.fs.cwd().openDir("tests/corpus/swi", .{ .iterate = true });
+    defer dir.close();
+    var buf: [4096]u8 = undefined;
+    var hint: [160]u8 = undefined;
+    var count: usize = 0;
+    var iter = dir.iterate();
+    while (try iter.next()) |e| {
+        if (e.kind != .file or !std.mem.endsWith(u8, e.name, ".swi")) continue;
+        const bytes = try dir.readFile(e.name, &buf);
+        const inst = try swinst.parseSwiFile(bytes);
+        // the editor's row geometry must agree with the loader's walk
+        try t.expectEqual(inst.wfTable().len, rowCount(&inst, .wf));
+        try t.expectEqual(inst.pwTable().len, rowCount(&inst, .pw));
+        try t.expectEqual(inst.fltTable().len, rowCount(&inst, .flt));
+        for (TABLES) |p| {
+            var r: usize = 0;
+            while (r <= rowCount(&inst, p)) : (r += 1) {
+                for (0..3) |col| _ = describe(&inst, .{ .pane = p, .idx = r, .col = col }, &hint);
+            }
+        }
+        for (0..HEADER.len) |i| _ = describe(&inst, .{ .pane = .header, .idx = i }, &hint);
+        count += 1;
+    }
+    try t.expectEqual(@as(usize, 324), count);
+}

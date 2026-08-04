@@ -468,7 +468,11 @@ pub const FileDialog = struct {
         if (self.query_len == 0) return .none;
         var buf: [std.fs.max_path_bytes]u8 = undefined;
         const name = self.query();
-        const want_ext: []const u8 = if (self.ctx == .swm) ".swm" else ".zon";
+        const want_ext: []const u8 = switch (self.ctx) {
+            .swm => ".swm",
+            .swi => ".swi", // the SWI editor's save (session 15)
+            else => ".zon",
+        };
         const ext = if (std.ascii.endsWithIgnoreCase(name, want_ext)) "" else want_ext;
         const joined = std.fmt.bufPrint(&buf, "{s}/{s}{s}", .{
             self.dir(), name, ext,
@@ -476,7 +480,7 @@ pub const FileDialog = struct {
         if (!was_armed) {
             const target_exists = if (std.fs.cwd().access(joined, .{})) true else |_| false;
             var sibling_exists = false;
-            if (self.ctx != .swm) { // a .zon save implies its .it sibling
+            if (self.ctx == .project) { // a .zon save implies its .it sibling
                 var sib: [std.fs.max_path_bytes]u8 = undefined;
                 const it_path = std.fmt.bufPrint(&sib, "{s}.it", .{joined[0 .. joined.len - 4]}) catch joined;
                 sibling_exists = if (std.fs.cwd().access(it_path, .{})) true else |_| false;
@@ -573,10 +577,11 @@ pub const FileDialog = struct {
             // save mode's target follows the context (saveEnter picks
             // the same extension): the SWM verbs write one file, a
             // project writes its .zon + the .it sibling
-            (if (self.ctx == .swm)
-                " SAVE SWM: name.swm "
-            else
-                " SAVE PROJECT: name.zon + name.it ")
+            (switch (self.ctx) {
+                .swm => " SAVE SWM: name.swm ",
+                .swi => " SAVE INSTRUMENT: name.swi ",
+                else => " SAVE PROJECT: name.zon + name.it ",
+            })
         else
             std.fmt.bufPrint(&tbuf, " OPEN: {s} ", .{switch (self.ctx) {
                 .any => "FILE (.zon .it .swm .swi .wav)",

@@ -221,24 +221,36 @@ fn drawSong(c: *TextCanvas, lx: usize, top: usize) void {
 
 fn drawInstruments(c: *TextCanvas, km: *const kb.Keymap, lx: usize, lw: usize, top: usize) void {
     var y = top;
-    sec(c, lx, y, "THE RACK");
+    sec(c, lx, y, "THE RACK  (the piano owns the letters here)");
     y += 1;
     fixed(c, lx, y, "UP/DOWN", "select (I## P## S## W##)");
     y += 1;
-    fixed(c, lx, y, "END", "the [ LOAD INSTRUMENT ] slot - ENTER or i");
-    y += 2;
-    sec(c, lx, y, "JAM PIANO (plays the selection)");
+    fixed(c, lx, y, "ZSXDCV..", "jam the selection - lower octave row");
     y += 1;
-    fixed(c, lx, y, "Z S X D..", "lower octave row");
+    fixed(c, lx, y, "Q2W3ER..", "... upper octave row");
     y += 1;
-    fixed(c, lx, y, "Q 2 W 3..", "upper octave row");
-    y += 1;
-    for ([_]kb.Action{ .octave_down, .octave_up, .jam_all_off }) |a| {
+    for ([_]kb.Action{ .octave_down, .octave_up }) |a| {
         kv(c, lx, y, lw + 20, km, a);
         y += 1;
     }
+    fixed(c, lx, y, "END", "the [LOAD] [NEW] [COPY] row - LT/RT, ENTER");
+    y += 2;
+    sec(c, lx, y, "THE SWI EDITOR  (S## / W##: RIGHT or ENTER enters)");
     y += 1;
-    c.putStr(lx, y, "the piano owns these keys here - F9/F11 open files", theme.text_dim, theme.bg);
+    fixed(c, lx, y, "arrows", "walk the parameters, then the 3 tables");
+    y += 1;
+    fixed(c, lx, y, "0-9 A-F", "type; ENTER toggles a switch / adds a row");
+    y += 1;
+    fixed(c, lx, y, "SH+arrow", "nudge the value under the cursor");
+    y += 1;
+    fixed(c, lx, y, "BKSP", "delete the row (a character, in the NAME)");
+    y += 1;
+    fixed(c, lx, y, "g", "mark this row as the gate-off (release) entry");
+    y += 1;
+    fixed(c, lx, y, "SPACE", "test note; ESC hands the rack back");
+    y += 1;
+    const save = km.labelAll(.project_save);
+    fixed(c, lx, y, if (save.len > 0) save else "F10", "writes THIS instrument's .swi");
 }
 
 fn drawProject(c: *TextCanvas, km: *const kb.Keymap, lx: usize, lw: usize, top: usize) void {

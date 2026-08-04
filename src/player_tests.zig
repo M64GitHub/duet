@@ -23,9 +23,11 @@ test {
 test {
     _ = @import("ui/widgets.zig"); // the form kit reducer
     _ = @import("ui/patedit.zig"); // the pattern editor reducer
+    _ = @import("ui/swiedit.zig"); // the SWI instrument editor reducer
 }
 test {
     _ = @import("sid/swexport.zig"); // EXPORT SID -> .SWM (crosses it/ui/sid)
+    _ = @import("sid/swiwriter.zig"); // .swi save (its tests reach into ui/)
 }
 
 // m64's bam1 catch: a 1.5 s decaying kick retriggered every 4 rows.

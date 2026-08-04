@@ -13,6 +13,7 @@ const swhy = @import("../sid/swhybrid.zig");
 const proj_mod = @import("../project.zig");
 const widgets = @import("widgets.zig");
 const patedit = @import("patedit.zig");
+const swiedit = @import("swiedit.zig");
 const TextCanvas = @import("canvas.zig").TextCanvas;
 const Rgb = theme.Rgb;
 
@@ -147,6 +148,9 @@ pub const BarStyle = enum { clean, scan, gap };
 /// identical in all views (the view never changes transport semantics).
 pub const Grid = enum { it, unity, poly, swm };
 
+/// Which half of the instruments page owns the cursor.
+pub const InsFocus = enum { rack, editor };
+
 /// The two-press confirm window: 2 s at 60 fps. Arm deadline and pink
 /// message share it exactly — see setStatusImportant.
 pub const CONFIRM_FRAMES: u64 = 120;
@@ -223,6 +227,16 @@ pub const State = struct {
     sid_files: []const []const u8 = &.{}, // basenames, parallel to sid_pool
     ins_sel: usize = 0,
     ins_scroll: usize = 0,
+    // THE SWI EDITOR (session 15): the rack keeps the piano, and the
+    // cursor SHIFTS into the detail pane (RIGHT/ENTER) to edit the
+    // selected SID instrument — ESC hands it back. No mode, no badge:
+    // where the cursor is IS what the keys mean.
+    ins_focus: InsFocus = .rack,
+    /// Which of the rack's bottom buttons is armed while the cursor
+    /// sits on its virtual slot (LOAD / NEW / COPY).
+    rack_btn: u8 = 0,
+    swi_ed: swiedit.Editor = .{},
+    swi_dirty: []const bool = &.{}, // per pool slot, parallel to sid_pool
     jam_octave: u8 = 3, // keyboard base octave (0..7)
     jam_ready: bool = false,
     sid_model_name: []const u8 = "8580",
@@ -345,6 +359,28 @@ pub const State = struct {
     /// Index of the first SID entry (= count of all IT entries).
     pub fn sidBase(self: *const State) usize {
         return self.itInsCount() + self.itSmpCount();
+    }
+
+    /// The SID-Wizard instrument the rack cursor names — a pool entry
+    /// (S##) or one from the SWM's own bank (W##) — or null when the
+    /// selection is an IT entry or the LOAD button.
+    pub fn swiSel(self: *const State) ?*const swinst.SwInstrument {
+        const base = self.sidBase();
+        if (self.ins_sel < base or self.ins_sel >= self.insCount()) return null;
+        const i = self.ins_sel - base;
+        if (i < self.sid_pool.len) return &self.sid_pool[i];
+        const sm = self.swm orelse return null;
+        return &sm.instruments[i - self.sid_pool.len];
+    }
+
+    /// Unsaved edits on the selected instrument: pool entries carry
+    /// their own flag, a W## rides the module's swm_dirty.
+    pub fn swiSelDirty(self: *const State) bool {
+        const base = self.sidBase();
+        if (self.ins_sel < base or self.ins_sel >= self.insCount()) return false;
+        const i = self.ins_sel - base;
+        if (i < self.sid_pool.len) return i < self.swi_dirty.len and self.swi_dirty[i];
+        return self.dirty;
     }
 
     /// The field walker's 4-field-column mask for the CURRENT grid:

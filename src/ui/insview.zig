@@ -11,6 +11,7 @@ const hud = @import("hud.zig");
 const widgets = @import("widgets.zig");
 const itf = @import("../it/format.zig");
 const swinst = @import("../sid/swinst.zig");
+const swiedit = @import("swiedit.zig");
 const TextCanvas = @import("canvas.zig").TextCanvas;
 const Rgb = theme.Rgb;
 
@@ -46,8 +47,10 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         if (idx >= total) break;
         const y = LIST_TOP + i;
         const selected = idx == st.ins_sel;
+        // the rack's block stops breathing when the cursor has moved
+        // into the editor: one glance says which half the keys reach
         const bg = if (selected)
-            (if (st.blink_on) theme.cursor_bg else theme.cursor_bg_blink)
+            (if (st.blink_on and st.ins_focus == .rack) theme.cursor_bg else theme.cursor_bg_blink)
         else
             theme.bg;
         const fg = if (selected) theme.cursor_fg else theme.text;
@@ -86,10 +89,23 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     if (st.ins_scroll > 0) c.put(LIST_W - 1, LIST_TOP, '^', theme.accent_hot, theme.bg);
     if (st.ins_scroll + vis < total) c.put(LIST_W - 1, h - 4, 'v', theme.accent_hot, theme.bg);
 
-    // the CONSTANT load button — the rack's virtual last slot (m64):
-    // Down past the last entry lands here, ENTER (or 'i': the piano
-    // only claims keys over a real instrument) opens the picker
-    widgets.button(c, 1, h - 3, "LOAD INSTRUMENT", st.ins_sel >= total);
+    // the CONSTANT button row — the rack's virtual last slot (m64):
+    // Down past the last entry lands here, LEFT/RIGHT pick one, ENTER
+    // (or 'i': the piano only claims keys over a real instrument)
+    // fires it. LOAD opens the picker; NEW starts SID-Wizard's own
+    // blank instrument; COPY duplicates the selected one.
+    const on_buttons = st.ins_sel >= total;
+    const btns = [3][]const u8{ "LOAD", "NEW", "COPY" };
+    var bx: usize = 1;
+    for (btns, 0..) |b, bi| {
+        const armed = on_buttons and st.rack_btn == bi;
+        const fg = if (armed) theme.cursor_fg else theme.text_bright;
+        const bg = if (armed) theme.cursor_bg else theme.header_bg;
+        c.putStr(bx, h - 3, "[", fg, bg);
+        c.putStr(bx + 1, h - 3, b, fg, bg);
+        c.putStr(bx + 1 + b.len, h - 3, "]", fg, bg);
+        bx += b.len + 3;
+    }
 
     // vertical separator
     var y: usize = 3;
@@ -97,10 +113,12 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
 
     // ---- right pane: detail -----------------------------------------
     if (st.ins_sel >= total) {
-        const lead = if (total == 0) "the rack is empty" else "load more instruments";
+        const lead = if (total == 0) "the rack is empty" else "add an instrument";
         c.putStr(DETAIL_X, 5, lead, theme.text_dim, theme.bg);
-        c.putStr(DETAIL_X, 7, ".swi -> SID pool (S##)    .wav -> sample slot (P##)", theme.text, theme.bg);
-        c.putStr(DETAIL_X, 9, "ENTER or i opens the picker", theme.text_dim, theme.bg);
+        c.putStr(DETAIL_X, 7, "LOAD  a file from disk: .swi -> SID pool (S##), .wav -> sample (P##)", theme.text, theme.bg);
+        c.putStr(DETAIL_X, 8, "NEW   SID-Wizard's blank instrument, ready to shape", theme.text, theme.bg);
+        c.putStr(DETAIL_X, 9, "COPY  duplicate the last selected SID instrument", theme.text, theme.bg);
+        c.putStr(DETAIL_X, 11, "LEFT/RIGHT pick, ENTER fires", theme.text_dim, theme.bg);
     } else if (st.ins_sel < it_ins) {
         drawItDetail(c, st, st.ins_sel);
     } else if (st.ins_sel < it_ins + it_smp) {
@@ -108,25 +126,35 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     } else if (st.ins_sel < it_ins + it_smp + st.sid_pool.len) {
         const si = st.ins_sel - it_ins - it_smp;
         const src = if (si < st.sid_files.len) st.sid_files[si] else "";
-        drawSwiDetail(c, &st.sid_pool[si], src, w);
+        drawSwiDetail(c, st, &st.sid_pool[si], src, w);
     } else {
         const wi = st.ins_sel - it_ins - it_smp - st.sid_pool.len;
         const src = if (st.swm_path) |p| std.fs.path.basename(p) else "(swm)";
-        drawSwiDetail(c, &st.swm.?.instruments[wi], src, w);
+        drawSwiDetail(c, st, &st.swm.?.instruments[wi], src, w);
     }
 
     // ---- footer ------------------------------------------------------
     c.fillRow(h - 1, theme.text, theme.header_bg);
-    var obuf: [96]u8 = undefined;
-    const foot = std.fmt.bufPrint(
-        &obuf,
-        "TAB next page  UP/DN select  Z..M Q2W3.. jam (oct {d})  [ ] octave  RET all-off  ESC quit",
-        .{st.jam_octave},
-    ) catch "";
+    var obuf: [112]u8 = undefined;
+    // the editor's keys change with the pane the cursor is in, so the
+    // footer says what THIS field does, not what the screen can do
+    const foot = if (st.ins_focus == .editor)
+        (if (st.swi_ed.cur.pane == .header)
+            "arrows move  hex types  ENTER toggle  SPACE test note  [ ] octave  ESC back"
+        else
+            "arrows  hex types  ENTER +row  BKSP -row  g gate-off  SPACE test  ESC back")
+    else
+        std.fmt.bufPrint(
+            &obuf,
+            "TAB next page  UP/DN select  RIGHT edit  Z..M Q2W3.. jam (oct {d})  [ ] octave  ESC quit",
+            .{st.jam_octave},
+        ) catch "";
     c.putStr(1, h - 1, foot, theme.text, theme.header_bg);
     var tbuf: [24]u8 = undefined;
     const on_it_entry = st.ins_sel < st.sidBase() and st.module != null;
-    const tag: []const u8 = if (st.ins_sel >= st.insCount())
+    const tag: []const u8 = if (st.ins_focus == .editor)
+        std.fmt.bufPrint(&tbuf, "[test oct {d}]", .{st.jam_octave}) catch "[test]"
+    else if (st.ins_sel >= st.insCount())
         "[load]" // the button slot: keys fall through to the keymap
     else if (on_it_entry)
         "[jam: PCM]"
@@ -286,116 +314,276 @@ fn onOff(b: bool) []const u8 {
 }
 
 // ------------------------------------------------------------ SWI detail
+//
+// THE SWI EDITOR (session 15). The anatomy panel grew a cursor: the
+// parameter grid and the three tables are all editable in place, the
+// focused field wears the pattern editor's pink block, and the line
+// under the tables says in plain language what the byte the cursor
+// sits on will DO — m64's rule that the UI explains itself, applied to
+// the densest hex in the program.
 
-fn drawSwiDetail(c: *TextCanvas, inst: *const swinst.SwInstrument, src: []const u8, w: usize) void {
-    var buf: [128]u8 = undefined;
-    const x = DETAIL_X;
+/// Where a header field draws, relative to the detail pane's left edge.
+/// One table drives both the pixels and the cursor, so they cannot
+/// drift apart.
+const Rect = struct { dx: usize, row: usize, w: usize };
 
-    // name + source (a loose .swi file, or the .swm the bank came from)
-    c.putStr(x, 3, inst.nameTrim(), theme.text_bright, theme.bg);
-    c.putStr(x + 9, 3, "SID-WIZARD INSTRUMENT", theme.text_dim, theme.bg);
-    if (src.len > 0 and x + 32 + src.len < w)
-        c.putStr(w - src.len - 1, 3, src, theme.text_dim, theme.bg);
+fn rectOf(f: swiedit.HField) Rect {
+    return switch (f) {
+        .name => .{ .dx = 0, .row = 0, .w = 8 },
 
-    const ct = inst.ctrl();
-    const vib_type: []const u8 = switch (ct.vib_type) {
-        0 => "INCREASING",
-        1 => "NORMAL",
-        2 => "DOWN",
-        3 => "UP",
+        .ad_a => .{ .dx = 6, .row = 1, .w = 1 },
+        .ad_d => .{ .dx = 8, .row = 1, .w = 1 },
+        .sr_s => .{ .dx = 10, .row = 1, .w = 1 },
+        .sr_r => .{ .dx = 12, .row = 1, .w = 1 },
+        .hr_a => .{ .dx = 27, .row = 1, .w = 1 },
+        .hr_d => .{ .dx = 29, .row = 1, .w = 1 },
+        .hr_s => .{ .dx = 31, .row = 1, .w = 1 },
+        .hr_r => .{ .dx = 33, .row = 1, .w = 1 },
+        .hr_timer => .{ .dx = 40, .row = 1, .w = 1 },
+        .hr_type => .{ .dx = 42, .row = 1, .w = 4 },
+
+        .vib_amp => .{ .dx = 9, .row = 2, .w = 1 },
+        .vib_rate => .{ .dx = 16, .row = 2, .w = 1 },
+        .vib_delay => .{ .dx = 22, .row = 2, .w = 2 },
+        .vib_type => .{ .dx = 25, .row = 2, .w = 4 },
+        .octave => .{ .dx = 36, .row = 2, .w = 4 },
+        .chord => .{ .dx = 47, .row = 2, .w = 2 },
+
+        .arp_speed => .{ .dx = 11, .row = 3, .w = 2 },
+        .ms_pw => .{ .dx = 31, .row = 3, .w = 2 },
+        .ms_flt => .{ .dx = 39, .row = 3, .w = 2 },
+
+        .frame1_wf => .{ .dx = 5, .row = 4, .w = 2 },
+        .frame1_on => .{ .dx = 8, .row = 4, .w = 2 },
+        .reset_pw => .{ .dx = 31, .row = 4, .w = 2 },
+        .reset_flt => .{ .dx = 39, .row = 4, .w = 2 },
     };
-    line(c, x, 5, &buf, "ADSR {X:0>2}/{X:0>2}   HR-ADSR {X:0>2}/{X:0>2}   HR-TIMER {d} {s}", .{
-        inst.byte(swinst.OFF_AD),    inst.byte(swinst.OFF_SR),
-        inst.byte(swinst.OFF_HR_AD), inst.byte(swinst.OFF_HR_SR),
-        ct.hr_timer,                 if (ct.staccato == 1) "STACCATO" else "",
-    });
-    line(c, x, 6, &buf, "VIBRATO amp {d} rate {d} delay/incr ${X:0>2}  type {s}", .{
-        inst.vibAmplitude(), inst.vibRate(), inst.byte(swinst.OFF_VIB_DELAY), vib_type,
-    });
-    line(c, x, 7, &buf, "ARP-SPEED {d}  CHORD {d:0>2}  OCTAVE {d}  FRAME1-WF ${X:0>2} {s}", .{
-        inst.arpSpeed(),           inst.byte(swinst.OFF_DEF_CHORD),
-        inst.octaveShift(),        inst.byte(swinst.OFF_FRAME1_WF),
-        onOff(ct.frame1_wf == 1),
-    });
-    line(c, x, 8, &buf, "TABLE-RESET pw {s} flt {s}   MULTISPEED pw {s} flt {s}", .{
-        onOff(ct.pw_no_reset == 0),  onOff(ct.flt_no_reset == 0),
-        onOff(inst.pwMultispeed()),  onOff(inst.fltMultispeed()),
-    });
+}
 
-    // the three table programs, SW-editor style
-    const wf_rows = inst.wfTable();
-    const pw_rows = inst.pwTable();
-    const fl_rows = inst.fltTable();
+/// The name shares the title row; the parameter rows follow the gap.
+fn rowY(row: usize) usize {
+    return if (row == 0) 3 else 4 + row;
+}
+
+const TABLE_Y: usize = 11; // first table row (10 = the column titles)
+
+/// Table rows that fit: down to the hint line above the separator.
+pub fn tableRowsVisible(h: usize) usize {
+    return if (h > TABLE_Y + 4) h - TABLE_Y - 4 else 1;
+}
+
+/// Keep the cursor's table row on screen (the caller owns the scroll —
+/// same contract as the rack's).
+pub fn scrollFollow(ed: *swiedit.Editor, h: usize) void {
+    if (ed.cur.pane == .header) return;
+    const vis = tableRowsVisible(h);
+    if (ed.cur.idx < ed.scroll) ed.scroll = ed.cur.idx;
+    if (ed.cur.idx >= ed.scroll + vis) ed.scroll = ed.cur.idx + 1 - vis;
+}
+
+fn drawSwiDetail(
+    c: *TextCanvas,
+    st: *const hud.State,
+    inst: *const swinst.SwInstrument,
+    src: []const u8,
+    w: usize,
+) void {
+    var buf: [160]u8 = undefined;
+    const x = DETAIL_X;
+    const ed = &st.swi_ed;
+    const focused = st.ins_focus == .editor;
+    const cur: ?swiedit.Cursor = if (focused) ed.cur else null;
+
+    // ---- title row: the name IS a field, plus the size gauge --------
+    hfield(c, st, .name, inst, &buf);
+    c.putStr(x + 10, 3, "SID-WIZARD", theme.text_dim, theme.bg);
+    const gauge = std.fmt.bufPrint(&buf, "SIZE {d}/{d}", .{
+        @as(usize, inst.size) + 1, swiedit.MAX_BODY,
+    }) catch "";
+    const tight = @as(usize, inst.size) + 4 > swiedit.MAX_INST_SIZE;
+    c.putStr(x + 22, 3, gauge, if (tight) theme.accent_hot else theme.text_dim, theme.bg);
+    if (src.len > 0 and x + 34 + src.len < w) {
+        c.putStr(w - src.len - 1, 3, src, theme.text_dim, theme.bg);
+        if (st.swiSelDirty()) c.put(w - src.len - 2, 3, '*', theme.accent_pink, theme.bg);
+    }
+
+    // ---- the parameter grid -----------------------------------------
+    c.putStr(x, rowY(1), "ADSR", theme.chan_hdr, theme.bg);
+    c.putStr(x + 17, rowY(1), "HARD-RST", theme.chan_hdr, theme.bg);
+    c.putStr(x + 37, rowY(1), "HR", theme.chan_hdr, theme.bg);
+    c.putStr(x, rowY(2), "VIB", theme.chan_hdr, theme.bg);
+    c.putStr(x + 5, rowY(2), "amp", theme.text_dim, theme.bg);
+    c.putStr(x + 11, rowY(2), "rate", theme.text_dim, theme.bg);
+    c.putStr(x + 18, rowY(2), "dly", theme.text_dim, theme.bg);
+    c.putStr(x + 32, rowY(2), "OCT", theme.chan_hdr, theme.bg);
+    c.putStr(x + 41, rowY(2), "CHORD", theme.chan_hdr, theme.bg);
+    c.putStr(x, rowY(3), "ARP", theme.chan_hdr, theme.bg);
+    c.putStr(x + 5, rowY(3), "speed", theme.text_dim, theme.bg);
+    c.putStr(x + 16, rowY(3), "MULTISPEED", theme.chan_hdr, theme.bg);
+    c.putStr(x + 28, rowY(3), "pw", theme.text_dim, theme.bg);
+    c.putStr(x + 35, rowY(3), "flt", theme.text_dim, theme.bg);
+    c.putStr(x, rowY(4), "WF1", theme.chan_hdr, theme.bg);
+    c.putStr(x + 16, rowY(4), "TABLE-RESET", theme.chan_hdr, theme.bg);
+    c.putStr(x + 28, rowY(4), "pw", theme.text_dim, theme.bg);
+    c.putStr(x + 35, rowY(4), "flt", theme.text_dim, theme.bg);
+    inline for (comptime std.enums.values(swiedit.HField)) |f| {
+        if (f != .name) hfield(c, st, f, inst, &buf);
+    }
+
+    // ---- the three table programs, SW-editor style ------------------
     const col_w: usize = 19;
     const tx = [3]usize{ x, x + col_w, x + col_w * 2 };
     c.putStr(tx[0], 10, "WF ARP DET", theme.chan_hdr, theme.bg);
     c.putStr(tx[1], 10, "PULSE", theme.chan_hdr, theme.bg);
     c.putStr(tx[2], 10, "FILTER", theme.chan_hdr, theme.bg);
 
-    const go_wf = inst.gateoffRow(swinst.OFF_GATEOFF_WF, swinst.WF_TABLE);
-    const go_pw = inst.gateoffRow(swinst.OFF_GATEOFF_PW, inst.byte(swinst.OFF_PW_PTR));
-    const go_fl = inst.gateoffRow(swinst.OFF_GATEOFF_FLT, inst.byte(swinst.OFF_FLT_PTR));
+    const vis = tableRowsVisible(c.h);
+    for (swiedit.TABLES, 0..) |p, i|
+        drawTable(c, tx[i], inst, p, ed.scroll, vis, cur, &buf);
 
-    const max_rows = listHeight(c.h) -| 8;
-    drawTable(c, tx[0], 11, wf_rows, .wf, go_wf, max_rows, &buf);
-    drawTable(c, tx[1], 11, pw_rows, .pulse, go_pw, max_rows, &buf);
-    drawTable(c, tx[2], 11, fl_rows, .filter, go_fl, max_rows, &buf);
+    // ---- what the byte under the cursor DOES ------------------------
+    if (focused) {
+        var hint: [160]u8 = undefined;
+        const text = swiedit.describe(inst, ed.cur, &hint);
+        c.put(x, c.h - 3, 0x25B8, theme.accent_pink, theme.bg); // ▸
+        const room = w -| (x + 2);
+        c.putStr(x + 2, c.h - 3, text[0..@min(text.len, room)], theme.text, theme.bg);
+    } else {
+        c.putStr(x, c.h - 3, "RIGHT or ENTER edits this instrument", theme.text_dim, theme.bg);
+    }
 }
 
-const TableKind = enum { wf, pulse, filter };
+/// One header field: value text in its rect, pink block when focused.
+fn hfield(
+    c: *TextCanvas,
+    st: *const hud.State,
+    f: swiedit.HField,
+    inst: *const swinst.SwInstrument,
+    buf: []u8,
+) void {
+    const r = rectOf(f);
+    const x = DETAIL_X + r.dx;
+    const y = rowY(r.row);
+    const idx = swiedit.indexOf(f);
+    const v = swiedit.hvalue(inst, idx);
+    const text: []const u8 = switch (f) {
+        .name => inst.nameTrim(),
+        .hr_type => if (v == 1) "STAC" else "NORM",
+        .vib_type => switch (v) {
+            0 => "INC",
+            1 => "NORM",
+            2 => "DOWN",
+            else => "UP",
+        },
+        .octave => std.fmt.bufPrint(buf, "{s}{d}", .{
+            @as([]const u8, if (inst.octaveShift() < 0) "" else "+"),
+            inst.octaveShift(),
+        }) catch "?",
+        .ms_pw, .ms_flt, .reset_pw, .reset_flt, .frame1_on => if (v == 1) "ON" else "--",
+        .vib_delay, .arp_speed, .chord, .frame1_wf => std.fmt.bufPrint(buf, "{X:0>2}", .{v}) catch "??",
+        else => std.fmt.bufPrint(buf, "{X:0>1}", .{v}) catch "?",
+    };
+    const active = st.ins_focus == .editor and st.swi_ed.cur.pane == .header and
+        st.swi_ed.cur.idx == idx;
+    const fg = if (active) theme.bg else fieldColor(f, v);
+    const bg = if (active) theme.accent_pink else theme.bg;
+    c.putRepeat(x, y, r.w, ' ', fg, bg);
+    c.putStr(x, y, text[0..@min(text.len, r.w)], fg, bg);
+    // the name's typing caret: where the next character lands
+    if (active and f == .name and st.swi_ed.name_len < r.w)
+        c.put(x + st.swi_ed.name_len, y, 0x2588, theme.bg, theme.accent_pink); // █
+}
+
+/// Header values speak the panel's palette: switches that are ON read
+/// bright, the ones that are off recede.
+fn fieldColor(f: swiedit.HField, v: u8) Rgb {
+    return switch (f) {
+        .name => theme.text_bright,
+        .ms_pw, .ms_flt, .reset_pw, .reset_flt, .frame1_on => if (v == 1) theme.note_col else theme.text_dim,
+        .hr_type => if (v == 1) theme.accent_hot else theme.text,
+        .vib_type => theme.vol_col,
+        else => theme.text,
+    };
+}
 
 fn drawTable(
     c: *TextCanvas,
     x: usize,
-    y0: usize,
-    rows: []const swinst.SwInstrument.Row,
-    kind: TableKind,
-    gateoff: ?usize,
-    max_rows: usize,
+    inst: *const swinst.SwInstrument,
+    p: swiedit.Pane,
+    scroll: usize,
+    vis: usize,
+    cur: ?swiedit.Cursor,
     buf: []u8,
 ) void {
+    const n = swiedit.rowCount(inst, p);
+    const gateoff = swiedit.gateoffRow(inst, p);
     var i: usize = 0;
-    while (i < rows.len and i < max_rows) : (i += 1) {
-        const y = y0 + i;
-        const r = rows[i];
-        const idx_s = std.fmt.bufPrint(buf[0..4], "{X:0>2}", .{i}) catch "??";
+    while (i < vis) : (i += 1) {
+        const row = scroll + i;
+        if (row > n) break;
+        const y = TABLE_Y + i;
+        const idx_s = std.fmt.bufPrint(buf[0..4], "{X:0>2}", .{row}) catch "??";
         c.putStr(x, y, idx_s, theme.rownum, theme.bg);
-
-        const cmd_col = cmdColor(kind, r[0]);
-        const b0 = std.fmt.bufPrint(buf[4..8], "{X:0>2}", .{r[0]}) catch "??";
-        c.putStr(x + 3, y, b0, cmd_col, theme.bg);
-        const b1 = std.fmt.bufPrint(buf[8..12], "{X:0>2}", .{r[1]}) catch "??";
-        c.putStr(x + 6, y, b1, valColor(kind, r[0], r[1]), theme.bg);
-        const b2 = std.fmt.bufPrint(buf[12..16], "{X:0>2}", .{r[2]}) catch "??";
-        c.putStr(x + 9, y, b2, theme.fx_col, theme.bg);
-
+        if (row == n) {
+            // the APPEND slot: type a digit here and the table grows
+            var col: usize = 0;
+            while (col < 3) : (col += 1) {
+                const on = cur != null and cur.?.pane == p and cur.?.idx == row and cur.?.col == col;
+                c.putRepeat(
+                    x + 3 + col * 3,
+                    y,
+                    2,
+                    if (on) ' ' else '·',
+                    if (on) theme.bg else theme.dots,
+                    if (on) theme.accent_pink else theme.bg,
+                );
+            }
+            continue;
+        }
+        const off = swiedit.rowOffset(inst, p, row);
+        var col: usize = 0;
+        while (col < 3) : (col += 1) {
+            const v = inst.data[off + col];
+            const on = cur != null and cur.?.pane == p and cur.?.idx == row and cur.?.col == col;
+            const s = std.fmt.bufPrint(buf[4..8], "{X:0>2}", .{v}) catch "??";
+            c.putStr(
+                x + 3 + col * 3,
+                y,
+                s,
+                if (on) theme.bg else cellColor(p, col, inst.data[off], v),
+                if (on) theme.accent_pink else theme.bg,
+            );
+        }
         if (gateoff) |g| {
-            if (g == i) c.put(x + 12, y, '«', theme.accent_hot, theme.bg);
+            if (g == row) c.put(x + 12, y, 0x00AB, theme.accent_hot, theme.bg); // «
         }
     }
-    if (rows.len > max_rows) {
-        const more = std.fmt.bufPrint(buf[0..16], "+{d}", .{rows.len - max_rows}) catch "+?";
-        c.putStr(x, y0 + max_rows, more, theme.text_dim, theme.bg);
+    if (scroll > 0) c.put(x + 12, TABLE_Y, '^', theme.text_dim, theme.bg);
+    if (n >= scroll + vis) {
+        const more = std.fmt.bufPrint(buf[0..16], "+{d}", .{n + 1 - scroll - vis}) catch "+?";
+        c.putStr(x, TABLE_Y + vis - 1, more, theme.text_dim, theme.bg);
     }
-    if (rows.len == 0) c.putStr(x, y0, "--", theme.dots, theme.bg);
 }
 
-fn cmdColor(kind: TableKind, cmd: u8) Rgb {
-    return switch (kind) {
-        .wf => if (cmd == 0xFE) theme.accent_hot // jump
-        else if (cmd <= 0x0F) theme.text_dim // repeat/wait
-        else theme.note_col, // waveform
-        .pulse, .filter => if (cmd == 0xFE) theme.accent_hot // jump
-        else if (cmd >= 0x80) theme.note_col // set
-        else theme.vol_col, // sweep
-    };
-}
-
-fn valColor(kind: TableKind, cmd: u8, val: u8) Rgb {
-    if (kind == .wf and cmd != 0xFE) {
-        if (val == 0x7F) return theme.accent_hot; // chord call
-        if (val == 0x80) return theme.text_dim; // NOP
-        if (val >= 0x81 and val <= 0xDF) return theme.ins_col; // absolute
+/// Table-byte hues: jumps and chord calls shout, sweeps and NOPs
+/// recede, the rest reads as data.
+fn cellColor(p: swiedit.Pane, col: usize, cmd: u8, v: u8) Rgb {
+    if (col == 2) return theme.fx_col;
+    if (col == 0) {
+        return switch (p) {
+            .wf => if (cmd == 0xFE) theme.accent_hot // jump
+            else if (cmd <= 0x0F) theme.text_dim // wait
+            else theme.note_col, // waveform
+            else => if (cmd == 0xFE) theme.accent_hot // jump
+            else if (cmd >= 0x80) theme.note_col // set
+            else theme.vol_col, // sweep
+        };
+    }
+    if (p == .wf and cmd != 0xFE) {
+        if (v == 0x7F) return theme.accent_hot; // chord call
+        if (v == 0x80) return theme.text_dim; // NOP
+        if (v >= 0x81 and v <= 0xDF) return theme.ins_col; // absolute pitch
     }
     return theme.text;
 }
