@@ -34,6 +34,7 @@ const sid_eng = @import("sid/engine.zig");
 const sid_test = @import("sid/testplayer.zig");
 const swinst = @import("sid/swinst.zig");
 const swmod = @import("sid/swmod.zig");
+const sww = @import("sid/swwriter.zig");
 const swplayer = @import("sid/swplayer.zig");
 const swrig = @import("sid/swrig.zig");
 const swhy = @import("sid/swhybrid.zig");
@@ -288,7 +289,7 @@ pub fn main() !void {
             mode = .{ .swm_trace = args[i + 1] };
             i += 1;
         } else if (std.mem.eql(u8, a, "--resave")) {
-            if (i + 1 >= args.len) return usageError("--resave <out.it>");
+            if (i + 1 >= args.len) return usageError("--resave <out.it|out.swm>");
             mode = .{ .resave = args[i + 1] };
             i += 1;
         } else if (std.mem.eql(u8, a, "--save-project")) {
@@ -556,6 +557,21 @@ pub fn main() !void {
             try runSwmTrace(allocator, sm, path, render_seconds, subtune);
         },
         .resave => |out_path| {
+            // .swm out = the SWM writer path (load + write, the round
+            // trip the corpus test pins — byte-identical for SW saves)
+            if (std.ascii.endsWithIgnoreCase(out_path, ".swm")) {
+                const sm = sw_module orelse return usageError("--resave <out.swm> needs a .swm file");
+                const bytes = sww.write(allocator, sm) catch |err| {
+                    std.debug.print("resave: swm write failed: {}\n", .{err});
+                    std.process.exit(1);
+                };
+                defer allocator.free(bytes);
+                try std.fs.cwd().writeFile(.{ .sub_path = out_path, .data = bytes });
+                std.debug.print("resaved {s} ({d} bytes) -> {s}\n", .{
+                    swm_path orelse "(swm)", bytes.len, out_path,
+                });
+                return;
+            }
             // no module = write a fresh duet-template song — the
             // headless check that a from-scratch "untitled" is IT-kosher
             const m = module orelse try itf.Module.createEmpty(allocator, "untitled");
@@ -1153,6 +1169,7 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\  --seconds <n>        length cap for --render and traces (default 600)
         \\  --swm-trace <out>    dump the SWM SID-register stream
         \\  --resave <out.it>    load the .it, write it back (save-path round-trip)
+        \\  --resave <out.swm>   same for a .swm (byte-identical for SW saves)
         \\  --save-project <out.zon>  write the session as <out>.zon + <out>.it
         \\                       (bare/wav/swi args = one-command project creation)
         \\  --shot <n> <o.png>   render pixel/glow frame n to PNG
@@ -1439,11 +1456,9 @@ fn dumpSwmPattern(sm: *const swmod.SwModule, num: usize) !void {
     const w = &bw.interface;
     if (num == 0 or num > sm.patterns.len) return usageError("pattern number out of range");
     const p = &sm.patterns[num - 1];
-    try w.print("pattern {d}: {d} rows, {d} bytes unpacked\n", .{ num, p.rows, p.data.len });
-    var it = swmod.rowIter(p);
-    var r: usize = 0;
+    try w.print("pattern {d}: {d} rows\n", .{ num, p.rows });
     var nb: [3]u8 = undefined;
-    while (it.next()) |row| : (r += 1) {
+    for (p.rows_data, 0..) |row, r| {
         const note = swmod.noteText(row.note, &nb);
         try w.print("{X:0>2}| {s: <3} ", .{ r, note });
         if (row.ins != 0) {

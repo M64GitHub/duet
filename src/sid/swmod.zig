@@ -12,8 +12,13 @@
 //!   tempo table  packed, programs end with a bit7-set byte
 //!   funktempos   2 bytes per subtune [left, right]
 //!
-//! Patterns are kept RAW (packed NOPs and all) — the transport walks
-//! them with the 6502 PTNPOS/PACKCNT machinery. Numbering note: the
+//! Patterns are DECODED to fixed 4-byte rows at load (the editable,
+//! player-walked truth — one Row per musical row, so live edits never
+//! shift memory under the audio thread). The variable-length byte
+//! stream and its $7X packed-NOP RLE exist only at the file boundary:
+//! this loader expands+decodes, swwriter.zig re-encodes. The raw
+//! 64-byte header and the C64 load address are retained verbatim so a
+//! load->write round trip is byte-identical. Numbering note: the
 //! format is 1-based for patterns/instruments (orderlist $01 = first
 //! pattern); we store 0-based arrays and map (n-1) at runtime.
 //!
@@ -36,14 +41,48 @@ pub const Header = struct {
 };
 
 pub const Pattern = struct {
-    /// Raw pattern bytes incl. the restored $FF terminator.
-    data: []u8,
+    /// Decoded rows — the pattern's truth. The transport plays exactly
+    /// these (the byte stream's $FF terminator == rows_data.len); the
+    /// file's row-count byte below is display metadata and matches
+    /// rows_data.len in every valid file.
+    rows_data: []Row,
+    /// Row-count byte from the file (the C64 editor's pattern length).
     rows: u8,
+
+    pub fn rowAt(self: *const Pattern, i: usize) Row {
+        return if (i < self.rows_data.len) self.rows_data[i] else .{};
+    }
+};
+
+/// The raw 64-byte header of a fresh module, corpus-shaped: "SWM1",
+/// fspeed 1, highlight 4, the two obsolete bytes = 1, mute/solo all
+/// $FF, default pattern length 64, counts zeroed (the writer patches
+/// them), driver 0 (normal), tuning 0 (440 Hz PAL), author spaces.
+pub const HEADER_TEMPLATE: [64]u8 = blk: {
+    var h: [64]u8 = @splat(0);
+    @memcpy(h[0..4], "SWM1");
+    h[OFF_FSPEED] = 1;
+    h[OFF_HILI] = 4;
+    h[6] = 1; // obsolete pair — 1,1 in every SW 1.97 file
+    h[7] = 1;
+    h[8] = 0xFF; // mute/solo per channel: all on
+    h[9] = 0xFF;
+    h[10] = 0xFF;
+    h[OFF_DEFPLEN] = 64;
+    for (h[OFF_AUTHOR..64]) |*b| b.* = ' ';
+    break :blk h;
 };
 
 pub const SwModule = struct {
     allocator: std.mem.Allocator,
     header: Header,
+    /// C64 PRG load address (file bytes 0-1) — varies per file; kept
+    /// for byte-identical round trips. $204C = SW 1.97's default.
+    load_addr: [2]u8 = .{ 0x4C, 0x20 },
+    /// The file's 64-byte header verbatim (unknown/obsolete offsets
+    /// preserved); the writer re-emits it with counts+typed fields
+    /// patched. Hand-built modules start from the template.
+    raw_header: [64]u8 = HEADER_TEMPLATE,
     /// Per-track orderlists: sequences[subtune * 3 + track].
     sequences: [][]u8,
     patterns: []Pattern, // patterns[0] = pattern number 1
@@ -62,7 +101,7 @@ pub const SwModule = struct {
         const a = self.allocator;
         for (self.sequences) |s| a.free(s);
         a.free(self.sequences);
-        for (self.patterns) |p| a.free(p.data);
+        for (self.patterns) |p| a.free(p.rows_data);
         a.free(self.patterns);
         a.free(self.instruments);
         a.free(self.chords);
@@ -132,6 +171,8 @@ pub fn load(allocator: std.mem.Allocator, bytes: []const u8) LoadError!*SwModule
     errdefer allocator.destroy(mod);
     mod.* = .{
         .allocator = allocator,
+        .load_addr = .{ bytes[0], bytes[1] },
+        .raw_header = m[0..HEADER_SIZE].*,
         .header = .{
             .fspeed = @max(m[OFF_FSPEED], 1),
             .highlight = m[OFF_HILI],
@@ -154,7 +195,7 @@ pub fn load(allocator: std.mem.Allocator, bytes: []const u8) LoadError!*SwModule
         const a = allocator;
         for (mod.sequences) |s| a.free(s);
         if (mod.sequences.len > 0) a.free(mod.sequences);
-        for (mod.patterns) |p| a.free(p.data);
+        for (mod.patterns) |p| a.free(p.rows_data);
         if (mod.patterns.len > 0) a.free(mod.patterns);
         if (mod.instruments.len > 0) a.free(mod.instruments);
         if (mod.chords.len > 0) a.free(mod.chords);
@@ -234,10 +275,11 @@ pub fn load(allocator: std.mem.Allocator, bytes: []const u8) LoadError!*SwModule
     // terminator slot: packed-NOP bytes $70-$77 (only when the preceding
     // file byte is $00 or another packed NOP) expand to (v-$6F) empty
     // rows, so the file block is shorter than `size`. Mirror of
-    // SWMconvert.c ProcessSWMver1's expansion loop.
+    // SWMconvert.c ProcessSWMver1's expansion loop — the expanded byte
+    // stream is then decoded into fixed Rows and dropped.
     {
         const pats = try allocator.alloc(Pattern, pat_amount);
-        for (pats) |*p| p.* = .{ .data = &.{}, .rows = 0 };
+        for (pats) |*p| p.* = .{ .rows_data = &.{}, .rows = 0 };
         mod.patterns = pats;
         var i: usize = pat_amount;
         while (i > 0) {
@@ -246,7 +288,7 @@ pub fn load(allocator: std.mem.Allocator, bytes: []const u8) LoadError!*SwModule
             const size = try cur.take();
             if (size < 1) return LoadError.Truncated;
             const data = try allocator.alloc(u8, size);
-            errdefer allocator.free(data);
+            defer allocator.free(data);
             data[size - 1] = 0xFF; // terminator (size byte replaced it)
             var j: isize = @as(isize, size) - 2;
             while (j >= 0) {
@@ -268,7 +310,11 @@ pub fn load(allocator: std.mem.Allocator, bytes: []const u8) LoadError!*SwModule
                     j -= 1;
                 }
             }
-            pats[i] = .{ .data = data, .rows = rows };
+            var rl: std.ArrayList(Row) = .{};
+            errdefer rl.deinit(allocator);
+            var it = RowIter{ .data = data };
+            while (it.next()) |r| try rl.append(allocator, r);
+            pats[i] = .{ .rows_data = try rl.toOwnedSlice(allocator), .rows = rows };
         }
     }
 
@@ -294,7 +340,10 @@ pub fn load(allocator: std.mem.Allocator, bytes: []const u8) LoadError!*SwModule
     return mod;
 }
 
-/// Decoded pattern row (UI/dump; the transport walks raw bytes itself).
+/// One pattern row — the in-memory truth the transport, the grid and
+/// the editor all share. Fixed 4 bytes, so a live edit is a couple of
+/// plain byte stores (support bytes first, note last — the IT cells'
+/// torn-read discipline).
 pub const Row = struct {
     note: u8 = 0, // 0 empty · 1-$5F note · $60+ note-FX
     ins: u8 = 0, // 0 none · 1-$3E instrument · $3F legato · $40+ small-FX
@@ -302,6 +351,8 @@ pub const Row = struct {
     val: u8 = 0, // big-FX parameter
 };
 
+/// Decoder for the file's variable-length row stream (after packed-NOP
+/// expansion) — the loader's half of the encoding swwriter.zig emits.
 pub const RowIter = struct {
     data: []const u8,
     pos: usize = 0,
@@ -335,10 +386,6 @@ pub const RowIter = struct {
         return row;
     }
 };
-
-pub fn rowIter(p: *const Pattern) RowIter {
-    return .{ .data = p.data };
-}
 
 /// SW note text: note 1 = C-1 ... note $60 = B-8; FX values get symbols.
 pub fn noteText(note: u8, buf: *[3]u8) []const u8 {
@@ -393,8 +440,11 @@ test "corpus: every vendored .swm loads with sane structure" {
         try std.testing.expect(mod.patterns.len > 0);
         try std.testing.expect(mod.sequences.len % 3 == 0);
         for (mod.patterns) |p| {
-            try std.testing.expect(p.data.len > 0);
-            try std.testing.expectEqual(@as(u8, 0xFF), p.data[p.data.len - 1]);
+            // the decoded stream and the file's row-count byte agree —
+            // the invariant that makes rows_data the transport's truth
+            // (the byte-walk ended at the $FF exactly where the row
+            // count says; a mismatch would mean padded/cut playback)
+            try std.testing.expectEqual(@as(usize, p.rows), p.rows_data.len);
         }
         for (mod.sequences) |s| try std.testing.expect(s.len > 0);
         count += 1;

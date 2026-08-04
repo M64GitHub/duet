@@ -1950,26 +1950,17 @@ test "M7 oracle: hybrid binding is call-exact vs the SWM transport (speed 6)" {
     spec[2][0] = .{ .note = 0x2C, .ins = 3 };
     spec[2][20] = .{ .note = 0x2E };
 
-    // ---- SWM side: pack per-track patterns, hand-built module
-    var pdata: [3]std.ArrayList(u8) = @splat(.{});
-    defer for (&pdata) |*d| d.deinit(gpa);
-    for (0..3) |t| {
-        for (spec[t]) |r| {
-            if (r.ins != 0) {
-                try pdata[t].append(gpa, r.note | 0x80);
-                try pdata[t].append(gpa, r.ins);
-            } else {
-                try pdata[t].append(gpa, r.note);
-            }
-        }
-        try pdata[t].append(gpa, 0xFF);
-    }
+    // ---- SWM side: the script as pattern rows, hand-built module
+    var prow: [3][ROWS]swmod.Row = @splat(@splat(.{}));
+    for (0..3) |t| for (spec[t], 0..) |r, k| {
+        prow[t][k] = .{ .note = r.note, .ins = r.ins };
+    };
     var seqs_store = [3][2]u8{ .{ 1, 0xFE }, .{ 2, 0xFE }, .{ 3, 0xFE } };
     var seqs = [3][]u8{ &seqs_store[0], &seqs_store[1], &seqs_store[2] };
     var pats = [3]swmod.Pattern{
-        .{ .data = pdata[0].items, .rows = ROWS },
-        .{ .data = pdata[1].items, .rows = ROWS },
-        .{ .data = pdata[2].items, .rows = ROWS },
+        .{ .rows_data = &prow[0], .rows = ROWS },
+        .{ .rows_data = &prow[1], .rows = ROWS },
+        .{ .rows_data = &prow[2], .rows = ROWS },
     };
     var tempos = [1][2]u8{.{ 0x86, 0x06 }}; // single tempo 6 = IT speed 6
     var sm = swmod.SwModule{
@@ -2178,32 +2169,18 @@ test "SD FX oracle: dialect FX dispatch is call-exact vs the SWM transport" {
     var spec: [3][ROWS]RowSpec = @splat(@splat(.{}));
     for (script) |p| spec[p.t][p.row] = p.s;
 
-    // ---- SWM side: pack the script (note|80 -> ifx byte follows,
-    // ifx|80 -> fx byte follows, fx & $E0 == 0 -> value byte follows)
-    var pdata: [3]std.ArrayList(u8) = @splat(.{});
-    defer for (&pdata) |*d| d.deinit(gpa);
-    for (0..3) |t| {
-        for (spec[t]) |r| {
-            if (r.ifx == 0 and r.fx == 0) {
-                try pdata[t].append(gpa, r.note);
-            } else if (r.fx == 0) {
-                try pdata[t].append(gpa, r.note | 0x80);
-                try pdata[t].append(gpa, r.ifx);
-            } else {
-                try pdata[t].append(gpa, r.note | 0x80);
-                try pdata[t].append(gpa, r.ifx | 0x80);
-                try pdata[t].append(gpa, r.fx);
-                if (r.fx & 0xE0 == 0) try pdata[t].append(gpa, r.val);
-            }
-        }
-        try pdata[t].append(gpa, 0xFF);
-    }
+    // ---- SWM side: the script as pattern rows (the file's byte-stream
+    // encoding lives in swwriter.zig now, pinned by its corpus round trip)
+    var prow: [3][ROWS]swmod.Row = @splat(@splat(.{}));
+    for (0..3) |t| for (spec[t], 0..) |r, k| {
+        prow[t][k] = .{ .note = r.note, .ins = r.ifx, .fx = r.fx, .val = r.val };
+    };
     var seqs_store = [3][2]u8{ .{ 1, 0xFE }, .{ 2, 0xFE }, .{ 3, 0xFE } };
     var seqs = [3][]u8{ &seqs_store[0], &seqs_store[1], &seqs_store[2] };
     var pats = [3]swmod.Pattern{
-        .{ .data = pdata[0].items, .rows = ROWS },
-        .{ .data = pdata[1].items, .rows = ROWS },
-        .{ .data = pdata[2].items, .rows = ROWS },
+        .{ .rows_data = &prow[0], .rows = ROWS },
+        .{ .rows_data = &prow[1], .rows = ROWS },
+        .{ .rows_data = &prow[2], .rows = ROWS },
     };
     var tempos = [1][2]u8{.{ 0x86, 0x06 }}; // single tempo 6 = IT speed 6
     var sm = swmod.SwModule{

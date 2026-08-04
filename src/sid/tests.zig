@@ -13,6 +13,9 @@ test {
     _ = @import("swmod.zig");
 }
 test {
+    _ = @import("swwriter.zig");
+}
+test {
     _ = @import("swplayer.zig");
 }
 test {

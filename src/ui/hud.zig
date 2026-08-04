@@ -1050,15 +1050,8 @@ fn drawSwmCell(
         drawPiece(c, x, y, "", 3, theme.dots, bg, cur);
         return;
     }
-    var it = swmod.rowIter(&sm.patterns[pidx]);
-    var r: usize = 0;
-    var cell: ?swmod.Row = null;
-    while (it.next()) |rv| : (r += 1) {
-        if (r == row) {
-            cell = rv;
-            break;
-        }
-    }
+    const pat = &sm.patterns[pidx];
+    const cell: ?swmod.Row = if (row < pat.rows_data.len) pat.rows_data[row] else null;
     var nb: [3]u8 = undefined;
     var ib: [2]u8 = undefined;
     var fb: [4]u8 = undefined;

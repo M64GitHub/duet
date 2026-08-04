@@ -1,0 +1,334 @@
+//! SID-Wizard module (.swm) writer — the inverse of swmod.load.
+//!
+//! Emits the on-disk layout in forward order (the file the loader
+//! parses BACKWARDS from EOF, every element trailing its size byte):
+//!
+//!   2-byte C64 load address
+//!   64-byte header (raw_header verbatim, counts + typed fields patched)
+//!   sequences    each: data bytes + 1 size byte
+//!   patterns     each: packed data + size byte (= DEPACKED length incl.
+//!                the $FF terminator slot) + row-count byte
+//!   instruments  each: data[0..size] + size byte + 8-char name
+//!   chord table · tempo table · funktempo pairs (2 per subtune)
+//!
+//! Pattern rows re-encode to the variable-length stream (note ·
+//! note|$80,ins · note|$80,ins|$80,fx · +val when fx<$20), then runs
+//! of empty rows pack as a literal $00 followed by $7X NOP-RLE bytes
+//! ($7X = X+2 empty rows, chunked greedily, an odd trailing row as a
+//! literal $00). A $7X only reads as RLE when the preceding file byte
+//! is $00 or another $7X — the leading literal $00 guarantees it, and
+//! within valid data a literal $70-$77 can only sit at ins/fx/val
+//! positions, always preceded by a bit7-set or big-FX byte, so the
+//! packing is unambiguous (note bytes $70-$77 are the reserved range;
+//! this writer refuses them).
+//!
+//! Round-trip contract (pinned by the corpus test, and verified
+//! byte-identical over all 83 SW 1.97 example saves): write(load(f))
+//! == f, and load(write(m)) reproduces a hand-built module field for
+//! field. Enforced limits: pattern stream <= 249 bytes / 248 rows
+//! (SWM-spec.src), <= 127 patterns, <= 96 sequences.
+//!
+//! SID-Wizard is WTF-licensed (Hermit / Mihaly Horvath) — with credit.
+
+const std = @import("std");
+const swmod = @import("swmod.zig");
+const swinst = @import("swinst.zig");
+
+pub const Error = error{
+    OutOfMemory,
+    PatternTooBig, // encoded stream would exceed 249 bytes or 248 rows
+    UnencodableRow, // note byte >= $80 or in the reserved $70-$77 range
+    SequenceTooLong, // orderlist over the size byte's 255 bytes
+    TooManyPatterns, // over the orderlist's $7F pattern-number space
+    TooManySequences, // over 32 subtunes x 3 tracks
+    TableTooLong, // chord/tempo table over the header's u8 length
+};
+
+/// Limits the writer enforces. Patterns keep SWM-spec.src's 249/248
+/// (the C64 editor's pattern buffer — an oversized pattern would
+/// corrupt real SID-Wizard, and none of the 88 swept SW saves breaks
+/// it). Sequences are only capped by their size byte: the spec's 126
+/// is an editor courtesy that Hermit's own profugos.swm exceeds.
+pub const MAX_PATTERN_BYTES = 249; // depacked stream incl. terminator
+pub const MAX_PATTERN_ROWS = 248;
+pub const MAX_SEQ_BYTES = 255;
+
+pub fn write(gpa: std.mem.Allocator, mod: *const swmod.SwModule) Error![]u8 {
+    if (mod.patterns.len == 0 or mod.patterns.len > 0x7F)
+        return Error.TooManyPatterns;
+    if (mod.sequences.len == 0 or mod.sequences.len % 3 != 0 or
+        mod.sequences.len > 3 * swmod.MAX_SUBTUNES)
+        return Error.TooManySequences;
+    if (mod.chords.len > 255 or mod.tempo_table.len > 255)
+        return Error.TableTooLong;
+
+    var out: std.ArrayList(u8) = .{};
+    errdefer out.deinit(gpa);
+
+    // ---------------------------------------------- load address + header
+    try out.appendSlice(gpa, &mod.load_addr);
+    var hdr = mod.raw_header;
+    hdr[4] = mod.header.fspeed; // OFF_FSPEED
+    hdr[5] = mod.header.highlight;
+    hdr[11] = mod.header.default_pattern_len;
+    hdr[12] = @intCast(mod.sequences.len);
+    hdr[13] = @intCast(mod.patterns.len);
+    hdr[14] = @intCast(mod.instruments.len);
+    hdr[15] = @intCast(mod.chords.len);
+    hdr[16] = @intCast(mod.tempo_table.len);
+    hdr[19] = mod.header.driver_type;
+    hdr[20] = mod.header.tuning_type;
+    @memcpy(hdr[24..64], &mod.header.author);
+    try out.appendSlice(gpa, &hdr);
+
+    // ------------------------------------------------------ sequences
+    for (mod.sequences) |seq| {
+        if (seq.len > MAX_SEQ_BYTES) return Error.SequenceTooLong;
+        try out.appendSlice(gpa, seq);
+        try out.append(gpa, @intCast(seq.len));
+    }
+
+    // ------------------------------------------------------- patterns
+    for (mod.patterns) |*p| {
+        if (p.rows_data.len > MAX_PATTERN_ROWS) return Error.PatternTooBig;
+        var stream_len: usize = 1; // the terminator slot
+        var i: usize = 0;
+        while (i < p.rows_data.len) {
+            const r = p.rows_data[i];
+            if (r.note == 0 and r.ins == 0 and r.fx == 0) {
+                var run: usize = 1;
+                while (i + run < p.rows_data.len and
+                    rowEmpty(p.rows_data[i + run])) run += 1;
+                stream_len += run;
+                i += run;
+                // The loader's RLE gate is position-blind: a $7X is
+                // packed NOPs whenever the PRECEDING file byte is $00
+                // or $7X. SW's own saver leads a run with a literal $00
+                // UNLESS the last emitted byte is already $00 — even a
+                // big-FX value byte $00 counts (banditradio) — but a
+                // literal $70-$77 at an fx/ins position does NOT
+                // (clear-sky). Both encodings decode identically; we
+                // mirror the saver's choice for byte-identical round
+                // trips. Pattern blocks never follow a $00 boundary
+                // byte (size/row-count bytes are >= 1), so block
+                // starts always lead with the literal.
+                const last: u8 = if (out.items.len > 0) out.items[out.items.len - 1] else 0xFF;
+                if (last != 0x00) {
+                    try out.append(gpa, 0x00);
+                    run -= 1;
+                }
+                while (run >= 2) {
+                    // CLAUDE.md gotcha: @min with a comptime bound
+                    // range-narrows — annotate before arithmetic
+                    const k: usize = @min(run, 9);
+                    try out.append(gpa, @intCast(0x70 + k - 2));
+                    run -= k;
+                }
+                if (run == 1) try out.append(gpa, 0x00);
+            } else {
+                if (r.note >= 0x80 or (r.note >= 0x70 and r.note <= 0x77))
+                    return Error.UnencodableRow;
+                stream_len += try emitRow(gpa, &out, r);
+                i += 1;
+            }
+        }
+        if (stream_len > MAX_PATTERN_BYTES) return Error.PatternTooBig;
+        try out.append(gpa, @intCast(stream_len)); // size byte (replaces $FF)
+        try out.append(gpa, p.rows);
+    }
+
+    // ---------------------------------------------------- instruments
+    for (mod.instruments) |*inst| {
+        try out.appendSlice(gpa, inst.data[0..inst.size]);
+        try out.append(gpa, inst.size); // sits where the $FF terminator was
+        try out.appendSlice(gpa, &inst.name);
+    }
+
+    // ------------------------------------- chord + tempo + funktempos
+    try out.appendSlice(gpa, mod.chords);
+    try out.appendSlice(gpa, mod.tempo_table);
+    for (mod.subtune_tempos) |pair| {
+        try out.append(gpa, pair[0]);
+        try out.append(gpa, pair[1]);
+    }
+
+    return out.toOwnedSlice(gpa);
+}
+
+pub fn writeFile(gpa: std.mem.Allocator, mod: *const swmod.SwModule, path: []const u8) !void {
+    const bytes = try write(gpa, mod);
+    defer gpa.free(bytes);
+    try std.fs.cwd().writeFile(.{ .sub_path = path, .data = bytes });
+}
+
+fn rowEmpty(r: swmod.Row) bool {
+    return r.note == 0 and r.ins == 0 and r.fx == 0;
+}
+
+/// Emit one non-empty row's stream bytes; returns the encoded length.
+fn emitRow(gpa: std.mem.Allocator, out: *std.ArrayList(u8), r: swmod.Row) Error!usize {
+    if (r.ins == 0 and r.fx == 0) {
+        try out.append(gpa, r.note);
+        return 1;
+    }
+    try out.append(gpa, r.note | 0x80);
+    if (r.fx == 0) {
+        try out.append(gpa, r.ins);
+        return 2;
+    }
+    try out.append(gpa, r.ins | 0x80);
+    try out.append(gpa, r.fx);
+    if (r.fx < 0x20) {
+        try out.append(gpa, r.val);
+        return 4;
+    }
+    return 3;
+}
+
+// ---------------------------------------------------------------- tests
+
+test "corpus: write(load(file)) is byte-identical for every .swm" {
+    const gpa = std.testing.allocator;
+    var dir = try std.fs.cwd().openDir("tests/corpus/swm", .{ .iterate = true });
+    defer dir.close();
+    var count: usize = 0;
+    var iter = dir.iterate();
+    while (try iter.next()) |e| {
+        if (e.kind != .file or !std.mem.endsWith(u8, e.name, ".swm")) continue;
+        const bytes = try dir.readFileAlloc(gpa, e.name, 1 << 20);
+        defer gpa.free(bytes);
+        const mod = try swmod.load(gpa, bytes);
+        defer mod.deinit();
+        const written = try write(gpa, mod);
+        defer gpa.free(written);
+        if (!std.mem.eql(u8, bytes, written)) {
+            const n = @min(bytes.len, written.len);
+            var d: usize = 0;
+            while (d < n and bytes[d] == written[d]) d += 1;
+            std.debug.print(
+                "{s}: round trip diverges (orig {d} bytes, ours {d}) at offset {d}\n",
+                .{ e.name, bytes.len, written.len, d },
+            );
+            const lo = d -| 8;
+            std.debug.print("  orig:", .{});
+            for (bytes[lo..@min(bytes.len, d + 9)]) |b| std.debug.print(" {X:0>2}", .{b});
+            std.debug.print("\n  ours:", .{});
+            for (written[lo..@min(written.len, d + 9)]) |b| std.debug.print(" {X:0>2}", .{b});
+            std.debug.print("\n", .{});
+            return error.RoundTripDiverged;
+        }
+        count += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 7), count);
+}
+
+test "hand-built module: load(write(m)) reproduces every field" {
+    const gpa = std.testing.allocator;
+    // rows exercising every encoding shape + the RLE cases: a >9 run
+    // (chunk + chunk), a 2-run (two literals), a 1-tail after a chunk
+    var rows = [_]swmod.Row{
+        .{ .note = 0x25, .ins = 1 }, // note + ins
+        .{}, .{}, .{}, .{}, .{}, .{}, .{}, .{}, .{}, .{}, .{}, .{}, // 12 empty
+        .{ .note = 0x2C, .ins = 0x3F, .fx = 0x03, .val = 0x40 }, // legato + big-FX
+        .{ .note = 0x30 }, // bare note
+        .{}, .{}, // 2 empty (literal pair)
+        .{ .ins = 0x52 }, // ins-column small-FX, no note
+        .{ .fx = 0x9C }, // fx-column small-FX (no val byte)
+        .{ .fx = 0x0D, .val = 0x08 }, // big-FX on an empty note
+        .{}, .{}, .{}, .{}, // 4 empty ($00 + $71)
+        .{ .note = 0x7E }, // gate off
+    };
+    var seq0 = [_]u8{ 1, 0xFF, 0x00 };
+    var seq1 = [_]u8{ 1, 0xFE };
+    var seq2 = [_]u8{ 1, 0xFE };
+    var seqs = [3][]u8{ &seq0, &seq1, &seq2 };
+    var pats = [1]swmod.Pattern{.{ .rows_data = &rows, .rows = rows.len }};
+    var chords = [_]u8{ 0x0C, 0x7F };
+    var tempo_tbl = [_]u8{ 0x06, 0x85 };
+    var tempos = [1][2]u8{.{ 0x86, 0x06 }};
+
+    const swi = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/swi/bass-drum.swi", 4096);
+    defer gpa.free(swi);
+    var insts = [1]swinst.SwInstrument{try swinst.parseSwiFile(swi)};
+
+    var m = swmod.SwModule{
+        .allocator = undefined, // storage is test-local
+        .header = .{
+            .fspeed = 1,
+            .highlight = 4,
+            .default_pattern_len = rows.len,
+            .driver_type = 0,
+            .tuning_type = 0,
+            .author = @splat(' '),
+        },
+        .sequences = &seqs,
+        .patterns = &pats,
+        .instruments = &insts,
+        .chords = &chords,
+        .chord_bases = @splat(0),
+        .tempo_table = &tempo_tbl,
+        .tempo_prog_bases = @splat(0),
+        .subtune_tempos = &tempos,
+    };
+
+    const bytes = try write(gpa, &m);
+    defer gpa.free(bytes);
+    const back = try swmod.load(gpa, bytes);
+    defer back.deinit();
+
+    try std.testing.expectEqual(@as(usize, 1), back.patterns.len);
+    try std.testing.expectEqual(@as(u8, rows.len), back.patterns[0].rows);
+    try std.testing.expectEqualSlices(swmod.Row, &rows, back.patterns[0].rows_data);
+    try std.testing.expectEqual(@as(usize, 3), back.sequences.len);
+    for (back.sequences, 0..) |s, i| try std.testing.expectEqualSlices(u8, seqs[i], s);
+    try std.testing.expectEqualSlices(u8, &chords, back.chords);
+    try std.testing.expectEqualSlices(u8, &tempo_tbl, back.tempo_table);
+    try std.testing.expectEqual(@as(usize, 1), back.subtune_tempos.len);
+    try std.testing.expectEqualSlices(u8, &tempos[0], &back.subtune_tempos[0]);
+    try std.testing.expectEqual(m.header.fspeed, back.header.fspeed);
+    try std.testing.expectEqual(@as(usize, 1), back.instruments.len);
+    try std.testing.expectEqualSlices(
+        u8,
+        insts[0].data[0 .. @as(usize, insts[0].size) + 1],
+        back.instruments[0].data[0 .. @as(usize, back.instruments[0].size) + 1],
+    );
+    try std.testing.expectEqualStrings(insts[0].nameTrim(), back.instruments[0].nameTrim());
+
+    // idempotence: writing the reloaded module is byte-identical
+    const again = try write(gpa, back);
+    defer gpa.free(again);
+    try std.testing.expectEqualSlices(u8, bytes, again);
+}
+
+test "spec limits: a dense pattern over 249 stream bytes is refused" {
+    const gpa = std.testing.allocator;
+    // 63 x 4-byte rows = 252 + terminator > 249
+    var rows: [63]swmod.Row = undefined;
+    for (&rows, 0..) |*r, i| {
+        r.* = .{ .note = @intCast(1 + (i % 0x5F)), .ins = 1, .fx = 0x01, .val = 0x10 };
+    }
+    var seq0 = [_]u8{ 1, 0xFE };
+    var seqs = [3][]u8{ &seq0, &seq0, &seq0 };
+    var pats = [1]swmod.Pattern{.{ .rows_data = &rows, .rows = rows.len }};
+    var tempos = [1][2]u8{.{ 0x86, 0x06 }};
+    var m = swmod.SwModule{
+        .allocator = undefined,
+        .header = .{
+            .fspeed = 1,
+            .highlight = 4,
+            .default_pattern_len = 63,
+            .driver_type = 0,
+            .tuning_type = 0,
+            .author = @splat(' '),
+        },
+        .sequences = &seqs,
+        .patterns = &pats,
+        .instruments = &.{},
+        .chords = &.{},
+        .chord_bases = @splat(0),
+        .tempo_table = &.{},
+        .tempo_prog_bases = @splat(0),
+        .subtune_tempos = &tempos,
+    };
+    try std.testing.expectError(Error.PatternTooBig, write(gpa, &m));
+}

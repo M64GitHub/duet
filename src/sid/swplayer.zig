@@ -22,7 +22,9 @@ const Track = struct {
     seq_idx: usize = 0, // which module sequence this track walks
     seq_pos: u8 = 0, // SEQPOS (index of the current entry)
     cur_ptn: u8 = 1, // CURPTN (1-based pattern number)
-    ptn_pos: u8 = 0, // PTNPOS (tick-1 leaves it on the next row's 1st byte)
+    ptn_pos: u8 = 0, // PTNPOS as a ROW index into rows_data (the 6502
+    // walked stream bytes; decoded rows fetch identically — tick 1
+    // advances to the next row, pattern end = one past the last row)
     row: u8 = 0, // musical row (for UI; not 6502 state)
     spd_cnt: u8 = 0, // SPDCNT
     tmp_base: u8 = 0, // TMPBASE (index into the assembled tempo table)
@@ -304,28 +306,22 @@ pub const SwPlayer = struct {
         }
 
         const pat = self.pattern(t.cur_ptn);
-        var y: usize = t.ptn_pos;
-        const b = at(pat.data, y);
-        if (b & 0x80 == 0) {
-            t.cur_not = b;
+        if (t.ptn_pos < pat.rows_data.len) {
+            const r = pat.rows_data[t.ptn_pos];
+            t.cur_not = r.note;
+            t.cur_ifx = r.ins;
+            t.cur_fx2 = r.fx;
+            // CURVAL loads only under a big-FX byte (the 6502 read a
+            // value byte only then); a stale CURVAL is unobservable —
+            // bigFx always runs on the tick that assigned it fresh
+            if (r.fx != 0 and r.fx & 0xE0 == 0) t.cur_val = r.val;
         } else {
-            t.cur_not = b & 0x7F;
-            y += 1;
-            const b2 = at(pat.data, y);
-            if (b2 & 0x80 == 0) {
-                t.cur_ifx = b2;
-            } else {
-                t.cur_ifx = b2 & 0x7F;
-                y += 1;
-                const b3 = at(pat.data, y);
-                t.cur_fx2 = b3;
-                if (b3 & 0xE0 == 0) { // big-FX: one value byte follows
-                    y += 1;
-                    t.cur_val = at(pat.data, y);
-                }
-            }
+            // degenerate zero-row pattern: the byte-walk read the $FF
+            // terminator as row bytes ($7F note, $7F ins, $FF fx)
+            t.cur_not = 0x7F;
+            t.cur_ifx = 0x7F;
+            t.cur_fx2 = 0xFF;
         }
-        t.ptn_pos = @intCast(@min(y, 255));
         return self.hardRestartPhase(t, v, sink, ti, 2);
     }
 
@@ -335,7 +331,7 @@ pub const SwPlayer = struct {
         t.transp = t.transp2;
         const pat = self.pattern(t.cur_ptn);
         const y: usize = @as(usize, t.ptn_pos) + 1;
-        if (at(pat.data, y) == 0xFF) {
+        if (y >= pat.rows_data.len) { // the byte-walk's $FF lookahead
             self.advanceSequence(t);
             if (t.halted) return .full;
         } else {
@@ -676,10 +672,6 @@ pub const SwPlayer = struct {
         return TEMPO_PROGS +% self.module.tempo_prog_bases[idx];
     }
 };
-
-fn at(data: []const u8, i: usize) u8 {
-    return if (i < data.len) data[i] else 0xFF;
-}
 
 fn SinkFor(comptime E: type) type {
     return struct {
