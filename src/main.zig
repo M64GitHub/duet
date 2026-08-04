@@ -208,6 +208,7 @@ pub fn main() !void {
     var start_open = false; // --page open: boot with the file dialog up
     var start_len = false; // --page ptnlen: the pattern-length popup up
     var grid: hud.Grid = .it; // --view: which pattern grid to start on
+    var view_set = false; // explicit --view wins over the co-play default
     var keys_path_arg: ?[]const u8 = null; // --keys <layout.zon>
     var swi_files: std.ArrayList([]const u8) = .{};
     defer swi_files.deinit(allocator);
@@ -330,9 +331,11 @@ pub fn main() !void {
                 .swm
             else
                 .it;
+            view_set = true;
             i += 1;
         } else if (std.mem.eql(u8, a, "--swm-view")) {
             grid = .swm; // alias for --view swm
+            view_set = true;
         } else if (std.mem.eql(u8, a, "--page")) {
             if (i + 1 >= args.len) return usageError("--page <pattern|ins|proj|song|volfx|viz|help>");
             const pg = args[i + 1];
@@ -484,6 +487,10 @@ pub fn main() !void {
     }
     // saved hybrid songs carry their SID columns pan-disabled — re-enable
     if (module) |m| clearSidPanMute(m, sid_channels[0..sid_chan_count]);
+
+    // co-play sessions greet you as ONE grid (m64): unity by default,
+    // an explicit --view still wins
+    if (!view_set and module != null and sw_module != null) grid = .unity;
 
     // .wav args import into the IT song at launch. With a loaded module
     // they land now (every mode sees them); a songless .run or
@@ -1326,7 +1333,10 @@ fn runDumpScreen(
     st.setPage(page);
     if (help_open) st.help_page = helpview.pageIndexFor(page);
     st.len_popup = len_popup;
-    st.proj_form.widgets = &projview.FORM_WIDGETS;
+    st.proj_form.widgets = if (mod == null and sw_module != null)
+        &projview.FORM_WIDGETS_SWM
+    else
+        &projview.FORM_WIDGETS;
     for (chans[0..chan_count], 0..) |ch, v| st.sid_voice_chan[v] = ch;
     buildKeyHint(&st, km);
     for (chans[0..chan_count]) |ch| st.sid_mask |= @as(u64, 1) << @intCast(ch);
@@ -2388,8 +2398,15 @@ fn syncStateContent(
         for (sess.sid_channels[0..sess.sid_chan_count], 0..) |ch, v|
             st.sid_voice_chan[v] = ch;
     }
-    // UNITY/POLY/SWM grids need the SWM half; collapse when it is gone
-    if (sess.sw_module == null) st.grid = .it;
+    // co-play sessions land on the UNITY grid (m64: a duet greets you
+    // as ONE grid); anything else collapses to IT. 'v'/F2 still cycle.
+    st.grid = if (sess.sw_module != null and sess.module != null) .unity else .it;
+    // the cockpit's form follows the session kind: SWM-only sessions
+    // get the buttons-only table (no IT fields to edit)
+    st.proj_form = .{ .widgets = if (sess.module == null and sess.sw_module != null)
+        &projview.FORM_WIDGETS_SWM
+    else
+        &projview.FORM_WIDGETS };
     st.pattern_idx = 0;
     st.cursor_row = 0;
     st.cursor_chan = 0;
@@ -2736,6 +2753,33 @@ fn saveProjectFiles(
 /// result — the freshly written .zon is loaded back as the session's
 /// project (the reader validates the writer immediately), paths and
 /// author sync, dirty clears. UI positions stay (a save is not a load).
+/// SWM-only project save: a .zon referencing the SWM (it = null),
+/// basename when the SWM sits next to the .zon, absolute path
+/// otherwise (the swi-refs rule).
+fn saveSwmProject(
+    allocator: std.mem.Allocator,
+    author: []const u8,
+    swm_src: []const u8,
+    zon_path: []const u8,
+) !void {
+    const zdir = std.fs.path.dirname(zon_path) orelse ".";
+    var zreal_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const zreal = std.fs.cwd().realpath(zdir, &zreal_buf) catch zdir;
+    var rbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const abs = std.fs.cwd().realpath(swm_src, &rbuf) catch swm_src;
+    const dir_of = std.fs.path.dirname(abs) orelse ".";
+    const ref = if (std.mem.eql(u8, dir_of, zreal)) std.fs.path.basename(abs) else abs;
+    try project.save(allocator, zon_path, .{
+        .name = std.fs.path.stem(zon_path),
+        .author = author,
+        .it = null,
+        .swm = ref,
+        .swi = &.{},
+        .sid_channels = &.{},
+        .sid_model = null,
+    });
+}
+
 fn applySave(
     allocator: std.mem.Allocator,
     sess: *Session,
@@ -2743,10 +2787,6 @@ fn applySave(
     target: []const u8,
 ) void {
     var buf: [160]u8 = undefined;
-    const m = sess.module orelse {
-        st.setStatus("SAVE: no IT song in this session");
-        return;
-    };
     var zbuf: [std.fs.max_path_bytes]u8 = undefined;
     const zon_path = if (std.ascii.endsWithIgnoreCase(target, ".zon"))
         target
@@ -2755,6 +2795,36 @@ fn applySave(
             st.setStatus("SAVE: path too long");
             return;
         };
+    const m = sess.module orelse {
+        // SWM-only session: the .zon wraps the SWM (it = null is a
+        // valid project form) — no .it sibling is written
+        const swm_src = sess.swm_path orelse {
+            st.setStatus("SAVE: nothing to save in this session");
+            return;
+        };
+        saveSwmProject(allocator, st.author, swm_src, zon_path) catch |err| {
+            st.setStatus(std.fmt.bufPrint(&buf, "SAVE FAILED: {}", .{err}) catch "SAVE FAILED");
+            return;
+        };
+        const new_proj = project.load(allocator, zon_path) catch {
+            st.setStatus("SAVED, but reloading the .zon failed");
+            return;
+        };
+        if (sess.proj) |*p| p.deinit();
+        sess.proj = new_proj;
+        if (sess.proj_path) |p| allocator.free(p);
+        sess.proj_path = allocator.dupe(u8, zon_path) catch null;
+        sess.dirty = false;
+        st.project = if (sess.proj) |*p| p else null;
+        st.dirty = false;
+        // the format keeps SWM instruments in the bank — loose .swi
+        // can't ride an swm project (either/or, m64's rule)
+        st.setStatus(std.fmt.bufPrint(&buf, "SAVED {s} (SWM project{s})", .{
+            std.fs.path.basename(zon_path),
+            if (sess.swi_pool.insts.len > 0) "; loose .swi not referenced" else "",
+        }) catch "SAVED");
+        return;
+    };
     var ibuf: [std.fs.max_path_bytes]u8 = undefined;
     const it_path = std.fmt.bufPrint(&ibuf, "{s}.it", .{zon_path[0 .. zon_path.len - 4]}) catch {
         st.setStatus("SAVE: path too long");
@@ -2847,11 +2917,16 @@ fn saveAction(
         applySave(allocator, sess, st, pp);
         return;
     }
-    if (sess.module == null) {
-        st.setStatus("SAVE: no IT song in this session");
+    if (sess.module == null and sess.swm_path == null) {
+        st.setStatus("SAVE: nothing to save in this session");
         return;
     }
-    const def = if (sess.module_path) |mp| std.fs.path.stem(mp) else "untitled";
+    const def = if (sess.module_path) |mp|
+        std.fs.path.stem(mp)
+    else if (sess.swm_path) |sp|
+        std.fs.path.stem(sp)
+    else
+        "untitled";
     dlg.openForSave(.project, cfg, def);
 }
 
@@ -2904,14 +2979,8 @@ fn projNav(
     model: sid_eng.Model,
     k: anytype,
 ) bool {
-    if (sess.module == null) {
-        // SWM-only session: no IT half to edit — ENTER = project picker
-        if (k.type == .Enter) {
-            dlg.openFor(.project, cfg);
-            return true;
-        }
-        return false;
-    }
+    // SWM-only sessions drive the buttons-only form (same Wid ids);
+    // the module-field events below can never fire from it
     const fk = movyToFormKey(k) orelse return false;
     const ev = st.proj_form.key(fk);
     // any consumed key other than the second NEW press disarms the confirm
@@ -2935,7 +3004,12 @@ fn projNav(
             },
             .save => saveAction(allocator, sess, st, dlg, cfg),
             .save_as => {
-                const def = if (sess.module_path) |mp| std.fs.path.stem(mp) else "untitled";
+                const def = if (sess.module_path) |mp|
+                    std.fs.path.stem(mp)
+                else if (sess.swm_path) |sp|
+                    std.fs.path.stem(sp)
+                else
+                    "untitled";
                 dlg.openForSave(.project, cfg, def);
             },
             .open => dlg.openFor(.project, cfg),
@@ -3094,6 +3168,11 @@ fn runTerminal(
     st.bar_style = start_bars;
     st.proj_form.widgets = &projview.FORM_WIDGETS;
     syncStateContent(&st, sess, rig, sid_ok, model);
+    // syncStateContent picked the content default (co-play -> unity);
+    // the CLI's resolved choice (--view, or that same default) wins
+    // at boot — but never a grid the content can't show
+    st.grid = if (sess.sw_module == null) .it else grid;
+    syncPattern(&st);
 
     // visualizer scratch state (peaks, FFT, smoothing) — heap, it's chunky
     const vstate = try allocator.create(vizview.VizState);

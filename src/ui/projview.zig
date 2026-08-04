@@ -28,6 +28,15 @@ pub const FORM_WIDGETS = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.tempo), .kind = .num, .row = 3, .col = 1 },
 };
 
+/// SWM-only sessions: no IT fields to edit — the cockpit is its
+/// button row (same Wid ids, so projNav's handlers serve both).
+pub const FORM_WIDGETS_SWM = [_]widgets.FormWidget{
+    .{ .id = @intFromEnum(Wid.new), .kind = .button, .row = 0, .col = 0 },
+    .{ .id = @intFromEnum(Wid.save), .kind = .button, .row = 0, .col = 1 },
+    .{ .id = @intFromEnum(Wid.save_as), .kind = .button, .row = 0, .col = 2 },
+    .{ .id = @intFromEnum(Wid.open), .kind = .button, .row = 0, .col = 3 },
+};
+
 fn focusedWid(st: *const hud.State) ?Wid {
     if (st.proj_form.widgets.len == 0) return null;
     return @enumFromInt(st.proj_form.focused().id);
@@ -42,16 +51,23 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     c.putRepeat(0, h - 2, w, '─', theme.sep, theme.bg);
 
     const m = st.module orelse {
-        // SWM-only session: no IT song to edit — display + picker only
+        // SWM-only session: no IT fields to edit, but the cockpit's
+        // buttons work — NEW starts a fresh duet, SAVE/SAVE AS wrap
+        // the SWM into a .zon project, OPEN goes anywhere
+        const fw = focusedWid(st);
         c.putStr(X, 3, "PROJECT", theme.chan_hdr, theme.bg);
         if (st.project) |p| {
             c.putStr(VAL_X, 3, if (p.name.len > 0) p.name else "(unnamed)", theme.text_bright, theme.bg);
         } else {
-            c.putStr(VAL_X, 3, " none ", theme.cursor_fg, theme.cursor_bg);
+            c.putStr(VAL_X, 3, "(unsaved session)", theme.text_dim, theme.bg);
         }
-        c.putStr(X, 5, "SWM session - the SID song owns the chip; no IT half to edit.", theme.text, theme.bg);
-        c.putStr(X, 7, "ENTER opens the project picker (.zon)", theme.text_dim, theme.bg);
-        drawSwmInfo(c, st, &buf, 9);
+        widgets.button(c, VAL_X, 5, "NEW", fw == .new);
+        widgets.button(c, VAL_X + 9, 5, "SAVE", fw == .save);
+        widgets.button(c, VAL_X + 19, 5, "SAVE AS", fw == .save_as);
+        widgets.button(c, VAL_X + 32, 5, "OPEN", fw == .open);
+        c.putStr(X, 7, "SWM session - the SID song owns the chip; no IT half to edit.", theme.text, theme.bg);
+        c.putStr(X, 8, "NEW starts a fresh duet; SAVE writes a .zon wrapping this SWM.", theme.text_dim, theme.bg);
+        drawSwmInfo(c, st, &buf, 10);
         footer(c, st);
         return;
     };
