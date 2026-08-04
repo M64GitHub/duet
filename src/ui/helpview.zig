@@ -105,14 +105,16 @@ fn drawGlobal(
     var y = top;
     sec(c, lx, y, "TRANSPORT");
     y += 1;
-    for ([_]kb.Action{ .play_start, .play_resume, .play_pattern, .stop, .rewind }) |a| {
+    for ([_]kb.Action{
+        .play_start, .play_resume, .play_pattern, .stop, .rewind, .jam_all_off,
+    }) |a| {
         kv(c, lx, y, lw, km, a);
         y += 1;
     }
     y += 1;
     sec(c, lx, y, "FILES");
     y += 1;
-    for ([_]kb.Action{ .open_file, .open_instrument, .project_save }) |a| {
+    for ([_]kb.Action{ .open_file, .open_instrument, .project_save, .project_new }) |a| {
         kv(c, lx, y, lw, km, a);
         y += 1;
     }
@@ -277,7 +279,9 @@ fn drawViz(c: *TextCanvas, lx: usize, top: usize) void {
 
 fn kv(c: *TextCanvas, x: usize, y: usize, maxw: usize, km: *const kb.Keymap, a: kb.Action) void {
     var buf: [64]u8 = undefined;
-    const lab = km.label(a);
+    // ALL bindings, not just the first — F-key and ^-chord
+    // alternatives were invisible here (m64's session-12 catch)
+    const lab = km.labelAll(a);
     const s = if (lab.len == 0)
         std.fmt.bufPrint(&buf, "(unbound)  {s}", .{kb.describe(a)}) catch return
     else

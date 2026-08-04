@@ -49,6 +49,7 @@ pub const Action = enum {
     open_file, // file dialog (.zon/.it/.swm/.swi/.wav)
     open_instrument, // instrument picker (.swi/.wav into the rack)
     project_save, // write <name>.zon + <name>.it (save-as on first save)
+    project_new, // fresh untitled duet (press-twice confirm when dirty)
     pattern_length, // the rows popup on the pattern page
 };
 
@@ -63,20 +64,27 @@ pub const SpecialKey = enum {
 /// One incoming key, as main.zig hands it over.
 pub const InKey = union(enum) {
     char: u8, // printable ASCII (case-sensitive)
+    ctrl: u8, // Ctrl+letter, lowercase 'a'..'z'
     special: SpecialKey,
 };
 
 pub const LABEL_MAX = 12;
+pub const LABEL_ALL_MAX = 20;
 
 pub const Keymap = struct {
     name_buf: [24]u8 = @splat(' '),
     name_len: usize = 0,
     chars: [128]?Action = @splat(null),
+    ctrls: [26]?Action = @splat(null), // Ctrl+letter bindings
     specials: std.EnumArray(SpecialKey, ?Action) =
         std.EnumArray(SpecialKey, ?Action).initFill(null),
-    /// primary binding text per action, for the help screen
+    /// primary binding text per action (footer hints: the FIRST key)
     labels: std.EnumArray(Action, [LABEL_MAX]u8) =
         std.EnumArray(Action, [LABEL_MAX]u8).initFill(@splat(' ')),
+    /// EVERY binding per action, "F10 ^S" style (the help popup —
+    /// m64's catch: the alternatives were invisible)
+    labels_all: std.EnumArray(Action, [LABEL_ALL_MAX]u8) =
+        std.EnumArray(Action, [LABEL_ALL_MAX]u8).initFill(@splat(' ')),
 
     pub fn name(self: *const Keymap) []const u8 {
         return self.name_buf[0..self.name_len];
@@ -87,9 +95,15 @@ pub const Keymap = struct {
         return std.mem.trimRight(u8, buf, " ");
     }
 
+    pub fn labelAll(self: *const Keymap, a: Action) []const u8 {
+        const buf = self.labels_all.getPtrConst(a);
+        return std.mem.trimRight(u8, buf, " ");
+    }
+
     pub fn action(self: *const Keymap, k: InKey) ?Action {
         return switch (k) {
             .char => |ch| if (ch < 128) self.chars[ch] else null,
+            .ctrl => |ch| if (ch >= 'a' and ch <= 'z') self.ctrls[ch - 'a'] else null,
             .special => |s| self.specials.get(s),
         };
     }
@@ -101,10 +115,14 @@ pub const Keymap = struct {
     }
 
     /// Bind an action: comma-separated alternatives ("+,="), "none"
-    /// unbinds. The first token becomes the help label.
+    /// unbinds. The first token becomes the footer label; ALL tokens
+    /// build the help label ("ctrl+x" renders as "^X").
     fn bind(self: *Keymap, a: Action, spec: []const u8) Error!void {
         // unbind previous keys of this action
         for (&self.chars) |*slot| {
+            if (slot.* == a) slot.* = null;
+        }
+        for (&self.ctrls) |*slot| {
             if (slot.* == a) slot.* = null;
         }
         var it_s = self.specials.iterator();
@@ -112,9 +130,12 @@ pub const Keymap = struct {
             if (e.value.* == a) e.value.* = null;
         }
         self.labels.set(a, @splat(' '));
+        self.labels_all.set(a, @splat(' '));
         if (std.mem.eql(u8, spec, "none")) return;
 
         var first = true;
+        var all: [LABEL_ALL_MAX]u8 = @splat(' ');
+        var all_n: usize = 0;
         var toks = std.mem.splitScalar(u8, spec, ',');
         while (toks.next()) |tok_raw| {
             const tok = std.mem.trim(u8, tok_raw, " ");
@@ -122,23 +143,45 @@ pub const Keymap = struct {
             const key = try parseKey(tok);
             switch (key) {
                 .char => |ch| self.chars[ch] = a,
+                .ctrl => |ch| self.ctrls[ch - 'a'] = a,
                 .special => |s| self.specials.set(s, a),
             }
+            var pretty_buf: [LABEL_MAX]u8 = undefined;
+            const pretty = prettyToken(tok, key, &pretty_buf);
             if (first) {
                 first = false;
                 var lab: [LABEL_MAX]u8 = @splat(' ');
-                const n = @min(tok.len, LABEL_MAX);
-                for (tok[0..n], 0..) |ch, i| lab[i] = std.ascii.toUpper(ch);
+                const n = @min(pretty.len, LABEL_MAX);
+                @memcpy(lab[0..n], pretty[0..n]);
                 self.labels.set(a, lab);
             }
+            if (all_n + pretty.len + @intFromBool(all_n > 0) <= LABEL_ALL_MAX) {
+                if (all_n > 0) all_n += 1; // the joining space
+                @memcpy(all[all_n .. all_n + pretty.len], pretty);
+                all_n += pretty.len;
+            }
         }
+        self.labels_all.set(a, all);
     }
 };
+
+/// Display form of one key token: uppercased; "ctrl+x" tightens to "^X".
+fn prettyToken(tok: []const u8, key: InKey, buf: *[LABEL_MAX]u8) []const u8 {
+    if (key == .ctrl) {
+        buf[0] = '^';
+        buf[1] = std.ascii.toUpper(key.ctrl);
+        return buf[0..2];
+    }
+    const n = @min(tok.len, LABEL_MAX);
+    for (tok[0..n], 0..) |ch, i| buf[i] = std.ascii.toUpper(ch);
+    return buf[0..n];
+}
 
 pub const Error = error{ BadKeyToken, OutOfMemory };
 
 /// "f1".."f12", "tab", "shift+tab", "enter", "space",
-/// "ctrl+up/down/left/right", or a single printable character.
+/// "ctrl+up/down/left/right", "ctrl+a".."ctrl+z", or a single
+/// printable character.
 fn parseKey(tok: []const u8) Error!InKey {
     if (tok.len == 1) {
         const ch = tok[0];
@@ -165,6 +208,16 @@ fn parseKey(tok: []const u8) Error!InKey {
         if (std.mem.eql(u8, lower, entry[0])) return .{ .special = entry[1] };
     }
     if (std.mem.eql(u8, lower, "space")) return .{ .char = ' ' };
+    // "ctrl+x" single letter (the arrow forms matched above). ^c/^h/
+    // ^i/^j/^m arrive as their legacy keys, so they cannot bind here.
+    if (lower.len == 6 and std.mem.startsWith(u8, lower, "ctrl+")) {
+        const ch = lower[5];
+        if (ch >= 'a' and ch <= 'z' and
+            ch != 'c' and ch != 'h' and ch != 'i' and ch != 'j' and ch != 'm')
+        {
+            return .{ .ctrl = ch };
+        }
+    }
     return error.BadKeyToken;
 }
 
@@ -175,7 +228,7 @@ const DEFAULT_BINDINGS = [_]struct { Action, []const u8 }{
     .{ .play_pattern, "f6" }, // IT: F6 = play pattern
     .{ .play_resume, "f7" }, // IT: F7 = play from mark/position
     .{ .stop, "f8" }, // IT: F8 = stop
-    .{ .rewind, "s" },
+    .{ .rewind, "ctrl+r" },
     .{ .screen_next, "tab" },
     .{ .screen_up, "ctrl+up" },
     .{ .screen_down, "ctrl+down" },
@@ -185,12 +238,12 @@ const DEFAULT_BINDINGS = [_]struct { Action, []const u8 }{
     // freed by the transport's move to F5-F8
     .{ .help, "?,/,f1" },
     .{ .quit, "q" },
-    // v/g are PIANO keys on the note field (alphabet capture eats
-    // them there) — F2/F3, freed by the transport's move to F5-F8,
-    // work from every field
-    .{ .grid_cycle, "v,f2" },
-    .{ .follow_toggle, "f" },
-    .{ .pulse_toggle, "g,f3" },
+    // f/v/g/s belong to the PIANO and the hex fields (m64, session
+    // 12): the letter rows type, commands live on F-keys and ctrl
+    // chords. sidwizard.zon restores the old letter home.
+    .{ .grid_cycle, "f2" },
+    .{ .follow_toggle, "ctrl+f" },
+    .{ .pulse_toggle, "f3" },
     .{ .pattern_next, "+,=" }, // IT: +/- browse patterns
     .{ .pattern_prev, "-,_" },
     .{ .octave_down, "[,{" },
@@ -207,11 +260,12 @@ const DEFAULT_BINDINGS = [_]struct { Action, []const u8 }{
     .{ .reload_keys, "f12" },
     // 'o' is a jam piano key on the instruments screen (piano wins
     // there) — F9 opens everywhere, straight IT tradition
-    .{ .open_file, "o,f9" },
+    .{ .open_file, "o,f9,ctrl+o" },
     // same shadow story: 'i' is jam piano on the instruments screen,
     // F11 works everywhere (F10 = save, IT's muscle memory)
     .{ .open_instrument, "i,f11" },
-    .{ .project_save, "f10" },
+    .{ .project_save, "f10,ctrl+s" },
+    .{ .project_new, "ctrl+n" },
     .{ .pattern_length, "l" },
 };
 
@@ -254,6 +308,7 @@ pub fn describe(a: Action) []const u8 {
         .open_file => "open file dialog",
         .open_instrument => "load instrument",
         .project_save => "save project (.zon+.it)",
+        .project_new => "new project (asks twice)",
         .pattern_length => "pattern length (rows)",
     };
 }
@@ -290,6 +345,7 @@ const Raw = struct {
     open_file: ?[]const u8 = null,
     open_instrument: ?[]const u8 = null,
     project_save: ?[]const u8 = null,
+    project_new: ?[]const u8 = null,
     pattern_length: ?[]const u8 = null,
 };
 
@@ -363,10 +419,25 @@ test "default layout: Impulse Tracker transport on F5-F8" {
     try std.testing.expectEqualStrings("SPACE", km.label(.jam_toggle));
     try std.testing.expectEqual(Action.open_instrument, km.action(.{ .char = 'i' }).?);
     try std.testing.expectEqual(Action.open_instrument, km.action(.{ .special = .f11 }).?);
-    // F9/F10 = load/save, the IT muscle memory
+    // F9/F10 = load/save, the IT muscle memory — plus the ctrl chords
     try std.testing.expectEqual(Action.open_file, km.action(.{ .special = .f9 }).?);
     try std.testing.expectEqual(Action.project_save, km.action(.{ .special = .f10 }).?);
+    try std.testing.expectEqual(Action.project_save, km.action(.{ .ctrl = 's' }).?);
+    try std.testing.expectEqual(Action.open_file, km.action(.{ .ctrl = 'o' }).?);
+    try std.testing.expectEqual(Action.project_new, km.action(.{ .ctrl = 'n' }).?);
+    try std.testing.expectEqual(Action.follow_toggle, km.action(.{ .ctrl = 'f' }).?);
+    try std.testing.expectEqual(Action.rewind, km.action(.{ .ctrl = 'r' }).?);
+    // f/v/g/s are the piano's and the hex fields' (m64, session 12)
+    try std.testing.expectEqual(@as(?Action, null), km.action(.{ .char = 'f' }));
+    try std.testing.expectEqual(@as(?Action, null), km.action(.{ .char = 'v' }));
+    try std.testing.expectEqual(@as(?Action, null), km.action(.{ .char = 'g' }));
+    try std.testing.expectEqual(@as(?Action, null), km.action(.{ .char = 's' }));
+    // labels: footer keeps the first key, help shows them ALL
     try std.testing.expectEqualStrings("F5", km.label(.play_start));
+    try std.testing.expectEqualStrings("F10", km.label(.project_save));
+    try std.testing.expectEqualStrings("F10 ^S", km.labelAll(.project_save));
+    try std.testing.expectEqualStrings("O F9 ^O", km.labelAll(.open_file));
+    try std.testing.expectEqualStrings("^N", km.labelAll(.project_new));
     try std.testing.expectEqualStrings("impulse", km.name());
 }
 
@@ -407,6 +478,22 @@ test "bad key tokens are rejected loudly" {
     try std.testing.expectError(error.KeymapParse, loadSlice(gpa,
         \\.{ .not_an_action = "f1" }
     ));
+    // ^c/^h/^i/^j/^m arrive as their legacy keys — refuse the binding
+    try std.testing.expectError(error.BadKeyToken, loadSlice(gpa,
+        \\.{ .stop = "ctrl+c" }
+    ));
+}
+
+test "ctrl chords rebind through the overlay" {
+    const gpa = std.testing.allocator;
+    const km = try loadSlice(gpa,
+        \\.{ .pulse_toggle = "ctrl+g", .rewind = "none" }
+    );
+    try std.testing.expectEqual(Action.pulse_toggle, km.action(.{ .ctrl = 'g' }).?);
+    // the F3 default was replaced by the rebind
+    try std.testing.expectEqual(@as(?Action, null), km.action(.{ .special = .f3 }));
+    try std.testing.expectEqual(@as(?Action, null), km.action(.{ .ctrl = 'r' }));
+    try std.testing.expectEqualStrings("^G", km.label(.pulse_toggle));
 }
 
 test "space token and alternatives parse" {

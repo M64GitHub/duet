@@ -708,6 +708,13 @@ fn movyToInKey(k: anytype) ?keymap.InKey {
             .{ .char = k.sequence[0] }
         else
             null,
+        // movy hands over the LETTER (kitty synth + legacy C0 both
+        // normalized); guard the raw-byte form anyway
+        .CtrlChar => if (k.sequence.len > 0) blk: {
+            const b = k.sequence[0];
+            const ch: u8 = if (b >= 1 and b <= 26) 'a' + b - 1 else b;
+            break :blk if (ch >= 'a' and ch <= 'z') .{ .ctrl = ch } else null;
+        } else null,
         .F1 => .{ .special = .f1 },
         .F2 => .{ .special = .f2 },
         .F3 => .{ .special = .f3 },
@@ -3553,6 +3560,22 @@ fn runTerminal(
                             .open_file => dlg.openFor(.any, &cfg),
                             .open_instrument => dlg.openFor(.swi, &cfg),
                             .project_save => saveAction(allocator, sess, &st, &dlg, &cfg),
+                            .project_new => {
+                                // the cockpit NEW's press-twice gate, global
+                                // (shared arm + hud.CONFIRM_FRAMES window:
+                                // what you see is what the next press does)
+                                if (sess.dirty and st.frame_no >= st.confirm_new_until) {
+                                    st.confirm_new_until = st.frame_no + hud.CONFIRM_FRAMES;
+                                    st.setStatusImportant("NEW: unsaved changes - ^N again discards them");
+                                } else {
+                                    st.confirm_new_until = 0;
+                                    newProject(allocator, sess, &st, engine, rig, sid_ok, &audio_ok, model);
+                                    // NEW rebuilds the graph: the loop
+                                    // mirrors must never outlive it
+                                    player_inst = sess.player_inst;
+                                    sw_player = sess.sw_player;
+                                }
+                            },
                             .pattern_length => {
                                 if (st.page() == .pattern and sess.module != null and st.grid == .it) {
                                     st.len_popup = true;
