@@ -1953,8 +1953,11 @@ fn insNav(
     dlg: *filedialog.FileDialog,
     cfg: *configm.Config,
 ) bool {
+    // any other key disarms the delete gate — what you SEE is what the
+    // next press does (the ESC-ambush rule from session 10)
+    if (k.type != .Backspace and k.event == .Press) st.confirm_del_until = 0;
     // the rack has a VIRTUAL LAST SLOT (index == total): the button
-    // row — LEFT/RIGHT pick LOAD/NEW/COPY, ENTER fires it, and the jam
+    // row — LEFT/RIGHT pick LOAD or NEW, ENTER fires it, and the jam
     // piano yields all keys there so 'i'/'o' work too
     const total = st.insCount();
     if (st.ins_sel >= total) {
@@ -1964,28 +1967,40 @@ fn insNav(
                 return true;
             },
             .Right => {
-                st.rack_btn = @min(st.rack_btn + 1, 2);
+                st.rack_btn = @min(st.rack_btn + 1, 1);
                 return true;
             },
             .Enter => {
                 switch (st.rack_btn) {
                     0 => dlg.openFor(.swi, cfg),
-                    1 => swiAddInstrument(allocator, sess, st, engine, rig, sid_ok, audio_ok, null),
-                    else => swiAddInstrument(
-                        allocator,
-                        sess,
-                        st,
-                        engine,
-                        rig,
-                        sid_ok,
-                        audio_ok,
-                        st.last_sid_sel,
-                    ),
+                    else => swiAddInstrument(allocator, sess, st, engine, rig, sid_ok, audio_ok, null),
                 }
                 return true;
             },
             else => {},
         }
+    }
+    // COPY and DELETE act on the HIGHLIGHTED instrument (m64: walking
+    // down to a button row could only ever copy the LAST one) — two
+    // keys the rack's piano does not want
+    if (k.type == .CtrlChar and k.sequence.len == 1 and k.sequence[0] == 'd') {
+        swiAddInstrument(allocator, sess, st, engine, rig, sid_ok, audio_ok, st.ins_sel);
+        return true;
+    }
+    if (k.type == .Backspace) {
+        if (st.ins_sel >= total) return true; // the button row owns no instrument
+        if (st.frame_no < st.confirm_del_until) {
+            st.confirm_del_until = 0;
+            swiDeleteInstrument(allocator, sess, st, engine, rig, sid_ok, audio_ok);
+        } else {
+            st.confirm_del_until = st.frame_no + hud.CONFIRM_FRAMES;
+            var nbuf: [40]u8 = undefined;
+            var dbuf: [96]u8 = undefined;
+            st.setStatusImportant(std.fmt.bufPrint(&dbuf, "press BKSP again to DELETE {s}", .{
+                insLabel(st, st.ins_sel, &nbuf),
+            }) catch "press BKSP again to DELETE this instrument");
+        }
+        return true;
     }
     // ... and every SID instrument opens the EDITOR to its right
     // (session 15). No mode: the cursor moves there, the piano stays
@@ -2076,11 +2091,17 @@ fn swiAct(sess: *Session, st: *hud.State, act: swiedit.Action) bool {
     }
 }
 
+/// How long a test note is held before it gates off by itself. It is
+/// NOT a held key, so nothing else would ever release it — and an
+/// instrument whose table never gates off would ring forever (m64's
+/// catch). Shift+SPACE cuts it early.
+const TEST_NOTE_FRAMES: u64 = 120; // ~2 s at the 60 Hz UI clock
+
 /// SPACE: play what you are shaping, at the jam octave ([ and ] move
 /// it). The song owns the SID voices while it plays — but then the
 /// song IS the preview, since it reads the edited bytes on its next
 /// note, so the refusal says exactly that.
-fn swiTestNote(st: *hud.State, rig: *swrig.SidRig, jam_hold: *[96]u64, kitty: bool) void {
+fn swiTestNote(st: *hud.State, rig: *swrig.SidRig, jam_hold: *[96]u64) void {
     if (!st.jam_ready) {
         st.setStatus(if (st.playing)
             "the playing song owns the SID voices - it plays your edits live"
@@ -2090,7 +2111,19 @@ fn swiTestNote(st: *hud.State, rig: *swrig.SidRig, jam_hold: *[96]u64, kitty: bo
     }
     const swn = jamNoteVal(st.jam_octave, 0); // C of the jam octave
     rig.jam.pushNoteOn(swn, st.ins_sel - st.sidBase());
-    if (!kitty) jam_hold[swn] = st.frame_no + 30;
+    jam_hold[swn] = st.frame_no + TEST_NOTE_FRAMES;
+}
+
+/// Shift+SPACE: silence, now. Cuts the test note AND anything the
+/// rack's piano left ringing — an instrument that never gates off has
+/// no other way to stop (m64). Terminals speaking the kitty protocol
+/// report Shift+SPACE as its own key; a legacy one physically cannot
+/// (both are a single 0x20 byte), which is why the test note also
+/// gates off on its own after TEST_NOTE_FRAMES.
+fn swiKillNotes(st: *hud.State, rig: *swrig.SidRig, jam_hold: *[96]u64) void {
+    rig.jam.pushAllOff();
+    @memset(jam_hold, 0);
+    st.setStatus("notes off");
 }
 
 /// [ NEW ] / [ COPY ]: grow the pool by one instrument and drop the
@@ -2160,6 +2193,125 @@ fn swiAddInstrument(
         n,
         @as([]const u8, if (clone_of == null) "NEW" else "COPY"),
     }) catch "new instrument");
+}
+
+/// BACKSPACE on the rack (press twice — the NEW-project gate's rule):
+/// remove the highlighted instrument from the pool.
+///
+/// The 1-based pool index IS what an SD column stores in its ins byte,
+/// so every reference has to move with it: cells naming the deleted
+/// instrument lose it, cells above it shift down. Without that, a
+/// delete silently repoints half the song at the wrong sounds.
+fn swiDeleteInstrument(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    engine: *sid_eng.SidEngine,
+    rig: *swrig.SidRig,
+    sid_ok: bool,
+    audio_ok: *bool,
+) void {
+    var buf: [96]u8 = undefined;
+    const base = st.sidBase();
+    if (st.ins_sel < base or st.ins_sel >= st.insCount()) {
+        st.setStatus("DELETE: only SID instruments (S##) for now");
+        return;
+    }
+    const i = st.ins_sel - base;
+    if (i >= sess.swi_pool.insts.len) {
+        st.setStatus("DELETE: W## lives in the .swm's own bank");
+        return;
+    }
+
+    transportStop(rig, sess.player_inst, sess.sw_player);
+    if (audio_ok.*) audio.stop();
+    teardownGraph(allocator, sess, engine, rig, sid_ok);
+
+    // renumber the SD columns before the pool moves under them
+    var cleared: usize = 0;
+    var shifted: usize = 0;
+    const gone: u8 = @intCast(i + 1);
+    if (sess.module) |m| {
+        for (sess.sid_channels[0..sess.sid_chan_count]) |ch| {
+            for (m.patterns) |*pat| {
+                var r: usize = 0;
+                while (r < pat.rows) : (r += 1) {
+                    const cell = &pat.cells[r * itf.MAX_CHANNELS + ch];
+                    if (cell.ins == 0 or cell.ins > 0x3E) continue; // legato/small-FX
+                    if (cell.ins == gone) {
+                        cell.ins = 0;
+                        cleared += 1;
+                    } else if (cell.ins > gone) {
+                        cell.ins -= 1;
+                        shifted += 1;
+                    }
+                }
+            }
+        }
+        if (cleared + shifted > 0) sess.dirty = true;
+    }
+    poolRemove(allocator, &sess.swi_pool, i) catch {};
+
+    buildGraph(allocator, sess, engine, rig, sid_ok) catch {
+        teardownGraph(allocator, sess, engine, rig, sid_ok);
+    };
+    if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
+        audio_ok.* = false;
+    };
+    st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
+    st.sid_pool = sess.swi_pool.insts;
+    st.sid_files = sess.swi_pool.names;
+    st.swi_dirty = sess.swi_pool.dirty;
+    st.jam_ready = sid_ok and rig.jam.pool.len > 0;
+    st.dirty = sess.dirty;
+    st.ins_focus = .rack;
+    st.last_sid_sel = null;
+    // land on whatever took its place; deleting the last steps back
+    if (st.ins_sel >= st.insCount() and st.insCount() > 0)
+        st.ins_sel = st.insCount() - 1
+    else if (st.insCount() == 0) st.ins_sel = 0;
+    st.setStatus((if (cleared + shifted > 0)
+        std.fmt.bufPrint(&buf, "DELETED S{d:0>2} - {d} cell(s) emptied, {d} renumbered", .{
+            gone, cleared, shifted,
+        })
+    else
+        std.fmt.bufPrint(&buf, "DELETED S{d:0>2}", .{gone})) catch "DELETED");
+}
+
+/// Drop one pool slot, freeing its name and path. Builds the shorter
+/// arrays first (poolAppend's discipline in reverse), so a failed
+/// allocation leaves the pool exactly as it was.
+fn poolRemove(allocator: std.mem.Allocator, pool: *SwiPool, idx: usize) !void {
+    const n = pool.insts.len;
+    if (idx >= n) return;
+    if (n == 1) {
+        pool.deinit(allocator);
+        pool.* = .{};
+        return;
+    }
+    const insts = try allocator.alloc(swinst.SwInstrument, n - 1);
+    errdefer allocator.free(insts);
+    const names = try allocator.alloc([]const u8, n - 1);
+    errdefer allocator.free(names);
+    const paths = try allocator.alloc([]const u8, n - 1);
+    errdefer allocator.free(paths);
+    const flags = try allocator.alloc(bool, n - 1);
+    var j: usize = 0;
+    for (0..n) |k| {
+        if (k == idx) continue;
+        insts[j] = pool.insts[k];
+        names[j] = pool.names[k];
+        paths[j] = pool.paths[k];
+        flags[j] = pool.dirty[k];
+        j += 1;
+    }
+    allocator.free(pool.names[idx]);
+    allocator.free(pool.paths[idx]);
+    allocator.free(pool.insts);
+    allocator.free(pool.names);
+    allocator.free(pool.paths);
+    allocator.free(pool.dirty);
+    pool.* = .{ .insts = insts, .names = names, .paths = paths, .dirty = flags };
 }
 
 /// ^S with the editor focused: write THIS instrument. A pool entry
@@ -2245,17 +2397,21 @@ fn swiEditChar(
     st: *hud.State,
     rig: *swrig.SidRig,
     jam_hold: *[96]u64,
-    kitty: bool,
     ch: u8,
+    shift: bool,
 ) bool {
     const slot = swiTarget(sess, st) orelse return false;
+    if (ch == ' ' and shift) {
+        swiKillNotes(st, rig, jam_hold);
+        return true;
+    }
     if (swiAct(sess, st, swiedit.key(&st.swi_ed, slot, ch))) return true;
     // 'g' is not a hex digit and no piano plays here, so the gate-off
-    // marker gets a letter of its own (SID-Wizard's Shift+SPACE)
+    // marker gets a letter of its own (SID-Wizard spells it Shift+SPACE)
     if (ch == 'g' or ch == 'G')
         return swiAct(sess, st, swiedit.command(&st.swi_ed, slot, .gate_off));
     if (ch == ' ') {
-        swiTestNote(st, rig, jam_hold, kitty);
+        swiTestNote(st, rig, jam_hold);
         return true;
     }
     return false;
@@ -2390,6 +2546,22 @@ fn flashInsSelection(st: *hud.State) void {
     else
         std.fmt.bufPrint(&buf, "INS W{d:0>2} {s}", .{ i - it_ins - it_smp - st.sid_pool.len + 1, st.swm.?.instruments[i - it_ins - it_smp - st.sid_pool.len].nameTrim() }) catch return;
     st.setStatus(msg);
+}
+
+/// "S02 GLASBELL" — a rack entry named the way the list shows it.
+fn insLabel(st: *const hud.State, idx: usize, buf: []u8) []const u8 {
+    const it_ins = st.itInsCount();
+    const it_smp = st.itSmpCount();
+    if (idx < it_ins)
+        return std.fmt.bufPrint(buf, "I{d:0>2} {s}", .{ idx + 1, st.module.?.instruments[idx].name }) catch "";
+    if (idx < it_ins + it_smp)
+        return std.fmt.bufPrint(buf, "P{d:0>2} {s}", .{ idx - it_ins + 1, st.module.?.samples[idx - it_ins].name }) catch "";
+    if (idx < it_ins + it_smp + st.sid_pool.len) {
+        const i = idx - it_ins - it_smp;
+        return std.fmt.bufPrint(buf, "S{d:0>2} {s}", .{ i + 1, st.sid_pool[i].nameTrim() }) catch "";
+    }
+    const w = idx - it_ins - it_smp - st.sid_pool.len;
+    return std.fmt.bufPrint(buf, "W{d:0>2} {s}", .{ w + 1, st.swm.?.instruments[w].nameTrim() }) catch "";
 }
 
 /// A rack entry as a PCM jam code: I## = instrument number, P## =
@@ -4534,17 +4706,30 @@ fn runTerminal(
                         logo_until = 0;
                         continue;
                     }
-                    // instruments screen, editor focus: the FIELD takes
-                    // its alphabet (hex, the name's text, 'g', SPACE) —
-                    // no piano reaches here, which is the whole point of
-                    // moving the cursor instead of toggling a mode
+                    // instruments screen: Shift+SPACE is SILENCE, from
+                    // either half (m64 — a test note on an instrument
+                    // whose table never gates off had no way to stop).
+                    // Only a kitty-protocol terminal can report it: a
+                    // legacy one sends the same single 0x20 byte, which
+                    // is why the test note also expires on its own.
+                    if (st.page() == .instruments and k.type == .Char and
+                        k.event == .Press and k.sequence.len == 1 and
+                        k.sequence[0] == ' ' and k.shift)
+                    {
+                        swiKillNotes(&st, rig, &jam_hold);
+                        continue;
+                    }
+                    // editor focus: the FIELD takes its alphabet (hex,
+                    // the name's text, 'g', SPACE) — no piano reaches
+                    // here, which is the whole point of moving the
+                    // cursor instead of toggling a mode
                     if (st.page() == .instruments and st.ins_focus == .editor and
                         k.type == .Char and k.sequence.len == 1)
                     {
                         if (k.event != .Press) {
                             // held keys: swallow what would type
                             if (swiTarget(sess, &st) != null) continue;
-                        } else if (swiEditChar(sess, &st, rig, &jam_hold, kitty, k.sequence[0])) {
+                        } else if (swiEditChar(sess, &st, rig, &jam_hold, k.sequence[0], k.shift)) {
                             continue;
                         }
                     }

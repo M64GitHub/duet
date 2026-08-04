@@ -92,10 +92,12 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     // the CONSTANT button row — the rack's virtual last slot (m64):
     // Down past the last entry lands here, LEFT/RIGHT pick one, ENTER
     // (or 'i': the piano only claims keys over a real instrument)
-    // fires it. LOAD opens the picker; NEW starts SID-Wizard's own
-    // blank instrument; COPY duplicates the selected one.
+    // fires it. LOAD opens the picker, NEW starts SID-Wizard's own
+    // blank. COPY/DELETE are NOT here: they belong to the instrument
+    // under the cursor (walking down here could only ever copy the
+    // LAST one — m64's catch), so they live on ^D and BKSP.
     const on_buttons = st.ins_sel >= total;
-    const btns = [3][]const u8{ "LOAD", "NEW", "COPY" };
+    const btns = [2][]const u8{ "LOAD", "NEW" };
     var bx: usize = 1;
     for (btns, 0..) |b, bi| {
         const armed = on_buttons and st.rack_btn == bi;
@@ -117,8 +119,8 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         c.putStr(DETAIL_X, 5, lead, theme.text_dim, theme.bg);
         c.putStr(DETAIL_X, 7, "LOAD  a file from disk: .swi -> SID pool (S##), .wav -> sample (P##)", theme.text, theme.bg);
         c.putStr(DETAIL_X, 8, "NEW   SID-Wizard's blank instrument, ready to shape", theme.text, theme.bg);
-        c.putStr(DETAIL_X, 9, "COPY  duplicate the last selected SID instrument", theme.text, theme.bg);
-        c.putStr(DETAIL_X, 11, "LEFT/RIGHT pick, ENTER fires", theme.text_dim, theme.bg);
+        c.putStr(DETAIL_X, 10, "LEFT/RIGHT pick, ENTER fires", theme.text_dim, theme.bg);
+        c.putStr(DETAIL_X, 11, "(^D copies and BKSP deletes the instrument the cursor is ON)", theme.text_dim, theme.bg);
     } else if (st.ins_sel < it_ins) {
         drawItDetail(c, st, st.ins_sel);
     } else if (st.ins_sel < it_ins + it_smp) {
@@ -140,7 +142,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     // footer says what THIS field does, not what the screen can do
     const foot = if (st.ins_focus == .editor)
         (if (st.swi_ed.cur.pane == .header)
-            "arrows move  hex types  ENTER toggle  SPACE test note  [ ] octave  ESC back"
+            "arrows move  hex types  ENTER toggle  SPACE test  SH+SPACE off  [ ] oct  ESC back"
         else
             "arrows  hex types  ENTER +row  BKSP -row  g gate-off  SPACE test  ESC back")
     else
@@ -449,7 +451,12 @@ fn drawSwiDetail(
         const room = w -| (x + 2);
         c.putStr(x + 2, c.h - 3, text[0..@min(text.len, room)], theme.text, theme.bg);
     } else {
-        c.putStr(x, c.h - 3, "RIGHT or ENTER edits this instrument", theme.text_dim, theme.bg);
+        // what the keys reach while the RACK holds the cursor — the
+        // per-instrument verbs live here, not on a button row
+        c.putStr(x, c.h - 3, "RIGHT edits", theme.text, theme.bg);
+        c.putStr(x + 14, c.h - 3, "^D copies", theme.text, theme.bg);
+        c.putStr(x + 26, c.h - 3, "BKSP deletes", theme.text, theme.bg);
+        c.putStr(x + 41, c.h - 3, "SH+SPACE all off", theme.text_dim, theme.bg);
     }
 }
 

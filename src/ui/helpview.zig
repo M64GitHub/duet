@@ -233,7 +233,13 @@ fn drawInstruments(c: *TextCanvas, km: *const kb.Keymap, lx: usize, lw: usize, t
         kv(c, lx, y, lw + 20, km, a);
         y += 1;
     }
-    fixed(c, lx, y, "END", "the [LOAD] [NEW] [COPY] row - LT/RT, ENTER");
+    fixed(c, lx, y, "SH+SPACE", "all notes off (kitty terminals report it)");
+    y += 1;
+    fixed(c, lx, y, "^D", "COPY the highlighted instrument");
+    y += 1;
+    fixed(c, lx, y, "BKSP", "DELETE it - press twice, SD cells renumber");
+    y += 1;
+    fixed(c, lx, y, "END", "the [LOAD] [NEW] row - LT/RT, ENTER");
     y += 2;
     sec(c, lx, y, "THE SWI EDITOR  (S## / W##: RIGHT or ENTER enters)");
     y += 1;

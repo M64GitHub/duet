@@ -209,6 +209,7 @@ pub const State = struct {
     // what the user sees (m64's ESC ambush: message gone, arm alive)
     confirm_new_until: u64 = 0,
     confirm_quit_until: u64 = 0,
+    confirm_del_until: u64 = 0, // BKSP on the rack: delete an instrument
     // pattern-length popup ('l' on the pattern page): digit entry
     len_popup: bool = false,
     len_entry: [3]u8 = undefined,
