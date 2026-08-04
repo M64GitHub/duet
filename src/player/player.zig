@@ -15,6 +15,7 @@ const std = @import("std");
 const itf = @import("../it/format.zig");
 const tables = @import("tables.zig");
 const swhy = @import("../sid/swhybrid.zig");
+const patedit = @import("../ui/patedit.zig"); // movy-free: the SW-in-IT dialect decoder
 
 const SENTINEL_ROW: u32 = 0xFFFE; // "advance to next order" (schism PROCESS_NEXT_ORDER)
 const MAX_VOL: i32 = 64;
@@ -528,11 +529,7 @@ pub const Player = struct {
                 const c = self.sid_voice_chan[v];
                 if (c >= itf.MAX_CHANNELS) continue;
                 const ch = &self.channels[c];
-                in.row[v] = .{
-                    .note = ch.cell.note,
-                    .ins = ch.cell.ins,
-                    .delay = ch.note_delay,
-                };
+                in.row[v] = sdRowIn(ch.cell, ch.note_delay);
             }
         }
         // stage scheduling: fetch 2 ticks before the next NEW row (SEx
@@ -560,6 +557,26 @@ pub const Player = struct {
         hs.tick(&in);
     }
 
+    /// An SD cell as the hybrid driver's RowIn: note/ins verbatim, the
+    /// SW-in-IT dialect fx DECODED (fx=$17 escape -> the small-FX byte;
+    /// big-FX -> fx+param verbatim — patedit.decodeSdFx is the one
+    /// decoder display and playback share). The excluded tempo bytes
+    /// ($10-$15, $1D/$1E) pass through verbatim too: the hybrid no-ops
+    /// their EFFECT but the HR carry compare still reads the byte,
+    /// exactly like the real player would.
+    fn sdRowIn(cell: itf.Cell, delay: u8) swhy.RowIn {
+        var r = swhy.RowIn{ .note = cell.note, .ins = cell.ins, .delay = delay };
+        switch (patedit.decodeSdFx(cell)) {
+            .none => {},
+            .big => |b| {
+                r.fx = b.fx;
+                r.val = b.val;
+            },
+            .small => |s| r.fx = s,
+        }
+        return r;
+    }
+
     fn peekRowCells(self: *const Player) ?[3]swhy.RowIn {
         const np = self.peekNextPosition() orelse return null;
         const pat = &self.mod.patterns[np.pattern];
@@ -567,8 +584,7 @@ pub const Player = struct {
         for (0..3) |v| {
             const c = self.sid_voice_chan[v];
             if (c >= itf.MAX_CHANNELS) continue;
-            const cell = pat.at(np.row, c);
-            cells[v] = .{ .note = cell.note, .ins = cell.ins };
+            cells[v] = sdRowIn(pat.at(np.row, c), 0);
         }
         return cells;
     }
@@ -711,15 +727,20 @@ pub const Player = struct {
                 }
             }
 
+            // SD columns store the SW-in-IT dialect: the hybrid driver
+            // executes those bytes (sidTick), and only the IT TIME family
+            // still reads as IT — $13 Sxx (SDx above feeds RowIn.delay;
+            // SEx/SBx row flow) and $14 Txx, both excluded from the SW
+            // vocabulary on principle (IT owns time). Anything else would
+            // collide: dialect $01/$02/$03 are IT Axx/Bxx/Cxx.
+            if (self.isSidChan(ci) and !sdTimeFx(cell.fx)) continue;
+
             // tone portamento flags before trigger
             ch.toneporta = (cell.fx == fxIdx('G') or cell.fx == fxIdx('L') or
                 cell.volcmd == .tone_porta);
 
             self.latchRowMemories(ch);
-            // SID channels: notes belong to the hybrid driver (sidTick);
-            // the effect column still runs so global FX (Axx/Bxx/Cxx/Txx/
-            // SEx/SBx...) work from SID rows — channel-local FX mutate a
-            // voice that never activates, which keeps them inert.
+            // SID channels: notes belong to the hybrid driver (sidTick)
             if (!repeat and !self.isSidChan(ci)) self.triggerCell(ch);
             self.handleVolCol(ch, true);
             self.handleEffect(ch, true);
@@ -757,6 +778,8 @@ pub const Player = struct {
                 }
                 continue;
             }
+            // SD cells are dialect, not IT effects (see processRowEffects)
+            if (self.isSidChan(ci) and !sdTimeFx(ch.cell.fx)) continue;
             self.handleVolCol(ch, false);
             self.handleEffect(ch, false);
         }
@@ -1048,6 +1071,14 @@ pub const Player = struct {
 
     inline fn fxIdx(comptime letter: u8) u8 {
         return letter - 'A' + 1;
+    }
+
+    /// The IT time family still runs from SD (dialect) cells: $13 Sxx
+    /// (SDx note delay, SEx pattern delay, SBx loop) and $14 Txx — the
+    /// same bytes the SW dialect excludes on principle, so the two
+    /// vocabularies never fight over a cell.
+    inline fn sdTimeFx(fx: u8) bool {
+        return fx == fxIdx('S') or fx == fxIdx('T');
     }
 
     fn handleVolCol(self: *Player, ch: *Channel, tick0: bool) void {
@@ -2050,6 +2081,253 @@ test "M7 oracle: hybrid binding is call-exact vs the SWM transport (speed 6)" {
         if (a.call != b.call or a.addr != b.addr or a.val != b.val) {
             std.debug.print(
                 "M7 oracle diverges at write {d}: SW call {d} ${x:0>2}={x:0>2}  " ++
+                    "vs hybrid tick {d} ${x:0>2}={x:0>2}\n",
+                .{ k, a.call, a.addr, a.val, b.call, b.addr, b.val },
+            );
+            return error.OracleMismatch;
+        }
+    }
+    try std.testing.expectEqual(sw_windowed.items.len, hycap.recs.items.len);
+}
+
+test "SD FX oracle: dialect FX dispatch is call-exact vs the SWM transport" {
+    // Session 12's proof: the SAME three-voice script — now carrying
+    // ins-column small-FX / legato and fx-column big/small-FX — authored
+    // as a hand-built .swm for SwPlayer and as SW-in-IT dialect cells on
+    // SID channels for the hybrid binding. SW call c must equal hybrid
+    // tick c-2, write for write. Exercised on purpose: the HR guards
+    // (porta $03 row, legato $3F), the HARDRST carry compare chain
+    // surviving WF hold ticks (arp speed 3), porta/slide freq walks,
+    // the vib family (big $08/$16, small $8x/$9x), AD/SR raw + nibble
+    // overrides, WF/PW/filter table jumps, detune, chord selects (inert
+    // default table on both sides), the dead $17-alias (flshift) and the
+    // EXTRA-only $1E both sides ignore.
+    const swplayer = @import("../sid/swplayer.zig");
+    const swmod = @import("../sid/swmod.zig");
+    const swinst = @import("../sid/swinst.zig");
+    const gpa = std.testing.allocator;
+
+    var insts: [3]swinst.SwInstrument = undefined;
+    for ([_][]const u8{
+        "tests/corpus/swi/bass-drum.swi", // HR drum (ctrl bit1)
+        "tests/corpus/swi/bass-funkfil.swi", // filter controller
+        "tests/corpus/swi/arp-major.swi", // WF-arp/chord path
+    }, 0..) |path, k| {
+        const bytes = try std.fs.cwd().readFileAlloc(gpa, path, 4096);
+        defer gpa.free(bytes);
+        insts[k] = try swinst.parseSwiFile(bytes);
+    }
+
+    const ROWS = 32;
+    const OFF: u8 = 0x7E;
+    const RowSpec = struct { note: u8 = 0, ifx: u8 = 0, fx: u8 = 0, val: u8 = 0 };
+    const Put = struct { t: u8, row: u8, s: RowSpec };
+    const script = [_]Put{
+        // voice 0 — bass-drum: HR guards + the carry quirk + vib family
+        .{ .t = 0, .row = 0, .s = .{ .note = 0x25, .ifx = 1 } },
+        .{ .t = 0, .row = 2, .s = .{ .fx = 0x0C, .val = 3 } }, // arp speed: WF holds
+        .{ .t = 0, .row = 4, .s = .{ .note = 0x25, .ifx = 0x52 } }, // small sustain: HR carry=1, no select
+        .{ .t = 0, .row = 6, .s = .{ .fx = 0x05, .val = 0x77 } }, // AD raw
+        .{ .t = 0, .row = 8, .s = .{ .note = 0x2C, .fx = 0x03, .val = 0x08 } }, // porta row: HR skipped
+        .{ .t = 0, .row = 10, .s = .{ .fx = 0xE5 } }, // dead $Ex small: both no-op
+        .{ .t = 0, .row = 12, .s = .{ .note = 0x25, .ifx = 1 } },
+        .{ .t = 0, .row = 14, .s = .{ .fx = 0x16, .val = 0x20 } }, // vibrato type
+        .{ .t = 0, .row = 16, .s = .{ .fx = 0x08, .val = 0x47 } }, // vib amp+rate (FORCVIB)
+        .{ .t = 0, .row = 18, .s = .{ .note = OFF, .fx = 0xA8 } }, // gate off + main vol 8
+        .{ .t = 0, .row = 20, .s = .{ .note = 0x25, .ifx = 1 } },
+        .{ .t = 0, .row = 22, .s = .{ .fx = 0x9C } }, // vib rate only
+        .{ .t = 0, .row = 24, .s = .{ .note = 0x29, .ifx = 0x3F } }, // LEGATO: no retrigger
+        .{ .t = 0, .row = 26, .s = .{ .fx = 0x8A } }, // vib amplitude (VIBAMFX)
+        .{ .t = 0, .row = 28, .s = .{ .note = OFF } },
+        // voice 1 — bass-funkfil: filter/common regs + raw overrides
+        .{ .t = 1, .row = 0, .s = .{ .note = 0x20, .ifx = 2 } },
+        .{ .t = 1, .row = 2, .s = .{ .fx = 0x0E, .val = 7 } }, // PW bits 8-11
+        .{ .t = 1, .row = 4, .s = .{ .fx = 0x0B, .val = 1 } }, // filter table jump
+        .{ .t = 1, .row = 6, .s = .{ .fx = 0x0F, .val = 0x60 } }, // cutoff hi
+        .{ .t = 1, .row = 8, .s = .{ .ifx = 0x48 } }, // ins-column waveform small, no note
+        .{ .t = 1, .row = 10, .s = .{ .fx = 0xB5 } }, // filter band
+        .{ .t = 1, .row = 12, .s = .{ .fx = 0xF9 } }, // resonance
+        .{ .t = 1, .row = 14, .s = .{ .fx = 0x1F, .val = 0x4A } }, // raw $D417
+        .{ .t = 1, .row = 16, .s = .{ .fx = 0x17, .val = 0x05 } }, // dead alias -> flshift
+        .{ .t = 1, .row = 18, .s = .{ .fx = 0x1E, .val = 3 } }, // EXTRA-only: both no-op
+        .{ .t = 1, .row = 20, .s = .{ .note = 0x23, .fx = 0x01, .val = 0x18 } }, // note + slide up
+        .{ .t = 1, .row = 22, .s = .{ .fx = 0x2A } }, // attack nibble
+        .{ .t = 1, .row = 24, .s = .{ .fx = 0x02, .val = 0x30 } }, // slide down
+        .{ .t = 1, .row = 26, .s = .{ .note = 0x20, .ifx = 2 } },
+        .{ .t = 1, .row = 28, .s = .{ .fx = 0x34 } }, // decay nibble
+        // voice 2 — arp-major: WF-arp table + jumps + detune + chords
+        .{ .t = 2, .row = 0, .s = .{ .note = 0x2C, .ifx = 3 } },
+        .{ .t = 2, .row = 4, .s = .{ .ifx = 0x71 } }, // chord select small (inert table)
+        .{ .t = 2, .row = 6, .s = .{ .fx = 0x0C, .val = 2 } }, // arp speed
+        .{ .t = 2, .row = 8, .s = .{ .fx = 0x09, .val = 1 } }, // WF table jump
+        .{ .t = 2, .row = 10, .s = .{ .fx = 0x0A, .val = 0 } }, // PW table jump
+        .{ .t = 2, .row = 12, .s = .{ .fx = 0x0D, .val = 6 } }, // detune
+        .{ .t = 2, .row = 14, .s = .{ .note = 0x2E, .fx = 0x03, .val = 0x20 } }, // porta up
+        .{ .t = 2, .row = 16, .s = .{ .fx = 0x07, .val = 2 } }, // chord select big
+        .{ .t = 2, .row = 18, .s = .{ .note = 0x2C, .ifx = 0x3F } }, // legato down
+        .{ .t = 2, .row = 20, .s = .{ .fx = 0x04, .val = 0x21 } }, // waveform raw
+        .{ .t = 2, .row = 22, .s = .{ .fx = 0x06, .val = 0xF0 } }, // SR raw
+        .{ .t = 2, .row = 24, .s = .{ .note = 0x30, .ifx = 3 } },
+        .{ .t = 2, .row = 26, .s = .{ .fx = 0xD4 } }, // detune small (x*8)
+        .{ .t = 2, .row = 28, .s = .{ .fx = 0xC1 } }, // arp speed instant
+    };
+    var spec: [3][ROWS]RowSpec = @splat(@splat(.{}));
+    for (script) |p| spec[p.t][p.row] = p.s;
+
+    // ---- SWM side: pack the script (note|80 -> ifx byte follows,
+    // ifx|80 -> fx byte follows, fx & $E0 == 0 -> value byte follows)
+    var pdata: [3]std.ArrayList(u8) = @splat(.{});
+    defer for (&pdata) |*d| d.deinit(gpa);
+    for (0..3) |t| {
+        for (spec[t]) |r| {
+            if (r.ifx == 0 and r.fx == 0) {
+                try pdata[t].append(gpa, r.note);
+            } else if (r.fx == 0) {
+                try pdata[t].append(gpa, r.note | 0x80);
+                try pdata[t].append(gpa, r.ifx);
+            } else {
+                try pdata[t].append(gpa, r.note | 0x80);
+                try pdata[t].append(gpa, r.ifx | 0x80);
+                try pdata[t].append(gpa, r.fx);
+                if (r.fx & 0xE0 == 0) try pdata[t].append(gpa, r.val);
+            }
+        }
+        try pdata[t].append(gpa, 0xFF);
+    }
+    var seqs_store = [3][2]u8{ .{ 1, 0xFE }, .{ 2, 0xFE }, .{ 3, 0xFE } };
+    var seqs = [3][]u8{ &seqs_store[0], &seqs_store[1], &seqs_store[2] };
+    var pats = [3]swmod.Pattern{
+        .{ .data = pdata[0].items, .rows = ROWS },
+        .{ .data = pdata[1].items, .rows = ROWS },
+        .{ .data = pdata[2].items, .rows = ROWS },
+    };
+    var tempos = [1][2]u8{.{ 0x86, 0x06 }}; // single tempo 6 = IT speed 6
+    var sm = swmod.SwModule{
+        .allocator = undefined, // never deinit'd: all storage is test-local
+        .header = .{
+            .fspeed = 1,
+            .highlight = 4,
+            .default_pattern_len = ROWS,
+            .driver_type = 2,
+            .tuning_type = 0,
+            .author = @splat(' '),
+        },
+        .sequences = &seqs,
+        .patterns = &pats,
+        .instruments = &insts,
+        .chords = &.{}, // beyond-table reads = chord-return, same as the
+        .chord_bases = @splat(0), // hybrid's single-return default table
+        .tempo_table = &.{},
+        .tempo_prog_bases = @splat(0),
+        .subtune_tempos = &tempos,
+    };
+
+    const Rec = struct { call: u32, addr: u8, val: u8 };
+    const SwCap = struct {
+        recs: std.ArrayList(Rec) = .{},
+        call: u32 = 0,
+        gpa: std.mem.Allocator,
+        pub fn write(self: *@This(), sid_idx: usize, addr: u8, value: u8) void {
+            _ = sid_idx;
+            self.recs.append(self.gpa, .{ .call = self.call, .addr = addr, .val = value }) catch
+                @panic("oom");
+        }
+    };
+    var swcap = SwCap{ .gpa = gpa };
+    defer swcap.recs.deinit(gpa);
+    var swp = swplayer.SwPlayer.init(&sm, 0);
+    swp.playing.store(true, .release);
+    const SW_CALLS: u32 = 30 * 6; // rows 0..29: clear of end bookkeeping
+    var call: u32 = 0;
+    while (call < SW_CALLS) : (call += 1) {
+        swcap.call = call;
+        swp.playerCall(&swcap);
+    }
+
+    // ---- IT side: the same script as SW-in-IT dialect cells (+12 note
+    // offset; ins byte verbatim; big-FX in fx/param, small-FX behind the
+    // $17 escape — the editor's own encoding, decoded by sidTick)
+    var cells: [ROWS * itf.MAX_CHANNELS]itf.Cell = @splat(.{});
+    for (0..3) |t| {
+        for (spec[t], 0..) |r, row| {
+            if (r.note == 0 and r.ifx == 0 and r.fx == 0) continue;
+            var cell = itf.Cell{
+                .note = if (r.note == OFF)
+                    itf.NOTE_OFF
+                else if (r.note != 0) r.note + 12 else 0,
+                .ins = r.ifx,
+            };
+            if (r.fx != 0) {
+                if (r.fx < 0x20) {
+                    cell.fx = r.fx;
+                    cell.fxparam = r.val;
+                } else {
+                    cell.fx = patedit.SMALL_FX_ESCAPE;
+                    cell.fxparam = r.fx;
+                }
+            }
+            cells[row * itf.MAX_CHANNELS + t] = cell;
+        }
+    }
+    var it_pats = [1]itf.Pattern{.{ .rows = ROWS, .cells = &cells }};
+    var it_orders = [1]u8{0};
+    var it_mod = itf.Module{
+        .gpa = undefined, // never deinit'd
+        .arena = undefined,
+        .orders = &it_orders,
+        .patterns = &it_pats,
+    };
+
+    const HyCap = struct {
+        recs: std.ArrayList(Rec) = .{},
+        call: u32 = 0,
+        gpa: std.mem.Allocator,
+        fn writeFn(ctx: *anyopaque, addr: u8, val: u8) void {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.recs.append(self.gpa, .{ .call = self.call, .addr = addr, .val = val }) catch
+                @panic("oom");
+        }
+    };
+    var hycap = HyCap{ .gpa = gpa };
+    defer hycap.recs.deinit(gpa);
+    var hs = swhy.HybridSid{
+        .pool = &insts,
+        .write_fn = HyCap.writeFn,
+        .write_ctx = &hycap,
+    };
+    const p = try gpa.create(Player);
+    defer gpa.destroy(p);
+    p.* = Player.init(&it_mod, 48000);
+    p.loop_song = true;
+    p.playing.store(true, .release);
+    p.sid = &hs;
+    p.sid_mask = 0b111;
+    p.sid_voice_chan = .{ 0, 1, 2 };
+
+    var tick: u32 = 0;
+    while (tick < SW_CALLS - 2) : (tick += 1) {
+        p.processTick();
+        try std.testing.expect(!p.ended);
+        hycap.call = tick;
+        p.sidTick();
+    }
+
+    // ---- compare: SW call c (c >= 2) must equal hybrid tick c-2
+    var sw_windowed: std.ArrayList(Rec) = .{};
+    defer sw_windowed.deinit(gpa);
+    for (swcap.recs.items) |r| {
+        if (r.call >= 2) try sw_windowed.append(gpa, .{
+            .call = r.call - 2,
+            .addr = r.addr,
+            .val = r.val,
+        });
+    }
+    try std.testing.expect(hycap.recs.items.len > 1000); // nontrivial stream
+    const n = @min(sw_windowed.items.len, hycap.recs.items.len);
+    for (sw_windowed.items[0..n], hycap.recs.items[0..n], 0..) |a, b, k| {
+        if (a.call != b.call or a.addr != b.addr or a.val != b.val) {
+            std.debug.print(
+                "SD FX oracle diverges at write {d}: SW call {d} ${x:0>2}={x:0>2}  " ++
                     "vs hybrid tick {d} ${x:0>2}={x:0>2}\n",
                 .{ k, a.call, a.addr, a.val, b.call, b.addr, b.val },
             );

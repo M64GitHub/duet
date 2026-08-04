@@ -15,6 +15,16 @@
 //! IT -> SW note mapping: sw = it - 12 (IT internal 70 = A-5 = 440 Hz,
 //! SW freq-table index 58 = A-440), octave-folded into SW's 1..$5F.
 //!
+//! SD FX (session 12): the SW-in-IT dialect's FX bytes EXECUTE here —
+//! hybrid-local mirrors of swplayer's INSPTFX/SMALPFX/big-FX dispatch
+//! and the HARDRST guards (incl. the carry quirk) over the same shared
+//! SwVoice/SwChip state. swplayer stays untouched; the SWM register
+//! oracle carries zero risk. Excluded on principle: the tempo family
+//! $10-$15 and the $1D/$1E delays — IT owns time (the M8a covenant;
+//! IT's SDx already delays SD rows via RowIn.delay). Chord FX run
+//! verbatim but stay inert until a project-level chord table exists
+//! (loose .swi rigs keep the single-return DEFAULT_CHORDS).
+//!
 //! Pure Zig (no C imports) so player.zig can depend on it and
 //! `zig build test` stays reSID-free. Register writes go through a
 //! runtime fn pointer (engine, trace, or test capture).
@@ -37,10 +47,15 @@ pub fn mapNote(it_note: u8) u8 {
     return @intCast(n);
 }
 
-/// One SID channel's slice of a pattern row, as the player hands it over.
+/// One SID channel's slice of a pattern row, as the player hands it
+/// over — the SW-in-IT dialect already DECODED (patedit.decodeSdFx at
+/// the player boundary; the $17 small-FX escape is invisible here).
 pub const RowIn = struct {
     note: u8 = 0, // IT encoding: 0 empty, 1..120, 253/254/255 fade/cut/off
-    ins: u8 = 0, // 1-based into the SWI pool, 0 = none
+    ins: u8 = 0, // CURIFX verbatim: $01-$3E pool select, $3F legato,
+    // $40-$7F ins-column small-FX, 0 = none
+    fx: u8 = 0, // CURFX2: $01-$1F big-FX, $20-$FF small-FX byte, 0 = none
+    val: u8 = 0, // CURVAL: the big-FX parameter
     delay: u8 = 0, // SDx ticks (row dispatch only; HR timing is unaffected)
 };
 
@@ -69,7 +84,8 @@ const ChainAction = enum { full, tables_only, none };
 const Pending = struct {
     armed: bool = false, // stage A ran for the upcoming row
     note: u8 = 0, // SW note 1..$5F; 0 = row has no real note
-    ins: u8 = 0, // 1-based pool index from the peeked cell
+    ins: u8 = 0, // CURIFX from the peeked cell (verbatim)
+    fx: u8 = 0, // CURFX2 from the peeked cell — the HR guards read it
     start_wait: u8 = 0, // SDx: dispatch this many ticks after the row tick
     row_cell: RowIn = .{}, // latched cell for a delayed dispatch
 };
@@ -151,6 +167,7 @@ pub const HybridSid = struct {
                     .armed = true,
                     .note = if (c.note >= 1 and c.note <= 120) mapNote(c.note) else 0,
                     .ins = c.ins,
+                    .fx = c.fx,
                 };
                 action = self.hrPhase(vi, in.fetch_mask, sink);
             }
@@ -166,7 +183,12 @@ pub const HybridSid = struct {
                 // (like the HR-hold frames — our extension, SW has no SDx)
                 self.pend[vi] = .{
                     .start_wait = cell.delay,
-                    .row_cell = .{ .note = cell.note, .ins = cell.ins },
+                    .row_cell = .{
+                        .note = cell.note,
+                        .ins = cell.ins,
+                        .fx = cell.fx,
+                        .val = cell.val,
+                    },
                 };
                 action = .tables_only;
             } else {
@@ -194,54 +216,218 @@ pub const HybridSid = struct {
         }
     }
 
-    /// HARDRST mirror (swplayer.hardRestartPhase without the SW FX-column
-    /// guards — IT columns carry no portamento/legato toward SW yet).
+    /// HARDRST mirror (swplayer.hardRestartPhase): the guards read the
+    /// UPCOMING row (the armed pending) — no HR on a portamento row
+    /// (fx2 $03), a pending note-FX portamento (slidevib $FF), or
+    /// legato (ifx $3F).
     fn hrPhase(self: *HybridSid, vi: u8, mask: u8, sink: *const Sink) ChainAction {
         const p = &self.pend[vi];
         if (p.note == 0) return .full; // no real note pending
+        if (p.fx == 0x03) return .full; // portamento row
         const v = &self.chip.voices[vi];
-        // the compare chain leaves C=0 for a plain ins number / empty FX
-        v.wr_carry = false;
-        const insnum = if (p.ins != 0) p.ins else self.cur_ins[vi];
+        if (v.slidevib == 0xFF) return .full; // pending note-FX portamento
+        if (p.ins == 0x3F) return .full; // legato
+        // the compare chain leaves C for WRPITCH's un-normalized adc
+        // DETUNER on a WF hold tick (player.asm: cpy #$03 on CURFX2,
+        // then cpy #$3F when the ins column is nonzero — the HARDRST
+        // carry quirk, cRSID-verified on the swplayer side)
+        v.wr_carry = if (p.ins != 0) p.ins >= 0x3F else p.fx >= 0x03;
+        const insnum = if (p.ins != 0 and p.ins < 0x3F) p.ins else self.cur_ins[vi];
         const upcoming = self.instrument(insnum) orelse return .tables_only;
         if (upcoming.byte(swinst.OFF_CTRL) & mask != 0) {
             if (v.hardRestartWith(upcoming, sink, vi)) return .none; // staccato
         }
+        // note pending: vibrato/filter/pulse are skipped these frames
         return .tables_only;
     }
 
-    /// TICK_2 mirror: instrument select, note dispatch. No SW FX columns.
+    /// TICK_2 mirror (swplayer.tick2): instrument select, note dispatch,
+    /// row FX. Note-column FX ($60-$7E) have no dialect encoding — every
+    /// one has an FX-column equivalent (the format decision); the IT
+    /// off/fade/cut markers take their place.
     fn dispatchCell(self: *HybridSid, vi: u8, cell: RowIn, sink: *const Sink) ChainAction {
         const v = &self.chip.voices[vi];
         var ins_selected = false;
-        if (cell.ins != 0) {
-            self.cur_ins[vi] = cell.ins; // SW selects even out-of-range
+        if (cell.ins != 0 and cell.ins < 0x3F) {
+            // $3F legato / $4x-$7F small-FX never select; out-of-pool
+            // numbers still do (SW stores even out-of-range)
+            self.cur_ins[vi] = cell.ins;
             ins_selected = true;
         }
         const inst_ = self.instrument(self.cur_ins[vi]) orelse {
+            // no instrument yet: FX still run, then waveform write only
+            self.insPtFx(vi, cell, sink);
             v.writeWaveOnly(sink, vi);
             return .none;
         };
         v.inst = inst_;
 
         switch (cell.note) {
-            0 => return .full,
-            NOTE_OFF, NOTE_FADE => {
+            0 => { // empty note column
+                self.insPtFx(vi, cell, sink);
+                return .full;
+            },
+            NOTE_OFF, NOTE_FADE => { // SW $7E: gate off, then the row FX
                 v.gateOff(&self.chip, vi);
+                self.insPtFx(vi, cell, sink);
                 return .full;
             },
             NOTE_CUT => {
                 // forced cut: mask the gate directly, release tables skipped
                 v.ptn_gate = 0xFE;
                 v.wf_ghost &= 0xFE;
+                self.insPtFx(vi, cell, sink);
                 return .full;
             },
             else => {
                 if (cell.note > 120) return .full; // unknown marker
-                v.noteStart(&self.chip, sink, vi, mapNote(cell.note), 0, inst_, ins_selected);
+                // real note: DPITCH first — it is also the porta target
+                const swn = mapNote(cell.note);
+                v.dpitch = swn +% inst_.byte(swinst.OFF_OCTAVE);
+                if (cell.fx == 0x03) { // tone portamento row: no sound init
+                    self.insPtFx(vi, cell, sink); // (big-FX $03 sets slidevib/speed)
+                    v.writeWaveOnly(sink, vi);
+                    return .none;
+                }
+                if (v.slidevib == 0xFF) { // note-FX portamento pending: glide
+                    v.slidevib = 0x83; // keep the precomputed default speed
+                    self.insPtFx(vi, cell, sink);
+                    v.writeWaveOnly(sink, vi);
+                    return .none;
+                }
+                if (cell.ins == 0x3F) { // legato: max-speed slide, no retrigger
+                    v.freqmod_hi = 0x7F;
+                    v.slidevib = 0x83;
+                    self.insPtFx(vi, cell, sink);
+                    v.writeWaveOnly(sink, vi);
+                    return .none;
+                }
+                v.noteStart(&self.chip, sink, vi, swn, 0, inst_, ins_selected);
+                self.insPtFx(vi, cell, sink);
                 v.writeWaveOnly(sink, vi);
                 return .none; // no tables on the note-start frame
             },
+        }
+    }
+
+    // ------------------------------------------------------------- row FX
+    // Hybrid-local mirrors of swplayer's INSPTFX / SMALPFX / big-FX
+    // dispatch (player.asm 3179-3211 / 3249-3426 / 3483-3801) over the
+    // shared SwVoice/SwChip state. Deviations, all deliberate:
+    // - $10-$15 tempo family + $1D/$1E delays: EXCLUDED — IT owns time.
+    // - small $Ax main volume: no seq_volu shadow (the hybrid has no
+    //   orderlist tick-0 restore to defend against).
+    // - chords ($07 big / $7x small) run verbatim; without a project
+    //   chord table the default single-return data keeps them inert.
+
+    /// INSPTFX mirror: instrument-column small-FX, then the FX column.
+    fn insPtFx(self: *HybridSid, vi: u8, cell: RowIn, sink: *const Sink) void {
+        if (cell.ins >= 0x40) self.smallFx(vi, cell.ins, sink);
+        if (cell.fx == 0) return;
+        if (cell.fx >= 0x20) {
+            self.smallFx(vi, cell.fx, sink);
+        } else {
+            self.bigFx(vi, cell.fx, cell.val, sink);
+        }
+    }
+
+    /// SMALPFX mirror.
+    fn smallFx(self: *HybridSid, vi: u8, fx: u8, sink: *const Sink) void {
+        const v = &self.chip.voices[vi];
+        const x: u8 = fx & 0x0F;
+        const inst_ = v.inst;
+        switch (fx >> 4) {
+            0x2 => if (inst_) |i| // attack nibble
+                sink.vwrite(vi, 5, (i.byte(swinst.OFF_AD) & 0x0F) | (x << 4)),
+            0x3 => if (inst_) |i| // decay nibble
+                sink.vwrite(vi, 5, (i.byte(swinst.OFF_AD) & 0xF0) | x),
+            0x4 => v.wf_ghost = (x << 4) | (v.wf_ghost & 0x0F), // waveform
+            0x5 => if (inst_) |i| // sustain (note volume)
+                sink.vwrite(vi, 6, (i.byte(swinst.OFF_SR) & 0x0F) | (x << 4)),
+            0x6 => if (inst_) |i| // release
+                sink.vwrite(vi, 6, (i.byte(swinst.OFF_SR) & 0xF0) | x),
+            0x7 => { // chord select
+                v.cur_chord = x;
+                v.chord_pos = self.chip.chordBase(x);
+            },
+            0x8 => vibAmpFx(v, x), // vibrato amplitude
+            0x9 => v.vib_frequ = x *% 2, // vibrato rate only
+            0xA => self.chip.main_vol = x, // main volume
+            0xB => self.chip.flt_band = x << 4, // filter band
+            0xC => { // chord/arp speed + instant step
+                v.arp_sped = x;
+                v.arp_scnt = 0xFF;
+            },
+            0xD => v.detuner = x *% 8, // detune
+            0xE => {}, // $Ex ctrl-nibble: dead code in the real player
+            0xF => self.chip.reso_nib = x << 4, // resonance
+            else => {},
+        }
+    }
+
+    /// VIBAMFX mirror: amplitude from the FX, rate from the instrument,
+    /// type restored from ctrl (FORCVIB); delay NOT reloaded.
+    fn vibAmpFx(v: *swv.SwVoice, amp: u8) void {
+        const inst_ = v.inst orelse return;
+        v.slidevib = inst_.byte(swinst.OFF_CTRL) & 0x30; // FORCVIB
+        const rate = inst_.byte(swinst.OFF_VIB) & 0x0F;
+        v.setVibr((amp << 4) | rate);
+    }
+
+    /// Big-FX mirror. $17-$1B alias $1C exactly like the real player —
+    /// the dialect's $17 escape only ever carries $20+ bytes, so no
+    /// vocabulary is shadowed.
+    fn bigFx(self: *HybridSid, vi: u8, fx: u8, val: u8, sink: *const Sink) void {
+        const v = &self.chip.voices[vi];
+        switch (fx) {
+            0x01 => { // pitch slide up (calculated)
+                v.slidevib = 0x81;
+                v.setFmod(val);
+            },
+            0x02 => { // pitch slide down
+                v.slidevib = 0x82;
+                v.setFmod(val);
+            },
+            0x03 => { // tone portamento
+                v.slidevib = 0x83;
+                v.setFmod(val);
+            },
+            0x04 => v.wf_ghost = val, // waveform-control raw
+            0x05 => sink.vwrite(vi, 5, val), // AD raw
+            0x06 => sink.vwrite(vi, 6, val), // SR raw
+            0x07 => { // chord select (full byte)
+                v.cur_chord = val;
+                v.chord_pos = self.chip.chordBase(val);
+            },
+            0x08 => { // vibrato amplitude + rate
+                if (v.inst) |i| v.slidevib = i.byte(swinst.OFF_CTRL) & 0x30;
+                v.setVibr(val);
+            },
+            0x09 => v.wft_pos = swinst.WF_TABLE +% (val *% 3), // WF table jump
+            0x0A => if (v.inst) |i| { // PW table jump
+                v.pwt_pos = i.byte(swinst.OFF_PW_PTR) +% (val *% 3);
+                v.pweep_cnt = 0;
+            },
+            0x0B => if (v.inst) |i| { // filter table jump (no ctrl check)
+                self.chip.flt_posi = i.byte(swinst.OFF_FLT_PTR) +% (val *% 3);
+                self.chip.cwep_cnt = 0;
+            },
+            0x0C => { // chord/arp speed
+                v.arp_sped = val;
+                v.arp_scnt = 0xFF;
+            },
+            0x0D => v.detuner = val,
+            0x0E => v.pw_hi = val & 0x0F, // PW bits 8-11 (low 8 keep)
+            0x0F => self.chip.ctf_hi = val, // cutoff high byte
+            0x10...0x15 => {}, // tempo family: IT owns time (M8a covenant)
+            0x16 => v.slidevib = val & 0x30, // vibrato type
+            0x17...0x1C => self.chip.flshift = val, // $17-$1B alias $1C
+            0x1D, 0x1E => {}, // track/note delay: EXTRA player only
+            0x1F => { // raw $D417
+                self.chip.fswitch = val & 0x0F;
+                self.chip.reso_nib = val & 0xF0;
+            },
+            else => {},
         }
     }
 };
@@ -383,4 +569,73 @@ test "note off uses the instrument release; cut masks the gate hard" {
     h.tick(&in);
     try std.testing.expectEqual(@as(u8, 0xFE), v.ptn_gate);
     try std.testing.expect(v.wf_ghost & 1 == 0);
+}
+
+const StreamCap = struct {
+    recs: std.ArrayList(u16) = .{}, // addr<<8 | val, in write order
+    gpa: std.mem.Allocator,
+    fn writeFn(ctx: *anyopaque, addr: u8, val: u8) void {
+        const self: *StreamCap = @ptrCast(@alignCast(ctx));
+        self.recs.append(self.gpa, (@as(u16, addr) << 8) | val) catch @panic("oom");
+    }
+};
+
+test "excluded FX family is inert: tempo/delay bytes leave the stream unchanged" {
+    // The M8a covenant made executable: big-FX $10-$15 and $1D/$1E on SD
+    // rows must change NOTHING — two drivers, one fed the excluded bytes,
+    // must emit byte-identical register streams.
+    const gpa = std.testing.allocator;
+    var pool = [_]swinst.SwInstrument{try loadBassDrum(gpa)};
+
+    var caps = [2]StreamCap{ .{ .gpa = gpa }, .{ .gpa = gpa } };
+    defer for (&caps) |*c| c.recs.deinit(gpa);
+    var hs: [2]HybridSid = undefined;
+    for (&hs, 0..) |*h, k| {
+        h.* = .{ .pool = &pool, .write_fn = StreamCap.writeFn, .write_ctx = &caps[k] };
+    }
+
+    const excluded = [_][2]u8{
+        .{ 0x10, 0x03 }, .{ 0x11, 0x64 }, .{ 0x12, 0x01 }, .{ 0x13, 0x05 },
+        .{ 0x14, 0x64 }, .{ 0x15, 0x01 }, .{ 0x1D, 0x02 }, .{ 0x1E, 0x03 },
+    };
+    for (&hs, 0..) |*h, k| {
+        var in = TickIn{ .new_row = true };
+        in.row[0] = .{ .note = 61, .ins = 1 };
+        h.tick(&in);
+        for (excluded) |ex| {
+            var t: usize = 0; // speed 4: three plain chain ticks per row
+            while (t < 3) : (t += 1) h.tick(&.{});
+            in = TickIn{ .new_row = true };
+            if (k == 1) in.row[0] = .{ .fx = ex[0], .val = ex[1] };
+            h.tick(&in);
+        }
+    }
+    try std.testing.expect(caps[0].recs.items.len > 50);
+    try std.testing.expectEqualSlices(u16, caps[0].recs.items, caps[1].recs.items);
+}
+
+test "SDx defer carries the FX: AD override lands at the delayed dispatch" {
+    const gpa = std.testing.allocator;
+    var pool = [_]swinst.SwInstrument{try loadBassDrum(gpa)};
+
+    var cap = CaptureSink{};
+    var h = HybridSid{ .pool = &pool };
+    h.write_fn = CaptureSink.writeFn;
+    h.write_ctx = &cap;
+
+    var in = TickIn{ .new_row = true };
+    in.row[0] = .{ .note = 61, .ins = 1 };
+    h.tick(&in);
+    h.tick(&.{});
+
+    // row with SDx delay 2 + big-FX $05 (AD raw $AA): nothing at the row
+    // tick or the first wait tick, the whole cell (note + FX) two later
+    in = TickIn{ .new_row = true };
+    in.row[0] = .{ .note = 61, .ins = 1, .fx = 0x05, .val = 0xAA, .delay = 2 };
+    h.tick(&in);
+    try std.testing.expect(cap.regs[5] != 0xAA);
+    h.tick(&.{}); // wait tick 1
+    try std.testing.expect(cap.regs[5] != 0xAA);
+    h.tick(&.{}); // wait tick 2: dispatch — noteStart ADSR, then FX over it
+    try std.testing.expectEqual(@as(u8, 0xAA), cap.regs[5]);
 }
