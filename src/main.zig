@@ -3228,8 +3228,21 @@ fn saveAction(
     dlg.openForSave(.project, cfg, def);
 }
 
-/// SAVE AS for an SWM-only session: write the .swm to the picked path
-/// and adopt it as the session's file.
+/// What the cockpit's SWM button MEANS in this session shape. One
+/// intent — "get the SID half out as a .swm" — reached two ways,
+/// because the either/or rule says SID notes live in exactly one home:
+/// a duet BUILDS the module from its SD columns, while a co-play or
+/// SWM-only session already HAS one and just needs it written.
+const SwmVerb = enum { export_sd, save_swm, none };
+
+fn swmVerb(sess: *const Session) SwmVerb {
+    if (sess.module != null and sess.sid_chan_count > 0) return .export_sd;
+    if (sess.sw_module != null) return .save_swm;
+    return .none;
+}
+
+/// SAVE AS for a session whose SID half is a real module: write the
+/// .swm to the picked path and adopt it as the session's file.
 fn applySwmSaveAs(
     allocator: std.mem.Allocator,
     sess: *Session,
@@ -3248,11 +3261,20 @@ fn applySwmSaveAs(
     sess.swm_path = allocator.dupe(u8, path) catch null;
     st.swm_path = sess.swm_path;
     sess.swm_dirty = false;
-    sess.dirty = false;
-    st.dirty = false;
-    st.setStatus(std.fmt.bufPrint(&buf, "SAVED {s}", .{
-        std.fs.path.basename(path),
-    }) catch "SAVED");
+    // A project session's .zon still NAMES the old file while the
+    // session now follows the new one — leave it dirty and say so,
+    // rather than let the two disagree silently.
+    const in_project = sess.module != null or sess.proj_path != null;
+    sess.dirty = in_project;
+    st.dirty = in_project;
+    st.setStatus((if (in_project)
+        std.fmt.bufPrint(&buf, "SAVED {s} - project points here now (save it too)", .{
+            std.fs.path.basename(path),
+        })
+    else
+        std.fmt.bufPrint(&buf, "SAVED {s}", .{
+            std.fs.path.basename(path),
+        })) catch "SAVED");
 }
 
 /// Persist the session's (edited) SWM back to its .swm file.
@@ -3362,21 +3384,32 @@ fn projNav(
                     dlg.openForSave(.project, cfg, def);
                 }
             },
-            .export_swm => {
-                // gate + the reason, the format decision's rule
-                if (sess.module == null or sess.sid_chan_count == 0) {
-                    st.setStatus("EXPORT: this session has no SD columns (SID rig)");
-                } else if (sess.swi_pool.insts.len > swexport.MAX_SW_INSTRUMENTS) {
-                    st.setStatus("EXPORT: pool > 36 instruments - SID-Wizard's cap");
-                } else {
-                    const def = if (sess.proj_path) |pp|
-                        std.fs.path.stem(pp)
-                    else if (sess.module_path) |mp|
-                        std.fs.path.stem(mp)
-                    else
-                        "untitled";
+            .export_swm => switch (swmVerb(sess)) {
+                // no SID half at all — say what would make one
+                .none => st.setStatus("no SID half here: bind SD columns, or load a .swm"),
+                // DUET: the SD columns become a module (the gate that
+                // can still fail, with its reason)
+                .export_sd => {
+                    if (sess.swi_pool.insts.len > swexport.MAX_SW_INSTRUMENTS) {
+                        st.setStatus("EXPORT: pool > 36 instruments - SID-Wizard's cap");
+                    } else {
+                        const def = if (sess.proj_path) |pp|
+                            std.fs.path.stem(pp)
+                        else if (sess.module_path) |mp|
+                            std.fs.path.stem(mp)
+                        else
+                            "untitled";
+                        dlg.openForSave(.swm, cfg, def);
+                    }
+                },
+                // CO-PLAY: the SID half already IS a module — the same
+                // intent is reached by writing it somewhere new (which
+                // is also how you stop editing a file you opened from
+                // a shared/vendored directory)
+                .save_swm => {
+                    const def = if (sess.swm_path) |sp| std.fs.path.stem(sp) else "untitled";
                     dlg.openForSave(.swm, cfg, def);
-                }
+                },
             },
             .open => dlg.openFor(.project, cfg),
             else => {},
@@ -3668,13 +3701,14 @@ fn runTerminal(
                         if (dlg.handleKey(k, &cfg, &st) == .picked) {
                             if (dlg.save_mode) {
                                 if (dlg.ctx == .swm) {
-                                    // .swm save mode is two verbs: with an
-                                    // IT half it is EXPORT SID -> .SWM;
-                                    // an SWM-only session is SAVE AS
-                                    if (sess.module != null)
-                                        applyExportSwm(allocator, sess, &st, dlg.pickedPath())
-                                    else
-                                        applySwmSaveAs(allocator, sess, &st, dlg.pickedPath());
+                                    // .swm save mode serves both SWM verbs
+                                    // (see swmVerb): a duet BUILDS, a
+                                    // co-play/SWM session WRITES its module
+                                    switch (swmVerb(sess)) {
+                                        .export_sd => applyExportSwm(allocator, sess, &st, dlg.pickedPath()),
+                                        .save_swm => applySwmSaveAs(allocator, sess, &st, dlg.pickedPath()),
+                                        .none => {},
+                                    }
                                 } else {
                                     // SAVE picked a target — no graph rebuild
                                     applySave(allocator, sess, &st, dlg.pickedPath());

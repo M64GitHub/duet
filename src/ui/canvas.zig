@@ -41,7 +41,12 @@ pub const TextCanvas = struct {
         self.cells[y * self.w + x] = .{ .ch = ch, .fg = fg, .bg = bg };
     }
 
-    /// ASCII only (movy's putStrXY is byte-wise too); use put() for glyphs.
+    /// ASCII ONLY — byte-wise, like movy's putStrXY. That is the right
+    /// default (names from .it/.swi files are arbitrary DOS-charset
+    /// bytes, not UTF-8), so the rule for OUR strings is: keep them
+    /// ASCII. A '—' or '·' in a literal here renders as several
+    /// garbage cells; use put()/putRepeat() with a u21 codepoint when
+    /// a real glyph is wanted.
     pub fn putStr(self: *TextCanvas, x: usize, y: usize, s: []const u8, fg: Rgb, bg: Rgb) void {
         for (s, 0..) |b, i| self.put(x + i, y, b, fg, bg);
     }

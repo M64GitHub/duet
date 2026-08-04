@@ -38,6 +38,20 @@ pub const FORM_WIDGETS_SWM = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.open), .kind = .button, .row = 0, .col = 3 },
 };
 
+/// The SWM button's label follows the session shape (main.zig's
+/// swmVerb decides the action; these two must agree): a DUET builds a
+/// module out of its SD columns, a CO-PLAY session already has one and
+/// only needs it written somewhere.
+fn swmButtonLabel(st: *const hud.State) []const u8 {
+    var has_rig = false;
+    for (st.sid_voice_chan) |ch| {
+        if (ch != 255) has_rig = true;
+    }
+    if (st.module != null and has_rig) return "EXPORT SID -> .SWM";
+    if (st.swm != null) return "SAVE SWM AS";
+    return "EXPORT SID -> .SWM"; // no SID half: inert, says why on press
+}
+
 fn focusedWid(st: *const hud.State) ?Wid {
     if (st.proj_form.widgets.len == 0) return null;
     return @enumFromInt(st.proj_form.focused().id);
@@ -89,7 +103,9 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     widgets.button(c, VAL_X + 9, 7, "SAVE", fw == .save);
     widgets.button(c, VAL_X + 19, 7, "SAVE AS", fw == .save_as);
     widgets.button(c, VAL_X + 32, 7, "OPEN", fw == .open);
-    widgets.button(c, VAL_X + 42, 7, "EXPORT SID -> .SWM", fw == .export_swm);
+    // the SWM button says what it DOES in this shape: a duet builds a
+    // module from its SD columns, a co-play session already has one
+    widgets.button(c, VAL_X + 42, 7, swmButtonLabel(st), fw == .export_swm);
 
     c.putStr(X, 9, "SPEED", theme.chan_hdr, theme.bg);
     numChip(c, VAL_X, 9, st, .speed, m.speed);
@@ -113,9 +129,9 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         c.putStr(VAL_X, 11, cbuf[0..pos], theme.text, theme.bg);
         line(c, VAL_X + pos + 2, 11, &buf, "= voices 1-{d}, {s}", .{ voices, st.sid_model_name });
     } else if (st.swm != null) {
-        c.putStr(VAL_X, 11, "(SWM owns the chip — co-play)", theme.text_dim, theme.bg);
+        c.putStr(VAL_X, 11, "(SWM owns the chip - co-play)", theme.text_dim, theme.bg);
     } else {
-        c.putStr(VAL_X, 11, "(none — plain IT song)", theme.text_dim, theme.bg);
+        c.putStr(VAL_X, 11, "(none - plain IT song)", theme.text_dim, theme.bg);
     }
 
     c.putRepeat(X, 13, w -| X -| 2, '·', theme.dots, theme.bg);

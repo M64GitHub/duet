@@ -88,7 +88,7 @@ fn footer(c: *TextCanvas, st: *const hud.State) void {
     c.fillRow(c.h - 1, theme.text, theme.header_bg);
     c.putStr(1, c.h - 1, st.keyHint(), theme.text, theme.header_bg);
     const tw = hud.drawTimeChip(c, st);
-    const tag = "[song: order list — editing lands with the M8 editor]";
+    const tag = "[song: order list - editing not here yet]";
     if (tag.len + 1 + tw < c.w)
         c.putStr(c.w - tag.len - 1 - tw, c.h - 1, tag, theme.text_dim, theme.header_bg);
 }

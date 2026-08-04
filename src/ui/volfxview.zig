@@ -47,7 +47,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         c.putStr(x, y, line, if (muted) theme.text_dim else if (sid) theme.sid_hdr else theme.text, theme.bg);
     }
 
-    c.putStr(3, h - 4, "v0 placeholder — the real VOLUME/FX screen is yours to spec", theme.text_dim, theme.bg);
+    c.putStr(3, h - 4, "v0 placeholder - the real VOLUME/FX screen is yours to spec", theme.text_dim, theme.bg);
     footer(c, st);
 }
 

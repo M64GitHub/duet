@@ -528,7 +528,13 @@ pub const FileDialog = struct {
 
         var tbuf: [96]u8 = undefined;
         const title = if (self.save_mode)
-            " SAVE PROJECT: name.zon + name.it "
+            // save mode's target follows the context (saveEnter picks
+            // the same extension): the SWM verbs write one file, a
+            // project writes its .zon + the .it sibling
+            (if (self.ctx == .swm)
+                " SAVE SWM: name.swm "
+            else
+                " SAVE PROJECT: name.zon + name.it ")
         else
             std.fmt.bufPrint(&tbuf, " OPEN: {s} ", .{switch (self.ctx) {
                 .any => "FILE (.zon .it .swm .swi .wav)",
