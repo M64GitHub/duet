@@ -1192,7 +1192,7 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\  --viz <m>            visualizer mode, implies --page viz:
         \\                       vu|spectrum|duo|scope|copper|plasma
         \\  --bars <s>           VU/SPECTRUM bar style: normal|scanlines|gap
-        \\  --keys <file.zon>    keymap overlay (default: SID-Wizard layout; also
+        \\  --keys <file.zon>    keymap overlay (default: the Impulse layout; also
         \\                       auto-loads ~/.config/duetracker/keys.zon; F12 reloads)
         \\  --sid-channels <a[,b[,c]]>
         \\                       hybrid mode: bind 1-based pattern channels to SID

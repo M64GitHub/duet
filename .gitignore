@@ -2,5 +2,8 @@ zig-out/
 .zig-cache/
 .DS_Store
 *.png
+# assets/duet.png is a BUILD INPUT (the embedded logo mask) and the
+# README screenshots ship with the docs — stray renders stay ignored.
+!assets/*.png
 *.wav
 .oracle-build/
