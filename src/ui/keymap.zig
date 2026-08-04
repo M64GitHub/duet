@@ -43,6 +43,7 @@ pub const Action = enum {
     octave_up,
     ins_prev, // select previous jam/entry instrument (IT: ; or <)
     ins_next, // select next jam/entry instrument (IT: ' or >)
+    jam_toggle, // pattern page: EDIT <-> JAM (the SW-flavored deviation)
     jam_all_off, // panic: release all jam voices
     reload_keys, // re-read the key layout file
     open_file, // file dialog (.zon/.it/.swm/.swi/.wav)
@@ -195,6 +196,10 @@ const DEFAULT_BINDINGS = [_]struct { Action, []const u8 }{
     // unshifted (kitty-safe) twins of </>, and piano gap keys
     .{ .ins_prev, ";,<" },
     .{ .ins_next, "',>" },
+    // the one deliberate IT deviation (m64): SPACE toggles EDIT/JAM
+    // on the pattern page (IT's SPACE = write-mask; our mask spirit
+    // lives in SHIFT+arrows' last-note insert)
+    .{ .jam_toggle, "space" },
     .{ .jam_all_off, "enter" },
     .{ .reload_keys, "f12" },
     // 'o' is a jam piano key on the instruments screen (piano wins
@@ -233,13 +238,14 @@ pub fn describe(a: Action) []const u8 {
         .quit => "quit",
         .grid_cycle => "grid IT>UNITY>POLY>SWM",
         .follow_toggle => "follow on/off",
-        .pulse_toggle => "FUL>HAL>CHR>LIN>PAP>CLP>OFF",
+        .pulse_toggle => "grid pulse (7 looks)",
         .pattern_next => "next pattern",
         .pattern_prev => "prev pattern",
         .octave_down => "octave down",
         .octave_up => "octave up",
         .ins_prev => "prev instrument",
         .ins_next => "next instrument",
+        .jam_toggle => "EDIT <-> JAM",
         .jam_all_off => "all notes off",
         .reload_keys => "reload key file",
         .open_file => "open file dialog",
@@ -275,6 +281,7 @@ const Raw = struct {
     octave_up: ?[]const u8 = null,
     ins_prev: ?[]const u8 = null,
     ins_next: ?[]const u8 = null,
+    jam_toggle: ?[]const u8 = null,
     jam_all_off: ?[]const u8 = null,
     reload_keys: ?[]const u8 = null,
     open_file: ?[]const u8 = null,
@@ -348,9 +355,9 @@ test "default layout: Impulse Tracker transport on F5-F8" {
     try std.testing.expectEqual(Action.ins_prev, km.action(.{ .char = '<' }).?);
     try std.testing.expectEqual(Action.ins_next, km.action(.{ .char = '\'' }).?);
     try std.testing.expectEqual(Action.ins_next, km.action(.{ .char = '>' }).?);
-    // SPACE is deliberately unmapped (m64: reserved for the editor's
-    // EDIT/JAM toggle)
-    try std.testing.expectEqual(@as(?Action, null), km.action(.{ .char = ' ' }));
+    // SPACE = the editor's EDIT/JAM toggle (the reserved key, claimed)
+    try std.testing.expectEqual(Action.jam_toggle, km.action(.{ .char = ' ' }).?);
+    try std.testing.expectEqualStrings("SPACE", km.label(.jam_toggle));
     try std.testing.expectEqual(Action.open_instrument, km.action(.{ .char = 'i' }).?);
     try std.testing.expectEqual(Action.open_instrument, km.action(.{ .special = .f11 }).?);
     // F9/F10 = load/save, the IT muscle memory

@@ -9,8 +9,10 @@ const theme = @import("theme.zig");
 const itf = @import("../it/format.zig");
 const swinst = @import("../sid/swinst.zig");
 const swmod = @import("../sid/swmod.zig");
+const swhy = @import("../sid/swhybrid.zig");
 const proj_mod = @import("../project.zig");
 const widgets = @import("widgets.zig");
+const patedit = @import("patedit.zig");
 const TextCanvas = @import("canvas.zig").TextCanvas;
 const Rgb = theme.Rgb;
 
@@ -145,6 +147,16 @@ pub const State = struct {
     chan_scroll: usize = 0, // first visible channel
     cursor_row: usize = 0,
     cursor_chan: usize = 0,
+    // the editor (1f): the cursor's FIELD within the channel (index
+    // into patedit.fields for the channel's kind), EDIT-first mode
+    // (SPACE toggles JAM — m64's SW deviation), the reducer state,
+    // and the per-KIND last-selected rack entries (what note entry
+    // stamps into the ins column; ;/' and the rack feed them)
+    cursor_field: usize = 0,
+    edit_mode: bool = true,
+    ed: patedit.Editor = .{},
+    last_pcm_sel: ?usize = null,
+    last_sid_sel: ?usize = null,
     blink_on: bool = true,
     kitty: bool = false,
     audio_rate: u32 = 0,
@@ -306,6 +318,45 @@ pub const State = struct {
     /// Index of the first SID entry (= count of all IT entries).
     pub fn sidBase(self: *const State) usize {
         return self.itInsCount() + self.itSmpCount();
+    }
+
+    /// Feed the per-KIND last-selection memory from the current rack
+    /// selection (called each frame and after session loads — the
+    /// editor's note entry stamps these, never raw ins_sel, so a SID
+    /// channel always gets an S## and a PCM channel an I##/P##).
+    pub fn noteInsSelection(self: *State) void {
+        if (self.ins_sel >= self.insCount()) return;
+        const base = self.sidBase();
+        if (self.ins_sel >= base) {
+            // W## (SWM bank) entries jam but are no stamp namespace
+            if (self.ins_sel < base + self.sid_pool.len)
+                self.last_sid_sel = self.ins_sel;
+        } else {
+            self.last_pcm_sel = self.ins_sel;
+        }
+    }
+
+    /// The instrument number note entry writes for a channel kind:
+    /// SD = 1-based .swi pool index (SW window $01-$3E), IT = the
+    /// instrument/sample number of the last PCM-kind selection.
+    /// 0 = nothing to stamp.
+    pub fn stampFor(self: *const State, kind: patedit.ColKind) u8 {
+        switch (kind) {
+            .sd => {
+                const idx = self.last_sid_sel orelse return 0;
+                const base = self.sidBase();
+                if (idx < base or idx >= base + self.sid_pool.len) return 0;
+                return @intCast(@min(idx - base + 1, 0x3E));
+            },
+            .it => {
+                const idx = self.last_pcm_sel orelse return 0;
+                const it_ins = self.itInsCount();
+                if (idx < it_ins) return @intCast(@min(idx + 1, 99));
+                if (idx < self.sidBase())
+                    return @intCast(@min(idx - it_ins + 1, 99));
+                return 0;
+            },
+        }
     }
 };
 
@@ -482,7 +533,9 @@ pub fn drawText(c: *TextCanvas, st: *const State) void {
         drawPatternRow(c, st, ROWS_TOP + i, row, vis);
     }
 
-    // footer: key hint from the loaded keymap
+    // footer: key hint left; right side outward-in — the pink JAM flag
+    // (m64: the mode must never be a guess), the state tag, then the
+    // per-kind LAST instruments the editor stamps (;/' feed these)
     c.fillRow(h - 1, theme.text, theme.header_bg);
     const co_play = st.module != null and st.swm != null;
     c.putStr(1, h - 1, st.keyHint(), theme.text, theme.header_bg);
@@ -499,7 +552,44 @@ pub fn drawText(c: *TextCanvas, st: *const State) void {
         "[SID-Wizard playback]"
     else
         "[empty song]";
-    if (tag.len + 1 < w) c.putStr(w - tag.len - 1, h - 1, tag, theme.text_dim, theme.header_bg);
+    var rx = w -| 1;
+    if (!st.edit_mode) {
+        rx -|= 5;
+        c.putStr(rx, h - 1, " JAM ", theme.bg, theme.accent_pink);
+        rx -|= 1;
+    }
+    if (tag.len + 1 < rx) {
+        rx -= tag.len;
+        c.putStr(rx, h - 1, tag, theme.text_dim, theme.header_bg);
+        rx -|= 1;
+    }
+    if (st.module != null and st.grid == .it and rx >= 48) {
+        // "P03 S01" — what note entry writes per column kind; a dim
+        // half has nothing of that kind selected yet
+        var pb: [3]u8 = .{ '-', '-', '-' };
+        var pcol = theme.text_dim;
+        if (st.last_pcm_sel) |idx| {
+            const n = st.stampFor(.it);
+            if (n != 0) {
+                pb[0] = if (idx < st.itInsCount()) 'I' else 'P';
+                pb[1] = '0' + n / 10;
+                pb[2] = '0' + n % 10;
+                pcol = theme.ins_col;
+            }
+        }
+        var sb: [3]u8 = .{ '-', '-', '-' };
+        var scol = theme.text_dim;
+        const sn = st.stampFor(.sd);
+        if (sn != 0) {
+            sb[0] = 'S';
+            sb[1] = '0' + sn / 10;
+            sb[2] = '0' + sn % 10;
+            scol = theme.sid_hdr;
+        }
+        rx -|= 7;
+        c.putStr(rx, h - 1, &pb, pcol, theme.header_bg);
+        c.putStr(rx + 4, h - 1, &sb, scol, theme.header_bg);
+    }
 }
 
 fn drawPatternRow(c: *TextCanvas, st: *const State, y: usize, row: usize, vis: usize) void {
@@ -830,45 +920,22 @@ fn drawCell(
     paintCellBg(c, x, y, if (cur) bg_cur else ctx, ctx);
 
     if (st.module) |m| {
+        var cell = itf.Cell{};
         if (st.pattern_idx < m.patterns.len) {
             const pat = &m.patterns[st.pattern_idx];
-            if (lr < pat.rows and chan < itf.MAX_CHANNELS) {
-                const cell = pat.at(lr, chan);
-                var nb: [3]u8 = undefined;
-                var vb: [3]u8 = undefined;
-                var fb: [3]u8 = undefined;
-                var ib: [2]u8 = undefined;
-                const note: []const u8 =
-                    if (cell.note != 0) itf.noteText(cell.note, &nb) else "";
-                var ins: []const u8 = "";
-                if (cell.ins != 0) {
-                    const v = @min(cell.ins, 99);
-                    ib[0] = '0' + v / 10;
-                    ib[1] = '0' + v % 10;
-                    ins = &ib;
-                }
-                var vol: []const u8 = "";
-                if (cell.volcmd != .none) {
-                    vol = itf.volText(cell.volcmd, cell.volparam, &vb);
-                    if (cell.volcmd == .vol) vb[0] = ' '; // 'v' is the default — digits only
-                }
-                const fx: []const u8 =
-                    if (cell.fx != 0) itf.fxText(cell.fx, cell.fxparam, &fb) else "";
-                const nc = if (cur) theme.cursor_fg else switch (cell.note) {
-                    itf.NOTE_OFF, itf.NOTE_CUT, itf.NOTE_FADE => theme.pink_dim,
-                    else => theme.note_col,
-                };
-                drawPiece(c, x, y, note, 3, nc, bg, cur);
-                drawPiece(c, x + 4, y, ins, 2, if (cur) theme.cursor_fg else theme.ins_col, bg, cur);
-                drawPiece(c, x + 7, y, vol, 3, if (cur) theme.cursor_fg else theme.vol_col, bg, cur);
-                drawPiece(c, x + 11, y, fx, 3, if (cur) theme.cursor_fg else theme.fx_col, bg, cur);
-                return;
-            }
+            if (lr < pat.rows and chan < itf.MAX_CHANNELS) cell = pat.at(lr, chan);
         }
-        drawPiece(c, x, y, "", 3, theme.dots, bg, cur);
-        drawPiece(c, x + 4, y, "", 2, theme.dots, bg, cur);
-        drawPiece(c, x + 7, y, "", 3, theme.dots, bg, cur);
-        drawPiece(c, x + 11, y, "", 3, theme.dots, bg, cur);
+        // the EDIT cursor is FIELD-level on the editable grid (pink =
+        // typing lands here, the cockpit's edit color); JAM mode and
+        // the co-play grids keep the whole-cell ice block
+        const fsel: ?patedit.Field = if (cur and st.edit_mode and st.grid == .it)
+            patedit.fieldAt(if (sid) .sd else .it, st.cursor_field)
+        else
+            null;
+        if (sid)
+            drawSdFace(c, cell, x, y, bg, bg_cur, cur, fsel)
+        else
+            drawItFace(c, cell, x, y, bg, bg_cur, cur, fsel);
         return;
     }
 
@@ -946,6 +1013,135 @@ fn drawPiece(c: *TextCanvas, x: usize, y: usize, s: []const u8, width: usize, fg
     } else {
         c.putRepeat(x, y, width, '·', if (cur) fg else theme.dots, bg);
     }
+}
+
+// ------------------------------------------------- editor cell faces
+
+const Look = struct { fg: Rgb, bg: Rgb };
+
+/// Colors for one field piece: the ACTIVE field under the EDIT cursor
+/// is the pink block (typing lands there — the cockpit's edit color),
+/// the rest of the cursor cell keeps the ice block, plain cells keep
+/// their column hues.
+fn pieceLook(active: bool, cur: bool, base: Rgb, bg: Rgb, bg_cur: Rgb) Look {
+    if (active) return .{ .fg = theme.bg, .bg = theme.accent_pink };
+    if (cur) return .{ .fg = theme.cursor_fg, .bg = bg_cur };
+    return .{ .fg = base, .bg = bg };
+}
+
+fn isF(fsel: ?patedit.Field, f: patedit.Field) bool {
+    return if (fsel) |s| s == f else false;
+}
+
+/// IT channel cell: NOTE(3) INS(2) VOL(3) FX(1+2). The fx piece splits
+/// into letter + param under the cursor — they are separate fields.
+fn drawItFace(
+    c: *TextCanvas,
+    cell: itf.Cell,
+    x: usize,
+    y: usize,
+    bg: Rgb,
+    bg_cur: Rgb,
+    cur: bool,
+    fsel: ?patedit.Field,
+) void {
+    var nb: [3]u8 = undefined;
+    var vb: [3]u8 = undefined;
+    var fb: [3]u8 = undefined;
+    var ib: [2]u8 = undefined;
+    const note: []const u8 =
+        if (cell.note != 0) itf.noteText(cell.note, &nb) else "";
+    var ins: []const u8 = "";
+    if (cell.ins != 0) {
+        const v = @min(cell.ins, 99);
+        ib[0] = '0' + v / 10;
+        ib[1] = '0' + v % 10;
+        ins = &ib;
+    }
+    var vol: []const u8 = "";
+    if (cell.volcmd != .none) {
+        vol = itf.volText(cell.volcmd, cell.volparam, &vb);
+        if (cell.volcmd == .vol) vb[0] = ' '; // 'v' is the default — digits only
+    }
+    const fx: []const u8 =
+        if (cell.fx != 0) itf.fxText(cell.fx, cell.fxparam, &fb) else "";
+    const nbase = switch (cell.note) {
+        itf.NOTE_OFF, itf.NOTE_CUT, itf.NOTE_FADE => theme.pink_dim,
+        else => theme.note_col,
+    };
+    const ln = pieceLook(isF(fsel, .note), cur, nbase, bg, bg_cur);
+    drawPiece(c, x, y, note, 3, ln.fg, ln.bg, isF(fsel, .note) or cur);
+    const li = pieceLook(isF(fsel, .ins), cur, theme.ins_col, bg, bg_cur);
+    drawPiece(c, x + 4, y, ins, 2, li.fg, li.bg, isF(fsel, .ins) or cur);
+    const lv = pieceLook(isF(fsel, .vol), cur, theme.vol_col, bg, bg_cur);
+    drawPiece(c, x + 7, y, vol, 3, lv.fg, lv.bg, isF(fsel, .vol) or cur);
+    if (isF(fsel, .fx) or isF(fsel, .param)) {
+        const lf = pieceLook(isF(fsel, .fx), cur, theme.fx_col, bg, bg_cur);
+        drawPiece(c, x + 11, y, if (fx.len > 0) fx[0..1] else "", 1, lf.fg, lf.bg, true);
+        const lp = pieceLook(isF(fsel, .param), cur, theme.fx_col, bg, bg_cur);
+        drawPiece(c, x + 12, y, if (fx.len > 0) fx[1..3] else "", 2, lp.fg, lp.bg, true);
+    } else {
+        const lf = pieceLook(false, cur, theme.fx_col, bg, bg_cur);
+        drawPiece(c, x + 11, y, fx, 3, lf.fg, lf.bg, cur);
+    }
+}
+
+/// SD column cell: the SID-Wizard face (m64: "display it like an
+/// imported SWM") — NOTE(3) INS(2 hex) FX(2) VAL(2), decoded from the
+/// SW-in-IT dialect. SW note names ride the same sw = it - 12 mapping
+/// the audio path uses; ===/^^^/~~~ markers keep the IT glyphs.
+fn drawSdFace(
+    c: *TextCanvas,
+    cell: itf.Cell,
+    x: usize,
+    y: usize,
+    bg: Rgb,
+    bg_cur: Rgb,
+    cur: bool,
+    fsel: ?patedit.Field,
+) void {
+    var nb: [3]u8 = undefined;
+    var ib: [2]u8 = undefined;
+    var fb: [2]u8 = undefined;
+    var vb: [2]u8 = undefined;
+    const note: []const u8 = switch (cell.note) {
+        0 => "",
+        1...120 => swmod.noteText(swhy.mapNote(cell.note), &nb),
+        else => itf.noteText(cell.note, &nb),
+    };
+    var ins: []const u8 = "";
+    var ins_base = theme.ins_col;
+    if (cell.ins != 0) {
+        if (cell.ins == 0x3F) {
+            ins = "L="; // legato, SW's own glyph
+            ins_base = theme.accent_pink;
+        } else {
+            ins = std.fmt.bufPrint(&ib, "{X:0>2}", .{cell.ins}) catch "";
+            if (cell.ins >= 0x40) ins_base = theme.fx_col; // ins small-FX
+        }
+    }
+    var fxs: []const u8 = "";
+    var vals: []const u8 = "";
+    switch (patedit.decodeSdFx(cell)) {
+        .none => {},
+        .big => |b| {
+            fxs = std.fmt.bufPrint(&fb, "{X:0>2}", .{b.fx}) catch "";
+            vals = std.fmt.bufPrint(&vb, "{X:0>2}", .{b.val}) catch "";
+        },
+        .small => |s| fxs = std.fmt.bufPrint(&fb, "{X:0>2}", .{s}) catch "",
+    }
+    const nbase = switch (cell.note) {
+        itf.NOTE_OFF, itf.NOTE_CUT, itf.NOTE_FADE => theme.pink_dim,
+        else => theme.note_col,
+    };
+    const ln = pieceLook(isF(fsel, .note), cur, nbase, bg, bg_cur);
+    drawPiece(c, x, y, note, 3, ln.fg, ln.bg, isF(fsel, .note) or cur);
+    const li = pieceLook(isF(fsel, .ins), cur, ins_base, bg, bg_cur);
+    drawPiece(c, x + 4, y, ins, 2, li.fg, li.bg, isF(fsel, .ins) or cur);
+    const lf = pieceLook(isF(fsel, .fx), cur, theme.fx_col, bg, bg_cur);
+    drawPiece(c, x + 7, y, fxs, 2, lf.fg, lf.bg, isF(fsel, .fx) or cur);
+    const lp = pieceLook(isF(fsel, .param), cur, theme.fx_col, bg, bg_cur);
+    drawPiece(c, x + 9, y, vals, 2, lp.fg, lp.bg, isF(fsel, .param) or cur);
 }
 
 // ----------------------------------------------------------------- pixels

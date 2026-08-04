@@ -48,6 +48,7 @@ const keymap = @import("ui/keymap.zig");
 const configm = @import("config.zig");
 const filedialog = @import("ui/filedialog.zig");
 const widgets = @import("ui/widgets.zig");
+const patedit = @import("ui/patedit.zig");
 
 const MIN_COLS: usize = 80;
 const MIN_ROWS: usize = 24;
@@ -1337,6 +1338,7 @@ fn runDumpScreen(
     st.sid_files = swi_pool.names;
     st.ins_sel = st.sidBase(); // land on the first SID instrument
     if (st.ins_sel >= st.insCount()) st.ins_sel = 0;
+    st.noteInsSelection(); // seed the LAST chip for headless dumps
     syncPattern(&st);
 
     drawPage(&canvas, &st, km);
@@ -1721,9 +1723,32 @@ fn patternNav(st: *hud.State, k: anytype) bool {
         .Down => {
             if (st.cursor_row + 1 < st.n_rows) st.cursor_row += 1;
         },
-        .Left => st.cursor_chan = if (st.cursor_chan > 0) st.cursor_chan - 1 else 0,
+        // the editable grid walks FIELDS (note > ins > vol > fx > param,
+        // SD columns their own list), crossing channel boundaries; the
+        // co-play grids keep whole-channel steps
+        .Left => {
+            if (st.grid == .it) {
+                const p = patedit.stepField(
+                    .{ .chan = st.cursor_chan, .idx = st.cursor_field },
+                    -1,
+                    st.used_chans,
+                    st.sid_mask,
+                );
+                st.cursor_chan = p.chan;
+                st.cursor_field = p.idx;
+            } else st.cursor_chan = if (st.cursor_chan > 0) st.cursor_chan - 1 else 0;
+        },
         .Right => {
-            if (st.cursor_chan + 1 < st.used_chans) st.cursor_chan += 1;
+            if (st.grid == .it) {
+                const p = patedit.stepField(
+                    .{ .chan = st.cursor_chan, .idx = st.cursor_field },
+                    1,
+                    st.used_chans,
+                    st.sid_mask,
+                );
+                st.cursor_chan = p.chan;
+                st.cursor_field = p.idx;
+            } else if (st.cursor_chan + 1 < st.used_chans) st.cursor_chan += 1;
         },
         .PageUp => st.cursor_row = if (st.cursor_row >= 16) st.cursor_row - 16 else 0,
         .PageDown => st.cursor_row = @min(st.cursor_row + 16, st.n_rows - 1),
@@ -1834,32 +1859,27 @@ fn pageTransitions(
 ) void {
     const new = st.page();
     if (old == new or !sid_ok) return;
-    if (old == .instruments) {
+    // the jam lane lives on BOTH the instruments page and the pattern
+    // page (JAM mode + the editor's note previews)
+    const was_jam = old == .instruments or old == .pattern;
+    const is_jam = new == .instruments or new == .pattern;
+    if (was_jam and !is_jam) {
         rig.jam.pushAllOff();
         if (rig.song == null and rig.getMode() != .hybrid) {
             rig.setMode(.off);
             engine.enabled.store(false, .release);
         }
     }
-    if (new == .instruments) {
+    if (is_jam and !was_jam) {
         rig.jam.reset_request.store(true, .release);
         if (rig.song == null and rig.getMode() != .hybrid) rig.setMode(.jam);
         engine.enabled.store(true, .release);
     }
 }
 
-/// Tracker-piano mapping: two QWERTY rows -> semitones above the base
-/// octave (z-row = base, q-row = base+1, i/9/o/0/p spill into +2).
-fn jamSemitone(ch: u8) ?u8 {
-    return switch (ch) {
-        'z' => 0, 's' => 1, 'x' => 2, 'd' => 3, 'c' => 4, 'v' => 5,
-        'g' => 6, 'b' => 7, 'h' => 8, 'n' => 9, 'j' => 10, 'm' => 11,
-        'q' => 12, '2' => 13, 'w' => 14, '3' => 15, 'e' => 16, 'r' => 17,
-        '5' => 18, 't' => 19, '6' => 20, 'y' => 21, '7' => 22, 'u' => 23,
-        'i' => 24, '9' => 25, 'o' => 26, '0' => 27, 'p' => 28,
-        else => null,
-    };
-}
+/// Tracker-piano mapping — patedit owns the one table (the editor's
+/// note field and the jam paths must agree key for key).
+const jamSemitone = patedit.pianoSemitone;
 
 /// SW note value (1 = C-1) for a jam key at the given base octave.
 fn jamNoteVal(octave: u8, semi: u8) u8 {
@@ -1890,14 +1910,187 @@ fn flashInsSelection(st: *hud.State) void {
     st.setStatus(msg);
 }
 
-/// The selected TAB entry as a PCM jam code: I## = instrument number,
-/// P## = sample number with the raw flag. null = a SID entry.
-fn itJamIns(st: *const hud.State) ?u8 {
-    if (st.ins_sel >= st.sidBase()) return null;
+/// A rack entry as a PCM jam code: I## = instrument number, P## =
+/// sample number with the raw flag. null = a SID entry.
+fn itJamInsAt(st: *const hud.State, idx: usize) ?u8 {
+    if (idx >= st.sidBase()) return null;
     const it_ins = st.itInsCount();
-    if (st.ins_sel < it_ins) return @intCast(st.ins_sel + 1);
-    const smp = st.ins_sel - it_ins + 1;
+    if (idx < it_ins) return @intCast(idx + 1);
+    const smp = idx - it_ins + 1;
     return @as(u8, @intCast(@min(smp, 0x7F))) | pl.JAM_RAW_SAMPLE;
+}
+
+/// The selected TAB entry as a PCM jam code.
+fn itJamIns(st: *const hud.State) ?u8 {
+    return itJamInsAt(st, st.ins_sel);
+}
+
+/// One piano key into the jam engines, playing the SELECTED rack entry
+/// (PCM through the player's lock-free ring, SID through the 50 Hz jam
+/// lane). Shared by the instruments page and the pattern page's JAM
+/// mode; non-kitty terminals get the timed auto-off.
+fn jamPianoOn(
+    st: *hud.State,
+    rig: *swrig.SidRig,
+    player_inst: ?*pl.Player,
+    jam_hold: *[96]u64,
+    kitty: bool,
+    semi: u8,
+) void {
+    const swn = jamNoteVal(st.jam_octave, semi);
+    if (itJamIns(st)) |ins_code| {
+        if (player_inst) |p| {
+            p.jamPush(true, itJamNote(swn), ins_code);
+            if (!kitty) jam_hold[swn] = st.frame_no + 20;
+        }
+    } else if (st.jam_ready) {
+        rig.jam.pushNoteOn(swn, st.ins_sel - st.sidBase());
+        if (!kitty) jam_hold[swn] = st.frame_no + 20;
+    }
+}
+
+/// The editor's audible preview: a written note through the jam path
+/// of the channel's KIND, playing the per-kind LAST instrument (what
+/// the entry just stamped). `hold` = auto-off deadline in frames
+/// (null: the kitty release fan-out gates it off).
+fn previewEntry(
+    st: *hud.State,
+    rig: *swrig.SidRig,
+    player_inst: ?*pl.Player,
+    jam_hold: *[96]u64,
+    kind: patedit.ColKind,
+    it_note: u8,
+    hold: ?u64,
+) void {
+    const swn = swhy.mapNote(it_note); // jam_hold speaks SW note numbers
+    switch (kind) {
+        .sd => {
+            const stamp = st.stampFor(.sd);
+            if (stamp == 0 or !st.jam_ready) return;
+            rig.jam.pushNoteOn(swn, @as(usize, stamp) - 1);
+            if (hold) |hf| jam_hold[swn] = st.frame_no + hf;
+        },
+        .it => {
+            const idx = st.last_pcm_sel orelse return;
+            const code = itJamInsAt(st, idx) orelse return;
+            const p = player_inst orelse return;
+            p.jamPush(true, it_note, code);
+            if (hold) |hf| jam_hold[swn] = st.frame_no + hf;
+        },
+    }
+}
+
+/// Store a reducer Write into the live pattern. Support bytes land
+/// FIRST and the note byte LAST: the audio thread reads pattern memory
+/// live (no locks by design), so a torn cell can only ever be the OLD
+/// note with new support bytes — never a new note missing them.
+fn applyCellWrite(
+    sess: *Session,
+    st: *hud.State,
+    rig: *swrig.SidRig,
+    player_inst: ?*pl.Player,
+    jam_hold: *[96]u64,
+    kind: patedit.ColKind,
+    w: patedit.Write,
+    hold: ?u64,
+) void {
+    const m = sess.module orelse return;
+    const pat = &m.patterns[st.pattern_idx];
+    const cp = &pat.cells[st.cursor_row * itf.MAX_CHANNELS + st.cursor_chan];
+    cp.ins = w.cell.ins;
+    cp.volcmd = w.cell.volcmd;
+    cp.volparam = w.cell.volparam;
+    cp.fx = w.cell.fx;
+    cp.fxparam = w.cell.fxparam;
+    cp.note = w.cell.note;
+    sess.dirty = true;
+    st.dirty = true;
+    if (w.advance > 0) {
+        const last: usize = if (pat.rows > 0) pat.rows - 1 else 0;
+        st.cursor_row = @min(st.cursor_row + w.advance, last);
+    }
+    if (w.preview) |n|
+        previewEntry(st, rig, player_inst, jam_hold, kind, n, hold);
+}
+
+/// EDIT mode: one printable char through the field router. True when
+/// the field consumed it (alphabet capture); false falls through to
+/// the hotkeys.
+fn patternEditChar(
+    st: *hud.State,
+    sess: *Session,
+    rig: *swrig.SidRig,
+    player_inst: ?*pl.Player,
+    jam_hold: *[96]u64,
+    kitty: bool,
+    ch: u8,
+) bool {
+    if (st.grid != .it) return false; // co-play grids stay read-only
+    const m = sess.module orelse return false;
+    if (st.pattern_idx >= m.patterns.len) return false;
+    const pat = &m.patterns[st.pattern_idx];
+    if (st.cursor_row >= pat.rows or st.cursor_chan >= itf.MAX_CHANNELS)
+        return false;
+    const kind = patedit.kindOf(st.cursor_chan, st.sid_mask);
+    const field = patedit.fieldAt(kind, st.cursor_field);
+    const cell = pat.at(st.cursor_row, st.cursor_chan);
+    const stamp = st.stampFor(kind);
+    switch (patedit.key(&st.ed, kind, field, cell, ch, st.jam_octave, stamp)) {
+        .pass => return false,
+        .write => |w| {
+            applyCellWrite(sess, st, rig, player_inst, jam_hold, kind, w, if (kitty) null else 20);
+            return true;
+        },
+    }
+}
+
+/// Would this char type into the field under the cursor? (Dry probe
+/// for key-repeat swallowing — must not move editor state.)
+fn patternCharCaptured(st: *const hud.State, sess: *const Session, ch: u8) bool {
+    if (st.grid != .it) return false;
+    const m = sess.module orelse return false;
+    if (st.pattern_idx >= m.patterns.len) return false;
+    const pat = &m.patterns[st.pattern_idx];
+    if (st.cursor_row >= pat.rows or st.cursor_chan >= itf.MAX_CHANNELS)
+        return false;
+    const kind = patedit.kindOf(st.cursor_chan, st.sid_mask);
+    const field = patedit.fieldAt(kind, st.cursor_field);
+    var ed = st.ed; // scratch: probing must not touch last_note
+    return switch (patedit.key(&ed, kind, field, pat.at(st.cursor_row, st.cursor_chan), ch, st.jam_octave, 0)) {
+        .pass => false,
+        .write => true,
+    };
+}
+
+/// Shift+arrows on the pattern page: LSDJ transpose (EDIT mode, IT
+/// grid) — LT/RT ±1 semitone, UP/DN ±12 octave; an empty cell gets
+/// the last entered note first (m64's rule). Consumes the key.
+fn patternShiftEdit(
+    st: *hud.State,
+    sess: *Session,
+    rig: *swrig.SidRig,
+    player_inst: ?*pl.Player,
+    jam_hold: *[96]u64,
+    k: anytype,
+) bool {
+    const delta: i8 = switch (k.type) {
+        .ShiftLeft => -1,
+        .ShiftRight => 1,
+        .ShiftUp => 12,
+        .ShiftDown => -12,
+        else => return false,
+    };
+    if (!st.edit_mode or st.grid != .it) return false;
+    const m = sess.module orelse return false;
+    if (st.pattern_idx >= m.patterns.len) return false;
+    const pat = &m.patterns[st.pattern_idx];
+    if (st.cursor_row >= pat.rows or st.cursor_chan >= itf.MAX_CHANNELS)
+        return false;
+    const kind = patedit.kindOf(st.cursor_chan, st.sid_mask);
+    const cell = pat.at(st.cursor_row, st.cursor_chan);
+    if (patedit.transpose(&st.ed, cell, delta, st.stampFor(kind))) |w|
+        applyCellWrite(sess, st, rig, player_inst, jam_hold, kind, w, 15);
+    return true;
 }
 
 // ------------------------------------------------------------- session
@@ -2069,6 +2262,13 @@ fn buildGraph(
             }
             engine.enabled.store(true, .release);
         }
+        // the boot page is the pattern editor, and JAM mode lives there
+        // too — a loose-pool session gets its jam lane warm right away
+        // (pageTransitions keeps it in sync on later page moves)
+        if (rig.getMode() == .off and rig.jam.pool.len > 0) {
+            rig.setMode(.jam);
+            engine.enabled.store(true, .release);
+        }
         engine.frame_ctx = rig;
         engine.frame_fn = swrig.SidRig.frameFn;
         // hybrid/co-play: the player renders the engine inside its spans
@@ -2141,6 +2341,11 @@ fn syncStateContent(
     st.pattern_idx = 0;
     st.cursor_row = 0;
     st.cursor_chan = 0;
+    st.cursor_field = 0;
+    st.edit_mode = true; // EDIT-first (m64)
+    st.ed = .{};
+    st.last_pcm_sel = null; // rack indices die with the old rack
+    st.last_sid_sel = null;
     st.chan_scroll = 0;
     st.sel_order = 0;
     st.swm_ptns = @splat(0);
@@ -2156,6 +2361,7 @@ fn syncStateContent(
     st.ins_sel = st.sidBase();
     if (st.ins_sel >= st.insCount()) st.ins_sel = 0;
     st.ins_scroll = 0;
+    st.noteInsSelection(); // seed the per-kind LAST memory (dumps too)
     syncPattern(st);
 }
 
@@ -2935,8 +3141,11 @@ fn runTerminal(
                 .key => |k| {
                     if (k.event == .Release) {
                         // jam gate-off on key release (kitty protocol) —
-                        // fan out to both engines (no-op on the idle one)
-                        if (st.page() == .instruments and k.type == .Char and k.sequence.len > 0) {
+                        // fan out to both engines (no-op on the idle one);
+                        // the pattern page jams too (JAM mode + edit previews)
+                        if ((st.page() == .instruments or st.page() == .pattern) and
+                            k.type == .Char and k.sequence.len > 0)
+                        {
                             if (jamSemitone(std.ascii.toLower(k.sequence[0]))) |semi| {
                                 const swn = jamNoteVal(st.jam_octave, semi);
                                 rig.jam.pushNoteOff(swn);
@@ -3073,18 +3282,35 @@ fn runTerminal(
                     {
                         if (k.event != .Press) continue; // Repeat = held note
                         const semi = jamSemitone(std.ascii.toLower(k.sequence[0])).?;
-                        const swn = jamNoteVal(st.jam_octave, semi);
-                        if (itJamIns(&st)) |ins_code| {
-                            // I##/P## entry -> PCM jam on background voices
-                            if (player_inst) |p| {
-                                p.jamPush(true, itJamNote(swn), ins_code);
-                                if (!kitty) jam_hold[swn] = st.frame_no + 20;
-                            }
-                        } else if (st.jam_ready) {
-                            rig.jam.pushNoteOn(swn, st.ins_sel - st.sidBase());
-                            if (!kitty) jam_hold[swn] = st.frame_no + 20;
-                        }
+                        jamPianoOn(&st, rig, player_inst, &jam_hold, kitty, semi);
                         continue;
+                    }
+                    // pattern page (the editor, m64's session-11 model):
+                    // EDIT routes printable chars through the field
+                    // router — each field consumes exactly its own input
+                    // alphabet and everything else stays a hotkey; JAM
+                    // mode jams the piano rows like the instruments
+                    // page. SPACE toggles (keymap: jam_toggle).
+                    if (st.page() == .pattern and k.type == .Char and
+                        k.sequence.len == 1)
+                    {
+                        const ch = k.sequence[0];
+                        if (st.edit_mode) {
+                            if (k.event != .Press) {
+                                // held keys repeat: swallow what would
+                                // type, let the rest fall through (the
+                                // command path blocks repeats itself)
+                                if (patternCharCaptured(&st, sess, ch)) continue;
+                            } else if (patternEditChar(&st, sess, rig, player_inst, &jam_hold, kitty, ch)) {
+                                continue;
+                            }
+                        } else if (st.ins_sel < st.insCount()) {
+                            if (jamSemitone(std.ascii.toLower(ch))) |semi| {
+                                if (k.event != .Press) continue; // held note
+                                jamPianoOn(&st, rig, player_inst, &jam_hold, kitty, semi);
+                                continue;
+                            }
+                        }
                     }
                     // plain cursor keys auto-repeat where they move a
                     // cursor: kitty-protocol terminals report held keys
@@ -3103,7 +3329,8 @@ fn runTerminal(
                     if (k.event != .Press and !cursor_repeat) continue;
                     // screen-local structural keys, then configurable actions
                     const consumed = switch (st.page()) {
-                        .pattern => patternNav(&st, k),
+                        .pattern => patternShiftEdit(&st, sess, rig, player_inst, &jam_hold, k) or
+                            patternNav(&st, k),
                         .song => songNav(&st, k, sess.module),
                         .instruments => insNav(&st, k, &dlg, &cfg),
                         .visualizer => vizNav(&st, k),
@@ -3237,6 +3464,17 @@ fn runTerminal(
                                 st.follow = false;
                                 syncPattern(&st);
                             },
+                            .jam_toggle => {
+                                if (st.page() == .pattern) {
+                                    st.edit_mode = !st.edit_mode;
+                                    if (st.edit_mode) {
+                                        st.setStatus("EDIT MODE");
+                                    } else {
+                                        rig.jam.reset_request.store(true, .release);
+                                        st.setStatus("JAM MODE - piano plays, SPACE returns");
+                                    }
+                                } else st.setStatus("EDIT/JAM lives on the pattern page");
+                            },
                             .octave_down => st.jam_octave = if (st.jam_octave > 0) st.jam_octave - 1 else 0,
                             .octave_up => st.jam_octave = @min(st.jam_octave + 1, 7),
                             // IT's ;/' — move the jam/entry instrument
@@ -3275,14 +3513,14 @@ fn runTerminal(
             }
         }
 
-        // non-kitty: expire held jam notes (both engines)
-        if (!kitty and st.page() == .instruments) {
-            for (&jam_hold, 0..) |*dl, note| {
-                if (dl.* != 0 and st.frame_no >= dl.*) {
-                    rig.jam.pushNoteOff(@intCast(note));
-                    if (player_inst) |p| p.jamPush(false, itJamNote(@intCast(note)), 0);
-                    dl.* = 0;
-                }
+        // expire held jam notes, both engines (non-kitty holds + the
+        // editor's transpose/entry previews — deadlines only exist
+        // when something set them)
+        for (&jam_hold, 0..) |*dl, note| {
+            if (dl.* != 0 and st.frame_no >= dl.*) {
+                rig.jam.pushNoteOff(@intCast(note));
+                if (player_inst) |p| p.jamPush(false, itJamNote(@intCast(note)), 0);
+                dl.* = 0;
             }
         }
 
@@ -3372,6 +3610,14 @@ fn runTerminal(
         if (st.cursor_chan >= st.used_chans) st.cursor_chan = st.used_chans - 1;
         if (st.cursor_chan < st.chan_scroll) st.chan_scroll = st.cursor_chan;
         if (st.cursor_chan >= st.chan_scroll + cap) st.chan_scroll = st.cursor_chan + 1 - cap;
+
+        // editor: the field index must fit the channel's kind, and the
+        // per-kind LAST instrument memory follows the rack selection
+        st.cursor_field = patedit.clampIdx(
+            st.cursor_field,
+            patedit.kindOf(st.cursor_chan, st.sid_mask),
+        );
+        st.noteInsSelection();
 
         // keep the instrument selection inside its scrolled window
         {

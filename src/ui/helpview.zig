@@ -74,7 +74,7 @@ pub fn draw(c: *TextCanvas, st: *const hud.State, km: *const kb.Keymap) void {
         0 => drawGlobal(c, st, km, lx, rx, lw, rw, top),
         1 => drawProject(c, km, lx, lw, top),
         2 => drawSong(c, lx, top),
-        3 => drawPattern(c, km, lx, lw, top),
+        3 => drawPattern(c, km, lx, lw, rx, top),
         4 => drawInstruments(c, km, lx, lw, top),
         5 => drawVolfx(c, lx, top),
         else => drawViz(c, lx, top),
@@ -150,35 +150,56 @@ fn drawGlobal(
     }
     c.putStr(rx + 12, y, hud.pageTitle(st.page()), theme.sid_hdr, theme.bg);
     y += 5;
-    c.putStr(rx, y, "SPACE is free (the", theme.text_dim, theme.bg);
-    c.putStr(rx, y + 1, "editor's, soon)", theme.text_dim, theme.bg);
+    c.putStr(rx, y, "SPACE = EDIT/JAM on", theme.text_dim, theme.bg);
+    c.putStr(rx, y + 1, "the pattern page", theme.text_dim, theme.bg);
 }
 
-fn drawPattern(c: *TextCanvas, km: *const kb.Keymap, lx: usize, lw: usize, top: usize) void {
+fn drawPattern(c: *TextCanvas, km: *const kb.Keymap, lx: usize, lw: usize, rx: usize, top: usize) void {
     var y = top;
     sec(c, lx, y, "PATTERN");
     y += 1;
-    fixed(c, lx, y, "ARROWS", "move the cursor (PGUP/PGDN/HOME/END too)");
+    fixed(c, lx, y, "ARROWS", "field to field (+PGUP/HOME)");
     y += 2;
     for ([_]kb.Action{ .pattern_next, .pattern_prev, .pattern_length }) |a| {
-        kv(c, lx, y, lw + 20, km, a);
+        kv(c, lx, y, lw, km, a);
         y += 1;
     }
-    c.putStr(lx + 9, y, "(popup: digits, SHIFT+arrows nudge, ENTER)", theme.text_dim, theme.bg);
-    y += 2;
+    y += 1;
     sec(c, lx, y, "VIEW");
     y += 1;
     for ([_]kb.Action{ .grid_cycle, .follow_toggle, .pulse_toggle }) |a| {
-        kv(c, lx, y, lw + 20, km, a);
+        kv(c, lx, y, lw, km, a);
         y += 1;
     }
     y += 1;
     sec(c, lx, y, "JAM INSTRUMENT");
     y += 1;
     for ([_]kb.Action{ .ins_prev, .ins_next }) |a| {
-        kv(c, lx, y, lw + 20, km, a);
+        kv(c, lx, y, lw, km, a);
         y += 1;
     }
+
+    // right column: the editor itself
+    y = top;
+    sec(c, rx, y, "EDIT (the keyboard types)");
+    y += 1;
+    kv(c, rx, y, 30, km, .jam_toggle);
+    y += 1;
+    fixed(c, rx, y, "PIANO", "z/q rows enter notes");
+    y += 1;
+    fixed(c, rx, y, "` 1 .", "note off/cut/clear");
+    y += 1;
+    fixed(c, rx, y, "digits", "type into the field");
+    y += 1;
+    fixed(c, rx, y, "LETTERS", "IT fx; hex on SID");
+    y += 2;
+    sec(c, rx, y, "TRANSPOSE (SHIFT+..)");
+    y += 1;
+    fixed(c, rx, y, "LT/RT", "semitone -/+");
+    y += 1;
+    fixed(c, rx, y, "UP/DN", "octave +/-");
+    y += 1;
+    c.putStr(rx, y + 1, "empty note: last note lands", theme.text_dim, theme.bg);
 }
 
 fn drawSong(c: *TextCanvas, lx: usize, top: usize) void {
