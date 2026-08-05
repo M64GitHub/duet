@@ -1055,7 +1055,7 @@ fn buildKeyHint(st: *hud.State, km: *const keymap.Keymap) void {
     var buf: [112]u8 = undefined;
     const s = std.fmt.bufPrint(
         &buf,
-        "{s} play  {s} cont  {s} pattern  {s} stop  {s} help  {s}/^ARROWS screens",
+        "{s} play  {s} cont  {s} pattern  {s} stop  {s} help  {s} pat/ins  ^UP/DN",
         .{
             km.label(.play_start), km.label(.play_resume),
             km.label(.play_pattern), km.label(.stop),
@@ -2218,11 +2218,10 @@ fn patternNav(st: *hud.State, k: anytype) bool {
         .Right => patternStep(st, 1, if (st.edit_mode) null else 1),
         // Ctrl+Left/Right HOP CHANNELS here — the stride is the
         // project's H-HOP (1 by default; 2 or 3 step a duet's pairs or
-        // a whole chip at a time). This page is the map's CENTRE cell,
-        // so those two keys used to reach SONG and INSTRUMENTS: that is
-        // the whole price, and SHIFT+TAB/TAB (screen_prev/screen_next)
-        // put both neighbours back one press away. The map keeps
-        // left/right everywhere else, and Ctrl+Up/Down still work here.
+        // a whole chip at a time). Since session 20 the screen list is
+        // strictly vertical, so these two keys are not taken from
+        // anything: sideways is what a GRID means, and this is the one
+        // page that has one.
         .CtrlLeft => patternStep(st, -1, st.chan_hop),
         .CtrlRight => patternStep(st, 1, st.chan_hop),
         .PageUp => st.cursor_row = if (st.cursor_row >= 16) st.cursor_row - 16 else 0,
@@ -5946,28 +5945,27 @@ fn runTerminal(
                                 play_t_anchor = audio.state.frames.load(.monotonic);
                                 transportRewind(rig, player_inst, sw_player);
                             },
+                            // TAB = the NOTES, SHIFT+TAB = the SOUNDS —
+                            // and standing on either one, both flip to
+                            // the other. Two keys for the one pair of
+                            // screens you live in; the list is for
+                            // going somewhere else.
                             .screen_next, .screen_prev => {
                                 const old = st.page();
-                                const n = hud.TAB_ORDER.len;
-                                const idx = std.mem.indexOfScalar(hud.Page, &hud.TAB_ORDER, old) orelse 0;
-                                const d: usize = if (act == .screen_next) 1 else n - 1;
-                                st.setPage(hud.TAB_ORDER[(idx + d) % n]);
+                                st.toggleWork(if (act == .screen_next) .pattern else .instruments);
                                 pageTransitions(&st, rig, engine, sid_ok, old);
                             },
+                            // the screen LIST, walked vertically and only
+                            // vertically (session 20). screen_left/right
+                            // are unbound by default now — nothing moves
+                            // sideways — but a keymap may still bind them,
+                            // and then they mean the same as up/down.
                             .screen_up, .screen_down, .screen_left, .screen_right => {
                                 const old = st.page();
-                                _ = st.moveMap(
-                                    switch (act) {
-                                        .screen_left => -1,
-                                        .screen_right => 1,
-                                        else => 0,
-                                    },
-                                    switch (act) {
-                                        .screen_up => -1,
-                                        .screen_down => 1,
-                                        else => 0,
-                                    },
-                                );
+                                _ = st.moveScreen(switch (act) {
+                                    .screen_up, .screen_left => -1,
+                                    else => 1,
+                                });
                                 pageTransitions(&st, rig, engine, sid_ok, old);
                             },
                             .help => {

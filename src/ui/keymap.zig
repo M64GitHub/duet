@@ -27,12 +27,12 @@ pub const Action = enum {
     play_pattern, // loop the displayed pattern
     stop, // pause, position kept
     rewind, // stop + rewind to start
-    screen_next, // TAB: cycle the screen map's canonical cells
-    screen_prev, // SHIFT+TAB: the same cycle backwards
-    screen_up, // LSDJ map cursor
+    screen_next, // TAB: to the PATTERN (standing on it: flip to INS)
+    screen_prev, // SHIFT+TAB: to the INSTRUMENTS (standing on it: flip)
+    screen_up, // the screen LIST, walked vertically
     screen_down,
-    screen_left,
-    screen_right,
+    screen_left, // unbound by default (session 20: nothing moves
+    screen_right, // sideways) — bound, they mean up/down
     help, // toggle the help popup
     quit,
     grid_cycle, // co-play pattern grid: IT > UNITY > POLY > SWM
@@ -232,17 +232,17 @@ const DEFAULT_BINDINGS = [_]struct { Action, []const u8 }{
     .{ .play_resume, "f7" }, // IT: F7 = play from mark/position
     .{ .stop, "f8" }, // IT: F8 = stop
     .{ .rewind, "ctrl+r" },
+    // THE PAIR (m64, session 20): TAB goes to the NOTES, SHIFT+TAB to
+    // the SOUNDS, and from either one they flip. Everything else is
+    // the vertical list on Ctrl+Up/Down — nothing moves sideways, so
+    // Ctrl+Left/Right belong to the pattern grid's channel hop on the
+    // one page that has columns, and to nothing at all elsewhere.
     .{ .screen_next, "tab" },
-    // Shift+TAB was dead until session 19, and the pattern page needed
-    // it: Ctrl+Left/Right hop CHANNELS there (m64's grid navigation),
-    // which is the one cell of the map whose left/right neighbours —
-    // SONG and INSTRUMENTS — that used to reach. TAB/SHIFT+TAB puts
-    // both back one press away, and the map keeps left/right elsewhere.
     .{ .screen_prev, "shift+tab" },
     .{ .screen_up, "ctrl+up" },
     .{ .screen_down, "ctrl+down" },
-    .{ .screen_left, "ctrl+left" },
-    .{ .screen_right, "ctrl+right" },
+    .{ .screen_left, "none" },
+    .{ .screen_right, "none" },
     // kitty reports '?' as its base key '/'; F1 = IT's help key,
     // freed by the transport's move to F5-F8
     .{ .help, "?,/,f1" },
@@ -305,12 +305,12 @@ pub fn describe(a: Action) []const u8 {
         .play_pattern => "play pattern (loops)",
         .stop => "stop (position kept)",
         .rewind => "stop + rewind",
-        .screen_next => "next screen",
-        .screen_prev => "previous screen",
-        .screen_up => "screen map up",
-        .screen_down => "screen map down",
-        .screen_left => "screen map left",
-        .screen_right => "screen map right",
+        .screen_next => "PATTERN / flip",
+        .screen_prev => "INSTRUMENTS/flip",
+        .screen_up => "screen list up",
+        .screen_down => "screen list down",
+        .screen_left => "screen list up (alias)",
+        .screen_right => "screen list down (alias)",
         .help => "this help",
         .quit => "quit",
         .grid_cycle => "grid IT>UNITY>POLY>SWM",
@@ -429,6 +429,15 @@ test "default layout: Impulse Tracker transport on F5-F8" {
     try std.testing.expectEqual(Action.play_resume, km.action(.{ .special = .f7 }).?);
     try std.testing.expectEqual(Action.stop, km.action(.{ .special = .f8 }).?);
     try std.testing.expectEqual(Action.screen_up, km.action(.{ .special = .ctrl_up }).?);
+    // the screen list is walked VERTICALLY and only vertically
+    // (session 20): ctrl+left/right belong to the pattern grid's
+    // channel hop, so the default layout leaves them free
+    try std.testing.expectEqual(Action.screen_down, km.action(.{ .special = .ctrl_down }).?);
+    try std.testing.expectEqual(@as(?Action, null), km.action(.{ .special = .ctrl_left }));
+    try std.testing.expectEqual(@as(?Action, null), km.action(.{ .special = .ctrl_right }));
+    // TAB/SHIFT+TAB are the two shortcuts into the work rung
+    try std.testing.expectEqual(Action.screen_next, km.action(.{ .special = .tab }).?);
+    try std.testing.expectEqual(Action.screen_prev, km.action(.{ .special = .shift_tab }).?);
     // F1 = IT's help key, plus the ?// pair (kitty base-key story)
     try std.testing.expectEqual(Action.help, km.action(.{ .special = .f1 }).?);
     try std.testing.expectEqual(Action.help, km.action(.{ .char = '?' }).?);

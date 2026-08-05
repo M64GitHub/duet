@@ -16,51 +16,19 @@ const widgets = @import("widgets.zig");
 const patedit = @import("patedit.zig");
 const swiedit = @import("swiedit.zig");
 const smpedit = @import("smpedit.zig");
+const screens = @import("screens.zig");
 const TextCanvas = @import("canvas.zig").TextCanvas;
 const Rgb = theme.Rgb;
 
-pub const Page = enum { project, song, pattern, instruments, volfx, visualizer };
+/// THE SCREEN LIST lives in screens.zig — a movy-free reducer with its
+/// own tests (the navigation model is rules, not drawing). These are the
+/// names the rest of the UI has always used.
+pub const Page = screens.Page;
+pub const SCREEN_ROWS = screens.ROWS;
+pub const WORK_ROW = screens.WORK_ROW;
+pub const canonicalCell = screens.cellOf;
 
-/// The LSDJ-style screen map (m64's spec): every cell is a screen, the
-/// wide screens span their row, and Ctrl+arrows move a virtual cursor
-/// over the map (stopping at the edges). TAB cycles the canonical
-/// cells. The pattern screen is the home cell.
-///
-///     P P P      P project   S song   p pattern
-///     S p I      I instruments   V volume & fx
-///     V V V      Z visualizer (the eye-candy floor)
-///     Z Z Z
-pub const SCREEN_MAP = [4][3]Page{
-    .{ .project, .project, .project },
-    .{ .song, .pattern, .instruments },
-    .{ .volfx, .volfx, .volfx },
-    .{ .visualizer, .visualizer, .visualizer },
-};
-
-/// The cell TAB/setPage land on for each screen.
-pub fn canonicalCell(p: Page) [2]usize {
-    return switch (p) {
-        .project => .{ 1, 0 },
-        .song => .{ 0, 1 },
-        .pattern => .{ 1, 1 },
-        .instruments => .{ 2, 1 },
-        .volfx => .{ 1, 2 },
-        .visualizer => .{ 1, 3 },
-    };
-}
-
-pub const TAB_ORDER = [_]Page{ .project, .song, .pattern, .instruments, .volfx, .visualizer };
-
-pub fn pageTitle(p: Page) []const u8 {
-    return switch (p) {
-        .project => "PROJECT",
-        .song => "SONG",
-        .pattern => "PATTERN",
-        .instruments => "INSTRUMENTS",
-        .volfx => "VOLUME/FX",
-        .visualizer => "VISUALIZER",
-    };
-}
+pub const pageTitle = screens.title;
 
 /// Pattern-grid glow pulse mode ('g' cycles): FULL = the beat thump
 /// spans every column (the IT clock crossing SW tracks, same language
@@ -252,10 +220,9 @@ pub const State = struct {
     live_tempo: usize = 125, // stopped, the header shows module defaults
     play_secs: usize = 0, // transport clock for the pink footer time
     swm_subtune: usize = 0, // playing subtune (track 0; seq jumps move it)
-    // screen map (LSDJ-style): virtual cursor over SCREEN_MAP; the
-    // shown page derives from it. Home cell = pattern (1,1).
-    map_x: usize = 1,
-    map_y: usize = 1,
+    /// THE SCREEN LIST cursor: the rung, plus the sticky half of the
+    /// work rung. Home = PATTERN. (screens.zig owns the rules.)
+    nav: screens.Cursor = .{},
     help_open: bool = false, // '?' popup over the current screen
     help_page: u8 = 0, // multipage help: 0 = GLOBAL, then one per view
     sel_order: usize = 0, // song screen cursor (order list row)
@@ -346,20 +313,18 @@ pub const State = struct {
     chan_flash_hold: [67]u8 = @splat(0),
 
     pub fn page(self: *const State) Page {
-        return SCREEN_MAP[self.map_y][self.map_x];
+        return self.nav.page();
     }
     pub fn setPage(self: *State, p: Page) void {
-        const cell = canonicalCell(p);
-        self.map_x = cell[0];
-        self.map_y = cell[1];
+        self.nav.setPage(p);
     }
-    /// Move the map cursor; returns the new page (unchanged at edges).
-    pub fn moveMap(self: *State, dx: i8, dy: i8) Page {
-        const nx = @as(i32, @intCast(self.map_x)) + dx;
-        const ny = @as(i32, @intCast(self.map_y)) + dy;
-        if (nx >= 0 and nx < SCREEN_MAP[0].len) self.map_x = @intCast(nx);
-        if (ny >= 0 and ny < SCREEN_MAP.len) self.map_y = @intCast(ny);
-        return self.page();
+    /// Ctrl+Up/Down: walk the rungs (no wrap, sticky half untouched).
+    pub fn moveScreen(self: *State, dy: i8) Page {
+        return self.nav.move(dy);
+    }
+    /// TAB (.pattern) / SHIFT+TAB (.instruments): go there, or flip.
+    pub fn toggleWork(self: *State, want: Page) void {
+        self.nav.toggleWork(want);
     }
     pub fn setKeyHint(self: *State, hint: []const u8) void {
         const n = @min(hint.len, self.key_hint_buf.len);
@@ -368,7 +333,7 @@ pub const State = struct {
     }
     pub fn keyHint(self: *const State) []const u8 {
         if (self.key_hint_len == 0)
-            return "F5 play  F7 cont  F6 pattern  F8 stop  ? help  TAB screens";
+            return "F5 play  F7 cont  F6 pattern  F8 stop  ? help  TAB pat/ins  ^UP/DN";
         return self.key_hint_buf[0..self.key_hint_len];
     }
 

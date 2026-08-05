@@ -163,7 +163,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     else
         std.fmt.bufPrint(
             &obuf,
-            "TAB next page  UP/DN select  RIGHT edit  Z..M Q2W3.. jam (oct {d})  [ ] octave  ESC quit",
+            "TAB pattern  UP/DN select  RIGHT edit  Z..M Q2W3.. jam (oct {d})  [ ] octave  ESC quit",
             .{st.jam_octave},
         ) catch "";
     c.putStr(1, h - 1, foot, theme.text, theme.header_bg);

@@ -21,6 +21,7 @@ test {
     _ = @import("audio/wav.zig"); // the sample-import reader
 }
 test {
+    _ = @import("ui/screens.zig"); // THE SCREEN LIST — rungs + the pair
     _ = @import("ui/widgets.zig"); // the form kit reducer
     _ = @import("ui/patedit.zig"); // the pattern editor reducer
     _ = @import("ui/swiedit.zig"); // the SWI instrument editor reducer

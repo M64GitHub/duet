@@ -124,7 +124,8 @@ fn drawGlobal(
     kv(c, lx, y, lw, km, .quit);
     c.putStr(lx + 9, y + 1, "(and ESC: press twice)", theme.text_dim, theme.bg);
 
-    // right column: screens + the LSDJ map
+    // right column: the SCREEN LIST, drawn as the column it is — you
+    // are looking at the same shape your fingers walk (session 20)
     y = top;
     sec(c, rx, y, "SCREENS");
     y += 1;
@@ -132,34 +133,43 @@ fn drawGlobal(
     y += 1;
     kv(c, rx, y, rw, km, .screen_prev);
     y += 1;
-    fixed(c, rx, y, "^ARROWS", "move on the map");
+    fixed(c, rx, y, "^UP/DN", "up and down this list");
     y += 2;
-    const letters = [4][3]u8{
-        .{ 'P', 'P', 'P' },
-        .{ 'S', 'p', 'I' },
-        .{ 'V', 'V', 'V' },
-        .{ 'Z', 'Z', 'Z' },
-    };
-    for (letters, 0..) |row, my| {
-        for (row, 0..) |ch, mx| {
-            const cur = mx == st.map_x and my == st.map_y;
-            c.put(
-                rx + 4 + mx * 2,
-                y + my,
-                ch,
-                if (cur) theme.cursor_fg else theme.text_dim,
-                if (cur) theme.playhead_bg else theme.bg,
-            );
-        }
-    }
-    c.putStr(rx + 12, y, hud.pageTitle(st.page()), theme.sid_hdr, theme.bg);
-    y += 5;
+    drawScreenList(c, st, rx + 2, y);
+    y += hud.SCREEN_ROWS.len + 1;
     c.putStr(rx, y, "SPACE = EDIT/JAM on", theme.text_dim, theme.bg);
     c.putStr(rx, y + 1, "the pattern page", theme.text_dim, theme.bg);
     y += 3;
     sec(c, rx, y, "IN THE FILE DIALOG");
     c.putStr(rx, y + 1, "SPACE  play the file", theme.text_dim, theme.bg);
     c.putStr(rx, y + 2, "S-UP/DN  octave", theme.text_dim, theme.bg);
+}
+
+/// The screen list, one rung per line, the screen you are on inverted.
+/// The work rung prints BOTH its halves with a bar between them, which
+/// is the whole navigation model in one glyph: everything is a step up
+/// or down, except those two, which are a TAB apart.
+fn drawScreenList(c: *TextCanvas, st: *const hud.State, x: usize, y0: usize) void {
+    for (hud.SCREEN_ROWS, 0..) |rung, ry| {
+        var cx = x;
+        const pair = rung[0] != rung[1];
+        for (rung[0 .. if (pair) @as(usize, 2) else 1], 0..) |p, half| {
+            if (half > 0) {
+                c.put(cx, y0 + ry, 0x2502, theme.sep, theme.bg); // │
+                cx += 2;
+            }
+            const name = hud.pageTitle(p);
+            const cur = p == st.page();
+            c.putStr(
+                cx,
+                y0 + ry,
+                name,
+                if (cur) theme.cursor_fg else theme.text_dim,
+                if (cur) theme.playhead_bg else theme.bg,
+            );
+            cx += name.len + 1;
+        }
+    }
 }
 
 fn drawPattern(c: *TextCanvas, km: *const kb.Keymap, lx: usize, lw: usize, rx: usize, top: usize) void {

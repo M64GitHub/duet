@@ -1,4 +1,4 @@
-//! VISUALIZER — the eye-candy floor of the screen map (the 'Z' row):
+//! VISUALIZER — the eye-candy floor of the screen list (its bottom):
 //! full movy neon-glow pixel visualizations of the LIVE mix, LEFT/RIGHT
 //! switch modes (VU BARS / SPECTRUM / SCOPE / PLASMA).
 //!
