@@ -222,11 +222,16 @@ pub const HybridSid = struct {
             }
         }
 
-        // CNTPLAY guard: no chain until an instrument was ever selected
+        // CNTPLAY guard: no chain until an instrument was ever selected.
+        // Unlike SwPlayer this also covers HRENDER, and deliberately: the
+        // 6502's unguarded entries run over "instrument 0", which is an
+        // artifact of the EXPORTER's pointer table (INSPT[0] == INSPT[1]).
+        // A DUET pool is a list of .swi files with no such slot, so an SD
+        // column that never named an instrument has nothing to run.
         if (self.cur_ins[vi] == 0) return;
         switch (action) {
             .full => v.tickFull(&self.chip, sink, vi),
-            .tables_only => v.tickTablesOnly(&self.chip, sink, vi),
+            .tables_only => v.tickTablesOnly(&self.chip, sink, vi, null),
             .none => {},
         }
     }

@@ -232,7 +232,7 @@ pub const SwVoice = struct {
         var idx: u8 = @truncate(sum);
         if (idx > 203) idx = 203; // clamp (2927-2936)
         if (idx < tbl.EXPTRESHOLD) {
-            self.freqmod_lo = tbl.exptabH(idx);
+            self.freqmod_lo = tbl.exptabH(idx, self.sid_amount);
             self.freqmod_hi = 0;
         } else {
             self.freqmod_lo = tbl.freqLo(idx - tbl.EXPTRESHOLD, self.sid_amount);
@@ -352,7 +352,12 @@ pub const SwVoice = struct {
             const s = @as(u16, self.pkbd_trk) + self.dpitch;
             const c1: u8 = if (s > 0xFF) 1 else 0;
             const yk: u8 = @truncate(s);
-            const sub = @as(i16, tbl.exptabH(yk)) - tbl.exptabHPrev(yk) - (1 - c1);
+            // `lda EXPTABH,y / sbc EXPTABH-1,y` with a FULL byte index:
+            // a pulse row's third column is whatever byte the table walk
+            // landed on, so this reaches past the tables into the player's
+            // code (ramos.swt holds PKBDTRK $FF on a voice with DPITCH 0).
+            const sub = @as(i16, tbl.exptabH(yk, self.sid_amount)) -
+                tbl.exptabHPrev(yk, self.sid_amount) - (1 - c1);
             const c2: u8 = if (sub >= 0) 1 else 0;
             const d: u8 = @bitCast(@as(i8, @truncate(sub)));
             const sum = @as(u16, self.pw_hi) + d + c2;
@@ -485,9 +490,34 @@ pub const SwVoice = struct {
         self.writePitchWave(w, voice);
     }
 
+    /// The instrument the chain runs over for ONE call — the 6502's
+    /// PLAYERZP, which every chain entry recomputes from CURINS and no
+    /// entry keeps. It only ever differs from `self.inst` on a voice that
+    /// has not started a note: HRENDER and MULCNTP index INSPT without
+    /// testing CURINS for zero, and INSPT[0] == INSPT[1], so those two
+    /// entries run over instrument 1 while `self.inst` is still null.
+    /// Scratch on the 6502, so it is put back here too — leaving it would
+    /// hand every OTHER path (small-FX, vibrato-amp FX) an instrument the
+    /// track never selected.
+    inline fn withChain(self: *SwVoice, chain: ?*const ins.SwInstrument) ?*const ins.SwInstrument {
+        const prev = self.inst;
+        if (chain) |c| self.inst = c;
+        return prev;
+    }
+
     /// HR-phase frames with a pending note: only the (old) WF table runs
-    /// (HRENDER -> jmp WFARPTB, 1614-1621).
-    pub fn tickTablesOnly(self: *SwVoice, chip: *SwChip, w: anytype, voice: u8) void {
+    /// (HRENDER -> jmp WFARPTB, 1614-1621). `chain` = PLAYERZP; HRENDER
+    /// reaches WFARPTB WITHOUT the CNTPLAY guard, so a virgin voice runs
+    /// this over instrument 0 (= instrument 1) — see withChain.
+    pub fn tickTablesOnly(
+        self: *SwVoice,
+        chip: *SwChip,
+        w: anytype,
+        voice: u8,
+        chain: ?*const ins.SwInstrument,
+    ) void {
+        const prev = self.withChain(chain);
+        defer self.inst = prev;
         if (self.inst == null) return;
         self.wfArp(chip);
         self.writePitchWave(w, voice);
@@ -495,9 +525,18 @@ pub const SwVoice = struct {
 
     /// Multispeed sub-call (MULCNTP 1292-1327): skipped on a note's first
     /// frame; chain entry chosen by the instrument's arp-speed bits
-    /// (bit7 filter+pulse+wf, bit6 pulse+wf, else wf only).
-    pub fn tickMulti(self: *SwVoice, chip: *SwChip, w: anytype, voice: u8) void {
+    /// (bit7 filter+pulse+wf, bit6 pulse+wf, else wf only). Unguarded
+    /// like HRENDER — `chain` carries CURINS's instrument, zero or not.
+    pub fn tickMulti(
+        self: *SwVoice,
+        chip: *SwChip,
+        w: anytype,
+        voice: u8,
+        chain: ?*const ins.SwInstrument,
+    ) void {
         if (self.arp_scnt & 0x80 != 0) return; // note frame-1 marker
+        const prev = self.withChain(chain);
+        defer self.inst = prev;
         const inst_ = self.inst orelse return;
         const b7 = inst_.byte(ins.OFF_ARP_SPEED);
         if (b7 & 0x80 != 0) {
@@ -629,9 +668,12 @@ pub const SwChip = struct {
         var a: u8 = 0;
         var carry: u8 = 0;
         if (self.ckbd_trk != 0 and self.flt_ctrl < 3) {
-            const s = @as(u16, self.ckbd_trk) + self.voices[self.flt_ctrl].dpitch;
+            const ctrl = &self.voices[self.flt_ctrl];
+            const s = @as(u16, self.ckbd_trk) + ctrl.dpitch;
             carry = if (s > 0xFF) 1 else 0; // index-add carry chains onward
-            a = tbl.exptabH(@truncate(s));
+            // full-byte index again (FLTKBTRK is a filter row's column),
+            // so which image it lands in depends on the chip count
+            a = tbl.exptabH(@truncate(s), ctrl.sid_amount);
         }
         const s2 = @as(u16, a) + self.ctf_hi + carry;
         const s3 = @as(u16, @as(u8, @truncate(s2))) + self.flshift +

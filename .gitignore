@@ -7,3 +7,4 @@ zig-out/
 !assets/*.png
 *.wav
 .oracle-build/
+__pycache__/

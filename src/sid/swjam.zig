@@ -218,7 +218,9 @@ pub const SwJam = struct {
                     p.countdown = @min(hr, 2);
                     p.staccato = v.hardRestartWith(inst_, sink, voice);
                     if (p.staccato) return; // staccato HR frame: rts path
-                    v.tickTablesOnly(&self.chip, sink, voice);
+                    // no chain override: a jam voice only gets here with an
+                    // instrument already playing (the `v.inst != null` arm)
+                    v.tickTablesOnly(&self.chip, sink, voice, null);
                     return;
                 }
                 // no HR (or silent voice): start immediately this frame
@@ -236,7 +238,7 @@ pub const SwJam = struct {
                 return; // tick-2: no tables on the start frame
             }
             // HR phase continues: old note's WF table only
-            if (!p.staccato) v.tickTablesOnly(&self.chip, sink, voice);
+            if (!p.staccato) v.tickTablesOnly(&self.chip, sink, voice, null);
             return;
         }
         v.tickFull(&self.chip, sink, voice);

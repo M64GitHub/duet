@@ -3,7 +3,7 @@
 //! Bytes lifted verbatim from player.asm (WTF license, credit Hermit;
 //! lines 2957-3001). The player overlays several views onto one region:
 //!
-//!   MEM: [11 zero bytes][FREQTBH 96][slope tail 8][FREQTBL 96][SEQ_FX 32]
+//!   MEM: [11 zero bytes][FREQTBH 96][slope tail 8][FREQTBL 96][SEQ_FX 45]
 //!         ^EXPTABH       ^FREQTBH                  ^FREQTBL
 //!
 //! EXPTABH doubles as an exponential curve (equal temperament: index+k
@@ -12,7 +12,17 @@
 //! a table's end — the adjacency above reproduces those reads exactly,
 //! INCLUDING the last stretch, where FREQTBL runs out and the player's
 //! own code begins (see SEQFX; that one varies with the chip count, so
-//! MEM is four images). Reads past all of it return 0.
+//! MEM is four images).
+//!
+//! The image covers EVERY u8 index, because the PW keyboard track can
+//! reach every one of them: SETPWID's `adc DPITCH,x / tay / lda EXPTABH,y
+//! / sbc EXPTABH-1,y` (2381-2387) indexes from EXPTABH with a full byte,
+//! and a pulse row's third column is whatever byte the table walk landed
+//! on. ramos.swt reads index $FF on a voice holding PKBDTRK $FF with
+//! DPITCH 0 — 45 bytes past FREQTBL, not 32 — and the 146-point residue
+//! HANDOFF-NEW 4.1(b) read as "a PW sweep two calls out of phase" was
+//! entirely this: the sweep is in perfect phase (probe-verified against
+//! the export's own PWEEPCNT), the byte under it was zero instead of code.
 //!
 //! Note convention: index 0 is a dummy — C-1 is index 1. A-440 at 58.
 //! Verified: freq(58) = $1D44 -> 439.9 Hz @ 985248 Hz PAL clock.
@@ -68,31 +78,45 @@ const TAIL = [8]u8{ 0xF9, 0xFA, 0xFB, 0xFC, 0xFD, 0xFE, 0xFF, 0xFF };
 /// against all 21 NORMAL exports in the SW tree (13x 1SID, 3x 2SID,
 /// 4x 3SID, 1x 4SID).
 ///
+/// 45 bytes, not 32: that is the rest of the image (FREQTBL_BASE + 96 +
+/// 45 = 256), so every u8 index into MEM is a byte the C64 would really
+/// have read. FREQTBL's own overrun stops at 127 (arp indices are masked
+/// &$7F) but the PW keyboard track indexes EXPTABH with a whole byte —
+/// see the module header. The tail is more of the same routine, and the
+/// same verification holds: constant per chip count across all 21.
+///
 /// The light/extra/bare/demo drivers assemble differently and would need
 /// their own rows — the same "we implement NORMAL" line the scoreboard
 /// already draws. SID-Wizard's EDITOR is different again (its variables
 /// live elsewhere), so a tune that reads here does not sound identical
 /// in the editor and in its own export. Undefined on the C64; we match
 /// the export, because that is what the oracle is.
-const SEQFX: [4][32]u8 = .{
-    .{ 0xc9, 0xa0, 0xb0, 0x06, 0xe9, 0x8f, 0x9d, 0x8f, 0x10, 0x60, 0xc9, 0xb0, 0xb0, 0x06, 0x29, 0x0f, 0x8d, 0xb4, 0x11, 0x60, 0xc9, 0xf0, 0xb0, 0x05, 0xe9, 0xaf, 0x9d, 0x8e, 0x10, 0x60, 0x00, 0x0a },
-    .{ 0xc9, 0xa0, 0xb0, 0x06, 0xe9, 0x8f, 0x9d, 0xa5, 0x10, 0x60, 0xc9, 0xb0, 0xb0, 0x0e, 0x29, 0x0f, 0xe0, 0x15, 0x90, 0x04, 0x8d, 0x30, 0x13, 0x60, 0x8d, 0x2b, 0x13, 0x60, 0xc9, 0xf0, 0xb0, 0x05 },
-    .{ 0xc9, 0xa0, 0xb0, 0x06, 0xe9, 0x8f, 0x9d, 0xa6, 0x10, 0x60, 0xc9, 0xb0, 0xb0, 0x16, 0x29, 0x0f, 0xe0, 0x2a, 0x90, 0x04, 0x8d, 0x5a, 0x14, 0x60, 0xe0, 0x15, 0x90, 0x04, 0x8d, 0x55, 0x14, 0x60 },
-    .{ 0xc9, 0xa0, 0xb0, 0x06, 0xe9, 0x8f, 0x9d, 0xd1, 0x10, 0x60, 0xc9, 0xb0, 0xb0, 0x1e, 0x29, 0x0f, 0xe0, 0x3f, 0x90, 0x04, 0x8d, 0x83, 0x15, 0x60, 0xe0, 0x2a, 0x90, 0x04, 0x8d, 0x7e, 0x15, 0x60 },
+const SEQFX: [4][45]u8 = .{
+    .{ 0xc9, 0xa0, 0xb0, 0x06, 0xe9, 0x8f, 0x9d, 0x8f, 0x10, 0x60, 0xc9, 0xb0, 0xb0, 0x06, 0x29, 0x0f, 0x8d, 0xb4, 0x11, 0x60, 0xc9, 0xf0, 0xb0, 0x05, 0xe9, 0xaf, 0x9d, 0x8e, 0x10, 0x60, 0x00, 0x0a, 0x0e, 0x13, 0x17, 0x1f, 0x2b, 0x00, 0xc9, 0x78, 0x10, 0x09, 0x8d, 0xab, 0x18 },
+    .{ 0xc9, 0xa0, 0xb0, 0x06, 0xe9, 0x8f, 0x9d, 0xa5, 0x10, 0x60, 0xc9, 0xb0, 0xb0, 0x0e, 0x29, 0x0f, 0xe0, 0x15, 0x90, 0x04, 0x8d, 0x30, 0x13, 0x60, 0x8d, 0x2b, 0x13, 0x60, 0xc9, 0xf0, 0xb0, 0x05, 0xe9, 0xaf, 0x9d, 0xa4, 0x10, 0x60, 0x00, 0x0a, 0x0e, 0x13, 0x17, 0x1f, 0x2b },
+    .{ 0xc9, 0xa0, 0xb0, 0x06, 0xe9, 0x8f, 0x9d, 0xa6, 0x10, 0x60, 0xc9, 0xb0, 0xb0, 0x16, 0x29, 0x0f, 0xe0, 0x2a, 0x90, 0x04, 0x8d, 0x5a, 0x14, 0x60, 0xe0, 0x15, 0x90, 0x04, 0x8d, 0x55, 0x14, 0x60, 0x8d, 0x50, 0x14, 0x60, 0xc9, 0xf0, 0xb0, 0x05, 0xe9, 0xaf, 0x9d, 0xa5, 0x10 },
+    .{ 0xc9, 0xa0, 0xb0, 0x06, 0xe9, 0x8f, 0x9d, 0xd1, 0x10, 0x60, 0xc9, 0xb0, 0xb0, 0x1e, 0x29, 0x0f, 0xe0, 0x3f, 0x90, 0x04, 0x8d, 0x83, 0x15, 0x60, 0xe0, 0x2a, 0x90, 0x04, 0x8d, 0x7e, 0x15, 0x60, 0xe0, 0x15, 0x90, 0x04, 0x8d, 0x79, 0x15, 0x60, 0x8d, 0x74, 0x15, 0x60, 0xc9 },
 };
 
-/// The continuous memory image, one per chip count (padded so any u8
-/// index is defined). Only the stretch past FREQTBL differs.
+/// The continuous memory image, one per chip count — every one of the
+/// 256 bytes is the player's, none is padding. Only the stretch past
+/// FREQTBL differs between the images.
 pub const MEM: [4][256]u8 = blk: {
     var all: [4][256]u8 = @splat(@splat(0));
     for (&all, 0..) |*m, chips| {
         @memcpy(m[FREQTBH_BASE .. FREQTBH_BASE + 96], &FREQTBH);
         @memcpy(m[TAIL_BASE .. TAIL_BASE + 8], &TAIL);
         @memcpy(m[FREQTBL_BASE .. FREQTBL_BASE + 96], &FREQTBL);
-        @memcpy(m[FREQTBL_BASE + 96 .. FREQTBL_BASE + 128], &SEQFX[chips]);
+        @memcpy(m[FREQTBL_BASE + 96 ..], &SEQFX[chips]);
     }
     break :blk all;
 };
+
+/// The byte at EXPTABH-1, which PW keyboard tracking reads when the
+/// index wraps to 0 (`sbc EXPTABH-1,y` with Y=0). It is the `rts` that
+/// ends the routine before the table — $60 in all 21 NORMAL exports,
+/// every chip count.
+pub const EXP_PREV = 0x60;
 
 /// Chip count -> MEM row. Anything outside 1..4 reads the 1SID image.
 pub inline fn memOf(sids: u8) *const [256]u8 {
@@ -111,15 +135,17 @@ pub inline fn freqLo(i: u8, sids: u8) u8 {
     return memOf(sids)[FREQTBL_BASE + @as(usize, i)];
 }
 /// EXPTABH[i] (i may be any u8 — wraps of the 8-bit index are the
-/// CALLER's job, exactly like `adc` on the 6502).
-pub inline fn exptabH(i: u8) u8 {
-    return MEM[0][EXPTABH_BASE + @as(usize, i)];
+/// CALLER's job, exactly like `adc` on the 6502). Takes the chip count
+/// for the same reason freqLo does: a high enough index reads the
+/// player's own code, and that code moves with CHN_AMOUNT.
+pub inline fn exptabH(i: u8, sids: u8) u8 {
+    return memOf(sids)[EXPTABH_BASE + @as(usize, i)];
 }
 /// EXPTABH[i-1] used by PW keyboard tracking; i==0 reads the byte
-/// before the table — build-dependent on C64, defined 0 here.
-pub inline fn exptabHPrev(i: u8) u8 {
-    if (i == 0) return 0;
-    return MEM[0][EXPTABH_BASE + @as(usize, i) - 1];
+/// BEFORE the table (see EXP_PREV — an `rts`, not padding).
+pub inline fn exptabHPrev(i: u8, sids: u8) u8 {
+    if (i == 0) return EXP_PREV;
+    return memOf(sids)[EXPTABH_BASE + @as(usize, i) - 1];
 }
 
 const std = @import("std");
@@ -144,8 +170,19 @@ test "octave doubling holds across the table" {
 
 test "EXPTABH view: 11 zeros then FREQTBH" {
     var i: u8 = 0;
-    while (i < 11) : (i += 1) try std.testing.expectEqual(@as(u8, 0), exptabH(i));
-    try std.testing.expectEqual(freqHi(0), exptabH(11));
-    try std.testing.expectEqual(freqHi(95), exptabH(11 + 95));
-    try std.testing.expectEqual(@as(u8, 0xF9), exptabH(EXPTRESHOLD));
+    while (i < 11) : (i += 1) try std.testing.expectEqual(@as(u8, 0), exptabH(i, 1));
+    try std.testing.expectEqual(freqHi(0), exptabH(11, 1));
+    try std.testing.expectEqual(freqHi(95), exptabH(11 + 95, 1));
+    try std.testing.expectEqual(@as(u8, 0xF9), exptabH(EXPTRESHOLD, 1));
+}
+
+test "the image runs to $FF, and the top of it is the chip count's" {
+    // ramos.swt's PW keyboard track reads index $FF/$FE on a 3SID player:
+    // `lda EXPTABH,y / sbc EXPTABH-1,y` = $10 - $A5, which is what its own
+    // export holds there (probe-verified, PWHI $01 -> $6B).
+    try std.testing.expectEqual(@as(u8, 0x10), exptabH(0xFF, 3));
+    try std.testing.expectEqual(@as(u8, 0xA5), exptabHPrev(0xFF, 3));
+    // and it is NOT the 1SID image's byte — the tail moves with CHN_AMOUNT
+    try std.testing.expectEqual(@as(u8, 0x18), exptabH(0xFF, 1));
+    try std.testing.expectEqual(@as(u8, 0x60), exptabHPrev(0, 1)); // the rts
 }

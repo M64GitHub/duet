@@ -120,8 +120,10 @@ int main (int argc, char** argv) {
  if (argc > 4) total_calls = (unsigned)(atoi(argv[4]) * SAMPLERATE / samples_per_call);
 
  g_out = fopen(argv[2], "wb");
- /* +fspeed call-periods: the leading init frame before the first call */
- long long total_samples = (long long)(samples_per_call * (total_calls + fspeed));
+ /* the trace numbers calls the way the C64 makes them (call 1 is the
+  * first), so call 0 is already the idle period cRSID renders between
+  * INIT and the first play call — no extra lead to add here */
+ long long total_samples = (long long)(samples_per_call * total_calls);
  fwrite("RIFF", 1, 4, g_out); wr32(g_out, 36 + (unsigned)(total_samples * 4)); fwrite("WAVE", 1, 4, g_out);
  fwrite("fmt ", 1, 4, g_out); wr32(g_out, 16); wr16(g_out, 1); wr16(g_out, 2);
  wr32(g_out, SAMPLERATE); wr32(g_out, SAMPLERATE * 4); wr16(g_out, 4); wr16(g_out, 16);
@@ -131,13 +133,12 @@ int main (int argc, char** argv) {
  long rec = 0;
  double cycacc = 0.0;
  unsigned int call;
- /* cRSID runs the .sid INIT at sample 0 and the first play call one
-  * full VBLANK FRAME later (= fspeed call-periods) — lead with that
-  * much idle time so regplay's timeline matches sidrender's exactly */
- cycacc += framecycles * fspeed;
- {
-  long n = (long)cycacc; cycacc -= n; run_cycles(n);
- }
+ /* cRSID runs the .sid INIT at sample 0 and the first play call ONE CALL
+  * PERIOD later (FrameCycleCnt starts at 0 and the play address is only
+  * entered once it reaches FrameCycles — probed at 19656 cycles for a 1x
+  * tune and 4913 for lenore at 4x, i.e. one period either way). The trace
+  * carries that: its first record is call 1, so the loop's empty call 0
+  * IS the idle. (An old 0-based trace replays one call early here.) */
  for (call = 0; call < total_calls; call++) {
   long budget, spent = 0;
   cycacc += framecycles;

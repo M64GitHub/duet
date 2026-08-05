@@ -1253,13 +1253,19 @@ const CoPlay = struct {
     }
     /// SW starts a row's note on SPDCNT tick 2 (tick 0/1 are the
     /// fetch/HR spread) — the same two ticks M7's hybrid runs early.
-    /// Pre-rolling those 2 x fspeed calls at (re)start shifts the whole
-    /// stream two tracker ticks forward, so SW note-starts land ON the
-    /// row ticks, tight with the PCM drums. Runs on a freshly reset,
-    /// silent chip: the slammed lead writes are the first row's HR
-    /// state, inaudible by construction.
+    /// Pre-rolling two FULL ticks at (re)start shifts the whole stream two
+    /// tracker ticks forward, so SW note-starts land ON the row ticks,
+    /// tight with the PCM drums. Runs on a freshly reset, silent chip: the
+    /// slammed lead writes are the first row's HR state, inaudible by
+    /// construction.
+    ///
+    /// 3 x fspeed - 1 calls, not 2 x fspeed: the full tick is the LAST
+    /// call of each multispeed group (SwPlayer.callUngated = the export's
+    /// frCount), so the pre-roll has to STOP one call short of the third
+    /// group — then the next call, the one Player issues ON the tracker
+    /// tick boundary, is that third full tick. Unchanged at 1x (2 calls).
     fn leadRoll(self: *CoPlay) void {
-        const n = 2 * @as(u32, self.sw.module.header.fspeed);
+        const n = 3 * @as(u32, self.sw.module.header.fspeed) - 1;
         var i: u32 = 0;
         while (i < n) : (i += 1) self.sw.callUngated(self.engine);
     }
@@ -1408,6 +1414,15 @@ fn runRender(
 /// Dump the transport's raw register writes (6-byte records:
 /// u32le player-call number, u8 reg, u8 val) for oracle replay through
 /// cRSID's SID (tools/regplay.c) — same-emulator A/B isolation.
+///
+/// CALLS ARE NUMBERED THE WAY THE C64 MAKES THEM: call 1 is the first
+/// one, because there is a call period of silence before it. cRSID starts
+/// FrameCycleCnt at 0 and only enters the play address once it reaches
+/// FrameCycles, so the reference's k-th call lands in trace_diff's bucket
+/// k (probed: PC=$1003 first reached at sample 958 = one PAL frame in,
+/// and at 4x lenore's $0FCF at sample 239 = one CIA period in). Numbering
+/// from 0 put a constant +1 in every scoreboard row and hid the real
+/// question of whether the two streams were in the same PHASE.
 fn runSwmTrace(
     allocator: std.mem.Allocator,
     sm: *swmod.SwModule,
@@ -1445,10 +1460,45 @@ fn runSwmTrace(
     // musical events when hunting transport divergences.
     const rowlog = std.process.hasNonEmptyEnvVar(allocator, "SWM_ROWLOG") catch false;
     var prev_state: [swmod.MAX_TRACKS][3]u8 = @splat(@splat(0xAA));
-    var i: u32 = 0;
-    while (i < calls) : (i += 1) {
+    // SWDBG=chip:voice:from:to — one line per call for ONE voice, our
+    // side of the CPU probe (CPROBE prints the 6502's; this prints ours,
+    // in the same call numbers, so the two dumps sit side by side). It is
+    // how ramos' PW residue was pinned to the byte after the tables:
+    //   SWDBG=0:1:355:375 duetracker --swm-trace /tmp/t.trace ramos.swt
+    // vs CPROBE=<SETPWID> PROBE1=<PWEEPCNT> PROBE2=<PWTPOS> sidrender ...
+    const dbg: ?[4]u32 = blk: {
+        const s = std.process.getEnvVarOwned(allocator, "SWDBG") catch break :blk null;
+        defer allocator.free(s);
+        var it = std.mem.splitScalar(u8, s, ':');
+        var f: [4]u32 = .{ 0, 0, 0, std.math.maxInt(u32) };
+        for (&f) |*x| {
+            const part = it.next() orelse break;
+            x.* = std.fmt.parseInt(u32, part, 10) catch 0;
+        }
+        break :blk .{
+            @min(f[0], swmod.MAX_CHIPS - 1),
+            @min(f[1], swmod.VOICES - 1),
+            f[2],
+            f[3],
+        };
+    };
+
+    var i: u32 = 1; // the C64's call numbering (see above)
+    while (i <= calls) : (i += 1) {
         te.call = i;
         player.playerCall(&te);
+        if (dbg) |d| {
+            if (i >= d[2] and i <= d[3]) {
+                const v = &player.chips[d[0]].voices[d[1]];
+                const t = &player.tracks[d[0] * swmod.VOICES + d[1]];
+                std.debug.print("dbg call={d} spd={d} ins={X:0>2} not={X:0>2} ifx={X:0>2} fx={X:0>2} | pwt={X:0>2} pw={X:0>2}{X:0>2} pweep={X:0>2} kbd={X:0>2} | wft={X:0>2} arpc={X:0>2} wfg={X:0>2} ptng={X:0>2} dp={X:0>2}\n", .{
+                    i,          t.spd_cnt, t.cur_ins, t.cur_not,   t.cur_ifx,
+                    t.cur_fx2,  v.pwt_pos, v.pw_hi,   v.pw_lo,     v.pweep_cnt,
+                    v.pkbd_trk, v.wft_pos, v.arp_scnt, v.wf_ghost, v.ptn_gate,
+                    v.dpitch,
+                });
+            }
+        }
         if (rowlog) {
             var state: [swmod.MAX_TRACKS][3]u8 = @splat(@splat(0));
             for (player.tracks[0..player.n_tracks], 0..) |*t, ti|

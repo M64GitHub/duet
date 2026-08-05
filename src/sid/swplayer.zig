@@ -109,7 +109,11 @@ pub const SwPlayer = struct {
     /// volume case picks SEQVOL2/3/4 by the track's chip (player.asm
     /// 3021-3038) and each SID has its own $D418 volume nibble.
     seq_volu: [MAX_CHIPS]u8 = @splat(0x0F),
-    call_no: u32 = 0, // player call counter (multispeed division)
+    call_no: u32 = 0, // player calls since INITER (diagnostics)
+    /// frCount (exporter.asm 1457): counts calls, and the call that makes
+    /// it REACH fspeed is the full player tick — so the sub-calls come
+    /// FIRST. See callUngated.
+    mul_cnt: u8 = 0,
 
     // UI control (audio thread reads, UI writes)
     playing: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
@@ -175,6 +179,7 @@ pub const SwPlayer = struct {
         }
         self.seq_volu = @splat(0x0F);
         self.call_no = 0;
+        self.mul_cnt = 0; // CIAINIT's `ldx #0 / stx frCount+1`, before INITER
 
         // main tempo pair from the subtune's funktempo bytes (verbatim:
         // bit7 on the left byte = single tempo that loops on slot 0)
@@ -282,12 +287,33 @@ pub const SwPlayer = struct {
     }
 
     /// One transport call regardless of the playing gate or reset drain.
-    /// M8 co-playback pre-rolls the two lead ticks (fetch/HR) through
-    /// this so note-starts land ON tracker row ticks (see main.zig).
+    /// M8 co-playback pre-rolls the lead ticks (fetch/HR) through this so
+    /// note-starts land ON tracker row ticks (see main.zig).
+    ///
+    /// WHICH CALL IS THE FULL TICK is the exported player's own counter
+    /// (exporter.asm 1457-1471, the CIA dispatcher the .sid exports run):
+    ///
+    ///     CIAINIT ldx #$00 / stx frCount+1 / jmp inisub
+    ///     CIAPLAY inc frCount+1 / lda frCount+1 / cmp FRAME_SPD
+    ///             beq + / jmp mulpsub
+    ///           + lda #0 / sta frCount+1 / jmp playsub
+    ///
+    /// frCount starts at 0 and is incremented BEFORE the compare, so the
+    /// full player is the LAST call of each group of fspeed and the first
+    /// fspeed-1 calls after INITER are multispeed sub-calls. That phase is
+    /// not cosmetic: MULCNTP runs the WF chain on voices that have never
+    /// played a note (see tickMulti), so a player that starts with the
+    /// full tick is one FRAME behind the C64 from its first call — which
+    /// is the "oracle init lead" HANDOFF-NEW 4.1 blamed for lenore's 49
+    /// points. The reference's own one-call head start is cRSID's, not the
+    /// tune's: FrameCycleCnt starts at 0, so its first play call happens
+    /// one FrameCycles period in (probe: PC=$1003 first reached at sample
+    /// 958 = call 1), which is why --swm-trace numbers calls from 1.
     pub fn callUngated(self: *SwPlayer, e: anytype) void {
-        const sub = self.call_no % self.module.header.fspeed;
         self.call_no +%= 1;
-        if (sub == 0) {
+        self.mul_cnt +%= 1;
+        if (self.mul_cnt >= self.module.header.fspeed) {
+            self.mul_cnt = 0;
             self.fullTick(e);
         } else {
             // Multispeed sub-call: the dispatcher's counter `cmp` leaves
@@ -304,7 +330,13 @@ pub const SwPlayer = struct {
                     const chip = &self.chips[c];
                     const sink = self.sinkFor(e, c);
                     chip.voices[v].wr_carry = carry;
-                    chip.voices[v].tickMulti(chip, &sink, v);
+                    // MULCNTP's only guard is ARPSCNT's note-frame-1 bit
+                    // (1298-1299); `ldy CURINS,x / lda INSPTLO,y` follows
+                    // with no test for zero, so a virgin voice runs the
+                    // chain over instrument 0 = instrument 1, exactly like
+                    // HRENDER below.
+                    const ins_ = self.instrument(self.tracks[c * VOICES + v].cur_ins);
+                    chip.voices[v].tickMulti(chip, &sink, v, ins_);
                     carry = chip.voices[v].wr_carry;
                 }
             }
@@ -403,20 +435,15 @@ pub const SwPlayer = struct {
             // CNTPLAY guard (2058-2061): no chain until an instrument was
             // ever selected on this track (CURINS still 0 from INITER).
             .full => if (t.cur_ins != 0) v.tickFull(chip, sink, vi),
-            // .tables_only is the HRENDER entry (1596-1621) and on the
-            // 6502 it does NOT pass through that guard: HARDRST falls into
-            // `ldy CURINS,x / lda INSPTLO,y / jmp WFARPTB` with no test for
-            // zero, so the two HR ticks before a track's FIRST note run the
-            // WF-arp chain over instrument 0 = instrument 1 (see
-            // instrument()). Proven on the shipped egblues export: its
-            // track 1 writes $C2/$62/ctrl $1A two calls before its first
-            // note = FREQTBL[HR-AD $4F] + DETUNER HR-SR $51, and ELPIANO1's
-            // control byte. We keep the guard here anyway — see
-            // HANDOFF-NEW.md 4.1: running it needs the oracle's one-frame
-            // init lead resolved first, because the reference has already
-            // executed one player call of that chain by the call we align
-            // to, and on a 4x multispeed tune (lenore) that phase shows.
-            .tables_only => if (t.cur_ins != 0) v.tickTablesOnly(chip, sink, vi),
+            // .tables_only is the HRENDER entry (1593-1621) and it does
+            // NOT pass through that guard: HARDRST falls into `ldy CURINS,x
+            // / lda INSPTLO,y / jmp WFARPTB` with no test for zero, so the
+            // two HR ticks before a track's FIRST note run the WF-arp chain
+            // over instrument 0 = instrument 1 (see instrument()). Proven
+            // on the shipped egblues export: its track 1 writes
+            // $C2/$62/ctrl $1A two calls before its first note = FREQTBL[HR-
+            // AD $4F] + DETUNER HR-SR $51, and ELPIANO1's control byte.
+            .tables_only => v.tickTablesOnly(chip, sink, vi, self.instrument(t.cur_ins)),
             .none => {},
         }
     }
