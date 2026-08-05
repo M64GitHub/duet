@@ -84,6 +84,17 @@ pub const Project = struct {
     swi: []const []const u8,
     sid_channels: []const u8, // validated, 1-based — chip 0, v1 shape
     sid_model: ?[]const u8,
+    /// The `.version` the FILE carried — what --resave reports migrating
+    /// from. Everything else here is already version-agnostic.
+    version_in: u32,
+    /// The path strings EXACTLY as the file spelled them. `it`/`swm`/
+    /// `swi` above are resolved against the project's directory, which
+    /// is what every consumer wants — but a round trip must write back
+    /// what it read, or "../swi/x.swi" comes out as
+    /// "tests/corpus/coplay/../swi/x.swi" and breaks on the next load.
+    raw_it: ?[]const u8,
+    raw_swm: ?[]const u8,
+    raw_swi: []const []const u8,
     /// THE RIG: the resolved chip inventory (channels here are 0-based,
     /// as everything below the file format is). A v1 project arrives
     /// here as a single chip, so nothing downstream has to know which
@@ -173,15 +184,30 @@ pub fn load(gpa: std.mem.Allocator, path: []const u8) Error!Project {
         .swi = &.{},
         .sid_channels = try a.dupe(u8, raw.sid_channels),
         .sid_model = null,
+        .version_in = raw.version,
+        .raw_it = null,
+        .raw_swm = null,
+        .raw_swi = &.{},
         .rig = buildRig(&raw),
     };
-    if (raw.it) |f| p.it = try resolve(a, dir, f);
-    if (raw.swm) |f| p.swm = try resolve(a, dir, f);
+    if (raw.it) |f| {
+        p.it = try resolve(a, dir, f);
+        p.raw_it = try a.dupe(u8, f);
+    }
+    if (raw.swm) |f| {
+        p.swm = try resolve(a, dir, f);
+        p.raw_swm = try a.dupe(u8, f);
+    }
     if (raw.sid_model) |m| p.sid_model = try a.dupe(u8, m);
     if (raw.swi.len > 0) {
         const list = try a.alloc([]const u8, raw.swi.len);
-        for (raw.swi, 0..) |f, i| list[i] = try resolve(a, dir, f);
+        const orig = try a.alloc([]const u8, raw.swi.len);
+        for (raw.swi, 0..) |f, i| {
+            list[i] = try resolve(a, dir, f);
+            orig[i] = try a.dupe(u8, f);
+        }
         p.swi = list;
+        p.raw_swi = orig;
     }
     return p;
 }
@@ -241,6 +267,24 @@ fn buildRig(raw: *const Raw) sidrig.Rig {
     return r;
 }
 
+/// The leading `//` block of a project file, verbatim (blank lines
+/// between comment lines kept). Everything from the first non-comment,
+/// non-blank line on belongs to the ZON body. `--resave` carries this
+/// across so a hand-authored project keeps the paragraph that explains
+/// what it is — stringify can only emit values.
+pub fn leadingComment(src: []const u8) []const u8 {
+    var end: usize = 0;
+    var i: usize = 0;
+    while (i < src.len) {
+        const nl = std.mem.indexOfScalarPos(u8, src, i, '\n') orelse src.len;
+        const line = std.mem.trim(u8, src[i..nl], " \t\r");
+        if (line.len != 0 and !std.mem.startsWith(u8, line, "//")) break;
+        i = if (nl < src.len) nl + 1 else src.len;
+        if (line.len != 0) end = i; // trailing blank lines are not header
+    }
+    return src[0..end];
+}
+
 fn resolve(a: std.mem.Allocator, dir: []const u8, rel: []const u8) ![]const u8 {
     if (std.fs.path.isAbsolute(rel)) return a.dupe(u8, rel);
     return std.fs.path.join(a, &.{ dir, rel });
@@ -253,9 +297,18 @@ fn resolve(a: std.mem.Allocator, dir: []const u8, rel: []const u8) ![]const u8 {
 pub const SaveSpec = struct {
     name: []const u8 = "",
     author: []const u8 = "",
+    /// The project's own note to itself. load() has always read this;
+    /// save() used to drop it on the floor, so every F10 over a
+    /// commented project quietly erased the comment.
+    comment: []const u8 = "",
     it: ?[]const u8 = null,
     swm: ?[]const u8 = null,
     swi: []const []const u8 = &.{},
+    /// Raw text written ABOVE the ZON body — the leading `//` block a
+    /// hand-authored project carries (the corpus demos explain
+    /// themselves there). std.zon.stringify cannot emit comments, so a
+    /// round trip has to carry them across verbatim or lose them.
+    header: []const u8 = "",
     /// The rig, saved as `.it_channels` + `.sids`. A rig with no live
     /// chip and the default column count emits neither, so a plain IT
     /// project stays as short as it ever was.
@@ -279,11 +332,14 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
         version: u32,
         name: []const u8,
         author: []const u8 = "",
+        // optional so an empty one is OMITTED rather than written as
+        // `.comment = ""` on every project that never had one
+        comment: ?[]const u8 = null,
         it: ?[]const u8 = null,
         swm: ?[]const u8 = null,
         swi: []const []const u8 = &.{},
         it_channels: ?u8 = null,
-        sids: []const OutChip = &.{},
+        sids: ?[]const OutChip = null,
     };
 
     // Chips are written up to the LAST live one, so a rig using only
@@ -311,14 +367,20 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
         .version = VERSION,
         .name = spec.name,
         .author = spec.author,
+        .comment = if (spec.comment.len > 0) spec.comment else null,
         .it = spec.it,
         .swm = spec.swm,
         .swi = spec.swi,
         .it_channels = if (n_chips > 0) spec.rig.it_channels else null,
-        .sids = chips[0..n_chips],
+        .sids = if (n_chips > 0) chips[0..n_chips] else null,
     };
     var aw: std.Io.Writer.Allocating = .init(gpa);
     defer aw.deinit();
+    if (spec.header.len > 0) {
+        aw.writer.writeAll(spec.header) catch return error.OutOfMemory;
+        if (spec.header[spec.header.len - 1] != '\n')
+            aw.writer.writeByte('\n') catch return error.OutOfMemory;
+    }
     std.zon.stringify.serialize(out, .{
         .emit_default_optional_fields = false,
     }, &aw.writer) catch return error.OutOfMemory;
@@ -531,4 +593,78 @@ test "project: a multi-chip rig round-trips with its models and pan" {
     try std.testing.expectEqualSlices(u8, &.{ 58, 59, 60 }, &p.rig.chips[2].chans);
     try std.testing.expectEqual(@as(usize, 14), p.rig.colCount());
     try std.testing.expectEqual(@as(?usize, 11), p.rig.colOf(58));
+}
+
+// --resave over a project is the v1 -> v2 MIGRATION, so it has to be
+// lossless in the directions stringify cannot help with: the leading
+// `//` block (the corpus demos explain themselves there) and the
+// .comment field, which load() has always read and save() used to drop
+// on the floor — every F10 over a commented project quietly erased it.
+test "project: a round trip keeps the header comment and the .comment" {
+    const gpa = std.testing.allocator;
+    const src =
+        \\// duetracker project — the paragraph that explains it
+        \\// second line, kept verbatim
+        \\
+        \\.{ .version = 1, .name = "old", .comment = "a note to self",
+        \\   .it = "a.it", .swi = .{"../swi/b.swi"},
+        \\   .sid_channels = .{ 5, 6, 7 }, .sid_model = "6581" }
+    ;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try tmp.dir.realpath(".", &buf);
+    var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const in_path = try std.fmt.bufPrint(&pbuf, "{s}/in.zon", .{dir});
+    try std.fs.cwd().writeFile(.{ .sub_path = in_path, .data = src });
+
+    const head = leadingComment(src);
+    try std.testing.expect(std.mem.startsWith(u8, head, "// duetracker"));
+    try std.testing.expect(std.mem.endsWith(u8, head, "verbatim\n"));
+
+    var p = try load(gpa, in_path);
+    defer p.deinit();
+    var obuf: [std.fs.max_path_bytes]u8 = undefined;
+    const out_path = try std.fmt.bufPrint(&obuf, "{s}/out.zon", .{dir});
+    try save(gpa, out_path, .{
+        .name = p.name,
+        .author = p.author,
+        .comment = p.comment,
+        .it = p.raw_it, // the SPELLING travels, not the resolved path
+        .swi = p.raw_swi,
+        .rig = p.rig,
+        .header = head,
+    });
+
+    const written = try std.fs.cwd().readFileAlloc(gpa, out_path, 1 << 20);
+    defer gpa.free(written);
+    try std.testing.expect(std.mem.startsWith(u8, written, "// duetracker project"));
+    try std.testing.expect(std.mem.indexOf(u8, written, "second line, kept verbatim") != null);
+    try std.testing.expect(std.mem.indexOf(u8, written, "\"../swi/b.swi\"") != null);
+
+    var q = try load(gpa, out_path);
+    defer q.deinit();
+    try std.testing.expectEqual(@as(u32, VERSION), q.version_in);
+    try std.testing.expectEqualStrings("a note to self", q.comment);
+    try std.testing.expectEqualStrings("old", q.name);
+    // and the rig came across unchanged, free-form binding and all
+    try std.testing.expectEqual(@as(?sidrig.Model, .mos6581), q.rig.chips[0].model);
+    try std.testing.expectEqualSlices(u8, &.{ 4, 5, 6 }, &q.rig.chips[0].chans);
+    try std.testing.expectEqual(@as(u8, 4), q.rig.it_channels);
+}
+
+test "project: an empty comment and an empty rig write nothing at all" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try tmp.dir.realpath(".", &buf);
+    var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = try std.fmt.bufPrint(&pbuf, "{s}/plain.zon", .{dir});
+    try save(gpa, path, .{ .name = "plain", .it = "p.it" });
+    const written = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
+    defer gpa.free(written);
+    try std.testing.expect(std.mem.indexOf(u8, written, ".comment") == null);
+    try std.testing.expect(std.mem.indexOf(u8, written, ".sids") == null);
+    try std.testing.expect(std.mem.indexOf(u8, written, ".it_channels") == null);
 }

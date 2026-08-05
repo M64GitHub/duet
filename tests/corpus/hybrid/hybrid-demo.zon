@@ -1,6 +1,6 @@
-// duetracker project (v0) — run it:  duetracker tests/corpus/hybrid/hybrid-demo.zon
+// duetracker project (v2) — run it:  duetracker tests/corpus/hybrid/hybrid-demo.zon
 .{
-    .version = 1,
+    .version = 2,
     .name = "M7 Hybrid Demo",
     .author = "m64 + claude",
     .comment = "PCM drums + SID funk bass, brass stabs, glass bell",
@@ -10,6 +10,10 @@
         "../swi/brass-synth.swi",
         "../swi/bell-glassy.swi",
     },
-    .sid_channels = .{ 4, 5, 6 },
-    .sid_model = "8580",
+    .it_channels = 3,
+    .sids = .{.{ .model = "8580", .channels = .{
+        4,
+        5,
+        6,
+    } }},
 }

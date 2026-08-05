@@ -1,11 +1,11 @@
-// duetracker project (v0) — co3: the DUET shape with SD FX EXECUTING.
+// duetracker project (v2) — co3: the DUET shape with SD FX EXECUTING.
 // The third "both worlds together" demo: co-demo/co2 co-play an SWM;
 // co3 is the NATIVE home — IT patterns whose SD columns speak the
 // SW-in-IT dialect (portamento glides, legato slurs, sustain echoes,
 // vibrato swells, filter slams, arp-speed play — session 12).
 // Run it:  duetracker tests/corpus/coplay/co3-demo.zon
 .{
-    .version = 1,
+    .version = 2,
     .name = "CO3 SD FX Duet",
     .author = "m64 + claude",
     .comment = "PCM drums + three SID voices, every FX from the dialect",
@@ -16,6 +16,10 @@
         "../swi/bell-glassy.swi",
         "../swi/arp-major.swi",
     },
-    .sid_channels = .{ 4, 5, 6 },
-    .sid_model = "8580",
+    .it_channels = 3,
+    .sids = .{.{ .model = "8580", .channels = .{
+        4,
+        5,
+        6,
+    } }},
 }

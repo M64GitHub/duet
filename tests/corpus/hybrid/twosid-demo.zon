@@ -4,10 +4,19 @@
     .author = "duetracker",
     .comment = "M12: the same three SD columns split across TWO chips - chip 1 takes voices 1-2 panned left, chip 2 takes one voice panned right. Proves the rig end to end: two reSID instances, two drivers, one row clock, a real stereo field.",
     .it = "hybrid-demo.it",
-    .swi = .{ "../swi/bass-funkfil.swi", "../swi/brass-synth.swi", "../swi/bell-glassy.swi" },
-    .it_channels = 3,
-    .sids = .{
-        .{ .model = "8580", .pan = -60, .channels = .{ 4, 5 } },
-        .{ .model = "6581", .pan = 60, .channels = .{6} },
+    .swi = .{
+        "../swi/bass-funkfil.swi",
+        "../swi/brass-synth.swi",
+        "../swi/bell-glassy.swi",
     },
+    .it_channels = 3,
+    .sids = .{ .{
+        .model = "8580",
+        .pan = -60,
+        .channels = .{ 4, 5 },
+    }, .{
+        .model = "6581",
+        .pan = 60,
+        .channels = .{6},
+    } },
 }

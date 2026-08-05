@@ -1,8 +1,9 @@
-// duetracker project (v0) — a SWM-only project: the SID source is the
+// duetracker project (v2) — a SWM-only project: the SID source is the
 // song itself, its instrument bank shows as W## on the TAB page.
 .{
-    .version = 1,
+    .version = 2,
     .name = "Feel The Conga Beat",
     .author = "Hermit (cover) / project by m64",
     .swm = "congabeat.swm",
+    .swi = .{},
 }

@@ -1,10 +1,11 @@
-// duetracker project (v0) — M8 co-playback: IT + SWM playing TOGETHER.
+// duetracker project (v2) — M8 co-playback: IT + SWM playing TOGETHER.
 // Run it:  duetracker tests/corpus/coplay/co-demo.zon
 .{
-    .version = 1,
+    .version = 2,
     .name = "M8 Co-Play Demo 2",
     .author = "m64 + claude (SWM: Hermit)",
     .comment = "PCM drums ride SID-Wizard - IT is the clock",
     .it = "co-demo.it",
     .swm = "../swm/bronkosaurus.swm",
+    .swi = .{},
 }

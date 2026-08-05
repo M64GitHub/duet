@@ -715,6 +715,40 @@ pub fn main() !void {
                 });
                 return;
             }
+            // .zon out = the PROJECT round trip (session 17): load +
+            // write, which is also the v1 -> v2 MIGRATION, since load()
+            // resolves either shape into a Rig and save() only writes
+            // v2. Lossless on purpose — the leading `//` block and the
+            // .comment field both travel, so a hand-authored corpus
+            // demo keeps the paragraph that explains it.
+            if (std.ascii.endsWithIgnoreCase(out_path, ".zon")) {
+                const pp = project_path orelse
+                    return usageError("--resave <out.zon> needs a project .zon");
+                const p = &(proj orelse return usageError("--resave: project not loaded"));
+                const src = std.fs.cwd().readFileAlloc(allocator, pp, 1 << 20) catch
+                    return usageError("--resave: cannot re-read the project");
+                defer allocator.free(src);
+                const was = p.version_in;
+                // paths go back EXACTLY as they came in — a migration
+                // changes the format, never the song's references
+                project.save(allocator, out_path, .{
+                    .name = p.name,
+                    .author = p.author,
+                    .comment = p.comment,
+                    .it = p.raw_it,
+                    .swm = p.raw_swm,
+                    .swi = p.raw_swi,
+                    .rig = p.rig,
+                    .header = project.leadingComment(src),
+                }) catch |err| {
+                    std.debug.print("resave: project write failed: {}\n", .{err});
+                    std.process.exit(1);
+                };
+                std.debug.print("resaved {s} (v{d} -> v{d}) -> {s}  [{d} chip(s), {d} IT cols]\n", .{
+                    pp, was, project.VERSION, out_path, p.rig.activeCount(), p.rig.it_channels,
+                });
+                return;
+            }
             // .swi out = the instrument writer (session 15): the same
             // round trip, one instrument wide — 324/324 byte-identical
             if (std.ascii.endsWithIgnoreCase(out_path, ".swi")) {
@@ -731,6 +765,15 @@ pub fn main() !void {
                 });
                 return;
             }
+            // ANY OTHER EXTENSION IS A MISTAKE, not an IT module. The
+            // IT writer used to be the fallback for everything, so
+            // `--resave song.zon.tmp song.zon` cheerfully wrote a
+            // 23 KB .it over what the caller plainly meant as a project
+            // — the same silent-wrong-format class the SWM export got
+            // told off for. Name the format or say nothing.
+            if (!std.ascii.endsWithIgnoreCase(out_path, ".it"))
+                return usageError("--resave <out>: the extension picks the writer " ++
+                    "(.it | .swm | .swi | .zon)");
             // no module = write a fresh duet-template song — the
             // headless check that a from-scratch "untitled" is IT-kosher
             const m = module orelse try itf.Module.createEmpty(allocator, "untitled");
@@ -772,7 +815,7 @@ pub fn main() !void {
             const it_path = try std.fmt.bufPrint(&ibuf, "{s}.it", .{zon_path[0 .. zon_path.len - 4]});
             const author = if (proj) |*p| p.author else "";
             saveProjectFiles(allocator, m, author, swi_pool.paths, cli_rig orelse
-                legacyRig(sid_channels, sid_chan_count, sid_model orelse .mos8580, m.usedChannels()), zon_path, it_path) catch |err| {
+                legacyRig(sid_channels, sid_chan_count, sid_model orelse .mos8580, m.usedChannels()), if (proj) |*p| p.comment else "", zon_path, it_path) catch |err| {
                 std.debug.print("save-project failed: {}\n", .{err});
                 std.process.exit(1);
             };
@@ -4191,6 +4234,7 @@ fn saveProjectFiles(
     author: []const u8,
     swi_paths: []const []const u8,
     r: sidrig.Rig,
+    comment: []const u8,
     zon_path: []const u8,
     it_path: []const u8,
 ) !void {
@@ -4233,6 +4277,7 @@ fn saveProjectFiles(
         .it = std.fs.path.basename(it_path),
         .swi = refs[0..nrefs],
         .rig = r,
+        .comment = comment,
     });
 }
 
@@ -4486,6 +4531,7 @@ fn applySave(
         st.author,
         sess.swi_pool.paths,
         sess.rig,
+        if (sess.proj) |*p| p.comment else "",
         zon_path,
         it_path,
     ) catch |err| {
