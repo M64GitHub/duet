@@ -54,6 +54,9 @@ pub const Action = enum {
     project_save, // write <name>.zon + <name>.it (save-as on first save)
     project_new, // fresh untitled duet (press-twice confirm when dirty)
     pattern_length, // the rows popup on the pattern page
+    undo, // step back in THIS target's history (session 23)
+    redo, // ... and forward again
+    undo_list, // the history popup for the target under the cursor
 };
 
 /// Non-character keys the layout can bind (mirrors the movy KeyTypes
@@ -286,6 +289,13 @@ const DEFAULT_BINDINGS = [_]struct { Action, []const u8 }{
     .{ .project_save, "f10,ctrl+s" },
     .{ .project_new, "ctrl+n" },
     .{ .pattern_length, "l" },
+    // UNDO (session 23). ^Z/^Y are the layout everyone already has in
+    // their hands, and both are free here; movy disables ISIG, so ^Z
+    // arrives as a key and not as a suspend. ^U opens the history —
+    // 'u' itself is a piano gap key on the instruments page.
+    .{ .undo, "ctrl+z" },
+    .{ .redo, "ctrl+y" },
+    .{ .undo_list, "ctrl+u" },
 };
 
 pub fn default() Keymap {
@@ -332,6 +342,9 @@ pub fn describe(a: Action) []const u8 {
         .project_save => "save project (.zon+.it)",
         .project_new => "new project (asks twice)",
         .pattern_length => "pattern length (rows)",
+        .undo => "undo (this target)",
+        .redo => "redo (this target)",
+        .undo_list => "undo history popup",
     };
 }
 
@@ -372,6 +385,9 @@ const Raw = struct {
     project_save: ?[]const u8 = null,
     project_new: ?[]const u8 = null,
     pattern_length: ?[]const u8 = null,
+    undo: ?[]const u8 = null,
+    redo: ?[]const u8 = null,
+    undo_list: ?[]const u8 = null,
 };
 
 pub const LoadError = error{ KeymapParse, BadKeyToken, OutOfMemory };
@@ -461,6 +477,11 @@ test "default layout: Impulse Tracker transport on F5-F8" {
     try std.testing.expectEqual(Action.project_new, km.action(.{ .ctrl = 'n' }).?);
     try std.testing.expectEqual(Action.follow_toggle, km.action(.{ .ctrl = 'f' }).?);
     try std.testing.expectEqual(Action.rewind, km.action(.{ .ctrl = 'r' }).?);
+    // UNDO on the layout everyone already has in their hands
+    try std.testing.expectEqual(Action.undo, km.action(.{ .ctrl = 'z' }).?);
+    try std.testing.expectEqual(Action.redo, km.action(.{ .ctrl = 'y' }).?);
+    try std.testing.expectEqual(Action.undo_list, km.action(.{ .ctrl = 'u' }).?);
+    try std.testing.expectEqualStrings("^Z", km.label(.undo));
     // f/v/g/s are the piano's and the hex fields' (m64, session 12)
     try std.testing.expectEqual(@as(?Action, null), km.action(.{ .char = 'f' }));
     try std.testing.expectEqual(@as(?Action, null), km.action(.{ .char = 'v' }));

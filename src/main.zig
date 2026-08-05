@@ -95,6 +95,7 @@ fn legacyRig(chans: [3]u8, count: usize, model: sid_eng.Model, it_chans: usize) 
     return r;
 }
 const project = @import("project.zig");
+const undo = @import("undo.zig");
 const projview = @import("ui/projview.zig");
 const songview = @import("ui/songview.zig");
 const volfxview = @import("ui/volfxview.zig");
@@ -318,6 +319,7 @@ pub fn main() !void {
     var start_play = false; // --play: autostart playback (player behavior)
     var start_open = false; // --page open: boot with the file dialog up
     var start_len = false; // --page ptnlen: the pattern-length popup up
+    var start_undo = false; // --page undo: the history popup up
     var start_split = false; // --split: boot with the SD block pinned (F4)
     // --chan-view: ^W's boot twin, so --dump-screen can see the narrow
     // channel faces (the only way to verify them headlessly)
@@ -495,6 +497,9 @@ pub fn main() !void {
                 break :blk .pattern;
             } else if (std.mem.eql(u8, pg, "ptnlen")) blk: {
                 start_len = true; // the 'l' popup over the pattern grid
+                break :blk .pattern;
+            } else if (std.mem.eql(u8, pg, "undo")) blk: {
+                start_undo = true; // the ^U history over the pattern grid
                 break :blk .pattern;
             } else if (std.mem.eql(u8, pg, "swi")) blk: {
                 start_swi = true; // the instruments page with the EDITOR focused
@@ -903,7 +908,7 @@ pub fn main() !void {
                 try dumpSwi(inst, fname);
             }
         },
-        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, if (wavs_pending) wav_files.items else &.{}, start_page, start_viz, start_bars, sid_channels, sid_chan_count, sid_model orelse .mos8580, cli_rig, grid, start_help, start_open, start_len, start_swi, start_smp, start_split, start_col_view, &km),
+        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, if (wavs_pending) wav_files.items else &.{}, start_page, start_viz, start_bars, sid_channels, sid_chan_count, sid_model orelse .mos8580, cli_rig, grid, start_help, start_open, start_len, start_undo, start_swi, start_smp, start_split, start_col_view, &km),
         .sid_test => |maybe_wav| try runSidTest(allocator, maybe_wav, sid_model orelse .mos6581),
         .swi_test => |maybe_wav| try runSwiTest(allocator, maybe_wav, &swi_pool, sid_model orelse .mos8580),
         .render => {
@@ -926,6 +931,7 @@ pub fn main() !void {
                 .sid_channels = sid_channels,
                 .sid_chan_count = sid_chan_count,
                 .subtune = subtune,
+                .undo = undo.Store.init(allocator),
             };
             proj = null;
             module = null;
@@ -983,7 +989,7 @@ pub fn main() !void {
             // imports into a CLI-loaded module happened before the mode
             // switch — the in-memory song differs from its file now
             if (wav_files.items.len > 0 and !wavs_pending) sess.dirty = true;
-            try runTerminal(allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_swi, start_smp, start_split, start_col_view);
+            try runTerminal(allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_undo, start_swi, start_smp, start_split, start_col_view);
         },
     }
 }
@@ -1780,6 +1786,7 @@ fn runDumpScreen(
     help_open: bool,
     open_dlg: bool,
     len_popup: bool,
+    undo_popup: bool,
     swi_edit: bool,
     smp_edit: bool,
     split: bool,
@@ -1824,6 +1831,16 @@ fn runDumpScreen(
     st.setPage(page);
     if (help_open) st.help_page = helpview.pageIndexFor(page);
     st.len_popup = len_popup;
+    st.undo_popup = undo_popup;
+    if (undo_popup) {
+        // the dump owns no session, so it has no history to show — but
+        // the scope is a function of the cursor alone, so the popup can
+        // still name what it would be showing. A one-frame dump can
+        // never see a keypress anyway (GOTCHAS): tools/ptydrive.py is
+        // what reads a real stack back.
+        var nbuf: [24]u8 = undefined;
+        if (undoScope(&st)) |sc| hud.setUndoName(&st, undo.scopeName(sc, &nbuf));
+    }
     st.split = split;
     st.col_view = col_view;
     st.proj_form.widgets = if (mod == null and sw_module != null)
@@ -1888,6 +1905,7 @@ fn drawPage(canvas: *canvas_mod.TextCanvas, st: *hud.State, km: *const keymap.Ke
         .visualizer => vizview.drawText(canvas, st),
     }
     if (st.len_popup) hud.drawLenPopup(canvas, st);
+    if (st.undo_popup) hud.drawUndoPopup(canvas, st);
     if (st.help_open) helpview.draw(canvas, st, km);
 }
 
@@ -3372,10 +3390,98 @@ fn swTarget(st: *const hud.State, sess: *const Session, track: usize) EditTarget
     return .{ .sw_cell = .{ .track = track, .row = row } };
 }
 
-/// Store a reducer Write into the live pattern. Support bytes land
-/// FIRST and the note byte LAST: the audio thread reads pattern memory
-/// live (no locks by design), so a torn cell can only ever be the OLD
-/// note with new support bytes — never a new note missing them.
+/// THE ONE PLACE A PATTERN CELL IS STORED. Support bytes land FIRST
+/// and the note byte LAST: the audio thread reads pattern memory live
+/// (no locks by design), so a torn cell can only ever be the OLD note
+/// with new support bytes — never a new note missing them.
+///
+/// It is a function so that UNDO restores through it too (session 23).
+/// An undo that writes state less carefully than the edit that made it
+/// is a new class of bug; one function is how that stays impossible.
+fn writeCell(pat: *itf.Pattern, row: usize, chan: usize, c: itf.Cell) void {
+    const cp = &pat.cells[row * itf.MAX_CHANNELS + chan];
+    cp.ins = c.ins;
+    cp.volcmd = c.volcmd;
+    cp.volparam = c.volparam;
+    cp.fx = c.fx;
+    cp.fxparam = c.fxparam;
+    cp.note = c.note;
+}
+
+/// The same discipline for an SWM row (fixed 4-byte structs the audio
+/// thread reads live): support bytes first, note byte LAST.
+fn writeSwRow(pat: *swmod.Pattern, row: usize, r: swmod.Row) void {
+    const cp = &pat.rows_data[row];
+    cp.ins = r.ins;
+    cp.fx = r.fx;
+    cp.val = r.val;
+    cp.note = r.note;
+}
+
+/// THE SCOPE IS THE TARGET, NOT THE PAGE (docs/DESIGN.md — the undo
+/// model). Sibling of editTarget(): the same cursor, one question
+/// later. editTarget asks WHAT a keystroke would edit; this asks whose
+/// HISTORY that edit belongs to. Deliberately more forgiving than
+/// editTarget — a cursor parked past the pattern end still stands in
+/// the pattern, and ^Z there should name it rather than shrug.
+fn undoScope(st: *const hud.State) ?undo.Scope {
+    switch (st.page()) {
+        .pattern => {
+            // an SW track under the cursor: the pure .swm grid, or the
+            // unity/poly grids' appended SW columns
+            const track: ?usize = if (st.swmView() != null)
+                st.cursor_chan
+            else if (st.unityOn() and st.cursor_chan >= st.unityItChans())
+                st.cursor_chan - st.unityItChans()
+            else
+                null;
+            if (track) |trk| {
+                const sm = st.swm orelse return null;
+                if (trk >= swmod.MAX_TRACKS) return null;
+                const pidx = st.swm_ptns[trk];
+                if (pidx >= sm.patterns.len) return null;
+                return .{ .swm_pattern = @intCast(pidx) };
+            }
+            if (st.module == null) return null;
+            return .{ .it_pattern = @intCast(st.pattern_idx) };
+        },
+        .instruments => {
+            // what the rack cursor NAMES decides, exactly as it decides
+            // which of the two editors the keys reach
+            if (st.smpSelIdx()) |i| return .{ .sample = @intCast(i) };
+            const base = st.sidBase();
+            if (st.ins_sel < base or st.ins_sel >= st.insCount()) return null;
+            const i = st.ins_sel - base;
+            const n_pool = st.sid_pool.len;
+            return if (i < n_pool)
+                .{ .swi = .{ .bank = .pool, .idx = @intCast(i) } }
+            else
+                .{ .swi = .{ .bank = .swm, .idx = @intCast(i - n_pool) } };
+        },
+        else => return null,
+    }
+}
+
+/// The cursor fingerprint an undo gesture rides on: while it is
+/// unchanged, keystrokes fold into one record (ONE GESTURE IS ONE
+/// STEP). Everything a cursor can be is in here, so a move of any kind
+/// — grid, field, rack, either editor — ends the run by itself.
+fn undoRun(st: *const hud.State) u64 {
+    var h: u64 = @intFromEnum(st.page());
+    h = h *% 31 +% st.cursor_row;
+    h = h *% 31 +% st.cursor_chan;
+    h = h *% 31 +% st.cursor_field;
+    h = h *% 31 +% st.pattern_idx;
+    h = h *% 31 +% st.ins_sel;
+    h = h *% 31 +% @intFromBool(st.ins_focus == .editor);
+    h = h *% 31 +% @intFromEnum(st.swi_ed.cur.pane);
+    h = h *% 31 +% st.swi_ed.cur.idx;
+    h = h *% 31 +% st.swi_ed.cur.col;
+    h = h *% 31 +% st.smp_ed.cur.idx;
+    return h;
+}
+
+/// Store a reducer Write into the live pattern, and record it.
 fn applyCellWrite(
     sess: *Session,
     st: *hud.State,
@@ -3389,13 +3495,19 @@ fn applyCellWrite(
 ) void {
     const m = sess.module orelse return;
     const pat = &m.patterns[st.pattern_idx];
-    const cp = &pat.cells[row * itf.MAX_CHANNELS + st.cursor_chan];
-    cp.ins = w.cell.ins;
-    cp.volcmd = w.cell.volcmd;
-    cp.volparam = w.cell.volparam;
-    cp.fx = w.cell.fx;
-    cp.fxparam = w.cell.fxparam;
-    cp.note = w.cell.note;
+    const before = pat.at(row, st.cursor_chan);
+    writeCell(pat, row, st.cursor_chan, w.cell);
+    // RECORD IN THE APPLY FUNCTION, NEVER IN THE REDUCER: the routers
+    // run patedit.key a second time as a DRY PROBE (patternCharCaptured)
+    // to ask whether a field would consume a key, and a push in there
+    // would log edits nobody typed.
+    sess.undo.push(
+        .{ .it_pattern = @intCast(st.pattern_idx) },
+        .{ .cell = .{ .row = @intCast(row), .chan = @intCast(st.cursor_chan) } },
+        .{ .cell = before },
+        .{ .cell = w.cell },
+        undoRun(st),
+    );
     sess.dirty = true;
     st.dirty = true;
     if (w.advance > 0) {
@@ -3426,11 +3538,15 @@ fn applySwCellWrite(
     if (pidx >= sm.patterns.len) return;
     const pat = &sm.patterns[pidx];
     if (row >= pat.rows_data.len) return;
-    const cp = &pat.rows_data[row];
-    cp.ins = w.row.ins;
-    cp.fx = w.row.fx;
-    cp.val = w.row.val;
-    cp.note = w.row.note;
+    const before = pat.rows_data[row];
+    writeSwRow(pat, row, w.row);
+    sess.undo.push(
+        .{ .swm_pattern = @intCast(pidx) },
+        .{ .swrow = @intCast(row) },
+        .{ .swrow = before },
+        .{ .swrow = w.row },
+        undoRun(st),
+    );
     sess.dirty = true;
     sess.swm_dirty = true;
     st.dirty = true;
@@ -3439,6 +3555,126 @@ fn applySwCellWrite(
         st.cursor_row = @min(st.cursor_row + w.advance, last);
     }
     if (w.preview) |swn| previewSwEntry(st, rig, jam_hold, swn, hold);
+}
+
+/// Put one record back — `before` going backwards, `after` going
+/// forwards. It writes through the SAME store helpers the editor uses,
+/// which is the whole reason they are functions, and it moves the
+/// cursor to the address it touched: an undo you cannot see is an undo
+/// you cannot trust.
+fn applyUndoRecord(sess: *Session, st: *hud.State, scope: undo.Scope, rec: undo.Record, dir: undo.Dir) void {
+    const v = if (dir == .undo) rec.before else rec.after;
+    switch (scope) {
+        .it_pattern => |p| {
+            const m = sess.module orelse return;
+            if (p >= m.patterns.len) return;
+            const pat = &m.patterns[p];
+            const c = switch (rec.addr) {
+                .cell => |c| c,
+                else => return,
+            };
+            const cell = switch (v) {
+                .cell => |cv| cv,
+                else => return,
+            };
+            if (c.row >= pat.rows or c.chan >= itf.MAX_CHANNELS) return;
+            writeCell(pat, c.row, c.chan, cell);
+            st.cursor_row = @min(c.row, if (st.n_rows > 0) st.n_rows - 1 else 0);
+            st.cursor_chan = c.chan;
+            st.cursor_field = patedit.clampIdx(
+                st.cursor_field,
+                patedit.kindOf(c.chan, st.sid_mask),
+                st.col_view.fieldCap(),
+            );
+        },
+        .swm_pattern => |p| {
+            const sm = sess.sw_module orelse return;
+            if (p >= sm.patterns.len) return;
+            const pat = &sm.patterns[p];
+            const row = switch (rec.addr) {
+                .swrow => |r| r,
+                else => return,
+            };
+            const val = switch (v) {
+                .swrow => |rv| rv,
+                else => return,
+            };
+            if (row >= pat.rows_data.len) return;
+            writeSwRow(pat, row, val);
+            st.cursor_row = @min(row, if (st.n_rows > 0) st.n_rows - 1 else 0);
+            sess.swm_dirty = true;
+        },
+        // the other scopes record nothing yet (steps 5-7) — an empty
+        // stack can never hand us one of their records
+        else => {},
+    }
+}
+
+/// ^Z / ^Y. Undo acts on THE SCOPE UNDER THE CURSOR and on nothing
+/// else, so an empty one is a safe no-op — which only works if it says
+/// where the history actually is.
+fn undoStep(sess: *Session, st: *hud.State, dir: undo.Dir) void {
+    var nbuf: [32]u8 = undefined;
+    var buf: [96]u8 = undefined;
+    const verb = if (dir == .undo) "undo" else "redo";
+    const scope = undoScope(st) orelse {
+        st.setStatus(std.fmt.bufPrint(&buf, "nothing to {s} here", .{verb}) catch "nothing to undo");
+        return;
+    };
+    sess.undo.closeRun(); // undo is itself "another verb"
+    const recs = sess.undo.step(scope, dir) orelse {
+        var ebuf: [32]u8 = undefined;
+        const here = undo.scopeName(scope, &nbuf);
+        st.setStatus(if (sess.undo.elsewhere(scope, dir)) |e|
+            std.fmt.bufPrint(&buf, "nothing to {s} in {s} - {d} in {s}", .{
+                verb, here, e.n, undo.scopeName(e.scope, &ebuf),
+            }) catch "nothing to undo"
+        else
+            std.fmt.bufPrint(&buf, "nothing to {s} in {s}", .{ verb, here }) catch "nothing to undo");
+        return;
+    };
+    // a group goes back the way it came: undo walks it in reverse
+    if (dir == .undo) {
+        var i = recs.len;
+        while (i > 0) {
+            i -= 1;
+            applyUndoRecord(sess, st, scope, recs[i], dir);
+        }
+    } else {
+        for (recs) |r| applyUndoRecord(sess, st, scope, r, dir);
+    }
+    sess.dirty = true;
+    st.dirty = true;
+    var abuf: [16]u8 = undefined;
+    const left = sess.undo.depth(scope, dir);
+    st.setStatus(std.fmt.bufPrint(&buf, "{s} {s} {s}  ({d} more)", .{
+        verb,
+        undo.scopeName(scope, &nbuf),
+        undo.addrText(recs[0].addr, &abuf),
+        left,
+    }) catch verb);
+}
+
+/// Once a frame: end the gesture if the cursor has left it, and show
+/// the popup the history of the scope the cursor is on NOW. The view is
+/// a slice into the store, refreshed every frame — nothing caches it.
+fn syncUndoView(sess: *Session, st: *hud.State) void {
+    sess.undo.noteCursor(undoRun(st));
+    const scope = undoScope(st) orelse {
+        st.undo_view = .{};
+        st.undo_name_len = 0;
+        return;
+    };
+    st.undo_view = sess.undo.view(scope);
+    var nbuf: [24]u8 = undefined;
+    hud.setUndoName(st, undo.scopeName(scope, &nbuf));
+    // an SD column's ins byte is a SID-Wizard byte: show it in hex
+    st.undo_sd = switch (scope) {
+        .swm_pattern => true,
+        .it_pattern => st.isSidChan(@min(st.cursor_chan, itf.MAX_CHANNELS - 1)),
+        else => false,
+    };
+    if (st.undo_scroll > st.undo_view.recs.len -| 1) st.undo_scroll = st.undo_view.recs.len -| 1;
 }
 
 /// Audition an SWM-cell entry through the SID jam lane with the W##
@@ -3602,6 +3838,11 @@ const Session = struct {
     /// the stride that fits a grid is a fact about that song's layout.
     chan_hop: u8 = 1,
     jam_pool: []swinst.SwInstrument = &.{},
+    /// THE UNDO HISTORY (session 23), one logical stack per TARGET. It
+    /// belongs to the session and not to hud.State because it is about
+    /// the DOCUMENT, not the view — and because a headless dump builds
+    /// its own State. UI-thread only: the audio thread never sees it.
+    undo: undo.Store,
 
     fn hybridOn(self: *const Session) bool {
         return self.live.chips.len > 0;
@@ -3645,6 +3886,10 @@ const Session = struct {
     }
 
     fn deinitContent(self: *Session, allocator: std.mem.Allocator) void {
+        // A file operation does not EDIT the document, it replaces it —
+        // so every scope goes with it. (The store stays usable: the
+        // next document starts a fresh history.)
+        self.undo.clearAll();
         if (self.module) |m| m.deinit();
         self.module = null;
         if (self.sw_module) |m| m.deinit();
@@ -5536,6 +5781,7 @@ fn runTerminal(
     start_play: bool,
     start_open: bool,
     start_len: bool,
+    start_undo: bool,
     start_swi: bool,
     start_smp: bool,
     start_split: bool,
@@ -5639,6 +5885,7 @@ fn runTerminal(
     st.help_open = start_help;
     if (start_help) st.help_page = helpview.pageIndexFor(st.page());
     st.len_popup = start_len;
+    st.undo_popup = start_undo;
     st.split = start_split;
     st.col_view = start_col_view;
     if (start_swi and st.swiSel() != null) {
@@ -5820,6 +6067,29 @@ fn runTerminal(
                             if (km.action(ik)) |act| {
                                 if (act == .help) st.help_open = false;
                             }
+                        }
+                        continue;
+                    }
+                    // the undo history (modal, but ^Z/^Y keep working
+                    // through it — watching the HEAD move IS the point)
+                    if (st.undo_popup) {
+                        const rows_shown: usize = 14;
+                        const n = st.undo_view.recs.len;
+                        switch (k.type) {
+                            .Escape, .CtrlC => st.undo_popup = false,
+                            .Up => st.undo_scroll -|= 1,
+                            .Down => st.undo_scroll = @min(
+                                st.undo_scroll + 1,
+                                n -| rows_shown,
+                            ),
+                            else => if (movyToInKey(k)) |ik| {
+                                if (km.action(ik)) |act| switch (act) {
+                                    .undo => undoStep(sess, &st, .undo),
+                                    .redo => undoStep(sess, &st, .redo),
+                                    .undo_list, .help => st.undo_popup = false,
+                                    else => {},
+                                };
+                            },
                         }
                         continue;
                     }
@@ -6123,6 +6393,15 @@ fn runTerminal(
                                     st.len_popup = true;
                                     st.len_entry_n = 0;
                                 } else st.setStatus("PATTERN LENGTH: IT grid only");
+                            },
+                            .undo => undoStep(sess, &st, .undo),
+                            .redo => undoStep(sess, &st, .redo),
+                            .undo_list => {
+                                st.undo_popup = !st.undo_popup;
+                                st.undo_scroll = 0;
+                                sess.undo.closeRun();
+                                if (st.undo_popup and undoScope(&st) == null)
+                                    st.setStatus("UNDO: nothing here keeps a history");
                             },
                             .quit => {
                                 if (quit_armed) {
@@ -6551,6 +6830,10 @@ fn runTerminal(
         try screen.renderInit();
         try screen.addRenderSurface(allocator, frame.surface);
         screen.render();
+
+        // ---- undo: the gesture ends when the cursor leaves (ONE
+        // GESTURE IS ONE STEP), and the popup sees this frame's scope
+        syncUndoView(sess, &st);
 
         // ---- text on top (glyph cells override their two pixels)
         canvas.clear();

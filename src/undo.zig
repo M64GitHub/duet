@@ -1,0 +1,789 @@
+//! THE UNDO STORE — document state, not view state (which is why it
+//! lives here beside project.zig and not in src/ui/). movy-free, no
+//! atomics: the audio thread never sees this, the UI thread owns it
+//! outright. Tested from src/player_tests.zig with the other reducers.
+//!
+//! THE MODEL (docs/DESIGN.md — DECISION RECORD, the undo model):
+//!
+//! - **THE SCOPE IS THE TARGET, NOT THE PAGE.** One logical stack per
+//!   thing-being-edited — per pattern, per instrument, per sample, the
+//!   orderlist, the cockpit. Never one global stack (it would undo
+//!   something you cannot see) and never one per screen (same bug, one
+//!   level down: shape S01, tweak S02, come back, undo -> you undid
+//!   S02). main.zig's `undoScope()` derives the key from the cursor,
+//!   the same way `editTarget()` already derives what a keystroke edits.
+//! - **A RECORD IS A PATCH** — `{addr, before, after}`. Not an inverse
+//!   op (someone always forgets what the op dragged along), not a
+//!   document snapshot (a pattern is 64x64 cells). The editors already
+//!   return the new value AS A VALUE and the old one is one dereference
+//!   away at the apply site, so undo writes `before`, redo writes
+//!   `after`, and it is the same code walking two directions.
+//! - **ONE GESTURE IS ONE STEP.** A run stays open while the caller's
+//!   `run` key is unchanged — it fingerprints the cursor, so any move
+//!   closes the run — and `closeRun()` ends it for everything else (any
+//!   other verb, the popup, undo itself). So `4` `8` into a hex field
+//!   is ONE undo, a note entry is one (it auto-advances), five
+//!   Shift+Ups are one. No timers: deterministic, therefore testable.
+//! - **NO BRANCHES.** A new edit truncates the redo tail, per scope.
+//!
+//! Bounded on purpose: CAP_SCOPES stacks, LRU-evicted whole, each
+//! holding CAP_RECORDS records (~16 KB a stack, allocated on first
+//! use). Losing the oldest history is what every bounded undo does;
+//! losing it silently in the MIDDLE is not, which is why an allocation
+//! failure clears the whole scope instead of leaving a hole.
+
+const std = @import("std");
+const itf = @import("it/format.zig");
+const swmod = @import("sid/swmod.zig");
+
+pub const CAP_RECORDS: usize = 256;
+pub const CAP_SCOPES: usize = 64;
+
+// ---------------------------------------------------------------- scope
+
+/// Where a SID instrument lives — the loose .swi pool (S##) or the
+/// module's own bank (W##). The scope carries it so a stack can name
+/// itself without asking the session anything.
+pub const Bank = enum { pool, swm };
+
+pub const Scope = union(enum) {
+    it_pattern: u16, // SD columns included — they ARE IT cells
+    swm_pattern: u16, // .swm pattern (tracks share patterns)
+    swi: struct { bank: Bank, idx: u16 },
+    sample: u16, // P## slot
+    it_instrument: u16, // I## — when the instrument editor lands
+    orders, // the .it orderlist
+    swm_seq: u8, // one .swm track's sequence
+    project, // the cockpit
+};
+
+/// Which unit inside the scope the record names. The scope says WHICH
+/// pattern; this says which cell of it.
+pub const Addr = union(enum) {
+    cell: struct { row: u16, chan: u8 },
+    swrow: u16,
+    ins_byte: u8, // offset into SwInstrument.data
+    ins_whole, // a structural table op republished the instrument
+    smp_field: u8, // smpedit.Field index
+    order: u16,
+    proj_field: u8,
+};
+
+/// The unit's whole value. Anything bigger than a scalar rides a blob
+/// the store owns and frees (whole instruments, a scope snapshot).
+pub const Value = union(enum) {
+    none,
+    cell: itf.Cell,
+    swrow: swmod.Row,
+    byte: u8,
+    word: u32,
+    blob: []u8,
+};
+
+pub const Record = struct {
+    addr: Addr,
+    before: Value,
+    after: Value,
+    /// Records sharing a group undo together (a compound op). Every
+    /// plain edit gets its own.
+    group: u32 = 0,
+};
+
+pub const Dir = enum { undo, redo };
+
+/// Where the history lives when it does not live here (Store.elsewhere).
+pub const Elsewhere = struct { scope: Scope, n: usize };
+
+/// One scope's history, oldest first: `recs[0..cursor]` have been DONE
+/// (undoable), `recs[cursor..len]` have been UNDONE (redoable).
+pub const View = struct {
+    recs: []const Record = &.{},
+    cursor: usize = 0,
+};
+
+const Stack = struct {
+    scope: Scope,
+    stamp: u64 = 0, // LRU
+    recs: [CAP_RECORDS]Record = undefined,
+    len: usize = 0,
+    cursor: usize = 0,
+    open: bool = false, // the top record is still taking keystrokes
+    run: u64 = 0, // the caller's cursor fingerprint for that run
+};
+
+pub const Store = struct {
+    gpa: std.mem.Allocator,
+    stacks: [CAP_SCOPES]?*Stack = @splat(null),
+    clock: u64 = 0,
+    group_seq: u32 = 0,
+    /// The cursor fingerprint the open gesture belongs to (noteCursor).
+    open_run: u64 = 0,
+    /// Bytes held in record blobs — a budget the snapshot classes will
+    /// want; zero while only patches are recorded.
+    blob_bytes: usize = 0,
+
+    pub fn init(gpa: std.mem.Allocator) Store {
+        return .{ .gpa = gpa };
+    }
+
+    pub fn deinit(self: *Store) void {
+        for (&self.stacks) |*slot| {
+            if (slot.*) |st| {
+                self.freeRange(st, 0, st.len);
+                self.gpa.destroy(st);
+            }
+            slot.* = null;
+        }
+    }
+
+    // ------------------------------------------------------------ push
+
+    /// Record one edit. `run` fingerprints the caller's cursor: while it
+    /// is unchanged and the address matches, the keystroke folds into
+    /// the open record instead of starting a new one (ONE GESTURE IS ONE
+    /// STEP). Best-effort — an allocation failure clears that scope
+    /// rather than leaving a hole in its history.
+    pub fn push(
+        self: *Store,
+        scope: Scope,
+        addr: Addr,
+        before: Value,
+        after: Value,
+        run: u64,
+    ) void {
+        const st = self.stackFor(scope) orelse return;
+        st.stamp = self.tick();
+        self.open_run = run; // the gesture noteCursor will watch
+
+        // fold into the open run?
+        if (st.open and st.run == run and st.len > 0 and st.cursor == st.len and
+            std.meta.eql(st.recs[st.len - 1].addr, addr))
+        {
+            const top = &st.recs[st.len - 1];
+            const taken = self.take(after) catch {
+                self.clearScope(scope);
+                return;
+            };
+            self.release(&top.after);
+            top.after = taken;
+            return;
+        }
+
+        self.closeRun();
+        const b = self.take(before) catch {
+            self.clearScope(scope);
+            return;
+        };
+        const a = self.take(after) catch {
+            var tmp = b;
+            self.release(&tmp);
+            self.clearScope(scope);
+            return;
+        };
+
+        // NO BRANCHES: a new edit drops whatever was undone
+        if (st.cursor < st.len) {
+            self.freeRange(st, st.cursor, st.len);
+            st.len = st.cursor;
+        }
+        if (st.len == CAP_RECORDS) {
+            self.freeRange(st, 0, 1);
+            std.mem.copyForwards(Record, st.recs[0 .. CAP_RECORDS - 1], st.recs[1..CAP_RECORDS]);
+            st.len -= 1;
+            st.cursor -|= 1;
+        }
+        self.group_seq +%= 1;
+        st.recs[st.len] = .{ .addr = addr, .before = b, .after = a, .group = self.group_seq };
+        st.len += 1;
+        st.cursor = st.len;
+        st.open = true;
+        st.run = run;
+    }
+
+    /// End the open gesture: the next edit starts a new record even on
+    /// the same cell. Called for any cursor move, any other verb, the
+    /// popup, and undo/redo themselves.
+    pub fn closeRun(self: *Store) void {
+        for (self.stacks) |slot| {
+            if (slot) |st| st.open = false;
+        }
+    }
+
+    // ------------------------------------------------------------ walk
+
+    /// The next group to apply, oldest-first as stored. UNDO hands back
+    /// the group below the cursor (apply it in REVERSE, writing
+    /// `before`); REDO hands back the group at the cursor (apply it
+    /// forward, writing `after`). The cursor moves here, so the caller
+    /// applies what it is given and nothing else. null = nothing to do.
+    ///
+    /// The slice points into the stack and stays valid until the next
+    /// push — apply it before recording anything new.
+    pub fn step(self: *Store, scope: Scope, dir: Dir) ?[]const Record {
+        const st = self.find(scope) orelse return null;
+        st.stamp = self.tick();
+        st.open = false;
+        switch (dir) {
+            .undo => {
+                if (st.cursor == 0) return null;
+                const g = st.recs[st.cursor - 1].group;
+                var i = st.cursor;
+                while (i > 0 and st.recs[i - 1].group == g) i -= 1;
+                const out = st.recs[i..st.cursor];
+                st.cursor = i;
+                return out;
+            },
+            .redo => {
+                if (st.cursor >= st.len) return null;
+                const g = st.recs[st.cursor].group;
+                var i = st.cursor;
+                while (i < st.len and st.recs[i].group == g) i += 1;
+                const out = st.recs[st.cursor..i];
+                st.cursor = i;
+                return out;
+            },
+        }
+    }
+
+    /// How many steps each direction — for the status line's signpost
+    /// ("nothing to undo in PATTERN 04 (12 steps in PATTERN 03)").
+    pub fn depth(self: *const Store, scope: Scope, dir: Dir) usize {
+        const st = self.findConst(scope) orelse return 0;
+        return switch (dir) {
+            .undo => st.cursor,
+            .redo => st.len - st.cursor,
+        };
+    }
+
+    /// The scope's history for the popup. Never allocates.
+    pub fn view(self: *const Store, scope: Scope) View {
+        const st = self.findConst(scope) orelse return .{};
+        return .{ .recs = st.recs[0..st.len], .cursor = st.cursor };
+    }
+
+    /// The most recently touched OTHER scope that still has history.
+    /// This is the signpost half of per-target undo: pressing ^Z where
+    /// there is nothing to undo must say where the history IS, or a
+    /// safe no-op reads as a broken key.
+    pub fn elsewhere(self: *const Store, not: Scope, dir: Dir) ?Elsewhere {
+        var best: ?*const Stack = null;
+        for (self.stacks) |slot| {
+            const st = slot orelse continue;
+            if (std.meta.eql(st.scope, not)) continue;
+            const n = switch (dir) {
+                .undo => st.cursor,
+                .redo => st.len - st.cursor,
+            };
+            if (n == 0) continue;
+            if (best == null or st.stamp > best.?.stamp) best = st;
+        }
+        const b = best orelse return null;
+        return .{
+            .scope = b.scope,
+            .n = switch (dir) {
+                .undo => b.cursor,
+                .redo => b.len - b.cursor,
+            },
+        };
+    }
+
+    /// The cursor moved: end any open gesture, so the next keystroke on
+    /// the same field starts a new record instead of folding into the
+    /// one left behind. Called once a frame with `undoRun(st)` — the
+    /// caller's cursor fingerprint.
+    pub fn noteCursor(self: *Store, run: u64) void {
+        if (run == self.open_run) return;
+        self.open_run = run;
+        self.closeRun();
+    }
+
+    // ----------------------------------------------------------- clear
+
+    pub fn clearScope(self: *Store, scope: Scope) void {
+        for (&self.stacks) |*slot| {
+            const st = slot.* orelse continue;
+            if (!std.meta.eql(st.scope, scope)) continue;
+            self.freeRange(st, 0, st.len);
+            self.gpa.destroy(st);
+            slot.* = null;
+            return;
+        }
+    }
+
+    /// Every scope of one kind — what a verb that RENUMBERS a namespace
+    /// owes the history when it cannot carry it along (see the contract
+    /// in docs/DESIGN.md).
+    pub fn clearKind(self: *Store, tag: std.meta.Tag(Scope)) void {
+        for (&self.stacks) |*slot| {
+            const st = slot.* orelse continue;
+            if (st.scope != tag) continue;
+            self.freeRange(st, 0, st.len);
+            self.gpa.destroy(st);
+            slot.* = null;
+        }
+    }
+
+    /// A new document: nothing that came before means anything now.
+    pub fn clearAll(self: *Store) void {
+        self.deinit();
+    }
+
+    // -------------------------------------------------------- internals
+
+    fn tick(self: *Store) u64 {
+        self.clock += 1;
+        return self.clock;
+    }
+
+    fn find(self: *Store, scope: Scope) ?*Stack {
+        for (self.stacks) |slot| {
+            const st = slot orelse continue;
+            if (std.meta.eql(st.scope, scope)) return st;
+        }
+        return null;
+    }
+
+    fn findConst(self: *const Store, scope: Scope) ?*const Stack {
+        for (self.stacks) |slot| {
+            const st = slot orelse continue;
+            if (std.meta.eql(st.scope, scope)) return st;
+        }
+        return null;
+    }
+
+    /// The scope's stack, created on first edit; when all CAP_SCOPES are
+    /// live the least recently touched one goes.
+    fn stackFor(self: *Store, scope: Scope) ?*Stack {
+        if (self.find(scope)) |st| return st;
+        var free: ?usize = null;
+        var oldest: usize = 0;
+        var oldest_stamp: u64 = std.math.maxInt(u64);
+        for (self.stacks, 0..) |slot, i| {
+            if (slot) |st| {
+                if (st.stamp < oldest_stamp) {
+                    oldest_stamp = st.stamp;
+                    oldest = i;
+                }
+            } else if (free == null) free = i;
+        }
+        const idx = free orelse blk: {
+            const st = self.stacks[oldest].?;
+            self.freeRange(st, 0, st.len);
+            self.gpa.destroy(st);
+            self.stacks[oldest] = null;
+            break :blk oldest;
+        };
+        const st = self.gpa.create(Stack) catch return null;
+        st.* = .{ .scope = scope };
+        self.stacks[idx] = st;
+        return st;
+    }
+
+    /// Blobs belong to the store: a pushed one is copied in, and freed
+    /// with the record that held it.
+    fn take(self: *Store, v: Value) !Value {
+        return switch (v) {
+            .blob => |b| blk: {
+                const copy = try self.gpa.dupe(u8, b);
+                self.blob_bytes += copy.len;
+                break :blk .{ .blob = copy };
+            },
+            else => v,
+        };
+    }
+
+    fn release(self: *Store, v: *Value) void {
+        switch (v.*) {
+            .blob => |b| {
+                self.blob_bytes -= b.len;
+                self.gpa.free(b);
+            },
+            else => {},
+        }
+        v.* = .none;
+    }
+
+    fn freeRange(self: *Store, st: *Stack, from: usize, to: usize) void {
+        var i = from;
+        while (i < to) : (i += 1) {
+            self.release(&st.recs[i].before);
+            self.release(&st.recs[i].after);
+        }
+    }
+};
+
+// ------------------------------------------------------------- describe
+
+/// A scope's name, as the popup titles it and the status line names it.
+pub fn scopeName(scope: Scope, buf: []u8) []const u8 {
+    return switch (scope) {
+        .it_pattern => |p| std.fmt.bufPrint(buf, "PATTERN {d:0>2}", .{p}) catch "PATTERN",
+        .swm_pattern => |p| std.fmt.bufPrint(buf, "SWM PATTERN {d:0>2}", .{p}) catch "SWM PATTERN",
+        .swi => |s| std.fmt.bufPrint(buf, "{c}{d:0>2}", .{
+            @as(u8, if (s.bank == .pool) 'S' else 'W'),
+            s.idx + 1,
+        }) catch "SID INSTRUMENT",
+        .sample => |i| std.fmt.bufPrint(buf, "P{d:0>2}", .{i + 1}) catch "SAMPLE",
+        .it_instrument => |i| std.fmt.bufPrint(buf, "I{d:0>2}", .{i + 1}) catch "INSTRUMENT",
+        .orders => "ORDERLIST",
+        .swm_seq => |trk| std.fmt.bufPrint(buf, "SWM SEQ {d}", .{trk + 1}) catch "SWM SEQ",
+        .project => "PROJECT",
+    };
+}
+
+/// An IT cell as the grid draws it: `C-4 01 v32 A08`, dots for empty.
+/// `sd` renders the ins column in hex — an SD column's ins byte is a
+/// SID-Wizard byte, and 0x3F is legato, not "instrument 63".
+pub fn cellText(c: itf.Cell, sd: bool, out: *[14]u8) []const u8 {
+    out.* = "... .. ... ...".*;
+    if (c.note != 0) _ = itf.noteText(c.note, out[0..3]);
+    if (c.ins != 0) {
+        if (sd) {
+            _ = std.fmt.bufPrint(out[4..6], "{X:0>2}", .{c.ins}) catch {};
+        } else {
+            _ = std.fmt.bufPrint(out[4..6], "{d:0>2}", .{@min(c.ins, 99)}) catch {};
+        }
+    }
+    if (c.volcmd != .none) _ = itf.volText(c.volcmd, c.volparam, out[7..10]);
+    if (c.fx != 0) _ = itf.fxText(c.fx, c.fxparam, out[11..14]);
+    return out;
+}
+
+/// An SWM row: the note as a name (SW note space is IT's minus 12),
+/// then the three bytes as they are stored.
+pub fn rowText(r: swmod.Row, out: *[13]u8) []const u8 {
+    out.* = "... .. .. ..".* ++ " ".*;
+    switch (r.note) {
+        0 => {},
+        1...0x5F => _ = itf.noteText(r.note + 12, out[0..3]),
+        0x7E => out[0..3].* = "===".*,
+        else => _ = std.fmt.bufPrint(out[0..3], "${X:0>2}", .{r.note}) catch {},
+    }
+    if (r.ins != 0) _ = std.fmt.bufPrint(out[4..6], "{X:0>2}", .{r.ins}) catch {};
+    if (r.fx != 0) _ = std.fmt.bufPrint(out[7..9], "{X:0>2}", .{r.fx}) catch {};
+    if (r.val != 0) _ = std.fmt.bufPrint(out[10..12], "{X:0>2}", .{r.val}) catch {};
+    return out[0..12];
+}
+
+/// WHERE an edit landed, compact enough for the status line's receipt.
+pub fn addrText(addr: Addr, buf: []u8) []const u8 {
+    return switch (addr) {
+        .cell => |c| std.fmt.bufPrint(buf, "R{d:0>2} C{d:0>2}", .{ c.row, c.chan + 1 }) catch "cell",
+        .swrow => |r| std.fmt.bufPrint(buf, "R{d:0>2}", .{r}) catch "row",
+        .ins_byte => |off| std.fmt.bufPrint(buf, "BYTE {X:0>2}", .{off}) catch "byte",
+        .ins_whole => "TABLE EDIT",
+        .smp_field, .proj_field => |f| std.fmt.bufPrint(buf, "FIELD {d}", .{f}) catch "field",
+        .order => |o| std.fmt.bufPrint(buf, "ORDER {d:0>3}", .{o}) catch "order",
+    };
+}
+
+/// One history line: where, from what, to what. The same text feeds the
+/// popup, the status line and the tests — the house habit
+/// (swiedit/smpedit describe).
+pub fn describe(rec: Record, sd: bool, buf: []u8) []const u8 {
+    var w: [16]u8 = undefined;
+    const where = addrText(rec.addr, &w);
+    var a: [14]u8 = undefined;
+    var b: [14]u8 = undefined;
+    return switch (rec.addr) {
+        .cell => std.fmt.bufPrint(buf, "{s}  {s} > {s}", .{
+            where,
+            cellText(valCell(rec.before), sd, &a),
+            cellText(valCell(rec.after), sd, &b),
+        }) catch where,
+        .swrow => blk: {
+            var ra: [13]u8 = undefined;
+            var rb: [13]u8 = undefined;
+            break :blk std.fmt.bufPrint(buf, "{s}  {s} > {s}", .{
+                where,
+                rowText(valRow(rec.before), &ra),
+                rowText(valRow(rec.after), &rb),
+            }) catch where;
+        },
+        .ins_byte, .order => std.fmt.bufPrint(buf, "{s}  {X:0>2} > {X:0>2}", .{
+            where, valByte(rec.before), valByte(rec.after),
+        }) catch where,
+        .smp_field => std.fmt.bufPrint(buf, "{s}  {d} > {d}", .{
+            where, valWord(rec.before), valWord(rec.after),
+        }) catch where,
+        .ins_whole, .proj_field => std.fmt.bufPrint(buf, "{s}", .{where}) catch where,
+    };
+}
+
+fn valCell(v: Value) itf.Cell {
+    return switch (v) {
+        .cell => |c| c,
+        else => .{},
+    };
+}
+fn valRow(v: Value) swmod.Row {
+    return switch (v) {
+        .swrow => |r| r,
+        else => .{},
+    };
+}
+fn valByte(v: Value) u8 {
+    return switch (v) {
+        .byte => |b| b,
+        else => 0,
+    };
+}
+fn valWord(v: Value) u32 {
+    return switch (v) {
+        .word => |w| w,
+        .byte => |b| b,
+        else => 0,
+    };
+}
+
+// ------------------------------------------------------------------ tests
+
+const t = std.testing;
+
+fn cellV(note: u8, ins: u8) Value {
+    return .{ .cell = .{ .note = note, .ins = ins } };
+}
+const A0 = Addr{ .cell = .{ .row = 0, .chan = 0 } };
+const P0 = Scope{ .it_pattern = 0 };
+
+test "push/undo/redo: before goes back, after comes forward" {
+    var s = Store.init(t.allocator);
+    defer s.deinit();
+    s.push(P0, A0, cellV(0, 0), cellV(49, 1), 1);
+    try t.expectEqual(@as(usize, 1), s.depth(P0, .undo));
+    try t.expectEqual(@as(usize, 0), s.depth(P0, .redo));
+
+    const u = s.step(P0, .undo).?;
+    try t.expectEqual(@as(usize, 1), u.len);
+    try t.expectEqual(@as(u8, 0), valCell(u[0].before).note);
+    try t.expectEqual(@as(u8, 49), valCell(u[0].after).note);
+    try t.expectEqual(@as(usize, 0), s.depth(P0, .undo));
+    try t.expectEqual(@as(usize, 1), s.depth(P0, .redo));
+    try t.expectEqual(@as(?[]const Record, null), s.step(P0, .undo));
+
+    const r = s.step(P0, .redo).?;
+    try t.expectEqual(@as(u8, 49), valCell(r[0].after).note);
+    try t.expectEqual(@as(?[]const Record, null), s.step(P0, .redo));
+}
+
+// ONE GESTURE IS ONE STEP: typing 4 then 8 into a hex field is one
+// record whose `before` is what was there when the run opened.
+test "coalescing: the run folds while the cursor key holds" {
+    var s = Store.init(t.allocator);
+    defer s.deinit();
+    s.push(P0, A0, cellV(0, 0), cellV(0, 4), 7);
+    s.push(P0, A0, cellV(0, 4), cellV(0, 0x48), 7);
+    try t.expectEqual(@as(usize, 1), s.depth(P0, .undo));
+    const u = s.step(P0, .undo).?;
+    try t.expectEqual(@as(u8, 0), valCell(u[0].before).ins);
+    try t.expectEqual(@as(u8, 0x48), valCell(u[0].after).ins);
+
+    // a different cursor fingerprint starts a new record...
+    _ = s.step(P0, .redo);
+    s.push(P0, A0, cellV(0, 0x48), cellV(0, 0x4A), 8);
+    try t.expectEqual(@as(usize, 2), s.depth(P0, .undo));
+    // ... and so does closeRun on the same one
+    s.push(P0, A0, cellV(0, 0x4A), cellV(0, 0x4B), 8);
+    try t.expectEqual(@as(usize, 2), s.depth(P0, .undo));
+    s.closeRun();
+    s.push(P0, A0, cellV(0, 0x4B), cellV(0, 0x4C), 8);
+    try t.expectEqual(@as(usize, 3), s.depth(P0, .undo));
+    // a different ADDRESS never folds, however still the run is
+    s.push(P0, .{ .cell = .{ .row = 1, .chan = 0 } }, cellV(0, 0), cellV(49, 1), 8);
+    try t.expectEqual(@as(usize, 4), s.depth(P0, .undo));
+}
+
+// NO BRANCHES: an edit made after undoing drops the redo tail.
+test "a new edit truncates the redo tail, per scope" {
+    var s = Store.init(t.allocator);
+    defer s.deinit();
+    s.push(P0, A0, cellV(0, 0), cellV(49, 0), 1);
+    s.push(P0, A0, cellV(49, 0), cellV(50, 0), 2);
+    _ = s.step(P0, .undo);
+    _ = s.step(P0, .undo);
+    try t.expectEqual(@as(usize, 2), s.depth(P0, .redo));
+    s.push(P0, A0, cellV(0, 0), cellV(61, 0), 3);
+    try t.expectEqual(@as(usize, 1), s.depth(P0, .undo));
+    try t.expectEqual(@as(usize, 0), s.depth(P0, .redo));
+}
+
+// THE SCOPE IS THE TARGET: two patterns keep two histories, and an
+// undo in one cannot reach into the other.
+test "scopes are independent, and unknown ones are empty" {
+    var s = Store.init(t.allocator);
+    defer s.deinit();
+    const P1 = Scope{ .it_pattern = 1 };
+    const W = Scope{ .swi = .{ .bank = .pool, .idx = 0 } };
+    s.push(P0, A0, cellV(0, 0), cellV(49, 0), 1);
+    s.push(P1, A0, cellV(0, 0), cellV(61, 0), 1);
+    s.push(W, .{ .ins_byte = 3 }, .{ .byte = 0 }, .{ .byte = 0x21 }, 1);
+    try t.expectEqual(@as(usize, 1), s.depth(P0, .undo));
+    try t.expectEqual(@as(usize, 1), s.depth(P1, .undo));
+    try t.expectEqual(@as(usize, 1), s.depth(W, .undo));
+    _ = s.step(P0, .undo);
+    try t.expectEqual(@as(usize, 0), s.depth(P0, .undo));
+    try t.expectEqual(@as(usize, 1), s.depth(P1, .undo)); // untouched
+    // a scope nobody edited has no history and no stack
+    try t.expectEqual(@as(usize, 0), s.depth(.{ .it_pattern = 9 }, .undo));
+    try t.expectEqual(@as(?[]const Record, null), s.step(.{ .it_pattern = 9 }, .undo));
+}
+
+test "the ring drops the OLDEST record, never the newest" {
+    var s = Store.init(t.allocator);
+    defer s.deinit();
+    var i: usize = 0;
+    while (i < CAP_RECORDS + 10) : (i += 1) {
+        const n: u8 = @intCast(1 + i % 100);
+        s.push(P0, A0, cellV(n, 0), cellV(n + 1, 0), @intCast(i));
+    }
+    try t.expectEqual(CAP_RECORDS, s.depth(P0, .undo));
+    const u = s.step(P0, .undo).?;
+    // the newest push survived: its `after` is the last one written
+    const last: u8 = @intCast(1 + (CAP_RECORDS + 9) % 100);
+    try t.expectEqual(last + 1, valCell(u[0].after).note);
+}
+
+test "LRU: the 65th scope evicts the least recently touched" {
+    var s = Store.init(t.allocator);
+    defer s.deinit();
+    var i: u16 = 0;
+    while (i < CAP_SCOPES) : (i += 1)
+        s.push(.{ .it_pattern = i }, A0, cellV(0, 0), cellV(49, 0), 1);
+    // touch scope 0 so it is no longer the oldest
+    _ = s.depth(.{ .it_pattern = 0 }, .undo);
+    s.push(.{ .it_pattern = 0 }, A0, cellV(49, 0), cellV(50, 0), 2);
+    s.push(.{ .it_pattern = 999 }, A0, cellV(0, 0), cellV(49, 0), 1);
+    try t.expectEqual(@as(usize, 0), s.depth(.{ .it_pattern = 1 }, .undo)); // evicted
+    try t.expectEqual(@as(usize, 2), s.depth(.{ .it_pattern = 0 }, .undo)); // kept
+    try t.expectEqual(@as(usize, 1), s.depth(.{ .it_pattern = 999 }, .undo));
+}
+
+test "groups undo together" {
+    var s = Store.init(t.allocator);
+    defer s.deinit();
+    s.push(P0, A0, cellV(0, 0), cellV(49, 0), 1);
+    // two records forced into one group (what a block op will do)
+    s.push(P0, .{ .cell = .{ .row = 1, .chan = 0 } }, cellV(0, 0), cellV(50, 0), 2);
+    s.push(P0, .{ .cell = .{ .row = 2, .chan = 0 } }, cellV(0, 0), cellV(51, 0), 3);
+    const st = s.find(P0).?;
+    st.recs[2].group = st.recs[1].group;
+    const u = s.step(P0, .undo).?;
+    try t.expectEqual(@as(usize, 2), u.len);
+    try t.expectEqual(@as(usize, 1), s.depth(P0, .undo));
+    const r = s.step(P0, .redo).?;
+    try t.expectEqual(@as(usize, 2), r.len);
+}
+
+test "blobs are owned, copied in and freed with the record" {
+    var s = Store.init(t.allocator);
+    defer s.deinit();
+    var src = [_]u8{ 1, 2, 3, 4 };
+    s.push(P0, .ins_whole, .{ .blob = &src }, .{ .blob = &src }, 1);
+    try t.expectEqual(@as(usize, 8), s.blob_bytes);
+    const v = s.view(P0);
+    try t.expect(v.recs[0].before.blob.ptr != &src); // a copy, not the caller's
+    s.clearScope(P0);
+    try t.expectEqual(@as(usize, 0), s.blob_bytes);
+    try t.expectEqual(@as(usize, 0), s.depth(P0, .undo));
+}
+
+test "clearKind drops one namespace, clearAll drops everything" {
+    var s = Store.init(t.allocator);
+    defer s.deinit();
+    s.push(P0, A0, cellV(0, 0), cellV(49, 0), 1);
+    s.push(.{ .sample = 0 }, .{ .smp_field = 1 }, .{ .word = 0 }, .{ .word = 9 }, 1);
+    s.push(.{ .sample = 1 }, .{ .smp_field = 1 }, .{ .word = 0 }, .{ .word = 9 }, 1);
+    s.clearKind(.sample);
+    try t.expectEqual(@as(usize, 0), s.depth(.{ .sample = 0 }, .undo));
+    try t.expectEqual(@as(usize, 0), s.depth(.{ .sample = 1 }, .undo));
+    try t.expectEqual(@as(usize, 1), s.depth(P0, .undo));
+    s.clearAll();
+    try t.expectEqual(@as(usize, 0), s.depth(P0, .undo));
+    s.push(P0, A0, cellV(0, 0), cellV(49, 0), 1); // still usable after
+    try t.expectEqual(@as(usize, 1), s.depth(P0, .undo));
+}
+
+test "view: done below the cursor, undone above it" {
+    var s = Store.init(t.allocator);
+    defer s.deinit();
+    s.push(P0, A0, cellV(0, 0), cellV(49, 0), 1);
+    s.push(P0, A0, cellV(49, 0), cellV(50, 0), 2);
+    s.push(P0, A0, cellV(50, 0), cellV(51, 0), 3);
+    _ = s.step(P0, .undo);
+    const v = s.view(P0);
+    try t.expectEqual(@as(usize, 3), v.recs.len);
+    try t.expectEqual(@as(usize, 2), v.cursor);
+    try t.expectEqual(@as(u8, 51), valCell(v.recs[2].after).note); // the undone one
+}
+
+test "describe: a cell line reads like the grid, SD ins in hex" {
+    var buf: [80]u8 = undefined;
+    const rec = Record{
+        .addr = .{ .cell = .{ .row = 12, .chan = 2 } },
+        .before = .{ .cell = .{} },
+        .after = .{ .cell = .{ .note = 49, .ins = 63, .fx = 1, .fxparam = 8 } },
+    };
+    try t.expectEqualStrings(
+        "R12 C03  ... .. ... ... > C-4 63 ... A08",
+        describe(rec, false, &buf),
+    );
+    try t.expectEqualStrings(
+        "R12 C03  ... .. ... ... > C-4 3F ... A08",
+        describe(rec, true, &buf),
+    );
+    var nb: [24]u8 = undefined;
+    try t.expectEqualStrings("PATTERN 03", scopeName(.{ .it_pattern = 3 }, &nb));
+    try t.expectEqualStrings("S01", scopeName(.{ .swi = .{ .bank = .pool, .idx = 0 } }, &nb));
+    try t.expectEqualStrings("W02", scopeName(.{ .swi = .{ .bank = .swm, .idx = 1 } }, &nb));
+    try t.expectEqualStrings("ORDERLIST", scopeName(.orders, &nb));
+}
+
+// The signpost that makes a safe no-op readable: ^Z on a pattern with
+// no history says where the history actually is.
+test "elsewhere: the most recently touched OTHER scope with history" {
+    var s = Store.init(t.allocator);
+    defer s.deinit();
+    const P3 = Scope{ .it_pattern = 3 };
+    const P4 = Scope{ .it_pattern = 4 };
+    try t.expectEqual(@as(?Elsewhere, null), s.elsewhere(P4, .undo));
+    s.push(P3, A0, cellV(0, 0), cellV(49, 0), 1);
+    s.push(P3, A0, cellV(49, 0), cellV(50, 0), 2);
+    const e = s.elsewhere(P4, .undo).?;
+    try t.expectEqual(P3, e.scope);
+    try t.expectEqual(@as(usize, 2), e.n);
+    // its own scope never counts as elsewhere
+    try t.expectEqual(@as(?Elsewhere, null), s.elsewhere(P3, .undo));
+    // fully undone history is not somewhere to send anyone
+    _ = s.step(P3, .undo);
+    _ = s.step(P3, .undo);
+    try t.expectEqual(@as(?Elsewhere, null), s.elsewhere(P4, .undo));
+    try t.expectEqual(P3, s.elsewhere(P4, .redo).?.scope);
+}
+
+// noteCursor is what makes "the run closes when the cursor leaves" true
+// even for a cursor that wanders away and comes back.
+test "noteCursor closes the gesture when the cursor leaves and returns" {
+    var s = Store.init(t.allocator);
+    defer s.deinit();
+    s.push(P0, A0, cellV(0, 0), cellV(0, 4), 7);
+    s.noteCursor(7); // still standing there — the run survives
+    s.push(P0, A0, cellV(0, 4), cellV(0, 0x48), 7);
+    try t.expectEqual(@as(usize, 1), s.depth(P0, .undo));
+    s.noteCursor(9); // moved away
+    s.noteCursor(7); // ... and back: that is a new gesture
+    s.push(P0, A0, cellV(0, 0x48), cellV(0, 0x4A), 7);
+    try t.expectEqual(@as(usize, 2), s.depth(P0, .undo));
+}
+
+test "describe: an SWM row shows the note by name and the bytes raw" {
+    var buf: [80]u8 = undefined;
+    const rec = Record{
+        .addr = .{ .swrow = 4 },
+        .before = .{ .swrow = .{} },
+        .after = .{ .swrow = .{ .note = 0x25, .ins = 2, .fx = 3, .val = 0x48 } },
+    };
+    try t.expectEqualStrings(
+        "R04  ... .. .. .. > C-4 02 03 48",
+        describe(rec, false, &buf),
+    );
+}

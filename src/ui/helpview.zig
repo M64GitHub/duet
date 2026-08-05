@@ -137,12 +137,24 @@ fn drawGlobal(
     y += 2;
     drawScreenList(c, st, rx + 2, y);
     y += hud.SCREEN_ROWS.len + 1;
-    c.putStr(rx, y, "SPACE = EDIT/JAM on", theme.text_dim, theme.bg);
-    c.putStr(rx, y + 1, "the pattern page", theme.text_dim, theme.bg);
-    y += 3;
+    // UNDO is on the GLOBAL page because it works everywhere — and the
+    // header is the whole model: it acts on the target the cursor is
+    // on, and never on anything you cannot see (session 23). The old
+    // "SPACE = EDIT/JAM" note left with it: the PATTERN page documents
+    // that key already, and this column had no room for both.
+    sec(c, rx, y, "UNDO (the thing you are on)");
+    y += 1;
+    for ([_]kb.Action{ .undo, .redo, .undo_list }) |a| {
+        kv(c, rx, y, rw, km, a);
+        y += 1;
+    }
+    y += 1;
     sec(c, rx, y, "IN THE FILE DIALOG");
-    c.putStr(rx, y + 1, "SPACE  play the file", theme.text_dim, theme.bg);
-    c.putStr(rx, y + 2, "S-UP/DN  octave", theme.text_dim, theme.bg);
+    // putStr is byte-wise ASCII (GOTCHAS): the separator dot is a
+    // CODEPOINT put, never a character in the string
+    c.putStr(rx, y + 1, "SPACE play", theme.text_dim, theme.bg);
+    c.put(rx + 11, y + 1, 0xB7, theme.dots, theme.bg); // ·
+    c.putStr(rx + 13, y + 1, "S-UP/DN oct", theme.text_dim, theme.bg);
 }
 
 /// The screen list, one rung per line, the screen you are on inverted.

@@ -12,6 +12,7 @@ const swmod = @import("../sid/swmod.zig");
 const swhy = @import("../sid/swhybrid.zig");
 const sidrig = @import("../sid/rig.zig");
 const proj_mod = @import("../project.zig");
+const undo = @import("../undo.zig");
 const widgets = @import("widgets.zig");
 const patedit = @import("patedit.zig");
 const swiedit = @import("swiedit.zig");
@@ -236,6 +237,15 @@ pub const State = struct {
     confirm_new_until: u64 = 0,
     confirm_quit_until: u64 = 0,
     confirm_del_until: u64 = 0, // BKSP on the rack: delete an instrument
+    // THE UNDO HISTORY POPUP (^U, session 23). The store lives in the
+    // Session — this is the VIEW of it, refilled each frame for the
+    // scope under the cursor, so a headless dump can fill it too.
+    undo_popup: bool = false,
+    undo_scroll: usize = 0, // rows scrolled from the NEWEST entry
+    undo_view: undo.View = .{},
+    undo_name_buf: [24]u8 = @splat(' '),
+    undo_name_len: usize = 0,
+    undo_sd: bool = false, // the scope's cells are SID columns (hex ins)
     // pattern-length popup ('l' on the pattern page): digit entry
     len_popup: bool = false,
     len_entry: [3]u8 = undefined,
@@ -1676,6 +1686,82 @@ pub fn drawPixels(f: *movy.Frame, st: *const State) void {
         const my = 8 + @mod(i * 53, @max(fh - 14, 1));
         f.gpx(mx, my, theme.MOTE.scale(0.05));
     }
+}
+
+/// The undo name the popup titles itself with (main.zig fills it from
+/// undo.scopeName for the scope under the cursor).
+pub fn setUndoName(st: *State, s: []const u8) void {
+    const n = @min(s.len, st.undo_name_buf.len);
+    @memcpy(st.undo_name_buf[0..n], s[0..n]);
+    st.undo_name_len = n;
+}
+
+/// THE UNDO HISTORY (^U): the scope's stack, newest at the top. The
+/// entries above the HEAD line have been undone and are waiting for
+/// ^Y — dimmed, because they are the future, not the past. main.zig
+/// owns the keys; this only draws.
+///
+/// It is also the test surface: `--dump-screen --page undo` prints this
+/// as text, so one headless assertion covers a whole key script.
+pub fn drawUndoPopup(c: *TextCanvas, st: *const State) void {
+    if (!st.undo_popup) return;
+    const w: usize = 52;
+    const rows: usize = 14; // history lines the box shows
+    const h: usize = rows + 4;
+    if (c.w < w + 2 or c.h < h + 2) return;
+    const x0 = (c.w - w) / 2;
+    const y0 = (c.h - h) / 2;
+    var tbuf: [40]u8 = undefined;
+    const name = st.undo_name_buf[0..st.undo_name_len];
+    const title = std.fmt.bufPrint(&tbuf, " UNDO - {s} ", .{name}) catch " UNDO ";
+    widgets.frame(c, x0, y0, w, h, title);
+
+    const v = st.undo_view;
+    if (v.recs.len == 0) {
+        c.putStr(x0 + 3, y0 + 2, "no edits recorded here yet", theme.text_dim, theme.bg);
+    }
+    // newest first: entry i of the list is record recs.len-1-i
+    var line: usize = 0;
+    var i: usize = st.undo_scroll;
+    var head_drawn = v.recs.len == 0; // nothing to stand between
+    while (line < rows and i < v.recs.len) : (i += 1) {
+        const idx = v.recs.len - 1 - i;
+        const done = idx < v.cursor;
+        if (done and !head_drawn) {
+            // the present: everything below is the past
+            const y = y0 + 2 + line;
+            c.putStr(x0 + 2, y, "---- HEAD ", theme.accent_hot, theme.bg);
+            var j: usize = x0 + 12;
+            while (j < x0 + w - 2) : (j += 1) c.putStr(j, y, "-", theme.accent, theme.bg);
+            head_drawn = true;
+            line += 1;
+            if (line >= rows) break;
+        }
+        var buf: [96]u8 = undefined;
+        const text = undo.describe(v.recs[idx], st.undo_sd, &buf);
+        const fg = if (done) theme.text else theme.text_dim;
+        var nbuf: [8]u8 = undefined;
+        const num = std.fmt.bufPrint(&nbuf, "{d:0>3}", .{idx + 1}) catch "   ";
+        c.putStr(x0 + 2, y0 + 2 + line, num, theme.text_dim, theme.bg);
+        c.putStr(x0 + 6, y0 + 2 + line, text, fg, theme.bg);
+        line += 1;
+    }
+    // everything on screen is still in the future: HEAD is below it
+    if (!head_drawn and line < rows) {
+        const y = y0 + 2 + line;
+        c.putStr(x0 + 2, y, "---- HEAD ", theme.accent_hot, theme.bg);
+        var j: usize = x0 + 12;
+        while (j < x0 + w - 2) : (j += 1) c.putStr(j, y, "-", theme.accent, theme.bg);
+    }
+    var sbuf: [56]u8 = undefined;
+    const stats = std.fmt.bufPrint(&sbuf, " {d} undo / {d} redo ", .{
+        v.cursor, v.recs.len - v.cursor,
+    }) catch " ";
+    if (stats.len + 6 < w) // the title owns the left side of the border
+        c.putStr(x0 + w - stats.len - 3, y0, stats, theme.text_dim, theme.header_bg);
+    const hint = " ^Z undo  ^Y redo  UP/DN scroll  ESC ";
+    if (hint.len + 4 < w)
+        c.putStr(x0 + w - hint.len - 3, y0 + h - 1, hint, theme.text_dim, theme.header_bg);
 }
 
 /// The pattern-length popup ('l' on the pattern page): a one-field

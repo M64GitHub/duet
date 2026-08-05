@@ -9,6 +9,9 @@ test {
     _ = @import("project.zig");
 }
 test {
+    _ = @import("undo.zig"); // THE UNDO STORE — scopes, gestures, no branches
+}
+test {
     _ = @import("ui/keymap.zig");
 }
 test {
