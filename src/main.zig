@@ -319,6 +319,9 @@ pub fn main() !void {
     var start_open = false; // --page open: boot with the file dialog up
     var start_len = false; // --page ptnlen: the pattern-length popup up
     var start_split = false; // --split: boot with the SD block pinned (F4)
+    // --chan-view: ^W's boot twin, so --dump-screen can see the narrow
+    // channel faces (the only way to verify them headlessly)
+    var start_col_view: hud.ColView = .full;
     var start_swi = false; // --page swi: the instruments page, EDITOR focused
     var start_smp = false; // --page smp: ... with the SAMPLE editor focused
     var grid: hud.Grid = .it; // --view: which pattern grid to start on
@@ -453,6 +456,18 @@ pub fn main() !void {
             i += 1;
         } else if (std.mem.eql(u8, a, "--split")) {
             start_split = true; // F4's boot twin, so --dump-screen sees it
+        } else if (std.mem.eql(u8, a, "--chan-view")) {
+            if (i + 1 >= args.len) return usageError("--chan-view <full|ins|note>");
+            const cv = args[i + 1];
+            start_col_view = if (std.mem.eql(u8, cv, "note"))
+                .note
+            else if (std.mem.eql(u8, cv, "ins") or std.mem.eql(u8, cv, "note+ins"))
+                .note_ins
+            else if (std.mem.eql(u8, cv, "full"))
+                .full
+            else
+                return usageError("--chan-view <full|ins|note>");
+            i += 1;
         } else if (std.mem.eql(u8, a, "--swm-view")) {
             grid = .swm; // alias for --view swm
             view_set = true;
@@ -675,7 +690,7 @@ pub fn main() !void {
         keymap.default();
 
     switch (mode) {
-        .shot => |s| try runShot(allocator, s.frames, s.path, start_page, start_viz, start_bars, start_logo),
+        .shot => |s| try runShot(allocator, s.frames, s.path, start_page, start_viz, start_bars, start_logo, start_col_view),
         .audio_test => try runAudioTest(),
         .dump => {
             // IT first when both are loaded (IT is the timing master)
@@ -751,6 +766,7 @@ pub fn main() !void {
                     .swm = p.raw_swm,
                     .swi = p.raw_swi,
                     .rig = p.rig,
+                    .chan_hop = p.chan_hop,
                     .header = project.leadingComment(src),
                 }) catch |err| {
                     std.debug.print("resave: project write failed: {}\n", .{err});
@@ -827,7 +843,7 @@ pub fn main() !void {
             const it_path = try std.fmt.bufPrint(&ibuf, "{s}.it", .{zon_path[0 .. zon_path.len - 4]});
             const author = if (proj) |*p| p.author else "";
             saveProjectFiles(allocator, m, author, swi_pool.paths, cli_rig orelse
-                legacyRig(sid_channels, sid_chan_count, sid_model orelse .mos8580, m.usedChannels()), if (proj) |*p| p.comment else "", zon_path, it_path) catch |err| {
+                legacyRig(sid_channels, sid_chan_count, sid_model orelse .mos8580, m.usedChannels()), if (proj) |*p| p.chan_hop else 1, if (proj) |*p| p.comment else "", zon_path, it_path) catch |err| {
                 std.debug.print("save-project failed: {}\n", .{err});
                 std.process.exit(1);
             };
@@ -887,7 +903,7 @@ pub fn main() !void {
                 try dumpSwi(inst, fname);
             }
         },
-        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, if (wavs_pending) wav_files.items else &.{}, start_page, start_viz, start_bars, sid_channels, sid_chan_count, sid_model orelse .mos8580, cli_rig, grid, start_help, start_open, start_len, start_swi, start_smp, start_split, &km),
+        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, if (wavs_pending) wav_files.items else &.{}, start_page, start_viz, start_bars, sid_channels, sid_chan_count, sid_model orelse .mos8580, cli_rig, grid, start_help, start_open, start_len, start_swi, start_smp, start_split, start_col_view, &km),
         .sid_test => |maybe_wav| try runSidTest(allocator, maybe_wav, sid_model orelse .mos6581),
         .swi_test => |maybe_wav| try runSwiTest(allocator, maybe_wav, &swi_pool, sid_model orelse .mos8580),
         .render => {
@@ -924,9 +940,10 @@ pub fn main() !void {
             // whatever --sid-channels bound. An EXPLICIT --sid-model
             // then overrides every live chip — the CLI has always won
             // over the file, and it stays one flag for the whole rig.
-            if (sess.proj) |*p|
-                sess.setRig(p.rig)
-            else
+            if (sess.proj) |*p| {
+                sess.setRig(p.rig);
+                sess.chan_hop = p.chan_hop;
+            } else
                 sess.setRig(legacyRig(
                     sess.sid_channels,
                     sess.sid_chan_count,
@@ -966,7 +983,7 @@ pub fn main() !void {
             // imports into a CLI-loaded module happened before the mode
             // switch — the in-memory song differs from its file now
             if (wav_files.items.len > 0 and !wavs_pending) sess.dirty = true;
-            try runTerminal(allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_swi, start_smp, start_split);
+            try runTerminal(allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_swi, start_smp, start_split, start_col_view);
         },
     }
 }
@@ -1228,8 +1245,9 @@ const CoPlay = struct {
     fn drainReset(self: *CoPlay) void {
         if (self.sw.reset_request.swap(false, .acq_rel)) {
             self.sw.setSubtune(self.sw.subtune);
-            var voice: u8 = 0; // gate-offs: release tails ring out
-            while (voice < 3) : (voice += 1) self.engine.write(0, voice * 7 + 4, 0);
+            // gate-offs on EVERY chip the module has: release tails ring
+            // out (a co-played .sws left three voices sustaining)
+            swplayer.silence(self.sw, self.engine);
             self.leadRoll();
         }
     }
@@ -1488,6 +1506,9 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\  --play               start playback on launch (a tracker loads stopped)
         \\  --page <p>           start screen: pattern|ins|swi|smp|proj|song|volfx|viz|help|logo
         \\  --view <g>           co-play pattern grid: it|unity|poly|swm ('v' cycles)
+        \\  --chan-view <c>      channel width: full|ins|note (^W cycles) - the
+        \\                       narrow faces drop the vol/fx pieces and fit more song
+        \\  --split              boot with the SID block pinned right (F4 toggles)
         \\  --viz <m>            visualizer mode, implies --page viz:
         \\                       vu|spectrum|duo|scope|copper|plasma
         \\  --bars <s>           VU/SPECTRUM bar style: normal|scanlines|gap
@@ -1534,12 +1555,14 @@ fn runShot(
     viz: hud.Viz,
     bars: hud.BarStyle,
     logo: bool,
+    col_view: hud.ColView,
 ) !void {
     const frame = try movy.Frame.init(allocator, 120, 80);
     defer frame.deinit();
 
     var st = hud.State{};
     st.used_chans = 8;
+    st.col_view = col_view; // the pattern glow spans the columns' width
     st.setPage(page);
     st.viz = viz;
     st.bar_style = bars;
@@ -1708,6 +1731,7 @@ fn runDumpScreen(
     swi_edit: bool,
     smp_edit: bool,
     split: bool,
+    col_view: hud.ColView,
     km: *const keymap.Keymap,
 ) !void {
     var canvas = try canvas_mod.TextCanvas.init(allocator, 120, 40);
@@ -1749,11 +1773,13 @@ fn runDumpScreen(
     if (help_open) st.help_page = helpview.pageIndexFor(page);
     st.len_popup = len_popup;
     st.split = split;
+    st.col_view = col_view;
     st.proj_form.widgets = if (mod == null and sw_module != null)
         &projview.FORM_WIDGETS_SWM
     else
         &projview.FORM_WIDGETS;
     st.sid_model_name = modelName(sid_model);
+    if (proj) |p| st.chan_hop = p.chan_hop; // the cockpit dump shows it too
     st.rig = tmpl_rig orelse
         legacyRig(chans, chan_count, sid_model, if (mod) |m| m.usedChannels() else 4);
     for (st.rig.chips, 0..) |c, ci| st.sid_voice_chan[ci] = c.chans;
@@ -2153,6 +2179,21 @@ fn syncPattern(st: *hud.State) void {
     if (st.cursor_row >= st.n_rows) st.cursor_row = st.n_rows - 1;
 }
 
+/// Move the pattern cursor sideways: `hop` = null walks FIELDS, a number
+/// hops that many whole COLUMNS. Both speak columns and store a channel
+/// (hud.State.colChan is the one conversion — see the walker's comment).
+fn patternStep(st: *hud.State, dir: i2, hop: ?usize) void {
+    const from = patedit.FieldPos{ .chan = st.cursorCol(), .idx = st.cursor_field };
+    const mask = st.colFieldMask();
+    const cap = st.col_view.fieldCap(); // ^W: walk only what is drawn
+    const p = if (hop) |n|
+        patedit.hopColumn(from, dir, n, st.used_chans, mask, cap)
+    else
+        patedit.stepField(from, dir, st.used_chans, mask, cap);
+    st.cursor_chan = st.colChan(p.chan) orelse p.chan;
+    st.cursor_field = p.idx;
+}
+
 /// Pattern-screen cursor keys. Returns true when the key was consumed.
 fn patternNav(st: *hud.State, k: anytype) bool {
     switch (k.type) {
@@ -2168,26 +2209,22 @@ fn patternNav(st: *hud.State, k: anytype) bool {
         // parked columns between the last PCM one and the SD block's
         // fixed home. Crossing into the SID half stays one keypress —
         // which is also why SPLIT needs no key of its own.
-        .Left => {
-            const p = patedit.stepField(
-                .{ .chan = st.cursorCol(), .idx = st.cursor_field },
-                -1,
-                st.used_chans,
-                st.colFieldMask(),
-            );
-            st.cursor_chan = st.colChan(p.chan) orelse p.chan;
-            st.cursor_field = p.idx;
-        },
-        .Right => {
-            const p = patedit.stepField(
-                .{ .chan = st.cursorCol(), .idx = st.cursor_field },
-                1,
-                st.used_chans,
-                st.colFieldMask(),
-            );
-            st.cursor_chan = st.colChan(p.chan) orelse p.chan;
-            st.cursor_field = p.idx;
-        },
+        //
+        // ... except in JAM mode, where the fields are not even drawn as
+        // stops (nothing types into them): there the arrows move by
+        // whole CHANNEL, so getting across a duet is four presses and
+        // not twenty. Same walker, bigger stride.
+        .Left => patternStep(st, -1, if (st.edit_mode) null else 1),
+        .Right => patternStep(st, 1, if (st.edit_mode) null else 1),
+        // Ctrl+Left/Right HOP CHANNELS here — the stride is the
+        // project's H-HOP (1 by default; 2 or 3 step a duet's pairs or
+        // a whole chip at a time). This page is the map's CENTRE cell,
+        // so those two keys used to reach SONG and INSTRUMENTS: that is
+        // the whole price, and SHIFT+TAB/TAB (screen_prev/screen_next)
+        // put both neighbours back one press away. The map keeps
+        // left/right everywhere else, and Ctrl+Up/Down still work here.
+        .CtrlLeft => patternStep(st, -1, st.chan_hop),
+        .CtrlRight => patternStep(st, 1, st.chan_hop),
         .PageUp => st.cursor_row = if (st.cursor_row >= 16) st.cursor_row - 16 else 0,
         .PageDown => st.cursor_row = @min(st.cursor_row + 16, st.n_rows - 1),
         .Home => st.cursor_row = 0,
@@ -3510,6 +3547,9 @@ const Session = struct {
     /// The project's chip inventory + channel map — the truth the cockpit
     /// edits and buildGraph binds. Saved into the .zon.
     rig: sidrig.Rig = sidrig.Rig.init(),
+    /// The pattern editor's channel hop (Ctrl+Left/Right), saved too:
+    /// the stride that fits a grid is a fact about that song's layout.
+    chan_hop: u8 = 1,
     jam_pool: []swinst.SwInstrument = &.{},
 
     fn hybridOn(self: *const Session) bool {
@@ -3783,6 +3823,7 @@ fn syncStateContent(
     if (st.swmView()) |sm| initSwmView(st, sm) else if (sess.sw_module) |sm| initSwmPtns(st, sm);
     st.jam_ready = sid_ok and rig.jam.pool.len > 0;
     st.sid_model_name = modelName(sess.sid_model);
+    st.chan_hop = sess.chan_hop; // the project's own pattern-grid stride
     st.author = sess.author_buf[0..sess.author_len];
     st.dirty = sess.dirty;
     st.proj_form.editing = false;
@@ -4210,6 +4251,7 @@ fn applyOpen(
             // project's sid_channels + sid_model arrived as chip 0 in
             // project.buildRig, so nothing here has to know.
             sess.setRig(p.rig);
+            sess.chan_hop = p.chan_hop;
             sess.subtune = 0;
             sess.template_rig = false;
             sess.dirty = false;
@@ -4266,6 +4308,7 @@ fn saveProjectFiles(
     author: []const u8,
     swi_paths: []const []const u8,
     r: sidrig.Rig,
+    chan_hop: u8,
     comment: []const u8,
     zon_path: []const u8,
     it_path: []const u8,
@@ -4303,13 +4346,23 @@ fn saveProjectFiles(
             try allocator.dupe(u8, abs);
         nrefs += 1;
     }
+    // A hand-authored project explains itself in a leading `//` block —
+    // every corpus demo does — and std.zon.stringify cannot emit
+    // comments. --resave carried it across; F10 did not, so saving over
+    // a commented project quietly ate the paragraph. Carry the TARGET
+    // file's own header (a save-as to a fresh name starts blank, which
+    // is right: the paragraph belongs to the file it describes).
+    const old = std.fs.cwd().readFileAlloc(allocator, zon_path, 1 << 20) catch null;
+    defer if (old) |o| allocator.free(o);
     try project.save(allocator, zon_path, .{
         .name = m.name,
         .author = author,
         .it = std.fs.path.basename(it_path),
         .swi = refs[0..nrefs],
         .rig = r,
+        .chan_hop = chan_hop,
         .comment = comment,
+        .header = if (old) |o| project.leadingComment(o) else "",
     });
 }
 
@@ -4591,6 +4644,7 @@ fn applySave(
         st.author,
         sess.swi_pool.paths,
         sess.rig,
+        sess.chan_hop,
         if (sess.proj) |*p| p.comment else "",
         zon_path,
         it_path,
@@ -5064,6 +5118,7 @@ fn newProject(
     sess.dirty = false;
     sess.swm_dirty = false;
     sess.subtune = 0;
+    sess.chan_hop = 1; // a fresh grid steps one channel at a time
     sess.author_len = 0;
     // a fresh duet returns to the boot-resolved chip (CLI override
     // respected, else the template's 8580) — inside the stopped window
@@ -5078,6 +5133,24 @@ fn newProject(
     st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
     syncStateContent(st, sess, rig, sid_ok);
     st.setStatus("NEW SONG: untitled duet (CH01-04 + SD05-07)");
+}
+
+/// THE H-HOP: how many channels Ctrl+Left/Right jumps on the pattern
+/// page. Session-owned (it is saved in the .zon), mirrored into the view
+/// state that patternNav reads, and clamped to a real stride — 0 would
+/// be a key that does nothing.
+fn setChanHop(sess: *Session, st: *hud.State, n: u8) void {
+    const hop = project.clampHop(n);
+    if (hop != sess.chan_hop) {
+        sess.chan_hop = hop;
+        sess.dirty = true;
+        st.dirty = true;
+    }
+    st.chan_hop = hop;
+    var buf: [80]u8 = undefined;
+    st.setStatus(std.fmt.bufPrint(&buf, "H-HOP {d}: Ctrl+Left/Right jumps {d} channel{s}", .{
+        hop, hop, @as([]const u8, if (hop == 1) "" else "s"),
+    }) catch "H-HOP");
 }
 
 /// Project-page keys: drive the cockpit form and apply what it commits.
@@ -5098,6 +5171,11 @@ fn projNav(
     // SWM-only sessions drive the buttons-only form (same Wid ids);
     // the module-field events below can never fire from it
     const fk = movyToFormKey(k) orelse return false;
+    // a parked chip has no PAN switch on screen: refresh the reachable
+    // set before the key moves anything, so the cursor can neither walk
+    // onto an invisible field nor be left standing on one after a chip
+    // was switched off (it re-homes to that chip's own MODEL switch)
+    st.proj_form.setHidden(projview.hiddenMask(st));
     const ev = st.proj_form.key(fk);
     // any consumed key other than the second NEW press disarms the confirm
     const prev_until = st.confirm_new_until;
@@ -5267,6 +5345,7 @@ fn projNav(
                 st.dirty = true;
             },
             .it_chans => setItCols(allocator, sess, st, engine, rig, sid_ok, audio_ok, @intCast(@min(nc.val, 255))),
+            .chan_hop => setChanHop(sess, st, @intCast(@min(nc.val, 255))),
             else => {},
         },
         .num_adjust => |na| switch (@as(projview.Wid, @enumFromInt(na.id))) {
@@ -5292,6 +5371,11 @@ fn projNav(
                 audio_ok,
                 @intCast(std.math.clamp(@as(i32, sess.rig.it_channels) + na.delta, 1, 64)),
             ),
+            .chan_hop => setChanHop(sess, st, @intCast(std.math.clamp(
+                @as(i32, sess.chan_hop) + na.delta,
+                1,
+                project.MAX_HOP,
+            ))),
             .pan0, .pan1, .pan2, .pan3 => {
                 const ci = projview.widChip(na.id).?;
                 var new = sess.rig;
@@ -5306,6 +5390,10 @@ fn projNav(
             else => {},
         },
     }
+    // the press may have parked a chip (its PAN just left the screen) or
+    // woken one (its PAN is back): what the next frame DRAWS as focused
+    // has to be reachable too, not only what the next key sees
+    st.proj_form.setHidden(projview.hiddenMask(st));
     return true;
 }
 
@@ -5327,6 +5415,7 @@ fn runTerminal(
     start_swi: bool,
     start_smp: bool,
     start_split: bool,
+    start_col_view: hud.ColView,
 ) !void {
     var km = km_in; // mutable: reload_keys re-reads the layout live
     const term = try movy.terminal.getSize();
@@ -5427,6 +5516,7 @@ fn runTerminal(
     if (start_help) st.help_page = helpview.pageIndexFor(st.page());
     st.len_popup = start_len;
     st.split = start_split;
+    st.col_view = start_col_view;
     if (start_swi and st.swiSel() != null) {
         st.ins_focus = .editor; // --page swi: land inside the instrument
         swiedit.refocus(&st.swi_ed, st.swiSel().?);
@@ -5778,6 +5868,11 @@ fn runTerminal(
                             .pattern, .song, .instruments => true,
                             else => false,
                         },
+                        // the CHANNEL HOP is a cursor move too, so it
+                        // repeats where it is one — and ONLY there:
+                        // everywhere else ^arrows change SCREEN, which
+                        // must never fire twice off one press
+                        .CtrlLeft, .CtrlRight => st.page() == .pattern,
                         else => false,
                     };
                     // ... and so does a HELD NUDGE inside an editor
@@ -5851,10 +5946,12 @@ fn runTerminal(
                                 play_t_anchor = audio.state.frames.load(.monotonic);
                                 transportRewind(rig, player_inst, sw_player);
                             },
-                            .screen_next => {
+                            .screen_next, .screen_prev => {
                                 const old = st.page();
+                                const n = hud.TAB_ORDER.len;
                                 const idx = std.mem.indexOfScalar(hud.Page, &hud.TAB_ORDER, old) orelse 0;
-                                st.setPage(hud.TAB_ORDER[(idx + 1) % hud.TAB_ORDER.len]);
+                                const d: usize = if (act == .screen_next) 1 else n - 1;
+                                st.setPage(hud.TAB_ORDER[(idx + d) % n]);
                                 pageTransitions(&st, rig, engine, sid_ok, old);
                             },
                             .screen_up, .screen_down, .screen_left, .screen_right => {
@@ -5942,6 +6039,24 @@ fn runTerminal(
                                         },
                                     ) catch "SPLIT");
                                 }
+                            },
+                            // ^W: FULL > NOTE+INS > NOTE. Narrower
+                            // columns fit more of the song on screen,
+                            // and the cursor follows the drawing — the
+                            // fields that stopped being visible stop
+                            // being stops (patedit.fieldsCap).
+                            .col_view => {
+                                st.col_view = st.col_view.next();
+                                var vb: [80]u8 = undefined;
+                                st.setStatus(std.fmt.bufPrint(
+                                    &vb,
+                                    "CHANNELS {s} - {d} columns fit ({d} wide)",
+                                    .{
+                                        st.col_view.label(),
+                                        hud.channelsThatFit(&st, cols),
+                                        st.col_view.width(),
+                                    },
+                                ) catch "CHANNELS");
                             },
                             .follow_toggle => st.follow = !st.follow,
                             .pulse_toggle => {
@@ -6217,6 +6332,7 @@ fn runTerminal(
         st.cursor_field = patedit.clampIdx(
             st.cursor_field,
             patedit.kindOf(st.cursor_chan, st.fieldMask()),
+            st.col_view.fieldCap(), // ^W narrowed the face under the cursor
         );
         st.noteInsSelection();
 

@@ -32,6 +32,14 @@ const sidrig = @import("sid/rig.zig");
 
 pub const VERSION = 2;
 
+/// The pattern editor's channel hop can be big, but not so big that one
+/// press crosses the whole song — 16 is two full duets' worth of columns.
+pub const MAX_HOP: u8 = 16;
+
+pub fn clampHop(n: u8) u8 {
+    return std.math.clamp(n, 1, MAX_HOP);
+}
+
 /// One chip of the v2 rig. `channels` is 1-based like sid_channels was;
 /// absent means the fixed home for that slot, which is what the cockpit
 /// writes — it is spelled out anyway so the file stays readable and so
@@ -54,6 +62,10 @@ const Raw = struct {
     /// v2: the chip inventory + how many PCM columns are live.
     sids: []const RawChip = &.{},
     it_channels: ?u8 = null,
+    /// How many channels Ctrl+Left/Right hops in the pattern editor.
+    /// A view preference, but a per-SONG one: the stride that fits a
+    /// grid follows from how that grid is laid out. Absent = 1.
+    chan_hop: ?u8 = null,
     /// v1 and older: ONE chip, spelled as a channel list and a model.
     /// Still read (a v1 project must keep opening); migrated into
     /// `sids[0]` below, and never written again.
@@ -100,6 +112,9 @@ pub const Project = struct {
     /// here as a single chip, so nothing downstream has to know which
     /// version it was read from.
     rig: sidrig.Rig,
+    /// The pattern editor's channel hop (Ctrl+Left/Right), clamped to
+    /// 1..MAX_HOP. Never 0 — a stride of zero is a key that does nothing.
+    chan_hop: u8,
 
     pub fn deinit(self: *Project) void {
         self.arena.deinit();
@@ -189,6 +204,7 @@ pub fn load(gpa: std.mem.Allocator, path: []const u8) Error!Project {
         .raw_swm = null,
         .raw_swi = &.{},
         .rig = buildRig(&raw),
+        .chan_hop = clampHop(raw.chan_hop orelse 1),
     };
     if (raw.it) |f| {
         p.it = try resolve(a, dir, f);
@@ -313,6 +329,8 @@ pub const SaveSpec = struct {
     /// chip and the default column count emits neither, so a plain IT
     /// project stays as short as it ever was.
     rig: sidrig.Rig = sidrig.Rig.init(),
+    /// The pattern editor's channel hop. The default (1) writes nothing.
+    chan_hop: u8 = 1,
 };
 
 pub const SaveError = error{ ProjectWrite, OutOfMemory };
@@ -340,6 +358,7 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
         swi: []const []const u8 = &.{},
         it_channels: ?u8 = null,
         sids: ?[]const OutChip = null,
+        chan_hop: ?u8 = null,
     };
 
     // Chips are written up to the LAST live one, so a rig using only
@@ -373,6 +392,9 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
         .swi = spec.swi,
         .it_channels = if (n_chips > 0) spec.rig.it_channels else null,
         .sids = if (n_chips > 0) chips[0..n_chips] else null,
+        // the default hop writes nothing: a file gains a line only when
+        // the song asked for one
+        .chan_hop = if (spec.chan_hop > 1) clampHop(spec.chan_hop) else null,
     };
     var aw: std.Io.Writer.Allocating = .init(gpa);
     defer aw.deinit();
@@ -651,6 +673,56 @@ test "project: a round trip keeps the header comment and the .comment" {
     try std.testing.expectEqual(@as(?sidrig.Model, .mos6581), q.rig.chips[0].model);
     try std.testing.expectEqualSlices(u8, &.{ 4, 5, 6 }, &q.rig.chips[0].chans);
     try std.testing.expectEqual(@as(u8, 4), q.rig.it_channels);
+}
+
+// The H-HOP is a per-SONG view preference (session 19): the stride that
+// fits a grid follows from how that grid is laid out, so it travels with
+// the project — but only when it is not the default.
+test "project: the channel hop round-trips, clamps, and stays silent at 1" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try tmp.dir.realpath(".", &buf);
+    var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = try std.fmt.bufPrint(&pbuf, "{s}/hop.zon", .{dir});
+
+    try save(gpa, path, .{ .name = "hop", .it = "h.it", .chan_hop = 3 });
+    {
+        var p = try load(gpa, path);
+        defer p.deinit();
+        try std.testing.expectEqual(@as(u8, 3), p.chan_hop);
+    }
+    // default: no line in the file, and it reads back as 1
+    try save(gpa, path, .{ .name = "hop", .it = "h.it" });
+    const written = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
+    defer gpa.free(written);
+    try std.testing.expect(std.mem.indexOf(u8, written, ".chan_hop") == null);
+    {
+        var p = try load(gpa, path);
+        defer p.deinit();
+        try std.testing.expectEqual(@as(u8, 1), p.chan_hop);
+    }
+    // a hand-edited 0 or 200 still opens: a stride is clamped, never a
+    // key that does nothing (or that leaves the song in one press)
+    try std.fs.cwd().writeFile(.{
+        .sub_path = path,
+        .data = ".{ .it = \"h.it\", .chan_hop = 0 }",
+    });
+    {
+        var p = try load(gpa, path);
+        defer p.deinit();
+        try std.testing.expectEqual(@as(u8, 1), p.chan_hop);
+    }
+    try std.fs.cwd().writeFile(.{
+        .sub_path = path,
+        .data = ".{ .it = \"h.it\", .chan_hop = 200 }",
+    });
+    {
+        var p = try load(gpa, path);
+        defer p.deinit();
+        try std.testing.expectEqual(MAX_HOP, p.chan_hop);
+    }
 }
 
 test "project: an empty comment and an empty rig write nothing at all" {

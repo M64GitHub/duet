@@ -130,6 +130,8 @@ fn drawGlobal(
     y += 1;
     kv(c, rx, y, rw, km, .screen_next);
     y += 1;
+    kv(c, rx, y, rw, km, .screen_prev);
+    y += 1;
     fixed(c, rx, y, "^ARROWS", "move on the map");
     y += 2;
     const letters = [4][3]u8{
@@ -164,7 +166,10 @@ fn drawPattern(c: *TextCanvas, km: *const kb.Keymap, lx: usize, lw: usize, rx: u
     var y = top;
     sec(c, lx, y, "PATTERN");
     y += 1;
-    fixed(c, lx, y, "ARROWS", "field to field (+PGUP/HOME)");
+    // the left column is 26 characters wide before the right one starts
+    fixed(c, lx, y, "ARROWS", "field to field, PGUP/HOME");
+    y += 1;
+    fixed(c, lx, y, "^LT/RT", "hop N channels: H-HOP");
     y += 2;
     for ([_]kb.Action{ .pattern_next, .pattern_prev, .pattern_length }) |a| {
         kv(c, lx, y, lw, km, a);
@@ -173,7 +178,7 @@ fn drawPattern(c: *TextCanvas, km: *const kb.Keymap, lx: usize, lw: usize, rx: u
     y += 1;
     sec(c, lx, y, "VIEW");
     y += 1;
-    for ([_]kb.Action{ .grid_cycle, .split_toggle, .follow_toggle, .pulse_toggle }) |a| {
+    for ([_]kb.Action{ .grid_cycle, .split_toggle, .col_view, .follow_toggle, .pulse_toggle }) |a| {
         kv(c, lx, y, lw, km, a);
         y += 1;
     }
@@ -198,6 +203,8 @@ fn drawPattern(c: *TextCanvas, km: *const kb.Keymap, lx: usize, lw: usize, rx: u
     fixed(c, rx, y, "digits", "type into the field");
     y += 1;
     fixed(c, rx, y, "LETTERS", "IT fx; hex on SID");
+    y += 1;
+    c.putStr(rx, y, "in JAM: arrows step channels", theme.text_dim, theme.bg);
     y += 2;
     sec(c, rx, y, "TRANSPOSE (SHIFT+..)");
     y += 1;
@@ -305,9 +312,11 @@ fn drawProject(c: *TextCanvas, km: *const kb.Keymap, lx: usize, lw: usize, top: 
     y += 1;
     fixed(c, lx, y, "ENTER", "edit field / run button (ESC reverts text)");
     y += 1;
-    fixed(c, lx, y, "digits", "type into SPEED/TEMPO");
+    fixed(c, lx, y, "digits", "type into SPEED/TEMPO/IT COLS/H-HOP");
     y += 1;
     fixed(c, lx, y, "SHIFT+..", "LT/RT nudge 1  UP/DN nudge 10");
+    y += 1;
+    c.putStr(lx + 9, y, "the line under the fields says what each one does", theme.text_dim, theme.bg);
     y += 2;
     sec(c, lx, y, "BUTTONS");
     y += 1;

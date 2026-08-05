@@ -54,6 +54,17 @@ pub fn fields(kind: ColKind) []const Field {
     };
 }
 
+/// The fields a column actually SHOWS. The narrow channel faces (^W,
+/// session 19) draw the head of the list and stop — NOTE+INS keeps two,
+/// NOTE keeps one — and the cursor walks exactly what is drawn: you can
+/// only edit what you can see, so the field cap is the width's, not a
+/// second setting. `cap` = 0 or anything past the end means "all".
+pub fn fieldsCap(kind: ColKind, cap: usize) []const Field {
+    const fs = fields(kind);
+    if (cap == 0 or cap >= fs.len) return fs;
+    return fs[0..cap];
+}
+
 pub fn kindOf(chan: usize, sd_mask: u64) ColKind {
     if (chan < 64 and (sd_mask >> @intCast(chan)) & 1 != 0) return .sd;
     return .it;
@@ -64,9 +75,11 @@ pub const FieldPos = struct { chan: usize, idx: usize };
 
 /// Step Left/Right through fields, crossing channel boundaries; clamps
 /// at the grid's edges. Vertical moves keep idx (clamped by clampIdx
-/// when the kind shrinks — same-kind grids never need it).
-pub fn stepField(pos: FieldPos, dir: i2, n_chans: usize, sd_mask: u64) FieldPos {
-    const nf = fields(kindOf(pos.chan, sd_mask)).len;
+/// when the kind shrinks — same-kind grids never need it). `cap` is the
+/// channel face's field count (^W): at 1 this walk IS a channel hop,
+/// which is the narrow view paying for itself.
+pub fn stepField(pos: FieldPos, dir: i2, n_chans: usize, sd_mask: u64, cap: usize) FieldPos {
+    const nf = fieldsCap(kindOf(pos.chan, sd_mask), cap).len;
     const idx = @min(pos.idx, nf - 1);
     if (dir > 0) {
         if (idx + 1 < nf) return .{ .chan = pos.chan, .idx = idx + 1 };
@@ -76,16 +89,35 @@ pub fn stepField(pos: FieldPos, dir: i2, n_chans: usize, sd_mask: u64) FieldPos 
         if (idx > 0) return .{ .chan = pos.chan, .idx = idx - 1 };
         if (pos.chan > 0) {
             const pk = kindOf(pos.chan - 1, sd_mask);
-            return .{ .chan = pos.chan - 1, .idx = fields(pk).len - 1 };
+            return .{ .chan = pos.chan - 1, .idx = fieldsCap(pk, cap).len - 1 };
         }
         return .{ .chan = pos.chan, .idx = 0 };
     }
 }
 
+/// Hop WHOLE COLUMNS — Ctrl+Left/Right, and the plain arrows while JAM
+/// mode is on (nothing is being typed there, so stopping on every field
+/// is only distance between you and the next channel). `n` is the
+/// H-HOP: 1 channel, or the project's own stride (2 for a duet's
+/// stereo pairs, 3 to step chip by chip). The field index RIDES ALONG,
+/// clamped into the target column's list, so a hop is reversible — and
+/// an over-long hop lands on the edge column rather than doing nothing,
+/// because the edge is where you were heading.
+pub fn hopColumn(pos: FieldPos, dir: i2, n: usize, n_chans: usize, sd_mask: u64, cap: usize) FieldPos {
+    if (n_chans == 0) return pos;
+    const step = @max(n, 1);
+    const last = n_chans - 1;
+    const chan = if (dir > 0)
+        @min(pos.chan + step, last)
+    else
+        pos.chan -| step;
+    return .{ .chan = chan, .idx = clampIdx(pos.idx, kindOf(chan, sd_mask), cap) };
+}
+
 /// Clamp a field index into the channel kind's list (after channel
-/// scroll jumps or grid changes).
-pub fn clampIdx(idx: usize, kind: ColKind) usize {
-    return @min(idx, fields(kind).len - 1);
+/// scroll jumps, grid changes, or a ^W width change).
+pub fn clampIdx(idx: usize, kind: ColKind, cap: usize) usize {
+    return @min(idx, fieldsCap(kind, cap).len - 1);
 }
 
 pub fn fieldAt(kind: ColKind, idx: usize) Field {
@@ -460,25 +492,92 @@ test "field walker: IT five fields, SD four, boundaries cross channels" {
     const mask: u64 = 0b10;
     var p = FieldPos{ .chan = 0, .idx = 0 };
     // walk right through the IT channel: note ins vol fx param
-    for (0..4) |_| p = stepField(p, 1, 2, mask);
+    for (0..4) |_| p = stepField(p, 1, 2, mask, 0);
     try t.expectEqual(Field.param, fieldAt(kindOf(p.chan, mask), p.idx));
     try t.expectEqual(@as(usize, 0), p.chan);
     // next right crosses into the SD channel at its note field
-    p = stepField(p, 1, 2, mask);
+    p = stepField(p, 1, 2, mask, 0);
     try t.expectEqual(@as(usize, 1), p.chan);
     try t.expectEqual(Field.note, fieldAt(kindOf(p.chan, mask), p.idx));
     // SD walks note ins fx param — four stops, then clamps at the edge
-    for (0..3) |_| p = stepField(p, 1, 2, mask);
+    for (0..3) |_| p = stepField(p, 1, 2, mask, 0);
     try t.expectEqual(Field.param, fieldAt(kindOf(p.chan, mask), p.idx));
-    const clamped = stepField(p, 1, 2, mask);
+    const clamped = stepField(p, 1, 2, mask, 0);
     try t.expectEqual(p, clamped);
     // left from the SD note field lands on the IT param field
     p = .{ .chan = 1, .idx = 0 };
-    p = stepField(p, -1, 2, mask);
+    p = stepField(p, -1, 2, mask, 0);
     try t.expectEqual(@as(usize, 0), p.chan);
     try t.expectEqual(Field.param, fieldAt(kindOf(p.chan, mask), p.idx));
     // SD has no vol stop
     for (fields(.sd)) |f| try t.expect(f != .vol);
+}
+
+// ^W narrows the channel face, and the walk narrows with it: the fields
+// that stopped being DRAWN stop being stops. At NOTE width the ordinary
+// LEFT/RIGHT walk IS a channel hop, which is the whole point.
+test "narrow faces: the cursor walks exactly what is drawn" {
+    const mask: u64 = 0b1100; // 0,1 IT — 2,3 SD
+    try t.expectEqual(@as(usize, 5), fieldsCap(.it, 0).len); // 0 = all
+    try t.expectEqual(@as(usize, 4), fieldsCap(.sd, 9).len); // past the end
+    try t.expectEqual(@as(usize, 2), fieldsCap(.it, 2).len);
+    try t.expectEqual(Field.ins, fieldsCap(.sd, 2)[1]);
+
+    // NOTE+INS: note > ins > (next channel's) note
+    var p = FieldPos{ .chan = 0, .idx = 0 };
+    p = stepField(p, 1, 4, mask, 2);
+    try t.expectEqual(FieldPos{ .chan = 0, .idx = 1 }, p);
+    p = stepField(p, 1, 4, mask, 2);
+    try t.expectEqual(FieldPos{ .chan = 1, .idx = 0 }, p);
+    // ... and back, landing on the PREVIOUS column's last DRAWN field
+    p = stepField(p, -1, 4, mask, 2);
+    try t.expectEqual(FieldPos{ .chan = 0, .idx = 1 }, p);
+
+    // NOTE: every step is a channel
+    p = .{ .chan = 0, .idx = 0 };
+    p = stepField(p, 1, 4, mask, 1);
+    try t.expectEqual(FieldPos{ .chan = 1, .idx = 0 }, p);
+    p = stepField(p, 1, 4, mask, 1);
+    try t.expectEqual(FieldPos{ .chan = 2, .idx = 0 }, p);
+    p = stepField(p, -1, 4, mask, 1);
+    try t.expectEqual(FieldPos{ .chan = 1, .idx = 0 }, p);
+
+    // a cursor parked on a field that just went away comes back in
+    try t.expectEqual(@as(usize, 1), clampIdx(4, .it, 2));
+    try t.expectEqual(@as(usize, 0), clampIdx(3, .sd, 1));
+    // ... including through a hop
+    const h = hopColumn(.{ .chan = 0, .idx = 4 }, 1, 1, 4, mask, 2);
+    try t.expectEqual(FieldPos{ .chan = 1, .idx = 1 }, h);
+}
+
+test "column hop: Ctrl+arrows (and JAM's arrows) move by CHANNEL" {
+    // 4 columns: 0,1 IT, 2,3 SD — the duet shape in miniature
+    const mask: u64 = 0b1100;
+    var p = FieldPos{ .chan = 0, .idx = 3 }; // IT fx field
+    p = hopColumn(p, 1, 1, 4, mask, 0);
+    try t.expectEqual(@as(usize, 1), p.chan);
+    try t.expectEqual(@as(usize, 3), p.idx); // the field rides along
+    // crossing into an SD column clamps the field into its shorter list
+    p = .{ .chan = 1, .idx = 4 }; // IT param
+    p = hopColumn(p, 1, 1, 4, mask, 0);
+    try t.expectEqual(@as(usize, 2), p.chan);
+    try t.expectEqual(@as(usize, 3), p.idx); // SD param, the last stop
+    // a stride of 2 hops two columns; over the end lands ON the edge
+    p = .{ .chan = 0, .idx = 0 };
+    p = hopColumn(p, 1, 2, 4, mask, 0);
+    try t.expectEqual(@as(usize, 2), p.chan);
+    p = hopColumn(p, 1, 2, 4, mask, 0);
+    try t.expectEqual(@as(usize, 3), p.chan);
+    p = hopColumn(p, 1, 4, 4, mask, 0);
+    try t.expectEqual(@as(usize, 3), p.chan); // already there: stays
+    // and back down to column 0, never below it
+    p = hopColumn(p, -1, 2, 4, mask, 0);
+    try t.expectEqual(@as(usize, 1), p.chan);
+    p = hopColumn(p, -1, 3, 4, mask, 0);
+    try t.expectEqual(@as(usize, 0), p.chan);
+    // a zero stride is still a move (the value can never strand you)
+    p = hopColumn(p, 1, 0, 4, mask, 0);
+    try t.expectEqual(@as(usize, 1), p.chan);
 }
 
 test "note field: piano writes note+stamp and previews; IT keys off/cut/clear" {

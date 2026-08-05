@@ -262,7 +262,7 @@ pub const SwPlayer = struct {
     pub fn playerCall(self: *SwPlayer, e: anytype) void {
         if (self.reset_request.swap(false, .acq_rel)) {
             self.setSubtune(self.subtune);
-            silence(e);
+            silence(self, e);
         }
         if (!self.playing.load(.acquire)) return;
         self.callUngated(e);
@@ -800,9 +800,16 @@ fn SinkFor(comptime E: type) type {
     };
 }
 
-fn silence(e: anytype) void {
-    var voice: u8 = 0;
-    while (voice < 3) : (voice += 1) e.write(0, voice * 7 + 4, 0);
+/// Kill waveform+gate on every voice of every chip the module names —
+/// a .sws is two chips, a .swq four, and a reset that silenced only the
+/// first left the rest of the rig sustaining (session 19). Public
+/// because main.zig's co-play transport drains its own reset and had
+/// its own one-chip copy of this loop.
+pub fn silence(self: *const SwPlayer, e: anytype) void {
+    for (0..self.n_chips) |c| {
+        var voice: u8 = 0;
+        while (voice < 3) : (voice += 1) e.write(c, voice * 7 + 4, 0);
+    }
 }
 
 // ---------------------------------------------------------------- tests
@@ -816,6 +823,38 @@ const FakeEngine = struct {
         self.writes += 1;
     }
 };
+
+// A stop/rewind that silences ONE chip is not a stop: a held gate keeps
+// its oscillator sounding forever, and on a .sws the other three voices
+// were exactly that (m64, session 19 — an instrument whose WF table
+// never gates off, still playing on SID 2 after F8).
+test "reset silences EVERY chip of a multi-SID module" {
+    const ChipEngine = struct {
+        ctrl: [4][3]u8 = @splat(@splat(0xFF)), // [chip][voice] control reg
+        pub fn write(self: *@This(), sid_idx: usize, addr: u8, value: u8) void {
+            if (addr % 7 == 4 and addr < 21 and sid_idx < 4)
+                self.ctrl[sid_idx][addr / 7] = value;
+        }
+    };
+    const gpa = std.testing.allocator;
+    const bytes = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/swm/childhood.sws", 1 << 20);
+    defer gpa.free(bytes);
+    const mod = try swmod.load(gpa, bytes); // 2SID: six voices to kill
+    defer mod.deinit();
+    try std.testing.expectEqual(@as(usize, 2), mod.chips());
+
+    var p = SwPlayer.init(mod, 0);
+    var ce = ChipEngine{};
+    p.reset_request.store(true, .release);
+    p.playerCall(&ce); // stopped: the reset drain runs, nothing else
+    for (0..mod.chips()) |c| {
+        for (ce.ctrl[c]) |v| try std.testing.expectEqual(@as(u8, 0), v);
+    }
+    // ... and no writes leak onto chips the module does not have
+    for (mod.chips()..4) |c| {
+        for (ce.ctrl[c]) |v| try std.testing.expectEqual(@as(u8, 0xFF), v);
+    }
+}
 
 test "demo-example plays: notes trigger, registers move" {
     const gpa = std.testing.allocator;

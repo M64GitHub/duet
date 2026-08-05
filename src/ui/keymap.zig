@@ -28,6 +28,7 @@ pub const Action = enum {
     stop, // pause, position kept
     rewind, // stop + rewind to start
     screen_next, // TAB: cycle the screen map's canonical cells
+    screen_prev, // SHIFT+TAB: the same cycle backwards
     screen_up, // LSDJ map cursor
     screen_down,
     screen_left,
@@ -36,6 +37,7 @@ pub const Action = enum {
     quit,
     grid_cycle, // co-play pattern grid: IT > UNITY > POLY > SWM
     split_toggle, // pin the SD block to the right edge (session 17)
+    col_view, // channel width: FULL > NOTE+INS > NOTE (session 19)
     follow_toggle,
     pulse_toggle, // grid pulses: FULL > HALO > CHAR > LINE > PAPER > CLIPPED > OFF
     pattern_next,
@@ -231,6 +233,12 @@ const DEFAULT_BINDINGS = [_]struct { Action, []const u8 }{
     .{ .stop, "f8" }, // IT: F8 = stop
     .{ .rewind, "ctrl+r" },
     .{ .screen_next, "tab" },
+    // Shift+TAB was dead until session 19, and the pattern page needed
+    // it: Ctrl+Left/Right hop CHANNELS there (m64's grid navigation),
+    // which is the one cell of the map whose left/right neighbours —
+    // SONG and INSTRUMENTS — that used to reach. TAB/SHIFT+TAB puts
+    // both back one press away, and the map keeps left/right elsewhere.
+    .{ .screen_prev, "shift+tab" },
     .{ .screen_up, "ctrl+up" },
     .{ .screen_down, "ctrl+down" },
     .{ .screen_left, "ctrl+left" },
@@ -248,6 +256,11 @@ const DEFAULT_BINDINGS = [_]struct { Action, []const u8 }{
     // multiply four states into eight. F4 sits with F2 grid and
     // F3 pulses — the "how the grid looks" cluster.
     .{ .split_toggle, "f4" },
+    // ^W = WIDTH: how much of each channel is drawn. Its own key
+    // because it is orthogonal to the grid cycle and to SPLIT —
+    // folding three widths into F2's four grids would make twelve
+    // stops on one key (the reasoning that kept SPLIT off it too).
+    .{ .col_view, "ctrl+w" },
     .{ .follow_toggle, "ctrl+f" },
     .{ .pulse_toggle, "f3" },
     .{ .pattern_next, "+,=" }, // IT: +/- browse patterns
@@ -293,6 +306,7 @@ pub fn describe(a: Action) []const u8 {
         .stop => "stop (position kept)",
         .rewind => "stop + rewind",
         .screen_next => "next screen",
+        .screen_prev => "previous screen",
         .screen_up => "screen map up",
         .screen_down => "screen map down",
         .screen_left => "screen map left",
@@ -301,6 +315,7 @@ pub fn describe(a: Action) []const u8 {
         .quit => "quit",
         .grid_cycle => "grid IT>UNITY>POLY>SWM",
         .split_toggle => "SPLIT: pin SID columns",
+        .col_view => "channel width (3 looks)",
         .follow_toggle => "follow on/off",
         .pulse_toggle => "grid pulse (7 looks)",
         .pattern_next => "next pattern",
@@ -331,6 +346,7 @@ const Raw = struct {
     stop: ?[]const u8 = null,
     rewind: ?[]const u8 = null,
     screen_next: ?[]const u8 = null,
+    screen_prev: ?[]const u8 = null,
     screen_up: ?[]const u8 = null,
     screen_down: ?[]const u8 = null,
     screen_left: ?[]const u8 = null,
@@ -339,6 +355,7 @@ const Raw = struct {
     quit: ?[]const u8 = null,
     grid_cycle: ?[]const u8 = null,
     split_toggle: ?[]const u8 = null,
+    col_view: ?[]const u8 = null,
     follow_toggle: ?[]const u8 = null,
     pulse_toggle: ?[]const u8 = null,
     pattern_next: ?[]const u8 = null,

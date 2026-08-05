@@ -33,6 +33,8 @@ pub const Wid = enum(u8) {
     /// How many PCM columns are live. Purely a view/play number: the
     /// module is 64 wide either way, so lowering it PARKS columns.
     it_chans,
+    /// THE H-HOP: channels per Ctrl+Left/Right in the pattern editor.
+    chan_hop,
     // one MODEL switch + one PAN switch per chip, in rig order
     chip0,
     chip1,
@@ -64,6 +66,24 @@ pub fn widIsPan(id: u8) bool {
     return id >= p0 and id < p0 + sidrig.MAX_SIDS;
 }
 
+/// Which cockpit widgets have nothing on screen right now, as a mask over
+/// the form's widget indices. A PARKED chip's row prints its parked-cell count
+/// where the PAN switch would be, so the switch is not there to focus —
+/// walking RIGHT onto it lost the cursor entirely, and stepping DOWN from
+/// a live chip's PAN landed on a field with no pixels. The rule lives
+/// here, next to the drawing that makes it true.
+pub fn hiddenMask(st: *const hud.State) u32 {
+    var m: u32 = 0;
+    // over the LIVE table, so the bits line up with whichever form is
+    // installed (the buttons-only SWM one owns no chip rows and gets 0)
+    for (st.proj_form.widgets, 0..) |w, i| {
+        const ci = widChip(w.id) orelse continue;
+        if (widIsPan(w.id) and st.rig.chips[ci].model == null)
+            m |= @as(u32, 1) << @intCast(i);
+    }
+    return m;
+}
+
 pub const FORM_WIDGETS = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.name), .kind = .text, .row = 0, .col = 0 },
     .{ .id = @intFromEnum(Wid.author), .kind = .text, .row = 1, .col = 0 },
@@ -75,6 +95,7 @@ pub const FORM_WIDGETS = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.speed), .kind = .num, .row = 3, .col = 0 },
     .{ .id = @intFromEnum(Wid.tempo), .kind = .num, .row = 3, .col = 1 },
     .{ .id = @intFromEnum(Wid.it_chans), .kind = .num, .row = 3, .col = 2 },
+    .{ .id = @intFromEnum(Wid.chan_hop), .kind = .num, .row = 3, .col = 3 },
     // THE SIDS TABLE — one row per chip, and the rows exist whether the
     // chip is live or not so the CAP is visible without being hunted for
     .{ .id = @intFromEnum(Wid.chip0), .kind = .button, .row = 4, .col = 0 },
@@ -317,6 +338,15 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     // their bytes stay, which is why the number is safe to fiddle with
     c.putStr(VAL_X + 26, 9, "IT COLS", theme.chan_hdr, theme.bg);
     numChip(c, VAL_X + 34, 9, st, .it_chans, st.rig.it_channels);
+    // and how far one Ctrl+Left/Right travels across them
+    c.putStr(VAL_X + 40, 9, "H-HOP", theme.chan_hdr, theme.bg);
+    numChip(c, VAL_X + 46, 9, st, .chan_hop, st.chan_hop);
+
+    // the cockpit's own hint line: the two NUMBERS up there change what
+    // the pattern page does, and neither says so from four characters of
+    // label (m64's rule — the screen explains itself, not the help page)
+    if (fieldHint(st, &buf)) |hint|
+        c.putStr(X + 2, 10, hint, theme.text_dim, theme.bg);
 
     drawSids(c, st, &buf, 11);
 
@@ -358,6 +388,22 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     }
 
     footer(c, st);
+}
+
+/// What the focused field MEANS, in one line. Only the fields whose
+/// four-character label cannot carry it — the rest say it themselves.
+fn fieldHint(st: *const hud.State, buf: []u8) ?[]const u8 {
+    return switch (focusedWid(st) orelse return null) {
+        .it_chans => "IT COLS: PCM columns on the grid  -  lowering PARKS the rest, their notes stay",
+        .chan_hop => std.fmt.bufPrint(
+            buf,
+            "H-HOP: Ctrl+Left/Right jumps {d} channel{s} in the pattern grid  -  saved with the project",
+            .{ st.chan_hop, @as([]const u8, if (st.chan_hop == 1) "" else "s") },
+        ) catch null,
+        .speed => "SPEED: ticks per row (the IT clock the SID half rides on too)",
+        .tempo => "TEMPO: BPM  -  Axx/Txx in the pattern bend both while it plays",
+        else => null,
+    };
 }
 
 fn numChip(c: *TextCanvas, x: usize, y: usize, st: *const hud.State, which: Wid, val: u8) void {

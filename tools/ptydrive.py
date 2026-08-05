@@ -13,9 +13,11 @@ both kept showing the rig from before the switch.
   tools/ptydrive.py --grep "2:1" song.zon -- cdown
 
 Key names: up/down/left/right, cup/cdown/cleft/cright (ctrl+arrows =
-the screen map), sup/sdown/sleft/sright (shift+arrows), enter, esc, tab,
-space, bksp, f1..f12. Anything else is sent literally, so "abc" types
-three characters.
+the screen map, except on the pattern page where they hop channels),
+sup/sdown/sleft/sright (shift+arrows), enter, esc, tab, stab
+(shift+tab = previous screen), space, bksp, f1..f12, and ^x for a ctrl
+chord (^w ^s ^o ^n ^r ^f). Anything else is sent literally, so "abc"
+types three characters.
 """
 import os
 import pty
@@ -38,11 +40,21 @@ KEYS = {
     "cright": E + "[1;5C", "cleft": E + "[1;5D",
     "sup": E + "[1;2A", "sdown": E + "[1;2B",
     "sright": E + "[1;2C", "sleft": E + "[1;2D",
-    "enter": "\r", "esc": E, "tab": "\t", "space": " ", "bksp": "\x7f",
+    "enter": "\r", "esc": E, "tab": "\t", "stab": E + "[Z", "space": " ",
+    "bksp": "\x7f",
     "f1": E + "OP", "f2": E + "OQ", "f3": E + "OR", "f4": E + "OS",
     "f5": E + "[15~", "f6": E + "[17~", "f7": E + "[18~", "f8": E + "[19~",
     "f9": E + "[20~", "f10": E + "[21~", "f11": E + "[23~", "f12": E + "[24~",
 }
+
+def keybytes(k):
+    """A key name, a ^letter ctrl chord, or literal text."""
+    if k in KEYS:
+        return KEYS[k].encode()
+    if len(k) == 2 and k[0] == "^" and k[1].isalpha():
+        return bytes([ord(k[1].lower()) - 96])  # ^W -> 0x17, the legacy C0
+    return k.encode()
+
 
 CUP = re.compile(r"\x1b\[(\d*);?(\d*)H")
 OTHER = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x07]*\x07|\x1b[()][B0]")
@@ -70,7 +82,7 @@ def run(args, keys, settle=1.5, per=0.35):
 
     pump(settle)
     for k in keys:
-        os.write(fd, KEYS.get(k, k).encode())
+        os.write(fd, keybytes(k))
         pump(per)
     pump(0.4)
     data = "".join(buf)

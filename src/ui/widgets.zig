@@ -90,6 +90,13 @@ pub const TEXT_MAX = 26; // the IT song-name width
 pub const Form = struct {
     widgets: []const FormWidget,
     focus: usize = 0,
+    /// Bit per widget INDEX: 1 = not on screen right now, so the cursor
+    /// must not be able to land there. The cockpit's SIDS table draws a
+    /// parked chip's PAN switch nowhere at all, and a focus with nothing
+    /// under it is an invisible cursor — you press RIGHT, the highlight
+    /// vanishes, and the next ENTER acts on a widget you cannot see. The
+    /// caller owns the rule (setHidden); the reducer only skips.
+    hidden: u32 = 0,
     editing: bool = false,
     text_buf: [TEXT_MAX]u8 = @splat(' '),
     text_len: usize = 0,
@@ -104,6 +111,32 @@ pub const Form = struct {
     pub fn focused(self: *const Form) FormWidget {
         if (self.widgets.len == 0) return .{ .id = 0, .kind = .button, .row = 0, .col = 0 };
         return self.widgets[@min(self.focus, self.widgets.len - 1)];
+    }
+
+    pub fn isHidden(self: *const Form, i: usize) bool {
+        return i < 32 and (self.hidden >> @intCast(i)) & 1 != 0;
+    }
+
+    /// Publish which widgets are off screen. If the focus is standing on
+    /// one when the mask changes, it walks LEFT to the nearest visible
+    /// widget in the same row (the row is what the user is reading), and
+    /// only then anywhere — so a chip switched off from another row
+    /// leaves the cursor on that chip's own MODEL switch rather than
+    /// somewhere else entirely.
+    pub fn setHidden(self: *Form, mask: u32) void {
+        self.hidden = mask;
+        if (self.widgets.len == 0 or !self.isHidden(self.focus)) return;
+        const cur = self.focused();
+        var fallback: ?usize = null;
+        for (self.widgets, 0..) |w, i| {
+            if (self.isHidden(i)) continue;
+            if (w.row == cur.row and w.col <= cur.col) {
+                self.focus = i; // rows are written left to right
+                return;
+            }
+            if (fallback == null) fallback = i;
+        }
+        if (fallback) |f| self.focus = f;
     }
 
     /// Live num-entry digits ("" when idle) — show instead of the value.
@@ -186,12 +219,15 @@ pub const Form = struct {
     /// Grid move: vertical picks the nearest row in that direction
     /// (closest col wins inside it); horizontal stays in the row. A
     /// pending num entry commits first — the caller gets that event.
+    /// Hidden widgets are not there at all: RIGHT off the last visible
+    /// one stays put, and a vertical move lands on the nearest column
+    /// that is actually drawn.
     fn move(self: *Form, dr: i8, dc: i8) FormEvent {
         const pending = self.commitNum();
         const cur = self.focused();
         var best: ?usize = null;
         for (self.widgets, 0..) |w, i| {
-            if (i == self.focus) continue;
+            if (i == self.focus or self.isHidden(i)) continue;
             if (dr != 0) {
                 const below = w.row > cur.row;
                 if ((dr > 0) != below or w.row == cur.row) continue;
@@ -345,6 +381,41 @@ test "form: text edit begins, commits, cancels, claims esc" {
     _ = f.key(.{ .char = 'x' });
     try t.expectEqual(FormEvent.text_cancel, f.key(.esc));
     try t.expect(!f.editing);
+}
+
+// A parked chip's PAN switch is drawn NOWHERE — the cockpit prints its
+// parked-cell count over that spot instead. Focus must not be able to
+// stand there: m64 walked RIGHT off an "off" chip and the highlight
+// disappeared into a widget with no pixels.
+test "form: hidden widgets are not there — no landing, no crossing" {
+    const ROWS = [_]FormWidget{
+        .{ .id = 0, .kind = .num, .row = 0, .col = 0 }, // IT COLS
+        .{ .id = 1, .kind = .button, .row = 1, .col = 0 }, // chip 1 MODEL
+        .{ .id = 2, .kind = .button, .row = 1, .col = 1 }, // chip 1 PAN
+        .{ .id = 3, .kind = .button, .row = 2, .col = 0 }, // chip 2 MODEL
+        .{ .id = 4, .kind = .button, .row = 2, .col = 1 }, // chip 2 PAN (off)
+    };
+    var f = Form{ .widgets = &ROWS, .focus = 3 };
+    f.setHidden(1 << 4); // chip 2 is parked
+    _ = f.key(.right); // RIGHT off its MODEL: nothing to reach
+    try t.expectEqual(@as(u8, 3), f.focused().id);
+    // DOWN from the live chip's PAN lands on the parked chip's MODEL —
+    // its own row, the only field it has
+    f.focus = 2;
+    _ = f.key(.down);
+    try t.expectEqual(@as(u8, 3), f.focused().id);
+    // and UP from there goes back to something visible
+    _ = f.key(.up);
+    try t.expectEqual(@as(u8, 1), f.focused().id);
+    // switching a chip off UNDER the focus re-homes it (same row first)
+    f.focus = 4;
+    f.setHidden(1 << 4);
+    try t.expectEqual(@as(u8, 3), f.focused().id);
+    // switching it back on makes the PAN reachable again
+    f.setHidden(0);
+    f.focus = 3;
+    _ = f.key(.right);
+    try t.expectEqual(@as(u8, 4), f.focused().id);
 }
 
 /// Right-edge scrollbar for a list: dim track, accent thumb sized and

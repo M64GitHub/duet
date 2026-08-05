@@ -150,6 +150,57 @@ pub const BarStyle = enum { clean, scan, gap };
 /// identical in all views (the view never changes transport semantics).
 pub const Grid = enum { it, unity, poly, swm };
 
+/// HOW WIDE A CHANNEL IS (m64, session 19): the full IT face, or a
+/// narrowed one that keeps only the fields you are actually reading.
+/// Orthogonal to everything else about the view — SPLIT still pins, the
+/// grid cycle still cycles, the columns just get thinner — so it is its
+/// own key (^W) and not another stop on someone else's cycle.
+///
+/// A width is CONTENT + GAP, and the gap is what keeps two columns from
+/// reading as one word: the note-only face is 3 + 2 rather than 3 + 1,
+/// because "C-5 C-6 C-5" needs the air and the CH01/1:1 headers above it
+/// are four characters wide.
+pub const ColView = enum {
+    full, // C-5 01 v64 A08
+    note_ins, // C-5 01
+    note, // C-5
+
+    pub fn width(self: ColView) usize {
+        return switch (self) {
+            .full => CHAN_W,
+            .note_ins => 7,
+            .note => 5,
+        };
+    }
+
+    /// How many of the column kind's fields are DRAWN — and therefore
+    /// how many the cursor stops on. The field walk is not a separate
+    /// setting: you can only edit what you can see.
+    pub fn fieldCap(self: ColView) usize {
+        return switch (self) {
+            .full => 5,
+            .note_ins => 2,
+            .note => 1,
+        };
+    }
+
+    pub fn next(self: ColView) ColView {
+        return switch (self) {
+            .full => .note_ins,
+            .note_ins => .note,
+            .note => .full,
+        };
+    }
+
+    pub fn label(self: ColView) []const u8 {
+        return switch (self) {
+            .full => "FULL",
+            .note_ins => "NOTE+INS",
+            .note => "NOTE",
+        };
+    }
+};
+
 /// Which half of the instruments page owns the cursor.
 pub const InsFocus = enum { rack, editor };
 
@@ -176,6 +227,12 @@ pub const State = struct {
     // and the per-KIND last-selected rack entries (what note entry
     // stamps into the ins column; ;/' and the rack feed them)
     cursor_field: usize = 0,
+    /// THE H-HOP (m64, session 19): how many channels Ctrl+Left/Right
+    /// jumps on the pattern page. 1 is a channel at a time; a song whose
+    /// drums live in pairs wants 2, a duet stepping chip by chip wants 3.
+    /// It rides in the PROJECT, because the stride that fits a song is a
+    /// property of that song's layout, not of the machine.
+    chan_hop: u8 = 1,
     edit_mode: bool = true,
     ed: patedit.Editor = .{},
     last_pcm_sel: ?usize = null,
@@ -258,6 +315,9 @@ pub const State = struct {
     /// columns underneath it. Orthogonal to `grid` on purpose — see the
     /// layout() comment.
     split: bool = false,
+    /// ^W: how wide a channel column is. Session state like SPLIT and
+    /// the pulse style — a glance, not a setting, so nothing saves it.
+    col_view: ColView = .full,
     /// How far the PINNED side has scrolled inside the SD block (only
     /// meaningful when the block is wider than the pin's share).
     pin_scroll: usize = 0,
@@ -562,16 +622,17 @@ pub const State = struct {
 };
 
 pub const PATTERN_TOP: usize = 3; // title, song line, separator
-pub const CHAN_W: usize = 15; // "C-5 01 v64 A08" + 1 gap
+pub const CHAN_W: usize = 15; // "C-5 01 v64 A08" + 1 gap — the FULL face
 const ROWS_TOP: usize = PATTERN_TOP + 1; // channel header line sits at PATTERN_TOP
 
-pub fn channelsThatFit(cols: usize) usize {
-    if (cols < 5 + CHAN_W) return 1;
-    return @max(1, (cols - 5) / CHAN_W);
+pub fn channelsThatFit(st: *const State, cols: usize) usize {
+    const w = st.col_view.width();
+    if (cols < 5 + w) return 1;
+    return @max(1, (cols - 5) / w);
 }
 
 pub fn visibleChans(st: *const State, cols: usize) usize {
-    const cap = channelsThatFit(cols);
+    const cap = channelsThatFit(st, cols);
     if (st.chan_scroll >= st.used_chans) return 1;
     return @min(cap, st.used_chans - st.chan_scroll);
 }
@@ -582,7 +643,7 @@ pub fn visibleChans(st: *const State, cols: usize) usize {
 pub const Layout = sidrig.Layout;
 
 pub fn layout(st: *const State, cols: usize) Layout {
-    const cap = channelsThatFit(cols);
+    const cap = channelsThatFit(st, cols);
     const on = st.split and st.module != null and st.swmView() == null;
     return sidrig.splitLayout(&st.rig, on, st.chan_scroll, st.pin_scroll, st.used_chans, cap);
 }
@@ -762,6 +823,7 @@ pub fn drawText(c: *TextCanvas, st: *const State) void {
     // three SW tracks after the IT channels
     const lay = layout(st, w);
     const vis = lay.total();
+    const cw = st.col_view.width();
     const unity_it = if (st.unityOn()) st.unityItChans() else st.used_chans;
     if (st.chan_scroll > 0) c.put(2, PATTERN_TOP, '<', theme.accent_hot, theme.bg);
     var col: usize = 0;
@@ -790,12 +852,14 @@ pub fn drawText(c: *TextCanvas, st: *const State) void {
             theme.sid_hdr
         else
             theme.chan_hdr;
-        c.putStr(4 + col * CHAN_W, PATTERN_TOP, label, color, theme.bg);
-        c.putRepeat(4 + col * CHAN_W + 5, PATTERN_TOP, CHAN_W - 6, '·', theme.dots, theme.bg);
+        c.putStr(4 + col * cw, PATTERN_TOP, label, color, theme.bg);
+        // the dotted rule after the label — it runs to the gap, so the
+        // narrow faces simply have less of it (and NOTE has none)
+        c.putRepeat(4 + col * cw + 5, PATTERN_TOP, cw -| 6, '·', theme.dots, theme.bg);
         // the pin's seam: a rule down the header so the block reads as
         // pinned rather than as the next columns of the song
         if (lay.isSeam(col) and col > 0)
-            c.put(4 + col * CHAN_W - 1, PATTERN_TOP, '│', theme.sep, theme.bg);
+            c.put(4 + col * cw - 1, PATTERN_TOP, '│', theme.sep, theme.bg);
     }
     // '>' only when the SCROLLING side has more to reach; the pinned
     // block is never "off to the right", it is already here. With a pin
@@ -804,7 +868,7 @@ pub fn drawText(c: *TextCanvas, st: *const State) void {
     // statement about the same boundary.
     if (st.chan_scroll + lay.left < lay.scroll_end) {
         const xr = @min(
-            4 + lay.left * CHAN_W - @as(usize, if (lay.n_pinned > 0) 1 else 0),
+            4 + lay.left * cw - @as(usize, if (lay.n_pinned > 0) 1 else 0),
             w - 1,
         );
         c.put(xr, PATTERN_TOP, '>', theme.accent_hot, theme.bg);
@@ -922,10 +986,11 @@ fn drawPatternRow(c: *TextCanvas, st: *const State, y: usize, row: usize, lay: L
     c.putStr(1, y, label, lcol, haloTint(st, null, row, lbg));
 
     var col: usize = 0;
+    const cw = st.col_view.width();
     while (col < vis) : (col += 1) {
-        drawCell(c, st, 4 + col * CHAN_W, y, row, lay.colAt(col), on_playhead);
+        drawCell(c, st, 4 + col * cw, y, row, lay.colAt(col), on_playhead);
         if (lay.isSeam(col) and col > 0)
-            c.put(4 + col * CHAN_W - 1, y, '│', theme.sep, theme.bg);
+            c.put(4 + col * cw - 1, y, '│', theme.sep, theme.bg);
     }
 }
 
@@ -951,7 +1016,7 @@ pub fn clampChanScroll(st: *State, cols: usize) void {
         return;
     }
     if (lay.n_pinned == 0) st.pin_scroll = 0;
-    const room = @max(@as(usize, 1), channelsThatFit(cols) - lay.n_pinned);
+    const room = @max(@as(usize, 1), channelsThatFit(st, cols) - lay.n_pinned);
     const end = lay.scroll_end;
     if (cur < st.chan_scroll) st.chan_scroll = cur;
     if (cur >= st.chan_scroll + room) st.chan_scroll = cur + 1 - room;
@@ -1185,10 +1250,13 @@ fn haloTint(st: *const State, chan: ?usize, row: usize, base: Rgb) Rgb {
 /// Fill the cell block (plus its trailing gap column, which takes the row
 /// context so the bars run continuous) when anything highlights this cell;
 /// plain cells stay transparent so the pixel motes/glow show through.
-fn paintCellBg(c: *TextCanvas, x: usize, y: usize, block: Rgb, ctx: Rgb) void {
+/// The cell's own bar (cursor/playhead/beat) plus the gap column, which
+/// keeps the ROW context instead — that is what makes a highlighted cell
+/// read as a cell and not as a run across the whole line.
+fn paintCellBg(c: *TextCanvas, cw: usize, x: usize, y: usize, block: Rgb, ctx: Rgb) void {
     if (std.meta.eql(block, theme.bg) and std.meta.eql(ctx, theme.bg)) return;
-    c.putRepeat(x, y, CHAN_W - 1, ' ', theme.cursor_fg, block);
-    c.put(x + CHAN_W - 1, y, ' ', theme.cursor_fg, ctx);
+    c.putRepeat(x, y, cw - 1, ' ', theme.cursor_fg, block);
+    c.put(x + cw - 1, y, ' ', theme.cursor_fg, ctx);
 }
 
 fn drawCell(
@@ -1205,6 +1273,10 @@ fn drawCell(
     // stopped being the same number when the SD block moved to its fixed
     // home. Cell reads and the SID test use chan; layout uses col.
     const chan = st.colChan(col) orelse col;
+    // the narrow faces (^W) are the same faces with the trailing pieces
+    // left off — one width, one field cap, every grid
+    const cw = st.col_view.width();
+    const fcap = st.col_view.fieldCap();
     const cur = row == st.cursor_row and
         (if (st.colChan(col)) |ch| ch == st.cursor_chan else col == st.cursor_chan);
     const bg_cur = if (st.blink_on) theme.cursor_bg else theme.cursor_bg_blink;
@@ -1242,12 +1314,12 @@ fn drawCell(
         // glyph runs take the halo ink; block/gap fill keeps the raw
         // context, so un-barred cells stay transparent for the pixels
         const bg = if (cur) bg_cur else haloTint(st, col, row, ctx);
-        paintCellBg(c, x, y, if (cur) bg_cur else ctx, ctx);
+        paintCellBg(c, cw, x, y, if (cur) bg_cur else ctx, ctx);
         const fsel: ?patedit.Field = if (cur and st.edit_mode)
             patedit.fieldAt(.sd, st.cursor_field)
         else
             null;
-        if (st.swm) |sm| drawSwmCell(c, st, sm, x, y, lr, track, bg, cur, fsel);
+        if (st.swm) |sm| drawSwmCell(c, st, sm, x, y, lr, track, bg, cur, fsel, fcap);
         return;
     }
 
@@ -1262,12 +1334,12 @@ fn drawCell(
         else
             rowCtxBg(st, row, sw_ph, true, false));
         const bg = if (cur) bg_cur else haloTint(st, col, row, ctx);
-        paintCellBg(c, x, y, if (cur) bg_cur else ctx, ctx);
+        paintCellBg(c, cw, x, y, if (cur) bg_cur else ctx, ctx);
         const fsel: ?patedit.Field = if (cur and st.edit_mode)
             patedit.fieldAt(.sd, st.cursor_field)
         else
             null;
-        drawSwmCell(c, st, sm, x, y, row, col, bg, cur, fsel);
+        drawSwmCell(c, st, sm, x, y, row, col, bg, cur, fsel, fcap);
         return;
     }
 
@@ -1290,7 +1362,7 @@ fn drawCell(
         rowCtxBg(st, row, on_playhead, sid, sid);
     const ctx = paperTint(st, col, row, on_playhead, base);
     const bg = if (cur) bg_cur else haloTint(st, col, row, ctx);
-    paintCellBg(c, x, y, if (cur) bg_cur else ctx, ctx);
+    paintCellBg(c, cw, x, y, if (cur) bg_cur else ctx, ctx);
 
     if (st.module) |m| {
         var cell = itf.Cell{};
@@ -1307,15 +1379,17 @@ fn drawCell(
         else
             null;
         if (sid)
-            drawSdFace(c, cell, x, y, bg, bg_cur, cur, fsel)
+            drawSdFace(c, cell, x, y, bg, bg_cur, cur, fsel, fcap)
         else
-            drawItFace(c, cell, x, y, bg, bg_cur, cur, fsel);
+            drawItFace(c, cell, x, y, bg, bg_cur, cur, fsel, fcap);
         return;
     }
 
     // no module: an empty pattern — a fresh song awaiting the editor
     drawPiece(c, x, y, "", 3, theme.dots, bg, cur);
+    if (fcap < 2) return;
     drawPiece(c, x + 4, y, "", 2, theme.dots, bg, cur);
+    if (fcap < 3) return;
     drawPiece(c, x + 7, y, "", 3, theme.dots, bg, cur);
     drawPiece(c, x + 11, y, "", 3, theme.dots, bg, cur);
 }
@@ -1332,6 +1406,7 @@ fn drawSwmCell(
     bg: Rgb,
     cur: bool,
     fsel: ?patedit.Field,
+    fcap: usize,
 ) void {
     if (chan >= sm.tracks()) {
         drawPiece(c, x, y, "", 3, theme.dots, bg, cur);
@@ -1375,8 +1450,10 @@ fn drawSwmCell(
     const nbase = if (std.mem.eql(u8, note, "===")) theme.pink_dim else theme.note_col;
     const ln = pieceLook(isF(fsel, .note), cur, nbase, bg, bg);
     drawPiece(c, x, y, note, 3, ln.fg, ln.bg, isF(fsel, .note) or cur);
+    if (fcap < 2) return; // NOTE face: the note IS the column
     const li = pieceLook(isF(fsel, .ins), cur, ins_col, bg, bg);
     drawPiece(c, x + 4, y, insx, 2, li.fg, li.bg, isF(fsel, .ins) or cur);
+    if (fcap < 3) return; // NOTE+INS
     if (fsel != null) {
         const lf = pieceLook(isF(fsel, .fx), cur, theme.fx_col, bg, bg);
         drawPiece(c, x + 7, y, if (fx.len >= 2) fx[0..2] else fx, 2, lf.fg, lf.bg, true);
@@ -1424,6 +1501,7 @@ fn drawItFace(
     bg_cur: Rgb,
     cur: bool,
     fsel: ?patedit.Field,
+    fcap: usize,
 ) void {
     var nb: [3]u8 = undefined;
     var vb: [3]u8 = undefined;
@@ -1451,8 +1529,10 @@ fn drawItFace(
     };
     const ln = pieceLook(isF(fsel, .note), cur, nbase, bg, bg_cur);
     drawPiece(c, x, y, note, 3, ln.fg, ln.bg, isF(fsel, .note) or cur);
+    if (fcap < 2) return; // ^W NOTE face
     const li = pieceLook(isF(fsel, .ins), cur, theme.ins_col, bg, bg_cur);
     drawPiece(c, x + 4, y, ins, 2, li.fg, li.bg, isF(fsel, .ins) or cur);
+    if (fcap < 3) return; // ^W NOTE+INS face
     const lv = pieceLook(isF(fsel, .vol), cur, theme.vol_col, bg, bg_cur);
     drawPiece(c, x + 7, y, vol, 3, lv.fg, lv.bg, isF(fsel, .vol) or cur);
     if (isF(fsel, .fx) or isF(fsel, .param)) {
@@ -1479,6 +1559,7 @@ fn drawSdFace(
     bg_cur: Rgb,
     cur: bool,
     fsel: ?patedit.Field,
+    fcap: usize,
 ) void {
     var nb: [3]u8 = undefined;
     var ib: [2]u8 = undefined;
@@ -1516,8 +1597,10 @@ fn drawSdFace(
     };
     const ln = pieceLook(isF(fsel, .note), cur, nbase, bg, bg_cur);
     drawPiece(c, x, y, note, 3, ln.fg, ln.bg, isF(fsel, .note) or cur);
+    if (fcap < 2) return; // ^W NOTE face
     const li = pieceLook(isF(fsel, .ins), cur, ins_base, bg, bg_cur);
     drawPiece(c, x + 4, y, ins, 2, li.fg, li.bg, isF(fsel, .ins) or cur);
+    if (fcap < 3) return; // ^W NOTE+INS face
     const lf = pieceLook(isF(fsel, .fx), cur, theme.fx_col, bg, bg_cur);
     drawPiece(c, x + 7, y, fxs, 2, lf.fg, lf.bg, isF(fsel, .fx) or cur);
     const lp = pieceLook(isF(fsel, .param), cur, theme.fx_col, bg, bg_cur);
@@ -1556,7 +1639,8 @@ pub fn drawPixels(f: *movy.Frame, st: *const State) void {
     const cols: usize = @intCast(fw);
     const lay = layout(st, cols);
     const vis = lay.total();
-    const cw: i32 = @intCast(@min(4 + vis * CHAN_W, cols));
+    const chw = st.col_view.width(); // ^W: the glow follows the columns
+    const cw: i32 = @intCast(@min(4 + vis * chw, cols));
     // LINE/CHAR while playing: even this soft line stays off — the char
     // modes promise no half-character light around the playhead at all
     const char_only = st.playing and (st.pulse == .line or st.pulse == .char);
@@ -1586,7 +1670,7 @@ pub fn drawPixels(f: *movy.Frame, st: *const State) void {
         {
             const tw: i32 = if (st.pulse == .clipped and st.unityOn()) blk: {
                 const it_cols = @min(vis, st.unityItChans() -| st.chan_scroll);
-                break :blk @intCast(@min(4 + it_cols * CHAN_W, cols));
+                break :blk @intCast(@min(4 + it_cols * chw, cols));
             } else cw;
             const ppy: i32 = @intCast((ROWS_TOP + (ph_row - first)) * 2 + 1);
             f.ghline(0, ppy, tw, theme.PULSE_BEAT.scale(st.pulse_beat * 0.90));
@@ -1614,9 +1698,9 @@ pub fn drawPixels(f: *movy.Frame, st: *const State) void {
             if (frow < first or frow >= first + visible) continue;
             const fy: i32 = @intCast((ROWS_TOP + (frow - first)) * 2 + 1);
             const fcol = if (flashIsSid(st, vcol)) theme.PULSE_NOTE_SID else theme.PULSE_NOTE;
-            const fx: i32 = @intCast(4 + col * CHAN_W);
-            f.ghline(fx, fy, @intCast(CHAN_W - 1), fcol.scale(fl * 0.85));
-            f.ghline(fx, fy - 1, @intCast(CHAN_W - 1), fcol.scale(fl * 0.30));
+            const fx: i32 = @intCast(4 + col * chw);
+            f.ghline(fx, fy, @intCast(chw - 1), fcol.scale(fl * 0.85));
+            f.ghline(fx, fy - 1, @intCast(chw - 1), fcol.scale(fl * 0.30));
         }
     }
 
