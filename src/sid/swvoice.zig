@@ -45,10 +45,23 @@ pub const SwVoice = struct {
 
     // waveform/gate
     wf_ghost: u8 = 0, // WFGHOST
-    ptn_gate: u8 = 0xFF, // PTNGATE ($FF gate allowed / $FE masked)
+    // PTNGATE: $FF gate allowed / $FE masked — and $00 UNTIL THE FIRST
+    // NOTE. INITER zeroes the whole variable block and only STRTSND /
+    // NGATEON ever write $FF, so a voice that has never started a note
+    // has a mask that eats EVERY waveform the table produces. That is
+    // what makes a bare instrument select (ins column set, note column
+    // empty) on a virgin voice SILENT on the 6502: `and PTNGATE,x` at
+    // SEWFARP turns the row's WF byte into $00. Proven on the shipped
+    // egblues export with a CPU probe at its SEWFARP ($181D):
+    //   A=1A (the instrument's own CTRL byte, read as a WF row) V1=00.
+    ptn_gate: u8 = 0,
 
-    // WF-arp table
-    wft_pos: u8 = ins.WF_TABLE, // WFTPOS (instrument-relative)
+    // WFTPOS is instrument-relative and INITER zeroes it too — it is NOT
+    // WFTABLEPOS until STRTSND sets it. So the same virgin voice walks
+    // rows 0/3/6 of the instrument HEADER, not the WF table (the probe's
+    // Y=00 then Y=03). The waveforms are masked away by PTNGATE, but the
+    // arp and detune columns of those pseudo-rows still reach the pitch.
+    wft_pos: u8 = 0, // WFTPOS (instrument-relative)
     arp_scnt: u8 = 0, // ARPSCNT (dec + bit7 test)
     arp_sped: u8 = 0, // ARPSPED (full byte incl. multispeed bits)
 
@@ -73,6 +86,12 @@ pub const SwVoice = struct {
 
     // Q-1: carry state left for WRPITCH's un-normalized `adc DETUNER`
     wr_carry: bool = false,
+
+    /// How many SIDs the player this voice belongs to was built for.
+    /// Only the pitch lookup cares: an arp index past FREQTBL's 96 notes
+    /// reads the player's own SEQ_FX code, and that code moves with
+    /// CHN_AMOUNT (swtables.SEQFX). Set once at init; 1 unless told.
+    sid_amount: u8 = 1,
 
     inline fn ib(self: *const SwVoice, i: u8) u8 {
         return self.inst.?.byte(i);
@@ -216,7 +235,7 @@ pub const SwVoice = struct {
             self.freqmod_lo = tbl.exptabH(idx);
             self.freqmod_hi = 0;
         } else {
-            self.freqmod_lo = tbl.freqLo(idx - tbl.EXPTRESHOLD);
+            self.freqmod_lo = tbl.freqLo(idx - tbl.EXPTRESHOLD, self.sid_amount);
             self.freqmod_hi = tbl.freqHi(idx - tbl.EXPTRESHOLD);
         }
     }
@@ -246,7 +265,8 @@ pub const SwVoice = struct {
         }
         if (sv >= 0x83) { // portamento toward DPITCH (steps FREQMOD+1)
             const target: u16 =
-                (@as(u16, tbl.freqHi(self.dpitch & 0x7F)) << 8) | tbl.freqLo(self.dpitch & 0x7F);
+                (@as(u16, tbl.freqHi(self.dpitch & 0x7F)) << 8) |
+                tbl.freqLo(self.dpitch & 0x7F, self.sid_amount);
             const cur = self.freq16();
             const fm: u32 = self.fmod16();
             if (target >= cur) {
@@ -435,7 +455,7 @@ pub const SwVoice = struct {
     }
 
     fn pitchIdx(self: *SwVoice, idx: u8) void {
-        self.freq_lo = tbl.freqLo(idx);
+        self.freq_lo = tbl.freqLo(idx, self.sid_amount);
         self.freq_hi = tbl.freqHi(idx);
     }
 

@@ -103,6 +103,15 @@ pub const HybridSid = struct {
     write_fn: WriteFn = nullWrite,
     write_ctx: *anyopaque = &null_ctx,
 
+    /// How many chips the RIG this one belongs to has live. Only the
+    /// pitch lookup cares: an arp index past FREQTBL's 96 notes reads the
+    /// player's own code, and that code moves with CHN_AMOUNT
+    /// (swtables.SEQFX). A duet's export is a .swm/.sws/.swt/.swq chosen
+    /// by exactly this count, so telling the hybrid keeps the export
+    /// oracle's two sides — this chip and the SwPlayer replaying what we
+    /// wrote — reading the same bytes.
+    sid_amount: u8 = 1,
+
     /// UI sets this on stop/rewind; the audio thread clears voice state
     /// and silences the chip at the next opportunity.
     reset_request: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
@@ -129,6 +138,7 @@ pub const HybridSid = struct {
         const keep_fn = self.write_fn;
         const keep_ctx = self.write_ctx;
         self.chip = .{};
+        for (&self.chip.voices) |*v| v.sid_amount = self.sid_amount;
         self.cur_ins = @splat(0);
         self.pend = @splat(.{});
         self.pool = keep_pool;

@@ -2695,8 +2695,12 @@ test "EXPORT oracle: a TWO-CHIP rig exports a .sws that replays both chips" {
     defer hy0.recs.deinit(gpa);
     var hy1 = HyCap{ .gpa = gpa, .chip = 1 };
     defer hy1.recs.deinit(gpa);
-    var hs0 = swhy.HybridSid{ .pool = &insts, .write_fn = HyCap.writeFn, .write_ctx = &hy0 };
-    var hs1 = swhy.HybridSid{ .pool = &insts, .write_fn = HyCap.writeFn, .write_ctx = &hy1 };
+    // a TWO-chip rig: both halves must read the 2SID pitch-table tail,
+    // exactly as the .sws we write will be replayed (swtables.SEQFX)
+    var hs0 = swhy.HybridSid{ .pool = &insts, .write_fn = HyCap.writeFn, .write_ctx = &hy0, .sid_amount = 2 };
+    var hs1 = swhy.HybridSid{ .pool = &insts, .write_fn = HyCap.writeFn, .write_ctx = &hy1, .sid_amount = 2 };
+    for (&hs0.chip.voices) |*v| v.sid_amount = 2;
+    for (&hs1.chip.voices) |*v| v.sid_amount = 2;
     const p = try gpa.create(Player);
     defer gpa.destroy(p);
     p.* = Player.init(&it_mod, 48000);

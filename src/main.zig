@@ -1304,7 +1304,9 @@ fn wireHybrid(
             .pool = pool,
             .write_fn = ChipWire.write,
             .write_ctx = &rc.wire,
+            .sid_amount = @intCast(n), // the rig's export target (see swtables.SEQFX)
         };
+        for (&rc.hybrid.chip.voices) |*v| v.sid_amount = @intCast(n);
         engine.pan[ci] = c.pan; // the chip's place in the room
         p.sids[ci] = &rc.hybrid;
         p.sid_voice_chan[ci] = c.chans;

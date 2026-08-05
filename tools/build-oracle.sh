@@ -66,19 +66,31 @@ s = s.replace(
     'static INLINE void wr2 (FASTVAR unsigned short address, FASTVAR unsigned char data) { //PSID-hack specific memory-write\n FASTVAR int Tmp;\n regtrace(address, data);\n *cRSID_getMemWritePtr(address)=data;')
 
 # patch 3: CPU-state probe (CPROBE=<hex PC> env on sidrender) — dumps the
-# C flag + X + two player variables into the REGTRACE file whenever the
+# registers + two player variables into the REGTRACE file whenever the
 # emulated 6502 reaches that PC. This is how the M6c HARDRST carry quirk
 # was pinned down: probe the shipped player's WRPITCH adc, bisect the C
 # flag along the path. (tools/dis6502.py finds the PCs to probe.)
+#
+# The two variables are player-table BASES indexed by X (the track), so
+# they are per-tune: PROBE1/PROBE2 name them in hex, defaulting to the
+# flashitback layout the carry hunt used (FREQLO $1021, DETUNER $1090).
+# Session 20 pointed them at PTNGATE to pin the bare-instrument bug:
+#   CPROBE=181D PROBE1=1027 PROBE2=1026 REGTRACE=x tools/sidrender ...
+# (A is the raw WF-table byte, V1 the PTNGATE mask that eats it.)
 probe = '''
  PrevPC = cRSID_C64.CPU.PC;
- { /* duetracker oracle: C-flag probe at a given PC (env CPROBE=hex) */
-  static int probe_pc = -2;
-  if (probe_pc == -2) { const char* e = getenv("CPROBE"); probe_pc = e ? (int)strtol(e, 0, 16) : -1; }
+ { /* duetracker oracle: CPU-state probe at a given PC (env CPROBE=hex) */
+  static int probe_pc = -2; static int probe_v1, probe_v2;
+  if (probe_pc == -2) {
+   const char* e = getenv("CPROBE"); probe_pc = e ? (int)strtol(e, 0, 16) : -1;
+   e = getenv("PROBE1"); probe_v1 = e ? (int)strtol(e, 0, 16) : 0x1021;
+   e = getenv("PROBE2"); probe_v2 = e ? (int)strtol(e, 0, 16) : 0x1090;
+  }
   if ((int)cRSID_C64.CPU.PC == probe_pc && g_regtrace_file)
-   fprintf(g_regtrace_file, "# probe s=%lld PC=%04X C=%d X=%d FREQLO=%02X DET=%02X\\n",
+   fprintf(g_regtrace_file, "# probe s=%lld PC=%04X C=%d X=%d A=%02X Y=%02X V1=%02X V2=%02X\\n",
            g_regtrace_sample, cRSID_C64.CPU.PC, cRSID_C64.CPU.ST & 1, cRSID_C64.CPU.X,
-           cRSID_C64.RAMbank[0x1021 + cRSID_C64.CPU.X], cRSID_C64.RAMbank[0x1090 + cRSID_C64.CPU.X]);
+           cRSID_C64.CPU.A, cRSID_C64.CPU.Y,
+           cRSID_C64.RAMbank[probe_v1 + cRSID_C64.CPU.X], cRSID_C64.RAMbank[probe_v2 + cRSID_C64.CPU.X]);
  }
 '''
 old = " PrevPC = cRSID_C64.CPU.PC;    //if (cRSID_C64.CPU.PC==cRSID.InitAddress)"

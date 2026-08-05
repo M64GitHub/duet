@@ -169,6 +169,9 @@ pub const SwPlayer = struct {
         for (self.chips[0..self.n_chips]) |*c| {
             c.chords = mod.chords;
             c.chord_bases = mod.chord_bases[0..];
+            // the pitch table's overrun lands in player code, and which
+            // code depends on CHN_AMOUNT (swtables.SEQFX)
+            for (&c.voices) |*v| v.sid_amount = @intCast(self.n_chips);
         }
         self.seq_volu = @splat(0x0F);
         self.call_no = 0;
@@ -243,8 +246,18 @@ pub const SwPlayer = struct {
         return &self.module.patterns[idx];
     }
 
+    /// INSPTLO/INSPTHI[num]. Instrument numbers are 1-based, but SLOT 0
+    /// IS NOT NULL: the exporter builds the pointer table by accumulating
+    /// instrument sizes onto a running base, so entry 0 — "instrument 0
+    /// unused" (editor.asm 256) — holds that base BEFORE the first size
+    /// is added, i.e. the same address as entry 1. Verified identical in
+    /// all 29 shipped .sid exports. It matters because two 6502 paths
+    /// index this table with CURINS without checking it for zero (see
+    /// hardRestartPhase / doTrack), so a virgin voice reads instrument 1.
     fn instrument(self: *const SwPlayer, num: u8) ?*const swinst.SwInstrument {
-        if (num == 0 or num > self.module.instruments.len) return null;
+        if (self.module.instruments.len == 0) return null;
+        if (num == 0) return &self.module.instruments[0]; // INSPT[0] = INSPT[1]
+        if (num > self.module.instruments.len) return null;
         return &self.module.instruments[num - 1];
     }
 
@@ -386,12 +399,24 @@ pub const SwPlayer = struct {
             2 => self.tick2(t, v, sink, ti),
             else => .full,
         };
-        // CNTPLAY guard (2058-2061): no chain until an instrument was
-        // ever selected on this track (CURINS still 0 from INITER).
-        if (t.cur_ins == 0) return;
         switch (action) {
-            .full => v.tickFull(chip, sink, vi),
-            .tables_only => v.tickTablesOnly(chip, sink, vi),
+            // CNTPLAY guard (2058-2061): no chain until an instrument was
+            // ever selected on this track (CURINS still 0 from INITER).
+            .full => if (t.cur_ins != 0) v.tickFull(chip, sink, vi),
+            // .tables_only is the HRENDER entry (1596-1621) and on the
+            // 6502 it does NOT pass through that guard: HARDRST falls into
+            // `ldy CURINS,x / lda INSPTLO,y / jmp WFARPTB` with no test for
+            // zero, so the two HR ticks before a track's FIRST note run the
+            // WF-arp chain over instrument 0 = instrument 1 (see
+            // instrument()). Proven on the shipped egblues export: its
+            // track 1 writes $C2/$62/ctrl $1A two calls before its first
+            // note = FREQTBL[HR-AD $4F] + DETUNER HR-SR $51, and ELPIANO1's
+            // control byte. We keep the guard here anyway — see
+            // HANDOFF-NEW.md 4.1: running it needs the oracle's one-frame
+            // init lead resolved first, because the reference has already
+            // executed one player call of that chain by the call we align
+            // to, and on a 4x multispeed tune (lenore) that phase shows.
+            .tables_only => if (t.cur_ins != 0) v.tickTablesOnly(chip, sink, vi),
             .none => {},
         }
     }
@@ -550,8 +575,21 @@ pub const SwPlayer = struct {
             t.cur_ins = t.cur_ifx;
             ins_selected = true;
         }
+        // `ldy CURINS,x / bne STRTINS / jmp LEGATOO` (1753-1755): with no
+        // instrument EVER selected, tick 2 skips the whole note dispatch
+        // and lands on LEGATOO — INSPTFX, then the waveform register
+        // alone. NOTE_FX never runs, which is why a $7E gate-off on a
+        // virgin voice does NOT set PTNGATE (ramos opens with one, and
+        // treating it as a real gate-off un-muted the WF table for the
+        // rest of the tune). The test is on CURINS itself, not on whether
+        // the lookup resolved — instrument 0 resolves fine (see
+        // instrument()), it is just not "selected".
+        if (t.cur_ins == 0) {
+            self.insPtFx(t, v, sink, ti);
+            v.writeWaveOnly(sink, vi);
+            return .none;
+        }
         const inst_ = self.instrument(t.cur_ins) orelse {
-            // no instrument yet: FX still run, then waveform write only
             self.insPtFx(t, v, sink, ti);
             v.writeWaveOnly(sink, vi);
             return .none;
