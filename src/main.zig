@@ -2477,10 +2477,33 @@ fn swiMarkDirty(sess: *Session, st: *hud.State) void {
 /// table (20 ms, and the same thing a C64 does).
 fn swiApply(sess: *Session, st: *hud.State, w: swiedit.Write) void {
     const slot = swiTarget(sess, st) orelse return;
+    const before = slot.*;
     switch (w.patch) {
         .byte => |b| slot.data[b.off] = b.val,
         .name => slot.name = w.inst.name,
         .whole => slot.* = w.inst,
+    }
+    // a single byte is a byte; everything else — the name, and the
+    // structural table ops whose $FE jump targets and gate-off pointers
+    // all moved — rides the whole 137-byte value swiedit already built
+    if (undoScope(st)) |scope| {
+        if (w.patch == .byte) {
+            sess.undo.push(
+                scope,
+                .{ .ins_byte = w.patch.byte.off },
+                .{ .byte = before.data[w.patch.byte.off] },
+                .{ .byte = w.patch.byte.val },
+                undoRun(st),
+            );
+        } else {
+            sess.undo.push(
+                scope,
+                .ins_whole,
+                .{ .blob = std.mem.asBytes(&before) },
+                .{ .blob = std.mem.asBytes(slot) },
+                undoRun(st),
+            );
+        }
     }
     swiMarkDirty(sess, st);
     if (w.restructured) swiedit.refocus(&st.swi_ed, slot);
@@ -2914,8 +2937,26 @@ fn smpTarget(sess: *Session, st: *const hud.State) ?*itf.Sample {
 /// ^S keeps meaning "save the project").
 fn smpApply(sess: *Session, st: *hud.State, patch: smpedit.Patch) void {
     const smp = smpTarget(sess, st) orelse return;
+    const scope = undoScope(st);
     switch (patch) {
-        .set => |s| for (s.items[0..s.n]) |it| smpedit.store(smp, it.f, it.v),
+        .set => |s| {
+            // the stores travel in a deliberate ORDER (the window lands
+            // before the switch that arms it), so they are ONE GROUP:
+            // undo replays it in reverse, which takes the switch off
+            // before the window moves under it
+            if (scope != null and s.n > 1) sess.undo.beginGroup();
+            for (s.items[0..s.n]) |it| {
+                if (scope) |sc| sess.undo.push(
+                    sc,
+                    .{ .smp_field = @intFromEnum(it.f) },
+                    .{ .word = smpedit.value(smp, it.f) },
+                    .{ .word = it.v },
+                    undoRun(st),
+                );
+                smpedit.store(smp, it.f, it.v);
+            }
+            sess.undo.endGroup();
+        },
         .name => |n| {
             // the name is a slice into the module's own arena, so a
             // longer one needs new bytes. The arena outlives every
@@ -2923,6 +2964,13 @@ fn smpApply(sess: *Session, st: *hud.State, patch: smpedit.Patch) void {
             // is nothing, and nothing in the mixer reads a name.
             const m = sess.module orelse return;
             const buf = m.arena.allocator().dupe(u8, n.buf[0..n.len]) catch return;
+            if (scope) |sc| sess.undo.push(
+                sc,
+                .smp_name,
+                .{ .blob = smp.name },
+                .{ .blob = buf },
+                undoRun(st),
+            );
             smp.name = buf;
         },
     }
@@ -3604,8 +3652,63 @@ fn applyUndoRecord(sess: *Session, st: *hud.State, scope: undo.Scope, rec: undo.
             st.cursor_row = @min(row, if (st.n_rows > 0) st.n_rows - 1 else 0);
             sess.swm_dirty = true;
         },
-        // the other scopes record nothing yet (steps 5-7) — an empty
-        // stack can never hand us one of their records
+        .swi => {
+            const slot = swiTarget(sess, st) orelse return;
+            switch (rec.addr) {
+                // one byte is one store — the audio thread can only read
+                // the old value or the new one
+                .ins_byte => |off| {
+                    if (off >= swinst.MAX_SIZE) return;
+                    slot.data[off] = switch (v) {
+                        .byte => |b| b,
+                        else => return,
+                    };
+                },
+                // the whole value, the way a structural edit publishes
+                // it: worst case one frame of a shifted table, which is
+                // what SID-Wizard's own editor does under its IRQ player
+                .ins_whole => {
+                    const bytes = switch (v) {
+                        .blob => |b| b,
+                        else => return,
+                    };
+                    if (bytes.len != @sizeOf(swinst.SwInstrument)) return;
+                    @memcpy(std.mem.asBytes(slot), bytes);
+                    swiedit.refocus(&st.swi_ed, slot);
+                },
+                else => return,
+            }
+            swiMarkDirty(sess, st);
+        },
+        .sample => |i| {
+            const m = sess.module orelse return;
+            if (i >= m.samples.len) return;
+            const smp = &m.samples[i];
+            switch (rec.addr) {
+                .smp_field => |fi| {
+                    const n_fields = @typeInfo(smpedit.Field).@"enum".fields.len;
+                    if (fi >= n_fields) return;
+                    const f: smpedit.Field = @enumFromInt(fi);
+                    smpedit.store(smp, f, switch (v) {
+                        .word => |w| w,
+                        else => return,
+                    });
+                },
+                .smp_name => {
+                    const bytes = switch (v) {
+                        .blob => |b| b,
+                        else => return,
+                    };
+                    // a restored name needs bytes that outlive the record
+                    smp.name = m.arena.allocator().dupe(u8, bytes) catch return;
+                    smpedit.refocus(&st.smp_ed, smp);
+                },
+                else => return,
+            }
+            sess.dirty = true;
+        },
+        // the rest record nothing yet (steps 6-7) — an empty stack can
+        // never hand us one of their records
         else => {},
     }
 }
@@ -3645,12 +3748,15 @@ fn undoStep(sess: *Session, st: *hud.State, dir: undo.Dir) void {
     }
     sess.dirty = true;
     st.dirty = true;
-    var abuf: [16]u8 = undefined;
-    const left = sess.undo.depth(scope, dir);
+    var abuf: [24]u8 = undefined;
+    const left = sess.undo.steps(scope, dir); // PRESSES left, not records
     st.setStatus(std.fmt.bufPrint(&buf, "{s} {s} {s}  ({d} more)", .{
         verb,
         undo.scopeName(scope, &nbuf),
-        undo.addrText(recs[0].addr, &abuf),
+        // a GROUP is named by its LAST store — smpedit lands the loop
+        // window first and the switch that arms it last, and the switch
+        // is what the user thinks they did
+        hud.undoWhere(recs[recs.len - 1].addr, &abuf),
         left,
     }) catch verb);
 }

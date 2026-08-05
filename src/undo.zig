@@ -64,7 +64,8 @@ pub const Addr = union(enum) {
     swrow: u16,
     ins_byte: u8, // offset into SwInstrument.data
     ins_whole, // a structural table op republished the instrument
-    smp_field: u8, // smpedit.Field index
+    smp_field: u8, // @intFromEnum(smpedit.Field)
+    smp_name,
     order: u16,
     proj_field: u8,
 };
@@ -77,7 +78,7 @@ pub const Value = union(enum) {
     swrow: swmod.Row,
     byte: u8,
     word: u32,
-    blob: []u8,
+    blob: []const u8,
 };
 
 pub const Record = struct {
@@ -118,6 +119,9 @@ pub const Store = struct {
     group_seq: u32 = 0,
     /// The cursor fingerprint the open gesture belongs to (noteCursor).
     open_run: u64 = 0,
+    /// While set, pushes share one group id — a compound edit whose
+    /// stores must go back TOGETHER (smpedit's ordered multi-store).
+    group_hold: bool = false,
     /// Bytes held in record blobs — a budget the snapshot classes will
     /// want; zero while only patches are recorded.
     blob_bytes: usize = 0,
@@ -192,12 +196,27 @@ pub const Store = struct {
             st.len -= 1;
             st.cursor -|= 1;
         }
-        self.group_seq +%= 1;
+        if (!self.group_hold) self.group_seq +%= 1;
         st.recs[st.len] = .{ .addr = addr, .before = b, .after = a, .group = self.group_seq };
         st.len += 1;
         st.cursor = st.len;
         st.open = true;
         st.run = run;
+    }
+
+    /// Ops that must undo TOGETHER: every push until endGroup shares one
+    /// group id, and step() hands the whole run back at once. Undo
+    /// applies it in reverse — which is the correct inverse of an
+    /// ordered write (smpedit lands a loop window before the switch that
+    /// arms it, so the switch must come off before the window moves).
+    pub fn beginGroup(self: *Store) void {
+        if (self.group_hold) return;
+        self.group_seq +%= 1;
+        self.group_hold = true;
+    }
+
+    pub fn endGroup(self: *Store) void {
+        self.group_hold = false;
     }
 
     /// End the open gesture: the next edit starts a new record even on
@@ -253,6 +272,21 @@ pub const Store = struct {
             .undo => st.cursor,
             .redo => st.len - st.cursor,
         };
+    }
+
+    /// How many PRESSES each direction — groups count once. `depth`
+    /// counts records, which is what the popup lists; this is what
+    /// "(3 more)" in the status line means.
+    pub fn steps(self: *const Store, scope: Scope, dir: Dir) usize {
+        const st = self.findConst(scope) orelse return 0;
+        const from: usize = if (dir == .undo) 0 else st.cursor;
+        const to: usize = if (dir == .undo) st.cursor else st.len;
+        var n: usize = 0;
+        var i = from;
+        while (i < to) : (i += 1) {
+            if (i == from or st.recs[i].group != st.recs[i - 1].group) n += 1;
+        }
+        return n;
     }
 
     /// The scope's history for the popup. Never allocates.
@@ -473,6 +507,7 @@ pub fn addrText(addr: Addr, buf: []u8) []const u8 {
         .ins_byte => |off| std.fmt.bufPrint(buf, "BYTE {X:0>2}", .{off}) catch "byte",
         .ins_whole => "TABLE EDIT",
         .smp_field, .proj_field => |f| std.fmt.bufPrint(buf, "FIELD {d}", .{f}) catch "field",
+        .smp_name => "NAME",
         .order => |o| std.fmt.bufPrint(buf, "ORDER {d:0>3}", .{o}) catch "order",
     };
 }
@@ -504,7 +539,10 @@ pub fn describe(rec: Record, sd: bool, buf: []u8) []const u8 {
             where, valByte(rec.before), valByte(rec.after),
         }) catch where,
         .smp_field => std.fmt.bufPrint(buf, "{s}  {d} > {d}", .{
-            where, valWord(rec.before), valWord(rec.after),
+            where, wordOf(rec.before), wordOf(rec.after),
+        }) catch where,
+        .smp_name => std.fmt.bufPrint(buf, "{s}  \"{s}\" > \"{s}\"", .{
+            where, valText(rec.before), valText(rec.after),
         }) catch where,
         .ins_whole, .proj_field => std.fmt.bufPrint(buf, "{s}", .{where}) catch where,
     };
@@ -528,7 +566,15 @@ fn valByte(v: Value) u8 {
         else => 0,
     };
 }
-fn valWord(v: Value) u32 {
+fn valText(v: Value) []const u8 {
+    return switch (v) {
+        .blob => |b| b,
+        else => "",
+    };
+}
+/// The scalar in a record, for callers composing their own line (the
+/// popup names sample fields with the editor's own labels).
+pub fn wordOf(v: Value) u32 {
     return switch (v) {
         .word => |w| w,
         .byte => |b| b,
@@ -672,6 +718,31 @@ test "groups undo together" {
     try t.expectEqual(@as(usize, 1), s.depth(P0, .undo));
     const r = s.step(P0, .redo).?;
     try t.expectEqual(@as(usize, 2), r.len);
+}
+
+// The ordered multi-store (smpedit lands a loop window, then the switch
+// that arms it): one group, and undo replays it in REVERSE so the
+// switch comes off before the window moves under it.
+test "beginGroup: an ordered compound edit goes back as one step" {
+    var s = Store.init(t.allocator);
+    defer s.deinit();
+    const P = Scope{ .sample = 0 };
+    s.beginGroup();
+    s.push(P, .{ .smp_field = 8 }, .{ .word = 0 }, .{ .word = 4200 }, 1); // loop end
+    s.push(P, .{ .smp_field = 6 }, .{ .word = 0 }, .{ .word = 1 }, 1); // loop on
+    s.endGroup();
+    try t.expectEqual(@as(usize, 1), s.steps(P, .undo)); // ONE press...
+    try t.expectEqual(@as(usize, 2), s.depth(P, .undo)); // ... two records
+    const u = s.step(P, .undo).?;
+    try t.expectEqual(@as(usize, 2), u.len);
+    try t.expectEqual(u[0].group, u[1].group);
+    try t.expectEqual(@as(usize, 0), s.depth(P, .undo));
+    try t.expectEqual(@as(usize, 1), s.steps(P, .redo));
+    // the next edit is its own group again
+    _ = s.step(P, .redo);
+    s.push(P, .{ .smp_field = 1 }, .{ .word = 0 }, .{ .word = 9 }, 2);
+    try t.expectEqual(@as(usize, 2), s.steps(P, .undo));
+    try t.expectEqual(@as(usize, 1), s.step(P, .undo).?.len);
 }
 
 test "blobs are owned, copied in and freed with the record" {

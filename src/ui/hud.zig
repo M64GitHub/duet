@@ -1696,6 +1696,32 @@ pub fn setUndoName(st: *State, s: []const u8) void {
     st.undo_name_len = n;
 }
 
+/// WHERE an edit landed, in the UI's own vocabulary. `undo.zig` is a
+/// DOCUMENT module and cannot name a sample field — those labels live
+/// in the editor — so the naming lands here, where both the popup and
+/// main.zig's status-line receipt can reach it.
+pub fn undoWhere(addr: undo.Addr, buf: []u8) []const u8 {
+    if (addr == .smp_field) {
+        const fi = addr.smp_field;
+        if (fi < @typeInfo(smpedit.Field).@"enum".fields.len)
+            return smpedit.fieldLabel(@enumFromInt(fi));
+    }
+    return undo.addrText(addr, buf);
+}
+
+/// One history line: where, from what, to what.
+fn undoLine(rec: undo.Record, sd: bool, buf: []u8) []const u8 {
+    if (rec.addr == .smp_field) {
+        var wbuf: [24]u8 = undefined;
+        return std.fmt.bufPrint(buf, "{s}  {d} > {d}", .{
+            undoWhere(rec.addr, &wbuf),
+            undo.wordOf(rec.before),
+            undo.wordOf(rec.after),
+        }) catch undo.describe(rec, sd, buf);
+    }
+    return undo.describe(rec, sd, buf);
+}
+
 /// THE UNDO HISTORY (^U): the scope's stack, newest at the top. The
 /// entries above the HEAD line have been undone and are waiting for
 /// ^Y — dimmed, because they are the future, not the past. main.zig
@@ -1738,7 +1764,7 @@ pub fn drawUndoPopup(c: *TextCanvas, st: *const State) void {
             if (line >= rows) break;
         }
         var buf: [96]u8 = undefined;
-        const text = undo.describe(v.recs[idx], st.undo_sd, &buf);
+        const text = undoLine(v.recs[idx], st.undo_sd, &buf);
         const fg = if (done) theme.text else theme.text_dim;
         var nbuf: [8]u8 = undefined;
         const num = std.fmt.bufPrint(&nbuf, "{d:0>3}", .{idx + 1}) catch "   ";
