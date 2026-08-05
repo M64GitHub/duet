@@ -3661,20 +3661,10 @@ fn syncStateContent(
     st.sid_pool = sess.swi_pool.insts;
     st.sid_files = sess.swi_pool.names;
     st.swi_dirty = sess.swi_pool.dirty;
-    st.sid_mask = 0;
-    st.sid_voice_chan = @splat(@splat(255));
-    st.rig = sidrig.Rig.init();
     // reserved SID columns show even before instruments arrive (the
     // duet template) — the grid advertises the rig, hybrid wires up
     // when the pool is non-empty
-    if (sess.module != null) {
-        st.rig = sess.rig;
-        st.sid_mask = st.rig.sdMask();
-        for (st.rig.chips, 0..) |c, ci| st.sid_voice_chan[ci] = c.chans;
-        st.used_chans = st.rig.colCount();
-    } else {
-        st.used_chans = if (sess.sw_module != null) 3 else 8;
-    }
+    syncRigToState(st, sess);
     // co-play sessions land on the UNITY grid (m64: a duet greets you
     // as ONE grid); anything else collapses to IT. 'v'/F2 still cycle.
     st.grid = if (sess.sw_module != null and sess.module != null) .unity else .it;
@@ -4511,6 +4501,26 @@ fn applySave(
         })) catch "SAVED");
 }
 
+/// Mirror the session's rig into the VIEW state.
+///
+/// st.rig is a COPY — the pattern grid's column map, the cockpit's SIDS
+/// table, the field walker and the SD-dialect mask all read it, and none
+/// of them can see sess.rig. So every runtime rig change has to push it
+/// here, or the cockpit prints a receipt for something the screen never
+/// shows: m64 flipped SID 2 on, read "SID 2 ON (8580) - 6 voices", and
+/// the table and the grid both stayed exactly as they were.
+fn syncRigToState(st: *hud.State, sess: *const Session) void {
+    st.rig = if (sess.module != null) sess.rig else sidrig.Rig.init();
+    st.sid_mask = st.rig.sdMask();
+    st.sid_voice_chan = @splat(@splat(sidrig.UNBOUND));
+    if (sess.module != null) {
+        for (st.rig.chips, 0..) |c, ci| st.sid_voice_chan[ci] = c.chans;
+    }
+    st.sid_model_name = modelName(sess.sid_model);
+    // used_chans is the COLUMN count and follows straight from the rig
+    syncPattern(st);
+}
+
 /// More than one live chip? Return the count. The SWM WRITER emits 1SID
 /// .swm only; a rig of two would export as chip 1 alone, which is
 /// SILENT DATA LOSS — the worst outcome available. Refusing with the
@@ -4597,7 +4607,9 @@ fn applyRig(
     };
     sess.dirty = true;
     st.dirty = true;
-    st.sid_model_name = modelName(sess.sid_model);
+    // and the SCREEN — st.rig is a copy, so without this the table and
+    // the grid keep showing the rig from before the switch
+    syncRigToState(st, sess);
 }
 
 /// The cockpit's MODEL switch: flip 6581 <-> 8580 on every live SID.

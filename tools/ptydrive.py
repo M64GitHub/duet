@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""Drive duetracker's INTERACTIVE UI headlessly and read the screen back.
+
+--dump-screen renders one frame and exits, so it can never verify a
+change that only happens when a key is pressed. This opens a pty, runs
+the tracker inside it, feeds a key script, then replays the SGR stream
+into a character grid and prints the rows asked for. Found the session-17
+bug where the cockpit printed "SID 2 ON" while the table and the grid
+both kept showing the rig from before the switch.
+
+  tools/ptydrive.py --page proj song.zon -- down down down down down enter
+  tools/ptydrive.py --rows 3,4 song.zon -- f4
+  tools/ptydrive.py --grep "2:1" song.zon -- cdown
+
+Key names: up/down/left/right, cup/cdown/cleft/cright (ctrl+arrows =
+the screen map), sup/sdown/sleft/sright (shift+arrows), enter, esc, tab,
+space, bksp, f1..f12. Anything else is sent literally, so "abc" types
+three characters.
+"""
+import os
+import pty
+import re
+import select
+import struct
+import sys
+import termios
+import fcntl
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BIN = os.path.join(ROOT, "zig-out", "bin", "duetracker")
+ROWS, COLS = 40, 140
+
+E = "\x1b"
+KEYS = {
+    "up": E + "[A", "down": E + "[B", "right": E + "[C", "left": E + "[D",
+    "cup": E + "[1;5A", "cdown": E + "[1;5B",
+    "cright": E + "[1;5C", "cleft": E + "[1;5D",
+    "sup": E + "[1;2A", "sdown": E + "[1;2B",
+    "sright": E + "[1;2C", "sleft": E + "[1;2D",
+    "enter": "\r", "esc": E, "tab": "\t", "space": " ", "bksp": "\x7f",
+    "f1": E + "OP", "f2": E + "OQ", "f3": E + "OR", "f4": E + "OS",
+    "f5": E + "[15~", "f6": E + "[17~", "f7": E + "[18~", "f8": E + "[19~",
+    "f9": E + "[20~", "f10": E + "[21~", "f11": E + "[23~", "f12": E + "[24~",
+}
+
+CUP = re.compile(r"\x1b\[(\d*);?(\d*)H")
+OTHER = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x07]*\x07|\x1b[()][B0]")
+
+
+def run(args, keys, settle=1.5, per=0.35):
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.environ.update(TERM="xterm-256color", LINES=str(ROWS), COLUMNS=str(COLS))
+        os.chdir(ROOT)
+        os.execv(BIN, [BIN] + args)
+        os._exit(1)
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
+    buf = []
+
+    def pump(t):
+        end = time.time() + t
+        while time.time() < end:
+            r, _, _ = select.select([fd], [], [], 0.05)
+            if r:
+                try:
+                    buf.append(os.read(fd, 1 << 20).decode("utf-8", "replace"))
+                except OSError:
+                    return
+
+    pump(settle)
+    for k in keys:
+        os.write(fd, KEYS.get(k, k).encode())
+        pump(per)
+    pump(0.4)
+    data = "".join(buf)
+    try:  # 'q' twice: the quit gate wants a confirm when the song is dirty
+        os.write(fd, b"q"); time.sleep(0.15)
+        os.write(fd, b"q"); time.sleep(0.3)
+        os.close(fd)
+    except OSError:
+        pass
+    try:
+        os.waitpid(pid, 0)
+    except ChildProcessError:
+        pass
+    return data
+
+
+def screen(data):
+    """Replay the stream into a grid — movy positions with CUP and never
+    emits newlines, so stripping escapes alone concatenates every row."""
+    grid = [[" "] * COLS for _ in range(ROWS)]
+    r = c = i = 0
+    while i < len(data):
+        m = CUP.match(data, i)
+        if m:
+            r = max(0, int(m.group(1) or 1) - 1)
+            c = max(0, int(m.group(2) or 1) - 1)
+            i = m.end()
+            continue
+        m = OTHER.match(data, i)
+        if m:
+            i = m.end()
+            continue
+        ch = data[i]
+        i += 1
+        if ch == "\n":
+            r += 1
+            c = 0
+        elif ch == "\r":
+            c = 0
+        elif ch == "\x1b":
+            pass
+        else:
+            if 0 <= r < ROWS and 0 <= c < COLS:
+                grid[r][c] = ch
+            c += 1
+    return ["".join(row).rstrip() for row in grid]
+
+
+def main(argv):
+    if "--" in argv:
+        cut = argv.index("--")
+        args, keys = argv[:cut], argv[cut + 1:]
+    else:
+        args, keys = argv, []
+    rows = grep = None
+    out = []
+    while args and args[0] in ("--rows", "--grep"):
+        if args[0] == "--rows":
+            rows = [int(x) for x in args[1].split(",")]
+        else:
+            grep = args[1]
+        args = args[2:]
+    lines = screen(run(args, keys))
+    for i, line in enumerate(lines):
+        if not line.strip():
+            continue
+        if rows is not None and i not in rows:
+            continue
+        if grep is not None and grep not in line:
+            continue
+        out.append(f"{i:2d}| {line}")
+    print("\n".join(out))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
