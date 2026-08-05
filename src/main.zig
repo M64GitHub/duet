@@ -528,7 +528,10 @@ pub fn main() !void {
         }
     }
 
-    // project file: fills every slot the CLI didn't set explicitly
+    // project file: fills every slot the CLI didn't set explicitly.
+    // cli_rig carries the FULL inventory to the non-interactive paths
+    // (--render, --dump-screen), which otherwise only ever saw one chip.
+    var cli_rig: ?sidrig.Rig = null;
     var proj: ?project.Project = null;
     defer if (proj) |*p| p.deinit();
     if (project_path) |pp| {
@@ -540,18 +543,28 @@ pub fn main() !void {
         if (module_path == null) module_path = p.it;
         if (swm_path == null) swm_path = p.swm;
         for (p.swi) |f| try swi_files.append(allocator, f);
+        // The rig comes from p.rig, whichever version wrote the file —
+        // reading p.sid_channels here would see nothing in a v2 project,
+        // which is exactly how the first v2 save came back as a plain
+        // IT song. The CLI's own --sid-channels still wins.
         if (sid_chan_count == 0) {
-            for (p.sid_channels) |ch| {
-                sid_channels[sid_chan_count] = ch - 1;
-                sid_chan_count += 1;
+            cli_rig = p.rig;
+            for (p.rig.chips) |c| {
+                if (c.model == null) continue;
+                for (c.chans) |ch| {
+                    if (ch >= itf.MAX_CHANNELS) continue;
+                    sid_channels[sid_chan_count] = ch;
+                    sid_chan_count += 1;
+                }
+                break; // the legacy [3]u8 view holds the first live chip
             }
         }
         if (sid_model == null) {
-            if (p.sid_model) |m| {
-                sid_model = if (std.mem.eql(u8, m, "6581"))
-                    sid_eng.Model.mos6581
-                else
-                    sid_eng.Model.mos8580;
+            for (p.rig.chips) |c| {
+                if (c.model) |m| {
+                    sid_model = @enumFromInt(@intFromEnum(m));
+                    break;
+                }
             }
         }
     }
@@ -565,7 +578,12 @@ pub fn main() !void {
 
     var swi_pool = try loadSwiPool(allocator, swi_files.items, swi_dir);
     defer swi_pool.deinit(allocator);
-    if (sid_chan_count > 0 and swi_pool.insts.len == 0)
+    // The FLAG needs instruments; a PROJECT does not. A duet reserves
+    // its chip's columns before any instrument arrives (that is what the
+    // template is), and since session 17 the reservation reaches this
+    // point through p.rig — so refusing here would make every fresh duet
+    // project unloadable on the CLI paths.
+    if (sid_chan_count > 0 and swi_pool.insts.len == 0 and cli_rig == null)
         return usageError("--sid-channels needs SWI instruments (.swi args or --swi-dir)");
 
     // load the referenced modules before any terminal state exists;
@@ -739,7 +757,7 @@ pub fn main() !void {
             var ibuf: [std.fs.max_path_bytes]u8 = undefined;
             const it_path = try std.fmt.bufPrint(&ibuf, "{s}.it", .{zon_path[0 .. zon_path.len - 4]});
             const author = if (proj) |*p| p.author else "";
-            saveProjectFiles(allocator, m, author, swi_pool.paths, sid_channels[0..sid_chan_count], sid_model orelse .mos8580, zon_path, it_path) catch |err| {
+            saveProjectFiles(allocator, m, author, swi_pool.paths, legacyRig(sid_channels, sid_chan_count, sid_model orelse .mos8580, m.usedChannels()), zon_path, it_path) catch |err| {
                 std.debug.print("save-project failed: {}\n", .{err});
                 std.process.exit(1);
             };
@@ -786,13 +804,13 @@ pub fn main() !void {
                 try dumpSwi(inst, fname);
             }
         },
-        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, if (wavs_pending) wav_files.items else &.{}, start_page, start_viz, start_bars, sid_channels, sid_chan_count, sid_model orelse .mos8580, grid, start_help, start_open, start_len, start_swi, start_smp, start_split, &km),
+        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, if (wavs_pending) wav_files.items else &.{}, start_page, start_viz, start_bars, sid_channels, sid_chan_count, sid_model orelse .mos8580, cli_rig, grid, start_help, start_open, start_len, start_swi, start_smp, start_split, &km),
         .sid_test => |maybe_wav| try runSidTest(allocator, maybe_wav, sid_model orelse .mos6581),
         .swi_test => |maybe_wav| try runSwiTest(allocator, maybe_wav, &swi_pool, sid_model orelse .mos8580),
         .render => {
             // both loaded = M8 co-playback (IT is the timing master)
             if (module) |m| {
-                try runRender(allocator, m, render_path.?, render_seconds, &swi_pool, sid_channels, sid_chan_count, sid_model orelse .mos8580, sw_module, subtune);
+                try runRender(allocator, m, render_path.?, render_seconds, &swi_pool, sid_channels, sid_chan_count, sid_model orelse .mos8580, cli_rig, sw_module, subtune);
             } else if (sw_module) |sm| {
                 try runRenderSwm(allocator, sm, render_path.?, render_seconds, subtune, sid_model orelse .mos8580);
             } else return usageError("--render needs a module file");
@@ -818,6 +836,26 @@ pub fn main() !void {
             if (swm_path) |p| sess.swm_path = try allocator.dupe(u8, p);
             if (project_path) |p| sess.proj_path = try allocator.dupe(u8, p);
             if (sess.proj) |*p| sess.setAuthor(p.author);
+            // THE RIG: the project's inventory if a .zon was opened
+            // (v1 files arrive already migrated into chip 0), otherwise
+            // whatever --sid-channels bound. An EXPLICIT --sid-model
+            // then overrides every live chip — the CLI has always won
+            // over the file, and it stays one flag for the whole rig.
+            if (sess.proj) |*p|
+                sess.setRig(p.rig)
+            else
+                sess.setRig(legacyRig(
+                    sess.sid_channels,
+                    sess.sid_chan_count,
+                    sid_model orelse .mos8580,
+                    if (sess.module) |m| m.usedChannels() else 4,
+                ));
+            if (sid_model) |m| {
+                for (&sess.rig.chips) |*c| {
+                    if (c.model != null) c.model = @enumFromInt(@intFromEnum(m));
+                }
+                sess.sid_model = m;
+            }
             defer sess.deinitContent(allocator);
             // a launch with no song gets the DUET TEMPLATE: an untitled
             // module with channels 05-07 reserved as SID voices 1-3 —
@@ -828,8 +866,7 @@ pub fn main() !void {
             if (sess.module == null and sess.sw_module == null and sess.proj == null) {
                 sess.module = try itf.Module.createEmpty(allocator, "untitled");
                 if (sess.sid_chan_count == 0) {
-                    sess.sid_channels = .{ 4, 5, 6 };
-                    sess.sid_chan_count = 3;
+                    sess.setRig(legacyRig(.{ 4, 5, 6 }, 3, sess.sid_model, 4));
                     sess.template_rig = true;
                 }
                 if (wavs_pending) {
@@ -1174,6 +1211,7 @@ fn runRender(
     sid_channels: [3]u8,
     sid_chan_count: usize,
     model: sid_eng.Model,
+    rig_in: ?sidrig.Rig,
     sw_module: ?*swmod.SwModule,
     subtune: u8,
 ) !void {
@@ -1196,7 +1234,8 @@ fn runRender(
         e.* = sid_eng.SidEngine.init(SAMPLE_RATE);
         engine = e;
         e.enabled.store(true, .release); // no lanes: player spans clock it
-        const r = legacyRig(sid_channels, sid_chan_count, model, m.usedChannels());
+        const r = rig_in orelse
+            legacyRig(sid_channels, sid_chan_count, model, m.usedChannels());
         try wireHybrid(allocator, p, &live, e, swi_pool.insts, &r);
     }
 
@@ -1564,6 +1603,7 @@ fn runDumpScreen(
     sid_channels: [3]u8,
     sid_chan_count: usize,
     sid_model: sid_eng.Model,
+    rig_in: ?sidrig.Rig,
     grid: hud.Grid,
     help_open: bool,
     open_dlg: bool,
@@ -1615,7 +1655,8 @@ fn runDumpScreen(
     else
         &projview.FORM_WIDGETS;
     st.sid_model_name = modelName(sid_model);
-    st.rig = legacyRig(chans, chan_count, sid_model, if (mod) |m| m.usedChannels() else 4);
+    st.rig = rig_in orelse
+        legacyRig(chans, chan_count, sid_model, if (mod) |m| m.usedChannels() else 4);
     for (st.rig.chips, 0..) |c, ci| st.sid_voice_chan[ci] = c.chans;
     buildKeyHint(&st, km);
     st.sid_mask = st.rig.sdMask();
@@ -3373,19 +3414,36 @@ const Session = struct {
         return self.live.chips.len > 0;
     }
 
-    /// Rebuild `rig` from the session's channel binding + model. Until
-    /// the .zon carries a chip list of its own, sid_channels/sid_model
-    /// stay the source of truth and this is the single place the rig is
-    /// derived — called before every wireHybrid and every state sync, so
-    /// no mutation site has to remember to keep two things in step.
-    fn syncRig(self: *Session) void {
-        const used = if (self.module) |m| m.usedChannels() else 4;
-        self.rig = legacyRig(
-            self.sid_channels,
-            self.sid_chan_count,
-            self.sid_model,
-            used,
-        );
+    /// THE RIG IS THE TRUTH (session 17). sid_channels/sid_chan_count
+    /// survive as a read-only VIEW of chip 0 for the things that still
+    /// only understand one chip — the SWM export's channel list and the
+    /// .it pan-disable — and are refreshed from here so no mutation site
+    /// has to keep two representations in step.
+    fn setRig(self: *Session, r: sidrig.Rig) void {
+        self.rig = r;
+        self.sid_channels = @splat(sidrig.UNBOUND);
+        self.sid_chan_count = 0;
+        for (r.chips) |c| {
+            if (c.model == null) continue;
+            for (c.chans) |ch| {
+                if (ch >= itf.MAX_CHANNELS) continue;
+                self.sid_channels[self.sid_chan_count] = ch;
+                self.sid_chan_count += 1;
+            }
+            break; // chip 0 (the first LIVE one) is all this view holds
+        }
+        if (r.chips[0].model) |m| self.sid_model = @enumFromInt(@intFromEnum(m));
+    }
+
+    /// Drop every chip: an .swm open, or an .it that brought its own
+    /// channel count. Parked columns keep their bytes as always.
+    fn clearRig(self: *Session) void {
+        var r = sidrig.Rig.init();
+        r.it_channels = if (self.module) |m|
+            @intCast(@max(@as(usize, 1), @min(m.usedChannels(), sidrig.IT_CAP)))
+        else
+            4;
+        self.setRig(r);
     }
 
     fn setAuthor(self: *Session, s: []const u8) void {
@@ -3486,7 +3544,6 @@ fn buildGraph(
         }
     }
     // M7 hybrid: the IT player clocks the SID from its tick spans
-    sess.syncRig();
     if (sess.module != null and sess.sid_chan_count > 0 and sid_ok and
         sess.swi_pool.insts.len > 0)
     {
@@ -3598,7 +3655,6 @@ fn syncStateContent(
     // duet template) — the grid advertises the rig, hybrid wires up
     // when the pool is non-empty
     if (sess.module != null) {
-        sess.syncRig();
         st.rig = sess.rig;
         st.sid_mask = st.rig.sdMask();
         for (st.rig.chips, 0..) |c, ci| st.sid_voice_chan[ci] = c.chans;
@@ -4001,8 +4057,7 @@ fn applyOpen(
                 // the reserved duet columns belong to the template song;
                 // a loaded .it plays as authored (bind via --sid-channels
                 // or the project rig)
-                sess.sid_channels = @splat(255);
-                sess.sid_chan_count = 0;
+                sess.clearRig();
                 sess.template_rig = false;
             }
         },
@@ -4010,8 +4065,7 @@ fn applyOpen(
             if (pristine_template) {
                 if (sess.module) |m| m.deinit();
                 sess.module = null;
-                sess.sid_channels = @splat(255);
-                sess.sid_chan_count = 0;
+                sess.clearRig();
                 sess.template_rig = false;
             }
             if (sess.sw_module) |m| m.deinit();
@@ -4056,13 +4110,10 @@ fn applyOpen(
             const p = &sess.proj.?;
             if (p.it) |ip| sess.module_path = allocator.dupe(u8, ip) catch null;
             if (p.swm) |sp| sess.swm_path = allocator.dupe(u8, sp) catch null;
-            sess.sid_channels = @splat(255);
-            sess.sid_chan_count = 0;
-            for (p.sid_channels) |ch| {
-                if (sess.sid_chan_count >= 3 or ch == 0) continue;
-                sess.sid_channels[sess.sid_chan_count] = ch - 1;
-                sess.sid_chan_count += 1;
-            }
+            // THE PROJECT'S RIG, whichever version wrote the file: a v1
+            // project's sid_channels + sid_model arrived as chip 0 in
+            // project.buildRig, so nothing here has to know.
+            sess.setRig(p.rig);
             sess.subtune = 0;
             sess.template_rig = false;
             sess.dirty = false;
@@ -4118,14 +4169,18 @@ fn saveProjectFiles(
     m: *const itf.Module,
     author: []const u8,
     swi_paths: []const []const u8,
-    sid_channels: []const u8, // 0-based, session order
-    sid_model: sid_eng.Model,
+    r: sidrig.Rig,
     zon_path: []const u8,
     it_path: []const u8,
 ) !void {
     var wmod = m.*; // shallow copy: chan_pan is an array (by value)
-    for (sid_channels) |ch| {
-        if (ch < itf.MAX_CHANNELS) wmod.chan_pan[ch] |= 128;
+    // every chip's columns go out pan-disabled — PARKED ones too, so a
+    // chip switched off still reads as silence in a foreign tracker
+    // instead of as whatever its dialect bytes happen to mean there
+    for (r.chips) |c| {
+        for (c.chans) |ch| {
+            if (ch < itf.MAX_CHANNELS) wmod.chan_pan[ch] |= 128;
+        }
     }
     const bytes = try itw.write(allocator, &wmod);
     defer allocator.free(bytes);
@@ -4137,7 +4192,7 @@ fn saveProjectFiles(
     const refs = try allocator.alloc([]const u8, swi_paths.len);
     var nrefs: usize = 0;
     defer {
-        for (refs[0..nrefs]) |r| allocator.free(r);
+        for (refs[0..nrefs]) |ref| allocator.free(ref);
         allocator.free(refs);
     }
     for (swi_paths) |p| {
@@ -4151,16 +4206,12 @@ fn saveProjectFiles(
             try allocator.dupe(u8, abs);
         nrefs += 1;
     }
-    var chans1: [3]u8 = undefined;
-    const nch = @min(sid_channels.len, 3);
-    for (sid_channels[0..nch], 0..) |ch, i| chans1[i] = ch + 1;
     try project.save(allocator, zon_path, .{
         .name = m.name,
         .author = author,
         .it = std.fs.path.basename(it_path),
         .swi = refs[0..nrefs],
-        .sid_channels = chans1[0..nch],
-        .sid_model = modelName(sid_model),
+        .rig = r,
     });
 }
 
@@ -4175,7 +4226,6 @@ fn saveSwmProject(
     allocator: std.mem.Allocator,
     author: []const u8,
     swm_src: []const u8,
-    sid_model: sid_eng.Model,
     zon_path: []const u8,
 ) !void {
     const zdir = std.fs.path.dirname(zon_path) orelse ".";
@@ -4191,8 +4241,6 @@ fn saveSwmProject(
         .it = null,
         .swm = ref,
         .swi = &.{},
-        .sid_channels = &.{},
-        .sid_model = modelName(sid_model),
     });
 }
 
@@ -4372,7 +4420,7 @@ fn applySave(
             st.setStatus("SAVE: nothing to save in this session");
             return;
         };
-        saveSwmProject(allocator, st.author, swm_src, sess.sid_model, zon_path) catch |err| {
+        saveSwmProject(allocator, st.author, swm_src, zon_path) catch |err| {
             st.setStatus(std.fmt.bufPrint(&buf, "SAVE FAILED: {}", .{err}) catch "SAVE FAILED");
             return;
         };
@@ -4416,8 +4464,7 @@ fn applySave(
         m,
         st.author,
         sess.swi_pool.paths,
-        sess.sid_channels[0..sess.sid_chan_count],
-        sess.sid_model,
+        sess.rig,
         zon_path,
         it_path,
     ) catch |err| {
@@ -4648,8 +4695,7 @@ fn newProject(
     teardownGraph(allocator, sess, engine, rig, sid_ok);
     sess.deinitContent(allocator);
     sess.module = itf.Module.createEmpty(allocator, "untitled") catch null;
-    sess.sid_channels = .{ 4, 5, 6 };
-    sess.sid_chan_count = 3;
+    sess.setRig(legacyRig(.{ 4, 5, 6 }, 3, sess.sid_model, 4));
     sess.template_rig = true;
     sess.dirty = false;
     sess.swm_dirty = false;
