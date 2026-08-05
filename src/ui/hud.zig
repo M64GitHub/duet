@@ -256,6 +256,9 @@ pub const State = struct {
     /// columns underneath it. Orthogonal to `grid` on purpose — see the
     /// layout() comment.
     split: bool = false,
+    /// How far the PINNED side has scrolled inside the SD block (only
+    /// meaningful when the block is wider than the pin's share).
+    pin_scroll: usize = 0,
     // M7 hybrid: bit per pattern channel bound to a SID voice
     sid_mask: u64 = 0,
     // visualizer screen: active mode + bar style + SID voice -> pattern
@@ -573,7 +576,7 @@ pub const Layout = sidrig.Layout;
 pub fn layout(st: *const State, cols: usize) Layout {
     const cap = channelsThatFit(cols);
     const on = st.split and st.module != null and st.swmView() == null;
-    return sidrig.splitLayout(&st.rig, on, st.chan_scroll, st.used_chans, cap);
+    return sidrig.splitLayout(&st.rig, on, st.chan_scroll, st.pin_scroll, st.used_chans, cap);
 }
 
 pub fn patternHeight(rows: usize) usize {
@@ -923,11 +926,23 @@ fn drawPatternRow(c: *TextCanvas, st: *const State, y: usize, row: usize, lay: L
 pub fn clampChanScroll(st: *State, cols: usize) void {
     const lay = layout(st, cols);
     const cur = st.cursorCol();
-    // cursor inside the PINNED block: nothing scrolls. That is what
-    // makes crossing the seam free — the SD columns are always already
-    // on screen, however far the song side has run off to the left.
+    // Cursor inside the PINNED block: the SONG side never moves — that
+    // is what makes crossing the seam free, whatever the song has
+    // scrolled to. The PIN moves instead, because four chips are twelve
+    // columns and the pin is capped: without this the cursor walks off
+    // the end of the block and simply disappears.
     if (lay.n_pinned > 0 and cur >= lay.pin_first and
-        cur < lay.pin_first + lay.n_pinned) return;
+        cur < lay.pin_first + lay.pin_total)
+    {
+        const rel = cur - lay.pin_first;
+        if (rel < st.pin_scroll) st.pin_scroll = rel;
+        if (rel >= st.pin_scroll + lay.n_pinned)
+            st.pin_scroll = rel + 1 - lay.n_pinned;
+        if (st.pin_scroll + lay.n_pinned > lay.pin_total)
+            st.pin_scroll = lay.pin_total -| lay.n_pinned;
+        return;
+    }
+    if (lay.n_pinned == 0) st.pin_scroll = 0;
     const room = @max(@as(usize, 1), channelsThatFit(cols) - lay.n_pinned);
     const end = lay.scroll_end;
     if (cur < st.chan_scroll) st.chan_scroll = cur;

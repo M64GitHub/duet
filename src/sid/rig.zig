@@ -367,10 +367,17 @@ pub const Layout = struct {
     /// First PINNED column and how many are drawn (0 = no pin).
     pin_first: usize = 0,
     n_pinned: usize = 0,
+    /// How far the PINNED side is scrolled inside the block. Four chips
+    /// are twelve columns and the pin is capped — so the pin needs its
+    /// own scroll, or the cursor walks off the end of it and vanishes.
+    pin_scroll: usize = 0,
     /// Screen slot the pinned block starts at.
     pin_at: usize = 0,
     /// One past the last column the scrolling side can reach.
     scroll_end: usize = 0,
+    /// Total columns in the block (drawn or not) — what the pin scrolls
+    /// through.
+    pin_total: usize = 0,
 
     pub fn total(self: Layout) usize {
         return self.left + self.n_pinned;
@@ -379,7 +386,12 @@ pub const Layout = struct {
     /// The view column drawn at screen slot `i`.
     pub fn colAt(self: Layout, i: usize) usize {
         if (self.n_pinned == 0 or i < self.pin_at) return self.scroll + i;
-        return self.pin_first + (i - self.pin_at);
+        return self.pin_first + self.pin_scroll + (i - self.pin_at);
+    }
+
+    /// True when the pinned side has more block to the right.
+    pub fn pinHasMore(self: Layout) bool {
+        return self.n_pinned > 0 and self.pin_scroll + self.n_pinned < self.pin_total;
     }
 
     /// True at the slot where the pinned block meets the scrolling side.
@@ -405,6 +417,7 @@ pub fn splitLayout(
     r: *const Rig,
     split: bool,
     scroll: usize,
+    pin_scroll: usize,
     n_cols: usize,
     cap: usize,
 ) Layout {
@@ -414,17 +427,23 @@ pub fn splitLayout(
     const sd_n = r.sdChanCount();
     if (sd_n == 0 or sd_start + sd_n > n_cols) return plain;
 
-    const room = @max(@as(usize, 1), cap / SPLIT_MAX_FRACTION);
-    const pinned = @min(sd_n, room);
+    // The half-rule is the pin's GUARANTEE, not its ceiling. Claim half,
+    // let the song take what it actually needs, then hand the pin back
+    // whatever the song did not use — a three-column duet next to a
+    // six-column rig should show all nine, not pin four and waste two.
+    var pinned = @min(sd_n, @max(@as(usize, 1), cap / SPLIT_MAX_FRACTION));
     if (cap <= pinned) return plain; // no room left for any song at all
     const left = @min(cap - pinned, sd_start -| scroll);
+    pinned = @min(sd_n, cap - left);
     return .{
         .scroll = scroll,
         .left = left,
         .pin_first = sd_start,
         .n_pinned = pinned,
+        .pin_scroll = @min(pin_scroll, sd_n - pinned),
         .pin_at = left,
         .scroll_end = sd_start,
+        .pin_total = sd_n,
     };
 }
 
@@ -609,7 +628,7 @@ test "split: the SID block stays on screen however far the song scrolls" {
     const cap = 8; // a terminal that fits eight columns
 
     for ([_]usize{ 0, 7, 20, 37 }) |scroll| {
-        const lay = splitLayout(&r, true, scroll, n_cols, cap);
+        const lay = splitLayout(&r, true, scroll, 0, n_cols, cap);
         try t.expectEqual(@as(usize, 3), lay.n_pinned);
         try t.expectEqual(@as(usize, 40), lay.pin_first);
         try t.expect(lay.total() <= cap);
@@ -623,7 +642,7 @@ test "split: the SID block stays on screen however far the song scrolls" {
 
     // the seam really is adjacent: at a scroll that reaches the block's
     // left neighbour, the slot before the seam IS column 39
-    const lay = splitLayout(&r, true, 35, n_cols, cap);
+    const lay = splitLayout(&r, true, 35, 0, n_cols, cap);
     try t.expectEqual(@as(usize, 39), lay.colAt(lay.pin_at - 1));
     try t.expect(lay.isSeam(lay.pin_at));
     try t.expectEqual(@as(usize, 40), lay.scroll_end); // '>' logic stops here
@@ -637,23 +656,72 @@ test "split: the pin never eats more than half, and degrades to plain" {
 
     // a 10-column terminal: half is 5, so 5 of the 12 pin and the SD
     // side scrolls the rest (it is NOT allowed to swallow the song)
-    const lay = splitLayout(&r, true, 0, n_cols, 10);
+    const lay = splitLayout(&r, true, 0, 0, n_cols, 10);
     try t.expectEqual(@as(usize, 5), lay.n_pinned);
     try t.expectEqual(@as(usize, 5), lay.left);
     try t.expectEqual(@as(usize, 10), lay.total());
 
     // squeezed: the pin SHRINKS to the half-rule rather than refusing —
     // at two columns you still get one of the song and one of the chip
-    const tiny = splitLayout(&r, true, 0, n_cols, 2);
+    const tiny = splitLayout(&r, true, 0, 0, n_cols, 2);
     try t.expectEqual(@as(usize, 1), tiny.n_pinned);
     try t.expectEqual(@as(usize, 1), tiny.left);
     // but a one-column terminal has nothing left to split, so: plain
-    try t.expectEqual(@as(usize, 0), splitLayout(&r, true, 0, n_cols, 1).n_pinned);
+    try t.expectEqual(@as(usize, 0), splitLayout(&r, true, 0, 0, n_cols, 1).n_pinned);
     // and so does a rig with nothing to pin
     const bare = Rig.init();
-    try t.expectEqual(@as(usize, 0), splitLayout(&bare, true, 0, 4, 8).n_pinned);
+    try t.expectEqual(@as(usize, 0), splitLayout(&bare, true, 0, 0, 4, 8).n_pinned);
     // off is off
-    try t.expectEqual(@as(usize, 0), splitLayout(&r, false, 0, n_cols, 10).n_pinned);
+    try t.expectEqual(@as(usize, 0), splitLayout(&r, false, 0, 0, n_cols, 10).n_pinned);
+}
+
+// The half-rule is the pin's GUARANTEE, not its ceiling. m64's case: a
+// three-column duet beside a six-column rig on a terminal that fits
+// nine. Claiming exactly half pinned four and left two columns of the
+// screen empty while 2:2 and 2:3 sat off-screen and unreachable.
+test "split: the pin takes the slack the song does not need" {
+    var r = Rig.init();
+    try r.setItChannels(3);
+    try r.setModel(0, .mos8580);
+    try r.setModel(1, .mos6581); // 3 PCM + 6 SID = 9 columns
+    const lay = splitLayout(&r, true, 0, 0, r.colCount(), 9);
+    try t.expectEqual(@as(usize, 3), lay.left);
+    try t.expectEqual(@as(usize, 6), lay.n_pinned); // ALL of it, not 4
+    try t.expectEqual(@as(usize, 9), lay.total());
+    try t.expect(!lay.pinHasMore());
+
+    // ... but a WIDE song still only gets its half back
+    try r.setItChannels(40);
+    const wide = splitLayout(&r, true, 0, 0, r.colCount(), 9);
+    try t.expectEqual(@as(usize, 4), wide.n_pinned);
+    try t.expectEqual(@as(usize, 5), wide.left);
+}
+
+// When the block IS wider than the pin, the pin scrolls inside itself —
+// otherwise the cursor walks off its right edge and vanishes, which is
+// exactly what m64 hit on a four-chip rig.
+test "split: the pinned side scrolls, and clamps at both ends" {
+    var r = Rig.init();
+    try r.setItChannels(40);
+    for (0..MAX_SIDS) |c| try r.setModel(c, .mos8580); // 12 SID columns
+    const n_cols = r.colCount();
+
+    const a = splitLayout(&r, true, 0, 0, n_cols, 10);
+    try t.expectEqual(@as(usize, 5), a.n_pinned);
+    try t.expectEqual(@as(usize, 12), a.pin_total);
+    try t.expect(a.pinHasMore());
+    try t.expectEqual(@as(usize, 40), a.colAt(a.pin_at)); // first SD column
+
+    // scrolled by 4: the pin shows block columns 4..8
+    const b = splitLayout(&r, true, 0, 4, n_cols, 10);
+    try t.expectEqual(@as(usize, 44), b.colAt(b.pin_at));
+    try t.expectEqual(@as(usize, 48), b.colAt(b.pin_at + 4));
+
+    // and it can never scroll past the end of the block
+    const c = splitLayout(&r, true, 0, 99, n_cols, 10);
+    try t.expectEqual(@as(usize, 7), c.pin_scroll); // 12 - 5
+    try t.expectEqual(@as(usize, 51), c.colAt(c.pin_at + 4)); // the last one
+    try t.expect(!c.pinHasMore());
 }
 
 test "model names round-trip the .zon spelling" {

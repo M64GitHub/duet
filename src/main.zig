@@ -56,6 +56,19 @@ comptime {
         @intFromEnum(sid_eng.Model.mos8580));
 }
 
+/// THE DUET TEMPLATE'S RIG: four PCM columns and one chip AT ITS FIXED
+/// HOME. Deliberately not free-form any more (session 17) — a new song
+/// should never be born in the legacy mid-grid layout, because that is
+/// the one thing that blocks widening the IT side (a voice sitting at
+/// channel 5 collides with PCM column 5). Old projects still arrive
+/// free-form and migrate on demand; new ones never have to.
+fn templateRig(model: sid_eng.Model) sidrig.Rig {
+    var r = sidrig.Rig.init(); // chans are already the fixed home
+    r.it_channels = 4;
+    r.chips[0].model = @enumFromInt(@intFromEnum(model));
+    return r;
+}
+
 /// The legacy single-chip rig: `--sid-channels 4,5,6` and every
 /// pre-session-17 project file. Chip 0 is bound free-form wherever the
 /// flag pointed it; chips 1-3 stay parked. `it_channels` is what the
@@ -739,7 +752,8 @@ pub fn main() !void {
             if (module == null and sw_module == null and proj == null) {
                 module = try itf.Module.createEmpty(allocator, "untitled");
                 if (sid_chan_count == 0) {
-                    sid_channels = .{ 4, 5, 6 };
+                    cli_rig = templateRig(sid_model orelse .mos8580);
+                    for (sidrig.homeChans(0), 0..) |ch, v| sid_channels[v] = ch;
                     sid_chan_count = 3;
                 }
                 if (wavs_pending) importWavs(allocator, module.?, wav_files.items) catch |err| {
@@ -757,7 +771,8 @@ pub fn main() !void {
             var ibuf: [std.fs.max_path_bytes]u8 = undefined;
             const it_path = try std.fmt.bufPrint(&ibuf, "{s}.it", .{zon_path[0 .. zon_path.len - 4]});
             const author = if (proj) |*p| p.author else "";
-            saveProjectFiles(allocator, m, author, swi_pool.paths, legacyRig(sid_channels, sid_chan_count, sid_model orelse .mos8580, m.usedChannels()), zon_path, it_path) catch |err| {
+            saveProjectFiles(allocator, m, author, swi_pool.paths, cli_rig orelse
+                legacyRig(sid_channels, sid_chan_count, sid_model orelse .mos8580, m.usedChannels()), zon_path, it_path) catch |err| {
                 std.debug.print("save-project failed: {}\n", .{err});
                 std.process.exit(1);
             };
@@ -771,7 +786,8 @@ pub fn main() !void {
             if (module == null and proj == null and sw_module == null) {
                 module = try itf.Module.createEmpty(allocator, "untitled");
                 if (sid_chan_count == 0) {
-                    sid_channels = .{ 4, 5, 6 };
+                    cli_rig = templateRig(sid_model orelse .mos8580);
+                    for (sidrig.homeChans(0), 0..) |ch, v| sid_channels[v] = ch;
                     sid_chan_count = 3;
                 }
             }
@@ -878,7 +894,7 @@ pub fn main() !void {
             if (sess.module == null and sess.sw_module == null and sess.proj == null) {
                 sess.module = try itf.Module.createEmpty(allocator, "untitled");
                 if (sess.sid_chan_count == 0) {
-                    sess.setRig(legacyRig(.{ 4, 5, 6 }, 3, sess.sid_model, 4));
+                    sess.setRig(templateRig(sess.sid_model));
                     sess.template_rig = true;
                 }
                 if (wavs_pending) {
@@ -1643,9 +1659,11 @@ fn runDumpScreen(
     }
     var chans = sid_channels;
     var chan_count = sid_chan_count;
+    var tmpl_rig: ?sidrig.Rig = rig_in;
     if (template != null and chan_count == 0) {
-        chans = .{ 4, 5, 6 };
+        for (sidrig.homeChans(0), 0..) |ch, v| chans[v] = ch;
         chan_count = 3;
+        if (tmpl_rig == null) tmpl_rig = templateRig(sid_model);
     }
 
     var st = hud.State{
@@ -1668,7 +1686,7 @@ fn runDumpScreen(
     else
         &projview.FORM_WIDGETS;
     st.sid_model_name = modelName(sid_model);
-    st.rig = rig_in orelse
+    st.rig = tmpl_rig orelse
         legacyRig(chans, chan_count, sid_model, if (mod) |m| m.usedChannels() else 4);
     for (st.rig.chips, 0..) |c, ci| st.sid_voice_chan[ci] = c.chans;
     buildKeyHint(&st, km);
@@ -4531,11 +4549,57 @@ fn multiChipExport(r: ?sidrig.Rig) ?usize {
     return if (n > 1) n else null;
 }
 
+/// Move a chip's voices to their FIXED HOME, carrying their pattern
+/// cells. The only place channel data ever relocates, and it exists for
+/// exactly one reason: a free-form binding (`--sid-channels`, or any
+/// project written before session 17) sits in the MIDDLE of the grid, so
+/// widening the IT side runs straight into it. Refusing forever would
+/// freeze every pre-rig duet at whatever column count it was saved with.
+///
+/// Nothing is destroyed — the columns keep their bytes, they just change
+/// address, and the grid draws them in the same place either way (the
+/// SD block is always right of the PCM columns). Callers own the
+/// device-stopped window. Returns cells moved, or null if the home is
+/// occupied (impossible for a free-form rig, checked anyway).
+fn migrateChipHome(m: *itf.Module, r: *sidrig.Rig, chip: usize) ?usize {
+    const home = sidrig.homeChans(chip);
+    const from = r.chips[chip].chans;
+    if (std.mem.eql(u8, &from, &home)) return 0;
+    for (m.patterns) |*pat| {
+        for (home) |ch| {
+            var row: usize = 0;
+            while (row < pat.rows) : (row += 1) {
+                if (!pat.at(row, ch).isEmpty()) return null;
+            }
+        }
+    }
+    var moved: usize = 0;
+    for (m.patterns) |*pat| {
+        for (from, home) |src, dst| {
+            if (src >= itf.MAX_CHANNELS) continue;
+            var row: usize = 0;
+            while (row < pat.rows) : (row += 1) {
+                const cell = pat.at(row, src);
+                if (cell.isEmpty()) continue;
+                pat.cells[row * itf.MAX_CHANNELS + dst] = cell;
+                pat.cells[row * itf.MAX_CHANNELS + src] = .{};
+                moved += 1;
+            }
+        }
+    }
+    r.chips[chip].chans = home;
+    return moved;
+}
+
 /// IT COLS: how many PCM columns the grid shows and the player feeds.
 /// Nothing is allocated or freed — the module is 64 wide either way — so
 /// lowering this PARKS columns and raising it hands them back with their
-/// bytes intact. It refuses only where the SD block's fixed home starts,
-/// and says so rather than silently clamping.
+/// bytes intact.
+///
+/// Raising it over a FREE-FORM chip is the one case that needs work
+/// rather than a refusal: the chip moves to its fixed home first,
+/// carrying its cells. m64 hit this immediately — every project that
+/// exists today is free-form, so IT COLS looked frozen everywhere.
 fn setItCols(
     allocator: std.mem.Allocator,
     sess: *Session,
@@ -4548,15 +4612,56 @@ fn setItCols(
 ) void {
     var new = sess.rig;
     const before = new.it_channels;
-    var buf: [112]u8 = undefined;
-    new.setItChannels(want) catch {
-        st.setStatus(std.fmt.bufPrint(&buf, "IT COLS 1-{d} while a chip is live " ++
-            "(the SD block's home is 53-64)", .{new.itCap()}) catch "refused");
-        return;
-    };
-    if (new.it_channels == before) return;
+    var buf: [128]u8 = undefined;
+    var moved: usize = 0;
+    var homed: usize = 0;
+
+    if (new.setItChannels(want)) |_| {} else |err| switch (err) {
+        error.ItChannelsZero => {
+            st.setStatus("IT COLS: a song needs at least one PCM column");
+            return;
+        },
+        error.ItChannelsOverCap => {
+            st.setStatus(std.fmt.bufPrint(&buf, "IT COLS 1-{d} while a chip is " ++
+                "live - the SD block's home is CH53-CH64", .{new.itCap()}) catch "refused");
+            return;
+        },
+        // free-form voices in the way: move them home and try again
+        error.ChannelCollision => {
+            const m = sess.module orelse return;
+            if (audio_ok.*) audio.stop(); // the cells are about to move
+            for (new.chips, 0..) |c, ci| {
+                if (c.model == null) continue;
+                var hit = false;
+                for (c.chans) |ch| {
+                    if (ch < want and ch < itf.MAX_CHANNELS) hit = true;
+                }
+                if (!hit) continue;
+                if (migrateChipHome(m, &new, ci)) |n| {
+                    moved += n;
+                    homed += 1;
+                } else {
+                    st.setStatus("IT COLS: cannot move SID columns home - " ++
+                        "CH53-CH64 already hold pattern data");
+                    return;
+                }
+            }
+            new.setItChannels(want) catch {
+                st.setStatus(std.fmt.bufPrint(&buf, "IT COLS refused: 1-{d} " ++
+                    "with a chip live", .{new.itCap()}) catch "refused");
+                return;
+            };
+        },
+        else => return,
+    }
+    if (new.it_channels == before and homed == 0) return;
     applyRig(allocator, sess, st, engine, rig, sid_ok, audio_ok, new);
-    if (new.it_channels < before) {
+    if (homed > 0) {
+        st.setStatus(std.fmt.bufPrint(&buf, "IT COLS {d} - {d} SID chip{s} moved to " ++
+            "CH53+ ({d} cells), same place on screen", .{
+            new.it_channels, homed, @as([]const u8, if (homed == 1) "" else "s"), moved,
+        }) catch "moved home");
+    } else if (new.it_channels < before) {
         st.setStatus(std.fmt.bufPrint(&buf, "IT COLS {d} - CH{d:0>2}-CH{d:0>2} parked, " ++
             "not deleted (raise it to get them back)", .{
             new.it_channels, new.it_channels + 1, before,
@@ -4809,7 +4914,7 @@ fn newProject(
     teardownGraph(allocator, sess, engine, rig, sid_ok);
     sess.deinitContent(allocator);
     sess.module = itf.Module.createEmpty(allocator, "untitled") catch null;
-    sess.setRig(legacyRig(.{ 4, 5, 6 }, 3, sess.sid_model, 4));
+    sess.setRig(templateRig(sess.sid_model));
     sess.template_rig = true;
     sess.dirty = false;
     sess.swm_dirty = false;
