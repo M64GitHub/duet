@@ -18,6 +18,7 @@ const hud = @import("hud.zig");
 const widgets = @import("widgets.zig");
 const itf = @import("../it/format.zig");
 const swinst = @import("../sid/swinst.zig");
+const swexport = @import("../sid/swexport.zig");
 const swiedit = @import("swiedit.zig");
 const smpedit = @import("smpedit.zig");
 const TextCanvas = @import("canvas.zig").TextCanvas;
@@ -44,8 +45,20 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     const total = st.insCount();
     const it_ins = st.itInsCount();
     const it_smp = st.itSmpCount();
-    const label = std.fmt.bufPrint(&buf, "INSTRUMENTS {d}", .{total}) catch "INSTRUMENTS";
-    c.putStr(1, 3, label, theme.chan_hdr, theme.bg);
+    // The SID half of the rack has a CEILING that is not its own: the
+    // chip count picks the export format, and each extra chip costs the
+    // C64 memory, so the pool's cap drops 36/29/26/22. Name it on the
+    // title while it is being approached, and say it in the rack's own
+    // colour once it is over — the load receipt says the same thing, and
+    // this is the line that keeps saying it.
+    const chips = @max(st.rig.activeCount(), 1);
+    const cap = swexport.instCap(chips);
+    const over = st.sid_pool.len > cap;
+    const label = if (over)
+        std.fmt.bufPrint(&buf, "INSTRUMENTS {d} >{d}", .{ total, cap }) catch "INSTRUMENTS"
+    else
+        std.fmt.bufPrint(&buf, "INSTRUMENTS {d}", .{total}) catch "INSTRUMENTS";
+    c.putStr(1, 3, label, if (over) theme.accent_pink else theme.chan_hdr, theme.bg);
     c.putRepeat(1, LIST_TOP - 1, 0, ' ', theme.text, theme.bg);
 
     const vis = listHeight(h);
@@ -81,7 +94,12 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
             const si = idx - it_ins - it_smp;
             const inst = &st.sid_pool[si];
             const tag = std.fmt.bufPrint(&buf, "S{d:0>2}", .{si + 1}) catch "S??";
-            c.putStr(1, y, tag, if (selected) fg else theme.sid_hdr, bg);
+            // past the export cap: the slot exists and plays, it just
+            // cannot leave. Pink is the rack's "this one is different"
+            // colour, and it names WHICH instruments are the problem —
+            // a count alone would not.
+            const tag_fg = if (selected) fg else if (si >= cap) theme.accent_pink else theme.sid_hdr;
+            c.putStr(1, y, tag, tag_fg, bg);
             const nm = inst.nameTrim();
             c.putStr(5, y, nm[0..@min(nm.len, LIST_W - 6)], fg, bg);
         } else {
@@ -129,6 +147,18 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         c.putStr(DETAIL_X, 8, "NEW   SID-Wizard's blank instrument, ready to shape", theme.text, theme.bg);
         c.putStr(DETAIL_X, 10, "LEFT/RIGHT pick, ENTER fires", theme.text_dim, theme.bg);
         c.putStr(DETAIL_X, 11, "(^D copies and BKSP deletes the instrument the cursor is ON)", theme.text_dim, theme.bg);
+        // the SID pool's ceiling, on the card you are standing on when
+        // you add one (HANDOFF-NEW 4.2 — it used to bite only at export)
+        var cb: [96]u8 = undefined;
+        const cap_line = if (over)
+            std.fmt.bufPrint(&cb, "SID pool {d} of {d}: a {d}SID SID-Wizard selects {d} - EXPORT WILL REFUSE", .{
+                st.sid_pool.len, cap, chips, cap,
+            }) catch ""
+        else
+            std.fmt.bufPrint(&cb, "SID pool {d} of {d} ({d} chip{s}; a second chip costs seven slots)", .{
+                st.sid_pool.len, cap, chips, if (chips == 1) "" else "s",
+            }) catch "";
+        c.putStr(DETAIL_X, 13, cap_line, if (over) theme.accent_pink else theme.text_dim, theme.bg);
     } else if (st.ins_sel < it_ins) {
         drawItDetail(c, st, st.ins_sel);
     } else if (st.ins_sel < it_ins + it_smp) {

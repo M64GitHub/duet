@@ -91,6 +91,15 @@ def main():
                0x0D: 'SR2', 0x0E: 'FRQLO3', 0x0F: 'FRQHI3', 0x10: 'PWLO3',
                0x11: 'PWHI3', 0x12: 'CTRL3', 0x13: 'AD3', 0x14: 'SR3',
                0x15: 'FCLO', 0x16: 'FCHI', 0x17: 'RESFLT', 0x18: 'VOLBAND'}
+
+    def rname(reg):
+        """Register byte -> name. A multi-SID trace carries the CHIP in
+        bits 5-6 (both sides pack it the same way), so name the register
+        from the low 5 bits and prefix the chip when it is not the
+        first: 2:CTRL3, 4:FCHI."""
+        base = regname.get(reg & 0x1F, hex(reg & 0x1F))
+        chip = (reg >> 5) & 3
+        return base if chip == 0 else f'{chip + 1}:{base}'
     shown = 0
     per_reg = {}
     for f in range(ncalls):
@@ -101,12 +110,12 @@ def main():
                 per_reg[reg] = per_reg.get(reg, 0) + 1
                 if shown < 40:
                     print(f"call {f:5d} ({f / (fspeed * 50.0):6.2f}s)  "
-                          f"{regname.get(reg, hex(reg)):8s} "
+                          f"{rname(reg):10s} "
                           f"ours {a[reg]:02X}  ref {b[reg]:02X}")
                     shown += 1
     print("mismatches per reg over", ncalls, "calls:")
     for reg in sorted(per_reg):
-        print(f"  {regname.get(reg, hex(reg)):8s} {per_reg[reg]}")
+        print(f"  {rname(reg):10s} {per_reg[reg]}")
 
 
 if __name__ == '__main__':

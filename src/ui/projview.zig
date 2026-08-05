@@ -35,6 +35,14 @@ pub const Wid = enum(u8) {
     it_chans,
     /// THE H-HOP: channels per Ctrl+Left/Right in the pattern editor.
     chan_hop,
+    /// MOVE THE RIG HOME. A free-form binding (--sid-channels, or any
+    /// project written before session 17) sits in the MIDDLE of the
+    /// grid; the fixed home is CH53-CH64. Raising IT COLS over a
+    /// free-form chip already migrates it, but only as a SIDE EFFECT of
+    /// wanting more PCM columns — this is the same move asked for on
+    /// purpose. HIDDEN when every live chip is already home, so the
+    /// button's presence IS the diagnosis (HANDOFF-NEW 4.2).
+    home_rig,
     // one MODEL switch + one PAN switch per chip, in rig order
     chip0,
     chip1,
@@ -77,11 +85,23 @@ pub fn hiddenMask(st: *const hud.State) u32 {
     // over the LIVE table, so the bits line up with whichever form is
     // installed (the buttons-only SWM one owns no chip rows and gets 0)
     for (st.proj_form.widgets, 0..) |w, i| {
+        if (w.id == @intFromEnum(Wid.home_rig) and !rigIsAway(&st.rig))
+            m |= @as(u32, 1) << @intCast(i);
         const ci = widChip(w.id) orelse continue;
         if (widIsPan(w.id) and st.rig.chips[ci].model == null)
             m |= @as(u32, 1) << @intCast(i);
     }
     return m;
+}
+
+/// Is any LIVE chip bound somewhere other than its fixed home? The one
+/// rule behind the HOME RIG button's existence and its receipt.
+pub fn rigIsAway(r: *const sidrig.Rig) bool {
+    for (r.chips, 0..) |c, i| {
+        if (c.model == null) continue;
+        if (!std.mem.eql(u8, &c.chans, &sidrig.homeChans(i))) return true;
+    }
+    return false;
 }
 
 pub const FORM_WIDGETS = [_]widgets.FormWidget{
@@ -96,6 +116,7 @@ pub const FORM_WIDGETS = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.tempo), .kind = .num, .row = 3, .col = 1 },
     .{ .id = @intFromEnum(Wid.it_chans), .kind = .num, .row = 3, .col = 2 },
     .{ .id = @intFromEnum(Wid.chan_hop), .kind = .num, .row = 3, .col = 3 },
+    .{ .id = @intFromEnum(Wid.home_rig), .kind = .button, .row = 3, .col = 4 },
     // THE SIDS TABLE — one row per chip, and the rows exist whether the
     // chip is live or not so the CAP is visible without being hunted for
     .{ .id = @intFromEnum(Wid.chip0), .kind = .button, .row = 4, .col = 0 },
@@ -341,6 +362,10 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     // and how far one Ctrl+Left/Right travels across them
     c.putStr(VAL_X + 40, 9, "H-HOP", theme.chan_hdr, theme.bg);
     numChip(c, VAL_X + 46, 9, st, .chan_hop, st.chan_hop);
+    // ...and, only while there is one to move, the verb that puts a
+    // free-form rig on its home columns
+    if (rigIsAway(&st.rig))
+        widgets.button(c, VAL_X + 53, 9, "MOVE RIG HOME", fw == .home_rig);
 
     // the cockpit's own hint line: the two NUMBERS up there change what
     // the pattern page does, and neither says so from four characters of
@@ -400,6 +425,8 @@ fn fieldHint(st: *const hud.State, buf: []u8) ?[]const u8 {
             "H-HOP: Ctrl+Left/Right jumps {d} channel{s} in the pattern grid  -  saved with the project",
             .{ st.chan_hop, @as([]const u8, if (st.chan_hop == 1) "" else "s") },
         ) catch null,
+        .home_rig => "MOVE RIG HOME: put every SID voice on its fixed home CH53-CH64  -  " ++
+            "cells travel, nothing is lost",
         .speed => "SPEED: ticks per row (the IT clock the SID half rides on too)",
         .tempo => "TEMPO: BPM  -  Axx/Txx in the pattern bend both while it plays",
         else => null,
@@ -425,6 +452,16 @@ fn drawSwmInfo(c: *TextCanvas, st: *const hud.State, buf: []u8, y: usize) void {
         swmod.authorTrim(&sm.header), sm.header.fspeed, sm.patterns.len, sm.instruments.len,
     }) catch return;
     c.putStr(VAL_X, y, s, theme.text, theme.bg);
+    // A MULTI-SID module's chips all land at CENTRE. That is a faithful
+    // sum and not what a real 2SID C64 through two amps sounds like —
+    // the rig has pan, but a module's chips are the FILE's, not the
+    // rig's, so there is nowhere yet to put one. Say it rather than let
+    // it be a silent surprise (HANDOFF-NEW 4.2).
+    if (sm.chips() > 1) {
+        const t = std.fmt.bufPrint(buf, "{d} SIDs, all CENTRED - " ++
+            "per-chip pan is DUET's rig, and a module's chips are the file's", .{sm.chips()}) catch return;
+        c.putStr(VAL_X, y + 1, t, theme.text_dim, theme.bg);
+    }
 }
 
 fn footer(c: *TextCanvas, st: *const hud.State) void {

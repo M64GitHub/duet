@@ -4291,9 +4291,28 @@ fn applyOpen(
             }) catch "IMPORTED"
         else
             "IMPORT FAILED: sample table full (99)");
+    } else if (kind == .swi and poolOverCap(sess)) {
+        // THE CAP IS A LOAD-TIME FACT, not an export-time surprise: a
+        // second chip silently drops SID-Wizard's instrument cap 36->29,
+        // so the 30th .swi in a two-chip rig loads fine and then refuses
+        // to export. Say it where the instrument arrives (HANDOFF-NEW
+        // 4.2); the rack's title carries the same count while it stands.
+        const chips = exportChipCount(sess.rig);
+        st.setStatusImportant(std.fmt.bufPrint(
+            &buf,
+            "OPENED {s} - pool is {d}, over a {d}SID SID-Wizard's cap of {d}: EXPORT WILL REFUSE",
+            .{ base, sess.swi_pool.insts.len, chips, swexport.instCap(chips) },
+        ) catch "OPENED (pool over the export cap)");
     } else {
         st.setStatus(std.fmt.bufPrint(&buf, "OPENED {s}", .{base}) catch "OPENED");
     }
+}
+
+/// Is the SID instrument pool already bigger than what THIS rig could
+/// export? One call, so the rack title, the load receipt and the export
+/// gate cannot drift apart.
+fn poolOverCap(sess: *const Session) bool {
+    return sess.swi_pool.insts.len > swexport.instCap(exportChipCount(sess.rig));
 }
 
 /// The SAVE core: write <stem>.it + <stem>.zon side by side. The
@@ -4863,6 +4882,59 @@ fn setItCols(
     }
 }
 
+/// THE HOME VERB (cockpit button, HANDOFF-NEW 4.2). Same move
+/// `setItCols` makes when a raised column count runs into a free-form
+/// chip — but asked for, instead of arrived at. A v1 project that never
+/// widens its IT side would otherwise stay free-form forever, which is
+/// legal but leaves the file one rule behind the format.
+///
+/// Nothing is destroyed: the cells travel with their columns and the
+/// grid draws the SD block right of the PCM columns either way, so the
+/// screen does not move. It refuses, with the reason, if the home
+/// columns already hold pattern data.
+fn moveRigHome(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    engine: *sid_eng.SidEngine,
+    rig: *swrig.SidRig,
+    sid_ok: bool,
+    audio_ok: *bool,
+) void {
+    var buf: [128]u8 = undefined;
+    if (!projview.rigIsAway(&sess.rig)) {
+        st.setStatus("MOVE RIG HOME: every chip is already on CH53+");
+        return;
+    }
+    const m = sess.module orelse {
+        st.setStatus("MOVE RIG HOME: no song to move cells in");
+        return;
+    };
+    var new = sess.rig;
+    var moved: usize = 0;
+    var homed: usize = 0;
+    if (audio_ok.*) audio.stop(); // the cells are about to move
+    for (new.chips, 0..) |c, ci| {
+        if (c.model == null) continue;
+        if (std.mem.eql(u8, &c.chans, &sidrig.homeChans(ci))) continue;
+        if (migrateChipHome(m, &new, ci)) |n| {
+            moved += n;
+            homed += 1;
+        } else {
+            st.setStatus("MOVE RIG HOME: refused - CH53-CH64 already hold pattern data");
+            if (audio_ok.*) audio.start(SAMPLE_RATE) catch {};
+            return;
+        }
+    }
+    applyRig(allocator, sess, st, engine, rig, sid_ok, audio_ok, new);
+    sess.dirty = true;
+    st.dirty = true;
+    st.setStatus(std.fmt.bufPrint(&buf, "MOVE RIG HOME: {d} chip{s} now on CH53+ " ++
+        "({d} cells travelled), same place on screen", .{
+        homed, @as([]const u8, if (homed == 1) "" else "s"), moved,
+    }) catch "moved home");
+}
+
 /// Apply an edited rig — the cockpit's chip switches and IT-column
 /// count. Which chips are LIVE decides how much has to move: a change
 /// there re-allocates drivers and reSID instances, so it goes through
@@ -5311,6 +5383,7 @@ fn projNav(
                 },
             },
             .open => dlg.openFor(.project, cfg),
+            .home_rig => moveRigHome(allocator, sess, st, engine, rig, sid_ok, audio_ok),
             else => {},
         },
         .edit_begin => |id| switch (@as(projview.Wid, @enumFromInt(id))) {
@@ -6023,6 +6096,12 @@ fn runTerminal(
                             },
                             .split_toggle => {
                                 st.split = !st.split;
+                                // the pin's own scroll is only meaningful
+                                // while the pin exists; leaving it set made
+                                // the block come back mid-scroll for one
+                                // frame, until the next cursor move
+                                // re-clamped it (HANDOFF-NEW 4.2)
+                                st.pin_scroll = 0;
                                 if (st.rig.sdChanCount() == 0) {
                                     st.setStatus("SPLIT: no SID chip to pin " ++
                                         "(add one on the project page)");

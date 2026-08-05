@@ -208,29 +208,42 @@ pub fn barIsSid(st: *const hud.State, i: usize, n_it: usize) bool {
     return i >= n_it or st.isSidChan(i);
 }
 
-pub fn barLabel(st: *const hud.State, i: usize, n_it: usize, out: *[2]u8) void {
+/// A bar's name, in the widest form the bar has room for. `room` is the
+/// bar width in columns.
+///
+/// A SID voice is CHIP:VOICE everywhere else in the app — the pattern
+/// grid, the SWM grid, the cockpit's SIDS table — so it is CHIP:VOICE
+/// here too as soon as three columns exist (HANDOFF-NEW 4.2: the old
+/// two-char form read `21 22 23` for chip 2, which is consistent with
+/// nothing). Under three columns there is no room for the colon and the
+/// short form comes back: chip 1 keeps the familiar S1/S2/S3, chips 2-4
+/// spend the letter's place on their number.
+pub fn barLabel(st: *const hud.State, i: usize, n_it: usize, room: i32, out: *[3]u8) []const u8 {
     if (i >= n_it) {
         out[0] = 'W';
         out[1] = '1' + @as(u8, @intCast(@min(i - n_it, 2)));
-        return;
+        return out[0..2];
     }
     if (st.isSidChan(i)) {
-        // Two characters only, so the chip number takes the letter's
-        // place once there is more than one: chip 1 keeps the familiar
-        // S1/S2/S3, chips 2-4 read 21/22/23, 31/... — the same
-        // chip-then-voice order the pattern grid spells as 1:1.
-        if (st.sidLocOf(i)) |l| {
-            out[0] = if (l.chip == 0) 'S' else '1' + @as(u8, @intCast(l.chip));
-            out[1] = '1' + @as(u8, @intCast(l.voice));
-            return;
+        const l = st.sidLocOf(i) orelse {
+            out[0] = 'S';
+            out[1] = '?';
+            return out[0..2];
+        };
+        if (room >= 3) {
+            out[0] = '1' + @as(u8, @intCast(l.chip));
+            out[1] = ':';
+            out[2] = '1' + @as(u8, @intCast(l.voice));
+            return out[0..3];
         }
-        out[0] = 'S';
-        out[1] = '?';
-        return;
+        out[0] = if (l.chip == 0) 'S' else '1' + @as(u8, @intCast(l.chip));
+        out[1] = '1' + @as(u8, @intCast(l.voice));
+        return out[0..2];
     }
     const n = i + 1;
     out[0] = '0' + @as(u8, @intCast((n / 10) % 10));
     out[1] = '0' + @as(u8, @intCast(n % 10));
+    return out[0..2];
 }
 
 pub const barLayout = vm.barLayout;
@@ -302,11 +315,11 @@ fn drawVuLabels(c: *TextCanvas, st: *const hud.State) void {
     const lay = barLayout(c.w, bc.total, true);
     const ly = c.h - 3;
     for (0..lay.n) |i| {
-        var lb: [2]u8 = undefined;
-        barLabel(st, i, bc.n_it, &lb);
+        var lb: [3]u8 = undefined;
+        const txt = barLabel(st, i, bc.n_it, lay.bw, &lb);
         const bx = lay.x0 + @as(i32, @intCast(i)) * (lay.bw + lay.gap);
-        const cx: usize = @intCast(bx + @divTrunc(@max(lay.bw - 2, 0), 2));
-        c.putStr(cx, ly, &lb, if (barIsSid(st, i, bc.n_it)) theme.sid_hdr else theme.chan_hdr, theme.bg);
+        const cx: usize = @intCast(bx + @divTrunc(@max(lay.bw - @as(i32, @intCast(txt.len)), 0), 2));
+        c.putStr(cx, ly, txt, if (barIsSid(st, i, bc.n_it)) theme.sid_hdr else theme.chan_hdr, theme.bg);
     }
     const mx: usize = @intCast(lay.mx);
     const mw: usize = @intCast(lay.mw);

@@ -31,7 +31,10 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.path.join(ROOT, "zig-out", "bin", "duetracker")
-ROWS, COLS = 40, 140
+# a real kitty-class window by default; PTY_ROWS/PTY_COLS narrow it so
+# layout that only happens when space runs out can be verified too
+ROWS = int(os.environ.get("PTY_ROWS", 40))
+COLS = int(os.environ.get("PTY_COLS", 140))
 
 E = "\x1b"
 KEYS = {
