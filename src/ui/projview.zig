@@ -41,7 +41,7 @@ pub const Wid = enum(u8) {
     /// free-form chip already migrates it, but only as a SIDE EFFECT of
     /// wanting more PCM columns — this is the same move asked for on
     /// purpose. HIDDEN when every live chip is already home, so the
-    /// button's presence IS the diagnosis (HANDOFF-NEW 4.2).
+    /// button's presence IS the diagnosis (HISTORY s20).
     home_rig,
     // one MODEL switch + one PAN switch per chip, in rig order
     chip0,
@@ -456,7 +456,7 @@ fn drawSwmInfo(c: *TextCanvas, st: *const hud.State, buf: []u8, y: usize) void {
     // sum and not what a real 2SID C64 through two amps sounds like —
     // the rig has pan, but a module's chips are the FILE's, not the
     // rig's, so there is nowhere yet to put one. Say it rather than let
-    // it be a silent surprise (HANDOFF-NEW 4.2).
+    // it be a silent surprise (HISTORY s20).
     if (sm.chips() > 1) {
         const t = std.fmt.bufPrint(buf, "{d} SIDs, all CENTRED - " ++
             "per-chip pan is DUET's rig, and a module's chips are the file's", .{sm.chips()}) catch return;

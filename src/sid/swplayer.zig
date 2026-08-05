@@ -304,7 +304,7 @@ pub const SwPlayer = struct {
     /// not cosmetic: MULCNTP runs the WF chain on voices that have never
     /// played a note (see tickMulti), so a player that starts with the
     /// full tick is one FRAME behind the C64 from its first call — which
-    /// is the "oracle init lead" HANDOFF-NEW 4.1 blamed for lenore's 49
+    /// is the "oracle init lead" HISTORY s20 blamed for lenore's 49
     /// points. The reference's own one-call head start is cRSID's, not the
     /// tune's: FrameCycleCnt starts at 0, so its first play call happens
     /// one FrameCycles period in (probe: PC=$1003 first reached at sample

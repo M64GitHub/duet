@@ -4345,8 +4345,8 @@ fn applyOpen(
         // THE CAP IS A LOAD-TIME FACT, not an export-time surprise: a
         // second chip silently drops SID-Wizard's instrument cap 36->29,
         // so the 30th .swi in a two-chip rig loads fine and then refuses
-        // to export. Say it where the instrument arrives (HANDOFF-NEW
-        // 4.2); the rack's title carries the same count while it stands.
+        // to export. Say it where the instrument arrives (HISTORY
+        // s20); the rack's title carries the same count while it stands.
         const chips = exportChipCount(sess.rig);
         st.setStatusImportant(std.fmt.bufPrint(
             &buf,
@@ -4932,7 +4932,7 @@ fn setItCols(
     }
 }
 
-/// THE HOME VERB (cockpit button, HANDOFF-NEW 4.2). Same move
+/// THE HOME VERB (cockpit button, HISTORY s20). Same move
 /// `setItCols` makes when a raised column count runs into a free-form
 /// chip — but asked for, instead of arrived at. A v1 project that never
 /// widens its IT side would otherwise stay free-form forever, which is
@@ -6150,7 +6150,7 @@ fn runTerminal(
                                 // while the pin exists; leaving it set made
                                 // the block come back mid-scroll for one
                                 // frame, until the next cursor move
-                                // re-clamped it (HANDOFF-NEW 4.2)
+                                // re-clamped it (HISTORY s20)
                                 st.pin_scroll = 0;
                                 if (st.rig.sdChanCount() == 0) {
                                     st.setStatus("SPLIT: no SID chip to pin " ++

@@ -148,7 +148,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         c.putStr(DETAIL_X, 10, "LEFT/RIGHT pick, ENTER fires", theme.text_dim, theme.bg);
         c.putStr(DETAIL_X, 11, "(^D copies and BKSP deletes the instrument the cursor is ON)", theme.text_dim, theme.bg);
         // the SID pool's ceiling, on the card you are standing on when
-        // you add one (HANDOFF-NEW 4.2 — it used to bite only at export)
+        // you add one (HISTORY s20 — it used to bite only at export)
         var cb: [96]u8 = undefined;
         const cap_line = if (over)
             std.fmt.bufPrint(&cb, "SID pool {d} of {d}: a {d}SID SID-Wizard selects {d} - EXPORT WILL REFUSE", .{

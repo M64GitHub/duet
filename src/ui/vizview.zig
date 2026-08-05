@@ -213,7 +213,7 @@ pub fn barIsSid(st: *const hud.State, i: usize, n_it: usize) bool {
 ///
 /// A SID voice is CHIP:VOICE everywhere else in the app — the pattern
 /// grid, the SWM grid, the cockpit's SIDS table — so it is CHIP:VOICE
-/// here too as soon as three columns exist (HANDOFF-NEW 4.2: the old
+/// here too as soon as three columns exist (HISTORY s20: the old
 /// two-char form read `21 22 23` for chip 2, which is consistent with
 /// nothing). Under three columns there is no room for the colon and the
 /// short form comes back: chip 1 keeps the familiar S1/S2/S3, chips 2-4

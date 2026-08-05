@@ -20,7 +20,7 @@
 //! and a pulse row's third column is whatever byte the table walk landed
 //! on. ramos.swt reads index $FF on a voice holding PKBDTRK $FF with
 //! DPITCH 0 — 45 bytes past FREQTBL, not 32 — and the 146-point residue
-//! HANDOFF-NEW 4.1(b) read as "a PW sweep two calls out of phase" was
+//! HISTORY s20's reading of ramos read as "a PW sweep two calls out of phase" was
 //! entirely this: the sweep is in perfect phase (probe-verified against
 //! the export's own PWEEPCNT), the byte under it was zero instead of code.
 //!
