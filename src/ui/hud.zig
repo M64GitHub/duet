@@ -167,7 +167,7 @@ pub const State = struct {
     n_patterns: usize = 1, // fresh empty song
     n_rows: usize = 64,
     used_chans: usize = 8,
-    chan_scroll: usize = 0, // first visible channel
+    chan_scroll: usize = 0, // first visible COLUMN (see State.colChan)
     cursor_row: usize = 0,
     cursor_chan: usize = 0,
     // the editor (1f): the cursor's FIELD within the channel (index
@@ -252,6 +252,10 @@ pub const State = struct {
     // M8 co-playback: which grid the pattern page shows ('v' cycles;
     // only meaningful when both songs are loaded)
     grid: Grid = .it,
+    /// SPLIT (F4): pin the SD block to the right edge and scroll the IT
+    /// columns underneath it. Orthogonal to `grid` on purpose — see the
+    /// layout() comment.
+    split: bool = false,
     // M7 hybrid: bit per pattern channel bound to a SID voice
     sid_mask: u64 = 0,
     // visualizer screen: active mode + bar style + SID voice -> pattern
@@ -373,10 +377,41 @@ pub const State = struct {
     pub fn polyOn(self: *const State) bool {
         return self.grid == .poly and self.module != null and self.swm != null;
     }
-    /// How many of the visible channels are IT channels (unity grid:
-    /// the SW tracks are appended after these).
+    /// How many of the visible columns belong to the IT module (unity
+    /// grid: the SW tracks are appended after these).
     pub fn unityItChans(self: *const State) usize {
-        return if (self.module) |m| m.usedChannels() else 0;
+        return if (self.module != null) self.rig.colCount() else 0;
+    }
+
+    /// THE COLUMN MAP (session 17). Everything on the pattern page walks
+    /// view COLUMNS; this is the one place a column becomes a pattern
+    /// channel. They stopped being the same number when the SD block got
+    /// its fixed home at 52..63 while still DRAWING right after the live
+    /// IT columns — column 5 of a four-PCM duet is channel 53.
+    ///
+    /// null = the column is not an IT channel at all: an appended SW
+    /// track on the unity/poly grids, or any column of the pure SWM grid.
+    pub fn colChan(self: *const State, col: usize) ?usize {
+        if (self.swmView() != null) return null;
+        if (self.module == null) return null;
+        if (self.unityOn() and col >= self.unityItChans()) return null;
+        return @as(?usize, self.rig.colChan(col) orelse return null);
+    }
+
+    /// Which SW track a column is, or null when it is an IT channel.
+    pub fn colSwTrack(self: *const State, col: usize) ?usize {
+        if (self.swmView() != null) return col;
+        if (self.unityOn() and col >= self.unityItChans())
+            return col - self.unityItChans();
+        return null;
+    }
+
+    /// The view column the edit cursor sits in (the cursor itself stores
+    /// a CHANNEL, so cell edits never have to think about the map).
+    pub fn cursorCol(self: *const State) usize {
+        if (self.swmView() != null or self.module == null) return self.cursor_chan;
+        return self.rig.colOf(@intCast(@min(self.cursor_chan, 63))) orelse
+            self.cursor_chan;
     }
     pub fn itInsCount(self: *const State) usize {
         return if (self.module) |m| m.instruments.len else 0;
@@ -448,6 +483,24 @@ pub const State = struct {
         return m;
     }
 
+    /// The same mask in COLUMN space — what the field walker needs.
+    /// The walker steps a contiguous index, so it has to walk columns:
+    /// with the SD block at its fixed home, walking channels would make
+    /// the cursor cross forty-odd parked columns to reach the chip.
+    pub fn colFieldMask(self: *const State) u64 {
+        if (self.swmView() != null) return 0b111;
+        var m: u64 = 0;
+        const n = @min(self.used_chans, @as(usize, 64));
+        for (0..n) |col| {
+            const sd = if (self.colChan(col)) |ch|
+                self.isSidChan(ch)
+            else
+                true; // an appended SW track wears the same 4-field face
+            if (sd) m |= @as(u64, 1) << @intCast(col);
+        }
+        return m;
+    }
+
     /// Feed the per-KIND last-selection memory from the current rack
     /// selection (called each frame and after session loads — the
     /// editor's note entry stamps these, never raw ins_sel, so a SID
@@ -510,6 +563,17 @@ pub fn visibleChans(st: *const State, cols: usize) usize {
     const cap = channelsThatFit(cols);
     if (st.chan_scroll >= st.used_chans) return 1;
     return @min(cap, st.used_chans - st.chan_scroll);
+}
+
+/// SPLIT (F4) — see the block comment in sid/rig.zig, which owns the
+/// arithmetic so it can be unit-tested away from movy. This is the
+/// adapter: only an IT grid with live chips has a block worth pinning.
+pub const Layout = sidrig.Layout;
+
+pub fn layout(st: *const State, cols: usize) Layout {
+    const cap = channelsThatFit(cols);
+    const on = st.split and st.module != null and st.swmView() == null;
+    return sidrig.splitLayout(&st.rig, on, st.chan_scroll, st.used_chans, cap);
 }
 
 pub fn patternHeight(rows: usize) usize {
@@ -685,31 +749,53 @@ pub fn drawText(c: *TextCanvas, st: *const State) void {
 
     // channel header (with scroll indicators); unity grid appends the
     // three SW tracks after the IT channels
-    const vis = visibleChans(st, w);
+    const lay = layout(st, w);
+    const vis = lay.total();
     const unity_it = if (st.unityOn()) st.unityItChans() else st.used_chans;
     if (st.chan_scroll > 0) c.put(2, PATTERN_TOP, '<', theme.accent_hot, theme.bg);
     var col: usize = 0;
+    var lbuf: [4]u8 = undefined;
     while (col < vis) : (col += 1) {
-        const chan = st.chan_scroll + col;
-        const sw_track = chan >= unity_it;
-        const sid = !sw_track and st.isSidChan(chan);
+        const view_col = lay.colAt(col);
+        const chan_opt = st.colChan(view_col);
+        const sw_track = chan_opt == null and st.module != null and st.swmView() == null;
+        const chan = chan_opt orelse view_col;
+        const sid = chan_opt != null and st.isSidChan(chan);
+        // SID columns wear their CHIP and VOICE ("2:1"), not their
+        // channel number: with the fixed home the number is an
+        // implementation detail, and with up to four chips the chip is
+        // what you actually need to read off the header.
         const label = if (sw_track)
-            std.fmt.bufPrint(&buf, "SW{d:0>2}", .{chan - unity_it + 1}) catch "????"
+            std.fmt.bufPrint(&buf, "SW{d:0>2}", .{view_col - unity_it + 1}) catch "????"
+        else if (chan_opt) |ch|
+            st.rig.label(@intCast(ch), &lbuf)
         else
-            std.fmt.bufPrint(&buf, "{s}{d:0>2}", .{
-                @as([]const u8, if (sid) "SD" else "CH"), chan + 1,
-            }) catch "????";
-        const color = if (chan == st.cursor_chan)
+            std.fmt.bufPrint(&buf, "SW{d:0>2}", .{view_col + 1}) catch "????";
+        const color = if (chan_opt != null and chan == st.cursor_chan)
             theme.accent_hot
-        else if (sid or sw_track)
+        else if (chan_opt == null and view_col == st.cursor_chan)
+            theme.accent_hot
+        else if (sid or sw_track or chan_opt == null)
             theme.sid_hdr
         else
             theme.chan_hdr;
         c.putStr(4 + col * CHAN_W, PATTERN_TOP, label, color, theme.bg);
         c.putRepeat(4 + col * CHAN_W + 5, PATTERN_TOP, CHAN_W - 6, '·', theme.dots, theme.bg);
+        // the pin's seam: a rule down the header so the block reads as
+        // pinned rather than as the next columns of the song
+        if (lay.isSeam(col) and col > 0)
+            c.put(4 + col * CHAN_W - 1, PATTERN_TOP, '│', theme.sep, theme.bg);
     }
-    if (st.chan_scroll + vis < st.used_chans) {
-        const xr = @min(4 + vis * CHAN_W, w - 1);
+    // '>' only when the SCROLLING side has more to reach; the pinned
+    // block is never "off to the right", it is already here. With a pin
+    // it takes the SEAM's cell rather than a column of its own — the
+    // rule and the "there is more song this way" mark are the same
+    // statement about the same boundary.
+    if (st.chan_scroll + lay.left < lay.scroll_end) {
+        const xr = @min(
+            4 + lay.left * CHAN_W - @as(usize, if (lay.n_pinned > 0) 1 else 0),
+            w - 1,
+        );
         c.put(xr, PATTERN_TOP, '>', theme.accent_hot, theme.bg);
     }
 
@@ -720,7 +806,7 @@ pub fn drawText(c: *TextCanvas, st: *const State) void {
     while (i < visible) : (i += 1) {
         const row = first + i;
         if (row >= st.n_rows) break;
-        drawPatternRow(c, st, ROWS_TOP + i, row, vis);
+        drawPatternRow(c, st, ROWS_TOP + i, row, lay);
     }
 
     // footer: key hint left; right side outward-in — the pink JAM flag
@@ -797,7 +883,8 @@ pub fn drawText(c: *TextCanvas, st: *const State) void {
     }
 }
 
-fn drawPatternRow(c: *TextCanvas, st: *const State, y: usize, row: usize, vis: usize) void {
+fn drawPatternRow(c: *TextCanvas, st: *const State, y: usize, row: usize, lay: Layout) void {
+    const vis = lay.total();
     var buf: [4]u8 = undefined;
     // POLY maps the IT clock line to its bright lap; other views: play_row
     const on_playhead = st.playing and st.play_pattern == st.pattern_idx and
@@ -825,8 +912,27 @@ fn drawPatternRow(c: *TextCanvas, st: *const State, y: usize, row: usize, vis: u
 
     var col: usize = 0;
     while (col < vis) : (col += 1) {
-        drawCell(c, st, 4 + col * CHAN_W, y, row, st.chan_scroll + col, on_playhead);
+        drawCell(c, st, 4 + col * CHAN_W, y, row, lay.colAt(col), on_playhead);
+        if (lay.isSeam(col) and col > 0)
+            c.put(4 + col * CHAN_W - 1, y, '│', theme.sep, theme.bg);
     }
+}
+
+/// Cursor-follow for the HORIZONTAL scroll: the cursor stores a channel,
+/// the scroll counts columns, so the seam between them lives here.
+pub fn clampChanScroll(st: *State, cols: usize) void {
+    const lay = layout(st, cols);
+    const cur = st.cursorCol();
+    // cursor inside the PINNED block: nothing scrolls. That is what
+    // makes crossing the seam free — the SD columns are always already
+    // on screen, however far the song side has run off to the left.
+    if (lay.n_pinned > 0 and cur >= lay.pin_first and
+        cur < lay.pin_first + lay.n_pinned) return;
+    const room = @max(@as(usize, 1), channelsThatFit(cols) - lay.n_pinned);
+    const end = lay.scroll_end;
+    if (cur < st.chan_scroll) st.chan_scroll = cur;
+    if (cur >= st.chan_scroll + room) st.chan_scroll = cur + 1 - room;
+    if (st.chan_scroll + room > end) st.chan_scroll = end -| room;
 }
 
 /// Background for a cell's row context: playhead > cursor-row bar >
@@ -920,10 +1026,10 @@ fn swPlayheadRow(st: *const State, track: usize) usize {
 /// per-track rows (unity may drift from the IT clock), everything else
 /// rides the IT playhead — in POLY, mapped to the bright lap. The host
 /// samples this when it lights a flash (see chan_flash_row).
-pub fn liveFlashRow(st: *const State, chan: usize) usize {
-    if (st.swmView() != null) return st.swm_rows[@min(chan, 2)];
+pub fn liveFlashRow(st: *const State, col: usize) usize {
+    if (st.swmView() != null) return st.swm_rows[@min(col, 2)];
     const unity_it = if (st.unityOn()) st.unityItChans() else st.used_chans;
-    if (chan >= unity_it) return swPlayheadRow(st, chan - unity_it);
+    if (col >= unity_it) return swPlayheadRow(st, col - unity_it);
     return itPlayheadRow(st);
 }
 
@@ -938,10 +1044,11 @@ fn flashRow(st: *const State, chan: usize) usize {
 }
 
 /// Amber (SID/SW voices) vs ice (PCM) — same split as the pixel flashes.
-fn flashIsSid(st: *const State, chan: usize) bool {
+fn flashIsSid(st: *const State, col: usize) bool {
     if (st.swmView() != null) return true;
     const unity_it = if (st.unityOn()) st.unityItChans() else st.used_chans;
-    return chan >= unity_it or st.isSidChan(chan);
+    if (col >= unity_it) return true;
+    return if (st.colChan(col)) |ch| st.isSidChan(ch) else false;
 }
 
 /// Text ink for a row-context background — serves all four ink modes.
@@ -1052,18 +1159,24 @@ fn drawCell(
     x: usize,
     y: usize,
     row: usize,
-    chan: usize,
+    col: usize,
     on_playhead: bool,
 ) void {
-    const cur = row == st.cursor_row and chan == st.cursor_chan;
+    // `col` is the VIEW column — what the flash arrays and the SW-track
+    // split are indexed by. `chan` is the pattern channel it draws, which
+    // stopped being the same number when the SD block moved to its fixed
+    // home. Cell reads and the SID test use chan; layout uses col.
+    const chan = st.colChan(col) orelse col;
+    const cur = row == st.cursor_row and
+        (if (st.colChan(col)) |ch| ch == st.cursor_chan else col == st.cursor_chan);
     const bg_cur = if (st.blink_on) theme.cursor_bg else theme.cursor_bg_blink;
 
-    // unity grid: channels past the IT block are the three SW tracks,
+    // unity grid: columns past the IT block are the three SW tracks,
     // each highlighting its OWN transport row — while the songs run in
     // row-lockstep these merge with the IT playhead into one line, and
     // a free-tempo SWM (funktempo, track tempos) drifts honestly
-    if (st.unityOn() and chan >= st.unityItChans()) {
-        const track = chan - st.unityItChans();
+    if (st.unityOn() and col >= st.unityItChans()) {
+        const track = col - st.unityItChans();
         // POLY: this track's cells wrap at its own pattern length; its
         // playhead brightens the lap nearest the anchor, other laps of
         // the same transport row echo dimly, and each lap start gets
@@ -1087,10 +1200,10 @@ fn drawCell(
             theme.lap_bg
         else
             rowCtxBg(st, row, sw_ph, true, true);
-        const ctx = paperTint(st, chan, row, on_playhead, base);
+        const ctx = paperTint(st, col, row, on_playhead, base);
         // glyph runs take the halo ink; block/gap fill keeps the raw
         // context, so un-barred cells stay transparent for the pixels
-        const bg = if (cur) bg_cur else haloTint(st, chan, row, ctx);
+        const bg = if (cur) bg_cur else haloTint(st, col, row, ctx);
         paintCellBg(c, x, y, if (cur) bg_cur else ctx, ctx);
         const fsel: ?patedit.Field = if (cur and st.edit_mode)
             patedit.fieldAt(.sd, st.cursor_field)
@@ -1105,18 +1218,18 @@ fn drawCell(
         // their own tempos — SW's tracks are independent); play_row
         // mirrors track 0 here, and that reference line echoes dimly
         // across drifted tracks (same anti-sliver rule as unity)
-        const sw_ph = st.playing and chan < 3 and row == st.swm_rows[chan];
-        const ctx = paperTint(st, chan, row, on_playhead, if (!sw_ph and on_playhead)
+        const sw_ph = st.playing and col < 3 and row == st.swm_rows[col];
+        const ctx = paperTint(st, col, row, on_playhead, if (!sw_ph and on_playhead)
             theme.playhead_echo_bg
         else
             rowCtxBg(st, row, sw_ph, true, false));
-        const bg = if (cur) bg_cur else haloTint(st, chan, row, ctx);
+        const bg = if (cur) bg_cur else haloTint(st, col, row, ctx);
         paintCellBg(c, x, y, if (cur) bg_cur else ctx, ctx);
         const fsel: ?patedit.Field = if (cur and st.edit_mode)
             patedit.fieldAt(.sd, st.cursor_field)
         else
             null;
-        drawSwmCell(c, st, sm, x, y, row, chan, bg, cur, fsel);
+        drawSwmCell(c, st, sm, x, y, row, col, bg, cur, fsel);
         return;
     }
 
@@ -1137,8 +1250,8 @@ fn drawCell(
         theme.lap_bg
     else
         rowCtxBg(st, row, on_playhead, sid, sid);
-    const ctx = paperTint(st, chan, row, on_playhead, base);
-    const bg = if (cur) bg_cur else haloTint(st, chan, row, ctx);
+    const ctx = paperTint(st, col, row, on_playhead, base);
+    const bg = if (cur) bg_cur else haloTint(st, col, row, ctx);
     paintCellBg(c, x, y, if (cur) bg_cur else ctx, ctx);
 
     if (st.module) |m| {
@@ -1403,7 +1516,8 @@ pub fn drawPixels(f: *movy.Frame, st: *const State) void {
     const first = firstVisibleRow(st, visible);
     const focus = focusRow(st);
     const cols: usize = @intCast(fw);
-    const vis = visibleChans(st, cols);
+    const lay = layout(st, cols);
+    const vis = lay.total();
     const cw: i32 = @intCast(@min(4 + vis * CHAN_W, cols));
     // LINE/CHAR while playing: even this soft line stays off — the char
     // modes promise no half-character light around the playhead at all
@@ -1449,11 +1563,11 @@ pub fn drawPixels(f: *movy.Frame, st: *const State) void {
         // it honestly, and the flash must agree with the green bar)
         var col: usize = 0;
         while (col < vis) : (col += 1) {
-            const chan = st.chan_scroll + col;
-            if (chan >= st.chan_flash.len) break;
-            const fl = st.chan_flash[chan];
+            const vcol = lay.colAt(col);
+            if (vcol >= st.chan_flash.len) break;
+            const fl = st.chan_flash[vcol];
             if (fl < FLASH_MIN) continue;
-            const frow = flashRow(st, chan);
+            const frow = flashRow(st, vcol);
             // SW transport rows can run past this grid's length (unity
             // cuts at the IT pattern, SWM tracks can outrun track 0) —
             // a flash there has no row to land on, so it must not float
@@ -1461,7 +1575,7 @@ pub fn drawPixels(f: *movy.Frame, st: *const State) void {
             if (frow >= st.n_rows) continue;
             if (frow < first or frow >= first + visible) continue;
             const fy: i32 = @intCast((ROWS_TOP + (frow - first)) * 2 + 1);
-            const fcol = if (flashIsSid(st, chan)) theme.PULSE_NOTE_SID else theme.PULSE_NOTE;
+            const fcol = if (flashIsSid(st, vcol)) theme.PULSE_NOTE_SID else theme.PULSE_NOTE;
             const fx: i32 = @intCast(4 + col * CHAN_W);
             f.ghline(fx, fy, @intCast(CHAN_W - 1), fcol.scale(fl * 0.85));
             f.ghline(fx, fy - 1, @intCast(CHAN_W - 1), fcol.scale(fl * 0.30));

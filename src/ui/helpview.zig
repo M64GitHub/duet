@@ -173,7 +173,7 @@ fn drawPattern(c: *TextCanvas, km: *const kb.Keymap, lx: usize, lw: usize, rx: u
     y += 1;
     sec(c, lx, y, "VIEW");
     y += 1;
-    for ([_]kb.Action{ .grid_cycle, .follow_toggle, .pulse_toggle }) |a| {
+    for ([_]kb.Action{ .grid_cycle, .split_toggle, .follow_toggle, .pulse_toggle }) |a| {
         kv(c, lx, y, lw, km, a);
         y += 1;
     }

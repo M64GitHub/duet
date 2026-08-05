@@ -35,6 +35,7 @@ pub const Action = enum {
     help, // toggle the help popup
     quit,
     grid_cycle, // co-play pattern grid: IT > UNITY > POLY > SWM
+    split_toggle, // pin the SD block to the right edge (session 17)
     follow_toggle,
     pulse_toggle, // grid pulses: FULL > HALO > CHAR > LINE > PAPER > CLIPPED > OFF
     pattern_next,
@@ -242,6 +243,11 @@ const DEFAULT_BINDINGS = [_]struct { Action, []const u8 }{
     // 12): the letter rows type, commands live on F-keys and ctrl
     // chords. sidwizard.zon restores the old letter home.
     .{ .grid_cycle, "f2" },
+    // SPLIT is a TOGGLE, not a member of the grid cycle: pinning
+    // is orthogonal to IT/UNITY/POLY/SWM, so folding it in would
+    // multiply four states into eight. F4 sits with F2 grid and
+    // F3 pulses — the "how the grid looks" cluster.
+    .{ .split_toggle, "f4" },
     .{ .follow_toggle, "ctrl+f" },
     .{ .pulse_toggle, "f3" },
     .{ .pattern_next, "+,=" }, // IT: +/- browse patterns
@@ -294,6 +300,7 @@ pub fn describe(a: Action) []const u8 {
         .help => "this help",
         .quit => "quit",
         .grid_cycle => "grid IT>UNITY>POLY>SWM",
+        .split_toggle => "SPLIT: pin SID columns",
         .follow_toggle => "follow on/off",
         .pulse_toggle => "grid pulse (7 looks)",
         .pattern_next => "next pattern",
@@ -331,6 +338,7 @@ const Raw = struct {
     help: ?[]const u8 = null,
     quit: ?[]const u8 = null,
     grid_cycle: ?[]const u8 = null,
+    split_toggle: ?[]const u8 = null,
     follow_toggle: ?[]const u8 = null,
     pulse_toggle: ?[]const u8 = null,
     pattern_next: ?[]const u8 = null,

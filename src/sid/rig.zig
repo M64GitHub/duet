@@ -337,6 +337,97 @@ pub const Rig = struct {
     }
 };
 
+// ---------------------------------------------------------- SPLIT
+// F4 PINS THE SD BLOCK TO THE RIGHT EDGE and scrolls the IT columns
+// underneath it. m64's question was how to reach the SID half of a wide
+// song without walking there; the answer is that you don't walk — the
+// SCARCE columns stay on screen and the many columns move.
+//
+// It needs NO crossing key, which is the whole reason to prefer it to a
+// two-pane split: LEFT/RIGHT keeps walking fields in column order, and
+// when the cursor leaves the last IT column it is simply inside the
+// pinned block. The panes are a layout consequence, not a second focus.
+//
+// It is a TOGGLE, not a member of the 'v' grid cycle: pinning is
+// orthogonal to IT/UNITY/POLY/SWM (you want it pinned in unity too), so
+// folding it in would multiply four states into eight and make 'v' mean
+// two different things.
+
+/// At most this fraction of the terminal goes to the pin — at four chips
+/// the block is twelve columns and would leave nothing for the song.
+/// Past the cap the SD side scrolls on its own.
+pub const SPLIT_MAX_FRACTION: usize = 2;
+
+/// How the pattern page is laid out for one frame.
+pub const Layout = struct {
+    /// First drawn column of the scrolling side.
+    scroll: usize = 0,
+    /// Columns drawn on the scrolling (left) side.
+    left: usize = 0,
+    /// First PINNED column and how many are drawn (0 = no pin).
+    pin_first: usize = 0,
+    n_pinned: usize = 0,
+    /// Screen slot the pinned block starts at.
+    pin_at: usize = 0,
+    /// One past the last column the scrolling side can reach.
+    scroll_end: usize = 0,
+
+    pub fn total(self: Layout) usize {
+        return self.left + self.n_pinned;
+    }
+
+    /// The view column drawn at screen slot `i`.
+    pub fn colAt(self: Layout, i: usize) usize {
+        if (self.n_pinned == 0 or i < self.pin_at) return self.scroll + i;
+        return self.pin_first + (i - self.pin_at);
+    }
+
+    /// True at the slot where the pinned block meets the scrolling side.
+    pub fn isSeam(self: Layout, i: usize) bool {
+        return self.n_pinned > 0 and i == self.pin_at;
+    }
+
+    pub fn pinHolds(self: Layout, col: usize) bool {
+        return self.n_pinned > 0 and col >= self.pin_first and
+            col < self.pin_first + self.n_pinned;
+    }
+};
+
+/// Plain scrolling layout — what every grid without a pin gets.
+pub fn plainLayout(scroll: usize, n_cols: usize, cap: usize) Layout {
+    const left = if (scroll >= n_cols) 1 else @min(cap, n_cols - scroll);
+    return .{ .scroll = scroll, .left = left, .scroll_end = n_cols };
+}
+
+/// Resolve the split. `split` off, no live chips, or a block that does
+/// not sit at the tail of the columns all fall back to plain.
+pub fn splitLayout(
+    r: *const Rig,
+    split: bool,
+    scroll: usize,
+    n_cols: usize,
+    cap: usize,
+) Layout {
+    const plain = plainLayout(scroll, n_cols, cap);
+    if (!split) return plain;
+    const sd_start = r.sdColStart();
+    const sd_n = r.sdChanCount();
+    if (sd_n == 0 or sd_start + sd_n > n_cols) return plain;
+
+    const room = @max(@as(usize, 1), cap / SPLIT_MAX_FRACTION);
+    const pinned = @min(sd_n, room);
+    if (cap <= pinned) return plain; // no room left for any song at all
+    const left = @min(cap - pinned, sd_start -| scroll);
+    return .{
+        .scroll = scroll,
+        .left = left,
+        .pin_first = sd_start,
+        .n_pinned = pinned,
+        .pin_at = left,
+        .scroll_end = sd_start,
+    };
+}
+
 // ---- tests ---------------------------------------------------------
 
 const t = std.testing;
@@ -503,6 +594,66 @@ test "colChan and colOf round-trip over every drawn column" {
         try t.expectEqual(@as(?usize, col), r.colOf(ch));
     }
     try t.expectEqual(@as(?u8, null), r.colChan(r.colCount()));
+}
+
+// SPLIT's promise is that the SID columns are ALWAYS on screen and the
+// crossing costs no key. Both halves are arithmetic, so both get pinned
+// here: the block is present in the layout at any scroll position, and
+// the column immediately left of the block is the column immediately
+// left of the seam — LEFT/RIGHT walks straight across.
+test "split: the SID block stays on screen however far the song scrolls" {
+    var r = Rig.init();
+    try r.setItChannels(40);
+    try r.setModel(0, .mos8580); // 3 SID columns, block starts at col 40
+    const n_cols = r.colCount(); // 43
+    const cap = 8; // a terminal that fits eight columns
+
+    for ([_]usize{ 0, 7, 20, 37 }) |scroll| {
+        const lay = splitLayout(&r, true, scroll, n_cols, cap);
+        try t.expectEqual(@as(usize, 3), lay.n_pinned);
+        try t.expectEqual(@as(usize, 40), lay.pin_first);
+        try t.expect(lay.total() <= cap);
+        // the pinned block is drawn, in order, at the tail of the screen
+        for (0..3) |k| {
+            try t.expectEqual(@as(usize, 40 + k), lay.colAt(lay.pin_at + k));
+        }
+        // and the scrolling side never shows a pinned column
+        for (0..lay.left) |i| try t.expect(lay.colAt(i) < 40);
+    }
+
+    // the seam really is adjacent: at a scroll that reaches the block's
+    // left neighbour, the slot before the seam IS column 39
+    const lay = splitLayout(&r, true, 35, n_cols, cap);
+    try t.expectEqual(@as(usize, 39), lay.colAt(lay.pin_at - 1));
+    try t.expect(lay.isSeam(lay.pin_at));
+    try t.expectEqual(@as(usize, 40), lay.scroll_end); // '>' logic stops here
+}
+
+test "split: the pin never eats more than half, and degrades to plain" {
+    var r = Rig.init();
+    try r.setItChannels(8);
+    for (0..MAX_SIDS) |c| try r.setModel(c, .mos8580); // 12 SID columns
+    const n_cols = r.colCount(); // 20
+
+    // a 10-column terminal: half is 5, so 5 of the 12 pin and the SD
+    // side scrolls the rest (it is NOT allowed to swallow the song)
+    const lay = splitLayout(&r, true, 0, n_cols, 10);
+    try t.expectEqual(@as(usize, 5), lay.n_pinned);
+    try t.expectEqual(@as(usize, 5), lay.left);
+    try t.expectEqual(@as(usize, 10), lay.total());
+
+    // squeezed: the pin SHRINKS to the half-rule rather than refusing —
+    // at two columns you still get one of the song and one of the chip
+    const tiny = splitLayout(&r, true, 0, n_cols, 2);
+    try t.expectEqual(@as(usize, 1), tiny.n_pinned);
+    try t.expectEqual(@as(usize, 1), tiny.left);
+    // but a one-column terminal has nothing left to split, so: plain
+    try t.expectEqual(@as(usize, 0), splitLayout(&r, true, 0, n_cols, 1).n_pinned);
+    // and so does a rig with nothing to pin
+    const bare = Rig.init();
+    try t.expectEqual(@as(usize, 0), splitLayout(&bare, true, 0, 4, 8).n_pinned);
+    // off is off
+    try t.expectEqual(@as(usize, 0), splitLayout(&r, false, 0, n_cols, 10).n_pinned);
 }
 
 test "model names round-trip the .zon spelling" {

@@ -305,6 +305,7 @@ pub fn main() !void {
     var start_play = false; // --play: autostart playback (player behavior)
     var start_open = false; // --page open: boot with the file dialog up
     var start_len = false; // --page ptnlen: the pattern-length popup up
+    var start_split = false; // --split: boot with the SD block pinned (F4)
     var start_swi = false; // --page swi: the instruments page, EDITOR focused
     var start_smp = false; // --page smp: ... with the SAMPLE editor focused
     var grid: hud.Grid = .it; // --view: which pattern grid to start on
@@ -437,6 +438,8 @@ pub fn main() !void {
                 .it;
             view_set = true;
             i += 1;
+        } else if (std.mem.eql(u8, a, "--split")) {
+            start_split = true; // F4's boot twin, so --dump-screen sees it
         } else if (std.mem.eql(u8, a, "--swm-view")) {
             grid = .swm; // alias for --view swm
             view_set = true;
@@ -783,7 +786,7 @@ pub fn main() !void {
                 try dumpSwi(inst, fname);
             }
         },
-        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, if (wavs_pending) wav_files.items else &.{}, start_page, start_viz, start_bars, sid_channels, sid_chan_count, sid_model orelse .mos8580, grid, start_help, start_open, start_len, start_swi, start_smp, &km),
+        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, if (wavs_pending) wav_files.items else &.{}, start_page, start_viz, start_bars, sid_channels, sid_chan_count, sid_model orelse .mos8580, grid, start_help, start_open, start_len, start_swi, start_smp, start_split, &km),
         .sid_test => |maybe_wav| try runSidTest(allocator, maybe_wav, sid_model orelse .mos6581),
         .swi_test => |maybe_wav| try runSwiTest(allocator, maybe_wav, &swi_pool, sid_model orelse .mos8580),
         .render => {
@@ -843,7 +846,7 @@ pub fn main() !void {
             // imports into a CLI-loaded module happened before the mode
             // switch — the in-memory song differs from its file now
             if (wav_files.items.len > 0 and !wavs_pending) sess.dirty = true;
-            try runTerminal(allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_swi, start_smp);
+            try runTerminal(allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_swi, start_smp, start_split);
         },
     }
 }
@@ -1567,6 +1570,7 @@ fn runDumpScreen(
     len_popup: bool,
     swi_edit: bool,
     smp_edit: bool,
+    split: bool,
     km: *const keymap.Keymap,
 ) !void {
     var canvas = try canvas_mod.TextCanvas.init(allocator, 120, 40);
@@ -1605,6 +1609,7 @@ fn runDumpScreen(
     st.setPage(page);
     if (help_open) st.help_page = helpview.pageIndexFor(page);
     st.len_popup = len_popup;
+    st.split = split;
     st.proj_form.widgets = if (mod == null and sw_module != null)
         &projview.FORM_WIDGETS_SWM
     else
@@ -1615,7 +1620,9 @@ fn runDumpScreen(
     buildKeyHint(&st, km);
     st.sid_mask = st.rig.sdMask();
     if (st.swmView()) |sm| initSwmView(&st, sm) else if (st.swm) |sm| initSwmPtns(&st, sm);
-    st.used_chans = if (mod) |m| m.usedChannels() else if (st.swmView() != null) 3 else 8;
+    st.used_chans = if (mod != null)
+        st.rig.colCount()
+    else if (st.swmView() != null) 3 else 8;
     st.cursor_row = 4;
     st.cursor_chan = 1;
     st.sid_pool = swi_pool.insts;
@@ -1962,7 +1969,7 @@ fn syncPattern(st: *hud.State) void {
         // tracks are appended as extra columns. POLY extends the axis to
         // the LONGEST block — shorter blocks wrap in the draw layer.
         const m = st.module.?;
-        st.used_chans = m.usedChannels() + 3;
+        st.used_chans = st.rig.colCount() + 3;
         st.n_patterns = @max(m.patterns.len, 1);
         if (st.pattern_idx >= st.n_patterns) st.pattern_idx = 0;
         var rows: usize = if (m.patterns.len > 0) m.patterns[st.pattern_idx].rows else 64;
@@ -1991,16 +1998,11 @@ fn syncPattern(st: *hud.State) void {
         return;
     }
     if (st.module) |m| {
-        st.used_chans = m.usedChannels();
-        // bound SID columns always show, even with no notes yet (the
-        // duet template reserves its chip's columns before instruments
-        // arrive) — and the rig's fixed home puts them at 53+, so this
-        // is what keeps the grid honest about where they live
-        for (st.sid_voice_chan) |chip| {
-            for (chip) |ch| {
-                if (ch != 255) st.used_chans = @max(st.used_chans, @as(usize, ch) + 1);
-            }
-        }
+        // COLUMNS, not channels: the live IT columns then every active
+        // chip's voices. Reserved SID columns show even before any
+        // instrument arrives (the duet template advertises its rig), and
+        // the fixed home keeps them off the IT side's numbering.
+        st.used_chans = st.rig.colCount();
         st.n_patterns = @max(m.patterns.len, 1);
         if (st.pattern_idx >= st.n_patterns) st.pattern_idx = 0;
         st.n_rows = if (m.patterns.len > 0) m.patterns[st.pattern_idx].rows else 64;
@@ -2018,24 +2020,29 @@ fn patternNav(st: *hud.State, k: anytype) bool {
         // every grid walks FIELDS (note > ins > vol > fx > param; the
         // SD/SW columns their 4-field list), crossing channel
         // boundaries — fieldMask() shapes the walk per grid
+        // The walker steps COLUMNS (st.used_chans is the column count):
+        // walking channels would send the cursor through the forty-odd
+        // parked columns between the last PCM one and the SD block's
+        // fixed home. Crossing into the SID half stays one keypress —
+        // which is also why SPLIT needs no key of its own.
         .Left => {
             const p = patedit.stepField(
-                .{ .chan = st.cursor_chan, .idx = st.cursor_field },
+                .{ .chan = st.cursorCol(), .idx = st.cursor_field },
                 -1,
                 st.used_chans,
-                st.fieldMask(),
+                st.colFieldMask(),
             );
-            st.cursor_chan = p.chan;
+            st.cursor_chan = st.colChan(p.chan) orelse p.chan;
             st.cursor_field = p.idx;
         },
         .Right => {
             const p = patedit.stepField(
-                .{ .chan = st.cursor_chan, .idx = st.cursor_field },
+                .{ .chan = st.cursorCol(), .idx = st.cursor_field },
                 1,
                 st.used_chans,
-                st.fieldMask(),
+                st.colFieldMask(),
             );
-            st.cursor_chan = p.chan;
+            st.cursor_chan = st.colChan(p.chan) orelse p.chan;
             st.cursor_field = p.idx;
         },
         .PageUp => st.cursor_row = if (st.cursor_row >= 16) st.cursor_row - 16 else 0,
@@ -3584,9 +3591,6 @@ fn syncStateContent(
     st.sid_pool = sess.swi_pool.insts;
     st.sid_files = sess.swi_pool.names;
     st.swi_dirty = sess.swi_pool.dirty;
-    st.used_chans = if (sess.module) |m|
-        m.usedChannels()
-    else if (sess.sw_module != null) 3 else 8;
     st.sid_mask = 0;
     st.sid_voice_chan = @splat(@splat(255));
     st.rig = sidrig.Rig.init();
@@ -3598,6 +3602,9 @@ fn syncStateContent(
         st.rig = sess.rig;
         st.sid_mask = st.rig.sdMask();
         for (st.rig.chips, 0..) |c, ci| st.sid_voice_chan[ci] = c.chans;
+        st.used_chans = st.rig.colCount();
+    } else {
+        st.used_chans = if (sess.sw_module != null) 3 else 8;
     }
     // co-play sessions land on the UNITY grid (m64: a duet greets you
     // as ONE grid); anything else collapses to IT. 'v'/F2 still cycle.
@@ -4824,6 +4831,7 @@ fn runTerminal(
     start_len: bool,
     start_swi: bool,
     start_smp: bool,
+    start_split: bool,
 ) !void {
     var km = km_in; // mutable: reload_keys re-reads the layout live
     const term = try movy.terminal.getSize();
@@ -4923,6 +4931,7 @@ fn runTerminal(
     st.help_open = start_help;
     if (start_help) st.help_page = helpview.pageIndexFor(st.page());
     st.len_popup = start_len;
+    st.split = start_split;
     if (start_swi and st.swiSel() != null) {
         st.ins_focus = .editor; // --page swi: land inside the instrument
         swiedit.refocus(&st.swi_ed, st.swiSel().?);
@@ -5420,6 +5429,25 @@ fn runTerminal(
                                     syncPattern(&st);
                                 }
                             },
+                            .split_toggle => {
+                                st.split = !st.split;
+                                if (st.rig.sdChanCount() == 0) {
+                                    st.setStatus("SPLIT: no SID chip to pin " ++
+                                        "(add one on the project page)");
+                                } else {
+                                    var sb: [72]u8 = undefined;
+                                    st.setStatus(std.fmt.bufPrint(
+                                        &sb,
+                                        "SPLIT {s} - {d} SID column{s} pinned right, " ++
+                                            "IT columns scroll under",
+                                        .{
+                                            @as([]const u8, if (st.split) "ON" else "OFF"),
+                                            st.rig.sdChanCount(),
+                                            @as([]const u8, if (st.rig.sdChanCount() == 1) "" else "s"),
+                                        },
+                                    ) catch "SPLIT");
+                                }
+                            },
                             .follow_toggle => st.follow = !st.follow,
                             .pulse_toggle => {
                                 st.pulse = switch (st.pulse) {
@@ -5619,7 +5647,7 @@ fn runTerminal(
                                 exact = true;
                             }
                         }
-                    } else if (st.sidLocOf(c)) |l| {
+                    } else if (st.sidLocOf(st.colChan(c) orelse c)) |l| {
                         lvl = envLevel(engine, l.chip, l.voice);
                         if (player_inst) |p| {
                             if (p.sids[l.chip]) |h| {
@@ -5630,8 +5658,12 @@ fn runTerminal(
                             }
                         }
                     } else if (player_inst) |p| {
-                        lvl = @as(f32, @floatFromInt(p.vu_levels[c].load(.monotonic))) / 255.0;
-                        const t = p.note_trig[c].load(.monotonic);
+                        // PCM: the column's own channel, which is the
+                        // column number on the IT side but goes through
+                        // the map anyway so nothing here assumes it
+                        const ch = st.colChan(c) orelse c;
+                        lvl = @as(f32, @floatFromInt(p.vu_levels[ch].load(.monotonic))) / 255.0;
+                        const t = p.note_trig[ch].load(.monotonic);
                         trig = t != prev_trig[c];
                         prev_trig[c] = t;
                         exact = true;
@@ -5666,11 +5698,20 @@ fn runTerminal(
             }
         }
 
-        // keep the cursor's channel inside the scrolled window
-        const cap = hud.channelsThatFit(cols);
-        if (st.cursor_chan >= st.used_chans) st.cursor_chan = st.used_chans - 1;
-        if (st.cursor_chan < st.chan_scroll) st.chan_scroll = st.cursor_chan;
-        if (st.cursor_chan >= st.chan_scroll + cap) st.chan_scroll = st.cursor_chan + 1 - cap;
+        // keep the cursor's COLUMN inside the scrolled window — the
+        // cursor stores a channel and the scroll counts columns, and
+        // those stopped being the same number when the SD block took its
+        // fixed home (hud.clampChanScroll owns that seam)
+        if (st.colChan(st.used_chans -| 1) == null and st.used_chans > 0) {
+            // grids whose tail is SW tracks still index the cursor by
+            // column there — clamp against the column count either way
+            if (st.cursor_chan >= st.used_chans) st.cursor_chan = st.used_chans - 1;
+        } else if (st.rig.colOf(@intCast(@min(st.cursor_chan, 63))) == null) {
+            // the cursor's channel just left the view (a chip parked, or
+            // the IT count shrank): put it on the last live column
+            st.cursor_chan = st.colChan(st.used_chans -| 1) orelse 0;
+        }
+        hud.clampChanScroll(&st, cols);
 
         // editor: the field index must fit the channel's kind (grid-
         // aware — SW columns walk the 4-field list too), and the
