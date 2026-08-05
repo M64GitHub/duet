@@ -96,8 +96,14 @@ pub const Form = struct {
     num_buf: [5]u8 = undefined,
     num_len: usize = 0,
 
+    /// Clamped: a form can be REPLACED under a live focus (the cockpit
+    /// swaps between the duet table and the buttons-only SWM one, and
+    /// the duet table grew from ten widgets to nineteen with the SIDS
+    /// rows). Every caller resets focus today; this makes the one that
+    /// forgets a wrong highlight instead of a panic in a tracker.
     pub fn focused(self: *const Form) FormWidget {
-        return self.widgets[self.focus];
+        if (self.widgets.len == 0) return .{ .id = 0, .kind = .button, .row = 0, .col = 0 };
+        return self.widgets[@min(self.focus, self.widgets.len - 1)];
     }
 
     /// Live num-entry digits ("" when idle) — show instead of the value.
@@ -363,4 +369,25 @@ pub fn scrollbar(
     y = ty;
     while (y < ty + th) : (y += 1)
         c.put(x, y, '█', theme.accent, theme.bg);
+}
+
+// A form can be REPLACED under a live focus — the cockpit swaps between
+// the duet table and the buttons-only SWM one, and the duet table grew
+// from ten widgets to nineteen when the SIDS rows landed. Every caller
+// resets focus today; the clamp is what keeps the one that forgets from
+// panicking a tracker mid-song.
+test "form: focus survives a shrinking widget table" {
+    const SMALL = [_]FormWidget{
+        .{ .id = 7, .kind = .button, .row = 0, .col = 0 },
+        .{ .id = 8, .kind = .button, .row = 0, .col = 1 },
+    };
+    var f = Form{ .widgets = &TEST_WIDGETS, .focus = TEST_WIDGETS.len - 1 };
+    f.widgets = &SMALL; // the swap the cockpit does
+    try std.testing.expectEqual(@as(u8, 8), f.focused().id);
+    _ = f.key(.left); // and navigation still lands somewhere real
+    try std.testing.expect(f.focus < f.widgets.len);
+
+    // an empty table answers without indexing anything
+    f.widgets = &.{};
+    try std.testing.expectEqual(FormEvent.none, f.key(.enter));
 }
