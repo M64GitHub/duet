@@ -20,6 +20,7 @@ MODE="${1:-reg}"
 SECS="${2:-30}"
 SW="${SW:-../SID-Wizard-1.97-sources-examples}"
 EX=$SW/native/examples
+RX=$SW/resources/examples
 T="${SWM_AB_DIR:-/tmp/swm-ab}"
 mkdir -p "$T"
 
@@ -43,6 +44,14 @@ cloudlessr:$EX/swm-more/light/cloudlessr.swm:$EX/sid-exports/cloudlessr.sid:ligh
 versenyvagym:$EX/swm-more/light/versenyvagym.swm:$EX/sid-exports/versenyvagym.sid:light
 kicksamule:$EX/swm-more/bare/kickslamule.swm:$EX/sid-exports/kicksamule.sid:bare
 demo-example:$EX/swm-more/demo/demo-example.swm:$EX/sid-exports/demo-example.sid:demo
+childhood:$EX/childhood.sws:$EX/sid-exports/childhood-2SID.sid:normal-2SID
+egblues:$RX/egblues.sws:$EX/sid-exports/egblues-2SID.sid:normal-2SID
+chb-stickman:$RX/chb-stickman.sws:$RX/new-sid-exports/chb-stickman.sid:normal-2SID
+newwave:$EX/newwave.swt:$EX/sid-exports/newwave-3SID.sid:normal-3SID
+ramos:$RX/ramos.swt:$EX/sid-exports/ramos-3SID.sid:normal-3SID
+techno:$EX/techno.swt:$EX/sid-exports/techno-3SID.sid:normal-3SID
+thizizda:$RX/thizizda.swt:$EX/sid-exports/thizizda-3SID.sid:normal-3SID
+4sid-example:$RX/4sid-example.swq:$RX/new-sid-exports/4SID-example.sid:normal-4SID
 "
 
 echo "$PAIRS" | while IFS=: read -r name swm sid drv; do

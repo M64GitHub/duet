@@ -247,8 +247,10 @@ pub const State = struct {
     jam_octave: u8 = 3, // keyboard base octave (0..7)
     jam_ready: bool = false,
     sid_model_name: []const u8 = "8580",
-    swm_ptns: [3]usize = @splat(0), // 0-based pattern per SWM track
-    swm_rows: [3]usize = @splat(0), // current row per SWM track (playhead)
+    // one slot per SW TRACK (3 per chip, up to 4 chips): a .sws draws
+    // six playheads, a .swq twelve
+    swm_ptns: [swmod.MAX_TRACKS]usize = @splat(0), // 0-based ptn per track
+    swm_rows: [swmod.MAX_TRACKS]usize = @splat(0), // playhead row per track
     // M8 co-playback: which grid the pattern page shows ('v' cycles;
     // only meaningful when both songs are loaded)
     grid: Grid = .it,
@@ -361,13 +363,19 @@ pub const State = struct {
     pub fn swmInsCount(self: *const State) usize {
         return if (self.swm) |sm| sm.instruments.len else 0;
     }
-    /// The pattern page's pure SWM 3-track view: always when the SWM is
+    /// The pattern page's pure SWM track view: always when the SWM is
     /// the only song; in co-playback only on the .swm grid ('v' cycles).
     pub fn swmView(self: *const State) ?*const swmod.SwModule {
         if (self.module != null and self.grid != .swm) return null;
         return self.swm;
     }
-    /// The combined grid: IT channels + the 3 SW tracks on one row axis
+    /// How many SW tracks the loaded module has: 3 per SID chip, so a
+    /// .swm is 3 columns and a .sws 6. Zero without a SW module.
+    pub fn swTracks(self: *const State) usize {
+        return if (self.swm) |sm| sm.tracks() else 0;
+    }
+
+    /// The combined grid: IT channels + the SW tracks on one row axis
     /// (co-playback only — needs both songs). True for UNITY and POLY —
     /// they share layout, headers and flash indexing; only the row
     /// mapping differs (see polyOn).
@@ -769,11 +777,11 @@ pub fn drawText(c: *TextCanvas, st: *const State) void {
         // implementation detail, and with up to four chips the chip is
         // what you actually need to read off the header.
         const label = if (sw_track)
-            std.fmt.bufPrint(&buf, "SW{d:0>2}", .{view_col - unity_it + 1}) catch "????"
+            swTrackLabel(st, view_col - unity_it, &buf)
         else if (chan_opt) |ch|
             st.rig.label(@intCast(ch), &lbuf)
         else
-            std.fmt.bufPrint(&buf, "SW{d:0>2}", .{view_col + 1}) catch "????";
+            swTrackLabel(st, view_col, &buf);
         const color = if (chan_opt != null and chan == st.cursor_chan)
             theme.accent_hot
         else if (chan_opt == null and view_col == st.cursor_chan)
@@ -980,10 +988,25 @@ fn itBlockLen(st: *const State) usize {
     return @max(st.n_rows, 1);
 }
 
+/// A SW track's column header. A 1SID module keeps SW01-SW03 — that is
+/// what SID-Wizard itself calls them — but the moment a module has more
+/// than one chip the flat number stops meaning anything to an ear (which
+/// SID is track 5 on?), so multi-SID modules wear the rig's own
+/// CHIP:VOICE face instead. Same rule, same glyphs, both halves of a
+/// co-play screen.
+fn swTrackLabel(st: *const State, track: usize, buf: []u8) []const u8 {
+    const chips = if (st.swm) |sm| sm.chips() else 1;
+    if (chips <= 1)
+        return std.fmt.bufPrint(buf, "SW{d:0>2}", .{track + 1}) catch "????";
+    return std.fmt.bufPrint(buf, "{d}:{d} ", .{
+        track / swmod.VOICES + 1, track % swmod.VOICES + 1,
+    }) catch "????";
+}
+
 /// SW track `track`'s current pattern length.
 fn swTrackLen(st: *const State, track: usize) usize {
     const sm = st.swm orelse return @max(st.n_rows, 1);
-    const pidx = st.swm_ptns[@min(track, 2)];
+    const pidx = st.swm_ptns[@min(track, swmod.MAX_TRACKS - 1)];
     if (pidx < sm.patterns.len) {
         const r = sm.patterns[pidx].rows;
         if (r > 0) return r;
@@ -1014,7 +1037,7 @@ fn nearestLap(local: usize, len: usize, anchor: usize, total: usize) usize {
 fn polyAnchor(st: *const State) usize {
     var best_len = itBlockLen(st);
     var anchor = st.play_row;
-    for (0..3) |t| {
+    for (0..st.swTracks()) |t| {
         const l = swTrackLen(st, t);
         if (l > best_len) {
             best_len = l;
@@ -1032,7 +1055,7 @@ fn itPlayheadRow(st: *const State) usize {
 
 /// The unified row SW track `track`'s playhead renders on.
 fn swPlayheadRow(st: *const State, track: usize) usize {
-    const r = st.swm_rows[@min(track, 2)];
+    const r = st.swm_rows[@min(track, swmod.MAX_TRACKS - 1)];
     if (!st.polyOn()) return r;
     return nearestLap(r, swTrackLen(st, track), polyAnchor(st), st.n_rows);
 }
@@ -1042,7 +1065,7 @@ fn swPlayheadRow(st: *const State, track: usize) usize {
 /// rides the IT playhead — in POLY, mapped to the bright lap. The host
 /// samples this when it lights a flash (see chan_flash_row).
 pub fn liveFlashRow(st: *const State, col: usize) usize {
-    if (st.swmView() != null) return st.swm_rows[@min(col, 2)];
+    if (st.swmView() != null) return st.swm_rows[@min(col, swmod.MAX_TRACKS - 1)];
     const unity_it = if (st.unityOn()) st.unityItChans() else st.used_chans;
     if (col >= unity_it) return swPlayheadRow(st, col - unity_it);
     return itPlayheadRow(st);
@@ -1198,11 +1221,11 @@ fn drawCell(
         // the lap line so the wrap boundary reads
         const tlen = swTrackLen(st, track);
         const lr = if (st.polyOn()) row % tlen else row;
-        const sw_ph = st.playing and track < 3 and row == swPlayheadRow(st, track);
+        const sw_ph = st.playing and track < st.swTracks() and row == swPlayheadRow(st, track);
         // lap decorations only for blocks that meaningfully wrap (a 1-row
         // pattern would mark EVERY row as a lap start)
         const lap_echo = st.polyOn() and tlen > 1 and st.playing and !sw_ph and
-            track < 3 and lr == st.swm_rows[track];
+            track < st.swTracks() and lr == st.swm_rows[track];
         const lap_line = st.polyOn() and tlen > 1 and lr == 0 and
             row != 0 and row != st.cursor_row;
         // the IT clock crossing the SW tracks: dim echo bar, so the
@@ -1233,7 +1256,7 @@ fn drawCell(
         // their own tempos — SW's tracks are independent); play_row
         // mirrors track 0 here, and that reference line echoes dimly
         // across drifted tracks (same anti-sliver rule as unity)
-        const sw_ph = st.playing and col < 3 and row == st.swm_rows[col];
+        const sw_ph = st.playing and col < st.swTracks() and row == st.swm_rows[col];
         const ctx = paperTint(st, col, row, on_playhead, if (!sw_ph and on_playhead)
             theme.playhead_echo_bg
         else
@@ -1310,7 +1333,7 @@ fn drawSwmCell(
     cur: bool,
     fsel: ?patedit.Field,
 ) void {
-    if (chan >= 3) {
+    if (chan >= sm.tracks()) {
         drawPiece(c, x, y, "", 3, theme.dots, bg, cur);
         return;
     }

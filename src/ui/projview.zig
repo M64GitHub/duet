@@ -101,11 +101,25 @@ pub const FORM_WIDGETS_SWM = [_]widgets.FormWidget{
 /// The SWM button's label follows the session shape (main.zig's
 /// swmVerb decides the action; these two must agree): a DUET builds a
 /// module out of its SD columns, a CO-PLAY session already has one and
-/// only needs it written somewhere.
-fn swmButtonLabel(st: *const hud.State) []const u8 {
-    if (st.module != null and st.sidChanCount() > 0) return "EXPORT SID -> .SWM";
+/// only needs it written somewhere. The DUET label names the FILE the
+/// rig will actually produce — a two-chip duet exports .sws, and a
+/// button that still said ".SWM" would be the last thing you read
+/// before finding out otherwise.
+fn swmButtonLabel(st: *const hud.State, buf: []u8) []const u8 {
+    if (st.module != null and st.sidChanCount() > 0)
+        return std.fmt.bufPrint(buf, "EXPORT SID -> {s}", .{
+            swExtUpper(st.rig.activeCount(), buf[24..]),
+        }) catch "EXPORT SID -> .SWM";
     if (st.swm != null) return "SAVE SWM AS";
     return "EXPORT SID -> .SWM"; // no SID half: inert, says why on press
+}
+
+/// ".SWS" — the extension as the chrome spells it.
+fn swExtUpper(chips: usize, buf: []u8) []const u8 {
+    const e = swExt(chips);
+    const n = @min(e.len, buf.len);
+    for (buf[0..n], e[0..n]) |*o, c| o.* = std.ascii.toUpper(c);
+    return buf[0..n];
 }
 
 /// Pan positions the switch cycles through. A real 2SID rig places its
@@ -144,18 +158,12 @@ pub fn swInstCap(chips: usize) usize {
     };
 }
 
-/// The export target a rig of this size WOULD write: the SWM magic's
-/// fourth byte is 1/S/T/Q and the extension follows it. Only .swm is
-/// written today, so the hint line says so rather than promising a file
-/// the writer cannot produce — the export itself refuses with the same
-/// reason instead of silently dropping chips 2-4.
+/// The export target a rig of this size writes: the SWM magic's fourth
+/// byte is 1/S/T/Q and the extension follows it. All four are written
+/// (session 18), so the hint line names the real file the EXPORT verb
+/// will produce.
 pub fn swExt(chips: usize) []const u8 {
-    return switch (chips) {
-        0, 1 => ".swm",
-        2 => ".sws",
-        3 => ".swt",
-        else => ".swq",
-    };
+    return swmod.extForChips(chips);
 }
 
 fn focusedWid(st: *const hud.State) ?Wid {
@@ -224,9 +232,10 @@ fn drawSids(c: *TextCanvas, st: *const hud.State, buf: []u8, y0: usize) void {
             st.rig.it_channels, st.rig.sdChanCount(), swInstCap(n), st.rig.itCap(),
         }) catch ""
     else
-        std.fmt.bufPrint(buf, "{d} PCM + {d} SID columns  -  {d}SID is {s}, " ++
-            "but the writer does 1SID .swm only  -  instrument cap {d}", .{
-            st.rig.it_channels, st.rig.sdChanCount(), n, swExt(n), swInstCap(n),
+        std.fmt.bufPrint(buf, "{d} PCM + {d} SID columns  -  {d}SID: exports .it + {s}" ++
+            "  -  instrument cap {d}  -  IT side caps at {d}", .{
+            st.rig.it_channels,  st.rig.sdChanCount(), n,
+            swExt(n),            swInstCap(n),         st.rig.itCap(),
         }) catch "";
     c.putStr(X + 2, y0 + 5, s, theme.text_dim, theme.bg);
 }
@@ -297,7 +306,8 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     widgets.button(c, VAL_X + 32, 7, "OPEN", fw == .open);
     // the SWM button says what it DOES in this shape: a duet builds a
     // module from its SD columns, a co-play session already has one
-    widgets.button(c, VAL_X + 42, 7, swmButtonLabel(st), fw == .export_swm);
+    var swmb: [32]u8 = undefined;
+    widgets.button(c, VAL_X + 42, 7, swmButtonLabel(st, &swmb), fw == .export_swm);
 
     c.putStr(X, 9, "SPEED", theme.chan_hdr, theme.bg);
     numChip(c, VAL_X, 9, st, .speed, m.speed);

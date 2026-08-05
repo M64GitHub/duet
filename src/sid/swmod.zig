@@ -1,16 +1,30 @@
-//! SID-Wizard module (.swm) loader.
+//! SID-Wizard module loader — .swm/.sws/.swt/.swq, 1 to 4 SID chips.
 //!
 //! Byte-exact port of SWMconvert.c's ProcessSWMver1(): the file is
 //! parsed BACKWARDS from EOF because every element trails its size
 //! byte. Layout (after a 2-byte C64 load address):
 //!
-//!   64-byte header ("SWM1", frame speed, counts, tuning, author)
-//!   sequences    each: data bytes + 1 size byte     (subtunes x 3)
+//!   header       64..69 bytes (magic, frame speed, counts, author)
+//!   sequences    each: data bytes + 1 size byte  (subtunes x TRACKS)
 //!   patterns     each: (size-1) data bytes + size byte + row-count
 //!   instruments  each: identical to .swi bodies (swinst.parseBody)
 //!   chord table  packed, chords separated by $7E/$7F
 //!   tempo table  packed, programs end with a bit7-set byte
 //!   funktempos   2 bytes per subtune [left, right]
+//!
+//! THE CHIP COUNT IS THE MAGIC'S FOURTH BYTE — 1/S/T/Q for mono /
+//! Stereo / Trio / Quad (settings.cfg:29-40) — and it decides both the
+//! track count (CHN_AMOUNT = 3 * SID_AMOUNT) and the HEADER LAYOUT.
+//! The one field that drives every layout difference is the mute/solo
+//! block: SW writes ONE BYTE PER CHANNEL, so it grows 3 -> 6 -> 9 -> 12
+//! and shoves the rest of the header around it. At 6 channels it still
+//! fits low, so 2SID puts it at 5..$A (over 1SID's highlight + the two
+//! obsolete bytes) and re-homes highlight to $15 — into the gap
+//! SWM-spec.src:50 reserved in so many words ("some bytes left for
+//! later expansions (e.g.: 2SID version mute/solo bytes)"). At 9 and 12
+//! it does not fit, so 3SID/4SID re-pack the whole header and grow it
+//! to 65/69 bytes. See LAYOUTS — every offset there is settings.cfg's,
+//! verified field-by-field against all 143 SW 1.97 module files.
 //!
 //! Patterns are DECODED to fixed 4-byte rows at load (the editable,
 //! player-walked truth — one Row per musical row, so live edits never
@@ -30,6 +44,71 @@ const swinst = @import("swinst.zig");
 
 pub const MAX_SUBTUNES = 32;
 pub const MAX_CHORDS = 33; // chord numbers 1..32 + slot 0
+
+/// SID-Wizard's own cap: SIDwizard-4SID ships and saves .swq.
+pub const MAX_CHIPS = 4;
+pub const VOICES = 3; // one SID = three oscillators
+pub const MAX_TRACKS = MAX_CHIPS * VOICES; // CHN_AMOUNT at SID_AMOUNT=4
+/// The 4SID header, the largest of the four — every raw_header is this
+/// wide and only `layout.size` bytes of it are meaningful.
+pub const MAX_HEADER = 69;
+
+/// Where the header's fields sit for a given chip count. Straight from
+/// settings.cfg's `.if (SID_AMOUNT==n)` blocks (and SWM-spec.src for
+/// 1SID); `mute` is the first byte of the one-per-channel mute/solo
+/// block, and `sid_id` the first of the (chips-1) C64 SID-address
+/// selector bytes — opaque hardware settings we carry verbatim.
+pub const Layout = struct {
+    magic: *const [4]u8,
+    ext: []const u8,
+    chips: u8,
+    size: u8, // tuneheadersize
+    fspeed: u8,
+    defplen: u8,
+    mute: u8,
+    seqamo: u8,
+    patamo: u8,
+    insamo: u8,
+    chordlen: u8,
+    tempolen: u8,
+    driver: u8,
+    tuning: u8,
+    hili: u8,
+    sid_id: ?u8,
+    author: u8,
+
+    /// CHN_AMOUNT — one orderlist per track, per subtune.
+    pub fn tracks(self: *const Layout) usize {
+        return VOICES * @as(usize, self.chips);
+    }
+};
+
+pub const LAYOUTS = [MAX_CHIPS]Layout{
+    .{ .magic = "SWM1", .ext = ".swm", .chips = 1, .size = 64, .fspeed = 4, .defplen = 11, .mute = 8, .seqamo = 12, .patamo = 13, .insamo = 14, .chordlen = 15, .tempolen = 16, .driver = 19, .tuning = 20, .hili = 5, .sid_id = null, .author = 24 },
+    .{ .magic = "SWMS", .ext = ".sws", .chips = 2, .size = 64, .fspeed = 4, .defplen = 11, .mute = 5, .seqamo = 12, .patamo = 13, .insamo = 14, .chordlen = 15, .tempolen = 16, .driver = 19, .tuning = 20, .hili = 21, .sid_id = 22, .author = 24 },
+    .{ .magic = "SWMT", .ext = ".swt", .chips = 3, .size = 65, .fspeed = 4, .defplen = 5, .mute = 16, .seqamo = 6, .patamo = 7, .insamo = 8, .chordlen = 9, .tempolen = 10, .driver = 11, .tuning = 12, .hili = 13, .sid_id = 14, .author = 25 },
+    .{ .magic = "SWMQ", .ext = ".swq", .chips = 4, .size = 69, .fspeed = 4, .defplen = 5, .mute = 17, .seqamo = 6, .patamo = 7, .insamo = 8, .chordlen = 9, .tempolen = 10, .driver = 11, .tuning = 12, .hili = 13, .sid_id = 14, .author = 29 },
+};
+
+/// The layout a file's magic names, or null for anything else.
+pub fn layoutFor(magic: []const u8) ?*const Layout {
+    if (magic.len < 4) return null;
+    for (&LAYOUTS) |*l| {
+        if (std.mem.eql(u8, magic[0..4], l.magic)) return l;
+    }
+    return null;
+}
+
+/// The layout an n-chip rig writes (n outside 1..4 clamps into range).
+pub fn layoutForChips(chips: usize) *const Layout {
+    return &LAYOUTS[@min(@max(chips, 1), MAX_CHIPS) - 1];
+}
+
+/// The extension an n-chip module belongs in — the magic's fourth byte
+/// and the file name say the same thing.
+pub fn extForChips(chips: usize) []const u8 {
+    return layoutForChips(chips).ext;
+}
 
 pub const Header = struct {
     fspeed: u8, // 1..8 player calls per PAL frame
@@ -54,36 +133,46 @@ pub const Pattern = struct {
     }
 };
 
-/// The raw 64-byte header of a fresh module, corpus-shaped: "SWM1",
-/// fspeed 1, highlight 4, the two obsolete bytes = 1, mute/solo all
-/// $FF, default pattern length 64, counts zeroed (the writer patches
-/// them), driver 0 (normal), tuning 0 (440 Hz PAL), author spaces.
-pub const HEADER_TEMPLATE: [64]u8 = blk: {
-    var h: [64]u8 = @splat(0);
-    @memcpy(h[0..4], "SWM1");
-    h[OFF_FSPEED] = 1;
-    h[OFF_HILI] = 4;
-    h[6] = 1; // obsolete pair — 1,1 in every SW 1.97 file
-    h[7] = 1;
-    h[8] = 0xFF; // mute/solo per channel: all on
-    h[9] = 0xFF;
-    h[10] = 0xFF;
-    h[OFF_DEFPLEN] = 64;
-    for (h[OFF_AUTHOR..64]) |*b| b.* = ' ';
-    break :blk h;
-};
+/// The raw header of a fresh n-chip module, corpus-shaped: the magic,
+/// fspeed 1, highlight 4, mute/solo all $FF (one byte per channel),
+/// default pattern length 64, counts zeroed (the writer patches them),
+/// driver 0 (normal), tuning 0 (440 Hz PAL), author spaces. Bytes past
+/// `layout.size` stay zero and are never written.
+pub fn headerTemplate(chips: usize) [MAX_HEADER]u8 {
+    const l = layoutForChips(chips);
+    var h: [MAX_HEADER]u8 = @splat(0);
+    @memcpy(h[0..4], l.magic);
+    h[l.fspeed] = 1;
+    h[l.hili] = 4;
+    h[l.defplen] = 64;
+    if (l.chips == 1) { // the obsolete pair — 1,1 in every SW 1.97 file
+        h[6] = 1;
+        h[7] = 1;
+    }
+    for (h[l.mute..][0..l.tracks()]) |*b| b.* = 0xFF; // all channels on
+    for (h[l.author..][0..40]) |*b| b.* = ' ';
+    return h;
+}
+
+/// The 1SID template — the default for hand-built modules (the export
+/// path and the tests), which are 1SID unless they say otherwise.
+pub const HEADER_TEMPLATE: [MAX_HEADER]u8 = headerTemplate(1);
 
 pub const SwModule = struct {
     allocator: std.mem.Allocator,
     header: Header,
+    /// Which of the four formats this is — the chip count, the header
+    /// geometry and the track count, all in one pointer. Hand-built
+    /// modules are 1SID until an exporter says otherwise.
+    layout: *const Layout = &LAYOUTS[0],
     /// C64 PRG load address (file bytes 0-1) — varies per file; kept
     /// for byte-identical round trips. $204C = SW 1.97's default.
     load_addr: [2]u8 = .{ 0x4C, 0x20 },
-    /// The file's 64-byte header verbatim (unknown/obsolete offsets
-    /// preserved); the writer re-emits it with counts+typed fields
+    /// The file's header verbatim (unknown/obsolete offsets preserved);
+    /// the writer re-emits `layout.size` of it with counts+typed fields
     /// patched. Hand-built modules start from the template.
-    raw_header: [64]u8 = HEADER_TEMPLATE,
-    /// Per-track orderlists: sequences[subtune * 3 + track].
+    raw_header: [MAX_HEADER]u8 = HEADER_TEMPLATE,
+    /// Per-track orderlists: sequences[subtune * tracks() + track].
     sequences: [][]u8,
     patterns: []Pattern, // patterns[0] = pattern number 1
     instruments: []swinst.SwInstrument, // [0] = instrument number 1
@@ -93,8 +182,18 @@ pub const SwModule = struct {
     tempo_prog_bases: [64]u8, // program number -> offset
     subtune_tempos: [][2]u8, // [left, right] per subtune
 
+    /// SID voices this module drives = 3 per chip. Orderlists come in
+    /// groups of this many, one group per subtune.
+    pub fn tracks(self: *const SwModule) usize {
+        return self.layout.tracks();
+    }
+
+    pub fn chips(self: *const SwModule) usize {
+        return self.layout.chips;
+    }
+
     pub fn subtuneCount(self: *const SwModule) usize {
-        return self.sequences.len / 3;
+        return self.sequences.len / self.tracks();
     }
 
     pub fn deinit(self: *SwModule) void {
@@ -120,20 +219,6 @@ pub const LoadError = error{
     OutOfMemory,
 };
 
-// header offsets relative to the "SWM1" magic (SWM-spec.src)
-const OFF_FSPEED = 4;
-const OFF_HILI = 5;
-const OFF_DEFPLEN = 11;
-const OFF_SEQAMOUNT = 12;
-const OFF_PATAMOUNT = 13;
-const OFF_INSAMOUNT = 14;
-const OFF_CHORDLEN = 15;
-const OFF_TEMPOLEN = 16;
-const OFF_DRIVER = 19;
-const OFF_TUNING = 20;
-const OFF_AUTHOR = 24;
-const HEADER_SIZE = 64;
-
 /// Backwards cursor over the module bytes (mirrors DataIndex--).
 const Cursor = struct {
     data: []const u8,
@@ -153,33 +238,38 @@ const Cursor = struct {
 };
 
 pub fn load(allocator: std.mem.Allocator, bytes: []const u8) LoadError!*SwModule {
-    if (bytes.len < 2 + HEADER_SIZE + 4) return LoadError.TooShort;
+    if (bytes.len < 2 + 4) return LoadError.TooShort;
     const m = bytes[2..]; // skip C64 load address
-    if (!std.mem.eql(u8, m[0..4], "SWM1")) return LoadError.BadMagic;
+    const lay = layoutFor(m[0..4]) orelse return LoadError.BadMagic;
+    if (bytes.len < 2 + @as(usize, lay.size) + 4) return LoadError.TooShort;
+    const tracks = lay.tracks();
 
-    const seq_amount: usize = m[OFF_SEQAMOUNT];
-    const pat_amount: usize = m[OFF_PATAMOUNT];
-    const ins_amount: usize = m[OFF_INSAMOUNT];
-    const chord_len: usize = m[OFF_CHORDLEN];
-    const tempo_len: usize = m[OFF_TEMPOLEN];
-    const subtunes: usize = if (seq_amount != 0) (seq_amount - 1) / 3 + 1 else 1;
-    if (seq_amount == 0 or seq_amount % 3 != 0 or subtunes > MAX_SUBTUNES)
+    const seq_amount: usize = m[lay.seqamo];
+    const pat_amount: usize = m[lay.patamo];
+    const ins_amount: usize = m[lay.insamo];
+    const chord_len: usize = m[lay.chordlen];
+    const tempo_len: usize = m[lay.tempolen];
+    const subtunes: usize = if (seq_amount != 0) (seq_amount - 1) / tracks + 1 else 1;
+    if (seq_amount == 0 or seq_amount % tracks != 0 or subtunes > MAX_SUBTUNES)
         return LoadError.BadCounts;
     if (pat_amount == 0 or pat_amount > 0x7F) return LoadError.BadCounts;
 
     const mod = try allocator.create(SwModule);
     errdefer allocator.destroy(mod);
+    var raw_hdr: [MAX_HEADER]u8 = @splat(0);
+    @memcpy(raw_hdr[0..lay.size], m[0..lay.size]);
     mod.* = .{
         .allocator = allocator,
+        .layout = lay,
         .load_addr = .{ bytes[0], bytes[1] },
-        .raw_header = m[0..HEADER_SIZE].*,
+        .raw_header = raw_hdr,
         .header = .{
-            .fspeed = @max(m[OFF_FSPEED], 1),
-            .highlight = m[OFF_HILI],
-            .default_pattern_len = m[OFF_DEFPLEN],
-            .driver_type = m[OFF_DRIVER],
-            .tuning_type = m[OFF_TUNING],
-            .author = m[OFF_AUTHOR..][0..40].*,
+            .fspeed = @max(m[lay.fspeed], 1),
+            .highlight = m[lay.hili],
+            .default_pattern_len = m[lay.defplen],
+            .driver_type = m[lay.driver],
+            .tuning_type = m[lay.tuning],
+            .author = m[lay.author..][0..40].*,
         },
         .sequences = &.{},
         .patterns = &.{},
@@ -332,11 +422,10 @@ pub fn load(allocator: std.mem.Allocator, bytes: []const u8) LoadError!*SwModule
         }
     }
 
-    // cursor should now sit at the end of the 64-byte header
-    if (cur.pos != HEADER_SIZE) {
-        // tolerate slack (some files carry padding) but not underrun
-        if (cur.pos < HEADER_SIZE) return LoadError.Truncated;
-    }
+    // The cursor should now sit exactly at the end of the header — the
+    // whole-file check that every count was read from the right offset
+    // (it holds for all 143 SW 1.97 modules, all four formats).
+    if (cur.pos < lay.size) return LoadError.Truncated; // tolerate padding
     return mod;
 }
 
@@ -421,14 +510,25 @@ pub fn authorTrim(h: *const Header) []const u8 {
 
 // ---------------------------------------------------------------- tests
 
-test "corpus: every vendored .swm loads with sane structure" {
+/// A corpus file's extension is one of the four formats (and names the
+/// chip count — the same claim as the magic's fourth byte, which is why
+/// the tests cross-check them).
+pub fn isModuleName(name: []const u8) bool {
+    for (&LAYOUTS) |*l| {
+        if (std.mem.endsWith(u8, name, l.ext)) return true;
+    }
+    return false;
+}
+
+test "corpus: every vendored module loads with sane structure" {
     const gpa = std.testing.allocator;
     var dir = try std.fs.cwd().openDir("tests/corpus/swm", .{ .iterate = true });
     defer dir.close();
     var count: usize = 0;
+    var chips_seen: [MAX_CHIPS]usize = @splat(0);
     var iter = dir.iterate();
     while (try iter.next()) |e| {
-        if (e.kind != .file or !std.mem.endsWith(u8, e.name, ".swm")) continue;
+        if (e.kind != .file or !isModuleName(e.name)) continue;
         const bytes = try dir.readFileAlloc(gpa, e.name, 1 << 20);
         defer gpa.free(bytes);
         const mod = load(gpa, bytes) catch |err| {
@@ -436,9 +536,18 @@ test "corpus: every vendored .swm loads with sane structure" {
             return err;
         };
         defer mod.deinit();
+        // the extension and the magic's fourth byte agree
+        try std.testing.expect(std.mem.endsWith(u8, e.name, mod.layout.ext));
+        chips_seen[mod.chips() - 1] += 1;
         try std.testing.expect(mod.header.fspeed >= 1 and mod.header.fspeed <= 8);
         try std.testing.expect(mod.patterns.len > 0);
-        try std.testing.expect(mod.sequences.len % 3 == 0);
+        try std.testing.expect(mod.sequences.len % mod.tracks() == 0);
+        // one orderlist per track per subtune, and at least one subtune
+        try std.testing.expectEqual(
+            mod.sequences.len,
+            mod.subtuneCount() * mod.tracks(),
+        );
+        try std.testing.expect(mod.subtuneCount() >= 1);
         for (mod.patterns) |p| {
             // the decoded stream and the file's row-count byte agree —
             // the invariant that makes rows_data the transport's truth
@@ -449,7 +558,74 @@ test "corpus: every vendored .swm loads with sane structure" {
         for (mod.sequences) |s| try std.testing.expect(s.len > 0);
         count += 1;
     }
-    try std.testing.expectEqual(@as(usize, 7), count);
+    try std.testing.expectEqual(@as(usize, 11), count);
+    // all four formats are represented: 7 x 1SID, 2 x 2SID, 3SID, 4SID
+    try std.testing.expectEqual([MAX_CHIPS]usize{ 7, 2, 1, 1 }, chips_seen);
+}
+
+test "the four layouts: geometry the format guarantees" {
+    for (&LAYOUTS, 1..) |*l, chips| {
+        try std.testing.expectEqual(chips, @as(usize, l.chips));
+        try std.testing.expectEqual(chips * VOICES, l.tracks());
+        // AUTHORPOS == tuneheadersize - 40 in all four (settings.cfg)
+        try std.testing.expectEqual(@as(usize, l.size), @as(usize, l.author) + 40);
+        try std.testing.expect(l.size <= MAX_HEADER);
+        // the mute/solo block is one byte per CHANNEL and fits the header
+        try std.testing.expect(@as(usize, l.mute) + l.tracks() <= l.size);
+        // the magic's 4th byte is the chip-count code, the extension follows
+        try std.testing.expectEqual(l, layoutFor(l.magic).?);
+        try std.testing.expectEqual(l, layoutForChips(chips));
+        // no typed field lands inside the mute block or the author field
+        for ([_]u8{ l.fspeed, l.defplen, l.seqamo, l.patamo, l.insamo, l.chordlen, l.tempolen, l.driver, l.tuning, l.hili }) |off| {
+            try std.testing.expect(off < l.mute or off >= l.mute + l.tracks());
+            try std.testing.expect(off < l.author);
+        }
+    }
+    try std.testing.expectEqual(@as(?*const Layout, null), layoutFor("SWM2"));
+}
+
+test "childhood.sws: a 2SID module is six tracks over two chips" {
+    const gpa = std.testing.allocator;
+    const bytes = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/swm/childhood.sws", 1 << 20);
+    defer gpa.free(bytes);
+    const mod = try load(gpa, bytes);
+    defer mod.deinit();
+
+    try std.testing.expectEqual(@as(usize, 2), mod.chips());
+    try std.testing.expectEqual(@as(usize, 6), mod.tracks());
+    try std.testing.expectEqual(@as(usize, 6), mod.sequences.len);
+    try std.testing.expectEqual(@as(usize, 1), mod.subtuneCount());
+    try std.testing.expectEqual(@as(usize, 73), mod.patterns.len);
+    try std.testing.expectEqual(@as(usize, 11), mod.instruments.len);
+    // the highlight that MOVED: byte 5 is a mute/solo $FF in 2SID, and
+    // reading it there (the 1SID home) would report 255
+    try std.testing.expectEqual(@as(u8, 4), mod.header.highlight);
+    try std.testing.expectEqual(@as(u8, 0xFF), mod.raw_header[5]);
+    try std.testing.expect(std.mem.startsWith(u8, authorTrim(&mod.header), "G. CHIUMMO"));
+    // every track carries a real orderlist (SW writes dummy $FE ones for
+    // unused tracks, so "non-empty" is the check, not "has patterns")
+    for (mod.sequences) |s| try std.testing.expect(s.len > 0);
+}
+
+test "3SID and 4SID: the re-packed header parses too" {
+    const gpa = std.testing.allocator;
+    const cases = [_]struct { path: []const u8, chips: usize, pats: usize, ins: usize }{
+        .{ .path = "tests/corpus/swm/thizizda.swt", .chips = 3, .pats = 55, .ins = 12 },
+        .{ .path = "tests/corpus/swm/4sid-example.swq", .chips = 4, .pats = 17, .ins = 11 },
+    };
+    for (cases) |c| {
+        const bytes = try std.fs.cwd().readFileAlloc(gpa, c.path, 1 << 20);
+        defer gpa.free(bytes);
+        const mod = try load(gpa, bytes);
+        defer mod.deinit();
+        try std.testing.expectEqual(c.chips, mod.chips());
+        try std.testing.expectEqual(c.chips * 3, mod.sequences.len);
+        try std.testing.expectEqual(c.pats, mod.patterns.len);
+        try std.testing.expectEqual(c.ins, mod.instruments.len);
+        try std.testing.expectEqual(@as(u8, 4), mod.header.highlight);
+        try std.testing.expectEqual(@as(u8, 64), mod.header.default_pattern_len);
+        try std.testing.expect(std.mem.startsWith(u8, authorTrim(&mod.header), "HERMIT"));
+    }
 }
 
 test "demo-example decodes to the researched values" {

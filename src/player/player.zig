@@ -2594,6 +2594,166 @@ test "EXPORT oracle: the exported .swm replays the duet's SD stream" {
     try std.testing.expectEqual(sw_windowed.items.len, hycap.recs.items.len);
 }
 
+test "EXPORT oracle: a TWO-CHIP rig exports a .sws that replays both chips" {
+    // The multi-SID half of the export guarantee (session 18). Same
+    // dialect script, but six SD columns across two chips — and chip 2
+    // gets the voices ROTATED, so any confusion between chips or
+    // between voices inside a chip shows up as a mismatch instead of
+    // cancelling out. The whole pipeline is in the loop again: build ->
+    // write (SWMS magic, 6 orderlists) -> load -> the N-track player,
+    // versus two HybridSids driven by one row clock.
+    const swplayer = @import("../sid/swplayer.zig");
+    const swmod = @import("../sid/swmod.zig");
+    const swexport = @import("../sid/swexport.zig");
+    const swwriter = @import("../sid/swwriter.zig");
+    const gpa = std.testing.allocator;
+    var insts = try loadSdfxInsts(gpa);
+    const ROWS = SDFX_ROWS;
+
+    // ---- the duet: chip 1 on channels 0..2, chip 2 on 3..5 rotated
+    var cells: [ROWS * itf.MAX_CHANNELS]itf.Cell = @splat(.{});
+    sdfxFillCells(&cells);
+    const ROT = [3]usize{ 2, 0, 1 }; // chip 2 voice v plays chip 1's ROT[v]
+    for (0..ROWS) |row| {
+        for (0..3) |v| {
+            cells[row * itf.MAX_CHANNELS + 3 + v] =
+                cells[row * itf.MAX_CHANNELS + ROT[v]];
+        }
+    }
+    var it_pats = [1]itf.Pattern{.{ .rows = ROWS, .cells = &cells }};
+    var it_orders = [1]u8{0};
+    var it_mod = itf.Module{
+        .gpa = undefined, // never deinit'd
+        .arena = undefined,
+        .orders = &it_orders,
+        .patterns = &it_pats,
+    };
+
+    // ---- export: six channels in chip-then-voice order -> 2SID
+    const built = try swexport.build(
+        gpa,
+        &it_mod,
+        &.{ 0, 1, 2, 3, 4, 5 },
+        &insts,
+        .{ .speed = 6, .author = "2SID EXPORT ORACLE" },
+        null,
+    );
+    defer built.deinit();
+    try std.testing.expectEqual(@as(usize, 2), built.chips());
+    try std.testing.expectEqual(@as(usize, 6), built.sequences.len);
+    const bytes = try swwriter.write(gpa, built);
+    defer gpa.free(bytes);
+    try std.testing.expectEqualSlices(u8, "SWMS", bytes[2..6]);
+    const loaded = try swmod.load(gpa, bytes);
+    defer loaded.deinit();
+    try std.testing.expectEqual(@as(usize, 2), loaded.chips());
+
+    // the capture carries the CHIP index — that is the new thing to get
+    // wrong, so it is the thing the comparison must see
+    const Rec = struct { call: u32, chip: u8, addr: u8, val: u8 };
+    const SwCap = struct {
+        recs: std.ArrayList(Rec) = .{},
+        call: u32 = 0,
+        gpa: std.mem.Allocator,
+        pub fn write(self: *@This(), sid_idx: usize, addr: u8, value: u8) void {
+            self.recs.append(self.gpa, .{
+                .call = self.call,
+                .chip = @intCast(sid_idx),
+                .addr = addr,
+                .val = value,
+            }) catch @panic("oom");
+        }
+    };
+    var swcap = SwCap{ .gpa = gpa };
+    defer swcap.recs.deinit(gpa);
+    var swp = swplayer.SwPlayer.init(loaded, 0);
+    swp.playing.store(true, .release);
+    const SW_CALLS: u32 = 30 * 6;
+    var call: u32 = 0;
+    while (call < SW_CALLS) : (call += 1) {
+        swcap.call = call;
+        swp.playerCall(&swcap);
+    }
+
+    // ---- the duet: two hybrids, one row clock
+    const HyCap = struct {
+        recs: std.ArrayList(Rec) = .{},
+        call: u32 = 0,
+        chip: u8 = 0,
+        gpa: std.mem.Allocator,
+        fn writeFn(ctx: *anyopaque, addr: u8, val: u8) void {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.recs.append(self.gpa, .{
+                .call = self.call,
+                .chip = self.chip,
+                .addr = addr,
+                .val = val,
+            }) catch @panic("oom");
+        }
+    };
+    var hy0 = HyCap{ .gpa = gpa, .chip = 0 };
+    defer hy0.recs.deinit(gpa);
+    var hy1 = HyCap{ .gpa = gpa, .chip = 1 };
+    defer hy1.recs.deinit(gpa);
+    var hs0 = swhy.HybridSid{ .pool = &insts, .write_fn = HyCap.writeFn, .write_ctx = &hy0 };
+    var hs1 = swhy.HybridSid{ .pool = &insts, .write_fn = HyCap.writeFn, .write_ctx = &hy1 };
+    const p = try gpa.create(Player);
+    defer gpa.destroy(p);
+    p.* = Player.init(&it_mod, 48000);
+    p.loop_song = true;
+    p.playing.store(true, .release);
+    p.sids[0] = &hs0;
+    p.sids[1] = &hs1;
+    p.sid_mask = 0b111111;
+    p.sid_voice_chan[0] = .{ 0, 1, 2 };
+    p.sid_voice_chan[1] = .{ 3, 4, 5 };
+
+    var tick: u32 = 0;
+    while (tick < SW_CALLS - 2) : (tick += 1) {
+        p.processTick();
+        try std.testing.expect(!p.ended);
+        hy0.call = tick;
+        hy1.call = tick;
+        p.sidTick();
+    }
+
+    // ---- compare per chip: SW call c (c >= 2) == hybrid tick c-2
+    for ([_]u8{ 0, 1 }) |ci| {
+        const hy = if (ci == 0) &hy0 else &hy1;
+        var win: std.ArrayList(Rec) = .{};
+        defer win.deinit(gpa);
+        for (swcap.recs.items) |r| {
+            if (r.call >= 2 and r.chip == ci)
+                try win.append(gpa, .{ .call = r.call - 2, .chip = r.chip, .addr = r.addr, .val = r.val });
+        }
+        try std.testing.expect(hy.recs.items.len > 1000); // nontrivial
+        const n = @min(win.items.len, hy.recs.items.len);
+        for (win.items[0..n], hy.recs.items[0..n], 0..) |a, b, k| {
+            if (a.call != b.call or a.addr != b.addr or a.val != b.val) {
+                std.debug.print(
+                    "2SID EXPORT oracle diverges on chip {d} at write {d}: " ++
+                        "SW call {d} ${x:0>2}={x:0>2} vs hybrid tick {d} ${x:0>2}={x:0>2}\n",
+                    .{ ci, k, a.call, a.addr, a.val, b.call, b.addr, b.val },
+                );
+                return error.OracleMismatch;
+            }
+        }
+        try std.testing.expectEqual(win.items.len, hy.recs.items.len);
+    }
+    // and the two chips really do differ — the rotation is audible, so a
+    // pass cannot be an artefact of both sides playing the same thing
+    var same = hy0.recs.items.len == hy1.recs.items.len;
+    if (same) {
+        for (hy0.recs.items, hy1.recs.items) |a, b| {
+            if (a.addr != b.addr or a.val != b.val) {
+                same = false;
+                break;
+            }
+        }
+    }
+    try std.testing.expect(!same);
+}
+
 // ---- M8 co-playback test rig ------------------------------------------
 
 /// Register capture that both transports write into: a `write` method for

@@ -36,13 +36,25 @@ import sys
 p = sys.argv[1]
 s = open(p).read()
 hook = '''
-/* --- duetracker oracle: optional SID register write trace ------------- */
+/* --- duetracker oracle: optional SID register write trace -------------
+   Traces ALL of cRSID's SID chips (a 2SID export writes $D400 AND
+   $D420), and encodes which chip in bits 5-6 of the register byte —
+   the same packing our --swm-trace uses, so 1SID traces are unchanged
+   byte for byte and a multi-SID pair still diffs as one stream. */
 #include <stdio.h>
 FILE* g_regtrace_file = 0;
 long long g_regtrace_sample = 0;
 static void regtrace (unsigned short address, unsigned char data) {
- if (g_regtrace_file && 0xD400 <= address && address <= 0xD418)
-  fprintf(g_regtrace_file, "%lld %02X %02X\\n", g_regtrace_sample, address & 0x1F, data);
+ int i;
+ if (!g_regtrace_file) return;
+ for (i = 1; i <= 4; i++) {
+  unsigned short base = cRSID_C64.SID[i].BaseAddress;
+  if (base && base <= address && address <= base + 0x18) {
+   fprintf(g_regtrace_file, "%lld %02X %02X\\n", g_regtrace_sample,
+           ((address - base) & 0x1F) | ((i - 1) << 5), data);
+   return;
+  }
+ }
 }
 /* -------------------------------------------------------------------- */
 '''

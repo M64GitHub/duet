@@ -154,10 +154,12 @@ pub const FileDialog = struct {
     /// The extensions this context lists (lowercase, with dot).
     fn exts(self: *const FileDialog) []const []const u8 {
         return switch (self.ctx) {
-            .any => &.{ ".zon", ".it", ".swm", ".swi", ".wav" },
+            // all four SW module extensions: .swm/.sws/.swt/.swq are
+            // one container, the magic's fourth byte carries the count
+            .any => &.{ ".zon", ".it", ".swm", ".sws", ".swt", ".swq", ".swi", ".wav" },
             .project => &.{".zon"},
             .module => &.{".it"},
-            .swm => &.{".swm"},
+            .swm => &.{ ".swm", ".sws", ".swt", ".swq" },
             .swi => &.{ ".swi", ".wav" }, // the instrument-picker context
         };
     }
@@ -587,7 +589,7 @@ pub const FileDialog = struct {
                 .any => "FILE (.zon .it .swm .swi .wav)",
                 .project => "PROJECT (.zon)",
                 .module => "IT MODULE (.it)",
-                .swm => "SWM (.swm)",
+                .swm => "SW MODULE (.swm .sws .swt .swq)",
                 .swi => "INSTRUMENT (.swi .wav)",
             }}) catch " OPEN ";
         widgets.frame(c, x0, y0, r.w, r.h, title);
@@ -784,7 +786,8 @@ fn extBadge(c: *TextCanvas, x: usize, y: usize, shown: []const u8, bg: theme.Rgb
         theme.accent_pink
     else if (std.ascii.eqlIgnoreCase(ext, ".it"))
         theme.ins_col
-    else if (std.ascii.eqlIgnoreCase(ext, ".swm"))
+    else if (std.ascii.eqlIgnoreCase(ext, ".swm") or std.ascii.eqlIgnoreCase(ext, ".sws") or
+        std.ascii.eqlIgnoreCase(ext, ".swt") or std.ascii.eqlIgnoreCase(ext, ".swq"))
         theme.sid_hdr
     else if (std.ascii.eqlIgnoreCase(ext, ".swi"))
         theme.accent_hot

@@ -51,3 +51,37 @@ Real-world scene modules from [The Mod Archive](https://modarchive.org/). Module
 - **Karsten Koch**: guessed-artist search on The Mod Archive returned no .it modules (he tracked mostly XM) — substituted second tracks by Skaven and Necros.
 - **Purple Motion**: his classics are S3M-format; the only .it found (`drop_mania_mobile.it`) is a later mobile-game track, not a canonical scene release — skipped.
 - `drozerix_-_perfect_pale.it` is musically a simple chiptune but 2.6 MB on disk (16-bit samples); the genuinely tiny simple files are `1_channel_moog.it` (5.6 KB) and `dk-tune.it` (4.1 KB).
+
+## swm/ — SID-Wizard modules, all four formats
+
+The SWM corpus is vendored from `../SID-Wizard-1.97-sources-examples`
+(WTF-licensed, Hermit / Mihaly Horvath). Seven 1SID `.swm` files pin the
+loader, the packed-NOP RLE and the transport; the four multi-SID files
+below were added in session 18, when the loader/writer/player became
+generic over 1–4 chips.
+
+`.swm/.sws/.swt/.swq` are ONE container — the chip count is the magic's
+fourth byte (1/S/T/Q) and it moves the header's field offsets around a
+mute/solo block that is one byte per channel. All four layouts are in
+docs/RESEARCH-SIDWIZARD.md, verified field-by-field against all 143 SW
+1.97 module files in the tree.
+
+| File | Bytes | Format | Why chosen |
+|---|---:|---|---|
+| childhood.sws | 5,162 | 2SID, 6 tracks, 73 ptn, 11 ins | G. Chiummo, "A Childhood Dream" — the 2SID reference. Register-stream oracle vs its shipped `childhood-2SID.sid` export scores **0** (byte-exact). Its highlight byte lives at $15, the offset that MOVED — reading it at the 1SID home returns a mute/solo $FF, so this file is also the layout's own regression test. |
+| chb-stickman.sws | 2,218 | 2SID, 6 tracks, 32 ptn, 9 ins | Chabee, "Stickman" — a second, much smaller 2SID tune (and a 2025 save, so the newest file in the corpus). Oracle score **0**. |
+| thizizda.swt | 3,375 | 3SID, 9 tracks, 55 ptn, 12 ins | Hermit, "Thiz Iz Da Gizda 3SID" — the re-packed 65-byte header (counts at 6..$A, author at $19, 9-byte mute block at $10). Oracle score **0**. |
+| 4sid-example.swq | 1,263 | 4SID, 12 tracks, 17 ptn, 11 ins | Hermit's 4SID example — the widest rig SID-Wizard ships, 69-byte header, and the smallest multi-SID file. Oracle score **0**. |
+
+Byte-identical `write(load(f))` is pinned for all eleven in
+`swwriter.zig`'s corpus test, and over all 143 files in the SW tree by
+`--resave` (the one refusal is `sng-imports/sixpack.swm`, whose pattern
+stream is 252 bytes — over SWM-spec's own 249 cap, so real SID-Wizard
+could not hold it either).
+
+**Two tunes in the SW tree are NOT byte-exact against their exports** and
+are deliberately left out of the corpus: `egblues.sws` (score 789) and
+`ramos.swt` (score 1319). Both diverge only on CHIP 0, and both hit the
+same latent 1SID bug — a bare instrument change (ins column set, note
+column empty) on a voice that has never started a note starts a sound in
+our player and does not on the 6502. See HANDOFF-NEW.md §4.

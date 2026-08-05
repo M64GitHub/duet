@@ -530,8 +530,9 @@ pub fn main() !void {
             return usageError(a);
         } else if (std.mem.endsWith(u8, a, ".swi")) {
             try swi_files.append(allocator, a);
-        } else if (std.mem.endsWith(u8, a, ".swm")) {
-            swm_path = a; // own slot: .it + .swm can co-load
+        } else if (swmod.isModuleName(a)) {
+            // .swm/.sws/.swt/.swq — own slot: .it + a SW module co-load
+            swm_path = a;
         } else if (std.mem.endsWith(u8, a, ".zon")) {
             project_path = a; // project file (src/project.zig)
         } else if (std.mem.endsWith(u8, a, ".wav")) {
@@ -700,18 +701,29 @@ pub fn main() !void {
             try runSwmTrace(allocator, sm, path, render_seconds, subtune);
         },
         .resave => |out_path| {
-            // .swm out = the SWM writer path (load + write, the round
-            // trip the corpus test pins — byte-identical for SW saves)
-            if (std.ascii.endsWithIgnoreCase(out_path, ".swm")) {
-                const sm = sw_module orelse return usageError("--resave <out.swm> needs a .swm file");
+            // A SW module out = the SWM writer path (load + write, the
+            // round trip the corpus test pins — byte-identical for SW
+            // saves). The extension must match the module's OWN chip
+            // count: writing a 2SID module to `.swm` would name it a
+            // 1SID file that no SID-Wizard build can open.
+            if (swmod.isModuleName(out_path)) {
+                const sm = sw_module orelse
+                    return usageError("--resave <out.swm|.sws|.swt|.swq> needs a SW module");
+                if (!std.ascii.endsWithIgnoreCase(out_path, sm.layout.ext)) {
+                    std.debug.print(
+                        "resave: {s} is a {d}SID module, so it must be written as {s} (not {s})\n",
+                        .{ swm_path orelse "(swm)", sm.chips(), sm.layout.ext, out_path },
+                    );
+                    std.process.exit(1);
+                }
                 const bytes = sww.write(allocator, sm) catch |err| {
                     std.debug.print("resave: swm write failed: {}\n", .{err});
                     std.process.exit(1);
                 };
                 defer allocator.free(bytes);
                 try std.fs.cwd().writeFile(.{ .sub_path = out_path, .data = bytes });
-                std.debug.print("resaved {s} ({d} bytes) -> {s}\n", .{
-                    swm_path orelse "(swm)", bytes.len, out_path,
+                std.debug.print("resaved {s} ({d} bytes, {d}SID) -> {s}\n", .{
+                    swm_path orelse "(swm)", bytes.len, sm.chips(), out_path,
                 });
                 return;
             }
@@ -838,34 +850,34 @@ pub fn main() !void {
                 return usageError("--export-swm exports SD columns from an IT song (a loaded .swm resaves via --resave)");
             if (sid_chan_count == 0)
                 return usageError("--export-swm needs a SID rig (--sid-channels N,N,N or a project with one)");
+            // The RIG picks the format: one chip writes .swm, two .sws,
+            // three .swt, four .swq — same container, the magic's fourth
+            // byte carries the count. The output extension follows the
+            // rig rather than the command line, so a two-chip duet can
+            // never be handed out under a name that says 1SID.
+            var cbuf: [swmod.MAX_TRACKS]u8 = undefined;
+            const chans: []const u8 = if (cli_rig) |r|
+                rigExportChannels(r, &cbuf)
+            else
+                sid_channels[0..sid_chan_count];
+            const chips = exportChipCount(cli_rig);
+            const ext = swmod.extForChips(chips);
             var obuf: [std.fs.max_path_bytes]u8 = undefined;
-            const out_path = if (std.ascii.endsWithIgnoreCase(out, ".swm"))
+            const out_path = if (std.ascii.endsWithIgnoreCase(out, ext))
                 out
             else
-                try std.fmt.bufPrint(&obuf, "{s}.swm", .{out});
+                try std.fmt.bufPrint(&obuf, "{s}{s}", .{ stripSwExt(out), ext });
             var ibuf: [40]u8 = undefined;
             const info = exportInfoLine(&ibuf, m, if (proj) |*p| p.author else "");
-            if (multiChipExport(cli_rig)) |n| {
-                std.debug.print(
-                    \\--export-swm: this rig has {d} SID chips, and the writer
-                    \\  emits 1SID .swm only. SID-Wizard's own multi-SID files
-                    \\  are SWMS/.sws (2SID), SWMT/.swt (3SID), SWMQ/.swq (4SID)
-                    \\  — same container, magic byte 4 carries the count. Until
-                    \\  the writer speaks them, exporting would silently drop
-                    \\  every chip but the first, so it refuses instead.
-                    \\
-                , .{n});
-                std.process.exit(1);
-            }
             var stats = swexport.Stats{};
-            exportSwmFiles(allocator, m, sid_channels[0..sid_chan_count], swi_pool.insts, info, out_path, &stats) catch |err| {
-                printExportError(err, m.speed, swi_pool.insts.len);
+            exportSwmFiles(allocator, m, chans, swi_pool.insts, info, out_path, &stats) catch |err| {
+                printExportError(err, m.speed, swi_pool.insts.len, chips);
                 std.process.exit(1);
             };
-            std.debug.print("exported {s}  ({d} patterns, {d} instruments, tempo {d}, {d} notes)\n", .{
-                out_path, stats.patterns, swi_pool.insts.len, m.speed, stats.notes,
+            std.debug.print("exported {s}  ({d}SID, {d} patterns, {d} instruments, tempo {d}, {d} notes)\n", .{
+                out_path, chips, stats.patterns, swi_pool.insts.len, m.speed, stats.notes,
             });
-            printExportNotes(&stats, m.tempo);
+            printExportNotes(&stats, m.tempo, cli_rig);
         },
         .swi_dump => {
             if (swi_pool.insts.len == 0)
@@ -1086,6 +1098,16 @@ fn transportRewind(rig: *swrig.SidRig, it: ?*pl.Player, sw: ?*swplayer.SwPlayer)
     rig.requestSilence();
 }
 
+/// Give the engine one reSID instance per chip a SW module names — a
+/// .sws is two chips, a .swq four, and chip c's writes go to engine SID
+/// c (the same index the rig uses, so "chip 2" means one thing all the
+/// way down). Every chip lands CENTRED: SW modules carry no pan, and a
+/// centred chip returns unity as an early out, so a 1SID render stays
+/// byte-identical to what it was before multi-SID existed.
+fn addSwmSids(engine: *sid_eng.SidEngine, sm: *const swmod.SwModule, model: sid_eng.Model) !void {
+    for (0..sm.chips()) |c| try engine.setSid(c, model, .interpolate);
+}
+
 /// Headless SWM render: the transport on lane 3 at fspeed x 50 Hz.
 fn runRenderSwm(
     allocator: std.mem.Allocator,
@@ -1099,7 +1121,7 @@ fn runRenderSwm(
     defer allocator.destroy(engine);
     engine.* = sid_eng.SidEngine.init(SAMPLE_RATE);
     defer engine.deinit();
-    _ = try engine.addSid(model, .interpolate);
+    try addSwmSids(engine, sm, model);
     engine.setLane(swrig.LANE_SONG, 50.0 * @as(f64, @floatFromInt(sm.header.fspeed)));
 
     const player = try allocator.create(swplayer.SwPlayer);
@@ -1321,7 +1343,7 @@ fn runRender(
         const e = try allocator.create(sid_eng.SidEngine);
         e.* = sid_eng.SidEngine.init(SAMPLE_RATE);
         engine = e;
-        _ = try e.addSid(model, .interpolate);
+        try addSwmSids(e, sm, model);
         e.enabled.store(true, .release); // no lanes: player spans clock it
         const sp = try allocator.create(swplayer.SwPlayer);
         sp.* = swplayer.SwPlayer.init(sm, subtune);
@@ -1378,10 +1400,13 @@ fn runSwmTrace(
         allocator: std.mem.Allocator,
         call: u32 = 0,
         pub fn write(self: *@This(), sid_idx: usize, addr: u8, value: u8) void {
-            _ = sid_idx;
             var rec: [6]u8 = undefined;
             std.mem.writeInt(u32, rec[0..4], self.call, .little);
-            rec[4] = addr;
+            // A SID register address is 5 bits, so the chip index rides
+            // in bits 5-6: a 1SID trace is byte-identical to what the
+            // oracle tooling always read, and a multi-SID one stays
+            // one stream instead of merging two chips' $D404 together.
+            rec[4] = addr | (@as(u8, @intCast(sid_idx & 3)) << 5);
             rec[5] = value;
             self.out.appendSlice(self.allocator, &rec) catch {};
         }
@@ -1399,20 +1424,20 @@ fn runSwmTrace(
     // seqpos/pattern/row) to stderr — maps trace_diff call numbers to
     // musical events when hunting transport divergences.
     const rowlog = std.process.hasNonEmptyEnvVar(allocator, "SWM_ROWLOG") catch false;
-    var prev_state: [3][3]u8 = @splat(@splat(0xAA));
+    var prev_state: [swmod.MAX_TRACKS][3]u8 = @splat(@splat(0xAA));
     var i: u32 = 0;
     while (i < calls) : (i += 1) {
         te.call = i;
         player.playerCall(&te);
         if (rowlog) {
-            var state: [3][3]u8 = undefined;
-            for (&player.tracks, 0..) |*t, ti|
+            var state: [swmod.MAX_TRACKS][3]u8 = @splat(@splat(0));
+            for (player.tracks[0..player.n_tracks], 0..) |*t, ti|
                 state[ti] = .{ t.seq_pos, t.cur_ptn, t.row };
             if (!std.mem.eql(u8, @as([]const u8, @ptrCast(&state)), @as([]const u8, @ptrCast(&prev_state)))) {
-                const v0 = &player.chip.voices[0];
+                const v0 = &player.chips[0].voices[0];
                 const t0 = &player.tracks[0];
                 std.debug.print("rowlog call={d}", .{i});
-                for (state) |s|
+                for (state[0..player.n_tracks]) |s|
                     std.debug.print("  s{d} p{X:0>2} r{d}", .{ s[0], s[1], s[2] });
                 std.debug.print("  | t0 not={X:0>2} ifx={X:0>2} ins={X:0>2} spd={d}  v0 pwt={X:0>2} pw={X:0>2}{X:0>2}\n", .{
                     t0.cur_not, t0.cur_ifx, t0.cur_ins, t0.spd_cnt, v0.pwt_pos, v0.pw_hi, v0.pw_lo,
@@ -1737,7 +1762,7 @@ fn runDumpScreen(
     if (st.swmView()) |sm| initSwmView(&st, sm) else if (st.swm) |sm| initSwmPtns(&st, sm);
     st.used_chans = if (mod != null)
         st.rig.colCount()
-    else if (st.swmView() != null) 3 else 8;
+    else if (st.swmView()) |sm| sm.tracks() else 8;
     st.cursor_row = 4;
     st.cursor_chan = 1;
     st.sid_pool = swi_pool.insts;
@@ -2058,7 +2083,9 @@ fn runAudioTest() !void {
 /// Seed swm_ptns: each track shows its orderlist's first pattern (the
 /// live snapshot mirror takes over once the transport runs).
 fn initSwmPtns(st: *hud.State, sm: *const swmod.SwModule) void {
-    for (0..3) |t| {
+    st.swm_ptns = @splat(0);
+    st.swm_rows = @splat(0);
+    for (0..sm.tracks()) |t| {
         st.swm_ptns[t] = 0;
         if (t < sm.sequences.len) {
             for (sm.sequences[t]) |v| {
@@ -2084,13 +2111,13 @@ fn syncPattern(st: *hud.State) void {
         // tracks are appended as extra columns. POLY extends the axis to
         // the LONGEST block — shorter blocks wrap in the draw layer.
         const m = st.module.?;
-        st.used_chans = st.rig.colCount() + 3;
+        st.used_chans = st.rig.colCount() + st.swTracks();
         st.n_patterns = @max(m.patterns.len, 1);
         if (st.pattern_idx >= st.n_patterns) st.pattern_idx = 0;
         var rows: usize = if (m.patterns.len > 0) m.patterns[st.pattern_idx].rows else 64;
         if (st.polyOn()) {
             if (st.swm) |sm| {
-                for (0..3) |t| {
+                for (0..st.swTracks()) |t| {
                     const pidx = st.swm_ptns[t];
                     if (pidx < sm.patterns.len and sm.patterns[pidx].rows > 0)
                         rows = @max(rows, sm.patterns[pidx].rows);
@@ -2102,7 +2129,8 @@ fn syncPattern(st: *hud.State) void {
         return;
     }
     if (st.swmView()) |sm| {
-        st.used_chans = 3; // the SWM grid is the three SID voice tracks
+        // the SWM grid is the module's SID voice tracks: 3 per chip
+        st.used_chans = sm.tracks();
         st.n_patterns = @max(sm.patterns.len, 1);
         if (st.pattern_idx >= st.n_patterns) st.pattern_idx = 0;
         const p0 = @min(st.swm_ptns[0], sm.patterns.len -| 1);
@@ -3306,7 +3334,7 @@ fn applySwCellWrite(
     hold: ?u64,
 ) void {
     const sm = sess.sw_module orelse return;
-    const pidx = st.swm_ptns[@min(track, 2)];
+    const pidx = st.swm_ptns[@min(track, swmod.MAX_TRACKS - 1)];
     if (pidx >= sm.patterns.len) return;
     const pat = &sm.patterns[pidx];
     if (row >= pat.rows_data.len) return;
@@ -3350,7 +3378,7 @@ fn patternEditChar(
         .none => return false,
         .sw_cell => |t| {
             const sm = sess.sw_module.?;
-            const row = sm.patterns[st.swm_ptns[@min(t.track, 2)]].rowAt(t.row);
+            const row = sm.patterns[st.swm_ptns[@min(t.track, swmod.MAX_TRACKS - 1)]].rowAt(t.row);
             const field = patedit.fieldAt(.sd, st.cursor_field);
             switch (patedit.swmKey(&st.ed, field, row, ch, st.jam_octave, st.stampForSw())) {
                 .pass => return false,
@@ -3425,7 +3453,7 @@ fn patternShiftEdit(
         .none => return false,
         .sw_cell => |t| {
             const sm = sess.sw_module.?;
-            const row = sm.patterns[st.swm_ptns[@min(t.track, 2)]].rowAt(t.row);
+            const row = sm.patterns[st.swm_ptns[@min(t.track, swmod.MAX_TRACKS - 1)]].rowAt(t.row);
             if (patedit.swmTranspose(&st.ed, row, delta, st.stampForSw())) |w|
                 applySwCellWrite(sess, st, rig, jam_hold, t.track, t.row, w, 15);
             return true;
@@ -3602,6 +3630,10 @@ fn buildGraph(
         p.* = swplayer.SwPlayer.init(sm, sess.subtune);
         sess.sw_player = p;
         if (sess.module == null) rig.song = p; // lane-driven .song mode
+        // a .sws/.swt/.swq needs its OTHER chips: boot only ever made
+        // one, and chip 2's writes would land on a null slot in silence
+        if (sid_ok and sm.chips() > 1)
+            addSwmSids(engine, sm, sess.sid_model) catch {};
     }
     // jam pool: loose .swi files first, then the SWM's embedded bank —
     // same order as the TAB instrument list (S## then W##)
@@ -4367,13 +4399,23 @@ fn applyExportSwm(
     const info = exportInfoLine(&ibuf, m, sess.author_buf[0..sess.author_len]);
     var stats = swexport.Stats{};
     var sbuf: [64]u8 = undefined;
+    // the whole rig, and the extension the rig implies — the dialog
+    // offers a name, the chip count decides what it really is
+    var cbuf: [swmod.MAX_TRACKS]u8 = undefined;
+    const chans = rigExportChannels(sess.rig, &cbuf);
+    const ext = swmod.extForChips(exportChipCount(sess.rig));
+    var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const real_path = if (std.ascii.endsWithIgnoreCase(out_path, ext))
+        out_path
+    else
+        std.fmt.bufPrint(&pbuf, "{s}{s}", .{ stripSwExt(out_path), ext }) catch out_path;
     exportSwmFiles(
         allocator,
         m,
-        sess.sid_channels[0..sess.sid_chan_count],
+        chans,
         sess.swi_pool.insts,
         info,
-        out_path,
+        real_path,
         &stats,
     ) catch |err| {
         const msg = std.fmt.bufPrint(&sbuf, "EXPORT failed: {s}", .{exportReason(err)}) catch
@@ -4384,11 +4426,11 @@ fn applyExportSwm(
     const bent = stats.dropped_tempo_fx + stats.wrapped_notes + stats.dangling_ins;
     const msg = (if (bent > 0)
         std.fmt.bufPrint(&sbuf, "exported {s} - {d} ptn, {d} bent (--export-swm details)", .{
-            std.fs.path.basename(out_path), stats.patterns, bent,
+            std.fs.path.basename(real_path), stats.patterns, bent,
         })
     else
         std.fmt.bufPrint(&sbuf, "exported {s} - {d} patterns, {d} notes", .{
-            std.fs.path.basename(out_path), stats.patterns, stats.notes,
+            std.fs.path.basename(real_path), stats.patterns, stats.notes,
         })) catch "exported";
     st.setStatus(msg);
 }
@@ -4397,7 +4439,7 @@ fn applyExportSwm(
 fn exportReason(err: anyerror) []const u8 {
     return switch (err) {
         error.SpeedOutOfRange => "speed outside SW's 3..127",
-        error.TooManyInstruments => "pool > 36 instruments (SW cap)",
+        error.TooManyInstruments => "pool over the chip count's instrument cap",
         error.TooManyPatterns => "> 127 patterns",
         error.PatternTooLong => "a pattern > 248 rows",
         error.PatternTooBig => "a pattern too dense (> 249 bytes)",
@@ -4408,15 +4450,20 @@ fn exportReason(err: anyerror) []const u8 {
 
 /// The honest reasons an export refuses (the format-decision rule:
 /// gate on the check AND show why).
-fn printExportError(err: anyerror, speed: u8, pool_len: usize) void {
+fn printExportError(err: anyerror, speed: u8, pool_len: usize, chips: usize) void {
     switch (err) {
         error.SpeedOutOfRange => std.debug.print(
             "export-swm: IT speed {d} is outside SW's tempo range (the NORMAL player needs 3..127)\n",
             .{speed},
         ),
         error.TooManyInstruments => std.debug.print(
-            "export-swm: {d} pool instruments — SID-Wizard selects only 36\n",
-            .{pool_len},
+            "export-swm: {d} pool instruments — a {d}SID SID-Wizard selects only {d} " ++
+                "(the C64 runs out of memory, not out of numbers: 36/29/26/22 for 1-4 chips)\n",
+            .{ pool_len, chips, swexport.instCap(chips) },
+        ),
+        error.TooManyChips => std.debug.print(
+            "export-swm: SID-Wizard tops out at four chips (.swq)\n",
+            .{},
         ),
         error.TooManyPatterns => std.debug.print(
             "export-swm: needs more than the orderlist's 127 pattern numbers\n",
@@ -4439,7 +4486,20 @@ fn printExportError(err: anyerror, speed: u8, pool_len: usize) void {
 }
 
 /// The receipt's honesty lines — what the conversion dropped or bent.
-fn printExportNotes(stats: *const swexport.Stats, tempo: u8) void {
+fn printExportNotes(stats: *const swexport.Stats, tempo: u8, r: ?sidrig.Rig) void {
+    // PAN is a DUET-side monitor setting: SW modules carry no stereo
+    // field at all, so a panned rig exports centred and the receipt has
+    // to say so — it is the one thing the export silently loses.
+    if (r) |rr| {
+        var panned: usize = 0;
+        for (0..sidrig.MAX_SIDS) |c| {
+            if (rr.active(c) and rr.chips[c].pan != 0) panned += 1;
+        }
+        if (panned > 0) std.debug.print(
+            "  note: {d} chip(s) panned off centre — SWM carries no pan, so the export is centred\n",
+            .{panned},
+        );
+    }
     if (stats.dropped_tempo_fx > 0) std.debug.print(
         "  note: {d} time-family FX dropped (time belongs to the IT clock — SDx/Txx and the $10-$15 family don't travel)\n",
         .{stats.dropped_tempo_fx},
@@ -4585,14 +4645,45 @@ fn syncRigToState(st: *hud.State, sess: *const Session) void {
     syncPattern(st);
 }
 
-/// More than one live chip? Return the count. The SWM WRITER emits 1SID
-/// .swm only; a rig of two would export as chip 1 alone, which is
-/// SILENT DATA LOSS — the worst outcome available. Refusing with the
-/// reason is the export receipt's own rule applied to itself.
-fn multiChipExport(r: ?sidrig.Rig) ?usize {
-    const rr = r orelse return null;
-    const n = rr.activeCount();
-    return if (n > 1) n else null;
+/// THE EXPORT'S CHANNEL LIST: every LIVE chip's three voices in
+/// chip-then-voice order — the order SID-Wizard itself stores orderlists
+/// in (SWMconvert.c GenerateSWS: subtune-major, track-minor). The length
+/// picks the format, three channels per chip: .swm, .sws, .swt, .swq.
+///
+/// A PARKED chip contributes nothing and its neighbours close up behind
+/// it: parking means silent, so writing those columns into the export
+/// would hand back exactly what the switch turned off. An UNBOUND voice
+/// (a free-form `--sid-channels 4,5`) keeps its slot and exports an
+/// empty track instead, because voice position inside a chip is
+/// hardware — voice 3's filter routing is not voice 2's.
+fn rigExportChannels(r: sidrig.Rig, out: *[swmod.MAX_TRACKS]u8) []const u8 {
+    var n: usize = 0;
+    for (0..sidrig.MAX_SIDS) |c| {
+        if (!r.active(c)) continue;
+        for (r.chips[c].chans) |ch| {
+            if (n >= out.len) break;
+            out[n] = ch;
+            n += 1;
+        }
+    }
+    return out[0..n];
+}
+
+/// Live chips in the rig — the number that decides the export target.
+fn exportChipCount(r: ?sidrig.Rig) usize {
+    const rr = r orelse return 1;
+    return @max(rr.activeCount(), 1);
+}
+
+/// Drop a SW module extension so the rig's own can replace it —
+/// `--export-swm out.swm` on a two-chip rig writes `out.sws`, not
+/// `out.swm.sws`.
+fn stripSwExt(path: []const u8) []const u8 {
+    for (&swmod.LAYOUTS) |*l| {
+        if (std.ascii.endsWithIgnoreCase(path, l.ext))
+            return path[0 .. path.len - l.ext.len];
+    }
+    return path;
 }
 
 /// Move a chip's voices to their FIXED HOME, carrying their pattern
@@ -4895,10 +4986,18 @@ fn applySwmSaveAs(
     allocator: std.mem.Allocator,
     sess: *Session,
     st: *hud.State,
-    path: []const u8,
+    typed_path: []const u8,
 ) void {
     const sm = sess.sw_module orelse return;
     var buf: [96]u8 = undefined;
+    // the module's OWN extension wins over whatever was typed: a 2SID
+    // tune written as `.swm` would be a file whose name lies about its
+    // magic, and no SID-Wizard build would open it
+    var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = if (std.ascii.endsWithIgnoreCase(typed_path, sm.layout.ext))
+        typed_path
+    else
+        std.fmt.bufPrint(&pbuf, "{s}{s}", .{ stripSwExt(typed_path), sm.layout.ext }) catch typed_path;
     sww.writeFile(allocator, sm, path) catch |err| {
         st.setStatusImportant(std.fmt.bufPrint(&buf, "SWM SAVE FAILED: {s}", .{
             exportReason(err),
@@ -5106,13 +5205,13 @@ fn projNav(
                 // DUET: the SD columns become a module (the gate that
                 // can still fail, with its reason)
                 .export_sd => {
-                    if (multiChipExport(sess.rig)) |n| {
+                    const chips = exportChipCount(sess.rig);
+                    if (sess.swi_pool.insts.len > swexport.instCap(chips)) {
                         var eb: [112]u8 = undefined;
-                        st.setStatus(std.fmt.bufPrint(&eb, "EXPORT: {d} chips - the " ++
-                            "writer emits 1SID .swm only (2-4SID .sws/.swt/.swq " ++
-                            "not written yet)", .{n}) catch "EXPORT: multi-SID not written yet");
-                    } else if (sess.swi_pool.insts.len > swexport.MAX_SW_INSTRUMENTS) {
-                        st.setStatus("EXPORT: pool > 36 instruments - SID-Wizard's cap");
+                        st.setStatus(std.fmt.bufPrint(&eb, "EXPORT: pool is {d} " ++
+                            "instruments - a {d}SID SID-Wizard caps at {d}", .{
+                            sess.swi_pool.insts.len, chips, swexport.instCap(chips),
+                        }) catch "EXPORT: pool over SID-Wizard's cap");
                     } else {
                         const def = if (sess.proj_path) |pp|
                             std.fs.path.stem(pp)
@@ -5963,21 +6062,18 @@ fn runTerminal(
             }
         }
         if (sw_player) |p| {
-            const snap = p.snapshot.load(.acquire);
-            for (0..3) |t| {
-                const ptn: usize = @intCast((snap >> @intCast(8 + t * 8)) & 0xFF);
-                st.swm_ptns[t] = if (ptn > 0) ptn - 1 else 0;
+            // per-track positions: the unity/SWM grids draw one playhead
+            // per SW track (they merge into one line while in lockstep)
+            for (0..p.n_tracks) |t| {
+                const tp = p.trackPub(t);
+                st.swm_ptns[t] = if (tp.ptn > 0) @as(usize, tp.ptn) - 1 else 0;
+                st.swm_rows[t] = tp.row;
             }
-            // per-track rows: the unity/SWM grids draw one playhead per
-            // SW track (they merge into one line while in lockstep)
-            st.swm_rows[0] = @intCast((snap >> 32) & 0xFF);
-            st.swm_rows[1] = @intCast((snap >> 43) & 0xFF);
-            st.swm_rows[2] = @intCast((snap >> 51) & 0xFF);
-            st.swm_subtune = @intCast((snap >> 59) & 0xF);
+            st.swm_subtune = p.subtune_pub.load(.acquire);
             if (swm_on_screen) {
-                st.play_order = @intCast(snap & 0xFF); // track-0 orderlist pos
+                st.play_order = p.trackPub(0).seq; // track-0 orderlist pos
                 st.play_pattern = st.swm_ptns[0];
-                st.play_row = @intCast((snap >> 32) & 0xFF);
+                st.play_row = p.trackPub(0).row;
                 if (player_inst == null) st.playing = p.playing.load(.acquire);
                 if (st.pattern_idx != st.swm_ptns[0]) {
                     st.pattern_idx = st.swm_ptns[0];
@@ -6024,22 +6120,28 @@ fn runTerminal(
                 var exact = false; // this column has a real trigger signal
                 if (st.playing) {
                     if (st.swmView() != null) {
-                        const v = @min(c, 2);
-                        lvl = envLevel(engine, 0, v); // SWM transport: SID 0
+                        // a SW track is chip t/3 voice t%3 — the module's
+                        // own chips, so a .sws flashes its second SID's
+                        // envelopes and not its first one's, twice
+                        const t = @min(c, swmod.MAX_TRACKS - 1);
+                        lvl = envLevel(engine, t / swmod.VOICES, @intCast(t % swmod.VOICES));
                         if (sw_player) |sp| {
-                            const t = sp.note_trig[v].load(.monotonic);
-                            trig = t != prev_trig[c];
-                            prev_trig[c] = t;
-                            exact = true;
+                            if (t < sp.n_tracks) {
+                                const n = sp.note_trig[t].load(.monotonic);
+                                trig = n != prev_trig[c];
+                                prev_trig[c] = n;
+                                exact = true;
+                            }
                         }
                     } else if (c >= unity_it) {
-                        const v = c - unity_it;
-                        lvl = envLevel(engine, 0, v); // SWM transport: SID 0
+                        const t = c - unity_it;
+                        if (t < swmod.MAX_TRACKS)
+                            lvl = envLevel(engine, t / swmod.VOICES, @intCast(t % swmod.VOICES));
                         if (sw_player) |sp| {
-                            if (v < 3) {
-                                const t = sp.note_trig[v].load(.monotonic);
-                                trig = t != prev_trig[c];
-                                prev_trig[c] = t;
+                            if (t < sp.n_tracks) {
+                                const n = sp.note_trig[t].load(.monotonic);
+                                trig = n != prev_trig[c];
+                                prev_trig[c] = n;
                                 exact = true;
                             }
                         }

@@ -34,13 +34,28 @@ const swhy = @import("swhybrid.zig");
 
 pub const MAX_SW_INSTRUMENTS = 36; // MAXINSTAMOUNT 37 = ins 1..36 select
 
+/// SID-Wizard's instrument cap SHRINKS as chips are added — the C64 runs
+/// out of memory, not out of numbering (settings.cfg's per-SID_AMOUNT
+/// blocks: maxinstamount 37/30/27/23, minus the unusable slot 0). A
+/// second chip therefore costs you seven instruments, which is why the
+/// cockpit prints the number on the row where the chip is switched on.
+pub fn instCap(chips: usize) usize {
+    return switch (chips) {
+        0, 1 => 36,
+        2 => 29,
+        3 => 26,
+        else => 22,
+    };
+}
+
 pub const BuildError = error{
     OutOfMemory,
     NoSidChannels,
     SpeedOutOfRange, // SW NORMAL needs 3 <= tempo <= 127
-    TooManyInstruments, // pool over SW's 36 selectable slots
+    TooManyInstruments, // pool over the chip count's instrument cap
     TooManyPatterns, // over the orderlist's $7F pattern-number space
     PatternTooLong, // an IT pattern over SWM's 248 rows
+    TooManyChips, // more chips than SID-Wizard's four
 };
 
 /// What the conversion dropped or bent — the receipt's raw material.
@@ -60,9 +75,14 @@ pub const Options = struct {
 };
 
 /// Build a standalone SwModule from the module's SD columns.
-/// `channels` are 0-based IT channel indices, one per SID voice (up to
-/// 3; missing voices export empty tracks). The returned module owns
-/// all its storage (deinit as usual).
+///
+/// `channels` are 0-based IT channel indices in CHIP-THEN-VOICE order —
+/// chip 1 voice 1..3, chip 2 voice 1..3, and so on — which is exactly
+/// how SID-Wizard stores its orderlists (SWMconvert.c's GenerateSWS
+/// writes subtune-major, track-minor). The count decides the format:
+/// 3 channels is a .swm, 6 a .sws, 9 a .swt, 12 a .swq. A voice with no
+/// channel behind it (rig.UNBOUND, or a short list) exports an empty
+/// track. The returned module owns all its storage (deinit as usual).
 pub fn build(
     gpa: std.mem.Allocator,
     m: *const itf.Module,
@@ -72,8 +92,13 @@ pub fn build(
     stats: ?*Stats,
 ) BuildError!*swmod.SwModule {
     if (channels.len == 0) return BuildError.NoSidChannels;
+    if (channels.len > swmod.MAX_TRACKS) return BuildError.TooManyChips;
     if (opts.speed < 3 or opts.speed > 0x7F) return BuildError.SpeedOutOfRange;
-    if (pool.len > MAX_SW_INSTRUMENTS) return BuildError.TooManyInstruments;
+    // one chip per started group of three voices
+    const chips = (channels.len + swmod.VOICES - 1) / swmod.VOICES;
+    const layout = swmod.layoutForChips(chips);
+    const tracks = layout.tracks();
+    if (pool.len > instCap(chips)) return BuildError.TooManyInstruments;
     var st_local = Stats{};
     const st = if (stats) |s| s else &st_local;
     st.* = .{};
@@ -82,6 +107,8 @@ pub fn build(
     errdefer gpa.destroy(mod);
     mod.* = .{
         .allocator = gpa,
+        .layout = layout,
+        .raw_header = swmod.headerTemplate(chips),
         .header = .{
             .fspeed = 1, // the hybrid runs 1 call per tracker tick
             .highlight = 4,
@@ -113,9 +140,9 @@ pub fn build(
     mod.chords = try gpa.alloc(u8, 0);
     mod.tempo_table = try gpa.alloc(u8, 0);
 
-    // ----------------------------- patterns: one per (it pattern, voice)
+    // ----------------------------- patterns: one per (it pattern, track)
     // dedup'd by that key; all-empty patterns also dedup by row count
-    const nv = @min(channels.len, 3);
+    const nv = channels.len;
     var pat_map = std.AutoHashMap(u32, u8).init(gpa); // key -> 1-based swm ptn
     defer pat_map.deinit();
     var empty_map = std.AutoHashMap(u16, u8).init(gpa); // rows -> swm ptn
@@ -125,7 +152,7 @@ pub fn build(
         for (pats.items) |p| gpa.free(p.rows_data);
         pats.deinit(gpa);
     }
-    var seqs: [3]std.ArrayList(u8) = @splat(.{});
+    var seqs: [swmod.MAX_TRACKS]std.ArrayList(u8) = @splat(.{});
     errdefer for (&seqs) |*s| s.deinit(gpa);
 
     for (m.orders) |ord| {
@@ -133,10 +160,13 @@ pub fn build(
         if (ord >= m.patterns.len) continue; // dangling order entry
         const itp = &m.patterns[ord];
         if (itp.rows == 0 or itp.rows > 248) return BuildError.PatternTooLong;
-        for (0..3) |v| {
+        for (0..tracks) |v| {
             var ptn_no: u8 = undefined;
-            if (v < nv) {
-                const key: u32 = @as(u32, ord) * 4 + @as(u32, @intCast(v));
+            // a parked/unbound voice exports an empty track rather than
+            // shifting its neighbours up (the rig's UNBOUND rule)
+            const bound = v < nv and channels[v] < itf.MAX_CHANNELS;
+            if (bound) {
+                const key: u32 = @as(u32, ord) * 16 + @as(u32, @intCast(v));
                 if (pat_map.get(key)) |n| {
                     ptn_no = n;
                 } else {
@@ -160,23 +190,23 @@ pub fn build(
     // an empty song still needs one pattern + a playable orderlist
     if (seqs[0].items.len == 0) {
         const n = try emptyPattern(gpa, &pats, &empty_map, 64);
-        for (&seqs) |*s| try s.append(gpa, n);
+        for (seqs[0..tracks]) |*s| try s.append(gpa, n);
     }
-    for (&seqs) |*s| { // loop the whole song, SW style: $FF -> pos 0
+    for (seqs[0..tracks]) |*s| { // loop the whole song, SW style: $FF -> pos 0
         try s.append(gpa, 0xFF);
         try s.append(gpa, 0x00);
     }
     st.patterns = pats.items.len;
 
     mod.patterns = try pats.toOwnedSlice(gpa);
-    const seq_slices = try gpa.alloc([]u8, 3);
+    const seq_slices = try gpa.alloc([]u8, tracks);
     // (alloc after the pattern move so errdefer ownership stays simple)
     var filled: usize = 0;
     errdefer {
         for (seq_slices[0..filled]) |s| gpa.free(s);
         gpa.free(seq_slices);
     }
-    for (&seqs, 0..) |*s, i| {
+    for (seqs[0..tracks], 0..) |*s, i| {
         seq_slices[i] = try s.toOwnedSlice(gpa);
         filled = i + 1;
     }

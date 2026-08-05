@@ -1,10 +1,12 @@
-//! SID-Wizard module (.swm) writer — the inverse of swmod.load.
+//! SID-Wizard module writer — the inverse of swmod.load, all four
+//! formats (.swm/.sws/.swt/.swq, 1 to 4 chips).
 //!
 //! Emits the on-disk layout in forward order (the file the loader
 //! parses BACKWARDS from EOF, every element trailing its size byte):
 //!
 //!   2-byte C64 load address
-//!   64-byte header (raw_header verbatim, counts + typed fields patched)
+//!   header (raw_header verbatim, counts + typed fields patched at the
+//!           offsets swmod.Layout names for this chip count)
 //!   sequences    each: data bytes + 1 size byte
 //!   patterns     each: packed data + size byte (= DEPACKED length incl.
 //!                the $FF terminator slot) + row-count byte
@@ -23,10 +25,11 @@
 //! this writer refuses them).
 //!
 //! Round-trip contract (pinned by the corpus test, and verified
-//! byte-identical over all 83 SW 1.97 example saves): write(load(f))
-//! == f, and load(write(m)) reproduces a hand-built module field for
-//! field. Enforced limits: pattern stream <= 249 bytes / 248 rows
-//! (SWM-spec.src), <= 127 patterns, <= 96 sequences.
+//! byte-identical over all 143 SW 1.97 module files — 132 .swm, 4
+//! .sws, 6 .swt, 1 .swq): write(load(f)) == f, and load(write(m))
+//! reproduces a hand-built module field for field. Enforced limits:
+//! pattern stream <= 249 bytes / 248 rows (SWM-spec.src), <= 127
+//! patterns, <= 32 subtunes x the format's track count.
 //!
 //! SID-Wizard is WTF-licensed (Hermit / Mihaly Horvath) — with credit.
 
@@ -54,10 +57,12 @@ pub const MAX_PATTERN_ROWS = 248;
 pub const MAX_SEQ_BYTES = 255;
 
 pub fn write(gpa: std.mem.Allocator, mod: *const swmod.SwModule) Error![]u8 {
+    const lay = mod.layout;
+    const tracks = lay.tracks();
     if (mod.patterns.len == 0 or mod.patterns.len > 0x7F)
         return Error.TooManyPatterns;
-    if (mod.sequences.len == 0 or mod.sequences.len % 3 != 0 or
-        mod.sequences.len > 3 * swmod.MAX_SUBTUNES)
+    if (mod.sequences.len == 0 or mod.sequences.len % tracks != 0 or
+        mod.sequences.len > tracks * swmod.MAX_SUBTUNES)
         return Error.TooManySequences;
     if (mod.chords.len > 255 or mod.tempo_table.len > 255)
         return Error.TableTooLong;
@@ -66,20 +71,24 @@ pub fn write(gpa: std.mem.Allocator, mod: *const swmod.SwModule) Error![]u8 {
     errdefer out.deinit(gpa);
 
     // ---------------------------------------------- load address + header
+    // Everything the loader typed goes back through the layout's own
+    // offsets; everything it did not (the mute/solo block, the SID
+    // address IDs, the obsolete bytes) rides along in raw_header.
     try out.appendSlice(gpa, &mod.load_addr);
     var hdr = mod.raw_header;
-    hdr[4] = mod.header.fspeed; // OFF_FSPEED
-    hdr[5] = mod.header.highlight;
-    hdr[11] = mod.header.default_pattern_len;
-    hdr[12] = @intCast(mod.sequences.len);
-    hdr[13] = @intCast(mod.patterns.len);
-    hdr[14] = @intCast(mod.instruments.len);
-    hdr[15] = @intCast(mod.chords.len);
-    hdr[16] = @intCast(mod.tempo_table.len);
-    hdr[19] = mod.header.driver_type;
-    hdr[20] = mod.header.tuning_type;
-    @memcpy(hdr[24..64], &mod.header.author);
-    try out.appendSlice(gpa, &hdr);
+    @memcpy(hdr[0..4], lay.magic);
+    hdr[lay.fspeed] = mod.header.fspeed;
+    hdr[lay.hili] = mod.header.highlight;
+    hdr[lay.defplen] = mod.header.default_pattern_len;
+    hdr[lay.seqamo] = @intCast(mod.sequences.len);
+    hdr[lay.patamo] = @intCast(mod.patterns.len);
+    hdr[lay.insamo] = @intCast(mod.instruments.len);
+    hdr[lay.chordlen] = @intCast(mod.chords.len);
+    hdr[lay.tempolen] = @intCast(mod.tempo_table.len);
+    hdr[lay.driver] = mod.header.driver_type;
+    hdr[lay.tuning] = mod.header.tuning_type;
+    @memcpy(hdr[lay.author..][0..40], &mod.header.author);
+    try out.appendSlice(gpa, hdr[0..lay.size]);
 
     // ------------------------------------------------------ sequences
     for (mod.sequences) |seq| {
@@ -187,14 +196,14 @@ fn emitRow(gpa: std.mem.Allocator, out: *std.ArrayList(u8), r: swmod.Row) Error!
 
 // ---------------------------------------------------------------- tests
 
-test "corpus: write(load(file)) is byte-identical for every .swm" {
+test "corpus: write(load(file)) is byte-identical for every module" {
     const gpa = std.testing.allocator;
     var dir = try std.fs.cwd().openDir("tests/corpus/swm", .{ .iterate = true });
     defer dir.close();
     var count: usize = 0;
     var iter = dir.iterate();
     while (try iter.next()) |e| {
-        if (e.kind != .file or !std.mem.endsWith(u8, e.name, ".swm")) continue;
+        if (e.kind != .file or !swmod.isModuleName(e.name)) continue;
         const bytes = try dir.readFileAlloc(gpa, e.name, 1 << 20);
         defer gpa.free(bytes);
         const mod = try swmod.load(gpa, bytes);
@@ -219,7 +228,7 @@ test "corpus: write(load(file)) is byte-identical for every .swm" {
         }
         count += 1;
     }
-    try std.testing.expectEqual(@as(usize, 7), count);
+    try std.testing.expectEqual(@as(usize, 11), count);
 }
 
 test "hand-built module: load(write(m)) reproduces every field" {

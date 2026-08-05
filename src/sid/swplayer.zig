@@ -8,8 +8,20 @@
 //! row FX, later ticks run the continuous chain. In multispeed tunes
 //! (header fspeed 2..8) the extra calls run tickMulti per voice.
 //!
+//! ONE TO FOUR CHIPS. A .sws/.swt/.swq is the same transport with more
+//! tracks: CHN_AMOUNT = 3 * SID_AMOUNT, track t drives chip t/3 voice
+//! t%3, and the 6502 keeps almost everything PER CHIP — its own filter
+//! program and filter-controller track (flprog1..4), its own main
+//! volume (SEQVOL2/3/4 in SEQ_FX, player.asm 3021-3038), its own
+//! $D415-$D418 block (COMMONREGS 1143-1215). That is exactly SwChip, so
+//! the multi-SID player is an ARRAY of the chip we already had. What is
+//! genuinely global: the orderlist/pattern/tempo machinery, and the
+//! dispatch ORDER — voice 3 of every chip, then voice 2 of every chip,
+//! then voice 1 (player.asm 964-1004), because the leftmost-wins filter
+//! takeover is a race among a chip's OWN three voices.
+//!
 //! Owned by the audio thread once playback starts; UI talks through the
-//! atomics only (playing / reset_request / snapshot).
+//! atomics only (playing / reset_request / track_pub).
 
 const std = @import("std");
 const swmod = @import("swmod.zig");
@@ -17,6 +29,9 @@ const swinst = @import("swinst.zig");
 const swv = @import("swvoice.zig");
 
 const MAXINSTAMOUNT = 37; // 1-SID maxinstamount (SWM-spec.src)
+const VOICES = swmod.VOICES;
+const MAX_TRACKS = swmod.MAX_TRACKS;
+const MAX_CHIPS = swmod.MAX_CHIPS;
 
 const Track = struct {
     seq_idx: usize = 0, // which module sequence this track walks
@@ -62,39 +77,82 @@ const Track = struct {
 /// (the scheduling matrix from the research).
 const ChainAction = enum { full, tables_only, none };
 
+/// One track's published position, for the UI's playhead. The old u64
+/// snapshot packed three tracks and was already 63 bits full — twelve
+/// tracks do not fit any single word, so each track publishes its own.
+pub const TrackPub = packed struct(u32) {
+    ptn: u8 = 1, // 1-based pattern number
+    row: u8 = 0,
+    seq: u8 = 0, // orderlist position
+    halted: bool = false,
+    _pad: u7 = 0,
+};
+
 pub const SwPlayer = struct {
     module: *const swmod.SwModule,
-    chip: swv.SwChip = .{},
-    tracks: [3]Track = @splat(.{}),
+    /// One per SID the module names; chips past n_chips stay untouched.
+    chips: [MAX_CHIPS]swv.SwChip = @splat(.{}),
+    tracks: [MAX_TRACKS]Track = @splat(.{}),
     subtune: u8 = 0,
+    /// Cached from the module so the audio thread's inner loops read a
+    /// plain field instead of chasing module -> layout every tick.
+    n_chips: usize = 1,
+    n_tracks: usize = VOICES,
 
-    /// Assembled TEMPOTBL: [0,1] main pair, [2..7] per-track pairs,
-    /// then the module's tempo programs appended at TEMPO_PROGS.
-    tempo_tbl: [8 + 128]u8 = @splat(6),
-    seq_volu: u8 = 0x0F, // SEQVOLU shadow (applied at tick 0)
+    /// Assembled TEMPOTBL: [0,1] main pair, then one pair PER TRACK,
+    /// then the module's tempo programs at tempoProgs(). The program
+    /// base moves with the chip count — RESTEMP = TEMPOTBL + (2 +
+    /// 2*CHN_AMOUNT), settings.cfg:503 — so it is 8 for 1SID and 14 for
+    /// 2SID, not a constant.
+    tempo_tbl: [2 + 2 * MAX_TRACKS + 128]u8 = @splat(6),
+    /// SEQVOLU shadow, applied at tick 0 — PER CHIP, because SEQ_FX's
+    /// volume case picks SEQVOL2/3/4 by the track's chip (player.asm
+    /// 3021-3038) and each SID has its own $D418 volume nibble.
+    seq_volu: [MAX_CHIPS]u8 = @splat(0x0F),
     call_no: u32 = 0, // player call counter (multispeed division)
 
     // UI control (audio thread reads, UI writes)
     playing: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     reset_request: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
-    /// snapshot bits: 0-7 t0.seq_pos, 8-15/16-23/24-31 cur_ptn of t0/1/2,
-    /// 32-39 t0.row, 40-42 halted mask, 43-50 t1.row, 51-58 t2.row
-    /// (per-track rows: the unity grid draws one playhead per SW track),
-    /// 59-62 the PLAYING subtune of track 0 (seq jumps move it).
-    snapshot: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
+    /// Per-track audible position (the ui_* latches, not the raw
+    /// counters — those pre-advance a full row before the sound).
+    track_pub: [MAX_TRACKS]std.atomic.Value(u32) =
+        @splat(std.atomic.Value(u32).init(0)),
+    /// The PLAYING subtune of track 0 (seq jumps move it).
+    subtune_pub: std.atomic.Value(u8) = std.atomic.Value(u8).init(0),
     /// Per-track NOTE TRIGGER counter (wraps) — the UI's note flash on
     /// the SW columns. Only a real note start bumps it (porta/legato
     /// glide without retriggering), so a flash means a note, not an
     /// envelope that happened to swing upward.
-    note_trig: [3]std.atomic.Value(u8) = @splat(std.atomic.Value(u8).init(0)),
+    note_trig: [MAX_TRACKS]std.atomic.Value(u8) =
+        @splat(std.atomic.Value(u8).init(0)),
 
-    const TEMPO_PROGS: u8 = 8;
-    const TRK_SLOT = [3]u8{ 2, 4, 6 }; // TRKTMPOS per track
+    /// Which chip a track drives, and which of its three voices.
+    pub inline fn chipOf(ti: usize) usize {
+        return ti / VOICES;
+    }
+    pub inline fn voiceOf(ti: usize) u8 {
+        return @intCast(ti % VOICES);
+    }
+    /// TRKTMPOS: 2, 4, 6, ... one pair per track (player.asm 502/2687).
+    inline fn trkSlot(ti: usize) u8 {
+        return @intCast(2 + 2 * ti);
+    }
+    /// RESTEMP — where the module's tempo programs begin.
+    inline fn tempoProgs(self: *const SwPlayer) u8 {
+        return @intCast(2 + 2 * self.n_tracks);
+    }
 
     pub fn init(module: *const swmod.SwModule, subtune: u8) SwPlayer {
-        var p = SwPlayer{ .module = module };
-        p.chip.chords = module.chords;
-        p.chip.chord_bases = module.chord_bases[0..];
+        var p = SwPlayer{
+            .module = module,
+            .n_chips = module.chips(),
+            .n_tracks = module.tracks(),
+        };
+        for (p.chips[0..p.n_chips]) |*c| {
+            c.chords = module.chords;
+            c.chord_bases = module.chord_bases[0..];
+        }
         p.setSubtune(subtune);
         return p;
     }
@@ -105,11 +163,14 @@ pub const SwPlayer = struct {
         const mod = self.module;
         const st: u8 = if (subtune < mod.subtuneCount()) subtune else 0;
         self.subtune = st;
-        self.chip = .{
-            .chords = mod.chords,
-            .chord_bases = mod.chord_bases[0..],
-        };
-        self.seq_volu = 0x0F;
+        self.n_chips = mod.chips();
+        self.n_tracks = mod.tracks();
+        self.chips = @splat(.{});
+        for (self.chips[0..self.n_chips]) |*c| {
+            c.chords = mod.chords;
+            c.chord_bases = mod.chord_bases[0..];
+        }
+        self.seq_volu = @splat(0x0F);
         self.call_no = 0;
 
         // main tempo pair from the subtune's funktempo bytes (verbatim:
@@ -119,16 +180,21 @@ pub const SwPlayer = struct {
         self.tempo_tbl[0] = pair[0];
         self.tempo_tbl[1] = pair[1];
         // per-track slots start as copies of the main pair
-        for (TRK_SLOT) |s| {
+        for (0..self.n_tracks) |ti| {
+            const s = trkSlot(ti);
             self.tempo_tbl[s] = pair[0];
             self.tempo_tbl[s + 1] = pair[1];
         }
-        const plen = @min(mod.tempo_table.len, self.tempo_tbl.len - TEMPO_PROGS);
-        @memcpy(self.tempo_tbl[TEMPO_PROGS .. TEMPO_PROGS + plen], mod.tempo_table[0..plen]);
+        const progs = self.tempoProgs();
+        const plen = @min(mod.tempo_table.len, self.tempo_tbl.len - progs);
+        @memcpy(self.tempo_tbl[progs .. progs + plen], mod.tempo_table[0..plen]);
 
         for (&self.tracks, 0..) |*t, ti| {
-            t.* = .{ .seq_idx = @as(usize, st) * 3 + ti };
-            self.primeTrack(t);
+            t.* = .{ .seq_idx = if (ti < self.n_tracks)
+                @as(usize, st) * self.n_tracks + ti
+            else
+                0 };
+            if (ti < self.n_tracks) self.primeTrack(t) else t.halted = true;
         }
     }
 
@@ -183,7 +249,7 @@ pub const SwPlayer = struct {
     }
 
     pub fn ended(self: *const SwPlayer) bool {
-        for (&self.tracks) |*t| {
+        for (self.tracks[0..self.n_tracks]) |*t| {
             if (!t.halted) return false;
         }
         return true;
@@ -206,65 +272,98 @@ pub const SwPlayer = struct {
     /// M8 co-playback pre-rolls the two lead ticks (fetch/HR) through
     /// this so note-starts land ON tracker row ticks (see main.zig).
     pub fn callUngated(self: *SwPlayer, e: anytype) void {
-        const sink = SinkFor(std.meta.Child(@TypeOf(e))){ .e = e, .sid = 0 };
         const sub = self.call_no % self.module.header.fspeed;
         self.call_no +%= 1;
         if (sub == 0) {
-            self.fullTick(&sink);
+            self.fullTick(e);
         } else {
             // Multispeed sub-call: the dispatcher's counter `cmp` leaves
             // C=0, then C chains voice-to-voice through each WRPITCH tail
             // (MULCNTP/jsr/ldx touch no flags) — Q-1 "caller-dependent".
+            // The chain follows the same voice-major order as the full
+            // tick (MULPLY 1248-1290: ch3, ch6, ch2, ch5, ch1, ch4), so
+            // on a 2SID rig the carry crosses CHIPS, not just voices.
             var carry = false;
-            var vi: i8 = 2;
+            var vi: i8 = VOICES - 1;
             while (vi >= 0) : (vi -= 1) {
-                const v: u8 = @intCast(vi);
-                self.chip.voices[v].wr_carry = carry;
-                self.chip.voices[v].tickMulti(&self.chip, &sink, v);
-                carry = self.chip.voices[v].wr_carry;
+                for (0..self.n_chips) |c| {
+                    const v: u8 = @intCast(vi);
+                    const chip = &self.chips[c];
+                    const sink = self.sinkFor(e, c);
+                    chip.voices[v].wr_carry = carry;
+                    chip.voices[v].tickMulti(chip, &sink, v);
+                    carry = chip.voices[v].wr_carry;
+                }
             }
-            self.chip.writeCommon(&sink);
+            for (0..self.n_chips) |c| {
+                const sink = self.sinkFor(e, c);
+                self.chips[c].writeCommon(&sink);
+            }
         }
         self.publishSnapshot();
     }
 
-    fn publishSnapshot(self: *SwPlayer) void {
-        var halted_mask: u64 = 0;
-        for (&self.tracks, 0..) |*t, i| {
-            if (t.halted) halted_mask |= @as(u64, 1) << @intCast(i);
-        }
-        // the ui_* latches, not the raw counters: the raw row/ptn/seq
-        // pre-advance a full row before the audio (see Track's latches)
-        const t = &self.tracks;
-        const snap: u64 = @as(u64, t[0].ui_seq) |
-            (@as(u64, t[0].ui_ptn) << 8) |
-            (@as(u64, t[1].ui_ptn) << 16) |
-            (@as(u64, t[2].ui_ptn) << 24) |
-            (@as(u64, t[0].ui_row) << 32) |
-            (halted_mask << 40) |
-            (@as(u64, t[1].ui_row) << 43) |
-            (@as(u64, t[2].ui_row) << 51) |
-            (@as(u64, @min(t[0].seq_idx / 3, 15)) << 59);
-        self.snapshot.store(snap, .release);
+    /// A write sink bound to one chip — the same engine, a different SID
+    /// index, which is all "chip 2's $D404" means on our side.
+    inline fn sinkFor(self: *const SwPlayer, e: anytype, chip: usize) SinkFor(std.meta.Child(@TypeOf(e))) {
+        _ = self;
+        return .{ .e = e, .sid = chip };
     }
 
-    fn fullTick(self: *SwPlayer, sink: anytype) void {
-        // 6502 channel order 3 -> 2 -> 1 (leftmost-wins filter takeover)
-        var vi: i8 = 2;
-        while (vi >= 0) : (vi -= 1) {
-            self.doTrack(@intCast(vi), sink);
+    fn publishSnapshot(self: *SwPlayer) void {
+        // the ui_* latches, not the raw counters: the raw row/ptn/seq
+        // pre-advance a full row before the audio (see Track's latches)
+        for (self.tracks[0..self.n_tracks], 0..) |*t, i| {
+            const pub_val = TrackPub{
+                .ptn = t.ui_ptn,
+                .row = t.ui_row,
+                .seq = t.ui_seq,
+                .halted = t.halted,
+            };
+            self.track_pub[i].store(@bitCast(pub_val), .release);
         }
-        self.chip.writeCommon(sink);
+        self.subtune_pub.store(
+            @intCast(@min(self.tracks[0].seq_idx / self.n_tracks, 15)),
+            .release,
+        );
+    }
+
+    /// What the UI should draw for track `ti` (zeroed for a track this
+    /// module does not have).
+    pub fn trackPub(self: *const SwPlayer, ti: usize) TrackPub {
+        if (ti >= self.n_tracks) return .{};
+        return @bitCast(self.track_pub[ti].load(.acquire));
+    }
+
+    fn fullTick(self: *SwPlayer, e: anytype) void {
+        // 6502 channel order (player.asm 964-1004): voice 3 of every
+        // chip, then voice 2 of every chip, then voice 1 — VOICE-major,
+        // because "leftmost wins" filter takeover is decided among one
+        // chip's own three voices, and each chip resolves it separately.
+        var vi: i8 = VOICES - 1;
+        while (vi >= 0) : (vi -= 1) {
+            for (0..self.n_chips) |c| {
+                self.doTrack(@intCast(c * VOICES + @as(usize, @intCast(vi))), e);
+            }
+        }
+        for (0..self.n_chips) |c| {
+            const sink = self.sinkFor(e, c);
+            self.chips[c].writeCommon(&sink);
+        }
     }
 
     // --------------------------------------------------------- DOTRACK
 
-    fn doTrack(self: *SwPlayer, ti: u8, sink: anytype) void {
+    fn doTrack(self: *SwPlayer, ti: u8, e: anytype) void {
         const t = &self.tracks[ti];
-        const v = &self.chip.voices[ti];
+        const chip = &self.chips[chipOf(ti)];
+        const vi = voiceOf(ti); // the SID register block, 0..2
+        const v = &chip.voices[vi];
+        const sink_v = self.sinkFor(e, chipOf(ti));
+        const sink = &sink_v;
         if (t.halted) {
             // end of tune: the last state keeps sounding (SPDCNT frozen)
-            if (t.cur_ins != 0) v.tickFull(&self.chip, sink, ti);
+            if (t.cur_ins != 0) v.tickFull(chip, sink, vi);
             return;
         }
 
@@ -291,20 +390,21 @@ pub const SwPlayer = struct {
         // ever selected on this track (CURINS still 0 from INITER).
         if (t.cur_ins == 0) return;
         switch (action) {
-            .full => v.tickFull(&self.chip, sink, ti),
-            .tables_only => v.tickTablesOnly(&self.chip, sink, ti),
+            .full => v.tickFull(chip, sink, vi),
+            .tables_only => v.tickTablesOnly(chip, sink, vi),
             .none => {},
         }
     }
 
     /// TICK_0 (1388-1524): fetch the row, apply delayed seq-FX, HR mask 2.
     fn tick0(self: *SwPlayer, t: *Track, v: *swv.SwVoice, sink: anytype, ti: u8) ChainAction {
+        const chip = &self.chips[chipOf(ti)];
         t.fetch_row = t.row; // latch the AUDIBLE position (see Track)
         t.fetch_ptn = t.cur_ptn;
         t.fetch_seq = t.seq_pos;
         t.cur_ifx = 0;
         t.cur_fx2 = 0;
-        self.chip.main_vol = self.seq_volu; // delayed volume orderlist-FX
+        chip.main_vol = self.seq_volu[chipOf(ti)]; // delayed volume orderlist-FX
         if (t.seq_tempo != 0) { // delayed track-tempo orderlist-FX
             self.setTrackTempo(t, ti, t.seq_tempo | 0x80);
             t.seq_tempo = 0;
@@ -356,6 +456,7 @@ pub const SwPlayer = struct {
         ti: u8,
         mask: u8,
     ) ChainAction {
+        const vi = voiceOf(ti);
         if (t.cur_not == 0 or t.cur_not >= 0x60) return .full; // no new note
         if (t.cur_fx2 == 0x03) return .full; // portamento row
         if (v.slidevib == 0xFF) return .full; // pending note-FX portamento
@@ -371,7 +472,7 @@ pub const SwPlayer = struct {
         const insnum = if (t.cur_ifx != 0 and t.cur_ifx < 0x3F) t.cur_ifx else t.cur_ins;
         const upcoming = self.instrument(insnum) orelse return .tables_only;
         if (upcoming.byte(swinst.OFF_CTRL) & mask != 0) {
-            if (v.hardRestartWith(upcoming, sink, ti)) return .none; // staccato
+            if (v.hardRestartWith(upcoming, sink, vi)) return .none; // staccato
         }
         // note pending: vibrato/filter/pulse are skipped these frames
         return .tables_only;
@@ -401,8 +502,8 @@ pub const SwPlayer = struct {
                 if (target & 0x80 != 0) { // subtune jump (this track only)
                     const st = target & 0x7F;
                     if (st < self.module.subtuneCount()) {
-                        t.seq_idx = @as(usize, st) * 3 +
-                            (t.seq_idx % 3);
+                        t.seq_idx = @as(usize, st) * self.n_tracks +
+                            (t.seq_idx % self.n_tracks);
                         seq = self.module.sequences[t.seq_idx];
                     }
                     y = 0;
@@ -429,7 +530,7 @@ pub const SwPlayer = struct {
         if (val <= 0x9F) { // transpose $80..$9F, $90 = original
             t.transp2 = val -% 0x90;
         } else if (val <= 0xAF) { // main volume (delayed)
-            self.seq_volu = val & 0x0F;
+            self.seq_volu[chipOf(t.seq_idx % self.n_tracks)] = val & 0x0F;
         } else if (val <= 0xEF) { // track tempo (delayed)
             t.seq_tempo = val - 0xB0;
         } // $F0..$FD: visual NOPs
@@ -437,6 +538,8 @@ pub const SwPlayer = struct {
 
     /// TICK_2 (1736-2054): instrument select, note dispatch, row FX.
     fn tick2(self: *SwPlayer, t: *Track, v: *swv.SwVoice, sink: anytype, ti: u8) ChainAction {
+        const chip = &self.chips[chipOf(ti)];
+        const vi = voiceOf(ti);
         // the fetched row becomes AUDIBLE now — promote the UI latch
         // (before any early return; porta rows are this row too)
         t.ui_row = t.fetch_row;
@@ -450,7 +553,7 @@ pub const SwPlayer = struct {
         const inst_ = self.instrument(t.cur_ins) orelse {
             // no instrument yet: FX still run, then waveform write only
             self.insPtFx(t, v, sink, ti);
-            v.writeWaveOnly(sink, ti);
+            v.writeWaveOnly(sink, vi);
             return .none;
         };
         v.inst = inst_; // CURINS drives the chain from now on
@@ -470,28 +573,28 @@ pub const SwPlayer = struct {
 
         if (t.cur_fx2 == 0x03) { // tone portamento row: no sound init
             self.insPtFx(t, v, sink, ti); // (BIGFX03 sets slidevib/speed)
-            v.writeWaveOnly(sink, ti);
+            v.writeWaveOnly(sink, vi);
             return .none;
         }
         if (v.slidevib == 0xFF) { // note-FX portamento pending: glide
             v.slidevib = 0x83; // keep the precomputed default speed
             self.insPtFx(t, v, sink, ti);
-            v.writeWaveOnly(sink, ti);
+            v.writeWaveOnly(sink, vi);
             return .none;
         }
         if (t.cur_ifx == 0x3F) { // legato: max-speed slide, no retrigger
             v.freqmod_hi = 0x7F;
             v.slidevib = 0x83;
             self.insPtFx(t, v, sink, ti);
-            v.writeWaveOnly(sink, ti);
+            v.writeWaveOnly(sink, vi);
             return .none;
         }
 
-        v.noteStart(&self.chip, sink, ti, t.cur_not, t.transp, inst_, ins_selected);
+        v.noteStart(chip, sink, vi, t.cur_not, t.transp, inst_, ins_selected);
         const nt = &self.note_trig[ti]; // the UI's note flash
         nt.store(nt.load(.monotonic) +% 1, .monotonic);
         self.insPtFx(t, v, sink, ti);
-        v.writeWaveOnly(sink, ti);
+        v.writeWaveOnly(sink, vi);
         return .none; // no tables on the note-start frame
     }
 
@@ -499,6 +602,8 @@ pub const SwPlayer = struct {
 
     /// NOTE_FX (3069-3175): note-column values $60..$7E.
     fn noteFx(self: *SwPlayer, t: *Track, v: *swv.SwVoice, sink: anytype, ti: u8) void {
+        const chip = &self.chips[chipOf(ti)];
+        const vi = voiceOf(ti);
         _ = sink;
         const n = t.cur_not;
         if (n < 0x78) { // $60-$6F (and unused $70-$77): vibrato amplitude
@@ -515,7 +620,7 @@ pub const SwPlayer = struct {
             0x7B => v.wf_ghost |= 0x04, // ring on
             0x7C => v.wf_ghost &= ~@as(u8, 0x04),
             0x7D => v.gateOn(),
-            0x7E => v.gateOff(&self.chip, ti),
+            0x7E => v.gateOff(chip, vi),
             else => {},
         }
     }
@@ -543,30 +648,31 @@ pub const SwPlayer = struct {
 
     /// SMALPFX (3249-3426).
     fn smallFx(self: *SwPlayer, t: *Track, v: *swv.SwVoice, sink: anytype, ti: u8, fx: u8) void {
+        const chip = &self.chips[chipOf(ti)];
         _ = t;
         const x: u8 = fx & 0x0F;
         const inst_ = v.inst;
         switch (fx >> 4) {
             0x2 => if (inst_) |i| // attack nibble
-                sink.vwrite(ti, 5, (i.byte(swinst.OFF_AD) & 0x0F) | (x << 4)),
+                sink.vwrite(voiceOf(ti), 5, (i.byte(swinst.OFF_AD) & 0x0F) | (x << 4)),
             0x3 => if (inst_) |i| // decay nibble
-                sink.vwrite(ti, 5, (i.byte(swinst.OFF_AD) & 0xF0) | x),
+                sink.vwrite(voiceOf(ti), 5, (i.byte(swinst.OFF_AD) & 0xF0) | x),
             0x4 => v.wf_ghost = (x << 4) | (v.wf_ghost & 0x0F), // waveform
             0x5 => if (inst_) |i| // sustain (note volume)
-                sink.vwrite(ti, 6, (i.byte(swinst.OFF_SR) & 0x0F) | (x << 4)),
+                sink.vwrite(voiceOf(ti), 6, (i.byte(swinst.OFF_SR) & 0x0F) | (x << 4)),
             0x6 => if (inst_) |i| // release
-                sink.vwrite(ti, 6, (i.byte(swinst.OFF_SR) & 0xF0) | x),
+                sink.vwrite(voiceOf(ti), 6, (i.byte(swinst.OFF_SR) & 0xF0) | x),
             0x7 => { // chord select
                 v.cur_chord = x;
-                v.chord_pos = self.chip.chordBase(x);
+                v.chord_pos = chip.chordBase(x);
             },
             0x8 => self.vibAmpFx(v, x), // vibrato amplitude
             0x9 => v.vib_frequ = x *% 2, // vibrato rate only
             0xA => { // main volume (+ shadow so tick-0 restore keeps it)
-                self.chip.main_vol = x;
-                self.seq_volu = x;
+                chip.main_vol = x;
+                self.seq_volu[chipOf(ti)] = x;
             },
-            0xB => self.chip.flt_band = x << 4, // filter band
+            0xB => chip.flt_band = x << 4, // filter band
             0xC => { // chord/arp speed + instant step
                 v.arp_sped = x;
                 v.arp_scnt = 0xFF;
@@ -577,7 +683,7 @@ pub const SwPlayer = struct {
             // storing ("rts ;jmp WRITEWF", 3405-3412). Verified: futuco
             // p$24 uses $E0 and the .sid export's ghost is unchanged.
             0xE => {},
-            0xF => self.chip.reso_nib = x << 4, // resonance
+            0xF => chip.reso_nib = x << 4, // resonance
             else => {},
         }
     }
@@ -585,6 +691,7 @@ pub const SwPlayer = struct {
     /// Big-FX dispatch (3483-3801). $1D/$1E are EXTRA-player-only
     /// (DELAYSUPPORT) and ignored here; $17-$1B alias $1C.
     fn bigFx(self: *SwPlayer, t: *Track, v: *swv.SwVoice, sink: anytype, ti: u8, fx: u8, val: u8) void {
+        const chip = &self.chips[chipOf(ti)];
         switch (fx) {
             0x01 => { // pitch slide up (calculated)
                 v.slidevib = 0x81;
@@ -599,11 +706,11 @@ pub const SwPlayer = struct {
                 v.setFmod(val);
             },
             0x04 => v.wf_ghost = val, // waveform-control raw
-            0x05 => sink.vwrite(ti, 5, val), // AD raw
-            0x06 => sink.vwrite(ti, 6, val), // SR raw
+            0x05 => sink.vwrite(voiceOf(ti), 5, val), // AD raw
+            0x06 => sink.vwrite(voiceOf(ti), 6, val), // SR raw
             0x07 => { // chord select (full byte)
                 v.cur_chord = val;
-                v.chord_pos = self.chip.chordBase(val);
+                v.chord_pos = chip.chordBase(val);
             },
             0x08 => { // vibrato amplitude + rate
                 if (v.inst) |i| v.slidevib = i.byte(swinst.OFF_CTRL) & 0x30;
@@ -615,8 +722,8 @@ pub const SwPlayer = struct {
                 v.pweep_cnt = 0;
             },
             0x0B => if (v.inst) |i| { // filter table jump (no ctrl check)
-                self.chip.flt_posi = i.byte(swinst.OFF_FLT_PTR) +% (val *% 3);
-                self.chip.cwep_cnt = 0;
+                chip.flt_posi = i.byte(swinst.OFF_FLT_PTR) +% (val *% 3);
+                chip.cwep_cnt = 0;
             },
             0x0C => { // chord/arp speed
                 v.arp_sped = val;
@@ -624,7 +731,7 @@ pub const SwPlayer = struct {
             },
             0x0D => v.detuner = val,
             0x0E => v.pw_hi = val & 0x0F, // PW bits 8-11 (low 8 keep)
-            0x0F => self.chip.ctf_hi = val, // cutoff high byte
+            0x0F => chip.ctf_hi = val, // cutoff high byte
             0x10 => { // main single tempo (all tracks)
                 self.tempo_tbl[0] = val | 0x80;
                 self.allTracksTempoBase(0);
@@ -637,7 +744,7 @@ pub const SwPlayer = struct {
             0x12 => self.allTracksTempoBase(self.progBase(val)), // main program
             0x13 => self.setTrackTempo(t, ti, val | 0x80), // track tempo
             0x14 => { // track funktempo
-                const slot = TRK_SLOT[ti];
+                const slot = trkSlot(ti);
                 self.tempo_tbl[slot] = val >> 4;
                 self.tempo_tbl[slot + 1] = (val & 0x0F) | 0x80;
                 t.tmp_base = slot;
@@ -648,18 +755,18 @@ pub const SwPlayer = struct {
                 t.tmp_pos = t.tmp_base;
             },
             0x16 => v.slidevib = val & 0x30, // vibrato type
-            0x17...0x1C => self.chip.flshift = val, // $17-$1B alias $1C
+            0x17...0x1C => chip.flshift = val, // $17-$1B alias $1C
             0x1D, 0x1E => {}, // track/note delay: EXTRA player only
             0x1F => { // raw $D417
-                self.chip.fswitch = val & 0x0F;
-                self.chip.reso_nib = val & 0xF0;
+                chip.fswitch = val & 0x0F;
+                chip.reso_nib = val & 0xF0;
             },
             else => {},
         }
     }
 
     fn setTrackTempo(self: *SwPlayer, t: *Track, ti: u8, tempo_val: u8) void {
-        const slot = TRK_SLOT[ti];
+        const slot = trkSlot(ti);
         self.tempo_tbl[slot] = tempo_val;
         t.tmp_base = slot;
         t.tmp_pos = slot;
@@ -675,8 +782,8 @@ pub const SwPlayer = struct {
     /// TEMPTRLO[vv]: tempo program vv (1-based) -> assembled-table index.
     fn progBase(self: *const SwPlayer, val: u8) u8 {
         const idx: usize = if (val == 0) 0 else val - 1;
-        if (idx >= self.module.tempo_prog_bases.len) return TEMPO_PROGS;
-        return TEMPO_PROGS +% self.module.tempo_prog_bases[idx];
+        if (idx >= self.module.tempo_prog_bases.len) return self.tempoProgs();
+        return self.tempoProgs() +% self.module.tempo_prog_bases[idx];
     }
 };
 
