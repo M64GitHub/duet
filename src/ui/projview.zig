@@ -8,6 +8,7 @@ const theme = @import("theme.zig");
 const hud = @import("hud.zig");
 const widgets = @import("widgets.zig");
 const swmod = @import("../sid/swmod.zig");
+const sidrig = @import("../sid/rig.zig");
 const TextCanvas = @import("canvas.zig").TextCanvas;
 
 const X: usize = 3;
@@ -15,7 +16,53 @@ const VAL_X: usize = 13;
 const NAME_W: usize = widgets.TEXT_MAX; // 26, the IT song-name width
 const NUM_W: usize = 4;
 
-pub const Wid = enum(u8) { name, author, new, save, save_as, open, speed, tempo, export_swm, model };
+pub const Wid = enum(u8) {
+    name,
+    author,
+    new,
+    save,
+    save_as,
+    open,
+    speed,
+    tempo,
+    export_swm,
+    /// The whole-rig model switch. Only the SWM-only form still has it
+    /// (that session has no rig — the .swm owns the chip); the duet form
+    /// switches each chip on its own row.
+    model,
+    /// How many PCM columns are live. Purely a view/play number: the
+    /// module is 64 wide either way, so lowering it PARKS columns.
+    it_chans,
+    // one MODEL switch + one PAN switch per chip, in rig order
+    chip0,
+    chip1,
+    chip2,
+    chip3,
+    pan0,
+    pan1,
+    pan2,
+    pan3,
+};
+
+/// Chip row `i`'s two widget ids.
+pub fn chipWid(i: usize) Wid {
+    return @enumFromInt(@intFromEnum(Wid.chip0) + @as(u8, @intCast(i)));
+}
+pub fn panWid(i: usize) Wid {
+    return @enumFromInt(@intFromEnum(Wid.pan0) + @as(u8, @intCast(i)));
+}
+/// Which chip a widget belongs to, or null when it is not a chip row.
+pub fn widChip(id: u8) ?usize {
+    const c0 = @intFromEnum(Wid.chip0);
+    const p0 = @intFromEnum(Wid.pan0);
+    if (id >= c0 and id < c0 + sidrig.MAX_SIDS) return id - c0;
+    if (id >= p0 and id < p0 + sidrig.MAX_SIDS) return id - p0;
+    return null;
+}
+pub fn widIsPan(id: u8) bool {
+    const p0 = @intFromEnum(Wid.pan0);
+    return id >= p0 and id < p0 + sidrig.MAX_SIDS;
+}
 
 pub const FORM_WIDGETS = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.name), .kind = .text, .row = 0, .col = 0 },
@@ -27,7 +74,17 @@ pub const FORM_WIDGETS = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.export_swm), .kind = .button, .row = 2, .col = 4 },
     .{ .id = @intFromEnum(Wid.speed), .kind = .num, .row = 3, .col = 0 },
     .{ .id = @intFromEnum(Wid.tempo), .kind = .num, .row = 3, .col = 1 },
-    .{ .id = @intFromEnum(Wid.model), .kind = .button, .row = 3, .col = 2 },
+    .{ .id = @intFromEnum(Wid.it_chans), .kind = .num, .row = 3, .col = 2 },
+    // THE SIDS TABLE — one row per chip, and the rows exist whether the
+    // chip is live or not so the CAP is visible without being hunted for
+    .{ .id = @intFromEnum(Wid.chip0), .kind = .button, .row = 4, .col = 0 },
+    .{ .id = @intFromEnum(Wid.pan0), .kind = .button, .row = 4, .col = 1 },
+    .{ .id = @intFromEnum(Wid.chip1), .kind = .button, .row = 5, .col = 0 },
+    .{ .id = @intFromEnum(Wid.pan1), .kind = .button, .row = 5, .col = 1 },
+    .{ .id = @intFromEnum(Wid.chip2), .kind = .button, .row = 6, .col = 0 },
+    .{ .id = @intFromEnum(Wid.pan2), .kind = .button, .row = 6, .col = 1 },
+    .{ .id = @intFromEnum(Wid.chip3), .kind = .button, .row = 7, .col = 0 },
+    .{ .id = @intFromEnum(Wid.pan3), .kind = .button, .row = 7, .col = 1 },
 };
 
 /// SWM-only sessions: no IT fields to edit — the cockpit is its
@@ -51,9 +108,143 @@ fn swmButtonLabel(st: *const hud.State) []const u8 {
     return "EXPORT SID -> .SWM"; // no SID half: inert, says why on press
 }
 
+/// Pan positions the switch cycles through. A real 2SID rig places its
+/// chips in the room, and that placement is half the reason to want a
+/// second one before you are even out of voices.
+const PAN_STOPS = [_]i8{ -100, -50, 0, 50, 100 };
+
+/// Four ASCII columns — putStr is byte-wise, so no box-drawing dots
+/// here. The NUMBER is the label: "L100", "L 50", "  C ", "R 50", and
+/// every ±5 nudge in between reads exactly.
+pub fn panLabel(pan: i8, buf: *[5]u8) []const u8 {
+    if (pan == 0) return "  C ";
+    const mag: u16 = @abs(@as(i16, pan));
+    return std.fmt.bufPrint(buf, "{c}{d: >3}", .{
+        @as(u8, if (pan < 0) 'L' else 'R'), mag,
+    }) catch "  ? ";
+}
+
+/// The next pan stop (ENTER cycles; Shift+arrows nudge by 5).
+pub fn nextPan(pan: i8) i8 {
+    for (PAN_STOPS) |s| {
+        if (pan < s) return s;
+    }
+    return PAN_STOPS[0];
+}
+
+/// SID-Wizard's per-chip-count caps, from settings.cfg — the numbers
+/// that shrink under you when you switch a second chip on, which is
+/// exactly why they are printed on the line where you switched it.
+pub fn swInstCap(chips: usize) usize {
+    return switch (chips) {
+        0, 1 => 36,
+        2 => 29,
+        3 => 26,
+        else => 22,
+    };
+}
+
+/// The export target a rig of this size WOULD write: the SWM magic's
+/// fourth byte is 1/S/T/Q and the extension follows it. Only .swm is
+/// written today, so the hint line says so rather than promising a file
+/// the writer cannot produce — the export itself refuses with the same
+/// reason instead of silently dropping chips 2-4.
+pub fn swExt(chips: usize) []const u8 {
+    return switch (chips) {
+        0, 1 => ".swm",
+        2 => ".sws",
+        3 => ".swt",
+        else => ".swq",
+    };
+}
+
 fn focusedWid(st: *const hud.State) ?Wid {
     if (st.proj_form.widgets.len == 0) return null;
     return @enumFromInt(st.proj_form.focused().id);
+}
+
+/// THE SIDS TABLE. Four rows, always — the cap is SID-Wizard's own, and
+/// showing it beats making the user discover it. A row is a chip: its
+/// MODEL switch (ENTER cycles off > 8580 > 6581 > off) and its PAN
+/// switch, then what it owns — its columns when live, its parked cell
+/// count when not. Parking never destroys, so switching a chip off
+/// needs no warning: the count IS the reassurance.
+///
+/// The last line does the arithmetic an ear (and an exporter) asks for.
+/// Switching a second chip on silently drops the instrument cap from 36
+/// to 29 and changes the export target from .swm to .sws — if the
+/// cockpit doesn't say so on the line where you flicked the switch, you
+/// find out from a refusal three weeks later.
+fn drawSids(c: *TextCanvas, st: *const hud.State, buf: []u8, y0: usize) void {
+    const fw = focusedWid(st);
+    c.putStr(X, y0, "SIDS", theme.sid_hdr, theme.bg);
+    c.putStr(VAL_X + 1, y0, "MODEL", theme.chan_hdr, theme.bg);
+    c.putStr(VAL_X + 12, y0, "PAN", theme.chan_hdr, theme.bg);
+    c.putStr(VAL_X + 22, y0, "COLUMNS", theme.chan_hdr, theme.bg);
+
+    var lbuf: [4]u8 = undefined;
+    var pbuf: [5]u8 = undefined;
+    for (st.rig.chips, 0..) |chip, i| {
+        const y = y0 + 1 + i;
+        const nbuf = std.fmt.bufPrint(buf, "{d}", .{i + 1}) catch "?";
+        c.putStr(X + 2, y, nbuf, theme.text_dim, theme.bg);
+        widgets.button(c, VAL_X, y, if (chip.model) |m| m.name() else "off ", fw == chipWid(i));
+        if (chip.model != null) {
+            widgets.button(c, VAL_X + 11, y, panLabel(chip.pan, &pbuf), fw == panWid(i));
+            var pos: usize = 0;
+            var cbuf: [40]u8 = undefined;
+            for (chip.chans) |ch| {
+                if (ch >= sidrig.MAX_CHANNELS) continue;
+                const seg = std.fmt.bufPrint(cbuf[pos..], "{s}{s}", .{
+                    if (pos == 0) "" else " ", st.rig.label(ch, &lbuf),
+                }) catch break;
+                pos += seg.len;
+            }
+            c.putStr(VAL_X + 22, y, cbuf[0..pos], theme.sid_hdr, theme.bg);
+        } else {
+            // a PARKED chip: say what is still sitting in its columns,
+            // because that is the only place the bytes are visible
+            const parked = parkedCells(st, chip.chans);
+            if (parked > 0) {
+                const s = std.fmt.bufPrint(buf, "-- {d} cells parked, switch on to get them back --", .{parked}) catch "";
+                c.putStr(VAL_X + 11, y, s, theme.text_dim, theme.bg);
+            } else {
+                c.putStr(VAL_X + 11, y, "--", theme.dots, theme.bg);
+            }
+        }
+    }
+
+    const n = st.rig.activeCount();
+    const s = if (n == 0)
+        std.fmt.bufPrint(buf, "{d} PCM columns, no SID half  -  " ++
+            "switch a chip on to get three voices", .{st.rig.it_channels}) catch ""
+    else if (n == 1)
+        std.fmt.bufPrint(buf, "{d} PCM + {d} SID columns  -  1SID: exports .it + .swm" ++
+            "  -  instrument cap {d}  -  IT side caps at {d}", .{
+            st.rig.it_channels, st.rig.sdChanCount(), swInstCap(n), st.rig.itCap(),
+        }) catch ""
+    else
+        std.fmt.bufPrint(buf, "{d} PCM + {d} SID columns  -  {d}SID is {s}, " ++
+            "but the writer does 1SID .swm only  -  instrument cap {d}", .{
+            st.rig.it_channels, st.rig.sdChanCount(), n, swExt(n), swInstCap(n),
+        }) catch "";
+    c.putStr(X + 2, y0 + 5, s, theme.text_dim, theme.bg);
+}
+
+/// Non-empty cells sitting in a parked chip's columns.
+fn parkedCells(st: *const hud.State, chans: [sidrig.VOICES]u8) usize {
+    const m = st.module orelse return 0;
+    var n: usize = 0;
+    for (m.patterns) |*pat| {
+        for (chans) |ch| {
+            if (ch >= sidrig.MAX_CHANNELS) continue;
+            var row: usize = 0;
+            while (row < pat.rows) : (row += 1) {
+                if (!pat.at(row, ch).isEmpty()) n += 1;
+            }
+        }
+    }
+    return n;
 }
 
 pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
@@ -112,49 +303,29 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     numChip(c, VAL_X, 9, st, .speed, m.speed);
     c.putStr(VAL_X + 9, 9, "TEMPO", theme.chan_hdr, theme.bg);
     numChip(c, VAL_X + 17, 9, st, .tempo, m.tempo);
-    // the chip switch: ENTER flips 6581 <-> 8580, live (saved in .zon)
-    c.putStr(VAL_X + 26, 9, "MODEL", theme.chan_hdr, theme.bg);
-    widgets.button(c, VAL_X + 32, 9, st.sid_model_name, fw == .model);
+    // how many PCM columns the grid shows. Lowering it PARKS the rest —
+    // their bytes stay, which is why the number is safe to fiddle with
+    c.putStr(VAL_X + 26, 9, "IT COLS", theme.chan_hdr, theme.bg);
+    numChip(c, VAL_X + 34, 9, st, .it_chans, st.rig.it_channels);
 
-    // ---- the rig ------------------------------------------------------
-    c.putStr(X, 11, "SID RIG", theme.sid_hdr, theme.bg);
-    var pos: usize = 0;
-    var cbuf: [64]u8 = undefined;
-    const n_chips = st.rig.activeCount();
-    for (st.rig.chips, 0..) |chip, ci| {
-        const model = chip.model orelse continue;
-        const seg = std.fmt.bufPrint(cbuf[pos..], "{s}{d}:{s}", .{
-            if (pos == 0) "" else "  ", ci + 1, model.name(),
-        }) catch break;
-        pos += seg.len;
-    }
-    if (n_chips > 0) {
-        c.putStr(VAL_X, 11, cbuf[0..pos], theme.text, theme.bg);
-        line(c, VAL_X + pos + 2, 11, &buf, "= {d} chip{s}, {d} voices", .{
-            n_chips, if (n_chips == 1) "" else "s", st.rig.sdChanCount(),
-        });
-    } else if (st.swm != null) {
-        c.putStr(VAL_X, 11, "(SWM owns the chip - co-play)", theme.text_dim, theme.bg);
-    } else {
-        c.putStr(VAL_X, 11, "(none - plain IT song)", theme.text_dim, theme.bg);
-    }
+    drawSids(c, st, &buf, 11);
 
-    c.putRepeat(X, 13, w -| X -| 2, '·', theme.dots, theme.bg);
+    c.putRepeat(X, 17, w -| X -| 2, '·', theme.dots, theme.bg);
 
     // ---- the files ----------------------------------------------------
-    c.putStr(X, 14, "IT SONG", theme.ins_col, theme.bg);
+    c.putStr(X, 18, "IT SONG", theme.ins_col, theme.bg);
     if (st.module_path) |p| {
-        line(c, VAL_X, 14, &buf, "{s}{s}", .{ base(p), if (st.dirty) " *" else "" });
+        line(c, VAL_X, 18, &buf, "{s}{s}", .{ base(p), if (st.dirty) " *" else "" });
     } else {
-        line(c, VAL_X, 14, &buf, "(unsaved{s} - SAVE writes .zon + .it)", .{if (st.dirty) " *" else ""});
+        line(c, VAL_X, 18, &buf, "(unsaved{s} - SAVE writes .zon + .it)", .{if (st.dirty) " *" else ""});
     }
-    line(c, VAL_X + 40, 14, &buf, "{d} patterns  {d} samples  {d} instruments", .{
+    line(c, VAL_X + 40, 18, &buf, "{d} patterns  {d} samples  {d} instruments", .{
         m.patterns.len, m.samples.len, m.instruments.len,
     });
 
-    c.putStr(X, 15, "SWI POOL", theme.sid_hdr, theme.bg);
+    c.putStr(X, 19, "SWI POOL", theme.sid_hdr, theme.bg);
     if (st.sid_files.len > 0) {
-        pos = 0;
+        var pos: usize = 0;
         var fbuf: [96]u8 = undefined;
         for (st.sid_files, 0..) |f, i| {
             const seg = std.fmt.bufPrint(fbuf[pos..], "{s}S{d:0>2} {s}", .{
@@ -162,18 +333,18 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
             }) catch break;
             pos += seg.len;
         }
-        c.putStr(VAL_X, 15, fbuf[0..pos], theme.text, theme.bg);
+        c.putStr(VAL_X, 19, fbuf[0..pos], theme.text, theme.bg);
     } else {
-        line(c, VAL_X, 15, &buf, "(empty - i/F11 loads .swi/.wav)", .{});
+        line(c, VAL_X, 19, &buf, "(empty - i/F11 loads .swi/.wav)", .{});
     }
 
-    if (st.swm != null) drawSwmInfo(c, st, &buf, 16);
+    if (st.swm != null) drawSwmInfo(c, st, &buf, 20);
 
-    c.putStr(X, 17, "PROJECT", theme.chan_hdr, theme.bg);
+    c.putStr(X, 21, "PROJECT", theme.chan_hdr, theme.bg);
     if (st.project) |p| {
-        c.putStr(VAL_X, 17, if (p.name.len > 0) p.name else "(unnamed)", theme.text_bright, theme.bg);
+        c.putStr(VAL_X, 21, if (p.name.len > 0) p.name else "(unnamed)", theme.text_bright, theme.bg);
     } else {
-        c.putStr(VAL_X, 17, "(unsaved session)", theme.text_dim, theme.bg);
+        c.putStr(VAL_X, 21, "(unsaved session)", theme.text_dim, theme.bg);
     }
 
     footer(c, st);

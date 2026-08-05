@@ -786,6 +786,18 @@ pub fn main() !void {
                 try std.fmt.bufPrint(&obuf, "{s}.swm", .{out});
             var ibuf: [40]u8 = undefined;
             const info = exportInfoLine(&ibuf, m, if (proj) |*p| p.author else "");
+            if (multiChipExport(cli_rig)) |n| {
+                std.debug.print(
+                    \\--export-swm: this rig has {d} SID chips, and the writer
+                    \\  emits 1SID .swm only. SID-Wizard's own multi-SID files
+                    \\  are SWMS/.sws (2SID), SWMT/.swt (3SID), SWMQ/.swq (4SID)
+                    \\  — same container, magic byte 4 carries the count. Until
+                    \\  the writer speaks them, exporting would silently drop
+                    \\  every chip but the first, so it refuses instead.
+                    \\
+                , .{n});
+                std.process.exit(1);
+            }
             var stats = swexport.Stats{};
             exportSwmFiles(allocator, m, sid_channels[0..sid_chan_count], swi_pool.insts, info, out_path, &stats) catch |err| {
                 printExportError(err, m.speed, swi_pool.insts.len);
@@ -1194,6 +1206,7 @@ fn wireHybrid(
             .write_fn = ChipWire.write,
             .write_ctx = &rc.wire,
         };
+        engine.pan[ci] = c.pan; // the chip's place in the room
         p.sids[ci] = &rc.hybrid;
         p.sid_voice_chan[ci] = c.chans;
     }
@@ -4498,6 +4511,95 @@ fn applySave(
         })) catch "SAVED");
 }
 
+/// More than one live chip? Return the count. The SWM WRITER emits 1SID
+/// .swm only; a rig of two would export as chip 1 alone, which is
+/// SILENT DATA LOSS — the worst outcome available. Refusing with the
+/// reason is the export receipt's own rule applied to itself.
+fn multiChipExport(r: ?sidrig.Rig) ?usize {
+    const rr = r orelse return null;
+    const n = rr.activeCount();
+    return if (n > 1) n else null;
+}
+
+/// IT COLS: how many PCM columns the grid shows and the player feeds.
+/// Nothing is allocated or freed — the module is 64 wide either way — so
+/// lowering this PARKS columns and raising it hands them back with their
+/// bytes intact. It refuses only where the SD block's fixed home starts,
+/// and says so rather than silently clamping.
+fn setItCols(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    engine: *sid_eng.SidEngine,
+    rig: *swrig.SidRig,
+    sid_ok: bool,
+    audio_ok: *bool,
+    want: u8,
+) void {
+    var new = sess.rig;
+    const before = new.it_channels;
+    var buf: [112]u8 = undefined;
+    new.setItChannels(want) catch {
+        st.setStatus(std.fmt.bufPrint(&buf, "IT COLS 1-{d} while a chip is live " ++
+            "(the SD block's home is 53-64)", .{new.itCap()}) catch "refused");
+        return;
+    };
+    if (new.it_channels == before) return;
+    applyRig(allocator, sess, st, engine, rig, sid_ok, audio_ok, new);
+    if (new.it_channels < before) {
+        st.setStatus(std.fmt.bufPrint(&buf, "IT COLS {d} - CH{d:0>2}-CH{d:0>2} parked, " ++
+            "not deleted (raise it to get them back)", .{
+            new.it_channels, new.it_channels + 1, before,
+        }) catch "parked");
+    } else {
+        st.setStatus(std.fmt.bufPrint(&buf, "IT COLS {d}", .{new.it_channels}) catch "");
+    }
+}
+
+/// Apply an edited rig — the cockpit's chip switches and IT-column
+/// count. Which chips are LIVE decides how much has to move: a change
+/// there re-allocates drivers and reSID instances, so it goes through
+/// the full device-stopped graph cycle; a model, pan or column-count
+/// change on an unchanged set of chips only touches the engine and the
+/// view. Parked columns keep their bytes either way — which is what
+/// makes these switches safe to flick while the song plays.
+fn applyRig(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    engine: *sid_eng.SidEngine,
+    rig: *swrig.SidRig,
+    sid_ok: bool,
+    audio_ok: *bool,
+    new: sidrig.Rig,
+) void {
+    var structural = false;
+    for (new.chips, 0..) |c, i| {
+        if ((c.model != null) != (sess.rig.chips[i].model != null)) structural = true;
+    }
+    if (audio_ok.*) audio.stop();
+    sess.setRig(new);
+    if (structural) {
+        teardownGraph(allocator, sess, engine, rig, sid_ok);
+        buildGraph(allocator, sess, engine, rig, sid_ok) catch {
+            teardownGraph(allocator, sess, engine, rig, sid_ok);
+        };
+    } else if (sid_ok) {
+        for (new.chips, 0..) |c, i| {
+            if (c.model) |m| engine.setModelAt(i, @enumFromInt(@intFromEnum(m)));
+        }
+    }
+    if (sid_ok) for (new.chips, 0..) |c, i| {
+        engine.pan[i] = c.pan;
+    };
+    if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
+        audio_ok.* = false;
+    };
+    sess.dirty = true;
+    st.dirty = true;
+    st.sid_model_name = modelName(sess.sid_model);
+}
+
 /// The cockpit's MODEL switch: flip 6581 <-> 8580 on every live SID.
 /// Device-stopped (reSID's table swap must never race the render), but
 /// the TRANSPORT keeps running — the point is A/B-ing the chip while
@@ -4777,13 +4879,76 @@ fn projNav(
                 audio_ok,
                 if (sess.sid_model == .mos6581) .mos8580 else .mos6581,
             ),
+            // THE SIDS TABLE. The MODEL switch cycles off > 8580 > 6581
+            // > off; the PAN switch walks its five stops. Both are
+            // reversible — a parked chip keeps its columns' bytes — so
+            // neither needs a confirm gate, only a receipt.
+            .chip0, .chip1, .chip2, .chip3, .pan0, .pan1, .pan2, .pan3 => {
+                const ci = projview.widChip(id).?;
+                var new = sess.rig;
+                var sbuf: [96]u8 = undefined;
+                if (projview.widIsPan(id)) {
+                    if (new.chips[ci].model == null) {
+                        st.setStatus("that chip is off - switch its MODEL on first");
+                    } else {
+                        new.chips[ci].pan = projview.nextPan(new.chips[ci].pan);
+                        applyRig(allocator, sess, st, engine, rig, sid_ok, audio_ok, new);
+                        st.setStatus(std.fmt.bufPrint(&sbuf, "SID {d} pan {d} " ++
+                            "(DUET's mix - .swm carries no stereo field)", .{
+                            ci + 1, new.chips[ci].pan,
+                        }) catch "pan");
+                    }
+                } else {
+                    const next: ?sidrig.Model = switch (new.chips[ci].model orelse
+                        return blk: {
+                            // off -> 8580, unless the IT side is too wide
+                            var on = sess.rig;
+                            on.setModel(ci, .mos8580) catch {
+                                st.setStatus(std.fmt.bufPrint(&sbuf, "SID {d}: needs " ++
+                                    "IT COLS <= {d} (the SD block lives at 53-64)", .{
+                                    ci + 1, sidrig.IT_CAP,
+                                }) catch "refused");
+                                break :blk true;
+                            };
+                            applyRig(allocator, sess, st, engine, rig, sid_ok, audio_ok, on);
+                            st.setStatus(std.fmt.bufPrint(&sbuf, "SID {d} ON (8580) - " ++
+                                "{d} voices, exports {s}, instrument cap {d}", .{
+                                ci + 1,
+                                on.sdChanCount(),
+                                projview.swExt(on.activeCount()),
+                                projview.swInstCap(on.activeCount()),
+                            }) catch "chip on");
+                            break :blk true;
+                        }) {
+                        .mos8580 => .mos6581,
+                        .mos6581 => null, // the third press parks it
+                    };
+                    new.setModel(ci, next) catch {};
+                    applyRig(allocator, sess, st, engine, rig, sid_ok, audio_ok, new);
+                    if (next) |mm| {
+                        st.setStatus(std.fmt.bufPrint(&sbuf, "SID {d}: MOS {s}", .{
+                            ci + 1, mm.name(),
+                        }) catch "model");
+                    } else {
+                        st.setStatus(std.fmt.bufPrint(&sbuf, "SID {d} OFF - its columns " ++
+                            "are parked, not deleted (switch on to get them back)", .{
+                            ci + 1,
+                        }) catch "chip off");
+                    }
+                }
+            },
             .export_swm => switch (swmVerb(sess)) {
                 // no SID half at all — say what would make one
                 .none => st.setStatus("no SID half here: bind SD columns, or load a .swm"),
                 // DUET: the SD columns become a module (the gate that
                 // can still fail, with its reason)
                 .export_sd => {
-                    if (sess.swi_pool.insts.len > swexport.MAX_SW_INSTRUMENTS) {
+                    if (multiChipExport(sess.rig)) |n| {
+                        var eb: [112]u8 = undefined;
+                        st.setStatus(std.fmt.bufPrint(&eb, "EXPORT: {d} chips - the " ++
+                            "writer emits 1SID .swm only (2-4SID .sws/.swt/.swq " ++
+                            "not written yet)", .{n}) catch "EXPORT: multi-SID not written yet");
+                    } else if (sess.swi_pool.insts.len > swexport.MAX_SW_INSTRUMENTS) {
                         st.setStatus("EXPORT: pool > 36 instruments - SID-Wizard's cap");
                     } else {
                         const def = if (sess.proj_path) |pp|
@@ -4839,6 +5004,7 @@ fn projNav(
                 sess.dirty = true;
                 st.dirty = true;
             },
+            .it_chans => setItCols(allocator, sess, st, engine, rig, sid_ok, audio_ok, @intCast(@min(nc.val, 255))),
             else => {},
         },
         .num_adjust => |na| switch (@as(projview.Wid, @enumFromInt(na.id))) {
@@ -4853,6 +5019,27 @@ fn projNav(
                 m.tempo = @intCast(std.math.clamp(@as(i32, m.tempo) + na.delta, 31, 255));
                 sess.dirty = true;
                 st.dirty = true;
+            },
+            .it_chans => setItCols(
+                allocator,
+                sess,
+                st,
+                engine,
+                rig,
+                sid_ok,
+                audio_ok,
+                @intCast(std.math.clamp(@as(i32, sess.rig.it_channels) + na.delta, 1, 64)),
+            ),
+            .pan0, .pan1, .pan2, .pan3 => {
+                const ci = projview.widChip(na.id).?;
+                var new = sess.rig;
+                if (new.chips[ci].model == null) return true;
+                new.setPan(ci, @intCast(std.math.clamp(
+                    @as(i32, new.chips[ci].pan) + na.delta * 5,
+                    -100,
+                    100,
+                ))) catch {};
+                applyRig(allocator, sess, st, engine, rig, sid_ok, audio_ok, new);
             },
             else => {},
         },
