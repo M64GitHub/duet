@@ -46,11 +46,7 @@ pub const FORM_WIDGETS_SWM = [_]widgets.FormWidget{
 /// module out of its SD columns, a CO-PLAY session already has one and
 /// only needs it written somewhere.
 fn swmButtonLabel(st: *const hud.State) []const u8 {
-    var has_rig = false;
-    for (st.sid_voice_chan) |ch| {
-        if (ch != 255) has_rig = true;
-    }
-    if (st.module != null and has_rig) return "EXPORT SID -> .SWM";
+    if (st.module != null and st.sidChanCount() > 0) return "EXPORT SID -> .SWM";
     if (st.swm != null) return "SAVE SWM AS";
     return "EXPORT SID -> .SWM"; // no SID half: inert, says why on press
 }
@@ -123,19 +119,20 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     // ---- the rig ------------------------------------------------------
     c.putStr(X, 11, "SID RIG", theme.sid_hdr, theme.bg);
     var pos: usize = 0;
-    var cbuf: [48]u8 = undefined;
-    var voices: usize = 0;
-    for (st.sid_voice_chan) |ch| {
-        if (ch == 255) continue;
-        const seg = std.fmt.bufPrint(cbuf[pos..], "{s}SD{d:0>2}", .{
-            if (voices == 0) "" else " ", @as(usize, ch) + 1,
+    var cbuf: [64]u8 = undefined;
+    const n_chips = st.rig.activeCount();
+    for (st.rig.chips, 0..) |chip, ci| {
+        const model = chip.model orelse continue;
+        const seg = std.fmt.bufPrint(cbuf[pos..], "{s}{d}:{s}", .{
+            if (pos == 0) "" else "  ", ci + 1, model.name(),
         }) catch break;
         pos += seg.len;
-        voices += 1;
     }
-    if (voices > 0) {
+    if (n_chips > 0) {
         c.putStr(VAL_X, 11, cbuf[0..pos], theme.text, theme.bg);
-        line(c, VAL_X + pos + 2, 11, &buf, "= voices 1-{d}, {s}", .{ voices, st.sid_model_name });
+        line(c, VAL_X + pos + 2, 11, &buf, "= {d} chip{s}, {d} voices", .{
+            n_chips, if (n_chips == 1) "" else "s", st.rig.sdChanCount(),
+        });
     } else if (st.swm != null) {
         c.putStr(VAL_X, 11, "(SWM owns the chip - co-play)", theme.text_dim, theme.bg);
     } else {

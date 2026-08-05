@@ -18,6 +18,7 @@ const movy = @import("movy");
 const theme = @import("theme.zig");
 const hud = @import("hud.zig");
 const vm = @import("vizmath.zig");
+const sidrig = @import("../sid/rig.zig");
 const TextCanvas = @import("canvas.zig").TextCanvas;
 const V3 = theme.V3;
 const v3 = theme.v3;
@@ -46,8 +47,9 @@ pub const VizState = struct {
     smp: [WIN * 2]f32 = @splat(0),
     /// Per-IT-channel voice amp 0..1 (player vu_levels / 255).
     chan_levels: [MAX_CHAN]f32 = @splat(0),
-    /// Per-SID-voice envelope 0..1 (engine env_pub / 255).
-    sid_env: [3]f32 = @splat(0),
+    /// Per-chip, per-voice envelope 0..1 (engine env_pub / 255). Chip 0
+    /// also carries the SWM transport's three tracks when a .swm plays.
+    sid_env: [sidrig.MAX_SIDS][3]f32 = @splat(@splat(0)),
 
     // ---- derived each update()
     mono: [WIN]f32 = @splat(0),
@@ -191,13 +193,11 @@ pub fn barCounts(st: *const hud.State) BarCounts {
 }
 
 fn barTarget(vs: *const VizState, st: *const hud.State, i: usize, n_it: usize) f32 {
-    if (i >= n_it) return vs.sid_env[@min(i - n_it, 2)]; // SW voices
+    if (i >= n_it) return vs.sid_env[0][@min(i - n_it, 2)]; // SW voices
     if (st.module != null and st.isSidChan(i)) {
-        // M7 hybrid channel: the chip's envelope for its bound voice
-        for (st.sid_voice_chan, 0..) |chv, v| {
-            if (chv == i) return vs.sid_env[v];
-        }
-        return 0;
+        // M7 hybrid channel: ITS chip's envelope for its bound voice
+        const l = st.sidLocOf(i) orelse return 0;
+        return vs.sid_env[l.chip][l.voice];
     }
     // PCM: player levels go stale when the transport stops — gate them
     if (st.module != null and !st.playing) return 0;
@@ -215,12 +215,14 @@ pub fn barLabel(st: *const hud.State, i: usize, n_it: usize, out: *[2]u8) void {
         return;
     }
     if (st.isSidChan(i)) {
-        for (st.sid_voice_chan, 0..) |chv, v| {
-            if (chv == i) {
-                out[0] = 'S';
-                out[1] = '1' + @as(u8, @intCast(v));
-                return;
-            }
+        // Two characters only, so the chip number takes the letter's
+        // place once there is more than one: chip 1 keeps the familiar
+        // S1/S2/S3, chips 2-4 read 21/22/23, 31/... — the same
+        // chip-then-voice order the pattern grid spells as 1:1.
+        if (st.sidLocOf(i)) |l| {
+            out[0] = if (l.chip == 0) 'S' else '1' + @as(u8, @intCast(l.chip));
+            out[1] = '1' + @as(u8, @intCast(l.voice));
+            return;
         }
         out[0] = 'S';
         out[1] = '?';

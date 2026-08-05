@@ -10,6 +10,7 @@ const itf = @import("../it/format.zig");
 const swinst = @import("../sid/swinst.zig");
 const swmod = @import("../sid/swmod.zig");
 const swhy = @import("../sid/swhybrid.zig");
+const sidrig = @import("../sid/rig.zig");
 const proj_mod = @import("../project.zig");
 const widgets = @import("widgets.zig");
 const patedit = @import("patedit.zig");
@@ -257,7 +258,11 @@ pub const State = struct {
     // channel map (hybrid; 255 = unbound) for the envelope bars
     viz: Viz = .vu,
     bar_style: BarStyle = .clean,
-    sid_voice_chan: [3]u8 = @splat(255),
+    /// [chip][voice] -> pattern channel (255 = unbound), mirroring the
+    /// player's own map. Session 17: one entry per chip in the rig.
+    sid_voice_chan: [sidrig.MAX_SIDS][3]u8 = @splat(@splat(255)),
+    /// The project's chip inventory + channel map, mirrored for drawing.
+    rig: sidrig.Rig = sidrig.Rig.init(),
     // pattern-grid glow pulses ('g' cycles the mode; main.zig feeds the
     // envelopes each frame, every one decays — nothing accumulates).
     // HALO — the rasterbar — is the boot default (m64's pick).
@@ -321,6 +326,23 @@ pub const State = struct {
 
     pub fn isSidChan(self: *const State, chan: usize) bool {
         return (self.sid_mask >> @intCast(chan)) & 1 != 0;
+    }
+
+    /// Which chip and voice a pattern channel drives. Everything that
+    /// used to assume "voice v of THE chip" — envelope bars, note
+    /// flashes, VU labels — goes through here now.
+    pub fn sidLocOf(self: *const State, chan: usize) ?struct { chip: usize, voice: usize } {
+        for (self.sid_voice_chan, 0..) |chip, ci| {
+            for (chip, 0..) |ch, v| {
+                if (ch == chan) return .{ .chip = ci, .voice = v };
+            }
+        }
+        return null;
+    }
+
+    /// Total live SID columns across every chip.
+    pub fn sidChanCount(self: *const State) usize {
+        return @popCount(self.sid_mask);
     }
 
     /// Total entries in the unified instrument list: IT instruments,

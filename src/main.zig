@@ -40,6 +40,47 @@ const swexport = @import("sid/swexport.zig");
 const swplayer = @import("sid/swplayer.zig");
 const swrig = @import("sid/swrig.zig");
 const swhy = @import("sid/swhybrid.zig");
+// THE RIG — chips, the fixed home, the view column map. Imported as
+// `sidrig` because `rig` is already the swrig.Rig local in the terminal
+// loop (the jam/song engine's rig, a different thing entirely).
+const sidrig = @import("sid/rig.zig");
+
+comptime {
+    // rig.zig stays reSID-free, so it carries its own Model enum. The two
+    // are converted with @intFromEnum in wireHybrid and below — pin the
+    // pairing here rather than discovering a 6581 rig playing back as an
+    // 8580 one.
+    std.debug.assert(@intFromEnum(sidrig.Model.mos6581) ==
+        @intFromEnum(sid_eng.Model.mos6581));
+    std.debug.assert(@intFromEnum(sidrig.Model.mos8580) ==
+        @intFromEnum(sid_eng.Model.mos8580));
+}
+
+/// The legacy single-chip rig: `--sid-channels 4,5,6` and every
+/// pre-session-17 project file. Chip 0 is bound free-form wherever the
+/// flag pointed it; chips 1-3 stay parked. `it_channels` is what the
+/// module actually uses, clamped under the SD home.
+fn legacyRig(chans: [3]u8, count: usize, model: sid_eng.Model, it_chans: usize) sidrig.Rig {
+    var r = sidrig.Rig.init();
+    var limit = @min(it_chans, sidrig.IT_CAP);
+    if (count > 0) {
+        // The PCM columns are the ones BELOW the SD block. A free-form
+        // rig puts its voices mid-grid (the template's own SD05-07 sit at
+        // 0-based 4,5,6 under four PCM columns), so the IT count is the
+        // first bound SID channel — not the module's used-channel count,
+        // which counts the SID columns too. An IT channel that somehow
+        // lives ABOVE the block parks: honest, and no rig has one.
+        var cs: [3]u8 = @splat(sidrig.UNBOUND);
+        for (0..@min(count, 3)) |v| {
+            cs[v] = chans[v];
+            limit = @min(limit, @as(usize, chans[v]));
+        }
+        r.chips[0].chans = cs;
+        r.chips[0].model = @enumFromInt(@intFromEnum(model));
+    }
+    r.it_channels = @intCast(@max(@as(usize, 1), limit));
+    return r;
+}
 const project = @import("project.zig");
 const projview = @import("ui/projview.zig");
 const songview = @import("ui/songview.zig");
@@ -986,17 +1027,47 @@ fn runRenderSwm(
 
 // -------------------------------------------------------------- renderer
 
-/// M7 hybrid glue: HybridSid register writes -> engine SID 0, and the
-/// player's span renderer -> engine audio (no lanes; the tracker tick IS
-/// the SID frame clock).
+/// M7 hybrid glue: HybridSid register writes -> its own engine SID, and
+/// the player's span renderer -> engine audio (no lanes; the tracker tick
+/// IS the SID frame clock).
 const HybridWiring = struct {
-    fn write(ctx: *anyopaque, addr: u8, val: u8) void {
-        const e: *sid_eng.SidEngine = @ptrCast(@alignCast(ctx));
-        e.write(0, addr, val);
-    }
     fn render(ctx: *anyopaque, out: []f32) void {
         const e: *sid_eng.SidEngine = @ptrCast(@alignCast(ctx));
-        e.render(out);
+        e.render(out); // renders EVERY live chip and sums them
+    }
+};
+
+/// One chip's write sink: the engine plus WHICH SID inside it. Before the
+/// rig there was one hybrid and it could hardwire SID 0; now chip 2's
+/// $D404 has to land on the second reSID instance instead of stamping on
+/// chip 1's voice 1, so the sink carries the index. Lives in the
+/// LiveRig's allocation so the address the audio thread holds is stable
+/// for as long as the graph is.
+const ChipWire = struct {
+    engine: *sid_eng.SidEngine,
+    idx: usize,
+
+    fn write(ctx: *anyopaque, addr: u8, val: u8) void {
+        const w: *ChipWire = @ptrCast(@alignCast(ctx));
+        w.engine.write(w.idx, addr, val);
+    }
+};
+
+/// One rigged chip: the driver and the sink it writes through, allocated
+/// together so `Player.sids[c]` can point straight at the driver.
+const RigChip = struct {
+    hybrid: swhy.HybridSid = .{},
+    wire: ChipWire = undefined,
+};
+
+/// The live rig — one RigChip per ACTIVE chip in the project's rig.
+/// Parked chips get no allocation, no reSID instance and no CPU.
+const LiveRig = struct {
+    chips: []RigChip = &.{},
+
+    fn deinit(self: *LiveRig, a: std.mem.Allocator) void {
+        if (self.chips.len > 0) a.free(self.chips);
+        self.chips = &.{};
     }
 };
 
@@ -1052,28 +1123,41 @@ fn wireCoPlay(p: *pl.Player, cp: *CoPlay, fspeed: u8) void {
     cp.leadRoll(); // initial start is a "reset" too: align note-starts
 }
 
+/// Bind a project rig to the player and the engine: one reSID instance,
+/// one HybridSid and one write sink per ACTIVE chip, with the rig's chip
+/// index used as the engine's SID index throughout (engine.setSid, not
+/// addSid — a parked middle chip must not renumber its neighbours).
+/// The instrument POOL is shared by every chip, as SID-Wizard's own
+/// multi-SID builds share theirs.
 fn wireHybrid(
+    a: std.mem.Allocator,
     p: *pl.Player,
-    hs: *swhy.HybridSid,
+    live: *LiveRig,
     engine: *sid_eng.SidEngine,
     pool: []const swinst.SwInstrument,
-    chans: [3]u8,
-    count: usize,
-) void {
-    hs.* = .{
-        .pool = pool,
-        .write_fn = HybridWiring.write,
-        .write_ctx = engine,
-    };
-    var mask: u64 = 0;
-    var vc: [3]u8 = @splat(255);
-    for (0..count) |v| {
-        vc[v] = chans[v];
-        mask |= @as(u64, 1) << @intCast(chans[v]);
+    r: *const sidrig.Rig,
+) !void {
+    live.deinit(a);
+    const n = r.activeCount();
+    if (n == 0) return;
+    live.chips = try a.alloc(RigChip, n);
+
+    var k: usize = 0;
+    for (r.chips, 0..) |c, ci| {
+        const model = c.model orelse continue;
+        try engine.setSid(ci, @enumFromInt(@intFromEnum(model)), .interpolate);
+        const rc = &live.chips[k];
+        k += 1;
+        rc.wire = .{ .engine = engine, .idx = ci };
+        rc.hybrid = .{
+            .pool = pool,
+            .write_fn = ChipWire.write,
+            .write_ctx = &rc.wire,
+        };
+        p.sids[ci] = &rc.hybrid;
+        p.sid_voice_chan[ci] = c.chans;
     }
-    p.sid = hs;
-    p.sid_mask = mask;
-    p.sid_voice_chan = vc;
+    p.sid_mask = r.sdMask();
     p.sid_render_fn = HybridWiring.render;
     p.sid_render_ctx = engine;
 }
@@ -1102,17 +1186,15 @@ fn runRender(
         e.deinit();
         allocator.destroy(e);
     };
-    var hybrid: ?*swhy.HybridSid = null;
-    defer if (hybrid) |h| allocator.destroy(h);
+    var live = LiveRig{};
+    defer live.deinit(allocator);
     if (sid_chan_count > 0) {
         const e = try allocator.create(sid_eng.SidEngine);
         e.* = sid_eng.SidEngine.init(SAMPLE_RATE);
         engine = e;
-        _ = try e.addSid(model, .interpolate);
         e.enabled.store(true, .release); // no lanes: player spans clock it
-        const hs = try allocator.create(swhy.HybridSid);
-        hybrid = hs;
-        wireHybrid(p, hs, e, swi_pool.insts, sid_channels, sid_chan_count);
+        const r = legacyRig(sid_channels, sid_chan_count, model, m.usedChannels());
+        try wireHybrid(allocator, p, &live, e, swi_pool.insts, &r);
     }
 
     // M8 co-playback: the SWM transport rides the tracker ticks
@@ -1460,7 +1542,7 @@ fn synthVizDemo(vs: *vizview.VizState, frame_i: u32) void {
     for (8..vizview.MAX_CHAN) |ch| vs.chan_levels[ch] = 0;
     for (0..3) |v| {
         const phase = @mod(beat_f + @as(f32, @floatFromInt(v)) * 0.33, 1.0);
-        vs.sid_env[v] = 0.8 * @exp(-phase * 3.0);
+        vs.sid_env[0][v] = 0.8 * @exp(-phase * 3.0);
     }
 }
 
@@ -1528,9 +1610,10 @@ fn runDumpScreen(
     else
         &projview.FORM_WIDGETS;
     st.sid_model_name = modelName(sid_model);
-    for (chans[0..chan_count], 0..) |ch, v| st.sid_voice_chan[v] = ch;
+    st.rig = legacyRig(chans, chan_count, sid_model, if (mod) |m| m.usedChannels() else 4);
+    for (st.rig.chips, 0..) |c, ci| st.sid_voice_chan[ci] = c.chans;
     buildKeyHint(&st, km);
-    for (chans[0..chan_count]) |ch| st.sid_mask |= @as(u64, 1) << @intCast(ch);
+    st.sid_mask = st.rig.sdMask();
     if (st.swmView()) |sm| initSwmView(&st, sm) else if (st.swm) |sm| initSwmPtns(&st, sm);
     st.used_chans = if (mod) |m| m.usedChannels() else if (st.swmView() != null) 3 else 8;
     st.cursor_row = 4;
@@ -1910,9 +1993,13 @@ fn syncPattern(st: *hud.State) void {
     if (st.module) |m| {
         st.used_chans = m.usedChannels();
         // bound SID columns always show, even with no notes yet (the
-        // duet template reserves 05-07 before instruments arrive)
-        for (st.sid_voice_chan) |ch| {
-            if (ch != 255) st.used_chans = @max(st.used_chans, @as(usize, ch) + 1);
+        // duet template reserves its chip's columns before instruments
+        // arrive) — and the rig's fixed home puts them at 53+, so this
+        // is what keeps the grid honest about where they live
+        for (st.sid_voice_chan) |chip| {
+            for (chip) |ch| {
+                if (ch != 255) st.used_chans = @max(st.used_chans, @as(usize, ch) + 1);
+            }
         }
         st.n_patterns = @max(m.patterns.len, 1);
         if (st.pattern_idx >= st.n_patterns) st.pattern_idx = 0;
@@ -2818,9 +2905,11 @@ fn isSidChannel(sess: *const Session, ch: usize) bool {
     return false;
 }
 
-/// SID voice envelope (engine atomic) as 0..1 — pulse/flash source.
-fn envLevel(engine: *sid_eng.SidEngine, v: usize) f32 {
-    return @as(f32, @floatFromInt(engine.env_pub[@min(v, 2)].load(.monotonic))) / 255.0;
+/// One chip's voice envelope (engine atomic) as 0..1 — pulse/flash
+/// source. Chip 0 for the SWM transport, which owns SID 0 alone.
+fn envLevel(engine: *sid_eng.SidEngine, chip: usize, v: usize) f32 {
+    const e = engine.env_pub[@min(chip, sidrig.MAX_SIDS - 1)][@min(v, 2)];
+    return @as(f32, @floatFromInt(e.load(.monotonic))) / 255.0;
 }
 
 /// Visualizer screen: LEFT/RIGHT cycle the ENABLED visualizations
@@ -3265,8 +3354,32 @@ const Session = struct {
     player_inst: ?*pl.Player = null,
     sw_player: ?*swplayer.SwPlayer = null,
     coplay: ?*CoPlay = null,
-    hybrid: ?*swhy.HybridSid = null,
+    /// THE LIVE RIG: one driver + write sink per active chip (session 17;
+    /// was a single ?*HybridSid). Empty = pure IT or an SWM session.
+    live: LiveRig = .{},
+    /// The project's chip inventory + channel map — the truth the cockpit
+    /// edits and buildGraph binds. Saved into the .zon.
+    rig: sidrig.Rig = sidrig.Rig.init(),
     jam_pool: []swinst.SwInstrument = &.{},
+
+    fn hybridOn(self: *const Session) bool {
+        return self.live.chips.len > 0;
+    }
+
+    /// Rebuild `rig` from the session's channel binding + model. Until
+    /// the .zon carries a chip list of its own, sid_channels/sid_model
+    /// stay the source of truth and this is the single place the rig is
+    /// derived — called before every wireHybrid and every state sync, so
+    /// no mutation site has to remember to keep two things in step.
+    fn syncRig(self: *Session) void {
+        const used = if (self.module) |m| m.usedChannels() else 4;
+        self.rig = legacyRig(
+            self.sid_channels,
+            self.sid_chan_count,
+            self.sid_model,
+            used,
+        );
+    }
 
     fn setAuthor(self: *Session, s: []const u8) void {
         self.author_len = @min(s.len, self.author_buf.len);
@@ -3366,18 +3479,17 @@ fn buildGraph(
         }
     }
     // M7 hybrid: the IT player clocks the SID from its tick spans
+    sess.syncRig();
     if (sess.module != null and sess.sid_chan_count > 0 and sid_ok and
         sess.swi_pool.insts.len > 0)
     {
-        const hs = try allocator.create(swhy.HybridSid);
-        sess.hybrid = hs;
-        wireHybrid(
+        try wireHybrid(
+            allocator,
             sess.player_inst.?,
-            hs,
+            &sess.live,
             engine,
             sess.swi_pool.insts,
-            sess.sid_channels,
-            sess.sid_chan_count,
+            &sess.rig,
         );
         rig.it_playing = &sess.player_inst.?.playing;
         rig.setMode(.hybrid);
@@ -3414,7 +3526,7 @@ fn buildGraph(
         engine.frame_ctx = rig;
         engine.frame_fn = swrig.SidRig.frameFn;
         // hybrid/co-play: the player renders the engine inside its spans
-        audio.active_sid = if (sess.hybrid != null or sess.coplay != null) null else engine;
+        audio.active_sid = if (sess.hybridOn() or sess.coplay != null) null else engine;
     }
 }
 
@@ -3438,8 +3550,12 @@ fn teardownGraph(
     engine.enabled.store(false, .release);
     if (sess.coplay) |cp| allocator.destroy(cp);
     sess.coplay = null;
-    if (sess.hybrid) |h| allocator.destroy(h);
-    sess.hybrid = null;
+    sess.live.deinit(allocator);
+    // Chips 2-4 exist only while a rig asks for them — drop them so a
+    // one-chip song doesn't keep paying reSID for three silent ones.
+    // SID 0 is the engine's permanent chip (the jam lane plays through
+    // it before any graph exists), so it stays.
+    if (sid_ok) for (1..sidrig.MAX_SIDS) |i| engine.clearSid(i);
     if (sess.sw_player) |p| allocator.destroy(p);
     sess.sw_player = null;
     if (sess.player_inst) |p| allocator.destroy(p);
@@ -3472,15 +3588,16 @@ fn syncStateContent(
         m.usedChannels()
     else if (sess.sw_module != null) 3 else 8;
     st.sid_mask = 0;
-    st.sid_voice_chan = @splat(255);
+    st.sid_voice_chan = @splat(@splat(255));
+    st.rig = sidrig.Rig.init();
     // reserved SID columns show even before instruments arrive (the
     // duet template) — the grid advertises the rig, hybrid wires up
     // when the pool is non-empty
-    if (sess.sid_chan_count > 0 and sess.module != null) {
-        for (sess.sid_channels[0..sess.sid_chan_count]) |ch|
-            st.sid_mask |= @as(u64, 1) << @intCast(ch);
-        for (sess.sid_channels[0..sess.sid_chan_count], 0..) |ch, v|
-            st.sid_voice_chan[v] = ch;
+    if (sess.module != null) {
+        sess.syncRig();
+        st.rig = sess.rig;
+        st.sid_mask = st.rig.sdMask();
+        for (st.rig.chips, 0..) |c, ci| st.sid_voice_chan[ci] = c.chans;
     }
     // co-play sessions land on the UNITY grid (m64: a duet greets you
     // as ONE grid); anything else collapses to IT. 'v'/F2 still cycle.
@@ -5484,7 +5601,7 @@ fn runTerminal(
                 if (st.playing) {
                     if (st.swmView() != null) {
                         const v = @min(c, 2);
-                        lvl = envLevel(engine, v);
+                        lvl = envLevel(engine, 0, v); // SWM transport: SID 0
                         if (sw_player) |sp| {
                             const t = sp.note_trig[v].load(.monotonic);
                             trig = t != prev_trig[c];
@@ -5493,7 +5610,7 @@ fn runTerminal(
                         }
                     } else if (c >= unity_it) {
                         const v = c - unity_it;
-                        lvl = envLevel(engine, v);
+                        lvl = envLevel(engine, 0, v); // SWM transport: SID 0
                         if (sw_player) |sp| {
                             if (v < 3) {
                                 const t = sp.note_trig[v].load(.monotonic);
@@ -5502,17 +5619,14 @@ fn runTerminal(
                                 exact = true;
                             }
                         }
-                    } else if (st.isSidChan(c)) {
-                        for (st.sid_voice_chan, 0..) |chv, v| {
-                            if (chv == c) {
-                                lvl = envLevel(engine, v);
-                                if (sess.hybrid) |h| {
-                                    const t = h.note_trig[v].load(.monotonic);
-                                    trig = t != prev_trig[c];
-                                    prev_trig[c] = t;
-                                    exact = true;
-                                }
-                                break;
+                    } else if (st.sidLocOf(c)) |l| {
+                        lvl = envLevel(engine, l.chip, l.voice);
+                        if (player_inst) |p| {
+                            if (p.sids[l.chip]) |h| {
+                                const t = h.note_trig[l.voice].load(.monotonic);
+                                trig = t != prev_trig[c];
+                                prev_trig[c] = t;
+                                exact = true;
                             }
                         }
                     } else if (player_inst) |p| {
@@ -5609,9 +5723,12 @@ fn runTerminal(
             } else {
                 vstate.chan_levels = @splat(0);
             }
-            for (0..3) |v| {
-                vstate.sid_env[v] =
-                    @as(f32, @floatFromInt(engine.env_pub[v].load(.monotonic))) / 255.0;
+            for (0..sidrig.MAX_SIDS) |ci| {
+                for (0..3) |v| {
+                    vstate.sid_env[ci][v] = @as(f32, @floatFromInt(
+                        engine.env_pub[ci][v].load(.monotonic),
+                    )) / 255.0;
+                }
             }
             vstate.update(&st);
         }

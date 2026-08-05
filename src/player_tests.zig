@@ -29,6 +29,16 @@ test {
 test {
     _ = @import("sid/swexport.zig"); // EXPORT SID -> .SWM (crosses it/ui/sid)
     _ = @import("sid/swiwriter.zig"); // .swi save (its tests reach into ui/)
+    _ = @import("sid/rig.zig"); // THE RIG — chips, the fixed home, columns
+}
+
+// rig.zig restates the 64 rather than importing the IT format (it stays
+// dependency-free so the reducer is unit-testable on its own). If the two
+// ever drift, the SD block's fixed home walks off the end of the module.
+test "rig's channel space is the IT module's channel space" {
+    const rig = @import("sid/rig.zig");
+    const itf = @import("it/format.zig");
+    try @import("std").testing.expectEqual(itf.MAX_CHANNELS, rig.MAX_CHANNELS);
 }
 
 // m64's bam1 catch: a 1.5 s decaying kick retriggered every 4 rows.

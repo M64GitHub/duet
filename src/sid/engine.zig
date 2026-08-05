@@ -84,6 +84,11 @@ pub const Sid = struct {
 pub const MAX_SIDS = 4;
 pub const MAX_LANES = 4;
 
+/// Constant-power pan normaliser: cos/sin peak at 1/sqrt2 at centre, so
+/// scaling by sqrt2 makes pan 0 unity — a centred chip is bit-identical
+/// to the pre-pan mixer.
+const SQRT2: f32 = std.math.sqrt2;
+
 /// Called at a lane's frame boundary — write registers here; they land
 /// sample-accurately at the boundary.
 pub const FrameFn = *const fn (ctx: *anyopaque, engine: *SidEngine, lane: usize) void;
@@ -102,10 +107,16 @@ pub const SidEngine = struct {
     frame_ctx: ?*anyopaque = null,
     enabled: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     gain: f32 = 0.55,
+    /// Per-chip stereo placement, -100 (hard left) .. +100 (hard right).
+    /// The UI writes it device-stopped alongside the model.
+    pan: [MAX_SIDS]i8 = @splat(0),
     tmp: [4096]i16 = undefined,
-    /// SID 0's per-voice envelope counters, published after each render
-    /// for the UI's VU bars (audio thread writes, UI reads).
-    env_pub: [3]std.atomic.Value(u8) = @splat(std.atomic.Value(u8).init(0)),
+    /// Per-CHIP, per-voice envelope counters, published after each render
+    /// for the UI's VU bars (audio thread writes, UI reads). Was SID 0
+    /// only — with a rig of up to four chips that left chips 2-4 reading
+    /// as silent no matter how loud they played.
+    env_pub: [MAX_SIDS][3]std.atomic.Value(u8) =
+        @splat(@splat(std.atomic.Value(u8).init(0))),
 
     pub fn init(sample_rate: u32) SidEngine {
         return .{ .sample_rate = sample_rate };
@@ -126,6 +137,30 @@ pub const SidEngine = struct {
             }
         }
         return error.NoFreeSidSlot;
+    }
+
+    /// Put a chip in a NAMED slot (session 17): the rig's chip index and
+    /// the engine's SID index are the same number, so "chip 2" means one
+    /// thing from the cockpit row down to the register write. addSid's
+    /// first-free search cannot promise that once a middle chip is
+    /// parked. Replaces whatever was there.
+    pub fn setSid(self: *SidEngine, idx: usize, model: Model, sampling: Sampling) !void {
+        if (idx >= MAX_SIDS) return error.NoFreeSidSlot;
+        if (self.sids[idx]) |*old| old.deinit();
+        self.sids[idx] = try Sid.init(model, sampling, self.sample_rate);
+    }
+
+    pub fn clearSid(self: *SidEngine, idx: usize) void {
+        if (idx >= MAX_SIDS) return;
+        if (self.sids[idx]) |*old| old.deinit();
+        self.sids[idx] = null;
+    }
+
+    /// Swap ONE chip's model — the cockpit's per-row 6581/8580 switch.
+    /// Device-stopped only, like setModelAll.
+    pub fn setModelAt(self: *SidEngine, idx: usize, model: Model) void {
+        if (idx >= MAX_SIDS) return;
+        if (self.sids[idx]) |*s| s.setModel(model);
     }
 
     /// Configure a frame lane at an absolute rate (e.g. 50/100/200 Hz).
@@ -159,7 +194,9 @@ pub const SidEngine = struct {
     /// Add into an interleaved stereo f32 buffer, slicing at lane frames.
     pub fn render(self: *SidEngine, out: []f32) void {
         if (!self.enabled.load(.acquire)) {
-            for (&self.env_pub) |*e| e.store(0, .monotonic);
+            for (&self.env_pub) |*chip| {
+                for (chip) |*e| e.store(0, .monotonic);
+            }
             return;
         }
         const total = out.len / 2;
@@ -186,25 +223,45 @@ pub const SidEngine = struct {
             }
             frame += n;
         }
-        // ship SID 0's live ADSR levels to the UI (visualizer VU bars)
-        if (self.sids[0]) |*s| {
-            var e3: [3]u8 = undefined;
-            s.env(&e3);
-            for (e3, 0..) |e, i| self.env_pub[i].store(e, .monotonic);
+        // ship every live chip's ADSR levels to the UI (VU bars, flashes)
+        for (&self.sids, 0..) |*slot, ci| {
+            var e3: [3]u8 = @splat(0);
+            if (slot.*) |*s| s.env(&e3);
+            for (e3, 0..) |e, i| self.env_pub[ci][i].store(e, .monotonic);
         }
     }
 
     fn renderSpan(self: *SidEngine, out: []f32, n: usize) void {
         const scale: f32 = self.gain / 32768.0;
-        for (&self.sids) |*slot| {
+        for (&self.sids, 0..) |*slot, ci| {
             if (slot.*) |*s| {
                 s.render(self.tmp[0..n]);
+                const g = self.panGains(ci);
                 for (self.tmp[0..n], 0..) |smp, i| {
                     const v = @as(f32, @floatFromInt(smp)) * scale;
-                    out[i * 2] += v;
-                    out[i * 2 + 1] += v;
+                    out[i * 2] += v * g[0];
+                    out[i * 2 + 1] += v * g[1];
                 }
             }
         }
+    }
+
+    /// Constant-power L/R gains for a chip's pan. A real 2SID rig places
+    /// its chips in the room, and that placement is half the reason to
+    /// want a second one before you are even out of voices — so the pan
+    /// is DUET's, not the module's: .swm carries no stereo field, and
+    /// export drops it with a receipt.
+    ///
+    /// Centre returns unity EXACTLY, as an early out rather than as
+    /// cos(pi/4)*sqrt2 — that product is 1.0000001 in f32, which shifted
+    /// enough samples across a PCM16 rounding boundary to break the
+    /// byte-identical A/B against the pre-rig renderer. A centred chip
+    /// has to be the old mixer to the last bit, not to within a ULP.
+    fn panGains(self: *const SidEngine, idx: usize) [2]f32 {
+        const p8 = self.pan[idx];
+        if (p8 == 0) return .{ 1.0, 1.0 };
+        const p = @as(f32, @floatFromInt(p8)) / 100.0; // -1..1
+        const theta = (p + 1.0) * (std.math.pi / 4.0); // 0..pi/2
+        return .{ @cos(theta) * SQRT2, @sin(theta) * SQRT2 };
     }
 };

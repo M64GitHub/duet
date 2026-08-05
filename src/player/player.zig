@@ -15,6 +15,7 @@ const std = @import("std");
 const itf = @import("../it/format.zig");
 const tables = @import("tables.zig");
 const swhy = @import("../sid/swhybrid.zig");
+const rig = @import("../sid/rig.zig"); // MAX_SIDS — the chip inventory's cap
 const patedit = @import("../ui/patedit.zig"); // movy-free: the SW-in-IT dialect decoder
 
 const SENTINEL_ROW: u32 = 0xFFFE; // "advance to next order" (schism PROCESS_NEXT_ORDER)
@@ -220,9 +221,19 @@ pub const Player = struct {
 
     // ---- M7 hybrid: SID channels driven tick-locked (all null/0 = pure IT).
     // Set up before audio starts, carried across restart().
-    sid: ?*swhy.HybridSid = null,
+    //
+    // ONE ENTRY PER CHIP (session 17). HybridSid was already a whole-chip
+    // object — its own SwChip (voices, filter, main volume), its own
+    // CURINS trio, its own write sink — so a rig of up to four chips is
+    // an array of them, each writing to its own engine SID. The chips
+    // share the instrument pool (as SID-Wizard's own multi-SID builds do)
+    // and the row clock; nothing else crosses between them, which is what
+    // keeps the per-chip filter and the voice-3->2->1 ring from leaking
+    // into a neighbour.
+    sids: [rig.MAX_SIDS]?*swhy.HybridSid = @splat(null),
     sid_mask: u64 = 0, // bit per pattern channel designated SID
-    sid_voice_chan: [3]u8 = @splat(255), // SID voice -> pattern channel
+    /// [chip][voice] -> pattern channel (255 = unbound).
+    sid_voice_chan: [rig.MAX_SIDS][3]u8 = @splat(@splat(255)),
     /// Renders the SID engine into a span; called inside mixSpan so chip
     /// audio follows the register writes at tick-boundary precision, and
     /// on the idle path so jam lanes / release tails keep sounding.
@@ -265,7 +276,7 @@ pub const Player = struct {
         const rate = self.rate;
         const loop_song = self.loop_song;
         const was_playing = self.playing.load(.acquire);
-        const sid = self.sid;
+        const sids = self.sids;
         const sid_mask = self.sid_mask;
         const sid_voice_chan = self.sid_voice_chan;
         const sid_render_fn = self.sid_render_fn;
@@ -275,7 +286,7 @@ pub const Player = struct {
         const swm_fspeed = self.swm_fspeed;
         self.* = Player.init(mod, rate);
         self.loop_song = loop_song;
-        self.sid = sid;
+        self.sids = sids;
         self.sid_mask = sid_mask;
         self.sid_voice_chan = sid_voice_chan;
         self.sid_render_fn = sid_render_fn;
@@ -283,7 +294,9 @@ pub const Player = struct {
         self.swm_call_fn = swm_call_fn;
         self.swm_call_ctx = swm_call_ctx;
         self.swm_fspeed = swm_fspeed;
-        if (sid) |hs| hs.hardReset();
+        for (sids) |maybe| {
+            if (maybe) |hs| hs.hardReset();
+        }
         self.playing.store(was_playing, .release);
     }
 
@@ -597,42 +610,62 @@ pub const Player = struct {
     /// ticks EARLY so notes land on the row boundary, tight with PCM
     /// (see swhybrid.zig header). Runs right after processTick, so row
     /// latches and all transport decisions are already made.
+    /// Every live chip runs the SAME schedule off the SAME row clock —
+    /// the stage flags below are the tick's shape, not one chip's state,
+    /// so they are decided once and handed to each chip with its own
+    /// three cells. That is also what keeps a two-chip rig phase-locked:
+    /// chip 2's note start lands on the identical sample boundary as
+    /// chip 1's, because there is only one clock in the building.
     fn sidTick(self: *Player) void {
-        const hs = self.sid orelse return;
-        var in = swhy.TickIn{};
-        if (self.tick_was_new_row) {
-            self.sid_fetch_armed = false;
-            in.new_row = true;
-            for (0..3) |v| {
-                const c = self.sid_voice_chan[v];
-                if (c >= itf.MAX_CHANNELS) continue;
-                const ch = &self.channels[c];
-                in.row[v] = sdRowIn(ch.cell, ch.note_delay);
-            }
-        }
         // stage scheduling: fetch 2 ticks before the next NEW row (SEx
         // repeat boundaries don't retrigger), HR again 1 tick before.
         // Short rows (speed <= 2) compress the spread into what exists.
-        const until = self.tick_count;
-        const will_new_row = self.row_count <= 1;
-        if (will_new_row) {
+        var want_fetch = false;
+        var fetch_mask: u8 = 2;
+        var hr1 = false;
+        const new_row = self.tick_was_new_row;
+        if (new_row) self.sid_fetch_armed = false;
+        if (self.row_count <= 1) {
+            const until = self.tick_count;
             if (until == 2 and !self.sid_fetch_armed) {
-                if (self.peekRowCells()) |cells| {
-                    in.fetch = cells;
-                    in.fetch_mask = 2;
-                    self.sid_fetch_armed = true;
-                }
+                want_fetch = true;
             } else if (until == 1) {
                 if (self.sid_fetch_armed) {
-                    in.hr1 = true;
-                } else if (self.peekRowCells()) |cells| {
-                    in.fetch = cells;
-                    in.fetch_mask = 3;
-                    self.sid_fetch_armed = true;
+                    hr1 = true;
+                } else {
+                    want_fetch = true;
+                    fetch_mask = 3;
                 }
             }
         }
-        hs.tick(&in);
+        const peek = if (want_fetch) self.peekNextPosition() else null;
+        if (want_fetch and peek != null) self.sid_fetch_armed = true;
+
+        for (self.sids, 0..) |maybe, ci| {
+            const hs = maybe orelse continue;
+            var in = swhy.TickIn{ .hr1 = hr1, .fetch_mask = fetch_mask };
+            const map = &self.sid_voice_chan[ci];
+            if (new_row) {
+                in.new_row = true;
+                for (0..3) |v| {
+                    const c = map[v];
+                    if (c >= itf.MAX_CHANNELS) continue;
+                    const ch = &self.channels[c];
+                    in.row[v] = sdRowIn(ch.cell, ch.note_delay);
+                }
+            }
+            if (peek) |np| {
+                const pat = &self.mod.patterns[np.pattern];
+                var cells: [3]swhy.RowIn = @splat(.{});
+                for (0..3) |v| {
+                    const c = map[v];
+                    if (c >= itf.MAX_CHANNELS) continue;
+                    cells[v] = sdRowIn(pat.at(np.row, c), 0);
+                }
+                in.fetch = cells;
+            }
+            hs.tick(&in);
+        }
     }
 
     /// An SD cell as the hybrid driver's RowIn: note/ins verbatim, the
@@ -653,18 +686,6 @@ pub const Player = struct {
             .small => |s| r.fx = s,
         }
         return r;
-    }
-
-    fn peekRowCells(self: *const Player) ?[3]swhy.RowIn {
-        const np = self.peekNextPosition() orelse return null;
-        const pat = &self.mod.patterns[np.pattern];
-        var cells: [3]swhy.RowIn = @splat(.{});
-        for (0..3) |v| {
-            const c = self.sid_voice_chan[v];
-            if (c >= itf.MAX_CHANNELS) continue;
-            cells[v] = sdRowIn(pat.at(np.row, c), 0);
-        }
-        return cells;
     }
 
     pub const NextPos = struct { pattern: u32, row: u32 };
@@ -2157,9 +2178,9 @@ test "M7 oracle: hybrid binding is call-exact vs the SWM transport (speed 6)" {
     p.* = Player.init(&it_mod, 48000);
     p.loop_song = true;
     p.playing.store(true, .release);
-    p.sid = &hs;
+    p.sids[0] = &hs;
     p.sid_mask = 0b111;
-    p.sid_voice_chan = .{ 0, 1, 2 };
+    p.sid_voice_chan[0] = .{ 0, 1, 2 };
 
     var tick: u32 = 0;
     while (tick < SW_CALLS - 2) : (tick += 1) {
@@ -2409,9 +2430,9 @@ test "SD FX oracle: dialect FX dispatch is call-exact vs the SWM transport" {
     p.* = Player.init(&it_mod, 48000);
     p.loop_song = true;
     p.playing.store(true, .release);
-    p.sid = &hs;
+    p.sids[0] = &hs;
     p.sid_mask = 0b111;
-    p.sid_voice_chan = .{ 0, 1, 2 };
+    p.sid_voice_chan[0] = .{ 0, 1, 2 };
 
     var tick: u32 = 0;
     while (tick < SW_CALLS - 2) : (tick += 1) {
@@ -2536,9 +2557,9 @@ test "EXPORT oracle: the exported .swm replays the duet's SD stream" {
     p.* = Player.init(&it_mod, 48000);
     p.loop_song = true;
     p.playing.store(true, .release);
-    p.sid = &hs;
+    p.sids[0] = &hs;
     p.sid_mask = 0b111;
-    p.sid_voice_chan = .{ 0, 1, 2 };
+    p.sid_voice_chan[0] = .{ 0, 1, 2 };
 
     var tick: u32 = 0;
     while (tick < SW_CALLS - 2) : (tick += 1) {
@@ -2956,9 +2977,9 @@ test "hybrid corpus demo drives all three SID voices (loop wrap included)" {
     p.* = Player.init(m, 48000);
     p.loop_song = true; // wraps after 64 rows -> peek walks the order loop
     p.playing.store(true, .release);
-    p.sid = &hs;
+    p.sids[0] = &hs;
     p.sid_mask = 0b111000; // channels 4,5,6 (0-based 3,4,5)
-    p.sid_voice_chan = .{ 3, 4, 5 };
+    p.sid_voice_chan[0] = .{ 3, 4, 5 };
 
     var tick: u32 = 0;
     while (tick < 64 * 6 * 3) : (tick += 1) { // three loops of the pattern
@@ -2968,6 +2989,115 @@ test "hybrid corpus demo drives all three SID voices (loop wrap included)" {
     }
     for (Cap.writes) |w| try std.testing.expect(w > 500); // every voice plays
     try std.testing.expect(Cap.common > 1000); // COMMONREGS every tick
+}
+
+// THE RIG, at the driver level (session 17). Two chips on one row clock,
+// six columns, one shared instrument pool. Two things have to be true at
+// once and they pull in opposite directions:
+//
+//   1. the chips are INDEPENDENT — chip 2's registers must never land on
+//      chip 1, which is the whole reason each HybridSid carries its own
+//      SwChip (filter, main volume, the voice-3->2->1 ring) and its own
+//      write sink;
+//   2. the chips are SIMULTANEOUS — one row clock, so a note in chip 2's
+//      column starts on the same tick as one in chip 1's.
+//
+// The sharpest statement of (1) is the last assertion: chip 0's register
+// stream in a TWO-chip rig is byte-for-byte the stream it produces alone.
+// Adding a chip is additive or it is a regression.
+test "rig: two chips play independently off one row clock" {
+    const itf_ = itf;
+    const gpa = std.testing.allocator;
+
+    const m = try itf_.Module.createEmpty(gpa, "rig");
+    defer m.deinit();
+    var insts = try loadSdfxInsts(gpa);
+
+    // chip 0 -> channels 0,1,2 ; chip 1 -> channels 3,4,5. Chip 0 gets a
+    // note on its voice 0 at row 0; chip 1 gets one on ITS voice 0 at the
+    // same row, plus a second note later that chip 0 never sees.
+    const cells = m.patterns[0].cells;
+    const W = itf_.MAX_CHANNELS;
+    cells[0 * W + 0] = .{ .note = 61, .ins = 1 };
+    cells[0 * W + 3] = .{ .note = 73, .ins = 2 };
+    cells[8 * W + 4] = .{ .note = 66, .ins = 3 };
+
+    const Cap = struct {
+        var log: [2]std.ArrayListUnmanaged(u16) = @splat(.{});
+        var alloc: std.mem.Allocator = undefined;
+        fn w0(ctx: *anyopaque, addr: u8, val: u8) void {
+            _ = ctx;
+            log[0].append(alloc, (@as(u16, addr) << 8) | val) catch {};
+        }
+        fn w1(ctx: *anyopaque, addr: u8, val: u8) void {
+            _ = ctx;
+            log[1].append(alloc, (@as(u16, addr) << 8) | val) catch {};
+        }
+    };
+    Cap.alloc = gpa;
+    Cap.log = @splat(.{});
+    defer for (&Cap.log) |*l| l.deinit(gpa);
+
+    var a = swhy.HybridSid{ .pool = &insts, .write_fn = Cap.w0 };
+    var b = swhy.HybridSid{ .pool = &insts, .write_fn = Cap.w1 };
+    const p = try gpa.create(Player);
+    defer gpa.destroy(p);
+    p.* = Player.init(m, 48000);
+    p.playing.store(true, .release);
+    p.sids[0] = &a;
+    p.sids[1] = &b;
+    p.sid_mask = 0b111111;
+    p.sid_voice_chan[0] = .{ 0, 1, 2 };
+    p.sid_voice_chan[1] = .{ 3, 4, 5 };
+
+    var tick: u32 = 0;
+    while (tick < 16 * 6) : (tick += 1) {
+        p.processTick();
+        p.sidTick();
+    }
+
+    // both chips ran, and neither is a copy of the other
+    try std.testing.expect(Cap.log[0].items.len > 100);
+    try std.testing.expect(Cap.log[1].items.len > 100);
+    try std.testing.expect(!std.mem.eql(u16, Cap.log[0].items, Cap.log[1].items));
+
+    // chip 1's extra note at row 8 shows up as gate-on traffic on ITS
+    // voice 1 ($07..$0D) — a register range chip 0 never wrote a note to
+    var b_v1_gate = false;
+    for (Cap.log[1].items) |e| {
+        if (@as(u8, @truncate(e >> 8)) == 0x0B and (@as(u8, @truncate(e)) & 1) != 0)
+            b_v1_gate = true;
+    }
+    try std.testing.expect(b_v1_gate);
+
+    // ---- and now the same rig with chip 1 absent: chip 0 must not move
+    var solo_log = std.ArrayListUnmanaged(u16){};
+    defer solo_log.deinit(gpa);
+    const Solo = struct {
+        var out: *std.ArrayListUnmanaged(u16) = undefined;
+        var alloc: std.mem.Allocator = undefined;
+        fn w(ctx: *anyopaque, addr: u8, val: u8) void {
+            _ = ctx;
+            out.append(alloc, (@as(u16, addr) << 8) | val) catch {};
+        }
+    };
+    Solo.out = &solo_log;
+    Solo.alloc = gpa;
+
+    var c = swhy.HybridSid{ .pool = &insts, .write_fn = Solo.w };
+    const q = try gpa.create(Player);
+    defer gpa.destroy(q);
+    q.* = Player.init(m, 48000);
+    q.playing.store(true, .release);
+    q.sids[0] = &c;
+    q.sid_mask = 0b000111;
+    q.sid_voice_chan[0] = .{ 0, 1, 2 };
+    tick = 0;
+    while (tick < 16 * 6) : (tick += 1) {
+        q.processTick();
+        q.sidTick();
+    }
+    try std.testing.expectEqualSlices(u16, solo_log.items, Cap.log[0].items);
 }
 
 test "note frequencies" {
