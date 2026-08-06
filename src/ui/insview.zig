@@ -567,11 +567,15 @@ fn drawItEnvEditor(c: *TextCanvas, st: *const hud.State, inst: *const itf.Instru
         "LOOP --";
     c.putStr(fx, ITI_TOP - 1, loop_s, if (env.loop) theme.accent_pink else theme.text_dim, theme.bg);
     fx += loop_s.len + 3;
-    c.putStr(fx, ITI_TOP - 1, "CARRY", if (env.carry) theme.note_col else theme.text_dim, theme.bg);
-    fx += 8;
+    // state as TEXT, not only colour — a dump cannot see a hue (GOTCHAS
+    // § Verifying the UI), and 'c'/'f' deserve a visible receipt
+    const carry_s: []const u8 = if (env.carry) "CARRY ON" else "CARRY --";
+    c.putStr(fx, ITI_TOP - 1, carry_s, if (env.carry) theme.note_col else theme.text_dim, theme.bg);
+    fx += carry_s.len + 3;
     if (sub == .pitch) {
-        c.putStr(fx, ITI_TOP - 1, "FILTER", if (env.filter) theme.accent_hot else theme.text_dim, theme.bg);
-        fx += 9;
+        const filt_s: []const u8 = if (env.filter) "FILTER ON" else "FILTER --";
+        c.putStr(fx, ITI_TOP - 1, filt_s, if (env.filter) theme.accent_hot else theme.text_dim, theme.bg);
+        fx += filt_s.len + 3;
     }
     if (env.nodes > 0) {
         const n_s = std.fmt.bufPrint(buf[48..72], "NODE {d}/{d}", .{
