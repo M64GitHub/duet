@@ -29,8 +29,9 @@
 
 const std = @import("std");
 const sidrig = @import("sid/rig.zig");
+const dsp = @import("audio/dsp.zig");
 
-pub const VERSION = 2;
+pub const VERSION = 3;
 
 /// The pattern editor's channel hop can be big, but not so big that one
 /// press crosses the whole song — 16 is two full duets' worth of columns.
@@ -72,7 +73,96 @@ const Raw = struct {
     /// `sids[0]` below, and never written again.
     sid_channels: []const u8 = &.{}, // 1-based pattern channels, order = voice
     sid_model: ?[]const u8 = null, // "6581" | "8580"
+    /// v3: THE ROOM (M17) — the mixer's saved knobs. Absent = a virgin
+    /// room; every entry inside is optional the same way, so the file
+    /// carries only what the user dialed (omit-when-virgin).
+    mixer: ?RawMixer = null,
 };
+
+/// One fader / one EQ, as the file spells them. `on` is the BYPASS
+/// switch (a dialed-but-bypassed stage keeps its values across a save —
+/// that is what makes A/B survive the session).
+const RawFader = struct { on: bool = false, db: f32 = 0 };
+const RawEq = struct {
+    on: bool = false,
+    lo: f32 = 0,
+    mid: f32 = 0,
+    hi: f32 = 0,
+};
+const RawStrip = struct { fader: RawFader = .{}, eq: RawEq = .{} };
+
+const RawMixer = struct {
+    it_sum: RawStrip = .{},
+    master: RawStrip = .{},
+    /// sparse, 1-based chip index — only dialed chips appear
+    sids: []const struct {
+        chip: u8,
+        fader: RawFader = .{},
+        eq: RawEq = .{},
+    } = &.{},
+    /// sparse, 1-based channel — only dialed channels appear
+    chan_eq: []const struct {
+        ch: u8,
+        on: bool = false,
+        lo: f32 = 0,
+        mid: f32 = 0,
+        hi: f32 = 0,
+    } = &.{},
+    /// the per-voice SID mutes, 1-based chip:voice pairs — a ROOM fact
+    /// (the .it's bit 7 on SID-bound channels is the pan-disable
+    /// interchange convention and cannot double as a user mute)
+    sid_mute: []const struct { chip: u8, voice: u8 } = &.{},
+};
+
+/// Clamp a room dB into its knob's range (the loader-sanitizes house
+/// rule): faders -60..+12, EQ bands ±12. NaN lands on 0.
+fn clampDb(db: f32, lo: f32, hi: f32) f32 {
+    if (std.math.isNan(db)) return 0;
+    return std.math.clamp(db, lo, hi);
+}
+
+fn faderOf(r: RawFader) dsp.Fader {
+    return .{ .on = r.on, .db = clampDb(r.db, -60.0, 12.0) };
+}
+
+fn eqOf(on: bool, lo: f32, mid: f32, hi: f32) dsp.Eq {
+    return .{
+        .on = on,
+        .lo_db = clampDb(lo, -12.0, 12.0),
+        .mid_db = clampDb(mid, -12.0, 12.0),
+        .hi_db = clampDb(hi, -12.0, 12.0),
+    };
+}
+
+/// Resolve the file's mixer block into the runtime Room + the mute set.
+fn buildRoom(raw: *const Raw, room: *dsp.Room, sid_mute: *u16) void {
+    const mx = raw.mixer orelse return;
+    room.it_sum = .{
+        .fader = faderOf(mx.it_sum.fader),
+        .eq = eqOf(mx.it_sum.eq.on, mx.it_sum.eq.lo, mx.it_sum.eq.mid, mx.it_sum.eq.hi),
+    };
+    room.master = .{
+        .fader = faderOf(mx.master.fader),
+        .eq = eqOf(mx.master.eq.on, mx.master.eq.lo, mx.master.eq.mid, mx.master.eq.hi),
+    };
+    for (mx.sids) |s| {
+        if (s.chip < 1 or s.chip > sidrig.MAX_SIDS) continue;
+        room.chips[s.chip - 1] = .{
+            .fader = faderOf(s.fader),
+            .eq = eqOf(s.eq.on, s.eq.lo, s.eq.mid, s.eq.hi),
+        };
+    }
+    for (mx.chan_eq) |c| {
+        if (c.ch < 1 or c.ch > sidrig.MAX_CHANNELS) continue;
+        room.chan_eq[c.ch - 1] = eqOf(c.on, c.lo, c.mid, c.hi);
+    }
+    for (mx.sid_mute) |v| {
+        if (v.chip < 1 or v.chip > sidrig.MAX_SIDS) continue;
+        if (v.voice < 1 or v.voice > sidrig.VOICES) continue;
+        sid_mute.* |= @as(u16, 1) <<
+            @intCast((@as(usize, v.chip) - 1) * 3 + v.voice - 1);
+    }
+}
 
 pub const Error = error{
     ProjectParse,
@@ -120,6 +210,12 @@ pub const Project = struct {
     /// list. Saved for the same reason the H-HOP is — the stride that
     /// suits a song is a fact about that song's shape, not a glance.
     pat_hop: u8,
+    /// THE ROOM (M17): the mixer's saved knobs. A file without a
+    /// `.mixer` block arrives virgin — the pre-mixer code paths.
+    room: dsp.Room,
+    /// Per-voice SID mutes (bit chip*3+voice) — the room's saved mute
+    /// set; see RawMixer.sid_mute for why it is not the .it's bit 7.
+    sid_mute: u16,
 
     pub fn deinit(self: *Project) void {
         self.arena.deinit();
@@ -211,7 +307,10 @@ pub fn load(gpa: std.mem.Allocator, path: []const u8) Error!Project {
         .rig = buildRig(&raw),
         .chan_hop = clampHop(raw.chan_hop orelse 1),
         .pat_hop = clampHop(raw.pat_hop orelse 4),
+        .room = .{},
+        .sid_mute = 0,
     };
+    buildRoom(&raw, &p.room, &p.sid_mute);
     if (raw.it) |f| {
         p.it = try resolve(a, dir, f);
         p.raw_it = try a.dupe(u8, f);
@@ -338,6 +437,10 @@ pub const SaveSpec = struct {
     /// The pattern editor's channel hop. The default (1) writes nothing.
     chan_hop: u8 = 1,
     pat_hop: u8 = 4,
+    /// THE ROOM (M17). Virgin writes nothing; a dialed-but-bypassed
+    /// stage writes `{ on = false, values }` so A/B survives the save.
+    room: dsp.Room = .{},
+    sid_mute: u16 = 0,
 };
 
 pub const SaveError = error{ ProjectWrite, OutOfMemory };
@@ -353,6 +456,19 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
         pan: i8 = 0,
         channels: []const u16 = &.{},
     };
+    const OutFader = struct { on: bool = false, db: f32 = 0 };
+    const OutEq = struct { on: bool = false, lo: f32 = 0, mid: f32 = 0, hi: f32 = 0 };
+    const OutStrip = struct { fader: ?OutFader = null, eq: ?OutEq = null };
+    const OutMixChip = struct { chip: u8, fader: ?OutFader = null, eq: ?OutEq = null };
+    const OutChanEq = struct { ch: u8, on: bool, lo: f32, mid: f32, hi: f32 };
+    const OutVoice = struct { chip: u8, voice: u8 };
+    const OutMixer = struct {
+        it_sum: ?OutStrip = null,
+        master: ?OutStrip = null,
+        sids: ?[]const OutMixChip = null,
+        chan_eq: ?[]const OutChanEq = null,
+        sid_mute: ?[]const OutVoice = null,
+    };
     const Out = struct {
         version: u32,
         name: []const u8,
@@ -367,6 +483,21 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
         sids: ?[]const OutChip = null,
         chan_hop: ?u8 = null,
         pat_hop: ?u8 = null,
+        mixer: ?OutMixer = null,
+    };
+    const H = struct {
+        fn outFader(f: dsp.Fader) ?OutFader {
+            if (!f.on and f.db == 0) return null;
+            return .{ .on = f.on, .db = f.db };
+        }
+        fn outEq(e: dsp.Eq) ?OutEq {
+            if (e.virgin()) return null;
+            return .{ .on = e.on, .lo = e.lo_db, .mid = e.mid_db, .hi = e.hi_db };
+        }
+        fn outStrip(s: dsp.Strip) ?OutStrip {
+            if (s.virgin()) return null;
+            return .{ .fader = outFader(s.fader), .eq = outEq(s.eq) };
+        }
     };
 
     // Chips are written up to the LAST live one, so a rig using only
@@ -390,6 +521,51 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
         if (c.model != null) n_chips = i + 1;
     }
 
+    // THE ROOM: sparse, omit-when-virgin (M17). Buffers live out here
+    // because the Out structs only borrow slices.
+    var mix_chips: [sidrig.MAX_SIDS]OutMixChip = undefined;
+    var n_mix_chips: usize = 0;
+    for (spec.room.chips, 0..) |s, i| {
+        if (s.virgin()) continue;
+        mix_chips[n_mix_chips] = .{
+            .chip = @intCast(i + 1),
+            .fader = H.outFader(s.fader),
+            .eq = H.outEq(s.eq),
+        };
+        n_mix_chips += 1;
+    }
+    var mix_ceq: [sidrig.MAX_CHANNELS]OutChanEq = undefined;
+    var n_mix_ceq: usize = 0;
+    for (spec.room.chan_eq, 0..) |e, i| {
+        if (e.virgin()) continue;
+        mix_ceq[n_mix_ceq] = .{
+            .ch = @intCast(i + 1),
+            .on = e.on,
+            .lo = e.lo_db,
+            .mid = e.mid_db,
+            .hi = e.hi_db,
+        };
+        n_mix_ceq += 1;
+    }
+    var mix_mutes: [12]OutVoice = undefined;
+    var n_mix_mutes: usize = 0;
+    for (0..12) |b| {
+        if (spec.sid_mute & (@as(u16, 1) << @intCast(b)) == 0) continue;
+        mix_mutes[n_mix_mutes] = .{
+            .chip = @intCast(b / 3 + 1),
+            .voice = @intCast(b % 3 + 1),
+        };
+        n_mix_mutes += 1;
+    }
+    const room_virgin = spec.room.virgin() and spec.sid_mute == 0;
+    const out_mixer: ?OutMixer = if (room_virgin) null else .{
+        .it_sum = H.outStrip(spec.room.it_sum),
+        .master = H.outStrip(spec.room.master),
+        .sids = if (n_mix_chips > 0) mix_chips[0..n_mix_chips] else null,
+        .chan_eq = if (n_mix_ceq > 0) mix_ceq[0..n_mix_ceq] else null,
+        .sid_mute = if (n_mix_mutes > 0) mix_mutes[0..n_mix_mutes] else null,
+    };
+
     const out = Out{
         .version = VERSION,
         .name = spec.name,
@@ -404,6 +580,7 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
         // the song asked for one
         .chan_hop = if (spec.chan_hop > 1) clampHop(spec.chan_hop) else null,
         .pat_hop = if (spec.pat_hop != 4) clampHop(spec.pat_hop) else null,
+        .mixer = out_mixer,
     };
     var aw: std.Io.Writer.Allocating = .init(gpa);
     defer aw.deinit();
@@ -545,6 +722,71 @@ fn templateRig() sidrig.Rig {
     r.chips[0].chans = .{ 4, 5, 6 };
     r.chips[0].model = .mos8580;
     return r;
+}
+
+test "project: the room round-trips — and a virgin room writes nothing" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try tmp.dir.realpath(".", &buf);
+    var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const zon_path = try std.fmt.bufPrint(&pbuf, "{s}/mix.zon", .{dir});
+
+    // a dialed room: sum fader armed, chip 2 dialed-but-BYPASSED (the
+    // A/B state must survive), one channel EQ, one voice muted
+    var room: dsp.Room = .{};
+    room.it_sum.fader = .{ .on = true, .db = -3.0 };
+    room.chips[1].fader = .{ .on = false, .db = 2.0 };
+    room.chan_eq[2] = .{ .on = true, .lo_db = 2, .mid_db = 0, .hi_db = -4 };
+    room.master.eq = .{ .on = true, .lo_db = 0, .mid_db = 1, .hi_db = 0 };
+    try save(gpa, zon_path, .{
+        .name = "mixed",
+        .it = "mix.it",
+        .room = room,
+        .sid_mute = 0b000_000_010, // chip 1 voice 2
+    });
+    var p = try load(gpa, zon_path);
+    defer p.deinit();
+    try std.testing.expectEqual(@as(u32, VERSION), p.version_in);
+    try std.testing.expect(p.room.it_sum.fader.on);
+    try std.testing.expectEqual(@as(f32, -3.0), p.room.it_sum.fader.db);
+    try std.testing.expect(!p.room.chips[1].fader.on); // bypassed…
+    try std.testing.expectEqual(@as(f32, 2.0), p.room.chips[1].fader.db); // …but dialed
+    try std.testing.expect(p.room.chips[0].virgin());
+    try std.testing.expect(p.room.chan_eq[2].on);
+    try std.testing.expectEqual(@as(f32, -4.0), p.room.chan_eq[2].hi_db);
+    try std.testing.expect(p.room.chan_eq[3].virgin());
+    try std.testing.expect(p.room.master.eq.on);
+    try std.testing.expectEqual(@as(u16, 0b000_000_010), p.sid_mute);
+
+    // save it back from what load returned: the second file equals the
+    // first byte for byte (the resave-losslessness the .zon lives by)
+    var pbuf2: [std.fs.max_path_bytes]u8 = undefined;
+    const zon2 = try std.fmt.bufPrint(&pbuf2, "{s}/mix2.zon", .{dir});
+    try save(gpa, zon2, .{
+        .name = "mixed",
+        .it = "mix.it",
+        .room = p.room,
+        .sid_mute = p.sid_mute,
+    });
+    const a = try tmp.dir.readFileAlloc(gpa, "mix.zon", 1 << 16);
+    defer gpa.free(a);
+    const b = try tmp.dir.readFileAlloc(gpa, "mix2.zon", 1 << 16);
+    defer gpa.free(b);
+    try std.testing.expectEqualStrings(a, b);
+
+    // a VIRGIN room writes no .mixer block at all
+    var pbuf3: [std.fs.max_path_bytes]u8 = undefined;
+    const zon3 = try std.fmt.bufPrint(&pbuf3, "{s}/plain.zon", .{dir});
+    try save(gpa, zon3, .{ .name = "plain", .it = "p.it" });
+    const c = try tmp.dir.readFileAlloc(gpa, "plain.zon", 1 << 16);
+    defer gpa.free(c);
+    try std.testing.expect(std.mem.indexOf(u8, c, "mixer") == null);
+    var q = try load(gpa, zon3);
+    defer q.deinit();
+    try std.testing.expect(q.room.virgin());
+    try std.testing.expectEqual(@as(u16, 0), q.sid_mute);
 }
 
 test "project: reserved-columns save (no swi yet) loads back" {

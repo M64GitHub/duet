@@ -14,7 +14,7 @@ const TextCanvas = @import("canvas.zig").TextCanvas;
 
 pub const N_PAGES: u8 = 7;
 const NAMES = [N_PAGES][]const u8{
-    "GLOBAL", "PROJ", "SONG", "PATTERN", "INS", "VOLFX", "VIZ",
+    "GLOBAL", "PROJ", "SONG", "PATTERN", "INS", "MIXER", "VIZ",
 };
 
 /// The help page a view jumps to when '?' opens (GLOBAL is one ◀ away).
@@ -24,7 +24,7 @@ pub fn pageIndexFor(p: hud.Page) u8 {
         .song, .song_swm => 2,
         .pattern => 3,
         .instruments => 4,
-        .volfx => 5,
+        .mixer => 5,
         .visualizer => 6,
     };
 }
@@ -287,6 +287,7 @@ fn drawPattern(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, rx: usize, 
         .pattern_next,     .pattern_prev,
         .pattern_hop_next, .pattern_hop_prev,
         .goto_pattern,     .pattern_length,
+        .chan_mute,        .chan_solo,
     }) |a| {
         kv(p, lx, y, lw, km, a);
         y += 1;
@@ -546,9 +547,28 @@ fn drawProject(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, top: usize)
 }
 
 fn drawVolfx(p: *Pane, lx: usize, top: usize) void {
-    p.str(lx, top, "VOLUME/FX", theme.chan_hdr, theme.bg);
-    p.str(lx, top + 2, "v0 placeholder (channel vol/pan table)", theme.text, theme.bg);
-    p.str(lx, top + 3, "the real screen is being specced", theme.text_dim, theme.bg);
+    var y = top;
+    sec(p, lx, y, "THE MIXER (a studio console)");
+    y += 1;
+    fixed(p, lx, y, "LT/RT", "walk strips (CH.. SID.. | IT-SUM MASTER)");
+    y += 1;
+    fixed(p, lx, y, "UP/DN", "walk a strip's slots (LVL PAN MUT SOL)");
+    y += 1;
+    fixed(p, lx, y, "+/-", "nudge  (SH+UP/DN = coarse)");
+    y += 1;
+    fixed(p, lx, y, "ENTER b", "fader BYPASS on/off (nudge ARMS it)");
+    y += 1;
+    fixed(p, lx, y, "0", "an armed fader back to 0 dB");
+    y += 1;
+    fixed(p, lx, y, "m s", "mute / solo the cursor's strip");
+    y += 2;
+    p.str(lx, y, "CH strips speak the .it (VOL/PAN 0-64, mute", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(lx, y, "bit 7); the room speaks dB and rides the .zon.", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(lx, y, "Every room stage is BORN BYPASSED: a virgin", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(lx, y, "room renders byte-identical. EQ lands in I.3c.", theme.text_dim, theme.bg);
 }
 
 fn drawViz(p: *Pane, lx: usize, top: usize) void {

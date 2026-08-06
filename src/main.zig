@@ -22,6 +22,7 @@ const std = @import("std");
 const movy = @import("movy");
 const audio = @import("audio/device.zig");
 const hud = @import("ui/hud.zig");
+const theme = @import("ui/theme.zig");
 const insview = @import("ui/insview.zig");
 const canvas_mod = @import("ui/canvas.zig");
 const itl = @import("it/loader.zig");
@@ -44,6 +45,7 @@ const swhy = @import("sid/swhybrid.zig");
 // `sidrig` because `rig` is already the swrig.Rig local in the terminal
 // loop (the jam/song engine's rig, a different thing entirely).
 const sidrig = @import("sid/rig.zig");
+const dsp = @import("audio/dsp.zig");
 
 comptime {
     // rig.zig stays reSID-free, so it carries its own Model enum. The two
@@ -101,7 +103,8 @@ const songview = @import("ui/songview.zig");
 const swmsongview = @import("ui/swmsongview.zig");
 const ordedit = @import("ui/ordedit.zig");
 const seqedit = @import("ui/seqedit.zig");
-const volfxview = @import("ui/volfxview.zig");
+const mixerview = @import("ui/mixerview.zig");
+const mixedit = @import("ui/mixedit.zig");
 const helpview = @import("ui/helpview.zig");
 const vizview = @import("ui/vizview.zig");
 const logoview = @import("ui/logoview.zig");
@@ -143,6 +146,7 @@ const Mode = union(enum) {
     shot: struct { frames: u32, path: [:0]const u8 },
     dump_screen,
     audio_test,
+    bench,
     dump,
     dump_pat: usize,
     render,
@@ -394,6 +398,8 @@ pub fn main() !void {
             mode = .dump_screen;
         } else if (std.mem.eql(u8, a, "--audio-test")) {
             mode = .audio_test;
+        } else if (std.mem.eql(u8, a, "--bench")) {
+            mode = .bench;
         } else if (std.mem.eql(u8, a, "--sid-test")) {
             // optional out.wav follows
             if (i + 1 < args.len and args[i + 1].len > 0 and args[i + 1][0] != '-') {
@@ -500,7 +506,7 @@ pub fn main() !void {
             grid = .swm; // alias for --view swm
             view_set = true;
         } else if (std.mem.eql(u8, a, "--page")) {
-            if (i + 1 >= args.len) return usageError("--page <pattern|ins|swi|smp|proj|song|swmsong|volfx|viz|help>");
+            if (i + 1 >= args.len) return usageError("--page <pattern|ins|swi|smp|proj|song|swmsong|mixer|viz|help>");
             const pg = args[i + 1];
             start_page = if (std.mem.eql(u8, pg, "ins"))
                 .instruments
@@ -510,8 +516,9 @@ pub fn main() !void {
                 .song
             else if (std.mem.eql(u8, pg, "swmsong"))
                 .song_swm
-            else if (std.mem.eql(u8, pg, "volfx"))
-                .volfx
+            else if (std.mem.eql(u8, pg, "mixer") or
+                std.mem.eql(u8, pg, "volfx")) // the old name still lands
+                .mixer
             else if (std.mem.eql(u8, pg, "viz"))
                 .visualizer
             else if (std.mem.eql(u8, pg, "help")) blk: {
@@ -594,6 +601,10 @@ pub fn main() !void {
     // cli_rig carries the FULL inventory to the non-interactive paths
     // (--render, --dump-screen), which otherwise only ever saw one chip.
     var cli_rig: ?sidrig.Rig = null;
+    // the project's saved room + per-voice SID mutes (the .zon .mixer
+    // block — M17); virgin until a project carries one
+    var boot_sid_mute: u16 = 0;
+    var boot_room: ?dsp.Room = null;
     var proj: ?project.Project = null;
     defer if (proj) |*p| p.deinit();
     if (project_path) |pp| {
@@ -611,6 +622,8 @@ pub fn main() !void {
         // IT song. The CLI's own --sid-channels still wins.
         if (sid_chan_count == 0) {
             cli_rig = p.rig;
+            boot_sid_mute = p.sid_mute; // the room rides the .zon (M17)
+            boot_room = p.room;
             for (p.rig.chips) |c| {
                 if (c.model == null) continue;
                 for (c.chans) |ch| {
@@ -725,6 +738,7 @@ pub fn main() !void {
     switch (mode) {
         .shot => |s| try runShot(allocator, s.frames, s.path, start_page, start_viz, start_bars, start_logo, start_col_view, start_ins_page),
         .audio_test => try runAudioTest(),
+        .bench => try runBench(allocator),
         .dump => {
             // IT first when both are loaded (IT is the timing master)
             if (module) |m| {
@@ -801,6 +815,8 @@ pub fn main() !void {
                     .rig = p.rig,
                     .chan_hop = p.chan_hop,
                     .pat_hop = p.pat_hop,
+                    .room = p.room,
+                    .sid_mute = p.sid_mute,
                     .header = project.leadingComment(src),
                 }) catch |err| {
                     std.debug.print("resave: project write failed: {}\n", .{err});
@@ -877,7 +893,7 @@ pub fn main() !void {
             const it_path = try std.fmt.bufPrint(&ibuf, "{s}.it", .{zon_path[0 .. zon_path.len - 4]});
             const author = if (proj) |*p| p.author else "";
             saveProjectFiles(allocator, m, author, swi_pool.paths, cli_rig orelse
-                legacyRig(sid_channels, sid_chan_count, sid_model orelse .mos8580, m.usedChannels()), if (proj) |*p| p.chan_hop else 1, if (proj) |*p| p.pat_hop else 4, if (proj) |*p| p.comment else "", zon_path, it_path) catch |err| {
+                legacyRig(sid_channels, sid_chan_count, sid_model orelse .mos8580, m.usedChannels()), if (proj) |*p| p.chan_hop else 1, if (proj) |*p| p.pat_hop else 4, if (proj) |*p| p.comment else "", if (proj) |*p| p.room else .{}, if (proj) |*p| p.sid_mute else 0, zon_path, it_path) catch |err| {
                 std.debug.print("save-project failed: {}\n", .{err});
                 std.process.exit(1);
             };
@@ -943,7 +959,7 @@ pub fn main() !void {
         .render => {
             // both loaded = M8 co-playback (IT is the timing master)
             if (module) |m| {
-                try runRender(allocator, m, render_path.?, render_seconds, &swi_pool, sid_channels, sid_chan_count, sid_model orelse .mos8580, cli_rig, sw_module, subtune);
+                try runRender(allocator, m, render_path.?, render_seconds, &swi_pool, sid_channels, sid_chan_count, sid_model orelse .mos8580, cli_rig, sw_module, subtune, boot_sid_mute, boot_room);
             } else if (sw_module) |sm| {
                 try runRenderSwm(allocator, sm, render_path.?, render_seconds, subtune, sid_model orelse .mos8580);
             } else return usageError("--render needs a module file");
@@ -978,8 +994,9 @@ pub fn main() !void {
             if (sess.proj) |*p| {
                 sess.setRig(p.rig);
                 sess.chan_hop = p.chan_hop;
-            sess.pat_hop = p.pat_hop;
                 sess.pat_hop = p.pat_hop;
+                sess.room = p.room; // THE ROOM rides the .zon (M17)
+                sess.sid_mute = p.sid_mute;
             } else
                 sess.setRig(legacyRig(
                     sess.sid_channels,
@@ -1067,18 +1084,20 @@ fn movyToInKey(k: anytype) ?keymap.InKey {
             const ch: u8 = if (b >= 1 and b <= 26) 'a' + b - 1 else b;
             break :blk if (ch >= 0x20 and ch < 0x7f) .{ .ctrl = ch } else null;
         } else null,
-        .F1 => .{ .special = .f1 },
-        .F2 => .{ .special = .f2 },
-        .F3 => .{ .special = .f3 },
-        .F4 => .{ .special = .f4 },
-        .F5 => .{ .special = .f5 },
-        .F6 => .{ .special = .f6 },
-        .F7 => .{ .special = .f7 },
-        .F8 => .{ .special = .f8 },
-        .F9 => .{ .special = .f9 },
-        .F10 => .{ .special = .f10 },
-        .F11 => .{ .special = .f11 },
-        .F12 => .{ .special = .f12 },
+        // movy carries alt on F-keys since s29 (CSI 20;3~ = Alt+F9 —
+        // kitty and xterm alike); legacy bare sequences leave it false
+        .F1 => .{ .special = if (k.alt) .alt_f1 else .f1 },
+        .F2 => .{ .special = if (k.alt) .alt_f2 else .f2 },
+        .F3 => .{ .special = if (k.alt) .alt_f3 else .f3 },
+        .F4 => .{ .special = if (k.alt) .alt_f4 else .f4 },
+        .F5 => .{ .special = if (k.alt) .alt_f5 else .f5 },
+        .F6 => .{ .special = if (k.alt) .alt_f6 else .f6 },
+        .F7 => .{ .special = if (k.alt) .alt_f7 else .f7 },
+        .F8 => .{ .special = if (k.alt) .alt_f8 else .f8 },
+        .F9 => .{ .special = if (k.alt) .alt_f9 else .f9 },
+        .F10 => .{ .special = if (k.alt) .alt_f10 else .f10 },
+        .F11 => .{ .special = if (k.alt) .alt_f11 else .f11 },
+        .F12 => .{ .special = if (k.alt) .alt_f12 else .f12 },
         .Tab => .{ .special = .tab },
         .ShiftTab => .{ .special = .shift_tab },
         .Enter => .{ .special = .enter },
@@ -1333,6 +1352,7 @@ fn wireHybrid(
     engine: *sid_eng.SidEngine,
     pool: []const swinst.SwInstrument,
     r: *const sidrig.Rig,
+    sid_mute: u16,
 ) !void {
     live.deinit(a);
     const n = r.activeCount();
@@ -1353,13 +1373,17 @@ fn wireHybrid(
             .sid_amount = @intCast(n), // the rig's export target (see swtables.SEQFX)
         };
         for (&rc.hybrid.chip.voices) |*v| v.sid_amount = @intCast(n);
-        engine.pan[ci] = c.pan; // the chip's place in the room
+        engine.pan[ci].store(c.pan, .monotonic); // the chip's place in the room
         p.sids[ci] = &rc.hybrid;
         p.sid_voice_chan[ci] = c.chans;
     }
     p.sid_mask = r.sdMask();
     p.sid_render_fn = HybridWiring.render;
     p.sid_render_ctx = engine;
+    // M17: the project's saved per-voice mutes seed the gate mask, so
+    // an offline render honors them exactly like the live session
+    // (live sessions recompose glances on top via publishMixMasks).
+    engine.gate_mask.store(sid_mute, .release);
 }
 
 fn runRender(
@@ -1374,12 +1398,22 @@ fn runRender(
     rig_in: ?sidrig.Rig,
     sw_module: ?*swmod.SwModule,
     subtune: u8,
+    sid_mute: u16,
+    room_in: ?dsp.Room,
 ) !void {
     const p = try allocator.create(pl.Player);
     defer allocator.destroy(p);
     p.* = pl.Player.init(m, SAMPLE_RATE);
     p.loop_song = false;
     p.playing.store(true, .release);
+    // THE ROOM (M17): the project's saved knobs, or a virgin one — an
+    // offline render is the same room as the live session, which is
+    // what keeps --render an honest A/B of what you hear
+    var room: dsp.Room = room_in orelse .{};
+    var room_gen = std.atomic.Value(u32).init(1);
+    p.wireRoom(&room, &room_gen);
+    var mc: dsp.MasterChain = .{};
+    mc.wire(&room, &room_gen, SAMPLE_RATE);
 
     // M7 hybrid: designated SID channels play SWI instruments
     var engine: ?*sid_eng.SidEngine = null;
@@ -1396,7 +1430,8 @@ fn runRender(
         e.enabled.store(true, .release); // no lanes: player spans clock it
         const r = rig_in orelse
             legacyRig(sid_channels, sid_chan_count, model, m.usedChannels());
-        try wireHybrid(allocator, p, &live, e, swi_pool.insts, &r);
+        e.wireRoom(&room, &room_gen);
+        try wireHybrid(allocator, p, &live, e, swi_pool.insts, &r, sid_mute);
     }
 
     // M8 co-playback: the SWM transport rides the tracker ticks
@@ -1432,6 +1467,7 @@ fn runRender(
     while (!p.ended and total < max_frames) {
         @memset(buf[0..], 0);
         p.render(buf[0..]);
+        mc.process(buf[0..]);
         try out.appendSlice(allocator, buf[0..]);
         for (buf) |s| peak = @max(peak, @abs(s));
         total += chunk_frames;
@@ -1596,7 +1632,7 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\
         \\interactive:
         \\  --play               start playback on launch (a tracker loads stopped)
-        \\  --page <p>           start screen: pattern|ins|swi|smp|proj|song|swmsong|volfx|viz|help|logo
+        \\  --page <p>           start screen: pattern|ins|swi|smp|proj|song|swmsong|mixer|viz|help|logo
         \\  --view <g>           co-play pattern grid: it|unity|poly|swm ('v' cycles)
         \\  --chan-view <c>      channel width: full|ins|note (^W cycles) - the
         \\                       narrow faces drop the vol/fx pieces and fit more song
@@ -1781,6 +1817,39 @@ fn runShot(
             frame.beginFrame();
             hud.drawPixels(frame, &st);
             insview.drawPixels(frame, &st);
+            frame.composite();
+        }
+    } else if (page == .mixer) {
+        // THE MIXER's synthesized twin (M17): a template duet's strips
+        // with the meters PARKED at staged levels — the console lit the
+        // way a running mix would light it, PNG-checkable headless (the
+        // env-dot tick-45 precedent; the text half rides --dump-screen)
+        const mod = try itf.Module.createEmpty(allocator, "shot");
+        defer mod.deinit();
+        st.module = mod;
+        st.rig = templateRig(.mos8580);
+        st.sid_mask = st.rig.sdMask();
+        st.syncFaces();
+        st.setPage(.mixer);
+        st.mix_room.it_sum.fader = .{ .on = true, .db = -2.0 };
+        st.mix_room.chips[0].fader = .{ .on = true, .db = 1.5 };
+        st.mix_sid_mute = 0b010; // one saved voice mute on the title
+        st.mix_ch_level = @splat(0);
+        st.mix_ch_level[0] = 0.85;
+        st.mix_ch_level[1] = 0.45;
+        st.mix_ch_level[2] = 0.62;
+        st.mix_ch_level[3] = 0.30;
+        st.mix_chip_level[0] = 0.70;
+        st.mix_chip_env[0] = .{ 0.9, 0.55, 0.25 };
+        st.mix_sum_level = 0.75;
+        st.mix_master_l = 0.66;
+        st.mix_master_r = 0.58;
+        var i: u32 = 0;
+        while (i < frames) : (i += 1) {
+            st.frame_no = i;
+            frame.beginFrame();
+            hud.drawPixels(frame, &st);
+            mixerview.drawPixels(frame, &st);
             frame.composite();
         }
     } else if (page == .instruments) {
@@ -1988,6 +2057,10 @@ fn runDumpScreen(
     st.sid_model_name = modelName(sid_model);
     if (proj) |p| st.chan_hop = p.chan_hop; // the cockpit dump shows it too
     if (proj) |p| st.pat_hop = p.pat_hop;
+    if (proj) |pp| { // THE MIXER's dump face reads the .zon's room
+        st.mix_room = pp.room;
+        st.mix_sid_mute = pp.sid_mute;
+    }
     st.rig = tmpl_rig orelse
         legacyRig(chans, chan_count, sid_model, if (mod) |m| m.usedChannels() else 4);
     for (st.rig.chips, 0..) |c, ci| st.sid_voice_chan[ci] = c.chans;
@@ -2042,7 +2115,7 @@ fn drawPage(canvas: *canvas_mod.TextCanvas, st: *hud.State, km: *const keymap.Ke
         .project => projview.drawText(canvas, st),
         .song => songview.drawText(canvas, st),
         .song_swm => swmsongview.drawText(canvas, st),
-        .volfx => volfxview.drawText(canvas, st),
+        .mixer => mixerview.drawText(canvas, st),
         .visualizer => vizview.drawText(canvas, st),
     }
     if (st.len_popup) hud.drawLenPopup(canvas, st);
@@ -2296,6 +2369,151 @@ fn runSidTest(allocator: std.mem.Allocator, maybe_wav: ?[]const u8, model: sid_e
         std.Thread.sleep(6 * std.time.ns_per_s);
         std.debug.print("sid-test: done ({d}/{d}/{d} lane frames)\n", .{ tp.f50, tp.f100, tp.f200 });
     }
+}
+
+/// `--bench` (M17): the CPU answer stays MEASURED. Offline,
+/// deterministic, no device — synthetic worst cases through the REAL
+/// mix paths, virgin vs armed, ×-realtime per stage. The session-28
+/// numbers (1 chip 72×, 4 chips 17×, the dream under 10% of a core)
+/// become something the tree re-prints instead of a claim. Grows a
+/// stage per rung: I.3c adds the EQs, I.3e the dynamics.
+fn runBench(allocator: std.mem.Allocator) !void {
+    const SECS = 4;
+    const frames_total: usize = SECS * SAMPLE_RATE;
+    var buf: [4096 * 2]f32 = undefined;
+
+    std.debug.print("bench: {d}s of audio per stage at {d} Hz (one core)\n\n", .{ SECS, SAMPLE_RATE });
+
+    // ---- PCM: a 52-voice worst case (every live column retriggers a
+    // looped sample — the mixer never gets an idle voice)
+    const m = try itf.Module.createEmpty(allocator, "bench");
+    defer m.deinit();
+    const pcm = try allocator.alloc(i16, 8000);
+    defer allocator.free(pcm);
+    for (pcm, 0..) |*s, i| {
+        const ph = @as(f32, @floatFromInt(i)) * 0.05;
+        s.* = @intFromFloat(@sin(ph) * 24000.0);
+    }
+    const si = try m.appendSample("tone", "tone.wav", 8363, 1, pcm);
+    m.samples[si - 1].flags.loop = true;
+    m.samples[si - 1].loop_begin = 0;
+    m.samples[si - 1].loop_end = 8000;
+    var ch: usize = 0;
+    while (ch < 52) : (ch += 1) {
+        m.patterns[0].cells[ch] = .{ .note = @intCast(40 + ch % 24), .ins = 1 };
+    }
+
+    var room: dsp.Room = .{};
+    var room_gen = std.atomic.Value(u32).init(1);
+    const p = try allocator.create(pl.Player);
+    defer allocator.destroy(p);
+
+    const Stage = struct {
+        fn run(pp: *pl.Player, total: usize, b: []f32) u64 {
+            var warm: usize = 0; // 200 ms untimed: caches, branch state
+            while (warm < SAMPLE_RATE / 5) {
+                const n = @min(b.len / 2, SAMPLE_RATE / 5 - warm);
+                @memset(b[0 .. n * 2], 0);
+                pp.render(b[0 .. n * 2]);
+                warm += n;
+            }
+            var t = std.time.Timer.start() catch unreachable;
+            var done: usize = 0;
+            while (done < total) {
+                const n = @min(b.len / 2, total - done);
+                @memset(b[0 .. n * 2], 0);
+                pp.render(b[0 .. n * 2]);
+                done += n;
+            }
+            return t.read();
+        }
+        fn line(name: []const u8, ns: u64, total: usize) void {
+            const secs = @as(f64, @floatFromInt(ns)) / 1e9;
+            const audio_secs = @as(f64, @floatFromInt(total)) / SAMPLE_RATE;
+            std.debug.print("  {s:<26} {d:>7.1}x realtime  ({d:>5.1} ms/s of audio)\n", .{
+                name, audio_secs / secs, secs / audio_secs * 1000.0,
+            });
+        }
+    };
+
+    // a 2 s untimed spin first: the M-series scheduler boosts the core
+    // under sustained load, and the first stage must not pay for the
+    // ramp (measured: the same code read 66x cold and 108x warm)
+    p.* = pl.Player.init(m, SAMPLE_RATE);
+    p.playing.store(true, .release);
+    _ = Stage.run(p, SAMPLE_RATE * 2, &buf);
+
+    p.* = pl.Player.init(m, SAMPLE_RATE);
+    p.playing.store(true, .release);
+    Stage.line("PCM 52 voices, virgin", Stage.run(p, frames_total, &buf), frames_total);
+
+    p.* = pl.Player.init(m, SAMPLE_RATE);
+    p.wireRoom(&room, &room_gen);
+    room.it_sum.fader = .{ .on = true, .db = -3.0 };
+    p.playing.store(true, .release);
+    Stage.line("PCM 52 voices, SUM armed", Stage.run(p, frames_total, &buf), frames_total);
+
+    // ---- the MASTER chain alone (in place over a full buffer)
+    {
+        var mc: dsp.MasterChain = .{};
+        room.master.fader = .{ .on = true, .db = -3.0 };
+        _ = room_gen.fetchAdd(1, .release);
+        mc.wire(&room, &room_gen, SAMPLE_RATE);
+        var t = std.time.Timer.start() catch unreachable;
+        var done: usize = 0;
+        while (done < frames_total) {
+            const n = @min(buf.len / 2, frames_total - done);
+            mc.process(buf[0 .. n * 2]);
+            done += n;
+        }
+        Stage.line("MASTER chain armed", t.read(), frames_total);
+    }
+
+    // ---- reSID: four chips, gated saw on every voice, faders on/off
+    const engine = try allocator.create(sid_eng.SidEngine);
+    defer allocator.destroy(engine);
+    engine.* = sid_eng.SidEngine.init(SAMPLE_RATE);
+    defer engine.deinit();
+    for (0..4) |ci| try engine.setSid(ci, .mos8580, .interpolate);
+    for (0..4) |ci| {
+        for (0..3) |v| {
+            const base: u8 = @intCast(v * 7);
+            engine.write(ci, base + 0, 0x00);
+            engine.write(ci, base + 1, @as(u8, 0x1C) >> @intCast(v)); // spread pitches
+            engine.write(ci, base + 5, 0x22);
+            engine.write(ci, base + 6, 0x8C);
+            engine.write(ci, base + 4, 0x21); // saw, gate on
+        }
+        engine.write(ci, 24, 0x0F); // full volume
+    }
+    engine.enabled.store(true, .release);
+    const Chips = struct {
+        fn run(e: *sid_eng.SidEngine, total: usize, b: []f32) u64 {
+            var warm: usize = 0;
+            while (warm < SAMPLE_RATE / 5) {
+                const n = @min(b.len / 2, SAMPLE_RATE / 5 - warm);
+                @memset(b[0 .. n * 2], 0);
+                e.render(b[0 .. n * 2]);
+                warm += n;
+            }
+            var t = std.time.Timer.start() catch unreachable;
+            var done: usize = 0;
+            while (done < total) {
+                const n = @min(b.len / 2, total - done);
+                @memset(b[0 .. n * 2], 0);
+                e.render(b[0 .. n * 2]);
+                done += n;
+            }
+            return t.read();
+        }
+    };
+    Stage.line("4 reSID chips, virgin", Chips.run(engine, frames_total, &buf), frames_total);
+    engine.wireRoom(&room, &room_gen);
+    for (0..4) |ci| room.chips[ci].fader = .{ .on = true, .db = -2.0 };
+    _ = room_gen.fetchAdd(1, .release);
+    Stage.line("4 reSID chips, faders armed", Chips.run(engine, frames_total, &buf), frames_total);
+
+    std.debug.print("\nbench: every armed stage is the REAL code path the room runs.\n", .{});
 }
 
 fn runAudioTest() !void {
@@ -2869,6 +3087,222 @@ fn applyNewPattern(sess: *Session, st: *hud.State, idx: usize) void {
 
 /// Channel volume / pan / mute. These are read out of the module ONCE
 /// by the player, so the write is only half the job: bumping
+/// One room fader lands: the undo record (scope .mixer — on/off and
+/// dB as ONE value, so arming-by-nudge undoes as one gesture), the
+/// generation bump the audio side watches, dirty. The mirrors follow
+/// on the next frame's sync.
+fn applyRoomFader(
+    sess: *Session,
+    st: *hud.State,
+    which: u8,
+    slot: *dsp.Fader,
+    new: dsp.Fader,
+) void {
+    const before = slot.*;
+    if (before.on == new.on and before.db == new.db) return;
+    slot.* = new;
+    sess.undo.push(
+        .mixer,
+        .{ .mix_fader = which },
+        .{ .fader = .{ .on = before.on, .db = before.db } },
+        .{ .fader = .{ .on = new.on, .db = new.db } },
+        undoRun(st),
+    );
+    _ = sess.room_gen.fetchAdd(1, .release);
+    sess.dirty = true;
+    st.dirty = true;
+}
+
+/// THE MIXER's keys (M17/I.3b): movy -> mixedit.Key, then the returned
+/// values through the house paths — the song facts via
+/// applyChanFieldByChan (undo .channels + gen + masks), the room's
+/// knobs via applyRoomFader (.mixer + room_gen), glances via
+/// publishMixMasks. Returns true when consumed.
+fn mixerNav(
+    sess: *Session,
+    st: *hud.State,
+    player_inst: ?*pl.Player,
+    cols: usize,
+    k: anytype,
+) bool {
+    const zero64: [64]u8 = @splat(0);
+    const ek: mixedit.Key = switch (k.type) {
+        .Left => .left,
+        .Right => .right,
+        .Up => .up,
+        .Down => .down,
+        .ShiftUp => .inc_coarse,
+        .ShiftDown => .dec_coarse,
+        .Enter => .enter,
+        .Char => blk: {
+            if (k.sequence.len == 0) return false;
+            break :blk switch (k.sequence[0]) {
+                '+', '=' => .inc,
+                '-', '_' => .dec,
+                'b' => .bypass,
+                'm' => .mute,
+                's' => .solo,
+                '0' => .zero,
+                else => return false,
+            };
+        },
+        else => return false,
+    };
+    const ctx = mixerview.ctxOf(st);
+    var pans: [4]i8 = @splat(0);
+    for (0..sidrig.MAX_SIDS) |ci| pans[ci] = sess.rig.chips[ci].pan;
+    const vals = mixedit.Vals{
+        .chan_vol = if (sess.module) |m| &m.chan_vol else &zero64,
+        .chan_pan = if (sess.module) |m| &m.chan_pan else &zero64,
+        .room = &sess.room,
+        .chip_pan = pans,
+    };
+    const act = mixedit.key(&st.mix_cur, ctx, vals, ek) orelse return false;
+    var lb: [4]u8 = undefined;
+    var msg: [72]u8 = undefined;
+    switch (act) {
+        .moved => {
+            // keep the cursor visible in the scroll region (the pin is
+            // always on screen, so it never scrolls)
+            const n_scroll = blk: {
+                var buf: [mixedit.MAX_STRIPS]mixedit.StripRef = undefined;
+                break :blk mixedit.strips(ctx, &buf).len -
+                    mixedit.pinnedCount(ctx);
+            };
+            if (st.mix_cur.strip < n_scroll) {
+                const vis = mixerview.visibleStrips(st, cols);
+                if (st.mix_cur.strip < st.mix_scroll)
+                    st.mix_scroll = st.mix_cur.strip;
+                if (st.mix_cur.strip >= st.mix_scroll + vis)
+                    st.mix_scroll = st.mix_cur.strip + 1 - vis;
+            }
+        },
+        .chan_field => |cf| {
+            applyChanFieldByChan(sess, st, player_inst, cf.chan, cf.field, cf.val);
+            st.setStatus(std.fmt.bufPrint(&msg, "{s} {s} {d}{s}", .{
+                st.rig.label(cf.chan, &lb),
+                ordedit.fieldLabel(cf.field),
+                cf.val,
+                if (cf.field == .mute) " (the .it's own bit)" else "",
+            }) catch "");
+        },
+        .chan_solo => |ch| {
+            sess.solo_chans ^= @as(u64, 1) << @intCast(ch);
+            publishMixMasks(sess);
+            const n = @popCount(sess.solo_chans) + @popCount(sess.solo_strips);
+            st.setStatus(std.fmt.bufPrint(&msg, "SOLO {s} {s} ({d} soloed{s})", .{
+                st.rig.label(ch, &lb),
+                if (sess.solo_chans >> @intCast(ch) & 1 == 1) "on" else "off",
+                n,
+                if (n == 0) " - all play" else "",
+            }) catch "");
+        },
+        .sum_fader => |f| applyRoomFader(sess, st, 0, &sess.room.it_sum.fader, f),
+        .chip_fader => |cf| applyRoomFader(
+            sess,
+            st,
+            1 + cf.chip,
+            &sess.room.chips[cf.chip].fader,
+            cf.f,
+        ),
+        .master_fader => |f| applyRoomFader(sess, st, 5, &sess.room.master.fader, f),
+        .chip_pan => |cp| {
+            const before = sess.rig.chips[cp.chip].pan;
+            if (before != cp.pan) {
+                sess.rig.chips[cp.chip].pan = cp.pan;
+                if (sess.engine_inst) |e| e.pan[cp.chip].store(cp.pan, .monotonic);
+                sess.undo.push(
+                    .mixer,
+                    .{ .mix_chip_pan = cp.chip },
+                    .{ .word = @bitCast(@as(i32, before)) },
+                    .{ .word = @bitCast(@as(i32, cp.pan)) },
+                    undoRun(st),
+                );
+                syncRigToState(st, sess);
+                sess.dirty = true;
+                st.dirty = true;
+            }
+        },
+        .strip_mute => |i| {
+            sess.strip_mute[i] = !sess.strip_mute[i];
+            publishMixMasks(sess);
+            st.setStatus(std.fmt.bufPrint(&msg, "{s} {s} (a glance - never saved)", .{
+                if (i == 0) "IT SUM" else ([_][]const u8{ "SID1", "SID2", "SID3", "SID4" })[i - 1],
+                if (sess.strip_mute[i]) "MUTED" else "unmuted",
+            }) catch "");
+        },
+        .strip_solo => |i| {
+            sess.solo_strips ^= @as(u8, 1) << @intCast(i);
+            publishMixMasks(sess);
+            const n = @popCount(sess.solo_chans) + @popCount(sess.solo_strips);
+            st.setStatus(std.fmt.bufPrint(&msg, "SOLO {s} {s} ({d} soloed{s})", .{
+                if (i == 0) "IT SUM" else ([_][]const u8{ "SID1", "SID2", "SID3", "SID4" })[i - 1],
+                if (sess.solo_strips >> @intCast(i) & 1 == 1) "on" else "off",
+                n,
+                if (n == 0) " - all play" else "",
+            }) catch "");
+        },
+    }
+    // the console's mirrors must not wait a frame for the sync pass —
+    // the value you just dialed is the value you see
+    st.mix_room = sess.room;
+    st.mix_sid_mute = sess.sid_mute;
+    st.mix_strip_mute = sess.strip_mute;
+    st.mix_solo_chans = sess.solo_chans;
+    st.mix_solo_strips = sess.solo_strips;
+    for (0..sidrig.MAX_SIDS) |ci| st.mix_chip_pan[ci] = sess.rig.chips[ci].pan;
+    return true;
+}
+
+/// M17: compose the saved mutes + the strip glances + the SOLO set
+/// into the two audio-side masks — the player's PCM glance suppression
+/// (loadChannelSetup ORs it over the saved bits) and the engine's
+/// per-chip×voice gate mask (the register funnel). ONE choke point:
+/// every mute edit, solo flip, undo replay and graph rebuild lands
+/// here, so the masks can never drift from the facts they derive from.
+fn publishMixMasks(sess: *Session) void {
+    const solo_any = sess.solo_chans != 0 or sess.solo_strips != 0;
+    // PCM channels = everything the rig does NOT bind to a chip (the
+    // sdMask) — free-form rigs put voices below SD_BASE, so the mask
+    // is the truth, never the home arithmetic
+    const sd = sess.rig.sdMask();
+    var glance: u64 = 0;
+    var chan: usize = 0;
+    while (chan < itf.MAX_CHANNELS) : (chan += 1) {
+        if ((sd >> @intCast(chan)) & 1 == 1) continue; // engine's job
+        var sup = sess.strip_mute[0];
+        if (solo_any and (sess.solo_chans >> @intCast(chan)) & 1 == 0 and
+            sess.solo_strips & 1 == 0) sup = true;
+        if (sup) glance |= @as(u64, 1) << @intCast(chan);
+    }
+    var gate: u16 = 0;
+    for (0..sidrig.MAX_SIDS) |c| {
+        for (0..sidrig.VOICES) |v| {
+            // the saved fact is the .zon's per-voice bit (the .it's
+            // bit 7 on SID-bound channels is the pan-disable
+            // interchange convention, stripped at load — see
+            // clearSidPanMute); solo still speaks CHANNELS, and the
+            // chip:voice -> channel truth is the RIG's binding
+            var sup = sess.strip_mute[1 + c] or
+                (sess.sid_mute >> @intCast(c * 3 + v)) & 1 == 1;
+            const ch: usize = sess.rig.chips[c].chans[v];
+            if (solo_any) {
+                const chan_solo = ch < itf.MAX_CHANNELS and
+                    (sess.solo_chans >> @intCast(ch)) & 1 == 1;
+                const strip_solo =
+                    (sess.solo_strips >> @intCast(1 + c)) & 1 == 1;
+                if (!chan_solo and !strip_solo) sup = true;
+            }
+            if (sup) gate |= @as(u16, 1) << @intCast(c * 3 + v);
+        }
+    }
+    if (sess.player_inst) |p| {
+        p.glance_mute.store(glance, .monotonic);
+        _ = p.chan_setup_gen.fetchAdd(1, .release);
+    }
+    if (sess.engine_inst) |e| e.gate_mask.store(gate, .release);
+}
+
 /// `chan_setup_gen` is what makes the slider you just dragged move the
 /// sound you are hearing.
 fn applyChanWrite(
@@ -2879,9 +3313,49 @@ fn applyChanWrite(
     field: ordedit.ChanField,
     val: u8,
 ) void {
-    const m = sess.module orelse return;
     const chan = st.rig.colChan(col) orelse return;
+    applyChanFieldByChan(sess, st, player_inst, chan, field, val);
+}
+
+/// The by-CHANNEL core (the pattern page's ^M/Alt+F9 and the mixer's
+/// strips land here directly — no column in sight).
+fn applyChanFieldByChan(
+    sess: *Session,
+    st: *hud.State,
+    player_inst: ?*pl.Player,
+    chan: usize,
+    field: ordedit.ChanField,
+    val: u8,
+) void {
+    const m = sess.module orelse return;
     if (chan >= itf.MAX_CHANNELS) return;
+    // an SD channel's MUTE is the ROOM's saved fact (M17 amendment:
+    // the .it's bit 7 on SID-bound channels is the pan-disable
+    // interchange convention — the writer sets it for foreign
+    // trackers, the loader strips it — so the user's mute rides the
+    // .zon per voice, undo scope .mixer, and the register funnel)
+    if (field == .mute) {
+        if (sess.rig.locOf(@intCast(chan))) |loc| {
+            const idx: u4 =
+                @intCast(@as(usize, loc.chip) * 3 + loc.voice);
+            const bit = @as(u16, 1) << idx;
+            const was: u8 = @intFromBool(sess.sid_mute & bit != 0);
+            const now: u8 = @intFromBool(val != 0);
+            if (was == now) return;
+            sess.sid_mute ^= bit;
+            sess.undo.push(
+                .mixer,
+                .{ .sid_mute = idx },
+                .{ .byte = was },
+                .{ .byte = now },
+                undoRun(st),
+            );
+            publishMixMasks(sess);
+            sess.dirty = true;
+            st.dirty = true;
+            return;
+        }
+    }
     const before: u8 = switch (field) {
         .vol => m.chan_vol[chan],
         .pan, .mute => m.chan_pan[chan],
@@ -2909,6 +3383,8 @@ fn applyChanWrite(
         undoRun(st),
     );
     if (player_inst) |p| _ = p.chan_setup_gen.fetchAdd(1, .release);
+    // an SD channel's mute bit feeds the engine's gate mask (M17)
+    publishMixMasks(sess);
     sess.dirty = true;
     st.dirty = true;
 }
@@ -3431,6 +3907,13 @@ fn swiAddInstrument(
     st.sid_pool = sess.swi_pool.insts;
     st.sid_files = sess.swi_pool.names;
     st.swi_dirty = sess.swi_pool.dirty;
+    // THE MIXER's mirrors (M17) — the meters ride the frame loop
+    st.mix_room = sess.room;
+    st.mix_sid_mute = sess.sid_mute;
+    st.mix_strip_mute = sess.strip_mute;
+    st.mix_solo_chans = sess.solo_chans;
+    st.mix_solo_strips = sess.solo_strips;
+    for (0..sidrig.MAX_SIDS) |mci| st.mix_chip_pan[mci] = sess.rig.chips[mci].pan;
     st.jam_ready = sid_ok and rig.jam.pool.len > 0;
 
     const n = sess.swi_pool.insts.len;
@@ -3512,6 +3995,13 @@ fn swiDeleteInstrument(
     st.sid_pool = sess.swi_pool.insts;
     st.sid_files = sess.swi_pool.names;
     st.swi_dirty = sess.swi_pool.dirty;
+    // THE MIXER's mirrors (M17) — the meters ride the frame loop
+    st.mix_room = sess.room;
+    st.mix_sid_mute = sess.sid_mute;
+    st.mix_strip_mute = sess.strip_mute;
+    st.mix_solo_chans = sess.solo_chans;
+    st.mix_solo_strips = sess.solo_strips;
+    for (0..sidrig.MAX_SIDS) |mci| st.mix_chip_pan[mci] = sess.rig.chips[mci].pan;
     st.jam_ready = sid_ok and rig.jam.pool.len > 0;
     st.dirty = sess.dirty;
     st.ins_focus = .rack;
@@ -4696,6 +5186,10 @@ fn undoScope(st: *const hud.State) ?undo.Scope {
                 .trk = @intCast(st.seq_track),
             } };
         },
+        // the console is ONE target (the .channels-table precedent);
+        // the song facts its CH strips edit keep their own .channels
+        // scope — ^Z here takes back the ROOM's knobs
+        .mixer => return .mixer,
         else => return null,
     }
 }
@@ -4716,6 +5210,8 @@ fn undoRun(st: *const hud.State) u64 {
     h = h *% 31 +% st.swi_ed.cur.idx;
     h = h *% 31 +% st.swi_ed.cur.col;
     h = h *% 31 +% st.smp_ed.cur.idx;
+    h = h *% 31 +% st.mix_cur.strip; // the console: 5 nudges = 1 gesture,
+    h = h *% 31 +% st.mix_cur.slot; //  any strip/slot move starts a new one
     // ... and the I## editor's whole cursor: page, strip stop, field,
     // map row + column, the envelope pages' node and column — a typed
     // number folds into one step and any move of any of these starts a
@@ -4921,6 +5417,52 @@ fn applyUndoRecord(sess: *Session, st: *hud.State, scope: undo.Scope, rec: undo.
             }
             sess.dirty = true;
         },
+        // THE MIXER (M17): the room's knobs and the per-voice mutes.
+        .mixer => {
+            switch (rec.addr) {
+                .sid_mute => |idx| {
+                    const b = switch (v) {
+                        .byte => |x| x,
+                        else => return,
+                    };
+                    if (idx >= 12) return;
+                    const bit = @as(u16, 1) << @intCast(idx);
+                    if (b != 0) sess.sid_mute |= bit else sess.sid_mute &= ~bit;
+                    publishMixMasks(sess);
+                },
+                .mix_fader => |which| {
+                    const f = switch (v) {
+                        .fader => |x| x,
+                        else => return,
+                    };
+                    const slot: *dsp.Fader = switch (which) {
+                        0 => &sess.room.it_sum.fader,
+                        5 => &sess.room.master.fader,
+                        1, 2, 3, 4 => &sess.room.chips[which - 1].fader,
+                        else => return,
+                    };
+                    slot.* = .{ .on = f.on, .db = f.db };
+                    _ = sess.room_gen.fetchAdd(1, .release);
+                },
+                .mix_chip_pan => |chip| {
+                    const w = switch (v) {
+                        .word => |x| x,
+                        else => return,
+                    };
+                    if (chip >= sidrig.MAX_SIDS) return;
+                    const pan: i8 = @intCast(std.math.clamp(
+                        @as(i32, @bitCast(w)),
+                        -100,
+                        100,
+                    ));
+                    sess.rig.chips[chip].pan = pan;
+                    if (sess.engine_inst) |e| e.pan[chip].store(pan, .monotonic);
+                    syncRigToState(st, sess);
+                },
+                else => return,
+            }
+            sess.dirty = true;
+        },
         // THE ORDER LIST. A value edit is one byte; a structural op is
         // the whole list, because an insert moves every byte after the
         // cursor and there is no patch smaller than that. Both write
@@ -4985,6 +5527,8 @@ fn applyUndoRecord(sess: *Session, st: *hud.State, scope: undo.Scope, rec: undo.
                 .pan, .mute => m.chan_pan[a.chan] = b,
             }
             if (sess.player_inst) |p| _ = p.chan_setup_gen.fetchAdd(1, .release);
+            // a replayed SD mute bit feeds the gate mask too (M17)
+            publishMixMasks(sess);
             if (st.rig.colOf(a.chan)) |col| {
                 st.song.panel = .channels;
                 st.song.col = col;
@@ -5320,6 +5864,34 @@ const Session = struct {
     /// the stride that fits a grid is a fact about that song's layout.
     chan_hop: u8 = 1,
     pat_hop: u8 = 4,
+    /// M17 GLANCES: strip mutes over {IT, SID1..4} and the SOLO set
+    /// (channels by bit; strips bit 0 = IT, 1..4 = chips). Performance
+    /// state — never saved, never dirties, reset when a graph rebuild
+    /// replaces the content. publishMixMasks composes them (plus the
+    /// saved mutes) into the player's glance mask and the engine's
+    /// gate mask.
+    strip_mute: [5]bool = @splat(false),
+    solo_chans: u64 = 0,
+    solo_strips: u8 = 0,
+    /// Per-SID-voice MUTE (bit chip*3+voice) — a SAVED room fact that
+    /// rides the `.zon` (M17 amendment, found in I.3b: the `.it`'s
+    /// bit 7 on SID-BOUND channels is the pan-disable interchange
+    /// convention — the writer sets it for foreign trackers, the
+    /// loader strips it — so it cannot double as the user's mute).
+    /// Undo scope `.mixer`; dirties like any saved fact.
+    sid_mute: u16 = 0,
+    /// THE ROOM (M17): the mixer's UI-owned knobs — loaded from the
+    /// `.zon`, edited by the mixer, saved back omit-when-virgin. The
+    /// audio side (player IT-SUM, engine chips, the master chain)
+    /// reads it through `room_gen`, the chan_setup_gen pattern.
+    /// The Session must not MOVE once wired (it does not — one local
+    /// in main's .run branch, always passed by pointer).
+    room: dsp.Room = .{},
+    room_gen: std.atomic.Value(u32) = std.atomic.Value(u32).init(1),
+    master_chain: dsp.MasterChain = .{},
+    /// the persistent engine (chips outlive content reloads) — the
+    /// gate mask lives on it, so the mask composer needs the pointer
+    engine_inst: ?*sid_eng.SidEngine = null,
     jam_pool: []swinst.SwInstrument = &.{},
     /// THE UNDO HISTORY (session 23), one logical stack per TARGET. It
     /// belongs to the session and not to hud.State because it is about
@@ -5440,6 +6012,7 @@ fn buildGraph(
         const p = try allocator.create(pl.Player);
         p.* = pl.Player.init(m, SAMPLE_RATE);
         p.loop_song = true;
+        p.wireRoom(&sess.room, &sess.room_gen); // M17: before the device
         sess.player_inst = p;
         audio.active_player = p;
     }
@@ -5479,6 +6052,7 @@ fn buildGraph(
             engine,
             sess.swi_pool.insts,
             &sess.rig,
+            sess.sid_mute,
         );
         rig.it_playing = &sess.player_inst.?.playing;
         rig.setMode(.hybrid);
@@ -5517,6 +6091,20 @@ fn buildGraph(
         // hybrid/co-play: the player renders the engine inside its spans
         audio.active_sid = if (sess.hybridOn() or sess.coplay != null) null else engine;
     }
+    // M17: the whole audio graph joins the room — the engine's chip
+    // faders and the MASTER chain read the same Room the player does,
+    // and the callback runs the chain after both renderers.
+    engine.wireRoom(&sess.room, &sess.room_gen);
+    sess.master_chain.wire(&sess.room, &sess.room_gen, SAMPLE_RATE);
+    audio.active_master = &sess.master_chain;
+    // A graph rebuild replaces the content — glances (solo, strip
+    // mutes) are performance state over the OLD content and reset with
+    // it; the masks then re-derive from the new module's saved bits.
+    sess.engine_inst = engine;
+    sess.strip_mute = @splat(false);
+    sess.solo_chans = 0;
+    sess.solo_strips = 0;
+    publishMixMasks(sess);
 }
 
 /// Undo buildGraph: unhook the callback, silence the SID, free the
@@ -5530,6 +6118,7 @@ fn teardownGraph(
 ) void {
     audio.active_player = null;
     audio.active_sid = null;
+    audio.active_master = null;
     rig.jam.pushAllOff();
     rig.song = null;
     rig.it_playing = null;
@@ -5573,6 +6162,13 @@ fn syncStateContent(
     st.sid_pool = sess.swi_pool.insts;
     st.sid_files = sess.swi_pool.names;
     st.swi_dirty = sess.swi_pool.dirty;
+    // THE MIXER's mirrors (M17) — the meters ride the frame loop
+    st.mix_room = sess.room;
+    st.mix_sid_mute = sess.sid_mute;
+    st.mix_strip_mute = sess.strip_mute;
+    st.mix_solo_chans = sess.solo_chans;
+    st.mix_solo_strips = sess.solo_strips;
+    for (0..sidrig.MAX_SIDS) |mci| st.mix_chip_pan[mci] = sess.rig.chips[mci].pan;
     // reserved SID columns show even before instruments arrive (the
     // duet template) — the grid advertises the rig, hybrid wires up
     // when the pool is non-empty
@@ -6026,6 +6622,14 @@ fn applyOpen(
         .zon => {
             sess.deinitContent(allocator);
             sess.proj = new_proj;
+            if (new_proj) |*np| {
+                sess.room = np.room; // the room rides the .zon (M17)
+                sess.sid_mute = np.sid_mute;
+            } else {
+                sess.room = .{};
+                sess.sid_mute = 0;
+            }
+            _ = sess.room_gen.fetchAdd(1, .release);
             sess.module = new_mod;
             sess.sw_module = new_swm;
             sess.swi_pool = new_pool;
@@ -6115,6 +6719,8 @@ fn saveProjectFiles(
     chan_hop: u8,
     pat_hop: u8,
     comment: []const u8,
+    room: dsp.Room,
+    sid_mute: u16,
     zon_path: []const u8,
     it_path: []const u8,
 ) !void {
@@ -6168,6 +6774,8 @@ fn saveProjectFiles(
         .chan_hop = chan_hop,
         .pat_hop = pat_hop,
         .comment = comment,
+        .room = room,
+        .sid_mute = sid_mute,
         .header = if (old) |o| project.leadingComment(o) else "",
     });
 }
@@ -6453,6 +7061,8 @@ fn applySave(
         sess.chan_hop,
         sess.pat_hop,
         if (sess.proj) |*p| p.comment else "",
+        sess.room,
+        sess.sid_mute,
         zon_path,
         it_path,
     ) catch |err| {
@@ -6756,7 +7366,7 @@ fn applyRig(
         }
     }
     if (sid_ok) for (new.chips, 0..) |c, i| {
-        engine.pan[i] = c.pan;
+        engine.pan[i].store(c.pan, .monotonic);
     };
     if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
         audio_ok.* = false;
@@ -6980,6 +7590,9 @@ fn newProject(
     sess.subtune = 0;
     sess.chan_hop = 1; // a fresh grid steps one channel at a time
     sess.pat_hop = 4;
+    sess.room = .{}; // a fresh duet gets a virgin room (M17)
+    sess.sid_mute = 0;
+    _ = sess.room_gen.fetchAdd(1, .release);
     sess.author_len = 0;
     // a fresh duet returns to the boot-resolved chip (CLI override
     // respected, else the template's 8580) — inside the stopped window
@@ -8031,7 +8644,7 @@ fn runTerminal(
                                 insNav(allocator, sess, &st, engine, rig, sid_ok, &audio_ok, k, &dlg, &cfg)),
                         .visualizer => vizNav(&st, k),
                         .project => projNav(allocator, &st, sess, &dlg, &cfg, engine, rig, sid_ok, &audio_ok, model, k),
-                        .volfx => false,
+                        .mixer => mixerNav(sess, &st, player_inst, cols, k),
                     };
                     if (consumed) {
                         // projNav's NEW rebuilds the whole graph — the
@@ -8174,6 +8787,50 @@ fn runTerminal(
                                 if (st.undo_popup and undoScope(&st) == null)
                                     st.setStatus("UNDO: nothing here keeps a history");
                             },
+                            // M17 MUTE/SOLO — IT's own Alt+F9/F10 (+^M
+                            // on kitty), on the cursor's channel. MUTE
+                            // is the SAVED bit (chan_pan bit 7 — an SD
+                            // channel is that chip:voice, the engine's
+                            // gate mask derives from it); SOLO is a
+                            // glance mask, never saved, never dirties.
+                            .chan_mute => if (st.page() == .pattern and sess.module != null) {
+                                const chan = st.cursor_chan;
+                                if (chan < itf.MAX_CHANNELS) {
+                                    const m = sess.module.?;
+                                    // the current state lives where the fact
+                                    // lives: SD voices in the room's bits,
+                                    // PCM channels in the .it's bit 7
+                                    const was = if (sess.rig.locOf(@intCast(chan))) |loc|
+                                        sess.sid_mute >> @intCast(@as(usize, loc.chip) * 3 + loc.voice) & 1 == 1
+                                    else
+                                        m.chan_pan[chan] & 128 != 0;
+                                    applyChanFieldByChan(sess, &st, player_inst, chan, .mute, if (was) 0 else 1);
+                                    const sd = sess.rig.locOf(@intCast(chan)) != null;
+                                    var lb: [4]u8 = undefined;
+                                    var msg: [72]u8 = undefined;
+                                    st.setStatus(std.fmt.bufPrint(&msg, "{s} {s} ({s})", .{
+                                        st.rig.label(@intCast(chan), &lb),
+                                        if (was) "unmuted" else "MUTED",
+                                        if (sd) "the room's bit, rides the .zon" else "the .it's own bit",
+                                    }) catch "");
+                                }
+                            } else st.setStatus("MUTE: the pattern page (cursor's channel) - or the MIXER"),
+                            .chan_solo => if (st.page() == .pattern and sess.module != null) {
+                                const chan = st.cursor_chan;
+                                if (chan < itf.MAX_CHANNELS) {
+                                    sess.solo_chans ^= @as(u64, 1) << @intCast(chan);
+                                    publishMixMasks(sess);
+                                    const n = @popCount(sess.solo_chans) + @popCount(sess.solo_strips);
+                                    var lb: [4]u8 = undefined;
+                                    var msg: [64]u8 = undefined;
+                                    st.setStatus(std.fmt.bufPrint(&msg, "SOLO {s} {s} ({d} soloed{s})", .{
+                                        st.rig.label(@intCast(chan), &lb),
+                                        if (sess.solo_chans >> @intCast(chan) & 1 == 1) "on" else "off",
+                                        n,
+                                        if (n == 0) " - all play" else "",
+                                    }) catch "");
+                                }
+                            } else st.setStatus("SOLO: the pattern page (cursor's channel) - or the MIXER"),
                             .quit => {
                                 if (quit_armed) {
                                     quit = true;
@@ -8733,6 +9390,55 @@ fn runTerminal(
             vstate.update(&st);
         }
 
+        // ---- THE MIXER's per-frame sync (M17): the mirrors follow
+        // EVERY path that edits the room (undo replay included), and
+        // the meters swap-read the audio-side peaks, decayed UI-side.
+        if (st.page() == .mixer) {
+            st.mix_room = sess.room;
+            st.mix_sid_mute = sess.sid_mute;
+            st.mix_strip_mute = sess.strip_mute;
+            st.mix_solo_chans = sess.solo_chans;
+            st.mix_solo_strips = sess.solo_strips;
+            for (0..sidrig.MAX_SIDS) |mci| st.mix_chip_pan[mci] = sess.rig.chips[mci].pan;
+            const fall = theme.mix_meter_fall;
+            if (player_inst) |p| {
+                const sp: f32 = @bitCast(p.sum_peak_pub.swap(0, .monotonic));
+                st.mix_sum_level = @max(sp, st.mix_sum_level * fall);
+                for (0..itf.MAX_CHANNELS) |i| {
+                    const lv: f32 = @as(f32, @floatFromInt(p.vu_levels[i].load(.monotonic))) / 255.0;
+                    st.mix_ch_level[i] = @max(lv, st.mix_ch_level[i] * fall);
+                }
+            }
+            if (sess.engine_inst) |e| {
+                for (0..sid_eng.MAX_SIDS) |ci| {
+                    const cp: f32 = @bitCast(e.chip_peak_pub[ci].swap(0, .monotonic));
+                    st.mix_chip_level[ci] = @max(cp, st.mix_chip_level[ci] * fall);
+                    for (0..3) |v| {
+                        const ev: f32 = @as(f32, @floatFromInt(e.env_pub[ci][v].load(.monotonic))) / 255.0;
+                        st.mix_chip_env[ci][v] = @max(ev, st.mix_chip_env[ci][v] * fall);
+                    }
+                }
+            }
+            // MASTER: the tap is post-master by placement — the meter
+            // hears exactly what leaves the room
+            var tapbuf: [1600 * 2]f32 = undefined;
+            audio.tap.master.copyLatest(&tapbuf);
+            var pl_: f32 = 0;
+            var pr_: f32 = 0;
+            var ti: usize = 0;
+            while (ti < 1600) : (ti += 1) {
+                pl_ = @max(pl_, @abs(tapbuf[ti * 2]));
+                pr_ = @max(pr_, @abs(tapbuf[ti * 2 + 1]));
+            }
+            st.mix_master_l = @max(pl_, st.mix_master_l * fall);
+            st.mix_master_r = @max(pr_, st.mix_master_r * fall);
+            // the honest red latches ~2 s so a one-buffer over is seen
+            if (@max(pl_, pr_) > 0.985) {
+                st.mix_clip = true;
+                st.mix_clip_until = st.frame_no + 120;
+            } else if (st.frame_no >= st.mix_clip_until) st.mix_clip = false;
+        }
+
         // ---- pixels: gradient + glow accents (the viz page takes over,
         // the splash before everything)
         frame.beginFrame();
@@ -8751,6 +9457,8 @@ fn runTerminal(
             // ... and the sample editor paints its waveform over the
             // page backdrop (the instruments screen's own pixel layer)
             insview.drawPixels(frame, &st);
+            // ... and THE MIXER's meters (M17)
+            mixerview.drawPixels(frame, &st);
         }
         if (dlg.open) {
             // dim a soft margin around the popup: the glow bleeding

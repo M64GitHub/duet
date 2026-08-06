@@ -194,6 +194,25 @@ pub const strip_glow: f32 = 0.075; // busy sections bloom, quiet ones do not
 /// list, and a map you READ wants the area — this is where both hold.
 pub const strip_top: f32 = 0.80;
 
+// ------------------- THE MIXER (M17/I.3b, pixels + text)
+//
+// The console's meters: one vertical bar per strip in the meter zone,
+// PCM ice / SID amber (the density strip's own palette, so the two
+// screens speak one colour language), MASTER in the logo's white-ice.
+// Glow rides the TOP EDGE of a bar, never its area (the M11 rule —
+// a filled shape feeding the blur from its interior drifts white).
+pub const MIX_MASTER_LO = v3(0.10, 0.14, 0.28); // master bar, quiet
+pub const MIX_MASTER_HI = v3(0.88, 0.95, 1.00); // ... full scale
+pub const MIX_CLIP = v3(1.00, 0.16, 0.10); // the honest red
+pub const MIX_ADSR = v3(0.62, 0.38, 0.10); // a chip's three envelope minis
+pub const mix_glow_top: f32 = 0.32; // the bar's top-edge bloom
+pub const mix_glow_clip: f32 = 0.55; // clipping SHOUTS
+/// UI meter ballistics: fall per frame (the peaks the audio thread
+/// max-accumulates are swap(0)-read, then decay at this rate — fast
+/// enough to dance, slow enough to read).
+pub const mix_meter_fall: f32 = 0.90;
+pub const mix_gamma: f32 = 0.60; // like strip_gamma: open the low end
+
 /// Pixel-space lerp — the V3 twin of `mix` (which works in u8 text
 /// colours). t clamps to [0,1].
 pub fn mixV3(a: V3, b: V3, t: f32) V3 {

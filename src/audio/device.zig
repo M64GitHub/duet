@@ -9,11 +9,17 @@ const std = @import("std");
 const c = @cImport(@cInclude("ma_shim.h"));
 const player_mod = @import("../player/player.zig");
 const sid_mod = @import("../sid/engine.zig");
+const dsp = @import("dsp.zig");
 pub const tap = @import("tap.zig");
 
 /// Set on the main thread BEFORE start(); never changed while the device runs.
 pub var active_player: ?*player_mod.Player = null;
 pub var active_sid: ?*sid_mod.SidEngine = null;
+/// The MASTER chain (M17): runs in place on the final bus, after both
+/// renderers and BEFORE the tap — so the visualizer and the master
+/// meter see post-master audio. null (or a bypassed chain) = no pass
+/// at all, the pre-mixer callback byte for byte.
+pub var active_master: ?*dsp.MasterChain = null;
 
 pub const State = struct {
     callbacks: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
@@ -36,6 +42,7 @@ export fn sm_audio_callback(out: [*]f32, frame_count: u32, channels: u32) void {
     if (channels == 2) {
         if (active_player) |p| p.render(out[0..n]);
         if (active_sid) |s| s.render(out[0..n]);
+        if (active_master) |m| m.process(out[0..n]);
         // final mix -> the visualizer's lock-free tap (PCM + SID alike)
         tap.master.push(out[0..n]);
     }

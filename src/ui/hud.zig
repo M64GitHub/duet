@@ -13,6 +13,8 @@ const swhy = @import("../sid/swhybrid.zig");
 const sidrig = @import("../sid/rig.zig");
 const proj_mod = @import("../project.zig");
 const undo = @import("../undo.zig");
+const dsp = @import("../audio/dsp.zig");
+const mixedit = @import("mixedit.zig");
 const widgets = @import("widgets.zig");
 const patedit = @import("patedit.zig");
 const swiedit = @import("swiedit.zig");
@@ -197,6 +199,27 @@ pub const State = struct {
     chan_scroll: usize = 0, // first visible COLUMN (see State.colChan)
     cursor_row: usize = 0,
     cursor_chan: usize = 0,
+    // ---- THE MIXER (M17/I.3b) — the console's view state + mirrors.
+    // The room/glance mirrors are copies of the Session's truth
+    // (syncStateContent + the two headless dump builders — GOTCHAS:
+    // a dump builds its OWN State, set them in all three places);
+    // the meter levels are UI-decayed from the audio-side atomics.
+    mix_cur: mixedit.Cursor = .{},
+    mix_scroll: usize = 0, // first visible strip of the SCROLL region
+    mix_room: dsp.Room = .{},
+    mix_sid_mute: u16 = 0,
+    mix_strip_mute: [5]bool = @splat(false),
+    mix_solo_chans: u64 = 0,
+    mix_solo_strips: u8 = 0,
+    mix_chip_pan: [4]i8 = @splat(0),
+    mix_sum_level: f32 = 0,
+    mix_chip_level: [4]f32 = @splat(0),
+    mix_chip_env: [4][3]f32 = @splat(@splat(0)),
+    mix_ch_level: [64]f32 = @splat(0),
+    mix_master_l: f32 = 0,
+    mix_master_r: f32 = 0,
+    mix_clip: bool = false,
+    mix_clip_until: u64 = 0,
     // the editor (1f): the cursor's FIELD within the channel (index
     // into patedit.fields for the channel's kind), EDIT-first mode
     // (SPACE toggles JAM — m64's SW deviation), the reducer state,
@@ -771,7 +794,7 @@ pub fn drawHeader(c: *TextCanvas, st: *const State) void {
         .song_swm => ":: SWM SONG // SID ARRANGE",
         .pattern => ":: IMPULSE//SID TERMINAL TRACKER",
         .instruments => ":: INSTRUMENTS // IT + SID-WIZARD",
-        .volfx => ":: VOLUME & FX",
+        .mixer => ":: THE MIXER // THE ROOM'S CONSOLE",
         .visualizer => ":: VISUALIZER // NEON FLOOR",
     };
     c.putStr(11, 0, tagline, theme.text_dim, theme.header_bg);
@@ -853,7 +876,7 @@ fn headerInfo(st: *const State, buf: []u8) []const u8 {
         // the musical pages: edit target + the clock (live while
         // playing). The pure SWM grid never reaches this switch — the
         // early return above owns it, PAT-chip-free.
-        .pattern, .song, .volfx => std.fmt.bufPrint(buf[used..], "PAT {d:0>2}/{d:0>2}  SPD {d} BPM {d}", .{
+        .pattern, .song, .mixer => std.fmt.bufPrint(buf[used..], "PAT {d:0>2}/{d:0>2}  SPD {d} BPM {d}", .{
             st.pattern_idx,                                          st.n_patterns,
             if (st.playing) st.live_speed else defaultSpeed(st),     if (st.playing) st.live_tempo else defaultTempo(st),
         }) catch "",

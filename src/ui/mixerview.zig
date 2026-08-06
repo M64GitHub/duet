@@ -1,0 +1,424 @@
+//! THE MIXER (M17, I.3b) — the console screen. One page: `CH01..CHnn`
+//! then the live chips SCROLL on the left, and the OUTPUT SECTION —
+//! IT-SUM, then MASTER — is PINNED at the right edge (SPLIT's rule:
+//! pinning, not panes; the one cursor walks straight across the seam).
+//!
+//! Two layers, the house convention: the TEXT face carries every value
+//! and state (names, dB, IT units, BYP/ON, M/S, the saved voice mutes)
+//! so `--dump-screen --page mixer` sees the whole console; the PIXEL
+//! face is the meters — one glowing bar per strip, PCM ice / SID amber
+//! (the density strip's own palette), the chip's three ADSR minis, the
+//! MASTER's L/R pair with the honest CLIP red. The meter zone's text
+//! cells stay TRANSPARENT (ch == 0) — a space would punch a hole in
+//! the pixels (GOTCHAS § movy).
+//!
+//! The reducer behind the keys is `mixedit.zig`; main.zig applies its
+//! values through the same paths as every other editor. The EQ row is
+//! I.3c's slot — drawn as a pointer, not editable (the I.2b
+//! read-only-until precedent).
+
+const std = @import("std");
+const movy = @import("movy");
+const theme = @import("theme.zig");
+const hud = @import("hud.zig");
+const mixedit = @import("mixedit.zig");
+const ordedit = @import("ordedit.zig");
+const TextCanvas = @import("canvas.zig").TextCanvas;
+
+pub const STRIP_W: usize = 9; // columns per strip
+pub const GUTTER: usize = 4; // the slot-name gutter on the left
+const TITLE_ROW: usize = 3;
+const ZONE_TOP: usize = 5; // first meter row; zone ends at slotRow0-1
+
+fn slotRow0(h: usize) usize {
+    return h - 7; // LVL · PAN · MUT · SOL then the EQ pointer row
+}
+
+/// The console's strip context, derived from the session state the
+/// same way everywhere (draw, keys, dumps).
+pub fn ctxOf(st: *const hud.State) mixedit.Ctx {
+    var chips: [4]bool = @splat(false);
+    var any = false;
+    for (st.rig.chips, 0..) |c, i| {
+        chips[i] = c.model != null;
+        any = any or chips[i];
+    }
+    // an SWM session's chips live in the module, not the rig (the
+    // either/or rule) — their strips still mix: the engine's fader
+    // stages cover every drive source
+    if (!any) {
+        if (st.swm) |sm| {
+            const n = @min(sm.tracks() / 3, 4);
+            for (0..n) |i| chips[i] = true;
+        }
+    }
+    return .{
+        .it_channels = if (st.module != null) st.rig.it_channels else 0,
+        .chips = chips,
+        .has_module = st.module != null,
+    };
+}
+
+/// How many scroll-region strips fit beside the pin.
+pub fn visibleStrips(st: *const hud.State, w: usize) usize {
+    const pin = mixedit.pinnedCount(ctxOf(st));
+    const pin_w = pin * STRIP_W + 1;
+    if (w <= GUTTER + pin_w + STRIP_W) return 1;
+    return (w - GUTTER - pin_w) / STRIP_W;
+}
+
+fn stripName(st: *const hud.State, ref: mixedit.StripRef, buf: *[10]u8) []const u8 {
+    return switch (ref) {
+        .chan => |c| std.fmt.bufPrint(buf, "CH{d:0>2}", .{c + 1}) catch "CH",
+        .chip => |c| blk: {
+            buf[0] = 'S';
+            buf[1] = 'I';
+            buf[2] = 'D';
+            buf[3] = '1' + c;
+            buf[4] = ' ';
+            // the three SAVED voice mutes (the .zon's bits) as dots
+            for (0..3) |v| {
+                const bit = @as(u16, 1) << @intCast(c * 3 + v);
+                buf[5 + v] = if (st.mix_sid_mute & bit != 0) 'x' else '.';
+            }
+            break :blk buf[0..8];
+        },
+        .it_sum => "IT SUM",
+        .master => "MASTER",
+    };
+}
+
+fn panText9(pan: i8, buf: *[9]u8) []const u8 {
+    if (pan == 0) return "MID";
+    if (pan < 0)
+        return std.fmt.bufPrint(buf, "L{d}", .{@as(i16, -pan)}) catch "L";
+    return std.fmt.bufPrint(buf, "R{d}", .{@as(i16, pan)}) catch "R";
+}
+
+/// The slot's value text for one strip (the dump face's truth).
+fn slotText(
+    st: *const hud.State,
+    ref: mixedit.StripRef,
+    slot: mixedit.Slot,
+    buf: *[9]u8,
+) []const u8 {
+    const m = st.module;
+    switch (slot) {
+        .vol => switch (ref) {
+            .chan => |c| return std.fmt.bufPrint(buf, "{d}", .{
+                if (m) |mm| mm.chan_vol[c] else 0,
+            }) catch "?",
+            else => return "",
+        },
+        .fader => {
+            const f = switch (ref) {
+                .it_sum => st.mix_room.it_sum.fader,
+                .master => st.mix_room.master.fader,
+                .chip => |c| st.mix_room.chips[c].fader,
+                .chan => return "",
+            };
+            var fb: [6]u8 = undefined;
+            const t = mixedit.faderText(f, &fb);
+            @memcpy(buf[0..t.len], t);
+            return buf[0..t.len];
+        },
+        .pan => switch (ref) {
+            .chan => |c| {
+                const raw = (if (m) |mm| mm.chan_pan[c] else 32) & 0x7f;
+                if (raw == ordedit.PAN_SURROUND) return "SUR";
+                return std.fmt.bufPrint(buf, "{d}", .{raw}) catch "?";
+            },
+            .chip => |c| return panText9(st.mix_chip_pan[c], buf),
+            else => return "",
+        },
+        .mute => switch (ref) {
+            .chan => |c| return if (m != null and
+                m.?.chan_pan[c] & ordedit.PAN_MUTE_BIT != 0) "MUTE" else "on",
+            .chip => |c| return if (st.mix_strip_mute[1 + c]) "MUTE" else "on",
+            .it_sum => return if (st.mix_strip_mute[0]) "MUTE" else "on",
+            .master => return "",
+        },
+        .solo => switch (ref) {
+            .chan => |c| return if (st.mix_solo_chans >> @intCast(c) & 1 == 1)
+                "SOLO"
+            else
+                "-",
+            .chip => |c| return if (st.mix_solo_strips >> @intCast(1 + c) & 1 == 1)
+                "SOLO"
+            else
+                "-",
+            .it_sum => return if (st.mix_solo_strips & 1 == 1) "SOLO" else "-",
+            .master => return "",
+        },
+    }
+}
+
+/// Which slot of the walk a display row shows for this strip kind
+/// (row 0 = LVL, 1 = PAN, 2 = MUT, 3 = SOL — the gutter's order).
+fn slotAtRow(ref: mixedit.StripRef, row: usize) ?mixedit.Slot {
+    const sl = mixedit.slotsOf(ref);
+    return switch (ref) {
+        .chan => if (row < sl.len) sl[row] else null, // vol,pan,mute,solo
+        .chip => if (row < sl.len) sl[row] else null, // fader,pan,mute,solo
+        .it_sum => switch (row) {
+            0 => .fader,
+            2 => .mute,
+            3 => .solo,
+            else => null, // no pan pot on the sum (I.3f: width, maybe)
+        },
+        .master => if (row == 0) .fader else null,
+    };
+}
+
+/// The walk index of a display row's slot (for cursor comparison).
+fn walkIndexOf(ref: mixedit.StripRef, slot: mixedit.Slot) usize {
+    for (mixedit.slotsOf(ref), 0..) |s, i| {
+        if (s == slot) return i;
+    }
+    return 0;
+}
+
+pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
+    const h = c.h;
+    hud.drawHeader(c, st);
+
+    const ctx = ctxOf(st);
+    var sbuf: [mixedit.MAX_STRIPS]mixedit.StripRef = undefined;
+    const list = mixedit.strips(ctx, &sbuf);
+    const pin = mixedit.pinnedCount(ctx);
+    const n_scroll = list.len - pin;
+    const vis = @min(visibleStrips(st, c.w), n_scroll);
+    const first = @min(st.mix_scroll, n_scroll -| vis);
+    const pin_x = c.w - pin * STRIP_W;
+
+    // the slot-name gutter (LVL covers both the song's VOL and the
+    // room's dB fader — the cell's text says which it is)
+    const r0 = slotRow0(h);
+    c.putStr(0, r0, "LVL ", theme.text_dim, theme.bg);
+    c.putStr(0, r0 + 1, "PAN ", theme.text_dim, theme.bg);
+    c.putStr(0, r0 + 2, "MUT ", theme.text_dim, theme.bg);
+    c.putStr(0, r0 + 3, "SOL ", theme.text_dim, theme.bg);
+    c.putStr(0, r0 + 4, "EQ  ", theme.text_dim, theme.bg);
+
+    // scroll arrows when the region holds more than it shows
+    if (first > 0) c.put(GUTTER - 1, TITLE_ROW, '<', theme.accent, theme.bg);
+    if (first + vis < n_scroll)
+        c.put(pin_x - 1, TITLE_ROW, '>', theme.accent, theme.bg);
+
+    var slot_i: usize = 0;
+    while (slot_i < vis + pin) : (slot_i += 1) {
+        const li = if (slot_i < vis) first + slot_i else n_scroll + (slot_i - vis);
+        const x = if (slot_i < vis)
+            GUTTER + slot_i * STRIP_W
+        else
+            pin_x + (slot_i - vis) * STRIP_W;
+        drawStrip(c, st, list[li], li, x);
+    }
+    // the seam: one dim rule between the scroll region and the pin
+    var y: usize = TITLE_ROW;
+    while (y < h - 2) : (y += 1) c.put(pin_x - 1, y, '|', theme.sep, theme.bg);
+
+    footer(c, st, list, ctx);
+}
+
+fn drawStrip(
+    c: *TextCanvas,
+    st: *const hud.State,
+    ref: mixedit.StripRef,
+    list_idx: usize,
+    x: usize,
+) void {
+    const h = c.h;
+    const selected = st.mix_cur.strip == list_idx;
+    var nbuf: [10]u8 = undefined;
+    const name = stripName(st, ref, &nbuf);
+    c.putStr(
+        x + (STRIP_W -| name.len) / 2,
+        TITLE_ROW,
+        name,
+        if (selected) theme.accent_hot else theme.text,
+        theme.bg,
+    );
+    c.putRepeat(x, TITLE_ROW + 1, STRIP_W - 1, '-', theme.sep, theme.bg);
+
+    // the meter zone stays untouched (transparent for the pixels)
+
+    const r0 = slotRow0(h);
+    var row: usize = 0;
+    while (row < 4) : (row += 1) {
+        const slot = slotAtRow(ref, row) orelse {
+            var dash: [STRIP_W]u8 = @splat(' ');
+            dash[3] = '-';
+            c.putStr(x, r0 + row, &dash, theme.text_dim, theme.bg);
+            continue;
+        };
+        var vbuf: [9]u8 = undefined;
+        const txt = slotText(st, ref, slot, &vbuf);
+        const on_cursor = selected and
+            st.mix_cur.slot == walkIndexOfPub(ref, slot);
+        const fg = if (on_cursor) theme.cursor_fg else theme.text;
+        const bg = if (on_cursor) theme.cursor_bg else theme.bg;
+        // pad the cell so the cursor reads as a block, not a word
+        var cell: [STRIP_W]u8 = @splat(' ');
+        const n = @min(txt.len, cell.len - 3);
+        @memcpy(cell[1 .. 1 + n], txt[0..n]);
+        c.putStr(x, r0 + row, &cell, fg, bg);
+    }
+    // the EQ pointer row — I.3c's slot, honest about not being here yet
+    var eq: [STRIP_W]u8 = @splat(' ');
+    @memcpy(eq[1..7], "(I.3c)");
+    c.putStr(x, r0 + 4, &eq, theme.text_dim, theme.bg);
+}
+
+// walkIndexOf, callable from drawStrip (kept fn-local above for tests)
+fn walkIndexOfPub(ref: mixedit.StripRef, slot: mixedit.Slot) usize {
+    return walkIndexOf(ref, slot);
+}
+
+fn footer(
+    c: *TextCanvas,
+    st: *const hud.State,
+    list: []const mixedit.StripRef,
+    ctx: mixedit.Ctx,
+) void {
+    _ = ctx;
+    c.putRepeat(0, c.h - 2, c.w, '-', theme.sep, theme.bg);
+    c.fillRow(c.h - 1, theme.text, theme.header_bg);
+    // the hint teaches the cursor's slot (the UI must explain itself)
+    const hint: []const u8 = blk: {
+        if (st.mix_cur.strip >= list.len) break :blk "";
+        const ref = list[st.mix_cur.strip];
+        const sl = mixedit.slotsOf(ref);
+        const slot = sl[@min(st.mix_cur.slot, sl.len - 1)];
+        break :blk switch (slot) {
+            .vol => "VOL 0-64 (the .it's own number)  +/- nudge  SH+UP/DN coarse  m/s mute/solo",
+            .pan => switch (ref) {
+                .chan => "PAN 0-64 (the .it's)  +/- nudge  SH+UP/DN coarse",
+                else => "chip PAN L100..R100 (the rig's)  +/- nudge",
+            },
+            .fader => "room fader dB  +/- 0.5  SH+UP/DN 3.0  ENTER bypass  0 = 0dB  (nudge ARMS)",
+            .mute => "ENTER/m toggle MUTE",
+            .solo => "ENTER/s toggle SOLO (a glance - never saved)",
+        };
+    };
+    c.putStr(1, c.h - 1, hint, theme.text, theme.header_bg);
+    const tw = hud.drawTimeChip(c, st);
+    const tag = "[the mixer: faders live - EQ I.3c]";
+    if (tag.len + 1 + tw < c.w)
+        c.putStr(c.w - tag.len - 1 - tw, c.h - 1, tag, theme.text_dim, theme.header_bg);
+}
+
+// -------------------------------------------------------------- pixels
+
+fn barColumn(
+    f: *movy.Frame,
+    x: i32,
+    w: i32,
+    top_px: i32,
+    bot_px: i32,
+    level: f32,
+    lo: theme.V3,
+    hi: theme.V3,
+) void {
+    const zone: f32 = @floatFromInt(bot_px - top_px);
+    const lv = std.math.pow(f32, std.math.clamp(level, 0, 1), theme.mix_gamma);
+    const bar: i32 = @intFromFloat(lv * zone);
+    if (bar <= 0) return;
+    var yy: i32 = bot_px - bar;
+    while (yy < bot_px) : (yy += 1) {
+        const frac = @as(f32, @floatFromInt(bot_px - yy)) / zone;
+        const col = theme.mixV3(lo, hi, frac);
+        var xx: i32 = x;
+        while (xx < x + w) : (xx += 1) f.px(xx, yy, col);
+    }
+    // glow the TOP EDGE, never the area (theme.mix_glow_top)
+    const tip = theme.mixV3(lo, hi, lv).scale(theme.mix_glow_top);
+    var xx: i32 = x;
+    while (xx < x + w) : (xx += 1) f.gpx(xx, bot_px - bar, tip);
+}
+
+pub fn drawPixels(f: *movy.Frame, st: *const hud.State) void {
+    if (st.page() != .mixer) return;
+    const w: usize = @intCast(f.w);
+    const rows: usize = @intCast(@divTrunc(f.h, 2));
+    if (rows < 20) return;
+
+    const ctx = ctxOf(st);
+    var sbuf: [mixedit.MAX_STRIPS]mixedit.StripRef = undefined;
+    const list = mixedit.strips(ctx, &sbuf);
+    const pin = mixedit.pinnedCount(ctx);
+    const n_scroll = list.len - pin;
+    const vis = @min(visibleStrips(st, w), n_scroll);
+    const first = @min(st.mix_scroll, n_scroll -| vis);
+    const pin_x = w - pin * STRIP_W;
+
+    const top_px: i32 = @intCast(ZONE_TOP * 2);
+    const bot_px: i32 = @intCast((slotRow0(rows) - 1) * 2);
+
+    var slot_i: usize = 0;
+    while (slot_i < vis + pin) : (slot_i += 1) {
+        const li = if (slot_i < vis) first + slot_i else n_scroll + (slot_i - vis);
+        const x: i32 = @intCast(if (slot_i < vis)
+            GUTTER + slot_i * STRIP_W
+        else
+            pin_x + (slot_i - vis) * STRIP_W);
+
+        // the lane: a dim slot the meter lives in (empty reads as lane)
+        var yy: i32 = top_px;
+        while (yy < bot_px) : (yy += 1) {
+            var xx: i32 = x + 1;
+            while (xx < x + @as(i32, @intCast(STRIP_W)) - 1) : (xx += 1)
+                f.px(xx, yy, theme.STRIP_SLOT);
+        }
+
+        switch (list[li]) {
+            .chan => |ch| barColumn(
+                f,
+                x + 2,
+                5,
+                top_px,
+                bot_px,
+                st.mix_ch_level[ch],
+                theme.STRIP_PCM_LO,
+                theme.STRIP_PCM_HI,
+            ),
+            .chip => |ci| {
+                barColumn(f, x + 1, 3, top_px, bot_px, st.mix_chip_level[ci], theme.STRIP_SID_LO, theme.STRIP_SID_HI);
+                // the three ADSR minis — real envelope counters
+                for (0..3) |v| {
+                    barColumn(
+                        f,
+                        x + 5 + @as(i32, @intCast(v)),
+                        1,
+                        top_px,
+                        bot_px,
+                        st.mix_chip_env[ci][v],
+                        theme.STRIP_SID_LO,
+                        theme.MIX_ADSR,
+                    );
+                }
+            },
+            .it_sum => barColumn(
+                f,
+                x + 2,
+                5,
+                top_px,
+                bot_px,
+                st.mix_sum_level,
+                theme.STRIP_PCM_LO,
+                theme.STRIP_PCM_HI,
+            ),
+            .master => {
+                barColumn(f, x + 1, 3, top_px, bot_px, st.mix_master_l, theme.MIX_MASTER_LO, theme.MIX_MASTER_HI);
+                barColumn(f, x + 5, 3, top_px, bot_px, st.mix_master_r, theme.MIX_MASTER_LO, theme.MIX_MASTER_HI);
+                if (st.mix_clip) {
+                    var xx: i32 = x + 1;
+                    while (xx < x + 8) : (xx += 1) {
+                        f.px(xx, top_px, theme.MIX_CLIP);
+                        f.gpx(xx, top_px, theme.MIX_CLIP.scale(theme.mix_glow_clip));
+                    }
+                }
+            },
+        }
+    }
+}

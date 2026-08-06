@@ -40,13 +40,13 @@
 
 const std = @import("std");
 
-pub const Page = enum { project, song, song_swm, pattern, instruments, volfx, visualizer };
+pub const Page = enum { project, song, song_swm, pattern, instruments, mixer, visualizer };
 
 pub const ROWS = [_][2]Page{
     .{ .project, .project },
     .{ .song, .song_swm }, // THE ARRANGE RUNG — IT | SWM, in co-play
     .{ .pattern, .instruments }, // THE WORK RUNG
-    .{ .volfx, .volfx },
+    .{ .mixer, .mixer },
     .{ .visualizer, .visualizer },
 };
 
@@ -65,7 +65,7 @@ pub fn cellOf(p: Page) [2]usize {
         .song_swm => .{ 1, SONG_ROW },
         .pattern => .{ 0, WORK_ROW },
         .instruments => .{ 1, WORK_ROW },
-        .volfx => .{ 0, 3 },
+        .mixer => .{ 0, 3 },
         .visualizer => .{ 0, 4 },
     };
 }
@@ -77,7 +77,7 @@ pub fn title(p: Page) []const u8 {
         .song_swm => "SWM SONG",
         .pattern => "PATTERN",
         .instruments => "INSTRUMENTS",
-        .volfx => "VOLUME/FX",
+        .mixer => "THE MIXER",
         .visualizer => "VISUALIZER",
     };
 }
@@ -173,7 +173,7 @@ test "screen list: vertical only, and it does not wrap" {
     try t.expectEqual(Page.project, c.move(-1)); // the top is the top
     try t.expectEqual(Page.song, c.move(1));
     try t.expectEqual(Page.pattern, c.move(1));
-    try t.expectEqual(Page.volfx, c.move(1));
+    try t.expectEqual(Page.mixer, c.move(1));
     try t.expectEqual(Page.visualizer, c.move(1));
     try t.expectEqual(Page.visualizer, c.move(1)); // ... and the bottom
 }

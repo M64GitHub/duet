@@ -17,6 +17,7 @@ const tables = @import("tables.zig");
 const swhy = @import("../sid/swhybrid.zig");
 const rig = @import("../sid/rig.zig"); // MAX_SIDS — the chip inventory's cap
 const patedit = @import("../ui/patedit.zig"); // movy-free: the SW-in-IT dialect decoder
+const dsp = @import("../audio/dsp.zig"); // THE ROOM (M17) — the IT-SUM stage lives here
 
 const SENTINEL_ROW: u32 = 0xFFFE; // "advance to next order" (schism PROCESS_NEXT_ORDER)
 const MAX_VOL: i32 = 64;
@@ -223,6 +224,36 @@ pub const Player = struct {
     /// The generation this player has already loaded (audio thread's).
     chan_setup_seen: u32 = 0,
 
+    /// GLANCE suppression (M17): solo exclusions + strip mutes for the
+    /// PCM channels, composed by the UI (publishMixMasks) and OR'd over
+    /// the saved mutes at loadChannelSetup — bump `chan_setup_gen`
+    /// after storing. Bit i = channel i suppressed. Never saved, never
+    /// dirties; SD channels' suppression goes to the ENGINE's gate
+    /// mask instead (the register funnel covers every drive source).
+    glance_mute: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
+
+    /// THE ROOM (M17): the mixer's UI-owned knobs, read by generation
+    /// exactly like the channel setup above. null = no mixer wired
+    /// (unit tests, standalone paths) = a virgin room = the pre-mixer
+    /// code paths, byte for byte. Wire BEFORE the device runs (the
+    /// active_player rule) — the audio thread only reads through it.
+    room: ?*const dsp.Room = null,
+    room_gen: ?*const std.atomic.Value(u32) = null,
+    room_seen: u32 = std.math.maxInt(u32),
+    /// Audio-side copy of the IT-SUM stage (`loadRoom`). While `sum_on`
+    /// the PCM side sums in `sum_buf`, the fader rides it, and the
+    /// result adds into the bus; while off, voices add straight into
+    /// the bus — the old code, untouched (bypass = the old path).
+    sum_on: bool = false,
+    sum_tgt: f32 = 1.0,
+    sum_ramp: dsp.GainRamp = .{},
+    /// The IT-SUM strip's meter: peak |sample| of the last PCM span,
+    /// post-fader (the strip you hear), f32 bits. Scanned where the
+    /// buffer holds ONLY this span's PCM — exact, pure reads, bytes
+    /// never move (M17 § meters). UI decays.
+    sum_peak_pub: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
+    sum_buf: [dsp.SPAN_FRAMES * 2]f32 = undefined,
+
     // song clock
     speed: u32 = 6,
     tempo: u32 = 125,
@@ -320,13 +351,39 @@ pub const Player = struct {
     /// `chan_setup_gen` — the one place that decodes IT's packed pan
     /// byte (bit 7 = muted, 100 = surround, else 0..64).
     fn loadChannelSetup(self: *Player) void {
+        const glance = self.glance_mute.load(.monotonic);
         for (&self.channels, 0..) |*ch, i| {
             const raw_pan = self.mod.chan_pan[i];
-            ch.muted = raw_pan & 128 != 0;
+            ch.muted = raw_pan & 128 != 0 or
+                (glance >> @intCast(i)) & 1 == 1;
             const pan7 = raw_pan & 127;
             ch.pan = if (pan7 == 100) 32 else @min(@as(i32, pan7), 64);
             ch.chan_vol = @min(@as(i32, self.mod.chan_vol[i]), 64);
         }
+    }
+
+    /// UI thread, BEFORE the device runs (the active_player rule): hand
+    /// the player the room. The audio thread only ever reads through it.
+    pub fn wireRoom(
+        self: *Player,
+        room: *const dsp.Room,
+        gen: *const std.atomic.Value(u32),
+    ) void {
+        self.room = room;
+        self.room_gen = gen;
+        self.room_seen = std.math.maxInt(u32);
+    }
+
+    /// The room changed (a mixer edit): copy the IT-SUM stage. Arming
+    /// snaps the ramp to its target — the stage was not audible before,
+    /// so there is nothing to ramp from (and offline renders that start
+    /// armed stay deterministic from sample 0).
+    fn loadRoom(self: *Player) void {
+        const r = self.room orelse return;
+        const was_on = self.sum_on;
+        self.sum_on = r.it_sum.fader.on;
+        self.sum_tgt = dsp.dbToLin(r.it_sum.fader.db);
+        if (!was_on and self.sum_on) self.sum_ramp.snap(self.sum_tgt);
     }
 
     pub fn restart(self: *Player) void {
@@ -342,6 +399,8 @@ pub const Player = struct {
         const swm_call_fn = self.swm_call_fn;
         const swm_call_ctx = self.swm_call_ctx;
         const swm_fspeed = self.swm_fspeed;
+        const room = self.room;
+        const room_gen = self.room_gen;
         self.* = Player.init(mod, rate);
         self.loop_song = loop_song;
         self.sids = sids;
@@ -349,6 +408,9 @@ pub const Player = struct {
         self.sid_voice_chan = sid_voice_chan;
         self.sid_render_fn = sid_render_fn;
         self.sid_render_ctx = sid_render_ctx;
+        // room_seen resets to maxInt with init, forcing a fresh loadRoom
+        self.room = room;
+        self.room_gen = room_gen;
         self.swm_call_fn = swm_call_fn;
         self.swm_call_ctx = swm_call_ctx;
         self.swm_fspeed = swm_fspeed;
@@ -512,8 +574,28 @@ pub const Player = struct {
             }
             const n = @min(total - frame, @as(usize, self.jam_tick_left));
             const span = out[frame * 2 .. (frame + n) * 2];
-            for (&self.bg) |*v| {
-                if (v.active and v.host_chan == JAM_HOST) self.mixVoice(v, span);
+            if (!self.sum_on) {
+                for (&self.bg) |*v| {
+                    if (v.active and v.host_chan == JAM_HOST) self.mixVoice(v, span);
+                }
+                self.scanSumPeak(span);
+            } else {
+                // jam previews ride the IT-SUM strip like everything
+                // PCM (M17) — same routing as mixPcmSpan, jam-only
+                var off: usize = 0;
+                while (off < span.len) {
+                    const m = @min(span.len - off, self.sum_buf.len);
+                    const sb = self.sum_buf[0..m];
+                    @memset(sb, 0);
+                    for (&self.bg) |*v| {
+                        if (v.active and v.host_chan == JAM_HOST) self.mixVoice(v, sb);
+                    }
+                    self.sum_ramp.apply(sb, self.sum_tgt, self.rate);
+                    self.scanSumPeak(sb);
+                    const sl = span[off .. off + m];
+                    for (sb, 0..) |s, i| sl[i] += s;
+                    off += m;
+                }
             }
             if (self.sid_render_fn) |f| f(self.sid_render_ctx, span);
             frame += n;
@@ -557,6 +639,14 @@ pub const Player = struct {
         if (gen != self.chan_setup_seen) {
             self.chan_setup_seen = gen;
             self.loadChannelSetup();
+        }
+        // ... and the room (the mixer's knobs), same pattern (M17)
+        if (self.room_gen) |rg| {
+            const rgen = rg.load(.acquire);
+            if (rgen != self.room_seen) {
+                self.room_seen = rgen;
+                self.loadRoom();
+            }
         }
         self.drainJam();
         if (self.ended) self.playing.store(false, .release);
@@ -1950,11 +2040,51 @@ pub const Player = struct {
     // ------------------------------------------------------------- mixing
 
     fn mixSpan(self: *Player, out: []f32) void {
-        for (&self.channels) |*ch| self.mixVoice(&ch.v, out);
-        for (&self.bg) |*v| self.mixVoice(v, out);
+        self.mixPcmSpan(out);
         // SID chips render the same span: register writes from this tick
         // boundary land sample-accurately, like the engine's own lanes
         if (self.sid_render_fn) |f| f(self.sid_render_ctx, out);
+    }
+
+    /// The PCM half of a span: every channel voice + the background
+    /// pool. With the IT-SUM stage bypassed this is the pre-mixer code,
+    /// byte for byte — voices add straight into the bus (M17: bypass =
+    /// the old path; byte identity is an order-of-additions fact).
+    /// Active, the PCM side sums in `sum_buf`, the fader rides it, and
+    /// the result adds into the bus, sliced at the buffer's capacity.
+    /// Both paths end with the exact sum meter: `out`/`sum_buf` holds
+    /// ONLY this span's PCM at the scan (the bus was zeroed by the
+    /// callback and each region is written once).
+    fn mixPcmSpan(self: *Player, out: []f32) void {
+        if (!self.sum_on) {
+            for (&self.channels) |*ch| self.mixVoice(&ch.v, out);
+            for (&self.bg) |*v| self.mixVoice(v, out);
+            self.scanSumPeak(out);
+            return;
+        }
+        var off: usize = 0;
+        while (off < out.len) {
+            const n = @min(out.len - off, self.sum_buf.len);
+            const sb = self.sum_buf[0..n];
+            @memset(sb, 0);
+            for (&self.channels) |*ch| self.mixVoice(&ch.v, sb);
+            for (&self.bg) |*v| self.mixVoice(v, sb);
+            self.sum_ramp.apply(sb, self.sum_tgt, self.rate);
+            self.scanSumPeak(sb);
+            const span = out[off .. off + n];
+            for (sb, 0..) |s, i| span[i] += s;
+            off += n;
+        }
+    }
+
+    fn scanSumPeak(self: *Player, buf: []f32) void {
+        var peak: f32 = 0;
+        for (buf) |s| peak = @max(peak, @abs(s));
+        // max-accumulate; the UI swap(0)s per frame, so the meter is
+        // the exact peak since its last read (short tail spans cannot
+        // overwrite a loud one)
+        const prev: f32 = @bitCast(self.sum_peak_pub.load(.monotonic));
+        self.sum_peak_pub.store(@bitCast(@max(peak, prev)), .monotonic);
     }
 
     fn mixVoice(self: *Player, v: *Voice, out: []f32) void {

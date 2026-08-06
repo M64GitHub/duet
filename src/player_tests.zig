@@ -24,6 +24,9 @@ test {
     _ = @import("audio/tap.zig"); // the master-mix ring
 }
 test {
+    _ = @import("audio/dsp.zig"); // THE ROOM (M17) — faders, the master chain
+}
+test {
     _ = @import("audio/wav.zig"); // the sample-import reader
 }
 test {
@@ -38,6 +41,7 @@ test {
     _ = @import("ui/smpedit.zig"); // ... and the IT sample editor reducer
     _ = @import("ui/insedit.zig"); // ... and the IT instrument editor (I.2b)
     _ = @import("ui/envedit.zig"); // ... and its envelope graph editor (I.2c)
+    _ = @import("ui/mixedit.zig"); // ... and THE MIXER's strips (M17, I.3b)
 }
 test {
     _ = @import("sid/swexport.zig"); // EXPORT SID -> .SWM (crosses it/ui/sid)
@@ -151,6 +155,58 @@ test "audition: the preview sample slot plays, then hands the slot back" {
     }
     try std.testing.expectEqual(@as(u8, 0), p.previewBusy());
     try std.testing.expect(i < 40); // it really did release
+}
+
+// THE TRANSPARENCY PIN (M17): byte identity is an order-of-additions
+// fact, so the promise is structural — a VIRGIN room takes the literal
+// pre-mixer code path. Three players, same song: no room at all, a
+// virgin room wired, and an armed -6 dB IT-SUM fader. The first two
+// must be BIT-identical; the third must be exactly ref[i] * gain,
+// because the sum buffer accumulates in the same voice order over a
+// zeroed span and the armed-from-off ramp snaps to its target.
+test "M17 transparency: virgin room is bit-identical; the sum fader is exact" {
+    const std = @import("std");
+    const itf = @import("it/format.zig");
+    const pl = @import("player/player.zig");
+    const dsp = @import("audio/dsp.zig");
+    const gpa = std.testing.allocator;
+    const m = try itf.Module.createEmpty(gpa, "t");
+    defer m.deinit();
+    var sq: [2000]i16 = undefined;
+    for (&sq, 0..) |*s, i| s.* = if ((i / 40) % 2 == 0) 20000 else -20000;
+    _ = try m.appendSample("beep", "beep.wav", 8363, 1, &sq);
+    m.patterns[0].cells[0] = .{ .note = 61, .ins = 1 };
+    m.patterns[0].cells[4 * itf.MAX_CHANNELS + 2] = .{ .note = 49, .ins = 1 };
+
+    var room_virgin: dsp.Room = .{};
+    var gen_virgin = std.atomic.Value(u32).init(1);
+    var room_armed: dsp.Room = .{};
+    room_armed.it_sum.fader = .{ .on = true, .db = -6.0 };
+    var gen_armed = std.atomic.Value(u32).init(1);
+
+    const players = try gpa.alloc(pl.Player, 3);
+    defer gpa.free(players);
+    for (players) |*p| p.* = pl.Player.init(m, 48000);
+    players[1].wireRoom(&room_virgin, &gen_virgin);
+    players[2].wireRoom(&room_armed, &gen_armed);
+
+    const g = dsp.dbToLin(-6.0);
+    var bufs: [3][9600]f32 = undefined;
+    var chunk: usize = 0;
+    while (chunk < 5) : (chunk += 1) {
+        for (players, 0..) |*p, pi| {
+            if (chunk == 0) p.playing.store(true, .release);
+            @memset(&bufs[pi], 0);
+            p.render(bufs[pi][0..]);
+        }
+        try std.testing.expectEqualSlices(f32, &bufs[0], &bufs[1]);
+        for (bufs[0], bufs[2]) |ref, got| {
+            try std.testing.expectEqual(ref * g, got);
+        }
+    }
+    // and the strip meter saw the sound (exact peak, swap-to-read)
+    const peak: f32 = @bitCast(players[1].sum_peak_pub.swap(0, .monotonic));
+    try std.testing.expect(peak > 0.05);
 }
 
 // The M9 authoring loop, engine-level: a from-scratch module with an

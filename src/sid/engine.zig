@@ -11,6 +11,7 @@
 
 const std = @import("std");
 const c = @cImport(@cInclude("sid_shim.h"));
+const dsp = @import("../audio/dsp.zig"); // THE ROOM (M17) — per-chip faders
 
 pub const PAL_CLOCK: f64 = 985248.0;
 
@@ -108,8 +109,9 @@ pub const SidEngine = struct {
     enabled: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     gain: f32 = 0.55,
     /// Per-chip stereo placement, -100 (hard left) .. +100 (hard right).
-    /// The UI writes it device-stopped alongside the model.
-    pan: [MAX_SIDS]i8 = @splat(0),
+    /// Atomic since M17: the mixer's pan pot edits it LIVE (a single
+    /// byte, read once per span — no device stop for a knob).
+    pan: [MAX_SIDS]std.atomic.Value(i8) = @splat(std.atomic.Value(i8).init(0)),
     tmp: [4096]i16 = undefined,
     /// Per-CHIP, per-voice envelope counters, published after each render
     /// for the UI's VU bars (audio thread writes, UI reads). Was SID 0
@@ -117,9 +119,64 @@ pub const SidEngine = struct {
     /// as silent no matter how loud they played.
     env_pub: [MAX_SIDS][3]std.atomic.Value(u8) =
         @splat(@splat(std.atomic.Value(u8).init(0))),
+    /// THE ROOM (M17): per-chip faders, read by generation like the
+    /// player's channel setup. null = no mixer wired = the pre-mixer
+    /// render loop, byte for byte. Wired before the device runs.
+    room: ?*const dsp.Room = null,
+    room_gen: ?*const std.atomic.Value(u32) = null,
+    room_seen: u32 = std.math.maxInt(u32),
+    chip_on: [MAX_SIDS]bool = @splat(false),
+    chip_tgt: [MAX_SIDS]f32 = @splat(1.0),
+    chip_ramp: [MAX_SIDS]dsp.GainRamp = @splat(.{}),
+    /// Per-chip strip meter: peak |sample| of the chip's last span,
+    /// post-fader pre-pan (the strip you hear, mono — the chip is a
+    /// mono source in the room), f32 bits. Pure reads; UI decays.
+    chip_peak_pub: [MAX_SIDS]std.atomic.Value(u32) =
+        @splat(std.atomic.Value(u32).init(0)),
+    /// THE GATE MASK (M17): bit chip*3+voice suppresses that voice at
+    /// the register funnel — the UI composes it (saved chan_pan bit 7
+    /// of channels 52..63 + strip glances + solo) and stores; write()
+    /// forces the GATE bit to 0 on masked control writes while
+    /// everything else flows, so the oscillator keeps running and a
+    /// ring-mod/sync NEIGHBOUR keeps its source (SID-Wizard's own
+    /// principle — the mute cannot change the other voices' sound).
+    /// Every drive source funnels through write(): SD columns, SWM
+    /// co-play, hybrid, the lanes — one mask covers all of them.
+    gate_mask: std.atomic.Value(u16) = std.atomic.Value(u16).init(0),
+    /// audio-side copy, updated at render start (span boundary =
+    /// sample-accurate); a mask RISE forces the shadowed control byte
+    /// through with GATE cleared so a sustained note closes instead of
+    /// ringing forever — a fall does nothing, the next gate-on passes
+    gate_applied: u16 = 0,
+    /// last control byte written per chip:voice (waveform/sync/ring
+    /// bits ride along on the forced gate-off)
+    ctrl_shadow: [MAX_SIDS][3]u8 = @splat(@splat(0)),
 
     pub fn init(sample_rate: u32) SidEngine {
         return .{ .sample_rate = sample_rate };
+    }
+
+    /// UI thread, BEFORE the device runs: hand the engine the room.
+    pub fn wireRoom(
+        self: *SidEngine,
+        room: *const dsp.Room,
+        gen: *const std.atomic.Value(u32),
+    ) void {
+        self.room = room;
+        self.room_gen = gen;
+        self.room_seen = std.math.maxInt(u32);
+    }
+
+    /// The room changed: copy the chip fader stages (loadRoom's twin).
+    fn loadRoom(self: *SidEngine) void {
+        const r = self.room orelse return;
+        for (0..MAX_SIDS) |ci| {
+            const was_on = self.chip_on[ci];
+            self.chip_on[ci] = r.chips[ci].fader.on;
+            self.chip_tgt[ci] = dsp.dbToLin(r.chips[ci].fader.db);
+            if (!was_on and self.chip_on[ci])
+                self.chip_ramp[ci].snap(self.chip_tgt[ci]);
+        }
     }
 
     pub fn deinit(self: *SidEngine) void {
@@ -173,7 +230,17 @@ pub const SidEngine = struct {
     }
 
     pub fn write(self: *SidEngine, sid_idx: usize, addr: u8, value: u8) void {
-        if (self.sids[sid_idx]) |*s| s.write(addr, value);
+        var v = value;
+        // the ONE register funnel: control registers (4, 11, 18) are
+        // shadowed, and a masked voice's GATE bit is forced to 0 —
+        // FREQ/PW/waveform all flow, the oscillator keeps running
+        if (addr < 21 and addr % 7 == 4 and sid_idx < MAX_SIDS) {
+            const voice: usize = addr / 7;
+            self.ctrl_shadow[sid_idx][voice] = value;
+            const bit = @as(u16, 1) << @intCast(sid_idx * 3 + voice);
+            if (self.gate_applied & bit != 0) v &= 0xFE;
+        }
+        if (self.sids[sid_idx]) |*s| s.write(addr, v);
     }
 
     /// Swap every live SID's model (the cockpit's 6581/8580 switch).
@@ -197,7 +264,35 @@ pub const SidEngine = struct {
             for (&self.env_pub) |*chip| {
                 for (chip) |*e| e.store(0, .monotonic);
             }
+            for (&self.chip_peak_pub) |*p| p.store(0, .monotonic);
             return;
+        }
+        // the room's chip faders travel by generation (M17)
+        if (self.room_gen) |rg| {
+            const rgen = rg.load(.acquire);
+            if (rgen != self.room_seen) {
+                self.room_seen = rgen;
+                self.loadRoom();
+            }
+        }
+        // the gate mask lands at the span boundary = sample-accurate.
+        // RISEN voices get their shadowed control byte forced through
+        // with GATE cleared (a sustained note closes); falls do
+        // nothing — the next real gate-on passes on its own.
+        const gm = self.gate_mask.load(.acquire);
+        if (gm != self.gate_applied) {
+            const risen = gm & ~self.gate_applied;
+            self.gate_applied = gm;
+            var vi: u4 = 0;
+            while (vi < 12) : (vi += 1) {
+                if (risen & (@as(u16, 1) << vi) == 0) continue;
+                const ci: usize = vi / 3;
+                const voice: usize = vi % 3;
+                if (self.sids[ci]) |*s| s.write(
+                    @intCast(voice * 7 + 4),
+                    self.ctrl_shadow[ci][voice] & 0xFE,
+                );
+            }
         }
         const total = out.len / 2;
         var frame: usize = 0;
@@ -237,11 +332,46 @@ pub const SidEngine = struct {
             if (slot.*) |*s| {
                 s.render(self.tmp[0..n]);
                 const g = self.panGains(ci);
-                for (self.tmp[0..n], 0..) |smp, i| {
-                    const v = @as(f32, @floatFromInt(smp)) * scale;
-                    out[i * 2] += v * g[0];
-                    out[i * 2 + 1] += v * g[1];
+                var peak: f32 = 0;
+                if (!self.chip_on[ci]) {
+                    // the pre-mixer loop, byte for byte (bypass = the
+                    // old path; the peak scan is a pure read — M17)
+                    for (self.tmp[0..n], 0..) |smp, i| {
+                        const v = @as(f32, @floatFromInt(smp)) * scale;
+                        out[i * 2] += v * g[0];
+                        out[i * 2 + 1] += v * g[1];
+                        peak = @max(peak, @abs(v));
+                    }
+                } else {
+                    // the chip's fader rides the MONO signal pre-pan
+                    // (the chip is a mono source placed in the room),
+                    // ramped per frame like a voice gain
+                    const tgt = self.chip_tgt[ci];
+                    const ramp_frames: f32 =
+                        @floatFromInt(@max(self.sample_rate / 1000, 1));
+                    const d = (tgt - self.chip_ramp[ci].cur) / ramp_frames;
+                    var fg = self.chip_ramp[ci].cur;
+                    for (self.tmp[0..n], 0..) |smp, i| {
+                        if (fg != tgt) {
+                            fg += d;
+                            if ((d > 0 and fg > tgt) or
+                                (d < 0 and fg < tgt)) fg = tgt;
+                        }
+                        const v = @as(f32, @floatFromInt(smp)) * scale * fg;
+                        out[i * 2] += v * g[0];
+                        out[i * 2 + 1] += v * g[1];
+                        peak = @max(peak, @abs(v));
+                    }
+                    self.chip_ramp[ci].cur = fg;
                 }
+                // max-accumulate; the UI swap(0)s per frame, so the
+                // meter is the exact peak since its last read
+                const prev: f32 =
+                    @bitCast(self.chip_peak_pub[ci].load(.monotonic));
+                self.chip_peak_pub[ci].store(
+                    @bitCast(@max(peak, prev)),
+                    .monotonic,
+                );
             }
         }
     }
@@ -258,7 +388,7 @@ pub const SidEngine = struct {
     /// byte-identical A/B against the pre-rig renderer. A centred chip
     /// has to be the old mixer to the last bit, not to within a ULP.
     fn panGains(self: *const SidEngine, idx: usize) [2]f32 {
-        const p8 = self.pan[idx];
+        const p8 = self.pan[idx].load(.monotonic);
         if (p8 == 0) return .{ 1.0, 1.0 };
         const p = @as(f32, @floatFromInt(p8)) / 100.0; // -1..1
         const theta = (p + 1.0) * (std.math.pi / 4.0); // 0..pi/2

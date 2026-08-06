@@ -64,12 +64,23 @@ pub const Action = enum {
     undo, // step back in THIS target's history (session 23)
     redo, // ... and forward again
     undo_list, // the history popup for the target under the cursor
+    /// MUTE the cursor's channel (M17): the SAVED fact — chan_pan bit 7,
+    /// all 64 channels, so an SD channel is that chip:voice. IT's own
+    /// Alt+F9; ^M is the kitty-only twin (legacy Ctrl+M IS Enter).
+    chan_mute,
+    /// SOLO the cursor's channel: a GLANCE — a performance mask over
+    /// the mutes, never saved, never dirties. IT's own Alt+F10.
+    chan_solo,
 };
 
 /// Non-character keys the layout can bind (mirrors the movy KeyTypes
 /// main.zig translates; extend both places together).
 pub const SpecialKey = enum {
     f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12,
+    // the Alt row (M17: movy carries alt on F-keys since s29) — kitty
+    // and xterm both speak CSI num;mods~, so these are not kitty-only
+    alt_f1, alt_f2, alt_f3, alt_f4, alt_f5, alt_f6,
+    alt_f7, alt_f8, alt_f9, alt_f10, alt_f11, alt_f12,
     tab, shift_tab, enter,
     ctrl_up, ctrl_down, ctrl_left, ctrl_right,
 };
@@ -220,6 +231,12 @@ fn parseKey(tok: []const u8) Error!InKey {
         .{ "f7", .f7 },       .{ "f8", .f8 },
         .{ "f9", .f9 },       .{ "f10", .f10 },
         .{ "f11", .f11 },     .{ "f12", .f12 },
+        .{ "alt+f1", .alt_f1 },   .{ "alt+f2", .alt_f2 },
+        .{ "alt+f3", .alt_f3 },   .{ "alt+f4", .alt_f4 },
+        .{ "alt+f5", .alt_f5 },   .{ "alt+f6", .alt_f6 },
+        .{ "alt+f7", .alt_f7 },   .{ "alt+f8", .alt_f8 },
+        .{ "alt+f9", .alt_f9 },   .{ "alt+f10", .alt_f10 },
+        .{ "alt+f11", .alt_f11 }, .{ "alt+f12", .alt_f12 },
         .{ "tab", .tab },     .{ "shift+tab", .shift_tab },
         .{ "enter", .enter }, .{ "ctrl+up", .ctrl_up },
         .{ "ctrl+down", .ctrl_down }, .{ "ctrl+left", .ctrl_left },
@@ -230,17 +247,21 @@ fn parseKey(tok: []const u8) Error!InKey {
     }
     if (std.mem.eql(u8, lower, "space")) return .{ .char = ' ' };
     // "ctrl+x" for one PRINTABLE character (the arrow forms matched
-    // above). ^c/^h/^i/^j/^m arrive as their legacy keys, so they cannot
-    // bind here. Punctuation only reaches us from a kitty-protocol
-    // terminal — legacy input has no encoding for most of it — which is
-    // the same deal Shift+SPACE already has.
+    // above). ^c/^h/^i/^j arrive as their legacy keys, so they cannot
+    // bind here. ^m CAN bind since M17 (the mute key, IT's own) but is
+    // kitty-only by physics: legacy Ctrl+M IS the Enter byte 0x0D, so
+    // on a legacy terminal the binding simply never fires and Enter
+    // stays Enter — which is why the default pairs it with alt+f9.
+    // Punctuation only reaches us from a kitty-protocol terminal —
+    // legacy input has no encoding for most of it — which is the same
+    // deal Shift+SPACE already has.
     if (lower.len == 6 and std.mem.startsWith(u8, lower, "ctrl+")) {
         // the token was lowercased, so take the ORIGINAL byte: ctrl++
         // and ctrl+_ must stay distinct from ctrl+= and ctrl+-
         const ch = tok[5];
         if (ch >= 0x20 and ch < 0x7f and
-            ch != 'c' and ch != 'h' and ch != 'i' and ch != 'j' and ch != 'm' and
-            ch != 'C' and ch != 'H' and ch != 'I' and ch != 'J' and ch != 'M')
+            ch != 'c' and ch != 'h' and ch != 'i' and ch != 'j' and
+            ch != 'C' and ch != 'H' and ch != 'I' and ch != 'J')
         {
             return .{ .ctrl = std.ascii.toLower(ch) };
         }
@@ -326,6 +347,10 @@ const DEFAULT_BINDINGS = [_]struct { Action, []const u8 }{
     .{ .undo, "ctrl+z" },
     .{ .redo, "ctrl+y" },
     .{ .undo_list, "ctrl+u" },
+    // MUTE/SOLO (M17): IT's own Alt+F9/F10. ^M is the kitty-only twin
+    // (legacy Ctrl+M IS Enter — the binding never fires there).
+    .{ .chan_mute, "ctrl+m,alt+f9" },
+    .{ .chan_solo, "alt+f10" },
 };
 
 pub fn default() Keymap {
@@ -378,6 +403,8 @@ pub fn describe(a: Action) []const u8 {
         .undo => "undo (this target)",
         .redo => "redo (this target)",
         .undo_list => "undo history popup",
+        .chan_mute => "MUTE channel (saved)",
+        .chan_solo => "SOLO channel (glance)",
     };
 }
 
@@ -424,6 +451,8 @@ const Raw = struct {
     undo: ?[]const u8 = null,
     redo: ?[]const u8 = null,
     undo_list: ?[]const u8 = null,
+    chan_mute: ?[]const u8 = null,
+    chan_solo: ?[]const u8 = null,
 };
 
 pub const LoadError = error{ KeymapParse, BadKeyToken, OutOfMemory };

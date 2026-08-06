@@ -59,6 +59,12 @@ pub const Scope = union(enum) {
     /// border would edit a list you cannot see.
     swm_seq: struct { sub: u8, trk: u8 },
     project, // the cockpit
+    /// THE MIXER (M17) — one scope for the whole console, exactly as
+    /// `.channels` is one scope for the whole table: the room is one
+    /// target. Room knobs (faders, EQs) and the per-SID-voice mutes
+    /// (a `.zon` fact — the `.it`'s bit 7 on SID-bound channels is
+    /// the pan-disable interchange convention, NOT a user mute).
+    mixer,
 };
 
 /// Which unit inside the scope the record names. The scope says WHICH
@@ -107,6 +113,17 @@ pub const Addr = union(enum) {
     /// 81 bytes it is small). `describe` diffs the two blobs back into
     /// one readable line.
     ii_env: u8,
+    // ---- the mixer (M17) --------------------------------------------
+    /// One SID voice's mute (chip*3+voice, 0..11) — a `.zon` room
+    /// fact; the value is a `.byte` 0/1.
+    sid_mute: u8,
+    /// One room fader (0 = IT-SUM, 1..4 = chip, 5 = MASTER); the
+    /// value is a `.fader` — on/off and dB travel as ONE record, so
+    /// arming-by-nudge undoes as one gesture.
+    mix_fader: u8,
+    /// One chip's pan pot (the rig's fact, edited on the console);
+    /// the value is a `.word` carrying the i8 as a bitcast i32.
+    mix_chip_pan: u8,
 };
 
 /// The unit's whole value. Anything bigger than a scalar rides a blob
@@ -118,6 +135,8 @@ pub const Value = union(enum) {
     byte: u8,
     word: u32,
     blob: []const u8,
+    /// a room fader's whole state (M17) — on/off + dB as one value
+    fader: struct { on: bool, db: f32 },
 };
 
 pub const Record = struct {
@@ -511,6 +530,7 @@ pub fn scopeName(scope: Scope, buf: []u8) []const u8 {
                 sq.trk / swmod.VOICES + 1, sq.trk % swmod.VOICES + 1, sq.sub + 1,
             }) catch "SWM SEQ"),
         .project => "PROJECT",
+        .mixer => "MIXER",
     };
 }
 
@@ -575,6 +595,16 @@ pub fn addrText(addr: Addr, buf: []u8) []const u8 {
         // the FIELD name is the editor's vocabulary, not this module's —
         // hud.undoWhere finishes the label (same split as .smp_field)
         .chan_field => |c| std.fmt.bufPrint(buf, "CH{d:0>2}", .{c.chan + 1}) catch "channel",
+        // chip:voice, the SD columns' own face
+        .sid_mute => |v| std.fmt.bufPrint(buf, "{d}:{d} MUTE", .{
+            v / 3 + 1, v % 3 + 1,
+        }) catch "SID MUTE",
+        .mix_fader => |w| switch (w) {
+            0 => "IT FADER",
+            5 => "MASTER FADER",
+            else => std.fmt.bufPrint(buf, "SID{d} FADER", .{w}) catch "FADER",
+        },
+        .mix_chip_pan => |c| std.fmt.bufPrint(buf, "SID{d} PAN", .{c + 1}) catch "PAN",
     };
 }
 
@@ -617,6 +647,23 @@ pub fn describe(rec: Record, sd: bool, buf: []u8) []const u8 {
         },
         .chan_field => std.fmt.bufPrint(buf, "{s}  {d} > {d}", .{
             where, wordOf(rec.before), wordOf(rec.after),
+        }) catch where,
+        .sid_mute => std.fmt.bufPrint(buf, "{s}  {s} > {s}", .{
+            where,
+            if (wordOf(rec.before) != 0) "ON" else "off",
+            if (wordOf(rec.after) != 0) "ON" else "off",
+        }) catch where,
+        .mix_fader => blk: {
+            var fa: [8]u8 = undefined;
+            var fb: [8]u8 = undefined;
+            break :blk std.fmt.bufPrint(buf, "{s}  {s} > {s}", .{
+                where, faderText(rec.before, &fa), faderText(rec.after, &fb),
+            }) catch where;
+        },
+        .mix_chip_pan => std.fmt.bufPrint(buf, "{s}  {d} > {d}", .{
+            where,
+            @as(i32, @bitCast(wordOf(rec.before))),
+            @as(i32, @bitCast(wordOf(rec.after))),
         }) catch where,
         .smp_field => std.fmt.bufPrint(buf, "{s}  {d} > {d}", .{
             where, wordOf(rec.before), wordOf(rec.after),
@@ -797,6 +844,16 @@ fn valText(v: Value) []const u8 {
 }
 /// The scalar in a record, for callers composing their own line (the
 /// popup names sample fields with the editor's own labels).
+fn faderText(v: Value, buf: *[8]u8) []const u8 {
+    return switch (v) {
+        .fader => |f| if (!f.on) "BYP" else (if (f.db >= 0)
+            std.fmt.bufPrint(buf, "+{d:.1}", .{f.db}) catch "?"
+        else
+            std.fmt.bufPrint(buf, "{d:.1}", .{f.db}) catch "?"),
+        else => "?",
+    };
+}
+
 pub fn wordOf(v: Value) u32 {
     return switch (v) {
         .word => |w| w,
