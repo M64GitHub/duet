@@ -100,6 +100,11 @@ pub fn build(b: *std.Build) void {
             .target = target,
             .optimize = optimize,
         });
+        // The reducers are movy-free on purpose, but TextCanvas is not —
+        // it borrows movy's Rgb — so any test that draws needs the
+        // module in scope. Zig analyses imports lazily, so the roots
+        // that never touch a canvas pay nothing for this.
+        test_mod.addImport("movy", mod_movy);
         const unit_tests = b.addTest(.{ .root_module = test_mod });
         const run_tests = b.addRunArtifact(unit_tests);
         run_tests.setCwd(b.path("."));

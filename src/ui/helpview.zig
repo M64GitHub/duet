@@ -29,6 +29,64 @@ pub fn pageIndexFor(p: hud.Page) u8 {
     };
 }
 
+/// A CLIPPED, MEASURING WINDOW onto the popup's body — and the reason a
+/// help page can no longer run off the bottom edge.
+///
+/// The old rule was "a page has an 18-row budget and nothing enforces
+/// it" (GOTCHAS): a column that overran drew straight through the
+/// border onto the screen behind. Pages now write through this, with
+/// exactly the arithmetic they always had — rows numbered from 0 — and
+/// it does two things they never have to know about: it SKIPS anything
+/// outside the visible band, and it records how far the page actually
+/// reached, so `draw` can size the scrollbar and clamp the scroll.
+///
+/// One page function therefore serves both passes: a probe (`bot ==
+/// top`, so nothing is drawn) measures, then the real one draws.
+const Pane = struct {
+    c: *TextCanvas,
+    top: usize = 0, // first drawable canvas row (inclusive)
+    bot: usize = 0, // one past the last (exclusive)
+    dy: isize = 0, // logical row -> canvas row (this is the scroll)
+    reach: usize = 0, // how many logical rows the page used
+
+    /// The canvas row for a logical one, or null when it is off-window.
+    fn at(self: *Pane, y: usize) ?usize {
+        if (y + 1 > self.reach) self.reach = y + 1;
+        const cy = @as(isize, @intCast(y)) + self.dy;
+        if (cy < @as(isize, @intCast(self.top)) or cy >= @as(isize, @intCast(self.bot)))
+            return null;
+        return @intCast(cy);
+    }
+
+    fn str(self: *Pane, x: usize, y: usize, s: []const u8, fg: theme.Rgb, bg: theme.Rgb) void {
+        if (self.at(y)) |cy| self.c.putStr(x, cy, s, fg, bg);
+    }
+
+    fn put(self: *Pane, x: usize, y: usize, ch: u21, fg: theme.Rgb, bg: theme.Rgb) void {
+        if (self.at(y)) |cy| self.c.put(x, cy, ch, fg, bg);
+    }
+
+    fn fill(self: *Pane, x: usize, y: usize, n: usize, ch: u21, fg: theme.Rgb, bg: theme.Rgb) void {
+        if (self.at(y)) |cy| self.c.putRepeat(x, cy, n, ch, fg, bg);
+    }
+};
+
+/// How far a page can be scrolled — 0 means it fits and UP/DOWN do
+/// nothing. main.zig asks so the keys and the drawing agree (the
+/// partial-context bug from earlier this session: never compute the
+/// same thing twice).
+pub fn maxScroll(c: *const TextCanvas, st: *const hud.State, km: *const kb.Keymap) usize {
+    const bh: usize = @min(c.h -| 2, 22);
+    if (bh < 12) return 0;
+    var probe = Pane{ .c = @constCast(c) };
+    drawBody(&probe, st, km, @min(st.help_page, N_PAGES - 1), @min(c.w -| 4, 70), 0);
+    return probe.reach -| bodyHeight(bh);
+}
+
+fn bodyHeight(bh: usize) usize {
+    return bh -| 4; // top edge, the page strip, a gap, the bottom edge
+}
+
 pub fn draw(c: *TextCanvas, st: *const hud.State, km: *const kb.Keymap) void {
     const bw: usize = @min(c.w -| 4, 70);
     const bh: usize = @min(c.h -| 2, 22);
@@ -64,36 +122,68 @@ pub fn draw(c: *TextCanvas, st: *const hud.State, km: *const kb.Keymap) void {
     }
     c.put(x + 1, sy, 0x25B6, theme.accent, theme.bg); // ▶
 
-    // ---- page content
+    // ---- page content, in two passes: measure, clamp, then draw
+    const body_top = y0 + 3;
+    const body_h = bodyHeight(bh);
+    var probe = Pane{ .c = c };
+    drawBody(&probe, st, km, page, bw, x0);
+    const content = probe.reach;
+    const max_scroll = content -| body_h;
+    const scroll = @min(st.help_scroll, max_scroll);
+
+    var pane = Pane{
+        .c = c,
+        .top = body_top,
+        .bot = body_top + body_h,
+        .dy = @as(isize, @intCast(body_top)) - @as(isize, @intCast(scroll)),
+    };
+    drawBody(&pane, st, km, page, bw, x0);
+
+    // the page is taller than the window: say so, and say which way
+    if (max_scroll > 0) {
+        widgets.scrollbar(c, x0 + bw - 2, body_top, body_h, content, body_h, scroll);
+        c.putStr(x0 + 3, y0 + bh - 1, " LT/RT page  UP/DN scroll ", theme.text_dim, theme.header_bg);
+    } else {
+        c.putStr(x0 + 3, y0 + bh - 1, " LT/RT page ", theme.text_dim, theme.header_bg);
+    }
+}
+
+/// The page bodies, numbered from row 0 — the Pane owns where row 0
+/// lands on the canvas and whether it lands at all.
+fn drawBody(
+    p: *Pane,
+    st: *const hud.State,
+    km: *const kb.Keymap,
+    page: u8,
+    bw: usize,
+    x0: usize,
+) void {
     const lx = x0 + 3;
     const rx = x0 + 38;
     const lw = 33;
     const rw = bw -| 41;
-    const top = y0 + 3;
     switch (page) {
-        0 => drawGlobal(c, st, km, lx, rx, lw, rw, top),
-        1 => drawProject(c, km, lx, lw, top),
-        2 => drawSong(c, lx, rx, top),
-        3 => drawPattern(c, km, lx, lw, rx, top),
-        4 => drawInstruments(c, km, lx, lw, rx, top),
-        5 => drawVolfx(c, lx, top),
-        else => drawViz(c, lx, top),
+        0 => drawGlobal(p, st, km, lx, rx, lw, rw, 0),
+        1 => drawProject(p, km, lx, lw, 0),
+        2 => drawSong(p, lx, rx, 0),
+        3 => drawPattern(p, km, lx, lw, rx, 0),
+        4 => drawInstruments(p, km, lx, lw, rx, 0),
+        5 => drawVolfx(p, lx, 0),
+        else => drawViz(p, lx, 0),
     }
-
-    c.putStr(x0 + 3, y0 + bh - 1, " LT/RT page ", theme.text_dim, theme.header_bg);
 }
 
-fn sec(c: *TextCanvas, x: usize, y: usize, t: []const u8) void {
-    c.putStr(x, y, t, theme.chan_hdr, theme.bg);
+fn sec(p: *Pane, x: usize, y: usize, t: []const u8) void {
+    p.str(x, y, t, theme.chan_hdr, theme.bg);
 }
 
-fn fixed(c: *TextCanvas, x: usize, y: usize, keys: []const u8, what: []const u8) void {
-    c.putStr(x, y, keys, theme.accent_hot, theme.bg);
-    c.putStr(x + 9, y, what, theme.text, theme.bg);
+fn fixed(p: *Pane, x: usize, y: usize, keys: []const u8, what: []const u8) void {
+    p.str(x, y, keys, theme.accent_hot, theme.bg);
+    p.str(x + 9, y, what, theme.text, theme.bg);
 }
 
 fn drawGlobal(
-    c: *TextCanvas,
+    p: *Pane,
     st: *const hud.State,
     km: *const kb.Keymap,
     lx: usize,
@@ -103,76 +193,76 @@ fn drawGlobal(
     top: usize,
 ) void {
     var y = top;
-    sec(c, lx, y, "TRANSPORT");
+    sec(p, lx, y, "TRANSPORT");
     y += 1;
     for ([_]kb.Action{
         .play_start, .play_resume, .play_pattern, .stop, .rewind, .jam_all_off,
     }) |a| {
-        kv(c, lx, y, lw, km, a);
+        kv(p, lx, y, lw, km, a);
         y += 1;
     }
     y += 1;
-    sec(c, lx, y, "FILES");
+    sec(p, lx, y, "FILES");
     y += 1;
     for ([_]kb.Action{ .open_file, .open_instrument, .project_save, .project_new }) |a| {
-        kv(c, lx, y, lw, km, a);
+        kv(p, lx, y, lw, km, a);
         y += 1;
     }
     y += 1;
-    kv(c, lx, y, lw, km, .reload_keys);
+    kv(p, lx, y, lw, km, .reload_keys);
     y += 1;
-    kv(c, lx, y, lw, km, .quit);
-    c.putStr(lx + 9, y + 1, "(and ESC: press twice)", theme.text_dim, theme.bg);
+    kv(p, lx, y, lw, km, .quit);
+    p.str(lx + 9, y + 1, "(and ESC: press twice)", theme.text_dim, theme.bg);
 
     // right column: the SCREEN LIST, drawn as the column it is — you
     // are looking at the same shape your fingers walk (session 20)
     y = top;
-    sec(c, rx, y, "SCREENS");
+    sec(p, rx, y, "SCREENS");
     y += 1;
-    kv(c, rx, y, rw, km, .screen_next);
+    kv(p, rx, y, rw, km, .screen_next);
     y += 1;
-    kv(c, rx, y, rw, km, .screen_prev);
+    kv(p, rx, y, rw, km, .screen_prev);
     y += 1;
-    fixed(c, rx, y, "^UP/DN", "up and down this list");
+    fixed(p, rx, y, "^UP/DN", "up and down this list");
     y += 2;
-    drawScreenList(c, st, rx + 2, y);
+    drawScreenList(p, st, rx + 2, y);
     y += hud.SCREEN_ROWS.len + 1;
     // UNDO is on the GLOBAL page because it works everywhere — and the
     // header is the whole model: it acts on the target the cursor is
     // on, and never on anything you cannot see (session 23). The old
     // "SPACE = EDIT/JAM" note left with it: the PATTERN page documents
     // that key already, and this column had no room for both.
-    sec(c, rx, y, "UNDO (the thing you are on)");
+    sec(p, rx, y, "UNDO (the thing you are on)");
     y += 1;
     for ([_]kb.Action{ .undo, .redo, .undo_list }) |a| {
-        kv(c, rx, y, rw, km, a);
+        kv(p, rx, y, rw, km, a);
         y += 1;
     }
     y += 1;
-    sec(c, rx, y, "IN THE FILE DIALOG");
+    sec(p, rx, y, "IN THE FILE DIALOG");
     // putStr is byte-wise ASCII (GOTCHAS): the separator dot is a
     // CODEPOINT put, never a character in the string
-    c.putStr(rx, y + 1, "SPACE play", theme.text_dim, theme.bg);
-    c.put(rx + 11, y + 1, 0xB7, theme.dots, theme.bg); // ·
-    c.putStr(rx + 13, y + 1, "S-UP/DN oct", theme.text_dim, theme.bg);
+    p.str(rx, y + 1, "SPACE play", theme.text_dim, theme.bg);
+    p.put(rx + 11, y + 1, 0xB7, theme.dots, theme.bg); // ·
+    p.str(rx + 13, y + 1, "S-UP/DN oct", theme.text_dim, theme.bg);
 }
 
 /// The screen list, one rung per line, the screen you are on inverted.
 /// The work rung prints BOTH its halves with a bar between them, which
 /// is the whole navigation model in one glyph: everything is a step up
 /// or down, except those two, which are a TAB apart.
-fn drawScreenList(c: *TextCanvas, st: *const hud.State, x: usize, y0: usize) void {
+fn drawScreenList(p: *Pane, st: *const hud.State, x: usize, y0: usize) void {
     for (hud.SCREEN_ROWS, 0..) |rung, ry| {
         var cx = x;
         const pair = rung[0] != rung[1];
-        for (rung[0 .. if (pair) @as(usize, 2) else 1], 0..) |p, half| {
+        for (rung[0 .. if (pair) @as(usize, 2) else 1], 0..) |pg, half| {
             if (half > 0) {
-                c.put(cx, y0 + ry, 0x2502, theme.sep, theme.bg); // │
+                p.put(cx, y0 + ry, 0x2502, theme.sep, theme.bg); // │
                 cx += 2;
             }
-            const name = hud.pageTitle(p);
-            const cur = p == st.page();
-            c.putStr(
+            const name = hud.pageTitle(pg);
+            const cur = pg == st.page();
+            p.str(
                 cx,
                 y0 + ry,
                 name,
@@ -184,117 +274,122 @@ fn drawScreenList(c: *TextCanvas, st: *const hud.State, x: usize, y0: usize) voi
     }
 }
 
-fn drawPattern(c: *TextCanvas, km: *const kb.Keymap, lx: usize, lw: usize, rx: usize, top: usize) void {
+fn drawPattern(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, rx: usize, top: usize) void {
     var y = top;
-    sec(c, lx, y, "PATTERN");
+    sec(p, lx, y, "PATTERN");
     y += 1;
     // the left column is 26 characters wide before the right one starts
-    fixed(c, lx, y, "ARROWS", "field to field, PGUP/HOME");
+    fixed(p, lx, y, "ARROWS", "field to field, PGUP/HOME");
     y += 1;
-    fixed(c, lx, y, "^LT/RT", "hop N channels: H-HOP");
+    fixed(p, lx, y, "^LT/RT", "hop N channels: H-HOP");
     y += 2;
     for ([_]kb.Action{ .pattern_next, .pattern_prev, .pattern_length }) |a| {
-        kv(c, lx, y, lw, km, a);
+        kv(p, lx, y, lw, km, a);
         y += 1;
     }
+    p.str(lx, y, "'+' past the LAST pattern", theme.text_dim, theme.bg);
     y += 1;
-    sec(c, lx, y, "VIEW");
+    p.str(lx, y, "MAKES another (press twice)", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(lx, y, "and it joins the song too.", theme.text_dim, theme.bg);
+    y += 2;
+    sec(p, lx, y, "VIEW");
     y += 1;
     for ([_]kb.Action{ .grid_cycle, .split_toggle, .col_view, .follow_toggle, .pulse_toggle }) |a| {
-        kv(c, lx, y, lw, km, a);
+        kv(p, lx, y, lw, km, a);
         y += 1;
     }
     y += 1;
-    sec(c, lx, y, "JAM INSTRUMENT");
+    sec(p, lx, y, "JAM INSTRUMENT");
     y += 1;
     for ([_]kb.Action{ .ins_prev, .ins_next }) |a| {
-        kv(c, lx, y, lw, km, a);
+        kv(p, lx, y, lw, km, a);
         y += 1;
     }
 
     // right column: the editor itself
     y = top;
-    sec(c, rx, y, "EDIT (the keyboard types)");
+    sec(p, rx, y, "EDIT (the keyboard types)");
     y += 1;
-    kv(c, rx, y, 30, km, .jam_toggle);
+    kv(p, rx, y, 30, km, .jam_toggle);
     y += 1;
-    fixed(c, rx, y, "PIANO", "z/q rows enter notes");
+    fixed(p, rx, y, "PIANO", "z/q rows enter notes");
     y += 1;
-    fixed(c, rx, y, "` 1 .", "note off/cut/clear");
+    fixed(p, rx, y, "` 1 .", "note off/cut/clear");
     y += 1;
-    fixed(c, rx, y, "digits", "type into the field");
+    fixed(p, rx, y, "digits", "type into the field");
     y += 1;
-    fixed(c, rx, y, "LETTERS", "IT fx; hex on SID");
+    fixed(p, rx, y, "LETTERS", "IT fx; hex on SID");
     y += 1;
-    c.putStr(rx, y, "in JAM: arrows step channels", theme.text_dim, theme.bg);
+    p.str(rx, y, "in JAM: arrows step channels", theme.text_dim, theme.bg);
     y += 2;
-    sec(c, rx, y, "TRANSPOSE (SHIFT+..)");
+    sec(p, rx, y, "TRANSPOSE (SHIFT+..)");
     y += 1;
-    fixed(c, rx, y, "LT/RT", "semitone -/+");
+    fixed(p, rx, y, "LT/RT", "semitone -/+");
     y += 1;
-    fixed(c, rx, y, "UP/DN", "octave +/-");
+    fixed(p, rx, y, "UP/DN", "octave +/-");
     y += 1;
-    c.putStr(rx, y + 1, "empty note: last note lands", theme.text_dim, theme.bg);
+    p.str(rx, y + 1, "empty note: last note lands", theme.text_dim, theme.bg);
 }
 
-fn drawSong(c: *TextCanvas, lx: usize, rx: usize, top: usize) void {
+fn drawSong(p: *Pane, lx: usize, rx: usize, top: usize) void {
     var y = top;
-    sec(c, lx, y, "ORDER LIST");
+    sec(p, lx, y, "ORDER LIST");
     y += 1;
-    fixed(c, lx, y, "UP/DN", "walk the list");
+    fixed(p, lx, y, "UP/DN", "walk the list");
     y += 1;
-    fixed(c, lx, y, "LT/RT", "cross to the CHANNELS");
+    fixed(p, lx, y, "LT/RT", "cross to the CHANNELS");
     y += 1;
-    fixed(c, lx, y, "0-9", "type the pattern number");
+    fixed(p, lx, y, "0-9", "type the pattern number");
     y += 1;
-    fixed(c, lx, y, "+  -", "the +++ / --- marks");
+    fixed(p, lx, y, "+  -", "the +++ / --- marks");
     y += 1;
-    fixed(c, lx, y, "SH+ARR", "count it up/down (1 / 10)");
+    fixed(p, lx, y, "SH+ARR", "count it up/down (1 / 10)");
     y += 1;
-    fixed(c, lx, y, "n", "another of THIS pattern");
+    fixed(p, lx, y, "n", "another of THIS pattern");
     y += 1;
-    fixed(c, lx, y, "N", "a NEW section: the unused");
+    fixed(p, lx, y, "N", "a NEW section: the unused");
     y += 1;
-    fixed(c, lx, y, "", "pattern, or a fresh one");
+    fixed(p, lx, y, "", "pattern, or a fresh one");
     y += 1;
-    fixed(c, lx, y, "DEL", "drop this position");
+    fixed(p, lx, y, "DEL", "drop this position");
     y += 1;
-    fixed(c, lx, y, "ENTER", "edit that order's pattern");
+    fixed(p, lx, y, "ENTER", "edit that order's pattern");
     y += 1;
-    fixed(c, lx, y, "F7", "play the song FROM HERE");
+    fixed(p, lx, y, "F7", "play the song FROM HERE");
     y += 2;
-    c.putStr(lx, y, "the strip is what PLAYS in each", theme.text_dim, theme.bg);
+    p.str(lx, y, "the strip is what PLAYS in each", theme.text_dim, theme.bg);
     y += 1;
-    c.putStr(lx, y, "pattern: PCM ice, SID amber.", theme.text_dim, theme.bg);
+    p.str(lx, y, "pattern: PCM ice, SID amber.", theme.text_dim, theme.bg);
     y += 1;
-    c.putStr(lx, y, "a dim PAT number is a repeat.", theme.text_dim, theme.bg);
+    p.str(lx, y, "a dim PAT number is a repeat.", theme.text_dim, theme.bg);
 
     y = top;
-    sec(c, rx, y, "CHANNELS");
+    sec(p, rx, y, "CHANNELS");
     y += 1;
-    fixed(c, rx, y, "0-9", "VOL or PAN, 0-64");
+    fixed(p, rx, y, "0-9", "VOL or PAN, 0-64");
     y += 1;
-    fixed(c, rx, y, "L M R", "hard left/centre/right");
+    fixed(p, rx, y, "L M R", "hard left/centre/right");
     y += 1;
-    fixed(c, rx, y, "S", "surround");
+    fixed(p, rx, y, "S", "surround");
     y += 1;
-    fixed(c, rx, y, "ENTER", "on MUTE: silence it");
+    fixed(p, rx, y, "ENTER", "on MUTE: silence it");
     y += 2;
-    c.putStr(rx, y, "the table shows the columns", theme.text_dim, theme.bg);
+    p.str(rx, y, "the table shows the columns", theme.text_dim, theme.bg);
     y += 1;
-    c.putStr(rx, y, "the grid draws - as long as", theme.text_dim, theme.bg);
+    p.str(rx, y, "the grid draws - as long as", theme.text_dim, theme.bg);
     y += 1;
-    c.putStr(rx, y, "the song is wide, no more.", theme.text_dim, theme.bg);
+    p.str(rx, y, "the song is wide, no more.", theme.text_dim, theme.bg);
     y += 2;
-    c.putStr(rx, y, "SID pan is the RIG's: it is", theme.text_dim, theme.bg);
+    p.str(rx, y, "SID pan is the RIG's: it is", theme.text_dim, theme.bg);
     y += 1;
-    c.putStr(rx, y, "on the PROJECT page.", theme.text_dim, theme.bg);
+    p.str(rx, y, "on the PROJECT page.", theme.text_dim, theme.bg);
     y += 2;
-    c.putStr(rx, y, "TAB: the SWM order lists.", theme.text_dim, theme.bg);
+    p.str(rx, y, "TAB: the SWM order lists.", theme.text_dim, theme.bg);
 }
 
 fn drawInstruments(
-    c: *TextCanvas,
+    p: *Pane,
     km: *const kb.Keymap,
     lx: usize,
     lw: usize,
@@ -302,118 +397,118 @@ fn drawInstruments(
     top: usize,
 ) void {
     var y = top;
-    sec(c, lx, y, "THE RACK  (letters are the piano)");
+    sec(p, lx, y, "THE RACK  (letters are the piano)");
     y += 1;
-    fixed(c, lx, y, "UP/DOWN", "select I## P## S## W##");
+    fixed(p, lx, y, "UP/DOWN", "select I## P## S## W##");
     y += 1;
-    fixed(c, lx, y, "ZSXDCV..", "jam it - lower octave");
+    fixed(p, lx, y, "ZSXDCV..", "jam it - lower octave");
     y += 1;
-    fixed(c, lx, y, "Q2W3ER..", "... upper octave");
+    fixed(p, lx, y, "Q2W3ER..", "... upper octave");
     y += 1;
     for ([_]kb.Action{ .octave_down, .octave_up }) |a| {
-        kv(c, lx, y, lw, km, a);
+        kv(p, lx, y, lw, km, a);
         y += 1;
     }
-    fixed(c, lx, y, "SH+SPACE", "all notes off");
+    fixed(p, lx, y, "SH+SPACE", "all notes off");
     y += 1;
-    fixed(c, lx, y, "^D", "COPY the highlighted");
+    fixed(p, lx, y, "^D", "COPY the highlighted");
     y += 1;
-    fixed(c, lx, y, "BKSP", "DELETE it (press twice)");
+    fixed(p, lx, y, "BKSP", "DELETE it (press twice)");
     y += 1;
-    fixed(c, lx, y, "END", "the [LOAD] [NEW] row");
+    fixed(p, lx, y, "END", "the [LOAD] [NEW] row");
     y += 2;
-    sec(c, lx, y, "THE SAMPLE EDITOR  (P##)");
+    sec(p, lx, y, "THE SAMPLE EDITOR  (P##)");
     y += 1;
-    fixed(c, lx, y, "arrows", "name/tuning/loop/vib");
+    fixed(p, lx, y, "arrows", "name/tuning/loop/vib");
     y += 1;
-    fixed(c, lx, y, "digits", "type; ENTER switches");
+    fixed(p, lx, y, "digits", "type; ENTER switches");
     y += 1;
-    fixed(c, lx, y, "z", "snap a zero crossing");
+    fixed(p, lx, y, "z", "snap a zero crossing");
     y += 1;
-    fixed(c, lx, y, "SH+arrow", "nudge (C5: a semitone)");
+    fixed(p, lx, y, "SH+arrow", "nudge (C5: a semitone)");
     y += 1;
-    c.putStr(lx, y, "a sample lives in the .it -", theme.text_dim, theme.bg);
+    p.str(lx, y, "a sample lives in the .it -", theme.text_dim, theme.bg);
     y += 1;
-    c.putStr(lx, y, "the PROJECT save writes it", theme.text_dim, theme.bg);
+    p.str(lx, y, "the PROJECT save writes it", theme.text_dim, theme.bg);
 
     // right column: the SID half, then what both editors share
     y = top;
-    sec(c, rx, y, "THE SWI EDITOR (S## W##)");
+    sec(p, rx, y, "THE SWI EDITOR (S## W##)");
     y += 1;
-    fixed(c, rx, y, "arrows", "params, then tables");
+    fixed(p, rx, y, "arrows", "params, then tables");
     y += 1;
-    fixed(c, rx, y, "0-9 A-F", "type hex");
+    fixed(p, rx, y, "0-9 A-F", "type hex");
     y += 1;
-    fixed(c, rx, y, "ENTER", "toggle / add a row");
+    fixed(p, rx, y, "ENTER", "toggle / add a row");
     y += 1;
-    fixed(c, rx, y, "SH+arrow", "nudge the value");
+    fixed(p, rx, y, "SH+arrow", "nudge the value");
     y += 1;
-    fixed(c, rx, y, "BKSP", "delete the row");
+    fixed(p, rx, y, "BKSP", "delete the row");
     y += 1;
-    fixed(c, rx, y, "g", "gate-off marker");
+    fixed(p, rx, y, "g", "gate-off marker");
     y += 1;
     const save = km.labelAll(.project_save);
-    fixed(c, rx, y, if (save.len > 0) save else "F10", "write the .swi");
+    fixed(p, rx, y, if (save.len > 0) save else "F10", "write the .swi");
     y += 2;
-    sec(c, rx, y, "BOTH EDITORS");
+    sec(p, rx, y, "BOTH EDITORS");
     y += 1;
-    fixed(c, rx, y, "RIGHT", "or ENTER: step in");
+    fixed(p, rx, y, "RIGHT", "or ENTER: step in");
     y += 1;
-    fixed(c, rx, y, "ESC", "hand the rack back");
+    fixed(p, rx, y, "ESC", "hand the rack back");
     y += 1;
-    fixed(c, rx, y, "LEFT", "... off the 1st field");
+    fixed(p, rx, y, "LEFT", "... off the 1st field");
     y += 1;
-    fixed(c, rx, y, "SPACE", "test note");
+    fixed(p, rx, y, "SPACE", "test note");
     y += 1;
-    fixed(c, rx, y, "[ ]", "its octave");
+    fixed(p, rx, y, "[ ]", "its octave");
     y += 1;
-    c.putStr(rx, y + 1, "the line under the fields", theme.text_dim, theme.bg);
-    c.putStr(rx, y + 2, "reads the value back to you", theme.text_dim, theme.bg);
+    p.str(rx, y + 1, "the line under the fields", theme.text_dim, theme.bg);
+    p.str(rx, y + 2, "reads the value back to you", theme.text_dim, theme.bg);
 }
 
-fn drawProject(c: *TextCanvas, km: *const kb.Keymap, lx: usize, lw: usize, top: usize) void {
+fn drawProject(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, top: usize) void {
     var y = top;
-    sec(c, lx, y, "THE COCKPIT");
+    sec(p, lx, y, "THE COCKPIT");
     y += 1;
-    fixed(c, lx, y, "ARROWS", "move focus");
+    fixed(p, lx, y, "ARROWS", "move focus");
     y += 1;
-    fixed(c, lx, y, "ENTER", "edit field / run button (ESC reverts text)");
+    fixed(p, lx, y, "ENTER", "edit field / run button (ESC reverts text)");
     y += 1;
-    fixed(c, lx, y, "digits", "type into SPEED/TEMPO/IT COLS/H-HOP");
+    fixed(p, lx, y, "digits", "type into SPEED/TEMPO/IT COLS/H-HOP");
     y += 1;
-    fixed(c, lx, y, "SHIFT+..", "LT/RT nudge 1  UP/DN nudge 10");
+    fixed(p, lx, y, "SHIFT+..", "LT/RT nudge 1  UP/DN nudge 10");
     y += 1;
-    c.putStr(lx + 9, y, "the line under the fields says what each one does", theme.text_dim, theme.bg);
+    p.str(lx + 9, y, "the line under the fields says what each one does", theme.text_dim, theme.bg);
     y += 2;
-    sec(c, lx, y, "BUTTONS");
+    sec(p, lx, y, "BUTTONS");
     y += 1;
-    fixed(c, lx, y, "NEW", "fresh untitled duet (press twice when dirty)");
+    fixed(p, lx, y, "NEW", "fresh untitled duet (press twice when dirty)");
     y += 1;
-    kv(c, lx, y, lw + 20, km, .project_save);
+    kv(p, lx, y, lw + 20, km, .project_save);
     y += 1;
-    c.putStr(lx + 9, y, "(first save opens the name dialog)", theme.text_dim, theme.bg);
+    p.str(lx + 9, y, "(first save opens the name dialog)", theme.text_dim, theme.bg);
 }
 
-fn drawVolfx(c: *TextCanvas, lx: usize, top: usize) void {
-    c.putStr(lx, top, "VOLUME/FX", theme.chan_hdr, theme.bg);
-    c.putStr(lx, top + 2, "v0 placeholder (channel vol/pan table)", theme.text, theme.bg);
-    c.putStr(lx, top + 3, "the real screen is being specced", theme.text_dim, theme.bg);
+fn drawVolfx(p: *Pane, lx: usize, top: usize) void {
+    p.str(lx, top, "VOLUME/FX", theme.chan_hdr, theme.bg);
+    p.str(lx, top + 2, "v0 placeholder (channel vol/pan table)", theme.text, theme.bg);
+    p.str(lx, top + 3, "the real screen is being specced", theme.text_dim, theme.bg);
 }
 
-fn drawViz(c: *TextCanvas, lx: usize, top: usize) void {
+fn drawViz(p: *Pane, lx: usize, top: usize) void {
     var y = top;
-    sec(c, lx, y, "VISUALIZER");
+    sec(p, lx, y, "VISUALIZER");
     y += 1;
-    fixed(c, lx, y, "LT/RT", "cycle VU BARS / SPECTRUM / SCOPE / PLASMA");
+    fixed(p, lx, y, "LT/RT", "cycle VU BARS / SPECTRUM / SCOPE / PLASMA");
     y += 1;
-    fixed(c, lx, y, "UP/DN", "bar style NORMAL / SCANLINES / GAP");
+    fixed(p, lx, y, "UP/DN", "bar style NORMAL / SCANLINES / GAP");
     y += 1;
-    c.putStr(lx + 9, y, "(on VU BARS + SPECTRUM)", theme.text_dim, theme.bg);
+    p.str(lx + 9, y, "(on VU BARS + SPECTRUM)", theme.text_dim, theme.bg);
     y += 2;
-    c.putStr(lx, y, "DUO + COPPER are parked (--viz reaches them)", theme.text_dim, theme.bg);
+    p.str(lx, y, "DUO + COPPER are parked (--viz reaches them)", theme.text_dim, theme.bg);
 }
 
-fn kv(c: *TextCanvas, x: usize, y: usize, maxw: usize, km: *const kb.Keymap, a: kb.Action) void {
+fn kv(p: *Pane, x: usize, y: usize, maxw: usize, km: *const kb.Keymap, a: kb.Action) void {
     var buf: [64]u8 = undefined;
     // ALL bindings, not just the first — F-key and ^-chord
     // alternatives were invisible here (m64's session-12 catch)
@@ -423,6 +518,142 @@ fn kv(c: *TextCanvas, x: usize, y: usize, maxw: usize, km: *const kb.Keymap, a: 
     else
         std.fmt.bufPrint(&buf, "{s:<7}  {s}", .{ lab, kb.describe(a) }) catch return;
     const clipped = s[0..@min(s.len, maxw)];
-    c.putStr(x, y, clipped, if (lab.len == 0) theme.text_dim else theme.text, theme.bg);
-    if (lab.len > 0) c.putStr(x, y, lab[0..@min(lab.len, maxw)], theme.accent_hot, theme.bg);
+    p.str(x, y, clipped, if (lab.len == 0) theme.text_dim else theme.text, theme.bg);
+    if (lab.len > 0) p.str(x, y, lab[0..@min(lab.len, maxw)], theme.accent_hot, theme.bg);
+}
+
+// ------------------------------------------------------------------ tests
+
+const tt = std.testing;
+
+// THE PANE is the whole scrolling mechanism, so it is what gets tested:
+// it must draw only inside its window, and it must report how far the
+// page reached whether or not any of it was visible.
+test "help pane: clips to the window, and measures the whole page" {
+    var c = try TextCanvas.init(tt.allocator, 20, 8);
+    defer c.deinit();
+    // logical rows 0..2 land on canvas rows 1..3
+    var p = Pane{ .c = &c, .top = 1, .bot = 4, .dy = 1 };
+    p.str(0, 0, "AAA", theme.text, theme.bg);
+    p.str(0, 2, "CCC", theme.text, theme.bg);
+    p.str(0, 3, "DDD", theme.text, theme.bg); // one past the window
+    p.str(0, 9, "JJJ", theme.text, theme.bg); // far past it
+    try tt.expectEqual(@as(u21, 'A'), c.cells[1 * 20].ch);
+    try tt.expectEqual(@as(u21, 'C'), c.cells[3 * 20].ch);
+    try tt.expectEqual(@as(u21, 0), c.cells[4 * 20].ch); // not drawn...
+    try tt.expectEqual(@as(usize, 10), p.reach); // ... but counted
+
+    // a MEASURING pane (bot == top) draws nothing at all and still counts
+    var probe = Pane{ .c = &c };
+    probe.str(0, 0, "XXX", theme.text, theme.bg);
+    probe.put(0, 5, 'Z', theme.text, theme.bg);
+    try tt.expectEqual(@as(usize, 6), probe.reach);
+    try tt.expectEqual(@as(u21, 'A'), c.cells[1 * 20].ch); // untouched
+
+    // SCROLLED: two rows up, so logical 2 is the first visible one
+    c.clear();
+    var s = Pane{ .c = &c, .top = 1, .bot = 4, .dy = 1 - 2 };
+    s.str(0, 0, "AAA", theme.text, theme.bg); // scrolled off the top
+    s.str(0, 2, "CCC", theme.text, theme.bg);
+    try tt.expectEqual(@as(u21, 'C'), c.cells[1 * 20].ch);
+    try tt.expectEqual(@as(u21, 0), c.cells[3 * 20].ch);
+}
+
+/// The popup's body rows, as text — the test surface for scrolling.
+fn bodyLines(c: *const TextCanvas, out: *[64][80]u8) usize {
+    const bh: usize = @min(c.h -| 2, 22);
+    const y0 = (c.h - bh) / 2;
+    const h = bodyHeight(bh);
+    for (0..h) |i| {
+        for (0..@min(c.w, 80)) |x| {
+            const ch = c.cells[(y0 + 3 + i) * c.w + x].ch;
+            out[i][x] = if (ch == 0 or ch > 127) ' ' else @intCast(ch);
+        }
+    }
+    return h;
+}
+
+// SCROLLING, end to end. The tracker itself refuses a terminal under
+// 24 rows (where every page happens to fit today), but the drawing does
+// not — so a short canvas is how the overflow path gets exercised at
+// all, and it is the path every future page addition will land on.
+test "help: a page taller than the window scrolls, and stops at its end" {
+    var c = try TextCanvas.init(tt.allocator, 80, 16); // body = 10 rows
+    defer c.deinit();
+    const km = kb.default();
+    var st = hud.State{};
+    st.help_open = true;
+    st.help_page = 4; // INSTRUMENTS, the tallest
+
+    const max = maxScroll(&c, &st, &km);
+    try tt.expect(max > 0); // it really does overflow this window
+
+    var top: [64][80]u8 = undefined;
+    var mid: [64][80]u8 = undefined;
+    var end: [64][80]u8 = undefined;
+
+    c.clear();
+    draw(&c, &st, &km);
+    const h = bodyLines(&c, &top);
+
+    st.help_scroll = 3;
+    c.clear();
+    draw(&c, &st, &km);
+    _ = bodyLines(&c, &mid);
+    // scrolling by 3 puts the old row 3 where row 0 was
+    try tt.expectEqualSlices(u8, &top[3], &mid[0]);
+
+    // ... and past the end it CLAMPS rather than emptying the page
+    st.help_scroll = 9999;
+    c.clear();
+    draw(&c, &st, &km);
+    _ = bodyLines(&c, &end);
+    try tt.expectEqualSlices(u8, &top[max], &end[0]);
+    var blank = true;
+    for (end[h - 1]) |ch| {
+        if (ch != ' ') blank = false;
+    }
+    try tt.expect(!blank); // the last visible row still has content
+}
+
+// THE INVARIANT the pane exists for (GOTCHAS: "a help page has an
+// 18-row budget and nothing enforces it"). Now something does: every
+// page, at the SMALLEST terminal the tracker runs in, must put every
+// glyph inside the popup's own frame. A page that grows past the window
+// scrolls; it can never again draw through the border onto the screen
+// behind.
+test "help: no page draws outside its frame, at the minimum terminal" {
+    var c = try TextCanvas.init(tt.allocator, 80, 24);
+    defer c.deinit();
+    const km = kb.default();
+    var st = hud.State{};
+    st.help_open = true;
+
+    const bw: usize = @min(c.w -| 4, 70);
+    const bh: usize = @min(c.h -| 2, 22);
+    const x0 = (c.w - bw) / 2;
+    const y0 = (c.h - bh) / 2;
+
+    for (0..N_PAGES) |page| {
+        st.help_page = @intCast(page);
+        // ... and from every scroll position, including past the end
+        for ([_]usize{ 0, 1, 4, 99 }) |scroll| {
+            st.help_scroll = scroll;
+            c.clear();
+            draw(&c, &st, &km);
+            for (0..c.h) |y| {
+                for (0..c.w) |x| {
+                    if (c.cells[y * c.w + x].ch == 0) continue;
+                    const inside = x >= x0 and x < x0 + bw and y >= y0 and y < y0 + bh;
+                    if (!inside) {
+                        std.debug.print(
+                            "help page {d} scroll {d}: glyph at ({d},{d}) outside the frame\n",
+                            .{ page, scroll, x, y },
+                        );
+                        return error.DrewOutsideFrame;
+                    }
+                }
+            }
+        }
+    }
 }

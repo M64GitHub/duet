@@ -2309,6 +2309,98 @@ fn patternNav(st: *hud.State, k: anytype) bool {
     return true;
 }
 
+/// Where the pattern browse landed — a clamped key owes a receipt, or
+/// walking into its end reads as a broken key (session 24).
+fn reportPattern(st: *hud.State) void {
+    var buf: [40]u8 = undefined;
+    st.setStatus(std.fmt.bufPrint(&buf, "PATTERN {d:0>2} of {d:0>2}", .{
+        st.pattern_idx, st.n_patterns,
+    }) catch "");
+}
+
+/// GROW THE SONG FROM THE PATTERN PAGE ('+' past the last one, confirmed).
+///
+/// The same two writes the song screen's SHIFT+N makes, and for the same
+/// reason they are inseparable: a pattern that is in no order position
+/// is music that never plays, and the only thing that would notice is
+/// the song screen's "unused" count. So the new one is APPENDED TO THE
+/// SONG — placed just before the `---` end mark, or at the end of the
+/// list when there is none — and the receipt says both halves out loud,
+/// because a navigation key that quietly edited the arrangement would
+/// be worse than one that did nothing.
+///
+/// Safe against a running transport: both tables are preallocated and
+/// only their lengths move (format.zig ORDERS_CAP / PATTERNS_CAP). The
+/// records are ONE undo group, in the `.orders` scope — which is where
+/// `^Z` for this lives, since what changed is the SONG's shape and not
+/// this pattern's contents. Standing on the new pattern, `^Z` says so.
+fn growSong(sess: *Session, st: *hud.State) void {
+    const m = sess.module orelse {
+        st.setStatus("no IT song to grow");
+        return;
+    };
+    if (m.patterns.len >= m.patterns_buf.len) {
+        st.setStatus("no room for another pattern (256)");
+        return;
+    }
+
+    var before_buf: [itf.ORDERS_CAP + 8]u8 = undefined;
+    const n = @min(m.orders.len, before_buf.len);
+    @memcpy(before_buf[0..n], m.orders[0..n]);
+    const before_orders = before_buf[0..n];
+    const before_count = m.patterns.len;
+
+    const rows: u16 = @intCast(@min(@max(st.n_rows, 1), 256));
+    const idx = m.appendPattern(rows) catch {
+        st.setStatus("no room for another pattern (256)");
+        return;
+    };
+    // just before the END mark: that is where "the next section" goes
+    var at = m.orders.len;
+    for (m.orders, 0..) |o, i| {
+        if (o == ordedit.END) {
+            at = i;
+            break;
+        }
+    }
+    const placed = idx <= ordedit.MAX_PATTERN and m.insertOrder(at, @intCast(idx));
+
+    sess.undo.beginGroup();
+    sess.undo.push(
+        .orders,
+        .{ .pattern_count = @intCast(idx) },
+        .{ .word = @intCast(before_count) },
+        .{ .word = @intCast(m.patterns.len) },
+        undoRun(st),
+    );
+    if (placed) sess.undo.push(
+        .orders,
+        .orders_all,
+        .{ .blob = before_orders },
+        .{ .blob = m.orders },
+        undoRun(st),
+    );
+    sess.undo.endGroup();
+
+    st.n_patterns = @max(m.patterns.len, 1);
+    st.pattern_idx = idx;
+    st.follow = false;
+    st.cursor_row = 0;
+    st.song.order = at;
+    syncPattern(st);
+    sess.dirty = true;
+    st.dirty = true;
+
+    var buf: [96]u8 = undefined;
+    st.setStatus(if (placed)
+        (std.fmt.bufPrint(&buf, "PATTERN {d:0>2} created, {d} rows - placed at order {d:0>3}", .{
+            idx, rows, at,
+        }) catch "pattern created")
+    else
+        (std.fmt.bufPrint(&buf, "PATTERN {d:0>2} created, {d} rows - the order list is FULL, " ++
+            "so it is in no order yet", .{ idx, rows }) catch "pattern created"));
+}
+
 /// SONG SCREEN keys. The reducer (ordedit.zig) owns the walk and hands
 /// back effects as values; this applies them, records them, and tells
 /// the transport when a write changed something it is already playing.
@@ -6588,8 +6680,26 @@ fn runTerminal(
                                 helpview.N_PAGES - 1
                             else
                                 st.help_page - 1;
+                            st.help_scroll = 0; // a new page starts at its top
                         } else if (k.type == .Right) {
                             st.help_page = (st.help_page + 1) % helpview.N_PAGES;
+                            st.help_scroll = 0;
+                        } else if (k.type == .Up or k.type == .Down or
+                            k.type == .PageUp or k.type == .PageDown or
+                            k.type == .Home or k.type == .End)
+                        {
+                            // a page taller than the window SCROLLS rather
+                            // than drawing through its own border (the
+                            // 18-row budget nothing used to enforce)
+                            const max = helpview.maxScroll(&canvas, &st, &km);
+                            st.help_scroll = switch (k.type) {
+                                .Up => st.help_scroll -| 1,
+                                .Down => @min(st.help_scroll + 1, max),
+                                .PageUp => st.help_scroll -| 8,
+                                .PageDown => @min(st.help_scroll + 8, max),
+                                .Home => 0,
+                                else => max,
+                            };
                         } else if (movyToInKey(k)) |ik| {
                             if (km.action(ik)) |act| {
                                 if (act == .help) st.help_open = false;
@@ -6690,6 +6800,14 @@ fn runTerminal(
                     }
                     const quit_armed = st.frame_no < st.confirm_quit_until;
                     if (k.event == .Press) st.confirm_quit_until = 0;
+                    // any key that is not '+' disarms the MAKE-A-PATTERN
+                    // gate — what you SEE is what the next press does
+                    // (the ESC-ambush rule from session 10). '=' is '+'
+                    // unshifted, so both spellings of the key hold it.
+                    if (k.event == .Press and st.confirm_pat_until != 0 and
+                        !(k.type == .Char and k.sequence.len == 1 and
+                            (k.sequence[0] == '+' or k.sequence[0] == '=')))
+                        st.confirm_pat_until = 0;
                     if (k.type == .Escape) {
                         if (k.event != .Press) continue; // a held ESC never quits
                         if (quit_armed) {
@@ -7034,28 +7152,46 @@ fn runTerminal(
                                     .off => "GRID PULSE OFF",
                                 });
                             },
-                            // Browsing patterns is a DEAD END on a song
-                            // that has one, and the key that silently
-                            // does nothing is the key you conclude the
-                            // tracker cannot do it with (m64). Say where
-                            // another one comes from, and otherwise say
-                            // where you landed.
-                            .pattern_next, .pattern_prev => {
-                                if (st.n_patterns <= 1) {
-                                    st.setStatus("1 pattern - the SONG screen (^UP) makes " ++
-                                        "another with 'N'");
-                                } else {
-                                    st.pattern_idx = if (act == .pattern_next)
-                                        (st.pattern_idx + 1) % st.n_patterns
-                                    else
-                                        (st.pattern_idx + st.n_patterns - 1) % st.n_patterns;
+                            // BROWSING PAST THE END GROWS THE SONG (m64,
+                            // session 24). '+' walks the patterns and
+                            // stops at the last one — where it arms an
+                            // INTENT gate instead of a wrap, so pressing
+                            // it again makes another section and leaves
+                            // you standing in it. The whole point is not
+                            // having to leave the page you are writing
+                            // in; the gate is there because '+' is a
+                            // NAVIGATION key and one must not grow a
+                            // song as a side effect of walking off the
+                            // end of it. Neither key wraps: a wrap that
+                            // only works in one direction reads worse
+                            // than none, and the song screen's ENTER is
+                            // the way back to the top.
+                            .pattern_next => {
+                                if (st.pattern_idx + 1 < st.n_patterns) {
+                                    st.pattern_idx += 1;
                                     st.follow = false;
                                     syncPattern(&st);
-                                    var buf: [40]u8 = undefined;
-                                    st.setStatus(std.fmt.bufPrint(&buf, "PATTERN {d:0>2} of {d:0>2}", .{
-                                        st.pattern_idx, st.n_patterns,
-                                    }) catch "");
+                                    reportPattern(&st);
+                                } else if (st.frame_no < st.confirm_pat_until) {
+                                    st.confirm_pat_until = 0;
+                                    growSong(sess, &st);
+                                } else {
+                                    st.confirm_pat_until = st.frame_no + hud.CONFIRM_FRAMES;
+                                    var buf: [80]u8 = undefined;
+                                    st.setStatusImportant(std.fmt.bufPrint(
+                                        &buf,
+                                        "PATTERN {d:0>2} is the last - press + again to MAKE {d:0>2}",
+                                        .{ st.pattern_idx, st.n_patterns },
+                                    ) catch "press + again to make another pattern");
                                 }
+                            },
+                            .pattern_prev => {
+                                if (st.pattern_idx > 0) {
+                                    st.pattern_idx -= 1;
+                                    st.follow = false;
+                                    syncPattern(&st);
+                                    reportPattern(&st);
+                                } else st.setStatus("PATTERN 00 is the first");
                             },
                             .jam_toggle => {
                                 if (st.page() == .pattern) {

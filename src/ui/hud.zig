@@ -228,6 +228,7 @@ pub const State = struct {
     nav: screens.Cursor = .{},
     help_open: bool = false, // '?' popup over the current screen
     help_page: u8 = 0, // multipage help: 0 = GLOBAL, then one per view
+    help_scroll: usize = 0, // rows scrolled inside a page that overruns
     /// THE SONG SCREEN's cursor — order-list row, channel-table row and
     /// field, and which panel of the two it is in (ordedit.zig owns the
     /// walk). One cursor, two panels, LEFT/RIGHT across the seam.
@@ -242,6 +243,11 @@ pub const State = struct {
     confirm_new_until: u64 = 0,
     confirm_quit_until: u64 = 0,
     confirm_del_until: u64 = 0, // BKSP on the rack: delete an instrument
+    /// '+' past the LAST pattern: make another one. Not a safety gate
+    /// like the other three — nothing is at risk — but an INTENT gate:
+    /// '+' is a navigation key, and a navigation key must not grow the
+    /// song as a side effect of walking off the end of it.
+    confirm_pat_until: u64 = 0,
     // THE UNDO HISTORY POPUP (^U, session 23). The store lives in the
     // Session — this is the VIEW of it, refilled each frame for the
     // scope under the cursor, so a headless dump can fill it too.
