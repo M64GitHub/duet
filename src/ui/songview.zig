@@ -455,6 +455,7 @@ pub fn drawPixels(f: *movy.Frame, st: *const hud.State) void {
             const q = density(m, o, chan);
             const cv = theme.stripRamp(q, sid);
             f.px(px, y + 1, cv);
+            f.px(px, y, theme.mixV3(theme.STRIP_SLOT, cv, theme.strip_top));
             if (q > 0) f.gpx(px, y + 1, cv.scale(theme.strip_glow * q));
         }
     }

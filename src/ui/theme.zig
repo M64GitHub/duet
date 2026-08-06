@@ -160,6 +160,34 @@ pub const STRIP_SID_HI = v3(1.00, 0.74, 0.28); //     amber like its columns
 /// the one this strip most needs to show.
 pub const strip_gamma: f32 = 0.55;
 pub const strip_glow: f32 = 0.075; // busy sections bloom, quiet ones do not
+/// HOW MUCH OF THE DENSITY COLOUR THE UPPER PIXEL GETS — the one knob
+/// worth keeping switchable, because it is the whole character of the
+/// strip:
+///
+///   0.0  a HALF BLOCK. The upper pixel keeps the empty-lane colour, so
+///        every order position reads as a separate cell you can count.
+///   1.0  a FULL BLOCK: one continuous ribbon. The gradient has twice
+///        the area to work in and the song's SHAPE reads at a glance —
+///        at the cost of not seeing where one position ends.
+///   in between: both. Body and a gradient, with a faint seam still
+///        marking the rows.
+///
+/// 0.80 is m64's, dialled in against the three renders: nearly the full
+/// ribbon, with just enough darkening at the top of each cell to keep
+/// the order positions countable. A list you NAVIGATE has to stay a
+/// list, and a map you READ wants the area — this is where both hold.
+pub const strip_top: f32 = 0.80;
+
+/// Pixel-space lerp — the V3 twin of `mix` (which works in u8 text
+/// colours). t clamps to [0,1].
+pub fn mixV3(a: V3, b: V3, t: f32) V3 {
+    const s = std.math.clamp(t, 0.0, 1.0);
+    return .{
+        .r = a.r + (b.r - a.r) * s,
+        .g = a.g + (b.g - a.g) * s,
+        .b = a.b + (b.b - a.b) * s,
+    };
+}
 
 /// The strip's colour for a density in 0..1. `q == 0` is the empty lane.
 pub fn stripRamp(q: f32, sid: bool) V3 {
