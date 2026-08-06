@@ -251,8 +251,15 @@ pub fn key(
             }
             // "a new section" goes AFTER and takes the cursor with it —
             // you are extending the arrangement, so three presses build
-            // 00 01 02 03 and not 03 02 01 00
-            const at = @min(cur.order + 1, ctx.n_orders);
+            // 00 01 02 03 and not 03 02 01 00.
+            //
+            // ... EXCEPT on the END mark, where "after" is past the end
+            // of the song and the new section would never play. There
+            // it lands ON the mark and pushes it down, which is what
+            // "add a section here" means when you are standing on the
+            // line that says the song stops.
+            const on_end = cur.order < orders.len and orders[cur.order] == END;
+            const at = if (on_end) cur.order else @min(cur.order + 1, ctx.n_orders);
             if (ctx.next_unused) |val| {
                 cur.order = at;
                 return .{ .insert_order = .{ .idx = at, .val = val } };
@@ -447,14 +454,28 @@ pub fn fieldLabel(f: ChanField) []const u8 {
 /// glyphs cannot carry either of them — but a line that runs off the
 /// right edge explains nothing either, so each one has a short twin for
 /// an 80-column window.
-pub fn hint(cur: Cursor, w: usize) []const u8 {
+pub fn hint(cur: Cursor, ctx: Ctx, w: usize, buf: []u8) []const u8 {
     const wide = w >= 100;
     if (cur.panel == .orders) {
-        return if (wide)
-            "ORDER: digits set the pattern  -  '+' skip  '-' end  -  'n' repeat this, " ++
-                "'N' the next unused one, DEL drops it  -  ENTER edits, F7 plays from here"
+        // 'N' does one of two things and WHICH ONE depends on the song,
+        // so the line names the one it will do right now. "N new" read
+        // as a synonym for "n" the first time m64 saw it, and the whole
+        // reason to have both is that they are not synonyms.
+        const n_does: []const u8 = if (ctx.next_unused) |p|
+            (std.fmt.bufPrint(buf[0..24], "N places {d:0>2}", .{p}) catch "N places one")
+        else if (ctx.can_add_pattern)
+            "N MAKES a pattern"
         else
-            "ORDER: digits=pattern  '+' skip  '-' end  n repeat  N new  DEL drop  F7 plays here";
+            "N: table full";
+        const rest = buf[24..];
+        return if (wide)
+            (std.fmt.bufPrint(rest, "ORDER: digits set the pattern  -  '+' skip  '-' end  -  " ++
+                "'n' repeats this one, {s}, DEL drops it  -  F7 plays from here", .{n_does}) catch
+                "ORDER: digits set the pattern  -  '+' skip  '-' end")
+        else
+            (std.fmt.bufPrint(rest, "ORDER: digits=pattern  '+' skip  '-' end  " ++
+                "n repeat  {s}  DEL drop", .{n_does}) catch
+                "ORDER: digits=pattern  '+' skip  '-' end");
     }
     return switch (cur.field) {
         .vol => if (wide)
@@ -592,6 +613,19 @@ test "order list: 'n' copies the entry, 'N' takes the next unused, DEL drops" {
     full_table.can_add_pattern = false;
     try t.expectEqual(Action.moved, key(&c, full_table, .insert_new, &ORDERS, &VOLS, &PANS));
 
+    // ON THE END MARK, "after" is past the end of the song — a section
+    // there would never play. It lands ON the mark and pushes it down.
+    c.order = ORDERS.len - 1; // the '---'
+    const at_end = key(&c, withnew, .insert_new, &ORDERS, &VOLS, &PANS);
+    try t.expectEqual(ORDERS.len - 1, at_end.insert_order.idx);
+    try t.expectEqual(ORDERS.len - 1, c.order);
+    // 'n' is untouched: it copies whatever is under the cursor, marks
+    // included, because "another one of these" has no exceptions
+    c.order = ORDERS.len - 1;
+    const dup_end = press(&c, .insert);
+    try t.expectEqual(END, dup_end.insert_order.val);
+
+    c.order = 1;
     try t.expectEqual(@as(usize, 1), press(&c, .delete).delete_order);
 
     // a full list refuses to grow rather than silently doing nothing else

@@ -251,9 +251,11 @@ fn drawSong(c: *TextCanvas, lx: usize, rx: usize, top: usize) void {
     y += 1;
     fixed(c, lx, y, "SH+ARR", "count it up/down (1 / 10)");
     y += 1;
-    fixed(c, lx, y, "n", "repeat this position");
+    fixed(c, lx, y, "n", "another of THIS pattern");
     y += 1;
-    fixed(c, lx, y, "N", "a NEW section (makes one)");
+    fixed(c, lx, y, "N", "a NEW section: the unused");
+    y += 1;
+    fixed(c, lx, y, "", "pattern, or a fresh one");
     y += 1;
     fixed(c, lx, y, "DEL", "drop this position");
     y += 1;

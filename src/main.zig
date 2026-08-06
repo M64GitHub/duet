@@ -2309,36 +2309,6 @@ fn patternNav(st: *hud.State, k: anytype) bool {
     return true;
 }
 
-/// What the song screen currently offers the cursor. The channel panel
-/// exists only when the terminal is wide enough to DRAW it — the same
-/// rule the cockpit's hidden widgets follow, one panel up.
-fn songCtx(st: *const hud.State, m: *const itf.Module, cols: usize) ordedit.Ctx {
-    const strip = songview.stripWidth(st, cols);
-    return .{
-        .n_orders = m.orders.len,
-        .n_pcm = st.rig.it_channels,
-        .has_channels = songview.channelX(cols, strip) != null,
-        .can_grow = m.ordersCanGrow(),
-        .next_unused = firstUnusedPattern(m),
-        .max_pattern = @intCast(@min(m.patterns.len -| 1, ordedit.MAX_PATTERN)),
-        .can_add_pattern = m.patterns.len < m.patterns_buf.len,
-    };
-}
-
-/// The lowest pattern the order list does not place anywhere — what
-/// SHIFT+N inserts, and the number the summary line counts. null means
-/// every pattern is already in the song.
-fn firstUnusedPattern(m: *const itf.Module) ?u8 {
-    var used: [256]bool = @splat(false);
-    for (m.orders) |o| {
-        if (o <= ordedit.MAX_PATTERN and o < m.patterns.len) used[o] = true;
-    }
-    for (0..@min(m.patterns.len, 254)) |p| {
-        if (!used[p]) return @intCast(p);
-    }
-    return null;
-}
-
 /// SONG SCREEN keys. The reducer (ordedit.zig) owns the walk and hands
 /// back effects as values; this applies them, records them, and tells
 /// the transport when a write changed something it is already playing.
@@ -2352,7 +2322,7 @@ fn songNav(
 ) bool {
     const m = sess.module orelse return false;
     if (m.orders.len == 0) return false;
-    const ctx = songCtx(st, m, cols);
+    const ctx = songview.ctxFor(st, m, cols);
     ordedit.clamp(&st.song, ctx);
 
     const ek: ordedit.Key = switch (k.type) {
@@ -2393,9 +2363,28 @@ fn songNav(
         .pass => return false,
         .moved => {},
         .set_order => |o| applyOrderWrite(sess, st, player_inst, o.idx, o.val),
-        .insert_order => |o| applyOrderStructural(sess, st, player_inst, .{
-            .insert = .{ .idx = o.idx, .val = o.val },
-        }),
+        // BOTH insert verbs report what they did. 'n' and 'N' are not
+        // synonyms, and the fastest way to teach that is to say which
+        // one just happened (m64 pressed 'n' on a one-pattern song, got
+        // another 00, and concluded nothing could make a second).
+        .insert_order => |o| {
+            const before_n = m.orders.len;
+            applyOrderStructural(sess, st, player_inst, .{
+                .insert = .{ .idx = o.idx, .val = o.val },
+            });
+            if (m.orders.len > before_n) {
+                var buf: [72]u8 = undefined;
+                var ob: [4]u8 = undefined;
+                st.setStatus(std.fmt.bufPrint(&buf, "order {d:0>3}: {s}{s}", .{
+                    o.idx,
+                    ordedit.orderText(o.val, &ob),
+                    @as([]const u8, if (ek == .insert_new)
+                        " placed (it was unused)"
+                    else
+                        " again"),
+                }) catch "");
+            }
+        },
         .delete_order => |idx| applyOrderStructural(sess, st, player_inst, .{ .delete = idx }),
         .set_chan => |w| applyChanWrite(sess, st, player_inst, w.col, w.field, w.val),
         .new_pattern => |idx| applyNewPattern(sess, st, idx),
@@ -7045,16 +7034,28 @@ fn runTerminal(
                                     .off => "GRID PULSE OFF",
                                 });
                             },
-                            .pattern_next => {
-                                st.pattern_idx = (st.pattern_idx + 1) % st.n_patterns;
-                                st.follow = false;
-                                syncPattern(&st);
-                            },
-                            .pattern_prev => {
-                                st.pattern_idx =
-                                    (st.pattern_idx + st.n_patterns - 1) % st.n_patterns;
-                                st.follow = false;
-                                syncPattern(&st);
+                            // Browsing patterns is a DEAD END on a song
+                            // that has one, and the key that silently
+                            // does nothing is the key you conclude the
+                            // tracker cannot do it with (m64). Say where
+                            // another one comes from, and otherwise say
+                            // where you landed.
+                            .pattern_next, .pattern_prev => {
+                                if (st.n_patterns <= 1) {
+                                    st.setStatus("1 pattern - the SONG screen (^UP) makes " ++
+                                        "another with 'N'");
+                                } else {
+                                    st.pattern_idx = if (act == .pattern_next)
+                                        (st.pattern_idx + 1) % st.n_patterns
+                                    else
+                                        (st.pattern_idx + st.n_patterns - 1) % st.n_patterns;
+                                    st.follow = false;
+                                    syncPattern(&st);
+                                    var buf: [40]u8 = undefined;
+                                    st.setStatus(std.fmt.bufPrint(&buf, "PATTERN {d:0>2} of {d:0>2}", .{
+                                        st.pattern_idx, st.n_patterns,
+                                    }) catch "");
+                                }
                             },
                             .jam_toggle => {
                                 if (st.page() == .pattern) {

@@ -75,6 +75,39 @@ pub fn stripWidth(st: *const hud.State, w: usize) usize {
     return @min(want, @max(shared, 0));
 }
 
+/// WHAT THE PAGE OFFERS THE CURSOR — built HERE, and by main.zig's key
+/// path through this same function, because the draw and the keys have
+/// to agree about it. (They did not, once: the hint line built a partial
+/// Ctx of its own and so never knew whether SHIFT+N would place an
+/// existing pattern or make a new one — it always said "make".)
+pub fn ctxFor(st: *const hud.State, m: *const itf.Module, cols: usize) ordedit.Ctx {
+    const strip = stripWidth(st, cols);
+    return .{
+        .n_orders = m.orders.len,
+        .n_pcm = st.rig.it_channels,
+        .has_channels = channelX(cols, strip) != null,
+        .can_grow = m.ordersCanGrow(),
+        .next_unused = firstUnusedPattern(m),
+        .max_pattern = @intCast(@min(m.patterns.len -| 1, ordedit.MAX_PATTERN)),
+        .can_add_pattern = m.patterns.len < m.patterns_buf.len,
+    };
+}
+
+/// The lowest pattern the order list does not place anywhere — what
+/// SHIFT+N reaches for before it makes a new one, and what the summary
+/// line's "unused" count is counting. null = every pattern is in the
+/// song.
+pub fn firstUnusedPattern(m: *const itf.Module) ?u8 {
+    var used: [256]bool = @splat(false);
+    for (m.orders) |o| {
+        if (o <= ordedit.MAX_PATTERN and o < m.patterns.len) used[o] = true;
+    }
+    for (0..@min(m.patterns.len, 254)) |p| {
+        if (!used[p]) return @intCast(p);
+    }
+    return null;
+}
+
 /// Seconds one row of `pat` lasts at the module's default clock. Axx/Txx
 /// bend it while playing, which is why the summary says "at 6/125"
 /// rather than pretending to know.
@@ -145,13 +178,9 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     if (bx) |x| drawChannels(c, st, m, x, visible, &buf);
 
     // ---- the two lines that explain the screen -------------------------
-    const ctx = ordedit.Ctx{
-        .n_orders = m.orders.len,
-        .n_pcm = st.rig.it_channels,
-        .has_channels = bx != null,
-        .can_grow = m.ordersCanGrow(),
-    };
-    c.putStr(3, h - 4, ordedit.hint(st.song, w), theme.text_dim, theme.bg);
+    const ctx = ctxFor(st, m, w);
+    var hbuf: [192]u8 = undefined;
+    c.putStr(3, h - 4, ordedit.hint(st.song, ctx, w, &hbuf), theme.text_dim, theme.bg);
     drawSummary(c, st, m, h - 3, &buf);
     footer(c, st, ctx);
 }
