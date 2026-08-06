@@ -36,6 +36,7 @@ test {
     _ = @import("ui/songview.zig"); // the song clock + the density strip
     _ = @import("ui/swiedit.zig"); // the SWI instrument editor reducer
     _ = @import("ui/smpedit.zig"); // ... and the IT sample editor reducer
+    _ = @import("ui/insedit.zig"); // ... and the IT instrument editor (I.2b)
 }
 test {
     _ = @import("sid/swexport.zig"); // EXPORT SID -> .SWM (crosses it/ui/sid)

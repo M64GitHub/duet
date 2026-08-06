@@ -350,6 +350,39 @@ pub const Module = struct {
         return @intCast(list.len);
     }
 
+    /// Append a blank instrument (module surgery — audio graph torn
+    /// down, since instrumentFor reads the slice). Identity note map
+    /// onto the given 1-based sample (0 = every key silent until the
+    /// map editor says otherwise); IT defaults everywhere else.
+    /// Returns the 1-based I## number.
+    pub fn appendInstrument(self: *Module, name_str: []const u8, sample: u8) !u8 {
+        if (self.instruments.len >= 99) return error.TooManyInstruments;
+        const a = self.arena.allocator();
+        const list = try a.alloc(Instrument, self.instruments.len + 1);
+        @memcpy(list[0..self.instruments.len], self.instruments);
+        var ins = Instrument{ .name = try a.dupe(u8, name_str) };
+        for (&ins.note_map, 0..) |*e, n| e.* = .{ .note = @intCast(n), .sample = sample };
+        list[self.instruments.len] = ins;
+        self.instruments = list; // old slice stays in the arena until deinit
+        return @intCast(list.len);
+    }
+
+    /// Another I## carrying the same settings, map and envelopes (same
+    /// surgery rules). Returns the new 1-based number.
+    pub fn duplicateInstrument(self: *Module, idx: usize) !u8 {
+        if (idx >= self.instruments.len) return error.BadInstrument;
+        if (self.instruments.len >= 99) return error.TooManyInstruments;
+        const a = self.arena.allocator();
+        const list = try a.alloc(Instrument, self.instruments.len + 1);
+        @memcpy(list[0..self.instruments.len], self.instruments);
+        var copy = self.instruments[idx];
+        copy.name = try a.dupe(u8, self.instruments[idx].name);
+        copy.filename = try a.dupe(u8, self.instruments[idx].filename);
+        list[self.instruments.len] = copy;
+        self.instruments = list;
+        return @intCast(list.len);
+    }
+
     /// Another slot carrying the same PCM and the same settings (module
     /// surgery — only call with the audio graph torn down, since voices
     /// point INTO the sample slice). Returns the new 1-based number.

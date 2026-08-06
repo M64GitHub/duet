@@ -17,6 +17,7 @@ const widgets = @import("widgets.zig");
 const patedit = @import("patedit.zig");
 const swiedit = @import("swiedit.zig");
 const smpedit = @import("smpedit.zig");
+const insedit = @import("insedit.zig");
 const ordedit = @import("ordedit.zig");
 const screens = @import("screens.zig");
 const TextCanvas = @import("canvas.zig").TextCanvas;
@@ -312,6 +313,10 @@ pub const State = struct {
     /// entry. Which of the two reducers the keys reach is decided by
     /// what the rack cursor NAMES, never by a mode.
     smp_ed: smpedit.Editor = .{},
+    /// THE I## EDITOR (I.2b): the same focus shift a third time, over
+    /// an IT instrument — the sub-page strip, the GENERAL grid and the
+    /// note map. Its sub-page is a GLANCE (nothing saves it).
+    iti_ed: insedit.Editor = .{},
     jam_octave: u8 = 3, // keyboard base octave (0..7)
     jam_ready: bool = false,
     sid_model_name: []const u8 = "8580",
@@ -572,10 +577,32 @@ pub const State = struct {
         return &self.module.?.samples[i];
     }
 
+    /// The 0-based IT instrument the rack cursor names (I##), or null.
+    pub fn itiSelIdx(self: *const State) ?usize {
+        if (self.ins_sel >= self.itInsCount()) return null;
+        return self.ins_sel;
+    }
+
+    pub fn itiSel(self: *const State) ?*const itf.Instrument {
+        const i = self.itiSelIdx() orelse return null;
+        return &self.module.?.instruments[i];
+    }
+
     /// True when the rack cursor names something the cursor can step
-    /// INTO (RIGHT/ENTER) — a SID instrument or a PCM sample today.
+    /// INTO (RIGHT/ENTER) — a SID instrument, a PCM sample, or an IT
+    /// instrument (I.2b).
     pub fn insEditable(self: *const State) bool {
-        return self.swiSel() != null or self.smpSel() != null;
+        return self.swiSel() != null or self.smpSel() != null or self.itiSel() != null;
+    }
+
+    /// How many buttons the rack's virtual last slot offers: LOAD and
+    /// NEW always; NEW I## only in instrument mode (the day CONTROL
+    /// lands, flipping the mode is what makes this appear — a button a
+    /// sample-mode song cannot use is not drawn, and what is not drawn
+    /// cannot be focused).
+    pub fn rackBtnCount(self: *const State) usize {
+        const m = self.module orelse return 2;
+        return if (m.flags.instruments) 3 else 2;
     }
 
     /// The field walker's 4-field-column mask for the CURRENT grid:
@@ -1829,6 +1856,11 @@ pub fn undoWhere(addr: undo.Addr, buf: []u8) []const u8 {
         if (fi < @typeInfo(smpedit.Field).@"enum".fields.len)
             return smpedit.fieldLabel(@enumFromInt(fi));
     }
+    if (addr == .ii_field) {
+        const fi = addr.ii_field;
+        if (fi < @typeInfo(insedit.Field).@"enum".fields.len)
+            return insedit.fieldLabel(@enumFromInt(fi));
+    }
     if (addr == .chan_field) {
         const cf = addr.chan_field;
         const n = @typeInfo(ordedit.ChanField).@"enum".fields.len;
@@ -1848,6 +1880,14 @@ fn undoLine(rec: undo.Record, sd: bool, buf: []u8) []const u8 {
             undoWhere(rec.addr, &wbuf),
             undo.wordOf(rec.before),
             undo.wordOf(rec.after),
+        }) catch undo.describe(rec, sd, buf);
+    }
+    if (rec.addr == .ii_field) {
+        var wbuf: [24]u8 = undefined;
+        return std.fmt.bufPrint(buf, "{s}  {d} > {d}", .{
+            undoWhere(rec.addr, &wbuf),
+            @as(i32, @bitCast(undo.wordOf(rec.before))),
+            @as(i32, @bitCast(undo.wordOf(rec.after))),
         }) catch undo.describe(rec, sd, buf);
     }
     return undo.describe(rec, sd, buf);

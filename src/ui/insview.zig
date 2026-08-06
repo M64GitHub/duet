@@ -21,6 +21,7 @@ const swinst = @import("../sid/swinst.zig");
 const swexport = @import("../sid/swexport.zig");
 const swiedit = @import("swiedit.zig");
 const smpedit = @import("smpedit.zig");
+const insedit = @import("insedit.zig");
 const TextCanvas = @import("canvas.zig").TextCanvas;
 const Rgb = theme.Rgb;
 
@@ -123,9 +124,9 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     // under the cursor (walking down here could only ever copy the
     // LAST one — m64's catch), so they live on ^D and BKSP.
     const on_buttons = st.ins_sel >= total;
-    const btns = [2][]const u8{ "LOAD", "NEW" };
+    const btns = [3][]const u8{ "LOAD", "NEW", "+I##" };
     var bx: usize = 1;
-    for (btns, 0..) |b, bi| {
+    for (btns[0..st.rackBtnCount()], 0..) |b, bi| {
         const armed = on_buttons and st.rack_btn == bi;
         const fg = if (armed) theme.cursor_fg else theme.text_bright;
         const bg = if (armed) theme.cursor_bg else theme.header_bg;
@@ -145,6 +146,8 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         c.putStr(DETAIL_X, 5, lead, theme.text_dim, theme.bg);
         c.putStr(DETAIL_X, 7, "LOAD  a file from disk: .swi -> SID pool (S##), .wav -> sample (P##)", theme.text, theme.bg);
         c.putStr(DETAIL_X, 8, "NEW   SID-Wizard's blank instrument, ready to shape", theme.text, theme.bg);
+        if (st.rackBtnCount() > 2)
+            c.putStr(DETAIL_X, 9, "+I##  a blank IT instrument (every key mapped to P01)", theme.text, theme.bg);
         c.putStr(DETAIL_X, 10, "LEFT/RIGHT pick, ENTER fires", theme.text_dim, theme.bg);
         c.putStr(DETAIL_X, 11, "(^D copies and BKSP deletes the instrument the cursor is ON)", theme.text_dim, theme.bg);
         // the SID pool's ceiling, on the card you are standing on when
@@ -185,6 +188,13 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
             "arrows move  digits type  z zero-cross  SPACE test  ESC back"
         else
             "arrows move  digits type  ENTER switch  SPACE test  ESC back")
+    else if (st.ins_focus == .editor and st.itiSel() != null)
+        (if (st.iti_ed.on_strip)
+            "LEFT/RIGHT turn the page  DOWN edits  ESC back"
+        else if (st.iti_ed.sub == .map)
+            "arrows  digits sample  SH+arrows transpose  a spread  ESC back"
+        else
+            "arrows move  digits type  ENTER switch  SPACE test  ESC back")
     else if (st.ins_focus == .editor)
         (if (st.swi_ed.cur.pane == .header)
             "arrows move  hex types  ENTER toggle  SPACE test  ESC back"
@@ -215,68 +225,327 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
 }
 
 // ------------------------------------------------------------- IT detail
+//
+// THE I## EDITOR (I.2b). The card became five SUB-PAGES behind a
+// selector strip that is a STOP on the same cursor (the subtune-picker
+// precedent): GENERAL and MAP edit through insedit's reducer, the
+// three envelope pages are read-only cards until I.2c lands the node
+// editor. Same focus model as the other two editors in this pane, same
+// pink field cursor, same self-explaining hint line — which on this
+// page is where IT's instrument semantics get TAUGHT.
+
+/// First content row of a sub-page (the strip sits at STRIP_Y).
+pub const STRIP_Y: usize = 4;
+const ITI_TOP: usize = 6;
+
+/// Map rows that fit: down to the hint line above the separator.
+pub fn itiMapRowsVisible(h: usize) usize {
+    return if (h > ITI_TOP + 4) h - ITI_TOP - 4 else 1;
+}
 
 fn drawItDetail(c: *TextCanvas, st: *const hud.State, idx: usize) void {
     var buf: [128]u8 = undefined;
     const m = st.module.?;
     const inst = &m.instruments[idx];
     const x = DETAIL_X;
+    const w = c.w;
+    const focused = st.ins_focus == .editor;
 
-    c.putStr(x, 3, inst.name, theme.text_bright, theme.bg);
-    c.putStr(x, 4, "IMPULSE TRACKER INSTRUMENT", theme.text_dim, theme.bg);
-
-    const nna_s = switch (inst.nna) {
-        0 => "CUT",
-        1 => "CONTINUE",
-        2 => "NOTE-OFF",
-        else => "FADE",
-    };
-    line(c, x, 6, &buf, "NNA {s}   DCT {d}  DCA {d}   FADEOUT {d}", .{ nna_s, inst.dct, inst.dca, inst.fadeout });
-    line(c, x, 7, &buf, "GLOBAL-VOL {d}   DEFAULT-PAN {s}   RANDOM vol {d}% pan {d}", .{
-        inst.global_vol,
-        if (inst.default_pan & 0x80 == 0) "ON" else "--",
-        inst.rand_vol,
-        inst.rand_pan,
-    });
-    drawEnvLine(c, x, 9, &buf, "VOL-ENV  ", &inst.vol_env);
-    drawEnvLine(c, x, 10, &buf, "PAN-ENV  ", &inst.pan_env);
-    drawEnvLine(c, x, 11, &buf, "PITCH-ENV", &inst.pitch_env);
-
-    // note map summary: which samples, over which played-note range
-    var used: [100]bool = @splat(false);
-    var lo: usize = 120;
-    var hi: usize = 0;
-    for (inst.note_map, 0..) |e, n| {
-        if (e.sample == 0 or e.sample > 99) continue;
-        used[e.sample] = true;
-        if (n < lo) lo = n;
-        if (n > hi) hi = n;
+    // ---- title row: the name IS a field ------------------------------
+    ifield(c, st, .name, inst, &buf);
+    c.putStr(x + 27, 3, "IMPULSE INSTRUMENT", theme.text_dim, theme.bg);
+    if (inst.filename.len > 0 and x + 40 + inst.filename.len < w) {
+        c.putStr(w - inst.filename.len - 1, 3, inst.filename, theme.text_dim, theme.bg);
+        if (st.dirty) c.put(w - inst.filename.len - 2, 3, '*', theme.accent_pink, theme.bg);
     }
-    var list_buf: [40]u8 = undefined;
-    var pos: usize = 0;
-    var count: usize = 0;
-    for (used, 0..) |u, s| {
-        if (!u) continue;
-        count += 1;
-        if (pos + 4 <= list_buf.len) {
-            const seg = std.fmt.bufPrint(list_buf[pos..], "{s}{d:0>2}", .{
-                if (pos == 0) "" else ",", s,
-            }) catch break;
-            pos += seg.len;
+
+    // ---- the sub-page strip ------------------------------------------
+    drawItStrip(c, st, inst);
+
+    switch (st.iti_ed.sub) {
+        .general => drawItGeneral(c, st, inst, &buf),
+        .map => drawItMap(c, st, inst, &buf),
+        .vol, .pan, .pitch => drawItEnvCard(c, st, inst, st.iti_ed.sub, &buf),
+    }
+
+    // ---- what the field under the cursor DOES ------------------------
+    if (focused) {
+        var hint: [200]u8 = undefined;
+        const text = insedit.describe(inst, &st.iti_ed, &hint);
+        c.put(x, c.h - 3, 0x25B8, theme.accent_pink, theme.bg); // ▸
+        const room = w -| (x + 2);
+        c.putStr(x + 2, c.h - 3, text[0..@min(text.len, room)], theme.text, theme.bg);
+    } else {
+        c.putStr(x, c.h - 3, "RIGHT edits", theme.text, theme.bg);
+        c.putStr(x + 14, c.h - 3, "^D copies", theme.text, theme.bg);
+        c.putStr(x + 26, c.h - 3, "jam: piano rows", theme.text_dim, theme.bg);
+        c.putStr(x + 43, c.h - 3, "SH+SPACE all off", theme.text_dim, theme.bg);
+    }
+}
+
+/// The strip: GENERAL · MAP · VOL · PAN · PITCH. The active page reads
+/// pink; the cursor standing ON the strip wears the block; an envelope
+/// page whose envelope is OFF recedes (the glance: which of the three
+/// this instrument actually uses).
+fn drawItStrip(c: *TextCanvas, st: *const hud.State, inst: *const itf.Instrument) void {
+    const ed = &st.iti_ed;
+    const focused = st.ins_focus == .editor;
+    var x = DETAIL_X;
+    inline for (comptime std.enums.values(insedit.SubPage), 0..) |sub, i| {
+        const lbl = sub.label();
+        const active = sub == ed.sub;
+        const on_cursor = focused and ed.on_strip and active;
+        const carries: bool = switch (sub) {
+            .vol => inst.vol_env.on,
+            .pan => inst.pan_env.on,
+            .pitch => inst.pitch_env.on,
+            else => true,
+        };
+        const fg = if (on_cursor) theme.bg else if (active) theme.accent_pink else if (carries) theme.text else theme.text_dim;
+        const bg = if (on_cursor) theme.accent_pink else theme.bg;
+        c.putStr(x, STRIP_Y, lbl, fg, bg);
+        x += lbl.len;
+        if (i + 1 < insedit.N_SUBPAGES) {
+            c.put(x + 1, STRIP_Y, 0x00B7, theme.sep, theme.bg); // ·
+            x += 3;
         }
     }
-    if (count > 0) {
-        var n0: [3]u8 = undefined;
-        var n1: [3]u8 = undefined;
-        _ = itf.noteText(@intCast(lo + 1), &n0);
-        _ = itf.noteText(@intCast(hi + 1), &n1);
-        line(c, x, 13, &buf, "SAMPLE-MAP  P{s}   notes {s}..{s}", .{ list_buf[0..pos], &n0, &n1 });
-    } else {
-        c.putStr(x, 13, "SAMPLE-MAP  (empty)", theme.text_dim, theme.bg);
+}
+
+// ---- GENERAL: the parameter grid -----------------------------------
+
+/// Where a GENERAL field draws (insedit rows 1..5 land at ITI_TOP..).
+fn itiRectOf(f: insedit.Field) Rect {
+    return switch (f) {
+        .name => .{ .dx = 0, .row = 0, .w = 25 },
+
+        .nna => .{ .dx = 4, .row = 1, .w = 8 },
+        .dct => .{ .dx = 18, .row = 1, .w = 5 },
+        .dca => .{ .dx = 28, .row = 1, .w = 8 },
+
+        .fadeout => .{ .dx = 8, .row = 2, .w = 4 },
+        .global_vol => .{ .dx = 22, .row = 2, .w = 3 },
+
+        .dfp_on => .{ .dx = 4, .row = 3, .w = 2 },
+        .dfp => .{ .dx = 7, .row = 3, .w = 2 },
+        .rand_vol => .{ .dx = 22, .row = 3, .w = 3 },
+        .rand_pan => .{ .dx = 30, .row = 3, .w = 2 },
+
+        .pps => .{ .dx = 10, .row = 4, .w = 3 },
+        .ppc => .{ .dx = 22, .row = 4, .w = 3 },
+
+        .ifc_on => .{ .dx = 11, .row = 5, .w = 2 },
+        .ifc => .{ .dx = 14, .row = 5, .w = 3 },
+        .ifr_on => .{ .dx = 24, .row = 5, .w = 2 },
+        .ifr => .{ .dx = 27, .row = 5, .w = 3 },
+    };
+}
+
+fn itiRowY(row: usize) usize {
+    return if (row == 0) 3 else ITI_TOP + row - 1;
+}
+
+fn drawItGeneral(c: *TextCanvas, st: *const hud.State, inst: *const itf.Instrument, buf: []u8) void {
+    const x = DETAIL_X;
+    c.putStr(x, itiRowY(1), "NNA", theme.chan_hdr, theme.bg);
+    c.putStr(x + 14, itiRowY(1), "DUP", theme.chan_hdr, theme.bg);
+    c.putStr(x + 25, itiRowY(1), "DO", theme.chan_hdr, theme.bg);
+    c.putStr(x, itiRowY(2), "FADEOUT", theme.chan_hdr, theme.bg);
+    c.putStr(x + 14, itiRowY(2), "INS-VOL", theme.chan_hdr, theme.bg);
+    c.putStr(x, itiRowY(3), "PAN", theme.chan_hdr, theme.bg);
+    c.putStr(x + 11, itiRowY(3), "RANDOM vol", theme.text_dim, theme.bg);
+    c.putStr(x + 26, itiRowY(3), "pan", theme.text_dim, theme.bg);
+    c.putStr(x, itiRowY(4), "P-PAN sep", theme.chan_hdr, theme.bg);
+    c.putStr(x + 15, itiRowY(4), "centre", theme.text_dim, theme.bg);
+    c.putStr(x, itiRowY(5), "FILTER cut", theme.chan_hdr, theme.bg);
+    c.putStr(x + 19, itiRowY(5), "res", theme.text_dim, theme.bg);
+    inline for (comptime std.enums.values(insedit.Field)) |f| {
+        if (f != .name) ifield(c, st, f, inst, buf);
     }
-    if (inst.filename.len > 0)
-        line(c, x, 14, &buf, "FILE {s}", .{inst.filename});
-    c.putStr(x, 16, "(the piano rows jam this instrument on background voices)", theme.text_dim, theme.bg);
+
+    // the three envelopes, at a glance (their pages sit on the strip)
+    var b2: [96]u8 = undefined;
+    drawEnvLine(c, x, ITI_TOP + 6, &b2, "VOL-ENV  ", &inst.vol_env);
+    drawEnvLine(c, x, ITI_TOP + 7, &b2, "PAN-ENV  ", &inst.pan_env);
+    drawEnvLine(c, x, ITI_TOP + 8, &b2, "PITCH-ENV", &inst.pitch_env);
+    if (st.ins_focus != .editor)
+        c.putStr(x, ITI_TOP + 10, "(the piano rows jam this instrument on background voices)", theme.text_dim, theme.bg);
+}
+
+/// One GENERAL field: value in its rect, pink block when focused (the
+/// pattern editor's cursor, everywhere it goes).
+fn ifield(
+    c: *TextCanvas,
+    st: *const hud.State,
+    f: insedit.Field,
+    inst: *const itf.Instrument,
+    buf: []u8,
+) void {
+    const r = itiRectOf(f);
+    const x = DETAIL_X + r.dx;
+    const y = itiRowY(r.row);
+    const v = insedit.value(inst, f);
+    var nb: [3]u8 = undefined;
+    const text: []const u8 = switch (f) {
+        .name => inst.name,
+        .nna => switch (v) {
+            0 => "CUT",
+            1 => "CONTINUE",
+            2 => "NOTE-OFF",
+            else => "FADE",
+        },
+        .dct => switch (v) {
+            0 => "OFF",
+            1 => "NOTE",
+            2 => "SMP",
+            else => "INSTR",
+        },
+        .dca => switch (v) {
+            0 => "CUT",
+            1 => "NOTE-OFF",
+            else => "FADE",
+        },
+        .dfp_on, .ifc_on, .ifr_on => if (v == 1) "ON" else "--",
+        .ppc => itf.noteText(@intCast(v + 1), &nb),
+        else => std.fmt.bufPrint(buf, "{d}", .{v}) catch "?",
+    };
+    const active = st.ins_focus == .editor and st.iti_ed.sub == .general and
+        !st.iti_ed.on_strip and insedit.slotOf(st.iti_ed.cur.idx).f == f;
+    if (active and insedit.entryEmpty(&st.iti_ed)) {
+        c.putRepeat(x, y, r.w, ' ', theme.bg, theme.accent_pink);
+        return;
+    }
+    const fg = if (active) theme.bg else ifieldColor(f, v, inst);
+    const bg = if (active) theme.accent_pink else theme.bg;
+    const n = @min(text.len, r.w);
+    c.putRepeat(x, y, r.w, ' ', fg, bg);
+    const left = switch (f) {
+        .name, .nna, .dct, .dca, .dfp_on, .ifc_on, .ifr_on, .ppc => true,
+        else => false,
+    };
+    c.putStr(if (left) x else x + r.w - n, y, text[0..n], fg, bg);
+    if (active and f == .name and st.iti_ed.name_len < r.w)
+        c.put(x + st.iti_ed.name_len, y, 0x2588, theme.bg, theme.accent_pink); // █
+}
+
+/// A value that is DOING something reads bright; one that is only
+/// stored recedes — a pan whose switch is off, a filter DUET does not
+/// run yet, a random depth of zero.
+fn ifieldColor(f: insedit.Field, v: i32, inst: *const itf.Instrument) Rgb {
+    return switch (f) {
+        .name => theme.text_bright,
+        .nna => if (v != 0) theme.note_col else theme.text,
+        .dct => if (v != 0) theme.note_col else theme.text_dim,
+        .dca => if (inst.dct != 0) theme.text else theme.text_dim,
+        .fadeout => if (v != 0) theme.text else theme.text_dim,
+        .dfp_on => if (v == 1) theme.note_col else theme.text_dim,
+        .dfp => if (inst.default_pan & 0x80 == 0) theme.vol_col else theme.text_dim,
+        .rand_vol, .rand_pan => if (v != 0) theme.vol_col else theme.text_dim,
+        .pps => if (v != 0) theme.vol_col else theme.text_dim,
+        .ppc => if (inst.pps != 0) theme.text else theme.text_dim,
+        .ifc_on, .ifr_on => if (v == 1) theme.note_col else theme.text_dim,
+        .ifc => if (inst.filter_cutoff & 0x80 != 0) theme.vol_col else theme.text_dim,
+        .ifr => if (inst.filter_resonance & 0x80 != 0) theme.vol_col else theme.text_dim,
+        else => theme.text,
+    };
+}
+
+// ---- MAP: the 120-key list ------------------------------------------
+
+fn drawItMap(c: *TextCanvas, st: *const hud.State, inst: *const itf.Instrument, buf: []u8) void {
+    const x = DETAIL_X;
+    const ed = &st.iti_ed;
+    const focused = st.ins_focus == .editor and ed.sub == .map and !ed.on_strip;
+    c.putStr(x, ITI_TOP - 1, "KEY", theme.chan_hdr, theme.bg);
+    c.putStr(x + 6, ITI_TOP - 1, "SMP", theme.chan_hdr, theme.bg);
+    c.putStr(x + 12, ITI_TOP - 1, "PLAYS", theme.chan_hdr, theme.bg);
+    const vis = itiMapRowsVisible(c.h);
+    var i: usize = 0;
+    while (i < vis) : (i += 1) {
+        const row = @as(usize, ed.map_scroll) + i;
+        if (row >= 120) break;
+        const y = ITI_TOP + i;
+        const e = inst.note_map[row];
+        var kb: [3]u8 = undefined;
+        c.putStr(x, y, itf.noteText(@intCast(row + 1), &kb), theme.note_col, theme.bg);
+
+        const on_row = focused and row == ed.map_row;
+        // sample column
+        const s_on = on_row and ed.map_col == 0;
+        const s_txt: []const u8 = if (e.sample == 0)
+            "---"
+        else
+            std.fmt.bufPrint(buf[0..8], "P{d:0>2}", .{e.sample}) catch "P??";
+        const s_fg = if (s_on) theme.bg else if (e.sample == 0) theme.dots else theme.ins_col;
+        if (s_on and insedit.entryEmpty(ed)) {
+            c.putRepeat(x + 6, y, 4, ' ', theme.bg, theme.accent_pink);
+        } else {
+            c.putRepeat(x + 6, y, 4, ' ', s_fg, if (s_on) theme.accent_pink else theme.bg);
+            c.putStr(x + 6, y, s_txt, s_fg, if (s_on) theme.accent_pink else theme.bg);
+        }
+        // the note it plays
+        const n_on = on_row and ed.map_col == 1;
+        var pb: [3]u8 = undefined;
+        const p_txt: []const u8 = if (e.sample == 0) "---" else itf.noteText(@intCast(@as(u32, e.note) + 1), &pb);
+        const n_fg = if (n_on) theme.bg else if (e.sample == 0) theme.dots else if (e.note != row) theme.accent_hot else theme.text;
+        c.putRepeat(x + 12, y, 4, ' ', n_fg, if (n_on) theme.accent_pink else theme.bg);
+        c.putStr(x + 12, y, p_txt, n_fg, if (n_on) theme.accent_pink else theme.bg);
+        // the shift, said in semitones (only when there is one)
+        if (e.sample != 0 and e.note != row) {
+            const off = @as(i32, e.note) - @as(i32, @intCast(row));
+            const o_txt = std.fmt.bufPrint(buf[8..20], "{s}{d}", .{
+                @as([]const u8, if (off > 0) "+" else ""), off,
+            }) catch "";
+            c.putStr(x + 18, y, o_txt, theme.text_dim, theme.bg);
+        }
+    }
+    if (ed.map_scroll > 0) c.put(x + 22, ITI_TOP, '^', theme.accent_hot, theme.bg);
+    if (@as(usize, ed.map_scroll) + vis < 120) c.put(x + 22, ITI_TOP + vis - 1, 'v', theme.accent_hot, theme.bg);
+}
+
+// ---- VOL / PAN / PITCH: read-only cards until I.2c ------------------
+
+fn drawItEnvCard(c: *TextCanvas, st: *const hud.State, inst: *const itf.Instrument, sub: insedit.SubPage, buf: []u8) void {
+    _ = st;
+    const x = DETAIL_X;
+    const env = sub.env(inst).?;
+    const label: []const u8 = switch (sub) {
+        .vol => "VOL-ENV  ",
+        .pan => "PAN-ENV  ",
+        else => "PITCH-ENV",
+    };
+    drawEnvLine(c, x, ITI_TOP - 1, buf, label, env);
+    if (env.on and sub == .pitch and env.filter)
+        c.putStr(x + 30, ITI_TOP - 1, "(FILTER envelope)", theme.accent_hot, theme.bg);
+    if (env.on) {
+        var y = ITI_TOP + 1;
+        if (env.loop) {
+            const s = std.fmt.bufPrint(buf[0..48], "loop {d}..{d}", .{ env.loop_begin, env.loop_end }) catch "";
+            c.putStr(x, y, s, theme.accent_pink, theme.bg);
+            y += 1;
+        }
+        if (env.sustain) {
+            const s = std.fmt.bufPrint(buf[0..48], "sustain {d}..{d}", .{ env.sus_begin, env.sus_end }) catch "";
+            c.putStr(x, y, s, theme.accent, theme.bg);
+            y += 1;
+        }
+        y += 1;
+        const room = c.h -| 4 -| y;
+        const show = @min(@as(usize, env.nodes), room);
+        var i: usize = 0;
+        while (i < show) : (i += 1) {
+            const p = env.points[i];
+            const s = std.fmt.bufPrint(buf[0..48], "{d:0>2}  tick {d: >4}  val {d: >3}", .{
+                i, p.tick, p.value,
+            }) catch "";
+            c.putStr(x, y + i, s, theme.text, theme.bg);
+        }
+        if (show < env.nodes) {
+            const s = std.fmt.bufPrint(buf[0..24], "+{d} more", .{env.nodes - show}) catch "";
+            c.putStr(x, y + show, s, theme.text_dim, theme.bg);
+        }
+    }
+    c.putStr(x, c.h - 5, "(the node editor lands with I.2c)", theme.text_dim, theme.bg);
 }
 
 fn drawEnvLine(

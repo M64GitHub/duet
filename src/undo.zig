@@ -91,6 +91,15 @@ pub const Addr = union(enum) {
     seq_all,
     chan_field: struct { chan: u8, field: u8 }, // @intFromEnum(ordedit.ChanField)
     proj_field: u8,
+    // ---- the I## editor (I.2b) --------------------------------------
+    ii_field: u8, // @intFromEnum(insedit.Field); .word holds an i32 bitcast
+    ii_name,
+    /// One note-map row (the played note, 0..119). The value is the
+    /// row's two bytes packed as a word: note << 8 | sample.
+    ii_map: u8,
+    /// The whole 120-entry map as a blob ('a' spreads one row's
+    /// relation over every key — no patch is smaller than the map).
+    ii_map_all,
 };
 
 /// The unit's whole value. Anything bigger than a scalar rides a blob
@@ -539,8 +548,14 @@ pub fn addrText(addr: Addr, buf: []u8) []const u8 {
         .swrow => |r| std.fmt.bufPrint(buf, "R{d:0>2}", .{r}) catch "row",
         .ins_byte => |off| std.fmt.bufPrint(buf, "BYTE {X:0>2}", .{off}) catch "byte",
         .ins_whole => "TABLE EDIT",
-        .smp_field, .proj_field => |f| std.fmt.bufPrint(buf, "FIELD {d}", .{f}) catch "field",
-        .smp_name => "NAME",
+        .smp_field, .proj_field, .ii_field => |f| std.fmt.bufPrint(buf, "FIELD {d}", .{f}) catch "field",
+        .smp_name, .ii_name => "NAME",
+        .ii_map => |row| blk: {
+            var nb: [3]u8 = undefined;
+            _ = itf.noteText(@intCast(@as(u32, row) + 1), &nb);
+            break :blk std.fmt.bufPrint(buf, "MAP {s}", .{&nb}) catch "map";
+        },
+        .ii_map_all => "SAMPLE MAP",
         .order => |o| std.fmt.bufPrint(buf, "ORDER {d:0>3}", .{o}) catch "order",
         .orders_all => "STRUCTURE", // insert, delete, a new section
         .seq_all => "SEQUENCE", // describe() diffs the blobs into a row
@@ -594,10 +609,29 @@ pub fn describe(rec: Record, sd: bool, buf: []u8) []const u8 {
         .smp_field => std.fmt.bufPrint(buf, "{s}  {d} > {d}", .{
             where, wordOf(rec.before), wordOf(rec.after),
         }) catch where,
-        .smp_name => std.fmt.bufPrint(buf, "{s}  \"{s}\" > \"{s}\"", .{
+        // an I## field's word is an i32 in disguise (pitch-pan is
+        // signed) — print it as one, or -7 reads as 4294967289
+        .ii_field => std.fmt.bufPrint(buf, "{s}  {d} > {d}", .{
+            where,
+            @as(i32, @bitCast(wordOf(rec.before))),
+            @as(i32, @bitCast(wordOf(rec.after))),
+        }) catch where,
+        // a map row reads the way the list draws it: sample at note
+        .ii_map => blk: {
+            var na: [3]u8 = undefined;
+            var nb: [3]u8 = undefined;
+            const wa = wordOf(rec.before);
+            const wb = wordOf(rec.after);
+            _ = itf.noteText(@intCast((wa >> 8) + 1), &na);
+            _ = itf.noteText(@intCast((wb >> 8) + 1), &nb);
+            break :blk std.fmt.bufPrint(buf, "{s}  P{d:0>2} {s} > P{d:0>2} {s}", .{
+                where, wa & 0xFF, &na, wb & 0xFF, &nb,
+            }) catch where;
+        },
+        .smp_name, .ii_name => std.fmt.bufPrint(buf, "{s}  \"{s}\" > \"{s}\"", .{
             where, valText(rec.before), valText(rec.after),
         }) catch where,
-        .ins_whole, .orders_all, .proj_field => std.fmt.bufPrint(buf, "{s}", .{where}) catch where,
+        .ins_whole, .orders_all, .proj_field, .ii_map_all => std.fmt.bufPrint(buf, "{s}", .{where}) catch where,
         .pattern_count => std.fmt.bufPrint(buf, "{s}  {d} > {d} patterns", .{
             where, wordOf(rec.before), wordOf(rec.after),
         }) catch where,

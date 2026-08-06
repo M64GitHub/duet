@@ -112,6 +112,7 @@ const widgets = @import("ui/widgets.zig");
 const patedit = @import("ui/patedit.zig");
 const swiedit = @import("ui/swiedit.zig");
 const smpedit = @import("ui/smpedit.zig");
+const insedit = @import("ui/insedit.zig");
 
 const MIN_COLS: usize = 80;
 const MIN_ROWS: usize = 24;
@@ -329,6 +330,10 @@ pub fn main() !void {
     var start_col_view: hud.ColView = .full;
     var start_swi = false; // --page swi: the instruments page, EDITOR focused
     var start_smp = false; // --page smp: ... with the SAMPLE editor focused
+    // --ins-page: the I## editor's boot twin, one per SUB-PAGE — any
+    // sub-view a key can reach needs one, or it cannot be verified
+    // headlessly at all (the --chan-view rule)
+    var start_ins_page: ?insedit.SubPage = null;
     var grid: hud.Grid = .it; // --view: which pattern grid to start on
     var view_set = false; // explicit --view wins over the co-play default
     var keys_path_arg: ?[]const u8 = null; // --keys <layout.zon>
@@ -472,6 +477,23 @@ pub fn main() !void {
                 .full
             else
                 return usageError("--chan-view <full|ins|note>");
+            i += 1;
+        } else if (std.mem.eql(u8, a, "--ins-page")) {
+            if (i + 1 >= args.len) return usageError("--ins-page <gen|map|vol|pan|pit>");
+            const ip = args[i + 1];
+            start_ins_page = if (std.mem.eql(u8, ip, "gen"))
+                .general
+            else if (std.mem.eql(u8, ip, "map"))
+                .map
+            else if (std.mem.eql(u8, ip, "vol"))
+                .vol
+            else if (std.mem.eql(u8, ip, "pan"))
+                .pan
+            else if (std.mem.eql(u8, ip, "pit"))
+                .pitch
+            else
+                return usageError("--ins-page <gen|map|vol|pan|pit>");
+            start_page = .instruments; // the flag names a sub-page OF ins
             i += 1;
         } else if (std.mem.eql(u8, a, "--swm-view")) {
             grid = .swm; // alias for --view swm
@@ -914,7 +936,7 @@ pub fn main() !void {
                 try dumpSwi(inst, fname);
             }
         },
-        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, if (wavs_pending) wav_files.items else &.{}, start_page, start_viz, start_bars, sid_channels, sid_chan_count, sid_model orelse .mos8580, cli_rig, grid, start_help, start_open, start_len, start_undo, start_swi, start_smp, start_split, start_col_view, &km),
+        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, if (wavs_pending) wav_files.items else &.{}, start_page, start_viz, start_bars, sid_channels, sid_chan_count, sid_model orelse .mos8580, cli_rig, grid, start_help, start_open, start_len, start_undo, start_swi, start_smp, start_ins_page, start_split, start_col_view, &km),
         .sid_test => |maybe_wav| try runSidTest(allocator, maybe_wav, sid_model orelse .mos6581),
         .swi_test => |maybe_wav| try runSwiTest(allocator, maybe_wav, &swi_pool, sid_model orelse .mos8580),
         .render => {
@@ -997,7 +1019,7 @@ pub fn main() !void {
             // imports into a CLI-loaded module happened before the mode
             // switch — the in-memory song differs from its file now
             if (wav_files.items.len > 0 and !wavs_pending) sess.dirty = true;
-            try runTerminal(allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_undo, start_swi, start_smp, start_split, start_col_view);
+            try runTerminal(allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_undo, start_swi, start_smp, start_ins_page, start_split, start_col_view);
         },
     }
 }
@@ -1577,6 +1599,8 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\  --view <g>           co-play pattern grid: it|unity|poly|swm ('v' cycles)
         \\  --chan-view <c>      channel width: full|ins|note (^W cycles) - the
         \\                       narrow faces drop the vol/fx pieces and fit more song
+        \\  --ins-page <p>       boot inside the I## editor's sub-page:
+        \\                       gen|map|vol|pan|pit (implies --page ins)
         \\  --split              boot with the SID block pinned right (F4 toggles)
         \\  --viz <m>            visualizer mode, implies --page viz:
         \\                       vu|spectrum|duo|scope|copper|plasma
@@ -1853,6 +1877,7 @@ fn runDumpScreen(
     undo_popup: bool,
     swi_edit: bool,
     smp_edit: bool,
+    iti_page: ?insedit.SubPage,
     split: bool,
     col_view: hud.ColView,
     km: *const keymap.Keymap,
@@ -1936,6 +1961,7 @@ fn runDumpScreen(
         swiedit.refocus(&st.swi_ed, st.swiSel().?);
     }
     if (smp_edit) selectFirstSample(&st); // --page smp: ... the sample's
+    if (iti_page) |sub| selectFirstInstrument(&st, sub); // --ins-page: I##'s
     st.noteInsSelection(); // seed the LAST chip for headless dumps
     syncPattern(&st);
 
@@ -3079,13 +3105,14 @@ fn insNav(
                 return true;
             },
             .Right => {
-                st.rack_btn = @min(st.rack_btn + 1, 1);
+                st.rack_btn = @min(st.rack_btn + 1, @as(u8, @intCast(st.rackBtnCount() - 1)));
                 return true;
             },
             .Enter => {
-                switch (st.rack_btn) {
+                switch (@min(st.rack_btn, st.rackBtnCount() - 1)) {
                     0 => dlg.openFor(.swi, cfg),
-                    else => swiAddInstrument(allocator, sess, st, engine, rig, sid_ok, audio_ok, null),
+                    1 => swiAddInstrument(allocator, sess, st, engine, rig, sid_ok, audio_ok, null),
+                    else => itiNew(allocator, sess, st, engine, rig, sid_ok, audio_ok),
                 }
                 return true;
             },
@@ -3096,7 +3123,9 @@ fn insNav(
     // down to a button row could only ever copy the LAST one) — two
     // keys the rack's piano does not want
     if (k.type == .CtrlChar and k.sequence.len == 1 and k.sequence[0] == 'd') {
-        if (st.smpSelIdx() != null)
+        if (st.itiSelIdx() != null)
+            itiDuplicate(allocator, sess, st, engine, rig, sid_ok, audio_ok)
+        else if (st.smpSelIdx() != null)
             smpDuplicate(allocator, sess, st, engine, rig, sid_ok, audio_ok)
         else
             swiAddInstrument(allocator, sess, st, engine, rig, sid_ok, audio_ok, st.ins_sel);
@@ -3104,6 +3133,13 @@ fn insNav(
     }
     if (k.type == .Backspace) {
         if (st.ins_sel >= total) return true; // the button row owns no instrument
+        if (st.itiSelIdx() != null) {
+            // deleting an I## drags the pattern-ins renumber and its
+            // undo records with it — that whole class is II.3, and a
+            // verb keeps its refusal until it can do the job right
+            st.setStatusImportant("I## delete lands with II.3 (it renumbers the song)");
+            return true;
+        }
         if (st.frame_no < st.confirm_del_until) {
             st.confirm_del_until = 0;
             if (st.smpSelIdx() != null)
@@ -3121,8 +3157,8 @@ fn insNav(
         return true;
     }
     // ... and every editable entry opens ITS editor to the right
-    // (session 15 for S##/W##, session 16 for P##). No mode: the cursor
-    // moves there, the piano stays behind on the rack.
+    // (session 15 for S##/W##, session 16 for P##, I.2b for I##). No
+    // mode: the cursor moves there, the piano stays behind on the rack.
     if (k.type == .Right or k.type == .Enter) {
         if (st.swiSel()) |inst| {
             st.ins_focus = .editor;
@@ -3135,6 +3171,13 @@ fn insNav(
             st.ins_focus = .editor;
             st.smp_ed.cur = .{};
             smpedit.refocus(&st.smp_ed, smp);
+            return true;
+        }
+        if (st.itiSel()) |inst| {
+            // the sub-page is STICKY on purpose: which page you were on
+            // is the thing worth remembering across instruments
+            st.ins_focus = .editor;
+            insedit.refocus(&st.iti_ed, inst);
             return true;
         }
     }
@@ -3624,6 +3667,23 @@ fn selectFirstSample(st: *hud.State) void {
     st.noteInsSelection();
 }
 
+/// `--ins-page <sub>`: put the rack cursor on the first I## and step
+/// into the named sub-page, so every page of the I## editor has a
+/// headless dump of its own (the boot-twin rule: any sub-view a key
+/// can reach needs one).
+fn selectFirstInstrument(st: *hud.State, sub: insedit.SubPage) void {
+    if (st.itInsCount() == 0) return;
+    st.ins_sel = 0;
+    st.ins_focus = .editor;
+    st.iti_ed = .{ .sub = sub };
+    insedit.refocus(&st.iti_ed, st.itiSel().?);
+    // the one-shot dump never runs the per-frame scroll-follow, so
+    // follow HERE at the minimum terminal's height — the map cursor
+    // (C-5) must be on screen or the dump shows a cursorless list
+    insedit.scrollFollowMap(&st.iti_ed, insview.itiMapRowsVisible(MIN_ROWS));
+    st.noteInsSelection();
+}
+
 // --------------------------------------------- THE SAMPLE EDITOR (M11)
 //
 // The SWI bridge's twin, over PCM. The rack names a sample; the cursor
@@ -3774,6 +3834,258 @@ fn smpEditNav(sess: *Session, st: *hud.State, k: anytype) bool {
         else => return false,
     }
     return true;
+}
+
+// --------------------------------------------- THE I## EDITOR (I.2b)
+//
+// The third editor behind the rack's one cursor. GENERAL fields are
+// single scalar stores into the live instrument (the audio thread reads
+// the old value or the new one); a MAP row is a {note, sample} pair
+// whose one-frame tear is the accepted smpedit-loop-window class — see
+// insedit.zig's header. Undo scope: `.it_instrument`, field records
+// like smpedit's, map spreads as whole-map blobs.
+
+/// The mutable IT instrument the rack cursor names (I##).
+fn itiTarget(sess: *Session, st: *const hud.State) ?*itf.Instrument {
+    const i = st.itiSelIdx() orelse return null;
+    const m = sess.module orelse return null;
+    if (i >= m.instruments.len) return null;
+    return &m.instruments[i];
+}
+
+/// What the map may point at — assembled HERE and nowhere else
+/// (ordedit's one-Ctx rule).
+fn itiCtx(sess: *Session) insedit.Ctx {
+    const m = sess.module orelse return .{};
+    return .{ .samples = @intCast(@min(m.samples.len, 99)) };
+}
+
+/// Publish one editor write into the live instrument, and record it.
+fn itiApply(sess: *Session, st: *hud.State, patch: insedit.Patch) void {
+    const ins = itiTarget(sess, st) orelse return;
+    const scope = undoScope(st);
+    switch (patch) {
+        .set => |s| {
+            if (scope) |sc| sess.undo.push(
+                sc,
+                .{ .ii_field = @intFromEnum(s.f) },
+                .{ .word = @bitCast(insedit.value(ins, s.f)) },
+                .{ .word = @bitCast(s.v) },
+                undoRun(st),
+            );
+            insedit.store(ins, s.f, s.v);
+        },
+        .name => |n| {
+            // same arena story as the sample's name (smpApply)
+            const m = sess.module orelse return;
+            const buf = m.arena.allocator().dupe(u8, n.buf[0..n.len]) catch return;
+            if (scope) |sc| sess.undo.push(
+                sc,
+                .ii_name,
+                .{ .blob = ins.name },
+                .{ .blob = buf },
+                undoRun(st),
+            );
+            ins.name = buf;
+        },
+        .map => |mp| {
+            const before = ins.note_map[mp.row];
+            if (scope) |sc| sess.undo.push(
+                sc,
+                .{ .ii_map = mp.row },
+                .{ .word = @as(u32, before.note) << 8 | before.sample },
+                .{ .word = @as(u32, mp.note) << 8 | mp.sample },
+                undoRun(st),
+            );
+            ins.note_map[mp.row] = .{ .note = mp.note, .sample = mp.sample };
+        },
+        .map_all => |mm| {
+            // 'a' rewrites all 120 entries — no patch is smaller than
+            // the map, and at 240 bytes the map is small (.seq_all's
+            // argument, again)
+            if (scope) |sc| sess.undo.push(
+                sc,
+                .ii_map_all,
+                .{ .blob = std.mem.sliceAsBytes(ins.note_map[0..]) },
+                .{ .blob = std.mem.sliceAsBytes(mm[0..]) },
+                undoRun(st),
+            );
+            ins.note_map = mm;
+        },
+    }
+    sess.dirty = true;
+    st.dirty = true;
+}
+
+fn itiAct(sess: *Session, st: *hud.State, act: insedit.Action) bool {
+    switch (act) {
+        .write => |p| {
+            itiApply(sess, st, p);
+            return true;
+        },
+        .refuse => |why| {
+            st.setStatusImportant(why);
+            return true;
+        },
+        .pass => return false,
+    }
+}
+
+/// One printable key inside the I## editor.
+fn itiEditChar(
+    sess: *Session,
+    st: *hud.State,
+    rig: *swrig.SidRig,
+    player_inst: ?*pl.Player,
+    jam_hold: *[96]u64,
+    ch: u8,
+    shift: bool,
+) bool {
+    const ins = itiTarget(sess, st) orelse return false;
+    if (ch == ' ' and shift) {
+        insKillNotes(st, rig, player_inst, jam_hold);
+        return true;
+    }
+    if (itiAct(sess, st, insedit.key(&st.iti_ed, ins, itiCtx(sess), ch))) return true;
+    if (ch == ' ') {
+        // the test note rides the jam path, which resolves the note map
+        // and the envelopes exactly like a pattern trigger
+        smpTestNote(st, player_inst, jam_hold);
+        return true;
+    }
+    return false;
+}
+
+/// The I## editor's non-printable keys — smpEditNav's list plus the
+/// strip stop and the map's page stride.
+fn itiEditNav(sess: *Session, st: *hud.State, k: anytype) bool {
+    const ins = itiTarget(sess, st) orelse return false;
+    const ctx = itiCtx(sess);
+    switch (k.type) {
+        .Escape => st.ins_focus = .rack,
+        .Left => {
+            if (insedit.atLeftEdge(&st.iti_ed))
+                st.ins_focus = .rack
+            else
+                insedit.moveHoriz(&st.iti_ed, ins, -1);
+        },
+        .Right => insedit.moveHoriz(&st.iti_ed, ins, 1),
+        .Up => insedit.moveVert(&st.iti_ed, ins, -1),
+        .Down => insedit.moveVert(&st.iti_ed, ins, 1),
+        .PageUp => insedit.movePage(&st.iti_ed, ins, -1),
+        .PageDown => insedit.movePage(&st.iti_ed, ins, 1),
+        .ShiftLeft => return itiAct(sess, st, insedit.nudge(&st.iti_ed, ins, ctx, -1)),
+        .ShiftRight => return itiAct(sess, st, insedit.nudge(&st.iti_ed, ins, ctx, 1)),
+        .ShiftUp => return itiAct(sess, st, insedit.nudge(&st.iti_ed, ins, ctx, 16)),
+        .ShiftDown => return itiAct(sess, st, insedit.nudge(&st.iti_ed, ins, ctx, -16)),
+        .Enter => {
+            if (st.iti_ed.on_strip) {
+                // ENTER on the strip = DOWN: step into the page
+                insedit.moveVert(&st.iti_ed, ins, 1);
+                return true;
+            }
+            return itiAct(sess, st, insedit.command(&st.iti_ed, ins, .activate));
+        },
+        .Backspace, .Delete => return itiAct(sess, st, insedit.command(&st.iti_ed, ins, .backspace)),
+        .Home => {
+            if (st.iti_ed.sub == .map) st.iti_ed.map_row = 0 else st.iti_ed.cur = .{};
+            insedit.refocus(&st.iti_ed, ins);
+        },
+        else => return false,
+    }
+    return true;
+}
+
+/// The rack's `[+I##]` button: a blank instrument, every key mapped to
+/// P01 (a NEW instrument that jams silence would explain nothing).
+/// Module surgery, so it runs the device-stopped cycle every load uses.
+fn itiNew(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    engine: *sid_eng.SidEngine,
+    rig: *swrig.SidRig,
+    sid_ok: bool,
+    audio_ok: *bool,
+) void {
+    var buf: [96]u8 = undefined;
+    const m = sess.module orelse {
+        st.setStatus("+I##: no IT module in this session");
+        return;
+    };
+    transportStop(rig, sess.player_inst, sess.sw_player);
+    if (audio_ok.*) audio.stop();
+    teardownGraph(allocator, sess, engine, rig, sid_ok);
+    const smp: u8 = if (m.samples.len > 0) 1 else 0;
+    const n = m.appendInstrument("untitled", smp) catch |err| blk: {
+        st.setStatusImportant(if (err == error.TooManyInstruments)
+            "+I##: 99 instruments is IT's own ceiling"
+        else
+            "+I##: out of memory");
+        break :blk 0;
+    };
+    buildGraph(allocator, sess, engine, rig, sid_ok) catch {
+        teardownGraph(allocator, sess, engine, rig, sid_ok);
+    };
+    if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
+        audio_ok.* = false;
+    };
+    st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
+    if (n == 0) return;
+    sess.dirty = true;
+    st.dirty = true;
+    st.ins_sel = n - 1;
+    st.noteInsSelection();
+    st.ins_focus = .editor;
+    st.iti_ed = .{};
+    insedit.refocus(&st.iti_ed, &m.instruments[n - 1]);
+    st.setStatus(std.fmt.bufPrint(&buf, "I{d:0>2} created{s} - name it", .{
+        n,
+        @as([]const u8, if (smp != 0) ", every key plays P01" else " (no samples to map yet)"),
+    }) catch "instrument created");
+}
+
+/// ^D on an I## entry: the rack's COPY, instrument flavour — settings,
+/// map and envelopes all come along; the two slots share nothing after.
+fn itiDuplicate(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    engine: *sid_eng.SidEngine,
+    rig: *swrig.SidRig,
+    sid_ok: bool,
+    audio_ok: *bool,
+) void {
+    var buf: [96]u8 = undefined;
+    const idx = st.itiSelIdx() orelse return;
+    const m = sess.module orelse return;
+    transportStop(rig, sess.player_inst, sess.sw_player);
+    if (audio_ok.*) audio.stop();
+    teardownGraph(allocator, sess, engine, rig, sid_ok);
+    const n = m.duplicateInstrument(idx) catch |err| blk: {
+        st.setStatusImportant(if (err == error.TooManyInstruments)
+            "COPY: 99 instruments is IT's own ceiling"
+        else
+            "COPY: out of memory");
+        break :blk 0;
+    };
+    buildGraph(allocator, sess, engine, rig, sid_ok) catch {
+        teardownGraph(allocator, sess, engine, rig, sid_ok);
+    };
+    if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
+        audio_ok.* = false;
+    };
+    st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
+    if (n == 0) return;
+    sess.dirty = true;
+    st.dirty = true;
+    st.ins_sel = n - 1;
+    st.noteInsSelection();
+    st.ins_focus = .editor;
+    insedit.refocus(&st.iti_ed, &m.instruments[n - 1]);
+    st.setStatus(std.fmt.bufPrint(&buf, "I{d:0>2} COPY of {s} - name it", .{
+        n, m.instruments[idx].name,
+    }) catch "instrument copied");
 }
 
 /// ^D on a P## entry: another slot with the same PCM and the same
@@ -4219,7 +4531,8 @@ fn undoScope(st: *const hud.State) ?undo.Scope {
         },
         .instruments => {
             // what the rack cursor NAMES decides, exactly as it decides
-            // which of the two editors the keys reach
+            // which of the three editors the keys reach
+            if (st.itiSelIdx()) |i| return .{ .it_instrument = @intCast(i) };
             if (st.smpSelIdx()) |i| return .{ .sample = @intCast(i) };
             const base = st.sidBase();
             if (st.ins_sel < base or st.ins_sel >= st.insCount()) return null;
@@ -4272,6 +4585,14 @@ fn undoRun(st: *const hud.State) u64 {
     h = h *% 31 +% st.swi_ed.cur.idx;
     h = h *% 31 +% st.swi_ed.cur.col;
     h = h *% 31 +% st.smp_ed.cur.idx;
+    // ... and the I## editor's whole cursor: page, strip stop, field,
+    // map row + column — a typed sample number folds into one step and
+    // any move of any of these starts a new one
+    h = h *% 31 +% @intFromEnum(st.iti_ed.sub);
+    h = h *% 31 +% @intFromBool(st.iti_ed.on_strip);
+    h = h *% 31 +% st.iti_ed.cur.idx;
+    h = h *% 31 +% st.iti_ed.map_row;
+    h = h *% 31 +% st.iti_ed.map_col;
     // the SONG screen's two panels: an order row, a channel row, and
     // which field of it — so a typed pattern number folds into one step
     // and stepping to the next position starts a new one
@@ -4554,6 +4875,58 @@ fn applyUndoRecord(sess: *Session, st: *hud.State, scope: undo.Scope, rec: undo.
             st.seq_track = sq.trk;
             st.seq_pos = @min(st.seq_pos, swmod.seqLen(sm.sequences[idx]) -| 1);
             sess.swm_dirty = true;
+        },
+        // THE I## EDITOR (I.2b): scalars through insedit.store — the
+        // same single stores the editor makes — the name through the
+        // arena, the map row-wise or whole. The map records walk the
+        // cursor to what they touched, so ^Z is visible.
+        .it_instrument => |i| {
+            const m = sess.module orelse return;
+            if (i >= m.instruments.len) return;
+            const ins = &m.instruments[i];
+            switch (rec.addr) {
+                .ii_field => |fi| {
+                    const n_fields = @typeInfo(insedit.Field).@"enum".fields.len;
+                    if (fi >= n_fields) return;
+                    const f: insedit.Field = @enumFromInt(fi);
+                    insedit.store(ins, f, @bitCast(switch (v) {
+                        .word => |w| w,
+                        else => return,
+                    }));
+                },
+                .ii_name => {
+                    const bytes = switch (v) {
+                        .blob => |b| b,
+                        else => return,
+                    };
+                    ins.name = m.arena.allocator().dupe(u8, bytes) catch return;
+                    insedit.refocus(&st.iti_ed, ins);
+                },
+                .ii_map => |row| {
+                    const w = switch (v) {
+                        .word => |x| x,
+                        else => return,
+                    };
+                    if (row >= 120) return;
+                    ins.note_map[row] = .{
+                        .note = @intCast(@min(w >> 8, 119)),
+                        .sample = @intCast(w & 0xFF),
+                    };
+                    st.iti_ed.sub = .map;
+                    st.iti_ed.map_row = row;
+                },
+                .ii_map_all => {
+                    const bytes = switch (v) {
+                        .blob => |b| b,
+                        else => return,
+                    };
+                    if (bytes.len != @sizeOf(@TypeOf(ins.note_map))) return;
+                    @memcpy(std.mem.sliceAsBytes(ins.note_map[0..]), bytes);
+                    st.iti_ed.sub = .map;
+                },
+                else => return,
+            }
+            sess.dirty = true;
         },
         // the rest record nothing yet (step 7) — an empty stack can
         // never hand us one of their records
@@ -6773,6 +7146,7 @@ fn runTerminal(
     start_undo: bool,
     start_swi: bool,
     start_smp: bool,
+    start_ins_page: ?insedit.SubPage,
     start_split: bool,
     start_col_view: hud.ColView,
 ) !void {
@@ -6882,6 +7256,7 @@ fn runTerminal(
         swiedit.refocus(&st.swi_ed, st.swiSel().?);
     }
     if (start_smp) selectFirstSample(&st); // --page smp: inside the sample
+    if (start_ins_page) |sub| selectFirstInstrument(&st, sub); // --ins-page
     buildKeyHint(&st, &km);
 
     // the file dialog + its config (shared favorites, last dirs)
@@ -7319,9 +7694,11 @@ fn runTerminal(
                         if (k.event != .Press) {
                             // held keys: swallow what would type
                             if (swiTarget(sess, &st) != null or
-                                smpTarget(sess, &st) != null) continue;
+                                smpTarget(sess, &st) != null or
+                                itiTarget(sess, &st) != null) continue;
                         } else if (swiEditChar(sess, &st, rig, player_inst, &jam_hold, k.sequence[0], k.shift) or
-                            smpEditChar(sess, &st, rig, player_inst, &jam_hold, k.sequence[0], k.shift))
+                            smpEditChar(sess, &st, rig, player_inst, &jam_hold, k.sequence[0], k.shift) or
+                            itiEditChar(sess, &st, rig, player_inst, &jam_hold, k.sequence[0], k.shift))
                         {
                             continue;
                         }
@@ -7424,7 +7801,8 @@ fn runTerminal(
                         .song => songNav(sess, &st, player_inst, sw_player, k, cols),
                         .song_swm => swmSongNav(sess, &st, k),
                         .instruments => (st.ins_focus == .editor and
-                            (swiEditNav(sess, &st, k) or smpEditNav(sess, &st, k))) or
+                            (swiEditNav(sess, &st, k) or smpEditNav(sess, &st, k) or
+                                itiEditNav(sess, &st, k))) or
                             (st.ins_focus == .rack and
                                 insNav(allocator, sess, &st, engine, rig, sid_ok, &audio_ok, k, &dlg, &cfg)),
                         .visualizer => vizNav(&st, k),
@@ -8080,6 +8458,10 @@ fn runTerminal(
                     // the sample grid is fixed, so only the index needs
                     // holding — there is nothing under it that can shrink
                     st.smp_ed.cur.idx = @min(st.smp_ed.cur.idx, smpedit.FIELDS.len - 1);
+                } else if (st.itiSel() != null) {
+                    st.iti_ed.cur.idx = @min(st.iti_ed.cur.idx, insedit.FIELDS.len - 1);
+                    st.iti_ed.map_row = @min(st.iti_ed.map_row, 119);
+                    insedit.scrollFollowMap(&st.iti_ed, insview.itiMapRowsVisible(rows));
                 } else st.ins_focus = .rack;
             }
         }
