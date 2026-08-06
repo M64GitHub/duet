@@ -180,6 +180,10 @@ pub const InsFocus = enum { rack, editor };
 /// message share it exactly — see setStatusImportant.
 pub const CONFIRM_FRAMES: u64 = 120;
 
+/// "no live envelope position" — pairs with player.ENV_POS_NONE (the
+/// UI stays movy-free of player imports; the two constants must agree).
+pub const ENV_DOT_NONE: u32 = 0xFFFF_FFFF;
+
 pub const State = struct {
     module: ?*const itf.Module = null,
     swm: ?*const swmod.SwModule = null,
@@ -258,6 +262,13 @@ pub const State = struct {
     /// gate like confirm_pat: the offer must never create data off the
     /// press that merely flipped the mode.
     confirm_seed_until: u64 = 0,
+    /// THE ENVELOPE DOT (I.2e): the selected I##'s LIVE envelope
+    /// positions (0 vol, 1 pan, 2 pitch), mirrored each frame from the
+    /// player's `env_pos_pub` atomics — jam a note on the ins page and
+    /// the dot rides the curve. ENV_DOT_NONE = no dot (headless dumps
+    /// have no player and stay there; the --shot twin synthesizes one).
+    env_dot: [3]u32 = @splat(ENV_DOT_NONE),
+    env_dot_watch: u8 = 0, // the I## last watched — a change clears the pubs
     // THE UNDO HISTORY POPUP (^U, session 23). The store lives in the
     // Session — this is the VIEW of it, refilled each frame for the
     // scope under the cursor, so a headless dump can fill it too.

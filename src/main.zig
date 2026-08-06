@@ -1772,6 +1772,9 @@ fn runShot(
         st.module = mod;
         selectFirstInstrument(&st, iti_page.?);
         st.iti_ed.env.node = 3;
+        // the LIVE DOT's synthesized twin: parked mid-slope between
+        // nodes 2 and 3, where interpolation is visible (I.2e)
+        st.env_dot = @splat(45);
         var i: u32 = 0;
         while (i < frames) : (i += 1) {
             st.frame_no = i;
@@ -8437,6 +8440,18 @@ fn runTerminal(
             const snap = p.snapshot.load(.acquire);
             st.live_speed = @intCast((snap >> 48) & 0xFF); // the RUNNING clock
             st.live_tempo = @intCast(snap >> 56); // (header shows it playing)
+            // THE ENVELOPE DOT (I.2e): watch the selected I## and
+            // mirror its live positions. A watch CHANGE clears the
+            // pubs — the old voice stops publishing (its ins gate
+            // fails) but its last value would otherwise stick to the
+            // new instrument's graph.
+            const watch: u8 = if (st.itiSelIdx()) |i| @intCast(@min(i + 1, 255)) else 0;
+            p.watch_ins.store(watch, .monotonic);
+            if (watch != st.env_dot_watch) {
+                st.env_dot_watch = watch;
+                for (&p.env_pos_pub) |*a| a.store(pl.ENV_POS_NONE, .monotonic);
+            }
+            for (0..3) |k| st.env_dot[k] = p.env_pos_pub[k].load(.monotonic);
             if (!swm_on_screen) {
                 st.play_order = @intCast((snap >> 32) & 0xFFFF);
                 st.play_pattern = @intCast((snap >> 16) & 0xFFFF);

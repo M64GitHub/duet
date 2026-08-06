@@ -734,17 +734,17 @@ pub fn describe(ins: *const Ins, ed: *const Editor, buf: []u8) []const u8 {
         .rand_vol => if (v == 0)
             "RANDOM VOLUME 0: every note starts at full strength"
         else
-            fmt(buf, "RANDOM VOLUME {d}%: each note starts up to {d}% quieter (plays with I.2e)", .{ v, v }),
+            fmt(buf, "RANDOM VOLUME {d}%: every note draws a fresh level within +-{d}% (IT caps at the gv ceiling)", .{ v, v }),
         .rand_pan => if (v == 0)
             "RANDOM PAN 0: every note lands where the pan says"
         else
-            fmt(buf, "RANDOM PAN {d}: each note lands up to {d} pan steps off centre (plays with I.2e)", .{ v, v }),
+            fmt(buf, "RANDOM PAN {d}: every note lands up to {d} pan steps off its pan, either side", .{ v, v }),
         .pps => if (v == 0)
             "PITCH-PAN 0: pitch does not move the pan ('-' flips the sign)"
         else blk: {
             var nb: [3]u8 = undefined;
             _ = itf.noteText(@intCast(value(ins, .ppc) + 1), &nb);
-            break :blk fmt(buf, "PITCH-PAN {d}: notes above {s} drift {s} (plays with I.2e; '-' flips)", .{
+            break :blk fmt(buf, "PITCH-PAN {d}: notes above {s} drift {s} ('-' flips)", .{
                 v, &nb,
                 @as([]const u8, if (v > 0) "right, below it left" else "left, below it right"),
             });
@@ -755,7 +755,7 @@ pub fn describe(ins: *const Ins, ed: *const Editor, buf: []u8) []const u8 {
             break :blk fmt(buf, "PITCH-PAN CENTER {s}: the key where the pitch-pan drift sits centred", .{&nb});
         },
         .ifc_on => if (v == 1)
-            fmt(buf, "FILTER CUTOFF armed at {d}/127 (stored; DUET's filter is on the playback backlog)", .{
+            fmt(buf, "FILTER CUTOFF armed at {d}/127 (stored; the filter is I.3c on the mixer road)", .{
                 value(ins, .ifc),
             })
         else

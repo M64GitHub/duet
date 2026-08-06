@@ -71,6 +71,19 @@ const Voice = struct {
     env_pan: EnvState = .{},
     env_pitch: EnvState = .{},
 
+    /// I.2e — drawn ONCE at trigger, frozen for the note (schism: not
+    /// redrawn on porta). `swing_vol` offsets the COMBINED sample x
+    /// instrument global-volume term in its own 0..64 units
+    /// (floor(d * RV% * iv), IT's shape); `swing_pan` is pitch-pan
+    /// separation + random pan on the 0..64 pan scale. Both stay 0 for
+    /// instruments that use neither — and the gain path BRANCHES on
+    /// that, so a no-swing render is bit-identical to pre-I.2e.
+    swing_vol: i32 = 0,
+    swing_pan: i32 = 0,
+    /// Trigger-order stamp (0 = never stamped): the envelope dot
+    /// follows the NEWEST voice of the watched instrument.
+    serial: u32 = 0,
+
     // per-tick computed gains (declick ramp targets)
     tgt_l: f32 = 0,
     tgt_r: f32 = 0,
@@ -140,6 +153,9 @@ const Channel = struct {
 
 // --------------------------------------------------------------- player
 
+/// "no envelope position" in `env_pos_pub` — see THE ENVELOPE DOT.
+pub const ENV_POS_NONE: u32 = 0xFFFF_FFFF;
+
 pub const Player = struct {
     mod: *const itf.Module,
     rate: u32,
@@ -182,6 +198,23 @@ pub const Player = struct {
     /// last (a queued note-on has not reached a voice yet).
     preview_smp: [N_PREVIEW]itf.Sample = @splat(.{}),
     preview_busy: std.atomic.Value(u8) = std.atomic.Value(u8).init(0),
+    /// I.2e randomness (RV/RP swings): xorshift32 with a FIXED seed,
+    /// audio-thread only, reset by restart() (via init's defaults) — so
+    /// the same song renders the same bytes every time, which is what
+    /// keeps the corpus pins and the byte-A/B habit meaningful. "Random"
+    /// here means uncorrelated between triggers, not between runs.
+    rng: u32 = 0xD0E7A11E,
+    /// THE ENVELOPE DOT (I.2e stretch). The UI names a 1-based I## to
+    /// watch (0 = none); the NEWEST voice of that instrument publishes
+    /// its three envelope positions after every tick. ENV_POS_NONE =
+    /// no dot (env off, voice dead, or nothing triggered yet). The UI
+    /// clears the pubs itself when the watched instrument changes —
+    /// the old voice stops publishing (ins gate) but its last value
+    /// would otherwise stick.
+    watch_ins: std.atomic.Value(u8) = std.atomic.Value(u8).init(0),
+    env_pos_pub: [3]std.atomic.Value(u32) = @splat(std.atomic.Value(u32).init(ENV_POS_NONE)),
+    voice_serial: u32 = 0, // audio-thread only: trigger order
+    watch_serial: u32 = 0, // newest serial whose ins matched watch_ins
     /// tempo<<56 | speed<<48 | order<<32 | pattern<<16 | row — written
     /// by the audio thread for the UI (speed/tempo are the LIVE clock,
     /// so the header shows Axx/Txx breathing — session 12)
@@ -953,6 +986,17 @@ pub const Player = struct {
 
     // ------------------------------------------------------- note trigger
 
+    /// Uniform in [-1, 1) off the fixed-seed xorshift32 — one draw per
+    /// armed swing, at trigger time only (never in the mix loop).
+    fn randUnit(self: *Player) f32 {
+        var x = self.rng;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        self.rng = x;
+        return @as(f32, @floatFromInt(@as(i32, @bitCast(x)))) / 2147483648.0;
+    }
+
     fn sampleForNote(self: *Player, ins: u8, note: u8) struct { smp: u8, note: u8 } {
         if (!self.mod.flags.instruments)
             return .{ .smp = ins, .note = note };
@@ -1184,6 +1228,36 @@ pub const Player = struct {
             }
             // instrument default pan (bit7 CLEAR = use)
             if (ip.default_pan & 0x80 == 0) ch.pan = @min(@as(i32, ip.default_pan & 127), 64);
+
+            // I.2e — pitch-pan separation + the random swings, all
+            // drawn ONCE at trigger and frozen on the voice. PPS uses
+            // the MAPPED note (schism translates through the map before
+            // its PPS block): delta = (note0 - PPC) * PPS / 2 on the
+            // 0..256 scale = /8 on ours. RV offsets the combined
+            // sample x instrument gv term by floor(d * RV% * iv); RP is
+            // d * RP on our 0..64 pan scale (schism: d * RP * 4 on
+            // 0..256). Draw order (vol, then pan) is FIXED — the seed
+            // is deterministic and the sequence is part of the render.
+            if (ip.rand_vol != 0) {
+                const iv = @divTrunc(@as(i32, smp.global_vol) * @as(i32, ip.global_vol), 128);
+                ch.v.swing_vol = @intFromFloat(@floor(self.randUnit() *
+                    @as(f32, @floatFromInt(@min(ip.rand_vol, 100))) / 100.0 *
+                    @as(f32, @floatFromInt(iv))));
+            }
+            var pdelta: i32 = 0;
+            if (ip.pps != 0)
+                pdelta = @divTrunc((@as(i32, mapped.note) - 1 - @as(i32, ip.ppc)) * @as(i32, ip.pps), 8);
+            if (ip.rand_pan != 0)
+                pdelta += @intFromFloat(@trunc(self.randUnit() *
+                    @as(f32, @floatFromInt(@min(ip.rand_pan, 64)))));
+            ch.v.swing_pan = pdelta;
+
+            // the envelope dot follows the newest voice of the watched I##
+            self.voice_serial +%= 1;
+            if (self.voice_serial == 0) self.voice_serial = 1; // 0 = never
+            ch.v.serial = self.voice_serial;
+            if (ins_idx == self.watch_ins.load(.monotonic))
+                self.watch_serial = self.voice_serial;
         }
 
         ch.vib_pos = 0;
@@ -1657,7 +1731,14 @@ pub const Player = struct {
         if (!v.active) return;
 
         var env_vol: i32 = 64;
-        var pan = pan_in;
+        // the trigger-drawn pan offset (PPS + random pan) rides ON TOP
+        // of wherever the channel pan currently is, before the pan
+        // envelope — the zero case skips the clamp so no-swing voices
+        // take the exact pre-I.2e path
+        var pan = if (v.swing_pan != 0)
+            std.math.clamp(pan_in + v.swing_pan, 0, 64)
+        else
+            pan_in;
 
         if (v.ins) |ip| {
             if (v.env_vol.enabled) {
@@ -1686,6 +1767,28 @@ pub const Player = struct {
                     v.active = false;
                 }
             }
+            // THE ENVELOPE DOT: the newest voice of the watched I##
+            // publishes where its envelopes stand this tick. The ins
+            // gate (not just the serial) keeps a voice from publishing
+            // after the UI moved its watch to another instrument; a
+            // dying voice's last publish is NONE, so the dot goes out.
+            if (v.serial != 0 and v.serial == self.watch_serial and
+                v.ins_idx == self.watch_ins.load(.monotonic))
+            {
+                const alive = v.active;
+                self.env_pos_pub[0].store(if (alive and v.env_vol.enabled and v.env_vol.pos >= 0)
+                    @intCast(v.env_vol.pos)
+                else
+                    ENV_POS_NONE, .monotonic);
+                self.env_pos_pub[1].store(if (alive and v.env_pan.enabled and v.env_pan.pos >= 0)
+                    @intCast(v.env_pan.pos)
+                else
+                    ENV_POS_NONE, .monotonic);
+                self.env_pos_pub[2].store(if (alive and v.env_pitch.enabled and v.env_pitch.pos >= 0)
+                    @intCast(v.env_pitch.pos)
+                else
+                    ENV_POS_NONE, .monotonic);
+            }
         } else if (v.fading) {
             // no instrument (sample mode ~~~): fade at a fixed brisk rate
             v.fadeout_vol -= 4096;
@@ -1707,8 +1810,17 @@ pub const Player = struct {
         var amp: f32 = @as(f32, @floatFromInt(std.math.clamp(note_vol, 0, 64))) / 64.0;
         amp *= @as(f32, @floatFromInt(env_vol)) / 64.0;
         amp *= @as(f32, @floatFromInt(v.fadeout_vol)) / 65536.0;
-        amp *= @as(f32, @floatFromInt(v.sample_gvl)) / 64.0;
-        amp *= @as(f32, @floatFromInt(v.ins_gbv)) / 128.0;
+        if (v.swing_vol == 0) {
+            amp *= @as(f32, @floatFromInt(v.sample_gvl)) / 64.0;
+            amp *= @as(f32, @floatFromInt(v.ins_gbv)) / 128.0;
+        } else {
+            // random volume: the swing offsets the COMBINED gv term
+            // (0..64) and IT clamps the SUM — a physical cap, not a
+            // scale, so RV can push a quiet instrument up to 64 but
+            // never past it (schism's CLAMP(iv + swing, 0, 64))
+            const iv: f32 = @as(f32, @floatFromInt(v.sample_gvl * v.ins_gbv)) / 128.0;
+            amp *= std.math.clamp(iv + @as(f32, @floatFromInt(v.swing_vol)), 0.0, 64.0) / 64.0;
+        }
         amp *= @as(f32, @floatFromInt(std.math.clamp(chan_vol, 0, 64))) / 64.0;
         amp *= master;
 
@@ -3366,6 +3478,141 @@ test "rig: two chips play independently off one row clock" {
         q.sidTick();
     }
     try std.testing.expectEqualSlices(u16, solo_log.items, Cap.log[0].items);
+}
+
+// I.2e — the trigger-time instrument randoms + pitch-pan. PPS is exact
+// arithmetic (schism's formula on our 0..64 pan scale); the swings are
+// judged on the three properties that make them safe to ship: bounded,
+// DETERMINISTIC per seed (a render is reproducible), and actually
+// varying between triggers. A no-swing instrument must leave both
+// fields at 0 — that zero is what keeps every pre-I.2e render
+// bit-identical (the gain path branches on it).
+test "I.2e: PPS pans by mapped-note distance; a plain instrument stays zeroed" {
+    const gpa = std.testing.allocator;
+    var smp_data = [_]i16{0} ** 16;
+    var samples = [1]itf.Sample{.{ .length = 16, .data = &smp_data }};
+    var insts = [2]itf.Instrument{ .{ .pps = 32, .ppc = 60 }, .{} };
+    for (&insts) |*ins| {
+        for (&ins.note_map, 0..) |*e, n| e.* = .{ .note = @intCast(n), .sample = 1 };
+    }
+    var mod = itf.Module{
+        .gpa = undefined, // never deinit'd: all storage is test-local
+        .arena = undefined,
+        .flags = .{ .instruments = true },
+        .samples = &samples,
+        .instruments = &insts,
+    };
+    const p = try gpa.create(Player);
+    defer gpa.destroy(p);
+    p.* = Player.init(&mod, 48000);
+
+    // C-5 (61) == PPC -> no shift; +-8 semitones at PPS 32 -> hard +-32
+    p.noteOn(&p.channels[0], 61, 1);
+    try std.testing.expectEqual(@as(i32, 0), p.channels[0].v.swing_pan);
+    p.noteOn(&p.channels[0], 69, 1);
+    try std.testing.expectEqual(@as(i32, 32), p.channels[0].v.swing_pan);
+    p.noteOn(&p.channels[0], 53, 1);
+    try std.testing.expectEqual(@as(i32, -32), p.channels[0].v.swing_pan);
+    p.noteOn(&p.channels[0], 63, 1);
+    try std.testing.expectEqual(@as(i32, 8), p.channels[0].v.swing_pan);
+    // I02 carries no PPS and no randoms: both swings stay 0
+    p.noteOn(&p.channels[0], 75, 2);
+    try std.testing.expectEqual(@as(i32, 0), p.channels[0].v.swing_pan);
+    try std.testing.expectEqual(@as(i32, 0), p.channels[0].v.swing_vol);
+}
+
+test "I.2e: RV/RP swings are bounded, deterministic, and vary across triggers" {
+    const gpa = std.testing.allocator;
+    var smp_data = [_]i16{0} ** 16;
+    var samples = [1]itf.Sample{.{ .length = 16, .data = &smp_data }};
+    var insts = [1]itf.Instrument{.{ .rand_vol = 50, .rand_pan = 32 }};
+    for (&insts[0].note_map, 0..) |*e, n| e.* = .{ .note = @intCast(n), .sample = 1 };
+    var mod = itf.Module{
+        .gpa = undefined,
+        .arena = undefined,
+        .flags = .{ .instruments = true },
+        .samples = &samples,
+        .instruments = &insts,
+    };
+    const p1 = try gpa.create(Player);
+    defer gpa.destroy(p1);
+    const p2 = try gpa.create(Player);
+    defer gpa.destroy(p2);
+    p1.* = Player.init(&mod, 48000);
+    p2.* = Player.init(&mod, 48000);
+
+    var vols: [8]i32 = undefined;
+    var distinct = false;
+    for (0..8) |i| {
+        p1.noteOn(&p1.channels[0], 61, 1);
+        p2.noteOn(&p2.channels[0], 61, 1);
+        const v1 = p1.channels[0].v;
+        // same fixed seed -> the same draws, note for note
+        try std.testing.expectEqual(v1.swing_vol, p2.channels[0].v.swing_vol);
+        try std.testing.expectEqual(v1.swing_pan, p2.channels[0].v.swing_pan);
+        // RV 50% of iv 64 -> |swing| <= 32; RP 32 -> |swing| <= 32
+        try std.testing.expect(v1.swing_vol >= -32 and v1.swing_vol <= 32);
+        try std.testing.expect(v1.swing_pan >= -32 and v1.swing_pan <= 32);
+        vols[i] = v1.swing_vol;
+        if (i > 0 and vols[i] != vols[0]) distinct = true;
+    }
+    try std.testing.expect(distinct); // it does actually swing
+
+    // restart() re-seeds (via init's defaults): the sequence starts over,
+    // so F5-from-the-top plays the same "random" performance every time
+    p1.restart();
+    p1.playing.store(false, .monotonic);
+    p1.noteOn(&p1.channels[0], 61, 1);
+    try std.testing.expectEqual(vols[0], p1.channels[0].v.swing_vol);
+}
+
+test "I.2e: the envelope dot follows the newest watched voice" {
+    const gpa = std.testing.allocator;
+    var smp_data = [_]i16{0} ** 16;
+    var samples = [1]itf.Sample{.{ .length = 16, .data = &smp_data }};
+    var ins = itf.Instrument{};
+    ins.vol_env = .{ .on = true, .nodes = 2 };
+    ins.vol_env.points[0] = .{ .tick = 0, .value = 64 };
+    ins.vol_env.points[1] = .{ .tick = 100, .value = 0 };
+    for (&ins.note_map, 0..) |*e, n| e.* = .{ .note = @intCast(n), .sample = 1 };
+    var insts = [1]itf.Instrument{ins};
+    var mod = itf.Module{
+        .gpa = undefined,
+        .arena = undefined,
+        .flags = .{ .instruments = true },
+        .samples = &samples,
+        .instruments = &insts,
+    };
+    const p = try gpa.create(Player);
+    defer gpa.destroy(p);
+    p.* = Player.init(&mod, 48000);
+
+    // nothing watched: a trigger + ticks publish nothing
+    p.noteOn(&p.channels[0], 61, 1);
+    p.voiceTick(&p.channels[0].v, 64, 64, 32);
+    try std.testing.expectEqual(ENV_POS_NONE, p.env_pos_pub[0].load(.monotonic));
+
+    // watch I01: the NEXT trigger's voice publishes, tick by tick
+    p.watch_ins.store(1, .monotonic);
+    p.noteOn(&p.channels[0], 61, 1);
+    p.voiceTick(&p.channels[0].v, 64, 64, 32);
+    try std.testing.expectEqual(@as(u32, 0), p.env_pos_pub[0].load(.monotonic));
+    p.voiceTick(&p.channels[0].v, 64, 64, 32);
+    p.voiceTick(&p.channels[0].v, 64, 64, 32);
+    try std.testing.expectEqual(@as(u32, 2), p.env_pos_pub[0].load(.monotonic));
+    // the pan/pitch envelopes are OFF: their pubs stay NONE
+    try std.testing.expectEqual(ENV_POS_NONE, p.env_pos_pub[1].load(.monotonic));
+
+    // a NEWER trigger takes the dot over (newest-voice-wins serial)
+    p.noteOn(&p.channels[0], 63, 1);
+    p.voiceTick(&p.channels[0].v, 64, 64, 32);
+    try std.testing.expectEqual(@as(u32, 0), p.env_pos_pub[0].load(.monotonic));
+
+    // the watch moves to an instrument that never triggered: the OLD
+    // voice's publishes stop at the ins gate (the UI clears the pubs)
+    p.watch_ins.store(2, .monotonic);
+    p.voiceTick(&p.channels[0].v, 64, 64, 32);
+    try std.testing.expectEqual(@as(u32, 0), p.env_pos_pub[0].load(.monotonic));
 }
 
 test "note frequencies" {

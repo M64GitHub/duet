@@ -806,6 +806,43 @@ def inst_corpus(dirpath):
     s.orders = [0]
     emit(s, "notemap-split.it")
 
+    # pps-pan: PITCH-PAN SEPARATION (I.2e) — PPS 32 / PPC C-5, three
+    # 16-row sections on one channel: (1) C-4, 12 semitones below the
+    # center -> hard LEFT; (2) C-6, 12 above -> hard RIGHT; (3) C-5,
+    # the center itself -> centred. The stereo-thirds judge reads
+    # L / R / = (tools/wav_lr.py); the formula under test is
+    # (note - PPC) * PPS / 2 on the 0..256 pan scale (= /8 on the
+    # 0..64 scale), schism-verified, applied at trigger to the MAPPED
+    # note.
+    s, t = song("pps pan")
+    s.add_instrument(Instrument("pitch pan", sample=t, pps=32, ppc=60,
+                                fadeout=128))
+    p = s.pattern(rows=48)
+    for sec, nm in enumerate(("C-4", "C-6", "C-5")):
+        p.set(sec * 16, 0, note=nm, ins=1)
+        p.set(sec * 16 + 14, 0, note="CUT")
+    s.orders = [0]
+    emit(s, "pps-pan.it")
+
+    # rand-vol: RANDOM VOLUME VARIATION (I.2e) — RV 50 on an
+    # instrument whose gv term sits at HALF (gbv 64 -> iv 32), so the
+    # +-50% swing breathes both ways without touching IT's 0..64 clamp.
+    # The same C-5 retriggers every OTHER row = 32 independent draws.
+    # Judged by tools/wav_swing.py (per-note level CV, both engines in
+    # [0.15, 0.35]) — NOT by correlation: the on/off structure
+    # dominates Pearson, so a swing-less build correlates BETTER than
+    # a differently-swung one (0.90 vs 0.85, measured s28). Ours is
+    # fixed-seed deterministic; openmpt re-rolls every render.
+    s, t = song("rand vol")
+    s.add_instrument(Instrument("swing", sample=t, rv=50, gbv=64,
+                                fadeout=128))
+    p = s.pattern(rows=64)
+    for k in range(32):
+        p.set(2 * k, 0, note="C-5", ins=1)
+        p.set(2 * k + 1, 0, note="CUT")
+    s.orders = [0]
+    emit(s, "rand-vol.it")
+
     # semantics: the PARSE PROBE — every instrument field carries a
     # distinct, asymmetric value, asserted field-by-field by the Zig
     # loader tests (src/it/tests.zig). Not an audio test: mkit and the

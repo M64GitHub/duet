@@ -150,6 +150,8 @@ pub const ENV_NODE = v3(0.62, 0.88, 1.00); // a node's tick mark
 pub const env_glow_stroke: f32 = 0.10; // per stroke pixel
 pub const env_glow_node: f32 = 0.30; // ... the cursor's node
 pub const env_dim: f32 = 0.45; // how far an OFF envelope recedes
+pub const ENV_DOT = v3(1.00, 0.96, 0.62); // the LIVE position dot (I.2e)
+pub const env_glow_dot: f32 = 0.45; // the dot outglows the cursor node
 
 // ------------------- the song screen's DENSITY STRIP (V3, pixels)
 //

@@ -253,6 +253,25 @@ pub fn nudge(cur: *Cursor, env: *const Env, kind: Kind, dtick: i8, dval: i8) Act
     return write(withValue(env, cur.node, nv, kind));
 }
 
+/// The envelope's value at an arbitrary tick — the stroke's own
+/// piecewise-linear read. The LIVE DOT (I.2e) uses it to sit ON the
+/// drawn curve; pixel-resolution honesty, not the player's envEval.
+pub fn valueAt(env: *const Env, tick: i32) i32 {
+    if (env.nodes == 0) return 0;
+    if (tick <= env.points[0].tick) return env.points[0].value;
+    var k: usize = 0;
+    while (k + 1 < env.nodes) : (k += 1) {
+        const t0: i32 = env.points[k].tick;
+        const t1: i32 = env.points[k + 1].tick;
+        if (tick <= t1) {
+            if (t1 <= t0) return env.points[k + 1].value;
+            return @as(i32, env.points[k].value) +
+                @divTrunc((@as(i32, env.points[k + 1].value) - @as(i32, env.points[k].value)) * (tick - t0), t1 - t0);
+        }
+    }
+    return env.points[env.nodes - 1].value;
+}
+
 /// ENTER: a new node after the cursor — midpoint tick, interpolated
 /// value; past the last node it steps 24 ticks on at the same level.
 /// The cursor moves ONTO what it made (only after the caller applies

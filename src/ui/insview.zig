@@ -22,6 +22,7 @@ const swexport = @import("../sid/swexport.zig");
 const swiedit = @import("swiedit.zig");
 const smpedit = @import("smpedit.zig");
 const insedit = @import("insedit.zig");
+const envedit = @import("envedit.zig");
 const TextCanvas = @import("canvas.zig").TextCanvas;
 const Rgb = theme.Rgb;
 
@@ -1152,6 +1153,26 @@ fn drawEnvGraph(f: *movy.Frame, st: *const hud.State, env: *const itf.Envelope, 
         const r: i32 = if (hot) 2 else 1;
         f.vline(nx, ny - r, r * 2 + 1, col);
         f.gvline(nx, ny - r, r * 2 + 1, col.scale(if (hot) theme.env_glow_node else theme.env_glow_stroke));
+    }
+
+    // THE LIVE DOT (I.2e): where the newest playing voice of this
+    // instrument stands on the curve RIGHT NOW — jam a note, nudge a
+    // node, watch the dot ride the shape. Fed by one atomic per
+    // envelope (player.env_pos_pub -> hud.env_dot); pixels only, so
+    // the --shot twin synthesizes it and dumps simply never see one.
+    const dot_raw = st.env_dot[switch (sub) {
+        .pan => @as(usize, 1),
+        .pitch => 2,
+        else => 0,
+    }];
+    if (env.on and dot_raw != hud.ENV_DOT_NONE) {
+        const dtick: u16 = @intCast(@min(dot_raw, envSpan(env)));
+        const dx: i32 = @intCast(frameCol(box, len, dtick));
+        const dy = envValRow(sub, py, ph, std.math.clamp(envedit.valueAt(env, dtick), -64, 64));
+        f.vline(dx, dy - 1, 3, theme.ENV_DOT);
+        f.px(dx - 1, dy, theme.ENV_DOT);
+        f.px(dx + 1, dy, theme.ENV_DOT);
+        f.gvline(dx, dy - 2, 5, theme.ENV_DOT.scale(theme.env_glow_dot));
     }
 }
 
