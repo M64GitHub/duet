@@ -1660,6 +1660,56 @@ fn runShot(
             vizview.drawPixels(frame, &st, vs);
             frame.composite();
         }
+    } else if (page == .song) {
+        // headless DENSITY STRIP verification. The strip lives in the
+        // pixel layer, so `--dump-screen` cannot see it at all — this is
+        // its equivalent, the same deal the waveform and the visualizers
+        // already have. A synthesized arrangement: eight patterns whose
+        // channels ramp from silent to wall-to-wall, so the gradient's
+        // whole range is in one picture.
+        const mod = try itf.Module.createEmpty(allocator, "shot");
+        defer mod.deinit();
+        st.rig = templateRig(.mos8580); // 4 PCM columns + one chip's three
+        const n_cols = st.rig.colCount();
+        const n_pat: usize = 12;
+        var p: usize = 1;
+        while (p < n_pat) : (p += 1) _ = try mod.appendPattern(64);
+        // a deliberate RAMP: every (pattern, column) pair one step
+        // denser than the last, so the gradient's whole range — and the
+        // PCM/SID hue split — is legible in a single picture
+        const steps = n_pat * n_cols;
+        for (mod.patterns, 0..) |*pat, pi| {
+            for (0..n_cols) |col| {
+                const chan = st.rig.colChan(col) orelse continue;
+                const step = pi * n_cols + col;
+                // 0 .. 16 notes over 64 rows: 16 is DENSITY_FULL
+                const notes = (step * 17) / steps;
+                if (notes == 0) continue;
+                const every = @max(pat.rows / notes, 1);
+                var row: usize = 0;
+                while (row < pat.rows) : (row += every) {
+                    pat.cells[row * itf.MAX_CHANNELS + chan] = .{ .note = 61, .ins = 1 };
+                }
+            }
+        }
+        var ords: [14]u8 = undefined;
+        for (0..n_pat) |i| ords[i] = @intCast(i);
+        ords[n_pat] = 0xFE;
+        ords[n_pat + 1] = 0xFF;
+        try mod.initOrders(ords[0 .. n_pat + 2]);
+        st.module = mod;
+        st.sid_mask = st.rig.sdMask();
+        st.n_patterns = mod.patterns.len;
+        st.syncFaces();
+        st.setPage(.song);
+        var i: u32 = 0;
+        while (i < frames) : (i += 1) {
+            st.frame_no = i;
+            frame.beginFrame();
+            hud.drawPixels(frame, &st);
+            songview.drawPixels(frame, &st);
+            frame.composite();
+        }
     } else if (page == .instruments) {
         // headless WAVEFORM verification: a synthesized sample with a
         // real loop and sustain window, the cursor parked on LOOP END so
@@ -1687,6 +1737,9 @@ fn runShot(
             st.frame_no = i;
             frame.beginFrame();
             hud.drawPixels(frame, &st);
+            // the song screen's density strip is PIXELS: the text pass
+            // leaves those cells transparent for exactly this
+            songview.drawPixels(frame, &st);
             insview.drawPixels(frame, &st);
             frame.composite();
         }
@@ -7701,6 +7754,9 @@ fn runTerminal(
             // the scope viz raises the phosphor memory — put it back
             frame.glow_decay = vizview.GLOW_DECAY_DEFAULT;
             hud.drawPixels(frame, &st);
+            // the song screen's density strip is PIXELS: the text pass
+            // leaves those cells transparent for exactly this
+            songview.drawPixels(frame, &st);
             // ... and the sample editor paints its waveform over the
             // page backdrop (the instruments screen's own pixel layer)
             insview.drawPixels(frame, &st);

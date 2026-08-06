@@ -138,6 +138,42 @@ pub fn waveRamp(q: f32) V3 {
     return hue.scale(WAVE_QUIET + (1.0 - WAVE_QUIET) * std.math.pow(f32, t, wave_gamma_v));
 }
 
+// ------------------- the song screen's DENSITY STRIP (V3, pixels)
+//
+// The order list's map of what plays where. It began as ANSI shading
+// (`·░▒▓`) and moved to the PIXEL layer in session 24 (m64), because
+// four glyphs are four steps and a gradient is as many as the eye can
+// take — and because a colour can say PCM-or-SID at the same time as
+// it says how much, which a shade cannot.
+//
+// Drawn as the LOWER half of each cell: the strip reads as a lane of
+// small blocks, one per order position, rather than as a solid column
+// you have to count rows down. The upper half keeps the empty-lane
+// colour so the track is visible where nothing plays.
+pub const STRIP_SLOT = v3(0.011, 0.022, 0.050); // the lane, unplayed
+pub const STRIP_PCM_LO = v3(0.05, 0.17, 0.45); // one note in the pattern
+pub const STRIP_PCM_HI = LOGO_ICE; // wall to wall
+pub const STRIP_SID_LO = v3(0.26, 0.11, 0.010); // ... and the SID half,
+pub const STRIP_SID_HI = v3(1.00, 0.74, 0.28); //     amber like its columns
+/// Below 1.0 the low end of the ramp opens up, which is where a sparse
+/// pattern lives — the difference between "two notes" and "nothing" is
+/// the one this strip most needs to show.
+pub const strip_gamma: f32 = 0.55;
+pub const strip_glow: f32 = 0.075; // busy sections bloom, quiet ones do not
+
+/// The strip's colour for a density in 0..1. `q == 0` is the empty lane.
+pub fn stripRamp(q: f32, sid: bool) V3 {
+    if (q <= 0) return STRIP_SLOT;
+    const t = std.math.pow(f32, std.math.clamp(q, 0.0, 1.0), strip_gamma);
+    const lo = if (sid) STRIP_SID_LO else STRIP_PCM_LO;
+    const hi = if (sid) STRIP_SID_HI else STRIP_PCM_HI;
+    return .{
+        .r = lo.r + (hi.r - lo.r) * t,
+        .g = lo.g + (hi.g - lo.g) * t,
+        .b = lo.b + (hi.b - lo.b) * t,
+    };
+}
+
 // ----------------------------- pattern-grid pulses ('g' cycles, V3)
 pub const PULSE_BEAT = v3(0.55, 0.20, 0.75); // beat thump: pink wash
 pub const PULSE_NOTE = v3(0.16, 0.45, 0.95); // PCM note flash: ice

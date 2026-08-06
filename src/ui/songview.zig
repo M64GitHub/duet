@@ -4,10 +4,13 @@
 //!   THE ORDER LIST — which pattern plays at which position, plus the
 //!   three facts a list of pattern numbers never tells you: how LONG
 //!   each one is, WHEN it starts, and WHAT is playing in it. That last
-//!   column is a per-pattern density strip, one cell per live grid
-//!   column, PCM in ice and SID in amber — so the arrangement reads as
-//!   a MAP (here the SID enters, here the drums drop out) instead of a
-//!   column of numbers you have to open one at a time.
+//!   column is a per-pattern density strip drawn in the PIXEL layer —
+//!   one half-block per live grid column, coloured along a gradient,
+//!   PCM cold and SID warm — so the arrangement reads as a MAP (here
+//!   the SID enters, here the drums drop out) instead of a column of
+//!   numbers you have to open one at a time. `--dump-screen` cannot see
+//!   it; `--page song --shot` is its picture, the same deal the
+//!   waveform and the visualizers have.
 //!
 //!   THE CHANNELS — volume, pan and mute for the columns the grid
 //!   draws. IT needs a 2x32 panning grid because IT has 64 channels;
@@ -22,6 +25,7 @@
 //! sound you are hearing. F7 plays from the selected order.
 
 const std = @import("std");
+const movy = @import("movy");
 const theme = @import("theme.zig");
 const hud = @import("hud.zig");
 const widgets = @import("widgets.zig");
@@ -143,7 +147,12 @@ const FX_A: u8 = 1; // Axx — set speed
 const FX_C: u8 = 3; // Cxx — break to the next pattern
 const FX_T: u8 = 20; // Txx — set tempo (>= $20; slides are not followed)
 
-pub fn timelineOf(m: *const itf.Module) Timeline {
+/// `sd_mask` is the SID columns' bit set, and skipping them is not an
+/// optimization — an SD cell's `fx` is a SID-WIZARD byte, not an IT
+/// effect (the SW-in-IT dialect), so `fx == 1` there is SW slide-up and
+/// not `Axx`. Reading one as a speed change made co3-demo's order list
+/// claim 0:04 per pattern instead of 0:07.
+pub fn timelineOf(m: *const itf.Module, sd_mask: u64) Timeline {
     var tl = Timeline{};
     var speed: f32 = @floatFromInt(@max(m.speed, 1));
     var tempo: f32 = @floatFromInt(@max(m.tempo, 32));
@@ -164,6 +173,7 @@ pub fn timelineOf(m: *const itf.Module) Timeline {
             var brk = false;
             var chan: usize = 0;
             while (chan < itf.MAX_CHANNELS) : (chan += 1) {
+                if ((sd_mask >> @intCast(chan)) & 1 != 0) continue; // a SID column speaks SW
                 const cur = pat.at(row, chan);
                 switch (cur.fx) {
                     FX_A => if (cur.fxparam > 0) {
@@ -197,22 +207,34 @@ fn timeText(secs: f32, out: []u8) []const u8 {
     return std.fmt.bufPrint(out, "{d}:{d:0>2}", .{ s / 60, s % 60 }) catch "  -  ";
 }
 
-/// How dense column `chan` is in pattern `o`, as a shade. Notes, not
-/// cells: an FX-only column is not what "this is playing here" means.
-fn density(m: *const itf.Module, o: u8, chan: usize) u21 {
-    if (o >= m.patterns.len) return ' ';
+/// How dense column `chan` is in pattern `o`, in 0..1 — NOTES, not
+/// cells, because an FX-only column is not what "this is playing here"
+/// means. A quarter of the rows carrying a note already reads as full:
+/// past that the difference is between busy and busier, and the low end
+/// is where the strip earns its place.
+pub const DENSITY_FULL: f32 = 0.25;
+
+pub fn density(m: *const itf.Module, o: u8, chan: usize) f32 {
+    if (o >= m.patterns.len) return 0;
     const pat = &m.patterns[o];
-    if (pat.rows == 0) return '\u{00b7}';
+    if (pat.rows == 0) return 0;
     var n: usize = 0;
     var row: usize = 0;
     while (row < pat.rows) : (row += 1) {
         if (pat.at(row, chan).note != 0) n += 1;
     }
-    if (n == 0) return '\u{00b7}'; // ·
-    const pct = (n * 100) / pat.rows;
-    if (pct < 12) return '\u{2591}'; // ░
-    if (pct < 35) return '\u{2592}'; // ▒
-    return '\u{2593}'; // ▓
+    if (n == 0) return 0;
+    const q = @as(f32, @floatFromInt(n)) /
+        (@as(f32, @floatFromInt(pat.rows)) * DENSITY_FULL);
+    return @min(q, 1.0);
+}
+
+/// The first order position the window shows. Shared by the text pass
+/// and the PIXEL pass, because the strip has to line up with the rows it
+/// belongs to and two copies of a scroll calculation is one too many.
+pub fn firstVisible(sel: usize, total: usize, visible: usize) usize {
+    if (total <= visible or sel <= visible / 2) return 0;
+    return @min(sel - visible / 2, total - visible);
 }
 
 /// Has this pattern already appeared earlier in the list? Later uses
@@ -243,7 +265,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     const strip_w = stripWidth(st, w);
     const bx = channelX(w, strip_w);
     const visible = listHeight(h);
-    const tl = timelineOf(m);
+    const tl = timelineOf(m, st.sid_mask);
 
     drawOrders(c, st, m, &tl, strip_w, visible, &buf);
     if (bx) |x| drawChannels(c, st, m, x, visible, &buf);
@@ -273,9 +295,7 @@ fn drawOrders(
     if (strip_w > 0) drawStripRuler(c, st, x0 + STRIP_X, 3, strip_w);
 
     const total = m.orders.len;
-    var first: usize = 0;
-    if (total > visible and st.song.order > visible / 2)
-        first = @min(st.song.order - visible / 2, total - visible);
+    const first = firstVisible(st.song.order, total, visible);
 
     var i: usize = 0;
     while (i < visible) : (i += 1) {
@@ -292,8 +312,11 @@ fn drawOrders(
             theme.playhead_bg
         else
             theme.bg;
+        // the row wash STOPS at the strip: those cells stay transparent
+        // so the pixel layer shows through (a space is opaque, and an
+        // opaque space is a hole punched in the map)
         if (on_cursor or on_playhead)
-            c.putRepeat(x0, y, STRIP_X + strip_w + 1, ' ', theme.text, rbg);
+            c.putRepeat(x0, y, STRIP_X - 1, ' ', theme.text, rbg);
         if (on_playhead) c.put(x0 - 1, y, '>', theme.accent_hot, theme.bg);
 
         // ORD
@@ -342,7 +365,8 @@ fn drawOrders(
             rbg,
         );
 
-        if (strip_w > 0) drawStrip(c, st, m, o, x0 + STRIP_X, y, strip_w, rbg);
+        // the strip itself is PIXELS (drawPixels below) — nothing is
+        // written into these cells at all
     }
 
     if (total > visible)
@@ -374,37 +398,65 @@ fn drawStripRuler(c: *TextCanvas, st: *const hud.State, x: usize, y: usize, w: u
         c.put(x + w - 1, y, '\u{00bb}', theme.accent_hot, theme.bg); // »
 }
 
-fn drawStrip(
-    c: *TextCanvas,
-    st: *const hud.State,
-    m: *const itf.Module,
-    o: u8,
-    x: usize,
-    y: usize,
-    w: usize,
-    bg: theme.Rgb,
-) void {
-    var drawn: usize = 0;
-    var col: usize = 0;
-    const n = st.rig.colCount();
-    var gapped = false;
-    while (col < n and drawn < w) : (col += 1) {
-        const chan = st.rig.colChan(col) orelse continue;
-        const sid = st.isSidChan(chan);
-        if (sid and !gapped) {
-            gapped = true;
+/// THE DENSITY STRIP, in the PIXEL layer (m64, session 24).
+///
+/// Four ANSI shades were four steps; this is a gradient, and a colour
+/// can say PCM-or-SID at the same time as it says how much. Each cell is
+/// a HALF BLOCK — the lower pixel carries the value, the upper one keeps
+/// the empty-lane colour — so the map reads as a lane of small blocks,
+/// one per order position, instead of a solid column you count rows
+/// down. Busy sections bloom into the glow buffer; quiet ones do not.
+///
+/// The text pass leaves these cells transparent, which is the whole
+/// contract between the two: `TextCanvas` cells with `ch == 0` let the
+/// pixels through, and a SPACE is opaque.
+pub fn drawPixels(f: *movy.Frame, st: *const hud.State) void {
+    if (st.page() != .song) return;
+    const m = st.module orelse return;
+    const w: usize = @intCast(f.w);
+    const rows: usize = @intCast(@divTrunc(f.h, 2));
+    const strip_w = stripWidth(st, w);
+    if (strip_w == 0 or rows <= TOP + BOTTOM) return;
+
+    const visible = listHeight(rows);
+    const total = m.orders.len;
+    const first = firstVisible(st.song.order, total, visible);
+    const x0: i32 = @intCast(PANEL_A + STRIP_X);
+
+    var i: usize = 0;
+    while (i < visible) : (i += 1) {
+        const idx = first + i;
+        if (idx >= total) break;
+        const y: i32 = @intCast((TOP + i) * 2);
+        const o = m.orders[idx];
+        const playable = o <= ordedit.MAX_PATTERN and o < m.patterns.len;
+
+        var drawn: usize = 0;
+        var col: usize = 0;
+        const n = st.rig.colCount();
+        var gapped = false;
+        while (col < n and drawn < strip_w) : (col += 1) {
+            const chan = st.rig.colChan(col) orelse continue;
+            const sid = st.isSidChan(chan);
+            if (sid and !gapped) { // one empty cell between the halves
+                gapped = true;
+                drawn += 1;
+                if (drawn >= strip_w) break;
+            }
+            const px = x0 + @as(i32, @intCast(drawn));
             drawn += 1;
-            if (drawn >= w) break;
+            // the LANE is always drawn, so a mark or a silent column
+            // still reads as part of the map rather than as a hole
+            f.px(px, y, theme.STRIP_SLOT);
+            if (!playable) {
+                f.px(px, y + 1, theme.STRIP_SLOT);
+                continue;
+            }
+            const q = density(m, o, chan);
+            const cv = theme.stripRamp(q, sid);
+            f.px(px, y + 1, cv);
+            if (q > 0) f.gpx(px, y + 1, cv.scale(theme.strip_glow * q));
         }
-        const g = density(m, o, chan);
-        const fg = if (g == '\u{00b7}')
-            theme.dots
-        else if (sid)
-            theme.sid_hdr
-        else
-            theme.ins_col;
-        c.put(x + drawn, y, g, fg, bg);
-        drawn += 1;
     }
 }
 
@@ -614,4 +666,105 @@ fn footer(c: *TextCanvas, st: *const hud.State, ctx: ?ordedit.Ctx) void {
         "[song: order list]";
     if (tag.len + 1 + tw < c.w)
         c.putStr(c.w - tag.len - 1 - tw, c.h - 1, tag, theme.text_dim, theme.header_bg);
+}
+
+// ------------------------------------------------------------------ tests
+
+const t = std.testing;
+
+test "density: notes per row, saturating at a quarter of them" {
+    const m = try itf.Module.createEmpty(t.allocator, "d");
+    defer m.deinit();
+    const pat = &m.patterns[0]; // 64 rows
+    try t.expectEqual(@as(f32, 0), density(m, 0, 0));
+
+    // 4 notes in 64 rows = a quarter of DENSITY_FULL
+    for ([_]usize{ 0, 8, 16, 24 }) |r|
+        pat.cells[r * itf.MAX_CHANNELS] = .{ .note = 61 };
+    try t.expectApproxEqAbs(@as(f32, 0.25), density(m, 0, 0), 0.001);
+
+    // a note on every row saturates rather than running off the ramp
+    for (0..64) |r| pat.cells[r * itf.MAX_CHANNELS + 1] = .{ .note = 61 };
+    try t.expectEqual(@as(f32, 1.0), density(m, 0, 1));
+
+    // FX with no note is not "playing here"
+    pat.cells[3 * itf.MAX_CHANNELS + 2] = .{ .fx = 1, .fxparam = 6 };
+    try t.expectEqual(@as(f32, 0), density(m, 0, 2));
+    // ... and a pattern that is not there is not a crash
+    try t.expectEqual(@as(f32, 0), density(m, 99, 0));
+}
+
+test "the strip ramp: dark lane at zero, hotter with density, PCM != SID" {
+    try t.expectEqual(theme.STRIP_SLOT, theme.stripRamp(0, false));
+    try t.expectEqual(theme.STRIP_SLOT, theme.stripRamp(0, true));
+    const dim = theme.stripRamp(0.1, false);
+    const hot = theme.stripRamp(1.0, false);
+    try t.expect(hot.b > dim.b and hot.g > dim.g); // it brightens
+    try t.expectEqual(theme.STRIP_PCM_HI, hot);
+    // the two halves stay tellable apart at every level: SID is warm
+    // (red over blue), PCM cold (blue over red)
+    for ([_]f32{ 0.15, 0.5, 1.0 }) |q| {
+        const pcm = theme.stripRamp(q, false);
+        const sid = theme.stripRamp(q, true);
+        try t.expect(pcm.b > pcm.r);
+        try t.expect(sid.r > sid.b);
+    }
+}
+
+// THE BUG THE STRIP FOUND (session 24): an SD cell's `fx` is a
+// SID-WIZARD byte, not an IT effect, so reading `fx == 1` there as Axx
+// set the song's speed from a SW slide-up parameter — co3-demo's order
+// list claimed 0:04 a pattern instead of 0:07.
+test "timeline: SID columns speak SW, so their fx is not Axx" {
+    const m = try itf.Module.createEmpty(t.allocator, "tl");
+    defer m.deinit();
+    m.speed = 6;
+    m.tempo = 125;
+    try m.initOrders(&[_]u8{ 0, 0xFF });
+    const rows: f32 = 64;
+    const want = rows * 6.0 * 2.5 / 125.0; // 7.68 s
+
+    const plain = timelineOf(m, 0);
+    try t.expectApproxEqAbs(want, plain.total, 0.001);
+    try t.expect(!plain.varies);
+
+    // an SW big-FX $01 with value $30 sits on channel 52 (the SD home)
+    m.patterns[0].cells[52] = .{ .note = 49, .fx = 1, .fxparam = 0x30 };
+    const sd_mask: u64 = @as(u64, 1) << 52;
+    const masked = timelineOf(m, sd_mask);
+    try t.expectApproxEqAbs(want, masked.total, 0.001); // untouched
+    try t.expect(!masked.varies);
+    // ... and without the mask it IS read as Axx — speed 6 becomes
+    // "speed $30", eight times slower, which is the bug
+    try t.expect(timelineOf(m, 0).total > want * 7);
+
+    // a real Axx on an IT column still counts
+    m.patterns[0].cells[0] = .{ .fx = 1, .fxparam = 3 };
+    const halved = timelineOf(m, sd_mask);
+    try t.expectApproxEqAbs(want / 2.0, halved.total, 0.001);
+    try t.expect(halved.varies); // so the summary stops naming one clock
+}
+
+test "timeline: the END mark stops the clock, +++ costs nothing" {
+    const m = try itf.Module.createEmpty(t.allocator, "tl2");
+    defer m.deinit();
+    m.speed = 6;
+    m.tempo = 125;
+    _ = try m.appendPattern(64);
+    try m.initOrders(&[_]u8{ 0, 0xFE, 1, 0xFF, 0 });
+    const one = 64.0 * 6.0 * 2.5 / 125.0;
+    const tl = timelineOf(m, 0);
+    try t.expectEqual(@as(usize, 3), tl.ends); // the '---'
+    try t.expectApproxEqAbs(@as(f32, 0), tl.start[0], 0.001);
+    try t.expectApproxEqAbs(one, tl.start[1], 0.001); // +++ takes no time...
+    try t.expectApproxEqAbs(one, tl.start[2], 0.001); // ... so 1 and 2 agree
+    try t.expectApproxEqAbs(one * 2, tl.total, 0.001); // the order past --- is not in the song
+}
+
+test "the strip window follows the cursor and clamps at both ends" {
+    try t.expectEqual(@as(usize, 0), firstVisible(0, 100, 10));
+    try t.expectEqual(@as(usize, 0), firstVisible(5, 100, 10));
+    try t.expectEqual(@as(usize, 15), firstVisible(20, 100, 10)); // centred
+    try t.expectEqual(@as(usize, 90), firstVisible(99, 100, 10)); // pinned
+    try t.expectEqual(@as(usize, 0), firstVisible(3, 4, 10)); // it all fits
 }

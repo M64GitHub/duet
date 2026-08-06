@@ -32,6 +32,7 @@ test {
     _ = @import("ui/patedit.zig"); // the pattern editor reducer
     _ = @import("ui/ordedit.zig"); // the song screen: orders + channels
     _ = @import("ui/helpview.zig"); // the help popup: the clipped, scrolling pane
+    _ = @import("ui/songview.zig"); // the song clock + the density strip
     _ = @import("ui/swiedit.zig"); // the SWI instrument editor reducer
     _ = @import("ui/smpedit.zig"); // ... and the IT sample editor reducer
 }
