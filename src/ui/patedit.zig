@@ -7,7 +7,8 @@
 //! - EDIT-first: the pattern page boots editing; SPACE toggles JAM.
 //! - Focus-follows-cursor: the field under the cursor captures exactly
 //!   its own input alphabet — the note field takes the piano rows (plus
-//!   '`' off, '1' cut, '.' clear — IT's keys, schism-verified), digit
+//!   '`' off, '1' cut, '~' fade, '.' clear — IT's keys, schism-verified;
+//!   kitty spells '~' as shift+'`' and main.zig folds the pair), digit
 //!   fields take their digits ('f' TYPES on a hex field), the IT fx
 //!   column takes effect letters A-Z. Everything else returns .pass and
 //!   falls through to the global hotkeys.
@@ -235,6 +236,15 @@ pub fn key(
             }
             if (ch == '1') {
                 c.note = itf.NOTE_CUT;
+                return .{ .write = .{ .cell = c, .advance = ed.step } };
+            }
+            // NOTE FADE (I.2d, postponed since s11): '~' is schism's own
+            // spelling. A kitty terminal reports the key as '`'+shift —
+            // main.zig folds that pair to '~' BEFORE the router, so both
+            // spellings land here. Fade only differs from off in
+            // instrument mode (the NNA/fadeout path); sample mode cuts.
+            if (ch == '~') {
+                c.note = itf.NOTE_FADE;
                 return .{ .write = .{ .cell = c, .advance = ed.step } };
             }
             if (pianoSemitone(std.ascii.toLower(ch))) |semi| {
@@ -596,9 +606,11 @@ test "note field: piano writes note+stamp and previews; IT keys off/cut/clear" {
     const b = key(&ed, .it, .note, cell, 'q', 3, 0);
     try t.expectEqual(@as(u8, 61), b.write.cell.note); // C-5
     try t.expectEqual(@as(u8, 7), b.write.cell.ins);
-    // '`' off, '1' cut, '.' clear — no preview on any of them
+    // '`' off, '1' cut, '~' fade, '.' clear — no preview on any of them
     try t.expectEqual(itf.NOTE_OFF, key(&ed, .it, .note, cell, '`', 3, 0).write.cell.note);
     try t.expectEqual(itf.NOTE_CUT, key(&ed, .it, .note, cell, '1', 3, 0).write.cell.note);
+    try t.expectEqual(itf.NOTE_FADE, key(&ed, .it, .note, cell, '~', 3, 0).write.cell.note);
+    try t.expectEqual(@as(u8, 1), key(&ed, .it, .note, cell, '~', 3, 0).write.advance);
     const cl = key(&ed, .it, .note, cell, '.', 3, 0).write;
     try t.expectEqual(@as(u8, 0), cl.cell.note);
     try t.expectEqual(@as(?u8, null), cl.preview);

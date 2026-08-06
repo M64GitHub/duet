@@ -93,7 +93,15 @@ pub const Envelope = struct {
     sustain: bool = false,
     carry: bool = false,
     filter: bool = false, // pitch envelope doubles as filter env
-    nodes: u8 = 0,
+    /// Born at 2, THE LOADER'S OWN FLOOR, so a fresh envelope is
+    /// byte-identical to a loaded "no envelope" (two zero nodes, zero
+    /// span — `envedit.degenerate`). At 0 the writer emitted a count
+    /// the loader would silently floor, so a saved-then-reloaded
+    /// module was no longer byte-stable (caught by the I.2d parked-
+    /// instruments pin) — and `envTick` indexes `points[nodes - 1]`,
+    /// which 0 underflows. The floor is canonical BY CONSTRUCTION;
+    /// the loader's `@max(n, 2)` stays for foreign files.
+    nodes: u8 = 2,
     loop_begin: u8 = 0,
     loop_end: u8 = 0,
     sus_begin: u8 = 0,

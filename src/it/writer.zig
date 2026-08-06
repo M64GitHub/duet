@@ -453,6 +453,39 @@ test "a fresh createEmpty song round-trips through write + load" {
     try std.testing.expect(m2.flags.stereo and m2.flags.linear_slides);
 }
 
+// PARKING NEVER DESTROYS, instrument flavour (I.2d): the SOUNDS switch
+// flips a song to sample mode WITHOUT touching its I## list, so a
+// sample-mode file must carry its parked instruments through save and
+// load — flag off, IMPI blocks present, byte-stable. This is the pin
+// the cockpit's receipt ("parked, not deleted - saved with the file")
+// stands on.
+test "sample mode PARKS instruments: they survive write + load with the flag off" {
+    const gpa = std.testing.allocator;
+    const m1 = try itf.Module.createEmpty(gpa, "parked");
+    defer m1.deinit();
+    try std.testing.expect(!m1.flags.instruments); // a fresh duet is sample mode
+    _ = try m1.appendInstrument("parked bass", 1);
+    _ = try m1.appendInstrument("parked lead", 2);
+    m1.instruments[0].fadeout = 96;
+    m1.instruments[1].nna = 2;
+
+    const bytes = try write(gpa, m1);
+    defer gpa.free(bytes);
+    const m2 = try loader.load(gpa, bytes);
+    defer m2.deinit();
+    try expectModulesEqual(m1, m2);
+    try std.testing.expect(!m2.flags.instruments); // still sample mode
+    try std.testing.expectEqual(@as(usize, 2), m2.instruments.len);
+    try std.testing.expectEqualStrings("parked bass", m2.instruments[0].name);
+    try std.testing.expectEqual(@as(u32, 96), m2.instruments[0].fadeout);
+    try std.testing.expectEqual(@as(u8, 2), m2.instruments[1].nna);
+
+    // and the round trip is byte-stable: write(load(write(m))) == write(m)
+    const b2 = try write(gpa, m2);
+    defer gpa.free(b2);
+    try std.testing.expectEqualSlices(u8, bytes, b2);
+}
+
 // THE SONG SCREEN's two structural verbs, end to end: growing the order
 // list and growing the pattern TABLE both have to survive a save. Until
 // session 24 a fresh duet had exactly one pattern and no way to get a

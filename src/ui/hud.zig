@@ -252,6 +252,12 @@ pub const State = struct {
     /// '+' is a navigation key, and a navigation key must not grow the
     /// song as a side effect of walking off the end of it.
     confirm_pat_until: u64 = 0,
+    /// The cockpit's 1:1 SEED OFFER (I.2d): armed when the SOUNDS
+    /// switch lands on INSTRUMENTS with zero I## and samples to seed
+    /// from; ENTER inside the window makes one I## per P##. An intent
+    /// gate like confirm_pat: the offer must never create data off the
+    /// press that merely flipped the mode.
+    confirm_seed_until: u64 = 0,
     // THE UNDO HISTORY POPUP (^U, session 23). The store lives in the
     // Session — this is the VIEW of it, refilled each frame for the
     // scope under the cursor, so a headless dump can fill it too.

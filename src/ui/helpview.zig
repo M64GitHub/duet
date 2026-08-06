@@ -323,7 +323,7 @@ fn drawPattern(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, rx: usize, 
     y += 1;
     fixed(p, rx, y, "PIANO", "z/q rows enter notes");
     y += 1;
-    fixed(p, rx, y, "` 1 .", "note off/cut/clear");
+    fixed(p, rx, y, "` 1 ~ .", "note off/cut/fade/clear");
     y += 1;
     fixed(p, rx, y, "digits", "type into the field");
     y += 1;

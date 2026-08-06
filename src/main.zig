@@ -4128,6 +4128,51 @@ fn itiNew(
     }) catch "instrument created");
 }
 
+/// The SOUNDS switch's 1:1 SEED (I.2d): one I## per P##, each named
+/// after its sample and mapping every key onto it — the shape a song
+/// that grew up in sample mode already plays, now with instruments in
+/// front to put envelopes on. Runs only off the offer's second ENTER
+/// (an intent gate: flipping a mode must not create data by itself).
+/// Module surgery, so the device-stopped cycle every load uses.
+fn seedInstruments(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    engine: *sid_eng.SidEngine,
+    rig: *swrig.SidRig,
+    sid_ok: bool,
+    audio_ok: *bool,
+) void {
+    var buf: [96]u8 = undefined;
+    const m = sess.module orelse return;
+    if (m.samples.len == 0 or m.instruments.len != 0) return;
+    transportStop(rig, sess.player_inst, sess.sw_player);
+    if (audio_ok.*) audio.stop();
+    teardownGraph(allocator, sess, engine, rig, sid_ok);
+    var made: usize = 0;
+    for (m.samples, 0..) |*s, i| {
+        _ = m.appendInstrument(s.name, @intCast(i + 1)) catch break;
+        made += 1;
+    }
+    buildGraph(allocator, sess, engine, rig, sid_ok) catch {
+        teardownGraph(allocator, sess, engine, rig, sid_ok);
+    };
+    if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
+        audio_ok.* = false;
+    };
+    st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
+    if (made == 0) return;
+    sess.dirty = true;
+    st.dirty = true;
+    // the rack grew `made` I## rows ABOVE the cursor: keep it naming
+    // the same thing it named before the seed
+    st.ins_sel += made;
+    st.setStatus(std.fmt.bufPrint(&buf,
+        "seeded I01-I{d:0>2}, one per sample - each plays its own P## on every key", .{
+        made,
+    }) catch "seeded I## 1:1 from the samples");
+}
+
 /// ^D on an I## entry: the rack's COPY, instrument flavour — settings,
 /// map and envelopes all come along; the two slots share nothing after.
 fn itiDuplicate(
@@ -7012,9 +7057,14 @@ fn projNav(
     const prev_until = st.confirm_new_until;
     const was_confirm = st.frame_no < prev_until;
     st.confirm_new_until = 0;
+    // ... and the same discipline for the SOUNDS switch's 1:1 seed offer
+    const prev_seed = st.confirm_seed_until;
+    const was_seed = st.frame_no < prev_seed;
+    st.confirm_seed_until = 0;
     switch (ev) {
         .none => {
             st.confirm_new_until = prev_until;
+            st.confirm_seed_until = prev_seed;
             return false;
         },
         .moved, .text_cancel => {},
@@ -7050,6 +7100,54 @@ fn projNav(
                 audio_ok,
                 if (sess.sid_model == .mos6581) .mos8580 else .mos6581,
             ),
+            // THE SOUNDS SWITCH (I.2d): IT's instrument/sample mode.
+            // The flag itself is one bool the player re-reads per note
+            // trigger, so the flip needs no device cycle — and neither
+            // direction needs a confirm gate, because flipping to
+            // SAMPLES only PARKS the I## list (the writer keeps parked
+            // instruments in the file). What it does need is receipts,
+            // and one INTENT gate: landing on INSTRUMENTS with nothing
+            // to name offers the 1:1 seed on a second ENTER.
+            .ins_mode => if (sess.module) |m| {
+                var sbuf: [120]u8 = undefined;
+                if (was_seed and m.flags.instruments and m.instruments.len == 0 and
+                    m.samples.len > 0)
+                {
+                    // the offer's second ENTER: one I## per P##
+                    seedInstruments(allocator, sess, st, engine, rig, sid_ok, audio_ok);
+                } else if (!m.flags.instruments) {
+                    m.flags.instruments = true;
+                    sess.dirty = true;
+                    st.dirty = true;
+                    if (m.instruments.len == 0 and m.samples.len > 0) {
+                        st.confirm_seed_until = st.frame_no + hud.CONFIRM_FRAMES;
+                        st.setStatusImportant(std.fmt.bufPrint(&sbuf,
+                            "INSTRUMENT MODE, no I## yet - ENTER again seeds I01-I{d:0>2}, one per sample",
+                            .{m.samples.len}) catch "INSTRUMENT MODE - ENTER again seeds I## 1:1");
+                    } else if (m.instruments.len == 0) {
+                        st.setStatus("INSTRUMENT MODE - no I## yet: [+I##] on the instruments page makes one");
+                    } else {
+                        st.setStatus(std.fmt.bufPrint(&sbuf,
+                            "INSTRUMENT MODE - the ins column names I## ({d} back in play)",
+                            .{m.instruments.len}) catch "INSTRUMENT MODE");
+                    }
+                } else {
+                    m.flags.instruments = false;
+                    sess.dirty = true;
+                    st.dirty = true;
+                    // the rack's button row just lost [+I##]: a focus may
+                    // be standing on the slot that stopped being drawn
+                    if (st.rack_btn >= st.rackBtnCount())
+                        st.rack_btn = @intCast(st.rackBtnCount() - 1);
+                    if (m.instruments.len > 0) {
+                        st.setStatus(std.fmt.bufPrint(&sbuf,
+                            "SAMPLE MODE - {d} I## parked, not deleted (saved with the file; switch back anytime)",
+                            .{m.instruments.len}) catch "SAMPLE MODE - I## parked, not deleted");
+                    } else {
+                        st.setStatus("SAMPLE MODE - the ins column plays P## raw");
+                    }
+                }
+            },
             // THE SIDS TABLE. The MODEL switch cycles off > 8580 > 6581
             // > off; the PAN switch walks its five stops. Both are
             // reversible — a parked chip keeps its columns' bytes — so
@@ -7833,7 +7931,16 @@ fn runTerminal(
                     if (st.page() == .pattern and k.type == .Char and
                         k.sequence.len == 1)
                     {
-                        const ch = k.sequence[0];
+                        // NOTE FADE's key is '~' — and kitty reports
+                        // shift+'`' as the BASE '`' plus the flag
+                        // (GOTCHAS § movy), which would type NOTE OFF.
+                        // Fold the pair at the bridge (itiEditChar's
+                        // rule) so both spellings reach the router as
+                        // '~'; a legacy terminal sends the byte itself.
+                        const ch: u8 = if (k.shift and k.sequence[0] == '`')
+                            '~'
+                        else
+                            k.sequence[0];
                         if (st.edit_mode) {
                             if (k.event != .Press) {
                                 // held keys repeat: swallow what would

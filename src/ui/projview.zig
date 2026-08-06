@@ -39,6 +39,13 @@ pub const Wid = enum(u8) {
     /// axis over — a hundred-pattern song wants a bigger stride than a
     /// four-pattern one, and that is a fact about the song.
     pat_hop,
+    /// THE SOUNDS SWITCH — IT's instrument/sample mode (header flags
+    /// bit 2), which decides what the pattern's ins column NAMES:
+    /// SAMPLES plays P## raw, INSTRUMENTS puts I## (note map,
+    /// envelopes, NNA) in front. Flipping to SAMPLES PARKS the I##
+    /// list — the writer keeps parked instruments in the file, so the
+    /// switch needs a receipt, not a warning (I.2d).
+    ins_mode,
     /// MOVE THE RIG HOME. A free-form binding (--sid-channels, or any
     /// project written before session 17) sits in the MIDDLE of the
     /// grid; the fixed home is CH53-CH64. Raising IT COLS over a
@@ -111,6 +118,7 @@ pub fn rigIsAway(r: *const sidrig.Rig) bool {
 pub const FORM_WIDGETS = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.name), .kind = .text, .row = 0, .col = 0 },
     .{ .id = @intFromEnum(Wid.author), .kind = .text, .row = 1, .col = 0 },
+    .{ .id = @intFromEnum(Wid.ins_mode), .kind = .button, .row = 1, .col = 1 },
     .{ .id = @intFromEnum(Wid.new), .kind = .button, .row = 2, .col = 0 },
     .{ .id = @intFromEnum(Wid.save), .kind = .button, .row = 2, .col = 1 },
     .{ .id = @intFromEnum(Wid.save_as), .kind = .button, .row = 2, .col = 2 },
@@ -346,6 +354,10 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     c.putStr(X, 5, "AUTHOR", theme.chan_hdr, theme.bg);
     const author_val = if (editing and fw == .author) st.proj_form.editText() else st.author;
     widgets.valueChip(c, VAL_X, 5, NAME_W, author_val, fw == .author, editing and fw == .author);
+    // THE SOUNDS SWITCH (I.2d): the value is the word the rack uses —
+    // the ins column names P## raw, or I## with the map in front
+    c.putStr(VAL_X + 30, 5, "SOUNDS", theme.chan_hdr, theme.bg);
+    widgets.button(c, VAL_X + 37, 5, if (m.flags.instruments) "INSTRUMENTS" else "SAMPLES", fw == .ins_mode);
 
     widgets.button(c, VAL_X, 7, "NEW", fw == .new);
     widgets.button(c, VAL_X + 9, 7, "SAVE", fw == .save);
@@ -439,6 +451,10 @@ fn fieldHint(st: *const hud.State, buf: []u8) ?[]const u8 {
         ) catch null,
         .home_rig => "MOVE RIG HOME: put every SID voice on its fixed home CH53-CH64  -  " ++
             "cells travel, nothing is lost",
+        .ins_mode => if (st.module) |m| @as(?[]const u8, if (m.flags.instruments)
+            "SOUNDS: the ins column names I## (map, envelopes, NNA)  -  ENTER back to raw P##"
+        else
+            "SOUNDS: the ins column plays P## raw  -  ENTER switches to I## instruments") else null,
         .speed => "SPEED: ticks per row (the IT clock the SID half rides on too)",
         .tempo => "TEMPO: BPM  -  Axx/Txx in the pattern bend both while it plays",
         else => null,

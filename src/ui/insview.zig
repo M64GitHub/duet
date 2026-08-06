@@ -148,7 +148,11 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         c.putStr(DETAIL_X, 7, "LOAD  a file from disk: .swi -> SID pool (S##), .wav -> sample (P##)", theme.text, theme.bg);
         c.putStr(DETAIL_X, 8, "NEW   SID-Wizard's blank instrument, ready to shape", theme.text, theme.bg);
         if (st.rackBtnCount() > 2)
-            c.putStr(DETAIL_X, 9, "+I##  a blank IT instrument (every key mapped to P01)", theme.text, theme.bg);
+            c.putStr(DETAIL_X, 9, "+I##  a blank IT instrument (every key mapped to P01)", theme.text, theme.bg)
+        else if (st.module != null)
+            // the button a sample-mode song cannot use is not drawn —
+            // this line says where it went (m64: the screen explains)
+            c.putStr(DETAIL_X, 9, "+I##  needs INSTRUMENT mode - the cockpit's SOUNDS switch turns it on", theme.text_dim, theme.bg);
         c.putStr(DETAIL_X, 10, "LEFT/RIGHT pick, ENTER fires", theme.text_dim, theme.bg);
         c.putStr(DETAIL_X, 11, "(^D copies and BKSP deletes the instrument the cursor is ON)", theme.text_dim, theme.bg);
         // the SID pool's ceiling, on the card you are standing on when
@@ -261,7 +265,13 @@ fn drawItDetail(c: *TextCanvas, st: *const hud.State, idx: usize) void {
 
     // ---- the name row below it: the name IS a field ------------------
     ifield(c, st, .name, inst, &buf);
-    c.putStr(x + 27, 4, "IMPULSE INSTRUMENT", theme.text_dim, theme.bg);
+    // in sample mode the tag says PARKED: the editor still edits and
+    // the writer still saves, but no pattern reaches an I## until the
+    // cockpit's SOUNDS switch says INSTRUMENTS (I.2d)
+    if (m.flags.instruments)
+        c.putStr(x + 27, 4, "IMPULSE INSTRUMENT", theme.text_dim, theme.bg)
+    else
+        c.putStr(x + 27, 4, "PARKED (sample mode)", theme.pink_dim, theme.bg);
     if (inst.filename.len > 0 and x + 40 + inst.filename.len < w) {
         c.putStr(w - inst.filename.len - 1, 4, inst.filename, theme.text_dim, theme.bg);
         if (st.dirty) c.put(w - inst.filename.len - 2, 4, '*', theme.accent_pink, theme.bg);
