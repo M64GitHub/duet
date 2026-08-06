@@ -338,6 +338,16 @@ fn drawPattern(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, rx: usize, 
     fixed(p, rx, y, "UP/DN", "octave +/-");
     y += 1;
     p.str(rx, y + 1, "empty note: last note lands", theme.text_dim, theme.bg);
+    y += 3;
+    sec(p, rx, y, "SW COLUMNS (.swm)");
+    y += 1;
+    fixed(p, rx, y, "+  -", "THIS column's phrase");
+    y += 1;
+    fixed(p, rx, y, "F6", "loop the combination");
+    y += 1;
+    p.str(rx, y, "the column IS the pattern;", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(rx, y, "the header wears its number.", theme.text_dim, theme.bg);
 }
 
 fn drawSong(p: *Pane, lx: usize, rx: usize, top: usize) void {

@@ -2260,6 +2260,9 @@ fn initSwmPtns(st: *hud.State, sm: *const swmod.SwModule) void {
             }
         }
     }
+    // the transport primes to the same first patterns, so shown ==
+    // playing until someone browses (swTrackLive's starting truth)
+    st.swm_play_ptns = st.swm_ptns;
 }
 
 /// Keep rows/pattern-count in sync with the loaded module; clamp the cursor.
@@ -2378,6 +2381,90 @@ fn reportPattern(st: *hud.State) void {
     st.setStatus(std.fmt.bufPrint(&buf, "PATTERN {d:0>2} of {d:0>2}", .{
         st.pattern_idx, st.n_patterns,
     }) catch "");
+}
+
+/// `+`/`-` (and the P-HOP) with the cursor on an SW column: in
+/// SID-Wizard the COLUMN is the pattern, so the browse turns THAT
+/// track's phrase — the caption spins, the rows follow, and what the
+/// grid then shows is a combination that need not exist anywhere in
+/// the song (F6 loops it). Browse WRAPS (SWM has no make-a-pattern
+/// verb, so there is no growth gate to arm at the edge); the hop
+/// CLAMPS, like its IT twin. Returns false when the cursor is not on
+/// an SW column — the caller falls through to the IT behavior.
+fn swPatternBrowse(st: *hud.State, delta: i32, hop: bool) bool {
+    if (st.page() != .pattern) return false;
+    const trk = swTrackOfCursor(st) orelse return false;
+    const sm = st.swm orelse return false;
+    if (trk >= swmod.MAX_TRACKS) return false;
+
+    var lbl: [8]u8 = undefined;
+    const label = if (sm.chips() <= 1)
+        (std.fmt.bufPrint(&lbl, "SW{d:0>2}", .{trk + 1}) catch "SW??")
+    else
+        (std.fmt.bufPrint(&lbl, "{d}:{d}", .{
+            trk / swmod.VOICES + 1, trk % swmod.VOICES + 1,
+        }) catch "?:?");
+
+    var buf: [64]u8 = undefined;
+    const n: i32 = @intCast(@max(sm.patterns.len, 1));
+    if (n <= 1) {
+        st.setStatus(std.fmt.bufPrint(&buf, "{s}: pattern 01 is the only one in this module", .{label}) catch "");
+        return true;
+    }
+    const cur: i32 = @intCast(@min(st.swm_ptns[trk], sm.patterns.len - 1));
+    const next: i32 = if (hop)
+        std.math.clamp(cur + delta, 0, n - 1)
+    else
+        @mod(cur + delta, n);
+    if (next == cur) {
+        st.setStatus(std.fmt.bufPrint(&buf, "{s}: pattern {d:0>2} - the {s}", .{
+            label, @as(usize, @intCast(cur + 1)),
+            @as([]const u8, if (delta > 0) "last" else "first"),
+        }) catch "");
+        return true;
+    }
+    st.swm_ptns[trk] = @intCast(next);
+    st.follow = false; // browsing = the screen is yours, not the transport's
+    syncPattern(st);
+    // 1-based, the SWM SONG matrix's own numbers (and the caption's) —
+    // as usize: {d:0>2} on a SIGNED int prints a '+' (Zig 0.15)
+    st.setStatus(std.fmt.bufPrint(&buf, "{s}: pattern {d:0>2} of {d:0>2}", .{
+        label, @as(usize, @intCast(next + 1)), @as(usize, @intCast(n)),
+    }) catch "");
+    return true;
+}
+
+/// "F6: looping 01 05 03" — the combination, in the matrix's numbers.
+fn swComboText(st: *const hud.State, prefix: []const u8, buf: []u8) []const u8 {
+    const sm = st.swm orelse return prefix;
+    var n: usize = 0;
+    n = (std.fmt.bufPrint(buf, "{s}", .{prefix}) catch return prefix).len;
+    for (0..@min(sm.tracks(), swmod.MAX_TRACKS)) |t| {
+        const s = std.fmt.bufPrint(buf[n..], " {d:0>2}", .{
+            @min(st.swm_ptns[t], sm.patterns.len -| 1) + 1,
+        }) catch break;
+        n += s.len;
+    }
+    return buf[0..n];
+}
+
+/// F6 with a .swm in the session: loop THE COMBINATION ON SCREEN — each
+/// SW column plays its viewed phrase, wrapping at its own length
+/// (polymetric, like the tracks themselves). The request is the
+/// one-flag-plus-payload shape: write the patterns, then release-store;
+/// the player's drain acquire-swaps before it reads.
+fn swPatternLoopRequest(st: *const hud.State, sp: *swplayer.SwPlayer) void {
+    const sm = st.swm orelse {
+        sp.reset_request.store(true, .release); // no view to loop: the song
+        sp.playing.store(true, .release);
+        return;
+    };
+    for (0..sp.n_tracks) |t| {
+        const pidx = @min(st.swm_ptns[@min(t, swmod.MAX_TRACKS - 1)], sm.patterns.len -| 1);
+        sp.pattern_req[t] = @intCast(@min(pidx + 1, 0x7F));
+    }
+    sp.pattern_request.store(true, .release);
+    sp.playing.store(true, .release);
 }
 
 /// GROW THE SONG FROM THE PATTERN PAGE ('+' past the last one, confirmed).
@@ -4097,18 +4184,25 @@ fn writeSwRow(pat: *swmod.Pattern, row: usize, r: swmod.Row) void {
 /// HISTORY that edit belongs to. Deliberately more forgiving than
 /// editTarget — a cursor parked past the pattern end still stands in
 /// the pattern, and ^Z there should name it rather than shrug.
+/// The SW track column the pattern-page cursor stands on, if any: the
+/// pure .swm grid's channels ARE tracks, and unity/poly append them
+/// after the IT columns. One derivation, shared by undoScope, the
+/// per-column phrase browse and F6 — a mapping computed in two places
+/// drifts (GOTCHAS, s24).
+fn swTrackOfCursor(st: *const hud.State) ?usize {
+    if (st.swm == null) return null;
+    if (st.swmView() != null) return st.cursor_chan;
+    if (st.unityOn() and st.cursor_chan >= st.unityItChans())
+        return st.cursor_chan - st.unityItChans();
+    return null;
+}
+
 fn undoScope(st: *const hud.State) ?undo.Scope {
     switch (st.page()) {
         .pattern => {
             // an SW track under the cursor: the pure .swm grid, or the
             // unity/poly grids' appended SW columns
-            const track: ?usize = if (st.swmView() != null)
-                st.cursor_chan
-            else if (st.unityOn() and st.cursor_chan >= st.unityItChans())
-                st.cursor_chan - st.unityItChans()
-            else
-                null;
-            if (track) |trk| {
+            if (swTrackOfCursor(st)) |trk| {
                 const sm = st.swm orelse return null;
                 if (trk >= swmod.MAX_TRACKS) return null;
                 const pidx = st.swm_ptns[trk];
@@ -7357,15 +7451,21 @@ fn runTerminal(
                                 if (player_inst) |p| {
                                     p.pattern_request.store(@intCast(st.pattern_idx + 1), .release);
                                     p.playing.store(true, .release);
-                                    // co-play: SWM restarts too (deterministic)
-                                    if (sw_player) |sp| {
-                                        sp.reset_request.store(true, .release);
-                                        sp.playing.store(true, .release);
-                                    }
-                                } else {
-                                    // SWM has no pattern transport: from the top
-                                    transportStart(null, sw_player);
-                                }
+                                    // co-play: the SWM side loops ITS half
+                                    // of the view too — F6 means "play
+                                    // what I am looking at", both engines
+                                    // (and it is exactly as deterministic
+                                    // as the old restart-from-the-top)
+                                    if (sw_player) |sp| swPatternLoopRequest(&st, sp);
+                                } else if (sw_player) |sp| {
+                                    // pure SWM: loop the on-screen
+                                    // combination — SID-Wizard's columns
+                                    // ARE the patterns, so F6's unit is
+                                    // the set of phrases you see
+                                    swPatternLoopRequest(&st, sp);
+                                    var fb: [64]u8 = undefined;
+                                    st.setStatus(swComboText(&st, "F6: looping", &fb));
+                                } else transportStart(null, sw_player);
                             },
                             .stop => transportStop(rig, player_inst, sw_player),
                             .rewind => {
@@ -7535,7 +7635,9 @@ fn runTerminal(
                             // than none, and the song screen's ENTER is
                             // the way back to the top.
                             .pattern_next => {
-                                if (st.pattern_idx + 1 < st.n_patterns) {
+                                if (swPatternBrowse(&st, 1, false)) {
+                                    // an SW column turned ITS OWN phrase
+                                } else if (st.pattern_idx + 1 < st.n_patterns) {
                                     st.pattern_idx += 1;
                                     st.follow = false;
                                     syncPattern(&st);
@@ -7558,7 +7660,9 @@ fn runTerminal(
                                 }
                             },
                             .pattern_prev => {
-                                if (st.pattern_idx > 0) {
+                                if (swPatternBrowse(&st, -1, false)) {
+                                    // an SW column turned ITS OWN phrase
+                                } else if (st.pattern_idx > 0) {
                                     st.pattern_idx -= 1;
                                     st.follow = false;
                                     syncPattern(&st);
@@ -7573,23 +7677,31 @@ fn runTerminal(
                             // song at its edge.
                             .pattern_hop_next, .pattern_hop_prev => {
                                 const step: usize = @max(st.pat_hop, 1);
-                                const last = st.n_patterns -| 1;
-                                const at = if (act == .pattern_hop_next)
-                                    @min(st.pattern_idx + step, last)
+                                if (swPatternBrowse(&st, if (act == .pattern_hop_next)
+                                    @as(i32, @intCast(step))
                                 else
-                                    st.pattern_idx -| step;
-                                if (at == st.pattern_idx) {
-                                    var hb: [56]u8 = undefined;
-                                    st.setStatus(std.fmt.bufPrint(&hb, "PATTERN {d:0>2} of {d:0>2} - " ++
-                                        "the {s}", .{
-                                        st.pattern_idx, st.n_patterns,
-                                        @as([]const u8, if (act == .pattern_hop_next) "last" else "first"),
-                                    }) catch "");
+                                    -@as(i32, @intCast(step)), true))
+                                {
+                                    // an SW column hopped its own phrase
                                 } else {
-                                    st.pattern_idx = at;
-                                    st.follow = false;
-                                    syncPattern(&st);
-                                    reportPattern(&st);
+                                    const last = st.n_patterns -| 1;
+                                    const at = if (act == .pattern_hop_next)
+                                        @min(st.pattern_idx + step, last)
+                                    else
+                                        st.pattern_idx -| step;
+                                    if (at == st.pattern_idx) {
+                                        var hb: [56]u8 = undefined;
+                                        st.setStatus(std.fmt.bufPrint(&hb, "PATTERN {d:0>2} of {d:0>2} - " ++
+                                            "the {s}", .{
+                                            st.pattern_idx, st.n_patterns,
+                                            @as([]const u8, if (act == .pattern_hop_next) "last" else "first"),
+                                        }) catch "");
+                                    } else {
+                                        st.pattern_idx = at;
+                                        st.follow = false;
+                                        syncPattern(&st);
+                                        reportPattern(&st);
+                                    }
                                 }
                             },
                             .goto_pattern => {
@@ -7706,10 +7818,16 @@ fn runTerminal(
             // back off the header (s25: the number-two-ways free test).
             if (sw_running) {
                 // one playhead per SW track (the unity/SWM grids merge
-                // them into one line while the tracks run in lockstep)
+                // them into one line while the tracks run in lockstep).
+                // swm_play_ptns is the TRANSPORT's truth and always
+                // flows; swm_ptns is what the columns SHOW and belongs
+                // to the transport only under ^F — with follow off you
+                // browse phrases against a running song, and a playhead
+                // paints only the columns where the two agree (s25).
                 for (0..p.n_tracks) |t| {
                     const tp = p.trackPub(t);
-                    st.swm_ptns[t] = if (tp.ptn > 0) @as(usize, tp.ptn) - 1 else 0;
+                    st.swm_play_ptns[t] = if (tp.ptn > 0) @as(usize, tp.ptn) - 1 else 0;
+                    if (st.follow) st.swm_ptns[t] = st.swm_play_ptns[t];
                     st.swm_rows[t] = tp.row;
                     st.swm_seqs[t] = tp.seq; // BYTE offset — the SWM song face converts
                 }

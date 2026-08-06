@@ -118,6 +118,19 @@ pub const SwPlayer = struct {
     // UI control (audio thread reads, UI writes)
     playing: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     reset_request: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+    /// F6's PATTERN TRANSPORT (s25): the UI writes `pattern_req` — one
+    /// 1-based pattern number per track — then release-stores the flag;
+    /// the drain acq_rel-swaps the flag before reading the payload, so
+    /// the array is visible when it matters (a rewrite racing a drain
+    /// mixes two valid requests for one call, which the next drain
+    /// settles). In PATTERN MODE each track loops its own pattern at
+    /// its own length — polymetric, exactly what free tracks already do
+    /// — and the orderlists are never consulted. Any full reset (F5,
+    /// F8, a subtune change) leaves the mode.
+    pattern_request: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+    pattern_req: [MAX_TRACKS]u8 = @splat(1),
+    /// Audio-thread state: advanceSequence loops instead of walking.
+    pattern_mode: bool = false,
     /// Per-track audible position (the ui_* latches, not the raw
     /// counters — those pre-advance a full row before the sound).
     track_pub: [MAX_TRACKS]std.atomic.Value(u32) =
@@ -167,6 +180,7 @@ pub const SwPlayer = struct {
         const mod = self.module;
         const st: u8 = if (subtune < mod.subtuneCount()) subtune else 0;
         self.subtune = st;
+        self.pattern_mode = false; // a full reset returns to the SONG
         self.n_chips = mod.chips();
         self.n_tracks = mod.tracks();
         self.chips = @splat(.{});
@@ -278,6 +292,28 @@ pub const SwPlayer = struct {
     /// One player call. Call this fspeed times per PAL frame; call 0 of
     /// each frame is the full player, the rest are multispeed sub-calls.
     pub fn playerCall(self: *SwPlayer, e: anytype) void {
+        // pattern first, reset second: when both land in one call the
+        // full reset (F5/F8 — the SONG) wins the tie
+        if (self.pattern_request.swap(false, .acq_rel)) {
+            self.setSubtune(self.subtune); // INITER: clean voices + tempos
+            silence(self, e);
+            self.pattern_mode = true;
+            for (0..self.n_tracks) |t| {
+                const tr = &self.tracks[t];
+                const num = self.pattern_req[t];
+                tr.cur_ptn = if (num == 0) 1 else num;
+                tr.ptn_pos = 0;
+                tr.row = 0;
+                // a track whose orderlist opens degenerate ($FE first)
+                // primes HALTED — but in pattern mode it has a real
+                // pattern to loop, so it plays like everyone else
+                tr.halted = false;
+                tr.fetch_ptn = tr.cur_ptn;
+                tr.ui_ptn = tr.cur_ptn;
+                tr.fetch_row = 0;
+                tr.ui_row = 0;
+            }
+        }
         if (self.reset_request.swap(false, .acq_rel)) {
             self.setSubtune(self.subtune);
             silence(self, e);
@@ -532,6 +568,13 @@ pub const SwPlayer = struct {
 
     /// Orderlist walk at a pattern boundary (SEQFXLP 1663-1700).
     fn advanceSequence(self: *SwPlayer, t: *Track) void {
+        if (self.pattern_mode) {
+            // F6: the pattern IS the loop — each track wraps at its own
+            // length (polymetric), and the orderlist is not consulted
+            t.ptn_pos = 0;
+            t.row = 0;
+            return;
+        }
         var seq = self.module.sequences[t.seq_idx];
         var y: usize = @as(usize, t.seq_pos) + 1;
         var guard: u16 = 0;
@@ -949,6 +992,57 @@ test "demo-example plays: notes trigger, registers move" {
     try std.testing.expect(gates > 50); // notes are playing with gates on
     try std.testing.expect(freq_changes > 10); // pitches move
     try std.testing.expect(fe.regs[0x18] & 0x0F != 0); // volume audible
+}
+
+// F6's PATTERN TRANSPORT: the requested combination loops — each track
+// wraps at its OWN pattern's length, the orderlists are never walked,
+// and a full reset returns to the song.
+test "pattern mode: the combination loops polymetrically, reset leaves it" {
+    const gpa = std.testing.allocator;
+    const bytes = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/swm/congabeat.swm", 1 << 20);
+    defer gpa.free(bytes);
+    const mod = try swmod.load(gpa, bytes);
+    defer mod.deinit();
+
+    var p = SwPlayer.init(mod, 0);
+    var fe = FakeEngine{};
+    // ask for patterns 1 / 5 / 3 on tracks 1 / 2 / 3
+    p.pattern_req[0] = 1;
+    p.pattern_req[1] = 5;
+    p.pattern_req[2] = 3;
+    p.pattern_request.store(true, .release);
+    p.playing.store(true, .release);
+
+    const len = [3]usize{
+        mod.patterns[0].rows_data.len,
+        mod.patterns[4].rows_data.len,
+        mod.patterns[2].rows_data.len,
+    };
+    var wrapped = [3]bool{ false, false, false };
+    var i: u32 = 0;
+    while (i < 3000) : (i += 1) {
+        p.playerCall(&fe);
+        for (0..3) |t| {
+            const tr = &p.tracks[t];
+            // the track NEVER leaves its requested pattern ...
+            try std.testing.expectEqual(
+                @as(u8, p.pattern_req[t]),
+                tr.cur_ptn,
+            );
+            // ... and its row stays inside that pattern's own length
+            try std.testing.expect(tr.ptn_pos < len[t]);
+            if (tr.row == 0 and i > 500) wrapped[t] = true;
+        }
+    }
+    try std.testing.expect(p.pattern_mode);
+    try std.testing.expect(!p.ended());
+    for (wrapped) |w| try std.testing.expect(w); // every track looped
+    try std.testing.expect(fe.regs[0x18] & 0x0F != 0); // and it SOUNDS
+
+    // F5/F8: the full reset drains the mode and the song comes back
+    p.reset_request.store(true, .release);
+    p.playerCall(&fe);
+    try std.testing.expect(!p.pattern_mode);
 }
 
 test "all vendored tunes run 10s without tripping safety checks" {

@@ -314,6 +314,12 @@ pub const State = struct {
     // six playheads, a .swq twelve
     swm_ptns: [swmod.MAX_TRACKS]usize = @splat(0), // 0-based ptn per track
     swm_rows: [swmod.MAX_TRACKS]usize = @splat(0), // playhead row per track
+    /// The TRANSPORT's pattern per track — kept apart from swm_ptns
+    /// (what the columns SHOW) since s25's per-column browse: with ^F
+    /// off you can browse phrases while the song plays, and a playhead
+    /// may only paint a column whose shown phrase IS the playing one
+    /// (the IT rule, per track).
+    swm_play_ptns: [swmod.MAX_TRACKS]usize = @splat(0),
     /// Each track's live orderlist position, as a BYTE offset — which is
     /// what the player counts in, and what the SWM song screen converts
     /// to an entry index the way a jump operand is converted.
@@ -1193,6 +1199,15 @@ fn swPlayheadRow(st: *const State, track: usize) usize {
     return nearestLap(r, swTrackLen(st, track), polyAnchor(st), st.n_rows);
 }
 
+/// Is this SW column SHOWING the phrase the transport is PLAYING? Only
+/// then may its playhead paint a row — browsing with ^F off shows a
+/// different phrase, and a playhead on it would mark rows nothing is
+/// sounding (the IT play_pattern == pattern_idx rule, per track).
+fn swTrackLive(st: *const State, track: usize) bool {
+    const t = @min(track, swmod.MAX_TRACKS - 1);
+    return st.swm_play_ptns[t] == st.swm_ptns[t];
+}
+
 /// The transport row a note flash STARTS on: SW tracks follow their OWN
 /// per-track rows (unity may drift from the IT clock), everything else
 /// rides the IT playhead — in POLY, mapped to the bright lap. The host
@@ -1361,11 +1376,13 @@ fn drawCell(
         // the lap line so the wrap boundary reads
         const tlen = swTrackLen(st, track);
         const lr = if (st.polyOn()) row % tlen else row;
-        const sw_ph = st.playing and track < st.swTracks() and row == swPlayheadRow(st, track);
+        const sw_ph = st.playing and track < st.swTracks() and
+            swTrackLive(st, track) and row == swPlayheadRow(st, track);
         // lap decorations only for blocks that meaningfully wrap (a 1-row
         // pattern would mark EVERY row as a lap start)
         const lap_echo = st.polyOn() and tlen > 1 and st.playing and !sw_ph and
-            track < st.swTracks() and lr == st.swm_rows[track];
+            track < st.swTracks() and swTrackLive(st, track) and
+            lr == st.swm_rows[track];
         const lap_line = st.polyOn() and tlen > 1 and lr == 0 and
             row != 0 and row != st.cursor_row;
         // the IT clock crossing the SW tracks: dim echo bar, so the
@@ -1396,7 +1413,8 @@ fn drawCell(
         // their own tempos — SW's tracks are independent); play_row
         // mirrors track 0 here, and that reference line echoes dimly
         // across drifted tracks (same anti-sliver rule as unity)
-        const sw_ph = st.playing and col < st.swTracks() and row == st.swm_rows[col];
+        const sw_ph = st.playing and col < st.swTracks() and
+            swTrackLive(st, col) and row == st.swm_rows[col];
         const ctx = paperTint(st, col, row, on_playhead, if (!sw_ph and on_playhead)
             theme.playhead_echo_bg
         else
