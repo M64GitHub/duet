@@ -3648,6 +3648,51 @@ test "I.2e: the envelope dot follows the newest watched voice" {
     try std.testing.expectEqual(@as(u32, 1), p.env_pos_pub[0].load(.monotonic));
 }
 
+// m64's fresh-duet flow, end to end at the player level (session 28,
+// the second live dot report): bare start (sample mode, no content) ->
+// import a sample -> SOUNDS flip -> +I## -> arm a small vol envelope
+// LIVE (after the last graph build, like envedit does) -> jam through
+// the RING (jamPush + drainJamRing, the real key path) with the
+// transport STOPPED — the idle path must tick the jam voice and light
+// the dot.
+test "I.2e: the dot lights in a fresh duet - live-armed envelope, ring jam, idle tick" {
+    const gpa = std.testing.allocator;
+    const mod = try itf.Module.createEmpty(gpa, "fresh");
+    defer mod.deinit();
+    var frames = [_]i16{0} ** 64;
+    _ = try mod.appendSample("kick", "kick.wav", 8363, 1, &frames);
+    mod.flags.instruments = true; // the SOUNDS flip
+    _ = try mod.appendInstrument("untitled", 1); // [+I##]
+
+    const p = try gpa.create(Player);
+    defer gpa.destroy(p);
+    p.* = Player.init(mod, 48000); // the +I## rebuild built THIS player
+
+    // ... and only now the envelope is armed, live, through the same
+    // storeSafe ordering envedit uses (points, count, bands, on LAST)
+    const env = &mod.instruments[0].vol_env;
+    env.points[0] = .{ .tick = 0, .value = 64 };
+    env.points[1] = .{ .tick = 24, .value = 0 };
+    env.nodes = 2;
+    env.on = true;
+
+    p.watch_ins.store(1, .monotonic);
+    p.jamPush(true, 61, 1); // the piano key, through the real ring
+    // transport STOPPED: render() takes the idle path, drains the ring
+    // and ticks jam voices on the local clock (a tick is 2.5*rate/tempo
+    // samples; hand it about two ticks' worth)
+    var sink = [_]f32{0} ** 1024;
+    var left: usize = 2 * (48000 * 5 / (125 * 2));
+    while (left > 0) {
+        const take: usize = @min(left, sink.len / 2);
+        p.render(sink[0 .. take * 2]);
+        left -= take;
+    }
+    const pos = p.env_pos_pub[0].load(.monotonic);
+    try std.testing.expect(pos != ENV_POS_NONE);
+    try std.testing.expect(pos <= 24); // on the curve, not past it
+}
+
 test "note frequencies" {
     // C-5 (internal 61) at c5speed 8363 must be exactly 8363 Hz
     try std.testing.expectEqual(@as(i32, 8363), frequencyFromNote(61, 8363));

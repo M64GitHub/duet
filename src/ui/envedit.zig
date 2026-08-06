@@ -211,13 +211,24 @@ pub fn key(cur: *Cursor, env: *const Env, kind: Kind, ch: u8) Action {
     }
     if (cur.col == 0 and cur.node == 0)
         return .{ .refuse = "node 0 anchors tick 0 - its VALUE edits, its tick is the origin" };
+    // SHAPING ARMS a shapeless envelope (m64, s28): 'e' and ENTER
+    // already seed on the way in, and typing a value is the same
+    // intent — the keystroke lands on the seeded line instead of
+    // sculpting an OFF zero-graph the player then ignores (the live
+    // dot stayed dark and nothing said why). A REAL off envelope
+    // (shaped, then 'e'-disarmed) is deliberate and stays untouched.
+    var armed_base: Env = undefined;
+    const base: *const Env = if (!env.on and degenerate(env)) blk: {
+        armed_base = seededEnv(env, kind);
+        break :blk &armed_base;
+    } else env;
     if (ch == '.') {
         cur.typing = true;
         cur.digits = 0;
         cur.typed = 0;
         if (cur.col == 0)
-            return write(withTick(env, cur.node, tickLo(env, cur.node)));
-        return write(withValue(env, cur.node, 0, kind));
+            return write(withTick(base, cur.node, tickLo(base, cur.node)));
+        return write(withValue(base, cur.node, 0, kind));
     }
     const d = digit(ch).?;
     const fresh = !cur.typing or cur.digits == 0;
@@ -225,11 +236,11 @@ pub fn key(cur: *Cursor, env: *const Env, kind: Kind, ch: u8) Action {
     cur.typing = true;
     cur.digits = if (fresh) 1 else cur.digits + 1;
     if (cur.col == 0)
-        return write(withTick(env, cur.node, @intCast(cur.typed)));
+        return write(withTick(base, cur.node, @intCast(cur.typed)));
     // the value column: a negative value's sign survives typing
-    const neg = kind != .vol and env.points[cur.node].value < 0 and !fresh;
+    const neg = kind != .vol and base.points[cur.node].value < 0 and !fresh;
     const mag: i32 = @intCast(cur.typed);
-    return write(withValue(env, cur.node, if (neg) -mag else mag, kind));
+    return write(withValue(base, cur.node, if (neg) -mag else mag, kind));
 }
 
 /// SHIFT+ARROWS: drag the node the way the arrow points — dtick along
@@ -239,18 +250,25 @@ pub fn nudge(cur: *Cursor, env: *const Env, kind: Kind, dtick: i8, dval: i8) Act
     endSession(cur);
     if (env.nodes == 0)
         return .{ .refuse = "empty envelope - 'e' arms it with 2 nodes" };
+    // shaping ARMS a shapeless envelope — the drag lands on the seeded
+    // line (see `key` for the whole story; m64, s28)
+    var armed_base: Env = undefined;
+    const base: *const Env = if (!env.on and degenerate(env)) blk: {
+        armed_base = seededEnv(env, kind);
+        break :blk &armed_base;
+    } else env;
     if (dtick != 0) {
         if (cur.node == 0)
             return .{ .refuse = "node 0 anchors tick 0 - it does not slide" };
-        const tk: i32 = env.points[cur.node].tick;
-        const nv = std.math.clamp(tk + dtick, tickLo(env, cur.node), tickHi(env, cur.node));
+        const tk: i32 = base.points[cur.node].tick;
+        const nv = std.math.clamp(tk + dtick, tickLo(base, cur.node), tickHi(base, cur.node));
         if (nv == tk) return .pass; // parked against a neighbour
-        return write(withTick(env, cur.node, nv));
+        return write(withTick(base, cur.node, nv));
     }
-    const v: i32 = env.points[cur.node].value;
+    const v: i32 = base.points[cur.node].value;
     const nv = std.math.clamp(v + dval, kind.minVal(), kind.maxVal());
     if (nv == v) return .pass;
-    return write(withValue(env, cur.node, nv, kind));
+    return write(withValue(base, cur.node, nv, kind));
 }
 
 /// The envelope's value at an arbitrary tick — the stroke's own
@@ -365,6 +383,13 @@ fn toggleOn(cur: *Cursor, env: *const Env, kind: Kind) Action {
 }
 
 fn seed(env: *const Env, kind: Kind) Action {
+    return write(seededEnv(env, kind));
+}
+
+/// The seeded shape as a value — `seed`'s body, reused by the
+/// ARM-BY-SHAPING rule (see `key`/`nudge`): a value edit on a
+/// shapeless envelope lands on this line instead of the zero graph.
+fn seededEnv(env: *const Env, kind: Kind) Env {
     var e = env.*;
     e.nodes = NODES_MIN;
     e.points[0] = .{ .tick = 0, .value = kind.restVal() };
@@ -374,7 +399,7 @@ fn seed(env: *const Env, kind: Kind) Action {
     e.sus_begin = 0;
     e.sus_end = 0;
     e.on = true;
-    return write(e);
+    return e;
 }
 
 const Band = enum { sustain, loop };
@@ -764,6 +789,38 @@ test "'f' is the pitch page's verb and refuses elsewhere" {
     try t.expect(e.filter);
 }
 
+// ARM-BY-SHAPING (m64, s28): every road into a shapeless envelope arms
+// it — 'e' and ENTER seeded already; a drag or a typed digit now lands
+// on the seeded line too. The live report: fresh +I##, drag a small
+// vol envelope, jam — silence-shaped-nothing and a dark dot, because
+// the sculpted graph was OFF and only a "--" two panes up said so.
+test "shaping a shapeless envelope ARMS it; a disarmed REAL one stays off" {
+    var cur = Cursor{ .node = 1, .col = 1 };
+    // a loaded "no envelope": two zero nodes, zero span, off
+    const off = Env{ .nodes = 2 };
+    // dragging a VALUE on it: the edit rides the seeded line, armed
+    const dragged = nudge(&cur, &off, .vol, 0, -5).write;
+    try std.testing.expect(dragged.on);
+    try std.testing.expectEqual(@as(u8, 2), dragged.nodes);
+    try std.testing.expectEqual(@as(u16, 24), dragged.points[1].tick); // the seed span
+    try std.testing.expectEqual(@as(i8, 64 - 5), dragged.points[1].value); // rest, nudged
+    // typing a value arms the same way
+    var cur2 = Cursor{ .node = 1, .col = 1 };
+    const typed = key(&cur2, &off, .vol, '3').write;
+    try std.testing.expect(typed.on);
+    try std.testing.expectEqual(@as(i8, 3), typed.points[1].value);
+    // a REAL envelope the user 'e'-disarmed keeps its shape AND its off
+    var real = Env{ .nodes = 3, .on = false };
+    real.points[0] = .{ .tick = 0, .value = 10 };
+    real.points[1] = .{ .tick = 30, .value = 60 };
+    real.points[2] = .{ .tick = 90, .value = 0 };
+    var cur3 = Cursor{ .node = 1, .col = 1 };
+    const edited = nudge(&cur3, &real, .vol, 0, 1).write;
+    try std.testing.expect(!edited.on); // deliberate off stays off
+    try std.testing.expectEqual(@as(i8, 61), edited.points[1].value);
+    try std.testing.expectEqual(@as(u8, 3), edited.nodes); // shape kept
+}
+
 test "storeSafe lands the whole value, growing and shrinking" {
     var live = Env{};
     // the seed gesture end to end: 'e' on an empty envelope, applied
@@ -831,3 +888,4 @@ test "every state describes itself" {
     env.filter = true;
     try t.expect(describe(&cur, &env, .pitch, &buf).len > 0);
 }
+

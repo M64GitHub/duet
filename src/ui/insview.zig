@@ -681,6 +681,19 @@ fn drawEnvRuler(c: *TextCanvas, st: *const hud.State, env: *const itf.Envelope, 
         const col = frameCol(box, len, env.points[i].tick);
         c.put(col, y, 0x2022, theme.text_bright, theme.bg); // •
     }
+    // THE LIVE DOT's text twin (I.2e): the ruler wears ◆ where the
+    // newest playing voice stands — the pixel dot's honest sibling, and
+    // the only way ptydrive can SEE the dot move (GOTCHAS: pixels are
+    // invisible to the text layer, so live state needs a text face)
+    const dot_raw = st.env_dot[switch (st.iti_ed.sub) {
+        .pan => @as(usize, 1),
+        .pitch => 2,
+        else => 0,
+    }];
+    if (env.on and dot_raw != hud.ENV_DOT_NONE) {
+        const col = frameCol(box, len, dot_raw);
+        c.put(col, y, 0x25C6, theme.env_dot_txt, theme.bg); // ◆
+    }
     // the scale: the ends always, the focused node's own tick under it
     const sy = y + 1;
     if (sy >= c.h - 3) return;
