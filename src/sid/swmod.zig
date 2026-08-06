@@ -53,6 +53,20 @@ pub const MAX_TRACKS = MAX_CHIPS * VOICES; // CHN_AMOUNT at SID_AMOUNT=4
 /// wide and only `layout.size` bytes of it are meaningful.
 pub const MAX_HEADER = 69;
 
+/// Every live sequence rides an allocation of AT LEAST this many bytes
+/// (`allocSeq`/`freeSeq` are the only pair that may create or free one),
+/// and only the slice LENGTH ever moves — the same contract as the IT
+/// orderlist's ORDERS_CAP: the audio thread re-reads and bounds-checks
+/// every byte, and the one thing it cannot survive is a moved pointer.
+/// A file sequence is at most 255 bytes (its size is a byte), so the
+/// allocation is exactly SEQ_CAP for anything a loader made.
+pub const SEQ_CAP: usize = 256;
+/// SID-Wizard's own editor stops at 126 bytes per sequence (and a jump
+/// operand is 7 bits, so bytes past $7F could never be a loop target).
+/// Edits refuse to GROW past this; shrinking an oversized foreign file
+/// stays legal.
+pub const SEQ_MAX: usize = 126;
+
 /// Where the header's fields sit for a given chip count. Straight from
 /// settings.cfg's `.if (SID_AMOUNT==n)` blocks (and SWM-spec.src for
 /// 1SID); `mute` is the first byte of the one-per-channel mute/solo
@@ -196,9 +210,32 @@ pub const SwModule = struct {
         return self.sequences.len / self.tracks();
     }
 
+    /// Publish an edited sequence under a (possibly running) transport.
+    /// Grow writes the payload first and the length last; shrink does
+    /// the reverse — the audio thread bounds-checks every read, so the
+    /// one state it must never see is a length that promises bytes
+    /// nothing wrote. Refuses sequences the allocSeq contract cannot
+    /// vouch for (empty, or longer than SEQ_CAP — a foreign oversize
+    /// stays read-only).
+    pub fn setSeq(self: *SwModule, idx: usize, bytes: []const u8) bool {
+        if (idx >= self.sequences.len) return false;
+        const s = self.sequences[idx];
+        if (s.len == 0 or s.len > SEQ_CAP) return false;
+        if (bytes.len == 0 or bytes.len > SEQ_CAP) return false;
+        const buf = s.ptr[0..SEQ_CAP];
+        if (bytes.len >= s.len) {
+            @memcpy(buf[0..bytes.len], bytes);
+            self.sequences[idx] = buf[0..bytes.len];
+        } else {
+            self.sequences[idx] = buf[0..bytes.len];
+            @memcpy(buf[0..bytes.len], bytes);
+        }
+        return true;
+    }
+
     pub fn deinit(self: *SwModule) void {
         const a = self.allocator;
-        for (self.sequences) |s| a.free(s);
+        for (self.sequences) |s| freeSeq(a, s);
         a.free(self.sequences);
         for (self.patterns) |p| a.free(p.rows_data);
         a.free(self.patterns);
@@ -283,7 +320,7 @@ pub fn load(allocator: std.mem.Allocator, bytes: []const u8) LoadError!*SwModule
     // (errdefer of individual arrays handled by deinit-on-error below)
     errdefer {
         const a = allocator;
-        for (mod.sequences) |s| a.free(s);
+        for (mod.sequences) |s| freeSeq(a, s);
         if (mod.sequences.len > 0) a.free(mod.sequences);
         for (mod.patterns) |p| a.free(p.rows_data);
         if (mod.patterns.len > 0) a.free(mod.patterns);
@@ -418,7 +455,7 @@ pub fn load(allocator: std.mem.Allocator, bytes: []const u8) LoadError!*SwModule
             i -= 1;
             const size = try cur.take();
             const raw = try cur.takeSlice(size);
-            seqs[i] = try allocator.dupe(u8, raw);
+            seqs[i] = try allocSeq(allocator, raw);
         }
     }
 
@@ -492,6 +529,35 @@ pub const RowIter = struct {
 //      list, so an edit that only meant to change a pattern number must
 //      leave transposes, volumes, tempos and separators exactly where
 //      they were. That is what keeps 142/143 modules byte-identical.
+//
+// The editing half (I.1b) lives here because both halves are format
+// knowledge: `seqReplace` is the ONE structural op (insert = replace
+// nothing, delete = replace with nothing) and it relocates every jump
+// operand in the same pass — the rule is "a jump keeps pointing at the
+// entry it pointed at". `setSeq` publishes the result under a running
+// transport with the ORDERS_CAP ordering (grow: payload first, length
+// last; shrink: length first), which works because `allocSeq` backs
+// every sequence with SEQ_CAP bytes and only the length ever moves.
+
+/// The allocation behind every live sequence: `@max(SEQ_CAP, src.len)`
+/// bytes, so the length can move without the pointer ever moving. A
+/// zero-length source stays the empty slice (nothing to edit, nothing
+/// to free) — degenerate files keep their old read-only behaviour.
+pub fn allocSeq(a: std.mem.Allocator, src: []const u8) ![]u8 {
+    if (src.len == 0) return &.{};
+    const buf = try a.alloc(u8, @max(SEQ_CAP, src.len));
+    @memcpy(buf[0..src.len], src);
+    return buf[0..src.len];
+}
+
+/// The other half of the allocSeq contract. The allocation size is
+/// derivable because edits never grow a sequence past SEQ_MAX < SEQ_CAP
+/// (`setSeq` refuses), so a sequence longer than SEQ_CAP still has its
+/// original length and a shorter one sits in a SEQ_CAP buffer.
+pub fn freeSeq(a: std.mem.Allocator, s: []u8) void {
+    if (s.len == 0) return;
+    a.free(s.ptr[0..@max(SEQ_CAP, s.len)]);
+}
 
 pub const SeqEntry = union(enum) {
     pattern: u8, // $01..$7F ($00 plays as pattern 1)
@@ -563,6 +629,123 @@ pub fn seqByteAt(seq: []const u8, idx: usize) usize {
     }
     return seq.len;
 }
+
+/// SeqIter's inverse: an entry back into its one or two bytes. Total
+/// with the decoder — `decode(encode(e)) == e` for every value the
+/// editor can build, and `encode(decode(b)) == b` for every legal byte.
+pub fn encodeEntry(e: SeqEntry, out: *[2]u8) []const u8 {
+    switch (e) {
+        .pattern => |p| out[0] = p & 0x7F,
+        .transpose => |s| out[0] = 0x90 +% @as(u8, @bitCast(s)), // -16..+15
+        .volume => |v| out[0] = 0xA0 | (v & 0x0F),
+        // GOTCHAS "Zig 0.15": @min with a comptime bound range-narrows,
+        // so the sum needs a full u8 on the left
+        .tempo => |v| out[0] = 0xB0 + @as(u8, @min(v, 0x3F)),
+        .separator => |b| out[0] = if (b >= 0xF0 and b <= 0xFD) b else 0xF0,
+        .end => out[0] = 0xFE,
+        .jump => |t| {
+            out[0] = 0xFF;
+            out[1] = t;
+            return out[0..2];
+        },
+    }
+    return out[0..1];
+}
+
+/// THE ONE STRUCTURAL OP: replace `old_len` bytes at `at` with `new`
+/// (insert = replace nothing, delete = replace with nothing, and a kind
+/// change that turns one byte into two is the same op). Builds the
+/// edited sequence into `out` and RELOCATES every jump operand in the
+/// same pass, by the rule "a jump keeps pointing at the entry it
+/// pointed at": targets past the replaced bytes shift by the length
+/// delta, targets inside them collapse to `at` (what slid into their
+/// place), targets before them do not move. Subtune jumps name a
+/// subtune, not a position, and are never touched.
+///
+/// Returns null instead of GROWING past SEQ_MAX (SID-Wizard's own
+/// editor limit — and what keeps every relocated operand inside its 7
+/// bits); shrinking an oversized foreign sequence stays legal. The
+/// caller owns policy like "a track keeps at least one entry".
+pub fn seqReplace(
+    seq: []const u8,
+    at: usize,
+    old_len: usize,
+    new: []const u8,
+    out: *[SEQ_CAP]u8,
+) ?[]u8 {
+    if (at > seq.len) return null;
+    // a truncated trailing `$FF` decodes as len 2 with one byte in the
+    // file — clamp so the tail slice below cannot run past the end
+    const real_old = @min(old_len, seq.len - at);
+    const new_len = seq.len - real_old + new.len;
+    if (new_len > SEQ_CAP) return null;
+    if (new_len > seq.len and new_len > SEQ_MAX) return null;
+
+    @memcpy(out[0..at], seq[0..at]);
+    @memcpy(out[at..][0..new.len], new);
+    @memcpy(out[at + new.len ..][0 .. seq.len - at - real_old], seq[at + real_old ..]);
+    const result = out[0..new_len];
+
+    // relocation: the NEW bytes are in pre-edit coordinates too (a
+    // pasted copy of a jump means the entry the original meant), so one
+    // walk over the result covers every operand, old and new alike
+    var it = SeqIter{ .seq = result };
+    while (it.next()) |s| {
+        const t = switch (s.entry) {
+            .jump => |t| t,
+            else => continue,
+        };
+        if (t & 0x80 != 0 or s.len < 2) continue; // subtune / truncated
+        const off: usize = t;
+        const moved: usize = if (off >= at + real_old)
+            off - real_old + new.len
+        else if (off >= at and real_old > 0)
+            at
+        else
+            continue;
+        result[s.at + 1] = @intCast(@min(moved, 0x7F));
+    }
+    return result;
+}
+
+/// One glance-friendly text per entry, four glyphs at most: patterns
+/// read as numbers and everything else as a symbol. Subtune jumps count
+/// 1-based, like the SUBTUNE picker above the matrix.
+pub fn entryText(e: SeqEntry, out: *[4]u8) []const u8 {
+    return switch (e) {
+        .pattern => |p| std.fmt.bufPrint(out, "{d:0>2}", .{p}) catch "??",
+        .transpose => |s| if (s == 0)
+            " 00"
+        else
+            (std.fmt.bufPrint(out, "{c}{d:0>2}", .{
+                @as(u8, if (s < 0) '-' else '+'), @abs(s),
+            }) catch "+??"),
+        .volume => |v| std.fmt.bufPrint(out, "V{d:0>2}", .{v}) catch "V??",
+        .tempo => |v| std.fmt.bufPrint(out, "S{d:0>2}", .{v}) catch "S??",
+        .separator => "----", // a rule; ASCII, because putStr is byte-wise
+        .end => "END",
+        .jump => |target| if (target & 0x80 != 0)
+            (std.fmt.bufPrint(out, "U{d:0>2}", .{(target & 0x7F) + 1}) catch "U??")
+        else
+            (std.fmt.bufPrint(out, "J{d:0>3}", .{target}) catch "J???"),
+    };
+}
+
+/// THE JUMP OPERAND IS A ROW NUMBER on screen (SID-Wizard's own display
+/// convention, and the one the SWI editor already uses for `$FE`): the
+/// file stores a BYTE OFFSET, and the two stop agreeing the moment a
+/// two-byte entry sits earlier in the list. Convert on the way out —
+/// typed row numbers convert back through `seqByteAt` on the way in.
+pub fn displayEntry(seq: []const u8, e: SeqEntry) SeqEntry {
+    return switch (e) {
+        .jump => |target| if (target & 0x80 != 0)
+            e // a subtune jump names a subtune, not a position
+        else
+            .{ .jump = @intCast(@min(seqEntryAt(seq, target), 127)) },
+        else => e,
+    };
+}
+
 
 /// SW note text: note 1 = C-1 ... note $60 = B-8; FX values get symbols.
 pub fn noteText(note: u8, buf: *[3]u8) []const u8 {
@@ -714,6 +897,169 @@ test "3SID and 4SID: the re-packed header parses too" {
         try std.testing.expectEqual(@as(u8, 64), mod.header.default_pattern_len);
         try std.testing.expect(std.mem.startsWith(u8, authorTrim(&mod.header), "HERMIT"));
     }
+}
+
+test "encodeEntry is SeqIter's inverse over every legal byte" {
+    // one-byte kinds: decode -> encode gives the byte back, all 254
+    var b: u8 = 0;
+    while (b < 0xFE) : (b += 1) {
+        const one = [_]u8{b};
+        var it = SeqIter{ .seq = &one };
+        const step = it.next().?;
+        var out: [2]u8 = undefined;
+        const enc = encodeEntry(step.entry, &out);
+        try std.testing.expectEqual(@as(usize, 1), enc.len);
+        try std.testing.expectEqual(b, enc[0]);
+    }
+    // the two-byte kind carries its operand through, both flavours
+    for ([_]u8{ 0x00, 0x05, 0x7F, 0x80, 0x83 }) |t| {
+        const two = [_]u8{ 0xFF, t };
+        var it = SeqIter{ .seq = &two };
+        const step = it.next().?;
+        var out: [2]u8 = undefined;
+        try std.testing.expectEqualSlices(u8, &two, encodeEntry(step.entry, &out));
+    }
+    // $FE is END and encodes back as itself
+    var out: [2]u8 = undefined;
+    try std.testing.expectEqualSlices(u8, &[_]u8{0xFE}, encodeEntry(.end, &out));
+}
+
+// THE RELOCATION RULE: a jump keeps pointing at the entry it pointed
+// at. The fixture walks P01 TR-2 V05 S06 ---- P02 J(->P02); the jump's
+// operand is byte 5.
+test "seqReplace relocates jump operands through insert, delete, resize" {
+    const seq = [_]u8{ 0x01, 0x8E, 0xA5, 0xB6, 0xF0, 0x02, 0xFF, 0x05 };
+    var out: [SEQ_CAP]u8 = undefined;
+
+    // insert one byte at the front: everything shifts, the jump follows
+    {
+        const r = seqReplace(&seq, 0, 0, &[_]u8{0x03}, &out).?;
+        try std.testing.expectEqualSlices(
+            u8,
+            &[_]u8{ 0x03, 0x01, 0x8E, 0xA5, 0xB6, 0xF0, 0x02, 0xFF, 0x06 },
+            r,
+        );
+    }
+    // insert AFTER the target: the target does not move
+    {
+        const r = seqReplace(&seq, 6, 0, &[_]u8{0x04}, &out).?;
+        try std.testing.expectEqual(@as(u8, 0x05), r[8]); // operand
+        try std.testing.expectEqual(@as(u8, 0x04), r[6]);
+    }
+    // delete before the target: the target slides back
+    {
+        const r = seqReplace(&seq, 2, 1, &.{}, &out).?; // drop V05
+        try std.testing.expectEqualSlices(
+            u8,
+            &[_]u8{ 0x01, 0x8E, 0xB6, 0xF0, 0x02, 0xFF, 0x04 },
+            r,
+        );
+    }
+    // delete the TARGETED entry: the jump points at what slid in
+    {
+        const r = seqReplace(&seq, 5, 1, &.{}, &out).?; // drop P02
+        try std.testing.expectEqual(@as(u8, 0x05), r[6]); // now the FF itself
+    }
+    // a kind change that RESIZES: P02 (one byte) becomes a jump (two).
+    // The old jump targeted the replaced entry, so it tracks the
+    // REPLACEMENT (still byte 5) — the row is still that row.
+    {
+        const r = seqReplace(&seq, 5, 1, &[_]u8{ 0xFF, 0x00 }, &out).?;
+        try std.testing.expectEqualSlices(
+            u8,
+            &[_]u8{ 0x01, 0x8E, 0xA5, 0xB6, 0xF0, 0xFF, 0x00, 0xFF, 0x05 },
+            r,
+        );
+    }
+    // subtune operands are subtunes, not positions: never relocated
+    {
+        const sub = [_]u8{ 0x01, 0xFF, 0x81 };
+        const r = seqReplace(&sub, 0, 0, &[_]u8{0x02}, &out).?;
+        try std.testing.expectEqualSlices(u8, &[_]u8{ 0x02, 0x01, 0xFF, 0x81 }, r);
+    }
+    // value edit in place: same length, nothing else moves
+    {
+        const r = seqReplace(&seq, 0, 1, &[_]u8{0x07}, &out).?;
+        try std.testing.expectEqualSlices(
+            u8,
+            &[_]u8{ 0x07, 0x8E, 0xA5, 0xB6, 0xF0, 0x02, 0xFF, 0x05 },
+            r,
+        );
+    }
+}
+
+test "seqReplace: the edges — truncated $FF, the growth cap, bad at" {
+    var out: [SEQ_CAP]u8 = undefined;
+    // a trailing $FF decodes as a 2-byte entry with 1 byte in the file;
+    // replacing it must not read past the end
+    const trunc = [_]u8{ 0x01, 0xFF };
+    const r = seqReplace(&trunc, 1, 2, &[_]u8{0xFE}, &out).?;
+    try std.testing.expectEqualSlices(u8, &[_]u8{ 0x01, 0xFE }, r);
+
+    // growth stops at SEQ_MAX (SID-Wizard's own limit) ...
+    var long: [SEQ_MAX]u8 = @splat(0x01);
+    try std.testing.expectEqual(
+        @as(?[]u8, null),
+        seqReplace(&long, 0, 0, &[_]u8{0x02}, &out),
+    );
+    // ... but shrinking an oversized foreign sequence stays legal
+    var huge: [200]u8 = @splat(0x01);
+    const shrunk = seqReplace(&huge, 0, 1, &.{}, &out).?;
+    try std.testing.expectEqual(@as(usize, 199), shrunk.len);
+    // and an `at` past the end refuses instead of slicing off the cliff
+    try std.testing.expectEqual(@as(?[]u8, null), seqReplace(&trunc, 3, 0, &.{}, &out));
+}
+
+test "setSeq: capacity-backed publish, pointer never moves" {
+    const gpa = std.testing.allocator;
+    const mod = try gpa.create(SwModule);
+    const seqs = try gpa.alloc([]u8, 1);
+    seqs[0] = try allocSeq(gpa, &[_]u8{ 0x01, 0xFF, 0x00 });
+    mod.* = .{
+        .allocator = gpa,
+        .header = undefined,
+        .sequences = seqs,
+        .patterns = try gpa.alloc(Pattern, 0),
+        .instruments = try gpa.alloc(swinst.SwInstrument, 0),
+        .chords = try gpa.alloc(u8, 0),
+        .chord_bases = @splat(0),
+        .tempo_table = try gpa.alloc(u8, 0),
+        .tempo_prog_bases = @splat(0),
+        .subtune_tempos = try gpa.alloc([2]u8, 0),
+    };
+    defer mod.deinit();
+
+    const base = mod.sequences[0].ptr;
+    try std.testing.expect(mod.setSeq(0, &[_]u8{ 0x01, 0x02, 0xFF, 0x00 })); // grow
+    try std.testing.expectEqual(base, mod.sequences[0].ptr);
+    try std.testing.expectEqualSlices(u8, &[_]u8{ 0x01, 0x02, 0xFF, 0x00 }, mod.sequences[0]);
+    try std.testing.expect(mod.setSeq(0, &[_]u8{0x05})); // shrink
+    try std.testing.expectEqual(base, mod.sequences[0].ptr);
+    try std.testing.expectEqualSlices(u8, &[_]u8{0x05}, mod.sequences[0]);
+    try std.testing.expect(!mod.setSeq(0, &.{})); // empty is not a sequence
+    try std.testing.expect(!mod.setSeq(1, &[_]u8{1})); // no such track
+}
+
+test "entryText/displayEntry: glyphs, and the operand-as-row convention" {
+    var b: [4]u8 = undefined;
+    try std.testing.expectEqualStrings("05", entryText(.{ .pattern = 5 }, &b));
+    try std.testing.expectEqualStrings("-02", entryText(.{ .transpose = -2 }, &b));
+    try std.testing.expectEqualStrings("+15", entryText(.{ .transpose = 15 }, &b));
+    try std.testing.expectEqualStrings(" 00", entryText(.{ .transpose = 0 }, &b));
+    try std.testing.expectEqualStrings("V05", entryText(.{ .volume = 5 }, &b));
+    try std.testing.expectEqualStrings("S06", entryText(.{ .tempo = 6 }, &b));
+    try std.testing.expectEqualStrings("----", entryText(.{ .separator = 0xF0 }, &b));
+    try std.testing.expectEqualStrings("END", entryText(.end, &b));
+    try std.testing.expectEqualStrings("J005", entryText(.{ .jump = 5 }, &b));
+    // subtune jumps read 1-based, like the SUBTUNE picker
+    try std.testing.expectEqualStrings("U01", entryText(.{ .jump = 0x80 }, &b));
+    try std.testing.expectEqualStrings("U03", entryText(.{ .jump = 0x82 }, &b));
+    // byte 5 in P01 TR-2 V05 S06 ---- P02 J.. is ENTRY 5
+    const seq = [_]u8{ 0x01, 0x8E, 0xA5, 0xB6, 0xF0, 0x02, 0xFF, 0x05 };
+    const shown = displayEntry(&seq, .{ .jump = 5 });
+    try std.testing.expectEqual(@as(u8, 5), shown.jump);
+    const shown2 = displayEntry(&[_]u8{ 0xFF, 0x00, 0x01 }, .{ .jump = 2 });
+    try std.testing.expectEqual(@as(u8, 1), shown2.jump); // after a 2-byte entry
 }
 
 test "demo-example decodes to the researched values" {

@@ -54,7 +54,10 @@ pub const Scope = union(enum) {
     it_instrument: u16, // I## — when the instrument editor lands
     orders, // the .it orderlist
     channels, // the .it per-channel pan/volume/mute table
-    swm_seq: u8, // one .swm track's sequence
+    /// One .swm track's sequence — per (subtune, track), because a
+    /// subtune IS another set of orderlists and undoing across that
+    /// border would edit a list you cannot see.
+    swm_seq: struct { sub: u8, trk: u8 },
     project, // the cockpit
 };
 
@@ -80,6 +83,12 @@ pub const Addr = union(enum) {
     /// Rides with the `.orders` scope because "another section" is one
     /// gesture on the order list, not two.
     pattern_count: u16,
+    /// The WHOLE SWM sequence, as a blob (`.swm_seq` scope). An entry
+    /// is one OR two bytes and every structural edit relocates jump
+    /// operands, so there is no patch smaller than the list — and at
+    /// ≤ 126 bytes the list is smaller than the IT one. `describe`
+    /// diffs the two blobs back into a readable line.
+    seq_all,
     chan_field: struct { chan: u8, field: u8 }, // @intFromEnum(ordedit.ChanField)
     proj_field: u8,
 };
@@ -475,7 +484,16 @@ pub fn scopeName(scope: Scope, buf: []u8) []const u8 {
         .it_instrument => |i| std.fmt.bufPrint(buf, "I{d:0>2}", .{i + 1}) catch "INSTRUMENT",
         .orders => "ORDERLIST",
         .channels => "CHANNELS",
-        .swm_seq => |trk| std.fmt.bufPrint(buf, "SWM SEQ {d}", .{trk + 1}) catch "SWM SEQ",
+        // chip:voice, the matrix's own column headers; the subtune only
+        // speaks up when there is more than the first
+        .swm_seq => |sq| if (sq.sub == 0)
+            (std.fmt.bufPrint(buf, "SWM SEQ {d}:{d}", .{
+                sq.trk / swmod.VOICES + 1, sq.trk % swmod.VOICES + 1,
+            }) catch "SWM SEQ")
+        else
+            (std.fmt.bufPrint(buf, "SWM SEQ {d}:{d} ST{d}", .{
+                sq.trk / swmod.VOICES + 1, sq.trk % swmod.VOICES + 1, sq.sub + 1,
+            }) catch "SWM SEQ"),
         .project => "PROJECT",
     };
 }
@@ -525,6 +543,7 @@ pub fn addrText(addr: Addr, buf: []u8) []const u8 {
         .smp_name => "NAME",
         .order => |o| std.fmt.bufPrint(buf, "ORDER {d:0>3}", .{o}) catch "order",
         .orders_all => "STRUCTURE", // insert, delete, a new section
+        .seq_all => "SEQUENCE", // describe() diffs the blobs into a row
         .pattern_count => |p| std.fmt.bufPrint(buf, "NEW PATTERN {d:0>2}", .{p}) catch "new pattern",
         // the FIELD name is the editor's vocabulary, not this module's —
         // hud.undoWhere finishes the label (same split as .smp_field)
@@ -582,7 +601,56 @@ pub fn describe(rec: Record, sd: bool, buf: []u8) []const u8 {
         .pattern_count => std.fmt.bufPrint(buf, "{s}  {d} > {d} patterns", .{
             where, wordOf(rec.before), wordOf(rec.after),
         }) catch where,
+        // the record is the whole sequence twice over, so the line can
+        // be the DIFF: the one entry that changed, appeared or went —
+        // in the matrix's own glyphs, jump operands as row numbers
+        .seq_all => describeSeqDiff(valText(rec.before), valText(rec.after), buf) orelse
+            std.fmt.bufPrint(buf, "{s}", .{where}) catch where,
     };
+}
+
+/// The first entry where two sequence blobs disagree, as one history
+/// line. null when nothing readable can be said (identical, or more
+/// than a single-gesture edit apart).
+fn describeSeqDiff(before: []const u8, after: []const u8, buf: []u8) ?[]const u8 {
+    const nb = swmod.seqLen(before);
+    const na = swmod.seqLen(after);
+    var ib = swmod.SeqIter{ .seq = before };
+    var ia = swmod.SeqIter{ .seq = after };
+    var row: usize = 0;
+    while (true) : (row += 1) {
+        const sb = ib.next();
+        const sa = ia.next();
+        if (sb == null and sa == null) return null; // identical
+        var ta: [4]u8 = undefined;
+        var tb: [4]u8 = undefined;
+        if (na == nb) {
+            // a value or kind edit in place
+            if (sb == null or sa == null) return null;
+            if (std.meta.eql(sb.?.entry, sa.?.entry)) continue;
+            return std.fmt.bufPrint(buf, "ROW {d:0>3}  {s} > {s}", .{
+                row,
+                swmod.entryText(swmod.displayEntry(before, sb.?.entry), &tb),
+                swmod.entryText(swmod.displayEntry(after, sa.?.entry), &ta),
+            }) catch null;
+        }
+        if (na == nb + 1) {
+            // one entry appeared: the first place they diverge is it
+            if (sa == null) return null;
+            if (sb != null and std.meta.eql(sb.?.entry, sa.?.entry)) continue;
+            return std.fmt.bufPrint(buf, "ROW {d:0>3}  + {s}", .{
+                row, swmod.entryText(swmod.displayEntry(after, sa.?.entry), &ta),
+            }) catch null;
+        }
+        if (nb == na + 1) {
+            if (sb == null) return null;
+            if (sa != null and std.meta.eql(sb.?.entry, sa.?.entry)) continue;
+            return std.fmt.bufPrint(buf, "ROW {d:0>3}  - {s}", .{
+                row, swmod.entryText(swmod.displayEntry(before, sb.?.entry), &tb),
+            }) catch null;
+        }
+        return null; // further apart than one gesture: the plain label
+    }
 }
 
 /// An order-list entry as the song screen prints it: a pattern number,
@@ -891,6 +959,49 @@ test "noteCursor closes the gesture when the cursor leaves and returns" {
     s.noteCursor(7); // ... and back: that is a new gesture
     s.push(P0, A0, cellV(0, 0x48), cellV(0, 0x4A), 7);
     try t.expectEqual(@as(usize, 2), s.depth(P0, .undo));
+}
+
+test "describe: a sequence blob pair reads as the one row that moved" {
+    var buf: [80]u8 = undefined;
+    // P01 V05 P02 J(->byte 2 = row 2): the value edit, in place
+    const base = [_]u8{ 0x01, 0xA5, 0x02, 0xFF, 0x02 };
+    const val = Record{
+        .addr = .seq_all,
+        .before = .{ .blob = &base },
+        .after = .{ .blob = &[_]u8{ 0x01, 0xA5, 0x07, 0xFF, 0x02 } },
+    };
+    try t.expectEqualStrings("ROW 002  02 > 07", describe(val, false, &buf));
+    // a kind change reads the same way
+    const kind = Record{
+        .addr = .seq_all,
+        .before = .{ .blob = &base },
+        .after = .{ .blob = &[_]u8{ 0x01, 0x8E, 0x02, 0xFF, 0x02 } },
+    };
+    try t.expectEqualStrings("ROW 001  V05 > -02", describe(kind, false, &buf));
+    // an insert names the row that appeared; jump operands stay ROWS
+    const ins = Record{
+        .addr = .seq_all,
+        .before = .{ .blob = &base },
+        .after = .{ .blob = &[_]u8{ 0x01, 0x03, 0xA5, 0x02, 0xFF, 0x03 } },
+    };
+    try t.expectEqualStrings("ROW 001  + 03", describe(ins, false, &buf));
+    // a delete names what went
+    const del = Record{
+        .addr = .seq_all,
+        .before = .{ .blob = &base },
+        .after = .{ .blob = &[_]u8{ 0x01, 0x02, 0xFF, 0x01 } },
+    };
+    try t.expectEqualStrings("ROW 001  - V05", describe(del, false, &buf));
+    // scope names come from the matrix's own column headers
+    var nb: [24]u8 = undefined;
+    try t.expectEqualStrings(
+        "SWM SEQ 2:1",
+        scopeName(.{ .swm_seq = .{ .sub = 0, .trk = 3 } }, &nb),
+    );
+    try t.expectEqualStrings(
+        "SWM SEQ 1:2 ST3",
+        scopeName(.{ .swm_seq = .{ .sub = 2, .trk = 1 } }, &nb),
+    );
 }
 
 test "describe: an SWM row shows the note by name and the bytes raw" {

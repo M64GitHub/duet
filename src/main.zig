@@ -100,6 +100,7 @@ const projview = @import("ui/projview.zig");
 const songview = @import("ui/songview.zig");
 const swmsongview = @import("ui/swmsongview.zig");
 const ordedit = @import("ui/ordedit.zig");
+const seqedit = @import("ui/seqedit.zig");
 const volfxview = @import("ui/volfxview.zig");
 const helpview = @import("ui/helpview.zig");
 const vizview = @import("ui/vizview.zig");
@@ -2746,12 +2747,14 @@ fn applyChanWrite(
     st.dirty = true;
 }
 
-/// SWM song-screen cursor. The matrix is (track x position); the
+/// SWM song-screen cursor + keys. The matrix is (track x position); the
 /// SUBTUNE picker is one UP from its top row rather than a key of its
 /// own, so LEFT/RIGHT mean "pick a subtune" up there and "walk tracks"
 /// down here — the same one-cursor-walks-everything move that keeps
-/// SPLIT from needing a crossing key. ENTER shows the cell's pattern.
-fn swmSongNav(st: *hud.State, k: anytype) bool {
+/// SPLIT from needing a crossing key. The EDIT keys route through the
+/// reducer (seqedit owns the key model) and land in applySeqEdit — the
+/// surgery, the record, the receipt.
+fn swmSongNav(sess: *Session, st: *hud.State, k: anytype) bool {
     const sm = st.swm orelse return false;
     const subs = sm.subtuneCount();
     if (st.sub_view >= subs) st.sub_view = subs -| 1;
@@ -2770,47 +2773,189 @@ fn swmSongNav(st: *hud.State, k: anytype) bool {
             return true;
         },
         .Up => return true, // the top is the top
-        else => {},
+        // no edits from up here — the matrix cell the keys would land
+        // in is not what the cursor is standing on
+        else => return false,
     };
     switch (k.type) {
         .Up => {
             if (st.seq_pos == 0) {
                 st.seq_on_subtune = true;
             } else st.seq_pos -= 1;
+            return true;
         },
         .Down => {
             if (st.seq_pos + 1 < rows) st.seq_pos += 1;
+            return true;
         },
-        .Left => st.seq_track -|= 1,
+        .Left => {
+            st.seq_track -|= 1;
+            return true;
+        },
         .Right => {
             if (st.seq_track + 1 < sm.tracks()) st.seq_track += 1;
+            return true;
         },
-        .PageUp => st.seq_pos -|= 16,
-        .PageDown => st.seq_pos = @min(st.seq_pos + 16, rows - 1),
-        .Home => st.seq_pos = 0,
-        .End => st.seq_pos = rows - 1,
-        .Enter => {
-            // only a PATTERN entry names a pattern; a seq-FX row says so
-            const seq = swmsongview.seqOf(sm, st.sub_view, st.seq_track) orelse return true;
-            const step = swmsongview.stepAt(seq, st.seq_pos) orelse return true;
-            switch (step.entry) {
-                .pattern => |p| {
-                    const idx: usize = if (p == 0) 0 else p - 1;
-                    if (idx < sm.patterns.len and st.seq_track < swmod.MAX_TRACKS) {
-                        st.swm_ptns[st.seq_track] = idx;
-                        st.follow = false;
-                        st.cursor_row = 0;
-                        st.pattern_idx = idx;
-                        syncPattern(st);
-                        st.setPage(.pattern);
-                    }
-                },
-                else => st.setStatus("that entry is a seq-FX, not a pattern"),
-            }
+        .PageUp => {
+            st.seq_pos -|= 16;
+            return true;
+        },
+        .PageDown => {
+            st.seq_pos = @min(st.seq_pos + 16, rows - 1);
+            return true;
+        },
+        .Home => {
+            st.seq_pos = 0;
+            return true;
+        },
+        .End => {
+            st.seq_pos = rows - 1;
+            return true;
+        },
+        else => {},
+    }
+
+    // ---- the edit keys -------------------------------------------------
+    const ek: seqedit.Key = switch (k.type) {
+        .Enter => .enter,
+        .Delete, .Backspace => .delete,
+        // Shift+arrows NUDGE, the form kit's convention: +-1 sideways,
+        // +-10 vertically, on whatever number the entry carries
+        .ShiftLeft => .{ .adjust = -1 },
+        .ShiftRight => .{ .adjust = 1 },
+        .ShiftUp => .{ .adjust = 10 },
+        .ShiftDown => .{ .adjust = -10 },
+        .Char => blk: {
+            if (k.sequence.len != 1) return false;
+            const ch = k.sequence[0];
+            // legacy terminals send the capital, kitty the base key
+            // plus a shift flag — take both (the IT face's own pair)
+            if (ch == 'n' or ch == 'N')
+                break :blk if (ch == 'N' or k.shift) .insert_new else .insert;
+            break :blk .{ .char = ch };
         },
         else => return false,
+    };
+
+    const sub = @min(st.sub_view, subs -| 1);
+    const seq = swmsongview.seqOf(sm, sub, st.seq_track) orelse return false;
+    const ctx = swmsongview.ctxFor(sm, sub, st.seq_track);
+    const act = seqedit.key(seq, st.seq_pos, ctx, ek);
+    switch (act) {
+        .pass => return false,
+        // a refused verb says WHY — a key that silently does nothing
+        // reads as "the tracker cannot do this"
+        .refuse => |msg| st.setStatus(msg),
+        .show_pattern => |p| {
+            const idx: usize = p - 1; // the reducer maps $00 to 1
+            if (idx < sm.patterns.len and st.seq_track < swmod.MAX_TRACKS) {
+                st.swm_ptns[st.seq_track] = idx;
+                st.follow = false;
+                st.cursor_row = 0;
+                st.pattern_idx = idx;
+                syncPattern(st);
+                st.setPage(.pattern);
+            }
+        },
+        .goto_row => |r| st.seq_pos = @min(r, rows -| 1),
+        .goto_subtune => |s2| {
+            st.sub_view = s2;
+            st.seq_pos = @min(st.seq_pos, swmsongview.rowCount(sm, s2) -| 1);
+        },
+        .set, .insert, .insert_after, .delete => applySeqEdit(sess, st, act),
     }
     return true;
+}
+
+/// Land one sequence edit: encode the entry, run the surgery (ONE op —
+/// insert is "replace nothing", delete is "replace with nothing"),
+/// publish through setSeq, and record the WHOLE list both ways in the
+/// `.swm_seq{sub,trk}` scope. The blob is the patch because an entry is
+/// one OR two bytes and every structural edit relocates jump operands —
+/// there is no smaller record that could restore what an insert moved.
+/// No device stop anywhere: the sequence buffer never moves, and the
+/// transport re-reads and bounds-checks every byte it walks.
+fn applySeqEdit(sess: *Session, st: *hud.State, act: seqedit.Action) void {
+    const sm = sess.sw_module orelse return;
+    const sub = @min(st.sub_view, sm.subtuneCount() -| 1);
+    const seq_idx = sub * sm.tracks() + st.seq_track;
+    if (seq_idx >= sm.sequences.len) return;
+    const seq = sm.sequences[seq_idx];
+
+    var enc: [2]u8 = undefined;
+    var at: usize = undefined;
+    var old_len: usize = 0;
+    var new_bytes: []const u8 = &.{};
+    var cursor_to: ?usize = null;
+    switch (act) {
+        .set => |e| {
+            const s = seqedit.entryAt(seq, st.seq_pos) orelse return;
+            at = s.at;
+            old_len = s.len;
+            new_bytes = swmod.encodeEntry(e, &enc);
+        },
+        .insert => |e| {
+            const s = seqedit.entryAt(seq, st.seq_pos) orelse return;
+            at = s.at;
+            new_bytes = swmod.encodeEntry(e, &enc);
+        },
+        .insert_after => |e| {
+            const s = seqedit.entryAt(seq, st.seq_pos) orelse return;
+            at = s.at + @min(s.len, seq.len - s.at);
+            new_bytes = swmod.encodeEntry(e, &enc);
+            cursor_to = st.seq_pos + 1;
+        },
+        .delete => {
+            const s = seqedit.entryAt(seq, st.seq_pos) orelse return;
+            at = s.at;
+            old_len = s.len;
+        },
+        else => return,
+    }
+    // a write that changes nothing records nothing (the IT face's rule)
+    if (old_len == new_bytes.len and at + old_len <= seq.len and
+        std.mem.eql(u8, seq[at..][0..old_len], new_bytes)) return;
+
+    var before_buf: [swmod.SEQ_CAP]u8 = undefined;
+    @memcpy(before_buf[0..seq.len], seq);
+    const before = before_buf[0..seq.len];
+
+    var out: [swmod.SEQ_CAP]u8 = undefined;
+    const edited = swmod.seqReplace(seq, at, old_len, new_bytes, &out) orelse {
+        st.setStatus("sequence full (126 bytes - SID-Wizard's own limit)");
+        return;
+    };
+    if (!sm.setSeq(seq_idx, edited)) return;
+
+    sess.undo.push(
+        .{ .swm_seq = .{ .sub = @intCast(sub), .trk = @intCast(st.seq_track) } },
+        .seq_all,
+        .{ .blob = before },
+        .{ .blob = edited },
+        undoRun(st),
+    );
+    sess.swm_dirty = true;
+    st.dirty = true;
+    if (cursor_to) |p| st.seq_pos = p;
+
+    // both insert verbs report what they did — 'n' and 'N' are not
+    // synonyms, and the receipt is how that is taught (the IT face's
+    // own wording, s24)
+    switch (act) {
+        .insert, .insert_after => |e| {
+            var g: [4]u8 = undefined;
+            var buf: [72]u8 = undefined;
+            st.setStatus(std.fmt.bufPrint(&buf, "row {d:0>3}: {s}{s}", .{
+                st.seq_pos,
+                swmod.entryText(swmod.displayEntry(edited, e), &g),
+                @as([]const u8, if (act == .insert_after)
+                    " placed (it was unused)"
+                else
+                    " again"),
+            }) catch "");
+        },
+        else => {},
+    }
 }
 
 /// Instrument-screen list cursor (jam keys are handled before dispatch —
@@ -3996,6 +4141,18 @@ fn undoScope(st: *const hud.State) ?undo.Scope {
                 .channels => .channels,
             };
         },
+        // the SWM face: one scope per (subtune, track) — the matrix has
+        // up to twelve independent lists on screen, and ^Z takes back
+        // only the one the cursor stands in
+        .song_swm => {
+            const sm = st.swm orelse return null;
+            if (st.seq_track >= sm.tracks()) return null;
+            const sub = @min(st.sub_view, sm.subtuneCount() -| 1);
+            return .{ .swm_seq = .{
+                .sub = @intCast(sub),
+                .trk = @intCast(st.seq_track),
+            } };
+        },
         else => return null,
     }
 }
@@ -4023,6 +4180,12 @@ fn undoRun(st: *const hud.State) u64 {
     h = h *% 31 +% st.song.order;
     h = h *% 31 +% st.song.col;
     h = h *% 31 +% @intFromEnum(st.song.field);
+    // ... and the SWM face's matrix cell (plus which subtune it is a
+    // cell OF — the same coordinates undoScope reads)
+    h = h *% 31 +% st.seq_pos;
+    h = h *% 31 +% st.seq_track;
+    h = h *% 31 +% st.sub_view;
+    h = h *% 31 +% @intFromBool(st.seq_on_subtune);
     return h;
 }
 
@@ -4274,6 +4437,24 @@ fn applyUndoRecord(sess: *Session, st: *hud.State, scope: undo.Scope, rec: undo.
                 st.song.field = f;
             }
             sess.dirty = true;
+        },
+        // AN SWM SEQUENCE — the whole list both ways, published through
+        // the same setSeq the editor uses (grow payload-first, shrink
+        // length-first), so an undo mid-playback is as safe as the edit
+        // it takes back. The cursor follows to the list it touched.
+        .swm_seq => |sq| {
+            const sm = sess.sw_module orelse return;
+            if (rec.addr != .seq_all) return;
+            const bytes = switch (v) {
+                .blob => |b| b,
+                else => return,
+            };
+            const idx = @as(usize, sq.sub) * sm.tracks() + sq.trk;
+            if (!sm.setSeq(idx, bytes)) return;
+            st.sub_view = sq.sub;
+            st.seq_track = sq.trk;
+            st.seq_pos = @min(st.seq_pos, swmod.seqLen(sm.sequences[idx]) -| 1);
+            sess.swm_dirty = true;
         },
         // the rest record nothing yet (step 7) — an empty stack can
         // never hand us one of their records
@@ -7111,7 +7292,7 @@ fn runTerminal(
                         .pattern => patternShiftEdit(&st, sess, rig, player_inst, &jam_hold, k) or
                             patternNav(&st, k),
                         .song => songNav(sess, &st, player_inst, sw_player, k, cols),
-                        .song_swm => swmSongNav(&st, k),
+                        .song_swm => swmSongNav(sess, &st, k),
                         .instruments => (st.ins_focus == .editor and
                             (swiEditNav(sess, &st, k) or smpEditNav(sess, &st, k))) or
                             (st.ins_focus == .rack and

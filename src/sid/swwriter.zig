@@ -309,6 +309,55 @@ test "hand-built module: load(write(m)) reproduces every field" {
     try std.testing.expectEqualSlices(u8, bytes, again);
 }
 
+// THE I.1b BAR: an edit that means one byte IS one byte in the file —
+// transposes, volumes, tempos, separators and the other five sequences
+// all survive it — and putting the undo blob back restores byte
+// identity with the original file exactly.
+test "sequence edit: one byte in the file, and the undo blob restores identity" {
+    const gpa = std.testing.allocator;
+    const orig = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/swm/childhood.sws", 1 << 20);
+    defer gpa.free(orig);
+    const mod = try swmod.load(gpa, orig);
+    defer mod.deinit();
+
+    // what a `.swm_seq` undo record keeps: the whole sequence, verbatim
+    var before_buf: [swmod.SEQ_CAP]u8 = undefined;
+    const seq0 = mod.sequences[0];
+    @memcpy(before_buf[0..seq0.len], seq0);
+    const before = before_buf[0..seq0.len];
+
+    // retarget the first PATTERN entry to a different pattern number
+    var it = swmod.SeqIter{ .seq = seq0 };
+    const step: swmod.SeqStep = blk: {
+        while (it.next()) |s| {
+            if (s.entry == .pattern) break :blk s;
+        }
+        return error.NoPatternEntry;
+    };
+    const cur = step.entry.pattern;
+    var enc: [2]u8 = undefined;
+    const nb = swmod.encodeEntry(.{ .pattern = if (cur == 1) 2 else 1 }, &enc);
+    var out: [swmod.SEQ_CAP]u8 = undefined;
+    const edited = swmod.seqReplace(seq0, step.at, step.len, nb, &out) orelse
+        return error.SurgeryRefused;
+    try std.testing.expect(mod.setSeq(0, edited));
+
+    const w1 = try write(gpa, mod);
+    defer gpa.free(w1);
+    try std.testing.expectEqual(orig.len, w1.len);
+    var diffs: usize = 0;
+    for (orig, w1) |a, b| {
+        if (a != b) diffs += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 1), diffs);
+
+    // undo = put the blob back: byte-identical with the original file
+    try std.testing.expect(mod.setSeq(0, before));
+    const w2 = try write(gpa, mod);
+    defer gpa.free(w2);
+    try std.testing.expectEqualSlices(u8, orig, w2);
+}
+
 test "spec limits: a dense pattern over 249 stream bytes is refused" {
     const gpa = std.testing.allocator;
     // 63 x 4-byte rows = 252 + terminator > 249

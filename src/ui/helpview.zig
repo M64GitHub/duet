@@ -393,7 +393,27 @@ fn drawSong(p: *Pane, lx: usize, rx: usize, top: usize) void {
     y += 1;
     p.str(rx, y, "on the PROJECT page.", theme.text_dim, theme.bg);
     y += 2;
-    p.str(rx, y, "TAB: the SWM order lists.", theme.text_dim, theme.bg);
+    sec(p, rx, y, "SWM SONG (TAB)");
+    y += 1;
+    fixed(p, rx, y, "0-9", "edit the entry's number");
+    y += 1;
+    fixed(p, rx, y, "t v s", "transpose / vol / tempo");
+    y += 1;
+    fixed(p, rx, y, "j u", "jump (a ROW) / subtune");
+    y += 1;
+    fixed(p, rx, y, "+  -", "the rule / the END");
+    y += 1;
+    fixed(p, rx, y, "n N DEL", "repeat / new / drop");
+    y += 1;
+    fixed(p, rx, y, "ENTER", "open ptn / follow jump");
+    y += 1;
+    fixed(p, rx, y, "SH+ARR", "count up/down (1 / 10)");
+    y += 2;
+    p.str(rx, y, "the keys are the glyphs", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(rx, y, "the cells show; jumps", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(rx, y, "read as row numbers.", theme.text_dim, theme.bg);
 }
 
 fn drawInstruments(

@@ -153,7 +153,9 @@ pub fn build(
         pats.deinit(gpa);
     }
     var seqs: [swmod.MAX_TRACKS]std.ArrayList(u8) = @splat(.{});
-    errdefer for (&seqs) |*s| s.deinit(gpa);
+    // defer, not errdefer: allocSeq COPIES the bytes out below, so the
+    // lists are ours to free on success and failure alike
+    defer for (&seqs) |*s| s.deinit(gpa);
 
     for (m.orders) |ord| {
         if (ord >= 0xFE) continue; // +++ / --- markers
@@ -203,11 +205,13 @@ pub fn build(
     // (alloc after the pattern move so errdefer ownership stays simple)
     var filled: usize = 0;
     errdefer {
-        for (seq_slices[0..filled]) |s| gpa.free(s);
+        for (seq_slices[0..filled]) |s| swmod.freeSeq(gpa, s);
         gpa.free(seq_slices);
     }
     for (seqs[0..tracks], 0..) |*s, i| {
-        seq_slices[i] = try s.toOwnedSlice(gpa);
+        // through allocSeq, so SwModule.deinit's freeSeq sizing holds
+        // for exported modules exactly as for loaded ones
+        seq_slices[i] = try swmod.allocSeq(gpa, s.items);
         filled = i + 1;
     }
     mod.sequences = seq_slices;
@@ -306,7 +310,7 @@ fn authorField(s: []const u8) [40]u8 {
 /// Free a partially-built module (build's errdefer; a fully built one
 /// uses SwModule.deinit).
 fn deinitPartial(gpa: std.mem.Allocator, mod: *swmod.SwModule) void {
-    for (mod.sequences) |s| gpa.free(s);
+    for (mod.sequences) |s| swmod.freeSeq(gpa, s);
     if (mod.sequences.len > 0) gpa.free(mod.sequences);
     for (mod.patterns) |p| gpa.free(p.rows_data);
     if (mod.patterns.len > 0) gpa.free(mod.patterns);

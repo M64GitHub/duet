@@ -319,7 +319,7 @@ pub const State = struct {
     /// to an entry index the way a jump operand is converted.
     swm_seqs: [swmod.MAX_TRACKS]usize = @splat(0),
 
-    // ---- SWM SONG screen (read-only in this milestone) ----------------
+    // ---- SWM SONG screen (editable since s25 — seqedit/applySeqEdit) --
     sub_view: usize = 0, // which subtune the matrix shows
     seq_pos: usize = 0, // cursor: entry index down the lists
     seq_track: usize = 0, // cursor: which track column

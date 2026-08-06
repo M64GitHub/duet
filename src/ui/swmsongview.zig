@@ -3,18 +3,19 @@
 //! is a single list this one is a MATRIX: a column per track, a row per
 //! sequence position, ragged because each track ends or jumps on its own.
 //!
-//! READ-ONLY in this milestone — the cursor browses, ENTER shows that
-//! cell's pattern on the grid, and the SUBTUNE selector (the M6c
-//! leftover: `--subtune` worked, no key did) lives here because a
-//! subtune IS a set of orderlists. Editing arrives with the entry
-//! surgery `swmod.SeqIter`'s header describes: jump operands are byte
-//! offsets and have to be relocated, or 142/143 round trips stop being
-//! byte-identical.
+//! EDITABLE since session 25 (I.1b): the keys live in `seqedit.zig`
+//! (the movy-free reducer), the byte surgery in `swmod.seqReplace`, and
+//! main.zig applies + records. This file draws, and owns `ctxFor` — the
+//! ONE place the reducer's context is assembled, because a context
+//! struct built in two places drifts (GOTCHAS, s24). The SUBTUNE
+//! selector (the M6c leftover: `--subtune` worked, no key did) lives
+//! here because a subtune IS a set of orderlists.
 
 const std = @import("std");
 const theme = @import("theme.zig");
 const hud = @import("hud.zig");
 const widgets = @import("widgets.zig");
+const seqedit = @import("seqedit.zig");
 const swmod = @import("../sid/swmod.zig");
 const TextCanvas = @import("canvas.zig").TextCanvas;
 
@@ -23,44 +24,47 @@ const POS_W: usize = 4; // "000 "
 const CELL_W: usize = 5; // four glyphs + a gap
 
 pub fn listHeight(rows: usize) usize {
-    return if (rows > TOP + 3) rows - TOP - 3 else 1;
+    // -4, not -3: the last list row used to share y with the hint line
+    // (h-4), which hid the cursor exactly when END scrolled it to the
+    // bottom — visible the day the matrix became editable (s25)
+    return if (rows > TOP + 4) rows - TOP - 4 else 1;
 }
 
-/// One entry as the matrix prints it, four glyphs wide. Patterns read as
-/// numbers and everything else as a symbol, so a column of pattern
-/// numbers with two seq-FX in it looks like exactly that at a glance.
-pub fn entryText(e: swmod.SeqEntry, out: *[4]u8) []const u8 {
-    return switch (e) {
-        .pattern => |p| std.fmt.bufPrint(out, "{d:0>2}", .{p}) catch "??",
-        .transpose => |s| if (s == 0)
-            " 00"
-        else
-            (std.fmt.bufPrint(out, "{c}{d:0>2}", .{
-                @as(u8, if (s < 0) '-' else '+'), @abs(s),
-            }) catch "+??"),
-        .volume => |v| std.fmt.bufPrint(out, "V{d:0>2}", .{v}) catch "V??",
-        .tempo => |v| std.fmt.bufPrint(out, "S{d:0>2}", .{v}) catch "S??",
-        .separator => "----", // a rule; ASCII, because putStr is byte-wise
-        .end => "END",
-        .jump => |target| if (target & 0x80 != 0)
-            (std.fmt.bufPrint(out, "U{d:0>2}", .{target & 0x7F}) catch "U??")
-        else
-            (std.fmt.bufPrint(out, "J{d:0>3}", .{target}) catch "J???"),
-    };
-}
+/// Entry glyphs and the operand-as-row conversion live with the format
+/// now (undo's history lines need them too); these names stay for the
+/// draw code and the tests that grew up on them.
+pub const entryText = swmod.entryText;
+pub const displayEntry = swmod.displayEntry;
 
-/// THE JUMP OPERAND IS A ROW NUMBER on screen (SID-Wizard's own display
-/// convention, and the one the SWI editor already uses for `$FE`): the
-/// file stores a BYTE OFFSET, and the two stop agreeing the moment a
-/// two-byte entry sits earlier in the list. Convert on the way out —
-/// and, when editing lands, on the way back in.
-pub fn displayEntry(seq: []const u8, e: swmod.SeqEntry) swmod.SeqEntry {
-    return switch (e) {
-        .jump => |target| if (target & 0x80 != 0)
-            e // a subtune jump names a subtune, not a position
-        else
-            .{ .jump = @intCast(@min(swmod.seqEntryAt(seq, target), 127)) },
-        else => e,
+/// The reducer's world, assembled HERE and only here — the draw code's
+/// hint line and main.zig's key dispatch must describe the same page,
+/// which only holds when they ask the same function (the songview.ctxFor
+/// rule). `next_unused` scans every track of the subtune: a pattern one
+/// voice plays is not a fresh section for another.
+pub fn ctxFor(sm: *const swmod.SwModule, sub: usize, track: usize) seqedit.Ctx {
+    var placed = [_]bool{false} ** 128; // SW pattern numbers 1..127
+    for (0..sm.tracks()) |trk| {
+        const s = seqOf(sm, sub, trk) orelse continue;
+        var it = swmod.SeqIter{ .seq = s };
+        while (it.next()) |step| switch (step.entry) {
+            .pattern => |p| placed[p & 0x7F] = true,
+            else => {},
+        };
+    }
+    var next_unused: ?u8 = null;
+    var n: usize = 1;
+    while (n <= sm.patterns.len and n < placed.len) : (n += 1) {
+        if (!placed[n]) {
+            next_unused = @intCast(n);
+            break;
+        }
+    }
+    const seq = seqOf(sm, sub, track) orelse &.{};
+    return .{
+        .n_entries = swmod.seqLen(seq),
+        .max_pattern = @intCast(@min(sm.patterns.len, 0x7F)),
+        .n_subtunes = sm.subtuneCount(),
+        .next_unused = next_unused,
     };
 }
 
@@ -166,7 +170,14 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
             const x = 3 + POS_W + col * CELL_W;
             const seq = seqOf(sm, sub, trk) orelse continue;
             const step = stepAt(seq, pos) orelse {
-                c.putRepeat(x, y, 2, '\u{00b7}', theme.dots, rbg);
+                // past this track's ragged end — but the shared cursor
+                // can still stand here, and a cursor you cannot see is
+                // a key that "does nothing" (it refuses with a receipt)
+                if (pos == st.seq_pos and trk == st.seq_track) {
+                    const vbg = if (st.blink_on) theme.cursor_bg else theme.cursor_bg_blink;
+                    c.putRepeat(x, y, CELL_W - 1, ' ', theme.cursor_fg, vbg);
+                    c.putRepeat(x, y, 2, '\u{00b7}', theme.cursor_fg, vbg);
+                } else c.putRepeat(x, y, 2, '\u{00b7}', theme.dots, rbg);
                 continue;
             };
             // the playhead: the transport publishes a BYTE offset, so it
@@ -188,14 +199,18 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     }
     widgets.scrollbar(c, 3 + POS_W + n_vis * CELL_W, TOP, visible, rows, visible, first);
 
-    // ---- what the cell under the cursor IS -----------------------------
+    // ---- what the cell under the cursor IS, and what the keys do ------
     const hint_y = h - 4;
-    if (seqOf(sm, sub, st.seq_track)) |seq| {
+    if (st.seq_on_subtune) {
+        c.putStr(3, hint_y, "SUBTUNE - a set of orderlists, one per track", theme.text_dim, theme.bg);
+        c.putStr(3, hint_y + 1, "LEFT/RIGHT pick it - DOWN returns to the matrix", theme.text_dim, theme.bg);
+    } else if (seqOf(sm, sub, st.seq_track)) |seq| {
         if (stepAt(seq, st.seq_pos)) |step| {
             c.putStr(3, hint_y, cellHint(step.entry), theme.text_dim, theme.bg);
         }
+        const ctx = ctxFor(sm, sub, st.seq_track);
+        c.putStr(3, hint_y + 1, seqedit.hint(seq, st.seq_pos, ctx, w, &buf), theme.text_dim, theme.bg);
     }
-    c.putStr(3, hint_y + 1, "read-only: LEFT/RIGHT pick the subtune, ENTER shows the pattern", theme.text_dim, theme.bg);
     footer(c, st);
 }
 
@@ -230,7 +245,7 @@ fn footer(c: *TextCanvas, st: *const hud.State) void {
     c.fillRow(c.h - 1, theme.text, theme.header_bg);
     c.putStr(1, c.h - 1, st.keyHint(), theme.text, theme.header_bg);
     const tw = hud.drawTimeChip(c, st);
-    const tag = "[swm song: one orderlist per track - read-only]";
+    const tag = "[swm song: one orderlist per track]";
     if (tag.len + 1 + tw < c.w)
         c.putStr(c.w - tag.len - 1 - tw, c.h - 1, tag, theme.text_dim, theme.header_bg);
 }
