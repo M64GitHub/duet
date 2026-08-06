@@ -42,6 +42,13 @@ pub const Action = enum {
     pulse_toggle, // grid pulses: FULL > HALO > CHAR > LINE > PAPER > CLIPPED > OFF
     pattern_next,
     pattern_prev,
+    /// ... the same walk, PATTERN HOP patterns at a time (the H-HOP's
+    /// twin, and saved with the project for the same reason).
+    pattern_hop_next,
+    pattern_hop_prev,
+    /// GO TO PATTERN: type a number, land on it. What a hundred-pattern
+    /// song needs and a browse key cannot give it.
+    goto_pattern,
     octave_down, // jam base octave
     octave_up,
     ins_prev, // select previous jam/entry instrument (IT: ; or <)
@@ -81,7 +88,13 @@ pub const Keymap = struct {
     name_buf: [24]u8 = @splat(' '),
     name_len: usize = 0,
     chars: [128]?Action = @splat(null),
-    ctrls: [26]?Action = @splat(null), // Ctrl+letter bindings
+    /// Ctrl+PRINTABLE, indexed by `ch - 0x20`. Letters were the whole
+    /// space until session 24 wanted Ctrl+'-' and Ctrl+'=' for the
+    /// pattern hop — the ctrl twins of the two keys that already browse
+    /// patterns, which is the only pair that reads as "the same walk,
+    /// bigger stride". Widening the table costs 70 bytes and opens the
+    /// punctuation space for every future binding.
+    ctrls: [96]?Action = @splat(null),
     specials: std.EnumArray(SpecialKey, ?Action) =
         std.EnumArray(SpecialKey, ?Action).initFill(null),
     /// primary binding text per action (footer hints: the FIRST key)
@@ -109,7 +122,7 @@ pub const Keymap = struct {
     pub fn action(self: *const Keymap, k: InKey) ?Action {
         return switch (k) {
             .char => |ch| if (ch < 128) self.chars[ch] else null,
-            .ctrl => |ch| if (ch >= 'a' and ch <= 'z') self.ctrls[ch - 'a'] else null,
+            .ctrl => |ch| if (ch >= 0x20 and ch < 0x7f) self.ctrls[ch - 0x20] else null,
             .special => |s| self.specials.get(s),
         };
     }
@@ -149,7 +162,9 @@ pub const Keymap = struct {
             const key = try parseKey(tok);
             switch (key) {
                 .char => |ch| self.chars[ch] = a,
-                .ctrl => |ch| self.ctrls[ch - 'a'] = a,
+                .ctrl => |ch| if (ch >= 0x20 and ch < 0x7f) {
+                    self.ctrls[ch - 0x20] = a;
+                },
                 .special => |s| self.specials.set(s, a),
             }
             var pretty_buf: [LABEL_MAX]u8 = undefined;
@@ -214,14 +229,20 @@ fn parseKey(tok: []const u8) Error!InKey {
         if (std.mem.eql(u8, lower, entry[0])) return .{ .special = entry[1] };
     }
     if (std.mem.eql(u8, lower, "space")) return .{ .char = ' ' };
-    // "ctrl+x" single letter (the arrow forms matched above). ^c/^h/
-    // ^i/^j/^m arrive as their legacy keys, so they cannot bind here.
+    // "ctrl+x" for one PRINTABLE character (the arrow forms matched
+    // above). ^c/^h/^i/^j/^m arrive as their legacy keys, so they cannot
+    // bind here. Punctuation only reaches us from a kitty-protocol
+    // terminal — legacy input has no encoding for most of it — which is
+    // the same deal Shift+SPACE already has.
     if (lower.len == 6 and std.mem.startsWith(u8, lower, "ctrl+")) {
-        const ch = lower[5];
-        if (ch >= 'a' and ch <= 'z' and
-            ch != 'c' and ch != 'h' and ch != 'i' and ch != 'j' and ch != 'm')
+        // the token was lowercased, so take the ORIGINAL byte: ctrl++
+        // and ctrl+_ must stay distinct from ctrl+= and ctrl+-
+        const ch = tok[5];
+        if (ch >= 0x20 and ch < 0x7f and
+            ch != 'c' and ch != 'h' and ch != 'i' and ch != 'j' and ch != 'm' and
+            ch != 'C' and ch != 'H' and ch != 'I' and ch != 'J' and ch != 'M')
         {
-            return .{ .ctrl = ch };
+            return .{ .ctrl = std.ascii.toLower(ch) };
         }
     }
     return error.BadKeyToken;
@@ -271,6 +292,12 @@ const DEFAULT_BINDINGS = [_]struct { Action, []const u8 }{
     .{ .pulse_toggle, "f3" },
     .{ .pattern_next, "+,=" }, // IT: +/- browse patterns
     .{ .pattern_prev, "-,_" },
+    // the CTRL twins of the same two keys hop PATTERN HOP at a time —
+    // the pattern list's version of Ctrl+Left/Right's channel hop, and
+    // the reason `parseKey` takes ctrl+PUNCTUATION and not just letters
+    .{ .pattern_hop_next, "ctrl+=,ctrl++" },
+    .{ .pattern_hop_prev, "ctrl+-,ctrl+_" },
+    .{ .goto_pattern, "ctrl+g" },
     .{ .octave_down, "[,{" },
     .{ .octave_up, "],}" },
     // IT's instrument select on the pattern editor — ;/' are the
@@ -344,6 +371,9 @@ pub fn describe(a: Action) []const u8 {
         .open_instrument => "load instrument",
         .project_save => "save project (.zon+.it)",
         .project_new => "new project (asks twice)",
+        .pattern_hop_next => "next, PATTERN HOP",
+        .pattern_hop_prev => "prev, PATTERN HOP",
+        .goto_pattern => "GO TO pattern (type it)",
         .pattern_length => "pattern length (rows)",
         .undo => "undo (this target)",
         .redo => "redo (this target)",
@@ -388,6 +418,9 @@ const Raw = struct {
     project_save: ?[]const u8 = null,
     project_new: ?[]const u8 = null,
     pattern_length: ?[]const u8 = null,
+    pattern_hop_next: ?[]const u8 = null,
+    pattern_hop_prev: ?[]const u8 = null,
+    goto_pattern: ?[]const u8 = null,
     undo: ?[]const u8 = null,
     redo: ?[]const u8 = null,
     undo_list: ?[]const u8 = null,
@@ -552,6 +585,33 @@ test "ctrl chords rebind through the overlay" {
     try std.testing.expectEqual(@as(?Action, null), km.action(.{ .special = .f3 }));
     try std.testing.expectEqual(@as(?Action, null), km.action(.{ .ctrl = 'r' }));
     try std.testing.expectEqualStrings("^G", km.label(.pulse_toggle));
+}
+
+// Ctrl+PUNCTUATION (session 24). The pattern hop wanted the ctrl twins
+// of the two keys that already browse patterns, which meant the ctrl
+// space had to stop being 26 letters wide — in the parser, in the table,
+// and in movy, where punctuation used to arrive as an unbindable
+// `.Other`.
+test "ctrl chords cover punctuation, not just letters" {
+    const km = default();
+    try std.testing.expectEqual(Action.pattern_hop_next, km.action(.{ .ctrl = '=' }).?);
+    try std.testing.expectEqual(Action.pattern_hop_next, km.action(.{ .ctrl = '+' }).?);
+    try std.testing.expectEqual(Action.pattern_hop_prev, km.action(.{ .ctrl = '-' }).?);
+    try std.testing.expectEqual(Action.pattern_hop_prev, km.action(.{ .ctrl = '_' }).?);
+    try std.testing.expectEqual(Action.goto_pattern, km.action(.{ .ctrl = 'g' }).?);
+    // the ctrl space and the plain one stay separate: bare '=' still
+    // browses one pattern, and the ctrl twin hops
+    try std.testing.expectEqual(Action.pattern_next, km.action(.{ .char = '=' }).?);
+    try std.testing.expectEqual(Action.pattern_prev, km.action(.{ .char = '-' }).?);
+
+    // ... and a layout file can bind them too, case preserved through
+    // the lowercased token (ctrl++ is not ctrl+=)
+    const gpa = std.testing.allocator;
+    const over = try loadSlice(gpa,
+        \\.{ .grid_cycle = "ctrl+[", .follow_toggle = "ctrl+/" }
+    );
+    try std.testing.expectEqual(Action.grid_cycle, over.action(.{ .ctrl = '[' }).?);
+    try std.testing.expectEqual(Action.follow_toggle, over.action(.{ .ctrl = '/' }).?);
 }
 
 test "space token and alternatives parse" {

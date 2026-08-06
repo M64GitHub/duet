@@ -283,10 +283,18 @@ fn drawPattern(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, rx: usize, 
     y += 1;
     fixed(p, lx, y, "^LT/RT", "hop N channels: H-HOP");
     y += 2;
-    for ([_]kb.Action{ .pattern_next, .pattern_prev, .pattern_length }) |a| {
+    for ([_]kb.Action{
+        .pattern_next,     .pattern_prev,
+        .pattern_hop_next, .pattern_hop_prev,
+        .goto_pattern,     .pattern_length,
+    }) |a| {
         kv(p, lx, y, lw, km, a);
         y += 1;
     }
+    p.str(lx, y, "the HOP is P-HOP on the", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(lx, y, "cockpit; +/- auto-repeat.", theme.text_dim, theme.bg);
+    y += 1;
     p.str(lx, y, "'+' past the LAST pattern", theme.text_dim, theme.bg);
     y += 1;
     p.str(lx, y, "MAKES another (press twice)", theme.text_dim, theme.bg);

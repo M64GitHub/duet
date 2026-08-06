@@ -108,12 +108,82 @@ pub fn firstUnusedPattern(m: *const itf.Module) ?u8 {
     return null;
 }
 
-/// Seconds one row of `pat` lasts at the module's default clock. Axx/Txx
-/// bend it while playing, which is why the summary says "at 6/125"
-/// rather than pretending to know.
-fn rowSecs(m: *const itf.Module) f32 {
-    const tempo: f32 = @floatFromInt(@max(m.tempo, 32));
-    return @as(f32, @floatFromInt(m.speed)) * 2.5 / tempo;
+/// THE SONG'S CLOCK — walked once per draw, the way the PLAYER walks it,
+/// so the number on screen is the number you hear.
+///
+/// A module's speed/tempo are only the clock the song STARTS on: `Axx`
+/// sets the speed and `Txx` the tempo as it plays, and a piece that
+/// changes them drifts a long way from the naive product. Following them
+/// turned `beyond_the_network`'s estimate from 45:07 into **41:32** —
+/// and 41 minutes is what `HANDOFF.md` has always said that file is.
+/// `Cxx` ends its pattern early, the other common shortener.
+///
+/// What it deliberately does NOT follow, and why: `Bxx` (the order walk
+/// stays LINEAR, so the estimate is one pass through the list and always
+/// terminates — a song that loops to the top would otherwise never
+/// finish being measured), `SBx` pattern loops, and `Txx` SLIDES. Each
+/// of those needs a simulation, and each is rarer than the drift it
+/// would remove.
+///
+/// Cost: one pass over every referenced pattern's cells — 0.9 ms on the
+/// worst file in the corpus (179 patterns), once per frame and only
+/// while this screen is open.
+pub const Timeline = struct {
+    /// Seconds at which each order position starts.
+    start: [itf.ORDERS_CAP + 8]f32 = @splat(0),
+    total: f32 = 0,
+    /// The position the song stops on (the `---`, or a pattern that is
+    /// not there). Everything at or after it is not in the song.
+    ends: usize = 0,
+    /// The clock CHANGED en route, so naming one is a lie.
+    varies: bool = false,
+};
+
+const FX_A: u8 = 1; // Axx — set speed
+const FX_C: u8 = 3; // Cxx — break to the next pattern
+const FX_T: u8 = 20; // Txx — set tempo (>= $20; slides are not followed)
+
+pub fn timelineOf(m: *const itf.Module) Timeline {
+    var tl = Timeline{};
+    var speed: f32 = @floatFromInt(@max(m.speed, 1));
+    var tempo: f32 = @floatFromInt(@max(m.tempo, 32));
+    tl.ends = m.orders.len;
+    var clock: f32 = 0;
+    for (m.orders, 0..) |o, i| {
+        if (i < tl.start.len) tl.start[i] = clock;
+        // the END mark and a pattern that is not there both stop the
+        // song — the player's own reading of either
+        if (o == ordedit.END or (o <= ordedit.MAX_PATTERN and o >= m.patterns.len)) {
+            tl.ends = i;
+            break;
+        }
+        if (o >= ordedit.SKIP) continue; // +++ costs no time
+        const pat = &m.patterns[o];
+        var row: usize = 0;
+        while (row < pat.rows) : (row += 1) {
+            var brk = false;
+            var chan: usize = 0;
+            while (chan < itf.MAX_CHANNELS) : (chan += 1) {
+                const cur = pat.at(row, chan);
+                switch (cur.fx) {
+                    FX_A => if (cur.fxparam > 0) {
+                        speed = @floatFromInt(cur.fxparam);
+                        tl.varies = true;
+                    },
+                    FX_T => if (cur.fxparam >= 0x20) {
+                        tempo = @floatFromInt(cur.fxparam);
+                        tl.varies = true;
+                    },
+                    FX_C => brk = true,
+                    else => {},
+                }
+            }
+            clock += speed * 2.5 / tempo;
+            if (brk) break;
+        }
+    }
+    tl.total = clock;
+    return tl;
 }
 
 fn patRows(m: *const itf.Module, o: u8) usize {
@@ -173,15 +243,16 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     const strip_w = stripWidth(st, w);
     const bx = channelX(w, strip_w);
     const visible = listHeight(h);
+    const tl = timelineOf(m);
 
-    drawOrders(c, st, m, strip_w, visible, &buf);
+    drawOrders(c, st, m, &tl, strip_w, visible, &buf);
     if (bx) |x| drawChannels(c, st, m, x, visible, &buf);
 
     // ---- the two lines that explain the screen -------------------------
     const ctx = ctxFor(st, m, w);
     var hbuf: [192]u8 = undefined;
     c.putStr(3, h - 4, ordedit.hint(st.song, ctx, w, &hbuf), theme.text_dim, theme.bg);
-    drawSummary(c, st, m, h - 3, &buf);
+    drawSummary(c, m, &tl, h - 3, &buf);
     footer(c, st, ctx);
 }
 
@@ -189,6 +260,7 @@ fn drawOrders(
     c: *TextCanvas,
     st: *const hud.State,
     m: *const itf.Module,
+    tl: *const Timeline,
     strip_w: usize,
     visible: usize,
     buf: []u8,
@@ -204,20 +276,6 @@ fn drawOrders(
     var first: usize = 0;
     if (total > visible and st.song.order > visible / 2)
         first = @min(st.song.order - visible / 2, total - visible);
-
-    // the clock has to start at the top of the list, not at the top of
-    // the WINDOW — so walk the hidden head once and carry the total in
-    const secs_row = rowSecs(m);
-    var clock: f32 = 0;
-    var ended = false;
-    for (m.orders[0..@min(first, total)]) |o| {
-        // the END mark and a pattern that is not there BOTH stop the
-        // song (the player's own reading), so the clock stops at either
-        if (o == ordedit.END or (o <= ordedit.MAX_PATTERN and o >= m.patterns.len))
-            ended = true;
-        if (ended or o >= ordedit.SKIP) continue;
-        clock += @as(f32, @floatFromInt(patRows(m, o))) * secs_row;
-    }
 
     var i: usize = 0;
     while (i < visible) : (i += 1) {
@@ -264,15 +322,14 @@ fn drawOrders(
         c.putStr(x0 + PAT_X, y, txt, pfg, pbg);
 
         if (o > ordedit.MAX_PATTERN) {
-            // a mark has no length and no time — and the END mark means
-            // everything below it is not in the song at all
-            if (o == ordedit.END) ended = true;
+            // a mark has no length and no time of its own
             c.putStr(x0 + LEN_X, y, "  -", theme.dots, rbg);
             c.putStr(x0 + TIME_X, y, "   - ", theme.dots, rbg);
             continue;
         }
 
-        if (bad) ended = true; // the player ends the song on this entry
+        // past where the song stops, nothing has a time — it never plays
+        const ended = idx >= tl.ends;
         const rows = patRows(m, o);
         const len = std.fmt.bufPrint(buf, "{d:0>3}", .{rows}) catch "";
         c.putStr(x0 + LEN_X, y, len, theme.text_dim, rbg);
@@ -280,11 +337,10 @@ fn drawOrders(
         c.putStr(
             x0 + TIME_X,
             y,
-            if (ended) "  -  " else timeText(clock, &tb),
+            if (ended) "  -  " else timeText(tl.start[@min(idx, tl.start.len - 1)], &tb),
             if (ended) theme.dots else theme.text_dim,
             rbg,
         );
-        if (!ended) clock += @as(f32, @floatFromInt(rows)) * secs_row;
 
         if (strip_w > 0) drawStrip(c, st, m, o, x0 + STRIP_X, y, strip_w, rbg);
     }
@@ -513,32 +569,34 @@ fn chipPanByte(pan: i8) u8 {
 /// knows it should say it.
 fn drawSummary(
     c: *TextCanvas,
-    st: *const hud.State,
     m: *const itf.Module,
+    tl: *const Timeline,
     y: usize,
     buf: []u8,
 ) void {
     var used: [256]bool = @splat(false);
-    var total: f32 = 0;
-    const secs_row = rowSecs(m);
-    for (m.orders) |o| {
-        if (o == ordedit.END) break;
-        if (o >= ordedit.SKIP) continue;
-        if (o >= m.patterns.len) break; // the player stops here too
-        used[o] = true;
-        total += @as(f32, @floatFromInt(m.patterns[o].rows)) * secs_row;
+    for (m.orders[0..@min(tl.ends, m.orders.len)]) |o| {
+        if (o <= ordedit.MAX_PATTERN and o < m.patterns.len) used[o] = true;
     }
     var unused: usize = 0;
     for (0..m.patterns.len) |p| {
         if (!used[p]) unused += 1;
     }
     var tb: [8]u8 = undefined;
-    const s = std.fmt.bufPrint(buf, "{d} orders  {d} patterns  {d} unused  -  " ++
-        "total {s} at {d}/{d}", .{
-        m.orders.len,       m.patterns.len,
-        unused,             timeText(total, &tb),
-        st.module.?.speed,  m.tempo,
-    }) catch "";
+    // the starting clock is worth naming only while it IS the clock: a
+    // song that runs Axx/Txx has no single one, and saying "at 6/125"
+    // there would be the lie the whole timeline exists to stop telling
+    const s = if (tl.varies)
+        (std.fmt.bufPrint(buf, "{d} orders  {d} patterns  {d} unused  -  " ++
+            "total {s}  (Axx/Txx followed)", .{
+            m.orders.len, m.patterns.len, unused, timeText(tl.total, &tb),
+        }) catch "")
+    else
+        (std.fmt.bufPrint(buf, "{d} orders  {d} patterns  {d} unused  -  " ++
+            "total {s} at {d}/{d}", .{
+            m.orders.len, m.patterns.len, unused, timeText(tl.total, &tb),
+            m.speed,      m.tempo,
+        }) catch "");
     c.putStr(3, y, s, theme.text_dim, theme.bg);
 }
 

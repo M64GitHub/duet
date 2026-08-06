@@ -14,7 +14,8 @@ both kept showing the rig from before the switch.
 
 Key names: up/down/left/right, cup/cdown/cleft/cright (ctrl+arrows =
 the screen map, except on the pattern page where they hop channels),
-sup/sdown/sleft/sright (shift+arrows), enter, esc, tab, stab
+sup/sdown/sleft/sright (shift+arrows), c-/c= (ctrl+'-' and ctrl+'=',
+sent as kitty CSI-u), enter, esc, tab, stab
 (shift+tab = previous screen), space, bksp, f1..f12, and ^x for a ctrl
 chord (^w ^s ^o ^n ^r ^f). Anything else is sent literally, so "abc"
 types three characters.
@@ -45,6 +46,10 @@ KEYS = {
     "sright": E + "[1;2C", "sleft": E + "[1;2D",
     "enter": "\r", "esc": E, "tab": "\t", "stab": E + "[Z", "space": " ",
     "bksp": "\x7f",
+    # kitty CSI-u for the ctrl+PUNCTUATION bindings (the pattern hop).
+    # A legacy terminal has no encoding for these, which is exactly why
+    # they are kitty-only in the tracker too.
+    "c-": E + "[45;5u", "c=": E + "[61;5u",
     "f1": E + "OP", "f2": E + "OQ", "f3": E + "OR", "f4": E + "OS",
     "f5": E + "[15~", "f6": E + "[17~", "f7": E + "[18~", "f8": E + "[19~",
     "f9": E + "[20~", "f10": E + "[21~", "f11": E + "[23~", "f12": E + "[24~",

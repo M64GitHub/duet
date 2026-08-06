@@ -66,6 +66,7 @@ const Raw = struct {
     /// A view preference, but a per-SONG one: the stride that fits a
     /// grid follows from how that grid is laid out. Absent = 1.
     chan_hop: ?u8 = null,
+    pat_hop: ?u8 = null,
     /// v1 and older: ONE chip, spelled as a channel list and a model.
     /// Still read (a v1 project must keep opening); migrated into
     /// `sids[0]` below, and never written again.
@@ -115,6 +116,10 @@ pub const Project = struct {
     /// The pattern editor's channel hop (Ctrl+Left/Right), clamped to
     /// 1..MAX_HOP. Never 0 — a stride of zero is a key that does nothing.
     chan_hop: u8,
+    /// THE PATTERN HOP: how far Ctrl+'+' / Ctrl+'-' walk the pattern
+    /// list. Saved for the same reason the H-HOP is — the stride that
+    /// suits a song is a fact about that song's shape, not a glance.
+    pat_hop: u8,
 
     pub fn deinit(self: *Project) void {
         self.arena.deinit();
@@ -205,6 +210,7 @@ pub fn load(gpa: std.mem.Allocator, path: []const u8) Error!Project {
         .raw_swi = &.{},
         .rig = buildRig(&raw),
         .chan_hop = clampHop(raw.chan_hop orelse 1),
+        .pat_hop = clampHop(raw.pat_hop orelse 4),
     };
     if (raw.it) |f| {
         p.it = try resolve(a, dir, f);
@@ -331,6 +337,7 @@ pub const SaveSpec = struct {
     rig: sidrig.Rig = sidrig.Rig.init(),
     /// The pattern editor's channel hop. The default (1) writes nothing.
     chan_hop: u8 = 1,
+    pat_hop: u8 = 4,
 };
 
 pub const SaveError = error{ ProjectWrite, OutOfMemory };
@@ -359,6 +366,7 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
         it_channels: ?u8 = null,
         sids: ?[]const OutChip = null,
         chan_hop: ?u8 = null,
+        pat_hop: ?u8 = null,
     };
 
     // Chips are written up to the LAST live one, so a rig using only
@@ -395,6 +403,7 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
         // the default hop writes nothing: a file gains a line only when
         // the song asked for one
         .chan_hop = if (spec.chan_hop > 1) clampHop(spec.chan_hop) else null,
+        .pat_hop = if (spec.pat_hop != 4) clampHop(spec.pat_hop) else null,
     };
     var aw: std.Io.Writer.Allocating = .init(gpa);
     defer aw.deinit();

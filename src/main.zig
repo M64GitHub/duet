@@ -776,6 +776,7 @@ pub fn main() !void {
                     .swi = p.raw_swi,
                     .rig = p.rig,
                     .chan_hop = p.chan_hop,
+                    .pat_hop = p.pat_hop,
                     .header = project.leadingComment(src),
                 }) catch |err| {
                     std.debug.print("resave: project write failed: {}\n", .{err});
@@ -852,7 +853,7 @@ pub fn main() !void {
             const it_path = try std.fmt.bufPrint(&ibuf, "{s}.it", .{zon_path[0 .. zon_path.len - 4]});
             const author = if (proj) |*p| p.author else "";
             saveProjectFiles(allocator, m, author, swi_pool.paths, cli_rig orelse
-                legacyRig(sid_channels, sid_chan_count, sid_model orelse .mos8580, m.usedChannels()), if (proj) |*p| p.chan_hop else 1, if (proj) |*p| p.comment else "", zon_path, it_path) catch |err| {
+                legacyRig(sid_channels, sid_chan_count, sid_model orelse .mos8580, m.usedChannels()), if (proj) |*p| p.chan_hop else 1, if (proj) |*p| p.pat_hop else 4, if (proj) |*p| p.comment else "", zon_path, it_path) catch |err| {
                 std.debug.print("save-project failed: {}\n", .{err});
                 std.process.exit(1);
             };
@@ -953,6 +954,8 @@ pub fn main() !void {
             if (sess.proj) |*p| {
                 sess.setRig(p.rig);
                 sess.chan_hop = p.chan_hop;
+            sess.pat_hop = p.pat_hop;
+                sess.pat_hop = p.pat_hop;
             } else
                 sess.setRig(legacyRig(
                     sess.sid_channels,
@@ -1030,12 +1033,15 @@ fn movyToInKey(k: anytype) ?keymap.InKey {
             .{ .char = k.sequence[0] }
         else
             null,
-        // movy hands over the LETTER (kitty synth + legacy C0 both
-        // normalized); guard the raw-byte form anyway
+        // movy hands over the CHARACTER (kitty synth + legacy C0 both
+        // normalized); guard the raw-byte form anyway. Punctuation is
+        // in the space since session 24 — Ctrl+'-' / Ctrl+'=' are the
+        // pattern hop — and only a kitty-protocol terminal can deliver
+        // it, which is the same deal Shift+SPACE already has.
         .CtrlChar => if (k.sequence.len > 0) blk: {
             const b = k.sequence[0];
             const ch: u8 = if (b >= 1 and b <= 26) 'a' + b - 1 else b;
-            break :blk if (ch >= 'a' and ch <= 'z') .{ .ctrl = ch } else null;
+            break :blk if (ch >= 0x20 and ch < 0x7f) .{ .ctrl = ch } else null;
         } else null,
         .F1 => .{ .special = .f1 },
         .F2 => .{ .special = .f2 },
@@ -1854,6 +1860,7 @@ fn runDumpScreen(
         &projview.FORM_WIDGETS;
     st.sid_model_name = modelName(sid_model);
     if (proj) |p| st.chan_hop = p.chan_hop; // the cockpit dump shows it too
+    if (proj) |p| st.pat_hop = p.pat_hop;
     st.rig = tmpl_rig orelse
         legacyRig(chans, chan_count, sid_model, if (mod) |m| m.usedChannels() else 4);
     for (st.rig.chips, 0..) |c, ci| st.sid_voice_chan[ci] = c.chans;
@@ -1911,6 +1918,7 @@ fn drawPage(canvas: *canvas_mod.TextCanvas, st: *hud.State, km: *const keymap.Ke
         .visualizer => vizview.drawText(canvas, st),
     }
     if (st.len_popup) hud.drawLenPopup(canvas, st);
+    if (st.goto_popup) hud.drawGotoPopup(canvas, st);
     if (st.undo_popup) hud.drawUndoPopup(canvas, st);
     if (st.help_open) helpview.draw(canvas, st, km);
 }
@@ -4450,6 +4458,7 @@ const Session = struct {
     /// The pattern editor's channel hop (Ctrl+Left/Right), saved too:
     /// the stride that fits a grid is a fact about that song's layout.
     chan_hop: u8 = 1,
+    pat_hop: u8 = 4,
     jam_pool: []swinst.SwInstrument = &.{},
     /// THE UNDO HISTORY (session 23), one logical stack per TARGET. It
     /// belongs to the session and not to hud.State because it is about
@@ -4738,6 +4747,7 @@ fn syncStateContent(
     st.jam_ready = sid_ok and rig.jam.pool.len > 0;
     st.sid_model_name = modelName(sess.sid_model);
     st.chan_hop = sess.chan_hop; // the project's own pattern-grid stride
+    st.pat_hop = sess.pat_hop;
     st.author = sess.author_buf[0..sess.author_len];
     st.dirty = sess.dirty;
     st.proj_form.editing = false;
@@ -5242,6 +5252,7 @@ fn saveProjectFiles(
     swi_paths: []const []const u8,
     r: sidrig.Rig,
     chan_hop: u8,
+    pat_hop: u8,
     comment: []const u8,
     zon_path: []const u8,
     it_path: []const u8,
@@ -5294,6 +5305,7 @@ fn saveProjectFiles(
         .swi = refs[0..nrefs],
         .rig = r,
         .chan_hop = chan_hop,
+        .pat_hop = pat_hop,
         .comment = comment,
         .header = if (old) |o| project.leadingComment(o) else "",
     });
@@ -5578,6 +5590,7 @@ fn applySave(
         sess.swi_pool.paths,
         sess.rig,
         sess.chan_hop,
+        sess.pat_hop,
         if (sess.proj) |*p| p.comment else "",
         zon_path,
         it_path,
@@ -6105,6 +6118,7 @@ fn newProject(
     sess.swm_dirty = false;
     sess.subtune = 0;
     sess.chan_hop = 1; // a fresh grid steps one channel at a time
+    sess.pat_hop = 4;
     sess.author_len = 0;
     // a fresh duet returns to the boot-resolved chip (CLI override
     // respected, else the template's 8580) — inside the stopped window
@@ -6137,6 +6151,24 @@ fn setChanHop(sess: *Session, st: *hud.State, n: u8) void {
     st.setStatus(std.fmt.bufPrint(&buf, "H-HOP {d}: Ctrl+Left/Right jumps {d} channel{s}", .{
         hop, hop, @as([]const u8, if (hop == 1) "" else "s"),
     }) catch "H-HOP");
+}
+
+/// THE PATTERN HOP: how far Ctrl+'+' / Ctrl+'-' walk the pattern list.
+/// The H-HOP's twin, one axis over — same ownership, same clamp, and
+/// saved for the same reason (the stride that suits a song is a fact
+/// about that song's shape, not a glance).
+fn setPatHop(sess: *Session, st: *hud.State, n: u8) void {
+    const hop = project.clampHop(n);
+    if (hop != sess.pat_hop) {
+        sess.pat_hop = hop;
+        sess.dirty = true;
+        st.dirty = true;
+    }
+    st.pat_hop = hop;
+    var buf: [80]u8 = undefined;
+    st.setStatus(std.fmt.bufPrint(&buf, "P-HOP {d}: Ctrl+'+'/Ctrl+'-' jumps {d} pattern{s}", .{
+        hop, hop, @as([]const u8, if (hop == 1) "" else "s"),
+    }) catch "P-HOP");
 }
 
 /// Project-page keys: drive the cockpit form and apply what it commits.
@@ -6333,6 +6365,7 @@ fn projNav(
             },
             .it_chans => setItCols(allocator, sess, st, engine, rig, sid_ok, audio_ok, @intCast(@min(nc.val, 255))),
             .chan_hop => setChanHop(sess, st, @intCast(@min(nc.val, 255))),
+            .pat_hop => setPatHop(sess, st, @intCast(@min(nc.val, 255))),
             else => {},
         },
         .num_adjust => |na| switch (@as(projview.Wid, @enumFromInt(na.id))) {
@@ -6360,6 +6393,11 @@ fn projNav(
             ),
             .chan_hop => setChanHop(sess, st, @intCast(std.math.clamp(
                 @as(i32, sess.chan_hop) + na.delta,
+                1,
+                project.MAX_HOP,
+            ))),
+            .pat_hop => setPatHop(sess, st, @intCast(std.math.clamp(
+                @as(i32, sess.pat_hop) + na.delta,
                 1,
                 project.MAX_HOP,
             ))),
@@ -6730,6 +6768,43 @@ fn runTerminal(
                         }
                         continue;
                     }
+                    // GO TO PATTERN (modal): type a number, ENTER lands
+                    // on it. Nothing is edited, so there is no cycle and
+                    // no gate — it is navigation with a keypad.
+                    if (st.goto_popup) {
+                        switch (k.type) {
+                            .Escape => st.goto_popup = false,
+                            .Enter => {
+                                if (st.goto_entry_n > 0) {
+                                    const v = std.fmt.parseInt(u32, st.goto_entry[0..st.goto_entry_n], 10) catch 0;
+                                    if (v < st.n_patterns) {
+                                        st.pattern_idx = v;
+                                        st.follow = false;
+                                        st.cursor_row = 0;
+                                        syncPattern(&st);
+                                        reportPattern(&st);
+                                    } else {
+                                        var gb: [56]u8 = undefined;
+                                        st.setStatus(std.fmt.bufPrint(&gb, "no pattern {d} - the song has {d}", .{
+                                            v, st.n_patterns,
+                                        }) catch "no such pattern");
+                                    }
+                                }
+                                st.goto_popup = false;
+                            },
+                            .Backspace => st.goto_entry_n -|= 1,
+                            .Char => {
+                                if (k.sequence.len == 1 and k.sequence[0] >= '0' and
+                                    k.sequence[0] <= '9' and st.goto_entry_n < 3)
+                                {
+                                    st.goto_entry[st.goto_entry_n] = k.sequence[0];
+                                    st.goto_entry_n += 1;
+                                }
+                            },
+                            else => {},
+                        }
+                        continue;
+                    }
                     // pattern-length popup (modal): digit entry, ENTER
                     // applies through the device-stopped cycle
                     if (st.len_popup) {
@@ -6927,7 +7002,24 @@ fn runTerminal(
                             (st.page() == .song and st.song.panel == .channels),
                         else => false,
                     };
-                    if (k.event != .Press and !(cursor_repeat or nudge_repeat)) continue;
+                    // ... and so does BROWSING PATTERNS. '+'/'-' walk a
+                    // list that can be two hundred long, so holding one
+                    // has to work the way holding an arrow does. It is
+                    // the only COMMAND that repeats, so the test is on
+                    // the resolved action rather than the key type — and
+                    // the pattern-MAKING gate below stays press-only, or
+                    // a held '+' at the end of the song would grow it
+                    // once a frame.
+                    const browse_repeat = k.event != .Press and
+                        st.page() == .pattern and !st.help_open and
+                        !st.len_popup and !st.goto_popup and !st.undo_popup and
+                        if (movyToInKey(k)) |ik| blk: {
+                            const a = km.action(ik) orelse break :blk false;
+                            break :blk a == .pattern_next or a == .pattern_prev or
+                                a == .pattern_hop_next or a == .pattern_hop_prev;
+                        } else false;
+                    if (k.event != .Press and
+                        !(cursor_repeat or nudge_repeat or browse_repeat)) continue;
                     // screen-local structural keys, then configurable actions
                     const consumed = switch (st.page()) {
                         .pattern => patternShiftEdit(&st, sess, rig, player_inst, &jam_hold, k) or
@@ -7172,6 +7264,10 @@ fn runTerminal(
                                     st.follow = false;
                                     syncPattern(&st);
                                     reportPattern(&st);
+                                } else if (k.event != .Press) {
+                                    // held at the end: browsing repeats,
+                                    // MAKING does not — the gate is a
+                                    // deliberate press, twice
                                 } else if (st.frame_no < st.confirm_pat_until) {
                                     st.confirm_pat_until = 0;
                                     growSong(sess, &st);
@@ -7192,6 +7288,41 @@ fn runTerminal(
                                     syncPattern(&st);
                                     reportPattern(&st);
                                 } else st.setStatus("PATTERN 00 is the first");
+                            },
+                            // THE PATTERN HOP — Ctrl+'+' / Ctrl+'-', the
+                            // ctrl twins of the two keys that already
+                            // browse. Clamps at both ends rather than
+                            // arming the make-a-pattern gate: a hop is
+                            // for covering ground, not for growing the
+                            // song at its edge.
+                            .pattern_hop_next, .pattern_hop_prev => {
+                                const step: usize = @max(st.pat_hop, 1);
+                                const last = st.n_patterns -| 1;
+                                const at = if (act == .pattern_hop_next)
+                                    @min(st.pattern_idx + step, last)
+                                else
+                                    st.pattern_idx -| step;
+                                if (at == st.pattern_idx) {
+                                    var hb: [56]u8 = undefined;
+                                    st.setStatus(std.fmt.bufPrint(&hb, "PATTERN {d:0>2} of {d:0>2} - " ++
+                                        "the {s}", .{
+                                        st.pattern_idx, st.n_patterns,
+                                        @as([]const u8, if (act == .pattern_hop_next) "last" else "first"),
+                                    }) catch "");
+                                } else {
+                                    st.pattern_idx = at;
+                                    st.follow = false;
+                                    syncPattern(&st);
+                                    reportPattern(&st);
+                                }
+                            },
+                            .goto_pattern => {
+                                if (st.module == null) {
+                                    st.setStatus("no IT song loaded");
+                                } else {
+                                    st.goto_popup = true;
+                                    st.goto_entry_n = 0;
+                                }
                             },
                             .jam_toggle => {
                                 if (st.page() == .pattern) {

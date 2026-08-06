@@ -35,6 +35,10 @@ pub const Wid = enum(u8) {
     it_chans,
     /// THE H-HOP: channels per Ctrl+Left/Right in the pattern editor.
     chan_hop,
+    /// THE PATTERN HOP: patterns per Ctrl+'+'/Ctrl+'-'. Its twin, one
+    /// axis over — a hundred-pattern song wants a bigger stride than a
+    /// four-pattern one, and that is a fact about the song.
+    pat_hop,
     /// MOVE THE RIG HOME. A free-form binding (--sid-channels, or any
     /// project written before session 17) sits in the MIDDLE of the
     /// grid; the fixed home is CH53-CH64. Raising IT COLS over a
@@ -116,7 +120,8 @@ pub const FORM_WIDGETS = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.tempo), .kind = .num, .row = 3, .col = 1 },
     .{ .id = @intFromEnum(Wid.it_chans), .kind = .num, .row = 3, .col = 2 },
     .{ .id = @intFromEnum(Wid.chan_hop), .kind = .num, .row = 3, .col = 3 },
-    .{ .id = @intFromEnum(Wid.home_rig), .kind = .button, .row = 3, .col = 4 },
+    .{ .id = @intFromEnum(Wid.pat_hop), .kind = .num, .row = 3, .col = 4 },
+    .{ .id = @intFromEnum(Wid.home_rig), .kind = .button, .row = 3, .col = 5 },
     // THE SIDS TABLE — one row per chip, and the rows exist whether the
     // chip is live or not so the CAP is visible without being hunted for
     .{ .id = @intFromEnum(Wid.chip0), .kind = .button, .row = 4, .col = 0 },
@@ -362,10 +367,12 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     // and how far one Ctrl+Left/Right travels across them
     c.putStr(VAL_X + 40, 9, "H-HOP", theme.chan_hdr, theme.bg);
     numChip(c, VAL_X + 46, 9, st, .chan_hop, st.chan_hop);
+    c.putStr(VAL_X + 51, 9, "P-HOP", theme.chan_hdr, theme.bg);
+    numChip(c, VAL_X + 57, 9, st, .pat_hop, st.pat_hop);
     // ...and, only while there is one to move, the verb that puts a
     // free-form rig on its home columns
     if (rigIsAway(&st.rig))
-        widgets.button(c, VAL_X + 53, 9, "MOVE RIG HOME", fw == .home_rig);
+        widgets.button(c, VAL_X + 63, 9, "MOVE RIG HOME", fw == .home_rig);
 
     // the cockpit's own hint line: the two NUMBERS up there change what
     // the pattern page does, and neither says so from four characters of
@@ -424,6 +431,11 @@ fn fieldHint(st: *const hud.State, buf: []u8) ?[]const u8 {
             buf,
             "H-HOP: Ctrl+Left/Right jumps {d} channel{s} in the pattern grid  -  saved with the project",
             .{ st.chan_hop, @as([]const u8, if (st.chan_hop == 1) "" else "s") },
+        ) catch null,
+        .pat_hop => std.fmt.bufPrint(
+            buf,
+            "P-HOP: Ctrl+'+'/Ctrl+'-' jumps {d} pattern{s} on the pattern page  -  ^G goes to one by number",
+            .{ st.pat_hop, @as([]const u8, if (st.pat_hop == 1) "" else "s") },
         ) catch null,
         .home_rig => "MOVE RIG HOME: put every SID voice on its fixed home CH53-CH64  -  " ++
             "cells travel, nothing is lost",
