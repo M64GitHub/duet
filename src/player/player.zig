@@ -152,6 +152,20 @@ pub const Player = struct {
     /// F3 pattern play: pattern+1 to (re)start looping that pattern
     /// from row 0; consumed at the top of render. 0 = no request.
     pattern_request: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
+    /// PLAY FROM HERE (the song screen's F7): order+1 to restart the
+    /// transport at that ORDER position, row 0. Same shape and the same
+    /// consumption point as pattern_request — the difference is that the
+    /// order walk stays live, so the song carries on into the next
+    /// section instead of looping one pattern.
+    order_request: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
+    /// THE CHANNEL SETUP GENERATION. `chan_pan`/`chan_vol` are read out
+    /// of the module ONCE, in init — so without this an edit on the song
+    /// screen would be silent until the next restart, and a pan slider
+    /// that moves nothing is a lie. The UI bumps this after writing the
+    /// module; render re-reads the whole channel setup when it changes.
+    /// Live Mxx/Sxx state is deliberately clobbered: "the module's
+    /// channel setup changed" is exactly what the user just said.
+    chan_setup_gen: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
     /// PCM jam (UI -> audio SPSC ring): the piano keys play IT
     /// instruments/samples on background voices — while the song runs
     /// (jam along) AND while stopped (the idle path ticks/mixes them).
@@ -172,6 +186,9 @@ pub const Player = struct {
     /// by the audio thread for the UI (speed/tempo are the LIVE clock,
     /// so the header shows Axx/Txx breathing — session 12)
     snapshot: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
+
+    /// The generation this player has already loaded (audio thread's).
+    chan_setup_seen: u32 = 0,
 
     // song clock
     speed: u32 = 6,
@@ -261,14 +278,22 @@ pub const Player = struct {
         p.speed = mod.speed;
         p.tempo = mod.tempo;
         p.global_vol = mod.global_vol;
-        for (&p.channels, 0..) |*ch, i| {
-            const raw_pan = mod.chan_pan[i];
+        p.loadChannelSetup();
+        return p;
+    }
+
+    /// Copy the module's per-channel pan/volume/mute into the live
+    /// channels. Called at init, at restart, and whenever the UI bumps
+    /// `chan_setup_gen` — the one place that decodes IT's packed pan
+    /// byte (bit 7 = muted, 100 = surround, else 0..64).
+    fn loadChannelSetup(self: *Player) void {
+        for (&self.channels, 0..) |*ch, i| {
+            const raw_pan = self.mod.chan_pan[i];
             ch.muted = raw_pan & 128 != 0;
             const pan7 = raw_pan & 127;
             ch.pan = if (pan7 == 100) 32 else @min(@as(i32, pan7), 64);
-            ch.chan_vol = @min(@as(i32, mod.chan_vol[i]), 64);
+            ch.chan_vol = @min(@as(i32, self.mod.chan_vol[i]), 64);
         }
-        return p;
     }
 
     pub fn restart(self: *Player) void {
@@ -476,6 +501,25 @@ pub const Player = struct {
             if (pat_req - 1 < self.mod.patterns.len) self.cur_pattern = pat_req - 1;
             self.process_row = SENTINEL_ROW;
             self.break_row = 0;
+        }
+        const ord_req = self.order_request.swap(0, .acq_rel);
+        if (ord_req != 0) {
+            // PLAY FROM HERE: a fresh transport parked one position BEFORE
+            // the target, so the first tick's incrementOrder walks onto it
+            // through the normal path — +++ skips and a --- at the target
+            // then behave exactly as they do mid-song, instead of needing
+            // their own copy of the walk here.
+            self.restart();
+            self.process_order = @as(i32, @intCast(ord_req - 1)) - 1;
+            self.process_row = SENTINEL_ROW;
+            self.break_row = 0;
+        }
+        // the module's channel setup changed under us (the song screen's
+        // pan/volume/mute): re-read it, live, no device stop
+        const gen = self.chan_setup_gen.load(.acquire);
+        if (gen != self.chan_setup_seen) {
+            self.chan_setup_seen = gen;
+            self.loadChannelSetup();
         }
         self.drainJam();
         if (self.ended) self.playing.store(false, .release);
@@ -2903,6 +2947,64 @@ test "F3 pattern loop: rows wrap in-pattern, jumps land inside, peek mirrors" {
             predicted = p.peekNextPosition();
     }
     try std.testing.expectEqual(expect_rows.len, got);
+}
+
+// The two controls the SONG SCREEN needs to act on what you HEAR and
+// not only on what will be saved: PLAY FROM HERE, and a channel setup
+// that is re-read while the transport runs.
+test "song screen: order_request starts there (+++ skipped), chan setup is live" {
+    const gpa = std.testing.allocator;
+    var cells: [4][4 * itf.MAX_CHANNELS]itf.Cell = @splat(@splat(.{}));
+    var pats: [4]itf.Pattern = undefined;
+    for (&pats, 0..) |*p, i| p.* = .{ .rows = 4, .cells = cells[i][0..] };
+    var orders = [_]u8{ 0, 1, 0xFE, 2, 3, 0xFF };
+    var it_mod = itf.Module{
+        .gpa = undefined,
+        .arena = undefined,
+        .orders = &orders,
+        .patterns = &pats,
+    };
+
+    const p = try gpa.create(Player);
+    defer gpa.destroy(p);
+    p.* = Player.init(&it_mod, 48000);
+    var out: [960]f32 = @splat(0); // 10 ms stereo — one render, one request
+
+    // F7 on order 3 lands on ITS pattern, and the transport starts
+    p.playing.store(true, .release);
+    p.order_request.store(3 + 1, .release);
+    p.render(out[0..]);
+    try std.testing.expectEqual(@as(u32, 3), p.cur_order);
+    try std.testing.expectEqual(@as(u32, 2), p.cur_pattern);
+    try std.testing.expectEqual(@as(u32, 0), p.row);
+
+    // F7 on the +++ walks through it exactly as mid-song playback does,
+    // because the request parks one BEFORE the target and takes the
+    // ordinary walk from there rather than a second copy of it
+    p.order_request.store(2 + 1, .release);
+    p.render(out[0..]);
+    try std.testing.expectEqual(@as(u32, 3), p.cur_order);
+    try std.testing.expectEqual(@as(u32, 2), p.cur_pattern);
+
+    // ... and the first position is reachable (process_order goes to -1)
+    p.order_request.store(0 + 1, .release);
+    p.render(out[0..]);
+    try std.testing.expectEqual(@as(u32, 0), p.cur_order);
+    try std.testing.expectEqual(@as(u32, 0), p.cur_pattern);
+
+    // LIVE CHANNEL SETUP: pan/volume/mute edited under a running
+    // transport arrive on the next callback, no device stop, no restart
+    try std.testing.expectEqual(@as(i32, 64), p.channels[0].chan_vol);
+    try std.testing.expect(!p.channels[0].muted);
+    it_mod.chan_vol[0] = 17;
+    it_mod.chan_pan[0] = 100 | 128; // surround AND muted
+    p.render(out[0..]); // no bump yet: nothing may change
+    try std.testing.expectEqual(@as(i32, 64), p.channels[0].chan_vol);
+    _ = p.chan_setup_gen.fetchAdd(1, .release);
+    p.render(out[0..]);
+    try std.testing.expectEqual(@as(i32, 17), p.channels[0].chan_vol);
+    try std.testing.expectEqual(@as(i32, 32), p.channels[0].pan); // surround centres
+    try std.testing.expect(p.channels[0].muted);
 }
 
 test "M8 oracle: tick-locked SWM transport == absolute 50 Hz lane (fspeed 1)" {

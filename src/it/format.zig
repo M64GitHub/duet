@@ -130,6 +130,29 @@ pub const Instrument = struct {
 };
 
 // -------------------------------------------------------------- module
+
+/// How many order positions the list can grow to. IT's own ceiling is
+/// 256, and the buffer behind `orders` is allocated at FULL CAPACITY
+/// once — so `orders.ptr` never moves and an insert or delete is a
+/// memmove plus a length change.
+///
+/// That is what makes orderlist surgery safe against a RUNNING
+/// transport without the device-stopped cycle: `incrementOrder` bounds-
+/// checks every read against `orders.len` and re-reads the slice each
+/// time it advances (once per pattern, not per sample), so the worst a
+/// race can do is read one byte of the list a frame early or late. A
+/// realloc, by contrast, could hand the audio thread a fat pointer that
+/// is half old and half new — the one shape the walk cannot survive.
+pub const ORDERS_CAP: usize = 256;
+
+/// ... and the same trick for the PATTERN TABLE, for the same reason:
+/// `patterns` is what the audio thread indexes to find the rows it is
+/// about to play, so appending must never move it. A slot is filled
+/// COMPLETELY before the length grows, which makes "create a pattern"
+/// as safe against a running transport as writing an order byte.
+/// 24 bytes a slot, so the whole reservation is ~6 KB.
+pub const PATTERNS_CAP: usize = 256;
+
 pub const Flags = struct {
     stereo: bool = false,
     vol0_mix: bool = false,
@@ -158,7 +181,14 @@ pub const Module = struct {
     chan_pan: [MAX_CHANNELS]u8 = @splat(32),
     chan_vol: [MAX_CHANNELS]u8 = @splat(64),
     orders: []u8 = &.{}, // 0xFE = skip (+++), 0xFF = end (---)
+    /// The allocation behind `orders`, at ORDERS_CAP (or more, when a
+    /// foreign file declared more). `orders` is always `orders_buf[0..n]`
+    /// — see ORDERS_CAP for why the two are kept apart. Empty means the
+    /// module was assembled by hand and cannot take structural edits.
+    orders_buf: []u8 = &.{},
     patterns: []Pattern = &.{},
+    /// The allocation behind `patterns` — see PATTERNS_CAP.
+    patterns_buf: []Pattern = &.{},
     samples: []Sample = &.{},
     instruments: []Instrument = &.{},
     message: []const u8 = "",
@@ -182,13 +212,113 @@ pub const Module = struct {
         mod.cwtv = 0x0214;
         mod.cmwt = 0x0200;
         mod.flags = .{ .stereo = true, .linear_slides = true };
-        mod.orders = try a.dupe(u8, &[_]u8{ 0, 0xFF });
+        try mod.initOrders(&[_]u8{ 0, 0xFF });
         const cells = try a.alloc(Cell, 64 * MAX_CHANNELS);
         @memset(cells, .{});
-        const pats = try a.alloc(Pattern, 1);
-        pats[0] = .{ .rows = 64, .cells = cells };
-        mod.patterns = pats;
+        try mod.initPatterns(&[_]Pattern{.{ .rows = 64, .cells = cells }});
         return mod;
+    }
+
+    /// Install the orderlist: a full-capacity arena buffer with `src`
+    /// copied into its head. Every construction path goes through here
+    /// so `orders.ptr == orders_buf.ptr` is true by construction rather
+    /// than by everyone remembering (see ORDERS_CAP).
+    pub fn initOrders(self: *Module, src: []const u8) !void {
+        const a = self.arena.allocator();
+        const cap = @max(ORDERS_CAP, src.len);
+        const buf = try a.alloc(u8, cap);
+        @memcpy(buf[0..src.len], src);
+        @memset(buf[src.len..], 0xFF); // past the end reads as "song over"
+        self.orders_buf = buf;
+        self.orders = buf[0..src.len];
+    }
+
+    /// Install the pattern table at full capacity (see PATTERNS_CAP);
+    /// `src` is copied into its head. Every construction path goes
+    /// through here, so `patterns.ptr == patterns_buf.ptr` holds by
+    /// construction.
+    pub fn initPatterns(self: *Module, src: []const Pattern) !void {
+        const a = self.arena.allocator();
+        const cap = @max(PATTERNS_CAP, src.len);
+        const buf = try a.alloc(Pattern, cap);
+        @memcpy(buf[0..src.len], src);
+        @memset(buf[src.len..], Pattern{ .rows = 64, .cells = &.{} });
+        self.patterns_buf = buf;
+        self.patterns = buf[0..src.len];
+    }
+
+    /// A fresh empty pattern at the end of the table. The cells are
+    /// allocated and the slot filled BEFORE the length grows, so the
+    /// audio thread can only ever see a table that is entirely valid —
+    /// which is what lets a pattern be created while the song plays.
+    /// Returns its 0-based number.
+    pub fn appendPattern(self: *Module, rows: u16) !usize {
+        if (rows == 0) return error.BadPattern;
+        if (self.patterns.len >= self.patterns_buf.len) return error.TooManyPatterns;
+        const a = self.arena.allocator();
+        const cells = try a.alloc(Cell, @as(usize, rows) * MAX_CHANNELS);
+        @memset(cells, .{});
+        const idx = self.patterns.len;
+        self.patterns_buf[idx] = .{ .rows = rows, .cells = cells };
+        self.patterns = self.patterns_buf[0 .. idx + 1];
+        return idx;
+    }
+
+    /// Undo's side of appendPattern: put the count back. Growing again
+    /// re-exposes the SAME slot (the arena never frees), so a redo
+    /// returns the pattern with whatever was written into it.
+    pub fn setPatternCount(self: *Module, n: usize) bool {
+        if (n == 0 or n > self.patterns_buf.len) return false;
+        if (n > self.patterns.len) {
+            // only re-expose slots that were really built
+            for (self.patterns_buf[self.patterns.len..n]) |p| {
+                if (p.cells.len == 0) return false;
+            }
+        }
+        self.patterns = self.patterns_buf[0..n];
+        return true;
+    }
+
+    /// Room for one more position. False means the list is at its cap,
+    /// or the module was assembled without an orders buffer.
+    pub fn ordersCanGrow(self: *const Module) bool {
+        return self.orders.len < self.orders_buf.len;
+    }
+
+    /// Push `val` in at `idx`, sliding the tail down. The audio thread
+    /// may be walking the list: the memmove lands FIRST and the length
+    /// grows LAST, so a racing read sees either the old list or the new
+    /// one and never a half-written tail past a stale end.
+    pub fn insertOrder(self: *Module, idx: usize, val: u8) bool {
+        if (idx > self.orders.len or !self.ordersCanGrow()) return false;
+        const n = self.orders.len;
+        std.mem.copyBackwards(u8, self.orders_buf[idx + 1 .. n + 1], self.orders_buf[idx..n]);
+        self.orders_buf[idx] = val;
+        self.orders = self.orders_buf[0 .. n + 1];
+        return true;
+    }
+
+    /// Pull the entry at `idx` out, sliding the tail up. Here the LENGTH
+    /// shrinks first — the mirror of insert's order, and for the same
+    /// reason: the walk must never index past the live end.
+    pub fn deleteOrder(self: *Module, idx: usize) bool {
+        const n = self.orders.len;
+        if (idx >= n or n <= 1 or self.orders_buf.len == 0) return false;
+        self.orders = self.orders_buf[0 .. n - 1];
+        std.mem.copyForwards(u8, self.orders_buf[idx .. n - 1], self.orders_buf[idx + 1 .. n]);
+        self.orders_buf[n - 1] = 0xFF;
+        return true;
+    }
+
+    /// Replace the whole list (undo's structural record restoring a
+    /// snapshot). Same ordering rules as insert/delete: grow the length
+    /// last, shrink it first.
+    pub fn setOrders(self: *Module, src: []const u8) bool {
+        if (src.len == 0 or src.len > self.orders_buf.len) return false;
+        if (src.len < self.orders.len) self.orders = self.orders_buf[0..src.len];
+        @memcpy(self.orders_buf[0..src.len], src);
+        self.orders = self.orders_buf[0..src.len];
+        return true;
     }
 
     /// Append PCM as a new sample slot (module surgery — only call with
@@ -339,4 +469,50 @@ pub fn fxText(fx: u8, param: u8, out: *[3]u8) []const u8 {
     out[1] = HEX[param >> 4];
     out[2] = HEX[param & 15];
     return out;
+}
+
+// ------------------------------------------------------------------ tests
+
+const t = std.testing;
+
+// THE INVARIANT the live orderlist editor rests on: the buffer is
+// allocated once at capacity, so no structural edit ever moves the
+// pointer the audio thread is walking.
+test "orderlist: insert and delete never move the buffer" {
+    const m = try Module.createEmpty(t.allocator, "t");
+    defer m.deinit();
+    const base = m.orders.ptr;
+    try t.expectEqual(ORDERS_CAP, m.orders_buf.len);
+    try t.expectEqualSlices(u8, &.{ 0, 0xFF }, m.orders);
+
+    try t.expect(m.insertOrder(1, 3));
+    try t.expectEqualSlices(u8, &.{ 0, 3, 0xFF }, m.orders);
+    try t.expect(m.insertOrder(0, 9));
+    try t.expectEqualSlices(u8, &.{ 9, 0, 3, 0xFF }, m.orders);
+    try t.expect(m.deleteOrder(1));
+    try t.expectEqualSlices(u8, &.{ 9, 3, 0xFF }, m.orders);
+    try t.expectEqual(base, m.orders.ptr); // ... the whole point
+
+    // appending at the end is a legal index
+    try t.expect(m.insertOrder(m.orders.len, 7));
+    try t.expectEqualSlices(u8, &.{ 9, 3, 0xFF, 7 }, m.orders);
+    try t.expect(!m.insertOrder(99, 1)); // past the end is not
+
+    // the last position never goes: an empty orderlist is not a song
+    while (m.orders.len > 1) _ = m.deleteOrder(0);
+    try t.expect(!m.deleteOrder(0));
+    try t.expectEqual(@as(usize, 1), m.orders.len);
+}
+
+test "orderlist: the cap holds, and setOrders restores a whole list" {
+    const m = try Module.createEmpty(t.allocator, "t");
+    defer m.deinit();
+    while (m.ordersCanGrow()) try t.expect(m.insertOrder(0, 1));
+    try t.expectEqual(ORDERS_CAP, m.orders.len);
+    try t.expect(!m.insertOrder(0, 1)); // full: refused, not resized
+    try t.expectEqual(ORDERS_CAP, m.orders_buf.len);
+
+    try t.expect(m.setOrders(&.{ 4, 5, 0xFF }));
+    try t.expectEqualSlices(u8, &.{ 4, 5, 0xFF }, m.orders);
+    try t.expect(!m.setOrders(&.{})); // nothing is not a list
 }

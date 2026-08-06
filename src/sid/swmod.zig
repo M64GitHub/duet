@@ -476,6 +476,94 @@ pub const RowIter = struct {
     }
 };
 
+// ------------------------------------------------------- the orderlist
+//
+// A sequence is a BYTE STREAM, not a list of pattern numbers, and `$FF`
+// takes an operand — so the thing a user sees as one line is an ENTRY of
+// one or two bytes. Two consequences the editor lives with:
+//
+//   1. Position on screen (the entry index) is NOT the stored index
+//      (the byte offset). `$FF xx` jumps to a BYTE OFFSET — swplayer's
+//      `advanceSequence` does `y = target` — so every insert or delete
+//      before a jump must relocate its operand. Displaying the operand
+//      as a ROW NUMBER in and out is the same convention the SWI editor
+//      already uses for `$FE` jump targets.
+//   2. Anything that is not a pattern number is a seq-FX riding IN the
+//      list, so an edit that only meant to change a pattern number must
+//      leave transposes, volumes, tempos and separators exactly where
+//      they were. That is what keeps 142/143 modules byte-identical.
+
+pub const SeqEntry = union(enum) {
+    pattern: u8, // $01..$7F ($00 plays as pattern 1)
+    transpose: i8, // $80..$9F, $90 = original
+    volume: u8, // $A0..$AF, 0..15
+    tempo: u8, // $B0..$EF, 0..63 ($B0 = sentinel no-op)
+    separator: u8, // $F0..$FD — SID-Wizard's visual rule, a NOP
+    end, // $FE — the track halts here
+    jump: u8, // $FF xx — byte offset, or $80|subtune
+};
+
+/// One decoded entry plus where it lives: `at` is the BYTE offset the
+/// jump operands speak in, `len` is 1 or 2.
+pub const SeqStep = struct { at: usize, len: usize, entry: SeqEntry };
+
+pub const SeqIter = struct {
+    seq: []const u8,
+    pos: usize = 0,
+
+    pub fn next(self: *SeqIter) ?SeqStep {
+        if (self.pos >= self.seq.len) return null;
+        const at = self.pos;
+        const b = self.seq[at];
+        self.pos += 1;
+        const entry: SeqEntry = switch (b) {
+            0x00...0x7F => .{ .pattern = b },
+            0x80...0x9F => .{ .transpose = @as(i8, @bitCast(b -% 0x90)) },
+            0xA0...0xAF => .{ .volume = b & 0x0F },
+            0xB0...0xEF => .{ .tempo = b - 0xB0 },
+            0xF0...0xFD => .{ .separator = b },
+            0xFE => .end,
+            0xFF => blk: {
+                const target = if (self.pos < self.seq.len) self.seq[self.pos] else 0;
+                self.pos += 1;
+                break :blk .{ .jump = target };
+            },
+        };
+        return .{ .at = at, .len = self.pos - at, .entry = entry };
+    }
+};
+
+/// How many entries a sequence holds (what the screen calls its length).
+pub fn seqLen(seq: []const u8) usize {
+    var it = SeqIter{ .seq = seq };
+    var n: usize = 0;
+    while (it.next()) |_| n += 1;
+    return n;
+}
+
+/// The entry a byte offset lands on — the conversion a jump's operand
+/// needs before it can be shown as a row number. An offset that falls
+/// INSIDE a two-byte entry (a corrupt or hand-made jump) answers with
+/// the entry that contains it rather than inventing a position.
+pub fn seqEntryAt(seq: []const u8, byte_off: usize) usize {
+    var it = SeqIter{ .seq = seq };
+    var n: usize = 0;
+    while (it.next()) |s| : (n += 1) {
+        if (byte_off < s.at + s.len) return n;
+    }
+    return n;
+}
+
+/// ... and back: the byte offset an entry index starts at.
+pub fn seqByteAt(seq: []const u8, idx: usize) usize {
+    var it = SeqIter{ .seq = seq };
+    var n: usize = 0;
+    while (it.next()) |s| : (n += 1) {
+        if (n == idx) return s.at;
+    }
+    return seq.len;
+}
+
 /// SW note text: note 1 = C-1 ... note $60 = B-8; FX values get symbols.
 pub fn noteText(note: u8, buf: *[3]u8) []const u8 {
     if (note == 0) return "";

@@ -21,7 +21,7 @@ const NAMES = [N_PAGES][]const u8{
 pub fn pageIndexFor(p: hud.Page) u8 {
     return switch (p) {
         .project => 1,
-        .song => 2,
+        .song, .song_swm => 2,
         .pattern => 3,
         .instruments => 4,
         .volfx => 5,
@@ -73,7 +73,7 @@ pub fn draw(c: *TextCanvas, st: *const hud.State, km: *const kb.Keymap) void {
     switch (page) {
         0 => drawGlobal(c, st, km, lx, rx, lw, rw, top),
         1 => drawProject(c, km, lx, lw, top),
-        2 => drawSong(c, lx, top),
+        2 => drawSong(c, lx, rx, top),
         3 => drawPattern(c, km, lx, lw, rx, top),
         4 => drawInstruments(c, km, lx, lw, rx, top),
         5 => drawVolfx(c, lx, top),
@@ -237,15 +237,58 @@ fn drawPattern(c: *TextCanvas, km: *const kb.Keymap, lx: usize, lw: usize, rx: u
     c.putStr(rx, y + 1, "empty note: last note lands", theme.text_dim, theme.bg);
 }
 
-fn drawSong(c: *TextCanvas, lx: usize, top: usize) void {
+fn drawSong(c: *TextCanvas, lx: usize, rx: usize, top: usize) void {
     var y = top;
     sec(c, lx, y, "ORDER LIST");
     y += 1;
-    fixed(c, lx, y, "ARROWS", "move in the list (PGUP/PGDN/HOME/END too)");
+    fixed(c, lx, y, "UP/DN", "walk the list");
     y += 1;
-    fixed(c, lx, y, "ENTER", "show that order's pattern");
+    fixed(c, lx, y, "LT/RT", "cross to the CHANNELS");
+    y += 1;
+    fixed(c, lx, y, "0-9", "type the pattern number");
+    y += 1;
+    fixed(c, lx, y, "+  -", "the +++ / --- marks");
+    y += 1;
+    fixed(c, lx, y, "SH+ARR", "count it up/down (1 / 10)");
+    y += 1;
+    fixed(c, lx, y, "n", "repeat this position");
+    y += 1;
+    fixed(c, lx, y, "N", "a NEW section (makes one)");
+    y += 1;
+    fixed(c, lx, y, "DEL", "drop this position");
+    y += 1;
+    fixed(c, lx, y, "ENTER", "edit that order's pattern");
+    y += 1;
+    fixed(c, lx, y, "F7", "play the song FROM HERE");
     y += 2;
-    c.putStr(lx, y, "order editing lands with the editor", theme.text_dim, theme.bg);
+    c.putStr(lx, y, "the strip is what PLAYS in each", theme.text_dim, theme.bg);
+    y += 1;
+    c.putStr(lx, y, "pattern: PCM ice, SID amber.", theme.text_dim, theme.bg);
+    y += 1;
+    c.putStr(lx, y, "a dim PAT number is a repeat.", theme.text_dim, theme.bg);
+
+    y = top;
+    sec(c, rx, y, "CHANNELS");
+    y += 1;
+    fixed(c, rx, y, "0-9", "VOL or PAN, 0-64");
+    y += 1;
+    fixed(c, rx, y, "L M R", "hard left/centre/right");
+    y += 1;
+    fixed(c, rx, y, "S", "surround");
+    y += 1;
+    fixed(c, rx, y, "ENTER", "on MUTE: silence it");
+    y += 2;
+    c.putStr(rx, y, "the table shows the columns", theme.text_dim, theme.bg);
+    y += 1;
+    c.putStr(rx, y, "the grid draws - as long as", theme.text_dim, theme.bg);
+    y += 1;
+    c.putStr(rx, y, "the song is wide, no more.", theme.text_dim, theme.bg);
+    y += 2;
+    c.putStr(rx, y, "SID pan is the RIG's: it is", theme.text_dim, theme.bg);
+    y += 1;
+    c.putStr(rx, y, "on the PROJECT page.", theme.text_dim, theme.bg);
+    y += 2;
+    c.putStr(rx, y, "TAB: the SWM order lists.", theme.text_dim, theme.bg);
 }
 
 fn drawInstruments(

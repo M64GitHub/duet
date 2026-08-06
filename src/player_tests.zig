@@ -12,6 +12,9 @@ test {
     _ = @import("undo.zig"); // THE UNDO STORE — scopes, gestures, no branches
 }
 test {
+    _ = @import("it/format.zig"); // the orderlist's fixed-capacity buffer
+}
+test {
     _ = @import("ui/keymap.zig");
 }
 test {
@@ -27,6 +30,7 @@ test {
     _ = @import("ui/screens.zig"); // THE SCREEN LIST — rungs + the pair
     _ = @import("ui/widgets.zig"); // the form kit reducer
     _ = @import("ui/patedit.zig"); // the pattern editor reducer
+    _ = @import("ui/ordedit.zig"); // the song screen: orders + channels
     _ = @import("ui/swiedit.zig"); // the SWI instrument editor reducer
     _ = @import("ui/smpedit.zig"); // ... and the IT sample editor reducer
 }

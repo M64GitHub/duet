@@ -1,10 +1,14 @@
-//! Volume & FX screen (the LSDJ map's 'V') — v0 placeholder showing
-//! the module's channel volume/pan setup and the global levels. m64
-//! specs the real screen with the editor (mixer? filter? live FX?).
+//! Volume & FX screen (the LSDJ map's 'V') — v0 placeholder, now down
+//! to the GLOBAL levels: per-channel volume/pan/mute moved to the SONG
+//! screen in session 24, where they are editable and live against the
+//! transport. What is left here is the module-wide trio and a pointer,
+//! so the screen is genuinely EMPTY for the real spec (mixer? filter?
+//! live FX?) rather than holding a read-only copy of another page.
 
 const std = @import("std");
 const theme = @import("theme.zig");
 const hud = @import("hud.zig");
+const itf = @import("../it/format.zig");
 const TextCanvas = @import("canvas.zig").TextCanvas;
 
 pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
@@ -24,28 +28,20 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     }) catch "";
     c.putStr(3, 3, g, theme.text, theme.bg);
 
-    c.putStr(3, 5, "CH   VOL  PAN        CH   VOL  PAN", theme.chan_hdr, theme.bg);
-    const used = m.usedChannels();
-    const rows_avail = if (h > 9) h - 9 else 1;
+    // a count, not a table: the table itself is the SONG screen's, and
+    // two screens showing the same numbers is one screen too many
+    var muted: usize = 0;
     var i: usize = 0;
-    while (i < used and i < rows_avail * 2) : (i += 1) {
-        const col = i / rows_avail;
-        const y = 6 + (i % rows_avail);
-        const x = 3 + col * 21;
-        const raw_pan = m.chan_pan[i];
-        const muted = raw_pan & 128 != 0;
-        const pan7 = raw_pan & 127;
-        var pb: [8]u8 = undefined;
-        const pan_s = if (pan7 == 100)
-            "srnd"
-        else
-            std.fmt.bufPrint(&pb, "{d:>3}", .{pan7}) catch "?";
-        const line = std.fmt.bufPrint(&buf, "{d:0>2}   {d:>3}  {s}{s}", .{
-            i + 1, m.chan_vol[i], pan_s, if (muted) "  MUTE" else "",
-        }) catch "";
-        const sid = st.isSidChan(i);
-        c.putStr(x, y, line, if (muted) theme.text_dim else if (sid) theme.sid_hdr else theme.text, theme.bg);
+    while (i < itf.MAX_CHANNELS) : (i += 1) {
+        if (m.chan_pan[i] & 128 != 0) muted += 1;
     }
+    const s = std.fmt.bufPrint(&buf, "per-channel VOL / PAN / MUTE live on the SONG screen " ++
+        "({d} column{s}, {d} muted)", .{
+        st.rig.it_channels,
+        @as([]const u8, if (st.rig.it_channels == 1) "" else "s"),
+        muted,
+    }) catch "";
+    c.putStr(3, 5, s, theme.text_dim, theme.bg);
 
     c.putStr(3, h - 4, "v0 placeholder - the real VOLUME/FX screen is yours to spec", theme.text_dim, theme.bg);
     footer(c, st);

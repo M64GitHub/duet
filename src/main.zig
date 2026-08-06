@@ -98,6 +98,8 @@ const project = @import("project.zig");
 const undo = @import("undo.zig");
 const projview = @import("ui/projview.zig");
 const songview = @import("ui/songview.zig");
+const swmsongview = @import("ui/swmsongview.zig");
+const ordedit = @import("ui/ordedit.zig");
 const volfxview = @import("ui/volfxview.zig");
 const helpview = @import("ui/helpview.zig");
 const vizview = @import("ui/vizview.zig");
@@ -474,7 +476,7 @@ pub fn main() !void {
             grid = .swm; // alias for --view swm
             view_set = true;
         } else if (std.mem.eql(u8, a, "--page")) {
-            if (i + 1 >= args.len) return usageError("--page <pattern|ins|swi|smp|proj|song|volfx|viz|help>");
+            if (i + 1 >= args.len) return usageError("--page <pattern|ins|swi|smp|proj|song|swmsong|volfx|viz|help>");
             const pg = args[i + 1];
             start_page = if (std.mem.eql(u8, pg, "ins"))
                 .instruments
@@ -482,6 +484,8 @@ pub fn main() !void {
                 .project
             else if (std.mem.eql(u8, pg, "song"))
                 .song
+            else if (std.mem.eql(u8, pg, "swmsong"))
+                .song_swm
             else if (std.mem.eql(u8, pg, "volfx"))
                 .volfx
             else if (std.mem.eql(u8, pg, "viz"))
@@ -1562,7 +1566,7 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\
         \\interactive:
         \\  --play               start playback on launch (a tracker loads stopped)
-        \\  --page <p>           start screen: pattern|ins|swi|smp|proj|song|volfx|viz|help|logo
+        \\  --page <p>           start screen: pattern|ins|swi|smp|proj|song|swmsong|volfx|viz|help|logo
         \\  --view <g>           co-play pattern grid: it|unity|poly|swm ('v' cycles)
         \\  --chan-view <c>      channel width: full|ins|note (^W cycles) - the
         \\                       narrow faces drop the vol/fx pieces and fit more song
@@ -1828,6 +1832,7 @@ fn runDumpScreen(
         .viz = viz,
         .bar_style = bars,
     };
+    st.syncFaces();
     st.setPage(page);
     if (help_open) st.help_page = helpview.pageIndexFor(page);
     st.len_popup = len_popup;
@@ -1901,6 +1906,7 @@ fn drawPage(canvas: *canvas_mod.TextCanvas, st: *hud.State, km: *const keymap.Ke
         .instruments => insview.drawText(canvas, st),
         .project => projview.drawText(canvas, st),
         .song => songview.drawText(canvas, st),
+        .song_swm => swmsongview.drawText(canvas, st),
         .volfx => volfxview.drawText(canvas, st),
         .visualizer => vizview.drawText(canvas, st),
     }
@@ -2303,29 +2309,361 @@ fn patternNav(st: *hud.State, k: anytype) bool {
     return true;
 }
 
-/// Song-screen order-list cursor; Enter jumps to that order's pattern
-/// on the pattern screen.
-fn songNav(st: *hud.State, k: anytype, module: ?*const itf.Module) bool {
-    const m = module orelse return false;
-    const total = m.orders.len;
-    if (total == 0) return false;
-    switch (k.type) {
-        .Up => st.sel_order = if (st.sel_order > 0) st.sel_order - 1 else 0,
-        .Down => {
-            if (st.sel_order + 1 < total) st.sel_order += 1;
+/// What the song screen currently offers the cursor. The channel panel
+/// exists only when the terminal is wide enough to DRAW it — the same
+/// rule the cockpit's hidden widgets follow, one panel up.
+fn songCtx(st: *const hud.State, m: *const itf.Module, cols: usize) ordedit.Ctx {
+    const strip = songview.stripWidth(st, cols);
+    return .{
+        .n_orders = m.orders.len,
+        .n_pcm = st.rig.it_channels,
+        .has_channels = songview.channelX(cols, strip) != null,
+        .can_grow = m.ordersCanGrow(),
+        .next_unused = firstUnusedPattern(m),
+        .max_pattern = @intCast(@min(m.patterns.len -| 1, ordedit.MAX_PATTERN)),
+        .can_add_pattern = m.patterns.len < m.patterns_buf.len,
+    };
+}
+
+/// The lowest pattern the order list does not place anywhere — what
+/// SHIFT+N inserts, and the number the summary line counts. null means
+/// every pattern is already in the song.
+fn firstUnusedPattern(m: *const itf.Module) ?u8 {
+    var used: [256]bool = @splat(false);
+    for (m.orders) |o| {
+        if (o <= ordedit.MAX_PATTERN and o < m.patterns.len) used[o] = true;
+    }
+    for (0..@min(m.patterns.len, 254)) |p| {
+        if (!used[p]) return @intCast(p);
+    }
+    return null;
+}
+
+/// SONG SCREEN keys. The reducer (ordedit.zig) owns the walk and hands
+/// back effects as values; this applies them, records them, and tells
+/// the transport when a write changed something it is already playing.
+fn songNav(
+    sess: *Session,
+    st: *hud.State,
+    player_inst: ?*pl.Player,
+    sw_player: ?*swplayer.SwPlayer,
+    k: anytype,
+    cols: usize,
+) bool {
+    const m = sess.module orelse return false;
+    if (m.orders.len == 0) return false;
+    const ctx = songCtx(st, m, cols);
+    ordedit.clamp(&st.song, ctx);
+
+    const ek: ordedit.Key = switch (k.type) {
+        .Up => .up,
+        .Down => .down,
+        .Left => .left,
+        .Right => .right,
+        .PageUp => .page_up,
+        .PageDown => .page_down,
+        .Home => .home,
+        .End => .end,
+        .Enter => .enter,
+        // movy reports no INSERT key, so the pair is IT's own letters:
+        // 'n' another one of these, 'N' the next pattern nothing places
+        .Delete, .Backspace => .delete,
+        // Shift+arrows NUDGE, the form kit's own convention: +-1
+        // sideways, +-10 vertically, on whatever number is under the
+        // cursor. (IT keeps '+'/'-' for the two MARKS, so the counting
+        // had to go somewhere else — and this is where it already is.)
+        .ShiftLeft => .{ .adjust = -1 },
+        .ShiftRight => .{ .adjust = 1 },
+        .ShiftUp => .{ .adjust = 10 },
+        .ShiftDown => .{ .adjust = -10 },
+        .Char => blk: {
+            if (k.sequence.len != 1) return false;
+            const ch = k.sequence[0];
+            // legacy terminals send the capital, kitty the base key plus
+            // a shift flag — take both
+            if (st.song.panel == .orders and (ch == 'n' or ch == 'N'))
+                break :blk if (ch == 'N' or k.shift) .insert_new else .insert;
+            break :blk .{ .char = ch };
         },
-        .PageUp => st.sel_order = if (st.sel_order >= 16) st.sel_order - 16 else 0,
-        .PageDown => st.sel_order = @min(st.sel_order + 16, total - 1),
-        .Home => st.sel_order = 0,
-        .End => st.sel_order = total - 1,
-        .Enter => {
-            const o = m.orders[st.sel_order];
+        else => return false,
+    };
+
+    const act = ordedit.key(&st.song, ctx, ek, m.orders, &m.chan_vol, &m.chan_pan);
+    switch (act) {
+        .pass => return false,
+        .moved => {},
+        .set_order => |o| applyOrderWrite(sess, st, player_inst, o.idx, o.val),
+        .insert_order => |o| applyOrderStructural(sess, st, player_inst, .{
+            .insert = .{ .idx = o.idx, .val = o.val },
+        }),
+        .delete_order => |idx| applyOrderStructural(sess, st, player_inst, .{ .delete = idx }),
+        .set_chan => |w| applyChanWrite(sess, st, player_inst, w.col, w.field, w.val),
+        .new_pattern => |idx| applyNewPattern(sess, st, idx),
+        .show_pattern => |idx| {
+            const o = m.orders[@min(idx, m.orders.len - 1)];
             if (o < m.patterns.len) {
                 st.pattern_idx = o;
                 st.follow = false;
                 st.cursor_row = 0;
                 syncPattern(st);
                 st.setPage(.pattern); // land in the editor, top of pattern
+            } else {
+                st.setStatus(if (o == ordedit.END)
+                    "--- is the end of the song, not a pattern"
+                else if (o == ordedit.SKIP)
+                    "+++ plays nothing - type a pattern number here"
+                else
+                    "that pattern does not exist - the song ENDS here");
+            }
+        },
+    }
+    _ = sw_player;
+    return true;
+}
+
+/// Write one order position. A single byte the audio thread re-reads
+/// once per pattern, so this needs no device stop at all — see
+/// format.zig ORDERS_CAP for the whole argument.
+fn applyOrderWrite(
+    sess: *Session,
+    st: *hud.State,
+    player_inst: ?*pl.Player,
+    idx: usize,
+    val: u8,
+) void {
+    const m = sess.module orelse return;
+    if (idx >= m.orders.len) return;
+    const before = m.orders[idx];
+    if (before == val) return;
+    m.orders[idx] = val;
+    sess.undo.push(
+        .orders,
+        .{ .order = @intCast(idx) },
+        .{ .byte = before },
+        .{ .byte = val },
+        undoRun(st),
+    );
+    _ = player_inst;
+    sess.dirty = true;
+    st.dirty = true;
+}
+
+const OrderOp = union(enum) {
+    insert: struct { idx: usize, val: u8 },
+    delete: usize,
+    /// undo's side: put the whole list back exactly as it was
+    restore: []const u8,
+};
+
+/// INSERT / DELETE — the structural half. The record is the WHOLE list
+/// (256 bytes at most): an insert moves every byte after the cursor, so
+/// there is no patch smaller than the list, and a blob keeps insert and
+/// delete from each needing an inverse of their own.
+fn applyOrderStructural(
+    sess: *Session,
+    st: *hud.State,
+    player_inst: ?*pl.Player,
+    op: OrderOp,
+) void {
+    const m = sess.module orelse return;
+    var before_buf: [itf.ORDERS_CAP + 8]u8 = undefined;
+    const n = @min(m.orders.len, before_buf.len);
+    @memcpy(before_buf[0..n], m.orders[0..n]);
+    const before = before_buf[0..n];
+
+    const ok = switch (op) {
+        .insert => |o| m.insertOrder(o.idx, o.val),
+        .delete => |idx| m.deleteOrder(idx),
+        .restore => |src| m.setOrders(src),
+    };
+    if (!ok) {
+        st.setStatus(switch (op) {
+            .insert => "the order list is full (256 positions)",
+            .delete => "the last position stays - an empty order list is not a song",
+            .restore => "could not restore the order list",
+        });
+        return;
+    }
+    if (op != .restore) {
+        sess.undo.push(
+            .orders,
+            .orders_all,
+            .{ .blob = before },
+            .{ .blob = m.orders },
+            undoRun(st),
+        );
+        sess.dirty = true;
+        st.dirty = true;
+    }
+    // the cursor follows the gesture: DELETE leaves you on what moved
+    // up into the slot, INSERT on the copy it just made
+    if (op == .delete and st.song.order >= m.orders.len)
+        st.song.order = m.orders.len - 1;
+    _ = player_inst;
+}
+
+/// SHIFT+N with every pattern already placed: GROW THE SONG. Until this
+/// landed a fresh duet had exactly one pattern and no way to get a
+/// second — IT puts "insert next pattern" on the order list, and so do
+/// we, because the place you notice you need another section is the
+/// place you are looking at the sections.
+///
+/// Safe against a running transport for the same reason an order insert
+/// is: the table is preallocated, the slot is filled completely before
+/// the length grows (format.zig PATTERNS_CAP). The two writes go back
+/// as ONE undo step — a group, because half of "a new section" is not
+/// a state anyone asked for.
+fn applyNewPattern(sess: *Session, st: *hud.State, idx: usize) void {
+    const m = sess.module orelse return;
+    var before_buf: [itf.ORDERS_CAP + 8]u8 = undefined;
+    const n = @min(m.orders.len, before_buf.len);
+    @memcpy(before_buf[0..n], m.orders[0..n]);
+    const before_orders = before_buf[0..n];
+    const before_count = m.patterns.len;
+
+    const rows: u16 = @intCast(@min(st.n_rows, 256));
+    const new_idx = m.appendPattern(if (rows == 0) 64 else rows) catch {
+        st.setStatus("no room for another pattern (256)");
+        return;
+    };
+    if (new_idx > ordedit.MAX_PATTERN or !m.insertOrder(idx, @intCast(new_idx))) {
+        _ = m.setPatternCount(before_count); // put the table back
+        st.setStatus("the order list is full (256 positions)");
+        return;
+    }
+
+    sess.undo.beginGroup();
+    sess.undo.push(
+        .orders,
+        .{ .pattern_count = @intCast(new_idx) },
+        .{ .word = @intCast(before_count) },
+        .{ .word = @intCast(m.patterns.len) },
+        undoRun(st),
+    );
+    sess.undo.push(
+        .orders,
+        .orders_all,
+        .{ .blob = before_orders },
+        .{ .blob = m.orders },
+        undoRun(st),
+    );
+    sess.undo.endGroup();
+
+    st.n_patterns = @max(m.patterns.len, 1);
+    sess.dirty = true;
+    st.dirty = true;
+    var buf: [64]u8 = undefined;
+    st.setStatus(std.fmt.bufPrint(&buf, "pattern {d:0>2} created, {d} rows", .{
+        new_idx, m.patterns[new_idx].rows,
+    }) catch "pattern created");
+}
+
+/// Channel volume / pan / mute. These are read out of the module ONCE
+/// by the player, so the write is only half the job: bumping
+/// `chan_setup_gen` is what makes the slider you just dragged move the
+/// sound you are hearing.
+fn applyChanWrite(
+    sess: *Session,
+    st: *hud.State,
+    player_inst: ?*pl.Player,
+    col: usize,
+    field: ordedit.ChanField,
+    val: u8,
+) void {
+    const m = sess.module orelse return;
+    const chan = st.rig.colChan(col) orelse return;
+    if (chan >= itf.MAX_CHANNELS) return;
+    const before: u8 = switch (field) {
+        .vol => m.chan_vol[chan],
+        .pan, .mute => m.chan_pan[chan],
+    };
+    const after: u8 = switch (field) {
+        .vol => val,
+        // the mute bit and the position share one byte: each write
+        // keeps the other half of it
+        .pan => (before & ordedit.PAN_MUTE_BIT) | (val & 0x7F),
+        .mute => if (val != 0)
+            before | ordedit.PAN_MUTE_BIT
+        else
+            before & ~ordedit.PAN_MUTE_BIT,
+    };
+    if (before == after) return;
+    switch (field) {
+        .vol => m.chan_vol[chan] = after,
+        .pan, .mute => m.chan_pan[chan] = after,
+    }
+    sess.undo.push(
+        .channels,
+        .{ .chan_field = .{ .chan = @intCast(chan), .field = @intFromEnum(field) } },
+        .{ .byte = before },
+        .{ .byte = after },
+        undoRun(st),
+    );
+    if (player_inst) |p| _ = p.chan_setup_gen.fetchAdd(1, .release);
+    sess.dirty = true;
+    st.dirty = true;
+}
+
+/// SWM song-screen cursor. The matrix is (track x position); the
+/// SUBTUNE picker is one UP from its top row rather than a key of its
+/// own, so LEFT/RIGHT mean "pick a subtune" up there and "walk tracks"
+/// down here — the same one-cursor-walks-everything move that keeps
+/// SPLIT from needing a crossing key. ENTER shows the cell's pattern.
+fn swmSongNav(st: *hud.State, k: anytype) bool {
+    const sm = st.swm orelse return false;
+    const subs = sm.subtuneCount();
+    if (st.sub_view >= subs) st.sub_view = subs -| 1;
+    const rows = swmsongview.rowCount(sm, st.sub_view);
+    if (st.seq_on_subtune) switch (k.type) {
+        .Left => {
+            if (st.sub_view > 0) st.sub_view -= 1;
+            return true;
+        },
+        .Right => {
+            if (st.sub_view + 1 < subs) st.sub_view += 1;
+            return true;
+        },
+        .Down => {
+            st.seq_on_subtune = false;
+            return true;
+        },
+        .Up => return true, // the top is the top
+        else => {},
+    };
+    switch (k.type) {
+        .Up => {
+            if (st.seq_pos == 0) {
+                st.seq_on_subtune = true;
+            } else st.seq_pos -= 1;
+        },
+        .Down => {
+            if (st.seq_pos + 1 < rows) st.seq_pos += 1;
+        },
+        .Left => st.seq_track -|= 1,
+        .Right => {
+            if (st.seq_track + 1 < sm.tracks()) st.seq_track += 1;
+        },
+        .PageUp => st.seq_pos -|= 16,
+        .PageDown => st.seq_pos = @min(st.seq_pos + 16, rows - 1),
+        .Home => st.seq_pos = 0,
+        .End => st.seq_pos = rows - 1,
+        .Enter => {
+            // only a PATTERN entry names a pattern; a seq-FX row says so
+            const seq = swmsongview.seqOf(sm, st.sub_view, st.seq_track) orelse return true;
+            const step = swmsongview.stepAt(seq, st.seq_pos) orelse return true;
+            switch (step.entry) {
+                .pattern => |p| {
+                    const idx: usize = if (p == 0) 0 else p - 1;
+                    if (idx < sm.patterns.len and st.seq_track < swmod.MAX_TRACKS) {
+                        st.swm_ptns[st.seq_track] = idx;
+                        st.follow = false;
+                        st.cursor_row = 0;
+                        st.pattern_idx = idx;
+                        syncPattern(st);
+                        st.setPage(.pattern);
+                    }
+                },
+                else => st.setStatus("that entry is a seq-FX, not a pattern"),
             }
         },
         else => return false,
@@ -3506,6 +3844,16 @@ fn undoScope(st: *const hud.State) ?undo.Scope {
             else
                 .{ .swi = .{ .bank = .swm, .idx = @intCast(i - n_pool) } };
         },
+        // the song screen carries TWO targets, and which one the cursor
+        // is on is exactly which panel it is in — so ^Z on the order
+        // list never takes back a pan, and the other way round
+        .song => {
+            if (st.module == null) return null;
+            return switch (st.song.panel) {
+                .orders => .orders,
+                .channels => .channels,
+            };
+        },
         else => return null,
     }
 }
@@ -3526,6 +3874,13 @@ fn undoRun(st: *const hud.State) u64 {
     h = h *% 31 +% st.swi_ed.cur.idx;
     h = h *% 31 +% st.swi_ed.cur.col;
     h = h *% 31 +% st.smp_ed.cur.idx;
+    // the SONG screen's two panels: an order row, a channel row, and
+    // which field of it — so a typed pattern number folds into one step
+    // and stepping to the next position starts a new one
+    h = h *% 31 +% @intFromEnum(st.song.panel);
+    h = h *% 31 +% st.song.order;
+    h = h *% 31 +% st.song.col;
+    h = h *% 31 +% @intFromEnum(st.song.field);
     return h;
 }
 
@@ -3707,7 +4062,78 @@ fn applyUndoRecord(sess: *Session, st: *hud.State, scope: undo.Scope, rec: undo.
             }
             sess.dirty = true;
         },
-        // the rest record nothing yet (steps 6-7) — an empty stack can
+        // THE ORDER LIST. A value edit is one byte; a structural op is
+        // the whole list, because an insert moves every byte after the
+        // cursor and there is no patch smaller than that. Both write
+        // through the module's own helpers, so the buffer never moves
+        // and the transport can be mid-song throughout.
+        .orders => {
+            const m = sess.module orelse return;
+            switch (rec.addr) {
+                .order => |idx| {
+                    if (idx >= m.orders.len) return;
+                    m.orders[idx] = switch (v) {
+                        .byte => |b| b,
+                        else => return,
+                    };
+                    st.song.order = idx;
+                },
+                .orders_all => {
+                    const bytes = switch (v) {
+                        .blob => |b| b,
+                        else => return,
+                    };
+                    if (!m.setOrders(bytes)) return;
+                    st.song.order = @min(st.song.order, m.orders.len - 1);
+                },
+                // the pattern TABLE's length — the other half of "a new
+                // section". Grouped with the order record, so one ^Z
+                // takes both and the module never sits half-grown.
+                .pattern_count => {
+                    const n = switch (v) {
+                        .word => |x| x,
+                        else => return,
+                    };
+                    if (!m.setPatternCount(n)) return;
+                    st.n_patterns = @max(m.patterns.len, 1);
+                    if (st.pattern_idx >= m.patterns.len) {
+                        st.pattern_idx = m.patterns.len - 1;
+                        syncPattern(st);
+                    }
+                },
+                else => return,
+            }
+            st.song.panel = .orders;
+            sess.dirty = true;
+        },
+        // THE CHANNEL TABLE. Same two-part write as the editor's, and
+        // the same generation bump — an undo you cannot HEAR is as bad
+        // as one you cannot see.
+        .channels => {
+            const m = sess.module orelse return;
+            const a = switch (rec.addr) {
+                .chan_field => |c| c,
+                else => return,
+            };
+            const b = switch (v) {
+                .byte => |x| x,
+                else => return,
+            };
+            if (a.chan >= itf.MAX_CHANNELS) return;
+            const f: ordedit.ChanField = @enumFromInt(@min(a.field, 2));
+            switch (f) {
+                .vol => m.chan_vol[a.chan] = b,
+                .pan, .mute => m.chan_pan[a.chan] = b,
+            }
+            if (sess.player_inst) |p| _ = p.chan_setup_gen.fetchAdd(1, .release);
+            if (st.rig.colOf(a.chan)) |col| {
+                st.song.panel = .channels;
+                st.song.col = col;
+                st.song.field = f;
+            }
+            sess.dirty = true;
+        },
+        // the rest record nothing yet (step 7) — an empty stack can
         // never hand us one of their records
         else => {},
     }
@@ -4219,7 +4645,12 @@ fn syncStateContent(
     st.last_sid_sel = null;
     st.last_swm_sel = null;
     st.chan_scroll = 0;
-    st.sel_order = 0;
+    st.song = .{};
+    st.sub_view = 0;
+    st.seq_pos = 0;
+    st.seq_track = 0;
+    st.seq_scroll = 0;
+    st.seq_on_subtune = false;
     st.swm_ptns = @splat(0);
     st.swm_rows = @splat(0);
     if (st.swmView()) |sm| initSwmView(st, sm) else if (sess.sw_module) |sm| initSwmPtns(st, sm);
@@ -6020,6 +6451,7 @@ fn runTerminal(
     }
 
     // start on the requested screen (jam mode follows the transition)
+    st.syncFaces();
     if (start_page != st.page()) {
         const old = st.page();
         st.setPage(start_page);
@@ -6365,7 +6797,7 @@ fn runTerminal(
                     // a cursor).
                     const cursor_repeat = switch (k.type) {
                         .Up, .Down, .Left, .Right => switch (st.page()) {
-                            .pattern, .song, .instruments => true,
+                            .pattern, .song, .song_swm, .instruments => true,
                             else => false,
                         },
                         // the CHANNEL HOP is a cursor move too, so it
@@ -6381,8 +6813,11 @@ fn runTerminal(
                     // the pattern page TRANSPOSE, which is not a thing
                     // to hold down.
                     const nudge_repeat = switch (k.type) {
-                        .ShiftUp, .ShiftDown, .ShiftLeft, .ShiftRight => st.page() == .instruments and
-                            st.ins_focus == .editor,
+                        .ShiftUp, .ShiftDown, .ShiftLeft, .ShiftRight => (st.page() == .instruments and
+                            st.ins_focus == .editor) or
+                            // ... and on the song screen, where dragging
+                            // a pan across the field is the same gesture
+                            (st.page() == .song and st.song.panel == .channels),
                         else => false,
                     };
                     if (k.event != .Press and !(cursor_repeat or nudge_repeat)) continue;
@@ -6390,7 +6825,8 @@ fn runTerminal(
                     const consumed = switch (st.page()) {
                         .pattern => patternShiftEdit(&st, sess, rig, player_inst, &jam_hold, k) or
                             patternNav(&st, k),
-                        .song => songNav(&st, k, sess.module),
+                        .song => songNav(sess, &st, player_inst, sw_player, k, cols),
+                        .song_swm => swmSongNav(&st, k),
                         .instruments => (st.ins_focus == .editor and
                             (swiEditNav(sess, &st, k) or smpEditNav(sess, &st, k))) or
                             (st.ins_focus == .rack and
@@ -6419,9 +6855,25 @@ fn runTerminal(
                                 play_t_anchor = audio.state.frames.load(.monotonic);
                                 transportStart(player_inst, sw_player);
                             },
+                            // IT's F7 = play from mark. On the SONG
+                            // screen the mark is the selected order —
+                            // the arranging gesture, since what you
+                            // want to hear is the transition INTO the
+                            // section you are looking at. Everywhere
+                            // else it keeps meaning "carry on".
                             .play_resume => {
                                 st.follow = true;
-                                transportResume(player_inst, sw_player);
+                                if (st.page() == .song and player_inst != null) {
+                                    play_t_carry = 0;
+                                    play_t_anchor = audio.state.frames.load(.monotonic);
+                                    const p = player_inst.?;
+                                    p.order_request.store(@intCast(st.song.order + 1), .release);
+                                    p.playing.store(true, .release);
+                                    if (sw_player) |sp| { // co-play stays deterministic
+                                        sp.reset_request.store(true, .release);
+                                        sp.playing.store(true, .release);
+                                    }
+                                } else transportResume(player_inst, sw_player);
                             },
                             .play_pattern => {
                                 st.follow = true;
@@ -6697,6 +7149,7 @@ fn runTerminal(
                 const tp = p.trackPub(t);
                 st.swm_ptns[t] = if (tp.ptn > 0) @as(usize, tp.ptn) - 1 else 0;
                 st.swm_rows[t] = tp.row;
+                st.swm_seqs[t] = tp.seq; // BYTE offset — the SWM song face converts
             }
             st.swm_subtune = p.subtune_pub.load(.acquire);
             if (swm_on_screen) {
@@ -6839,6 +7292,24 @@ fn runTerminal(
             st.cursor_chan = st.colChan(st.used_chans -| 1) orelse 0;
         }
         hud.clampChanScroll(&st, cols);
+
+        // WHICH FACES THE ARRANGE RUNG HAS. The IT one exists while
+        // there is an IT song, the SWM one while there is a .swm — so
+        // TAB only ever flips between two screens that both have
+        // something behind them, and an SWM-only session lands on the
+        // SID face without anyone routing around the IT one.
+        st.syncFaces();
+        if (st.page() == .song_swm) {
+            if (sess.sw_module) |sm| {
+                const n_vis = swmsongview.visibleTracks(sm, cols);
+                st.seq_track = @min(st.seq_track, sm.tracks() -| 1);
+                if (st.seq_track < st.seq_scroll) st.seq_scroll = st.seq_track;
+                if (st.seq_track >= st.seq_scroll + n_vis)
+                    st.seq_scroll = st.seq_track + 1 - n_vis;
+                st.seq_scroll = @min(st.seq_scroll, sm.tracks() -| n_vis);
+                st.seq_pos = @min(st.seq_pos, swmsongview.rowCount(sm, st.sub_view) - 1);
+            }
+        }
 
         // editor: the field index must fit the channel's kind (grid-
         // aware — SW columns walk the 4-field list too), and the

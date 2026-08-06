@@ -113,7 +113,9 @@ pub fn load(gpa: std.mem.Allocator, data: []const u8) Error!*itf.Module {
     if (ordnum > 257 or insnum > 256 or smpnum > 256 or patnum > 256)
         return error.Corrupt;
 
-    mod.orders = try a.dupe(u8, try r.bytes(ordnum));
+    // full-capacity buffer, so the editor can insert/delete without ever
+    // moving the pointer the audio thread walks (format.zig ORDERS_CAP)
+    try mod.initOrders(try r.bytes(ordnum));
 
     const ins_para = try a.alloc(u32, insnum);
     const smp_para = try a.alloc(u32, smpnum);
@@ -156,7 +158,10 @@ pub fn load(gpa: std.mem.Allocator, data: []const u8) Error!*itf.Module {
     }
 
     // ----------------------------------------------------------- patterns
-    mod.patterns = try a.alloc(itf.Pattern, patnum);
+    // full-capacity table, so the song screen can append one without
+    // moving what the audio thread indexes (format.zig PATTERNS_CAP)
+    try mod.initPatterns(&.{});
+    mod.patterns = mod.patterns_buf[0..patnum];
     for (mod.patterns, pat_para) |*pat, para| {
         if (para == 0) {
             // parapointer 0 = empty 64-row pattern

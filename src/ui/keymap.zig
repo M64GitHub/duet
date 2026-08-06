@@ -232,7 +232,10 @@ fn parseKey(tok: []const u8) Error!InKey {
 const DEFAULT_BINDINGS = [_]struct { Action, []const u8 }{
     .{ .play_start, "f5" }, // IT: F5 = play song
     .{ .play_pattern, "f6" }, // IT: F6 = play pattern
-    .{ .play_resume, "f7" }, // IT: F7 = play from mark/position
+    // IT: F7 = play from mark/position. On the SONG screen the mark is
+    // the selected order, which is what "from here" means while you are
+    // arranging — the same verb, read on the screen you are on.
+    .{ .play_resume, "f7" },
     .{ .stop, "f8" }, // IT: F8 = stop
     .{ .rewind, "ctrl+r" },
     // THE PAIR (m64, session 20): TAB goes to the NOTES, SHIFT+TAB to
@@ -311,7 +314,7 @@ pub fn default() Keymap {
 pub fn describe(a: Action) []const u8 {
     return switch (a) {
         .play_start => "play from start",
-        .play_resume => "play from current pos",
+        .play_resume => "resume / SONG: play from the selected order",
         .play_pattern => "play pattern (loops)",
         .stop => "stop (position kept)",
         .rewind => "stop + rewind",

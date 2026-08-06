@@ -452,6 +452,51 @@ test "a fresh createEmpty song round-trips through write + load" {
     try std.testing.expect(m2.flags.stereo and m2.flags.linear_slides);
 }
 
+// THE SONG SCREEN's two structural verbs, end to end: growing the order
+// list and growing the pattern TABLE both have to survive a save. Until
+// session 24 a fresh duet had exactly one pattern and no way to get a
+// second, so this is the path that makes a song longer than one screen
+// possible at all.
+test "a grown arrangement round-trips: new patterns and new order positions" {
+    const gpa = std.testing.allocator;
+    const m1 = try itf.Module.createEmpty(gpa, "grown");
+    defer m1.deinit();
+
+    const p1 = try m1.appendPattern(32);
+    const p2 = try m1.appendPattern(48);
+    try std.testing.expectEqual(@as(usize, 1), p1);
+    try std.testing.expectEqual(@as(usize, 2), p2);
+    m1.patterns[p1].cells[0] = .{ .note = 61, .ins = 1 }; // C-5 01, so it is not empty
+    m1.patterns[p2].cells[3 * itf.MAX_CHANNELS + 1] = .{ .note = 49, .ins = 1 };
+    // orders: 00 01 02 01 ---
+    try std.testing.expect(m1.insertOrder(1, @intCast(p1)));
+    try std.testing.expect(m1.insertOrder(2, @intCast(p2)));
+    try std.testing.expect(m1.insertOrder(3, @intCast(p1)));
+    try std.testing.expectEqualSlices(u8, &.{ 0, 1, 2, 1, 0xFF }, m1.orders);
+    // ... and the channel table the same screen edits
+    m1.chan_pan[1] = 0; // hard left
+    m1.chan_pan[2] = 100 | 128; // surround AND muted
+    m1.chan_vol[3] = 17;
+
+    const bytes = try write(gpa, m1);
+    defer gpa.free(bytes);
+    const m2 = try loader.load(gpa, bytes);
+    defer m2.deinit();
+    try expectModulesEqual(m1, m2);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 1, 2, 1, 0xFF }, m2.orders);
+    try std.testing.expectEqual(@as(usize, 3), m2.patterns.len);
+    try std.testing.expectEqual(@as(u16, 32), m2.patterns[1].rows);
+    try std.testing.expectEqual(@as(u16, 48), m2.patterns[2].rows);
+    try std.testing.expectEqual(@as(u8, 61), m2.patterns[1].at(0, 0).note);
+    try std.testing.expectEqual(@as(u8, 49), m2.patterns[2].at(3, 1).note);
+    try std.testing.expectEqual(@as(u8, 0), m2.chan_pan[1]);
+    try std.testing.expectEqual(@as(u8, 100 | 128), m2.chan_pan[2]);
+    try std.testing.expectEqual(@as(u8, 17), m2.chan_vol[3]);
+    // the reload is still editable — the buffers came back at capacity
+    try std.testing.expect(m2.ordersCanGrow());
+    try std.testing.expect(m2.patterns.len < m2.patterns_buf.len);
+}
+
 test "appendSample round-trips imported PCM (mono + stereo)" {
     const gpa = std.testing.allocator;
     const m1 = try itf.Module.createEmpty(gpa, "untitled");

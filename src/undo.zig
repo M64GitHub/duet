@@ -53,6 +53,7 @@ pub const Scope = union(enum) {
     sample: u16, // P## slot
     it_instrument: u16, // I## — when the instrument editor lands
     orders, // the .it orderlist
+    channels, // the .it per-channel pan/volume/mute table
     swm_seq: u8, // one .swm track's sequence
     project, // the cockpit
 };
@@ -66,7 +67,20 @@ pub const Addr = union(enum) {
     ins_whole, // a structural table op republished the instrument
     smp_field: u8, // @intFromEnum(smpedit.Field)
     smp_name,
-    order: u16,
+    order: u16, // one position's byte — a typed pattern number
+    /// The WHOLE orderlist, as a blob. Structural ops (insert, delete)
+    /// move every byte after the cursor and renumber nothing else, so
+    /// there is no patch smaller than the list — and at 256 bytes the
+    /// list IS small. Value edits stay `.order` records so the history
+    /// popup can still read "ORDER 003  02 > 05".
+    orders_all,
+    /// How many patterns the module has. The arena never frees, so
+    /// creating one and taking it back is a LENGTH — and a redo
+    /// re-exposes the same slot with whatever was written into it.
+    /// Rides with the `.orders` scope because "another section" is one
+    /// gesture on the order list, not two.
+    pattern_count: u16,
+    chan_field: struct { chan: u8, field: u8 }, // @intFromEnum(ordedit.ChanField)
     proj_field: u8,
 };
 
@@ -460,6 +474,7 @@ pub fn scopeName(scope: Scope, buf: []u8) []const u8 {
         .sample => |i| std.fmt.bufPrint(buf, "P{d:0>2}", .{i + 1}) catch "SAMPLE",
         .it_instrument => |i| std.fmt.bufPrint(buf, "I{d:0>2}", .{i + 1}) catch "INSTRUMENT",
         .orders => "ORDERLIST",
+        .channels => "CHANNELS",
         .swm_seq => |trk| std.fmt.bufPrint(buf, "SWM SEQ {d}", .{trk + 1}) catch "SWM SEQ",
         .project => "PROJECT",
     };
@@ -509,6 +524,11 @@ pub fn addrText(addr: Addr, buf: []u8) []const u8 {
         .smp_field, .proj_field => |f| std.fmt.bufPrint(buf, "FIELD {d}", .{f}) catch "field",
         .smp_name => "NAME",
         .order => |o| std.fmt.bufPrint(buf, "ORDER {d:0>3}", .{o}) catch "order",
+        .orders_all => "STRUCTURE", // insert, delete, a new section
+        .pattern_count => |p| std.fmt.bufPrint(buf, "NEW PATTERN {d:0>2}", .{p}) catch "new pattern",
+        // the FIELD name is the editor's vocabulary, not this module's —
+        // hud.undoWhere finishes the label (same split as .smp_field)
+        .chan_field => |c| std.fmt.bufPrint(buf, "CH{d:0>2}", .{c.chan + 1}) catch "channel",
     };
 }
 
@@ -535,8 +555,22 @@ pub fn describe(rec: Record, sd: bool, buf: []u8) []const u8 {
                 rowText(valRow(rec.after), &rb),
             }) catch where;
         },
-        .ins_byte, .order => std.fmt.bufPrint(buf, "{s}  {X:0>2} > {X:0>2}", .{
+        .ins_byte => std.fmt.bufPrint(buf, "{s}  {X:0>2} > {X:0>2}", .{
             where, valByte(rec.before), valByte(rec.after),
+        }) catch where,
+        // an order entry reads the way the list draws it: a pattern
+        // number, or the mark that is not one
+        .order => blk: {
+            var oa: [4]u8 = undefined;
+            var ob: [4]u8 = undefined;
+            break :blk std.fmt.bufPrint(buf, "{s}  {s} > {s}", .{
+                where,
+                orderText(valByte(rec.before), &oa),
+                orderText(valByte(rec.after), &ob),
+            }) catch where;
+        },
+        .chan_field => std.fmt.bufPrint(buf, "{s}  {d} > {d}", .{
+            where, wordOf(rec.before), wordOf(rec.after),
         }) catch where,
         .smp_field => std.fmt.bufPrint(buf, "{s}  {d} > {d}", .{
             where, wordOf(rec.before), wordOf(rec.after),
@@ -544,7 +578,20 @@ pub fn describe(rec: Record, sd: bool, buf: []u8) []const u8 {
         .smp_name => std.fmt.bufPrint(buf, "{s}  \"{s}\" > \"{s}\"", .{
             where, valText(rec.before), valText(rec.after),
         }) catch where,
-        .ins_whole, .proj_field => std.fmt.bufPrint(buf, "{s}", .{where}) catch where,
+        .ins_whole, .orders_all, .proj_field => std.fmt.bufPrint(buf, "{s}", .{where}) catch where,
+        .pattern_count => std.fmt.bufPrint(buf, "{s}  {d} > {d} patterns", .{
+            where, wordOf(rec.before), wordOf(rec.after),
+        }) catch where,
+    };
+}
+
+/// An order-list entry as the song screen prints it: a pattern number,
+/// or one of the two marks that is not one.
+pub fn orderText(v: u8, out: *[4]u8) []const u8 {
+    return switch (v) {
+        0xFE => "+++",
+        0xFF => "---",
+        else => std.fmt.bufPrint(out, "{d:0>2}", .{v}) catch "??",
     };
 }
 

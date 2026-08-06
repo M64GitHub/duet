@@ -17,6 +17,7 @@ const widgets = @import("widgets.zig");
 const patedit = @import("patedit.zig");
 const swiedit = @import("swiedit.zig");
 const smpedit = @import("smpedit.zig");
+const ordedit = @import("ordedit.zig");
 const screens = @import("screens.zig");
 const TextCanvas = @import("canvas.zig").TextCanvas;
 const Rgb = theme.Rgb;
@@ -27,6 +28,7 @@ const Rgb = theme.Rgb;
 pub const Page = screens.Page;
 pub const SCREEN_ROWS = screens.ROWS;
 pub const WORK_ROW = screens.WORK_ROW;
+pub const SONG_ROW = screens.SONG_ROW;
 pub const canonicalCell = screens.cellOf;
 
 pub const pageTitle = screens.title;
@@ -226,7 +228,10 @@ pub const State = struct {
     nav: screens.Cursor = .{},
     help_open: bool = false, // '?' popup over the current screen
     help_page: u8 = 0, // multipage help: 0 = GLOBAL, then one per view
-    sel_order: usize = 0, // song screen cursor (order list row)
+    /// THE SONG SCREEN's cursor — order-list row, channel-table row and
+    /// field, and which panel of the two it is in (ordedit.zig owns the
+    /// walk). One cursor, two panels, LEFT/RIGHT across the seam.
+    song: ordedit.Cursor = .{},
     // M9 authoring: the project cockpit's form + session mirrors
     proj_form: widgets.Form = .{ .widgets = &.{} }, // main.zig sets the table
     author: []const u8 = "", // points at the Session's author buffer
@@ -285,6 +290,21 @@ pub const State = struct {
     // six playheads, a .swq twelve
     swm_ptns: [swmod.MAX_TRACKS]usize = @splat(0), // 0-based ptn per track
     swm_rows: [swmod.MAX_TRACKS]usize = @splat(0), // playhead row per track
+    /// Each track's live orderlist position, as a BYTE offset — which is
+    /// what the player counts in, and what the SWM song screen converts
+    /// to an entry index the way a jump operand is converted.
+    swm_seqs: [swmod.MAX_TRACKS]usize = @splat(0),
+
+    // ---- SWM SONG screen (read-only in this milestone) ----------------
+    sub_view: usize = 0, // which subtune the matrix shows
+    seq_pos: usize = 0, // cursor: entry index down the lists
+    seq_track: usize = 0, // cursor: which track column
+    seq_scroll: usize = 0, // first visible track column
+    /// The subtune picker is a STOP on the same cursor, one UP from the
+    /// matrix's top row — so it needs no key of its own, the way SPLIT
+    /// needs no crossing key. LEFT/RIGHT then mean "pick" up there and
+    /// "walk tracks" down here.
+    seq_on_subtune: bool = false,
     // M8 co-playback: which grid the pattern page shows ('v' cycles;
     // only meaningful when both songs are loaded)
     grid: Grid = .it,
@@ -325,6 +345,15 @@ pub const State = struct {
     pub fn page(self: *const State) Page {
         return self.nav.page();
     }
+    /// WHICH FACES THE ARRANGE RUNG HAS, derived from what is loaded —
+    /// the IT order list while there is an IT song, the SWM matrix while
+    /// there is a `.swm`. Called before any setPage and once a frame, so
+    /// TAB only ever flips between two screens that both have something
+    /// behind them (screens.zig, rule 3's caveat).
+    pub fn syncFaces(self: *State) void {
+        self.nav.setFaces(SONG_ROW, self.module != null, self.swm != null);
+    }
+
     pub fn setPage(self: *State, p: Page) void {
         self.nav.setPage(p);
     }
@@ -659,7 +688,8 @@ pub fn drawHeader(c: *TextCanvas, st: *const State) void {
     c.putStr(6, 0, "0.1", theme.text_dim, theme.header_bg);
     const tagline: []const u8 = switch (st.page()) {
         .project => ":: PROJECT // SONG SETUP",
-        .song => ":: SONG // ORDER LIST",
+        .song => ":: SONG // ARRANGE",
+        .song_swm => ":: SWM SONG // SID ARRANGE",
         .pattern => ":: IMPULSE//SID TERMINAL TRACKER",
         .instruments => ":: INSTRUMENTS // IT + SID-WIZARD",
         .volfx => ":: VOLUME & FX",
@@ -756,6 +786,15 @@ fn headerInfo(st: *const State, buf: []u8) []const u8 {
                 l += ws.len;
             }
             break :blk buf[used .. used + l];
+        },
+        // the SID arrange face names the subtune it is showing
+        .song_swm => blk: {
+            const sm = st.swm orelse break :blk "";
+            break :blk std.fmt.bufPrint(buf[used..], "SUBTUNE {d}/{d}  {d} TRACKS", .{
+                @min(st.sub_view, sm.subtuneCount() -| 1) + 1,
+                sm.subtuneCount(),
+                sm.tracks(),
+            }) catch "";
         },
         // the cockpit and the neon floor speak for themselves
         .project, .visualizer => "",
@@ -1705,6 +1744,14 @@ pub fn undoWhere(addr: undo.Addr, buf: []u8) []const u8 {
         const fi = addr.smp_field;
         if (fi < @typeInfo(smpedit.Field).@"enum".fields.len)
             return smpedit.fieldLabel(@enumFromInt(fi));
+    }
+    if (addr == .chan_field) {
+        const cf = addr.chan_field;
+        const n = @typeInfo(ordedit.ChanField).@"enum".fields.len;
+        if (cf.field < n)
+            return std.fmt.bufPrint(buf, "CH{d:0>2} {s}", .{
+                cf.chan + 1, ordedit.fieldLabel(@enumFromInt(cf.field)),
+            }) catch undo.addrText(addr, buf);
     }
     return undo.addrText(addr, buf);
 }

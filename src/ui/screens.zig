@@ -7,7 +7,7 @@
 //! COLUMN, and the two you actually work in share a rung.
 //!
 //!     PROJECT
-//!     SONG
+//!     SONG    │ SWM SONG        <- ... and inside this one (co-play)
 //!     PATTERN │ INSTRUMENTS     <- TAB flips inside this rung
 //!     VOLUME/FX
 //!     VISUALS
@@ -16,24 +16,35 @@
 //!
 //!   1. Ctrl+Up/Down walk the RUNGS and nothing else. No wrap, so the
 //!      ends are somewhere you can feel without looking.
-//!   2. The work rung is STICKY: leaving it and coming back returns to
-//!      the half you were last in, so ^DOWN from SONG lands where you
-//!      were working rather than where a table says.
-//!   3. TAB means "the notes", SHIFT+TAB means "the sounds" — and
-//!      standing on either one, both FLIP, because the other face is
-//!      the only place a toggle can go.
+//!   2. A two-faced rung is STICKY, and each one remembers its OWN
+//!      face: leaving the work rung and coming back returns to the half
+//!      you were last in, and it does that without dragging the song
+//!      rung's face along with it. (One shared `half` conflated two
+//!      unrelated questions — "notes or sounds" and "IT or SID" — so
+//!      walking up from INSTRUMENTS would have landed on the SWM song.)
+//!   3. TAB FLIPS THE FACE OF THE RUNG YOU ARE STANDING ON. On a rung
+//!      with one face it means "the notes" instead (SHIFT+TAB, "the
+//!      sounds") — which is the old rule, unchanged, because on the work
+//!      rung the two readings coincide exactly.
 //!
-//! Why the pair is a rung and not a sixth stop: the notes and the sounds
-//! are one activity with two faces. Walking the list is for going
-//! somewhere ELSE.
+//! Why the pairs are rungs and not extra stops: the notes and the sounds
+//! are one activity with two faces, and so are a duet's two orderlists.
+//! Walking the list is for going somewhere ELSE.
+//!
+//! WHICH FACES EXIST is the session's business, not this file's: the
+//! song rung has an IT face only while there is an IT song and an SWM
+//! face only while there is a `.swm`, so main.zig publishes availability
+//! with `setFaces` and the cursor never lands on a screen with nothing
+//! behind it (the *YOU CAN ONLY EDIT WHAT YOU CAN SEE* rule, one level
+//! up from a field).
 
 const std = @import("std");
 
-pub const Page = enum { project, song, pattern, instruments, volfx, visualizer };
+pub const Page = enum { project, song, song_swm, pattern, instruments, volfx, visualizer };
 
 pub const ROWS = [_][2]Page{
     .{ .project, .project },
-    .{ .song, .song },
+    .{ .song, .song_swm }, // THE ARRANGE RUNG — IT | SWM, in co-play
     .{ .pattern, .instruments }, // THE WORK RUNG
     .{ .volfx, .volfx },
     .{ .visualizer, .visualizer },
@@ -41,6 +52,8 @@ pub const ROWS = [_][2]Page{
 
 /// The rung holding both working screens (TAB's home).
 pub const WORK_ROW: usize = 2;
+/// ... and the one holding the two orderlists.
+pub const SONG_ROW: usize = 1;
 
 /// Where a page sits: `.{ half, rung }`. A single-screen rung answers
 /// with half 0, but moving THROUGH it never touches the sticky half —
@@ -48,7 +61,8 @@ pub const WORK_ROW: usize = 2;
 pub fn cellOf(p: Page) [2]usize {
     return switch (p) {
         .project => .{ 0, 0 },
-        .song => .{ 0, 1 },
+        .song => .{ 0, SONG_ROW },
+        .song_swm => .{ 1, SONG_ROW },
         .pattern => .{ 0, WORK_ROW },
         .instruments => .{ 1, WORK_ROW },
         .volfx => .{ 0, 3 },
@@ -60,6 +74,7 @@ pub fn title(p: Page) []const u8 {
     return switch (p) {
         .project => "PROJECT",
         .song => "SONG",
+        .song_swm => "SWM SONG",
         .pattern => "PATTERN",
         .instruments => "INSTRUMENTS",
         .volfx => "VOLUME/FX",
@@ -67,20 +82,64 @@ pub fn title(p: Page) []const u8 {
     };
 }
 
-/// The cursor over the list. `half` is the work rung's memory and
-/// survives every vertical move — that is rule 2, in one field.
+/// Which faces exist at all, two bits per rung (`row*2 + half`). The
+/// default is every rung's first face plus the work rung's second — the
+/// shape a session with no `.swm` has, which is why an IT-only tracker
+/// behaves exactly as it did before the song rung grew a twin.
+pub const DEFAULT_FACES: u16 = blk: {
+    var m: u16 = 0;
+    for (0..ROWS.len) |r| m |= 1 << @as(u4, @intCast(r * 2));
+    m |= 1 << @as(u4, @intCast(WORK_ROW * 2 + 1));
+    break :blk m;
+};
+
+/// The cursor over the list. Each rung keeps its OWN remembered face —
+/// that is rule 2, in one array.
 pub const Cursor = struct {
-    half: usize = 0,
+    halves: [ROWS.len]u8 = @splat(0),
     row: usize = WORK_ROW, // home = PATTERN
+    faces: u16 = DEFAULT_FACES,
+
+    fn has(self: Cursor, row: usize, half: usize) bool {
+        return (self.faces >> @intCast(row * 2 + half)) & 1 != 0;
+    }
+
+    /// The face this rung currently shows: the remembered one when it
+    /// exists, otherwise whichever one does.
+    fn halfAt(self: Cursor, row: usize) usize {
+        const want = @min(self.halves[row], 1);
+        if (self.has(row, want)) return want;
+        if (self.has(row, 1 - want)) return 1 - want;
+        return 0; // a rung with no faces at all: the headless shot path
+    }
+
+    /// Does this rung have two faces right now (so TAB flips it)?
+    pub fn isPair(self: Cursor, row: usize) bool {
+        return self.has(row, 0) and self.has(row, 1);
+    }
 
     pub fn page(self: Cursor) Page {
-        return ROWS[@min(self.row, ROWS.len - 1)][@min(self.half, 1)];
+        const r = @min(self.row, ROWS.len - 1);
+        return ROWS[r][self.halfAt(r)];
+    }
+
+    /// Publish whether a rung's two faces exist. A face that goes away
+    /// under the cursor takes its memory with it, so getting it back
+    /// leaves you where you actually are rather than teleporting you
+    /// onto a screen you last saw three files ago.
+    pub fn setFaces(self: *Cursor, row: usize, half0: bool, half1: bool) void {
+        if (row >= ROWS.len) return;
+        const bit0: u16 = @as(u16, 1) << @intCast(row * 2);
+        const bit1: u16 = bit0 << 1;
+        self.faces = (self.faces & ~(bit0 | bit1)) |
+            (if (half0) bit0 else 0) | (if (half1) bit1 else 0);
+        if (!self.has(row, @min(self.halves[row], 1))) self.halves[row] = 0;
     }
 
     pub fn setPage(self: *Cursor, p: Page) void {
         const cell = cellOf(p);
-        self.half = cell[0];
         self.row = cell[1];
+        self.halves[cell[1]] = @intCast(cell[0]);
     }
 
     /// Walk the rungs; clamps at the ends (the list does not wrap).
@@ -90,16 +149,15 @@ pub const Cursor = struct {
         return self.page();
     }
 
-    /// TAB (`want` = .pattern) and SHIFT+TAB (`want` = .instruments):
-    /// go there, or flip to the other face when already standing on it.
+    /// TAB (`want` = .pattern) and SHIFT+TAB (`want` = .instruments).
+    /// Rule 3: standing on a two-faced rung, both FLIP it; standing
+    /// anywhere else, they name where to go.
     pub fn toggleWork(self: *Cursor, want: Page) void {
-        const here = self.page();
-        self.setPage(if (here != want)
-            want
-        else if (want == .pattern)
-            .instruments
-        else
-            .pattern);
+        if (self.isPair(self.row)) {
+            self.halves[self.row] = 1 - @as(u8, @intCast(self.halfAt(self.row)));
+            return;
+        }
+        self.setPage(want);
     }
 };
 
@@ -170,16 +228,74 @@ test "screen list: TAB is the notes, SHIFT+TAB is the sounds, both flip" {
 test "screen list: every page has a cell, and the cell answers with it" {
     for (std.enums.values(Page)) |p| {
         var c = Cursor{};
+        c.setFaces(SONG_ROW, true, true); // co-play: both orderlists exist
         c.setPage(p);
         try t.expectEqual(p, c.page());
         try t.expect(title(p).len > 0);
     }
-    // the work rung is the only one with two faces
+    // exactly two rungs have two faces
     for (ROWS, 0..) |r, i| {
-        if (i == WORK_ROW) {
+        if (i == WORK_ROW or i == SONG_ROW) {
             try t.expect(r[0] != r[1]);
         } else {
             try t.expectEqual(r[0], r[1]);
         }
     }
+}
+
+// m64's session-24 ask: in CO-PLAY the two orderlists are one activity
+// with two faces, exactly like the notes and the sounds, so TAB flips
+// them — and it does that WITHOUT the work rung's face coming along.
+test "screen list: the song rung is its own pair, with its own memory" {
+    var c = Cursor{};
+    c.setFaces(SONG_ROW, true, true);
+    c.setPage(.instruments); // the work rung remembers the SOUNDS...
+    _ = c.move(-1);
+    try t.expectEqual(Page.song, c.page()); // ... and the song rung the IT face
+    c.toggleWork(.pattern); // TAB, standing on a pair: flip THIS rung
+    try t.expectEqual(Page.song_swm, c.page());
+    c.toggleWork(.instruments); // SHIFT+TAB flips it back, same rule
+    try t.expectEqual(Page.song, c.page());
+    c.toggleWork(.pattern);
+    try t.expectEqual(Page.song_swm, c.page());
+
+    _ = c.move(1); // down to the work rung: still the SOUNDS
+    try t.expectEqual(Page.instruments, c.page());
+    _ = c.move(-1); // ... and back up: still the SWM face
+    try t.expectEqual(Page.song_swm, c.page());
+}
+
+// An IT-only session must behave EXACTLY as it did before the twin
+// existed: one face, so TAB means "the notes" again.
+test "screen list: one face on the song rung and TAB is the old rule" {
+    var c = Cursor{};
+    c.setPage(.song);
+    try t.expectEqual(Page.song, c.page());
+    c.toggleWork(.pattern);
+    try t.expectEqual(Page.pattern, c.page());
+    c.setPage(.song);
+    c.toggleWork(.instruments);
+    try t.expectEqual(Page.instruments, c.page());
+
+    // an SWM-ONLY session has no IT face at all: the rung shows the one
+    // it has, without anyone having to route around it
+    var s = Cursor{};
+    s.setFaces(SONG_ROW, false, true);
+    _ = s.move(-1);
+    try t.expectEqual(Page.song_swm, s.page());
+    s.toggleWork(.pattern); // one face again: TAB names where to go
+    try t.expectEqual(Page.pattern, s.page());
+}
+
+// Closing the .swm while standing on its face must not leave the cursor
+// pointing at a screen with nothing behind it — and re-opening one must
+// not teleport you back onto a face you left three files ago.
+test "screen list: a face that goes away takes its memory with it" {
+    var c = Cursor{};
+    c.setFaces(SONG_ROW, true, true);
+    c.setPage(.song_swm);
+    c.setFaces(SONG_ROW, true, false); // the .swm closed
+    try t.expectEqual(Page.song, c.page());
+    c.setFaces(SONG_ROW, true, true); // ... and a new one arrived
+    try t.expectEqual(Page.song, c.page());
 }
