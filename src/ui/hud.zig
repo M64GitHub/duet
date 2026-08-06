@@ -271,6 +271,11 @@ pub const State = struct {
     goto_popup: bool = false,
     goto_entry: [3]u8 = undefined,
     goto_entry_n: usize = 0,
+    /// Which SW track ^G targets, or null for the IT pattern. Set at
+    /// open time (the popup is modal, so the cursor cannot wander).
+    /// SW phrases speak 1-BASED numbers, like the captions and the
+    /// SWM SONG matrix; the IT side keeps its 0-based ones.
+    goto_sw: ?u8 = null,
     /// The last pattern ^G went to. The popup opens ON it, so ^G ENTER
     /// is "back to where I was working" — the gesture you make most
     /// while cutting between two sections of a long song.
@@ -776,6 +781,11 @@ pub fn drawHeader(c: *TextCanvas, st: *const State) void {
 /// The song line's right side: `[ORD aa/bb ROW rr  ]identity`.
 fn headerInfo(st: *const State, buf: []u8) []const u8 {
     var used: usize = 0;
+    // THE PURE SWM GRID HAS NO "PAT" CHIP, on purpose (m64, s25): the
+    // columns ARE the patterns and every header wears its own phrase
+    // caption — one global number would be a lie the captions correct.
+    // The badge speaks module facts instead; SUBT counts 1-based, like
+    // the SWM SONG face's picker and everything else SW-numbered.
     if (st.swmView()) |sm| {
         if (st.playing) {
             const s = std.fmt.bufPrint(buf[used..], "ORD {d:0>2} ROW {d:0>2}  ", .{
@@ -784,7 +794,7 @@ fn headerInfo(st: *const State, buf: []u8) []const u8 {
             used += s.len;
         }
         const s = std.fmt.bufPrint(buf[used..], "SID-WIZARD {d}x  SUBT {d}/{d}", .{
-            sm.header.fspeed, st.swm_subtune, sm.subtuneCount(),
+            sm.header.fspeed, @as(usize, st.swm_subtune) + 1, sm.subtuneCount(),
         }) catch return buf[0..used];
         return buf[0 .. used + s.len];
     }
@@ -796,7 +806,9 @@ fn headerInfo(st: *const State, buf: []u8) []const u8 {
         used += s.len;
     }
     const id = switch (st.page()) {
-        // the musical pages: edit target + the clock (live while playing)
+        // the musical pages: edit target + the clock (live while
+        // playing). The pure SWM grid never reaches this switch — the
+        // early return above owns it, PAT-chip-free.
         .pattern, .song, .volfx => std.fmt.bufPrint(buf[used..], "PAT {d:0>2}/{d:0>2}  SPD {d} BPM {d}", .{
             st.pattern_idx,                                          st.n_patterns,
             if (st.playing) st.live_speed else defaultSpeed(st),     if (st.playing) st.live_tempo else defaultTempo(st),
@@ -1939,12 +1951,31 @@ pub fn drawGotoPopup(c: *TextCanvas, st: *const State) void {
     if (c.w < w + 2 or c.h < h + 2) return;
     const x0 = (c.w - w) / 2;
     const y0 = (c.h - h) / 2;
-    widgets.frame(c, x0, y0, w, h, " GO TO PATTERN ");
     var buf: [40]u8 = undefined;
+    var hbuf: [40]u8 = undefined;
+    // an SW column's ^G goes to a PHRASE — the column's own name in the
+    // prompt, 1-based numbers like the caption it will spin
+    if (st.goto_sw) |trk| {
+        const sm = st.swm orelse return;
+        widgets.frame(c, x0, y0, w, h, " GO TO PHRASE ");
+        var lb: [8]u8 = undefined;
+        const label = std.mem.trimRight(u8, swTrackLabel(st, trk, &lb), " ");
+        const cur = std.fmt.bufPrint(&buf, "{s} at {d:0>2}  ->", .{
+            label, @min(st.swm_ptns[@min(trk, swmod.MAX_TRACKS - 1)], sm.patterns.len -| 1) + 1,
+        }) catch return;
+        c.putStr(x0 + 3, y0 + 2, cur, theme.text, theme.bg);
+        widgets.valueChip(c, x0 + 4 + cur.len, y0 + 2, 4, st.goto_entry[0..st.goto_entry_n], true, true);
+        const hint = std.fmt.bufPrint(&hbuf, " 1-{d}  SHIFT+arrows  ENTER  ESC ", .{
+            sm.patterns.len,
+        }) catch " ENTER goes  ESC ";
+        if (hint.len + 4 < w)
+            c.putStr(x0 + w - hint.len - 3, y0 + h - 1, hint, theme.text_dim, theme.header_bg);
+        return;
+    }
+    widgets.frame(c, x0, y0, w, h, " GO TO PATTERN ");
     const cur = std.fmt.bufPrint(&buf, "at {d:0>2}  ->", .{st.pattern_idx}) catch return;
     c.putStr(x0 + 3, y0 + 2, cur, theme.text, theme.bg);
     widgets.valueChip(c, x0 + 4 + cur.len, y0 + 2, 4, st.goto_entry[0..st.goto_entry_n], true, true);
-    var hbuf: [40]u8 = undefined;
     const hint = std.fmt.bufPrint(&hbuf, " 0-{d}  SHIFT+arrows  ENTER  ESC ", .{
         st.n_patterns -| 1,
     }) catch " ENTER goes  ESC ";

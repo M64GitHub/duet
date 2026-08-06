@@ -2398,12 +2398,7 @@ fn swPatternBrowse(st: *hud.State, delta: i32, hop: bool) bool {
     if (trk >= swmod.MAX_TRACKS) return false;
 
     var lbl: [8]u8 = undefined;
-    const label = if (sm.chips() <= 1)
-        (std.fmt.bufPrint(&lbl, "SW{d:0>2}", .{trk + 1}) catch "SW??")
-    else
-        (std.fmt.bufPrint(&lbl, "{d}:{d}", .{
-            trk / swmod.VOICES + 1, trk % swmod.VOICES + 1,
-        }) catch "?:?");
+    const label = swColLabel(sm, trk, &lbl);
 
     var buf: [64]u8 = undefined;
     const n: i32 = @intCast(@max(sm.patterns.len, 1));
@@ -2432,6 +2427,16 @@ fn swPatternBrowse(st: *hud.State, delta: i32, hop: bool) bool {
         label, @as(usize, @intCast(next + 1)), @as(usize, @intCast(n)),
     }) catch "");
     return true;
+}
+
+/// The column's own name for a receipt: "SW02" on a 1SID module,
+/// CHIP:VOICE past that — the same rule the headers wear.
+fn swColLabel(sm: *const swmod.SwModule, trk: usize, buf: []u8) []const u8 {
+    if (sm.chips() <= 1)
+        return std.fmt.bufPrint(buf, "SW{d:0>2}", .{trk + 1}) catch "SW??";
+    return std.fmt.bufPrint(buf, "{d}:{d}", .{
+        trk / swmod.VOICES + 1, trk % swmod.VOICES + 1,
+    }) catch "?:?";
 }
 
 /// "F6: looping 01 05 03" — the combination, in the matrix's numbers.
@@ -7105,7 +7110,28 @@ fn runTerminal(
                             .Enter => {
                                 if (st.goto_entry_n > 0) {
                                     const v = std.fmt.parseInt(u32, st.goto_entry[0..st.goto_entry_n], 10) catch 0;
-                                    if (v < st.n_patterns) {
+                                    if (st.goto_sw) |trk8| {
+                                        // the SW flavour: 1-based, into
+                                        // ONE column's phrase
+                                        const trk: usize = trk8;
+                                        if (st.swm) |sm| {
+                                            var gb: [64]u8 = undefined;
+                                            var lb: [8]u8 = undefined;
+                                            if (v >= 1 and v <= sm.patterns.len) {
+                                                st.swm_ptns[trk] = v - 1;
+                                                st.follow = false;
+                                                st.cursor_row = 0;
+                                                syncPattern(&st);
+                                                st.setStatus(std.fmt.bufPrint(&gb, "{s}: pattern {d:0>2} of {d:0>2}", .{
+                                                    swColLabel(sm, trk, &lb), v, sm.patterns.len,
+                                                }) catch "");
+                                            } else {
+                                                st.setStatus(std.fmt.bufPrint(&gb, "no phrase {d} - the module has 01-{d:0>2}", .{
+                                                    v, sm.patterns.len,
+                                                }) catch "no such phrase");
+                                            }
+                                        }
+                                    } else if (v < st.n_patterns) {
                                         st.pattern_idx = v;
                                         st.goto_last = @intCast(v); // ^G ENTER comes back here
                                         st.follow = false;
@@ -7152,13 +7178,23 @@ fn runTerminal(
                                     .ShiftUp => 10,
                                     else => -10,
                                 };
-                                const cur: i32 = if (st.goto_entry_n > 0)
-                                    std.fmt.parseInt(i32, st.goto_entry[0..st.goto_entry_n], 10) catch
-                                        @intCast(st.pattern_idx)
+                                // the SW flavour counts 1..N (phrases),
+                                // the IT one 0..N-1 (patterns)
+                                const sw_n: ?i32 = if (st.goto_sw != null)
+                                    (if (st.swm) |sm| @intCast(sm.patterns.len) else null)
+                                else
+                                    null;
+                                const fallback: i32 = if (st.goto_sw) |trk|
+                                    @intCast(@min(st.swm_ptns[@min(trk, swmod.MAX_TRACKS - 1)] + 1, 127))
                                 else
                                     @intCast(st.pattern_idx);
-                                const last: i32 = @intCast(st.n_patterns -| 1);
-                                const nv: u16 = @intCast(std.math.clamp(cur + delta, 0, last));
+                                const cur: i32 = if (st.goto_entry_n > 0)
+                                    std.fmt.parseInt(i32, st.goto_entry[0..st.goto_entry_n], 10) catch fallback
+                                else
+                                    fallback;
+                                const lo: i32 = if (sw_n != null) 1 else 0;
+                                const hi: i32 = if (sw_n) |n| n else @intCast(st.n_patterns -| 1);
+                                const nv: u16 = @intCast(std.math.clamp(cur + delta, lo, hi));
                                 const s = std.fmt.bufPrint(&st.goto_entry, "{d}", .{nv}) catch unreachable;
                                 st.goto_entry_n = s.len;
                             },
@@ -7705,10 +7741,27 @@ fn runTerminal(
                                 }
                             },
                             .goto_pattern => {
-                                if (st.module == null) {
+                                // an SW column's ^G picks THAT column's
+                                // phrase (the +/- rule, with a keypad) —
+                                // 1-based, like the caption it will spin
+                                if (st.page() == .pattern and st.swm != null and
+                                    swTrackOfCursor(&st) != null)
+                                {
+                                    const trk = @min(swTrackOfCursor(&st).?, swmod.MAX_TRACKS - 1);
+                                    const sm = st.swm.?;
+                                    st.goto_popup = true;
+                                    st.goto_sw = @intCast(trk);
+                                    // open ON the phrase the column shows;
+                                    // the first digit typed replaces it
+                                    const cur = @min(st.swm_ptns[trk], sm.patterns.len -| 1) + 1;
+                                    const s = std.fmt.bufPrint(&st.goto_entry, "{d}", .{cur}) catch "1";
+                                    st.goto_entry_n = s.len;
+                                    st.goto_fresh = true;
+                                } else if (st.module == null) {
                                     st.setStatus("no IT song loaded");
                                 } else {
                                     st.goto_popup = true;
+                                    st.goto_sw = null;
                                     // open ON the last one it went to, so
                                     // ^G ENTER is "back there"; the first
                                     // digit typed replaces it
