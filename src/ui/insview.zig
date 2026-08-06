@@ -113,8 +113,9 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
             c.putStr(5, y, nm[0..@min(nm.len, LIST_W - 6)], fg, bg);
         }
     }
-    if (st.ins_scroll > 0) c.put(LIST_W - 1, LIST_TOP, '^', theme.accent_hot, theme.bg);
-    if (st.ins_scroll + vis < total) c.put(LIST_W - 1, h - 4, 'v', theme.accent_hot, theme.bg);
+    // the help window's scrollbar, on the rack too (m64) — it no-ops
+    // while everything fits
+    widgets.scrollbar(c, LIST_W - 1, LIST_TOP, vis, total, vis, st.ins_scroll);
 
     // the CONSTANT button row — the rack's virtual last slot (m64):
     // Down past the last entry lands here, LEFT/RIGHT pick one, ENTER
@@ -234,8 +235,10 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
 // pink field cursor, same self-explaining hint line — which on this
 // page is where IT's instrument semantics get TAUGHT.
 
-/// First content row of a sub-page (the strip sits at STRIP_Y).
-pub const STRIP_Y: usize = 4;
+/// First content row of a sub-page. The strip is the pane's TOP line
+/// (m64: the cursor's top stop should also SIT on top) and the name
+/// rides the row below it, where DOWN from the strip lands.
+pub const STRIP_Y: usize = 3;
 const ITI_TOP: usize = 6;
 
 /// Map rows that fit: down to the hint line above the separator.
@@ -251,16 +254,16 @@ fn drawItDetail(c: *TextCanvas, st: *const hud.State, idx: usize) void {
     const w = c.w;
     const focused = st.ins_focus == .editor;
 
-    // ---- title row: the name IS a field ------------------------------
-    ifield(c, st, .name, inst, &buf);
-    c.putStr(x + 27, 3, "IMPULSE INSTRUMENT", theme.text_dim, theme.bg);
-    if (inst.filename.len > 0 and x + 40 + inst.filename.len < w) {
-        c.putStr(w - inst.filename.len - 1, 3, inst.filename, theme.text_dim, theme.bg);
-        if (st.dirty) c.put(w - inst.filename.len - 2, 3, '*', theme.accent_pink, theme.bg);
-    }
-
-    // ---- the sub-page strip ------------------------------------------
+    // ---- the sub-page strip, on top ----------------------------------
     drawItStrip(c, st, inst);
+
+    // ---- the name row below it: the name IS a field ------------------
+    ifield(c, st, .name, inst, &buf);
+    c.putStr(x + 27, 4, "IMPULSE INSTRUMENT", theme.text_dim, theme.bg);
+    if (inst.filename.len > 0 and x + 40 + inst.filename.len < w) {
+        c.putStr(w - inst.filename.len - 1, 4, inst.filename, theme.text_dim, theme.bg);
+        if (st.dirty) c.put(w - inst.filename.len - 2, 4, '*', theme.accent_pink, theme.bg);
+    }
 
     switch (st.iti_ed.sub) {
         .general => drawItGeneral(c, st, inst, &buf),
@@ -342,7 +345,7 @@ fn itiRectOf(f: insedit.Field) Rect {
 }
 
 fn itiRowY(row: usize) usize {
-    return if (row == 0) 3 else ITI_TOP + row - 1;
+    return if (row == 0) 4 else ITI_TOP + row - 1; // the name, under the strip
 }
 
 fn drawItGeneral(c: *TextCanvas, st: *const hud.State, inst: *const itf.Instrument, buf: []u8) void {
@@ -499,8 +502,8 @@ fn drawItMap(c: *TextCanvas, st: *const hud.State, inst: *const itf.Instrument, 
             c.putStr(x + 18, y, o_txt, theme.text_dim, theme.bg);
         }
     }
-    if (ed.map_scroll > 0) c.put(x + 22, ITI_TOP, '^', theme.accent_hot, theme.bg);
-    if (@as(usize, ed.map_scroll) + vis < 120) c.put(x + 22, ITI_TOP + vis - 1, 'v', theme.accent_hot, theme.bg);
+    // the same scrollbar the help window wears: 120 keys, vis on screen
+    widgets.scrollbar(c, x + 22, ITI_TOP, vis, 120, vis, ed.map_scroll);
 }
 
 // ---- VOL / PAN / PITCH: read-only cards until I.2c ------------------
