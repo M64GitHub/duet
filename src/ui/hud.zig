@@ -271,6 +271,14 @@ pub const State = struct {
     goto_popup: bool = false,
     goto_entry: [3]u8 = undefined,
     goto_entry_n: usize = 0,
+    /// The last pattern ^G went to. The popup opens ON it, so ^G ENTER
+    /// is "back to where I was working" — the gesture you make most
+    /// while cutting between two sections of a long song.
+    goto_last: u16 = 0,
+    /// The pre-filled value has not been touched yet, so the first DIGIT
+    /// replaces it instead of appending to it. Without this, opening on
+    /// "12" and typing "7" would give you 127.
+    goto_fresh: bool = false,
     // transient status line (keymap reloads etc.), header right side
     status_buf: [64]u8 = undefined,
     status_len: usize = 0,
@@ -1888,8 +1896,10 @@ pub fn drawGotoPopup(c: *TextCanvas, st: *const State) void {
     const cur = std.fmt.bufPrint(&buf, "at {d:0>2}  ->", .{st.pattern_idx}) catch return;
     c.putStr(x0 + 3, y0 + 2, cur, theme.text, theme.bg);
     widgets.valueChip(c, x0 + 4 + cur.len, y0 + 2, 4, st.goto_entry[0..st.goto_entry_n], true, true);
-    var hbuf: [32]u8 = undefined;
-    const hint = std.fmt.bufPrint(&hbuf, " 0-{d}  ENTER goes  ESC ", .{st.n_patterns -| 1}) catch " ENTER goes  ESC ";
+    var hbuf: [40]u8 = undefined;
+    const hint = std.fmt.bufPrint(&hbuf, " 0-{d}  SHIFT+arrows  ENTER  ESC ", .{
+        st.n_patterns -| 1,
+    }) catch " ENTER goes  ESC ";
     if (hint.len + 4 < w)
         c.putStr(x0 + w - hint.len - 3, y0 + h - 1, hint, theme.text_dim, theme.header_bg);
 }

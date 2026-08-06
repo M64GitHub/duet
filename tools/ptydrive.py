@@ -50,6 +50,10 @@ KEYS = {
     # A legacy terminal has no encoding for these, which is exactly why
     # they are kitty-only in the tracker too.
     "c-": E + "[45;5u", "c=": E + "[61;5u",
+    # a HELD key: kitty reports repeats as event type 2. The only way to
+    # test auto-repeat headlessly — a legacy terminal just sends the key
+    # again, which is a different code path.
+    "rep=": E + "[61;1:2u", "rep-": E + "[45;1:2u",
     "f1": E + "OP", "f2": E + "OQ", "f3": E + "OR", "f4": E + "OS",
     "f5": E + "[15~", "f6": E + "[17~", "f7": E + "[18~", "f8": E + "[19~",
     "f9": E + "[20~", "f10": E + "[21~", "f11": E + "[23~", "f12": E + "[24~",

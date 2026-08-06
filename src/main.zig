@@ -6779,6 +6779,7 @@ fn runTerminal(
                                     const v = std.fmt.parseInt(u32, st.goto_entry[0..st.goto_entry_n], 10) catch 0;
                                     if (v < st.n_patterns) {
                                         st.pattern_idx = v;
+                                        st.goto_last = @intCast(v); // ^G ENTER comes back here
                                         st.follow = false;
                                         st.cursor_row = 0;
                                         syncPattern(&st);
@@ -6792,14 +6793,46 @@ fn runTerminal(
                                 }
                                 st.goto_popup = false;
                             },
-                            .Backspace => st.goto_entry_n -|= 1,
+                            .Backspace => {
+                                st.goto_fresh = false; // editing it, not replacing it
+                                st.goto_entry_n -|= 1;
+                            },
                             .Char => {
                                 if (k.sequence.len == 1 and k.sequence[0] >= '0' and
-                                    k.sequence[0] <= '9' and st.goto_entry_n < 3)
+                                    k.sequence[0] <= '9')
                                 {
-                                    st.goto_entry[st.goto_entry_n] = k.sequence[0];
-                                    st.goto_entry_n += 1;
+                                    // the FIRST digit replaces what was
+                                    // remembered; the rest append
+                                    if (st.goto_fresh) {
+                                        st.goto_fresh = false;
+                                        st.goto_entry_n = 0;
+                                    }
+                                    if (st.goto_entry_n < 3) {
+                                        st.goto_entry[st.goto_entry_n] = k.sequence[0];
+                                        st.goto_entry_n += 1;
+                                    }
                                 }
+                            },
+                            // LSDJ nudges on the pending value, exactly as
+                            // the length popup does it — the same gesture
+                            // deserves the same fingers
+                            .ShiftLeft, .ShiftRight, .ShiftUp, .ShiftDown => {
+                                st.goto_fresh = false;
+                                const delta: i32 = switch (k.type) {
+                                    .ShiftLeft => -1,
+                                    .ShiftRight => 1,
+                                    .ShiftUp => 10,
+                                    else => -10,
+                                };
+                                const cur: i32 = if (st.goto_entry_n > 0)
+                                    std.fmt.parseInt(i32, st.goto_entry[0..st.goto_entry_n], 10) catch
+                                        @intCast(st.pattern_idx)
+                                else
+                                    @intCast(st.pattern_idx);
+                                const last: i32 = @intCast(st.n_patterns -| 1);
+                                const nv: u16 = @intCast(std.math.clamp(cur + delta, 0, last));
+                                const s = std.fmt.bufPrint(&st.goto_entry, "{d}", .{nv}) catch unreachable;
+                                st.goto_entry_n = s.len;
                             },
                             else => {},
                         }
@@ -7044,7 +7077,16 @@ fn runTerminal(
                         sw_player = sess.sw_player;
                         continue;
                     }
-                    if (k.event != .Press) continue; // repeats never reach commands
+                    // Repeats never reach COMMANDS — with one exception,
+                    // and it needs saying twice because the gate above
+                    // is not the only one: everything before this point
+                    // is screen-local nav (which is why the cursor and
+                    // nudge repeats never came this far), and browsing
+                    // patterns is the one repeatable thing that lives in
+                    // the KEYMAP instead. Letting it past the first gate
+                    // and not this one is exactly the shape of the bug
+                    // m64 hit: held '+' did nothing at all.
+                    if (k.event != .Press and !browse_repeat) continue;
                     if (movyToInKey(k)) |ik| {
                         if (km.action(ik)) |act| switch (act) {
                             .play_start => {
@@ -7321,7 +7363,13 @@ fn runTerminal(
                                     st.setStatus("no IT song loaded");
                                 } else {
                                     st.goto_popup = true;
-                                    st.goto_entry_n = 0;
+                                    // open ON the last one it went to, so
+                                    // ^G ENTER is "back there"; the first
+                                    // digit typed replaces it
+                                    const back = @min(st.goto_last, st.n_patterns -| 1);
+                                    const s = std.fmt.bufPrint(&st.goto_entry, "{d}", .{back}) catch "0";
+                                    st.goto_entry_n = s.len;
+                                    st.goto_fresh = true;
                                 }
                             },
                             .jam_toggle => {
