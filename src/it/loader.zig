@@ -548,6 +548,16 @@ fn loadEnvelope(r: *Reader, env: *itf.Envelope) Error!void {
         p.tick = try r.u16le();
     }
     try r.skip(1); // trailing reserved byte
+    sanitizeEnvelope(env);
+}
+
+/// Validity fixups shared by the 2.x and 1.x instrument paths: pin the
+/// first node to tick 0 and DROP loop/sustain flags whose indices name
+/// no real node — envTick indexes points[] through them under the
+/// flags, so a malformed file must lose the flag, not keep the index.
+/// The indices themselves are NOT clamped: flags-off junk values
+/// round-trip byte-identically.
+pub fn sanitizeEnvelope(env: *itf.Envelope) void {
     env.points[0].tick = 0;
     if (env.loop_end >= env.nodes) env.loop = false;
     if (env.loop_begin > env.loop_end) env.loop = false;
@@ -635,5 +645,6 @@ fn loadInstrumentOld(a: std.mem.Allocator, r: *Reader, ins: *itf.Instrument) Err
         n += 1;
     }
     ins.vol_env.nodes = @max(n, 2);
+    sanitizeEnvelope(&ins.vol_env); // 1.x files carry the same junk 2.x can
     ins.global_vol = 128;
 }

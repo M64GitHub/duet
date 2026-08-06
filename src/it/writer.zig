@@ -397,6 +397,7 @@ test "writer round-trips the entire corpus (semantic + byte idempotence)" {
         "tests/corpus/openmpt-tests",
         "tests/corpus/hybrid",
         "tests/corpus/coplay",
+        "tests/corpus/inst",
     }) |dirpath| {
         var dir = try std.fs.cwd().openDir(dirpath, .{ .iterate = true });
         defer dir.close();
@@ -431,7 +432,7 @@ test "writer round-trips the entire corpus (semantic + byte idempotence)" {
             total += 1;
         }
     }
-    try std.testing.expectEqual(@as(usize, 25), total); // 22 corpus + 3 demos
+    try std.testing.expectEqual(@as(usize, 36), total); // 22 corpus + 3 demos + 11 inst
 }
 
 test "a fresh createEmpty song round-trips through write + load" {

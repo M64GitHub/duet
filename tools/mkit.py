@@ -2,20 +2,32 @@
 """mkit — minimal Impulse Tracker writer for authoring test/demo songs.
 
 duetracker has a loader but no editor yet (that's M8); corpus songs that
-need exact, reproducible content are generated here. Sample-mode IT only
-(no instrument headers), uncompressed 8-bit PCM, full-mask pattern
-packing (no RLE compression — loaders must accept it, ITTECH allows it).
+need exact, reproducible content are generated here. Uncompressed 8-bit
+PCM, full-mask pattern packing (no RLE compression — loaders must accept
+it, ITTECH allows it). Since I.2a it also authors INSTRUMENT-MODE files:
+2.x IMPI blocks (554 bytes, ITTECH-nominal — 4 trailing wasted bytes),
+all three envelopes, note maps, NNA/DCT/DCA. Adding an instrument sets
+header flags bit 0x04; a song with none is byte-identical to what mkit
+wrote before instruments existed.
+
+mkit is deliberately a SECOND implementation of the format (the Zig
+loader/writer being the first): tests/corpus/inst/semantics.it authored
+here and parsed there is the cross-check a write(load(f)) round trip
+cannot provide.
 
 Library use:
     s = Song("name", speed=6, tempo=125)
     k = s.add_sample("kick", kick())          # 1-based sample number
+    i = s.add_instrument(Instrument("lead", sample=k,
+            vol_env=Env([(0, 64), (100, 0)])))  # 1-based instrument
     p = s.pattern(rows=64)
-    p.set(0, 0, note="C-5", ins=k)            # row, 0-based channel
+    p.set(0, 0, note="C-5", ins=i)            # row, 0-based channel
     s.orders = [0]
     s.write("out.it")
 
 CLI:
     python3 tools/mkit.py hybrid-demo out.it  # the M7 hybrid demo song
+    python3 tools/mkit.py inst-corpus tests/corpus/inst  # I.2a corpus
 """
 
 import math
@@ -42,6 +54,123 @@ def note_val(s):
     if u in ("FADE", "~~~"):
         return NOTE_FADE
     return int(u[2]) * 12 + SEMIS[u[:2]]
+
+
+# new note actions / duplicate checks (ITTECH instrument bytes)
+NNA_CUT, NNA_CONTINUE, NNA_OFF, NNA_FADE = 0, 1, 2, 3
+DCT_OFF, DCT_NOTE, DCT_SAMPLE, DCT_INS = 0, 1, 2, 3
+DCA_CUT, DCA_OFF, DCA_FADE = 0, 1, 2
+
+
+class Env:
+    """One IT envelope (82 bytes on disk).
+
+    points: [(tick, value)] — tick 0 first, ticks strictly increasing,
+    max 25 nodes. Values: volume 0..64, pan/pitch -32..+32.
+    loop / sus: (begin_node, end_node) index pairs or None. carry: a new
+    note continues the envelope instead of restarting it. filt marks the
+    pitch envelope as a filter envelope (bit 7).
+    An Env with points is ON; Env() is the disabled empty envelope.
+    """
+
+    def __init__(self, points=None, loop=None, sus=None, carry=False,
+                 filt=False):
+        self.points = list(points or [])
+        assert len(self.points) <= 25
+        self.loop = loop
+        self.sus = sus
+        self.carry = carry
+        self.filt = filt
+
+    def pack(self):
+        b = bytearray(82)
+        flg = 0
+        if self.points:
+            flg |= 1
+        if self.loop is not None:
+            flg |= 2
+        if self.sus is not None:
+            flg |= 4
+        if self.carry:
+            flg |= 8
+        if self.filt:
+            flg |= 128
+        b[0] = flg
+        b[1] = max(len(self.points), 2)
+        if self.loop is not None:
+            b[2], b[3] = self.loop
+        if self.sus is not None:
+            b[4], b[5] = self.sus
+        for i, (tick, val) in enumerate(self.points):
+            b[6 + 3 * i] = (val + 256) % 256  # value byte FIRST (i8)...
+            struct.pack_into("<H", b, 7 + 3 * i, tick)  # ...then the tick
+        return bytes(b)
+
+
+class Instrument:
+    """One IT 2.x instrument (IMPI, 554 bytes on disk).
+
+    sample: 1-based default sample — the whole note map points at it
+    (override ranges with map_range). fadeout is in FILE units (0..256;
+    the loader keeps it <<5, and 128 fades a full-volume note out in
+    8 ticks). dfp: 0..64 pans (bit 7 CLEAR = use); default is
+    0x80|32 = don't use. ifc/ifr: raw filter bytes (bit 7 = enabled).
+    """
+
+    def __init__(self, name, sample=1, nna=NNA_CUT, dct=DCT_OFF,
+                 dca=DCA_CUT, fadeout=0, pps=0, ppc=60, gbv=128,
+                 dfp=0x80 | 32, rv=0, rp=0, ifc=0, ifr=0, mch=0, mpr=0,
+                 midibnk=0, filename=b"", vol_env=None, pan_env=None,
+                 pitch_env=None):
+        self.name = name.encode()[:25]
+        self.filename = filename[:12]
+        self.nna, self.dct, self.dca = nna, dct, dca
+        self.fadeout = fadeout
+        self.pps, self.ppc = pps, ppc
+        self.gbv, self.dfp = gbv, dfp
+        self.rv, self.rp = rv, rp
+        self.ifc, self.ifr = ifc, ifr
+        self.mch, self.mpr, self.midibnk = mch, mpr, midibnk
+        self.vol_env = vol_env or Env()
+        self.pan_env = pan_env or Env()
+        self.pitch_env = pitch_env or Env()
+        self.note_map = [(n, sample) for n in range(120)]
+
+    def map_range(self, lo, hi, sample, transpose=0):
+        """Map written notes lo..hi (inclusive, 'C-5' or 0..119) to a
+        sample, sounding transposed by `transpose` semitones."""
+        lo, hi = note_val(lo), note_val(hi)
+        for n in range(lo, hi + 1):
+            self.note_map[n] = (max(0, min(119, n + transpose)), sample)
+
+    def pack(self):
+        b = bytearray(554)
+        b[0:4] = b"IMPI"
+        b[4:4 + len(self.filename)] = self.filename
+        b[0x11] = self.nna
+        b[0x12] = self.dct
+        b[0x13] = self.dca
+        struct.pack_into("<H", b, 0x14, self.fadeout)
+        struct.pack_into("<b", b, 0x16, self.pps)
+        b[0x17] = self.ppc
+        b[0x18] = self.gbv
+        b[0x19] = self.dfp
+        b[0x1A] = self.rv
+        b[0x1B] = self.rp
+        struct.pack_into("<H", b, 0x1C, 0x0214)  # tracker version
+        b[0x20:0x20 + len(self.name)] = self.name
+        b[0x3A] = self.ifc
+        b[0x3B] = self.ifr
+        b[0x3C] = self.mch
+        b[0x3D] = self.mpr
+        struct.pack_into("<H", b, 0x3E, self.midibnk)
+        for i, (note, smp) in enumerate(self.note_map):
+            b[0x40 + 2 * i] = note
+            b[0x41 + 2 * i] = smp
+        b[0x130:0x182] = self.vol_env.pack()
+        b[0x182:0x1D4] = self.pan_env.pack()
+        b[0x1D4:0x226] = self.pitch_env.pack()
+        return bytes(b)  # 0x226..0x229 stay zero: ITTECH's 4 wasted bytes
 
 
 class Pattern:
@@ -99,15 +228,24 @@ class Song:
         self.tempo = tempo
         self.gvol = gvol
         self.mixvol = mixvol
-        self.samples = []  # (name, bytes, c5speed, vol, loop)
+        self.samples = []  # (name, bytes, c5speed, vol, loop, dfp)
+        self.instruments = []  # Instrument objects; any -> flags |= 0x04
         self.patterns = []
         self.orders = []
         self.message = b""
 
-    def add_sample(self, name, data, c5speed=8363, vol=64, loop=None):
-        # data: iterable of signed ints -128..127 (converted at write time)
-        self.samples.append((name.encode()[:25], list(data), c5speed, vol, loop))
+    def add_sample(self, name, data, c5speed=8363, vol=64, loop=None,
+                   dfp=0):
+        # data: iterable of signed ints -128..127 (converted at write
+        # time). dfp: sample default pan — bit 7 SET = use (the inverse
+        # of the instrument byte), value 0..64.
+        self.samples.append(
+            (name.encode()[:25], list(data), c5speed, vol, loop, dfp))
         return len(self.samples)  # 1-based
+
+    def add_instrument(self, ins):
+        self.instruments.append(ins)
+        return len(self.instruments)  # 1-based
 
     def pattern(self, rows=64):
         p = Pattern(rows)
@@ -117,15 +255,17 @@ class Song:
     def write(self, path):
         orders = list(self.orders) + [255]  # terminating ---
         n_ord, n_smp, n_pat = len(orders), len(self.samples), len(self.patterns)
+        n_ins = len(self.instruments)
 
         hdr = bytearray(0xC0)
         hdr[0:4] = b"IMPM"
         hdr[4:4 + len(self.name)] = self.name
         struct.pack_into("<H", hdr, 0x1E, 4)  # pattern highlight
-        struct.pack_into("<HHHH", hdr, 0x20, n_ord, 0, n_smp, n_pat)
+        struct.pack_into("<HHHH", hdr, 0x20, n_ord, n_ins, n_smp, n_pat)
         struct.pack_into("<HH", hdr, 0x28, 0x1402, 0x0200)  # cwtv, cmwt
-        # flags: stereo | linear slides  (sample mode: no instruments bit)
-        struct.pack_into("<HH", hdr, 0x2C, 0x0001 | 0x0008, 0)
+        # flags: stereo | linear slides; any instrument = instrument mode
+        flags = 0x0001 | 0x0008 | (0x0004 if n_ins else 0)
+        struct.pack_into("<HH", hdr, 0x2C, flags, 0)
         hdr[0x30] = self.gvol
         hdr[0x31] = self.mixvol
         hdr[0x32] = self.speed
@@ -135,12 +275,16 @@ class Song:
             hdr[0x40 + i] = 32  # pan center
             hdr[0x80 + i] = 64  # channel vol
 
-        pos = 0xC0 + n_ord + 4 * n_smp + 4 * n_pat
+        pos = 0xC0 + n_ord + 4 * (n_ins + n_smp + n_pat)
         body = bytearray()
-        smp_offsets, pat_offsets = [], []
+        ins_offsets, smp_offsets, pat_offsets = [], [], []
+
+        for ins in self.instruments:
+            ins_offsets.append(pos + len(body))
+            body += ins.pack()
 
         smp_data_offsets = []
-        for name, data, c5, vol, loop in self.samples:
+        for name, data, c5, vol, loop, dfp in self.samples:
             smp_offsets.append(pos + len(body))
             sh = bytearray(0x50)
             sh[0:4] = b"IMPS"
@@ -153,6 +297,7 @@ class Song:
             sh[0x13] = vol
             sh[0x14:0x14 + len(name)] = name
             sh[0x2E] = 1  # signed PCM
+            sh[0x2F] = dfp  # default pan (bit 7 SET = use)
             struct.pack_into("<I", sh, 0x30, len(data))
             if loop:
                 struct.pack_into("<II", sh, 0x34, loop[0], loop[1])
@@ -166,13 +311,15 @@ class Song:
             body += struct.pack("<HH4x", len(packed), p.rows)
             body += packed
 
-        for i, (name, data, c5, vol, loop) in enumerate(self.samples):
+        for i, (name, data, c5, vol, loop, dfp) in enumerate(self.samples):
             struct.pack_into("<I", body, smp_data_offsets[i], pos + len(body))
             body += bytes((b + 256) % 256 for b in data)  # signed -> raw
 
         out = bytearray()
         out += hdr
         out += bytes(orders)
+        for o in ins_offsets:
+            out += struct.pack("<I", o)
         for o in smp_offsets:
             out += struct.pack("<I", o)
         for o in pat_offsets:
@@ -222,6 +369,24 @@ def hat(length=1700, rate=8363, seed=0xC10):
         hp = n - prev  # cheap high-pass
         prev = n
         out.append(int(95 * max(-1.0, min(1.0, hp)) * _env(t, 55)))
+    return out
+
+
+def tone(period=32, cycles=260, amp=95):
+    """Looped sine — the sustaining pad the instrument tests ride on.
+    period 32 @ c5speed 8363 sounds ~261 Hz (C-5); loop the whole thing
+    (whole periods, so the seam is silent)."""
+    return [int(amp * math.sin(2 * math.pi * i / period))
+            for i in range(period * cycles)]
+
+
+def tri(period=32, cycles=260, amp=95):
+    """Looped triangle — the second timbre for note-map splits."""
+    out = []
+    for i in range(period * cycles):
+        ph = (i % period) / period
+        v = 4 * ph - 1 if ph < 0.5 else 3 - 4 * ph
+        out.append(int(amp * v))
     return out
 
 
@@ -472,6 +637,199 @@ def co3_demo(path):
     print(f"wrote {path} ({n} bytes)")
 
 
+# ------------------------------------------------- the I.2a inst corpus
+
+def inst_corpus(dirpath):
+    """tests/corpus/inst/ — one instrument behavior per file, authored
+    here so the bytes are reproducible and INDEPENDENT of the Zig
+    writer. Every file: speed 6 / tempo 125 (tick = 20 ms, row = 120 ms)
+    on a looped sine so nothing but the feature under test shapes the
+    amplitude. tests/corpus/MANIFEST.md documents what each file must
+    do; tools/it-ab.sh scores the audible ones against openmpt123.
+    """
+    import os
+    os.makedirs(dirpath, exist_ok=True)
+    LOOP = (0, 32 * 260)
+
+    def song(name):
+        s = Song(name, speed=6, tempo=125)
+        return s, s.add_sample("tone", tone(), loop=LOOP)
+
+    def emit(s, fname):
+        n = s.write(os.path.join(dirpath, fname))
+        print(f"wrote {dirpath}/{fname} ({n} bytes)")
+
+    # env-decay: the volume envelope IS the amplitude story — 64 -> 0
+    # over 150 ticks (3.0 s), then silence to the pattern's end.
+    s, t = song("env decay")
+    s.add_instrument(Instrument("decay", sample=t,
+        vol_env=Env([(0, 64), (25, 52), (75, 20), (150, 0)])))
+    p = s.pattern(rows=64)
+    p.set(0, 0, note="C-5", ins=1)
+    s.orders = [0]
+    emit(s, "env-decay.it")
+
+    # env-sustain: attack to a SUSTAIN-LOOP plateau, note off at row 32
+    # (3.84 s) releases it down the 30->80-tick ramp (1.0 s).
+    s, t = song("env sustain")
+    s.add_instrument(Instrument("organ", sample=t,
+        vol_env=Env([(0, 0), (10, 64), (30, 64), (80, 0)], sus=(1, 2))))
+    p = s.pattern(rows=64)
+    p.set(0, 0, note="C-5", ins=1)
+    p.set(32, 0, note="OFF")
+    s.orders = [0]
+    emit(s, "env-sustain.it")
+
+    # env-loop: a LOOPING envelope tremolos a held note forever —
+    # 64->16->64 over 24 ticks (0.48 s period), key never released.
+    s, t = song("env loop")
+    s.add_instrument(Instrument("trem", sample=t,
+        vol_env=Env([(0, 64), (12, 16), (24, 64)], loop=(0, 2))))
+    p = s.pattern(rows=64)
+    p.set(0, 0, note="C-5", ins=1)
+    s.orders = [0]
+    emit(s, "env-loop.it")
+
+    # env-carry: the same 4 s decay envelope, retriggered every 6 rows.
+    # Rows 0-24: carry OFF, every note RESTARTS the decay (a loudness
+    # saw). Rows 32-56: carry ON, the envelope keeps falling straight
+    # through the retriggers. One channel, sequential, so mono RMS
+    # tells the two stories apart.
+    s, t = song("env carry")
+    s.add_instrument(Instrument("restart", sample=t,
+        vol_env=Env([(0, 64), (200, 0)])))
+    s.add_instrument(Instrument("carry", sample=t,
+        vol_env=Env([(0, 64), (200, 0)], carry=True)))
+    p = s.pattern(rows=64)
+    for r in (0, 6, 12, 18):
+        p.set(r, 0, note="C-5", ins=1)
+    p.set(24, 0, note="CUT")
+    for r in (32, 38, 44, 50):
+        p.set(r, 0, note="C-5", ins=2)
+    p.set(56, 0, note="CUT")
+    s.orders = [0]
+    emit(s, "env-carry.it")
+
+    # env-pan: a LOOPING pan envelope sweeps hard L -> hard R -> L over
+    # 100 ticks (2.0 s). Mono RMS is blind here — judge the L/R split
+    # (tools/it-ab.sh does, via its stereo-thirds check).
+    s, t = song("env pan")
+    s.add_instrument(Instrument("panner", sample=t,
+        pan_env=Env([(0, -32), (50, 32), (100, -32)], loop=(0, 2))))
+    p = s.pattern(rows=64)
+    p.set(0, 0, note="C-5", ins=1)
+    s.orders = [0]
+    emit(s, "env-pan.it")
+
+    # env-pitch: a looping ±2-semitone pitch-envelope wobble (1.0 s
+    # period). RMS is NEARLY BLIND to pitch — this file exists for the
+    # parse cross-check and the future vibrato comparator; the A/B only
+    # catches catastrophe (silence, wrong duration).
+    s, t = song("env pitch")
+    s.add_instrument(Instrument("wobble", sample=t,
+        pitch_env=Env([(0, 0), (12, 2), (25, 0), (37, -2), (50, 0)],
+                      loop=(0, 4))))
+    p = s.pattern(rows=64)
+    p.set(0, 0, note="C-5", ins=1)
+    s.orders = [0]
+    emit(s, "env-pitch.it")
+
+    # nna-modes: four 16-row sections, one NNA each — CUT (monophonic),
+    # CONTINUE (four voices pile up and hold), OFF (each release rides
+    # the sustain envelope's 0.3 s tail), FADE (1.28 s fadeout
+    # overlaps). All four share one sustain-plateau envelope and
+    # fadeout 16; S70 + ^^^ sweep the stack before each next section.
+    s, t = song("nna modes")
+    for nm, nna in (("nna cut", NNA_CUT), ("nna continue", NNA_CONTINUE),
+                    ("nna off", NNA_OFF), ("nna fade", NNA_FADE)):
+        s.add_instrument(Instrument(nm, sample=t, nna=nna, fadeout=16,
+            vol_env=Env([(0, 64), (10, 64), (25, 0)], sus=(0, 1))))
+    p = s.pattern(rows=64)
+    for sec in range(4):
+        base = sec * 16
+        for k, nm in enumerate(("C-5", "E-5", "G-5", "C-6")):
+            p.set(base + 4 * k, 0, note=nm, ins=sec + 1)
+        p.set(base + 14, 0, fx="S70")  # past-note cut sweeps the tails
+        p.set(base + 15, 0, note="CUT")
+    s.orders = [0]
+    emit(s, "nna-modes.it")
+
+    # fadeout-rates: no envelope, so note-off starts the fade at once.
+    # fadeout 16 -> a 1.28 s tail; fadeout 128 -> 0.16 s. The 8:1 tail
+    # ratio pins the <<5 fadeout scale (a <<6 misread halves it).
+    s, t = song("fadeout rates")
+    s.add_instrument(Instrument("fade slow", sample=t, fadeout=16))
+    s.add_instrument(Instrument("fade fast", sample=t, fadeout=128))
+    p = s.pattern(rows=64)
+    p.set(0, 0, note="C-5", ins=1)
+    p.set(8, 0, note="OFF")
+    p.set(24, 0, note="C-5", ins=2)
+    p.set(32, 0, note="OFF")
+    s.orders = [0]
+    emit(s, "fadeout-rates.it")
+
+    # dpan-priority: WHO WINS when both default pans are set? Three
+    # 16-row sections: (1) sample pan hard LEFT + instrument pan hard
+    # RIGHT — the verdict; (2) instrument pan alone -> must be RIGHT;
+    # (3) sample pan alone -> must be LEFT. openmpt123's render is the
+    # judge (tools/it-ab.sh prints the thirds); never transcribe the
+    # answer from another tracker's source.
+    s = Song("dpan priority", speed=6, tempo=125)
+    sl = s.add_sample("tone L", tone(), loop=LOOP, dfp=0x80 | 0)
+    sn = s.add_sample("tone", tone(), loop=LOOP, dfp=0)
+    s.add_instrument(Instrument("both set", sample=sl, dfp=64, fadeout=128))
+    s.add_instrument(Instrument("ins only", sample=sn, dfp=64, fadeout=128))
+    s.add_instrument(Instrument("smp only", sample=sl, dfp=0x80 | 32,
+                                fadeout=128))
+    p = s.pattern(rows=48)
+    for sec in range(3):
+        p.set(sec * 16, 0, note="C-5", ins=sec + 1)
+        p.set(sec * 16 + 14, 0, note="CUT")
+    s.orders = [0]
+    emit(s, "dpan-priority.it")
+
+    # notemap-split: notes below C-5 play the sine as written; C-5 and
+    # up play the TRIANGLE transposed an octave down. The two samples
+    # carry different volumes (64 vs 32) so a wrong map is a wrong
+    # loudness — visible to RMS, not just to ears.
+    s = Song("notemap split", speed=6, tempo=125)
+    s1 = s.add_sample("sine", tone(), loop=LOOP)
+    s2 = s.add_sample("tri", tri(), vol=32, loop=LOOP)
+    ins = Instrument("split", sample=s1, fadeout=128)
+    ins.map_range("C-5", "B-9", s2, transpose=-12)
+    s.add_instrument(ins)
+    p = s.pattern(rows=64)
+    for k, nm in enumerate(("C-4", "C-5", "E-4", "E-5",
+                            "G-4", "G-5", "C-6", "C-4")):
+        p.set(8 * k, 0, note=nm, ins=1)
+        p.set(8 * k + 6, 0, note="OFF")
+    s.orders = [0]
+    emit(s, "notemap-split.it")
+
+    # semantics: the PARSE PROBE — every instrument field carries a
+    # distinct, asymmetric value, asserted field-by-field by the Zig
+    # loader tests (src/it/tests.zig). Not an audio test: mkit and the
+    # loader are independent implementations, and this file is where
+    # they must agree. Change it and the test together or not at all.
+    s = Song("semantics probe", speed=6, tempo=125)
+    s.add_sample("alpha", tone(), loop=LOOP)
+    s.add_sample("beta", tri(), vol=32, loop=LOOP)
+    ins = Instrument("SEMANTICS PROBE ALPHA", filename=b"probe.iti",
+        sample=1, nna=NNA_OFF, dct=DCT_NOTE, dca=DCA_FADE, fadeout=37,
+        pps=-7, ppc=48, gbv=99, dfp=0x80 | 20, rv=13, rp=27, ifc=0xBC,
+        ifr=0x89, mch=5, mpr=17, midibnk=0x0203,
+        vol_env=Env([(0, 0), (10, 64), (20, 48), (120, 32)],
+                    sus=(1, 2), carry=True),
+        pan_env=Env([(0, -32), (64, 32), (128, -32)], loop=(0, 2)),
+        pitch_env=Env([(0, 31), (99, -15)], filt=True))
+    ins.map_range(60, 71, 2, transpose=-12)
+    s.add_instrument(ins)
+    p = s.pattern(rows=16)
+    p.set(0, 0, note="C-5", ins=1)
+    s.orders = [0]
+    emit(s, "semantics.it")
+
+
 def main():
     if len(sys.argv) == 3 and sys.argv[1] == "hybrid-demo":
         hybrid_demo(sys.argv[2])
@@ -481,6 +839,9 @@ def main():
         return
     if len(sys.argv) == 3 and sys.argv[1] == "co3-demo":
         co3_demo(sys.argv[2])
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "inst-corpus":
+        inst_corpus(sys.argv[2])
         return
     print(__doc__)
     sys.exit(1)

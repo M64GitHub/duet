@@ -1211,6 +1211,8 @@ pub const Player = struct {
         }
         ch.v.pos = start << 32;
 
+        // sample default pan (bit7 SET = use) WINS over the instrument's
+        // when both are set — oracle-pinned by inst/dpan-priority.it
         if (smp.default_pan & 128 != 0) ch.pan = @min(@as(i32, smp.default_pan & 127), 64);
     }
 

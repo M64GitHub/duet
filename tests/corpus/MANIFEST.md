@@ -52,6 +52,38 @@ Real-world scene modules from [The Mod Archive](https://modarchive.org/). Module
 - **Purple Motion**: his classics are S3M-format; the only .it found (`drop_mania_mobile.it`) is a later mobile-game track, not a canonical scene release — skipped.
 - `drozerix_-_perfect_pale.it` is musically a simple chiptune but 2.6 MB on disk (16-bit samples); the genuinely tiny simple files are `1_channel_moog.it` (5.6 KB) and `dk-tune.it` (4.1 KB).
 
+## inst/ (11 files, ~130 KB) — the I.2a instrument corpus
+
+Authored by `python3 tools/mkit.py inst-corpus tests/corpus/inst`
+(session 26, deterministic — regenerate and `cmp` at will). mkit is a
+deliberate SECOND implementation of ITTECH's instrument block (the Zig
+loader/writer being the first), which is what makes `semantics.it` a
+real cross-check: Python authored it, Zig asserts it field-by-field
+(`src/it/tests.zig`), and a shared misreading cannot hide the way it
+can inside a `write(load(f))` round trip.
+
+One behavior per file. All run speed 6 / tempo 125 (tick = 20 ms,
+row = 120 ms) on a looped sine (`tone()`, ~261 Hz at C-5), so nothing
+but the feature under test shapes the amplitude. `sh tools/it-ab.sh`
+scores every audible file against `openmpt123 --render` (RMS-envelope
+correlation, pinned 2026-08-06); the two pan files are judged by
+STEREO THIRDS (`tools/wav_lr.py`) instead, because a mono mix cannot
+see a pan bug.
+
+| File | Bytes | Expected behavior | Oracle |
+|---|---:|---|---|
+| env-decay.it | 9,236 | One held note; the volume envelope ramps 64→0 over 150 ticks (3.0 s), then silence to the pattern's end. The RMS envelope IS the volume envelope. | +1.000 |
+| env-sustain.it | 9,239 | Attack to a SUSTAIN-LOOP plateau (nodes 1–2); note off at row 32 (3.84 s) releases it down the 30→80-tick ramp (1.0 s). | +1.000 |
+| env-loop.it | 9,236 | A LOOPING envelope (64→16→64, 24 ticks) tremolos a held note forever — the key is never released; the loop cycles regardless. | +0.992 |
+| env-carry.it | 9,828 | The same 4 s decay envelope retriggered every 6 rows. Rows 0–24: carry OFF — every note restarts the decay (a loudness saw). Rows 32–56: carry ON — the envelope falls straight through the retriggers. | +1.000 |
+| env-pan.it | 9,236 | A looping pan envelope sweeps hard L → hard R → L over 100 ticks (2.0 s). Judged by stereo thirds; mono RMS is blind here. | sides match |
+| env-pitch.it | 9,236 | A looping ±2-semitone pitch-envelope wobble (1.0 s period). RMS is NEARLY BLIND to pitch — this row only catches catastrophe; the vibrato comparator (backlog) is its real judge. Exists mainly for the parse coverage. | +0.986 |
+| nna-modes.it | 10,998 | Four 16-row sections, one NNA each, notes every 4 rows on ONE channel: CUT is monophonic; CONTINUE piles four held voices up; OFF releases each old note down the sustain envelope's 0.3 s tail; FADE overlaps 1.28 s fadeouts. S70 + ^^^ sweep the stack between sections (S70 coverage for free). | +0.995 |
+| fadeout-rates.it | 9,804 | No envelope, so note-off starts the fade immediately. fadeout 16 → a 1.28 s tail; fadeout 128 → 0.16 s. The 8:1 tail ratio pins the `<<5` fadeout scale — a `<<6` misread halves it and the correlation collapses. | +1.000 |
+| dpan-priority.it | 18,757 | **The pan-precedence verdict.** Three 16-row sections: (1) sample pan hard LEFT + instrument pan hard RIGHT — both set; (2) instrument pan alone → must be RIGHT; (3) sample pan alone → must be LEFT. openmpt123 renders section 1 **hard LEFT: the SAMPLE's pan wins when both are set.** Our player (instrument pan applied first, sample pan last) was correct all along; a schism reading had suggested the opposite. Pinned so nobody "fixes" it. | 1:L 2:R 3:L |
+| notemap-split.it | 17,692 | Notes below C-5 play the sine as written; C-5 and up play the TRIANGLE transposed an octave down (note map, not pitch). The two samples carry different volumes (64 vs 32) so a wrong map is a wrong loudness — visible to RMS, not just ears. | +0.999 |
+| semantics.it | 17,592 | **The parse probe — not an audio row.** Every instrument field carries a distinct asymmetric value (NNA off / DCT note / DCA fade, fadeout 37, pps −7, gvol 99, random 13/27, filter bytes 0xBC/0x89, MIDI 5/17/0x0203, a 60–71→octave-down-sample-2 map, three envelopes with different flag sets, the pitch one FILTER-flagged). `src/it/tests.zig` asserts all of it. Change file and test together or not at all. | parse test |
+
 ## swm/ — SID-Wizard modules, all four formats
 
 The SWM corpus is vendored from `../SID-Wizard-1.97-sources-examples`

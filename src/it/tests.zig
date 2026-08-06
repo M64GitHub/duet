@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const loader = @import("loader.zig");
+const itf = @import("format.zig");
 
 test {
     _ = @import("writer.zig"); // round-trip corpus tests live there
@@ -11,6 +12,7 @@ test {
 const CORPUS_DIRS = [_][]const u8{
     "tests/corpus/classics",
     "tests/corpus/openmpt-tests",
+    "tests/corpus/inst",
 };
 
 test "entire corpus loads" {
@@ -42,7 +44,110 @@ test "entire corpus loads" {
             total += 1;
         }
     }
-    try std.testing.expectEqual(@as(usize, 22), total);
+    try std.testing.expectEqual(@as(usize, 33), total); // 22 + 11 inst (I.2a)
+}
+
+test "semantics.it — the mkit cross-check: two implementations, one meaning" {
+    // tools/mkit.py (Python) authored this file; the loader (Zig) parses
+    // it. They are INDEPENDENT implementations of ITTECH's instrument
+    // block, so field-by-field agreement here catches the shared
+    // misreadings a write(load(f)) round trip is structurally blind to.
+    // Change tools/mkit.py inst_corpus() and this test together, or not
+    // at all.
+    const gpa = std.testing.allocator;
+    const bytes = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/inst/semantics.it", 16 << 20);
+    defer gpa.free(bytes);
+    const mod = try loader.load(gpa, bytes);
+    defer mod.deinit();
+
+    try std.testing.expect(mod.flags.instruments);
+    try std.testing.expectEqual(@as(usize, 1), mod.instruments.len);
+    const ins = &mod.instruments[0];
+    try std.testing.expectEqualStrings("SEMANTICS PROBE ALPHA", ins.name);
+    try std.testing.expectEqualStrings("probe.iti", ins.filename);
+    try std.testing.expectEqual(@as(u8, 2), ins.nna); // note off
+    try std.testing.expectEqual(@as(u8, 1), ins.dct); // note
+    try std.testing.expectEqual(@as(u8, 2), ins.dca); // fade
+    try std.testing.expectEqual(@as(u32, 37 << 5), ins.fadeout); // file 37, <<5
+    try std.testing.expectEqual(@as(i8, -7), ins.pps);
+    try std.testing.expectEqual(@as(u8, 48), ins.ppc);
+    try std.testing.expectEqual(@as(u8, 99), ins.global_vol);
+    try std.testing.expectEqual(@as(u8, 0x80 | 20), ins.default_pan);
+    try std.testing.expectEqual(@as(u8, 13), ins.rand_vol);
+    try std.testing.expectEqual(@as(u8, 27), ins.rand_pan);
+    try std.testing.expectEqual(@as(u8, 0xBC), ins.filter_cutoff);
+    try std.testing.expectEqual(@as(u8, 0x89), ins.filter_resonance);
+    try std.testing.expectEqual(@as(u8, 5), ins.midi_chan);
+    try std.testing.expectEqual(@as(u8, 17), ins.midi_prog);
+    try std.testing.expectEqual(@as(u16, 0x0203), ins.midi_bank);
+
+    // note map: identity onto sample 1, except 60..71 -> octave down, sample 2
+    try std.testing.expectEqual(itf.NoteMapEntry{ .note = 59, .sample = 1 }, ins.note_map[59]);
+    try std.testing.expectEqual(itf.NoteMapEntry{ .note = 48, .sample = 2 }, ins.note_map[60]);
+    try std.testing.expectEqual(itf.NoteMapEntry{ .note = 59, .sample = 2 }, ins.note_map[71]);
+    try std.testing.expectEqual(itf.NoteMapEntry{ .note = 72, .sample = 1 }, ins.note_map[72]);
+
+    const ve = &ins.vol_env;
+    try std.testing.expect(ve.on and ve.sustain and ve.carry and !ve.loop and !ve.filter);
+    try std.testing.expectEqual(@as(u8, 4), ve.nodes);
+    try std.testing.expectEqual(@as(u8, 1), ve.sus_begin);
+    try std.testing.expectEqual(@as(u8, 2), ve.sus_end);
+    try std.testing.expectEqualSlices(itf.Envelope.Node, &[_]itf.Envelope.Node{
+        .{ .value = 0, .tick = 0 },
+        .{ .value = 64, .tick = 10 },
+        .{ .value = 48, .tick = 20 },
+        .{ .value = 32, .tick = 120 },
+    }, ve.points[0..4]);
+
+    const pe = &ins.pan_env;
+    try std.testing.expect(pe.on and pe.loop and !pe.sustain and !pe.carry);
+    try std.testing.expectEqual(@as(u8, 3), pe.nodes);
+    try std.testing.expectEqual(@as(u8, 0), pe.loop_begin);
+    try std.testing.expectEqual(@as(u8, 2), pe.loop_end);
+    try std.testing.expectEqualSlices(itf.Envelope.Node, &[_]itf.Envelope.Node{
+        .{ .value = -32, .tick = 0 },
+        .{ .value = 32, .tick = 64 },
+        .{ .value = -32, .tick = 128 },
+    }, pe.points[0..3]);
+
+    const te = &ins.pitch_env;
+    try std.testing.expect(te.on and te.filter and !te.loop and !te.sustain);
+    try std.testing.expectEqual(@as(u8, 2), te.nodes);
+    try std.testing.expectEqualSlices(itf.Envelope.Node, &[_]itf.Envelope.Node{
+        .{ .value = 31, .tick = 0 },
+        .{ .value = -15, .tick = 99 },
+    }, te.points[0..2]);
+}
+
+test "sanitizeEnvelope drops flags whose indices name no node (the 1.x guard)" {
+    var env = itf.Envelope{
+        .on = true,
+        .loop = true,
+        .sustain = true,
+        .nodes = 3,
+        .loop_begin = 0,
+        .loop_end = 200, // names no node -> the flag must go
+        .sus_begin = 2,
+        .sus_end = 1, // begin past end -> the flag must go
+    };
+    env.points[0].tick = 7; // must be pinned back to 0
+    loader.sanitizeEnvelope(&env);
+    try std.testing.expect(env.on and !env.loop and !env.sustain);
+    try std.testing.expectEqual(@as(u16, 0), env.points[0].tick);
+    try std.testing.expectEqual(@as(u8, 200), env.loop_end); // value kept: byte identity
+
+    var ok = itf.Envelope{
+        .on = true,
+        .loop = true,
+        .sustain = true,
+        .nodes = 3,
+        .loop_begin = 0,
+        .loop_end = 2,
+        .sus_begin = 1,
+        .sus_end = 1,
+    };
+    loader.sanitizeEnvelope(&ok);
+    try std.testing.expect(ok.loop and ok.sustain); // valid flags survive
 }
 
 test "dk-tune counts match openmpt123 --info" {
