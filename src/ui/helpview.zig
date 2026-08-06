@@ -468,6 +468,24 @@ fn drawInstruments(
     p.str(lx, y, "a sample lives in the .it -", theme.text_dim, theme.bg);
     y += 1;
     p.str(lx, y, "the PROJECT save writes it", theme.text_dim, theme.bg);
+    y += 2;
+    sec(p, lx, y, "THE I## EDITOR");
+    y += 1;
+    fixed(p, lx, y, "UP+strip", "GENERAL MAP VOL PAN PITCH");
+    y += 1;
+    fixed(p, lx, y, "MAP: a", "spread this row to all keys");
+    y += 2;
+    sec(p, lx, y, "ITS ENVELOPES (VOL/PAN/PITCH)");
+    y += 1;
+    fixed(p, lx, y, "UP/DOWN", "walk nodes  L/R: tick|val");
+    y += 1;
+    fixed(p, lx, y, "SH+arrow", "DRAG the node on the graph");
+    y += 1;
+    fixed(p, lx, y, "ENTER", "+node (midpoint)  BKSP -node");
+    y += 1;
+    fixed(p, lx, y, "s S l L", "sustain/loop band on node");
+    y += 1;
+    fixed(p, lx, y, "e c f", "on/off  carry  filter(pitch)");
 
     // right column: the SID half, then what both editors share
     y = top;
@@ -641,12 +659,21 @@ test "help: a page taller than the window scrolls, and stops at its end" {
     // scrolling by 3 puts the old row 3 where row 0 was
     try tt.expectEqualSlices(u8, &top[3], &mid[0]);
 
-    // ... and past the end it CLAMPS rather than emptying the page
+    // ... and past the end it CLAMPS rather than emptying the page:
+    // scroll = 9999 shows exactly the scroll = max view (comparing the
+    // two draws directly keeps this true at ANY page height — indexing
+    // the unscrolled capture at `max` broke the day a page outgrew the
+    // window by more than the window)
+    var end_exact: [64][80]u8 = undefined;
+    st.help_scroll = max;
+    c.clear();
+    draw(&c, &st, &km);
+    _ = bodyLines(&c, &end_exact);
     st.help_scroll = 9999;
     c.clear();
     draw(&c, &st, &km);
     _ = bodyLines(&c, &end);
-    try tt.expectEqualSlices(u8, &top[max], &end[0]);
+    try tt.expectEqualSlices(u8, &end_exact[0], &end[0]);
     var blank = true;
     for (end[h - 1]) |ch| {
         if (ch != ' ') blank = false;

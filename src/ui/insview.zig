@@ -194,6 +194,8 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
             "LEFT/RIGHT turn the page  DOWN edits  ESC back"
         else if (st.iti_ed.sub == .map)
             "arrows  digits sample  SH+arrows transpose  a spread  ESC back"
+        else if (st.iti_ed.sub.kind() != null)
+            "arrows  digits type  SH+arrows drag  ENTER +node  BKSP -node"
         else
             "arrows move  digits type  ENTER switch  SPACE test  ESC back")
     else if (st.ins_focus == .editor)
@@ -268,7 +270,7 @@ fn drawItDetail(c: *TextCanvas, st: *const hud.State, idx: usize) void {
     switch (st.iti_ed.sub) {
         .general => drawItGeneral(c, st, inst, &buf),
         .map => drawItMap(c, st, inst, &buf),
-        .vol, .pan, .pitch => drawItEnvCard(c, st, inst, st.iti_ed.sub, &buf),
+        .vol, .pan, .pitch => drawItEnvEditor(c, st, inst, st.iti_ed.sub, &buf),
     }
 
     // ---- what the field under the cursor DOES ------------------------
@@ -506,49 +508,179 @@ fn drawItMap(c: *TextCanvas, st: *const hud.State, inst: *const itf.Instrument, 
     widgets.scrollbar(c, x + 22, ITI_TOP, vis, 120, vis, ed.map_scroll);
 }
 
-// ---- VOL / PAN / PITCH: read-only cards until I.2c ------------------
+// ---- VOL / PAN / PITCH: the envelope editor (I.2c) ------------------
+//
+// The node LIST is the editable half (the map's model: nodes are rows,
+// TICK | VALUE the columns, the pink block the cursor) and THE GRAPH is
+// the pixel half beside it — the same two-layer convention as the
+// waveform pane: pixels carry the light, a text RULER under them
+// carries the same geometry so --dump-screen sees what a PNG shows.
 
-fn drawItEnvCard(c: *TextCanvas, st: *const hud.State, inst: *const itf.Instrument, sub: insedit.SubPage, buf: []u8) void {
-    _ = st;
+/// The node list's column, incl. its scrollbar — the graph starts after.
+pub const ENV_LIST_W: usize = 16;
+
+/// Node rows that fit: from under the list header down past the graph
+/// (the ruler only spans the graph's columns, so the list keeps going).
+pub fn envListVisible(h: usize) usize {
+    return if (h > 11) h - 11 else 1;
+}
+
+fn envRulerY(h: usize) usize {
+    return h -| 6;
+}
+
+/// The graph in TEXT cells (pixels double the rows), or null when the
+/// terminal is too narrow — the list alone still edits everything.
+pub fn envGraphBox(cw: usize, ch: usize) ?Box {
+    const x = DETAIL_X + ENV_LIST_W;
+    const ry = envRulerY(ch);
+    if (cw <= x + 10 or ry <= ITI_TOP + 2) return null;
+    return .{ .x = x, .y = ITI_TOP, .w = cw - x - 1, .h = ry - ITI_TOP };
+}
+
+/// The tick of the last node = the graph's whole width.
+fn envSpan(env: *const itf.Envelope) u32 {
+    if (env.nodes == 0) return 0;
+    return env.points[env.nodes - 1].tick;
+}
+
+fn drawItEnvEditor(c: *TextCanvas, st: *const hud.State, inst: *const itf.Instrument, sub: insedit.SubPage, buf: []u8) void {
     const x = DETAIL_X;
     const env = sub.env(inst).?;
-    const label: []const u8 = switch (sub) {
-        .vol => "VOL-ENV  ",
-        .pan => "PAN-ENV  ",
-        else => "PITCH-ENV",
-    };
-    drawEnvLine(c, x, ITI_TOP - 1, buf, label, env);
-    if (env.on and sub == .pitch and env.filter)
-        c.putStr(x + 30, ITI_TOP - 1, "(FILTER envelope)", theme.accent_hot, theme.bg);
-    if (env.on) {
-        var y = ITI_TOP + 1;
-        if (env.loop) {
-            const s = std.fmt.bufPrint(buf[0..48], "loop {d}..{d}", .{ env.loop_begin, env.loop_end }) catch "";
-            c.putStr(x, y, s, theme.accent_pink, theme.bg);
-            y += 1;
-        }
-        if (env.sustain) {
-            const s = std.fmt.bufPrint(buf[0..48], "sustain {d}..{d}", .{ env.sus_begin, env.sus_end }) catch "";
-            c.putStr(x, y, s, theme.accent, theme.bg);
-            y += 1;
-        }
-        y += 1;
-        const room = c.h -| 4 -| y;
-        const show = @min(@as(usize, env.nodes), room);
-        var i: usize = 0;
-        while (i < show) : (i += 1) {
-            const p = env.points[i];
-            const s = std.fmt.bufPrint(buf[0..48], "{d:0>2}  tick {d: >4}  val {d: >3}", .{
-                i, p.tick, p.value,
-            }) catch "";
-            c.putStr(x, y + i, s, theme.text, theme.bg);
-        }
-        if (show < env.nodes) {
-            const s = std.fmt.bufPrint(buf[0..24], "+{d} more", .{env.nodes - show}) catch "";
-            c.putStr(x, y + show, s, theme.text_dim, theme.bg);
-        }
+    const ed = &st.iti_ed;
+    const focused = st.ins_focus == .editor and !ed.on_strip;
+
+    // ---- the flags line: what this envelope IS right now -------------
+    var fx = x;
+    const on_s: []const u8 = if (env.on) "ON " else "-- ";
+    c.putStr(fx, ITI_TOP - 1, on_s, if (env.on) theme.note_col else theme.text_dim, theme.bg);
+    fx += 4;
+    const sus_s = if (env.sustain)
+        std.fmt.bufPrint(buf[0..24], "SUS {d}..{d}", .{ env.sus_begin, env.sus_end }) catch "SUS"
+    else
+        "SUS --";
+    c.putStr(fx, ITI_TOP - 1, sus_s, if (env.sustain) theme.accent else theme.text_dim, theme.bg);
+    fx += sus_s.len + 3;
+    const loop_s = if (env.loop)
+        std.fmt.bufPrint(buf[24..48], "LOOP {d}..{d}", .{ env.loop_begin, env.loop_end }) catch "LOOP"
+    else
+        "LOOP --";
+    c.putStr(fx, ITI_TOP - 1, loop_s, if (env.loop) theme.accent_pink else theme.text_dim, theme.bg);
+    fx += loop_s.len + 3;
+    c.putStr(fx, ITI_TOP - 1, "CARRY", if (env.carry) theme.note_col else theme.text_dim, theme.bg);
+    fx += 8;
+    if (sub == .pitch) {
+        c.putStr(fx, ITI_TOP - 1, "FILTER", if (env.filter) theme.accent_hot else theme.text_dim, theme.bg);
+        fx += 9;
     }
-    c.putStr(x, c.h - 5, "(the node editor lands with I.2c)", theme.text_dim, theme.bg);
+    if (env.nodes > 0) {
+        const n_s = std.fmt.bufPrint(buf[48..72], "NODE {d}/{d}", .{
+            @min(ed.env.node, env.nodes - 1), env.nodes,
+        }) catch "";
+        if (fx + n_s.len < c.w) c.putStr(c.w - n_s.len - 1, ITI_TOP - 1, n_s, theme.text_dim, theme.bg);
+    }
+
+    // ---- the node list: the editable half ----------------------------
+    c.putStr(x, ITI_TOP, "N", theme.chan_hdr, theme.bg);
+    c.putStr(x + 4, ITI_TOP, "TICK", theme.chan_hdr, theme.bg);
+    c.putStr(x + 10, ITI_TOP, "VAL", theme.chan_hdr, theme.bg);
+    if (env.nodes == 0) {
+        c.putStr(x, ITI_TOP + 2, "empty", theme.text_dim, theme.bg);
+        c.putStr(x, ITI_TOP + 3, "'e' arms it", theme.text_dim, theme.bg);
+        c.putStr(x, ITI_TOP + 4, "(2 nodes)", theme.text_dim, theme.bg);
+    }
+    const vis = envListVisible(c.h);
+    var i: usize = 0;
+    while (i < vis) : (i += 1) {
+        const row = @as(usize, ed.env.scroll) + i;
+        if (row >= env.nodes) break;
+        const y = ITI_TOP + 1 + i;
+        const p = env.points[row];
+        const on_row = focused and row == ed.env.node;
+        const idx_s = std.fmt.bufPrint(buf[0..4], "{d:0>2}", .{row}) catch "??";
+        c.putStr(x, y, idx_s, theme.rownum, theme.bg);
+        // TICK cell (node 0's is pinned — it reads dim)
+        const t_on = on_row and ed.env.col == 0;
+        if (t_on and insedit.entryEmpty(ed)) {
+            c.putRepeat(x + 3, y, 5, ' ', theme.bg, theme.accent_pink);
+        } else {
+            const t_s = std.fmt.bufPrint(buf[4..12], "{d}", .{p.tick}) catch "?";
+            const t_fg = if (t_on) theme.bg else if (row == 0) theme.text_dim else theme.text;
+            const t_bg = if (t_on) theme.accent_pink else theme.bg;
+            c.putRepeat(x + 3, y, 5, ' ', t_fg, t_bg);
+            c.putStr(x + 3 + (5 - @min(t_s.len, 5)), y, t_s[0..@min(t_s.len, 5)], t_fg, t_bg);
+        }
+        // VALUE cell
+        const v_on = on_row and ed.env.col == 1;
+        if (v_on and insedit.entryEmpty(ed)) {
+            c.putRepeat(x + 9, y, 4, ' ', theme.bg, theme.accent_pink);
+        } else {
+            const v_s = std.fmt.bufPrint(buf[12..20], "{d}", .{p.value}) catch "?";
+            const v_fg = if (v_on) theme.bg else envValColor(env, @intCast(row));
+            const v_bg = if (v_on) theme.accent_pink else theme.bg;
+            c.putRepeat(x + 9, y, 4, ' ', v_fg, v_bg);
+            c.putStr(x + 9 + (4 - @min(v_s.len, 4)), y, v_s[0..@min(v_s.len, 4)], v_fg, v_bg);
+        }
+        // band edges, said in the list too (dump-visible)
+        if (env.sustain and (row == env.sus_begin or row == env.sus_end))
+            c.put(x + 14, y, 'S', theme.accent, theme.bg)
+        else if (env.loop and (row == env.loop_begin or row == env.loop_end))
+            c.put(x + 14, y, 'L', theme.accent_pink, theme.bg);
+    }
+    widgets.scrollbar(c, x + ENV_LIST_W - 1, ITI_TOP + 1, vis, env.nodes, vis, ed.env.scroll);
+
+    // ---- the ruler: the graph's geometry in the text layer -----------
+    if (envGraphBox(c.w, c.h)) |box| drawEnvRuler(c, st, env, box, focused, buf);
+}
+
+/// A node's value hue: in the SUSTAIN it reads accent, in the LOOP
+/// pink, otherwise the vol column's blue — and everything dims when
+/// the envelope is off (stored, not sounding).
+fn envValColor(env: *const itf.Envelope, node: u8) Rgb {
+    if (!env.on) return theme.text_dim;
+    if (env.sustain and node >= env.sus_begin and node <= env.sus_end) return theme.accent;
+    if (env.loop and node >= env.loop_begin and node <= env.loop_end) return theme.accent_pink;
+    return theme.vol_col;
+}
+
+/// The waveform ruler's twin over envelope ticks: the loop span
+/// doubled, the sustain heavy, a dot per node, and the focused node's
+/// tick written underneath — the half --dump-screen can see.
+fn drawEnvRuler(c: *TextCanvas, st: *const hud.State, env: *const itf.Envelope, box: Box, focused: bool, buf: []u8) void {
+    const y = box.y + box.h;
+    const len = envSpan(env);
+    c.putRepeat(box.x, y, box.w, 0x2500, theme.sep, theme.bg); // ─
+    if (env.nodes == 0) return;
+    if (env.sustain and env.sus_end < env.nodes) {
+        const a = frameCol(box, len, env.points[env.sus_begin].tick);
+        const b = frameCol(box, len, env.points[env.sus_end].tick);
+        c.putRepeat(a, y, b - a + 1, 0x2501, theme.accent, theme.bg); // ━
+    }
+    if (env.loop and env.loop_end < env.nodes) {
+        const a = frameCol(box, len, env.points[env.loop_begin].tick);
+        const b = frameCol(box, len, env.points[env.loop_end].tick);
+        c.putRepeat(a, y, b - a + 1, 0x2550, theme.accent_pink, theme.bg); // ═
+    }
+    var i: usize = 0;
+    while (i < env.nodes) : (i += 1) {
+        const col = frameCol(box, len, env.points[i].tick);
+        c.put(col, y, 0x2022, theme.text_bright, theme.bg); // •
+    }
+    // the scale: the ends always, the focused node's own tick under it
+    const sy = y + 1;
+    if (sy >= c.h - 3) return;
+    c.putStr(box.x, sy, "0", theme.text_dim, theme.bg);
+    const end_s = std.fmt.bufPrint(buf[0..12], "{d}", .{len}) catch "";
+    if (end_s.len < box.w)
+        c.putStr(box.x + box.w - end_s.len, sy, end_s, theme.text_dim, theme.bg);
+    if (focused) {
+        const node = @min(st.iti_ed.env.node, env.nodes - 1);
+        const tick = env.points[node].tick;
+        const s = std.fmt.bufPrint(buf[12..24], "{d}", .{tick}) catch "";
+        const col = frameCol(box, len, tick);
+        const sx = @min(col -| (s.len / 2), box.x + box.w -| s.len);
+        c.putStr(@max(sx, box.x), sy, s, theme.accent_pink, theme.bg);
+    }
 }
 
 fn drawEnvLine(
@@ -906,15 +1038,124 @@ fn smpFieldColor(f: smpedit.Field, v: u32, smp: *const itf.Sample) Rgb {
 
 pub fn drawPixels(f: *movy.Frame, st: *const hud.State) void {
     if (st.page() != .instruments) return;
-    const smp = st.smpSel() orelse return;
     const cw: usize = @intCast(f.w);
     const ch: usize = @intCast(@divTrunc(f.h, 2));
+    // an I## on an envelope page: the graph editor's light (I.2c)
+    if (st.itiSel()) |inst| {
+        if (st.iti_ed.sub.env(inst)) |env| {
+            if (envGraphBox(cw, ch)) |box| drawEnvGraph(f, st, env, st.iti_ed.sub, box);
+        }
+        return;
+    }
+    const smp = st.smpSel() orelse return;
     const lay = waveLayout(st, cw, ch) orelse return;
     if (smpedit.frames(smp) == 0) return;
     const cur = smpedit.slotOf(st.smp_ed.cur.idx).f;
     const focused = st.ins_focus == .editor;
     drawOverview(f, smp, lay.over, if (focused) cur else null);
     if (lay.splice) |sp| drawSplice(f, smp, sp, lay.sus);
+}
+
+// ------------------------------------------------ the envelope's light
+//
+// The same discipline as the waveform: the band washes ARE the loop
+// and sustain windows, the STROKE carries the glow (a filled shape
+// loses its hue — GOTCHAS § movy), and the ramp is the logo's own,
+// driven by |value| so a quiet envelope sits in the dark pink and a
+// full-level one crests into ice. An OFF envelope recedes whole.
+
+/// value -> pixel row. VOL's floor is the box bottom; PAN/PITCH are
+/// signed, so their zero line is the middle.
+fn envValRow(sub: insedit.SubPage, py: i32, ph: i32, value: i32) i32 {
+    if (sub == .vol) {
+        const span: i32 = @max(ph - 1, 1);
+        return py + (ph - 1) - @divTrunc(value * span, 64);
+    }
+    const mid = py + @divTrunc(ph, 2);
+    const half: i32 = @max(@divTrunc(ph, 2) - 1, 1);
+    return mid - @divTrunc(value * half, 32);
+}
+
+/// |value| as 0..1 for the ramp.
+fn envLevel(sub: insedit.SubPage, value: i32) f32 {
+    const range: f32 = if (sub == .vol) 64.0 else 32.0;
+    return @min(@abs(@as(f32, @floatFromInt(value))) / range, 1.0);
+}
+
+fn drawEnvGraph(f: *movy.Frame, st: *const hud.State, env: *const itf.Envelope, sub: insedit.SubPage, box: Box) void {
+    const px: i32 = @intCast(box.x);
+    const py: i32 = @intCast(box.y * 2);
+    const pw: i32 = @intCast(box.w);
+    const ph: i32 = @intCast(box.h * 2);
+    f.rect(px, py, pw, ph, theme.WAVE_SLOT);
+    if (env.nodes == 0) return;
+    const len = envSpan(env);
+    const dim: f32 = if (env.on) 1.0 else theme.env_dim;
+
+    // the windows, behind the stroke (loop wins a shared column)
+    if (env.sustain and env.sus_end < env.nodes)
+        shadeSpan(f, box, len, env.points[env.sus_begin].tick, env.points[env.sus_end].tick, theme.WAVE_SUS_BG.scale(dim));
+    if (env.loop and env.loop_end < env.nodes)
+        shadeSpan(f, box, len, env.points[env.loop_begin].tick, env.points[env.loop_end].tick, theme.WAVE_LOOP_BG.scale(dim));
+
+    // the zero line
+    const base_y = envValRow(sub, py, ph, 0);
+    f.hline(px, base_y, pw, theme.WAVE_BASE.scale(dim));
+
+    // the band edges wear the waveform's marker vocabulary: sustain
+    // dashed, loop solid — texture as well as hue
+    if (env.sustain and env.sus_end < env.nodes) {
+        marker(f, box, len, env.points[env.sus_begin].tick, theme.WAVE_MARK_SUS.scale(dim), false, true);
+        marker(f, box, len, env.points[env.sus_end].tick, theme.WAVE_MARK_SUS.scale(dim), false, true);
+    }
+    if (env.loop and env.loop_end < env.nodes) {
+        marker(f, box, len, env.points[env.loop_begin].tick, theme.WAVE_MARK.scale(dim), false, false);
+        marker(f, box, len, env.points[env.loop_end].tick, theme.WAVE_MARK.scale(dim), false, false);
+    }
+
+    // THE STROKE: node to node, the glow riding the line itself
+    var k: usize = 0;
+    while (k + 1 < env.nodes) : (k += 1) {
+        const x0: i32 = @intCast(frameCol(box, len, env.points[k].tick));
+        const x1: i32 = @intCast(frameCol(box, len, env.points[k + 1].tick));
+        const y0 = envValRow(sub, py, ph, env.points[k].value);
+        const y1 = envValRow(sub, py, ph, env.points[k + 1].value);
+        const v0: f32 = envLevel(sub, env.points[k].value);
+        const v1: f32 = envLevel(sub, env.points[k + 1].value);
+        strokeSeg(f, x0, y0, x1, y1, v0, v1, dim);
+    }
+
+    // the nodes: small ticks standing in the line; the cursor's goes
+    // hot and takes the strongest glow on the page
+    const focused = st.ins_focus == .editor and !st.iti_ed.on_strip;
+    const cur_node: usize = @min(st.iti_ed.env.node, env.nodes - 1);
+    k = 0;
+    while (k < env.nodes) : (k += 1) {
+        const nx: i32 = @intCast(frameCol(box, len, env.points[k].tick));
+        const ny = envValRow(sub, py, ph, env.points[k].value);
+        const hot = focused and k == cur_node;
+        const col = if (hot) theme.WAVE_SEAM else theme.ENV_NODE.scale(dim);
+        const r: i32 = if (hot) 2 else 1;
+        f.vline(nx, ny - r, r * 2 + 1, col);
+        f.gvline(nx, ny - r, r * 2 + 1, col.scale(if (hot) theme.env_glow_node else theme.env_glow_stroke));
+    }
+}
+
+/// One segment of the stroke, stepped along its longer axis so the
+/// line stays continuous, the ramp interpolating between its ends.
+fn strokeSeg(f: *movy.Frame, x0: i32, y0: i32, x1: i32, y1: i32, v0: f32, v1: f32, dim: f32) void {
+    const dx = x1 - x0; // ticks are monotonic: never negative
+    const dy = y1 - y0;
+    const steps: i32 = @max(@max(dx, @as(i32, @intCast(@abs(dy)))), 1);
+    var i: i32 = 0;
+    while (i <= steps) : (i += 1) {
+        const t: f32 = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(steps));
+        const xx = x0 + @divTrunc(dx * i, steps);
+        const yy = y0 + @divTrunc(dy * i, steps);
+        const col = theme.waveRamp(v0 + (v1 - v0) * t).scale(dim);
+        f.px(xx, yy, col);
+        f.gpx(xx, yy, col.scale(theme.env_glow_stroke));
+    }
 }
 
 /// The whole sample at a glance: a slot, the loop and sustain spans

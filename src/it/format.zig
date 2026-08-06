@@ -99,6 +99,54 @@ pub const Envelope = struct {
     sus_begin: u8 = 0,
     sus_end: u8 = 0,
     points: [25]Node = @splat(.{}),
+
+    /// Deterministic byte image for undo blobs. NOT a file layout (the
+    /// writer has its own) and NOT @bitCast of the struct — Node has a
+    /// padding byte, and padding garbage would make two equal envelopes
+    /// compare unequal. flags, nodes, the four band indices, then
+    /// 25 x {value, tick lo, tick hi}.
+    pub const PACK_LEN: usize = 6 + 25 * 3;
+
+    pub fn pack(self: *const Envelope) [PACK_LEN]u8 {
+        var out: [PACK_LEN]u8 = undefined;
+        out[0] = @as(u8, @intFromBool(self.on)) |
+            @as(u8, @intFromBool(self.loop)) << 1 |
+            @as(u8, @intFromBool(self.sustain)) << 2 |
+            @as(u8, @intFromBool(self.carry)) << 3 |
+            @as(u8, @intFromBool(self.filter)) << 4;
+        out[1] = self.nodes;
+        out[2] = self.loop_begin;
+        out[3] = self.loop_end;
+        out[4] = self.sus_begin;
+        out[5] = self.sus_end;
+        for (self.points, 0..) |p, i| {
+            out[6 + i * 3] = @bitCast(p.value);
+            out[7 + i * 3] = @intCast(p.tick & 0xFF);
+            out[8 + i * 3] = @intCast(p.tick >> 8);
+        }
+        return out;
+    }
+
+    pub fn unpack(bytes: []const u8) ?Envelope {
+        if (bytes.len != PACK_LEN) return null;
+        var env = Envelope{
+            .on = bytes[0] & 1 != 0,
+            .loop = bytes[0] & 2 != 0,
+            .sustain = bytes[0] & 4 != 0,
+            .carry = bytes[0] & 8 != 0,
+            .filter = bytes[0] & 16 != 0,
+            .nodes = @min(bytes[1], 25),
+            .loop_begin = bytes[2],
+            .loop_end = bytes[3],
+            .sus_begin = bytes[4],
+            .sus_end = bytes[5],
+        };
+        for (&env.points, 0..) |*p, i| {
+            p.value = @bitCast(bytes[6 + i * 3]);
+            p.tick = @as(u16, bytes[7 + i * 3]) | @as(u16, bytes[8 + i * 3]) << 8;
+        }
+        return env;
+    }
 };
 
 pub const NoteMapEntry = struct { note: u8 = 0, sample: u8 = 0 };
@@ -535,6 +583,27 @@ test "orderlist: insert and delete never move the buffer" {
     while (m.orders.len > 1) _ = m.deleteOrder(0);
     try t.expect(!m.deleteOrder(0));
     try t.expectEqual(@as(usize, 1), m.orders.len);
+}
+
+test "envelope pack/unpack: a deterministic round trip, padding-free" {
+    var env = Envelope{
+        .on = true,
+        .sustain = true,
+        .nodes = 3,
+        .sus_begin = 1,
+        .sus_end = 2,
+    };
+    env.points[0] = .{ .tick = 0, .value = 64 };
+    env.points[1] = .{ .tick = 300, .value = -32 };
+    env.points[2] = .{ .tick = 9999, .value = 0 };
+    const img = env.pack();
+    const back = Envelope.unpack(&img).?;
+    try t.expectEqual(env, back);
+    // determinism: the same VALUE gives the same BYTES (no padding noise)
+    var twin = back;
+    twin.points[1].value = -32;
+    try t.expectEqualSlices(u8, &img, &twin.pack());
+    try t.expectEqual(@as(?Envelope, null), Envelope.unpack(img[0..10]));
 }
 
 test "orderlist: the cap holds, and setOrders restores a whole list" {

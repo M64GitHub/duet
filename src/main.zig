@@ -113,6 +113,7 @@ const patedit = @import("ui/patedit.zig");
 const swiedit = @import("ui/swiedit.zig");
 const smpedit = @import("ui/smpedit.zig");
 const insedit = @import("ui/insedit.zig");
+const envedit = @import("ui/envedit.zig");
 
 const MIN_COLS: usize = 80;
 const MIN_ROWS: usize = 24;
@@ -722,7 +723,7 @@ pub fn main() !void {
         keymap.default();
 
     switch (mode) {
-        .shot => |s| try runShot(allocator, s.frames, s.path, start_page, start_viz, start_bars, start_logo, start_col_view),
+        .shot => |s| try runShot(allocator, s.frames, s.path, start_page, start_viz, start_bars, start_logo, start_col_view, start_ins_page),
         .audio_test => try runAudioTest(),
         .dump => {
             // IT first when both are loaded (IT is the timing master)
@@ -1649,6 +1650,7 @@ fn runShot(
     bars: hud.BarStyle,
     logo: bool,
     col_view: hud.ColView,
+    iti_page: ?insedit.SubPage,
 ) !void {
     const frame = try movy.Frame.init(allocator, 120, 80);
     defer frame.deinit();
@@ -1733,6 +1735,49 @@ fn runShot(
             frame.beginFrame();
             hud.drawPixels(frame, &st);
             songview.drawPixels(frame, &st);
+            frame.composite();
+        }
+    } else if (page == .instruments and iti_page != null and iti_page.?.kind() != null) {
+        // headless ENVELOPE GRAPH verification (I.2c): a synthesized
+        // instrument whose envelope uses every visible feature — an
+        // attack-decay-sustain-release shape, a sustain band, a loop
+        // band, the cursor on a mid node — so one PNG shows the
+        // stroke, both washes, both marker textures and the hot node.
+        const mod = try itf.Module.createEmpty(allocator, "shot");
+        defer mod.deinit();
+        mod.flags.instruments = true;
+        _ = try mod.appendInstrument("env shot", 0);
+        const ins = &mod.instruments[0];
+        const env: *itf.Envelope = switch (iti_page.?) {
+            .pan => &ins.pan_env,
+            .pitch => &ins.pitch_env,
+            else => &ins.vol_env,
+        };
+        const signed = iti_page.? != .vol;
+        env.on = true;
+        env.nodes = 7;
+        env.points[0] = .{ .tick = 0, .value = 0 };
+        env.points[1] = .{ .tick = 12, .value = if (signed) 32 else 64 };
+        env.points[2] = .{ .tick = 30, .value = if (signed) 12 else 40 };
+        env.points[3] = .{ .tick = 60, .value = if (signed) 18 else 48 };
+        env.points[4] = .{ .tick = 90, .value = if (signed) -20 else 44 };
+        env.points[5] = .{ .tick = 130, .value = if (signed) 8 else 20 };
+        env.points[6] = .{ .tick = 180, .value = 0 };
+        env.sustain = true;
+        env.sus_begin = 2;
+        env.sus_end = 3;
+        env.loop = true;
+        env.loop_begin = 4;
+        env.loop_end = 5;
+        st.module = mod;
+        selectFirstInstrument(&st, iti_page.?);
+        st.iti_ed.env.node = 3;
+        var i: u32 = 0;
+        while (i < frames) : (i += 1) {
+            st.frame_no = i;
+            frame.beginFrame();
+            hud.drawPixels(frame, &st);
+            insview.drawPixels(frame, &st);
             frame.composite();
         }
     } else if (page == .instruments) {
@@ -3912,6 +3957,37 @@ fn itiApply(sess: *Session, st: *hud.State, patch: insedit.Patch) void {
             );
             ins.note_map = mm;
         },
+        .env => |e| {
+            // THE ENVELOPE (I.2c): the whole value both ways — a node
+            // edit moves a point, an insert moves the tail and the
+            // band indices, so the blob IS the patch. Published
+            // through storeSafe, the ONE ordered store path a racing
+            // envTick is safe under (undo restores through the same
+            // one — writeCell's rule).
+            const which: u8 = switch (st.iti_ed.sub) {
+                .vol => 0,
+                .pan => 1,
+                .pitch => 2,
+                else => return,
+            };
+            const dst: *itf.Envelope = switch (which) {
+                0 => &ins.vol_env,
+                1 => &ins.pan_env,
+                else => &ins.pitch_env,
+            };
+            if (scope) |sc| {
+                const before_img = dst.pack();
+                const after_img = e.pack();
+                sess.undo.push(
+                    sc,
+                    .{ .ii_env = which },
+                    .{ .blob = &before_img },
+                    .{ .blob = &after_img },
+                    undoRun(st),
+                );
+            }
+            envedit.storeSafe(dst, e);
+        },
     }
     sess.dirty = true;
     st.dirty = true;
@@ -4586,13 +4662,16 @@ fn undoRun(st: *const hud.State) u64 {
     h = h *% 31 +% st.swi_ed.cur.col;
     h = h *% 31 +% st.smp_ed.cur.idx;
     // ... and the I## editor's whole cursor: page, strip stop, field,
-    // map row + column — a typed sample number folds into one step and
-    // any move of any of these starts a new one
+    // map row + column, the envelope pages' node and column — a typed
+    // number folds into one step and any move of any of these starts a
+    // new one
     h = h *% 31 +% @intFromEnum(st.iti_ed.sub);
     h = h *% 31 +% @intFromBool(st.iti_ed.on_strip);
     h = h *% 31 +% st.iti_ed.cur.idx;
     h = h *% 31 +% st.iti_ed.map_row;
     h = h *% 31 +% st.iti_ed.map_col;
+    h = h *% 31 +% st.iti_ed.env.node;
+    h = h *% 31 +% st.iti_ed.env.col;
     // the SONG screen's two panels: an order row, a channel row, and
     // which field of it — so a typed pattern number folds into one step
     // and stepping to the next position starts a new one
@@ -4923,6 +5002,27 @@ fn applyUndoRecord(sess: *Session, st: *hud.State, scope: undo.Scope, rec: undo.
                     if (bytes.len != @sizeOf(@TypeOf(ins.note_map))) return;
                     @memcpy(std.mem.sliceAsBytes(ins.note_map[0..]), bytes);
                     st.iti_ed.sub = .map;
+                },
+                .ii_env => |which| {
+                    const bytes = switch (v) {
+                        .blob => |b| b,
+                        else => return,
+                    };
+                    const env = itf.Envelope.unpack(bytes) orelse return;
+                    const dst: *itf.Envelope = switch (which) {
+                        0 => &ins.vol_env,
+                        1 => &ins.pan_env,
+                        2 => &ins.pitch_env,
+                        else => return,
+                    };
+                    // the same ordered live-store path the edit used
+                    envedit.storeSafe(dst, env);
+                    st.iti_ed.sub = switch (which) {
+                        0 => .vol,
+                        1 => .pan,
+                        else => .pitch,
+                    };
+                    envedit.clampCursor(&st.iti_ed.env, dst);
                 },
                 else => return,
             }
@@ -8458,10 +8558,17 @@ fn runTerminal(
                     // the sample grid is fixed, so only the index needs
                     // holding — there is nothing under it that can shrink
                     st.smp_ed.cur.idx = @min(st.smp_ed.cur.idx, smpedit.FIELDS.len - 1);
-                } else if (st.itiSel() != null) {
+                } else if (st.itiSel()) |inst| {
                     st.iti_ed.cur.idx = @min(st.iti_ed.cur.idx, insedit.FIELDS.len - 1);
                     st.iti_ed.map_row = @min(st.iti_ed.map_row, 119);
                     insedit.scrollFollowMap(&st.iti_ed, insview.itiMapRowsVisible(rows));
+                    // ... and the envelope pages' node list (I.2c): the
+                    // node count can shrink under the cursor via ^Z
+                    if (st.iti_ed.sub.env(inst)) |env| {
+                        const n: u8 = @max(env.nodes, 1);
+                        if (st.iti_ed.env.node >= n) st.iti_ed.env.node = n - 1;
+                        envedit.scrollFollow(&st.iti_ed.env, insview.envListVisible(rows));
+                    }
                 } else st.ins_focus = .rack;
             }
         }

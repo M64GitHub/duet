@@ -100,6 +100,13 @@ pub const Addr = union(enum) {
     /// The whole 120-entry map as a blob ('a' spreads one row's
     /// relation over every key — no patch is smaller than the map).
     ii_map_all,
+    /// One of the instrument's three envelopes (0 vol, 1 pan, 2
+    /// pitch), as an `Envelope.pack` blob — a node edit moves a point,
+    /// an insert moves the tail AND the band indices, so the whole
+    /// value is the honest patch (the `.seq_all` argument, again; at
+    /// 81 bytes it is small). `describe` diffs the two blobs back into
+    /// one readable line.
+    ii_env: u8,
 };
 
 /// The unit's whole value. Anything bigger than a scalar rides a blob
@@ -556,6 +563,11 @@ pub fn addrText(addr: Addr, buf: []u8) []const u8 {
             break :blk std.fmt.bufPrint(buf, "MAP {s}", .{&nb}) catch "map";
         },
         .ii_map_all => "SAMPLE MAP",
+        .ii_env => |w| switch (w) {
+            0 => "VOL-ENV",
+            1 => "PAN-ENV",
+            else => "PITCH-ENV",
+        },
         .order => |o| std.fmt.bufPrint(buf, "ORDER {d:0>3}", .{o}) catch "order",
         .orders_all => "STRUCTURE", // insert, delete, a new section
         .seq_all => "SEQUENCE", // describe() diffs the blobs into a row
@@ -640,7 +652,69 @@ pub fn describe(rec: Record, sd: bool, buf: []u8) []const u8 {
         // in the matrix's own glyphs, jump operands as row numbers
         .seq_all => describeSeqDiff(valText(rec.before), valText(rec.after), buf) orelse
             std.fmt.bufPrint(buf, "{s}", .{where}) catch where,
+        // an envelope record is the whole envelope twice over: same
+        // move — say the one thing that changed
+        .ii_env => blk: {
+            var d: [48]u8 = undefined;
+            break :blk std.fmt.bufPrint(buf, "{s}  {s}", .{
+                where,
+                describeEnvDiff(valText(rec.before), valText(rec.after), &d) orelse "edit",
+            }) catch where;
+        },
     };
+}
+
+/// The one thing that changed between two envelope blobs, as the
+/// history line's payload. null when nothing readable can be said.
+fn describeEnvDiff(before: []const u8, after: []const u8, buf: []u8) ?[]const u8 {
+    const eb = itf.Envelope.unpack(before) orelse return null;
+    const ea = itf.Envelope.unpack(after) orelse return null;
+    if (eb.on != ea.on)
+        return if (ea.on) "off > ON" else "ON > off";
+    if (ea.nodes == eb.nodes + 1 or eb.nodes == ea.nodes + 1) {
+        // one node appeared or went: the first index where they differ
+        const grow = ea.nodes > eb.nodes;
+        const small = if (grow) &eb else &ea;
+        const big = if (grow) &ea else &eb;
+        var k: usize = 0;
+        while (k < small.nodes and std.meta.eql(small.points[k], big.points[k])) k += 1;
+        const p = big.points[k];
+        return std.fmt.bufPrint(buf, "{c} N{d}  {d},{d}", .{
+            @as(u8, if (grow) '+' else '-'), k, p.tick, p.value,
+        }) catch null;
+    }
+    if (ea.nodes == eb.nodes) {
+        var k: usize = 0;
+        while (k < ea.nodes) : (k += 1) {
+            if (std.meta.eql(eb.points[k], ea.points[k])) continue;
+            return std.fmt.bufPrint(buf, "N{d}  {d},{d} > {d},{d}", .{
+                k,                 eb.points[k].tick, eb.points[k].value,
+                ea.points[k].tick, ea.points[k].value,
+            }) catch null;
+        }
+    }
+    if (eb.sustain != ea.sustain or eb.sus_begin != ea.sus_begin or eb.sus_end != ea.sus_end)
+        return bandDiff(buf, "sus", eb.sustain, eb.sus_begin, eb.sus_end, ea.sustain, ea.sus_begin, ea.sus_end);
+    if (eb.loop != ea.loop or eb.loop_begin != ea.loop_begin or eb.loop_end != ea.loop_end)
+        return bandDiff(buf, "loop", eb.loop, eb.loop_begin, eb.loop_end, ea.loop, ea.loop_begin, ea.loop_end);
+    if (eb.carry != ea.carry)
+        return if (ea.carry) "carry ON" else "carry off";
+    if (eb.filter != ea.filter)
+        return if (ea.filter) "FILTER env" else "pitch env";
+    return null;
+}
+
+fn bandDiff(buf: []u8, name: []const u8, b_on: bool, b0: u8, b1: u8, a_on: bool, a0: u8, a1: u8) ?[]const u8 {
+    var sb: [12]u8 = undefined;
+    var sa: [12]u8 = undefined;
+    return std.fmt.bufPrint(buf, "{s} {s} > {s}", .{
+        name, bandText(b_on, b0, b1, &sb), bandText(a_on, a0, a1, &sa),
+    }) catch null;
+}
+
+fn bandText(on: bool, b0: u8, b1: u8, buf: *[12]u8) []const u8 {
+    if (!on) return "--";
+    return std.fmt.bufPrint(buf, "{d}..{d}", .{ b0, b1 }) catch "?";
 }
 
 /// The first entry where two sequence blobs disagree, as one history
@@ -1036,6 +1110,44 @@ test "describe: a sequence blob pair reads as the one row that moved" {
         "SWM SEQ 1:2 ST3",
         scopeName(.{ .swm_seq = .{ .sub = 2, .trk = 1 } }, &nb),
     );
+}
+
+test "describe: an envelope blob pair reads as the one thing that moved" {
+    var buf: [80]u8 = undefined;
+    var base = itf.Envelope{ .on = true, .nodes = 3 };
+    base.points[0] = .{ .tick = 0, .value = 64 };
+    base.points[1] = .{ .tick = 24, .value = 32 };
+    base.points[2] = .{ .tick = 60, .value = 0 };
+    const bi = base.pack();
+
+    // a node moved: N1's pair, before > after
+    var moved = base;
+    moved.points[1] = .{ .tick = 30, .value = 40 };
+    const mi = moved.pack();
+    const rec = Record{ .addr = .{ .ii_env = 0 }, .before = .{ .blob = &bi }, .after = .{ .blob = &mi } };
+    try t.expectEqualStrings("VOL-ENV  N1  24,32 > 30,40", describe(rec, false, &buf));
+
+    // a node appeared
+    var grown = base;
+    grown.nodes = 4;
+    grown.points[3] = .{ .tick = 90, .value = 10 };
+    const gi = grown.pack();
+    const rec2 = Record{ .addr = .{ .ii_env = 2 }, .before = .{ .blob = &bi }, .after = .{ .blob = &gi } };
+    try t.expectEqualStrings("PITCH-ENV  + N3  90,10", describe(rec2, false, &buf));
+
+    // the sustain band moved; the on-flip is the headline when both change
+    var sus = base;
+    sus.sustain = true;
+    sus.sus_begin = 1;
+    sus.sus_end = 2;
+    const si = sus.pack();
+    const rec3 = Record{ .addr = .{ .ii_env = 1 }, .before = .{ .blob = &bi }, .after = .{ .blob = &si } };
+    try t.expectEqualStrings("PAN-ENV  sus -- > 1..2", describe(rec3, false, &buf));
+    var off = base;
+    off.on = false;
+    const oi = off.pack();
+    const rec4 = Record{ .addr = .{ .ii_env = 0 }, .before = .{ .blob = &bi }, .after = .{ .blob = &oi } };
+    try t.expectEqualStrings("VOL-ENV  ON > off", describe(rec4, false, &buf));
 }
 
 test "describe: an SWM row shows the note by name and the bytes raw" {

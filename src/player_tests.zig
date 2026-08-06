@@ -37,6 +37,7 @@ test {
     _ = @import("ui/swiedit.zig"); // the SWI instrument editor reducer
     _ = @import("ui/smpedit.zig"); // ... and the IT sample editor reducer
     _ = @import("ui/insedit.zig"); // ... and the IT instrument editor (I.2b)
+    _ = @import("ui/envedit.zig"); // ... and its envelope graph editor (I.2c)
 }
 test {
     _ = @import("sid/swexport.zig"); // EXPORT SID -> .SWM (crosses it/ui/sid)

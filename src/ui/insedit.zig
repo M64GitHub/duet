@@ -16,8 +16,8 @@
 //! selector strip that is a STOP ON THE SAME CURSOR (the subtune-picker
 //! precedent, no key spent): UP from the top row lands on it,
 //! LEFT/RIGHT turn the page there, DOWN steps back into the content.
-//! The envelope pages are read-only cards until I.2c lands the node
-//! editor; the strip already walks all five so the shape is complete.
+//! The envelope pages delegate to envedit.zig (I.2c) — this module
+//! routes the keys and owns the strip, that one owns the graph.
 //!
 //! LIVE-EDIT SAFETY. Every GENERAL write is one scalar store into the
 //! live `itf.Instrument` (fadeout is one u32), so the audio thread
@@ -30,6 +30,7 @@
 
 const std = @import("std");
 const itf = @import("../it/format.zig");
+const envedit = @import("envedit.zig");
 
 pub const Ins = itf.Instrument;
 
@@ -66,11 +67,14 @@ pub const SubPage = enum {
         };
     }
 
-    /// Whether DOWN from the strip has anywhere to go yet. The envelope
-    /// pages are read-only cards until I.2c, so the strip is their only
-    /// stop — refusing the step keeps the cursor honest.
-    pub fn enterable(self: SubPage) bool {
-        return self == .general or self == .map;
+    /// The envelope page's kind for envedit, or null off the graph.
+    pub fn kind(self: SubPage) ?envedit.Kind {
+        return switch (self) {
+            .vol => .vol,
+            .pan => .pan,
+            .pitch => .pitch,
+            else => null,
+        };
     }
 };
 
@@ -174,8 +178,7 @@ pub const Cursor = struct { idx: usize = 0 };
 pub const Editor = struct {
     sub: SubPage = .general,
     /// The cursor stands on the SUB-PAGE STRIP (UP from the content's
-    /// top row; DOWN steps back in). On the envelope pages the strip is
-    /// the only stop until I.2c.
+    /// top row; DOWN steps back in).
     on_strip: bool = false,
     cur: Cursor = .{},
     /// MAP cursor: which played note (0..119), and which of the row's
@@ -183,6 +186,8 @@ pub const Editor = struct {
     map_row: u8 = 60, // C-5 — where a map edit usually starts
     map_col: u8 = 0,
     map_scroll: u8 = 0,
+    /// The envelope pages' node cursor + entry session (envedit's).
+    env: envedit.Cursor = .{},
     // smpedit's decimal-entry session (see its Editor for the rules)
     name_len: u8 = 0,
     typing: bool = false,
@@ -190,8 +195,9 @@ pub const Editor = struct {
 };
 
 pub fn entryEmpty(ed: *const Editor) bool {
-    if (!ed.typing or ed.digits != 0) return false;
     if (ed.on_strip) return false;
+    if (ed.sub.kind() != null) return envedit.entryEmpty(&ed.env);
+    if (!ed.typing or ed.digits != 0) return false;
     if (ed.sub == .map) return ed.map_col == 0;
     return ed.sub == .general and slotOf(ed.cur.idx).kind != .name;
 }
@@ -213,7 +219,7 @@ pub fn refocus(ed: *Editor, ins: *const Ins) void {
     ed.map_col = @min(ed.map_col, 1);
     ed.typing = false;
     ed.digits = 0;
-    if (!ed.sub.enterable()) ed.on_strip = true;
+    if (ed.sub.env(ins)) |env| envedit.clampCursor(&ed.env, env);
     if (ed.sub == .general and slotOf(ed.cur.idx).kind == .name)
         ed.name_len = @intCast(@min(ins.name.len, NAME_MAX));
 }
@@ -287,7 +293,7 @@ pub fn maxOf(s: Slot) i32 {
 
 pub fn moveVert(ed: *Editor, ins: *const Ins, dy: i8) void {
     if (ed.on_strip) {
-        if (dy > 0 and ed.sub.enterable()) ed.on_strip = false;
+        if (dy > 0) ed.on_strip = false;
         refocus(ed, ins);
         return;
     }
@@ -310,7 +316,10 @@ pub fn moveVert(ed: *Editor, ins: *const Ins, dy: i8) void {
                 ed.map_row = @intCast(std.math.clamp(nv, 0, 119));
             }
         },
-        else => {},
+        .vol, .pan, .pitch => {
+            const env = ed.sub.env(ins).?;
+            if (!envedit.moveVert(&ed.env, env, dy)) ed.on_strip = true;
+        },
     }
     refocus(ed, ins);
 }
@@ -361,7 +370,7 @@ pub fn moveHoriz(ed: *Editor, ins: *const Ins, dx: i8) void {
             const nv = std.math.clamp(@as(i32, ed.map_col) + dx, 0, 1);
             ed.map_col = @intCast(nv);
         },
-        else => {},
+        .vol, .pan, .pitch => envedit.moveHoriz(&ed.env, dx),
     }
     refocus(ed, ins);
 }
@@ -389,7 +398,7 @@ pub fn atLeftEdge(ed: *const Editor) bool {
     return switch (ed.sub) {
         .general => slotOf(ed.cur.idx).col == 0,
         .map => ed.map_col == 0,
-        else => true,
+        .vol, .pan, .pitch => envedit.atLeftEdge(&ed.env),
     };
 }
 
@@ -404,6 +413,9 @@ pub const Patch = union(enum) {
     map: struct { row: u8, note: u8, sample: u8 },
     /// The whole map at once ('a' spreads the cursor row's relation).
     map_all: [120]itf.NoteMapEntry,
+    /// The sub-page's WHOLE envelope (envedit publishes values; the
+    /// apply site records packed blobs and stores through storeSafe).
+    env: itf.Envelope,
 };
 
 pub const Action = union(enum) {
@@ -424,10 +436,21 @@ fn digit(ch: u8) ?i32 {
     return if (ch >= '0' and ch <= '9') ch - '0' else null;
 }
 
+/// envedit speaks whole envelopes; fold its Action into ours.
+fn envAct(a: envedit.Action) Action {
+    return switch (a) {
+        .pass => .pass,
+        .write => |e| .{ .write = .{ .env = e } },
+        .refuse => |why| .{ .refuse = why },
+    };
+}
+
 /// One printable key on whatever the cursor stands on.
 pub fn key(ed: *Editor, ins: *const Ins, ctx: Ctx, ch: u8) Action {
     if (ed.on_strip) return .pass; // the strip has no alphabet
     if (ed.sub == .map) return mapKey(ed, ins, ctx, ch);
+    if (ed.sub.kind()) |k|
+        return envAct(envedit.key(&ed.env, ed.sub.env(ins).?, k, ch));
     if (ed.sub != .general) return .pass;
 
     const s = slotOf(ed.cur.idx);
@@ -526,12 +549,19 @@ fn spread(ed: *Editor, ins: *const Ins) Action {
 }
 
 pub const Cmd = enum {
-    activate, // ENTER: toggle a flag / walk a cycle / map: note = self
-    backspace, // NAME: drop a character; numbers: drop a digit
+    activate, // ENTER: toggle a flag / walk a cycle / map: note = self / env: +node
+    backspace, // NAME: drop a character; numbers: a digit; env: -node
 };
 
 pub fn command(ed: *Editor, ins: *const Ins, cmd: Cmd) Action {
     if (ed.on_strip) return .pass; // ENTER on the strip is DOWN's job (nav)
+    if (ed.sub.kind()) |k| {
+        const env = ed.sub.env(ins).?;
+        return envAct(switch (cmd) {
+            .activate => envedit.insert(&ed.env, env, k),
+            .backspace => envedit.backspace(&ed.env, env, k),
+        });
+    }
     if (ed.sub == .map) {
         const e = ins.note_map[ed.map_row];
         switch (cmd) {
@@ -591,11 +621,20 @@ pub fn command(ed: *Editor, ins: *const Ins, cmd: Cmd) Action {
 /// Shift+arrow nudge. Fields: ±1 fine, ±16 coarse (cycles wrap); the
 /// pitch-pan CENTER's coarse step is an OCTAVE (it is a note). On the
 /// map, the nudge works the COLUMN: sample ±1/±10, played note ±1
-/// semitone / ±12 an octave.
+/// semitone / ±12 an octave. On the envelope pages the four arrows
+/// DRAG THE NODE 2D — the caller's ±1 is the tick axis and its ±16
+/// (the coarse pair) is the value axis, so the dot moves the way the
+/// arrow points.
 pub fn nudge(ed: *Editor, ins: *const Ins, ctx: Ctx, delta: i16) Action {
     if (ed.on_strip) return .pass;
     const coarse = delta > 1 or delta < -1;
     const dir: i32 = if (delta > 0) 1 else -1;
+    if (ed.sub.kind()) |k| {
+        const env = ed.sub.env(ins).?;
+        const dtick: i8 = if (coarse) 0 else @intCast(dir);
+        const dval: i8 = if (coarse) @intCast(dir) else 0;
+        return envAct(envedit.nudge(&ed.env, env, k, dtick, dval));
+    }
     if (ed.sub == .map) {
         const e = ins.note_map[ed.map_row];
         ed.typing = false;
@@ -641,7 +680,8 @@ pub fn nudge(ed: *Editor, ins: *const Ins, ctx: Ctx, delta: i16) Action {
 pub fn describe(ins: *const Ins, ed: *const Editor, buf: []u8) []const u8 {
     if (ed.on_strip) return describeStrip(ins, ed.sub, buf);
     if (ed.sub == .map) return describeMap(ins, ed, buf);
-    if (ed.sub != .general) return "";
+    if (ed.sub.kind()) |k|
+        return envedit.describe(&ed.env, ed.sub.env(ins).?, k, buf);
     const s = slotOf(ed.cur.idx);
     if (entryEmpty(ed))
         return fmt(buf, "{s}: empty - type the new number (the old one is gone)", .{fieldLabel(s.f)});
@@ -749,8 +789,8 @@ fn describeStrip(ins: *const Ins, sub: SubPage, buf: []u8) []const u8 {
                 else => if (e.filter) "FILTER ENVELOPE (the pitch slot, filter-flagged)" else "PITCH ENVELOPE",
             };
             if (!e.on)
-                break :blk fmt(buf, "{s} - off (the node editor lands with I.2c)", .{what});
-            break :blk fmt(buf, "{s} - ON, {d} nodes{s}{s}{s} (the node editor lands with I.2c)", .{
+                break :blk fmt(buf, "{s} - off (DOWN edits the nodes; 'e' arms it)", .{what});
+            break :blk fmt(buf, "{s} - ON, {d} nodes{s}{s}{s} (DOWN edits the nodes)", .{
                 what,                                                e.nodes,
                 @as([]const u8, if (e.sustain) ", sustain" else ""), @as([]const u8, if (e.loop) ", loop" else ""),
                 @as([]const u8, if (e.carry) ", carry" else ""),
@@ -832,6 +872,8 @@ fn applyPatch(ins: *Ins, p: Patch) void {
         .name => {},
         .map => |m| ins.note_map[m.row] = .{ .note = m.note, .sample = m.sample },
         .map_all => |m| ins.note_map = m,
+        // the envelope rides the one live store path (main does too)
+        .env => |e| envedit.storeSafe(&ins.vol_env, e),
     }
 }
 
@@ -877,11 +919,14 @@ test "the strip is a stop: UP from the top, LEFT/RIGHT turn, DOWN re-enters" {
     var guard: usize = 0; // the cursor was — walk it to 0 first
     while (guard < 130) : (guard += 1) moveVert(&ed, &ins, -1);
     try t.expect(ed.on_strip);
-    // the envelope pages exist on the strip but DOWN has nowhere yet
+    // the envelope pages enter too (I.2c): DOWN lands on the node
+    // cursor and UP from node 0 hands the strip back
     moveHoriz(&ed, &ins, 1);
     try t.expectEqual(SubPage.vol, ed.sub);
     moveVert(&ed, &ins, 1);
-    try t.expect(ed.on_strip); // still on the strip: read-only until I.2c
+    try t.expect(!ed.on_strip);
+    moveVert(&ed, &ins, -1);
+    try t.expect(ed.on_strip);
     // ... and the strip clamps at PITCH
     moveHoriz(&ed, &ins, 1);
     moveHoriz(&ed, &ins, 1);
@@ -1018,13 +1063,50 @@ test "every field describes itself, in every state" {
     try t.expect(std.mem.indexOf(u8, describe(&ins, &ed, &buf), "down") != null);
 }
 
-test "refocus keeps the sub-page but pins the strip on env pages" {
-    const ins = testIns();
+test "refocus keeps the sub-page and clamps every cursor it carries" {
+    var ins = testIns();
+    ins.vol_env.nodes = 3;
     var ed = Editor{ .sub = .vol, .on_strip = false };
+    ed.env.node = 20; // another instrument had more nodes
     refocus(&ed, &ins);
-    try t.expect(ed.on_strip); // vol has no content stop until I.2c
+    try t.expect(!ed.on_strip); // the env pages are content now (I.2c)
+    try t.expectEqual(@as(u8, 2), ed.env.node);
     ed.sub = .map;
     ed.map_row = 200;
     refocus(&ed, &ins);
     try t.expectEqual(@as(u8, 119), ed.map_row);
+}
+
+test "the env pages delegate: a key comes back as a whole-envelope patch" {
+    var ins = testIns();
+    ins.vol_env = .{ .on = true, .nodes = 2 };
+    ins.vol_env.points[0] = .{ .tick = 0, .value = 64 };
+    ins.vol_env.points[1] = .{ .tick = 24, .value = 32 };
+    var ed = Editor{ .sub = .vol, .env = .{ .node = 1, .col = 1 } };
+    const a = key(&ed, &ins, CTX, '5');
+    switch (a) {
+        .write => |p| {
+            try t.expect(p == .env);
+            try t.expectEqual(@as(i8, 5), p.env.points[1].value);
+            applyPatch(&ins, p);
+        },
+        else => return error.NotWritten,
+    }
+    try t.expectEqual(@as(i8, 5), ins.vol_env.points[1].value);
+    // ENTER inserts through the same seam
+    switch (command(&ed, &ins, .activate)) {
+        .write => |p| try t.expectEqual(@as(u8, 3), p.env.nodes),
+        else => return error.NotWritten,
+    }
+    // ... and 'e' with no envelope SEEDS one (the empty pitch slot),
+    // the seed arriving INTACT through the union rewrap
+    ed.sub = .pitch;
+    switch (key(&ed, &ins, CTX, 'e')) {
+        .write => |p| {
+            try t.expect(p.env.on);
+            try t.expectEqual(@as(u8, 2), p.env.nodes);
+            try t.expectEqual(@as(u16, 24), p.env.points[1].tick);
+        },
+        else => return error.NotWritten,
+    }
 }

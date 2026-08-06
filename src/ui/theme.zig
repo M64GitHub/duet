@@ -142,6 +142,15 @@ pub fn waveRamp(q: f32) V3 {
     return hue.scale(WAVE_QUIET + (1.0 - WAVE_QUIET) * std.math.pow(f32, t, wave_gamma_v));
 }
 
+// ------------------------- the I## envelope graph (V3, pixels; I.2c)
+// The stroke runs waveRamp by |value| — the same logo ramp the wave
+// wears, so a full-level node crests into ice and a quiet one sits in
+// the dark pink. The glow rides THE STROKE, never a fill (§ movy).
+pub const ENV_NODE = v3(0.62, 0.88, 1.00); // a node's tick mark
+pub const env_glow_stroke: f32 = 0.10; // per stroke pixel
+pub const env_glow_node: f32 = 0.30; // ... the cursor's node
+pub const env_dim: f32 = 0.45; // how far an OFF envelope recedes
+
 // ------------------- the song screen's DENSITY STRIP (V3, pixels)
 //
 // The order list's map of what plays where. It began as ANSI shading
