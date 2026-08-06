@@ -4022,7 +4022,14 @@ fn itiEditChar(
         insKillNotes(st, rig, player_inst, jam_hold);
         return true;
     }
-    if (itiAct(sess, st, insedit.key(&st.iti_ed, ins, itiCtx(sess), ch))) return true;
+    // kitty reports shift+letter as the BASE letter + a flag (movy
+    // synthesizes the sequence from the unshifted code); a legacy
+    // terminal sends the capital byte. Fold both spellings into the
+    // capital — the song screen's `ch == 'N' or k.shift` rule over a
+    // whole alphabet — so the envelope pages' 'S'/'L' EXTEND verbs
+    // fire on kitty too, and a NAME can take capital letters.
+    const c = if (shift and ch >= 'a' and ch <= 'z') ch - 32 else ch;
+    if (itiAct(sess, st, insedit.key(&st.iti_ed, ins, itiCtx(sess), c))) return true;
     if (ch == ' ') {
         // the test note rides the jam path, which resolves the note map
         // and the envelopes exactly like a pattern trigger
