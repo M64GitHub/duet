@@ -876,12 +876,24 @@ pub fn drawText(c: *TextCanvas, st: *const State) void {
         // channel number: with the fixed home the number is an
         // implementation detail, and with up to four chips the chip is
         // what you actually need to read off the header.
-        const label = if (sw_track)
-            swTrackLabel(st, view_col - unity_it, &buf)
-        else if (chan_opt) |ch|
-            st.rig.label(@intCast(ch), &lbuf)
+        //
+        // An SW track column additionally wears the PHRASE it stands in
+        // ("SW01:03" / "1:2:03") — the tracks walk their orderlists
+        // independently, so three columns are three different places in
+        // the song, and until s25 only the SWM SONG matrix would say
+        // which. swm_ptns is the same per-track source the rows draw
+        // from, so the caption follows the transport in FOLLOW mode and
+        // the matrix's ENTER when browsing.
+        const sw_col_track: ?usize = if (sw_track)
+            view_col - unity_it
+        else if (chan_opt == null)
+            view_col // the pure .swm grid
         else
-            swTrackLabel(st, view_col, &buf);
+            null;
+        const label = if (sw_col_track) |trk|
+            swTrackLabel(st, trk, &buf)
+        else
+            st.rig.label(@intCast(chan), &lbuf);
         const color = if (chan_opt != null and chan == st.cursor_chan)
             theme.accent_hot
         else if (chan_opt == null and view_col == st.cursor_chan)
@@ -890,10 +902,28 @@ pub fn drawText(c: *TextCanvas, st: *const State) void {
             theme.sid_hdr
         else
             theme.chan_hdr;
-        c.putStr(4 + col * cw, PATTERN_TOP, label, color, theme.bg);
-        // the dotted rule after the label — it runs to the gap, so the
-        // narrow faces simply have less of it (and NOTE has none)
+        // the dotted rule FIRST — it runs to the gap, so the narrow
+        // faces simply have less of it (and NOTE has none); the label
+        // and the phrase caption sit on top of it
         c.putRepeat(4 + col * cw + 5, PATTERN_TOP, cw -| 6, '·', theme.dots, theme.bg);
+        c.putStr(4 + col * cw, PATTERN_TOP, label, color, theme.bg);
+        if (sw_col_track) |trk| {
+            if (st.swm) |sm| {
+                // the FULL face only: at 7 wide the caption IS the
+                // column and neighbours would touch; a glance face
+                // keeps the glance
+                if (cw >= 10 and trk < swmod.MAX_TRACKS) {
+                    const pidx = st.swm_ptns[trk];
+                    if (pidx < sm.patterns.len) {
+                        var cb: [5]u8 = undefined;
+                        // 1-based, the SWM SONG matrix's own numbers
+                        const cap = std.fmt.bufPrint(&cb, ":{d:0>2}", .{pidx + 1}) catch "";
+                        const ll = std.mem.trimRight(u8, label, " ").len;
+                        c.putStr(4 + col * cw + ll, PATTERN_TOP, cap, theme.sw_phrase, theme.bg);
+                    }
+                }
+            }
+        }
         // the pin's seam: a rule down the header so the block reads as
         // pinned rather than as the next columns of the song
         if (lay.isSeam(col) and col > 0)

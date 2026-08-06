@@ -7693,23 +7693,37 @@ fn runTerminal(
             }
         }
         if (sw_player) |p| {
-            // per-track positions: the unity/SWM grids draw one playhead
-            // per SW track (they merge into one line while in lockstep)
-            for (0..p.n_tracks) |t| {
-                const tp = p.trackPub(t);
-                st.swm_ptns[t] = if (tp.ptn > 0) @as(usize, tp.ptn) - 1 else 0;
-                st.swm_rows[t] = tp.row;
-                st.swm_seqs[t] = tp.seq; // BYTE offset — the SWM song face converts
-            }
             st.swm_subtune = p.subtune_pub.load(.acquire);
-            if (swm_on_screen) {
-                st.play_order = p.trackPub(0).seq; // track-0 orderlist pos
-                st.play_pattern = st.swm_ptns[0];
-                st.play_row = p.trackPub(0).row;
-                if (player_inst == null) st.playing = p.playing.load(.acquire);
-                if (st.pattern_idx != st.swm_ptns[0]) {
-                    st.pattern_idx = st.swm_ptns[0];
-                    syncPattern(&st);
+            const sw_running = p.playing.load(.acquire);
+            if (swm_on_screen and player_inst == null) st.playing = sw_running;
+            // THE TRANSPORT OWNS THE PER-TRACK POSITIONS ONLY WHILE IT
+            // RUNS. Stopped, swm_ptns is BROWSE state — the seed, the
+            // matrix's ENTER, the phrase captions. This copy used to be
+            // unconditional, so ENTER's retarget was clobbered one
+            // frame later by the transport's parked (primed) positions
+            // — invisible for a whole session because the seed EQUALS
+            // the primed transport, until the captions read swm_ptns
+            // back off the header (s25: the number-two-ways free test).
+            if (sw_running) {
+                // one playhead per SW track (the unity/SWM grids merge
+                // them into one line while the tracks run in lockstep)
+                for (0..p.n_tracks) |t| {
+                    const tp = p.trackPub(t);
+                    st.swm_ptns[t] = if (tp.ptn > 0) @as(usize, tp.ptn) - 1 else 0;
+                    st.swm_rows[t] = tp.row;
+                    st.swm_seqs[t] = tp.seq; // BYTE offset — the SWM song face converts
+                }
+                if (swm_on_screen) {
+                    st.play_order = p.trackPub(0).seq; // track-0 orderlist pos
+                    st.play_pattern = st.swm_ptns[0];
+                    st.play_row = p.trackPub(0).row;
+                    // the same FOLLOW gate the IT half honors — ^F off
+                    // (or ENTER from the matrix, which clears it) means
+                    // "stay where I am looking"
+                    if (st.follow and st.pattern_idx != st.swm_ptns[0]) {
+                        st.pattern_idx = st.swm_ptns[0];
+                        syncPattern(&st);
+                    }
                 }
             }
         }
