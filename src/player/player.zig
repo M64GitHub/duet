@@ -426,6 +426,10 @@ pub const Player = struct {
             v.env_vol.enabled = ip.vol_env.on;
             v.env_pan.enabled = ip.pan_env.on;
             v.env_pitch.enabled = ip.pitch_env.on and !ip.pitch_env.filter;
+            // the jam is "as it will play": swings, pitch-pan and the
+            // envelope-dot serial arm here exactly like a pattern
+            // trigger (I.2e — the dot's whole point is jam-and-watch)
+            self.armVoiceExtras(v, ip, smp, use_note, ins_code);
         }
     }
 
@@ -986,6 +990,49 @@ pub const Player = struct {
 
     // ------------------------------------------------------- note trigger
 
+    /// I.2e — pitch-pan separation + the random swings + the envelope
+    /// dot's serial, drawn ONCE at trigger and frozen on the voice.
+    /// SHARED by the pattern trigger (noteOn) and the JAM path: a jam
+    /// note must sound exactly like the trigger it previews, dot
+    /// included — the first live session found the dot dark because
+    /// jam voices skipped the stamping. PPS uses the MAPPED note
+    /// (schism translates through the map before its PPS block):
+    /// delta = (note0 - PPC) * PPS / 2 on the 0..256 scale = /8 on
+    /// ours. RV offsets the combined sample x instrument gv term by
+    /// floor(d * RV% * iv); RP is d * RP on our 0..64 pan scale
+    /// (schism: d * RP * 4 on 0..256). Draw order (vol, then pan) is
+    /// FIXED — the seed is deterministic and the sequence is part of
+    /// the render.
+    fn armVoiceExtras(
+        self: *Player,
+        v: *Voice,
+        ip: *const itf.Instrument,
+        smp: *const itf.Sample,
+        mapped_note: u8,
+        ins_idx: u8,
+    ) void {
+        if (ip.rand_vol != 0) {
+            const iv = @divTrunc(@as(i32, smp.global_vol) * @as(i32, ip.global_vol), 128);
+            v.swing_vol = @intFromFloat(@floor(self.randUnit() *
+                @as(f32, @floatFromInt(@min(ip.rand_vol, 100))) / 100.0 *
+                @as(f32, @floatFromInt(iv))));
+        }
+        var pdelta: i32 = 0;
+        if (ip.pps != 0)
+            pdelta = @divTrunc((@as(i32, mapped_note) - 1 - @as(i32, ip.ppc)) * @as(i32, ip.pps), 8);
+        if (ip.rand_pan != 0)
+            pdelta += @intFromFloat(@trunc(self.randUnit() *
+                @as(f32, @floatFromInt(@min(ip.rand_pan, 64)))));
+        v.swing_pan = pdelta;
+
+        // the envelope dot follows the newest voice of the watched I##
+        self.voice_serial +%= 1;
+        if (self.voice_serial == 0) self.voice_serial = 1; // 0 = never
+        v.serial = self.voice_serial;
+        if (ins_idx == self.watch_ins.load(.monotonic))
+            self.watch_serial = self.voice_serial;
+    }
+
     /// Uniform in [-1, 1) off the fixed-seed xorshift32 — one draw per
     /// armed swing, at trigger time only (never in the mix loop).
     fn randUnit(self: *Player) f32 {
@@ -1229,35 +1276,7 @@ pub const Player = struct {
             // instrument default pan (bit7 CLEAR = use)
             if (ip.default_pan & 0x80 == 0) ch.pan = @min(@as(i32, ip.default_pan & 127), 64);
 
-            // I.2e — pitch-pan separation + the random swings, all
-            // drawn ONCE at trigger and frozen on the voice. PPS uses
-            // the MAPPED note (schism translates through the map before
-            // its PPS block): delta = (note0 - PPC) * PPS / 2 on the
-            // 0..256 scale = /8 on ours. RV offsets the combined
-            // sample x instrument gv term by floor(d * RV% * iv); RP is
-            // d * RP on our 0..64 pan scale (schism: d * RP * 4 on
-            // 0..256). Draw order (vol, then pan) is FIXED — the seed
-            // is deterministic and the sequence is part of the render.
-            if (ip.rand_vol != 0) {
-                const iv = @divTrunc(@as(i32, smp.global_vol) * @as(i32, ip.global_vol), 128);
-                ch.v.swing_vol = @intFromFloat(@floor(self.randUnit() *
-                    @as(f32, @floatFromInt(@min(ip.rand_vol, 100))) / 100.0 *
-                    @as(f32, @floatFromInt(iv))));
-            }
-            var pdelta: i32 = 0;
-            if (ip.pps != 0)
-                pdelta = @divTrunc((@as(i32, mapped.note) - 1 - @as(i32, ip.ppc)) * @as(i32, ip.pps), 8);
-            if (ip.rand_pan != 0)
-                pdelta += @intFromFloat(@trunc(self.randUnit() *
-                    @as(f32, @floatFromInt(@min(ip.rand_pan, 64)))));
-            ch.v.swing_pan = pdelta;
-
-            // the envelope dot follows the newest voice of the watched I##
-            self.voice_serial +%= 1;
-            if (self.voice_serial == 0) self.voice_serial = 1; // 0 = never
-            ch.v.serial = self.voice_serial;
-            if (ins_idx == self.watch_ins.load(.monotonic))
-                self.watch_serial = self.voice_serial;
+            self.armVoiceExtras(&ch.v, ip, smp, mapped.note, ins_idx);
         }
 
         ch.vib_pos = 0;
@@ -3613,6 +3632,20 @@ test "I.2e: the envelope dot follows the newest watched voice" {
     p.watch_ins.store(2, .monotonic);
     p.voiceTick(&p.channels[0].v, 64, 64, 32);
     try std.testing.expectEqual(@as(u32, 0), p.env_pos_pub[0].load(.monotonic));
+
+    // THE JAM PATH arms the dot too — the first live session found it
+    // dark, because jam voices are BACKGROUND voices and skipped the
+    // stamping until armVoiceExtras became the shared trigger tail
+    p.watch_ins.store(1, .monotonic);
+    p.jamNoteOn(61, 1);
+    var jam_voice: ?*Voice = null;
+    for (&p.bg) |*v| {
+        if (v.active and v.host_chan == JAM_HOST) jam_voice = v;
+    }
+    try std.testing.expect(jam_voice != null);
+    p.voiceTick(jam_voice.?, 64, 64, 32);
+    p.voiceTick(jam_voice.?, 64, 64, 32);
+    try std.testing.expectEqual(@as(u32, 1), p.env_pos_pub[0].load(.monotonic));
 }
 
 test "note frequencies" {

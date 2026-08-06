@@ -7914,8 +7914,15 @@ fn runTerminal(
                     // instruments screen: Char presses are the piano first
                     // — but only while a REAL instrument is selected; the
                     // LOAD button slot (and the empty rack) lets 'i'/'o'
-                    // reach the keymap (m64)
-                    if (st.page() == .instruments and st.ins_focus == .rack and
+                    // reach the keymap (m64). The I## editor's SELECTOR
+                    // STRIP jams too (m64, s28): the strip has no
+                    // alphabet, and jamming from it keeps the envelope
+                    // page ON SCREEN — nudge a node, hit a key, watch
+                    // the dot ride the curve. Inside the pages letters
+                    // stay verbs ('c' carry, 's' sustain...).
+                    if (st.page() == .instruments and
+                        (st.ins_focus == .rack or
+                            (st.itiSel() != null and st.iti_ed.on_strip)) and
                         k.type == .Char and
                         st.ins_sel < st.insCount() and k.sequence.len > 0 and
                         jamSemitone(std.ascii.toLower(k.sequence[0])) != null)
