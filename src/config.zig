@@ -11,8 +11,24 @@
 //! a temp file + rename so a crash never eats the config.
 
 const std = @import("std");
+const builtin = @import("builtin");
 
 pub const N_FAVS = 8;
+
+/// The user's home directory — $HOME on posix, %USERPROFILE% on windows
+/// (WTF-16 there, hence the buffer; posix ignores it). Null when unset.
+/// Every "~"-shaped path in DUET goes through here so the windows build
+/// stays honest (M19).
+pub fn homeDir(buf: []u8) ?[]const u8 {
+    if (builtin.os.tag == .windows) {
+        const w = std.process.getenvW(
+            std.unicode.utf8ToUtf16LeStringLiteral("USERPROFILE"),
+        ) orelse return null;
+        const n = std.unicode.utf16LeToUtf8(buf, w) catch return null;
+        return buf[0..n];
+    }
+    return std.posix.getenv("HOME");
+}
 
 /// Which dialog is asking — selects the remembered start directory.
 /// Extend freely (wav, theme, ...); unknown fields on disk are ignored.
@@ -171,6 +187,7 @@ fn setIf(cfg: *Config, ctx: Context, val: []const u8) void {
 }
 
 fn configPath(buf: *[std.fs.max_path_bytes]u8) ?[]u8 {
-    const home = std.posix.getenv("HOME") orelse return null;
+    var hbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const home = homeDir(&hbuf) orelse return null;
     return std.fmt.bufPrint(buf, "{s}/.config/duetracker/config.zon", .{home}) catch null;
 }

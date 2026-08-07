@@ -1,69 +1,44 @@
 const std = @import("std");
 
-pub fn build(b: *std.Build) void {
-    const target = b.standardTargetOptions(.{});
-    const optimize = b.option(
-        std.builtin.OptimizeMode,
-        "optimize",
-        "optimization mode (default: ReleaseFast)",
-    ) orelse .ReleaseFast;
+// Both exes carry the same C core — miniaudio (via ma_shim) and reSID +
+// its C ABI shim — wired in ONE place so the TUI and the GUI can never
+// drift apart.
+const resid_flags = [_][]const u8{"-DVERSION=\"0.16\""};
+const resid_sources = [_][]const u8{
+    "vendor/resid/envelope.cc",  "vendor/resid/extfilt.cc",
+    "vendor/resid/filter.cc",    "vendor/resid/pot.cc",
+    "vendor/resid/sid.cc",       "vendor/resid/version.cc",
+    "vendor/resid/voice.cc",     "vendor/resid/wave.cc",
+    "vendor/resid/wave6581_PS_.cc", "vendor/resid/wave6581_PST.cc",
+    "vendor/resid/wave6581_P_T.cc", "vendor/resid/wave6581__ST.cc",
+    "vendor/resid/wave8580_PS_.cc", "vendor/resid/wave8580_PST.cc",
+    "vendor/resid/wave8580_P_T.cc", "vendor/resid/wave8580__ST.cc",
+};
 
-    const dep_movy = b.dependency("movy", .{});
-    const mod_movy = dep_movy.module("movy");
-
-    const exe_mod = b.createModule(.{
-        .root_source_file = b.path("src/main.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
-    exe_mod.addImport("movy", mod_movy);
-
-    // the splash logo rides inside the binary: logoview @embedFile's it
-    exe_mod.addAnonymousImport("duet_logo_png", .{
-        .root_source_file = b.path("assets/duet.png"),
-    });
-
-    // miniaudio: the 4MB header never goes through translate-c — a tiny C shim
-    // (ma_shim.c) owns MA_IMPLEMENTATION and exposes a 4-function surface.
-    exe_mod.addIncludePath(b.path("vendor/miniaudio"));
-    exe_mod.addIncludePath(b.path("src/audio"));
-    exe_mod.addCSourceFile(.{
+/// miniaudio: the 4MB header never goes through translate-c — a tiny C
+/// shim (ma_shim.c) owns MA_IMPLEMENTATION and exposes a 4-function
+/// surface. reSID 0.16 (C++, GPL-2+) rides behind sid_shim.cpp.
+/// (.cc/.cpp are C++ to clang by extension; no -x needed)
+fn wireAudioSid(b: *std.Build, mod: *std.Build.Module) void {
+    mod.addIncludePath(b.path("vendor/miniaudio"));
+    mod.addIncludePath(b.path("src/audio"));
+    mod.addCSourceFile(.{
         .file = b.path("src/audio/ma_shim.c"),
         .flags = &.{"-std=c99"},
     });
-
-    // reSID 0.16 (C++, GPL-2+) + our minimal C ABI shim.
-    // (.cc/.cpp are C++ to clang by extension; no -x needed)
-    const resid_flags = [_][]const u8{"-DVERSION=\"0.16\""};
-    const resid_sources = [_][]const u8{
-        "vendor/resid/envelope.cc",  "vendor/resid/extfilt.cc",
-        "vendor/resid/filter.cc",    "vendor/resid/pot.cc",
-        "vendor/resid/sid.cc",       "vendor/resid/version.cc",
-        "vendor/resid/voice.cc",     "vendor/resid/wave.cc",
-        "vendor/resid/wave6581_PS_.cc", "vendor/resid/wave6581_PST.cc",
-        "vendor/resid/wave6581_P_T.cc", "vendor/resid/wave6581__ST.cc",
-        "vendor/resid/wave8580_PS_.cc", "vendor/resid/wave8580_PST.cc",
-        "vendor/resid/wave8580_P_T.cc", "vendor/resid/wave8580__ST.cc",
-    };
-    exe_mod.addIncludePath(b.path("vendor/resid"));
-    exe_mod.addIncludePath(b.path("src/sid"));
-    inline for (resid_sources) |src| {
-        exe_mod.addCSourceFile(.{ .file = b.path(src), .flags = &resid_flags });
+    mod.addIncludePath(b.path("vendor/resid"));
+    mod.addIncludePath(b.path("src/sid"));
+    for (resid_sources) |src| {
+        mod.addCSourceFile(.{ .file = b.path(src), .flags = &resid_flags });
     }
-    exe_mod.addCSourceFile(.{
+    mod.addCSourceFile(.{
         .file = b.path("src/sid/sid_shim.cpp"),
         .flags = &resid_flags,
     });
+}
 
-    const exe = b.addExecutable(.{
-        .name = "duetracker",
-        .root_module = exe_mod,
-    });
-    // movy compiles its own lodepng (C) into the module; miniaudio needs libc too.
-    exe.linkLibC();
-    exe.linkLibCpp(); // reSID
-
-    switch (target.result.os.tag) {
+fn linkOsAudio(exe: *std.Build.Step.Compile, os_tag: std.Target.Os.Tag) void {
+    switch (os_tag) {
         .macos => {
             // MA_NO_RUNTIME_LINKING in the shim -> link Apple frameworks directly.
             exe.linkFramework("CoreFoundation");
@@ -77,15 +52,102 @@ pub fn build(b: *std.Build) void {
             exe.linkSystemLibrary("m");
             exe.linkSystemLibrary("dl");
         },
+        // windows: miniaudio's WASAPI backend needs nothing beyond the
+        // default mingw libs (ole32/user32 come in via libc linking).
         else => {},
     }
+}
 
-    b.installArtifact(exe);
+pub fn build(b: *std.Build) void {
+    const target = b.standardTargetOptions(.{});
+    const optimize = b.option(
+        std.builtin.OptimizeMode,
+        "optimize",
+        "optimization mode (default: ReleaseFast)",
+    ) orelse .ReleaseFast;
 
-    const run_cmd = b.addRunArtifact(exe);
-    run_cmd.step.dependOn(b.getInstallStep());
-    if (b.args) |args| run_cmd.addArgs(args);
-    b.step("run", "Run duetracker").dependOn(&run_cmd.step);
+    const dep_movy = b.dependency("movy", .{});
+    const mod_movy = dep_movy.module("movy");
+
+    // ---- duetracker (the terminal frontend) ------------------------------
+    // movy's terminal/input layer is termios-based, so this exe exists on
+    // posix systems only; windows builds ship the GUI exe alone.
+    const tui_supported = target.result.os.tag != .windows;
+    if (tui_supported) {
+        const exe_mod = b.createModule(.{
+            .root_source_file = b.path("src/main.zig"),
+            .target = target,
+            .optimize = optimize,
+        });
+        exe_mod.addImport("movy", mod_movy);
+        // the splash logo rides inside the binary: logoview @embedFile's it
+        exe_mod.addAnonymousImport("duet_logo_png", .{
+            .root_source_file = b.path("assets/duet.png"),
+        });
+        wireAudioSid(b, exe_mod);
+
+        const exe = b.addExecutable(.{
+            .name = "duetracker",
+            .root_module = exe_mod,
+        });
+        // movy compiles its own lodepng (C) into the module; miniaudio needs libc too.
+        exe.linkLibC();
+        exe.linkLibCpp(); // reSID
+        linkOsAudio(exe, target.result.os.tag);
+
+        b.installArtifact(exe);
+
+        const run_cmd = b.addRunArtifact(exe);
+        run_cmd.step.dependOn(b.getInstallStep());
+        if (b.args) |args| run_cmd.addArgs(args);
+        b.step("run", "Run duetracker").dependOn(&run_cmd.step);
+
+        const tui_step = b.step("tui", "Build only the terminal duetracker");
+        tui_step.dependOn(&b.addInstallArtifact(exe, .{}).step);
+    }
+
+    // ---- duetracker-gui (the SDL3 frontend) ------------------------------
+    // The SAME tracker core presented through a window: fake-terminal cell
+    // grid + glyph atlas, movy.Frame as the software pixel/glow core, SDL
+    // key events translated into movy-shaped keys. castholm/SDL
+    // v0.4.2+3.4.4 is the newest release supporting zig 0.15.2 (v0.5.0
+    // bumped to 0.16 — one zon line when DUET moves).
+    const sdl_dep = b.dependency("sdl", .{ .target = target, .optimize = optimize });
+    const gui_mod = b.createModule(.{
+        .root_source_file = b.path("src/gui_main.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    gui_mod.addImport("movy", mod_movy);
+    gui_mod.addAnonymousImport("duet_logo_png", .{
+        .root_source_file = b.path("assets/duet.png"),
+    });
+    wireAudioSid(b, gui_mod);
+    // stb_truetype bakes the embedded JetBrains Mono into the glyph atlas
+    gui_mod.addIncludePath(b.path("vendor/stb"));
+    gui_mod.addCSourceFile(.{
+        .file = b.path("vendor/stb/stb_impl.c"),
+        .flags = &.{"-std=c99"},
+    });
+
+    const gui_exe = b.addExecutable(.{
+        .name = "duetracker-gui",
+        .root_module = gui_mod,
+    });
+    gui_exe.linkLibC();
+    gui_exe.linkLibCpp(); // reSID
+    gui_exe.linkLibrary(sdl_dep.artifact("SDL3"));
+    linkOsAudio(gui_exe, target.result.os.tag);
+
+    b.installArtifact(gui_exe);
+
+    const gui_step = b.step("gui", "Build only duetracker-gui");
+    gui_step.dependOn(&b.addInstallArtifact(gui_exe, .{}).step);
+
+    const run_gui_cmd = b.addRunArtifact(gui_exe);
+    run_gui_cmd.step.dependOn(b.getInstallStep());
+    if (b.args) |args| run_gui_cmd.addArgs(args);
+    b.step("run-gui", "Run duetracker-gui").dependOn(&run_gui_cmd.step);
 
     // loader tests run against tests/corpus/, so cwd must be the project root
     const test_step = b.step("test", "Run IT + SWI tests over the corpus");

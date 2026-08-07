@@ -128,27 +128,27 @@ const swiedit = @import("ui/swiedit.zig");
 const smpedit = @import("ui/smpedit.zig");
 const insedit = @import("ui/insedit.zig");
 const envedit = @import("ui/envedit.zig");
+const fe_event = @import("frontend/event.zig");
+const term_fe = @import("frontend/term.zig");
+const gui_fe = @import("frontend/sdl.zig");
 
-const MIN_COLS: usize = 80;
-const MIN_ROWS: usize = 24;
-const MAX_COLS: usize = 200;
+// the cell-grid bounds live in the frontend contract now (both
+// presenters enforce them); aliased for the sites that predate M19
+const MIN_COLS: usize = fe_event.MIN_COLS;
+const MIN_ROWS: usize = fe_event.MIN_ROWS;
+const MAX_COLS: usize = fe_event.MAX_COLS;
 const FRAME_NS: i128 = 16_666_667; // ~60 fps
 const SAMPLE_RATE: u32 = 48_000;
 
 /// zig `defer`s don't run on @panic — without this a crash strands the user
 /// in a raw-mode alt-screen with a hidden cursor and kitty flags pushed.
-var term_active = false;
-
+/// The terminal state itself lives in frontend/term.zig now; this
+/// override belongs to the TUI root alone — gui_main.zig keeps the
+/// default handler (no terminal to restore, no termios on windows).
 pub const panic = std.debug.FullPanic(panicRestore);
 
 fn panicRestore(msg: []const u8, first_trace_addr: ?usize) noreturn {
-    if (term_active) {
-        term_active = false;
-        movy.input.disableKittyKeyboard();
-        movy.terminal.endAlternateScreen();
-        movy.terminal.endRawMode();
-        movy.terminal.cursorOn();
-    }
+    term_fe.panicCleanup();
     std.debug.defaultPanic(msg, first_trace_addr);
 }
 
@@ -312,6 +312,17 @@ fn loadSwiFile(
 }
 
 pub fn main() !void {
+    return appMain(.terminal);
+}
+
+/// Which presenter fronts the interactive session. COMPTIME, so each exe
+/// only ever analyzes its own frontend: the windows GUI build never
+/// touches termios, the terminal build never touches SDL. Everything
+/// else — the CLI, every headless mode, the session loop, the whole key
+/// cascade — is the same code in both binaries.
+pub const FrontendTag = enum { terminal, gui };
+
+pub fn appMain(comptime frontend: FrontendTag) !void {
     var gpa: std.heap.GeneralPurposeAllocator(.{}) = .{};
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
@@ -358,6 +369,9 @@ pub fn main() !void {
     var grid: hud.Grid = .it; // --view: which pattern grid to start on
     var view_set = false; // explicit --view wins over the co-play default
     var keys_path_arg: ?[]const u8 = null; // --keys <layout.zon>
+    // --gui-shot/--gui-keys/--gui-log land here; void in the TUI build
+    var gui_opts: if (frontend == .gui) gui_fe.Opts else void =
+        if (frontend == .gui) .{} else {};
     var swi_files: std.ArrayList([]const u8) = .{};
     defer swi_files.deinit(allocator);
     var wav_files: std.ArrayList([]const u8) = .{};
@@ -374,6 +388,23 @@ pub fn main() !void {
             return printHelp(allocator);
         } else if (std.mem.eql(u8, a, "--play")) {
             start_play = true;
+        } else if (frontend == .gui and std.mem.eql(u8, a, "--gui-shot")) {
+            // the GUI twin of --shot: the REAL session runs headless
+            // (hidden window + software renderer), frame N is saved as a
+            // BMP of the full composite — text COLORS included, which
+            // --dump-screen structurally cannot see — then it quits
+            if (i + 2 >= args.len) return usageError("--gui-shot <frames> <out.bmp>");
+            gui_opts.shot_frames = try std.fmt.parseInt(u32, args[i + 1], 10);
+            gui_opts.shot_path = args[i + 2];
+            i += 2;
+        } else if (frontend == .gui and std.mem.eql(u8, a, "--gui-keys")) {
+            // ptydrive's key vocabulary, pushed as real SDL events
+            // through the real translate into the live loop
+            if (i + 1 >= args.len) return usageError("--gui-keys \"<tokens>\"");
+            gui_opts.keys_script = args[i + 1];
+            i += 1;
+        } else if (frontend == .gui and std.mem.eql(u8, a, "--gui-log")) {
+            gui_opts.log_keys = true; // print every translated key
         } else if (std.mem.eql(u8, a, "--render")) {
             if (i + 1 >= args.len) return usageError("--render <out.wav>");
             render_path = args[i + 1];
@@ -761,7 +792,8 @@ pub fn main() !void {
     var keys_path_buf: [std.fs.max_path_bytes]u8 = undefined;
     var keys_path: ?[]const u8 = keys_path_arg;
     if (keys_path == null) default_cfg: {
-        const home = std.posix.getenv("HOME") orelse break :default_cfg;
+        var hbuf: [std.fs.max_path_bytes]u8 = undefined;
+        const home = configm.homeDir(&hbuf) orelse break :default_cfg;
         const p = std.fmt.bufPrint(&keys_path_buf, "{s}/.config/duetracker/keys.zon", .{home}) catch
             break :default_cfg;
         std.fs.cwd().access(p, .{}) catch break :default_cfg;
@@ -1097,7 +1129,23 @@ pub fn main() !void {
             // imports into a CLI-loaded module happened before the mode
             // switch — the in-memory song differs from its file now
             if (wav_files.items.len > 0 and !wavs_pending) sess.dirty = true;
-            try runTerminal(allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_undo, start_export, export_state, start_swi, start_smp, start_ins_page, start_split, start_col_view);
+            // the ONLY comptime fork between the two exes: which
+            // presenter carries the identical session
+            if (comptime frontend == .gui) {
+                var fe = gui_fe.GuiFrontend.init(allocator, gui_opts) catch |err| {
+                    std.debug.print("gui: frontend init failed: {}\n", .{err});
+                    std.process.exit(1);
+                };
+                defer fe.deinit(allocator);
+                try runSession(gui_fe.GuiFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_undo, start_export, export_state, start_swi, start_smp, start_ins_page, start_split, start_col_view);
+            } else {
+                var fe = term_fe.TermFrontend.init(allocator) catch |err| switch (err) {
+                    error.TermTooSmall => return, // the message already printed
+                    else => return err,
+                };
+                defer fe.deinit(allocator);
+                try runSession(term_fe.TermFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_undo, start_export, export_state, start_swi, start_smp, start_ins_page, start_split, start_col_view);
+            }
         },
     }
 }
@@ -1901,8 +1949,8 @@ fn usageError(what: []const u8) void {
 fn printHelp(allocator: std.mem.Allocator) !void {
     var bw = std.fs.File.stdout().writer(&.{});
     const w = &bw.interface;
-    const color = std.posix.isatty(std.posix.STDOUT_FILENO) and
-        (std.posix.getenv("NO_COLOR") orelse "").len == 0;
+    const color = std.fs.File.stdout().isTty() and
+        !std.process.hasNonEmptyEnvVarConstant("NO_COLOR");
     logoview.init(allocator) catch {}; // help still prints without the logo
     try w.writeAll("\n");
     try logoview.writeHelpLogo(w, color, "  ");
@@ -8499,7 +8547,9 @@ fn projNav(
     return true;
 }
 
-fn runTerminal(
+fn runSession(
+    comptime FE: type,
+    fe: *FE,
     allocator: std.mem.Allocator,
     sess: *Session,
     start_page: hud.Page,
@@ -8524,44 +8574,13 @@ fn runTerminal(
     start_col_view: hud.ColView,
 ) !void {
     var km = km_in; // mutable: reload_keys re-reads the layout live
-    const term = try movy.terminal.getSize();
-    if (term.width < MIN_COLS or term.height < MIN_ROWS) {
-        std.debug.print(
-            "duetracker needs at least {d}x{d} cells (yours is {d}x{d}).\n",
-            .{ MIN_COLS, MIN_ROWS, term.width, term.height },
-        );
-        return;
-    }
-    var cols: usize = @min(term.width, MAX_COLS);
-    var rows: usize = term.height;
-    var term_w: usize = term.width; // last seen terminal width (centering)
-
-    try movy.terminal.beginRawMode();
-    defer movy.terminal.endRawMode();
-    try movy.terminal.beginAlternateScreen();
-    defer movy.terminal.endAlternateScreen();
-    term_active = true;
-    defer term_active = false;
-
-    // movy's raw mode enables all-motion mouse reporting; we don't want the flood
-    _ = std.posix.write(std.posix.STDOUT_FILENO, "\x1b[?1003l\x1b[?1006l\x1b[?1000l") catch 0;
-
-    // kitty keyboard protocol (real press/repeat/release) — inside alt screen
-    const kitty = movy.input.detectKittyKeyboard(200);
-    if (kitty) movy.input.enableKittyKeyboard();
-    defer if (kitty) movy.input.disableKittyKeyboard();
-
-    var screen = try movy.Screen.init(allocator, cols, rows);
-    defer screen.deinit(allocator);
-    screen.setScreenMode(movy.Screen.Mode.bgcolor);
-    screen.bg_color = .{ .r = 0, .g = 0, .b = 0 };
-    screen.setXY(@intCast((term.width - cols) / 2), 0);
+    // the frontend (terminal raw-mode stack / SDL window) is already up;
+    // the session owns only the SHARED render pair at the frontend's grid
+    var cols: usize = fe.cols;
+    var rows: usize = fe.rows;
 
     var frame = try movy.Frame.init(allocator, @intCast(cols), @intCast(rows * 2));
     defer frame.deinit();
-
-    var dout = try movy.DiffOutput.init(allocator, &screen, .threaded);
-    defer dout.deinit();
 
     var canvas = try canvas_mod.TextCanvas.init(allocator, cols, rows);
     defer canvas.deinit();
@@ -8600,7 +8619,7 @@ fn runTerminal(
     defer if (audio_ok) audio.stop();
 
     var st = hud.State{
-        .kitty = kitty,
+        .kitty = fe.hasReleases(),
         .audio_rate = if (audio_ok) audio.actualRate() else 0,
         .grid = grid,
     };
@@ -8691,50 +8710,34 @@ fn runTerminal(
     while (!quit) {
         next_deadline += FRAME_NS;
 
-        // ---- terminal resize: polled every ~2.5 s (one ioctl — m64's
-        // "nothing slowed down unnecessarily"), no SIGWINCH plumbing.
-        // On a change the render stack is rebuilt at the new size; the
-        // fresh DiffOutput repaints every cell on the next frame.
-        if (st.frame_no % 150 == 0) {
-            if (movy.terminal.getSize()) |tsz| {
-                const ncols: usize = @min(tsz.width, MAX_COLS);
-                const nrows: usize = tsz.height;
-                if ((ncols != cols or nrows != rows or tsz.width != term_w) and
-                    tsz.width >= MIN_COLS and tsz.height >= MIN_ROWS)
-                {
-                    // build the new stack first — an error leaves the old
-                    // one intact and alive for the function's defers
-                    var nscreen = try movy.Screen.init(allocator, ncols, nrows);
-                    errdefer nscreen.deinit(allocator);
-                    nscreen.setScreenMode(movy.Screen.Mode.bgcolor);
-                    nscreen.bg_color = .{ .r = 0, .g = 0, .b = 0 };
-                    nscreen.setXY(@intCast((tsz.width - ncols) / 2), 0);
-                    const nframe = try movy.Frame.init(allocator, @intCast(ncols), @intCast(nrows * 2));
-                    errdefer nframe.deinit();
-                    var ncanvas = try canvas_mod.TextCanvas.init(allocator, ncols, nrows);
-                    errdefer ncanvas.deinit();
-                    const ndout = try movy.DiffOutput.init(allocator, &nscreen, .threaded);
-                    dout.deinit(); // joins the old writer thread first
-                    screen.deinit(allocator);
-                    frame.deinit();
-                    canvas.deinit();
-                    screen = nscreen;
-                    frame = nframe;
-                    canvas = ncanvas;
-                    dout = ndout;
-                    cols = ncols;
-                    rows = nrows;
-                    term_w = tsz.width;
-                    // stale glyphs can sit outside the new paint area
-                    // (the centering offset moved) — hard-clear once
-                    _ = std.posix.write(std.posix.STDOUT_FILENO, "\x1b[2J\x1b[H") catch 0;
-                }
-            } else |_| {} // size probe failed: keep the current stack
-        }
+        // ---- frontend upkeep: the terminal's ~2.5 s resize poll (one
+        // ioctl — m64's "nothing slowed down unnecessarily"), or the
+        // GUI's scripted-harness key injection (frontend/*.zig)
+        fe.pump(st.frame_no);
 
         // ---- input: drain everything pending (non-blocking)
-        while (try movy.input.get()) |ev| {
-            switch (ev) {
+        while (try fe.next()) |fev| {
+            switch (fev) {
+                .quit => quit = true,
+                .resize => |sz| {
+                    // grid change (terminal resize / window resize / font
+                    // step): build the new SHARED pair first — an error
+                    // exits with the old stack intact and alive for the
+                    // defers — then the frontend rebuilds its own end
+                    // (Screen+DiffOutput, or pixel texture + letterbox);
+                    // the next frame repaints every cell either way
+                    const nframe = try movy.Frame.init(allocator, @intCast(sz.cols), @intCast(sz.rows * 2));
+                    errdefer nframe.deinit();
+                    var ncanvas = try canvas_mod.TextCanvas.init(allocator, sz.cols, sz.rows);
+                    errdefer ncanvas.deinit();
+                    try fe.applyResize(allocator, sz.cols, sz.rows);
+                    frame.deinit();
+                    canvas.deinit();
+                    frame = nframe;
+                    canvas = ncanvas;
+                    cols = sz.cols;
+                    rows = sz.rows;
+                },
                 .key => |k| {
                     if (k.event == .Release) {
                         // jam gate-off on key release (kitty protocol) —
@@ -9117,7 +9120,7 @@ fn runTerminal(
                     {
                         if (k.event != .Press) continue; // Repeat = held note
                         const semi = jamSemitone(std.ascii.toLower(k.sequence[0])).?;
-                        jamPianoOn(&st, rig, player_inst, &jam_hold, kitty, semi);
+                        jamPianoOn(&st, rig, player_inst, &jam_hold, st.kitty, semi);
                         continue;
                     }
                     // pattern page (the editor, m64's session-11 model):
@@ -9145,13 +9148,13 @@ fn runTerminal(
                                 // type, let the rest fall through (the
                                 // command path blocks repeats itself)
                                 if (patternCharCaptured(&st, sess, ch)) continue;
-                            } else if (patternEditChar(&st, sess, rig, player_inst, &jam_hold, kitty, ch)) {
+                            } else if (patternEditChar(&st, sess, rig, player_inst, &jam_hold, st.kitty, ch)) {
                                 continue;
                             }
                         } else if (st.ins_sel < st.insCount()) {
                             if (jamSemitone(std.ascii.toLower(ch))) |semi| {
                                 if (k.event != .Press) continue; // held note
-                                jamPianoOn(&st, rig, player_inst, &jam_hold, kitty, semi);
+                                jamPianoOn(&st, rig, player_inst, &jam_hold, st.kitty, semi);
                                 continue;
                             }
                         }
@@ -9667,7 +9670,6 @@ fn runTerminal(
                         };
                     }
                 },
-                .mouse => {},
             }
         }
 
@@ -10173,10 +10175,6 @@ fn runTerminal(
         }
         frame.composite();
 
-        try screen.renderInit();
-        try screen.addRenderSurface(allocator, frame.surface);
-        screen.render();
-
         // ---- undo: the gesture ends when the cursor leaves (ONE
         // GESTURE IS ONE STEP), and the popup sees this frame's scope
         syncUndoView(sess, &st);
@@ -10191,10 +10189,11 @@ fn runTerminal(
             filedialog.FileDialog.setDrawConfig(&cfg);
             dlg.draw(&canvas, &st);
         }
-        canvas.blitTo(screen.output_surface);
 
-        // ---- dirty rows -> writer thread (drops frames instead of blocking)
-        try dout.output(&screen);
+        // ---- on the glass (frontend/*.zig): pixel surface under the
+        // cells, glyphs on top — terminal: half-block composite + the
+        // dirty-row writer thread; GUI: streaming texture + glyph atlas
+        try fe.present(allocator, &canvas, frame, &st);
 
         // ---- drift-compensating deadline pacing
         const now = std.time.nanoTimestamp();

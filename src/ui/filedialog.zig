@@ -752,7 +752,8 @@ fn cwdOrRoot(buf: *[std.fs.max_path_bytes]u8) []const u8 {
 fn shortPath(path: []const u8, max: usize, buf: *[96]u8) []const u8 {
     var p = path;
     var pre: []const u8 = "";
-    if (std.posix.getenv("HOME")) |home| {
+    var hbuf: [std.fs.max_path_bytes]u8 = undefined;
+    if (config.homeDir(&hbuf)) |home| {
         if (home.len > 1 and std.mem.startsWith(u8, p, home)) {
             pre = "~";
             p = p[home.len..];
