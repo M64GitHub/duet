@@ -26,6 +26,18 @@ pub const Wid = enum(u8) {
     speed,
     tempo,
     export_swm,
+    /// NEW IT (IV.3, the drop-in-replacement pair): a fresh bare
+    /// Impulse Tracker song — pure PCM, no chips armed, SAVE writes
+    /// the .it. NEW stays the DUET template (both halves).
+    new_it,
+    /// NEW SWM: a fresh 1SID SID-Wizard tune from scratch — the
+    /// session becomes SWM-only authoring, SAVE writes the .swm.
+    new_swm,
+    /// CO-PLAY only: the SID half already IS a module — write it
+    /// somewhere new. The morphing EXPORT-SWM button's other face,
+    /// split out so each lives on its activity's row (m64's three-row
+    /// ruling, session 37).
+    save_swm_as,
     /// The whole-rig model switch. Only the SWM-only form still has it
     /// (that session has no rig — the .swm owns the chip); the duet form
     /// switches each chip on its own row.
@@ -101,6 +113,13 @@ pub fn hiddenMask(st: *const hud.State) u32 {
     for (st.proj_form.widgets, 0..) |w, i| {
         if (w.id == @intFromEnum(Wid.home_rig) and !rigIsAway(&st.rig))
             m |= @as(u32, 1) << @intCast(i);
+        // the sketch's parenthesized pair: each appears only when its
+        // session shape exists (m64's three-row ruling)
+        if (w.id == @intFromEnum(Wid.save_swm_as) and st.swm == null)
+            m |= @as(u32, 1) << @intCast(i);
+        if (w.id == @intFromEnum(Wid.export_swm) and
+            !(st.module != null and st.sidChanCount() > 0))
+            m |= @as(u32, 1) << @intCast(i);
         const ci = widChip(w.id) orelse continue;
         if (widIsPan(w.id) and st.rig.chips[ci].model == null)
             m |= @as(u32, 1) << @intCast(i);
@@ -118,62 +137,66 @@ pub fn rigIsAway(r: *const sidrig.Rig) bool {
     return false;
 }
 
+// THE THREE BUTTON ROWS (m64's ruling, session 37 — the drop-in
+// replacement cockpit): open+new / save / export, one ACTIVITY per
+// line. The parenthesized pair of the sketch — SAVE SWM AS and
+// EXPORT SID — appear only when their session shape exists
+// (hiddenMask), each on its activity's row.
 pub const FORM_WIDGETS = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.name), .kind = .text, .row = 0, .col = 0 },
+    .{ .id = @intFromEnum(Wid.ins_mode), .kind = .button, .row = 0, .col = 1 },
     .{ .id = @intFromEnum(Wid.author), .kind = .text, .row = 1, .col = 0 },
-    .{ .id = @intFromEnum(Wid.ins_mode), .kind = .button, .row = 1, .col = 1 },
-    .{ .id = @intFromEnum(Wid.new), .kind = .button, .row = 2, .col = 0 },
-    .{ .id = @intFromEnum(Wid.save), .kind = .button, .row = 2, .col = 1 },
-    .{ .id = @intFromEnum(Wid.save_as), .kind = .button, .row = 2, .col = 2 },
-    .{ .id = @intFromEnum(Wid.open), .kind = .button, .row = 2, .col = 3 },
-    .{ .id = @intFromEnum(Wid.export_swm), .kind = .button, .row = 2, .col = 4 },
-    .{ .id = @intFromEnum(Wid.speed), .kind = .num, .row = 3, .col = 0 },
-    .{ .id = @intFromEnum(Wid.tempo), .kind = .num, .row = 3, .col = 1 },
-    .{ .id = @intFromEnum(Wid.it_chans), .kind = .num, .row = 3, .col = 2 },
-    .{ .id = @intFromEnum(Wid.chan_hop), .kind = .num, .row = 3, .col = 3 },
-    .{ .id = @intFromEnum(Wid.pat_hop), .kind = .num, .row = 3, .col = 4 },
-    .{ .id = @intFromEnum(Wid.home_rig), .kind = .button, .row = 3, .col = 5 },
+    .{ .id = @intFromEnum(Wid.open), .kind = .button, .row = 2, .col = 0 },
+    .{ .id = @intFromEnum(Wid.new), .kind = .button, .row = 2, .col = 1 },
+    .{ .id = @intFromEnum(Wid.new_it), .kind = .button, .row = 2, .col = 2 },
+    .{ .id = @intFromEnum(Wid.new_swm), .kind = .button, .row = 2, .col = 3 },
+    .{ .id = @intFromEnum(Wid.save), .kind = .button, .row = 3, .col = 0 },
+    .{ .id = @intFromEnum(Wid.save_as), .kind = .button, .row = 3, .col = 1 },
+    .{ .id = @intFromEnum(Wid.save_swm_as), .kind = .button, .row = 3, .col = 2 },
+    .{ .id = @intFromEnum(Wid.export_wav), .kind = .button, .row = 4, .col = 0 },
+    .{ .id = @intFromEnum(Wid.export_swm), .kind = .button, .row = 4, .col = 1 },
+    .{ .id = @intFromEnum(Wid.speed), .kind = .num, .row = 5, .col = 0 },
+    .{ .id = @intFromEnum(Wid.tempo), .kind = .num, .row = 5, .col = 1 },
+    .{ .id = @intFromEnum(Wid.it_chans), .kind = .num, .row = 5, .col = 2 },
+    .{ .id = @intFromEnum(Wid.chan_hop), .kind = .num, .row = 5, .col = 3 },
+    .{ .id = @intFromEnum(Wid.pat_hop), .kind = .num, .row = 5, .col = 4 },
+    .{ .id = @intFromEnum(Wid.home_rig), .kind = .button, .row = 5, .col = 5 },
     // THE SIDS TABLE — one row per chip, and the rows exist whether the
     // chip is live or not so the CAP is visible without being hunted for
-    .{ .id = @intFromEnum(Wid.chip0), .kind = .button, .row = 4, .col = 0 },
-    .{ .id = @intFromEnum(Wid.pan0), .kind = .button, .row = 4, .col = 1 },
-    .{ .id = @intFromEnum(Wid.chip1), .kind = .button, .row = 5, .col = 0 },
-    .{ .id = @intFromEnum(Wid.pan1), .kind = .button, .row = 5, .col = 1 },
-    .{ .id = @intFromEnum(Wid.chip2), .kind = .button, .row = 6, .col = 0 },
-    .{ .id = @intFromEnum(Wid.pan2), .kind = .button, .row = 6, .col = 1 },
-    .{ .id = @intFromEnum(Wid.chip3), .kind = .button, .row = 7, .col = 0 },
-    .{ .id = @intFromEnum(Wid.pan3), .kind = .button, .row = 7, .col = 1 },
-    // appended last: table order carries the hidden-mask bit indexes,
-    // the GRID position places it (author row, right of SOUNDS)
-    .{ .id = @intFromEnum(Wid.export_wav), .kind = .button, .row = 1, .col = 2 },
+    .{ .id = @intFromEnum(Wid.chip0), .kind = .button, .row = 6, .col = 0 },
+    .{ .id = @intFromEnum(Wid.pan0), .kind = .button, .row = 6, .col = 1 },
+    .{ .id = @intFromEnum(Wid.chip1), .kind = .button, .row = 7, .col = 0 },
+    .{ .id = @intFromEnum(Wid.pan1), .kind = .button, .row = 7, .col = 1 },
+    .{ .id = @intFromEnum(Wid.chip2), .kind = .button, .row = 8, .col = 0 },
+    .{ .id = @intFromEnum(Wid.pan2), .kind = .button, .row = 8, .col = 1 },
+    .{ .id = @intFromEnum(Wid.chip3), .kind = .button, .row = 9, .col = 0 },
+    .{ .id = @intFromEnum(Wid.pan3), .kind = .button, .row = 9, .col = 1 },
 };
 
-/// SWM-only sessions: no IT fields to edit — the cockpit is its
-/// button row + the chip switch (same Wid ids, so projNav's handlers
-/// serve both).
+/// SWM-only sessions: no IT fields to edit — the cockpit is the same
+/// three activity rows (same Wid ids, so projNav's handlers serve
+/// both) + the chip's MODEL switch. SAVE AS is this session's own
+/// save-somewhere-new, so the co-play split-out button is absent.
 pub const FORM_WIDGETS_SWM = [_]widgets.FormWidget{
-    .{ .id = @intFromEnum(Wid.new), .kind = .button, .row = 0, .col = 0 },
-    .{ .id = @intFromEnum(Wid.save), .kind = .button, .row = 0, .col = 1 },
-    .{ .id = @intFromEnum(Wid.save_as), .kind = .button, .row = 0, .col = 2 },
-    .{ .id = @intFromEnum(Wid.open), .kind = .button, .row = 0, .col = 3 },
-    .{ .id = @intFromEnum(Wid.model), .kind = .button, .row = 0, .col = 4 },
-    .{ .id = @intFromEnum(Wid.export_wav), .kind = .button, .row = 1, .col = 0 },
+    .{ .id = @intFromEnum(Wid.open), .kind = .button, .row = 0, .col = 0 },
+    .{ .id = @intFromEnum(Wid.new), .kind = .button, .row = 0, .col = 1 },
+    .{ .id = @intFromEnum(Wid.new_it), .kind = .button, .row = 0, .col = 2 },
+    .{ .id = @intFromEnum(Wid.new_swm), .kind = .button, .row = 0, .col = 3 },
+    .{ .id = @intFromEnum(Wid.save), .kind = .button, .row = 1, .col = 0 },
+    .{ .id = @intFromEnum(Wid.save_as), .kind = .button, .row = 1, .col = 1 },
+    .{ .id = @intFromEnum(Wid.export_wav), .kind = .button, .row = 2, .col = 0 },
+    .{ .id = @intFromEnum(Wid.model), .kind = .button, .row = 2, .col = 1 },
 };
 
-/// The SWM button's label follows the session shape (main.zig's
-/// swmVerb decides the action; these two must agree): a DUET builds a
-/// module out of its SD columns, a CO-PLAY session already has one and
-/// only needs it written somewhere. The DUET label names the FILE the
-/// rig will actually produce — a two-chip duet exports .sws, and a
-/// button that still said ".SWM" would be the last thing you read
-/// before finding out otherwise.
+/// The EXPORT SID button names the FILE the rig will actually produce
+/// — a two-chip duet exports .sws, and a button that still said ".SWM"
+/// would be the last thing you read before finding out otherwise. (The
+/// old morphing button's other face is `save_swm_as`, its own widget
+/// on the save row since the three-row ruling.)
 fn swmButtonLabel(st: *const hud.State, buf: []u8) []const u8 {
-    if (st.module != null and st.sidChanCount() > 0)
-        return std.fmt.bufPrint(buf, "EXPORT SID -> {s}", .{
-            swExtUpper(st.rig.activeCount(), buf[24..]),
-        }) catch "EXPORT SID -> .SWM";
-    if (st.swm != null) return "SAVE SWM AS";
-    return "EXPORT SID -> .SWM"; // no SID half: inert, says why on press
+    return std.fmt.bufPrint(buf, "EXPORT SID -> {s}", .{
+        swExtUpper(st.rig.activeCount(), buf[24..]),
+    }) catch "EXPORT SID -> .SWM";
 }
 
 /// ".SWS" — the extension as the chrome spells it.
@@ -328,8 +351,8 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
 
     const m = st.module orelse {
         // SWM-only session: no IT fields to edit, but the cockpit's
-        // buttons work — NEW starts a fresh duet, SAVE/SAVE AS wrap
-        // the SWM into a .zon project, OPEN goes anywhere
+        // three activity rows work — and NEW SWM starts another tune
+        // from scratch (IV.3)
         const fw = focusedWid(st);
         c.putStr(X, 3, "PROJECT", theme.chan_hdr, theme.bg);
         if (st.project) |p| {
@@ -337,16 +360,20 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         } else {
             c.putStr(VAL_X, 3, "(unsaved session)", theme.text_dim, theme.bg);
         }
-        widgets.button(c, VAL_X, 5, "NEW", fw == .new);
-        widgets.button(c, VAL_X + 9, 5, "SAVE", fw == .save);
-        widgets.button(c, VAL_X + 19, 5, "SAVE AS", fw == .save_as);
-        widgets.button(c, VAL_X + 32, 5, "OPEN", fw == .open);
-        c.putStr(VAL_X + 42, 5, "MODEL", theme.chan_hdr, theme.bg);
-        widgets.button(c, VAL_X + 48, 5, st.sid_model_name, fw == .model);
+        widgets.button(c, VAL_X, 5, "OPEN", fw == .open);
+        widgets.button(c, VAL_X + 10, 5, "NEW", fw == .new);
+        widgets.button(c, VAL_X + 19, 5, "NEW IT", fw == .new_it);
+        widgets.button(c, VAL_X + 31, 5, "NEW SWM", fw == .new_swm);
+        widgets.button(c, VAL_X, 6, "SAVE", fw == .save);
+        widgets.button(c, VAL_X + 10, 6, "SAVE AS", fw == .save_as);
         widgets.button(c, VAL_X, 7, "EXPORT WAV", fw == .export_wav);
+        c.putStr(VAL_X + 17, 7, "MODEL", theme.chan_hdr, theme.bg);
+        widgets.button(c, VAL_X + 23, 7, st.sid_model_name, fw == .model);
         c.putStr(X, 9, "SWM session - the SID song owns the chip; no IT half to edit.", theme.text, theme.bg);
-        c.putStr(X, 10, "SAVE writes the .swm; SAVE AS picks a new file; NEW = fresh duet.", theme.text_dim, theme.bg);
-        drawSwmInfo(c, st, &buf, 12);
+        c.putStr(X, 10, "SAVE writes the .swm - SAVE AS picks a new file - NEW starts over.", theme.text_dim, theme.bg);
+        if (fieldHint(st, &buf)) |hint|
+            c.putStr(X + 2, 11, hint, theme.text_dim, theme.bg);
+        drawSwmInfo(c, st, &buf, 13);
         footer(c, st);
         return;
     };
@@ -358,65 +385,73 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     c.putStr(X, 3, "NAME", theme.chan_hdr, theme.bg);
     const name_val = if (editing and fw == .name) st.proj_form.editText() else m.name;
     widgets.valueChip(c, VAL_X, 3, NAME_W, name_val, fw == .name, editing and fw == .name);
-
-    c.putStr(X, 5, "AUTHOR", theme.chan_hdr, theme.bg);
-    const author_val = if (editing and fw == .author) st.proj_form.editText() else st.author;
-    widgets.valueChip(c, VAL_X, 5, NAME_W, author_val, fw == .author, editing and fw == .author);
     // THE SOUNDS SWITCH (I.2d): the value is the word the rack uses —
     // the ins column names P## raw, or I## with the map in front
-    c.putStr(VAL_X + 30, 5, "SOUNDS", theme.chan_hdr, theme.bg);
-    widgets.button(c, VAL_X + 37, 5, if (m.flags.instruments) "INSTRUMENTS" else "SAMPLES", fw == .ins_mode);
+    c.putStr(VAL_X + 30, 3, "SOUNDS", theme.chan_hdr, theme.bg);
+    widgets.button(c, VAL_X + 37, 3, if (m.flags.instruments) "INSTRUMENTS" else "SAMPLES", fw == .ins_mode);
 
-    widgets.button(c, VAL_X, 7, "NEW", fw == .new);
-    widgets.button(c, VAL_X + 9, 7, "SAVE", fw == .save);
-    widgets.button(c, VAL_X + 19, 7, "SAVE AS", fw == .save_as);
-    widgets.button(c, VAL_X + 32, 7, "OPEN", fw == .open);
-    // the SWM button says what it DOES in this shape: a duet builds a
-    // module from its SD columns, a co-play session already has one
-    var swmb: [32]u8 = undefined;
-    widgets.button(c, VAL_X + 42, 7, swmButtonLabel(st, &swmb), fw == .export_swm);
-    widgets.button(c, VAL_X + 53, 5, "EXPORT WAV", fw == .export_wav);
+    c.putStr(X, 4, "AUTHOR", theme.chan_hdr, theme.bg);
+    const author_val = if (editing and fw == .author) st.proj_form.editText() else st.author;
+    widgets.valueChip(c, VAL_X, 4, NAME_W, author_val, fw == .author, editing and fw == .author);
 
-    c.putStr(X, 9, "SPEED", theme.chan_hdr, theme.bg);
-    numChip(c, VAL_X, 9, st, .speed, m.speed);
-    c.putStr(VAL_X + 9, 9, "TEMPO", theme.chan_hdr, theme.bg);
-    numChip(c, VAL_X + 17, 9, st, .tempo, m.tempo);
+    // THE THREE ACTIVITY ROWS (m64's session-37 ruling): open+new,
+    // save, export — each conditional button on its activity's line
+    widgets.button(c, VAL_X, 5, "OPEN", fw == .open);
+    widgets.button(c, VAL_X + 10, 5, "NEW", fw == .new);
+    widgets.button(c, VAL_X + 19, 5, "NEW IT", fw == .new_it);
+    widgets.button(c, VAL_X + 31, 5, "NEW SWM", fw == .new_swm);
+    widgets.button(c, VAL_X, 6, "SAVE", fw == .save);
+    widgets.button(c, VAL_X + 10, 6, "SAVE AS", fw == .save_as);
+    if (st.swm != null)
+        widgets.button(c, VAL_X + 23, 6, "SAVE SWM AS", fw == .save_swm_as);
+    widgets.button(c, VAL_X, 7, "EXPORT WAV", fw == .export_wav);
+    if (st.sidChanCount() > 0) {
+        // says what it DOES: the SD columns become a real module, and
+        // the label names the file the RIG will produce
+        var swmb: [32]u8 = undefined;
+        widgets.button(c, VAL_X + 17, 7, swmButtonLabel(st, &swmb), fw == .export_swm);
+    }
+
+    c.putStr(X, 8, "SPEED", theme.chan_hdr, theme.bg);
+    numChip(c, VAL_X, 8, st, .speed, m.speed);
+    c.putStr(VAL_X + 9, 8, "TEMPO", theme.chan_hdr, theme.bg);
+    numChip(c, VAL_X + 17, 8, st, .tempo, m.tempo);
     // how many PCM columns the grid shows. Lowering it PARKS the rest —
     // their bytes stay, which is why the number is safe to fiddle with
-    c.putStr(VAL_X + 26, 9, "IT COLS", theme.chan_hdr, theme.bg);
-    numChip(c, VAL_X + 34, 9, st, .it_chans, st.rig.it_channels);
+    c.putStr(VAL_X + 26, 8, "IT COLS", theme.chan_hdr, theme.bg);
+    numChip(c, VAL_X + 34, 8, st, .it_chans, st.rig.it_channels);
     // and how far one Ctrl+Left/Right travels across them
-    c.putStr(VAL_X + 40, 9, "H-HOP", theme.chan_hdr, theme.bg);
-    numChip(c, VAL_X + 46, 9, st, .chan_hop, st.chan_hop);
-    c.putStr(VAL_X + 51, 9, "P-HOP", theme.chan_hdr, theme.bg);
-    numChip(c, VAL_X + 57, 9, st, .pat_hop, st.pat_hop);
+    c.putStr(VAL_X + 40, 8, "H-HOP", theme.chan_hdr, theme.bg);
+    numChip(c, VAL_X + 46, 8, st, .chan_hop, st.chan_hop);
+    c.putStr(VAL_X + 51, 8, "P-HOP", theme.chan_hdr, theme.bg);
+    numChip(c, VAL_X + 57, 8, st, .pat_hop, st.pat_hop);
     // ...and, only while there is one to move, the verb that puts a
     // free-form rig on its home columns
     if (rigIsAway(&st.rig))
-        widgets.button(c, VAL_X + 63, 9, "MOVE RIG HOME", fw == .home_rig);
+        widgets.button(c, VAL_X + 63, 8, "MOVE RIG HOME", fw == .home_rig);
 
     // the cockpit's own hint line: the two NUMBERS up there change what
     // the pattern page does, and neither says so from four characters of
     // label (m64's rule — the screen explains itself, not the help page)
     if (fieldHint(st, &buf)) |hint|
-        c.putStr(X + 2, 10, hint, theme.text_dim, theme.bg);
+        c.putStr(X + 2, 9, hint, theme.text_dim, theme.bg);
 
-    drawSids(c, st, &buf, 11);
+    drawSids(c, st, &buf, 10);
 
-    c.putRepeat(X, 17, w -| X -| 2, '·', theme.dots, theme.bg);
+    c.putRepeat(X, 16, w -| X -| 2, '·', theme.dots, theme.bg);
 
     // ---- the files ----------------------------------------------------
-    c.putStr(X, 18, "IT SONG", theme.ins_col, theme.bg);
+    c.putStr(X, 17, "IT SONG", theme.ins_col, theme.bg);
     if (st.module_path) |p| {
-        line(c, VAL_X, 18, &buf, "{s}{s}", .{ base(p), if (st.dirty) " *" else "" });
+        line(c, VAL_X, 17, &buf, "{s}{s}", .{ base(p), if (st.dirty) " *" else "" });
     } else {
-        line(c, VAL_X, 18, &buf, "(unsaved{s} - SAVE writes .zon + .it)", .{if (st.dirty) " *" else ""});
+        line(c, VAL_X, 17, &buf, "(unsaved{s} - SAVE writes .zon + .it)", .{if (st.dirty) " *" else ""});
     }
-    line(c, VAL_X + 40, 18, &buf, "{d} patterns  {d} samples  {d} instruments", .{
+    line(c, VAL_X + 40, 17, &buf, "{d} patterns  {d} samples  {d} instruments", .{
         m.patterns.len, m.samples.len, m.instruments.len,
     });
 
-    c.putStr(X, 19, "SWI POOL", theme.sid_hdr, theme.bg);
+    c.putStr(X, 18, "SWI POOL", theme.sid_hdr, theme.bg);
     if (st.sid_files.len > 0) {
         var pos: usize = 0;
         var fbuf: [96]u8 = undefined;
@@ -426,18 +461,18 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
             }) catch break;
             pos += seg.len;
         }
-        c.putStr(VAL_X, 19, fbuf[0..pos], theme.text, theme.bg);
+        c.putStr(VAL_X, 18, fbuf[0..pos], theme.text, theme.bg);
     } else {
-        line(c, VAL_X, 19, &buf, "(empty - i/F11 loads .swi/.wav)", .{});
+        line(c, VAL_X, 18, &buf, "(empty - i/F11 loads .swi/.wav)", .{});
     }
 
-    if (st.swm != null) drawSwmInfo(c, st, &buf, 20);
+    if (st.swm != null) drawSwmInfo(c, st, &buf, 19);
 
-    c.putStr(X, 21, "PROJECT", theme.chan_hdr, theme.bg);
+    c.putStr(X, 20, "PROJECT", theme.chan_hdr, theme.bg);
     if (st.project) |p| {
-        c.putStr(VAL_X, 21, if (p.name.len > 0) p.name else "(unnamed)", theme.text_bright, theme.bg);
+        c.putStr(VAL_X, 20, if (p.name.len > 0) p.name else "(unnamed)", theme.text_bright, theme.bg);
     } else {
-        c.putStr(VAL_X, 21, "(unsaved session)", theme.text_dim, theme.bg);
+        c.putStr(VAL_X, 20, "(unsaved session)", theme.text_dim, theme.bg);
     }
 
     footer(c, st);
@@ -448,6 +483,11 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
 fn fieldHint(st: *const hud.State, buf: []u8) ?[]const u8 {
     return switch (focusedWid(st) orelse return null) {
         .export_wav => "bounce the song to audio - the popup owns the knobs (^E too)",
+        .new => "NEW: a fresh untitled DUET - PCM channels + a SID chip, saves as .zon project",
+        .new_it => "NEW IT: a fresh Impulse Tracker song - pure PCM, no chips, SAVE writes the .it",
+        .new_swm => "NEW SWM: a fresh 1SID SID-Wizard tune - 3 tracks, W01 saw-solo, SAVE writes the .swm",
+        .save_swm_as => "write the SID half's own module to a new .swm file",
+        .export_swm => "the SD columns become a REAL SID-Wizard module - the rig picks the format",
         .it_chans => "IT COLS: PCM columns on the grid  -  lowering PARKS the rest, their notes stay",
         .chan_hop => std.fmt.bufPrint(
             buf,

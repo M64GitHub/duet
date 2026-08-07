@@ -137,7 +137,11 @@ pub fn build(
         tempos[0] = .{ opts.speed | 0x80, opts.speed };
         mod.subtune_tempos = tempos;
     }
-    mod.chords = try gpa.alloc(u8, 0);
+    // capacity-backed (IV.4): an exported module the session ADOPTS
+    // must be chord-editable like a loaded one
+    const cbuf = try gpa.alloc(u8, swmod.CHORDS_CAP);
+    mod.chords = cbuf[0..0];
+    mod.chords_cap = cbuf.len;
     mod.tempo_table = try gpa.alloc(u8, 0);
 
     // ----------------------------- patterns: one per (it pattern, track)
@@ -200,7 +204,13 @@ pub fn build(
     }
     st.patterns = pats.items.len;
 
-    mod.patterns = try pats.toOwnedSlice(gpa);
+    // the capacity table (IV.2's contract): deinit frees PATTERNS_CAP
+    // slots, so the builder must allocate them — toOwnedSlice's exact
+    // allocation would be an invalid free at teardown
+    const pat_table = try swmod.allocPatternTable(gpa, pats.items.len);
+    @memcpy(pat_table, pats.items);
+    mod.patterns = pat_table;
+    pats.clearAndFree(gpa);
     const seq_slices = try gpa.alloc([]u8, tracks);
     // (alloc after the pattern move so errdefer ownership stays simple)
     var filled: usize = 0;
@@ -315,10 +325,11 @@ fn authorField(s: []const u8) [40]u8 {
 fn deinitPartial(gpa: std.mem.Allocator, mod: *swmod.SwModule) void {
     for (mod.sequences) |s| swmod.freeSeq(gpa, s);
     if (mod.sequences.len > 0) gpa.free(mod.sequences);
-    for (mod.patterns) |p| swmod.freePatternRows(gpa, p.rows_data);
-    if (mod.patterns.len > 0) gpa.free(mod.patterns);
+    if (mod.patterns.len > 0) swmod.freePatternTable(gpa, mod.patterns);
     if (mod.instruments.len > 0) gpa.free(mod.instruments);
-    if (mod.chords.len > 0) gpa.free(mod.chords);
+    if (mod.chords_cap > 0)
+        gpa.free(mod.chords.ptr[0..mod.chords_cap])
+    else if (mod.chords.len > 0) gpa.free(mod.chords);
     if (mod.tempo_table.len > 0) gpa.free(mod.tempo_table);
     if (mod.subtune_tempos.len > 0) gpa.free(mod.subtune_tempos);
 }

@@ -1,0 +1,393 @@
+//! CHORD TABLE EDITOR CORE (IV.4) — the module-level chord table as a
+//! pure movy-free reducer in the seqedit mold: the cursor lives with
+//! the caller (`hud.State.chord_ed`), the packed-table surgery comes
+//! back as a VALUE (the whole table — the `.seq_all` argument: every
+//! structural edit moves the bases, and at ≤ 255 bytes the table IS
+//! small), and main.zig applies it through `SwModule.setChords`,
+//! records it in the `.swm_chords` scope, and the chips hear it live.
+//!
+//! THE MODEL (m64's session-37 ruling): the chord table lives ON THE
+//! INSTRUMENTS SCREEN — the detail zone's CHORD FACE, one chord on
+//! screen at a time, **Shift+Left/Right the SELECTOR** for which chord
+//! is being edited (the subtune-picker precedent; the one deliberate
+//! departure from the house fine-nudge pair, by m64's own ask — the
+//! vertical Shift pair still nudges ±1/±12, a semitone and an octave).
+//!
+//! THE FORMAT (docs/RESEARCH-SIDWIZARD.md, credit Hermit): the packed
+//! table is chords back to back, chord n starting after the (n-1)th
+//! terminator; an entry is a SEMITONE offset $00-$5F above the played
+//! note; $7E ends the chord returning to the WF-arp table, $7F loops
+//! it forever. A chord number past the packed count does not exist in
+//! the file — editing it MATERIALIZES the empties between (a bare $7E
+//! each), which is exactly what the packed format saves.
+
+const std = @import("std");
+const swmod = @import("../sid/swmod.zig");
+
+/// Chord numbers are 1-based, $01-$20 — MAX_CHORDS minus slot 0.
+pub const MAX_CHORD: u8 = swmod.MAX_CHORDS - 1;
+/// The highest semitone an entry can carry (the arp dialect's cap).
+pub const MAX_SEMI: u8 = 0x5F;
+pub const RETURN: u8 = 0x7E; // back to the WF-arp table
+pub const LOOP: u8 = 0x7F; // repeat the chord forever
+
+pub const Editor = struct {
+    chord: u8 = 1, // 1-based, the Shift+Left/Right selector
+    row: usize = 0, // 0..entries.len — the last row is the terminator
+    scroll: usize = 0,
+};
+
+/// The selected chord, decoded out of the packed table.
+pub const View = struct {
+    entries: []const u8, // semitone bytes (a slice INTO the table)
+    term: u8, // RETURN or LOOP ($7E when the chord is virtual)
+    exists: bool, // false = editing will materialize it
+};
+
+/// How many chords the packed table physically contains (= its
+/// terminator count; a malformed unterminated tail still counts).
+pub fn count(chords: []const u8) usize {
+    var n: usize = 0;
+    var open = false;
+    for (chords) |b| {
+        if (b == RETURN or b == LOOP) {
+            n += 1;
+            open = false;
+        } else open = true;
+    }
+    return n + @intFromBool(open);
+}
+
+pub fn view(chords: []const u8, chord: u8) View {
+    var n: usize = 0;
+    var start: usize = 0;
+    var i: usize = 0;
+    while (i < chords.len) : (i += 1) {
+        if (chords[i] == RETURN or chords[i] == LOOP) {
+            n += 1;
+            if (n == chord) return .{
+                .entries = chords[start..i],
+                .term = chords[i],
+                .exists = true,
+            };
+            start = i + 1;
+        }
+    }
+    if (start < chords.len and n + 1 == chord) {
+        // a malformed unterminated tail: show it, term virtual
+        return .{ .entries = chords[start..], .term = RETURN, .exists = true };
+    }
+    return .{ .entries = &.{}, .term = RETURN, .exists = false };
+}
+
+pub const Key = union(enum) {
+    char: u8, // hex digits shift-entry; '.' clears
+    adjust: i16, // Shift+Up/Down: ±1 semitone / ±12 an octave
+    select: i8, // Shift+Left/Right: WHICH chord (m64's selector)
+    enter, // entry row: insert below; terminator: toggle RET/LOOP
+    delete, // drop the entry row (the terminator stays)
+};
+
+pub const Action = union(enum) {
+    pass,
+    refuse: []const u8,
+    /// The whole packed table, rebuilt into the caller's buffer, and
+    /// where the cursor lands in the edited chord.
+    set: struct { bytes: []const u8, row: usize },
+    /// The selector moved; no table change.
+    selected: u8,
+};
+
+const FULL = "chord table full (255 bytes - the format's own length byte)";
+
+/// The one router. `chords` is the module's packed table (read-only
+/// here); `out` receives the rebuilt table when the action is `.set`.
+pub fn key(
+    chords: []const u8,
+    ed: *const Editor,
+    k: Key,
+    out: *[swmod.CHORDS_CAP]u8,
+) Action {
+    const v = view(chords, ed.chord);
+    const n = v.entries.len;
+    const row = @min(ed.row, n);
+
+    switch (k) {
+        .select => |d| {
+            const c = std.math.clamp(@as(i16, ed.chord) + d, 1, @as(i16, MAX_CHORD));
+            return .{ .selected = @intCast(c) };
+        },
+        .char => |ch| {
+            const nib: ?u8 = std.fmt.charToDigit(ch, 16) catch null;
+            if (ch != '.' and nib == null) return .pass;
+            var buf: [swmod.CHORDS_CAP]u8 = undefined;
+            if (row < n) {
+                // shift-entry hex over the entry, capped at $5F: an
+                // overflowing shift restarts at the digit (the house
+                // typeDigit feel, hex-flavoured)
+                const old = v.entries[row];
+                var nv: u8 = if (ch == '.') 0 else (old << 4) | nib.?;
+                if (ch != '.' and nv > MAX_SEMI) nv = nib.?;
+                const e = editedEntries(v.entries, &buf, .{ .set = .{ row, nv } });
+                return rebuilt(chords, ed.chord, e, v.term, row, out);
+            }
+            // ON the terminator, a digit STARTS a fresh entry there —
+            // the seqedit mark rule: an end mark has no digits to shift
+            if (ch == '.') return .pass;
+            if (nib.? > MAX_SEMI) return .{ .refuse = "a chord entry is 00-5F semitones" };
+            const e = editedEntries(v.entries, &buf, .{ .append = nib.? });
+            return rebuilt(chords, ed.chord, e, v.term, n, out);
+        },
+        .adjust => |d| {
+            if (row >= n) return .{
+                .refuse = "the end mark has no number - ENTER toggles RETURN/LOOP",
+            };
+            const nv: u8 = @intCast(std.math.clamp(
+                @as(i16, v.entries[row]) + d,
+                0,
+                @as(i16, MAX_SEMI),
+            ));
+            var buf: [swmod.CHORDS_CAP]u8 = undefined;
+            const e = editedEntries(v.entries, &buf, .{ .set = .{ row, nv } });
+            return rebuilt(chords, ed.chord, e, v.term, row, out);
+        },
+        .enter => {
+            if (row >= n) {
+                // toggle the ending: back to the arp table, or loop
+                const flipped: u8 = if (v.term == LOOP) RETURN else LOOP;
+                return rebuilt(chords, ed.chord, v.entries, flipped, row, out);
+            }
+            // one more row below (the SWI tables' ENTER)
+            var buf: [swmod.CHORDS_CAP]u8 = undefined;
+            const e = editedEntries(v.entries, &buf, .{ .insert = .{ row + 1, v.entries[row] } });
+            return rebuilt(chords, ed.chord, e, v.term, row + 1, out);
+        },
+        .delete => {
+            if (row >= n) return .{
+                .refuse = "the end mark stays - ENTER toggles RETURN/LOOP, DEL drops entries",
+            };
+            var buf: [swmod.CHORDS_CAP]u8 = undefined;
+            const e = editedEntries(v.entries, &buf, .{ .del = row });
+            return rebuilt(chords, ed.chord, e, v.term, @min(row, e.len), out);
+        },
+    }
+}
+
+const EntryEdit = union(enum) {
+    set: struct { usize, u8 },
+    insert: struct { usize, u8 },
+    append: u8,
+    del: usize,
+};
+
+fn editedEntries(src: []const u8, buf: *[swmod.CHORDS_CAP]u8, e: EntryEdit) []const u8 {
+    switch (e) {
+        .set => |s| {
+            @memcpy(buf[0..src.len], src);
+            buf[s.@"0"] = s.@"1";
+            return buf[0..src.len];
+        },
+        .insert => |s| {
+            const at = s.@"0";
+            @memcpy(buf[0..at], src[0..at]);
+            buf[at] = s.@"1";
+            @memcpy(buf[at + 1 ..][0 .. src.len - at], src[at..]);
+            return buf[0 .. src.len + 1];
+        },
+        .append => |val| {
+            @memcpy(buf[0..src.len], src);
+            buf[src.len] = val;
+            return buf[0 .. src.len + 1];
+        },
+        .del => |at| {
+            @memcpy(buf[0..at], src[0..at]);
+            @memcpy(buf[at..][0 .. src.len - at - 1], src[at + 1 ..]);
+            return buf[0 .. src.len - 1];
+        },
+    }
+}
+
+/// The packed table with chord `num` replaced by `entries` + `term` —
+/// materializing the empties before it when the table is shorter (a
+/// bare RETURN each, exactly what the packed format stores). null
+/// from the assembler means the 255-byte rail refused.
+fn rebuild(
+    chords: []const u8,
+    num: u8,
+    entries: []const u8,
+    term: u8,
+    out: *[swmod.CHORDS_CAP]u8,
+) ?[]const u8 {
+    var w: usize = 0;
+    var n: usize = 0; // chords fully written so far (source side)
+    var i: usize = 0;
+    var start: usize = 0;
+    var replaced = false;
+    while (i < chords.len) : (i += 1) {
+        if (chords[i] == RETURN or chords[i] == LOOP) {
+            n += 1;
+            const seg = if (n == num) blk: {
+                replaced = true;
+                break :blk EntriesTerm{ .e = entries, .t = term };
+            } else EntriesTerm{ .e = chords[start..i], .t = chords[i] };
+            w = writeSeg(out, w, seg) orelse return null;
+            start = i + 1;
+        }
+    }
+    if (start < chords.len) {
+        // malformed unterminated tail = one more chord, now terminated
+        n += 1;
+        const seg = if (n == num) blk: {
+            replaced = true;
+            break :blk EntriesTerm{ .e = entries, .t = term };
+        } else EntriesTerm{ .e = chords[start..], .t = RETURN };
+        w = writeSeg(out, w, seg) orelse return null;
+    }
+    if (!replaced) {
+        // materialize the gap, then the edited chord itself
+        while (n + 1 < num) : (n += 1) {
+            if (w >= out.len) return null;
+            out[w] = RETURN;
+            w += 1;
+        }
+        w = writeSeg(out, w, .{ .e = entries, .t = term }) orelse return null;
+    }
+    return out[0..w];
+}
+
+const EntriesTerm = struct { e: []const u8, t: u8 };
+
+fn writeSeg(out: *[swmod.CHORDS_CAP]u8, w: usize, seg: EntriesTerm) ?usize {
+    if (w + seg.e.len + 1 > out.len) return null;
+    @memcpy(out[w..][0..seg.e.len], seg.e);
+    out[w + seg.e.len] = seg.t;
+    return w + seg.e.len + 1;
+}
+
+fn rebuilt(
+    chords: []const u8,
+    num: u8,
+    entries: []const u8,
+    term: u8,
+    row: usize,
+    out: *[swmod.CHORDS_CAP]u8,
+) Action {
+    const bytes = rebuild(chords, num, entries, term, out) orelse
+        return .{ .refuse = FULL };
+    return .{ .set = .{ .bytes = bytes, .row = row } };
+}
+
+/// One row's text for the pane and the dumps: `IDX  HEX  +DDst`, the
+/// terminator as its word. The two-layer convention — this line IS the
+/// ptydrive face.
+pub fn rowText(v: View, row: usize, buf: []u8) []const u8 {
+    if (row < v.entries.len) {
+        const e = v.entries[row];
+        return std.fmt.bufPrint(buf, "{d:>2}  {X:0>2}  +{d} st", .{
+            row, e, e,
+        }) catch "?";
+    }
+    return if (v.term == LOOP) "  LOOP  repeat forever" else "  RET   back to WF-arp";
+}
+
+/// The hint line (the UI-explains-itself rule): what the keys do HERE.
+pub fn hint(v: View, row: usize, w: usize, buf: []u8) []const u8 {
+    _ = buf;
+    _ = w;
+    if (row >= v.entries.len)
+        return "END MARK: ENTER toggles RETURN/LOOP - digits start an entry here - SH+L/R pick the chord";
+    return "digits 00-5F semitones - ENTER row below - DEL drops - SH+UP/DN +-1/+-12 - SH+L/R pick chord";
+}
+
+// ------------------------------------------------------------------ tests
+
+const t = std.testing;
+
+// chord 1 = [0C 10] RET · chord 2 = [] LOOP · chord 3 = [30] RET
+const TABLE = [_]u8{ 0x0C, 0x10, RETURN, LOOP, 0x30, RETURN };
+
+test "view/count decode the packed table" {
+    try t.expectEqual(@as(usize, 3), count(&TABLE));
+    const c1 = view(&TABLE, 1);
+    try t.expectEqualSlices(u8, &[_]u8{ 0x0C, 0x10 }, c1.entries);
+    try t.expectEqual(RETURN, c1.term);
+    const c2 = view(&TABLE, 2);
+    try t.expectEqual(@as(usize, 0), c2.entries.len);
+    try t.expectEqual(LOOP, c2.term);
+    const c4 = view(&TABLE, 4);
+    try t.expect(!c4.exists);
+    // empty table: nothing exists, everything is virtual
+    try t.expectEqual(@as(usize, 0), count(&.{}));
+    try t.expect(!view(&.{}, 1).exists);
+}
+
+test "digits shift-entry with the $5F cap; '.' clears" {
+    var out: [swmod.CHORDS_CAP]u8 = undefined;
+    const ed = Editor{ .chord = 1, .row = 0 };
+    // 0C -> C? (0C<<4|C = CC > 5F) -> restart at 0C? no: restart at C
+    const a = key(&TABLE, &ed, .{ .char = 'c' }, &out).set;
+    try t.expectEqual(@as(u8, 0x0C), a.bytes[0]);
+    // 0C then '3' -> C3 > 5F -> restart 03
+    const b = key(&TABLE, &ed, .{ .char = '3' }, &out).set;
+    try t.expectEqual(@as(u8, 0x03), b.bytes[0]);
+    const z = key(&TABLE, &ed, .{ .char = '.' }, &out).set;
+    try t.expectEqual(@as(u8, 0x00), z.bytes[0]);
+    // the rest of the table rides along untouched
+    try t.expectEqualSlices(u8, TABLE[1..], z.bytes[1..]);
+}
+
+test "the selector clamps at 1..32 and edits nothing" {
+    var out: [swmod.CHORDS_CAP]u8 = undefined;
+    var ed = Editor{ .chord = 1 };
+    try t.expectEqual(@as(u8, 2), key(&TABLE, &ed, .{ .select = 1 }, &out).selected);
+    try t.expectEqual(@as(u8, 1), key(&TABLE, &ed, .{ .select = -5 }, &out).selected);
+    ed.chord = MAX_CHORD;
+    try t.expectEqual(MAX_CHORD, key(&TABLE, &ed, .{ .select = 1 }, &out).selected);
+}
+
+test "ENTER inserts below an entry and toggles the terminator" {
+    var out: [swmod.CHORDS_CAP]u8 = undefined;
+    const a = key(&TABLE, &Editor{ .chord = 1, .row = 0 }, .enter, &out).set;
+    try t.expectEqualSlices(u8, &[_]u8{ 0x0C, 0x0C, 0x10, RETURN }, a.bytes[0..4]);
+    try t.expectEqual(@as(usize, 1), a.row);
+    // on the end mark: RET <-> LOOP
+    const b = key(&TABLE, &Editor{ .chord = 1, .row = 2 }, .enter, &out).set;
+    try t.expectEqual(LOOP, b.bytes[2]);
+    const c = key(&TABLE, &Editor{ .chord = 2, .row = 0 }, .enter, &out).set;
+    try t.expectEqual(RETURN, c.bytes[3]);
+}
+
+test "delete drops the entry, never the end mark" {
+    var out: [swmod.CHORDS_CAP]u8 = undefined;
+    const a = key(&TABLE, &Editor{ .chord = 1, .row = 1 }, .delete, &out).set;
+    try t.expectEqualSlices(u8, &[_]u8{ 0x0C, RETURN, LOOP, 0x30, RETURN }, a.bytes);
+    try t.expect(key(&TABLE, &Editor{ .chord = 1, .row = 2 }, .delete, &out) == .refuse);
+}
+
+test "editing a chord past the count materializes the empties" {
+    var out: [swmod.CHORDS_CAP]u8 = undefined;
+    // type '4' onto virtual chord 5 of a 3-chord table: chords 4
+    // materializes as a bare RETURN, then [04] RET
+    const a = key(&TABLE, &Editor{ .chord = 5, .row = 0 }, .{ .char = '4' }, &out).set;
+    try t.expectEqualSlices(u8, &(TABLE ++ [_]u8{ RETURN, 0x04, RETURN }), a.bytes);
+    // ... and from a completely EMPTY table, chord 1 births directly
+    const b = key(&.{}, &Editor{ .chord = 1, .row = 0 }, .{ .char = '7' }, &out).set;
+    try t.expectEqualSlices(u8, &[_]u8{ 0x07, RETURN }, b.bytes);
+}
+
+test "the 255-byte rail refuses with the reason" {
+    var big: [swmod.CHORDS_CAP]u8 = @splat(0x01);
+    big[big.len - 1] = RETURN;
+    var out: [swmod.CHORDS_CAP]u8 = undefined;
+    const a = key(&big, &Editor{ .chord = 1, .row = 0 }, .enter, &out);
+    try t.expect(a == .refuse);
+}
+
+test "rowText and hint: the pane's text layer" {
+    var buf: [40]u8 = undefined;
+    const v = view(&TABLE, 1);
+    try t.expectEqualStrings(" 0  0C  +12 st", rowText(v, 0, &buf));
+    try t.expect(std.mem.indexOf(u8, rowText(v, 2, &buf), "RET") != null);
+    try t.expect(std.mem.indexOf(u8, hint(v, 0, 80, &buf), "SH+L/R") != null);
+    try t.expect(std.mem.indexOf(u8, hint(v, 2, 80, &buf), "RETURN/LOOP") != null);
+}

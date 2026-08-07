@@ -20,6 +20,8 @@ const widgets = @import("widgets.zig");
 const patedit = @import("patedit.zig");
 const swiedit = @import("swiedit.zig");
 const smpedit = @import("smpedit.zig");
+const chordedit = @import("chordedit.zig");
+const fxpick = @import("fxpick.zig");
 const insedit = @import("insedit.zig");
 const ordedit = @import("ordedit.zig");
 const screens = @import("screens.zig");
@@ -177,7 +179,10 @@ pub const ColView = enum {
 };
 
 /// Which half of the instruments page owns the cursor.
-pub const InsFocus = enum { rack, editor };
+/// `.chords` (IV.4): the detail zone's CHORD FACE — the module-level
+/// chord table, reached by walking RIGHT off the FILTER table of a
+/// W## (the fifth stop; ESC and LEFT-at-the-edge walk back).
+pub const InsFocus = enum { rack, editor, chords };
 
 /// The two-press confirm window: 2 s at 60 fps. Arm deadline and pink
 /// message share it exactly — see setStatusImportant.
@@ -277,6 +282,11 @@ pub const State = struct {
     // deadline their pink message carries, so the arm can never outlive
     // what the user sees (m64's ESC ambush: message gone, arm alive)
     confirm_new_until: u64 = 0,
+    /// WHICH of the cockpit's NEW-family buttons armed the gate (a
+    /// projview.Wid as u8) — arming NEW then pressing NEW SWM must
+    /// warn again, not discard on the strength of the other button's
+    /// confirm (IV.3, the three-NEW row).
+    confirm_new_wid: u8 = 0,
     confirm_quit_until: u64 = 0,
     /// '+' past the LAST pattern: make another one. Not a safety gate
     /// like the other three — nothing is at risk — but an INTENT gate:
@@ -315,6 +325,10 @@ pub const State = struct {
     undo_sd: bool = false, // the scope's cells are SID columns (hex ins)
     // pattern-length popup ('l' on the pattern page): digit entry
     len_popup: bool = false,
+    /// THE FX PICKER (IV.5): ENTER on an FX / SW-note field opens the
+    /// all-effects list; ENTER in it enters the picked effect.
+    fx_popup: bool = false,
+    fxpick: fxpick.State = .{},
     len_entry: [3]u8 = undefined,
     len_entry_n: usize = 0,
     /// II.2's SW face: non-null = the popup sizes the PHRASE shown by
@@ -364,6 +378,9 @@ pub const State = struct {
     /// sits on its virtual slot (LOAD / NEW / COPY).
     rack_btn: u8 = 0,
     swi_ed: swiedit.Editor = .{},
+    /// The chord face's cursor (IV.4): which chord the Shift+L/R
+    /// selector stands on, and which row of it.
+    chord_ed: chordedit.Editor = .{},
     swi_dirty: []const bool = &.{}, // per pool slot, parallel to sid_pool
     /// THE SAMPLE EDITOR (session 16): the same focus shift over a P##
     /// entry. Which of the two reducers the keys reach is decided by
@@ -786,6 +803,13 @@ pub const State = struct {
         const wbase = self.sidBase() + self.sid_pool.len;
         if (idx < wbase or idx >= self.insCount()) return 0;
         return @intCast(@min(idx - wbase + 1, 0x3E));
+    }
+
+    /// Is the rack cursor on a W## — the module's own bank, the only
+    /// entries that stand in front of THE CHORD FACE (IV.4)?
+    pub fn swiSelIsBank(self: *const State) bool {
+        const wbase = self.sidBase() + self.sid_pool.len;
+        return self.ins_sel >= wbase and self.ins_sel < self.insCount();
     }
 };
 
@@ -2113,6 +2137,53 @@ pub fn drawLenPopup(c: *TextCanvas, st: *const State) void {
     c.putStr(x0 + 3, y0 + 2, cur, theme.text, theme.bg);
     widgets.valueChip(c, x0 + 4 + cur.len, y0 + 2, 4, st.len_entry[0..st.len_entry_n], true, true);
     const hint = if (sw) " 1-248  ENTER sets  ESC " else " 1-200  ENTER sets  ESC ";
+    if (hint.len + 4 < w)
+        c.putStr(x0 + w - hint.len - 3, y0 + h - 1, hint, theme.text_dim, theme.header_bg);
+}
+
+/// THE FX PICKER (IV.5): the scrollable all-effects list — code, name,
+/// and the selected effect's parameter teaching on the bottom line
+/// (the UI-explains-itself rule as a surface). The help window's
+/// scrollbar, the popup frame idiom.
+pub fn drawFxPopup(c: *TextCanvas, st: *const State) void {
+    if (!st.fx_popup) return;
+    const w: usize = 58;
+    const es = fxpick.list(st.fxpick.kind);
+    const max_vis = c.h -| 8;
+    const vis = @min(es.len, @max(max_vis, 4));
+    const h = vis + 4;
+    if (c.w < w + 2 or c.h < h + 2) return;
+    const x0 = (c.w - w) / 2;
+    const y0 = (c.h - h) / 2;
+    widgets.frame(c, x0, y0, w, h, switch (st.fxpick.kind) {
+        .fx => " EFFECT (the FX column) ",
+        .note => " NOTE-FX (the note column) ",
+    });
+    const scroll = @min(st.fxpick.scroll, es.len -| vis);
+    var i: usize = 0;
+    while (i < vis) : (i += 1) {
+        const idx = scroll + i;
+        if (idx >= es.len) break;
+        const e = es[idx];
+        const y = y0 + 1 + i;
+        const on = idx == st.fxpick.sel;
+        const fg = if (on) theme.bg else theme.text;
+        const bg = if (on) theme.accent_pink else theme.bg;
+        var lbuf: [8]u8 = undefined;
+        const code = (if (e.family)
+            std.fmt.bufPrint(&lbuf, " {X:0>1}x ", .{e.code >> 4})
+        else
+            std.fmt.bufPrint(&lbuf, " {X:0>2} ", .{e.code})) catch " ?? ";
+        c.putRepeat(x0 + 2, y, w - 4, ' ', fg, bg);
+        c.putStr(x0 + 2, y, code, if (on) fg else theme.fx_col, bg);
+        c.putStr(x0 + 7, y, e.name, fg, bg);
+    }
+    widgets.scrollbar(c, x0 + w - 2, y0 + 1, vis, es.len, vis, scroll);
+    // the selected effect's parameter line — the teaching half
+    const sel = fxpick.selected(&st.fxpick);
+    const room = w - 6;
+    c.putStr(x0 + 3, y0 + h - 3, sel.desc[0..@min(sel.desc.len, room)], theme.text_dim, theme.bg);
+    const hint = " ENTER enters it  ESC ";
     if (hint.len + 4 < w)
         c.putStr(x0 + w - hint.len - 3, y0 + h - 1, hint, theme.text_dim, theme.header_bg);
 }

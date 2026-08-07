@@ -851,28 +851,12 @@ fn shift(ptr: u8, at: u8, by: i8) u8 {
 /// the right blank canvas: one sawtooth WF row, empty pulse and filter
 /// tables, hard restart armed.
 pub fn blank() Ins {
-    var inst = Ins{
-        .data = @splat(0xFF),
-        .size = 0x15,
-        .name = "SAW-SOLO".*,
-    };
-    const body = [_]u8{
-        0x1A, // ctrl: HR timer 2, frame-1 waveform, vibrato type 1
-        0x0F, 0x00, // HR-ADSR (DEFAULTHRADSR = $0F00)
-        0x00, 0xF4, // ADSR on note start
-        0x84, // vibrato amp 8 rate 4
-        0x10, // vibrato delay
-        0x00, // arp speed (1x)
-        0x01, // default chord
-        0x00, // octave shift
-        0x14, 0x15, // PW / filter table pointers
-        0x00, 0x00, 0x00, // gate-off pointers: unused
-        0x09, // 1st-frame waveform (gate|test: the oscillator reset)
-        0x21, 0x00, 0x00, 0xFF, // WF table: sawtooth + gate, then end
-        0xFF, // PW table: empty
-        0xFF, // filter table: empty (the size byte's seat on disk)
-    };
-    @memcpy(inst.data[0..body.len], &body);
+    // ONE truth: swinst.defaultInstrument is SW's own editor buffer,
+    // byte for byte (IV.3 moved it there so the NEW SWM template's W01
+    // and the rack's NEW share it) — only the letter case differs: the
+    // rack speaks uppercase (session 15).
+    var inst = swinst.defaultInstrument();
+    inst.name = "SAW-SOLO".*;
     return inst;
 }
 

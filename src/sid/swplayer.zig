@@ -346,6 +346,12 @@ pub const SwPlayer = struct {
     /// one FrameCycles period in (probe: PC=$1003 first reached at sample
     /// 958 = call 1), which is why --swm-trace numbers calls from 1.
     pub fn callUngated(self: *SwPlayer, e: anytype) void {
+        // re-read the chord slice each call (IV.4): its buffer is
+        // capacity-backed so the pointer never moves — a torn read
+        // beside an immortal ptr is one of the two valid lengths (the
+        // pattern-table argument) — and LIVE chord edits stay audible
+        // without waiting for the next transport reset
+        for (self.chips[0..self.n_chips]) |*c| c.chords = self.module.chords;
         self.call_no +%= 1;
         self.mul_cnt +%= 1;
         if (self.mul_cnt >= self.module.header.fspeed) {

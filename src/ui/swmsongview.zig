@@ -65,6 +65,7 @@ pub fn ctxFor(sm: *const swmod.SwModule, sub: usize, track: usize) seqedit.Ctx {
         .max_pattern = @intCast(@min(sm.patterns.len, 0x7F)),
         .n_subtunes = sm.subtuneCount(),
         .next_unused = next_unused,
+        .can_create = sm.patterns.len < swmod.PATTERNS_CAP,
     };
 }
 

@@ -177,6 +177,57 @@ pub fn freePatternRows(a: std.mem.Allocator, rows_data: []Row) void {
     a.free(rows_data.ptr[0..@max(ROWS_CAP, rows_data.len)]);
 }
 
+/// SID-Wizard's own pattern ceiling: the amount is a byte the format
+/// caps at $7F (the loader refuses past it, the writer's
+/// TooManyPatterns rail agrees). Since IV.2 the TABLE rides a
+/// PATTERNS_CAP allocation, so pattern CREATION is a length move — the
+/// ORDERS_CAP argument: the player re-reads `module.patterns` on every
+/// access and the pointer never moves.
+pub const PATTERNS_CAP: usize = 0x7F;
+
+/// The chord table's ceiling: its packed length is a header BYTE, so
+/// 255 is the format's own rail. Capacity-backing it (IV.4) is what
+/// makes chord edits LIVE — the chips cache the slice, and a pointer
+/// that never moves keeps every cached read safe while the bytes
+/// change in place.
+pub const CHORDS_CAP: usize = 255;
+
+/// chord number n (1-based) starts after the (n-1)th $7E/$7F — the
+/// loader's rule, shared with every edit (setChords recomputes IN
+/// PLACE: the chips point at this array, so values update live).
+pub fn computeChordBases(chords: []const u8, bases: *[MAX_CHORDS]u8) void {
+    bases.* = @splat(0);
+    if (chords.len == 0) return;
+    var chord: usize = 1;
+    bases[1] = 0;
+    for (chords, 0..) |b, k| {
+        if ((b == 0x7E or b == 0x7F) and chord + 1 < MAX_CHORDS and k + 1 < chords.len) {
+            chord += 1;
+            bases[chord] = @intCast(k + 1);
+        }
+    }
+}
+
+/// The allocation behind every live pattern TABLE (IV.2):
+/// `@max(PATTERNS_CAP, n)` slots with the parked tail initialized to
+/// the empty pattern, so a partial table frees total ground. This pair
+/// is the ONLY one that may create or free a heap module's table (the
+/// allocSeq contract, third application) — `deinit` frees the CAPACITY
+/// region, so a table built any other way is an invalid free waiting.
+pub fn allocPatternTable(a: std.mem.Allocator, n: usize) ![]Pattern {
+    const buf = try a.alloc(Pattern, @max(PATTERNS_CAP, n));
+    for (buf) |*p| p.* = .{ .rows_data = &.{}, .rows = 0 };
+    return buf[0..n];
+}
+
+/// The other half: parked slots (an undone create) own rows too, so
+/// the walk covers the whole capacity region.
+pub fn freePatternTable(a: std.mem.Allocator, patterns: []Pattern) void {
+    const buf = patterns.ptr[0..@max(PATTERNS_CAP, patterns.len)];
+    for (buf) |p| freePatternRows(a, p.rows_data);
+    a.free(buf);
+}
+
 /// The DEPACKED stream length the writer will need for these rows —
 /// 1 terminator slot + 1, 2, 3 or 4 bytes per row (emitRow's sizes;
 /// an empty row is one byte before RLE, and RLE never grows it).
@@ -241,6 +292,13 @@ pub const SwModule = struct {
     patterns: []Pattern, // patterns[0] = pattern number 1
     instruments: []swinst.SwInstrument, // [0] = instrument number 1
     chords: []u8, // packed chord table (0-based copy)
+    /// The allocation behind `chords` when it is CAPACITY-BACKED
+    /// (IV.4): 0 = an exact allocation (foreign/test builders — the
+    /// editor refuses those). The twin-field shape (IT's patterns_buf)
+    /// rather than a free-by-convention, because an EMPTY table cannot
+    /// carry a convention. Loader and createTemplate always back at
+    /// CHORDS_CAP so the pointer never moves under the audio thread.
+    chords_cap: usize = 0,
     chord_bases: [MAX_CHORDS]u8, // chord number -> offset into chords
     tempo_table: []u8, // packed tempo programs
     tempo_prog_bases: [64]u8, // program number -> offset
@@ -326,19 +384,180 @@ pub const SwModule = struct {
         return true;
     }
 
+    /// Publish an edited chord table (IV.4): value bytes in place, the
+    /// length last on grow / first on shrink (setSeq's torn-read
+    /// discipline — the chips' cached slice always points at valid
+    /// memory because the capacity buffer never moves), then the bases
+    /// recomputed IN PLACE. Refuses a table the capacity contract
+    /// cannot vouch for, and the format's own 255-byte ceiling.
+    pub fn setChords(self: *SwModule, bytes: []const u8) bool {
+        if (self.chords_cap == 0) return false;
+        if (bytes.len > self.chords_cap) return false;
+        const buf = self.chords.ptr[0..self.chords_cap];
+        if (bytes.len >= self.chords.len) {
+            @memcpy(buf[0..bytes.len], bytes);
+            self.chords = buf[0..bytes.len];
+        } else {
+            self.chords = buf[0..bytes.len];
+            @memcpy(buf[0..bytes.len], bytes);
+        }
+        computeChordBases(self.chords, &self.chord_bases);
+        return true;
+    }
+
+    /// A fresh pattern at the end of the table (IV.2), born EMPTY at
+    /// the header's default length. LIVE under a running transport:
+    /// the slot — a parked one from an undone create included — is
+    /// filled before the LENGTH grows, and the capacity-backed table
+    /// pointer never moves (the player re-reads `patterns` per access
+    /// and clamps every index). null = the format's own $7F ceiling.
+    pub fn appendPattern(self: *SwModule) ?usize {
+        const n = self.patterns.len;
+        if (n >= PATTERNS_CAP) return null;
+        const buf = self.patterns.ptr[0..PATTERNS_CAP];
+        const dpl: usize =
+            @min(@max(@as(usize, self.header.default_pattern_len), 1), ROWS_CAP);
+        if (buf[n].rows_data.len == 0) {
+            var tmp: [ROWS_CAP]Row = undefined;
+            @memset(tmp[0..dpl], .{});
+            buf[n].rows_data = allocPatternRows(self.allocator, tmp[0..dpl]) catch return null;
+        } else {
+            // a parked slot: re-arm it EMPTY — a fresh create is a
+            // fresh pattern; only setPatternCount (the redo road)
+            // re-exposes old content
+            const cap_rows = buf[n].rows_data.ptr[0..ROWS_CAP];
+            @memset(cap_rows[0..dpl], .{});
+            buf[n].rows_data = cap_rows[0..dpl];
+        }
+        buf[n].rows = @intCast(dpl);
+        self.patterns = buf[0 .. n + 1];
+        return n;
+    }
+
+    /// Undo's side of appendPattern (the IT setPatternCount,
+    /// SW-shaped): the count moves over the capacity table. Shrink
+    /// PARKS slots — rows stay allocated so a redo re-exposes the
+    /// pattern with whatever was written into it; grow only re-exposes
+    /// slots a create really built.
+    pub fn setPatternCount(self: *SwModule, n: usize) bool {
+        if (n == 0 or n > PATTERNS_CAP) return false;
+        const buf = self.patterns.ptr[0..PATTERNS_CAP];
+        if (n > self.patterns.len) {
+            for (buf[self.patterns.len..n]) |p| {
+                if (p.rows_data.len == 0) return false;
+            }
+        }
+        self.patterns = buf[0..n];
+        return true;
+    }
+
+    /// Remove one W## from the bank (IV.1). The array is
+    /// exact-allocated, so this REALLOCATES — callers run it with the
+    /// graph torn down (the player and jam hold pointers into it).
+    /// Mechanical only: pattern-row renumbering is the verb's job.
+    pub fn removeInstrument(self: *SwModule, idx: usize) !void {
+        if (idx >= self.instruments.len) return error.OutOfRange;
+        const a = self.allocator;
+        const out = try a.alloc(swinst.SwInstrument, self.instruments.len - 1);
+        @memcpy(out[0..idx], self.instruments[0..idx]);
+        @memcpy(out[idx..], self.instruments[idx + 1 ..]);
+        a.free(self.instruments);
+        self.instruments = out;
+    }
+
+    /// removeInstrument's inverse (the undo road): the object verbatim
+    /// back at its slot. Same torn-down-graph contract.
+    pub fn insertInstrument(self: *SwModule, idx: usize, inst: swinst.SwInstrument) !void {
+        if (idx > self.instruments.len) return error.OutOfRange;
+        const a = self.allocator;
+        const out = try a.alloc(swinst.SwInstrument, self.instruments.len + 1);
+        @memcpy(out[0..idx], self.instruments[0..idx]);
+        out[idx] = inst;
+        @memcpy(out[idx + 1 ..], self.instruments[idx..]);
+        a.free(self.instruments);
+        self.instruments = out;
+    }
+
     pub fn deinit(self: *SwModule) void {
         const a = self.allocator;
         for (self.sequences) |s| freeSeq(a, s);
         a.free(self.sequences);
-        for (self.patterns) |p| freePatternRows(a, p.rows_data);
-        a.free(self.patterns);
+        freePatternTable(a, self.patterns);
         a.free(self.instruments);
-        a.free(self.chords);
+        if (self.chords_cap > 0)
+            a.free(self.chords.ptr[0..self.chords_cap])
+        else
+            a.free(self.chords);
         a.free(self.tempo_table);
         a.free(self.subtune_tempos);
         a.destroy(self);
     }
 };
+
+/// A session-born 1SID module (IV.3, NEW SWM): the header template,
+/// ONE empty pattern at the default 64 rows, three sequences that play
+/// it and loop ($01 $FF $00 — SW's own tail), a single funktempo pair
+/// at the classic 6, and SID-Wizard's own default instrument as W01.
+/// Every part speaks the capacity contracts, so the editor can grow it
+/// live from the first key; the writer round-trips it byte-identically
+/// (pinned).
+pub fn createTemplate(gpa: std.mem.Allocator) !*SwModule {
+    const mod = try gpa.create(SwModule);
+    errdefer gpa.destroy(mod);
+    mod.* = .{
+        .allocator = gpa,
+        .header = .{
+            .fspeed = 1,
+            .highlight = 4,
+            .default_pattern_len = 64,
+            .driver_type = 0, // normal — the driver we implement
+            .tuning_type = 0, // 440 Hz PAL
+            .author = @splat(' '),
+        },
+        .sequences = &.{},
+        .patterns = &.{},
+        .instruments = &.{},
+        .chords = &.{},
+        .chord_bases = @splat(0),
+        .tempo_table = &.{},
+        .tempo_prog_bases = @splat(0),
+        .subtune_tempos = &.{},
+    };
+    errdefer {
+        for (mod.sequences) |s| freeSeq(gpa, s);
+        if (mod.sequences.len > 0) gpa.free(mod.sequences);
+        if (mod.patterns.len > 0) freePatternTable(gpa, mod.patterns);
+        if (mod.instruments.len > 0) gpa.free(mod.instruments);
+        if (mod.chords_cap > 0)
+            gpa.free(mod.chords.ptr[0..mod.chords_cap])
+        else if (mod.chords.len > 0) gpa.free(mod.chords);
+        if (mod.tempo_table.len > 0) gpa.free(mod.tempo_table);
+        if (mod.subtune_tempos.len > 0) gpa.free(mod.subtune_tempos);
+    }
+    const pats = try allocPatternTable(gpa, 1);
+    mod.patterns = pats;
+    var empty: [ROWS_CAP]Row = undefined;
+    @memset(empty[0..64], .{});
+    pats[0] = .{ .rows_data = try allocPatternRows(gpa, empty[0..64]), .rows = 64 };
+
+    const seqs = try gpa.alloc([]u8, VOICES);
+    for (seqs) |*s| s.* = &.{};
+    mod.sequences = seqs;
+    for (seqs) |*s| s.* = try allocSeq(gpa, &[_]u8{ 0x01, 0xFF, 0x00 });
+
+    const insts = try gpa.alloc(swinst.SwInstrument, 1);
+    insts[0] = swinst.defaultInstrument();
+    mod.instruments = insts;
+
+    const cbuf = try gpa.alloc(u8, CHORDS_CAP);
+    mod.chords = cbuf[0..0];
+    mod.chords_cap = cbuf.len;
+    mod.tempo_table = try gpa.alloc(u8, 0);
+    const tempos = try gpa.alloc([2]u8, 1);
+    tempos[0] = .{ 6 | 0x80, 6 };
+    mod.subtune_tempos = tempos;
+    return mod;
+}
 
 pub const LoadError = error{
     TooShort,
@@ -415,10 +634,11 @@ pub fn load(allocator: std.mem.Allocator, bytes: []const u8) LoadError!*SwModule
         const a = allocator;
         for (mod.sequences) |s| freeSeq(a, s);
         if (mod.sequences.len > 0) a.free(mod.sequences);
-        for (mod.patterns) |p| freePatternRows(a, p.rows_data);
-        if (mod.patterns.len > 0) a.free(mod.patterns);
+        if (mod.patterns.len > 0) freePatternTable(a, mod.patterns);
         if (mod.instruments.len > 0) a.free(mod.instruments);
-        if (mod.chords.len > 0) a.free(mod.chords);
+        if (mod.chords_cap > 0)
+            a.free(mod.chords.ptr[0..mod.chords_cap])
+        else if (mod.chords.len > 0) a.free(mod.chords);
         if (mod.tempo_table.len > 0) a.free(mod.tempo_table);
         if (mod.subtune_tempos.len > 0) a.free(mod.subtune_tempos);
     }
@@ -456,19 +676,15 @@ pub fn load(allocator: std.mem.Allocator, bytes: []const u8) LoadError!*SwModule
         }
     }
 
-    // C. chord table
+    // C. chord table — capacity-backed (IV.4), so the editor can move
+    // its length live; a chord_len byte can never exceed CHORDS_CAP
     {
         const raw = try cur.takeSlice(chord_len);
-        mod.chords = try allocator.dupe(u8, raw);
-        // chord number n (1-based) starts after the (n-1)th $7E/$7F
-        var chord: usize = 1;
-        mod.chord_bases[1] = 0;
-        for (mod.chords, 0..) |b, k| {
-            if ((b == 0x7E or b == 0x7F) and chord + 1 < MAX_CHORDS and k + 1 < mod.chords.len) {
-                chord += 1;
-                mod.chord_bases[chord] = @intCast(k + 1);
-            }
-        }
+        const cbuf = try allocator.alloc(u8, @max(CHORDS_CAP, raw.len));
+        @memcpy(cbuf[0..raw.len], raw);
+        mod.chords = cbuf[0..raw.len];
+        mod.chords_cap = cbuf.len;
+        computeChordBases(mod.chords, &mod.chord_bases);
     }
 
     // D. instruments (backwards; each = body incl. size byte + 8-char name)
@@ -498,8 +714,7 @@ pub fn load(allocator: std.mem.Allocator, bytes: []const u8) LoadError!*SwModule
     // SWMconvert.c ProcessSWMver1's expansion loop — the expanded byte
     // stream is then decoded into fixed Rows and dropped.
     {
-        const pats = try allocator.alloc(Pattern, pat_amount);
-        for (pats) |*p| p.* = .{ .rows_data = &.{}, .rows = 0 };
+        const pats = try allocPatternTable(allocator, pat_amount);
         mod.patterns = pats;
         var i: usize = pat_amount;
         while (i > 0) {
@@ -1114,7 +1329,7 @@ test "setSeq: capacity-backed publish, pointer never moves" {
         .allocator = gpa,
         .header = undefined,
         .sequences = seqs,
-        .patterns = try gpa.alloc(Pattern, 0),
+        .patterns = try allocPatternTable(gpa, 0),
         .instruments = try gpa.alloc(swinst.SwInstrument, 0),
         .chords = try gpa.alloc(u8, 0),
         .chord_bases = @splat(0),
@@ -1138,7 +1353,7 @@ test "setSeq: capacity-backed publish, pointer never moves" {
 test "setPatternLen/setPatternRows: capacity-backed, pointer never moves" {
     const gpa = std.testing.allocator;
     const mod = try gpa.create(SwModule);
-    const pats = try gpa.alloc(Pattern, 2);
+    const pats = try allocPatternTable(gpa, 2);
     const src = [_]Row{
         .{ .note = 0x20, .ins = 1 },
         .{ .note = 0x22 },
@@ -1146,7 +1361,7 @@ test "setPatternLen/setPatternRows: capacity-backed, pointer never moves" {
         .{ .note = 0x24, .ins = 2, .fx = 0x03, .val = 0x40 },
     };
     pats[0] = .{ .rows_data = try allocPatternRows(gpa, &src), .rows = 4 };
-    pats[1] = .{ .rows_data = &.{}, .rows = 0 }; // degenerate: read-only
+    // pats[1] stays the table's park-init: degenerate, read-only
     mod.* = .{
         .allocator = gpa,
         .header = undefined,
@@ -1182,6 +1397,94 @@ test "setPatternLen/setPatternRows: capacity-backed, pointer never moves" {
     try std.testing.expect(mod.setPatternLen(0, ROWS_CAP)); // the cap itself is legal
     try std.testing.expect(!mod.setPatternLen(1, 8));
     try std.testing.expect(!mod.setPatternLen(2, 8));
+}
+
+test "appendPattern/setPatternCount: capacity table, park and re-expose" {
+    const gpa = std.testing.allocator;
+    const mod = try gpa.create(SwModule);
+    const pats = try allocPatternTable(gpa, 1);
+    pats[0] = .{ .rows_data = try allocPatternRows(gpa, &[_]Row{ .{ .note = 0x20 }, .{} }), .rows = 2 };
+    mod.* = .{
+        .allocator = gpa,
+        .header = .{
+            .fspeed = 1,
+            .highlight = 4,
+            .default_pattern_len = 32,
+            .driver_type = 0,
+            .tuning_type = 0,
+            .author = @splat(' '),
+        },
+        .sequences = try gpa.alloc([]u8, 0),
+        .patterns = pats,
+        .instruments = try gpa.alloc(swinst.SwInstrument, 0),
+        .chords = try gpa.alloc(u8, 0),
+        .chord_bases = @splat(0),
+        .tempo_table = try gpa.alloc(u8, 0),
+        .tempo_prog_bases = @splat(0),
+        .subtune_tempos = try gpa.alloc([2]u8, 0),
+    };
+    defer mod.deinit();
+
+    const base = mod.patterns.ptr;
+    // born at the header's default length, EMPTY, the pointer holds
+    try std.testing.expectEqual(@as(?usize, 1), mod.appendPattern());
+    try std.testing.expectEqual(base, mod.patterns.ptr);
+    try std.testing.expectEqual(@as(usize, 2), mod.patterns.len);
+    try std.testing.expectEqual(@as(usize, 32), mod.patterns[1].rows_data.len);
+    try std.testing.expectEqual(@as(u8, 32), mod.patterns[1].rows);
+    try std.testing.expectEqual(Row{}, mod.patterns[1].rows_data[0]);
+    // write into it, park it (the undo road), re-expose it: content kept
+    mod.patterns[1].rows_data[0] = .{ .note = 0x25, .ins = 1 };
+    try std.testing.expect(mod.setPatternCount(1));
+    try std.testing.expectEqual(@as(usize, 1), mod.patterns.len);
+    try std.testing.expect(mod.setPatternCount(2));
+    try std.testing.expectEqual(@as(u8, 0x25), mod.patterns[1].rows_data[0].note);
+    // a slot no create built cannot be re-exposed
+    try std.testing.expect(!mod.setPatternCount(3));
+    // a FRESH create over a parked slot re-arms it EMPTY
+    try std.testing.expect(mod.setPatternCount(1));
+    try std.testing.expectEqual(@as(?usize, 1), mod.appendPattern());
+    try std.testing.expectEqual(Row{}, mod.patterns[1].rows_data[0]);
+    // the ceiling is SW's own $7F
+    var n = mod.patterns.len;
+    while (mod.appendPattern()) |_| n += 1;
+    try std.testing.expectEqual(PATTERNS_CAP, n);
+    try std.testing.expectEqual(@as(?usize, null), mod.appendPattern());
+}
+
+test "removeInstrument/insertInstrument: the bank round-trips a delete" {
+    const gpa = std.testing.allocator;
+    const mod = try gpa.create(SwModule);
+    var bank = try gpa.alloc(swinst.SwInstrument, 3);
+    for (&[_]u8{ 'A', 'B', 'C' }, 0..) |ch, i| {
+        bank[i] = .{ .data = @splat(0xFF), .size = 0, .name = @splat(' ') };
+        bank[i].name[0] = ch;
+    }
+    mod.* = .{
+        .allocator = gpa,
+        .header = undefined,
+        .sequences = try gpa.alloc([]u8, 0),
+        .patterns = try allocPatternTable(gpa, 0),
+        .instruments = bank,
+        .chords = try gpa.alloc(u8, 0),
+        .chord_bases = @splat(0),
+        .tempo_table = try gpa.alloc(u8, 0),
+        .tempo_prog_bases = @splat(0),
+        .subtune_tempos = try gpa.alloc([2]u8, 0),
+    };
+    defer mod.deinit();
+
+    const b = mod.instruments[1]; // W02, verbatim
+    try mod.removeInstrument(1);
+    try std.testing.expectEqual(@as(usize, 2), mod.instruments.len);
+    try std.testing.expectEqual(@as(u8, 'A'), mod.instruments[0].name[0]);
+    try std.testing.expectEqual(@as(u8, 'C'), mod.instruments[1].name[0]);
+    try mod.insertInstrument(1, b);
+    try std.testing.expectEqual(@as(usize, 3), mod.instruments.len);
+    for (&[_]u8{ 'A', 'B', 'C' }, 0..) |ch, i|
+        try std.testing.expectEqual(ch, mod.instruments[i].name[0]);
+    try std.testing.expectError(error.OutOfRange, mod.removeInstrument(3));
+    try std.testing.expectError(error.OutOfRange, mod.insertInstrument(4, b));
 }
 
 test "patternStreamLen mirrors the writer's per-row arithmetic" {

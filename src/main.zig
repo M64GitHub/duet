@@ -114,6 +114,8 @@ const songview = @import("ui/songview.zig");
 const swmsongview = @import("ui/swmsongview.zig");
 const ordedit = @import("ui/ordedit.zig");
 const seqedit = @import("ui/seqedit.zig");
+const chordedit = @import("ui/chordedit.zig");
+const fxpick = @import("ui/fxpick.zig");
 const mixerview = @import("ui/mixerview.zig");
 const mixedit = @import("ui/mixedit.zig");
 const helpview = @import("ui/helpview.zig");
@@ -362,6 +364,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
     var start_col_view: hud.ColView = .full;
     var start_swi = false; // --page swi: the instruments page, EDITOR focused
     var start_smp = false; // --page smp: ... with the SAMPLE editor focused
+    var start_chords = false; // --page chords: ... the CHORD FACE (IV.4)
     // --ins-page: the I## editor's boot twin, one per SUB-PAGE — any
     // sub-view a key can reach needs one, or it cannot be verified
     // headlessly at all (the --chan-view rule)
@@ -574,7 +577,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             grid = .swm; // alias for --view swm
             view_set = true;
         } else if (std.mem.eql(u8, a, "--page")) {
-            if (i + 1 >= args.len) return usageError("--page <pattern|ins|swi|smp|proj|song|swmsong|mixer|viz|help>");
+            if (i + 1 >= args.len) return usageError("--page <pattern|ins|swi|smp|chords|proj|song|swmsong|mixer|viz|help>");
             const pg = args[i + 1];
             start_page = if (std.mem.eql(u8, pg, "ins"))
                 .instruments
@@ -612,6 +615,9 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 break :blk .instruments;
             } else if (std.mem.eql(u8, pg, "smp")) blk: {
                 start_smp = true; // ... the SAMPLE editor's half of it
+                break :blk .instruments;
+            } else if (std.mem.eql(u8, pg, "chords")) blk: {
+                start_chords = true; // ... the module's CHORD FACE (IV.4)
                 break :blk .instruments;
             } else .pattern;
             i += 1;
@@ -1026,7 +1032,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 try dumpSwi(inst, fname);
             }
         },
-        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, if (wavs_pending) wav_files.items else &.{}, start_page, start_viz, start_bars, sid_channels, sid_chan_count, sid_model orelse .mos8580, cli_rig, grid, start_help, start_open, start_len, start_undo, start_export, export_state, start_swi, start_smp, start_ins_page, start_split, start_col_view, &km),
+        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, if (wavs_pending) wav_files.items else &.{}, start_page, start_viz, start_bars, sid_channels, sid_chan_count, sid_model orelse .mos8580, cli_rig, grid, start_help, start_open, start_len, start_undo, start_export, export_state, start_swi, start_smp, start_chords, start_ins_page, start_split, start_col_view, &km),
         .sid_test => |maybe_wav| try runSidTest(allocator, maybe_wav, sid_model orelse .mos6581),
         .swi_test => |maybe_wav| try runSwiTest(allocator, maybe_wav, &swi_pool, sid_model orelse .mos8580),
         .render => {
@@ -1137,14 +1143,14 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                     std.process.exit(1);
                 };
                 defer fe.deinit(allocator);
-                try runSession(gui_fe.GuiFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_undo, start_export, export_state, start_swi, start_smp, start_ins_page, start_split, start_col_view);
+                try runSession(gui_fe.GuiFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_undo, start_export, export_state, start_swi, start_smp, start_chords, start_ins_page, start_split, start_col_view);
             } else {
                 var fe = term_fe.TermFrontend.init(allocator) catch |err| switch (err) {
                     error.TermTooSmall => return, // the message already printed
                     else => return err,
                 };
                 defer fe.deinit(allocator);
-                try runSession(term_fe.TermFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_undo, start_export, export_state, start_swi, start_smp, start_ins_page, start_split, start_col_view);
+                try runSession(term_fe.TermFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_undo, start_export, export_state, start_swi, start_smp, start_chords, start_ins_page, start_split, start_col_view);
             }
         },
     }
@@ -1970,7 +1976,7 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\
         \\interactive:
         \\  --play               start playback on launch (a tracker loads stopped)
-        \\  --page <p>           start screen: pattern|ins|swi|smp|proj|song|swmsong|mixer|viz|help|logo
+        \\  --page <p>           start screen: pattern|ins|swi|smp|chords|proj|song|swmsong|mixer|viz|help|logo
         \\  --view <g>           co-play pattern grid: it|unity|poly|swm ('v' cycles)
         \\  --chan-view <c>      channel width: full|ins|note (^W cycles) - the
         \\                       narrow faces drop the vol/fx pieces and fit more song
@@ -2367,6 +2373,7 @@ fn runDumpScreen(
     export_phase: exportedit.Phase,
     swi_edit: bool,
     smp_edit: bool,
+    chords_face: bool,
     iti_page: ?insedit.SubPage,
     split: bool,
     col_view: hud.ColView,
@@ -2474,6 +2481,14 @@ fn runDumpScreen(
     }
     if (smp_edit) selectFirstSample(&st); // --page smp: ... the sample's
     if (iti_page) |sub| selectFirstInstrument(&st, sub); // --ins-page: I##'s
+    if (chords_face and st.swm != null) {
+        // --page chords: first W## selected, THE CHORD FACE focused
+        const wbase = st.sidBase() + st.sid_pool.len;
+        if (wbase < st.insCount()) {
+            st.ins_sel = wbase;
+            st.ins_focus = .chords;
+        }
+    }
     st.noteInsSelection(); // seed the LAST chip for headless dumps
     syncPattern(&st);
 
@@ -2512,6 +2527,7 @@ fn drawPage(canvas: *canvas_mod.TextCanvas, st: *hud.State, km: *const keymap.Ke
     if (st.len_popup) hud.drawLenPopup(canvas, st);
     if (st.goto_popup) hud.drawGotoPopup(canvas, st);
     if (st.undo_popup) hud.drawUndoPopup(canvas, st);
+    if (st.fx_popup) hud.drawFxPopup(canvas, st);
     if (st.help_open) helpview.draw(canvas, st, km);
     if (st.export_popup) exportview.draw(canvas, st);
 }
@@ -3118,7 +3134,7 @@ fn reportPattern(st: *hud.State) void {
 /// verb, so there is no growth gate to arm at the edge); the hop
 /// CLAMPS, like its IT twin. Returns false when the cursor is not on
 /// an SW column — the caller falls through to the IT behavior.
-fn swPatternBrowse(st: *hud.State, delta: i32, hop: bool) bool {
+fn swPatternBrowse(sess: *Session, st: *hud.State, delta: i32, hop: bool, press: bool) bool {
     if (st.page() != .pattern) return false;
     const trk = swTrackOfCursor(st) orelse return false;
     const sm = st.swm orelse return false;
@@ -3127,13 +3143,31 @@ fn swPatternBrowse(st: *hud.State, delta: i32, hop: bool) bool {
     var lbl: [8]u8 = undefined;
     const label = swColLabel(sm, trk, &lbl);
 
-    var buf: [64]u8 = undefined;
+    var buf: [80]u8 = undefined;
     const n: i32 = @intCast(@max(sm.patterns.len, 1));
+    const cur: i32 = @intCast(@min(st.swm_ptns[trk], sm.patterns.len -| 1));
+    // '+' at the LAST phrase: the IT face's MAKE gate (IV.2) — the s25
+    // wrap yields to it, because one must not grow a MODULE by walking
+    // off its end ('-' still wraps downward, the fast lane to the end)
+    if (!hop and delta > 0 and cur == n - 1) {
+        if (!press) return true; // held repeats browse, MAKING does not
+        if (st.frame_no < st.confirm_pat_until) {
+            st.confirm_pat_until = 0;
+            swmMakePhrase(sess, st, trk, label);
+        } else {
+            st.confirm_pat_until = st.frame_no + hud.CONFIRM_FRAMES;
+            st.setStatusImportant(std.fmt.bufPrint(
+                &buf,
+                "{s}: phrase {d:0>2} is the last - press + again to MAKE {d:0>2}",
+                .{ label, @as(usize, @intCast(cur + 1)), @as(usize, @intCast(n + 1)) },
+            ) catch "press + again to make another phrase");
+        }
+        return true;
+    }
     if (n <= 1) {
         st.setStatus(std.fmt.bufPrint(&buf, "{s}: pattern 01 is the only one in this module", .{label}) catch "");
         return true;
     }
-    const cur: i32 = @intCast(@min(st.swm_ptns[trk], sm.patterns.len - 1));
     const next: i32 = if (hop)
         std.math.clamp(cur + delta, 0, n - 1)
     else
@@ -3154,6 +3188,40 @@ fn swPatternBrowse(st: *hud.State, delta: i32, hop: bool) bool {
         label, @as(usize, @intCast(next + 1)), @as(usize, @intCast(n)),
     }) catch "");
     return true;
+}
+
+/// The MAKE gate's second press (IV.2): a fresh phrase at the end of
+/// the table, and the column under the cursor TURNS to it — a scratch
+/// phrase to write into (F6 loops it; the matrix's N places it in the
+/// song). The count record rides the NEW phrase's own `.swm_pattern`
+/// scope: the cursor lands there, so ^Z in place takes the create back.
+fn swmMakePhrase(sess: *Session, st: *hud.State, trk: usize, label: []const u8) void {
+    const sm = sess.sw_module orelse return;
+    var buf: [80]u8 = undefined;
+    const before_count = sm.patterns.len;
+    const idx = sm.appendPattern() orelse {
+        st.setStatus("no room for another pattern (127 - SID-Wizard's own cap)");
+        return;
+    };
+    sess.undo.closeRun();
+    sess.undo.push(
+        .{ .swm_pattern = @intCast(idx) },
+        .{ .pattern_count = @intCast(idx) },
+        .{ .word = @intCast(before_count) },
+        .{ .word = @intCast(sm.patterns.len) },
+        undoRun(st),
+    );
+    sess.undo.closeRun();
+    sess.swm_dirty = true;
+    sess.dirty = true; // creates are STICKY (the II.4 list)
+    st.dirty = true;
+    st.swm_ptns[trk] = idx;
+    st.follow = false;
+    syncPattern(st);
+    st.setStatus(std.fmt.bufPrint(&buf, "{s}: phrase {d:0>2} MADE ({d} rows, empty) - " ++
+        "N on the SWM SONG matrix places it", .{
+        label, idx + 1, sm.patterns[idx].rows_data.len,
+    }) catch "phrase created");
 }
 
 /// The column's own name for a receipt: "SW02" on a 1SID module,
@@ -4041,9 +4109,85 @@ fn swmSongNav(sess: *Session, st: *hud.State, k: anytype) bool {
             st.sub_view = s2;
             st.seq_pos = @min(st.seq_pos, swmsongview.rowCount(sm, s2) -| 1);
         },
+        .create_new => |c| swmCreatePattern(sess, st, c.on_cursor),
         .set, .insert, .insert_after, .delete => applySeqEdit(sess, st, act),
     }
     return true;
+}
+
+/// Every column's shown phrase clamped to the table — after an undone
+/// CREATE (IV.2) a column may stand on a phrase that no longer exists.
+fn clampSwmPtns(st: *hud.State, sm: *const swmod.SwModule) void {
+    for (&st.swm_ptns) |*p| {
+        if (p.* >= sm.patterns.len) p.* = sm.patterns.len -| 1;
+    }
+}
+
+/// 'N' with every pattern placed (IV.2): MAKE a pattern, then place it
+/// — one gesture, one undo group in the matrix cell's own scope. LIVE:
+/// the capacity-backed table means the create is a length move, no
+/// device cycle, F6 keeps looping. If the sequence has no room the
+/// pattern still lands (it is real — the browse and keypad see it) and
+/// the receipt says so, the IT face's own split.
+fn swmCreatePattern(sess: *Session, st: *hud.State, on_cursor: bool) void {
+    const sm = sess.sw_module orelse return;
+    const sub = @min(st.sub_view, sm.subtuneCount() -| 1);
+    const seq_idx = sub * sm.tracks() + st.seq_track;
+    if (seq_idx >= sm.sequences.len) return;
+    const seq = sm.sequences[seq_idx];
+    const s = seqedit.entryAt(seq, st.seq_pos) orelse return;
+
+    var buf: [96]u8 = undefined;
+    const scope = undo.Scope{ .swm_seq = .{
+        .sub = @intCast(sub),
+        .trk = @intCast(st.seq_track),
+    } };
+    const before_count = sm.patterns.len;
+    const idx = sm.appendPattern() orelse {
+        st.setStatus("no room for another pattern (127 - SID-Wizard's own cap)");
+        return;
+    };
+    const num: u8 = @intCast(idx + 1); // 1-based, the matrix's numbers
+
+    var before_buf: [swmod.SEQ_CAP]u8 = undefined;
+    @memcpy(before_buf[0..seq.len], seq);
+    const before = before_buf[0..seq.len];
+    var enc: [2]u8 = undefined;
+    const new_bytes = swmod.encodeEntry(.{ .pattern = num }, &enc);
+    const at = if (on_cursor) s.at else s.at + @min(s.len, seq.len - s.at);
+    var out: [swmod.SEQ_CAP]u8 = undefined;
+    const placed: ?[]const u8 = swmod.seqReplace(seq, at, 0, new_bytes, &out);
+
+    sess.undo.closeRun();
+    sess.undo.beginGroup();
+    sess.undo.push(
+        scope,
+        .{ .pattern_count = @intCast(idx) },
+        .{ .word = @intCast(before_count) },
+        .{ .word = @intCast(sm.patterns.len) },
+        undoRun(st),
+    );
+    if (placed) |edited| {
+        if (sm.setSeq(seq_idx, edited)) {
+            sess.undo.push(scope, .seq_all, .{ .blob = before }, .{ .blob = edited }, undoRun(st));
+            if (!on_cursor) st.seq_pos += 1;
+        }
+    }
+    sess.undo.endGroup();
+    sess.undo.closeRun();
+
+    sess.swm_dirty = true;
+    sess.dirty = true; // creates are STICKY (the II.4 list)
+    st.dirty = true;
+    st.setStatus((if (placed != null)
+        std.fmt.bufPrint(&buf, "PATTERN {d:0>2} created ({d} rows) - placed at row {d:0>3}", .{
+            num, sm.patterns[idx].rows_data.len, st.seq_pos,
+        })
+    else
+        std.fmt.bufPrint(&buf, "PATTERN {d:0>2} created ({d} rows) - this track is FULL " ++
+            "(126 bytes), so it is placed nowhere yet", .{
+            num, sm.patterns[idx].rows_data.len,
+        })) catch "pattern created");
 }
 
 /// Land one sequence edit: encode the entry, run the surgery (ONE op —
@@ -4203,7 +4347,18 @@ fn insNav(
             if (st.ins_sel < base) return true;
             const i = st.ins_sel - base;
             if (i >= sess.swi_pool.insts.len) {
-                st.setStatus("DELETE: W## lives in the .swm's own bank");
+                // a W##: the .swm's own bank (IV.1). One guard: SW's
+                // own files always carry an instrument, so the LAST
+                // one stays — a bank the format can't write refuses
+                // with the reason, not a crash three saves later
+                const sm = sess.sw_module orelse return true;
+                const wi = i - sess.swi_pool.insts.len;
+                if (wi >= sm.instruments.len) return true;
+                if (sm.instruments.len <= 1) {
+                    st.setStatusImportant("DELETE: the bank keeps W01 - a .swm wants at least one instrument");
+                    return true;
+                }
+                rackDeleteVerb(allocator, sess, st, engine, rig, sid_ok, audio_ok, .swm_inst, wi);
                 return true;
             }
             rackDeleteVerb(allocator, sess, st, engine, rig, sid_ok, audio_ok, .swi, i);
@@ -4654,6 +4809,15 @@ fn swiEditChar(
     return false;
 }
 
+/// Does the CHORD FACE exist here (IV.4)? The chord table is the
+/// .swm's — only a W## (the module's own bank) stands in front of it.
+fn chordFaceAvail(sess: *const Session, st: *const hud.State) bool {
+    if (sess.sw_module == null) return false;
+    const base = st.sidBase();
+    if (st.ins_sel < base or st.ins_sel >= st.insCount()) return false;
+    return st.ins_sel - base >= sess.swi_pool.insts.len;
+}
+
 /// The editor's non-printable keys. ESC (and LEFT off the first field)
 /// hand focus back to the rack.
 fn swiEditNav(sess: *Session, st: *hud.State, k: anytype) bool {
@@ -4668,7 +4832,20 @@ fn swiEditNav(sess: *Session, st: *hud.State, k: anytype) bool {
             else
                 swiedit.moveHoriz(&st.swi_ed, slot, -1);
         },
-        .Right => swiedit.moveHoriz(&st.swi_ed, slot, 1),
+        .Right => {
+            // walking RIGHT off the FILTER table's last column reaches
+            // THE CHORD FACE (IV.4) — the module's table, the fifth
+            // stop of the walk (W## only: the table is the .swm's)
+            if (st.swi_ed.cur.pane == .flt and st.swi_ed.cur.col == 2 and
+                chordFaceAvail(sess, st))
+            {
+                st.ins_focus = .chords;
+                const cv = chordedit.view(sess.sw_module.?.chords, st.chord_ed.chord);
+                st.chord_ed.row = @min(st.chord_ed.row, cv.entries.len);
+                return true;
+            }
+            swiedit.moveHoriz(&st.swi_ed, slot, 1);
+        },
         .Up => swiedit.moveVert(&st.swi_ed, slot, -1),
         .Down => swiedit.moveVert(&st.swi_ed, slot, 1),
         .ShiftLeft => return swiAct(sess, st, swiedit.nudge(&st.swi_ed, slot, -1)),
@@ -4685,6 +4862,102 @@ fn swiEditNav(sess: *Session, st: *hud.State, k: anytype) bool {
         )),
         .Home => st.swi_ed.cur = .{},
         else => return false,
+    }
+    return true;
+}
+
+/// THE CHORD FACE's non-printable keys (IV.4). chordedit owns the
+/// model; LEFT walks back onto the FILTER table, ESC to the rack.
+fn chordNav(sess: *Session, st: *hud.State, k: anytype) bool {
+    if (!chordFaceAvail(sess, st)) {
+        st.ins_focus = .rack; // the per-frame clamp's local twin
+        return false;
+    }
+    const sm = sess.sw_module.?;
+    const v = chordedit.view(sm.chords, st.chord_ed.chord);
+    const n = v.entries.len;
+    switch (k.type) {
+        .Escape => st.ins_focus = .rack,
+        .Left => st.ins_focus = .editor, // back onto the FILTER table
+        .Up => st.chord_ed.row -|= 1,
+        .Down => st.chord_ed.row = @min(st.chord_ed.row + 1, n),
+        .Home => st.chord_ed.row = 0,
+        .End => st.chord_ed.row = n,
+        // m64's SELECTOR: which chord is being edited (the one
+        // deliberate departure from the fine-nudge pair — his ask)
+        .ShiftLeft => return chordApply(sess, st, .{ .select = -1 }),
+        .ShiftRight => return chordApply(sess, st, .{ .select = 1 }),
+        .ShiftUp => return chordApply(sess, st, .{ .adjust = 1 }),
+        .ShiftDown => return chordApply(sess, st, .{ .adjust = -1 }),
+        .Enter => return chordApply(sess, st, .enter),
+        .Backspace, .Delete => return chordApply(sess, st, .delete),
+        else => return false,
+    }
+    return true;
+}
+
+/// ... and its alphabet: hex types semitones, '+'/'-' jump octaves,
+/// SPACE auditions the W## under the rack cursor (whose default chord
+/// may be the very one on screen — nudge, hit SPACE, hear it).
+fn chordChar(
+    sess: *Session,
+    st: *hud.State,
+    rig: *swrig.SidRig,
+    jam_hold: *[96]u64,
+    ch: u8,
+) bool {
+    if (!chordFaceAvail(sess, st)) return false;
+    if (ch == ' ') {
+        swiTestNote(st, rig, jam_hold);
+        return true;
+    }
+    if (ch == '+') return chordApply(sess, st, .{ .adjust = 12 });
+    if (ch == '-') return chordApply(sess, st, .{ .adjust = -12 });
+    return chordApply(sess, st, .{ .char = ch });
+}
+
+/// Land one chord edit: publish through setChords (LIVE — the chips
+/// re-read the capacity buffer every call), record the whole table in
+/// `.swm_chords` (one table, one target), receipt on the selector.
+fn chordApply(sess: *Session, st: *hud.State, k: chordedit.Key) bool {
+    const sm = sess.sw_module orelse return false;
+    var out: [swmod.CHORDS_CAP]u8 = undefined;
+    switch (chordedit.key(sm.chords, &st.chord_ed, k, &out)) {
+        .pass => return false,
+        .refuse => |why| st.setStatusImportant(why),
+        .selected => |c| {
+            st.chord_ed.chord = c;
+            const v = chordedit.view(sm.chords, c);
+            st.chord_ed.row = @min(st.chord_ed.row, v.entries.len);
+            var buf: [96]u8 = undefined;
+            st.setStatus((if (v.exists)
+                std.fmt.bufPrint(&buf, "CHORD {d:0>2}/{d}: {d} note(s)", .{
+                    c, chordedit.MAX_CHORD, v.entries.len,
+                })
+            else
+                std.fmt.bufPrint(&buf, "CHORD {d:0>2}/{d}: empty - typing makes it real", .{
+                    c, chordedit.MAX_CHORD,
+                })) catch "CHORD");
+        },
+        .set => |s| {
+            var before_buf: [swmod.CHORDS_CAP]u8 = undefined;
+            @memcpy(before_buf[0..sm.chords.len], sm.chords);
+            const before = before_buf[0..sm.chords.len];
+            if (!sm.setChords(s.bytes)) {
+                st.setStatusImportant("CHORDS: this module's table is read-only (foreign shape)");
+                return true;
+            }
+            sess.undo.push(
+                .swm_chords,
+                .chords_all,
+                .{ .blob = before },
+                .{ .blob = s.bytes },
+                undoRun(st),
+            );
+            sess.swm_dirty = true;
+            st.dirty = true;
+            st.chord_ed.row = s.row;
+        },
     }
     return true;
 }
@@ -5349,6 +5622,19 @@ fn collectRackDel(
             if (sess.module) |m|
                 collectCellRefs(allocator, m, sidChanMask(sess), 0x3E, gone, &cells) catch return null;
         },
+        // W## (IV.1): the references are the SWM's OWN pattern rows —
+        // the coordinate triple is (pattern, row, 0), not an IT cell
+        .swm_inst => {
+            const sm = sess.sw_module orelse return null;
+            if (idx >= sm.instruments.len) return null;
+            d.cells_on = true;
+            d.name = sm.instruments[idx].nameTrim();
+            const bytes = std.mem.asBytes(&sm.instruments[idx]);
+            if (bytes.len > obj_buf.len) return null;
+            @memcpy(obj_buf[0..bytes.len], bytes);
+            d.obj = obj_buf[0..bytes.len];
+            collectSwmRowRefs(allocator, sm, gone, &cells) catch return null;
+        },
     }
     d.cells = cells.items;
     d.maps = maps.items;
@@ -5361,6 +5647,29 @@ fn appendCoord(allocator: std.mem.Allocator, out: *std.ArrayList(u8), a: u16, b:
     std.mem.writeInt(u16, buf[2..4], b, .little);
     std.mem.writeInt(u16, buf[4..6], 0, .little);
     try out.appendSlice(allocator, &buf);
+}
+
+/// Every SWM pattern row whose ins byte == gone, as (pattern, row, 0)
+/// coordinates. The namespace rule is built in: a W## number is
+/// $01-$3E — $3F legato and $40+ small-FX only LOOK like references.
+/// Coordinates only; nothing mutates here.
+fn collectSwmRowRefs(
+    allocator: std.mem.Allocator,
+    sm: *const swmod.SwModule,
+    gone: u8,
+    out: *std.ArrayList(u8),
+) !void {
+    if (gone == 0 or gone > 0x3E) return;
+    for (sm.patterns, 0..) |*pat, pi| {
+        for (pat.rows_data, 0..) |r, ri| {
+            if (r.ins != gone) continue;
+            var buf: [6]u8 = undefined;
+            std.mem.writeInt(u16, buf[0..2], @intCast(pi), .little);
+            std.mem.writeInt(u16, buf[2..4], @intCast(ri), .little);
+            std.mem.writeInt(u16, buf[4..6], 0, .little);
+            try out.appendSlice(allocator, &buf);
+        }
+    }
 }
 
 /// Every cell on a masked channel whose ins byte == gone (and inside
@@ -5453,6 +5762,21 @@ fn rackDelApply(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, d:
                     .{ .swi = .{ .bank = .pool, .idx = j - 1 } },
                 );
         },
+        .swm_inst => {
+            const sm = sess.sw_module orelse return 0;
+            clearSwmCoordRows(sm, d);
+            shifted += shiftSwmRowRefs(sm, gone, -1);
+            sm.removeInstrument(d.at) catch {};
+            sess.undo.renumberSwmRows(gone, .redo);
+            sess.undo.clearScope(.{ .swi = .{ .bank = .swm, .idx = d.at } });
+            var j: u16 = d.at + 1;
+            while (j < 99) : (j += 1)
+                sess.undo.renameScope(
+                    .{ .swi = .{ .bank = .swm, .idx = j } },
+                    .{ .swi = .{ .bank = .swm, .idx = j - 1 } },
+                );
+            sess.swm_dirty = true;
+        },
     }
     st.dirty = true;
     st.ins_focus = .rack;
@@ -5530,6 +5854,23 @@ fn rackDelRevert(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, d
                 );
             st.ins_sel = st.sidBase() + d.at;
         },
+        .swm_inst => {
+            const sm = sess.sw_module orelse return;
+            if (d.obj.len != @sizeOf(swinst.SwInstrument)) return;
+            const inst = std.mem.bytesToValue(swinst.SwInstrument, d.obj[0..@sizeOf(swinst.SwInstrument)]);
+            sm.insertInstrument(d.at, inst) catch return;
+            _ = shiftSwmRowRefs(sm, gone, 1);
+            restoreSwmCoordRows(sm, d, gone);
+            sess.undo.renumberSwmRows(gone, .undo);
+            var j: u16 = 98;
+            while (j > d.at) : (j -= 1)
+                sess.undo.renameScope(
+                    .{ .swi = .{ .bank = .swm, .idx = j - 1 } },
+                    .{ .swi = .{ .bank = .swm, .idx = j } },
+                );
+            sess.swm_dirty = true;
+            st.ins_sel = st.sidBase() + sess.swi_pool.insts.len + d.at;
+        },
     }
     st.dirty = true;
     st.ins_focus = .rack;
@@ -5561,6 +5902,54 @@ fn restoreCoordCells(m: *itf.Module, d: *const undo.RackDel, gone: u8) void {
         if (c.b >= pat.rows or c.c >= itf.MAX_CHANNELS) continue;
         pat.cells[@as(usize, c.b) * itf.MAX_CHANNELS + c.c].ins = gone;
     }
+}
+
+/// Write ins = 0 at every recorded SWM row coordinate (IV.1). Runs
+/// with the graph torn down — plain stores, no live-publish dance.
+fn clearSwmCoordRows(sm: *swmod.SwModule, d: *const undo.RackDel) void {
+    var i: usize = 0;
+    while (i < d.nCells()) : (i += 1) {
+        const c = d.cellAt(i);
+        if (c.a >= sm.patterns.len) continue;
+        const pat = &sm.patterns[c.a];
+        if (c.b >= pat.rows_data.len) continue;
+        pat.rows_data[c.b].ins = 0;
+    }
+}
+
+/// Write ins = gone back at every recorded SWM row coordinate.
+fn restoreSwmCoordRows(sm: *swmod.SwModule, d: *const undo.RackDel, gone: u8) void {
+    var i: usize = 0;
+    while (i < d.nCells()) : (i += 1) {
+        const c = d.cellAt(i);
+        if (c.a >= sm.patterns.len) continue;
+        const pat = &sm.patterns[c.a];
+        if (c.b >= pat.rows_data.len) continue;
+        pat.rows_data[c.b].ins = gone;
+    }
+}
+
+/// Shift every SWM row ins byte above the hole by `delta` (−1 on
+/// delete, +1 on undo), inside the W## namespace $01-$3E — $3F legato
+/// and $40+ small-FX are not references. Returns how many moved.
+fn shiftSwmRowRefs(sm: *swmod.SwModule, gone: u8, delta: i2) usize {
+    var n: usize = 0;
+    if (gone == 0 or gone > 0x3E) return 0;
+    for (sm.patterns) |*pat| {
+        for (pat.rows_data) |*r| {
+            if (r.ins == 0 or r.ins > 0x3E) continue;
+            if (delta < 0) {
+                if (r.ins > gone) {
+                    r.ins -= 1;
+                    n += 1;
+                }
+            } else if (r.ins >= gone) {
+                r.ins += 1;
+                n += 1;
+            }
+        }
+    }
+    return n;
 }
 
 /// Shift every masked-channel ins byte above the hole by `delta`
@@ -5941,6 +6330,9 @@ fn undoScope(st: *const hud.State) ?undo.Scope {
             return .{ .it_pattern = @intCast(st.pattern_idx) };
         },
         .instruments => {
+            // THE CHORD FACE is its own target (IV.4): one table, one
+            // scope, however the cursor got there
+            if (st.ins_focus == .chords) return .swm_chords;
             // what the rack cursor NAMES decides, exactly as it decides
             // which of the three editors the keys reach. The BUTTON ROW
             // (and an empty rack) is the LIST's own stop, so it names
@@ -6021,10 +6413,14 @@ fn undoRun(st: *const hud.State) u64 {
     h = h *% 31 +% st.cursor_field;
     h = h *% 31 +% st.pattern_idx;
     h = h *% 31 +% st.ins_sel;
-    h = h *% 31 +% @intFromBool(st.ins_focus == .editor);
+    h = h *% 31 +% @intFromEnum(st.ins_focus);
     h = h *% 31 +% @intFromEnum(st.swi_ed.cur.pane);
     h = h *% 31 +% st.swi_ed.cur.idx;
     h = h *% 31 +% st.swi_ed.cur.col;
+    // ... the chord face's cursor (IV.4): a typed semitone folds into
+    // one step, moving row or SELECTOR starts a new one
+    h = h *% 31 +% st.chord_ed.chord;
+    h = h *% 31 +% st.chord_ed.row;
     h = h *% 31 +% st.smp_ed.cur.idx;
     h = h *% 31 +% st.mix_cur.strip; // the console: 5 nudges = 1 gesture,
     h = h *% 31 +% st.mix_cur.slot; //  any strip/slot move starts a new one
@@ -6198,6 +6594,20 @@ fn applyUndoRecord(
         },
         .swm_pattern => |p| {
             const sm = sess.sw_module orelse return;
+            // the table LENGTH record (IV.2) rides this scope when the
+            // MAKE gate created the phrase the scope names — so it must
+            // apply even while that phrase does not exist (the redo)
+            if (rec.addr == .pattern_count) {
+                const n = switch (v) {
+                    .word => |x| x,
+                    else => return,
+                };
+                if (!sm.setPatternCount(n)) return;
+                clampSwmPtns(st, sm);
+                syncPattern(st);
+                sess.swm_dirty = true;
+                return;
+            }
             if (p >= sm.patterns.len) return;
             const pat = &sm.patterns[p];
             switch (rec.addr) {
@@ -6450,6 +6860,20 @@ fn applyUndoRecord(
         // it takes back. The cursor follows to the list it touched.
         .swm_seq => |sq| {
             const sm = sess.sw_module orelse return;
+            // "a new section"'s other half (IV.2): the pattern-table
+            // length, grouped with the placing seq record — the IT
+            // .pattern_count precedent, matrix-shaped
+            if (rec.addr == .pattern_count) {
+                const n = switch (v) {
+                    .word => |x| x,
+                    else => return,
+                };
+                if (!sm.setPatternCount(n)) return;
+                clampSwmPtns(st, sm);
+                syncPattern(st);
+                sess.swm_dirty = true;
+                return;
+            }
             if (rec.addr != .seq_all) return;
             const bytes = switch (v) {
                 .blob => |b| b,
@@ -6533,6 +6957,22 @@ fn applyUndoRecord(
                 },
                 else => return,
             }
+        },
+        // THE CHORD TABLE (IV.4): the whole packed table both ways,
+        // published through the same setChords the editor uses — LIVE,
+        // the chips re-read the capacity buffer every call. The cursor
+        // follows: clamp the chord row into the restored table.
+        .swm_chords => {
+            const sm = sess.sw_module orelse return;
+            if (rec.addr != .chords_all) return;
+            const bytes = switch (v) {
+                .blob => |b| b,
+                else => return,
+            };
+            if (!sm.setChords(bytes)) return;
+            const cv = chordedit.view(sm.chords, st.chord_ed.chord);
+            st.chord_ed.row = @min(st.chord_ed.row, cv.entries.len);
+            sess.swm_dirty = true;
         },
         // the rest record nothing yet (step 7) — an empty stack can
         // never hand us one of their records
@@ -6754,6 +7194,98 @@ fn previewSwEntry(st: *hud.State, rig: *swrig.SidRig, jam_hold: *[96]u64, swn: u
     if (stamp == 0 or !st.jam_ready) return;
     rig.jam.pushNoteOn(swn, st.sid_pool.len + @as(usize, stamp) - 1);
     if (hold) |hf| jam_hold[swn] = st.frame_no + hf;
+}
+
+/// ENTER on the pattern grid (IV.5): open THE FX PICKER when the
+/// cursor stands on a field with a pickable vocabulary — the SWM/SD
+/// FX column, or the SW note column (its FX never had keys; the
+/// picker IS the key). The IT columns' own list is a shelf item.
+fn openFxPicker(sess: *Session, st: *hud.State) bool {
+    const tgt = editTarget(st, sess);
+    if (tgt == .none) return false;
+    const on_sw = tgt == .sw_cell;
+    const col_kind: patedit.ColKind = if (on_sw) .sd else tgt.cell.kind;
+    if (!on_sw and col_kind == .it) return false; // the IT list, someday
+    const field = patedit.fieldAt(col_kind, st.cursor_field);
+    const pick: fxpick.Kind = switch (field) {
+        .fx, .param => .fx,
+        .note => if (on_sw) .note else {
+            st.setStatus("SD note-FX: not in the hybrid dialect - SW columns carry them");
+            return true;
+        },
+        else => return false,
+    };
+    st.fxpick.kind = pick;
+    // reopening on a placed effect starts where the cell is
+    const cur: u8 = switch (tgt) {
+        .sw_cell => |t| blk: {
+            const sm = sess.sw_module.?;
+            const row = sm.patterns[st.swm_ptns[@min(t.track, swmod.MAX_TRACKS - 1)]].rowAt(t.row);
+            break :blk if (pick == .note) row.note else row.fx;
+        },
+        .cell => |t| blk: {
+            const m = sess.module.?;
+            const cell = m.patterns[st.pattern_idx].at(t.row, st.cursor_chan);
+            break :blk if (cell.fx == patedit.SMALL_FX_ESCAPE and cell.fxparam >= 0x20)
+                cell.fxparam
+            else
+                cell.fx;
+        },
+        .none => 0,
+    };
+    fxpick.preselect(&st.fxpick, cur);
+    st.fxpick.scroll = st.fxpick.sel -| (FX_VIS / 2);
+    st.fx_popup = true;
+    return true;
+}
+
+/// The picker's list height at the 80x24 floor — move() follows with
+/// this number and the draw clamps its own, so the selection is on
+/// screen at every terminal size.
+const FX_VIS: usize = 16;
+
+/// The pick lands (IV.5): the effect byte into the cell under the
+/// cursor, through the SAME apply roads every typed byte takes — one
+/// record, LIVE store, the receipt is the effect's own description.
+fn fxPickCommit(
+    sess: *Session,
+    st: *hud.State,
+    rig: *swrig.SidRig,
+    player_inst: ?*pl.Player,
+    jam_hold: *[96]u64,
+    e: fxpick.Entry,
+) void {
+    var buf: [96]u8 = undefined;
+    switch (editTarget(st, sess)) {
+        .none => return,
+        .sw_cell => |t| {
+            const sm = sess.sw_module.?;
+            var row = sm.patterns[st.swm_ptns[@min(t.track, swmod.MAX_TRACKS - 1)]].rowAt(t.row);
+            if (st.fxpick.kind == .note) {
+                // vibrato keeps an amplitude that is already dialed
+                row.note = if (e.code == 0x60 and row.note >= 0x60 and row.note <= 0x6F)
+                    row.note
+                else
+                    e.code;
+            } else {
+                row.fx = e.code; // big keeps its val; small ignores it
+            }
+            applySwCellWrite(sess, st, rig, jam_hold, t.track, t.row, .{ .row = row }, null);
+        },
+        .cell => |t| {
+            const m = sess.module.?;
+            var cell = m.patterns[st.pattern_idx].at(t.row, st.cursor_chan);
+            if (e.code < 0x20) {
+                cell.fx = e.code;
+            } else {
+                // the SD dialect's small-FX escape ($17 + the byte)
+                cell.fx = patedit.SMALL_FX_ESCAPE;
+                cell.fxparam = e.code;
+            }
+            applyCellWrite(sess, st, rig, player_inst, jam_hold, t.row, t.kind, .{ .cell = cell }, null);
+        },
+    }
+    st.setStatus(std.fmt.bufPrint(&buf, "{s}: {s}", .{ e.name, e.desc }) catch e.name);
 }
 
 /// EDIT mode: one printable char through the field router. True when
@@ -8642,7 +9174,9 @@ fn saveAction(
     // writer; a wrapping project still saves via its .zon above)
     if (sess.module == null and sess.sw_module != null) {
         if (sess.swm_path == null) {
-            st.setStatus("SAVE: nothing to save in this session");
+            // a session-born module (NEW SWM, IV.3): the first save
+            // picks the file — the bare-.it precedent, ^S is SAVE-AS
+            dlg.openForSave(.swm, cfg, "untitled");
             return;
         }
         if (writeSessionSwm(allocator, sess, st)) {
@@ -8787,6 +9321,100 @@ fn newProject(
     st.setStatus("NEW SONG: untitled duet (CH01-04 + SD05-07)");
 }
 
+/// NEW IT (IV.3): a fresh BARE Impulse Tracker song — pure PCM, no
+/// chips armed, no project wrapper; `^S` is SAVE-AS and writes the
+/// .it. The drop-in-IT half of m64's three-NEW row: newProject's own
+/// cycle with the rig cleared instead of templated.
+fn newItSession(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    engine: *sid_eng.SidEngine,
+    rig: *swrig.SidRig,
+    sid_ok: bool,
+    audio_ok: *bool,
+    model: sid_eng.Model,
+) void {
+    transportStop(rig, sess.player_inst, sess.sw_player);
+    if (audio_ok.*) audio.stop();
+    teardownGraph(allocator, sess, engine, rig, sid_ok);
+    sess.deinitContent(allocator);
+    sess.module = itf.Module.createEmpty(allocator, "untitled") catch null;
+    sess.clearRig();
+    sess.template_rig = false;
+    sess.dirty = false;
+    sess.swm_dirty = false;
+    sess.subtune = 0;
+    sess.chan_hop = 1;
+    sess.pat_hop = 4;
+    sess.room = .{};
+    sess.sid_mute = 0;
+    sess.export_cfg = .{};
+    _ = sess.room_gen.fetchAdd(1, .release);
+    sess.author_len = 0;
+    sess.sid_model = model;
+    engine.setModelAll(model);
+    buildGraph(allocator, sess, engine, rig, sid_ok) catch {
+        teardownGraph(allocator, sess, engine, rig, sid_ok);
+    };
+    if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
+        audio_ok.* = false;
+    };
+    st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
+    syncStateContent(st, sess, rig, sid_ok);
+    st.setStatus("NEW IT SONG: untitled - pure PCM (the SIDS table arms chips; SAVE writes the .it)");
+}
+
+/// NEW SWM (IV.3, the star of the drop-in-SID-Wizard push): a fresh
+/// 1SID tune from scratch — the session becomes SWM-only authoring,
+/// exactly the shape `duetracker song.swm` boots into, except the
+/// module was born here (swmod.createTemplate: one empty 64-row
+/// pattern, three looping tracks, SW's own saw-solo as W01). `^S`
+/// opens the save dialog and writes the .swm.
+fn newSwmSession(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    engine: *sid_eng.SidEngine,
+    rig: *swrig.SidRig,
+    sid_ok: bool,
+    audio_ok: *bool,
+    model: sid_eng.Model,
+) void {
+    const sm = swmod.createTemplate(allocator) catch {
+        st.setStatus("NEW SWM: out of memory");
+        return;
+    };
+    transportStop(rig, sess.player_inst, sess.sw_player);
+    if (audio_ok.*) audio.stop();
+    teardownGraph(allocator, sess, engine, rig, sid_ok);
+    sess.deinitContent(allocator);
+    sess.sw_module = sm;
+    sess.clearRig();
+    sess.template_rig = false;
+    sess.dirty = false;
+    sess.swm_dirty = false;
+    sess.subtune = 0;
+    sess.chan_hop = 1;
+    sess.pat_hop = 4;
+    sess.room = .{};
+    sess.sid_mute = 0;
+    sess.export_cfg = .{};
+    _ = sess.room_gen.fetchAdd(1, .release);
+    sess.author_len = 0;
+    sess.sid_model = model;
+    engine.setModelAll(model);
+    buildGraph(allocator, sess, engine, rig, sid_ok) catch {
+        teardownGraph(allocator, sess, engine, rig, sid_ok);
+    };
+    if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
+        audio_ok.* = false;
+    };
+    st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
+    syncStateContent(st, sess, rig, sid_ok);
+    st.setStatus("NEW SWM: untitled 1SID - 3 tracks, W01 saw-solo (SAVE writes the .swm)");
+}
+
 /// THE H-HOP: how many channels Ctrl+Left/Right jumps on the pattern
 /// page. Session-owned (it is saved in the .zon), mirrored into the view
 /// state that patternNav reads, and clamped to a real stride — 0 would
@@ -8821,6 +9449,28 @@ fn setPatHop(sess: *Session, st: *hud.State, n: u8) void {
     st.setStatus(std.fmt.bufPrint(&buf, "P-HOP {d}: Ctrl+'+'/Ctrl+'-' jumps {d} pattern{s}", .{
         hop, hop, @as([]const u8, if (hop == 1) "" else "s"),
     }) catch "P-HOP");
+}
+
+/// The NEW-family two-press gate (IV.3): armed PER BUTTON, so the
+/// confirm one NEW earned never discards on another's behalf. Session
+/// dirtiness is the II.4 derivation (sticky OR unsaved records) — the
+/// same truth the `^N` key gate reads.
+fn newGateOk(
+    sess: *const Session,
+    st: *hud.State,
+    was_confirm: bool,
+    wid: projview.Wid,
+    msg: []const u8,
+) bool {
+    if (sessionDirty(sess) and
+        !(was_confirm and st.confirm_new_wid == @intFromEnum(wid)))
+    {
+        st.confirm_new_until = st.frame_no + hud.CONFIRM_FRAMES;
+        st.confirm_new_wid = @intFromEnum(wid);
+        st.setStatusImportant(msg);
+        return false;
+    }
+    return true;
 }
 
 /// Project-page keys: drive the cockpit form and apply what it commits.
@@ -8863,13 +9513,21 @@ fn projNav(
         },
         .moved, .text_cancel => {},
         .activated => |id| switch (@as(projview.Wid, @enumFromInt(id))) {
-            .new => {
-                if (sess.dirty and !was_confirm) {
-                    st.confirm_new_until = st.frame_no + hud.CONFIRM_FRAMES;
-                    st.setStatusImportant("NEW: unsaved changes - ENTER again discards them");
-                } else {
-                    newProject(allocator, sess, st, engine, rig, sid_ok, audio_ok, model);
-                }
+            // THE NEW ROW (IV.3): three fresh starts, one gate each —
+            // arming NEW then pressing NEW SWM warns again instead of
+            // discarding on the other button's confirm
+            .new => if (newGateOk(sess, st, was_confirm, .new, "NEW: unsaved changes - ENTER again discards them"))
+                newProject(allocator, sess, st, engine, rig, sid_ok, audio_ok, model),
+            .new_it => if (newGateOk(sess, st, was_confirm, .new_it, "NEW IT: unsaved changes - ENTER again discards them"))
+                newItSession(allocator, sess, st, engine, rig, sid_ok, audio_ok, model),
+            .new_swm => if (newGateOk(sess, st, was_confirm, .new_swm, "NEW SWM: unsaved changes - ENTER again discards them"))
+                newSwmSession(allocator, sess, st, engine, rig, sid_ok, audio_ok, model),
+            // CO-PLAY's own save road: the SID half already IS a
+            // module — write it somewhere new (the save row's
+            // conditional button)
+            .save_swm_as => {
+                const def = if (sess.swm_path) |sp| std.fs.path.stem(sp) else "untitled";
+                dlg.openForSave(.swm, cfg, def);
             },
             .save => saveAction(allocator, sess, st, dlg, cfg),
             .save_as => {
@@ -9144,6 +9802,7 @@ fn runSession(
     export_state: exportedit.Phase,
     start_swi: bool,
     start_smp: bool,
+    start_chords: bool,
     start_ins_page: ?insedit.SubPage,
     start_split: bool,
     start_col_view: hud.ColView,
@@ -9236,6 +9895,14 @@ fn runSession(
     }
     if (start_smp) selectFirstSample(&st); // --page smp: inside the sample
     if (start_ins_page) |sub| selectFirstInstrument(&st, sub); // --ins-page
+    if (start_chords and st.swm != null) {
+        // --page chords: first W## selected, THE CHORD FACE focused
+        const wbase = st.sidBase() + st.sid_pool.len;
+        if (wbase < st.insCount()) {
+            st.ins_sel = wbase;
+            st.ins_focus = .chords;
+        }
+    }
     buildKeyHint(&st, &km);
 
     // the file dialog + its config (shared favorites, last dirs)
@@ -9578,6 +10245,25 @@ fn runSession(
                     }
                     // pattern-length popup (modal): digit entry, ENTER
                     // applies through the device-stopped cycle
+                    // THE FX PICKER (IV.5): fully modal, the popup order
+                    if (st.fx_popup) {
+                        if (k.event == .Release) continue;
+                        switch (k.type) {
+                            .Escape => st.fx_popup = false,
+                            .Up => fxpick.move(&st.fxpick, FX_VIS, .up),
+                            .Down => fxpick.move(&st.fxpick, FX_VIS, .down),
+                            .PageUp => fxpick.move(&st.fxpick, FX_VIS, .page_up),
+                            .PageDown => fxpick.move(&st.fxpick, FX_VIS, .page_down),
+                            .Home => fxpick.move(&st.fxpick, FX_VIS, .home),
+                            .End => fxpick.move(&st.fxpick, FX_VIS, .end),
+                            .Enter => {
+                                st.fx_popup = false;
+                                fxPickCommit(sess, &st, rig, player_inst, &jam_hold, fxpick.selected(&st.fxpick));
+                            },
+                            else => {},
+                        }
+                        continue;
+                    }
                     if (st.len_popup) {
                         // the SW face targets the CURSOR COLUMN's phrase;
                         // its rails are the FORMAT's (248), not the IT
@@ -9643,10 +10329,11 @@ fn runSession(
                         _ = st.proj_form.key(.esc);
                         continue;
                     }
-                    // ... and so does the SWI editor: ESC is its way back
-                    // to the rack, not a step toward quitting
+                    // ... and so does the SWI editor (the chord face
+                    // included): ESC is its way back to the rack, not
+                    // a step toward quitting
                     if (k.type == .Escape and st.page() == .instruments and
-                        st.ins_focus == .editor)
+                        st.ins_focus != .rack)
                     {
                         st.ins_focus = .rack;
                         continue;
@@ -9715,6 +10402,13 @@ fn runSession(
                         {
                             continue;
                         }
+                    }
+                    // ... and THE CHORD FACE's own alphabet (IV.4)
+                    if (st.page() == .instruments and st.ins_focus == .chords and
+                        k.type == .Char and k.sequence.len == 1)
+                    {
+                        if (k.event != .Press) continue; // no held typing
+                        if (chordChar(sess, &st, rig, &jam_hold, k.sequence[0])) continue;
                     }
                     // instruments screen: Char presses are the piano first
                     // — but only while a REAL instrument is selected; the
@@ -9838,6 +10532,11 @@ fn runSession(
                         } else false;
                     if (k.event != .Press and
                         !(cursor_repeat or nudge_repeat or browse_repeat)) continue;
+                    // ENTER on a pickable pattern field = THE FX PICKER
+                    // (IV.5) — before the nav switch, so no page hotkey
+                    // can shadow the one key m64's design names
+                    if (k.type == .Enter and k.event == .Press and
+                        st.page() == .pattern and openFxPicker(sess, &st)) continue;
                     // screen-local structural keys, then configurable actions
                     const consumed = switch (st.page()) {
                         .pattern => patternShiftEdit(&st, sess, rig, player_inst, &jam_hold, k) or
@@ -9847,6 +10546,7 @@ fn runSession(
                         .instruments => (st.ins_focus == .editor and
                             (swiEditNav(sess, &st, k) or smpEditNav(sess, &st, k) or
                                 itiEditNav(sess, &st, k))) or
+                            (st.ins_focus == .chords and chordNav(sess, &st, k)) or
                             (st.ins_focus == .rack and
                                 insNav(allocator, sess, &st, engine, rig, sid_ok, &audio_ok, k, &dlg, &cfg)),
                         .visualizer => vizNav(&st, k),
@@ -10159,7 +10859,7 @@ fn runSession(
                             // than none, and the song screen's ENTER is
                             // the way back to the top.
                             .pattern_next => {
-                                if (swPatternBrowse(&st, 1, false)) {
+                                if (swPatternBrowse(sess, &st, 1, false, k.event == .Press)) {
                                     // an SW column turned ITS OWN phrase
                                 } else if (st.pattern_idx + 1 < st.n_patterns) {
                                     st.pattern_idx += 1;
@@ -10184,7 +10884,7 @@ fn runSession(
                                 }
                             },
                             .pattern_prev => {
-                                if (swPatternBrowse(&st, -1, false)) {
+                                if (swPatternBrowse(sess, &st, -1, false, k.event == .Press)) {
                                     // an SW column turned ITS OWN phrase
                                 } else if (st.pattern_idx > 0) {
                                     st.pattern_idx -= 1;
@@ -10201,10 +10901,10 @@ fn runSession(
                             // song at its edge.
                             .pattern_hop_next, .pattern_hop_prev => {
                                 const step: usize = @max(st.pat_hop, 1);
-                                if (swPatternBrowse(&st, if (act == .pattern_hop_next)
+                                if (swPatternBrowse(sess, &st, if (act == .pattern_hop_next)
                                     @as(i32, @intCast(step))
                                 else
-                                    -@as(i32, @intCast(step)), true))
+                                    -@as(i32, @intCast(step)), true, k.event == .Press))
                                 {
                                     // an SW column hopped its own phrase
                                 } else {

@@ -73,6 +73,10 @@ pub const Scope = union(enum) {
     /// (a `.zon` fact — the `.it`'s bit 7 on SID-bound channels is
     /// the pan-disable interchange convention, NOT a user mute).
     mixer,
+    /// The SWM's CHORD TABLE (IV.4) — one table, one target, the
+    /// `.orders` precedent: every W## shares it, so per-chord scopes
+    /// would split one document across thirty-two histories.
+    swm_chords,
 };
 
 /// Which unit inside the scope the record names. The scope says WHICH
@@ -161,10 +165,17 @@ pub const Addr = union(enum) {
     /// the coordinates of every reference the delete emptied — and
     /// `after` is `.none`. STRUCTURAL (the apply tears the graph down).
     rack_del,
+    /// The WHOLE packed chord table (IV.4, `.swm_chords` scope), as a
+    /// blob both ways — every structural chord edit moves the bases,
+    /// so there is no patch smaller than the table, and at ≤ 255
+    /// bytes the table is small. LIVE (setChords, no cycle).
+    chords_all,
 };
 
-/// Which rack list a delete package belongs to.
-pub const RackKind = enum(u8) { sample, instrument, swi };
+/// Which rack list a delete package belongs to. `.swi` is the loose
+/// pool (S##); `.swm_inst` the module's own bank (W##, IV.1) — its
+/// references are SWM pattern ROWS, not IT cells.
+pub const RackKind = enum(u8) { sample, instrument, swi, swm_inst };
 
 /// II.3's delete package — everything a rack delete owes the history.
 /// `pack` writes explicit little-endian bytes; `unpack` returns views
@@ -218,6 +229,7 @@ pub const RackDel = struct {
             .sample => 'P',
             .instrument => 'I',
             .swi => 'S',
+            .swm_inst => 'W',
         };
         return std.fmt.bufPrint(buf, "{c}{d:0>2}", .{ c, self.at + 1 }) catch "?";
     }
@@ -730,6 +742,50 @@ pub const Store = struct {
         }
     }
 
+    /// Every SWM-pattern record's INSTRUMENT reference gets the map —
+    /// the W## delete's own pass (IV.1). Two record shapes carry ins
+    /// bytes: `.swrow` values, and `.swm_pat_len` blobs (4 explicit
+    /// bytes a row, byte 1 the ins). The namespace caps at $3E — $3F
+    /// is legato and $40+ small-FX, bytes that only LOOK like refs.
+    pub fn renumberSwmRows(self: *Store, gone: u8, dir: Dir) void {
+        const max_ins: u8 = 0x3E;
+        for (self.stacks) |slot| {
+            const st = slot orelse continue;
+            if (st.scope != .swm_pattern) continue;
+            for (st.recs[0..st.len]) |*rec| {
+                switch (rec.addr) {
+                    .swrow => {
+                        inline for ([2]*Value{ &rec.before, &rec.after }) |vp| {
+                            switch (vp.*) {
+                                .swrow => |*r| if (r.ins != 0 and r.ins <= max_ins) {
+                                    r.ins = renumRef(r.ins, gone, dir);
+                                },
+                                else => {},
+                            }
+                        }
+                    },
+                    .swm_pat_len => {
+                        inline for ([2]*Value{ &rec.before, &rec.after }) |vp| {
+                            switch (vp.*) {
+                                // the blob is store-owned heap: mutable
+                                .blob => |b| {
+                                    const rows = @constCast(b);
+                                    var i: usize = 1;
+                                    while (i < rows.len) : (i += 4) {
+                                        if (rows[i] != 0 and rows[i] <= max_ins)
+                                            rows[i] = renumRef(rows[i], gone, dir);
+                                    }
+                                },
+                                else => {},
+                            }
+                        }
+                    },
+                    else => {},
+                }
+            }
+        }
+    }
+
     // -------------------------------------------------------- internals
 
     fn tick(self: *Store) u64 {
@@ -844,6 +900,7 @@ pub fn scopeName(scope: Scope, buf: []u8) []const u8 {
         .project => "PROJECT",
         .rack => "THE RACK",
         .mixer => "MIXER",
+        .swm_chords => "SW CHORDS",
     };
 }
 
@@ -928,6 +985,7 @@ pub fn addrText(addr: Addr, buf: []u8) []const u8 {
         .mix_lim => "MASTER LIM",
         .pat_len, .swm_pat_len => "LENGTH",
         .rack_del => "DELETE",
+        .chords_all => "CHORDS",
     };
 }
 
@@ -1112,6 +1170,11 @@ pub fn describe(rec: Record, sd: bool, buf: []u8) []const u8 {
         }) catch where,
         .swm_pat_len => std.fmt.bufPrint(buf, "{s}  {d} > {d} rows", .{
             where, valText(rec.before).len / 4, valText(rec.after).len / 4,
+        }) catch where,
+        // a chord edit reads as the table's two sizes — the popup line
+        // names the CHORD via the scope column beside it
+        .chords_all => std.fmt.bufPrint(buf, "{s}  {d} > {d} bytes", .{
+            where, valText(rec.before).len, valText(rec.after).len,
         }) catch where,
         // a delete's line names the slot, the sound, and what it took
         // with it — the popup is the receipt's long form
@@ -1906,6 +1969,38 @@ test "renumberCells: masked channels, the gone/shift map, both values" {
     try t.expectEqual(@as(u8, 8), s.view(P0).recs[2].after.cell.ins);
     s.renumberCells(0b001, 99, 5, .undo);
     try t.expectEqual(@as(u8, 9), s.view(P0).recs[2].after.cell.ins);
+}
+
+test "renumberSwmRows: swrow values and swm_pat_len blobs, the $3E cap" {
+    var s = Store.init(t.allocator);
+    defer s.deinit();
+    const SW0 = Scope{ .swm_pattern = 0 };
+    const rowV = struct {
+        fn f(ins: u8) Value {
+            return .{ .swrow = .{ .note = 0x20, .ins = ins, .fx = 0, .val = 0 } };
+        }
+    }.f;
+    s.push(SW0, .{ .swrow = 0 }, rowV(4), rowV(5), 1); // < gone / == gone
+    s.closeRun();
+    s.push(SW0, .{ .swrow = 1 }, rowV(9), rowV(0x3F), 2); // > gone / LEGATO: not a ref
+    s.closeRun();
+    // a length record whose blob rows carry ins 5, 9, $40 (small-FX)
+    const rows = [_]u8{ 0x20, 5, 0, 0, 0x20, 9, 0, 0, 0x20, 0x40, 0, 0 };
+    s.push(SW0, .swm_pat_len, .{ .blob = &rows }, .{ .blob = &rows }, 3);
+    s.renumberSwmRows(5, .redo); // delete W05
+    const v = s.view(SW0);
+    try t.expectEqual(@as(u8, 4), v.recs[0].before.swrow.ins); // < gone: kept
+    try t.expectEqual(@as(u8, 0), v.recs[0].after.swrow.ins); // == gone: emptied
+    try t.expectEqual(@as(u8, 8), v.recs[1].before.swrow.ins); // > gone: shifted
+    try t.expectEqual(@as(u8, 0x3F), v.recs[1].after.swrow.ins); // legato: untouched
+    try t.expectEqual(@as(u8, 0), v.recs[2].before.blob[1]); // blob: == gone emptied
+    try t.expectEqual(@as(u8, 8), v.recs[2].before.blob[5]); // 9 -> 8
+    try t.expectEqual(@as(u8, 0x40), v.recs[2].before.blob[9]); // small-FX: untouched
+    s.renumberSwmRows(5, .undo); // the delete comes back
+    try t.expectEqual(@as(u8, 4), s.view(SW0).recs[0].before.swrow.ins);
+    try t.expectEqual(@as(u8, 0), s.view(SW0).recs[0].after.swrow.ins); // decayed, documented
+    try t.expectEqual(@as(u8, 9), s.view(SW0).recs[1].before.swrow.ins);
+    try t.expectEqual(@as(u8, 9), s.view(SW0).recs[2].before.blob[5]);
 }
 
 test "renameScope: a slot's history follows its object" {

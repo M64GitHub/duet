@@ -174,6 +174,28 @@ pub fn parseBody(body: []const u8, name: *const [NAME_LEN]u8) ParseError!SwInstr
     return inst;
 }
 
+/// SID-Wizard's own default instrument, byte for byte — editor.asm's
+/// `instbuffer` ("saw-solo", with DEFAULTHRADSR = $0F00 from
+/// settings.cfg): what a fresh SW 1.97 hands you as instrument 1.
+/// Header $00-$0F, WF program at the hardwired $10 ($21 saw+gate),
+/// empty PW/filter programs; size $15 = the filter terminator's slot
+/// (parseBody's own invariant). Credit Hermit.
+pub fn defaultInstrument() SwInstrument {
+    var inst = SwInstrument{
+        .data = @splat(0xFF),
+        .size = 0x15,
+        .name = "saw-solo".*,
+    };
+    const bytes = [_]u8{
+        0x1A, 0x0F, 0x00, 0x00, 0xF4, 0x84, 0x10, 0x00,
+        0x01, 0x00, 0x14, 0x15, 0x00, 0x00, 0x00, 0x09,
+        0x21, 0x00, 0x00, 0xFF, // WF program (hardwired at $10)
+        0xFF, // PW program ($14); the filter's $FF is data[size]
+    };
+    @memcpy(inst.data[0..bytes.len], &bytes);
+    return inst;
+}
+
 /// Parse a .swi file (2-byte load address + body + 8-char name).
 pub fn parseSwiFile(bytes: []const u8) ParseError!SwInstrument {
     if (bytes.len < 2 + WF_TABLE + 3 + NAME_LEN) return ParseError.TooShort;

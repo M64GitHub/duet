@@ -20,6 +20,8 @@ const itf = @import("../it/format.zig");
 const swinst = @import("../sid/swinst.zig");
 const swexport = @import("../sid/swexport.zig");
 const swiedit = @import("swiedit.zig");
+const chordedit = @import("chordedit.zig");
+const swmod = @import("../sid/swmod.zig");
 const smpedit = @import("smpedit.zig");
 const insedit = @import("insedit.zig");
 const envedit = @import("envedit.zig");
@@ -1488,7 +1490,13 @@ fn drawSwiDetail(
         if (f != .name) hfield(c, st, f, inst, &buf);
     }
 
-    // ---- the three table programs, SW-editor style ------------------
+    // ---- the table zone: the three programs, or THE CHORD FACE ------
+    // (IV.4 — the zone has two faces; walking RIGHT off FILTER flips
+    // it to the module's chord table, LEFT walks back)
+    if (st.ins_focus == .chords) {
+        drawChordFace(c, st, w);
+        return;
+    }
     const col_w: usize = 19;
     const tx = [3]usize{ x, x + col_w, x + col_w * 2 };
     c.putStr(tx[0], 10, "WF ARP DET", theme.chan_hdr, theme.bg);
@@ -1506,6 +1514,9 @@ fn drawSwiDetail(
         c.put(x, c.h - 3, 0x25B8, theme.accent_pink, theme.bg); // ▸
         const room = w -| (x + 2);
         c.putStr(x + 2, c.h - 3, text[0..@min(text.len, room)], theme.text, theme.bg);
+        // the walk has a fifth stop when the table is the module's
+        if (st.swm != null and st.swiSelIsBank())
+            c.putStr(w -| 24, 10, "CHORDS: RIGHT off FILTER", theme.text_dim, theme.bg);
     } else {
         // what the keys reach while the RACK holds the cursor — the
         // per-instrument verbs live here, not on a button row
@@ -1514,6 +1525,55 @@ fn drawSwiDetail(
         c.putStr(x + 26, c.h - 3, "BKSP deletes", theme.text, theme.bg);
         c.putStr(x + 41, c.h - 3, "SH+SPACE all off", theme.text_dim, theme.bg);
     }
+}
+
+/// THE CHORD FACE (IV.4): one chord of the module's table, the
+/// Shift+L/R selector in the header, rows in the SWI tables' idiom —
+/// index, hex semitone, its plain reading — and the end mark as a
+/// word. Text layer only: this line IS the ptydrive face.
+fn drawChordFace(c: *TextCanvas, st: *const hud.State, w: usize) void {
+    var buf: [96]u8 = undefined;
+    const x = DETAIL_X;
+    const sm = st.swm orelse return;
+    const ed = &st.chord_ed;
+    const v = chordedit.view(sm.chords, ed.chord);
+    const n = v.entries.len;
+
+    const head = std.fmt.bufPrint(&buf, "CHORD {d:0>2}/{d}", .{
+        ed.chord, chordedit.MAX_CHORD,
+    }) catch "CHORD";
+    c.putStr(x, 10, head, theme.chan_hdr, theme.bg);
+    c.putStr(x + 13, 10, if (v.exists) "" else "(empty)", theme.text_dim, theme.bg);
+    c.putStr(x + 21, 10, "the .swm's table - every W## plays it", theme.text_dim, theme.bg);
+
+    const vis = tableRowsVisible(c.h);
+    const row_cur = @min(ed.row, n);
+    const scroll = if (row_cur >= vis) row_cur - vis + 1 else 0;
+    var i: usize = 0;
+    while (i < vis) : (i += 1) {
+        const row = scroll + i;
+        if (row > n) break;
+        const y = TABLE_Y + i;
+        const on = row == row_cur;
+        var rbuf: [40]u8 = undefined;
+        const text = chordedit.rowText(v, row, &rbuf);
+        const fg = if (on) theme.bg else if (row == n) theme.pink_dim else theme.text;
+        const bg = if (on) theme.accent_pink else theme.bg;
+        c.putRepeat(x, y, 26, ' ', fg, bg);
+        c.putStr(x, y, text[0..@min(text.len, 26)], fg, bg);
+    }
+    // the gauge: the packed table is one BYTE of length, say where it is
+    const gauge = std.fmt.bufPrint(&buf, "table {d}/{d} bytes", .{
+        sm.chords.len, swmod.CHORDS_CAP,
+    }) catch "";
+    c.putStr(x + 30, TABLE_Y, gauge, theme.text_dim, theme.bg);
+    c.putStr(x + 30, TABLE_Y + 2, "a chord: semitones above the note,", theme.text_dim, theme.bg);
+    c.putStr(x + 30, TABLE_Y + 3, "played by arp $7F / FX $7x / big-FX 07", theme.text_dim, theme.bg);
+
+    var hbuf: [8]u8 = undefined;
+    c.put(x, c.h - 3, 0x25B8, theme.accent_pink, theme.bg); // ▸
+    const text = chordedit.hint(v, row_cur, w, &hbuf);
+    c.putStr(x + 2, c.h - 3, text[0..@min(text.len, w -| (x + 2))], theme.text, theme.bg);
 }
 
 /// One header field: value text in its rect, pink block when focused.

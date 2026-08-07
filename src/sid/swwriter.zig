@@ -358,6 +358,34 @@ test "sequence edit: one byte in the file, and the undo blob restores identity" 
     try std.testing.expectEqualSlices(u8, orig, w2);
 }
 
+test "NEW SWM template: write(createTemplate) round-trips byte-identically" {
+    const gpa = std.testing.allocator;
+    const mod = try swmod.createTemplate(gpa);
+    defer mod.deinit();
+    // the shape NEW SWM promises: 1SID, one 64-row empty pattern,
+    // three looping sequences, SW's own saw-solo as W01
+    try std.testing.expectEqual(@as(usize, 1), mod.chips());
+    try std.testing.expectEqual(@as(usize, 3), mod.sequences.len);
+    try std.testing.expectEqual(@as(usize, 1), mod.patterns.len);
+    try std.testing.expectEqual(@as(usize, 64), mod.patterns[0].rows_data.len);
+    try std.testing.expectEqual(@as(usize, 1), mod.instruments.len);
+    try std.testing.expectEqualStrings("saw-solo", mod.instruments[0].nameTrim());
+
+    const bytes = try write(gpa, mod);
+    defer gpa.free(bytes);
+    const back = try swmod.load(gpa, bytes);
+    defer back.deinit();
+    const again = try write(gpa, back);
+    defer gpa.free(again);
+    try std.testing.expectEqualSlices(u8, bytes, again);
+    // ... and the reloaded W01 passes the parser's own invariants
+    var body: [swinst.MAX_SIZE]u8 = undefined;
+    const sz = back.instruments[0].size;
+    @memcpy(body[0..sz], back.instruments[0].data[0..sz]);
+    body[sz] = sz; // the in-file form: size byte where the $FF sat
+    _ = try swinst.parseBody(body[0 .. sz + 1], &back.instruments[0].name);
+}
+
 test "spec limits: a dense pattern over 249 stream bytes is refused" {
     const gpa = std.testing.allocator;
     // 63 x 4-byte rows = 252 + terminator > 249
