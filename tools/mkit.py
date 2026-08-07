@@ -235,7 +235,7 @@ class Song:
         self.message = b""
 
     def add_sample(self, name, data, c5speed=8363, vol=64, loop=None,
-                   dfp=0, vib=None):
+                   dfp=0, vib=None, gvl=64):
         # data: iterable of signed ints -128..127 (converted at write
         # time). dfp: sample default pan — bit 7 SET = use (the inverse
         # of the instrument byte), value 0..64. vib: sample AUTO-VIBRATO
@@ -244,7 +244,7 @@ class Song:
         # until full, ViT type 0=sine 1=rampdown 2=square 3=random).
         self.samples.append(
             (name.encode()[:25], list(data), c5speed, vol, loop, dfp,
-             vib or (0, 0, 0, 0)))
+             vib or (0, 0, 0, 0), gvl))
         return len(self.samples)  # 1-based
 
     def add_instrument(self, ins):
@@ -288,12 +288,12 @@ class Song:
             body += ins.pack()
 
         smp_data_offsets = []
-        for name, data, c5, vol, loop, dfp, vib in self.samples:
+        for name, data, c5, vol, loop, dfp, vib, gvl in self.samples:
             smp_offsets.append(pos + len(body))
             sh = bytearray(0x50)
             sh[0:4] = b"IMPS"
             sh[4:12] = b"mkit.smp"
-            sh[0x11] = 64  # global vol
+            sh[0x11] = gvl  # global vol
             flg = 1  # has data, 8-bit, uncompressed
             if loop:
                 flg |= 16
@@ -316,7 +316,7 @@ class Song:
             body += struct.pack("<HH4x", len(packed), p.rows)
             body += packed
 
-        for i, (name, data, c5, vol, loop, dfp, vib) in enumerate(self.samples):
+        for i, (name, data, c5, vol, loop, dfp, vib, gvl) in enumerate(self.samples):
             struct.pack_into("<I", body, smp_data_offsets[i], pos + len(body))
             body += bytes((b + 256) % 256 for b in data)  # signed -> raw
 
@@ -786,6 +786,41 @@ def inst_corpus(dirpath):
     p.set(0, 0, note="C-5", ins=1)
     s.orders = [0]
     emit(s, "autovib.it")
+
+    # nna-keepvol: THE NNA VOLUME LAW (s32) — an outgoing voice keeps
+    # the volume it PLAYED at. Four sections: (A) anchor C-5 on the
+    # house sine = the in-file gain convention; (B) a bright
+    # one-period 96-sample loop at c5 25048 gvl 48 (1_channel_moog's
+    # lead regime), bare; (C) the same under vol column 16; (D) v16
+    # again but nna=OFF with a v05 SD1 grace retrigger — the outgoing
+    # v16 voice must move to the background STILL AT 16. Ours reset
+    # it to the sample default first (the ins-column volume reset ran
+    # BEFORE the NNA move; openmpt runs CheckNNA before
+    # InstrumentChange's reset): +12.04 dB = 64/16 exactly, heard by
+    # m64 as "the lead sounds too loud" while every correlation row
+    # sat on its pin. Judged by tools/wav_level.py — section D's
+    # residual must stay flat inside the bar. The one-line fix moved
+    # moog +0.750 -> +0.899.
+    s = Song("nna keepvol", speed=6, tempo=125)
+    t0 = s.add_sample("anchor", tone(), loop=LOOP)
+    saw96 = [int(-95 + 190 * (i / 95.0)) for i in range(96)]
+    t1 = s.add_sample("saw96", saw96, c5speed=25048, loop=(0, 96),
+                      gvl=48)
+    ia = s.add_instrument(Instrument("anchor", sample=t0))
+    ib = s.add_instrument(Instrument("regime", sample=t1))
+    ig = s.add_instrument(Instrument("grace", sample=t1, nna=NNA_OFF))
+    p = s.pattern(rows=96)
+    p.set(0, 0, note="C-5", ins=ia)
+    p.set(16, 0, note="CUT")
+    p.set(20, 0, note="C-6", ins=ib)
+    p.set(36, 0, note="CUT")
+    p.set(40, 0, note="C-6", ins=ib, vol=16)
+    p.set(56, 0, note="CUT")
+    p.set(60, 0, note="C-6", ins=ig, vol=16)
+    p.set(64, 0, note="C-6", ins=ig, vol=5, fx="SD1")
+    p.set(80, 0, note="CUT")
+    s.orders = [0]
+    emit(s, "nna-keepvol.it")
 
     # nna-modes: four 16-row sections, one NNA each — CUT (monophonic),
     # CONTINUE (four voices pile up and hold), OFF (each release rides

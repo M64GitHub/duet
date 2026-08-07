@@ -1552,13 +1552,28 @@ pub const Player = struct {
         const cell = ch.cell;
         const chan_idx: u8 = @intCast((@intFromPtr(ch) - @intFromPtr(&self.channels[0])) / @sizeOf(Channel));
 
-        // instrument column: remember instrument, reset volume
+        // instrument column: remember instrument, reset volume — but
+        // ONLY when this cell cannot RETRIGGER: ins alone, or a
+        // toneporta glide (whose noteOn early-returns and needs the
+        // reset from here). With a real non-porta note coming, the
+        // reset belongs to the NEW voice (noteOn's own seed) and must
+        // NOT touch the OUTGOING voice the NNA check is about to move
+        // — openmpt runs CheckNNA before InstrumentChange's volume
+        // reset, so an NNA tail keeps the volume it played at. Ours
+        // clobbered it first: the moog's v16 lead snapped to 64
+        // (+12 dB) the moment its own v05 grace note retriggered
+        // under nna=off, m64 heard "too loud", and the level probe
+        // (leadchain section D) read the exact 64/16 ratio. (s32;
+        // nna-keepvol.it pins it.)
         if (cell.ins != 0) {
             ch.pending_smp = cell.ins;
-            const mapped = self.sampleForNote(cell.ins, if (cell.note >= 1 and cell.note <= 120) cell.note else ch.v.note);
-            if (mapped.smp != 0 and mapped.smp <= self.mod.samples.len) {
-                const smp = &self.mod.samples[mapped.smp - 1];
-                ch.v.vol = smp.vol;
+            const real_note = cell.note >= 1 and cell.note <= 120;
+            if (!real_note or ch.toneporta) {
+                const mapped = self.sampleForNote(cell.ins, if (real_note) cell.note else ch.v.note);
+                if (mapped.smp != 0 and mapped.smp <= self.mod.samples.len) {
+                    const smp = &self.mod.samples[mapped.smp - 1];
+                    ch.v.vol = smp.vol;
+                }
             }
         }
 

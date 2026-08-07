@@ -106,6 +106,28 @@ pitch() { # pitch <name> <file> <bar-cents> — THE PITCH JUDGE (I.3d++).
   printf "%-16s %s\n" "$name" "$v"
 }
 
+level() { # level <name> <file> <bar-db> [secs] — THE LOUDNESS JUDGE (s32).
+  # Pearson is scale-invariant per window, so a voice playing at the
+  # WRONG LEVEL barely moves a correlation row: the nna-keepvol bug
+  # played the moog's lead +12.04 dB hot (an outgoing NNA voice
+  # snapped to the sample default) while every row sat on its pin —
+  # m64's ear caught it. tools/wav_level.py removes the engines'
+  # global gain convention (~ -6 dB, itself pinned by these rows'
+  # offsets) and flags residual per-window balance/envelope
+  # divergence; the median must sit under the bar or LEVEL-DIFF
+  # prints.
+  name=$1 file=$2 bar=$3 secs=${4:-0}
+  if [ "$secs" -gt 0 ]; then
+    $BIN --render "$T/$name-ours.wav" --seconds "$secs" "$file" >/dev/null 2>&1
+  else
+    $BIN --render "$T/$name-ours.wav" "$file" >/dev/null 2>&1
+  fi
+  cp "$file" "$T/$name.it"
+  $OMP --end-time "$secs" "$T/$name.it" >/dev/null 2>&1
+  v=$(python3 tools/wav_level.py ab "$T/$name-ours.wav" "$T/$name.it.wav" --bar "$bar" | tail -1)
+  printf "%-16s %s\n" "$name" "$v"
+}
+
 pan() { # pan <name> <file>  — stereo thirds; PAN-DIFF if the side
         # signature (the L/R/= letters) disagrees between the renders
   name=$1 file=$2
@@ -162,6 +184,19 @@ pitch env-pitch     tests/corpus/inst/env-pitch.it      10
 corr  autovib       tests/corpus/inst/autovib.it        +0.976
 pitch autovib       tests/corpus/inst/autovib.it        10
 
+echo "== the level rows (s32 — tools/wav_level.py, dB not correlation) =="
+# nna-keepvol.it: an outgoing NNA voice KEEPS the volume it played at
+# (openmpt runs CheckNNA before InstrumentChange's volume reset).
+# Section D held a v16 voice snapped to 64 — +12.04 dB — while the
+# correlation row reads +1.000 either way; the level row is the
+# assertion. The one-line fix moved moog +0.750 -> +0.899.
+corr  nna-keepvol   tests/corpus/inst/nna-keepvol.it    +1.000
+level nna-keepvol   tests/corpus/inst/nna-keepvol.it    1.5
+# the full moog's level trajectory, pinned flat (median 0.84 dB over
+# the 30 s window at pinning) — the lead-era +4..+7 dB bulge this
+# guards against is exactly what m64 heard as "too loud".
+level moog          tests/corpus/classics/1_channel_moog.it 1.5 30
+
 echo "== the pan rows (stereo thirds — expect 1:L 2:R 3:L on dpan, 1:L 2:R 3:= on pps) =="
 pan env-pan       tests/corpus/inst/env-pan.it
 pan dpan-priority tests/corpus/inst/dpan-priority.it
@@ -198,40 +233,42 @@ corr LoopBreak     tests/corpus/openmpt-tests/LoopBreak.it      +0.965
 corr sbx-priority  tests/corpus/openmpt-tests/sbx-priority.it   +0.999
 
 echo "== instrument-mode classics (30 s cap) =="
-corr dk-tune  tests/corpus/classics/dk-tune.it        +0.941 30
+# dk-tune +0.941 -> +0.952 with the s32 NNA volume law (it also
+# retriggers vol-columned notes over live NNA tails).
+corr dk-tune  tests/corpus/classics/dk-tune.it        +0.952 30
 corr amber    tests/corpus/classics/amber.it          +0.999 30
 # razorbck: +0.853 -> +0.831 when I.3d made its filters audible (s30),
-# then +0.831 -> +0.989 when I.3d++ fixed the pitch-envelope UNIT
-# SCALE (s32) — the "un-attributed residue" of s30/s31 was its pitch
-# envelopes playing every interval at half height the whole time.
+# +0.831 -> +0.989 when I.3d++ fixed the pitch-envelope UNIT SCALE,
+# then +0.989 -> +0.999 with the s32 NNA volume law. The whole
+# "un-attributed residue" of s30/s31 is now attributed: half-height
+# pitch envelopes + NNA tails snapped to sample-default volume.
 # (I.3d+ had already cleared the transport: the one SB0/SB1 pair sits
 # at ~38 s, outside this window, and the "7 s short" was openmpt123
 # concatenating the hidden subsong after its `---`.)
-corr razorbck tests/corpus/classics/razorbck.it       +0.989 30
+corr razorbck tests/corpus/classics/razorbck.it       +0.999 30
 # moog +0.706 -> +0.707 (I.2e PPS/RP) -> +0.771 (I.3d: IFC/IFR +
 # filter envelopes + the openmpt seeding law + the feedback clamp) ->
-# +0.762 (I.3d++). The s32 story: m64's ear said the row-0x13 LEAD
-# "sounds too low" — instrument 02's 23-node pitch-envelope staircase
-# (one held C-6 whose envelope IS the melody) was playing at our
-# value*16-fine-units scale = a QUARTER semitone per unit, HALF of
-# openmpt's law (value*8 coarse units, magnitude capped at 255 —
-# measured on pitch-scale.it, the ladder in the pitch rows above).
-# The fix makes the staircase read D#6 F6 G6 C7 G6 F6 A#6 A6 F#6 G6
-# exactly like the reference (solo-ins-02 probe = the moog with every
-# other instrument's gbv zeroed; its single-voice windows agree to
-# fractions of a cent). The same session then landed SAMPLE
-# AUTO-VIBRATO (ins 02 maps every note to sample 04 — ViS 21 / ViD
-# 22 / sweep 80): the lead now wobbles ±34c at ~4.1 Hz like the
-# reference and its envelope release fades out WITH the vibrato
-# (m64's second ear-report), pinned by the autovib pitch row above.
-# The CORRELATION walked 0.771 -> 0.762 -> 0.750, DOWN with each
-# correct fix: this row's number is dominated by the
-# s31-characterized NNA-CONTINUE voice-level pileup (ins 1: 50-tick
-# echo volenv, fade 0, looping filter env, IFC/IFR disabled =
-# inherit; PLUS the lead's own 0x17 grace retrigger under nna=off +
-# fade 0 keeping TWO lead voices sounding), and every corrected
-# pitch re-lands those beats. Pearson cannot rank a right melody
-# above a wrong one here — the pitch rows can, which is why they
-# exist. Next lead unchanged: how the reference's channel cutoff
-# evolves under a filter env while CONT voices inherit from it.
-corr moog     tests/corpus/classics/1_channel_moog.it +0.750 30
+# +0.762 (I.3d++ pitch-envelope unit scale: the 23-node staircase
+# lead played QUARTER semitones per unit, half of openmpt's law —
+# measured on pitch-scale.it) -> +0.750 (sample AUTO-VIBRATO: the
+# lead wobbles ±34c at ~4.1 Hz and its release rides the vibrato) ->
+# **+0.899 (the s32 NNA VOLUME LAW)**. That last one WAS the
+# "voice-level NNA pileup divergence" s31 characterized: the lead's
+# own v05 grace retrigger under nna=off snapped the outgoing v16
+# voice to the sample default 64 — +12.04 dB — so phrase 1 blasted
+# (m64: "too loud"), phrase 2 drowned ("too silent"), and the
+# blasted voice's envelope death at ~row 0x43 read as an
+# interruption. Diagnosed with tools/wav_level.py + tools/itsolo.py
+# (the gbv-solo audit: ins 01/03 sat exactly on the -6 dB engine
+# convention, the lead alone was +8.9 dB hot; the leadchain probe's
+# section D read the exact 64/16 ratio; vol column, interpolation,
+# IT215 decode and filter inheritance all probed CLEAN on the way).
+# The pitch fixes never moved this number because Pearson cannot
+# rank a right melody above a wrong one; the level rows above are
+# the guard that finally can. The remaining 0.10 is un-attributed
+# again — pitch flat (pitch rows), level flat (level rows, median
+# 0.76 dB): what's left is spectral/timing fine structure. The old
+# channel-cutoff-evolution lead was probed and DISPROVEN (disabling
+# ins 01's filter envelope changes the reference's lead by 0.00 dB;
+# both engines react identically to the IFC/IFR seed).
+corr moog     tests/corpus/classics/1_channel_moog.it +0.899 30
