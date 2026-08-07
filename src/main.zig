@@ -7173,6 +7173,15 @@ fn teardownGraph(
     audio.active_sid = null;
     audio.active_master = null;
     rig.jam.pushAllOff();
+    // THE JAM SURVIVES THE CYCLE — it is the one runtime the rebuild
+    // does not destroy, and its VOICES hold `*const SwInstrument`
+    // captured at note-on. The pool array is about to be freed or
+    // realloc'd (delete, NEW, ^D, load), so a ringing voice would
+    // render its tail through freed memory on the audio thread (the
+    // s36 segfault: SwJam.frame under SidEngine.render). The hard
+    // reset runs FIRST thing in the next frame, before any voice
+    // renders — the same request the jam-mode exit uses.
+    rig.jam.reset_request.store(true, .release);
     rig.song = null;
     rig.it_playing = null;
     rig.jam.pool = &.{};

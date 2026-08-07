@@ -91,7 +91,13 @@ const Pending = struct {
 
 pub const SwJam = struct {
     chip: swv.SwChip = .{},
-    /// Immutable after load, shared read-only with the UI thread.
+    /// Shared read-only with the UI thread — and NOT immutable: the
+    /// pool array reallocates on every add/delete/load. Every such
+    /// mutation rides the device-stopped cycle, and teardownGraph
+    /// stores `reset_request` so the voices' captured `*const
+    /// SwInstrument` pointers are cleared before the next frame
+    /// renders (a ringing tail through a freed array was the s36
+    /// segfault).
     pool: []const ins.SwInstrument = &.{},
     /// The audition slot (see PREVIEW_IDX): UI-written, audio-read.
     preview: ins.SwInstrument = std.mem.zeroes(ins.SwInstrument),
@@ -297,6 +303,35 @@ test "jam: the audition slot IS the pool path (empty pool, same stream)" {
         if (b[4] & 1 == 1) wrote_gate = true;
     }
     try std.testing.expect(wrote_gate); // it really sounded
+}
+
+// THE s36 SEGFAULT's pin: the jam SURVIVES the device-stopped cycle
+// while the pool array reallocates under it, and a ringing voice holds
+// `*const SwInstrument` INTO that array — so the teardown's
+// reset_request must clear every captured pointer BEFORE the next
+// frame renders. This asserts the reset half; teardownGraph stores the
+// request (main.zig).
+test "jam: reset_request clears the voices' captured instrument pointers" {
+    const gpa = std.testing.allocator;
+    const bytes = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/swi/bass-drum.swi", 4096);
+    defer gpa.free(bytes);
+    var pool = [_]ins.SwInstrument{try ins.parseSwiFile(bytes)};
+
+    var jam = SwJam{ .pool = &pool };
+    var fe = FakeEngine{};
+    jam.pushNoteOn(0x30, 0);
+    jam.frame(&fe);
+    // the voice is ringing and points INTO the pool array
+    try std.testing.expectEqual(@as(?*const ins.SwInstrument, &pool[0]), jam.chip.voices[0].inst);
+
+    // the teardown's move: the pool is about to be freed
+    jam.reset_request.store(true, .release);
+    jam.pool = &.{};
+    jam.frame(&fe);
+    // no voice may still hold a pointer the old array owned
+    for (jam.chip.voices) |v|
+        try std.testing.expectEqual(@as(?*const ins.SwInstrument, null), v.inst);
+    try std.testing.expect(fe.regs[4] & 1 == 0); // gate off, tail silenced
 }
 
 test "jam: first note starts immediately; retrigger runs the HR pipeline" {
