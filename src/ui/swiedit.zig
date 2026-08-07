@@ -490,6 +490,10 @@ pub const Action = union(enum) {
     /// ENTER on the pane's SAVE button: the CALLER opens the .swi
     /// save dialog for the instrument this editor stands in.
     save,
+    /// ENTER on the header's CHORD field (s39): the caller steps the
+    /// cursor into the chord table — the fx-picker idiom, ENTER on
+    /// the field that NAMES a thing opens the thing.
+    open_chords,
 };
 
 fn hexNibble(ch: u8) ?u8 {
@@ -629,6 +633,7 @@ pub fn command(ed: *Editor, inst: *const Ins, cmd: Cmd) Action {
         .activate => {
             if (c.pane == .header) {
                 const s = slotOf(c.idx);
+                if (s.f == .chord) return .open_chords; // s39: dive into the table it names
                 switch (s.kind) {
                     .button => return .save, // the pane's SAVE (m64, s37)
                     .flag, .flag_inv => {
@@ -1068,7 +1073,7 @@ fn describeHeader(inst: *const Ins, idx: usize, buf: []u8) []const u8 {
             else => "vibrato UP-oriented: swings above the note",
         },
         .octave => fmt(buf, "octave shift {d} semitones (SID-Wizard steps this by twelves)", .{@as(i8, @bitCast(inst.data[C.OFF_OCTAVE]))}),
-        .chord => fmt(buf, "default chord {d} - what arp column $7F runs", .{v}),
+        .chord => fmt(buf, "default chord {d} - what arp column $7F runs - ENTER edits the table", .{v}),
         .arp_speed => fmt(buf, "WF-table speed ${X:0>2}: every row is held {d} player call(s)", .{ v, @as(u16, v) + 1 }),
         .ms_pw => "in a multispeed tune, run the PULSE table at the full call rate",
         .ms_flt => "in a multispeed tune, run the FILTER table at the full call rate too",
@@ -1247,6 +1252,12 @@ test "header fields: nibbles take one digit, bytes shift, ENTER cycles" {
     try t.expectEqual(@as(i8, -12), inst.octaveShift());
     inst = nudge(&ed, &inst, -1).write.inst;
     try t.expectEqual(@as(i8, -13), inst.octaveShift());
+    // ENTER on the CHORD field opens the chord table (s39) — the
+    // fx-picker idiom; the field still shift-types hex like any byte
+    ed.cur.idx = indexOf(.chord);
+    try t.expectEqual(Action.open_chords, command(&ed, &inst, .activate));
+    inst = key(&ed, &inst, '2').write.inst; // saw-solo's default 01 shifts
+    try t.expectEqual(@as(u8, 0x12), inst.data[C.OFF_DEF_CHORD]);
 }
 
 test "the name field is text: it takes every printable key, BKSP deletes" {

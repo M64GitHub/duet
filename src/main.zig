@@ -2510,6 +2510,7 @@ fn runDumpScreen(
             st.ins_focus = .chords;
         }
     }
+    st.seedChordSel(); // the column shows what $7F runs (the live twin)
     st.noteInsSelection(); // seed the LAST chip for headless dumps
     syncPattern(&st);
 
@@ -4504,9 +4505,10 @@ fn swiAct(sess: *Session, st: *hud.State, act: swiedit.Action) bool {
             swiApply(sess, st, w);
             return true;
         },
-        // the SAVE button needs the dialog — swiEditNav intercepts it
-        // before this router; anything that slips through is a no-op
-        .save => return true,
+        // SAVE needs the dialog and OPEN CHORDS the session's chord
+        // table — swiEditNav intercepts both before this router;
+        // anything that slips through is a no-op
+        .save, .open_chords => return true,
         .refuse => |why| {
             st.setStatusImportant(why);
             return true;
@@ -4917,6 +4919,19 @@ fn chordFaceAvail(sess: *const Session, st: *const hud.State) bool {
     return st.ins_sel >= base and st.ins_sel < st.insCount();
 }
 
+/// Step the cursor into the chord zone (s39): wide windows keep the
+/// tables and light THE CHORD COLUMN, narrow ones flip the zone to
+/// the chord FACE — one focus, two presentations (insview picks by
+/// width). `seed` lands on the chord it names when it names one
+/// (1-32; 0 = stay on the last pick).
+fn enterChordZone(sess: *Session, st: *hud.State, seed: u8) void {
+    if (!chordFaceAvail(sess, st)) return;
+    if (seed >= 1 and seed <= chordedit.MAX_CHORD) st.chord_ed.chord = seed;
+    st.ins_focus = .chords;
+    const cv = chordedit.view(activeChords(sess), st.chord_ed.chord);
+    st.chord_ed.row = @min(st.chord_ed.row, cv.entries.len);
+}
+
 /// The editor's non-printable keys. ESC (and LEFT off the first field)
 /// hand focus back to the rack.
 fn swiEditNav(
@@ -4939,14 +4954,12 @@ fn swiEditNav(
         },
         .Right => {
             // walking RIGHT off the FILTER table's last column reaches
-            // THE CHORD FACE (IV.4) — the fifth stop of the walk; the
+            // the chord zone (IV.4) — the fifth stop of the walk; the
             // table is the module's, or the session's own (s37)
             if (st.swi_ed.cur.pane == .flt and st.swi_ed.cur.col == 2 and
                 chordFaceAvail(sess, st))
             {
-                st.ins_focus = .chords;
-                const cv = chordedit.view(activeChords(sess), st.chord_ed.chord);
-                st.chord_ed.row = @min(st.chord_ed.row, cv.entries.len);
+                enterChordZone(sess, st, 0); // keep the pick: a walk, not a jump
                 return true;
             }
             swiedit.moveHoriz(&st.swi_ed, slot, 1);
@@ -4964,6 +4977,12 @@ fn swiEditNav(
                 const base = st.sidBase();
                 if (st.ins_sel >= base and st.ins_sel < st.insCount())
                     openSwiSaveDialog(sess, st, dlg, cfg, st.ins_sel - base);
+                return true;
+            }
+            if (act == .open_chords) {
+                // ENTER on the field that NAMES the chord (s39): jump
+                // into the table, landed on the chord the field says
+                enterChordZone(sess, st, slot.data[swinst.OFF_DEF_CHORD]);
                 return true;
             }
             return swiAct(sess, st, act);
@@ -7328,6 +7347,14 @@ fn syncUndoView(sess: *Session, st: *hud.State) void {
     // ... and the chord face's table mirror rides the same once-a-frame
     // sync (the dump path seeds its own)
     st.chords_view = activeChords(sess);
+    // the chord column follows the instrument (s39): a fresh selection
+    // whose default-chord byte names a chord shows THAT chord — the
+    // one its arp $7F actually runs; a manual ◀ ▶ pick survives until
+    // the selection moves again
+    if (st.ins_sel != st.chord_seed_sel) {
+        st.chord_seed_sel = st.ins_sel;
+        st.seedChordSel();
+    }
     // the popup shows what ^Z would act on — the same fall-through
     const scope = undoScopeFor(sess, st, null) orelse {
         st.undo_view = .{};

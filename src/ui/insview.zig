@@ -1429,6 +1429,15 @@ fn rowY(row: usize) usize {
 
 const TABLE_Y: usize = 11; // first table row (10 = the column titles)
 
+/// THE CHORD COLUMN (s39): with room for a FOURTH column the chord
+/// editor rides beside FILTER — the WF-arp program and the chord its
+/// $7F calls are edited side by side. Narrower windows keep the IV.4
+/// flip (the zone swaps to the chord FACE). One cursor model, two
+/// presentations; only the width picks.
+const CHORD_COL_DX: usize = 57; // the tables' own 19-stride, continued
+const CHORD_COL_W: usize = 16; // the selector's footprint; rows match
+const CHORD_COL_MIN_W: usize = 100; // below this the zone flips
+
 /// Table rows that fit: down to the hint line above the separator.
 pub fn tableRowsVisible(h: usize) usize {
     return if (h > TABLE_Y + 4) h - TABLE_Y - 4 else 1;
@@ -1492,10 +1501,12 @@ fn drawSwiDetail(
         if (f != .name) hfield(c, st, f, inst, &buf);
     }
 
-    // ---- the table zone: the three programs, or THE CHORD FACE ------
-    // (IV.4 — the zone has two faces; walking RIGHT off FILTER flips
-    // it to the module's chord table, LEFT walks back)
-    if (st.ins_focus == .chords) {
+    // ---- the table zone: the three programs + THE CHORD COLUMN ------
+    // (IV.4's flip, s39's column: the chord table is the FOURTH column
+    // whenever the width affords one; narrower windows keep the flip —
+    // walking RIGHT off FILTER swaps the zone for the chord FACE)
+    const wide = w >= CHORD_COL_MIN_W;
+    if (st.ins_focus == .chords and !wide) {
         drawChordFace(c, st, w);
         return;
     }
@@ -1508,17 +1519,29 @@ fn drawSwiDetail(
     const vis = tableRowsVisible(c.h);
     for (swiedit.TABLES, 0..) |p, i|
         drawTable(c, tx[i], inst, p, ed.scroll, vis, cur, &buf);
+    if (wide) drawChordColumn(c, st);
 
     // ---- what the byte under the cursor DOES ------------------------
-    if (focused) {
+    if (st.ins_focus == .chords) {
+        // wide mode: the chord column holds the cursor — its hint line
+        var hbuf: [8]u8 = undefined;
+        const v = chordedit.view(st.chords_view, st.chord_ed.chord);
+        const row_cur = @min(st.chord_ed.row, v.entries.len + 1);
+        const text = chordedit.hint(v, row_cur, st.chord_ed.on_sel, w, &hbuf);
+        c.put(x, c.h - 3, 0x25B8, theme.accent_pink, theme.bg); // ▸
+        c.putStr(x + 2, c.h - 3, text[0..@min(text.len, w -| (x + 2))], theme.text, theme.bg);
+    } else if (focused) {
         var hint: [160]u8 = undefined;
         const text = swiedit.describe(inst, ed.cur, &hint);
         c.put(x, c.h - 3, 0x25B8, theme.accent_pink, theme.bg); // ▸
         const room = w -| (x + 2);
         c.putStr(x + 2, c.h - 3, text[0..@min(text.len, room)], theme.text, theme.bg);
-        // the walk has a fifth stop: the chord table (module's or the
-        // session's own — every SID instrument stands in front of one)
-        c.putStr(w -| 24, 10, "CHORDS: RIGHT off FILTER", theme.text_dim, theme.bg);
+        // narrow: the walk's fifth stop still needs its signpost (the
+        // wide face IS the signpost — the column sits in plain view)
+        if (!wide) {
+            c.putStr(w -| 9, 10, "CHORDS ", theme.text_dim, theme.bg);
+            c.put(w -| 2, 10, 0x25B6, theme.text_dim, theme.bg); // ▶
+        }
     } else {
         // what the keys reach while the RACK holds the cursor — the
         // per-instrument verbs live here, not on a button row
@@ -1533,7 +1556,8 @@ fn drawSwiDetail(
 /// the session's own, s37), the `CHORD ◀ nn/32 ▶` SELECTOR line on
 /// top (the subtune selector's look — m64's ask), rows in the SWI
 /// tables' idiom, the end mark as a word. Text layer only: this line
-/// IS the ptydrive face.
+/// IS the ptydrive face. Since s39 this is the NARROW presentation —
+/// wide windows keep the tables and draw drawChordColumn instead.
 fn drawChordFace(c: *TextCanvas, st: *const hud.State, w: usize) void {
     var buf: [96]u8 = undefined;
     const x = DETAIL_X;
@@ -1554,19 +1578,17 @@ fn drawChordFace(c: *TextCanvas, st: *const hud.State, w: usize) void {
     c.putStr(x + 8, 10, pick, sfg, sbg); //    codepoints go through put()
     c.put(x + 8 + pick.len + 1, 10, '\u{25b6}', sfg, sbg);
     c.putStr(x + 17, 10, if (v.exists) "       " else "(empty)", theme.text_dim, theme.bg);
-    c.putStr(x + 26, 10, if (st.swm != null)
-        "the .swm's table - every W## plays it"
-    else
-        "the session's table - jam + SD + export", theme.text_dim, theme.bg);
 
     const vis = tableRowsVisible(c.h);
     const row_cur = @min(ed.row, n + 1); // n = append slot, n+1 = end mark
     const scroll = if (row_cur >= vis) row_cur - vis + 1 else 0;
+    var last: usize = TABLE_Y;
     var i: usize = 0;
     while (i < vis) : (i += 1) {
         const row = scroll + i;
         if (row > n + 1) break;
         const y = TABLE_Y + i;
+        last = y;
         const on = row == row_cur and !ed.on_sel;
         var rbuf: [40]u8 = undefined;
         const text = chordedit.rowText(v, row, &rbuf);
@@ -1582,18 +1604,92 @@ fn drawChordFace(c: *TextCanvas, st: *const hud.State, w: usize) void {
         c.putRepeat(x, y, 26, ' ', fg, bg);
         c.putStr(x, y, text[0..@min(text.len, 26)], fg, bg);
     }
-    // the gauge: the packed table is one BYTE of length, say where it is
-    const gauge = std.fmt.bufPrint(&buf, "table {d}/{d} bytes", .{
-        table.len, swmod.CHORDS_CAP,
-    }) catch "";
-    c.putStr(x + 30, TABLE_Y, gauge, theme.text_dim, theme.bg);
-    c.putStr(x + 30, TABLE_Y + 2, "a chord: semitones above the note,", theme.text_dim, theme.bg);
-    c.putStr(x + 30, TABLE_Y + 3, "played by arp $7F / FX $7x / big-FX 07", theme.text_dim, theme.bg);
+    // below the table (m64's rule): the packed-byte gauge + WHO plays
+    // a chord — the one teaching that stays
+    const gy = last + 2;
+    if (gy + 1 < c.h - 3) {
+        const gauge = std.fmt.bufPrint(&buf, "table {d}/{d} bytes", .{
+            table.len, swmod.CHORDS_CAP,
+        }) catch "";
+        c.putStr(x, gy, gauge, theme.text_dim, theme.bg);
+        c.putStr(x, gy + 1, "played by arp $7F / FX $7x / big-FX 07", theme.text_dim, theme.bg);
+    }
 
     var hbuf: [8]u8 = undefined;
     c.put(x, c.h - 3, 0x25B8, theme.accent_pink, theme.bg); // ▸
     const text = chordedit.hint(v, row_cur, ed.on_sel, w, &hbuf);
     c.putStr(x + 2, c.h - 3, text[0..@min(text.len, w -| (x + 2))], theme.text, theme.bg);
+}
+
+/// THE CHORD COLUMN (s39): the chord editor AS the fourth table —
+/// always on screen when the width affords it, resting or focused, so
+/// a $7F in the WF-arp column and the chord it calls sit side by
+/// side. Same reducer and cursor model as the narrow FACE, compacter
+/// clothes; the byte gauge and the played-by teaching sit BELOW the
+/// table (m64's rule) and only while the cursor stands here.
+fn drawChordColumn(c: *TextCanvas, st: *const hud.State) void {
+    var buf: [96]u8 = undefined;
+    const x = DETAIL_X + CHORD_COL_DX;
+    const focused = st.ins_focus == .chords;
+    const table = st.chords_view;
+    const ed = &st.chord_ed;
+    const v = chordedit.view(table, ed.chord);
+    const n = v.entries.len;
+
+    // the SELECTOR is the column's title row (cursor colors on it)
+    c.putStr(x, 10, "CHORD", theme.chan_hdr, theme.bg);
+    const on_sel = focused and ed.on_sel;
+    const sfg = if (on_sel) theme.cursor_fg else theme.accent_hot;
+    const sbg = if (on_sel) theme.cursor_bg else theme.bg;
+    const pick = std.fmt.bufPrint(&buf, "{d:0>2}/{d}", .{
+        ed.chord, chordedit.MAX_CHORD,
+    }) catch "";
+    c.putRepeat(x + 6, 10, pick.len + 4, ' ', sfg, sbg);
+    c.put(x + 6, 10, '\u{25c0}', sfg, sbg); // putStr is byte-wise:
+    c.putStr(x + 8, 10, pick, sfg, sbg); //    codepoints go through put()
+    c.put(x + 8 + pick.len + 1, 10, '\u{25b6}', sfg, sbg);
+
+    const vis = tableRowsVisible(c.h);
+    const row_cur = @min(ed.row, n + 1); // n = append slot, n+1 = end mark
+    const scroll = if (focused and row_cur >= vis) row_cur - vis + 1 else 0;
+    var last: usize = TABLE_Y;
+    var i: usize = 0;
+    while (i < vis) : (i += 1) {
+        const row = scroll + i;
+        if (row > n + 1) break;
+        const y = TABLE_Y + i;
+        last = y;
+        const on = focused and row == row_cur and !ed.on_sel;
+        var rbuf: [40]u8 = undefined;
+        // the column keeps the end mark to its word; the FACE carries
+        // the prose ("repeat forever") where the width allows it
+        const text: []const u8 = if (row == n + 1)
+            (if (v.term == chordedit.LOOP) "  LOOP" else "  RETURN")
+        else
+            chordedit.rowText(v, row, &rbuf);
+        const fg = if (on)
+            theme.bg
+        else if (row == n)
+            theme.dots // the append slot's own colour
+        else if (row == n + 1)
+            theme.pink_dim
+        else
+            theme.text;
+        const bg = if (on) theme.accent_pink else theme.bg;
+        c.putRepeat(x, y, CHORD_COL_W, ' ', fg, bg);
+        c.putStr(x, y, text[0..@min(text.len, CHORD_COL_W)], fg, bg);
+    }
+    if (!focused) return;
+    // below the table, cursor-contextual (the ▸ idiom): the packed
+    // gauge + WHO plays a chord — the one teaching that stays (m64)
+    const gy = last + 2;
+    if (gy + 2 >= c.h - 3) return; // long chord, short window: the ▸ line still teaches
+    const gauge = std.fmt.bufPrint(&buf, "table {d}/{d} bytes", .{
+        table.len, swmod.CHORDS_CAP,
+    }) catch "";
+    c.putStr(x, gy, gauge, theme.text_dim, theme.bg);
+    c.putStr(x, gy + 1, "played by arp $7F,", theme.text_dim, theme.bg);
+    c.putStr(x, gy + 2, "FX $7x / big-FX 07", theme.text_dim, theme.bg);
 }
 
 /// One header field: value text in its rect, pink block when focused.

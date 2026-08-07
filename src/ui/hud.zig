@@ -179,9 +179,11 @@ pub const ColView = enum {
 };
 
 /// Which half of the instruments page owns the cursor.
-/// `.chords` (IV.4): the detail zone's CHORD FACE — the module-level
-/// chord table, reached by walking RIGHT off the FILTER table of a
-/// W## (the fifth stop; ESC and LEFT-at-the-edge walk back).
+/// `.chords` (IV.4): the chord table zone — reached by walking RIGHT
+/// off the FILTER table (the fifth stop) or ENTER on the header's
+/// CHORD field; ESC and LEFT-at-the-edge walk back. One focus, two
+/// presentations (s39): wide windows keep the tables and light THE
+/// CHORD COLUMN beside FILTER, narrow ones flip the zone to the FACE.
 pub const InsFocus = enum { rack, editor, chords };
 
 /// The two-press confirm window: 2 s at 60 fps. Arm deadline and pink
@@ -381,6 +383,11 @@ pub const State = struct {
     /// The chord face's cursor (IV.4): which chord the ◀ ▶ selector
     /// stands on, and which row of it.
     chord_ed: chordedit.Editor = .{},
+    /// Which rack selection last SEEDED the chord selector (s39): a
+    /// SID instrument whose default-chord byte names a chord shows
+    /// that chord — what its arp $7F will actually run — but only
+    /// when the selection MOVES, so a manual ◀ ▶ pick survives edits.
+    chord_seed_sel: usize = std.math.maxInt(usize),
     /// The ACTIVE chord table's mirror (s37) — the module's or the
     /// session's, synced each frame so the face (and its dumps) draw
     /// from State alone.
@@ -780,6 +787,20 @@ pub const State = struct {
         } else {
             self.last_pcm_sel = self.ins_sel;
         }
+    }
+
+    /// Seed the chord selector from the selected instrument's own
+    /// default-chord byte (s39) — so the CHORD COLUMN shows the chord
+    /// its arp $7F will actually run. A zero (or out-of-range) byte
+    /// names nothing and the last pick stays. Callers decide WHEN
+    /// (selection moves, dump boot) — this only says WHAT.
+    pub fn seedChordSel(self: *State) void {
+        const inst = self.swiSel() orelse return;
+        const def = inst.data[swinst.OFF_DEF_CHORD];
+        if (def < 1 or def > chordedit.MAX_CHORD) return;
+        self.chord_ed.chord = def;
+        const cv = chordedit.view(self.chords_view, def);
+        self.chord_ed.row = @min(self.chord_ed.row, cv.entries.len);
     }
 
     /// The instrument number note entry writes for a channel kind:
