@@ -216,7 +216,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     }
     // the seam: one dim rule between the scroll region and the pin
     var y: usize = TITLE_ROW;
-    while (y < h - 2) : (y += 1) c.put(pin_x - 1, y, '|', theme.sep, theme.bg);
+    while (y < h - 2) : (y += 1) c.put(pin_x - 1, y, '│', theme.sep, theme.bg);
 
     footer(c, st, list, ctx);
 }
@@ -239,7 +239,7 @@ fn drawStrip(
         if (selected) theme.accent_hot else theme.text,
         theme.bg,
     );
-    c.putRepeat(x, TITLE_ROW + 1, STRIP_W - 1, '-', theme.sep, theme.bg);
+    c.putRepeat(x, TITLE_ROW + 1, STRIP_W - 1, '─', theme.sep, theme.bg);
 
     // the meter zone stays untouched (transparent for the pixels)
 
@@ -282,7 +282,7 @@ fn footer(
     ctx: mixedit.Ctx,
 ) void {
     _ = ctx;
-    c.putRepeat(0, c.h - 2, c.w, '-', theme.sep, theme.bg);
+    c.putRepeat(0, c.h - 2, c.w, '─', theme.sep, theme.bg);
     c.fillRow(c.h - 1, theme.text, theme.header_bg);
     // the hint teaches the cursor's slot (the UI must explain itself)
     const hint: []const u8 = blk: {
@@ -321,6 +321,15 @@ fn barColumn(
     hi: theme.V3,
 ) void {
     const zone: f32 = @floatFromInt(bot_px - top_px);
+    // the GHOST: the full-height bar at theme.mix_ghost — silence
+    // shows the meter's shape, not an empty lane (m64)
+    var gy: i32 = top_px;
+    while (gy < bot_px) : (gy += 1) {
+        const gfrac = @as(f32, @floatFromInt(bot_px - gy)) / zone;
+        const gcol = theme.mixV3(lo, hi, gfrac).scale(theme.mix_ghost);
+        var gx: i32 = x;
+        while (gx < x + w) : (gx += 1) f.px(gx, gy, gcol);
+    }
     const lv = std.math.pow(f32, std.math.clamp(level, 0, 1), theme.mix_gamma);
     const bar: i32 = @intFromFloat(lv * zone);
     if (bar <= 0) return;
@@ -362,14 +371,6 @@ pub fn drawPixels(f: *movy.Frame, st: *const hud.State) void {
             GUTTER + slot_i * STRIP_W
         else
             pin_x + (slot_i - vis) * STRIP_W);
-
-        // the lane: a dim slot the meter lives in (empty reads as lane)
-        var yy: i32 = top_px;
-        while (yy < bot_px) : (yy += 1) {
-            var xx: i32 = x + 1;
-            while (xx < x + @as(i32, @intCast(STRIP_W)) - 1) : (xx += 1)
-                f.px(xx, yy, theme.STRIP_SLOT);
-        }
 
         switch (list[li]) {
             .chan => |ch| barColumn(

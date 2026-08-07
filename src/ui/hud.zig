@@ -561,6 +561,52 @@ pub const State = struct {
         return null;
     }
 
+    /// Is this CHANNEL audibly silenced right now — saved mute, strip
+    /// glance, or solo exclusion? The same composition publishMixMasks
+    /// feeds the audio side; the pattern grid dims these columns, so
+    /// mute is visible where you WRITE, not just on the console. (M17)
+    pub fn chanSilent(self: *const State, chan: usize) bool {
+        if (chan >= itf.MAX_CHANNELS) return false;
+        const solo_any = self.mix_solo_chans != 0 or self.mix_solo_strips != 0;
+        const chan_solo = self.mix_solo_chans >> @intCast(chan) & 1 == 1;
+        if (self.rig.locOf(@intCast(chan))) |loc| {
+            const bit = @as(u16, 1) <<
+                @intCast(@as(usize, loc.chip) * 3 + loc.voice);
+            if (self.mix_sid_mute & bit != 0) return true;
+            if (self.mix_strip_mute[1 + loc.chip]) return true;
+            if (solo_any and !chan_solo and
+                self.mix_solo_strips >> @intCast(1 + loc.chip) & 1 == 0)
+                return true;
+            return false;
+        }
+        const m = self.module orelse return false;
+        if (m.chan_pan[chan] & 128 != 0) return true;
+        if (self.mix_strip_mute[0]) return true;
+        if (solo_any and !chan_solo and self.mix_solo_strips & 1 == 0)
+            return true;
+        return false;
+    }
+
+    /// ... and the COLUMN form: SW-track columns map trk = chip*3+voice
+    /// onto the same room facts (an SWM track and an SD voice mute the
+    /// same way — the gate mask covers both at the register funnel).
+    pub fn colSilent(self: *const State, col: usize) bool {
+        if (self.colSwTrack(col)) |trk| {
+            if (trk >= 12) return false;
+            const chip = trk / 3;
+            if (self.mix_sid_mute >> @intCast(trk) & 1 == 1) return true;
+            if (self.mix_strip_mute[1 + chip]) return true;
+            const solo_any = self.mix_solo_chans != 0 or
+                self.mix_solo_strips != 0;
+            if (solo_any and
+                self.mix_solo_strips >> @intCast(1 + chip) & 1 == 0)
+                return true;
+            return false;
+        }
+        if (self.colChan(col)) |chan| return self.chanSilent(chan);
+        return false;
+    }
+
     /// The view column the edit cursor sits in (the cursor itself stores
     /// a CHANNEL, so cell edits never have to think about the map).
     pub fn cursorCol(self: *const State) usize {
@@ -1141,9 +1187,27 @@ fn drawPatternRow(c: *TextCanvas, st: *const State, y: usize, row: usize, lay: L
     var col: usize = 0;
     const cw = st.col_view.width();
     while (col < vis) : (col += 1) {
-        drawCell(c, st, 4 + col * cw, y, row, lay.colAt(col), on_playhead);
+        const x0 = 4 + col * cw;
+        drawCell(c, st, x0, y, row, lay.colAt(col), on_playhead);
+        // a silenced column's ink recedes toward its paper (M17 eye
+        // candy, m64): mute is visible where you write, not just on
+        // the console. The cursor cell keeps its ink.
+        if (st.colSilent(lay.colAt(col))) dimSpan(c, x0, y, cw - 1);
         if (lay.isSeam(col) and col > 0)
             c.put(4 + col * cw - 1, y, '│', theme.sep, theme.bg);
+    }
+}
+
+/// Fade a span's glyphs toward their backgrounds (the muted-column
+/// wash). A dimmed CURSOR is a lost cursor — those cells keep theirs.
+fn dimSpan(c: *TextCanvas, x: usize, y: usize, n: usize) void {
+    if (y >= c.h) return;
+    var i: usize = 0;
+    while (i < n and x + i < c.w) : (i += 1) {
+        const cell = &c.cells[y * c.w + x + i];
+        if (std.meta.eql(cell.bg, theme.cursor_bg) or
+            std.meta.eql(cell.bg, theme.cursor_bg_blink)) continue;
+        cell.fg = theme.mix(cell.fg, cell.bg, theme.mute_dim);
     }
 }
 

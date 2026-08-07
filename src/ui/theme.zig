@@ -212,6 +212,13 @@ pub const mix_glow_clip: f32 = 0.55; // clipping SHOUTS
 /// enough to dance, slow enough to read).
 pub const mix_meter_fall: f32 = 0.90;
 pub const mix_gamma: f32 = 0.60; // like strip_gamma: open the low end
+/// How far a MUTED column's ink recedes toward its paper in the
+/// pattern grid (0 = no dim, 1 = invisible). The cursor cell is exempt.
+pub const mute_dim: f32 = 0.62;
+/// The ghosted full-height bar behind every mixer meter: silence shows
+/// the bar's SHAPE, not empty lane. A scale on the bar's own gradient,
+/// so the ghost is the meter it will become.
+pub const mix_ghost: f32 = 0.13;
 
 /// Pixel-space lerp — the V3 twin of `mix` (which works in u8 text
 /// colours). t clamps to [0,1].

@@ -1838,7 +1838,7 @@ fn runShot(
         st.mix_ch_level[0] = 0.85;
         st.mix_ch_level[1] = 0.45;
         st.mix_ch_level[2] = 0.62;
-        st.mix_ch_level[3] = 0.30;
+        st.mix_ch_level[3] = 0; // silent: the GHOST bar shows the meter's shape
         st.mix_chip_level[0] = 0.70;
         st.mix_chip_env[0] = .{ 0.9, 0.55, 0.25 };
         st.mix_sum_level = 0.75;
@@ -9391,15 +9391,17 @@ fn runTerminal(
         }
 
         // ---- THE MIXER's per-frame sync (M17): the mirrors follow
-        // EVERY path that edits the room (undo replay included), and
-        // the meters swap-read the audio-side peaks, decayed UI-side.
+        // EVERY path that edits the room (undo replay included) on
+        // EVERY page — the pattern grid dims silenced columns off
+        // them; the meters swap-read the audio-side peaks, decayed
+        // UI-side, on the console only.
+        st.mix_room = sess.room;
+        st.mix_sid_mute = sess.sid_mute;
+        st.mix_strip_mute = sess.strip_mute;
+        st.mix_solo_chans = sess.solo_chans;
+        st.mix_solo_strips = sess.solo_strips;
+        for (0..sidrig.MAX_SIDS) |mci| st.mix_chip_pan[mci] = sess.rig.chips[mci].pan;
         if (st.page() == .mixer) {
-            st.mix_room = sess.room;
-            st.mix_sid_mute = sess.sid_mute;
-            st.mix_strip_mute = sess.strip_mute;
-            st.mix_solo_chans = sess.solo_chans;
-            st.mix_solo_strips = sess.solo_strips;
-            for (0..sidrig.MAX_SIDS) |mci| st.mix_chip_pan[mci] = sess.rig.chips[mci].pan;
             const fall = theme.mix_meter_fall;
             if (player_inst) |p| {
                 const sp: f32 = @bitCast(p.sum_peak_pub.swap(0, .monotonic));
