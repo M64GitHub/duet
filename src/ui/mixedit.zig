@@ -33,7 +33,7 @@ const std = @import("std");
 const dsp = @import("../audio/dsp.zig");
 const ordedit = @import("ordedit.zig");
 
-pub const MAX_STRIPS = 52 + 4 + 2; // PCM cap + chips + IT-SUM + MASTER
+pub const MAX_STRIPS = 52 + 4 + 3; // PCM cap + chips + IT-SUM + MASTER + DYN
 
 pub const FADER_MIN_DB: f32 = -60.0;
 pub const FADER_MAX_DB: f32 = 12.0;
@@ -41,15 +41,55 @@ pub const FADER_STEP: f32 = 0.5;
 pub const FADER_STEP_COARSE: f32 = 3.0;
 pub const CHIP_PAN_STEP: i8 = 5;
 
+// the DYN tower's knob steps (the ranges are dsp.zig's rails)
+pub const THR_STEP: f32 = 1.0;
+pub const THR_STEP_COARSE: f32 = 6.0;
+pub const MK_STEP: f32 = 0.5;
+pub const MK_STEP_COARSE: f32 = 3.0;
+pub const CEIL_STEP: f32 = 0.1; // mastering ceilings live at -0.3
+pub const CEIL_STEP_COARSE: f32 = 1.0;
+
+/// The stepped knobs walk LADDERS, the SSL way — musical rungs, not
+/// float soup. A hand-edited `.zon` value between rungs loads, clamps
+/// and PLAYS exactly; the next nudge snaps onto the ladder.
+pub const RATIO_LADDER = [_]f32{ 1.5, 2, 3, 4, 6, 8, 10, 20 };
+pub const ATK_LADDER = [_]f32{ 0.1, 0.3, 1, 3, 10, 30 }; // ms
+pub const REL_LADDER = [_]f32{ 50, 100, 200, 400, 800, 1600 }; // ms
+
 pub const StripRef = union(enum) {
     chan: u8, // a live IT column (channel index — columns are channels here)
     chip: u8, // a live chip (0..3)
     it_sum,
     master,
+    /// THE DYN TOWER (I.3e): the master chain's comp + limiter as one
+    /// pinned unit strip at the far right — the signal's own end. Its
+    /// rows are TWO SECTIONS (the CH strip's own idiom): the comp over
+    /// the limiter, self-labeled cells (the gutter names the COMMON
+    /// strip shape, which these rows are not).
+    dyn,
 };
 
 /// The slots a strip's cursor can stand on, top to bottom.
-pub const Slot = enum { vol, pan, fader, mute, solo, eq, eq_lo, eq_mid, eq_hi };
+pub const Slot = enum {
+    vol,
+    pan,
+    fader,
+    mute,
+    solo,
+    eq,
+    eq_lo,
+    eq_mid,
+    eq_hi,
+    // the DYN tower (I.3e)
+    comp, // the comp section's state row (ENTER/b = bypass)
+    comp_thr,
+    comp_rat,
+    comp_atk,
+    comp_rel,
+    comp_mk,
+    lim, // the limiter section's state row
+    lim_ceil,
+};
 
 pub const Ctx = struct {
     it_channels: u8 = 0, // live PCM columns (0 = no module)
@@ -58,8 +98,8 @@ pub const Ctx = struct {
 };
 
 /// Build the strip list: channels, chips, then the pinned output
-/// section — IT-SUM, MASTER. List order IS walk order; the VIEW pins
-/// the tail to the right edge.
+/// section — IT-SUM, MASTER, DYN (signal order, ending at the right
+/// edge). List order IS walk order; the VIEW pins the tail.
 pub fn strips(ctx: Ctx, buf: *[MAX_STRIPS]StripRef) []StripRef {
     var n: usize = 0;
     if (ctx.has_module) {
@@ -81,12 +121,14 @@ pub fn strips(ctx: Ctx, buf: *[MAX_STRIPS]StripRef) []StripRef {
     }
     buf[n] = .master;
     n += 1;
+    buf[n] = .dyn;
+    n += 1;
     return buf[0..n];
 }
 
 /// How many strips of the list belong to the PIN (the output section).
 pub fn pinnedCount(ctx: Ctx) usize {
-    return if (ctx.has_module) 2 else 1;
+    return if (ctx.has_module) 3 else 2;
 }
 
 pub fn slotsOf(ref: StripRef) []const Slot {
@@ -95,6 +137,10 @@ pub fn slotsOf(ref: StripRef) []const Slot {
         .chip => &.{ .fader, .pan, .mute, .solo, .eq, .eq_lo, .eq_mid, .eq_hi },
         .it_sum => &.{ .fader, .mute, .solo, .eq, .eq_lo, .eq_mid, .eq_hi },
         .master => &.{ .fader, .eq, .eq_lo, .eq_mid, .eq_hi },
+        .dyn => &.{
+            .comp, .comp_thr, .comp_rat, .comp_atk, .comp_rel, .comp_mk,
+            .lim,  .lim_ceil,
+        },
     };
 }
 
@@ -147,6 +193,9 @@ pub const Action = union(enum) {
     sum_eq: dsp.Eq,
     chip_eq: struct { chip: u8, eq: dsp.Eq },
     master_eq: dsp.Eq,
+    /// the master dynamics (I.3e) — the EQ's whole-state rule
+    master_comp: dsp.Comp,
+    master_lim: dsp.Lim,
     /// strip glances: 0 = IT-SUM, 1..4 = chip+1
     strip_mute: u8,
     strip_solo: u8,
@@ -170,12 +219,15 @@ fn nudgedFader(f: dsp.Fader, delta: f32) dsp.Fader {
     };
 }
 
+// the DYN tower reaches none of these — its slots are its own; the
+// .dyn arms below are the type's proof, not a path
+
 fn faderOf(vals: Vals, ref: StripRef) dsp.Fader {
     return switch (ref) {
         .it_sum => vals.room.it_sum.fader,
         .master => vals.room.master.fader,
         .chip => |c| vals.room.chips[c].fader,
-        .chan => .{},
+        .chan, .dyn => .{},
     };
 }
 
@@ -184,7 +236,7 @@ fn faderAct(ref: StripRef, f: dsp.Fader) Action {
         .it_sum => .{ .sum_fader = f },
         .master => .{ .master_fader = f },
         .chip => |c| .{ .chip_fader = .{ .chip = c, .f = f } },
-        .chan => unreachable,
+        .chan, .dyn => unreachable,
     };
 }
 
@@ -194,6 +246,7 @@ fn eqOf(vals: Vals, ref: StripRef) dsp.Eq {
         .chip => |c| vals.room.chips[c].eq,
         .it_sum => vals.room.it_sum.eq,
         .master => vals.room.master.eq,
+        .dyn => .{},
     };
 }
 
@@ -203,6 +256,7 @@ fn eqAct(ref: StripRef, e: dsp.Eq) Action {
         .chip => |c| .{ .chip_eq = .{ .chip = c, .eq = e } },
         .it_sum => .{ .sum_eq = e },
         .master => .{ .master_eq = e },
+        .dyn => unreachable,
     };
 }
 
@@ -213,6 +267,32 @@ fn bandPtr(e: *dsp.Eq, slot: Slot) *f32 {
         .eq_mid => &e.mid_db,
         .eq_hi => &e.hi_db,
         else => unreachable,
+    };
+}
+
+/// Step onto the next ladder rung: up takes the smallest rung above
+/// the current value, down the largest below — so a hand-edited value
+/// between rungs steps to its neighbours, never across them.
+fn ladderStep(l: []const f32, cur: f32, up: bool) f32 {
+    if (up) {
+        for (l) |v| {
+            if (v > cur + 1e-4) return v;
+        }
+        return l[l.len - 1];
+    }
+    var i = l.len;
+    while (i > 0) {
+        i -= 1;
+        if (l[i] < cur - 1e-4) return l[i];
+    }
+    return l[0];
+}
+
+/// Which DYN section a slot belongs to (the view dims by section).
+pub fn isCompSlot(slot: Slot) bool {
+    return switch (slot) {
+        .comp, .comp_thr, .comp_rat, .comp_atk, .comp_rel, .comp_mk => true,
+        else => false,
     };
 }
 
@@ -251,13 +331,13 @@ pub fn key(cur: *Cursor, ctx: Ctx, vals: Vals, k: Key) ?Action {
             } },
             .chip => |c| .{ .strip_mute = c + 1 },
             .it_sum => .{ .strip_mute = 0 },
-            .master => null, // the master has no mute — it is the room
+            .master, .dyn => null, // the output end has no mute — it is the room
         },
         .solo => return switch (ref) {
             .chan => |c| .{ .chan_solo = c },
             .chip => |c| .{ .strip_solo = c + 1 },
             .it_sum => .{ .strip_solo = 0 },
-            .master => null,
+            .master, .dyn => null,
         },
         .inc, .dec, .inc_coarse, .dec_coarse => {
             const coarse = k == .inc_coarse or k == .dec_coarse;
@@ -331,6 +411,45 @@ pub fn key(cur: *Cursor, ctx: Ctx, vals: Vals, k: Key) ?Action {
                     );
                     return eqAct(ref, e);
                 },
+                .comp, .lim => return key(cur, ctx, vals, .enter),
+                // dialing any dynamics knob ARMS its section — the
+                // same arm-by-shaping rule as every fader and band
+                .comp_thr, .comp_rat, .comp_atk, .comp_rel, .comp_mk => {
+                    var c = vals.room.comp;
+                    c.on = true;
+                    switch (slot) {
+                        .comp_thr => c.thr_db = std.math.clamp(
+                            c.thr_db + (if (up_dir) @as(f32, 1) else -1) *
+                                (if (coarse) THR_STEP_COARSE else THR_STEP),
+                            dsp.COMP_THR_MIN,
+                            0,
+                        ),
+                        .comp_rat => c.ratio = ladderStep(&RATIO_LADDER, c.ratio, up_dir),
+                        .comp_atk => c.atk_ms = ladderStep(&ATK_LADDER, c.atk_ms, up_dir),
+                        .comp_rel => c.rel_ms = ladderStep(&REL_LADDER, c.rel_ms, up_dir),
+                        .comp_mk => c.mk_db = std.math.clamp(
+                            c.mk_db + (if (up_dir) @as(f32, 1) else -1) *
+                                (if (coarse) MK_STEP_COARSE else MK_STEP),
+                            0,
+                            dsp.COMP_MK_MAX,
+                        ),
+                        else => unreachable,
+                    }
+                    return .{ .master_comp = c };
+                },
+                .lim_ceil => {
+                    var l = vals.room.lim;
+                    l.on = true;
+                    l.ceil_db = std.math.clamp(
+                        l.ceil_db + (if (up_dir) @as(f32, 1) else -1) *
+                            (if (coarse) CEIL_STEP_COARSE else CEIL_STEP),
+                        dsp.LIM_CEIL_MIN,
+                        0,
+                    );
+                    // the 0.1 walk must not drift off the tenths grid
+                    l.ceil_db = @round(l.ceil_db * 10.0) / 10.0;
+                    return .{ .master_lim = l };
+                },
             }
         },
         .enter, .bypass => switch (slot) {
@@ -348,6 +467,18 @@ pub fn key(cur: *Cursor, ctx: Ctx, vals: Vals, k: Key) ?Action {
                 var e = eqOf(vals, ref);
                 e.on = !e.on;
                 return eqAct(ref, e);
+            },
+            // the same section rule on the DYN tower: ENTER/'b' on any
+            // comp row is the COMP's bypass, on any lim row the LIM's
+            .comp, .comp_thr, .comp_rat, .comp_atk, .comp_rel, .comp_mk => {
+                var c = vals.room.comp;
+                c.on = !c.on;
+                return .{ .master_comp = c };
+            },
+            .lim, .lim_ceil => {
+                var l = vals.room.lim;
+                l.on = !l.on;
+                return .{ .master_lim = l };
             },
             else => return null,
         },
@@ -372,6 +503,38 @@ pub fn key(cur: *Cursor, ctx: Ctx, vals: Vals, k: Key) ?Action {
                 bandPtr(&e, slot).* = 0;
                 return eqAct(ref, e);
             },
+            // '0' on the dynamics means THE DEFAULT (the born value) —
+            // a compressor knob's neutral is not 0. Section rows reset
+            // the whole section, knob rows just their knob; still
+            // armed, and a dead section refuses (the fader's rule).
+            .comp => {
+                if (!vals.room.comp.on) return null;
+                return .{ .master_comp = .{ .on = true } };
+            },
+            .comp_thr, .comp_rat, .comp_atk, .comp_rel, .comp_mk => {
+                var c = vals.room.comp;
+                if (!c.on) return null;
+                const d = dsp.Comp{};
+                switch (slot) {
+                    .comp_thr => c.thr_db = d.thr_db,
+                    .comp_rat => c.ratio = d.ratio,
+                    .comp_atk => c.atk_ms = d.atk_ms,
+                    .comp_rel => c.rel_ms = d.rel_ms,
+                    .comp_mk => c.mk_db = d.mk_db,
+                    else => unreachable,
+                }
+                return .{ .master_comp = c };
+            },
+            .lim => {
+                if (!vals.room.lim.on) return null;
+                return .{ .master_lim = .{ .on = true } };
+            },
+            .lim_ceil => {
+                var l = vals.room.lim;
+                if (!l.on) return null;
+                l.ceil_db = (dsp.Lim{}).ceil_db;
+                return .{ .master_lim = l };
+            },
             else => return null,
         },
     }
@@ -394,6 +557,34 @@ pub fn bandText(db: f32, out: *[6]u8) []const u8 {
     return std.fmt.bufPrint(out, "{d}", .{i}) catch "?";
 }
 
+/// A DYN knob's face, per knob dialect — THR whole dB ("-18"), the
+/// ladder knobs plain numbers ("1.5", "10", "1600"), MK signed tenths
+/// ("+2.5"), CEIL signed tenths ("-0.3"). Max 5 chars: the tower's
+/// value field.
+pub fn dynValText(slot: Slot, v: f32, out: *[6]u8) []const u8 {
+    return switch (slot) {
+        .comp_thr => std.fmt.bufPrint(out, "{d}", .{
+            @as(i32, @intFromFloat(@round(v))),
+        }) catch "?",
+        .comp_mk => if (v >= 0)
+            std.fmt.bufPrint(out, "+{d}", .{v}) catch "?"
+        else
+            std.fmt.bufPrint(out, "{d}", .{v}) catch "?",
+        .lim_ceil => std.fmt.bufPrint(out, "{d}", .{v}) catch "?",
+        else => std.fmt.bufPrint(out, "{d}", .{v}) catch "?",
+    };
+}
+
+/// A DYN section state cell: "BYP", "ON" — or the LIVE gain reduction
+/// ("-4.2") while it is working, the GR meter's text twin. A number
+/// can only mean ON, so the state stays readable in every dump.
+pub fn dynStateText(on: bool, gr_db: f32, out: *[6]u8) []const u8 {
+    if (!on) return "BYP";
+    if (gr_db > 0.05)
+        return std.fmt.bufPrint(out, "-{d:.1}", .{gr_db}) catch "ON";
+    return "ON";
+}
+
 // ------------------------------------------------------------------ tests
 
 const t = std.testing;
@@ -409,21 +600,23 @@ fn testCtx() Ctx {
 test "strips: channels, chips, then the pinned output section" {
     var buf: [MAX_STRIPS]StripRef = undefined;
     const list = strips(testCtx(), &buf);
-    try t.expectEqual(@as(usize, 7), list.len); // 3 CH + 2 chips + sum + master
+    try t.expectEqual(@as(usize, 8), list.len); // 3 CH + 2 chips + sum + master + dyn
     try t.expectEqual(@as(u8, 0), list[0].chan);
     try t.expectEqual(@as(u8, 2), list[2].chan);
     try t.expectEqual(@as(u8, 0), list[3].chip);
     try t.expectEqual(@as(u8, 2), list[4].chip); // parked chip 1 skipped
     try t.expect(list[5] == .it_sum);
     try t.expect(list[6] == .master);
-    try t.expectEqual(@as(usize, 2), pinnedCount(testCtx()));
+    try t.expect(list[7] == .dyn); // the signal's end, at the far right
+    try t.expectEqual(@as(usize, 3), pinnedCount(testCtx()));
 
-    // an SWM-only session: no CH strips, no IT-SUM — chips + MASTER
+    // an SWM-only session: no CH strips, no IT-SUM — chips + MASTER + DYN
     var buf2: [MAX_STRIPS]StripRef = undefined;
     const l2 = strips(.{ .chips = .{ true, false, false, false } }, &buf2);
-    try t.expectEqual(@as(usize, 2), l2.len);
+    try t.expectEqual(@as(usize, 3), l2.len);
     try t.expect(l2[0] == .chip);
     try t.expect(l2[1] == .master);
+    try t.expect(l2[2] == .dyn);
 }
 
 test "the cursor walks strips across the seam and clamps slots" {
@@ -435,14 +628,23 @@ test "the cursor walks strips across the seam and clamps slots" {
     const vals = Vals{ .chan_vol = &vols, .chan_pan = &pans, .room = &room };
 
     // CH strip has 8 slots (vol..eq_hi); walk down to the bottom band,
-    // then RIGHT onto the master at the far end keeps the cursor legal
-    // (5 slots there: fader + the EQ section)
+    // then RIGHT to the far end: the cursor clamps its depth at each
+    // strip it crosses (IT-SUM's 7, then the master's 5) and lands on
+    // the DYN tower still at that depth — slot 4, the comp's REL row
     var d: usize = 0;
     while (d < 9) : (d += 1) _ = key(&cur, ctx, vals, .down);
     try t.expectEqual(@as(usize, 7), cur.slot); // clamped at eq_hi
     var i: usize = 0;
     while (i < 10) : (i += 1) _ = key(&cur, ctx, vals, .right);
-    try t.expectEqual(@as(usize, 6), cur.strip); // clamped at MASTER
+    try t.expectEqual(@as(usize, 7), cur.strip); // clamped at DYN
+    try t.expectEqual(@as(usize, 4), cur.slot);
+    // and the tower's own depth exists: DOWN reaches the ceiling row
+    var d2: usize = 0;
+    while (d2 < 9) : (d2 += 1) _ = key(&cur, ctx, vals, .down);
+    try t.expectEqual(@as(usize, 7), cur.slot); // lim_ceil
+    // one strip LEFT is the master, whose 5 slots clamp the depth
+    _ = key(&cur, ctx, vals, .left);
+    try t.expectEqual(@as(usize, 6), cur.strip);
     try t.expectEqual(@as(usize, 4), cur.slot); // its own eq_hi
 }
 
@@ -581,6 +783,93 @@ test "EQ: every strip kind returns its own action, MID/HI bands address" {
     // reads the UNAPPLIED virgin master EQ
     const d = key(&cur, ctx, vals, .dec).?;
     try t.expectEqual(@as(f32, -1.0), d.master_eq.lo_db);
+}
+
+test "the DYN tower: nudges arm and step in each knob's own dialect" {
+    var cur = Cursor{};
+    const ctx = testCtx();
+    var room: dsp.Room = .{};
+    const vols: [64]u8 = @splat(64);
+    const pans: [64]u8 = @splat(32);
+    const vals = Vals{ .chan_vol = &vols, .chan_pan = &pans, .room = &room };
+
+    cur.strip = 7; // the DYN tower
+    cur.slot = 1; // THR
+    const a = key(&cur, ctx, vals, .dec).?; // arm-by-shaping
+    try t.expect(a.master_comp.on);
+    try t.expectEqual(@as(f32, -19.0), a.master_comp.thr_db);
+    const a2 = key(&cur, ctx, vals, .dec_coarse).?;
+    try t.expectEqual(@as(f32, -24.0), a2.master_comp.thr_db);
+
+    // RATIO walks the ladder: 2 up is 3, 2 down is 1.5 (and clamps)
+    cur.slot = 2;
+    try t.expectEqual(@as(f32, 3.0), key(&cur, ctx, vals, .inc).?.master_comp.ratio);
+    try t.expectEqual(@as(f32, 1.5), key(&cur, ctx, vals, .dec).?.master_comp.ratio);
+    room.comp.ratio = 20;
+    try t.expectEqual(@as(f32, 20.0), key(&cur, ctx, vals, .inc).?.master_comp.ratio);
+    room.comp.ratio = 5; // a hand-edited .zon value between rungs
+    try t.expectEqual(@as(f32, 6.0), key(&cur, ctx, vals, .inc).?.master_comp.ratio);
+    try t.expectEqual(@as(f32, 4.0), key(&cur, ctx, vals, .dec).?.master_comp.ratio);
+    room.comp.ratio = 2;
+
+    // ATK and REL are ladders too; MK clamps at its 0..24 rails
+    cur.slot = 3;
+    try t.expectEqual(@as(f32, 30.0), key(&cur, ctx, vals, .inc).?.master_comp.atk_ms);
+    cur.slot = 4;
+    try t.expectEqual(@as(f32, 100.0), key(&cur, ctx, vals, .dec).?.master_comp.rel_ms);
+    cur.slot = 5;
+    try t.expectEqual(@as(f32, 0.0), key(&cur, ctx, vals, .dec).?.master_comp.mk_db);
+    try t.expectEqual(@as(f32, 3.0), key(&cur, ctx, vals, .inc_coarse).?.master_comp.mk_db);
+
+    // the limiter's ceiling: tenths, its own coarse, its own rails
+    cur.slot = 7;
+    const c = key(&cur, ctx, vals, .dec).?;
+    try t.expect(c.master_lim.on);
+    try t.expectEqual(@as(f32, -0.4), c.master_lim.ceil_db);
+    // the reducer never mutates the room: the next nudge still reads
+    // the unapplied -0.3, and the tenths stay on their grid in f32
+    const c2 = key(&cur, ctx, vals, .inc).?;
+    try t.expectEqual(@as(f32, -0.2), c2.master_lim.ceil_db);
+    room.lim.ceil_db = -12.0;
+    try t.expectEqual(@as(f32, -12.0), key(&cur, ctx, vals, .dec_coarse).?.master_lim.ceil_db);
+}
+
+test "the DYN tower: ENTER is the section's bypass, 0 is the default" {
+    var cur = Cursor{};
+    const ctx = testCtx();
+    var room: dsp.Room = .{};
+    const vols: [64]u8 = @splat(64);
+    const pans: [64]u8 = @splat(32);
+    const vals = Vals{ .chan_vol = &vols, .chan_pan = &pans, .room = &room };
+
+    cur.strip = 7;
+    cur.slot = 4; // deep in the comp section (REL)
+    const a = key(&cur, ctx, vals, .enter).?; // toggle COMP from any of its rows
+    try t.expect(a.master_comp.on);
+    cur.slot = 6; // the LIM state row
+    const b = key(&cur, ctx, vals, .enter).?;
+    try t.expect(b.master_lim.on);
+    // a nudge on a state row is the toggle (the EQ state row's rule)
+    cur.slot = 0;
+    try t.expect(key(&cur, ctx, vals, .inc).?.master_comp.on);
+
+    // '0': a knob row back to ITS default, the section row to all of
+    // them — armed only; a dead section refuses
+    room.comp = .{ .on = true, .thr_db = -30, .ratio = 8, .mk_db = 4 };
+    cur.slot = 1;
+    try t.expectEqual(@as(f32, -18.0), key(&cur, ctx, vals, .zero).?.master_comp.thr_db);
+    cur.slot = 0;
+    const z = key(&cur, ctx, vals, .zero).?;
+    try t.expect(z.master_comp.on);
+    try t.expectEqual(@as(f32, 2.0), z.master_comp.ratio);
+    try t.expectEqual(@as(f32, 0.0), z.master_comp.mk_db);
+    room.comp.on = false;
+    try t.expect(key(&cur, ctx, vals, .zero) == null);
+    // and the reducer never mutates the room (the master fader's pin)
+    try t.expectEqual(@as(f32, -30.0), room.comp.thr_db);
+    // m/s on the tower refuse like the master's (it is the room)
+    try t.expect(key(&cur, ctx, vals, .mute) == null);
+    try t.expect(key(&cur, ctx, vals, .solo) == null);
 }
 
 test "strip glances: chips and the IT-SUM mute/solo as masks, master refuses" {

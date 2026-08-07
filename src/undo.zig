@@ -130,6 +130,11 @@ pub const Addr = union(enum) {
     mix_eq: u8,
     /// A channel strip's EQ (the channel index).
     mix_chan_eq: u8,
+    /// The master compressor (I.3e — there is exactly one); the value
+    /// is a `.comp`, whole-state like the EQ's.
+    mix_comp,
+    /// The master limiter; the value is a `.lim`.
+    mix_lim,
 };
 
 /// The unit's whole value. Anything bigger than a scalar rides a blob
@@ -145,6 +150,11 @@ pub const Value = union(enum) {
     fader: struct { on: bool, db: f32 },
     /// a room EQ's whole state (I.3c) — same one-value argument
     eq: struct { on: bool, lo: f32, mid: f32, hi: f32 },
+    /// the master compressor's whole state (I.3e) — arm + nudge is
+    /// one record, one gesture (the EQ's rule)
+    comp: struct { on: bool, thr: f32, ratio: f32, atk: f32, rel: f32, mk: f32 },
+    /// the master limiter's whole state
+    lim: struct { on: bool, ceil: f32 },
 };
 
 pub const Record = struct {
@@ -619,6 +629,8 @@ pub fn addrText(addr: Addr, buf: []u8) []const u8 {
             else => std.fmt.bufPrint(buf, "SID{d} EQ", .{w}) catch "EQ",
         },
         .mix_chan_eq => |c| std.fmt.bufPrint(buf, "CH{d:0>2} EQ", .{c + 1}) catch "EQ",
+        .mix_comp => "MASTER COMP",
+        .mix_lim => "MASTER LIM",
     };
 }
 
@@ -708,6 +720,50 @@ pub fn describe(rec: Record, sd: bool, buf: []u8) []const u8 {
             var eb: [16]u8 = undefined;
             break :blk std.fmt.bufPrint(buf, "{s}  {s} > {s}", .{
                 where, eqText(rec.before, &ea), eqText(rec.after, &eb),
+            }) catch where;
+        },
+        // the dynamics (I.3e), the EQ's rule: the common gesture moves
+        // ONE knob with the state unchanged, so name it; anything
+        // wider (arm-by-nudge, '0'-defaults) prints both whole states
+        .mix_comp => blk: {
+            const ca = valComp(rec.before);
+            const cb = valComp(rec.after);
+            const names = [5][]const u8{ "THR", "RATIO", "ATK", "REL", "MK" };
+            const fa = [5]f32{ ca.thr, ca.ratio, ca.atk, ca.rel, ca.mk };
+            const fb = [5]f32{ cb.thr, cb.ratio, cb.atk, cb.rel, cb.mk };
+            var moved: usize = 5;
+            var n: usize = 0;
+            for (fa, fb, 0..) |x, y, i| {
+                if (x != y) {
+                    moved = i;
+                    n += 1;
+                }
+            }
+            if (ca.on == cb.on and n == 1) {
+                var ka: [8]u8 = undefined;
+                var kb: [8]u8 = undefined;
+                break :blk std.fmt.bufPrint(buf, "{s} {s}  {s} > {s}", .{
+                    where,                               names[moved],
+                    compKnobText(moved, fa[moved], &ka), compKnobText(moved, fb[moved], &kb),
+                }) catch where;
+            }
+            var ta: [32]u8 = undefined;
+            var tb: [32]u8 = undefined;
+            break :blk std.fmt.bufPrint(buf, "{s}  {s} > {s}", .{
+                where, compText(rec.before, &ta), compText(rec.after, &tb),
+            }) catch where;
+        },
+        .mix_lim => blk: {
+            const la = valLim(rec.before);
+            const lb = valLim(rec.after);
+            var ka: [8]u8 = undefined;
+            var kb: [8]u8 = undefined;
+            if (la.on == lb.on and la.ceil != lb.ceil)
+                break :blk std.fmt.bufPrint(buf, "{s} CEIL  {s} > {s}", .{
+                    where, dbText(la.ceil, &ka), dbText(lb.ceil, &kb),
+                }) catch where;
+            break :blk std.fmt.bufPrint(buf, "{s}  {s} > {s}", .{
+                where, limText(rec.before, &ka), limText(rec.after, &kb),
             }) catch where;
         },
         .smp_field => std.fmt.bufPrint(buf, "{s}  {d} > {d}", .{
@@ -939,6 +995,59 @@ fn eqText(v: Value, buf: *[16]u8) []const u8 {
     return std.fmt.bufPrint(buf, "L{s} M{s} H{s}", .{
         dbInt(e.lo, &a), dbInt(e.mid, &b), dbInt(e.hi, &c),
     }) catch "?";
+}
+
+const CompVal = @FieldType(Value, "comp");
+const LimVal = @FieldType(Value, "lim");
+
+fn valComp(v: Value) CompVal {
+    return switch (v) {
+        .comp => |c| c,
+        else => .{ .on = false, .thr = 0, .ratio = 1, .atk = 0, .rel = 0, .mk = 0 },
+    };
+}
+
+fn valLim(v: Value) LimVal {
+    return switch (v) {
+        .lim => |l| l,
+        else => .{ .on = false, .ceil = 0 },
+    };
+}
+
+/// One compressor knob, in its own dialect: THR whole dB, RATIO and
+/// ATK/REL plain numbers ("{d}" prints 1.5 and 10 alike), MK signed.
+fn compKnobText(knob: usize, v: f32, buf: *[8]u8) []const u8 {
+    return switch (knob) {
+        0 => dbIntW(v, buf),
+        4 => dbText(v, buf),
+        else => std.fmt.bufPrint(buf, "{d}", .{v}) catch "?",
+    };
+}
+
+/// dbInt over the wider buffer the knob line carries.
+fn dbIntW(db: f32, buf: *[8]u8) []const u8 {
+    const i: i32 = @intFromFloat(@round(db));
+    if (i >= 0) return std.fmt.bufPrint(buf, "+{d}", .{i}) catch "?";
+    return std.fmt.bufPrint(buf, "{d}", .{i}) catch "?";
+}
+
+/// A whole compressor state, compact: "BYP" off, else the five knobs
+/// labeled ("T-20 R4 A3 RL400 M+2.5").
+fn compText(v: Value, buf: *[32]u8) []const u8 {
+    const c = valComp(v);
+    if (!c.on) return "BYP";
+    var a: [8]u8 = undefined;
+    var e: [8]u8 = undefined;
+    return std.fmt.bufPrint(buf, "T{s} R{d} A{d} RL{d} M{s}", .{
+        dbIntW(c.thr, &a), c.ratio, c.atk, c.rel, dbText(c.mk, &e),
+    }) catch "?";
+}
+
+/// A whole limiter state: "BYP" off, else its ceiling ("-0.3").
+fn limText(v: Value, buf: *[8]u8) []const u8 {
+    const l = valLim(v);
+    if (!l.on) return "BYP";
+    return dbText(l.ceil, buf);
 }
 
 // ------------------------------------------------------------------ tests
@@ -1191,6 +1300,46 @@ test "describe: an EQ record names the band that moved, or the toggle" {
         .after = .{ .eq = .{ .on = false, .lo = 2.0, .mid = 0, .hi = -4.0 } },
     };
     try t.expectEqualStrings("MASTER EQ  L+2 M+0 H-4 > BYP", describe(byp, false, &buf));
+}
+
+test "describe: a dynamics record names the knob that moved, or the states" {
+    var buf: [80]u8 = undefined;
+    // one knob nudged while on: the diff line, in the knob's dialect
+    const nudge = Record{
+        .addr = .mix_comp,
+        .before = .{ .comp = .{ .on = true, .thr = -18, .ratio = 2, .atk = 10, .rel = 200, .mk = 0 } },
+        .after = .{ .comp = .{ .on = true, .thr = -20, .ratio = 2, .atk = 10, .rel = 200, .mk = 0 } },
+    };
+    try t.expectEqualStrings("MASTER COMP THR  -18 > -20", describe(nudge, false, &buf));
+    const rat = Record{
+        .addr = .mix_comp,
+        .before = .{ .comp = .{ .on = true, .thr = -18, .ratio = 1.5, .atk = 10, .rel = 200, .mk = 0 } },
+        .after = .{ .comp = .{ .on = true, .thr = -18, .ratio = 3, .atk = 10, .rel = 200, .mk = 0 } },
+    };
+    try t.expectEqualStrings("MASTER COMP RATIO  1.5 > 3", describe(rat, false, &buf));
+    // arm-by-nudge: whole states, BYP on the silent side (the EQ's rule)
+    const arm = Record{
+        .addr = .mix_comp,
+        .before = .{ .comp = .{ .on = false, .thr = -18, .ratio = 2, .atk = 10, .rel = 200, .mk = 0 } },
+        .after = .{ .comp = .{ .on = true, .thr = -18, .ratio = 2, .atk = 10, .rel = 200, .mk = 2.5 } },
+    };
+    try t.expectEqualStrings(
+        "MASTER COMP  BYP > T-18 R2 A10 RL200 M+2.5",
+        describe(arm, false, &buf),
+    );
+    // the limiter: a ceiling move names CEIL, a toggle prints states
+    const ceil = Record{
+        .addr = .mix_lim,
+        .before = .{ .lim = .{ .on = true, .ceil = -0.3 } },
+        .after = .{ .lim = .{ .on = true, .ceil = -1.3 } },
+    };
+    try t.expectEqualStrings("MASTER LIM CEIL  -0.3 > -1.3", describe(ceil, false, &buf));
+    const byp = Record{
+        .addr = .mix_lim,
+        .before = .{ .lim = .{ .on = true, .ceil = -0.3 } },
+        .after = .{ .lim = .{ .on = false, .ceil = -0.3 } },
+    };
+    try t.expectEqualStrings("MASTER LIM  -0.3 > BYP", describe(byp, false, &buf));
 }
 
 // The signpost that makes a safe no-op readable: ^Z on a pattern with

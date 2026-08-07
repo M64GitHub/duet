@@ -220,6 +220,10 @@ pub const State = struct {
     mix_master_r: f32 = 0,
     mix_clip: bool = false,
     mix_clip_until: u64 = 0,
+    /// The DYN tower's GR meters (I.3e): gain reduction in dB, decayed
+    /// UI-side off the master chain's gr_pub atomics.
+    mix_gr_comp: f32 = 0,
+    mix_gr_lim: f32 = 0,
     // the editor (1f): the cursor's FIELD within the channel (index
     // into patedit.fields for the channel's kind), EDIT-first mode
     // (SPACE toggles JAM — m64's SW deviation), the reducer state,
@@ -923,8 +927,8 @@ fn headerInfo(st: *const State, buf: []u8) []const u8 {
         // playing). The pure SWM grid never reaches this switch — the
         // early return above owns it, PAT-chip-free.
         .pattern, .song, .mixer => std.fmt.bufPrint(buf[used..], "PAT {d:0>2}/{d:0>2}  SPD {d} BPM {d}", .{
-            st.pattern_idx,                                          st.n_patterns,
-            if (st.playing) st.live_speed else defaultSpeed(st),     if (st.playing) st.live_tempo else defaultTempo(st),
+            st.pattern_idx,                                      st.n_patterns,
+            if (st.playing) st.live_speed else defaultSpeed(st), if (st.playing) st.live_tempo else defaultTempo(st),
         }) catch "",
         // the rack's own vocabulary: pool inventory (W only in co-play)
         .instruments => blk: {

@@ -91,9 +91,24 @@ const RawEq = struct {
 };
 const RawStrip = struct { fader: RawFader = .{}, eq: RawEq = .{} };
 
+/// The master dynamics (I.3e), the file's spelling. Defaults mirror
+/// `dsp.Comp`/`dsp.Lim` so an absent field reads as the virgin knob.
+const RawComp = struct {
+    on: bool = false,
+    thr: f32 = -18.0,
+    ratio: f32 = 2.0,
+    atk: f32 = 10.0,
+    rel: f32 = 200.0,
+    mk: f32 = 0.0,
+};
+const RawLim = struct { on: bool = false, ceil: f32 = -0.3 };
+
 const RawMixer = struct {
     it_sum: RawStrip = .{},
     master: RawStrip = .{},
+    /// the MASTER chain's dynamics (comp then limiter, after the fader)
+    comp: ?RawComp = null,
+    lim: ?RawLim = null,
     /// sparse, 1-based chip index — only dialed chips appear
     sids: []const struct {
         chip: u8,
@@ -117,7 +132,9 @@ const RawMixer = struct {
 /// Clamp a room dB into its knob's range (the loader-sanitizes house
 /// rule): faders -60..+12, EQ bands ±12. NaN lands on 0.
 fn clampDb(db: f32, lo: f32, hi: f32) f32 {
-    if (std.math.isNan(db)) return 0;
+    // NaN lands on 0 CLAMPED — for the dB knobs that is plain 0, for
+    // the dynamics' ratio/ms knobs it is the low rail, never garbage
+    if (std.math.isNan(db)) return std.math.clamp(0, lo, hi);
     return std.math.clamp(db, lo, hi);
 }
 
@@ -144,6 +161,18 @@ fn buildRoom(raw: *const Raw, room: *dsp.Room, sid_mute: *u16) void {
     room.master = .{
         .fader = faderOf(mx.master.fader),
         .eq = eqOf(mx.master.eq.on, mx.master.eq.lo, mx.master.eq.mid, mx.master.eq.hi),
+    };
+    if (mx.comp) |c| room.comp = .{
+        .on = c.on,
+        .thr_db = clampDb(c.thr, dsp.COMP_THR_MIN, 0),
+        .ratio = clampDb(c.ratio, dsp.COMP_RATIO_MIN, dsp.COMP_RATIO_MAX),
+        .atk_ms = clampDb(c.atk, dsp.COMP_ATK_MIN, dsp.COMP_ATK_MAX),
+        .rel_ms = clampDb(c.rel, dsp.COMP_REL_MIN, dsp.COMP_REL_MAX),
+        .mk_db = clampDb(c.mk, 0, dsp.COMP_MK_MAX),
+    };
+    if (mx.lim) |l| room.lim = .{
+        .on = l.on,
+        .ceil_db = clampDb(l.ceil, dsp.LIM_CEIL_MIN, 0),
     };
     for (mx.sids) |s| {
         if (s.chip < 1 or s.chip > sidrig.MAX_SIDS) continue;
@@ -462,9 +491,13 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
     const OutMixChip = struct { chip: u8, fader: ?OutFader = null, eq: ?OutEq = null };
     const OutChanEq = struct { ch: u8, on: bool, lo: f32, mid: f32, hi: f32 };
     const OutVoice = struct { chip: u8, voice: u8 };
+    const OutComp = struct { on: bool, thr: f32, ratio: f32, atk: f32, rel: f32, mk: f32 };
+    const OutLim = struct { on: bool, ceil: f32 };
     const OutMixer = struct {
         it_sum: ?OutStrip = null,
         master: ?OutStrip = null,
+        comp: ?OutComp = null,
+        lim: ?OutLim = null,
         sids: ?[]const OutMixChip = null,
         chan_eq: ?[]const OutChanEq = null,
         sid_mute: ?[]const OutVoice = null,
@@ -497,6 +530,21 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
         fn outStrip(s: dsp.Strip) ?OutStrip {
             if (s.virgin()) return null;
             return .{ .fader = outFader(s.fader), .eq = outEq(s.eq) };
+        }
+        fn outComp(c: dsp.Comp) ?OutComp {
+            if (c.virgin()) return null;
+            return .{
+                .on = c.on,
+                .thr = c.thr_db,
+                .ratio = c.ratio,
+                .atk = c.atk_ms,
+                .rel = c.rel_ms,
+                .mk = c.mk_db,
+            };
+        }
+        fn outLim(l: dsp.Lim) ?OutLim {
+            if (l.virgin()) return null;
+            return .{ .on = l.on, .ceil = l.ceil_db };
         }
     };
 
@@ -561,6 +609,8 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
     const out_mixer: ?OutMixer = if (room_virgin) null else .{
         .it_sum = H.outStrip(spec.room.it_sum),
         .master = H.outStrip(spec.room.master),
+        .comp = H.outComp(spec.room.comp),
+        .lim = H.outLim(spec.room.lim),
         .sids = if (n_mix_chips > 0) mix_chips[0..n_mix_chips] else null,
         .chan_eq = if (n_mix_ceq > 0) mix_ceq[0..n_mix_ceq] else null,
         .sid_mute = if (n_mix_mutes > 0) mix_mutes[0..n_mix_mutes] else null,
@@ -740,6 +790,9 @@ test "project: the room round-trips — and a virgin room writes nothing" {
     room.chips[1].fader = .{ .on = false, .db = 2.0 };
     room.chan_eq[2] = .{ .on = true, .lo_db = 2, .mid_db = 0, .hi_db = -4 };
     room.master.eq = .{ .on = true, .lo_db = 0, .mid_db = 1, .hi_db = 0 };
+    // the dynamics (I.3e): a live comp, a dialed-but-bypassed limiter
+    room.comp = .{ .on = true, .thr_db = -20, .ratio = 4, .atk_ms = 3, .rel_ms = 400, .mk_db = 2.5 };
+    room.lim = .{ .on = false, .ceil_db = -1.0 };
     try save(gpa, zon_path, .{
         .name = "mixed",
         .it = "mix.it",
@@ -758,6 +811,12 @@ test "project: the room round-trips — and a virgin room writes nothing" {
     try std.testing.expectEqual(@as(f32, -4.0), p.room.chan_eq[2].hi_db);
     try std.testing.expect(p.room.chan_eq[3].virgin());
     try std.testing.expect(p.room.master.eq.on);
+    try std.testing.expect(p.room.comp.on);
+    try std.testing.expectEqual(@as(f32, -20.0), p.room.comp.thr_db);
+    try std.testing.expectEqual(@as(f32, 4.0), p.room.comp.ratio);
+    try std.testing.expectEqual(@as(f32, 2.5), p.room.comp.mk_db);
+    try std.testing.expect(!p.room.lim.on); // bypassed…
+    try std.testing.expectEqual(@as(f32, -1.0), p.room.lim.ceil_db); // …but dialed
     try std.testing.expectEqual(@as(u16, 0b000_000_010), p.sid_mute);
 
     // save it back from what load returned: the second file equals the

@@ -550,15 +550,15 @@ fn drawVolfx(p: *Pane, lx: usize, top: usize) void {
     var y = top;
     sec(p, lx, y, "THE MIXER (a studio console)");
     y += 1;
-    fixed(p, lx, y, "LT/RT", "walk strips (CH.. SID.. | IT-SUM MASTER)");
+    fixed(p, lx, y, "LT/RT", "walk strips (CH.. SID.. | IT-SUM MASTER DYN)");
     y += 1;
     fixed(p, lx, y, "UP/DN", "walk slots (LVL PAN MUT SOL EQ LO MID HI)");
     y += 1;
     fixed(p, lx, y, "+/-", "nudge  (SH+UP/DN = coarse)");
     y += 1;
-    fixed(p, lx, y, "ENTER b", "fader/EQ BYPASS on/off (a nudge ARMS)");
+    fixed(p, lx, y, "ENTER b", "fader/EQ/COMP/LIM BYPASS (a nudge ARMS)");
     y += 1;
-    fixed(p, lx, y, "0", "armed fader to 0 dB / EQ band flat");
+    fixed(p, lx, y, "0", "armed fader 0 dB / EQ flat / DYN defaults");
     y += 1;
     fixed(p, lx, y, "m s", "mute / solo the cursor's strip");
     y += 2;
@@ -568,9 +568,13 @@ fn drawVolfx(p: *Pane, lx: usize, top: usize) void {
     y += 1;
     p.str(lx, y, "EQ: LOW shelf 120 Hz - MID 1.2 kHz - HIGH 8 kHz,", theme.text_dim, theme.bg);
     y += 1;
-    p.str(lx, y, "+-12 dB, per strip. Every room stage is BORN", theme.text_dim, theme.bg);
+    p.str(lx, y, "+-12 dB, per strip. DYN is the master's chain:", theme.text_dim, theme.bg);
     y += 1;
-    p.str(lx, y, "BYPASSED: a virgin room renders byte-identical.", theme.text_dim, theme.bg);
+    p.str(lx, y, "EQ > fader > COMP > LIMITER - the GR bars HANG", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(lx, y, "from the top. Every room stage is BORN BYPASSED:", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(lx, y, "a virgin room renders byte-identical.", theme.text_dim, theme.bg);
 }
 
 fn drawViz(p: *Pane, lx: usize, top: usize) void {

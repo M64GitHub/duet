@@ -224,6 +224,19 @@ pub const solo_green = Rgb{ .r = 92, .g = 224, .b = 128 };
 /// the bar's SHAPE, not empty lane. A scale on the bar's own gradient,
 /// so the ghost is the meter it will become.
 pub const mix_ghost: f32 = 0.13;
+/// THE GR METERS (I.3e, the DYN tower): gain reduction HANGS from the
+/// top — the classic console needle, upside down on purpose. The comp
+/// lane runs orange into the ADSR amber family; the limiter lane runs
+/// toward the clip red, because the ceiling is the last word before
+/// the honest red itself.
+pub const MIX_GR_LO = v3(0.30, 0.14, 0.02); // comp lane, first dB
+pub const MIX_GR_HI = v3(1.00, 0.52, 0.10); // ... deep reduction
+pub const MIX_GRL_LO = v3(0.28, 0.06, 0.04); // limiter lane, first dB
+pub const MIX_GRL_HI = v3(1.00, 0.24, 0.14); // ... leaning on the wall
+/// Full-scale of the hanging GR bars, in dB of reduction.
+pub const mix_gr_range_db: f32 = 18.0;
+/// The hanging bar's bottom-tip bloom (mix_glow_top's twin).
+pub const mix_glow_gr: f32 = 0.30;
 
 /// Pixel-space lerp — the V3 twin of `mix` (which works in u8 text
 /// colours). t clamps to [0,1].

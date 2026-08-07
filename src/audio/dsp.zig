@@ -65,12 +65,77 @@ pub const Strip = struct {
     }
 };
 
+// ------------------------------------------------- the dynamics knobs
+//
+// The MASTER chain's compressor + limiter (I.3e). Born bypassed like
+// every room stage; the DEFAULTS below are the virgin values — a knob
+// resting on them writes nothing to the `.zon`. The ranges are the
+// rails project.zig load-clamps to and the console nudges within
+// (one truth, the EQ_DB_RAIL precedent).
+
+pub const COMP_THR_MIN: f32 = -60.0; // threshold floor, dB
+pub const COMP_RATIO_MIN: f32 = 1.0; // 1:1 = no compression
+pub const COMP_RATIO_MAX: f32 = 20.0;
+pub const COMP_ATK_MIN: f32 = 0.1; // ms
+pub const COMP_ATK_MAX: f32 = 30.0;
+pub const COMP_REL_MIN: f32 = 50.0; // ms
+pub const COMP_REL_MAX: f32 = 1600.0;
+pub const COMP_MK_MAX: f32 = 24.0; // makeup gain ceiling, dB
+pub const LIM_CEIL_MIN: f32 = -12.0; // ceiling floor, dB
+
+/// The knee is a NAMED KNOB, not a console row: 6 dB of soft knee is
+/// the musical default and the strip has no vertical room for a sixth
+/// compressor row. I.3f material if it ever wants to be a knob.
+pub const COMP_KNEE_DB: f32 = 6.0;
+/// The limiter's release is AUTO — one exponential, this constant.
+/// A knob the day m64 asks; the DYN tower's 8 rows are spoken for.
+pub const LIM_REL_MS: f32 = 80.0;
+/// Gain reduction this close to 0 dB IS 0: the smoother approaches
+/// zero asymptotically, and without the flush an armed-but-idle
+/// compressor would multiply by 0.9999… forever — this is what makes
+/// "armed over quiet material moves no bytes" EXACT (and it is the
+/// denormal flush for the dB domain, same job as FLUSH_FLOOR).
+pub const GR_FLUSH_DB: f32 = 1e-3;
+
+/// The compressor's knobs (the `.zon`/editor shape; the audio-side
+/// processor is `Compressor` below).
+pub const Comp = struct {
+    on: bool = false,
+    thr_db: f32 = -18.0,
+    ratio: f32 = 2.0,
+    atk_ms: f32 = 10.0,
+    rel_ms: f32 = 200.0,
+    mk_db: f32 = 0.0,
+
+    pub fn virgin(self: *const Comp) bool {
+        const d = Comp{};
+        return !self.on and self.thr_db == d.thr_db and
+            self.ratio == d.ratio and self.atk_ms == d.atk_ms and
+            self.rel_ms == d.rel_ms and self.mk_db == d.mk_db;
+    }
+};
+
+/// The limiter's knobs. Default ceiling −0.3 dB (the mastering
+/// convention) — but the STAGE is born bypassed like everything else.
+pub const Lim = struct {
+    on: bool = false,
+    ceil_db: f32 = -0.3,
+
+    pub fn virgin(self: *const Lim) bool {
+        return !self.on and self.ceil_db == (Lim{}).ceil_db;
+    }
+};
+
 /// THE ROOM — everything the mixer owns (the `.zon`'s `.mixer` block).
 /// The UI is the only writer; audio-side consumers copy via generation.
 pub const Room = struct {
     it_sum: Strip = .{},
     chips: [MAX_CHIPS]Strip = @splat(.{}),
     master: Strip = .{},
+    /// The master DYNAMICS (I.3e): comp then limiter, AFTER the master
+    /// fader (M17's signal path — pushing the fader drives the comp).
+    comp: Comp = .{},
+    lim: Lim = .{},
     /// Per-IT-channel EQ (the console's left half). Sparse in the
     /// `.zon`; indices are CHANNELS (the fixed home — parked channels
     /// keep their entries, SD channels 52..63 never get one).
@@ -78,6 +143,7 @@ pub const Room = struct {
 
     pub fn virgin(self: *const Room) bool {
         if (!self.it_sum.virgin() or !self.master.virgin()) return false;
+        if (!self.comp.virgin() or !self.lim.virgin()) return false;
         for (&self.chips) |*c| {
             if (!c.virgin()) return false;
         }
@@ -323,13 +389,175 @@ pub const Eq3 = struct {
     }
 };
 
+// ------------------------------------------------------- the dynamics
+//
+// Both processors are STEREO-LINKED (one gain for both lanes — an
+// unlinked pair would drag the image toward the quiet side) and work
+// per sample with no lookahead, so they add ZERO latency and an armed
+// render lines up sample-for-sample with a bypassed one.
+
+/// ln(10)/20 and its inverse — the per-sample dB<->linear hot path
+/// (@exp/@log; the knob-rate code keeps the readable pow form).
+const DB_TO_LN: f32 = 0.11512925464970229;
+const LN_TO_DB: f32 = 8.685889638065036;
+
+/// -120 dB detector floor: below this the log domain has nothing to
+/// say (and log(0) must never happen).
+const DET_FLOOR_LIN: f32 = 1e-6;
+const DET_FLOOR_DB: f32 = -120.0;
+
+inline fn linToDbFast(lin: f32) f32 {
+    return if (lin < DET_FLOOR_LIN) DET_FLOOR_DB else LN_TO_DB * @log(lin);
+}
+
+inline fn dbToLinFast(db: f32) f32 {
+    return @exp(db * DB_TO_LN);
+}
+
+/// One-pole smoothing coefficient for a time constant in ms.
+fn smoothCoef(ms: f32, rate: f32) f32 {
+    return @exp(-1.0 / (@max(ms, 0.01) * 0.001 * rate));
+}
+
+/// The master compressor: log-domain feed-forward with a fixed soft
+/// knee (COMP_KNEE_DB) and a BRANCHING one-pole on the gain reduction —
+/// the attack coefficient while reduction grows, the release while it
+/// recovers (the standard digital design; Giannoulis/Massberg/Reiss).
+/// Deterministic pure f32, so offline renders stay byte-reproducible.
+///
+/// THE EXACT-UNITY LAW: gr flushes to 0 (GR_FLUSH_DB), dbToLinFast(0)
+/// is exactly 1.0, and makeup 0 dB caches mk_lin exactly 1.0 — so an
+/// armed compressor over sub-knee material multiplies by exactly 1.0,
+/// which IEEE754 makes a byte no-op. Armed-but-idle moves no bytes.
+pub const Compressor = struct {
+    on: bool = false,
+    thr: f32 = -18.0,
+    inv_ratio: f32 = 0.5,
+    a_atk: f32 = 0,
+    a_rel: f32 = 0,
+    mk_lin: f32 = 1.0,
+    cached: Comp = .{},
+    configured: bool = false,
+    /// smoothed gain reduction, dB (<= 0) — the one state word
+    gr_db: f32 = 0,
+
+    pub fn config(self: *Compressor, rate: u32, k: *const Comp) void {
+        const was_on = self.on;
+        self.on = k.on;
+        if (!self.configured or k.thr_db != self.cached.thr_db or
+            k.ratio != self.cached.ratio or k.atk_ms != self.cached.atk_ms or
+            k.rel_ms != self.cached.rel_ms or k.mk_db != self.cached.mk_db)
+        {
+            const r: f32 = @floatFromInt(rate);
+            self.thr = k.thr_db;
+            self.inv_ratio = 1.0 / @max(k.ratio, COMP_RATIO_MIN);
+            self.a_atk = smoothCoef(k.atk_ms, r);
+            self.a_rel = smoothCoef(k.rel_ms, r);
+            self.mk_lin = dbToLin(k.mk_db);
+            self.cached = k.*;
+            self.configured = true;
+        }
+        // arming starts transparent (gr 0) and reacts within its own
+        // attack — the stage was not audible before, nothing rang in
+        if (!was_on and self.on) self.gr_db = 0;
+    }
+
+    /// Interleaved stereo, in place. Returns the span's MAX reduction
+    /// in dB (>= 0, makeup excluded — the GR meter's number).
+    pub fn processStereo(self: *Compressor, buf: []f32) f32 {
+        const knee = COMP_KNEE_DB;
+        const slope = self.inv_ratio - 1.0; // <= 0
+        var gr = self.gr_db;
+        var max_red: f32 = 0;
+        var i: usize = 0;
+        while (i + 1 < buf.len) : (i += 2) {
+            const peak = @max(@abs(buf[i]), @abs(buf[i + 1]));
+            const over = linToDbFast(peak) - self.thr;
+            // the soft-knee gain computer: 0 below the knee, the full
+            // ratio line above it, the quadratic blend inside
+            const tgt: f32 = if (2.0 * over <= -knee)
+                0
+            else if (2.0 * over >= knee)
+                slope * over
+            else blk: {
+                const t = over + knee * 0.5;
+                break :blk slope * t * t / (2.0 * knee);
+            };
+            const a = if (tgt < gr) self.a_atk else self.a_rel;
+            gr = a * gr + (1.0 - a) * tgt;
+            if (tgt == 0 and gr > -GR_FLUSH_DB) gr = 0; // the exact-unity law
+            const g = dbToLinFast(gr) * self.mk_lin;
+            buf[i] *= g;
+            buf[i + 1] *= g;
+            max_red = @max(max_red, -gr);
+        }
+        self.gr_db = gr;
+        return max_red;
+    }
+};
+
+/// The master limiter: instant-attack peak envelope, one auto release
+/// (LIM_REL_MS), gain = min(1, ceiling/env). env >= |sample| at every
+/// step, so NOTHING leaves above the ceiling — a true zero-latency
+/// brickwall (the price is honest: fast attacks distort instead of
+/// overshooting, the tracker way).
+///
+/// THE HARD-BYPASS LAW (M17, ratified): while the envelope sits at or
+/// under the ceiling the gain is EXACTLY 1.0 and the buffer is not
+/// even multiplied — arming the limiter over material that never
+/// crosses the ceiling moves no bytes. The release tail is finite:
+/// env decays exponentially, drops under the ceiling, and the stage
+/// returns to the untouched path (flushTiny parks the state at 0).
+pub const Limiter = struct {
+    on: bool = false,
+    ceil_lin: f32 = 1.0,
+    rel_coef: f32 = 0,
+    cached: Lim = .{},
+    configured: bool = false,
+    env: f32 = 0,
+
+    pub fn config(self: *Limiter, rate: u32, k: *const Lim) void {
+        const was_on = self.on;
+        self.on = k.on;
+        if (!self.configured or k.ceil_db != self.cached.ceil_db) {
+            self.ceil_lin = dbToLin(k.ceil_db);
+            self.rel_coef = smoothCoef(LIM_REL_MS, @floatFromInt(rate));
+            self.cached = k.*;
+            self.configured = true;
+        }
+        if (!was_on and self.on) self.env = 0;
+    }
+
+    /// Interleaved stereo, in place. Returns the span's MAX reduction
+    /// in dB (>= 0) for the GR meter.
+    pub fn processStereo(self: *Limiter, buf: []f32) f32 {
+        var env = self.env;
+        var max_red: f32 = 0;
+        var i: usize = 0;
+        while (i + 1 < buf.len) : (i += 2) {
+            const peak = @max(@abs(buf[i]), @abs(buf[i + 1]));
+            env = @max(peak, env * self.rel_coef);
+            if (env > self.ceil_lin) {
+                const g = self.ceil_lin / env;
+                buf[i] *= g;
+                buf[i + 1] *= g;
+                max_red = @max(max_red, -linToDbFast(g));
+            }
+        }
+        self.env = flushTiny(env);
+        return max_red;
+    }
+};
+
 // ------------------------------------------------------- the master chain
 
 /// The MASTER strip's audio side: works IN PLACE on the final bus, and
 /// is invoked by the two owners of a full mix — the live callback
 /// (before the tap, so the viz sees post-master audio) and `runRender`.
-/// The chain is EQ then fader (M17's signal path); the
-/// compressor/limiter join in I.3e. Every stage born bypassed.
+/// The chain is EQ → fader → COMP → LIMITER (M17's signal path — the
+/// fader drives the comp, the ceiling caps the out). Every stage born
+/// bypassed and independently switched: a bypassed stage is the
+/// indirection not taken, never identity math.
 pub const MasterChain = struct {
     room: ?*const Room = null,
     room_gen: ?*const std.atomic.Value(u32) = null,
@@ -340,6 +568,12 @@ pub const MasterChain = struct {
     tgt: f32 = 1.0,
     ramp: GainRamp = .{},
     eq: Eq3 = .{},
+    comp: Compressor = .{},
+    lim: Limiter = .{},
+    /// The GR meter's feed (0 = comp, 1 = limiter): span-max gain
+    /// reduction in dB, max-merged f32 bitcasts — the chip peaks'
+    /// publish pattern; the UI swap-reads and decays.
+    gr_pub: [2]std.atomic.Value(u32) = .{ .init(0), .init(0) },
 
     pub fn wire(
         self: *MasterChain,
@@ -360,6 +594,15 @@ pub const MasterChain = struct {
         self.tgt = 1.0;
         self.ramp = .{};
         self.eq = .{};
+        self.comp = .{};
+        self.lim = .{};
+        self.gr_pub[0].store(0, .monotonic);
+        self.gr_pub[1].store(0, .monotonic);
+    }
+
+    fn pubMax(slot: *std.atomic.Value(u32), red: f32) void {
+        const old: f32 = @bitCast(slot.load(.monotonic));
+        if (red > old) slot.store(@bitCast(red), .monotonic);
     }
 
     pub fn process(self: *MasterChain, out: []f32) void {
@@ -367,7 +610,8 @@ pub const MasterChain = struct {
             const gen = g.load(.acquire);
             if (gen != self.seen) {
                 self.seen = gen;
-                const m = &self.room.?.master;
+                const r = self.room.?;
+                const m = &r.master;
                 const was_on = self.on;
                 self.on = m.fader.on;
                 self.tgt = dbToLin(m.fader.db);
@@ -376,13 +620,16 @@ pub const MasterChain = struct {
                 // from (and offline renders stay deterministic)
                 if (!was_on and self.on) self.ramp.snap(self.tgt);
                 self.eq.config(self.rate, &m.eq);
+                self.comp.config(self.rate, &r.comp);
+                self.lim.config(self.rate, &r.lim);
             }
         }
-        // EQ before the fader (the signal path); with both stages
+        // the signal path, each stage its own switch; with everything
         // bypassed the buffer is never touched — the old path
         if (self.eq.on) self.eq.processStereo(out);
-        if (!self.on) return;
-        self.ramp.apply(out, self.tgt, self.rate);
+        if (self.on) self.ramp.apply(out, self.tgt, self.rate);
+        if (self.comp.on) pubMax(&self.gr_pub[0], self.comp.processStereo(out));
+        if (self.lim.on) pubMax(&self.gr_pub[1], self.lim.processStereo(out));
     }
 };
 
@@ -541,6 +788,150 @@ test "master chain: the EQ stage engages before the fader and bypasses clean" {
     try std.testing.expect(buf[0] != ref[0]);
 }
 
+test "comp: armed but idle is EXACT identity (the exact-unity law)" {
+    // sub-knee material with makeup 0: gr flushes to 0, mk_lin is 1.0,
+    // and x * 1.0 is a byte no-op — an armed-but-idle compressor moves
+    // no bytes, the limiter's hard-bypass law extended to the comp
+    var c = Compressor{};
+    const k = Comp{ .on = true }; // thr -18, knee 6: idle under -21 dB
+    c.config(48000, &k);
+    var buf: [4096]f32 = undefined;
+    for (&buf, 0..) |*s, i| s.* = 0.05 * @sin(@as(f32, @floatFromInt(i)) * 0.1);
+    var ref: [4096]f32 = undefined;
+    @memcpy(&ref, &buf);
+    const red = c.processStereo(&buf);
+    try std.testing.expectEqualSlices(f32, &ref, &buf);
+    try std.testing.expectEqual(@as(f32, 0), red);
+    try std.testing.expectEqual(@as(f32, 0), c.gr_db);
+}
+
+test "comp: a steady signal lands on the knee math's own prediction" {
+    // a +-A square keeps |x| CONSTANT, so the log-domain computer sees
+    // one number and the smoother converges exactly — the rendered
+    // amplitude must equal the formula's (the I.3c rule: the test
+    // derives its expectation from the math, not from intuition)
+    const thr: f32 = -18.0;
+    const ratio: f32 = 4.0;
+    const cases = [_]struct { amp: f32, mk: f32 }{
+        .{ .amp = 0.5, .mk = 0 }, // over = 11.98: the full ratio line
+        .{ .amp = 0.15848932, .mk = 0 }, // -16 dB, over 2: inside the knee
+        .{ .amp = 0.5, .mk = 6.0 }, // makeup rides after reduction
+    };
+    for (cases) |cs| {
+        var c = Compressor{};
+        const k = Comp{ .on = true, .thr_db = thr, .ratio = ratio, .mk_db = cs.mk };
+        c.config(48000, &k);
+        var buf: [96000]f32 = undefined;
+        for (&buf, 0..) |*s, i| { // 100 Hz square, both lanes
+            const ph = (i / 2) % 480;
+            s.* = if (ph < 240) cs.amp else -cs.amp;
+        }
+        const red = c.processStereo(&buf);
+        // the prediction, straight from the knee formula
+        const over = 20.0 * std.math.log10(cs.amp) - thr;
+        const slope = 1.0 / ratio - 1.0;
+        const gr: f32 = if (2.0 * over >= COMP_KNEE_DB)
+            slope * over
+        else
+            slope * (over + COMP_KNEE_DB / 2.0) * (over + COMP_KNEE_DB / 2.0) /
+                (2.0 * COMP_KNEE_DB);
+        const want = cs.amp * dbToLin(gr) * dbToLin(cs.mk);
+        var peak: f32 = 0; // settled tail: the last quarter
+        for (buf[72000..]) |s| peak = @max(peak, @abs(s));
+        try std.testing.expectApproxEqRel(want, peak, 0.01);
+        try std.testing.expectApproxEqAbs(-gr, red, 0.15);
+    }
+}
+
+test "comp: attack and release move at their knobs' speed" {
+    var c = Compressor{};
+    const k = Comp{ .on = true, .thr_db = -18, .ratio = 4, .atk_ms = 10, .rel_ms = 200 };
+    c.config(48000, &k);
+    // a loud step from silence: after one attack tau (10 ms = 480
+    // frames) the reduction sits at 63% of its -8.98 dB target
+    const tgt: f32 = (1.0 / 4.0 - 1.0) * (20.0 * std.math.log10(0.5) + 18.0);
+    var loud: [2 * 4800]f32 = @splat(0.5);
+    _ = c.processStereo(loud[0 .. 2 * 480]);
+    try std.testing.expectApproxEqRel(tgt * 0.632, c.gr_db, 0.05);
+    _ = c.processStereo(loud[2 * 480 ..]); // settle the rest (100 ms)
+    const settled = c.gr_db;
+    try std.testing.expectApproxEqRel(tgt, settled, 0.02);
+    // drop to quiet: after one release tau (200 ms) 37% remains
+    var quiet: [2 * 9600]f32 = @splat(0.01);
+    _ = c.processStereo(&quiet);
+    try std.testing.expectApproxEqRel(settled * 0.368, c.gr_db, 0.06);
+}
+
+test "limiter: hard-bypass at unity — armed under the ceiling moves no bytes" {
+    var l = Limiter{};
+    const k = Lim{ .on = true }; // ceiling -0.3 dB
+    l.config(48000, &k);
+    var buf: [8192]f32 = undefined;
+    for (&buf, 0..) |*s, i| s.* = 0.5 * @sin(@as(f32, @floatFromInt(i)) * 0.05);
+    var ref: [8192]f32 = undefined;
+    @memcpy(&ref, &buf);
+    const red = l.processStereo(&buf);
+    try std.testing.expectEqualSlices(f32, &ref, &buf);
+    try std.testing.expectEqual(@as(f32, 0), red);
+}
+
+test "limiter: a true brickwall, and the release rings down to the untouched path" {
+    var l = Limiter{};
+    const k = Lim{ .on = true, .ceil_db = -1.0 };
+    l.config(48000, &k);
+    const ceil_lin = dbToLin(-1.0);
+    // a nasty deterministic signal swinging to +-1.8
+    var hot: [48000]f32 = undefined;
+    for (&hot, 0..) |*s, i| {
+        const t = @as(f32, @floatFromInt(i));
+        s.* = 1.8 * @sin(t * 0.013) * @sin(t * 0.00037);
+    }
+    const red = l.processStereo(&hot);
+    for (hot) |s| try std.testing.expect(@abs(s) <= ceil_lin * 1.0001);
+    try std.testing.expect(red > 4.0); // 1.8 into 0.891 is > 4 dB of clamp
+    // then quiet material: the envelope decays under the ceiling and
+    // the tail comes back BYTE-UNTOUCHED — the finite-tail promise
+    var quiet: [96000]f32 = undefined;
+    for (&quiet, 0..) |*s, i| s.* = 0.2 * @sin(@as(f32, @floatFromInt(i)) * 0.07);
+    var refq: [96000]f32 = undefined;
+    @memcpy(&refq, &quiet);
+    _ = l.processStereo(&quiet);
+    try std.testing.expectEqualSlices(f32, refq[48000..], quiet[48000..]);
+}
+
+test "master chain: the fader drives the comp, the ceiling caps the out" {
+    var room: Room = .{};
+    var gen = std.atomic.Value(u32).init(1);
+    var mc: MasterChain = .{};
+    mc.wire(&room, &gen, 48000);
+    // fader +12 pushes a -24 dB square to -12 dB, ACROSS the -18 dB
+    // threshold: gain reduction can only happen if the fader runs
+    // FIRST (comp-before-fader would see sub-knee material and idle)
+    room.master.fader = .{ .on = true, .db = 12.0 };
+    room.comp = .{ .on = true, .thr_db = -18, .ratio = 4 };
+    _ = gen.fetchAdd(1, .release);
+    var buf: [96000]f32 = undefined;
+    for (&buf, 0..) |*s, i| {
+        const ph = (i / 2) % 480;
+        s.* = if (ph < 240) 0.063095734 else -0.063095734; // -24 dB
+    }
+    mc.process(&buf);
+    const gr_comp: f32 = @bitCast(mc.gr_pub[0].swap(0, .monotonic));
+    try std.testing.expect(gr_comp > 3.0); // ~ -4.2 dB of reduction
+    // and the limiter is the LAST word: wide open fader, low ceiling
+    room.comp = .{};
+    room.lim = .{ .on = true, .ceil_db = -6.0 };
+    _ = gen.fetchAdd(1, .release);
+    var loud: [9600]f32 = @splat(0.25); // +12 dB fader -> 0.995
+    mc.process(&loud);
+    var peak: f32 = 0;
+    for (loud) |s| peak = @max(peak, @abs(s));
+    try std.testing.expectApproxEqRel(dbToLin(-6.0), peak, 0.001);
+    const gr_lim: f32 = @bitCast(mc.gr_pub[1].swap(0, .monotonic));
+    try std.testing.expect(gr_lim > 5.0); // ~6 dB held at the ceiling
+    try std.testing.expectEqual(@as(u32, 0), mc.gr_pub[1].load(.monotonic));
+}
+
 test "dbToLin: 0 dB is exactly unity, -6 dB is half-ish, +6 doubles" {
     try std.testing.expectEqual(@as(f32, 1.0), dbToLin(0));
     try std.testing.expectApproxEqAbs(@as(f32, 0.5012), dbToLin(-6), 0.001);
@@ -555,6 +946,15 @@ test "a virgin room knows it is virgin, and one knob ends that" {
     r.chips[2].fader.db = 0;
     try std.testing.expect(r.virgin());
     r.chan_eq[3].on = true;
+    try std.testing.expect(!r.virgin());
+    r.chan_eq[3].on = false;
+    // the dynamics follow the same rule: a dialed-but-bypassed knob is
+    // NOT virgin (the value must save for A/B), the default one is
+    r.comp.thr_db = -20.0;
+    try std.testing.expect(!r.virgin());
+    r.comp.thr_db = (Comp{}).thr_db;
+    try std.testing.expect(r.virgin());
+    r.lim.on = true;
     try std.testing.expect(!r.virgin());
 }
 

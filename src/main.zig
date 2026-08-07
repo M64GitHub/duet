@@ -1841,6 +1841,12 @@ fn runShot(
         st.mix_room.chan_eq[1] = .{ .on = true, .lo_db = 2, .hi_db = -3 };
         st.mix_room.chips[0].eq = .{ .on = true, .mid_db = -2 };
         st.mix_sid_mute = 0b010; // one saved voice mute on the title
+        // the DYN tower lit (I.3e): a working comp and an armed
+        // limiter, the GR bars parked mid-hang like the env dot
+        st.mix_room.comp = .{ .on = true, .thr_db = -20, .ratio = 4 };
+        st.mix_room.lim = .{ .on = true };
+        st.mix_gr_comp = 4.2;
+        st.mix_gr_lim = 0.8;
         st.mix_ch_level = @splat(0);
         st.mix_ch_level[0] = 0.85;
         st.mix_ch_level[1] = 0.45;
@@ -2495,6 +2501,25 @@ fn runBench(allocator: std.mem.Allocator) !void {
             done2 += n;
         }
         Stage.line("MASTER chain, fader+EQ", t2.read(), frames_total);
+        // the dynamics (I.3e): comp + limiter WORKING, not idling —
+        // the buffer refills hot enough to cross both thresholds
+        room.comp = .{ .on = true, .thr_db = -18, .ratio = 4 };
+        room.lim = .{ .on = true, .ceil_db = -1.0 };
+        _ = room_gen.fetchAdd(1, .release);
+        var t3 = std.time.Timer.start() catch unreachable;
+        var done3: usize = 0;
+        while (done3 < frames_total) {
+            const n = @min(buf.len / 2, frames_total - done3);
+            for (buf[0 .. n * 2], 0..) |*s, bi| s.* = 0.9 *
+                @sin(@as(f32, @floatFromInt(done3 * 2 + bi)) * 0.01);
+            mc.process(buf[0 .. n * 2]);
+            done3 += n;
+        }
+        Stage.line("MASTER chain, EQ+comp+limiter", t3.read(), frames_total);
+        room.comp = .{};
+        room.lim = .{};
+        room.master = .{};
+        _ = room_gen.fetchAdd(1, .release);
     }
 
     // ---- reSID: four chips, gated saw on every voice, faders on/off
@@ -3180,6 +3205,55 @@ fn applyRoomEq(
     st.dirty = true;
 }
 
+/// The master dynamics land (I.3e), the EQ's shape: the WHOLE new
+/// state is one record (arm-by-nudge undoes as one gesture), then the
+/// generation bump — the chain reconfigures at the next span boundary.
+fn applyRoomComp(sess: *Session, st: *hud.State, new: dsp.Comp) void {
+    const before = sess.room.comp;
+    if (std.meta.eql(before, new)) return;
+    sess.room.comp = new;
+    sess.undo.push(
+        .mixer,
+        .mix_comp,
+        .{ .comp = .{
+            .on = before.on,
+            .thr = before.thr_db,
+            .ratio = before.ratio,
+            .atk = before.atk_ms,
+            .rel = before.rel_ms,
+            .mk = before.mk_db,
+        } },
+        .{ .comp = .{
+            .on = new.on,
+            .thr = new.thr_db,
+            .ratio = new.ratio,
+            .atk = new.atk_ms,
+            .rel = new.rel_ms,
+            .mk = new.mk_db,
+        } },
+        undoRun(st),
+    );
+    _ = sess.room_gen.fetchAdd(1, .release);
+    sess.dirty = true;
+    st.dirty = true;
+}
+
+fn applyRoomLim(sess: *Session, st: *hud.State, new: dsp.Lim) void {
+    const before = sess.room.lim;
+    if (std.meta.eql(before, new)) return;
+    sess.room.lim = new;
+    sess.undo.push(
+        .mixer,
+        .mix_lim,
+        .{ .lim = .{ .on = before.on, .ceil = before.ceil_db } },
+        .{ .lim = .{ .on = new.on, .ceil = new.ceil_db } },
+        undoRun(st),
+    );
+    _ = sess.room_gen.fetchAdd(1, .release);
+    sess.dirty = true;
+    st.dirty = true;
+}
+
 /// THE MIXER's keys (M17/I.3b): movy -> mixedit.Key, then the returned
 /// values through the house paths — the song facts via
 /// applyChanFieldByChan (undo .channels + gen + masks), the room's
@@ -3289,6 +3363,8 @@ fn mixerNav(
             ce.eq,
         ),
         .master_eq => |e| applyRoomEq(sess, st, .{ .mix_eq = 5 }, &sess.room.master.eq, e),
+        .master_comp => |cv| applyRoomComp(sess, st, cv),
+        .master_lim => |lv| applyRoomLim(sess, st, lv),
         .chip_pan => |cp| {
             const before = sess.rig.chips[cp.chip].pan;
             if (before != cp.pan) {
@@ -5563,6 +5639,29 @@ fn applyUndoRecord(sess: *Session, st: *hud.State, scope: undo.Scope, rec: undo.
                     if (chan >= itf.MAX_CHANNELS) return;
                     sess.room.chan_eq[chan] =
                         .{ .on = e.on, .lo_db = e.lo, .mid_db = e.mid, .hi_db = e.hi };
+                    _ = sess.room_gen.fetchAdd(1, .release);
+                },
+                .mix_comp => {
+                    const cv = switch (v) {
+                        .comp => |x| x,
+                        else => return,
+                    };
+                    sess.room.comp = .{
+                        .on = cv.on,
+                        .thr_db = cv.thr,
+                        .ratio = cv.ratio,
+                        .atk_ms = cv.atk,
+                        .rel_ms = cv.rel,
+                        .mk_db = cv.mk,
+                    };
+                    _ = sess.room_gen.fetchAdd(1, .release);
+                },
+                .mix_lim => {
+                    const lv = switch (v) {
+                        .lim => |x| x,
+                        else => return,
+                    };
+                    sess.room.lim = .{ .on = lv.on, .ceil_db = lv.ceil };
                     _ = sess.room_gen.fetchAdd(1, .release);
                 },
                 else => return,
@@ -9539,6 +9638,12 @@ fn runTerminal(
                 st.mix_clip = true;
                 st.mix_clip_until = st.frame_no + 120;
             } else if (st.frame_no >= st.mix_clip_until) st.mix_clip = false;
+            // the DYN tower's GR meters: swap-read the chain's span
+            // maxima, decay UI-side (the peaks' own ballistics)
+            const gc: f32 = @bitCast(sess.master_chain.gr_pub[0].swap(0, .monotonic));
+            st.mix_gr_comp = @max(gc, st.mix_gr_comp * fall);
+            const gl: f32 = @bitCast(sess.master_chain.gr_pub[1].swap(0, .monotonic));
+            st.mix_gr_lim = @max(gl, st.mix_gr_lim * fall);
         }
 
         // ---- pixels: gradient + glow accents (the viz page takes over,

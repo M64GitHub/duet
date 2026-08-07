@@ -1,21 +1,26 @@
 //! THE MIXER (M17, I.3b) — the console screen. One page: `CH01..CHnn`
 //! then the live chips SCROLL on the left, and the OUTPUT SECTION —
-//! IT-SUM, then MASTER — is PINNED at the right edge (SPLIT's rule:
-//! pinning, not panes; the one cursor walks straight across the seam).
+//! IT-SUM · MASTER · DYN — is PINNED at the right edge in signal
+//! order (SPLIT's rule: pinning, not panes; the one cursor walks
+//! straight across the seam).
 //!
 //! Two layers, the house convention: the TEXT face carries every value
 //! and state (names, dB, IT units, BYP/ON, M/S, the saved voice mutes)
 //! so `--dump-screen --page mixer` sees the whole console; the PIXEL
 //! face is the meters — one glowing bar per strip, PCM ice / SID amber
 //! (the density strip's own palette), the chip's three ADSR minis, the
-//! MASTER's L/R pair with the honest CLIP red. The meter zone's text
-//! cells stay TRANSPARENT (ch == 0) — a space would punch a hole in
-//! the pixels (GOTCHAS § movy).
+//! MASTER's L/R pair with the honest CLIP red, and the DYN tower's
+//! GR bars HANGING from the top (I.3e). The meter zone's text cells
+//! stay TRANSPARENT (ch == 0) — a space would punch a hole in the
+//! pixels (GOTCHAS § movy).
 //!
 //! The reducer behind the keys is `mixedit.zig`; main.zig applies its
 //! values through the same paths as every other editor. The EQ section
 //! (I.3c) is four rows per strip — the ON/BYP state row over LO/MID/HI
-//! — uniform across every strip kind, the M17 rule.
+//! — uniform across every MIXING strip (the M17 rule); the DYN tower
+//! is a processor UNIT, self-labeled, its 8 rows the comp section
+//! over the limiter's — because 8 more gutter rows would have starved
+//! the meter zone at the 80x24 floor (the I.3e layout amendment).
 
 const std = @import("std");
 const movy = @import("movy");
@@ -87,6 +92,7 @@ fn stripName(st: *const hud.State, ref: mixedit.StripRef, buf: *[10]u8) []const 
         },
         .it_sum => "IT SUM",
         .master => "MASTER",
+        .dyn => "DYN",
     };
 }
 
@@ -104,6 +110,23 @@ fn eqKnobs(st: *const hud.State, ref: mixedit.StripRef) dsp.Eq {
         .chip => |c| st.mix_room.chips[c].eq,
         .it_sum => st.mix_room.it_sum.eq,
         .master => st.mix_room.master.eq,
+        .dyn => .{}, // the tower has no EQ; its sections dim themselves
+    };
+}
+
+/// The DYN tower's 3-char row labels — the tower is SELF-LABELED: the
+/// left gutter names the COMMON strip shape, which these rows are not.
+fn dynLabel(slot: mixedit.Slot) []const u8 {
+    return switch (slot) {
+        .comp => "CMP",
+        .comp_thr => "THR",
+        .comp_rat => "RAT",
+        .comp_atk => "ATK",
+        .comp_rel => "REL",
+        .comp_mk => "MK",
+        .lim => "LIM",
+        .lim_ceil => "CEI",
+        else => "",
     };
 }
 
@@ -127,7 +150,7 @@ fn slotText(
                 .it_sum => st.mix_room.it_sum.fader,
                 .master => st.mix_room.master.fader,
                 .chip => |c| st.mix_room.chips[c].fader,
-                .chan => return "",
+                .chan, .dyn => return "",
             };
             var fb: [6]u8 = undefined;
             const t = mixedit.faderText(f, &fb);
@@ -148,7 +171,7 @@ fn slotText(
                 m.?.chan_pan[c] & ordedit.PAN_MUTE_BIT != 0) "MUTE" else "on",
             .chip => |c| return if (st.mix_strip_mute[1 + c]) "MUTE" else "on",
             .it_sum => return if (st.mix_strip_mute[0]) "MUTE" else "on",
-            .master => return "",
+            .master, .dyn => return "",
         },
         .solo => switch (ref) {
             .chan => |c| return if (st.mix_solo_chans >> @intCast(c) & 1 == 1)
@@ -160,7 +183,7 @@ fn slotText(
             else
                 "-",
             .it_sum => return if (st.mix_solo_strips & 1 == 1) "SOLO" else "-",
-            .master => return "",
+            .master, .dyn => return "",
         },
         // the EQ section (I.3c): the state as TEXT (the s27 rule) over
         // the three bands in signed whole dB
@@ -177,13 +200,48 @@ fn slotText(
             @memcpy(buf[0..t.len], t);
             return buf[0..t.len];
         },
+        // the DYN tower (I.3e): state rows carry the LIVE gain
+        // reduction as text (the GR meter's twin — a number can only
+        // mean ON), knob rows their value in the knob's own dialect
+        .comp => {
+            var sb: [6]u8 = undefined;
+            const t = mixedit.dynStateText(st.mix_room.comp.on, st.mix_gr_comp, &sb);
+            @memcpy(buf[0..t.len], t);
+            return buf[0..t.len];
+        },
+        .lim => {
+            var sb: [6]u8 = undefined;
+            const t = mixedit.dynStateText(st.mix_room.lim.on, st.mix_gr_lim, &sb);
+            @memcpy(buf[0..t.len], t);
+            return buf[0..t.len];
+        },
+        .comp_thr, .comp_rat, .comp_atk, .comp_rel, .comp_mk, .lim_ceil => {
+            const c = st.mix_room.comp;
+            const v: f32 = switch (slot) {
+                .comp_thr => c.thr_db,
+                .comp_rat => c.ratio,
+                .comp_atk => c.atk_ms,
+                .comp_rel => c.rel_ms,
+                .comp_mk => c.mk_db,
+                else => st.mix_room.lim.ceil_db,
+            };
+            var vb: [6]u8 = undefined;
+            const t = mixedit.dynValText(slot, v, &vb);
+            @memcpy(buf[0..t.len], t);
+            return buf[0..t.len];
+        },
     }
 }
 
 /// Which slot of the walk a display row shows for this strip kind
 /// (row 0 = LVL, 1 = PAN, 2 = MUT, 3 = SOL, 4..7 = the EQ section —
-/// the gutter's order).
+/// the gutter's order). The DYN tower is its own 8 rows, 1:1 with its
+/// walk — self-labeled, so the gutter does not apply there.
 fn slotAtRow(ref: mixedit.StripRef, row: usize) ?mixedit.Slot {
+    if (ref == .dyn) {
+        const sl = mixedit.slotsOf(ref);
+        return if (row < sl.len) sl[row] else null;
+    }
     switch (row) {
         // the EQ section is UNIFORM (M17: every strip, one shape)
         4 => return .eq,
@@ -203,6 +261,7 @@ fn slotAtRow(ref: mixedit.StripRef, row: usize) ?mixedit.Slot {
             else => null, // no pan pot on the sum (I.3f: width, maybe)
         },
         .master => if (row == 0) .fader else null,
+        .dyn => unreachable,
     };
 }
 
@@ -310,6 +369,38 @@ fn drawStrip(
         const txt = slotText(st, ref, slot, &vbuf);
         const on_cursor = selected and
             st.mix_cur.slot == walkIndexOfPub(ref, slot);
+        if (ref == .dyn) {
+            // the tower is SELF-LABELED: "THR  -18" — label dim, value
+            // bright, the whole row dims with its section's bypass
+            // (the words still carry the state, the s27 rule)
+            const label = dynLabel(slot);
+            const sec_on = if (mixedit.isCompSlot(slot))
+                st.mix_room.comp.on
+            else
+                st.mix_room.lim.on;
+            var cell: [STRIP_W]u8 = @splat(' ');
+            @memcpy(cell[1 .. 1 + label.len], label);
+            // usize, spelled out: @min against the comptime bound 4
+            // NARROWS the result to u3, and `5 + n` then overflows a
+            // u3 at n = 3 (GOTCHAS § Zig 0.15 — the old generic cell
+            // path survives the same pattern only because 1 + 6 lands
+            // exactly on u3's ceiling)
+            const n: usize = @min(txt.len, cell.len - 5);
+            @memcpy(cell[5 .. 5 + n], txt[0..n]);
+            if (on_cursor) {
+                c.putStr(x, r0 + row, &cell, theme.cursor_fg, theme.cursor_bg);
+            } else {
+                c.putStr(x, r0 + row, cell[0..5], theme.text_dim, theme.bg);
+                c.putStr(
+                    x + 5,
+                    r0 + row,
+                    cell[5..],
+                    if (sec_on) theme.text else theme.text_dim,
+                    theme.bg,
+                );
+            }
+            continue;
+        }
         // the traffic colours: MUTED red, SOLO green (m64)
         const state_col: ?theme.Rgb = switch (slot) {
             .mute => if (std.mem.eql(u8, txt, "MUTE")) theme.mute_red else null,
@@ -366,11 +457,19 @@ fn footer(
             .eq_lo => "LOW shelf 120 Hz  +/-1 dB  SH+UP/DN 3  0 flat  ENTER byp",
             .eq_mid => "MID peak 1.2 kHz  +/-1 dB  SH+UP/DN 3  0 flat  ENTER byp",
             .eq_hi => "HIGH shelf 8 kHz  +/-1 dB  SH+UP/DN 3  0 flat  ENTER byp",
+            .comp => "master COMP (after the fader)  ENTER/b bypass  0 defaults  the bar hangs its GR",
+            .comp_thr => "COMP threshold dB: where reduction starts  +/-1  SH+UP/DN 6  0 = -18",
+            .comp_rat => "COMP ratio: dB in per dB out above THR  +/- walk 1.5..20  (6 dB soft knee)",
+            .comp_atk => "COMP attack ms  +/- walk 0.1..30 - slower lets transients punch through",
+            .comp_rel => "COMP release ms  +/- walk 50..1600 - how fast the gain comes back",
+            .comp_mk => "COMP makeup dB after reduction  +/-0.5  SH+UP/DN 3  0 = none",
+            .lim => "master LIMITER: silent until the ceiling, then a brickwall  ENTER/b bypass",
+            .lim_ceil => "LIM ceiling dB - output NEVER passes this  +/-0.1  SH+UP/DN 1  0 = -0.3",
         };
     };
     c.putStr(1, c.h - 1, hint, theme.text, theme.header_bg);
     const tw = hud.drawTimeChip(c, st);
-    const tag = "[faders + EQ live - filter I.3d]";
+    const tag = "[the full console - I.3f dreams]";
     if (tag.len + 1 + tw < c.w)
         c.putStr(c.w - tag.len - 1 - tw, c.h - 1, tag, theme.text_dim, theme.header_bg);
 }
@@ -411,6 +510,42 @@ fn barColumn(
     const tip = theme.mixV3(lo, hi, lv).scale(theme.mix_glow_top);
     var xx: i32 = x;
     while (xx < x + w) : (xx += 1) f.gpx(xx, bot_px - bar, tip);
+}
+
+/// A HANGING bar — gain reduction grows DOWN from the top, the
+/// console GR needle upside down on purpose. Same ghost, same
+/// tip-only glow; the scale is dB linear (GR is already log domain).
+fn grLane(
+    f: *movy.Frame,
+    x: i32,
+    w: i32,
+    top_px: i32,
+    bot_px: i32,
+    gr_db: f32,
+    lo: theme.V3,
+    hi: theme.V3,
+) void {
+    const zone: f32 = @floatFromInt(bot_px - top_px);
+    var gy: i32 = top_px;
+    while (gy < bot_px) : (gy += 1) {
+        const gfrac = @as(f32, @floatFromInt(gy - top_px)) / zone;
+        const gcol = theme.mixV3(lo, hi, gfrac).scale(theme.mix_ghost);
+        var gx: i32 = x;
+        while (gx < x + w) : (gx += 1) f.px(gx, gy, gcol);
+    }
+    const lv = std.math.clamp(gr_db / theme.mix_gr_range_db, 0, 1);
+    const bar: i32 = @intFromFloat(lv * zone);
+    if (bar <= 0) return;
+    var yy: i32 = top_px;
+    while (yy < top_px + bar) : (yy += 1) {
+        const frac = @as(f32, @floatFromInt(yy - top_px)) / zone;
+        const col = theme.mixV3(lo, hi, frac);
+        var xx: i32 = x;
+        while (xx < x + w) : (xx += 1) f.px(xx, yy, col);
+    }
+    const tip = theme.mixV3(lo, hi, lv).scale(theme.mix_glow_gr);
+    var xx: i32 = x;
+    while (xx < x + w) : (xx += 1) f.gpx(xx, top_px + bar - 1, tip);
 }
 
 pub fn drawPixels(f: *movy.Frame, st: *const hud.State) void {
@@ -486,6 +621,12 @@ pub fn drawPixels(f: *movy.Frame, st: *const hud.State) void {
                         f.gpx(xx, top_px, theme.MIX_CLIP.scale(theme.mix_glow_clip));
                     }
                 }
+            },
+            // the DYN tower: the GR meters HANG from the top — the
+            // comp's wide orange lane, the limiter's narrow red one
+            .dyn => {
+                grLane(f, x + 1, 4, top_px, bot_px, st.mix_gr_comp, theme.MIX_GR_LO, theme.MIX_GR_HI);
+                grLane(f, x + 6, 2, top_px, bot_px, st.mix_gr_lim, theme.MIX_GRL_LO, theme.MIX_GRL_HI);
             },
         }
     }
