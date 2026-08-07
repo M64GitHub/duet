@@ -232,13 +232,27 @@ fn drawStrip(
     const selected = st.mix_cur.strip == list_idx;
     var nbuf: [10]u8 = undefined;
     const name = stripName(st, ref, &nbuf);
+    const nx = x + (STRIP_W -| name.len) / 2;
     c.putStr(
-        x + (STRIP_W -| name.len) / 2,
+        nx,
         TITLE_ROW,
         name,
         if (selected) theme.accent_hot else theme.text,
         theme.bg,
     );
+    if (ref == .chip) {
+        // the saved voice mutes wear the traffic red ('x' = muted)
+        for (0..3) |v| {
+            const ch: u8 = name[5 + v];
+            if (ch == 'x') c.put(
+                nx + 5 + v,
+                TITLE_ROW,
+                'x',
+                theme.mute_red,
+                theme.bg,
+            );
+        }
+    }
     c.putRepeat(x, TITLE_ROW + 1, STRIP_W - 1, '─', theme.sep, theme.bg);
 
     // the meter zone stays untouched (transparent for the pixels)
@@ -256,7 +270,13 @@ fn drawStrip(
         const txt = slotText(st, ref, slot, &vbuf);
         const on_cursor = selected and
             st.mix_cur.slot == walkIndexOfPub(ref, slot);
-        const fg = if (on_cursor) theme.cursor_fg else theme.text;
+        // the traffic colours: MUTED red, SOLO green (m64)
+        const state_col: ?theme.Rgb = switch (slot) {
+            .mute => if (std.mem.eql(u8, txt, "MUTE")) theme.mute_red else null,
+            .solo => if (std.mem.eql(u8, txt, "SOLO")) theme.solo_green else null,
+            else => null,
+        };
+        const fg = if (on_cursor) theme.cursor_fg else (state_col orelse theme.text);
         const bg = if (on_cursor) theme.cursor_bg else theme.bg;
         // pad the cell so the cursor reads as a block, not a word
         var cell: [STRIP_W]u8 = @splat(' ');

@@ -514,7 +514,7 @@ fn drawChannels(
 
         if (muted) {
             cell(c, x + CH_MUTE, y, 4, "MUTE",
-                on_cursor and st.song.field == .mute, st.blink_on, theme.accent_pink, rbg);
+                on_cursor and st.song.field == .mute, st.blink_on, theme.mute_red, rbg);
         } else {
             cell(c, x + CH_MUTE, y, 4, if (on_cursor and st.song.field == .mute) " on " else "    ",
                 on_cursor and st.song.field == .mute, st.blink_on, theme.dots, rbg);

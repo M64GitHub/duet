@@ -215,6 +215,11 @@ pub const mix_gamma: f32 = 0.60; // like strip_gamma: open the low end
 /// How far a MUTED column's ink recedes toward its paper in the
 /// pattern grid (0 = no dim, 1 = invisible). The cursor cell is exempt.
 pub const mute_dim: f32 = 0.62;
+/// The state words, in the traffic colours every console uses: MUTED
+/// is red, SOLO is green (m64) — on the mixer strips, the song
+/// screen's table, and the chip titles' saved voice dots.
+pub const mute_red = Rgb{ .r = 235, .g = 84, .b = 74 };
+pub const solo_green = Rgb{ .r = 92, .g = 224, .b = 128 };
 /// The ghosted full-height bar behind every mixer meter: silence shows
 /// the bar's SHAPE, not empty lane. A scale on the bar's own gradient,
 /// so the ghost is the meter it will become.
