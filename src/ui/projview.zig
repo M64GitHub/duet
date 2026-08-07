@@ -482,6 +482,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
 /// four-character label cannot carry it — the rest say it themselves.
 fn fieldHint(st: *const hud.State, buf: []u8) ?[]const u8 {
     return switch (focusedWid(st) orelse return null) {
+        .open => "OPEN: any supported file - project, song, module, instrument, sample ('o' anywhere)",
         .export_wav => "bounce the song to audio - the popup owns the knobs (^E too)",
         .new => "NEW: a fresh untitled DUET - PCM channels + a SID chip, saves as .zon project",
         .new_it => "NEW IT: a fresh Impulse Tracker song - pure PCM, no chips, SAVE writes the .it",

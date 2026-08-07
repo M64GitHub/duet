@@ -9969,7 +9969,9 @@ fn projNav(
                     dlg.openForSave(.swm, cfg, def);
                 },
             },
-            .open => dlg.openFor(.project, cfg),
+            // the 'o' key's twin (m64, s39): the button opens ANY
+            // supported file, not just .zon — one OPEN, one meaning
+            .open => dlg.openFor(.any, cfg),
             .home_rig => moveRigHome(allocator, sess, st, engine, rig, sid_ok, audio_ok),
             else => {},
         },
