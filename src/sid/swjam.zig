@@ -12,6 +12,7 @@
 const std = @import("std");
 const ins = @import("swinst.zig");
 const swv = @import("swvoice.zig");
+const swmod = @import("swmod.zig");
 
 /// Register sink for any engine-shaped type (`write(sid, addr, val)`).
 /// Writes land sample-accurate at the current lane boundary.
@@ -91,6 +92,14 @@ const Pending = struct {
 
 pub const SwJam = struct {
     chip: swv.SwChip = .{},
+    /// LIVE chord source (s37 follow-up): the session's table (duet)
+    /// or the module's (co-play/SWM) — re-read each frame. Both
+    /// backing buffers are immortal (inline in the heap Session /
+    /// capacity-backed in the module), so a torn slice read is one of
+    /// the two valid lengths: the swplayer argument. Null = the bare
+    /// single-return default (a lone .swi audition).
+    chords_src: ?*const []u8 = null,
+    chord_bases_src: ?*const [swmod.MAX_CHORDS]u8 = null,
     /// Shared read-only with the UI thread — and NOT immutable: the
     /// pool array reallocates on every add/delete/load. Every such
     /// mutation rides the device-stopped cycle, and teardownGraph
@@ -138,6 +147,13 @@ pub const SwJam = struct {
 
     /// One 50 Hz frame. `e` is anything engine-shaped (write(sid,addr,val)).
     pub fn frame(self: *SwJam, e: anytype) void {
+        // the chord table is LIVE (s37): re-read the source slice each
+        // frame — the backing buffer never moves, so auditioning hears
+        // an edit the same frame it lands
+        if (self.chords_src) |cs| {
+            self.chip.chords = cs.*;
+            if (self.chord_bases_src) |bs| self.chip.chord_bases = bs;
+        }
         const sink = SinkFor(std.meta.Child(@TypeOf(e))){ .e = e, .sid = 0 };
         if (self.reset_request.swap(false, .acq_rel)) {
             self.chip = .{};

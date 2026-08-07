@@ -378,9 +378,17 @@ pub const State = struct {
     /// sits on its virtual slot (LOAD / NEW / COPY).
     rack_btn: u8 = 0,
     swi_ed: swiedit.Editor = .{},
-    /// The chord face's cursor (IV.4): which chord the Shift+L/R
-    /// selector stands on, and which row of it.
+    /// The chord face's cursor (IV.4): which chord the ◀ ▶ selector
+    /// stands on, and which row of it.
     chord_ed: chordedit.Editor = .{},
+    /// The ACTIVE chord table's mirror (s37) — the module's or the
+    /// session's, synced each frame so the face (and its dumps) draw
+    /// from State alone.
+    chords_view: []const u8 = &.{},
+    /// Which rack SID slot (offset past sidBase) the open .swi save
+    /// dialog targets — the SAVE button sits on the button row, so
+    /// ins_sel cannot carry it (s37).
+    swi_save_idx: ?u16 = null,
     swi_dirty: []const bool = &.{}, // per pool slot, parallel to sid_pool
     /// THE SAMPLE EDITOR (session 16): the same focus shift over a P##
     /// entry. Which of the two reducers the keys reach is decided by
@@ -714,14 +722,14 @@ pub const State = struct {
         return self.swiSel() != null or self.smpSel() != null or self.itiSel() != null;
     }
 
-    /// How many buttons the rack's virtual last slot offers: LOAD and
-    /// NEW always; NEW I## only in instrument mode (the day CONTROL
-    /// lands, flipping the mode is what makes this appear — a button a
-    /// sample-mode song cannot use is not drawn, and what is not drawn
-    /// cannot be focused).
+    /// How many buttons the rack's virtual last slot offers: LOAD,
+    /// NEW and SAVE always (SAVE writes the selected SID instrument
+    /// as a .swi — m64's s37 ask); NEW I## only in instrument mode
+    /// (a button a sample-mode song cannot use is not drawn, and
+    /// what is not drawn cannot be focused).
     pub fn rackBtnCount(self: *const State) usize {
-        const m = self.module orelse return 2;
-        return if (m.flags.instruments) 3 else 2;
+        const m = self.module orelse return 3;
+        return if (m.flags.instruments) 4 else 3;
     }
 
     /// The field walker's 4-field-column mask for the CURRENT grid:

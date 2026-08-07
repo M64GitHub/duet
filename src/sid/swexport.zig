@@ -21,9 +21,10 @@
 //! - out-of-range notes octave-wrapped + counted (what the duet PLAYS
 //!   is what exports), dangling ins refs counted (silent both sides)
 //!
-//! Tables export empty: the duet's chord/tempo semantics ARE the empty
-//! table (chord FX run against the inert single-return default until
-//! the project format grows a real one — recorded in DESIGN.md).
+//! The TEMPO table exports empty (the duet's tempo semantics ARE the
+//! empty table — time belongs to the IT master); the CHORD table
+//! exports the SESSION's own since s37 (the .zon grew one, so what
+//! the duet played is what the .swm carries).
 
 const std = @import("std");
 const itf = @import("../it/format.zig");
@@ -72,6 +73,9 @@ pub const Options = struct {
     speed: u8,
     /// 40-char header info line (name/author); space-padded/truncated.
     author: []const u8 = "",
+    /// The session's chord table (s37) — copied into the module so
+    /// the exported .swm carries what the duet played.
+    chords: []const u8 = &.{},
 };
 
 /// Build a standalone SwModule from the module's SD columns.
@@ -138,10 +142,14 @@ pub fn build(
         mod.subtune_tempos = tempos;
     }
     // capacity-backed (IV.4): an exported module the session ADOPTS
-    // must be chord-editable like a loaded one
+    // must be chord-editable like a loaded one — and it carries the
+    // session's chord table out (s37)
     const cbuf = try gpa.alloc(u8, swmod.CHORDS_CAP);
-    mod.chords = cbuf[0..0];
+    const nch = @min(opts.chords.len, swmod.CHORDS_CAP);
+    @memcpy(cbuf[0..nch], opts.chords[0..nch]);
+    mod.chords = cbuf[0..nch];
     mod.chords_cap = cbuf.len;
+    swmod.computeChordBases(mod.chords, &mod.chord_bases);
     mod.tempo_table = try gpa.alloc(u8, 0);
 
     // ----------------------------- patterns: one per (it pattern, track)

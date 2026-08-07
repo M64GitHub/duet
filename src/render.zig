@@ -158,6 +158,8 @@ pub fn wireHybrid(
     pool: []const swinst.SwInstrument,
     r: *const sidrig.Rig,
     sid_mute: u16,
+    chords_src: ?*const []u8,
+    chord_bases_src: ?*const [swmod.MAX_CHORDS]u8,
 ) !void {
     live.deinit(a);
     const n = r.activeCount();
@@ -176,6 +178,9 @@ pub fn wireHybrid(
             .write_fn = ChipWire.write,
             .write_ctx = &rc.wire,
             .sid_amount = @intCast(n), // the rig's export target (see swtables.SEQFX)
+            // the session's (or the job's) chord table, live (s37)
+            .chords_src = chords_src,
+            .chord_bases_src = chord_bases_src,
         };
         for (&rc.hybrid.chip.voices) |*v| v.sid_amount = @intCast(n);
         engine.pan[ci].store(c.pan, .monotonic); // the chip's place in the room
@@ -244,6 +249,9 @@ pub const Spec = struct {
     room: dsp.Room = .{},
     /// Saved per-voice SID mutes (a `.zon` room fact). BARE passes 0.
     sid_mute: u16 = 0,
+    /// The session/project chord table (s37) — the hybrid chips play
+    /// it; the job copies it into its own pinned buffer.
+    chords: []const u8 = &.{},
     solo: ?Solo = null,
 };
 
@@ -273,6 +281,11 @@ pub const Job = struct {
     vmap: ?*pl.VisitedMap = null,
     engine: ?*sid_eng.SidEngine = null,
     live: LiveRig = .{},
+    // the job's own chord table (s37) — the hybrid chips point HERE,
+    // which is one more reason a Job is heap-created and never moves
+    chords_buf: [swmod.CHORDS_CAP]u8 = @splat(0),
+    chords: []u8 = &.{},
+    chord_bases: [swmod.MAX_CHORDS]u8 = @splat(0),
     sw_player: ?*swplayer.SwPlayer = null,
     coplay: ?*CoPlay = null,
     sw_rig: ?*swrig.SidRig = null,
@@ -303,6 +316,11 @@ pub const Job = struct {
             .room = spec.room,
             .room_gen = std.atomic.Value(u32).init(1),
         };
+        // the chord table into the job's own pinned buffer (s37)
+        const cn = @min(spec.chords.len, self.chords_buf.len);
+        @memcpy(self.chords_buf[0..cn], spec.chords[0..cn]);
+        self.chords = self.chords_buf[0..cn];
+        swmod.computeChordBases(self.chords, &self.chord_bases);
         errdefer self.destroy();
         try self.wireUp();
         return self;
@@ -337,7 +355,7 @@ pub const Job = struct {
                     e.enabled.store(true, .release); // no lanes: player spans clock it
                     e.wireRoom(&self.room, &self.room_gen);
                     var rr = r;
-                    try wireHybrid(self.alloc, self.p.?, &self.live, e, spec.pool, &rr, spec.sid_mute);
+                    try wireHybrid(self.alloc, self.p.?, &self.live, e, spec.pool, &rr, spec.sid_mute, &self.chords, &self.chord_bases);
                 }
             }
             // M8 co-playback: the SWM transport rides the tracker ticks

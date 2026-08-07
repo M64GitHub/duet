@@ -34,6 +34,7 @@
 const std = @import("std");
 const swinst = @import("swinst.zig");
 const swv = @import("swvoice.zig");
+const swmod = @import("swmod.zig");
 
 pub const NOTE_FADE: u8 = 253; // IT ~~~ (== gate off here: no NNA on SID)
 pub const NOTE_CUT: u8 = 254; // IT ^^^ (forced gate off, release table skipped)
@@ -92,6 +93,13 @@ const Pending = struct {
 
 pub const HybridSid = struct {
     chip: swv.SwChip = .{},
+    /// LIVE chord source (s37 follow-up): the SESSION's chord table —
+    /// the hybrid's own comment always said chords run verbatim and
+    /// only lacked "a project chord table"; this is it. Re-read each
+    /// tick (the buffer is immortal, the swplayer torn-read argument);
+    /// null keeps the bare single-return default.
+    chords_src: ?*const []u8 = null,
+    chord_bases_src: ?*const [swmod.MAX_CHORDS]u8 = null,
     /// Immutable after load (audio thread reads only).
     pool: []const swinst.SwInstrument = &.{},
     /// CURINS per voice, 1-based into pool; 0 = none selected yet — the
@@ -158,6 +166,10 @@ pub const HybridSid = struct {
     /// chain in SW channel order 3 -> 2 -> 1, then COMMONREGS.
     pub fn tick(self: *HybridSid, in: *const TickIn) void {
         if (self.reset_request.swap(false, .acq_rel)) self.hardReset();
+        if (self.chords_src) |cs| {
+            self.chip.chords = cs.*;
+            if (self.chord_bases_src) |bs| self.chip.chord_bases = bs;
+        }
         const sink = Sink{ .h = self };
         var vi: i8 = 2;
         while (vi >= 0) : (vi -= 1) {

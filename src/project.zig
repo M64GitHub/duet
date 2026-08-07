@@ -79,6 +79,10 @@ const Raw = struct {
     mixer: ?RawMixer = null,
     /// v3 additive (I.4d): THE BOUNCE's resting knobs. Absent = virgin.
     bounce: ?RawExport = null,
+    /// v3 additive (s37): the session chord table, packed bytes as an
+    /// int list (u16 on disk — a u8 slice is a STRING to ZON, the
+    /// sid_channels lesson). Absent = empty.
+    chords: []const u16 = &.{},
 };
 
 /// One fader / one EQ, as the file spells them. `on` is the BYPASS
@@ -285,6 +289,10 @@ pub const Project = struct {
     sid_mute: u16,
     /// THE BOUNCE's resting knobs (M18). Absent block = all-virgin.
     bounce: ExportCfg,
+    /// THE SESSION CHORD TABLE (s37): packed bytes, load-clamped to
+    /// the 255-byte format rail. Absent = empty.
+    chords: [255]u8,
+    chords_len: usize,
 
     pub fn deinit(self: *Project) void {
         self.arena.deinit();
@@ -379,8 +387,17 @@ pub fn load(gpa: std.mem.Allocator, path: []const u8) Error!Project {
         .room = .{},
         .sid_mute = 0,
         .bounce = .{},
+        .chords = @splat(0),
+        .chords_len = 0,
     };
     buildRoom(&raw, &p.room, &p.sid_mute);
+    // the session chord table (s37): bytes load-clamped to the rail
+    for (raw.chords) |cb| {
+        if (cb > 255) continue;
+        if (p.chords_len >= p.chords.len) break;
+        p.chords[p.chords_len] = @intCast(cb);
+        p.chords_len += 1;
+    }
     if (raw.bounce) |b| {
         // load-clamp onto the knob rails (the clampDb house rule)
         p.bounce.seconds = @min(b.seconds, 99 * 60 + 59);
@@ -527,6 +544,10 @@ pub const SaveSpec = struct {
     sid_mute: u16 = 0,
     /// THE BOUNCE's resting knobs (M18/I.4d). Virgin writes nothing.
     bounce: ExportCfg = .{},
+    /// THE SESSION CHORD TABLE (s37): the duet's packed chords —
+    /// played by the hybrid/jam, handed to the SWM export. Empty
+    /// writes nothing.
+    chords: []const u8 = &.{},
 };
 
 pub const SaveError = error{ ProjectWrite, OutOfMemory };
@@ -585,6 +606,9 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
         pat_hop: ?u8 = null,
         mixer: ?OutMixer = null,
         bounce: ?OutBounce = null,
+        // u16 on disk: a u8 slice is a STRING to ZON (the sid_channels
+        // lesson, third application)
+        chords: ?[]const u16 = null,
     };
     const H = struct {
         fn outFader(f: dsp.Fader) ?OutFader {
@@ -675,6 +699,9 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
     }
     var bounce_stems: [56]u16 = undefined;
     for (spec.bounce.stems[0..spec.bounce.stems_len], 0..) |v, i| bounce_stems[i] = v;
+    var chords16: [255]u16 = undefined;
+    const n_chords = @min(spec.chords.len, chords16.len);
+    for (spec.chords[0..n_chords], 0..) |v, i| chords16[i] = v;
     const out_bounce: ?OutBounce = if (spec.bounce.virgin()) null else .{
         .seconds = if (spec.bounce.seconds != 0) spec.bounce.seconds else null,
         .fade = if (spec.bounce.fade != 0) spec.bounce.fade else null,
@@ -714,6 +741,7 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
         .pat_hop = if (spec.pat_hop != 4) clampHop(spec.pat_hop) else null,
         .mixer = out_mixer,
         .bounce = out_bounce,
+        .chords = if (n_chords > 0) chords16[0..n_chords] else null,
     };
     var aw: std.Io.Writer.Allocating = .init(gpa);
     defer aw.deinit();
@@ -1132,6 +1160,42 @@ test "project: an empty comment and an empty rig write nothing at all" {
     try std.testing.expect(std.mem.indexOf(u8, written, ".comment") == null);
     try std.testing.expect(std.mem.indexOf(u8, written, ".sids") == null);
     try std.testing.expect(std.mem.indexOf(u8, written, ".it_channels") == null);
+}
+
+test "project: the session chord table round-trips — empty writes nothing" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = tmp.dir.realpathAlloc(gpa, ".") catch unreachable;
+    defer gpa.free(root);
+    const p1 = std.fs.path.join(gpa, &.{ root, "c.zon" }) catch unreachable;
+    defer gpa.free(p1);
+    const p2 = std.fs.path.join(gpa, &.{ root, "c2.zon" }) catch unreachable;
+    defer gpa.free(p2);
+    const p3 = std.fs.path.join(gpa, &.{ root, "cv.zon" }) catch unreachable;
+    defer gpa.free(p3);
+
+    // chord 1 = [0C 10] RET · chord 2 = [] LOOP (chordedit's own fixture)
+    const table = [_]u8{ 0x0C, 0x10, 0x7E, 0x7F };
+    try save(gpa, p1, .{ .name = "c", .it = "song.it", .chords = &table });
+    var pr = try load(gpa, p1);
+    defer pr.deinit();
+    try std.testing.expectEqual(@as(usize, 4), pr.chords_len);
+    try std.testing.expectEqualSlices(u8, &table, pr.chords[0..pr.chords_len]);
+
+    // save -> load -> save = byte identity (the bounce block's bar)
+    try save(gpa, p2, .{ .name = "c", .it = pr.raw_it.?, .chords = pr.chords[0..pr.chords_len] });
+    const a = std.fs.cwd().readFileAlloc(gpa, p1, 1 << 20) catch unreachable;
+    defer gpa.free(a);
+    const b = std.fs.cwd().readFileAlloc(gpa, p2, 1 << 20) catch unreachable;
+    defer gpa.free(b);
+    try std.testing.expectEqualStrings(a, b);
+
+    // an empty table writes NO key at all
+    try save(gpa, p3, .{ .name = "cv", .it = "song.it" });
+    const v = std.fs.cwd().readFileAlloc(gpa, p3, 1 << 20) catch unreachable;
+    defer gpa.free(v);
+    try std.testing.expect(std.mem.indexOf(u8, v, "chords") == null);
 }
 
 test "project: the bounce block round-trips — and a virgin one writes nothing" {

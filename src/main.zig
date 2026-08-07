@@ -682,6 +682,8 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
     // block — M17); virgin until a project carries one
     var boot_sid_mute: u16 = 0;
     var boot_room: ?dsp.Room = null;
+    var boot_chords: [swmod.CHORDS_CAP]u8 = @splat(0);
+    var boot_chords_len: usize = 0;
     var proj: ?project.Project = null;
     defer if (proj) |*p| p.deinit();
     if (project_path) |pp| {
@@ -701,6 +703,8 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             cli_rig = p.rig;
             boot_sid_mute = p.sid_mute; // the room rides the .zon (M17)
             boot_room = p.room;
+            @memcpy(boot_chords[0..p.chords_len], p.chords[0..p.chords_len]);
+            boot_chords_len = p.chords_len;
             for (p.rig.chips) |c| {
                 if (c.model == null) continue;
                 for (c.chans) |ch| {
@@ -896,6 +900,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                     .room = p.room,
                     .sid_mute = p.sid_mute,
                     .bounce = p.bounce,
+                    .chords = p.chords[0..p.chords_len],
                     .header = project.leadingComment(src),
                 }) catch |err| {
                     std.debug.print("resave: project write failed: {}\n", .{err});
@@ -972,7 +977,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             const it_path = try std.fmt.bufPrint(&ibuf, "{s}.it", .{zon_path[0 .. zon_path.len - 4]});
             const author = if (proj) |*p| p.author else "";
             saveProjectFiles(allocator, m, author, swi_pool.paths, cli_rig orelse
-                legacyRig(sid_channels, sid_chan_count, sid_model orelse .mos8580, m.usedChannels()), if (proj) |*p| p.chan_hop else 1, if (proj) |*p| p.pat_hop else 4, if (proj) |*p| p.comment else "", if (proj) |*p| p.room else .{}, if (proj) |*p| p.sid_mute else 0, if (proj) |*p| p.bounce else .{}, zon_path, it_path) catch |err| {
+                legacyRig(sid_channels, sid_chan_count, sid_model orelse .mos8580, m.usedChannels()), if (proj) |*p| p.chan_hop else 1, if (proj) |*p| p.pat_hop else 4, if (proj) |*p| p.comment else "", if (proj) |*p| p.room else .{}, if (proj) |*p| p.sid_mute else 0, if (proj) |*p| p.bounce else .{}, if (proj) |*p| p.chords[0..p.chords_len] else &.{}, zon_path, it_path) catch |err| {
                 std.debug.print("save-project failed: {}\n", .{err});
                 std.process.exit(1);
             };
@@ -1015,7 +1020,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             var ibuf: [40]u8 = undefined;
             const info = exportInfoLine(&ibuf, m, if (proj) |*p| p.author else "");
             var stats = swexport.Stats{};
-            exportSwmFiles(allocator, m, chans, swi_pool.insts, info, out_path, &stats) catch |err| {
+            exportSwmFiles(allocator, m, chans, swi_pool.insts, info, if (proj) |*pp| pp.chords[0..pp.chords_len] else &.{}, out_path, &stats) catch |err| {
                 printExportError(err, m.speed, swi_pool.insts.len, chips);
                 std.process.exit(1);
             };
@@ -1050,6 +1055,8 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 .model = sid_model orelse .mos8580,
                 .sid_mute = if (render_bare) 0 else boot_sid_mute,
                 .room = if (render_bare) dsp.Room{} else (boot_room orelse dsp.Room{}),
+                // chords are SONG data, not room: bare renders keep them
+                .chords = boot_chords[0..boot_chords_len],
             };
             if (module) |m| {
                 spec.module = m;
@@ -1080,6 +1087,9 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             module = null;
             sw_module = null;
             swi_pool = .{};
+            // the session chord slice points into its OWN buffer from
+            // the first frame (the audio-side re-read's contract)
+            sess.chords = sess.chords_buf[0..0];
             if (module_path) |p| sess.module_path = try allocator.dupe(u8, p);
             if (swm_path) |p| sess.swm_path = try allocator.dupe(u8, p);
             if (project_path) |p| sess.proj_path = try allocator.dupe(u8, p);
@@ -1096,6 +1106,10 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 sess.room = p.room; // THE ROOM rides the .zon (M17)
                 sess.sid_mute = p.sid_mute;
                 sess.export_cfg = p.bounce; // ... and the bounce knobs (I.4d)
+                // ... and the session chord table (s37)
+                @memcpy(sess.chords_buf[0..p.chords_len], p.chords[0..p.chords_len]);
+                sess.chords = sess.chords_buf[0..p.chords_len];
+                swmod.computeChordBases(sess.chords, &sess.chord_bases);
             } else sess.setRig(legacyRig(
                 sess.sid_channels,
                 sess.sid_chan_count,
@@ -1658,6 +1672,7 @@ fn startExport(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) voi
         .model = sess.sid_model,
         .sid_mute = if (ex.with_room) sess.sid_mute else 0,
         .room = if (ex.with_room) sess.room else .{},
+        .chords = sess.chords, // song data: the honesty switch keeps them
     };
     er.exact = !ex.len_auto;
     er.total_est = if (ex.len_auto and ex.ctx.est_secs > 0)
@@ -2481,11 +2496,12 @@ fn runDumpScreen(
     }
     if (smp_edit) selectFirstSample(&st); // --page smp: ... the sample's
     if (iti_page) |sub| selectFirstInstrument(&st, sub); // --ins-page: I##'s
-    if (chords_face and st.swm != null) {
-        // --page chords: first W## selected, THE CHORD FACE focused
-        const wbase = st.sidBase() + st.sid_pool.len;
-        if (wbase < st.insCount()) {
-            st.ins_sel = wbase;
+    if (st.swm) |sm| st.chords_view = sm.chords; // the dump's own mirror
+    if (chords_face) {
+        // --page chords: the first SID instrument, THE CHORD FACE focused
+        const base = st.sidBase();
+        if (base < st.insCount()) {
+            st.ins_sel = base;
             st.ins_focus = .chords;
         }
     }
@@ -4314,6 +4330,7 @@ fn insNav(
                 switch (@min(st.rack_btn, st.rackBtnCount() - 1)) {
                     0 => dlg.openFor(.swi, cfg),
                     1 => swiAddInstrument(allocator, sess, st, engine, rig, sid_ok, audio_ok, null),
+                    2 => swiSaveButton(sess, st, dlg, cfg),
                     else => itiNew(allocator, sess, st, engine, rig, sid_ok, audio_ok),
                 }
                 return true;
@@ -4721,15 +4738,60 @@ fn swiSaveAction(
     const i = st.ins_sel - base;
     if (i >= sess.swi_pool.insts.len) return false; // a W##: the .swm's job
     if (sess.swi_pool.paths[i].len == 0) {
-        var stem: [16]u8 = undefined;
-        const nm = sess.swi_pool.insts[i].nameTrim();
-        const n = @min(nm.len, stem.len);
-        for (nm[0..n], 0..) |ch, j| stem[j] = std.ascii.toLower(ch);
-        dlg.openForSave(.swi, cfg, if (n > 0) stem[0..n] else "instrument");
+        openSwiSaveDialog(sess, st, dlg, cfg, i);
         return true;
     }
     writeSwiSlot(allocator, sess, st, i, sess.swi_pool.paths[i]);
     return true;
+}
+
+/// Open the .swi save dialog TARGETING SID slot `i` (offset past
+/// sidBase — pool or bank), name prefilled with the instrument's own.
+/// The target rides `st.swi_save_idx`: the SAVE button lives on the
+/// rack's button row, where ins_sel cannot carry it (s37).
+fn openSwiSaveDialog(
+    sess: *Session,
+    st: *hud.State,
+    dlg: *filedialog.FileDialog,
+    cfg: *configm.Config,
+    i: usize,
+) void {
+    const inst: *const swinst.SwInstrument = if (i < sess.swi_pool.insts.len)
+        &sess.swi_pool.insts[i]
+    else blk: {
+        const sm = sess.sw_module orelse return;
+        const wi = i - sess.swi_pool.insts.len;
+        if (wi >= sm.instruments.len) return;
+        break :blk &sm.instruments[wi];
+    };
+    var stem: [16]u8 = undefined;
+    const nm = inst.nameTrim();
+    const n = @min(nm.len, stem.len);
+    for (nm[0..n], 0..) |ch, j| stem[j] = std.ascii.toLower(ch);
+    st.swi_save_idx = @intCast(i);
+    dlg.openForSave(.swi, cfg, if (n > 0) stem[0..n] else "instrument");
+}
+
+/// The rack's SAVE button (m64's s37 ask): write the SID instrument
+/// the cursor last touched — S## or W## — as a .swi, name prefilled.
+/// The selection memory is what note entry stamps, so "the current
+/// instrument" means the same thing here as on the grid.
+fn swiSaveButton(
+    sess: *Session,
+    st: *hud.State,
+    dlg: *filedialog.FileDialog,
+    cfg: *configm.Config,
+) void {
+    const base = st.sidBase();
+    const idx = st.last_sid_sel orelse st.last_swm_sel orelse {
+        st.setStatus("SAVE: touch a SID instrument first (S## or W##) - the cursor remembers");
+        return;
+    };
+    if (idx < base or idx >= st.insCount()) {
+        st.setStatus("SAVE: touch a SID instrument first (S## or W##) - the cursor remembers");
+        return;
+    }
+    openSwiSaveDialog(sess, st, dlg, cfg, idx - base);
 }
 
 /// Write one pool instrument to `path` and adopt it as the slot's file.
@@ -4773,12 +4835,35 @@ fn applySwiSaveAs(
     st: *hud.State,
     path: []const u8,
 ) void {
+    // the dialog's target (the SAVE button / a pathless ^S) — falls
+    // back to the cursor for any older road
     const base = st.sidBase();
-    if (st.ins_sel < base or st.ins_sel - base >= sess.swi_pool.insts.len) {
+    const i: usize = if (st.swi_save_idx) |x|
+        x
+    else if (st.ins_sel >= base and st.ins_sel < st.insCount())
+        st.ins_sel - base
+    else {
         st.setStatus("SAVE: no instrument selected");
         return;
+    };
+    st.swi_save_idx = null;
+    if (i < sess.swi_pool.insts.len) {
+        writeSwiSlot(allocator, sess, st, i, path);
+        return;
     }
-    writeSwiSlot(allocator, sess, st, st.ins_sel - base, path);
+    // a W##: the instrument lives in the .swm — the .swi is a COPY
+    // (the module keeps its own; nothing is adopted into the pool)
+    const sm = sess.sw_module orelse return;
+    const wi = i - sess.swi_pool.insts.len;
+    if (wi >= sm.instruments.len) return;
+    var buf: [96]u8 = undefined;
+    swiw.writeFile(allocator, &sm.instruments[wi], path) catch |err| {
+        st.setStatusImportant(std.fmt.bufPrint(&buf, "SWI SAVE FAILED: {}", .{err}) catch "SWI SAVE FAILED");
+        return;
+    };
+    st.setStatus(std.fmt.bufPrint(&buf, "SAVED {s} - a copy (W{d:0>2} keeps living in the .swm)", .{
+        std.fs.path.basename(path), wi + 1,
+    }) catch "SAVED");
 }
 
 /// One printable key inside the editor. The field takes its own
@@ -4809,13 +4894,42 @@ fn swiEditChar(
     return false;
 }
 
-/// Does the CHORD FACE exist here (IV.4)? The chord table is the
-/// .swm's — only a W## (the module's own bank) stands in front of it.
+/// The ACTIVE chord table (s37): the module's when an .swm is present
+/// (its file is the truth), else the SESSION's own — the duet table
+/// m64's "NEW instrument shows no chord editor" catch commissioned.
+fn activeChords(sess: *const Session) []const u8 {
+    if (sess.sw_module) |sm| return sm.chords;
+    return sess.chords;
+}
+
+/// Publish an edited chord table into the active home. The module goes
+/// through setChords (the capacity contract); the session's inline
+/// buffer speaks the same publish discipline — the jam/hybrid chips
+/// re-read the slice every frame, so both are LIVE.
+fn setActiveChords(sess: *Session, bytes: []const u8) bool {
+    if (sess.sw_module) |sm| {
+        if (!sm.setChords(bytes)) return false;
+        sess.swm_dirty = true;
+        return true;
+    }
+    if (bytes.len > swmod.CHORDS_CAP) return false;
+    if (bytes.len >= sess.chords.len) {
+        @memcpy(sess.chords_buf[0..bytes.len], bytes);
+        sess.chords = sess.chords_buf[0..bytes.len];
+    } else {
+        sess.chords = sess.chords_buf[0..bytes.len];
+        @memcpy(sess.chords_buf[0..bytes.len], bytes);
+    }
+    swmod.computeChordBases(sess.chords, &sess.chord_bases);
+    return true;
+}
+
+/// Does the CHORD FACE exist here? Since s37 every SID instrument
+/// stands in front of a chord table — the module's, or the session's.
 fn chordFaceAvail(sess: *const Session, st: *const hud.State) bool {
-    if (sess.sw_module == null) return false;
+    _ = sess;
     const base = st.sidBase();
-    if (st.ins_sel < base or st.ins_sel >= st.insCount()) return false;
-    return st.ins_sel - base >= sess.swi_pool.insts.len;
+    return st.ins_sel >= base and st.ins_sel < st.insCount();
 }
 
 /// The editor's non-printable keys. ESC (and LEFT off the first field)
@@ -4834,13 +4948,13 @@ fn swiEditNav(sess: *Session, st: *hud.State, k: anytype) bool {
         },
         .Right => {
             // walking RIGHT off the FILTER table's last column reaches
-            // THE CHORD FACE (IV.4) — the module's table, the fifth
-            // stop of the walk (W## only: the table is the .swm's)
+            // THE CHORD FACE (IV.4) — the fifth stop of the walk; the
+            // table is the module's, or the session's own (s37)
             if (st.swi_ed.cur.pane == .flt and st.swi_ed.cur.col == 2 and
                 chordFaceAvail(sess, st))
             {
                 st.ins_focus = .chords;
-                const cv = chordedit.view(sess.sw_module.?.chords, st.chord_ed.chord);
+                const cv = chordedit.view(activeChords(sess), st.chord_ed.chord);
                 st.chord_ed.row = @min(st.chord_ed.row, cv.entries.len);
                 return true;
             }
@@ -4866,39 +4980,82 @@ fn swiEditNav(sess: *Session, st: *hud.State, k: anytype) bool {
     return true;
 }
 
-/// THE CHORD FACE's non-printable keys (IV.4). chordedit owns the
-/// model; LEFT walks back onto the FILTER table, ESC to the rack.
+/// THE CHORD FACE's non-printable keys. chordedit owns the model; the
+/// `CHORD ◀ nn/32 ▶` SELECTOR line sits above the rows (the subtune
+/// selector's shape, m64's ask): UP from row 0 climbs onto it,
+/// LEFT/RIGHT there pick the chord, DOWN drops back. On the rows the
+/// house nudges hold: SH+LEFT/RIGHT ±1 semitone, SH+UP/DOWN ±12.
 fn chordNav(sess: *Session, st: *hud.State, k: anytype) bool {
     if (!chordFaceAvail(sess, st)) {
         st.ins_focus = .rack; // the per-frame clamp's local twin
         return false;
     }
-    const sm = sess.sw_module.?;
-    const v = chordedit.view(sm.chords, st.chord_ed.chord);
+    const v = chordedit.view(activeChords(sess), st.chord_ed.chord);
     const n = v.entries.len;
+    const ed = &st.chord_ed;
     switch (k.type) {
         .Escape => st.ins_focus = .rack,
-        .Left => st.ins_focus = .editor, // back onto the FILTER table
-        .Up => st.chord_ed.row -|= 1,
-        .Down => st.chord_ed.row = @min(st.chord_ed.row + 1, n),
-        .Home => st.chord_ed.row = 0,
-        .End => st.chord_ed.row = n,
-        // m64's SELECTOR: which chord is being edited (the one
-        // deliberate departure from the fine-nudge pair — his ask)
-        .ShiftLeft => return chordApply(sess, st, .{ .select = -1 }),
-        .ShiftRight => return chordApply(sess, st, .{ .select = 1 }),
-        .ShiftUp => return chordApply(sess, st, .{ .adjust = 1 }),
-        .ShiftDown => return chordApply(sess, st, .{ .adjust = -1 }),
-        .Enter => return chordApply(sess, st, .enter),
-        .Backspace, .Delete => return chordApply(sess, st, .delete),
+        .Left => {
+            if (ed.on_sel) return chordApply(sess, st, .{ .select = -1 });
+            st.ins_focus = .editor; // back onto the FILTER table
+        },
+        .Right => {
+            if (ed.on_sel) return chordApply(sess, st, .{ .select = 1 });
+        },
+        .Up => {
+            if (!ed.on_sel and ed.row == 0)
+                ed.on_sel = true
+            else
+                ed.row -|= 1;
+        },
+        .Down => {
+            if (ed.on_sel) ed.on_sel = false else ed.row = @min(ed.row + 1, n);
+        },
+        .PageUp => ed.row -|= 8,
+        .PageDown => ed.row = @min(ed.row + 8, n),
+        .Home => {
+            ed.row = 0;
+            ed.on_sel = false;
+        },
+        .End => {
+            ed.row = n;
+            ed.on_sel = false;
+        },
+        .ShiftLeft => return chordApply(sess, st, if (ed.on_sel)
+            .{ .select = -1 }
+        else
+            .{ .adjust = -1 }),
+        .ShiftRight => return chordApply(sess, st, if (ed.on_sel)
+            .{ .select = 1 }
+        else
+            .{ .adjust = 1 }),
+        .ShiftUp => {
+            if (ed.on_sel) return true;
+            return chordApply(sess, st, .{ .adjust = 12 });
+        },
+        .ShiftDown => {
+            if (ed.on_sel) return true;
+            return chordApply(sess, st, .{ .adjust = -12 });
+        },
+        .Enter => {
+            if (ed.on_sel) {
+                ed.on_sel = false; // the selector's ENTER = go edit it
+                return true;
+            }
+            return chordApply(sess, st, .enter);
+        },
+        .Backspace, .Delete => {
+            if (ed.on_sel) return true;
+            return chordApply(sess, st, .delete);
+        },
         else => return false,
     }
     return true;
 }
 
-/// ... and its alphabet: hex types semitones, '+'/'-' jump octaves,
-/// SPACE auditions the W## under the rack cursor (whose default chord
-/// may be the very one on screen — nudge, hit SPACE, hear it).
+/// ... and its alphabet: hex types semitones ('+'/'-' jump octaves
+/// too), SPACE auditions the selected SID instrument — whose default
+/// chord may be the very one on screen: nudge, hit SPACE, hear it.
 fn chordChar(
     sess: *Session,
     st: *hud.State,
@@ -4911,23 +5068,24 @@ fn chordChar(
         swiTestNote(st, rig, jam_hold);
         return true;
     }
+    if (st.chord_ed.on_sel) return true; // the selector has no alphabet
     if (ch == '+') return chordApply(sess, st, .{ .adjust = 12 });
     if (ch == '-') return chordApply(sess, st, .{ .adjust = -12 });
     return chordApply(sess, st, .{ .char = ch });
 }
 
-/// Land one chord edit: publish through setChords (LIVE — the chips
-/// re-read the capacity buffer every call), record the whole table in
-/// `.swm_chords` (one table, one target), receipt on the selector.
+/// Land one chord edit: publish into the ACTIVE table (module or
+/// session — both LIVE, the chips re-read every frame), record the
+/// whole table in `.swm_chords`, receipt on the selector.
 fn chordApply(sess: *Session, st: *hud.State, k: chordedit.Key) bool {
-    const sm = sess.sw_module orelse return false;
     var out: [swmod.CHORDS_CAP]u8 = undefined;
-    switch (chordedit.key(sm.chords, &st.chord_ed, k, &out)) {
+    const table = activeChords(sess);
+    switch (chordedit.key(table, &st.chord_ed, k, &out)) {
         .pass => return false,
         .refuse => |why| st.setStatusImportant(why),
         .selected => |c| {
             st.chord_ed.chord = c;
-            const v = chordedit.view(sm.chords, c);
+            const v = chordedit.view(table, c);
             st.chord_ed.row = @min(st.chord_ed.row, v.entries.len);
             var buf: [96]u8 = undefined;
             st.setStatus((if (v.exists)
@@ -4941,9 +5099,9 @@ fn chordApply(sess: *Session, st: *hud.State, k: chordedit.Key) bool {
         },
         .set => |s| {
             var before_buf: [swmod.CHORDS_CAP]u8 = undefined;
-            @memcpy(before_buf[0..sm.chords.len], sm.chords);
-            const before = before_buf[0..sm.chords.len];
-            if (!sm.setChords(s.bytes)) {
+            @memcpy(before_buf[0..table.len], table);
+            const before = before_buf[0..table.len];
+            if (!setActiveChords(sess, s.bytes)) {
                 st.setStatusImportant("CHORDS: this module's table is read-only (foreign shape)");
                 return true;
             }
@@ -4954,7 +5112,6 @@ fn chordApply(sess: *Session, st: *hud.State, k: chordedit.Key) bool {
                 .{ .blob = s.bytes },
                 undoRun(st),
             );
-            sess.swm_dirty = true;
             st.dirty = true;
             st.chord_ed.row = s.row;
         },
@@ -6959,20 +7116,18 @@ fn applyUndoRecord(
             }
         },
         // THE CHORD TABLE (IV.4): the whole packed table both ways,
-        // published through the same setChords the editor uses — LIVE,
-        // the chips re-read the capacity buffer every call. The cursor
+        // published into the ACTIVE home (module or session, s37) —
+        // LIVE, the chips re-read the buffer every frame. The cursor
         // follows: clamp the chord row into the restored table.
         .swm_chords => {
-            const sm = sess.sw_module orelse return;
             if (rec.addr != .chords_all) return;
             const bytes = switch (v) {
                 .blob => |b| b,
                 else => return,
             };
-            if (!sm.setChords(bytes)) return;
-            const cv = chordedit.view(sm.chords, st.chord_ed.chord);
+            if (!setActiveChords(sess, bytes)) return;
+            const cv = chordedit.view(activeChords(sess), st.chord_ed.chord);
             st.chord_ed.row = @min(st.chord_ed.row, cv.entries.len);
-            sess.swm_dirty = true;
         },
         // the rest record nothing yet (step 7) — an empty stack can
         // never hand us one of their records
@@ -7168,6 +7323,9 @@ fn syncUndoView(sess: *Session, st: *hud.State) void {
     // the `*` is DERIVED, once a frame — this is what lets it turn
     // OFF when an undo walks the document back to the save point
     st.dirty = sessionDirty(sess);
+    // ... and the chord face's table mirror rides the same once-a-frame
+    // sync (the dump path seeds its own)
+    st.chords_view = activeChords(sess);
     // the popup shows what ^Z would act on — the same fall-through
     const scope = undoScopeFor(sess, st, null) orelse {
         st.undo_view = .{};
@@ -7423,6 +7581,19 @@ const Session = struct {
     dirty: bool = false,
     /// unsaved SWM-row edits — the save paths rewrite the .swm file
     swm_dirty: bool = false,
+    /// THE SESSION CHORD TABLE (s37 follow-up, m64's catch): the
+    /// duet/hybrid's own chords — what a session WITHOUT an .swm
+    /// edits, jams, plays through the hybrid, saves in the .zon and
+    /// hands the SWM export. With an .swm present the MODULE's table
+    /// is the truth and this one is shadowed. The buffer is inline
+    /// (the Session is heap-stable for the program's life), so the
+    /// jam/hybrid chips' per-frame slice re-read is torn-safe: the
+    /// pointer never moves, a torn read is one of two valid lengths
+    /// (the swplayer argument). `chords` MUST point into chords_buf
+    /// from init on (appMain seeds it; deinitContent re-seeds).
+    chords_buf: [swmod.CHORDS_CAP]u8 = @splat(0),
+    chords: []u8 = &.{},
+    chord_bases: [swmod.MAX_CHORDS]u8 = @splat(0),
     /// project author (cockpit-editable; saved into the .zon)
     author_buf: [26]u8 = undefined,
     author_len: usize = 0,
@@ -7530,6 +7701,10 @@ const Session = struct {
         // so every scope goes with it. (The store stays usable: the
         // next document starts a fresh history.)
         self.undo.clearAll();
+        // the session chord table starts over (and keeps pointing at
+        // its own buffer — the audio-side re-read depends on it)
+        self.chords = self.chords_buf[0..0];
+        self.chord_bases = @splat(0);
         if (self.module) |m| m.deinit();
         self.module = null;
         if (self.sw_module) |m| m.deinit();
@@ -7602,6 +7777,16 @@ fn buildGraph(
         audio.active_player = p;
     }
     rig.jam.pool = sess.swi_pool.insts;
+    // the jam auditions the ACTIVE chord table (s37): the module's when
+    // an .swm is present, else the session's own — so "nudge a chord,
+    // hit a key, HEAR it" works in every session shape
+    if (sess.sw_module) |sm| {
+        rig.jam.chords_src = &sm.chords;
+        rig.jam.chord_bases_src = &sm.chord_bases;
+    } else {
+        rig.jam.chords_src = &sess.chords;
+        rig.jam.chord_bases_src = &sess.chord_bases;
+    }
     if (sess.sw_module) |sm| {
         const p = try allocator.create(swplayer.SwPlayer);
         p.* = swplayer.SwPlayer.init(sm, sess.subtune);
@@ -7638,6 +7823,8 @@ fn buildGraph(
             sess.swi_pool.insts,
             &sess.rig,
             sess.sid_mute,
+            &sess.chords,
+            &sess.chord_bases,
         );
         rig.it_playing = &sess.player_inst.?.playing;
         rig.setMode(.hybrid);
@@ -7717,6 +7904,10 @@ fn teardownGraph(
     rig.song = null;
     rig.it_playing = null;
     rig.jam.pool = &.{};
+    // the chord srcs may point into a module about to die — the device
+    // is stopped through the cycle, but a nulled pointer cannot dangle
+    rig.jam.chords_src = null;
+    rig.jam.chord_bases_src = null;
     rig.setMode(.off); // the boot default; build/pageTransitions re-raise
     if (sid_ok) engine.resetAll(); // no held gates survive into the next song
     engine.enabled.store(false, .release);
@@ -7797,6 +7988,8 @@ fn syncStateContent(
     if (st.swmView()) |sm| initSwmView(st, sm) else if (sess.sw_module) |sm| initSwmPtns(st, sm);
     st.jam_ready = sid_ok and rig.jam.pool.len > 0;
     st.sid_model_name = modelName(sess.sid_model);
+    st.chords_view = activeChords(sess);
+    st.chord_ed = .{};
     st.chan_hop = sess.chan_hop; // the project's own pattern-grid stride
     st.pat_hop = sess.pat_hop;
     st.author = sess.author_buf[0..sess.author_len];
@@ -8220,6 +8413,9 @@ fn applyOpen(
                 sess.room = np.room; // the room rides the .zon (M17)
                 sess.sid_mute = np.sid_mute;
                 sess.export_cfg = np.bounce;
+                @memcpy(sess.chords_buf[0..np.chords_len], np.chords[0..np.chords_len]);
+                sess.chords = sess.chords_buf[0..np.chords_len];
+                swmod.computeChordBases(sess.chords, &sess.chord_bases);
             } else {
                 sess.room = .{};
                 sess.sid_mute = 0;
@@ -8318,6 +8514,7 @@ fn saveProjectFiles(
     room: dsp.Room,
     sid_mute: u16,
     bounce: project.ExportCfg,
+    chords: []const u8,
     zon_path: []const u8,
     it_path: []const u8,
 ) !void {
@@ -8374,6 +8571,7 @@ fn saveProjectFiles(
         .room = room,
         .sid_mute = sid_mute,
         .bounce = bounce,
+        .chords = chords,
         .header = if (old) |o| project.leadingComment(o) else "",
     });
 }
@@ -8418,12 +8616,14 @@ fn exportSwmFiles(
     channels: []const u8,
     pool: []const swinst.SwInstrument,
     info: []const u8,
+    chords: []const u8,
     out_path: []const u8,
     stats: *swexport.Stats,
 ) !void {
     const sm = try swexport.build(allocator, m, channels, pool, .{
         .speed = m.speed,
         .author = info,
+        .chords = chords,
     }, stats);
     defer sm.deinit();
     try sww.writeFile(allocator, sm, out_path);
@@ -8482,6 +8682,7 @@ fn applyExportSwm(
         chans,
         sess.swi_pool.insts,
         info,
+        sess.chords,
         real_path,
         &stats,
     ) catch |err| {
@@ -8665,6 +8866,7 @@ fn applySave(
         sess.room,
         sess.sid_mute,
         sess.export_cfg,
+        sess.chords,
         zon_path,
         it_path,
     ) catch |err| {

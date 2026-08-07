@@ -128,7 +128,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     // under the cursor (walking down here could only ever copy the
     // LAST one — m64's catch), so they live on ^D and BKSP.
     const on_buttons = st.ins_sel >= total;
-    const btns = [3][]const u8{ "LOAD", "NEW", "+I##" };
+    const btns = [4][]const u8{ "LOAD", "NEW", "SAVE", "+I##" };
     var bx: usize = 1;
     for (btns[0..st.rackBtnCount()], 0..) |b, bi| {
         const armed = on_buttons and st.rack_btn == bi;
@@ -150,14 +150,15 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         c.putStr(DETAIL_X, 5, lead, theme.text_dim, theme.bg);
         c.putStr(DETAIL_X, 7, "LOAD  a file from disk: .swi -> SID pool (S##), .wav -> sample (P##)", theme.text, theme.bg);
         c.putStr(DETAIL_X, 8, "NEW   SID-Wizard's blank instrument, ready to shape", theme.text, theme.bg);
-        if (st.rackBtnCount() > 2)
-            c.putStr(DETAIL_X, 9, "+I##  a blank IT instrument (every key mapped to P01)", theme.text, theme.bg)
+        c.putStr(DETAIL_X, 9, "SAVE  the last SID instrument the cursor touched -> a .swi file", theme.text, theme.bg);
+        if (st.rackBtnCount() > 3)
+            c.putStr(DETAIL_X, 10, "+I##  a blank IT instrument (every key mapped to P01)", theme.text, theme.bg)
         else if (st.module != null)
             // the button a sample-mode song cannot use is not drawn —
             // this line says where it went (m64: the screen explains)
-            c.putStr(DETAIL_X, 9, "+I##  needs INSTRUMENT mode - the cockpit's SOUNDS switch turns it on", theme.text_dim, theme.bg);
-        c.putStr(DETAIL_X, 10, "LEFT/RIGHT pick, ENTER fires", theme.text_dim, theme.bg);
-        c.putStr(DETAIL_X, 11, "(^D copies and BKSP deletes the instrument the cursor is ON)", theme.text_dim, theme.bg);
+            c.putStr(DETAIL_X, 10, "+I##  needs INSTRUMENT mode - the cockpit's SOUNDS switch turns it on", theme.text_dim, theme.bg);
+        c.putStr(DETAIL_X, 11, "LEFT/RIGHT pick, ENTER fires", theme.text_dim, theme.bg);
+        c.putStr(DETAIL_X, 12, "(^D copies and BKSP deletes the instrument the cursor is ON)", theme.text_dim, theme.bg);
         // the SID pool's ceiling, on the card you are standing on when
         // you add one (HISTORY s20 — it used to bite only at export)
         var cb: [96]u8 = undefined;
@@ -1514,9 +1515,9 @@ fn drawSwiDetail(
         c.put(x, c.h - 3, 0x25B8, theme.accent_pink, theme.bg); // ▸
         const room = w -| (x + 2);
         c.putStr(x + 2, c.h - 3, text[0..@min(text.len, room)], theme.text, theme.bg);
-        // the walk has a fifth stop when the table is the module's
-        if (st.swm != null and st.swiSelIsBank())
-            c.putStr(w -| 24, 10, "CHORDS: RIGHT off FILTER", theme.text_dim, theme.bg);
+        // the walk has a fifth stop: the chord table (module's or the
+        // session's own — every SID instrument stands in front of one)
+        c.putStr(w -| 24, 10, "CHORDS: RIGHT off FILTER", theme.text_dim, theme.bg);
     } else {
         // what the keys reach while the RACK holds the cursor — the
         // per-instrument verbs live here, not on a button row
@@ -1527,24 +1528,35 @@ fn drawSwiDetail(
     }
 }
 
-/// THE CHORD FACE (IV.4): one chord of the module's table, the
-/// Shift+L/R selector in the header, rows in the SWI tables' idiom —
-/// index, hex semitone, its plain reading — and the end mark as a
-/// word. Text layer only: this line IS the ptydrive face.
+/// THE CHORD FACE (IV.4): one chord of the ACTIVE table (module's or
+/// the session's own, s37), the `CHORD ◀ nn/32 ▶` SELECTOR line on
+/// top (the subtune selector's look — m64's ask), rows in the SWI
+/// tables' idiom, the end mark as a word. Text layer only: this line
+/// IS the ptydrive face.
 fn drawChordFace(c: *TextCanvas, st: *const hud.State, w: usize) void {
     var buf: [96]u8 = undefined;
     const x = DETAIL_X;
-    const sm = st.swm orelse return;
+    const table = st.chords_view;
     const ed = &st.chord_ed;
-    const v = chordedit.view(sm.chords, ed.chord);
+    const v = chordedit.view(table, ed.chord);
     const n = v.entries.len;
 
-    const head = std.fmt.bufPrint(&buf, "CHORD {d:0>2}/{d}", .{
+    // the SELECTOR line — cursor colors while the cursor stands on it
+    c.putStr(x, 10, "CHORD", theme.chan_hdr, theme.bg);
+    const sfg = if (ed.on_sel) theme.cursor_fg else theme.accent_hot;
+    const sbg = if (ed.on_sel) theme.cursor_bg else theme.bg;
+    const pick = std.fmt.bufPrint(&buf, "{d:0>2}/{d}", .{
         ed.chord, chordedit.MAX_CHORD,
-    }) catch "CHORD";
-    c.putStr(x, 10, head, theme.chan_hdr, theme.bg);
-    c.putStr(x + 13, 10, if (v.exists) "" else "(empty)", theme.text_dim, theme.bg);
-    c.putStr(x + 21, 10, "the .swm's table - every W## plays it", theme.text_dim, theme.bg);
+    }) catch "";
+    c.putRepeat(x + 6, 10, pick.len + 4, ' ', sfg, sbg);
+    c.put(x + 6, 10, '\u{25c0}', sfg, sbg); // putStr is byte-wise:
+    c.putStr(x + 8, 10, pick, sfg, sbg); //    codepoints go through put()
+    c.put(x + 8 + pick.len + 1, 10, '\u{25b6}', sfg, sbg);
+    c.putStr(x + 17, 10, if (v.exists) "       " else "(empty)", theme.text_dim, theme.bg);
+    c.putStr(x + 26, 10, if (st.swm != null)
+        "the .swm's table - every W## plays it"
+    else
+        "the session's table - jam + SD + export", theme.text_dim, theme.bg);
 
     const vis = tableRowsVisible(c.h);
     const row_cur = @min(ed.row, n);
@@ -1554,7 +1566,7 @@ fn drawChordFace(c: *TextCanvas, st: *const hud.State, w: usize) void {
         const row = scroll + i;
         if (row > n) break;
         const y = TABLE_Y + i;
-        const on = row == row_cur;
+        const on = row == row_cur and !ed.on_sel;
         var rbuf: [40]u8 = undefined;
         const text = chordedit.rowText(v, row, &rbuf);
         const fg = if (on) theme.bg else if (row == n) theme.pink_dim else theme.text;
@@ -1564,7 +1576,7 @@ fn drawChordFace(c: *TextCanvas, st: *const hud.State, w: usize) void {
     }
     // the gauge: the packed table is one BYTE of length, say where it is
     const gauge = std.fmt.bufPrint(&buf, "table {d}/{d} bytes", .{
-        sm.chords.len, swmod.CHORDS_CAP,
+        table.len, swmod.CHORDS_CAP,
     }) catch "";
     c.putStr(x + 30, TABLE_Y, gauge, theme.text_dim, theme.bg);
     c.putStr(x + 30, TABLE_Y + 2, "a chord: semitones above the note,", theme.text_dim, theme.bg);
@@ -1572,7 +1584,7 @@ fn drawChordFace(c: *TextCanvas, st: *const hud.State, w: usize) void {
 
     var hbuf: [8]u8 = undefined;
     c.put(x, c.h - 3, 0x25B8, theme.accent_pink, theme.bg); // ▸
-    const text = chordedit.hint(v, row_cur, w, &hbuf);
+    const text = chordedit.hint(v, row_cur, ed.on_sel, w, &hbuf);
     c.putStr(x + 2, c.h - 3, text[0..@min(text.len, w -| (x + 2))], theme.text, theme.bg);
 }
 

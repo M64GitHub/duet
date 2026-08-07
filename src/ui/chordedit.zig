@@ -32,8 +32,12 @@ pub const RETURN: u8 = 0x7E; // back to the WF-arp table
 pub const LOOP: u8 = 0x7F; // repeat the chord forever
 
 pub const Editor = struct {
-    chord: u8 = 1, // 1-based, the Shift+Left/Right selector
+    chord: u8 = 1, // 1-based — the ◀ ▶ selector picks it
     row: usize = 0, // 0..entries.len — the last row is the terminator
+    /// The cursor stands ON the `CHORD ◀ nn/32 ▶` selector line (the
+    /// subtune selector's shape, m64's ask): UP from row 0 climbs
+    /// here, LEFT/RIGHT pick the chord, DOWN drops back to the rows.
+    on_sel: bool = false,
     scroll: usize = 0,
 };
 
@@ -291,12 +295,14 @@ pub fn rowText(v: View, row: usize, buf: []u8) []const u8 {
 }
 
 /// The hint line (the UI-explains-itself rule): what the keys do HERE.
-pub fn hint(v: View, row: usize, w: usize, buf: []u8) []const u8 {
+pub fn hint(v: View, row: usize, on_sel: bool, w: usize, buf: []u8) []const u8 {
     _ = buf;
     _ = w;
+    if (on_sel)
+        return "CHORD SELECTOR: LEFT/RIGHT pick which chord (1-32) - DOWN edits its rows";
     if (row >= v.entries.len)
-        return "END MARK: ENTER toggles RETURN/LOOP - digits start an entry here - SH+L/R pick the chord";
-    return "digits 00-5F semitones - ENTER row below - DEL drops - SH+UP/DN +-1/+-12 - SH+L/R pick chord";
+        return "END MARK: ENTER toggles RETURN/LOOP - digits start an entry - UP to the selector";
+    return "digits 00-5F semitones - ENTER row below - DEL drops - SH+L/R +-1 - SH+UP/DN +-12";
 }
 
 // ------------------------------------------------------------------ tests
@@ -388,6 +394,7 @@ test "rowText and hint: the pane's text layer" {
     const v = view(&TABLE, 1);
     try t.expectEqualStrings(" 0  0C  +12 st", rowText(v, 0, &buf));
     try t.expect(std.mem.indexOf(u8, rowText(v, 2, &buf), "RET") != null);
-    try t.expect(std.mem.indexOf(u8, hint(v, 0, 80, &buf), "SH+L/R") != null);
-    try t.expect(std.mem.indexOf(u8, hint(v, 2, 80, &buf), "RETURN/LOOP") != null);
+    try t.expect(std.mem.indexOf(u8, hint(v, 0, false, 80, &buf), "SH+L/R +-1") != null);
+    try t.expect(std.mem.indexOf(u8, hint(v, 2, false, 80, &buf), "RETURN/LOOP") != null);
+    try t.expect(std.mem.indexOf(u8, hint(v, 0, true, 80, &buf), "LEFT/RIGHT pick") != null);
 }
