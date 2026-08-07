@@ -74,6 +74,9 @@ pub const Action = enum {
     /// THE BOUNCE (M18): the export popup, from any page. ^E is on
     /// GOTCHAS' free cross-terminal list — it works on legacy too.
     export_audio,
+    /// Bounce the SELECTED P## sample as a .wav at its own c5speed
+    /// (I.4d, the editor-road rider). ^B — the other free chord.
+    export_sample,
 };
 
 /// Non-character keys the layout can bind (mirrors the movy KeyTypes
@@ -355,6 +358,7 @@ const DEFAULT_BINDINGS = [_]struct { Action, []const u8 }{
     .{ .chan_mute, "ctrl+m,alt+f9" },
     .{ .chan_solo, "alt+f10" },
     .{ .export_audio, "ctrl+e" },
+    .{ .export_sample, "ctrl+b" },
 };
 
 pub fn default() Keymap {
@@ -410,6 +414,7 @@ pub fn describe(a: Action) []const u8 {
         .chan_mute => "MUTE channel (saved)",
         .chan_solo => "SOLO channel (glance)",
         .export_audio => "EXPORT AUDIO (the bounce)",
+        .export_sample => "export P## as WAV",
     };
 }
 
@@ -459,6 +464,7 @@ const Raw = struct {
     chan_mute: ?[]const u8 = null,
     chan_solo: ?[]const u8 = null,
     export_audio: ?[]const u8 = null,
+    export_sample: ?[]const u8 = null,
 };
 
 pub const LoadError = error{ KeymapParse, BadKeyToken, OutOfMemory };

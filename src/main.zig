@@ -857,6 +857,7 @@ pub fn main() !void {
                     .pat_hop = p.pat_hop,
                     .room = p.room,
                     .sid_mute = p.sid_mute,
+                    .bounce = p.bounce,
                     .header = project.leadingComment(src),
                 }) catch |err| {
                     std.debug.print("resave: project write failed: {}\n", .{err});
@@ -933,7 +934,7 @@ pub fn main() !void {
             const it_path = try std.fmt.bufPrint(&ibuf, "{s}.it", .{zon_path[0 .. zon_path.len - 4]});
             const author = if (proj) |*p| p.author else "";
             saveProjectFiles(allocator, m, author, swi_pool.paths, cli_rig orelse
-                legacyRig(sid_channels, sid_chan_count, sid_model orelse .mos8580, m.usedChannels()), if (proj) |*p| p.chan_hop else 1, if (proj) |*p| p.pat_hop else 4, if (proj) |*p| p.comment else "", if (proj) |*p| p.room else .{}, if (proj) |*p| p.sid_mute else 0, zon_path, it_path) catch |err| {
+                legacyRig(sid_channels, sid_chan_count, sid_model orelse .mos8580, m.usedChannels()), if (proj) |*p| p.chan_hop else 1, if (proj) |*p| p.pat_hop else 4, if (proj) |*p| p.comment else "", if (proj) |*p| p.room else .{}, if (proj) |*p| p.sid_mute else 0, if (proj) |*p| p.bounce else .{}, zon_path, it_path) catch |err| {
                 std.debug.print("save-project failed: {}\n", .{err});
                 std.process.exit(1);
             };
@@ -1056,6 +1057,7 @@ pub fn main() !void {
                 sess.pat_hop = p.pat_hop;
                 sess.room = p.room; // THE ROOM rides the .zon (M17)
                 sess.sid_mute = p.sid_mute;
+                sess.export_cfg = p.bounce; // ... and the bounce knobs (I.4d)
             } else sess.setRig(legacyRig(
                 sess.sid_channels,
                 sess.sid_chan_count,
@@ -1460,6 +1462,24 @@ fn openExportPopup(sess: *Session, st: *hud.State) void {
         }
     }
     st.exp.open(ctx);
+    // the resting knobs (I.4d): the .zon remembers the last bounce
+    const cfg = &sess.export_cfg;
+    if (cfg.seconds != 0) {
+        st.exp.len_secs = @min(cfg.seconds, 99 * 60 + 59);
+        st.exp.len_auto = false;
+    }
+    st.exp.fade_secs = @min(cfg.fade, 30);
+    st.exp.with_room = !cfg.bare;
+    st.exp.format = if (cfg.float32) .float32 else .pcm16;
+    st.exp.write_mode = @enumFromInt(@min(cfg.write, 2));
+    if (cfg.stems_len > 0) {
+        var sel: u64 = 0;
+        for (cfg.stems[0..cfg.stems_len]) |sp| {
+            if (sp == 0 or sp > st.exp.ctx.strip_count) continue;
+            sel |= @as(u64, 1) << @intCast(sp - 1);
+        }
+        if (sel != 0) st.exp.stems_sel = sel;
+    }
     st.export_popup = true;
 }
 
@@ -1636,6 +1656,36 @@ fn startExport(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) voi
         allocator.destroy(er);
         return failExport(st, e);
     };
+    // remember the knobs (I.4d): the settings that BOUNCE are the ones
+    // worth keeping; the stems ticks save only when they differ from
+    // the derived default, so the file stays clean
+    var ncfg = project.ExportCfg{
+        .seconds = if (ex.len_auto) 0 else ex.len_secs,
+        .fade = ex.fade_secs,
+        .bare = !ex.with_room,
+        .float32 = ex.format == .float32,
+        .write = @intFromEnum(ex.write_mode),
+    };
+    if (ex.write_mode != .mix) {
+        var def: u64 = 0;
+        for (0..ex.ctx.strip_count) |i| {
+            const sp = ex.ctx.strips[i];
+            if (!sp.muted and !sp.empty) def |= @as(u64, 1) << @intCast(i);
+        }
+        if (ex.stems_sel != def) {
+            for (0..ex.ctx.strip_count) |i| {
+                if (ex.stems_sel >> @intCast(i) & 1 == 0) continue;
+                ncfg.stems[ncfg.stems_len] = @intCast(i + 1);
+                ncfg.stems_len += 1;
+            }
+        }
+    }
+    if (!std.meta.eql(ncfg, sess.export_cfg)) {
+        sess.export_cfg = ncfg;
+        sess.dirty = true;
+        st.dirty = true;
+    }
+
     sess.export_run = er;
     ex.phase = .running;
     ex.run = .{ .total_frames = er.total_est, .exact = er.exact, .t0_ns = er.t0 };
@@ -1645,6 +1695,72 @@ fn startExport(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) voi
         var lb: [8]u8 = undefined;
         ex.run.setStemLabel(partLabel(er, &lb));
     }
+}
+
+/// ^B — bounce the SELECTED P## as a .wav beside the song (I.4d, the
+/// editor-road rider): raw PCM at its own c5speed, BYTE-EXACT
+/// (appendRaw16 — no f32 detour), never overwrites. The receipt is
+/// the status line.
+fn exportSampleWav(sess: *Session, st: *hud.State) void {
+    var buf: [200]u8 = undefined;
+    const smp = smpTarget(sess, st) orelse {
+        st.setStatus("EXPORT SAMPLE: select a P## first (^B bounces the selected sample)");
+        return;
+    };
+    if (!smp.flags.has_data or smp.length == 0 or smp.data.len == 0) {
+        st.setStatus("EXPORT SAMPLE: this P## has no data");
+        return;
+    }
+    // the name: the sample's own, path-safe, or its slot number
+    var snbuf: [32]u8 = undefined;
+    var snlen: usize = 0;
+    for (smp.name) |ch| {
+        if (ch == '/' or ch == 0) continue;
+        if (snlen >= snbuf.len) break;
+        snbuf[snlen] = ch;
+        snlen += 1;
+    }
+    const clean = std.mem.trim(u8, snbuf[0..snlen], " ");
+    const anchor: ?[]const u8 = sess.proj_path orelse sess.module_path orelse sess.swm_path;
+    const dir: []const u8 = if (anchor) |a| (std.fs.path.dirname(a) orelse ".") else ".";
+    var nbuf: [1024]u8 = undefined;
+    const want = (if (clean.len > 0)
+        std.fmt.bufPrint(&nbuf, "{s}/{s}.wav", .{ dir, clean })
+    else
+        std.fmt.bufPrint(&nbuf, "{s}/p{d:0>2}.wav", .{
+            dir, (st.smpSelIdx() orelse 0) + 1,
+        })) catch {
+        st.setStatus("EXPORT SAMPLE: the path is too long");
+        return;
+    };
+    var ubuf: [1024]u8 = undefined;
+    const path = render.uniquePath(&ubuf, want) catch |e| {
+        st.setStatus(std.fmt.bufPrint(&buf, "EXPORT SAMPLE failed: {}", .{e}) catch "EXPORT SAMPLE failed");
+        return;
+    };
+    var w = wav.streamBegin(path, smp.c5speed, .pcm16, smp.channels) catch |e| {
+        st.setStatus(std.fmt.bufPrint(&buf, "EXPORT SAMPLE failed: {}", .{e}) catch "EXPORT SAMPLE failed");
+        return;
+    };
+    const write_ok = blk: {
+        w.appendRaw16(smp.data) catch break :blk false;
+        w.finish() catch break :blk false;
+        break :blk true;
+    };
+    if (!write_ok) {
+        w.discard();
+        std.fs.cwd().deleteFile(path) catch {};
+        st.setStatus("EXPORT SAMPLE failed: write error - nothing was written");
+        return;
+    }
+    const secs = @as(f64, @floatFromInt(smp.length)) /
+        @as(f64, @floatFromInt(@max(1, smp.c5speed)));
+    st.setStatus(std.fmt.bufPrint(&buf, "bounced {s}  ({d:.2}s  {d} Hz  {s})", .{
+        std.fs.path.basename(path),
+        secs,
+        smp.c5speed,
+        @as([]const u8, if (smp.channels == 2) "stereo" else "mono"),
+    }) catch "bounced the sample");
 }
 
 /// Armed-ESC fired: the partial file dies, completed work stays, the
@@ -6280,6 +6396,11 @@ const Session = struct {
     /// no thread, the frame loop is the engine room. Heap-pinned:
     /// job.spec.path aliases path_buf.
     export_run: ?*ExportRun = null,
+    /// THE BOUNCE's resting knobs (I.4d) — ride the .zon, seed the
+    /// popup, written back when a bounce STARTS (the settings that
+    /// rendered are the ones worth keeping). The chan_hop class:
+    /// saved, dirties, no undo scope.
+    export_cfg: project.ExportCfg = .{},
     /// THE LIVE RIG: one driver + write sink per active chip (session 17;
     /// was a single ?*HybridSid). Empty = pure IT or an SWM session.
     live: LiveRig = .{},
@@ -7051,9 +7172,11 @@ fn applyOpen(
             if (new_proj) |*np| {
                 sess.room = np.room; // the room rides the .zon (M17)
                 sess.sid_mute = np.sid_mute;
+                sess.export_cfg = np.bounce;
             } else {
                 sess.room = .{};
                 sess.sid_mute = 0;
+                sess.export_cfg = .{};
             }
             _ = sess.room_gen.fetchAdd(1, .release);
             sess.module = new_mod;
@@ -7147,6 +7270,7 @@ fn saveProjectFiles(
     comment: []const u8,
     room: dsp.Room,
     sid_mute: u16,
+    bounce: project.ExportCfg,
     zon_path: []const u8,
     it_path: []const u8,
 ) !void {
@@ -7202,6 +7326,7 @@ fn saveProjectFiles(
         .comment = comment,
         .room = room,
         .sid_mute = sid_mute,
+        .bounce = bounce,
         .header = if (old) |o| project.leadingComment(o) else "",
     });
 }
@@ -7217,6 +7342,7 @@ fn saveSwmProject(
     allocator: std.mem.Allocator,
     author: []const u8,
     swm_src: []const u8,
+    bounce: project.ExportCfg,
     zon_path: []const u8,
 ) !void {
     const zdir = std.fs.path.dirname(zon_path) orelse ".";
@@ -7232,6 +7358,7 @@ fn saveSwmProject(
         .it = null,
         .swm = ref,
         .swi = &.{},
+        .bounce = bounce,
     });
 }
 
@@ -7439,7 +7566,7 @@ fn applySave(
             st.setStatus("SAVE: nothing to save in this session");
             return;
         };
-        saveSwmProject(allocator, st.author, swm_src, zon_path) catch |err| {
+        saveSwmProject(allocator, st.author, swm_src, sess.export_cfg, zon_path) catch |err| {
             st.setStatus(std.fmt.bufPrint(&buf, "SAVE FAILED: {}", .{err}) catch "SAVE FAILED");
             return;
         };
@@ -7489,6 +7616,7 @@ fn applySave(
         if (sess.proj) |*p| p.comment else "",
         sess.room,
         sess.sid_mute,
+        sess.export_cfg,
         zon_path,
         it_path,
     ) catch |err| {
@@ -8018,6 +8146,7 @@ fn newProject(
     sess.pat_hop = 4;
     sess.room = .{}; // a fresh duet gets a virgin room (M17)
     sess.sid_mute = 0;
+    sess.export_cfg = .{};
     _ = sess.room_gen.fetchAdd(1, .release);
     sess.author_len = 0;
     // a fresh duet returns to the boot-resolved chip (CLI override
@@ -9242,6 +9371,7 @@ fn runTerminal(
                             .undo => undoStep(sess, &st, .undo),
                             .redo => undoStep(sess, &st, .redo),
                             .export_audio => openExportPopup(sess, &st),
+                            .export_sample => exportSampleWav(sess, &st),
                             .undo_list => {
                                 st.undo_popup = !st.undo_popup;
                                 st.undo_scroll = 0;

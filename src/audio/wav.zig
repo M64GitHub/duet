@@ -169,6 +169,24 @@ pub const StreamWriter = struct {
         self.samples += interleaved.len;
     }
 
+    /// Raw i16 passthrough (the P## sample export, I.4d): the file's
+    /// data block is BYTE-EXACT what the module holds — no f32 detour,
+    /// no clamp asymmetry. PCM16 only.
+    pub fn appendRaw16(self: *StreamWriter, samples: []const i16) !void {
+        std.debug.assert(self.format == .pcm16);
+        var buf: [4096]u8 = undefined;
+        var i: usize = 0;
+        while (i < samples.len) {
+            // @as(usize, ...): the resident @min-narrowing gotcha
+            const n: usize = @min(@as(usize, buf.len / 2), samples.len - i);
+            for (0..n) |j|
+                std.mem.writeInt(i16, buf[j * 2 ..][0..2], samples[i + j], .little);
+            try self.file.writeAll(buf[0 .. n * 2]);
+            i += n;
+        }
+        self.samples += samples.len;
+    }
+
     /// Patch the RIFF/data sizes and close — only now is the file a
     /// valid WAV.
     pub fn finish(self: *StreamWriter) !void {
@@ -192,10 +210,11 @@ pub const StreamWriter = struct {
     }
 };
 
-pub fn streamBegin(path: []const u8, rate: u32, format: Format) !StreamWriter {
+pub fn streamBegin(path: []const u8, rate: u32, format: Format, channels: u8) !StreamWriter {
     const file = try std.fs.cwd().createFile(path, .{});
     errdefer file.close();
     const bp = format.bytesPerSample();
+    const ch: u32 = channels;
     var header: [44]u8 = undefined;
     @memcpy(header[0..4], "RIFF");
     std.mem.writeInt(u32, header[4..8], 36, .little); // patched on finish
@@ -203,10 +222,10 @@ pub fn streamBegin(path: []const u8, rate: u32, format: Format) !StreamWriter {
     @memcpy(header[12..16], "fmt ");
     std.mem.writeInt(u32, header[16..20], 16, .little);
     std.mem.writeInt(u16, header[20..22], format.tag(), .little);
-    std.mem.writeInt(u16, header[22..24], 2, .little); // stereo
+    std.mem.writeInt(u16, header[22..24], channels, .little);
     std.mem.writeInt(u32, header[24..28], rate, .little);
-    std.mem.writeInt(u32, header[28..32], rate * 2 * bp, .little); // byte rate
-    std.mem.writeInt(u16, header[32..34], @intCast(2 * bp), .little); // block align
+    std.mem.writeInt(u32, header[28..32], rate * ch * bp, .little); // byte rate
+    std.mem.writeInt(u16, header[32..34], @intCast(ch * bp), .little); // block align
     std.mem.writeInt(u16, header[34..36], @intCast(bp * 8), .little); // bits
     @memcpy(header[36..40], "data");
     std.mem.writeInt(u32, header[40..44], 0, .little); // patched on finish
@@ -215,7 +234,7 @@ pub fn streamBegin(path: []const u8, rate: u32, format: Format) !StreamWriter {
 }
 
 pub fn writeStereo16(path: []const u8, rate: u32, interleaved: []const f32) !void {
-    var w = try streamBegin(path, rate, .pcm16);
+    var w = try streamBegin(path, rate, .pcm16, 2);
     errdefer w.discard();
     try w.append(interleaved);
     try w.finish();
@@ -321,7 +340,7 @@ test "stream writer: byte-identical to writeStereo16, split appends" {
     // clipping, negative, and boundary values on purpose
     const samples = [_]f32{ 0.5, -0.5, 1.5, -2.0, 0.0, 1.0, -1.0, 0.25, 0.125, -0.75 };
     try writeStereo16(pa, 48000, &samples);
-    var w = try streamBegin(pb, 48000, .pcm16);
+    var w = try streamBegin(pb, 48000, .pcm16, 2);
     try w.append(samples[0..3]); // deliberately odd split
     try w.append(samples[3..]);
     try w.finish();
@@ -343,7 +362,7 @@ test "stream writer: float32 round-trips through read, sizes patched" {
     defer gpa.free(pf);
 
     const samples = [_]f32{ 0.5, -0.25, 1.0, -1.0 };
-    var w = try streamBegin(pf, 48000, .float32);
+    var w = try streamBegin(pf, 48000, .float32, 2);
     try w.append(&samples);
     try w.finish();
 
@@ -365,6 +384,27 @@ test "stream writer: float32 round-trips through read, sizes patched" {
         &.{ 16383, -8191, 32767, -32767 },
         pcm.frames,
     );
+}
+
+test "stream writer: mono raw16 is byte-exact through the reader" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realpathAlloc(gpa, ".");
+    defer gpa.free(root);
+    const pm = try std.fs.path.join(gpa, &.{ root, "m.wav" });
+    defer gpa.free(pm);
+    const pcm = [_]i16{ 0, 1000, -32768, 32767, -1 };
+    var w = try streamBegin(pm, 8363, .pcm16, 1);
+    try w.appendRaw16(&pcm);
+    try w.finish();
+    const bytes = try std.fs.cwd().readFileAlloc(gpa, pm, 1 << 20);
+    defer gpa.free(bytes);
+    var back = try read(gpa, bytes);
+    defer back.deinit(gpa);
+    try std.testing.expectEqual(@as(u32, 8363), back.rate);
+    try std.testing.expectEqual(@as(u8, 1), back.channels);
+    try std.testing.expectEqualSlices(i16, &pcm, back.frames);
 }
 
 test "wav reader: rejections" {

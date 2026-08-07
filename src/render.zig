@@ -421,7 +421,7 @@ pub const Job = struct {
         }
 
         switch (spec.sink) {
-            .file => self.writer = try wav.streamBegin(spec.path, spec.sample_rate, spec.format),
+            .file => self.writer = try wav.streamBegin(spec.path, spec.sample_rate, spec.format, 2),
             .mem => {},
         }
         if (spec.fade_frames > 0)

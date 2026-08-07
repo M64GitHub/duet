@@ -77,6 +77,8 @@ const Raw = struct {
     /// room; every entry inside is optional the same way, so the file
     /// carries only what the user dialed (omit-when-virgin).
     mixer: ?RawMixer = null,
+    /// v3 additive (I.4d): THE BOUNCE's resting knobs. Absent = virgin.
+    bounce: ?RawExport = null,
 };
 
 /// One fader / one EQ, as the file spells them. `on` is the BYPASS
@@ -127,6 +129,42 @@ const RawMixer = struct {
     /// (the .it's bit 7 on SID-bound channels is the pan-disable
     /// interchange convention and cannot double as a user mute)
     sid_mute: []const struct { chip: u8, voice: u8 } = &.{},
+};
+
+/// THE BOUNCE's resting knobs (M18, I.4d): what the export popup
+/// remembers across saves — the fiftieth bounce remembers the
+/// forty-ninth. Allocation-free so the Session owns a plain copy;
+/// virgin writes nothing. NO undo scope (the chan_hop precedent:
+/// saved for comfort, not an edit you travel through in ^U).
+pub const ExportCfg = struct {
+    /// 0 = AUTO (the length field's own spelling)
+    seconds: u32 = 0,
+    fade: u32 = 0,
+    /// the honesty switch parked on BARE SONG
+    bare: bool = false,
+    float32: bool = false,
+    /// 0 MIX · 1 STEMS · 2 MIX+STEMS
+    write: u8 = 0,
+    /// ticked strips, 1-based console order; empty = derive the
+    /// default (everything unmuted and non-empty) at popup open
+    stems: [56]u8 = @splat(0),
+    stems_len: u8 = 0,
+
+    pub fn virgin(c: *const ExportCfg) bool {
+        return c.seconds == 0 and c.fade == 0 and !c.bare and
+            !c.float32 and c.write == 0 and c.stems_len == 0;
+    }
+};
+
+/// The file's spelling of the bounce knobs (all optional — an absent
+/// field reads as the virgin knob, the mixer block's convention).
+const RawExport = struct {
+    seconds: u32 = 0,
+    fade: u32 = 0,
+    bare: bool = false,
+    float32: bool = false,
+    write: u8 = 0,
+    stems: []const u8 = &.{},
 };
 
 /// Clamp a room dB into its knob's range (the loader-sanitizes house
@@ -245,6 +283,8 @@ pub const Project = struct {
     /// Per-voice SID mutes (bit chip*3+voice) — the room's saved mute
     /// set; see RawMixer.sid_mute for why it is not the .it's bit 7.
     sid_mute: u16,
+    /// THE BOUNCE's resting knobs (M18). Absent block = all-virgin.
+    bounce: ExportCfg,
 
     pub fn deinit(self: *Project) void {
         self.arena.deinit();
@@ -338,8 +378,23 @@ pub fn load(gpa: std.mem.Allocator, path: []const u8) Error!Project {
         .pat_hop = clampHop(raw.pat_hop orelse 4),
         .room = .{},
         .sid_mute = 0,
+        .bounce = .{},
     };
     buildRoom(&raw, &p.room, &p.sid_mute);
+    if (raw.bounce) |b| {
+        // load-clamp onto the knob rails (the clampDb house rule)
+        p.bounce.seconds = @min(b.seconds, 99 * 60 + 59);
+        p.bounce.fade = @min(b.fade, 30);
+        p.bounce.bare = b.bare;
+        p.bounce.float32 = b.float32;
+        p.bounce.write = @min(b.write, 2);
+        for (b.stems) |sp| {
+            if (sp == 0 or sp > 56) continue;
+            if (p.bounce.stems_len >= p.bounce.stems.len) break;
+            p.bounce.stems[p.bounce.stems_len] = sp;
+            p.bounce.stems_len += 1;
+        }
+    }
     if (raw.it) |f| {
         p.it = try resolve(a, dir, f);
         p.raw_it = try a.dupe(u8, f);
@@ -470,6 +525,8 @@ pub const SaveSpec = struct {
     /// stage writes `{ on = false, values }` so A/B survives the save.
     room: dsp.Room = .{},
     sid_mute: u16 = 0,
+    /// THE BOUNCE's resting knobs (M18/I.4d). Virgin writes nothing.
+    bounce: ExportCfg = .{},
 };
 
 pub const SaveError = error{ ProjectWrite, OutOfMemory };
@@ -502,6 +559,16 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
         chan_eq: ?[]const OutChanEq = null,
         sid_mute: ?[]const OutVoice = null,
     };
+    const OutBounce = struct {
+        seconds: ?u32 = null,
+        fade: ?u32 = null,
+        bare: ?bool = null,
+        float32: ?bool = null,
+        write: ?u8 = null,
+        // u16 on disk: a u8 slice is a STRING to ZON (the sid_channels
+        // lesson) — the parser accepts the int list into u8 fine
+        stems: ?[]const u16 = null,
+    };
     const Out = struct {
         version: u32,
         name: []const u8,
@@ -517,6 +584,7 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
         chan_hop: ?u8 = null,
         pat_hop: ?u8 = null,
         mixer: ?OutMixer = null,
+        bounce: ?OutBounce = null,
     };
     const H = struct {
         fn outFader(f: dsp.Fader) ?OutFader {
@@ -605,6 +673,20 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
         };
         n_mix_mutes += 1;
     }
+    var bounce_stems: [56]u16 = undefined;
+    for (spec.bounce.stems[0..spec.bounce.stems_len], 0..) |v, i| bounce_stems[i] = v;
+    const out_bounce: ?OutBounce = if (spec.bounce.virgin()) null else .{
+        .seconds = if (spec.bounce.seconds != 0) spec.bounce.seconds else null,
+        .fade = if (spec.bounce.fade != 0) spec.bounce.fade else null,
+        .bare = if (spec.bounce.bare) true else null,
+        .float32 = if (spec.bounce.float32) true else null,
+        .write = if (spec.bounce.write != 0) spec.bounce.write else null,
+        .stems = if (spec.bounce.stems_len > 0)
+            bounce_stems[0..spec.bounce.stems_len]
+        else
+            null,
+    };
+
     const room_virgin = spec.room.virgin() and spec.sid_mute == 0;
     const out_mixer: ?OutMixer = if (room_virgin) null else .{
         .it_sum = H.outStrip(spec.room.it_sum),
@@ -631,6 +713,7 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
         .chan_hop = if (spec.chan_hop > 1) clampHop(spec.chan_hop) else null,
         .pat_hop = if (spec.pat_hop != 4) clampHop(spec.pat_hop) else null,
         .mixer = out_mixer,
+        .bounce = out_bounce,
     };
     var aw: std.Io.Writer.Allocating = .init(gpa);
     defer aw.deinit();
@@ -1049,4 +1132,71 @@ test "project: an empty comment and an empty rig write nothing at all" {
     try std.testing.expect(std.mem.indexOf(u8, written, ".comment") == null);
     try std.testing.expect(std.mem.indexOf(u8, written, ".sids") == null);
     try std.testing.expect(std.mem.indexOf(u8, written, ".it_channels") == null);
+}
+
+test "project: the bounce block round-trips — and a virgin one writes nothing" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = tmp.dir.realpathAlloc(gpa, ".") catch unreachable;
+    defer gpa.free(root);
+    const p1 = std.fs.path.join(gpa, &.{ root, "b.zon" }) catch unreachable;
+    defer gpa.free(p1);
+    const p2 = std.fs.path.join(gpa, &.{ root, "b2.zon" }) catch unreachable;
+    defer gpa.free(p2);
+    const p3 = std.fs.path.join(gpa, &.{ root, "v.zon" }) catch unreachable;
+    defer gpa.free(p3);
+
+    var cfg = ExportCfg{ .seconds = 204, .fade = 5, .float32 = true, .write = 2 };
+    cfg.stems[0] = 1;
+    cfg.stems[1] = 4;
+    cfg.stems_len = 2;
+    try save(gpa, p1, .{ .name = "b", .it = "song.it", .bounce = cfg });
+    var pr = try load(gpa, p1);
+    defer pr.deinit();
+    try std.testing.expectEqual(@as(u32, 204), pr.bounce.seconds);
+    try std.testing.expectEqual(@as(u32, 5), pr.bounce.fade);
+    try std.testing.expect(!pr.bounce.bare);
+    try std.testing.expect(pr.bounce.float32);
+    try std.testing.expectEqual(@as(u8, 2), pr.bounce.write);
+    try std.testing.expectEqual(@as(u8, 2), pr.bounce.stems_len);
+    try std.testing.expectEqual(@as(u8, 1), pr.bounce.stems[0]);
+    try std.testing.expectEqual(@as(u8, 4), pr.bounce.stems[1]);
+
+    // save -> load -> save = byte identity (the mixer block's own bar)
+    try save(gpa, p2, .{ .name = "b", .it = pr.raw_it.?, .bounce = pr.bounce });
+    const a = std.fs.cwd().readFileAlloc(gpa, p1, 1 << 20) catch unreachable;
+    defer gpa.free(a);
+    const b = std.fs.cwd().readFileAlloc(gpa, p2, 1 << 20) catch unreachable;
+    defer gpa.free(b);
+    try std.testing.expectEqualStrings(a, b);
+
+    // a virgin bounce writes NO key at all
+    try save(gpa, p3, .{ .name = "v", .it = "song.it" });
+    const v = std.fs.cwd().readFileAlloc(gpa, p3, 1 << 20) catch unreachable;
+    defer gpa.free(v);
+    try std.testing.expect(std.mem.indexOf(u8, v, "bounce") == null);
+}
+
+test "project: hand-authored bounce garbage lands on the rails" {
+    const gpa = std.testing.allocator;
+    var p = try parseInline(gpa,
+        \\.{
+        \\    .name = "clamp",
+        \\    .it = "x.it",
+        \\    .bounce = .{
+        \\        .seconds = 999999,
+        \\        .fade = 99,
+        \\        .write = 9,
+        \\        .stems = .{ 0, 7, 200 },
+        \\    },
+        \\}
+    );
+    defer p.deinit();
+    try std.testing.expectEqual(@as(u32, 99 * 60 + 59), p.bounce.seconds);
+    try std.testing.expectEqual(@as(u32, 30), p.bounce.fade);
+    try std.testing.expectEqual(@as(u8, 2), p.bounce.write);
+    // 0 and 200 are not strips; only the 7 survives
+    try std.testing.expectEqual(@as(u8, 1), p.bounce.stems_len);
+    try std.testing.expectEqual(@as(u8, 7), p.bounce.stems[0]);
 }
