@@ -520,7 +520,7 @@ pub fn describe(cur: *const Cursor, env: *const Env, kind: Kind, buf: []u8) []co
             cur.node, valText(kind, p.value, buf[120..]),
         }),
         .pitch => if (env.filter)
-            fmt(buf, "NODE {d} = {d}: a FILTER sweep point (stored; DSP is on the backlog)", .{
+            fmt(buf, "NODE {d} = {d}: filter sweep - +32 wide open (= no envelope), 0 half, -32 shut", .{
                 cur.node, p.value,
             })
         else
@@ -888,4 +888,3 @@ test "every state describes itself" {
     env.filter = true;
     try t.expect(describe(&cur, &env, .pitch, &buf).len > 0);
 }
-

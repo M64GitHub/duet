@@ -71,6 +71,23 @@ const Voice = struct {
     env_vol: EnvState = .{},
     env_pan: EnvState = .{},
     env_pitch: EnvState = .{},
+    /// I.3d — the pitch envelope in its FILTER role (the instrument's
+    /// filter flag picks exactly one role, so the two states never
+    /// both advance; same carry, same S7B/S7C gate).
+    env_filt: EnvState = .{},
+
+    /// I.3d — the IT per-voice resonant lowpass (schism-verified).
+    /// cutoff/resonance are copied from the CHANNEL at trigger (an
+    /// NNA tail keeps filtering on its own); coefficients recompute
+    /// at tick boundaries only (voiceFilterSetup), never per sample.
+    cutoff: u8 = 127,
+    resonance: u8 = 0,
+    flt_on: bool = false,
+    flt_a0: f32 = 0,
+    flt_b0: f32 = 0,
+    flt_b1: f32 = 0,
+    /// [lane][delay] — lane 1 only runs for stereo samples.
+    flt_y: [2][2]f32 = .{ .{ 0, 0 }, .{ 0, 0 } },
 
     /// I.2e — drawn ONCE at trigger, frozen for the note (schism: not
     /// redrawn on porta). `swing_vol` offsets the COMBINED sample x
@@ -103,6 +120,17 @@ const Channel = struct {
     chan_vol: i32 = 64, // Mxx, 0-64
     pan: i32 = 32, // 0-64
     muted: bool = false,
+
+    /// I.3d — the channel's persistent filter state: Zxx edits it,
+    /// an instrument NUMBER re-seeds it from IFC/IFR, a bare note
+    /// keeps it (schism: no instrument_change, no re-seed), and every
+    /// trigger copies it into the voice.
+    cutoff: u8 = 127,
+    resonance: u8 = 0,
+    /// SFx — which parameterized macro Zxx (param < $80) drives.
+    /// DUET implements the default SF0 = filter cutoff; any other
+    /// selection makes Zxx a no-op (no MIDI out to talk to).
+    active_macro: u8 = 0,
 
     v: Voice = .{}, // foreground voice
     pending_smp: u8 = 0, // 1-based instrument/sample number for next trigger
@@ -514,7 +542,19 @@ pub const Player = struct {
             // envelope-dot serial arm here exactly like a pattern
             // trigger (I.2e — the dot's whole point is jam-and-watch)
             self.armVoiceExtras(v, ip, smp, use_note, ins_code);
+            // I.3d: a jam voice has no channel to inherit from — it
+            // seeds straight from IFC/IFR, a fresh audition of the
+            // instrument exactly as a pattern trigger would seed it
+            v.resonance = if (ip.filter_resonance & 0x80 != 0)
+                ip.filter_resonance & 0x7F
+            else
+                0;
+            v.cutoff = if (ip.filter_cutoff & 0x80 != 0)
+                ip.filter_cutoff & 0x7F
+            else
+                127;
         }
+        self.voiceFilterSetup(v, true, true, 256);
     }
 
     fn jamNoteOff(self: *Player, note: u8) void {
@@ -1117,6 +1157,49 @@ pub const Player = struct {
     /// (schism: d * RP * 4 on 0..256). Draw order (vol, then pan) is
     /// FIXED — the seed is deterministic and the sequence is part of
     /// the render.
+    /// I.3d — the IT resonant lowpass, schism-verified
+    /// (player/filters.c): cutoff 0..127 scaled by the MODIFIER (the
+    /// filter envelope's -256..256; 256 is the NO-ENVELOPE neutral,
+    /// i.e. the envelope's top equals no envelope and can only CLOSE
+    /// from there), resonance through the documented damping curve
+    /// 10^(-3r/320). A NEW note with resonance 0 and the cutoff fully
+    /// open DISABLES the filter; the same combination MID-note keeps
+    /// the last coefficients running (the Z7F-next-to-a-note rule).
+    /// Coefficients are f64 math stored f32, recomputed at tick
+    /// boundaries only; `reset` zeroes the delay line (trigger, or
+    /// the filter engaging from off).
+    fn voiceFilterSetup(
+        self: *const Player,
+        v: *Voice,
+        newnote: bool,
+        reset: bool,
+        modifier: i32,
+    ) void {
+        const c: i32 = @min(
+            @divTrunc(@as(i32, v.cutoff) * (modifier + 256), 256),
+            255,
+        );
+        const res: u8 = v.resonance & 127;
+        if (res == 0 and c >= 254) {
+            if (newnote) v.flt_on = false;
+            return;
+        }
+        v.flt_on = true;
+        const rate: f64 = @floatFromInt(self.rate);
+        // 110 Hz * 2^(c/48 + 1/4) — the IT cutoff curve
+        var fc = 110.0 * std.math.pow(f64, 2.0, @as(f64, @floatFromInt(c)) / 48.0 + 0.25);
+        if (fc > rate / 2.0) fc = rate / 2.0;
+        const r = rate / (2.0 * std.math.pi * fc);
+        const dmp = std.math.pow(f64, 10.0, -3.0 * @as(f64, @floatFromInt(res)) / 320.0);
+        const d = dmp * r + dmp - 1.0;
+        const e = r * r;
+        const g = 1.0 / (1.0 + d + e);
+        v.flt_a0 = @floatCast(g);
+        v.flt_b0 = @floatCast((d + e + e) * g);
+        v.flt_b1 = @floatCast(-e * g);
+        if (reset) v.flt_y = .{ .{ 0, 0 }, .{ 0, 0 } };
+    }
+
     fn armVoiceExtras(
         self: *Player,
         v: *Voice,
@@ -1138,6 +1221,13 @@ pub const Player = struct {
             pdelta += @intFromFloat(@trunc(self.randUnit() *
                 @as(f32, @floatFromInt(@min(ip.rand_pan, 64)))));
         v.swing_pan = pdelta;
+
+        // I.3d: the pitch envelope's FILTER role arms in the shared
+        // tail (jam previews sweep like pattern triggers — the s28
+        // rule); the cutoff/resonance SEEDING stays with the callers,
+        // because it is channel state on the pattern path (Zxx edits
+        // persist across bare notes) and instrument state on the jam.
+        v.env_filt.enabled = ip.pitch_env.on and ip.pitch_env.filter;
 
         // the envelope dot follows the newest voice of the watched I##
         self.voice_serial +%= 1;
@@ -1351,6 +1441,7 @@ pub const Player = struct {
         const old_env_vol = ch.v.env_vol;
         const old_env_pan = ch.v.env_pan;
         const old_env_pitch = ch.v.env_pitch;
+        const old_env_filt = ch.v.env_filt;
         const was_active = ch.v.active;
         const old_ramp_l = ch.v.cur_l;
         const old_ramp_r = ch.v.cur_r;
@@ -1377,6 +1468,19 @@ pub const Player = struct {
         }
 
         if (inst) |ip| {
+            // I.3d: EVERY trigger re-seeds the ENABLED halves of the
+            // channel filter from IFC/IFR, and a DISABLED half KEEPS
+            // the channel's previous value — openmpt's law
+            // (HandleNoteChangeFilter; its own filter-reset.it test
+            // family), which schism deviates from. So an instrument
+            // with no filter bytes INHERITS the filter of whatever
+            // played before it on that channel (1_channel_moog leans
+            // on this on its one channel), and Zxx survives until an
+            // enabled byte overwrites it.
+            if (ip.filter_resonance & 0x80 != 0)
+                ch.resonance = ip.filter_resonance & 0x7F;
+            if (ip.filter_cutoff & 0x80 != 0)
+                ch.cutoff = ip.filter_cutoff & 0x7F;
             ch.v.nna = ip.nna;
             ch.v.ins_gbv = ip.global_vol;
             ch.v.env_vol.enabled = ip.vol_env.on;
@@ -1386,12 +1490,22 @@ pub const Player = struct {
                 if (ip.vol_env.carry) ch.v.env_vol.pos = old_env_vol.pos;
                 if (ip.pan_env.carry) ch.v.env_pan.pos = old_env_pan.pos;
                 if (ip.pitch_env.carry) ch.v.env_pitch.pos = old_env_pitch.pos;
+                if (ip.pitch_env.carry) ch.v.env_filt.pos = old_env_filt.pos;
             }
             // instrument default pan (bit7 CLEAR = use)
             if (ip.default_pan & 0x80 == 0) ch.pan = @min(@as(i32, ip.default_pan & 127), 64);
 
             self.armVoiceExtras(&ch.v, ip, smp, mapped.note, ins_idx);
         }
+
+        // I.3d: the trigger copies the channel filter into the voice
+        // (NNA tails keep theirs) and runs the NEW-NOTE setup — reset
+        // delay line, modifier 256, which also decides whether the
+        // filter engages at all (fully open + no resonance = none).
+        // Outside the inst block on purpose: sample-mode Zxx filters.
+        ch.v.cutoff = ch.cutoff;
+        ch.v.resonance = ch.resonance;
+        self.voiceFilterSetup(&ch.v, true, true, 256);
 
         ch.vib_pos = 0;
         ch.trem_pos = 0;
@@ -1572,7 +1686,31 @@ pub const Player = struct {
                 ch.pan = @as(i32, param) >> 2; // 0-255 -> 0-63
             },
             fxIdx('Y') => {}, // panbrello: TODO (rare)
-            fxIdx('Z') => {}, // MIDI macros: not applicable
+            fxIdx('Z') => if (tick0) {
+                // I.3d — Zxx through IT's DEFAULT macro config, the
+                // filter-control subset (schism midi-core defaults +
+                // csf_midi_send's F0F000/F0F001 handler): param < $80
+                // rides the selected SFx macro — SF0 = set cutoff,
+                // any other selection has no macro DUET can run — and
+                // $80.. are the fixed macros, Z80..Z8F = resonance
+                // 0..120 in steps of 8 (Z90+ produce bytes >= $80
+                // that IT's own handler refuses). No effect memory:
+                // Z00 means cutoff 0, not "repeat".
+                if (param < 0x80) {
+                    if (ch.active_macro == 0) {
+                        ch.cutoff = param;
+                        ch.v.cutoff = param;
+                        self.voiceFilterSetup(&ch.v, false, !ch.v.flt_on, 256);
+                    }
+                } else {
+                    const rv: u32 = (@as(u32, param) - 0x80) * 8;
+                    if (rv < 0x80) {
+                        ch.resonance = @intCast(rv);
+                        ch.v.resonance = @intCast(rv);
+                        self.voiceFilterSetup(&ch.v, false, !ch.v.flt_on, 256);
+                    }
+                }
+            },
             else => {},
         }
     }
@@ -1607,8 +1745,16 @@ pub const Player = struct {
                     8 => ch.v.env_vol.enabled = if (ch.v.ins) |ip| ip.vol_env.on else false,
                     9 => ch.v.env_pan.enabled = false,
                     0xA => ch.v.env_pan.enabled = if (ch.v.ins) |ip| ip.pan_env.on else false,
-                    0xB => ch.v.env_pitch.enabled = false,
-                    0xC => ch.v.env_pitch.enabled = if (ch.v.ins) |ip| ip.pitch_env.on and !ip.pitch_env.filter else false,
+                    // "the pitch envelope" is ONE IT verb over both
+                    // roles — S7B/S7C gate whichever one the flag picks
+                    0xB => {
+                        ch.v.env_pitch.enabled = false;
+                        ch.v.env_filt.enabled = false;
+                    },
+                    0xC => {
+                        ch.v.env_pitch.enabled = if (ch.v.ins) |ip| ip.pitch_env.on and !ip.pitch_env.filter else false;
+                        ch.v.env_filt.enabled = if (ch.v.ins) |ip| ip.pitch_env.on and ip.pitch_env.filter else false;
+                    },
                     else => {},
                 }
             },
@@ -1642,6 +1788,9 @@ pub const Player = struct {
             // 0xD note delay is handled in processRowEffects
             0xE => if (tick0) { // pattern delay (first channel wins)
                 if (self.row_count == 0) self.row_count = @as(i32, y) + 1;
+            },
+            0xF => if (tick0) { // SFx: select the parameterized macro
+                ch.active_macro = y;
             },
             else => {},
         }
@@ -1893,6 +2042,19 @@ pub const Player = struct {
                 const r = envTick(&ip.pitch_env, &v.env_pitch, v.keyoff); // -32..32
                 v.out_freq = slideFreq(self.mod.flags.linear_slides, v.out_freq, r.value * 16);
             }
+            if (v.env_filt.enabled) {
+                // the FILTER role reads the same SIGNED -32..+32
+                // nodes as the pitch role (ITTECH — the file domain;
+                // schism shifts +32 at load and maps (v-32)*8, we
+                // keep the raw byte so the modifier is value*8):
+                // +32 -> +256 IS the no-envelope neutral, so the
+                // sweep can only close from there; 0 is cutoff x1,
+                // -32 shuts it. Recomputed every tick — a fresh
+                // reset only when the filter engages from off.
+                const r = envTick(&ip.pitch_env, &v.env_filt, v.keyoff);
+                const m = std.math.clamp(@as(i32, r.value) * 8, -256, 256);
+                self.voiceFilterSetup(v, false, !v.flt_on, m);
+            }
             if (v.fading) {
                 v.fadeout_vol -= @intCast(@min(ip.fadeout << 1, 65536));
                 if (v.fadeout_vol <= 0) {
@@ -1917,8 +2079,13 @@ pub const Player = struct {
                     @intCast(v.env_pan.pos)
                 else
                     ENV_POS_NONE, .monotonic);
+                // the pitch slot serves BOTH roles: whichever of the
+                // two states runs is the one the dot rides (the page
+                // draws the same envelope either way)
                 self.env_pos_pub[2].store(if (alive and v.env_pitch.enabled and v.env_pitch.pos >= 0)
                     @intCast(v.env_pitch.pos)
+                else if (alive and v.env_filt.enabled and v.env_filt.pos >= 0)
+                    @intCast(v.env_filt.pos)
                 else
                     ENV_POS_NONE, .monotonic);
             }
@@ -2159,6 +2326,16 @@ pub const Player = struct {
         self.sum_peak_pub.store(@bitCast(@max(peak, prev)), .monotonic);
     }
 
+    /// I.3d — the filter feedback clamp both references share (schism
+    /// FlitClip, openmpt ClipFilter): the STORED delay values read
+    /// back clamped to twice full scale, so silly resonance saturates
+    /// instead of ringing off — part of the authentic IT sound
+    /// (1_channel_moog runs resonance 111). Applied at READ, the
+    /// stored value stays raw, exactly like both references.
+    inline fn flitClip(x: f32) f32 {
+        return std.math.clamp(x, -2.0, 2.0);
+    }
+
     fn mixVoice(self: *Player, v: *Voice, out: []f32) void {
         if (!v.active) return;
         const smp = v.smp orelse return;
@@ -2182,6 +2359,11 @@ pub const Player = struct {
         var l = v.cur_l;
         var r = v.cur_r;
         var peak = v.src_peak; // VU: what the voice actually reads, not its gain
+        // I.3d — the IT filter at M17's pinned spot: post-resample,
+        // pre-amp/pan, per voice. Hoisted flag: an unfiltered voice's
+        // loop is the pre-filter code, byte for byte (the peak then
+        // meters the FILTERED sample — resonance shows honestly).
+        const flt = v.flt_on;
 
         var i: usize = 0;
         while (i < frames) : (i += 1) {
@@ -2198,7 +2380,14 @@ pub const Player = struct {
             if (nch == 1) {
                 const s0: f32 = @floatFromInt(smp.data[idx]);
                 const s1: f32 = @floatFromInt(smp.data[idx2]);
-                const s = (s0 + (s1 - s0) * frac) / 32768.0;
+                var s = (s0 + (s1 - s0) * frac) / 32768.0;
+                if (flt) {
+                    const t = s * v.flt_a0 + flitClip(v.flt_y[0][0]) * v.flt_b0 +
+                        flitClip(v.flt_y[0][1]) * v.flt_b1;
+                    v.flt_y[0][1] = v.flt_y[0][0];
+                    v.flt_y[0][0] = t;
+                    s = t;
+                }
                 out[i * 2] += s * l;
                 out[i * 2 + 1] += s * r;
                 peak = @max(peak, @abs(s));
@@ -2207,8 +2396,20 @@ pub const Player = struct {
                 const l1: f32 = @floatFromInt(smp.data[idx2 * 2]);
                 const r0: f32 = @floatFromInt(smp.data[idx * 2 + 1]);
                 const r1: f32 = @floatFromInt(smp.data[idx2 * 2 + 1]);
-                const sl = (l0 + (l1 - l0) * frac) / 32768.0;
-                const sr = (r0 + (r1 - r0) * frac) / 32768.0;
+                var sl = (l0 + (l1 - l0) * frac) / 32768.0;
+                var sr = (r0 + (r1 - r0) * frac) / 32768.0;
+                if (flt) {
+                    const tl = sl * v.flt_a0 + flitClip(v.flt_y[0][0]) * v.flt_b0 +
+                        flitClip(v.flt_y[0][1]) * v.flt_b1;
+                    v.flt_y[0][1] = v.flt_y[0][0];
+                    v.flt_y[0][0] = tl;
+                    sl = tl;
+                    const tr = sr * v.flt_a0 + flitClip(v.flt_y[1][0]) * v.flt_b0 +
+                        flitClip(v.flt_y[1][1]) * v.flt_b1;
+                    v.flt_y[1][1] = v.flt_y[1][0];
+                    v.flt_y[1][0] = tr;
+                    sr = tr;
+                }
                 out[i * 2] += sl * l;
                 out[i * 2 + 1] += sr * r;
                 peak = @max(peak, @max(@abs(sl), @abs(sr)));
@@ -2218,6 +2419,15 @@ pub const Player = struct {
         v.cur_l = l;
         v.cur_r = r;
         v.src_peak = peak;
+        if (flt) {
+            // span-end denormal flush: a silent stretch's ring-down
+            // must not park the delay line in denormal territory
+            for (&v.flt_y) |*lane| {
+                for (lane) |*z| {
+                    if (@abs(z.*) < 1e-20) z.* = 0;
+                }
+            }
+        }
     }
 
     const LoopInfo = struct { begin: u64, end: u64, pingpong: bool, active: bool };

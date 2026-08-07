@@ -52,10 +52,11 @@ Real-world scene modules from [The Mod Archive](https://modarchive.org/). Module
 - **Purple Motion**: his classics are S3M-format; the only .it found (`drop_mania_mobile.it`) is a later mobile-game track, not a canonical scene release — skipped.
 - `drozerix_-_perfect_pale.it` is musically a simple chiptune but 2.6 MB on disk (16-bit samples); the genuinely tiny simple files are `1_channel_moog.it` (5.6 KB) and `dk-tune.it` (4.1 KB).
 
-## inst/ (11 files, ~130 KB) — the I.2a instrument corpus
+## inst/ (17 files, ~320 KB) — the instrument corpus (I.2a + I.2e + I.3d)
 
 Authored by `python3 tools/mkit.py inst-corpus tests/corpus/inst`
-(session 26, deterministic — regenerate and `cmp` at will). mkit is a
+(session 26; the swing pair s28, the filter four s30 — deterministic,
+regenerate and `cmp` at will). mkit is a
 deliberate SECOND implementation of ITTECH's instrument block (the Zig
 loader/writer being the first), which is what makes `semantics.it` a
 real cross-check: Python authored it, Zig asserts it field-by-field
@@ -85,6 +86,10 @@ see a pan bug.
 | pps-pan.it | 9,237 | **Pitch-pan separation (I.2e).** PPS 32 / PPC C-5, three 16-row sections: C-4 (12 below center) must land hard LEFT, C-6 hard RIGHT, C-5 dead centre. Judged by stereo thirds, and the side signature must MATCH openmpt's — `1:L 2:R 3:=`, pinned s28. The formula is `(note − PPC) × PPS / 2` on the 0..256 pan scale, applied ONCE at trigger to the MAPPED note (schism-verified). | thirds L/R/= |
 | rand-vol.it | 9,344 | **Random volume variation (I.2e).** RV 50 on a HALF-volume gv term (gbv 64 → iv 32), so the ±50 % swing breathes both ways clear of IT's 0..64 clamp; the same C-5 retriggers every other row = 32 independent draws. **Correlation cannot judge randomness** — a no-swing build correlates with openmpt *better* than a differently-swung one (0.90 vs 0.85, measured s28), because the on/off structure dominates Pearson. The judge is `tools/wav_swing.py`: the CV of the 32 per-note RMS levels must land in [0.15, 0.35] on BOTH engines (measured: ours 0.223 fixed-seed, openmpt 0.22–0.26 re-rolling, a swingless build 0.000). Only the statistic must agree, never the sequence. | CV 0.15–0.35 |
 | semantics.it | 17,592 | **The parse probe — not an audio row.** Every instrument field carries a distinct asymmetric value (NNA off / DCT note / DCA fade, fadeout 37, pps −7, gvol 99, random 13/27, filter bytes 0xBC/0x89, MIDI 5/17/0x0203, a 60–71→octave-down-sample-2 map, three envelopes with different flag sets, the pitch one FILTER-flagged). `src/it/tests.zig` asserts all of it. Change file and test together or not at all. | parse test |
+| flt-static.it | 47,979 | **The IT filter, static cutoffs (I.3d).** A looped SAW (harmonics all the way up — a sine can't show a lowpass) through five 12-row notes: no filter, then IFC 30/60/90/127 at resonance 0. Brightness must step with `fc = 110·2^(c/48 + ¼)`, `c = cutoff·(mod+256)/256` (schism/openmpt's shared curve, mod 256 = no envelope), and **IFC 127 + res 0 is the DISABLE rule** — that note must equal the unfiltered one. Scored +1.000 against openmpt at pinning. | corr +1.000 |
+| flt-res.it | 47,414 | **The resonance ladder (I.3d).** IFC 50 held, IFR 0/40/80/120 — the damping is `10^(−3·res/320)` and the resonant peak grows through 1_channel_moog's own register (it runs res 111). The filter feedback reads back clamped at ±2× full scale (schism FlitClip = openmpt ClipFilter), so silly resonance saturates instead of ringing off. Scored +1.000 at pinning. | corr +1.000 |
+| flt-env.it | 45,716 | **The filter envelope (I.3d).** The pitch envelope in its FILTER role (flag bit 7), node values SIGNED −32..+32 exactly like the pitch role (ITTECH; schism shifts +32 at load — the modifier is `value×8`, so +32 IS the no-envelope neutral and the sweep can only close from there). IFC 127 / res 40, envelope open → shut over 2 s → half-open. The first draft of this file was mis-authored 0..64 and openmpt's clamp quietly hid the player's mapping bug — the signed domain is the whole lesson. | corr +0.966 |
+| flt-zxx.it | 45,744 | **Zxx macros (I.3d).** A no-filter instrument driven entirely from the pattern: Z60/Z40/Z20/Z10 stepping the cutoff down through IT's default SF0 macro, Z30 back up, then Z88/Z8F — the fixed macros, resonance 64 then 120 (`(param−0x80)×8`; Z90+ produce bytes ≥ 0x80 that IT's own handler refuses). Zxx has NO effect memory: Z00 means cutoff 0. Zxx survives bare-note triggers; an ENABLED IFC/IFR half re-seeds at every trigger and a DISABLED half keeps the channel value (openmpt's law, probe-verified — schism deviates here). | corr +0.977 |
 
 ## swm/ — SID-Wizard modules, all four formats
 

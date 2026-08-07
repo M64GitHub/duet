@@ -16,11 +16,13 @@
 # (tools/wav_lr.py) instead of a correlation — a mono mix cannot see a
 # pan bug; compare the two lines section by section.
 #
-# EXPECTED column pinned 2026-08-06 (I.2a, session 26); a measured
-# score more than 0.03 away prints DRIFT. Known ceilings:
-#   1_channel_moog — resonant filter + filter envelopes NOT implemented
-#     (I.3c on the mixer road); the row documents the gap. Its PPS/RP
-#     are audible since I.2e (s28), worth +0.001.
+# EXPECTED column pinned 2026-08-06 (I.2a, session 26); filter rows +
+# classic re-pins 2026-08-07 (I.3d, session 30). A measured score more
+# than 0.03 away prints DRIFT. Known ceilings:
+#   1_channel_moog / razorbck — the FILTER plays since I.3d (probe rows
+#     flt-*); their remaining gap is the SBx loop-timing transport bug
+#     (backlog): per-second lag maps show their bad windows
+#     re-correlating at 0.3-1.2 s drifts inside SB0/SB2 sections.
 #   env-pitch — RMS is nearly blind to pitch; the row only catches
 #     catastrophe. The vibrato comparator (backlog) is its real judge.
 #   EnvLoops/s77/dct — the M4 scores exactly (0.82/0.91/0.88 in
@@ -101,6 +103,14 @@ corr nna-modes      tests/corpus/inst/nna-modes.it      +0.995
 corr fadeout-rates  tests/corpus/inst/fadeout-rates.it  +1.000
 corr notemap-split  tests/corpus/inst/notemap-split.it  +0.999
 swing rand-vol      tests/corpus/inst/rand-vol.it
+# THE FILTER FOUR (I.3d) — the per-voice resonant lowpass against
+# openmpt's own render: static cutoffs and the resonance ladder score
+# PERFECT; the envelope sweep and the Zxx staircase carry small
+# transition-timing residue (first-tick/interp), nothing spectral.
+corr flt-static     tests/corpus/inst/flt-static.it     +1.000
+corr flt-res        tests/corpus/inst/flt-res.it        +1.000
+corr flt-env        tests/corpus/inst/flt-env.it        +0.966
+corr flt-zxx        tests/corpus/inst/flt-zxx.it        +0.977
 
 echo "== the pan rows (stereo thirds — expect 1:L 2:R 3:L on dpan, 1:L 2:R 3:= on pps) =="
 pan env-pan       tests/corpus/inst/env-pan.it
@@ -118,7 +128,15 @@ corr dct      tests/corpus/openmpt-tests/dct_smp_note_test.it   +0.883
 echo "== instrument-mode classics (30 s cap) =="
 corr dk-tune  tests/corpus/classics/dk-tune.it        +0.941 30
 corr amber    tests/corpus/classics/amber.it          +0.999 30
-corr razorbck tests/corpus/classics/razorbck.it       +0.853 30
-# moog moved +0.706 -> +0.707 when I.2e made its PPS/RP audible
-# (session 28); the remaining gap is the resonant filter (I.3c).
-corr moog     tests/corpus/classics/1_channel_moog.it +0.707 30
+# razorbck moved +0.853 -> +0.831 when I.3d made its filters audible
+# (s30): the residue is NOT the filter — per-second lag maps show its
+# bad windows re-correlating at drifting +350..+1200 ms offsets, the
+# documented SBx loop-timing transport bug (HANDOFF: "short by 7 s").
+# The filter itself is probe-verified (the flt-* rows above). When the
+# SBx bug lands, re-pin BOTH classics and expect a jump.
+corr razorbck tests/corpus/classics/razorbck.it       +0.831 30
+# moog +0.706 -> +0.707 (I.2e PPS/RP) -> +0.771 (I.3d: IFC/IFR +
+# filter envelopes + the openmpt seeding law + the feedback clamp).
+# Its remaining gap is the SAME SBx loop-timing drift (lag maps show
+# +-0.3..1.1 s wobble inside its SB0/SB2 sections), not the filter.
+corr moog     tests/corpus/classics/1_channel_moog.it +0.771 30

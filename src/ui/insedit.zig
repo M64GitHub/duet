@@ -755,24 +755,24 @@ pub fn describe(ins: *const Ins, ed: *const Editor, buf: []u8) []const u8 {
             break :blk fmt(buf, "PITCH-PAN CENTER {s}: the key where the pitch-pan drift sits centred", .{&nb});
         },
         .ifc_on => if (v == 1)
-            fmt(buf, "FILTER CUTOFF armed at {d}/127 (stored; the filter is I.3d on the mixer road)", .{
+            fmt(buf, "FILTER CUTOFF armed: every note opens the lowpass at {d}/127 (Zxx moves it)", .{
                 value(ins, .ifc),
             })
         else
-            "FILTER CUTOFF off: notes send no initial cutoff",
-        .ifc => fmt(buf, "FILTER CUTOFF {d}/127{s} (stored for the filter pass)", .{
+            "FILTER CUTOFF off: notes keep the channel's cutoff (Zxx or the previous sound's)",
+        .ifc => fmt(buf, "FILTER CUTOFF {d}/127 - 0 dark, 127 open; 127 with no resonance = no filter{s}", .{
             v,
-            @as([]const u8, if (value(ins, .ifc_on) == 0) " - the switch beside it is OFF" else ""),
+            @as([]const u8, if (value(ins, .ifc_on) == 0) " (switch OFF)" else ""),
         }),
         .ifr_on => if (v == 1)
-            fmt(buf, "FILTER RESONANCE armed at {d}/127 (stored; plays with the filter pass)", .{
+            fmt(buf, "FILTER RESONANCE armed at {d}/127: the lowpass rings at its edge", .{
                 value(ins, .ifr),
             })
         else
-            "FILTER RESONANCE off: notes send no initial resonance",
-        .ifr => fmt(buf, "FILTER RESONANCE {d}/127{s} (stored for the filter pass)", .{
+            "FILTER RESONANCE off: notes keep the channel's resonance",
+        .ifr => fmt(buf, "FILTER RESONANCE {d}/127 - peak at the cutoff, 111+ screams{s}", .{
             v,
-            @as([]const u8, if (value(ins, .ifr_on) == 0) " - the switch beside it is OFF" else ""),
+            @as([]const u8, if (value(ins, .ifr_on) == 0) " (switch OFF)" else ""),
         }),
     };
 }

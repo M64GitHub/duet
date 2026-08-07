@@ -445,8 +445,9 @@ fn ifield(
 }
 
 /// A value that is DOING something reads bright; one that is only
-/// stored recedes — a pan whose switch is off, a filter DUET does not
-/// run yet, a random depth of zero.
+/// stored recedes — a pan whose switch is off, a random depth of
+/// zero. (The filter pair PLAYS since I.3d — armed reads bright and
+/// means it.)
 fn ifieldColor(f: insedit.Field, v: i32, inst: *const itf.Instrument) Rgb {
     return switch (f) {
         .name => theme.text_bright,
@@ -685,11 +686,13 @@ fn drawEnvRuler(c: *TextCanvas, st: *const hud.State, env: *const itf.Envelope, 
     // newest playing voice stands — the pixel dot's honest sibling, and
     // the only way ptydrive can SEE the dot move (GOTCHAS: pixels are
     // invisible to the text layer, so live state needs a text face)
-    const dot_raw = st.env_dot[switch (st.iti_ed.sub) {
-        .pan => @as(usize, 1),
-        .pitch => 2,
-        else => 0,
-    }];
+    const dot_raw = st.env_dot[
+        switch (st.iti_ed.sub) {
+            .pan => @as(usize, 1),
+            .pitch => 2,
+            else => 0,
+        }
+    ];
     if (env.on and dot_raw != hud.ENV_DOT_NONE) {
         const col = frameCol(box, len, dot_raw);
         c.put(col, y, 0x25C6, theme.env_dot_txt, theme.bg); // ◆
@@ -1173,11 +1176,13 @@ fn drawEnvGraph(f: *movy.Frame, st: *const hud.State, env: *const itf.Envelope, 
     // node, watch the dot ride the shape. Fed by one atomic per
     // envelope (player.env_pos_pub -> hud.env_dot); pixels only, so
     // the --shot twin synthesizes it and dumps simply never see one.
-    const dot_raw = st.env_dot[switch (sub) {
-        .pan => @as(usize, 1),
-        .pitch => 2,
-        else => 0,
-    }];
+    const dot_raw = st.env_dot[
+        switch (sub) {
+            .pan => @as(usize, 1),
+            .pitch => 2,
+            else => 0,
+        }
+    ];
     if (env.on and dot_raw != hud.ENV_DOT_NONE) {
         const dtick: u16 = @intCast(@min(dot_raw, envSpan(env)));
         const dx: i32 = @intCast(frameCol(box, len, dtick));

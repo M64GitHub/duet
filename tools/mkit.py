@@ -390,6 +390,17 @@ def tri(period=32, cycles=260, amp=95):
     return out
 
 
+def sawtone(period=64, cycles=700, amp=100):
+    """Looped sawtooth — harmonics all the way up, so a lowpass has
+    something to take away (the FILTER corpus rides on this; a sine
+    cannot show a cutoff). period 64 @ 8363 sounds ~130 Hz."""
+    out = []
+    for _ in range(cycles):
+        for i in range(period):
+            out.append(int(-amp + (2 * amp * i) / period))
+    return out
+
+
 # ------------------------------------------------------------ demo songs
 
 def hybrid_demo(path):
@@ -865,6 +876,75 @@ def inst_corpus(dirpath):
     p.set(0, 0, note="C-5", ins=1)
     s.orders = [0]
     emit(s, "semantics.it")
+
+    # ---- THE FILTER FOUR (I.3d) — all on the SAW (a sine has nothing
+    # for a lowpass to take away). The law under test is
+    # schism/openmpt's shared math: fc = 110*2^(c/48 + 1/4) with
+    # c = cutoff*(mod+256)/256, damping 10^(-3*res/320), and openmpt's
+    # seeding (an ENABLED IFC/IFR half seeds at every trigger, a
+    # DISABLED half keeps the channel's value).
+
+    def sawsong(name):
+        s = Song(name, speed=6, tempo=125)
+        return s, s.add_sample("saw", sawtone(), loop=(0, 64 * 700))
+
+    # flt-static: five 12-row notes — no filter, then IFC 30/60/90/127
+    # (res 0). Brightness steps down as the cutoff falls; IFC 127 with
+    # no resonance is THE DISABLE RULE (must sound = no filter).
+    s, t = sawsong("flt static")
+    for co in (None, 30, 60, 90, 127):
+        s.add_instrument(Instrument(
+            "nofilt" if co is None else f"ifc{co}", sample=t,
+            ifc=0 if co is None else 0x80 | co, ifr=0))
+    p = s.pattern(rows=64)
+    for i in range(5):
+        p.set(i * 12, 0, note="C-5", ins=i + 1)
+        p.set(i * 12 + 10, 0, note="CUT")
+    s.orders = [0]
+    emit(s, "flt-static.it")
+
+    # flt-res: IFC 50 held, resonance 0/40/80/120 — the peak grows and
+    # the ring sharpens (res 111 is 1_channel_moog's own register).
+    s, t = sawsong("flt res")
+    for res in (0, 40, 80, 120):
+        s.add_instrument(Instrument(f"res{res}", sample=t,
+                                    ifc=0x80 | 50, ifr=0x80 | res))
+    p = s.pattern(rows=64)
+    for i in range(4):
+        p.set(i * 12, 0, note="C-5", ins=i + 1)
+        p.set(i * 12 + 10, 0, note="CUT")
+    s.orders = [0]
+    emit(s, "flt-res.it")
+
+    # flt-env: the pitch envelope in its FILTER role (bit 7), values
+    # SIGNED like the pitch role (ITTECH): +32 = the no-envelope
+    # neutral, 0 = cutoff x1, -32 = shut. Open -> shut over 2 s ->
+    # half-open; IFC 127 + res 40 so the sweep is the whole story.
+    s, t = sawsong("flt env")
+    s.add_instrument(Instrument(
+        "sweep", sample=t, ifc=0x80 | 127, ifr=0x80 | 40,
+        pitch_env=Env([(0, 32), (100, -32), (200, 0)], filt=True)))
+    p = s.pattern(rows=64)
+    p.set(0, 0, note="C-5", ins=1)
+    s.orders = [0]
+    emit(s, "flt-env.it")
+
+    # flt-zxx: Zxx through IT's default macro config on a NO-FILTER
+    # instrument — Z60/Z40/Z20/Z10 stepping the cutoff down (SF0 = set
+    # cutoff), Z30 half-way back, then Z88/Z8F = fixed macros, i.e.
+    # resonance 64 then 120 at the held cutoff. Zxx has NO memory:
+    # Z00 would mean cutoff 0, not "repeat".
+    s, t = sawsong("flt zxx")
+    s.add_instrument(Instrument("plain", sample=t))
+    p = s.pattern(rows=64)
+    p.set(0, 0, note="C-5", ins=1)
+    for i, co in enumerate((0x60, 0x40, 0x20, 0x10)):
+        p.set(8 + i * 8, 0, fx=f"Z{co:02X}")
+    p.set(40, 0, fx="Z30")
+    p.set(48, 0, fx="Z88")
+    p.set(56, 0, fx="Z8F")
+    s.orders = [0]
+    emit(s, "flt-zxx.it")
 
 
 def main():
