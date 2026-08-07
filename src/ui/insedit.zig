@@ -717,7 +717,7 @@ pub fn describe(ins: *const Ins, ed: *const Editor, buf: []u8) []const u8 {
             "FADEOUT 0: a released note with no volume envelope rings forever"
         else
             fmt(buf, "FADEOUT {d}: a released note reaches silence in ~{d} ticks (~{d:.1}s at 50 Hz)", .{
-                v, @divTrunc(@as(i32, 1024), v) + 1, // 65536 / (file<<6)
+                v,                                                      @divTrunc(@as(i32, 1024), v) + 1, // 65536 / (file<<6)
                 @as(f64, 1024.0) / (@as(f64, @floatFromInt(v)) * 50.0),
             }),
         .global_vol => fmt(buf, "INSTRUMENT VOLUME {d}/128 - scales every note this instrument plays", .{v}),
@@ -728,7 +728,7 @@ pub fn describe(ins: *const Ins, ed: *const Editor, buf: []u8) []const u8 {
         else
             "DEFAULT PAN off: notes keep whatever pan the channel already has",
         .dfp => fmt(buf, "DEFAULT PAN {d} = {s} (0 left, 32 centre, 64 right){s}", .{
-            v, panName(v),
+            v,                                                                                       panName(v),
             @as([]const u8, if (value(ins, .dfp_on) == 0) " - the switch beside it is OFF" else ""),
         }),
         .rand_vol => if (v == 0)
@@ -745,7 +745,7 @@ pub fn describe(ins: *const Ins, ed: *const Editor, buf: []u8) []const u8 {
             var nb: [3]u8 = undefined;
             _ = itf.noteText(@intCast(value(ins, .ppc) + 1), &nb);
             break :blk fmt(buf, "PITCH-PAN {d}: notes above {s} drift {s} ('-' flips)", .{
-                v, &nb,
+                v,                                                                              &nb,
                 @as([]const u8, if (v > 0) "right, below it left" else "left, below it right"),
             });
         },
@@ -755,7 +755,7 @@ pub fn describe(ins: *const Ins, ed: *const Editor, buf: []u8) []const u8 {
             break :blk fmt(buf, "PITCH-PAN CENTER {s}: the key where the pitch-pan drift sits centred", .{&nb});
         },
         .ifc_on => if (v == 1)
-            fmt(buf, "FILTER CUTOFF armed at {d}/127 (stored; the filter is I.3c on the mixer road)", .{
+            fmt(buf, "FILTER CUTOFF armed at {d}/127 (stored; the filter is I.3d on the mixer road)", .{
                 value(ins, .ifc),
             })
         else

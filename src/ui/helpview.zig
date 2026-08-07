@@ -255,7 +255,7 @@ fn drawScreenList(p: *Pane, st: *const hud.State, x: usize, y0: usize) void {
     for (hud.SCREEN_ROWS, 0..) |rung, ry| {
         var cx = x;
         const pair = rung[0] != rung[1];
-        for (rung[0 .. if (pair) @as(usize, 2) else 1], 0..) |pg, half| {
+        for (rung[0..if (pair) @as(usize, 2) else 1], 0..) |pg, half| {
             if (half > 0) {
                 p.put(cx, y0 + ry, 0x2502, theme.sep, theme.bg); // │
                 cx += 2;
@@ -552,13 +552,13 @@ fn drawVolfx(p: *Pane, lx: usize, top: usize) void {
     y += 1;
     fixed(p, lx, y, "LT/RT", "walk strips (CH.. SID.. | IT-SUM MASTER)");
     y += 1;
-    fixed(p, lx, y, "UP/DN", "walk a strip's slots (LVL PAN MUT SOL)");
+    fixed(p, lx, y, "UP/DN", "walk slots (LVL PAN MUT SOL EQ LO MID HI)");
     y += 1;
     fixed(p, lx, y, "+/-", "nudge  (SH+UP/DN = coarse)");
     y += 1;
-    fixed(p, lx, y, "ENTER b", "fader BYPASS on/off (nudge ARMS it)");
+    fixed(p, lx, y, "ENTER b", "fader/EQ BYPASS on/off (a nudge ARMS)");
     y += 1;
-    fixed(p, lx, y, "0", "an armed fader back to 0 dB");
+    fixed(p, lx, y, "0", "armed fader to 0 dB / EQ band flat");
     y += 1;
     fixed(p, lx, y, "m s", "mute / solo the cursor's strip");
     y += 2;
@@ -566,9 +566,11 @@ fn drawVolfx(p: *Pane, lx: usize, top: usize) void {
     y += 1;
     p.str(lx, y, "bit 7); the room speaks dB and rides the .zon.", theme.text_dim, theme.bg);
     y += 1;
-    p.str(lx, y, "Every room stage is BORN BYPASSED: a virgin", theme.text_dim, theme.bg);
+    p.str(lx, y, "EQ: LOW shelf 120 Hz - MID 1.2 kHz - HIGH 8 kHz,", theme.text_dim, theme.bg);
     y += 1;
-    p.str(lx, y, "room renders byte-identical. EQ lands in I.3c.", theme.text_dim, theme.bg);
+    p.str(lx, y, "+-12 dB, per strip. Every room stage is BORN", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(lx, y, "BYPASSED: a virgin room renders byte-identical.", theme.text_dim, theme.bg);
 }
 
 fn drawViz(p: *Pane, lx: usize, top: usize) void {

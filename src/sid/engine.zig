@@ -128,6 +128,13 @@ pub const SidEngine = struct {
     chip_on: [MAX_SIDS]bool = @splat(false),
     chip_tgt: [MAX_SIDS]f32 = @splat(1.0),
     chip_ramp: [MAX_SIDS]dsp.GainRamp = @splat(.{}),
+    /// Per-chip 3-band EQ (I.3c) — MONO, between the chip's render and
+    /// the pan-add: the chip is a mono source placed in the room, so
+    /// EQ before pan is half the cost and the honest model (M17).
+    chip_eq: [MAX_SIDS]dsp.Eq3 = @splat(.{}),
+    /// f32 twin of `tmp` for the EQ path (the biquads run on floats;
+    /// the bypassed loops keep converting inline, untouched).
+    ftmp: [4096]f32 = undefined,
     /// Per-chip strip meter: peak |sample| of the chip's last span,
     /// post-fader pre-pan (the strip you hear, mono — the chip is a
     /// mono source in the room), f32 bits. Pure reads; UI decays.
@@ -167,7 +174,8 @@ pub const SidEngine = struct {
         self.room_seen = std.math.maxInt(u32);
     }
 
-    /// The room changed: copy the chip fader stages (loadRoom's twin).
+    /// The room changed: copy the chip fader + EQ stages (loadRoom's
+    /// twin — span boundary, recompute only where a knob moved).
     fn loadRoom(self: *SidEngine) void {
         const r = self.room orelse return;
         for (0..MAX_SIDS) |ci| {
@@ -176,6 +184,7 @@ pub const SidEngine = struct {
             self.chip_tgt[ci] = dsp.dbToLin(r.chips[ci].fader.db);
             if (!was_on and self.chip_on[ci])
                 self.chip_ramp[ci].snap(self.chip_tgt[ci]);
+            self.chip_eq[ci].config(self.sample_rate, &r.chips[ci].eq);
         }
     }
 
@@ -256,6 +265,9 @@ pub const SidEngine = struct {
             if (slot.*) |*s| s.reset();
         }
         for (&self.lanes) |*ln| ln.countdown = 0;
+        // biquad ring state zeroes where its host resets (M17):
+        // offline renders start deterministic, nothing rings across
+        for (&self.chip_eq) |*eq| eq.resetState();
     }
 
     /// Add into an interleaved stereo f32 buffer, slicing at lane frames.
@@ -333,7 +345,41 @@ pub const SidEngine = struct {
                 s.render(self.tmp[0..n]);
                 const g = self.panGains(ci);
                 var peak: f32 = 0;
-                if (!self.chip_on[ci]) {
+                const eq = &self.chip_eq[ci];
+                if (eq.on) {
+                    // the EQ path (I.3c): convert once, filter MONO in
+                    // place, then fader + pan-add off the floats — the
+                    // meter stays post-EQ post-fader pre-pan (the
+                    // strip you hear)
+                    for (self.tmp[0..n], 0..) |smp, i|
+                        self.ftmp[i] = @as(f32, @floatFromInt(smp)) * scale;
+                    eq.processMono(self.ftmp[0..n]);
+                    if (!self.chip_on[ci]) {
+                        for (self.ftmp[0..n], 0..) |v, i| {
+                            out[i * 2] += v * g[0];
+                            out[i * 2 + 1] += v * g[1];
+                            peak = @max(peak, @abs(v));
+                        }
+                    } else {
+                        const tgt = self.chip_tgt[ci];
+                        const ramp_frames: f32 =
+                            @floatFromInt(@max(self.sample_rate / 1000, 1));
+                        const d = (tgt - self.chip_ramp[ci].cur) / ramp_frames;
+                        var fg = self.chip_ramp[ci].cur;
+                        for (self.ftmp[0..n], 0..) |fv, i| {
+                            if (fg != tgt) {
+                                fg += d;
+                                if ((d > 0 and fg > tgt) or
+                                    (d < 0 and fg < tgt)) fg = tgt;
+                            }
+                            const v = fv * fg;
+                            out[i * 2] += v * g[0];
+                            out[i * 2 + 1] += v * g[1];
+                            peak = @max(peak, @abs(v));
+                        }
+                        self.chip_ramp[ci].cur = fg;
+                    }
+                } else if (!self.chip_on[ci]) {
                     // the pre-mixer loop, byte for byte (bypass = the
                     // old path; the peak scan is a pure read — M17)
                     for (self.tmp[0..n], 0..) |smp, i| {

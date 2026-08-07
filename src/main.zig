@@ -997,13 +997,12 @@ pub fn main() !void {
                 sess.pat_hop = p.pat_hop;
                 sess.room = p.room; // THE ROOM rides the .zon (M17)
                 sess.sid_mute = p.sid_mute;
-            } else
-                sess.setRig(legacyRig(
-                    sess.sid_channels,
-                    sess.sid_chan_count,
-                    sid_model orelse .mos8580,
-                    if (sess.module) |m| m.usedChannels() else 4,
-                ));
+            } else sess.setRig(legacyRig(
+                sess.sid_channels,
+                sess.sid_chan_count,
+                sid_model orelse .mos8580,
+                if (sess.module) |m| m.usedChannels() else 4,
+            ));
             if (sid_model) |m| {
                 for (&sess.rig.chips) |*c| {
                     if (c.model != null) c.model = @enumFromInt(@intFromEnum(m));
@@ -1116,9 +1115,9 @@ fn buildKeyHint(st: *hud.State, km: *const keymap.Keymap) void {
         &buf,
         "{s} play  {s} cont  {s} pattern  {s} stop  {s} help  {s} pat/ins  ^UP/DN",
         .{
-            km.label(.play_start), km.label(.play_resume),
+            km.label(.play_start),   km.label(.play_resume),
             km.label(.play_pattern), km.label(.stop),
-            km.label(.help), km.label(.screen_next),
+            km.label(.help),         km.label(.screen_next),
         },
     ) catch return;
     st.setKeyHint(s);
@@ -1568,8 +1567,8 @@ fn runSwmTrace(
                 const v = &player.chips[d[0]].voices[d[1]];
                 const t = &player.tracks[d[0] * swmod.VOICES + d[1]];
                 std.debug.print("dbg call={d} spd={d} ins={X:0>2} not={X:0>2} ifx={X:0>2} fx={X:0>2} | pwt={X:0>2} pw={X:0>2}{X:0>2} pweep={X:0>2} kbd={X:0>2} | wft={X:0>2} arpc={X:0>2} wfg={X:0>2} ptng={X:0>2} dp={X:0>2}\n", .{
-                    i,          t.spd_cnt, t.cur_ins, t.cur_not,   t.cur_ifx,
-                    t.cur_fx2,  v.pwt_pos, v.pw_hi,   v.pw_lo,     v.pweep_cnt,
+                    i,          t.spd_cnt, t.cur_ins,  t.cur_not,  t.cur_ifx,
+                    t.cur_fx2,  v.pwt_pos, v.pw_hi,    v.pw_lo,    v.pweep_cnt,
                     v.pkbd_trk, v.wft_pos, v.arp_scnt, v.wf_ghost, v.ptn_gate,
                     v.dpitch,
                 });
@@ -1833,6 +1832,10 @@ fn runShot(
         st.setPage(.mixer);
         st.mix_room.it_sum.fader = .{ .on = true, .db = -2.0 };
         st.mix_room.chips[0].fader = .{ .on = true, .db = 1.5 };
+        // a dialed EQ on CH02 and the chip (I.3c) — the shot shows a
+        // working section beside a bypassed one
+        st.mix_room.chan_eq[1] = .{ .on = true, .lo_db = 2, .hi_db = -3 };
+        st.mix_room.chips[0].eq = .{ .on = true, .mid_db = -2 };
         st.mix_sid_mute = 0b010; // one saved voice mute on the title
         st.mix_ch_level = @splat(0);
         st.mix_ch_level[0] = 0.85;
@@ -2134,8 +2137,8 @@ fn dumpSwm(sm: *const swmod.SwModule) !void {
         .{ swmod.authorTrim(h), h.fspeed, h.driver_type, h.tuning_type, h.highlight },
     );
     try w.print("subtunes {d}  patterns {d}  instruments {d}  chords {d}B  tempoprogs {d}B\n", .{
-        sm.subtuneCount(),  sm.patterns.len, sm.instruments.len,
-        sm.chords.len,      sm.tempo_table.len,
+        sm.subtuneCount(), sm.patterns.len,    sm.instruments.len,
+        sm.chords.len,     sm.tempo_table.len,
     });
     for (sm.subtune_tempos, 0..) |pair, st| {
         try w.print("subtune {d} tempo pair {X:0>2} {X:0>2}\n", .{ st, pair[0], pair[1] });
@@ -2203,10 +2206,10 @@ fn dumpSwi(inst: *const swinst.SwInstrument, fname: []const u8) !void {
     try w.print(
         "ADSR {X:0>2}/{X:0>2}  HR {X:0>2}/{X:0>2} timer {d}{s}  vib amp {d} rate {d} delay ${X:0>2} type {d}\n",
         .{
-            inst.byte(swinst.OFF_AD),    inst.byte(swinst.OFF_SR),
-            inst.byte(swinst.OFF_HR_AD), inst.byte(swinst.OFF_HR_SR),
-            ct.hr_timer,                 if (ct.staccato == 1) " STACCATO" else "",
-            inst.vibAmplitude(),         inst.vibRate(),
+            inst.byte(swinst.OFF_AD),        inst.byte(swinst.OFF_SR),
+            inst.byte(swinst.OFF_HR_AD),     inst.byte(swinst.OFF_HR_SR),
+            ct.hr_timer,                     if (ct.staccato == 1) " STACCATO" else "",
+            inst.vibAmplitude(),             inst.vibRate(),
             inst.byte(swinst.OFF_VIB_DELAY), ct.vib_type,
         },
     );
@@ -2214,14 +2217,12 @@ fn dumpSwi(inst: *const swinst.SwInstrument, fname: []const u8) !void {
         "arpspeed {d} (pw-multi {} flt-multi {})  chord {d}  octave {d}  frame1-wf ${X:0>2} ({s})  " ++
             "reset pw {} flt {}  gateoff wf ${X:0>2} pw ${X:0>2} flt ${X:0>2}\n",
         .{
-            inst.arpSpeed(),           inst.pwMultispeed(),
-            inst.fltMultispeed(),      inst.byte(swinst.OFF_DEF_CHORD),
-            inst.octaveShift(),        inst.byte(swinst.OFF_FRAME1_WF),
-            if (ct.frame1_wf == 1) "on" else "off",
-            ct.pw_no_reset == 0,       ct.flt_no_reset == 0,
-            inst.byte(swinst.OFF_GATEOFF_WF),
-            inst.byte(swinst.OFF_GATEOFF_PW),
-            inst.byte(swinst.OFF_GATEOFF_FLT),
+            inst.arpSpeed(),                        inst.pwMultispeed(),
+            inst.fltMultispeed(),                   inst.byte(swinst.OFF_DEF_CHORD),
+            inst.octaveShift(),                     inst.byte(swinst.OFF_FRAME1_WF),
+            if (ct.frame1_wf == 1) "on" else "off", ct.pw_no_reset == 0,
+            ct.flt_no_reset == 0,                   inst.byte(swinst.OFF_GATEOFF_WF),
+            inst.byte(swinst.OFF_GATEOFF_PW),       inst.byte(swinst.OFF_GATEOFF_FLT),
         },
     );
     const tables = [3]struct { name: []const u8, rows: []const swinst.SwInstrument.Row }{
@@ -2296,8 +2297,8 @@ fn runSwiTest(
         for (swi_pool.insts, peaks, 0..) |*inst, p, idx| {
             const fname = if (idx < swi_pool.names.len) swi_pool.names[idx] else "";
             std.debug.print("  S{d:0>2} {s: <8} peak {d:.3}  {s}{s}\n", .{
-                idx + 1,                  inst.nameTrim(),
-                p,                        fname,
+                idx + 1,                             inst.nameTrim(),
+                p,                                   fname,
                 if (p < 0.01) "  (SILENT?)" else "",
             });
             global_peak = @max(global_peak, p);
@@ -2453,6 +2454,19 @@ fn runBench(allocator: std.mem.Allocator) !void {
     p.playing.store(true, .release);
     Stage.line("PCM 52 voices, SUM armed", Stage.run(p, frames_total, &buf), frames_total);
 
+    // ---- the EQs (I.3c): the worst case is one 3-band per live
+    // column — 52 strips through the shared scratch, plus sum + master
+    room.it_sum.eq = .{ .on = true, .lo_db = 2, .mid_db = -1, .hi_db = 1 };
+    for (0..52) |ci| room.chan_eq[ci] = .{ .on = true, .lo_db = 3, .hi_db = -2 };
+    _ = room_gen.fetchAdd(1, .release);
+    p.* = pl.Player.init(m, SAMPLE_RATE);
+    p.wireRoom(&room, &room_gen);
+    p.playing.store(true, .release);
+    Stage.line("PCM 52 voices, 52 CH EQs+SUM EQ", Stage.run(p, frames_total, &buf), frames_total);
+    for (0..52) |ci| room.chan_eq[ci] = .{};
+    room.it_sum.eq = .{};
+    _ = room_gen.fetchAdd(1, .release);
+
     // ---- the MASTER chain alone (in place over a full buffer)
     {
         var mc: dsp.MasterChain = .{};
@@ -2467,6 +2481,16 @@ fn runBench(allocator: std.mem.Allocator) !void {
             done += n;
         }
         Stage.line("MASTER chain armed", t.read(), frames_total);
+        room.master.eq = .{ .on = true, .lo_db = 2, .mid_db = -1, .hi_db = 1 };
+        _ = room_gen.fetchAdd(1, .release);
+        var t2 = std.time.Timer.start() catch unreachable;
+        var done2: usize = 0;
+        while (done2 < frames_total) {
+            const n = @min(buf.len / 2, frames_total - done2);
+            mc.process(buf[0 .. n * 2]);
+            done2 += n;
+        }
+        Stage.line("MASTER chain, fader+EQ", t2.read(), frames_total);
     }
 
     // ---- reSID: four chips, gated saw on every voice, faders on/off
@@ -2512,6 +2536,9 @@ fn runBench(allocator: std.mem.Allocator) !void {
     for (0..4) |ci| room.chips[ci].fader = .{ .on = true, .db = -2.0 };
     _ = room_gen.fetchAdd(1, .release);
     Stage.line("4 reSID chips, faders armed", Chips.run(engine, frames_total, &buf), frames_total);
+    for (0..4) |ci| room.chips[ci].eq = .{ .on = true, .lo_db = 2, .hi_db = -3 };
+    _ = room_gen.fetchAdd(1, .release);
+    Stage.line("4 reSID chips, faders+EQs", Chips.run(engine, frames_total, &buf), frames_total);
 
     std.debug.print("\nbench: every armed stage is the REAL code path the room runs.\n", .{});
 }
@@ -2705,7 +2732,7 @@ fn swPatternBrowse(st: *hud.State, delta: i32, hop: bool) bool {
         @mod(cur + delta, n);
     if (next == cur) {
         st.setStatus(std.fmt.bufPrint(&buf, "{s}: pattern {d:0>2} - the {s}", .{
-            label, @as(usize, @intCast(cur + 1)),
+            label,                                               @as(usize, @intCast(cur + 1)),
             @as([]const u8, if (delta > 0) "last" else "first"),
         }) catch "");
         return true;
@@ -3113,6 +3140,42 @@ fn applyRoomFader(
     st.dirty = true;
 }
 
+/// One room EQ lands, the fader's shape: on/off and all three bands
+/// as ONE record (arm-by-nudge undoes as one gesture), the generation
+/// bump — the audio side recomputes coefficients at the next span
+/// boundary, only for the knob that moved (Eq3.config).
+fn applyRoomEq(
+    sess: *Session,
+    st: *hud.State,
+    addr: undo.Addr,
+    slot: *dsp.Eq,
+    new: dsp.Eq,
+) void {
+    const before = slot.*;
+    if (std.meta.eql(before, new)) return;
+    slot.* = new;
+    sess.undo.push(
+        .mixer,
+        addr,
+        .{ .eq = .{
+            .on = before.on,
+            .lo = before.lo_db,
+            .mid = before.mid_db,
+            .hi = before.hi_db,
+        } },
+        .{ .eq = .{
+            .on = new.on,
+            .lo = new.lo_db,
+            .mid = new.mid_db,
+            .hi = new.hi_db,
+        } },
+        undoRun(st),
+    );
+    _ = sess.room_gen.fetchAdd(1, .release);
+    sess.dirty = true;
+    st.dirty = true;
+}
+
 /// THE MIXER's keys (M17/I.3b): movy -> mixedit.Key, then the returned
 /// values through the house paths — the song facts via
 /// applyChanFieldByChan (undo .channels + gen + masks), the room's
@@ -3206,6 +3269,22 @@ fn mixerNav(
             cf.f,
         ),
         .master_fader => |f| applyRoomFader(sess, st, 5, &sess.room.master.fader, f),
+        .chan_eq => |ce| applyRoomEq(
+            sess,
+            st,
+            .{ .mix_chan_eq = ce.chan },
+            &sess.room.chan_eq[ce.chan],
+            ce.eq,
+        ),
+        .sum_eq => |e| applyRoomEq(sess, st, .{ .mix_eq = 0 }, &sess.room.it_sum.eq, e),
+        .chip_eq => |ce| applyRoomEq(
+            sess,
+            st,
+            .{ .mix_eq = 1 + ce.chip },
+            &sess.room.chips[ce.chip].eq,
+            ce.eq,
+        ),
+        .master_eq => |e| applyRoomEq(sess, st, .{ .mix_eq = 5 }, &sess.room.master.eq, e),
         .chip_pan => |cp| {
             const before = sess.rig.chips[cp.chip].pan;
             if (before != cp.pan) {
@@ -4660,8 +4739,7 @@ fn seedInstruments(
     // the rack grew `made` I## rows ABOVE the cursor: keep it naming
     // the same thing it named before the seed
     st.ins_sel += made;
-    st.setStatus(std.fmt.bufPrint(&buf,
-        "seeded I01-I{d:0>2}, one per sample - each plays its own P## on every key", .{
+    st.setStatus(std.fmt.bufPrint(&buf, "seeded I01-I{d:0>2}, one per sample - each plays its own P## on every key", .{
         made,
     }) catch "seeded I## 1:1 from the samples");
 }
@@ -5458,6 +5536,30 @@ fn applyUndoRecord(sess: *Session, st: *hud.State, scope: undo.Scope, rec: undo.
                     sess.rig.chips[chip].pan = pan;
                     if (sess.engine_inst) |e| e.pan[chip].store(pan, .monotonic);
                     syncRigToState(st, sess);
+                },
+                .mix_eq => |which| {
+                    const e = switch (v) {
+                        .eq => |x| x,
+                        else => return,
+                    };
+                    const slot: *dsp.Eq = switch (which) {
+                        0 => &sess.room.it_sum.eq,
+                        5 => &sess.room.master.eq,
+                        1, 2, 3, 4 => &sess.room.chips[which - 1].eq,
+                        else => return,
+                    };
+                    slot.* = .{ .on = e.on, .lo_db = e.lo, .mid_db = e.mid, .hi_db = e.hi };
+                    _ = sess.room_gen.fetchAdd(1, .release);
+                },
+                .mix_chan_eq => |chan| {
+                    const e = switch (v) {
+                        .eq => |x| x,
+                        else => return,
+                    };
+                    if (chan >= itf.MAX_CHANNELS) return;
+                    sess.room.chan_eq[chan] =
+                        .{ .on = e.on, .lo_db = e.lo, .mid_db = e.mid, .hi_db = e.hi };
+                    _ = sess.room_gen.fetchAdd(1, .release);
                 },
                 else => return,
             }
@@ -7737,15 +7839,11 @@ fn projNav(
                     st.dirty = true;
                     if (m.instruments.len == 0 and m.samples.len > 0) {
                         st.confirm_seed_until = st.frame_no + hud.CONFIRM_FRAMES;
-                        st.setStatusImportant(std.fmt.bufPrint(&sbuf,
-                            "INSTRUMENT MODE, no I## yet - ENTER again seeds I01-I{d:0>2}, one per sample",
-                            .{m.samples.len}) catch "INSTRUMENT MODE - ENTER again seeds I## 1:1");
+                        st.setStatusImportant(std.fmt.bufPrint(&sbuf, "INSTRUMENT MODE, no I## yet - ENTER again seeds I01-I{d:0>2}, one per sample", .{m.samples.len}) catch "INSTRUMENT MODE - ENTER again seeds I## 1:1");
                     } else if (m.instruments.len == 0) {
                         st.setStatus("INSTRUMENT MODE - no I## yet: [+I##] on the instruments page makes one");
                     } else {
-                        st.setStatus(std.fmt.bufPrint(&sbuf,
-                            "INSTRUMENT MODE - the ins column names I## ({d} back in play)",
-                            .{m.instruments.len}) catch "INSTRUMENT MODE");
+                        st.setStatus(std.fmt.bufPrint(&sbuf, "INSTRUMENT MODE - the ins column names I## ({d} back in play)", .{m.instruments.len}) catch "INSTRUMENT MODE");
                     }
                 } else {
                     m.flags.instruments = false;
@@ -7756,9 +7854,7 @@ fn projNav(
                     if (st.rack_btn >= st.rackBtnCount())
                         st.rack_btn = @intCast(st.rackBtnCount() - 1);
                     if (m.instruments.len > 0) {
-                        st.setStatus(std.fmt.bufPrint(&sbuf,
-                            "SAMPLE MODE - {d} I## parked, not deleted (saved with the file; switch back anytime)",
-                            .{m.instruments.len}) catch "SAMPLE MODE - I## parked, not deleted");
+                        st.setStatus(std.fmt.bufPrint(&sbuf, "SAMPLE MODE - {d} I## parked, not deleted (saved with the file; switch back anytime)", .{m.instruments.len}) catch "SAMPLE MODE - I## parked, not deleted");
                     } else {
                         st.setStatus("SAMPLE MODE - the ins column plays P## raw");
                     }
@@ -8988,7 +9084,7 @@ fn runTerminal(
                                         var hb: [56]u8 = undefined;
                                         st.setStatus(std.fmt.bufPrint(&hb, "PATTERN {d:0>2} of {d:0>2} - " ++
                                             "the {s}", .{
-                                            st.pattern_idx, st.n_patterns,
+                                            st.pattern_idx,                                                     st.n_patterns,
                                             @as([]const u8, if (act == .pattern_hop_next) "last" else "first"),
                                         }) catch "");
                                     } else {

@@ -13,14 +13,15 @@
 //! the pixels (GOTCHAS § movy).
 //!
 //! The reducer behind the keys is `mixedit.zig`; main.zig applies its
-//! values through the same paths as every other editor. The EQ row is
-//! I.3c's slot — drawn as a pointer, not editable (the I.2b
-//! read-only-until precedent).
+//! values through the same paths as every other editor. The EQ section
+//! (I.3c) is four rows per strip — the ON/BYP state row over LO/MID/HI
+//! — uniform across every strip kind, the M17 rule.
 
 const std = @import("std");
 const movy = @import("movy");
 const theme = @import("theme.zig");
 const hud = @import("hud.zig");
+const dsp = @import("../audio/dsp.zig");
 const mixedit = @import("mixedit.zig");
 const ordedit = @import("ordedit.zig");
 const TextCanvas = @import("canvas.zig").TextCanvas;
@@ -29,9 +30,10 @@ pub const STRIP_W: usize = 9; // columns per strip
 pub const GUTTER: usize = 4; // the slot-name gutter on the left
 const TITLE_ROW: usize = 3;
 const ZONE_TOP: usize = 5; // first meter row; zone ends at slotRow0-1
+const SLOT_ROWS: usize = 8; // LVL · PAN · MUT · SOL · EQ · LO · MID · HI
 
 fn slotRow0(h: usize) usize {
-    return h - 7; // LVL · PAN · MUT · SOL then the EQ pointer row
+    return h - (SLOT_ROWS + 2); // the slot rows, the rule, the footer
 }
 
 /// The console's strip context, derived from the session state the
@@ -95,6 +97,16 @@ fn panText9(pan: i8, buf: *[9]u8) []const u8 {
     return std.fmt.bufPrint(buf, "R{d}", .{@as(i16, pan)}) catch "R";
 }
 
+/// A strip's EQ knobs, wherever its room slot lives.
+fn eqKnobs(st: *const hud.State, ref: mixedit.StripRef) dsp.Eq {
+    return switch (ref) {
+        .chan => |c| st.mix_room.chan_eq[c],
+        .chip => |c| st.mix_room.chips[c].eq,
+        .it_sum => st.mix_room.it_sum.eq,
+        .master => st.mix_room.master.eq,
+    };
+}
+
 /// The slot's value text for one strip (the dump face's truth).
 fn slotText(
     st: *const hud.State,
@@ -150,16 +162,40 @@ fn slotText(
             .it_sum => return if (st.mix_solo_strips & 1 == 1) "SOLO" else "-",
             .master => return "",
         },
+        // the EQ section (I.3c): the state as TEXT (the s27 rule) over
+        // the three bands in signed whole dB
+        .eq => return if (eqKnobs(st, ref).on) "ON" else "BYP",
+        .eq_lo, .eq_mid, .eq_hi => {
+            const e = eqKnobs(st, ref);
+            const db = switch (slot) {
+                .eq_lo => e.lo_db,
+                .eq_mid => e.mid_db,
+                else => e.hi_db,
+            };
+            var bb: [6]u8 = undefined;
+            const t = mixedit.bandText(db, &bb);
+            @memcpy(buf[0..t.len], t);
+            return buf[0..t.len];
+        },
     }
 }
 
 /// Which slot of the walk a display row shows for this strip kind
-/// (row 0 = LVL, 1 = PAN, 2 = MUT, 3 = SOL — the gutter's order).
+/// (row 0 = LVL, 1 = PAN, 2 = MUT, 3 = SOL, 4..7 = the EQ section —
+/// the gutter's order).
 fn slotAtRow(ref: mixedit.StripRef, row: usize) ?mixedit.Slot {
+    switch (row) {
+        // the EQ section is UNIFORM (M17: every strip, one shape)
+        4 => return .eq,
+        5 => return .eq_lo,
+        6 => return .eq_mid,
+        7 => return .eq_hi,
+        else => {},
+    }
     const sl = mixedit.slotsOf(ref);
     return switch (ref) {
-        .chan => if (row < sl.len) sl[row] else null, // vol,pan,mute,solo
-        .chip => if (row < sl.len) sl[row] else null, // fader,pan,mute,solo
+        .chan => if (row < 4) sl[row] else null, // vol,pan,mute,solo
+        .chip => if (row < 4) sl[row] else null, // fader,pan,mute,solo
         .it_sum => switch (row) {
             0 => .fader,
             2 => .mute,
@@ -199,6 +235,9 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     c.putStr(0, r0 + 2, "MUT ", theme.text_dim, theme.bg);
     c.putStr(0, r0 + 3, "SOL ", theme.text_dim, theme.bg);
     c.putStr(0, r0 + 4, "EQ  ", theme.text_dim, theme.bg);
+    c.putStr(0, r0 + 5, "LO  ", theme.text_dim, theme.bg);
+    c.putStr(0, r0 + 6, "MID ", theme.text_dim, theme.bg);
+    c.putStr(0, r0 + 7, "HI  ", theme.text_dim, theme.bg);
 
     // scroll arrows when the region holds more than it shows
     if (first > 0) c.put(GUTTER - 1, TITLE_ROW, '<', theme.accent, theme.bg);
@@ -258,8 +297,9 @@ fn drawStrip(
     // the meter zone stays untouched (transparent for the pixels)
 
     const r0 = slotRow0(h);
+    const eq_on = eqKnobs(st, ref).on;
     var row: usize = 0;
-    while (row < 4) : (row += 1) {
+    while (row < SLOT_ROWS) : (row += 1) {
         const slot = slotAtRow(ref, row) orelse {
             var dash: [STRIP_W]u8 = @splat(' ');
             dash[3] = '-';
@@ -276,7 +316,14 @@ fn drawStrip(
             .solo => if (std.mem.eql(u8, txt, "SOLO")) theme.solo_green else null,
             else => null,
         };
-        const fg = if (on_cursor) theme.cursor_fg else (state_col orelse theme.text);
+        // a bypassed EQ's rows go dim — but the WORDS carry the state
+        // ("BYP"), colour is never the only channel (the s27 rule)
+        const dimmed = switch (slot) {
+            .eq, .eq_lo, .eq_mid, .eq_hi => !eq_on,
+            else => false,
+        };
+        const base: theme.Rgb = if (dimmed) theme.text_dim else theme.text;
+        const fg = if (on_cursor) theme.cursor_fg else (state_col orelse base);
         const bg = if (on_cursor) theme.cursor_bg else theme.bg;
         // pad the cell so the cursor reads as a block, not a word
         var cell: [STRIP_W]u8 = @splat(' ');
@@ -284,10 +331,6 @@ fn drawStrip(
         @memcpy(cell[1 .. 1 + n], txt[0..n]);
         c.putStr(x, r0 + row, &cell, fg, bg);
     }
-    // the EQ pointer row — I.3c's slot, honest about not being here yet
-    var eq: [STRIP_W]u8 = @splat(' ');
-    @memcpy(eq[1..7], "(I.3c)");
-    c.putStr(x, r0 + 4, &eq, theme.text_dim, theme.bg);
 }
 
 // walkIndexOf, callable from drawStrip (kept fn-local above for tests)
@@ -319,11 +362,15 @@ fn footer(
             .fader => "room fader dB  +/- 0.5  SH+UP/DN 3.0  ENTER bypass  0 = 0dB  (nudge ARMS)",
             .mute => "ENTER/m toggle MUTE",
             .solo => "ENTER/s toggle SOLO (a glance - never saved)",
+            .eq => "3-band EQ (the room's)  ENTER/b bypass  0 flat  nudge ARMS",
+            .eq_lo => "LOW shelf 120 Hz  +/-1 dB  SH+UP/DN 3  0 flat  ENTER byp",
+            .eq_mid => "MID peak 1.2 kHz  +/-1 dB  SH+UP/DN 3  0 flat  ENTER byp",
+            .eq_hi => "HIGH shelf 8 kHz  +/-1 dB  SH+UP/DN 3  0 flat  ENTER byp",
         };
     };
     c.putStr(1, c.h - 1, hint, theme.text, theme.header_bg);
     const tw = hud.drawTimeChip(c, st);
-    const tag = "[the mixer: faders live - EQ I.3c]";
+    const tag = "[faders + EQ live - filter I.3d]";
     if (tag.len + 1 + tw < c.w)
         c.putStr(c.w - tag.len - 1 - tw, c.h - 1, tag, theme.text_dim, theme.header_bg);
 }

@@ -124,6 +124,12 @@ pub const Addr = union(enum) {
     /// One chip's pan pot (the rig's fact, edited on the console);
     /// the value is a `.word` carrying the i8 as a bitcast i32.
     mix_chip_pan: u8,
+    /// A strip EQ (0 = IT-SUM, 1..4 = chip, 5 = MASTER — mix_fader's
+    /// own numbering); the value is an `.eq` — on/off and all three
+    /// bands travel as ONE record, the fader's arm-by-nudge rule.
+    mix_eq: u8,
+    /// A channel strip's EQ (the channel index).
+    mix_chan_eq: u8,
 };
 
 /// The unit's whole value. Anything bigger than a scalar rides a blob
@@ -137,6 +143,8 @@ pub const Value = union(enum) {
     blob: []const u8,
     /// a room fader's whole state (M17) — on/off + dB as one value
     fader: struct { on: bool, db: f32 },
+    /// a room EQ's whole state (I.3c) — same one-value argument
+    eq: struct { on: bool, lo: f32, mid: f32, hi: f32 },
 };
 
 pub const Record = struct {
@@ -605,6 +613,12 @@ pub fn addrText(addr: Addr, buf: []u8) []const u8 {
             else => std.fmt.bufPrint(buf, "SID{d} FADER", .{w}) catch "FADER",
         },
         .mix_chip_pan => |c| std.fmt.bufPrint(buf, "SID{d} PAN", .{c + 1}) catch "PAN",
+        .mix_eq => |w| switch (w) {
+            0 => "IT EQ",
+            5 => "MASTER EQ",
+            else => std.fmt.bufPrint(buf, "SID{d} EQ", .{w}) catch "EQ",
+        },
+        .mix_chan_eq => |c| std.fmt.bufPrint(buf, "CH{d:0>2} EQ", .{c + 1}) catch "EQ",
     };
 }
 
@@ -665,6 +679,37 @@ pub fn describe(rec: Record, sd: bool, buf: []u8) []const u8 {
             @as(i32, @bitCast(wordOf(rec.before))),
             @as(i32, @bitCast(wordOf(rec.after))),
         }) catch where,
+        // the line is the DIFF (seq describe's rule): the common
+        // gesture moves ONE band, so name it; anything wider — the
+        // arm toggle, '0'-flat — prints both whole states
+        .mix_eq, .mix_chan_eq => blk: {
+            const va = valEq(rec.before);
+            const vb = valEq(rec.after);
+            const bands = [3][]const u8{ "LO", "MID", "HI" };
+            const da = [3]f32{ va.lo, va.mid, va.hi };
+            const db = [3]f32{ vb.lo, vb.mid, vb.hi };
+            var moved: usize = 3;
+            var n: usize = 0;
+            for (da, db, 0..) |x, y, i| {
+                if (x != y) {
+                    moved = i;
+                    n += 1;
+                }
+            }
+            if (va.on == vb.on and n == 1) {
+                var ba: [8]u8 = undefined;
+                var bb: [8]u8 = undefined;
+                break :blk std.fmt.bufPrint(buf, "{s} {s}  {s} > {s}", .{
+                    where,                  bands[moved],
+                    dbText(da[moved], &ba), dbText(db[moved], &bb),
+                }) catch where;
+            }
+            var ea: [16]u8 = undefined;
+            var eb: [16]u8 = undefined;
+            break :blk std.fmt.bufPrint(buf, "{s}  {s} > {s}", .{
+                where, eqText(rec.before, &ea), eqText(rec.after, &eb),
+            }) catch where;
+        },
         .smp_field => std.fmt.bufPrint(buf, "{s}  {d} > {d}", .{
             where, wordOf(rec.before), wordOf(rec.after),
         }) catch where,
@@ -735,7 +780,7 @@ fn describeEnvDiff(before: []const u8, after: []const u8, buf: []u8) ?[]const u8
         while (k < ea.nodes) : (k += 1) {
             if (std.meta.eql(eb.points[k], ea.points[k])) continue;
             return std.fmt.bufPrint(buf, "N{d}  {d},{d} > {d},{d}", .{
-                k,                 eb.points[k].tick, eb.points[k].value,
+                k,                 eb.points[k].tick,  eb.points[k].value,
                 ea.points[k].tick, ea.points[k].value,
             }) catch null;
         }
@@ -860,6 +905,40 @@ pub fn wordOf(v: Value) u32 {
         .byte => |b| b,
         else => 0,
     };
+}
+
+const EqVal = @FieldType(Value, "eq");
+
+fn valEq(v: Value) EqVal {
+    return switch (v) {
+        .eq => |e| e,
+        else => .{ .on = false, .lo = 0, .mid = 0, .hi = 0 },
+    };
+}
+
+/// A band's dB, signed, the fader's dialect ("+2.0" / "-4.0" / "0.0").
+fn dbText(db: f32, buf: *[8]u8) []const u8 {
+    if (db >= 0) return std.fmt.bufPrint(buf, "+{d:.1}", .{db}) catch "?";
+    return std.fmt.bufPrint(buf, "{d:.1}", .{db}) catch "?";
+}
+
+/// A band's dB as a signed integer (the console's steps are whole dB).
+fn dbInt(db: f32, buf: *[5]u8) []const u8 {
+    const i: i32 = @intFromFloat(@round(db));
+    if (i >= 0) return std.fmt.bufPrint(buf, "+{d}", .{i}) catch "?";
+    return std.fmt.bufPrint(buf, "{d}", .{i}) catch "?";
+}
+
+/// A whole EQ state, compact: "BYP" off, else "L+2 M+0 H-4".
+fn eqText(v: Value, buf: *[16]u8) []const u8 {
+    const e = valEq(v);
+    if (!e.on) return "BYP";
+    var a: [5]u8 = undefined;
+    var b: [5]u8 = undefined;
+    var c: [5]u8 = undefined;
+    return std.fmt.bufPrint(buf, "L{s} M{s} H{s}", .{
+        dbInt(e.lo, &a), dbInt(e.mid, &b), dbInt(e.hi, &c),
+    }) catch "?";
 }
 
 // ------------------------------------------------------------------ tests
@@ -1087,6 +1166,31 @@ test "describe: a cell line reads like the grid, SD ins in hex" {
     try t.expectEqualStrings("S01", scopeName(.{ .swi = .{ .bank = .pool, .idx = 0 } }, &nb));
     try t.expectEqualStrings("W02", scopeName(.{ .swi = .{ .bank = .swm, .idx = 1 } }, &nb));
     try t.expectEqualStrings("ORDERLIST", scopeName(.orders, &nb));
+}
+
+test "describe: an EQ record names the band that moved, or the toggle" {
+    var buf: [80]u8 = undefined;
+    // one band nudged: the diff line
+    const nudge = Record{
+        .addr = .{ .mix_chan_eq = 2 },
+        .before = .{ .eq = .{ .on = true, .lo = 0, .mid = 0, .hi = 0 } },
+        .after = .{ .eq = .{ .on = true, .lo = 0, .mid = 0, .hi = -3.0 } },
+    };
+    try t.expectEqualStrings("CH03 EQ HI  +0.0 > -3.0", describe(nudge, false, &buf));
+    // arm-by-nudge flips ON and moves a band: whole states, both sides
+    const arm = Record{
+        .addr = .{ .mix_eq = 2 },
+        .before = .{ .eq = .{ .on = false, .lo = 0, .mid = 0, .hi = 0 } },
+        .after = .{ .eq = .{ .on = true, .lo = 1.0, .mid = 0, .hi = 0 } },
+    };
+    try t.expectEqualStrings("SID2 EQ  BYP > L+1 M+0 H+0", describe(arm, false, &buf));
+    // the plain bypass toggle (values riding along unchanged)
+    const byp = Record{
+        .addr = .{ .mix_eq = 5 },
+        .before = .{ .eq = .{ .on = true, .lo = 2.0, .mid = 0, .hi = -4.0 } },
+        .after = .{ .eq = .{ .on = false, .lo = 2.0, .mid = 0, .hi = -4.0 } },
+    };
+    try t.expectEqualStrings("MASTER EQ  L+2 M+0 H-4 > BYP", describe(byp, false, &buf));
 }
 
 // The signpost that makes a safe no-op readable: ^Z on a pattern with

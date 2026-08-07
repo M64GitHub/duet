@@ -209,6 +209,61 @@ test "M17 transparency: virgin room is bit-identical; the sum fader is exact" {
     try std.testing.expect(peak > 0.05);
 }
 
+// THE I.3c PIN: the EQ obeys the same transparency bar as the faders.
+// A DIALED but BYPASSED channel EQ is the literal old path — the .zon
+// keeps the dialed numbers for A/B, and the render must not know. An
+// ARMED one routes through the shared scratch and SHAPES the sound:
+// the beep's ~104 Hz fundamental sits under the 120 Hz LOW shelf, so
+// +12 dB there grows the RMS by a measurable factor.
+test "I.3c transparency: bypassed-dialed EQ is bit-identical; armed EQ shapes" {
+    const std = @import("std");
+    const itf = @import("it/format.zig");
+    const pl = @import("player/player.zig");
+    const dsp = @import("audio/dsp.zig");
+    const gpa = std.testing.allocator;
+    const m = try itf.Module.createEmpty(gpa, "t");
+    defer m.deinit();
+    var sq: [2000]i16 = undefined;
+    for (&sq, 0..) |*s, i| s.* = if ((i / 40) % 2 == 0) 20000 else -20000;
+    _ = try m.appendSample("beep", "beep.wav", 8363, 1, &sq);
+    m.patterns[0].cells[0] = .{ .note = 61, .ins = 1 };
+    m.patterns[0].cells[4 * itf.MAX_CHANNELS + 2] = .{ .note = 49, .ins = 1 };
+
+    var room_dialed: dsp.Room = .{}; // dialed hard, still bypassed
+    room_dialed.chan_eq[0] = .{ .on = false, .lo_db = 12.0, .hi_db = -12.0 };
+    var gen_dialed = std.atomic.Value(u32).init(1);
+    var room_armed: dsp.Room = .{};
+    room_armed.chan_eq[0] = .{ .on = true, .lo_db = 12.0 };
+    var gen_armed = std.atomic.Value(u32).init(1);
+
+    const players = try gpa.alloc(pl.Player, 3);
+    defer gpa.free(players);
+    for (players) |*p| p.* = pl.Player.init(m, 48000);
+    players[1].wireRoom(&room_dialed, &gen_dialed);
+    players[2].wireRoom(&room_armed, &gen_armed);
+
+    var bufs: [3][9600]f32 = undefined;
+    var rms: [3]f64 = @splat(0);
+    var armed_differs = false;
+    var chunk: usize = 0;
+    while (chunk < 5) : (chunk += 1) {
+        for (players, 0..) |*p, pi| {
+            if (chunk == 0) p.playing.store(true, .release);
+            @memset(&bufs[pi], 0);
+            p.render(bufs[pi][0..]);
+            for (bufs[pi]) |s| rms[pi] += @as(f64, s) * s;
+        }
+        try std.testing.expectEqualSlices(f32, &bufs[0], &bufs[1]);
+        if (!std.mem.eql(f32, &bufs[0], &bufs[2])) armed_differs = true;
+    }
+    try std.testing.expect(armed_differs);
+    // the shelf grew the low fundamental: clearly louder, not noise
+    try std.testing.expect(rms[2] > rms[0] * 1.5);
+    // and the second channel (no EQ of its own) still sounded — the
+    // per-channel walk mixes it direct, beside the scratch channel
+    try std.testing.expect(rms[2] < rms[0] * 16.0);
+}
+
 // The M9 authoring loop, engine-level: a from-scratch module with an
 // imported sample and one authored note must be audible.
 test "createEmpty + appendSample + a note = audible PCM" {

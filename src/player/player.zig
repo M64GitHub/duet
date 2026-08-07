@@ -247,12 +247,25 @@ pub const Player = struct {
     sum_on: bool = false,
     sum_tgt: f32 = 1.0,
     sum_ramp: dsp.GainRamp = .{},
+    /// The IT-SUM strip's EQ (I.3c) — runs on `sum_buf` BEFORE the
+    /// fader (M17's signal path). Either stage active routes the PCM
+    /// side through the sum buffer; both off = the old direct adds.
+    sum_eq: dsp.Eq3 = .{},
+    /// Per-channel EQs (I.3c) + the ANY flag the mix loop checks
+    /// first. An EQ'd channel mixes into `eq_scratch` (its own voices
+    /// plus its host_chan background voices — the VU's fold), runs its
+    /// biquads in place, and adds the scratch at the channel's
+    /// position in the walk (M17 § buffers: ONE shared scratch, strips
+    /// render sequentially).
+    chan_eqs: [64]dsp.Eq3 = @splat(.{}),
+    any_chan_eq: bool = false,
     /// The IT-SUM strip's meter: peak |sample| of the last PCM span,
     /// post-fader (the strip you hear), f32 bits. Scanned where the
     /// buffer holds ONLY this span's PCM — exact, pure reads, bytes
     /// never move (M17 § meters). UI decays.
     sum_peak_pub: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
     sum_buf: [dsp.SPAN_FRAMES * 2]f32 = undefined,
+    eq_scratch: [dsp.SPAN_FRAMES * 2]f32 = undefined,
 
     // song clock
     speed: u32 = 6,
@@ -374,16 +387,25 @@ pub const Player = struct {
         self.room_seen = std.math.maxInt(u32);
     }
 
-    /// The room changed (a mixer edit): copy the IT-SUM stage. Arming
-    /// snaps the ramp to its target — the stage was not audible before,
-    /// so there is nothing to ramp from (and offline renders that start
-    /// armed stay deterministic from sample 0).
+    /// The room changed (a mixer edit): copy the IT-SUM stage and the
+    /// EQs. Arming snaps the ramp to its target — the stage was not
+    /// audible before, so there is nothing to ramp from (and offline
+    /// renders that start armed stay deterministic from sample 0).
+    /// The EQ configs land here = at a span boundary; coefficients
+    /// recompute only where a knob actually moved (Eq3.config).
     fn loadRoom(self: *Player) void {
         const r = self.room orelse return;
         const was_on = self.sum_on;
         self.sum_on = r.it_sum.fader.on;
         self.sum_tgt = dsp.dbToLin(r.it_sum.fader.db);
         if (!was_on and self.sum_on) self.sum_ramp.snap(self.sum_tgt);
+        self.sum_eq.config(self.rate, &r.it_sum.eq);
+        var any = false;
+        for (&self.chan_eqs, 0..) |*eq, i| {
+            eq.config(self.rate, &r.chan_eq[i]);
+            any = any or eq.on;
+        }
+        self.any_chan_eq = any;
     }
 
     pub fn restart(self: *Player) void {
@@ -574,7 +596,7 @@ pub const Player = struct {
             }
             const n = @min(total - frame, @as(usize, self.jam_tick_left));
             const span = out[frame * 2 .. (frame + n) * 2];
-            if (!self.sum_on) {
+            if (!self.sum_on and !self.sum_eq.on) {
                 for (&self.bg) |*v| {
                     if (v.active and v.host_chan == JAM_HOST) self.mixVoice(v, span);
                 }
@@ -590,7 +612,9 @@ pub const Player = struct {
                     for (&self.bg) |*v| {
                         if (v.active and v.host_chan == JAM_HOST) self.mixVoice(v, sb);
                     }
-                    self.sum_ramp.apply(sb, self.sum_tgt, self.rate);
+                    if (self.sum_eq.on) self.sum_eq.processStereo(sb);
+                    if (self.sum_on)
+                        self.sum_ramp.apply(sb, self.sum_tgt, self.rate);
                     self.scanSumPeak(sb);
                     const sl = span[off .. off + m];
                     for (sb, 0..) |s, i| sl[i] += s;
@@ -2047,16 +2071,19 @@ pub const Player = struct {
     }
 
     /// The PCM half of a span: every channel voice + the background
-    /// pool. With the IT-SUM stage bypassed this is the pre-mixer code,
+    /// pool. With the whole room bypassed this is the pre-mixer code,
     /// byte for byte — voices add straight into the bus (M17: bypass =
     /// the old path; byte identity is an order-of-additions fact).
-    /// Active, the PCM side sums in `sum_buf`, the fader rides it, and
-    /// the result adds into the bus, sliced at the buffer's capacity.
-    /// Both paths end with the exact sum meter: `out`/`sum_buf` holds
-    /// ONLY this span's PCM at the scan (the bus was zeroed by the
-    /// callback and each region is written once).
+    /// The IT-SUM stage (EQ and/or fader — EQ first, the signal path)
+    /// sums the PCM side in `sum_buf` and adds the result into the
+    /// bus, sliced at the buffer's capacity; per-channel EQs (I.3c)
+    /// swap the plain voice walk for the scratch walk below. Every
+    /// path ends with the exact sum meter: `out`/`sum_buf` holds ONLY
+    /// this span's PCM at the scan (the bus was zeroed by the callback
+    /// and each region is written once).
     fn mixPcmSpan(self: *Player, out: []f32) void {
-        if (!self.sum_on) {
+        const sum_stage = self.sum_on or self.sum_eq.on;
+        if (!sum_stage and !self.any_chan_eq) {
             for (&self.channels) |*ch| self.mixVoice(&ch.v, out);
             for (&self.bg) |*v| self.mixVoice(v, out);
             self.scanSumPeak(out);
@@ -2065,15 +2092,60 @@ pub const Player = struct {
         var off: usize = 0;
         while (off < out.len) {
             const n = @min(out.len - off, self.sum_buf.len);
-            const sb = self.sum_buf[0..n];
-            @memset(sb, 0);
-            for (&self.channels) |*ch| self.mixVoice(&ch.v, sb);
-            for (&self.bg) |*v| self.mixVoice(v, sb);
-            self.sum_ramp.apply(sb, self.sum_tgt, self.rate);
-            self.scanSumPeak(sb);
             const span = out[off .. off + n];
-            for (sb, 0..) |s, i| span[i] += s;
+            const dest = if (sum_stage) d: {
+                const sb = self.sum_buf[0..n];
+                @memset(sb, 0);
+                break :d sb;
+            } else span;
+            if (!self.any_chan_eq) {
+                for (&self.channels) |*ch| self.mixVoice(&ch.v, dest);
+                for (&self.bg) |*v| self.mixVoice(v, dest);
+            } else {
+                self.mixChannelsEq(dest, n);
+            }
+            if (sum_stage) {
+                if (self.sum_eq.on) self.sum_eq.processStereo(dest);
+                if (self.sum_on)
+                    self.sum_ramp.apply(dest, self.sum_tgt, self.rate);
+                self.scanSumPeak(dest);
+                for (dest, 0..) |s, i| span[i] += s;
+            } else {
+                self.scanSumPeak(span);
+            }
             off += n;
+        }
+    }
+
+    /// The per-channel EQ walk: an EQ'd channel claims the ONE shared
+    /// scratch — its foreground voice plus its host_chan background
+    /// voices (the VU's fold, so an NNA tail keeps its channel's EQ) —
+    /// runs its bands in place, and adds the scratch at the channel's
+    /// position in the walk. Channels without an EQ mix direct, and
+    /// the trailing loop covers background voices whose host has none
+    /// (jam previews included: JAM_HOST is no strip — they ride the
+    /// IT-SUM like everything PCM).
+    fn mixChannelsEq(self: *Player, dest: []f32, n: usize) void {
+        for (&self.channels, 0..) |*ch, ci| {
+            const eq = &self.chan_eqs[ci];
+            if (!eq.on) {
+                self.mixVoice(&ch.v, dest);
+                continue;
+            }
+            const sc = self.eq_scratch[0..n];
+            @memset(sc, 0);
+            self.mixVoice(&ch.v, sc);
+            for (&self.bg) |*v| {
+                if (v.active and v.host_chan == ci) self.mixVoice(v, sc);
+            }
+            eq.processStereo(sc);
+            for (sc, 0..) |s, i| dest[i] += s;
+        }
+        for (&self.bg) |*v| {
+            if (!v.active) continue;
+            if (v.host_chan < self.chan_eqs.len and
+                self.chan_eqs[v.host_chan].on) continue; // folded above
+            self.mixVoice(v, dest);
         }
     }
 
@@ -2586,53 +2658,53 @@ fn sdfxFillCells(cells: []itf.Cell) void {
 }
 
 const SDFX_SCRIPT = [_]SdfxPut{
-        // voice 0 — bass-drum: HR guards + the carry quirk + vib family
-        .{ .t = 0, .row = 0, .s = .{ .note = 0x25, .ifx = 1 } },
-        .{ .t = 0, .row = 2, .s = .{ .fx = 0x0C, .val = 3 } }, // arp speed: WF holds
-        .{ .t = 0, .row = 4, .s = .{ .note = 0x25, .ifx = 0x52 } }, // small sustain: HR carry=1, no select
-        .{ .t = 0, .row = 6, .s = .{ .fx = 0x05, .val = 0x77 } }, // AD raw
-        .{ .t = 0, .row = 8, .s = .{ .note = 0x2C, .fx = 0x03, .val = 0x08 } }, // porta row: HR skipped
-        .{ .t = 0, .row = 10, .s = .{ .fx = 0xE5 } }, // dead $Ex small: both no-op
-        .{ .t = 0, .row = 12, .s = .{ .note = 0x25, .ifx = 1 } },
-        .{ .t = 0, .row = 14, .s = .{ .fx = 0x16, .val = 0x20 } }, // vibrato type
-        .{ .t = 0, .row = 16, .s = .{ .fx = 0x08, .val = 0x47 } }, // vib amp+rate (FORCVIB)
-        .{ .t = 0, .row = 18, .s = .{ .note = SDFX_OFF, .fx = 0xA8 } }, // gate off + main vol 8
-        .{ .t = 0, .row = 20, .s = .{ .note = 0x25, .ifx = 1 } },
-        .{ .t = 0, .row = 22, .s = .{ .fx = 0x9C } }, // vib rate only
-        .{ .t = 0, .row = 24, .s = .{ .note = 0x29, .ifx = 0x3F } }, // LEGATO: no retrigger
-        .{ .t = 0, .row = 26, .s = .{ .fx = 0x8A } }, // vib amplitude (VIBAMFX)
-        .{ .t = 0, .row = 28, .s = .{ .note = SDFX_OFF } },
-        // voice 1 — bass-funkfil: filter/common regs + raw overrides
-        .{ .t = 1, .row = 0, .s = .{ .note = 0x20, .ifx = 2 } },
-        .{ .t = 1, .row = 2, .s = .{ .fx = 0x0E, .val = 7 } }, // PW bits 8-11
-        .{ .t = 1, .row = 4, .s = .{ .fx = 0x0B, .val = 1 } }, // filter table jump
-        .{ .t = 1, .row = 6, .s = .{ .fx = 0x0F, .val = 0x60 } }, // cutoff hi
-        .{ .t = 1, .row = 8, .s = .{ .ifx = 0x48 } }, // ins-column waveform small, no note
-        .{ .t = 1, .row = 10, .s = .{ .fx = 0xB5 } }, // filter band
-        .{ .t = 1, .row = 12, .s = .{ .fx = 0xF9 } }, // resonance
-        .{ .t = 1, .row = 14, .s = .{ .fx = 0x1F, .val = 0x4A } }, // raw $D417
-        .{ .t = 1, .row = 16, .s = .{ .fx = 0x17, .val = 0x05 } }, // dead alias -> flshift
-        .{ .t = 1, .row = 18, .s = .{ .fx = 0x1E, .val = 3 } }, // EXTRA-only: both no-op
-        .{ .t = 1, .row = 20, .s = .{ .note = 0x23, .fx = 0x01, .val = 0x18 } }, // note + slide up
-        .{ .t = 1, .row = 22, .s = .{ .fx = 0x2A } }, // attack nibble
-        .{ .t = 1, .row = 24, .s = .{ .fx = 0x02, .val = 0x30 } }, // slide down
-        .{ .t = 1, .row = 26, .s = .{ .note = 0x20, .ifx = 2 } },
-        .{ .t = 1, .row = 28, .s = .{ .fx = 0x34 } }, // decay nibble
-        // voice 2 — arp-major: WF-arp table + jumps + detune + chords
-        .{ .t = 2, .row = 0, .s = .{ .note = 0x2C, .ifx = 3 } },
-        .{ .t = 2, .row = 4, .s = .{ .ifx = 0x71 } }, // chord select small (inert table)
-        .{ .t = 2, .row = 6, .s = .{ .fx = 0x0C, .val = 2 } }, // arp speed
-        .{ .t = 2, .row = 8, .s = .{ .fx = 0x09, .val = 1 } }, // WF table jump
-        .{ .t = 2, .row = 10, .s = .{ .fx = 0x0A, .val = 0 } }, // PW table jump
-        .{ .t = 2, .row = 12, .s = .{ .fx = 0x0D, .val = 6 } }, // detune
-        .{ .t = 2, .row = 14, .s = .{ .note = 0x2E, .fx = 0x03, .val = 0x20 } }, // porta up
-        .{ .t = 2, .row = 16, .s = .{ .fx = 0x07, .val = 2 } }, // chord select big
-        .{ .t = 2, .row = 18, .s = .{ .note = 0x2C, .ifx = 0x3F } }, // legato down
-        .{ .t = 2, .row = 20, .s = .{ .fx = 0x04, .val = 0x21 } }, // waveform raw
-        .{ .t = 2, .row = 22, .s = .{ .fx = 0x06, .val = 0xF0 } }, // SR raw
-        .{ .t = 2, .row = 24, .s = .{ .note = 0x30, .ifx = 3 } },
-        .{ .t = 2, .row = 26, .s = .{ .fx = 0xD4 } }, // detune small (x*8)
-        .{ .t = 2, .row = 28, .s = .{ .fx = 0xC1 } }, // arp speed instant
+    // voice 0 — bass-drum: HR guards + the carry quirk + vib family
+    .{ .t = 0, .row = 0, .s = .{ .note = 0x25, .ifx = 1 } },
+    .{ .t = 0, .row = 2, .s = .{ .fx = 0x0C, .val = 3 } }, // arp speed: WF holds
+    .{ .t = 0, .row = 4, .s = .{ .note = 0x25, .ifx = 0x52 } }, // small sustain: HR carry=1, no select
+    .{ .t = 0, .row = 6, .s = .{ .fx = 0x05, .val = 0x77 } }, // AD raw
+    .{ .t = 0, .row = 8, .s = .{ .note = 0x2C, .fx = 0x03, .val = 0x08 } }, // porta row: HR skipped
+    .{ .t = 0, .row = 10, .s = .{ .fx = 0xE5 } }, // dead $Ex small: both no-op
+    .{ .t = 0, .row = 12, .s = .{ .note = 0x25, .ifx = 1 } },
+    .{ .t = 0, .row = 14, .s = .{ .fx = 0x16, .val = 0x20 } }, // vibrato type
+    .{ .t = 0, .row = 16, .s = .{ .fx = 0x08, .val = 0x47 } }, // vib amp+rate (FORCVIB)
+    .{ .t = 0, .row = 18, .s = .{ .note = SDFX_OFF, .fx = 0xA8 } }, // gate off + main vol 8
+    .{ .t = 0, .row = 20, .s = .{ .note = 0x25, .ifx = 1 } },
+    .{ .t = 0, .row = 22, .s = .{ .fx = 0x9C } }, // vib rate only
+    .{ .t = 0, .row = 24, .s = .{ .note = 0x29, .ifx = 0x3F } }, // LEGATO: no retrigger
+    .{ .t = 0, .row = 26, .s = .{ .fx = 0x8A } }, // vib amplitude (VIBAMFX)
+    .{ .t = 0, .row = 28, .s = .{ .note = SDFX_OFF } },
+    // voice 1 — bass-funkfil: filter/common regs + raw overrides
+    .{ .t = 1, .row = 0, .s = .{ .note = 0x20, .ifx = 2 } },
+    .{ .t = 1, .row = 2, .s = .{ .fx = 0x0E, .val = 7 } }, // PW bits 8-11
+    .{ .t = 1, .row = 4, .s = .{ .fx = 0x0B, .val = 1 } }, // filter table jump
+    .{ .t = 1, .row = 6, .s = .{ .fx = 0x0F, .val = 0x60 } }, // cutoff hi
+    .{ .t = 1, .row = 8, .s = .{ .ifx = 0x48 } }, // ins-column waveform small, no note
+    .{ .t = 1, .row = 10, .s = .{ .fx = 0xB5 } }, // filter band
+    .{ .t = 1, .row = 12, .s = .{ .fx = 0xF9 } }, // resonance
+    .{ .t = 1, .row = 14, .s = .{ .fx = 0x1F, .val = 0x4A } }, // raw $D417
+    .{ .t = 1, .row = 16, .s = .{ .fx = 0x17, .val = 0x05 } }, // dead alias -> flshift
+    .{ .t = 1, .row = 18, .s = .{ .fx = 0x1E, .val = 3 } }, // EXTRA-only: both no-op
+    .{ .t = 1, .row = 20, .s = .{ .note = 0x23, .fx = 0x01, .val = 0x18 } }, // note + slide up
+    .{ .t = 1, .row = 22, .s = .{ .fx = 0x2A } }, // attack nibble
+    .{ .t = 1, .row = 24, .s = .{ .fx = 0x02, .val = 0x30 } }, // slide down
+    .{ .t = 1, .row = 26, .s = .{ .note = 0x20, .ifx = 2 } },
+    .{ .t = 1, .row = 28, .s = .{ .fx = 0x34 } }, // decay nibble
+    // voice 2 — arp-major: WF-arp table + jumps + detune + chords
+    .{ .t = 2, .row = 0, .s = .{ .note = 0x2C, .ifx = 3 } },
+    .{ .t = 2, .row = 4, .s = .{ .ifx = 0x71 } }, // chord select small (inert table)
+    .{ .t = 2, .row = 6, .s = .{ .fx = 0x0C, .val = 2 } }, // arp speed
+    .{ .t = 2, .row = 8, .s = .{ .fx = 0x09, .val = 1 } }, // WF table jump
+    .{ .t = 2, .row = 10, .s = .{ .fx = 0x0A, .val = 0 } }, // PW table jump
+    .{ .t = 2, .row = 12, .s = .{ .fx = 0x0D, .val = 6 } }, // detune
+    .{ .t = 2, .row = 14, .s = .{ .note = 0x2E, .fx = 0x03, .val = 0x20 } }, // porta up
+    .{ .t = 2, .row = 16, .s = .{ .fx = 0x07, .val = 2 } }, // chord select big
+    .{ .t = 2, .row = 18, .s = .{ .note = 0x2C, .ifx = 0x3F } }, // legato down
+    .{ .t = 2, .row = 20, .s = .{ .fx = 0x04, .val = 0x21 } }, // waveform raw
+    .{ .t = 2, .row = 22, .s = .{ .fx = 0x06, .val = 0xF0 } }, // SR raw
+    .{ .t = 2, .row = 24, .s = .{ .note = 0x30, .ifx = 3 } },
+    .{ .t = 2, .row = 26, .s = .{ .fx = 0xD4 } }, // detune small (x*8)
+    .{ .t = 2, .row = 28, .s = .{ .fx = 0xC1 } }, // arp speed instant
 };
 
 test "SD FX oracle: dialect FX dispatch is call-exact vs the SWM transport" {
