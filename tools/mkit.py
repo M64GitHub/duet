@@ -235,12 +235,16 @@ class Song:
         self.message = b""
 
     def add_sample(self, name, data, c5speed=8363, vol=64, loop=None,
-                   dfp=0):
+                   dfp=0, vib=None):
         # data: iterable of signed ints -128..127 (converted at write
         # time). dfp: sample default pan — bit 7 SET = use (the inverse
-        # of the instrument byte), value 0..64.
+        # of the instrument byte), value 0..64. vib: sample AUTO-VIBRATO
+        # (ViS speed 0-64, ViD depth 0-32 in FINE slide units = 1/64
+        # semitone each, ViR sweep — 1/256th-depth units added per tick
+        # until full, ViT type 0=sine 1=rampdown 2=square 3=random).
         self.samples.append(
-            (name.encode()[:25], list(data), c5speed, vol, loop, dfp))
+            (name.encode()[:25], list(data), c5speed, vol, loop, dfp,
+             vib or (0, 0, 0, 0)))
         return len(self.samples)  # 1-based
 
     def add_instrument(self, ins):
@@ -284,7 +288,7 @@ class Song:
             body += ins.pack()
 
         smp_data_offsets = []
-        for name, data, c5, vol, loop, dfp in self.samples:
+        for name, data, c5, vol, loop, dfp, vib in self.samples:
             smp_offsets.append(pos + len(body))
             sh = bytearray(0x50)
             sh[0:4] = b"IMPS"
@@ -302,6 +306,7 @@ class Song:
             if loop:
                 struct.pack_into("<II", sh, 0x34, loop[0], loop[1])
             struct.pack_into("<I", sh, 0x3C, c5)
+            sh[0x4C], sh[0x4D], sh[0x4E], sh[0x4F] = vib
             smp_data_offsets.append(len(body) + 0x48)  # patch later
             body += sh
 
@@ -311,7 +316,7 @@ class Song:
             body += struct.pack("<HH4x", len(packed), p.rows)
             body += packed
 
-        for i, (name, data, c5, vol, loop, dfp) in enumerate(self.samples):
+        for i, (name, data, c5, vol, loop, dfp, vib) in enumerate(self.samples):
             struct.pack_into("<I", body, smp_data_offsets[i], pos + len(body))
             body += bytes((b + 256) % 256 for b in data)  # signed -> raw
 
@@ -766,6 +771,21 @@ def inst_corpus(dirpath):
     p.set(0, 0, note="C-5", ins=1)
     s.orders = [0]
     emit(s, "pitch-scale.it")
+
+    # autovib: SAMPLE AUTO-VIBRATO (s32) — one held C-5 on a sample
+    # wearing 1_channel_moog's own vibrato bytes: ViS 21 (phase per
+    # tick -> 256/21 ticks ~ 4.1 Hz at 20 ms), ViD 22 (peak ±22 FINE
+    # slide units = ±34 cents), sweep 80 (full depth at 22*256/80 ~ 70
+    # ticks = 1.4 s), sine. The pitch track must show the sweep RAMP
+    # then the steady wobble; RMS correlation reads ~1.0 with the
+    # feature missing entirely, so the it-ab pitch row is the judge.
+    s = Song("autovib", speed=6, tempo=125)
+    t = s.add_sample("wobbletone", tone(), loop=LOOP, vib=(21, 22, 80, 0))
+    s.add_instrument(Instrument("autovib", sample=t))
+    p = s.pattern(rows=96)
+    p.set(0, 0, note="C-5", ins=1)
+    s.orders = [0]
+    emit(s, "autovib.it")
 
     # nna-modes: four 16-row sections, one NNA each — CUT (monophonic),
     # CONTINUE (four voices pile up and hold), OFF (each release rides

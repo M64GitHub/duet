@@ -154,6 +154,13 @@ echo "== the pitch rows (I.3d++ — tools/wav_pitch.py, cents not correlation) =
 corr  pitch-scale   tests/corpus/inst/pitch-scale.it    +0.981
 pitch pitch-scale   tests/corpus/inst/pitch-scale.it    10
 pitch env-pitch     tests/corpus/inst/env-pitch.it      10
+# autovib.it (s32) wears 1_channel_moog's own sample-vibrato bytes
+# (ViS 21 / ViD 22 / sweep 80, sine): the pitch row must show ours
+# riding openmpt's exact curve — same phase, same 1.4 s sweep-in,
+# ±34 cents at ~4.1 Hz (measured median 0.2c at pinning). The
+# correlation row would read +0.976 with the feature MISSING TOO.
+corr  autovib       tests/corpus/inst/autovib.it        +0.976
+pitch autovib       tests/corpus/inst/autovib.it        10
 
 echo "== the pan rows (stereo thirds — expect 1:L 2:R 3:L on dpan, 1:L 2:R 3:= on pps) =="
 pan env-pan       tests/corpus/inst/env-pan.it
@@ -212,14 +219,19 @@ corr razorbck tests/corpus/classics/razorbck.it       +0.989 30
 # The fix makes the staircase read D#6 F6 G6 C7 G6 F6 A#6 A6 F#6 G6
 # exactly like the reference (solo-ins-02 probe = the moog with every
 # other instrument's gbv zeroed; its single-voice windows agree to
-# fractions of a cent). The CORRELATION moved 0.771 -> 0.762, DOWN
-# not up: this row's number is dominated by the s31-characterized
-# NNA-CONTINUE voice-level pileup (ins 1: 50-tick echo volenv, fade
-# 0, looping filter env, IFC/IFR disabled = inherit; PLUS the lead's
-# own 0x17 grace retrigger under nna=off + fade 0 keeping TWO lead
-# voices sounding), and the corrected lead re-lands those beats.
-# Pearson cannot rank a right melody above a wrong one here — the
-# pitch rows can, which is why they exist. Next lead unchanged: how
-# the reference's channel cutoff evolves under a filter env while
-# CONT voices inherit from it.
-corr moog     tests/corpus/classics/1_channel_moog.it +0.762 30
+# fractions of a cent). The same session then landed SAMPLE
+# AUTO-VIBRATO (ins 02 maps every note to sample 04 — ViS 21 / ViD
+# 22 / sweep 80): the lead now wobbles ±34c at ~4.1 Hz like the
+# reference and its envelope release fades out WITH the vibrato
+# (m64's second ear-report), pinned by the autovib pitch row above.
+# The CORRELATION walked 0.771 -> 0.762 -> 0.750, DOWN with each
+# correct fix: this row's number is dominated by the
+# s31-characterized NNA-CONTINUE voice-level pileup (ins 1: 50-tick
+# echo volenv, fade 0, looping filter env, IFC/IFR disabled =
+# inherit; PLUS the lead's own 0x17 grace retrigger under nna=off +
+# fade 0 keeping TWO lead voices sounding), and every corrected
+# pitch re-lands those beats. Pearson cannot rank a right melody
+# above a wrong one here — the pitch rows can, which is why they
+# exist. Next lead unchanged: how the reference's channel cutoff
+# evolves under a filter env while CONT voices inherit from it.
+corr moog     tests/corpus/classics/1_channel_moog.it +0.750 30

@@ -86,6 +86,14 @@ const Voice = struct {
     /// both advance; same carry, same S7B/S7C gate).
     env_filt: EnvState = .{},
 
+    /// s32 — SAMPLE AUTO-VIBRATO state (ITTECH's AX register: the low
+    /// byte is the phase, the high byte the swept-in depth). A fresh
+    /// trigger zeroes both (`ch.v = .{}`), a toneporta glide keeps
+    /// them, and a background move carries them — openmpt clones its
+    /// whole ModChannel for NNA the same way.
+    autovib_pos: u8 = 0,
+    autovib_depth: i32 = 0,
+
     /// I.3d — the IT per-voice resonant lowpass (schism-verified).
     /// cutoff/resonance are copied from the CHANNEL at trigger (an
     /// NNA tail keeps filtering on its own); coefficients recompute
@@ -2383,6 +2391,62 @@ pub const Player = struct {
             if (v.fadeout_vol <= 0) {
                 v.fadeout_vol = 0;
                 v.active = false;
+            }
+        }
+
+        // s32 — SAMPLE AUTO-VIBRATO, openmpt ProcessSampleAutoVibrato's
+        // IT branch (ITTECH's own AX/AH ramp, Schism-identical): the
+        // PHASE is read before the speed advance, the sweep (ViR) adds
+        // 1/256th-depth units per tick capped at depth*256, the
+        // waveform value scales by the swept depth into FINE slide
+        // units (depth 32 = ±half a semitone), and the deflection
+        // lands as a COARSE + FINE table delta SUM on a x256
+        // fixed-point frequency — geometric in linear and Amiga mode
+        // alike. It runs for every voice INCLUDING key-off releases
+        // and NNA tails, which is why moog's lead fades out "with a
+        // vibrato" (m64's ear; ins 02 maps every note to sample 04,
+        // ViS 21 / ViD 22 / sweep 80). The file's ViT order is IT's
+        // own — 0 sine, 1 ramp down, 2 square (UNIPOLAR 64..0), 3
+        // random, 4 ramp up (an MPT extension) — NOT the channel-
+        // vibrato waveform order, and its ramps are (pos+1)/2, so
+        // the channel tables deliberately stay out of this block.
+        if (v.smp) |sp| {
+            if (sp.vib_depth & 0x7F != 0 and sp.vib_speed != 0) {
+                const vibpos: usize = v.autovib_pos;
+                var adepth: i32 = v.autovib_depth + sp.vib_rate;
+                adepth = @min(adepth, @as(i32, sp.vib_depth & 0x7F) * 256);
+                v.autovib_depth = adepth;
+                adepth = @divTrunc(adepth, 256);
+                v.autovib_pos +%= sp.vib_speed;
+                const wave: i32 = switch (sp.vib_type & 7) {
+                    1 => 64 - @divTrunc(@as(i32, @intCast(vibpos)) + 1, 2),
+                    2 => if (vibpos < 128) @as(i32, 64) else 0,
+                    3 => blk: { // random: the I.2e fixed-seed xorshift,
+                        // so renders stay reproducible (openmpt
+                        // re-rolls; only the statistic could ever
+                        // be compared, like rand-vol)
+                        var x = self.rng;
+                        x ^= x << 13;
+                        x ^= x >> 17;
+                        x ^= x << 5;
+                        self.rng = x;
+                        break :blk @as(i32, @intCast((x >> 16) & 0x7F)) - 0x40;
+                    },
+                    4 => @divTrunc(@as(i32, @intCast(vibpos)) + 1, 2) - 64,
+                    else => tables.sine_table[vibpos],
+                };
+                const vdelta: i32 = @divTrunc(wave * adepth, 64);
+                const l: u32 = @abs(vdelta);
+                const f256: i64 = @as(i64, v.out_freq) * 256;
+                var d: i64 = undefined;
+                if (vdelta < 0) {
+                    d = @divTrunc(f256 * tables.linear_slide_down[@min(l / 4, 255)], 65536) - f256;
+                    if (l & 3 != 0) d += @divTrunc(f256 * tables.fine_linear_slide_down[l & 3], 65536) - f256;
+                } else {
+                    d = @divTrunc(f256 * tables.linear_slide_up[@min(l / 4, 255)], 65536) - f256;
+                    if (l & 3 != 0) d += @divTrunc(f256 * tables.fine_linear_slide_up[l & 3], 65536) - f256;
+                }
+                v.out_freq = @intCast(std.math.clamp(@divTrunc(f256 + d, 256), 1, std.math.maxInt(i32)));
             }
         }
         v.keyoff_prev = v.keyoff;
