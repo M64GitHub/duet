@@ -413,7 +413,7 @@ pub fn describe(a: Action) []const u8 {
         .undo_list => "undo history popup",
         .chan_mute => "MUTE channel (saved)",
         .chan_solo => "SOLO channel (glance)",
-        .export_audio => "EXPORT AUDIO (the bounce)",
+        .export_audio => "EXPORT AUDIO (bounce)",
         .export_sample => "export P## as WAV",
     };
 }

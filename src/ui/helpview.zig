@@ -204,7 +204,10 @@ fn drawGlobal(
     y += 1;
     sec(p, lx, y, "FILES");
     y += 1;
-    for ([_]kb.Action{ .open_file, .open_instrument, .project_save, .project_new }) |a| {
+    for ([_]kb.Action{
+        .open_file,     .open_instrument, .project_save,
+        .project_new,   .export_audio,    .export_sample,
+    }) |a| {
         kv(p, lx, y, lw, km, a);
         y += 1;
     }
@@ -465,6 +468,8 @@ fn drawInstruments(
     fixed(p, lx, y, "z", "snap a zero crossing");
     y += 1;
     fixed(p, lx, y, "SH+arrow", "nudge (C5: a semitone)");
+    y += 1;
+    kv(p, lx, y, lw, km, .export_sample);
     y += 1;
     p.str(lx, y, "a sample lives in the .it -", theme.text_dim, theme.bg);
     y += 1;

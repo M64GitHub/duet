@@ -404,6 +404,11 @@ test "writer round-trips the entire corpus (semantic + byte idempotence)" {
         var iter = dir.iterate();
         while (try iter.next()) |e| {
             if (e.kind != .file or !std.mem.endsWith(u8, e.name, ".it")) continue;
+            // m64's WIP lives beside the corpus, untracked on purpose
+            // (co2-demo, session 7) — and since I.4d a ^S writes the
+            // .zon+.it PAIR, so the WIP now has an .it sibling too.
+            // The walk pins the CORPUS, not the workbench.
+            if (std.mem.startsWith(u8, e.name, "co2-demo")) continue;
             const bytes = try dir.readFileAlloc(gpa, e.name, 64 << 20);
             defer gpa.free(bytes);
             const m1 = try loader.load(gpa, bytes);
