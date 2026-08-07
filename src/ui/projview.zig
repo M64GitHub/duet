@@ -157,7 +157,7 @@ pub const FORM_WIDGETS_SWM = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.save_as), .kind = .button, .row = 0, .col = 2 },
     .{ .id = @intFromEnum(Wid.open), .kind = .button, .row = 0, .col = 3 },
     .{ .id = @intFromEnum(Wid.model), .kind = .button, .row = 0, .col = 4 },
-    .{ .id = @intFromEnum(Wid.export_wav), .kind = .button, .row = 0, .col = 5 },
+    .{ .id = @intFromEnum(Wid.export_wav), .kind = .button, .row = 1, .col = 0 },
 };
 
 /// The SWM button's label follows the session shape (main.zig's
@@ -343,9 +343,10 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         widgets.button(c, VAL_X + 32, 5, "OPEN", fw == .open);
         c.putStr(VAL_X + 42, 5, "MODEL", theme.chan_hdr, theme.bg);
         widgets.button(c, VAL_X + 48, 5, st.sid_model_name, fw == .model);
-        c.putStr(X, 7, "SWM session - the SID song owns the chip; no IT half to edit.", theme.text, theme.bg);
-        c.putStr(X, 8, "SAVE writes the .swm; SAVE AS picks a new file; NEW = fresh duet.", theme.text_dim, theme.bg);
-        drawSwmInfo(c, st, &buf, 10);
+        widgets.button(c, VAL_X, 7, "EXPORT WAV", fw == .export_wav);
+        c.putStr(X, 9, "SWM session - the SID song owns the chip; no IT half to edit.", theme.text, theme.bg);
+        c.putStr(X, 10, "SAVE writes the .swm; SAVE AS picks a new file; NEW = fresh duet.", theme.text_dim, theme.bg);
+        drawSwmInfo(c, st, &buf, 12);
         footer(c, st);
         return;
     };
@@ -374,7 +375,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     // module from its SD columns, a co-play session already has one
     var swmb: [32]u8 = undefined;
     widgets.button(c, VAL_X + 42, 7, swmButtonLabel(st, &swmb), fw == .export_swm);
-    widgets.button(c, VAL_X + 49, 5, "EXPORT WAV", fw == .export_wav);
+    widgets.button(c, VAL_X + 53, 5, "EXPORT WAV", fw == .export_wav);
 
     c.putStr(X, 9, "SPEED", theme.chan_hdr, theme.bg);
     numChip(c, VAL_X, 9, st, .speed, m.speed);

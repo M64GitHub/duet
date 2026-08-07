@@ -8242,6 +8242,7 @@ fn projNav(
                     }
                 }
             },
+            .export_wav => openExportPopup(sess, st),
             .export_swm => switch (swmVerb(sess)) {
                 // no SID half at all — say what would make one
                 .none => st.setStatus("no SID half here: bind SD columns, or load a .swm"),
