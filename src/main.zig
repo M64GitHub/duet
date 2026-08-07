@@ -2496,7 +2496,12 @@ fn runDumpScreen(
     }
     if (smp_edit) selectFirstSample(&st); // --page smp: ... the sample's
     if (iti_page) |sub| selectFirstInstrument(&st, sub); // --ins-page: I##'s
-    if (st.swm) |sm| st.chords_view = sm.chords; // the dump's own mirror
+    // the dump's own mirror — the module's table, else the project's
+    // session chords (the live road mirrors activeChords per frame)
+    if (st.swm) |sm|
+        st.chords_view = sm.chords
+    else if (proj) |p|
+        st.chords_view = p.chords[0..p.chords_len];
     if (chords_face) {
         // --page chords: the first SID instrument, THE CHORD FACE focused
         const base = st.sidBase();
@@ -8841,12 +8846,20 @@ fn applySave(
         return;
     };
     // edited instruments go back to their own files first — the same
-    // rule a dirty .swm follows. Ones BORN here have no file yet: the
-    // .zon cannot reference them, so the receipt says how many.
+    // rule a dirty .swm follows. Ones BORN here have no file yet and
+    // GET one now, beside the .zon under their own name — a saved
+    // project must reopen COMPLETE (the old receipt-only road lost
+    // m64's chord-test instrument, and the chord face with it: no
+    // S## on reopen means no face to show the table on).
+    var born: usize = 0;
+    var born_name: []const u8 = "";
     var homeless: usize = 0;
     for (sess.swi_pool.paths, 0..) |p, i| {
         if (p.len == 0) {
-            homeless += 1;
+            if (adoptSwiBesideZon(allocator, sess, st, i, zon_path)) {
+                born += 1;
+                born_name = sess.swi_pool.names[i];
+            } else homeless += 1;
         } else if (sess.swi_pool.dirty[i]) {
             writeSwiSlot(allocator, sess, st, i, p);
         }
@@ -8889,13 +8902,58 @@ fn applySave(
     st.author = sess.author_buf[0..sess.author_len];
     st.dirty = false;
     st.setStatus((if (homeless > 0)
-        std.fmt.bufPrint(&buf, "SAVED {s} + {s} - {d} instrument(s) have no .swi yet (^S in the editor)", .{
+        std.fmt.bufPrint(&buf, "SAVED {s} + {s} - {d} instrument(s) could not write a .swi", .{
             std.fs.path.basename(zon_path), std.fs.path.basename(it_path), homeless,
+        })
+    else if (born == 1)
+        std.fmt.bufPrint(&buf, "SAVED {s} + {s} + {s}", .{
+            std.fs.path.basename(zon_path), std.fs.path.basename(it_path), born_name,
+        })
+    else if (born > 1)
+        std.fmt.bufPrint(&buf, "SAVED {s} + {s} + {d} new .swi", .{
+            std.fs.path.basename(zon_path), std.fs.path.basename(it_path), born,
         })
     else
         std.fmt.bufPrint(&buf, "SAVED {s} + {s}", .{
             std.fs.path.basename(zon_path), std.fs.path.basename(it_path),
         })) catch "SAVED");
+}
+
+/// A project save must not lose sounds: an instrument born in this
+/// session (no `.swi` behind it) is written beside the `.zon` under
+/// its own name, uniquified against what already sits there, and
+/// adopted into the pool — so the `.zon` references it like any
+/// loaded one. Returns true when the slot ends up owning a file.
+fn adoptSwiBesideZon(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    i: usize,
+    zon_path: []const u8,
+) bool {
+    const dir = std.fs.path.dirname(zon_path) orelse ".";
+    var stem: [16]u8 = undefined;
+    const nm = sess.swi_pool.insts[i].nameTrim();
+    var n: usize = 0;
+    for (nm) |c| {
+        if (n >= stem.len) break;
+        const lc = std.ascii.toLower(c);
+        stem[n] = if (std.ascii.isAlphanumeric(lc)) lc else '-';
+        n += 1;
+    }
+    var nbuf: [8]u8 = undefined;
+    const name: []const u8 = if (n > 0)
+        stem[0..n]
+    else
+        std.fmt.bufPrint(&nbuf, "s{d:0>2}", .{i + 1}) catch "inst";
+    var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+    var ubuf: [std.fs.max_path_bytes]u8 = undefined;
+    const want = std.fmt.bufPrint(&pbuf, "{s}{c}{s}.swi", .{
+        dir, std.fs.path.sep, name,
+    }) catch return false;
+    const path = render.uniquePath(&ubuf, want) catch return false;
+    writeSwiSlot(allocator, sess, st, i, path);
+    return sess.swi_pool.paths[i].len != 0;
 }
 
 /// Mirror the session's rig into the VIEW state.

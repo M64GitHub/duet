@@ -134,7 +134,8 @@ The SWM corpus is vendored from `../SID-Wizard-1.97-sources-examples`
 (WTF-licensed, Hermit / Mihaly Horvath). Seven 1SID `.swm` files pin the
 loader, the packed-NOP RLE and the transport; the four multi-SID files
 below were added in session 18, when the loader/writer/player became
-generic over 1–4 chips.
+generic over 1–4 chips. The eighth 1SID file, `chord-demo.swm`, is the
+one DUET-authored member (s38) — the chord-table demo, below.
 
 `.swm/.sws/.swt/.swq` are ONE container — the chip count is the magic's
 fourth byte (1/S/T/Q) and it moves the header's field offsets around a
@@ -148,8 +149,9 @@ docs/RESEARCH-SIDWIZARD.md, verified field-by-field against all 143 SW
 | chb-stickman.sws | 2,218 | 2SID, 6 tracks, 32 ptn, 9 ins | Chabee, "Stickman" — a second, much smaller 2SID tune (and a 2025 save, so the newest file in the corpus). Oracle score **0**. |
 | thizizda.swt | 3,375 | 3SID, 9 tracks, 55 ptn, 12 ins | Hermit, "Thiz Iz Da Gizda 3SID" — the re-packed 65-byte header (counts at 6..$A, author at $19, 9-byte mute block at $10). Oracle score **0**. |
 | 4sid-example.swq | 1,263 | 4SID, 12 tracks, 17 ptn, 11 ins | Hermit's 4SID example — the widest rig SID-Wizard ships, 69-byte header, and the smallest multi-SID file. Oracle score **0**. |
+| chord-demo.swm | 129 | 1SID, 3 tracks, 1 ptn, 1 ins | **The one DUET-authored member** (session 38, m64's ask): the smallest module that PLAYS THE CHORD TABLE. W01 is SW's own default saw-solo with ONE changed byte — WF row `21 7F 00`, the arp column's `$7F` chord-caller — chord 01 is `00 03 07 0C` + `$7F` LOOP, and the single pattern row is `C-5 W01 0701` (big-FX 07 SELECT CHORD). Authored entirely through the editor via ptydrive (NEW SWM → arp `7F` → chord face → FX picker → SAVE AS), so it also pins that road. The register trace cycles C5→D#5→G5→C6 exactly one step per call; without the `$7F` the same file plays a bare saw — the audible difference IS the chord-caller lesson (FX `07xx` only SELECTS; the instrument's arp column PLAYS). |
 
-Byte-identical `write(load(f))` is pinned for all eleven in
+Byte-identical `write(load(f))` is pinned for all twelve in
 `swwriter.zig`'s corpus test, and over all 143 files in the SW tree by
 `--resave` (the one refusal is `sng-imports/sixpack.swm`, whose pattern
 stream is 252 bytes — over SWM-spec's own 249 cap, so real SID-Wizard

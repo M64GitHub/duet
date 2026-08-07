@@ -1139,9 +1139,10 @@ test "corpus: every vendored module loads with sane structure" {
         for (mod.sequences) |s| try std.testing.expect(s.len > 0);
         count += 1;
     }
-    try std.testing.expectEqual(@as(usize, 11), count);
-    // all four formats are represented: 7 x 1SID, 2 x 2SID, 3SID, 4SID
-    try std.testing.expectEqual([MAX_CHIPS]usize{ 7, 2, 1, 1 }, chips_seen);
+    try std.testing.expectEqual(@as(usize, 12), count);
+    // all four formats are represented: 8 x 1SID (chord-demo.swm is
+    // DUET-authored — the s38 chord-table demo), 2 x 2SID, 3SID, 4SID
+    try std.testing.expectEqual([MAX_CHIPS]usize{ 8, 2, 1, 1 }, chips_seen);
 }
 
 test "the four layouts: geometry the format guarantees" {
