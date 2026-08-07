@@ -44,6 +44,19 @@ pub const FORM_WIDGETS = [_]widgets.FormWidget{
 /// What the apply site must do. The reducer never touches a Session.
 pub const Effect = enum { start, abort, close };
 
+/// One console strip the stems checklist can tick — the mixer's own
+/// unit (M18): a pure-PCM channel or a whole chip.
+pub const StripKind = enum(u2) { chan, chip };
+pub const StripInfo = struct {
+    kind: StripKind,
+    idx: u8,
+    /// saved-muted (chan_pan bit 7 / sid_mute) — starts unticked, says why
+    muted: bool = false,
+    /// no cells anywhere — starts unticked
+    empty: bool = false,
+};
+pub const MAX_STRIPS = 56; // 52 channels + 4 chips
+
 /// Facts frozen at popup open (the transport stops at RENDER, the
 /// popup is modal, so nothing here can change underneath).
 pub const OpenCtx = struct {
@@ -55,6 +68,9 @@ pub const OpenCtx = struct {
     swm_only: bool = false,
     room_armed: bool = false,
     glances_live: bool = false,
+    /// the console's strip list, in its own order (CH.. then SIDs)
+    strips: [MAX_STRIPS]StripInfo = undefined,
+    strip_count: u8 = 0,
 };
 
 /// Progress mirror, filled by main between job steps (same thread).
@@ -73,6 +89,17 @@ pub const Run = struct {
     t0_ns: i128 = 0,
     /// times-realtime, refreshed by main each frame (dumps seed it)
     xrt: f32 = 0,
+    /// what this part IS: "MIX" or the stem's own label
+    stem_label: [8]u8 = @splat(' '),
+    stem_label_len: usize = 0,
+
+    pub fn setStemLabel(self: *Run, s: []const u8) void {
+        self.stem_label_len = @min(s.len, self.stem_label.len);
+        @memcpy(self.stem_label[0..self.stem_label_len], s[0..self.stem_label_len]);
+    }
+    pub fn stemLabel(self: *const Run) []const u8 {
+        return self.stem_label[0..self.stem_label_len];
+    }
 };
 
 pub const Receipt = struct {
@@ -86,6 +113,8 @@ pub const Receipt = struct {
     bytes: u64 = 0,
     files: u16 = 1,
     xrt: f32 = 0, // times-realtime the bounce ran at
+    /// stems were part of the bounce (the receipt names the dynamics rule)
+    stems: bool = false,
     msg: [48]u8 = @splat(' '),
     msg_len: usize = 0,
 
@@ -111,6 +140,11 @@ pub const State = struct {
     format: wav.Format = .pcm16,
     write_mode: WriteMode = .mix,
 
+    /// stems checklist: bit per ctx strip index
+    stems_sel: u64 = 0,
+    stems_cur: u8 = 0,
+    in_stems: bool = false,
+
     ctx: OpenCtx = .{},
     run: Run = .{},
     rc: Receipt = .{},
@@ -128,6 +162,17 @@ pub const State = struct {
         }
         // a looping SWM has no natural end: manual length, 3:00 default
         if (ctx.swm_only or ctx.est_secs == 0) st.len_auto = false;
+        // stems default: everything that can sound — saved-muted and
+        // empty strips start unticked, and the list says why
+        for (0..ctx.strip_count) |i| {
+            const sp = ctx.strips[i];
+            if (!sp.muted and !sp.empty)
+                st.stems_sel |= @as(u64, 1) << @intCast(i);
+        }
+    }
+
+    pub fn selCount(st: *const State) u8 {
+        return @popCount(st.stems_sel);
     }
 
     pub fn nameSlice(st: *const State) []const u8 {
@@ -165,8 +210,20 @@ pub const State = struct {
         return st.abort_armed != 0 and frame + 1 -% st.abort_armed <= ARM_FRAMES;
     }
 
+    /// FORM_WIDGETS index of RENDER — the checklist exits DOWN onto it
+    /// (pinned by a test below).
+    const RENDER_INDEX: usize = 6;
+
     fn setupKey(st: *State, k: widgets.FormKey) ?Effect {
+        if (st.in_stems) return st.stemsKey(k);
         const focus: Wid = @enumFromInt(st.form.focused().id);
+        // DOWN from WRITE dives into the checklist when stems are on
+        if (k == .down and focus == .write and st.write_mode != .mix and
+            st.ctx.strip_count > 0)
+        {
+            st.in_stems = true;
+            return null;
+        }
         // BACKSPACE on an idle LENGTH = back to AUTO (the '0' commit
         // says the same; both spellings on the hint line)
         if (k == .backspace and focus == .length and st.form.num_len == 0 and
@@ -234,6 +291,38 @@ pub const State = struct {
                 }
             },
             .text_cancel => {},
+        }
+        return null;
+    }
+
+    /// The checklist's own alphabet: SPACE/ENTER tick, A all, N none,
+    /// I invert; arrows walk the 8-wide grid, UP off the top returns
+    /// to WRITE, DOWN off the bottom lands on RENDER.
+    fn stemsKey(st: *State, k: widgets.FormKey) ?Effect {
+        const n = st.ctx.strip_count;
+        const all_bits: u64 = if (n >= 64) ~@as(u64, 0) else (@as(u64, 1) << @intCast(n)) - 1;
+        switch (k) {
+            .esc => st.in_stems = false,
+            .left => st.stems_cur -|= 1,
+            .right => st.stems_cur = @min(st.stems_cur + 1, n -| 1),
+            .up => {
+                if (st.stems_cur < 8) st.in_stems = false else st.stems_cur -= 8;
+            },
+            .down => {
+                if (@as(usize, st.stems_cur) + 8 >= n) {
+                    st.in_stems = false;
+                    st.form.focus = RENDER_INDEX;
+                } else st.stems_cur += 8;
+            },
+            .enter => st.stems_sel ^= @as(u64, 1) << @intCast(st.stems_cur),
+            .char => |ch| switch (ch) {
+                ' ' => st.stems_sel ^= @as(u64, 1) << @intCast(st.stems_cur),
+                'a', 'A' => st.stems_sel = all_bits,
+                'n', 'N' => st.stems_sel = 0,
+                'i', 'I' => st.stems_sel = (~st.stems_sel) & all_bits,
+                else => {},
+            },
+            else => {},
         }
         return null;
     }
@@ -368,6 +457,58 @@ test "export: the name edit strips path separators and never empties" {
     while (i < NAME_MAX) : (i += 1) _ = st.key(.backspace, 0);
     _ = st.key(.enter, 0);
     try t.expectEqualStrings("untitled", st.nameSlice());
+}
+
+test "export: the stems checklist — dive, tick, verbs, exits" {
+    var st = State{};
+    var ctx = OpenCtx{ .name = "x", .est_secs = 10 };
+    ctx.strip_count = 10;
+    for (0..10) |i| ctx.strips[i] = .{ .kind = .chan, .idx = @intCast(i) };
+    ctx.strips[3].muted = true; // starts unticked
+    ctx.strips[7].empty = true; // starts unticked
+    st.open(ctx);
+    try t.expectEqual(@as(u8, 8), st.selCount());
+    try t.expect(st.stems_sel & (1 << 3) == 0);
+
+    // DOWN from WRITE only dives when stems are on
+    var i: usize = 0;
+    while (i < 3) : (i += 1) _ = st.key(.down, 0);
+    try t.expectEqual(Wid.write, @as(Wid, @enumFromInt(st.form.focused().id)));
+    _ = st.key(.down, 0);
+    try t.expect(!st.in_stems); // write_mode is .mix
+    st.form.focus = 0;
+    _ = st.key(.down, 0); // back down to write's row? walk again
+    st.write_mode = .stems;
+    // stand on WRITE again
+    while (@as(Wid, @enumFromInt(st.form.focused().id)) != .write) _ = st.key(.down, 0);
+    _ = st.key(.down, 0);
+    try t.expect(st.in_stems);
+
+    // SPACE ticks the muted one back on; A/N/I verbs
+    st.stems_cur = 3;
+    _ = st.key(.{ .char = ' ' }, 0);
+    try t.expect(st.stems_sel & (1 << 3) != 0);
+    _ = st.key(.{ .char = 'n' }, 0);
+    try t.expectEqual(@as(u8, 0), st.selCount());
+    _ = st.key(.{ .char = 'a' }, 0);
+    try t.expectEqual(@as(u8, 10), st.selCount());
+    _ = st.key(.{ .char = 'i' }, 0);
+    try t.expectEqual(@as(u8, 0), st.selCount());
+
+    // UP off the top row returns to the form; DOWN off the bottom
+    // lands on RENDER (the index pin)
+    st.stems_cur = 2;
+    _ = st.key(.up, 0);
+    try t.expect(!st.in_stems);
+    st.in_stems = true;
+    st.stems_cur = 9;
+    _ = st.key(.down, 0);
+    try t.expect(!st.in_stems);
+    try t.expectEqual(Wid.render, @as(Wid, @enumFromInt(st.form.focused().id)));
+    try t.expectEqual(
+        @intFromEnum(Wid.render),
+        FORM_WIDGETS[State.RENDER_INDEX].id,
+    );
 }
 
 test "export: timeText and decodeTime" {

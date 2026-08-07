@@ -26,17 +26,23 @@ const ENV_W = exportedit.ENV_W;
 /// the engine's one rate — lengths on this face are frames/48k
 const RATE: u64 = 48_000;
 
-pub const Origin = struct { x: usize, y: usize, ok: bool };
+pub const Origin = struct { x: usize, y: usize, h: usize, ok: bool };
 
-pub fn origin(cols: usize, rows: usize) Origin {
-    if (cols < W + 2 or rows < H + 2) return .{ .x = 0, .y = 0, .ok = false };
-    return .{ .x = (cols - W) / 2, .y = (rows - H) / 2, .ok = true };
+/// SETUP grows four rows when stems are on the menu (the checklist).
+pub fn height(st: *const hud.State) usize {
+    return if (st.exp.phase == .setup and st.exp.write_mode != .mix and
+        st.exp.ctx.strip_count > 0) H + 4 else H;
+}
+
+pub fn origin(cols: usize, rows: usize, hh: usize) Origin {
+    if (cols < W + 2 or rows < hh + 2) return .{ .x = 0, .y = 0, .h = hh, .ok = false };
+    return .{ .x = (cols - W) / 2, .y = (rows - hh) / 2, .h = hh, .ok = true };
 }
 
 pub fn draw(c: *canvas_mod.TextCanvas, st: *const hud.State) void {
-    const o = origin(c.w, c.h);
+    const o = origin(c.w, c.h, height(st));
     if (!o.ok) return;
-    widgets.frame(c, o.x, o.y, W, H, "EXPORT AUDIO");
+    widgets.frame(c, o.x, o.y, W, o.h, "EXPORT AUDIO");
     switch (st.exp.phase) {
         .setup => drawSetup(c, st, o),
         .running => drawRunning(c, st, o),
@@ -101,11 +107,57 @@ fn drawSetup(c: *canvas_mod.TextCanvas, st: *const hud.State, o: Origin) void {
         .both => "MIX+STEMS",
     }, focus == .write);
 
-    // the hint line teaches the focused field (the house rule)
-    c.putStr(o.x + PAD, o.y + 10, fieldHint(ex, focus), theme.text_dim, theme.bg);
+    // the stems checklist (I.4c): 8 per row, ticked = will bounce;
+    // saved-muted and empty strips start unticked and say why by ink
+    if (ex.write_mode != .mix and ex.ctx.strip_count > 0) {
+        var lb: [8]u8 = undefined;
+        const shown: usize = @min(@as(usize, ex.ctx.strip_count), 24);
+        for (0..shown) |i| {
+            const sp = ex.ctx.strips[i];
+            const x = o.x + PAD + (i % 8) * 6;
+            const y = o.y + 9 + i / 8;
+            const on = ex.stems_sel >> @intCast(i) & 1 == 1;
+            const curs = ex.in_stems and ex.stems_cur == i;
+            const tick: u21 = if (on) 'x' else '.';
+            const lab = switch (sp.kind) {
+                .chan => std.fmt.bufPrint(&lb, "CH{d:0>2}", .{sp.idx + 1}) catch "CH??",
+                .chip => std.fmt.bufPrint(&lb, "SID{d}", .{sp.idx + 1}) catch "SID?",
+            };
+            const fg = if (curs)
+                theme.cursor_fg
+            else if (sp.muted)
+                theme.mute_red
+            else if (sp.empty)
+                theme.text_dim
+            else if (on)
+                theme.text_bright
+            else
+                theme.text_dim;
+            const bg = if (curs) theme.cursor_bg else theme.bg;
+            c.put(x, y, tick, fg, bg);
+            c.putStr(x + 1, y, lab, fg, bg);
+        }
+        if (ex.ctx.strip_count > 24) {
+            var mb: [16]u8 = undefined;
+            const more = std.fmt.bufPrint(&mb, "+{d} more", .{ex.ctx.strip_count - 24}) catch "";
+            c.putStr(o.x + W - PAD - more.len, o.y + 11, more, theme.text_dim, theme.bg);
+        }
+        var cb: [56]u8 = undefined;
+        const cnt = std.fmt.bufPrint(&cb, "{d}/{d} ticked   SPACE tick  A all  N none  I inv", .{
+            ex.selCount(), ex.ctx.strip_count,
+        }) catch "";
+        c.putStr(o.x + PAD, o.y + 12, cnt, theme.text_dim, theme.bg);
+    }
 
-    widgets.button(c, o.x + VAL_X, o.y + 12, "RENDER", focus == .render);
-    widgets.button(c, o.x + W - 12, o.y + 12, "CLOSE", focus == .close);
+    // the hint line teaches the focused field (the house rule)
+    const hint: []const u8 = if (ex.in_stems)
+        "the checklist: UP back to WRITE, DOWN lands on RENDER"
+    else
+        fieldHint(ex, focus);
+    c.putStr(o.x + PAD, o.y + o.h - 5, hint, theme.text_dim, theme.bg);
+
+    widgets.button(c, o.x + VAL_X, o.y + o.h - 3, "RENDER", focus == .render and !ex.in_stems);
+    widgets.button(c, o.x + W - 12, o.y + o.h - 3, "CLOSE", focus == .close and !ex.in_stems);
 }
 
 fn fieldHint(ex: *const exportedit.State, focus: exportedit.Wid) []const u8 {
@@ -166,18 +218,31 @@ fn drawRunning(c: *canvas_mod.TextCanvas, st: *const hud.State, o: Origin) void 
     }) catch "";
     c.putStr(o.x + PAD, o.y + BAR_ROW + BAR_ROWS + 1, line, theme.text, theme.bg);
 
-    // stems progress (I.4c wires stem_idx/count; 0 = mix-only)
+    // multi-part bounce: the part's own name + the TOTAL bar
     if (run.stem_count > 0) {
-        const sline = std.fmt.bufPrint(&buf, "STEM {d}/{d}", .{ run.stem_idx, run.stem_count }) catch "";
+        const sline = std.fmt.bufPrint(&buf, "{s}  {d}/{d}", .{
+            run.stemLabel(), run.stem_idx, run.stem_count,
+        }) catch "";
         c.putStr(o.x + W - PAD - sline.len, o.y + BAR_ROW + BAR_ROWS + 1, sline, theme.text, theme.bg);
+        const ty = o.y + BAR_ROW + BAR_ROWS + 3;
+        c.putStr(o.x + PAD, ty, "TOTAL", theme.text_dim, theme.bg);
+        const cells: usize = 30;
+        const done_parts: u64 = if (run.stem_idx > 0) run.stem_idx - 1 else 0;
+        const frac_num: u64 = done_parts * 1000 +
+            @min(@as(u64, 1000), run.frames * 1000 / @max(1, run.total_frames));
+        const fill: usize = @intCast(@min(@as(u64, cells), frac_num * cells / (@as(u64, run.stem_count) * 1000)));
+        c.putRepeat(o.x + PAD + 7, ty, fill, 0x2588, theme.text_bright, theme.bg);
+        c.putRepeat(o.x + PAD + 7 + fill, ty, cells - fill, 0x2591, theme.text_dim, theme.bg);
+        const tl = std.fmt.bufPrint(&buf, "{d}/{d}", .{ done_parts, run.stem_count }) catch "";
+        c.putStr(o.x + PAD + 9 + cells, ty, tl, theme.text, theme.bg);
     }
 
     // the armed abort speaks, in the traffic red
     const frame32: u32 = @truncate(st.frame_no);
     if (ex.abortArmed(frame32)) {
-        c.putStr(o.x + PAD, o.y + H - 3, "ESC AGAIN to abort", theme.mute_red, theme.bg);
+        c.putStr(o.x + PAD, o.y + o.h - 3, "ESC AGAIN to abort", theme.mute_red, theme.bg);
     } else {
-        c.putStr(o.x + PAD, o.y + H - 3, "ESC abort (twice)", theme.text_dim, theme.bg);
+        c.putStr(o.x + PAD, o.y + o.h - 3, "ESC abort (twice)", theme.text_dim, theme.bg);
     }
 }
 
@@ -200,7 +265,14 @@ fn drawDone(c: *canvas_mod.TextCanvas, st: *const hud.State, o: Origin) void {
     } else if (rc.aborted) {
         c.putStr(o.x + PAD, o.y + 4, rc.message(), theme.text_dim, theme.bg);
     } else {
-        const nm = std.fmt.bufPrint(&buf, "{s}.wav", .{ex.nameSlice()}) catch "";
+        // stems-only bounces name the DIR they filled, not a mix that
+        // never existed; MIX+STEMS names both
+        const nm: []const u8 = if (ex.write_mode == .stems)
+            std.fmt.bufPrint(&buf, "{s}/", .{rc.message()}) catch ""
+        else if (rc.stems)
+            std.fmt.bufPrint(&buf, "{s}.wav + {s}/", .{ ex.nameSlice(), rc.message() }) catch ""
+        else
+            std.fmt.bufPrint(&buf, "{s}.wav", .{ex.nameSlice()}) catch "";
         c.putStr(o.x + PAD + 9, o.y + 2, nm, theme.text_bright, theme.bg);
 
         var tb: [8]u8 = undefined;
@@ -220,13 +292,21 @@ fn drawDone(c: *canvas_mod.TextCanvas, st: *const hud.State, o: Origin) void {
         }) catch "";
         c.putStr(o.x + PAD, o.y + 6, l2, if (rc.clips > 0) theme.mute_red else theme.text, theme.bg);
 
-        c.putStr(o.x + PAD, o.y + 8, if (ex.with_room) "with the room" else "bare song", theme.text_dim, theme.bg);
+        const room_line: []const u8 = if (rc.stems and ex.with_room)
+            "with the room - stems skip the dynamics"
+        else if (rc.stems)
+            "bare song - raw stems"
+        else if (ex.with_room)
+            "with the room"
+        else
+            "bare song";
+        c.putStr(o.x + PAD, o.y + 8, room_line, theme.text_dim, theme.bg);
         if (rc.files > 1) {
             const l3 = std.fmt.bufPrint(&buf, "{d} files", .{rc.files}) catch "";
             c.putStr(o.x + W - PAD - l3.len, o.y + 8, l3, theme.text_dim, theme.bg);
         }
     }
-    widgets.button(c, o.x + VAL_X, o.y + H - 3, "OK", true);
+    widgets.button(c, o.x + VAL_X, o.y + o.h - 3, "OK", true);
 }
 
 /// The waveform being born — pixel layer only, RUNNING only. The zone
@@ -238,7 +318,7 @@ pub fn drawPixels(f: *movy.Frame, st: *const hud.State) void {
     if (!st.export_popup or st.exp.phase != .running) return;
     const cols: usize = @intCast(f.w);
     const rows: usize = @intCast(@divTrunc(f.h, 2));
-    const o = origin(cols, rows);
+    const o = origin(cols, rows, height(st));
     if (!o.ok) return;
     const run = &st.exp.run;
 

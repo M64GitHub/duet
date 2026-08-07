@@ -1247,6 +1247,24 @@ const ExportRun = struct {
     total_est: u64,
     exact: bool,
     t0: i128,
+    /// the parts, in order: null = the MIX, else one stem (I.4c). A
+    /// mix-only bounce is a one-entry queue.
+    queue: [exportedit.MAX_STRIPS + 1]?render.Solo = @splat(null),
+    queue_len: u8 = 1,
+    cur: u8 = 0,
+    /// the base spec every part patches (path/solo/room-dynamics)
+    base_spec: render.Spec = undefined,
+    /// stems land here: <mix-path minus .wav>-stems/, uniquified once
+    dir_buf: [1024]u8 = undefined,
+    dir_len: usize = 0,
+    stem_path: [1200]u8 = undefined,
+    // the aggregate receipt
+    files: u16 = 0,
+    bytes: u64 = 0,
+    peak: f32 = 0,
+    clips: u64 = 0,
+    gr_comp: f32 = 0,
+    gr_lim: f32 = 0,
 };
 
 /// One finished render line, in the exact historical spellings — the
@@ -1377,6 +1395,16 @@ fn parseSeconds(s: []const u8) !u32 {
 /// ^E / the cockpit button: freeze the facts the popup teaches from
 /// (the transport stops at RENDER, the popup is modal — nothing can
 /// change underneath) and open SETUP.
+fn channelHasCells(m: *const itf.Module, chan: usize) bool {
+    for (m.patterns) |p| {
+        var r: usize = 0;
+        while (r < p.rows) : (r += 1) {
+            if (!p.cells[r * itf.MAX_CHANNELS + chan].isEmpty()) return true;
+        }
+    }
+    return false;
+}
+
 fn openExportPopup(sess: *Session, st: *hud.State) void {
     var est: u32 = 0;
     if (sess.module) |m| {
@@ -1393,13 +1421,45 @@ fn openExportPopup(sess: *Session, st: *hud.State) void {
         std.fs.path.stem(p)
     else
         "untitled";
-    st.exp.open(.{
+    var ctx = exportedit.OpenCtx{
         .name = name_src,
         .est_secs = est,
         .swm_only = sess.module == null,
         .room_armed = !sess.room.virgin(),
         .glances_live = sess.solo_chans != 0 or sess.solo_strips != 0 or any_strip,
-    });
+    };
+    // the console's strip list, the checklist's rows (mixerview.ctxOf's
+    // derivation): CH strips, then the chips
+    if (sess.module) |m| {
+        const itch: usize = @min(sess.rig.it_channels, 52);
+        for (0..itch) |c| {
+            ctx.strips[ctx.strip_count] = .{
+                .kind = .chan,
+                .idx = @intCast(c),
+                .muted = m.chan_pan[c] & 128 != 0,
+                .empty = !channelHasCells(m, c),
+            };
+            ctx.strip_count += 1;
+        }
+        if (sess.sw_module == null) {
+            for (sess.rig.chips, 0..) |ch, k| {
+                if (ch.model == null) continue;
+                ctx.strips[ctx.strip_count] = .{ .kind = .chip, .idx = @intCast(k) };
+                ctx.strip_count += 1;
+            }
+        } else if (sess.sw_module) |sm| {
+            for (0..@min(sm.chips(), 4)) |k| {
+                ctx.strips[ctx.strip_count] = .{ .kind = .chip, .idx = @intCast(k) };
+                ctx.strip_count += 1;
+            }
+        }
+    } else if (sess.sw_module) |sm| {
+        for (0..@min(sm.chips(), 4)) |k| {
+            ctx.strips[ctx.strip_count] = .{ .kind = .chip, .idx = @intCast(k) };
+            ctx.strip_count += 1;
+        }
+    }
+    st.exp.open(ctx);
     st.export_popup = true;
 }
 
@@ -1417,7 +1477,10 @@ fn exportTwinPhase(st: *hud.State, phase: exportedit.Phase) void {
                 .exact = false,
                 .frames = total * 38 / 100,
                 .xrt = 22.4,
+                .stem_idx = 4,
+                .stem_count = 9,
             };
+            st.exp.run.setStemLabel("CH04");
             for (0..exportedit.ENV_W) |i| {
                 const ph = @as(f32, @floatFromInt(i)) / 6.0;
                 st.exp.run.env[i] = @intFromFloat((0.28 + 0.55 * @abs(@sin(ph))) * 255.0);
@@ -1448,6 +1511,36 @@ fn failExport(st: *hud.State, e: anyerror) void {
     st.exp.phase = .failed;
     st.exp.rc = .{};
     st.exp.rc.setMessage(@errorName(e));
+}
+
+fn partLabel(er: *const ExportRun, buf: *[8]u8) []const u8 {
+    if (er.queue[er.cur]) |solo| {
+        return switch (solo) {
+            .chan => |c| std.fmt.bufPrint(buf, "CH{d:0>2}", .{c + 1}) catch "CH??",
+            .chip => |k| std.fmt.bufPrint(buf, "SID{d}", .{k + 1}) catch "SID?",
+        };
+    }
+    return "MIX";
+}
+
+/// Build the job for the queue's current part: the MIX takes the base
+/// spec whole; a stem takes a solo mask, the master dynamics OFF
+/// (m64's ruling - linear stages superpose, nonlinear ones lie), and
+/// its numbered file inside the stems dir.
+fn startPartJob(allocator: std.mem.Allocator, er: *ExportRun) !*render.Job {
+    var spec = er.base_spec;
+    if (er.queue[er.cur]) |solo| {
+        spec.solo = solo;
+        spec.room.comp.on = false;
+        spec.room.lim.on = false;
+        var lb: [8]u8 = undefined;
+        const lab = partLabel(er, &lb);
+        const stem_no: u8 = er.cur + 1 - @as(u8, if (er.queue[0] == null) 1 else 0);
+        spec.path = try std.fmt.bufPrint(&er.stem_path, "{s}/{d:0>2}-{s}.wav", .{
+            er.dir_buf[0..er.dir_len], stem_no, lab,
+        });
+    }
+    return render.Job.create(allocator, spec);
 }
 
 /// RENDER pressed: resolve the never-overwrite path beside the song,
@@ -1497,13 +1590,61 @@ fn startExport(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) voi
         @as(u64, ex.ctx.est_secs) * SAMPLE_RATE
     else
         cap;
-    er.job = render.Job.create(allocator, spec) catch |e| {
+    er.base_spec = spec;
+
+    // the queue (I.4c): MIX unless stems-only, then every ticked strip
+    er.queue_len = 0;
+    if (ex.write_mode != .stems) {
+        er.queue[er.queue_len] = null;
+        er.queue_len += 1;
+    }
+    if (ex.write_mode != .mix) {
+        if (ex.selCount() == 0) {
+            allocator.destroy(er);
+            return failExport(st, error.NoStemsTicked);
+        }
+        for (0..ex.ctx.strip_count) |i| {
+            if (ex.stems_sel >> @intCast(i) & 1 == 0) continue;
+            const sp = ex.ctx.strips[i];
+            er.queue[er.queue_len] = switch (sp.kind) {
+                .chan => .{ .chan = sp.idx },
+                .chip => .{ .chip = sp.idx },
+            };
+            er.queue_len += 1;
+        }
+        // the stems dir: <mix name>-stems/, numbered, made now
+        var dbuf: [1024]u8 = undefined;
+        const d0 = std.fmt.bufPrint(&dbuf, "{s}-stems", .{
+            er.path_buf[0 .. er.path_len - 4],
+        }) catch {
+            allocator.destroy(er);
+            return failExport(st, error.NameTooLong);
+        };
+        const du = render.uniquePath(&er.dir_buf, d0) catch |e| {
+            allocator.destroy(er);
+            return failExport(st, e);
+        };
+        if (du.ptr != &er.dir_buf) @memcpy(er.dir_buf[0..du.len], du);
+        er.dir_len = du.len;
+        std.fs.cwd().makePath(er.dir_buf[0..er.dir_len]) catch |e| {
+            allocator.destroy(er);
+            return failExport(st, e);
+        };
+    }
+
+    er.job = startPartJob(allocator, er) catch |e| {
         allocator.destroy(er);
         return failExport(st, e);
     };
     sess.export_run = er;
     ex.phase = .running;
     ex.run = .{ .total_frames = er.total_est, .exact = er.exact, .t0_ns = er.t0 };
+    if (er.queue_len > 1) {
+        ex.run.stem_count = er.queue_len;
+        ex.run.stem_idx = 1;
+        var lb: [8]u8 = undefined;
+        ex.run.setStemLabel(partLabel(er, &lb));
+    }
 }
 
 /// Armed-ESC fired: the partial file dies, completed work stays, the
@@ -9461,26 +9602,55 @@ fn runTerminal(
                 sess.export_run = null;
                 failExport(&st, e);
             } else if (finished) |sr| {
-                var rc = exportedit.Receipt{
-                    .ok = true,
-                    .frames = sr.frames,
-                    .peak = sr.peak,
-                    .clips = sr.clips,
-                    .gr_comp_db = sr.gr_comp_db,
-                    .gr_lim_db = sr.gr_lim_db,
-                    .files = 1,
-                    .xrt = st.exp.run.xrt,
-                };
+                // this part is on disk: fold it into the aggregate slip
                 const bps: u64 = if (st.exp.format == .pcm16) 2 else 4;
-                rc.bytes = 44 + sr.frames * 2 * bps;
-                st.exp.rc = rc;
-                st.exp.phase = .done;
-                st.exp.run.frames = sr.frames;
-                st.exp.run.total_frames = @max(1, sr.frames);
-                st.exp.run.exact = true;
+                er.files += 1;
+                er.bytes += 44 + sr.frames * 2 * bps;
+                er.peak = @max(er.peak, sr.peak);
+                er.clips += sr.clips;
+                er.gr_comp = @max(er.gr_comp, sr.gr_comp_db);
+                er.gr_lim = @max(er.gr_lim, sr.gr_lim_db);
                 er.job.destroy();
-                allocator.destroy(er);
-                sess.export_run = null;
+                er.cur += 1;
+                if (er.cur < er.queue_len) {
+                    // the next part: fresh instances (determinism),
+                    // fresh envelope, the TOTAL bar carries the count
+                    if (startPartJob(allocator, er)) |job2| {
+                        er.job = job2;
+                        st.exp.run.frames = 0;
+                        st.exp.run.env = @splat(0);
+                        st.exp.run.stem_idx = er.cur + 1;
+                        st.exp.run.stem_count = er.queue_len;
+                        var lb: [8]u8 = undefined;
+                        st.exp.run.setStemLabel(partLabel(er, &lb));
+                    } else |e| {
+                        allocator.destroy(er);
+                        sess.export_run = null;
+                        failExport(&st, e);
+                    }
+                } else {
+                    var rc = exportedit.Receipt{
+                        .ok = true,
+                        .frames = sr.frames,
+                        .peak = er.peak,
+                        .clips = er.clips,
+                        .gr_comp_db = er.gr_comp,
+                        .gr_lim_db = er.gr_lim,
+                        .files = er.files,
+                        .xrt = st.exp.run.xrt,
+                        .stems = er.queue_len > 1 or er.queue[0] != null,
+                    };
+                    rc.bytes = er.bytes;
+                    if (er.dir_len > 0)
+                        rc.setMessage(std.fs.path.basename(er.dir_buf[0..er.dir_len]));
+                    st.exp.rc = rc;
+                    st.exp.phase = .done;
+                    st.exp.run.frames = sr.frames;
+                    st.exp.run.total_frames = @max(1, sr.frames);
+                    st.exp.run.exact = true;
+                    allocator.destroy(er);
+                    sess.export_run = null;
+                }
             }
         }
 
