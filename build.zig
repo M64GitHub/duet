@@ -106,6 +106,23 @@ pub fn build(b: *std.Build) void {
         // that never touch a canvas pay nothing for this.
         test_mod.addImport("movy", mod_movy);
         const unit_tests = b.addTest(.{ .root_module = test_mod });
+        // The player root carries render.zig (THE BOUNCE, M18), whose
+        // glue reaches sid/engine.zig -> the reSID C++ shim. Only this
+        // root pays for it; no miniaudio, no frameworks (the job never
+        // touches the device).
+        if (std.mem.eql(u8, root, "src/player_tests.zig")) {
+            test_mod.addIncludePath(b.path("vendor/resid"));
+            test_mod.addIncludePath(b.path("src/sid"));
+            inline for (resid_sources) |src| {
+                test_mod.addCSourceFile(.{ .file = b.path(src), .flags = &resid_flags });
+            }
+            test_mod.addCSourceFile(.{
+                .file = b.path("src/sid/sid_shim.cpp"),
+                .flags = &resid_flags,
+            });
+            unit_tests.linkLibC();
+            unit_tests.linkLibCpp();
+        }
         const run_tests = b.addRunArtifact(unit_tests);
         run_tests.setCwd(b.path("."));
         test_step.dependOn(&run_tests.step);

@@ -8,3 +8,5 @@ zig-out/
 *.wav
 .oracle-build/
 __pycache__/
+# session tooling worktrees (Claude Code), never sources
+.claude/worktrees/

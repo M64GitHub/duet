@@ -106,44 +106,119 @@ pub fn read(gpa: std.mem.Allocator, bytes: []const u8) ReadError!WavPcm {
     return .{ .rate = rate, .channels = @intCast(channels), .frames = out };
 }
 
-pub fn writeStereo16(path: []const u8, rate: u32, interleaved: []const f32) !void {
+/// The two shapes a bounce can leave in (M18). The engine runs one
+/// rate (48 kHz); the format is the only knob the writer owns.
+pub const Format = enum {
+    pcm16,
+    float32,
+
+    fn tag(self: Format) u16 {
+        return switch (self) {
+            .pcm16 => FMT_PCM,
+            .float32 => FMT_FLOAT,
+        };
+    }
+    fn bytesPerSample(self: Format) u32 {
+        return switch (self) {
+            .pcm16 => 2,
+            .float32 => 4,
+        };
+    }
+};
+
+/// Streaming stereo writer (M18 THE BOUNCE): placeholder header up
+/// front, chunks as they come, sizes patched on finish() — no
+/// whole-song f32 accumulator, and an aborted bounce just discards
+/// and deletes (the file is not a valid WAV until finish() runs).
+/// Both formats keep the minimal 44-byte header (float without a
+/// fact chunk — every reader we care about, our own included,
+/// accepts it). writeStereo16 is this writer in one call, so there
+/// is exactly ONE conversion path.
+pub const StreamWriter = struct {
+    file: std.fs.File,
+    format: Format,
+    /// interleaved SAMPLES appended (frames * 2)
+    samples: u64 = 0,
+
+    pub fn append(self: *StreamWriter, interleaved: []const f32) !void {
+        var buf: [4096]u8 = undefined;
+        const bp: usize = self.format.bytesPerSample();
+        var i: usize = 0;
+        while (i < interleaved.len) {
+            // @as(usize, ...) matters: @min with a comptime bound
+            // range-narrows the result type, and `n * bp` then wraps
+            const n: usize = @min(@as(usize, buf.len / bp), interleaved.len - i);
+            for (0..n) |j| {
+                switch (self.format) {
+                    .pcm16 => {
+                        const s = std.math.clamp(interleaved[i + j], -1.0, 1.0);
+                        const v: i16 = @intFromFloat(s * 32767.0);
+                        std.mem.writeInt(i16, buf[j * 2 ..][0..2], v, .little);
+                    },
+                    .float32 => std.mem.writeInt(
+                        u32,
+                        buf[j * 4 ..][0..4],
+                        @bitCast(interleaved[i + j]),
+                        .little,
+                    ),
+                }
+            }
+            try self.file.writeAll(buf[0 .. n * bp]);
+            i += n;
+        }
+        self.samples += interleaved.len;
+    }
+
+    /// Patch the RIFF/data sizes and close — only now is the file a
+    /// valid WAV.
+    pub fn finish(self: *StreamWriter) !void {
+        const data_bytes: u32 = @intCast(self.samples * self.format.bytesPerSample());
+        var b4: [4]u8 = undefined;
+        try self.file.seekTo(4);
+        std.mem.writeInt(u32, &b4, 36 + data_bytes, .little);
+        try self.file.writeAll(&b4);
+        try self.file.seekTo(40);
+        std.mem.writeInt(u32, &b4, data_bytes, .little);
+        try self.file.writeAll(&b4);
+        self.file.close();
+        self.* = undefined;
+    }
+
+    /// Abort: close without patching. The caller deletes the path —
+    /// the writer never owns it.
+    pub fn discard(self: *StreamWriter) void {
+        self.file.close();
+        self.* = undefined;
+    }
+};
+
+pub fn streamBegin(path: []const u8, rate: u32, format: Format) !StreamWriter {
     const file = try std.fs.cwd().createFile(path, .{});
-    defer file.close();
-
-    const n_samples = interleaved.len; // total i16 samples (frames * 2)
-    const data_bytes: u32 = @intCast(n_samples * 2);
-
+    errdefer file.close();
+    const bp = format.bytesPerSample();
     var header: [44]u8 = undefined;
     @memcpy(header[0..4], "RIFF");
-    std.mem.writeInt(u32, header[4..8], 36 + data_bytes, .little);
+    std.mem.writeInt(u32, header[4..8], 36, .little); // patched on finish
     @memcpy(header[8..12], "WAVE");
     @memcpy(header[12..16], "fmt ");
     std.mem.writeInt(u32, header[16..20], 16, .little);
-    std.mem.writeInt(u16, header[20..22], 1, .little); // PCM
+    std.mem.writeInt(u16, header[20..22], format.tag(), .little);
     std.mem.writeInt(u16, header[22..24], 2, .little); // stereo
     std.mem.writeInt(u32, header[24..28], rate, .little);
-    std.mem.writeInt(u32, header[28..32], rate * 4, .little); // byte rate
-    std.mem.writeInt(u16, header[32..34], 4, .little); // block align
-    std.mem.writeInt(u16, header[34..36], 16, .little); // bits
+    std.mem.writeInt(u32, header[28..32], rate * 2 * bp, .little); // byte rate
+    std.mem.writeInt(u16, header[32..34], @intCast(2 * bp), .little); // block align
+    std.mem.writeInt(u16, header[34..36], @intCast(bp * 8), .little); // bits
     @memcpy(header[36..40], "data");
-    std.mem.writeInt(u32, header[40..44], data_bytes, .little);
+    std.mem.writeInt(u32, header[40..44], 0, .little); // patched on finish
     try file.writeAll(&header);
+    return .{ .file = file, .format = format };
+}
 
-    // convert + write in chunks
-    var buf: [4096]u8 = undefined;
-    var i: usize = 0;
-    while (i < n_samples) {
-        // @as(usize, ...) matters: @min with a comptime bound range-narrows
-        // the result type, and `n * 2` then overflows at full chunks
-        const n: usize = @min(@as(usize, buf.len / 2), n_samples - i);
-        for (0..n) |j| {
-            const s = std.math.clamp(interleaved[i + j], -1.0, 1.0);
-            const v: i16 = @intFromFloat(s * 32767.0);
-            std.mem.writeInt(i16, buf[j * 2 ..][0..2], v, .little);
-        }
-        try file.writeAll(buf[0 .. n * 2]);
-        i += n;
-    }
+pub fn writeStereo16(path: []const u8, rate: u32, interleaved: []const f32) !void {
+    var w = try streamBegin(path, rate, .pcm16);
+    errdefer w.discard();
+    try w.append(interleaved);
+    try w.finish();
 }
 
 // ------------------------------------------------------------- tests
@@ -230,6 +305,66 @@ test "wav reader: 24-bit takes the top 16" {
     var pcm = try read(gpa, blob);
     defer pcm.deinit(gpa);
     try std.testing.expectEqual(@as(i16, 0x1234), pcm.frames[0]);
+}
+
+test "stream writer: byte-identical to writeStereo16, split appends" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realpathAlloc(gpa, ".");
+    defer gpa.free(root);
+    const pa = try std.fs.path.join(gpa, &.{ root, "a.wav" });
+    defer gpa.free(pa);
+    const pb = try std.fs.path.join(gpa, &.{ root, "b.wav" });
+    defer gpa.free(pb);
+
+    // clipping, negative, and boundary values on purpose
+    const samples = [_]f32{ 0.5, -0.5, 1.5, -2.0, 0.0, 1.0, -1.0, 0.25, 0.125, -0.75 };
+    try writeStereo16(pa, 48000, &samples);
+    var w = try streamBegin(pb, 48000, .pcm16);
+    try w.append(samples[0..3]); // deliberately odd split
+    try w.append(samples[3..]);
+    try w.finish();
+
+    const a = try std.fs.cwd().readFileAlloc(gpa, pa, 1 << 20);
+    defer gpa.free(a);
+    const b = try std.fs.cwd().readFileAlloc(gpa, pb, 1 << 20);
+    defer gpa.free(b);
+    try std.testing.expectEqualSlices(u8, a, b);
+}
+
+test "stream writer: float32 round-trips through read, sizes patched" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realpathAlloc(gpa, ".");
+    defer gpa.free(root);
+    const pf = try std.fs.path.join(gpa, &.{ root, "f.wav" });
+    defer gpa.free(pf);
+
+    const samples = [_]f32{ 0.5, -0.25, 1.0, -1.0 };
+    var w = try streamBegin(pf, 48000, .float32);
+    try w.append(&samples);
+    try w.finish();
+
+    const bytes = try std.fs.cwd().readFileAlloc(gpa, pf, 1 << 20);
+    defer gpa.free(bytes);
+    // patched sizes: RIFF = 36 + data, data = samples * 4
+    try std.testing.expectEqual(
+        @as(u32, 36 + 16),
+        std.mem.readInt(u32, bytes[4..8], .little),
+    );
+    try std.testing.expectEqual(@as(u32, 16), std.mem.readInt(u32, bytes[40..44], .little));
+
+    var pcm = try read(gpa, bytes);
+    defer pcm.deinit(gpa);
+    try std.testing.expectEqual(@as(u32, 48000), pcm.rate);
+    try std.testing.expectEqual(@as(u8, 2), pcm.channels);
+    try std.testing.expectEqualSlices(
+        i16,
+        &.{ 16383, -8191, 32767, -32767 },
+        pcm.frames,
+    );
 }
 
 test "wav reader: rejections" {

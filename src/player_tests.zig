@@ -27,7 +27,10 @@ test {
     _ = @import("audio/dsp.zig"); // THE ROOM (M17) — faders, the master chain
 }
 test {
-    _ = @import("audio/wav.zig"); // the sample-import reader
+    _ = @import("audio/wav.zig"); // the sample-import reader + the stream writer
+}
+test {
+    _ = @import("render.zig"); // THE BOUNCE (M18) — the stepping render job
 }
 test {
     _ = @import("ui/screens.zig"); // THE SCREEN LIST — rungs + the pair

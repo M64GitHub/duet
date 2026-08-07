@@ -46,6 +46,15 @@ const swhy = @import("sid/swhybrid.zig");
 // loop (the jam/song engine's rig, a different thing entirely).
 const sidrig = @import("sid/rig.zig");
 const dsp = @import("audio/dsp.zig");
+// THE BOUNCE (M18) — the stepping RenderJob; the wiring glue (LiveRig,
+// CoPlay, wireHybrid, addSwmSids) moved there with it, so the live
+// graph keeps reading its old names through these aliases.
+const render = @import("render.zig");
+const CoPlay = render.CoPlay;
+const LiveRig = render.LiveRig;
+const wireCoPlay = render.wireCoPlay;
+const wireHybrid = render.wireHybrid;
+const addSwmSids = render.addSwmSids;
 
 comptime {
     // rig.zig stays reSID-free, so it carries its own Model enum. The two
@@ -319,6 +328,9 @@ pub fn main() !void {
     var project_path: ?[]const u8 = null;
     var render_path: ?[]const u8 = null;
     var render_seconds: u32 = 600;
+    var render_fade: u32 = 0; // --fade N: cos^2 tail over the last N s
+    var render_bare = false; // --bare: the honesty switch, headless
+    var render_stems = false; // --stems: one wav per console strip
     var swi_dir: ?[]const u8 = null;
     var start_page: hud.Page = .pattern;
     var start_help = false; // --page help: open the '?' popup
@@ -378,9 +390,17 @@ pub fn main() !void {
                 return usageError("--sid-model <6581|8580>");
             i += 1;
         } else if (std.mem.eql(u8, a, "--seconds")) {
-            if (i + 1 >= args.len) return usageError("--seconds <n>");
-            render_seconds = try std.fmt.parseInt(u32, args[i + 1], 10);
+            if (i + 1 >= args.len) return usageError("--seconds <n|mm:ss>");
+            render_seconds = try parseSeconds(args[i + 1]);
             i += 1;
+        } else if (std.mem.eql(u8, a, "--fade")) {
+            if (i + 1 >= args.len) return usageError("--fade <seconds>");
+            render_fade = try std.fmt.parseInt(u32, args[i + 1], 10);
+            i += 1;
+        } else if (std.mem.eql(u8, a, "--bare")) {
+            render_bare = true;
+        } else if (std.mem.eql(u8, a, "--stems")) {
+            render_stems = true;
         } else if (std.mem.eql(u8, a, "--shot")) {
             if (i + 2 >= args.len) return usageError("--shot <frames> <out.png>");
             mode = .{ .shot = .{
@@ -957,12 +977,31 @@ pub fn main() !void {
         .sid_test => |maybe_wav| try runSidTest(allocator, maybe_wav, sid_model orelse .mos6581),
         .swi_test => |maybe_wav| try runSwiTest(allocator, maybe_wav, &swi_pool, sid_model orelse .mos8580),
         .render => {
-            // both loaded = M8 co-playback (IT is the timing master)
+            // both loaded = M8 co-playback (IT is the timing master).
+            // --bare is the honesty switch: the song files only, no
+            // room, no saved SID mutes — exactly what a bare .it render
+            // has always been (the oracle-pinned path).
+            if (module == null and sw_module == null)
+                return usageError("--render needs a module file");
+            var spec = render.Spec{
+                .sample_rate = SAMPLE_RATE,
+                .max_frames = @as(u64, render_seconds) * SAMPLE_RATE,
+                .fade_frames = @as(u64, render_fade) * SAMPLE_RATE,
+                .subtune = subtune,
+                .model = sid_model orelse .mos8580,
+                .sid_mute = if (render_bare) 0 else boot_sid_mute,
+                .room = if (render_bare) dsp.Room{} else (boot_room orelse dsp.Room{}),
+            };
             if (module) |m| {
-                try runRender(allocator, m, render_path.?, render_seconds, &swi_pool, sid_channels, sid_chan_count, sid_model orelse .mos8580, cli_rig, sw_module, subtune, boot_sid_mute, boot_room);
-            } else if (sw_module) |sm| {
-                try runRenderSwm(allocator, sm, render_path.?, render_seconds, subtune, sid_model orelse .mos8580);
-            } else return usageError("--render needs a module file");
+                spec.module = m;
+                spec.swm = sw_module;
+                if (sid_chan_count > 0) {
+                    spec.rig = cli_rig orelse
+                        legacyRig(sid_channels, sid_chan_count, sid_model orelse .mos8580, m.usedChannels());
+                    spec.pool = swi_pool.insts;
+                }
+            } else spec.swm = sw_module;
+            try runRenderCli(allocator, spec, render_path.?, sid_chan_count, render_stems);
         },
         .run => {
             // the session OWNS the content from here on (the file
@@ -1173,321 +1212,136 @@ fn transportRewind(rig: *swrig.SidRig, it: ?*pl.Player, sw: ?*swplayer.SwPlayer)
     rig.requestSilence();
 }
 
-/// Give the engine one reSID instance per chip a SW module names — a
-/// .sws is two chips, a .swq four, and chip c's writes go to engine SID
-/// c (the same index the rig uses, so "chip 2" means one thing all the
-/// way down). Every chip lands CENTRED: SW modules carry no pan, and a
-/// centred chip returns unity as an early out, so a 1SID render stays
-/// byte-identical to what it was before multi-SID existed.
-fn addSwmSids(engine: *sid_eng.SidEngine, sm: *const swmod.SwModule, model: sid_eng.Model) !void {
-    for (0..sm.chips()) |c| try engine.setSid(c, model, .interpolate);
-}
-
-/// Headless SWM render: the transport on lane 3 at fspeed x 50 Hz.
-fn runRenderSwm(
-    allocator: std.mem.Allocator,
-    sm: *swmod.SwModule,
-    path: []const u8,
-    max_seconds: u32,
-    subtune: u8,
-    model: sid_eng.Model,
-) !void {
-    const engine = try allocator.create(sid_eng.SidEngine);
-    defer allocator.destroy(engine);
-    engine.* = sid_eng.SidEngine.init(SAMPLE_RATE);
-    defer engine.deinit();
-    try addSwmSids(engine, sm, model);
-    engine.setLane(swrig.LANE_SONG, 50.0 * @as(f64, @floatFromInt(sm.header.fspeed)));
-
-    const player = try allocator.create(swplayer.SwPlayer);
-    defer allocator.destroy(player);
-    player.* = swplayer.SwPlayer.init(sm, subtune);
-    player.playing.store(true, .release);
-
-    const rig = try allocator.create(swrig.SidRig);
-    defer allocator.destroy(rig);
-    rig.* = .{ .song = player };
-    rig.setMode(.song);
-    engine.frame_ctx = rig;
-    engine.frame_fn = swrig.SidRig.frameFn;
-    engine.enabled.store(true, .release);
-
-    var out: std.ArrayList(f32) = .{};
-    defer out.deinit(allocator);
-    var buf: [4096 * 2]f32 = undefined;
-    const max_frames: u64 = @as(u64, max_seconds) * SAMPLE_RATE;
-    var total: u64 = 0;
-    var peak: f32 = 0;
-    while (total < max_frames and !player.ended()) {
-        const n: usize = @intCast(@min(buf.len / 2, max_frames - total));
-        @memset(buf[0 .. n * 2], 0);
-        engine.render(buf[0 .. n * 2]);
-        try out.appendSlice(allocator, buf[0 .. n * 2]);
-        for (buf[0 .. n * 2]) |s| peak = @max(peak, @abs(s));
-        total += n;
-    }
-    try wav.writeStereo16(path, SAMPLE_RATE, out.items);
-    const secs = @as(f64, @floatFromInt(total)) / @as(f64, SAMPLE_RATE);
-    std.debug.print("swm: rendered {d:.2}s  peak {d:.3}  fspeed {d}x  \"{s}\"  -> {s}\n", .{
-        secs, peak, sm.header.fspeed, swmod.authorTrim(&sm.header), path,
-    });
-}
-
 // -------------------------------------------------------------- renderer
+// THE BOUNCE (M18): the render body lives in src/render.zig as the
+// stepping RenderJob — the CLI here is one of its three callers (the
+// export popup and the stems loop are the others). The wiring glue
+// (LiveRig, CoPlay, wireHybrid, addSwmSids) moved there with it; the
+// aliases by the imports keep the live graph reading its old names.
 
-/// M7 hybrid glue: HybridSid register writes -> its own engine SID, and
-/// the player's span renderer -> engine audio (no lanes; the tracker tick
-/// IS the SID frame clock).
-const HybridWiring = struct {
-    fn render(ctx: *anyopaque, out: []f32) void {
-        const e: *sid_eng.SidEngine = @ptrCast(@alignCast(ctx));
-        e.render(out); // renders EVERY live chip and sums them
-    }
-};
-
-/// One chip's write sink: the engine plus WHICH SID inside it. Before the
-/// rig there was one hybrid and it could hardwire SID 0; now chip 2's
-/// $D404 has to land on the second reSID instance instead of stamping on
-/// chip 1's voice 1, so the sink carries the index. Lives in the
-/// LiveRig's allocation so the address the audio thread holds is stable
-/// for as long as the graph is.
-const ChipWire = struct {
-    engine: *sid_eng.SidEngine,
-    idx: usize,
-
-    fn write(ctx: *anyopaque, addr: u8, val: u8) void {
-        const w: *ChipWire = @ptrCast(@alignCast(ctx));
-        w.engine.write(w.idx, addr, val);
-    }
-};
-
-/// One rigged chip: the driver and the sink it writes through, allocated
-/// together so `Player.sids[c]` can point straight at the driver.
-const RigChip = struct {
-    hybrid: swhy.HybridSid = .{},
-    wire: ChipWire = undefined,
-};
-
-/// The live rig — one RigChip per ACTIVE chip in the project's rig.
-/// Parked chips get no allocation, no reSID instance and no CPU.
-const LiveRig = struct {
-    chips: []RigChip = &.{},
-
-    fn deinit(self: *LiveRig, a: std.mem.Allocator) void {
-        if (self.chips.len > 0) a.free(self.chips);
-        self.chips = &.{};
-    }
-};
-
-/// M8 co-playback glue: the SWM transport rides the IT player's tick
-/// spans (call 0 on the tick boundary, multispeed sub-calls at sub-tick
-/// offsets), writing into engine SID 0. The render hook doubles as the
-/// span/idle audio path AND drains a pending SWM reset while the IT
-/// transport is stopped — stop/rewind must silence the chip immediately,
-/// not on the next play (playerCall, the usual consumer, no longer runs
-/// while the tracker is paused).
-const CoPlay = struct {
-    sw: *swplayer.SwPlayer,
-    engine: *sid_eng.SidEngine,
-
-    fn call(ctx: *anyopaque) void {
-        const self: *CoPlay = @ptrCast(@alignCast(ctx));
-        self.drainReset();
-        self.sw.playerCall(self.engine);
-    }
-    fn render(ctx: *anyopaque, out: []f32) void {
-        const self: *CoPlay = @ptrCast(@alignCast(ctx));
-        self.drainReset();
-        self.engine.render(out);
-    }
-    fn drainReset(self: *CoPlay) void {
-        if (self.sw.reset_request.swap(false, .acq_rel)) {
-            self.sw.setSubtune(self.sw.subtune);
-            // gate-offs on EVERY chip the module has: release tails ring
-            // out (a co-played .sws left three voices sustaining)
-            swplayer.silence(self.sw, self.engine);
-            self.leadRoll();
-        }
-    }
-    /// SW starts a row's note on SPDCNT tick 2 (tick 0/1 are the
-    /// fetch/HR spread) — the same two ticks M7's hybrid runs early.
-    /// Pre-rolling two FULL ticks at (re)start shifts the whole stream two
-    /// tracker ticks forward, so SW note-starts land ON the row ticks,
-    /// tight with the PCM drums. Runs on a freshly reset, silent chip: the
-    /// slammed lead writes are the first row's HR state, inaudible by
-    /// construction.
-    ///
-    /// 3 x fspeed - 1 calls, not 2 x fspeed: the full tick is the LAST
-    /// call of each multispeed group (SwPlayer.callUngated = the export's
-    /// frCount), so the pre-roll has to STOP one call short of the third
-    /// group — then the next call, the one Player issues ON the tracker
-    /// tick boundary, is that third full tick. Unchanged at 1x (2 calls).
-    fn leadRoll(self: *CoPlay) void {
-        const n = 3 * @as(u32, self.sw.module.header.fspeed) - 1;
-        var i: u32 = 0;
-        while (i < n) : (i += 1) self.sw.callUngated(self.engine);
-    }
-};
-
-fn wireCoPlay(p: *pl.Player, cp: *CoPlay, fspeed: u8) void {
-    p.swm_call_fn = CoPlay.call;
-    p.swm_call_ctx = cp;
-    p.swm_fspeed = fspeed;
-    p.sid_render_fn = CoPlay.render;
-    p.sid_render_ctx = cp;
-    cp.leadRoll(); // initial start is a "reset" too: align note-starts
-}
-
-/// Bind a project rig to the player and the engine: one reSID instance,
-/// one HybridSid and one write sink per ACTIVE chip, with the rig's chip
-/// index used as the engine's SID index throughout (engine.setSid, not
-/// addSid — a parked middle chip must not renumber its neighbours).
-/// The instrument POOL is shared by every chip, as SID-Wizard's own
-/// multi-SID builds share theirs.
-fn wireHybrid(
-    a: std.mem.Allocator,
-    p: *pl.Player,
-    live: *LiveRig,
-    engine: *sid_eng.SidEngine,
-    pool: []const swinst.SwInstrument,
-    r: *const sidrig.Rig,
-    sid_mute: u16,
-) !void {
-    live.deinit(a);
-    const n = r.activeCount();
-    if (n == 0) return;
-    live.chips = try a.alloc(RigChip, n);
-
-    var k: usize = 0;
-    for (r.chips, 0..) |c, ci| {
-        const model = c.model orelse continue;
-        try engine.setSid(ci, @enumFromInt(@intFromEnum(model)), .interpolate);
-        const rc = &live.chips[k];
-        k += 1;
-        rc.wire = .{ .engine = engine, .idx = ci };
-        rc.hybrid = .{
-            .pool = pool,
-            .write_fn = ChipWire.write,
-            .write_ctx = &rc.wire,
-            .sid_amount = @intCast(n), // the rig's export target (see swtables.SEQFX)
-        };
-        for (&rc.hybrid.chip.voices) |*v| v.sid_amount = @intCast(n);
-        engine.pan[ci].store(c.pan, .monotonic); // the chip's place in the room
-        p.sids[ci] = &rc.hybrid;
-        p.sid_voice_chan[ci] = c.chans;
-    }
-    p.sid_mask = r.sdMask();
-    p.sid_render_fn = HybridWiring.render;
-    p.sid_render_ctx = engine;
-    // M17: the project's saved per-voice mutes seed the gate mask, so
-    // an offline render honors them exactly like the live session
-    // (live sessions recompose glances on top via publishMixMasks).
-    engine.gate_mask.store(sid_mute, .release);
-}
-
-fn runRender(
-    allocator: std.mem.Allocator,
-    m: *itf.Module,
-    path: []const u8,
-    max_seconds: u32,
-    swi_pool: *const SwiPool,
-    sid_channels: [3]u8,
+/// One finished render line, in the exact historical spellings — the
+/// re-verify battery greps these.
+fn printRenderLine(
+    spec: *const render.Spec,
+    st: render.Stats,
     sid_chan_count: usize,
-    model: sid_eng.Model,
-    rig_in: ?sidrig.Rig,
-    sw_module: ?*swmod.SwModule,
-    subtune: u8,
-    sid_mute: u16,
-    room_in: ?dsp.Room,
-) !void {
-    const p = try allocator.create(pl.Player);
-    defer allocator.destroy(p);
-    p.* = pl.Player.init(m, SAMPLE_RATE);
-    p.loop_song = false;
-    // the song-end oracle: (order,row,loop-state) repeats end the render
-    const vmap = try allocator.create(pl.VisitedMap);
-    defer allocator.destroy(vmap);
-    p.wireVisited(vmap);
-    p.playing.store(true, .release);
-    // THE ROOM (M17): the project's saved knobs, or a virgin one — an
-    // offline render is the same room as the live session, which is
-    // what keeps --render an honest A/B of what you hear
-    var room: dsp.Room = room_in orelse .{};
-    var room_gen = std.atomic.Value(u32).init(1);
-    p.wireRoom(&room, &room_gen);
-    var mc: dsp.MasterChain = .{};
-    mc.wire(&room, &room_gen, SAMPLE_RATE);
-
-    // M7 hybrid: designated SID channels play SWI instruments
-    var engine: ?*sid_eng.SidEngine = null;
-    defer if (engine) |e| {
-        e.deinit();
-        allocator.destroy(e);
-    };
-    var live = LiveRig{};
-    defer live.deinit(allocator);
-    if (sid_chan_count > 0) {
-        const e = try allocator.create(sid_eng.SidEngine);
-        e.* = sid_eng.SidEngine.init(SAMPLE_RATE);
-        engine = e;
-        e.enabled.store(true, .release); // no lanes: player spans clock it
-        const r = rig_in orelse
-            legacyRig(sid_channels, sid_chan_count, model, m.usedChannels());
-        e.wireRoom(&room, &room_gen);
-        try wireHybrid(allocator, p, &live, e, swi_pool.insts, &r, sid_mute);
-    }
-
-    // M8 co-playback: the SWM transport rides the tracker ticks
-    // (mutually exclusive with --sid-channels — checked at startup)
-    var sw_player: ?*swplayer.SwPlayer = null;
-    defer if (sw_player) |sp| allocator.destroy(sp);
-    var coplay: ?*CoPlay = null;
-    defer if (coplay) |cp| allocator.destroy(cp);
-    if (sw_module) |sm| {
-        const e = try allocator.create(sid_eng.SidEngine);
-        e.* = sid_eng.SidEngine.init(SAMPLE_RATE);
-        engine = e;
-        try addSwmSids(e, sm, model);
-        e.enabled.store(true, .release); // no lanes: player spans clock it
-        const sp = try allocator.create(swplayer.SwPlayer);
-        sp.* = swplayer.SwPlayer.init(sm, subtune);
-        sp.playing.store(true, .release);
-        sw_player = sp;
-        const cp = try allocator.create(CoPlay);
-        cp.* = .{ .sw = sp, .engine = e };
-        coplay = cp;
-        wireCoPlay(p, cp, sm.header.fspeed);
-    }
-
-    const chunk_frames = 4096;
-    var buf: [chunk_frames * 2]f32 = undefined;
-    var out: std.ArrayList(f32) = .{};
-    defer out.deinit(allocator);
-
-    const max_frames: u64 = @as(u64, max_seconds) * SAMPLE_RATE;
-    var total: u64 = 0;
-    var peak: f32 = 0;
-    while (!p.ended and total < max_frames) {
-        @memset(buf[0..], 0);
-        p.render(buf[0..]);
-        mc.process(buf[0..]);
-        try out.appendSlice(allocator, buf[0..]);
-        for (buf) |s| peak = @max(peak, @abs(s));
-        total += chunk_frames;
-    }
-    try wav.writeStereo16(path, SAMPLE_RATE, out.items);
-    const secs = @as(f64, @floatFromInt(total)) / @as(f64, SAMPLE_RATE);
-    if (sw_module) |sm| {
+    path: []const u8,
+) void {
+    const secs = @as(f64, @floatFromInt(st.frames)) /
+        @as(f64, @floatFromInt(spec.sample_rate));
+    if (spec.module == null) {
+        const sm = spec.swm.?;
+        std.debug.print("swm: rendered {d:.2}s  peak {d:.3}  fspeed {d}x  \"{s}\"  -> {s}\n", .{
+            secs, st.peak, sm.header.fspeed, swmod.authorTrim(&sm.header), path,
+        });
+    } else if (spec.swm) |sm| {
         std.debug.print("rendered {d:.2}s  peak {d:.3}  +swm \"{s}\" {d}x  -> {s}\n", .{
-            secs, peak, swmod.authorTrim(&sm.header), sm.header.fspeed, path,
+            secs, st.peak, swmod.authorTrim(&sm.header), sm.header.fspeed, path,
         });
     } else if (sid_chan_count > 0) {
         std.debug.print("rendered {d:.2}s  peak {d:.3}  sid-chans {d}  -> {s}\n", .{
-            secs, peak, sid_chan_count, path,
+            secs, st.peak, sid_chan_count, path,
         });
     } else {
-        std.debug.print("rendered {d:.2}s  peak {d:.3}  -> {s}\n", .{ secs, peak, path });
+        std.debug.print("rendered {d:.2}s  peak {d:.3}  -> {s}\n", .{ secs, st.peak, path });
     }
+    if (st.clips > 0)
+        std.debug.print("  {d} clipped samples — the limiter is the honest fix\n", .{st.clips});
+}
+
+/// The CLI bounce: the mix, then (--stems) one fresh job per console
+/// strip into an auto-numbered <out>-stems/ dir.
+fn runRenderCli(
+    allocator: std.mem.Allocator,
+    spec_in: render.Spec,
+    path: []const u8,
+    sid_chan_count: usize,
+    stems: bool,
+) !void {
+    var spec = spec_in;
+    spec.path = path;
+    {
+        const job = try render.Job.create(allocator, spec);
+        defer job.destroy();
+        const st = try job.runToEnd();
+        printRenderLine(&spec, st, sid_chan_count, path);
+    }
+    if (!stems) return;
+
+    // the stems dir: <out>-stems/, auto-numbered, never overwriting
+    var dbuf: [1024]u8 = undefined;
+    var dbuf2: [1024]u8 = undefined;
+    const ext = std.fs.path.extension(path);
+    const d0 = try std.fmt.bufPrint(&dbuf, "{s}-stems", .{path[0 .. path.len - ext.len]});
+    const dir = try render.uniquePath(&dbuf2, d0);
+    try std.fs.cwd().makePath(dir);
+
+    // the strip list in the console's own order — CH01..CHnn, then the
+    // chips (mixerview.ctxOf's derivation, without the UI)
+    const it_ch: u8 = if (spec.module) |m|
+        (if (spec.rig) |r| r.it_channels else @intCast(@min(m.usedChannels(), 52)))
+    else
+        0;
+    var chips: [4]bool = @splat(false);
+    if (spec.rig) |r| {
+        for (r.chips, 0..) |c, ci| chips[ci] = c.model != null;
+    } else if (spec.swm) |sm| {
+        for (0..@min(sm.chips(), 4)) |ci| chips[ci] = true;
+    }
+
+    // stems skip the master dynamics (m64's ruling: linear stages
+    // superpose back to the mix, nonlinear ones lie about it)
+    var stem_spec = spec;
+    stem_spec.room.comp.on = false;
+    stem_spec.room.lim.on = false;
+
+    var idx: u32 = 1;
+    var pbuf: [1200]u8 = undefined;
+    var lbuf: [8]u8 = undefined;
+    var c: u8 = 0;
+    while (c < it_ch) : (c += 1) {
+        const label = try std.fmt.bufPrint(&lbuf, "CH{d:0>2}", .{c + 1});
+        try runStemJob(allocator, &stem_spec, dir, idx, label, .{ .chan = c }, &pbuf);
+        idx += 1;
+    }
+    for (chips, 0..) |on, k| {
+        if (!on) continue;
+        const label = try std.fmt.bufPrint(&lbuf, "SID{d}", .{k + 1});
+        try runStemJob(allocator, &stem_spec, dir, idx, label, .{ .chip = @intCast(k) }, &pbuf);
+        idx += 1;
+    }
+    std.debug.print("stems: {d} wavs -> {s}/ (master comp/limiter skipped)\n", .{ idx - 1, dir });
+}
+
+fn runStemJob(
+    allocator: std.mem.Allocator,
+    base: *const render.Spec,
+    dir: []const u8,
+    idx: u32,
+    label: []const u8,
+    solo: render.Solo,
+    pbuf: []u8,
+) !void {
+    var spec = base.*;
+    spec.solo = solo;
+    spec.path = try std.fmt.bufPrint(pbuf, "{s}/{d:0>2}-{s}.wav", .{ dir, idx, label });
+    const job = try render.Job.create(allocator, spec);
+    defer job.destroy();
+    const st = try job.runToEnd();
+    const secs = @as(f64, @floatFromInt(st.frames)) /
+        @as(f64, @floatFromInt(spec.sample_rate));
+    std.debug.print("  stem {d:0>2} {s}  {d:.2}s  peak {d:.3}\n", .{ idx, label, secs, st.peak });
+}
+
+/// "185" or "3:05" — the LENGTH flag's two spellings (M18).
+fn parseSeconds(s: []const u8) !u32 {
+    if (std.mem.indexOfScalar(u8, s, ':')) |k| {
+        const mm = try std.fmt.parseInt(u32, s[0..k], 10);
+        const ss = try std.fmt.parseInt(u32, s[k + 1 ..], 10);
+        if (ss >= 60) return error.InvalidCharacter;
+        return mm * 60 + ss;
+    }
+    return std.fmt.parseInt(u32, s, 10);
 }
 
 /// Dump the transport's raw register writes (6-byte records:
@@ -1656,7 +1510,10 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\
         \\headless:
         \\  --render <out.wav>   offline render of .it / .swm / .zon (no audio device)
-        \\  --seconds <n>        length cap for --render and traces (default 600)
+        \\  --seconds <n|mm:ss>  length cap for --render and traces (default 600)
+        \\  --fade <n>           cos^2 fade over the render's last n seconds
+        \\  --bare               the honesty switch: no room, no saved SID mutes
+        \\  --stems              also bounce every console strip -> <out>-stems/
         \\  --swm-trace <out>    dump the SWM SID-register stream
         \\  --resave <out.it>    load the .it, write it back (save-path round-trip)
         \\  --resave <out.swm>   same for a .swm (byte-identical for SW saves)
