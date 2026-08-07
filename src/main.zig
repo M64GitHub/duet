@@ -1404,6 +1404,10 @@ fn runRender(
     defer allocator.destroy(p);
     p.* = pl.Player.init(m, SAMPLE_RATE);
     p.loop_song = false;
+    // the song-end oracle: (order,row,loop-state) repeats end the render
+    const vmap = try allocator.create(pl.VisitedMap);
+    defer allocator.destroy(vmap);
+    p.wireVisited(vmap);
     p.playing.store(true, .release);
     // THE ROOM (M17): the project's saved knobs, or a virgin one — an
     // offline render is the same room as the live session, which is

@@ -947,6 +947,134 @@ def inst_corpus(dirpath):
     emit(s, "flt-zxx.it")
 
 
+def patloop_corpus(dirpath):
+    """tests/corpus/patloop/ — the IT pattern-loop TRANSPORT laws
+    (I.3d+), one construct per file, every position stream verified
+    against libopenmpt before pinning (session 31). The flow cells sit
+    on channels 0-1 (their LEFT/RIGHT arrangement IS the semantics);
+    channel 2 plays a note EVERY ROW down a per-row volume ladder, so
+    the row walk itself is the RMS envelope — a transport that walks
+    one row differently scores visibly, which a sustained tone cannot
+    do (the first draft held one note and correlation had no shape to
+    grip). Speed 6 / tempo 125: row = 120 ms.
+    """
+    import os
+    os.makedirs(dirpath, exist_ok=True)
+    LADDER = [64, 20, 48, 12, 56, 28, 40, 8]  # adjacent rows differ hard
+    NOTES = ["C-5", "D-5", "E-5", "G-5", "A-5", "C-6", "D-6", "E-6"]
+
+    def song(name):
+        s = Song(name, speed=6, tempo=125)
+        return s, s.add_sample("tone", tone(), loop=(0, 32 * 260))
+
+    def rungs(s, pat, base):
+        """a note every row on channel 2, volume laddered per row"""
+        for r in range(pat.rows):
+            pat.set(r, 2, note=NOTES[(base + r) % 8], ins=1,
+                    vol=LADDER[(base + r) % 8])
+
+    def emit(s, fname):
+        n = s.write(os.path.join(dirpath, fname))
+        print(f"wrote {dirpath}/{fname} ({n} bytes)")
+
+    # patloop-armcarry: SB4 on the same row as a B01 RIGHT of it. The
+    # jump wins the row — but the count ARMS anyway, carries through
+    # pat1's B00 restart, and decrements once per pass: five distinct
+    # states, and the sixth arrival at (0,0) ends the song. 20 rows,
+    # 2.40 s (openmpt-traced).
+    s, t = song("patloop armcarry")
+    p0 = s.pattern(rows=2)
+    p0.set(0, 0, fx="SB0")
+    p0.set(1, 0, fx="SB4")
+    p0.set(1, 1, fx="B01")
+    rungs(s, p0, 0)
+    p1 = s.pattern(rows=2)
+    p1.set(1, 0, fx="B00")
+    rungs(s, p1, 4)
+    s.orders = [0, 1]
+    emit(s, "patloop-armcarry.it")
+
+    # patloop-listend: the same armed count, but (0,0) is reached by
+    # walking off the ORDER LIST — IT wraps to order 0 and the carried
+    # state still drives five passes. Same 20 rows, 2.40 s.
+    s, t = song("patloop listend")
+    p0 = s.pattern(rows=2)
+    p0.set(0, 0, fx="SB0")
+    p0.set(1, 0, fx="SB4")
+    p0.set(1, 1, fx="B01")
+    rungs(s, p0, 0)
+    p1 = s.pattern(rows=2)
+    rungs(s, p1, 4)
+    s.orders = [0, 1]
+    emit(s, "patloop-listend.it")
+
+    # patloop-plain: the control row — SB0 / SB4 with no jumps: rows
+    # 0-1 play five times (x+1), then pat1, then the wrap ends it.
+    # 12 rows, 1.44 s.
+    s, t = song("patloop plain")
+    p0 = s.pattern(rows=2)
+    p0.set(0, 0, fx="SB0")
+    p0.set(1, 0, fx="SB4")
+    rungs(s, p0, 0)
+    p1 = s.pattern(rows=2)
+    rungs(s, p1, 4)
+    s.orders = [0, 1]
+    emit(s, "patloop-plain.it")
+
+    # patloop-carrytarget: pat0 loops rows 1-3 twice, the expiry bumps
+    # the target to 4 (kITPatternLoopTargetReset); pat1's SB1 has NO
+    # SB0 and jumps FORWARD to that carried row 4, skipping its own
+    # row 3. The wrap pass dies at (0,2) — its count=1 state was
+    # recorded during pass one's loop. 19 rows (openmpt-traced).
+    s, t = song("patloop carrytarget")
+    p0 = s.pattern(rows=8)
+    p0.set(1, 0, fx="SB0")
+    p0.set(3, 0, fx="SB1")
+    rungs(s, p0, 0)
+    p1 = s.pattern(rows=8)
+    p1.set(2, 0, fx="SB1")
+    rungs(s, p1, 3)
+    s.orders = [0, 1]
+    emit(s, "patloop-carrytarget.it")
+
+    # patloop-breakinflight: a Cxx on a row while ANOTHER channel's
+    # count is in flight (armed in pat0, beaten by B01). IT's law: only
+    # a loop jump ON THE SAME ROW suppresses a break — the foreign
+    # count does NOT (schism suppresses here; the oracle says fire).
+    # C01 lands row 1 of pat2 every pass; five passes to cycle the
+    # carried count. 30 rows, 3.60 s (openmpt-traced).
+    s, t = song("patloop breakinflight")
+    p0 = s.pattern(rows=2)
+    p0.set(0, 0, fx="SB0")
+    p0.set(1, 0, fx="SB4")
+    p0.set(1, 1, fx="B01")
+    rungs(s, p0, 0)
+    p1 = s.pattern(rows=4)
+    p1.set(0, 1, fx="C01")
+    rungs(s, p1, 2)
+    p2 = s.pattern(rows=4)
+    rungs(s, p2, 5)
+    s.orders = [0, 1, 2]
+    emit(s, "patloop-breakinflight.it")
+
+    # patloop-pastend: pat0's SB1 has no SB0 (loops to row 0, expiry
+    # bump = row 8); pat1's SB1 inherits target 8 >= its 4 rows, so the
+    # loop falls through to the NEXT ORDER, row 0
+    # (LoopStartAfterPatternEnd.it). The wrap dies at (0,0), whose
+    # count=1 state was recorded on pat0's loop return. 22 rows.
+    s, t = song("patloop pastend")
+    p0 = s.pattern(rows=8)
+    p0.set(7, 0, fx="SB1")
+    rungs(s, p0, 0)
+    p1 = s.pattern(rows=4)
+    p1.set(1, 0, fx="SB1")
+    rungs(s, p1, 3)
+    p2 = s.pattern(rows=4)
+    rungs(s, p2, 6)
+    s.orders = [0, 1, 2]
+    emit(s, "patloop-pastend.it")
+
+
 def main():
     if len(sys.argv) == 3 and sys.argv[1] == "hybrid-demo":
         hybrid_demo(sys.argv[2])
@@ -959,6 +1087,9 @@ def main():
         return
     if len(sys.argv) == 3 and sys.argv[1] == "inst-corpus":
         inst_corpus(sys.argv[2])
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "patloop-corpus":
+        patloop_corpus(sys.argv[2])
         return
     print(__doc__)
     sys.exit(1)

@@ -91,6 +91,39 @@ see a pan bug.
 | flt-env.it | 45,716 | **The filter envelope (I.3d).** The pitch envelope in its FILTER role (flag bit 7), node values SIGNED −32..+32 exactly like the pitch role (ITTECH; schism shifts +32 at load — the modifier is `value×8`, so +32 IS the no-envelope neutral and the sweep can only close from there). IFC 127 / res 40, envelope open → shut over 2 s → half-open. The first draft of this file was mis-authored 0..64 and openmpt's clamp quietly hid the player's mapping bug — the signed domain is the whole lesson. | corr +0.966 |
 | flt-zxx.it | 45,744 | **Zxx macros (I.3d).** A no-filter instrument driven entirely from the pattern: Z60/Z40/Z20/Z10 stepping the cutoff down through IT's default SF0 macro, Z30 back up, then Z88/Z8F — the fixed macros, resonance 64 then 120 (`(param−0x80)×8`; Z90+ produce bytes ≥ 0x80 that IT's own handler refuses). Zxx has NO effect memory: Z00 means cutoff 0. Zxx survives bare-note triggers; an ENABLED IFC/IFR half re-seeds at every trigger and a DISABLED half keeps the channel value (openmpt's law, probe-verified — schism deviates here). | corr +0.977 |
 
+## patloop/ (6 files, ~52 KB) — the transport laws (I.3d+)
+
+Authored by `mkit.py patloop-corpus` (session 31). One pattern-loop LAW
+per file; **every position stream was traced against libopenmpt**
+(a 30-line tracer over `openmpt_module_read` + `get_current_order/row`)
+before the correlation was pinned, so the rows below are openmpt's own
+walk, not our reading of the docs. The flow cells sit on channels 0–1 —
+their LEFT/RIGHT arrangement IS the semantics — and channel 2 plays a
+note EVERY ROW down a per-row volume ladder, so the row walk itself is
+the RMS envelope. (The first draft held one sustained note; a flat
+envelope gives Pearson nothing to grip, and the score was meaningless
+at either verdict.)
+
+The three laws, named by the openmpt play-behaviour flags:
+**state carry** — `patloop_row`/`patloop_count` are never reset by
+pattern transitions, breaks, or jumps (kITPatternLoopBreak; only
+restart/seek clears); **row arbitration** — an SBx loop jump cancels a
+Bxx to its LEFT, a surviving Bxx (right of the SBx) beats the loop, a
+Cxx alone loses to a loop jump and is discarded, an expired loop
+cancels nothing (kITPatternLoopWithJumps); **termination** — a render
+ends when an (order, row, loop-count-vector) triple repeats, and
+list-end/`---` wrap to order 0 first (openmpt RowVisitor; that wrap is
+what lets carried counts play their extra passes).
+
+| File | Rows played | The law it pins |
+|---|---|---|
+| patloop-armcarry.it | 20 (2.40 s) | SB4 beside a B01 RIGHT of it: the jump wins the row, but the count ARMS anyway, survives pat1's `B00` restart, and decrements once per pass — five distinct states before (0,0) repeats. Pre-I.3d+ we played 0.43 s of it. |
+| patloop-listend.it | 20 (2.40 s) | The same carry, but (0,0) is reached by walking off the ORDER LIST — the wrap is part of the law, not a special case. |
+| patloop-plain.it | 12 (1.44 s) | Control: SB0/SB4 with no jumps plays the body x+1 = 5 times. This one was always right. |
+| patloop-carrytarget.it | 19 (2.28 s) | The expiry bump (kITPatternLoopTargetReset) becomes pat1's target: its SB1 has NO SB0 and jumps FORWARD to carried row 4, skipping its own row 3. The wrap dies at (0,2), whose count=1 state was recorded mid-loop in pass one. |
+| patloop-breakinflight.it | 30 (3.60 s) | A Cxx fires while a FOREIGN channel's count is in flight — only a loop jump on the same row suppresses a break. schismtracker suppresses here (any in-flight count); the oracle says fire, and the oracle wins. |
+| patloop-pastend.it | 22 (2.64 s) | LoopStartAfterPatternEnd: pat1's SB1 inherits target 8 ≥ its 4 rows, so the loop falls through to the NEXT ORDER, row 0. |
+
 ## swm/ — SID-Wizard modules, all four formats
 
 The SWM corpus is vendored from `../SID-Wizard-1.97-sources-examples`

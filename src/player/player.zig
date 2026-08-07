@@ -37,9 +37,15 @@ const JAM_HOST: u8 = 254; // host_chan marker for jam voices
 // ---------------------------------------------------------------- voice
 
 const EnvState = struct {
-    /// IT increments the position BEFORE evaluating (EnvLoops.it), so the
-    /// pre-first-tick position is intentionally invalid.
-    pos: i32 = -1,
+    /// openmpt's IT position counter (kITEnvelopePositionHandling —
+    /// EnvLoops.it): 0 = "no tick processed yet", and THAT TICK APPLIES
+    /// NOTHING (full volume, untouched filter — I.3d+'s moog analysis
+    /// found every trigger's first tick playing our envelope where the
+    /// oracle plays none). Afterwards the value is evaluated at pos-1
+    /// and the counter advances AFTER the apply. `enabled` gates the
+    /// ADVANCE only: S7x PAUSES the counter while the value keeps
+    /// applying (s77.it / S7B_StillAppliesFilter).
+    pos: i32 = 0,
     enabled: bool = false,
 };
 
@@ -58,6 +64,10 @@ const Voice = struct {
     pos: u64 = 0, // 32.32 fixed
     reverse: bool = false,
     keyoff: bool = false,
+    /// keyoff as the PREVIOUS tick's envelopes saw it — openmpt reads
+    /// dwOldFlags for the sustain check (EnvOffLength.it), so a note-off
+    /// releases the sustain loop one tick later than the flag flips.
+    keyoff_prev: bool = false,
     fading: bool = false,
     fadeout_vol: i32 = 65536,
     vol: i32 = 64, // note volume 0-64
@@ -175,9 +185,130 @@ const Channel = struct {
     retrig_count: u8 = 0,
     rng: u32 = 0x2F6E2B1, // for the random waveform
 
-    // pattern loop (per channel, like IT)
+    // pattern loop (per channel, like IT). NEVER reset by pattern
+    // transitions, breaks or jumps — IT carries both across the whole
+    // song (openmpt kITPatternLoopBreak + LoopStartAfterPatternEnd;
+    // sbx-priority.it needs the carry to play its five passes). Only
+    // restart()/seek clears them.
     patloop_row: u32 = 0,
     patloop_count: u8 = 0,
+};
+
+/// Render-mode song-end oracle (I.3d+): openmpt's RowVisitor law. An
+/// arrival is (order, row) PLUS the hash of every in-flight per-channel
+/// SBx count — a pattern loop legally revisits its rows with a different
+/// count each pass, so the count vector is part of "have we been here";
+/// a repeat means the song loops, and the render ends there. While a map
+/// is wired, list-end and `---` WRAP to order 0 (IT loops; "the end" is
+/// only ever a repeated position — sbx-priority.it plays 31.5 s of
+/// passes before its counts cycle). Fixed storage, no allocation; wired
+/// by the offline render paths only. Live playback and F3 never look.
+pub const VisitedMap = struct {
+    const TABLE_LEN = 1 << 14; // (order,row,counts) triples; full = end
+
+    /// bit per (order<<8 | row): the row was reached at least once
+    visited: [8192]u8,
+    /// bit per position: count-state entries exist for it in the table
+    has_states: [8192]u8,
+    /// open-addressed key set; 0 = empty slot
+    table: [TABLE_LEN]u64,
+
+    pub const fresh: VisitedMap = .{
+        .visited = @splat(0),
+        .has_states = @splat(0),
+        .table = @splat(0),
+    };
+
+    pub fn reset(self: *VisitedMap) void {
+        self.* = fresh;
+    }
+
+    /// FNV-1a over the nonzero (channel, count) pairs, ascending
+    /// channel order — openmpt RowVisitor::LoopState. 0 = no loop in
+    /// flight (a real state always mixes, so it never lands on 0).
+    fn stateHash(channels: []const Channel) u64 {
+        var h: u64 = 0xcbf29ce484222325;
+        var any = false;
+        for (channels, 0..) |*ch, i| {
+            if (ch.patloop_count != 0) {
+                h = (h ^ i) *% 0x100000001b3;
+                h = (h ^ ch.patloop_count) *% 0x100000001b3;
+                any = true;
+            }
+        }
+        return if (any) h else 0;
+    }
+
+    fn key(pos: u32, sh: u64) u64 {
+        var h: u64 = 0xcbf29ce484222325;
+        h = (h ^ pos) *% 0x100000001b3;
+        h = (h ^ sh) *% 0x100000001b3;
+        return if (h == 0) 1 else h;
+    }
+
+    const Probe = struct { idx: usize, hit: bool };
+
+    fn find(self: *const VisitedMap, k: u64) Probe {
+        var idx: usize = @intCast(k & (TABLE_LEN - 1));
+        var probes: usize = 0;
+        while (probes < TABLE_LEN) : (probes += 1) {
+            const v = self.table[idx];
+            if (v == k) return .{ .idx = idx, .hit = true };
+            if (v == 0) return .{ .idx = idx, .hit = false };
+            idx = (idx + 1) & (TABLE_LEN - 1);
+        }
+        return .{ .idx = 0, .hit = false }; // full; insert() reports it
+    }
+
+    /// false = table full (pathological module; the caller ends the song
+    /// — ending beats spinning, openmpt caps complexity the same way)
+    fn insert(self: *VisitedMap, k: u64) bool {
+        const f = self.find(k);
+        if (f.hit) return true;
+        if (self.table[f.idx] != 0) return false;
+        self.table[f.idx] = k;
+        return true;
+    }
+
+    /// Pure lookahead twin of visit(): would arriving here end the
+    /// song? No inserts, no bit flips — the transport's two-tick SID
+    /// lookahead must not announce a row the map is about to kill
+    /// (stage-A register writes for a phantom row would land).
+    pub fn wouldEnd(self: *const VisitedMap, order: u32, row: u32, channels: []const Channel) bool {
+        const pos: u32 = ((order & 255) << 8) | (row & 255);
+        const byte = pos >> 3;
+        const bit: u3 = @intCast(pos & 7);
+        const was_visited = (self.visited[byte] >> bit) & 1 != 0;
+        const had_states = (self.has_states[byte] >> bit) & 1 != 0;
+        const sh = stateHash(channels);
+        if (!had_states and sh == 0 and was_visited) return true;
+        if (had_states and self.find(key(pos, sh)).hit) return true;
+        return false;
+    }
+
+    /// True = this exact (order, row, loop-state) was reached before:
+    /// the song is looping. Mirrors openmpt RowVisitor::Visit — a row
+    /// gaining its first state entry also records its earlier plain
+    /// visit as the empty state.
+    pub fn visit(self: *VisitedMap, order: u32, row: u32, channels: []const Channel) bool {
+        const pos: u32 = ((order & 255) << 8) | (row & 255);
+        const byte = pos >> 3;
+        const bit: u3 = @intCast(pos & 7);
+        const was_visited = (self.visited[byte] >> bit) & 1 != 0;
+        const had_states = (self.has_states[byte] >> bit) & 1 != 0;
+        const sh = stateHash(channels);
+        if (!had_states and sh == 0 and was_visited) return true;
+        if (had_states and self.find(key(pos, sh)).hit) return true;
+        if (had_states or sh != 0) {
+            if (!had_states and was_visited) {
+                if (!self.insert(key(pos, 0))) return true;
+            }
+            if (!self.insert(key(pos, sh))) return true;
+            self.has_states[byte] |= @as(u8, 1) << bit;
+        }
+        self.visited[byte] |= @as(u8, 1) << bit;
+        return false;
+    }
 };
 
 // --------------------------------------------------------------- player
@@ -320,9 +451,20 @@ pub const Player = struct {
     ended: bool = false,
     loops: u32 = 0,
 
-    // this row's deferred pattern break (two-pass Cxx, suppressed by SBx)
+    // this row's FLOW CANDIDATES (I.3d+ — openmpt's HandleNextRow, the
+    // IT law): Cxx break row, Bxx jump order, SBx loop target. Channels
+    // arm them left to right; ONE arbitration at the end of the row
+    // decides. An SBx loop jump CANCELS a Bxx armed left of it; a Bxx
+    // right of the SBx survives and beats the loop; Cxx alone loses to
+    // a loop jump and is discarded (it fires on the expiry pass, when
+    // no jump happens). LoopBreak.it / sbx-priority.it pin all three.
     pending_break: ?u8 = null,
-    patloop_this_row: bool = false,
+    pending_jump: ?u8 = null,
+    pending_loop: ?u32 = null,
+
+    /// Render-mode song end (wired by the offline render paths, null in
+    /// live playback): the visited-position map. See VisitedMap.
+    visited: ?*VisitedMap = null,
 
     channels: [64]Channel = @splat(.{}),
     bg: [BG_VOICES]Voice = @splat(.{}),
@@ -415,6 +557,17 @@ pub const Player = struct {
         self.room_seen = std.math.maxInt(u32);
     }
 
+    /// Offline render only (the --render family): wire the song-end
+    /// oracle. With a map present the transport follows the full IT
+    /// law — list-end/`---` wrap to order 0, backward jumps play on —
+    /// and the render ends when a (order, row, loop-state) repeats.
+    /// Wire BEFORE playback; the storage outlives the player's
+    /// restarts (restart() resets its contents, never its address).
+    pub fn wireVisited(self: *Player, map: *VisitedMap) void {
+        map.reset();
+        self.visited = map;
+    }
+
     /// The room changed (a mixer edit): copy the IT-SUM stage and the
     /// EQs. Arming snaps the ramp to its target — the stage was not
     /// audible before, so there is nothing to ramp from (and offline
@@ -451,8 +604,12 @@ pub const Player = struct {
         const swm_fspeed = self.swm_fspeed;
         const room = self.room;
         const room_gen = self.room_gen;
+        const visited = self.visited;
         self.* = Player.init(mod, rate);
         self.loop_song = loop_song;
+        // a fresh transport is a fresh walk: the map restarts with it
+        self.visited = visited;
+        if (visited) |vm| vm.reset();
         self.sids = sids;
         self.sid_mask = sid_mask;
         self.sid_voice_chan = sid_voice_chan;
@@ -807,6 +964,16 @@ pub const Player = struct {
                 }
                 if (self.ended) return;
                 self.row = self.process_row;
+                // render-mode song end: the visited-map law (I.3d+).
+                // Checked at row entry, with the counts as they stand —
+                // openmpt Visits before the row's effects run. Live
+                // playback (map null) and F3 loop forever as ever.
+                if (!self.loop_pattern) if (self.visited) |vm| {
+                    if (vm.visit(self.cur_order, self.row, &self.channels)) {
+                        self.endSong();
+                        return;
+                    }
+                };
                 self.latchRow();
                 self.tick_was_new_row = true;
                 self.processRowEffects(false);
@@ -931,6 +1098,15 @@ pub const Player = struct {
     /// is decided on row tick 0, so from any later tick of a row the
     /// answer is exact — that is what makes the two-tick hard-restart
     /// lookahead safe.
+    /// null out a peeked position the visited map would refuse — the
+    /// lookahead must never announce a row that will not play
+    fn peekGuard(self: *const Player, order: u32, pos: NextPos) ?NextPos {
+        if (self.visited) |vm| {
+            if (vm.wouldEnd(order, pos.row, &self.channels)) return null;
+        }
+        return pos;
+    }
+
     pub fn peekNextPosition(self: *const Player) ?NextPos {
         var row: u32 = undefined;
         if (self.process_row == SENTINEL_ROW) {
@@ -938,7 +1114,7 @@ pub const Player = struct {
         } else {
             const nr = self.process_row +% 1; // pattern-loop wrap via maxInt
             if (nr < self.patternRows()) {
-                return .{ .pattern = self.cur_pattern, .row = nr };
+                return self.peekGuard(self.cur_order, .{ .pattern = self.cur_pattern, .row = nr });
             }
             row = self.break_row;
         }
@@ -957,7 +1133,7 @@ pub const Player = struct {
             if (guard > self.mod.orders.len + 2) return null;
             order += 1;
             if (order >= self.mod.orders.len) {
-                if (!self.loop_song) return null;
+                if (!self.loop_song and self.visited == null) return null;
                 order = -1;
                 continue;
             }
@@ -965,14 +1141,17 @@ pub const Player = struct {
             switch (o) {
                 0xFE => continue, // +++
                 0xFF => {
-                    if (!self.loop_song) return null;
+                    if (!self.loop_song and self.visited == null) return null;
                     order = -1;
                     continue;
                 },
                 else => {
                     if (o >= self.mod.patterns.len) return null;
                     const rows = self.mod.patterns[o].rows;
-                    return .{ .pattern = o, .row = if (row >= rows) 0 else row };
+                    return self.peekGuard(@intCast(order), .{
+                        .pattern = o,
+                        .row = if (row >= rows) 0 else row,
+                    });
                 },
             }
         }
@@ -995,7 +1174,10 @@ pub const Player = struct {
             }
             self.process_order += 1;
             if (self.process_order >= self.mod.orders.len) {
-                if (!self.loop_song) {
+                // with a visited map wired, the render WRAPS like IT does
+                // and the map decides the end — carried SBx counts make
+                // extra passes legal (sbx-priority.it plays five)
+                if (!self.loop_song and self.visited == null) {
                     self.endSong();
                     return;
                 }
@@ -1007,7 +1189,7 @@ pub const Player = struct {
             switch (o) {
                 0xFE => continue, // +++
                 0xFF => { // --- end marker
-                    if (!self.loop_song) {
+                    if (!self.loop_song and self.visited == null) {
                         self.endSong();
                         return;
                     }
@@ -1022,11 +1204,9 @@ pub const Player = struct {
                     }
                     self.cur_order = @intCast(self.process_order);
                     self.cur_pattern = o;
-                    // pattern-loop markers are per pattern
-                    for (&self.channels) |*ch| {
-                        ch.patloop_row = 0;
-                        ch.patloop_count = 0;
-                    }
+                    // NOTE: per-channel patloop state deliberately
+                    // CARRIES across patterns and orders (IT law — see
+                    // the Channel field comment). Only restart() clears.
                     break;
                 },
             }
@@ -1047,7 +1227,8 @@ pub const Player = struct {
 
     fn processRowEffects(self: *Player, repeat: bool) void {
         self.pending_break = null;
-        self.patloop_this_row = false;
+        self.pending_jump = null;
+        self.pending_loop = null;
 
         for (&self.channels, 0..) |*ch, ci| {
             const cell = ch.cell;
@@ -1080,22 +1261,37 @@ pub const Player = struct {
             self.handleEffect(ch, true);
         }
 
-        // deferred Cxx: pattern loop on any channel this row suppresses it
-        // (it applies on the loop's final pass, when no jump happens)
-        if (self.pending_break) |brk| {
-            if (!self.patloop_this_row) {
-                self.break_row = brk;
+        // END-OF-ROW ARBITRATION (openmpt HandleNextRow, the IT law).
+        // A break/jump wins unless a loop jump was requested this row —
+        // and a jump that SURVIVED (it was right of the last SBx, or no
+        // SBx jumped) beats the loop too. Cxx alone loses to the loop
+        // and is DISCARDED; it fires on the expiry pass, when no jump
+        // happens. Pinned by LoopBreak.it / sbx-priority.it / the
+        // patloop corpus.
+        const do_loop = self.pending_loop != null;
+        const do_break = self.pending_break != null;
+        const do_jump = self.pending_jump != null;
+        if ((do_break or do_jump) and (!do_loop or do_jump)) {
+            if (self.pending_jump) |ord| {
+                // an out-of-range order wraps to the restart position
+                // through incrementOrder's walk; loop counts are KEPT
+                // (kITPatternLoopBreak — gm-trippy01.it)
+                self.process_order = @as(i32, ord) - 1;
+            } // Cxx alone targets the natural next order
+            self.break_row = if (self.pending_break) |br| br else 0;
+            self.process_row = SENTINEL_ROW;
+        } else if (do_loop) {
+            const target = self.pending_loop.?;
+            if (target >= self.patternRows()) {
+                // a target carried past this pattern's end means
+                // "continue with the next order, row 0"
+                // (LoopStartAfterPatternEnd.it)
+                self.break_row = 0;
                 self.process_row = SENTINEL_ROW;
+            } else {
+                // next row = target (the +1 in the new-row path wraps)
+                self.process_row = target -% 1;
             }
-        }
-
-        // offline render: if the row ends up jumping to this or an earlier
-        // order (after SBx had its chance to override — LoopBreak.it /
-        // sbx-priority.it), the song is looping -> end. Cxx always targets
-        // the NEXT order, so only Bxx can trip this.
-        if (!self.loop_song and self.process_row == SENTINEL_ROW) {
-            const target = self.process_order + 1;
-            if (target <= self.cur_order) self.endSong();
         }
     }
 
@@ -1619,8 +1815,9 @@ pub const Player = struct {
                 self.speed = param;
             },
             fxIdx('B') => if (tick0) {
-                self.process_order = @as(i32, param) - 1;
-                self.process_row = SENTINEL_ROW;
+                // a CANDIDATE only — the end-of-row arbitration decides
+                // (an SBx right of this cell cancels it, IT law)
+                self.pending_jump = param;
             },
             fxIdx('C') => if (tick0) {
                 self.pending_break = param;
@@ -1774,11 +1971,17 @@ pub const Player = struct {
                         ch.patloop_count -= 1;
                     }
                     if (ch.patloop_count != 0) {
-                        self.patloop_this_row = true;
-                        // next row = patloop_row (the +1 in the new-row path wraps)
-                        self.process_row = ch.patloop_row -% 1;
+                        // the jump: request the loop and CANCEL any Bxx
+                        // armed left of this cell (a Bxx RIGHT of it
+                        // re-arms and wins the row — sbx-priority.it)
+                        self.pending_loop = ch.patloop_row;
+                        self.pending_jump = null;
                     } else {
-                        ch.patloop_row = self.row + 1; // anti-infinite-loop bump
+                        // expiry: the next SB0-less loop starts after
+                        // this row (kITPatternLoopTargetReset). Expiry
+                        // requests nothing and cancels nothing — a Bxx
+                        // armed left of it SURVIVES the final pass.
+                        ch.patloop_row = self.row + 1;
                     }
                 }
             },
@@ -1977,33 +2180,47 @@ pub const Player = struct {
         return v0 + @divTrunc((v1 - v0) * (pos - t0), t1 - t0);
     }
 
-    const EnvResult = struct { value: i32, ended: bool };
+    const EnvResult = struct { value: i32, ended: bool, apply: bool };
 
-    /// One envelope tick, IT-style: increment BEFORE evaluating (EnvLoops.it),
-    /// sustain loop while held, normal loop otherwise — except that a released
-    /// sustain point sitting exactly on the loop end stops the loop.
-    fn envTick(env: *const itf.Envelope, st: *EnvState, keyoff: bool) EnvResult {
-        st.pos += 1;
-        const last_tick: i32 = env.points[env.nodes - 1].tick;
-        var holding = false;
-        if (env.sustain and !keyoff) {
-            const se: i32 = env.points[env.sus_end].tick;
-            if (st.pos > se) st.pos = env.points[env.sus_begin].tick;
-            holding = true;
-        } else if (env.loop) {
-            const sus_on_loop_end = env.sustain and keyoff and
+    /// One envelope tick — openmpt's IT law, mirrored from Sndmix.cpp
+    /// under kITEnvelopePositionHandling (EnvLoops.it / EnvOffLength.it
+    /// / s77.it): the counter advances FIRST — "update the position
+    /// before we actually process", the 1-shifted counter that makes
+    /// pausing exact — and only while ENABLED (S7x freezes it, the
+    /// value keeps applying). The wrap bounds are the sustain or loop
+    /// window with ends +1, the sustain check reads the PREVIOUS
+    /// tick's keyoff, and `ended` fires once the counter has walked
+    /// past a bound-less last node. Then the value is evaluated at
+    /// pos-1; pos 0 (an envelope DISABLED at its own trigger) applies
+    /// nothing at all.
+    fn envTick(env: *const itf.Envelope, st: *EnvState, keyoff_prev: bool) EnvResult {
+        var ended = false;
+        if (st.enabled) {
+            var position = st.pos;
+            const last: i32 = env.points[env.nodes - 1].tick;
+            var start: i32 = last;
+            var end: i32 = last;
+            // a RELEASED sustain point sitting exactly on the loop end
+            // stops the loop (the EnvLoops.it wiki law; scored against
+            // the oracle's render both ways — with the escape the row
+            // reads +0.82, without it +0.81)
+            const sus_escape = env.sustain and keyoff_prev and
                 env.points[env.sus_end].tick == env.points[env.loop_end].tick;
-            if (!sus_on_loop_end) {
-                const le: i32 = env.points[env.loop_end].tick;
-                if (st.pos > le) st.pos = env.points[env.loop_begin].tick;
-                holding = true;
+            if (env.sustain and !keyoff_prev) {
+                start = env.points[env.sus_begin].tick;
+                end = @as(i32, env.points[env.sus_end].tick) + 1;
+            } else if (env.loop and !sus_escape) {
+                start = env.points[env.loop_begin].tick;
+                end = @as(i32, env.points[env.loop_end].tick) + 1;
+            } else if (position > end) {
+                ended = true;
             }
+            if (position >= end) position = start;
+            st.pos = position + 1;
         }
-        if (st.pos > last_tick) st.pos = last_tick;
-        return .{
-            .value = envEval(env, st.pos),
-            .ended = !holding and st.pos >= last_tick,
-        };
+        const apply = st.pos != 0;
+        const value = if (apply) envEval(env, st.pos - 1) else 0;
+        return .{ .value = value, .ended = ended, .apply = apply };
     }
 
     /// Per-tick envelope/fade processing + final gain computation for one
@@ -2023,9 +2240,15 @@ pub const Player = struct {
             pan_in;
 
         if (v.ins) |ip| {
-            if (v.env_vol.enabled) {
-                const r = envTick(&ip.vol_env, &v.env_vol, v.keyoff);
-                env_vol = std.math.clamp(r.value, 0, 64);
+            // apply-vs-advance (I.3d+): an envelope APPLIES while the
+            // instrument declares it OR the voice flag is on (S78/S7A/
+            // S7C can enable one the file left off), and ADVANCES only
+            // on the voice flag — so S77-family pauses freeze the
+            // position while the frozen value keeps sounding (s77.it,
+            // S7B_StillAppliesFilter — openmpt IsEnvelopeProcessed).
+            if (v.env_vol.enabled or ip.vol_env.on) {
+                const r = envTick(&ip.vol_env, &v.env_vol, v.keyoff_prev);
+                if (r.apply) env_vol = std.math.clamp(r.value, 0, 64);
                 if (r.ended) {
                     v.fading = true;
                     // envelope ended at zero -> voice is done
@@ -2034,26 +2257,28 @@ pub const Player = struct {
             } else if (v.keyoff) {
                 v.fading = true;
             }
-            if (v.env_pan.enabled) {
-                const r = envTick(&ip.pan_env, &v.env_pan, v.keyoff); // -32..32
-                pan = std.math.clamp(pan + r.value, 0, 64);
+            if (v.env_pan.enabled or ip.pan_env.on) {
+                const r = envTick(&ip.pan_env, &v.env_pan, v.keyoff_prev); // -32..32
+                if (r.apply) pan = std.math.clamp(pan + r.value, 0, 64);
             }
-            if (v.env_pitch.enabled) {
-                const r = envTick(&ip.pitch_env, &v.env_pitch, v.keyoff); // -32..32
-                v.out_freq = slideFreq(self.mod.flags.linear_slides, v.out_freq, r.value * 16);
+            if (v.env_pitch.enabled or (ip.pitch_env.on and !ip.pitch_env.filter)) {
+                const r = envTick(&ip.pitch_env, &v.env_pitch, v.keyoff_prev); // -32..32
+                if (r.apply) v.out_freq = slideFreq(self.mod.flags.linear_slides, v.out_freq, r.value * 16);
             }
-            if (v.env_filt.enabled) {
+            if (v.env_filt.enabled or (ip.pitch_env.on and ip.pitch_env.filter)) {
                 // the FILTER role reads the same SIGNED -32..+32
                 // nodes as the pitch role (ITTECH — the file domain;
                 // schism shifts +32 at load and maps (v-32)*8, we
                 // keep the raw byte so the modifier is value*8):
                 // +32 -> +256 IS the no-envelope neutral, so the
                 // sweep can only close from there; 0 is cutoff x1,
-                // -32 shuts it. Recomputed every tick — a fresh
-                // reset only when the filter engages from off.
-                const r = envTick(&ip.pitch_env, &v.env_filt, v.keyoff);
-                const m = std.math.clamp(@as(i32, r.value) * 8, -256, 256);
-                self.voiceFilterSetup(v, false, !v.flt_on, m);
+                // -32 shuts it. Recomputed every applying tick — the
+                // position-0 trigger tick leaves the IFC seed alone.
+                const r = envTick(&ip.pitch_env, &v.env_filt, v.keyoff_prev);
+                if (r.apply) {
+                    const m = std.math.clamp(@as(i32, r.value) * 8, -256, 256);
+                    self.voiceFilterSetup(v, false, !v.flt_on, m);
+                }
             }
             if (v.fading) {
                 v.fadeout_vol -= @intCast(@min(ip.fadeout << 1, 65536));
@@ -2070,22 +2295,25 @@ pub const Player = struct {
             if (v.serial != 0 and v.serial == self.watch_serial and
                 v.ins_idx == self.watch_ins.load(.monotonic))
             {
+                // the counter is one past the tick being HEARD (pos-1
+                // is what envTick evaluates), so the dot rides pos-1;
+                // pos 0 = the apply-nothing trigger tick = no dot yet
                 const alive = v.active;
-                self.env_pos_pub[0].store(if (alive and v.env_vol.enabled and v.env_vol.pos >= 0)
-                    @intCast(v.env_vol.pos)
+                self.env_pos_pub[0].store(if (alive and v.env_vol.enabled and v.env_vol.pos > 0)
+                    @intCast(v.env_vol.pos - 1)
                 else
                     ENV_POS_NONE, .monotonic);
-                self.env_pos_pub[1].store(if (alive and v.env_pan.enabled and v.env_pan.pos >= 0)
-                    @intCast(v.env_pan.pos)
+                self.env_pos_pub[1].store(if (alive and v.env_pan.enabled and v.env_pan.pos > 0)
+                    @intCast(v.env_pan.pos - 1)
                 else
                     ENV_POS_NONE, .monotonic);
                 // the pitch slot serves BOTH roles: whichever of the
                 // two states runs is the one the dot rides (the page
                 // draws the same envelope either way)
-                self.env_pos_pub[2].store(if (alive and v.env_pitch.enabled and v.env_pitch.pos >= 0)
-                    @intCast(v.env_pitch.pos)
-                else if (alive and v.env_filt.enabled and v.env_filt.pos >= 0)
-                    @intCast(v.env_filt.pos)
+                self.env_pos_pub[2].store(if (alive and v.env_pitch.enabled and v.env_pitch.pos > 0)
+                    @intCast(v.env_pitch.pos - 1)
+                else if (alive and v.env_filt.enabled and v.env_filt.pos > 0)
+                    @intCast(v.env_filt.pos - 1)
                 else
                     ENV_POS_NONE, .monotonic);
             }
@@ -2097,6 +2325,7 @@ pub const Player = struct {
                 v.active = false;
             }
         }
+        v.keyoff_prev = v.keyoff;
 
         if (!v.active or v.muted) {
             v.tgt_l = 0;
@@ -3492,6 +3721,151 @@ test "F3 pattern loop: rows wrap in-pattern, jumps land inside, peek mirrors" {
             predicted = p.peekNextPosition();
     }
     try std.testing.expectEqual(expect_rows.len, got);
+}
+
+// ---- I.3d+ THE TRANSPORT LAWS (SBx / Bxx / Cxx / the visited map).
+// Each test replays a probe whose position stream was traced against
+// libopenmpt (tools + traces: docs/HISTORY.md session 31; the corpus
+// twins live in tests/corpus/patloop/). The latch sequences below ARE
+// the openmpt traces — if one of these fails, read the law comment at
+// processRowEffects' arbitration before "fixing" the player.
+
+const LatchLog = struct {
+    seq: [64]struct { pat: u32, row: u32 } = undefined,
+    n: usize = 0,
+
+    fn run(p: *Player, cap_ticks: usize) LatchLog {
+        var log = LatchLog{};
+        var ticks: usize = 0;
+        while (!p.ended and ticks < cap_ticks and log.n < log.seq.len) : (ticks += 1) {
+            p.processTick();
+            if (p.ended) break;
+            if (p.tick_was_new_row) {
+                log.seq[log.n] = .{ .pat = p.cur_pattern, .row = p.row };
+                log.n += 1;
+            }
+        }
+        return log;
+    }
+
+    fn expect(self: *const LatchLog, comptime spec: []const [2]u32) !void {
+        try std.testing.expectEqual(spec.len, self.n);
+        for (spec, 0..) |e, i| {
+            try std.testing.expectEqual(e[0], self.seq[i].pat);
+            try std.testing.expectEqual(e[1], self.seq[i].row);
+        }
+    }
+};
+
+const FX_B = 'B' - 'A' + 1;
+const FX_S = 'S' - 'A' + 1;
+
+fn patloopPlayer(gpa: std.mem.Allocator, mod: *const itf.Module) !struct { p: *Player, vm: *VisitedMap } {
+    const p = try gpa.create(Player);
+    p.* = Player.init(mod, 48000);
+    const vm = try gpa.create(VisitedMap);
+    p.wireVisited(vm);
+    p.loop_song = false;
+    p.playing.store(true, .release);
+    return .{ .p = p, .vm = vm };
+}
+
+test "I.3d+ SBx: a beaten loop still arms, the count carries through B00, the state map ends the song" {
+    // probe-a: pat0 r0 = SB0, r1 = SB4 | B01 (right of it, WINS the
+    // row); pat1 r1 = B00. The armed count survives every jump and
+    // decrements once per pass, so five passes have five distinct
+    // states — the sixth arrival at (0,0) repeats the first and ends
+    // the song. openmpt: 2.400 s = exactly these 20 rows.
+    const gpa = std.testing.allocator;
+    var c0: [2 * itf.MAX_CHANNELS]itf.Cell = @splat(.{});
+    c0[0] = .{ .fx = FX_S, .fxparam = 0xB0 };
+    c0[itf.MAX_CHANNELS] = .{ .fx = FX_S, .fxparam = 0xB4 };
+    c0[itf.MAX_CHANNELS + 1] = .{ .fx = FX_B, .fxparam = 1 };
+    var c1: [2 * itf.MAX_CHANNELS]itf.Cell = @splat(.{});
+    c1[itf.MAX_CHANNELS] = .{ .fx = FX_B, .fxparam = 0 };
+    var pats = [2]itf.Pattern{
+        .{ .rows = 2, .cells = &c0 },
+        .{ .rows = 2, .cells = &c1 },
+    };
+    var orders = [2]u8{ 0, 1 };
+    var it_mod = itf.Module{ .gpa = undefined, .arena = undefined, .orders = &orders, .patterns = &pats };
+
+    const h = try patloopPlayer(gpa, &it_mod);
+    defer gpa.destroy(h.p);
+    defer gpa.destroy(h.vm);
+    const log = LatchLog.run(h.p, 4000);
+    try log.expect(&([_][2]u32{ .{ 0, 0 }, .{ 0, 1 }, .{ 1, 0 }, .{ 1, 1 } } ** 5));
+    try std.testing.expect(h.p.ended);
+}
+
+test "I.3d+ SBx: the loop target carries across patterns (expiry bump, no SB0) and a mid-loop state ends it" {
+    // probe-d: pat0 loops rows 1-3 twice (SB0@1, SB1@3; the expiry
+    // bumps the target to 4); pat1's SB1 has NO SB0 and jumps FORWARD
+    // to that carried row 4, skipping its own row 3. The wrap pass dies
+    // at (0,2), whose count=1 state was recorded during pass one's
+    // loop. The sequence is the libopenmpt trace, row for row.
+    const gpa = std.testing.allocator;
+    var c0: [8 * itf.MAX_CHANNELS]itf.Cell = @splat(.{});
+    c0[1 * itf.MAX_CHANNELS] = .{ .fx = FX_S, .fxparam = 0xB0 };
+    c0[3 * itf.MAX_CHANNELS] = .{ .fx = FX_S, .fxparam = 0xB1 };
+    var c1: [8 * itf.MAX_CHANNELS]itf.Cell = @splat(.{});
+    c1[2 * itf.MAX_CHANNELS] = .{ .fx = FX_S, .fxparam = 0xB1 };
+    var pats = [2]itf.Pattern{
+        .{ .rows = 8, .cells = &c0 },
+        .{ .rows = 8, .cells = &c1 },
+    };
+    var orders = [2]u8{ 0, 1 };
+    var it_mod = itf.Module{ .gpa = undefined, .arena = undefined, .orders = &orders, .patterns = &pats };
+
+    const h = try patloopPlayer(gpa, &it_mod);
+    defer gpa.destroy(h.p);
+    defer gpa.destroy(h.vm);
+    const log = LatchLog.run(h.p, 4000);
+    try log.expect(&[_][2]u32{
+        .{ 0, 0 }, .{ 0, 1 }, .{ 0, 2 }, .{ 0, 3 }, // first walk
+        .{ 0, 1 }, .{ 0, 2 }, .{ 0, 3 }, // the one repeat (SB1)
+        .{ 0, 4 }, .{ 0, 5 }, .{ 0, 6 }, .{ 0, 7 }, // expiry bumped to 4
+        .{ 1, 0 }, .{ 1, 1 }, .{ 1, 2 }, // pat1 up to its SB1...
+        .{ 1, 4 }, .{ 1, 5 }, .{ 1, 6 }, .{ 1, 7 }, // ...carried target 4
+        // wrap: (0,0) is fresh at count=1, then (0,1) repeats the state
+        // pass one's loop return recorded there - the song ends
+        .{ 0, 0 },
+    });
+    try std.testing.expect(h.p.ended);
+}
+
+test "I.3d+ SBx: a carried target past the pattern's end continues with the next order" {
+    // probe-f (LoopStartAfterPatternEnd.it): pat0's SB1 has no SB0 —
+    // it loops to row 0 and its expiry bumps the target to 8. pat1's
+    // SB1 inherits target 8 >= its 4 rows, so the "loop" falls through
+    // to the next order, row 0. The wrap dies at (0,0), whose count=1
+    // state was recorded when pat0's own loop returned.
+    const gpa = std.testing.allocator;
+    var c0: [8 * itf.MAX_CHANNELS]itf.Cell = @splat(.{});
+    c0[7 * itf.MAX_CHANNELS] = .{ .fx = FX_S, .fxparam = 0xB1 };
+    var c1: [4 * itf.MAX_CHANNELS]itf.Cell = @splat(.{});
+    c1[1 * itf.MAX_CHANNELS] = .{ .fx = FX_S, .fxparam = 0xB1 };
+    var c2: [4 * itf.MAX_CHANNELS]itf.Cell = @splat(.{});
+    var pats = [3]itf.Pattern{
+        .{ .rows = 8, .cells = &c0 },
+        .{ .rows = 4, .cells = &c1 },
+        .{ .rows = 4, .cells = &c2 },
+    };
+    var orders = [3]u8{ 0, 1, 2 };
+    var it_mod = itf.Module{ .gpa = undefined, .arena = undefined, .orders = &orders, .patterns = &pats };
+
+    const h = try patloopPlayer(gpa, &it_mod);
+    defer gpa.destroy(h.p);
+    defer gpa.destroy(h.vm);
+    const log = LatchLog.run(h.p, 4000);
+    try log.expect(&[_][2]u32{
+        .{ 0, 0 }, .{ 0, 1 }, .{ 0, 2 }, .{ 0, 3 }, .{ 0, 4 }, .{ 0, 5 }, .{ 0, 6 }, .{ 0, 7 },
+        .{ 0, 0 }, .{ 0, 1 }, .{ 0, 2 }, .{ 0, 3 }, .{ 0, 4 }, .{ 0, 5 }, .{ 0, 6 }, .{ 0, 7 },
+        .{ 1, 0 }, .{ 1, 1 }, // SB1 -> carried 8 >= 4 rows -> next order
+        .{ 2, 0 }, .{ 2, 1 }, .{ 2, 2 }, .{ 2, 3 },
+        // wrap: (0,0) with count=1 was seen on pat0's loop return - end
+    });
+    try std.testing.expect(h.p.ended);
 }
 
 // The two controls the SONG SCREEN needs to act on what you HEAR and
