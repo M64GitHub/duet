@@ -128,7 +128,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     // under the cursor (walking down here could only ever copy the
     // LAST one — m64's catch), so they live on ^D and BKSP.
     const on_buttons = st.ins_sel >= total;
-    const btns = [4][]const u8{ "LOAD", "NEW", "SAVE", "+I##" };
+    const btns = [3][]const u8{ "LOAD", "NEW", "+I##" };
     var bx: usize = 1;
     for (btns[0..st.rackBtnCount()], 0..) |b, bi| {
         const armed = on_buttons and st.rack_btn == bi;
@@ -150,15 +150,15 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         c.putStr(DETAIL_X, 5, lead, theme.text_dim, theme.bg);
         c.putStr(DETAIL_X, 7, "LOAD  a file from disk: .swi -> SID pool (S##), .wav -> sample (P##)", theme.text, theme.bg);
         c.putStr(DETAIL_X, 8, "NEW   SID-Wizard's blank instrument, ready to shape", theme.text, theme.bg);
-        c.putStr(DETAIL_X, 9, "SAVE  the last SID instrument the cursor touched -> a .swi file", theme.text, theme.bg);
-        if (st.rackBtnCount() > 3)
-            c.putStr(DETAIL_X, 10, "+I##  a blank IT instrument (every key mapped to P01)", theme.text, theme.bg)
+        if (st.rackBtnCount() > 2)
+            c.putStr(DETAIL_X, 9, "+I##  a blank IT instrument (every key mapped to P01)", theme.text, theme.bg)
         else if (st.module != null)
             // the button a sample-mode song cannot use is not drawn —
             // this line says where it went (m64: the screen explains)
-            c.putStr(DETAIL_X, 10, "+I##  needs INSTRUMENT mode - the cockpit's SOUNDS switch turns it on", theme.text_dim, theme.bg);
-        c.putStr(DETAIL_X, 11, "LEFT/RIGHT pick, ENTER fires", theme.text_dim, theme.bg);
-        c.putStr(DETAIL_X, 12, "(^D copies and BKSP deletes the instrument the cursor is ON)", theme.text_dim, theme.bg);
+            c.putStr(DETAIL_X, 9, "+I##  needs INSTRUMENT mode - the cockpit's SOUNDS switch turns it on", theme.text_dim, theme.bg);
+        c.putStr(DETAIL_X, 10, "LEFT/RIGHT pick, ENTER fires", theme.text_dim, theme.bg);
+        c.putStr(DETAIL_X, 11, "(^D copies and BKSP deletes the instrument the cursor is ON;", theme.text_dim, theme.bg);
+        c.putStr(DETAIL_X, 12, " the [SAVE] button INSIDE an instrument writes its .swi)", theme.text_dim, theme.bg);
         // the SID pool's ceiling, on the card you are standing on when
         // you add one (HISTORY s20 — it used to bite only at export)
         var cb: [96]u8 = undefined;
@@ -1391,6 +1391,7 @@ const Rect = struct { dx: usize, row: usize, w: usize };
 fn rectOf(f: swiedit.HField) Rect {
     return switch (f) {
         .name => .{ .dx = 0, .row = 0, .w = 8 },
+        .save => .{ .dx = 35, .row = 0, .w = 6 },
 
         .ad_a => .{ .dx = 6, .row = 1, .w = 1 },
         .ad_d => .{ .dx = 8, .row = 1, .w = 1 },
@@ -1559,17 +1560,24 @@ fn drawChordFace(c: *TextCanvas, st: *const hud.State, w: usize) void {
         "the session's table - jam + SD + export", theme.text_dim, theme.bg);
 
     const vis = tableRowsVisible(c.h);
-    const row_cur = @min(ed.row, n);
+    const row_cur = @min(ed.row, n + 1); // n = append slot, n+1 = end mark
     const scroll = if (row_cur >= vis) row_cur - vis + 1 else 0;
     var i: usize = 0;
     while (i < vis) : (i += 1) {
         const row = scroll + i;
-        if (row > n) break;
+        if (row > n + 1) break;
         const y = TABLE_Y + i;
         const on = row == row_cur and !ed.on_sel;
         var rbuf: [40]u8 = undefined;
         const text = chordedit.rowText(v, row, &rbuf);
-        const fg = if (on) theme.bg else if (row == n) theme.pink_dim else theme.text;
+        const fg = if (on)
+            theme.bg
+        else if (row == n)
+            theme.dots // the append slot's own colour
+        else if (row == n + 1)
+            theme.pink_dim
+        else
+            theme.text;
         const bg = if (on) theme.accent_pink else theme.bg;
         c.putRepeat(x, y, 26, ' ', fg, bg);
         c.putStr(x, y, text[0..@min(text.len, 26)], fg, bg);
@@ -1603,6 +1611,7 @@ fn hfield(
     const v = swiedit.hvalue(inst, idx);
     const text: []const u8 = switch (f) {
         .name => inst.nameTrim(),
+        .save => "[SAVE]",
         .hr_type => if (v == 1) "STAC" else "NORM",
         .vib_type => switch (v) {
             0 => "INC",
@@ -1634,6 +1643,7 @@ fn hfield(
 fn fieldColor(f: swiedit.HField, v: u8) Rgb {
     return switch (f) {
         .name => theme.text_bright,
+        .save => theme.text_bright,
         .ms_pw, .ms_flt, .reset_pw, .reset_flt, .frame1_on => if (v == 1) theme.note_col else theme.text_dim,
         .hr_type => if (v == 1) theme.accent_hot else theme.text,
         .vib_type => theme.vol_col,

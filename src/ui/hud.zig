@@ -722,14 +722,14 @@ pub const State = struct {
         return self.swiSel() != null or self.smpSel() != null or self.itiSel() != null;
     }
 
-    /// How many buttons the rack's virtual last slot offers: LOAD,
-    /// NEW and SAVE always (SAVE writes the selected SID instrument
-    /// as a .swi — m64's s37 ask); NEW I## only in instrument mode
-    /// (a button a sample-mode song cannot use is not drawn, and
-    /// what is not drawn cannot be focused).
+    /// How many buttons the rack's virtual last slot offers: LOAD and
+    /// NEW always; NEW I## only in instrument mode (a button a
+    /// sample-mode song cannot use is not drawn, and what is not
+    /// drawn cannot be focused). SAVE lives IN the instrument's own
+    /// pane (m64's s37 refinement — no ambiguity about WHICH).
     pub fn rackBtnCount(self: *const State) usize {
-        const m = self.module orelse return 3;
-        return if (m.flags.instruments) 4 else 3;
+        const m = self.module orelse return 2;
+        return if (m.flags.instruments) 3 else 2;
     }
 
     /// The field walker's 4-field-column mask for the CURRENT grid:

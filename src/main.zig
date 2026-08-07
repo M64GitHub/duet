@@ -4330,7 +4330,6 @@ fn insNav(
                 switch (@min(st.rack_btn, st.rackBtnCount() - 1)) {
                     0 => dlg.openFor(.swi, cfg),
                     1 => swiAddInstrument(allocator, sess, st, engine, rig, sid_ok, audio_ok, null),
-                    2 => swiSaveButton(sess, st, dlg, cfg),
                     else => itiNew(allocator, sess, st, engine, rig, sid_ok, audio_ok),
                 }
                 return true;
@@ -4500,6 +4499,9 @@ fn swiAct(sess: *Session, st: *hud.State, act: swiedit.Action) bool {
             swiApply(sess, st, w);
             return true;
         },
+        // the SAVE button needs the dialog — swiEditNav intercepts it
+        // before this router; anything that slips through is a no-op
+        .save => return true,
         .refuse => |why| {
             st.setStatusImportant(why);
             return true;
@@ -4772,28 +4774,6 @@ fn openSwiSaveDialog(
     dlg.openForSave(.swi, cfg, if (n > 0) stem[0..n] else "instrument");
 }
 
-/// The rack's SAVE button (m64's s37 ask): write the SID instrument
-/// the cursor last touched — S## or W## — as a .swi, name prefilled.
-/// The selection memory is what note entry stamps, so "the current
-/// instrument" means the same thing here as on the grid.
-fn swiSaveButton(
-    sess: *Session,
-    st: *hud.State,
-    dlg: *filedialog.FileDialog,
-    cfg: *configm.Config,
-) void {
-    const base = st.sidBase();
-    const idx = st.last_sid_sel orelse st.last_swm_sel orelse {
-        st.setStatus("SAVE: touch a SID instrument first (S## or W##) - the cursor remembers");
-        return;
-    };
-    if (idx < base or idx >= st.insCount()) {
-        st.setStatus("SAVE: touch a SID instrument first (S## or W##) - the cursor remembers");
-        return;
-    }
-    openSwiSaveDialog(sess, st, dlg, cfg, idx - base);
-}
-
 /// Write one pool instrument to `path` and adopt it as the slot's file.
 fn writeSwiSlot(
     allocator: std.mem.Allocator,
@@ -4934,7 +4914,13 @@ fn chordFaceAvail(sess: *const Session, st: *const hud.State) bool {
 
 /// The editor's non-printable keys. ESC (and LEFT off the first field)
 /// hand focus back to the rack.
-fn swiEditNav(sess: *Session, st: *hud.State, k: anytype) bool {
+fn swiEditNav(
+    sess: *Session,
+    st: *hud.State,
+    dlg: *filedialog.FileDialog,
+    cfg: *configm.Config,
+    k: anytype,
+) bool {
     // not ours: the sample editor gets its turn, and the per-frame clamp
     // hands the rack back if NEITHER owns the selection
     const slot = swiTarget(sess, st) orelse return false;
@@ -4966,7 +4952,17 @@ fn swiEditNav(sess: *Session, st: *hud.State, k: anytype) bool {
         .ShiftRight => return swiAct(sess, st, swiedit.nudge(&st.swi_ed, slot, 1)),
         .ShiftUp => return swiAct(sess, st, swiedit.nudge(&st.swi_ed, slot, 16)),
         .ShiftDown => return swiAct(sess, st, swiedit.nudge(&st.swi_ed, slot, -16)),
-        .Enter => return swiAct(sess, st, swiedit.command(&st.swi_ed, slot, .activate)),
+        .Enter => {
+            const act = swiedit.command(&st.swi_ed, slot, .activate);
+            if (act == .save) {
+                // the pane's SAVE (m64): THIS instrument, no ambiguity
+                const base = st.sidBase();
+                if (st.ins_sel >= base and st.ins_sel < st.insCount())
+                    openSwiSaveDialog(sess, st, dlg, cfg, st.ins_sel - base);
+                return true;
+            }
+            return swiAct(sess, st, act);
+        },
         // BKSP deletes a character in the name and a ROW in the tables
         // (macOS keyboards reach the real Delete only through fn)
         .Backspace, .Delete => return swiAct(sess, st, swiedit.command(
@@ -5009,16 +5005,17 @@ fn chordNav(sess: *Session, st: *hud.State, k: anytype) bool {
                 ed.row -|= 1;
         },
         .Down => {
-            if (ed.on_sel) ed.on_sel = false else ed.row = @min(ed.row + 1, n);
+            // rows run 0..n+1: entries, THE APPEND SLOT, the end mark
+            if (ed.on_sel) ed.on_sel = false else ed.row = @min(ed.row + 1, n + 1);
         },
         .PageUp => ed.row -|= 8,
-        .PageDown => ed.row = @min(ed.row + 8, n),
+        .PageDown => ed.row = @min(ed.row + 8, n + 1),
         .Home => {
             ed.row = 0;
             ed.on_sel = false;
         },
         .End => {
-            ed.row = n;
+            ed.row = n + 1;
             ed.on_sel = false;
         },
         .ShiftLeft => return chordApply(sess, st, if (ed.on_sel)
@@ -10746,7 +10743,7 @@ fn runSession(
                         .song => songNav(sess, &st, player_inst, sw_player, k, cols),
                         .song_swm => swmSongNav(sess, &st, k),
                         .instruments => (st.ins_focus == .editor and
-                            (swiEditNav(sess, &st, k) or smpEditNav(sess, &st, k) or
+                            (swiEditNav(sess, &st, &dlg, &cfg, k) or smpEditNav(sess, &st, k) or
                                 itiEditNav(sess, &st, k))) or
                             (st.ins_focus == .chords and chordNav(sess, &st, k)) or
                             (st.ins_focus == .rack and

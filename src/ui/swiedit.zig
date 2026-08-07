@@ -102,6 +102,9 @@ pub const HField = enum {
     frame1_on,
     reset_pw,
     reset_flt,
+    /// The pane's own SAVE button (m64, s37): writes THIS instrument
+    /// — the one whose editor is on screen, no ambiguity — as a .swi.
+    save,
 };
 
 /// How a field takes input.
@@ -114,6 +117,7 @@ const HKind = enum {
     flag, // ENTER toggles; the bit reads as the ON state
     flag_inv, // ENTER toggles; the bit reads as the OFF state (reset switches)
     signed, // octave shift: nudge-only, displayed as signed semitones
+    button, // ENTER fires; no value, no typing (the SAVE button)
 };
 
 /// One header field: where it sits in the parameter grid (row/col drive
@@ -136,6 +140,7 @@ const C = swinst;
 /// arrows walk this like any other grid, so nothing needs a TAB.
 pub const HEADER = [_]HSlot{
     .{ .f = .name, .row = 0, .col = 0, .kind = .name },
+    .{ .f = .save, .row = 0, .col = 1, .kind = .button },
 
     .{ .f = .ad_a, .row = 1, .col = 0, .kind = .nib_hi, .off = C.OFF_AD },
     .{ .f = .ad_d, .row = 1, .col = 1, .kind = .nib_lo, .off = C.OFF_AD },
@@ -191,6 +196,7 @@ pub fn hvalue(inst: *const Ins, idx: usize) u8 {
         .bits => (b & s.mask) >> s.shift,
         .flag => @intFromBool(b & s.mask != 0),
         .flag_inv => @intFromBool(b & s.mask == 0),
+        .button => 0,
     };
 }
 
@@ -200,7 +206,7 @@ fn hstore(inst: *Ins, idx: usize, v: u8) u8 {
     const s = slotOf(idx);
     const old = inst.data[s.off];
     inst.data[s.off] = switch (s.kind) {
-        .name => old,
+        .name, .button => old,
         .nib_hi => (old & 0x0F) | (v << 4),
         .nib_lo => (old & 0xF0) | (v & 0x0F),
         .byte, .signed => v,
@@ -481,6 +487,9 @@ pub const Action = union(enum) {
     pass, // not this field's alphabet — fall through to the hotkeys
     write: Write,
     refuse: []const u8, // with the reason, always
+    /// ENTER on the pane's SAVE button: the CALLER opens the .swi
+    /// save dialog for the instrument this editor stands in.
+    save,
 };
 
 fn hexNibble(ch: u8) ?u8 {
@@ -513,6 +522,7 @@ pub fn key(ed: *Editor, inst: *const Ins, ch: u8) Action {
                 return .{ .write = .{ .inst = out, .patch = .name } };
             },
             .signed => return .pass, // nudge-only (Shift+arrows, ±1/±12)
+            .button => return .pass, // ENTER fires it; no alphabet
             .nib_hi, .nib_lo => {
                 const nib = hexNibble(ch) orelse return .pass;
                 const off = hstore(&out, c.idx, nib);
@@ -620,6 +630,7 @@ pub fn command(ed: *Editor, inst: *const Ins, cmd: Cmd) Action {
             if (c.pane == .header) {
                 const s = slotOf(c.idx);
                 switch (s.kind) {
+                    .button => return .save, // the pane's SAVE (m64, s37)
                     .flag, .flag_inv => {
                         const off = hstore(&out, c.idx, hvalue(inst, c.idx) ^ 1);
                         return .{ .write = .{ .inst = out, .patch = .{ .byte = .{
@@ -688,7 +699,7 @@ pub fn nudge(ed: *Editor, inst: *const Ins, delta: i16) Action {
     if (c.pane == .header) {
         const s = slotOf(c.idx);
         switch (s.kind) {
-            .name => return .pass,
+            .name, .button => return .pass,
             .signed => {
                 const step: i16 = if (delta > 1 or delta < -1) (if (delta > 0) 12 else -12) else delta;
                 const v: i16 = @as(i8, @bitCast(inst.data[s.off]));
@@ -1033,6 +1044,7 @@ fn describeHeader(inst: *const Ins, idx: usize, buf: []u8) []const u8 {
     const v = hvalue(inst, idx);
     return switch (slotOf(idx).f) {
         .name => "instrument name, 8 characters (BKSP deletes; SPACE types here)",
+        .save => "SAVE: write THIS instrument to a .swi file - ENTER opens the dialog, name prefilled",
         .ad_a => fmt(buf, "ATTACK {X:0>1} - how fast the note reaches full volume", .{v}),
         .ad_d => fmt(buf, "DECAY {X:0>1} - the fall from peak down to the sustain level", .{v}),
         .sr_s => fmt(buf, "SUSTAIN {X:0>1} - the level the note holds while gated (8 = MIDI velocity)", .{v}),
