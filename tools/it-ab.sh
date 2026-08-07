@@ -20,20 +20,23 @@
 #
 # EXPECTED column pinned 2026-08-06 (I.2a, session 26); filter rows +
 # classic re-pins 2026-08-07 (I.3d, session 30); patloop rows 2026-08-07
-# (I.3d+, session 31). A measured score more than 0.03 away prints
-# DRIFT. Known ceilings:
-#   1_channel_moog / razorbck — the FILTER plays since I.3d (flt-*) and
-#     the TRANSPORT is openmpt-law since I.3d+ (patloop-*): their
-#     remaining gap is neither. The old "SBx loop-timing drift" claim
-#     was a LAG-MAP ARTIFACT — inside a loop the material repeats at
-#     the phrase period, so a lag search re-correlates at that period
-#     even when timing is exact (GOTCHAS § The oracle). Durations:
-#     moog matches openmpt to the sample; razorbck/beyond only differ
-#     because openmpt123 CONCATENATES hidden subsongs (--info sums all
-#     of them) while we play subsong 0, which is what Impulse Tracker
-#     itself does.
-#   env-pitch — RMS is nearly blind to pitch; the row only catches
-#     catastrophe. The vibrato comparator (backlog) is its real judge.
+# (I.3d+, session 31); pitch rows + classic re-pins 2026-08-07 (I.3d++,
+# session 32 — the pitch-envelope UNIT SCALE went openmpt's law, half a
+# semitone per unit, and razorbck jumped +0.832 -> +0.989: its
+# "un-attributed residue" had been the halved scale all along). A
+# measured score more than 0.03 away prints DRIFT. Known ceilings:
+#   1_channel_moog — the FILTER plays since I.3d, the TRANSPORT is
+#     openmpt-law since I.3d+, and the pitch-envelope staircase LEAD is
+#     interval-exact since I.3d++ (the solo probe's clean windows agree
+#     to a fraction of a cent — see the moog row's comment). What is
+#     left is the s31-characterized NNA-CONTINUE voice-level pileup
+#     divergence, which RMS correlation feels as beat placement.
+#     Durations: moog matches openmpt to the sample; razorbck/beyond
+#     only ever differed because openmpt123 CONCATENATES hidden
+#     subsongs while we play subsong 0, like Impulse Tracker itself.
+#   env-pitch — RMS is nearly blind to pitch; the CORRELATION row only
+#     catches catastrophe. Its real judge exists now: the pitch row
+#     below (tools/wav_pitch.py, the I.3d++ vibrato comparator).
 #   EnvLoops/s77/dct — the M4 scores exactly (0.82/0.91/0.88 in
 #     DESIGN.md), now reproducible.
 # Absolute RMS differs ~2x between the engines (gain conventions);
@@ -86,6 +89,23 @@ swing() { # swing <name> <file> — the RANDOM-VOLUME judge (I.2e).
   printf "%-16s ours %s   ref %s  %s\n" "$name" "$o" "$r" "$flag"
 }
 
+pitch() { # pitch <name> <file> <bar-cents> — THE PITCH JUDGE (I.3d++).
+  # RMS correlation is NEARLY BLIND to pitch: the halved-unit-scale bug
+  # (every melodic interval at half height) scored +0.98 on env-pitch
+  # and hid inside moog's 0.771 for five sessions until m64's EAR named
+  # it. tools/wav_pitch.py measures per-window f0 by autocorrelation
+  # (rough pass with an octave guard, long-lag refinement, parabolic
+  # interpolation — plateaus resolve to 1-3 cents) and diffs the two
+  # renders in CENTS; the median must sit under the bar or the verdict
+  # line prints PITCH-DIFF.
+  name=$1 file=$2 bar=$3
+  $BIN --render "$T/$name-ours.wav" "$file" >/dev/null 2>&1
+  cp "$file" "$T/$name.it"
+  $OMP "$T/$name.it" >/dev/null 2>&1
+  v=$(python3 tools/wav_pitch.py ab "$T/$name-ours.wav" "$T/$name.it.wav" --bar "$bar" | tail -1)
+  printf "%-16s %s\n" "$name" "$v"
+}
+
 pan() { # pan <name> <file>  — stereo thirds; PAN-DIFF if the side
         # signature (the L/R/= letters) disagrees between the renders
   name=$1 file=$2
@@ -118,8 +138,22 @@ swing rand-vol      tests/corpus/inst/rand-vol.it
 # transition-timing residue (first-tick/interp), nothing spectral.
 corr flt-static     tests/corpus/inst/flt-static.it     +1.000
 corr flt-res        tests/corpus/inst/flt-res.it        +1.000
-corr flt-env        tests/corpus/inst/flt-env.it        +0.966
+# flt-env +0.966 -> +0.968 in I.3d++: the filter role now consumes the
+# same 1/8-unit envEvalScaled interpolation openmpt feeds
+# SetupChannelFilter, so ramp sweeps stop snapping to whole units.
+corr flt-env        tests/corpus/inst/flt-env.it        +0.968
 corr flt-zxx        tests/corpus/inst/flt-zxx.it        +0.977
+
+echo "== the pitch rows (I.3d++ — tools/wav_pitch.py, cents not correlation) =="
+# pitch-scale.it is the UNIT-SCALE LADDER: plateaus of known envelope
+# values whose openmpt render MEASURES the law — HALF A SEMITONE per
+# unit, the x8 magnitude capped at 255 (the +32 rung really reads
+# +1594c, the cap's 6-cent shave included). Its RMS row pins +0.981
+# and would read the same with the scale halved — which is the whole
+# argument for judging these files in cents.
+corr  pitch-scale   tests/corpus/inst/pitch-scale.it    +0.981
+pitch pitch-scale   tests/corpus/inst/pitch-scale.it    10
+pitch env-pitch     tests/corpus/inst/env-pitch.it      10
 
 echo "== the pan rows (stereo thirds — expect 1:L 2:R 3:L on dpan, 1:L 2:R 3:= on pps) =="
 pan env-pan       tests/corpus/inst/env-pan.it
@@ -159,24 +193,33 @@ corr sbx-priority  tests/corpus/openmpt-tests/sbx-priority.it   +0.999
 echo "== instrument-mode classics (30 s cap) =="
 corr dk-tune  tests/corpus/classics/dk-tune.it        +0.941 30
 corr amber    tests/corpus/classics/amber.it          +0.999 30
-# razorbck: +0.853 -> +0.831 when I.3d made its filters audible (s30).
-# I.3d+ (s31) cleared the transport as a suspect: its one SB0/SB1 pair
-# sits at ~38 s (outside this window) and plays to the openmpt law;
-# the "7 s short" was openmpt123 concatenating the hidden subsong
-# after its `---` (patterns 31/32). The residue is un-attributed —
-# same class as moog's below.
-corr razorbck tests/corpus/classics/razorbck.it       +0.832 30
+# razorbck: +0.853 -> +0.831 when I.3d made its filters audible (s30),
+# then +0.831 -> +0.989 when I.3d++ fixed the pitch-envelope UNIT
+# SCALE (s32) — the "un-attributed residue" of s30/s31 was its pitch
+# envelopes playing every interval at half height the whole time.
+# (I.3d+ had already cleared the transport: the one SB0/SB1 pair sits
+# at ~38 s, outside this window, and the "7 s short" was openmpt123
+# concatenating the hidden subsong after its `---`.)
+corr razorbck tests/corpus/classics/razorbck.it       +0.989 30
 # moog +0.706 -> +0.707 (I.2e PPS/RP) -> +0.771 (I.3d: IFC/IFR +
-# filter envelopes + the openmpt seeding law + the feedback clamp).
-# I.3d+ (s31) ELIMINATED the suspects one by one: the transport is
-# INNOCENT (duration matches openmpt to the sample; the lag-map
-# "drift" was the loop-period artifact), interpolation quality is
-# worth only +0.01 (openmpt forced to linear/nearest: 0.780), volume
-# ramping nothing, and the envelope-counter law landed without moving
-# this row. What REMAINS is characterized: a 6-10 s window whose
-# envelopes ANTI-correlate (-0.13) at every interpolation setting —
-# the NNA-CONTINUE echo pileup (ins 1: 50-tick echo volenv, fade 0,
-# looping filter env, IFC/IFR disabled = inherit) diverges at the
-# VOICE level there. Next lead: how the reference's channel cutoff
-# evolves under a filter env while CONT voices inherit from it.
-corr moog     tests/corpus/classics/1_channel_moog.it +0.771 30
+# filter envelopes + the openmpt seeding law + the feedback clamp) ->
+# +0.762 (I.3d++). The s32 story: m64's ear said the row-0x13 LEAD
+# "sounds too low" — instrument 02's 23-node pitch-envelope staircase
+# (one held C-6 whose envelope IS the melody) was playing at our
+# value*16-fine-units scale = a QUARTER semitone per unit, HALF of
+# openmpt's law (value*8 coarse units, magnitude capped at 255 —
+# measured on pitch-scale.it, the ladder in the pitch rows above).
+# The fix makes the staircase read D#6 F6 G6 C7 G6 F6 A#6 A6 F#6 G6
+# exactly like the reference (solo-ins-02 probe = the moog with every
+# other instrument's gbv zeroed; its single-voice windows agree to
+# fractions of a cent). The CORRELATION moved 0.771 -> 0.762, DOWN
+# not up: this row's number is dominated by the s31-characterized
+# NNA-CONTINUE voice-level pileup (ins 1: 50-tick echo volenv, fade
+# 0, looping filter env, IFC/IFR disabled = inherit; PLUS the lead's
+# own 0x17 grace retrigger under nna=off + fade 0 keeping TWO lead
+# voices sounding), and the corrected lead re-lands those beats.
+# Pearson cannot rank a right melody above a wrong one here — the
+# pitch rows can, which is why they exist. Next lead unchanged: how
+# the reference's channel cutoff evolves under a filter env while
+# CONT voices inherit from it.
+corr moog     tests/corpus/classics/1_channel_moog.it +0.762 30

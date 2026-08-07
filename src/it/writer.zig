@@ -432,7 +432,7 @@ test "writer round-trips the entire corpus (semantic + byte idempotence)" {
             total += 1;
         }
     }
-    try std.testing.expectEqual(@as(usize, 42), total); // 22 corpus + 3 demos + 17 inst
+    try std.testing.expectEqual(@as(usize, 43), total); // 22 corpus + 3 demos + 18 inst
 }
 
 test "a fresh createEmpty song round-trips through write + load" {

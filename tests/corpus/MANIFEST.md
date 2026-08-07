@@ -52,11 +52,11 @@ Real-world scene modules from [The Mod Archive](https://modarchive.org/). Module
 - **Purple Motion**: his classics are S3M-format; the only .it found (`drop_mania_mobile.it`) is a later mobile-game track, not a canonical scene release — skipped.
 - `drozerix_-_perfect_pale.it` is musically a simple chiptune but 2.6 MB on disk (16-bit samples); the genuinely tiny simple files are `1_channel_moog.it` (5.6 KB) and `dk-tune.it` (4.1 KB).
 
-## inst/ (17 files, ~320 KB) — the instrument corpus (I.2a + I.2e + I.3d)
+## inst/ (18 files, ~330 KB) — the instrument corpus (I.2a + I.2e + I.3d + I.3d++)
 
 Authored by `python3 tools/mkit.py inst-corpus tests/corpus/inst`
-(session 26; the swing pair s28, the filter four s30 — deterministic,
-regenerate and `cmp` at will). mkit is a
+(session 26; the swing pair s28, the filter four s30, the pitch ladder
+s32 — deterministic, regenerate and `cmp` at will). mkit is a
 deliberate SECOND implementation of ITTECH's instrument block (the Zig
 loader/writer being the first), which is what makes `semantics.it` a
 real cross-check: Python authored it, Zig asserts it field-by-field
@@ -78,7 +78,8 @@ see a pan bug.
 | env-loop.it | 9,236 | A LOOPING envelope (64→16→64, 24 ticks) tremolos a held note forever — the key is never released; the loop cycles regardless. | +0.992 |
 | env-carry.it | 9,828 | The same 4 s decay envelope retriggered every 6 rows. Rows 0–24: carry OFF — every note restarts the decay (a loudness saw). Rows 32–56: carry ON — the envelope falls straight through the retriggers. | +1.000 |
 | env-pan.it | 9,236 | A looping pan envelope sweeps hard L → hard R → L over 100 ticks (2.0 s). Judged by stereo thirds; mono RMS is blind here. | sides match |
-| env-pitch.it | 9,236 | A looping ±2-semitone pitch-envelope wobble (1.0 s period). RMS is NEARLY BLIND to pitch — this row only catches catastrophe; the vibrato comparator (backlog) is its real judge. Exists mainly for the parse coverage. | +0.986 |
+| env-pitch.it | 9,236 | A looping ±2-semitone pitch-envelope wobble (1.0 s period). RMS is NEARLY BLIND to pitch — the correlation row only catches catastrophe. Since I.3d++ its real judge exists: the `pitch` row in it-ab.sh (`tools/wav_pitch.py`) diffs the two renders in CENTS (median measured 0.6c, bar 10c) — pre-fix, the wobble played at HALF depth and this row's correlation never blinked. | +0.986, pitch ≤10c |
+| pitch-scale.it | 9,268 | **The pitch-envelope UNIT-SCALE LADDER (I.3d++).** Plateaus of known envelope values, 1.0 s each: 0 +4 +8 +16 +24 +32 0 −8 −24. The openmpt-MEASURED law is HALF A SEMITONE per unit — the raw value ×8 into the coarse 1/192-octave slide table, magnitude capped at 255 — so the rungs must read +200/+400/+800/+1200/**+1594** (the cap shaves +32's last 6 cents), then −400/−1200. Judged in CENTS (`tools/wav_pitch.py`, median ≤ 10c; measured 0.2c) because the RMS row pins +0.981 with or without the scale halved — the very bug this file exists to catch scored 0.98 while playing every melodic interval at half height (moog's "too low" lead, m64's ear, s32). | corr +0.981, pitch ≤10c |
 | nna-modes.it | 10,998 | Four 16-row sections, one NNA each, notes every 4 rows on ONE channel: CUT is monophonic; CONTINUE piles four held voices up; OFF releases each old note down the sustain envelope's 0.3 s tail; FADE overlaps 1.28 s fadeouts. S70 + ^^^ sweep the stack between sections (S70 coverage for free). | +0.995 |
 | fadeout-rates.it | 9,804 | No envelope, so note-off starts the fade immediately. fadeout 16 → a 1.28 s tail; fadeout 128 → 0.16 s. The 8:1 tail ratio pins the `<<5` fadeout scale — a `<<6` misread halves it and the correlation collapses. | +1.000 |
 | dpan-priority.it | 18,757 | **The pan-precedence verdict.** Three 16-row sections: (1) sample pan hard LEFT + instrument pan hard RIGHT — both set; (2) instrument pan alone → must be RIGHT; (3) sample pan alone → must be LEFT. openmpt123 renders section 1 **hard LEFT: the SAMPLE's pan wins when both are set.** Our player (instrument pan applied first, sample pan last) was correct all along; a schism reading had suggested the opposite. Pinned so nobody "fixes" it. | 1:L 2:R 3:L |

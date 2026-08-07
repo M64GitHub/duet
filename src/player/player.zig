@@ -2180,6 +2180,43 @@ pub const Player = struct {
         return v0 + @divTrunc((v1 - v0) * (pos - t0), t1 - t0);
     }
 
+    /// openmpt `InstrumentEnvelope::GetValueFromPosition(pos, 512, 64)`
+    /// minus 256, over our RAW signed −32..+32 storage (their internal
+    /// is raw + 32). The reference interpolates in a 1/65536
+    /// fixed-point domain and rounds ONCE at the end, so ramps resolve
+    /// to 1/8 of an envelope unit — this is the domain BOTH the pitch
+    /// and the filter role consume (ProcessPitchFilterEnvelope hands
+    /// the same ±256 to the slide tables and to SetupChannelFilter).
+    /// envEval's integer walk stays the vol/pan law; do not merge them.
+    fn envEvalScaled(env: *const itf.Envelope, pos: i32) i32 {
+        const PREC: i64 = 1 << 16;
+        const last: usize = env.nodes - 1;
+        var pt: usize = last;
+        for (0..last) |i| {
+            if (pos <= env.points[i].tick) {
+                pt = i;
+                break;
+            }
+        }
+        const x2: i32 = env.points[pt].tick;
+        var value: i64 = 0;
+        if (pos >= x2) {
+            value = @divTrunc((@as(i64, env.points[pt].value) + 32) * PREC, 64);
+        } else {
+            var x1: i32 = 0;
+            if (pt > 0) {
+                value = @divTrunc((@as(i64, env.points[pt - 1].value) + 32) * PREC, 64);
+                x1 = env.points[pt - 1].tick;
+            }
+            if (x2 > x1 and pos > x1) {
+                const v2 = @divTrunc((@as(i64, env.points[pt].value) + 32) * PREC, 64);
+                value += @divTrunc(@as(i64, pos - x1) * (v2 - value), @as(i64, x2 - x1));
+            }
+        }
+        value = std.math.clamp(value, 0, PREC);
+        return @intCast(@divTrunc(value * 512 + PREC / 2, PREC) - 256);
+    }
+
     const EnvResult = struct { value: i32, ended: bool, apply: bool };
 
     /// One envelope tick — openmpt's IT law, mirrored from Sndmix.cpp
@@ -2262,8 +2299,27 @@ pub const Player = struct {
                 if (r.apply) pan = std.math.clamp(pan + r.value, 0, 64);
             }
             if (v.env_pitch.enabled or (ip.pitch_env.on and !ip.pitch_env.filter)) {
-                const r = envTick(&ip.pitch_env, &v.env_pitch, v.keyoff_prev); // -32..32
-                if (r.apply) v.out_freq = slideFreq(self.mod.flags.linear_slides, v.out_freq, r.value * 16);
+                const r = envTick(&ip.pitch_env, &v.env_pitch, v.keyoff_prev);
+                if (r.apply) {
+                    // openmpt ProcessPitchFilterEnvelope, MEASURED on
+                    // pitch-scale.it (tools/wav_pitch.py, s32): the
+                    // ±256 scaled value is HALF A SEMITONE per raw
+                    // unit — magnitude capped at 255 (the +32 rung
+                    // really reads +1594c, the cap's 6-cent shave),
+                    // then the coarse 1/192-octave table scales the
+                    // frequency GEOMETRICALLY in linear AND Amiga
+                    // mode alike (the reference multiplies the period
+                    // by the same table either way). The old
+                    // `value * 16` fine units was a QUARTER semitone —
+                    // every melodic interval at half height, which is
+                    // how moog's staircase lead sounded "too low" to
+                    // m64's ear while RMS correlation saw nothing.
+                    const ev = envEvalScaled(&ip.pitch_env, v.env_pitch.pos - 1);
+                    const l: usize = @min(@abs(ev), 255);
+                    const t: i64 = if (ev >= 0) tables.linear_slide_up[l] else tables.linear_slide_down[l];
+                    const nf = @divTrunc(@as(i64, v.out_freq) * t, 65536);
+                    v.out_freq = @intCast(std.math.clamp(nf, 1, std.math.maxInt(i32)));
+                }
             }
             if (v.env_filt.enabled or (ip.pitch_env.on and ip.pitch_env.filter)) {
                 // the FILTER role reads the same SIGNED -32..+32
@@ -2274,9 +2330,13 @@ pub const Player = struct {
                 // sweep can only close from there; 0 is cutoff x1,
                 // -32 shuts it. Recomputed every applying tick — the
                 // position-0 trigger tick leaves the IFC seed alone.
+                // Since s32 the value comes from envEvalScaled — the
+                // same ±256 openmpt hands SetupChannelFilter, so
+                // ramps resolve at 1/8 unit instead of snapping to
+                // whole nodes' worth of cutoff.
                 const r = envTick(&ip.pitch_env, &v.env_filt, v.keyoff_prev);
                 if (r.apply) {
-                    const m = std.math.clamp(@as(i32, r.value) * 8, -256, 256);
+                    const m = envEvalScaled(&ip.pitch_env, v.env_filt.pos - 1);
                     self.voiceFilterSetup(v, false, !v.flt_on, m);
                 }
             }

@@ -44,7 +44,7 @@ test "entire corpus loads" {
             total += 1;
         }
     }
-    try std.testing.expectEqual(@as(usize, 39), total); // 22 + 17 inst (I.2a + I.2e + I.3d)
+    try std.testing.expectEqual(@as(usize, 40), total); // 22 + 18 inst (I.2a + I.2e + I.3d + I.3d++)
 }
 
 test "semantics.it — the mkit cross-check: two implementations, one meaning" {

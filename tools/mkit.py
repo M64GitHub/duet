@@ -745,6 +745,28 @@ def inst_corpus(dirpath):
     s.orders = [0]
     emit(s, "env-pitch.it")
 
+    # pitch-scale: THE UNIT-SCALE LADDER (I.3d++) — plateaus of KNOWN
+    # pitch-envelope values, each held 50 ticks (1.0 s):
+    # 0 +4 +8 +16 +24 +32 0 -8 -24. The openmpt law
+    # (ProcessPitchFilterEnvelope) is HALF A SEMITONE per unit — the
+    # raw value x8 into the coarse 1/192-octave slide table, magnitude
+    # capped at 255 — so the ladder must read 0 +200 +400 +800 +1200
+    # +1594 (the 255 cap shaves +32's last 6 cents) 0 -400 -1200 in
+    # cents under tools/wav_pitch.py. RMS correlation is BLIND to all
+    # of it (the correlation row reads ~1.0 either way); the pitch row
+    # in it-ab.sh is the real assertion.
+    s, t = song("pitch scale")
+    s.add_instrument(Instrument("ladder", sample=t,
+        pitch_env=Env([(0, 0), (49, 0), (50, 4), (99, 4), (100, 8),
+                       (149, 8), (150, 16), (199, 16), (200, 24),
+                       (249, 24), (250, 32), (299, 32), (300, 0),
+                       (349, 0), (350, -8), (399, -8), (400, -24),
+                       (449, -24)])))
+    p = s.pattern(rows=96)
+    p.set(0, 0, note="C-5", ins=1)
+    s.orders = [0]
+    emit(s, "pitch-scale.it")
+
     # nna-modes: four 16-row sections, one NNA each — CUT (monophonic),
     # CONTINUE (four voices pile up and hold), OFF (each release rides
     # the sustain envelope's 0.3 s tail), FADE (1.28 s fadeout
