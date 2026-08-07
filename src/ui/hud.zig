@@ -278,7 +278,6 @@ pub const State = struct {
     // what the user sees (m64's ESC ambush: message gone, arm alive)
     confirm_new_until: u64 = 0,
     confirm_quit_until: u64 = 0,
-    confirm_del_until: u64 = 0, // BKSP on the rack: delete an instrument
     /// '+' past the LAST pattern: make another one. Not a safety gate
     /// like the other three — nothing is at risk — but an INTENT gate:
     /// '+' is a navigation key, and a navigation key must not grow the
@@ -306,6 +305,10 @@ pub const State = struct {
     export_popup: bool = false,
     exp: exportedit.State = .{},
     undo_scroll: usize = 0, // rows scrolled from the NEWEST entry
+    /// The popup's SELECTED entry (list order, 0 = newest) — ENTER
+    /// travels the HEAD to it (II.1). Drawn as a text '>' so the
+    /// dumps can see it (the cursor is a COLOUR, GOTCHAS).
+    undo_sel: usize = 0,
     undo_view: undo.View = .{},
     undo_name_buf: [24]u8 = @splat(' '),
     undo_name_len: usize = 0,
@@ -314,6 +317,10 @@ pub const State = struct {
     len_popup: bool = false,
     len_entry: [3]u8 = undefined,
     len_entry_n: usize = 0,
+    /// II.2's SW face: non-null = the popup sizes the PHRASE shown by
+    /// this SW track's column (a column IS a pattern), not the IT
+    /// pattern. Set by the `l` key when the cursor stands on one.
+    len_sw: ?u8 = null,
 
     /// GO TO PATTERN (^G). A hundred-pattern song cannot be navigated by
     /// a browse key, and walking to the song screen to find one position
@@ -2049,10 +2056,13 @@ pub fn drawUndoPopup(c: *TextCanvas, st: *const State) void {
         }
         var buf: [96]u8 = undefined;
         const text = undoLine(v.recs[idx], st.undo_sd, &buf);
+        const sel = i == st.undo_sel;
         const fg = if (done) theme.text else theme.text_dim;
         var nbuf: [8]u8 = undefined;
         const num = std.fmt.bufPrint(&nbuf, "{d:0>3}", .{idx + 1}) catch "   ";
-        c.putStr(x0 + 2, y0 + 2 + line, num, theme.text_dim, theme.bg);
+        // the selection is TEXT ('>'), not a colour — dumps must see it
+        if (sel) c.putStr(x0 + 1, y0 + 2 + line, ">", theme.accent_hot, theme.bg);
+        c.putStr(x0 + 2, y0 + 2 + line, num, if (sel) theme.accent_hot else theme.text_dim, theme.bg);
         c.putStr(x0 + 6, y0 + 2 + line, text, fg, theme.bg);
         line += 1;
     }
@@ -2069,13 +2079,15 @@ pub fn drawUndoPopup(c: *TextCanvas, st: *const State) void {
     }) catch " ";
     if (stats.len + 6 < w) // the title owns the left side of the border
         c.putStr(x0 + w - stats.len - 3, y0, stats, theme.text_dim, theme.header_bg);
-    const hint = " ^Z undo  ^Y redo  UP/DN scroll  ESC ";
+    const hint = " ENTER travel  ^Z/^Y step  UP/DN  ESC ";
     if (hint.len + 4 < w)
         c.putStr(x0 + w - hint.len - 3, y0 + h - 1, hint, theme.text_dim, theme.header_bg);
 }
 
 /// The pattern-length popup ('l' on the pattern page): a one-field
-/// modal over the grid. main.zig owns the keys; this only draws.
+/// modal over the grid. main.zig owns the keys; this only draws. The
+/// SW face (len_sw, II.2) sizes the cursor column's PHRASE instead —
+/// the column IS a pattern, so it says which one in phrase language.
 pub fn drawLenPopup(c: *TextCanvas, st: *const State) void {
     if (!st.len_popup) return;
     const w: usize = 36;
@@ -2083,14 +2095,24 @@ pub fn drawLenPopup(c: *TextCanvas, st: *const State) void {
     if (c.w < w + 2 or c.h < h + 2) return;
     const x0 = (c.w - w) / 2;
     const y0 = (c.h - h) / 2;
-    widgets.frame(c, x0, y0, w, h, " PATTERN LENGTH ");
+    const sw = st.len_sw != null and st.swm != null;
+    widgets.frame(c, x0, y0, w, h, if (sw) " PHRASE LENGTH " else " PATTERN LENGTH ");
     var buf: [40]u8 = undefined;
-    const cur = std.fmt.bufPrint(&buf, "PAT {d:0>2}: {d} rows  ->", .{
+    const cur = if (sw) blk: {
+        const sm = st.swm.?;
+        const trk: usize = @min(st.len_sw.?, swmod.MAX_TRACKS - 1);
+        const pidx = @min(st.swm_ptns[trk], sm.patterns.len -| 1);
+        var lb: [8]u8 = undefined;
+        const rows = if (pidx < sm.patterns.len) sm.patterns[pidx].rows_data.len else 0;
+        break :blk std.fmt.bufPrint(&buf, "{s}:{d:0>2}: {d} rows  ->", .{
+            std.mem.trimRight(u8, swTrackLabel(st, trk, &lb), " "), pidx + 1, rows,
+        }) catch return;
+    } else std.fmt.bufPrint(&buf, "PAT {d:0>2}: {d} rows  ->", .{
         st.pattern_idx, st.n_rows,
     }) catch return;
     c.putStr(x0 + 3, y0 + 2, cur, theme.text, theme.bg);
     widgets.valueChip(c, x0 + 4 + cur.len, y0 + 2, 4, st.len_entry[0..st.len_entry_n], true, true);
-    const hint = " 1-200  ENTER sets  ESC ";
+    const hint = if (sw) " 1-248  ENTER sets  ESC " else " 1-200  ENTER sets  ESC ";
     if (hint.len + 4 < w)
         c.putStr(x0 + w - hint.len - 3, y0 + h - 1, hint, theme.text_dim, theme.header_bg);
 }

@@ -58,6 +58,14 @@ pub const Scope = union(enum) {
     /// subtune IS another set of orderlists and undoing across that
     /// border would edit a list you cannot see.
     swm_seq: struct { sub: u8, trk: u8 },
+    /// THE RACK as a LIST (II.3) — the delete verbs' home. One stack
+    /// for every rack delete, ON PURPOSE: strict LIFO means each
+    /// delete package unwinds in exactly the world it was made in
+    /// (no package ever needs renumbering by a later delete). The
+    /// cursor reaches it from the rack's button row / an empty rack —
+    /// and ^Z on a rack slot with no history of its own falls through
+    /// to here (main.zig's rule).
+    rack,
     project, // the cockpit
     /// THE MIXER (M17) — one scope for the whole console, exactly as
     /// `.channels` is one scope for the whole table: the room is one
@@ -135,6 +143,143 @@ pub const Addr = union(enum) {
     mix_comp,
     /// The master limiter; the value is a `.lim`.
     mix_lim,
+    // ---- the snapshot class (II.2) ----------------------------------
+    /// An IT pattern's LENGTH (`.it_pattern` scope names which). The
+    /// value is a `.pat_geo` — the arena never frees, so {rows, cells}
+    /// restores a resize verbatim: two words, no copy. STRUCTURAL: the
+    /// apply runs inside the device-stopped cycle (the audio thread
+    /// walks pattern cells, and this record moves the pointer).
+    pat_len,
+    /// An SWM pattern's LENGTH (`.swm_pattern` scope). The value is a
+    /// `.blob` of the whole row payload (4 bytes a row), because a
+    /// shrink drops rows the undo must bring back — and patterns are
+    /// capacity-backed since II.2, so the apply is LIVE (setSeq's
+    /// discipline), no cycle.
+    swm_pat_len,
+    /// A rack DELETE (II.3, `.rack` scope): `before` is a `.blob`
+    /// holding a packed `RackDel` — the object verbatim, its slot, and
+    /// the coordinates of every reference the delete emptied — and
+    /// `after` is `.none`. STRUCTURAL (the apply tears the graph down).
+    rack_del,
+};
+
+/// Which rack list a delete package belongs to.
+pub const RackKind = enum(u8) { sample, instrument, swi };
+
+/// II.3's delete package — everything a rack delete owes the history.
+/// `pack` writes explicit little-endian bytes; `unpack` returns views
+/// INTO the blob (records outlive nothing — the store owns the bytes).
+/// The object bytes are the struct VERBATIM (in-process only: arena
+/// pointers inside stay valid because the arena never frees, and file
+/// operations clear every scope).
+pub const RackDel = struct {
+    kind: RackKind,
+    at: u16, // 0-based slot the object left
+    dirty: bool = false, // swi only: the pool's unsaved-edit flag
+    /// Did pattern cells participate at DELETE time? Recorded, not
+    /// derived: the SOUNDS mode can flip between the delete and its
+    /// undo, and the ins column's namespace flips with it — the undo
+    /// must mirror the renumbering that HAPPENED, not the one the
+    /// current mode would do.
+    cells_on: bool = false,
+    name: []const u8 = "", // display name at delete time (the popup line)
+    obj: []const u8 = "", // raw struct bytes
+    path: []const u8 = "", // swi only: the pool path
+    file: []const u8 = "", // swi only: the pool's file basename
+    cells: []const u8 = "", // n*6: (pat u16, row u16, chan u16) emptied
+    maps: []const u8 = "", // n*6: (ins u16, key u16, 0) emptied
+
+    pub const Coord = struct { a: u16, b: u16, c: u16 };
+
+    pub fn nCells(self: *const RackDel) usize {
+        return self.cells.len / 6;
+    }
+    pub fn nMaps(self: *const RackDel) usize {
+        return self.maps.len / 6;
+    }
+    pub fn cellAt(self: *const RackDel, i: usize) Coord {
+        return coordAt(self.cells, i);
+    }
+    pub fn mapAt(self: *const RackDel, i: usize) Coord {
+        return coordAt(self.maps, i);
+    }
+    fn coordAt(bytes: []const u8, i: usize) Coord {
+        const o = i * 6;
+        return .{
+            .a = std.mem.readInt(u16, bytes[o..][0..2], .little),
+            .b = std.mem.readInt(u16, bytes[o + 2 ..][0..2], .little),
+            .c = std.mem.readInt(u16, bytes[o + 4 ..][0..2], .little),
+        };
+    }
+
+    /// The slot's rack label at delete time ("P05" / "I03" / "S02").
+    pub fn slotText(self: *const RackDel, buf: []u8) []const u8 {
+        const c: u8 = switch (self.kind) {
+            .sample => 'P',
+            .instrument => 'I',
+            .swi => 'S',
+        };
+        return std.fmt.bufPrint(buf, "{c}{d:0>2}", .{ c, self.at + 1 }) catch "?";
+    }
+
+    pub fn pack(self: *const RackDel, gpa: std.mem.Allocator) ![]u8 {
+        var out: std.ArrayList(u8) = .{};
+        errdefer out.deinit(gpa);
+        try out.append(gpa, @intFromEnum(self.kind));
+        try appendInt(&out, gpa, self.at);
+        try out.append(gpa, @intFromBool(self.dirty));
+        try out.append(gpa, @intFromBool(self.cells_on));
+        try appendInt(&out, gpa, @as(u16, @intCast(self.name.len)));
+        try appendInt(&out, gpa, @as(u16, @intCast(self.obj.len)));
+        try appendInt(&out, gpa, @as(u16, @intCast(self.path.len)));
+        try appendInt(&out, gpa, @as(u16, @intCast(self.file.len)));
+        try appendInt(&out, gpa, @as(u32, @intCast(self.cells.len)));
+        try appendInt(&out, gpa, @as(u32, @intCast(self.maps.len)));
+        try out.appendSlice(gpa, self.name);
+        try out.appendSlice(gpa, self.obj);
+        try out.appendSlice(gpa, self.path);
+        try out.appendSlice(gpa, self.file);
+        try out.appendSlice(gpa, self.cells);
+        try out.appendSlice(gpa, self.maps);
+        return out.toOwnedSlice(gpa);
+    }
+
+    fn appendInt(out: *std.ArrayList(u8), gpa: std.mem.Allocator, v: anytype) !void {
+        var b: [@sizeOf(@TypeOf(v))]u8 = undefined;
+        std.mem.writeInt(@TypeOf(v), &b, v, .little);
+        try out.appendSlice(gpa, &b);
+    }
+
+    pub fn unpack(bytes: []const u8) ?RackDel {
+        if (bytes.len < 21) return null; // the fixed header
+        var d = RackDel{
+            .kind = std.meta.intToEnum(RackKind, bytes[0]) catch return null,
+            .at = std.mem.readInt(u16, bytes[1..3], .little),
+            .dirty = bytes[3] != 0,
+            .cells_on = bytes[4] != 0,
+        };
+        const name_len = std.mem.readInt(u16, bytes[5..7], .little);
+        const obj_len = std.mem.readInt(u16, bytes[7..9], .little);
+        const path_len = std.mem.readInt(u16, bytes[9..11], .little);
+        const file_len = std.mem.readInt(u16, bytes[11..13], .little);
+        const cells_len = std.mem.readInt(u32, bytes[13..17], .little);
+        const maps_len = std.mem.readInt(u32, bytes[17..21], .little);
+        var o: usize = 21;
+        const total = @as(usize, name_len) + obj_len + path_len + file_len + cells_len + maps_len;
+        if (bytes.len < o + total) return null;
+        d.name = bytes[o..][0..name_len];
+        o += name_len;
+        d.obj = bytes[o..][0..obj_len];
+        o += obj_len;
+        d.path = bytes[o..][0..path_len];
+        o += path_len;
+        d.file = bytes[o..][0..file_len];
+        o += file_len;
+        d.cells = bytes[o..][0..cells_len];
+        o += cells_len;
+        d.maps = bytes[o..][0..maps_len];
+        return d;
+    }
 };
 
 /// The unit's whole value. Anything bigger than a scalar rides a blob
@@ -155,6 +300,11 @@ pub const Value = union(enum) {
     comp: struct { on: bool, thr: f32, ratio: f32, atk: f32, rel: f32, mk: f32 },
     /// the master limiter's whole state
     lim: struct { on: bool, ceil: f32 },
+    /// an IT pattern's whole geometry (II.2): a POINTER into the
+    /// module arena, which never frees — so this is a snapshot that
+    /// costs two words. NOT store-owned (take/release pass it through);
+    /// file operations clear every scope before the arena dies.
+    pat_geo: struct { rows: u16, cells: []itf.Cell },
 };
 
 pub const Record = struct {
@@ -201,6 +351,16 @@ pub const Store = struct {
     /// Bytes held in record blobs — a budget the snapshot classes will
     /// want; zero while only patches are recorded.
     blob_bytes: usize = 0,
+    /// SAVE-POINT TRACKING (II.4): how far the document has walked
+    /// from the last save, in RECORDS — +1 for every new or redone
+    /// record, −1 for every undone one. 0 = the document IS the saved
+    /// one (so the `*` can disappear when you undo back to it).
+    /// Negative = BELOW the save point (undone past it).
+    unsaved: i64 = 0,
+    /// The counter lost its meaning until the next save: an edit
+    /// BRANCHED below the save point (its redo path back is gone), or
+    /// a record was lost where an edit landed (push's OOM clear).
+    tainted: bool = false,
 
     pub fn init(gpa: std.mem.Allocator) Store {
         return .{ .gpa = gpa };
@@ -241,6 +401,9 @@ pub const Store = struct {
         {
             const top = &st.recs[st.len - 1];
             const taken = self.take(after) catch {
+                // the edit APPLIED but its record is gone: the counter
+                // can no longer prove cleanliness (II.4)
+                self.tainted = true;
                 self.clearScope(scope);
                 return;
             };
@@ -251,15 +414,22 @@ pub const Store = struct {
 
         self.closeRun();
         const b = self.take(before) catch {
+            self.tainted = true;
             self.clearScope(scope);
             return;
         };
         const a = self.take(after) catch {
             var tmp = b;
             self.release(&tmp);
+            self.tainted = true;
             self.clearScope(scope);
             return;
         };
+        // II.4: a NEW record while below the save point destroys the
+        // redo path back to it — dirty until the next save, whatever
+        // the counter says from here
+        if (self.unsaved < 0) self.tainted = true;
+        self.unsaved += 1;
 
         // NO BRANCHES: a new edit drops whatever was undone
         if (st.cursor < st.len) {
@@ -326,6 +496,7 @@ pub const Store = struct {
                 while (i > 0 and st.recs[i - 1].group == g) i -= 1;
                 const out = st.recs[i..st.cursor];
                 st.cursor = i;
+                self.unsaved -= @intCast(out.len); // II.4: toward the save
                 return out;
             },
             .redo => {
@@ -335,9 +506,29 @@ pub const Store = struct {
                 while (i < st.len and st.recs[i].group == g) i += 1;
                 const out = st.recs[st.cursor..i];
                 st.cursor = i;
+                self.unsaved += @intCast(out.len);
                 return out;
             },
         }
+    }
+
+    // ------------------------------------------------ save point (II.4)
+
+    /// A save happened: the document AS IT IS is the reference the `*`
+    /// measures against from now on. Ends the open gesture too — a
+    /// keystroke folding across a save would move the document without
+    /// moving the counter.
+    pub fn markSaved(self: *Store) void {
+        self.unsaved = 0;
+        self.tainted = false;
+        self.closeRun();
+    }
+
+    /// Is the document provably the saved one? Counting covers every
+    /// RECORDED edit; anything unrecorded is the session's sticky flag
+    /// (imports, structural ops without records), OR'd in by the caller.
+    pub fn isClean(self: *const Store) bool {
+        return self.unsaved == 0 and !self.tainted;
     }
 
     /// How many steps each direction — for the status line's signpost
@@ -433,9 +624,110 @@ pub const Store = struct {
         }
     }
 
-    /// A new document: nothing that came before means anything now.
+    /// A new document: nothing that came before means anything now —
+    /// the save-point counter included (a fresh document is clean).
     pub fn clearAll(self: *Store) void {
         self.deinit();
+        self.unsaved = 0;
+        self.tainted = false;
+    }
+
+    // -------------------------------------- the renumber pass (II.3)
+    //
+    // "A verb that RENUMBERS a namespace renumbers the undo records in
+    // the SAME pass" (M14, rule 3) — or a replayed record repoints a
+    // note at a different sound. The delete verbs call these with
+    // `.redo` when deleting and `.undo` when taking a delete back.
+    // Map, delete direction: ==gone -> 0 (emptied, like the document),
+    // >gone -> -1. Inverse: >=gone -> +1; the emptied stay 0 — the
+    // DOCUMENT's own cells come back via the package's coordinate
+    // list, while a record that named the deleted sound decays to
+    // "none" (it can never again point at a DIFFERENT sound, which is
+    // the rule's whole point).
+
+    fn renumRef(v: u8, gone: u8, dir: Dir) u8 {
+        return switch (dir) {
+            .redo => if (v == gone) 0 else if (v > gone) v - 1 else v,
+            .undo => if (v >= gone) v + 1 else v,
+        };
+    }
+
+    /// Re-key one scope (a slot's history follows its object when a
+    /// delete shifts the list). The caller walks in an order that
+    /// keeps targets vacant; a stale survivor at `to` is dropped.
+    pub fn renameScope(self: *Store, from: Scope, to: Scope) void {
+        const st = self.find(from) orelse return;
+        self.clearScope(to);
+        st.scope = to;
+    }
+
+    /// Every `.cell` record on the channels in `chan_mask` (bit ch =
+    /// that channel's ins byte speaks the deleted namespace) with
+    /// 0 < ins <= max_ins gets the map. Both values of every record —
+    /// before and after alike replay into the renumbered world.
+    pub fn renumberCells(self: *Store, chan_mask: u64, max_ins: u8, gone: u8, dir: Dir) void {
+        for (self.stacks) |slot| {
+            const st = slot orelse continue;
+            if (st.scope != .it_pattern) continue;
+            for (st.recs[0..st.len]) |*rec| {
+                if (rec.addr != .cell) continue;
+                const ch = rec.addr.cell.chan;
+                if (ch >= 64 or (chan_mask >> @intCast(ch)) & 1 == 0) continue;
+                inline for ([2]*Value{ &rec.before, &rec.after }) |vp| {
+                    switch (vp.*) {
+                        .cell => |*c| if (c.ins != 0 and c.ins <= max_ins) {
+                            c.ins = renumRef(c.ins, gone, dir);
+                        },
+                        else => {},
+                    }
+                }
+            }
+        }
+    }
+
+    /// Every note-map record's SAMPLE reference (`.ii_map` words and
+    /// `.ii_map_all` blobs) gets the map — a P## delete renumbers what
+    /// instrument maps point at.
+    pub fn renumberMapSamples(self: *Store, gone: u8, dir: Dir) void {
+        for (self.stacks) |slot| {
+            const st = slot orelse continue;
+            if (st.scope != .it_instrument) continue;
+            for (st.recs[0..st.len]) |*rec| {
+                switch (rec.addr) {
+                    .ii_map => {
+                        inline for ([2]*Value{ &rec.before, &rec.after }) |vp| {
+                            switch (vp.*) {
+                                .word => |*w| {
+                                    const smp: u8 = @intCast(w.* & 0xFF);
+                                    if (smp != 0)
+                                        w.* = (w.* & ~@as(u32, 0xFF)) | renumRef(smp, gone, dir);
+                                },
+                                else => {},
+                            }
+                        }
+                    },
+                    .ii_map_all => {
+                        inline for ([2]*Value{ &rec.before, &rec.after }) |vp| {
+                            switch (vp.*) {
+                                // the blob is store-owned heap: mutable
+                                .blob => |b| if (b.len % @sizeOf(itf.NoteMapEntry) == 0) {
+                                    const entries = std.mem.bytesAsSlice(
+                                        itf.NoteMapEntry,
+                                        @constCast(b),
+                                    );
+                                    for (entries) |*e| {
+                                        if (e.sample != 0)
+                                            e.sample = renumRef(e.sample, gone, dir);
+                                    }
+                                },
+                                else => {},
+                            }
+                        }
+                    },
+                    else => {},
+                }
+            }
+        }
     }
 
     // -------------------------------------------------------- internals
@@ -528,7 +820,9 @@ pub const Store = struct {
 pub fn scopeName(scope: Scope, buf: []u8) []const u8 {
     return switch (scope) {
         .it_pattern => |p| std.fmt.bufPrint(buf, "PATTERN {d:0>2}", .{p}) catch "PATTERN",
-        .swm_pattern => |p| std.fmt.bufPrint(buf, "SWM PATTERN {d:0>2}", .{p}) catch "SWM PATTERN",
+        // 1-BASED, like every SWM-side surface: patterns[0] IS pattern
+        // number 1 (the captions, the matrix, ^G all agree — s25)
+        .swm_pattern => |p| std.fmt.bufPrint(buf, "SW PHRASE {d:0>2}", .{p + 1}) catch "SW PHRASE",
         .swi => |s| std.fmt.bufPrint(buf, "{c}{d:0>2}", .{
             @as(u8, if (s.bank == .pool) 'S' else 'W'),
             s.idx + 1,
@@ -548,6 +842,7 @@ pub fn scopeName(scope: Scope, buf: []u8) []const u8 {
                 sq.trk / swmod.VOICES + 1, sq.trk % swmod.VOICES + 1, sq.sub + 1,
             }) catch "SWM SEQ"),
         .project => "PROJECT",
+        .rack => "THE RACK",
         .mixer => "MIXER",
     };
 }
@@ -631,6 +926,8 @@ pub fn addrText(addr: Addr, buf: []u8) []const u8 {
         .mix_chan_eq => |c| std.fmt.bufPrint(buf, "CH{d:0>2} EQ", .{c + 1}) catch "EQ",
         .mix_comp => "MASTER COMP",
         .mix_lim => "MASTER LIM",
+        .pat_len, .swm_pat_len => "LENGTH",
+        .rack_del => "DELETE",
     };
 }
 
@@ -809,6 +1106,29 @@ pub fn describe(rec: Record, sd: bool, buf: []u8) []const u8 {
                 describeEnvDiff(valText(rec.before), valText(rec.after), &d) orelse "edit",
             }) catch where;
         },
+        // the snapshot class (II.2): the line is the two lengths
+        .pat_len => std.fmt.bufPrint(buf, "{s}  {d} > {d} rows", .{
+            where, valGeo(rec.before).rows, valGeo(rec.after).rows,
+        }) catch where,
+        .swm_pat_len => std.fmt.bufPrint(buf, "{s}  {d} > {d} rows", .{
+            where, valText(rec.before).len / 4, valText(rec.after).len / 4,
+        }) catch where,
+        // a delete's line names the slot, the sound, and what it took
+        // with it — the popup is the receipt's long form
+        .rack_del => blk: {
+            const d = RackDel.unpack(valText(rec.before)) orelse
+                break :blk std.fmt.bufPrint(buf, "{s}", .{where}) catch where;
+            var sb: [4]u8 = undefined;
+            const refs = d.nCells() + d.nMaps();
+            break :blk (if (refs > 0)
+                std.fmt.bufPrint(buf, "{s} {s} \"{s}\"  ({d} refs emptied)", .{
+                    where, d.slotText(&sb), d.name, refs,
+                })
+            else
+                std.fmt.bufPrint(buf, "{s} {s} \"{s}\"", .{
+                    where, d.slotText(&sb), d.name,
+                })) catch where;
+        },
     };
 }
 
@@ -923,6 +1243,13 @@ fn valCell(v: Value) itf.Cell {
     return switch (v) {
         .cell => |c| c,
         else => .{},
+    };
+}
+const GeoVal = @FieldType(Value, "pat_geo");
+fn valGeo(v: Value) GeoVal {
+    return switch (v) {
+        .pat_geo => |g| g,
+        else => .{ .rows = 0, .cells = &.{} },
     };
 }
 fn valRow(v: Value) swmod.Row {
@@ -1471,4 +1798,161 @@ test "describe: an SWM row shows the note by name and the bytes raw" {
         "R04  ... .. .. .. > C-4 02 03 48",
         describe(rec, false, &buf),
     );
+}
+
+// THE SNAPSHOT CLASS (II.2): a pat_geo value is a POINTER into the
+// module arena — the store must pass it through untouched (no copy, no
+// free; the arena outlives every record) and hand it back verbatim.
+test "pat_len: the geometry snapshot survives the store by reference" {
+    var s = Store.init(t.allocator);
+    defer s.deinit();
+    var cells = [_]itf.Cell{.{ .note = 49 }} ** 4;
+    s.push(
+        P0,
+        .pat_len,
+        .{ .pat_geo = .{ .rows = 64, .cells = &cells } },
+        .{ .pat_geo = .{ .rows = 8, .cells = &cells } },
+        1,
+    );
+    try t.expectEqual(@as(usize, 0), s.blob_bytes); // no copy was made
+    const u = s.step(P0, .undo).?;
+    try t.expectEqual(@as(u16, 64), u[0].before.pat_geo.rows);
+    // the SAME pointer, not a copy — restoring it restores the cells
+    try t.expectEqual(@as([*]itf.Cell, &cells), u[0].before.pat_geo.cells.ptr);
+    var buf: [80]u8 = undefined;
+    try t.expectEqualStrings("LENGTH  64 > 8 rows", describe(u[0], false, &buf));
+}
+
+// SAVE-POINT TRACKING (II.4): the `*` disappears when you undo back
+// to the last save — and can never lie about it.
+test "save point: undo back to the save is clean, branching taints" {
+    var s = Store.init(t.allocator);
+    defer s.deinit();
+    try t.expect(s.isClean()); // a fresh store is at its save point
+    s.push(P0, A0, cellV(0, 0), cellV(49, 0), 1);
+    s.closeRun();
+    try t.expect(!s.isClean());
+    s.markSaved();
+    try t.expect(s.isClean());
+    // edit, undo: back at the save — clean again
+    s.push(P0, A0, cellV(49, 0), cellV(50, 0), 2);
+    s.closeRun();
+    try t.expect(!s.isClean());
+    _ = s.step(P0, .undo);
+    try t.expect(s.isClean());
+    // redo walks away again, undo returns
+    _ = s.step(P0, .redo);
+    try t.expect(!s.isClean());
+    _ = s.step(P0, .undo);
+    try t.expect(s.isClean());
+    // undo BELOW the save point: dirty (the doc is older than the save)
+    _ = s.step(P0, .undo);
+    try t.expect(!s.isClean());
+    _ = s.step(P0, .redo);
+    try t.expect(s.isClean());
+    // a fold moves the document but not the counter — the save closed
+    // the run, so a fresh record counts (the markSaved-closeRun rule)
+    s.push(P0, A0, cellV(50, 0), cellV(50, 1), 3);
+    s.push(P0, A0, cellV(50, 1), cellV(50, 2), 3); // folds
+    try t.expectEqual(@as(i64, 1), s.unsaved);
+    _ = s.step(P0, .undo);
+    try t.expect(s.isClean());
+    // BRANCH below the save point: a new edit there taints until save
+    _ = s.step(P0, .undo);
+    s.push(P0, A0, cellV(0, 0), cellV(60, 0), 4);
+    try t.expect(!s.isClean());
+    _ = s.step(P0, .undo); // even "back" cannot prove cleanliness now
+    try t.expect(!s.isClean());
+    s.markSaved();
+    try t.expect(s.isClean());
+    // groups count record-wise both ways
+    s.beginGroup();
+    s.push(P0, A0, cellV(60, 0), cellV(61, 0), 5);
+    s.push(P0, .{ .cell = .{ .row = 9, .chan = 0 } }, cellV(0, 0), cellV(62, 0), 5);
+    s.endGroup();
+    try t.expectEqual(@as(i64, 2), s.unsaved);
+    _ = s.step(P0, .undo); // one press, the whole group
+    try t.expect(s.isClean());
+}
+
+test "save point: clearAll resets to clean (a new document)" {
+    var s = Store.init(t.allocator);
+    defer s.deinit();
+    s.push(P0, A0, cellV(0, 0), cellV(49, 0), 1);
+    s.clearAll();
+    try t.expect(s.isClean());
+}
+
+// THE RENUMBER PASS (II.3): records mirror a delete's renumbering in
+// the same pass — and mirror it BACK on undo, except the emptied refs,
+// which decay to none (they may never point at a different sound).
+test "renumberCells: masked channels, the gone/shift map, both values" {
+    var s = Store.init(t.allocator);
+    defer s.deinit();
+    s.push(P0, A0, cellV(49, 4), cellV(49, 5), 1); // ch 0: in the mask
+    s.closeRun();
+    s.push(P0, .{ .cell = .{ .row = 1, .chan = 2 } }, cellV(49, 5), cellV(49, 9), 2); // ch 2: NOT
+    s.renumberCells(0b001, 99, 5, .redo); // delete sample 5
+    const v = s.view(P0);
+    try t.expectEqual(@as(u8, 4), v.recs[0].before.cell.ins); // < gone: kept
+    try t.expectEqual(@as(u8, 0), v.recs[0].after.cell.ins); // == gone: emptied
+    try t.expectEqual(@as(u8, 5), v.recs[1].before.cell.ins); // masked out: untouched
+    s.renumberCells(0b001, 99, 5, .undo); // the delete comes back
+    try t.expectEqual(@as(u8, 4), s.view(P0).recs[0].before.cell.ins);
+    try t.expectEqual(@as(u8, 0), s.view(P0).recs[0].after.cell.ins); // decayed, documented
+    // shift: a ref ABOVE the hole moves down and back up
+    s.push(P0, .{ .cell = .{ .row = 2, .chan = 0 } }, cellV(49, 9), cellV(49, 9), 3);
+    s.renumberCells(0b001, 99, 5, .redo);
+    try t.expectEqual(@as(u8, 8), s.view(P0).recs[2].after.cell.ins);
+    s.renumberCells(0b001, 99, 5, .undo);
+    try t.expectEqual(@as(u8, 9), s.view(P0).recs[2].after.cell.ins);
+}
+
+test "renameScope: a slot's history follows its object" {
+    var s = Store.init(t.allocator);
+    defer s.deinit();
+    const S5 = Scope{ .sample = 5 };
+    const S4 = Scope{ .sample = 4 };
+    s.push(S5, .{ .smp_field = 1 }, .{ .word = 10 }, .{ .word = 20 }, 1);
+    s.renameScope(S5, S4);
+    try t.expectEqual(@as(usize, 1), s.depth(S4, .undo));
+    try t.expectEqual(@as(usize, 0), s.depth(S5, .undo));
+}
+
+test "RackDel: pack/unpack round trip, views into the blob" {
+    const cells = [_]u8{ 1, 0, 2, 0, 3, 0, 9, 0, 8, 0, 7, 0 }; // 2 coords
+    const d = RackDel{
+        .kind = .sample,
+        .at = 4,
+        .name = "kick",
+        .obj = "OBJBYTES",
+        .cells = &cells,
+    };
+    const bytes = try d.pack(t.allocator);
+    defer t.allocator.free(bytes);
+    const u = RackDel.unpack(bytes).?;
+    try t.expectEqual(RackKind.sample, u.kind);
+    try t.expectEqual(@as(u16, 4), u.at);
+    try t.expectEqualStrings("kick", u.name);
+    try t.expectEqualStrings("OBJBYTES", u.obj);
+    try t.expectEqual(@as(usize, 2), u.nCells());
+    try t.expectEqual(RackDel.Coord{ .a = 9, .b = 8, .c = 7 }, u.cellAt(1));
+    try t.expectEqual(@as(usize, 0), u.nMaps());
+    var buf: [96]u8 = undefined;
+    const rec = Record{ .addr = .rack_del, .before = .{ .blob = bytes }, .after = .none };
+    try t.expectEqualStrings("DELETE P05 \"kick\"  (2 refs emptied)", describe(rec, false, &buf));
+}
+
+test "describe: an swm_pat_len blob pair reads as the two lengths" {
+    var s = Store.init(t.allocator);
+    defer s.deinit();
+    const before = [_]u8{0} ** (40 * 4); // 40 packed rows
+    const after = [_]u8{0} ** (8 * 4); // 8
+    s.push(.{ .swm_pattern = 0 }, .swm_pat_len, .{ .blob = &before }, .{ .blob = &after }, 1);
+    const u = s.step(.{ .swm_pattern = 0 }, .undo).?;
+    var buf: [80]u8 = undefined;
+    try t.expectEqualStrings("LENGTH  40 > 8 rows", describe(u[0], false, &buf));
+    var nbuf: [32]u8 = undefined;
+    // 1-BASED, the phrase convention (patterns[0] IS pattern number 1)
+    try t.expectEqualStrings("SW PHRASE 01", scopeName(.{ .swm_pattern = 0 }, &nbuf));
 }

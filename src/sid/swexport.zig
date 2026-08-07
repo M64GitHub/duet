@@ -149,7 +149,7 @@ pub fn build(
     defer empty_map.deinit();
     var pats: std.ArrayList(swmod.Pattern) = .{};
     errdefer {
-        for (pats.items) |p| gpa.free(p.rows_data);
+        for (pats.items) |p| swmod.freePatternRows(gpa, p.rows_data);
         pats.deinit(gpa);
     }
     var seqs: [swmod.MAX_TRACKS]std.ArrayList(u8) = @splat(.{});
@@ -234,7 +234,7 @@ fn convertPattern(
     st: *Stats,
 ) BuildError!u8 {
     const rows = try gpa.alloc(swmod.Row, itp.rows);
-    errdefer gpa.free(rows);
+    defer gpa.free(rows); // appendPattern COPIES (capacity contract)
     var any = false;
     for (rows, 0..) |*out, r| {
         const cell = itp.at(r, chan);
@@ -267,10 +267,8 @@ fn convertPattern(
         if (row.note != 0 or row.ins != 0 or row.fx != 0) any = true;
         out.* = row;
     }
-    if (!any) { // nothing on this voice: share the empty pattern
-        gpa.free(rows);
+    if (!any) // nothing on this voice: share the empty pattern
         return emptyPattern(gpa, pats, empty_map, itp.rows);
-    }
     return appendPattern(gpa, pats, rows, itp.rows);
 }
 
@@ -282,21 +280,26 @@ fn emptyPattern(
 ) BuildError!u8 {
     if (empty_map.get(rows)) |n| return n;
     const rd = try gpa.alloc(swmod.Row, rows);
-    errdefer gpa.free(rd);
+    defer gpa.free(rd);
     for (rd) |*r| r.* = .{};
     const n = try appendPattern(gpa, pats, rd, rows);
     try empty_map.put(rows, n);
     return n;
 }
 
+/// The one road into the pattern list — COPIES through
+/// allocPatternRows, so every built module speaks the capacity
+/// contract SwModule.deinit (and the II.2 resize verb) relies on.
 fn appendPattern(
     gpa: std.mem.Allocator,
     pats: *std.ArrayList(swmod.Pattern),
-    rows_data: []swmod.Row,
+    rows_data: []const swmod.Row,
     rows: u16,
 ) BuildError!u8 {
     if (pats.items.len >= 0x7F) return BuildError.TooManyPatterns;
-    try pats.append(gpa, .{ .rows_data = rows_data, .rows = @intCast(rows) });
+    const backed = try swmod.allocPatternRows(gpa, rows_data);
+    errdefer swmod.freePatternRows(gpa, backed);
+    try pats.append(gpa, .{ .rows_data = backed, .rows = @intCast(rows) });
     return @intCast(pats.items.len); // 1-based
 }
 
@@ -312,7 +315,7 @@ fn authorField(s: []const u8) [40]u8 {
 fn deinitPartial(gpa: std.mem.Allocator, mod: *swmod.SwModule) void {
     for (mod.sequences) |s| swmod.freeSeq(gpa, s);
     if (mod.sequences.len > 0) gpa.free(mod.sequences);
-    for (mod.patterns) |p| gpa.free(p.rows_data);
+    for (mod.patterns) |p| swmod.freePatternRows(gpa, p.rows_data);
     if (mod.patterns.len > 0) gpa.free(mod.patterns);
     if (mod.instruments.len > 0) gpa.free(mod.instruments);
     if (mod.chords.len > 0) gpa.free(mod.chords);

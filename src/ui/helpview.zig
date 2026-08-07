@@ -241,6 +241,8 @@ fn drawGlobal(
         kv(p, rx, y, rw, km, a);
         y += 1;
     }
+    fixed(p, rx, y, "ENTER", "in ^U: travel to line");
+    y += 1;
     y += 1;
     sec(p, rx, y, "IN THE FILE DIALOG");
     // putStr is byte-wise ASCII (GOTCHAS): the separator dot is a

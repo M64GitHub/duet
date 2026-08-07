@@ -138,6 +138,11 @@ pub const Pattern = struct {
     /// these (the byte stream's $FF terminator == rows_data.len); the
     /// file's row-count byte below is display metadata and matches
     /// rows_data.len in every valid file.
+    ///
+    /// CAPACITY-BACKED since II.2 (the allocSeq move): a loader-made
+    /// pattern sits in a `@max(ROWS_CAP, n)`-row allocation, so the
+    /// LENGTH can move live under a running transport — the player
+    /// bounds-checks every `rowAt` and never caches a length.
     rows_data: []Row,
     /// Row-count byte from the file (the C64 editor's pattern length).
     rows: u8,
@@ -146,6 +151,51 @@ pub const Pattern = struct {
         return if (i < self.rows_data.len) self.rows_data[i] else .{};
     }
 };
+
+/// The longest pattern the WRITER can emit (SWM-spec.src's 248 rows /
+/// 249 stream bytes — swwriter enforces both). Also the row capacity
+/// behind every loader-made pattern, so resizing is a length move.
+pub const ROWS_CAP: usize = 248;
+
+/// The allocation behind every live pattern: `@max(ROWS_CAP, n)` rows,
+/// so the length can move without the pointer ever moving (allocSeq's
+/// contract, row-shaped). A zero-row source stays the empty slice —
+/// degenerate patterns keep their old read-only behaviour.
+pub fn allocPatternRows(a: std.mem.Allocator, src: []const Row) ![]Row {
+    if (src.len == 0) return &.{};
+    const buf = try a.alloc(Row, @max(ROWS_CAP, src.len));
+    @memcpy(buf[0..src.len], src);
+    return buf[0..src.len];
+}
+
+/// The other half of the allocPatternRows contract (freeSeq's shape):
+/// edits never grow a pattern past ROWS_CAP (`setPatternLen` refuses),
+/// so an oversize foreign pattern still has its original length and a
+/// shorter one sits in a ROWS_CAP buffer.
+pub fn freePatternRows(a: std.mem.Allocator, rows_data: []Row) void {
+    if (rows_data.len == 0) return;
+    a.free(rows_data.ptr[0..@max(ROWS_CAP, rows_data.len)]);
+}
+
+/// The DEPACKED stream length the writer will need for these rows —
+/// 1 terminator slot + 1, 2, 3 or 4 bytes per row (emitRow's sizes;
+/// an empty row is one byte before RLE, and RLE never grows it).
+/// swwriter refuses a pattern past MAX_PATTERN_BYTES = 249, so a
+/// resize verb must ask FIRST or it creates a module that cannot save.
+pub fn patternStreamLen(rows: []const Row) usize {
+    var n: usize = 1; // the terminator slot
+    for (rows) |r| {
+        n += if (r.ins == 0 and r.fx == 0)
+            @as(usize, 1)
+        else if (r.fx == 0)
+            2
+        else if (r.fx < 0x20)
+            4
+        else
+            3;
+    }
+    return n;
+}
 
 /// The raw header of a fresh n-chip module, corpus-shaped: the magic,
 /// fspeed 1, highlight 4, mute/solo all $FF (one byte per channel),
@@ -233,11 +283,54 @@ pub const SwModule = struct {
         return true;
     }
 
+    /// Resize a pattern LIVE (II.2) — the column IS the pattern, so
+    /// this is the SW face of the `l` popup. Length-only over the
+    /// capacity backing: grow writes empty payload rows first and the
+    /// length last, shrink moves the length first (setSeq's torn-read
+    /// discipline — the player bounds-checks every rowAt). Refuses
+    /// what allocPatternRows cannot vouch for (empty, or a foreign
+    /// oversize pattern, which stays read-only).
+    pub fn setPatternLen(self: *SwModule, idx: usize, new_rows: usize) bool {
+        if (idx >= self.patterns.len) return false;
+        const p = &self.patterns[idx];
+        if (p.rows_data.len == 0 or p.rows_data.len > ROWS_CAP) return false;
+        if (new_rows == 0 or new_rows > ROWS_CAP) return false;
+        const buf = p.rows_data.ptr[0..ROWS_CAP];
+        if (new_rows > p.rows_data.len) {
+            @memset(buf[p.rows_data.len..new_rows], .{});
+            p.rows_data = buf[0..new_rows];
+        } else {
+            p.rows_data = buf[0..new_rows];
+        }
+        p.rows = @intCast(new_rows);
+        return true;
+    }
+
+    /// Publish whole pattern CONTENT + length (the undo road: a shrink
+    /// drops rows, so its record carries them and this brings them
+    /// back). Same contract and ordering as setPatternLen.
+    pub fn setPatternRows(self: *SwModule, idx: usize, rows: []const Row) bool {
+        if (idx >= self.patterns.len) return false;
+        const p = &self.patterns[idx];
+        if (p.rows_data.len == 0 or p.rows_data.len > ROWS_CAP) return false;
+        if (rows.len == 0 or rows.len > ROWS_CAP) return false;
+        const buf = p.rows_data.ptr[0..ROWS_CAP];
+        if (rows.len >= p.rows_data.len) {
+            @memcpy(buf[0..rows.len], rows);
+            p.rows_data = buf[0..rows.len];
+        } else {
+            p.rows_data = buf[0..rows.len];
+            @memcpy(buf[0..rows.len], rows);
+        }
+        p.rows = @intCast(rows.len);
+        return true;
+    }
+
     pub fn deinit(self: *SwModule) void {
         const a = self.allocator;
         for (self.sequences) |s| freeSeq(a, s);
         a.free(self.sequences);
-        for (self.patterns) |p| a.free(p.rows_data);
+        for (self.patterns) |p| freePatternRows(a, p.rows_data);
         a.free(self.patterns);
         a.free(self.instruments);
         a.free(self.chords);
@@ -322,7 +415,7 @@ pub fn load(allocator: std.mem.Allocator, bytes: []const u8) LoadError!*SwModule
         const a = allocator;
         for (mod.sequences) |s| freeSeq(a, s);
         if (mod.sequences.len > 0) a.free(mod.sequences);
-        for (mod.patterns) |p| a.free(p.rows_data);
+        for (mod.patterns) |p| freePatternRows(a, p.rows_data);
         if (mod.patterns.len > 0) a.free(mod.patterns);
         if (mod.instruments.len > 0) a.free(mod.instruments);
         if (mod.chords.len > 0) a.free(mod.chords);
@@ -438,10 +531,12 @@ pub fn load(allocator: std.mem.Allocator, bytes: []const u8) LoadError!*SwModule
                 }
             }
             var rl: std.ArrayList(Row) = .{};
-            errdefer rl.deinit(allocator);
+            defer rl.deinit(allocator);
             var it = RowIter{ .data = data };
             while (it.next()) |r| try rl.append(allocator, r);
-            pats[i] = .{ .rows_data = try rl.toOwnedSlice(allocator), .rows = rows };
+            // capacity-backed (allocPatternRows), so the editor can
+            // move the LENGTH live — the II.2 phrase-length verb
+            pats[i] = .{ .rows_data = try allocPatternRows(allocator, rl.items), .rows = rows };
         }
     }
 
@@ -1038,6 +1133,70 @@ test "setSeq: capacity-backed publish, pointer never moves" {
     try std.testing.expectEqualSlices(u8, &[_]u8{0x05}, mod.sequences[0]);
     try std.testing.expect(!mod.setSeq(0, &.{})); // empty is not a sequence
     try std.testing.expect(!mod.setSeq(1, &[_]u8{1})); // no such track
+}
+
+test "setPatternLen/setPatternRows: capacity-backed, pointer never moves" {
+    const gpa = std.testing.allocator;
+    const mod = try gpa.create(SwModule);
+    const pats = try gpa.alloc(Pattern, 2);
+    const src = [_]Row{
+        .{ .note = 0x20, .ins = 1 },
+        .{ .note = 0x22 },
+        .{},
+        .{ .note = 0x24, .ins = 2, .fx = 0x03, .val = 0x40 },
+    };
+    pats[0] = .{ .rows_data = try allocPatternRows(gpa, &src), .rows = 4 };
+    pats[1] = .{ .rows_data = &.{}, .rows = 0 }; // degenerate: read-only
+    mod.* = .{
+        .allocator = gpa,
+        .header = undefined,
+        .sequences = try gpa.alloc([]u8, 0),
+        .patterns = pats,
+        .instruments = try gpa.alloc(swinst.SwInstrument, 0),
+        .chords = try gpa.alloc(u8, 0),
+        .chord_bases = @splat(0),
+        .tempo_table = try gpa.alloc(u8, 0),
+        .tempo_prog_bases = @splat(0),
+        .subtune_tempos = try gpa.alloc([2]u8, 0),
+    };
+    defer mod.deinit();
+
+    const base = mod.patterns[0].rows_data.ptr;
+    // grow: the new rows arrive EMPTY, the pointer holds
+    try std.testing.expect(mod.setPatternLen(0, 7));
+    try std.testing.expectEqual(base, mod.patterns[0].rows_data.ptr);
+    try std.testing.expectEqual(@as(usize, 7), mod.patterns[0].rows_data.len);
+    try std.testing.expectEqual(@as(u8, 7), mod.patterns[0].rows);
+    try std.testing.expectEqual(Row{}, mod.patterns[0].rows_data[6]);
+    try std.testing.expectEqual(@as(u8, 0x24), mod.patterns[0].rows_data[3].note);
+    // shrink: length-first, content stays in the buffer for undo blobs
+    try std.testing.expect(mod.setPatternLen(0, 2));
+    try std.testing.expectEqual(@as(usize, 2), mod.patterns[0].rows_data.len);
+    // the undo road restores dropped CONTENT, not just the length
+    try std.testing.expect(mod.setPatternRows(0, &src));
+    try std.testing.expectEqual(base, mod.patterns[0].rows_data.ptr);
+    try std.testing.expectEqualSlices(Row, &src, mod.patterns[0].rows_data);
+    // the rails: 0 rows, past ROWS_CAP, a degenerate pattern, bad idx
+    try std.testing.expect(!mod.setPatternLen(0, 0));
+    try std.testing.expect(!mod.setPatternLen(0, ROWS_CAP + 1));
+    try std.testing.expect(mod.setPatternLen(0, ROWS_CAP)); // the cap itself is legal
+    try std.testing.expect(!mod.setPatternLen(1, 8));
+    try std.testing.expect(!mod.setPatternLen(2, 8));
+}
+
+test "patternStreamLen mirrors the writer's per-row arithmetic" {
+    // empty row 1 · bare note 1 · note+ins 2 · small-FX 3 · big-FX 4
+    const rows = [_]Row{
+        .{},
+        .{ .note = 0x20 },
+        .{ .note = 0x21, .ins = 3 },
+        .{ .note = 0x22, .ins = 3, .fx = 0x21 },
+        .{ .note = 0x23, .ins = 3, .fx = 0x03, .val = 0x10 },
+    };
+    try std.testing.expectEqual(@as(usize, 1 + 1 + 1 + 2 + 3 + 4), patternStreamLen(&rows));
+    // 248 empty rows + terminator = exactly the writer's 249 ceiling
+    const empties: [ROWS_CAP]Row = @splat(.{});
+    try std.testing.expectEqual(@as(usize, 249), patternStreamLen(&empties));
 }
 
 test "entryText/displayEntry: glyphs, and the operand-as-row convention" {

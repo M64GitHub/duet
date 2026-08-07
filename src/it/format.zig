@@ -470,6 +470,44 @@ pub const Module = struct {
         self.samples = list;
     }
 
+    /// removeSample's inverse (II.3, the undo road): put a Sample back
+    /// at its slot, VERBATIM — its name/filename/data pointers still
+    /// point into this arena, which never frees, so the object is the
+    /// one that left. Same surgery rules (graph torn down; the caller
+    /// renumbers references).
+    pub fn insertSample(self: *Module, idx: usize, s: Sample) !void {
+        if (idx > self.samples.len or self.samples.len >= 99) return error.BadSample;
+        const a = self.arena.allocator();
+        const list = try a.alloc(Sample, self.samples.len + 1);
+        @memcpy(list[0..idx], self.samples[0..idx]);
+        list[idx] = s;
+        @memcpy(list[idx + 1 ..], self.samples[idx..]);
+        self.samples = list;
+    }
+
+    /// Drop an instrument slot (II.3). Caller renumbers — the 1-based
+    /// I## number is what an instrument-mode cell's ins byte stores.
+    pub fn removeInstrument(self: *Module, idx: usize) !void {
+        if (idx >= self.instruments.len) return error.BadInstrument;
+        const a = self.arena.allocator();
+        const list = try a.alloc(Instrument, self.instruments.len - 1);
+        @memcpy(list[0..idx], self.instruments[0..idx]);
+        @memcpy(list[idx..], self.instruments[idx + 1 ..]);
+        self.instruments = list;
+    }
+
+    /// removeInstrument's inverse — the same verbatim-restore argument
+    /// as insertSample (name in the arena, envelopes/map by value).
+    pub fn insertInstrument(self: *Module, idx: usize, ins: Instrument) !void {
+        if (idx > self.instruments.len or self.instruments.len >= 99) return error.BadInstrument;
+        const a = self.arena.allocator();
+        const list = try a.alloc(Instrument, self.instruments.len + 1);
+        @memcpy(list[0..idx], self.instruments[0..idx]);
+        list[idx] = ins;
+        @memcpy(list[idx + 1 ..], self.instruments[idx..]);
+        self.instruments = list;
+    }
+
     /// Resize a pattern in place (module surgery — audio graph torn
     /// down). Rows beyond the new length are dropped; new rows arrive
     /// empty. The old cell slice stays in the arena until deinit.
