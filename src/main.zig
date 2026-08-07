@@ -3272,6 +3272,10 @@ fn mixerNav(
         .Right => .right,
         .Up => .up,
         .Down => .down,
+        // the H-HOP, the pattern grid's own stride — a 60-channel
+        // console is unreachable one step at a time
+        .CtrlLeft => .hop_left,
+        .CtrlRight => .hop_right,
         .ShiftUp => .inc_coarse,
         .ShiftDown => .dec_coarse,
         .Enter => .enter,
@@ -8789,14 +8793,17 @@ fn runTerminal(
                     // a cursor).
                     const cursor_repeat = switch (k.type) {
                         .Up, .Down, .Left, .Right => switch (st.page()) {
-                            .pattern, .song, .song_swm, .instruments => true,
+                            .pattern, .song, .song_swm, .instruments, .mixer => true,
                             else => false,
                         },
                         // the CHANNEL HOP is a cursor move too, so it
-                        // repeats where it is one — and ONLY there:
-                        // everywhere else ^arrows change SCREEN, which
-                        // must never fire twice off one press
-                        .CtrlLeft, .CtrlRight => st.page() == .pattern,
+                        // repeats where it is one — and ONLY there
+                        // (the pattern grid and the console's strip
+                        // walk): everywhere else ^arrows change
+                        // SCREEN, which must never fire twice off one
+                        // press
+                        .CtrlLeft, .CtrlRight => st.page() == .pattern or
+                            st.page() == .mixer,
                         else => false,
                     };
                     // ... and so does a HELD NUDGE inside an editor
@@ -8809,7 +8816,19 @@ fn runTerminal(
                             st.ins_focus == .editor) or
                             // ... and on the song screen, where dragging
                             // a pan across the field is the same gesture
-                            (st.page() == .song and st.song.panel == .channels),
+                            (st.page() == .song and st.song.panel == .channels) or
+                            // ... and on the console, where a held
+                            // coarse nudge SWEEPS a fader or band
+                            st.page() == .mixer,
+                        // holding '+' or '-' on a console knob is the
+                        // same sweep in fine steps (the mixer page has
+                        // no typing, so a repeating Char is never a
+                        // typed run here)
+                        .Char => st.page() == .mixer and k.sequence.len > 0 and
+                            switch (k.sequence[0]) {
+                                '+', '=', '-', '_' => true,
+                                else => false,
+                            },
                         else => false,
                     };
                     // ... and so does BROWSING PATTERNS. '+'/'-' walk a

@@ -95,6 +95,11 @@ pub const Ctx = struct {
     it_channels: u8 = 0, // live PCM columns (0 = no module)
     chips: [4]bool = @splat(false),
     has_module: bool = false,
+    /// THE H-HOP (the pattern grid's own stride, `.chan_hop`): how
+    /// many strips Ctrl+Left/Right jump. A 60-channel console is
+    /// unreachable one step at a time — the same problem the pattern
+    /// page solved, solved the same way.
+    hop: u8 = 1,
 };
 
 /// Build the strip list: channels, chips, then the pinned output
@@ -163,6 +168,8 @@ pub const Key = enum {
     right,
     up,
     down,
+    hop_left, // CTRL+LEFT — ctx.hop strips at once (the H-HOP)
+    hop_right, // CTRL+RIGHT
     inc, // '+' / '='
     dec, // '-'
     inc_coarse, // SHIFT+UP (the value, big steps)
@@ -312,6 +319,19 @@ pub fn key(cur: *Cursor, ctx: Ctx, vals: Vals, k: Key) ?Action {
         },
         .right => {
             if (cur.strip + 1 < list.len) cur.strip += 1;
+            clamp(cur, ctx);
+            return .moved;
+        },
+        // the H-HOP: ctx.hop strips at a stride, clamped at the ends
+        // (the pattern grid's own gesture — no wrap, the pin is the
+        // far wall)
+        .hop_left => {
+            cur.strip -|= @max(ctx.hop, 1);
+            clamp(cur, ctx);
+            return .moved;
+        },
+        .hop_right => {
+            cur.strip = @min(cur.strip + @max(ctx.hop, 1), list.len - 1);
             clamp(cur, ctx);
             return .moved;
         },
@@ -783,6 +803,29 @@ test "EQ: every strip kind returns its own action, MID/HI bands address" {
     // reads the UNAPPLIED virgin master EQ
     const d = key(&cur, ctx, vals, .dec).?;
     try t.expectEqual(@as(f32, -1.0), d.master_eq.lo_db);
+}
+
+test "the H-HOP jumps strips at its stride and clamps at the walls" {
+    var cur = Cursor{};
+    var ctx = testCtx(); // 8 strips: 3 CH + 2 chips + sum + master + dyn
+    ctx.hop = 4;
+    var room: dsp.Room = .{};
+    const vols: [64]u8 = @splat(64);
+    const pans: [64]u8 = @splat(32);
+    const vals = Vals{ .chan_vol = &vols, .chan_pan = &pans, .room = &room };
+
+    _ = key(&cur, ctx, vals, .hop_right).?;
+    try t.expectEqual(@as(usize, 4), cur.strip); // chip 2's strip
+    _ = key(&cur, ctx, vals, .hop_right);
+    try t.expectEqual(@as(usize, 7), cur.strip); // clamped at DYN, no wrap
+    _ = key(&cur, ctx, vals, .hop_left);
+    try t.expectEqual(@as(usize, 3), cur.strip);
+    _ = key(&cur, ctx, vals, .hop_left);
+    try t.expectEqual(@as(usize, 0), cur.strip); // clamped at CH01
+    // a hop of 0 still moves one (a stride of zero is a dead key)
+    ctx.hop = 0;
+    _ = key(&cur, ctx, vals, .hop_right);
+    try t.expectEqual(@as(usize, 1), cur.strip);
 }
 
 test "the DYN tower: nudges arm and step in each knob's own dialect" {

@@ -552,9 +552,11 @@ fn drawVolfx(p: *Pane, lx: usize, top: usize) void {
     y += 1;
     fixed(p, lx, y, "LT/RT", "walk strips (CH.. SID.. | IT-SUM MASTER DYN)");
     y += 1;
+    fixed(p, lx, y, "^LT/RT", "hop H-HOP strips at a time (the grid's stride)");
+    y += 1;
     fixed(p, lx, y, "UP/DN", "walk slots (LVL PAN MUT SOL EQ LO MID HI)");
     y += 1;
-    fixed(p, lx, y, "+/-", "nudge  (SH+UP/DN = coarse)");
+    fixed(p, lx, y, "+/-", "nudge  (SH+UP/DN = coarse; hold to SWEEP)");
     y += 1;
     fixed(p, lx, y, "ENTER b", "fader/EQ/COMP/LIM BYPASS (a nudge ARMS)");
     y += 1;
