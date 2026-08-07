@@ -556,7 +556,9 @@ fn drawVolfx(p: *Pane, lx: usize, top: usize) void {
     y += 1;
     fixed(p, lx, y, "UP/DN", "walk slots (LVL PAN MUT SOL EQ LO MID HI)");
     y += 1;
-    fixed(p, lx, y, "+/-", "nudge  (SH+UP/DN = coarse; hold to SWEEP)");
+    fixed(p, lx, y, "+/-", "nudge fine, = SH+LT/RT  (SH+UP/DN coarse)");
+    y += 1;
+    fixed(p, lx, y, "", "hold any nudge to SWEEP the knob");
     y += 1;
     fixed(p, lx, y, "ENTER b", "fader/EQ/COMP/LIM BYPASS (a nudge ARMS)");
     y += 1;

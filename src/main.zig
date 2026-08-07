@@ -3278,6 +3278,11 @@ fn mixerNav(
         .CtrlRight => .hop_right,
         .ShiftUp => .inc_coarse,
         .ShiftDown => .dec_coarse,
+        // SH+LEFT/RIGHT = the FINE nudge (m64, s33) — the house
+        // adjust gesture (swiedit/smpedit/the song screen all speak
+        // it), so hands stay on the arrows: walk plain, dial shifted
+        .ShiftRight => .inc,
+        .ShiftLeft => .dec,
         .Enter => .enter,
         .Char => blk: {
             if (k.sequence.len == 0) return false;
