@@ -4,6 +4,7 @@
 //! Without a module an empty 64-row pattern is shown (a fresh song).
 
 const std = @import("std");
+const exportedit = @import("exportedit.zig");
 const movy = @import("movy");
 const theme = @import("theme.zig");
 const itf = @import("../it/format.zig");
@@ -300,6 +301,10 @@ pub const State = struct {
     // Session — this is the VIEW of it, refilled each frame for the
     // scope under the cursor, so a headless dump can fill it too.
     undo_popup: bool = false,
+    /// THE BOUNCE (M18): ^E / the cockpit button. Fully modal; the
+    /// reducer state (form, run mirror, receipt) lives in `exp`.
+    export_popup: bool = false,
+    exp: exportedit.State = .{},
     undo_scroll: usize = 0, // rows scrolled from the NEWEST entry
     undo_view: undo.View = .{},
     undo_name_buf: [24]u8 = @splat(' '),

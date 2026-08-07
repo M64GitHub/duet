@@ -45,6 +45,7 @@ test {
     _ = @import("ui/insedit.zig"); // ... and the IT instrument editor (I.2b)
     _ = @import("ui/envedit.zig"); // ... and its envelope graph editor (I.2c)
     _ = @import("ui/mixedit.zig"); // ... and THE MIXER's strips (M17, I.3b)
+    _ = @import("ui/exportedit.zig"); // ... and THE BOUNCE's popup (M18, I.4b)
 }
 test {
     _ = @import("sid/swexport.zig"); // EXPORT SID -> .SWM (crosses it/ui/sid)

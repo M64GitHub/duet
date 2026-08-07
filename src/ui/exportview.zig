@@ -1,0 +1,281 @@
+//! THE BOUNCE's popup face (M18, I.4b): the SETUP form, the RUNNING
+//! bar, the DONE receipt. Two layers, one geometry: the text layer
+//! carries every number and state (so --dump-screen sees the whole
+//! popup), the pixel layer carries THE WAVEFORM BEING BORN — the
+//! bar zone's cells are punched TRANSPARENT (ch 0) after
+//! widgets.frame clears them opaque, because a space would hide the
+//! pixels (GOTCHAS § movy).
+
+const std = @import("std");
+const movy = @import("movy");
+const canvas_mod = @import("canvas.zig");
+const theme = @import("theme.zig");
+const widgets = @import("widgets.zig");
+const exportedit = @import("exportedit.zig");
+const hud = @import("hud.zig");
+
+pub const W: usize = 56;
+pub const H: usize = 15;
+const PAD: usize = 2;
+const LBL_X: usize = PAD; // label column
+const VAL_X: usize = 10; // value column
+/// the pixel bar zone: two text rows = four pixels tall
+const BAR_ROW: usize = 3; // relative to the popup's top
+const BAR_ROWS: usize = 2;
+const ENV_W = exportedit.ENV_W;
+/// the engine's one rate — lengths on this face are frames/48k
+const RATE: u64 = 48_000;
+
+pub const Origin = struct { x: usize, y: usize, ok: bool };
+
+pub fn origin(cols: usize, rows: usize) Origin {
+    if (cols < W + 2 or rows < H + 2) return .{ .x = 0, .y = 0, .ok = false };
+    return .{ .x = (cols - W) / 2, .y = (rows - H) / 2, .ok = true };
+}
+
+pub fn draw(c: *canvas_mod.TextCanvas, st: *const hud.State) void {
+    const o = origin(c.w, c.h);
+    if (!o.ok) return;
+    widgets.frame(c, o.x, o.y, W, H, "EXPORT AUDIO");
+    switch (st.exp.phase) {
+        .setup => drawSetup(c, st, o),
+        .running => drawRunning(c, st, o),
+        .done, .failed => drawDone(c, st, o),
+    }
+}
+
+fn label(c: *canvas_mod.TextCanvas, x: usize, y: usize, s: []const u8) void {
+    c.putStr(x, y, s, theme.text_dim, theme.bg);
+}
+
+fn drawSetup(c: *canvas_mod.TextCanvas, st: *const hud.State, o: Origin) void {
+    const ex = &st.exp;
+    const focus: exportedit.Wid = @enumFromInt(ex.form.focused().id);
+    var buf: [64]u8 = undefined;
+
+    // FILE — the name chip, the extension follows the format
+    label(c, o.x + LBL_X, o.y + 2, "FILE");
+    const editing = ex.form.editing;
+    const name_val = if (editing) ex.form.editText() else ex.nameSlice();
+    widgets.valueChip(c, o.x + VAL_X, o.y + 2, exportedit.NAME_MAX, name_val, focus == .file, editing);
+    c.putStr(o.x + VAL_X + exportedit.NAME_MAX + 1, o.y + 2, ".wav", theme.text, theme.bg);
+
+    // LENGTH + FADE
+    label(c, o.x + LBL_X, o.y + 4, "LENGTH");
+    const entry = ex.form.numEntry();
+    var lbuf: [16]u8 = undefined;
+    const len_txt: []const u8 = if (entry.len > 0 and focus == .length)
+        entry
+    else if (ex.len_auto) blk: {
+        var tb: [8]u8 = undefined;
+        const tt = exportedit.timeText(&tb, ex.ctx.est_secs);
+        break :blk std.fmt.bufPrint(&lbuf, "AUTO ~{s}", .{tt}) catch "AUTO";
+    } else blk: {
+        var tb: [8]u8 = undefined;
+        break :blk std.fmt.bufPrint(&lbuf, "{s}", .{exportedit.timeText(&tb, ex.len_secs)}) catch "?";
+    };
+    widgets.valueChip(c, o.x + VAL_X, o.y + 4, 11, len_txt, focus == .length, false);
+    label(c, o.x + 26, o.y + 4, "FADE");
+    const fade_txt: []const u8 = if (entry.len > 0 and focus == .fade)
+        entry
+    else if (ex.fade_secs == 0)
+        "OFF"
+    else
+        std.fmt.bufPrint(&buf, "{d} s", .{ex.fade_secs}) catch "?";
+    widgets.valueChip(c, o.x + 32, o.y + 4, 6, fade_txt, focus == .fade, false);
+
+    // ROOM + FORMAT
+    label(c, o.x + LBL_X, o.y + 6, "ROOM");
+    widgets.button(c, o.x + VAL_X, o.y + 6, if (ex.with_room) "WITH THE ROOM" else "BARE SONG", focus == .room);
+    label(c, o.x + 30, o.y + 6, "FMT");
+    widgets.button(c, o.x + 35, o.y + 6, switch (ex.format) {
+        .pcm16 => "PCM16",
+        .float32 => "FLOAT32",
+    }, focus == .format);
+
+    // WRITE
+    label(c, o.x + LBL_X, o.y + 8, "WRITE");
+    widgets.button(c, o.x + VAL_X, o.y + 8, switch (ex.write_mode) {
+        .mix => "MIX",
+        .stems => "STEMS",
+        .both => "MIX+STEMS",
+    }, focus == .write);
+
+    // the hint line teaches the focused field (the house rule)
+    c.putStr(o.x + PAD, o.y + 10, fieldHint(ex, focus), theme.text_dim, theme.bg);
+
+    widgets.button(c, o.x + VAL_X, o.y + 12, "RENDER", focus == .render);
+    widgets.button(c, o.x + W - 12, o.y + 12, "CLOSE", focus == .close);
+}
+
+fn fieldHint(ex: *const exportedit.State, focus: exportedit.Wid) []const u8 {
+    return switch (focus) {
+        .file => "the name; lands beside the song - never overwrites",
+        .length => if (ex.ctx.swm_only)
+            "SWM loops forever: digits m:ss set the length"
+        else
+            "digits m:ss - 0 or BKSP = AUTO - SH+arrows nudge",
+        .fade => "cos^2 tail over the last N seconds - 0 = off",
+        .room => if (ex.ctx.room_armed)
+            "the room is ARMED: EQ, comp and limiter will print"
+        else
+            "room is virgin - both spellings are the same render",
+        .format => "PCM16 ships; FLOAT32 is the mastering-grade twin",
+        .write => "stems: one wav per console strip, no master dynamics",
+        .render => if (ex.ctx.glances_live)
+            "note: solo/mute GLANCES never export - saved facts do"
+        else
+            "ENTER bounces; the receipt tells the whole story",
+        .close => "ESC closes too",
+    };
+}
+
+fn drawRunning(c: *canvas_mod.TextCanvas, st: *const hud.State, o: Origin) void {
+    const ex = &st.exp;
+    const run = &ex.run;
+    var buf: [64]u8 = undefined;
+
+    // what is being written, and in what dress
+    const nm = std.fmt.bufPrint(&buf, "{s}.wav", .{ex.nameSlice()}) catch ex.nameSlice();
+    c.putStr(o.x + PAD, o.y + 1, nm, theme.text_bright, theme.bg);
+    const fmt_txt: []const u8 = switch (ex.format) {
+        .pcm16 => "PCM16 48k",
+        .float32 => "FLOAT32 48k",
+    };
+    c.putStr(o.x + W - PAD - fmt_txt.len, o.y + 1, fmt_txt, theme.text_dim, theme.bg);
+
+    // the pixel zone: punch the frame's spaces TRANSPARENT so the
+    // waveform shows through (a space is opaque — GOTCHAS § movy)
+    var r: usize = 0;
+    while (r < BAR_ROWS) : (r += 1)
+        c.putRepeat(o.x + PAD, o.y + BAR_ROW + r, ENV_W, 0, theme.text, theme.bg);
+
+    // the numbers row — the text twin --dump-screen reads
+    const pct: u64 = if (run.total_frames == 0)
+        0
+    else if (run.exact)
+        @min(100, run.frames * 100 / run.total_frames)
+    else
+        @min(99, run.frames * 100 / run.total_frames);
+    var t1: [8]u8 = undefined;
+    var t2: [8]u8 = undefined;
+    const el = exportedit.timeText(&t1, run.frames / RATE);
+    const to = exportedit.timeText(&t2, run.total_frames / RATE);
+    const line = std.fmt.bufPrint(&buf, "{d}%   {s} / {s}{s}   {d:.1}x", .{
+        pct, el, to, if (run.exact) "" else "~", run.xrt,
+    }) catch "";
+    c.putStr(o.x + PAD, o.y + BAR_ROW + BAR_ROWS + 1, line, theme.text, theme.bg);
+
+    // stems progress (I.4c wires stem_idx/count; 0 = mix-only)
+    if (run.stem_count > 0) {
+        const sline = std.fmt.bufPrint(&buf, "STEM {d}/{d}", .{ run.stem_idx, run.stem_count }) catch "";
+        c.putStr(o.x + W - PAD - sline.len, o.y + BAR_ROW + BAR_ROWS + 1, sline, theme.text, theme.bg);
+    }
+
+    // the armed abort speaks, in the traffic red
+    const frame32: u32 = @truncate(st.frame_no);
+    if (ex.abortArmed(frame32)) {
+        c.putStr(o.x + PAD, o.y + H - 3, "ESC AGAIN to abort", theme.mute_red, theme.bg);
+    } else {
+        c.putStr(o.x + PAD, o.y + H - 3, "ESC abort (twice)", theme.text_dim, theme.bg);
+    }
+}
+
+fn drawDone(c: *canvas_mod.TextCanvas, st: *const hud.State, o: Origin) void {
+    const ex = &st.exp;
+    const rc = &ex.rc;
+    var buf: [80]u8 = undefined;
+
+    const head: []const u8 = if (ex.phase == .failed)
+        "FAILED"
+    else if (rc.aborted)
+        "ABORTED"
+    else
+        "BOUNCED";
+    const head_col = if (ex.phase == .failed or rc.aborted) theme.mute_red else theme.solo_green;
+    c.putStr(o.x + PAD, o.y + 2, head, head_col, theme.bg);
+    if (ex.phase == .failed) {
+        c.putStr(o.x + PAD + 8, o.y + 2, rc.message(), theme.text, theme.bg);
+        c.putStr(o.x + PAD, o.y + 4, "nothing was written", theme.text_dim, theme.bg);
+    } else if (rc.aborted) {
+        c.putStr(o.x + PAD, o.y + 4, rc.message(), theme.text_dim, theme.bg);
+    } else {
+        const nm = std.fmt.bufPrint(&buf, "{s}.wav", .{ex.nameSlice()}) catch "";
+        c.putStr(o.x + PAD + 9, o.y + 2, nm, theme.text_bright, theme.bg);
+
+        var tb: [8]u8 = undefined;
+        const dur = exportedit.timeText(&tb, rc.frames / RATE);
+        const mb = @as(f64, @floatFromInt(rc.bytes)) / 1e6;
+        const l1 = std.fmt.bufPrint(&buf, "{s}   {s} 48k   {d:.1} MB   {d:.1}x realtime", .{
+            dur, switch (ex.format) {
+                .pcm16 => @as([]const u8, "PCM16"),
+                .float32 => "FLOAT32",
+            }, mb, rc.xrt,
+        }) catch "";
+        c.putStr(o.x + PAD, o.y + 4, l1, theme.text, theme.bg);
+
+        const pk_db: f32 = if (rc.peak > 0) 20.0 * std.math.log10(rc.peak) else -120.0;
+        const l2 = std.fmt.bufPrint(&buf, "peak {d:.1} dB   comp {d:.1}   lim {d:.1}   {d} clipped", .{
+            pk_db, -rc.gr_comp_db, -rc.gr_lim_db, rc.clips,
+        }) catch "";
+        c.putStr(o.x + PAD, o.y + 6, l2, if (rc.clips > 0) theme.mute_red else theme.text, theme.bg);
+
+        c.putStr(o.x + PAD, o.y + 8, if (ex.with_room) "with the room" else "bare song", theme.text_dim, theme.bg);
+        if (rc.files > 1) {
+            const l3 = std.fmt.bufPrint(&buf, "{d} files", .{rc.files}) catch "";
+            c.putStr(o.x + W - PAD - l3.len, o.y + 8, l3, theme.text_dim, theme.bg);
+        }
+    }
+    widgets.button(c, o.x + VAL_X, o.y + H - 3, "OK", true);
+}
+
+/// The waveform being born — pixel layer only, RUNNING only. The zone
+/// behind the transparent cells is repainted black first (page pixels
+/// live back there), then played slots rise as gradient mini-columns
+/// with tip glow, the road ahead is a ghost lane, and the sweep head
+/// shines at the write position.
+pub fn drawPixels(f: *movy.Frame, st: *const hud.State) void {
+    if (!st.export_popup or st.exp.phase != .running) return;
+    const cols: usize = @intCast(f.w);
+    const rows: usize = @intCast(@divTrunc(f.h, 2));
+    const o = origin(cols, rows);
+    if (!o.ok) return;
+    const run = &st.exp.run;
+
+    const x0: i32 = @intCast(o.x + PAD);
+    const top: i32 = @intCast((o.y + BAR_ROW) * 2);
+    const hpx: i32 = @intCast(BAR_ROWS * 2);
+    const black = theme.EXPORT_BAR_LO.scale(0.0);
+    var yy: i32 = top;
+    while (yy < top + hpx) : (yy += 1) {
+        var xx: i32 = x0 - 1;
+        while (xx <= x0 + @as(i32, @intCast(ENV_W))) : (xx += 1) f.px(xx, yy, black);
+    }
+
+    const played: usize = @intCast(@min(
+        @as(u64, ENV_W),
+        run.frames * ENV_W / @max(1, run.total_frames),
+    ));
+    for (0..ENV_W) |i| {
+        const xx: i32 = x0 + @as(i32, @intCast(i));
+        if (i < played) {
+            const lv0 = @as(f32, @floatFromInt(run.env[i])) / 255.0;
+            const lv = std.math.pow(f32, lv0, theme.export_gamma);
+            const h: i32 = 1 + @as(i32, @intFromFloat(lv * 3.0));
+            const col = theme.mixV3(theme.EXPORT_BAR_LO, theme.EXPORT_BAR_HI, lv);
+            var y2: i32 = 0;
+            while (y2 < h) : (y2 += 1) f.px(xx, top + hpx - 1 - y2, col);
+            f.gpx(xx, top + hpx - h, col.scale(theme.export_glow_tip));
+        } else {
+            f.px(xx, top + hpx - 1, theme.EXPORT_BAR_HI.scale(theme.export_ghost));
+        }
+    }
+    if (played < ENV_W) {
+        const hx: i32 = x0 + @as(i32, @intCast(played));
+        var y2: i32 = 0;
+        while (y2 < hpx) : (y2 += 1) {
+            f.px(hx, top + y2, theme.EXPORT_HEAD);
+            f.gpx(hx, top + y2, theme.EXPORT_HEAD.scale(theme.export_glow_head));
+        }
+    }
+}

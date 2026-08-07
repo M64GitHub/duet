@@ -71,6 +71,9 @@ pub const Action = enum {
     /// SOLO the cursor's channel: a GLANCE — a performance mask over
     /// the mutes, never saved, never dirties. IT's own Alt+F10.
     chan_solo,
+    /// THE BOUNCE (M18): the export popup, from any page. ^E is on
+    /// GOTCHAS' free cross-terminal list — it works on legacy too.
+    export_audio,
 };
 
 /// Non-character keys the layout can bind (mirrors the movy KeyTypes
@@ -351,6 +354,7 @@ const DEFAULT_BINDINGS = [_]struct { Action, []const u8 }{
     // (legacy Ctrl+M IS Enter — the binding never fires there).
     .{ .chan_mute, "ctrl+m,alt+f9" },
     .{ .chan_solo, "alt+f10" },
+    .{ .export_audio, "ctrl+e" },
 };
 
 pub fn default() Keymap {
@@ -405,6 +409,7 @@ pub fn describe(a: Action) []const u8 {
         .undo_list => "undo history popup",
         .chan_mute => "MUTE channel (saved)",
         .chan_solo => "SOLO channel (glance)",
+        .export_audio => "EXPORT AUDIO (the bounce)",
     };
 }
 
@@ -453,6 +458,7 @@ const Raw = struct {
     undo_list: ?[]const u8 = null,
     chan_mute: ?[]const u8 = null,
     chan_solo: ?[]const u8 = null,
+    export_audio: ?[]const u8 = null,
 };
 
 pub const LoadError = error{ KeymapParse, BadKeyToken, OutOfMemory };

@@ -220,6 +220,21 @@ pub const mute_dim: f32 = 0.62;
 /// screen's table, and the chip titles' saved voice dots.
 pub const mute_red = Rgb{ .r = 235, .g = 84, .b = 74 };
 pub const solo_green = Rgb{ .r = 92, .g = 224, .b = 128 };
+
+// ------------------- THE BOUNCE (M18/I.4b, the export popup)
+//
+// The progress bar IS the waveform being born: per-chunk peaks fill
+// left to right as mini-columns in the popup's pixel zone. Played
+// slots run the tape's violet into the DUET pink; the road ahead is
+// the mixer's ghost idea one screen over. Glow rides the column TIPS
+// and the sweep head, never the area (the M11 rule).
+pub const EXPORT_BAR_LO = v3(0.34, 0.16, 0.60); // the tape, quiet
+pub const EXPORT_BAR_HI = v3(1.00, 0.36, 0.86); // ... at full peak
+pub const EXPORT_HEAD = v3(0.90, 0.96, 1.00); // the sweep head (logo ice)
+pub const export_ghost: f32 = 0.16; // unplayed lane: the shape ahead
+pub const export_glow_tip: f32 = 0.55; // envelope tip bloom
+pub const export_glow_head: f32 = 0.70; // the head SWEEPS, so it shines
+pub const export_gamma: f32 = 0.55; // open quiet passages, meter-style
 /// The ghosted full-height bar behind every mixer meter: silence shows
 /// the bar's SHAPE, not empty lane. A scale on the bar's own gradient,
 /// so the ghost is the meter it will become.

@@ -1,0 +1,381 @@
+//! THE BOUNCE's popup reducer (M18, I.4b) — the sixth movy-free
+//! reducer. Owns the popup's state machine (SETUP → RUNNING →
+//! DONE/FAILED), the SETUP form (widgets.Form for focus, the mm:ss
+//! microwave entry for LENGTH), and the armed-ESC abort. Everything
+//! the render itself needs lives in render.Job — main steps it in the
+//! frame loop and mirrors progress back in here for the draw.
+//!
+//! The house rules: keys come in as widgets.FormKey (main translates
+//! movy once), effects go out as VALUES the apply site interprets,
+//! and no undo push lives in here (nothing here is an edit — export
+//! settings are the chan_hop class: saved for comfort in I.4d, never
+//! travelled through ^U).
+
+const std = @import("std");
+const widgets = @import("widgets.zig");
+const wav = @import("../audio/wav.zig");
+
+/// ESC while running ARMS the abort; a second ESC inside this many UI
+/// frames fires it. Frame-counted — deterministic, so ptydrive can
+/// prove both the arming hint and the abort.
+pub const ARM_FRAMES: u32 = 120; // ~2 s at 60 fps
+
+/// The waveform-envelope bar's slot count = the popup's inner width.
+pub const ENV_W: usize = 52;
+
+pub const NAME_MAX = widgets.TEXT_MAX; // 26 — the IT name width, plenty
+
+pub const Phase = enum { setup, running, done, failed };
+pub const WriteMode = enum { mix, stems, both };
+
+pub const Wid = enum(u8) { file, length, fade, room, format, write, render, close };
+
+pub const FORM_WIDGETS = [_]widgets.FormWidget{
+    .{ .id = @intFromEnum(Wid.file), .kind = .text, .row = 0, .col = 0 },
+    .{ .id = @intFromEnum(Wid.length), .kind = .num, .row = 1, .col = 0 },
+    .{ .id = @intFromEnum(Wid.fade), .kind = .num, .row = 1, .col = 1 },
+    .{ .id = @intFromEnum(Wid.room), .kind = .button, .row = 2, .col = 0 },
+    .{ .id = @intFromEnum(Wid.format), .kind = .button, .row = 2, .col = 1 },
+    .{ .id = @intFromEnum(Wid.write), .kind = .button, .row = 3, .col = 0 },
+    .{ .id = @intFromEnum(Wid.render), .kind = .button, .row = 4, .col = 0 },
+    .{ .id = @intFromEnum(Wid.close), .kind = .button, .row = 4, .col = 1 },
+};
+
+/// What the apply site must do. The reducer never touches a Session.
+pub const Effect = enum { start, abort, close };
+
+/// Facts frozen at popup open (the transport stops at RENDER, the
+/// popup is modal, so nothing here can change underneath).
+pub const OpenCtx = struct {
+    /// default file stem (no extension) — the session's own name
+    name: []const u8 = "untitled",
+    /// the song screen's clock (songview.timelineOf), 0 = unknown
+    est_secs: u32 = 0,
+    /// pure-SWM session: loops forever, AUTO is not on the menu
+    swm_only: bool = false,
+    room_armed: bool = false,
+    glances_live: bool = false,
+};
+
+/// Progress mirror, filled by main between job steps (same thread).
+pub const Run = struct {
+    frames: u64 = 0,
+    total_frames: u64 = 1,
+    /// false = the total is the song clock's ESTIMATE (AUTO): the bar
+    /// clamps at 99% and the time column keeps counting honestly.
+    exact: bool = true,
+    stem_idx: u16 = 0, // 0 = the mix
+    stem_count: u16 = 0, // 0 = mix-only bounce
+    /// the waveform being born: per-slot peak, 0..255
+    env: [ENV_W]u8 = @splat(0),
+    /// wall-clock ns at start (main stamps it; the reducer never asks
+    /// the clock — determinism is the whole point of the design)
+    t0_ns: i128 = 0,
+    /// times-realtime, refreshed by main each frame (dumps seed it)
+    xrt: f32 = 0,
+};
+
+pub const Receipt = struct {
+    ok: bool = false,
+    aborted: bool = false,
+    frames: u64 = 0,
+    peak: f32 = 0,
+    clips: u64 = 0,
+    gr_comp_db: f32 = 0,
+    gr_lim_db: f32 = 0,
+    bytes: u64 = 0,
+    files: u16 = 1,
+    xrt: f32 = 0, // times-realtime the bounce ran at
+    msg: [48]u8 = @splat(' '),
+    msg_len: usize = 0,
+
+    pub fn message(self: *const Receipt) []const u8 {
+        return self.msg[0..self.msg_len];
+    }
+    pub fn setMessage(self: *Receipt, s: []const u8) void {
+        self.msg_len = @min(s.len, self.msg.len);
+        @memcpy(self.msg[0..self.msg_len], s[0..self.msg_len]);
+    }
+};
+
+pub const State = struct {
+    phase: Phase = .setup,
+    form: widgets.Form = .{ .widgets = &FORM_WIDGETS },
+
+    name: [NAME_MAX]u8 = @splat(' '),
+    name_len: usize = 0,
+    len_auto: bool = true,
+    len_secs: u32 = 180,
+    fade_secs: u32 = 0,
+    with_room: bool = true,
+    format: wav.Format = .pcm16,
+    write_mode: WriteMode = .mix,
+
+    ctx: OpenCtx = .{},
+    run: Run = .{},
+    rc: Receipt = .{},
+    /// frame the abort was armed on +1 (0 = not armed)
+    abort_armed: u32 = 0,
+
+    pub fn open(st: *State, ctx: OpenCtx) void {
+        st.* = .{ .ctx = ctx };
+        st.name_len = @min(ctx.name.len, NAME_MAX);
+        @memcpy(st.name[0..st.name_len], ctx.name[0..st.name_len]);
+        if (st.name_len == 0) {
+            const u = "untitled";
+            st.name_len = u.len;
+            @memcpy(st.name[0..u.len], u);
+        }
+        // a looping SWM has no natural end: manual length, 3:00 default
+        if (ctx.swm_only or ctx.est_secs == 0) st.len_auto = false;
+    }
+
+    pub fn nameSlice(st: *const State) []const u8 {
+        return st.name[0..st.name_len];
+    }
+
+    /// The length the RENDER button would use, in seconds. AUTO backs
+    /// itself with the 10:00 safety cap (the CLI's own default).
+    pub fn capSecs(st: *const State) u32 {
+        return if (st.len_auto) 600 else st.len_secs;
+    }
+
+    pub fn key(st: *State, k: widgets.FormKey, frame: u32) ?Effect {
+        switch (st.phase) {
+            .setup => return st.setupKey(k),
+            .running => switch (k) {
+                .esc => {
+                    if (st.abort_armed != 0 and frame + 1 -% st.abort_armed <= ARM_FRAMES) {
+                        st.abort_armed = 0;
+                        return .abort;
+                    }
+                    st.abort_armed = frame + 1;
+                    return null;
+                },
+                else => return null,
+            },
+            .done, .failed => switch (k) {
+                .enter, .esc => return .close,
+                else => return null,
+            },
+        }
+    }
+
+    pub fn abortArmed(st: *const State, frame: u32) bool {
+        return st.abort_armed != 0 and frame + 1 -% st.abort_armed <= ARM_FRAMES;
+    }
+
+    fn setupKey(st: *State, k: widgets.FormKey) ?Effect {
+        const focus: Wid = @enumFromInt(st.form.focused().id);
+        // BACKSPACE on an idle LENGTH = back to AUTO (the '0' commit
+        // says the same; both spellings on the hint line)
+        if (k == .backspace and focus == .length and st.form.num_len == 0 and
+            !st.form.editing and !st.ctx.swm_only and st.ctx.est_secs != 0)
+        {
+            st.len_auto = true;
+            return null;
+        }
+        switch (st.form.key(k)) {
+            .none => if (k == .esc) return .close,
+            .moved => {},
+            .activated => |id| switch (@as(Wid, @enumFromInt(id))) {
+                .render => return .start,
+                .close => return .close,
+                .room => st.with_room = !st.with_room,
+                .format => st.format = if (st.format == .pcm16) .float32 else .pcm16,
+                .write => st.write_mode = switch (st.write_mode) {
+                    .mix => .stems,
+                    .stems => .both,
+                    .both => .mix,
+                },
+                else => {},
+            },
+            .num_commit => |nc| switch (@as(Wid, @enumFromInt(nc.id))) {
+                .length => {
+                    if (nc.val == 0) {
+                        if (!st.ctx.swm_only and st.ctx.est_secs != 0) st.len_auto = true;
+                    } else {
+                        st.len_secs = decodeTime(nc.val);
+                        st.len_auto = false;
+                    }
+                },
+                .fade => st.fade_secs = @min(nc.val, 30),
+                else => {},
+            },
+            .num_adjust => |na| switch (@as(Wid, @enumFromInt(na.id))) {
+                .length => {
+                    const base: i64 = if (st.len_auto)
+                        @max(1, st.ctx.est_secs)
+                    else
+                        st.len_secs;
+                    st.len_secs = @intCast(std.math.clamp(base + na.delta, 1, 99 * 60 + 59));
+                    st.len_auto = false;
+                },
+                .fade => {
+                    const base: i64 = st.fade_secs;
+                    st.fade_secs = @intCast(std.math.clamp(base + na.delta, 0, 30));
+                },
+                else => {},
+            },
+            .edit_begin => st.form.startEdit(st.nameSlice()),
+            .text_commit => {
+                const s = st.form.editText();
+                st.name_len = 0;
+                for (s) |ch| {
+                    if (ch == '/' or ch == 0) continue; // names, not paths
+                    st.name[st.name_len] = ch;
+                    st.name_len += 1;
+                }
+                // an all-spaces or emptied name falls back
+                if (std.mem.trim(u8, st.nameSlice(), " ").len == 0) {
+                    const u = "untitled";
+                    st.name_len = u.len;
+                    @memcpy(st.name[0..u.len], u);
+                }
+            },
+            .text_cancel => {},
+        }
+        return null;
+    }
+};
+
+/// The microwave rule: "312" is 3:12, "90" is 90 seconds, seconds
+/// clamp to :59. One entry grammar for both spellings.
+fn decodeTime(val: u32) u32 {
+    if (val < 100) return @max(1, val);
+    const mm = val / 100;
+    const ss = @min(val % 100, 59);
+    return @min(mm * 60 + ss, 99 * 60 + 59);
+}
+
+/// "3:24" — the one time face (buf needs 5+).
+pub fn timeText(buf: []u8, secs: u64) []const u8 {
+    const m = secs / 60;
+    const s = secs % 60;
+    return std.fmt.bufPrint(buf, "{d}:{d:0>2}", .{ m, s }) catch buf[0..0];
+}
+
+// ------------------------------------------------------------- tests
+
+const t = std.testing;
+
+test "export: open fills the name and picks AUTO only when it can" {
+    var st = State{};
+    st.open(.{ .name = "moog", .est_secs = 204 });
+    try t.expectEqualStrings("moog", st.nameSlice());
+    try t.expect(st.len_auto);
+    try t.expectEqual(@as(u32, 600), st.capSecs());
+
+    st.open(.{ .name = "conga", .est_secs = 0, .swm_only = true });
+    try t.expect(!st.len_auto);
+    try t.expectEqual(@as(u32, 180), st.capSecs()); // the 3:00 default
+}
+
+test "export: the microwave length grammar, and 0/backspace mean AUTO" {
+    var st = State{};
+    st.open(.{ .name = "x", .est_secs = 100 });
+    // walk DOWN to LENGTH, type 312 ENTER -> 3:12
+    _ = st.key(.down, 0);
+    try t.expectEqual(Wid.length, @as(Wid, @enumFromInt(st.form.focused().id)));
+    _ = st.key(.{ .char = '3' }, 0);
+    _ = st.key(.{ .char = '1' }, 0);
+    _ = st.key(.{ .char = '2' }, 0);
+    _ = st.key(.enter, 0);
+    try t.expect(!st.len_auto);
+    try t.expectEqual(@as(u32, 192), st.len_secs);
+    // "90" is plain seconds
+    _ = st.key(.{ .char = '9' }, 0);
+    _ = st.key(.{ .char = '0' }, 0);
+    _ = st.key(.enter, 0);
+    try t.expectEqual(@as(u32, 90), st.len_secs);
+    // "0" -> AUTO again; BACKSPACE idle does the same
+    _ = st.key(.{ .char = '0' }, 0);
+    _ = st.key(.enter, 0);
+    try t.expect(st.len_auto);
+    _ = st.key(.{ .char = '4' }, 0);
+    _ = st.key(.enter, 0);
+    try t.expect(!st.len_auto);
+    _ = st.key(.backspace, 0);
+    try t.expect(st.len_auto);
+    // nudges leave AUTO for the estimate's neighbourhood
+    _ = st.key(.{ .adjust = 10 }, 0);
+    try t.expect(!st.len_auto);
+    try t.expectEqual(@as(u32, 110), st.len_secs);
+}
+
+test "export: cycles — room, format, write" {
+    var st = State{};
+    st.open(.{ .name = "x", .est_secs = 10 });
+    // ROOM sits on row 2 col 0
+    _ = st.key(.down, 0);
+    _ = st.key(.down, 0);
+    try t.expectEqual(Wid.room, @as(Wid, @enumFromInt(st.form.focused().id)));
+    try t.expect(st.with_room);
+    _ = st.key(.enter, 0);
+    try t.expect(!st.with_room);
+    _ = st.key(.right, 0);
+    _ = st.key(.enter, 0);
+    try t.expectEqual(wav.Format.float32, st.format);
+    _ = st.key(.down, 0);
+    try t.expectEqual(Wid.write, @as(Wid, @enumFromInt(st.form.focused().id)));
+    _ = st.key(.enter, 0);
+    try t.expectEqual(WriteMode.stems, st.write_mode);
+    _ = st.key(.enter, 0);
+    try t.expectEqual(WriteMode.both, st.write_mode);
+    _ = st.key(.enter, 0);
+    try t.expectEqual(WriteMode.mix, st.write_mode);
+}
+
+test "export: RENDER starts, ESC closes setup, armed ESC aborts running" {
+    var st = State{};
+    st.open(.{ .name = "x", .est_secs = 10 });
+    try t.expectEqual(@as(?Effect, .close), st.key(.esc, 0));
+    // walk to RENDER (bottom row, col 0)
+    var i: usize = 0;
+    while (i < 4) : (i += 1) _ = st.key(.down, 0);
+    try t.expectEqual(Wid.render, @as(Wid, @enumFromInt(st.form.focused().id)));
+    try t.expectEqual(@as(?Effect, .start), st.key(.enter, 0));
+
+    st.phase = .running;
+    // first ESC arms, second inside the window aborts
+    try t.expectEqual(@as(?Effect, null), st.key(.esc, 100));
+    try t.expect(st.abortArmed(150));
+    try t.expectEqual(@as(?Effect, .abort), st.key(.esc, 150));
+    // an ESC after the window only re-arms
+    st.phase = .running;
+    try t.expectEqual(@as(?Effect, null), st.key(.esc, 100));
+    try t.expect(!st.abortArmed(100 + ARM_FRAMES + 1));
+    try t.expectEqual(@as(?Effect, null), st.key(.esc, 100 + ARM_FRAMES + 1));
+    try t.expectEqual(@as(?Effect, .abort), st.key(.esc, 100 + ARM_FRAMES + 2));
+
+    st.phase = .done;
+    try t.expectEqual(@as(?Effect, .close), st.key(.enter, 0));
+}
+
+test "export: the name edit strips path separators and never empties" {
+    var st = State{};
+    st.open(.{ .name = "moog", .est_secs = 10 });
+    try t.expectEqual(Wid.file, @as(Wid, @enumFromInt(st.form.focused().id)));
+    _ = st.key(.enter, 0); // edit_begin -> startEdit ran inside
+    try t.expect(st.form.editing);
+    _ = st.key(.{ .char = '/' }, 0);
+    _ = st.key(.{ .char = '2' }, 0);
+    _ = st.key(.enter, 0); // text_commit
+    try t.expectEqualStrings("moog2", st.nameSlice());
+    // empty it -> falls back to untitled
+    _ = st.key(.enter, 0);
+    var i: usize = 0;
+    while (i < NAME_MAX) : (i += 1) _ = st.key(.backspace, 0);
+    _ = st.key(.enter, 0);
+    try t.expectEqualStrings("untitled", st.nameSlice());
+}
+
+test "export: timeText and decodeTime" {
+    var buf: [8]u8 = undefined;
+    try t.expectEqualStrings("3:24", timeText(&buf, 204));
+    try t.expectEqualStrings("0:05", timeText(&buf, 5));
+    try t.expectEqualStrings("10:00", timeText(&buf, 600));
+    try t.expectEqual(@as(u32, 192), decodeTime(312));
+    try t.expectEqual(@as(u32, 90), decodeTime(90));
+    try t.expectEqual(@as(u32, 3 * 60 + 59), decodeTime(399)); // :99 clamps
+}

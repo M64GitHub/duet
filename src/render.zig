@@ -287,6 +287,11 @@ pub const Job = struct {
     total: u64 = 0, // frames rendered AND accounted (written + ring)
     peak: f32 = 0,
     clips: u64 = 0,
+    /// Peak since the stepping caller last read it — the popup's
+    /// waveform-envelope bar. Same thread (the job is stepped, never
+    /// shared), so a plain field: read it, zero it, fold it into a
+    /// bar slot.
+    ui_peak: f32 = 0,
     done: bool = false,
     stats: Stats = .{},
 
@@ -471,6 +476,7 @@ pub const Job = struct {
         for (s) |v| {
             const a = @abs(v);
             if (a > self.peak) self.peak = a;
+            if (a > self.ui_peak) self.ui_peak = a;
             if (a > 1.0) self.clips += 1;
         }
         if (self.writer) |*w| try w.append(s) else try self.mem.appendSlice(self.alloc, s);

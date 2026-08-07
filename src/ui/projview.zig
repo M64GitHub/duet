@@ -63,6 +63,9 @@ pub const Wid = enum(u8) {
     pan1,
     pan2,
     pan3,
+    /// THE BOUNCE (M18): the song leaves the room as audio — opens
+    /// the popup ^E owns, beside the SOUNDS switch.
+    export_wav,
 };
 
 /// Chip row `i`'s two widget ids.
@@ -140,6 +143,9 @@ pub const FORM_WIDGETS = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.pan2), .kind = .button, .row = 6, .col = 1 },
     .{ .id = @intFromEnum(Wid.chip3), .kind = .button, .row = 7, .col = 0 },
     .{ .id = @intFromEnum(Wid.pan3), .kind = .button, .row = 7, .col = 1 },
+    // appended last: table order carries the hidden-mask bit indexes,
+    // the GRID position places it (author row, right of SOUNDS)
+    .{ .id = @intFromEnum(Wid.export_wav), .kind = .button, .row = 1, .col = 2 },
 };
 
 /// SWM-only sessions: no IT fields to edit — the cockpit is its
@@ -151,6 +157,7 @@ pub const FORM_WIDGETS_SWM = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.save_as), .kind = .button, .row = 0, .col = 2 },
     .{ .id = @intFromEnum(Wid.open), .kind = .button, .row = 0, .col = 3 },
     .{ .id = @intFromEnum(Wid.model), .kind = .button, .row = 0, .col = 4 },
+    .{ .id = @intFromEnum(Wid.export_wav), .kind = .button, .row = 0, .col = 5 },
 };
 
 /// The SWM button's label follows the session shape (main.zig's
@@ -367,6 +374,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     // module from its SD columns, a co-play session already has one
     var swmb: [32]u8 = undefined;
     widgets.button(c, VAL_X + 42, 7, swmButtonLabel(st, &swmb), fw == .export_swm);
+    widgets.button(c, VAL_X + 49, 5, "EXPORT WAV", fw == .export_wav);
 
     c.putStr(X, 9, "SPEED", theme.chan_hdr, theme.bg);
     numChip(c, VAL_X, 9, st, .speed, m.speed);
@@ -438,6 +446,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
 /// four-character label cannot carry it — the rest say it themselves.
 fn fieldHint(st: *const hud.State, buf: []u8) ?[]const u8 {
     return switch (focusedWid(st) orelse return null) {
+        .export_wav => "bounce the song to audio - the popup owns the knobs (^E too)",
         .it_chans => "IT COLS: PCM columns on the grid  -  lowering PARKS the rest, their notes stay",
         .chan_hop => std.fmt.bufPrint(
             buf,

@@ -55,6 +55,8 @@ const LiveRig = render.LiveRig;
 const wireCoPlay = render.wireCoPlay;
 const wireHybrid = render.wireHybrid;
 const addSwmSids = render.addSwmSids;
+const exportedit = @import("ui/exportedit.zig");
+const exportview = @import("ui/exportview.zig");
 
 comptime {
     // rig.zig stays reSID-free, so it carries its own Model enum. The two
@@ -341,6 +343,8 @@ pub fn main() !void {
     var start_open = false; // --page open: boot with the file dialog up
     var start_len = false; // --page ptnlen: the pattern-length popup up
     var start_undo = false; // --page undo: the history popup up
+    var start_export = false; // --page export: THE BOUNCE popup up
+    var export_state: exportedit.Phase = .setup; // --export-state twin
     var start_split = false; // --split: boot with the SD block pinned (F4)
     // --chan-view: ^W's boot twin, so --dump-screen can see the narrow
     // channel faces (the only way to verify them headlessly)
@@ -401,6 +405,19 @@ pub fn main() !void {
             render_bare = true;
         } else if (std.mem.eql(u8, a, "--stems")) {
             render_stems = true;
+        } else if (std.mem.eql(u8, a, "--export-state")) {
+            // the popup twin's phase, for --page export dumps/shots
+            if (i + 1 >= args.len) return usageError("--export-state <setup|running|done>");
+            const es = args[i + 1];
+            export_state = if (std.mem.eql(u8, es, "running"))
+                .running
+            else if (std.mem.eql(u8, es, "done"))
+                .done
+            else if (std.mem.eql(u8, es, "setup"))
+                .setup
+            else
+                return usageError("--export-state <setup|running|done>");
+            i += 1;
         } else if (std.mem.eql(u8, a, "--shot")) {
             if (i + 2 >= args.len) return usageError("--shot <frames> <out.png>");
             mode = .{ .shot = .{
@@ -555,6 +572,9 @@ pub fn main() !void {
                 break :blk .pattern;
             } else if (std.mem.eql(u8, pg, "undo")) blk: {
                 start_undo = true; // the ^U history over the pattern grid
+                break :blk .pattern;
+            } else if (std.mem.eql(u8, pg, "export")) blk: {
+                start_export = true; // THE BOUNCE popup over the pattern grid
                 break :blk .pattern;
             } else if (std.mem.eql(u8, pg, "swi")) blk: {
                 start_swi = true; // the instruments page with the EDITOR focused
@@ -756,7 +776,7 @@ pub fn main() !void {
         keymap.default();
 
     switch (mode) {
-        .shot => |s| try runShot(allocator, s.frames, s.path, start_page, start_viz, start_bars, start_logo, start_col_view, start_ins_page),
+        .shot => |s| try runShot(allocator, s.frames, s.path, start_page, start_viz, start_bars, start_logo, start_col_view, start_ins_page, if (start_export) export_state else null),
         .audio_test => try runAudioTest(),
         .bench => try runBench(allocator),
         .dump => {
@@ -973,7 +993,7 @@ pub fn main() !void {
                 try dumpSwi(inst, fname);
             }
         },
-        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, if (wavs_pending) wav_files.items else &.{}, start_page, start_viz, start_bars, sid_channels, sid_chan_count, sid_model orelse .mos8580, cli_rig, grid, start_help, start_open, start_len, start_undo, start_swi, start_smp, start_ins_page, start_split, start_col_view, &km),
+        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, if (wavs_pending) wav_files.items else &.{}, start_page, start_viz, start_bars, sid_channels, sid_chan_count, sid_model orelse .mos8580, cli_rig, grid, start_help, start_open, start_len, start_undo, start_export, export_state, start_swi, start_smp, start_ins_page, start_split, start_col_view, &km),
         .sid_test => |maybe_wav| try runSidTest(allocator, maybe_wav, sid_model orelse .mos6581),
         .swi_test => |maybe_wav| try runSwiTest(allocator, maybe_wav, &swi_pool, sid_model orelse .mos8580),
         .render => {
@@ -1075,7 +1095,7 @@ pub fn main() !void {
             // imports into a CLI-loaded module happened before the mode
             // switch — the in-memory song differs from its file now
             if (wav_files.items.len > 0 and !wavs_pending) sess.dirty = true;
-            try runTerminal(allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_undo, start_swi, start_smp, start_ins_page, start_split, start_col_view);
+            try runTerminal(allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_undo, start_export, export_state, start_swi, start_smp, start_ins_page, start_split, start_col_view);
         },
     }
 }
@@ -1219,6 +1239,16 @@ fn transportRewind(rig: *swrig.SidRig, it: ?*pl.Player, sw: ?*swplayer.SwPlayer)
 // (LiveRig, CoPlay, wireHybrid, addSwmSids) moved there with it; the
 // aliases by the imports keep the live graph reading its old names.
 
+const ExportRun = struct {
+    job: *render.Job,
+    path_buf: [1024]u8 = undefined,
+    path_len: usize = 0,
+    /// the bar's denominator (the clock estimate under AUTO)
+    total_est: u64,
+    exact: bool,
+    t0: i128,
+};
+
 /// One finished render line, in the exact historical spellings — the
 /// re-verify battery greps these.
 fn printRenderLine(
@@ -1342,6 +1372,152 @@ fn parseSeconds(s: []const u8) !u32 {
         return mm * 60 + ss;
     }
     return std.fmt.parseInt(u32, s, 10);
+}
+
+/// ^E / the cockpit button: freeze the facts the popup teaches from
+/// (the transport stops at RENDER, the popup is modal — nothing can
+/// change underneath) and open SETUP.
+fn openExportPopup(sess: *Session, st: *hud.State) void {
+    var est: u32 = 0;
+    if (sess.module) |m| {
+        const tl = songview.timelineOf(m, sess.rig.sdMask());
+        est = @intFromFloat(@max(0, tl.total));
+    }
+    var any_strip = false;
+    for (sess.strip_mute) |b| any_strip = any_strip or b;
+    const name_src: []const u8 = if (sess.proj_path) |p|
+        std.fs.path.stem(p)
+    else if (sess.module_path) |p|
+        std.fs.path.stem(p)
+    else if (sess.swm_path) |p|
+        std.fs.path.stem(p)
+    else
+        "untitled";
+    st.exp.open(.{
+        .name = name_src,
+        .est_secs = est,
+        .swm_only = sess.module == null,
+        .room_armed = !sess.room.virgin(),
+        .glances_live = sess.solo_chans != 0 or sess.solo_strips != 0 or any_strip,
+    });
+    st.export_popup = true;
+}
+
+/// The synthesized RUNNING/DONE faces for --dump-screen/--shot (the
+/// env-dot precedent: a twin the headless eye can see).
+fn exportTwinPhase(st: *hud.State, phase: exportedit.Phase) void {
+    const est: u64 = @max(1, st.exp.ctx.est_secs);
+    switch (phase) {
+        .setup => {},
+        .running => {
+            st.exp.phase = .running;
+            const total: u64 = est * SAMPLE_RATE;
+            st.exp.run = .{
+                .total_frames = total,
+                .exact = false,
+                .frames = total * 38 / 100,
+                .xrt = 22.4,
+            };
+            for (0..exportedit.ENV_W) |i| {
+                const ph = @as(f32, @floatFromInt(i)) / 6.0;
+                st.exp.run.env[i] = @intFromFloat((0.28 + 0.55 * @abs(@sin(ph))) * 255.0);
+            }
+        },
+        .done => {
+            st.exp.phase = .done;
+            st.exp.rc = .{
+                .ok = true,
+                .frames = est * SAMPLE_RATE,
+                .peak = 0.89,
+                .clips = 0,
+                .gr_comp_db = 3.1,
+                .gr_lim_db = 0.4,
+                .files = 1,
+                .xrt = 22.4,
+            };
+            st.exp.rc.bytes = 44 + st.exp.rc.frames * 4;
+        },
+        .failed => {
+            st.exp.phase = .failed;
+            st.exp.rc.setMessage("AccessDenied");
+        },
+    }
+}
+
+fn failExport(st: *hud.State, e: anyerror) void {
+    st.exp.phase = .failed;
+    st.exp.rc = .{};
+    st.exp.rc.setMessage(@errorName(e));
+}
+
+/// RENDER pressed: resolve the never-overwrite path beside the song,
+/// snapshot the honesty choice into a Spec, create the job. The
+/// popup's virgin-room bounce and --render are the same RenderJob —
+/// that identity IS the honesty pin.
+fn startExport(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) void {
+    const ex = &st.exp;
+    const anchor: ?[]const u8 = sess.proj_path orelse sess.module_path orelse sess.swm_path;
+    const dir: []const u8 = if (anchor) |a| (std.fs.path.dirname(a) orelse ".") else ".";
+    const er = allocator.create(ExportRun) catch |e| return failExport(st, e);
+    er.* = .{ .job = undefined, .total_est = 0, .exact = true, .t0 = std.time.nanoTimestamp() };
+    var nbuf: [1024]u8 = undefined;
+    const want = std.fmt.bufPrint(&nbuf, "{s}/{s}.wav", .{
+        dir, std.mem.trim(u8, ex.nameSlice(), " "),
+    }) catch {
+        allocator.destroy(er);
+        return failExport(st, error.NameTooLong);
+    };
+    const uniq = render.uniquePath(&er.path_buf, want) catch |e| {
+        allocator.destroy(er);
+        return failExport(st, e);
+    };
+    if (uniq.ptr != &er.path_buf) @memcpy(er.path_buf[0..uniq.len], uniq);
+    er.path_len = uniq.len;
+
+    const cap: u64 = @as(u64, ex.capSecs()) * SAMPLE_RATE;
+    const hybrid = sess.module != null and sess.sw_module == null and
+        sess.rig.activeCount() > 0;
+    const spec = render.Spec{
+        .sample_rate = SAMPLE_RATE,
+        .path = er.path_buf[0..er.path_len],
+        .format = ex.format,
+        .max_frames = cap,
+        .fade_frames = @as(u64, ex.fade_secs) * SAMPLE_RATE,
+        .module = sess.module,
+        .swm = sess.sw_module,
+        .subtune = sess.subtune,
+        .pool = sess.swi_pool.insts,
+        .rig = if (hybrid) sess.rig else null,
+        .model = sess.sid_model,
+        .sid_mute = if (ex.with_room) sess.sid_mute else 0,
+        .room = if (ex.with_room) sess.room else .{},
+    };
+    er.exact = !ex.len_auto;
+    er.total_est = if (ex.len_auto and ex.ctx.est_secs > 0)
+        @as(u64, ex.ctx.est_secs) * SAMPLE_RATE
+    else
+        cap;
+    er.job = render.Job.create(allocator, spec) catch |e| {
+        allocator.destroy(er);
+        return failExport(st, e);
+    };
+    sess.export_run = er;
+    ex.phase = .running;
+    ex.run = .{ .total_frames = er.total_est, .exact = er.exact, .t0_ns = er.t0 };
+}
+
+/// Armed-ESC fired: the partial file dies, completed work stays, the
+/// receipt says so. Nothing half-written survives (M18).
+fn abortExport(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) void {
+    if (sess.export_run) |er| {
+        er.job.abortDelete();
+        er.job.destroy();
+        allocator.destroy(er);
+        sess.export_run = null;
+    }
+    st.exp.rc = .{ .aborted = true };
+    st.exp.rc.setMessage("aborted - nothing written");
+    st.exp.phase = .done;
 }
 
 /// Dump the transport's raw register writes (6-byte records:
@@ -1547,12 +1723,20 @@ fn runShot(
     logo: bool,
     col_view: hud.ColView,
     iti_page: ?insedit.SubPage,
+    export_phase: ?exportedit.Phase,
 ) !void {
     const frame = try movy.Frame.init(allocator, 120, 80);
     defer frame.deinit();
 
     var st = hud.State{};
     st.used_chans = 8;
+    if (export_phase) |ph| {
+        // the shot twin: a synthesized bounce mid-flight (the env dot
+        // parks at tick 45; the bar parks at 38%)
+        st.exp.open(.{ .name = "moog", .est_secs = 204 });
+        st.export_popup = true;
+        exportTwinPhase(&st, ph);
+    }
     st.col_view = col_view; // the pattern glow spans the columns' width
     st.setPage(page);
     st.viz = viz;
@@ -1565,6 +1749,17 @@ fn runShot(
         while (i < frames) : (i += 1) {
             frame.beginFrame();
             logoview.drawPixels(frame, i);
+            frame.composite();
+        }
+    } else if (export_phase != null) {
+        // THE BOUNCE's shot twin: the waveform-being-born bar over the
+        // pattern page, parked at 38% (the env dot parks at tick 45)
+        var i: u32 = 0;
+        while (i < frames) : (i += 1) {
+            st.frame_no = i;
+            frame.beginFrame();
+            hud.drawPixels(frame, &st);
+            exportview.drawPixels(frame, &st);
             frame.composite();
         }
     } else if (page == .visualizer) {
@@ -1720,6 +1915,7 @@ fn runShot(
             frame.beginFrame();
             hud.drawPixels(frame, &st);
             mixerview.drawPixels(frame, &st);
+            exportview.drawPixels(frame, &st);
             frame.composite();
         }
     } else if (page == .instruments) {
@@ -1862,6 +2058,8 @@ fn runDumpScreen(
     open_dlg: bool,
     len_popup: bool,
     undo_popup: bool,
+    export_popup: bool,
+    export_phase: exportedit.Phase,
     swi_edit: bool,
     smp_edit: bool,
     iti_page: ?insedit.SubPage,
@@ -1909,6 +2107,17 @@ fn runDumpScreen(
     if (help_open) st.help_page = helpview.pageIndexFor(page);
     st.len_popup = len_popup;
     st.undo_popup = undo_popup;
+    if (export_popup) {
+        var est: u32 = 0;
+        if (module) |m| {
+            const tl = songview.timelineOf(m, if (rig_in) |r| r.sdMask() else 0);
+            est = @intFromFloat(@max(0, tl.total));
+        }
+        const nm: []const u8 = if (module_path) |p| std.fs.path.stem(p) else "untitled";
+        st.exp.open(.{ .name = nm, .est_secs = est, .swm_only = module == null });
+        st.export_popup = true;
+        exportTwinPhase(&st, export_phase);
+    }
     if (undo_popup) {
         // the dump owns no session, so it has no history to show — but
         // the scope is a function of the cursor alone, so the popup can
@@ -1992,6 +2201,7 @@ fn drawPage(canvas: *canvas_mod.TextCanvas, st: *hud.State, km: *const keymap.Ke
     if (st.goto_popup) hud.drawGotoPopup(canvas, st);
     if (st.undo_popup) hud.drawUndoPopup(canvas, st);
     if (st.help_open) helpview.draw(canvas, st, km);
+    if (st.export_popup) exportview.draw(canvas, st);
 }
 
 /// SWM module info dump (headless verification vs SID-Wizard's editor).
@@ -5925,6 +6135,10 @@ const Session = struct {
     player_inst: ?*pl.Player = null,
     sw_player: ?*swplayer.SwPlayer = null,
     coplay: ?*CoPlay = null,
+    /// THE BOUNCE in flight (M18): stepped a few spans per UI frame —
+    /// no thread, the frame loop is the engine room. Heap-pinned:
+    /// job.spec.path aliases path_buf.
+    export_run: ?*ExportRun = null,
     /// THE LIVE RIG: one driver + write sink per active chip (session 17;
     /// was a single ?*HybridSid). Empty = pure IT or an SWM session.
     live: LiveRig = .{},
@@ -8030,6 +8244,8 @@ fn runTerminal(
     start_open: bool,
     start_len: bool,
     start_undo: bool,
+    start_export: bool,
+    export_state: exportedit.Phase,
     start_swi: bool,
     start_smp: bool,
     start_ins_page: ?insedit.SubPage,
@@ -8135,6 +8351,10 @@ fn runTerminal(
     if (start_help) st.help_page = helpview.pageIndexFor(st.page());
     st.len_popup = start_len;
     st.undo_popup = start_undo;
+    if (start_export) {
+        openExportPopup(sess, &st);
+        exportTwinPhase(&st, export_state);
+    }
     st.split = start_split;
     st.col_view = start_col_view;
     if (start_swi and st.swiSel() != null) {
@@ -8300,6 +8520,25 @@ fn runTerminal(
                                 if (st.page() == .instruments)
                                     pageTransitions(&st, rig, engine, sid_ok, .pattern);
                             }
+                        }
+                        continue;
+                    }
+                    // THE BOUNCE popup (M18): fully modal, first among
+                    // the popups. Repeats flow through (held SH+arrows
+                    // sweep the length); releases do not.
+                    if (st.export_popup) {
+                        if (k.event == .Release) continue;
+                        if (movyToFormKey(k)) |fk| {
+                            const fr: u32 = @truncate(st.frame_no);
+                            if (st.exp.key(fk, fr)) |eff| switch (eff) {
+                                .close => st.export_popup = false,
+                                .start => {
+                                    // the moment of truth stops the band
+                                    transportStop(rig, player_inst, sw_player);
+                                    startExport(allocator, sess, &st);
+                                },
+                                .abort => abortExport(allocator, sess, &st),
+                            };
                         }
                         continue;
                     }
@@ -8860,6 +9099,7 @@ fn runTerminal(
                             },
                             .undo => undoStep(sess, &st, .undo),
                             .redo => undoStep(sess, &st, .redo),
+                            .export_audio => openExportPopup(sess, &st),
                             .undo_list => {
                                 st.undo_popup = !st.undo_popup;
                                 st.undo_scroll = 0;
@@ -9173,6 +9413,74 @@ fn runTerminal(
                 rig.jam.pushNoteOff(@intCast(note));
                 if (player_inst) |p| p.jamPush(false, itJamNote(@intCast(note)), 0);
                 dl.* = 0;
+            }
+        }
+
+        // THE BOUNCE in flight (M18): step the job a few spans inside
+        // this frame's budget — no thread, abort exact, progress exact,
+        // and ptydrive can drive a whole export deterministically.
+        if (sess.export_run) |er| {
+            var timer: ?std.time.Timer = std.time.Timer.start() catch null;
+            var finished: ?render.Stats = null;
+            var failed: ?anyerror = null;
+            while (true) {
+                const r = er.job.step(1) catch |e| {
+                    failed = e;
+                    break;
+                };
+                const pk = er.job.ui_peak;
+                er.job.ui_peak = 0;
+                const slot: usize = @intCast(@min(
+                    @as(u64, exportedit.ENV_W - 1),
+                    er.job.total * exportedit.ENV_W / @max(1, er.total_est),
+                ));
+                const v: u8 = @intFromFloat(std.math.clamp(pk, 0.0, 1.0) * 255.0);
+                if (v > st.exp.run.env[slot]) st.exp.run.env[slot] = v;
+                switch (r) {
+                    .running => {},
+                    .done => |sr| {
+                        finished = sr;
+                        break;
+                    },
+                }
+                if (timer) |*tm| {
+                    if (tm.read() > 8_000_000) break;
+                } else break;
+            }
+            st.exp.run.frames = er.job.total;
+            const el_ns = std.time.nanoTimestamp() - er.t0;
+            if (el_ns > 0) {
+                const el_s = @as(f32, @floatFromInt(@as(i64, @intCast(el_ns)))) / 1e9;
+                st.exp.run.xrt = (@as(f32, @floatFromInt(st.exp.run.frames)) /
+                    @as(f32, @floatFromInt(SAMPLE_RATE))) / @max(el_s, 1e-6);
+            }
+            if (failed) |e| {
+                er.job.abortDelete();
+                er.job.destroy();
+                allocator.destroy(er);
+                sess.export_run = null;
+                failExport(&st, e);
+            } else if (finished) |sr| {
+                var rc = exportedit.Receipt{
+                    .ok = true,
+                    .frames = sr.frames,
+                    .peak = sr.peak,
+                    .clips = sr.clips,
+                    .gr_comp_db = sr.gr_comp_db,
+                    .gr_lim_db = sr.gr_lim_db,
+                    .files = 1,
+                    .xrt = st.exp.run.xrt,
+                };
+                const bps: u64 = if (st.exp.format == .pcm16) 2 else 4;
+                rc.bytes = 44 + sr.frames * 2 * bps;
+                st.exp.rc = rc;
+                st.exp.phase = .done;
+                st.exp.run.frames = sr.frames;
+                st.exp.run.total_frames = @max(1, sr.frames);
+                st.exp.run.exact = true;
+                er.job.destroy();
+                allocator.destroy(er);
+                sess.export_run = null;
             }
         }
 
@@ -9547,6 +9855,7 @@ fn runTerminal(
             insview.drawPixels(frame, &st);
             // ... and THE MIXER's meters (M17)
             mixerview.drawPixels(frame, &st);
+            exportview.drawPixels(frame, &st);
         }
         if (dlg.open) {
             // dim a soft margin around the popup: the glow bleeding
