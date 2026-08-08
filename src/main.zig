@@ -4637,7 +4637,7 @@ fn insKillNotes(
 /// byte already typed keeps meaning what it meant. An SWM pattern's
 /// $01-$3E can reach nothing else, and the either/or rule keeps a
 /// [CO] session's IT free of SD columns, so an S## there would jam
-/// from the rack but never play from any song. Only [ZON] — the duet,
+/// from the rack but never play from any song. Only [DUET] — the duet,
 /// whose SD columns index the pool — grows S##; [IT] refuses (an .it
 /// cannot hold a SID instrument; the cockpit's SID switches are the
 /// road to a duet).
@@ -8469,7 +8469,7 @@ fn applyOpen(
             // refuses — an .it cannot hold a SID instrument; [SWM] and
             // [CO] import into the module's own bank — the next W##,
             // the only thing an SWM pattern's ins byte can reach; only
-            // [ZON] grows the pool. Cap check up front (the old session
+            // [DUET] grows the pool. Cap check up front (the old session
             // stays untouched on refusal); only the pool road wants a
             // display name (the bank entry carries its own).
             if (sessFileMode(sess) == .it) {

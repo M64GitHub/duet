@@ -45,7 +45,7 @@ pub const row_beat_bg = Rgb{ .r = 9, .g = 15, .b = 28 }; // every 4th row, faint
 pub const lap_bg = Rgb{ .r = 24, .g = 13, .b = 36 }; // POLY lap start: violet wrap marker
 pub const chan_hdr = Rgb{ .r = 70, .g = 110, .b = 170 };
 pub const sid_hdr = Rgb{ .r = 255, .g = 196, .b = 96 }; // SID channel badge (warm amber vs the blue PCM scheme)
-pub const mode_badge = Rgb{ .r = 255, .g = 196, .b = 96 }; // the header's file-mode chip [IT]/[SWM]/[ZON]/[CO] (s42)
+pub const mode_badge = Rgb{ .r = 255, .g = 196, .b = 96 }; // the header's file-mode chip [IT]/[SWM]/[DUET]/[CO] (s42)
 /// The ":03" phrase caption on an SW column header — WHICH SWM pattern
 /// that track is standing in. Bright against the amber label, because
 /// the number is the payload and the label is the address (m64, s25).

@@ -169,7 +169,7 @@ const t = std.testing;
 //
 // (s42, m64's four) Which editing SYSTEM this session is. [IT] and
 // [SWM] are the COMPATIBILITY modes (a bare file in, the same bare
-// file out, nothing the format cannot hold); [ZON] is the duet — the
+// file out, nothing the format cannot hold); [DUET] is the duet — the
 // only mode that manages free S## SID instruments; [CO] is co-play
 // (IT + SWM; the either/or rule keeps its IT free of SD columns).
 // Every gate asks ONE derivation — the header badge, the rack's
@@ -185,7 +185,10 @@ pub const FileMode = enum {
         return switch (self) {
             .it => "[IT]",
             .swm => "[SWM]",
-            .zon => "[ZON]",
+            // the duet wears the PROJECT's name, not its extension
+            // (m64's rename, same session): the session type is DUET,
+            // .zon is merely the file it saves as
+            .zon => "[DUET]",
             .co => "[CO]",
         };
     }
