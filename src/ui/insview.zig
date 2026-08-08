@@ -334,29 +334,32 @@ fn drawItStrip(c: *TextCanvas, st: *const hud.State, inst: *const itf.Instrument
 // ---- GENERAL: the parameter grid -----------------------------------
 
 /// Where a GENERAL field draws (insedit rows 1..5 land at ITI_TOP..).
+/// THE COLUMN GRID (s40): two label columns (0 and 22), two value
+/// columns (11 and 34) — every row lands its first value on the same
+/// anchor, which is the whole difference between a card and a scatter.
 fn itiRectOf(f: insedit.Field) Rect {
     return switch (f) {
         .name => .{ .dx = 0, .row = 0, .w = 25 },
 
-        .nna => .{ .dx = 4, .row = 1, .w = 8 },
-        .dct => .{ .dx = 18, .row = 1, .w = 5 },
-        .dca => .{ .dx = 28, .row = 1, .w = 8 },
+        .nna => .{ .dx = 11, .row = 1, .w = 8 },
+        .dct => .{ .dx = 34, .row = 1, .w = 5 },
+        .dca => .{ .dx = 42, .row = 1, .w = 8 },
 
-        .fadeout => .{ .dx = 8, .row = 2, .w = 4 },
-        .global_vol => .{ .dx = 22, .row = 2, .w = 3 },
+        .fadeout => .{ .dx = 11, .row = 2, .w = 4 },
+        .global_vol => .{ .dx = 34, .row = 2, .w = 3 },
 
-        .dfp_on => .{ .dx = 4, .row = 3, .w = 2 },
-        .dfp => .{ .dx = 7, .row = 3, .w = 2 },
-        .rand_vol => .{ .dx = 22, .row = 3, .w = 3 },
-        .rand_pan => .{ .dx = 30, .row = 3, .w = 2 },
+        .dfp_on => .{ .dx = 11, .row = 3, .w = 2 },
+        .dfp => .{ .dx = 14, .row = 3, .w = 2 },
+        .rand_vol => .{ .dx = 34, .row = 3, .w = 3 },
+        .rand_pan => .{ .dx = 42, .row = 3, .w = 2 },
 
-        .pps => .{ .dx = 10, .row = 4, .w = 3 },
-        .ppc => .{ .dx = 22, .row = 4, .w = 3 },
+        .pps => .{ .dx = 11, .row = 4, .w = 3 },
+        .ppc => .{ .dx = 34, .row = 4, .w = 3 },
 
         .ifc_on => .{ .dx = 11, .row = 5, .w = 2 },
         .ifc => .{ .dx = 14, .row = 5, .w = 3 },
-        .ifr_on => .{ .dx = 24, .row = 5, .w = 2 },
-        .ifr => .{ .dx = 27, .row = 5, .w = 3 },
+        .ifr_on => .{ .dx = 34, .row = 5, .w = 2 },
+        .ifr => .{ .dx = 37, .row = 5, .w = 3 },
     };
 }
 
@@ -367,28 +370,35 @@ fn itiRowY(row: usize) usize {
 fn drawItGeneral(c: *TextCanvas, st: *const hud.State, inst: *const itf.Instrument, buf: []u8) void {
     const x = DETAIL_X;
     c.putStr(x, itiRowY(1), "NNA", theme.chan_hdr, theme.bg);
-    c.putStr(x + 14, itiRowY(1), "DUP", theme.chan_hdr, theme.bg);
-    c.putStr(x + 25, itiRowY(1), "DO", theme.chan_hdr, theme.bg);
+    c.putStr(x + 22, itiRowY(1), "DUP", theme.chan_hdr, theme.bg);
+    // the check's catch runs the action: DUP  NOTE > FADE reads as the
+    // sentence it is ("the same note again > fade the old voice")
+    c.put(x + 40, itiRowY(1), '>', theme.text_dim, theme.bg);
     c.putStr(x, itiRowY(2), "FADEOUT", theme.chan_hdr, theme.bg);
-    c.putStr(x + 14, itiRowY(2), "INS-VOL", theme.chan_hdr, theme.bg);
+    c.putStr(x + 22, itiRowY(2), "INS-VOL", theme.chan_hdr, theme.bg);
     c.putStr(x, itiRowY(3), "PAN", theme.chan_hdr, theme.bg);
-    c.putStr(x + 11, itiRowY(3), "RANDOM vol", theme.text_dim, theme.bg);
-    c.putStr(x + 26, itiRowY(3), "pan", theme.text_dim, theme.bg);
-    c.putStr(x, itiRowY(4), "P-PAN sep", theme.chan_hdr, theme.bg);
-    c.putStr(x + 15, itiRowY(4), "centre", theme.text_dim, theme.bg);
-    c.putStr(x, itiRowY(5), "FILTER cut", theme.chan_hdr, theme.bg);
-    c.putStr(x + 19, itiRowY(5), "res", theme.text_dim, theme.bg);
+    c.putStr(x + 22, itiRowY(3), "RANDOM", theme.chan_hdr, theme.bg);
+    c.putStr(x + 30, itiRowY(3), "vol", theme.text_dim, theme.bg);
+    c.putStr(x + 38, itiRowY(3), "pan", theme.text_dim, theme.bg);
+    c.putStr(x, itiRowY(4), "P-PAN", theme.chan_hdr, theme.bg);
+    c.putStr(x + 22, itiRowY(4), "CENTRE", theme.chan_hdr, theme.bg);
+    c.putStr(x, itiRowY(5), "CUTOFF", theme.chan_hdr, theme.bg);
+    c.putStr(x + 22, itiRowY(5), "RESONANCE", theme.chan_hdr, theme.bg);
     inline for (comptime std.enums.values(insedit.Field)) |f| {
         if (f != .name) ifield(c, st, f, inst, buf);
     }
 
+    // the divider the sample pane wears: the fields above, the
+    // envelope glance below
+    c.putRepeat(x, ITI_TOP + 5, c.w -| x -| 1, 0x2500, theme.section_rule, theme.bg); // ─
+
     // the three envelopes, at a glance (their pages sit on the strip)
     var b2: [96]u8 = undefined;
-    drawEnvLine(c, x, ITI_TOP + 6, &b2, "VOL-ENV  ", &inst.vol_env);
-    drawEnvLine(c, x, ITI_TOP + 7, &b2, "PAN-ENV  ", &inst.pan_env);
-    drawEnvLine(c, x, ITI_TOP + 8, &b2, "PITCH-ENV", &inst.pitch_env);
+    drawEnvLine(c, x, ITI_TOP + 6, &b2, "VOL-ENV", &inst.vol_env, false);
+    drawEnvLine(c, x, ITI_TOP + 7, &b2, "PAN-ENV", &inst.pan_env, true);
+    drawEnvLine(c, x, ITI_TOP + 8, &b2, "PITCH-ENV", &inst.pitch_env, true);
     if (st.ins_focus != .editor)
-        c.putStr(x, ITI_TOP + 10, "(the piano rows jam this instrument on background voices)", theme.text_dim, theme.bg);
+        c.putStr(x, ITI_TOP + 10, "(piano rows jam this instrument on background voices)", theme.text_dim, theme.bg);
 }
 
 /// One GENERAL field: value in its rect, pink block when focused (the
@@ -717,6 +727,9 @@ fn drawEnvRuler(c: *TextCanvas, st: *const hud.State, env: *const itf.Envelope, 
     }
 }
 
+/// One envelope's glance row: label, state, THE SPARK, then the node
+/// count and flags — the same column anchors as the field grid above
+/// (label at 0, value at 11), so the card reads as ONE table.
 fn drawEnvLine(
     c: *TextCanvas,
     x: usize,
@@ -724,20 +737,60 @@ fn drawEnvLine(
     buf: []u8,
     label: []const u8,
     env: *const itf.Envelope,
+    signed: bool,
 ) void {
-    if (!env.on) {
-        const s = std.fmt.bufPrint(buf, "{s} --", .{label}) catch return;
-        c.putStr(x, y, s, theme.text_dim, theme.bg);
-        return;
-    }
-    const s = std.fmt.bufPrint(buf, "{s} ON  {d} nodes{s}{s}{s}", .{
-        label,
+    const on = env.on;
+    c.putStr(x, y, label, if (on) theme.chan_hdr else theme.text_dim, theme.bg);
+    c.putStr(x + 11, y, if (on) "ON" else "--", if (on) theme.note_col else theme.text_dim, theme.bg);
+    drawEnvSpark(c, x + 15, y, env, signed, if (on) theme.env_spark else theme.env_spark_ghost);
+    const s = std.fmt.bufPrint(buf, "{d} nodes{s}{s}{s}", .{
         env.nodes,
         if (env.sustain) "  sus" else "",
         if (env.loop) "  loop" else "",
         if (env.carry) "  carry" else "",
     }) catch return;
-    c.putStr(x, y, s, theme.text, theme.bg);
+    c.putStr(x + 29, y, s, if (on) theme.text else theme.text_dim, theme.bg);
+}
+
+const SPARK_W: usize = 12;
+
+/// THE SPARK (s40): the envelope's shape as one block glyph per cell
+/// (`▁`..`█`), sampled across its full tick span. The graph pages hold
+/// the editable truth — this is the trailer on the GENERAL card. An
+/// OFF envelope keeps its shape in the ghost colour (the mixer's
+/// ghost-bar rule: silence still shows the shape).
+fn drawEnvSpark(
+    c: *TextCanvas,
+    x: usize,
+    y: usize,
+    env: *const itf.Envelope,
+    signed: bool,
+    col: Rgb,
+) void {
+    const n: usize = @max(@min(env.nodes, 25), 2);
+    const last = env.points[n - 1].tick;
+    var i: usize = 0;
+    while (i < SPARK_W) : (i += 1) {
+        const t: u16 = if (last == 0) 0 else @intCast(@as(u32, last) * i / (SPARK_W - 1));
+        const raw: i32 = envValueAt(env, n, t);
+        const v: u32 = @intCast(std.math.clamp(raw + @as(i32, if (signed) 32 else 0), 0, 64));
+        const step: u21 = 0x2581 + @as(u21, @intCast((v * 8) / 65)); // ▁..█
+        c.put(x + i, y, step, col, theme.bg);
+    }
+}
+
+/// Linear value between the surrounding nodes — the shape as drawn,
+/// none of the counter law's edge cases (this is a glance, not a play).
+fn envValueAt(env: *const itf.Envelope, n: usize, t: u16) i32 {
+    var k: usize = 0;
+    while (k + 1 < n and env.points[k + 1].tick <= t) : (k += 1) {}
+    if (k + 1 >= n) return env.points[n - 1].value;
+    const a = env.points[k];
+    const b = env.points[k + 1];
+    if (b.tick <= a.tick) return a.value;
+    const num: i32 = @as(i32, t) - @as(i32, a.tick);
+    const den: i32 = @as(i32, b.tick) - @as(i32, a.tick);
+    return @as(i32, a.value) + @divTrunc((@as(i32, b.value) - @as(i32, a.value)) * num, den);
 }
 
 // ------------------------------------------------------- THE SAMPLE EDITOR
@@ -1388,37 +1441,43 @@ fn spliceColumn(
 /// drift apart.
 const Rect = struct { dx: usize, row: usize, w: usize };
 
+// THE COLUMN GRID (s40, the polish sweep): every parameter row speaks
+// the same four anchors — group label at 0, its value at 6, the second
+// group's label at 20, its value at 32, the short trailing group at 44.
+// ADSR and HARD-RST print as ADJACENT hex nibbles (the pattern grid's
+// own idiom — the cursor is the colour, the byte reads as a byte), and
+// the vibrato row is the same: amp/rate ARE one byte's nibbles.
 fn rectOf(f: swiedit.HField) Rect {
     return switch (f) {
         .name => .{ .dx = 0, .row = 0, .w = 8 },
         .save => .{ .dx = 35, .row = 0, .w = 6 },
 
         .ad_a => .{ .dx = 6, .row = 1, .w = 1 },
-        .ad_d => .{ .dx = 8, .row = 1, .w = 1 },
-        .sr_s => .{ .dx = 10, .row = 1, .w = 1 },
-        .sr_r => .{ .dx = 12, .row = 1, .w = 1 },
-        .hr_a => .{ .dx = 27, .row = 1, .w = 1 },
-        .hr_d => .{ .dx = 29, .row = 1, .w = 1 },
-        .hr_s => .{ .dx = 31, .row = 1, .w = 1 },
-        .hr_r => .{ .dx = 33, .row = 1, .w = 1 },
-        .hr_timer => .{ .dx = 40, .row = 1, .w = 1 },
-        .hr_type => .{ .dx = 42, .row = 1, .w = 4 },
+        .ad_d => .{ .dx = 7, .row = 1, .w = 1 },
+        .sr_s => .{ .dx = 8, .row = 1, .w = 1 },
+        .sr_r => .{ .dx = 9, .row = 1, .w = 1 },
+        .hr_a => .{ .dx = 32, .row = 1, .w = 1 },
+        .hr_d => .{ .dx = 33, .row = 1, .w = 1 },
+        .hr_s => .{ .dx = 34, .row = 1, .w = 1 },
+        .hr_r => .{ .dx = 35, .row = 1, .w = 1 },
+        .hr_timer => .{ .dx = 47, .row = 1, .w = 1 },
+        .hr_type => .{ .dx = 49, .row = 1, .w = 4 },
 
-        .vib_amp => .{ .dx = 9, .row = 2, .w = 1 },
-        .vib_rate => .{ .dx = 16, .row = 2, .w = 1 },
-        .vib_delay => .{ .dx = 22, .row = 2, .w = 2 },
-        .vib_type => .{ .dx = 25, .row = 2, .w = 4 },
-        .octave => .{ .dx = 36, .row = 2, .w = 4 },
-        .chord => .{ .dx = 47, .row = 2, .w = 2 },
+        .vib_amp => .{ .dx = 6, .row = 2, .w = 1 },
+        .vib_rate => .{ .dx = 7, .row = 2, .w = 1 },
+        .vib_delay => .{ .dx = 9, .row = 2, .w = 2 },
+        .vib_type => .{ .dx = 12, .row = 2, .w = 4 },
+        .octave => .{ .dx = 32, .row = 2, .w = 4 },
+        .chord => .{ .dx = 50, .row = 2, .w = 2 },
 
-        .arp_speed => .{ .dx = 11, .row = 3, .w = 2 },
-        .ms_pw => .{ .dx = 31, .row = 3, .w = 2 },
-        .ms_flt => .{ .dx = 39, .row = 3, .w = 2 },
+        .arp_speed => .{ .dx = 6, .row = 3, .w = 2 },
+        .ms_pw => .{ .dx = 35, .row = 3, .w = 2 },
+        .ms_flt => .{ .dx = 42, .row = 3, .w = 2 },
 
-        .frame1_wf => .{ .dx = 5, .row = 4, .w = 2 },
-        .frame1_on => .{ .dx = 8, .row = 4, .w = 2 },
-        .reset_pw => .{ .dx = 31, .row = 4, .w = 2 },
-        .reset_flt => .{ .dx = 39, .row = 4, .w = 2 },
+        .frame1_wf => .{ .dx = 6, .row = 4, .w = 2 },
+        .frame1_on => .{ .dx = 9, .row = 4, .w = 2 },
+        .reset_pw => .{ .dx = 35, .row = 4, .w = 2 },
+        .reset_flt => .{ .dx = 42, .row = 4, .w = 2 },
     };
 }
 
@@ -1478,28 +1537,27 @@ fn drawSwiDetail(
         if (st.swiSelDirty()) c.put(w - src.len - 2, 3, '*', theme.accent_pink, theme.bg);
     }
 
-    // ---- the parameter grid -----------------------------------------
+    // ---- the parameter grid: four anchors, every row (see rectOf) ---
     c.putStr(x, rowY(1), "ADSR", theme.chan_hdr, theme.bg);
-    c.putStr(x + 17, rowY(1), "HARD-RST", theme.chan_hdr, theme.bg);
-    c.putStr(x + 37, rowY(1), "HR", theme.chan_hdr, theme.bg);
+    c.putStr(x + 20, rowY(1), "HARD-RST", theme.chan_hdr, theme.bg);
+    c.putStr(x + 44, rowY(1), "HR", theme.chan_hdr, theme.bg);
     c.putStr(x, rowY(2), "VIB", theme.chan_hdr, theme.bg);
-    c.putStr(x + 5, rowY(2), "amp", theme.text_dim, theme.bg);
-    c.putStr(x + 11, rowY(2), "rate", theme.text_dim, theme.bg);
-    c.putStr(x + 18, rowY(2), "dly", theme.text_dim, theme.bg);
-    c.putStr(x + 32, rowY(2), "OCT", theme.chan_hdr, theme.bg);
-    c.putStr(x + 41, rowY(2), "CHORD", theme.chan_hdr, theme.bg);
+    c.putStr(x + 20, rowY(2), "OCTAVE", theme.chan_hdr, theme.bg);
+    c.putStr(x + 44, rowY(2), "CHORD", theme.chan_hdr, theme.bg);
     c.putStr(x, rowY(3), "ARP", theme.chan_hdr, theme.bg);
-    c.putStr(x + 5, rowY(3), "speed", theme.text_dim, theme.bg);
-    c.putStr(x + 16, rowY(3), "MULTISPEED", theme.chan_hdr, theme.bg);
-    c.putStr(x + 28, rowY(3), "pw", theme.text_dim, theme.bg);
-    c.putStr(x + 35, rowY(3), "flt", theme.text_dim, theme.bg);
+    c.putStr(x + 20, rowY(3), "MULTISPEED", theme.chan_hdr, theme.bg);
+    c.putStr(x + 32, rowY(3), "pw", theme.text_dim, theme.bg);
+    c.putStr(x + 38, rowY(3), "flt", theme.text_dim, theme.bg);
     c.putStr(x, rowY(4), "WF1", theme.chan_hdr, theme.bg);
-    c.putStr(x + 16, rowY(4), "TABLE-RESET", theme.chan_hdr, theme.bg);
-    c.putStr(x + 28, rowY(4), "pw", theme.text_dim, theme.bg);
-    c.putStr(x + 35, rowY(4), "flt", theme.text_dim, theme.bg);
+    c.putStr(x + 20, rowY(4), "TABLE-RESET", theme.chan_hdr, theme.bg);
+    c.putStr(x + 32, rowY(4), "pw", theme.text_dim, theme.bg);
+    c.putStr(x + 38, rowY(4), "flt", theme.text_dim, theme.bg);
     inline for (comptime std.enums.values(swiedit.HField)) |f| {
         if (f != .name) hfield(c, st, f, inst, &buf);
     }
+    // the divider the sample editor's pane already wears: parameters
+    // above, the programs below
+    c.putRepeat(x, rowY(4) + 1, w -| x -| 1, 0x2500, theme.section_rule, theme.bg); // ─
 
     // ---- the table zone: the three programs + THE CHORD COLUMN ------
     // (IV.4's flip, s39's column: the chord table is the FOURTH column

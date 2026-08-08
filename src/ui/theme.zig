@@ -154,6 +154,21 @@ pub const ENV_DOT = v3(1.00, 0.96, 0.62); // the LIVE position dot (I.2e)
 pub const env_dot_txt = Rgb{ .r = 255, .g = 244, .b = 158 }; // ... its ruler twin ◆
 pub const env_glow_dot: f32 = 0.45; // the dot outglows the cursor node
 
+// ---------------- the GENERAL card's envelope SPARKLINES (text; s40)
+// A 12-cell `▁▂▄▆█` glance of each envelope's shape, right on the
+// card — the graph pages hold the truth, this is the trailer. An OFF
+// envelope keeps its shape as a GHOST (the mixer's ghost-bar rule:
+// silence still shows the shape, in the furniture colour).
+pub const env_spark = accent;
+pub const env_spark_ghost = dots;
+
+// -------------------------- labeled SECTION RULES (text; s40)
+// `── THE RIG ──────` — a page's inner chapters. The rule glyphs are
+// furniture (the dots colour, one step below `sep` so the page's own
+// frame still outranks them); the WORD wears the section's colour —
+// amber for the rig (the SID identity), the label blue elsewhere.
+pub const section_rule = dots;
+
 // ------------------- the song screen's DENSITY STRIP (V3, pixels)
 //
 // The order list's map of what plays where. It began as ANSI shading

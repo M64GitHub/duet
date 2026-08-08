@@ -274,6 +274,11 @@ fn drawSids(c: *TextCanvas, st: *const hud.State, buf: []u8, y0: usize) void {
     c.putStr(VAL_X + 1, y0, "MODEL", theme.chan_hdr, theme.bg);
     c.putStr(VAL_X + 12, y0, "PAN", theme.chan_hdr, theme.bg);
     c.putStr(VAL_X + 22, y0, "COLUMNS", theme.chan_hdr, theme.bg);
+    // the rig's repair verb lives IN the rig's section, on the header
+    // row's right edge — and inside the 80-col floor, which the old
+    // numbers-row seat was not (s40)
+    if (rigIsAway(&st.rig))
+        widgets.button(c, c.w -| 18, y0, "MOVE RIG HOME", fw == .home_rig);
 
     var lbuf: [4]u8 = undefined;
     var pbuf: [5]u8 = undefined;
@@ -307,18 +312,20 @@ fn drawSids(c: *TextCanvas, st: *const hud.State, buf: []u8, y0: usize) void {
         }
     }
 
+    // the arithmetic line, sized to survive the 80-column floor whole —
+    // the last fact used to fall off the edge there (s40)
     const n = st.rig.activeCount();
     const s = if (n == 0)
-        std.fmt.bufPrint(buf, "{d} PCM columns, no SID half  -  " ++
+        std.fmt.bufPrint(buf, "{d} PCM columns, no SID half - " ++
             "switch a chip on to get three voices", .{st.rig.it_channels}) catch ""
     else if (n == 1)
-        std.fmt.bufPrint(buf, "{d} PCM + {d} SID columns  -  1SID: exports .it + .swm" ++
-            "  -  instrument cap {d}  -  IT side caps at {d}", .{
+        std.fmt.bufPrint(buf, "{d} PCM + {d} SID cols - 1SID exports .it + .swm" ++
+            " - ins cap {d} - IT cap {d}", .{
             st.rig.it_channels, st.rig.sdChanCount(), swInstCap(n), st.rig.itCap(),
         }) catch ""
     else
-        std.fmt.bufPrint(buf, "{d} PCM + {d} SID columns  -  {d}SID: exports .it + {s}" ++
-            "  -  instrument cap {d}  -  IT side caps at {d}", .{
+        std.fmt.bufPrint(buf, "{d} PCM + {d} SID cols - {d}SID exports .it + {s}" ++
+            " - ins cap {d} - IT cap {d}", .{
             st.rig.it_channels,  st.rig.sdChanCount(), n,
             swExt(n),            swInstCap(n),         st.rig.itCap(),
         }) catch "";
@@ -371,6 +378,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         widgets.button(c, VAL_X + 23, 7, st.sid_model_name, fw == .model);
         c.putStr(X, 9, "SWM session - the SID song owns the chip; no IT half to edit.", theme.text, theme.bg);
         c.putStr(X, 10, "SAVE writes the .swm - SAVE AS picks a new file - NEW starts over.", theme.text_dim, theme.bg);
+        sectionRule(c, 12, " FILES ", theme.chan_hdr);
         drawSwmInfo(c, st, &buf, 13);
         drawFieldHint(c, st, &buf);
         footer(c, st);
@@ -411,27 +419,25 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         widgets.button(c, VAL_X + 17, 7, swmButtonLabel(st, &swmb), fw == .export_swm);
     }
 
+    // the song's numbers, on one even rhythm (label, chip, two-cell gap)
     c.putStr(X, 8, "SPEED", theme.chan_hdr, theme.bg);
     numChip(c, VAL_X, 8, st, .speed, m.speed);
-    c.putStr(VAL_X + 9, 8, "TEMPO", theme.chan_hdr, theme.bg);
-    numChip(c, VAL_X + 17, 8, st, .tempo, m.tempo);
+    c.putStr(VAL_X + 6, 8, "TEMPO", theme.chan_hdr, theme.bg);
+    numChip(c, VAL_X + 12, 8, st, .tempo, m.tempo);
     // how many PCM columns the grid shows. Lowering it PARKS the rest —
     // their bytes stay, which is why the number is safe to fiddle with
-    c.putStr(VAL_X + 26, 8, "IT COLS", theme.chan_hdr, theme.bg);
-    numChip(c, VAL_X + 34, 8, st, .it_chans, st.rig.it_channels);
+    c.putStr(VAL_X + 18, 8, "IT COLS", theme.chan_hdr, theme.bg);
+    numChip(c, VAL_X + 26, 8, st, .it_chans, st.rig.it_channels);
     // and how far one Ctrl+Left/Right travels across them
-    c.putStr(VAL_X + 40, 8, "H-HOP", theme.chan_hdr, theme.bg);
-    numChip(c, VAL_X + 46, 8, st, .chan_hop, st.chan_hop);
-    c.putStr(VAL_X + 51, 8, "P-HOP", theme.chan_hdr, theme.bg);
-    numChip(c, VAL_X + 57, 8, st, .pat_hop, st.pat_hop);
-    // ...and, only while there is one to move, the verb that puts a
-    // free-form rig on its home columns
-    if (rigIsAway(&st.rig))
-        widgets.button(c, VAL_X + 63, 8, "MOVE RIG HOME", fw == .home_rig);
+    c.putStr(VAL_X + 32, 8, "H-HOP", theme.chan_hdr, theme.bg);
+    numChip(c, VAL_X + 38, 8, st, .chan_hop, st.chan_hop);
+    c.putStr(VAL_X + 44, 8, "P-HOP", theme.chan_hdr, theme.bg);
+    numChip(c, VAL_X + 50, 8, st, .pat_hop, st.pat_hop);
 
+    sectionRule(c, 9, " THE RIG ", theme.sid_hdr);
     drawSids(c, st, &buf, 10);
 
-    c.putRepeat(X, 16, w -| X -| 2, '·', theme.dots, theme.bg);
+    sectionRule(c, 16, " FILES ", theme.chan_hdr);
 
     // ---- the files ----------------------------------------------------
     c.putStr(X, 17, "IT SONG", theme.ins_col, theme.bg);
@@ -440,7 +446,9 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     } else {
         line(c, VAL_X, 17, &buf, "(unsaved{s} - SAVE writes .zon + .it)", .{if (st.dirty) " *" else ""});
     }
-    line(c, VAL_X + 40, 17, &buf, "{d} patterns  {d} samples  {d} instruments", .{
+    // the counts sit on the right edge — the same column every FILES
+    // row's tail speaks, and the 80-col floor keeps them whole
+    countsLine(c, 17, &buf, "{d} patterns  {d} samples  {d} instruments", .{
         m.patterns.len, m.samples.len, m.instruments.len,
     });
 
@@ -533,20 +541,32 @@ fn numChip(c: *TextCanvas, x: usize, y: usize, st: *const hud.State, which: Wid,
 fn drawSwmInfo(c: *TextCanvas, st: *const hud.State, buf: []u8, y: usize) void {
     const sm = st.swm orelse return;
     c.putStr(X, y, "SWM", theme.sid_hdr, theme.bg);
-    const s = std.fmt.bufPrint(buf, "\"{s}\"  {d}x multispeed  {d} patterns  {d} instruments (W##)", .{
+    // A MULTI-SID module's chips all land at CENTRE — a faithful sum,
+    // not what two amps in a room sound like; the rig has pan but a
+    // module's chips are the FILE's (HISTORY s20). Since s40 the note
+    // rides the SWM row itself: the old second line collided with the
+    // PROJECT row below it.
+    const room = c.w -| VAL_X -| 1;
+    const s = if (sm.chips() > 1) blk: {
+        // the full teaching when the row affords it, the bare fact when
+        // a long author line leaves no room — never a cut-off word
+        const full = std.fmt.bufPrint(buf, "\"{s}\"  {d}x multispeed  {d} patterns  {d} W##" ++
+            "  -  {d} SIDs all CENTRED (the chips are the file's, not the rig's)", .{
+            swmod.authorTrim(&sm.header), sm.header.fspeed,
+            sm.patterns.len,              sm.instruments.len,
+            sm.chips(),
+        }) catch return;
+        if (full.len <= room) break :blk full;
+        break :blk std.fmt.bufPrint(buf, "\"{s}\"  {d}x multispeed  {d} patterns  {d} W##" ++
+            "  -  {d} SIDs all CENTRED", .{
+            swmod.authorTrim(&sm.header), sm.header.fspeed,
+            sm.patterns.len,              sm.instruments.len,
+            sm.chips(),
+        }) catch return;
+    } else std.fmt.bufPrint(buf, "\"{s}\"  {d}x multispeed  {d} patterns  {d} instruments (W##)", .{
         swmod.authorTrim(&sm.header), sm.header.fspeed, sm.patterns.len, sm.instruments.len,
     }) catch return;
-    c.putStr(VAL_X, y, s, theme.text, theme.bg);
-    // A MULTI-SID module's chips all land at CENTRE. That is a faithful
-    // sum and not what a real 2SID C64 through two amps sounds like —
-    // the rig has pan, but a module's chips are the FILE's, not the
-    // rig's, so there is nowhere yet to put one. Say it rather than let
-    // it be a silent surprise (HISTORY s20).
-    if (sm.chips() > 1) {
-        const t = std.fmt.bufPrint(buf, "{d} SIDs, all CENTRED - " ++
-            "per-chip pan is DUET's rig, and a module's chips are the file's", .{sm.chips()}) catch return;
-        c.putStr(VAL_X, y + 1, t, theme.text_dim, theme.bg);
-    }
+    c.putStr(VAL_X, y, s[0..@min(s.len, room)], theme.text, theme.bg);
 }
 
 fn footer(c: *TextCanvas, st: *const hud.State) void {
@@ -556,6 +576,31 @@ fn footer(c: *TextCanvas, st: *const hud.State) void {
     const tag = "[project: UP/DN focus  ENTER edit/run  digits type]";
     if (tag.len + 1 + tw < c.w)
         c.putStr(c.w - tag.len - 1 - tw, c.h - 1, tag, theme.text_dim, theme.header_bg);
+}
+
+/// `── THE RIG ─────────` — a page's inner chapter line (s40, the
+/// polish sweep; it replaced the unlabeled dotted separator). The rule
+/// glyphs are furniture (`theme.section_rule`); the WORD wears the
+/// section's own colour — amber for the rig, the label blue for files —
+/// and arrives padded with one space each side so it lifts off the line.
+fn sectionRule(c: *TextCanvas, y: usize, word: []const u8, col: theme.Rgb) void {
+    const x0 = X - 1;
+    c.putRepeat(x0, y, c.w -| x0 -| 2, 0x2500, theme.section_rule, theme.bg); // ─
+    c.putStr(x0 + 2, y, word, col, theme.bg);
+}
+
+/// A FILES row's tail — the counts — on the page's right edge, dim.
+/// One shared column for every row's metadata, whole at the 80 floor.
+fn countsLine(
+    c: *TextCanvas,
+    y: usize,
+    buf: []u8,
+    comptime fmt: []const u8,
+    args: anytype,
+) void {
+    const s = std.fmt.bufPrint(buf, fmt, args) catch return;
+    const x = @max(c.w -| s.len -| 2, VAL_X + 28);
+    c.putStr(x, y, s, theme.text_dim, theme.bg);
 }
 
 fn base(path: []const u8) []const u8 {
