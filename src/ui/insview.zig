@@ -148,8 +148,17 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     if (st.ins_sel >= total) {
         const lead = if (total == 0) "the rack is empty" else "add an instrument";
         c.putStr(DETAIL_X, 5, lead, theme.text_dim, theme.bg);
-        c.putStr(DETAIL_X, 7, "LOAD  a file from disk: .swi -> SID pool (S##), .wav -> sample (P##)", theme.text, theme.bg);
-        c.putStr(DETAIL_X, 8, "NEW   SID-Wizard's blank instrument, ready to shape", theme.text, theme.bg);
+        // THE BANK RULE (s41): an SWM session's adds land in the
+        // module's own bank — say so where the buttons fire (the pool
+        // words would promise an S## the pattern could never type)
+        const swm_only = st.module == null and st.swm != null;
+        if (swm_only) {
+            c.putStr(DETAIL_X, 7, "LOAD  a .swi from disk -> this tune's bank (W##)", theme.text, theme.bg);
+            c.putStr(DETAIL_X, 8, "NEW   SID-Wizard's blank, appended as the next W##", theme.text, theme.bg);
+        } else {
+            c.putStr(DETAIL_X, 7, "LOAD  a file from disk: .swi -> SID pool (S##), .wav -> sample (P##)", theme.text, theme.bg);
+            c.putStr(DETAIL_X, 8, "NEW   SID-Wizard's blank instrument, ready to shape", theme.text, theme.bg);
+        }
         if (st.rackBtnCount() > 2)
             c.putStr(DETAIL_X, 9, "+I##  a blank IT instrument (every key mapped to P01)", theme.text, theme.bg)
         else if (st.module != null)
@@ -159,18 +168,30 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         c.putStr(DETAIL_X, 10, "LEFT/RIGHT pick, ENTER fires", theme.text_dim, theme.bg);
         c.putStr(DETAIL_X, 11, "(^D copies and BKSP deletes the instrument the cursor is ON;", theme.text_dim, theme.bg);
         c.putStr(DETAIL_X, 12, " the [SAVE] button INSIDE an instrument writes its .swi)", theme.text_dim, theme.bg);
-        // the SID pool's ceiling, on the card you are standing on when
-        // you add one (HISTORY s20 — it used to bite only at export)
+        // the ceiling, on the card you are standing on when you add
+        // one (HISTORY s20 — it used to bite only at export): the
+        // BANK's in an SWM session, the export pool's otherwise
         var cb: [96]u8 = undefined;
-        const cap_line = if (over)
-            std.fmt.bufPrint(&cb, "SID pool {d} of {d}: a {d}SID SID-Wizard selects {d} - EXPORT WILL REFUSE", .{
-                st.sid_pool.len, cap, chips, cap,
-            }) catch ""
-        else
-            std.fmt.bufPrint(&cb, "SID pool {d} of {d} ({d} chip{s}; a second chip costs seven slots)", .{
-                st.sid_pool.len, cap, chips, if (chips == 1) "" else "s",
+        if (swm_only) {
+            const wchips = st.swm.?.chips();
+            const wcap = swexport.instCap(wchips);
+            const wn = st.swm.?.instruments.len;
+            const full = wn >= wcap;
+            const bank_line = std.fmt.bufPrint(&cb, "bank {d} of {d} (a {d}SID SID-Wizard's instrument memory){s}", .{
+                wn, wcap, wchips, @as([]const u8, if (full) " - FULL" else ""),
             }) catch "";
-        c.putStr(DETAIL_X, 13, cap_line, if (over) theme.accent_pink else theme.text_dim, theme.bg);
+            c.putStr(DETAIL_X, 13, bank_line, if (full) theme.accent_pink else theme.text_dim, theme.bg);
+        } else {
+            const cap_line = if (over)
+                std.fmt.bufPrint(&cb, "SID pool {d} of {d}: a {d}SID SID-Wizard selects {d} - EXPORT WILL REFUSE", .{
+                    st.sid_pool.len, cap, chips, cap,
+                }) catch ""
+            else
+                std.fmt.bufPrint(&cb, "SID pool {d} of {d} ({d} chip{s}; a second chip costs seven slots)", .{
+                    st.sid_pool.len, cap, chips, if (chips == 1) "" else "s",
+                }) catch "";
+            c.putStr(DETAIL_X, 13, cap_line, if (over) theme.accent_pink else theme.text_dim, theme.bg);
+        }
     } else if (st.ins_sel < it_ins) {
         drawItDetail(c, st, st.ins_sel);
     } else if (st.ins_sel < it_ins + it_smp) {

@@ -386,6 +386,28 @@ test "NEW SWM template: write(createTemplate) round-trips byte-identically" {
     _ = try swinst.parseBody(body[0 .. sz + 1], &back.instruments[0].name);
 }
 
+test "THE BANK RULE (s41): the rack's NEW appends W02 and round-trips byte-identically" {
+    const gpa = std.testing.allocator;
+    const mod = try swmod.createTemplate(gpa);
+    defer mod.deinit();
+    // the verb's exact mutation: SW's default instrument appended at
+    // the END of the module's own bank — W01 keeps its meaning, no
+    // pattern ins byte moves (m64's no-renumbering rule)
+    try mod.insertInstrument(mod.instruments.len, swinst.defaultInstrument());
+    try std.testing.expectEqual(@as(usize, 2), mod.instruments.len);
+    try std.testing.expectEqualStrings("saw-solo", mod.instruments[0].nameTrim());
+    try std.testing.expectEqualStrings("saw-solo", mod.instruments[1].nameTrim());
+
+    const bytes = try write(gpa, mod);
+    defer gpa.free(bytes);
+    const back = try swmod.load(gpa, bytes);
+    defer back.deinit();
+    try std.testing.expectEqual(@as(usize, 2), back.instruments.len);
+    const again = try write(gpa, back);
+    defer gpa.free(again);
+    try std.testing.expectEqualSlices(u8, bytes, again);
+}
+
 test "spec limits: a dense pattern over 249 stream bytes is refused" {
     const gpa = std.testing.allocator;
     // 63 x 4-byte rows = 252 + terminator > 249

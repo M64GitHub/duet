@@ -4562,12 +4562,20 @@ fn insKillNotes(
     st.setStatus("notes off");
 }
 
-/// [ NEW ] / [ COPY ]: grow the pool by one instrument and drop the
-/// cursor on its NAME, ready to be called something. `clone_of` is a
-/// RACK index (the last selected SID entry) or null for a blank.
+/// [ NEW ] / [ COPY ]: grow the session's SID instruments by one and
+/// drop the cursor on the newcomer. `clone_of` is a RACK index (the
+/// last selected SID entry) or null for a blank.
 ///
-/// The pool slice is shared with the audio thread and cannot grow
-/// under it, so this runs the same device-stopped cycle every load
+/// WHERE it grows is the session's shape (s41, m64's ruling: an SWM
+/// song's instruments all live in the SWM file). An SWM session
+/// appends to the module's OWN BANK — the next W##, at the END, so
+/// every ins byte already typed keeps meaning what it meant — because
+/// an SWM pattern's $01-$3E can reach nothing else: an S## would jam
+/// from the rack but never play from the song. A combined session (an
+/// IT side exists) grows the S## pool, the thing SD columns index.
+///
+/// Both slices are shared with the audio thread and cannot move under
+/// it, so both roads run the same device-stopped cycle every load
 /// uses — the one place adding a sound costs a moment of silence.
 fn swiAddInstrument(
     allocator: std.mem.Allocator,
@@ -4593,20 +4601,46 @@ fn swiAddInstrument(
         else
             (sess.sw_module orelse return).instruments[i - sess.swi_pool.insts.len];
     }
-    const name = allocator.dupe(u8, "") catch return;
-    const path = allocator.dupe(u8, "") catch {
-        allocator.free(name);
-        return;
-    };
+    const to_bank = sess.module == null and sess.sw_module != null;
+    if (to_bank) {
+        // decide, then move (GOTCHAS): the cap is SID-Wizard's own
+        // per-chip instrument memory, refused before the device stops
+        const sm = sess.sw_module.?;
+        const cap = swexport.instCap(sm.chips());
+        if (sm.instruments.len >= cap) {
+            st.setStatus(std.fmt.bufPrint(&buf, "bank full: {d} of {d} - a {d}SID SID-Wizard holds no more", .{
+                sm.instruments.len, cap, sm.chips(),
+            }) catch "bank full");
+            return;
+        }
+    }
+    var name: []u8 = &.{};
+    var path: []u8 = &.{};
+    if (!to_bank) {
+        name = allocator.dupe(u8, "") catch return;
+        path = allocator.dupe(u8, "") catch {
+            allocator.free(name);
+            return;
+        };
+    }
 
     transportStop(rig, sess.player_inst, sess.sw_player);
     if (audio_ok.*) audio.stop();
     teardownGraph(allocator, sess, engine, rig, sid_ok);
-    // born unsaved: it exists only in this session until ^S writes it
-    poolAppend(allocator, &sess.swi_pool, inst, name, path, true) catch {
-        allocator.free(name);
-        allocator.free(path);
-    };
+    var grown = true;
+    if (to_bank) {
+        const sm = sess.sw_module.?;
+        sm.insertInstrument(sm.instruments.len, inst) catch {
+            grown = false;
+        };
+    } else {
+        // born unsaved: it exists only in this session until ^S writes it
+        poolAppend(allocator, &sess.swi_pool, inst, name, path, true) catch {
+            allocator.free(name);
+            allocator.free(path);
+            grown = false;
+        };
+    }
     buildGraph(allocator, sess, engine, rig, sid_ok) catch {
         teardownGraph(allocator, sess, engine, rig, sid_ok);
     };
@@ -4626,6 +4660,27 @@ fn swiAddInstrument(
     for (0..sidrig.MAX_SIDS) |mci| st.mix_chip_pan[mci] = sess.rig.chips[mci].pan;
     st.jam_ready = sid_ok and rig.jam.pool.len > 0;
 
+    if (!grown) {
+        st.setStatus("NEW: out of memory");
+        return;
+    }
+    if (to_bank) {
+        const sm = sess.sw_module.?;
+        const wn = sm.instruments.len;
+        sess.swm_dirty = true;
+        sess.dirty = true; // creates are STICKY (the II.4 list)
+        st.dirty = true;
+        st.ins_sel = st.insCount() - 1;
+        st.noteInsSelection(); // the next typed note stamps the newcomer
+        st.ins_focus = .editor;
+        st.swi_ed = .{};
+        swiedit.refocus(&st.swi_ed, &sm.instruments[wn - 1]);
+        st.setStatus(std.fmt.bufPrint(&buf, "W{d:0>2} {s} - this tune's own bank, saved with the .swm", .{
+            wn,
+            @as([]const u8, if (clone_of == null) "NEW" else "COPY"),
+        }) catch "new instrument");
+        return;
+    }
     const n = sess.swi_pool.insts.len;
     st.ins_sel = st.sidBase() + n - 1;
     st.noteInsSelection();
@@ -8322,7 +8377,23 @@ fn applyOpen(
                 st.setStatus(std.fmt.bufPrint(&buf, "OPEN FAILED: {s} ({})", .{ base, err }) catch "OPEN FAILED");
                 return;
             };
-            new_swi_name = allocator.dupe(u8, base) catch return;
+            // THE BANK RULE (s41): an SWM session imports the .swi into
+            // the module's own bank — the next W##, the only thing an
+            // SWM pattern's ins byte can reach. Cap check up front (the
+            // old session stays untouched on refusal); only the pool
+            // road wants a display name (the bank entry carries its own).
+            if (sess.module == null and sess.sw_module != null) {
+                const sm = sess.sw_module.?;
+                const cap = swexport.instCap(sm.chips());
+                if (sm.instruments.len >= cap) {
+                    st.setStatus(std.fmt.bufPrint(&buf, "OPEN REFUSED: bank full ({d} of {d} - a {d}SID SID-Wizard)", .{
+                        sm.instruments.len, cap, sm.chips(),
+                    }) catch "OPEN REFUSED: bank full");
+                    return;
+                }
+            } else {
+                new_swi_name = allocator.dupe(u8, base) catch return;
+            }
         },
         .wav => {
             const bytes = std.fs.cwd().readFileAlloc(allocator, path, 256 << 20) catch |err| {
@@ -8375,6 +8446,7 @@ fn applyOpen(
 
     // ---- the swap: device off, graph down, content in, graph up
     var imported: u8 = 0; // .wav: the new P## number (0 = table full)
+    var imported_w: u8 = 0; // .swi into an SWM session: the new W## (s41)
     var imp_rate: u32 = 0;
     var imp_stereo = false;
     transportStop(rig, sess.player_inst, sess.sw_player);
@@ -8410,6 +8482,16 @@ fn applyOpen(
             sess.subtune = 0;
         },
         .swi => append: {
+            if (sess.module == null and sess.sw_module != null) {
+                // THE BANK RULE (s41): appended at the END, so no ins
+                // byte already typed moves — m64's no-renumbering rule
+                const sm = sess.sw_module.?;
+                sm.insertInstrument(sm.instruments.len, new_swi.?) catch break :append;
+                imported_w = @intCast(sm.instruments.len);
+                sess.swm_dirty = true;
+                sess.dirty = true; // creates are STICKY (the II.4 list)
+                break :append;
+            }
             const new_path = allocator.dupe(u8, path) catch {
                 allocator.free(new_swi_name.?);
                 break :append;
@@ -8500,6 +8582,17 @@ fn applyOpen(
             }) catch "IMPORTED"
         else
             "IMPORT FAILED: sample table full (99)");
+    } else if (kind == .swi and imported_w > 0) {
+        // THE BANK RULE's receipt: land ON the newcomer — the next
+        // typed note stamps it, and the rack shows where it went
+        st.ins_sel = st.insCount() - 1;
+        st.noteInsSelection();
+        st.setStatus(std.fmt.bufPrint(&buf, "OPENED {s} -> W{d:0>2} (this tune's own bank)", .{
+            base, imported_w,
+        }) catch "OPENED");
+    } else if (kind == .swi and sess.module == null and sess.sw_module != null) {
+        // the bank road with nothing appended: the insert itself failed
+        st.setStatus("OPEN FAILED: out of memory");
     } else if (kind == .swi and poolOverCap(sess)) {
         // THE CAP IS A LOAD-TIME FACT, not an export-time surprise: a
         // second chip silently drops SID-Wizard's instrument cap 36->29,

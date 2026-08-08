@@ -160,6 +160,13 @@ pub const SwJam = struct {
             self.pending = @splat(null);
             @memset(&self.note_voice, 0);
             self.next_voice = 0;
+            // the ring is part of the old world too (s41): a queued
+            // note-on carries an index push-validated against the pool
+            // BEFORE the swap — one input batch can hold the push and
+            // the whole device-stopped cycle, and after a delete's
+            // shrink that index is past the new pool's end. Stale
+            // intents are voided with the pointers, never applied.
+            self.discardPending();
             for (0..3) |v| sink.vwrite(@intCast(v), 4, 0); // waveform+gate off
         }
         while (self.ring.pop()) |raw| self.applyCmd(raw);
@@ -348,6 +355,32 @@ test "jam: reset_request clears the voices' captured instrument pointers" {
     for (jam.chip.voices) |v|
         try std.testing.expectEqual(@as(?*const ins.SwInstrument, null), v.inst);
     try std.testing.expect(fe.regs[4] & 1 == 0); // gate off, tail silenced
+}
+
+// The reset also VOIDS the ring (s41): a queued note-on carries an
+// index push-validated against the pool BEFORE the swap. One input
+// batch can hold both the push and a rack delete's whole device-stopped
+// cycle, and after the shrink that index is past the new pool's end —
+// in ReleaseFast, `&pool[idx]` through it is the s36 segfault's
+// sibling. The first frame after a rebuild must DROP stale intents.
+// (In this Debug test the un-drained pop would panic on the OOB index.)
+test "jam: reset_request drops queued commands (a stale index never applies)" {
+    const gpa = std.testing.allocator;
+    const bytes = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/swi/bass-drum.swi", 4096);
+    defer gpa.free(bytes);
+    var pool = [_]ins.SwInstrument{ try ins.parseSwiFile(bytes), try ins.parseSwiFile(bytes) };
+
+    var jam = SwJam{ .pool = &pool };
+    var fe = FakeEngine{};
+    // pushed against the 2-instrument pool...
+    jam.pushNoteOn(0x30, 1);
+    // ...then the delete's cycle shrinks it to 1 and stores the reset
+    jam.reset_request.store(true, .release);
+    jam.pool = pool[0..1];
+    jam.frame(&fe);
+    // the stale note-on must not have started anything
+    for (jam.chip.voices) |v|
+        try std.testing.expectEqual(@as(?*const ins.SwInstrument, null), v.inst);
 }
 
 test "jam: first note starts immediately; retrigger runs the HR pipeline" {
