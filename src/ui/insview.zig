@@ -56,6 +56,9 @@ pub const IMPORT_W: usize = 62;
 /// wide, so it cannot outgrow its box (the s43 `DESC_ROOM` rule).
 pub const RIDES_W: usize = IMPORT_W - 19;
 
+/// ... and what the subtitle has before it would reach the OCT chip.
+pub const SUB_W: usize = IMPORT_W - 18;
+
 /// "1 sample", "2 samples" — a one-entry module is a real case here
 /// (half the corpus), and a subtitle that miscounts reads as a bug.
 fn plural(n: usize) []const u8 {
@@ -101,7 +104,16 @@ pub fn drawImportPopup(c: *TextCanvas, st: *const hud.State) void {
             m.name[0..@min(m.name.len, 24)],
         }) catch "",
     };
-    c.putStr(x0 + 3, y0 + 1, sub, theme.text_dim, theme.bg);
+    c.putStr(x0 + 3, y0 + 1, sub[0..@min(sub.len, SUB_W)], theme.text_dim, theme.bg);
+    // the audition's octave, the file dialog's own chip in the same row
+    // position — `[` and `]` move it (s46), so the keys are named right
+    // beside it. Written `[/]` and not the pattern footer's `[ ]`
+    // because THIS popup already uses `[ ]`/`[x]` for the +CHORDS
+    // switch, and one glyph pair cannot mean two things in one box.
+    var obuf: [8]u8 = undefined;
+    c.putStr(x0 + w - 14, y0 + 1, "[/]", theme.text_dim, theme.bg);
+    c.putStr(x0 + w - 10, y0 + 1, "OCT", theme.text_dim, theme.bg);
+    c.putStr(x0 + w - 6, y0 + 1, std.fmt.bufPrint(&obuf, "{d}", .{st.jam_octave}) catch "?", theme.accent, theme.bg);
 
     const scroll = @min(st.import.scroll, n -| vis);
     var i: usize = 0;

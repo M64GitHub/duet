@@ -26,6 +26,11 @@
 //!   filename, so there SPACE stays a character.
 //! - the picked file's directory is remembered per context in the user
 //!   config, so each dialog kind reopens where it left off
+//! - THE FILE MODE NARROWS THE LISTING (m64, s46): a dialog does not
+//!   offer what this session would refuse — no `.swi` in [IT], no
+//!   `.wav` in [SWM], and IMPORT lists only the source kind that has a
+//!   home here. The title's extension list is generated from the same
+//!   function, so the header always says what is being shown
 //!
 //! The component owns no session state: handleKey() returns .picked and
 //! the caller reads pickedPath() and decides what loading means.
@@ -57,6 +62,11 @@ pub const FileDialog = struct {
     gpa: std.mem.Allocator,
     open: bool = false,
     ctx: Context = .any,
+    /// THE FILE MODE the session was in when this dialog opened (s46).
+    /// It narrows the listing to what this session can actually take —
+    /// see `exts()`. Carried on the dialog rather than read per frame
+    /// because the FIRST listing happens at open time, before any key.
+    mode: hud.FileMode = .zon,
 
     dir_buf: [std.fs.max_path_bytes]u8 = undefined,
     dir_len: usize = 0,
@@ -106,14 +116,18 @@ pub const FileDialog = struct {
     }
 
     /// Open the dialog for a context: start in that context's last-used
-    /// directory (config), else the cwd, else '/'.
-    pub fn openFor(self: *FileDialog, ctx: Context, cfg: *const config.Config) void {
-        self.openAt(ctx, cfg.lastDir(ctx) orelse cwdOrRoot(&self.dir_buf));
+    /// directory (config), else the cwd, else '/'. `mode` is the
+    /// session's FILE MODE — it narrows the listing (s46), and it is a
+    /// PARAMETER rather than a setter so no future open road can forget
+    /// it (the compiler asks).
+    pub fn openFor(self: *FileDialog, ctx: Context, mode: hud.FileMode, cfg: *const config.Config) void {
+        self.openAt(ctx, mode, cfg.lastDir(ctx) orelse cwdOrRoot(&self.dir_buf));
     }
 
     /// Open pinned to a directory (dump-screen verification, tests).
-    pub fn openAt(self: *FileDialog, ctx: Context, dir_path: []const u8) void {
+    pub fn openAt(self: *FileDialog, ctx: Context, mode: hud.FileMode, dir_path: []const u8) void {
         self.ctx = ctx;
+        self.mode = mode;
         self.open = true;
         self.drop_open = false;
         self.save_mode = false;
@@ -128,11 +142,16 @@ pub const FileDialog = struct {
     pub fn openForSave(
         self: *FileDialog,
         ctx: Context,
+        mode: hud.FileMode,
         cfg: *const config.Config,
         default_name: []const u8,
     ) void {
-        self.openFor(ctx, cfg);
+        self.openFor(ctx, mode, cfg);
         self.save_mode = true;
+        // openAt listed with save_mode still false, and the mode
+        // narrowing (s46) applies only to LOADS — so the listing has to
+        // be taken again now that this dialog knows it is a save
+        self.rescan(null);
         const n = @min(default_name.len, QUERY_MAX);
         @memcpy(self.query_buf[0..n], default_name[0..n]);
         self.query_len = n;
@@ -152,21 +171,66 @@ pub const FileDialog = struct {
     }
 
     /// The extensions this context lists (lowercase, with dot).
+    ///
+    /// **THE MODE STRIPS WHAT IT WOULD REFUSE** (m64, s46). Every list
+    /// below that IMPORTS INTO the session narrows by THE FILE MODE,
+    /// because the two facts `insimport.refusal` states hold on every
+    /// road in: a SID instrument needs somewhere SID instruments live
+    /// ([IT] has none) and a sample needs an `.it` to live in ([SWM]
+    /// has none) — and `applyOpen` already refuses both by name. A
+    /// file the ENTER key can only say no to is not worth a row.
+    ///
+    /// What is NEVER stripped: a `.zon`/`.it`/`.swm` in the `.any`
+    /// context REPLACES the session rather than landing in it (the
+    /// either/or road), and SAVE mode lists for overwrite awareness,
+    /// which is not a load at all.
     fn exts(self: *const FileDialog) []const []const u8 {
+        const m: hud.FileMode = if (self.save_mode) .zon else self.mode;
         return switch (self.ctx) {
             // all four SW module extensions: .swm/.sws/.swt/.swq are
             // one container, the magic's fourth byte carries the count
-            .any => &.{ ".zon", ".it", ".swm", ".sws", ".swt", ".swq", ".swi", ".wav" },
+            .any => switch (m) {
+                .it => &.{ ".zon", ".it", ".swm", ".sws", ".swt", ".swq", ".wav" },
+                .swm => &.{ ".zon", ".it", ".swm", ".sws", ".swt", ".swq", ".swi" },
+                else => &.{ ".zon", ".it", ".swm", ".sws", ".swt", ".swq", ".swi", ".wav" },
+            },
             .project => &.{".zon"},
             .module => &.{".it"},
             .swm => &.{ ".swm", ".sws", ".swt", ".swq" },
-            .swi => &.{ ".swi", ".wav" }, // the instrument-picker context
+            .swi => switch (m) { // the instrument-picker context
+                .it => &.{".wav"}, // no SID instrument can land here
+                .swm => &.{".swi"}, // ... and no sample can
+                else => &.{ ".swi", ".wav" },
+            },
             // THE IMPORT (s45, V.3): the four SW containers read for
             // their instrument bank, and an .it read for its samples —
             // instead of either being loaded as the song. THE SOURCE
-            // FILE PICKS THE KIND, so one context lists both.
-            .import => &.{ ".swm", ".sws", ".swt", ".swq", ".it" },
+            // FILE PICKS THE KIND, so one context lists both — and the
+            // mode leaves only the kind it has a home for.
+            .import => switch (m) {
+                .it => &.{".it"}, // samples only
+                .swm => &.{ ".swm", ".sws", ".swt", ".swq" }, // instruments only
+                else => &.{ ".swm", ".sws", ".swt", ".swq", ".it" },
+            },
         };
+    }
+
+    /// The extension list as the title shows it: `.swm .sws .it`.
+    /// GENERATED from `exts()` so the two can never drift — the whole
+    /// point of the narrowing is that the header tells you it happened.
+    fn extList(self: *const FileDialog, buf: []u8) []const u8 {
+        var n: usize = 0;
+        for (self.exts()) |e| {
+            const need = e.len + @as(usize, if (n == 0) 0 else 1);
+            if (n + need > buf.len) break;
+            if (n > 0) {
+                buf[n] = ' ';
+                n += 1;
+            }
+            @memcpy(buf[n..][0..e.len], e);
+            n += e.len;
+        }
+        return buf[0..n];
     }
 
     fn wantFile(self: *const FileDialog, name: []const u8) bool {
@@ -591,17 +655,26 @@ pub const FileDialog = struct {
                 .module => " SAVE IT: name.it ", // [IT] mode's bare save (s42)
                 else => " SAVE PROJECT: name.zon + name.it ",
             })
-        else
-            std.fmt.bufPrint(&tbuf, " OPEN: {s} ", .{switch (self.ctx) {
-                .any => "FILE (.zon .it .swm .swi .wav)",
-                .project => "PROJECT (.zon)",
-                .module => "IT MODULE (.it)",
-                .swm => "SW MODULE (.swm .sws .swt .swq)",
-                .swi => "INSTRUMENT (.swi .wav)",
-                // V.3: an .it is here to be read for SAMPLES, which is
-                // why the title says FROM and not the usual noun
-                .import => "IMPORT FROM (.swm .sws .swt .swq .it)",
-            }}) catch " OPEN ";
+        else blk: {
+            // the noun is the context's; the EXTENSIONS come from the
+            // list itself, so a mode that narrowed it (s46) says so in
+            // the header instead of leaving you hunting for a file the
+            // dialog has quietly stopped showing
+            var ebuf: [64]u8 = undefined;
+            break :blk std.fmt.bufPrint(&tbuf, " OPEN: {s} ({s}) ", .{
+                @as([]const u8, switch (self.ctx) {
+                    .any => "FILE",
+                    .project => "PROJECT",
+                    .module => "IT MODULE",
+                    .swm => "SW MODULE",
+                    .swi => "INSTRUMENT",
+                    // V.3: an .it is here to be read for SAMPLES, which
+                    // is why the title says FROM and not the usual noun
+                    .import => "IMPORT FROM",
+                }),
+                self.extList(&ebuf),
+            }) catch " OPEN ";
+        };
         widgets.frame(c, x0, y0, r.w, r.h, title);
         if (self.save_mode and self.overwrite_armed) {
             const warn = " EXISTS - ENTER overwrites ";
@@ -852,4 +925,65 @@ test "fuzzy: subsequence + ranking basics" {
     try std.testing.expect(a > b);
     // empty query matches everything
     try std.testing.expect(fuzzyScore("anything", "", null) != null);
+}
+
+test "THE MODE STRIPS WHAT IT WOULD REFUSE from the listing (s46)" {
+    // the dialog is drawn/scanned state, but exts() is pure over
+    // (ctx, mode, save_mode) — which is exactly what this pins
+    var d = FileDialog{ .gpa = std.testing.allocator };
+    const H = struct {
+        fn lists(dlg: *const FileDialog, e: []const u8) bool {
+            for (dlg.exts()) |x| if (std.mem.eql(u8, x, e)) return true;
+            return false;
+        }
+    };
+
+    // IMPORT: the source picks the kind, the mode picks which kinds
+    d.ctx = .import;
+    d.mode = .zon;
+    try std.testing.expect(H.lists(&d, ".it") and H.lists(&d, ".swm"));
+    d.mode = .co;
+    try std.testing.expect(H.lists(&d, ".it") and H.lists(&d, ".swm"));
+    d.mode = .it; // no SID instrument can land: samples only
+    try std.testing.expect(H.lists(&d, ".it") and !H.lists(&d, ".swm") and !H.lists(&d, ".swq"));
+    d.mode = .swm; // no .it to hold samples: instruments only
+    try std.testing.expect(!H.lists(&d, ".it") and H.lists(&d, ".swm") and H.lists(&d, ".swq"));
+
+    // the instrument LOAD context follows the same two facts
+    d.ctx = .swi;
+    d.mode = .it;
+    try std.testing.expect(H.lists(&d, ".wav") and !H.lists(&d, ".swi"));
+    d.mode = .swm;
+    try std.testing.expect(!H.lists(&d, ".wav") and H.lists(&d, ".swi"));
+    d.mode = .zon;
+    try std.testing.expect(H.lists(&d, ".wav") and H.lists(&d, ".swi"));
+
+    // 'o' OPEN: the SONG formats always list — they REPLACE the
+    // session rather than landing in it (the either/or road)
+    d.ctx = .any;
+    d.mode = .it;
+    try std.testing.expect(H.lists(&d, ".it") and H.lists(&d, ".swm") and H.lists(&d, ".zon"));
+    try std.testing.expect(H.lists(&d, ".wav") and !H.lists(&d, ".swi"));
+    d.mode = .swm;
+    try std.testing.expect(H.lists(&d, ".it") and H.lists(&d, ".zon"));
+    try std.testing.expect(!H.lists(&d, ".wav") and H.lists(&d, ".swi"));
+
+    // ... and a SAVE is not a load: nothing is stripped there
+    d.ctx = .swi;
+    d.mode = .it;
+    d.save_mode = true;
+    try std.testing.expect(H.lists(&d, ".swi") and H.lists(&d, ".wav"));
+
+    // the title's extension list is GENERATED from exts(), so it can
+    // never claim something the listing no longer shows
+    var buf: [64]u8 = undefined;
+    d.save_mode = false;
+    d.ctx = .import;
+    d.mode = .it;
+    try std.testing.expectEqualStrings(".it", d.extList(&buf));
+    d.mode = .swm;
+    try std.testing.expectEqualStrings(".swm .sws .swt .swq", d.extList(&buf));
+    // a buffer too small stops at a whole extension, never mid-word
+    var tiny: [8]u8 = undefined;
+    try std.testing.expectEqualStrings(".swm", d.extList(&tiny));
 }

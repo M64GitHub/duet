@@ -2662,7 +2662,7 @@ fn runDumpScreen(
         defer dlg.deinit();
         const pin = "tests/corpus";
         const dir_ok = if (std.fs.cwd().access(pin, .{})) true else |_| false;
-        if (dir_ok) dlg.openAt(.any, pin) else dlg.openFor(.any, &cfg);
+        if (dir_ok) dlg.openAt(.any, st.fileMode(), pin) else dlg.openFor(.any, st.fileMode(), &cfg);
         filedialog.FileDialog.setDrawConfig(&cfg);
         dlg.draw(&canvas, &st);
     }
@@ -4477,9 +4477,9 @@ fn insNav(
                 var bbuf: [hud.State.MAX_RACK_BTNS]hud.State.RackBtn = undefined;
                 const btns = st.rackButtons(&bbuf);
                 switch (btns[@min(st.rack_btn, btns.len - 1)]) {
-                    .load => dlg.openFor(.swi, cfg),
+                    .load => dlg.openFor(.swi, st.fileMode(), cfg),
                     .new => swiAddInstrument(allocator, sess, st, engine, rig, sid_ok, audio_ok, .blank),
-                    .import => dlg.openFor(.import, cfg),
+                    .import => dlg.openFor(.import, st.fileMode(), cfg),
                     .iti => itiNew(allocator, sess, st, engine, rig, sid_ok, audio_ok),
                 }
                 return true;
@@ -5021,7 +5021,7 @@ fn openSwiSaveDialog(
     const n = @min(nm.len, stem.len);
     for (nm[0..n], 0..) |ch, j| stem[j] = std.ascii.toLower(ch);
     st.swi_save_idx = @intCast(i);
-    dlg.openForSave(.swi, cfg, if (n > 0) stem[0..n] else "instrument");
+    dlg.openForSave(.swi, sessFileMode(sess), cfg, if (n > 0) stem[0..n] else "instrument");
 }
 
 /// Write one pool instrument to `path` and adopt it as the slot's file.
@@ -8753,6 +8753,24 @@ fn closeImportPicker(
     sess.import_name_len = 0;
 }
 
+/// `[` / `]` in the picker: the octave the audition plays at (m64,
+/// s46). It IS the jam piano's octave — the same one the pattern page's
+/// brackets move and the file dialog's Shift+Up/Down nudge — so the
+/// pitch you settle on in the picker is the one you keep afterwards.
+/// The receipt names the note, the way the dialog's does.
+fn auditionOctave(st: *hud.State, delta: i8) void {
+    st.jam_octave = if (delta > 0)
+        @min(st.jam_octave + 1, 7)
+    else
+        st.jam_octave -| 1;
+    var nb: [3]u8 = undefined;
+    var ob: [24]u8 = undefined;
+    const note = patedit.pianoNote(st.jam_octave, 0);
+    st.setStatus(std.fmt.bufPrint(&ob, "OCTAVE {d} ({s})", .{
+        st.jam_octave, itf.noteText(note, &nb),
+    }) catch "OCTAVE");
+}
+
 /// SPACE in the picker: play the highlighted part where it lies.
 fn importAudition(
     allocator: std.mem.Allocator,
@@ -10249,7 +10267,7 @@ fn saveAction(
         if (sess.swm_path == null) {
             // a session-born module (NEW SWM, IV.3): the first save
             // picks the file — the bare-.it precedent, ^S is SAVE-AS
-            dlg.openForSave(.swm, cfg, "untitled");
+            dlg.openForSave(.swm, sessFileMode(sess), cfg, "untitled");
             return;
         }
         if (writeSessionSwm(allocator, sess, st)) {
@@ -10272,7 +10290,7 @@ fn saveAction(
     // first, which closes s37's noted half-step.
     if (sessFileMode(sess) == .it) {
         const mp = sess.module_path orelse {
-            dlg.openForSave(.module, cfg, "untitled");
+            dlg.openForSave(.module, sessFileMode(sess), cfg, "untitled");
             return;
         };
         _ = writeSessionIt(allocator, sess, st, mp);
@@ -10282,7 +10300,7 @@ fn saveAction(
         std.fs.path.stem(mp)
     else
         "untitled";
-    dlg.openForSave(.project, cfg, def);
+    dlg.openForSave(.project, sessFileMode(sess), cfg, def);
 }
 
 /// What the cockpit's SWM button MEANS in this session shape. One
@@ -10661,20 +10679,20 @@ fn projNav(
             // conditional button)
             .save_swm_as => {
                 const def = if (sess.swm_path) |sp| std.fs.path.stem(sp) else "untitled";
-                dlg.openForSave(.swm, cfg, def);
+                dlg.openForSave(.swm, sessFileMode(sess), cfg, def);
             },
             .save => saveAction(allocator, sess, st, dlg, cfg),
             .save_as => {
                 if (sess.module == null and sess.sw_module != null) {
                     // the .swm editor's SAVE AS — a new .swm file
                     const def = if (sess.swm_path) |sp| std.fs.path.stem(sp) else "untitled";
-                    dlg.openForSave(.swm, cfg, def);
+                    dlg.openForSave(.swm, sessFileMode(sess), cfg, def);
                 } else if (sessFileMode(sess) == .it) {
                     // [IT] saves .it ONLY (s42, m64's ruling) — SAVE AS
                     // included; the cockpit's SID switches are the road
                     // to a project when one is wanted
                     const def = if (sess.module_path) |mp| std.fs.path.stem(mp) else "untitled";
-                    dlg.openForSave(.module, cfg, def);
+                    dlg.openForSave(.module, sessFileMode(sess), cfg, def);
                 } else {
                     const def = if (sess.module_path) |mp|
                         std.fs.path.stem(mp)
@@ -10682,7 +10700,7 @@ fn projNav(
                         std.fs.path.stem(sp)
                     else
                         "untitled";
-                    dlg.openForSave(.project, cfg, def);
+                    dlg.openForSave(.project, sessFileMode(sess), cfg, def);
                 }
             },
             .model => applySidModel(
@@ -10813,7 +10831,7 @@ fn projNav(
                             std.fs.path.stem(mp)
                         else
                             "untitled";
-                        dlg.openForSave(.swm, cfg, def);
+                        dlg.openForSave(.swm, sessFileMode(sess), cfg, def);
                     }
                 },
                 // CO-PLAY: the SID half already IS a module — the same
@@ -10822,12 +10840,12 @@ fn projNav(
                 // a shared/vendored directory)
                 .save_swm => {
                     const def = if (sess.swm_path) |sp| std.fs.path.stem(sp) else "untitled";
-                    dlg.openForSave(.swm, cfg, def);
+                    dlg.openForSave(.swm, sessFileMode(sess), cfg, def);
                 },
             },
             // the 'o' key's twin (m64, s39): the button opens ANY
             // supported file, not just .zon — one OPEN, one meaning
-            .open => dlg.openFor(.any, cfg),
+            .open => dlg.openFor(.any, sessFileMode(sess), cfg),
             .home_rig => moveRigHome(allocator, sess, st, engine, rig, sid_ok, audio_ok),
             else => {},
         },
@@ -11069,7 +11087,7 @@ fn runSession(
     // outlives every graph rebuild — it belongs to the UI, not a player)
     var aud = Audition{};
     defer aud.deinit(allocator);
-    if (start_open) dlg.openFor(.any, &cfg);
+    if (start_open) dlg.openFor(.any, sessFileMode(sess), &cfg);
 
     // a tracker loads stopped; --play restores the player behavior
     // (autostart on launch) — F1/F2 are always one key away
@@ -11467,6 +11485,13 @@ fn runSession(
                                 // could have been a filter, and this list
                                 // has none, so the space bar stays free)
                                 ' ' => importAudition(allocator, sess, &st, engine, rig, sid_ok, &aud, &jam_hold),
+                                // ... and the tracker's own octave keys
+                                // pick the pitch it plays at (m64, s46):
+                                // the list has no text entry, so the
+                                // brackets mean here what they mean
+                                // everywhere else
+                                '[' => auditionOctave(&st, -1),
+                                ']' => auditionOctave(&st, 1),
                                 // the switch belongs to the SW kind: a
                                 // sample has nothing to bring but itself
                                 'c', 'C' => if (sess.import_src) |m| switch (m) {
@@ -11875,8 +11900,8 @@ fn runSession(
                                 // GLOBAL sits one LEFT away
                                 st.help_page = helpview.pageIndexFor(st.page());
                             },
-                            .open_file => dlg.openFor(.any, &cfg),
-                            .open_instrument => dlg.openFor(.swi, &cfg),
+                            .open_file => dlg.openFor(.any, sessFileMode(sess), &cfg),
+                            .open_instrument => dlg.openFor(.swi, sessFileMode(sess), &cfg),
                             .project_save => saveAction(allocator, sess, &st, &dlg, &cfg),
                             .project_new => {
                                 // the cockpit NEW's press-twice gate, global

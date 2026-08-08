@@ -49,6 +49,7 @@ test {
     _ = @import("ui/exportedit.zig"); // ... and THE BOUNCE's popup (M18, I.4b)
     _ = @import("ui/chordedit.zig"); // ... and the SWM chord table (IV.4)
     _ = @import("ui/insimport.zig"); // ... and THE IMPORT's picker + chord plan
+    _ = @import("ui/filedialog.zig"); // ... and the file dialog: fuzzy + the mode's ext narrowing (s46)
 
 }
 test {
