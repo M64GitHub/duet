@@ -163,10 +163,10 @@ pub const env_spark = accent;
 pub const env_spark_ghost = dots;
 
 // -------------------------- labeled SECTION RULES (text; s40)
-// `── THE RIG ──────` — a page's inner chapters. The rule glyphs are
+// `── SETUP ──────` — a page's inner chapters. The rule glyphs are
 // furniture (the dots colour, one step below `sep` so the page's own
 // frame still outranks them); the WORD wears the section's colour —
-// amber for the rig (the SID identity), the label blue elsewhere.
+// amber for SETUP (the rig's SID identity), the label blue elsewhere.
 pub const section_rule = dots;
 
 // ------------------- the song screen's DENSITY STRIP (V3, pixels)

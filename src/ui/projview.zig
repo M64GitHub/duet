@@ -434,25 +434,32 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     c.putStr(VAL_X + 44, 8, "P-HOP", theme.chan_hdr, theme.bg);
     numChip(c, VAL_X + 50, 8, st, .pat_hop, st.pat_hop);
 
-    sectionRule(c, 9, " THE RIG ", theme.sid_hdr);
-    drawSids(c, st, &buf, 10);
+    // ONE BREATH BETWEEN CHAPTERS (m64, s40 second sitting): a blank
+    // row above each section rule wherever the height affords it —
+    // nobody works at the 80x24 floor, but the floor still degrades
+    // to the packed layout instead of writing over the hint rows.
+    const sp: usize = if (h >= 26) 1 else 0;
+    const fy = 17 + 2 * sp; // first FILES row
 
-    sectionRule(c, 16, " FILES ", theme.chan_hdr);
+    sectionRule(c, 9 + sp, " SETUP ", theme.sid_hdr);
+    drawSids(c, st, &buf, 10 + sp);
+
+    sectionRule(c, fy - 1, " FILES ", theme.chan_hdr);
 
     // ---- the files ----------------------------------------------------
-    c.putStr(X, 17, "IT SONG", theme.ins_col, theme.bg);
+    c.putStr(X, fy, "IT SONG", theme.ins_col, theme.bg);
     if (st.module_path) |p| {
-        line(c, VAL_X, 17, &buf, "{s}{s}", .{ base(p), if (st.dirty) " *" else "" });
+        line(c, VAL_X, fy, &buf, "{s}{s}", .{ base(p), if (st.dirty) " *" else "" });
     } else {
-        line(c, VAL_X, 17, &buf, "(unsaved{s} - SAVE writes .zon + .it)", .{if (st.dirty) " *" else ""});
+        line(c, VAL_X, fy, &buf, "(unsaved{s} - SAVE writes .zon + .it)", .{if (st.dirty) " *" else ""});
     }
     // the counts sit on the right edge — the same column every FILES
     // row's tail speaks, and the 80-col floor keeps them whole
-    countsLine(c, 17, &buf, "{d} patterns  {d} samples  {d} instruments", .{
+    countsLine(c, fy, &buf, "{d} patterns  {d} samples  {d} instruments", .{
         m.patterns.len, m.samples.len, m.instruments.len,
     });
 
-    c.putStr(X, 18, "SWI POOL", theme.sid_hdr, theme.bg);
+    c.putStr(X, fy + 1, "SWI POOL", theme.sid_hdr, theme.bg);
     if (st.sid_files.len > 0) {
         var pos: usize = 0;
         var fbuf: [96]u8 = undefined;
@@ -462,18 +469,18 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
             }) catch break;
             pos += seg.len;
         }
-        c.putStr(VAL_X, 18, fbuf[0..pos], theme.text, theme.bg);
+        c.putStr(VAL_X, fy + 1, fbuf[0..pos], theme.text, theme.bg);
     } else {
-        line(c, VAL_X, 18, &buf, "(empty - i/F11 loads .swi/.wav)", .{});
+        line(c, VAL_X, fy + 1, &buf, "(empty - i/F11 loads .swi/.wav)", .{});
     }
 
-    if (st.swm != null) drawSwmInfo(c, st, &buf, 19);
+    if (st.swm != null) drawSwmInfo(c, st, &buf, fy + 2);
 
-    c.putStr(X, 20, "PROJECT", theme.chan_hdr, theme.bg);
+    c.putStr(X, fy + 3, "PROJECT", theme.chan_hdr, theme.bg);
     if (st.project) |p| {
-        c.putStr(VAL_X, 20, if (p.name.len > 0) p.name else "(unnamed)", theme.text_bright, theme.bg);
+        c.putStr(VAL_X, fy + 3, if (p.name.len > 0) p.name else "(unnamed)", theme.text_bright, theme.bg);
     } else {
-        c.putStr(VAL_X, 20, "(unsaved session)", theme.text_dim, theme.bg);
+        c.putStr(VAL_X, fy + 3, "(unsaved session)", theme.text_dim, theme.bg);
     }
 
     drawFieldHint(c, st, &buf);
@@ -578,11 +585,11 @@ fn footer(c: *TextCanvas, st: *const hud.State) void {
         c.putStr(c.w - tag.len - 1 - tw, c.h - 1, tag, theme.text_dim, theme.header_bg);
 }
 
-/// `── THE RIG ─────────` — a page's inner chapter line (s40, the
+/// `── SETUP ─────────` — a page's inner chapter line (s40, the
 /// polish sweep; it replaced the unlabeled dotted separator). The rule
 /// glyphs are furniture (`theme.section_rule`); the WORD wears the
-/// section's own colour — amber for the rig, the label blue for files —
-/// and arrives padded with one space each side so it lifts off the line.
+/// section's own colour — amber for SETUP (the rig's own colour), the
+/// label blue for FILES — padded one space each side to lift off the line.
 fn sectionRule(c: *TextCanvas, y: usize, word: []const u8, col: theme.Rgb) void {
     const x0 = X - 1;
     c.putRepeat(x0, y, c.w -| x0 -| 2, 0x2500, theme.section_rule, theme.bg); // ─
