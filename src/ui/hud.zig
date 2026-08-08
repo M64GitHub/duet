@@ -334,13 +334,15 @@ pub const State = struct {
     /// all-effects list; ENTER in it enters the picked effect.
     fx_popup: bool = false,
     fxpick: fxpick.State = .{},
-    /// THE IMPORT (s45): the rack's IMPORT button opens another SW
-    /// module's instrument bank as a list. The MODULE is the session's
-    /// (it owns the allocation and frees it when the popup closes);
-    /// this is the borrowed view, null whenever the popup is down.
+    /// THE IMPORT (s45): the rack's IMPORT button opens another
+    /// module's parts as a list — a SW bank's instruments, or (V.3) an
+    /// `.it`'s samples; the SOURCE FILE picks which. The MODULE is the
+    /// session's (it owns the allocation and frees it when the popup
+    /// closes); this is the borrowed view, null whenever the popup is
+    /// down.
     import_popup: bool = false,
     import: insimport.Picker = .{},
-    import_src: ?*const swmod.SwModule = null,
+    import_src: ?insimport.Src = null,
     import_name: []const u8 = "", // its basename, for the title
     len_entry: [3]u8 = undefined,
     len_entry_n: usize = 0,
@@ -760,9 +762,12 @@ pub const State = struct {
 
     /// The rack's button row (s42) — ONE list for the draw AND the key
     /// dispatch (a context built in two places drifts; GOTCHAS). NEW
-    /// (the SID blank) and IMPORT are not offered in [IT] mode — an IT
-    /// file cannot hold a SID instrument; the card says where the road
-    /// is. +I## keeps its instrument-mode gate.
+    /// (the SID blank) is not offered in [IT] mode — an IT file cannot
+    /// hold a SID instrument; the card says where the road is. IMPORT
+    /// is offered EVERYWHERE since V.3: the source file picks what it
+    /// takes, and an `.it`'s samples land in every mode a SID
+    /// instrument cannot (the gate inverts — `insimport.refusal`).
+    /// +I## keeps its instrument-mode gate.
     pub const RackBtn = enum {
         load,
         new,
@@ -793,12 +798,13 @@ pub const State = struct {
         if (self.fileMode() != .it) {
             out[n] = .new;
             n += 1;
-            // THE IMPORT (s45): read another SID-Wizard module's bank.
-            // Same gate as NEW, and for the same reason — what it
-            // produces is a SID instrument.
-            out[n] = .import;
-            n += 1;
         }
+        // THE IMPORT (s45, both kinds since V.3): read another module
+        // for parts. It has no mode gate of its own — the SOURCE has
+        // one, and it points the other way for each kind, so the
+        // refusal belongs where the file is known, not here.
+        out[n] = .import;
+        n += 1;
         if (self.module) |m| {
             if (m.flags.instruments) {
                 out[n] = .iti;

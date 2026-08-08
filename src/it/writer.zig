@@ -555,6 +555,78 @@ test "appendSample round-trips imported PCM (mono + stereo)" {
     try std.testing.expectEqualSlices(i16, &stereo, m2.samples[1].data);
 }
 
+test "importSample carries a foreign sample WHOLE, and the file keeps it" {
+    // THE IMPORT's sample primitive (V.3, and V.4's building block):
+    // a sample references nothing, so "the whole of it" is the bar —
+    // and the file has to still hold it after a save/load round trip,
+    // or the import only worked until you closed the tracker.
+    const gpa = std.testing.allocator;
+    const src_bytes = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/inst/autovib.it", 16 << 20);
+    defer gpa.free(src_bytes);
+    const src = try loader.load(gpa, src_bytes);
+    defer src.deinit();
+    const from = &src.samples[0]; // "wobbletone": looped, auto-vibrato'd
+    try std.testing.expect(from.flags.loop and from.vib_depth > 0);
+
+    const dst = try itf.Module.createEmpty(gpa, "untitled");
+    defer dst.deinit();
+    try std.testing.expectEqual(@as(u8, 1), try dst.importSample(from));
+    const got = &dst.samples[0];
+
+    // every self-contained field, by value ...
+    try std.testing.expectEqualStrings(from.name, got.name);
+    try std.testing.expectEqualStrings(from.filename, got.filename);
+    try std.testing.expectEqual(from.c5speed, got.c5speed);
+    try std.testing.expectEqual(from.length, got.length);
+    try std.testing.expectEqual(from.vol, got.vol);
+    try std.testing.expectEqual(from.global_vol, got.global_vol);
+    try std.testing.expectEqual(from.default_pan, got.default_pan);
+    try std.testing.expectEqual(from.loop_begin, got.loop_begin);
+    try std.testing.expectEqual(from.loop_end, got.loop_end);
+    try std.testing.expectEqual(from.sus_begin, got.sus_begin);
+    try std.testing.expectEqual(from.sus_end, got.sus_end);
+    try std.testing.expectEqual(from.vib_speed, got.vib_speed);
+    try std.testing.expectEqual(from.vib_depth, got.vib_depth);
+    try std.testing.expectEqual(from.vib_rate, got.vib_rate);
+    try std.testing.expectEqual(from.vib_type, got.vib_type);
+    try std.testing.expectEqual(from.channels, got.channels);
+    try std.testing.expectEqual(from.flags, got.flags);
+    try std.testing.expectEqualSlices(i16, from.data, got.data);
+    // ... and the strings and the PCM are OURS: the source module is
+    // about to be freed by the picker's ESC (the lifetime rule)
+    try std.testing.expect(got.name.ptr != from.name.ptr);
+    try std.testing.expect(got.data.ptr != from.data.ptr);
+
+    // the file keeps it
+    const out = try write(gpa, dst);
+    defer gpa.free(out);
+    const back = try loader.load(gpa, out);
+    defer back.deinit();
+    const r = &back.samples[0];
+    try std.testing.expectEqualStrings(from.name, r.name);
+    try std.testing.expectEqual(from.c5speed, r.c5speed);
+    try std.testing.expectEqual(from.loop_begin, r.loop_begin);
+    try std.testing.expectEqual(from.loop_end, r.loop_end);
+    try std.testing.expectEqual(from.vib_depth, r.vib_depth);
+    try std.testing.expectEqual(from.vib_speed, r.vib_speed);
+    try std.testing.expect(r.flags.loop);
+    try std.testing.expectEqualSlices(i16, from.data, r.data);
+}
+
+test "importSample refuses at IT's own 99-sample ceiling" {
+    const gpa = std.testing.allocator;
+    const m = try itf.Module.createEmpty(gpa, "full");
+    defer m.deinit();
+    const pcm = [_]i16{ 1, 2, 3, 4 };
+    var i: usize = 0;
+    while (i < 99) : (i += 1) _ = try m.appendSample("x", "x.wav", 8363, 1, &pcm);
+    try std.testing.expectEqual(@as(usize, 99), m.samples.len);
+    // ... and it is a REFUSAL, not a warning: there is no slot to land in
+    try std.testing.expectError(error.TooManySamples, m.importSample(&m.samples[0]));
+    try std.testing.expectError(error.TooManySamples, m.duplicateSample(0));
+    try std.testing.expectEqual(@as(usize, 99), m.samples.len);
+}
+
 test "written files carry our version stamp and stay loadable" {
     const gpa = std.testing.allocator;
     const bytes = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/classics/dk-tune.it", 16 << 20);

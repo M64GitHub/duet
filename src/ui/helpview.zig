@@ -465,9 +465,9 @@ fn drawInstruments(
     y += 1;
     fixed(p, lx, y, "END", "the [LOAD] [NEW] [IMPORT] row");
     y += 2;
-    sec(p, lx, y, "IMPORT  (out of another .swm)");
+    sec(p, lx, y, "IMPORT  (.swm ins / .it sample)");
     y += 1;
-    fixed(p, lx, y, "UP/DOWN", "walk that module's bank");
+    fixed(p, lx, y, "UP/DOWN", "walk that module's parts");
     y += 1;
     fixed(p, lx, y, "SPACE", "audition it where it lies");
     y += 1;
@@ -477,7 +477,9 @@ fn drawInstruments(
     y += 1;
     p.str(lx, y, "only instruments that ARP a", theme.text_dim, theme.bg);
     y += 1;
-    p.str(lx, y, "chord ($7F) bring one along", theme.text_dim, theme.bg);
+    p.str(lx, y, "chord ($7F) bring one along;", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(lx, y, "a SAMPLE brings all of itself", theme.text_dim, theme.bg);
     y += 2;
     sec(p, lx, y, "THE SAMPLE EDITOR  (P##)");
     y += 1;

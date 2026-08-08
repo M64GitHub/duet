@@ -444,14 +444,31 @@ pub const Module = struct {
     /// point INTO the sample slice). Returns the new 1-based number.
     pub fn duplicateSample(self: *Module, idx: usize) !u8 {
         if (idx >= self.samples.len) return error.BadSample;
-        if (self.samples.len >= 99) return error.TooManySamples;
+        return self.importSample(&self.samples[idx]);
+    }
+
+    /// THE IMPORT's sample primitive (V.3): copy a Sample in from
+    /// ANOTHER module's slot, verbatim. A sample REFERENCES NOTHING —
+    /// tuning, both loops, the auto-vibrato and the two volumes are all
+    /// inside the struct — so "verbatim" is the whole of the transfer,
+    /// and everything the copy must not share with the source (name,
+    /// filename, PCM) is re-duped into THIS arena, because the source's
+    /// dies with the picker that lent it.
+    ///
+    /// `src` may point into `self.samples` (that is `duplicateSample`):
+    /// it is read out BEFORE the list grows, so the aliasing is safe.
+    /// Same surgery rules as every sibling here — graph torn down.
+    /// Returns the new 1-based number. V.4's note map will call this
+    /// once per sample an instrument names.
+    pub fn importSample(self: *Module, src: *const Sample) !u8 {
+        if (self.samples.len >= 99) return error.TooManySamples; // IT's P## ceiling
         const a = self.arena.allocator();
+        var copy = src.*;
+        copy.name = try a.dupe(u8, src.name);
+        copy.filename = try a.dupe(u8, src.filename);
+        copy.data = try a.dupe(i16, src.data);
         const list = try a.alloc(Sample, self.samples.len + 1);
         @memcpy(list[0..self.samples.len], self.samples);
-        var copy = self.samples[idx];
-        copy.name = try a.dupe(u8, self.samples[idx].name);
-        copy.filename = try a.dupe(u8, self.samples[idx].filename);
-        copy.data = try a.dupe(i16, self.samples[idx].data);
         list[self.samples.len] = copy;
         self.samples = list; // old slice stays in the arena until deinit
         return @intCast(list.len);

@@ -1,9 +1,17 @@
-//! THE IMPORT (M24) — pulling an instrument out of somebody else's
-//! SID-Wizard module, as a pure movy-free reducer in the chordedit
-//! mold: the cursor lives with the caller (`hud.State.import`), the
-//! decision comes back as a VALUE (the instrument as it will land, plus
-//! the destination chord table when one travels with it), and the unit
-//! tests judge the BYTES the import stores.
+//! THE IMPORT (M24) — pulling a part out of somebody else's module, as
+//! a pure movy-free reducer in the chordedit mold: the cursor lives
+//! with the caller (`hud.State.import`), the decision comes back as a
+//! VALUE (the instrument as it will land, plus the destination chord
+//! table when one travels with it), and the unit tests judge the BYTES
+//! the import stores.
+//!
+//! TWO SOURCE KINDS, ONE PICKER (V.3). **The source file picks the
+//! kind** — the repo's own "the output extension picks the writer",
+//! read backwards. An `.swm/.sws/.swt/.swq` is a SID-Wizard bank and
+//! the list is its instruments; an `.it` is an Impulse song and the
+//! list is its `P##` samples. Same button, same list, same ESC; what
+//! differs is what a row IS, and where it may land (see `refusal` —
+//! the gate INVERTS between the two).
 //!
 //! WHY THIS IS SMALL. A SID-Wizard instrument's only reference to
 //! anything outside itself is byte $08, the default chord number:
@@ -35,9 +43,109 @@
 const std = @import("std");
 const swinst = @import("../sid/swinst.zig");
 const swmod = @import("../sid/swmod.zig");
+const itf = @import("../it/format.zig");
+const screens = @import("screens.zig");
 const chordedit = @import("chordedit.zig");
 
 pub const Ins = swinst.SwInstrument;
+pub const Smp = itf.Sample;
+
+// -------------------------------------------------------- the source
+
+/// The two source kinds. **The extension decides**, which is the whole
+/// of "the source file picks the kind" — and it is decided BEFORE the
+/// file is read, so a session that could not take this kind refuses
+/// without loading anything (see `refusal`).
+pub const Kind = enum {
+    swm,
+    it,
+
+    /// What the list is a list OF. The subtitle, the empty-file
+    /// refusal and the receipts all say it in these words.
+    pub fn noun(self: Kind) []const u8 {
+        return switch (self) {
+            .swm => "instruments",
+            .it => "samples",
+        };
+    }
+};
+
+/// An `.it` is an Impulse song read for its samples; anything else the
+/// IMPORT dialog lists is one of the four SID-Wizard containers, read
+/// for its bank. (A file that is neither still gets here from the CLI —
+/// it fails in the loader, with the loader's own reason.)
+pub fn kindOf(path: []const u8) Kind {
+    return if (std.ascii.endsWithIgnoreCase(path, ".it")) .it else .swm;
+}
+
+/// What the picker is READING. Const on purpose: a source module is
+/// read for parts and never edited — the only thing that leaves it is
+/// a copy.
+pub const Src = union(enum) {
+    swm: *const swmod.SwModule,
+    it: *const itf.Module,
+
+    pub fn kind(self: Src) Kind {
+        return switch (self) {
+            .swm => .swm,
+            .it => .it,
+        };
+    }
+
+    pub fn count(self: Src) usize {
+        return switch (self) {
+            .swm => |m| m.instruments.len,
+            .it => |m| m.samples.len,
+        };
+    }
+};
+
+/// The picker's OWNING half — the session holds this and the popup's
+/// ESC frees it. A second type rather than a mutable `Src`, so the
+/// VIEW can stay const and the ownership stays legible.
+pub const Owned = union(enum) {
+    swm: *swmod.SwModule,
+    it: *itf.Module,
+
+    pub fn view(self: Owned) Src {
+        return switch (self) {
+            .swm => |m| .{ .swm = m },
+            .it => |m| .{ .it = m },
+        };
+    }
+
+    pub fn deinit(self: Owned) void {
+        switch (self) {
+            .swm => |m| m.deinit(),
+            .it => |m| m.deinit(),
+        }
+    }
+};
+
+/// Whether this kind can land in this session, and if not, WHY — in
+/// one place, because the answer is the whole difference between the
+/// two kinds. **THE GATE INVERTS**: a SID instrument needs somewhere
+/// SID instruments live, so [IT] has no road for it; a sample needs an
+/// `.it` to live in, so [SWM] has none. Both sentences are the ones
+/// the session already speaks on its other roads in (`swiAddInstrument`
+/// and `applyOpen`'s `.wav` arm), because a refusal that words itself
+/// differently in two places reads as two different rules.
+///
+/// It takes the KIND, not a loaded module, so the picker can refuse
+/// before it opens: a list you can take nothing from — and, in [SWM],
+/// cannot even audition — is a tease, not a browser.
+pub fn refusal(kind: Kind, mode: screens.FileMode) ?[]const u8 {
+    return switch (kind) {
+        .swm => if (mode == .it)
+            "no SID instruments in [IT] - a SID chip on the cockpit makes this a duet (.zon)"
+        else
+            null,
+        .it => if (mode == .swm)
+            "no IT song to hold samples (SWM-only session) - NEW IT, or a .zon duet, gives them a home"
+        else
+            null,
+    };
+}
 
 /// The picker's cursor and its one switch. The caller owns it; the
 /// source module is the session's (see main.zig's import_src).
@@ -123,6 +231,57 @@ pub fn row(src: *const swmod.SwModule, idx: usize) Row {
         r.chord_len = chordedit.view(src.chords, c).entries.len;
     }
     return r;
+}
+
+// ------------------------------------------------------ the sample row
+
+/// One `P##` line. A SAMPLE REFERENCES NOTHING (m64's reason for
+/// taking this kind first): tuning, both loops, the auto-vibrato and
+/// the two volumes all live inside the slot, so there is no "+CHORDS"
+/// question to ask here — the row's job is not *what will it drag
+/// along* but *what am I taking*: how big, how it is tuned, how wide,
+/// and whether it loops.
+pub const SmpRow = struct {
+    num: u8, // 1-based, as the rack and the cells name it
+    name: []const u8,
+    frames: u32, // per channel, the sample's own length
+    rate: u32, // C5 speed
+    stereo: bool,
+    /// A slot with a name and no PCM. Real songs are full of them —
+    /// the sample list is where trackers have written their liner
+    /// notes since 1994 — so they are SHOWN (skipping them would
+    /// renumber the list against the file) and refused on ENTER.
+    empty: bool,
+    loop: bool,
+    sus: bool,
+    /// Auto-vibrato is armed (depth 0 is off — smpedit's own reading).
+    vib: bool,
+    /// What the PCM costs in this tracker's memory, KiB, both channels
+    /// (we hold every sample as i16 whatever the file stored).
+    kb: usize,
+
+    /// Seconds at its own C5 speed — the one number that says "this is
+    /// a kick" or "this is the whole loop" at a glance.
+    pub fn seconds(self: SmpRow) f64 {
+        if (self.rate == 0) return 0;
+        return @as(f64, @floatFromInt(self.frames)) / @as(f64, @floatFromInt(self.rate));
+    }
+};
+
+pub fn smpRow(src: *const itf.Module, idx: usize) SmpRow {
+    const s = &src.samples[idx];
+    return .{
+        .num = @intCast(idx + 1),
+        .name = s.name,
+        .frames = s.length,
+        .rate = s.c5speed,
+        .stereo = s.channels == 2,
+        .empty = s.data.len == 0,
+        .loop = s.flags.loop,
+        .sus = s.flags.sustain,
+        .vib = s.vib_depth > 0,
+        .kb = (s.data.len * @sizeOf(i16) + 1023) / 1024,
+    };
 }
 
 // ------------------------------------------------------------- the plan
@@ -449,6 +608,82 @@ test "the list rows carry the chord cue" {
     const r2 = row(&mod, 2);
     try t.expectEqual(@as(?u8, 1), r2.chord);
     try t.expectEqual(@as(usize, 0), r2.chord_len); // nothing to bring
+}
+
+test "a sample row says what it IS, empties included" {
+    // one arena-free module by hand: the picker only ever READS
+    var mod = itf.Module{ .gpa = t.allocator, .arena = std.heap.ArenaAllocator.init(t.allocator) };
+    defer mod.arena.deinit();
+    var pcm = [_]i16{ 0, 1, 2, 3, 4, 5, 6, 7 };
+    var smps = [_]Smp{
+        // a looping, auto-vibrato'd mono sample
+        .{
+            .name = "wobbletone",
+            .length = 8,
+            .c5speed = 8363,
+            .channels = 1,
+            .flags = .{ .has_data = true, .bits16 = true, .loop = true },
+            .vib_depth = 22,
+            .vib_speed = 21,
+            .data = &pcm,
+        },
+        // the liner-note slot: a name, no PCM
+        .{ .name = "    (C) somebody 1998", .length = 0 },
+        // stereo with a SUSTAIN loop and no main loop
+        .{
+            .name = "pad",
+            .length = 4,
+            .c5speed = 44100,
+            .channels = 2,
+            .flags = .{ .has_data = true, .bits16 = true, .stereo = true, .sustain = true },
+            .data = &pcm,
+        },
+    };
+    mod.samples = &smps;
+
+    const r0 = smpRow(&mod, 0);
+    try t.expectEqual(@as(u8, 1), r0.num);
+    try t.expectEqualStrings("wobbletone", r0.name);
+    try t.expect(!r0.empty and r0.loop and r0.vib and !r0.sus and !r0.stereo);
+    try t.expectEqual(@as(usize, 1), r0.kb); // 8 i16 rounds UP to one KiB
+    try t.expectApproxEqAbs(@as(f64, 8.0 / 8363.0), r0.seconds(), 1e-9);
+
+    // an empty slot is SHOWN (skipping would renumber the list against
+    // the file) and carries the flag that refuses it
+    const r1 = smpRow(&mod, 1);
+    try t.expect(r1.empty);
+    try t.expectEqual(@as(u8, 2), r1.num);
+
+    const r2 = smpRow(&mod, 2);
+    try t.expect(r2.stereo and r2.sus and !r2.loop and !r2.vib);
+    try t.expectEqual(@as(u32, 44100), r2.rate);
+
+    // ... and the source knows what it is a list of
+    const src = Src{ .it = &mod };
+    try t.expectEqual(@as(usize, 3), src.count());
+    try t.expectEqual(Kind.it, src.kind());
+    try t.expectEqualStrings("samples", src.kind().noun());
+}
+
+test "THE SOURCE FILE PICKS THE KIND, and the mode gate INVERTS" {
+    // the extension is the whole decision, case included
+    try t.expectEqual(Kind.it, kindOf("somebody/else.it"));
+    try t.expectEqual(Kind.it, kindOf("SHOUTY.IT"));
+    try t.expectEqual(Kind.swm, kindOf("clear-sky.swm"));
+    try t.expectEqual(Kind.swm, kindOf("4sid-example.swq"));
+    try t.expectEqual(Kind.swm, kindOf("childhood.sws"));
+
+    // an instrument needs somewhere SID instruments live: [IT] has none
+    try t.expect(refusal(.swm, .it) != null);
+    try t.expectEqual(@as(?[]const u8, null), refusal(.swm, .swm));
+    try t.expectEqual(@as(?[]const u8, null), refusal(.swm, .zon));
+    try t.expectEqual(@as(?[]const u8, null), refusal(.swm, .co));
+
+    // a sample needs an .it to live in: [SWM] is the one without one
+    try t.expect(refusal(.it, .swm) != null);
+    try t.expectEqual(@as(?[]const u8, null), refusal(.it, .it));
+    try t.expectEqual(@as(?[]const u8, null), refusal(.it, .zon));
+    try t.expectEqual(@as(?[]const u8, null), refusal(.it, .co));
 }
 
 test "the picker's list movement" {

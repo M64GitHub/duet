@@ -600,7 +600,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             start_page = .pattern; // the picker lives over the grid
             i += 1;
         } else if (std.mem.eql(u8, a, "--import-src")) {
-            if (i + 1 >= args.len) return usageError("--import-src <module.swm>");
+            if (i + 1 >= args.len) return usageError("--import-src <module.swm|song.it>");
             start_import = args[i + 1];
             start_page = .instruments; // the picker lives over the rack
             i += 1;
@@ -2101,7 +2101,8 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\  --fx-list <l>        boot with THE FX PICKER up (implies --page fx):
         \\                       letters|s|vol (IT) - sw|swnote (SID-Wizard)
         \\  --import-src <m>     boot with THE IMPORT's picker up over that
-        \\                       .swm/.sws/.swt/.swq's bank (implies --page ins)
+        \\                       .swm/.sws/.swt/.swq's bank - or an .it's
+        \\                       samples (implies --page ins)
         \\  --split              boot with the SID block pinned right (F4 toggles)
         \\  --viz <m>            visualizer mode, implies --page viz:
         \\                       vu|spectrum|duo|scope|copper|plasma
@@ -2623,15 +2624,25 @@ fn runDumpScreen(
             st.ins_focus = .chords;
         }
     }
-    // --import-src: THE IMPORT's picker over the rack (s45). The dump
-    // owns this module for exactly one frame — nothing here can import,
-    // so no session ever sees it.
-    var imp_mod: ?*swmod.SwModule = null;
+    // --import-src: THE IMPORT's picker over the rack (s45; V.3's second
+    // kind included — the extension picks it here exactly as it does
+    // live). The dump owns this module for exactly one frame — nothing
+    // here can import, so no session ever sees it.
+    var imp_mod: ?insimport.Owned = null;
     defer if (imp_mod) |m| m.deinit();
     if (import_src) |ipath| {
-        imp_mod = loadSwmFile(allocator, ipath) catch null;
+        imp_mod = switch (insimport.kindOf(ipath)) {
+            .it => blk: {
+                const m = loadItFile(allocator, ipath) catch break :blk null;
+                break :blk insimport.Owned{ .it = m };
+            },
+            .swm => blk: {
+                const m = loadSwmFile(allocator, ipath) catch break :blk null;
+                break :blk insimport.Owned{ .swm = m };
+            },
+        };
         if (imp_mod) |m| {
-            st.import_src = m;
+            st.import_src = m.view();
             st.import_name = std.fs.path.basename(ipath);
             st.import_popup = true;
         }
@@ -7925,12 +7936,14 @@ const Session = struct {
     chords_buf: [swmod.CHORDS_CAP]u8 = @splat(0),
     chords: []u8 = &.{},
     chord_bases: [swmod.MAX_CHORDS]u8 = @splat(0),
-    /// THE IMPORT's source module (s45) — somebody else's `.swm`, held
-    /// open only while the picker stands, then freed. NOT content: it
-    /// is never played, never saved, and no pointer into it ever
-    /// reaches the audio thread (the audition copies both the
-    /// instrument and its chord table BY VALUE — swjam's preview pair).
-    import_src: ?*swmod.SwModule = null,
+    /// THE IMPORT's source module (s45; two kinds since V.3) — somebody
+    /// else's `.swm` or `.it`, held open only while the picker stands,
+    /// then freed. NOT content: it is never played, never saved, and no
+    /// pointer into it ever reaches the audio thread (the audition
+    /// copies the instrument and its chord table BY VALUE — swjam's
+    /// preview pair — and a sample's PCM into the UI's own preview
+    /// slot, which is why the ESC below can free the module outright).
+    import_src: ?insimport.Owned = null,
     import_name_buf: [64]u8 = undefined,
     import_name_len: usize = 0,
     /// project author (cockpit-editable; saved into the .zon)
@@ -8470,10 +8483,6 @@ fn auditionTry(
     var buf: [128]u8 = undefined;
     const path = aud.path();
     const base = std.fs.path.basename(path);
-    const it_note = patedit.pianoNote(st.jam_octave, 0); // C at the jam octave
-    const swn = swhy.mapNote(it_note);
-    var nb: [3]u8 = undefined;
-    const note_name = itf.noteText(it_note, &nb);
 
     if (std.ascii.endsWithIgnoreCase(path, ".swi")) {
         if (!sid_ok) {
@@ -8506,12 +8515,7 @@ fn auditionTry(
         st.setStatus("AUDITION: no IT song to play samples (SWM-only session)");
         return;
     };
-    // stop whatever is auditioning (brisk fade, never a hard cut), then
-    // take a slot the audio thread is provably done with — never the one
-    // we used last, whose note-on may still be in the ring
-    p.jamPush(false, pl.JAM_CUT_PREVIEW, 0);
-    const slot = (aud.slot + 1) % pl.N_PREVIEW;
-    if (p.previewBusy() & (@as(u8, 1) << @intCast(slot)) != 0) {
+    const slot = auditionPcmSlot(p, aud) orelse {
         if (aud.waited >= AUDITION_WAIT) {
             aud.pending = false;
             st.setStatus("AUDITION: preview voices busy");
@@ -8520,7 +8524,7 @@ fn auditionTry(
         aud.pending = true; // the cut frees it within a couple of ticks
         aud.waited += 1;
         return;
-    }
+    };
     aud.pending = false;
 
     const bytes = std.fs.cwd().readFileAlloc(allocator, path, 256 << 20) catch |err| {
@@ -8537,22 +8541,93 @@ fn auditionTry(
     const cap = @as(usize, pcm.rate) * AUDITION_MAX_SECS * pcm.channels;
     if (data.len > cap) data = allocator.realloc(data, cap) catch data[0..cap];
 
+    auditionPcmPlay(allocator, st, aud, jam_hold, p, slot, data, pcm.rate, pcm.channels, base);
+}
+
+/// The preview slot handshake every PCM audition shares: stop whatever
+/// is sounding (brisk fade, never a hard cut), then take a slot the
+/// audio thread is provably done with — never the one we used last,
+/// whose note-on may still be in the ring. Null = they are all busy;
+/// the cut frees one within a couple of ticks, and what the caller does
+/// with that is its own business (the dialog retries from its path, the
+/// picker just says so — its SPACE is one keypress away).
+fn auditionPcmSlot(p: *pl.Player, aud: *Audition) ?usize {
+    p.jamPush(false, pl.JAM_CUT_PREVIEW, 0);
+    const slot = (aud.slot + 1) % pl.N_PREVIEW;
+    if (p.previewBusy() & (@as(u8, 1) << @intCast(slot)) != 0) return null;
+    return slot;
+}
+
+/// Arm a preview slot with UI-OWNED PCM and play it at the jam octave's
+/// C. `data` is TRANSFERRED to the Audition: it is freed with the slot
+/// it replaces, and only ever while the player reports that slot
+/// unreferenced — which is what lets THE IMPORT's picker free its whole
+/// source module the moment ESC closes it.
+fn auditionPcmPlay(
+    allocator: std.mem.Allocator,
+    st: *hud.State,
+    aud: *Audition,
+    jam_hold: *[96]u64,
+    p: *pl.Player,
+    slot: usize,
+    data: []i16,
+    rate: u32,
+    channels: u8,
+    label: []const u8,
+) void {
+    var buf: [128]u8 = undefined;
+    const it_note = patedit.pianoNote(st.jam_octave, 0); // C at the jam octave
+    const swn = swhy.mapNote(it_note);
+    var nb: [3]u8 = undefined;
+    const note_name = itf.noteText(it_note, &nb);
+
     if (aud.bufs[slot]) |old| allocator.free(old); // unreferenced: busy said so
     aud.bufs[slot] = data;
     p.preview_smp[slot] = .{
         .name = "",
         .filename = "",
-        .flags = .{ .has_data = true, .bits16 = true, .stereo = pcm.channels == 2 },
-        .length = @intCast(data.len / pcm.channels),
-        .c5speed = pcm.rate,
-        .channels = pcm.channels,
+        .flags = .{ .has_data = true, .bits16 = true, .stereo = channels == 2 },
+        .length = @intCast(data.len / channels),
+        .c5speed = rate,
+        .channels = channels,
         .data = data,
     };
     p.jamPush(true, it_note, pl.JAM_RAW_SAMPLE | (pl.JAM_PREVIEW_BASE + @as(u8, @intCast(slot))));
     aud.slot = slot;
     aud.sw_note = swn;
     jam_hold[swn] = st.frame_no + AUDITION_HOLD;
-    st.setStatus(std.fmt.bufPrint(&buf, "PLAY {s}  {s}", .{ base, note_name }) catch "PLAY");
+    st.setStatus(std.fmt.bufPrint(&buf, "PLAY {s}  {s}", .{ label, note_name }) catch "PLAY");
+}
+
+/// SPACE on a sample inside THE IMPORT's picker (V.3). The PCM is
+/// COPIED into the preview slot rather than pointed at: the module it
+/// lives in is freed by ESC, and the audio thread must not be reading
+/// it then (GOTCHAS — a copy is right when the SOURCE is mortal).
+fn auditionPcmPreview(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    aud: *Audition,
+    jam_hold: *[96]u64,
+    smp: *const itf.Sample,
+    label: []const u8,
+) void {
+    const p = sess.player_inst orelse {
+        st.setStatus("AUDITION: no IT song to play samples (SWM-only session)");
+        return;
+    };
+    const slot = auditionPcmSlot(p, aud) orelse {
+        st.setStatus("AUDITION: preview voices busy - try again");
+        return;
+    };
+    // a long sample auditions its head, exactly like a long .wav
+    const cap = @as(usize, smp.c5speed) * AUDITION_MAX_SECS * smp.channels;
+    const src = if (smp.data.len > cap) smp.data[0..cap] else smp.data;
+    const data = allocator.dupe(i16, src) catch {
+        st.setStatus("AUDITION: out of memory");
+        return;
+    };
+    auditionPcmPlay(allocator, st, aud, jam_hold, p, slot, data, smp.c5speed, smp.channels, label);
 }
 
 /// Leaving the dialog releases the audition's gate — a SID pad would
@@ -8583,11 +8658,17 @@ fn auditionLanePump(st: *const hud.State, engine: *sid_eng.SidEngine, rig: *swri
 
 // ------------------------------------------------------------ THE IMPORT
 
-/// Open somebody else's SID-Wizard module as a list of instruments
-/// (s45). The module is READ FOR PARTS: it never becomes the session,
-/// it is never played by the transport, and the only thing that leaves
-/// it is a copy of the instrument you pick — plus, when +CHORDS is on,
-/// the chord that instrument arps over.
+/// Open somebody else's module as a list of parts (s45; two kinds since
+/// V.3). The module is READ FOR PARTS: it never becomes the session, it
+/// is never played by the transport, and the only thing that leaves it
+/// is a copy of what you pick — an instrument (plus, when +CHORDS is
+/// on, the chord it arps over), or a sample.
+///
+/// THE SOURCE FILE PICKS THE KIND, exactly the way the output extension
+/// picks the writer: an `.swm/.sws/.swt/.swq` is a SID-Wizard bank, an
+/// `.it` is an Impulse song's samples. One button, one dialog, one
+/// picker — the alternative was two buttons that would have to explain
+/// themselves in a rack row with no room to.
 ///
 /// Validate-first, like every other road in: a bad file costs the old
 /// picker nothing, because the new module is loaded before the old one
@@ -8602,28 +8683,53 @@ fn openImportPicker(
 ) void {
     var buf: [128]u8 = undefined;
     const base = std.fs.path.basename(path);
-    const mod = loadSwmFile(allocator, path) catch |err| {
-        st.setStatusImportant(std.fmt.bufPrint(&buf, "IMPORT FAILED: {s} ({})", .{ base, err }) catch "IMPORT FAILED");
+    // THE GATE FIRST, off the extension alone: this session may have no
+    // home for what that file holds, and a list you can take nothing
+    // from is a tease. Nothing has been read yet, so it costs nothing.
+    const kind = insimport.kindOf(path);
+    if (insimport.refusal(kind, sessFileMode(sess))) |why| {
+        st.setStatusImportant(why);
         return;
+    }
+    const owned: insimport.Owned = switch (kind) {
+        .it => blk: {
+            const m = loadItFile(allocator, path) catch |err| {
+                st.setStatusImportant(std.fmt.bufPrint(&buf, "IMPORT FAILED: {s} ({})", .{ base, err }) catch "IMPORT FAILED");
+                return;
+            };
+            break :blk .{ .it = m };
+        },
+        .swm => blk: {
+            const m = loadSwmFile(allocator, path) catch |err| {
+                st.setStatusImportant(std.fmt.bufPrint(&buf, "IMPORT FAILED: {s} ({})", .{ base, err }) catch "IMPORT FAILED");
+                return;
+            };
+            break :blk .{ .swm = m };
+        },
     };
-    if (mod.instruments.len == 0) {
-        mod.deinit();
-        st.setStatus(std.fmt.bufPrint(&buf, "IMPORT: {s} has no instruments", .{base}) catch "IMPORT: no instruments");
+    const view = owned.view();
+    if (view.count() == 0) {
+        owned.deinit();
+        st.setStatus(std.fmt.bufPrint(&buf, "IMPORT: {s} has no {s}", .{ base, kind.noun() }) catch "IMPORT: nothing to take");
         return;
     }
     if (sess.import_src) |old| old.deinit();
-    sess.import_src = mod;
+    sess.import_src = owned;
     sess.import_name_len = @min(base.len, sess.import_name_buf.len);
     @memcpy(sess.import_name_buf[0..sess.import_name_len], base[0..sess.import_name_len]);
-    st.import_src = mod;
+    st.import_src = view;
     st.import_name = sess.importName();
     st.import = .{}; // +CHORDS starts OFF every time (m64)
     st.import_popup = true;
     // THE AUDITION'S CHORDS ARE THEIRS while the picker stands: a $7F
     // arp in a foreign instrument names the SOURCE table's number, and
     // playing it against ours is exactly the wrong answer to the
-    // question the picker exists to ask. By value — see SwJam.
-    if (sid_ok) rig.jam.setPreviewChords(mod.chords);
+    // question the picker exists to ask. By value — see SwJam. (An .it
+    // source lends nothing: a sample references nothing.)
+    if (sid_ok) switch (owned) {
+        .swm => |m| rig.jam.setPreviewChords(m.chords),
+        .it => {},
+    };
 }
 
 /// ESC: the borrowed module goes back, and with it the borrowed chords.
@@ -8647,8 +8753,9 @@ fn closeImportPicker(
     sess.import_name_len = 0;
 }
 
-/// SPACE in the picker: play the highlighted instrument where it lies.
+/// SPACE in the picker: play the highlighted part where it lies.
 fn importAudition(
+    allocator: std.mem.Allocator,
     sess: *Session,
     st: *hud.State,
     engine: *sid_eng.SidEngine,
@@ -8657,24 +8764,42 @@ fn importAudition(
     aud: *Audition,
     jam_hold: *[96]u64,
 ) void {
-    const src = sess.import_src orelse return;
-    if (st.import.sel >= src.instruments.len) return;
-    if (!sid_ok) {
-        st.setStatus("AUDITION: no SID engine");
-        return;
+    const owned = sess.import_src orelse return;
+    if (st.import.sel >= owned.view().count()) return;
+    switch (owned) {
+        .swm => |src| {
+            if (!sid_ok) {
+                st.setStatus("AUDITION: no SID engine");
+                return;
+            }
+            if (sidJamMuted(rig)) {
+                st.setStatus("AUDITION: stop playback - the song owns the SID voices");
+                return;
+            }
+            var buf: [16]u8 = undefined;
+            const inst = &src.instruments[st.import.sel];
+            const nm = inst.nameTrim();
+            const label = if (nm.len > 0)
+                nm
+            else
+                (std.fmt.bufPrint(&buf, "{d:0>2}", .{st.import.sel + 1}) catch "??");
+            auditionSwPreview(st, engine, rig, aud, jam_hold, inst, label);
+        },
+        .it => |src| {
+            var buf: [16]u8 = undefined;
+            const smp = &src.samples[st.import.sel];
+            if (smp.data.len == 0) {
+                st.setStatus("AUDITION: this slot carries no PCM");
+                return;
+            }
+            const nm = smp.name;
+            const label = if (nm.len > 0)
+                nm
+            else
+                (std.fmt.bufPrint(&buf, "P{d:0>2}", .{st.import.sel + 1}) catch "??");
+            auditionPcmPreview(allocator, sess, st, aud, jam_hold, smp, label);
+        },
     }
-    if (sidJamMuted(rig)) {
-        st.setStatus("AUDITION: stop playback - the song owns the SID voices");
-        return;
-    }
-    var buf: [16]u8 = undefined;
-    const inst = &src.instruments[st.import.sel];
-    const nm = inst.nameTrim();
-    const label = if (nm.len > 0)
-        nm
-    else
-        (std.fmt.bufPrint(&buf, "{d:0>2}", .{st.import.sel + 1}) catch "??");
-    auditionSwPreview(st, engine, rig, aud, jam_hold, inst, label);
 }
 
 /// ENTER in the picker: the instrument lands here, and the chord it
@@ -8696,14 +8821,23 @@ fn applyImport(
     audio_ok: *bool,
 ) void {
     var buf: [160]u8 = undefined;
-    const src = sess.import_src orelse return;
-    if (st.import.sel >= src.instruments.len) return;
-    const from = &src.instruments[st.import.sel];
-
-    if (sessFileMode(sess) == .it) { // defensive: the rack hides the button
-        st.setStatus("no SID instruments in [IT] - a SID chip on the cockpit makes this a duet (.zon)");
+    const owned = sess.import_src orelse return;
+    if (st.import.sel >= owned.view().count()) return;
+    // the gate again, defensively: openImportPicker refuses this kind
+    // before it ever opens, but the rule holds on every road in (the
+    // s41/s42 shape — one rule, checked wherever it can be reached)
+    if (insimport.refusal(owned.view().kind(), sessFileMode(sess))) |why| {
+        st.setStatusImportant(why);
         return;
     }
+    const src = switch (owned) {
+        .it => |m| {
+            applyImportSample(allocator, sess, st, engine, rig, sid_ok, audio_ok, m);
+            return;
+        },
+        .swm => |m| m,
+    };
+    const from = &src.instruments[st.import.sel];
     if (sess.sw_module) |sm| { // the bank's own ceiling, before anything moves
         const cap = swexport.instCap(sm.chips());
         if (sm.instruments.len >= cap) {
@@ -8778,6 +8912,84 @@ fn applyImport(
         tag, from.nameTrim(), note,
     }) catch "IMPORTED";
     if (loud) st.setStatusImportant(line) else st.setStatus(line);
+}
+
+/// ENTER on a SAMPLE in the picker (V.3): the PCM lands in this song's
+/// own `P##` list, whole.
+///
+/// THE COPY IS THE WHOLE OF IT. A sample references nothing — tuning,
+/// both loops, the auto-vibrato and the two volumes are all inside the
+/// slot — so there is no chord-shaped question to answer here and no
+/// plan to make: `importSample` re-dupes the name, the filename and the
+/// PCM into OUR arena (the source's dies with the picker's ESC) and
+/// carries every other field by value. The one refusal is IT's own
+/// ceiling: 99 `P##`, and unlike the chord table's rails this one costs
+/// the sample, because there is no slot to land in.
+///
+/// The graph comes down for it, like every other module surgery — the
+/// audio thread's voices point INTO the sample slice, and appending
+/// moves that slice.
+fn applyImportSample(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    engine: *sid_eng.SidEngine,
+    rig: *swrig.SidRig,
+    sid_ok: bool,
+    audio_ok: *bool,
+    src: *const itf.Module,
+) void {
+    var buf: [160]u8 = undefined;
+    const m = sess.module orelse return; // the gate already said why
+    if (st.import.sel >= src.samples.len) return;
+    const from = &src.samples[st.import.sel];
+    if (from.data.len == 0) {
+        st.setStatus("IMPORT: this slot carries no PCM - it is a name, not a sample");
+        return;
+    }
+    // decide, then move (GOTCHAS): the ceiling is refused before the
+    // device stops, so a full song never pays for the answer
+    if (m.samples.len >= 99) {
+        st.setStatusImportant("IMPORT REFUSED: 99 samples is IT's own P## ceiling");
+        return;
+    }
+
+    transportStop(rig, sess.player_inst, sess.sw_player);
+    if (audio_ok.*) audio.stop();
+    teardownGraph(allocator, sess, engine, rig, sid_ok);
+    const n = m.importSample(from) catch |err| blk: {
+        st.setStatusImportant(if (err == error.TooManySamples)
+            "IMPORT REFUSED: 99 samples is IT's own P## ceiling"
+        else
+            "IMPORT: out of memory");
+        break :blk 0;
+    };
+    buildGraph(allocator, sess, engine, rig, sid_ok) catch {
+        teardownGraph(allocator, sess, engine, rig, sid_ok);
+    };
+    if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
+        audio_ok.* = false;
+    };
+    st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
+    if (n == 0) return;
+
+    sess.dirty = true; // imports are STICKY (the II.4 list)
+    st.dirty = true;
+    st.ins_sel = st.itInsCount() + n - 1;
+    st.noteInsSelection(); // the next typed note stamps the newcomer
+    st.ins_focus = .editor;
+    st.smp_ed = .{};
+    smpedit.refocus(&st.smp_ed, &m.samples[n - 1]);
+    // the receipt names what came with it — the reason there is no
+    // switch on this kind's popup is exactly that ALL of it comes
+    const nm = if (from.name.len > 0) from.name else "(unnamed)";
+    const kb = (from.data.len * @sizeOf(i16) + 1023) / 1024;
+    const wide: []const u8 = if (from.channels == 2) " stereo" else "";
+    const looped: []const u8 = if (from.flags.loop) ", loop and all" else "";
+    const line = std.fmt.bufPrint(&buf, "P{d:0>2} IMPORTED {s} - {d} KB, {d} Hz{s}{s}", .{
+        n, nm, kb, from.c5speed, wide, looped,
+    }) catch "IMPORTED";
+    st.setStatus(line);
 }
 
 /// A file picked in the dialog becomes session content. Validate-first:
@@ -11234,7 +11446,7 @@ fn runSession(
                     // the receipt names each landing as it happens.
                     if (st.import_popup) {
                         if (k.event == .Release) continue;
-                        const n_ins = if (sess.import_src) |m| m.instruments.len else 0;
+                        const n_ins = if (sess.import_src) |m| m.view().count() else 0;
                         const vis = insview.importVisible(rows);
                         switch (k.type) {
                             .Escape, .CtrlC => closeImportPicker(sess, &st, rig, &aud, &jam_hold),
@@ -11254,8 +11466,13 @@ fn runSession(
                                 // dialog's own rule — every letter here
                                 // could have been a filter, and this list
                                 // has none, so the space bar stays free)
-                                ' ' => importAudition(sess, &st, engine, rig, sid_ok, &aud, &jam_hold),
-                                'c', 'C' => st.import.with_chords = !st.import.with_chords,
+                                ' ' => importAudition(allocator, sess, &st, engine, rig, sid_ok, &aud, &jam_hold),
+                                // the switch belongs to the SW kind: a
+                                // sample has nothing to bring but itself
+                                'c', 'C' => if (sess.import_src) |m| switch (m) {
+                                    .swm => st.import.with_chords = !st.import.with_chords,
+                                    .it => {},
+                                },
                                 else => {},
                             },
                             else => {},
