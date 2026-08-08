@@ -371,9 +371,8 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         widgets.button(c, VAL_X + 23, 7, st.sid_model_name, fw == .model);
         c.putStr(X, 9, "SWM session - the SID song owns the chip; no IT half to edit.", theme.text, theme.bg);
         c.putStr(X, 10, "SAVE writes the .swm - SAVE AS picks a new file - NEW starts over.", theme.text_dim, theme.bg);
-        if (fieldHint(st, &buf)) |hint|
-            c.putStr(X + 2, 11, hint, theme.text_dim, theme.bg);
         drawSwmInfo(c, st, &buf, 13);
+        drawFieldHint(c, st, &buf);
         footer(c, st);
         return;
     };
@@ -430,12 +429,6 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     if (rigIsAway(&st.rig))
         widgets.button(c, VAL_X + 63, 8, "MOVE RIG HOME", fw == .home_rig);
 
-    // the cockpit's own hint line: the two NUMBERS up there change what
-    // the pattern page does, and neither says so from four characters of
-    // label (m64's rule — the screen explains itself, not the help page)
-    if (fieldHint(st, &buf)) |hint|
-        c.putStr(X + 2, 9, hint, theme.text_dim, theme.bg);
-
     drawSids(c, st, &buf, 10);
 
     c.putRepeat(X, 16, w -| X -| 2, '·', theme.dots, theme.bg);
@@ -475,7 +468,20 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         c.putStr(VAL_X, 20, "(unsaved session)", theme.text_dim, theme.bg);
     }
 
+    drawFieldHint(c, st, &buf);
     footer(c, st);
+}
+
+/// The cockpit's hint on the HOUSE line (s39, m64's ask): what the
+/// focused field means, on the LAST row above the separator — the
+/// ▸ line every editor page speaks, not a caption floating under
+/// the buttons. The two NUMBERS up there change what the pattern
+/// page does, and neither says so from four characters of label
+/// (m64's rule — the screen explains itself, not the help page).
+fn drawFieldHint(c: *TextCanvas, st: *const hud.State, buf: []u8) void {
+    const hint = fieldHint(st, buf) orelse return;
+    c.put(X, c.h - 3, 0x25B8, theme.accent_pink, theme.bg); // ▸
+    c.putStr(X + 2, c.h - 3, hint[0..@min(hint.len, c.w -| (X + 2))], theme.text, theme.bg);
 }
 
 /// What the focused field MEANS, in one line. Only the fields whose
