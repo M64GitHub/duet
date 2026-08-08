@@ -4765,7 +4765,7 @@ fn swiAddInstrument(
     st.mix_solo_chans = sess.solo_chans;
     st.mix_solo_strips = sess.solo_strips;
     for (0..sidrig.MAX_SIDS) |mci| st.mix_chip_pan[mci] = sess.rig.chips[mci].pan;
-    st.jam_ready = sid_ok and rig.jam.pool.len > 0;
+    st.jam_ready = sid_ok and rig.jam.count() > 0;
 
     if (!grown) {
         st.setStatus("NEW: out of memory");
@@ -6382,7 +6382,7 @@ fn syncRackMirrors(sess: *Session, st: *hud.State, rig: *swrig.SidRig, sid_ok: b
     st.mix_solo_chans = sess.solo_chans;
     st.mix_solo_strips = sess.solo_strips;
     for (0..sidrig.MAX_SIDS) |mci| st.mix_chip_pan[mci] = sess.rig.chips[mci].pan;
-    st.jam_ready = sid_ok and rig.jam.pool.len > 0;
+    st.jam_ready = sid_ok and rig.jam.count() > 0;
 }
 
 /// Is this pattern channel bound to a SID voice? (Its ins column speaks
@@ -7909,7 +7909,6 @@ const Session = struct {
     /// the persistent engine (chips outlive content reloads) — the
     /// gate mask lives on it, so the mask composer needs the pointer
     engine_inst: ?*sid_eng.SidEngine = null,
-    jam_pool: []swinst.SwInstrument = &.{},
     /// THE UNDO HISTORY (session 23), one logical stack per TARGET. It
     /// belongs to the session and not to hud.State because it is about
     /// the DOCUMENT, not the view — and because a headless dump builds
@@ -8037,7 +8036,14 @@ fn buildGraph(
         sess.player_inst = p;
         audio.active_player = p;
     }
+    // THE JAM READS THE LIVE ARRAYS, both of them (s44): the loose pool
+    // (S##) and the module's own bank (W##), in the rack's order. They
+    // used to arrive concatenated into one allocation copied here, and
+    // that copy is exactly how far behind the jam fell — an edit to a
+    // W## was audible from the song on its next note and never from the
+    // keyboard, in every session shape that carries an .swm.
     rig.jam.pool = sess.swi_pool.insts;
+    rig.jam.bank = if (sess.sw_module) |sm| sm.instruments else &.{};
     // the jam auditions the ACTIVE chord table (s37): the module's when
     // an .swm is present, else the session's own — so "nudge a chord,
     // hit a key, HEAR it" works in every session shape
@@ -8057,20 +8063,6 @@ fn buildGraph(
         // one, and chip 2's writes would land on a null slot in silence
         if (sid_ok and sm.chips() > 1)
             addSwmSids(engine, sm, sess.sid_model) catch {};
-    }
-    // jam pool: loose .swi files first, then the SWM's embedded bank —
-    // same order as the TAB instrument list (S## then W##)
-    if (sess.sw_module) |sm| {
-        if (sm.instruments.len > 0) {
-            const jp = try allocator.alloc(
-                swinst.SwInstrument,
-                sess.swi_pool.insts.len + sm.instruments.len,
-            );
-            @memcpy(jp[0..sess.swi_pool.insts.len], sess.swi_pool.insts);
-            @memcpy(jp[sess.swi_pool.insts.len..], sm.instruments);
-            sess.jam_pool = jp;
-            rig.jam.pool = jp;
-        }
     }
     // M7 hybrid: the IT player clocks the SID from its tick spans
     if (sess.module != null and sess.sid_chan_count > 0 and sid_ok and
@@ -8115,7 +8107,7 @@ fn buildGraph(
         // the boot page is the pattern editor, and JAM mode lives there
         // too — a loose-pool session gets its jam lane warm right away
         // (pageTransitions keeps it in sync on later page moves)
-        if (rig.getMode() == .off and rig.jam.pool.len > 0) {
+        if (rig.getMode() == .off and rig.jam.count() > 0) {
             rig.setMode(.jam);
             engine.enabled.store(true, .release);
         }
@@ -8165,6 +8157,7 @@ fn teardownGraph(
     rig.song = null;
     rig.it_playing = null;
     rig.jam.pool = &.{};
+    rig.jam.bank = &.{}; // the module may die with this cycle too
     // the chord srcs may point into a module about to die — the device
     // is stopped through the cycle, but a nulled pointer cannot dangle
     rig.jam.chords_src = null;
@@ -8184,8 +8177,6 @@ fn teardownGraph(
     sess.sw_player = null;
     if (sess.player_inst) |p| allocator.destroy(p);
     sess.player_inst = null;
-    if (sess.jam_pool.len > 0) allocator.free(sess.jam_pool);
-    sess.jam_pool = &.{};
 }
 
 /// Point hud.State at the (re)loaded session content and reset the
@@ -8247,7 +8238,7 @@ fn syncStateContent(
     st.swm_ptns = @splat(0);
     st.swm_rows = @splat(0);
     if (st.swmView()) |sm| initSwmView(st, sm) else if (sess.sw_module) |sm| initSwmPtns(st, sm);
-    st.jam_ready = sid_ok and rig.jam.pool.len > 0;
+    st.jam_ready = sid_ok and rig.jam.count() > 0;
     st.sid_model_name = modelName(sess.sid_model);
     st.chords_view = activeChords(sess);
     st.chord_ed = .{};

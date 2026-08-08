@@ -24,13 +24,17 @@ pub const ScriptPlayer = struct {
     frames_per_inst: u32 = 150, // 3 s per instrument at 50 Hz
 
     pub fn totalFrames(self: *const ScriptPlayer) u32 {
-        return @intCast(self.jam.pool.len * self.frames_per_inst);
+        return @intCast(self.jam.count() * self.frames_per_inst);
     }
 
     /// Play near the same audible pitch regardless of the instrument's
     /// built-in octave shift (composers do the same on the real thing).
     fn noteFor(self: *const ScriptPlayer, idx: usize, offset: u8) u8 {
-        const shift = self.jam.pool[idx].octaveShift();
+        // --swi-test only ever fills the loose pool, but the script walks
+        // the jam's own index space (pool then bank) so it can never see
+        // half a rig (s44)
+        const inst_ = self.jam.instAt(@intCast(idx)) orelse return self.base_note;
+        const shift = inst_.octaveShift();
         var n: i16 = @as(i16, self.base_note) + offset - shift;
         while (n > 0x5F) n -= 12;
         while (n < 1) n += 12;
@@ -42,7 +46,7 @@ pub const ScriptPlayer = struct {
         const self: *ScriptPlayer = @ptrCast(@alignCast(ctx));
         const per = self.frames_per_inst;
         const idx = self.frame_no / per;
-        if (idx < self.jam.pool.len) {
+        if (idx < self.jam.count()) {
             switch (self.frame_no % per) {
                 0 => self.jam.pushNoteOn(self.noteFor(idx, 0), idx),
                 60 => self.jam.pushNoteOff(self.noteFor(idx, 0)),

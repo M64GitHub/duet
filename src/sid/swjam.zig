@@ -100,14 +100,24 @@ pub const SwJam = struct {
     /// single-return default (a lone .swi audition).
     chords_src: ?*const []u8 = null,
     chord_bases_src: ?*const [swmod.MAX_CHORDS]u8 = null,
-    /// Shared read-only with the UI thread — and NOT immutable: the
-    /// pool array reallocates on every add/delete/load. Every such
-    /// mutation rides the device-stopped cycle, and teardownGraph
-    /// stores `reset_request` so the voices' captured `*const
-    /// SwInstrument` pointers are cleared before the next frame
-    /// renders (a ringing tail through a freed array was the s36
-    /// segfault).
+    /// The loose .swi pool (S##). Shared read-only with the UI thread —
+    /// and NOT immutable: the pool array reallocates on every
+    /// add/delete/load. Every such mutation rides the device-stopped
+    /// cycle, and teardownGraph stores `reset_request` so the voices'
+    /// captured `*const SwInstrument` pointers are cleared before the
+    /// next frame renders (a ringing tail through a freed array was the
+    /// s36 segfault).
     pool: []const ins.SwInstrument = &.{},
+    /// The SWM's OWN instrument bank (W##) — the module's live array,
+    /// same contract as `pool`, addressed straight after it: a jam
+    /// index walks the rack's order, every S## and then every W##.
+    ///
+    /// s44: these two used to reach the jam CONCATENATED into one
+    /// allocation, copied once per graph build — so jamming a W##
+    /// played the bytes it had when the .swm loaded, forever, while the
+    /// song played the edits. THE BYTES ARE THE TRUTH (swiedit.zig):
+    /// two live slices, no snapshot for an edit to fall behind.
+    bank: []const ins.SwInstrument = &.{},
     /// The audition slot (see PREVIEW_IDX): UI-written, audio-read.
     preview: ins.SwInstrument = std.mem.zeroes(ins.SwInstrument),
     ring: Ring = .{},
@@ -118,10 +128,16 @@ pub const SwJam = struct {
     /// chip state and silences stale voice registers at the next frame.
     reset_request: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
 
+    /// How many instruments a jam index may name: the pool, then the
+    /// bank. The rack's own order (hud.State.insCount past sidBase).
+    pub fn count(self: *const SwJam) usize {
+        return self.pool.len + self.bank.len;
+    }
+
     // ---- UI-thread producers ----
     pub fn pushNoteOn(self: *SwJam, note: u8, inst_idx: usize) void {
         if (note == 0 or note > 0x5F) return;
-        if (inst_idx >= self.pool.len or inst_idx > 0xFFFF) return;
+        if (inst_idx >= self.count() or inst_idx > 0xFFFF) return;
         _ = self.ring.push(cmdNoteOn(note, @intCast(inst_idx)));
     }
     /// Play the preview slot (fill `preview` FIRST — same thread, so the
@@ -229,10 +245,18 @@ pub const SwJam = struct {
         }
     }
 
-    /// Pool instrument or the audition slot (PREVIEW_IDX).
-    fn instAt(self: *const SwJam, idx: u16) *const ins.SwInstrument {
+    /// Pool slot (S##), bank slot (W##) or the audition slot
+    /// (PREVIEW_IDX). Null = the index names nothing any more: a rack
+    /// delete shrank an array under an already-queued note. The reset
+    /// voids the ring on every rebuild, so this is the belt to that
+    /// braces — one compare on the audio thread against an out-of-bounds
+    /// read in ReleaseFast (the s36 segfault's shape).
+    pub fn instAt(self: *const SwJam, idx: u16) ?*const ins.SwInstrument {
         if (idx == PREVIEW_IDX) return &self.preview;
-        return &self.pool[idx];
+        if (idx < self.pool.len) return &self.pool[idx];
+        const bi = idx - self.pool.len;
+        if (bi >= self.bank.len) return null;
+        return &self.bank[bi];
     }
 
     fn voiceFrame(self: *SwJam, voice: u8, sink: anytype) void {
@@ -240,7 +264,10 @@ pub const SwJam = struct {
         if (self.pending[voice]) |*p| {
             if (p.fresh) {
                 p.fresh = false;
-                const inst_ = self.instAt(p.inst_idx);
+                const inst_ = self.instAt(p.inst_idx) orelse {
+                    self.pending[voice] = null;
+                    return;
+                };
                 const hr: u8 = inst_.byte(ins.OFF_CTRL) & 3;
                 if (hr != 0 and v.inst != null) {
                     // tick-0 equivalent: HR now, start hr frames later
@@ -260,7 +287,10 @@ pub const SwJam = struct {
             }
             p.countdown -= 1;
             if (p.countdown == 0) {
-                const inst_ = self.instAt(p.inst_idx);
+                const inst_ = self.instAt(p.inst_idx) orelse {
+                    self.pending[voice] = null;
+                    return;
+                };
                 v.noteStart(&self.chip, sink, voice, p.note, 0, inst_, true);
                 v.writeWaveOnly(sink, voice);
                 self.pending[voice] = null;
@@ -328,7 +358,80 @@ test "jam: the audition slot IS the pool path (empty pool, same stream)" {
     try std.testing.expect(wrote_gate); // it really sounded
 }
 
-// THE s36 SEGFAULT's pin: the jam SURVIVES the device-stopped cycle
+// THE s44 BUG's pin, half one: WHERE a jam index lands. The rack lists
+// every S## and then every W##, so index `pool.len + n` is the bank's
+// n-th — and it must reach the module's array, not a copy of it, and not
+// nothing at all (the concatenated snapshot made pushNoteOn's own
+// validation `pool.len`-shaped: with two live slices, a W## index that
+// only `count()` accepts is exactly the note m64 could not hear).
+test "jam: an index past the pool names the SWM's own bank (S## then W##)" {
+    const gpa = std.testing.allocator;
+    const pb = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/swi/bass-drum.swi", 4096);
+    defer gpa.free(pb);
+    const bb = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/swi/agogo.swi", 4096);
+    defer gpa.free(bb);
+    var pool = [_]ins.SwInstrument{try ins.parseSwiFile(pb)};
+    var bank = [_]ins.SwInstrument{ try ins.parseSwiFile(bb), try ins.parseSwiFile(pb) };
+
+    var jam = SwJam{ .pool = &pool, .bank = &bank };
+    try std.testing.expectEqual(@as(usize, 3), jam.count());
+    try std.testing.expectEqual(@as(?*const ins.SwInstrument, &pool[0]), jam.instAt(0));
+    try std.testing.expectEqual(@as(?*const ins.SwInstrument, &bank[0]), jam.instAt(1));
+    try std.testing.expectEqual(@as(?*const ins.SwInstrument, &bank[1]), jam.instAt(2));
+    try std.testing.expectEqual(@as(?*const ins.SwInstrument, null), jam.instAt(3));
+    try std.testing.expectEqual(@as(?*const ins.SwInstrument, &jam.preview), jam.instAt(PREVIEW_IDX));
+
+    // and the W## really plays: the push survives, the voice captures
+    // the BANK entry, and the ADSR on the wire is the bank's
+    var fe = FakeEngine{};
+    jam.pushNoteOn(0x30, 1);
+    jam.frame(&fe);
+    try std.testing.expectEqual(@as(?*const ins.SwInstrument, &bank[0]), jam.chip.voices[0].inst);
+    try std.testing.expectEqual(bank[0].byte(ins.OFF_AD), fe.regs[5]);
+    try std.testing.expectEqual(bank[0].byte(ins.OFF_SR), fe.regs[6]);
+}
+
+// THE s44 BUG itself: "I change pulse to triangle and the JAM still
+// sounds like pulse — but the pattern plays the edit." The song reads
+// `module.instruments` (swplayer.instAt); the jam read a concatenation
+// of pool+bank copied once per graph build, so every W## edit was
+// audible from the transport and never from the keyboard. The bank is a
+// LIVE slice now: the same single store the UI thread publishes
+// (swiedit.Patch.byte -> swiApply) is on the chip at the next note.
+test "jam: a W## edit is heard on the next note (the bank is not a snapshot)" {
+    const gpa = std.testing.allocator;
+    const bytes = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/swi/agogo.swi", 4096);
+    defer gpa.free(bytes);
+    var bank = [_]ins.SwInstrument{try ins.parseSwiFile(bytes)};
+
+    var jam = SwJam{ .bank = &bank }; // a NEW SWM: no loose .swi at all
+    var fe = FakeEngine{};
+    jam.pushNoteOn(0x30, 0);
+    jam.frame(&fe);
+    try std.testing.expectEqual(bank[0].byte(ins.OFF_AD), fe.regs[5]); // voice 0
+
+    // the editor types one hex byte into the header's AD — one store
+    // into the live slot, the way swiApply publishes it
+    bank[0].data[ins.OFF_AD] = 0x5A;
+    // the next note (round-robin: voice 1, registers 7..13) must carry it
+    jam.pushNoteOn(0x32, 0);
+    jam.frame(&fe);
+    try std.testing.expectEqual(@as(u8, 0x5A), fe.regs[7 + 5]);
+
+    // ... and so must the WF table, the field m64 actually changed:
+    // TRIANGLE+gate ($11) into row 0, then listen for it on the wire
+    // (the table starts the frame AFTER the note, and walks on from
+    // there, so the pin is "it was written", not "on frame N")
+    bank[0].data[ins.WF_TABLE] = 0x11;
+    jam.pushNoteOn(0x34, 0); // voice 2: registers 14..20
+    var heard_triangle = false;
+    var f: usize = 0;
+    while (f < 4) : (f += 1) {
+        jam.frame(&fe);
+        if (fe.regs[14 + 4] == 0x11) heard_triangle = true;
+    }
+    try std.testing.expect(heard_triangle);
+}
 // while the pool array reallocates under it, and a ringing voice holds
 // `*const SwInstrument` INTO that array — so the teardown's
 // reset_request must clear every captured pointer BEFORE the next

@@ -29,7 +29,9 @@
 //! splice moves with it — which is what makes a row insert an edit
 //! instead of a silent corruption.
 //!
-//! LIVE EDITING. The pool slice is read by the audio thread while the
+//! LIVE EDITING. The slices this writes into — the S## pool and the
+//! SWM's W## bank, BOTH of them (s44: the jam held a copy of the pair
+//! and never heard an edit) — are read by the audio thread while the
 //! song plays, and that is the point: an edit must be audible on the
 //! next note. It is safe because every runtime read goes through
 //! `SwInstrument.byte()`, which clamps at MAX_SIZE and returns $FF (=
