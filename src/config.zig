@@ -32,7 +32,11 @@ pub fn homeDir(buf: []u8) ?[]const u8 {
 
 /// Which dialog is asking — selects the remembered start directory.
 /// Extend freely (wav, theme, ...); unknown fields on disk are ignored.
-pub const Context = enum { any, project, module, swm, swi };
+/// `.import` is THE IMPORT's source picker (s45): it lists the same
+/// four module extensions as `.swm` but means the opposite thing —
+/// that file is READ FOR PARTS, it does not become the session — and
+/// the pick handler dispatches on exactly this.
+pub const Context = enum { any, project, module, swm, swi, import };
 
 /// The on-disk shape: flat scalar fields, "" = unset — hand-editable,
 /// and flat because std.zon's comptime parser chokes on array fields
@@ -51,6 +55,7 @@ const Disk = struct {
     last_module: []const u8 = "",
     last_swm: []const u8 = "",
     last_swi: []const u8 = "",
+    last_import: []const u8 = "",
 };
 
 fn favField(disk: anytype, comptime i: usize) @TypeOf(@field(disk, "fav1")) {
@@ -123,6 +128,7 @@ pub const Config = struct {
         disk.last_module = self.last.get(.module) orelse "";
         disk.last_swm = self.last.get(.swm) orelse "";
         disk.last_swi = self.last.get(.swi) orelse "";
+        disk.last_import = self.last.get(.import) orelse "";
 
         var aw = std.Io.Writer.Allocating.init(self.gpa);
         defer aw.deinit();
@@ -178,6 +184,7 @@ pub fn load(gpa: std.mem.Allocator) Config {
     setIf(&cfg, .module, raw.last_module);
     setIf(&cfg, .swm, raw.last_swm);
     setIf(&cfg, .swi, raw.last_swi);
+    setIf(&cfg, .import, raw.last_import);
     return cfg;
 }
 

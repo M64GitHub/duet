@@ -161,6 +161,9 @@ pub const FileDialog = struct {
             .module => &.{".it"},
             .swm => &.{ ".swm", ".sws", ".swt", ".swq" },
             .swi => &.{ ".swi", ".wav" }, // the instrument-picker context
+            // THE IMPORT (s45): the same four containers as .swm, read
+            // for their instrument bank instead of loaded as the song
+            .import => &.{ ".swm", ".sws", ".swt", ".swq" },
         };
     }
 
@@ -593,6 +596,7 @@ pub const FileDialog = struct {
                 .module => "IT MODULE (.it)",
                 .swm => "SW MODULE (.swm .sws .swt .swq)",
                 .swi => "INSTRUMENT (.swi .wav)",
+                .import => "IMPORT FROM (.swm .sws .swt .swq)",
             }}) catch " OPEN ";
         widgets.frame(c, x0, y0, r.w, r.h, title);
         if (self.save_mode and self.overwrite_armed) {

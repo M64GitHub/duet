@@ -100,6 +100,24 @@ pub const SwJam = struct {
     /// single-return default (a lone .swi audition).
     chords_src: ?*const []u8 = null,
     chord_bases_src: ?*const [swmod.MAX_CHORDS]u8 = null,
+    /// THE IMPORT's audition (s45): the picker previews a FOREIGN
+    /// instrument, whose chord number names the SOURCE module's table,
+    /// not ours — so a $7F arp would run whatever OUR chord n happens
+    /// to be, which is exactly the thing you opened the picker to
+    /// judge. This table overrides `chords_src` while the picker is up.
+    ///
+    /// BY VALUE, on purpose: a pointer into the source module would put
+    /// the audio thread's cached slice in a lifetime race with the
+    /// popup's ESC (the s36 segfault's family, the s44 rule's other
+    /// half). Living inside SwJam, the buffer is as immortal as the rig.
+    /// The picker is modal, so nothing else is jamming while it stands.
+    preview_chords: [swmod.CHORDS_CAP]u8 = @splat(0x7E),
+    preview_chord_len: usize = 0,
+    preview_chord_bases: [swmod.MAX_CHORDS]u8 = @splat(0),
+    /// UI-written, audio-read: the buffer is filled BEFORE this goes
+    /// true and the flag falls before it is refilled, so no frame ever
+    /// reads a half-written table.
+    preview_chords_on: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     /// The loose .swi pool (S##). Shared read-only with the UI thread —
     /// and NOT immutable: the pool array reallocates on every
     /// add/delete/load. Every such mutation rides the device-stopped
@@ -140,6 +158,24 @@ pub const SwJam = struct {
         if (inst_idx >= self.count() or inst_idx > 0xFFFF) return;
         _ = self.ring.push(cmdNoteOn(note, @intCast(inst_idx)));
     }
+    /// Lend the audition a foreign chord table (THE IMPORT's picker).
+    /// Bytes first, flag last — the audio thread reads them the other
+    /// way round.
+    pub fn setPreviewChords(self: *SwJam, chords: []const u8) void {
+        self.preview_chords_on.store(false, .release);
+        const n = @min(chords.len, self.preview_chords.len);
+        @memcpy(self.preview_chords[0..n], chords[0..n]);
+        self.preview_chord_len = n;
+        swmod.computeChordBases(self.preview_chords[0..n], &self.preview_chord_bases);
+        self.preview_chords_on.store(true, .release);
+    }
+
+    /// ... and take it back (the popup closed). The session's own table
+    /// is the live source again from the next frame.
+    pub fn clearPreviewChords(self: *SwJam) void {
+        self.preview_chords_on.store(false, .release);
+    }
+
     /// Play the preview slot (fill `preview` FIRST — same thread, so the
     /// write is visible before the audio thread sees the queued note).
     pub fn pushPreviewOn(self: *SwJam, note: u8) void {
@@ -165,8 +201,13 @@ pub const SwJam = struct {
     pub fn frame(self: *SwJam, e: anytype) void {
         // the chord table is LIVE (s37): re-read the source slice each
         // frame — the backing buffer never moves, so auditioning hears
-        // an edit the same frame it lands
-        if (self.chords_src) |cs| {
+        // an edit the same frame it lands. THE IMPORT's picker (s45)
+        // lends its own table for as long as it stands, so a foreign
+        // instrument auditions with the chord it was written against.
+        if (self.preview_chords_on.load(.acquire)) {
+            self.chip.chords = self.preview_chords[0..self.preview_chord_len];
+            self.chip.chord_bases = &self.preview_chord_bases;
+        } else if (self.chords_src) |cs| {
             self.chip.chords = cs.*;
             if (self.chord_bases_src) |bs| self.chip.chord_bases = bs;
         }
@@ -325,6 +366,69 @@ const FakeEngine = struct {
         if (addr < 32) self.regs[addr] = value;
     }
 };
+
+test "jam: THE IMPORT lends the audition its own chord table" {
+    // s45. A foreign instrument's $7F arp names the SOURCE module's
+    // chord number, so auditioning it against OUR table answers the
+    // wrong question. Oracle: a preview with the source's table LENT
+    // must write the same registers as the same instrument played with
+    // that table installed as the session's — and a DIFFERENT table
+    // must diverge, or the lending is decorative.
+    const gpa = std.testing.allocator;
+    const bytes = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/swi/chord-41-fat.swi", 4096);
+    defer gpa.free(bytes);
+    var pool = [_]ins.SwInstrument{try ins.parseSwiFile(bytes)};
+
+    // "their" chord 1 (a major triad) and "ours" (something else)
+    var theirs = [_]u8{ 0x00, 0x04, 0x07, 0x7F };
+    var ours = [_]u8{ 0x00, 0x0B, 0x7F };
+    var their_bases: [swmod.MAX_CHORDS]u8 = @splat(0);
+    swmod.computeChordBases(&theirs, &their_bases);
+    var our_bases: [swmod.MAX_CHORDS]u8 = @splat(0);
+    swmod.computeChordBases(&ours, &our_bases);
+    var their_slice: []u8 = &theirs;
+    var our_slice: []u8 = &ours;
+
+    // the reference: their table IS the session's, played from the pool
+    var ref = SwJam{
+        .pool = &pool,
+        .chords_src = &their_slice,
+        .chord_bases_src = &their_bases,
+    };
+    // the picker: OUR table is the session's, theirs is LENT
+    var lent = SwJam{ .chords_src = &our_slice, .chord_bases_src = &our_bases };
+    lent.preview = pool[0];
+    lent.setPreviewChords(&theirs);
+    // ... and the control: no lending, so it runs our chord
+    var plain = SwJam{ .chords_src = &our_slice, .chord_bases_src = &our_bases };
+    plain.preview = pool[0];
+
+    var fe_ref = FakeEngine{};
+    var fe_lent = FakeEngine{};
+    var fe_plain = FakeEngine{};
+    ref.pushNoteOn(0x30, 0);
+    lent.pushPreviewOn(0x30);
+    plain.pushPreviewOn(0x30);
+
+    var diverged = false;
+    var f: usize = 0;
+    while (f < 40) : (f += 1) {
+        ref.frame(&fe_ref);
+        lent.frame(&fe_lent);
+        plain.frame(&fe_plain);
+        const a = fe_ref.regs[0..7];
+        const b = fe_lent.regs[PREVIEW_VOICE * 7 ..][0..7];
+        const c = fe_plain.regs[PREVIEW_VOICE * 7 ..][0..7];
+        try std.testing.expectEqualSlices(u8, a, b); // the arp is THEIRS
+        if (!std.mem.eql(u8, b, c)) diverged = true;
+    }
+    try std.testing.expect(diverged); // ... and it would not have been
+
+    // ESC hands the table back: the next frame reads the session's
+    lent.clearPreviewChords();
+    lent.frame(&fe_lent);
+    try std.testing.expectEqualSlices(u8, our_slice, lent.chip.chords);
+}
 
 test "jam: the audition slot IS the pool path (empty pool, same stream)" {
     // the file dialog's SPACE plays a .swi that was never loaded. Oracle:

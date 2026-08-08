@@ -354,6 +354,53 @@ test "screen list: one face on the song rung and TAB is the old rule" {
     try t.expectEqual(Page.pattern, s.page());
 }
 
+// --------------------------------------------------- the wrapped button row
+
+/// Where one chip in a wrapped row of them lands.
+pub const Chip = struct { row: u8 = 0, x: u16 = 0 };
+
+/// Lay fixed-width chips left to right into `w` columns, wrapping when
+/// the next one would not fit; returns how many ROWS that took and
+/// fills `out` with each chip's place.
+///
+/// The rack's button row got a fourth button in s45 and stopped fitting
+/// its 22-column pane. Both the DRAW and `insview.listHeight` need this
+/// answer, and a hint drawn on a row a list also ends on is a bug this
+/// repo has already shipped once (GOTCHAS, s25) — so the geometry is one
+/// function, tested here, rather than two walks that agree today.
+pub fn wrapChips(widths: []const usize, w: usize, out: []Chip) usize {
+    var rows: usize = 1;
+    var x: usize = 0;
+    for (widths, 0..) |cw, i| {
+        if (x > 0 and x + cw > w) {
+            rows += 1;
+            x = 0;
+        }
+        if (i < out.len) out[i] = .{ .row = @intCast(rows - 1), .x = @intCast(x) };
+        x += cw;
+    }
+    return rows;
+}
+
+test "wrapChips: the rack's own button row" {
+    var out: [4]Chip = @splat(.{});
+    // [LOAD] [NEW] [+I##] = 7 + 6 + 7, the row s42 shipped: it fits 21
+    try t.expectEqual(@as(usize, 1), wrapChips(&.{ 7, 6, 7 }, 21, &out));
+    try t.expectEqual(@as(u16, 13), out[2].x);
+    // ... and with [IMPORT] (9) it does not: 7+6 then 9+7
+    try t.expectEqual(@as(usize, 2), wrapChips(&.{ 7, 6, 9, 7 }, 21, &out));
+    try t.expectEqual(Chip{ .row = 0, .x = 0 }, out[0]);
+    try t.expectEqual(Chip{ .row = 0, .x = 7 }, out[1]);
+    try t.expectEqual(Chip{ .row = 1, .x = 0 }, out[2]);
+    try t.expectEqual(Chip{ .row = 1, .x = 9 }, out[3]);
+    // [IT] keeps its single row: LOAD + I##
+    try t.expectEqual(@as(usize, 1), wrapChips(&.{ 7, 7 }, 21, &out));
+    // a chip wider than the pane still gets a row of its own, never a
+    // division by zero or an infinite wrap
+    try t.expectEqual(@as(usize, 2), wrapChips(&.{ 7, 40 }, 21, &out));
+    try t.expectEqual(@as(usize, 1), wrapChips(&.{}, 21, &out));
+}
+
 // Closing the .swm while standing on its face must not leave the cursor
 // pointing at a screen with nothing behind it — and re-opening one must
 // not teleport you back onto a face you left three files ago.

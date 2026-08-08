@@ -48,6 +48,8 @@ test {
     _ = @import("ui/mixedit.zig"); // ... and THE MIXER's strips (M17, I.3b)
     _ = @import("ui/exportedit.zig"); // ... and THE BOUNCE's popup (M18, I.4b)
     _ = @import("ui/chordedit.zig"); // ... and the SWM chord table (IV.4)
+    _ = @import("ui/insimport.zig"); // ... and THE IMPORT's picker + chord plan
+
 }
 test {
     _ = @import("sid/swexport.zig"); // EXPORT SID -> .SWM (crosses it/ui/sid)

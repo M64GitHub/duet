@@ -231,7 +231,11 @@ fn editedEntries(src: []const u8, buf: *[swmod.CHORDS_CAP]u8, e: EntryEdit) []co
 /// materializing the empties before it when the table is shorter (a
 /// bare RETURN each, exactly what the packed format stores). null
 /// from the assembler means the 255-byte rail refused.
-fn rebuild(
+///
+/// Public since s45: THE IMPORT places a foreign chord through exactly
+/// this surgery, and one implementation of the packed format's
+/// arithmetic is the whole point of having it here.
+pub fn rebuild(
     chords: []const u8,
     num: u8,
     entries: []const u8,

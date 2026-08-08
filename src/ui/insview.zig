@@ -21,6 +21,8 @@ const swinst = @import("../sid/swinst.zig");
 const swexport = @import("../sid/swexport.zig");
 const swiedit = @import("swiedit.zig");
 const chordedit = @import("chordedit.zig");
+const insimport = @import("insimport.zig");
+const screens = @import("screens.zig");
 const swmod = @import("../sid/swmod.zig");
 const smpedit = @import("smpedit.zig");
 const insedit = @import("insedit.zig");
@@ -32,9 +34,100 @@ const LIST_W: usize = 22; // list pane incl. margin
 const DETAIL_X: usize = LIST_W + 3;
 pub const LIST_TOP: usize = 4; // first list row (below header + pane title)
 
-pub fn listHeight(h: usize) usize {
-    // one row less than the pane: the LOAD button owns the bottom row
-    return if (h > LIST_TOP + 3) h - LIST_TOP - 3 else 1;
+/// The button block's own rows come off the bottom of the list (s45:
+/// four buttons no longer fit one 22-column row, so the count is a
+/// function of the MODE, not a constant — [IT] draws two buttons and
+/// keeps its row).
+pub fn listHeight(h: usize, st: *const hud.State) usize {
+    const btn = st.rackBtnRows(LIST_W - 1);
+    const chrome = LIST_TOP + 2 + btn;
+    return if (h > chrome) h - chrome else 1;
+}
+
+// ------------------------------------------------- THE IMPORT's picker
+
+/// The popup's width and how many instrument rows it can show. Both
+/// halves of the reducer's `move()` need the row count, so the key
+/// handler asks for it too — one function, no drifting constant.
+pub const IMPORT_W: usize = 62;
+
+pub fn importVisible(ch: usize) usize {
+    const max_vis = ch -| 9; // frame + title + subtitle + switch + hint
+    return @max(@min(max_vis, 16), 3);
+}
+
+/// THE IMPORT (s45): another module's bank, as a list. Every row says
+/// what it will cost and what rides along — the chord cue is what makes
+/// the +CHORDS switch legible, because the byte alone lies (a module
+/// sets it on instruments that never arp).
+pub fn drawImportPopup(c: *TextCanvas, st: *const hud.State) void {
+    if (!st.import_popup) return;
+    const src = st.import_src orelse return;
+    const n = src.instruments.len;
+    const vis = @min(@max(n, 1), importVisible(c.h));
+    const h = vis + 6;
+    const w = IMPORT_W;
+    if (c.w < w + 2 or c.h < h + 2) return;
+    const x0 = (c.w - w) / 2;
+    const y0 = (c.h - h) / 2;
+
+    var tbuf: [80]u8 = undefined;
+    const title = std.fmt.bufPrint(&tbuf, " IMPORT FROM {s} ", .{
+        st.import_name[0..@min(st.import_name.len, 40)],
+    }) catch " IMPORT ";
+    widgets.frame(c, x0, y0, w, h, title);
+
+    var buf: [96]u8 = undefined;
+    const sub = std.fmt.bufPrint(&buf, "{d} instruments  {d} chords  {d}SID", .{
+        n, chordedit.count(src.chords), src.chips(),
+    }) catch "";
+    c.putStr(x0 + 3, y0 + 1, sub, theme.text_dim, theme.bg);
+
+    const scroll = @min(st.import.scroll, n -| vis);
+    var i: usize = 0;
+    while (i < vis) : (i += 1) {
+        const idx = scroll + i;
+        if (idx >= n) break;
+        const r = insimport.row(src, idx);
+        const y = y0 + 2 + i;
+        const on = idx == st.import.sel;
+        const fg = if (on) theme.bg else theme.text;
+        const bg = if (on) theme.accent_pink else theme.bg;
+        c.putRepeat(x0 + 2, y, w - 4, ' ', fg, bg);
+        const tag = std.fmt.bufPrint(&buf, " {d:0>2} ", .{r.num}) catch " ?? ";
+        c.putStr(x0 + 2, y, tag, if (on) fg else theme.sid_hdr, bg);
+        c.putStr(x0 + 6, y, r.name[0..@min(r.name.len, 8)], fg, bg);
+        const size = std.fmt.bufPrint(&buf, "{d:>3}B", .{r.size}) catch "";
+        c.putStr(x0 + 16, y, size, if (on) fg else theme.text_dim, bg);
+        // the chord cue: what rides along, and what is only a byte
+        if (r.chord) |ch| {
+            const cue = if (r.chord_len > 0)
+                std.fmt.bufPrint(&buf, "arps chord {d:0>2} ({d} notes)", .{ ch, r.chord_len }) catch ""
+            else
+                std.fmt.bufPrint(&buf, "arps chord {d:0>2} - empty there", .{ch}) catch "";
+            // the same colour the SWI editor paints a $7F arp cell in:
+            // it is the same fact, seen from the other side
+            c.putStr(x0 + 22, y, cue, if (on) fg else if (r.chord_len > 0)
+                theme.accent_hot
+            else
+                theme.text_dim, bg);
+        }
+    }
+    widgets.scrollbar(c, x0 + w - 2, y0 + 2, vis, n, vis, scroll);
+
+    // the switch, on its own row so it reads as state and not as a hint
+    const sw_y = y0 + h - 3;
+    const on_ch = st.import.with_chords;
+    const box = if (on_ch) "[x] +CHORDS" else "[ ] +CHORDS";
+    c.putStr(x0 + 3, sw_y, box, if (on_ch) theme.accent else theme.text_dim, theme.bg);
+    c.putStr(x0 + 16, sw_y, if (on_ch)
+        "the chord it arps comes too  (c toggles)"
+    else
+        "c brings the chord it arps along", theme.text_dim, theme.bg);
+
+    const hint = " SPACE plays  ENTER imports  ESC ";
+    if (hint.len + 4 < w)
+        c.putStr(x0 + w - hint.len - 3, y0 + h - 1, hint, theme.text_dim, theme.header_bg);
 }
 
 pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
@@ -65,7 +158,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     c.putStr(1, 3, label, if (over) theme.accent_pink else theme.chan_hdr, theme.bg);
     c.putRepeat(1, LIST_TOP - 1, 0, ' ', theme.text, theme.bg);
 
-    const vis = listHeight(h);
+    const vis = listHeight(h, st);
     var i: usize = 0;
     while (i < vis) : (i += 1) {
         const idx = st.ins_scroll + i;
@@ -128,17 +221,22 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     // under the cursor (walking down here could only ever copy the
     // LAST one — m64's catch), so they live on ^D and BKSP.
     const on_buttons = st.ins_sel >= total;
-    var bbtns: [3]hud.State.RackBtn = undefined;
-    var bx: usize = 1;
+    var bbtns: [hud.State.MAX_RACK_BTNS]hud.State.RackBtn = undefined;
+    var bchips: [hud.State.MAX_RACK_BTNS]screens.Chip = undefined;
+    // the block WRAPS (s45: four buttons no longer fit 21 columns) and
+    // sits on the separator, whatever height it came out at
+    const lay = st.rackBtnLayout(LIST_W - 1, &bchips);
+    const btop = h - 2 - lay.rows;
     for (st.rackButtons(&bbtns), 0..) |b, bi| {
         const armed = on_buttons and st.rack_btn == bi;
         const fg = if (armed) theme.cursor_fg else theme.text_bright;
         const bg = if (armed) theme.cursor_bg else theme.header_bg;
         const lbl = b.label();
-        c.putStr(bx, h - 3, "[", fg, bg);
-        c.putStr(bx + 1, h - 3, lbl, fg, bg);
-        c.putStr(bx + 1 + lbl.len, h - 3, "]", fg, bg);
-        bx += lbl.len + 3;
+        const bx = 1 + lay.chips[bi].x;
+        const by = btop + lay.chips[bi].row;
+        c.putStr(bx, by, "[", fg, bg);
+        c.putStr(bx + 1, by, lbl, fg, bg);
+        c.putStr(bx + 1 + lbl.len, by, "]", fg, bg);
     }
 
     // vertical separator
@@ -158,25 +256,28 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
             .swm, .co => {
                 c.putStr(DETAIL_X, 7, "LOAD  a .swi from disk -> this tune's bank (W##)", theme.text, theme.bg);
                 c.putStr(DETAIL_X, 8, "NEW   SID-Wizard's blank, appended as the next W##", theme.text, theme.bg);
+                c.putStr(DETAIL_X, 9, "IMPORT  an instrument out of another .swm/.sws/.swt/.swq", theme.text, theme.bg);
             },
             .zon => {
                 c.putStr(DETAIL_X, 7, "LOAD  a file from disk: .swi -> SID pool (S##), .wav -> sample (P##)", theme.text, theme.bg);
                 c.putStr(DETAIL_X, 8, "NEW   SID-Wizard's blank instrument, ready to shape", theme.text, theme.bg);
+                c.putStr(DETAIL_X, 9, "IMPORT  an instrument out of another .swm/.sws/.swt/.swq", theme.text, theme.bg);
             },
             .it => {
                 c.putStr(DETAIL_X, 7, "LOAD  a file from disk: .wav -> sample (P##)", theme.text, theme.bg);
                 c.putStr(DETAIL_X, 8, "NEW   needs a SID chip - the cockpit's SID switches make this a duet", theme.text_dim, theme.bg);
+                c.putStr(DETAIL_X, 9, "IMPORT  the same road: no SID chip, no SID instruments", theme.text_dim, theme.bg);
             },
         }
         if (st.module != null and st.module.?.flags.instruments)
-            c.putStr(DETAIL_X, 9, "+I##  a blank IT instrument (every key mapped to P01)", theme.text, theme.bg)
+            c.putStr(DETAIL_X, 10, "+I##  a blank IT instrument (every key mapped to P01)", theme.text, theme.bg)
         else if (st.module != null)
             // the button a sample-mode song cannot use is not drawn —
             // this line says where it went (m64: the screen explains)
-            c.putStr(DETAIL_X, 9, "+I##  needs INSTRUMENT mode - the cockpit's SOUNDS switch turns it on", theme.text_dim, theme.bg);
-        c.putStr(DETAIL_X, 10, "LEFT/RIGHT pick, ENTER fires", theme.text_dim, theme.bg);
-        c.putStr(DETAIL_X, 11, "(^D copies and BKSP deletes the instrument the cursor is ON;", theme.text_dim, theme.bg);
-        c.putStr(DETAIL_X, 12, " the [SAVE] button INSIDE an instrument writes its .swi)", theme.text_dim, theme.bg);
+            c.putStr(DETAIL_X, 10, "+I##  needs INSTRUMENT mode - the cockpit's SOUNDS switch turns it on", theme.text_dim, theme.bg);
+        c.putStr(DETAIL_X, 11, "LEFT/RIGHT pick, ENTER fires", theme.text_dim, theme.bg);
+        c.putStr(DETAIL_X, 12, "(^D copies and BKSP deletes the instrument the cursor is ON;", theme.text_dim, theme.bg);
+        c.putStr(DETAIL_X, 13, " the [SAVE] button INSIDE an instrument writes its .swi)", theme.text_dim, theme.bg);
         // the ceiling, on the card you are standing on when you add
         // one (HISTORY s20 — it used to bite only at export): the
         // BANK's when an SWM is present, the export pool's in the
@@ -191,7 +292,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
                 const bank_line = std.fmt.bufPrint(&cb, "bank {d} of {d} (a {d}SID SID-Wizard's instrument memory){s}", .{
                     wn, wcap, wchips, @as([]const u8, if (full) " - FULL" else ""),
                 }) catch "";
-                c.putStr(DETAIL_X, 13, bank_line, if (full) theme.accent_pink else theme.text_dim, theme.bg);
+                c.putStr(DETAIL_X, 14, bank_line, if (full) theme.accent_pink else theme.text_dim, theme.bg);
             },
             .zon => {
                 const cap_line = if (over)
@@ -202,7 +303,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
                     std.fmt.bufPrint(&cb, "SID pool {d} of {d} ({d} chip{s}; a second chip costs seven slots)", .{
                         st.sid_pool.len, cap, chips, if (chips == 1) "" else "s",
                     }) catch "";
-                c.putStr(DETAIL_X, 13, cap_line, if (over) theme.accent_pink else theme.text_dim, theme.bg);
+                c.putStr(DETAIL_X, 14, cap_line, if (over) theme.accent_pink else theme.text_dim, theme.bg);
             },
             .it => {},
         }

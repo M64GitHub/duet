@@ -116,6 +116,7 @@ const ordedit = @import("ui/ordedit.zig");
 const seqedit = @import("ui/seqedit.zig");
 const chordedit = @import("ui/chordedit.zig");
 const fxpick = @import("ui/fxpick.zig");
+const insimport = @import("ui/insimport.zig");
 const mixerview = @import("ui/mixerview.zig");
 const mixedit = @import("ui/mixedit.zig");
 const helpview = @import("ui/helpview.zig");
@@ -369,6 +370,10 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
     var start_swi = false; // --page swi: the instruments page, EDITOR focused
     var start_smp = false; // --page smp: ... with the SAMPLE editor focused
     var start_chords = false; // --page chords: ... the CHORD FACE (IV.4)
+    // --page import + --import-src: THE IMPORT's picker, headless. Same
+    // rule as --fx-list above: a popup a key can reach needs a boot twin
+    // or it cannot be verified at all.
+    var start_import: ?[]const u8 = null;
     // --ins-page: the I## editor's boot twin, one per SUB-PAGE — any
     // sub-view a key can reach needs one, or it cannot be verified
     // headlessly at all (the --chan-view rule)
@@ -594,11 +599,16 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 return usageError("--fx-list <letters|s|vol|sw|swnote>");
             start_page = .pattern; // the picker lives over the grid
             i += 1;
+        } else if (std.mem.eql(u8, a, "--import-src")) {
+            if (i + 1 >= args.len) return usageError("--import-src <module.swm>");
+            start_import = args[i + 1];
+            start_page = .instruments; // the picker lives over the rack
+            i += 1;
         } else if (std.mem.eql(u8, a, "--swm-view")) {
             grid = .swm; // alias for --view swm
             view_set = true;
         } else if (std.mem.eql(u8, a, "--page")) {
-            if (i + 1 >= args.len) return usageError("--page <pattern|ins|swi|smp|chords|proj|song|swmsong|mixer|viz|help>");
+            if (i + 1 >= args.len) return usageError("--page <pattern|ins|swi|smp|chords|import|proj|song|swmsong|mixer|viz|help>");
             const pg = args[i + 1];
             start_page = if (std.mem.eql(u8, pg, "ins"))
                 .instruments
@@ -643,6 +653,11 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 break :blk .instruments;
             } else if (std.mem.eql(u8, pg, "chords")) blk: {
                 start_chords = true; // ... the module's CHORD FACE (IV.4)
+                break :blk .instruments;
+            } else if (std.mem.eql(u8, pg, "import")) blk: {
+                // ... and THE IMPORT's picker over it (--import-src
+                // names the module it reads; without one the page is
+                // just the rack)
                 break :blk .instruments;
             } else .pattern;
             i += 1;
@@ -1114,7 +1129,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 try dumpSwi(inst, fname);
             }
         },
-        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, if (wavs_pending) wav_files.items else &.{}, start_page, start_viz, start_bars, sid_channels, sid_chan_count, sid_model orelse .mos8580, cli_rig, grid, start_help, start_open, start_len, start_undo, start_export, export_state, start_fx, start_swi, start_smp, start_chords, start_ins_page, start_split, start_col_view, &km),
+        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, if (wavs_pending) wav_files.items else &.{}, start_page, start_viz, start_bars, sid_channels, sid_chan_count, sid_model orelse .mos8580, cli_rig, grid, start_help, start_open, start_len, start_undo, start_export, export_state, start_fx, start_swi, start_smp, start_chords, start_import, start_ins_page, start_split, start_col_view, &km),
         .sid_test => |maybe_wav| try runSidTest(allocator, maybe_wav, sid_model orelse .mos6581),
         .swi_test => |maybe_wav| try runSwiTest(allocator, maybe_wav, &swi_pool, sid_model orelse .mos8580),
         .render => {
@@ -1241,14 +1256,14 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                     std.process.exit(1);
                 };
                 defer fe.deinit(allocator);
-                try runSession(gui_fe.GuiFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_undo, start_export, export_state, start_fx, start_swi, start_smp, start_chords, start_ins_page, start_split, start_col_view);
+                try runSession(gui_fe.GuiFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_undo, start_export, export_state, start_fx, start_swi, start_smp, start_chords, start_import, start_ins_page, start_split, start_col_view);
             } else {
                 var fe = term_fe.TermFrontend.init(allocator) catch |err| switch (err) {
                     error.TermTooSmall => return, // the message already printed
                     else => return err,
                 };
                 defer fe.deinit(allocator);
-                try runSession(term_fe.TermFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_undo, start_export, export_state, start_fx, start_swi, start_smp, start_chords, start_ins_page, start_split, start_col_view);
+                try runSession(term_fe.TermFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_undo, start_export, export_state, start_fx, start_swi, start_smp, start_chords, start_import, start_ins_page, start_split, start_col_view);
             }
         },
     }
@@ -2076,7 +2091,8 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\
         \\interactive:
         \\  --play               start playback on launch (a tracker loads stopped)
-        \\  --page <p>           start screen: pattern|ins|swi|smp|chords|proj|song|swmsong|mixer|viz|help|logo
+        \\  --page <p>           start screen: pattern|ins|swi|smp|chords|import|proj|song|
+        \\                       swmsong|mixer|viz|help|logo
         \\  --view <g>           co-play pattern grid: it|unity|poly|swm ('v' cycles)
         \\  --chan-view <c>      channel width: full|ins|note (^W cycles) - the
         \\                       narrow faces drop the vol/fx pieces and fit more song
@@ -2084,6 +2100,8 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\                       gen|map|vol|pan|pit (implies --page ins)
         \\  --fx-list <l>        boot with THE FX PICKER up (implies --page fx):
         \\                       letters|s|vol (IT) - sw|swnote (SID-Wizard)
+        \\  --import-src <m>     boot with THE IMPORT's picker up over that
+        \\                       .swm/.sws/.swt/.swq's bank (implies --page ins)
         \\  --split              boot with the SID block pinned right (F4 toggles)
         \\  --viz <m>            visualizer mode, implies --page viz:
         \\                       vu|spectrum|duo|scope|copper|plasma
@@ -2477,6 +2495,8 @@ fn runDumpScreen(
     swi_edit: bool,
     smp_edit: bool,
     chords_face: bool,
+    /// --import-src: the module THE IMPORT's picker reads (s45).
+    import_src: ?[]const u8,
     iti_page: ?insedit.SubPage,
     split: bool,
     col_view: hud.ColView,
@@ -2603,6 +2623,19 @@ fn runDumpScreen(
             st.ins_focus = .chords;
         }
     }
+    // --import-src: THE IMPORT's picker over the rack (s45). The dump
+    // owns this module for exactly one frame — nothing here can import,
+    // so no session ever sees it.
+    var imp_mod: ?*swmod.SwModule = null;
+    defer if (imp_mod) |m| m.deinit();
+    if (import_src) |ipath| {
+        imp_mod = loadSwmFile(allocator, ipath) catch null;
+        if (imp_mod) |m| {
+            st.import_src = m;
+            st.import_name = std.fs.path.basename(ipath);
+            st.import_popup = true;
+        }
+    }
     st.seedChordSel(); // the column shows what $7F runs (the live twin)
     st.noteInsSelection(); // seed the LAST chip for headless dumps
     syncPattern(&st);
@@ -2643,6 +2676,7 @@ fn drawPage(canvas: *canvas_mod.TextCanvas, st: *hud.State, km: *const keymap.Ke
     if (st.goto_popup) hud.drawGotoPopup(canvas, st);
     if (st.undo_popup) hud.drawUndoPopup(canvas, st);
     if (st.fx_popup) hud.drawFxPopup(canvas, st);
+    if (st.import_popup) insview.drawImportPopup(canvas, st);
     if (st.help_open) helpview.draw(canvas, st, km);
     if (st.export_popup) exportview.draw(canvas, st);
 }
@@ -4429,11 +4463,12 @@ fn insNav(
                 // the SAME list the draw uses (s42): which buttons
                 // exist is the file mode's business, and an index
                 // switch here would drift the moment it changes
-                var bbuf: [3]hud.State.RackBtn = undefined;
+                var bbuf: [hud.State.MAX_RACK_BTNS]hud.State.RackBtn = undefined;
                 const btns = st.rackButtons(&bbuf);
                 switch (btns[@min(st.rack_btn, btns.len - 1)]) {
                     .load => dlg.openFor(.swi, cfg),
-                    .new => swiAddInstrument(allocator, sess, st, engine, rig, sid_ok, audio_ok, null),
+                    .new => swiAddInstrument(allocator, sess, st, engine, rig, sid_ok, audio_ok, .blank),
+                    .import => dlg.openFor(.import, cfg),
                     .iti => itiNew(allocator, sess, st, engine, rig, sid_ok, audio_ok),
                 }
                 return true;
@@ -4450,7 +4485,7 @@ fn insNav(
         else if (st.smpSelIdx() != null)
             smpDuplicate(allocator, sess, st, engine, rig, sid_ok, audio_ok)
         else
-            swiAddInstrument(allocator, sess, st, engine, rig, sid_ok, audio_ok, st.ins_sel);
+            swiAddInstrument(allocator, sess, st, engine, rig, sid_ok, audio_ok, .{ .clone = st.ins_sel });
         return true;
     }
     if (k.type == .Backspace) {
@@ -4678,6 +4713,31 @@ fn insKillNotes(
 /// Both slices are shared with the audio thread and cannot move under
 /// it, so both roads run the same device-stopped cycle every load
 /// uses — the one place adding a sound costs a moment of silence.
+/// WHERE THE NEW INSTRUMENT COMES FROM (s45). The verb changes, the
+/// LANDING does not: one file-mode decision, one cap refusal, one
+/// device-stopped cycle, one receipt. THE IMPORT joined by adding a
+/// case here rather than by growing a second road beside this one —
+/// which is what "the same logic as if we had loaded it from disk"
+/// has to mean if it is to stay true after the next change.
+const AddSrc = union(enum) {
+    /// SID-Wizard's own blank (the NEW button).
+    blank,
+    /// The rack index to copy (^D).
+    clone: usize,
+    /// Somebody else's module, read for parts (the IMPORT picker).
+    /// `from` is the source file's basename — the S## road shows it as
+    /// the instrument's origin, the way a loaded .swi shows its file.
+    import: struct { inst: swinst.SwInstrument, from: []const u8 },
+
+    fn verb(self: AddSrc) []const u8 {
+        return switch (self) {
+            .blank => "NEW",
+            .clone => "COPY",
+            .import => "IMPORTED",
+        };
+    }
+};
+
 fn swiAddInstrument(
     allocator: std.mem.Allocator,
     sess: *Session,
@@ -4686,21 +4746,25 @@ fn swiAddInstrument(
     rig: *swrig.SidRig,
     sid_ok: bool,
     audio_ok: *bool,
-    clone_of: ?usize,
+    src: AddSrc,
 ) void {
     var buf: [96]u8 = undefined;
     var inst = swiedit.blank();
-    if (clone_of) |idx| {
-        const base = st.sidBase();
-        if (idx < base or idx >= st.insCount()) {
-            st.setStatus("COPY: select a SID instrument first");
-            return;
-        }
-        const i = idx - base;
-        inst = if (i < sess.swi_pool.insts.len)
-            sess.swi_pool.insts[i]
-        else
-            (sess.sw_module orelse return).instruments[i - sess.swi_pool.insts.len];
+    switch (src) {
+        .blank => {},
+        .import => |im| inst = im.inst,
+        .clone => |idx| {
+            const base = st.sidBase();
+            if (idx < base or idx >= st.insCount()) {
+                st.setStatus("COPY: select a SID instrument first");
+                return;
+            }
+            const i = idx - base;
+            inst = if (i < sess.swi_pool.insts.len)
+                sess.swi_pool.insts[i]
+            else
+                (sess.sw_module orelse return).instruments[i - sess.swi_pool.insts.len];
+        },
     }
     if (sessFileMode(sess) == .it) {
         // defensive: the rack hides NEW in [IT] mode, but the rule
@@ -4724,7 +4788,15 @@ fn swiAddInstrument(
     var name: []u8 = &.{};
     var path: []u8 = &.{};
     if (!to_bank) {
-        name = allocator.dupe(u8, "") catch return;
+        // the pool's "source" string: born here = blank, imported =
+        // the module it came out of (the detail pane and the cockpit's
+        // SWI POOL row both read it). The PATH stays empty either way —
+        // there is no .swi behind it yet, so the project save adopts
+        // one beside the .zon exactly as it does for a NEW instrument.
+        name = allocator.dupe(u8, switch (src) {
+            .import => |im| im.from,
+            else => "",
+        }) catch return;
         path = allocator.dupe(u8, "") catch {
             allocator.free(name);
             return;
@@ -4783,8 +4855,7 @@ fn swiAddInstrument(
         st.swi_ed = .{};
         swiedit.refocus(&st.swi_ed, &sm.instruments[wn - 1]);
         st.setStatus(std.fmt.bufPrint(&buf, "W{d:0>2} {s} - this tune's own bank, saved with the .swm", .{
-            wn,
-            @as([]const u8, if (clone_of == null) "NEW" else "COPY"),
+            wn, src.verb(),
         }) catch "new instrument");
         return;
     }
@@ -4795,8 +4866,7 @@ fn swiAddInstrument(
     st.swi_ed = .{};
     swiedit.refocus(&st.swi_ed, &sess.swi_pool.insts[n - 1]);
     st.setStatus(std.fmt.bufPrint(&buf, "S{d:0>2} {s} - name it, then ^S saves the .swi", .{
-        n,
-        @as([]const u8, if (clone_of == null) "NEW" else "COPY"),
+        n, src.verb(),
     }) catch "new instrument");
 }
 
@@ -7855,6 +7925,14 @@ const Session = struct {
     chords_buf: [swmod.CHORDS_CAP]u8 = @splat(0),
     chords: []u8 = &.{},
     chord_bases: [swmod.MAX_CHORDS]u8 = @splat(0),
+    /// THE IMPORT's source module (s45) — somebody else's `.swm`, held
+    /// open only while the picker stands, then freed. NOT content: it
+    /// is never played, never saved, and no pointer into it ever
+    /// reaches the audio thread (the audition copies both the
+    /// instrument and its chord table BY VALUE — swjam's preview pair).
+    import_src: ?*swmod.SwModule = null,
+    import_name_buf: [64]u8 = undefined,
+    import_name_len: usize = 0,
     /// project author (cockpit-editable; saved into the .zon)
     author_buf: [26]u8 = undefined,
     author_len: usize = 0,
@@ -7979,6 +8057,15 @@ const Session = struct {
         self.swm_path = null;
         if (self.proj_path) |p| allocator.free(p);
         self.proj_path = null;
+        // the picker cannot be open across a content swap (it is modal),
+        // but a borrowed module must never outlive the session either
+        if (self.import_src) |m| m.deinit();
+        self.import_src = null;
+        self.import_name_len = 0;
+    }
+
+    fn importName(self: *const Session) []const u8 {
+        return self.import_name_buf[0..self.import_name_len];
     }
 };
 
@@ -8331,6 +8418,45 @@ fn auditionRequest(
     auditionTry(allocator, sess, st, engine, rig, sid_ok, aud, jam_hold);
 }
 
+/// Play a SID instrument through the JAM lane's preview slot. The file
+/// dialog's SPACE (a `.swi` lying on disk) and THE IMPORT picker's
+/// (an instrument inside somebody else's module) are the same gesture
+/// with two sources, so they are one function — and the preview slot
+/// is BY VALUE either way, which is why the picker can free its module
+/// the moment ESC closes it.
+fn auditionSwPreview(
+    st: *hud.State,
+    engine: *sid_eng.SidEngine,
+    rig: *swrig.SidRig,
+    aud: *Audition,
+    jam_hold: *[96]u64,
+    inst: *const swinst.SwInstrument,
+    label: []const u8,
+) void {
+    var buf: [128]u8 = undefined;
+    const it_note = patedit.pianoNote(st.jam_octave, 0); // C at the jam octave
+    const swn = swhy.mapNote(it_note);
+    var nb: [3]u8 = undefined;
+    const note_name = itf.noteText(it_note, &nb);
+    // a silent session has no jam lane running yet — raise it exactly
+    // like a page move into the instruments screen does (the dialog
+    // opens over ANY page, and pageTransitions turned the lane off
+    // when the user left the pattern/instruments pages)
+    if (rig.getMode() == .off) {
+        rig.jam.reset_request.store(true, .release);
+        rig.setMode(.jam);
+        engine.enabled.store(true, .release);
+    }
+    aud.lane_off_at = 0; // whatever we owe, this audition renews it
+    // fill BEFORE queueing: the ring's release/acquire pair publishes
+    // the instrument bytes along with the note
+    rig.jam.preview = inst.*;
+    rig.jam.pushPreviewOn(swn);
+    aud.sw_note = swn;
+    jam_hold[swn] = st.frame_no + AUDITION_HOLD;
+    st.setStatus(std.fmt.bufPrint(&buf, "PLAY {s}  {s}", .{ label, note_name }) catch "PLAY");
+}
+
 fn auditionTry(
     allocator: std.mem.Allocator,
     sess: *Session,
@@ -8367,23 +8493,7 @@ fn auditionTry(
             st.setStatus(std.fmt.bufPrint(&buf, "AUDITION FAILED: {s} ({})", .{ base, err }) catch "AUDITION FAILED");
             return;
         };
-        // a silent session has no jam lane running yet — raise it exactly
-        // like a page move into the instruments screen does (the dialog
-        // opens over ANY page, and pageTransitions turned the lane off
-        // when the user left the pattern/instruments pages)
-        if (rig.getMode() == .off) {
-            rig.jam.reset_request.store(true, .release);
-            rig.setMode(.jam);
-            engine.enabled.store(true, .release);
-        }
-        aud.lane_off_at = 0; // whatever we owe, this audition renews it
-        // fill BEFORE queueing: the ring's release/acquire pair publishes
-        // the instrument bytes along with the note
-        rig.jam.preview = inst;
-        rig.jam.pushPreviewOn(swn);
-        aud.sw_note = swn;
-        jam_hold[swn] = st.frame_no + AUDITION_HOLD;
-        st.setStatus(std.fmt.bufPrint(&buf, "PLAY {s}  {s}", .{ base, note_name }) catch "PLAY");
+        auditionSwPreview(st, engine, rig, aud, jam_hold, &inst, base);
         return;
     }
 
@@ -8469,6 +8579,205 @@ fn auditionLanePump(st: *const hud.State, engine: *sid_eng.SidEngine, rig: *swri
     rig.jam.pushAllOff();
     rig.setMode(.off);
     engine.enabled.store(false, .release);
+}
+
+// ------------------------------------------------------------ THE IMPORT
+
+/// Open somebody else's SID-Wizard module as a list of instruments
+/// (s45). The module is READ FOR PARTS: it never becomes the session,
+/// it is never played by the transport, and the only thing that leaves
+/// it is a copy of the instrument you pick — plus, when +CHORDS is on,
+/// the chord that instrument arps over.
+///
+/// Validate-first, like every other road in: a bad file costs the old
+/// picker nothing, because the new module is loaded before the old one
+/// is let go.
+fn openImportPicker(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    rig: *swrig.SidRig,
+    sid_ok: bool,
+    path: []const u8,
+) void {
+    var buf: [128]u8 = undefined;
+    const base = std.fs.path.basename(path);
+    const mod = loadSwmFile(allocator, path) catch |err| {
+        st.setStatusImportant(std.fmt.bufPrint(&buf, "IMPORT FAILED: {s} ({})", .{ base, err }) catch "IMPORT FAILED");
+        return;
+    };
+    if (mod.instruments.len == 0) {
+        mod.deinit();
+        st.setStatus(std.fmt.bufPrint(&buf, "IMPORT: {s} has no instruments", .{base}) catch "IMPORT: no instruments");
+        return;
+    }
+    if (sess.import_src) |old| old.deinit();
+    sess.import_src = mod;
+    sess.import_name_len = @min(base.len, sess.import_name_buf.len);
+    @memcpy(sess.import_name_buf[0..sess.import_name_len], base[0..sess.import_name_len]);
+    st.import_src = mod;
+    st.import_name = sess.importName();
+    st.import = .{}; // +CHORDS starts OFF every time (m64)
+    st.import_popup = true;
+    // THE AUDITION'S CHORDS ARE THEIRS while the picker stands: a $7F
+    // arp in a foreign instrument names the SOURCE table's number, and
+    // playing it against ours is exactly the wrong answer to the
+    // question the picker exists to ask. By value — see SwJam.
+    if (sid_ok) rig.jam.setPreviewChords(mod.chords);
+}
+
+/// ESC: the borrowed module goes back, and with it the borrowed chords.
+/// The sounding audition is released first — the preview slot is a
+/// copy, so the tail may ring on, but nothing must still be POINTING
+/// at the module when it is freed.
+fn closeImportPicker(
+    sess: *Session,
+    st: *hud.State,
+    rig: *swrig.SidRig,
+    aud: *Audition,
+    jam_hold: *[96]u64,
+) void {
+    auditionRelease(sess, st, rig, aud, jam_hold);
+    rig.jam.clearPreviewChords();
+    st.import_popup = false;
+    st.import_src = null;
+    st.import_name = "";
+    if (sess.import_src) |m| m.deinit();
+    sess.import_src = null;
+    sess.import_name_len = 0;
+}
+
+/// SPACE in the picker: play the highlighted instrument where it lies.
+fn importAudition(
+    sess: *Session,
+    st: *hud.State,
+    engine: *sid_eng.SidEngine,
+    rig: *swrig.SidRig,
+    sid_ok: bool,
+    aud: *Audition,
+    jam_hold: *[96]u64,
+) void {
+    const src = sess.import_src orelse return;
+    if (st.import.sel >= src.instruments.len) return;
+    if (!sid_ok) {
+        st.setStatus("AUDITION: no SID engine");
+        return;
+    }
+    if (sidJamMuted(rig)) {
+        st.setStatus("AUDITION: stop playback - the song owns the SID voices");
+        return;
+    }
+    var buf: [16]u8 = undefined;
+    const inst = &src.instruments[st.import.sel];
+    const nm = inst.nameTrim();
+    const label = if (nm.len > 0)
+        nm
+    else
+        (std.fmt.bufPrint(&buf, "{d:0>2}", .{st.import.sel + 1}) catch "??");
+    auditionSwPreview(st, engine, rig, aud, jam_hold, inst, label);
+}
+
+/// ENTER in the picker: the instrument lands here, and the chord it
+/// arps over comes with it when +CHORDS says so.
+///
+/// ORDER MATTERS. The chord is published FIRST — it is a live publish
+/// (setActiveChords, no device cycle), and the instrument's rewritten
+/// byte $08 must have something to name by the time it can be played.
+/// Which is also why the BANK's ceiling is checked before either
+/// moves: a refused instrument that had already grown the chord table
+/// would leave a chord nothing plays behind.
+fn applyImport(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    engine: *sid_eng.SidEngine,
+    rig: *swrig.SidRig,
+    sid_ok: bool,
+    audio_ok: *bool,
+) void {
+    var buf: [160]u8 = undefined;
+    const src = sess.import_src orelse return;
+    if (st.import.sel >= src.instruments.len) return;
+    const from = &src.instruments[st.import.sel];
+
+    if (sessFileMode(sess) == .it) { // defensive: the rack hides the button
+        st.setStatus("no SID instruments in [IT] - a SID chip on the cockpit makes this a duet (.zon)");
+        return;
+    }
+    if (sess.sw_module) |sm| { // the bank's own ceiling, before anything moves
+        const cap = swexport.instCap(sm.chips());
+        if (sm.instruments.len >= cap) {
+            st.setStatusImportant(std.fmt.bufPrint(&buf, "IMPORT REFUSED: bank full ({d} of {d} - a {d}SID SID-Wizard)", .{
+                sm.instruments.len, cap, sm.chips(),
+            }) catch "IMPORT REFUSED: bank full");
+            return;
+        }
+    }
+
+    var cbuf: [swmod.CHORDS_CAP]u8 = @splat(0);
+    const plan = insimport.plan(from, src.chords, activeChords(sess), st.import.with_chords, &cbuf);
+
+    // the chord clause of the receipt, decided with the bytes
+    var nbuf: [96]u8 = undefined;
+    var note: []const u8 = "";
+    var loud = false;
+    if (plan.chords) |bytes| {
+        if (setActiveChords(sess, bytes)) {
+            sess.dirty = true;
+            st.chords_view = activeChords(sess);
+            note = std.fmt.bufPrint(&nbuf, " + chord {d:0>2} -> {d:0>2}", .{
+                plan.chord_src.?, plan.chord_dst.?,
+            }) catch "";
+        } else {
+            // a foreign table the capacity contract cannot vouch for
+            note = std.fmt.bufPrint(&nbuf, " - chord {d:0>2} STAYED BEHIND (this table is read-only)", .{
+                plan.chord_src.?,
+            }) catch "";
+            loud = true;
+        }
+    } else if (plan.reused) {
+        note = std.fmt.bufPrint(&nbuf, " + chord {d:0>2} = the {d:0>2} you already have", .{
+            plan.chord_src.?, plan.chord_dst.?,
+        }) catch "";
+    } else if (plan.full) |f| {
+        // m64's rule: notify, do not fail. The byte still names the
+        // source's number, which is the only honest thing left to say.
+        note = std.fmt.bufPrint(&nbuf, " - chord {d:0>2} STAYED BEHIND ({s})", .{
+            plan.chord_src.?, f.why(),
+        }) catch "";
+        loud = true;
+    } else if (!st.import.with_chords) {
+        // the nudge that stops a silent "why does my arp sound wrong":
+        // this one WANTED a chord and the switch was off
+        if (insimport.chordOf(from)) |c| {
+            if (chordedit.view(src.chords, c).entries.len > 0) {
+                note = std.fmt.bufPrint(&nbuf, " - it arps chord {d:0>2}: +CHORDS brings it", .{c}) catch "";
+                loud = true;
+            }
+        }
+    }
+
+    const bank_before = if (sess.sw_module) |sm| sm.instruments.len else 0;
+    const pool_before = sess.swi_pool.insts.len;
+    swiAddInstrument(allocator, sess, st, engine, rig, sid_ok, audio_ok, .{
+        .import = .{ .inst = plan.inst, .from = sess.importName() },
+    });
+    if (note.len == 0) return; // swiAddInstrument's own receipt stands
+
+    // it landed (or it did not — then the failure receipt stands too)
+    var tag: []const u8 = "";
+    var tbuf: [8]u8 = undefined;
+    if (sess.sw_module) |sm| {
+        if (sm.instruments.len > bank_before)
+            tag = std.fmt.bufPrint(&tbuf, "W{d:0>2}", .{sm.instruments.len}) catch "";
+    } else if (sess.swi_pool.insts.len > pool_before) {
+        tag = std.fmt.bufPrint(&tbuf, "S{d:0>2}", .{sess.swi_pool.insts.len}) catch "";
+    }
+    if (tag.len == 0) return;
+    const line = std.fmt.bufPrint(&buf, "{s} IMPORTED {s}{s}", .{
+        tag, from.nameTrim(), note,
+    }) catch "IMPORTED";
+    if (loud) st.setStatusImportant(line) else st.setStatus(line);
 }
 
 /// A file picked in the dialog becomes session content. Validate-first:
@@ -10425,6 +10734,7 @@ fn runSession(
     start_swi: bool,
     start_smp: bool,
     start_chords: bool,
+    start_import: ?[]const u8,
     start_ins_page: ?insedit.SubPage,
     start_split: bool,
     start_col_view: hud.ColView,
@@ -10516,6 +10826,10 @@ fn runSession(
         st.fxpick = .{ .kind = k };
         st.fx_popup = true;
     }
+    // --import-src: THE IMPORT's picker, opened exactly the way the
+    // button opens it — same loader, same borrow, same ESC frees it
+    if (start_import) |ipath|
+        openImportPicker(allocator, sess, &st, rig, sid_ok, ipath);
     st.split = start_split;
     st.col_view = start_col_view;
     if (start_swi and st.swiSel() != null) {
@@ -10668,6 +10982,11 @@ fn runSession(
                                     // SAVE picked a target — no graph rebuild
                                     applySave(allocator, sess, &st, dlg.pickedPath());
                                 }
+                            } else if (dlg.ctx == .import) {
+                                // THE IMPORT (s45): this file is read for
+                                // parts, not opened — nothing about the
+                                // session changes until ENTER in the picker
+                                openImportPicker(allocator, sess, &st, rig, sid_ok, dlg.pickedPath());
                             } else {
                                 applyOpen(allocator, sess, &st, engine, rig, sid_ok, &audio_ok, dlg.pickedPath());
                                 player_inst = sess.player_inst;
@@ -10904,6 +11223,40 @@ fn runSession(
                                     st.fx_popup = false;
                                     fxPickCommit(sess, &st, rig, player_inst, &jam_hold, sel);
                                 }
+                            },
+                            else => {},
+                        }
+                        continue;
+                    }
+                    // THE IMPORT's picker (s45): modal like the FX one.
+                    // ENTER does NOT close it — one module usually has
+                    // more than one instrument worth taking (m64), and
+                    // the receipt names each landing as it happens.
+                    if (st.import_popup) {
+                        if (k.event == .Release) continue;
+                        const n_ins = if (sess.import_src) |m| m.instruments.len else 0;
+                        const vis = insview.importVisible(rows);
+                        switch (k.type) {
+                            .Escape, .CtrlC => closeImportPicker(sess, &st, rig, &aud, &jam_hold),
+                            .Up => insimport.move(&st.import, n_ins, vis, .up),
+                            .Down => insimport.move(&st.import, n_ins, vis, .down),
+                            .PageUp => insimport.move(&st.import, n_ins, vis, .page_up),
+                            .PageDown => insimport.move(&st.import, n_ins, vis, .page_down),
+                            .Home => insimport.move(&st.import, n_ins, vis, .home),
+                            .End => insimport.move(&st.import, n_ins, vis, .end),
+                            .Enter => {
+                                applyImport(allocator, sess, &st, engine, rig, sid_ok, &audio_ok);
+                                player_inst = sess.player_inst;
+                                sw_player = sess.sw_player;
+                            },
+                            .Char => if (k.sequence.len == 1) switch (k.sequence[0]) {
+                                // SPACE plays it where it lies (the file
+                                // dialog's own rule — every letter here
+                                // could have been a filter, and this list
+                                // has none, so the space bar stays free)
+                                ' ' => importAudition(sess, &st, engine, rig, sid_ok, &aud, &jam_hold),
+                                'c', 'C' => st.import.with_chords = !st.import.with_chords,
+                                else => {},
                             },
                             else => {},
                         }
@@ -12004,7 +12357,7 @@ fn runSession(
             if (st.ins_sel > ins_total) st.ins_sel = ins_total;
             if (ins_total > 0) {
                 const follow = @min(st.ins_sel, ins_total - 1);
-                const lv = insview.listHeight(rows);
+                const lv = insview.listHeight(rows, &st);
                 if (follow < st.ins_scroll) st.ins_scroll = follow;
                 if (follow >= st.ins_scroll + lv) st.ins_scroll = follow + 1 - lv;
             }
