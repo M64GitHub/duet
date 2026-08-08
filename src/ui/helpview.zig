@@ -471,9 +471,16 @@ fn drawInstruments(
     y += 1;
     fixed(p, lx, y, "SPACE", "audition it where it lies");
     y += 1;
+    // both roads to the audition octave: the tracker's brackets and
+    // the file dialog's shifted arrows (s46) — the popup's own chip
+    // has room for one of them, so the help names the pair
+    fixed(p, lx, y, "[ ]", "the audition octave");
+    y += 1;
+    fixed(p, lx, y, "SH+UP/DN", "(same, the dialog's)");
+    y += 1;
     fixed(p, lx, y, "c", "+CHORDS: bring the chord");
     y += 1;
-    fixed(p, lx, y, "ENTER", "take it (the list stays up)");
+    fixed(p, lx, y, "ENTER", "take it (list stays up)");
     y += 1;
     p.str(lx, y, "only instruments that ARP a", theme.text_dim, theme.bg);
     y += 1;

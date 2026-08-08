@@ -8753,11 +8753,15 @@ fn closeImportPicker(
     sess.import_name_len = 0;
 }
 
-/// `[` / `]` in the picker: the octave the audition plays at (m64,
-/// s46). It IS the jam piano's octave — the same one the pattern page's
-/// brackets move and the file dialog's Shift+Up/Down nudge — so the
-/// pitch you settle on in the picker is the one you keep afterwards.
-/// The receipt names the note, the way the dialog's does.
+/// `[` / `]` — and Shift+Up/Down — in the picker: the octave the
+/// audition plays at (m64, s46). It IS the jam piano's octave, the same
+/// one the pattern page's brackets move and the file dialog's
+/// Shift+Up/Down nudge, so the pitch you settle on in the picker is the
+/// one you keep afterwards. BOTH key roads live here on purpose: the
+/// brackets are what a tracker's hands know, Shift+arrows are what the
+/// file dialog taught (it has no brackets to spare — every letter and
+/// digit there is the fuzzy filter). The receipt names the note, in the
+/// dialog's own words.
 fn auditionOctave(st: *hud.State, delta: i8) void {
     st.jam_octave = if (delta > 0)
         @min(st.jam_octave + 1, 7)
@@ -11474,6 +11478,14 @@ fn runSession(
                             .PageDown => insimport.move(&st.import, n_ins, vis, .page_down),
                             .Home => insimport.move(&st.import, n_ins, vis, .home),
                             .End => insimport.move(&st.import, n_ins, vis, .end),
+                            // the audition octave has BOTH roads (m64,
+                            // s46): the tracker's own brackets, and the
+                            // file dialog's Shift+arrows — this popup
+                            // and that one are the same gesture with two
+                            // sources, so the hands that learned one
+                            // already know the other
+                            .ShiftUp => auditionOctave(&st, 1),
+                            .ShiftDown => auditionOctave(&st, -1),
                             .Enter => {
                                 applyImport(allocator, sess, &st, engine, rig, sid_ok, &audio_ok);
                                 player_inst = sess.player_inst;
