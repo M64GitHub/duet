@@ -32,6 +32,8 @@ const Rgb = theme.Rgb;
 /// own tests (the navigation model is rules, not drawing). These are the
 /// names the rest of the UI has always used.
 pub const Page = screens.Page;
+pub const FileMode = screens.FileMode;
+pub const deriveFileMode = screens.deriveFileMode;
 pub const SCREEN_ROWS = screens.ROWS;
 pub const WORK_ROW = screens.WORK_ROW;
 pub const SONG_ROW = screens.SONG_ROW;
@@ -734,9 +736,58 @@ pub const State = struct {
     /// sample-mode song cannot use is not drawn, and what is not
     /// drawn cannot be focused). SAVE lives IN the instrument's own
     /// pane (m64's s37 refinement — no ambiguity about WHICH).
+    /// The session's file mode, derived from the mirrors (they are
+    /// exactly the session facts the formula needs, so no new field
+    /// has to ride the three state builders).
+    pub fn fileMode(self: *const State) FileMode {
+        return deriveFileMode(
+            self.module != null,
+            self.swm != null,
+            self.project != null,
+            self.rig.activeCount() > 0,
+            self.sid_pool.len,
+        );
+    }
+
+    /// The rack's button row (s42) — ONE list for the draw AND the key
+    /// dispatch (a context built in two places drifts; GOTCHAS). NEW
+    /// (the SID blank) is not offered in [IT] mode — an IT file cannot
+    /// hold a SID instrument; the card says where the road is. +I##
+    /// keeps its instrument-mode gate.
+    pub const RackBtn = enum {
+        load,
+        new,
+        iti,
+
+        pub fn label(self: RackBtn) []const u8 {
+            return switch (self) {
+                .load => "LOAD",
+                .new => "NEW",
+                .iti => "+I##",
+            };
+        }
+    };
+
+    pub fn rackButtons(self: *const State, out: *[3]RackBtn) []const RackBtn {
+        var n: usize = 0;
+        out[n] = .load;
+        n += 1;
+        if (self.fileMode() != .it) {
+            out[n] = .new;
+            n += 1;
+        }
+        if (self.module) |m| {
+            if (m.flags.instruments) {
+                out[n] = .iti;
+                n += 1;
+            }
+        }
+        return out[0..n];
+    }
+
     pub fn rackBtnCount(self: *const State) usize {
-        const m = self.module orelse return 2;
-        return if (m.flags.instruments) 3 else 2;
+        var buf: [3]RackBtn = undefined;
+        return self.rackButtons(&buf).len;
     }
 
     /// The field walker's 4-field-column mask for the CURRENT grid:
@@ -955,8 +1006,14 @@ pub fn drawHeader(c: *TextCanvas, st: *const State) void {
     } else {
         c.putStr(7, 1, "<none - pass a .it file>", theme.text_bright, theme.header_bg);
     }
+    // THE MODE BADGE (s42): which of m64's four file modes this
+    // session IS — always visible, at the identity row's right edge
+    // where a transient status can never cover it
+    const mode_s = st.fileMode().label();
+    c.putStr(w - mode_s.len - 1, 1, mode_s, theme.mode_badge, theme.header_bg);
     const pinfo = headerInfo(st, &buf);
-    if (pinfo.len + 1 < w) c.putStr(w - pinfo.len - 1, 1, pinfo, theme.text, theme.header_bg);
+    if (pinfo.len + mode_s.len + 3 < w)
+        c.putStr(w - pinfo.len - mode_s.len - 3, 1, pinfo, theme.text, theme.header_bg);
     c.putRepeat(0, 2, w, '─', theme.sep, theme.bg);
 }
 

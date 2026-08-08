@@ -128,16 +128,17 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     // under the cursor (walking down here could only ever copy the
     // LAST one — m64's catch), so they live on ^D and BKSP.
     const on_buttons = st.ins_sel >= total;
-    const btns = [3][]const u8{ "LOAD", "NEW", "+I##" };
+    var bbtns: [3]hud.State.RackBtn = undefined;
     var bx: usize = 1;
-    for (btns[0..st.rackBtnCount()], 0..) |b, bi| {
+    for (st.rackButtons(&bbtns), 0..) |b, bi| {
         const armed = on_buttons and st.rack_btn == bi;
         const fg = if (armed) theme.cursor_fg else theme.text_bright;
         const bg = if (armed) theme.cursor_bg else theme.header_bg;
+        const lbl = b.label();
         c.putStr(bx, h - 3, "[", fg, bg);
-        c.putStr(bx + 1, h - 3, b, fg, bg);
-        c.putStr(bx + 1 + b.len, h - 3, "]", fg, bg);
-        bx += b.len + 3;
+        c.putStr(bx + 1, h - 3, lbl, fg, bg);
+        c.putStr(bx + 1 + lbl.len, h - 3, "]", fg, bg);
+        bx += lbl.len + 3;
     }
 
     // vertical separator
@@ -148,18 +149,26 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     if (st.ins_sel >= total) {
         const lead = if (total == 0) "the rack is empty" else "add an instrument";
         c.putStr(DETAIL_X, 5, lead, theme.text_dim, theme.bg);
-        // THE BANK RULE (s41): an SWM session's adds land in the
-        // module's own bank — say so where the buttons fire (the pool
-        // words would promise an S## the pattern could never type)
-        const swm_only = st.module == null and st.swm != null;
-        if (swm_only) {
-            c.putStr(DETAIL_X, 7, "LOAD  a .swi from disk -> this tune's bank (W##)", theme.text, theme.bg);
-            c.putStr(DETAIL_X, 8, "NEW   SID-Wizard's blank, appended as the next W##", theme.text, theme.bg);
-        } else {
-            c.putStr(DETAIL_X, 7, "LOAD  a file from disk: .swi -> SID pool (S##), .wav -> sample (P##)", theme.text, theme.bg);
-            c.putStr(DETAIL_X, 8, "NEW   SID-Wizard's blank instrument, ready to shape", theme.text, theme.bg);
+        // THE FILE MODE writes this card (s41/s42): each mode names
+        // where an add LANDS — the pool words in an SWM/CO session
+        // would promise an S## no pattern could ever type, and [IT]
+        // shows the ROAD instead of a button that refuses (the
+        // SOUNDS-switch precedent: what is not offered is explained)
+        switch (st.fileMode()) {
+            .swm, .co => {
+                c.putStr(DETAIL_X, 7, "LOAD  a .swi from disk -> this tune's bank (W##)", theme.text, theme.bg);
+                c.putStr(DETAIL_X, 8, "NEW   SID-Wizard's blank, appended as the next W##", theme.text, theme.bg);
+            },
+            .zon => {
+                c.putStr(DETAIL_X, 7, "LOAD  a file from disk: .swi -> SID pool (S##), .wav -> sample (P##)", theme.text, theme.bg);
+                c.putStr(DETAIL_X, 8, "NEW   SID-Wizard's blank instrument, ready to shape", theme.text, theme.bg);
+            },
+            .it => {
+                c.putStr(DETAIL_X, 7, "LOAD  a file from disk: .wav -> sample (P##)", theme.text, theme.bg);
+                c.putStr(DETAIL_X, 8, "NEW   needs a SID chip - the cockpit's SID switches make this a duet", theme.text_dim, theme.bg);
+            },
         }
-        if (st.rackBtnCount() > 2)
+        if (st.module != null and st.module.?.flags.instruments)
             c.putStr(DETAIL_X, 9, "+I##  a blank IT instrument (every key mapped to P01)", theme.text, theme.bg)
         else if (st.module != null)
             // the button a sample-mode song cannot use is not drawn —
@@ -170,27 +179,32 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         c.putStr(DETAIL_X, 12, " the [SAVE] button INSIDE an instrument writes its .swi)", theme.text_dim, theme.bg);
         // the ceiling, on the card you are standing on when you add
         // one (HISTORY s20 — it used to bite only at export): the
-        // BANK's in an SWM session, the export pool's otherwise
+        // BANK's when an SWM is present, the export pool's in the
+        // duet, none in [IT] (no SID road to cap)
         var cb: [96]u8 = undefined;
-        if (swm_only) {
-            const wchips = st.swm.?.chips();
-            const wcap = swexport.instCap(wchips);
-            const wn = st.swm.?.instruments.len;
-            const full = wn >= wcap;
-            const bank_line = std.fmt.bufPrint(&cb, "bank {d} of {d} (a {d}SID SID-Wizard's instrument memory){s}", .{
-                wn, wcap, wchips, @as([]const u8, if (full) " - FULL" else ""),
-            }) catch "";
-            c.putStr(DETAIL_X, 13, bank_line, if (full) theme.accent_pink else theme.text_dim, theme.bg);
-        } else {
-            const cap_line = if (over)
-                std.fmt.bufPrint(&cb, "SID pool {d} of {d}: a {d}SID SID-Wizard selects {d} - EXPORT WILL REFUSE", .{
-                    st.sid_pool.len, cap, chips, cap,
-                }) catch ""
-            else
-                std.fmt.bufPrint(&cb, "SID pool {d} of {d} ({d} chip{s}; a second chip costs seven slots)", .{
-                    st.sid_pool.len, cap, chips, if (chips == 1) "" else "s",
+        switch (st.fileMode()) {
+            .swm, .co => {
+                const wchips = st.swm.?.chips();
+                const wcap = swexport.instCap(wchips);
+                const wn = st.swm.?.instruments.len;
+                const full = wn >= wcap;
+                const bank_line = std.fmt.bufPrint(&cb, "bank {d} of {d} (a {d}SID SID-Wizard's instrument memory){s}", .{
+                    wn, wcap, wchips, @as([]const u8, if (full) " - FULL" else ""),
                 }) catch "";
-            c.putStr(DETAIL_X, 13, cap_line, if (over) theme.accent_pink else theme.text_dim, theme.bg);
+                c.putStr(DETAIL_X, 13, bank_line, if (full) theme.accent_pink else theme.text_dim, theme.bg);
+            },
+            .zon => {
+                const cap_line = if (over)
+                    std.fmt.bufPrint(&cb, "SID pool {d} of {d}: a {d}SID SID-Wizard selects {d} - EXPORT WILL REFUSE", .{
+                        st.sid_pool.len, cap, chips, cap,
+                    }) catch ""
+                else
+                    std.fmt.bufPrint(&cb, "SID pool {d} of {d} ({d} chip{s}; a second chip costs seven slots)", .{
+                        st.sid_pool.len, cap, chips, if (chips == 1) "" else "s",
+                    }) catch "";
+                c.putStr(DETAIL_X, 13, cap_line, if (over) theme.accent_pink else theme.text_dim, theme.bg);
+            },
+            .it => {},
         }
     } else if (st.ins_sel < it_ins) {
         drawItDetail(c, st, st.ins_sel);

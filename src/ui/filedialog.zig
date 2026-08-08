@@ -473,6 +473,7 @@ pub const FileDialog = struct {
         const want_ext: []const u8 = switch (self.ctx) {
             .swm => ".swm",
             .swi => ".swi", // the SWI editor's save (session 15)
+            .module => ".it", // [IT] mode's bare save (s42)
             else => ".zon",
         };
         const ext = if (std.ascii.endsWithIgnoreCase(name, want_ext)) "" else want_ext;
@@ -582,6 +583,7 @@ pub const FileDialog = struct {
             (switch (self.ctx) {
                 .swm => " SAVE SWM: name.swm ",
                 .swi => " SAVE INSTRUMENT: name.swi ",
+                .module => " SAVE IT: name.it ", // [IT] mode's bare save (s42)
                 else => " SAVE PROJECT: name.zon + name.it ",
             })
         else

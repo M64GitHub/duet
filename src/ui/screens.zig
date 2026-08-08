@@ -165,6 +165,70 @@ pub const Cursor = struct {
 
 const t = std.testing;
 
+// ------------------------------------------------------- THE FILE MODE
+//
+// (s42, m64's four) Which editing SYSTEM this session is. [IT] and
+// [SWM] are the COMPATIBILITY modes (a bare file in, the same bare
+// file out, nothing the format cannot hold); [ZON] is the duet — the
+// only mode that manages free S## SID instruments; [CO] is co-play
+// (IT + SWM; the either/or rule keeps its IT free of SD columns).
+// Every gate asks ONE derivation — the header badge, the rack's
+// buttons, the add verbs, the save verb — so the rules cannot drift.
+
+pub const FileMode = enum {
+    it,
+    swm,
+    zon,
+    co,
+
+    pub fn label(self: FileMode) []const u8 {
+        return switch (self) {
+            .it => "[IT]",
+            .swm => "[SWM]",
+            .zon => "[ZON]",
+            .co => "[CO]",
+        };
+    }
+};
+
+/// The one derivation, pure so the session side and the UI mirrors ask
+/// the same formula. CONTENT decides, not the file on disk: an .swm
+/// wrapped by a .zon still EDITS as [SWM] (bank instruments, SW
+/// channels) — the wrapper only changes what `^S` writes, and the
+/// cockpit's PROJECT row shows it. A rig, a loose S## pool or an open
+/// .zon all make the duet shape; the bare launch's template rig lands
+/// there from the first frame.
+pub fn deriveFileMode(
+    has_it: bool,
+    has_swm: bool,
+    zon_open: bool,
+    rig_active: bool,
+    pool_len: usize,
+) FileMode {
+    if (has_swm) return if (has_it) .co else .swm;
+    if (zon_open or rig_active or pool_len > 0) return .zon;
+    return if (has_it) .it else .zon;
+}
+
+test "file mode: m64's four, from the session shape" {
+    // the compatibility modes: a bare file, nothing else
+    try t.expectEqual(FileMode.it, deriveFileMode(true, false, false, false, 0));
+    try t.expectEqual(FileMode.swm, deriveFileMode(false, true, false, false, 0));
+    // co-play: both songs; an swm always wins over the duet facts
+    try t.expectEqual(FileMode.co, deriveFileMode(true, true, false, false, 0));
+    try t.expectEqual(FileMode.co, deriveFileMode(true, true, true, true, 3));
+    // the duet shape: an open .zon, a rig, or a loose pool each make it
+    try t.expectEqual(FileMode.zon, deriveFileMode(true, false, true, false, 0));
+    try t.expectEqual(FileMode.zon, deriveFileMode(true, false, false, true, 0));
+    try t.expectEqual(FileMode.zon, deriveFileMode(true, false, false, false, 2));
+    // the bare launch (template duet) carries a rig from the first frame
+    try t.expectEqual(FileMode.zon, deriveFileMode(true, false, false, true, 0));
+    // an swm wrapped by a .zon still EDITS as [SWM]
+    try t.expectEqual(FileMode.swm, deriveFileMode(false, true, true, false, 0));
+    // nothing at all (unreachable in practice) reads as the duet
+    try t.expectEqual(FileMode.zon, deriveFileMode(false, false, false, false, 0));
+}
+
 test "screen list: vertical only, and it does not wrap" {
     var c = Cursor{};
     try t.expectEqual(Page.pattern, c.page()); // home

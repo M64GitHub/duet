@@ -508,6 +508,17 @@ fn fieldHint(st: *const hud.State, buf: []u8) ?[]const u8 {
         .new => "NEW: a fresh untitled DUET - PCM channels + a SID chip, saves as .zon project",
         .new_it => "NEW IT: a fresh Impulse Tracker song - pure PCM, no chips, SAVE writes the .it",
         .new_swm => "NEW SWM: a fresh 1SID SID-Wizard tune - 3 tracks, W01 saw-solo, SAVE writes the .swm",
+        .save => switch (st.fileMode()) {
+            // the compatibility promise, said where SAVE fires (s42)
+            .it => "SAVE writes the .it, and ONLY it - [IT] is a compatibility mode",
+            .swm => "SAVE writes the .swm, and ONLY it - [SWM] is a compatibility mode",
+            .zon, .co => "SAVE writes the .zon project + its .it sibling (a dirty .swm rides along)",
+        },
+        .save_as => switch (st.fileMode()) {
+            .it => "SAVE AS: a new .it file ([IT] saves nothing else)",
+            .swm => "SAVE AS: a new .swm file",
+            .zon, .co => "SAVE AS: a new .zon project (+ its .it sibling)",
+        },
         .save_swm_as => "write the SID half's own module to a new .swm file",
         .export_swm => "the SD columns become a REAL SID-Wizard module - the rig picks the format",
         .it_chans => "IT COLS: PCM columns on the grid  -  lowering PARKS the rest, their notes stay",

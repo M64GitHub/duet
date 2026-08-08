@@ -674,6 +674,11 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
         }
     }
 
+    // where the CLI's own .swi args end — everything the PROJECT
+    // references appends after this mark, and the two halves obey
+    // different file-mode rules at an SWM boot (s42, below)
+    const n_cli_swi = swi_files.items.len;
+
     // project file: fills every slot the CLI didn't set explicitly.
     // cli_rig carries the FULL inventory to the non-interactive paths
     // (--render, --dump-screen), which otherwise only ever saw one chip.
@@ -774,6 +779,53 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
     }
     // saved hybrid songs carry their SID columns pan-disabled — re-enable
     if (module) |m| clearSidPanMute(m, sid_channels[0..sid_chan_count]);
+
+    // THE FILE MODE AT BOOT (s42, m64's ruling): loose .swi beside an
+    // SWM AUTO-IMPORT into the module's own bank — an SWM pattern's
+    // ins byte can reach nothing else, so a pool here would only ever
+    // jam. CLI args and --swi-dir import (they are this launch's ask);
+    // .swi a PROJECT references stay pool, so an existing .zon keeps
+    // loading exactly as written. Import failure is FATAL ("if
+    // possible, else fail and exit"): half an import is worse than
+    // none. Every mode passes here, so --render/--resave/--dump see
+    // the same bank the session would.
+    var boot_swm_dirty = false;
+    if (sw_module) |sm| {
+        const n_named = swi_files.items.len; // cli + proj files; --swi-dir's follow
+        const cap = swexport.instCap(sm.chips());
+        // append each import at the END, pool order preserved —
+        // existing W## keep their numbers (the no-renumbering rule,
+        // at boot too)
+        var k: usize = 0;
+        var imported: usize = 0;
+        while (k < swi_pool.insts.len) : (k += 1) {
+            if (k >= n_cli_swi and k < n_named) continue; // project-referenced
+            if (sm.instruments.len >= cap) {
+                std.debug.print(
+                    "swi import: bank full - a {d}SID SID-Wizard holds {d} instruments and {s} is there\n",
+                    .{ sm.chips(), cap, std.fs.path.basename(swm_path.?) },
+                );
+                std.process.exit(1);
+            }
+            sm.insertInstrument(sm.instruments.len, swi_pool.insts[k]) catch {
+                std.debug.print("swi import: out of memory\n", .{});
+                std.process.exit(1);
+            };
+            imported += 1;
+        }
+        if (imported > 0) {
+            boot_swm_dirty = true;
+            var d: usize = swi_pool.insts.len;
+            while (d > 0) {
+                d -= 1;
+                if (d >= n_cli_swi and d < n_named) continue;
+                poolRemove(allocator, &swi_pool, d) catch {
+                    std.debug.print("swi import: out of memory\n", .{});
+                    std.process.exit(1);
+                };
+            }
+        }
+    }
 
     // co-play sessions greet you as ONE grid (m64): unity by default,
     // an explicit --view still wins
@@ -1090,6 +1142,13 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             // the session chord slice points into its OWN buffer from
             // the first frame (the audio-side re-read's contract)
             sess.chords = sess.chords_buf[0..0];
+            if (boot_swm_dirty) {
+                // the boot import mutated the module against its file:
+                // the star shows, quit warns, ^S persists the W## the
+                // launch asked for
+                sess.swm_dirty = true;
+                sess.dirty = true;
+            }
             if (module_path) |p| sess.module_path = try allocator.dupe(u8, p);
             if (swm_path) |p| sess.swm_path = try allocator.dupe(u8, p);
             if (project_path) |p| sess.proj_path = try allocator.dupe(u8, p);
@@ -1984,7 +2043,8 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\files, by extension, in any order:
         \\  song.it              Impulse Tracker module (IT is the only format)
         \\  tune.swm             SID-Wizard module — alone or co-playing with an .it
-        \\  inst.swi             SID-Wizard instrument (repeatable: the jam/hybrid pool)
+        \\  inst.swi             SID-Wizard instrument (repeatable: the duet's jam/
+        \\                       hybrid pool - beside an .swm they IMPORT into its bank)
         \\  project.zon          project file tying songs + instruments together
         \\
         \\  bare `duetracker` (no files) plays the DUET splash into an empty song.
@@ -4333,10 +4393,15 @@ fn insNav(
                 return true;
             },
             .Enter => {
-                switch (@min(st.rack_btn, st.rackBtnCount() - 1)) {
-                    0 => dlg.openFor(.swi, cfg),
-                    1 => swiAddInstrument(allocator, sess, st, engine, rig, sid_ok, audio_ok, null),
-                    else => itiNew(allocator, sess, st, engine, rig, sid_ok, audio_ok),
+                // the SAME list the draw uses (s42): which buttons
+                // exist is the file mode's business, and an index
+                // switch here would drift the moment it changes
+                var bbuf: [3]hud.State.RackBtn = undefined;
+                const btns = st.rackButtons(&bbuf);
+                switch (btns[@min(st.rack_btn, btns.len - 1)]) {
+                    .load => dlg.openFor(.swi, cfg),
+                    .new => swiAddInstrument(allocator, sess, st, engine, rig, sid_ok, audio_ok, null),
+                    .iti => itiNew(allocator, sess, st, engine, rig, sid_ok, audio_ok),
                 }
                 return true;
             },
@@ -4566,13 +4631,16 @@ fn insKillNotes(
 /// drop the cursor on the newcomer. `clone_of` is a RACK index (the
 /// last selected SID entry) or null for a blank.
 ///
-/// WHERE it grows is the session's shape (s41, m64's ruling: an SWM
-/// song's instruments all live in the SWM file). An SWM session
-/// appends to the module's OWN BANK — the next W##, at the END, so
-/// every ins byte already typed keeps meaning what it meant — because
-/// an SWM pattern's $01-$3E can reach nothing else: an S## would jam
-/// from the rack but never play from the song. A combined session (an
-/// IT side exists) grows the S## pool, the thing SD columns index.
+/// WHERE it grows is the session's FILE MODE (s41's bank rule, s42's
+/// four modes): any session carrying an SWM — [SWM] or [CO] — appends
+/// to the module's OWN BANK, the next W##, at the END, so every ins
+/// byte already typed keeps meaning what it meant. An SWM pattern's
+/// $01-$3E can reach nothing else, and the either/or rule keeps a
+/// [CO] session's IT free of SD columns, so an S## there would jam
+/// from the rack but never play from any song. Only [ZON] — the duet,
+/// whose SD columns index the pool — grows S##; [IT] refuses (an .it
+/// cannot hold a SID instrument; the cockpit's SID switches are the
+/// road to a duet).
 ///
 /// Both slices are shared with the audio thread and cannot move under
 /// it, so both roads run the same device-stopped cycle every load
@@ -4601,7 +4669,13 @@ fn swiAddInstrument(
         else
             (sess.sw_module orelse return).instruments[i - sess.swi_pool.insts.len];
     }
-    const to_bank = sess.module == null and sess.sw_module != null;
+    if (sessFileMode(sess) == .it) {
+        // defensive: the rack hides NEW in [IT] mode, but the rule
+        // holds on every road in
+        st.setStatus("no SID instruments in [IT] - a SID chip on the cockpit makes this a duet (.zon)");
+        return;
+    }
+    const to_bank = sess.sw_module != null;
     if (to_bank) {
         // decide, then move (GOTCHAS): the cap is SID-Wizard's own
         // per-chip instrument memory, refused before the device stops
@@ -7384,6 +7458,20 @@ fn undoTravel(
 /// the save clears it — II.4); `sess.dirty` is the STICKY half, set
 /// only by mutations no record carries (imports, structural creates,
 /// cockpit facts) and cleared by saves alone.
+/// The session-side twin of `hud.State.fileMode()` — the SAME pure
+/// formula (`screens.deriveFileMode`), fed the session's own facts, so
+/// the badge and the gates can never disagree (a context built in two
+/// places drifts; GOTCHAS).
+fn sessFileMode(sess: *const Session) hud.FileMode {
+    return hud.deriveFileMode(
+        sess.module != null,
+        sess.sw_module != null,
+        sess.proj != null,
+        sess.rig.activeCount() > 0,
+        sess.swi_pool.insts.len,
+    );
+}
+
 fn sessionDirty(sess: *const Session) bool {
     // swm_dirty is NOT in here: every SWM mutation carries a record
     // (the counter sees it), and that flag only decides whether the
@@ -8377,12 +8465,18 @@ fn applyOpen(
                 st.setStatus(std.fmt.bufPrint(&buf, "OPEN FAILED: {s} ({})", .{ base, err }) catch "OPEN FAILED");
                 return;
             };
-            // THE BANK RULE (s41): an SWM session imports the .swi into
-            // the module's own bank — the next W##, the only thing an
-            // SWM pattern's ins byte can reach. Cap check up front (the
-            // old session stays untouched on refusal); only the pool
-            // road wants a display name (the bank entry carries its own).
-            if (sess.module == null and sess.sw_module != null) {
+            // THE FILE MODE decides where a .swi lands (s41/s42): [IT]
+            // refuses — an .it cannot hold a SID instrument; [SWM] and
+            // [CO] import into the module's own bank — the next W##,
+            // the only thing an SWM pattern's ins byte can reach; only
+            // [ZON] grows the pool. Cap check up front (the old session
+            // stays untouched on refusal); only the pool road wants a
+            // display name (the bank entry carries its own).
+            if (sessFileMode(sess) == .it) {
+                st.setStatus("OPEN REFUSED: no SID instruments in [IT] - a SID chip on the cockpit makes this a duet (.zon)");
+                return;
+            }
+            if (sess.sw_module != null) {
                 const sm = sess.sw_module.?;
                 const cap = swexport.instCap(sm.chips());
                 if (sm.instruments.len >= cap) {
@@ -8482,9 +8576,10 @@ fn applyOpen(
             sess.subtune = 0;
         },
         .swi => append: {
-            if (sess.module == null and sess.sw_module != null) {
-                // THE BANK RULE (s41): appended at the END, so no ins
-                // byte already typed moves — m64's no-renumbering rule
+            if (sess.sw_module != null) {
+                // THE BANK RULE (s41; [CO] included since s42):
+                // appended at the END, so no ins byte already typed
+                // moves — m64's no-renumbering rule
                 const sm = sess.sw_module.?;
                 sm.insertInstrument(sm.instruments.len, new_swi.?) catch break :append;
                 imported_w = @intCast(sm.instruments.len);
@@ -8590,7 +8685,7 @@ fn applyOpen(
         st.setStatus(std.fmt.bufPrint(&buf, "OPENED {s} -> W{d:0>2} (this tune's own bank)", .{
             base, imported_w,
         }) catch "OPENED");
-    } else if (kind == .swi and sess.module == null and sess.sw_module != null) {
+    } else if (kind == .swi and sess.sw_module != null) {
         // the bank road with nothing appended: the insert itself failed
         st.setStatus("OPEN FAILED: out of memory");
     } else if (kind == .swi and poolOverCap(sess)) {
@@ -9571,6 +9666,17 @@ fn saveAction(
         st.setStatus("SAVE: nothing to save in this session");
         return;
     }
+    // [IT] mode (s42, m64's ruling): the compatibility save — the .it
+    // ONLY, no .zon pair. An untitled one (NEW IT) picks its file
+    // first, which closes s37's noted half-step.
+    if (sessFileMode(sess) == .it) {
+        const mp = sess.module_path orelse {
+            dlg.openForSave(.module, cfg, "untitled");
+            return;
+        };
+        _ = writeSessionIt(allocator, sess, st, mp);
+        return;
+    }
     const def = if (sess.module_path) |mp|
         std.fs.path.stem(mp)
     else
@@ -9637,6 +9743,56 @@ fn applySwmSaveAs(
 }
 
 /// Persist the session's (edited) SWM back to its .swm file.
+/// [IT] mode's save core (s42, m64's ruling): an [IT] session saves
+/// the .it ONLY — the compatibility promise, symmetric with the bare
+/// SWM save. No .zon pair appears. What a bare .it cannot carry (the
+/// ROOM, per-voice SID mutes) is SAID when it would be lost, not
+/// silently dropped.
+fn writeSessionIt(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    path: []const u8,
+) bool {
+    const m = sess.module orelse return false;
+    var buf: [128]u8 = undefined;
+    const bytes = itw.write(allocator, m) catch {
+        st.setStatusImportant("IT SAVE FAILED: out of memory");
+        return false;
+    };
+    defer allocator.free(bytes);
+    std.fs.cwd().writeFile(.{ .sub_path = path, .data = bytes }) catch |err| {
+        st.setStatusImportant(std.fmt.bufPrint(&buf, "IT SAVE FAILED: {}", .{err}) catch "IT SAVE FAILED");
+        return false;
+    };
+    sess.dirty = false;
+    sess.undo.markSaved(); // II.4: this document is the reference now
+    st.dirty = false;
+    if (!sess.room.virgin() or sess.sid_mute != 0)
+        st.setStatusImportant(std.fmt.bufPrint(&buf, "SAVED {s} - the ROOM is .zon-only, NOT written (a SID chip on the cockpit makes a project)", .{
+            std.fs.path.basename(path),
+        }) catch "SAVED (room not written)")
+    else
+        st.setStatus(std.fmt.bufPrint(&buf, "SAVED {s}", .{
+            std.fs.path.basename(path),
+        }) catch "SAVED");
+    return true;
+}
+
+/// The [IT] save dialog picked a target: write the bare .it and adopt
+/// the path as the session's file (applySwmSaveAs's precedent).
+fn applyItSaveAs(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    typed_path: []const u8,
+) void {
+    if (!writeSessionIt(allocator, sess, st, typed_path)) return;
+    if (sess.module_path) |p| allocator.free(p);
+    sess.module_path = allocator.dupe(u8, typed_path) catch null;
+    st.module_path = sess.module_path;
+}
+
 fn writeSessionSwm(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) bool {
     const sm = sess.sw_module orelse return false;
     const path = sess.swm_path orelse {
@@ -9912,6 +10068,12 @@ fn projNav(
                     // the .swm editor's SAVE AS — a new .swm file
                     const def = if (sess.swm_path) |sp| std.fs.path.stem(sp) else "untitled";
                     dlg.openForSave(.swm, cfg, def);
+                } else if (sessFileMode(sess) == .it) {
+                    // [IT] saves .it ONLY (s42, m64's ruling) — SAVE AS
+                    // included; the cockpit's SID switches are the road
+                    // to a project when one is wanted
+                    const def = if (sess.module_path) |mp| std.fs.path.stem(mp) else "untitled";
+                    dlg.openForSave(.module, cfg, def);
                 } else {
                     const def = if (sess.module_path) |mp|
                         std.fs.path.stem(mp)
@@ -10410,6 +10572,10 @@ fn runSession(
                                 } else if (dlg.ctx == .swi) {
                                     // the SWI editor's first save picks a file
                                     applySwiSaveAs(allocator, sess, &st, dlg.pickedPath());
+                                } else if (dlg.ctx == .module) {
+                                    // [IT] SAVE AS (s42): the bare .it,
+                                    // adopted as the session's file
+                                    applyItSaveAs(allocator, sess, &st, dlg.pickedPath());
                                 } else {
                                     // SAVE picked a target — no graph rebuild
                                     applySave(allocator, sess, &st, dlg.pickedPath());
