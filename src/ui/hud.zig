@@ -2233,7 +2233,9 @@ pub fn drawLenPopup(c: *TextCanvas, st: *const State) void {
 /// scrollbar, the popup frame idiom.
 pub fn drawFxPopup(c: *TextCanvas, st: *const State) void {
     if (!st.fx_popup) return;
-    const w: usize = 58;
+    // the IT lists teach in whole words ("SB0 marks the row, SBx jumps
+    // back to it x times") — six more columns, still inside the floor
+    const w: usize = if (st.fxpick.kind.isIt()) fxpick.IT_POPUP_W else 58;
     const es = fxpick.list(st.fxpick.kind);
     const max_vis = c.h -| 8;
     const vis = @min(es.len, @max(max_vis, 4));
@@ -2242,8 +2244,10 @@ pub fn drawFxPopup(c: *TextCanvas, st: *const State) void {
     const x0 = (c.w - w) / 2;
     const y0 = (c.h - h) / 2;
     widgets.frame(c, x0, y0, w, h, switch (st.fxpick.kind) {
-        .fx => " EFFECT (the FX column) ",
+        .fx, .it_fx => " EFFECT (the FX column) ",
         .note => " NOTE-FX (the note column) ",
+        .it_sxx => " Sxx - THE S FAMILY ",
+        .it_vol => " THE VOLUME COLUMN ",
     });
     const scroll = @min(st.fxpick.scroll, es.len -| vis);
     var i: usize = 0;
@@ -2256,7 +2260,10 @@ pub fn drawFxPopup(c: *TextCanvas, st: *const State) void {
         const fg = if (on) theme.bg else theme.text;
         const bg = if (on) theme.accent_pink else theme.bg;
         var lbuf: [8]u8 = undefined;
-        const code = (if (e.family)
+        // the IT rows spell themselves (A, S3x, v); the SW rows are hex
+        const code = (if (e.label.len != 0)
+            std.fmt.bufPrint(&lbuf, " {s:<3}", .{e.label})
+        else if (e.family)
             std.fmt.bufPrint(&lbuf, " {X:0>1}x ", .{e.code >> 4})
         else
             std.fmt.bufPrint(&lbuf, " {X:0>2} ", .{e.code})) catch " ?? ";
@@ -2269,7 +2276,14 @@ pub fn drawFxPopup(c: *TextCanvas, st: *const State) void {
     const sel = fxpick.selected(&st.fxpick);
     const room = w - 6;
     c.putStr(x0 + 3, y0 + h - 3, sel.desc[0..@min(sel.desc.len, room)], theme.text_dim, theme.bg);
-    const hint = " ENTER enters it  ESC ";
+    // a DRILL row says so (ENTER walks in there, it does not enter a
+    // byte); one level down, ESC is the way back up
+    const hint = if (sel.drill != null)
+        " ENTER opens it  ESC "
+    else if (st.fxpick.back != null)
+        " ENTER enters it  ESC back "
+    else
+        " ENTER enters it  ESC ";
     if (hint.len + 4 < w)
         c.putStr(x0 + w - hint.len - 3, y0 + h - 1, hint, theme.text_dim, theme.header_bg);
 }

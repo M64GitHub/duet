@@ -154,6 +154,17 @@ pub fn sdFxByte(cell: itf.Cell) u8 {
     };
 }
 
+/// The volume column's parameter ceiling, per command: v and p reach
+/// 0-64, every command LETTER takes a single 0-9 digit (ITTECH's own
+/// ranges — the writer packs them into the same byte space). One truth
+/// for the digit path and for what an FX pick may inherit.
+pub fn volMax(vc: itf.VolCmd) u8 {
+    return switch (vc) {
+        .none, .vol, .pan => 64,
+        else => 9,
+    };
+}
+
 // ---------------------------------------------------------------- piano
 
 /// Tracker-piano mapping: two QWERTY rows -> semitones above the base
@@ -283,7 +294,12 @@ pub fn key(
             },
         },
         .vol => {
-            // IT only (the SD walker never lands here): plain volume v0
+            // IT only (the SD walker never lands here). Digits dial the
+            // command THAT IS THERE — v/p their two-digit 0-64, every
+            // command letter its single 0-9 (s43: before the FX picker
+            // could place them, a digit silently turned any of them
+            // back into a plain v, because a plain v was all you could
+            // ever type; the picker is the key, the digits are the value).
             if (ch == '.') {
                 c.volcmd = .none;
                 c.volparam = 0;
@@ -291,10 +307,14 @@ pub fn key(
             }
             if (ch >= '0' and ch <= '9') {
                 const d = ch - '0';
-                const cur: u16 = if (c.volcmd == .vol) c.volparam else 0;
-                const v = cur * 10 + d;
-                c.volcmd = .vol;
-                c.volparam = if (v > 64) d else @intCast(v);
+                if (volMax(c.volcmd) <= 9) {
+                    c.volparam = d;
+                } else {
+                    const cur: u16 = if (c.volcmd == .none) 0 else c.volparam;
+                    const v = cur * 10 + d;
+                    if (c.volcmd == .none) c.volcmd = .vol;
+                    c.volparam = if (v > 64) d else @intCast(v);
+                }
                 return .{ .write = .{ .cell = c } };
             }
             return .pass;
@@ -647,6 +667,33 @@ test "digit fields shift-type: IT decimal, SD hex, vol clamps at 64" {
     // '.' clears the vol field
     vc = key(&ed, .it, .vol, vc, '.', 3, 0).write.cell;
     try t.expectEqual(itf.VolCmd.none, vc.volcmd);
+}
+
+test "the vol column dials the command that IS there (s43)" {
+    var ed = Editor{};
+    // v and p take two digits to 64; the letters take one, 0-9
+    try t.expectEqual(@as(u8, 64), volMax(.none));
+    try t.expectEqual(@as(u8, 64), volMax(.pan));
+    try t.expectEqual(@as(u8, 9), volMax(.tone_porta));
+    // a picked pan dials as a pan — it does not fall back to a v
+    var c = itf.Cell{ .volcmd = .pan, .volparam = 0 };
+    c = key(&ed, .it, .vol, c, '3', 3, 0).write.cell;
+    c = key(&ed, .it, .vol, c, '2', 3, 0).write.cell;
+    try t.expectEqual(itf.VolCmd.pan, c.volcmd);
+    try t.expectEqual(@as(u8, 32), c.volparam);
+    // a picked command letter takes ONE digit, and keeps its command
+    c = .{ .volcmd = .porta_up, .volparam = 0 };
+    c = key(&ed, .it, .vol, c, '7', 3, 0).write.cell;
+    try t.expectEqual(itf.VolCmd.porta_up, c.volcmd);
+    try t.expectEqual(@as(u8, 7), c.volparam);
+    c = key(&ed, .it, .vol, c, '2', 3, 0).write.cell; // replaces, never 72
+    try t.expectEqual(@as(u8, 2), c.volparam);
+    // an EMPTY cell still starts a plain volume (the old road, unmoved)
+    c = key(&ed, .it, .vol, .{}, '5', 3, 0).write.cell;
+    try t.expectEqual(itf.VolCmd.vol, c.volcmd);
+    try t.expectEqual(@as(u8, 5), c.volparam);
+    // ... and '.' clears the command whatever it was
+    try t.expectEqual(itf.VolCmd.none, key(&ed, .it, .vol, c, '.', 3, 0).write.cell.volcmd);
 }
 
 test "IT fx field: letters are effects (v/g/q captured), digits pass" {

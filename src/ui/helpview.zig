@@ -335,6 +335,10 @@ fn drawPattern(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, rx: usize, 
     y += 1;
     fixed(p, rx, y, "LETTERS", "IT fx; hex on SID");
     y += 1;
+    fixed(p, rx, y, "ENTER", "the FX PICKER: VOL,");
+    y += 1;
+    fixed(p, rx, y, "", "FX, and its value");
+    y += 1;
     p.str(rx, y, "in JAM: arrows step channels", theme.text_dim, theme.bg);
     y += 2;
     sec(p, rx, y, "TRANSPOSE (SHIFT+..)");

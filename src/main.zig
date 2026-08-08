@@ -358,6 +358,10 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
     var start_undo = false; // --page undo: the history popup up
     var start_export = false; // --page export: THE BOUNCE popup up
     var export_state: exportedit.Phase = .setup; // --export-state twin
+    // --page fx / --fx-list: THE FX PICKER up over the grid. A popup a
+    // key can reach needs a headless twin or it cannot be verified at
+    // all (the --chan-view rule) — and s37's picker never had one.
+    var start_fx: ?fxpick.Kind = null;
     var start_split = false; // --split: boot with the SD block pinned (F4)
     // --chan-view: ^W's boot twin, so --dump-screen can see the narrow
     // channel faces (the only way to verify them headlessly)
@@ -573,6 +577,23 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 return usageError("--ins-page <gen|map|vol|pan|pit>");
             start_page = .instruments; // the flag names a sub-page OF ins
             i += 1;
+        } else if (std.mem.eql(u8, a, "--fx-list")) {
+            if (i + 1 >= args.len) return usageError("--fx-list <letters|s|vol|sw|swnote>");
+            const fl = args[i + 1];
+            start_fx = if (std.mem.eql(u8, fl, "letters"))
+                .it_fx
+            else if (std.mem.eql(u8, fl, "s"))
+                .it_sxx
+            else if (std.mem.eql(u8, fl, "vol"))
+                .it_vol
+            else if (std.mem.eql(u8, fl, "sw"))
+                .fx
+            else if (std.mem.eql(u8, fl, "swnote"))
+                .note
+            else
+                return usageError("--fx-list <letters|s|vol|sw|swnote>");
+            start_page = .pattern; // the picker lives over the grid
+            i += 1;
         } else if (std.mem.eql(u8, a, "--swm-view")) {
             grid = .swm; // alias for --view swm
             view_set = true;
@@ -609,6 +630,10 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 break :blk .pattern;
             } else if (std.mem.eql(u8, pg, "export")) blk: {
                 start_export = true; // THE BOUNCE popup over the pattern grid
+                break :blk .pattern;
+            } else if (std.mem.eql(u8, pg, "fx")) blk: {
+                // THE FX PICKER over the grid; --fx-list picks WHICH
+                if (start_fx == null) start_fx = .it_fx;
                 break :blk .pattern;
             } else if (std.mem.eql(u8, pg, "swi")) blk: {
                 start_swi = true; // the instruments page with the EDITOR focused
@@ -1089,7 +1114,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 try dumpSwi(inst, fname);
             }
         },
-        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, if (wavs_pending) wav_files.items else &.{}, start_page, start_viz, start_bars, sid_channels, sid_chan_count, sid_model orelse .mos8580, cli_rig, grid, start_help, start_open, start_len, start_undo, start_export, export_state, start_swi, start_smp, start_chords, start_ins_page, start_split, start_col_view, &km),
+        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, if (wavs_pending) wav_files.items else &.{}, start_page, start_viz, start_bars, sid_channels, sid_chan_count, sid_model orelse .mos8580, cli_rig, grid, start_help, start_open, start_len, start_undo, start_export, export_state, start_fx, start_swi, start_smp, start_chords, start_ins_page, start_split, start_col_view, &km),
         .sid_test => |maybe_wav| try runSidTest(allocator, maybe_wav, sid_model orelse .mos6581),
         .swi_test => |maybe_wav| try runSwiTest(allocator, maybe_wav, &swi_pool, sid_model orelse .mos8580),
         .render => {
@@ -1216,14 +1241,14 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                     std.process.exit(1);
                 };
                 defer fe.deinit(allocator);
-                try runSession(gui_fe.GuiFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_undo, start_export, export_state, start_swi, start_smp, start_chords, start_ins_page, start_split, start_col_view);
+                try runSession(gui_fe.GuiFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_undo, start_export, export_state, start_fx, start_swi, start_smp, start_chords, start_ins_page, start_split, start_col_view);
             } else {
                 var fe = term_fe.TermFrontend.init(allocator) catch |err| switch (err) {
                     error.TermTooSmall => return, // the message already printed
                     else => return err,
                 };
                 defer fe.deinit(allocator);
-                try runSession(term_fe.TermFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_undo, start_export, export_state, start_swi, start_smp, start_chords, start_ins_page, start_split, start_col_view);
+                try runSession(term_fe.TermFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_undo, start_export, export_state, start_fx, start_swi, start_smp, start_chords, start_ins_page, start_split, start_col_view);
             }
         },
     }
@@ -2057,6 +2082,8 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\                       narrow faces drop the vol/fx pieces and fit more song
         \\  --ins-page <p>       boot inside the I## editor's sub-page:
         \\                       gen|map|vol|pan|pit (implies --page ins)
+        \\  --fx-list <l>        boot with THE FX PICKER up (implies --page fx):
+        \\                       letters|s|vol (IT) - sw|swnote (SID-Wizard)
         \\  --split              boot with the SID block pinned right (F4 toggles)
         \\  --viz <m>            visualizer mode, implies --page viz:
         \\                       vu|spectrum|duo|scope|copper|plasma
@@ -2446,6 +2473,7 @@ fn runDumpScreen(
     undo_popup: bool,
     export_popup: bool,
     export_phase: exportedit.Phase,
+    fx_list: ?fxpick.Kind,
     swi_edit: bool,
     smp_edit: bool,
     chords_face: bool,
@@ -2511,6 +2539,11 @@ fn runDumpScreen(
         st.exp.open(.{ .name = nm, .est_secs = est, .swm_only = module == null });
         st.export_popup = true;
         exportTwinPhase(&st, export_phase);
+    }
+    // --page fx / --fx-list: the picker's list, headless (see runSession)
+    if (fx_list) |k| {
+        st.fxpick = .{ .kind = k };
+        st.fx_popup = true;
     }
     if (undo_popup) {
         // the dump owns no session, so it has no history to show — but
@@ -7529,14 +7562,26 @@ fn previewSwEntry(st: *hud.State, rig: *swrig.SidRig, jam_hold: *[96]u64, swn: u
 /// ENTER on the pattern grid (IV.5): open THE FX PICKER when the
 /// cursor stands on a field with a pickable vocabulary — the SWM/SD
 /// FX column, or the SW note column (its FX never had keys; the
-/// picker IS the key). The IT columns' own list is a shelf item.
+/// picker IS the key). s43: the IT columns too — the letters off the
+/// FX column, the S family off the param column, and the VOLUME
+/// column's own ten commands, nine of which had no key either.
 fn openFxPicker(sess: *Session, st: *hud.State) bool {
     const tgt = editTarget(st, sess);
     if (tgt == .none) return false;
     const on_sw = tgt == .sw_cell;
     const col_kind: patedit.ColKind = if (on_sw) .sd else tgt.cell.kind;
-    if (!on_sw and col_kind == .it) return false; // the IT list, someday
     const field = patedit.fieldAt(col_kind, st.cursor_field);
+    if (!on_sw and col_kind == .it) {
+        const cell = itCellAt(sess, st, tgt.cell.row);
+        const kind = fxpick.itKind(field, cell) orelse {
+            // m64's own question, answered where it is asked
+            if (field != .note) return false;
+            st.setStatus("the IT note column has no effects - the VOL and FX columns do");
+            return true;
+        };
+        fxPickShow(st, kind, fxpick.itCur(kind, cell));
+        return true;
+    }
     const pick: fxpick.Kind = switch (field) {
         .fx, .param => .fx,
         .note => if (on_sw) .note else {
@@ -7545,7 +7590,6 @@ fn openFxPicker(sess: *Session, st: *hud.State) bool {
         },
         else => return false,
     };
-    st.fxpick.kind = pick;
     // reopening on a placed effect starts where the cell is
     const cur: u8 = switch (tgt) {
         .sw_cell => |t| blk: {
@@ -7554,8 +7598,7 @@ fn openFxPicker(sess: *Session, st: *hud.State) bool {
             break :blk if (pick == .note) row.note else row.fx;
         },
         .cell => |t| blk: {
-            const m = sess.module.?;
-            const cell = m.patterns[st.pattern_idx].at(t.row, st.cursor_chan);
+            const cell = itCellAt(sess, st, t.row);
             break :blk if (cell.fx == patedit.SMALL_FX_ESCAPE and cell.fxparam >= 0x20)
                 cell.fxparam
             else
@@ -7563,10 +7606,50 @@ fn openFxPicker(sess: *Session, st: *hud.State) bool {
         },
         .none => 0,
     };
+    fxPickShow(st, pick, cur);
+    return true;
+}
+
+/// The cell under the cursor on the shown IT pattern (the caller has
+/// already resolved the row through editTarget).
+fn itCellAt(sess: *const Session, st: *const hud.State, row: usize) itf.Cell {
+    const m = sess.module orelse return .{};
+    return m.patterns[st.pattern_idx].at(row, st.cursor_chan);
+}
+
+/// Raise the picker on a list, landed on what the cell already holds.
+/// One road in, so the DRILL (the S family, one level down) opens
+/// exactly the way the first ENTER did.
+fn fxPickShow(st: *hud.State, kind: fxpick.Kind, cur: u8) void {
+    st.fxpick.kind = kind;
+    st.fxpick.back = null; // a fresh open has nowhere to go back to
     fxpick.preselect(&st.fxpick, cur);
     st.fxpick.scroll = st.fxpick.sel -| (FX_VIS / 2);
     st.fx_popup = true;
-    return true;
+}
+
+/// ENTER on a DRILL row (IT's S): down one level, landed on the
+/// sub-command the cell already carries, remembering the way back.
+fn fxPickDrill(sess: *Session, st: *hud.State, sub: fxpick.Kind) void {
+    const from = st.fxpick.kind;
+    const from_sel = st.fxpick.sel;
+    const cell = switch (editTarget(st, sess)) {
+        .cell => |t| itCellAt(sess, st, t.row),
+        else => itf.Cell{},
+    };
+    fxPickShow(st, sub, fxpick.itCur(sub, cell));
+    st.fxpick.back = from;
+    st.fxpick.back_sel = from_sel;
+}
+
+/// ESC one level down: back up, landed on the row ENTER left from.
+/// The cell cannot say where that was — nothing was committed on the
+/// way in, which is exactly what makes the walk free.
+fn fxPickBack(st: *hud.State, to: fxpick.Kind) void {
+    st.fxpick.kind = to;
+    st.fxpick.back = null;
+    st.fxpick.sel = @min(st.fxpick.back_sel, fxpick.list(to).len - 1);
+    st.fxpick.scroll = st.fxpick.sel -| (FX_VIS / 2);
 }
 
 /// The picker's list height at the 80x24 floor — move() follows with
@@ -7603,9 +7686,11 @@ fn fxPickCommit(
             applySwCellWrite(sess, st, rig, jam_hold, t.track, t.row, .{ .row = row }, null);
         },
         .cell => |t| {
-            const m = sess.module.?;
-            var cell = m.patterns[st.pattern_idx].at(t.row, st.cursor_chan);
-            if (e.code < 0x20) {
+            var cell = itCellAt(sess, st, t.row);
+            if (t.kind == .it) {
+                // THE IT DIALECT — the reducer owns the byte rules
+                cell = fxpick.applyIt(st.fxpick.kind, cell, e);
+            } else if (e.code < 0x20) {
                 cell.fx = e.code;
             } else {
                 // the SD dialect's small-FX escape ($17 + the byte)
@@ -7615,7 +7700,11 @@ fn fxPickCommit(
             applyCellWrite(sess, st, rig, player_inst, jam_hold, t.row, t.kind, .{ .cell = cell }, null);
         },
     }
-    st.setStatus(std.fmt.bufPrint(&buf, "{s}: {s}", .{ e.name, e.desc }) catch e.name);
+    // the receipt teaches: the effect's own spelling, name and parameter
+    st.setStatus(if (e.label.len != 0)
+        std.fmt.bufPrint(&buf, "{s} {s}: {s}", .{ e.label, e.name, e.desc }) catch e.name
+    else
+        std.fmt.bufPrint(&buf, "{s}: {s}", .{ e.name, e.desc }) catch e.name);
 }
 
 /// EDIT mode: one printable char through the field router. True when
@@ -10341,6 +10430,7 @@ fn runSession(
     start_undo: bool,
     start_export: bool,
     export_state: exportedit.Phase,
+    start_fx: ?fxpick.Kind,
     start_swi: bool,
     start_smp: bool,
     start_chords: bool,
@@ -10427,6 +10517,13 @@ fn runSession(
     if (start_export) {
         openExportPopup(sess, &st);
         exportTwinPhase(&st, export_state);
+    }
+    // --page fx: the picker's own twin. It shows the LIST (the cell
+    // under a fresh boot's cursor is empty, so the live ENTER lands on
+    // the same top row); the keypress road itself is ptydrive's job.
+    if (start_fx) |k| {
+        st.fxpick = .{ .kind = k };
+        st.fx_popup = true;
     }
     st.split = start_split;
     st.col_view = start_col_view;
@@ -10794,7 +10891,13 @@ fn runSession(
                     if (st.fx_popup) {
                         if (k.event == .Release) continue;
                         switch (k.type) {
-                            .Escape => st.fx_popup = false,
+                            // ESC out of a DRILLED list climbs back to the
+                            // one it came from; from the top it closes
+                            .Escape => if (st.fxpick.back) |b|
+                                fxPickBack(&st, b)
+                            else {
+                                st.fx_popup = false;
+                            },
                             .Up => fxpick.move(&st.fxpick, FX_VIS, .up),
                             .Down => fxpick.move(&st.fxpick, FX_VIS, .down),
                             .PageUp => fxpick.move(&st.fxpick, FX_VIS, .page_up),
@@ -10802,8 +10905,14 @@ fn runSession(
                             .Home => fxpick.move(&st.fxpick, FX_VIS, .home),
                             .End => fxpick.move(&st.fxpick, FX_VIS, .end),
                             .Enter => {
-                                st.fx_popup = false;
-                                fxPickCommit(sess, &st, rig, player_inst, &jam_hold, fxpick.selected(&st.fxpick));
+                                const sel = fxpick.selected(&st.fxpick);
+                                if (sel.drill) |sub| {
+                                    // a family row: ENTER walks IN, ESC out
+                                    fxPickDrill(sess, &st, sub);
+                                } else {
+                                    st.fx_popup = false;
+                                    fxPickCommit(sess, &st, rig, player_inst, &jam_hold, sel);
+                                }
                             },
                             else => {},
                         }

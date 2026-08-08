@@ -11,15 +11,28 @@
 //! researched player (docs/RESEARCH-SIDWIZARD.md, credit Hermit) — the
 //! UI-explains-itself rule made into a surface.
 //!
-//! The IT grid's own effect list can move in behind the same widget
-//! whenever that polish-shelf item gets pulled (the list is data).
+//! THE IT DIALECT (s43) moved in behind the same widget, as the s37
+//! header promised — the list is data. m64's question answered on the
+//! screen where it is asked: **IT's note column has no effects**, but
+//! its VOLUME column carries ten commands of its own, and DUET had no
+//! key for nine of them. So the picker is the key there too:
+//!   VOL column   -> the ten volume commands (v p a b c d e f g h)
+//!   FX column    -> the 26 letters, A..Z
+//!   PARAM column -> the S family when the cell is an Sxx, else A..Z
+//! and the S row DRILLS instead of committing (the sub-command is the
+//! parameter's high nibble, so it is one level down, not one letter
+//! across). Descriptions are what THIS engine plays — where DUET
+//! ignores an IT effect the line says so rather than implying it.
 
 const std = @import("std");
+const itf = @import("../it/format.zig");
+const patedit = @import("patedit.zig");
 
 pub const Entry = struct {
     /// The byte the pick enters: the big-FX code, a small-FX family
-    /// base ($20..$F0 — the low nibble is the parameter), or the SW
-    /// note byte.
+    /// base ($20..$F0 — the low nibble is the parameter), the SW note
+    /// byte, an IT effect index (1..26 = A..Z), an Sxx sub-command in
+    /// its HIGH nibble, or an itf.VolCmd's own enum value.
     code: u8,
     name: []const u8,
     /// What the parameter means — the hint line under the list.
@@ -27,6 +40,13 @@ pub const Entry = struct {
     /// A small-FX family: the nibble RIDES the byte, so typing digits
     /// over the cell afterwards is how the value dials.
     family: bool = false,
+    /// How the popup SPELLS the code. Empty = the SW dialect's hex
+    /// (`03`, `4x`); the IT lists carry their own spelling, because a
+    /// tracker's effects are letters, not numbers.
+    label: []const u8 = "",
+    /// Picking this row opens ANOTHER list instead of committing (IT's
+    /// S family — ENTER walks in, it does not enter a byte).
+    drill: ?Kind = null,
 };
 
 /// Big-FX $01-$1F (one param byte follows in the pattern). $17-$1B are
@@ -95,21 +115,166 @@ pub const NOTE_FX = [_]Entry{
 
 pub const FX_LIST = BIG_FX ++ SMALL_FX;
 
+// ------------------------------------------------------- the IT dialect
+
+/// Sxx's own effect index — the letter the S family hangs off.
+pub const IT_S: u8 = 'S' - 'A' + 1;
+
+/// The IT popup is six columns wider than the SW one (whole words fit
+/// on the teaching line), and hud draws the description into `w - 6`.
+/// Both numbers live here so a description can never quietly outgrow
+/// the box that shows it — the unit test holds them to it.
+pub const IT_POPUP_W: usize = 64;
+pub const DESC_ROOM: usize = IT_POPUP_W - 6;
+
+/// The IT effect column: the WHOLE alphabet, in order, because that is
+/// what the column is (`code` = the file's own 1..26). Descriptions
+/// name what our player does — Y and U's finer step are honest about
+/// not being played rather than quietly listed as if they were.
+pub const IT_FX = [_]Entry{
+    .{ .code = 1, .label = "A", .name = "SET SPEED", .desc = "xx = ticks per row; this row already runs at it" },
+    .{ .code = 2, .label = "B", .name = "JUMP TO ORDER", .desc = "xx = the order to play next, from its row 0" },
+    .{ .code = 3, .label = "C", .name = "PATTERN BREAK", .desc = "xx = the row the NEXT order starts on" },
+    .{ .code = 4, .label = "D", .name = "VOLUME SLIDE", .desc = "xy = up x / down y per tick; DxF DFy once, fine" },
+    .{ .code = 5, .label = "E", .name = "PITCH SLIDE DOWN", .desc = "xx = speed; $Fx fine, $Ex extra fine (once, tick 0)" },
+    .{ .code = 6, .label = "F", .name = "PITCH SLIDE UP", .desc = "xx = speed; $Fx fine, $Ex extra fine (once, tick 0)" },
+    .{ .code = 7, .label = "G", .name = "TONE PORTAMENTO", .desc = "xx = the speed of the glide to THIS row's note" },
+    .{ .code = 8, .label = "H", .name = "VIBRATO", .desc = "xy = speed x, depth y; a 0 keeps the remembered one" },
+    .{ .code = 9, .label = "I", .name = "TREMOR", .desc = "xy = x ticks ON, then y ticks OFF, repeating" },
+    .{ .code = 10, .label = "J", .name = "ARPEGGIO", .desc = "xy = the note, +x, +y semitones - one per tick" },
+    .{ .code = 11, .label = "K", .name = "VIBRATO + VOL SLIDE", .desc = "xy = the Dxy slide; vibrato keeps its own memory" },
+    .{ .code = 12, .label = "L", .name = "TONE PORTA + VOL SLIDE", .desc = "xy = the Dxy slide; the glide keeps Gxx's memory" },
+    .{ .code = 13, .label = "M", .name = "SET CHANNEL VOLUME", .desc = "xx = 0-64, this channel's own fader (the mixer's)" },
+    .{ .code = 14, .label = "N", .name = "CHANNEL VOL SLIDE", .desc = "xy = up x / down y per tick; NxF NFy once, fine" },
+    .{ .code = 15, .label = "O", .name = "SAMPLE OFFSET", .desc = "xx = start xx*256 samples in (SAx adds the highs)" },
+    .{ .code = 16, .label = "P", .name = "PAN SLIDE", .desc = "xy = left x / right y per tick; PxF PFy once, fine" },
+    .{ .code = 17, .label = "Q", .name = "RETRIGGER", .desc = "xy = retrigger every y ticks, volume change x" },
+    .{ .code = 18, .label = "R", .name = "TREMOLO", .desc = "xy = speed x, depth y - the vibrato of the VOLUME" },
+    .{ .code = IT_S, .label = "S", .name = "SPECIAL (the S family)", .desc = "the sub-command is x - ENTER opens the S list", .drill = .it_sxx },
+    .{ .code = 20, .label = "T", .name = "TEMPO", .desc = "xx >= $20 sets BPM; T0y slides down, T1y up, per tick" },
+    .{ .code = 21, .label = "U", .name = "FINE VIBRATO", .desc = "xy = speed x, depth y - runs as Hxy here, not finer" },
+    .{ .code = 22, .label = "V", .name = "GLOBAL VOLUME", .desc = "xx = 0-128, the whole song at once" },
+    .{ .code = 23, .label = "W", .name = "GLOBAL VOL SLIDE", .desc = "xy = up x / down y per tick; WxF WFy once, fine" },
+    .{ .code = 24, .label = "X", .name = "SET PAN", .desc = "xx = $00 left .. $80 middle .. $FF right" },
+    .{ .code = 25, .label = "Y", .name = "PANBRELLO", .desc = "xy = speed x, depth y - stored, NOT PLAYED yet" },
+    .{ .code = 26, .label = "Z", .name = "MIDI MACRO / FILTER", .desc = "xx < $80 = cutoff (under SF0), $80-$8F = resonance" },
+};
+
+/// The S family: the sub-command is the parameter's HIGH nibble, so a
+/// pick keeps the low nibble the value already dialed. Only what this
+/// player runs is offered (the $17-$1B precedent) — S0/S1/S2/S5/S9 are
+/// IT's dead or unimplemented corners.
+pub const IT_SXX = [_]Entry{
+    .{ .code = 0x30, .label = "S3x", .family = true, .name = "SET VIBRATO WAVEFORM", .desc = "x = 0 sine, 1 ramp down, 2 square, 3 random" },
+    .{ .code = 0x40, .label = "S4x", .family = true, .name = "SET TREMOLO WAVEFORM", .desc = "x = 0 sine, 1 ramp down, 2 square, 3 random" },
+    .{ .code = 0x60, .label = "S6x", .family = true, .name = "TICK DELAY", .desc = "x = extra ticks added to THIS row" },
+    .{ .code = 0x70, .label = "S7x", .family = true, .name = "PAST NOTE / ENVELOPE", .desc = "x = 0 cut 1 off 2 fade, 3-6 NNA, 7-C envelopes" },
+    .{ .code = 0x80, .label = "S8x", .family = true, .name = "SET PAN", .desc = "x = 0 left .. F right (the coarse 16-step pan)" },
+    .{ .code = 0xA0, .label = "SAx", .family = true, .name = "HIGH OFFSET", .desc = "x = Oxx's high bits: adds x * 64k samples" },
+    .{ .code = 0xB0, .label = "SBx", .family = true, .name = "PATTERN LOOP", .desc = "SB0 marks the row, SBx jumps back to it x times" },
+    .{ .code = 0xC0, .label = "SCx", .family = true, .name = "NOTE CUT", .desc = "x = the tick this note's volume drops to zero" },
+    .{ .code = 0xD0, .label = "SDx", .family = true, .name = "NOTE DELAY", .desc = "x = the tick the note actually triggers on" },
+    .{ .code = 0xE0, .label = "SEx", .family = true, .name = "PATTERN DELAY", .desc = "x = extra times the WHOLE row plays again" },
+    .{ .code = 0xF0, .label = "SFx", .family = true, .name = "SELECT MACRO", .desc = "x = the macro Zxx drives; SF0 = the filter cutoff" },
+};
+
+/// The VOLUME column's own commands — `code` is the itf.VolCmd value,
+/// so the pick IS the stored command. v and p take 00-64; every letter
+/// takes a single 0-9 digit (patedit.volMax is the one truth).
+pub const IT_VOL = [_]Entry{
+    .{ .code = @intFromEnum(itf.VolCmd.vol), .label = "v", .name = "VOLUME", .desc = "00-64 - the note's own volume" },
+    .{ .code = @intFromEnum(itf.VolCmd.pan), .label = "p", .name = "PAN", .desc = "00-64 - 32 is the middle" },
+    .{ .code = @intFromEnum(itf.VolCmd.fine_vol_up), .label = "a", .name = "FINE VOL UP", .desc = "x = 0-9, added once at tick 0 (a b c d share one)" },
+    .{ .code = @intFromEnum(itf.VolCmd.fine_vol_down), .label = "b", .name = "FINE VOL DOWN", .desc = "x = 0-9, taken once at tick 0" },
+    .{ .code = @intFromEnum(itf.VolCmd.vol_slide_up), .label = "c", .name = "VOL SLIDE UP", .desc = "x = 0-9, added every tick" },
+    .{ .code = @intFromEnum(itf.VolCmd.vol_slide_down), .label = "d", .name = "VOL SLIDE DOWN", .desc = "x = 0-9, taken every tick" },
+    .{ .code = @intFromEnum(itf.VolCmd.porta_down), .label = "e", .name = "PITCH SLIDE DOWN", .desc = "x = 0-9 as x*4 per tick - Exx's memory (e01 = E04)" },
+    .{ .code = @intFromEnum(itf.VolCmd.porta_up), .label = "f", .name = "PITCH SLIDE UP", .desc = "x = 0-9 as x*4 per tick - Fxx's memory (f01 = F04)" },
+    .{ .code = @intFromEnum(itf.VolCmd.tone_porta), .label = "g", .name = "TONE PORTAMENTO", .desc = "x = 0-9, a speed off IT's own table (0 1 4 8 .. FF)" },
+    .{ .code = @intFromEnum(itf.VolCmd.vibrato), .label = "h", .name = "VIBRATO DEPTH", .desc = "x = 0-9 as depth x*4, at Hxy's remembered speed" },
+};
+
 /// Which list the popup shows — decided by the FIELD the cursor stood
-/// on when ENTER opened it.
-pub const Kind = enum { fx, note };
+/// on when ENTER opened it (and, one level down, by the S row).
+pub const Kind = enum {
+    fx, // the SWM/SD big + small FX dialect
+    note, // the SW note column's own FX bytes
+    it_fx, // IT's 26 letters
+    it_sxx, // ... and the S family behind them
+    it_vol, // IT's volume column
+
+    /// The IT lists spell their codes and want the wider popup.
+    pub fn isIt(self: Kind) bool {
+        return switch (self) {
+            .fx, .note => false,
+            .it_fx, .it_sxx, .it_vol => true,
+        };
+    }
+};
 
 pub fn list(kind: Kind) []const Entry {
     return switch (kind) {
         .fx => &FX_LIST,
         .note => &NOTE_FX,
+        .it_fx => &IT_FX,
+        .it_sxx => &IT_SXX,
+        .it_vol => &IT_VOL,
     };
+}
+
+/// Which IT list a pattern field opens — null where there is nothing
+/// to pick. The param column is field-sensitive: on an Sxx cell it
+/// opens the family straight away (the drill, without the walk).
+pub fn itKind(field: patedit.Field, cell: itf.Cell) ?Kind {
+    return switch (field) {
+        .vol => .it_vol,
+        .fx => .it_fx,
+        .param => if (cell.fx == IT_S) .it_sxx else .it_fx,
+        .note, .ins => null,
+    };
+}
+
+/// The cell byte a list preselects against, so reopening the picker on
+/// a placed effect starts where the cell already is.
+pub fn itCur(kind: Kind, cell: itf.Cell) u8 {
+    return switch (kind) {
+        .it_vol => @intFromEnum(cell.volcmd),
+        .it_sxx => cell.fxparam,
+        else => cell.fx,
+    };
+}
+
+/// THE IT PICK, applied: the one place the dialect's bytes are written,
+/// so the unit tests judge exactly what the editor stores. The FX pick
+/// keeps the parameter (the SW picker's rule — "big keeps its val"),
+/// the S pick replaces only the sub-command nibble, and a volume
+/// command clamps the parameter it inherits into its own range.
+pub fn applyIt(kind: Kind, cell: itf.Cell, e: Entry) itf.Cell {
+    var c = cell;
+    switch (kind) {
+        .it_vol => {
+            c.volcmd = @enumFromInt(e.code);
+            c.volparam = @min(c.volparam, patedit.volMax(c.volcmd));
+        },
+        .it_sxx => {
+            c.fx = IT_S;
+            c.fxparam = (e.code & 0xF0) | (c.fxparam & 0x0F);
+        },
+        else => c.fx = e.code,
+    }
+    return c;
 }
 
 pub const State = struct {
     kind: Kind = .fx,
     sel: usize = 0,
     scroll: usize = 0,
+    /// The list ESC returns to — set when a DRILL walked us one level
+    /// down, so the walk is reversible (null = ESC closes the popup).
+    back: ?Kind = null,
+    /// ... landed on the row ENTER left from, not on the cell's byte:
+    /// nothing was committed on the way down, so the cell cannot say.
+    back_sel: usize = 0,
 };
 
 /// Land the selection on the entry matching an EXISTING cell byte, so
@@ -174,6 +339,88 @@ test "preselect lands on the cell's own effect, families by high nibble" {
     st = .{ .kind = .note };
     preselect(&st, 0x6A); // vibrato amplitude A
     try t.expectEqual(@as(u8, 0x60), selected(&st).code);
+}
+
+test "the IT letters are the WHOLE alphabet, in the file's own order" {
+    try t.expectEqual(@as(usize, 26), IT_FX.len);
+    for (IT_FX, 0..) |e, i| {
+        try t.expectEqual(@as(u8, @intCast(i + 1)), e.code); // A..Z = 1..26
+        try t.expectEqual(@as(usize, 1), e.label.len);
+        try t.expectEqual(@as(u8, 'A' + @as(u8, @intCast(i))), e.label[0]);
+        try t.expect(!e.family); // the letters are not nibble families
+        try t.expect(e.desc.len <= DESC_ROOM); // it must FIT the teaching line
+    }
+    // only S walks in, and it walks into the S family
+    for (IT_FX) |e| {
+        if (e.code == IT_S) try t.expectEqual(Kind.it_sxx, e.drill.?) else try t.expect(e.drill == null);
+    }
+    // the S rows are HIGH nibbles (the low one stays the dialed value)
+    for (IT_SXX) |e| {
+        try t.expect(e.family);
+        try t.expectEqual(@as(u8, 0), e.code & 0x0F);
+        try t.expectEqual(@as(u8, 'S'), e.label[0]);
+        try t.expect(e.desc.len <= DESC_ROOM);
+    }
+    // the volume rows ARE the stored commands, all ten of them
+    try t.expectEqual(@as(usize, 10), IT_VOL.len);
+    for (IT_VOL) |e| {
+        const vc: itf.VolCmd = @enumFromInt(e.code);
+        try t.expect(vc != .none);
+        var buf: [3]u8 = undefined;
+        // the label is the letter the pattern grid draws for it
+        try t.expectEqual(itf.volText(vc, 0, &buf)[0], e.label[0]);
+        try t.expect(e.desc.len <= DESC_ROOM);
+    }
+}
+
+test "itKind: the field decides the list, the param column reads the cell" {
+    var cell = itf.Cell{};
+    try t.expectEqual(Kind.it_vol, itKind(.vol, cell).?);
+    try t.expectEqual(Kind.it_fx, itKind(.fx, cell).?);
+    try t.expectEqual(Kind.it_fx, itKind(.param, cell).?); // no fx there yet
+    cell.fx = IT_S;
+    try t.expectEqual(Kind.it_sxx, itKind(.param, cell).?); // an S cell drills
+    try t.expectEqual(Kind.it_fx, itKind(.fx, cell).?); // ... but the FX column stays letters
+    // IT's note column has no effects, and the ins column is a number
+    try t.expect(itKind(.note, cell) == null);
+    try t.expect(itKind(.ins, cell) == null);
+}
+
+test "preselect lands on the IT cell's own effect, S by high nibble" {
+    var st = State{ .kind = .it_fx };
+    const cell = itf.Cell{ .fx = 7, .fxparam = 0xB3, .volcmd = .porta_up, .volparam = 4 };
+    preselect(&st, itCur(.it_fx, cell));
+    try t.expectEqual(@as(u8, 'G'), selected(&st).label[0]);
+    st.kind = .it_sxx;
+    preselect(&st, itCur(.it_sxx, cell));
+    try t.expectEqualStrings("SBx", selected(&st).label); // $B3 = pattern loop
+    st.kind = .it_vol;
+    preselect(&st, itCur(.it_vol, cell));
+    try t.expectEqual(@as(u8, 'f'), selected(&st).label[0]);
+}
+
+test "applyIt writes the dialect: fx keeps the param, S keeps the value, vol clamps" {
+    // an FX pick keeps the parameter the cell already carried
+    var cell = itf.Cell{ .fx = 1, .fxparam = 0x24 };
+    var out = applyIt(.it_fx, cell, IT_FX[6]); // G
+    try t.expectEqual(@as(u8, 7), out.fx);
+    try t.expectEqual(@as(u8, 0x24), out.fxparam);
+    // the S pick replaces ONLY the sub-command nibble
+    out = applyIt(.it_sxx, out, IT_SXX[7]); // SCx note cut
+    try t.expectEqual(IT_S, out.fx);
+    try t.expectEqual(@as(u8, 0xC4), out.fxparam); // the dialed 4 survives
+    // a volume command inherits the parameter, clamped into its range
+    cell = itf.Cell{ .volcmd = .vol, .volparam = 64 };
+    out = applyIt(.it_vol, cell, IT_VOL[2]); // a = fine vol up, 0-9
+    try t.expectEqual(itf.VolCmd.fine_vol_up, out.volcmd);
+    try t.expectEqual(@as(u8, 9), out.volparam);
+    // ... and v/p keep the whole 0-64 range
+    out = applyIt(.it_vol, .{ .volcmd = .vol, .volparam = 48 }, IT_VOL[1]);
+    try t.expectEqual(itf.VolCmd.pan, out.volcmd);
+    try t.expectEqual(@as(u8, 48), out.volparam);
+    // the volume pick never touches the effect columns, and vice versa
+    try t.expectEqual(@as(u8, 0), out.fx);
+    try t.expectEqual(itf.VolCmd.none, applyIt(.it_fx, .{}, IT_FX[0]).volcmd);
 }
 
 test "move clamps and the scroll follows the selection" {
