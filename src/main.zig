@@ -2733,6 +2733,11 @@ fn runDumpScreen(
     }
     st.seedChordSel(); // the column shows what $7F runs (the live twin)
     st.noteInsSelection(); // seed the LAST chip for headless dumps
+    // the rack's scroll is the SESSION's, once a frame — the dump has to
+    // run it too or `--page ins` is not a twin of the screen (s53: the
+    // page that drew nothing at all was invisible to every dump test,
+    // because the dump left `ins_scroll` at 0 and got lucky)
+    st.clampRackScroll(insview.listHeight(canvas.h, &st));
     syncPattern(&st);
 
     drawPage(&canvas, &st, km);
@@ -4443,6 +4448,24 @@ fn rackExtentVerb(st: *hud.State) void {
     }) catch "");
 }
 
+/// WHICH PAGE THE RACK JUST TURNED TO, and how full it is. Every arrival
+/// says it — the cycle's steps and the way back IN from the pattern grid
+/// alike (s53), because the status line outlives the keypress and a
+/// receipt for the section you LEFT reads as the page having not moved.
+fn rackSecReceipt(st: *hud.State, sec: hud.RackSec) void {
+    var buf: [64]u8 = undefined;
+    st.setStatus(std.fmt.bufPrint(&buf, "{s} - {X:0>2} of {X:0>2} slots in use", .{
+        switch (sec) {
+            .iti => "I## IT INSTRUMENTS",
+            .smp => "P## IT SAMPLES",
+            .pool => "S## SID POOL",
+            .bank => "W## SWM BANK",
+        },
+        st.secUsed(sec),
+        st.secShown(sec),
+    }) catch "");
+}
+
 /// M27: TAB on the rack CYCLES THE SECTIONS — I## / P## / S## / W## —
 /// and walks off the last one back to the pattern grid, so the key is
 /// one continuous loop and VII.3's *"TAB will just go right there"*
@@ -4459,22 +4482,15 @@ fn rackSectionStep(st: *hud.State, dir: i8) bool {
         i += dir;
         if (i < 0 or i >= @as(i32, hud.RACK_SECS)) return false; // off the end: the pattern grid
         const nxt = hud.RACK_SEC_ORDER[@intCast(i)];
-        if (!st.secExists(nxt)) continue;
+        // SHOWABLE, not merely existing (s53): a section the view would
+        // correct away is not a stop — stepping onto it looked like a
+        // dead key that still printed a receipt for somewhere else
+        if (!st.secShowable(nxt)) continue;
         st.rack_sec = nxt;
         st.ins_focus = .rack;
         st.ins_scroll = 0;
         st.ins_sel = @min(st.secBase(nxt) + st.sec_sel[@intCast(i)], st.rackEnd());
-        var buf: [64]u8 = undefined;
-        st.setStatus(std.fmt.bufPrint(&buf, "{s} - {X:0>2} of {X:0>2} slots in use", .{
-            switch (nxt) {
-                .iti => "I## IT INSTRUMENTS",
-                .smp => "P## IT SAMPLES",
-                .pool => "S## SID POOL",
-                .bank => "W## SWM BANK",
-            },
-            st.secUsed(nxt),
-            st.secShown(nxt),
-        }) catch "");
+        rackSecReceipt(st, nxt);
         return true;
     }
     return false;
@@ -12133,11 +12149,26 @@ fn runSession(
                                 // With one section it behaves exactly as
                                 // it always did.
                                 const old = st.page();
+                                const fwd = act == .screen_next;
                                 if (st.page() == .instruments and st.ins_focus == .rack and
-                                    rackSectionStep(&st, if (act == .screen_next) 1 else -1))
+                                    rackSectionStep(&st, if (fwd) 1 else -1))
                                 {
                                     // the rack turned its own page
-                                } else st.toggleWork(if (act == .screen_next) .pattern else .instruments);
+                                } else {
+                                    st.toggleWork(if (fwd) .pattern else .instruments);
+                                    // ... and coming BACK IN re-enters the
+                                    // cycle at its end — forward on the
+                                    // first section, backward on the last.
+                                    // Without this the rack hands back the
+                                    // section it was left on, and since the
+                                    // walk always leaves from the LAST one
+                                    // every section before it becomes
+                                    // unreachable (m64's bug 3, s53).
+                                    if (old != .instruments and st.page() == .instruments) {
+                                        st.enterRack(fwd);
+                                        rackSecReceipt(&st, st.rackSec());
+                                    }
+                                }
                                 pageTransitions(&st, rig, engine, sid_ok, old);
                             },
                             // the screen LIST, walked vertically and only
@@ -12866,17 +12897,15 @@ fn runSession(
         );
         st.noteInsSelection();
 
-        // keep the instrument selection inside its scrolled window
+        // keep the instrument selection inside its scrolled window —
+        // the SECTION's window (s53: the arithmetic moved into
+        // `clampRackScroll`, which counts in the rows the list actually
+        // draws; the dump path runs the same call)
         {
             // ins_sel may sit ONE past the rack: the LOAD button slot
             const ins_total = st.insCount();
             if (st.ins_sel > ins_total) st.ins_sel = ins_total;
-            if (ins_total > 0) {
-                const follow = @min(st.ins_sel, ins_total - 1);
-                const lv = insview.listHeight(rows, &st);
-                if (follow < st.ins_scroll) st.ins_scroll = follow;
-                if (follow >= st.ins_scroll + lv) st.ins_scroll = follow + 1 - lv;
-            }
+            st.clampRackScroll(insview.listHeight(rows, &st));
             // the editors: the selection can move under them (;/' pick
             // instruments from anywhere), so re-derive the cursor's
             // limits every frame, keep the SWI table row on screen, and

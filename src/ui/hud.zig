@@ -403,6 +403,13 @@ pub const State = struct {
     sid_pool: []const swinst.SwInstrument = &.{},
     sid_files: []const []const u8 = &.{}, // basenames, parallel to sid_pool
     ins_sel: usize = 0,
+    /// THE RACK'S SCROLL, IN THE SECTION'S OWN ROWS (s53) — the list
+    /// draws `rackStart() + ins_scroll + i`, so this counts from the
+    /// page's first slot and NOT from the head of the concatenated
+    /// rack. Before M27 the two readings were the same number (the list
+    /// began at index 0); with the IT halves preallocated to `$FF` they
+    /// are 255 apart. `clampRackScroll` is the only thing that should
+    /// move it.
     ins_scroll: usize = 0,
     /// THE RACK'S SECTION (M27, m64's ruling): the unified list stopped
     /// being one list. Each kind is its own PAGE and TAB cycles them,
@@ -789,6 +796,20 @@ pub const State = struct {
         return @min(@max(@as(usize, self.rack_extent[@intFromEnum(sec)]), floor), slots);
     }
 
+    /// CAN THE RACK TURN TO THIS SECTION? (s53) `secExists` says the
+    /// session HAS it; this adds the SOUNDS SWITCH's veto, so the TAB
+    /// cycle and the drawn page agree on which sections are stops. They
+    /// have to: a sample-mode song's I## are parked, `rackSec` corrects
+    /// any attempt to show them, and a cycle that stopped there anyway
+    /// spent a keypress printing `I## IT INSTRUMENTS` over a page still
+    /// titled `P## SAMPLES` — a dead key with a receipt (m64, s53).
+    pub fn secShowable(self: *const State, sec: RackSec) bool {
+        if (!self.secExists(sec)) return false;
+        if (sec == .iti and self.module != null and !self.module.?.flags.instruments)
+            return false; // parked: THE SOUNDS SWITCH would send us to .smp
+        return true;
+    }
+
     /// The section the rack is showing, corrected when the one it
     /// remembers has nothing behind it (a session that lost its .swm).
     pub fn rackSec(self: *const State) RackSec {
@@ -815,6 +836,61 @@ pub const State = struct {
     /// Where the section on screen starts.
     pub fn rackStart(self: *const State) usize {
         return self.secBase(self.rackSec());
+    }
+
+    /// TAB ENTERS THE RACK AT THE END OF THE CYCLE (s53). `rackSectionStep`
+    /// walks off the last section back to the pattern grid, so the way
+    /// back in has to re-enter at the FIRST section (forward) or the
+    /// LAST (backward) for the key to be the LOOP M27 promised. Handing
+    /// back the remembered section instead made every section before it
+    /// unreachable: on a bare boot TAB went pattern -> P## -> S## ->
+    /// pattern -> S## -> pattern, and the sample list could not be
+    /// reached again at all (m64's bug 3). Every OTHER road into the
+    /// rack — the screen list, `selectSlot`'s ENTER-jump — still lands
+    /// where it was left; only the cycle's own key restarts the cycle.
+    pub fn enterRack(self: *State, forward: bool) void {
+        for (0..RACK_SECS) |i| {
+            const want = RACK_SEC_ORDER[if (forward) i else RACK_SECS - 1 - i];
+            if (!self.secShowable(want)) continue;
+            self.rack_sec = want;
+            // the cycle's stops are rack PAGES, so arriving hands the
+            // keys to the list — exactly as `rackSectionStep` does. A
+            // cursor left in an editor would otherwise reappear inside
+            // a detail pane for a slot on a different page.
+            self.ins_focus = .rack;
+            self.ins_scroll = 0;
+            self.ins_sel = @min(
+                self.secBase(want) + self.sec_sel[@intFromEnum(want)],
+                self.rackEnd(),
+            );
+            return;
+        }
+    }
+
+    /// KEEP THE CURSOR IN THE SCROLLED WINDOW — in the SECTION'S rows.
+    /// `vis` is the list's height, which only the view knows. The whole
+    /// bug this replaces was the space this arithmetic runs in: it used
+    /// to follow the GLOBAL `ins_sel` and hand the result to a list that
+    /// adds it to `rackStart()`, so opening P## (which starts at slot
+    /// 255) scrolled the page 255 rows past its own end and drew NOTHING
+    /// — no numbers, no names, no cursor, and a scrollbar pinned to the
+    /// bottom of a list that was never on screen (m64's bugs 1 and 2).
+    pub fn clampRackScroll(self: *State, vis: usize) void {
+        const start = self.rackStart();
+        const shown = self.rackEnd() -| start; // rows this page draws
+        if (shown == 0 or vis == 0) {
+            self.ins_scroll = 0;
+            return;
+        }
+        // the BUTTON slot is not a list row: standing on it follows the
+        // last real one rather than scrolling one past the end
+        const follow = @min(self.ins_sel -| start, shown - 1);
+        if (follow < self.ins_scroll) self.ins_scroll = follow;
+        if (follow >= self.ins_scroll + vis) self.ins_scroll = follow + 1 - vis;
+        // ... and no page is ever scrolled past its own end — TAB out of
+        // a long section into a short one would otherwise arrive with
+        // the long one's offset still on the dial
+        if (self.ins_scroll + vis > shown) self.ins_scroll = shown -| vis;
     }
 
     /// Which section a global rack index belongs to (M27).
@@ -2904,4 +2980,115 @@ test "insSlotOf: three address spaces, and the SOUNDS SWITCH picks the IT one" {
     const bare = State{};
     try t.expectEqual(@as(usize, 0), bare.insSlotOf(.sw, 1).over_cap.cap);
     try t.expectEqual(@as(usize, 0), bare.insSlotOf(.sd, 1).over_cap.cap);
+}
+
+// s53, m64's bug list. The rack's scroll and the rack's index count in
+// two different spaces, and for one block they were the same number by
+// accident: the list used to start at 0. `$FF` slots moved P##'s first
+// row to 255 and the session's clamp — still following the GLOBAL index
+// — scrolled the page clean off its own end. What the user saw was a
+// SAMPLES page with no samples, no numbers and no cursor.
+test "clampRackScroll counts in the SECTION's rows, not the rack's" {
+    const t = std.testing;
+    var m = itf.Module{
+        .gpa = t.allocator,
+        .arena = std.heap.ArenaAllocator.init(t.allocator),
+    };
+    defer m.arena.deinit();
+    try m.initInstruments(&.{});
+    try m.initSamples(&.{}); // both address spaces: $FF slots each
+    const blank = swinst.defaultInstrument();
+    const pool = [_]swinst.SwInstrument{blank} ** 36;
+
+    var st = State{};
+    st.module = &m;
+    st.sid_pool = &pool;
+    st.sid_mask = 0b111; // a duet template: the S## page exists
+    const vis: usize = 33; // the list rows an 40-row terminal leaves
+
+    // THE BARE BOOT, on P##: the page opens at slot 255 and the cursor
+    // is ON its first row, so nothing is scrolled at all
+    st.rack_sec = .smp;
+    st.ins_sel = st.secBase(.smp);
+    st.ins_scroll = 12345; // whatever it was, the page owns it now
+    st.clampRackScroll(vis);
+    try t.expectEqual(@as(usize, 0), st.ins_scroll);
+    // ... which is the fact the screen shows: row 0 draws P01
+    try t.expectEqual(st.secBase(.smp), st.rackStart() + st.ins_scroll);
+    try t.expect(st.rackStart() + st.ins_scroll < st.rackEnd());
+
+    // walking down inside the page scrolls by the page's own rows
+    st.ins_sel = st.secBase(.smp) + vis; // one past the last visible
+    st.clampRackScroll(vis);
+    try t.expectEqual(@as(usize, 1), st.ins_scroll);
+
+    // the BUTTON slot (one past the last row) does not scroll past the
+    // end — it follows the last real slot
+    st.rack_extent[@intFromEnum(RackSec.smp)] = 64;
+    st.ins_sel = st.rackEnd();
+    st.clampRackScroll(vis);
+    try t.expectEqual(@as(usize, 64 - vis), st.ins_scroll);
+
+    // TAB into a SHORTER page arrives with the long one's offset still
+    // on the dial: it is clamped to the new page, never past its end
+    st.rack_sec = .pool;
+    st.ins_sel = st.secBase(.pool);
+    st.ins_scroll = 31;
+    st.clampRackScroll(vis);
+    try t.expectEqual(@as(usize, 0), st.ins_scroll);
+    try t.expect(st.rackStart() + st.ins_scroll < st.rackEnd());
+}
+
+// The same key, the other half of m64's report: TAB is a LOOP, and a
+// loop you can only leave from the last section has to be re-entered at
+// the first. Before this, pattern -> P## -> S## -> pattern -> S## ->
+// pattern, and the sample list was gone for the rest of the session.
+test "TAB re-enters the rack at the end of the cycle it left from" {
+    const t = std.testing;
+    var m = itf.Module{
+        .gpa = t.allocator,
+        .arena = std.heap.ArenaAllocator.init(t.allocator),
+    };
+    defer m.arena.deinit();
+    try m.initInstruments(&.{});
+    try m.initSamples(&.{});
+    const blank = swinst.defaultInstrument();
+    const pool = [_]swinst.SwInstrument{blank} ** 36;
+
+    var st = State{};
+    st.module = &m;
+    st.sid_pool = &pool;
+    st.sid_mask = 0b111;
+    m.flags.instruments = false; // a sample-mode song: the I## are PARKED
+
+    // THE SOUNDS SWITCH vetoes .iti, so the cycle's first stop is P##
+    try t.expect(!st.secShowable(.iti));
+    try t.expect(st.secShowable(.smp));
+    try t.expect(st.secShowable(.pool));
+    try t.expect(!st.secShowable(.bank)); // no .swm in this session
+
+    // walked off the end at S##, as the cycle always leaves
+    st.rack_sec = .pool;
+    st.enterRack(true);
+    try t.expectEqual(RackSec.smp, st.rackSec()); // ... and comes back at P##
+    try t.expectEqual(st.secBase(.smp), st.ins_sel);
+    try t.expectEqual(@as(usize, 0), st.ins_scroll);
+
+    // SHIFT+TAB reaches the LAST section in one press, which is what
+    // makes the loop reversible
+    st.enterRack(false);
+    try t.expectEqual(RackSec.pool, st.rackSec());
+    try t.expectEqual(st.secBase(.pool), st.ins_sel);
+
+    // and the entry remembers where each page was left (only the CYCLE
+    // restarts; the cursor inside a section does not)
+    st.sec_sel[@intFromEnum(RackSec.smp)] = 5;
+    st.enterRack(true);
+    try t.expectEqual(st.secBase(.smp) + 5, st.ins_sel);
+
+    // INSTRUMENT MODE un-parks I##, and then it is the cycle's first stop
+    m.flags.instruments = true;
+    st.enterRack(true);
+    try t.expectEqual(RackSec.iti, st.rackSec());
+    try t.expectEqual(@as(usize, 0), st.ins_sel);
 }
