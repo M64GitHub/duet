@@ -93,7 +93,6 @@ pub fn ctxFor(st: *const hud.State, m: *const itf.Module, cols: usize) ordedit.C
         .can_grow = m.ordersCanGrow(),
         .next_unused = firstUnusedPattern(m),
         .max_pattern = @intCast(@min(m.patterns.len -| 1, ordedit.MAX_PATTERN)),
-        .can_add_pattern = m.patterns.len < m.patterns_buf.len,
     };
 }
 
@@ -620,6 +619,12 @@ fn chipPanByte(pan: i8) u8 {
 /// screen instead of a search command — the number you want while
 /// arranging is "is there anything I forgot to place", and a screen that
 /// knows it should say it.
+///
+/// M27 sharpened both numbers. "patterns" is the CONTENT count, never
+/// the 254-slot address space (which is the same for every song and
+/// therefore says nothing), and "unused" counts only patterns that HOLD
+/// something and no order position names — the empty ones are not
+/// forgotten, they were never written.
 fn drawSummary(
     c: *TextCanvas,
     m: *const itf.Module,
@@ -631,9 +636,10 @@ fn drawSummary(
     for (m.orders[0..@min(tl.ends, m.orders.len)]) |o| {
         if (o <= ordedit.MAX_PATTERN and o < m.patterns.len) used[o] = true;
     }
+    const n_pat = m.patternCount();
     var unused: usize = 0;
-    for (0..m.patterns.len) |p| {
-        if (!used[p]) unused += 1;
+    for (0..n_pat) |p| {
+        if (!used[p] and !m.patterns[p].isBlank()) unused += 1;
     }
     var tb: [8]u8 = undefined;
     // the starting clock is worth naming only while it IS the clock: a
@@ -642,12 +648,12 @@ fn drawSummary(
     const s = if (tl.varies)
         (std.fmt.bufPrint(buf, "{d} orders  {d} patterns  {d} unused  -  " ++
             "total {s}  (Axx/Txx followed)", .{
-            m.orders.len, m.patterns.len, unused, timeText(tl.total, &tb),
+            m.orders.len, n_pat, unused, timeText(tl.total, &tb),
         }) catch "")
     else
         (std.fmt.bufPrint(buf, "{d} orders  {d} patterns  {d} unused  -  " ++
             "total {s} at {d}/{d}", .{
-            m.orders.len, m.patterns.len, unused, timeText(tl.total, &tb),
+            m.orders.len, n_pat, unused, timeText(tl.total, &tb),
             m.speed,      m.tempo,
         }) catch "");
     c.putStr(3, y, s, theme.text_dim, theme.bg);
@@ -751,7 +757,7 @@ test "timeline: the END mark stops the clock, +++ costs nothing" {
     defer m.deinit();
     m.speed = 6;
     m.tempo = 125;
-    _ = try m.appendPattern(64);
+    try m.materializePattern(1);
     try m.initOrders(&[_]u8{ 0, 0xFE, 1, 0xFF, 0 });
     const one = 64.0 * 6.0 * 2.5 / 125.0;
     const tl = timelineOf(m, 0);

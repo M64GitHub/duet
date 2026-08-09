@@ -336,8 +336,8 @@ fn expectModulesEqual(m1: *const itf.Module, m2: *const itf.Module) !void {
     try t.expectEqualSlices(u8, &m1.chan_vol, &m2.chan_vol);
     try t.expectEqualSlices(u8, m1.orders, m2.orders);
 
-    try t.expectEqual(m1.patterns.len, m2.patterns.len);
-    for (m1.patterns, m2.patterns) |*p1, *p2| {
+    try t.expectEqual(m1.patternCount(), m2.patternCount());
+    for (m1.patterns[0..m1.patternCount()], m2.patterns[0..m2.patternCount()]) |*p1, *p2| {
         try t.expectEqual(p1.rows, p2.rows);
         try t.expectEqualSlices(itf.Cell, p1.cells, p2.cells);
     }
@@ -456,7 +456,7 @@ test "a fresh createEmpty song round-trips through write + load" {
     defer m2.deinit();
     try expectModulesEqual(m1, m2);
     try std.testing.expectEqualSlices(u8, &.{ 0, 0xFF }, m2.orders);
-    try std.testing.expectEqual(@as(usize, 1), m2.patterns.len);
+    try std.testing.expectEqual(@as(usize, 1), m2.patternCount());
     try std.testing.expectEqual(@as(u16, 64), m2.patterns[0].rows);
     try std.testing.expectEqual(@as(u8, 6), m2.speed);
     try std.testing.expectEqual(@as(u8, 125), m2.tempo);
@@ -507,10 +507,11 @@ test "a grown arrangement round-trips: new patterns and new order positions" {
     const m1 = try itf.Module.createEmpty(gpa, "grown");
     defer m1.deinit();
 
-    const p1 = try m1.appendPattern(32);
-    const p2 = try m1.appendPattern(48);
-    try std.testing.expectEqual(@as(usize, 1), p1);
-    try std.testing.expectEqual(@as(usize, 2), p2);
+    // M27: the numbers were always there — a length is what claims them
+    const p1: usize = 1;
+    const p2: usize = 2;
+    try m1.resizePattern(p1, 32);
+    try m1.resizePattern(p2, 48);
     m1.patterns[p1].cells[0] = .{ .note = 61, .ins = 1 }; // C-5 01, so it is not empty
     m1.patterns[p2].cells[3 * itf.MAX_CHANNELS + 1] = .{ .note = 49, .ins = 1 };
     // orders: 00 01 02 01 ---
@@ -529,7 +530,7 @@ test "a grown arrangement round-trips: new patterns and new order positions" {
     defer m2.deinit();
     try expectModulesEqual(m1, m2);
     try std.testing.expectEqualSlices(u8, &.{ 0, 1, 2, 1, 0xFF }, m2.orders);
-    try std.testing.expectEqual(@as(usize, 3), m2.patterns.len);
+    try std.testing.expectEqual(@as(usize, 3), m2.patternCount());
     try std.testing.expectEqual(@as(u16, 32), m2.patterns[1].rows);
     try std.testing.expectEqual(@as(u16, 48), m2.patterns[2].rows);
     try std.testing.expectEqual(@as(u8, 61), m2.patterns[1].at(0, 0).note);
@@ -539,7 +540,7 @@ test "a grown arrangement round-trips: new patterns and new order positions" {
     try std.testing.expectEqual(@as(u8, 17), m2.chan_vol[3]);
     // the reload is still editable — the buffers came back at capacity
     try std.testing.expect(m2.ordersCanGrow());
-    try std.testing.expect(m2.patterns.len < m2.patterns_buf.len);
+    try std.testing.expectEqual(itf.PATTERNS_MAX, m2.patterns.len);
 }
 
 test "appendSample round-trips imported PCM (mono + stereo)" {

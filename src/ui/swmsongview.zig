@@ -65,7 +65,6 @@ pub fn ctxFor(sm: *const swmod.SwModule, sub: usize, track: usize) seqedit.Ctx {
         .max_pattern = @intCast(@min(sm.patterns.len, 0x7F)),
         .n_subtunes = sm.subtuneCount(),
         .next_unused = next_unused,
-        .can_create = sm.patterns.len < swmod.PATTERNS_CAP,
     };
 }
 
@@ -131,7 +130,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     c.put(13 + pick.len + 1, 3, '\u{25b6}', sfg, sbg);
     const info_x = 13 + pick.len + 4;
     const info = std.fmt.bufPrint(&buf, "{d} tracks  {d} patterns  {d}x multispeed", .{
-        sm.tracks(), sm.patterns.len, sm.header.fspeed,
+        sm.tracks(), sm.patternCount(), sm.header.fspeed,
     }) catch "";
     c.putStr(info_x, 3, info, theme.text_dim, theme.bg);
     if (sub == st.swm_subtune and st.playing)

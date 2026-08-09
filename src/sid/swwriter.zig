@@ -59,7 +59,7 @@ pub const MAX_SEQ_BYTES = 255;
 pub fn write(gpa: std.mem.Allocator, mod: *const swmod.SwModule) Error![]u8 {
     const lay = mod.layout;
     const tracks = lay.tracks();
-    if (mod.patterns.len == 0 or mod.patterns.len > 0x7F)
+    if (mod.patterns.len == 0 or mod.patternCount() > 0x7F)
         return Error.TooManyPatterns;
     if (mod.sequences.len == 0 or mod.sequences.len % tracks != 0 or
         mod.sequences.len > tracks * swmod.MAX_SUBTUNES)
@@ -106,16 +106,27 @@ pub fn write(gpa: std.mem.Allocator, mod: *const swmod.SwModule) Error![]u8 {
     }
 
     // ------------------------------------------------------- patterns
+    // THE SLOT LAW (M27): a pattern inside the saved count may be
+    // UNMATERIALIZED — an empty phrase somebody PLACED in an orderlist
+    // but never typed in. It still has a length (`Pattern.len`), and
+    // SID-Wizard's own file has an empty block of exactly that many
+    // rows there, so the writer reads it through a shared all-empty
+    // view rather than the slot's (absent) storage.
+    const EMPTY_ROWS = [_]swmod.Row{.{}} ** swmod.ROWS_CAP;
     for (mod.patterns[0..n_pat]) |*p| {
-        if (p.rows_data.len > MAX_PATTERN_ROWS) return Error.PatternTooBig;
+        const rows_view: []const swmod.Row = if (p.live())
+            p.rows_data
+        else
+            EMPTY_ROWS[0..@min(p.len(), swmod.ROWS_CAP)];
+        if (rows_view.len > MAX_PATTERN_ROWS) return Error.PatternTooBig;
         var stream_len: usize = 1; // the terminator slot
         var i: usize = 0;
-        while (i < p.rows_data.len) {
-            const r = p.rows_data[i];
+        while (i < rows_view.len) {
+            const r = rows_view[i];
             if (r.note == 0 and r.ins == 0 and r.fx == 0) {
                 var run: usize = 1;
-                while (i + run < p.rows_data.len and
-                    rowEmpty(p.rows_data[i + run])) run += 1;
+                while (i + run < rows_view.len and
+                    rowEmpty(rows_view[i + run])) run += 1;
                 stream_len += run;
                 i += run;
                 // The loader's RLE gate is position-blind: a $7X is
@@ -151,7 +162,7 @@ pub fn write(gpa: std.mem.Allocator, mod: *const swmod.SwModule) Error![]u8 {
         }
         if (stream_len > MAX_PATTERN_BYTES) return Error.PatternTooBig;
         try out.append(gpa, @intCast(stream_len)); // size byte (replaces $FF)
-        try out.append(gpa, p.rows);
+        try out.append(gpa, @intCast(rows_view.len));
     }
 
     // ---------------------------------------------------- instruments
@@ -293,7 +304,7 @@ test "hand-built module: load(write(m)) reproduces every field" {
     const back = try swmod.load(gpa, bytes);
     defer back.deinit();
 
-    try std.testing.expectEqual(@as(usize, 1), back.patterns.len);
+    try std.testing.expectEqual(@as(usize, 1), back.patternCount());
     try std.testing.expectEqual(@as(u8, rows.len), back.patterns[0].rows);
     try std.testing.expectEqualSlices(swmod.Row, &rows, back.patterns[0].rows_data);
     try std.testing.expectEqual(@as(usize, 3), back.sequences.len);
@@ -374,7 +385,7 @@ test "NEW SWM template: write(createTemplate) round-trips byte-identically" {
     // three looping sequences, SW's own saw-solo as W01
     try std.testing.expectEqual(@as(usize, 1), mod.chips());
     try std.testing.expectEqual(@as(usize, 3), mod.sequences.len);
-    try std.testing.expectEqual(@as(usize, 1), mod.patterns.len);
+    try std.testing.expectEqual(@as(usize, 1), mod.patternCount());
     try std.testing.expectEqual(@as(usize, 64), mod.patterns[0].rows_data.len);
     try std.testing.expectEqual(@as(usize, 1), mod.instruments.len);
     try std.testing.expectEqualStrings("saw-solo", mod.instruments[0].nameTrim());

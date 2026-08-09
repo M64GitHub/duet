@@ -70,15 +70,16 @@ pub const Ctx = struct {
     /// The lowest pattern the order list does not place yet — what
     /// SHIFT+N inserts. IT calls it "insert next pattern"; the caller
     /// works it out because the reducer has no patterns to count.
-    /// null = every pattern is placed, so SHIFT+N makes a NEW one.
+    /// null = every one of the song's pattern numbers is already placed
+    /// (M27: there are 254 of them, so this is a refusal, not a MAKE —
+    /// there is nothing left to make).
     next_unused: ?u8 = null,
-    /// The highest pattern that exists. Typing stops there: DUET has no
-    /// other way to create a pattern, so a number past the end would be
-    /// an entry that silently ENDS the song (what the player does with
-    /// one), and a number you cannot play is not a number you meant.
+    /// The highest pattern number this song HAS (M27: `$FD`, the
+    /// orderlist byte's own rail below `+++`/`---`). Typing stops there
+    /// because a higher number is not a pattern at all — but every
+    /// number up to it exists and is editable, so nothing about typing
+    /// one depends on somebody having created it first.
     max_pattern: u8 = MAX_PATTERN,
-    /// Room for one more pattern in the module's table.
-    can_add_pattern: bool = true,
 };
 
 pub const Key = union(enum) {
@@ -119,10 +120,6 @@ pub const Action = union(enum) {
     set_chan: struct { col: usize, field: ChanField, val: u8 },
     /// ENTER on the order list: show that position's pattern.
     show_pattern: usize,
-    /// SHIFT+N with every pattern already placed: make a fresh empty one
-    /// and give it a position here. The only way to grow a song — and
-    /// the order list is where IT puts it too ("insert next pattern").
-    new_pattern: usize,
 };
 
 // ------------------------------------------------------------- the walk
@@ -287,13 +284,12 @@ pub fn key(
             // line that says the song stops.
             const on_end = cur.order < orders.len and orders[cur.order] == END;
             const at = if (on_end) cur.order else @min(cur.order + 1, ctx.n_orders);
-            if (ctx.next_unused) |val| {
-                cur.order = at;
-                return .{ .insert_order = .{ .idx = at, .val = val } };
-            }
-            if (!ctx.can_add_pattern) return .moved; // nothing happened: stay
+            // M27: `N` places the lowest pattern number nothing places
+            // yet. It never CREATES — the number was always there — and
+            // with all 254 placed there is simply nothing left to add.
+            const val = ctx.next_unused orelse return .moved;
             cur.order = at;
-            return .{ .new_pattern = at };
+            return .{ .insert_order = .{ .idx = at, .val = val } };
         },
         .delete => {
             if (cur.panel != .orders or ctx.n_orders <= 1) return .moved;
@@ -494,11 +490,9 @@ pub fn hint(cur: Cursor, ctx: Ctx, w: usize, buf: []u8) []const u8 {
         // as a synonym for "n" the first time m64 saw it, and the whole
         // reason to have both is that they are not synonyms.
         const n_does: []const u8 = if (ctx.next_unused) |p|
-            (std.fmt.bufPrint(buf[0..24], "N places {d:0>2}", .{p}) catch "N places one")
-        else if (ctx.can_add_pattern)
-            "N MAKES a pattern"
+            (std.fmt.bufPrint(buf[0..24], "N places {X:0>2}", .{p}) catch "N places one")
         else
-            "N: table full";
+            "N: all placed";
         const rest = buf[24..];
         return if (wide)
             (std.fmt.bufPrint(rest, "ORDER: 0-F set the pattern  -  '+' skip  '-' end  -  " ++
@@ -653,15 +647,11 @@ test "order list: 'n' copies the entry, 'N' takes the next unused, DEL drops" {
     try t.expectEqual(@as(u8, 9), nu.insert_order.val);
     try t.expectEqual(@as(usize, 2), nu.insert_order.idx);
     try t.expectEqual(@as(usize, 2), c.order); // ... and the cursor followed
-    // ... and when every pattern is already placed there is nothing to
-    // REUSE, so the same key GROWS THE SONG instead. That is the only
-    // way to create a pattern in DUET, and IT puts it here too.
+    // ... and when every one of the song's 254 numbers is already
+    // placed there is nothing left to add, so the key refuses in place
+    // (M27: it never CREATED anything — the numbers were always there).
     c.order = 1;
-    try t.expectEqual(@as(usize, 2), key(&c, CTX, .insert_new, &ORDERS, &VOLS, &PANS).new_pattern);
-    c.order = 1;
-    var full_table = CTX;
-    full_table.can_add_pattern = false;
-    try t.expectEqual(Action.moved, key(&c, full_table, .insert_new, &ORDERS, &VOLS, &PANS));
+    try t.expectEqual(Action.moved, key(&c, CTX, .insert_new, &ORDERS, &VOLS, &PANS));
 
     // ON THE END MARK, "after" is past the end of the song — a section
     // there would never play. It lands ON the mark and pushes it down.

@@ -215,8 +215,8 @@ pub fn build(
     // the capacity table (IV.2's contract): deinit frees PATTERNS_CAP
     // slots, so the builder must allocate them — toOwnedSlice's exact
     // allocation would be an invalid free at teardown
-    const pat_table = try swmod.allocPatternTable(gpa, pats.items.len);
-    @memcpy(pat_table, pats.items);
+    const pat_table = try swmod.allocPatternTable(gpa, pats.items.len, 64);
+    @memcpy(pat_table[0..pats.items.len], pats.items);
     mod.patterns = pat_table;
     pats.clearAndFree(gpa);
     const seq_slices = try gpa.alloc([]u8, tracks);
@@ -373,7 +373,7 @@ test "export: dialect cells become SW rows, tempo family drops, dedup shares" {
 
     try t.expectEqual(@as(usize, 3), sm.sequences.len);
     // voices 0/1 got their own patterns, voice 2 the shared empty
-    try t.expectEqual(@as(usize, 3), sm.patterns.len);
+    try t.expectEqual(@as(usize, 3), sm.patternCount());
     try t.expectEqual(@as(u8, 1), sm.sequences[0][0]);
     try t.expectEqual(@as(u8, 2), sm.sequences[1][0]);
     try t.expectEqual(@as(u8, 3), sm.sequences[2][0]);

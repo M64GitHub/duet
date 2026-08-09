@@ -204,7 +204,16 @@ pub const State = struct {
     swm_path: ?[]const u8 = null,
     project: ?*const proj_mod.Project = null,
     pattern_idx: usize = 0,
+    /// THE ADDRESS SPACE: how many pattern numbers this song HAS (M27
+    /// — `itf.PATTERNS_MAX` / `swmod.PATTERNS_CAP`). Every clamp, hop
+    /// and `^G` bound reads this; every slot in it is reachable and
+    /// editable, and most of them are empty.
     n_patterns: usize = 1, // fresh empty song
+    /// ... and how many hold CONTENT — the highest non-blank + 1. This
+    /// is the number the `PAT xx/yy` chip and the browse receipt show,
+    /// the way schism's pattern editor shows `csf_get_num_patterns`:
+    /// the space is what you can reach, the count is what your song is.
+    pat_used: usize = 1,
     n_rows: usize = 64,
     used_chans: usize = 8,
     chan_scroll: usize = 0, // first visible COLUMN (see State.colChan)
@@ -1216,7 +1225,7 @@ fn headerInfo(st: *const State, buf: []u8) []const u8 {
         // playing). The pure SWM grid never reaches this switch — the
         // early return above owns it, PAT-chip-free.
         .pattern, .song, .mixer => std.fmt.bufPrint(buf[used..], "PAT {X:0>2}/{X:0>2}  SPD {d} BPM {d}", .{
-            st.pattern_idx,                                      st.n_patterns,
+            st.pattern_idx,                                      st.pat_used,
             if (st.playing) st.live_speed else defaultSpeed(st), if (st.playing) st.live_tempo else defaultTempo(st),
         }) catch "",
         // the rack's own vocabulary: pool inventory (W only in co-play)

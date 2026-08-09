@@ -1570,6 +1570,7 @@ fn parseSeconds(s: []const u8) !u32 {
 /// change underneath) and open SETUP.
 fn channelHasCells(m: *const itf.Module, chan: usize) bool {
     for (m.patterns) |p| {
+        if (!p.live()) continue; // M27
         var r: usize = 0;
         while (r < p.rows) : (r += 1) {
             if (!p.cells[r * itf.MAX_CHANNELS + chan].isEmpty()) return true;
@@ -2226,13 +2227,12 @@ fn runShot(
         st.rig = templateRig(.mos8580); // 4 PCM columns + one chip's three
         const n_cols = st.rig.colCount();
         const n_pat: usize = 12;
-        var p: usize = 1;
-        while (p < n_pat) : (p += 1) _ = try mod.appendPattern(64);
+        for (0..n_pat) |p| try mod.materializePattern(p);
         // a deliberate RAMP: every (pattern, column) pair one step
         // denser than the last, so the gradient's whole range — and the
         // PCM/SID hue split — is legible in a single picture
         const steps = n_pat * n_cols;
-        for (mod.patterns, 0..) |*pat, pi| {
+        for (mod.patterns[0..n_pat], 0..) |*pat, pi| {
             for (0..n_cols) |col| {
                 const chan = st.rig.colChan(col) orelse continue;
                 const step = pi * n_cols + col;
@@ -2705,9 +2705,12 @@ fn dumpSwm(sm: *const swmod.SwModule) !void {
         "SWM \"{s}\"  fspeed {d}x  driver {d}  tuning {d}  hilite {d}\n",
         .{ swmod.authorTrim(h), h.fspeed, h.driver_type, h.tuning_type, h.highlight },
     );
+    // M27: the DUMP describes a FILE, so it prints the SAVED counts —
+    // the address space (127 phrases, always) is a fact about the
+    // editor, not about the module on disk.
     try w.print("subtunes {d}  patterns {d}  instruments {d}  chords {d}B  tempoprogs {d}B\n", .{
-        sm.subtuneCount(), sm.patterns.len,    sm.instruments.len,
-        sm.chords.len,     sm.tempo_table.len,
+        sm.subtuneCount(),    sm.patternCount(),  sm.instrumentCount(),
+        sm.chordsSavedLen(),  sm.tempo_table.len,
     });
     for (sm.subtune_tempos, 0..) |pair, st| {
         try w.print("subtune {d} tempo pair {X:0>2} {X:0>2}\n", .{ st, pair[0], pair[1] });
@@ -3187,6 +3190,7 @@ fn syncPattern(st: *hud.State) void {
         const m = st.module.?;
         st.used_chans = st.rig.colCount() + st.swTracks();
         st.n_patterns = @max(m.patterns.len, 1);
+        st.pat_used = m.patternCount();
         if (st.pattern_idx >= st.n_patterns) st.pattern_idx = 0;
         var rows: usize = if (m.patterns.len > 0) m.patterns[st.pattern_idx].rows else 64;
         // THE PHRASE AXIS (M26): UNITY and POLY both run to the LONGEST
@@ -3203,6 +3207,7 @@ fn syncPattern(st: *hud.State) void {
         // the SWM grid is the module's SID voice tracks: 3 per chip
         st.used_chans = sm.tracks();
         st.n_patterns = @max(sm.patterns.len, 1);
+        st.pat_used = sm.patternCount();
         if (st.pattern_idx >= st.n_patterns) st.pattern_idx = 0;
         // THE PHRASE AXIS (M26): the axis is the UNION of the phrases on
         // screen, not track 0's. Before this, the grid was as tall as
@@ -3222,6 +3227,7 @@ fn syncPattern(st: *hud.State) void {
         // the fixed home keeps them off the IT side's numbering.
         st.used_chans = st.rig.colCount();
         st.n_patterns = @max(m.patterns.len, 1);
+        st.pat_used = m.patternCount();
         if (st.pattern_idx >= st.n_patterns) st.pattern_idx = 0;
         st.n_rows = if (m.patterns.len > 0) m.patterns[st.pattern_idx].rows else 64;
     }
@@ -3295,21 +3301,32 @@ fn patternNav(st: *hud.State, k: anytype) bool {
 /// Where the pattern browse landed — a clamped key owes a receipt, or
 /// walking into its end reads as a broken key (session 24).
 fn reportPattern(st: *hud.State) void {
-    var buf: [40]u8 = undefined;
-    st.setStatus(std.fmt.bufPrint(&buf, "PATTERN {X:0>2} of {X:0>2}", .{
-        st.pattern_idx, st.n_patterns,
-    }) catch "");
+    var buf: [64]u8 = undefined;
+    // M27: past the song's own content you are standing on a number
+    // that exists and is empty — which is a different sentence from
+    // "3 of 10", and the one worth saying, because it is the whole
+    // point of being able to walk out here.
+    if (st.pattern_idx < st.pat_used) {
+        st.setStatus(std.fmt.bufPrint(&buf, "PATTERN {X:0>2} of {X:0>2}", .{
+            st.pattern_idx, st.pat_used,
+        }) catch "");
+    } else {
+        st.setStatus(std.fmt.bufPrint(&buf, "PATTERN {X:0>2} - empty, the song has {X:0>2}", .{
+            st.pattern_idx, st.pat_used,
+        }) catch "");
+    }
 }
 
 /// `+`/`-` (and the P-HOP) with the cursor on an SW column: in
 /// SID-Wizard the COLUMN is the pattern, so the browse turns THAT
 /// track's phrase — the caption spins, the rows follow, and what the
 /// grid then shows is a combination that need not exist anywhere in
-/// the song (F6 loops it). Browse WRAPS (SWM has no make-a-pattern
-/// verb, so there is no growth gate to arm at the edge); the hop
-/// CLAMPS, like its IT twin. Returns false when the cursor is not on
-/// an SW column — the caller falls through to the IT behavior.
-fn swPatternBrowse(sess: *Session, st: *hud.State, delta: i32, hop: bool, press: bool) bool {
+/// the song (F6 loops it). Browse WRAPS at both ends since M27 — every
+/// one of SID-Wizard's 127 phrase numbers exists, so there is no edge
+/// to arm a gate at any more; the hop CLAMPS, like its IT twin.
+/// Returns false when the cursor is not on an SW column — the caller
+/// falls through to the IT behavior.
+fn swPatternBrowse(st: *hud.State, delta: i32, hop: bool) bool {
     if (st.page() != .pattern) return false;
     const trk = swTrackOfCursor(st) orelse return false;
     const sm = st.swm orelse return false;
@@ -3321,24 +3338,6 @@ fn swPatternBrowse(sess: *Session, st: *hud.State, delta: i32, hop: bool, press:
     var buf: [80]u8 = undefined;
     const n: i32 = @intCast(@max(sm.patterns.len, 1));
     const cur: i32 = @intCast(@min(st.swm_ptns[trk], sm.patterns.len -| 1));
-    // '+' at the LAST phrase: the IT face's MAKE gate (IV.2) — the s25
-    // wrap yields to it, because one must not grow a MODULE by walking
-    // off its end ('-' still wraps downward, the fast lane to the end)
-    if (!hop and delta > 0 and cur == n - 1) {
-        if (!press) return true; // held repeats browse, MAKING does not
-        if (st.frame_no < st.confirm_pat_until) {
-            st.confirm_pat_until = 0;
-            swmMakePhrase(sess, st, trk, label);
-        } else {
-            st.confirm_pat_until = st.frame_no + hud.CONFIRM_FRAMES;
-            st.setStatusImportant(std.fmt.bufPrint(
-                &buf,
-                "{s}: phrase {X:0>2} is the last - press + again to MAKE {X:0>2}",
-                .{ label, @as(usize, @intCast(cur + 1)), @as(usize, @intCast(n + 1)) },
-            ) catch "press + again to make another phrase");
-        }
-        return true;
-    }
     if (n <= 1) {
         st.setStatus(std.fmt.bufPrint(&buf, "{s}: pattern 01 is the only one in this module", .{label}) catch "");
         return true;
@@ -3363,40 +3362,6 @@ fn swPatternBrowse(sess: *Session, st: *hud.State, delta: i32, hop: bool, press:
         label, @as(usize, @intCast(next + 1)), @as(usize, @intCast(n)),
     }) catch "");
     return true;
-}
-
-/// The MAKE gate's second press (IV.2): a fresh phrase at the end of
-/// the table, and the column under the cursor TURNS to it — a scratch
-/// phrase to write into (F6 loops it; the matrix's N places it in the
-/// song). The count record rides the NEW phrase's own `.swm_pattern`
-/// scope: the cursor lands there, so ^Z in place takes the create back.
-fn swmMakePhrase(sess: *Session, st: *hud.State, trk: usize, label: []const u8) void {
-    const sm = sess.sw_module orelse return;
-    var buf: [80]u8 = undefined;
-    const before_count = sm.patterns.len;
-    const idx = sm.appendPattern() orelse {
-        st.setStatus("no room for another pattern (127 - SID-Wizard's own cap)");
-        return;
-    };
-    sess.undo.closeRun();
-    sess.undo.push(
-        .{ .swm_pattern = @intCast(idx) },
-        .{ .pattern_count = @intCast(idx) },
-        .{ .word = @intCast(before_count) },
-        .{ .word = @intCast(sm.patterns.len) },
-        undoRun(st),
-    );
-    sess.undo.closeRun();
-    sess.swm_dirty = true;
-    sess.dirty = true; // creates are STICKY (the II.4 list)
-    st.dirty = true;
-    st.swm_ptns[trk] = idx;
-    st.follow = false;
-    syncPattern(st);
-    st.setStatus(std.fmt.bufPrint(&buf, "{s}: phrase {X:0>2} MADE ({X} rows, empty) - " ++
-        "N on the SWM SONG matrix places it", .{
-        label, idx + 1, sm.patterns[idx].len(),
-    }) catch "phrase created");
 }
 
 /// The column's own name for a receipt: "SW02" on a 1SID module,
@@ -3442,88 +3407,6 @@ fn swPatternLoopRequest(st: *const hud.State, sp: *swplayer.SwPlayer) void {
     sp.playing.store(true, .release);
 }
 
-/// GROW THE SONG FROM THE PATTERN PAGE ('+' past the last one, confirmed).
-///
-/// The same two writes the song screen's SHIFT+N makes, and for the same
-/// reason they are inseparable: a pattern that is in no order position
-/// is music that never plays, and the only thing that would notice is
-/// the song screen's "unused" count. So the new one is APPENDED TO THE
-/// SONG — placed just before the `---` end mark, or at the end of the
-/// list when there is none — and the receipt says both halves out loud,
-/// because a navigation key that quietly edited the arrangement would
-/// be worse than one that did nothing.
-///
-/// Safe against a running transport: both tables are preallocated and
-/// only their lengths move (format.zig ORDERS_CAP / PATTERNS_CAP). The
-/// records are ONE undo group, in the `.orders` scope — which is where
-/// `^Z` for this lives, since what changed is the SONG's shape and not
-/// this pattern's contents. Standing on the new pattern, `^Z` says so.
-fn growSong(sess: *Session, st: *hud.State) void {
-    const m = sess.module orelse {
-        st.setStatus("no IT song to grow");
-        return;
-    };
-    if (m.patterns.len >= m.patterns_buf.len) {
-        st.setStatus("no room for another pattern (256)");
-        return;
-    }
-
-    var before_buf: [itf.ORDERS_CAP + 8]u8 = undefined;
-    const n = @min(m.orders.len, before_buf.len);
-    @memcpy(before_buf[0..n], m.orders[0..n]);
-    const before_orders = before_buf[0..n];
-    const before_count = m.patterns.len;
-
-    const rows: u16 = itSeedRows(st, m);
-    const idx = m.appendPattern(rows) catch {
-        st.setStatus("no room for another pattern (256)");
-        return;
-    };
-    // just before the END mark: that is where "the next section" goes
-    var at = m.orders.len;
-    for (m.orders, 0..) |o, i| {
-        if (o == ordedit.END) {
-            at = i;
-            break;
-        }
-    }
-    const placed = idx <= ordedit.MAX_PATTERN and m.insertOrder(at, @intCast(idx));
-
-    sess.undo.beginGroup();
-    sess.undo.push(
-        .orders,
-        .{ .pattern_count = @intCast(idx) },
-        .{ .word = @intCast(before_count) },
-        .{ .word = @intCast(m.patterns.len) },
-        undoRun(st),
-    );
-    if (placed) sess.undo.push(
-        .orders,
-        .orders_all,
-        .{ .blob = before_orders },
-        .{ .blob = m.orders },
-        undoRun(st),
-    );
-    sess.undo.endGroup();
-
-    st.n_patterns = @max(m.patterns.len, 1);
-    st.pattern_idx = idx;
-    st.follow = false;
-    st.cursor_row = 0;
-    st.song.order = at;
-    syncPattern(st);
-    sess.dirty = true;
-    st.dirty = true;
-
-    var buf: [96]u8 = undefined;
-    st.setStatus(if (placed)
-        (std.fmt.bufPrint(&buf, "PATTERN {X:0>2} created, {X} rows - placed at order {X:0>2}", .{
-            idx, rows, at,
-        }) catch "pattern created")
-    else
-        (std.fmt.bufPrint(&buf, "PATTERN {X:0>2} created, {X} rows - the order list is FULL, " ++
-            "so it is in no order yet", .{ idx, rows }) catch "pattern created"));
-}
 
 /// SONG SCREEN keys. The reducer (ordedit.zig) owns the walk and hands
 /// back effects as values; this applies them, records them, and tells
@@ -3603,7 +3486,6 @@ fn songNav(
         },
         .delete_order => |idx| applyOrderStructural(sess, st, player_inst, .{ .delete = idx }),
         .set_chan => |w| applyChanWrite(sess, st, player_inst, w.col, w.field, w.val),
-        .new_pattern => |idx| applyNewPattern(sess, st, idx),
         .show_pattern => |idx| {
             const o = m.orders[@min(idx, m.orders.len - 1)];
             if (o < m.patterns.len) {
@@ -3705,60 +3587,6 @@ fn applyOrderStructural(
     _ = player_inst;
 }
 
-/// SHIFT+N with every pattern already placed: GROW THE SONG. Until this
-/// landed a fresh duet had exactly one pattern and no way to get a
-/// second — IT puts "insert next pattern" on the order list, and so do
-/// we, because the place you notice you need another section is the
-/// place you are looking at the sections.
-///
-/// Safe against a running transport for the same reason an order insert
-/// is: the table is preallocated, the slot is filled completely before
-/// the length grows (format.zig PATTERNS_CAP). The two writes go back
-/// as ONE undo step — a group, because half of "a new section" is not
-/// a state anyone asked for.
-fn applyNewPattern(sess: *Session, st: *hud.State, idx: usize) void {
-    const m = sess.module orelse return;
-    var before_buf: [itf.ORDERS_CAP + 8]u8 = undefined;
-    const n = @min(m.orders.len, before_buf.len);
-    @memcpy(before_buf[0..n], m.orders[0..n]);
-    const before_orders = before_buf[0..n];
-    const before_count = m.patterns.len;
-
-    const rows: u16 = itSeedRows(st, m);
-    const new_idx = m.appendPattern(rows) catch {
-        st.setStatus("no room for another pattern (256)");
-        return;
-    };
-    if (new_idx > ordedit.MAX_PATTERN or !m.insertOrder(idx, @intCast(new_idx))) {
-        _ = m.setPatternCount(before_count); // put the table back
-        st.setStatus("the order list is full (256 positions)");
-        return;
-    }
-
-    sess.undo.beginGroup();
-    sess.undo.push(
-        .orders,
-        .{ .pattern_count = @intCast(new_idx) },
-        .{ .word = @intCast(before_count) },
-        .{ .word = @intCast(m.patterns.len) },
-        undoRun(st),
-    );
-    sess.undo.push(
-        .orders,
-        .orders_all,
-        .{ .blob = before_orders },
-        .{ .blob = m.orders },
-        undoRun(st),
-    );
-    sess.undo.endGroup();
-
-    st.n_patterns = @max(m.patterns.len, 1);
-    st.dirty = true;
-    var buf: [64]u8 = undefined;
-    st.setStatus(std.fmt.bufPrint(&buf, "pattern {X:0>2} created, {X} rows", .{
-        new_idx, m.patterns[new_idx].rows,
-    }) catch "pattern created");
-}
 
 /// Channel volume / pan / mute. These are read out of the module ONCE
 /// by the player, so the write is only half the job: bumping
@@ -4284,7 +4112,6 @@ fn swmSongNav(sess: *Session, st: *hud.State, k: anytype) bool {
             st.sub_view = s2;
             st.seq_pos = @min(st.seq_pos, swmsongview.rowCount(sm, s2) -| 1);
         },
-        .create_new => |c| swmCreatePattern(sess, st, c.on_cursor),
         .set, .insert, .insert_after, .delete => applySeqEdit(sess, st, act),
     }
     return true;
@@ -4296,73 +4123,6 @@ fn clampSwmPtns(st: *hud.State, sm: *const swmod.SwModule) void {
     for (&st.swm_ptns) |*p| {
         if (p.* >= sm.patterns.len) p.* = sm.patterns.len -| 1;
     }
-}
-
-/// 'N' with every pattern placed (IV.2): MAKE a pattern, then place it
-/// — one gesture, one undo group in the matrix cell's own scope. LIVE:
-/// the capacity-backed table means the create is a length move, no
-/// device cycle, F6 keeps looping. If the sequence has no room the
-/// pattern still lands (it is real — the browse and keypad see it) and
-/// the receipt says so, the IT face's own split.
-fn swmCreatePattern(sess: *Session, st: *hud.State, on_cursor: bool) void {
-    const sm = sess.sw_module orelse return;
-    const sub = @min(st.sub_view, sm.subtuneCount() -| 1);
-    const seq_idx = sub * sm.tracks() + st.seq_track;
-    if (seq_idx >= sm.sequences.len) return;
-    const seq = sm.sequences[seq_idx];
-    const s = seqedit.entryAt(seq, st.seq_pos) orelse return;
-
-    var buf: [96]u8 = undefined;
-    const scope = undo.Scope{ .swm_seq = .{
-        .sub = @intCast(sub),
-        .trk = @intCast(st.seq_track),
-    } };
-    const before_count = sm.patterns.len;
-    const idx = sm.appendPattern() orelse {
-        st.setStatus("no room for another pattern (127 - SID-Wizard's own cap)");
-        return;
-    };
-    const num: u8 = @intCast(idx + 1); // 1-based, the matrix's numbers
-
-    var before_buf: [swmod.SEQ_CAP]u8 = undefined;
-    @memcpy(before_buf[0..seq.len], seq);
-    const before = before_buf[0..seq.len];
-    var enc: [2]u8 = undefined;
-    const new_bytes = swmod.encodeEntry(.{ .pattern = num }, &enc);
-    const at = if (on_cursor) s.at else s.at + @min(s.len, seq.len - s.at);
-    var out: [swmod.SEQ_CAP]u8 = undefined;
-    const placed: ?[]const u8 = swmod.seqReplace(seq, at, 0, new_bytes, &out);
-
-    sess.undo.closeRun();
-    sess.undo.beginGroup();
-    sess.undo.push(
-        scope,
-        .{ .pattern_count = @intCast(idx) },
-        .{ .word = @intCast(before_count) },
-        .{ .word = @intCast(sm.patterns.len) },
-        undoRun(st),
-    );
-    if (placed) |edited| {
-        if (sm.setSeq(seq_idx, edited)) {
-            sess.undo.push(scope, .seq_all, .{ .blob = before }, .{ .blob = edited }, undoRun(st));
-            if (!on_cursor) st.seq_pos += 1;
-        }
-    }
-    sess.undo.endGroup();
-    sess.undo.closeRun();
-
-    sess.swm_dirty = true;
-    sess.dirty = true; // creates are STICKY (the II.4 list)
-    st.dirty = true;
-    st.setStatus((if (placed != null)
-        std.fmt.bufPrint(&buf, "PATTERN {X:0>2} created ({X} rows) - placed at row {X:0>2}", .{
-            num, sm.patterns[idx].len(), st.seq_pos,
-        })
-    else
-        std.fmt.bufPrint(&buf, "PATTERN {X:0>2} created ({X} rows) - this track is FULL " ++
-            "(126 bytes), so it is placed nowhere yet", .{
-            num, sm.patterns[idx].len(),
-        })) catch "pattern created");
 }
 
 /// Land one sequence edit: encode the entry, run the surgery (ONE op —
@@ -6325,7 +6085,7 @@ fn clearCoordCells(m: *itf.Module, d: *const undo.RackDel) void {
         const c = d.cellAt(i);
         if (c.a >= m.patterns.len) continue;
         const pat = &m.patterns[c.a];
-        if (c.b >= pat.rows or c.c >= itf.MAX_CHANNELS) continue;
+        if (!pat.live() or c.b >= pat.rows or c.c >= itf.MAX_CHANNELS) continue;
         pat.cells[@as(usize, c.b) * itf.MAX_CHANNELS + c.c].ins = 0;
     }
 }
@@ -6337,7 +6097,7 @@ fn restoreCoordCells(m: *itf.Module, d: *const undo.RackDel, gone: u8) void {
         const c = d.cellAt(i);
         if (c.a >= m.patterns.len) continue;
         const pat = &m.patterns[c.a];
-        if (c.b >= pat.rows or c.c >= itf.MAX_CHANNELS) continue;
+        if (!pat.live() or c.b >= pat.rows or c.c >= itf.MAX_CHANNELS) continue;
         pat.cells[@as(usize, c.b) * itf.MAX_CHANNELS + c.c].ins = gone;
     }
 }
@@ -6374,6 +6134,7 @@ fn shiftSwmRowRefs(sm: *swmod.SwModule, gone: u8, delta: i2) usize {
     var n: usize = 0;
     if (gone == 0 or gone > 0x3E) return 0;
     for (sm.patterns) |*pat| {
+        if (!pat.live()) continue; // M27: the shared silence names nothing
         for (pat.rows_data) |*r| {
             if (r.ins == 0 or r.ins > 0x3E) continue;
             if (delta < 0) {
@@ -6395,6 +6156,7 @@ fn shiftSwmRowRefs(sm: *swmod.SwModule, gone: u8, delta: i2) usize {
 fn shiftCellRefs(m: *itf.Module, chan_mask: u64, max_ins: u8, gone: u8, delta: i2) usize {
     var n: usize = 0;
     for (m.patterns) |*pat| {
+        if (!pat.live()) continue; // M27: the shared silence names nothing
         var r: usize = 0;
         while (r < pat.rows) : (r += 1) {
             var ch: usize = 0;
@@ -6900,6 +6662,13 @@ fn applyCellWrite(
     hold: ?u64,
 ) void {
     const m = sess.module orelse return;
+    // M27: the first keystroke in a slot PAYS FOR IT. Until then the
+    // pattern borrows the shared silence, which is read-only, so this
+    // is not an optimization — it is the road off .rodata.
+    m.materializePattern(st.pattern_idx) catch {
+        st.setStatus("out of memory - the pattern could not be created");
+        return;
+    };
     const pat = &m.patterns[st.pattern_idx];
     const before = pat.at(row, st.cursor_chan);
     writeCell(pat, row, st.cursor_chan, w.cell);
@@ -6947,6 +6716,10 @@ fn applySwCellWrite(
     const sm = sess.sw_module orelse return;
     const pidx = st.swm_ptns[@min(track, swmod.MAX_TRACKS - 1)];
     if (pidx >= sm.patterns.len) return;
+    if (!sm.materializePattern(pidx)) {
+        st.setStatus("out of memory - the phrase could not be created");
+        return;
+    }
     const pat = &sm.patterns[pidx];
     if (row >= pat.len()) return;
     const before = pat.rows_data[row];
@@ -7004,6 +6777,10 @@ fn applyUndoRecord(
         .it_pattern => |p| {
             const m = sess.module orelse return;
             if (p >= m.patterns.len) return;
+            // M27: a REDO can be the first thing to write here (the edit
+            // it replays may have been undone past a reload), so the
+            // restore road pays for the slot exactly like the edit did.
+            m.materializePattern(p) catch return;
             const pat = &m.patterns[p];
             switch (rec.addr) {
                 .cell => |c| {
@@ -7040,21 +6817,8 @@ fn applyUndoRecord(
         },
         .swm_pattern => |p| {
             const sm = sess.sw_module orelse return;
-            // the table LENGTH record (IV.2) rides this scope when the
-            // MAKE gate created the phrase the scope names — so it must
-            // apply even while that phrase does not exist (the redo)
-            if (rec.addr == .pattern_count) {
-                const n = switch (v) {
-                    .word => |x| x,
-                    else => return,
-                };
-                if (!sm.setPatternCount(n)) return;
-                clampSwmPtns(st, sm);
-                syncPattern(st);
-                sess.swm_dirty = true;
-                return;
-            }
             if (p >= sm.patterns.len) return;
+            if (!sm.materializePattern(p)) return; // M27, the restore road
             const pat = &sm.patterns[p];
             switch (rec.addr) {
                 .swrow => |row| {
@@ -7253,21 +7017,6 @@ fn applyUndoRecord(
                     if (!m.setOrders(bytes)) return;
                     st.song.order = @min(st.song.order, m.orders.len - 1);
                 },
-                // the pattern TABLE's length — the other half of "a new
-                // section". Grouped with the order record, so one ^Z
-                // takes both and the module never sits half-grown.
-                .pattern_count => {
-                    const n = switch (v) {
-                        .word => |x| x,
-                        else => return,
-                    };
-                    if (!m.setPatternCount(n)) return;
-                    st.n_patterns = @max(m.patterns.len, 1);
-                    if (st.pattern_idx >= m.patterns.len) {
-                        st.pattern_idx = m.patterns.len - 1;
-                        syncPattern(st);
-                    }
-                },
                 else => return,
             }
             st.song.panel = .orders;
@@ -7306,20 +7055,6 @@ fn applyUndoRecord(
         // it takes back. The cursor follows to the list it touched.
         .swm_seq => |sq| {
             const sm = sess.sw_module orelse return;
-            // "a new section"'s other half (IV.2): the pattern-table
-            // length, grouped with the placing seq record — the IT
-            // .pattern_count precedent, matrix-shaped
-            if (rec.addr == .pattern_count) {
-                const n = switch (v) {
-                    .word => |x| x,
-                    else => return,
-                };
-                if (!sm.setPatternCount(n)) return;
-                clampSwmPtns(st, sm);
-                syncPattern(st);
-                sess.swm_dirty = true;
-                return;
-            }
             if (rec.addr != .seq_all) return;
             const bytes = switch (v) {
                 .blob => |b| b,
@@ -10100,6 +9835,7 @@ fn migrateChipHome(m: *itf.Module, r: *sidrig.Rig, chip: usize) ?usize {
     const from = r.chips[chip].chans;
     if (std.mem.eql(u8, &from, &home)) return 0;
     for (m.patterns) |*pat| {
+        if (!pat.live()) continue; // M27
         for (home) |ch| {
             var row: usize = 0;
             while (row < pat.rows) : (row += 1) {
@@ -10109,6 +9845,7 @@ fn migrateChipHome(m: *itf.Module, r: *sidrig.Rig, chip: usize) ?usize {
     }
     var moved: usize = 0;
     for (m.patterns) |*pat| {
+        if (!pat.live()) continue; // M27
         for (from, home) |src, dst| {
             if (src >= itf.MAX_CHANNELS) continue;
             var row: usize = 0;
@@ -12371,33 +12108,37 @@ fn runSession(
                             // only works in one direction reads worse
                             // than none, and the song screen's ENTER is
                             // the way back to the top.
+                            // THE SLOT LAW (M27): `+` WALKS. There is
+                            // no MAKE gate any more, because there is
+                            // nothing to make — every pattern number in
+                            // the space already exists, empty, exactly
+                            // as it does in IT and SID-Wizard. The old
+                            // second press also PLACED the new pattern
+                            // in the orderlist, which this code's own
+                            // comment worried about out loud ("a
+                            // navigation key that quietly edited the
+                            // arrangement would be worse than one that
+                            // did nothing"); placing is the song
+                            // screen's job and it stayed there.
                             .pattern_next => {
-                                if (swPatternBrowse(sess, &st, 1, false, k.event == .Press)) {
+                                if (swPatternBrowse(&st, 1, false)) {
                                     // an SW column turned ITS OWN phrase
                                 } else if (st.pattern_idx + 1 < st.n_patterns) {
                                     st.pattern_idx += 1;
                                     st.follow = false;
                                     syncPattern(&st);
                                     reportPattern(&st);
-                                } else if (k.event != .Press) {
-                                    // held at the end: browsing repeats,
-                                    // MAKING does not — the gate is a
-                                    // deliberate press, twice
-                                } else if (st.frame_no < st.confirm_pat_until) {
-                                    st.confirm_pat_until = 0;
-                                    growSong(sess, &st);
-                                } else {
-                                    st.confirm_pat_until = st.frame_no + hud.CONFIRM_FRAMES;
+                                } else if (k.event == .Press) {
                                     var buf: [80]u8 = undefined;
-                                    st.setStatusImportant(std.fmt.bufPrint(
+                                    st.setStatus(std.fmt.bufPrint(
                                         &buf,
-                                        "PATTERN {X:0>2} is the last - press + again to MAKE {X:0>2}",
-                                        .{ st.pattern_idx, st.n_patterns },
-                                    ) catch "press + again to make another pattern");
+                                        "PATTERN {X:0>2} is the last number this song has",
+                                        .{st.pattern_idx},
+                                    ) catch "");
                                 }
                             },
                             .pattern_prev => {
-                                if (swPatternBrowse(sess, &st, -1, false, k.event == .Press)) {
+                                if (swPatternBrowse(&st, -1, false)) {
                                     // an SW column turned ITS OWN phrase
                                 } else if (st.pattern_idx > 0) {
                                     st.pattern_idx -= 1;
@@ -12414,10 +12155,10 @@ fn runSession(
                             // song at its edge.
                             .pattern_hop_next, .pattern_hop_prev => {
                                 const step: usize = @max(st.pat_hop, 1);
-                                if (swPatternBrowse(sess, &st, if (act == .pattern_hop_next)
+                                if (swPatternBrowse(&st, if (act == .pattern_hop_next)
                                     @as(i32, @intCast(step))
                                 else
-                                    -@as(i32, @intCast(step)), true, k.event == .Press))
+                                    -@as(i32, @intCast(step)), true))
                                 {
                                     // an SW column hopped its own phrase
                                 } else {

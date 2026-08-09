@@ -337,6 +337,7 @@ fn parkedCells(st: *const hud.State, chans: [sidrig.VOICES]u8) usize {
     const m = st.module orelse return 0;
     var n: usize = 0;
     for (m.patterns) |*pat| {
+        if (!pat.live()) continue; // M27: the shared silence holds nothing
         for (chans) |ch| {
             if (ch >= sidrig.MAX_CHANNELS) continue;
             var row: usize = 0;
@@ -456,7 +457,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     // the counts sit on the right edge — the same column every FILES
     // row's tail speaks, and the 80-col floor keeps them whole
     countsLine(c, fy, &buf, "{d} patterns  {d} samples  {d} instruments", .{
-        m.patterns.len, m.samples.len, m.instruments.len,
+        m.patternCount(), m.sampleCount(), m.instrumentCount(),
     });
 
     c.putStr(X, fy + 1, "SWI POOL", theme.sid_hdr, theme.bg);
@@ -571,18 +572,18 @@ fn drawSwmInfo(c: *TextCanvas, st: *const hud.State, buf: []u8, y: usize) void {
         const full = std.fmt.bufPrint(buf, "\"{s}\"  {d}x multispeed  {d} patterns  {d} W##" ++
             "  -  {d} SIDs all CENTRED (the chips are the file's, not the rig's)", .{
             swmod.authorTrim(&sm.header), sm.header.fspeed,
-            sm.patterns.len,              sm.instruments.len,
+            sm.patternCount(),            sm.instrumentCount(),
             sm.chips(),
         }) catch return;
         if (full.len <= room) break :blk full;
         break :blk std.fmt.bufPrint(buf, "\"{s}\"  {d}x multispeed  {d} patterns  {d} W##" ++
             "  -  {d} SIDs all CENTRED", .{
             swmod.authorTrim(&sm.header), sm.header.fspeed,
-            sm.patterns.len,              sm.instruments.len,
+            sm.patternCount(),            sm.instrumentCount(),
             sm.chips(),
         }) catch return;
     } else std.fmt.bufPrint(buf, "\"{s}\"  {d}x multispeed  {d} patterns  {d} instruments (W##)", .{
-        swmod.authorTrim(&sm.header), sm.header.fspeed, sm.patterns.len, sm.instruments.len,
+        swmod.authorTrim(&sm.header), sm.header.fspeed, sm.patternCount(), sm.instrumentCount(),
     }) catch return;
     c.putStr(VAL_X, y, s[0..@min(s.len, room)], theme.text, theme.bg);
 }

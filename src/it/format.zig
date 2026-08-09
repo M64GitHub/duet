@@ -40,13 +40,49 @@ pub const Cell = struct {
 
 pub const MAX_CHANNELS: usize = 64;
 
+/// THE SHARED SILENCE (M27). 254 pattern slots × 64 rows × 64 channels
+/// of real storage would be 6 MB of nothing, so an untyped-in slot
+/// BORROWS this one read-only block instead — and that choice is what
+/// makes materializing SAFE AGAINST A RUNNING TRANSPORT.
+///
+/// The naive lazy form (`cells = &.{}`, allocate on the first
+/// keystroke) publishes a slice by storing a POINTER and a LENGTH,
+/// which the audio thread can read torn: new pointer + old length is
+/// harmless, but OLD pointer + NEW length reads past a zero-length
+/// slice. That is the one shape the ORDERS_CAP argument says a live
+/// walk cannot survive. Borrowing instead means **both halves are
+/// always valid and the length never changes** — an empty 64-row
+/// pattern and its materialized twin are the same 4096 cells — so a
+/// torn read yields silence or content and never garbage.
+///
+/// It is `const` on purpose: a write path that forgot to materialize
+/// faults immediately in .rodata instead of silently smearing one
+/// stray note across every empty pattern in the song.
+pub const EMPTY_CELLS: [64 * MAX_CHANNELS]Cell = @splat(.{});
+
+/// The borrowed block for a `rows`-tall empty pattern.
+pub fn emptyCells(rows: u16) []Cell {
+    const n = @min(@as(usize, rows) * MAX_CHANNELS, EMPTY_CELLS.len);
+    // the cast is the read-only promise being kept by `live()`: nothing
+    // may write through this, and `materializePattern` is the only road
+    // off it.
+    return @constCast(EMPTY_CELLS[0..n]);
+}
+
 pub const Pattern = struct {
     rows: u16,
     /// rows * 64, row-major: cells[row * 64 + chan]
     cells: []Cell,
 
     pub fn at(self: *const Pattern, row: usize, chan: usize) Cell {
-        return self.cells[row * MAX_CHANNELS + chan];
+        const i = row * MAX_CHANNELS + chan;
+        return if (i < self.cells.len) self.cells[i] else .{};
+    }
+
+    /// Has anybody typed in here yet? `false` = the slot is addressable
+    /// but its storage is still THE SHARED SILENCE (see EMPTY_CELLS).
+    pub fn live(self: *const Pattern) bool {
+        return self.cells.ptr != &EMPTY_CELLS;
     }
 
     /// THE SLOT LAW (M27): is this slot EMPTY — not "does it exist".
@@ -57,6 +93,7 @@ pub const Pattern = struct {
     /// this is that test, named, so the writer and the COUNT cannot
     /// drift apart.
     pub fn isBlank(self: *const Pattern) bool {
+        if (!self.live()) return true; // the shared silence, by definition
         if (self.cells.len == 0) return true;
         if (self.rows != 64) return false;
         for (self.cells) |c| {
@@ -303,11 +340,24 @@ pub const ORDERS_CAP: usize = 256;
 
 /// ... and the same trick for the PATTERN TABLE, for the same reason:
 /// `patterns` is what the audio thread indexes to find the rows it is
-/// about to play, so appending must never move it. A slot is filled
-/// COMPLETELY before the length grows, which makes "create a pattern"
-/// as safe against a running transport as writing an order byte.
-/// 24 bytes a slot, so the whole reservation is ~6 KB.
+/// about to play, so it must never move. 24 bytes a slot, so the whole
+/// reservation is ~6 KB.
 pub const PATTERNS_CAP: usize = 256;
+
+/// THE SLOT LAW's pattern ADDRESS SPACE (M27): `$00-$FD`, because
+/// `$FE` is `+++` and `$FF` is `---` in the orderlist, so those two
+/// numbers can never name a pattern. The byte's own rail minus its two
+/// reserved markers — the same argument that put the instrument cap at
+/// `$FF`. Every one of these slots EXISTS from load; the ones nobody
+/// typed in carry no cells (`Pattern.live`).
+pub const PATTERNS_MAX: usize = 0xFE;
+
+/// THE SLOT LAW's rack ADDRESS SPACES (M27), m64's ruling: `$FF`, the
+/// ins byte's own rail. Not IT's 99 — that reads as `63` on a screen
+/// where VII.1/VII.2 made every address hex, and VII.2 had already let
+/// the pattern GRID name `$C8` while the RACK could not hold it.
+pub const SAMPLES_MAX: usize = 0xFF;
+pub const INSTRUMENTS_MAX: usize = 0xFF;
 
 pub const Flags = struct {
     stereo: bool = false,
@@ -389,50 +439,39 @@ pub const Module = struct {
         self.orders = buf[0..src.len];
     }
 
-    /// Install the pattern table at full capacity (see PATTERNS_CAP);
-    /// `src` is copied into its head. Every construction path goes
-    /// through here, so `patterns.ptr == patterns_buf.ptr` holds by
-    /// construction.
+    /// Install the pattern table (M27): **every slot exists.** `src` is
+    /// copied into the head and the rest are born as empty 64-row
+    /// patterns with no storage, so `patterns.len` is `PATTERNS_MAX`
+    /// from the moment a module exists and nothing ever "creates" a
+    /// pattern — the number was always there.
     pub fn initPatterns(self: *Module, src: []const Pattern) !void {
         const a = self.arena.allocator();
         const cap = @max(PATTERNS_CAP, src.len);
         const buf = try a.alloc(Pattern, cap);
         @memcpy(buf[0..src.len], src);
-        @memset(buf[src.len..], Pattern{ .rows = 64, .cells = &.{} });
+        @memset(buf[src.len..], Pattern{ .rows = 64, .cells = emptyCells(64) });
         self.patterns_buf = buf;
-        self.patterns = buf[0..src.len];
+        self.patterns = buf[0..@max(PATTERNS_MAX, src.len)];
     }
 
-    /// A fresh empty pattern at the end of the table. The cells are
-    /// allocated and the slot filled BEFORE the length grows, so the
-    /// audio thread can only ever see a table that is entirely valid —
-    /// which is what lets a pattern be created while the song plays.
-    /// Returns its 0-based number.
-    pub fn appendPattern(self: *Module, rows: u16) !usize {
-        if (rows == 0) return error.BadPattern;
-        if (self.patterns.len >= self.patterns_buf.len) return error.TooManyPatterns;
+    /// Pay for a slot's storage the first time somebody types in it
+    /// (M27). Idempotent, and the ONLY road from "addressable" to
+    /// "live". Module surgery — the audio thread reads `cells`, so this
+    /// runs with the graph torn down or before the slot can be reached
+    /// by the transport (an empty pattern reads as empty either way,
+    /// which is why `Pattern.at` guards rather than trusting callers).
+    pub fn materializePattern(self: *Module, idx: usize) !void {
+        if (idx >= self.patterns.len) return error.BadPattern;
+        const pat = &self.patterns[idx];
+        if (pat.live()) return;
+        const rows: u16 = if (pat.rows == 0) 64 else pat.rows;
         const a = self.arena.allocator();
         const cells = try a.alloc(Cell, @as(usize, rows) * MAX_CHANNELS);
         @memset(cells, .{});
-        const idx = self.patterns.len;
-        self.patterns_buf[idx] = .{ .rows = rows, .cells = cells };
-        self.patterns = self.patterns_buf[0 .. idx + 1];
-        return idx;
-    }
-
-    /// Undo's side of appendPattern: put the count back. Growing again
-    /// re-exposes the SAME slot (the arena never frees), so a redo
-    /// returns the pattern with whatever was written into it.
-    pub fn setPatternCount(self: *Module, n: usize) bool {
-        if (n == 0 or n > self.patterns_buf.len) return false;
-        if (n > self.patterns.len) {
-            // only re-expose slots that were really built
-            for (self.patterns_buf[self.patterns.len..n]) |p| {
-                if (p.cells.len == 0) return false;
-            }
-        }
-        self.patterns = self.patterns_buf[0..n];
-        return true;
+        // SAME LENGTH as the block it replaces, so the publish is a
+        // pointer swap the audio thread cannot read into trouble.
+        pat.cells = cells;
+        pat.rows = rows;
     }
 
     /// Room for one more position. False means the list is at its cap,
@@ -632,7 +671,16 @@ pub const Module = struct {
         if (idx >= self.patterns.len or rows == 0) return error.BadPattern;
         const pat = &self.patterns[idx];
         if (pat.rows == rows) return;
+        // M27: setting a length is somebody's decision, so it MATERIALIZES
+        // the slot — that is the whole difference between "the default 64"
+        // and "I chose 32", and `isBlank` reads it as content.
         const a = self.arena.allocator();
+        if (!pat.live()) {
+            const fresh = try a.alloc(Cell, @as(usize, rows) * MAX_CHANNELS);
+            @memset(fresh, .{});
+            pat.* = .{ .rows = rows, .cells = fresh };
+            return;
+        }
         const cells = try a.alloc(Cell, @as(usize, rows) * MAX_CHANNELS);
         @memset(cells, .{});
         const keep: usize = @min(pat.rows, rows);
@@ -676,6 +724,7 @@ pub const Module = struct {
         var max_chan: usize = 0;
         var any = false;
         for (self.patterns) |*pat| {
+            if (!pat.live()) continue; // M27: most slots are addressable, not typed in
             var row: usize = 0;
             while (row < pat.rows) : (row += 1) {
                 var chan: usize = 0;
@@ -912,15 +961,21 @@ test "slot law: the counts walk down from the top, and patterns floor at 1" {
     m.samples[0] = .{};
     try t.expectEqual(@as(usize, 0), m.sampleCount());
 
-    _ = try m.appendPattern(64);
-    _ = try m.appendPattern(64);
-    try t.expectEqual(@as(usize, 1), m.patternCount()); // all three empty
+    // EVERY pattern number exists from birth (M27) — nothing is created
+    try t.expectEqual(PATTERNS_MAX, m.patterns.len);
+    try t.expect(!m.patterns[2].live()); // ... but only slot 0 is paid for
+    try t.expectEqual(@as(usize, 1), m.patternCount()); // all of them empty
+
+    try m.materializePattern(2);
     m.patterns[2].cells[0] = .{ .note = 61, .ins = 1 };
     try t.expectEqual(@as(usize, 3), m.patternCount()); // ... the sparse table
 
     // a RESIZED pattern is content even with nothing in it (schism's rule)
     m.patterns[2].cells[0] = .{};
     try t.expectEqual(@as(usize, 1), m.patternCount());
-    try m.resizePattern(2, 32);
-    try t.expectEqual(@as(usize, 3), m.patternCount());
+    try m.resizePattern(0x20, 32); // straight to a slot nobody visited
+    try t.expectEqual(@as(usize, 0x21), m.patternCount());
+
+    // and the shared silence is SHARED: two untouched slots, one block
+    try t.expectEqual(m.patterns[5].cells.ptr, m.patterns[9].cells.ptr);
 }

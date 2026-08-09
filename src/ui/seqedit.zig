@@ -48,14 +48,10 @@ pub const Ctx = struct {
     /// stops there — a number you cannot play is not a number you meant.
     max_pattern: u8 = 1,
     n_subtunes: usize = 1,
-    /// The lowest pattern no track of this subtune places — what `N`
-    /// inserts. null = every pattern is placed, so `N` asks the caller
-    /// to CREATE one (IV.2).
+    /// The lowest phrase number no track of this subtune places — what
+    /// `N` inserts. null = every one of them is placed already, which
+    /// M27 makes a plain refusal: nothing is ever created.
     next_unused: ?u8 = null,
-    /// Room for one more pattern in the module's table ($7F, SW's own
-    /// ceiling). false + every-pattern-placed = `N` refuses with the
-    /// format's number.
-    can_create: bool = true,
 };
 
 pub const Key = union(enum) {
@@ -86,7 +82,6 @@ pub const Action = union(enum) {
     /// the module owns the table) and inserts it here. `on_cursor`
     /// carries the END-mark rule the unused-pattern path already
     /// speaks: true = land ON a terminal last entry, false = after.
-    create_new: struct { on_cursor: bool },
     /// ENTER on a pattern: show it on the grid (1-based SW number).
     show_pattern: u8,
     /// ENTER on a jump: follow it to its target row.
@@ -131,13 +126,12 @@ pub fn key(seq: []const u8, pos: usize, ctx: Ctx, k: Key) Action {
                 else => false,
             };
             const on_cursor = terminal and pos + 1 >= ctx.n_entries;
-            const nu = ctx.next_unused orelse {
-                // every pattern is placed: MAKE one (IV.2) — unless
-                // the format itself is out of numbers
-                if (!ctx.can_create) return .{
-                    .refuse = "every pattern is placed - and the format caps at 127",
-                };
-                return .{ .create_new = .{ .on_cursor = on_cursor } };
+            // M27: `N` places the lowest phrase number this subtune
+            // does not place yet. It never CREATES — all 127 of
+            // SID-Wizard's numbers exist from load — so running out of
+            // unplaced ones is simply a refusal.
+            const nu = ctx.next_unused orelse return .{
+                .refuse = "every phrase number is already placed here",
             };
             if (on_cursor)
                 return .{ .insert = .{ .pattern = nu } };
@@ -456,16 +450,12 @@ test "n repeats, N places the unused pattern with the END-mark rule" {
     try t.expectEqual(swmod.SeqEntry{ .pattern = 3 }, press(2, .insert_new).insert_after);
     // ... but ON a terminal last entry (here the loop jump)
     try t.expectEqual(swmod.SeqEntry{ .pattern = 3 }, press(6, .insert_new).insert);
-    // every pattern placed: N asks the caller to MAKE one (IV.2), the
-    // END-mark rule riding along...
+    // every phrase number placed: N refuses with the reason (M27 — it
+    // never CREATED anything; the numbers were always there)
     var full = CTX;
     full.next_unused = null;
-    try t.expect(!key(&SEQ, 2, full, .insert_new).create_new.on_cursor);
-    try t.expect(key(&SEQ, 6, full, .insert_new).create_new.on_cursor);
-    // ... unless the format is out of numbers — then the reason comes
-    // back, not silence
-    full.can_create = false;
-    try t.expect(key(&SEQ, 0, full, .insert_new) == .refuse);
+    try t.expect(key(&SEQ, 2, full, .insert_new) == .refuse);
+    try t.expect(key(&SEQ, 6, full, .insert_new) == .refuse);
 }
 
 test "delete keeps one entry; ENTER opens, follows, or explains" {

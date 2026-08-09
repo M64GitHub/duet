@@ -22,7 +22,7 @@ pub fn infoText(gpa: std.mem.Allocator, m: *const itf.Module) ![]u8 {
         m.global_vol, m.mix_vol, m.speed, m.tempo, m.pan_sep, m.pwd,
     });
     try w.print("ORD {d}  INS {d}  SMP {d}  PAT {d}\n", .{
-        m.orders.len, m.instruments.len, m.samples.len, m.patterns.len,
+        m.orders.len, m.instrumentCount(), m.sampleCount(), m.patternCount(),
     });
 
     try w.writeAll("ORDERS ");
@@ -36,9 +36,9 @@ pub fn infoText(gpa: std.mem.Allocator, m: *const itf.Module) ![]u8 {
     }
     try w.writeAll("\n");
 
-    if (m.samples.len > 0) {
+    if (m.sampleCount() > 0) {
         try w.writeAll("SAMPLES\n");
-        for (m.samples, 1..) |*s, i| {
+        for (m.samples[0..m.sampleCount()], 1..) |*s, i| {
             try w.print("  {d:0>2} \"{s}\" len={d} c5={d} vol={d} gvl={d}", .{
                 i, s.name, s.length, s.c5speed, s.vol, s.global_vol,
             });
@@ -56,12 +56,12 @@ pub fn infoText(gpa: std.mem.Allocator, m: *const itf.Module) ![]u8 {
         }
     }
 
-    if (m.instruments.len > 0) {
+    if (m.instrumentCount() > 0) {
         const NNA = [_][]const u8{ "cut", "cont", "off", "fade" };
         const DCT = [_][]const u8{ "off", "note", "smp", "ins" };
         const DCA = [_][]const u8{ "cut", "off", "fade" };
         try w.writeAll("INSTRUMENTS\n");
-        for (m.instruments, 1..) |*ins, i| {
+        for (m.instruments[0..m.instrumentCount()], 1..) |*ins, i| {
             try w.print("  {d:0>2} \"{s}\" nna={s} dct={s} dca={s} fade={d} gbv={d}", .{
                 i,               ins.name,
                 NNA[ins.nna],    DCT[ins.dct],
@@ -90,7 +90,7 @@ pub fn patternText(gpa: std.mem.Allocator, m: *const itf.Module, idx: usize) ![]
     const w = out.writer(gpa);
 
     if (idx >= m.patterns.len) {
-        try w.print("no pattern {d} (module has {d})\n", .{ idx, m.patterns.len });
+        try w.print("no pattern {d} (module has {d})\n", .{ idx, m.patternCount() });
         return out.toOwnedSlice(gpa);
     }
     const pat = &m.patterns[idx];

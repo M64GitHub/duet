@@ -100,7 +100,6 @@ pub const Addr = union(enum) {
     /// re-exposes the same slot with whatever was written into it.
     /// Rides with the `.orders` scope because "another section" is one
     /// gesture on the order list, not two.
-    pattern_count: u16,
     /// The WHOLE SWM sequence, as a blob (`.swm_seq` scope). An entry
     /// is one OR two bytes and every structural edit relocates jump
     /// operands, so there is no patch smaller than the list — and at
@@ -959,7 +958,6 @@ pub fn addrText(addr: Addr, buf: []u8) []const u8 {
         .order => |o| std.fmt.bufPrint(buf, "ORDER {X:0>2}", .{o}) catch "order",
         .orders_all => "STRUCTURE", // insert, delete, a new section
         .seq_all => "SEQUENCE", // describe() diffs the blobs into a row
-        .pattern_count => |p| std.fmt.bufPrint(buf, "NEW PATTERN {X:0>2}", .{p}) catch "new pattern",
         // the FIELD name is the editor's vocabulary, not this module's —
         // hud.undoWhere finishes the label (same split as .smp_field)
         .chan_field => |c| std.fmt.bufPrint(buf, "CH{d:0>2}", .{c.chan + 1}) catch "channel",
@@ -1145,9 +1143,6 @@ pub fn describe(rec: Record, buf: []u8) []const u8 {
             where, valText(rec.before), valText(rec.after),
         }) catch where,
         .ins_whole, .orders_all, .proj_field, .ii_map_all => std.fmt.bufPrint(buf, "{s}", .{where}) catch where,
-        .pattern_count => std.fmt.bufPrint(buf, "{s}  {d} > {d} patterns", .{
-            where, wordOf(rec.before), wordOf(rec.after),
-        }) catch where,
         // the record is the whole sequence twice over, so the line can
         // be the DIFF: the one entry that changed, appeared or went —
         // in the matrix's own glyphs, jump operands as row numbers

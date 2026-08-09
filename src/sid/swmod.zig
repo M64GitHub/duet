@@ -159,12 +159,34 @@ pub const Pattern = struct {
     pub fn len(self: *const Pattern) usize {
         return self.rows_data.len;
     }
+
+    /// Has anybody typed in here yet? `false` = the slot is addressable
+    /// but its rows are still THE SHARED SILENCE (see EMPTY_ROWS) — it
+    /// still HAS a length, drawn and played as empty rows, so a phrase
+    /// number is usable before anything creates it.
+    pub fn live(self: *const Pattern) bool {
+        return self.rows_data.ptr != &EMPTY_ROWS;
+    }
 };
 
 /// The longest pattern the WRITER can emit (SWM-spec.src's 248 rows /
 /// 249 stream bytes — swwriter enforces both). Also the row capacity
 /// behind every loader-made pattern, so resizing is a length move.
 pub const ROWS_CAP: usize = 248;
+
+/// THE SHARED SILENCE, SW-shaped (M27) — the IT side's `EMPTY_CELLS`
+/// argument, one row struct wide: an untyped-in phrase BORROWS this
+/// read-only block at its own length, so publishing a materialized
+/// phrase swaps a POINTER while the LENGTH stays put and the audio
+/// thread can never read a torn slice into garbage. `const` on purpose:
+/// a write path that skipped `materializePattern` faults in .rodata
+/// instead of smearing a note across every empty phrase in the module.
+pub const EMPTY_ROWS: [ROWS_CAP]Row = @splat(.{});
+
+/// The borrowed block for an `n`-row empty phrase.
+pub fn emptyRows(n: usize) []Row {
+    return @constCast(EMPTY_ROWS[0..@min(n, ROWS_CAP)]);
+}
 
 /// The allocation behind every live pattern: `@max(ROWS_CAP, n)` rows,
 /// so the length can move without the pointer ever moving (allocSeq's
@@ -182,7 +204,7 @@ pub fn allocPatternRows(a: std.mem.Allocator, src: []const Row) ![]Row {
 /// so an oversize foreign pattern still has its original length and a
 /// shorter one sits in a ROWS_CAP buffer.
 pub fn freePatternRows(a: std.mem.Allocator, rows_data: []Row) void {
-    if (rows_data.len == 0) return;
+    if (rows_data.len == 0 or rows_data.ptr == &EMPTY_ROWS) return; // the shared silence is static
     a.free(rows_data.ptr[0..@max(ROWS_CAP, rows_data.len)]);
 }
 
@@ -250,10 +272,15 @@ pub fn computeChordBases(chords: []const u8, bases: *[MAX_CHORDS]u8) void {
 /// is the ONLY one that may create or free a heap module's table (the
 /// allocSeq contract, third application) — `deinit` frees the CAPACITY
 /// region, so a table built any other way is an invalid free waiting.
-pub fn allocPatternTable(a: std.mem.Allocator, n: usize) ![]Pattern {
+pub fn allocPatternTable(a: std.mem.Allocator, n: usize, dpl: u8) ![]Pattern {
     const buf = try a.alloc(Pattern, @max(PATTERNS_CAP, n));
-    for (buf) |*p| p.* = .{ .rows_data = &.{}, .rows = 0 };
-    return buf[0..n];
+    const armed: u8 = if (dpl == 0) 64 else dpl;
+    for (buf) |*p| p.* = .{ .rows_data = emptyRows(armed), .rows = armed };
+    // THE SLOT LAW (M27): the table IS the address space. Every one of
+    // SID-Wizard's 127 pattern numbers exists from the moment a module
+    // does; the ones nobody typed in carry no rows (`Pattern.live`), so
+    // the whole reservation is 3 KB rather than 127 x 248 rows.
+    return buf[0..@max(PATTERNS_CAP, n)];
 }
 
 /// The other half: parked slots (an undone create) own rows too, so
@@ -374,6 +401,7 @@ pub const SwModule = struct {
     pub fn patternIsBlank(self: *const SwModule, idx: usize) bool {
         if (idx >= self.patterns.len) return true;
         const p = &self.patterns[idx];
+        if (!p.live()) return true; // the shared silence, by definition
         if (p.rows_data.len == 0) return true;
         if (p.rows_data.len != @as(usize, self.header.default_pattern_len)) return false;
         for (p.rows_data) |r| {
@@ -475,6 +503,9 @@ pub const SwModule = struct {
     /// oversize pattern, which stays read-only).
     pub fn setPatternLen(self: *SwModule, idx: usize, new_rows: usize) bool {
         if (idx >= self.patterns.len) return false;
+        // M27: choosing a length IS content, so it pays for the slot —
+        // and the shared-silence block is read-only besides.
+        if (!self.materializePattern(idx)) return false;
         const p = &self.patterns[idx];
         if (p.rows_data.len == 0 or p.rows_data.len > ROWS_CAP) return false;
         if (new_rows == 0 or new_rows > ROWS_CAP) return false;
@@ -494,6 +525,7 @@ pub const SwModule = struct {
     /// back). Same contract and ordering as setPatternLen.
     pub fn setPatternRows(self: *SwModule, idx: usize, rows: []const Row) bool {
         if (idx >= self.patterns.len) return false;
+        if (!self.materializePattern(idx)) return false; // M27, as setPatternLen
         const p = &self.patterns[idx];
         if (p.rows_data.len == 0 or p.rows_data.len > ROWS_CAP) return false;
         if (rows.len == 0 or rows.len > ROWS_CAP) return false;
@@ -530,49 +562,23 @@ pub const SwModule = struct {
         return true;
     }
 
-    /// A fresh pattern at the end of the table (IV.2), born EMPTY at
-    /// the header's default length. LIVE under a running transport:
-    /// the slot — a parked one from an undone create included — is
-    /// filled before the LENGTH grows, and the capacity-backed table
-    /// pointer never moves (the player re-reads `patterns` per access
-    /// and clamps every index). null = the format's own $7F ceiling.
-    pub fn appendPattern(self: *SwModule) ?usize {
-        const n = self.patterns.len;
-        if (n >= PATTERNS_CAP) return null;
-        const buf = self.patterns.ptr[0..PATTERNS_CAP];
-        const dpl: usize =
-            @min(@max(@as(usize, self.header.default_pattern_len), 1), ROWS_CAP);
-        if (buf[n].rows_data.len == 0) {
-            var tmp: [ROWS_CAP]Row = undefined;
-            @memset(tmp[0..dpl], .{});
-            buf[n].rows_data = allocPatternRows(self.allocator, tmp[0..dpl]) catch return null;
-        } else {
-            // a parked slot: re-arm it EMPTY — a fresh create is a
-            // fresh pattern; only setPatternCount (the redo road)
-            // re-exposes old content
-            const cap_rows = buf[n].rows_data.ptr[0..ROWS_CAP];
-            @memset(cap_rows[0..dpl], .{});
-            buf[n].rows_data = cap_rows[0..dpl];
-        }
-        buf[n].rows = @intCast(dpl);
-        self.patterns = buf[0 .. n + 1];
-        return n;
-    }
-
-    /// Undo's side of appendPattern (the IT setPatternCount,
-    /// SW-shaped): the count moves over the capacity table. Shrink
-    /// PARKS slots — rows stay allocated so a redo re-exposes the
-    /// pattern with whatever was written into it; grow only re-exposes
-    /// slots a create really built.
-    pub fn setPatternCount(self: *SwModule, n: usize) bool {
-        if (n == 0 or n > PATTERNS_CAP) return false;
-        const buf = self.patterns.ptr[0..PATTERNS_CAP];
-        if (n > self.patterns.len) {
-            for (buf[self.patterns.len..n]) |p| {
-                if (p.rows_data.len == 0) return false;
-            }
-        }
-        self.patterns = buf[0..n];
+    /// Pay for a phrase's rows the first time somebody types in it
+    /// (M27). Idempotent, and the ONLY road from "addressable" to
+    /// "live". LIVE under a running transport: the rows are filled
+    /// before `rows_data` grows to reach them, and the capacity-backed
+    /// table pointer never moves (the player re-reads `patterns` on
+    /// every access and `rowAt` clamps). false = out of range.
+    pub fn materializePattern(self: *SwModule, idx: usize) bool {
+        if (idx >= self.patterns.len) return false;
+        const p = &self.patterns[idx];
+        if (p.live()) return true;
+        // SAME LENGTH as the block it replaces, so the publish is a
+        // pointer swap the audio thread cannot read into trouble.
+        const dpl: usize = @min(@max(p.rows_data.len, 1), ROWS_CAP);
+        var tmp: [ROWS_CAP]Row = undefined;
+        @memset(tmp[0..dpl], .{});
+        p.rows_data = allocPatternRows(self.allocator, tmp[0..dpl]) catch return false;
+        p.rows = @intCast(dpl);
         return true;
     }
 
@@ -659,7 +665,7 @@ pub fn createTemplate(gpa: std.mem.Allocator) !*SwModule {
         if (mod.tempo_table.len > 0) gpa.free(mod.tempo_table);
         if (mod.subtune_tempos.len > 0) gpa.free(mod.subtune_tempos);
     }
-    const pats = try allocPatternTable(gpa, 1);
+    const pats = try allocPatternTable(gpa, 1, 64);
     mod.patterns = pats;
     var empty: [ROWS_CAP]Row = undefined;
     @memset(empty[0..64], .{});
@@ -839,7 +845,7 @@ pub fn load(allocator: std.mem.Allocator, bytes: []const u8) LoadError!*SwModule
     // SWMconvert.c ProcessSWMver1's expansion loop — the expanded byte
     // stream is then decoded into fixed Rows and dropped.
     {
-        const pats = try allocPatternTable(allocator, pat_amount);
+        const pats = try allocPatternTable(allocator, pat_amount, mod.header.default_pattern_len);
         mod.patterns = pats;
         var i: usize = pat_amount;
         while (i > 0) {
@@ -1267,7 +1273,7 @@ test "corpus: every vendored module loads with sane structure" {
         try std.testing.expect(std.mem.endsWith(u8, e.name, mod.layout.ext));
         chips_seen[mod.chips() - 1] += 1;
         try std.testing.expect(mod.header.fspeed >= 1 and mod.header.fspeed <= 8);
-        try std.testing.expect(mod.patterns.len > 0);
+        try std.testing.expect(mod.patternCount() > 0);
         try std.testing.expect(mod.sequences.len % mod.tracks() == 0);
         // one orderlist per track per subtune, and at least one subtune
         try std.testing.expectEqual(
@@ -1275,7 +1281,7 @@ test "corpus: every vendored module loads with sane structure" {
             mod.subtuneCount() * mod.tracks(),
         );
         try std.testing.expect(mod.subtuneCount() >= 1);
-        for (mod.patterns) |p| {
+        for (mod.patterns[0..mod.patternCount()]) |p| {
             // the decoded stream and the file's row-count byte agree —
             // the invariant that makes rows_data the transport's truth
             // (the byte-walk ended at the $FF exactly where the row
@@ -1324,7 +1330,7 @@ test "childhood.sws: a 2SID module is six tracks over two chips" {
     try std.testing.expectEqual(@as(usize, 6), mod.tracks());
     try std.testing.expectEqual(@as(usize, 6), mod.sequences.len);
     try std.testing.expectEqual(@as(usize, 1), mod.subtuneCount());
-    try std.testing.expectEqual(@as(usize, 73), mod.patterns.len);
+    try std.testing.expectEqual(@as(usize, 73), mod.patternCount());
     try std.testing.expectEqual(@as(usize, 11), mod.instruments.len);
     // the highlight that MOVED: byte 5 is a mute/solo $FF in 2SID, and
     // reading it there (the 1SID home) would report 255
@@ -1349,7 +1355,7 @@ test "3SID and 4SID: the re-packed header parses too" {
         defer mod.deinit();
         try std.testing.expectEqual(c.chips, mod.chips());
         try std.testing.expectEqual(c.chips * 3, mod.sequences.len);
-        try std.testing.expectEqual(c.pats, mod.patterns.len);
+        try std.testing.expectEqual(c.pats, mod.patternCount());
         try std.testing.expectEqual(c.ins, mod.instruments.len);
         try std.testing.expectEqual(@as(u8, 4), mod.header.highlight);
         try std.testing.expectEqual(@as(u8, 64), mod.header.default_pattern_len);
@@ -1477,7 +1483,7 @@ test "setSeq: capacity-backed publish, pointer never moves" {
         .allocator = gpa,
         .header = undefined,
         .sequences = seqs,
-        .patterns = try allocPatternTable(gpa, 0),
+        .patterns = try allocPatternTable(gpa, 0, 64),
         .instruments = try gpa.alloc(swinst.SwInstrument, 0),
         .chords = try gpa.alloc(u8, 0),
         .chord_bases = @splat(0),
@@ -1501,7 +1507,7 @@ test "setSeq: capacity-backed publish, pointer never moves" {
 test "setPatternLen/setPatternRows: capacity-backed, pointer never moves" {
     const gpa = std.testing.allocator;
     const mod = try gpa.create(SwModule);
-    const pats = try allocPatternTable(gpa, 2);
+    const pats = try allocPatternTable(gpa, 2, 64);
     const src = [_]Row{
         .{ .note = 0x20, .ins = 1 },
         .{ .note = 0x22 },
@@ -1509,10 +1515,17 @@ test "setPatternLen/setPatternRows: capacity-backed, pointer never moves" {
         .{ .note = 0x24, .ins = 2, .fx = 0x03, .val = 0x40 },
     };
     pats[0] = .{ .rows_data = try allocPatternRows(gpa, &src), .rows = 4 };
-    // pats[1] stays the table's park-init: degenerate, read-only
+    // pats[1..] stay on the shared silence until something claims them
     mod.* = .{
         .allocator = gpa,
-        .header = undefined,
+        .header = .{
+            .fspeed = 1,
+            .highlight = 4,
+            .default_pattern_len = 64,
+            .driver_type = 0,
+            .tuning_type = 0,
+            .author = @splat(' '),
+        },
         .sequences = try gpa.alloc([]u8, 0),
         .patterns = pats,
         .instruments = try gpa.alloc(swinst.SwInstrument, 0),
@@ -1539,18 +1552,24 @@ test "setPatternLen/setPatternRows: capacity-backed, pointer never moves" {
     try std.testing.expect(mod.setPatternRows(0, &src));
     try std.testing.expectEqual(base, mod.patterns[0].rows_data.ptr);
     try std.testing.expectEqualSlices(Row, &src, mod.patterns[0].rows_data);
-    // the rails: 0 rows, past ROWS_CAP, a degenerate pattern, bad idx
+    // the rails: 0 rows, past ROWS_CAP, past the address space
     try std.testing.expect(!mod.setPatternLen(0, 0));
     try std.testing.expect(!mod.setPatternLen(0, ROWS_CAP + 1));
     try std.testing.expect(mod.setPatternLen(0, ROWS_CAP)); // the cap itself is legal
-    try std.testing.expect(!mod.setPatternLen(1, 8));
-    try std.testing.expect(!mod.setPatternLen(2, 8));
+    // M27: an UNTOUCHED slot is no longer read-only — setting its length
+    // is a decision, so it claims the slot and takes the value
+    try std.testing.expect(!mod.patterns[1].live());
+    try std.testing.expect(mod.setPatternLen(1, 8));
+    try std.testing.expect(mod.patterns[1].live());
+    try std.testing.expectEqual(@as(usize, 8), mod.patterns[1].len());
+    // only a number this song does not HAVE is refused
+    try std.testing.expect(!mod.setPatternLen(PATTERNS_CAP, 8));
 }
 
 test "combinationRows: the axis is the UNION of the shown phrases" {
     const gpa = std.testing.allocator;
     const mod = try gpa.create(SwModule);
-    const pats = try allocPatternTable(gpa, 3);
+    const pats = try allocPatternTable(gpa, 3, 64);
     var six: [6]Row = @splat(.{});
     var fortyeight: [48]Row = @splat(.{});
     var twentyfour: [24]Row = @splat(.{});
@@ -1577,9 +1596,14 @@ test "combinationRows: the axis is the UNION of the shown phrases" {
     try std.testing.expectEqual(@as(usize, 6), combinationRows(mod, &.{ 0, 0, 0 }));
     // one column is just that column
     try std.testing.expectEqual(@as(usize, 24), combinationRows(mod, &.{2}));
-    // out-of-range slots contribute nothing, and never zero the axis
-    try std.testing.expectEqual(@as(usize, 6), combinationRows(mod, &.{ 0, 99, 40 }));
-    try std.testing.expectEqual(@as(usize, 1), combinationRows(mod, &.{ 99, 40 }));
+    // M27: slots 40 and 99 EXIST (empty, at the module's default length),
+    // so a column showing one contributes that length — which is the
+    // point: those phrase numbers are editable, so they must be drawable
+    try std.testing.expectEqual(@as(usize, 64), combinationRows(mod, &.{ 0, 99, 40 }));
+    try std.testing.expectEqual(@as(usize, 64), combinationRows(mod, &.{ 99, 40 }));
+    // past the address space contributes nothing, and never zeroes the axis
+    try std.testing.expectEqual(@as(usize, 6), combinationRows(mod, &.{ 0, PATTERNS_CAP }));
+    try std.testing.expectEqual(@as(usize, 1), combinationRows(mod, &.{PATTERNS_CAP}));
     try std.testing.expectEqual(@as(usize, 1), combinationRows(mod, &.{}));
     // a resize moves the axis with it — the whole point of the function
     try std.testing.expect(mod.setPatternLen(0, 64));
@@ -1589,10 +1613,10 @@ test "combinationRows: the axis is the UNION of the shown phrases" {
     try std.testing.expectEqual(mod.patterns[0].rows_data.len, mod.patterns[0].len());
 }
 
-test "appendPattern/setPatternCount: capacity table, park and re-expose" {
+test "M27: every phrase number exists, and the first keystroke pays for one" {
     const gpa = std.testing.allocator;
     const mod = try gpa.create(SwModule);
-    const pats = try allocPatternTable(gpa, 1);
+    const pats = try allocPatternTable(gpa, 1, 32);
     pats[0] = .{ .rows_data = try allocPatternRows(gpa, &[_]Row{ .{ .note = 0x20 }, .{} }), .rows = 2 };
     mod.* = .{
         .allocator = gpa,
@@ -1615,31 +1639,32 @@ test "appendPattern/setPatternCount: capacity table, park and re-expose" {
     };
     defer mod.deinit();
 
+    // THE ADDRESS SPACE is the whole table from birth — nothing creates
+    try std.testing.expectEqual(PATTERNS_CAP, mod.patterns.len);
+    // ... and an untyped-in phrase already HAS its length, drawn and
+    // played as empty rows, so the number is usable straight away
+    try std.testing.expectEqual(@as(usize, 32), mod.patterns[40].len());
+    try std.testing.expect(!mod.patterns[40].live());
+    try std.testing.expectEqual(Row{}, mod.patterns[40].rowAt(31));
+    // THE SHARED SILENCE: every empty slot borrows the same block
+    try std.testing.expectEqual(mod.patterns[40].rows_data.ptr, mod.patterns[99].rows_data.ptr);
+
+    // the first keystroke pays for it — same LENGTH, private pointer,
+    // which is what makes the publish safe under a running transport
     const base = mod.patterns.ptr;
-    // born at the header's default length, EMPTY, the pointer holds
-    try std.testing.expectEqual(@as(?usize, 1), mod.appendPattern());
+    try std.testing.expect(mod.materializePattern(40));
     try std.testing.expectEqual(base, mod.patterns.ptr);
-    try std.testing.expectEqual(@as(usize, 2), mod.patterns.len);
-    try std.testing.expectEqual(@as(usize, 32), mod.patterns[1].rows_data.len);
-    try std.testing.expectEqual(@as(u8, 32), mod.patterns[1].rows);
-    try std.testing.expectEqual(Row{}, mod.patterns[1].rows_data[0]);
-    // write into it, park it (the undo road), re-expose it: content kept
-    mod.patterns[1].rows_data[0] = .{ .note = 0x25, .ins = 1 };
-    try std.testing.expect(mod.setPatternCount(1));
-    try std.testing.expectEqual(@as(usize, 1), mod.patterns.len);
-    try std.testing.expect(mod.setPatternCount(2));
-    try std.testing.expectEqual(@as(u8, 0x25), mod.patterns[1].rows_data[0].note);
-    // a slot no create built cannot be re-exposed
-    try std.testing.expect(!mod.setPatternCount(3));
-    // a FRESH create over a parked slot re-arms it EMPTY
-    try std.testing.expect(mod.setPatternCount(1));
-    try std.testing.expectEqual(@as(?usize, 1), mod.appendPattern());
-    try std.testing.expectEqual(Row{}, mod.patterns[1].rows_data[0]);
-    // the ceiling is SW's own $7F
-    var n = mod.patterns.len;
-    while (mod.appendPattern()) |_| n += 1;
-    try std.testing.expectEqual(PATTERNS_CAP, n);
-    try std.testing.expectEqual(@as(?usize, null), mod.appendPattern());
+    try std.testing.expect(mod.patterns[40].live());
+    try std.testing.expectEqual(@as(usize, 32), mod.patterns[40].len());
+    try std.testing.expect(mod.patterns[40].rows_data.ptr != mod.patterns[99].rows_data.ptr);
+    mod.patterns[40].rows_data[0] = .{ .note = 0x25, .ins = 1 };
+    try std.testing.expect(!mod.patternIsBlank(40));
+    try std.testing.expect(mod.patternIsBlank(99));
+    // idempotent, and the content survives a second call
+    try std.testing.expect(mod.materializePattern(40));
+    try std.testing.expectEqual(@as(u8, 0x25), mod.patterns[40].rows_data[0].note);
+    // out of range is the only refusal left
+    try std.testing.expect(!mod.materializePattern(PATTERNS_CAP));
 }
 
 test "removeInstrument/insertInstrument: the bank round-trips a delete" {
@@ -1654,7 +1679,7 @@ test "removeInstrument/insertInstrument: the bank round-trips a delete" {
         .allocator = gpa,
         .header = undefined,
         .sequences = try gpa.alloc([]u8, 0),
-        .patterns = try allocPatternTable(gpa, 0),
+        .patterns = try allocPatternTable(gpa, 0, 64),
         .instruments = bank,
         .chords = try gpa.alloc(u8, 0),
         .chord_bases = @splat(0),
@@ -1728,7 +1753,7 @@ test "demo-example decodes to the researched values" {
 
     try std.testing.expectEqual(@as(u8, 2), mod.header.fspeed); // 2x multispeed
     try std.testing.expectEqual(@as(usize, 1), mod.subtuneCount());
-    try std.testing.expectEqual(@as(usize, 3), mod.patterns.len);
+    try std.testing.expectEqual(@as(usize, 3), mod.patternCount());
     try std.testing.expectEqual(@as(usize, 6), mod.instruments.len);
     // sequences: [01 FF 00] [02 FF 00] [03 FF 00] (pattern n, loop to 0)
     for (mod.sequences, 0..) |s, t| {
@@ -1746,7 +1771,7 @@ test "demo-example decodes to the researched values" {
 test "slot law: the SW counts derive, and the REFERENCE FLOORS hold" {
     const gpa = std.testing.allocator;
     const mod = try gpa.create(SwModule);
-    const pats = try allocPatternTable(gpa, 4);
+    const pats = try allocPatternTable(gpa, 4, 64);
     for (pats) |*p| {
         var empty: [8]Row = @splat(.{});
         p.* = .{ .rows_data = try allocPatternRows(gpa, &empty), .rows = 8 };
@@ -1820,7 +1845,7 @@ test "slot law: chordsSavedLen cuts trailing empties, but not a NAMED one" {
             .author = @splat(' '),
         },
         .sequences = try gpa.alloc([]u8, 0),
-        .patterns = try allocPatternTable(gpa, 0),
+        .patterns = try allocPatternTable(gpa, 0, 64),
         .instruments = insts,
         .chords = cbuf[0..packed_bytes.len],
         .chords_cap = CHORDS_CAP,

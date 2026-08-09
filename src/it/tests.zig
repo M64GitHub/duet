@@ -33,7 +33,7 @@ test "entire corpus loads" {
             };
             defer mod.deinit();
             // basic invariants on every module
-            try std.testing.expect(mod.patterns.len > 0 or mod.orders.len > 0);
+            try std.testing.expect(mod.patternCount() > 0 or mod.orders.len > 0);
             for (mod.samples) |s| {
                 try std.testing.expectEqual(
                     @as(usize, s.length) * s.channels,
@@ -157,7 +157,7 @@ test "dk-tune counts match openmpt123 --info" {
     const mod = try loader.load(gpa, bytes);
     defer mod.deinit();
     // openmpt123 --info reports: Patterns 5, Instruments 2, Samples 2
-    try std.testing.expectEqual(@as(usize, 5), mod.patterns.len);
+    try std.testing.expectEqual(@as(usize, 5), mod.patternCount());
     try std.testing.expectEqual(@as(usize, 2), mod.instruments.len);
     try std.testing.expectEqual(@as(usize, 2), mod.samples.len);
     try std.testing.expect(mod.flags.instruments);

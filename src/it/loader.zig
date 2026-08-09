@@ -158,17 +158,15 @@ pub fn load(gpa: std.mem.Allocator, data: []const u8) Error!*itf.Module {
     }
 
     // ----------------------------------------------------------- patterns
-    // full-capacity table, so the song screen can append one without
-    // moving what the audio thread indexes (format.zig PATTERNS_CAP)
+    // THE SLOT LAW (M27): `initPatterns` installs the WHOLE address
+    // space, every slot born empty on the shared silence. The file only
+    // says which of them it filled in — the rest were always there, and
+    // an untouched one costs 24 bytes of table and no cells at all.
     try mod.initPatterns(&.{});
-    mod.patterns = mod.patterns_buf[0..patnum];
-    for (mod.patterns, pat_para) |*pat, para| {
-        if (para == 0) {
-            // parapointer 0 = empty 64-row pattern
-            pat.* = .{ .rows = 64, .cells = try a.alloc(itf.Cell, 64 * itf.MAX_CHANNELS) };
-            @memset(pat.cells, .{});
-            continue;
-        }
+    for (mod.patterns[0..@min(patnum, mod.patterns.len)], pat_para) |*pat, para| {
+        // parapointer 0 = an empty 64-row pattern, which is exactly what
+        // the slot already is — leave it borrowing the shared block
+        if (para == 0) continue;
         try r.seek(para);
         const packed_len = try r.u16le();
         const rows = try r.u16le();
