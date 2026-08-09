@@ -540,7 +540,22 @@ fn drawInstruments(
     y += 1;
     fixed(p, lx, y, "TAB", "next section (I P S W)");
     y += 1;
-    fixed(p, lx, y, "END", "the [LOAD] [NEW] [IMPORT]");
+    fixed(p, lx, y, "END", "the list's buttons, below");
+    y += 2;
+    // the VIII refinements emptied the button row of everything that
+    // acts on ONE slot, so the help says the split out loud: the LIST's
+    // buttons are down there, the SLOT's are one RIGHT away
+    sec(p, lx, y, "THE LIST'S BUTTONS  (below it)");
+    y += 1;
+    fixed(p, lx, y, "IMPORT", "parts -> next free slot");
+    y += 1;
+    fixed(p, lx, y, "+I##", "new I##: pick its sample");
+    y += 1;
+    fixed(p, lx, y, "EXPAND +20", "show 20 more slots");
+    y += 1;
+    fixed(p, lx, y, "SHRINK", "... only the ones in use");
+    y += 1;
+    p.str(lx, y, "a DIM button is at its rail", theme.text_dim, theme.bg);
     y += 2;
     sec(p, lx, y, "THE SLOT'S BUTTONS  (detail pane)");
     y += 1;

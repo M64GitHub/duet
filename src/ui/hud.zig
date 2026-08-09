@@ -41,9 +41,38 @@ pub const RackSec = enum { iti, smp, pool, bank };
 pub const RACK_SECS: usize = 4;
 /// The cycle TAB walks, in the rack's own top-to-bottom order.
 pub const RACK_SEC_ORDER = [RACK_SECS]RackSec{ .iti, .smp, .pool, .bank };
-/// m64's ruling: a table opens at 64 slots. [EXPAND] takes it to the
-/// address space, [SHRINK] back to what the song actually uses.
-pub const RACK_EXTENT_DEFAULT: u16 = 0x40;
+/// HOW FAR A TABLE OPENS, and how far one press moves it (m64, the VIII
+/// refinements): *"usually one starts with 0 instruments and then adds a
+/// few. We can have the initial list ie 32 instruments — is most often
+/// enough. And the only button below the list is an EXPAND +20 button.
+/// It will grow the visible list by 32 at a time. So we never show 255
+/// entries and have a HUGE list."*
+///
+/// The step is `$20` and the button says so in the list's own base: the
+/// last row's number walks `1F -> 3F -> 5F`, and `+20` is literally that
+/// difference (VII.1 read at the screen — a decimal `+32` beside a hex
+/// column would be one more number to convert).
+pub const RACK_EXTENT_STEP: u16 = 0x20;
+
+/// WHERE EACH SECTION OPENS. The two IT namespaces are `$FF` addresses
+/// deep, so they open at one step and grow on demand; the S## pool (36)
+/// and the W## bank (22-36 by chip count) ARE about that size already,
+/// so they open WHOLE — hiding four slots of a 36-slot table behind a
+/// button press would be the cure applied where there is no disease.
+/// `$FFFF` means "whatever the address space is"; `secShown` clamps it.
+pub const RACK_EXTENT_START = [RACK_SECS]u16{ RACK_EXTENT_STEP, RACK_EXTENT_STEP, 0xFFFF, 0xFFFF };
+/// The three-character name a receipt or a card calls a section by —
+/// one string, because the status line, the rack's own title and the
+/// button card were writing it three times.
+pub fn secTag(sec: RackSec) []const u8 {
+    return switch (sec) {
+        .iti => "I##",
+        .smp => "P##",
+        .pool => "S##",
+        .bank => "W##",
+    };
+}
+
 pub const FileMode = screens.FileMode;
 pub const deriveFileMode = screens.deriveFileMode;
 pub const SCREEN_ROWS = screens.ROWS;
@@ -381,6 +410,14 @@ pub const State = struct {
     import: insimport.Picker = .{},
     import_src: ?insimport.Src = null,
     import_name: []const u8 = "", // its basename, for the title
+    /// +I## (the VIII refinements, m64): *"when the button is pressed, a
+    /// picker for all loaded samples is presented. The user selects one
+    /// sample from the picker, and then the new instrument is seeded
+    /// with the sample the user chose."* No source module and no
+    /// lifetime question — the samples are OURS — so this is the same
+    /// list widget over `pcmSlots`, and the cursor is all it needs.
+    seed_popup: bool = false,
+    seed: insimport.Picker = .{},
     len_entry: [3]u8 = undefined,
     len_entry_n: usize = 0,
     /// II.2's SW face: non-null = the popup sizes the PHRASE shown by
@@ -445,13 +482,13 @@ pub const State = struct {
     /// Where the cursor was left in each section, so TAB comes back to
     /// where you were rather than to the top.
     sec_sel: [RACK_SECS]u16 = @splat(0),
-    /// HOW MANY SLOTS EACH SECTION SHOWS — m64's second ruling: the
-    /// tables start at 64 and an [EXPAND]/[SHRINK] button moves this,
-    /// so you get the whole address space when you want it and a list
-    /// the size of your song when you do not. Clamped up to the content
-    /// (you can never hide a slot that holds something) and down to the
-    /// section's cap; `secShown` is the one that answers.
-    rack_extent: [RACK_SECS]u16 = @splat(RACK_EXTENT_DEFAULT),
+    /// HOW MANY SLOTS EACH SECTION SHOWS — m64's second ruling: a table
+    /// opens at `RACK_EXTENT_START` and the [EXPAND +20]/[SHRINK]
+    /// buttons move this, so you get a list the size of your song and
+    /// reach for more when you want it. Clamped up to the content (you
+    /// can never hide a slot that holds something) and down to the
+    /// section's address space; `secShown` is the one that answers.
+    rack_extent: [RACK_SECS]u16 = RACK_EXTENT_START,
     // THE SWI EDITOR (session 15): the rack keeps the piano, and the
     // cursor SHIFTS into the detail pane (RIGHT/ENTER) to edit the
     // selected SID instrument — ESC hands it back. No mode, no badge:
@@ -1132,58 +1169,56 @@ pub const State = struct {
     }
 
     /// The rack's button row (s42) — ONE list for the draw AND the key
-    /// dispatch (a context built in two places drifts; GOTCHAS). NEW
-    /// (the SID blank) is not offered in [IT] mode — an IT file cannot
-    /// hold a SID instrument; the card says where the road is. IMPORT
-    /// is offered EVERYWHERE since V.3: the source file picks what it
-    /// takes, and an `.it`'s samples land in every mode a SID
-    /// instrument cannot (the gate inverts — `insimport.refusal`).
-    /// +I## keeps its instrument-mode gate.
+    /// dispatch (a context built in two places drifts; GOTCHAS).
+    ///
+    /// THE VIII REFINEMENTS EMPTIED IT (m64): *"we need no NEW button
+    /// anymore. Also we need no LOAD button anymore — we have dedicated
+    /// buttons in the instrument details."* Both were true by the time
+    /// he said it: VIII.3b's per-slot [LOAD] lands IN the slot you are
+    /// standing on, which the row's first-blank rule never could, and a
+    /// blank S##/W## has BEEN SID-Wizard's default instrument since M27
+    /// (`swinst.blankInstrument`), so [NEW] differed from an untouched
+    /// slot by the name `SAW-SOLO` and nothing else.
+    ///
+    /// What is left is the row's own sentence: **every verb that acts on
+    /// a SLOT lives on the slot, and the two that act on the LIST live
+    /// at the list's end** — which is exactly where you are standing
+    /// when you want them. IMPORT stays because its landing is not a
+    /// slot question (m64: *"there is no ambiguity to WHERE the import
+    /// lands: it lands on the next free always"*), and +I## with it, for
+    /// the same reason.
     pub const RackBtn = enum {
-        load,
-        new,
         import,
         iti,
-        /// M27, m64's ruling: a table opens at 64 slots, and this takes
-        /// it to the whole address space or back to what the song uses.
-        /// One button with two faces, because it is one question.
+        /// m64's ruling: one press opens the list by `RACK_EXTENT_STEP`
+        /// more slots ...
         expand,
+        /// ... and this one takes it back to what the song uses. Two
+        /// buttons, not one two-faced one: after the step became an
+        /// increment they stopped being the same question.
+        shrink,
 
         pub fn label(self: RackBtn) []const u8 {
             return switch (self) {
-                .load => "LOAD",
-                .new => "NEW",
                 .import => "IMPORT",
                 .iti => "+I##",
-                .expand => "EXPAND",
+                // the step is printed FROM the constant, so the button
+                // and the verb can never drift apart
+                .expand => std.fmt.comptimePrint("EXPAND +{X:0>2}", .{RACK_EXTENT_STEP}),
+                .shrink => "SHRINK",
             };
         }
 
         /// `[LABEL]` plus the space that follows it.
         pub fn width(self: RackBtn) usize {
-            // EXPAND/SHRINK are the same length on purpose — the block's
-            // wrap must not reflow when the button changes face.
             return self.label().len + 3;
-        }
-
-        /// EXPAND wears the verb it will DO — the shrink face is the
-        /// longer word, so the block's geometry is measured on it.
-        pub fn labelFor(self: RackBtn, expanded: bool) []const u8 {
-            if (self == .expand) return if (expanded) "SHRINK" else "EXPAND";
-            return self.label();
         }
     };
 
-    pub const MAX_RACK_BTNS = 5;
+    pub const MAX_RACK_BTNS = 4;
 
     pub fn rackButtons(self: *const State, out: *[MAX_RACK_BTNS]RackBtn) []const RackBtn {
         var n: usize = 0;
-        out[n] = .load;
-        n += 1;
-        if (self.fileMode() != .it) {
-            out[n] = .new;
-            n += 1;
-        }
         // THE IMPORT (s45, both kinds since V.3): read another module
         // for parts. It has no mode gate of its own — the SOURCE has
         // one, and it points the other way for each kind, so the
@@ -1196,12 +1231,115 @@ pub const State = struct {
                 n += 1;
             }
         }
-        // M27: the extent button is last, and it is on every section —
-        // the question "how far is this table opened" belongs to all of
-        // them. Its LABEL says which way it will go.
+        // the extent pair is last and sits on every section — the
+        // question "how far is this table opened" belongs to all of them
         out[n] = .expand;
         n += 1;
+        out[n] = .shrink;
+        n += 1;
         return out[0..n];
+    }
+
+    /// The row's two GROUPS, in chips: the verbs that fill slots, then
+    /// the pair that opens and closes the list. `screens.wrapChipGroups`
+    /// keeps the pair on a line of its own.
+    pub fn rackBtnGroups(self: *const State) [2]usize {
+        var buf: [MAX_RACK_BTNS]RackBtn = undefined;
+        const n = self.rackButtons(&buf).len;
+        return .{ n - 2, 2 };
+    }
+
+    /// CAN THIS BUTTON DO ANYTHING RIGHT NOW? A button at its rail is
+    /// drawn dim and still answers ENTER — with the reason, because a
+    /// dead chip that says nothing is the worst of the three answers
+    /// (VIII.6's status-line lesson, one screen over).
+    pub fn rackBtnLive(self: *const State, b: RackBtn) bool {
+        return switch (b) {
+            .import => true,
+            .iti => self.canSeedIti(),
+            .expand => self.canExpand(self.rackSec()),
+            .shrink => self.canShrink(self.rackSec()),
+        };
+    }
+
+    /// Is there anything left to show? A lit [EXPAND +20] IS the sign
+    /// that this table has more slots than the list is drawing — the
+    /// header's `used/shown` pair never said so on its own.
+    pub fn canExpand(self: *const State, sec: RackSec) bool {
+        return self.secShown(sec) < self.secSlots(sec);
+    }
+
+    /// ... and anything left to hide? SHRINK's floor is the content plus
+    /// one ready slot, so a section already sitting on it is done.
+    pub fn canShrink(self: *const State, sec: RackSec) bool {
+        return self.secShown(sec) > @min(self.secUsed(sec) + 1, self.secSlots(sec));
+    }
+
+    /// WHAT ONE PRESS OF [EXPAND +20] DIALS: the next multiple of the
+    /// step above what is shown, clamped to the address space.
+    ///
+    /// It ROUNDS UP rather than adding to the current number, so the
+    /// list always ends on a round address — a SHRINK to `0B` followed
+    /// by one press gives `1F`, not `2B`, and the hex column beside it
+    /// reads like a ruler. The arithmetic lives here and not in the verb
+    /// because it is the only part of the gesture with a right answer.
+    pub fn expandedExtent(self: *const State, sec: RackSec) u16 {
+        const step: usize = RACK_EXTENT_STEP;
+        const next = ((self.secShown(sec) / step) + 1) * step;
+        return @intCast(@min(@min(next, self.secSlots(sec)), 0xFFFF));
+    }
+
+    /// +I## (m64, the VIII refinements): *"it shall pick the FIRST EMPTY
+    /// instrument, and a picker for all loaded samples is presented ...
+    /// when there is NO empty instrument, or there is NO sample, then
+    /// the button can be deactivated."* Both halves, in one predicate.
+    pub fn canSeedIti(self: *const State) bool {
+        const m = self.module orelse return false;
+        if (!m.flags.instruments) return false;
+        if (m.firstBlankInstrument() == null) return false;
+        var buf: [1]u16 = undefined;
+        return self.pcmSlots(&buf).len > 0;
+    }
+
+    /// THE SAMPLES A SEED CAN PICK — m64's *"all loaded samples"*, which
+    /// is the ones that hold PCM and not merely the ones that are not
+    /// blank: `amber.it` carries seventeen named-but-empty slots (LINER
+    /// NOTES, VIII.1), and seeding an instrument with one would map 120
+    /// keys onto silence.
+    ///
+    /// The rows carry their own `P##`, so dropping the empties renumbers
+    /// nothing — which is the s46 picker's rule read the other way round
+    /// (that list SHOWS its empties because its rows are the file's
+    /// order and hiding them WOULD have renumbered it).
+    pub fn pcmSlots(self: *const State, out: []u16) []const u16 {
+        const m = self.module orelse return out[0..0];
+        var n: usize = 0;
+        for (m.samples, 0..) |*s, i| {
+            if (n >= out.len) break;
+            if (s.data.len == 0) continue;
+            out[n] = @intCast(i);
+            n += 1;
+        }
+        return out[0..n];
+    }
+
+    /// How many rows that picker has (the count alone, for the geometry
+    /// and the movement clamp).
+    pub fn pcmSlotCount(self: *const State) usize {
+        var buf: [itf.SAMPLES_MAX]u16 = undefined;
+        return self.pcmSlots(&buf).len;
+    }
+
+    /// WHICH P## the seed picker's cursor names (0-based), or null when
+    /// there is nothing to pick. The row index and the sample number are
+    /// two different spaces — the list skips the slots with no PCM — so
+    /// one accessor owns the translation and neither the draw, the
+    /// audition nor the commit does it a second time (s53's lesson).
+    pub fn seedSel(self: *const State) ?usize {
+        var buf: [itf.SAMPLES_MAX]u16 = undefined;
+        const slots = self.pcmSlots(&buf);
+        if (slots.len == 0) return null;
+        return slots[@min(self.seed.sel, slots.len - 1)];
     }
 
     pub fn rackBtnCount(self: *const State) usize {
@@ -1233,7 +1371,7 @@ pub const State = struct {
         const btns = self.rackButtons(&buf);
         for (btns, 0..) |b, i| widths[i] = b.width();
         return .{
-            .rows = screens.wrapChips(widths[0..btns.len], w, out),
+            .rows = screens.wrapChipGroups(widths[0..btns.len], &self.rackBtnGroups(), w, out),
             .chips = out[0..btns.len],
         };
     }
@@ -3097,6 +3235,165 @@ test "insSlotOf: three address spaces, and the SOUNDS SWITCH picks the IT one" {
     try t.expectEqual(@as(usize, 0), bare.insSlotOf(.sd, 1).over_cap.cap);
 }
 
+// THE VIII REFINEMENTS — m64: *"we never show 255 entries and have a
+// HUGE list. We just have 32, then 64, ..."* Three rules in one test:
+// where a table opens, what one press of each button does, and that
+// neither can ever hide something.
+test "the extent: where a table opens, and what one press moves" {
+    const t = std.testing;
+    var m = itf.Module{
+        .gpa = t.allocator,
+        .arena = std.heap.ArenaAllocator.init(t.allocator),
+    };
+    defer m.arena.deinit();
+    try m.initInstruments(&.{});
+    try m.initSamples(&.{});
+    const pool = [_]swinst.SwInstrument{swinst.blankInstrument()} ** 36;
+
+    var st = State{};
+    st.module = &m;
+    st.sid_pool = &pool;
+    st.sid_mask = 0b111;
+
+    // the two IT namespaces open at ONE STEP of their $FF addresses ...
+    try t.expectEqual(@as(usize, 0x20), st.secShown(.smp));
+    try t.expectEqual(@as(usize, 0x20), st.secShown(.iti));
+    try t.expectEqual(@as(usize, 0xFF), st.secSlots(.smp));
+    // ... and the small SID namespaces open WHOLE: 36 slots is already
+    // the size the step exists to produce
+    try t.expectEqual(@as(usize, 36), st.secShown(.pool));
+    try t.expect(!st.canExpand(.pool));
+
+    // EXPAND rounds UP to the next multiple, so the list ends on a round
+    // address however far the content had pushed it
+    st.rack_extent[@intFromEnum(RackSec.smp)] = st.expandedExtent(.smp);
+    try t.expectEqual(@as(usize, 0x40), st.secShown(.smp));
+    st.rack_extent[@intFromEnum(RackSec.smp)] = st.expandedExtent(.smp);
+    try t.expectEqual(@as(usize, 0x60), st.secShown(.smp));
+    // ... including from the ragged number a SHRINK leaves behind
+    st.rack_extent[@intFromEnum(RackSec.smp)] = 0x0B;
+    try t.expectEqual(@as(usize, 0x20), st.expandedExtent(.smp));
+
+    // it stops AT the address space, and the button goes dead there
+    st.rack_extent[@intFromEnum(RackSec.smp)] = 0xF0;
+    try t.expectEqual(@as(u16, 0xFF), st.expandedExtent(.smp));
+    st.rack_extent[@intFromEnum(RackSec.smp)] = 0xFF;
+    try t.expect(!st.canExpand(.smp));
+    try t.expectEqual(@as(u16, 0xFF), st.expandedExtent(.smp));
+
+    // SHRINK dials 0 and the FLOOR answers: content plus one ready slot,
+    // so an empty table still shows the one you would type into
+    st.rack_extent[@intFromEnum(RackSec.smp)] = 0;
+    try t.expectEqual(@as(usize, 1), st.secShown(.smp));
+    try t.expect(!st.canShrink(.smp));
+    // ... and with content it is that content plus one — never less, so
+    // no press of either button can hide a slot that holds something
+    const pcm = [_]i16{ 1, 2, 3, 4 };
+    _ = try m.appendSampleAt(4, "e", "e.wav", 8363, 1, &pcm); // P05
+    try t.expectEqual(@as(usize, 6), st.secShown(.smp));
+    try t.expect(st.canShrink(.smp) == false); // already at the floor
+    st.rack_extent[@intFromEnum(RackSec.smp)] = 0x20;
+    try t.expect(st.canShrink(.smp));
+}
+
+// +I##, the VIII refinements: it fills the FIRST EMPTY slot with a
+// sample the user PICKS, and it is dead without either.
+test "+I## needs an empty slot and a loaded sample" {
+    const t = std.testing;
+    var m = itf.Module{
+        .gpa = t.allocator,
+        .arena = std.heap.ArenaAllocator.init(t.allocator),
+    };
+    defer m.arena.deinit();
+    try m.initInstruments(&.{});
+    try m.initSamples(&.{});
+    m.flags.instruments = true;
+
+    var st = State{};
+    st.module = &m;
+
+    // no samples: the button is dead, and the picker would have no rows
+    try t.expectEqual(@as(usize, 0), st.pcmSlotCount());
+    try t.expect(!st.canSeedIti());
+    try t.expectEqual(@as(?usize, null), st.seedSel());
+
+    // a NAMED but empty slot is not a sample — `amber.it`'s liner notes
+    // (VIII.1) would map 120 keys onto silence
+    m.samples[2].name = "just a note";
+    try t.expectEqual(@as(usize, 0), st.pcmSlotCount());
+    try t.expect(!st.canSeedIti());
+
+    // two real ones, with a hole between them: the picker's ROW index
+    // and the sample NUMBER are different spaces, and `seedSel` owns
+    // the translation
+    const pcm = [_]i16{ 1, 2, 3, 4 };
+    _ = try m.appendSampleAt(0, "a", "a.wav", 8363, 1, &pcm); // P01
+    _ = try m.appendSampleAt(5, "b", "b.wav", 8363, 1, &pcm); // P06
+    try t.expectEqual(@as(usize, 2), st.pcmSlotCount());
+    try t.expect(st.canSeedIti());
+    try t.expectEqual(@as(?usize, 0), st.seedSel());
+    st.seed.sel = 1;
+    try t.expectEqual(@as(?usize, 5), st.seedSel()); // P06, not P02
+    st.seed.sel = 99; // a stale cursor never reads past the list
+    try t.expectEqual(@as(?usize, 5), st.seedSel());
+
+    // sample mode parks the whole namespace, so the button goes with it
+    m.flags.instruments = false;
+    try t.expect(!st.canSeedIti());
+    m.flags.instruments = true;
+
+    // ... and a full table kills it too, with every slot holding one
+    for (m.instruments) |*ins| ins.* = itf.blankInstrument();
+    try t.expect(st.canSeedIti());
+    for (m.instruments) |*ins| ins.name = "x";
+    try t.expect(!st.canSeedIti());
+}
+
+// The row itself: which buttons a session offers, and the GROUPS that
+// keep the extent pair on a line of its own.
+test "the rack's button row: what is on it, and in what groups" {
+    const t = std.testing;
+    var m = itf.Module{
+        .gpa = t.allocator,
+        .arena = std.heap.ArenaAllocator.init(t.allocator),
+    };
+    defer m.arena.deinit();
+    try m.initInstruments(&.{});
+    try m.initSamples(&.{});
+    m.flags.instruments = true;
+
+    var st = State{};
+    st.module = &m;
+    var buf: [State.MAX_RACK_BTNS]State.RackBtn = undefined;
+
+    // the I## page: IMPORT and +I## fill slots, EXPAND/SHRINK open the
+    // list. LOAD and NEW are GONE — they act on one slot, and the slot
+    // has them (VIII.3b)
+    st.rack_sec = .iti;
+    try t.expectEqualSlices(State.RackBtn, &.{ .import, .iti, .expand, .shrink }, st.rackButtons(&buf));
+    try t.expectEqual([2]usize{ 2, 2 }, st.rackBtnGroups());
+    // ... and +I## is the I## page's own: no other section can seed one
+    st.rack_sec = .smp;
+    try t.expectEqualSlices(State.RackBtn, &.{ .import, .expand, .shrink }, st.rackButtons(&buf));
+    try t.expectEqual([2]usize{ 1, 2 }, st.rackBtnGroups());
+
+    // the block is TWO rows in both, and the pair shares the second one
+    var chips: [State.MAX_RACK_BTNS]screens.Chip = undefined;
+    const lay = st.rackBtnLayout(21, &chips);
+    try t.expectEqual(@as(usize, 2), lay.rows);
+    try t.expectEqual(@as(u8, 1), chips[1].row); // EXPAND
+    try t.expectEqual(@as(u8, 1), chips[2].row); // SHRINK, beside it
+    // `[EXPAND +20] [SHRINK]` is 21 columns to the character — the rack
+    // pane's whole width, which is why V.2b's trailing space had to go
+    try t.expectEqual(@as(usize, 13), State.RackBtn.expand.width());
+    try t.expectEqual(@as(usize, 9), State.RackBtn.shrink.width());
+    try t.expectEqual(@as(u16, 13), chips[2].x);
+    // the label prints the STEP, so the button cannot promise a number
+    // the verb does not dial
+    try t.expectEqualStrings("EXPAND +20", State.RackBtn.expand.label());
+    try t.expectEqual(@as(u16, 0x20), RACK_EXTENT_STEP);
+}
+
 // s53, m64's bug list. The rack's scroll and the rack's index count in
 // two different spaces, and for one block they were the same number by
 // accident: the list used to start at 0. `$FF` slots moved P##'s first
@@ -3132,7 +3429,11 @@ test "clampRackScroll counts in the SECTION's rows, not the rack's" {
     try t.expectEqual(st.secBase(.smp), st.rackStart() + st.ins_scroll);
     try t.expect(st.rackStart() + st.ins_scroll < st.rackEnd());
 
-    // walking down inside the page scrolls by the page's own rows
+    // walking down inside the page scrolls by the page's own rows. The
+    // extent is dialed open first: since the VIII refinements a table
+    // OPENS at $20, which a 33-row list holds whole — the very thing
+    // the smaller default is for
+    st.rack_extent[@intFromEnum(RackSec.smp)] = 64;
     st.ins_sel = st.secBase(.smp) + vis; // one past the last visible
     st.clampRackScroll(vis);
     try t.expectEqual(@as(usize, 1), st.ins_scroll);

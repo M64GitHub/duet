@@ -131,7 +131,7 @@ pub fn drawImportPopup(c: *TextCanvas, st: *const hud.State) void {
         c.putRepeat(x0 + 2, y, w - 4, ' ', fg, bg);
         switch (src) {
             .swm => |m| drawImportInsRow(c, m, idx, x0, y, on, fg, bg),
-            .it => |m| drawImportSmpRow(c, m, idx, x0, y, on, fg, bg),
+            .it => |m| drawImportSmpRow(c, m, idx, x0, y, on, fg, bg, false),
         }
     }
     widgets.scrollbar(c, x0 + w - 2, y0 + 2, vis, n, vis, scroll);
@@ -161,6 +161,80 @@ pub fn drawImportPopup(c: *TextCanvas, st: *const hud.State) void {
     }
 
     const hint = " SPACE plays  ENTER imports  ESC ";
+    if (hint.len + 4 < w)
+        c.putStr(x0 + w - hint.len - 3, y0 + h - 1, hint, theme.text_dim, theme.header_bg);
+}
+
+// ------------------------------------------------- +I##'s SEED picker
+
+/// THE SEED PICKER (the VIII refinements, m64): *"when the button is
+/// pressed, a picker for all loaded samples is presented. The user
+/// selects one sample from the picker, and then the new instrument is
+/// seeded with the sample the user chose."*
+///
+/// It borrows THE IMPORT's frame, its rows and its keys on purpose — the
+/// gesture is the same one (walk a list of samples, SPACE to hear it,
+/// ENTER to take it), and s46's uniformity ruling is that hands which
+/// learned one list must not have to learn a second. What differs is
+/// where the samples come from: these are OURS, so there is no source
+/// module, no lifetime race and nothing to free.
+pub fn drawSeedPopup(c: *TextCanvas, st: *const hud.State) void {
+    if (!st.seed_popup) return;
+    const m = st.module orelse return;
+    var slot_buf: [itf.SAMPLES_MAX]u16 = undefined;
+    const slots = st.pcmSlots(&slot_buf);
+    const n = slots.len;
+    if (n == 0) return;
+    const vis = @min(n, importVisible(c.h));
+    const h = vis + 6;
+    const w = IMPORT_W;
+    if (c.w < w + 2 or c.h < h + 2) return;
+    const x0 = (c.w - w) / 2;
+    const y0 = (c.h - h) / 2;
+
+    // the TARGET is the first empty slot — the button's own rule, said
+    // in the title so the number is on screen before you commit to it
+    const dest = m.firstBlankInstrument() orelse 0;
+    var tbuf: [64]u8 = undefined;
+    widgets.frame(c, x0, y0, w, h, std.fmt.bufPrint(&tbuf, " NEW INSTRUMENT I{X:0>2} ", .{dest + 1}) catch " NEW INSTRUMENT ");
+
+    var buf: [96]u8 = undefined;
+    // 44 columns is what SUB_W leaves before the octave chip, and a
+    // three-figure count still fits it (the s43 DESC_ROOM rule: write
+    // the sentence to fit the box, do not trust it to)
+    const sub = std.fmt.bufPrint(&buf, "{d} sample{s} - pick what every key plays", .{
+        n, plural(n),
+    }) catch "";
+    c.putStr(x0 + 3, y0 + 1, sub[0..@min(sub.len, SUB_W)], theme.text_dim, theme.bg);
+    var obuf: [8]u8 = undefined;
+    c.putStr(x0 + w - 14, y0 + 1, "[/]", theme.text_dim, theme.bg);
+    c.putStr(x0 + w - 10, y0 + 1, "OCT", theme.text_dim, theme.bg);
+    c.putStr(x0 + w - 6, y0 + 1, std.fmt.bufPrint(&obuf, "{d}", .{st.jam_octave}) catch "?", theme.accent, theme.bg);
+
+    const sel = @min(st.seed.sel, n - 1);
+    const scroll = @min(st.seed.scroll, n -| vis);
+    var i: usize = 0;
+    while (i < vis) : (i += 1) {
+        const idx = scroll + i;
+        if (idx >= n) break;
+        const y = y0 + 2 + i;
+        const on = idx == sel;
+        const fg = if (on) theme.bg else theme.text;
+        const bg = if (on) theme.accent_pink else theme.bg;
+        c.putRepeat(x0 + 2, y, w - 4, ' ', fg, bg);
+        drawImportSmpRow(c, m, slots[idx], x0, y, on, fg, bg, true);
+    }
+    widgets.scrollbar(c, x0 + w - 2, y0 + 2, vis, n, vis, scroll);
+
+    // ... and the same anatomy line the import picker ends on, because
+    // it answers the same question: what am I about to take
+    if (sel < n) {
+        const s = &m.samples[slots[sel]];
+        c.putStr(x0 + 3, y0 + h - 3, "SEEDS WITH:", theme.accent, theme.bg);
+        c.putStr(x0 + 16, y0 + h - 3, importRides(s, buf[0..RIDES_W]), theme.text_dim, theme.bg);
+    }
+
+    const hint = " SPACE plays  ENTER seeds  ESC ";
     if (hint.len + 4 < w)
         c.putStr(x0 + w - hint.len - 3, y0 + h - 1, hint, theme.text_dim, theme.header_bg);
 }
@@ -211,10 +285,19 @@ fn drawImportSmpRow(
     on: bool,
     fg: Rgb,
     bg: Rgb,
+    /// What the number means HERE. THE IMPORT's rows are another file's
+    /// slots, so a bare `05` is right there — nothing on this screen
+    /// wears that number. The seed picker's rows are OUR OWN samples,
+    /// and `P05` is the address the rack, the grid and the ins column
+    /// all print, so it says so.
+    tagged: bool,
 ) void {
     var buf: [96]u8 = undefined;
     const r = insimport.smpRow(m, idx);
-    const tag = std.fmt.bufPrint(&buf, " {X:0>2} ", .{r.num}) catch " ?? ";
+    const tag = if (tagged)
+        (std.fmt.bufPrint(&buf, "P{X:0>2} ", .{r.num}) catch "P?? ")
+    else
+        (std.fmt.bufPrint(&buf, " {X:0>2} ", .{r.num}) catch " ?? ");
     c.putStr(x0 + 2, y, tag, if (on) fg else theme.vol_col, bg);
     c.putStr(x0 + 6, y, r.name[0..@min(r.name.len, 15)], fg, bg);
     if (r.empty) {
@@ -385,22 +468,34 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     // the CONSTANT button row — the rack's virtual last slot (m64):
     // Down past the last entry lands here, LEFT/RIGHT pick one, ENTER
     // (or 'i': the piano only claims keys over a real instrument)
-    // fires it. LOAD opens the picker, NEW starts SID-Wizard's own
-    // blank. COPY/DELETE are NOT here: they belong to the instrument
+    // fires it. COPY/DELETE are NOT here: they belong to the instrument
     // under the cursor (walking down here could only ever copy the
-    // LAST one — m64's catch), so they live on ^D and BKSP.
+    // LAST one — m64's catch), so they live on ^D and BKSP. LOAD and
+    // SAVE left the row in the VIII refinements for the same reason,
+    // one step further: they belong to the SLOT, and the detail pane is
+    // where you are standing on one.
+    //
+    // A button at its RAIL is drawn dim — [EXPAND +20] on a section
+    // already showing every slot it has, [SHRINK] on one already the
+    // size of the song, [+I##] with no empty slot or no sample to seed
+    // from. So the lit chips are the ones that would do something, and
+    // a lit EXPAND is the only thing on this page that says "there are
+    // more slots down there".
     const on_buttons = st.ins_sel >= total;
     var bbtns: [hud.State.MAX_RACK_BTNS]hud.State.RackBtn = undefined;
     var bchips: [hud.State.MAX_RACK_BTNS]screens.Chip = undefined;
-    // the block WRAPS (s45: four buttons no longer fit 21 columns) and
+    // the block wraps in GROUPS (the extent pair keeps its own row) and
     // sits on the separator, whatever height it came out at
     const lay = st.rackBtnLayout(LIST_W - 1, &bchips);
     const btop = h - 2 - lay.rows;
     for (st.rackButtons(&bbtns), 0..) |b, bi| {
         const armed = on_buttons and st.rack_btn == bi;
-        const fg = if (armed) theme.cursor_fg else theme.text_bright;
+        const live = st.rackBtnLive(b);
+        const fg = if (armed)
+            theme.cursor_fg
+        else if (live) theme.text_bright else theme.text_dim;
         const bg = if (armed) theme.cursor_bg else theme.header_bg;
-        const lbl = b.labelFor(st.secShown(sec) >= st.secSlots(sec));
+        const lbl = b.label();
         const bx = 1 + lay.chips[bi].x;
         const by = btop + lay.chips[bi].row;
         c.putStr(bx, by, "[", fg, bg);
@@ -414,49 +509,45 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
 
     // ---- right pane: detail -----------------------------------------
     if (st.ins_sel >= total) {
-        const lead = if (total == 0) "the rack is empty" else "add an instrument";
+        const lead = if (total == 0) "the rack is empty" else "the list's own buttons";
         c.putStr(DETAIL_X, 5, lead, theme.text_dim, theme.bg);
-        // THE FILE MODE writes this card (s41/s42): each mode names
-        // where an add LANDS — the pool words in an SWM/CO session
-        // would promise an S## no pattern could ever type, and [IT]
-        // shows the ROAD instead of a button that refuses (the
-        // SOUNDS-switch precedent: what is not offered is explained)
+        // THE FILE MODE writes the IMPORT line (s41/s42): each mode
+        // names what the source can BE, because the kind a file carries
+        // is the thing that decides where its parts land (V.3).
         switch (st.fileMode()) {
-            .swm => {
-                c.putStr(DETAIL_X, 7, "LOAD  a .swi from disk -> this tune's bank (W##)", theme.text, theme.bg);
-                c.putStr(DETAIL_X, 8, "NEW   SID-Wizard's blank, appended as the next W##", theme.text, theme.bg);
-                c.putStr(DETAIL_X, 9, "IMPORT  an instrument out of another .swm/.sws/.swt/.swq", theme.text, theme.bg);
-            },
-            // [CO] and [DUET] have BOTH homes, so both source kinds
-            // land here — which is the whole of V.3's "the source file
-            // picks the kind", said on the card that offers the button
-            .co => {
-                c.putStr(DETAIL_X, 7, "LOAD  a .swi from disk -> this tune's bank (W##)", theme.text, theme.bg);
-                c.putStr(DETAIL_X, 8, "NEW   SID-Wizard's blank, appended as the next W##", theme.text, theme.bg);
-                c.putStr(DETAIL_X, 9, "IMPORT  a SID instrument (.swm) or a sample (.it)", theme.text, theme.bg);
-            },
-            .zon => {
-                c.putStr(DETAIL_X, 7, "LOAD  a file from disk: .swi -> SID pool (S##), .wav -> sample (P##)", theme.text, theme.bg);
-                c.putStr(DETAIL_X, 8, "NEW   SID-Wizard's blank instrument, ready to shape", theme.text, theme.bg);
-                c.putStr(DETAIL_X, 9, "IMPORT  a SID instrument (.swm) or a sample (.it)", theme.text, theme.bg);
-            },
-            .it => {
-                c.putStr(DETAIL_X, 7, "LOAD  a file from disk: .wav -> sample (P##)", theme.text, theme.bg);
-                c.putStr(DETAIL_X, 8, "NEW   needs a SID chip - the cockpit's SID switches make this a duet", theme.text_dim, theme.bg);
-                // V.3 gave [IT] its first IMPORT: samples travel where
-                // SID instruments cannot, so this line is LIVE here now
-                c.putStr(DETAIL_X, 9, "IMPORT  a sample out of another .it song", theme.text, theme.bg);
-            },
+            .swm => c.putStr(DETAIL_X, 7, "IMPORT  an instrument out of another .swm/.sws/.swt/.swq", theme.text, theme.bg),
+            // [CO] and [DUET] have BOTH homes, so both source kinds land
+            // here — the whole of V.3's "the source file picks the kind",
+            // said on the card that offers the button
+            .co, .zon => c.putStr(DETAIL_X, 7, "IMPORT  a SID instrument (.swm) or a sample (.it)", theme.text, theme.bg),
+            // V.3 gave [IT] its first IMPORT: samples travel where SID
+            // instruments cannot
+            .it => c.putStr(DETAIL_X, 7, "IMPORT  a sample out of another .it song", theme.text, theme.bg),
         }
-        if (st.module != null and st.module.?.flags.instruments)
-            c.putStr(DETAIL_X, 10, "+I##  a blank IT instrument (every key mapped to P01)", theme.text, theme.bg)
-        else if (st.module != null)
-            // the button a sample-mode song cannot use is not drawn —
-            // this line says where it went (m64: the screen explains)
-            c.putStr(DETAIL_X, 10, "+I##  needs INSTRUMENT mode - the cockpit's SOUNDS switch turns it on", theme.text_dim, theme.bg);
-        c.putStr(DETAIL_X, 11, "LEFT/RIGHT pick, ENTER fires", theme.text_dim, theme.bg);
-        c.putStr(DETAIL_X, 12, "(^D copies and BKSP deletes the instrument the cursor is ON;", theme.text_dim, theme.bg);
-        c.putStr(DETAIL_X, 13, " the [SAVE] button INSIDE an instrument writes its .swi)", theme.text_dim, theme.bg);
+        c.putStr(DETAIL_X, 8, "        -> the next free slot, always", theme.text_dim, theme.bg);
+        // +I## says which of its two rails is holding it, since a dim
+        // chip with no sentence beside it reads as a broken key
+        if (st.module) |m| {
+            if (!m.flags.instruments)
+                c.putStr(DETAIL_X, 9, "+I##  needs INSTRUMENT mode - the cockpit's SOUNDS switch turns it on", theme.text_dim, theme.bg)
+            else if (m.firstBlankInstrument() == null)
+                c.putStr(DETAIL_X, 9, "+I##  every I## slot holds an instrument - BKSP clears one", theme.text_dim, theme.bg)
+            else if (st.pcmSlotCount() == 0)
+                c.putStr(DETAIL_X, 9, "+I##  no samples yet - an instrument maps them, so load one first", theme.text_dim, theme.bg)
+            else
+                c.putStr(DETAIL_X, 9, "+I##  a new IT instrument in the first empty slot: pick the sample", theme.text, theme.bg);
+        }
+        // the extent pair, with THIS section's numbers in it
+        var eb: [96]u8 = undefined;
+        const ext_line = std.fmt.bufPrint(&eb, "EXPAND +{X:0>2} / SHRINK   show more of the {X:0>2} {s} slots, or just the {X:0>2} in use", .{
+            hud.RACK_EXTENT_STEP, st.secSlots(sec), hud.secTag(sec), st.secUsed(sec),
+        }) catch "";
+        c.putStr(DETAIL_X, 11, ext_line, theme.text, theme.bg);
+        c.putStr(DETAIL_X, 12, "LEFT/RIGHT pick, ENTER fires", theme.text_dim, theme.bg);
+        // where the verbs that are NOT here went (VIII.3b): onto the
+        // slot, which is the only place they are unambiguous
+        c.putStr(DETAIL_X, 13, "(CLEAR, LOAD and SAVE live INSIDE a slot - walk RIGHT into one;", theme.text_dim, theme.bg);
+        c.putStr(DETAIL_X, 14, " ^D copies and BKSP clears the slot the cursor is ON)", theme.text_dim, theme.bg);
         // the ceiling, on the card you are standing on when you add
         // one (HISTORY s20 — it used to bite only at export): the
         // BANK's when an SWM is present, the export pool's in the
@@ -472,7 +563,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
                 const bank_line = std.fmt.bufPrint(&cb, "bank {d} of {d} (a {d}SID SID-Wizard's instrument memory){s}", .{
                     wn, wcap, wchips, @as([]const u8, if (full) " - FULL" else ""),
                 }) catch "";
-                c.putStr(DETAIL_X, 14, bank_line, if (full) theme.accent_pink else theme.text_dim, theme.bg);
+                c.putStr(DETAIL_X, 16, bank_line, if (full) theme.accent_pink else theme.text_dim, theme.bg);
             },
             .zon => {
                 const cap_line = if (over)
@@ -483,14 +574,23 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
                     std.fmt.bufPrint(&cb, "SID pool {d} of {d} ({d} chip{s}; a second chip costs seven slots)", .{
                         pool_used, cap, chips, if (chips == 1) "" else "s",
                     }) catch "";
-                c.putStr(DETAIL_X, 14, cap_line, if (over) theme.accent_pink else theme.text_dim, theme.bg);
+                c.putStr(DETAIL_X, 16, cap_line, if (over) theme.accent_pink else theme.text_dim, theme.bg);
             },
             .it => {
-                const full = it_smp >= 99;
-                const smp_line = std.fmt.bufPrint(&cb, "samples {d} of 99 (IT's own P## ceiling){s}", .{
-                    it_smp, @as([]const u8, if (full) " - FULL" else ""),
+                // THE `.len` TRIAGE, sixth instance (VIII.6 found the
+                // fifth): this line has said "samples 255 of 99" since
+                // VIII.3 gave the table its whole address space, because
+                // `itSmpCount` is the SPACE and the sentence wanted the
+                // CONTENT. Both numbers are here now, and the ceiling it
+                // names is the one the law actually enforces — the slot
+                // count — not s46's 99.
+                const im = st.module.?;
+                const used = im.sampleCount();
+                const full = im.firstBlankSample() == null;
+                const smp_line = std.fmt.bufPrint(&cb, "samples {d} of {d} slots{s}", .{
+                    used, it_smp, @as([]const u8, if (full) " - FULL" else ""),
                 }) catch "";
-                c.putStr(DETAIL_X, 14, smp_line, if (full) theme.accent_pink else theme.text_dim, theme.bg);
+                c.putStr(DETAIL_X, 16, smp_line, if (full) theme.accent_pink else theme.text_dim, theme.bg);
             },
         }
     } else if (st.ins_sel < it_ins) {
@@ -1336,7 +1436,7 @@ fn drawSmpDetail(c: *TextCanvas, st: *const hud.State, idx: usize) void {
     } else {
         c.putStr(x, h - 3, "RIGHT edits", theme.text, theme.bg);
         c.putStr(x + 14, h - 3, "^D copies", theme.text, theme.bg);
-        c.putStr(x + 26, h - 3, "BKSP deletes", theme.text, theme.bg);
+        c.putStr(x + 26, h - 3, "BKSP clears", theme.text, theme.bg);
         c.putStr(x + 41, h - 3, "SH+SPACE all off", theme.text_dim, theme.bg);
     }
 }
@@ -2004,7 +2104,7 @@ fn drawSwiDetail(
         // per-instrument verbs live here, not on a button row
         c.putStr(x, c.h - 3, "RIGHT edits", theme.text, theme.bg);
         c.putStr(x + 14, c.h - 3, "^D copies", theme.text, theme.bg);
-        c.putStr(x + 26, c.h - 3, "BKSP deletes", theme.text, theme.bg);
+        c.putStr(x + 26, c.h - 3, "BKSP clears", theme.text, theme.bg);
         c.putStr(x + 41, c.h - 3, "SH+SPACE all off", theme.text_dim, theme.bg);
     }
 }

@@ -449,6 +449,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
     var start_swi = false; // --page swi: the instruments page, EDITOR focused
     var start_smp = false; // --page smp: ... with the SAMPLE editor focused
     var start_chords = false; // --page chords: ... the CHORD FACE (IV.4)
+    var start_seed = false; // --page seed: ... +I##'s SAMPLE PICKER over it
     // --page import + --import-src: THE IMPORT's picker, headless. Same
     // rule as --fx-list above: a popup a key can reach needs a boot twin
     // or it cannot be verified at all.
@@ -691,7 +692,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             grid = .swm; // alias for --view swm
             view_set = true;
         } else if (std.mem.eql(u8, a, "--page")) {
-            if (i + 1 >= args.len) return usageError("--page <pattern|ins|swi|smp|chords|import|proj|song|swmsong|mixer|viz|help|savereport>");
+            if (i + 1 >= args.len) return usageError("--page <pattern|ins|swi|smp|chords|seed|import|proj|song|swmsong|mixer|viz|help|savereport>");
             const pg = args[i + 1];
             start_page = if (std.mem.eql(u8, pg, "ins"))
                 .instruments
@@ -742,6 +743,11 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 break :blk .instruments;
             } else if (std.mem.eql(u8, pg, "chords")) blk: {
                 start_chords = true; // ... the module's CHORD FACE (IV.4)
+                break :blk .instruments;
+            } else if (std.mem.eql(u8, pg, "seed")) blk: {
+                // ... and +I##'s picker over it: OUR samples, so unlike
+                // `--page import` it needs no second file to show
+                start_seed = true;
                 break :blk .instruments;
             } else if (std.mem.eql(u8, pg, "import")) blk: {
                 // ... and THE IMPORT's picker over it (--import-src
@@ -1211,7 +1217,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 try dumpSwi(inst, fname);
             }
         },
-        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, if (wavs_pending) wav_files.items else &.{}, start_page, start_viz, start_bars, sid_channels, sid_chan_count, sid_model orelse .mos8580, cli_rig, grid, start_help, start_open, start_len, start_undo, start_export, start_savereport, export_state, start_fx, start_swi, start_smp, start_chords, start_import, start_ins_page, start_split, start_col_view, &km),
+        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, if (wavs_pending) wav_files.items else &.{}, start_page, start_viz, start_bars, sid_channels, sid_chan_count, sid_model orelse .mos8580, cli_rig, grid, start_help, start_open, start_len, start_undo, start_export, start_savereport, export_state, start_fx, start_swi, start_smp, start_chords, start_seed, start_import, start_ins_page, start_split, start_col_view, &km),
         .sid_test => |maybe_wav| try runSidTest(allocator, maybe_wav, sid_model orelse .mos6581),
         .swi_test => |maybe_wav| try runSwiTest(allocator, maybe_wav, &swi_pool, sid_model orelse .mos8580),
         .render => {
@@ -1338,14 +1344,14 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                     std.process.exit(1);
                 };
                 defer fe.deinit(allocator);
-                try runSession(gui_fe.GuiFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_undo, start_export, start_savereport, export_state, start_fx, start_swi, start_smp, start_chords, start_import, start_ins_page, start_split, start_col_view);
+                try runSession(gui_fe.GuiFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_undo, start_export, start_savereport, export_state, start_fx, start_swi, start_smp, start_chords, start_seed, start_import, start_ins_page, start_split, start_col_view);
             } else {
                 var fe = term_fe.TermFrontend.init(allocator) catch |err| switch (err) {
                     error.TermTooSmall => return, // the message already printed
                     else => return err,
                 };
                 defer fe.deinit(allocator);
-                try runSession(term_fe.TermFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_undo, start_export, start_savereport, export_state, start_fx, start_swi, start_smp, start_chords, start_import, start_ins_page, start_split, start_col_view);
+                try runSession(term_fe.TermFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_undo, start_export, start_savereport, export_state, start_fx, start_swi, start_smp, start_chords, start_seed, start_import, start_ins_page, start_split, start_col_view);
             }
         },
     }
@@ -2174,8 +2180,8 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\
         \\interactive:
         \\  --play               start playback on launch (a tracker loads stopped)
-        \\  --page <p>           start screen: pattern|ins|swi|smp|chords|import|proj|song|
-        \\                       swmsong|mixer|viz|help|logo
+        \\  --page <p>           start screen: pattern|ins|swi|smp|chords|seed|import|
+        \\                       proj|song|swmsong|mixer|viz|help|logo
         \\  --view <g>           co-play pattern grid: it|unity|poly|swm ('v' cycles)
         \\  --chan-view <c>      channel width: full|ins|note (^W cycles) - the
         \\                       narrow faces drop the vol/fx pieces and fit more song
@@ -2579,6 +2585,7 @@ fn runDumpScreen(
     swi_edit: bool,
     smp_edit: bool,
     chords_face: bool,
+    seed_pick: bool,
     /// --import-src: the module THE IMPORT's picker reads (s45).
     import_src: ?[]const u8,
     iti_page: ?insedit.SubPage,
@@ -2728,6 +2735,13 @@ fn runDumpScreen(
             st.ins_focus = .chords;
         }
     }
+    // --page seed: +I##'s picker, which needs NO synthesis and no second
+    // file — the rows are this song's own samples, and the target the
+    // title names is the first empty I##
+    if (seed_pick) {
+        st.seed_popup = true;
+        st.seed = .{};
+    }
     // --import-src: THE IMPORT's picker over the rack (s45; V.3's second
     // kind included — the extension picks it here exactly as it does
     // live). The dump owns this module for exactly one frame — nothing
@@ -2797,6 +2811,7 @@ fn drawPage(canvas: *canvas_mod.TextCanvas, st: *hud.State, km: *const keymap.Ke
     if (st.undo_popup) hud.drawUndoPopup(canvas, st);
     if (st.fx_popup) hud.drawFxPopup(canvas, st);
     if (st.import_popup) insview.drawImportPopup(canvas, st);
+    if (st.seed_popup) insview.drawSeedPopup(canvas, st);
     if (st.help_open) helpview.draw(canvas, st, km);
     if (st.export_popup) exportview.draw(canvas, st);
     // VIII.5: last, because it arrives AFTER a save — whatever was on
@@ -4368,11 +4383,10 @@ fn insNav(
                 var bbuf: [hud.State.MAX_RACK_BTNS]hud.State.RackBtn = undefined;
                 const btns = st.rackButtons(&bbuf);
                 switch (btns[@min(st.rack_btn, btns.len - 1)]) {
-                    .load => dlg.openFor(.swi, st.fileMode(), cfg),
-                    .new => swiAddInstrument(allocator, sess, st, engine, rig, sid_ok, audio_ok, .blank),
                     .import => dlg.openFor(.import, st.fileMode(), cfg),
-                    .iti => itiNew(allocator, sess, st, engine, rig, sid_ok, audio_ok),
-                    .expand => rackExtentVerb(st),
+                    .iti => itiSeedOpen(st),
+                    .expand => rackExpandVerb(st),
+                    .shrink => rackShrinkVerb(st),
                 }
                 return true;
             },
@@ -4447,32 +4461,67 @@ fn insNav(
     return true;
 }
 
-/// M27, m64's [EXPAND]/[SHRINK]: how far this section's table is
-/// opened. *"Start all tables with 64 entries and an EXPAND/SHRINK
-/// button. EXPAND: expands to ALL entries. SHRINK: shrinks to the last
-/// instrument that has data. This way we do not have too huge tables
-/// with just empty fields."*
+/// M27's [EXPAND]/[SHRINK], as the VIII refinements left them (m64):
+/// *"usually one starts with 0 instruments and then adds a few ... the
+/// only button below the list is an EXPAND +20 button. It will grow the
+/// visible list by 32 at a time. So we never show 255 entries and have a
+/// HUGE list."*
 ///
-/// SHRINK cannot hide anything — `secShown` floors the extent at the
-/// content plus one ready slot — so the verb is safe by construction
-/// and the receipt names both numbers.
-fn rackExtentVerb(st: *hud.State) void {
+/// The step ROUNDS UP to the next multiple of `RACK_EXTENT_STEP` rather
+/// than adding one to wherever the content had pushed the extent, so the
+/// list always ends on a round address — after a SHRINK to `0B`, one
+/// press gives `1F` and not `2B`, and the hex column reads like a ruler.
+fn rackExpandVerb(st: *hud.State) void {
     const sec = st.rackSec();
-    const i = @intFromEnum(sec);
     const slots = st.secSlots(sec);
-    const expanded = st.secShown(sec) >= slots;
-    // the cursor was ON the button when it fired, and it must STAY on
-    // it — the list growing out from under you would swallow the next
-    // press (and this button's whole point is pressing it twice)
+    var buf: [120]u8 = undefined;
+    if (!st.canExpand(sec)) {
+        // a chip at its rail still answers, with the number that says
+        // why there is nothing left to do
+        st.setStatus(std.fmt.bufPrint(&buf, "EXPAND: {s} already shows all {X:0>2} slots it has", .{
+            hud.secTag(sec), slots,
+        }) catch "");
+        return;
+    }
+    // WAS the cursor on the button? Asked BEFORE the extent moves: the
+    // list is about to grow past where it is standing, and afterwards
+    // the same test would answer no (s53's lesson in miniature — an
+    // offset measured against a base that just moved)
     const on_button = st.ins_sel >= st.rackEnd();
-    st.rack_extent[i] = if (expanded) 0 else @intCast(@min(slots, 0xFFFF));
-    const now = st.secShown(sec);
+    st.rack_extent[@intFromEnum(sec)] = st.expandedExtent(sec);
+    rackExtentReceipt(st, sec, "EXPANDED", on_button);
+}
+
+/// ... and back to the size of the song. SHRINK cannot hide anything —
+/// `secShown` floors the extent at the content plus one ready slot — so
+/// the verb is safe by construction and the receipt names both numbers.
+fn rackShrinkVerb(st: *hud.State) void {
+    const sec = st.rackSec();
+    if (!st.canShrink(sec)) {
+        var buf: [120]u8 = undefined;
+        st.setStatus(std.fmt.bufPrint(&buf, "SHRINK: {s} is already the size of the song - {X:0>2} in use plus one ready slot", .{
+            hud.secTag(sec), st.secUsed(sec),
+        }) catch "");
+        return;
+    }
+    const on_button = st.ins_sel >= st.rackEnd();
+    st.rack_extent[@intFromEnum(sec)] = 0; // the floor does the rest
+    rackExtentReceipt(st, sec, "SHRUNK", on_button);
+}
+
+/// Both verbs say the same three numbers, and both leave the cursor ON
+/// the button: the list growing out from under you would swallow the
+/// next press, and pressing this one twice is the whole point. A SHRINK
+/// that pulled the list out from under a cursor standing past the new
+/// end brings it back to the button too.
+fn rackExtentReceipt(st: *hud.State, sec: hud.RackSec, verb: []const u8, on_button: bool) void {
     if (on_button or st.ins_sel > st.rackEnd()) st.ins_sel = st.rackEnd();
-    var buf: [96]u8 = undefined;
-    st.setStatus(std.fmt.bufPrint(&buf, "{s}: showing {X:0>2} of {X:0>2} slots ({X:0>2} in use)", .{
-        if (expanded) "SHRUNK" else "EXPANDED", now, slots, st.secUsed(sec),
+    var buf: [120]u8 = undefined;
+    st.setStatus(std.fmt.bufPrint(&buf, "{s}: {s} shows {X:0>2} of {X:0>2} slots ({X:0>2} in use)", .{
+        verb, hud.secTag(sec), st.secShown(sec), st.secSlots(sec), st.secUsed(sec),
     }) catch "");
 }
+
 
 /// WHICH PAGE THE RACK JUST TURNED TO, and how full it is. Every arrival
 /// says it — the cycle's steps and the way back IN from the pattern grid
@@ -4683,9 +4732,13 @@ fn insKillNotes(
 /// case here rather than by growing a second road beside this one —
 /// which is what "the same logic as if we had loaded it from disk"
 /// has to mean if it is to stay true after the next change.
+/// Where an added SID instrument COMES FROM. There used to be a third
+/// source — `blank`, SID-Wizard's own default, behind the rack's [NEW]
+/// button — and the VIII refinements retired both: under THE SLOT LAW
+/// every S##/W## slot already HOLDS that default (`swinst.blankInstrument`
+/// is it, with the name blanked), so "add a blank one" was a verb for a
+/// thing that had already happened.
 const AddSrc = union(enum) {
-    /// SID-Wizard's own blank (the NEW button).
-    blank,
     /// The rack index to copy (^D).
     clone: usize,
     /// Somebody else's module, read for parts (the IMPORT picker).
@@ -4695,7 +4748,6 @@ const AddSrc = union(enum) {
 
     fn verb(self: AddSrc) []const u8 {
         return switch (self) {
-            .blank => "NEW",
             .clone => "COPY",
             .import => "IMPORTED",
         };
@@ -4715,7 +4767,6 @@ fn swiAddInstrument(
     var buf: [96]u8 = undefined;
     var inst = swiedit.blank();
     switch (src) {
-        .blank => {},
         .import => |im| inst = im.inst,
         .clone => |idx| {
             const base = st.sidBase();
@@ -4757,11 +4808,11 @@ fn swiAddInstrument(
     var name: []u8 = &.{};
     var path: []u8 = &.{};
     if (!to_bank) {
-        // the pool's "source" string: born here = blank, imported =
+        // the pool's "source" string: copied here = blank, imported =
         // the module it came out of (the detail pane and the cockpit's
         // SWI POOL row both read it). The PATH stays empty either way —
-        // there is no .swi behind it yet, so the project save adopts
-        // one beside the .zon exactly as it does for a NEW instrument.
+        // there is no .swi behind it yet, so the project save adopts one
+        // beside the .zon, as it does for anything born in a session.
         name = allocator.dupe(u8, switch (src) {
             .import => |im| im.from,
             else => "",
@@ -5711,10 +5762,49 @@ fn itiEditNav(
     return true;
 }
 
-/// The rack's `[+I##]` button: a blank instrument, every key mapped to
-/// P01 (a NEW instrument that jams silence would explain nothing).
+/// The rack's `[+I##]` button, first half: OPEN THE PICKER (m64, the
+/// VIII refinements). *"It shall pick the FIRST EMPTY instrument. And
+/// when the button is pressed, a picker for all loaded samples is
+/// presented ... when there is NO empty instrument, or there is NO
+/// sample, then the button can be deactivated."*
+///
+/// The button IS drawn dim in both those cases; this is the other half
+/// of that rule — a dim chip still answers ENTER, with the reason. The
+/// alternative (a chip that does nothing at all) is the shape VIII.6
+/// found in the status bar: silence reads as a broken key.
+fn itiSeedOpen(st: *hud.State) void {
+    const m = st.module orelse {
+        st.setStatus("+I##: no IT module in this session");
+        return;
+    };
+    if (!m.flags.instruments) {
+        st.setStatus("+I##: needs INSTRUMENT mode - the cockpit's SOUNDS switch turns it on");
+        return;
+    }
+    if (m.firstBlankInstrument() == null) {
+        var buf: [120]u8 = undefined;
+        st.setStatus(std.fmt.bufPrint(&buf, "+I##: every one of the {X:0>2} I## slots holds an instrument - BKSP clears one", .{
+            m.instruments.len,
+        }) catch "+I##: no empty I## slot");
+        return;
+    }
+    if (st.pcmSlotCount() == 0) {
+        // the sentence names the road, not the refusal (s46's rule):
+        // an instrument IS a map over samples, so the samples come first
+        st.setStatus("+I##: no samples yet - an instrument maps them, so LOAD or IMPORT one first");
+        return;
+    }
+    st.seed_popup = true;
+    st.seed = .{};
+}
+
+/// ... and the second half: the sample is picked, so the instrument can
+/// be born. Every key maps to it and the slot takes ITS NAME — the I.2d
+/// SEED OFFER's rule (one I## named after its sample), which is the same
+/// sentence one gesture down.
+///
 /// Module surgery, so it runs the device-stopped cycle every load uses.
-fn itiNew(
+fn itiSeedCommit(
     allocator: std.mem.Allocator,
     sess: *Session,
     st: *hud.State,
@@ -5722,19 +5812,27 @@ fn itiNew(
     rig: *swrig.SidRig,
     sid_ok: bool,
     audio_ok: *bool,
+    smp: u8, // 1-based P##, already known to hold PCM
 ) void {
     var buf: [96]u8 = undefined;
     const m = sess.module orelse {
         st.setStatus("+I##: no IT module in this session");
         return;
     };
+    // the sample's own name, at IT's 25-character instrument width; a
+    // nameless sample leaves the field empty rather than inventing one
+    const sname = blk: {
+        if (smp == 0 or smp > m.samples.len) break :blk "";
+        const raw = m.samples[smp - 1].name;
+        const cut = raw[0..@min(raw.len, 25)];
+        break :blk if (itf.nameIsBlank(cut)) "" else cut;
+    };
     transportStop(rig, sess.player_inst, sess.sw_player);
     if (audio_ok.*) audio.stop();
     teardownGraph(allocator, sess, engine, rig, sid_ok);
-    const smp: u8 = if (m.samples.len > 0) 1 else 0;
-    const n = m.appendInstrument("untitled", smp) catch |err| blk: {
+    const n = m.appendInstrument(sname, smp) catch |err| blk: {
         st.setStatusImportant(if (err == error.TooManyInstruments)
-            "+I##: 99 instruments is IT's own ceiling"
+            "+I##: every I## slot holds an instrument"
         else
             "+I##: out of memory");
         break :blk 0;
@@ -5754,9 +5852,11 @@ fn itiNew(
     st.ins_focus = .editor;
     st.iti_ed = .{};
     insedit.refocus(&st.iti_ed, &m.instruments[n - 1]);
-    st.setStatus(std.fmt.bufPrint(&buf, "I{X:0>2} created{s} - name it", .{
-        n,
-        @as([]const u8, if (smp != 0) ", every key plays P01" else " (no samples to map yet)"),
+    // the cursor lands on the NAME field, and the receipt asks for the
+    // one thing the pick could not supply
+    st.setStatus(std.fmt.bufPrint(&buf, "I{X:0>2} created - every key plays P{X:0>2}{s}", .{
+        n, smp,
+        @as([]const u8, if (sname.len == 0) " - name it" else ""),
     }) catch "instrument created");
 }
 
@@ -11476,6 +11576,7 @@ fn runSession(
     start_swi: bool,
     start_smp: bool,
     start_chords: bool,
+    start_seed: bool,
     start_import: ?[]const u8,
     start_ins_page: ?insedit.SubPage,
     start_split: bool,
@@ -11581,6 +11682,8 @@ fn runSession(
     // button opens it — same loader, same borrow, same ESC frees it
     if (start_import) |ipath|
         openImportPicker(allocator, sess, &st, rig, sid_ok, ipath);
+    // --page seed: +I##'s own picker, live (ptydrive drives ENTER)
+    if (start_seed) itiSeedOpen(&st);
     st.split = start_split;
     st.col_view = start_col_view;
     if (start_swi and st.swiSel() != null) {
@@ -12101,6 +12204,75 @@ fn runSession(
                                     .swm => st.import.with_chords = !st.import.with_chords,
                                     .it => {},
                                 },
+                                else => {},
+                            },
+                            else => {},
+                        }
+                        continue;
+                    }
+                    // +I##'s SEED PICKER (the VIII refinements): the same
+                    // list keys as THE IMPORT one above, over OUR OWN
+                    // samples. ENTER does close it — one press of the
+                    // button makes one instrument, and the slot it fills
+                    // is the one the title named.
+                    if (st.seed_popup) {
+                        if (k.event == .Release) continue;
+                        const n_smp = st.pcmSlotCount();
+                        const vis = insview.importVisible(rows);
+                        switch (k.type) {
+                            .Escape, .CtrlC => {
+                                auditionRelease(sess, &st, rig, &aud, &jam_hold);
+                                st.seed_popup = false;
+                                st.setStatus("+I##: cancelled - nothing was created");
+                            },
+                            .Up => insimport.move(&st.seed, n_smp, vis, .up),
+                            .Down => insimport.move(&st.seed, n_smp, vis, .down),
+                            .PageUp => insimport.move(&st.seed, n_smp, vis, .page_up),
+                            .PageDown => insimport.move(&st.seed, n_smp, vis, .page_down),
+                            .Home => insimport.move(&st.seed, n_smp, vis, .home),
+                            .End => insimport.move(&st.seed, n_smp, vis, .end),
+                            .ShiftUp => auditionOctave(&st, 1),
+                            .ShiftDown => auditionOctave(&st, -1),
+                            .Enter => {
+                                if (st.seedSel()) |si| {
+                                    auditionRelease(sess, &st, rig, &aud, &jam_hold);
+                                    st.seed_popup = false;
+                                    itiSeedCommit(
+                                        allocator,
+                                        sess,
+                                        &st,
+                                        engine,
+                                        rig,
+                                        sid_ok,
+                                        &audio_ok,
+                                        @intCast(si + 1),
+                                    );
+                                    // the commit cycles the graph, so the
+                                    // loop's own handles have to be reread
+                                    player_inst = sess.player_inst;
+                                    sw_player = sess.sw_player;
+                                }
+                            },
+                            .Char => if (k.sequence.len == 1) switch (k.sequence[0]) {
+                                ' ' => if (st.seedSel()) |si| {
+                                    const m = sess.module.?;
+                                    var lb: [16]u8 = undefined;
+                                    const nm = m.samples[si].name;
+                                    auditionPcmPreview(
+                                        allocator,
+                                        sess,
+                                        &st,
+                                        &aud,
+                                        &jam_hold,
+                                        &m.samples[si],
+                                        if (itf.nameIsBlank(nm))
+                                            (std.fmt.bufPrint(&lb, "P{X:0>2}", .{si + 1}) catch "P??")
+                                        else
+                                            nm,
+                                    );
+                                },
+                                '[' => auditionOctave(&st, -1),
+                                ']' => auditionOctave(&st, 1),
                                 else => {},
                             },
                             else => {},
