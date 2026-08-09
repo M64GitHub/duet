@@ -77,6 +77,16 @@ pub const Scope = union(enum) {
     /// `.orders` precedent: every W## shares it, so per-chord scopes
     /// would split one document across thirty-two histories.
     swm_chords,
+    /// THE PATTERN TABLE AS ONE TARGET (VIII.5). The SAVE REPORT's
+    /// CLEAR ALL empties every unplaced pattern in one gesture, and a
+    /// gesture is one step — but the patterns it touches live in a
+    /// dozen `.it_pattern`/`.swm_pattern` scopes, so the record cannot
+    /// go in any of them without splitting one press into twelve `^Z`s.
+    /// It goes HERE instead, as one group, exactly as II.3 gave the
+    /// rack's deletes a list-level scope of their own. `^Z` reaches it
+    /// from the report popup directly, and from a pattern whose own
+    /// stack is empty (`undoScopeFor`, the rack fallthrough's twin).
+    patterns,
 };
 
 /// Which unit inside the scope the record names. The scope says WHICH
@@ -169,6 +179,17 @@ pub const Addr = union(enum) {
     /// so there is no patch smaller than the table, and at ≤ 255
     /// bytes the table is small. LIVE (setChords, no cycle).
     chords_all,
+    // ---- THE SAVE REPORT's CLEAR ALL (VIII.5, `.patterns` scope) -----
+    /// One IT pattern the verb emptied; the u16 is its number, because
+    /// the scope names the TABLE rather than one pattern. The value is
+    /// `pat_len`'s own `.pat_geo` — the arena never frees, so the
+    /// cleared cells are still there and "restore" is two words and no
+    /// copy. STRUCTURAL, same as `pat_len`.
+    pat_clear: u16,
+    /// One SWM phrase the verb emptied; the u16 is its 0-based index.
+    /// The value is `swm_pat_len`'s blob (4 bytes a row), and the
+    /// apply is the same LIVE `setPatternRows`.
+    sw_pat_clear: u16,
 };
 
 /// Which rack list a delete package belongs to. `.swi` is the loose
@@ -788,6 +809,7 @@ pub fn scopeName(scope: Scope, buf: []u8) []const u8 {
         .rack => "THE RACK",
         .mixer => "MIXER",
         .swm_chords => "SW CHORDS",
+        .patterns => "PATTERNS",
     };
 }
 
@@ -868,6 +890,9 @@ pub fn addrText(addr: Addr, buf: []u8) []const u8 {
         .pat_len, .swm_pat_len => "LENGTH",
         .rack_del => "DELETE",
         .chords_all => "CHORDS",
+        // VIII.5: the scope is the whole table, so the addr says WHICH
+        .pat_clear => |p| std.fmt.bufPrint(buf, "PAT {X:0>2}", .{p}) catch "PATTERN",
+        .sw_pat_clear => |p| std.fmt.bufPrint(buf, "PHRASE {X:0>2}", .{p + 1}) catch "PHRASE",
     };
 }
 
@@ -1049,6 +1074,14 @@ pub fn describe(rec: Record, buf: []u8) []const u8 {
         }) catch where,
         .swm_pat_len => std.fmt.bufPrint(buf, "{s}  {X} > {X} rows", .{
             where, valText(rec.before).len / 4, valText(rec.after).len / 4,
+        }) catch where,
+        // ... and CLEARED says so: a length pair here would read as a
+        // resize, which is the one thing this record is not
+        .pat_clear => std.fmt.bufPrint(buf, "{s}  CLEARED ({X} rows)", .{
+            where, valGeo(rec.before).rows,
+        }) catch where,
+        .sw_pat_clear => std.fmt.bufPrint(buf, "{s}  CLEARED ({X} rows)", .{
+            where, valText(rec.before).len / 4,
         }) catch where,
         // a chord edit reads as the table's two sizes — the popup line
         // names the CHORD via the scope column beside it

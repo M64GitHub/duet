@@ -353,7 +353,7 @@ const t = std.testing;
 
 test "export: dialect cells become SW rows, tempo family drops, dedup shares" {
     const gpa = t.allocator;
-    const m = try itf.Module.createEmpty(gpa, "exp");
+    const m = try itf.Module.createSeeded(gpa, "exp");
     defer m.deinit();
     // pattern 0, 64 rows; SD channels 4,5,6 (the template rig)
     const p = &m.patterns[0];

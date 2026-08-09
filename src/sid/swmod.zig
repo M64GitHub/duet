@@ -659,13 +659,20 @@ pub const SwModule = struct {
     }
 };
 
-/// A session-born 1SID module (IV.3, NEW SWM): the header template,
-/// ONE empty pattern at the default 64 rows, three sequences that play
-/// it and loop ($01 $FF $00 — SW's own tail), a single funktempo pair
-/// at the classic 6, and SID-Wizard's own default instrument as W01.
-/// Every part speaks the capacity contracts, so the editor can grow it
-/// live from the first key; the writer round-trips it byte-identically
-/// (pinned).
+/// A session-born 1SID module (IV.3, NEW SWM) — **the way SID-Wizard
+/// opens** (M27 ruling 3, VIII.4, m64 verified against the real
+/// program): the header template, the ONE-ROW orderlist `01 02 03`
+/// (each voice on a phrase of its own, then `$FF $00` — SW's own loop
+/// tail), all three phrases EMPTY at the default 64 rows, a single
+/// funktempo pair at the classic 6, and SID-Wizard's own default
+/// instrument as W01.
+///
+/// Nothing here is materialized: the phrases are the shared silence,
+/// and they reach the file anyway because a PLACED pattern is a
+/// reference floor under `patternCount` (an SW orderlist byte is an
+/// index the C64 walks). Every part speaks the capacity contracts, so
+/// the editor can grow it live from the first key; the writer
+/// round-trips it byte-identically (pinned).
 pub fn createTemplate(gpa: std.mem.Allocator) !*SwModule {
     const mod = try gpa.create(SwModule);
     errdefer gpa.destroy(mod);
@@ -699,16 +706,15 @@ pub fn createTemplate(gpa: std.mem.Allocator) !*SwModule {
         if (mod.tempo_table.len > 0) gpa.free(mod.tempo_table);
         if (mod.subtune_tempos.len > 0) gpa.free(mod.subtune_tempos);
     }
-    const pats = try allocPatternTable(gpa, 1, 64);
-    mod.patterns = pats;
-    var empty: [ROWS_CAP]Row = undefined;
-    @memset(empty[0..64], .{});
-    pats[0] = .{ .rows_data = try allocPatternRows(gpa, empty[0..64]), .rows = 64 };
+    mod.patterns = try allocPatternTable(gpa, 3, 64);
 
     const seqs = try gpa.alloc([]u8, VOICES);
     for (seqs) |*s| s.* = &.{};
     mod.sequences = seqs;
-    for (seqs) |*s| s.* = try allocSeq(gpa, &[_]u8{ 0x01, 0xFF, 0x00 });
+    // ONE ROW, THREE PHRASES: voice n opens on phrase n, so the very
+    // first thing you type goes somewhere that is only that voice's.
+    for (seqs, 0..) |*s, v|
+        s.* = try allocSeq(gpa, &[_]u8{ @intCast(v + 1), 0xFF, 0x00 });
 
     mod.instruments = try allocInstBank(gpa, 1, 1);
     // W01 is the NAMED default (`isBlank` says "somebody has been

@@ -255,6 +255,18 @@ fn volByte(cmd: itf.VolCmd, param: u8) u8 {
     };
 }
 
+/// How many bytes this pattern's data occupies in a written file —
+/// measured by running the WRITER'S OWN packer, so the SAVE REPORT
+/// (VIII.5) and the file can never disagree about what a pattern costs.
+/// A measurement that cannot allocate answers 0 rather than failing a
+/// report about a save that already succeeded.
+pub fn patternPackedLen(gpa: std.mem.Allocator, pat: *const itf.Pattern) usize {
+    var out: std.ArrayList(u8) = .{};
+    defer out.deinit(gpa);
+    packPattern(gpa, &out, pat) catch return 0;
+    return out.items.len;
+}
+
 fn packPattern(gpa: std.mem.Allocator, out: *std.ArrayList(u8), pat: *const itf.Pattern) Error!void {
     var row: usize = 0;
     while (row < pat.rows) : (row += 1) {
@@ -455,8 +467,13 @@ test "a fresh createEmpty song round-trips through write + load" {
     const m2 = try loader.load(gpa, bytes);
     defer m2.deinit();
     try expectModulesEqual(m1, m2);
-    try std.testing.expectEqualSlices(u8, &.{ 0, 0xFF }, m2.orders);
-    try std.testing.expectEqual(@as(usize, 1), m2.patternCount());
+    // VIII.4: the way IT opens — the orderlist is EMPTY (one `---`) and
+    // no pattern is placed, so the file declares none and the reload
+    // still offers every one of the 254 addresses, all blank.
+    try std.testing.expectEqualSlices(u8, &.{0xFF}, m2.orders);
+    try std.testing.expectEqual(@as(usize, 1), m2.patternCount()); // schism's floor
+    try std.testing.expectEqual(itf.PATTERNS_MAX, m2.patterns.len);
+    try std.testing.expect(!m2.patterns[0].live());
     try std.testing.expectEqual(@as(u16, 64), m2.patterns[0].rows);
     try std.testing.expectEqual(@as(u8, 6), m2.speed);
     try std.testing.expectEqual(@as(u8, 125), m2.tempo);
@@ -504,7 +521,10 @@ test "sample mode PARKS instruments: they survive write + load with the flag off
 // possible at all.
 test "a grown arrangement round-trips: new patterns and new order positions" {
     const gpa = std.testing.allocator;
-    const m1 = try itf.Module.createEmpty(gpa, "grown");
+    // the SEEDED fixture: this pin is about GROWING an arrangement, so
+    // it starts from one already placed (VIII.4 made the fresh song's
+    // own orderlist empty)
+    const m1 = try itf.Module.createSeeded(gpa, "grown");
     defer m1.deinit();
 
     // M27: the numbers were always there — a length is what claims them

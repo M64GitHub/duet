@@ -261,7 +261,12 @@ fn drawGlobal(
         kv(p, lx, y, lw, km, a);
         y += 1;
     }
-    y += 1;
+    // VIII.5: the one popup nobody presses a key for — so the only
+    // place it can be explained BEFORE it appears is here
+    fixed(p, lx, y, "after ^S", "SAVE REPORT: patterns");
+    p.str(lx + 9, y + 1, "nothing plays, kept", theme.text_dim, theme.bg);
+    p.str(lx + 9, y + 2, "ENTER x2 = CLEAR ALL", theme.text_dim, theme.bg);
+    y += 4;
     kv(p, lx, y, lw, km, .reload_keys);
     y += 1;
     kv(p, lx, y, lw, km, .quit);

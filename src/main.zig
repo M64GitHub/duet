@@ -117,6 +117,7 @@ const seqedit = @import("ui/seqedit.zig");
 const chordedit = @import("ui/chordedit.zig");
 const fxpick = @import("ui/fxpick.zig");
 const insimport = @import("ui/insimport.zig");
+const savereport = @import("ui/savereport.zig");
 const mixerview = @import("ui/mixerview.zig");
 const mixedit = @import("ui/mixedit.zig");
 const helpview = @import("ui/helpview.zig");
@@ -435,6 +436,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
     var start_len = false; // --page ptnlen: the pattern-length popup up
     var start_undo = false; // --page undo: the history popup up
     var start_export = false; // --page export: THE BOUNCE popup up
+    var start_savereport = false; // --page savereport: VIII.5's popup up
     var export_state: exportedit.Phase = .setup; // --export-state twin
     // --page fx / --fx-list: THE FX PICKER up over the grid. A popup a
     // key can reach needs a headless twin or it cannot be verified at
@@ -689,7 +691,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             grid = .swm; // alias for --view swm
             view_set = true;
         } else if (std.mem.eql(u8, a, "--page")) {
-            if (i + 1 >= args.len) return usageError("--page <pattern|ins|swi|smp|chords|import|proj|song|swmsong|mixer|viz|help>");
+            if (i + 1 >= args.len) return usageError("--page <pattern|ins|swi|smp|chords|import|proj|song|swmsong|mixer|viz|help|savereport>");
             const pg = args[i + 1];
             start_page = if (std.mem.eql(u8, pg, "ins"))
                 .instruments
@@ -721,6 +723,12 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 break :blk .pattern;
             } else if (std.mem.eql(u8, pg, "export")) blk: {
                 start_export = true; // THE BOUNCE popup over the pattern grid
+                break :blk .pattern;
+            } else if (std.mem.eql(u8, pg, "savereport")) blk: {
+                // VIII.5's boot twin, and it needs NO synthesis: the
+                // report is a function of the loaded file, so this is
+                // exactly what a save of it would have put up
+                start_savereport = true;
                 break :blk .pattern;
             } else if (std.mem.eql(u8, pg, "fx")) blk: {
                 // THE FX PICKER over the grid; --fx-list picks WHICH
@@ -1203,7 +1211,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 try dumpSwi(inst, fname);
             }
         },
-        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, if (wavs_pending) wav_files.items else &.{}, start_page, start_viz, start_bars, sid_channels, sid_chan_count, sid_model orelse .mos8580, cli_rig, grid, start_help, start_open, start_len, start_undo, start_export, export_state, start_fx, start_swi, start_smp, start_chords, start_import, start_ins_page, start_split, start_col_view, &km),
+        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, if (wavs_pending) wav_files.items else &.{}, start_page, start_viz, start_bars, sid_channels, sid_chan_count, sid_model orelse .mos8580, cli_rig, grid, start_help, start_open, start_len, start_undo, start_export, start_savereport, export_state, start_fx, start_swi, start_smp, start_chords, start_import, start_ins_page, start_split, start_col_view, &km),
         .sid_test => |maybe_wav| try runSidTest(allocator, maybe_wav, sid_model orelse .mos6581),
         .swi_test => |maybe_wav| try runSwiTest(allocator, maybe_wav, &swi_pool, sid_model orelse .mos8580),
         .render => {
@@ -1330,14 +1338,14 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                     std.process.exit(1);
                 };
                 defer fe.deinit(allocator);
-                try runSession(gui_fe.GuiFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_undo, start_export, export_state, start_fx, start_swi, start_smp, start_chords, start_import, start_ins_page, start_split, start_col_view);
+                try runSession(gui_fe.GuiFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_undo, start_export, start_savereport, export_state, start_fx, start_swi, start_smp, start_chords, start_import, start_ins_page, start_split, start_col_view);
             } else {
                 var fe = term_fe.TermFrontend.init(allocator) catch |err| switch (err) {
                     error.TermTooSmall => return, // the message already printed
                     else => return err,
                 };
                 defer fe.deinit(allocator);
-                try runSession(term_fe.TermFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_undo, start_export, export_state, start_fx, start_swi, start_smp, start_chords, start_import, start_ins_page, start_split, start_col_view);
+                try runSession(term_fe.TermFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_undo, start_export, start_savereport, export_state, start_fx, start_swi, start_smp, start_chords, start_import, start_ins_page, start_split, start_col_view);
             }
         },
     }
@@ -2565,6 +2573,7 @@ fn runDumpScreen(
     len_popup: bool,
     undo_popup: bool,
     export_popup: bool,
+    save_popup: bool,
     export_phase: exportedit.Phase,
     fx_list: ?fxpick.Kind,
     swi_edit: bool,
@@ -2634,6 +2643,17 @@ fn runDumpScreen(
         st.exp.open(.{ .name = nm, .est_secs = est, .swm_only = module == null });
         st.export_popup = true;
         exportTwinPhase(&st, export_phase);
+    }
+    // VIII.5's boot twin — and the one popup that needs NO synthesis:
+    // the report is a pure function of what is loaded, so this is
+    // literally what a save of this file would have put up. `--page
+    // savereport` on a song with nothing unplaced draws nothing, which
+    // is the honest answer and also the test for the quiet case.
+    if (save_popup) {
+        const nm: []const u8 = if (module_path) |p|
+            std.fs.path.basename(p)
+        else if (swm_path) |p| std.fs.path.basename(p) else "untitled";
+        openSaveReportDump(allocator, &st, mod, sw_module, nm);
     }
     // --page fx / --fx-list: the picker's list, headless (see runSession)
     if (fx_list) |k| {
@@ -2779,6 +2799,9 @@ fn drawPage(canvas: *canvas_mod.TextCanvas, st: *hud.State, km: *const keymap.Ke
     if (st.import_popup) insview.drawImportPopup(canvas, st);
     if (st.help_open) helpview.draw(canvas, st, km);
     if (st.export_popup) exportview.draw(canvas, st);
+    // VIII.5: last, because it arrives AFTER a save — whatever was on
+    // screen when ^S landed is what it should sit on top of
+    if (st.save_popup) hud.drawSaveReportPopup(canvas, st);
 }
 
 /// SWM module info dump (headless verification vs SID-Wizard's editor).
@@ -2806,7 +2829,10 @@ fn dumpSwm(sm: *const swmod.SwModule) !void {
         try w.print("\n", .{});
     }
     try w.flush();
-    for (sm.instruments, 0..) |*inst, i| {
+    // ... and the same rule one line further (VIII.6): the BANK is the
+    // address space now, so walking `instruments` printed 36 default
+    // bodies for a six-instrument file. The dump describes a FILE.
+    for (sm.instruments[0..sm.instrumentCount()], 0..) |*inst, i| {
         var nbuf: [16]u8 = undefined;
         const tag = std.fmt.bufPrint(&nbuf, "ins {d:0>2}", .{i + 1}) catch "ins ??";
         try dumpSwi(inst, tag);
@@ -3047,7 +3073,7 @@ fn runBench(allocator: std.mem.Allocator) !void {
 
     // ---- PCM: a 52-voice worst case (every live column retriggers a
     // looped sample — the mixer never gets an idle voice)
-    const m = try itf.Module.createEmpty(allocator, "bench");
+    const m = try itf.Module.createSeeded(allocator, "bench");
     defer m.deinit();
     const pcm = try allocator.alloc(i16, 8000);
     defer allocator.free(pcm);
@@ -6697,6 +6723,10 @@ fn swTrackOfCursor(st: *const hud.State) ?usize {
 }
 
 fn undoScope(st: *const hud.State) ?undo.Scope {
+    // VIII.5: standing IN the save report, `^Z` means the button you
+    // just pressed — the popup floats over whatever page ^S was hit
+    // from, and that page's scope is not what the hand meant.
+    if (st.save_popup) return .patterns;
     switch (st.page()) {
         .pattern => {
             // an SW track under the cursor: the pure .swm grid, or the
@@ -6770,7 +6800,26 @@ fn undoScope(st: *const hud.State) ?undo.Scope {
 /// the whole stack.
 fn undoScopeFor(sess: *const Session, st: *const hud.State, dir: ?undo.Dir) ?undo.Scope {
     const scope = undoScope(st) orelse return null;
-    if (scope == .rack) return scope;
+    if (scope == .rack or scope == .patterns) return scope;
+    // VIII.5, the rack fallthrough's twin one namespace over: CLEAR ALL
+    // empties patterns from a popup, so its record lives in the TABLE's
+    // scope. A pattern with no history of its own hands `^Z` down to it
+    // — otherwise the one gesture the user is most likely to regret is
+    // the one key that cannot reach it.
+    if (st.page() == .pattern) {
+        const here_empty = if (dir) |d|
+            sess.undo.depth(scope, d) == 0
+        else
+            sess.undo.view(scope).recs.len == 0;
+        if (here_empty) {
+            const table_has = if (dir) |d|
+                sess.undo.depth(.patterns, d) > 0
+            else
+                sess.undo.view(.patterns).recs.len > 0;
+            if (table_has) return .patterns;
+        }
+        return scope;
+    }
     if (st.page() != .instruments or st.ins_focus != .rack) return scope;
     const here_empty = if (dir) |d|
         sess.undo.depth(scope, d) == 0
@@ -7337,6 +7386,38 @@ fn applyUndoRecord(
             const cv = chordedit.view(activeChords(sess), st.chord_ed.chord);
             st.chord_ed.row = @min(st.chord_ed.row, cv.entries.len);
         },
+        // THE SAVE REPORT's CLEAR ALL (VIII.5): the scope is the whole
+        // TABLE, so the addr names the pattern and one group carries
+        // every one the button emptied. Both halves reuse the LENGTH
+        // records' own apply — a clear IS a geometry swap, which is why
+        // nothing here had to learn a new way to write a pattern.
+        .patterns => switch (rec.addr) {
+            .pat_clear => |idx| {
+                const m = sess.module orelse return;
+                if (idx >= m.patterns.len) return;
+                const g = switch (v) {
+                    .pat_geo => |g| g,
+                    else => return,
+                };
+                if (g.rows == 0 or g.cells.len < @as(usize, g.rows) * itf.MAX_CHANNELS) return;
+                m.patterns[idx] = .{ .rows = g.rows, .cells = g.cells };
+                syncPattern(st);
+            },
+            .sw_pat_clear => |idx| {
+                const sm = sess.sw_module orelse return;
+                if (idx >= sm.patterns.len) return;
+                const bytes = switch (v) {
+                    .blob => |b| b,
+                    else => return,
+                };
+                var rows_buf: [swmod.ROWS_CAP]swmod.Row = undefined;
+                const rows = unpackSwRows(bytes, &rows_buf) orelse return;
+                if (!sm.setPatternRows(idx, rows)) return;
+                sess.swm_dirty = true;
+                syncPattern(st);
+            },
+            else => return,
+        },
         // the rest record nothing yet (step 7) — an empty stack can
         // never hand us one of their records
         else => {},
@@ -7423,6 +7504,7 @@ fn applyUndoGroup(
 fn groupNeedsCycle(recs: []const undo.Record) bool {
     for (recs) |r| {
         if (r.addr == .pat_len or r.addr == .rack_del) return true;
+        if (r.addr == .pat_clear) return true; // VIII.5, the same swap
     }
     return false;
 }
@@ -9519,6 +9601,28 @@ fn applyOpen(
     }
 }
 
+/// VIII.6 — what arming a chip COSTS. SID-Wizard's instrument cap
+/// shrinks as chips are added (36/29/26/22: the C64 runs out of memory,
+/// not out of numbering), while the S## pool is a FIXED 36 that does not
+/// move with the rig (VIII.3b's ruling — the audio thread holds a slice
+/// of it). So this cannot be a REFUSAL the way M27's trap list first
+/// wrote it: the slots keep existing and keep PLAYING, they just can no
+/// longer leave in a `.swm`. The rack has drawn them pink since s20;
+/// this says the same thing at the moment it becomes true, which is the
+/// only moment the user could have chosen otherwise.
+///
+/// Returns true when it owned the receipt.
+fn strandedByCap(sess: *const Session, st: *hud.State, ci: usize) bool {
+    if (!poolOverCap(sess)) return false;
+    const cap = swexport.instCap(exportChipCount(sess.rig));
+    var buf: [72]u8 = undefined;
+    const over = sess.swi_pool.count() - cap;
+    st.setStatusImportant(std.fmt.bufPrint(&buf, "SID {d} ON - cap {d}: {d} pool slot{s} can no longer EXPORT", .{
+        ci + 1, cap, over, @as([]const u8, if (over == 1) "" else "s"),
+    }) catch "SID ON - the pool is over the export cap");
+    return true;
+}
+
 /// Is the SID instrument pool already bigger than what THIS rig could
 /// export? One call, so the rack title, the load receipt and the export
 /// gate cannot drift apart.
@@ -9877,6 +9981,7 @@ fn applySave(
             std.fs.path.basename(zon_path),
             if (sess.swi_pool.count() > 0) "; loose .swi not referenced" else "",
         }) catch "SAVED");
+        openSaveReport(allocator, sess, st, std.fs.path.basename(zon_path));
         return;
     };
     var ibuf: [std.fs.max_path_bytes]u8 = undefined;
@@ -9966,6 +10071,7 @@ fn applySave(
         std.fmt.bufPrint(&buf, "SAVED {s} + {s}", .{
             std.fs.path.basename(zon_path), std.fs.path.basename(it_path),
         })) catch "SAVED");
+    openSaveReport(allocator, sess, st, std.fs.path.basename(it_path));
 }
 
 /// A project save must not lose sounds: an instrument born in this
@@ -10515,6 +10621,7 @@ fn saveAction(
             st.setStatus(std.fmt.bufPrint(&buf, "SAVED {s}", .{
                 std.fs.path.basename(sess.swm_path.?),
             }) catch "SAVED");
+            openSaveReport(allocator, sess, st, std.fs.path.basename(sess.swm_path.?));
         }
         return;
     }
@@ -10596,6 +10703,7 @@ fn applySwmSaveAs(
         std.fmt.bufPrint(&buf, "SAVED {s}", .{
             std.fs.path.basename(path),
         })) catch "SAVED");
+    openSaveReport(allocator, sess, st, std.fs.path.basename(path));
 }
 
 /// Persist the session's (edited) SWM back to its .swm file.
@@ -10632,6 +10740,7 @@ fn writeSessionIt(
         st.setStatus(std.fmt.bufPrint(&buf, "SAVED {s}", .{
             std.fs.path.basename(path),
         }) catch "SAVED");
+    openSaveReport(allocator, sess, st, std.fs.path.basename(path));
     return true;
 }
 
@@ -10707,13 +10816,33 @@ fn newProject(
     };
     st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
     syncStateContent(st, sess, rig, sid_ok);
-    st.setStatus("NEW SONG: untitled duet (CH01-04 + SD05-07)");
+    st.setStatus("NEW SONG: untitled duet, CH01-04 + SD05-07 - ORDERLIST EMPTY");
+}
+
+/// VIII.4: does the IT half place ANY pattern? A fresh song's orderlist
+/// is one `---` (the way Impulse Tracker opens), and F5/F7 on one would
+/// start a transport that ends on its first tick — a dead key with no
+/// receipt, which is the one thing a refusal must never be. F6 still
+/// plays the pattern under the cursor, so the receipt names it.
+///
+/// General on purpose: a LOADED song whose orderlist places nothing is
+/// the same fact and deserves the same sentence.
+const EMPTY_ORDERS_MSG = "ORDERLIST EMPTY: F6 plays this pattern - N on SONG places it";
+
+fn itPlacesNothing(sess: *const Session) bool {
+    const m = sess.module orelse return false;
+    for (m.orders) |o| if (o <= ordedit.MAX_PATTERN) return false;
+    return true;
 }
 
 /// NEW IT (IV.3): a fresh BARE Impulse Tracker song — pure PCM, no
 /// chips armed, no project wrapper; `^S` is SAVE-AS and writes the
 /// .it. The drop-in-IT half of m64's three-NEW row: newProject's own
 /// cycle with the rig cleared instead of templated.
+///
+/// VIII.4 — **it opens the way IT opens**: every pattern number free
+/// and the ORDERLIST EMPTY (`createEmpty`), so the first arranging
+/// gesture is `N` on the song screen, exactly as it is over there.
 fn newItSession(
     allocator: std.mem.Allocator,
     sess: *Session,
@@ -10751,15 +10880,16 @@ fn newItSession(
     };
     st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
     syncStateContent(st, sess, rig, sid_ok);
-    st.setStatus("NEW IT SONG: untitled - pure PCM (the SIDS table arms chips; SAVE writes the .it)");
+    st.setStatus("NEW IT SONG: untitled, pure PCM - ORDERLIST EMPTY (N on SONG)");
 }
 
 /// NEW SWM (IV.3, the star of the drop-in-SID-Wizard push): a fresh
 /// 1SID tune from scratch — the session becomes SWM-only authoring,
 /// exactly the shape `duetracker song.swm` boots into, except the
-/// module was born here (swmod.createTemplate: one empty 64-row
-/// pattern, three looping tracks, SW's own saw-solo as W01). `^S`
-/// opens the save dialog and writes the .swm.
+/// module was born here (swmod.createTemplate — VIII.4: **the way
+/// SID-Wizard opens**, the one-row orderlist `01 02 03` over three
+/// empty 64-row phrases, SW's own saw-solo as W01). `^S` opens the
+/// save dialog and writes the .swm.
 fn newSwmSession(
     allocator: std.mem.Allocator,
     sess: *Session,
@@ -10801,7 +10931,148 @@ fn newSwmSession(
     };
     st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
     syncStateContent(st, sess, rig, sid_ok);
-    st.setStatus("NEW SWM: untitled 1SID - 3 tracks, W01 saw-solo (SAVE writes the .swm)");
+    st.setStatus("NEW SWM: untitled 1SID - orderlist 01 02 03, W01 saw-solo");
+}
+
+/// VIII.5 — THE SAVE REPORT, taken right after a save WROTE a song
+/// file. m64's ruling: every save, both formats, whenever the file kept
+/// a pattern nothing plays. The report is a SNAPSHOT (savereport.build)
+/// so it cannot move under the reader; no content means no popup, which
+/// is what keeps a normal save silent.
+fn openSaveReport(
+    allocator: std.mem.Allocator,
+    sess: *const Session,
+    st: *hud.State,
+    name: []const u8,
+) void {
+    st.save_report = savereport.build(allocator, sess.module, sess.sw_module);
+    st.save_scroll = 0;
+    st.save_cleared = 0;
+    st.save_bytes = 0;
+    st.save_confirm_until = 0;
+    if (!st.save_report.any()) {
+        st.save_popup = false;
+        return;
+    }
+    const n = @min(name.len, st.save_name_buf.len);
+    @memcpy(st.save_name_buf[0..n], name[0..n]);
+    st.save_name_len = n;
+    st.save_popup = true;
+}
+
+/// The dump road's half of `openSaveReport`: same derivation, without a
+/// Session to ask (`--dump-screen --page savereport`). One function
+/// would need a Session the dump does not build — so both call the SAME
+/// `savereport.build`, which is where the rule actually lives.
+fn openSaveReportDump(
+    allocator: std.mem.Allocator,
+    st: *hud.State,
+    m: ?*const itf.Module,
+    sm: ?*const swmod.SwModule,
+    name: []const u8,
+) void {
+    st.save_report = savereport.build(allocator, m, sm);
+    if (!st.save_report.any()) return;
+    const n = @min(name.len, st.save_name_buf.len);
+    @memcpy(st.save_name_buf[0..n], name[0..n]);
+    st.save_name_len = n;
+    st.save_popup = true;
+}
+
+/// CLEAR ALL (VIII.5, m64's ruling — the report's ONE button): empty
+/// every pattern the report lists, in one gesture and therefore in ONE
+/// undo step. Per-pattern clearing is a later spec of his; this is the
+/// verb the report exists to offer.
+///
+/// The whole run rides the DEVICE-STOPPED CYCLE, because the IT half is
+/// structural: a cleared pattern goes back to THE SHARED SILENCE
+/// (`emptyCells`), which moves the pointer the audio thread walks — the
+/// `pat_len` rule, applied to a dozen patterns at once. The SW half
+/// would be live on its own (capacity-backed rows), and rides along so
+/// there is one path and one group.
+///
+/// Nothing is copied: an IT pattern's cells stay in the arena, so the
+/// record is `pat_len`'s two words, and CLEARED is exactly a pointer
+/// swap in each direction.
+fn clearAllUnplaced(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    engine: *sid_eng.SidEngine,
+    rig: *swrig.SidRig,
+    sid_ok: bool,
+    audio_ok: *bool,
+) void {
+    const r = st.save_report;
+    if (!r.any()) return;
+    const bytes = r.bytes;
+    var cleared: usize = 0;
+
+    transportStop(rig, sess.player_inst, sess.sw_player);
+    if (audio_ok.*) audio.stop();
+    teardownGraph(allocator, sess, engine, rig, sid_ok);
+
+    sess.undo.closeRun();
+    sess.undo.beginGroup();
+    if (sess.module) |m| {
+        for (m.patterns, 0..) |*pat, i| {
+            if (!savereport.itUnplaced(m, i)) continue;
+            const before = pat.*; // {rows, cells}, the arena keeps them
+            pat.* = .{ .rows = 64, .cells = itf.emptyCells(64) };
+            sess.undo.push(
+                .patterns,
+                .{ .pat_clear = @intCast(i) },
+                .{ .pat_geo = .{ .rows = before.rows, .cells = before.cells } },
+                .{ .pat_geo = .{ .rows = pat.rows, .cells = pat.cells } },
+                undoRun(st),
+            );
+            cleared += 1;
+        }
+    }
+    if (sess.sw_module) |sm| {
+        var zero: [swmod.ROWS_CAP]swmod.Row = @splat(.{});
+        const dpl: usize = @max(@as(usize, sm.header.default_pattern_len), 1);
+        var bbuf: [swmod.ROWS_CAP * 4]u8 = undefined;
+        var abuf: [swmod.ROWS_CAP * 4]u8 = undefined;
+        for (0..sm.patterns.len) |i| {
+            if (!savereport.swUnplaced(sm, i)) continue;
+            const before = packSwRows(sm.patterns[i].rows_data, &bbuf);
+            if (!sm.setPatternRows(i, zero[0..dpl])) continue;
+            const after = packSwRows(sm.patterns[i].rows_data, &abuf);
+            sess.undo.push(
+                .patterns,
+                .{ .sw_pat_clear = @intCast(i) },
+                .{ .blob = before },
+                .{ .blob = after },
+                undoRun(st),
+            );
+            cleared += 1;
+        }
+        sess.swm_dirty = true;
+    }
+    sess.undo.endGroup();
+    sess.undo.closeRun();
+
+    buildGraph(allocator, sess, engine, rig, sid_ok) catch {
+        teardownGraph(allocator, sess, engine, rig, sid_ok);
+    };
+    if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
+        audio_ok.* = false;
+    };
+    st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
+    syncStateContent(st, sess, rig, sid_ok);
+
+    st.dirty = true;
+    // the popup keeps standing, wearing its receipt: the report it was
+    // showing is now the thing that was done
+    st.save_report = savereport.build(allocator, sess.module, sess.sw_module);
+    st.save_cleared = cleared;
+    st.save_bytes = bytes;
+    st.save_scroll = 0;
+    var buf: [80]u8 = undefined;
+    st.setStatus(std.fmt.bufPrint(&buf, "CLEARED {d} unplaced - {d} bytes off the next save (^Z)", .{
+        cleared, bytes,
+    }) catch "CLEARED");
 }
 
 /// THE H-HOP: how many channels Ctrl+Left/Right jumps on the pattern
@@ -11021,13 +11292,14 @@ fn projNav(
                                 break :blk true;
                             };
                             applyRig(allocator, sess, st, engine, rig, sid_ok, audio_ok, on);
-                            st.setStatus(std.fmt.bufPrint(&sbuf, "SID {d} ON (8580) - " ++
-                                "{d} voices, exports {s}, instrument cap {d}", .{
-                                ci + 1,
-                                on.sdChanCount(),
-                                projview.swExt(on.activeCount()),
-                                projview.swInstCap(on.activeCount()),
-                            }) catch "chip on");
+                            if (!strandedByCap(sess, st, ci))
+                                st.setStatus(std.fmt.bufPrint(&sbuf, "SID {d} ON (8580) - " ++
+                                    "{d} voices, exports {s}, instrument cap {d}", .{
+                                    ci + 1,
+                                    on.sdChanCount(),
+                                    projview.swExt(on.activeCount()),
+                                    projview.swInstCap(on.activeCount()),
+                                }) catch "chip on");
                             break :blk true;
                         }) {
                         .mos8580 => .mos6581,
@@ -11036,6 +11308,8 @@ fn projNav(
                     new.setModel(ci, next) catch {};
                     applyRig(allocator, sess, st, engine, rig, sid_ok, audio_ok, new);
                     if (next) |mm| {
+                        // (no strandedByCap here: cycling the MODEL of a
+                        // chip that is already on moves no cap at all)
                         st.setStatus(std.fmt.bufPrint(&sbuf, "SID {d}: MOS {s}", .{
                             ci + 1, mm.name(),
                         }) catch "model");
@@ -11196,6 +11470,7 @@ fn runSession(
     start_len: bool,
     start_undo: bool,
     start_export: bool,
+    start_savereport: bool,
     export_state: exportedit.Phase,
     start_fx: ?fxpick.Kind,
     start_swi: bool,
@@ -11285,6 +11560,15 @@ fn runSession(
     if (start_export) {
         openExportPopup(sess, &st);
         exportTwinPhase(&st, export_state);
+    }
+    // VIII.5: the report a save of THIS file would have put up — the
+    // interactive twin of `--dump-screen --page savereport`, so ptydrive
+    // can drive CLEAR ALL without saving anything first
+    if (start_savereport) {
+        const nm: []const u8 = if (sess.module_path) |p|
+            std.fs.path.basename(p)
+        else if (sess.swm_path) |p| std.fs.path.basename(p) else "untitled";
+        openSaveReport(allocator, sess, &st, nm);
     }
     // --page fx: the picker's own twin. It shows the LIST (the cell
     // under a fresh boot's cursor is empty, so the live ENTER lands on
@@ -11466,6 +11750,69 @@ fn runSession(
                                 if (st.page() == .instruments)
                                     pageTransitions(&st, rig, engine, sid_ok, .pattern);
                             }
+                        }
+                        continue;
+                    }
+                    // THE SAVE REPORT (VIII.5): modal, and FIRST — it
+                    // arrives on top of whatever the save was pressed
+                    // from, so the keys under it must stay covered.
+                    if (st.save_popup) {
+                        if (k.event == .Release) continue;
+                        const was_armed = st.frame_no < st.save_confirm_until;
+                        st.save_confirm_until = 0; // any other key disarms
+                        // ^Z/^Y reach THROUGH the modal, because the
+                        // receipt face promises them by name — and
+                        // `undoScope` hands them the `.patterns` stack
+                        // while this popup stands, so they take back the
+                        // button and nothing else. The report refreshes
+                        // after, or it would describe a world that just
+                        // changed under it.
+                        if (movyToInKey(k)) |ik| {
+                            if (km.action(ik)) |act| switch (act) {
+                                .undo, .redo => {
+                                    undoStep(allocator, sess, &st, engine, rig, sid_ok, &audio_ok, if (act == .undo) .undo else .redo);
+                                    player_inst = sess.player_inst;
+                                    sw_player = sess.sw_player;
+                                    st.save_report = savereport.build(allocator, sess.module, sess.sw_module);
+                                    st.save_cleared = 0;
+                                    st.save_scroll = 0;
+                                    continue;
+                                },
+                                else => {},
+                            };
+                        }
+                        switch (k.type) {
+                            .Escape, .CtrlC => st.save_popup = false,
+                            .Up => st.save_scroll -|= 1,
+                            .Down => st.save_scroll = @min(
+                                st.save_scroll + 1,
+                                st.save_report.n_listed -| 1,
+                            ),
+                            .PageUp => st.save_scroll -|= 8,
+                            .PageDown => st.save_scroll = @min(
+                                st.save_scroll + 8,
+                                st.save_report.n_listed -| 1,
+                            ),
+                            .Home => st.save_scroll = 0,
+                            .End => st.save_scroll = st.save_report.n_listed -| 1,
+                            .Enter => {
+                                // the popup opens under the hand that
+                                // just pressed ^S, and ENTER is a very
+                                // close key — so CLEAR ALL arms first
+                                // (the NEW-family gate; ^Z is still the
+                                // safety net behind it)
+                                if (!st.save_report.any()) {
+                                    st.save_popup = false;
+                                } else if (was_armed) {
+                                    clearAllUnplaced(allocator, sess, &st, engine, rig, sid_ok, &audio_ok);
+                                    player_inst = sess.player_inst;
+                                    sw_player = sess.sw_player;
+                                } else {
+                                    st.save_confirm_until = st.frame_no + hud.CONFIRM_FRAMES;
+                                    st.setStatusImportant("CLEAR ALL: ENTER again empties them (^Z takes it back)");
+                                }
+                            },
+                            else => {},
                         }
                         continue;
                     }
@@ -12078,6 +12425,14 @@ fn runSession(
                     if (movyToInKey(k)) |ik| {
                         if (km.action(ik)) |act| switch (act) {
                             .play_start => {
+                                // VIII.4: an empty orderlist has no song
+                                // to start. Say so — the SW half of a
+                                // co-play has its own lists and still
+                                // runs, so only a lone IT side refuses.
+                                if (sw_player == null and itPlacesNothing(sess)) {
+                                    st.setStatusImportant(EMPTY_ORDERS_MSG);
+                                    continue;
+                                }
                                 st.follow = true;
                                 // clock to 0:00 even when already playing
                                 play_t_carry = 0;
@@ -12091,6 +12446,10 @@ fn runSession(
                             // section you are looking at. Everywhere
                             // else it keeps meaning "carry on".
                             .play_resume => {
+                                if (sw_player == null and itPlacesNothing(sess)) {
+                                    st.setStatusImportant(EMPTY_ORDERS_MSG);
+                                    continue;
+                                }
                                 st.follow = true;
                                 if (st.page() == .song and player_inst != null) {
                                     play_t_carry = 0;

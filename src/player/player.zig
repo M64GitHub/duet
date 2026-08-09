@@ -4333,7 +4333,7 @@ test "rig: two chips play independently off one row clock" {
     const itf_ = itf;
     const gpa = std.testing.allocator;
 
-    const m = try itf_.Module.createEmpty(gpa, "rig");
+    const m = try itf_.Module.createSeeded(gpa, "rig");
     defer m.deinit();
     var insts = try loadSdfxInsts(gpa);
 

@@ -381,12 +381,22 @@ test "NEW SWM template: write(createTemplate) round-trips byte-identically" {
     const gpa = std.testing.allocator;
     const mod = try swmod.createTemplate(gpa);
     defer mod.deinit();
-    // the shape NEW SWM promises: 1SID, one 64-row empty pattern,
-    // three looping sequences, SW's own saw-solo as W01
+    // the shape NEW SWM promises (VIII.4 — the way SID-Wizard opens):
+    // 1SID, the one-row orderlist `01 02 03`, all three phrases empty
+    // at 64 rows, SW's own saw-solo as W01
     try std.testing.expectEqual(@as(usize, 1), mod.chips());
     try std.testing.expectEqual(@as(usize, 3), mod.sequences.len);
-    try std.testing.expectEqual(@as(usize, 1), mod.patternCount());
-    try std.testing.expectEqual(@as(usize, 64), mod.patterns[0].rows_data.len);
+    for (mod.sequences, 0..) |s, v|
+        try std.testing.expectEqualSlices(u8, &[_]u8{ @intCast(v + 1), 0xFF, 0x00 }, s);
+    // NOTHING is materialized — the phrases reach the file because a
+    // PLACED pattern is `patternCount`'s reference floor (M27/VIII.1)
+    try std.testing.expectEqual(@as(usize, 3), mod.highestPlacedPattern());
+    try std.testing.expectEqual(@as(usize, 3), mod.patternCount());
+    for (0..3) |p| {
+        try std.testing.expect(!mod.patterns[p].live());
+        try std.testing.expect(mod.patternIsBlank(p));
+        try std.testing.expectEqual(@as(usize, 64), mod.patterns[p].rows_data.len);
+    }
     try std.testing.expectEqual(@as(usize, 1), mod.instrumentCount());
     try std.testing.expectEqualStrings("saw-solo", mod.instruments[0].nameTrim());
 

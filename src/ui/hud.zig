@@ -23,6 +23,7 @@ const smpedit = @import("smpedit.zig");
 const chordedit = @import("chordedit.zig");
 const fxpick = @import("fxpick.zig");
 const insimport = @import("insimport.zig");
+const savereport = @import("savereport.zig");
 const insedit = @import("insedit.zig");
 const ordedit = @import("ordedit.zig");
 const screens = @import("screens.zig");
@@ -338,6 +339,22 @@ pub const State = struct {
     /// reducer state (form, run mirror, receipt) lives in `exp`.
     export_popup: bool = false,
     exp: exportedit.State = .{},
+    /// THE SAVE REPORT (VIII.5): m64's ruling — every save that kept
+    /// content nothing plays opens this, both formats. The report is a
+    /// SNAPSHOT of the file just written, so it cannot move under the
+    /// reader; `save_cleared` flips the popup to its receipt face after
+    /// CLEAR ALL, which is the one thing that can change it.
+    save_popup: bool = false,
+    save_report: savereport.Report = .{},
+    save_scroll: usize = 0,
+    save_cleared: usize = 0,
+    save_bytes: usize = 0, // what CLEAR ALL took out of the next save
+    /// The two-press arm for CLEAR ALL. It rides `frame_no` like the
+    /// NEW gates (CONFIRM_FRAMES), because the popup opens under the
+    /// hand that just pressed ^S and ENTER is a very close key.
+    save_confirm_until: u64 = 0,
+    save_name_buf: [40]u8 = @splat(' '),
+    save_name_len: usize = 0,
     undo_scroll: usize = 0, // rows scrolled from the NEWEST entry
     /// The popup's SELECTED entry (list order, 0 = newest) — ENTER
     /// travels the HEAD to it (II.1). Drawn as a text '>' so the
@@ -391,7 +408,15 @@ pub const State = struct {
     /// "12" and typing "7" would give you 127.
     goto_fresh: bool = false,
     // transient status line (keymap reloads etc.), header right side
-    status_buf: [64]u8 = undefined,
+    /// The transient receipt. It was 64 bytes for years while the bar it
+    /// draws on is at least 80 columns wide, so SIX shipped messages had
+    /// been silently CUT MID-WORD — "…SAVE writ", "…the cockpit m". A
+    /// receipt that stops in the middle of a word teaches nothing, and
+    /// nothing on screen said it had been shortened. 120 = the widest
+    /// row the dumps use; the DRAW clips to whatever the terminal can
+    /// actually show (see drawHeader), so growing this can never make a
+    /// long message vanish at the 80-column floor instead. (VIII.6)
+    status_buf: [120]u8 = undefined,
     status_len: usize = 0,
     status_until: u64 = 0, // frame_no deadline
     status_important: bool = false, // pink = the safety confirms (m64)
@@ -1414,8 +1439,13 @@ pub fn drawHeader(c: *TextCanvas, st: *const State) void {
     if (st.status()) |msg| {
         // white so transients stand out; PINK for the safety confirms
         const col = if (st.status_important) theme.accent_pink else theme.text_bright;
-        if (msg.len + 1 < w)
-            c.putStr(w - msg.len - 1, 0, msg, col, theme.header_bg);
+        // CLIP, never drop: a receipt too long for this terminal used to
+        // draw nothing at all, which is the worst of the three answers.
+        // (VIII.6 — the same fix as the buffer it comes out of.)
+        const room = w -| 2;
+        const shown = msg[0..@min(msg.len, room)];
+        if (shown.len > 0)
+            c.putStr(w - shown.len - 1, 0, shown, col, theme.header_bg);
     } else {
         const audio_s = if (st.audio_rate > 0)
             (std.fmt.bufPrint(&abuf, "{d}Hz", .{st.audio_rate}) catch "ERR")
@@ -2736,6 +2766,91 @@ pub fn drawUndoPopup(c: *TextCanvas, st: *const State) void {
     if (stats.len + 6 < w) // the title owns the left side of the border
         c.putStr(x0 + w - stats.len - 3, y0, stats, theme.text_dim, theme.header_bg);
     const hint = " ENTER travel  ^Z/^Y step  UP/DN  ESC ";
+    if (hint.len + 4 < w)
+        c.putStr(x0 + w - hint.len - 3, y0 + h - 1, hint, theme.text_dim, theme.header_bg);
+}
+
+/// THE SAVE REPORT (VIII.5, M27 ruling 4): what the save just kept
+/// that no orderlist plays. SID-Wizard would have DISCARDED these; we
+/// write them and say so — the destructive rule as information.
+/// main.zig owns the keys and the verb; this only draws.
+///
+/// One button, m64's call: *"we only need a CLEAR ALL button in the
+/// report"* — per-pattern clearing gets its own spec later, and one
+/// button is why this popup needs no cursor at all.
+pub fn drawSaveReportPopup(c: *TextCanvas, st: *const State) void {
+    if (!st.save_popup) return;
+    const w: usize = 60;
+    const rows: usize = 10; // list lines the box shows
+    // the SW half earns a second cost line; the IT-only case must not
+    // pay for it in blank space
+    const cost_lines: usize = if (st.save_report.n_sw > 0) 2 else 1;
+    const h: usize = rows + 5 + cost_lines;
+    if (c.w < w + 2 or c.h < h + 2) return;
+    const x0 = (c.w - w) / 2;
+    const y0 = (c.h - h) / 2;
+    var tbuf: [56]u8 = undefined;
+    const name = std.mem.trimRight(u8, st.save_name_buf[0..st.save_name_len], " ");
+    const title = if (name.len > 0)
+        (std.fmt.bufPrint(&tbuf, " SAVE REPORT - {s} ", .{name}) catch " SAVE REPORT ")
+    else
+        " SAVE REPORT ";
+    widgets.frame(c, x0, y0, w, h, title);
+
+    const r = &st.save_report;
+    var buf: [96]u8 = undefined;
+
+    // THE RECEIPT FACE: after CLEAR ALL there is nothing left to list,
+    // and the only thing worth saying is what it bought.
+    if (st.save_cleared > 0 and !r.any()) {
+        c.putStr(x0 + 3, y0 + 2, std.fmt.bufPrint(&buf, "CLEARED {d} - the next save is {d} bytes smaller.", .{
+            st.save_cleared, st.save_bytes,
+        }) catch "CLEARED", theme.accent_hot, theme.bg);
+        c.putStr(x0 + 3, y0 + 4, "^Z puts them back: one gesture, one step.", theme.text_dim, theme.bg);
+        const done_hint = " ^S saves again  ESC ";
+        if (done_hint.len + 4 < w)
+            c.putStr(x0 + w - done_hint.len - 3, y0 + h - 1, done_hint, theme.text_dim, theme.header_bg);
+        return;
+    }
+
+    c.putStr(x0 + 3, y0 + 1, savereport.headline(r, &buf), theme.text_bright, theme.bg);
+
+    var line: usize = 0;
+    var i: usize = @min(st.save_scroll, r.n_listed -| 1);
+    while (line < rows and i < r.n_listed) : (i += 1) {
+        var lb: [64]u8 = undefined;
+        const kind_col = if (r.list[i].kind == .sw) theme.accent_hot else theme.text;
+        c.putStr(x0 + 3, y0 + 3 + line, savereport.lineText(r.list[i], &lb), kind_col, theme.bg);
+        line += 1;
+    }
+    // a silent cap reads as "that was all of them" (GOTCHAS)
+    if (r.n_listed < r.total() and line < rows) {
+        c.putStr(x0 + 3, y0 + 3 + line, std.fmt.bufPrint(&buf, "... and {d} more", .{
+            r.total() - r.n_listed,
+        }) catch "...", theme.text_dim, theme.bg);
+    } else if (r.n_listed > rows) {
+        widgets.scrollbar(c, x0 + w - 2, y0 + 3, rows, r.n_listed, rows, st.save_scroll);
+    }
+
+    // the cost line: the bytes are the writer's own measurement, and
+    // the SW half adds the number that makes the verb worth pressing —
+    // SWM has no sparse table, so a high unplaced phrase drags every
+    // empty one below it into the file
+    const cost_y = y0 + h - 2 - cost_lines;
+    c.putStr(x0 + 3, cost_y, std.fmt.bufPrint(&buf, "{d} bytes of pattern data", .{r.bytes}) catch "", theme.text, theme.bg);
+    if (r.n_sw > 0 and r.swDragged() > 0)
+        c.putStr(x0 + 3, cost_y + 1, std.fmt.bufPrint(&buf, "+ {d} empty phrases - clearing takes the file {d} -> {d}", .{
+            r.swDragged(), r.sw_count, r.sw_count_after,
+        }) catch "", theme.accent_hot, theme.bg)
+    else if (r.n_sw > 0)
+        c.putStr(x0 + 3, cost_y + 1, "SID-Wizard would have dropped these - DUET keeps them.", theme.text_dim, theme.bg);
+
+    const armed = st.frame_no < st.save_confirm_until;
+    const label = if (armed) "[ ENTER AGAIN: CLEAR ALL ]" else "[ CLEAR ALL ]";
+    const bx = x0 + w - label.len - 4;
+    c.putStr(bx, y0 + h - 2, label, if (armed) theme.accent_pink else theme.accent, theme.bg);
+
+    const hint = " UP/DN scroll  ENTER clears all  ESC ";
     if (hint.len + 4 < w)
         c.putStr(x0 + w - hint.len - 3, y0 + h - 1, hint, theme.text_dim, theme.header_bg);
 }

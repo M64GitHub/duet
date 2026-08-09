@@ -618,7 +618,7 @@ fn exists(p: []const u8) bool {
 const t = std.testing;
 
 fn testModule(gpa: std.mem.Allocator) !*itf.Module {
-    const m = try itf.Module.createEmpty(gpa, "bounce-test");
+    const m = try itf.Module.createSeeded(gpa, "bounce-test");
     errdefer m.deinit();
     var sq: [2000]i16 = undefined;
     for (&sq, 0..) |*s, i| s.* = if ((i / 40) % 2 == 0) 20000 else -20000;

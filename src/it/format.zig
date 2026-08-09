@@ -414,9 +414,16 @@ pub const Module = struct {
         gpa.destroy(self);
     }
 
-    /// A fresh, playable, saveable song: sample mode, stereo + linear
-    /// slides, one empty 64-row pattern, orderlist [00, ---]. Owned
-    /// exactly like a loaded module (heap + arena, deinit destroys).
+    /// A fresh, saveable song, **the way Impulse Tracker opens** (M27
+    /// ruling 3, VIII.4): sample mode, stereo + linear slides, every one
+    /// of the `PATTERNS_MAX` slots addressable and empty, and **the
+    /// ORDERLIST EMPTY** — one position holding `---`, which is
+    /// schism's `memset(orderlist, ORDER_LAST)` said in our
+    /// representation. Nothing is placed and nothing is materialized,
+    /// because both are decisions and a fresh song has none: `N` on the
+    /// song screen (IT's own "insert next pattern") is the one keypress
+    /// that puts `00` there. Owned exactly like a loaded module (heap +
+    /// arena, deinit destroys).
     pub fn createEmpty(gpa: std.mem.Allocator, name: []const u8) !*Module {
         const mod = try gpa.create(Module);
         errdefer gpa.destroy(mod);
@@ -427,12 +434,23 @@ pub const Module = struct {
         mod.cwtv = 0x0214;
         mod.cmwt = 0x0200;
         mod.flags = .{ .stereo = true, .linear_slides = true };
-        try mod.initOrders(&[_]u8{ 0, 0xFF });
+        try mod.initOrders(&[_]u8{0xFF});
         try mod.initSamples(&.{});
         try mod.initInstruments(&.{});
-        const cells = try a.alloc(Cell, 64 * MAX_CHANNELS);
-        @memset(cells, .{});
-        try mod.initPatterns(&[_]Pattern{.{ .rows = 64, .cells = cells }});
+        try mod.initPatterns(&.{});
+        return mod;
+    }
+
+    /// A fresh song with pattern `00` PLACED and materialized — the
+    /// pre-VIII.4 `createEmpty`, kept for the callers that want a
+    /// playable one-pattern fixture rather than the way the format
+    /// opens (the test roots, the synthesized `--shot` pages). Saying
+    /// which one you meant is the point: an arrangement is content.
+    pub fn createSeeded(gpa: std.mem.Allocator, name: []const u8) !*Module {
+        const mod = try createEmpty(gpa, name);
+        errdefer mod.deinit();
+        _ = mod.setOrders(&[_]u8{ 0, 0xFF });
+        try mod.materializePattern(0);
         return mod;
     }
 
@@ -842,7 +860,7 @@ const t = std.testing;
 // allocated once at capacity, so no structural edit ever moves the
 // pointer the audio thread is walking.
 test "orderlist: insert and delete never move the buffer" {
-    const m = try Module.createEmpty(t.allocator, "t");
+    const m = try Module.createSeeded(t.allocator, "t");
     defer m.deinit();
     const base = m.orders.ptr;
     try t.expectEqual(ORDERS_CAP, m.orders_buf.len);
@@ -985,11 +1003,46 @@ test "slot law: schism's blank envelope and its -1 MIDI read as blank here" {
     try t.expect(!ins.isBlank());
 }
 
+// VIII.4 — THE WAY THE FORMAT OPENS. A fresh IT song places nothing and
+// materializes nothing: schism's `memset(orderlist, ORDER_LAST)` in our
+// representation, one position holding `---`. The SEEDED twin is the
+// fixture form, and the difference between them is exactly one decision.
+test "VIII.4: a fresh song opens with an EMPTY orderlist and no live pattern" {
+    const m = try Module.createEmpty(t.allocator, "new");
+    defer m.deinit();
+    try t.expectEqualSlices(u8, &.{0xFF}, m.orders);
+    try t.expectEqual(ORDERS_CAP, m.orders_buf.len); // ... still editable
+    try t.expectEqual(PATTERNS_MAX, m.patterns.len); // every address exists
+    for (m.patterns) |*p| {
+        try t.expect(!p.live()); // nobody has typed anywhere
+        try t.expect(p.isBlank());
+        try t.expectEqual(@as(u16, 64), p.rows);
+    }
+    // ... and the file still declares ONE pattern, because that is
+    // schism's own floor (`csf_get_num_patterns` never returns 0) — an
+    // IT song has a pattern 00 whether or not anything placed it
+    try t.expectEqual(@as(usize, 1), m.patternCount());
+    try t.expectEqual(@as(usize, 0), m.sampleCount());
+    try t.expectEqual(@as(usize, 0), m.instrumentCount());
+
+    // and `N` on the song screen — insert the lowest unplaced pattern ON
+    // the END mark — is the ONE keypress back to the pre-VIII.4 shape
+    try t.expect(m.insertOrder(0, 0));
+    try t.expectEqualSlices(u8, &.{ 0, 0xFF }, m.orders);
+
+    const seeded = try Module.createSeeded(t.allocator, "fixture");
+    defer seeded.deinit();
+    try t.expectEqualSlices(u8, &.{ 0, 0xFF }, seeded.orders);
+    try t.expect(seeded.patterns[0].live());
+    try t.expect(seeded.patterns[0].isBlank()); // live, and still empty
+    try t.expect(!seeded.patterns[1].live());
+}
+
 test "slot law: the counts walk down from the top, and patterns floor at 1" {
-    const m = try Module.createEmpty(t.allocator, "t");
+    const m = try Module.createSeeded(t.allocator, "t");
     defer m.deinit();
 
-    // createEmpty: one empty pattern, no samples, no instruments
+    // createSeeded: one placed+materialized empty pattern, nothing else
     try t.expectEqual(@as(usize, 0), m.sampleCount());
     try t.expectEqual(@as(usize, 0), m.instrumentCount());
     try t.expectEqual(@as(usize, 1), m.patternCount()); // the floor

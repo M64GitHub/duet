@@ -680,7 +680,7 @@ fn footer(c: *TextCanvas, st: *const hud.State, ctx: ?ordedit.Ctx) void {
 const t = std.testing;
 
 test "density: notes per row, saturating at a quarter of them" {
-    const m = try itf.Module.createEmpty(t.allocator, "d");
+    const m = try itf.Module.createSeeded(t.allocator, "d");
     defer m.deinit();
     const pat = &m.patterns[0]; // 64 rows
     try t.expectEqual(@as(f32, 0), density(m, 0, 0));
@@ -723,7 +723,7 @@ test "the strip ramp: dark lane at zero, hotter with density, PCM != SID" {
 // set the song's speed from a SW slide-up parameter — co3-demo's order
 // list claimed 0:04 a pattern instead of 0:07.
 test "timeline: SID columns speak SW, so their fx is not Axx" {
-    const m = try itf.Module.createEmpty(t.allocator, "tl");
+    const m = try itf.Module.createSeeded(t.allocator, "tl");
     defer m.deinit();
     m.speed = 6;
     m.tempo = 125;
@@ -753,7 +753,7 @@ test "timeline: SID columns speak SW, so their fx is not Axx" {
 }
 
 test "timeline: the END mark stops the clock, +++ costs nothing" {
-    const m = try itf.Module.createEmpty(t.allocator, "tl2");
+    const m = try itf.Module.createSeeded(t.allocator, "tl2");
     defer m.deinit();
     m.speed = 6;
     m.tempo = 125;

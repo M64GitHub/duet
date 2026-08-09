@@ -50,6 +50,7 @@ test {
     _ = @import("ui/chordedit.zig"); // ... and the SWM chord table (IV.4)
     _ = @import("ui/insimport.zig"); // ... and THE IMPORT's picker + chord plan
     _ = @import("ui/filedialog.zig"); // ... and the file dialog: fuzzy + the mode's ext narrowing (s46)
+    _ = @import("ui/savereport.zig"); // ... and THE SAVE REPORT's derivation (VIII.5)
     _ = @import("ui/hud.zig"); // THE RACK'S ADDRESS SPACES — insSlotOf (VII.3)
 }
 test {
@@ -77,7 +78,7 @@ test "VU follows the sound of a retriggered long sample; triggers count" {
     const itf = @import("it/format.zig");
     const pl = @import("player/player.zig");
     const gpa = std.testing.allocator;
-    const m = try itf.Module.createEmpty(gpa, "t");
+    const m = try itf.Module.createSeeded(gpa, "t");
     defer m.deinit();
 
     const N = 66150; // 1.5 s at 44100
@@ -179,7 +180,7 @@ test "M17 transparency: virgin room is bit-identical; the sum fader is exact" {
     const pl = @import("player/player.zig");
     const dsp = @import("audio/dsp.zig");
     const gpa = std.testing.allocator;
-    const m = try itf.Module.createEmpty(gpa, "t");
+    const m = try itf.Module.createSeeded(gpa, "t");
     defer m.deinit();
     var sq: [2000]i16 = undefined;
     for (&sq, 0..) |*s, i| s.* = if ((i / 40) % 2 == 0) 20000 else -20000;
@@ -230,7 +231,7 @@ test "I.3c transparency: bypassed-dialed EQ is bit-identical; armed EQ shapes" {
     const pl = @import("player/player.zig");
     const dsp = @import("audio/dsp.zig");
     const gpa = std.testing.allocator;
-    const m = try itf.Module.createEmpty(gpa, "t");
+    const m = try itf.Module.createSeeded(gpa, "t");
     defer m.deinit();
     var sq: [2000]i16 = undefined;
     for (&sq, 0..) |*s, i| s.* = if ((i / 40) % 2 == 0) 20000 else -20000;
@@ -280,7 +281,7 @@ test "createEmpty + appendSample + a note = audible PCM" {
     const itf = @import("it/format.zig");
     const pl = @import("player/player.zig");
     const gpa = std.testing.allocator;
-    const m = try itf.Module.createEmpty(gpa, "t");
+    const m = try itf.Module.createSeeded(gpa, "t");
     defer m.deinit();
     var sq: [2000]i16 = undefined;
     for (&sq, 0..) |*s, i| s.* = if ((i / 40) % 2 == 0) 20000 else -20000;
