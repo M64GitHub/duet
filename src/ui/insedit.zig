@@ -823,7 +823,7 @@ fn describeMap(ins: *const Ins, ed: *const Editor, buf: []u8) []const u8 {
             if (@abs(off) == 1) "" else "s",
             @as([]const u8, if (off > 0) "up" else "down"),
         }) catch "shifted";
-    return fmt(buf, "{s} plays P{d:0>2} at {s} ({s}) - 'a' spreads this to every key", .{
+    return fmt(buf, "{s} plays P{X:0>2} at {s} ({s}) - 'a' spreads this to every key", .{
         &kb, e.sample, &nb, rel_s,
     });
 }

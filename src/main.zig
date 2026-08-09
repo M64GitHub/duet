@@ -4876,7 +4876,7 @@ fn swiAddInstrument(
         st.ins_focus = .editor;
         st.swi_ed = .{};
         swiedit.refocus(&st.swi_ed, &sm.instruments[wn - 1]);
-        st.setStatus(std.fmt.bufPrint(&buf, "W{d:0>2} {s} - this tune's own bank, saved with the .swm", .{
+        st.setStatus(std.fmt.bufPrint(&buf, "W{X:0>2} {s} - this tune's own bank, saved with the .swm", .{
             wn, src.verb(),
         }) catch "new instrument");
         return;
@@ -4887,7 +4887,7 @@ fn swiAddInstrument(
     st.ins_focus = .editor;
     st.swi_ed = .{};
     swiedit.refocus(&st.swi_ed, &sess.swi_pool.insts[n - 1]);
-    st.setStatus(std.fmt.bufPrint(&buf, "S{d:0>2} {s} - name it, then ^S saves the .swi", .{
+    st.setStatus(std.fmt.bufPrint(&buf, "S{X:0>2} {s} - name it, then ^S saves the .swi", .{
         n, src.verb(),
     }) catch "new instrument");
 }
@@ -5102,7 +5102,7 @@ fn applySwiSaveAs(
         st.setStatusImportant(std.fmt.bufPrint(&buf, "SWI SAVE FAILED: {}", .{err}) catch "SWI SAVE FAILED");
         return;
     };
-    st.setStatus(std.fmt.bufPrint(&buf, "SAVED {s} - a copy (W{d:0>2} keeps living in the .swm)", .{
+    st.setStatus(std.fmt.bufPrint(&buf, "SAVED {s} - a copy (W{X:0>2} keeps living in the .swm)", .{
         std.fs.path.basename(path), wi + 1,
     }) catch "SAVED");
 }
@@ -5814,7 +5814,7 @@ fn itiNew(
     st.ins_focus = .editor;
     st.iti_ed = .{};
     insedit.refocus(&st.iti_ed, &m.instruments[n - 1]);
-    st.setStatus(std.fmt.bufPrint(&buf, "I{d:0>2} created{s} - name it", .{
+    st.setStatus(std.fmt.bufPrint(&buf, "I{X:0>2} created{s} - name it", .{
         n,
         @as([]const u8, if (smp != 0) ", every key plays P01" else " (no samples to map yet)"),
     }) catch "instrument created");
@@ -5859,7 +5859,7 @@ fn seedInstruments(
     // the rack grew `made` I## rows ABOVE the cursor: keep it naming
     // the same thing it named before the seed
     st.ins_sel += made;
-    st.setStatus(std.fmt.bufPrint(&buf, "seeded I01-I{d:0>2}, one per sample - each plays its own P## on every key", .{
+    st.setStatus(std.fmt.bufPrint(&buf, "seeded I01-I{X:0>2}, one per sample - each plays its own P## on every key", .{
         made,
     }) catch "seeded I## 1:1 from the samples");
 }
@@ -5902,7 +5902,7 @@ fn itiDuplicate(
     st.noteInsSelection();
     st.ins_focus = .editor;
     insedit.refocus(&st.iti_ed, &m.instruments[n - 1]);
-    st.setStatus(std.fmt.bufPrint(&buf, "I{d:0>2} COPY of {s} - name it", .{
+    st.setStatus(std.fmt.bufPrint(&buf, "I{X:0>2} COPY of {s} - name it", .{
         n, m.instruments[idx].name,
     }) catch "instrument copied");
 }
@@ -5959,7 +5959,7 @@ fn smpDuplicate(
     st.ins_focus = .editor;
     st.smp_ed = .{};
     smpedit.refocus(&st.smp_ed, &m.samples[n - 1]);
-    st.setStatus(std.fmt.bufPrint(&buf, "P{d:0>2} COPY of {s} - name it", .{
+    st.setStatus(std.fmt.bufPrint(&buf, "P{X:0>2} COPY of {s} - name it", .{
         n, m.samples[idx].name,
     }) catch "sample copied");
 }
@@ -6568,19 +6568,12 @@ fn itJamNote(sw_note: u8) u8 {
 /// Flash the selected rack entry in the status line ("INS P02 kick")
 /// — the feedback for ;/' instrument select away from the ins page.
 fn flashInsSelection(st: *hud.State) void {
+    if (st.ins_sel >= st.insCount()) return;
     var buf: [96]u8 = undefined;
-    const it_ins = st.itInsCount();
-    const it_smp = st.itSmpCount();
-    const i = st.ins_sel;
-    const msg = if (i < it_ins)
-        std.fmt.bufPrint(&buf, "INS I{d:0>2} {s}", .{ i + 1, st.module.?.instruments[i].name }) catch return
-    else if (i < it_ins + it_smp)
-        std.fmt.bufPrint(&buf, "INS P{d:0>2} {s}", .{ i - it_ins + 1, st.module.?.samples[i - it_ins].name }) catch return
-    else if (i < it_ins + it_smp + st.sid_pool.len)
-        std.fmt.bufPrint(&buf, "INS S{d:0>2} {s}", .{ i - it_ins - it_smp + 1, st.sid_pool[i - it_ins - it_smp].nameTrim() }) catch return
-    else
-        std.fmt.bufPrint(&buf, "INS W{d:0>2} {s}", .{ i - it_ins - it_smp - st.sid_pool.len + 1, st.swm.?.instruments[i - it_ins - it_smp - st.sid_pool.len].nameTrim() }) catch return;
-    st.setStatus(msg);
+    var nb: [24]u8 = undefined;
+    st.setStatus(std.fmt.bufPrint(&buf, "INS {s} {s}", .{
+        insSlotLabel(st, st.ins_sel, &nb), insSlotName(st, st.ins_sel),
+    }) catch return);
 }
 
 /// A rack entry as a PCM jam code: I## = instrument number, P## =
@@ -7647,12 +7640,6 @@ fn syncUndoView(sess: *Session, st: *hud.State) void {
     st.undo_view = sess.undo.view(scope);
     var nbuf: [24]u8 = undefined;
     hud.setUndoName(st, undo.scopeName(scope, &nbuf));
-    // an SD column's ins byte is a SID-Wizard byte: show it in hex
-    st.undo_sd = switch (scope) {
-        .swm_pattern => true,
-        .it_pattern => st.isSidChan(@min(st.cursor_chan, itf.MAX_CHANNELS - 1)),
-        else => false,
-    };
     if (st.undo_scroll > st.undo_view.recs.len -| 1) st.undo_scroll = st.undo_view.recs.len -| 1;
     if (st.undo_sel > st.undo_view.recs.len -| 1) st.undo_sel = st.undo_view.recs.len -| 1;
 }
@@ -7664,6 +7651,120 @@ fn previewSwEntry(st: *hud.State, rig: *swrig.SidRig, jam_hold: *[96]u64, swn: u
     if (stamp == 0 or !st.jam_ready) return;
     rig.jam.pushNoteOn(swn, st.sid_pool.len + @as(usize, stamp) - 1);
     if (hold) |hf| jam_hold[swn] = st.frame_no + hf;
+}
+
+/// ENTER ON AN INS NUMBER JUMPS TO THAT INSTRUMENT (VII.3, m64's own
+/// ask). The key was free — the FX picker claims `.fx`, `.param` and
+/// the SW `.note` field only, so `.ins` fell through to nothing.
+///
+/// THE WAY BACK IS TAB (m64's ruling): nothing is remembered and ESC
+/// does not retrace. The pattern cursor never moved — it is still on
+/// the cell you left — so TAB, which already means "the notes", lands
+/// exactly there. A breadcrumb would buy one keystroke and cost a
+/// second navigation model.
+///
+/// It lands on the RACK, not inside the editor: the rack keeps the jam
+/// piano under your fingers (hear the thing you just jumped to), and
+/// RIGHT is one key into the editor — the same landing `;`/`'` + TAB
+/// has always given.
+///
+/// Returns false on an EMPTY ins field, which is m64's other ruling:
+/// do nothing at all, and leave ENTER free for whatever it becomes.
+fn insJump(sess: *Session, st: *hud.State) bool {
+    const tgt = editTarget(st, sess);
+    const space: hud.State.InsSpace = switch (tgt) {
+        .none => return false,
+        .sw_cell => .sw,
+        .cell => |t| switch (t.kind) {
+            .it => .it,
+            .sd => .sd,
+        },
+    };
+    // the INS field only — every other stop on the walk is somebody
+    // else's key (the picker's three, the note column's piano)
+    const col_kind: patedit.ColKind = if (space == .it) .it else .sd;
+    if (patedit.fieldAt(col_kind, st.cursor_field) != .ins) return false;
+    const byte: u8 = switch (tgt) {
+        .none => 0,
+        .cell => |t| itCellAt(sess, st, t.row).ins,
+        .sw_cell => |t| blk: {
+            const sm = sess.sw_module orelse break :blk 0;
+            const pidx = st.swm_ptns[@min(t.track, swmod.MAX_TRACKS - 1)];
+            break :blk sm.patterns[pidx].rowAt(t.row).ins;
+        },
+    };
+    var buf: [96]u8 = undefined;
+    switch (st.insSlotOf(space, byte)) {
+        .empty => return false,
+        .not_an_instrument => |why| {
+            st.setStatus(std.fmt.bufPrint(&buf, "{X:0>2}: {s}", .{ byte, why }) catch why);
+            return true;
+        },
+        .missing => |m| {
+            // the refusal names the LAST one that exists, in the same
+            // hex the cell is written in — a bare count next to a hex
+            // label would read as one more hex number (VII.2's own trap)
+            const what: []const u8 = if (m.label == 'P') "no such sample" else "no such instrument";
+            const where: []const u8 = switch (m.label) {
+                'S' => "the SID pool",
+                'W' => "this tune's bank",
+                else => "this song",
+            };
+            st.setStatus(if (m.have == 0)
+                std.fmt.bufPrint(&buf, "{c}{X:0>2}: {s} - {s} is empty", .{
+                    m.label, m.num, what, where,
+                }) catch "no such instrument"
+            else
+                std.fmt.bufPrint(&buf, "{c}{X:0>2}: {s} - {s} ends at {c}{X:0>2}", .{
+                    m.label, m.num, what, where, m.label, m.have,
+                }) catch "no such instrument");
+            return true;
+        },
+        .slot => |idx| {
+            st.ins_sel = idx;
+            st.ins_focus = .rack; // the piano, not the field grid
+            st.rack_btn = 0;
+            st.toggleWork(.instruments);
+            // the receipt says WHERE you are and how to get back — the
+            // jump is one-way by design, so the way back is on screen
+            var nb: [24]u8 = undefined;
+            const nm = insSlotName(st, idx);
+            st.setStatus(std.fmt.bufPrint(&buf, "{s}{s}{s} - TAB back to the pattern", .{
+                insSlotLabel(st, idx, &nb),
+                @as([]const u8, if (nm.len > 0) " " else ""),
+                nm,
+            }) catch "jumped to the instrument");
+            return true;
+        },
+    }
+}
+
+/// The rack's own label for a unified index (`I0F` / `P02` / `S01` /
+/// `W03`) — hex since VII.2, and derived from the SAME boundaries
+/// `insSlotOf` inverts.
+fn insSlotLabel(st: *const hud.State, idx: usize, buf: *[24]u8) []const u8 {
+    const it_ins = st.itInsCount();
+    const it_smp = st.itSmpCount();
+    const p: struct { u8, usize } = if (idx < it_ins)
+        .{ 'I', idx + 1 }
+    else if (idx < it_ins + it_smp)
+        .{ 'P', idx - it_ins + 1 }
+    else if (idx < it_ins + it_smp + st.sid_pool.len)
+        .{ 'S', idx - it_ins - it_smp + 1 }
+    else
+        .{ 'W', idx - it_ins - it_smp - st.sid_pool.len + 1 };
+    return std.fmt.bufPrint(buf, "{c}{X:0>2}", .{ p[0], p[1] }) catch "??";
+}
+
+/// ... and its name, in whichever list the index falls in.
+fn insSlotName(st: *const hud.State, idx: usize) []const u8 {
+    const it_ins = st.itInsCount();
+    const it_smp = st.itSmpCount();
+    if (idx < it_ins) return st.module.?.instruments[idx].name;
+    if (idx < it_ins + it_smp) return st.module.?.samples[idx - it_ins].name;
+    if (idx < it_ins + it_smp + st.sid_pool.len)
+        return st.sid_pool[idx - it_ins - it_smp].nameTrim();
+    return st.swm.?.instruments[idx - it_ins - it_smp - st.sid_pool.len].nameTrim();
 }
 
 /// ENTER on the pattern grid (IV.5): open THE FX PICKER when the
@@ -8862,7 +8963,7 @@ fn importAudition(
             const label = if (nm.len > 0)
                 nm
             else
-                (std.fmt.bufPrint(&buf, "{d:0>2}", .{st.import.sel + 1}) catch "??");
+                (std.fmt.bufPrint(&buf, "{X:0>2}", .{st.import.sel + 1}) catch "??");
             auditionSwPreview(st, engine, rig, aud, jam_hold, inst, label);
         },
         .it => |src| {
@@ -8876,7 +8977,7 @@ fn importAudition(
             const label = if (nm.len > 0)
                 nm
             else
-                (std.fmt.bufPrint(&buf, "P{d:0>2}", .{st.import.sel + 1}) catch "??");
+                (std.fmt.bufPrint(&buf, "P{X:0>2}", .{st.import.sel + 1}) catch "??");
             auditionPcmPreview(allocator, sess, st, aud, jam_hold, smp, label);
         },
     }
@@ -8983,9 +9084,9 @@ fn applyImport(
     var tbuf: [8]u8 = undefined;
     if (sess.sw_module) |sm| {
         if (sm.instruments.len > bank_before)
-            tag = std.fmt.bufPrint(&tbuf, "W{d:0>2}", .{sm.instruments.len}) catch "";
+            tag = std.fmt.bufPrint(&tbuf, "W{X:0>2}", .{sm.instruments.len}) catch "";
     } else if (sess.swi_pool.insts.len > pool_before) {
-        tag = std.fmt.bufPrint(&tbuf, "S{d:0>2}", .{sess.swi_pool.insts.len}) catch "";
+        tag = std.fmt.bufPrint(&tbuf, "S{X:0>2}", .{sess.swi_pool.insts.len}) catch "";
     }
     if (tag.len == 0) return;
     const line = std.fmt.bufPrint(&buf, "{s} IMPORTED {s}{s}", .{
@@ -9066,7 +9167,7 @@ fn applyImportSample(
     const kb = (from.data.len * @sizeOf(i16) + 1023) / 1024;
     const wide: []const u8 = if (from.channels == 2) " stereo" else "";
     const looped: []const u8 = if (from.flags.loop) ", loop and all" else "";
-    const line = std.fmt.bufPrint(&buf, "P{d:0>2} IMPORTED {s} - {d} KB, {d} Hz{s}{s}", .{
+    const line = std.fmt.bufPrint(&buf, "P{X:0>2} IMPORTED {s} - {d} KB, {d} Hz{s}{s}", .{
         n, nm, kb, from.c5speed, wide, looped,
     }) catch "IMPORTED";
     st.setStatus(line);
@@ -9353,7 +9454,7 @@ fn applyOpen(
     syncStateContent(st, sess, rig, sid_ok);
     if (kind == .wav) {
         st.setStatus(if (imported > 0)
-            std.fmt.bufPrint(&buf, "IMPORTED {s} -> P{d:0>2} ({d} Hz {s})", .{
+            std.fmt.bufPrint(&buf, "IMPORTED {s} -> P{X:0>2} ({d} Hz {s})", .{
                 base, imported, imp_rate, if (imp_stereo) "stereo" else "mono",
             }) catch "IMPORTED"
         else
@@ -9363,7 +9464,7 @@ fn applyOpen(
         // typed note stamps it, and the rack shows where it went
         st.ins_sel = st.insCount() - 1;
         st.noteInsSelection();
-        st.setStatus(std.fmt.bufPrint(&buf, "OPENED {s} -> W{d:0>2} (this tune's own bank)", .{
+        st.setStatus(std.fmt.bufPrint(&buf, "OPENED {s} -> W{X:0>2} (this tune's own bank)", .{
             base, imported_w,
         }) catch "OPENED");
     } else if (kind == .swi and sess.sw_module != null) {
@@ -10813,7 +10914,7 @@ fn projNav(
                     st.dirty = true;
                     if (m.instruments.len == 0 and m.samples.len > 0) {
                         st.confirm_seed_until = st.frame_no + hud.CONFIRM_FRAMES;
-                        st.setStatusImportant(std.fmt.bufPrint(&sbuf, "INSTRUMENT MODE, no I## yet - ENTER again seeds I01-I{d:0>2}, one per sample", .{m.samples.len}) catch "INSTRUMENT MODE - ENTER again seeds I## 1:1");
+                        st.setStatusImportant(std.fmt.bufPrint(&sbuf, "INSTRUMENT MODE, no I## yet - ENTER again seeds I01-I{X:0>2}, one per sample", .{m.samples.len}) catch "INSTRUMENT MODE - ENTER again seeds I## 1:1");
                     } else if (m.instruments.len == 0) {
                         st.setStatus("INSTRUMENT MODE - no I## yet: [+I##] on the instruments page makes one");
                     } else {
@@ -11873,8 +11974,13 @@ fn runSession(
                     // ENTER on a pickable pattern field = THE FX PICKER
                     // (IV.5) — before the nav switch, so no page hotkey
                     // can shadow the one key m64's design names
+                    // ... and on an INS number it JUMPS to that
+                    // instrument (VII.3) — the same key, a different
+                    // field, tried first because the picker declines
+                    // .ins anyway and this reads in plan order
                     if (k.type == .Enter and k.event == .Press and
-                        st.page() == .pattern and openFxPicker(sess, &st)) continue;
+                        st.page() == .pattern and
+                        (insJump(sess, &st) or openFxPicker(sess, &st))) continue;
                     // screen-local structural keys, then configurable actions
                     const consumed = switch (st.page()) {
                         .pattern => patternShiftEdit(&st, sess, rig, player_inst, &jam_hold, k) or

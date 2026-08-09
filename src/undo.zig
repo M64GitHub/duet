@@ -223,7 +223,8 @@ pub const RackDel = struct {
         };
     }
 
-    /// The slot's rack label at delete time ("P05" / "I03" / "S02").
+    /// The slot's rack label at delete time ("P05" / "I03" / "S02") —
+    /// hex since VII.2, the number the rack itself shows.
     pub fn slotText(self: *const RackDel, buf: []u8) []const u8 {
         const c: u8 = switch (self.kind) {
             .sample => 'P',
@@ -231,7 +232,7 @@ pub const RackDel = struct {
             .swi => 'S',
             .swm_inst => 'W',
         };
-        return std.fmt.bufPrint(buf, "{c}{d:0>2}", .{ c, self.at + 1 }) catch "?";
+        return std.fmt.bufPrint(buf, "{c}{X:0>2}", .{ c, self.at + 1 }) catch "?";
     }
 
     pub fn pack(self: *const RackDel, gpa: std.mem.Allocator) ![]u8 {
@@ -879,12 +880,13 @@ pub fn scopeName(scope: Scope, buf: []u8) []const u8 {
         // 1-BASED, like every SWM-side surface: patterns[0] IS pattern
         // number 1 (the captions, the matrix, ^G all agree — s25)
         .swm_pattern => |p| std.fmt.bufPrint(buf, "SW PHRASE {X:0>2}", .{p + 1}) catch "SW PHRASE",
-        .swi => |s| std.fmt.bufPrint(buf, "{c}{d:0>2}", .{
+        // the rack's own labels, hex like the rack (VII.2)
+        .swi => |s| std.fmt.bufPrint(buf, "{c}{X:0>2}", .{
             @as(u8, if (s.bank == .pool) 'S' else 'W'),
             s.idx + 1,
         }) catch "SID INSTRUMENT",
-        .sample => |i| std.fmt.bufPrint(buf, "P{d:0>2}", .{i + 1}) catch "SAMPLE",
-        .it_instrument => |i| std.fmt.bufPrint(buf, "I{d:0>2}", .{i + 1}) catch "INSTRUMENT",
+        .sample => |i| std.fmt.bufPrint(buf, "P{X:0>2}", .{i + 1}) catch "SAMPLE",
+        .it_instrument => |i| std.fmt.bufPrint(buf, "I{X:0>2}", .{i + 1}) catch "INSTRUMENT",
         .orders => "ORDERLIST",
         .channels => "CHANNELS",
         // chip:voice, the matrix's own column headers; the subtune only
@@ -907,16 +909,12 @@ pub fn scopeName(scope: Scope, buf: []u8) []const u8 {
 /// An IT cell as the grid draws it: `C-4 01 v32 A08`, dots for empty.
 /// `sd` renders the ins column in hex — an SD column's ins byte is a
 /// SID-Wizard byte, and 0x3F is legato, not "instrument 63".
-pub fn cellText(c: itf.Cell, sd: bool, out: *[14]u8) []const u8 {
+pub fn cellText(c: itf.Cell, out: *[14]u8) []const u8 {
     out.* = "... .. ... ...".*;
     if (c.note != 0) _ = itf.noteText(c.note, out[0..3]);
-    if (c.ins != 0) {
-        if (sd) {
-            _ = std.fmt.bufPrint(out[4..6], "{X:0>2}", .{c.ins}) catch {};
-        } else {
-            _ = std.fmt.bufPrint(out[4..6], "{d:0>2}", .{@min(c.ins, 99)}) catch {};
-        }
-    }
+    // BOTH ins columns are hex since VII.2, so the `sd` flag no longer
+    // picks a base here — it is kept because the FX halves still differ
+    if (c.ins != 0) _ = std.fmt.bufPrint(out[4..6], "{X:0>2}", .{c.ins}) catch {};
     if (c.volcmd != .none) _ = itf.volText(c.volcmd, c.volparam, out[7..10]);
     if (c.fx != 0) _ = itf.fxText(c.fx, c.fxparam, out[11..14]);
     return out;
@@ -992,7 +990,7 @@ pub fn addrText(addr: Addr, buf: []u8) []const u8 {
 /// One history line: where, from what, to what. The same text feeds the
 /// popup, the status line and the tests — the house habit
 /// (swiedit/smpedit describe).
-pub fn describe(rec: Record, sd: bool, buf: []u8) []const u8 {
+pub fn describe(rec: Record, buf: []u8) []const u8 {
     var w: [16]u8 = undefined;
     const where = addrText(rec.addr, &w);
     var a: [14]u8 = undefined;
@@ -1000,8 +998,8 @@ pub fn describe(rec: Record, sd: bool, buf: []u8) []const u8 {
     return switch (rec.addr) {
         .cell => std.fmt.bufPrint(buf, "{s}  {s} > {s}", .{
             where,
-            cellText(valCell(rec.before), sd, &a),
-            cellText(valCell(rec.after), sd, &b),
+            cellText(valCell(rec.before), &a),
+            cellText(valCell(rec.after), &b),
         }) catch where,
         .swrow => blk: {
             var ra: [13]u8 = undefined;
@@ -1139,7 +1137,7 @@ pub fn describe(rec: Record, sd: bool, buf: []u8) []const u8 {
             const wb = wordOf(rec.after);
             _ = itf.noteText(@intCast((wa >> 8) + 1), &na);
             _ = itf.noteText(@intCast((wb >> 8) + 1), &nb);
-            break :blk std.fmt.bufPrint(buf, "{s}  P{d:0>2} {s} > P{d:0>2} {s}", .{
+            break :blk std.fmt.bufPrint(buf, "{s}  P{X:0>2} {s} > P{X:0>2} {s}", .{
                 where, wa & 0xFF, &na, wb & 0xFF, &nb,
             }) catch where;
         },
@@ -1293,12 +1291,15 @@ fn describeSeqDiff(before: []const u8, after: []const u8, buf: []u8) ?[]const u8
 }
 
 /// An order-list entry as the song screen prints it: a pattern number,
-/// or one of the two marks that is not one.
+/// or one of the two marks that is not one. HEX, because a pattern
+/// number is an address (VII.1) and this popup and the list it
+/// describes must say the same thing — they are twins of
+/// `ordedit.orderText`, which lives on the movy-free UI side.
 pub fn orderText(v: u8, out: *[4]u8) []const u8 {
     return switch (v) {
         0xFE => "+++",
         0xFF => "---",
-        else => std.fmt.bufPrint(out, "{d:0>2}", .{v}) catch "??",
+        else => std.fmt.bufPrint(out, "{X:0>2}", .{v}) catch "??",
     };
 }
 
@@ -1645,7 +1646,11 @@ test "view: done below the cursor, undone above it" {
     try t.expectEqual(@as(u8, 51), valCell(v.recs[2].after).note); // the undone one
 }
 
-test "describe: a cell line reads like the grid, SD ins in hex" {
+// VII.2 took the last disagreement out of this line: the ins column is
+// hex on BOTH sides now, so the popup no longer needs to be told which
+// kind of column it is looking at (the `sd` flag that carried it, and
+// the State field that fed it, went with the difference).
+test "describe: a cell line reads like the grid, ins in hex on both sides" {
     var buf: [80]u8 = undefined;
     const rec = Record{
         .addr = .{ .cell = .{ .row = 12, .chan = 2 } },
@@ -1653,17 +1658,17 @@ test "describe: a cell line reads like the grid, SD ins in hex" {
         .after = .{ .cell = .{ .note = 49, .ins = 63, .fx = 1, .fxparam = 8 } },
     };
     try t.expectEqualStrings(
-        "R12 C03  ... .. ... ... > C-4 63 ... A08",
-        describe(rec, false, &buf),
-    );
-    try t.expectEqualStrings(
         "R12 C03  ... .. ... ... > C-4 3F ... A08",
-        describe(rec, true, &buf),
+        describe(rec, &buf),
     );
     var nb: [24]u8 = undefined;
     try t.expectEqualStrings("PATTERN 03", scopeName(.{ .it_pattern = 3 }, &nb));
     try t.expectEqualStrings("S01", scopeName(.{ .swi = .{ .bank = .pool, .idx = 0 } }, &nb));
     try t.expectEqualStrings("W02", scopeName(.{ .swi = .{ .bank = .swm, .idx = 1 } }, &nb));
+    // ... and the rack labels past nine read hex too (the 10th sample
+    // is P0A on the rack, so it is P0A here)
+    try t.expectEqualStrings("P0A", scopeName(.{ .sample = 9 }, &nb));
+    try t.expectEqualStrings("I10", scopeName(.{ .it_instrument = 15 }, &nb));
     try t.expectEqualStrings("ORDERLIST", scopeName(.orders, &nb));
 }
 
@@ -1675,21 +1680,21 @@ test "describe: an EQ record names the band that moved, or the toggle" {
         .before = .{ .eq = .{ .on = true, .lo = 0, .mid = 0, .hi = 0 } },
         .after = .{ .eq = .{ .on = true, .lo = 0, .mid = 0, .hi = -3.0 } },
     };
-    try t.expectEqualStrings("CH03 EQ HI  +0.0 > -3.0", describe(nudge, false, &buf));
+    try t.expectEqualStrings("CH03 EQ HI  +0.0 > -3.0", describe(nudge, &buf));
     // arm-by-nudge flips ON and moves a band: whole states, both sides
     const arm = Record{
         .addr = .{ .mix_eq = 2 },
         .before = .{ .eq = .{ .on = false, .lo = 0, .mid = 0, .hi = 0 } },
         .after = .{ .eq = .{ .on = true, .lo = 1.0, .mid = 0, .hi = 0 } },
     };
-    try t.expectEqualStrings("SID2 EQ  BYP > L+1 M+0 H+0", describe(arm, false, &buf));
+    try t.expectEqualStrings("SID2 EQ  BYP > L+1 M+0 H+0", describe(arm, &buf));
     // the plain bypass toggle (values riding along unchanged)
     const byp = Record{
         .addr = .{ .mix_eq = 5 },
         .before = .{ .eq = .{ .on = true, .lo = 2.0, .mid = 0, .hi = -4.0 } },
         .after = .{ .eq = .{ .on = false, .lo = 2.0, .mid = 0, .hi = -4.0 } },
     };
-    try t.expectEqualStrings("MASTER EQ  L+2 M+0 H-4 > BYP", describe(byp, false, &buf));
+    try t.expectEqualStrings("MASTER EQ  L+2 M+0 H-4 > BYP", describe(byp, &buf));
 }
 
 test "describe: a dynamics record names the knob that moved, or the states" {
@@ -1700,13 +1705,13 @@ test "describe: a dynamics record names the knob that moved, or the states" {
         .before = .{ .comp = .{ .on = true, .thr = -18, .ratio = 2, .atk = 10, .rel = 200, .mk = 0 } },
         .after = .{ .comp = .{ .on = true, .thr = -20, .ratio = 2, .atk = 10, .rel = 200, .mk = 0 } },
     };
-    try t.expectEqualStrings("MASTER COMP THR  -18 > -20", describe(nudge, false, &buf));
+    try t.expectEqualStrings("MASTER COMP THR  -18 > -20", describe(nudge, &buf));
     const rat = Record{
         .addr = .mix_comp,
         .before = .{ .comp = .{ .on = true, .thr = -18, .ratio = 1.5, .atk = 10, .rel = 200, .mk = 0 } },
         .after = .{ .comp = .{ .on = true, .thr = -18, .ratio = 3, .atk = 10, .rel = 200, .mk = 0 } },
     };
-    try t.expectEqualStrings("MASTER COMP RATIO  1.5 > 3", describe(rat, false, &buf));
+    try t.expectEqualStrings("MASTER COMP RATIO  1.5 > 3", describe(rat, &buf));
     // arm-by-nudge: whole states, BYP on the silent side (the EQ's rule)
     const arm = Record{
         .addr = .mix_comp,
@@ -1715,7 +1720,7 @@ test "describe: a dynamics record names the knob that moved, or the states" {
     };
     try t.expectEqualStrings(
         "MASTER COMP  BYP > T-18 R2 A10 RL200 M+2.5",
-        describe(arm, false, &buf),
+        describe(arm, &buf),
     );
     // the limiter: a ceiling move names CEIL, a toggle prints states
     const ceil = Record{
@@ -1723,13 +1728,13 @@ test "describe: a dynamics record names the knob that moved, or the states" {
         .before = .{ .lim = .{ .on = true, .ceil = -0.3 } },
         .after = .{ .lim = .{ .on = true, .ceil = -1.3 } },
     };
-    try t.expectEqualStrings("MASTER LIM CEIL  -0.3 > -1.3", describe(ceil, false, &buf));
+    try t.expectEqualStrings("MASTER LIM CEIL  -0.3 > -1.3", describe(ceil, &buf));
     const byp = Record{
         .addr = .mix_lim,
         .before = .{ .lim = .{ .on = true, .ceil = -0.3 } },
         .after = .{ .lim = .{ .on = false, .ceil = -0.3 } },
     };
-    try t.expectEqualStrings("MASTER LIM  -0.3 > BYP", describe(byp, false, &buf));
+    try t.expectEqualStrings("MASTER LIM  -0.3 > BYP", describe(byp, &buf));
 }
 
 // The signpost that makes a safe no-op readable: ^Z on a pattern with
@@ -1780,28 +1785,28 @@ test "describe: a sequence blob pair reads as the one row that moved" {
     };
     // the row is a POSITION and the entries are pattern numbers: hex
     // both, like the matrix they came off (s48)
-    try t.expectEqualStrings("ROW 02  02 > 07", describe(val, false, &buf));
+    try t.expectEqualStrings("ROW 02  02 > 07", describe(val, &buf));
     // a kind change reads the same way
     const kind = Record{
         .addr = .seq_all,
         .before = .{ .blob = &base },
         .after = .{ .blob = &[_]u8{ 0x01, 0x8E, 0x02, 0xFF, 0x02 } },
     };
-    try t.expectEqualStrings("ROW 01  V05 > -02", describe(kind, false, &buf));
+    try t.expectEqualStrings("ROW 01  V05 > -02", describe(kind, &buf));
     // an insert names the row that appeared; jump operands stay ROWS
     const ins = Record{
         .addr = .seq_all,
         .before = .{ .blob = &base },
         .after = .{ .blob = &[_]u8{ 0x01, 0x03, 0xA5, 0x02, 0xFF, 0x03 } },
     };
-    try t.expectEqualStrings("ROW 01  + 03", describe(ins, false, &buf));
+    try t.expectEqualStrings("ROW 01  + 03", describe(ins, &buf));
     // a delete names what went
     const del = Record{
         .addr = .seq_all,
         .before = .{ .blob = &base },
         .after = .{ .blob = &[_]u8{ 0x01, 0x02, 0xFF, 0x01 } },
     };
-    try t.expectEqualStrings("ROW 01  - V05", describe(del, false, &buf));
+    try t.expectEqualStrings("ROW 01  - V05", describe(del, &buf));
     // scope names come from the matrix's own column headers
     var nb: [24]u8 = undefined;
     try t.expectEqualStrings(
@@ -1827,7 +1832,7 @@ test "describe: an envelope blob pair reads as the one thing that moved" {
     moved.points[1] = .{ .tick = 30, .value = 40 };
     const mi = moved.pack();
     const rec = Record{ .addr = .{ .ii_env = 0 }, .before = .{ .blob = &bi }, .after = .{ .blob = &mi } };
-    try t.expectEqualStrings("VOL-ENV  N1  24,32 > 30,40", describe(rec, false, &buf));
+    try t.expectEqualStrings("VOL-ENV  N1  24,32 > 30,40", describe(rec, &buf));
 
     // a node appeared
     var grown = base;
@@ -1835,7 +1840,7 @@ test "describe: an envelope blob pair reads as the one thing that moved" {
     grown.points[3] = .{ .tick = 90, .value = 10 };
     const gi = grown.pack();
     const rec2 = Record{ .addr = .{ .ii_env = 2 }, .before = .{ .blob = &bi }, .after = .{ .blob = &gi } };
-    try t.expectEqualStrings("PITCH-ENV  + N3  90,10", describe(rec2, false, &buf));
+    try t.expectEqualStrings("PITCH-ENV  + N3  90,10", describe(rec2, &buf));
 
     // the sustain band moved; the on-flip is the headline when both change
     var sus = base;
@@ -1844,12 +1849,12 @@ test "describe: an envelope blob pair reads as the one thing that moved" {
     sus.sus_end = 2;
     const si = sus.pack();
     const rec3 = Record{ .addr = .{ .ii_env = 1 }, .before = .{ .blob = &bi }, .after = .{ .blob = &si } };
-    try t.expectEqualStrings("PAN-ENV  sus -- > 1..2", describe(rec3, false, &buf));
+    try t.expectEqualStrings("PAN-ENV  sus -- > 1..2", describe(rec3, &buf));
     var off = base;
     off.on = false;
     const oi = off.pack();
     const rec4 = Record{ .addr = .{ .ii_env = 0 }, .before = .{ .blob = &bi }, .after = .{ .blob = &oi } };
-    try t.expectEqualStrings("VOL-ENV  ON > off", describe(rec4, false, &buf));
+    try t.expectEqualStrings("VOL-ENV  ON > off", describe(rec4, &buf));
 }
 
 test "describe: an SWM row shows the note by name and the bytes raw" {
@@ -1861,7 +1866,7 @@ test "describe: an SWM row shows the note by name and the bytes raw" {
     };
     try t.expectEqualStrings(
         "R04  ... .. .. .. > C-4 02 03 48",
-        describe(rec, false, &buf),
+        describe(rec, &buf),
     );
 }
 
@@ -1886,7 +1891,7 @@ test "pat_len: the geometry snapshot survives the store by reference" {
     try t.expectEqual(@as([*]itf.Cell, &cells), u[0].before.pat_geo.cells.ptr);
     var buf: [80]u8 = undefined;
     // 64 rows -> 8, and a LENGTH reads hex on screen now (s48)
-    try t.expectEqualStrings("LENGTH  40 > 8 rows", describe(u[0], false, &buf));
+    try t.expectEqualStrings("LENGTH  40 > 8 rows", describe(u[0], &buf));
 }
 
 // SAVE-POINT TRACKING (II.4): the `*` disappears when you undo back
@@ -2038,7 +2043,7 @@ test "RackDel: pack/unpack round trip, views into the blob" {
     try t.expectEqual(@as(usize, 0), u.nMaps());
     var buf: [96]u8 = undefined;
     const rec = Record{ .addr = .rack_del, .before = .{ .blob = bytes }, .after = .none };
-    try t.expectEqualStrings("DELETE P05 \"kick\"  (2 refs emptied)", describe(rec, false, &buf));
+    try t.expectEqualStrings("DELETE P05 \"kick\"  (2 refs emptied)", describe(rec, &buf));
 }
 
 test "describe: an swm_pat_len blob pair reads as the two lengths" {
@@ -2049,7 +2054,7 @@ test "describe: an swm_pat_len blob pair reads as the two lengths" {
     s.push(.{ .swm_pattern = 0 }, .swm_pat_len, .{ .blob = &before }, .{ .blob = &after }, 1);
     const u = s.step(.{ .swm_pattern = 0 }, .undo).?;
     var buf: [80]u8 = undefined;
-    try t.expectEqualStrings("LENGTH  28 > 8 rows", describe(u[0], false, &buf)); // 40 rows, hex
+    try t.expectEqualStrings("LENGTH  28 > 8 rows", describe(u[0], &buf)); // 40 rows, hex
     var nbuf: [32]u8 = undefined;
     // 1-BASED, the phrase convention (patterns[0] IS pattern number 1)
     try t.expectEqualStrings("SW PHRASE 01", scopeName(.{ .swm_pattern = 0 }, &nbuf));

@@ -327,7 +327,8 @@ pub const State = struct {
     undo_view: undo.View = .{},
     undo_name_buf: [24]u8 = @splat(' '),
     undo_name_len: usize = 0,
-    undo_sd: bool = false, // the scope's cells are SID columns (hex ins)
+    // (VII.2 retired `undo_sd`: it existed only to say "this scope's ins
+    // column is hex", and now every ins column is)
     // pattern-length popup ('l' on the pattern page): digit entry
     len_popup: bool = false,
     /// THE FX PICKER (IV.5): ENTER on an FX / SW-note field opens the
@@ -741,6 +742,89 @@ pub const State = struct {
     pub fn itiSel(self: *const State) ?*const itf.Instrument {
         const i = self.itiSelIdx() orelse return null;
         return &self.module.?.instruments[i];
+    }
+
+    /// Which ADDRESS SPACE a pattern column's instrument byte lives in.
+    /// Three, not two: the IT columns' 1-99, the SD columns' SW window
+    /// over the S## POOL, and an SWM cell's identical-looking window
+    /// over the module's own BANK. The byte `02` means a different
+    /// instrument in each.
+    pub const InsSpace = enum { it, sd, sw };
+
+    /// What an instrument byte NAMES, resolved for the reader.
+    pub const InsAt = union(enum) {
+        /// byte 0: the column is empty here (m64's VII.3 ruling — ENTER
+        /// on this does nothing at all and the key falls through)
+        empty,
+        /// the rack index to stand on
+        slot: usize,
+        /// a byte in the ins column that is not an instrument: SW's
+        /// `$3F` tie and the `$40+` ins-column small-FX family. Carries
+        /// its own reason, the way the FX picker refuses SD note-FX.
+        not_an_instrument: []const u8,
+        /// it names a slot this session does not have
+        missing: struct { label: u8, num: u8, have: usize },
+    };
+
+    /// THE FORWARD MAP (VII.3): a cell's instrument byte, read in the
+    /// space its column speaks, resolved to the rack's unified
+    /// `ins_sel`. It is the exact INVERSE of `itiSelIdx` / `smpSelIdx` /
+    /// `swiSel` above, which is why it lives beside them — a mapping
+    /// derived in two places drifts (GOTCHAS, s24), and the inverse is
+    /// what the whole instruments page is built on.
+    ///
+    /// THE IT HALF ASKS THE SOUNDS SWITCH (m64's own sentence): flags
+    /// bit 2 already decides whether an ins byte names an `I##` or a
+    /// `P##`, and it is the same bit playback reads — so the jump and
+    /// the sound can never disagree about where a number points.
+    pub fn insSlotOf(self: *const State, space: InsSpace, byte: u8) InsAt {
+        if (byte == 0) return .empty;
+        switch (space) {
+            .it => {
+                const m = self.module orelse return .empty;
+                const n = byte - 1;
+                if (m.flags.instruments) {
+                    if (n < self.itInsCount()) return .{ .slot = n };
+                    return .{ .missing = .{
+                        .label = 'I',
+                        .num = byte,
+                        .have = self.itInsCount(),
+                    } };
+                }
+                if (n < self.itSmpCount())
+                    return .{ .slot = self.itInsCount() + n };
+                return .{ .missing = .{
+                    .label = 'P',
+                    .num = byte,
+                    .have = self.itSmpCount(),
+                } };
+            },
+            // both SW-dialect spaces share the byte's own split (IV.1):
+            // $01-$3E an instrument, $3F a tie, $40+ a small-FX
+            .sd, .sw => {
+                if (byte == 0x3F)
+                    return .{ .not_an_instrument = "L= is LEGATO ($3F) - a tie, not an instrument" };
+                if (byte >= 0x40)
+                    return .{ .not_an_instrument = "an ins-column small-FX ($40+), not an instrument" };
+                const n = byte - 1;
+                if (space == .sd) {
+                    if (n < self.sid_pool.len)
+                        return .{ .slot = self.sidBase() + n };
+                    return .{ .missing = .{
+                        .label = 'S',
+                        .num = byte,
+                        .have = self.sid_pool.len,
+                    } };
+                }
+                if (n < self.swmInsCount())
+                    return .{ .slot = self.sidBase() + self.sid_pool.len + n };
+                return .{ .missing = .{
+                    .label = 'W',
+                    .num = byte,
+                    .have = self.swmInsCount(),
+                } };
+            },
+        }
     }
 
     /// True when the rack cursor names something the cursor can step
@@ -2049,10 +2133,10 @@ fn drawItFace(
         if (cell.note != 0) itf.noteText(cell.note, &nb) else "";
     var ins: []const u8 = "";
     if (cell.ins != 0) {
-        const v = @min(cell.ins, 99);
-        ib[0] = '0' + v / 10;
-        ib[1] = '0' + v % 10;
-        ins = &ib;
+        // VII.2: hex, like the SD/SW columns beside it and like the rack
+        // that names the slot. No clamp — two hex digits hold any byte a
+        // file can carry, so a corrupt one shows itself
+        ins = std.fmt.bufPrint(&ib, "{X:0>2}", .{cell.ins}) catch "";
     }
     var vol: []const u8 = "";
     if (cell.volcmd != .none) {
@@ -2286,14 +2370,14 @@ pub fn undoWhere(addr: undo.Addr, buf: []u8) []const u8 {
 }
 
 /// One history line: where, from what, to what.
-fn undoLine(rec: undo.Record, sd: bool, buf: []u8) []const u8 {
+fn undoLine(rec: undo.Record, buf: []u8) []const u8 {
     if (rec.addr == .smp_field) {
         var wbuf: [24]u8 = undefined;
         return std.fmt.bufPrint(buf, "{s}  {d} > {d}", .{
             undoWhere(rec.addr, &wbuf),
             undo.wordOf(rec.before),
             undo.wordOf(rec.after),
-        }) catch undo.describe(rec, sd, buf);
+        }) catch undo.describe(rec, buf);
     }
     if (rec.addr == .ii_field) {
         var wbuf: [24]u8 = undefined;
@@ -2301,9 +2385,9 @@ fn undoLine(rec: undo.Record, sd: bool, buf: []u8) []const u8 {
             undoWhere(rec.addr, &wbuf),
             @as(i32, @bitCast(undo.wordOf(rec.before))),
             @as(i32, @bitCast(undo.wordOf(rec.after))),
-        }) catch undo.describe(rec, sd, buf);
+        }) catch undo.describe(rec, buf);
     }
-    return undo.describe(rec, sd, buf);
+    return undo.describe(rec, buf);
 }
 
 /// THE UNDO HISTORY (^U): the scope's stack, newest at the top. The
@@ -2348,7 +2432,7 @@ pub fn drawUndoPopup(c: *TextCanvas, st: *const State) void {
             if (line >= rows) break;
         }
         var buf: [96]u8 = undefined;
-        const text = undoLine(v.recs[idx], st.undo_sd, &buf);
+        const text = undoLine(v.recs[idx], &buf);
         const sel = i == st.undo_sel;
         const fg = if (done) theme.text else theme.text_dim;
         var nbuf: [8]u8 = undefined;
@@ -2511,4 +2595,97 @@ pub fn drawGotoPopup(c: *TextCanvas, st: *const State) void {
     }) catch " ENTER goes  ESC ";
     if (hint.len + 4 < w)
         c.putStr(x0 + w - hint.len - 3, y0 + h - 1, hint, theme.text_dim, theme.header_bg);
+}
+
+// ------------------------------------------------------------------ tests
+
+// VII.3's one real piece of work: the FORWARD map. The rack has always
+// had the inverse (`itiSelIdx`/`smpSelIdx`/`swiSel` turn `ins_sel` into
+// a thing); this turns a cell's byte back into `ins_sel`, and the two
+// have to agree at every boundary or ENTER lands on the wrong sound.
+test "insSlotOf: three address spaces, and the SOUNDS SWITCH picks the IT one" {
+    const t = std.testing;
+    var m = itf.Module{
+        .gpa = t.allocator,
+        .arena = std.heap.ArenaAllocator.init(t.allocator),
+    };
+    defer m.arena.deinit();
+    var insts = [_]itf.Instrument{ .{}, .{}, .{} }; // I01..I03
+    var smps = [_]itf.Sample{ .{}, .{} }; // P01..P02
+    m.instruments = &insts;
+    m.samples = &smps;
+    const blank = swinst.defaultInstrument();
+    const pool = [_]swinst.SwInstrument{ blank, blank }; // S01..S02
+    var bank = [_]swinst.SwInstrument{ blank, blank, blank, blank }; // W01..W04
+    const sm = try swmod.createTemplate(t.allocator);
+    defer sm.deinit(); // it destroys itself — no second free
+    // W01..W04 on the stack; the template's own bank is handed back
+    // before deinit, which owns it
+    const own_bank = sm.instruments;
+    defer sm.instruments = own_bank;
+    sm.instruments = &bank;
+
+    var st = State{};
+    st.module = &m;
+    st.swm = sm;
+    st.sid_pool = &pool;
+    // the rack: I01 I02 I03 | P01 P02 | S01 S02 | W01..W04
+    try t.expectEqual(@as(usize, 11), st.insCount());
+
+    // byte 0 names nothing, in every space (m64: ENTER does nothing)
+    for ([_]State.InsSpace{ .it, .sd, .sw }) |sp|
+        try t.expectEqual(State.InsAt.empty, st.insSlotOf(sp, 0));
+
+    // INSTRUMENT MODE: an IT byte is an I##
+    m.flags.instruments = true;
+    try t.expectEqual(@as(usize, 0), st.insSlotOf(.it, 1).slot);
+    try t.expectEqual(@as(usize, 2), st.insSlotOf(.it, 3).slot);
+    try t.expectEqual(@as(u8, 'I'), st.insSlotOf(.it, 4).missing.label);
+    try t.expectEqual(@as(usize, 3), st.insSlotOf(.it, 4).missing.have);
+    // SAMPLE MODE: the SAME byte is a P##, one flip apart — which is
+    // the whole reason the jump asks the switch instead of guessing
+    m.flags.instruments = false;
+    try t.expectEqual(@as(usize, 3), st.insSlotOf(.it, 1).slot);
+    try t.expectEqual(@as(usize, 4), st.insSlotOf(.it, 2).slot);
+    try t.expectEqual(@as(u8, 'P'), st.insSlotOf(.it, 3).missing.label);
+
+    // SD: the SW window over the POOL, which starts past every IT entry
+    try t.expectEqual(@as(usize, 5), st.insSlotOf(.sd, 1).slot);
+    try t.expectEqual(@as(usize, 6), st.insSlotOf(.sd, 2).slot);
+    try t.expectEqual(@as(u8, 'S'), st.insSlotOf(.sd, 3).missing.label);
+    // SW: the identical-looking window over the module's own BANK
+    try t.expectEqual(@as(usize, 7), st.insSlotOf(.sw, 1).slot);
+    try t.expectEqual(@as(usize, 10), st.insSlotOf(.sw, 4).slot);
+    try t.expectEqual(@as(u8, 'W'), st.insSlotOf(.sw, 5).missing.label);
+    // ... so `02` is a different instrument in each of the three
+    try t.expectEqual(@as(usize, 4), st.insSlotOf(.it, 2).slot);
+    try t.expectEqual(@as(usize, 6), st.insSlotOf(.sd, 2).slot);
+    try t.expectEqual(@as(usize, 8), st.insSlotOf(.sw, 2).slot);
+
+    // the two bytes in the ins column that are not instruments (IV.1)
+    try t.expect(st.insSlotOf(.sd, 0x3F) == .not_an_instrument);
+    try t.expect(st.insSlotOf(.sw, 0x3F) == .not_an_instrument);
+    try t.expect(st.insSlotOf(.sd, 0x40) == .not_an_instrument);
+    try t.expect(st.insSlotOf(.sw, 0xC5) == .not_an_instrument); // bit 7 too
+    // ... and $3E, the last real one, still resolves when it exists
+    try t.expect(st.insSlotOf(.sw, 0x3E) == .missing);
+
+    // EVERY landing is the inverse of the rack's own question
+    for (1..5) |n| {
+        st.ins_sel = st.insSlotOf(.sw, @intCast(n)).slot;
+        try t.expect(st.swiSel() != null);
+        try t.expect(st.swiSelIsBank());
+    }
+    st.ins_sel = st.insSlotOf(.sd, 1).slot;
+    try t.expect(st.swiSel() != null);
+    try t.expect(!st.swiSelIsBank());
+    st.ins_sel = st.insSlotOf(.it, 2).slot; // sample mode: a P##
+    try t.expectEqual(@as(usize, 1), st.smpSelIdx().?);
+    m.flags.instruments = true;
+    st.ins_sel = st.insSlotOf(.it, 2).slot;
+    try t.expectEqual(@as(usize, 1), st.itiSelIdx().?);
+
+    // an empty session refuses by name rather than by count
+    const bare = State{};
+    try t.expectEqual(@as(usize, 0), bare.insSlotOf(.sw, 1).missing.have);
 }

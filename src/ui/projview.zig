@@ -464,7 +464,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         var pos: usize = 0;
         var fbuf: [96]u8 = undefined;
         for (st.sid_files, 0..) |f, i| {
-            const seg = std.fmt.bufPrint(fbuf[pos..], "{s}S{d:0>2} {s}", .{
+            const seg = std.fmt.bufPrint(fbuf[pos..], "{s}S{X:0>2} {s}", .{
                 if (i == 0) "" else "  ", i + 1, f,
             }) catch break;
             pos += seg.len;

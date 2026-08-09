@@ -173,7 +173,7 @@ fn drawImportInsRow(
 ) void {
     var buf: [96]u8 = undefined;
     const r = insimport.row(m, idx);
-    const tag = std.fmt.bufPrint(&buf, " {d:0>2} ", .{r.num}) catch " ?? ";
+    const tag = std.fmt.bufPrint(&buf, " {X:0>2} ", .{r.num}) catch " ?? ";
     c.putStr(x0 + 2, y, tag, if (on) fg else theme.sid_hdr, bg);
     c.putStr(x0 + 6, y, r.name[0..@min(r.name.len, 8)], fg, bg);
     const size = std.fmt.bufPrint(&buf, "{d:>3}B", .{r.size}) catch "";
@@ -208,7 +208,7 @@ fn drawImportSmpRow(
 ) void {
     var buf: [96]u8 = undefined;
     const r = insimport.smpRow(m, idx);
-    const tag = std.fmt.bufPrint(&buf, " {d:0>2} ", .{r.num}) catch " ?? ";
+    const tag = std.fmt.bufPrint(&buf, " {X:0>2} ", .{r.num}) catch " ?? ";
     c.putStr(x0 + 2, y, tag, if (on) fg else theme.vol_col, bg);
     c.putStr(x0 + 6, y, r.name[0..@min(r.name.len, 15)], fg, bg);
     if (r.empty) {
@@ -315,20 +315,20 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         if (idx < it_ins) {
             const m = st.module.?;
             const nm = m.instruments[idx].name;
-            const tag = std.fmt.bufPrint(&buf, "I{d:0>2}", .{idx + 1}) catch "I??";
+            const tag = std.fmt.bufPrint(&buf, "I{X:0>2}", .{idx + 1}) catch "I??";
             c.putStr(1, y, tag, if (selected) fg else theme.ins_col, bg);
             c.putStr(5, y, nm[0..@min(nm.len, LIST_W - 6)], fg, bg);
         } else if (idx < it_ins + it_smp) {
             const m = st.module.?;
             const si = idx - it_ins;
             const nm = m.samples[si].name;
-            const tag = std.fmt.bufPrint(&buf, "P{d:0>2}", .{si + 1}) catch "P??";
+            const tag = std.fmt.bufPrint(&buf, "P{X:0>2}", .{si + 1}) catch "P??";
             c.putStr(1, y, tag, if (selected) fg else theme.vol_col, bg);
             c.putStr(5, y, nm[0..@min(nm.len, LIST_W - 6)], fg, bg);
         } else if (idx < it_ins + it_smp + st.sid_pool.len) {
             const si = idx - it_ins - it_smp;
             const inst = &st.sid_pool[si];
-            const tag = std.fmt.bufPrint(&buf, "S{d:0>2}", .{si + 1}) catch "S??";
+            const tag = std.fmt.bufPrint(&buf, "S{X:0>2}", .{si + 1}) catch "S??";
             // past the export cap: the slot exists and plays, it just
             // cannot leave. Pink is the rack's "this one is different"
             // colour, and it names WHICH instruments are the problem —
@@ -341,7 +341,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
             // the SWM song's embedded instrument bank
             const wi = idx - it_ins - it_smp - st.sid_pool.len;
             const inst = &st.swm.?.instruments[wi];
-            const tag = std.fmt.bufPrint(&buf, "W{d:0>2}", .{wi + 1}) catch "W??";
+            const tag = std.fmt.bufPrint(&buf, "W{X:0>2}", .{wi + 1}) catch "W??";
             c.putStr(1, y, tag, if (selected) fg else theme.sid_hdr, bg);
             const nm = inst.nameTrim();
             c.putStr(5, y, nm[0..@min(nm.len, LIST_W - 6)], fg, bg);
@@ -796,7 +796,7 @@ fn drawItMap(c: *TextCanvas, st: *const hud.State, inst: *const itf.Instrument, 
         const s_txt: []const u8 = if (e.sample == 0)
             "---"
         else
-            std.fmt.bufPrint(buf[0..8], "P{d:0>2}", .{e.sample}) catch "P??";
+            std.fmt.bufPrint(buf[0..8], "P{X:0>2}", .{e.sample}) catch "P??";
         const s_fg = if (s_on) theme.bg else if (e.sample == 0) theme.dots else theme.ins_col;
         if (s_on and insedit.entryEmpty(ed)) {
             c.putRepeat(x + 6, y, 4, ' ', theme.bg, theme.accent_pink);

@@ -50,7 +50,7 @@ test {
     _ = @import("ui/chordedit.zig"); // ... and the SWM chord table (IV.4)
     _ = @import("ui/insimport.zig"); // ... and THE IMPORT's picker + chord plan
     _ = @import("ui/filedialog.zig"); // ... and the file dialog: fuzzy + the mode's ext narrowing (s46)
-
+    _ = @import("ui/hud.zig"); // THE RACK'S ADDRESS SPACES — insSlotOf (VII.3)
 }
 test {
     _ = @import("sid/swexport.zig"); // EXPORT SID -> .SWM (crosses it/ui/sid)

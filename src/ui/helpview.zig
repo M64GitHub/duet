@@ -12,6 +12,16 @@ const kb = @import("keymap.zig");
 const widgets = @import("widgets.zig");
 const TextCanvas = @import("canvas.zig").TextCanvas;
 
+/// How wide the popup wants to be. It was 70 for six sessions and the
+/// right-hand column had been paying for it in abbreviations — the
+/// descriptions have `bw - 47` columns before the scrollbar draws over
+/// them, so at 70 that was 21 and "note off/cut/fade/clear" lost its
+/// last letter. 78 gives the same column 29 and stops the packing.
+/// It is a WANT, not a floor: `draw` still takes `c.w -| 4`, so an
+/// 80-column terminal simply gets 76 (GOTCHAS — pin PTY_COLS before
+/// claiming which presentation you tested).
+pub const BODY_W: usize = 78;
+
 pub const N_PAGES: u8 = 7;
 const NAMES = [N_PAGES][]const u8{
     "GLOBAL", "PROJ", "SONG", "PATTERN", "INS", "MIXER", "VIZ",
@@ -48,6 +58,16 @@ const Pane = struct {
     bot: usize = 0, // one past the last (exclusive)
     dy: isize = 0, // logical row -> canvas row (this is the scroll)
     reach: usize = 0, // how many logical rows the page used
+    /// Where the RIGHT column starts, so the left one cannot write into
+    /// it (0 = this page is one column and owns the whole width).
+    split: usize = 0,
+    /// One past the last writable column — the scrollbar's own seat.
+    /// 0 = unmeasured, and then nothing is bounded.
+    edge: usize = 0,
+    /// Did anything have to be cut? A page that overruns is a BUG, not
+    /// a presentation: the test below asserts this stays false at the
+    /// smallest terminal, so the clipping is a net, never a layout.
+    overrun: bool = false,
 
     /// The canvas row for a logical one, or null when it is off-window.
     fn at(self: *Pane, y: usize) ?usize {
@@ -58,16 +78,37 @@ const Pane = struct {
         return @intCast(cy);
     }
 
+    /// How many columns are left for something starting at `x` — the
+    /// column boundary in the two-column pages, the scrollbar's seat
+    /// in every page.
+    fn room(self: *const Pane, x: usize) usize {
+        if (self.edge == 0) return std.math.maxInt(usize);
+        const stop = if (self.split != 0 and x < self.split) self.split - 1 else self.edge;
+        return stop -| x;
+    }
+
     fn str(self: *Pane, x: usize, y: usize, s: []const u8, fg: theme.Rgb, bg: theme.Rgb) void {
-        if (self.at(y)) |cy| self.c.putStr(x, cy, s, fg, bg);
+        var n = @min(s.len, self.room(x));
+        if (n < s.len) {
+            self.overrun = true;
+            // putStr is byte-wise: never cut a codepoint in half
+            while (n > 0 and s[n] & 0xC0 == 0x80) n -= 1;
+        }
+        if (self.at(y)) |cy| self.c.putStr(x, cy, s[0..n], fg, bg);
     }
 
     fn put(self: *Pane, x: usize, y: usize, ch: u21, fg: theme.Rgb, bg: theme.Rgb) void {
+        if (self.room(x) == 0) {
+            self.overrun = true;
+            return;
+        }
         if (self.at(y)) |cy| self.c.put(x, cy, ch, fg, bg);
     }
 
     fn fill(self: *Pane, x: usize, y: usize, n: usize, ch: u21, fg: theme.Rgb, bg: theme.Rgb) void {
-        if (self.at(y)) |cy| self.c.putRepeat(x, cy, n, ch, fg, bg);
+        const w = @min(n, self.room(x));
+        if (w < n) self.overrun = true;
+        if (self.at(y)) |cy| self.c.putRepeat(x, cy, w, ch, fg, bg);
     }
 };
 
@@ -79,7 +120,7 @@ pub fn maxScroll(c: *const TextCanvas, st: *const hud.State, km: *const kb.Keyma
     const bh: usize = @min(c.h -| 2, 22);
     if (bh < 12) return 0;
     var probe = Pane{ .c = @constCast(c) };
-    drawBody(&probe, st, km, @min(st.help_page, N_PAGES - 1), @min(c.w -| 4, 70), 0);
+    drawBody(&probe, st, km, @min(st.help_page, N_PAGES - 1), @min(c.w -| 4, BODY_W), 0);
     return probe.reach -| bodyHeight(bh);
 }
 
@@ -88,7 +129,7 @@ fn bodyHeight(bh: usize) usize {
 }
 
 pub fn draw(c: *TextCanvas, st: *const hud.State, km: *const kb.Keymap) void {
-    const bw: usize = @min(c.w -| 4, 70);
+    const bw: usize = @min(c.w -| 4, BODY_W);
     const bh: usize = @min(c.h -| 2, 22);
     if (bw < 40 or bh < 12) return; // terminal too small for the popup
     const x0 = (c.w - bw) / 2;
@@ -162,6 +203,15 @@ fn drawBody(
     const rx = x0 + 38;
     const lw = 33;
     const rw = bw -| 41;
+    // the page's own geometry, handed to the Pane so a line that
+    // outgrows its column is CUT instead of written into the neighbour
+    // (the s49 widening found one that had been doing exactly that).
+    // The one-column pages own the full width and set no split.
+    p.edge = x0 + bw - 2; // the scrollbar's seat
+    p.split = switch (page) {
+        0, 2, 3, 4 => rx,
+        else => 0,
+    };
     switch (page) {
         0 => drawGlobal(p, st, km, lx, rx, lw, rw, 0),
         1 => drawProject(p, km, lx, lw, 0),
@@ -331,13 +381,17 @@ fn drawPattern(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, rx: usize, 
     y += 1;
     fixed(p, rx, y, "` 1 ~ .", "note off/cut/fade/clear");
     y += 1;
-    fixed(p, rx, y, "digits", "type into the field");
+    fixed(p, rx, y, "0-F", "type into the field (hex)");
     y += 1;
     fixed(p, rx, y, "LETTERS", "IT fx; hex on SID");
     y += 1;
-    fixed(p, rx, y, "ENTER", "the FX PICKER: VOL,");
+    fixed(p, rx, y, "ENTER", "the FX PICKER: VOL, FX,");
     y += 1;
-    fixed(p, rx, y, "", "FX, and its value");
+    fixed(p, rx, y, "", "and its value");
+    y += 1;
+    fixed(p, rx, y, "ENTER", "on an INS number: jump");
+    y += 1;
+    fixed(p, rx, y, "", "to that instrument");
     y += 1;
     p.str(rx, y, "in JAM: arrows step channels", theme.text_dim, theme.bg);
     y += 2;
@@ -368,7 +422,8 @@ fn drawSong(p: *Pane, lx: usize, rx: usize, top: usize) void {
     y += 1;
     fixed(p, lx, y, "LT/RT", "cross to the CHANNELS");
     y += 1;
-    fixed(p, lx, y, "0-F", "type the pattern number (hex)");
+    // (no "(hex)" — the KEY says it: the alphabet is the receipt)
+    fixed(p, lx, y, "0-F", "type the pattern number");
     y += 1;
     fixed(p, lx, y, "+  -", "the +++ / --- marks");
     y += 1;
@@ -463,7 +518,7 @@ fn drawInstruments(
     y += 1;
     fixed(p, lx, y, "BKSP", "DELETE it (press twice)");
     y += 1;
-    fixed(p, lx, y, "END", "the [LOAD] [NEW] [IMPORT] row");
+    fixed(p, lx, y, "END", "the [LOAD] [NEW] [IMPORT]");
     y += 2;
     sec(p, lx, y, "IMPORT  (.swm ins / .it sample)");
     y += 1;
@@ -508,19 +563,21 @@ fn drawInstruments(
     y += 1;
     fixed(p, lx, y, "UP+strip", "GENERAL MAP VOL PAN PITCH");
     y += 1;
-    fixed(p, lx, y, "MAP: a", "spread this row to all keys");
+    fixed(p, lx, y, "MAP: a", "spread it to every key");
     y += 2;
     sec(p, lx, y, "ITS ENVELOPES (VOL/PAN/PITCH)");
     y += 1;
     fixed(p, lx, y, "UP/DOWN", "walk nodes  L/R: tick|val");
     y += 1;
-    fixed(p, lx, y, "SH+arrow", "DRAG the node on the graph");
+    fixed(p, lx, y, "SH+arrow", "DRAG the node, 2D");
     y += 1;
-    fixed(p, lx, y, "ENTER", "+node (midpoint)  BKSP -node");
+    fixed(p, lx, y, "ENTER", "+node (midpoint)");
+    y += 1;
+    fixed(p, lx, y, "BKSP", "-node");
     y += 1;
     fixed(p, lx, y, "s S l L", "sustain/loop band on node");
     y += 1;
-    fixed(p, lx, y, "e c f", "on/off  carry  filter(pitch)");
+    fixed(p, lx, y, "e c f", "on/off carry filter");
 
     // right column: the SID half, then what both editors share
     y = top;
@@ -758,7 +815,7 @@ test "help: no page draws outside its frame, at the minimum terminal" {
     var st = hud.State{};
     st.help_open = true;
 
-    const bw: usize = @min(c.w -| 4, 70);
+    const bw: usize = @min(c.w -| 4, BODY_W);
     const bh: usize = @min(c.h -| 2, 22);
     const x0 = (c.w - bw) / 2;
     const y0 = (c.h - bh) / 2;
@@ -783,6 +840,32 @@ test "help: no page draws outside its frame, at the minimum terminal" {
                     }
                 }
             }
+        }
+    }
+}
+
+// ... and its s49 half: no page may need the CUT either. The frame test
+// above cannot see a left column writing into the right one — both are
+// inside the frame — and that is precisely how "type the pattern number
+// (hex)" spent a session overwriting the CHANNELS column beside it. The
+// Pane cuts such a line now; this says the cut never has to fire, at the
+// tightest terminal and on every page.
+test "help: no page outgrows its own column" {
+    var c = try TextCanvas.init(tt.allocator, 80, 24);
+    defer c.deinit();
+    const km = kb.default();
+    var st = hud.State{};
+    st.help_open = true;
+    const bw: usize = @min(c.w -| 4, BODY_W);
+    const x0 = (c.w - bw) / 2;
+
+    for (0..N_PAGES) |page| {
+        st.help_page = @intCast(page);
+        var probe = Pane{ .c = &c };
+        drawBody(&probe, &st, &km, @intCast(page), bw, x0);
+        if (probe.overrun) {
+            std.debug.print("help page {d}: a line outgrew its column\n", .{page});
+            return error.ColumnOverrun;
         }
     }
 }

@@ -11,7 +11,10 @@
 //!   kitty spells '~' as shift+'`' and main.zig folds the pair), digit
 //!   fields take their digits ('f' TYPES on a hex field), the IT fx
 //!   column takes effect letters A-Z. Everything else returns .pass and
-//!   falls through to the global hotkeys.
+//!   falls through to the global hotkeys. Since VII.2 EVERY digit field
+//!   on the grid is hex, the IT ins column included — the same letter is
+//!   a digit in one field and a hotkey in the next, which is the s48
+//!   rule (the FIELD owns the alphabet, not the screen).
 //! - The cursor walks FIELDS, not channel entries: IT columns
 //!   NOTE > INS > VOL > FX > PARAM, SID (M7 hybrid) columns
 //!   NOTE > INS > FX > VAL. Left/Right cross channel boundaries.
@@ -295,8 +298,18 @@ pub fn key(
                     c.ins = 0;
                     return .{ .write = .{ .cell = c } };
                 }
-                if (ch >= '0' and ch <= '9') {
-                    c.ins = (c.ins *% 10 +% (ch - '0')) % 100;
+                // VII.2: an instrument number is an ADDRESS, so it reads
+                // HEX on both sides now — and s48's other half says typed
+                // input follows the display, so 'a'-'f' are digits here
+                // too. PLAIN shift, the way the param field and the SD
+                // column beside it shift: the two digits on screen are
+                // the last two typed, always. No 99 rail — IT's ceiling
+                // is how many instruments EXIST, and the grid has never
+                // policed that (nothing stops a 98 in a 3-sample song);
+                // a rail here would only make the same keystrokes mean
+                // different things in two adjacent columns.
+                if (hexNibble(ch)) |nib| {
+                    c.ins = c.ins << 4 | nib;
                     return .{ .write = .{ .cell = c } };
                 }
                 return .pass;
@@ -682,17 +695,29 @@ test "note field: piano writes note+stamp and previews; IT keys off/cut/clear" {
     try t.expectEqual(Action.pass, key(&ed, .it, .note, cell, ';', 3, 0));
 }
 
-test "digit fields shift-type: IT decimal, SD hex, vol clamps at 64" {
+test "digit fields shift-type: BOTH ins columns hex (VII.2), vol clamps at 64" {
     var ed = Editor{};
     var cell = itf.Cell{};
-    // IT ins: 1 then 3 -> 13; a third digit shifts (3 -> 32)
+    // IT ins: 1 then 3 -> $13; a third digit shifts ($13 -> $32)
     cell = key(&ed, .it, .ins, cell, '1', 3, 0).write.cell;
     cell = key(&ed, .it, .ins, cell, '3', 3, 0).write.cell;
-    try t.expectEqual(@as(u8, 13), cell.ins);
+    try t.expectEqual(@as(u8, 0x13), cell.ins);
     cell = key(&ed, .it, .ins, cell, '2', 3, 0).write.cell;
-    try t.expectEqual(@as(u8, 32), cell.ins);
-    // letters are NOT the IT ins alphabet ('f' stays a hotkey)
-    try t.expectEqual(Action.pass, key(&ed, .it, .ins, cell, 'f', 3, 0));
+    try t.expectEqual(@as(u8, 0x32), cell.ins);
+    // 'a'-'f' are DIGITS here since VII.2 (they used to fall through to
+    // the hotkeys — the ONE behavior change the hex flip carries)
+    cell = key(&ed, .it, .ins, cell, 'f', 3, 0).write.cell;
+    try t.expectEqual(@as(u8, 0x2F), cell.ins);
+    // the two digits on screen are the last two typed, exactly like the
+    // SD column beside it — and $63 is IT's own 99, typed as itself
+    cell = .{};
+    cell = key(&ed, .it, .ins, cell, '6', 3, 0).write.cell;
+    cell = key(&ed, .it, .ins, cell, '3', 3, 0).write.cell;
+    try t.expectEqual(@as(u8, 99), cell.ins);
+    // '.' still clears
+    try t.expectEqual(@as(u8, 0), key(&ed, .it, .ins, cell, '.', 3, 0).write.cell.ins);
+    // a key in neither alphabet still falls through
+    try t.expectEqual(Action.pass, key(&ed, .it, .ins, cell, 'z', 3, 0));
     // SD ins is hex — 'f' TYPES here (m64's alphabet-capture example)
     var sd = itf.Cell{};
     sd = key(&ed, .sd, .ins, sd, '3', 3, 0).write.cell;
