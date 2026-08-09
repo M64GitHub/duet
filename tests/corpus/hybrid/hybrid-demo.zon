@@ -1,4 +1,4 @@
-// duetracker project (v2) — run it:  duetracker tests/corpus/hybrid/hybrid-demo.zon
+// duetracker project (v2) — run it:  duet tests/corpus/hybrid/hybrid-demo.zon
 .{
     .version = 2,
     .name = "M7 Hybrid Demo",

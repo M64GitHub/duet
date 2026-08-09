@@ -56,7 +56,7 @@ thizizda:$RX/thizizda.swt:$EX/sid-exports/thizizda-3SID.sid:normal-3SID
 
 echo "$PAIRS" | while IFS=: read -r name swm sid drv; do
   [ -z "$name" ] && continue
-  out=$(./zig-out/bin/duetracker --swm-trace "$T/$name.trace" --seconds "$SECS" "$swm" 2>&1)
+  out=$(./zig-out/bin/duet --swm-trace "$T/$name.trace" --seconds "$SECS" "$swm" 2>&1)
   fspeed=$(echo "$out" | sed -n 's/.*fspeed \([0-9]*\)x.*/\1/p')
   [ -z "$fspeed" ] && { echo "$name: TRACE FAILED: $out"; continue; }
   info=$(REGTRACE=$T/$name.rtrace ./tools/sidrender "$sid" "$T/$name-ref.wav" "$SECS" 2>&1 >/dev/null)

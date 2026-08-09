@@ -3,7 +3,7 @@
 // co3 is the NATIVE home — IT patterns whose SD columns speak the
 // SW-in-IT dialect (portamento glides, legato slurs, sustain echoes,
 // vibrato swells, filter slams, arp-speed play — session 12).
-// Run it:  duetracker tests/corpus/coplay/co3-demo.zon
+// Run it:  duet tests/corpus/coplay/co3-demo.zon
 .{
     .version = 2,
     .name = "CO3 SD FX Duet",

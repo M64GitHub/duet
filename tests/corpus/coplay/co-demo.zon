@@ -1,5 +1,5 @@
 // duetracker project (v2) — M8 co-playback: IT + SWM playing TOGETHER.
-// Run it:  duetracker tests/corpus/coplay/co-demo.zon
+// Run it:  duet tests/corpus/coplay/co-demo.zon
 .{
     .version = 2,
     .name = "M8 Co-Play Demo",

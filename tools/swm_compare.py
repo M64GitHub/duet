@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A/B a duetracker .swm render against the libcRSID render of the same
+"""A/B a DUET .swm render against the libcRSID render of the same
 tune's .sid export (the M6b oracle).
 
 Usage: swm_compare.py ours.wav ref.wav [--windows-ms 50]

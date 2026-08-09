@@ -1,4 +1,4 @@
-//! Logo splash — a bare `duetracker` launch (no song, no instruments,
+//! Logo splash — a bare `duet` launch (no song, no instruments,
 //! no project) opens on the empty pattern chrome and ignites the
 //! hand-drawn DUET logotype for ~3 seconds; any key skips.
 //!

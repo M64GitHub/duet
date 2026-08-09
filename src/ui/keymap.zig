@@ -6,7 +6,7 @@
 //! ;/' select the jam instrument — the editor-era home layout, chosen
 //! because IT's commands live on the PIANO GAP KEYS and F-row, leaving
 //! the letter rows to the notes). `--keys file.zon` or
-//! ~/.config/duetracker/keys.zon loads one; the reload_keys action
+//! ~/.config/duet/keys.zon loads one; the reload_keys action
 //! (default F12) re-reads it live. docs/keymaps/ ships examples
 //! (sidwizard.zon = F1-F4 transport, m64's old home).
 //!

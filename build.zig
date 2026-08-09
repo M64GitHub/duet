@@ -69,7 +69,7 @@ pub fn build(b: *std.Build) void {
     const dep_movy = b.dependency("movy", .{});
     const mod_movy = dep_movy.module("movy");
 
-    // ---- duetracker (the terminal frontend) ------------------------------
+    // ---- duet (the terminal frontend) ------------------------------------
     // movy's terminal/input layer is termios-based, so this exe exists on
     // posix systems only; windows builds ship the GUI exe alone.
     const tui_supported = target.result.os.tag != .windows;
@@ -87,7 +87,7 @@ pub fn build(b: *std.Build) void {
         wireAudioSid(b, exe_mod);
 
         const exe = b.addExecutable(.{
-            .name = "duetracker",
+            .name = "duet",
             .root_module = exe_mod,
         });
         // movy compiles its own lodepng (C) into the module; miniaudio needs libc too.
@@ -100,13 +100,13 @@ pub fn build(b: *std.Build) void {
         const run_cmd = b.addRunArtifact(exe);
         run_cmd.step.dependOn(b.getInstallStep());
         if (b.args) |args| run_cmd.addArgs(args);
-        b.step("run", "Run duetracker").dependOn(&run_cmd.step);
+        b.step("run", "Run duet").dependOn(&run_cmd.step);
 
-        const tui_step = b.step("tui", "Build only the terminal duetracker");
+        const tui_step = b.step("tui", "Build only the terminal duet");
         tui_step.dependOn(&b.addInstallArtifact(exe, .{}).step);
     }
 
-    // ---- duetracker-gui (the SDL3 frontend) ------------------------------
+    // ---- duet-gui (the SDL3 frontend) ------------------------------------
     // The SAME tracker core presented through a window: fake-terminal cell
     // grid + glyph atlas, movy.Frame as the software pixel/glow core, SDL
     // key events translated into movy-shaped keys. castholm/SDL
@@ -131,7 +131,7 @@ pub fn build(b: *std.Build) void {
     });
 
     const gui_exe = b.addExecutable(.{
-        .name = "duetracker-gui",
+        .name = "duet-gui",
         .root_module = gui_mod,
     });
     gui_exe.linkLibC();
@@ -141,13 +141,13 @@ pub fn build(b: *std.Build) void {
 
     b.installArtifact(gui_exe);
 
-    const gui_step = b.step("gui", "Build only duetracker-gui");
+    const gui_step = b.step("gui", "Build only duet-gui");
     gui_step.dependOn(&b.addInstallArtifact(gui_exe, .{}).step);
 
     const run_gui_cmd = b.addRunArtifact(gui_exe);
     run_gui_cmd.step.dependOn(b.getInstallStep());
     if (b.args) |args| run_gui_cmd.addArgs(args);
-    b.step("run-gui", "Run duetracker-gui").dependOn(&run_gui_cmd.step);
+    b.step("run-gui", "Run duet-gui").dependOn(&run_gui_cmd.step);
 
     // loader tests run against tests/corpus/, so cwd must be the project root
     const test_step = b.step("test", "Run IT + SWI tests over the corpus");

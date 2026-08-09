@@ -43,7 +43,7 @@ pub const TermFrontend = struct {
         const term = try movy.terminal.getSize();
         if (term.width < fe.MIN_COLS or term.height < fe.MIN_ROWS) {
             std.debug.print(
-                "duetracker needs at least {d}x{d} cells (yours is {d}x{d}).\n",
+                "DUET needs at least {d}x{d} cells (yours is {d}x{d}).\n",
                 .{ fe.MIN_COLS, fe.MIN_ROWS, term.width, term.height },
             );
             return error.TermTooSmall;

@@ -14,7 +14,7 @@ funk bass (BASSGUIT, authored 3 octaves up for its -36 octave shift),
 brass stabs, glass-bell answers in the second half.
 
 ```sh
-./zig-out/bin/duetracker --sid-channels 4,5,6 tests/corpus/hybrid/hybrid-demo.it \
+./zig-out/bin/duet --sid-channels 4,5,6 tests/corpus/hybrid/hybrid-demo.it \
     tests/corpus/swi/bass-funkfil.swi tests/corpus/swi/brass-synth.swi \
     tests/corpus/swi/bell-glassy.swi
 # headless: --render /tmp/hd.wav ... expect 7.77s, peak ~0.31
@@ -24,7 +24,7 @@ On a SID channel the instrument column indexes the loaded `.swi` pool
 (1-based, order of args / sorted `--swi-dir`); the volume column is
 ignored (SW has no per-note volume), and IT pitch effects don't map yet.
 Other IT players treat channels 4-6 as references to missing/garbage
-samples — the file is only meaningful to duetracker (documented M7 gap;
+samples — the file is only meaningful to DUET (documented M7 gap;
 the M8 editor/project format will own this properly).
 
 Expected behavior (verified in `zig build test`):

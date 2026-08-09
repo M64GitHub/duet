@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Drive duetracker's INTERACTIVE UI headlessly and read the screen back.
+"""Drive DUET's INTERACTIVE UI headlessly and read the screen back.
 
 --dump-screen renders one frame and exits, so it can never verify a
 change that only happens when a key is pressed. This opens a pty, runs
@@ -31,7 +31,7 @@ import fcntl
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BIN = os.path.join(ROOT, "zig-out", "bin", "duetracker")
+BIN = os.path.join(ROOT, "zig-out", "bin", "duet")
 # a real kitty-class window by default; PTY_ROWS/PTY_COLS narrow it so
 # layout that only happens when space runs out can be verified too
 ROWS = int(os.environ.get("PTY_ROWS", 40))

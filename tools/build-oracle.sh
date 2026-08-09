@@ -36,7 +36,7 @@ import sys
 p = sys.argv[1]
 s = open(p).read()
 hook = '''
-/* --- duetracker oracle: optional SID register write trace -------------
+/* --- DUET oracle: optional SID register write trace -------------
    Traces ALL of cRSID's SID chips (a 2SID export writes $D400 AND
    $D420), and encodes which chip in bits 5-6 of the register byte —
    the same packing our --swm-trace uses, so 1SID traces are unchanged
@@ -79,7 +79,7 @@ s = s.replace(
 # (A is the raw WF-table byte, V1 the PTNGATE mask that eats it.)
 probe = '''
  PrevPC = cRSID_C64.CPU.PC;
- { /* duetracker oracle: CPU-state probe at a given PC (env CPROBE=hex) */
+ { /* DUET oracle: CPU-state probe at a given PC (env CPROBE=hex) */
   static int probe_pc = -2; static int probe_v1, probe_v2;
   if (probe_pc == -2) {
    const char* e = getenv("CPROBE"); probe_pc = e ? (int)strtol(e, 0, 16) : -1;
@@ -95,8 +95,8 @@ probe = '''
 '''
 old = " PrevPC = cRSID_C64.CPU.PC;    //if (cRSID_C64.CPU.PC==cRSID.InitAddress)"
 s = s.replace(old, probe + "    //if (cRSID_C64.CPU.PC==cRSID.InitAddress)")
-s = s.replace('/* --- duetracker oracle: optional SID register write trace ------------- */\n#include <stdio.h>',
-              '/* --- duetracker oracle: optional SID register write trace ------------- */\n#include <stdio.h>\n#include <stdlib.h>')
+s = s.replace('/* --- DUET oracle: optional SID register write trace ------------- */\n#include <stdio.h>',
+              '/* --- DUET oracle: optional SID register write trace ------------- */\n#include <stdio.h>\n#include <stdlib.h>')
 open(p, 'w').write(s)
 PYEOF
 

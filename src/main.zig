@@ -1,20 +1,20 @@
-//! duetracker (DUET) — the Impulse Tracker × SID duo terminal tracker.
+//! DUET (`duet`) — the Impulse Tracker × SID duo terminal tracker.
 //!
 //! Usage:
-//!   duetracker song.it              interactive (kitty-class terminal)
-//!   duetracker --sid-channels 4,5,6 song.it a.swi b.swi c.swi
-//!                                 M7 hybrid: those pattern channels play
-//!                                 SID voices; ins column = .swi pool 1-based
-//!   duetracker song.swm             SID-Wizard song playback
-//!   duetracker --render out.wav …   headless render (any of the above)
-//!   duetracker --dump song.it       module info -> stdout
-//!   duetracker --dump-pat N song.it pattern N as text -> stdout
-//!   duetracker --dump-screen [song.it]   headless: text layer -> stdout
-//!   duetracker --shot N out.png     headless: pixel/glow layer -> PNG
-//!   duetracker --viz plasma …       start on the VISUALIZER screen
-//!                                 (vu|spectrum|scope|plasma; with --shot
-//!                                 a synthesized demo mix drives it)
-//!   duetracker --audio-test         init audio device, report callback stats
+//!   duet song.it              interactive (kitty-class terminal)
+//!   duet --sid-channels 4,5,6 song.it a.swi b.swi c.swi
+//!                           M7 hybrid: those pattern channels play
+//!                           SID voices; ins column = .swi pool 1-based
+//!   duet song.swm             SID-Wizard song playback
+//!   duet --render out.wav …   headless render (any of the above)
+//!   duet --dump song.it       module info -> stdout
+//!   duet --dump-pat N song.it pattern N as text -> stdout
+//!   duet --dump-screen [song.it]   headless: text layer -> stdout
+//!   duet --shot N out.png     headless: pixel/glow layer -> PNG
+//!   duet --viz plasma …       start on the VISUALIZER screen
+//!                           (vu|spectrum|scope|plasma; with --shot
+//!                           a synthesized demo mix drives it)
+//!   duet --audio-test         init audio device, report callback stats
 //!
 //! Full mode list + oracle workflow: CLAUDE.md / docs/DESIGN.md.
 
@@ -976,7 +976,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
 
     const proj_ptr: ?*const project.Project = if (proj) |*p| p else null;
 
-    // key layout: --keys wins; else ~/.config/duetracker/keys.zon; else the
+    // key layout: --keys wins; else ~/.config/duet/keys.zon; else the
     // built-in SID-Wizard layout. A broken file falls back loudly, but the
     // path is kept so reload_keys (F12) can pick up the fix live.
     var keys_path_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -984,7 +984,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
     if (keys_path == null) default_cfg: {
         var hbuf: [std.fs.max_path_bytes]u8 = undefined;
         const home = configm.homeDir(&hbuf) orelse break :default_cfg;
-        const p = std.fmt.bufPrint(&keys_path_buf, "{s}/.config/duetracker/keys.zon", .{home}) catch
+        const p = std.fmt.bufPrint(&keys_path_buf, "{s}/.config/duet/keys.zon", .{home}) catch
             break :default_cfg;
         std.fs.cwd().access(p, .{}) catch break :default_cfg;
         keys_path = p;
@@ -1133,7 +1133,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
         .save_proj => |out| {
             // songless launch = the duet template; wav/swi args land
             // inside first — one-command project creation:
-            //   duetracker --save-project jam.zon kick.wav bass.swi
+            //   duet --save-project jam.zon kick.wav bass.swi
             if (module == null and sw_module == null and proj == null) {
                 module = try itf.Module.createEmpty(allocator, "untitled");
                 if (sid_chan_count == 0) {
@@ -2087,7 +2087,7 @@ fn runSwmTrace(
     // side of the CPU probe (CPROBE prints the 6502's; this prints ours,
     // in the same call numbers, so the two dumps sit side by side). It is
     // how ramos' PW residue was pinned to the byte after the tables:
-    //   SWDBG=0:1:355:375 duetracker --swm-trace /tmp/t.trace ramos.swt
+    //   SWDBG=0:1:355:375 duet --swm-trace /tmp/t.trace ramos.swt
     // vs CPROBE=<SETPWID> PROBE1=<PWEEPCNT> PROBE2=<PWTPOS> sidrender ...
     const dbg: ?[4]u32 = blk: {
         const s = std.process.getEnvVarOwned(allocator, "SWDBG") catch break :blk null;
@@ -2147,9 +2147,9 @@ fn runSwmTrace(
 
 fn usageError(what: []const u8) void {
     std.debug.print(
-        "duetracker: bad/missing argument: {s}\n" ++
-            "usage: duetracker [song.it] [tune.swm] [inst.swi ...] [project.zon] [options]\n" ++
-            "       `duetracker --help` lists all options\n",
+        "duet: bad/missing argument: {s}\n" ++
+            "usage: duet [song.it] [tune.swm] [inst.swi ...] [project.zon] [options]\n" ++
+            "       `duet --help` lists all options\n",
         .{what},
     );
 }
@@ -2167,7 +2167,7 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\
         \\  IMPULSE // SID TERMINAL TRACKER
         \\
-        \\usage: duetracker [files...] [options]
+        \\usage: duet [files...] [options]
         \\
         \\files, by extension, in any order:
         \\  song.it              Impulse Tracker module (IT is the only format)
@@ -2176,7 +2176,7 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\                       hybrid pool - beside an .swm they IMPORT into its bank)
         \\  project.zon          project file tying songs + instruments together
         \\
-        \\  bare `duetracker` (no files) plays the DUET splash into an empty song.
+        \\  bare `duet` (no files) plays the DUET splash into an empty song.
         \\
         \\interactive:
         \\  --play               start playback on launch (a tracker loads stopped)
@@ -2197,7 +2197,7 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\                       vu|spectrum|duo|scope|copper|plasma
         \\  --bars <s>           VU/SPECTRUM bar style: normal|scanlines|gap
         \\  --keys <file.zon>    keymap overlay (default: the Impulse layout; also
-        \\                       auto-loads ~/.config/duetracker/keys.zon; F12 reloads)
+        \\                       auto-loads ~/.config/duet/keys.zon; F12 reloads)
         \\  --sid-channels <a[,b[,c]]>
         \\                       hybrid mode: bind 1-based pattern channels to SID
         \\                       voices; the ins column there picks a .swi (1-based)
@@ -10999,7 +10999,7 @@ fn newItSession(
 
 /// NEW SWM (IV.3, the star of the drop-in-SID-Wizard push): a fresh
 /// 1SID tune from scratch — the session becomes SWM-only authoring,
-/// exactly the shape `duetracker song.swm` boots into, except the
+/// exactly the shape `duet song.swm` boots into, except the
 /// module was born here (swmod.createTemplate — VIII.4: **the way
 /// SID-Wizard opens**, the one-row orderlist `01 02 03` over three
 /// empty 64-row phrases, SW's own saw-solo as W01). `^S` opens the

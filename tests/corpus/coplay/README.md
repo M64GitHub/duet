@@ -21,7 +21,7 @@ PCM drums (generated kick/snare/hat) authored on congabeat's own grid:
 conga hits, a fill pattern every fourth repeat. 16 orders ≈ 61 s.
 
 ```sh
-./zig-out/bin/duetracker tests/corpus/coplay/co-demo.zon      # the moment!
+./zig-out/bin/duet tests/corpus/coplay/co-demo.zon      # the moment!
 # headless: --render /tmp/codemo.wav ... expect 61.53s, peak ~0.52
 # 'v' cycles the pattern grid: IT -> UNITY -> SWM (--view it|unity|swm)
 ```
@@ -58,7 +58,7 @@ Expected behavior (verified in `zig build test`, src/player/player.zig):
 - "Txx bends": tempo 250 doubles the call rate (exactly 100 calls/s).
 
 The `.zon` project is the one-arg demo; the same pairing works from the
-CLI (`duetracker co-demo.it ../swm/congabeat.swm`). `--sid-channels`
+CLI (`duet co-demo.it ../swm/congabeat.swm`). `--sid-channels`
 (M7 hybrid form) and a `.swm` refuse to combine — SID notes live either
 in IT patterns or in SWM patterns (m64's either/or rule).
 
@@ -77,7 +77,7 @@ IT SDx, the sanctioned time-family crossover).
 
 ```sh
 python3 tools/mkit.py co3-demo tests/corpus/coplay/co3-demo.it
-./zig-out/bin/duetracker tests/corpus/coplay/co3-demo.zon   # the flex!
+./zig-out/bin/duet tests/corpus/coplay/co3-demo.zon   # the flex!
 # headless: --render ... expect 30.81s, peak ~0.31, sid-chans 3
 ```
 

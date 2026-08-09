@@ -50,7 +50,7 @@
 set -e
 T="${IT_AB_DIR:-/tmp/it-ab}"
 mkdir -p "$T"
-BIN=./zig-out/bin/duetracker
+BIN=./zig-out/bin/duet
 OMP="openmpt123 --render --no-float --samplerate 48000 --channels 2 --force"
 
 corr() { # corr <name> <file> <expect> [seconds-cap]

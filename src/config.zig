@@ -1,4 +1,4 @@
-//! User config — ~/.config/duetracker/config.zon (ZON, like keys.zon
+//! User config — ~/.config/duet/config.zon (ZON, like keys.zon
 //! and projects). v1 holds the FILE DIALOG memory:
 //!
 //!   - 8 favorite directories, SHARED across every open/save dialog
@@ -106,7 +106,7 @@ pub const Config = struct {
         self.save();
     }
 
-    /// Write ~/.config/duetracker/config.zon (temp + rename). Failures
+    /// Write ~/.config/duet/config.zon (temp + rename). Failures
     /// only cost the memory of favorites — never the session — so they
     /// warn on stderr and move on.
     pub fn save(self: *const Config) void {
@@ -196,5 +196,5 @@ fn setIf(cfg: *Config, ctx: Context, val: []const u8) void {
 fn configPath(buf: *[std.fs.max_path_bytes]u8) ?[]u8 {
     var hbuf: [std.fs.max_path_bytes]u8 = undefined;
     const home = homeDir(&hbuf) orelse return null;
-    return std.fmt.bufPrint(buf, "{s}/.config/duetracker/config.zon", .{home}) catch null;
+    return std.fmt.bufPrint(buf, "{s}/.config/duet/config.zon", .{home}) catch null;
 }
