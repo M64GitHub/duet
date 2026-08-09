@@ -33,6 +33,16 @@ const Rgb = theme.Rgb;
 /// own tests (the navigation model is rules, not drawing). These are the
 /// names the rest of the UI has always used.
 pub const Page = screens.Page;
+
+/// THE RACK'S SECTIONS (M27). One kind per page: IT instruments, IT
+/// samples, the duet's free SID pool, the SWM's own bank.
+pub const RackSec = enum { iti, smp, pool, bank };
+pub const RACK_SECS: usize = 4;
+/// The cycle TAB walks, in the rack's own top-to-bottom order.
+pub const RACK_SEC_ORDER = [RACK_SECS]RackSec{ .iti, .smp, .pool, .bank };
+/// m64's ruling: a table opens at 64 slots. [EXPAND] takes it to the
+/// address space, [SHRINK] back to what the song actually uses.
+pub const RACK_EXTENT_DEFAULT: u16 = 0x40;
 pub const FileMode = screens.FileMode;
 pub const deriveFileMode = screens.deriveFileMode;
 pub const SCREEN_ROWS = screens.ROWS;
@@ -394,6 +404,22 @@ pub const State = struct {
     sid_files: []const []const u8 = &.{}, // basenames, parallel to sid_pool
     ins_sel: usize = 0,
     ins_scroll: usize = 0,
+    /// THE RACK'S SECTION (M27, m64's ruling): the unified list stopped
+    /// being one list. Each kind is its own PAGE and TAB cycles them,
+    /// list on the left and detail on the right exactly as before —
+    /// because with every slot preallocated a concatenated I##+P##+S##+
+    /// W## rack would be ~580 rows of mostly nothing.
+    rack_sec: RackSec = .iti,
+    /// Where the cursor was left in each section, so TAB comes back to
+    /// where you were rather than to the top.
+    sec_sel: [RACK_SECS]u16 = @splat(0),
+    /// HOW MANY SLOTS EACH SECTION SHOWS — m64's second ruling: the
+    /// tables start at 64 and an [EXPAND]/[SHRINK] button moves this,
+    /// so you get the whole address space when you want it and a list
+    /// the size of your song when you do not. Clamped up to the content
+    /// (you can never hide a slot that holds something) and down to the
+    /// section's cap; `secShown` is the one that answers.
+    rack_extent: [RACK_SECS]u16 = @splat(RACK_EXTENT_DEFAULT),
     // THE SWI EDITOR (session 15): the rack keeps the piano, and the
     // cursor SHIFTS into the detail pane (RIGHT/ENTER) to edit the
     // selected SID instrument — ESC hands it back. No mode, no badge:
@@ -693,6 +719,136 @@ pub const State = struct {
         return self.rig.colOf(@intCast(@min(self.cursor_chan, 63))) orelse
             self.cursor_chan;
     }
+    // ------------------------------------------- THE RACK'S SECTIONS
+    //
+    // `ins_sel` stays what it always was — ONE index over the
+    // concatenated I##/P##/S##/W## space — so every inverse
+    // (`itiSelIdx`, `smpSelIdx`, `swiSel`, `insSlotOf`), every undo
+    // scope and the jam pool are untouched by M27. What changed is that
+    // only ONE section is on screen at a time, and a section shows
+    // `secShown` of its slots.
+
+    /// Does this session have this section at all?
+    pub fn secExists(self: *const State, sec: RackSec) bool {
+        return switch (sec) {
+            .iti, .smp => self.module != null,
+            .pool => self.sid_pool.len > 0 or (self.module != null and self.swm == null and self.sid_mask != 0),
+            .bank => self.swm != null,
+        };
+    }
+
+    /// The global `ins_sel` index this section's slot 0 sits at.
+    pub fn secBase(self: *const State, sec: RackSec) usize {
+        return switch (sec) {
+            .iti => 0,
+            .smp => self.itInsCount(),
+            .pool => self.sidBase(),
+            .bank => self.sidBase() + self.sid_pool.len,
+        };
+    }
+
+    /// Its ADDRESS SPACE — every one of these slots exists (M27).
+    pub fn secSlots(self: *const State, sec: RackSec) usize {
+        return switch (sec) {
+            .iti => self.itInsCount(),
+            .smp => self.itSmpCount(),
+            .pool => self.sid_pool.len,
+            .bank => self.swmInsCount(),
+        };
+    }
+
+    /// ... and how many of them hold something.
+    pub fn secUsed(self: *const State, sec: RackSec) usize {
+        return switch (sec) {
+            .iti => if (self.module) |m| m.instrumentCount() else 0,
+            .smp => if (self.module) |m| m.sampleCount() else 0,
+            .pool => blk: {
+                var n = self.sid_pool.len;
+                while (n > 0 and self.sid_pool[n - 1].isBlank()) n -= 1;
+                break :blk n;
+            },
+            .bank => if (self.swm) |sm| sm.instrumentCount() else 0,
+        };
+    }
+
+    /// THE SHOWN EXTENT: the dialed number, floored by the content plus
+    /// one ready slot (you can never hide something, and the next empty
+    /// one is where you would type) and capped by the address space.
+    pub fn secShown(self: *const State, sec: RackSec) usize {
+        const slots = self.secSlots(sec);
+        if (slots == 0) return 0;
+        const floor = @min(self.secUsed(sec) + 1, slots);
+        return @min(@max(@as(usize, self.rack_extent[@intFromEnum(sec)]), floor), slots);
+    }
+
+    /// The section the rack is showing, corrected when the one it
+    /// remembers has nothing behind it (a session that lost its .swm).
+    pub fn rackSec(self: *const State) RackSec {
+        // THE SOUNDS SWITCH picks the opening page (M27): a sample-mode
+        // song's I## are PARKED, so landing on 64 empty ones would be a
+        // rack that opens on the half the song does not play. The same
+        // bit playback reads decides it, so the two can never disagree.
+        if (self.rack_sec == .iti and self.module != null and !self.module.?.flags.instruments)
+            return .smp;
+        if (self.secExists(self.rack_sec)) return self.rack_sec;
+        for (RACK_SEC_ORDER) |s| {
+            if (self.secExists(s)) return s;
+        }
+        return .iti;
+    }
+
+    /// One past the last row of the section on screen — the rack's
+    /// virtual BUTTON slot, which is where Down off the end lands.
+    pub fn rackEnd(self: *const State) usize {
+        const sec = self.rackSec();
+        return self.secBase(sec) + self.secShown(sec);
+    }
+
+    /// Where the section on screen starts.
+    pub fn rackStart(self: *const State) usize {
+        return self.secBase(self.rackSec());
+    }
+
+    /// Which section a global rack index belongs to (M27).
+    pub fn secOf(self: *const State, idx: usize) RackSec {
+        if (idx >= self.secBase(.bank)) return .bank;
+        if (idx >= self.secBase(.pool)) return .pool;
+        if (idx >= self.secBase(.smp)) return .smp;
+        return .iti;
+    }
+
+    /// SELECT A SLOT BY ITS GLOBAL INDEX (M27) — and turn the rack to
+    /// the page it lives on. Every road that lands on a particular
+    /// instrument (the boot, a load, an import, VII.3's ENTER-jump from
+    /// the grid) goes through here, because setting `ins_sel` alone
+    /// would point the cursor at a row the list is not drawing.
+    pub fn selectSlot(self: *State, idx: usize) void {
+        self.ins_sel = idx;
+        const sec = self.secOf(idx);
+        self.rack_sec = sec;
+        self.sec_sel[@intFromEnum(sec)] = @intCast(@min(idx -| self.secBase(sec), 0xFFFF));
+        // ... and the section must SHOW it: landing past the dialed
+        // extent opens the table far enough to include the slot.
+        const off = idx -| self.secBase(sec);
+        if (off >= self.secShown(sec))
+            self.rack_extent[@intFromEnum(sec)] = @intCast(@min(off + 1, 0xFFFF));
+    }
+
+    /// KEEP THE CURSOR IN THE SECTION ON SCREEN (M27), once a frame.
+    /// The rack's index is global, so anything that changes which
+    /// section is showing — THE SOUNDS SWITCH flipping a sample-mode
+    /// song to instruments, an `.swm` arriving, a load — can leave
+    /// `ins_sel` pointing at a slot the list is not drawing. It walks
+    /// back to where that section was left.
+    pub fn syncRackSel(self: *State) void {
+        const sec = self.rackSec();
+        self.rack_sec = sec;
+        const start = self.secBase(sec);
+        const end = start + self.secShown(sec);
+        if (self.ins_sel >= start and self.ins_sel <= end) return;
+        self.ins_sel = @min(start + self.sec_sel[@intFromEnum(sec)], end);
+    }
+
     pub fn itInsCount(self: *const State) usize {
         return if (self.module) |m| m.instruments.len else 0;
     }
@@ -874,6 +1030,10 @@ pub const State = struct {
         new,
         import,
         iti,
+        /// M27, m64's ruling: a table opens at 64 slots, and this takes
+        /// it to the whole address space or back to what the song uses.
+        /// One button with two faces, because it is one question.
+        expand,
 
         pub fn label(self: RackBtn) []const u8 {
             return switch (self) {
@@ -881,16 +1041,26 @@ pub const State = struct {
                 .new => "NEW",
                 .import => "IMPORT",
                 .iti => "+I##",
+                .expand => "EXPAND",
             };
         }
 
         /// `[LABEL]` plus the space that follows it.
         pub fn width(self: RackBtn) usize {
+            // EXPAND/SHRINK are the same length on purpose — the block's
+            // wrap must not reflow when the button changes face.
             return self.label().len + 3;
+        }
+
+        /// EXPAND wears the verb it will DO — the shrink face is the
+        /// longer word, so the block's geometry is measured on it.
+        pub fn labelFor(self: RackBtn, expanded: bool) []const u8 {
+            if (self == .expand) return if (expanded) "SHRINK" else "EXPAND";
+            return self.label();
         }
     };
 
-    pub const MAX_RACK_BTNS = 4;
+    pub const MAX_RACK_BTNS = 5;
 
     pub fn rackButtons(self: *const State, out: *[MAX_RACK_BTNS]RackBtn) []const RackBtn {
         var n: usize = 0;
@@ -907,11 +1077,16 @@ pub const State = struct {
         out[n] = .import;
         n += 1;
         if (self.module) |m| {
-            if (m.flags.instruments) {
+            if (m.flags.instruments and self.rackSec() == .iti) {
                 out[n] = .iti;
                 n += 1;
             }
         }
+        // M27: the extent button is last, and it is on every section —
+        // the question "how far is this table opened" belongs to all of
+        // them. Its LABEL says which way it will go.
+        out[n] = .expand;
+        n += 1;
         return out[0..n];
     }
 
@@ -992,6 +1167,12 @@ pub const State = struct {
     /// editor's note entry stamps these, never raw ins_sel, so a SID
     /// channel always gets an S## and a PCM channel an I##/P##).
     pub fn noteInsSelection(self: *State) void {
+        // M27: the stamp must speak the SECTION on screen. This is the
+        // once-a-frame hook every path already calls (the live loop and
+        // the dump boots alike), so it is where the cursor is walked
+        // back into the section that is actually drawn — otherwise a
+        // sample-mode song stamps I01 while the rack shows P##.
+        self.syncRackSel();
         if (self.ins_sel >= self.insCount()) return;
         const base = self.sidBase();
         if (self.ins_sel >= base) {
@@ -1230,8 +1411,8 @@ fn headerInfo(st: *const State, buf: []u8) []const u8 {
         }) catch "",
         // the rack's own vocabulary: pool inventory (W only in co-play)
         .instruments => blk: {
-            const i_n: usize = if (st.module) |m| m.instruments.len else 0;
-            const p_n: usize = if (st.module) |m| m.samples.len else 0;
+            const i_n: usize = if (st.module) |m| m.instrumentCount() else 0;
+            const p_n: usize = if (st.module) |m| m.sampleCount() else 0;
             const s = std.fmt.bufPrint(buf[used..], "I {d:0>2}  P {d:0>2}  S {d:0>2}", .{
                 i_n, p_n, st.sid_pool.len,
             }) catch "";

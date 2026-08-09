@@ -186,35 +186,54 @@ pub const RackDel = struct {
     kind: RackKind,
     at: u16, // 0-based slot the object left
     dirty: bool = false, // swi only: the pool's unsaved-edit flag
-    /// Did pattern cells participate at DELETE time? Recorded, not
-    /// derived: the SOUNDS mode can flip between the delete and its
-    /// undo, and the ins column's namespace flips with it — the undo
-    /// must mirror the renumbering that HAPPENED, not the one the
-    /// current mode would do.
+    /// Did pattern cells participate? Recorded, not derived: the SOUNDS
+    /// mode can flip between the clear and its undo, and the ins
+    /// column's namespace flips with it — the undo must mirror what
+    /// HAPPENED, not what the current mode would do.
     cells_on: bool = false,
+    /// M27, m64's verb: CLEAR+NOTES wiped every cell that used this
+    /// slot. Plain CLEAR touches nothing but the slot, so its package
+    /// carries no coordinates at all and its undo is one assignment.
+    with_notes: bool = false,
     name: []const u8 = "", // display name at delete time (the popup line)
     obj: []const u8 = "", // raw struct bytes
     path: []const u8 = "", // swi only: the pool path
     file: []const u8 = "", // swi only: the pool's file basename
-    cells: []const u8 = "", // n*6: (pat u16, row u16, chan u16) emptied
+    /// n*CELL_ENT: (pat u16, row u16, chan u16) + the CELL's six bytes.
+    /// M27 made the payload necessary — the old delete only zeroed the
+    /// `ins` byte, which `at + 1` could restore on its own, while
+    /// CLEAR+NOTES wipes note, volume and effect and nothing but the
+    /// bytes themselves can bring those back.
+    cells: []const u8 = "",
     maps: []const u8 = "", // n*6: (ins u16, key u16, 0) emptied
 
     pub const Coord = struct { a: u16, b: u16, c: u16 };
+    /// three u16 coordinates + note, ins, volcmd, volparam, fx, fxparam
+    pub const CELL_ENT: usize = 6 + 6;
 
     pub fn nCells(self: *const RackDel) usize {
-        return self.cells.len / 6;
+        return self.cells.len / CELL_ENT;
+    }
+
+    /// The six cell bytes recorded at `i` (note, ins, volcmd, volparam,
+    /// fx, fxparam) — what CLEAR+NOTES took away.
+    pub fn cellBytesAt(self: *const RackDel, i: usize) []const u8 {
+        return self.cells[i * CELL_ENT + 6 ..][0..6];
     }
     pub fn nMaps(self: *const RackDel) usize {
         return self.maps.len / 6;
     }
     pub fn cellAt(self: *const RackDel, i: usize) Coord {
-        return coordAt(self.cells, i);
+        return coordAtStride(self.cells, i, CELL_ENT);
     }
     pub fn mapAt(self: *const RackDel, i: usize) Coord {
         return coordAt(self.maps, i);
     }
     fn coordAt(bytes: []const u8, i: usize) Coord {
-        const o = i * 6;
+        return coordAtStride(bytes, i, 6);
+    }
+    fn coordAtStride(bytes: []const u8, i: usize, stride: usize) Coord {
+        const o = i * stride;
         return .{
             .a = std.mem.readInt(u16, bytes[o..][0..2], .little),
             .b = std.mem.readInt(u16, bytes[o + 2 ..][0..2], .little),
@@ -241,6 +260,7 @@ pub const RackDel = struct {
         try appendInt(&out, gpa, self.at);
         try out.append(gpa, @intFromBool(self.dirty));
         try out.append(gpa, @intFromBool(self.cells_on));
+        try out.append(gpa, @intFromBool(self.with_notes));
         try appendInt(&out, gpa, @as(u16, @intCast(self.name.len)));
         try appendInt(&out, gpa, @as(u16, @intCast(self.obj.len)));
         try appendInt(&out, gpa, @as(u16, @intCast(self.path.len)));
@@ -263,20 +283,21 @@ pub const RackDel = struct {
     }
 
     pub fn unpack(bytes: []const u8) ?RackDel {
-        if (bytes.len < 21) return null; // the fixed header
+        if (bytes.len < 22) return null; // the fixed header
         var d = RackDel{
             .kind = std.meta.intToEnum(RackKind, bytes[0]) catch return null,
             .at = std.mem.readInt(u16, bytes[1..3], .little),
             .dirty = bytes[3] != 0,
             .cells_on = bytes[4] != 0,
+            .with_notes = bytes[5] != 0,
         };
-        const name_len = std.mem.readInt(u16, bytes[5..7], .little);
-        const obj_len = std.mem.readInt(u16, bytes[7..9], .little);
-        const path_len = std.mem.readInt(u16, bytes[9..11], .little);
-        const file_len = std.mem.readInt(u16, bytes[11..13], .little);
-        const cells_len = std.mem.readInt(u32, bytes[13..17], .little);
-        const maps_len = std.mem.readInt(u32, bytes[17..21], .little);
-        var o: usize = 21;
+        const name_len = std.mem.readInt(u16, bytes[6..8], .little);
+        const obj_len = std.mem.readInt(u16, bytes[8..10], .little);
+        const path_len = std.mem.readInt(u16, bytes[10..12], .little);
+        const file_len = std.mem.readInt(u16, bytes[12..14], .little);
+        const cells_len = std.mem.readInt(u32, bytes[14..18], .little);
+        const maps_len = std.mem.readInt(u32, bytes[18..22], .little);
+        var o: usize = 22;
         const total = @as(usize, name_len) + obj_len + path_len + file_len + cells_len + maps_len;
         if (bytes.len < o + total) return null;
         d.name = bytes[o..][0..name_len];
@@ -644,149 +665,14 @@ pub const Store = struct {
         self.tainted = false;
     }
 
-    // -------------------------------------- the renumber pass (II.3)
-    //
-    // "A verb that RENUMBERS a namespace renumbers the undo records in
-    // the SAME pass" (M14, rule 3) — or a replayed record repoints a
-    // note at a different sound. The delete verbs call these with
-    // `.redo` when deleting and `.undo` when taking a delete back.
-    // Map, delete direction: ==gone -> 0 (emptied, like the document),
-    // >gone -> -1. Inverse: >=gone -> +1; the emptied stay 0 — the
-    // DOCUMENT's own cells come back via the package's coordinate
-    // list, while a record that named the deleted sound decays to
-    // "none" (it can never again point at a DIFFERENT sound, which is
-    // the rule's whole point).
-
-    fn renumRef(v: u8, gone: u8, dir: Dir) u8 {
-        return switch (dir) {
-            .redo => if (v == gone) 0 else if (v > gone) v - 1 else v,
-            .undo => if (v >= gone) v + 1 else v,
-        };
-    }
-
-    /// Re-key one scope (a slot's history follows its object when a
-    /// delete shifts the list). The caller walks in an order that
-    /// keeps targets vacant; a stale survivor at `to` is dropped.
-    pub fn renameScope(self: *Store, from: Scope, to: Scope) void {
-        const st = self.find(from) orelse return;
-        self.clearScope(to);
-        st.scope = to;
-    }
-
-    /// Every `.cell` record on the channels in `chan_mask` (bit ch =
-    /// that channel's ins byte speaks the deleted namespace) with
-    /// 0 < ins <= max_ins gets the map. Both values of every record —
-    /// before and after alike replay into the renumbered world.
-    pub fn renumberCells(self: *Store, chan_mask: u64, max_ins: u8, gone: u8, dir: Dir) void {
-        for (self.stacks) |slot| {
-            const st = slot orelse continue;
-            if (st.scope != .it_pattern) continue;
-            for (st.recs[0..st.len]) |*rec| {
-                if (rec.addr != .cell) continue;
-                const ch = rec.addr.cell.chan;
-                if (ch >= 64 or (chan_mask >> @intCast(ch)) & 1 == 0) continue;
-                inline for ([2]*Value{ &rec.before, &rec.after }) |vp| {
-                    switch (vp.*) {
-                        .cell => |*c| if (c.ins != 0 and c.ins <= max_ins) {
-                            c.ins = renumRef(c.ins, gone, dir);
-                        },
-                        else => {},
-                    }
-                }
-            }
-        }
-    }
-
-    /// Every note-map record's SAMPLE reference (`.ii_map` words and
-    /// `.ii_map_all` blobs) gets the map — a P## delete renumbers what
-    /// instrument maps point at.
-    pub fn renumberMapSamples(self: *Store, gone: u8, dir: Dir) void {
-        for (self.stacks) |slot| {
-            const st = slot orelse continue;
-            if (st.scope != .it_instrument) continue;
-            for (st.recs[0..st.len]) |*rec| {
-                switch (rec.addr) {
-                    .ii_map => {
-                        inline for ([2]*Value{ &rec.before, &rec.after }) |vp| {
-                            switch (vp.*) {
-                                .word => |*w| {
-                                    const smp: u8 = @intCast(w.* & 0xFF);
-                                    if (smp != 0)
-                                        w.* = (w.* & ~@as(u32, 0xFF)) | renumRef(smp, gone, dir);
-                                },
-                                else => {},
-                            }
-                        }
-                    },
-                    .ii_map_all => {
-                        inline for ([2]*Value{ &rec.before, &rec.after }) |vp| {
-                            switch (vp.*) {
-                                // the blob is store-owned heap: mutable
-                                .blob => |b| if (b.len % @sizeOf(itf.NoteMapEntry) == 0) {
-                                    const entries = std.mem.bytesAsSlice(
-                                        itf.NoteMapEntry,
-                                        @constCast(b),
-                                    );
-                                    for (entries) |*e| {
-                                        if (e.sample != 0)
-                                            e.sample = renumRef(e.sample, gone, dir);
-                                    }
-                                },
-                                else => {},
-                            }
-                        }
-                    },
-                    else => {},
-                }
-            }
-        }
-    }
-
-    /// Every SWM-pattern record's INSTRUMENT reference gets the map —
-    /// the W## delete's own pass (IV.1). Two record shapes carry ins
-    /// bytes: `.swrow` values, and `.swm_pat_len` blobs (4 explicit
-    /// bytes a row, byte 1 the ins). The namespace caps at $3E — $3F
-    /// is legato and $40+ small-FX, bytes that only LOOK like refs.
-    pub fn renumberSwmRows(self: *Store, gone: u8, dir: Dir) void {
-        const max_ins: u8 = 0x3E;
-        for (self.stacks) |slot| {
-            const st = slot orelse continue;
-            if (st.scope != .swm_pattern) continue;
-            for (st.recs[0..st.len]) |*rec| {
-                switch (rec.addr) {
-                    .swrow => {
-                        inline for ([2]*Value{ &rec.before, &rec.after }) |vp| {
-                            switch (vp.*) {
-                                .swrow => |*r| if (r.ins != 0 and r.ins <= max_ins) {
-                                    r.ins = renumRef(r.ins, gone, dir);
-                                },
-                                else => {},
-                            }
-                        }
-                    },
-                    .swm_pat_len => {
-                        inline for ([2]*Value{ &rec.before, &rec.after }) |vp| {
-                            switch (vp.*) {
-                                // the blob is store-owned heap: mutable
-                                .blob => |b| {
-                                    const rows = @constCast(b);
-                                    var i: usize = 1;
-                                    while (i < rows.len) : (i += 4) {
-                                        if (rows[i] != 0 and rows[i] <= max_ins)
-                                            rows[i] = renumRef(rows[i], gone, dir);
-                                    }
-                                },
-                                else => {},
-                            }
-                        }
-                    },
-                    else => {},
-                }
-            }
-        }
-    }
-
-    // -------------------------------------------------------- internals
+    // THE RENUMBER PASSES ARE GONE (M27). They existed for exactly one
+    // reason — a rack DELETE used to shift every slot above the hole,
+    // so the records and scope keys had to be dragged through the same
+    // renumbering ("a verb that RENUMBERS a namespace renumbers the
+    // undo records in it", II.3's rule 3). Under THE SLOT LAW nothing
+    // ever shifts: a clear puts the slot back to blank and leaves it
+    // exactly where it is. ~200 lines of the most intricate machinery
+    // in this file went with the problem it solved.
 
     fn tick(self: *Store) u64 {
         self.clock += 1;
@@ -1949,76 +1835,22 @@ test "save point: clearAll resets to clean (a new document)" {
     try t.expect(s.isClean());
 }
 
-// THE RENUMBER PASS (II.3): records mirror a delete's renumbering in
-// the same pass — and mirror it BACK on undo, except the emptied refs,
-// which decay to none (they may never point at a different sound).
-test "renumberCells: masked channels, the gone/shift map, both values" {
-    var s = Store.init(t.allocator);
-    defer s.deinit();
-    s.push(P0, A0, cellV(49, 4), cellV(49, 5), 1); // ch 0: in the mask
-    s.closeRun();
-    s.push(P0, .{ .cell = .{ .row = 1, .chan = 2 } }, cellV(49, 5), cellV(49, 9), 2); // ch 2: NOT
-    s.renumberCells(0b001, 99, 5, .redo); // delete sample 5
-    const v = s.view(P0);
-    try t.expectEqual(@as(u8, 4), v.recs[0].before.cell.ins); // < gone: kept
-    try t.expectEqual(@as(u8, 0), v.recs[0].after.cell.ins); // == gone: emptied
-    try t.expectEqual(@as(u8, 5), v.recs[1].before.cell.ins); // masked out: untouched
-    s.renumberCells(0b001, 99, 5, .undo); // the delete comes back
-    try t.expectEqual(@as(u8, 4), s.view(P0).recs[0].before.cell.ins);
-    try t.expectEqual(@as(u8, 0), s.view(P0).recs[0].after.cell.ins); // decayed, documented
-    // shift: a ref ABOVE the hole moves down and back up
-    s.push(P0, .{ .cell = .{ .row = 2, .chan = 0 } }, cellV(49, 9), cellV(49, 9), 3);
-    s.renumberCells(0b001, 99, 5, .redo);
-    try t.expectEqual(@as(u8, 8), s.view(P0).recs[2].after.cell.ins);
-    s.renumberCells(0b001, 99, 5, .undo);
-    try t.expectEqual(@as(u8, 9), s.view(P0).recs[2].after.cell.ins);
-}
-
-test "renumberSwmRows: swrow values and swm_pat_len blobs, the $3E cap" {
-    var s = Store.init(t.allocator);
-    defer s.deinit();
-    const SW0 = Scope{ .swm_pattern = 0 };
-    const rowV = struct {
-        fn f(ins: u8) Value {
-            return .{ .swrow = .{ .note = 0x20, .ins = ins, .fx = 0, .val = 0 } };
-        }
-    }.f;
-    s.push(SW0, .{ .swrow = 0 }, rowV(4), rowV(5), 1); // < gone / == gone
-    s.closeRun();
-    s.push(SW0, .{ .swrow = 1 }, rowV(9), rowV(0x3F), 2); // > gone / LEGATO: not a ref
-    s.closeRun();
-    // a length record whose blob rows carry ins 5, 9, $40 (small-FX)
-    const rows = [_]u8{ 0x20, 5, 0, 0, 0x20, 9, 0, 0, 0x20, 0x40, 0, 0 };
-    s.push(SW0, .swm_pat_len, .{ .blob = &rows }, .{ .blob = &rows }, 3);
-    s.renumberSwmRows(5, .redo); // delete W05
-    const v = s.view(SW0);
-    try t.expectEqual(@as(u8, 4), v.recs[0].before.swrow.ins); // < gone: kept
-    try t.expectEqual(@as(u8, 0), v.recs[0].after.swrow.ins); // == gone: emptied
-    try t.expectEqual(@as(u8, 8), v.recs[1].before.swrow.ins); // > gone: shifted
-    try t.expectEqual(@as(u8, 0x3F), v.recs[1].after.swrow.ins); // legato: untouched
-    try t.expectEqual(@as(u8, 0), v.recs[2].before.blob[1]); // blob: == gone emptied
-    try t.expectEqual(@as(u8, 8), v.recs[2].before.blob[5]); // 9 -> 8
-    try t.expectEqual(@as(u8, 0x40), v.recs[2].before.blob[9]); // small-FX: untouched
-    s.renumberSwmRows(5, .undo); // the delete comes back
-    try t.expectEqual(@as(u8, 4), s.view(SW0).recs[0].before.swrow.ins);
-    try t.expectEqual(@as(u8, 0), s.view(SW0).recs[0].after.swrow.ins); // decayed, documented
-    try t.expectEqual(@as(u8, 9), s.view(SW0).recs[1].before.swrow.ins);
-    try t.expectEqual(@as(u8, 9), s.view(SW0).recs[2].before.blob[5]);
-}
-
-test "renameScope: a slot's history follows its object" {
-    var s = Store.init(t.allocator);
-    defer s.deinit();
-    const S5 = Scope{ .sample = 5 };
-    const S4 = Scope{ .sample = 4 };
-    s.push(S5, .{ .smp_field = 1 }, .{ .word = 10 }, .{ .word = 20 }, 1);
-    s.renameScope(S5, S4);
-    try t.expectEqual(@as(usize, 1), s.depth(S4, .undo));
-    try t.expectEqual(@as(usize, 0), s.depth(S5, .undo));
-}
+// M27 KILLED THE RENUMBER PASSES, and with them their three tests
+// (`renumberCells`, `renumberSwmRows`, `renameScope`). They existed to
+// mirror a DELETE's slot-shifting onto the records and scope keys —
+// II.3's rule 3, "a verb that RENUMBERS a namespace renumbers the undo
+// records in it". Under THE SLOT LAW a clear blanks the slot in place
+// and nothing shifts, so there is no renumbering to mirror. The
+// invariant that replaces all three is one line: **a record's scope key
+// and every ins byte in it mean the same thing for the life of the
+// session.**
 
 test "RackDel: pack/unpack round trip, views into the blob" {
-    const cells = [_]u8{ 1, 0, 2, 0, 3, 0, 9, 0, 8, 0, 7, 0 }; // 2 coords
+    // 2 entries at CELL_ENT: (pat, row, chan) + the six cell bytes
+    const cells = [_]u8{
+        1, 0, 2, 0, 3, 0, 61, 5, 1, 40, 0, 0,
+        9, 0, 8, 0, 7, 0, 49, 6, 0, 0,  1, 8,
+    };
     const d = RackDel{
         .kind = .sample,
         .at = 4,

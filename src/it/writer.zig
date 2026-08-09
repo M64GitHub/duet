@@ -342,7 +342,7 @@ fn expectModulesEqual(m1: *const itf.Module, m2: *const itf.Module) !void {
         try t.expectEqualSlices(itf.Cell, p1.cells, p2.cells);
     }
 
-    try t.expectEqual(m1.samples.len, m2.samples.len);
+    try t.expectEqual(m1.sampleCount(), m2.sampleCount());
     for (m1.samples, m2.samples) |*s1, *s2| {
         try t.expectEqualStrings(s1.name, s2.name);
         try t.expectEqualStrings(s1.filename, s2.filename);
@@ -369,7 +369,7 @@ fn expectModulesEqual(m1: *const itf.Module, m2: *const itf.Module) !void {
         try t.expectEqualSlices(i16, s1.data, s2.data);
     }
 
-    try t.expectEqual(m1.instruments.len, m2.instruments.len);
+    try t.expectEqual(m1.instrumentCount(), m2.instrumentCount());
     for (m1.instruments, m2.instruments) |*a, *b| {
         try t.expectEqualStrings(a.name, b.name);
         try t.expectEqualStrings(a.filename, b.filename);
@@ -486,7 +486,7 @@ test "sample mode PARKS instruments: they survive write + load with the flag off
     defer m2.deinit();
     try expectModulesEqual(m1, m2);
     try std.testing.expect(!m2.flags.instruments); // still sample mode
-    try std.testing.expectEqual(@as(usize, 2), m2.instruments.len);
+    try std.testing.expectEqual(@as(usize, 2), m2.instrumentCount());
     try std.testing.expectEqualStrings("parked bass", m2.instruments[0].name);
     try std.testing.expectEqual(@as(u32, 96), m2.instruments[0].fadeout);
     try std.testing.expectEqual(@as(u8, 2), m2.instruments[1].nna);
@@ -620,18 +620,30 @@ test "importSample carries a foreign sample WHOLE, and the file keeps it" {
     try std.testing.expectEqualSlices(i16, from.data, r.data);
 }
 
-test "importSample refuses at IT's own 99-sample ceiling" {
+test "M27: an add fills THE FIRST BLANK SLOT, and $FF of them is the rail" {
     const gpa = std.testing.allocator;
     const m = try itf.Module.createEmpty(gpa, "full");
     defer m.deinit();
     const pcm = [_]i16{ 1, 2, 3, 4 };
+    try std.testing.expectEqual(itf.SAMPLES_MAX, m.samples.len); // every slot exists
+
+    // an add lands in the LOWEST empty slot, never "at the end"
+    try std.testing.expectEqual(@as(u8, 1), try m.appendSample("a", "", 8363, 1, &pcm));
+    try std.testing.expectEqual(@as(u8, 2), try m.appendSample("b", "", 8363, 1, &pcm));
+    try m.clearSample(0);
+    try std.testing.expectEqual(@as(u8, 1), try m.appendSample("c", "", 8363, 1, &pcm));
+    // ... and CLEAR left slot 2 exactly where it was: no renumbering
+    try std.testing.expectEqualStrings("b", m.samples[1].name);
+
     var i: usize = 0;
-    while (i < 99) : (i += 1) _ = try m.appendSample("x", "x.wav", 8363, 1, &pcm);
-    try std.testing.expectEqual(@as(usize, 99), m.samples.len);
-    // ... and it is a REFUSAL, not a warning: there is no slot to land in
+    while (i < itf.SAMPLES_MAX) : (i += 1) {
+        if (m.samples[i].isBlank()) _ = try m.appendSample("x", "x.wav", 8363, 1, &pcm);
+    }
+    // full means every ADDRESS is taken — a refusal, not a warning
     try std.testing.expectError(error.TooManySamples, m.importSample(&m.samples[0]));
     try std.testing.expectError(error.TooManySamples, m.duplicateSample(0));
-    try std.testing.expectEqual(@as(usize, 99), m.samples.len);
+    try std.testing.expectEqual(itf.SAMPLES_MAX, m.samples.len);
+    try std.testing.expectEqual(itf.SAMPLES_MAX, m.sampleCount());
 }
 
 test "written files carry our version stamp and stay loadable" {

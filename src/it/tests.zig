@@ -61,7 +61,7 @@ test "semantics.it — the mkit cross-check: two implementations, one meaning" {
     defer mod.deinit();
 
     try std.testing.expect(mod.flags.instruments);
-    try std.testing.expectEqual(@as(usize, 1), mod.instruments.len);
+    try std.testing.expectEqual(@as(usize, 1), mod.instrumentCount());
     const ins = &mod.instruments[0];
     try std.testing.expectEqualStrings("SEMANTICS PROBE ALPHA", ins.name);
     try std.testing.expectEqualStrings("probe.iti", ins.filename);
@@ -158,11 +158,12 @@ test "dk-tune counts match openmpt123 --info" {
     defer mod.deinit();
     // openmpt123 --info reports: Patterns 5, Instruments 2, Samples 2
     try std.testing.expectEqual(@as(usize, 5), mod.patternCount());
-    try std.testing.expectEqual(@as(usize, 2), mod.instruments.len);
-    try std.testing.expectEqual(@as(usize, 2), mod.samples.len);
+    try std.testing.expectEqual(@as(usize, 2), mod.instrumentCount());
+    try std.testing.expectEqual(@as(usize, 2), mod.sampleCount());
     try std.testing.expect(mod.flags.instruments);
-    // both samples must carry PCM data
-    for (mod.samples) |s| try std.testing.expect(s.data.len > 0);
+    // both samples must carry PCM data (the used ones — M27 fills the
+    // rest of the address space with blanks)
+    for (mod.samples[0..mod.sampleCount()]) |s| try std.testing.expect(s.data.len > 0);
 }
 
 test "non-IT data is rejected" {
@@ -170,3 +171,4 @@ test "non-IT data is rejected" {
     try std.testing.expectError(error.NotAnItFile, loader.load(gpa, "MThd not a module"));
     try std.testing.expectError(error.UnexpectedEof, loader.load(gpa, "IM"));
 }
+

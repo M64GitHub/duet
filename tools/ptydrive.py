@@ -46,6 +46,7 @@ KEYS = {
     "sright": E + "[1;2C", "sleft": E + "[1;2D",
     "enter": "\r", "esc": E, "tab": "\t", "stab": E + "[Z", "space": " ",
     "bksp": "\x7f",
+    "del": E + "[3~",
     "home": E + "[H", "end": E + "[F",
     "pgup": E + "[5~", "pgdn": E + "[6~",
     # kitty CSI-u for the ctrl+PUNCTUATION bindings (the pattern hop).

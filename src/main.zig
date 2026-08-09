@@ -2606,8 +2606,10 @@ fn runDumpScreen(
     st.sid_pool = swi_pool.insts;
     st.sid_files = swi_pool.names;
     st.swi_dirty = swi_pool.dirty;
-    st.ins_sel = st.sidBase(); // land on the first SID instrument
-    if (st.ins_sel >= st.insCount()) st.ins_sel = 0;
+    // land on the first SID instrument, IF this session has any (M27:
+    // `sidBase()` is now a real index into an empty section rather than
+    // a past-the-end sentinel, so the emptiness has to be asked about)
+    if (st.secExists(.pool) or st.secExists(.bank)) st.selectSlot(st.sidBase());
     if (swi_edit and st.swiSel() != null) {
         st.ins_focus = .editor; // --page swi: the cursor starts INSIDE
         swiedit.refocus(&st.swi_ed, st.swiSel().?);
@@ -2622,9 +2624,8 @@ fn runDumpScreen(
         st.chords_view = p.chords[0..p.chords_len];
     if (chords_face) {
         // --page chords: the first SID instrument, THE CHORD FACE focused
-        const base = st.sidBase();
-        if (base < st.insCount()) {
-            st.ins_sel = base;
+        if (st.secExists(.pool) or st.secExists(.bank)) {
+            st.selectSlot(st.sidBase());
             st.ins_focus = .chords;
         }
     }
@@ -4234,7 +4235,9 @@ fn insNav(
     // the rack has a VIRTUAL LAST SLOT (index == total): the button
     // row — LEFT/RIGHT pick LOAD or NEW, ENTER fires it, and the jam
     // piano yields all keys there so 'i'/'o' work too
-    const total = st.insCount();
+    // M27: "the end" is the END OF THE SECTION on screen, not of the
+    // whole concatenated index space.
+    const total = st.rackEnd();
     if (st.ins_sel >= total) {
         switch (k.type) {
             .Left => {
@@ -4256,6 +4259,7 @@ fn insNav(
                     .new => swiAddInstrument(allocator, sess, st, engine, rig, sid_ok, audio_ok, .blank),
                     .import => dlg.openFor(.import, st.fileMode(), cfg),
                     .iti => itiNew(allocator, sess, st, engine, rig, sid_ok, audio_ok),
+                    .expand => rackExtentVerb(st),
                 }
                 return true;
             },
@@ -4274,15 +4278,22 @@ fn insNav(
             swiAddInstrument(allocator, sess, st, engine, rig, sid_ok, audio_ok, .{ .clone = st.ins_sel });
         return true;
     }
-    if (k.type == .Backspace) {
+    if (k.type == .Backspace or k.type == .Delete) {
         if (st.ins_sel >= total) return true; // the button row owns no instrument
-        // II.3: DELETE carries an undo record now, so the press-twice
-        // gate went the day the record landed (M14's criterion) — the
-        // receipt says ^Z takes it back, and it does, renumber and all
+        // M27, m64's two verbs. **BKSP = CLEAR**: the slot goes back to
+        // blank and stays exactly where it is, so no other number moves
+        // and nothing in the song is touched. **DEL = CLEAR+NOTES**,
+        // which also wipes every cell that used it — note, volume and
+        // effect together ("makes our tracker more powerful than
+        // others"). Two adjacent keys for the mild and the thorough
+        // reading of one gesture; the buttons in the detail pane are
+        // VIII.3b's half. Both carry the same undo record, so the II.3
+        // press-twice gate stays gone.
+        const with_notes = k.type == .Delete;
         if (st.itiSelIdx()) |i| {
-            rackDeleteVerb(allocator, sess, st, engine, rig, sid_ok, audio_ok, .instrument, i);
+            rackDeleteVerb(allocator, sess, st, engine, rig, sid_ok, audio_ok, .instrument, i, with_notes);
         } else if (st.smpSelIdx()) |i| {
-            rackDeleteVerb(allocator, sess, st, engine, rig, sid_ok, audio_ok, .sample, i);
+            rackDeleteVerb(allocator, sess, st, engine, rig, sid_ok, audio_ok, .sample, i, with_notes);
         } else {
             const base = st.sidBase();
             if (st.ins_sel < base) return true;
@@ -4295,14 +4306,14 @@ fn insNav(
                 const sm = sess.sw_module orelse return true;
                 const wi = i - sess.swi_pool.insts.len;
                 if (wi >= sm.instruments.len) return true;
-                if (sm.instruments.len <= 1) {
-                    st.setStatusImportant("DELETE: the bank keeps W01 - a .swm wants at least one instrument");
+                if (sm.instrumentCount() <= 1 and wi == 0) {
+                    st.setStatusImportant("CLEAR: the bank keeps W01 - a .swm wants at least one instrument");
                     return true;
                 }
-                rackDeleteVerb(allocator, sess, st, engine, rig, sid_ok, audio_ok, .swm_inst, wi);
+                rackDeleteVerb(allocator, sess, st, engine, rig, sid_ok, audio_ok, .swm_inst, wi, with_notes);
                 return true;
             }
-            rackDeleteVerb(allocator, sess, st, engine, rig, sid_ok, audio_ok, .swi, i);
+            rackDeleteVerb(allocator, sess, st, engine, rig, sid_ok, audio_ok, .swi, i, with_notes);
         }
         return true;
     }
@@ -4331,18 +4342,85 @@ fn insNav(
             return true;
         }
     }
+    // M27: every walk is INSIDE the section on screen — its first slot
+    // to its virtual button row.
+    const start = st.rackStart();
     switch (k.type) {
-        .Up => st.ins_sel = if (st.ins_sel > 0) st.ins_sel - 1 else 0,
+        .Up => st.ins_sel = if (st.ins_sel > start) st.ins_sel - 1 else start,
         .Down => {
             if (st.ins_sel < total) st.ins_sel += 1; // total = the button
         },
-        .PageUp => st.ins_sel = if (st.ins_sel >= 16) st.ins_sel - 16 else 0,
+        .PageUp => st.ins_sel = if (st.ins_sel >= start + 16) st.ins_sel - 16 else start,
         .PageDown => st.ins_sel = @min(st.ins_sel + 16, total),
-        .Home => st.ins_sel = 0,
+        .Home => st.ins_sel = start,
         .End => st.ins_sel = total,
         else => return false,
     }
     return true;
+}
+
+/// M27, m64's [EXPAND]/[SHRINK]: how far this section's table is
+/// opened. *"Start all tables with 64 entries and an EXPAND/SHRINK
+/// button. EXPAND: expands to ALL entries. SHRINK: shrinks to the last
+/// instrument that has data. This way we do not have too huge tables
+/// with just empty fields."*
+///
+/// SHRINK cannot hide anything — `secShown` floors the extent at the
+/// content plus one ready slot — so the verb is safe by construction
+/// and the receipt names both numbers.
+fn rackExtentVerb(st: *hud.State) void {
+    const sec = st.rackSec();
+    const i = @intFromEnum(sec);
+    const slots = st.secSlots(sec);
+    const expanded = st.secShown(sec) >= slots;
+    // the cursor was ON the button when it fired, and it must STAY on
+    // it — the list growing out from under you would swallow the next
+    // press (and this button's whole point is pressing it twice)
+    const on_button = st.ins_sel >= st.rackEnd();
+    st.rack_extent[i] = if (expanded) 0 else @intCast(@min(slots, 0xFFFF));
+    const now = st.secShown(sec);
+    if (on_button or st.ins_sel > st.rackEnd()) st.ins_sel = st.rackEnd();
+    var buf: [96]u8 = undefined;
+    st.setStatus(std.fmt.bufPrint(&buf, "{s}: showing {X:0>2} of {X:0>2} slots ({X:0>2} in use)", .{
+        if (expanded) "SHRUNK" else "EXPANDED", now, slots, st.secUsed(sec),
+    }) catch "");
+}
+
+/// M27: TAB on the rack CYCLES THE SECTIONS — I## / P## / S## / W## —
+/// and walks off the last one back to the pattern grid, so the key is
+/// one continuous loop and VII.3's *"TAB will just go right there"*
+/// still holds from the end. SHIFT+TAB runs it backwards, which makes
+/// the pattern grid one press away from the FIRST section too. In a
+/// session with one section (an `.swm`: only W##) both behave exactly
+/// as they did before this block.
+fn rackSectionStep(st: *hud.State, dir: i8) bool {
+    const cur = st.rackSec();
+    st.sec_sel[@intFromEnum(cur)] = @intCast(@min(st.ins_sel -| st.rackStart(), 0xFFFF));
+    var i: i32 = @intCast(@intFromEnum(cur));
+    var steps: usize = 0;
+    while (steps < hud.RACK_SECS) : (steps += 1) {
+        i += dir;
+        if (i < 0 or i >= @as(i32, hud.RACK_SECS)) return false; // off the end: the pattern grid
+        const nxt = hud.RACK_SEC_ORDER[@intCast(i)];
+        if (!st.secExists(nxt)) continue;
+        st.rack_sec = nxt;
+        st.ins_focus = .rack;
+        st.ins_scroll = 0;
+        st.ins_sel = @min(st.secBase(nxt) + st.sec_sel[@intCast(i)], st.rackEnd());
+        var buf: [64]u8 = undefined;
+        st.setStatus(std.fmt.bufPrint(&buf, "{s} - {X:0>2} of {X:0>2} slots in use", .{
+            switch (nxt) {
+                .iti => "I## IT INSTRUMENTS",
+                .smp => "P## IT SAMPLES",
+                .pool => "S## SID POOL",
+                .bank => "W## SWM BANK",
+            },
+            st.secUsed(nxt),
+            st.secShown(nxt),
+        }) catch "");
+        return true;
+    }
+    return false;
 }
 
 // ---------------------------------------------- THE SWI EDITOR (M10)
@@ -4635,7 +4713,7 @@ fn swiAddInstrument(
         sess.swm_dirty = true;
         sess.dirty = true; // creates are STICKY (the II.4 list)
         st.dirty = true;
-        st.ins_sel = st.insCount() - 1;
+        st.selectSlot(st.insCount() - 1);
         st.noteInsSelection(); // the next typed note stamps the newcomer
         st.ins_focus = .editor;
         st.swi_ed = .{};
@@ -4646,7 +4724,7 @@ fn swiAddInstrument(
         return;
     }
     const n = sess.swi_pool.insts.len;
-    st.ins_sel = st.sidBase() + n - 1;
+    st.selectSlot(st.sidBase() + n - 1);
     st.noteInsSelection();
     st.ins_focus = .editor;
     st.swi_ed = .{};
@@ -4666,6 +4744,39 @@ fn swiAddInstrument(
 /// Drop one pool slot, freeing its name and path. Builds the shorter
 /// arrays first (poolAppend's discipline in reverse), so a failed
 /// allocation leaves the pool exactly as it was.
+/// THE SLOT LAW's pool clear (M27): the slot goes back to a blank SW
+/// instrument and STAYS WHERE IT IS. No array surgery, so no S## below
+/// it changes number and every SD column's typed byte still means what
+/// it meant. (The pool is still grown by `poolAppend`; preallocating it
+/// to `MAX_SW_INSTRUMENTS` is VIII.3b's half.)
+fn poolClear(pool: *SwiPool, idx: usize) void {
+    if (idx >= pool.insts.len) return;
+    pool.insts[idx] = swinst.blankInstrument();
+    pool.dirty[idx] = false;
+}
+
+/// ... and its inverse: the object verbatim back at its own slot.
+fn poolSet(
+    allocator: std.mem.Allocator,
+    pool: *SwiPool,
+    idx: usize,
+    inst: swinst.SwInstrument,
+    name: []const u8,
+    path: []const u8,
+    dirty: bool,
+) !void {
+    if (idx >= pool.insts.len) return error.BadSlot;
+    const name_d = try allocator.dupe(u8, name);
+    errdefer allocator.free(name_d);
+    const path_d = try allocator.dupe(u8, path);
+    pool.insts[idx] = inst;
+    allocator.free(pool.names[idx]);
+    allocator.free(pool.paths[idx]);
+    pool.names[idx] = name_d;
+    pool.paths[idx] = path_d;
+    pool.dirty[idx] = dirty;
+}
+
 fn poolRemove(allocator: std.mem.Allocator, pool: *SwiPool, idx: usize) !void {
     const n = pool.insts.len;
     if (idx >= n) return;
@@ -4698,6 +4809,11 @@ fn poolRemove(allocator: std.mem.Allocator, pool: *SwiPool, idx: usize) !void {
     allocator.free(pool.dirty);
     pool.* = .{ .insts = insts, .names = names, .paths = paths, .dirty = flags };
 }
+
+/// (poolRemove survives for ONE caller: the boot auto-import, which
+/// drops the CLI `.swi` it folded into an `.swm` bank before any undo
+/// record exists. No user verb removes a pool slot any more — M27's
+/// CLEAR blanks it in place.)
 
 /// poolRemove's inverse (II.3, the undo road): put a slot back with
 /// its name, path and dirty flag. Dupes the strings (the record's
@@ -5165,7 +5281,7 @@ fn chordApply(sess: *Session, st: *hud.State, k: chordedit.Key) bool {
 /// sample editor has a headless dump of its own.
 fn selectFirstSample(st: *hud.State) void {
     if (st.itSmpCount() == 0) return;
-    st.ins_sel = st.itInsCount();
+    st.selectSlot(st.itInsCount());
     st.ins_focus = .editor;
     st.smp_ed = .{};
     smpedit.refocus(&st.smp_ed, st.smpSel().?);
@@ -5575,7 +5691,7 @@ fn itiNew(
     if (n == 0) return;
     sess.dirty = true;
     st.dirty = true;
-    st.ins_sel = n - 1;
+    st.selectSlot(n - 1);
     st.noteInsSelection();
     st.ins_focus = .editor;
     st.iti_ed = .{};
@@ -5664,7 +5780,7 @@ fn itiDuplicate(
     if (n == 0) return;
     sess.dirty = true;
     st.dirty = true;
-    st.ins_sel = n - 1;
+    st.selectSlot(n - 1);
     st.noteInsSelection();
     st.ins_focus = .editor;
     insedit.refocus(&st.iti_ed, &m.instruments[n - 1]);
@@ -5720,7 +5836,7 @@ fn smpDuplicate(
     if (n == 0) return;
     sess.dirty = true;
     st.dirty = true;
-    st.ins_sel = st.itInsCount() + n - 1;
+    st.selectSlot(st.itInsCount() + n - 1);
     st.noteInsSelection();
     st.ins_focus = .editor;
     st.smp_ed = .{};
@@ -5761,6 +5877,7 @@ fn collectRackDel(
     sess: *Session,
     kind: undo.RackKind,
     idx: usize,
+    with_notes: bool,
 ) ?[]u8 {
     var cells: std.ArrayList(u8) = .{};
     defer cells.deinit(allocator);
@@ -5768,7 +5885,10 @@ fn collectRackDel(
     defer maps.deinit(allocator);
     const gone: u8 = @intCast(idx + 1);
 
-    var d = undo.RackDel{ .kind = kind, .at = @intCast(idx) };
+    // M27: plain CLEAR touches NOTHING but the slot, so it collects no
+    // coordinates at all — the package is the object and its number.
+    // CLEAR+NOTES is the verb that reaches into the song.
+    var d = undo.RackDel{ .kind = kind, .at = @intCast(idx), .with_notes = with_notes };
     var obj_buf: [1024]u8 = undefined;
     comptime std.debug.assert(@sizeOf(itf.Sample) <= 1024);
     comptime std.debug.assert(@sizeOf(itf.Instrument) <= 1024);
@@ -5782,12 +5902,14 @@ fn collectRackDel(
             const bytes = std.mem.asBytes(&m.samples[idx]);
             @memcpy(obj_buf[0..bytes.len], bytes);
             d.obj = obj_buf[0..bytes.len];
-            if (d.cells_on)
-                collectCellRefs(allocator, m, ~sidChanMask(sess), 99, gone, &cells) catch return null;
-            for (m.instruments, 0..) |*ins, ii| {
-                for (&ins.note_map, 0..) |*e, key| {
-                    if (e.sample != gone) continue;
-                    appendCoord(allocator, &maps, @intCast(ii), @intCast(key)) catch return null;
+            if (with_notes) {
+                if (d.cells_on)
+                    collectCellRefs(allocator, m, ~sidChanMask(sess), 0xFF, gone, &cells) catch return null;
+                for (m.instruments, 0..) |*ins, ii| {
+                    for (&ins.note_map, 0..) |*e, key| {
+                        if (e.sample != gone) continue;
+                        appendCoord(allocator, &maps, @intCast(ii), @intCast(key)) catch return null;
+                    }
                 }
             }
         },
@@ -5800,8 +5922,8 @@ fn collectRackDel(
             if (bytes.len > obj_buf.len) return null;
             @memcpy(obj_buf[0..bytes.len], bytes);
             d.obj = obj_buf[0..bytes.len];
-            if (d.cells_on)
-                collectCellRefs(allocator, m, ~sidChanMask(sess), 99, gone, &cells) catch return null;
+            if (with_notes and d.cells_on)
+                collectCellRefs(allocator, m, ~sidChanMask(sess), 0xFF, gone, &cells) catch return null;
         },
         .swi => {
             if (idx >= sess.swi_pool.insts.len) return null;
@@ -5817,8 +5939,10 @@ fn collectRackDel(
             if (bytes.len > obj_buf.len) return null;
             @memcpy(obj_buf[0..bytes.len], bytes);
             d.obj = obj_buf[0..bytes.len];
-            if (sess.module) |m|
-                collectCellRefs(allocator, m, sidChanMask(sess), 0x3E, gone, &cells) catch return null;
+            if (with_notes) {
+                if (sess.module) |m|
+                    collectCellRefs(allocator, m, sidChanMask(sess), 0x3E, gone, &cells) catch return null;
+            }
         },
         // W## (IV.1): the references are the SWM's OWN pattern rows —
         // the coordinate triple is (pattern, row, 0), not an IT cell
@@ -5831,7 +5955,7 @@ fn collectRackDel(
             if (bytes.len > obj_buf.len) return null;
             @memcpy(obj_buf[0..bytes.len], bytes);
             d.obj = obj_buf[0..bytes.len];
-            collectSwmRowRefs(allocator, sm, gone, &cells) catch return null;
+            if (with_notes) collectSwmRowRefs(allocator, sm, gone, &cells) catch return null;
         },
     }
     d.cells = cells.items;
@@ -5859,12 +5983,18 @@ fn collectSwmRowRefs(
 ) !void {
     if (gone == 0 or gone > 0x3E) return;
     for (sm.patterns, 0..) |*pat, pi| {
+        if (!pat.live()) continue; // M27: the shared silence names nothing
         for (pat.rows_data, 0..) |r, ri| {
             if (r.ins != gone) continue;
-            var buf: [6]u8 = undefined;
+            // M27: the ROW's own bytes ride along — CLEAR+NOTES wipes
+            // the whole row and only these can bring it back
+            var buf: [undo.RackDel.CELL_ENT]u8 = @splat(0);
             std.mem.writeInt(u16, buf[0..2], @intCast(pi), .little);
             std.mem.writeInt(u16, buf[2..4], @intCast(ri), .little);
-            std.mem.writeInt(u16, buf[4..6], 0, .little);
+            buf[6] = r.note;
+            buf[7] = r.ins;
+            buf[10] = r.fx;
+            buf[11] = r.val;
             try out.appendSlice(allocator, &buf);
         }
     }
@@ -5882,6 +6012,7 @@ fn collectCellRefs(
     out: *std.ArrayList(u8),
 ) !void {
     for (m.patterns, 0..) |*pat, pi| {
+        if (!pat.live()) continue; // M27: the shared silence names nothing
         var r: usize = 0;
         while (r < pat.rows) : (r += 1) {
             var ch: usize = 0;
@@ -5889,90 +6020,79 @@ fn collectCellRefs(
                 if ((chan_mask >> @intCast(ch)) & 1 == 0) continue;
                 const cell = pat.at(r, ch);
                 if (cell.ins != gone or cell.ins > max_ins) continue;
-                var buf: [6]u8 = undefined;
+                // M27: the CELL's own bytes ride along — CLEAR+NOTES
+                // wipes note, volume and effect too, and only these can
+                // bring them back
+                var buf: [undo.RackDel.CELL_ENT]u8 = undefined;
                 std.mem.writeInt(u16, buf[0..2], @intCast(pi), .little);
                 std.mem.writeInt(u16, buf[2..4], @intCast(r), .little);
                 std.mem.writeInt(u16, buf[4..6], @intCast(ch), .little);
+                buf[6] = cell.note;
+                buf[7] = cell.ins;
+                buf[8] = @intFromEnum(cell.volcmd);
+                buf[9] = cell.volparam;
+                buf[10] = cell.fx;
+                buf[11] = cell.fxparam;
                 try out.appendSlice(allocator, &buf);
             }
         }
     }
 }
 
-/// The DELETE direction (the live verb and every redo): empty the
-/// recorded references, shift the ones above the hole, remove the
-/// object, and drag the undo records + scope keys through the same
-/// renumbering. Runs with the graph torn down. Returns how many
-/// references shifted (the receipt's second number).
+/// THE CLEAR DIRECTION (the live verb and every redo) — M27.
+///
+/// This function used to be the hardest one in the file: remove the
+/// object, SHIFT every reference above the hole, and drag the undo
+/// records and scope keys through the same renumbering. Under THE SLOT
+/// LAW none of that exists. The slot goes back to blank and stays where
+/// it is, so every typed number in the song still means what it meant —
+/// which is the whole reason m64 asked for the block:
+///
+///   "Users work weeks on a song. They memorize which instrument is
+///    which. When we DELETE an instrument we renumber - BAD UX."
+///
+/// CLEAR+NOTES (m64's second verb) is the only part that touches
+/// anything else: it wipes the WHOLE cell — note, volume and effect —
+/// wherever the slot was used, which is strictly more than the old
+/// DELETE ever did (that only zeroed the `ins` byte). Runs with the
+/// graph torn down: the audio thread reads sample PCM and instrument
+/// bytes straight out of these slots.
 fn rackDelApply(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, d: *const undo.RackDel) usize {
-    const gone: u8 = @intCast(d.at + 1);
-    var shifted: usize = 0;
+    _ = allocator;
     switch (d.kind) {
         .sample => {
             const m = sess.module orelse return 0;
-            clearCoordCells(m, d);
-            if (d.cells_on) shifted += shiftCellRefs(m, ~sidChanMask(sess), 99, gone, -1);
-            var i: usize = 0;
-            while (i < d.nMaps()) : (i += 1) {
-                const c = d.mapAt(i);
-                if (c.a < m.instruments.len and c.b < 120)
-                    m.instruments[c.a].note_map[c.b].sample = 0;
-            }
-            for (m.instruments) |*ins| {
-                for (&ins.note_map) |*e| {
-                    if (e.sample > gone) {
-                        e.sample -= 1;
-                        shifted += 1;
-                    }
+            if (d.with_notes) {
+                clearCoordCells(m, d);
+                var i: usize = 0;
+                while (i < d.nMaps()) : (i += 1) {
+                    const c = d.mapAt(i);
+                    if (c.a < m.instruments.len and c.b < 120)
+                        m.instruments[c.a].note_map[c.b].sample = 0;
                 }
             }
-            m.removeSample(d.at) catch {};
-            if (d.cells_on) sess.undo.renumberCells(~sidChanMask(sess), 99, gone, .redo);
-            sess.undo.renumberMapSamples(gone, .redo);
+            m.clearSample(d.at) catch {};
             sess.undo.clearScope(.{ .sample = d.at });
-            var j: u16 = d.at + 1;
-            while (j < 99) : (j += 1)
-                sess.undo.renameScope(.{ .sample = j }, .{ .sample = j - 1 });
         },
         .instrument => {
             const m = sess.module orelse return 0;
-            clearCoordCells(m, d);
-            if (d.cells_on) shifted += shiftCellRefs(m, ~sidChanMask(sess), 99, gone, -1);
-            m.removeInstrument(d.at) catch {};
-            if (d.cells_on) sess.undo.renumberCells(~sidChanMask(sess), 99, gone, .redo);
+            if (d.with_notes) clearCoordCells(m, d);
+            m.clearInstrument(d.at) catch {};
             sess.undo.clearScope(.{ .it_instrument = d.at });
-            var j: u16 = d.at + 1;
-            while (j < 99) : (j += 1)
-                sess.undo.renameScope(.{ .it_instrument = j }, .{ .it_instrument = j - 1 });
         },
         .swi => {
             if (sess.module) |m| {
-                clearCoordCells(m, d);
-                shifted += shiftCellRefs(m, sidChanMask(sess), 0x3E, gone, -1);
-                sess.undo.renumberCells(sidChanMask(sess), 0x3E, gone, .redo);
+                if (d.with_notes) clearCoordCells(m, d);
             }
-            poolRemove(allocator, &sess.swi_pool, d.at) catch {};
+            poolClear(&sess.swi_pool, d.at);
             sess.undo.clearScope(.{ .swi = .{ .bank = .pool, .idx = d.at } });
-            var j: u16 = d.at + 1;
-            while (j < 99) : (j += 1)
-                sess.undo.renameScope(
-                    .{ .swi = .{ .bank = .pool, .idx = j } },
-                    .{ .swi = .{ .bank = .pool, .idx = j - 1 } },
-                );
         },
         .swm_inst => {
             const sm = sess.sw_module orelse return 0;
-            clearSwmCoordRows(sm, d);
-            shifted += shiftSwmRowRefs(sm, gone, -1);
-            sm.removeInstrument(d.at) catch {};
-            sess.undo.renumberSwmRows(gone, .redo);
+            if (d.with_notes) clearSwmCoordRows(sm, d);
+            if (d.at < sm.instruments.len)
+                sm.instruments[d.at] = swinst.blankInstrument();
             sess.undo.clearScope(.{ .swi = .{ .bank = .swm, .idx = d.at } });
-            var j: u16 = d.at + 1;
-            while (j < 99) : (j += 1)
-                sess.undo.renameScope(
-                    .{ .swi = .{ .bank = .swm, .idx = j } },
-                    .{ .swi = .{ .bank = .swm, .idx = j - 1 } },
-                );
             sess.swm_dirty = true;
         },
     }
@@ -5980,105 +6100,63 @@ fn rackDelApply(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, d:
     st.ins_focus = .rack;
     st.last_pcm_sel = null;
     st.last_sid_sel = null;
-    if (st.ins_sel >= st.insCount() and st.insCount() > 0)
-        st.ins_sel = st.insCount() - 1
-    else if (st.insCount() == 0) st.ins_sel = 0;
-    return shifted;
+    return d.nCells();
 }
 
-/// The UNDO direction: put the object back at its slot, shift the
-/// references above it back up, restore the emptied ones from the
-/// coordinate list, and mirror it all onto the records + scope keys.
-/// Runs with the graph torn down. The reinserted object's own edit
-/// history died with the delete (documented — the delete record lives
-/// in THE RACK, the slot starts fresh).
+/// The UNDO direction: put the object back at its slot — verbatim, and
+/// nowhere else, because nothing moved — and restore the cells
+/// CLEAR+NOTES took. Runs with the graph torn down. The restored
+/// object's own edit history died with the clear (documented: the
+/// record lives in THE RACK, the slot starts fresh).
 fn rackDelRevert(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, d: *const undo.RackDel) void {
-    const gone: u8 = @intCast(d.at + 1);
+    const slot: u8 = @intCast(d.at + 1);
     switch (d.kind) {
         .sample => {
             const m = sess.module orelse return;
             if (d.obj.len != @sizeOf(itf.Sample)) return;
-            const s = std.mem.bytesToValue(itf.Sample, d.obj[0..@sizeOf(itf.Sample)]);
-            m.insertSample(d.at, s) catch return;
-            if (d.cells_on) _ = shiftCellRefs(m, ~sidChanMask(sess), 99, gone, 1);
-            for (m.instruments) |*ins| {
-                for (&ins.note_map) |*e| {
-                    if (e.sample >= gone) e.sample += 1;
-                }
-            }
-            restoreCoordCells(m, d, gone);
+            m.setSample(d.at, std.mem.bytesToValue(itf.Sample, d.obj[0..@sizeOf(itf.Sample)])) catch return;
+            restoreCoordCells(m, d);
             var i: usize = 0;
             while (i < d.nMaps()) : (i += 1) {
                 const c = d.mapAt(i);
                 if (c.a < m.instruments.len and c.b < 120)
-                    m.instruments[c.a].note_map[c.b].sample = gone;
+                    m.instruments[c.a].note_map[c.b].sample = slot;
             }
-            if (d.cells_on) sess.undo.renumberCells(~sidChanMask(sess), 99, gone, .undo);
-            sess.undo.renumberMapSamples(gone, .undo);
-            var j: u16 = 98;
-            while (j > d.at) : (j -= 1)
-                sess.undo.renameScope(.{ .sample = j - 1 }, .{ .sample = j });
-            st.ins_sel = st.itInsCount() + d.at;
+            st.selectSlot(st.itInsCount() + d.at);
         },
         .instrument => {
             const m = sess.module orelse return;
             if (d.obj.len != @sizeOf(itf.Instrument)) return;
-            const ins = std.mem.bytesToValue(itf.Instrument, d.obj[0..@sizeOf(itf.Instrument)]);
-            m.insertInstrument(d.at, ins) catch return;
-            if (d.cells_on) {
-                _ = shiftCellRefs(m, ~sidChanMask(sess), 99, gone, 1);
-                restoreCoordCells(m, d, gone);
-                sess.undo.renumberCells(~sidChanMask(sess), 99, gone, .undo);
-            } else restoreCoordCells(m, d, gone);
-            var j: u16 = 98;
-            while (j > d.at) : (j -= 1)
-                sess.undo.renameScope(.{ .it_instrument = j - 1 }, .{ .it_instrument = j });
-            st.ins_sel = d.at;
+            m.setInstrument(d.at, std.mem.bytesToValue(itf.Instrument, d.obj[0..@sizeOf(itf.Instrument)])) catch return;
+            restoreCoordCells(m, d);
+            st.selectSlot(d.at);
         },
         .swi => {
             if (d.obj.len != @sizeOf(swinst.SwInstrument)) return;
             const inst = std.mem.bytesToValue(swinst.SwInstrument, d.obj[0..@sizeOf(swinst.SwInstrument)]);
-            poolInsert(allocator, &sess.swi_pool, d.at, inst, d.file, d.path, d.dirty) catch return;
-            if (sess.module) |m| {
-                _ = shiftCellRefs(m, sidChanMask(sess), 0x3E, gone, 1);
-                restoreCoordCells(m, d, gone);
-                sess.undo.renumberCells(sidChanMask(sess), 0x3E, gone, .undo);
-            }
-            var j: u16 = 98;
-            while (j > d.at) : (j -= 1)
-                sess.undo.renameScope(
-                    .{ .swi = .{ .bank = .pool, .idx = j - 1 } },
-                    .{ .swi = .{ .bank = .pool, .idx = j } },
-                );
-            st.ins_sel = st.sidBase() + d.at;
+            poolSet(allocator, &sess.swi_pool, d.at, inst, d.file, d.path, d.dirty) catch return;
+            if (sess.module) |m| restoreCoordCells(m, d);
+            st.selectSlot(st.sidBase() + d.at);
         },
         .swm_inst => {
             const sm = sess.sw_module orelse return;
             if (d.obj.len != @sizeOf(swinst.SwInstrument)) return;
-            const inst = std.mem.bytesToValue(swinst.SwInstrument, d.obj[0..@sizeOf(swinst.SwInstrument)]);
-            sm.insertInstrument(d.at, inst) catch return;
-            _ = shiftSwmRowRefs(sm, gone, 1);
-            restoreSwmCoordRows(sm, d, gone);
-            sess.undo.renumberSwmRows(gone, .undo);
-            var j: u16 = 98;
-            while (j > d.at) : (j -= 1)
-                sess.undo.renameScope(
-                    .{ .swi = .{ .bank = .swm, .idx = j - 1 } },
-                    .{ .swi = .{ .bank = .swm, .idx = j } },
-                );
+            if (d.at >= sm.instruments.len) return;
+            sm.instruments[d.at] = std.mem.bytesToValue(swinst.SwInstrument, d.obj[0..@sizeOf(swinst.SwInstrument)]);
+            restoreSwmCoordRows(sm, d);
             sess.swm_dirty = true;
-            st.ins_sel = st.sidBase() + sess.swi_pool.insts.len + d.at;
+            st.selectSlot(st.sidBase() + sess.swi_pool.insts.len + d.at);
         },
     }
     st.dirty = true;
     st.ins_focus = .rack;
     st.last_pcm_sel = null;
     st.last_sid_sel = null;
-    if (st.ins_sel >= st.insCount() and st.insCount() > 0)
-        st.ins_sel = st.insCount() -| 1;
 }
 
-/// Write ins = 0 at every recorded cell coordinate.
+/// CLEAR+NOTES: wipe the WHOLE cell at every recorded coordinate —
+/// note, instrument, volume and effect. m64's verb, and strictly more
+/// than the old DELETE, which only ever zeroed the `ins` byte.
 fn clearCoordCells(m: *itf.Module, d: *const undo.RackDel) void {
     var i: usize = 0;
     while (i < d.nCells()) : (i += 1) {
@@ -6086,19 +6164,28 @@ fn clearCoordCells(m: *itf.Module, d: *const undo.RackDel) void {
         if (c.a >= m.patterns.len) continue;
         const pat = &m.patterns[c.a];
         if (!pat.live() or c.b >= pat.rows or c.c >= itf.MAX_CHANNELS) continue;
-        pat.cells[@as(usize, c.b) * itf.MAX_CHANNELS + c.c].ins = 0;
+        pat.cells[@as(usize, c.b) * itf.MAX_CHANNELS + c.c] = .{};
     }
 }
 
-/// Write ins = gone back at every recorded cell coordinate.
-fn restoreCoordCells(m: *itf.Module, d: *const undo.RackDel, gone: u8) void {
+/// ... and put every one of them back from the bytes the record kept.
+fn restoreCoordCells(m: *itf.Module, d: *const undo.RackDel) void {
     var i: usize = 0;
     while (i < d.nCells()) : (i += 1) {
         const c = d.cellAt(i);
         if (c.a >= m.patterns.len) continue;
+        m.materializePattern(c.a) catch continue;
         const pat = &m.patterns[c.a];
-        if (!pat.live() or c.b >= pat.rows or c.c >= itf.MAX_CHANNELS) continue;
-        pat.cells[@as(usize, c.b) * itf.MAX_CHANNELS + c.c].ins = gone;
+        if (c.b >= pat.rows or c.c >= itf.MAX_CHANNELS) continue;
+        const b = d.cellBytesAt(i);
+        writeCell(pat, c.b, c.c, .{
+            .note = b[0],
+            .ins = b[1],
+            .volcmd = std.meta.intToEnum(itf.VolCmd, b[2]) catch .none,
+            .volparam = b[3],
+            .fx = b[4],
+            .fxparam = b[5],
+        });
     }
 }
 
@@ -6109,75 +6196,29 @@ fn clearSwmCoordRows(sm: *swmod.SwModule, d: *const undo.RackDel) void {
     while (i < d.nCells()) : (i += 1) {
         const c = d.cellAt(i);
         if (c.a >= sm.patterns.len) continue;
+        if (!sm.materializePattern(c.a)) continue;
         const pat = &sm.patterns[c.a];
         if (c.b >= pat.len()) continue;
-        pat.rows_data[c.b].ins = 0;
+        pat.rows_data[c.b] = .{};
     }
 }
 
-/// Write ins = gone back at every recorded SWM row coordinate.
-fn restoreSwmCoordRows(sm: *swmod.SwModule, d: *const undo.RackDel, gone: u8) void {
+/// ... and put every one of them back from the bytes the record kept
+/// (the CLEAR+NOTES payload: note, ins, fx, val).
+fn restoreSwmCoordRows(sm: *swmod.SwModule, d: *const undo.RackDel) void {
     var i: usize = 0;
     while (i < d.nCells()) : (i += 1) {
         const c = d.cellAt(i);
         if (c.a >= sm.patterns.len) continue;
+        if (!sm.materializePattern(c.a)) continue;
         const pat = &sm.patterns[c.a];
         if (c.b >= pat.len()) continue;
-        pat.rows_data[c.b].ins = gone;
+        const b = d.cellBytesAt(i);
+        writeSwRow(pat, c.b, .{ .note = b[0], .ins = b[1], .fx = b[4], .val = b[5] });
     }
 }
 
-/// Shift every SWM row ins byte above the hole by `delta` (−1 on
-/// delete, +1 on undo), inside the W## namespace $01-$3E — $3F legato
-/// and $40+ small-FX are not references. Returns how many moved.
-fn shiftSwmRowRefs(sm: *swmod.SwModule, gone: u8, delta: i2) usize {
-    var n: usize = 0;
-    if (gone == 0 or gone > 0x3E) return 0;
-    for (sm.patterns) |*pat| {
-        if (!pat.live()) continue; // M27: the shared silence names nothing
-        for (pat.rows_data) |*r| {
-            if (r.ins == 0 or r.ins > 0x3E) continue;
-            if (delta < 0) {
-                if (r.ins > gone) {
-                    r.ins -= 1;
-                    n += 1;
-                }
-            } else if (r.ins >= gone) {
-                r.ins += 1;
-                n += 1;
-            }
-        }
-    }
-    return n;
-}
 
-/// Shift every masked-channel ins byte above the hole by `delta`
-/// (−1 on delete, +1 on undo). Returns how many moved.
-fn shiftCellRefs(m: *itf.Module, chan_mask: u64, max_ins: u8, gone: u8, delta: i2) usize {
-    var n: usize = 0;
-    for (m.patterns) |*pat| {
-        if (!pat.live()) continue; // M27: the shared silence names nothing
-        var r: usize = 0;
-        while (r < pat.rows) : (r += 1) {
-            var ch: usize = 0;
-            while (ch < itf.MAX_CHANNELS) : (ch += 1) {
-                if ((chan_mask >> @intCast(ch)) & 1 == 0) continue;
-                const cell = &pat.cells[r * itf.MAX_CHANNELS + ch];
-                if (cell.ins == 0 or cell.ins > max_ins) continue;
-                if (delta < 0) {
-                    if (cell.ins > gone) {
-                        cell.ins -= 1;
-                        n += 1;
-                    }
-                } else if (cell.ins >= gone) {
-                    cell.ins += 1;
-                    n += 1;
-                }
-            }
-        }
-    }
-    return n;
-}
 
 /// The LIVE verb: BKSP on a rack entry. No confirm gate any more —
 /// the record IS the safety (M14's criterion: a verb may drop its
@@ -6192,10 +6233,11 @@ fn rackDeleteVerb(
     audio_ok: *bool,
     kind: undo.RackKind,
     idx: usize,
+    with_notes: bool,
 ) void {
-    var buf: [112]u8 = undefined;
-    const pkg = collectRackDel(allocator, sess, kind, idx) orelse {
-        st.setStatus("DELETE: nothing to delete here");
+    var buf: [128]u8 = undefined;
+    const pkg = collectRackDel(allocator, sess, kind, idx, with_notes) orelse {
+        st.setStatus("CLEAR: nothing to clear here");
         return;
     };
     defer allocator.free(pkg);
@@ -6218,16 +6260,19 @@ fn rackDeleteVerb(
     sess.undo.push(.rack, .rack_del, .{ .blob = pkg }, .none, undoRun(st));
     sess.undo.closeRun();
 
+    _ = shifted;
     var sb: [4]u8 = undefined;
+    // M27's receipt says the thing that changed about this verb: the
+    // slot is EMPTY, not gone, and no other number moved.
     const refs = d.nCells() + d.nMaps();
-    st.setStatus((if (refs + shifted > 0)
-        std.fmt.bufPrint(&buf, "DELETED {s} \"{s}\" - {d} ref(s) emptied, {d} renumbered - ^Z takes it back", .{
-            d.slotText(&sb), d.name, refs, shifted,
+    st.setStatus((if (with_notes)
+        std.fmt.bufPrint(&buf, "CLEARED {s} \"{s}\" + {d} note(s) - no other slot moved - ^Z takes it back", .{
+            d.slotText(&sb), d.name, refs,
         })
     else
-        std.fmt.bufPrint(&buf, "DELETED {s} \"{s}\" - ^Z takes it back", .{
+        std.fmt.bufPrint(&buf, "CLEARED {s} \"{s}\" - the slot stays, no other number moved - ^Z takes it back", .{
             d.slotText(&sb), d.name,
-        })) catch "DELETED - ^Z takes it back");
+        })) catch "CLEARED - ^Z takes it back");
 }
 
 /// The rack's live-view mirrors, shared by the delete verb and the
@@ -6243,6 +6288,10 @@ fn syncRackMirrors(sess: *Session, st: *hud.State, rig: *swrig.SidRig, sid_ok: b
     st.mix_solo_strips = sess.solo_strips;
     for (0..sidrig.MAX_SIDS) |mci| st.mix_chip_pan[mci] = sess.rig.chips[mci].pan;
     st.jam_ready = sid_ok and rig.jam.count() > 0;
+    // M27: the rack's cursor belongs to the section on screen, and
+    // which section that IS depends on what just got mirrored (a
+    // sample-mode song opens on P##, an .swm on W##).
+    st.syncRackSel();
 }
 
 /// Is this pattern channel bound to a SID voice? (Its ins column speaks
@@ -7364,6 +7413,7 @@ fn syncUndoView(sess: *Session, st: *hud.State) void {
     // ... and the chord face's table mirror rides the same once-a-frame
     // sync (the dump path seeds its own)
     st.chords_view = activeChords(sess);
+    st.syncRackSel(); // M27: the cursor belongs to the section on screen
     // the chord column follows the instrument (s39): a fresh selection
     // whose default-chord byte names a chord shows THAT chord — the
     // one its arp $7F actually runs; a manual ◀ ▶ pick survives until
@@ -8960,7 +9010,7 @@ fn applyImportSample(
 
     sess.dirty = true; // imports are STICKY (the II.4 list)
     st.dirty = true;
-    st.ins_sel = st.itInsCount() + n - 1;
+    st.selectSlot(st.itInsCount() + n - 1);
     st.noteInsSelection(); // the next typed note stamps the newcomer
     st.ins_focus = .editor;
     st.smp_ed = .{};
@@ -9266,7 +9316,7 @@ fn applyOpen(
     } else if (kind == .swi and imported_w > 0) {
         // THE BANK RULE's receipt: land ON the newcomer — the next
         // typed note stamps it, and the rack shows where it went
-        st.ins_sel = st.insCount() - 1;
+        st.selectSlot(st.insCount() - 1);
         st.noteInsSelection();
         st.setStatus(std.fmt.bufPrint(&buf, "OPENED {s} -> W{X:0>2} (this tune's own bank)", .{
             base, imported_w,
@@ -11887,8 +11937,21 @@ fn runSession(
                             // screens you live in; the list is for
                             // going somewhere else.
                             .screen_next, .screen_prev => {
+                                // M27: on the RACK, TAB cycles the
+                                // sections (I##/P##/S##/W##) and only
+                                // walks off the end back to the pattern
+                                // grid — one continuous loop, so VII.3's
+                                // "TAB will just go right there" still
+                                // holds from the last section and
+                                // SHIFT+TAB reaches it from the first.
+                                // With one section it behaves exactly as
+                                // it always did.
                                 const old = st.page();
-                                st.toggleWork(if (act == .screen_next) .pattern else .instruments);
+                                if (st.page() == .instruments and st.ins_focus == .rack and
+                                    rackSectionStep(&st, if (act == .screen_next) 1 else -1))
+                                {
+                                    // the rack turned its own page
+                                } else st.toggleWork(if (act == .screen_next) .pattern else .instruments);
                                 pageTransitions(&st, rig, engine, sid_ok, old);
                             },
                             // the screen LIST, walked vertically and only

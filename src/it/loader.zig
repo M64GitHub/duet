@@ -136,10 +136,12 @@ pub fn load(gpa: std.mem.Allocator, data: []const u8) Error!*itf.Module {
     }
 
     // -------------------------------------------------------- instruments
-    mod.instruments = try a.alloc(itf.Instrument, insnum);
-    for (mod.instruments, ins_para) |*ins, para| {
-        ins.* = .{};
+    // THE SLOT LAW (M27): the WHOLE address space, born blank; the file
+    // says only which of them it filled in.
+    try mod.initInstruments(&.{});
+    for (mod.instruments[0..@min(insnum, mod.instruments.len)], ins_para) |*ins, para| {
         if (para == 0) continue;
+        ins.* = .{};
         try r.seek(para);
         if (mod.cmwt >= 0x0200) {
             try loadInstrument(a, &r, ins);
@@ -149,10 +151,10 @@ pub fn load(gpa: std.mem.Allocator, data: []const u8) Error!*itf.Module {
     }
 
     // ------------------------------------------------------------ samples
-    mod.samples = try a.alloc(itf.Sample, smpnum);
-    for (mod.samples, smp_para) |*smp, para| {
-        smp.* = .{};
+    try mod.initSamples(&.{});
+    for (mod.samples[0..@min(smpnum, mod.samples.len)], smp_para) |*smp, para| {
         if (para == 0) continue;
+        smp.* = .{};
         try r.seek(para);
         try loadSample(a, &r, smp, mod.cwtv);
     }

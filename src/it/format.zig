@@ -159,6 +159,15 @@ pub const Sample = struct {
     }
 };
 
+/// THE BLANK INSTRUMENT (M27) — `isBlank`'s exact twin, and schism's
+/// own: the identity note map onto sample 0 (every key silent until the
+/// map editor says otherwise) with IT's defaults everywhere else.
+pub fn blankInstrument() Instrument {
+    var ins = Instrument{};
+    for (&ins.note_map, 0..) |*e, n| e.* = .{ .note = @intCast(n), .sample = 0 };
+    return ins;
+}
+
 /// IT pads its name fields with NULs and its editors with SPACES, so a
 /// name is blank when nothing legible survives (`name_is_blank`).
 pub fn nameIsBlank(s: []const u8) bool {
@@ -419,6 +428,8 @@ pub const Module = struct {
         mod.cmwt = 0x0200;
         mod.flags = .{ .stereo = true, .linear_slides = true };
         try mod.initOrders(&[_]u8{ 0, 0xFF });
+        try mod.initSamples(&.{});
+        try mod.initInstruments(&.{});
         const cells = try a.alloc(Cell, 64 * MAX_CHANNELS);
         @memset(cells, .{});
         try mod.initPatterns(&[_]Pattern{.{ .rows = 64, .cells = cells }});
@@ -437,6 +448,29 @@ pub const Module = struct {
         @memset(buf[src.len..], 0xFF); // past the end reads as "song over"
         self.orders_buf = buf;
         self.orders = buf[0..src.len];
+    }
+
+    /// Install the SAMPLE table (M27): every one of `SAMPLES_MAX` slots
+    /// exists, born blank, `src` copied into the head. A blank Sample is
+    /// 80-odd bytes of defaults, so the whole reservation is ~24 KB and
+    /// nothing about it is lazy — only PATTERNS are big enough to need
+    /// the shared silence.
+    pub fn initSamples(self: *Module, src: []const Sample) !void {
+        const a = self.arena.allocator();
+        const list = try a.alloc(Sample, @max(SAMPLES_MAX, src.len));
+        @memcpy(list[0..src.len], src);
+        @memset(list[src.len..], Sample{});
+        self.samples = list;
+    }
+
+    /// ... and the INSTRUMENT table. A blank I## carries the identity
+    /// note map onto sample 0 — schism's blank, and `isBlank`'s twin.
+    pub fn initInstruments(self: *Module, src: []const Instrument) !void {
+        const a = self.arena.allocator();
+        const list = try a.alloc(Instrument, @max(INSTRUMENTS_MAX, src.len));
+        @memcpy(list[0..src.len], src);
+        @memset(list[src.len..], blankInstrument());
+        self.instruments = list;
     }
 
     /// Install the pattern table (M27): **every slot exists.** `src` is
@@ -518,6 +552,27 @@ pub const Module = struct {
 
     /// Append PCM as a new sample slot (module surgery — only call with
     /// the audio graph torn down). Returns the 1-based sample number.
+    /// THE SLOT LAW (M27): nothing is created, so this FILLS THE FIRST
+    /// BLANK SLOT and hands back its 1-based number. `error.NoFreeSlot`
+    /// means all `SAMPLES_MAX` of them hold something — the ceiling is
+    /// the address space now, not a list length.
+    ///
+    /// No array surgery any more: the table never moves, so nothing
+    /// below it is renumbered and no reference anywhere changes meaning.
+    pub fn firstBlankSample(self: *const Module) ?usize {
+        for (self.samples, 0..) |*s, i| {
+            if (s.isBlank()) return i;
+        }
+        return null;
+    }
+
+    pub fn firstBlankInstrument(self: *const Module) ?usize {
+        for (self.instruments, 0..) |*ins, i| {
+            if (ins.isBlank()) return i;
+        }
+        return null;
+    }
+
     pub fn appendSample(
         self: *Module,
         name_str: []const u8,
@@ -526,13 +581,11 @@ pub const Module = struct {
         channels: u8,
         frames: []const i16,
     ) !u8 {
-        if (self.samples.len >= 99) return error.TooManySamples; // IT's P## ceiling
         if (channels == 0 or channels > 2 or frames.len % channels != 0 or frames.len == 0)
             return error.BadSample;
+        const idx = self.firstBlankSample() orelse return error.TooManySamples;
         const a = self.arena.allocator();
-        const list = try a.alloc(Sample, self.samples.len + 1);
-        @memcpy(list[0..self.samples.len], self.samples);
-        list[self.samples.len] = .{
+        self.samples[idx] = .{
             .name = try a.dupe(u8, name_str),
             .filename = try a.dupe(u8, filename),
             .flags = .{ .has_data = true, .bits16 = true, .stereo = channels == 2 },
@@ -541,8 +594,7 @@ pub const Module = struct {
             .channels = channels,
             .data = try a.dupe(i16, frames),
         };
-        self.samples = list; // old slice stays in the arena until deinit
-        return @intCast(list.len);
+        return @intCast(idx + 1);
     }
 
     /// Append a blank instrument (module surgery — audio graph torn
@@ -551,31 +603,26 @@ pub const Module = struct {
     /// map editor says otherwise); IT defaults everywhere else.
     /// Returns the 1-based I## number.
     pub fn appendInstrument(self: *Module, name_str: []const u8, sample: u8) !u8 {
-        if (self.instruments.len >= 99) return error.TooManyInstruments;
+        const idx = self.firstBlankInstrument() orelse return error.TooManyInstruments;
         const a = self.arena.allocator();
-        const list = try a.alloc(Instrument, self.instruments.len + 1);
-        @memcpy(list[0..self.instruments.len], self.instruments);
-        var ins = Instrument{ .name = try a.dupe(u8, name_str) };
+        var ins = blankInstrument();
+        ins.name = try a.dupe(u8, name_str);
         for (&ins.note_map, 0..) |*e, n| e.* = .{ .note = @intCast(n), .sample = sample };
-        list[self.instruments.len] = ins;
-        self.instruments = list; // old slice stays in the arena until deinit
-        return @intCast(list.len);
+        self.instruments[idx] = ins;
+        return @intCast(idx + 1);
     }
 
     /// Another I## carrying the same settings, map and envelopes (same
     /// surgery rules). Returns the new 1-based number.
     pub fn duplicateInstrument(self: *Module, idx: usize) !u8 {
         if (idx >= self.instruments.len) return error.BadInstrument;
-        if (self.instruments.len >= 99) return error.TooManyInstruments;
+        const dst = self.firstBlankInstrument() orelse return error.TooManyInstruments;
         const a = self.arena.allocator();
-        const list = try a.alloc(Instrument, self.instruments.len + 1);
-        @memcpy(list[0..self.instruments.len], self.instruments);
         var copy = self.instruments[idx];
         copy.name = try a.dupe(u8, self.instruments[idx].name);
         copy.filename = try a.dupe(u8, self.instruments[idx].filename);
-        list[self.instruments.len] = copy;
-        self.instruments = list;
-        return @intCast(list.len);
+        self.instruments[dst] = copy;
+        return @intCast(dst + 1);
     }
 
     /// Another slot carrying the same PCM and the same settings (module
@@ -600,68 +647,44 @@ pub const Module = struct {
     /// Returns the new 1-based number. V.4's note map will call this
     /// once per sample an instrument names.
     pub fn importSample(self: *Module, src: *const Sample) !u8 {
-        if (self.samples.len >= 99) return error.TooManySamples; // IT's P## ceiling
+        const dst = self.firstBlankSample() orelse return error.TooManySamples;
         const a = self.arena.allocator();
         var copy = src.*;
         copy.name = try a.dupe(u8, src.name);
         copy.filename = try a.dupe(u8, src.filename);
         copy.data = try a.dupe(i16, src.data);
-        const list = try a.alloc(Sample, self.samples.len + 1);
-        @memcpy(list[0..self.samples.len], self.samples);
-        list[self.samples.len] = copy;
-        self.samples = list; // old slice stays in the arena until deinit
-        return @intCast(list.len);
+        self.samples[dst] = copy;
+        return @intCast(dst + 1);
     }
 
-    /// Drop a sample slot (same surgery rules). The CALLER renumbers the
-    /// references first — the 1-based slot number is what a sample-mode
-    /// cell's ins byte and an instrument's note map both store, so a
-    /// silent removal would repoint half a song.
-    pub fn removeSample(self: *Module, idx: usize) !void {
+    /// THE SLOT LAW's delete (M27): **CLEAR, not remove.** The slot goes
+    /// back to blank and stays exactly where it is, so no reference
+    /// anywhere changes meaning and nothing below it is renumbered —
+    /// which is the whole reason m64 asked for this block. The object
+    /// that left is the undo record; `setSample` puts it back verbatim
+    /// (its name/filename/PCM still point into this arena, which never
+    /// frees, so what comes back IS what went away).
+    ///
+    /// Same surgery rules as before — the audio thread reads `data`, so
+    /// callers run this inside the device-stopped cycle.
+    pub fn clearSample(self: *Module, idx: usize) !void {
         if (idx >= self.samples.len) return error.BadSample;
-        const a = self.arena.allocator();
-        const list = try a.alloc(Sample, self.samples.len - 1);
-        @memcpy(list[0..idx], self.samples[0..idx]);
-        @memcpy(list[idx..], self.samples[idx + 1 ..]);
-        self.samples = list;
+        self.samples[idx] = .{};
     }
 
-    /// removeSample's inverse (II.3, the undo road): put a Sample back
-    /// at its slot, VERBATIM — its name/filename/data pointers still
-    /// point into this arena, which never frees, so the object is the
-    /// one that left. Same surgery rules (graph torn down; the caller
-    /// renumbers references).
-    pub fn insertSample(self: *Module, idx: usize, s: Sample) !void {
-        if (idx > self.samples.len or self.samples.len >= 99) return error.BadSample;
-        const a = self.arena.allocator();
-        const list = try a.alloc(Sample, self.samples.len + 1);
-        @memcpy(list[0..idx], self.samples[0..idx]);
-        list[idx] = s;
-        @memcpy(list[idx + 1 ..], self.samples[idx..]);
-        self.samples = list;
+    pub fn setSample(self: *Module, idx: usize, s: Sample) !void {
+        if (idx >= self.samples.len) return error.BadSample;
+        self.samples[idx] = s;
     }
 
-    /// Drop an instrument slot (II.3). Caller renumbers — the 1-based
-    /// I## number is what an instrument-mode cell's ins byte stores.
-    pub fn removeInstrument(self: *Module, idx: usize) !void {
+    pub fn clearInstrument(self: *Module, idx: usize) !void {
         if (idx >= self.instruments.len) return error.BadInstrument;
-        const a = self.arena.allocator();
-        const list = try a.alloc(Instrument, self.instruments.len - 1);
-        @memcpy(list[0..idx], self.instruments[0..idx]);
-        @memcpy(list[idx..], self.instruments[idx + 1 ..]);
-        self.instruments = list;
+        self.instruments[idx] = blankInstrument();
     }
 
-    /// removeInstrument's inverse — the same verbatim-restore argument
-    /// as insertSample (name in the arena, envelopes/map by value).
-    pub fn insertInstrument(self: *Module, idx: usize, ins: Instrument) !void {
-        if (idx > self.instruments.len or self.instruments.len >= 99) return error.BadInstrument;
-        const a = self.arena.allocator();
-        const list = try a.alloc(Instrument, self.instruments.len + 1);
-        @memcpy(list[0..idx], self.instruments[0..idx]);
-        list[idx] = ins;
-        @memcpy(list[idx + 1 ..], self.instruments[idx..]);
-        self.instruments = list;
+    pub fn setInstrument(self: *Module, idx: usize, ins: Instrument) !void {
+        if (idx >= self.instruments.len) return error.BadInstrument;
+        self.instruments[idx] = ins;
     }
 
     /// Resize a pattern in place (module surgery — audio graph torn

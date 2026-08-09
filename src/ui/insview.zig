@@ -31,6 +31,10 @@ const TextCanvas = @import("canvas.zig").TextCanvas;
 const Rgb = theme.Rgb;
 
 const LIST_W: usize = 22; // list pane incl. margin
+/// What an untouched slot says (M27) — dim, and the same width as a
+/// short name, so a rack of them reads as a ruled page rather than a
+/// list of failures. The IMPORT picker's `- no PCM -` is the precedent.
+const EMPTY_ROW: []const u8 = "- empty -";
 const DETAIL_X: usize = LIST_W + 3;
 pub const LIST_TOP: usize = 4; // first list row (below header + pane title)
 
@@ -278,8 +282,15 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     hud.drawHeader(c, st);
     c.putRepeat(0, h - 2, w, '─', theme.sep, theme.bg);
 
-    // ---- left pane: unified list (IT ins, PCM samples, SID) ---------
-    const total = st.insCount();
+    // ---- left pane: ONE SECTION of the rack (M27) --------------------
+    // The list stopped being the concatenation of all four kinds: with
+    // every slot preallocated that would be ~580 rows of mostly
+    // nothing, so each kind is its own PAGE and TAB cycles them. The
+    // INDEX is unchanged — `ins_sel` still runs over the whole
+    // concatenated space — only the window moved.
+    const sec = st.rackSec();
+    const start = st.rackStart();
+    const total = st.rackEnd();
     const it_ins = st.itInsCount();
     const it_smp = st.itSmpCount();
     // The SID half of the rack has a CEILING that is not its own: the
@@ -291,17 +302,28 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     const chips = @max(st.rig.activeCount(), 1);
     const cap = swexport.instCap(chips);
     const over = st.sid_pool.len > cap;
-    const label = if (over)
-        std.fmt.bufPrint(&buf, "INSTRUMENTS {d} >{d}", .{ total, cap }) catch "INSTRUMENTS"
+    // THE SECTION'S OWN TITLE (M27): which kind, how many of its slots
+    // hold something, and how far the list is opened — `used/shown`,
+    // both hex like every other address on this screen.
+    const sec_name: []const u8 = switch (sec) {
+        .iti => "I## INSTRUMENTS",
+        .smp => "P## SAMPLES",
+        .pool => "S## SID POOL",
+        .bank => "W## SWM BANK",
+    };
+    const label = if (over and sec == .pool)
+        std.fmt.bufPrint(&buf, "{s} {X:0>2}>{X:0>2}", .{ sec_name, st.secUsed(sec), cap }) catch sec_name
     else
-        std.fmt.bufPrint(&buf, "INSTRUMENTS {d}", .{total}) catch "INSTRUMENTS";
-    c.putStr(1, 3, label, if (over) theme.accent_pink else theme.chan_hdr, theme.bg);
+        std.fmt.bufPrint(&buf, "{s} {X:0>2}/{X:0>2}", .{
+            sec_name, st.secUsed(sec), st.secShown(sec),
+        }) catch sec_name;
+    c.putStr(1, 3, label[0..@min(label.len, LIST_W - 1)], if (over and sec == .pool) theme.accent_pink else theme.chan_hdr, theme.bg);
     c.putRepeat(1, LIST_TOP - 1, 0, ' ', theme.text, theme.bg);
 
     const vis = listHeight(h, st);
     var i: usize = 0;
     while (i < vis) : (i += 1) {
-        const idx = st.ins_scroll + i;
+        const idx = start + st.ins_scroll + i;
         if (idx >= total) break;
         const y = LIST_TOP + i;
         const selected = idx == st.ins_sel;
@@ -316,17 +338,19 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
 
         if (idx < it_ins) {
             const m = st.module.?;
-            const nm = m.instruments[idx].name;
+            const blank = m.instruments[idx].isBlank();
+            const nm = if (blank) EMPTY_ROW else m.instruments[idx].name;
             const tag = std.fmt.bufPrint(&buf, "I{X:0>2}", .{idx + 1}) catch "I??";
-            c.putStr(1, y, tag, if (selected) fg else theme.ins_col, bg);
-            c.putStr(5, y, nm[0..@min(nm.len, LIST_W - 6)], fg, bg);
+            c.putStr(1, y, tag, if (selected) fg else if (blank) theme.text_dim else theme.ins_col, bg);
+            c.putStr(5, y, nm[0..@min(nm.len, LIST_W - 6)], if (selected) fg else if (blank) theme.text_dim else fg, bg);
         } else if (idx < it_ins + it_smp) {
             const m = st.module.?;
             const si = idx - it_ins;
-            const nm = m.samples[si].name;
+            const blank = m.samples[si].isBlank();
+            const nm = if (blank) EMPTY_ROW else m.samples[si].name;
             const tag = std.fmt.bufPrint(&buf, "P{X:0>2}", .{si + 1}) catch "P??";
-            c.putStr(1, y, tag, if (selected) fg else theme.vol_col, bg);
-            c.putStr(5, y, nm[0..@min(nm.len, LIST_W - 6)], fg, bg);
+            c.putStr(1, y, tag, if (selected) fg else if (blank) theme.text_dim else theme.vol_col, bg);
+            c.putStr(5, y, nm[0..@min(nm.len, LIST_W - 6)], if (selected) fg else if (blank) theme.text_dim else fg, bg);
         } else if (idx < it_ins + it_smp + st.sid_pool.len) {
             const si = idx - it_ins - it_smp;
             const inst = &st.sid_pool[si];
@@ -335,23 +359,25 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
             // cannot leave. Pink is the rack's "this one is different"
             // colour, and it names WHICH instruments are the problem —
             // a count alone would not.
-            const tag_fg = if (selected) fg else if (si >= cap) theme.accent_pink else theme.sid_hdr;
+            const blank = inst.isBlank();
+            const tag_fg = if (selected) fg else if (si >= cap) theme.accent_pink else if (blank) theme.text_dim else theme.sid_hdr;
             c.putStr(1, y, tag, tag_fg, bg);
-            const nm = inst.nameTrim();
-            c.putStr(5, y, nm[0..@min(nm.len, LIST_W - 6)], fg, bg);
+            const nm = if (blank) EMPTY_ROW else inst.nameTrim();
+            c.putStr(5, y, nm[0..@min(nm.len, LIST_W - 6)], if (selected) fg else if (blank) theme.text_dim else fg, bg);
         } else {
             // the SWM song's embedded instrument bank
             const wi = idx - it_ins - it_smp - st.sid_pool.len;
             const inst = &st.swm.?.instruments[wi];
+            const blank = inst.isBlank();
             const tag = std.fmt.bufPrint(&buf, "W{X:0>2}", .{wi + 1}) catch "W??";
-            c.putStr(1, y, tag, if (selected) fg else theme.sid_hdr, bg);
-            const nm = inst.nameTrim();
-            c.putStr(5, y, nm[0..@min(nm.len, LIST_W - 6)], fg, bg);
+            c.putStr(1, y, tag, if (selected) fg else if (blank) theme.text_dim else theme.sid_hdr, bg);
+            const nm = if (blank) EMPTY_ROW else inst.nameTrim();
+            c.putStr(5, y, nm[0..@min(nm.len, LIST_W - 6)], if (selected) fg else if (blank) theme.text_dim else fg, bg);
         }
     }
     // the help window's scrollbar, on the rack too (m64) — it no-ops
     // while everything fits
-    widgets.scrollbar(c, LIST_W - 1, LIST_TOP, vis, total, vis, st.ins_scroll);
+    widgets.scrollbar(c, LIST_W - 1, LIST_TOP, vis, total - start, vis, st.ins_scroll);
 
     // the CONSTANT button row — the rack's virtual last slot (m64):
     // Down past the last entry lands here, LEFT/RIGHT pick one, ENTER
@@ -371,7 +397,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         const armed = on_buttons and st.rack_btn == bi;
         const fg = if (armed) theme.cursor_fg else theme.text_bright;
         const bg = if (armed) theme.cursor_bg else theme.header_bg;
-        const lbl = b.label();
+        const lbl = b.labelFor(st.secShown(sec) >= st.secSlots(sec));
         const bx = 1 + lay.chips[bi].x;
         const by = btop + lay.chips[bi].row;
         c.putStr(bx, by, "[", fg, bg);
