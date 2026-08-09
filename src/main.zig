@@ -5569,7 +5569,12 @@ fn itiTarget(sess: *Session, st: *const hud.State) ?*itf.Instrument {
 /// (ordedit's one-Ctx rule).
 fn itiCtx(sess: *Session) insedit.Ctx {
     const m = sess.module orelse return .{};
-    return .{ .samples = @intCast(@min(m.samples.len, 99)) };
+    // the map may point at any slot that EXISTS, and under THE SLOT LAW
+    // they all do — the old `@min(.., 99)` was IT's editor ceiling and
+    // it stranded every sample above P63 the moment VIII.3 made $FF of
+    // them (the `.len` triage again: the length is right here, the
+    // clamp was the stale half)
+    return .{ .samples = @intCast(@min(m.samples.len, 0xFF)) };
 }
 
 /// Publish one editor write into the live instrument, and record it.
@@ -5979,7 +5984,7 @@ fn smpDuplicate(
     teardownGraph(allocator, sess, engine, rig, sid_ok);
     const n = m.duplicateSample(idx) catch |err| blk: {
         st.setStatusImportant(if (err == error.TooManySamples)
-            "COPY: 99 samples is IT's own ceiling"
+            "COPY: every P## slot holds a sample - BKSP clears one"
         else
             "COPY: out of memory");
         break :blk 0;
@@ -9302,9 +9307,18 @@ fn applyImportSample(
         return;
     }
     // decide, then move (GOTCHAS): the ceiling is refused before the
-    // device stops, so a full song never pays for the answer
-    if (m.samples.len >= 99) {
-        st.setStatusImportant("IMPORT REFUSED: 99 samples is IT's own P## ceiling");
+    // device stops, so a full song never pays for the answer.
+    //
+    // THE `.len` TRIAGE, SEVENTH INSTANCE and the worst of them: this
+    // read `m.samples.len >= 99`, and since VIII.3 that length IS the
+    // address space — 255 in every session — so the import of a SAMPLE
+    // has been refused on every song since s51, with a sentence about a
+    // ceiling nobody was near. The ceiling under the law is "no blank
+    // slot left", which is the same question `appendSampleAt` asks.
+    if (m.firstBlankSample() == null) {
+        st.setStatusImportant(std.fmt.bufPrint(&buf, "IMPORT REFUSED: all {d} P## slots hold a sample - BKSP clears one", .{
+            m.samples.len,
+        }) catch "IMPORT REFUSED: every P## slot holds a sample");
         return;
     }
 
@@ -9313,7 +9327,7 @@ fn applyImportSample(
     teardownGraph(allocator, sess, engine, rig, sid_ok);
     const n = m.importSample(from) catch |err| blk: {
         st.setStatusImportant(if (err == error.TooManySamples)
-            "IMPORT REFUSED: 99 samples is IT's own P## ceiling"
+            "IMPORT REFUSED: every P## slot holds a sample"
         else
             "IMPORT: out of memory");
         break :blk 0;
@@ -9655,7 +9669,7 @@ fn applyOpen(
                 base, imported, imp_rate, if (imp_stereo) "stereo" else "mono",
             }) catch "IMPORTED"
         else
-            "IMPORT FAILED: sample table full (99)");
+            "IMPORT FAILED: every P## slot holds a sample");
     } else if (kind == .swi and imported_w > 0) {
         // THE BANK RULE's receipt: land ON the newcomer — the next
         // typed note stamps it, and the rack shows where it went

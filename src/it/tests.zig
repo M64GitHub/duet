@@ -172,3 +172,38 @@ test "non-IT data is rejected" {
     try std.testing.expectError(error.UnexpectedEof, loader.load(gpa, "IM"));
 }
 
+
+// s55, m64's report: *"on the samples page, when I click import and the
+// samples list is still empty ... the import is refused. I get IMPORT
+// REFUSED: 99 samples is IT's own P## ceiling."* The caller asked
+// `m.samples.len >= 99`, and since VIII.3 that length IS the address
+// space — 255 in every session — so a SAMPLE IMPORT was refused on every
+// song for four sessions. **The room a table has left is a question only
+// `firstBlank*` can answer**; a length cannot, because under the law it
+// stopped counting content. This pins the two apart in the shape of his
+// gesture: the bare boot's own template, nothing loaded.
+test "an empty song has room to import into (the .len triage, 7th)" {
+    const gpa = std.testing.allocator;
+    const mod = try itf.Module.createEmpty(gpa, "untitled");
+    defer mod.deinit();
+
+    // the ADDRESS SPACE is full-size from the first frame ...
+    try std.testing.expectEqual(itf.SAMPLES_MAX, mod.samples.len);
+    try std.testing.expectEqual(itf.INSTRUMENTS_MAX, mod.instruments.len);
+    // ... while the CONTENT is nothing, which is the number every
+    // "is there room?" has to read
+    try std.testing.expectEqual(@as(usize, 0), mod.sampleCount());
+    try std.testing.expectEqual(@as(?usize, 0), mod.firstBlankSample());
+    try std.testing.expectEqual(@as(?usize, 0), mod.firstBlankInstrument());
+    // the old predicate, kept here as the counter-example: it says FULL
+    // on a song with nothing in it
+    try std.testing.expect(mod.samples.len >= 99);
+
+    // and it stays answerable with content in the middle: an import
+    // lands in the first HOLE, not past the last used slot
+    const pcm = [_]i16{ 1, 2, 3, 4 };
+    _ = try mod.appendSampleAt(0, "a", "a.wav", 8363, 1, &pcm);
+    _ = try mod.appendSampleAt(2, "c", "c.wav", 8363, 1, &pcm);
+    try std.testing.expectEqual(@as(?usize, 1), mod.firstBlankSample());
+    try std.testing.expectEqual(@as(usize, 3), mod.sampleCount());
+}

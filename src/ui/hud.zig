@@ -43,23 +43,30 @@ pub const RACK_SECS: usize = 4;
 pub const RACK_SEC_ORDER = [RACK_SECS]RackSec{ .iti, .smp, .pool, .bank };
 /// HOW FAR A TABLE OPENS, and how far one press moves it (m64, the VIII
 /// refinements): *"usually one starts with 0 instruments and then adds a
-/// few. We can have the initial list ie 32 instruments — is most often
-/// enough. And the only button below the list is an EXPAND +20 button.
-/// It will grow the visible list by 32 at a time. So we never show 255
-/// entries and have a HUGE list."*
+/// few ... the only button below the list is an EXPAND button. It will
+/// grow the visible list N at a time. So we never show 255 entries and
+/// have a HUGE list."*
 ///
-/// The step is `$20` and the button says so in the list's own base: the
-/// last row's number walks `1F -> 3F -> 5F`, and `+20` is literally that
-/// difference (VII.1 read at the screen — a decimal `+32` beside a hex
-/// column would be one more number to convert).
-pub const RACK_EXTENT_STEP: u16 = 0x20;
+/// **THIS IS THE ONE KNOB.** A table opens at exactly one step
+/// (`RACK_EXTENT_START` below), every press adds one, and the button
+/// PRINTS it (`RackBtn.label` uses `comptimePrint`), so moving this line
+/// moves the list, the verb and the label together and nothing can
+/// disagree about the number. m64 set it to `$10` after living with
+/// `$20`: *"instead of 0x20 that we use 0x10 please? And only show 16
+/// first?"*
+///
+/// It is written in the list's own base, and the button says it that
+/// way too: the last row's number walks `0F -> 1F -> 2F`, and `+10` is
+/// literally that difference (VII.1 read at the screen — a decimal `+16`
+/// beside a hex column would be one more number to convert).
+pub const RACK_EXTENT_STEP: u16 = 0x10;
 
-/// WHERE EACH SECTION OPENS. The two IT namespaces are `$FF` addresses
-/// deep, so they open at one step and grow on demand; the S## pool (36)
-/// and the W## bank (22-36 by chip count) ARE about that size already,
-/// so they open WHOLE — hiding four slots of a 36-slot table behind a
-/// button press would be the cure applied where there is no disease.
-/// `$FFFF` means "whatever the address space is"; `secShown` clamps it.
+/// WHERE EACH SECTION OPENS — ONE STEP for the two IT namespaces, which
+/// are `$FF` addresses deep and grow on demand. The S## pool (36) and
+/// the W## bank (22-36 by chip count) open WHOLE: they ARE about the
+/// size a stepped list produces, so hiding their tail behind a press
+/// would be the cure applied where there is no disease. `$FFFF` means
+/// "whatever the address space is"; `secShown` clamps it.
 pub const RACK_EXTENT_START = [RACK_SECS]u16{ RACK_EXTENT_STEP, RACK_EXTENT_STEP, 0xFFFF, 0xFFFF };
 /// The three-character name a receipt or a card calls a section by —
 /// one string, because the status line, the rack's own title and the
@@ -1464,11 +1471,16 @@ pub const State = struct {
                 return @intCast(@min(idx - base + 1, 0x3E));
             },
             .it => {
+                // the rail is the BYTE's, not IT's old editor ceiling of
+                // 99: VII.2 made this column hex and VIII.3 gave both IT
+                // namespaces $FF slots, so clamping at 99 stamped `63`
+                // for every selection above it (the `.len` triage, one
+                // clamp over — the number was right, the rail was stale)
                 const idx = self.last_pcm_sel orelse return 0;
                 const it_ins = self.itInsCount();
-                if (idx < it_ins) return @intCast(@min(idx + 1, 99));
+                if (idx < it_ins) return @intCast(@min(idx + 1, 0xFF));
                 if (idx < self.sidBase())
-                    return @intCast(@min(idx - it_ins + 1, 99));
+                    return @intCast(@min(idx - it_ins + 1, 0xFF));
                 return 0;
             },
         }
@@ -3256,8 +3268,8 @@ test "the extent: where a table opens, and what one press moves" {
     st.sid_mask = 0b111;
 
     // the two IT namespaces open at ONE STEP of their $FF addresses ...
-    try t.expectEqual(@as(usize, 0x20), st.secShown(.smp));
-    try t.expectEqual(@as(usize, 0x20), st.secShown(.iti));
+    try t.expectEqual(@as(usize, RACK_EXTENT_STEP), st.secShown(.smp));
+    try t.expectEqual(@as(usize, RACK_EXTENT_STEP), st.secShown(.iti));
     try t.expectEqual(@as(usize, 0xFF), st.secSlots(.smp));
     // ... and the small SID namespaces open WHOLE: 36 slots is already
     // the size the step exists to produce
@@ -3267,12 +3279,13 @@ test "the extent: where a table opens, and what one press moves" {
     // EXPAND rounds UP to the next multiple, so the list ends on a round
     // address however far the content had pushed it
     st.rack_extent[@intFromEnum(RackSec.smp)] = st.expandedExtent(.smp);
-    try t.expectEqual(@as(usize, 0x40), st.secShown(.smp));
+    try t.expectEqual(@as(usize, 2 * RACK_EXTENT_STEP), st.secShown(.smp));
     st.rack_extent[@intFromEnum(RackSec.smp)] = st.expandedExtent(.smp);
-    try t.expectEqual(@as(usize, 0x60), st.secShown(.smp));
-    // ... including from the ragged number a SHRINK leaves behind
-    st.rack_extent[@intFromEnum(RackSec.smp)] = 0x0B;
-    try t.expectEqual(@as(usize, 0x20), st.expandedExtent(.smp));
+    try t.expectEqual(@as(usize, 3 * RACK_EXTENT_STEP), st.secShown(.smp));
+    // ... including from the ragged number a SHRINK leaves behind: the
+    // step ROUNDS, so a list sitting at 0B opens to 10 and not to 1B
+    st.rack_extent[@intFromEnum(RackSec.smp)] = RACK_EXTENT_STEP - 5;
+    try t.expectEqual(@as(u16, RACK_EXTENT_STEP), st.expandedExtent(.smp));
 
     // it stops AT the address space, and the button goes dead there
     st.rack_extent[@intFromEnum(RackSec.smp)] = 0xF0;
@@ -3292,7 +3305,7 @@ test "the extent: where a table opens, and what one press moves" {
     _ = try m.appendSampleAt(4, "e", "e.wav", 8363, 1, &pcm); // P05
     try t.expectEqual(@as(usize, 6), st.secShown(.smp));
     try t.expect(st.canShrink(.smp) == false); // already at the floor
-    st.rack_extent[@intFromEnum(RackSec.smp)] = 0x20;
+    st.rack_extent[@intFromEnum(RackSec.smp)] = RACK_EXTENT_STEP;
     try t.expect(st.canShrink(.smp));
 }
 
@@ -3383,15 +3396,17 @@ test "the rack's button row: what is on it, and in what groups" {
     try t.expectEqual(@as(usize, 2), lay.rows);
     try t.expectEqual(@as(u8, 1), chips[1].row); // EXPAND
     try t.expectEqual(@as(u8, 1), chips[2].row); // SHRINK, beside it
-    // `[EXPAND +20] [SHRINK]` is 21 columns to the character — the rack
-    // pane's whole width, which is why V.2b's trailing space had to go
+    // `[EXPAND +10] [SHRINK]` is 21 columns to the character — the rack
+    // pane's whole width, which is why V.2b's trailing space had to go.
+    // The step is a two-digit hex number whatever it is set to, so this
+    // geometry holds for every value of the knob
     try t.expectEqual(@as(usize, 13), State.RackBtn.expand.width());
     try t.expectEqual(@as(usize, 9), State.RackBtn.shrink.width());
     try t.expectEqual(@as(u16, 13), chips[2].x);
     // the label prints the STEP, so the button cannot promise a number
     // the verb does not dial
-    try t.expectEqualStrings("EXPAND +20", State.RackBtn.expand.label());
-    try t.expectEqual(@as(u16, 0x20), RACK_EXTENT_STEP);
+    try t.expectEqualStrings("EXPAND +10", State.RackBtn.expand.label());
+    try t.expectEqual(@as(u16, 0x10), RACK_EXTENT_STEP);
 }
 
 // s53, m64's bug list. The rack's scroll and the rack's index count in
