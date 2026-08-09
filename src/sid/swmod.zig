@@ -219,6 +219,15 @@ pub const PATTERNS_CAP: usize = 0x7F;
 /// change in place.
 pub const CHORDS_CAP: usize = 255;
 
+/// How many chords a packed table holds — one per `$7E`/`$7F` mark.
+pub fn countChords(chords: []const u8) usize {
+    var n: usize = 0;
+    for (chords) |b| {
+        if (b == 0x7E or b == 0x7F) n += 1;
+    }
+    return n;
+}
+
 /// chord number n (1-based) starts after the (n-1)th $7E/$7F — the
 /// loader's rule, shared with every edit (setChords recomputes IN
 /// PLACE: the chips point at this array, so values update live).
@@ -344,6 +353,95 @@ pub const SwModule = struct {
     pub fn subtuneCount(self: *const SwModule) usize {
         return self.sequences.len / self.tracks();
     }
+
+    // ------------------------------------------------ THE SAVED COUNTS
+    //
+    // THE SLOT LAW (M27), the SW half. Every slot exists in memory; the
+    // header's `insamo` / `patamo` / `chordlen` bytes are a SAVE-TIME
+    // derivation — the highest non-blank slot — so a bank of 36
+    // addressable instruments still writes the six a tune uses. Only
+    // `swwriter` calls these.
+    //
+    // The one thing the IT side does not need: **a REFERENCE FLOOR.**
+    // An SW orderlist byte is a pattern number the C64 player indexes
+    // directly, so a pattern that is PLACED must exist even when it is
+    // empty, or the player reads past the table. The same argument holds
+    // for a chord an instrument names.
+
+    /// Is this pattern slot empty? No storage, or the header's default
+    /// length with nothing in any row. A pattern somebody RESIZED is
+    /// content even when silent (schism's rule for `pattern_size`).
+    pub fn patternIsBlank(self: *const SwModule, idx: usize) bool {
+        if (idx >= self.patterns.len) return true;
+        const p = &self.patterns[idx];
+        if (p.rows_data.len == 0) return true;
+        if (p.rows_data.len != @as(usize, self.header.default_pattern_len)) return false;
+        for (p.rows_data) |r| {
+            if (r.note != 0 or r.ins != 0 or r.fx != 0 or r.val != 0) return false;
+        }
+        return true;
+    }
+
+    /// The highest pattern NUMBER (1-based) any orderlist places.
+    pub fn highestPlacedPattern(self: *const SwModule) usize {
+        var hi: usize = 0;
+        for (self.sequences) |seq| {
+            var it = SeqIter{ .seq = seq };
+            while (it.next()) |s| switch (s.entry) {
+                // $00 plays as pattern 1 (the player's own chordBase-style
+                // floor), so it places number 1, not number 0.
+                .pattern => |p| hi = @max(hi, @max(@as(usize, p), 1)),
+                else => {},
+            };
+        }
+        return hi;
+    }
+
+    /// `patamo`: the highest non-blank pattern, floored by the highest
+    /// one any orderlist places, floored at 1 (a module always has one).
+    pub fn patternCount(self: *const SwModule) usize {
+        var n = self.patterns.len;
+        while (n > 1 and self.patternIsBlank(n - 1)) n -= 1;
+        return @max(n, @max(self.highestPlacedPattern(), 1));
+    }
+
+    /// `insamo`: the highest non-blank instrument. Floored at 1 — every
+    /// SW file in the 1.97 examples carries at least one (IV.1's rule,
+    /// read from the other side).
+    pub fn instrumentCount(self: *const SwModule) usize {
+        var n = self.instruments.len;
+        while (n > 1 and self.instruments[n - 1].isBlank()) n -= 1;
+        return @min(n, self.instruments.len);
+    }
+
+    /// The highest chord NUMBER (1-based) any instrument names in its
+    /// default-chord byte — the chord table's reference floor.
+    pub fn highestNamedChord(self: *const SwModule) usize {
+        var hi: usize = 0;
+        for (self.instruments) |*ins| {
+            const c = ins.data[swinst.OFF_DEF_CHORD];
+            if (c != 0 and c < MAX_CHORDS) hi = @max(hi, c);
+        }
+        return hi;
+    }
+
+    /// `chordlen`: the packed table with its trailing EMPTY chords cut.
+    /// An untouched chord slot is a lone `$7E` (RETURN with no notes),
+    /// which is what M27's prefill writes and what nobody needs saved —
+    /// but only past the last chord an instrument NAMES, because a named
+    /// empty chord that vanished would re-resolve to chord 1.
+    pub fn chordsSavedLen(self: *const SwModule) usize {
+        const floor = self.highestNamedChord();
+        var n = self.chords.len;
+        var chords_left = countChords(self.chords);
+        while (n >= 1 and chords_left > floor) : (chords_left -= 1) {
+            if (self.chords[n - 1] != 0x7E) break;
+            if (n >= 2 and self.chords[n - 2] != 0x7E and self.chords[n - 2] != 0x7F) break;
+            n -= 1;
+        }
+        return n;
+    }
+
 
     /// Publish an edited sequence under a (possibly running) transport.
     /// Grow writes the payload first and the length last; shrink does
@@ -1641,4 +1739,111 @@ test "demo-example decodes to the researched values" {
     }
     const author = authorTrim(&mod.header);
     try std.testing.expect(std.mem.startsWith(u8, author, "HERMIT"));
+}
+
+// ------------------------------------------------- THE SLOT LAW (M27)
+
+test "slot law: the SW counts derive, and the REFERENCE FLOORS hold" {
+    const gpa = std.testing.allocator;
+    const mod = try gpa.create(SwModule);
+    const pats = try allocPatternTable(gpa, 4);
+    for (pats) |*p| {
+        var empty: [8]Row = @splat(.{});
+        p.* = .{ .rows_data = try allocPatternRows(gpa, &empty), .rows = 8 };
+    }
+    const seqs = try gpa.alloc([]u8, 1);
+    seqs[0] = try allocSeq(gpa, &[_]u8{ 0x01, 0xFF, 0x00 });
+    const insts = try gpa.alloc(swinst.SwInstrument, 3);
+    insts[0] = swinst.defaultInstrument(); // named: content
+    insts[1] = swinst.blankInstrument();
+    insts[2] = swinst.blankInstrument();
+    mod.* = .{
+        .allocator = gpa,
+        .header = .{
+            .fspeed = 1,
+            .highlight = 4,
+            .default_pattern_len = 8,
+            .driver_type = 0,
+            .tuning_type = 0,
+            .author = @splat(' '),
+        },
+        .sequences = seqs,
+        .patterns = pats,
+        .instruments = insts,
+        .chords = try gpa.alloc(u8, 0),
+        .chord_bases = @splat(0),
+        .tempo_table = try gpa.alloc(u8, 0),
+        .tempo_prog_bases = @splat(0),
+        .subtune_tempos = try gpa.alloc([2]u8, 0),
+    };
+    defer mod.deinit();
+
+    // INSTRUMENTS: two blank slots above a named one -> insamo 1
+    try std.testing.expectEqual(@as(usize, 1), mod.instrumentCount());
+    mod.instruments[2].data[swinst.OFF_AD] = 0x0A;
+    try std.testing.expectEqual(@as(usize, 3), mod.instrumentCount());
+    mod.instruments[2] = swinst.blankInstrument();
+
+    // PATTERNS: all four empty, but the orderlist PLACES number 1, and
+    // a placed pattern must exist even when it is silent — the C64
+    // player indexes the table directly.
+    try std.testing.expectEqual(@as(usize, 1), mod.highestPlacedPattern());
+    try std.testing.expectEqual(@as(usize, 1), mod.patternCount());
+    try std.testing.expect(mod.setSeq(0, &[_]u8{ 0x01, 0x03, 0xFF, 0x00 }));
+    try std.testing.expectEqual(@as(usize, 3), mod.patternCount()); // the FLOOR
+    mod.patterns[3].rows_data[0] = .{ .note = 0x25 };
+    try std.testing.expectEqual(@as(usize, 4), mod.patternCount()); // content wins
+    mod.patterns[3].rows_data[0] = .{};
+    // a RESIZED pattern is content too (the header's default is 8)
+    try std.testing.expect(mod.setPatternLen(3, 16));
+    try std.testing.expectEqual(@as(usize, 4), mod.patternCount());
+}
+
+test "slot law: chordsSavedLen cuts trailing empties, but not a NAMED one" {
+    const gpa = std.testing.allocator;
+    const mod = try gpa.create(SwModule);
+    const insts = try gpa.alloc(swinst.SwInstrument, 1);
+    insts[0] = swinst.defaultInstrument();
+    const cbuf = try gpa.alloc(u8, CHORDS_CAP);
+    @memset(cbuf, 0);
+    // chord 1 = {00 04 07 loop}, chords 2..5 = bare $7E (untouched)
+    const packed_bytes = [_]u8{ 0x00, 0x04, 0x07, 0x7F, 0x7E, 0x7E, 0x7E, 0x7E };
+    @memcpy(cbuf[0..packed_bytes.len], &packed_bytes);
+    mod.* = .{
+        .allocator = gpa,
+        .header = .{
+            .fspeed = 1,
+            .highlight = 4,
+            .default_pattern_len = 8,
+            .driver_type = 0,
+            .tuning_type = 0,
+            .author = @splat(' '),
+        },
+        .sequences = try gpa.alloc([]u8, 0),
+        .patterns = try allocPatternTable(gpa, 0),
+        .instruments = insts,
+        .chords = cbuf[0..packed_bytes.len],
+        .chords_cap = CHORDS_CAP,
+        .chord_bases = @splat(0),
+        .tempo_table = try gpa.alloc(u8, 0),
+        .tempo_prog_bases = @splat(0),
+        .subtune_tempos = try gpa.alloc([2]u8, 0),
+    };
+    defer mod.deinit();
+
+    // the instrument's default-chord byte is 1, so only chord 1 is named
+    try std.testing.expectEqual(@as(usize, 1), mod.highestNamedChord());
+    try std.testing.expectEqual(@as(usize, 4), mod.chordsSavedLen());
+
+    // ... name chord 4 and the empties BELOW it have to survive, or the
+    // number would re-resolve to chord 1 on the next load
+    mod.instruments[0].data[swinst.OFF_DEF_CHORD] = 4;
+    try std.testing.expectEqual(@as(usize, 7), mod.chordsSavedLen());
+
+    // a chord with notes in it is never cut
+    mod.instruments[0].data[swinst.OFF_DEF_CHORD] = 1;
+    mod.chords[7] = 0x05;
+    mod.chords = cbuf[0..9];
+    mod.chords[8] = 0x7E;
+    try std.testing.expectEqual(@as(usize, 9), mod.chordsSavedLen());
 }

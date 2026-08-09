@@ -25,15 +25,24 @@ pub fn write(gpa: std.mem.Allocator, mod: *const itf.Module) Error![]u8 {
     var out: std.ArrayList(u8) = .{};
     errdefer out.deinit(gpa);
 
+    // THE SLOT LAW (M27): the writer is the ONLY place that knows how
+    // many slots a file declares, and it asks the module to derive it —
+    // the highest non-blank one. In-memory the arrays run to the CAP;
+    // here they run to the content. Three numbers, and every loop below
+    // is sliced by them so the header can never disagree with the body.
+    const n_ins = mod.instrumentCount();
+    const n_smp = mod.sampleCount();
+    const n_pat = mod.patternCount();
+
     // ------------------------------------------------------------ header
     try out.appendSlice(gpa, "IMPM");
     try name(gpa, &out, mod.name, 26);
     try out.append(gpa, 4); // pattern highlight: minor beat
     try out.append(gpa, 16); // major beat (cosmetic; not in Module)
     try u16le(gpa, &out, @intCast(mod.orders.len));
-    try u16le(gpa, &out, @intCast(mod.instruments.len));
-    try u16le(gpa, &out, @intCast(mod.samples.len));
-    try u16le(gpa, &out, @intCast(mod.patterns.len));
+    try u16le(gpa, &out, @intCast(n_ins));
+    try u16le(gpa, &out, @intCast(n_smp));
+    try u16le(gpa, &out, @intCast(n_pat));
     try u16le(gpa, &out, CWTV);
     try u16le(gpa, &out, CMWT);
     const f = mod.flags;
@@ -66,11 +75,11 @@ pub fn write(gpa: std.mem.Allocator, mod: *const itf.Module) Error![]u8 {
 
     // parapointer tables (backpatched as the blocks land)
     const ins_para_off = out.items.len;
-    try out.appendNTimes(gpa, 0, mod.instruments.len * 4);
+    try out.appendNTimes(gpa, 0, n_ins * 4);
     const smp_para_off = out.items.len;
-    try out.appendNTimes(gpa, 0, mod.samples.len * 4);
+    try out.appendNTimes(gpa, 0, n_smp * 4);
     const pat_para_off = out.items.len;
-    try out.appendNTimes(gpa, 0, mod.patterns.len * 4);
+    try out.appendNTimes(gpa, 0, n_pat * 4);
 
     // ----------------------------------------------------------- message
     if (mod.message.len > 0) {
@@ -81,22 +90,22 @@ pub fn write(gpa: std.mem.Allocator, mod: *const itf.Module) Error![]u8 {
     }
 
     // ------------------------------------------------------- instruments
-    for (mod.instruments, 0..) |*ins, i| {
+    for (mod.instruments[0..n_ins], 0..) |*ins, i| {
         patch32(&out, ins_para_off + i * 4, @intCast(out.items.len));
         try writeInstrument(gpa, &out, ins);
     }
 
     // ---------------------------------------------------- sample headers
     const smp_hdr_base = out.items.len;
-    for (mod.samples) |*smp| try writeSampleHeader(gpa, &out, smp);
-    for (0..mod.samples.len) |i|
+    for (mod.samples[0..n_smp]) |*smp| try writeSampleHeader(gpa, &out, smp);
+    for (0..n_smp) |i|
         patch32(&out, smp_para_off + i * 4, @intCast(smp_hdr_base + i * 80));
 
     // ----------------------------------------------------------- patterns
     var pack: std.ArrayList(u8) = .{};
     defer pack.deinit(gpa);
-    for (mod.patterns, 0..) |*pat, i| {
-        if (patternEmpty(pat) and pat.rows == 64) continue; // parapointer 0
+    for (mod.patterns[0..n_pat], 0..) |*pat, i| {
+        if (pat.isBlank()) continue; // parapointer 0 — a sparse table is legal IT
         pack.clearRetainingCapacity();
         try packPattern(gpa, &pack, pat);
         if (pack.items.len > 0xFFFF) return error.PatternTooBig;
@@ -110,7 +119,7 @@ pub fn write(gpa: std.mem.Allocator, mod: *const itf.Module) Error![]u8 {
     // -------------------------------------------------------- sample data
     // (separated channels — all left frames, then all right — to match
     // the uncompressed-stereo layout the loader reads)
-    for (mod.samples, 0..) |*smp, i| {
+    for (mod.samples[0..n_smp], 0..) |*smp, i| {
         if (smp.data.len == 0) continue;
         patch32(&out, smp_hdr_base + i * 80 + 0x48, @intCast(out.items.len));
         const nch: usize = smp.channels;
@@ -221,12 +230,9 @@ fn writeSampleHeader(gpa: std.mem.Allocator, out: *std.ArrayList(u8), smp: *cons
 
 // --------------------------------------------------------------- patterns
 
-fn patternEmpty(pat: *const itf.Pattern) bool {
-    for (pat.cells) |c| {
-        if (!c.isEmpty()) return false;
-    }
-    return true;
-}
+// (patternEmpty moved to `itf.Pattern.isBlank` in M27 — the writer's
+// emptiness test and the saved COUNT must be the same function or a
+// pattern can be declared and not written.)
 
 /// Volume column (command, param) -> file byte, inverse of the loader's
 /// importVol ranges. (@as widens first — @min with a comptime bound

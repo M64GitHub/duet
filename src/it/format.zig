@@ -48,6 +48,22 @@ pub const Pattern = struct {
     pub fn at(self: *const Pattern, row: usize, chan: usize) Cell {
         return self.cells[row * MAX_CHANNELS + chan];
     }
+
+    /// THE SLOT LAW (M27): is this slot EMPTY — not "does it exist".
+    /// schism's `csf_pattern_is_empty` exactly: no storage is empty, a
+    /// non-default LENGTH is content in its own right (someone set it),
+    /// and otherwise every cell must be blank. The writer has judged
+    /// patterns this way since M1 (`patternEmpty(pat) and rows == 64`);
+    /// this is that test, named, so the writer and the COUNT cannot
+    /// drift apart.
+    pub fn isBlank(self: *const Pattern) bool {
+        if (self.cells.len == 0) return true;
+        if (self.rows != 64) return false;
+        for (self.cells) |c| {
+            if (!c.isEmpty()) return false;
+        }
+        return true;
+    }
 };
 
 // -------------------------------------------------------------- sample
@@ -83,7 +99,37 @@ pub const Sample = struct {
     channels: u8 = 1,
     /// interleaved i16 frames (8-bit sources are scaled <<8), len = length*channels
     data: []i16 = &.{},
+
+    /// THE SLOT LAW (M27): schism's `csf_sample_is_empty`, field for
+    /// field. `Sample{}`'s own defaults ARE this state, which is the
+    /// invariant the pins hold: **blank() and isBlank() are twins**, so
+    /// a slot that was never touched is never counted, and a slot that
+    /// was touched always is.
+    pub fn isBlank(self: *const Sample) bool {
+        return self.data.len == 0 and
+            self.length == 0 and
+            nameIsBlank(self.name) and
+            nameIsBlank(self.filename) and
+            self.c5speed == 8363 and
+            self.vol == 64 and
+            self.global_vol == 64 and
+            self.default_pan == 0 and
+            !self.flags.loop and !self.flags.sustain and
+            self.loop_begin == 0 and self.loop_end == 0 and
+            self.sus_begin == 0 and self.sus_end == 0 and
+            self.vib_speed == 0 and self.vib_depth == 0 and
+            self.vib_rate == 0 and self.vib_type == 0;
+    }
 };
+
+/// IT pads its name fields with NULs and its editors with SPACES, so a
+/// name is blank when nothing legible survives (`name_is_blank`).
+pub fn nameIsBlank(s: []const u8) bool {
+    for (s) |c| {
+        if (c != 0 and c != ' ') return false;
+    }
+    return true;
+}
 
 // ---------------------------------------------------------- instrument
 pub const Envelope = struct {
@@ -135,6 +181,25 @@ pub const Envelope = struct {
         return out;
     }
 
+    /// THE SLOT LAW (M27), the delicate half: an envelope is blank when
+    /// it has no SHAPE and no flags. TWO node conventions are accepted
+    /// and that is deliberate — ours is the loader's 2-node floor (two
+    /// zero nodes, zero span: `envedit.degenerate`), schism's canonical
+    /// blank is `ticks 0,100 / values dv,dv`. Refusing schism's would
+    /// make a schism-saved song open here showing forty "used"
+    /// instruments, which is the whole point of the count.
+    pub fn isBlank(self: *const Envelope, dv: i8) bool {
+        if (self.on or self.loop or self.sustain or self.carry or self.filter) return false;
+        if (self.nodes != 2) return false;
+        if (self.loop_begin != 0 or self.loop_end != 0) return false;
+        if (self.sus_begin != 0 or self.sus_end != 0) return false;
+        const p0 = self.points[0];
+        const p1 = self.points[1];
+        const ours = p0.tick == 0 and p0.value == 0 and p1.tick == 0 and p1.value == 0;
+        const schism = p0.tick == 0 and p0.value == dv and p1.tick == 100 and p1.value == dv;
+        return ours or schism;
+    }
+
     pub fn unpack(bytes: []const u8) ?Envelope {
         if (bytes.len != PACK_LEN) return null;
         var env = Envelope{
@@ -183,6 +248,41 @@ pub const Instrument = struct {
     vol_env: Envelope = .{},
     pan_env: Envelope = .{},
     pitch_env: Envelope = .{},
+
+    /// THE SLOT LAW (M27): schism's `csf_instrument_is_empty`, with one
+    /// deliberate widening. The note map's SAMPLE column must be all
+    /// zero — **an instrument that names no sample cannot make a
+    /// sound**, which is the honest test — while the NOTE column is
+    /// accepted in either convention: the identity map schism and
+    /// `appendInstrument` both write, or the all-zero map `Instrument{}`
+    /// is born with. (VIII.2 makes the identity map the born state, so
+    /// blank() and isBlank() are twins on our side too; the tolerance is
+    /// for files, not for us.)
+    pub fn isBlank(self: *const Instrument) bool {
+        for (self.note_map, 0..) |e, n| {
+            if (e.sample != 0) return false;
+            if (e.note != 0 and e.note != @as(u8, @intCast(n))) return false;
+        }
+        return nameIsBlank(self.name) and nameIsBlank(self.filename) and
+            self.nna == 0 and self.dct == 0 and self.dca == 0 and
+            self.fadeout == 0 and
+            self.pps == 0 and self.ppc == 60 and
+            self.global_vol == 128 and
+            self.default_pan == (32 | 128) and
+            self.rand_vol == 0 and self.rand_pan == 0 and
+            self.filter_cutoff == 0 and self.filter_resonance == 0 and
+            self.midi_chan == 0 and
+            // schism spells "no MIDI" as -1 and we spell it 0; both are
+            // silent, and refusing theirs would mark every blank slot of
+            // a schism-saved song as used (the same widening as the note
+            // column above — tolerance for FILES, not for us: our own
+            // writer round-trips 0 as 0, so the twin invariant holds).
+            (self.midi_prog == 0 or self.midi_prog == 0xFF) and
+            (self.midi_bank == 0 or self.midi_bank == 0xFFFF) and
+            self.vol_env.isBlank(64) and
+            self.pan_env.isBlank(32) and
+            self.pitch_env.isBlank(32);
+    }
 };
 
 // -------------------------------------------------------------- module
@@ -543,6 +643,34 @@ pub const Module = struct {
         pat.* = .{ .rows = rows, .cells = cells };
     }
 
+    // ------------------------------------------------ THE SAVED COUNTS
+    //
+    // THE SLOT LAW's second half (M27): **the count is a save-time
+    // derivation.** Every slot exists; how many the FILE declares is the
+    // highest non-blank one, walked down from the top — schism's
+    // `csf_get_num_*`, which is why a tracker can hold 255 slots and
+    // still write a 12 KB song. Nothing above the writer calls these.
+
+    pub fn sampleCount(self: *const Module) usize {
+        var n = self.samples.len;
+        while (n > 0 and self.samples[n - 1].isBlank()) n -= 1;
+        return n;
+    }
+
+    pub fn instrumentCount(self: *const Module) usize {
+        var n = self.instruments.len;
+        while (n > 0 and self.instruments[n - 1].isBlank()) n -= 1;
+        return n;
+    }
+
+    /// Floored at 1: a song with no patterns has nowhere to put a note,
+    /// and schism floors it the same way (`csf_get_num_patterns`).
+    pub fn patternCount(self: *const Module) usize {
+        var n = self.patterns.len;
+        while (n > 1 and self.patterns[n - 1].isBlank()) n -= 1;
+        return n;
+    }
+
     /// Highest channel with any pattern content, +1 (min 4, max 64).
     pub fn usedChannels(self: *const Module) usize {
         var max_chan: usize = 0;
@@ -680,4 +808,119 @@ test "orderlist: the cap holds, and setOrders restores a whole list" {
     try t.expect(m.setOrders(&.{ 4, 5, 0xFF }));
     try t.expectEqualSlices(u8, &.{ 4, 5, 0xFF }, m.orders);
     try t.expect(!m.setOrders(&.{})); // nothing is not a list
+}
+
+// ------------------------------------------------- THE SLOT LAW (M27)
+//
+// THE TWINS INVARIANT, and the only genuinely new logic the law needs:
+// **`blank()` and `isBlank()` must be exact twins.** A slot nobody has
+// touched must never be counted, and a slot somebody HAS touched must
+// always be — otherwise the saved count disagrees with the screen, and
+// the disagreement only shows up as a lost instrument after a reload.
+
+test "slot law: a virgin Sample is blank, and any touch un-blanks it" {
+    const virgin = Sample{};
+    try t.expect(virgin.isBlank());
+
+    // one field at a time — each is somebody's decision, so each counts
+    var s = virgin;
+    s.name = "kick";
+    try t.expect(!s.isBlank());
+    s = virgin;
+    s.c5speed = 44100;
+    try t.expect(!s.isBlank());
+    s = virgin;
+    s.vol = 32;
+    try t.expect(!s.isBlank());
+    s = virgin;
+    s.flags.loop = true;
+    try t.expect(!s.isBlank());
+    s = virgin;
+    s.vib_depth = 4;
+    try t.expect(!s.isBlank());
+
+    // amber.it's LINER NOTES: a named slot with no PCM is CONTENT —
+    // somebody typed that name — which is why the trim leaves the
+    // corpus alone (schism agrees: `name_is_blank`).
+    s = virgin;
+    s.name = "  greetings to  ";
+    try t.expect(!s.isBlank());
+    // ... but IT's NUL/space padding is not a name
+    s.name = "    ";
+    try t.expect(s.isBlank());
+}
+
+test "slot law: a virgin Instrument is blank in BOTH note-map conventions" {
+    const virgin = Instrument{};
+    try t.expect(virgin.isBlank()); // the all-zero map
+
+    var ins = virgin; // ... and the identity map schism writes
+    for (&ins.note_map, 0..) |*e, n| e.* = .{ .note = @intCast(n), .sample = 0 };
+    try t.expect(ins.isBlank());
+
+    // a map that NAMES a sample is content, even with nothing else set
+    ins.note_map[60].sample = 1;
+    try t.expect(!ins.isBlank());
+
+    ins = virgin;
+    ins.vol_env.on = true;
+    try t.expect(!ins.isBlank());
+    ins = virgin;
+    ins.fadeout = 96;
+    try t.expect(!ins.isBlank());
+    ins = virgin;
+    ins.nna = 2;
+    try t.expect(!ins.isBlank());
+    ins = virgin;
+    ins.filter_cutoff = 0x80;
+    try t.expect(!ins.isBlank());
+}
+
+test "slot law: schism's blank envelope and its -1 MIDI read as blank here" {
+    var ins = Instrument{};
+    // schism's canonical blank envelopes: ticks 0,100 / values dv,dv
+    ins.vol_env.points[0] = .{ .tick = 0, .value = 64 };
+    ins.vol_env.points[1] = .{ .tick = 100, .value = 64 };
+    ins.pan_env.points[0] = .{ .tick = 0, .value = 32 };
+    ins.pan_env.points[1] = .{ .tick = 100, .value = 32 };
+    ins.pitch_env.points[0] = .{ .tick = 0, .value = 32 };
+    ins.pitch_env.points[1] = .{ .tick = 100, .value = 32 };
+    ins.midi_prog = 0xFF; // schism spells "none" as -1
+    ins.midi_bank = 0xFFFF;
+    try t.expect(ins.isBlank());
+
+    // a SHAPE is a shape in either convention
+    ins.vol_env.points[1] = .{ .tick = 100, .value = 0 };
+    try t.expect(!ins.isBlank());
+}
+
+test "slot law: the counts walk down from the top, and patterns floor at 1" {
+    const m = try Module.createEmpty(t.allocator, "t");
+    defer m.deinit();
+
+    // createEmpty: one empty pattern, no samples, no instruments
+    try t.expectEqual(@as(usize, 0), m.sampleCount());
+    try t.expectEqual(@as(usize, 0), m.instrumentCount());
+    try t.expectEqual(@as(usize, 1), m.patternCount()); // the floor
+
+    _ = try m.appendSample("a", "", 8363, 1, &[_]i16{ 1, 2, 3 });
+    _ = try m.appendSample("", "", 8363, 1, &[_]i16{ 4, 5, 6 });
+    try t.expectEqual(@as(usize, 2), m.sampleCount());
+    // blanking the TOP one drops the count; blanking a middle one does not
+    m.samples[1] = .{};
+    try t.expectEqual(@as(usize, 1), m.sampleCount());
+    m.samples[0] = .{};
+    try t.expectEqual(@as(usize, 0), m.sampleCount());
+
+    _ = try m.appendPattern(64);
+    _ = try m.appendPattern(64);
+    try t.expectEqual(@as(usize, 1), m.patternCount()); // all three empty
+    m.patterns[2].cells[0] = .{ .note = 61, .ins = 1 };
+    try t.expectEqual(@as(usize, 3), m.patternCount()); // ... the sparse table
+
+    // a RESIZED pattern is content even with nothing in it (schism's rule)
+    m.patterns[2].cells[0] = .{};
+    try t.expectEqual(@as(usize, 1), m.patternCount());
+    try m.resizePattern(2, 32);
+    try t.expectEqual(@as(usize, 3), m.patternCount());
 }

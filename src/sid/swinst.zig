@@ -95,6 +95,17 @@ pub const SwInstrument = struct {
         return @truncate(self.data[OFF_VIB]);
     }
 
+    /// THE SLOT LAW (M27): has anybody been in this slot? Blank means
+    /// SW's default body under a blank NAME — the two together, because
+    /// the default body is a real playable sound (saw-solo) that a tune
+    /// may legitimately use, and the name is what tells the two apart.
+    /// Twin of `blankInstrument()`, and the writer's COUNT rests on it.
+    pub fn isBlank(self: *const SwInstrument) bool {
+        if (!nameIsBlank(&self.name)) return false;
+        const b = blankInstrument();
+        return self.size == b.size and std.mem.eql(u8, &self.data, &b.data);
+    }
+
     /// Trimmed name (drops trailing spaces/zeros).
     pub fn nameTrim(self: *const SwInstrument) []const u8 {
         var end: usize = NAME_LEN;
@@ -196,6 +207,26 @@ pub fn defaultInstrument() SwInstrument {
     return inst;
 }
 
+/// THE SLOT LAW (M27): the UNINITIALIZED slot. SID-Wizard's own default
+/// instrument with NO NAME — m64: *"for SWM they show a default
+/// instrument, obviously without a name (or the name is all spaces), and
+/// one can always go to any instrument and just edit it."* An 8-space
+/// name is what SW pads with, so this is a legal `.swi` body that says
+/// "nobody has been here".
+pub fn blankInstrument() SwInstrument {
+    var inst = defaultInstrument();
+    inst.name = @splat(' ');
+    return inst;
+}
+
+/// SW pads its 8-char names with spaces (and hand-built ones with NULs).
+pub fn nameIsBlank(nm: *const [NAME_LEN]u8) bool {
+    for (nm) |c| {
+        if (c != ' ' and c != 0) return false;
+    }
+    return true;
+}
+
 /// Parse a .swi file (2-byte load address + body + 8-char name).
 pub fn parseSwiFile(bytes: []const u8) ParseError!SwInstrument {
     if (bytes.len < 2 + WF_TABLE + 3 + NAME_LEN) return ParseError.TooShort;
@@ -263,4 +294,42 @@ test "bass-drum.swi decodes to the researched values" {
     try std.testing.expectEqual(@as(u8, 0x88), pw0[0]);
     // terminator restored at [size]
     try std.testing.expectEqual(@as(u8, 0xFF), inst.byte(inst.size));
+}
+
+// ------------------------------------------------- THE SLOT LAW (M27)
+
+test "slot law: the blank SW slot is SW's default body under no name" {
+    const blank = blankInstrument();
+    try std.testing.expect(blank.isBlank());
+    try std.testing.expectEqualStrings("", blank.nameTrim());
+
+    // the DEFAULT instrument is the same body WITH a name — and a name
+    // is what tells "SID-Wizard handed me this" from "nobody has been
+    // here". NEW SWM's W01 is the named one, so a fresh module saves
+    // insamo 1 rather than 0.
+    const dflt = defaultInstrument();
+    try std.testing.expect(!dflt.isBlank());
+    try std.testing.expectEqualStrings("saw-solo", dflt.nameTrim());
+
+    // any byte of the body counts, name or no name
+    var b = blank;
+    b.data[OFF_AD] = 0x0A;
+    try std.testing.expect(!b.isBlank());
+    b = blank;
+    b.data[OFF_DEF_CHORD] = 3;
+    try std.testing.expect(!b.isBlank());
+
+    // NUL padding is not a name either (hand-built instruments)
+    b = blank;
+    b.name = @splat(0);
+    try std.testing.expect(b.isBlank());
+
+    // and the blank body survives the format: parse(write(blank)) == blank
+    var body: [MAX_SIZE + 1]u8 = undefined;
+    @memcpy(body[0..blank.size], blank.data[0..blank.size]);
+    body[blank.size] = blank.size;
+    const back = try parseBody(body[0 .. blank.size + 1], &blank.name);
+    try std.testing.expect(back.isBlank());
+    try std.testing.expectEqual(blank.size, back.size);
+    try std.testing.expectEqualSlices(u8, &blank.data, &back.data);
 }

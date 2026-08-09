@@ -67,6 +67,14 @@ pub fn write(gpa: std.mem.Allocator, mod: *const swmod.SwModule) Error![]u8 {
     if (mod.chords.len > 255 or mod.tempo_table.len > 255)
         return Error.TableTooLong;
 
+    // THE SLOT LAW (M27): the header's counts are DERIVED — the highest
+    // non-blank slot, floored by what the orderlists and instruments
+    // actually reference. In memory the bank and the table run to their
+    // caps; the file declares only what somebody filled.
+    const n_pat = mod.patternCount();
+    const n_ins = mod.instrumentCount();
+    const n_chord = mod.chordsSavedLen();
+
     var out: std.ArrayList(u8) = .{};
     errdefer out.deinit(gpa);
 
@@ -81,9 +89,9 @@ pub fn write(gpa: std.mem.Allocator, mod: *const swmod.SwModule) Error![]u8 {
     hdr[lay.hili] = mod.header.highlight;
     hdr[lay.defplen] = mod.header.default_pattern_len;
     hdr[lay.seqamo] = @intCast(mod.sequences.len);
-    hdr[lay.patamo] = @intCast(mod.patterns.len);
-    hdr[lay.insamo] = @intCast(mod.instruments.len);
-    hdr[lay.chordlen] = @intCast(mod.chords.len);
+    hdr[lay.patamo] = @intCast(n_pat);
+    hdr[lay.insamo] = @intCast(n_ins);
+    hdr[lay.chordlen] = @intCast(n_chord);
     hdr[lay.tempolen] = @intCast(mod.tempo_table.len);
     hdr[lay.driver] = mod.header.driver_type;
     hdr[lay.tuning] = mod.header.tuning_type;
@@ -98,7 +106,7 @@ pub fn write(gpa: std.mem.Allocator, mod: *const swmod.SwModule) Error![]u8 {
     }
 
     // ------------------------------------------------------- patterns
-    for (mod.patterns) |*p| {
+    for (mod.patterns[0..n_pat]) |*p| {
         if (p.rows_data.len > MAX_PATTERN_ROWS) return Error.PatternTooBig;
         var stream_len: usize = 1; // the terminator slot
         var i: usize = 0;
@@ -147,14 +155,14 @@ pub fn write(gpa: std.mem.Allocator, mod: *const swmod.SwModule) Error![]u8 {
     }
 
     // ---------------------------------------------------- instruments
-    for (mod.instruments) |*inst| {
+    for (mod.instruments[0..n_ins]) |*inst| {
         try out.appendSlice(gpa, inst.data[0..inst.size]);
         try out.append(gpa, inst.size); // sits where the $FF terminator was
         try out.appendSlice(gpa, &inst.name);
     }
 
     // ------------------------------------- chord + tempo + funktempos
-    try out.appendSlice(gpa, mod.chords);
+    try out.appendSlice(gpa, mod.chords[0..n_chord]);
     try out.appendSlice(gpa, mod.tempo_table);
     for (mod.subtune_tempos) |pair| {
         try out.append(gpa, pair[0]);
