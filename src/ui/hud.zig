@@ -1131,7 +1131,7 @@ fn headerInfo(st: *const State, buf: []u8) []const u8 {
         // the musical pages: edit target + the clock (live while
         // playing). The pure SWM grid never reaches this switch — the
         // early return above owns it, PAT-chip-free.
-        .pattern, .song, .mixer => std.fmt.bufPrint(buf[used..], "PAT {d:0>2}/{d:0>2}  SPD {d} BPM {d}", .{
+        .pattern, .song, .mixer => std.fmt.bufPrint(buf[used..], "PAT {X:0>2}/{X:0>2}  SPD {d} BPM {d}", .{
             st.pattern_idx,                                      st.n_patterns,
             if (st.playing) st.live_speed else defaultSpeed(st), if (st.playing) st.live_tempo else defaultTempo(st),
         }) catch "",
@@ -1257,7 +1257,7 @@ pub fn drawText(c: *TextCanvas, st: *const State) void {
                     if (pidx < sm.patterns.len) {
                         var cb: [5]u8 = undefined;
                         // 1-based, the SWM SONG matrix's own numbers
-                        const cap = std.fmt.bufPrint(&cb, ":{d:0>2}", .{pidx + 1}) catch "";
+                        const cap = std.fmt.bufPrint(&cb, ":{X:0>2}", .{pidx + 1}) catch "";
                         const ll = std.mem.trimRight(u8, label, " ").len;
                         c.putStr(4 + col * cw + ll, PATTERN_TOP, cap, theme.sw_phrase, theme.bg);
                         // ...and HOW MANY ROWS that phrase has (M26).
@@ -1268,7 +1268,7 @@ pub fn drawText(c: *TextCanvas, st: *const State) void {
                         // end rule in the grid carries the number.
                         const plen = sm.patterns[pidx].len();
                         var lb2: [4]u8 = undefined;
-                        const ls = std.fmt.bufPrint(&lb2, "{d}", .{plen}) catch "";
+                        const ls = std.fmt.bufPrint(&lb2, "{X}", .{plen}) catch "";
                         const chip_w = ls.len + 1; // the arrow is one cell
                         if (cw >= CHAN_W and plen > 0 and
                             ll + cap.len + 1 + chip_w <= cw - 1)
@@ -1736,7 +1736,7 @@ fn drawEndFace(
     const total = cw -| 1; // the trailing gap belongs BETWEEN columns
     if (total == 0) return;
     var nb: [4]u8 = undefined;
-    const num = std.fmt.bufPrint(&nb, "{d}", .{len}) catch "";
+    const num = std.fmt.bufPrint(&nb, "{X}", .{len}) catch "";
     // three widths, one shape: spaced when a dash can flank each side,
     // hugging (`─16─`) when only the dashes fit, and a bare rule when
     // not even the number does — at NOTE width the header has no room
@@ -2397,15 +2397,16 @@ pub fn drawLenPopup(c: *TextCanvas, st: *const State) void {
         const pidx = @min(st.swm_ptns[trk], sm.patterns.len -| 1);
         var lb: [8]u8 = undefined;
         const rows = if (pidx < sm.patterns.len) sm.patterns[pidx].len() else 0;
-        break :blk std.fmt.bufPrint(&buf, "{s}:{d:0>2}: {d} rows  ->", .{
+        break :blk std.fmt.bufPrint(&buf, "{s}:{X:0>2}: {X} rows  ->", .{
             std.mem.trimRight(u8, swTrackLabel(st, trk, &lb), " "), pidx + 1, rows,
         }) catch return;
-    } else std.fmt.bufPrint(&buf, "PAT {d:0>2}: {d} rows  ->", .{
-        st.pattern_idx, st.n_rows,
+    } else std.fmt.bufPrint(&buf, "PAT {X:0>2}: {X} rows  ->", .{
+        st.pattern_idx, itBlockLen(st),
     }) catch return;
     c.putStr(x0 + 3, y0 + 2, cur, theme.text, theme.bg);
     widgets.valueChip(c, x0 + 4 + cur.len, y0 + 2, 4, st.len_entry[0..st.len_entry_n], true, true);
-    const hint = if (sw) " 1-248  ENTER sets  ESC " else " 1-200  ENTER sets  ESC ";
+    // the rails read in the base the field types in (s48)
+    const hint = if (sw) " 1-F8  ENTER sets  ESC " else " 1-C8  ENTER sets  ESC ";
     if (hint.len + 4 < w)
         c.putStr(x0 + w - hint.len - 3, y0 + h - 1, hint, theme.text_dim, theme.header_bg);
 }
@@ -2489,12 +2490,12 @@ pub fn drawGotoPopup(c: *TextCanvas, st: *const State) void {
         widgets.frame(c, x0, y0, w, h, " GO TO PHRASE ");
         var lb: [8]u8 = undefined;
         const label = std.mem.trimRight(u8, swTrackLabel(st, trk, &lb), " ");
-        const cur = std.fmt.bufPrint(&buf, "{s} at {d:0>2}  ->", .{
+        const cur = std.fmt.bufPrint(&buf, "{s} at {X:0>2}  ->", .{
             label, @min(st.swm_ptns[@min(trk, swmod.MAX_TRACKS - 1)], sm.patterns.len -| 1) + 1,
         }) catch return;
         c.putStr(x0 + 3, y0 + 2, cur, theme.text, theme.bg);
         widgets.valueChip(c, x0 + 4 + cur.len, y0 + 2, 4, st.goto_entry[0..st.goto_entry_n], true, true);
-        const hint = std.fmt.bufPrint(&hbuf, " 1-{d}  SHIFT+arrows  ENTER  ESC ", .{
+        const hint = std.fmt.bufPrint(&hbuf, " 1-{X}  SHIFT+arrows  ENTER  ESC ", .{
             sm.patterns.len,
         }) catch " ENTER goes  ESC ";
         if (hint.len + 4 < w)
@@ -2502,10 +2503,10 @@ pub fn drawGotoPopup(c: *TextCanvas, st: *const State) void {
         return;
     }
     widgets.frame(c, x0, y0, w, h, " GO TO PATTERN ");
-    const cur = std.fmt.bufPrint(&buf, "at {d:0>2}  ->", .{st.pattern_idx}) catch return;
+    const cur = std.fmt.bufPrint(&buf, "at {X:0>2}  ->", .{st.pattern_idx}) catch return;
     c.putStr(x0 + 3, y0 + 2, cur, theme.text, theme.bg);
     widgets.valueChip(c, x0 + 4 + cur.len, y0 + 2, 4, st.goto_entry[0..st.goto_entry_n], true, true);
-    const hint = std.fmt.bufPrint(&hbuf, " 0-{d}  SHIFT+arrows  ENTER  ESC ", .{
+    const hint = std.fmt.bufPrint(&hbuf, " 0-{X}  SHIFT+arrows  ENTER  ESC ", .{
         st.n_patterns -| 1,
     }) catch " ENTER goes  ESC ";
     if (hint.len + 4 < w)

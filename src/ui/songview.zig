@@ -319,8 +319,8 @@ fn drawOrders(
             c.putRepeat(x0, y, STRIP_X - 1, ' ', theme.text, rbg);
         if (on_playhead) c.put(x0 - 1, y, '>', theme.accent_hot, theme.bg);
 
-        // ORD
-        const num = std.fmt.bufPrint(buf, "{d:0>3}", .{idx}) catch "";
+        // ORD — hex, like everything numbered on this screen (s48)
+        const num = std.fmt.bufPrint(buf, "{X:0>2}", .{idx}) catch "";
         c.putStr(x0 + ORD_X, y, num, if (on_cursor) theme.rownum_beat else theme.rownum, rbg);
 
         // PAT — the cell the cursor edits
@@ -354,7 +354,7 @@ fn drawOrders(
         // past where the song stops, nothing has a time — it never plays
         const ended = idx >= tl.ends;
         const rows = patRows(m, o);
-        const len = std.fmt.bufPrint(buf, "{d:0>3}", .{rows}) catch "";
+        const len = std.fmt.bufPrint(buf, "{X:0>2}", .{rows}) catch "";
         c.putStr(x0 + LEN_X, y, len, theme.text_dim, rbg);
         var tb: [8]u8 = undefined;
         c.putStr(

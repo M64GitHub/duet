@@ -163,7 +163,8 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         if (on_cursor_row)
             c.putRepeat(2, y, @min(POS_W + n_vis * CELL_W + 2, w -| 2), ' ', theme.text, theme.cursor_row_bg);
         const rbg = if (on_cursor_row) theme.cursor_row_bg else theme.bg;
-        const num = std.fmt.bufPrint(&buf, "{d:0>3}", .{pos}) catch "";
+        // the POSITION down the track, hex like the matrix cells (s48)
+        const num = std.fmt.bufPrint(&buf, "{X:0>2}", .{pos}) catch "";
         c.putStr(3, y, num, if (on_cursor_row) theme.rownum_beat else theme.rownum, rbg);
 
         for (0..n_vis) |col| {

@@ -166,16 +166,22 @@ pub fn key(seq: []const u8, pos: usize, ctx: Ctx, k: Key) Action {
 }
 
 fn charAt(seq: []const u8, step: ?swmod.SeqStep, ctx: Ctx, ch: u8) Action {
-    const digit: ?u8 = if (ch >= '0' and ch <= '9') ch - '0' else null;
+    // THE ALPHABET IS THE FIELD'S, not the screen's (patedit's rule, one
+    // grid over): a-f are digits on a PATTERN or a JUMP row — addresses,
+    // shown in hex since s48 — and stay hotkeys on a transpose, a volume
+    // or a tempo, which are quantities and count in tens. `typeInto`
+    // owns that split; here we only ask whether the key looks numeric at
+    // all, so the past-the-end signpost fires for the same keys it did.
+    const numeric = ordedit.hexDigit(ch) != null;
     const s = step orelse {
         // past the ragged end nothing is standing under the cursor —
         // only keys that MEAN something here get the signpost, the rest
         // stay hotkeys (the pattern hop, the transport)
-        if (digit != null or kindKey(ch) != null) return .{ .refuse = PAST_END };
+        if (numeric or kindKey(ch) != null) return .{ .refuse = PAST_END };
         return .pass;
     };
 
-    if (digit) |d| return typeInto(seq, s.entry, ctx, d);
+    if (numeric) return typeInto(seq, s.entry, ctx, ch);
 
     return switch (kindKey(ch) orelse return .pass) {
         .transpose => switch (s.entry) {
@@ -193,7 +199,7 @@ fn charAt(seq: []const u8, step: ?swmod.SeqStep, ctx: Ctx, ch: u8) Action {
         },
         .jump => switch (s.entry) {
             .jump => |tgt| if (tgt & 0x80 == 0)
-                .{ .refuse = "already a JUMP - digits pick the row it loops to" }
+                .{ .refuse = "already a JUMP - 0-F pick the row it loops to" }
             else
                 .{ .set = .{ .jump = 0 } },
             else => .{ .set = .{ .jump = 0 } }, // row 0: loop to the start
@@ -234,33 +240,47 @@ fn kindKey(ch: u8) ?Kind {
 }
 
 /// A digit, into whatever number the entry carries (IT shift-entry via
-/// ordedit.typeDigit — same overflow-restarts rule, same feel).
-fn typeInto(seq: []const u8, e: swmod.SeqEntry, ctx: Ctx, d: u8) Action {
+/// ordedit's helpers — same overflow-restarts rule, same feel). ADDRESSES
+/// type in HEX since s48 (the pattern number, and the jump's row) because
+/// that is the base the matrix SHOWS them in; the QUANTITIES beside them
+/// keep base 10 — a transpose is semitones, a volume is a level, and a
+/// tempo is a tempo.
+fn typeInto(seq: []const u8, e: swmod.SeqEntry, ctx: Ctx, ch: u8) Action {
+    // hex for the addresses, decimal for the quantities — and a field
+    // that does not have this character in its alphabet passes it on
+    const hexd = ordedit.hexDigit(ch) orelse return .pass;
+    const dec: ?u8 = if (ch >= '0' and ch <= '9') ch - '0' else null;
     switch (e) {
         .pattern => |p| return .{ .set = .{
-            .pattern = ordedit.typeDigit(p, d, ctx.max_pattern),
+            .pattern = ordedit.typeHexDigit(p, hexd, ctx.max_pattern),
         } },
         .transpose => |v| {
             // digits type the MAGNITUDE, the sign stays ('t' flips it)
+            const d = dec orelse return .pass;
             const cap: u8 = if (v < 0) @abs(TR_MIN) else @intCast(TR_MAX);
             const mag = ordedit.typeDigit(@abs(v), d, cap);
             const signed: i8 = @intCast(@min(mag, @abs(TR_MIN)));
             return .{ .set = .{ .transpose = if (v < 0) -signed else signed } };
         },
-        .volume => |v| return .{ .set = .{ .volume = ordedit.typeDigit(v, d, VOL_MAX) } },
-        .tempo => |v| return .{ .set = .{ .tempo = ordedit.typeDigit(v, d, TEMPO_MAX) } },
+        .volume => |v| return .{ .set = .{
+            .volume = ordedit.typeDigit(v, dec orelse return .pass, VOL_MAX),
+        } },
+        .tempo => |v| return .{ .set = .{
+            .tempo = ordedit.typeDigit(v, dec orelse return .pass, TEMPO_MAX),
+        } },
         .jump => |tgt| {
             if (tgt & 0x80 != 0) {
                 // subtunes count 1-based on screen, like the picker
+                const d = dec orelse return .pass;
                 const subs: u8 = @intCast(@min(ctx.n_subtunes, 0x7F));
                 const shown = ordedit.typeDigit((tgt & 0x7F) + 1, d, subs);
                 return .{ .set = .{ .jump = 0x80 | (@max(shown, 1) - 1) } };
             }
             // typed digits are the ROW; the byte offset is storage
             const last: u8 = @intCast(@min(ctx.n_entries -| 1, 0x7F));
-            const row = ordedit.typeDigit(
+            const row = ordedit.typeHexDigit(
                 @intCast(@min(swmod.seqEntryAt(seq, tgt), 0x7F)),
-                d,
+                hexd,
                 last,
             );
             const off = swmod.seqByteAt(seq, row);
@@ -268,7 +288,7 @@ fn typeInto(seq: []const u8, e: swmod.SeqEntry, ctx: Ctx, d: u8) Action {
         },
         // a mark has no digits to shift: typing starts a fresh pattern
         .separator, .end => return .{ .set = .{
-            .pattern = ordedit.typeDigit(0, d, ctx.max_pattern),
+            .pattern = ordedit.typeHexDigit(0, hexd, ctx.max_pattern),
         } },
     }
 }
@@ -326,9 +346,9 @@ pub fn hint(seq: []const u8, pos: usize, ctx: Ctx, w: usize, buf: []u8) []const 
     };
     return switch (step.entry) {
         .pattern => if (wide)
-            "digits set the pattern  -  t/v/s seq-FX, j/u jumps, '+' rule, '-' END  -  n repeat, N new, DEL drop"
+            "0-F set the pattern  -  t/v/s seq-FX, j/u jumps, '+' rule, '-' END  -  n repeat, N new, DEL drop"
         else
-            "digits=pattern  t/v/s FX  j/u jump  '+' rule  '-' END  n/N/DEL",
+            "0-F=pattern  t/v/s FX  j/u jump  '+' rule  '-' END  n/N/DEL",
         .transpose => if (wide)
             "TRANSPOSE: digits set the amount, 't' flips the sign, Shift+arrows count through zero"
         else

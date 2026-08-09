@@ -875,10 +875,10 @@ pub const Store = struct {
 /// A scope's name, as the popup titles it and the status line names it.
 pub fn scopeName(scope: Scope, buf: []u8) []const u8 {
     return switch (scope) {
-        .it_pattern => |p| std.fmt.bufPrint(buf, "PATTERN {d:0>2}", .{p}) catch "PATTERN",
+        .it_pattern => |p| std.fmt.bufPrint(buf, "PATTERN {X:0>2}", .{p}) catch "PATTERN",
         // 1-BASED, like every SWM-side surface: patterns[0] IS pattern
         // number 1 (the captions, the matrix, ^G all agree — s25)
-        .swm_pattern => |p| std.fmt.bufPrint(buf, "SW PHRASE {d:0>2}", .{p + 1}) catch "SW PHRASE",
+        .swm_pattern => |p| std.fmt.bufPrint(buf, "SW PHRASE {X:0>2}", .{p + 1}) catch "SW PHRASE",
         .swi => |s| std.fmt.bufPrint(buf, "{c}{d:0>2}", .{
             @as(u8, if (s.bank == .pool) 'S' else 'W'),
             s.idx + 1,
@@ -958,10 +958,10 @@ pub fn addrText(addr: Addr, buf: []u8) []const u8 {
             1 => "PAN-ENV",
             else => "PITCH-ENV",
         },
-        .order => |o| std.fmt.bufPrint(buf, "ORDER {d:0>3}", .{o}) catch "order",
+        .order => |o| std.fmt.bufPrint(buf, "ORDER {X:0>2}", .{o}) catch "order",
         .orders_all => "STRUCTURE", // insert, delete, a new section
         .seq_all => "SEQUENCE", // describe() diffs the blobs into a row
-        .pattern_count => |p| std.fmt.bufPrint(buf, "NEW PATTERN {d:0>2}", .{p}) catch "new pattern",
+        .pattern_count => |p| std.fmt.bufPrint(buf, "NEW PATTERN {X:0>2}", .{p}) catch "new pattern",
         // the FIELD name is the editor's vocabulary, not this module's —
         // hud.undoWhere finishes the label (same split as .smp_field)
         .chan_field => |c| std.fmt.bufPrint(buf, "CH{d:0>2}", .{c.chan + 1}) catch "channel",
@@ -1165,10 +1165,10 @@ pub fn describe(rec: Record, sd: bool, buf: []u8) []const u8 {
             }) catch where;
         },
         // the snapshot class (II.2): the line is the two lengths
-        .pat_len => std.fmt.bufPrint(buf, "{s}  {d} > {d} rows", .{
+        .pat_len => std.fmt.bufPrint(buf, "{s}  {X} > {X} rows", .{
             where, valGeo(rec.before).rows, valGeo(rec.after).rows,
         }) catch where,
-        .swm_pat_len => std.fmt.bufPrint(buf, "{s}  {d} > {d} rows", .{
+        .swm_pat_len => std.fmt.bufPrint(buf, "{s}  {X} > {X} rows", .{
             where, valText(rec.before).len / 4, valText(rec.after).len / 4,
         }) catch where,
         // a chord edit reads as the table's two sizes — the popup line
@@ -1267,7 +1267,7 @@ fn describeSeqDiff(before: []const u8, after: []const u8, buf: []u8) ?[]const u8
             // a value or kind edit in place
             if (sb == null or sa == null) return null;
             if (std.meta.eql(sb.?.entry, sa.?.entry)) continue;
-            return std.fmt.bufPrint(buf, "ROW {d:0>3}  {s} > {s}", .{
+            return std.fmt.bufPrint(buf, "ROW {X:0>2}  {s} > {s}", .{
                 row,
                 swmod.entryText(swmod.displayEntry(before, sb.?.entry), &tb),
                 swmod.entryText(swmod.displayEntry(after, sa.?.entry), &ta),
@@ -1277,14 +1277,14 @@ fn describeSeqDiff(before: []const u8, after: []const u8, buf: []u8) ?[]const u8
             // one entry appeared: the first place they diverge is it
             if (sa == null) return null;
             if (sb != null and std.meta.eql(sb.?.entry, sa.?.entry)) continue;
-            return std.fmt.bufPrint(buf, "ROW {d:0>3}  + {s}", .{
+            return std.fmt.bufPrint(buf, "ROW {X:0>2}  + {s}", .{
                 row, swmod.entryText(swmod.displayEntry(after, sa.?.entry), &ta),
             }) catch null;
         }
         if (nb == na + 1) {
             if (sb == null) return null;
             if (sa != null and std.meta.eql(sb.?.entry, sa.?.entry)) continue;
-            return std.fmt.bufPrint(buf, "ROW {d:0>3}  - {s}", .{
+            return std.fmt.bufPrint(buf, "ROW {X:0>2}  - {s}", .{
                 row, swmod.entryText(swmod.displayEntry(before, sb.?.entry), &tb),
             }) catch null;
         }
@@ -1778,28 +1778,30 @@ test "describe: a sequence blob pair reads as the one row that moved" {
         .before = .{ .blob = &base },
         .after = .{ .blob = &[_]u8{ 0x01, 0xA5, 0x07, 0xFF, 0x02 } },
     };
-    try t.expectEqualStrings("ROW 002  02 > 07", describe(val, false, &buf));
+    // the row is a POSITION and the entries are pattern numbers: hex
+    // both, like the matrix they came off (s48)
+    try t.expectEqualStrings("ROW 02  02 > 07", describe(val, false, &buf));
     // a kind change reads the same way
     const kind = Record{
         .addr = .seq_all,
         .before = .{ .blob = &base },
         .after = .{ .blob = &[_]u8{ 0x01, 0x8E, 0x02, 0xFF, 0x02 } },
     };
-    try t.expectEqualStrings("ROW 001  V05 > -02", describe(kind, false, &buf));
+    try t.expectEqualStrings("ROW 01  V05 > -02", describe(kind, false, &buf));
     // an insert names the row that appeared; jump operands stay ROWS
     const ins = Record{
         .addr = .seq_all,
         .before = .{ .blob = &base },
         .after = .{ .blob = &[_]u8{ 0x01, 0x03, 0xA5, 0x02, 0xFF, 0x03 } },
     };
-    try t.expectEqualStrings("ROW 001  + 03", describe(ins, false, &buf));
+    try t.expectEqualStrings("ROW 01  + 03", describe(ins, false, &buf));
     // a delete names what went
     const del = Record{
         .addr = .seq_all,
         .before = .{ .blob = &base },
         .after = .{ .blob = &[_]u8{ 0x01, 0x02, 0xFF, 0x01 } },
     };
-    try t.expectEqualStrings("ROW 001  - V05", describe(del, false, &buf));
+    try t.expectEqualStrings("ROW 01  - V05", describe(del, false, &buf));
     // scope names come from the matrix's own column headers
     var nb: [24]u8 = undefined;
     try t.expectEqualStrings(
@@ -1883,7 +1885,8 @@ test "pat_len: the geometry snapshot survives the store by reference" {
     // the SAME pointer, not a copy — restoring it restores the cells
     try t.expectEqual(@as([*]itf.Cell, &cells), u[0].before.pat_geo.cells.ptr);
     var buf: [80]u8 = undefined;
-    try t.expectEqualStrings("LENGTH  64 > 8 rows", describe(u[0], false, &buf));
+    // 64 rows -> 8, and a LENGTH reads hex on screen now (s48)
+    try t.expectEqualStrings("LENGTH  40 > 8 rows", describe(u[0], false, &buf));
 }
 
 // SAVE-POINT TRACKING (II.4): the `*` disappears when you undo back
@@ -2046,7 +2049,7 @@ test "describe: an swm_pat_len blob pair reads as the two lengths" {
     s.push(.{ .swm_pattern = 0 }, .swm_pat_len, .{ .blob = &before }, .{ .blob = &after }, 1);
     const u = s.step(.{ .swm_pattern = 0 }, .undo).?;
     var buf: [80]u8 = undefined;
-    try t.expectEqualStrings("LENGTH  40 > 8 rows", describe(u[0], false, &buf));
+    try t.expectEqualStrings("LENGTH  28 > 8 rows", describe(u[0], false, &buf)); // 40 rows, hex
     var nbuf: [32]u8 = undefined;
     // 1-BASED, the phrase convention (patterns[0] IS pattern number 1)
     try t.expectEqualStrings("SW PHRASE 01", scopeName(.{ .swm_pattern = 0 }, &nbuf));

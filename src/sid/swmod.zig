@@ -1048,9 +1048,15 @@ pub fn seqReplace(
 /// One glance-friendly text per entry, four glyphs at most: patterns
 /// read as numbers and everything else as a symbol. Subtune jumps count
 /// 1-based, like the SUBTUNE picker above the matrix.
+/// THE NUMBERS ON SCREEN ARE HEX (m64, s48): pattern numbers, lengths
+/// and positions all read in base 16, the tracker's own base — the row
+/// gutter and the instrument columns always did, and mixing bases
+/// inside one row is the thing that makes a number need a second look.
+/// Musical quantities keep base 10 here (transpose is semitones), and
+/// so do COUNTS elsewhere: a quantity is not an address.
 pub fn entryText(e: SeqEntry, out: *[4]u8) []const u8 {
     return switch (e) {
-        .pattern => |p| std.fmt.bufPrint(out, "{d:0>2}", .{p}) catch "??",
+        .pattern => |p| std.fmt.bufPrint(out, "{X:0>2}", .{p}) catch "??",
         .transpose => |s| if (s == 0)
             " 00"
         else
@@ -1064,7 +1070,11 @@ pub fn entryText(e: SeqEntry, out: *[4]u8) []const u8 {
         .jump => |target| if (target & 0x80 != 0)
             (std.fmt.bufPrint(out, "U{d:0>2}", .{(target & 0x7F) + 1}) catch "U??")
         else
-            (std.fmt.bufPrint(out, "J{d:0>3}", .{target}) catch "J???"),
+            // the operand is a ROW NUMBER (displayEntry converts it), so
+            // it is a position and reads hex like every other one. The
+            // SUBTUNE above is not: it matches the subtune SELECTOR,
+            // which counts 1-based in words.
+            (std.fmt.bufPrint(out, "J{X:0>2}", .{target}) catch "J??"),
     };
 }
 
@@ -1575,7 +1585,11 @@ test "patternStreamLen mirrors the writer's per-row arithmetic" {
 
 test "entryText/displayEntry: glyphs, and the operand-as-row convention" {
     var b: [4]u8 = undefined;
+    // ADDRESSES ARE HEX (s48): the pattern number and the jump's row.
+    // The QUANTITIES beside them are not — transpose is semitones, and
+    // volume/tempo are levels.
     try std.testing.expectEqualStrings("05", entryText(.{ .pattern = 5 }, &b));
+    try std.testing.expectEqualStrings("1F", entryText(.{ .pattern = 31 }, &b));
     try std.testing.expectEqualStrings("-02", entryText(.{ .transpose = -2 }, &b));
     try std.testing.expectEqualStrings("+15", entryText(.{ .transpose = 15 }, &b));
     try std.testing.expectEqualStrings(" 00", entryText(.{ .transpose = 0 }, &b));
@@ -1583,7 +1597,8 @@ test "entryText/displayEntry: glyphs, and the operand-as-row convention" {
     try std.testing.expectEqualStrings("S06", entryText(.{ .tempo = 6 }, &b));
     try std.testing.expectEqualStrings("----", entryText(.{ .separator = 0xF0 }, &b));
     try std.testing.expectEqualStrings("END", entryText(.end, &b));
-    try std.testing.expectEqualStrings("J005", entryText(.{ .jump = 5 }, &b));
+    try std.testing.expectEqualStrings("J05", entryText(.{ .jump = 5 }, &b));
+    try std.testing.expectEqualStrings("J0A", entryText(.{ .jump = 10 }, &b));
     // subtune jumps read 1-based, like the SUBTUNE picker
     try std.testing.expectEqualStrings("U01", entryText(.{ .jump = 0x80 }, &b));
     try std.testing.expectEqualStrings("U03", entryText(.{ .jump = 0x82 }, &b));

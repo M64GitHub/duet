@@ -3292,7 +3292,7 @@ fn patternNav(st: *hud.State, k: anytype) bool {
 /// walking into its end reads as a broken key (session 24).
 fn reportPattern(st: *hud.State) void {
     var buf: [40]u8 = undefined;
-    st.setStatus(std.fmt.bufPrint(&buf, "PATTERN {d:0>2} of {d:0>2}", .{
+    st.setStatus(std.fmt.bufPrint(&buf, "PATTERN {X:0>2} of {X:0>2}", .{
         st.pattern_idx, st.n_patterns,
     }) catch "");
 }
@@ -3329,7 +3329,7 @@ fn swPatternBrowse(sess: *Session, st: *hud.State, delta: i32, hop: bool, press:
             st.confirm_pat_until = st.frame_no + hud.CONFIRM_FRAMES;
             st.setStatusImportant(std.fmt.bufPrint(
                 &buf,
-                "{s}: phrase {d:0>2} is the last - press + again to MAKE {d:0>2}",
+                "{s}: phrase {X:0>2} is the last - press + again to MAKE {X:0>2}",
                 .{ label, @as(usize, @intCast(cur + 1)), @as(usize, @intCast(n + 1)) },
             ) catch "press + again to make another phrase");
         }
@@ -3344,7 +3344,7 @@ fn swPatternBrowse(sess: *Session, st: *hud.State, delta: i32, hop: bool, press:
     else
         @mod(cur + delta, n);
     if (next == cur) {
-        st.setStatus(std.fmt.bufPrint(&buf, "{s}: pattern {d:0>2} - the {s}", .{
+        st.setStatus(std.fmt.bufPrint(&buf, "{s}: pattern {X:0>2} - the {s}", .{
             label,                                               @as(usize, @intCast(cur + 1)),
             @as([]const u8, if (delta > 0) "last" else "first"),
         }) catch "");
@@ -3354,8 +3354,8 @@ fn swPatternBrowse(sess: *Session, st: *hud.State, delta: i32, hop: bool, press:
     st.follow = false; // browsing = the screen is yours, not the transport's
     syncPattern(st);
     // 1-based, the SWM SONG matrix's own numbers (and the caption's) —
-    // as usize: {d:0>2} on a SIGNED int prints a '+' (Zig 0.15)
-    st.setStatus(std.fmt.bufPrint(&buf, "{s}: pattern {d:0>2} of {d:0>2}", .{
+    // as usize: a 0-padded SIGNED int prints a '+' (Zig 0.15)
+    st.setStatus(std.fmt.bufPrint(&buf, "{s}: pattern {X:0>2} of {X:0>2}", .{
         label, @as(usize, @intCast(next + 1)), @as(usize, @intCast(n)),
     }) catch "");
     return true;
@@ -3389,7 +3389,7 @@ fn swmMakePhrase(sess: *Session, st: *hud.State, trk: usize, label: []const u8) 
     st.swm_ptns[trk] = idx;
     st.follow = false;
     syncPattern(st);
-    st.setStatus(std.fmt.bufPrint(&buf, "{s}: phrase {d:0>2} MADE ({d} rows, empty) - " ++
+    st.setStatus(std.fmt.bufPrint(&buf, "{s}: phrase {X:0>2} MADE ({X} rows, empty) - " ++
         "N on the SWM SONG matrix places it", .{
         label, idx + 1, sm.patterns[idx].len(),
     }) catch "phrase created");
@@ -3411,7 +3411,7 @@ fn swComboText(st: *const hud.State, prefix: []const u8, buf: []u8) []const u8 {
     var n: usize = 0;
     n = (std.fmt.bufPrint(buf, "{s}", .{prefix}) catch return prefix).len;
     for (0..@min(sm.tracks(), swmod.MAX_TRACKS)) |t| {
-        const s = std.fmt.bufPrint(buf[n..], " {d:0>2}", .{
+        const s = std.fmt.bufPrint(buf[n..], " {X:0>2}", .{
             @min(st.swm_ptns[t], sm.patterns.len -| 1) + 1,
         }) catch break;
         n += s.len;
@@ -3513,11 +3513,11 @@ fn growSong(sess: *Session, st: *hud.State) void {
 
     var buf: [96]u8 = undefined;
     st.setStatus(if (placed)
-        (std.fmt.bufPrint(&buf, "PATTERN {d:0>2} created, {d} rows - placed at order {d:0>3}", .{
+        (std.fmt.bufPrint(&buf, "PATTERN {X:0>2} created, {X} rows - placed at order {X:0>2}", .{
             idx, rows, at,
         }) catch "pattern created")
     else
-        (std.fmt.bufPrint(&buf, "PATTERN {d:0>2} created, {d} rows - the order list is FULL, " ++
+        (std.fmt.bufPrint(&buf, "PATTERN {X:0>2} created, {X} rows - the order list is FULL, " ++
             "so it is in no order yet", .{ idx, rows }) catch "pattern created"));
 }
 
@@ -3751,7 +3751,7 @@ fn applyNewPattern(sess: *Session, st: *hud.State, idx: usize) void {
     st.n_patterns = @max(m.patterns.len, 1);
     st.dirty = true;
     var buf: [64]u8 = undefined;
-    st.setStatus(std.fmt.bufPrint(&buf, "pattern {d:0>2} created, {d} rows", .{
+    st.setStatus(std.fmt.bufPrint(&buf, "pattern {X:0>2} created, {X} rows", .{
         new_idx, m.patterns[new_idx].rows,
     }) catch "pattern created");
 }
@@ -4351,11 +4351,11 @@ fn swmCreatePattern(sess: *Session, st: *hud.State, on_cursor: bool) void {
     sess.dirty = true; // creates are STICKY (the II.4 list)
     st.dirty = true;
     st.setStatus((if (placed != null)
-        std.fmt.bufPrint(&buf, "PATTERN {d:0>2} created ({d} rows) - placed at row {d:0>3}", .{
+        std.fmt.bufPrint(&buf, "PATTERN {X:0>2} created ({X} rows) - placed at row {X:0>2}", .{
             num, sm.patterns[idx].len(), st.seq_pos,
         })
     else
-        std.fmt.bufPrint(&buf, "PATTERN {d:0>2} created ({d} rows) - this track is FULL " ++
+        std.fmt.bufPrint(&buf, "PATTERN {X:0>2} created ({X} rows) - this track is FULL " ++
             "(126 bytes), so it is placed nowhere yet", .{
             num, sm.patterns[idx].len(),
         })) catch "pattern created");
@@ -7884,7 +7884,7 @@ fn swEndRefusal(st: *hud.State, sess: *const Session, ch: u8) void {
     }
     var lb: [8]u8 = undefined;
     var buf: [96]u8 = undefined;
-    st.setStatus(std.fmt.bufPrint(&buf, "{s}: phrase {d:0>2} ends at row {X:0>2} - 'l' grows it", .{
+    st.setStatus(std.fmt.bufPrint(&buf, "{s}: phrase {X:0>2} ends at row {X:0>2} - 'l' grows it", .{
         swColLabel(sm, trk, &lb), pidx + 1, plen - 1,
     }) catch "");
 }
@@ -10211,7 +10211,7 @@ fn applyPatternLength(
     }
     st.dirty = true;
     syncPattern(st);
-    st.setStatus(std.fmt.bufPrint(&buf, "PAT {d:0>2} = {d} rows", .{
+    st.setStatus(std.fmt.bufPrint(&buf, "PAT {X:0>2} = {X} rows", .{
         st.pattern_idx, rows,
     }) catch "LENGTH SET");
 }
@@ -10235,7 +10235,7 @@ fn applySwPatternLength(sess: *Session, st: *hud.State, trk: usize, new_rows: u1
     var lb: [8]u8 = undefined;
     const label = swColLabel(sm, trk, &lb);
     if (p.len() == new_rows) {
-        st.setStatus(std.fmt.bufPrint(&buf, "{s}: phrase {d:0>2} is {d} rows already", .{
+        st.setStatus(std.fmt.bufPrint(&buf, "{s}: phrase {X:0>2} is {X} rows already", .{
             label, pidx + 1, new_rows,
         }) catch "");
         return;
@@ -10245,7 +10245,7 @@ fn applySwPatternLength(sess: *Session, st: *hud.State, trk: usize, new_rows: u1
     if (new_rows > p.len()) {
         const need = swmod.patternStreamLen(p.rows_data) + (new_rows - p.len());
         if (need > sww.MAX_PATTERN_BYTES) {
-            st.setStatusImportant(std.fmt.bufPrint(&buf, "{s}: {d} rows won't fit the file ({d}/{d} stream bytes)", .{
+            st.setStatusImportant(std.fmt.bufPrint(&buf, "{s}: {X} rows won't fit the file ({d}/{d} stream bytes)", .{
                 label, new_rows, need, sww.MAX_PATTERN_BYTES,
             }) catch "PHRASE LENGTH: over the format's stream budget");
             return;
@@ -10255,7 +10255,7 @@ fn applySwPatternLength(sess: *Session, st: *hud.State, trk: usize, new_rows: u1
     var abuf: [swmod.ROWS_CAP * 4]u8 = undefined;
     const before = packSwRows(p.rows_data, &bbuf);
     if (!sm.setPatternLen(pidx, new_rows)) {
-        st.setStatus(std.fmt.bufPrint(&buf, "{s}: phrase {d:0>2} is read-only (foreign size)", .{
+        st.setStatus(std.fmt.bufPrint(&buf, "{s}: phrase {X:0>2} is read-only (foreign size)", .{
             label, pidx + 1,
         }) catch "PHRASE LENGTH: read-only");
         return;
@@ -10289,11 +10289,11 @@ fn applySwPatternLength(sess: *Session, st: *hud.State, trk: usize, new_rows: u1
         sn += w.len;
     }
     st.setStatus(if (sn > 0)
-        std.fmt.bufPrint(&buf, "{s}: phrase {d:0>2} = {d} rows (also on {s})", .{
+        std.fmt.bufPrint(&buf, "{s}: phrase {X:0>2} = {X} rows (also on {s})", .{
             label, pidx + 1, new_rows, sib[0..sn],
         }) catch "LENGTH SET"
     else
-        std.fmt.bufPrint(&buf, "{s}: phrase {d:0>2} = {d} rows", .{
+        std.fmt.bufPrint(&buf, "{s}: phrase {X:0>2} = {X} rows", .{
             label, pidx + 1, new_rows,
         }) catch "LENGTH SET");
 }
@@ -11414,7 +11414,9 @@ fn runSession(
                             .Escape => st.goto_popup = false,
                             .Enter => {
                                 if (st.goto_entry_n > 0) {
-                                    const v = std.fmt.parseInt(u32, st.goto_entry[0..st.goto_entry_n], 10) catch 0;
+                                    // HEX, like the number it is about to
+                                    // match on screen (s48)
+                                    const v = std.fmt.parseInt(u32, st.goto_entry[0..st.goto_entry_n], 16) catch 0;
                                     if (st.goto_sw) |trk8| {
                                         // the SW flavour: 1-based, into
                                         // ONE column's phrase
@@ -11427,11 +11429,11 @@ fn runSession(
                                                 st.follow = false;
                                                 st.cursor_row = 0;
                                                 syncPattern(&st);
-                                                st.setStatus(std.fmt.bufPrint(&gb, "{s}: pattern {d:0>2} of {d:0>2}", .{
+                                                st.setStatus(std.fmt.bufPrint(&gb, "{s}: pattern {X:0>2} of {X:0>2}", .{
                                                     swColLabel(sm, trk, &lb), v, sm.patterns.len,
                                                 }) catch "");
                                             } else {
-                                                st.setStatus(std.fmt.bufPrint(&gb, "no phrase {d} - the module has 01-{d:0>2}", .{
+                                                st.setStatus(std.fmt.bufPrint(&gb, "no phrase {X} - the module has 01-{X:0>2}", .{
                                                     v, sm.patterns.len,
                                                 }) catch "no such phrase");
                                             }
@@ -11445,7 +11447,7 @@ fn runSession(
                                         reportPattern(&st);
                                     } else {
                                         var gb: [56]u8 = undefined;
-                                        st.setStatus(std.fmt.bufPrint(&gb, "no pattern {d} - the song has {d}", .{
+                                        st.setStatus(std.fmt.bufPrint(&gb, "no pattern {X} - the song has {X}", .{
                                             v, st.n_patterns,
                                         }) catch "no such pattern");
                                     }
@@ -11457,8 +11459,10 @@ fn runSession(
                                 st.goto_entry_n -|= 1;
                             },
                             .Char => {
-                                if (k.sequence.len == 1 and k.sequence[0] >= '0' and
-                                    k.sequence[0] <= '9')
+                                // a-f are digits here too (s48) — the field
+                                // types in the base the screen reads in
+                                if (k.sequence.len == 1 and
+                                    ordedit.hexDigit(k.sequence[0]) != null)
                                 {
                                     // the FIRST digit replaces what was
                                     // remembered; the rest append
@@ -11477,11 +11481,15 @@ fn runSession(
                             // deserves the same fingers
                             .ShiftLeft, .ShiftRight, .ShiftUp, .ShiftDown => {
                                 st.goto_fresh = false;
+                                // the COARSE nudge is one hex digit since
+                                // s48 ($10, not 10): in a field that reads
+                                // hex, a decimal ten steps 40 -> 4A, which
+                                // is a step nobody aimed for
                                 const delta: i32 = switch (k.type) {
                                     .ShiftLeft => -1,
                                     .ShiftRight => 1,
-                                    .ShiftUp => 10,
-                                    else => -10,
+                                    .ShiftUp => 0x10,
+                                    else => -0x10,
                                 };
                                 // the SW flavour counts 1..N (phrases),
                                 // the IT one 0..N-1 (patterns)
@@ -11494,13 +11502,13 @@ fn runSession(
                                 else
                                     @intCast(st.pattern_idx);
                                 const cur: i32 = if (st.goto_entry_n > 0)
-                                    std.fmt.parseInt(i32, st.goto_entry[0..st.goto_entry_n], 10) catch fallback
+                                    std.fmt.parseInt(i32, st.goto_entry[0..st.goto_entry_n], 16) catch fallback
                                 else
                                     fallback;
                                 const lo: i32 = if (sw_n != null) 1 else 0;
                                 const hi: i32 = if (sw_n) |n| n else @intCast(st.n_patterns -| 1);
                                 const nv: u16 = @intCast(std.math.clamp(cur + delta, lo, hi));
-                                const s = std.fmt.bufPrint(&st.goto_entry, "{d}", .{nv}) catch unreachable;
+                                const s = std.fmt.bufPrint(&st.goto_entry, "{X}", .{nv}) catch unreachable;
                                 st.goto_entry_n = s.len;
                             },
                             else => {},
@@ -11609,7 +11617,7 @@ fn runSession(
                             .Escape => st.len_popup = false,
                             .Enter => {
                                 if (st.len_entry_n > 0) {
-                                    const v = std.fmt.parseInt(u16, st.len_entry[0..st.len_entry_n], 10) catch 0;
+                                    const v = std.fmt.parseInt(u16, st.len_entry[0..st.len_entry_n], 16) catch 0;
                                     const new_rows: u16 = @intCast(std.math.clamp(@as(i32, v), 1, sw_len_max));
                                     if (st.len_sw) |trk| {
                                         applySwPatternLength(sess, &st, trk, new_rows);
@@ -11623,8 +11631,8 @@ fn runSession(
                             },
                             .Backspace => st.len_entry_n -|= 1,
                             .Char => {
-                                if (k.sequence.len == 1 and k.sequence[0] >= '0' and
-                                    k.sequence[0] <= '9' and st.len_entry_n < 3)
+                                if (k.sequence.len == 1 and st.len_entry_n < 3 and
+                                    ordedit.hexDigit(k.sequence[0]) != null)
                                 {
                                     st.len_entry[st.len_entry_n] = k.sequence[0];
                                     st.len_entry_n += 1;
@@ -11635,16 +11643,16 @@ fn runSession(
                                 const delta: i32 = switch (k.type) {
                                     .ShiftLeft => -1,
                                     .ShiftRight => 1,
-                                    .ShiftUp => 10,
-                                    .ShiftDown => -10,
+                                    .ShiftUp => 0x10, // one hex digit (s48)
+                                    .ShiftDown => -0x10,
                                     else => unreachable,
                                 };
                                 const cur: i32 = if (st.len_entry_n > 0)
-                                    std.fmt.parseInt(i32, st.len_entry[0..st.len_entry_n], 10) catch cur_rows
+                                    std.fmt.parseInt(i32, st.len_entry[0..st.len_entry_n], 16) catch cur_rows
                                 else
                                     cur_rows;
                                 const nv: u16 = @intCast(std.math.clamp(cur + delta, 1, sw_len_max));
-                                const s = std.fmt.bufPrint(&st.len_entry, "{d}", .{nv}) catch unreachable;
+                                const s = std.fmt.bufPrint(&st.len_entry, "{X}", .{nv}) catch unreachable;
                                 st.len_entry_n = s.len;
                             },
                             else => {},
@@ -12208,7 +12216,7 @@ fn runSession(
                                     var buf: [80]u8 = undefined;
                                     st.setStatusImportant(std.fmt.bufPrint(
                                         &buf,
-                                        "PATTERN {d:0>2} is the last - press + again to MAKE {d:0>2}",
+                                        "PATTERN {X:0>2} is the last - press + again to MAKE {X:0>2}",
                                         .{ st.pattern_idx, st.n_patterns },
                                     ) catch "press + again to make another pattern");
                                 }
@@ -12245,7 +12253,7 @@ fn runSession(
                                         st.pattern_idx -| step;
                                     if (at == st.pattern_idx) {
                                         var hb: [56]u8 = undefined;
-                                        st.setStatus(std.fmt.bufPrint(&hb, "PATTERN {d:0>2} of {d:0>2} - " ++
+                                        st.setStatus(std.fmt.bufPrint(&hb, "PATTERN {X:0>2} of {X:0>2} - " ++
                                             "the {s}", .{
                                             st.pattern_idx,                                                     st.n_patterns,
                                             @as([]const u8, if (act == .pattern_hop_next) "last" else "first"),
@@ -12272,7 +12280,7 @@ fn runSession(
                                     // open ON the phrase the column shows;
                                     // the first digit typed replaces it
                                     const cur = @min(st.swm_ptns[trk], sm.patterns.len -| 1) + 1;
-                                    const s = std.fmt.bufPrint(&st.goto_entry, "{d}", .{cur}) catch "1";
+                                    const s = std.fmt.bufPrint(&st.goto_entry, "{X}", .{cur}) catch "1";
                                     st.goto_entry_n = s.len;
                                     st.goto_fresh = true;
                                 } else if (st.module == null) {
@@ -12284,7 +12292,7 @@ fn runSession(
                                     // ^G ENTER is "back there"; the first
                                     // digit typed replaces it
                                     const back = @min(st.goto_last, st.n_patterns -| 1);
-                                    const s = std.fmt.bufPrint(&st.goto_entry, "{d}", .{back}) catch "0";
+                                    const s = std.fmt.bufPrint(&st.goto_entry, "{X}", .{back}) catch "0";
                                     st.goto_entry_n = s.len;
                                     st.goto_fresh = true;
                                 }

@@ -184,14 +184,41 @@ pub fn clamp(cur: *Cursor, ctx: Ctx) void {
 
 // ------------------------------------------------------------ shift-entry
 
-/// One digit into a decimal field, the IT way: shift left, insert low,
+/// One digit into a DECIMAL field, the IT way: shift left, insert low,
 /// and restart from this digit when that would overflow the field's
 /// ceiling. `cur` values that are not on the numeric line (an order
 /// mark) start fresh, because 254 has no digits to shift.
+///
+/// This one is for QUANTITIES — channel volume, a transpose in
+/// semitones. Addresses (pattern numbers, positions) type through
+/// `typeHexDigit` since s48, because that is the base they are SHOWN
+/// in and a field you cannot type back what you read is a bug.
 pub fn typeDigit(cur: u8, d: u8, max: u8) u8 {
-    const base: u32 = if (cur > max) 0 else cur;
-    const v = base * 10 + d;
+    return typeInBase(cur, d, max, 10);
+}
+
+/// The same shift-entry in BASE 16 (s48): `1` then `f` is `1F`. Digits
+/// are 0-9 and a-f, so a caller must widen its own alphabet to match —
+/// see `hexDigit`.
+pub fn typeHexDigit(cur: u8, d: u8, max: u8) u8 {
+    return typeInBase(cur, d, max, 16);
+}
+
+fn typeInBase(cur: u8, d: u8, max: u8, base: u32) u8 {
+    const from: u32 = if (cur > max) 0 else cur;
+    const v = from * base + d;
     return if (v > max) @min(d, max) else @intCast(v);
+}
+
+/// A typed character as a hex digit, or null when it is not one. The
+/// one place the a-f alphabet is decided, so every hex field agrees.
+pub fn hexDigit(ch: u8) ?u8 {
+    return switch (ch) {
+        '0'...'9' => ch - '0',
+        'a'...'f' => ch - 'a' + 10,
+        'A'...'F' => ch - 'A' + 10,
+        else => null,
+    };
 }
 
 /// Shift+arrow on a number: clamped, never wrapping.
@@ -366,10 +393,15 @@ fn charAt(
             // the counting, which is why these can keep IT's meaning.
             if (ch == '+') return .{ .set_order = .{ .idx = cur.order, .val = SKIP } };
             if (ch == '-') return .{ .set_order = .{ .idx = cur.order, .val = END } };
-            const d = digit orelse return .pass;
+            // a PATTERN NUMBER is an address, and addresses are hex on
+            // this screen (s48) — so a-f are digits here. The panel
+            // spends no letters of its own ('+' and '-' are the marks),
+            // and the channel panel's L/M/R/S live on the other side of
+            // this switch, so the two alphabets never meet.
+            const d = hexDigit(ch) orelse return .pass;
             return .{ .set_order = .{
                 .idx = cur.order,
-                .val = typeDigit(now, d, ctx.max_pattern),
+                .val = typeHexDigit(now, d, ctx.max_pattern),
             } };
         },
         .channels => {
@@ -422,7 +454,7 @@ pub fn orderText(v: u8, out: *[4]u8) []const u8 {
     return switch (v) {
         SKIP => "+++",
         END => "---",
-        else => std.fmt.bufPrint(out, "{d:0>2}", .{v}) catch "??",
+        else => std.fmt.bufPrint(out, "{X:0>2}", .{v}) catch "??",
     };
 }
 
@@ -469,13 +501,13 @@ pub fn hint(cur: Cursor, ctx: Ctx, w: usize, buf: []u8) []const u8 {
             "N: table full";
         const rest = buf[24..];
         return if (wide)
-            (std.fmt.bufPrint(rest, "ORDER: digits set the pattern  -  '+' skip  '-' end  -  " ++
+            (std.fmt.bufPrint(rest, "ORDER: 0-F set the pattern  -  '+' skip  '-' end  -  " ++
                 "'n' repeats this one, {s}, DEL drops it  -  F7 plays from here", .{n_does}) catch
-                "ORDER: digits set the pattern  -  '+' skip  '-' end")
+                "ORDER: 0-F set the pattern  -  '+' skip  '-' end")
         else
-            (std.fmt.bufPrint(rest, "ORDER: digits=pattern  '+' skip  '-' end  " ++
+            (std.fmt.bufPrint(rest, "ORDER: 0-F=pattern  '+' skip  '-' end  " ++
                 "n repeat  {s}  DEL drop", .{n_does}) catch
-                "ORDER: digits=pattern  '+' skip  '-' end");
+                "ORDER: 0-F=pattern  '+' skip  '-' end");
     }
     return switch (cur.field) {
         .vol => if (wide)
@@ -553,8 +585,10 @@ test "song cursor: no crossing into a panel that is not on screen" {
 test "order list: digits shift in, '+' skips, '-' ends" {
     var c = Cursor{};
     _ = press(&c, .down); // order 1, holding pattern 02
+    // A PATTERN NUMBER IS AN ADDRESS, and addresses type in HEX (s48) —
+    // the base the PAT column shows them in
     const a = press(&c, .{ .char = '5' });
-    try t.expectEqual(@as(u8, 25), a.set_order.val); // 02 -> 25
+    try t.expectEqual(@as(u8, 0x25), a.set_order.val); // 02 -> 25 hex
     try t.expectEqual(@as(usize, 1), a.set_order.idx);
     const b = press(&c, .{ .char = '+' });
     try t.expectEqual(SKIP, b.set_order.val);
@@ -568,9 +602,25 @@ test "order list: digits shift in, '+' skips, '-' ends" {
     _ = press(&c, .down); // order 3 = +++
     const e = press(&c, .{ .char = '7' });
     try t.expectEqual(@as(u8, 7), e.set_order.val);
-    // ... and so does an overflow
-    try t.expectEqual(@as(u8, 9), typeDigit(200, 9, MAX_PATTERN));
+    // ... and a-f are digits here now, either case. (The reducer is
+    // PURE — the caller stores — so each press reads the same order
+    // byte back; these are three fresh types onto the mark, not a
+    // shift chain. The chain is exercised on typeHexDigit below.)
+    const f1 = press(&c, .{ .char = 'f' });
+    try t.expectEqual(@as(u8, 0x0F), f1.set_order.val);
+    const f2 = press(&c, .{ .char = 'A' });
+    try t.expectEqual(@as(u8, 0x0A), f2.set_order.val);
+    // the two bases, side by side: same keys, different fields
+    try t.expectEqual(@as(u8, 0x1F), typeHexDigit(1, 0xF, MAX_PATTERN));
     try t.expectEqual(@as(u8, 25), typeDigit(2, 5, MAX_PATTERN));
+    // ... and an overflow restarts from the digit in either base
+    try t.expectEqual(@as(u8, 9), typeDigit(200, 9, MAX_PATTERN));
+    try t.expectEqual(@as(u8, 0xF), typeHexDigit(200, 0xF, MAX_PATTERN));
+    // the alphabet itself, one place
+    try t.expectEqual(@as(?u8, 0), hexDigit('0'));
+    try t.expectEqual(@as(?u8, 15), hexDigit('f'));
+    try t.expectEqual(@as(?u8, 15), hexDigit('F'));
+    try t.expectEqual(@as(?u8, null), hexDigit('g'));
 }
 
 test "order list: Shift+arrows count, and they rejoin the number line" {

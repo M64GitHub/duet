@@ -368,7 +368,7 @@ fn drawSong(p: *Pane, lx: usize, rx: usize, top: usize) void {
     y += 1;
     fixed(p, lx, y, "LT/RT", "cross to the CHANNELS");
     y += 1;
-    fixed(p, lx, y, "0-9", "type the pattern number");
+    fixed(p, lx, y, "0-F", "type the pattern number (hex)");
     y += 1;
     fixed(p, lx, y, "+  -", "the +++ / --- marks");
     y += 1;
