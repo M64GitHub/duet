@@ -405,8 +405,12 @@ fn drawPattern(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, rx: usize, 
     y += 1;
     fixed(p, rx, y, "UP/DN", "octave +/-");
     y += 1;
-    p.str(rx, y + 1, "empty note: last note lands", theme.text_dim, theme.bg);
-    y += 3;
+    p.str(rx, y, "empty note: last note lands", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(rx, y, "on a vbX cell: LT/RT dials", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(rx, y, "the vibrato amplitude", theme.text_dim, theme.bg);
+    y += 2;
     sec(p, rx, y, "SW COLUMNS (.swm)");
     y += 1;
     fixed(p, rx, y, "+  -", "THIS column's phrase");

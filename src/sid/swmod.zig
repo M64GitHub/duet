@@ -1098,8 +1098,19 @@ pub fn displayEntry(seq: []const u8, e: SeqEntry) SeqEntry {
 pub fn noteText(note: u8, buf: *[3]u8) []const u8 {
     if (note == 0) return "";
     if (note >= 0x60) {
+        // VIBRATO $6x: the AMPLITUDE is the low nibble, and until s50
+        // all sixteen bytes drew as a flat "vib" — a shipped tune's
+        // $6A was indistinguishable from $60 on the page you compose
+        // on. `vbX` is the column's own shape (C-5 = two chars of
+        // identity + one of magnitude), and it sits with the other
+        // three-character note-FX mnemonics.
+        if (note <= 0x6F) {
+            buf[0] = 'v';
+            buf[1] = 'b';
+            buf[2] = "0123456789ABCDEF"[note & 0x0F];
+            return buf;
+        }
         const s: []const u8 = switch (note) {
-            0x60...0x6F => "vib", // vibrato amplitude FX
             0x78 => "prt",
             0x79 => "sy+",
             0x7A => "sy-",

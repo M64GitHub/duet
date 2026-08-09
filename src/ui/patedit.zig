@@ -517,6 +517,21 @@ pub fn swmKey(
 /// and note-FX bytes immune. Clamps at SW's rails (C-1..A#8).
 pub fn swmTranspose(ed: *Editor, row: swmod.Row, delta: i8, stamp: u8) ?SwWrite {
     var r = row;
+    // A `$6x` VIBRATO byte is not a PITCH, but it IS a VALUE, and its
+    // amplitude nibble is the one number on the grid no keystroke could
+    // reach (s50): the note column has no hex entry because the PIANO
+    // owns the digits. So SH+LEFT/RIGHT nudges it — the key is dead on
+    // this cell otherwise, and "the mark nudges like a value" is the
+    // chord END mark's own rule. The OCTAVE pair means nothing on a
+    // nibble, so it stays a no-op; the picker's drill is the other road.
+    if (r.note >= 0x60 and r.note <= 0x6F) {
+        if (delta != 1 and delta != -1) return null;
+        const x: i16 = @as(i16, r.note & 0x0F) + delta;
+        const nx: u8 = @intCast(std.math.clamp(x, 0, 0x0F));
+        if (nx == (r.note & 0x0F)) return null; // at a rail: no record
+        r.note = 0x60 | nx;
+        return .{ .row = r };
+    }
     const base: i16 = switch (r.note) {
         1...0x5F => @as(i16, r.note) + 12, // into IT note space
         0 => ed.last_note,
@@ -871,11 +886,47 @@ test "swmTranspose: SW rails, empty-insert from the shared last note, FX immune"
     // clamps at SW's top rail (A#8 = $5F)
     row = .{ .note = 0x5F };
     try t.expectEqual(@as(u8, 0x5F), swmTranspose(&ed, row, 12, 0).?.row.note);
-    // gate-off and note-FX bytes are not pitches
+    // gate-off is not a pitch and not a value either
     row = .{ .note = 0x7E };
     try t.expectEqual(@as(?SwWrite, null), swmTranspose(&ed, row, 1, 0));
-    row = .{ .note = 0x64 }; // vib-amp note FX
-    try t.expectEqual(@as(?SwWrite, null), swmTranspose(&ed, row, 1, 0));
+}
+
+// s50: a $6x is not a PITCH but it IS a value, and its amplitude
+// nibble is the one number on the grid no keystroke could reach — the
+// note column has no hex entry because the piano owns the digits.
+test "swmTranspose: SH+L/R dials the vibrato amplitude, clamped at both rails" {
+    var ed = Editor{ .last_note = 49 };
+    try t.expectEqual(@as(u8, 0x65), swmTranspose(&ed, .{ .note = 0x64 }, 1, 0).?.row.note);
+    try t.expectEqual(@as(u8, 0x63), swmTranspose(&ed, .{ .note = 0x64 }, -1, 0).?.row.note);
+    // the rails hold, and a nudge that cannot move records NOTHING
+    try t.expectEqual(@as(?SwWrite, null), swmTranspose(&ed, .{ .note = 0x6F }, 1, 0));
+    try t.expectEqual(@as(?SwWrite, null), swmTranspose(&ed, .{ .note = 0x60 }, -1, 0));
+    try t.expectEqual(@as(u8, 0x6E), swmTranspose(&ed, .{ .note = 0x6F }, -1, 0).?.row.note);
+    try t.expectEqual(@as(u8, 0x61), swmTranspose(&ed, .{ .note = 0x60 }, 1, 0).?.row.note);
+    // the OCTAVE pair means nothing on a nibble — it stays a no-op
+    try t.expectEqual(@as(?SwWrite, null), swmTranspose(&ed, .{ .note = 0x64 }, 12, 0));
+    try t.expectEqual(@as(?SwWrite, null), swmTranspose(&ed, .{ .note = 0x64 }, -12, 0));
+    // it never becomes a note, never stamps, never previews a pitch
+    const w = swmTranspose(&ed, .{ .note = 0x64 }, 1, 7).?;
+    try t.expectEqual(@as(u8, 0), w.row.ins);
+    try t.expectEqual(@as(?u8, null), w.preview);
+    try t.expectEqual(@as(u8, 49), ed.last_note); // the LAST memory is untouched
+    // ... and the other note-FX bytes are still immune to all four
+    for ([_]u8{ 0x78, 0x79, 0x7B, 0x7D, 0x7E }) |n|
+        for ([_]i8{ 1, -1, 12, -12 }) |d|
+            try t.expectEqual(@as(?SwWrite, null), swmTranspose(&ed, .{ .note = n }, d, 0));
+}
+
+test "noteText draws the vibrato amplitude, not a flat vib" {
+    var b: [3]u8 = undefined;
+    try t.expectEqualStrings("vb0", swmod.noteText(0x60, &b));
+    try t.expectEqualStrings("vb5", swmod.noteText(0x65, &b));
+    try t.expectEqualStrings("vbA", swmod.noteText(0x6A, &b));
+    try t.expectEqualStrings("vbF", swmod.noteText(0x6F, &b));
+    // the neighbours are unmoved
+    try t.expectEqualStrings("prt", swmod.noteText(0x78, &b));
+    try t.expectEqualStrings("===", swmod.noteText(0x7E, &b));
+    try t.expectEqualStrings("C-5", swmod.noteText(0x31, &b));
 }
 
 test "transpose: semitone/octave, LSDJ insert on empty, markers immune" {

@@ -139,7 +139,7 @@ pub const INS_FX = [_]Entry{
 /// The SW note column's own FX bytes. Vibrato keeps the cell's old
 /// amplitude when one is already there (the commit rule in main).
 pub const NOTE_FX = [_]Entry{
-    .{ .code = 0x60, .name = "VIBRATO $6x", .desc = "amplitude x rides the byte: $60 none .. $6F max", .family = true },
+    .{ .code = 0x60, .name = "VIBRATO $6x", .desc = "amplitude $60 none .. $6F max - SH+L/R dials it too", .family = true, .drill = .note_vib },
     .{ .code = 0x78, .name = "PORTAMENTO", .desc = "glides to the next note at the instrument's speed" },
     .{ .code = 0x79, .name = "SYNC ON", .desc = "hard-sync with the previous voice (until a WF row)" },
     .{ .code = 0x7A, .name = "SYNC OFF", .desc = "clears the sync bit" },
@@ -147,6 +147,33 @@ pub const NOTE_FX = [_]Entry{
     .{ .code = 0x7C, .name = "RING OFF", .desc = "clears the ring bit" },
     .{ .code = 0x7D, .name = "GATE ON", .desc = "re-opens the gate without restarting the note" },
     .{ .code = 0x7E, .name = "GATE OFF", .desc = "releases the note (the '`' key's byte)" },
+};
+
+/// THE VIBRATO AMPLITUDE (s50, m64's second first-test note): the ONE
+/// nibble on the whole grid that no keystroke could reach. The note
+/// column has no hex entry — the PIANO owns the digits (`0 2 3 5 6 7 9`
+/// are all keys in `patedit.pianoSemitone`), which is exactly why it
+/// never had any — so `$61`-`$6F` were unwritable and, drawn as a flat
+/// `vib`, unreadable too. The `$6x` row DRILLS here (IT's `S` family is
+/// the precedent) and every row commits one exact byte; `SH+LEFT/RIGHT`
+/// on the placed cell is the same value by the other road.
+pub const NOTE_VIB = [_]Entry{
+    .{ .code = 0x60, .name = "AMPLITUDE 0", .desc = "no depth - but the phase still re-inits ($60)" },
+    .{ .code = 0x61, .name = "AMPLITUDE 1", .desc = "depth 1 - merges with the instrument's rate" },
+    .{ .code = 0x62, .name = "AMPLITUDE 2", .desc = "depth 2 - merges with the instrument's rate" },
+    .{ .code = 0x63, .name = "AMPLITUDE 3", .desc = "depth 3 - merges with the instrument's rate" },
+    .{ .code = 0x64, .name = "AMPLITUDE 4", .desc = "depth 4 - merges with the instrument's rate" },
+    .{ .code = 0x65, .name = "AMPLITUDE 5", .desc = "depth 5 - merges with the instrument's rate" },
+    .{ .code = 0x66, .name = "AMPLITUDE 6", .desc = "depth 6 - merges with the instrument's rate" },
+    .{ .code = 0x67, .name = "AMPLITUDE 7", .desc = "depth 7 - merges with the instrument's rate" },
+    .{ .code = 0x68, .name = "AMPLITUDE 8", .desc = "depth 8 - merges with the instrument's rate" },
+    .{ .code = 0x69, .name = "AMPLITUDE 9", .desc = "depth 9 - merges with the instrument's rate" },
+    .{ .code = 0x6A, .name = "AMPLITUDE A", .desc = "depth A - merges with the instrument's rate" },
+    .{ .code = 0x6B, .name = "AMPLITUDE B", .desc = "depth B - merges with the instrument's rate" },
+    .{ .code = 0x6C, .name = "AMPLITUDE C", .desc = "depth C - merges with the instrument's rate" },
+    .{ .code = 0x6D, .name = "AMPLITUDE D", .desc = "depth D - merges with the instrument's rate" },
+    .{ .code = 0x6E, .name = "AMPLITUDE E", .desc = "depth E - merges with the instrument's rate" },
+    .{ .code = 0x6F, .name = "AMPLITUDE F", .desc = "the deepest - merges with the instrument's rate" },
 };
 
 pub const FX_LIST = BIG_FX ++ SMALL_FX;
@@ -235,6 +262,7 @@ pub const IT_VOL = [_]Entry{
 pub const Kind = enum {
     fx, // the SWM/SD big + small FX dialect
     note, // the SW note column's own FX bytes
+    note_vib, // ... and the vibrato amplitude behind $6x
     ins_fx, // the SW ins column's four families + the tie
     it_fx, // IT's 26 letters
     it_sxx, // ... and the S family behind them
@@ -243,9 +271,15 @@ pub const Kind = enum {
     /// The IT lists spell their codes and want the wider popup.
     pub fn isIt(self: Kind) bool {
         return switch (self) {
-            .fx, .note, .ins_fx => false,
+            .fx, .note, .note_vib, .ins_fx => false,
             .it_fx, .it_sxx, .it_vol => true,
         };
+    }
+
+    /// This list's byte lands in the NOTE column (the walk in and the
+    /// commit both need to know, and a drill must not change columns).
+    pub fn isNote(self: Kind) bool {
+        return self == .note or self == .note_vib;
     }
 
     /// This list's pick lands in the INS byte, not the fx one — the
@@ -259,6 +293,7 @@ pub fn list(kind: Kind) []const Entry {
     return switch (kind) {
         .fx => &FX_LIST,
         .note => &NOTE_FX,
+        .note_vib => &NOTE_VIB,
         .ins_fx => &INS_FX,
         .it_fx => &IT_FX,
         .it_sxx => &IT_SXX,
@@ -447,6 +482,39 @@ test "the ins list is the tie plus the four families $40-$7F, shared with SMALL_
     try t.expectEqual(@as(usize, 0), st.sel);
 }
 
+// s50, m64's second first-test note: `$6x` promised "amplitude $60
+// none .. $6F max" and the note column could reach exactly ONE of the
+// sixteen, because the piano owns the digits there. The drill is the
+// road; this pins that it covers the whole range and lands on the byte.
+test "the vibrato drill reaches all sixteen amplitudes" {
+    try t.expectEqual(@as(usize, 16), NOTE_VIB.len);
+    for (NOTE_VIB, 0..) |e, i| {
+        try t.expectEqual(@as(u8, 0x60 + @as(u8, @intCast(i))), e.code);
+        try t.expect(!e.family); // each row IS one byte, whole
+        try t.expect(e.drill == null); // ... and the walk stops here
+        try t.expectEqual(@as(usize, 0), e.label.len); // spelled as hex
+        try t.expect(e.desc.len <= 52);
+    }
+    // the $6x row is the DOOR, and it stays a family so that reopening
+    // the picker on a placed $6A still lands on it
+    try t.expectEqual(Kind.note_vib, NOTE_FX[0].drill.?);
+    try t.expect(NOTE_FX[0].family);
+    for (NOTE_FX[1..]) |e| try t.expect(e.drill == null);
+    // one level down, the cell's own byte is what the sub-list lands on
+    var st = State{ .kind = .note_vib };
+    preselect(&st, 0x6A);
+    try t.expectEqual(@as(u8, 0x6A), selected(&st).code);
+    try t.expectEqualStrings("AMPLITUDE A", selected(&st).name);
+    preselect(&st, 0x60);
+    try t.expectEqual(@as(u8, 0x60), selected(&st).code);
+    // a fresh cell (or a NOTE in it) opens at the top, amplitude 0
+    preselect(&st, 0);
+    try t.expectEqual(@as(usize, 0), st.sel);
+    try t.expect(!Kind.note_vib.isIt());
+    try t.expect(Kind.note_vib.isNote() and Kind.note.isNote());
+    try t.expect(!Kind.fx.isNote() and !Kind.ins_fx.isNote());
+}
+
 test "insKind: the SW dialect picks, IT's plain number does not" {
     try t.expectEqual(Kind.ins_fx, insKind(.sd).?); // the SWM grid AND the SD columns
     try t.expect(insKind(.it) == null);
@@ -585,7 +653,7 @@ test "applySw: the family you are already in keeps its dialed byte" {
     // THE INVARIANT: whatever preselect lands on, applySw keeps. If
     // these two ever disagree, opening the picker to LOOK destroys a
     // byte — which is the bug this test exists for.
-    for ([_]Kind{ .fx, .note, .ins_fx }) |k| {
+    for ([_]Kind{ .fx, .note, .note_vib, .ins_fx }) |k| {
         var s = State{ .kind = k };
         for (0..256) |i| {
             const cur: u8 = @intCast(i);

@@ -583,7 +583,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             start_page = .instruments; // the flag names a sub-page OF ins
             i += 1;
         } else if (std.mem.eql(u8, a, "--fx-list")) {
-            if (i + 1 >= args.len) return usageError("--fx-list <letters|s|vol|sw|swnote|swins>");
+            if (i + 1 >= args.len) return usageError("--fx-list <letters|s|vol|sw|swnote|swins|swvib>");
             const fl = args[i + 1];
             start_fx = if (std.mem.eql(u8, fl, "letters"))
                 .it_fx
@@ -597,8 +597,10 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 .note
             else if (std.mem.eql(u8, fl, "swins"))
                 .ins_fx
+            else if (std.mem.eql(u8, fl, "swvib"))
+                .note_vib
             else
-                return usageError("--fx-list <letters|s|vol|sw|swnote|swins>");
+                return usageError("--fx-list <letters|s|vol|sw|swnote|swins|swvib>");
             start_page = .pattern; // the picker lives over the grid
             i += 1;
         } else if (std.mem.eql(u8, a, "--import-src")) {
@@ -2101,7 +2103,7 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\  --ins-page <p>       boot inside the I## editor's sub-page:
         \\                       gen|map|vol|pan|pit (implies --page ins)
         \\  --fx-list <l>        boot with THE FX PICKER up (implies --page fx):
-        \\                       letters|s|vol (IT) - sw|swnote|swins (SID-Wizard)
+        \\                       letters|s|vol (IT) - sw|swnote|swins|swvib (SW)
         \\  --import-src <m>     boot with THE IMPORT's picker up over that
         \\                       .swm/.sws/.swt/.swq's bank - or an .it's
         \\                       samples (implies --page ins)
@@ -7835,7 +7837,7 @@ fn fxPickCur(sess: *const Session, st: *const hud.State, tgt: EditTarget, kind: 
             const sm = sess.sw_module orelse break :blk 0;
             const row = sm.patterns[st.swm_ptns[@min(t.track, swmod.MAX_TRACKS - 1)]].rowAt(t.row);
             break :blk switch (kind) {
-                .note => row.note,
+                .note, .note_vib => row.note,
                 .ins_fx => row.ins,
                 else => row.fx,
             };
@@ -7867,16 +7869,22 @@ fn fxPickShow(st: *hud.State, kind: fxpick.Kind, cur: u8) void {
     st.fx_popup = true;
 }
 
-/// ENTER on a DRILL row (IT's S): down one level, landed on the
-/// sub-command the cell already carries, remembering the way back.
+/// ENTER on a DRILL row (IT's S family, and s50's `$6x` vibrato): down
+/// one level, landed on the byte the cell already carries, remembering
+/// the way back. The sub-list preselects against the SAME byte its
+/// parent was looking at — it is the same field, one level in.
 fn fxPickDrill(sess: *Session, st: *hud.State, sub: fxpick.Kind) void {
     const from = st.fxpick.kind;
     const from_sel = st.fxpick.sel;
-    const cell = switch (editTarget(st, sess)) {
-        .cell => |t| itCellAt(sess, st, t.row),
-        else => itf.Cell{},
-    };
-    fxPickShow(st, sub, fxpick.itCur(sub, cell));
+    const tgt = editTarget(st, sess);
+    const cur: u8 = if (sub.isIt()) blk: {
+        const cell = switch (tgt) {
+            .cell => |t| itCellAt(sess, st, t.row),
+            else => itf.Cell{},
+        };
+        break :blk fxpick.itCur(sub, cell);
+    } else fxPickCur(sess, st, tgt, sub);
+    fxPickShow(st, sub, cur);
     st.fxpick.back = from;
     st.fxpick.back_sel = from_sel;
 }
@@ -7923,7 +7931,7 @@ fn fxPickCommit(
             var row = before;
             const byte = fxpick.applySw(fxPickCur(sess, st, tgt, st.fxpick.kind), e);
             switch (st.fxpick.kind) {
-                .note => row.note = byte,
+                .note, .note_vib => row.note = byte,
                 // VII.5: the byte goes in the INSTRUMENT column — the
                 // list is the only difference, the road is the same one
                 .ins_fx => row.ins = byte,
