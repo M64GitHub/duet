@@ -125,6 +125,7 @@ const logoview = @import("ui/logoview.zig");
 const keymap = @import("ui/keymap.zig");
 const configm = @import("config.zig");
 const filedialog = @import("ui/filedialog.zig");
+const screens = @import("ui/screens.zig");
 const widgets = @import("ui/widgets.zig");
 const patedit = @import("ui/patedit.zig");
 const swiedit = @import("ui/swiedit.zig");
@@ -173,9 +174,25 @@ const Mode = union(enum) {
     export_swm: []const u8, // the duet's SD columns as a real .swm
 };
 
-/// SID-Wizard instruments loaded for this session (immutable after load;
-/// shared read-only between the UI and the audio-thread jam).
+/// THE S## POOL — and since M27/VIII.3b it is an ADDRESS SPACE, not a
+/// list: all `CAP` slots exist from the first frame, the ones nobody
+/// filled holding `swinst.blankInstrument()`. Shared read-only between
+/// the UI, the audio-thread jam and the hybrid.
 const SwiPool = struct {
+    /// THE S## ADDRESS SPACE (m64's ruling, VIII.3b). 36 =
+    /// `instCap(1)` = `MAX_SW_INSTRUMENTS`, and it does NOT move with
+    /// the rig. An S## number is a name the user typed into an SD
+    /// column, so the array must not shrink under a running session
+    /// when a chip is switched on — and the array is what the audio
+    /// thread holds a slice of. The EXPORT cap (36/29/26/22 by chip
+    /// count) stays exactly what it always was: a refusal at the door,
+    /// drawn per-slot in the rack and said again at export.
+    ///
+    /// It also fits comfortably inside what an SD column can NAME: the
+    /// SW dialect rails the ins byte at `$3E` (`$3F` legato, `$40+`
+    /// small-FX), so `$01-$24` is a pool the grid can always reach.
+    pub const CAP: usize = swexport.MAX_SW_INSTRUMENTS;
+
     insts: []swinst.SwInstrument = &.{},
     names: [][]const u8 = &.{}, // heap-duped basenames, parallel to insts
     paths: [][]const u8 = &.{}, // heap-duped full paths (project save)
@@ -183,6 +200,27 @@ const SwiPool = struct {
     /// An instrument BORN in the session has no file yet and starts
     /// dirty, so ^S offers to write it.
     dirty: []bool = &.{},
+
+    /// THE SLOT LAW's derivation, the pool's half: how many slots hold
+    /// something = the highest non-blank + 1. `insts.len` is the
+    /// ADDRESS SPACE and answers "what can a cell name"; this answers
+    /// "what does this session have" — the export cap, the file mode,
+    /// the receipts and every count on screen read THIS one.
+    fn count(self: *const SwiPool) usize {
+        var n = self.insts.len;
+        while (n > 0 and self.insts[n - 1].isBlank()) n -= 1;
+        return n;
+    }
+
+    /// Where an add LANDS (the `firstBlankSample` rule, s51): clearing
+    /// S01 and adding puts the newcomer back in S01 and leaves S02
+    /// alone. Null = every slot holds something.
+    fn firstBlank(self: *const SwiPool) ?usize {
+        for (self.insts, 0..) |*i, k| {
+            if (i.isBlank()) return k;
+        }
+        return null;
+    }
 
     fn deinit(self: *SwiPool, allocator: std.mem.Allocator) void {
         for (self.names) |n| allocator.free(n);
@@ -201,8 +239,41 @@ const SwiPool = struct {
     }
 };
 
+/// Build the pool's address space: `CAP` slots, blank, with `src`
+/// copied into the head (the loader hands them over packed, in the
+/// order the CLI named them). Every construction path goes through
+/// here, so "all 36 slots exist" is true by construction rather than by
+/// everyone remembering — `Module.initSamples`' rule, one file over.
+fn initSwiPool(
+    allocator: std.mem.Allocator,
+    insts: []const swinst.SwInstrument,
+    names: []const []const u8, // ownership MOVES
+    paths: []const []const u8, // ownership MOVES
+) !SwiPool {
+    const cap = @max(SwiPool.CAP, insts.len);
+    const list = try allocator.alloc(swinst.SwInstrument, cap);
+    errdefer allocator.free(list);
+    const nm = try allocator.alloc([]const u8, cap);
+    errdefer allocator.free(nm);
+    const ph = try allocator.alloc([]const u8, cap);
+    errdefer allocator.free(ph);
+    const fl = try allocator.alloc(bool, cap);
+    @memcpy(list[0..insts.len], insts);
+    @memset(list[insts.len..], swinst.blankInstrument());
+    @memcpy(nm[0..names.len], names);
+    @memset(nm[names.len..], "");
+    @memcpy(ph[0..paths.len], paths);
+    @memset(ph[paths.len..], "");
+    @memset(fl, false); // straight off disk: nothing to save yet
+    return .{ .insts = list, .names = nm, .paths = ph, .dirty = fl };
+}
+
 /// Load .swi files (explicit paths + optional directory), sorted by name
-/// within the directory. Parse failures warn and skip.
+/// within the directory. A file that cannot be read or parsed — and an
+/// EMPTY entry, which is how a `.zon` spells a slot the user cleared —
+/// leaves a BLANK slot rather than nothing, so every S## below it keeps
+/// its number (THE SLOT LAW at load time; before M27 a bad file
+/// renumbered the whole pool under the song's typed ins bytes).
 fn loadSwiPool(
     allocator: std.mem.Allocator,
     files: []const []const u8,
@@ -245,50 +316,41 @@ fn loadSwiPool(
         }
     }
 
+    // the parsed instruments move into the ADDRESS SPACE (M27): packed
+    // at the head in the order they were named, blanks above them
     const owned = try insts.toOwnedSlice(allocator);
-    const flags = try allocator.alloc(bool, owned.len);
-    @memset(flags, false); // straight off disk: nothing to save yet
-    return .{
-        .insts = owned,
-        .names = try names.toOwnedSlice(allocator),
-        .paths = try paths.toOwnedSlice(allocator),
-        .dirty = flags,
-    };
+    defer allocator.free(owned);
+    const nm = try names.toOwnedSlice(allocator);
+    defer allocator.free(nm);
+    const ph = try paths.toOwnedSlice(allocator);
+    defer allocator.free(ph);
+    return initSwiPool(allocator, owned, nm, ph);
 }
 
-/// Grow the pool by one instrument, taking ownership of `name`/`path`
-/// (heap-duped by the caller). The pool slices are shared with the
-/// audio thread, so every caller runs this inside the device-stopped
-/// window — the same recipe a .swi open uses.
-fn poolAppend(
-    allocator: std.mem.Allocator,
+/// Put an instrument in the FIRST BLANK SLOT, taking ownership of
+/// `name`/`path` (heap-duped by the caller). Returns the slot.
+///
+/// Since M27 nothing grows: the address space was allocated once, so
+/// this is a store, not a realloc — which is also why the whole
+/// "run it inside the device-stopped window" dance no longer has an
+/// array to protect. The caller still does, for the graph.
+/// `error.PoolFull` is the address space's own ceiling ($24).
+fn poolAdd(
     pool: *SwiPool,
+    allocator: std.mem.Allocator,
     inst: swinst.SwInstrument,
     name: []u8,
     path: []u8,
     dirty: bool,
-) !void {
-    const n = pool.insts.len;
-    const insts = try allocator.alloc(swinst.SwInstrument, n + 1);
-    errdefer allocator.free(insts);
-    const names = try allocator.alloc([]const u8, n + 1);
-    errdefer allocator.free(names);
-    const paths = try allocator.alloc([]const u8, n + 1);
-    errdefer allocator.free(paths);
-    const flags = try allocator.alloc(bool, n + 1);
-    @memcpy(insts[0..n], pool.insts);
-    @memcpy(names[0..n], pool.names);
-    @memcpy(paths[0..n], pool.paths);
-    @memcpy(flags[0..n], pool.dirty);
-    insts[n] = inst;
-    names[n] = name;
-    paths[n] = path;
-    flags[n] = dirty;
-    if (pool.insts.len > 0) allocator.free(pool.insts);
-    if (pool.names.len > 0) allocator.free(pool.names);
-    if (pool.paths.len > 0) allocator.free(pool.paths);
-    if (pool.dirty.len > 0) allocator.free(pool.dirty);
-    pool.* = .{ .insts = insts, .names = names, .paths = paths, .dirty = flags };
+) !usize {
+    const idx = pool.firstBlank() orelse return error.PoolFull;
+    pool.insts[idx] = inst;
+    allocator.free(pool.names[idx]);
+    allocator.free(pool.paths[idx]);
+    pool.names[idx] = name;
+    pool.paths[idx] = path;
+    pool.dirty[idx] = dirty;
+    return idx;
 }
 
 fn loadSwiFile(
@@ -300,14 +362,29 @@ fn loadSwiFile(
     path: []const u8,
     full_path: []const u8, // as the project save should reference it
 ) !void {
+    // the SLOT is taken either way — see loadSwiPool: a hole keeps its
+    // address, it does not close it
+    const blank = struct {
+        fn push(
+            a: std.mem.Allocator,
+            i: *std.ArrayList(swinst.SwInstrument),
+            n: *std.ArrayList([]const u8),
+            p: *std.ArrayList([]const u8),
+        ) !void {
+            try i.append(a, swinst.blankInstrument());
+            try n.append(a, try a.dupe(u8, ""));
+            try p.append(a, try a.dupe(u8, ""));
+        }
+    }.push;
+    if (path.len == 0) return blank(allocator, insts, names, paths);
     const bytes = dir.readFileAlloc(allocator, path, 4096) catch |err| {
-        std.debug.print("swi: cannot read {s}: {} (skipped)\n", .{ path, err });
-        return;
+        std.debug.print("swi: cannot read {s}: {} (slot left empty)\n", .{ path, err });
+        return blank(allocator, insts, names, paths);
     };
     defer allocator.free(bytes);
     const inst = swinst.parseSwiFile(bytes) catch |err| {
-        std.debug.print("swi: cannot parse {s}: {} (skipped)\n", .{ path, err });
-        return;
+        std.debug.print("swi: cannot parse {s}: {} (slot left empty)\n", .{ path, err });
+        return blank(allocator, insts, names, paths);
     };
     try insts.append(allocator, inst);
     try names.append(allocator, try allocator.dupe(u8, std.fs.path.basename(path)));
@@ -788,7 +865,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
     // template is), and since session 17 the reservation reaches this
     // point through p.rig — so refusing here would make every fresh duet
     // project unloadable on the CLI paths.
-    if (sid_chan_count > 0 and swi_pool.insts.len == 0 and cli_rig == null)
+    if (sid_chan_count > 0 and swi_pool.count() == 0 and cli_rig == null)
         return usageError("--sid-channels needs SWI instruments (.swi args or --swi-dir)");
 
     // load the referenced modules before any terminal state exists;
@@ -837,36 +914,29 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
     if (sw_module) |sm| {
         const n_named = swi_files.items.len; // cli + proj files; --swi-dir's follow
         const cap = swexport.instCap(sm.chips());
-        // append each import at the END, pool order preserved —
-        // existing W## keep their numbers (the no-renumbering rule,
-        // at boot too)
+        // each import lands in the bank's FIRST BLANK slot — existing
+        // W## keep their numbers (the no-renumbering rule, at boot too)
         var k: usize = 0;
         var imported: usize = 0;
-        while (k < swi_pool.insts.len) : (k += 1) {
+        while (k < swi_pool.count()) : (k += 1) {
             if (k >= n_cli_swi and k < n_named) continue; // project-referenced
-            if (sm.instruments.len >= cap) {
+            if (swi_pool.insts[k].isBlank()) continue; // a hole keeps its number
+            if (sm.addInstrument(swi_pool.insts[k]) == null) {
                 std.debug.print(
                     "swi import: bank full - a {d}SID SID-Wizard holds {d} instruments and {s} is there\n",
                     .{ sm.chips(), cap, std.fs.path.basename(swm_path.?) },
                 );
                 std.process.exit(1);
             }
-            sm.insertInstrument(sm.instruments.len, swi_pool.insts[k]) catch {
-                std.debug.print("swi import: out of memory\n", .{});
-                std.process.exit(1);
-            };
             imported += 1;
         }
         if (imported > 0) {
             boot_swm_dirty = true;
-            var d: usize = swi_pool.insts.len;
+            var d: usize = swi_pool.count();
             while (d > 0) {
                 d -= 1;
                 if (d >= n_cli_swi and d < n_named) continue;
-                poolRemove(allocator, &swi_pool, d) catch {
-                    std.debug.print("swi import: out of memory\n", .{});
-                    std.process.exit(1);
-                };
+                poolClear(&swi_pool, allocator, d);
             }
         }
     }
@@ -1010,7 +1080,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             // .swi out = the instrument writer (session 15): the same
             // round trip, one instrument wide — 324/324 byte-identical
             if (std.ascii.endsWithIgnoreCase(out_path, ".swi")) {
-                if (swi_pool.insts.len == 0)
+                if (swi_pool.count() == 0)
                     return usageError("--resave <out.swi> needs a .swi file");
                 const bytes = swiw.write(allocator, &swi_pool.insts[0]) catch |err| {
                     std.debug.print("resave: swi write failed: {}\n", .{err});
@@ -1072,13 +1142,13 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             var ibuf: [std.fs.max_path_bytes]u8 = undefined;
             const it_path = try std.fmt.bufPrint(&ibuf, "{s}.it", .{zon_path[0 .. zon_path.len - 4]});
             const author = if (proj) |*p| p.author else "";
-            saveProjectFiles(allocator, m, author, swi_pool.paths, cli_rig orelse
+            saveProjectFiles(allocator, m, author, swi_pool.paths[0..swi_pool.count()], cli_rig orelse
                 legacyRig(sid_channels, sid_chan_count, sid_model orelse .mos8580, m.usedChannels()), if (proj) |*p| p.chan_hop else 1, if (proj) |*p| p.pat_hop else 4, if (proj) |*p| p.comment else "", if (proj) |*p| p.room else .{}, if (proj) |*p| p.sid_mute else 0, if (proj) |*p| p.bounce else .{}, if (proj) |*p| p.chords[0..p.chords_len] else &.{}, zon_path, it_path) catch |err| {
                 std.debug.print("save-project failed: {}\n", .{err});
                 std.process.exit(1);
             };
             std.debug.print("saved {s} + {s}  ({d} samples, {d} swi, sid-chans {d})\n", .{
-                zon_path, it_path, m.samples.len, swi_pool.paths.len, sid_chan_count,
+                zon_path, it_path, m.sampleCount(), swi_pool.count(), sid_chan_count,
             });
         },
         .export_swm => |out| {
@@ -1117,18 +1187,18 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             const info = exportInfoLine(&ibuf, m, if (proj) |*p| p.author else "");
             var stats = swexport.Stats{};
             exportSwmFiles(allocator, m, chans, swi_pool.insts, info, if (proj) |*pp| pp.chords[0..pp.chords_len] else &.{}, out_path, &stats) catch |err| {
-                printExportError(err, m.speed, swi_pool.insts.len, chips);
+                printExportError(err, m.speed, swi_pool.count(), chips);
                 std.process.exit(1);
             };
             std.debug.print("exported {s}  ({d}SID, {d} patterns, {d} instruments, tempo {d}, {d} notes)\n", .{
-                out_path, chips, stats.patterns, swi_pool.insts.len, m.speed, stats.notes,
+                out_path, chips, stats.patterns, swi_pool.count(), m.speed, stats.notes,
             });
             printExportNotes(&stats, m.tempo, cli_rig);
         },
         .swi_dump => {
-            if (swi_pool.insts.len == 0)
+            if (swi_pool.count() == 0)
                 return usageError("--swi-dump needs .swi files (args or --swi-dir)");
-            for (swi_pool.insts, 0..) |*inst, idx| {
+            for (swi_pool.insts[0..swi_pool.count()], 0..) |*inst, idx| {
                 const fname = if (idx < swi_pool.names.len) swi_pool.names[idx] else "";
                 try dumpSwi(inst, fname);
             }
@@ -1231,7 +1301,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             // every new song is born a duet. Loose .swi args land in
             // the pool of that fresh song (hybrid wires up immediately).
             const fully_bare = sess.module == null and sess.sw_module == null and
-                sess.proj == null and sess.swi_pool.insts.len == 0;
+                sess.proj == null and sess.swi_pool.count() == 0;
             if (sess.module == null and sess.sw_module == null and sess.proj == null) {
                 sess.module = try itf.Module.createEmpty(allocator, "untitled");
                 if (sess.sid_chan_count == 0) {
@@ -2606,10 +2676,17 @@ fn runDumpScreen(
     st.sid_pool = swi_pool.insts;
     st.sid_files = swi_pool.names;
     st.swi_dirty = swi_pool.dirty;
-    // land on the first SID instrument, IF this session has any (M27:
-    // `sidBase()` is now a real index into an empty section rather than
-    // a past-the-end sentinel, so the emptiness has to be asked about)
-    if (st.secExists(.pool) or st.secExists(.bank)) st.selectSlot(st.sidBase());
+    // land on the first SID instrument, IF this session HAS one. It
+    // asks for CONTENT, not for the section: since VIII.3b a duet
+    // template has 36 empty S## slots and a rig, so `secExists(.pool)`
+    // is true from the first frame and would open the rack on an empty
+    // SID page instead of the song's own samples. And it picks the
+    // SECTION: an .swm session's instruments are its BANK, which no
+    // longer starts where the pool ends being empty.
+    if (st.poolUsed() > 0)
+        st.selectSlot(st.sidBase())
+    else if (st.swm != null)
+        st.selectSlot(st.secBase(.bank));
     if (swi_edit and st.swiSel() != null) {
         st.ins_focus = .editor; // --page swi: the cursor starts INSIDE
         swiedit.refocus(&st.swi_ed, st.swiSel().?);
@@ -2624,8 +2701,10 @@ fn runDumpScreen(
         st.chords_view = p.chords[0..p.chords_len];
     if (chords_face) {
         // --page chords: the first SID instrument, THE CHORD FACE focused
-        if (st.secExists(.pool) or st.secExists(.bank)) {
-            st.selectSlot(st.sidBase());
+        // (the POOL when it holds something, else the module's bank —
+        // `sidBase()` alone would land in a 36-slot empty S## section)
+        if (st.poolUsed() > 0 or st.swm != null) {
+            st.selectSlot(if (st.poolUsed() > 0) st.sidBase() else st.secBase(.bank));
             st.ins_focus = .chords;
         }
     }
@@ -2823,8 +2902,11 @@ fn runSwiTest(
     swi_pool: *const SwiPool,
     model: sid_eng.Model,
 ) !void {
-    if (swi_pool.insts.len == 0)
+    const n_used = swi_pool.count();
+    if (n_used == 0)
         return usageError("--swi-test needs .swi files (args or --swi-dir)");
+    // the LOADED head of the address space, never all 36 slots (VIII.3b)
+    const used_insts = swi_pool.insts[0..n_used];
 
     const engine = try allocator.create(sid_eng.SidEngine);
     defer allocator.destroy(engine);
@@ -2835,7 +2917,7 @@ fn runSwiTest(
 
     const sp = try allocator.create(swrig.ScriptPlayer);
     defer allocator.destroy(sp);
-    sp.* = .{ .jam = .{ .pool = swi_pool.insts } };
+    sp.* = .{ .jam = .{ .pool = used_insts } };
     engine.frame_ctx = sp;
     engine.frame_fn = swrig.ScriptPlayer.frameFn;
     engine.enabled.store(true, .release);
@@ -2848,7 +2930,7 @@ fn runSwiTest(
         defer out.deinit(allocator);
         var buf: [4096 * 2]f32 = undefined;
         const spi: u64 = @as(u64, sp.frames_per_inst) * SAMPLE_RATE / 50; // samples/inst
-        var peaks = try allocator.alloc(f32, swi_pool.insts.len);
+        var peaks = try allocator.alloc(f32, n_used);
         defer allocator.free(peaks);
         @memset(peaks, 0);
         var total: u64 = 0;
@@ -2867,7 +2949,7 @@ fn runSwiTest(
         }
         try wav.writeStereo16(path, SAMPLE_RATE, out.items);
         var global_peak: f32 = 0;
-        for (swi_pool.insts, peaks, 0..) |*inst, p, idx| {
+        for (used_insts, peaks, 0..) |*inst, p, idx| {
             const fname = if (idx < swi_pool.names.len) swi_pool.names[idx] else "";
             std.debug.print("  S{d:0>2} {s: <8} peak {d:.3}  {s}{s}\n", .{
                 idx + 1,                             inst.nameTrim(),
@@ -2878,7 +2960,7 @@ fn runSwiTest(
         }
         const secs = @as(f64, @floatFromInt(total)) / @as(f64, SAMPLE_RATE);
         std.debug.print("swi-test: rendered {d:.1}s, {d} instruments -> {s}\n", .{
-            secs, swi_pool.insts.len, path,
+            secs, n_used, path,
         });
         if (global_peak < 0.01) return error.SwiSilent;
     } else {
@@ -2888,7 +2970,7 @@ fn runSwiTest(
         defer audio.stop();
         const secs = sp.totalFrames() / 50;
         std.debug.print("swi-test: playing {d} instruments (~{d}s)...\n", .{
-            swi_pool.insts.len, secs,
+            n_used, secs,
         });
         std.Thread.sleep(@as(u64, secs + 1) * std.time.ns_per_s);
     }
@@ -4289,32 +4371,7 @@ fn insNav(
         // reading of one gesture; the buttons in the detail pane are
         // VIII.3b's half. Both carry the same undo record, so the II.3
         // press-twice gate stays gone.
-        const with_notes = k.type == .Delete;
-        if (st.itiSelIdx()) |i| {
-            rackDeleteVerb(allocator, sess, st, engine, rig, sid_ok, audio_ok, .instrument, i, with_notes);
-        } else if (st.smpSelIdx()) |i| {
-            rackDeleteVerb(allocator, sess, st, engine, rig, sid_ok, audio_ok, .sample, i, with_notes);
-        } else {
-            const base = st.sidBase();
-            if (st.ins_sel < base) return true;
-            const i = st.ins_sel - base;
-            if (i >= sess.swi_pool.insts.len) {
-                // a W##: the .swm's own bank (IV.1). One guard: SW's
-                // own files always carry an instrument, so the LAST
-                // one stays — a bank the format can't write refuses
-                // with the reason, not a crash three saves later
-                const sm = sess.sw_module orelse return true;
-                const wi = i - sess.swi_pool.insts.len;
-                if (wi >= sm.instruments.len) return true;
-                if (sm.instrumentCount() <= 1 and wi == 0) {
-                    st.setStatusImportant("CLEAR: the bank keeps W01 - a .swm wants at least one instrument");
-                    return true;
-                }
-                rackDeleteVerb(allocator, sess, st, engine, rig, sid_ok, audio_ok, .swm_inst, wi, with_notes);
-                return true;
-            }
-            rackDeleteVerb(allocator, sess, st, engine, rig, sid_ok, audio_ok, .swi, i, with_notes);
-        }
+        rackClearVerb(allocator, sess, st, engine, rig, sid_ok, audio_ok, k.type == .Delete);
         return true;
     }
     // ... and every editable entry opens ITS editor to the right
@@ -4502,10 +4559,11 @@ fn swiAct(sess: *Session, st: *hud.State, act: swiedit.Action) bool {
             swiApply(sess, st, w);
             return true;
         },
-        // SAVE needs the dialog and OPEN CHORDS the session's chord
-        // table — swiEditNav intercepts both before this router;
-        // anything that slips through is a no-op
-        .save, .open_chords => return true,
+        // the SLOT BUTTONS need the whole session (a graph cycle, a
+        // dialog) and OPEN CHORDS the session's chord table —
+        // swiEditNav intercepts both before this router; anything that
+        // slips through is a no-op
+        .slot, .open_chords => return true,
         .refuse => |why| {
             st.setStatusImportant(why);
             return true;
@@ -4639,15 +4697,20 @@ fn swiAddInstrument(
     const to_bank = sess.sw_module != null;
     if (to_bank) {
         // decide, then move (GOTCHAS): the cap is SID-Wizard's own
-        // per-chip instrument memory, refused before the device stops
+        // per-chip instrument memory, and since VIII.3b it IS the
+        // address space — "no blank slot left" is the same sentence
         const sm = sess.sw_module.?;
-        const cap = swexport.instCap(sm.chips());
-        if (sm.instruments.len >= cap) {
+        if (sm.firstBlankInstrument() == null) {
             st.setStatus(std.fmt.bufPrint(&buf, "bank full: {d} of {d} - a {d}SID SID-Wizard holds no more", .{
-                sm.instruments.len, cap, sm.chips(),
+                sm.instrumentCount(), sm.instruments.len, sm.chips(),
             }) catch "bank full");
             return;
         }
+    } else if (sess.swi_pool.firstBlank() == null) {
+        st.setStatus(std.fmt.bufPrint(&buf, "SID pool full: all {d} S## slots hold an instrument", .{
+            sess.swi_pool.insts.len,
+        }) catch "SID pool full");
+        return;
     }
     var name: []u8 = &.{};
     var path: []u8 = &.{};
@@ -4670,18 +4733,17 @@ fn swiAddInstrument(
     transportStop(rig, sess.player_inst, sess.sw_player);
     if (audio_ok.*) audio.stop();
     teardownGraph(allocator, sess, engine, rig, sid_ok);
-    var grown = true;
+    // WHERE IT LANDED — the FIRST BLANK slot in either home (VIII.3b),
+    // so clearing S02 and adding puts the newcomer back in S02
+    var landed: ?usize = null;
     if (to_bank) {
-        const sm = sess.sw_module.?;
-        sm.insertInstrument(sm.instruments.len, inst) catch {
-            grown = false;
-        };
+        landed = sess.sw_module.?.addInstrument(inst);
     } else {
         // born unsaved: it exists only in this session until ^S writes it
-        poolAppend(allocator, &sess.swi_pool, inst, name, path, true) catch {
+        landed = poolAdd(&sess.swi_pool, allocator, inst, name, path, true) catch blk: {
             allocator.free(name);
             allocator.free(path);
-            grown = false;
+            break :blk null;
         };
     }
     buildGraph(allocator, sess, engine, rig, sid_ok) catch {
@@ -4703,55 +4765,52 @@ fn swiAddInstrument(
     for (0..sidrig.MAX_SIDS) |mci| st.mix_chip_pan[mci] = sess.rig.chips[mci].pan;
     st.jam_ready = sid_ok and rig.jam.count() > 0;
 
-    if (!grown) {
+    const at = landed orelse {
         st.setStatus("NEW: out of memory");
         return;
-    }
+    };
     if (to_bank) {
         const sm = sess.sw_module.?;
-        const wn = sm.instruments.len;
         sess.swm_dirty = true;
         sess.dirty = true; // creates are STICKY (the II.4 list)
         st.dirty = true;
-        st.selectSlot(st.insCount() - 1);
+        st.selectSlot(st.sidBase() + sess.swi_pool.insts.len + at);
         st.noteInsSelection(); // the next typed note stamps the newcomer
         st.ins_focus = .editor;
         st.swi_ed = .{};
-        swiedit.refocus(&st.swi_ed, &sm.instruments[wn - 1]);
+        swiedit.refocus(&st.swi_ed, &sm.instruments[at]);
         st.setStatus(std.fmt.bufPrint(&buf, "W{X:0>2} {s} - this tune's own bank, saved with the .swm", .{
-            wn, src.verb(),
+            at + 1, src.verb(),
         }) catch "new instrument");
         return;
     }
-    const n = sess.swi_pool.insts.len;
-    st.selectSlot(st.sidBase() + n - 1);
+    st.selectSlot(st.sidBase() + at);
     st.noteInsSelection();
     st.ins_focus = .editor;
     st.swi_ed = .{};
-    swiedit.refocus(&st.swi_ed, &sess.swi_pool.insts[n - 1]);
+    swiedit.refocus(&st.swi_ed, &sess.swi_pool.insts[at]);
     st.setStatus(std.fmt.bufPrint(&buf, "S{X:0>2} {s} - name it, then ^S saves the .swi", .{
-        n, src.verb(),
+        at + 1, src.verb(),
     }) catch "new instrument");
 }
 
-/// BACKSPACE on the rack (press twice — the NEW-project gate's rule):
-/// remove the highlighted instrument from the pool.
-///
-/// The 1-based pool index IS what an SD column stores in its ins byte,
-/// so every reference has to move with it: cells naming the deleted
-/// instrument lose it, cells above it shift down. Without that, a
-/// delete silently repoints half the song at the wrong sounds.
-/// Drop one pool slot, freeing its name and path. Builds the shorter
-/// arrays first (poolAppend's discipline in reverse), so a failed
-/// allocation leaves the pool exactly as it was.
 /// THE SLOT LAW's pool clear (M27): the slot goes back to a blank SW
 /// instrument and STAYS WHERE IT IS. No array surgery, so no S## below
 /// it changes number and every SD column's typed byte still means what
-/// it meant. (The pool is still grown by `poolAppend`; preallocating it
-/// to `MAX_SW_INSTRUMENTS` is VIII.3b's half.)
-fn poolClear(pool: *SwiPool, idx: usize) void {
+/// it meant — which is the whole reason m64 asked for the block.
+///
+/// The FILE IDENTITY goes with the body (VIII.3b): a cleared slot that
+/// kept its `.swi` name would advertise a file it no longer holds, and
+/// the project save would then write that stale path back into the
+/// `.zon` — where the next load would parse the instrument the user
+/// just cleared straight back into the slot.
+fn poolClear(pool: *SwiPool, allocator: std.mem.Allocator, idx: usize) void {
     if (idx >= pool.insts.len) return;
     pool.insts[idx] = swinst.blankInstrument();
+    allocator.free(pool.names[idx]);
+    allocator.free(pool.paths[idx]);
+    pool.names[idx] = "";
+    pool.paths[idx] = "";
     pool.dirty[idx] = false;
 }
 
@@ -4777,93 +4836,10 @@ fn poolSet(
     pool.dirty[idx] = dirty;
 }
 
-fn poolRemove(allocator: std.mem.Allocator, pool: *SwiPool, idx: usize) !void {
-    const n = pool.insts.len;
-    if (idx >= n) return;
-    if (n == 1) {
-        pool.deinit(allocator);
-        pool.* = .{};
-        return;
-    }
-    const insts = try allocator.alloc(swinst.SwInstrument, n - 1);
-    errdefer allocator.free(insts);
-    const names = try allocator.alloc([]const u8, n - 1);
-    errdefer allocator.free(names);
-    const paths = try allocator.alloc([]const u8, n - 1);
-    errdefer allocator.free(paths);
-    const flags = try allocator.alloc(bool, n - 1);
-    var j: usize = 0;
-    for (0..n) |k| {
-        if (k == idx) continue;
-        insts[j] = pool.insts[k];
-        names[j] = pool.names[k];
-        paths[j] = pool.paths[k];
-        flags[j] = pool.dirty[k];
-        j += 1;
-    }
-    allocator.free(pool.names[idx]);
-    allocator.free(pool.paths[idx]);
-    allocator.free(pool.insts);
-    allocator.free(pool.names);
-    allocator.free(pool.paths);
-    allocator.free(pool.dirty);
-    pool.* = .{ .insts = insts, .names = names, .paths = paths, .dirty = flags };
-}
-
-/// (poolRemove survives for ONE caller: the boot auto-import, which
-/// drops the CLI `.swi` it folded into an `.swm` bank before any undo
-/// record exists. No user verb removes a pool slot any more — M27's
-/// CLEAR blanks it in place.)
-
-/// poolRemove's inverse (II.3, the undo road): put a slot back with
-/// its name, path and dirty flag. Dupes the strings (the record's
-/// blob owns the originals); a failed allocation leaves the pool as
-/// it was.
-fn poolInsert(
-    allocator: std.mem.Allocator,
-    pool: *SwiPool,
-    idx: usize,
-    inst: swinst.SwInstrument,
-    name: []const u8,
-    path: []const u8,
-    dirty: bool,
-) !void {
-    const n = pool.insts.len;
-    if (idx > n) return error.BadSlot;
-    const name_d = try allocator.dupe(u8, name);
-    errdefer allocator.free(name_d);
-    const path_d = try allocator.dupe(u8, path);
-    errdefer allocator.free(path_d);
-    const insts = try allocator.alloc(swinst.SwInstrument, n + 1);
-    errdefer allocator.free(insts);
-    const names = try allocator.alloc([]const u8, n + 1);
-    errdefer allocator.free(names);
-    const paths = try allocator.alloc([]const u8, n + 1);
-    errdefer allocator.free(paths);
-    const flags = try allocator.alloc(bool, n + 1);
-    var j: usize = 0;
-    for (0..n + 1) |k| {
-        if (k == idx) {
-            insts[k] = inst;
-            names[k] = name_d;
-            paths[k] = path_d;
-            flags[k] = dirty;
-            continue;
-        }
-        insts[k] = pool.insts[j];
-        names[k] = pool.names[j];
-        paths[k] = pool.paths[j];
-        flags[k] = pool.dirty[j];
-        j += 1;
-    }
-    if (n > 0) {
-        allocator.free(pool.insts);
-        allocator.free(pool.names);
-        allocator.free(pool.paths);
-        allocator.free(pool.dirty);
-    }
-    pool.* = .{ .insts = insts, .names = names, .paths = paths, .dirty = flags };
-}
+/// (Both `poolRemove` and `poolInsert` are GONE with VIII.3b — 143
+/// lines whose only job was to close and re-open a hole in the array.
+/// Under THE SLOT LAW a hole is a legal state of the pool, so the boot
+/// auto-import clears in place and the undo road sets in place.)
 
 /// ^S with the editor focused: write THIS instrument. A pool entry
 /// goes back to its own .swi (the save dialog picks one the first
@@ -5069,8 +5045,13 @@ fn enterChordZone(sess: *Session, st: *hud.State, seed: u8) void {
 /// The editor's non-printable keys. ESC (and LEFT off the first field)
 /// hand focus back to the rack.
 fn swiEditNav(
+    allocator: std.mem.Allocator,
     sess: *Session,
     st: *hud.State,
+    engine: *sid_eng.SidEngine,
+    rig: *swrig.SidRig,
+    sid_ok: bool,
+    audio_ok: *bool,
     dlg: *filedialog.FileDialog,
     cfg: *configm.Config,
     k: anytype,
@@ -5106,11 +5087,10 @@ fn swiEditNav(
         .ShiftDown => return swiAct(sess, st, swiedit.nudge(&st.swi_ed, slot, -16)),
         .Enter => {
             const act = swiedit.command(&st.swi_ed, slot, .activate);
-            if (act == .save) {
-                // the pane's SAVE (m64): THIS instrument, no ambiguity
-                const base = st.sidBase();
-                if (st.ins_sel >= base and st.ins_sel < st.insCount())
-                    openSwiSaveDialog(sess, st, dlg, cfg, st.ins_sel - base);
+            if (act == .slot) {
+                // the pane's own verbs (m64, s37 + VIII.3b): THIS
+                // instrument, no ambiguity about which
+                slotVerb(allocator, sess, st, engine, rig, sid_ok, audio_ok, dlg, cfg, act.slot);
                 return true;
             }
             if (act == .open_chords) {
@@ -5381,6 +5361,7 @@ fn smpAct(sess: *Session, st: *hud.State, act: smpedit.Action) bool {
             smpApply(sess, st, p);
             return true;
         },
+        .slot => return true, // smpEditNav ran it before this router
         .refuse => |why| {
             st.setStatusImportant(why);
             return true;
@@ -5428,7 +5409,18 @@ fn smpEditChar(
 
 /// The sample editor's non-printable keys — the SWI editor's list, with
 /// BKSP dropping a DIGIT instead of a table row.
-fn smpEditNav(sess: *Session, st: *hud.State, k: anytype) bool {
+fn smpEditNav(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    engine: *sid_eng.SidEngine,
+    rig: *swrig.SidRig,
+    sid_ok: bool,
+    audio_ok: *bool,
+    dlg: *filedialog.FileDialog,
+    cfg: *configm.Config,
+    k: anytype,
+) bool {
     const smp = smpTarget(sess, st) orelse return false;
     switch (k.type) {
         .Escape => st.ins_focus = .rack,
@@ -5445,7 +5437,14 @@ fn smpEditNav(sess: *Session, st: *hud.State, k: anytype) bool {
         .ShiftRight => return smpAct(sess, st, smpedit.nudge(&st.smp_ed, smp, 1)),
         .ShiftUp => return smpAct(sess, st, smpedit.nudge(&st.smp_ed, smp, 16)),
         .ShiftDown => return smpAct(sess, st, smpedit.nudge(&st.smp_ed, smp, -16)),
-        .Enter => return smpAct(sess, st, smpedit.command(&st.smp_ed, smp, .activate)),
+        .Enter => {
+            const act = smpedit.command(&st.smp_ed, smp, .activate);
+            if (act == .slot) {
+                slotVerb(allocator, sess, st, engine, rig, sid_ok, audio_ok, dlg, cfg, act.slot);
+                return true;
+            }
+            return smpAct(sess, st, act);
+        },
         .Backspace, .Delete => return smpAct(sess, st, smpedit.command(&st.smp_ed, smp, .backspace)),
         .Home => {
             st.smp_ed.cur = .{};
@@ -5573,6 +5572,7 @@ fn itiAct(sess: *Session, st: *hud.State, act: insedit.Action) bool {
             itiApply(sess, st, p);
             return true;
         },
+        .slot => return true, // itiEditNav ran it before this router
         .refuse => |why| {
             st.setStatusImportant(why);
             return true;
@@ -5615,7 +5615,18 @@ fn itiEditChar(
 
 /// The I## editor's non-printable keys — smpEditNav's list plus the
 /// strip stop and the map's page stride.
-fn itiEditNav(sess: *Session, st: *hud.State, k: anytype) bool {
+fn itiEditNav(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    engine: *sid_eng.SidEngine,
+    rig: *swrig.SidRig,
+    sid_ok: bool,
+    audio_ok: *bool,
+    dlg: *filedialog.FileDialog,
+    cfg: *configm.Config,
+    k: anytype,
+) bool {
     const ins = itiTarget(sess, st) orelse return false;
     const ctx = itiCtx(sess);
     switch (k.type) {
@@ -5641,7 +5652,12 @@ fn itiEditNav(sess: *Session, st: *hud.State, k: anytype) bool {
                 insedit.moveVert(&st.iti_ed, ins, 1);
                 return true;
             }
-            return itiAct(sess, st, insedit.command(&st.iti_ed, ins, .activate));
+            const act = insedit.command(&st.iti_ed, ins, .activate);
+            if (act == .slot) {
+                slotVerb(allocator, sess, st, engine, rig, sid_ok, audio_ok, dlg, cfg, act.slot);
+                return true;
+            }
+            return itiAct(sess, st, act);
         },
         .Backspace, .Delete => return itiAct(sess, st, insedit.command(&st.iti_ed, ins, .backspace)),
         .Home => {
@@ -5719,12 +5735,12 @@ fn seedInstruments(
 ) void {
     var buf: [96]u8 = undefined;
     const m = sess.module orelse return;
-    if (m.samples.len == 0 or m.instruments.len != 0) return;
+    if (m.sampleCount() == 0 or m.instrumentCount() != 0) return;
     transportStop(rig, sess.player_inst, sess.sw_player);
     if (audio_ok.*) audio.stop();
     teardownGraph(allocator, sess, engine, rig, sid_ok);
     var made: usize = 0;
-    for (m.samples, 0..) |*s, i| {
+    for (m.samples[0..m.sampleCount()], 0..) |*s, i| {
         _ = m.appendInstrument(s.name, @intCast(i + 1)) catch break;
         made += 1;
     }
@@ -6058,7 +6074,6 @@ fn collectCellRefs(
 /// graph torn down: the audio thread reads sample PCM and instrument
 /// bytes straight out of these slots.
 fn rackDelApply(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, d: *const undo.RackDel) usize {
-    _ = allocator;
     switch (d.kind) {
         .sample => {
             const m = sess.module orelse return 0;
@@ -6084,7 +6099,7 @@ fn rackDelApply(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, d:
             if (sess.module) |m| {
                 if (d.with_notes) clearCoordCells(m, d);
             }
-            poolClear(&sess.swi_pool, d.at);
+            poolClear(&sess.swi_pool, allocator, d.at);
             sess.undo.clearScope(.{ .swi = .{ .bank = .pool, .idx = d.at } });
         },
         .swm_inst => {
@@ -6219,6 +6234,110 @@ fn restoreSwmCoordRows(sm: *swmod.SwModule, d: *const undo.RackDel) void {
 }
 
 
+
+/// CLEAR (and m64's CLEAR+NOTES) on whatever slot the rack cursor
+/// names — the one road BKSP/DEL and the detail pane's own buttons
+/// both take (VIII.3b). What it resolves is exactly the rack's four
+/// kinds; the guards are the ones each kind already had.
+fn rackClearVerb(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    engine: *sid_eng.SidEngine,
+    rig: *swrig.SidRig,
+    sid_ok: bool,
+    audio_ok: *bool,
+    with_notes: bool,
+) void {
+    if (st.ins_sel >= st.insCount()) return; // the button row owns no slot
+    if (st.itiSelIdx()) |i| {
+        rackDeleteVerb(allocator, sess, st, engine, rig, sid_ok, audio_ok, .instrument, i, with_notes);
+        return;
+    }
+    if (st.smpSelIdx()) |i| {
+        rackDeleteVerb(allocator, sess, st, engine, rig, sid_ok, audio_ok, .sample, i, with_notes);
+        return;
+    }
+    const base = st.sidBase();
+    if (st.ins_sel < base) return;
+    const i = st.ins_sel - base;
+    if (i >= sess.swi_pool.insts.len) {
+        // a W##: the .swm's own bank (IV.1). One guard: SW's own files
+        // always carry an instrument, so the LAST one stays — a bank
+        // the format can't write refuses with the reason, not a crash
+        // three saves later
+        const sm = sess.sw_module orelse return;
+        const wi = i - sess.swi_pool.insts.len;
+        if (wi >= sm.instruments.len) return;
+        if (sm.instrumentCount() <= 1 and wi == 0) {
+            st.setStatusImportant("CLEAR: the bank keeps W01 - a .swm wants at least one instrument");
+            return;
+        }
+        rackDeleteVerb(allocator, sess, st, engine, rig, sid_ok, audio_ok, .swm_inst, wi, with_notes);
+        return;
+    }
+    rackDeleteVerb(allocator, sess, st, engine, rig, sid_ok, audio_ok, .swi, i, with_notes);
+}
+
+/// Where a per-slot [LOAD] must land, IF the open it is answering came
+/// from one (VIII.3b). `sess.load_into` is a global rack index; this
+/// turns it into a section-local one, and answers null whenever the
+/// index does not belong to the section asking — so a `.wav` opened
+/// while the cursor stood on a W## falls back to the first-blank rule
+/// instead of landing somewhere absurd.
+///
+/// It CONSUMES nothing: `applyOpen` clears the rider once, after both
+/// branches have had their turn.
+fn slotDest(sess: *const Session, st: *const hud.State, sec: hud.RackSec) ?usize {
+    const idx = sess.load_into orelse return null;
+    const base = st.secBase(sec);
+    if (idx < base) return null;
+    const off = idx - base;
+    return if (off < st.secSlots(sec)) off else null;
+}
+
+/// THE SLOT'S VERBS, fired from the detail pane's own button row
+/// (VIII.3b, m64: *"the user chooses a sample by number and THERE can
+/// do: CLEAR, LOAD SAMPLE, SAVE"*). ONE road for all four slot kinds,
+/// because the verbs belong to the SLOT and not to the editor drawing
+/// it — the three panes only differ in which of them they offer.
+///
+/// LOAD lands IN this slot rather than in the first blank one, which is
+/// the whole point of a per-slot button: clear `15`, load a new sample
+/// into `15`, and the part it played comes straight back.
+fn slotVerb(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    engine: *sid_eng.SidEngine,
+    rig: *swrig.SidRig,
+    sid_ok: bool,
+    audio_ok: *bool,
+    dlg: *filedialog.FileDialog,
+    cfg: *configm.Config,
+    verb: screens.SlotBtn,
+) void {
+    switch (verb) {
+        .clear => rackClearVerb(allocator, sess, st, engine, rig, sid_ok, audio_ok, false),
+        .clear_notes => rackClearVerb(allocator, sess, st, engine, rig, sid_ok, audio_ok, true),
+        .load => {
+            // the INSTRUMENT dialog, narrowed by the file mode exactly
+            // as the rack's own LOAD button narrows it (s46) — only the
+            // DESTINATION differs, and it rides `load_into`
+            sess.load_into = st.ins_sel;
+            dlg.openFor(.swi, st.fileMode(), cfg);
+        },
+        .save => {
+            if (st.smpSelIdx() != null) {
+                exportSampleWav(sess, st); // the ^B road: a .wav beside the song
+                return;
+            }
+            const base = st.sidBase();
+            if (st.ins_sel >= base and st.ins_sel < st.insCount())
+                openSwiSaveDialog(sess, st, dlg, cfg, st.ins_sel - base);
+        },
+    }
+}
 
 /// The LIVE verb: BKSP on a rack entry. No confirm gate any more —
 /// the record IS the safety (M14's criterion: a verb may drop its
@@ -7391,7 +7510,7 @@ fn sessFileMode(sess: *const Session) hud.FileMode {
         sess.sw_module != null,
         sess.proj != null,
         sess.rig.activeCount() > 0,
-        sess.swi_pool.insts.len,
+        sess.swi_pool.count(),
     );
 }
 
@@ -7495,24 +7614,20 @@ fn insJump(sess: *Session, st: *hud.State) bool {
         // instruments, and the picker is now the better answer than
         // saying it out loud
         .empty, .not_an_instrument => return false,
-        .missing => |m| {
-            // the refusal names the LAST one that exists, in the same
-            // hex the cell is written in — a bare count next to a hex
-            // label would read as one more hex number (VII.2's own trap)
-            const what: []const u8 = if (m.label == 'P') "no such sample" else "no such instrument";
-            const where: []const u8 = switch (m.label) {
-                'S' => "the SID pool",
-                'W' => "this tune's bank",
-                else => "this song",
-            };
-            st.setStatus(if (m.have == 0)
-                std.fmt.bufPrint(&buf, "{c}{X:0>2}: {s} - {s} is empty", .{
-                    m.label, m.num, what, where,
-                }) catch "no such instrument"
+        .over_cap => |m| {
+            // NOT "load one and it will be there" (VIII.3b): every slot
+            // the address space has exists already, so this number is
+            // past the END of it and always will be. The refusal names
+            // the last address that CAN exist, in the same hex the cell
+            // is written in — a bare count beside a hex label reads as
+            // one more hex number (VII.2's own trap).
+            const where: []const u8 = if (m.label == 'S')
+                "the S## pool"
             else
-                std.fmt.bufPrint(&buf, "{c}{X:0>2}: {s} - {s} ends at {c}{X:0>2}", .{
-                    m.label, m.num, what, where, m.label, m.have,
-                }) catch "no such instrument");
+                "this tune's bank";
+            st.setStatus(std.fmt.bufPrint(&buf, "{c}{X:0>2}: {s} ends at {c}{X:0>2} - SID-Wizard's own instrument memory", .{
+                m.label, m.num, where, m.label, m.cap,
+            }) catch "past the instrument address space");
             return true;
         },
         .slot => |idx| {
@@ -7920,6 +8035,12 @@ const Session = struct {
     module: ?*itf.Module = null,
     sw_module: ?*swmod.SwModule = null,
     swi_pool: SwiPool = .{},
+    /// THE PER-SLOT LOAD's destination (VIII.3b): the global rack index
+    /// the next `.swi`/`.wav` open must land IN, rather than in the
+    /// first blank slot. Set by the detail pane's [LOAD] button and
+    /// consumed by `applyOpen` — the `swi_save_idx` rider's twin, one
+    /// direction over.
+    load_into: ?usize = null,
     module_path: ?[]u8 = null, // owned dupes — dialog paths are transient
     swm_path: ?[]u8 = null,
     proj_path: ?[]u8 = null, // the .zon this session saves to (F10)
@@ -8179,7 +8300,7 @@ fn buildGraph(
     }
     // M7 hybrid: the IT player clocks the SID from its tick spans
     if (sess.module != null and sess.sid_chan_count > 0 and sid_ok and
-        sess.swi_pool.insts.len > 0)
+        sess.swi_pool.count() > 0)
     {
         try wireHybrid(
             allocator,
@@ -9042,6 +9163,10 @@ fn applyOpen(
     path: []const u8,
 ) void {
     var buf: [96]u8 = undefined;
+    // THE PER-SLOT LOAD's destination is spent by THIS open, whatever
+    // it turns out to be (VIII.3b) — a rider that outlived its dialog
+    // would land the next unrelated open in a slot nobody named.
+    defer sess.load_into = null;
     const base = std.fs.path.basename(path);
     const Kind = enum { it, swm, swi, zon, wav };
     const kind: Kind = if (std.ascii.endsWithIgnoreCase(path, ".it"))
@@ -9177,6 +9302,7 @@ fn applyOpen(
     // ---- the swap: device off, graph down, content in, graph up
     var imported: u8 = 0; // .wav: the new P## number (0 = table full)
     var imported_w: u8 = 0; // .swi into an SWM session: the new W## (s41)
+    var imported_s: ?usize = null; // ... or the S## slot it fell into
     var imp_rate: u32 = 0;
     var imp_stereo = false;
     transportStop(rig, sess.player_inst, sess.sw_player);
@@ -9213,12 +9339,17 @@ fn applyOpen(
         },
         .swi => append: {
             if (sess.sw_module != null) {
-                // THE BANK RULE (s41; [CO] included since s42):
-                // appended at the END, so no ins byte already typed
-                // moves — m64's no-renumbering rule
+                // THE BANK RULE (s41; [CO] included since s42): into
+                // the FIRST BLANK slot, so no ins byte already typed
+                // moves — m64's no-renumbering rule. The per-slot LOAD
+                // names its own destination (VIII.3b).
                 const sm = sess.sw_module.?;
-                sm.insertInstrument(sm.instruments.len, new_swi.?) catch break :append;
-                imported_w = @intCast(sm.instruments.len);
+                const at = if (slotDest(sess, st, .bank)) |d| blk: {
+                    if (d >= sm.instruments.len) break :append;
+                    sm.instruments[d] = new_swi.?;
+                    break :blk d;
+                } else sm.addInstrument(new_swi.?) orelse break :append;
+                imported_w = @intCast(at + 1);
                 sess.swm_dirty = true;
                 sess.dirty = true; // creates are STICKY (the II.4 list)
                 break :append;
@@ -9227,7 +9358,18 @@ fn applyOpen(
                 allocator.free(new_swi_name.?);
                 break :append;
             };
-            poolAppend(allocator, &sess.swi_pool, new_swi.?, new_swi_name.?, new_path, false) catch {
+            if (slotDest(sess, st, .pool)) |d| {
+                poolSet(allocator, &sess.swi_pool, d, new_swi.?, new_swi_name.?, new_path, false) catch {
+                    allocator.free(new_swi_name.?);
+                    allocator.free(new_path);
+                    break :append;
+                };
+                allocator.free(new_swi_name.?);
+                allocator.free(new_path);
+                imported_s = d;
+                break :append;
+            }
+            imported_s = poolAdd(&sess.swi_pool, allocator, new_swi.?, new_swi_name.?, new_path, false) catch {
                 allocator.free(new_swi_name.?);
                 allocator.free(new_path);
                 break :append;
@@ -9237,7 +9379,10 @@ fn applyOpen(
             var pcm = new_wav.?;
             defer pcm.deinit(allocator);
             const stem = base[0 .. base.len - 4]; // ".wav" matched above
-            imported = sess.module.?.appendSample(
+            // THE PER-SLOT LOAD (VIII.3b): into the slot the button
+            // was pressed on, else the first blank one
+            imported = sess.module.?.appendSampleAt(
+                slotDest(sess, st, .smp),
                 stem,
                 base,
                 pcm.rate,
@@ -9316,14 +9461,31 @@ fn applyOpen(
     } else if (kind == .swi and imported_w > 0) {
         // THE BANK RULE's receipt: land ON the newcomer — the next
         // typed note stamps it, and the rack shows where it went
-        st.selectSlot(st.insCount() - 1);
+        st.selectSlot(st.sidBase() + sess.swi_pool.insts.len + imported_w - 1);
         st.noteInsSelection();
         st.setStatus(std.fmt.bufPrint(&buf, "OPENED {s} -> W{X:0>2} (this tune's own bank)", .{
             base, imported_w,
         }) catch "OPENED");
     } else if (kind == .swi and sess.sw_module != null) {
-        // the bank road with nothing appended: the insert itself failed
-        st.setStatus("OPEN FAILED: out of memory");
+        // the bank road with nothing landed: every slot holds something
+        st.setStatus("OPEN FAILED: this tune's instrument bank is full");
+    } else if (kind == .swi and imported_s != null) {
+        // ... and the pool's own: the slot it fell into, which since
+        // VIII.3b is the first BLANK one and not necessarily the end
+        st.selectSlot(st.sidBase() + imported_s.?);
+        st.noteInsSelection();
+        if (poolOverCap(sess)) {
+            const chips = exportChipCount(sess.rig);
+            st.setStatusImportant(std.fmt.bufPrint(
+                &buf,
+                "OPENED {s} -> S{X:0>2} - pool is {d}, over a {d}SID SID-Wizard's cap of {d}: EXPORT WILL REFUSE",
+                .{ base, imported_s.? + 1, sess.swi_pool.count(), chips, swexport.instCap(chips) },
+            ) catch "OPENED (pool over the export cap)");
+        } else {
+            st.setStatus(std.fmt.bufPrint(&buf, "OPENED {s} -> S{X:0>2}", .{
+                base, imported_s.? + 1,
+            }) catch "OPENED");
+        }
     } else if (kind == .swi and poolOverCap(sess)) {
         // THE CAP IS A LOAD-TIME FACT, not an export-time surprise: a
         // second chip silently drops SID-Wizard's instrument cap 36->29,
@@ -9334,7 +9496,7 @@ fn applyOpen(
         st.setStatusImportant(std.fmt.bufPrint(
             &buf,
             "OPENED {s} - pool is {d}, over a {d}SID SID-Wizard's cap of {d}: EXPORT WILL REFUSE",
-            .{ base, sess.swi_pool.insts.len, chips, swexport.instCap(chips) },
+            .{ base, sess.swi_pool.count(), chips, swexport.instCap(chips) },
         ) catch "OPENED (pool over the export cap)");
     } else {
         st.setStatus(std.fmt.bufPrint(&buf, "OPENED {s}", .{base}) catch "OPENED");
@@ -9345,7 +9507,7 @@ fn applyOpen(
 /// export? One call, so the rack title, the load receipt and the export
 /// gate cannot drift apart.
 fn poolOverCap(sess: *const Session) bool {
-    return sess.swi_pool.insts.len > swexport.instCap(exportChipCount(sess.rig));
+    return sess.swi_pool.count() > swexport.instCap(exportChipCount(sess.rig));
 }
 
 /// The SAVE core: write <stem>.it + <stem>.zon side by side. The
@@ -9394,7 +9556,17 @@ fn saveProjectFiles(
         allocator.free(refs);
     }
     for (swi_paths) |p| {
-        if (p.len == 0) continue; // born in this session, never saved
+        if (p.len == 0) {
+            // A HOLE KEEPS ITS ADDRESS (VIII.3b). This used to `continue`
+            // — which closed the gap and renumbered every S## above it
+            // on the next load, the exact thing the block exists to
+            // prevent: clear S02 and `bell-glassy` came back as S02.
+            // An empty entry is a slot that exists and holds nothing,
+            // and `loadSwiPool` reads it back as one.
+            refs[nrefs] = try allocator.dupe(u8, "");
+            nrefs += 1;
+            continue;
+        }
         var rbuf: [std.fs.max_path_bytes]u8 = undefined;
         const abs = std.fs.cwd().realpath(p, &rbuf) catch p;
         const dir_of = std.fs.path.dirname(abs) orelse ".";
@@ -9687,7 +9859,7 @@ fn applySave(
         // can't ride an swm project (either/or, m64's rule)
         st.setStatus(std.fmt.bufPrint(&buf, "SAVED {s} (SWM project{s})", .{
             std.fs.path.basename(zon_path),
-            if (sess.swi_pool.insts.len > 0) "; loose .swi not referenced" else "",
+            if (sess.swi_pool.count() > 0) "; loose .swi not referenced" else "",
         }) catch "SAVED");
         return;
     };
@@ -9705,7 +9877,13 @@ fn applySave(
     var born: usize = 0;
     var born_name: []const u8 = "";
     var homeless: usize = 0;
-    for (sess.swi_pool.paths, 0..) |p, i| {
+    // ONLY the slots that hold something (M27's third trap): with the
+    // pool preallocated, "no path yet" is the resting state of 30-odd
+    // EMPTY slots, and adopting each of them would spray blank `.swi`
+    // files beside every project ever saved.
+    const n_pool = sess.swi_pool.count();
+    for (sess.swi_pool.paths[0..n_pool], 0..) |p, i| {
+        if (sess.swi_pool.insts[i].isBlank()) continue;
         if (p.len == 0) {
             if (adoptSwiBesideZon(allocator, sess, st, i, zon_path)) {
                 born += 1;
@@ -9719,7 +9897,11 @@ fn applySave(
         allocator,
         m,
         st.author,
-        sess.swi_pool.paths,
+        // the list is SPARSE (VIII.3b): a cleared slot writes `""` and
+        // reads back as an empty slot, so S## numbers survive the round
+        // trip. Collapsing the holes would renumber the pool under the
+        // song's own typed ins bytes — the block's whole subject.
+        sess.swi_pool.paths[0..n_pool],
         sess.rig,
         sess.chan_hop,
         sess.pat_hop,
@@ -10759,8 +10941,8 @@ fn projNav(
             // to name offers the 1:1 seed on a second ENTER.
             .ins_mode => if (sess.module) |m| {
                 var sbuf: [120]u8 = undefined;
-                if (was_seed and m.flags.instruments and m.instruments.len == 0 and
-                    m.samples.len > 0)
+                if (was_seed and m.flags.instruments and m.instrumentCount() == 0 and
+                    m.sampleCount() > 0)
                 {
                     // the offer's second ENTER: one I## per P##
                     seedInstruments(allocator, sess, st, engine, rig, sid_ok, audio_ok);
@@ -10768,13 +10950,13 @@ fn projNav(
                     m.flags.instruments = true;
                     sess.dirty = true;
                     st.dirty = true;
-                    if (m.instruments.len == 0 and m.samples.len > 0) {
+                    if (m.instrumentCount() == 0 and m.sampleCount() > 0) {
                         st.confirm_seed_until = st.frame_no + hud.CONFIRM_FRAMES;
-                        st.setStatusImportant(std.fmt.bufPrint(&sbuf, "INSTRUMENT MODE, no I## yet - ENTER again seeds I01-I{X:0>2}, one per sample", .{m.samples.len}) catch "INSTRUMENT MODE - ENTER again seeds I## 1:1");
-                    } else if (m.instruments.len == 0) {
+                        st.setStatusImportant(std.fmt.bufPrint(&sbuf, "INSTRUMENT MODE, no I## yet - ENTER again seeds I01-I{X:0>2}, one per sample", .{m.sampleCount()}) catch "INSTRUMENT MODE - ENTER again seeds I## 1:1");
+                    } else if (m.instrumentCount() == 0) {
                         st.setStatus("INSTRUMENT MODE - no I## yet: [+I##] on the instruments page makes one");
                     } else {
-                        st.setStatus(std.fmt.bufPrint(&sbuf, "INSTRUMENT MODE - the ins column names I## ({d} back in play)", .{m.instruments.len}) catch "INSTRUMENT MODE");
+                        st.setStatus(std.fmt.bufPrint(&sbuf, "INSTRUMENT MODE - the ins column names I## ({d} back in play)", .{m.instrumentCount()}) catch "INSTRUMENT MODE");
                     }
                 } else {
                     m.flags.instruments = false;
@@ -10784,8 +10966,8 @@ fn projNav(
                     // be standing on the slot that stopped being drawn
                     if (st.rack_btn >= st.rackBtnCount())
                         st.rack_btn = @intCast(st.rackBtnCount() - 1);
-                    if (m.instruments.len > 0) {
-                        st.setStatus(std.fmt.bufPrint(&sbuf, "SAMPLE MODE - {d} I## parked, not deleted (saved with the file; switch back anytime)", .{m.instruments.len}) catch "SAMPLE MODE - I## parked, not deleted");
+                    if (m.instrumentCount() > 0) {
+                        st.setStatus(std.fmt.bufPrint(&sbuf, "SAMPLE MODE - {d} I## parked, not deleted (saved with the file; switch back anytime)", .{m.instrumentCount()}) catch "SAMPLE MODE - I## parked, not deleted");
                     } else {
                         st.setStatus("SAMPLE MODE - the ins column plays P## raw");
                     }
@@ -10857,11 +11039,11 @@ fn projNav(
                 // can still fail, with its reason)
                 .export_sd => {
                     const chips = exportChipCount(sess.rig);
-                    if (sess.swi_pool.insts.len > swexport.instCap(chips)) {
+                    if (sess.swi_pool.count() > swexport.instCap(chips)) {
                         var eb: [112]u8 = undefined;
                         st.setStatus(std.fmt.bufPrint(&eb, "EXPORT: pool is {d} " ++
                             "instruments - a {d}SID SID-Wizard caps at {d}", .{
-                            sess.swi_pool.insts.len, chips, swexport.instCap(chips),
+                            sess.swi_pool.count(), chips, swexport.instCap(chips),
                         }) catch "EXPORT: pool over SID-Wizard's cap");
                     } else {
                         const def = if (sess.proj_path) |pp|
@@ -11227,7 +11409,10 @@ fn runSession(
                         // SPACE: play the highlighted file where it lies
                         if (dlg_act == .audition)
                             auditionRequest(allocator, sess, &st, engine, rig, sid_ok, &aud, &jam_hold, dlg.pickedPath());
-                        if (dlg_act == .closed) auditionRelease(sess, &st, rig, &aud, &jam_hold);
+                        if (dlg_act == .closed) {
+                            auditionRelease(sess, &st, rig, &aud, &jam_hold);
+                            sess.load_into = null; // ESC spends the per-slot LOAD too
+                        }
                         if (dlg_act == .picked) {
                             auditionRelease(sess, &st, rig, &aud, &jam_hold);
                             if (dlg.save_mode) {
@@ -11844,8 +12029,9 @@ fn runSession(
                         .song => songNav(sess, &st, player_inst, sw_player, k, cols),
                         .song_swm => swmSongNav(sess, &st, k),
                         .instruments => (st.ins_focus == .editor and
-                            (swiEditNav(sess, &st, &dlg, &cfg, k) or smpEditNav(sess, &st, k) or
-                                itiEditNav(sess, &st, k))) or
+                            (swiEditNav(allocator, sess, &st, engine, rig, sid_ok, &audio_ok, &dlg, &cfg, k) or
+                                smpEditNav(allocator, sess, &st, engine, rig, sid_ok, &audio_ok, &dlg, &cfg, k) or
+                                itiEditNav(allocator, sess, &st, engine, rig, sid_ok, &audio_ok, &dlg, &cfg, k))) or
                             (st.ins_focus == .chords and chordNav(sess, &st, k)) or
                             (st.ins_focus == .rack and
                                 insNav(allocator, sess, &st, engine, rig, sid_ok, &audio_ok, k, &dlg, &cfg)),

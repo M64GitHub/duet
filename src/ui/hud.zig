@@ -728,11 +728,23 @@ pub const State = struct {
     // only ONE section is on screen at a time, and a section shows
     // `secShown` of its slots.
 
+    /// THE SLOT LAW's derivation for the S## pool (VIII.3b): how many
+    /// slots hold something. `sid_pool.len` is the ADDRESS SPACE — 36
+    /// from the first frame, in every session — so every question of
+    /// the form "does this session HAVE SID instruments" reads this
+    /// instead. (`swi_pool.count()` on the session side; the two are
+    /// the same walk over the same array.)
+    pub fn poolUsed(self: *const State) usize {
+        var n = self.sid_pool.len;
+        while (n > 0 and self.sid_pool[n - 1].isBlank()) n -= 1;
+        return n;
+    }
+
     /// Does this session have this section at all?
     pub fn secExists(self: *const State, sec: RackSec) bool {
         return switch (sec) {
             .iti, .smp => self.module != null,
-            .pool => self.sid_pool.len > 0 or (self.module != null and self.swm == null and self.sid_mask != 0),
+            .pool => self.poolUsed() > 0 or (self.module != null and self.swm == null and self.sid_mask != 0),
             .bank => self.swm != null,
         };
     }
@@ -762,11 +774,7 @@ pub const State = struct {
         return switch (sec) {
             .iti => if (self.module) |m| m.instrumentCount() else 0,
             .smp => if (self.module) |m| m.sampleCount() else 0,
-            .pool => blk: {
-                var n = self.sid_pool.len;
-                while (n > 0 and self.sid_pool[n - 1].isBlank()) n -= 1;
-                break :blk n;
-            },
+            .pool => self.poolUsed(),
             .bank => if (self.swm) |sm| sm.instrumentCount() else 0,
         };
     }
@@ -927,8 +935,17 @@ pub const State = struct {
         /// `$3F` tie and the `$40+` ins-column small-FX family. Carries
         /// its own reason, the way the FX picker refuses SD note-FX.
         not_an_instrument: []const u8,
-        /// it names a slot this session does not have
-        missing: struct { label: u8, num: u8, have: usize },
+        /// PAST THE ADDRESS SPACE (VIII.3b, and the SW dialect's alone).
+        ///
+        /// VII.3's `.missing` is gone with the block that made it
+        /// impossible: every I## and P## exists now (`$FF` slots for an
+        /// `$FF` byte), so a byte can no longer name a slot the session
+        /// merely has not got round to. What is left is a HARDER fact
+        /// and a different sentence — an SW ins byte runs to `$3E`
+        /// while SID-Wizard's instrument memory stops at 36/29/26/22 by
+        /// chip count, so `$25` in a 1SID tune names an address no C64
+        /// could hold. Loading more instruments will never resolve it.
+        over_cap: struct { label: u8, num: u8, cap: usize },
     };
 
     /// THE FORWARD MAP (VII.3): a cell's instrument byte, read in the
@@ -945,24 +962,17 @@ pub const State = struct {
     pub fn insSlotOf(self: *const State, space: InsSpace, byte: u8) InsAt {
         if (byte == 0) return .empty;
         switch (space) {
+            // EVERY I## and P## EXISTS (VIII.3b): the rack's address
+            // space is `$FF` slots and the ins byte is one byte, so
+            // there is no such thing as an IT number with no slot —
+            // the `.missing` branch that used to live here died with
+            // the sentence it spoke.
             .it => {
                 const m = self.module orelse return .empty;
                 const n = byte - 1;
-                if (m.flags.instruments) {
-                    if (n < self.itInsCount()) return .{ .slot = n };
-                    return .{ .missing = .{
-                        .label = 'I',
-                        .num = byte,
-                        .have = self.itInsCount(),
-                    } };
-                }
-                if (n < self.itSmpCount())
-                    return .{ .slot = self.itInsCount() + n };
-                return .{ .missing = .{
-                    .label = 'P',
-                    .num = byte,
-                    .have = self.itSmpCount(),
-                } };
+                if (m.flags.instruments)
+                    return .{ .slot = @min(n, self.itInsCount() -| 1) };
+                return .{ .slot = self.itInsCount() + @min(n, self.itSmpCount() -| 1) };
             },
             // both SW-dialect spaces share the byte's own split (IV.1):
             // $01-$3E an instrument, $3F a tie, $40+ a small-FX
@@ -972,21 +982,24 @@ pub const State = struct {
                 if (byte >= 0x40)
                     return .{ .not_an_instrument = "an ins-column small-FX ($40+), not an instrument" };
                 const n = byte - 1;
+                // ... and here the byte OUTRUNS the address space: the
+                // dialect types up to $3E, the C64's instrument memory
+                // stops sooner (see InsAt.over_cap)
                 if (space == .sd) {
                     if (n < self.sid_pool.len)
                         return .{ .slot = self.sidBase() + n };
-                    return .{ .missing = .{
+                    return .{ .over_cap = .{
                         .label = 'S',
                         .num = byte,
-                        .have = self.sid_pool.len,
+                        .cap = self.sid_pool.len,
                     } };
                 }
                 if (n < self.swmInsCount())
                     return .{ .slot = self.sidBase() + self.sid_pool.len + n };
-                return .{ .missing = .{
+                return .{ .over_cap = .{
                     .label = 'W',
                     .num = byte,
-                    .have = self.swmInsCount(),
+                    .cap = self.swmInsCount(),
                 } };
             },
         }
@@ -1013,7 +1026,7 @@ pub const State = struct {
             self.swm != null,
             self.project != null,
             self.rig.activeCount() > 0,
-            self.sid_pool.len,
+            self.poolUsed(),
         );
     }
 
@@ -1414,12 +1427,12 @@ fn headerInfo(st: *const State, buf: []u8) []const u8 {
             const i_n: usize = if (st.module) |m| m.instrumentCount() else 0;
             const p_n: usize = if (st.module) |m| m.sampleCount() else 0;
             const s = std.fmt.bufPrint(buf[used..], "I {d:0>2}  P {d:0>2}  S {d:0>2}", .{
-                i_n, p_n, st.sid_pool.len,
+                i_n, p_n, st.poolUsed(),
             }) catch "";
             var l = s.len;
             if (st.swm) |sm| {
                 const ws = std.fmt.bufPrint(buf[used + l ..], "  W {d:0>2}", .{
-                    sm.instruments.len,
+                    sm.instrumentCount(),
                 }) catch "";
                 l += ws.len;
             }
@@ -2796,16 +2809,19 @@ pub fn drawGotoPopup(c: *TextCanvas, st: *const State) void {
 // a thing); this turns a cell's byte back into `ins_sel`, and the two
 // have to agree at every boundary or ENTER lands on the wrong sound.
 test "insSlotOf: three address spaces, and the SOUNDS SWITCH picks the IT one" {
+    // VIII.3b: the IT halves can no longer MISS — 255 slots for a
+    // one-byte number — so every I##/P## byte resolves, and only the
+    // SW dialect (which types up to $3E over a bank the C64 caps at
+    // 36/29/26/22) still has a byte with no address behind it.
     const t = std.testing;
     var m = itf.Module{
         .gpa = t.allocator,
         .arena = std.heap.ArenaAllocator.init(t.allocator),
     };
     defer m.arena.deinit();
-    var insts = [_]itf.Instrument{ .{}, .{}, .{} }; // I01..I03
-    var smps = [_]itf.Sample{ .{}, .{} }; // P01..P02
-    m.instruments = &insts;
-    m.samples = &smps;
+    // the IT tables are ADDRESS SPACES now — every slot exists
+    try m.initInstruments(&.{});
+    try m.initSamples(&.{});
     const blank = swinst.defaultInstrument();
     const pool = [_]swinst.SwInstrument{ blank, blank }; // S01..S02
     var bank = [_]swinst.SwInstrument{ blank, blank, blank, blank }; // W01..W04
@@ -2821,8 +2837,10 @@ test "insSlotOf: three address spaces, and the SOUNDS SWITCH picks the IT one" {
     st.module = &m;
     st.swm = sm;
     st.sid_pool = &pool;
-    // the rack: I01 I02 I03 | P01 P02 | S01 S02 | W01..W04
-    try t.expectEqual(@as(usize, 11), st.insCount());
+    // the rack: $FF I## | $FF P## | S01 S02 | W01..W04
+    const it_ins = itf.INSTRUMENTS_MAX;
+    const it_all = it_ins + itf.SAMPLES_MAX;
+    try t.expectEqual(it_all + 2 + 4, st.insCount());
 
     // byte 0 names nothing, in every space (m64: ENTER does nothing)
     for ([_]State.InsSpace{ .it, .sd, .sw }) |sp|
@@ -2832,35 +2850,38 @@ test "insSlotOf: three address spaces, and the SOUNDS SWITCH picks the IT one" {
     m.flags.instruments = true;
     try t.expectEqual(@as(usize, 0), st.insSlotOf(.it, 1).slot);
     try t.expectEqual(@as(usize, 2), st.insSlotOf(.it, 3).slot);
-    try t.expectEqual(@as(u8, 'I'), st.insSlotOf(.it, 4).missing.label);
-    try t.expectEqual(@as(usize, 3), st.insSlotOf(.it, 4).missing.have);
+    // the byte's own rail is the rack's: $FF lands, nothing misses
+    try t.expectEqual(@as(usize, 0xFE), st.insSlotOf(.it, 0xFF).slot);
     // SAMPLE MODE: the SAME byte is a P##, one flip apart — which is
     // the whole reason the jump asks the switch instead of guessing
     m.flags.instruments = false;
-    try t.expectEqual(@as(usize, 3), st.insSlotOf(.it, 1).slot);
-    try t.expectEqual(@as(usize, 4), st.insSlotOf(.it, 2).slot);
-    try t.expectEqual(@as(u8, 'P'), st.insSlotOf(.it, 3).missing.label);
+    try t.expectEqual(it_ins, st.insSlotOf(.it, 1).slot);
+    try t.expectEqual(it_ins + 1, st.insSlotOf(.it, 2).slot);
+    try t.expectEqual(it_ins + 0xFE, st.insSlotOf(.it, 0xFF).slot);
 
     // SD: the SW window over the POOL, which starts past every IT entry
-    try t.expectEqual(@as(usize, 5), st.insSlotOf(.sd, 1).slot);
-    try t.expectEqual(@as(usize, 6), st.insSlotOf(.sd, 2).slot);
-    try t.expectEqual(@as(u8, 'S'), st.insSlotOf(.sd, 3).missing.label);
+    try t.expectEqual(it_all, st.insSlotOf(.sd, 1).slot);
+    try t.expectEqual(it_all + 1, st.insSlotOf(.sd, 2).slot);
+    // past the pool's address space: a HARD rail, not "not loaded yet"
+    try t.expectEqual(@as(u8, 'S'), st.insSlotOf(.sd, 3).over_cap.label);
+    try t.expectEqual(@as(usize, 2), st.insSlotOf(.sd, 3).over_cap.cap);
     // SW: the identical-looking window over the module's own BANK
-    try t.expectEqual(@as(usize, 7), st.insSlotOf(.sw, 1).slot);
-    try t.expectEqual(@as(usize, 10), st.insSlotOf(.sw, 4).slot);
-    try t.expectEqual(@as(u8, 'W'), st.insSlotOf(.sw, 5).missing.label);
+    try t.expectEqual(it_all + 2, st.insSlotOf(.sw, 1).slot);
+    try t.expectEqual(it_all + 5, st.insSlotOf(.sw, 4).slot);
+    try t.expectEqual(@as(u8, 'W'), st.insSlotOf(.sw, 5).over_cap.label);
     // ... so `02` is a different instrument in each of the three
-    try t.expectEqual(@as(usize, 4), st.insSlotOf(.it, 2).slot);
-    try t.expectEqual(@as(usize, 6), st.insSlotOf(.sd, 2).slot);
-    try t.expectEqual(@as(usize, 8), st.insSlotOf(.sw, 2).slot);
+    try t.expectEqual(it_ins + 1, st.insSlotOf(.it, 2).slot);
+    try t.expectEqual(it_all + 1, st.insSlotOf(.sd, 2).slot);
+    try t.expectEqual(it_all + 3, st.insSlotOf(.sw, 2).slot);
 
     // the two bytes in the ins column that are not instruments (IV.1)
     try t.expect(st.insSlotOf(.sd, 0x3F) == .not_an_instrument);
     try t.expect(st.insSlotOf(.sw, 0x3F) == .not_an_instrument);
     try t.expect(st.insSlotOf(.sd, 0x40) == .not_an_instrument);
     try t.expect(st.insSlotOf(.sw, 0xC5) == .not_an_instrument); // bit 7 too
-    // ... and $3E, the last real one, still resolves when it exists
-    try t.expect(st.insSlotOf(.sw, 0x3E) == .missing);
+    // ... and $3E, the dialect's last instrument byte, outruns every
+    // real bank: SID-Wizard tops out at 36 addresses, the byte at 62
+    try t.expect(st.insSlotOf(.sw, 0x3E) == .over_cap);
 
     // EVERY landing is the inverse of the rack's own question
     for (1..5) |n| {
@@ -2871,13 +2892,16 @@ test "insSlotOf: three address spaces, and the SOUNDS SWITCH picks the IT one" {
     st.ins_sel = st.insSlotOf(.sd, 1).slot;
     try t.expect(st.swiSel() != null);
     try t.expect(!st.swiSelIsBank());
+    m.flags.instruments = false;
     st.ins_sel = st.insSlotOf(.it, 2).slot; // sample mode: a P##
     try t.expectEqual(@as(usize, 1), st.smpSelIdx().?);
     m.flags.instruments = true;
     st.ins_sel = st.insSlotOf(.it, 2).slot;
     try t.expectEqual(@as(usize, 1), st.itiSelIdx().?);
 
-    // an empty session refuses by name rather than by count
+    // an empty session has no SW address space at all, so every
+    // SW-dialect byte is past its (zero-slot) end
     const bare = State{};
-    try t.expectEqual(@as(usize, 0), bare.insSlotOf(.sw, 1).missing.have);
+    try t.expectEqual(@as(usize, 0), bare.insSlotOf(.sw, 1).over_cap.cap);
+    try t.expectEqual(@as(usize, 0), bare.insSlotOf(.sd, 1).over_cap.cap);
 }

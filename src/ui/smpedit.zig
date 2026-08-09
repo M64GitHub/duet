@@ -39,6 +39,7 @@
 
 const std = @import("std");
 const itf = @import("../it/format.zig");
+const screens = @import("screens.zig");
 
 pub const Smp = itf.Sample;
 
@@ -54,6 +55,14 @@ pub const MAX_C5: u32 = 999_999;
 
 pub const Field = enum {
     name,
+    /// THE SLOT'S OWN VERBS on the title row (VIII.3b, m64's ask:
+    /// *"the user chooses a sample by number and THERE can do: CLEAR,
+    /// LOAD SAMPLE, SAVE"*). Order matches `screens.SLOT_BTNS_FILE`,
+    /// which is what the pane draws.
+    b_clear,
+    b_clear_notes,
+    b_load,
+    b_save,
 
     c5speed,
     vol,
@@ -78,6 +87,7 @@ pub const Field = enum {
 /// How a field takes input.
 pub const Kind = enum {
     name, // 25-char text: append + backspace, no mode
+    button, // ENTER fires; no value, no typing (the slot's verbs)
     num, // decimal, own maximum
     frames, // a POSITION in the sample: max = length, 'z' snaps, coarse ±256
     hz, // C5 speed: the coarse nudge is a SEMITONE, not a number
@@ -100,6 +110,10 @@ pub const Slot = struct {
 /// The parameter grid, in reading order.
 pub const FIELDS = [_]Slot{
     .{ .f = .name, .row = 0, .col = 0, .kind = .name },
+    .{ .f = .b_clear, .row = 0, .col = 1, .kind = .button },
+    .{ .f = .b_clear_notes, .row = 0, .col = 2, .kind = .button },
+    .{ .f = .b_load, .row = 0, .col = 3, .kind = .button },
+    .{ .f = .b_save, .row = 0, .col = 4, .kind = .button },
 
     .{ .f = .c5speed, .row = 1, .col = 0, .kind = .hz },
     .{ .f = .vol, .row = 1, .col = 1, .kind = .num, .max = 64 },
@@ -184,7 +198,7 @@ pub fn refocus(ed: *Editor, smp: *const Smp) void {
 
 pub fn value(smp: *const Smp, f: Field) u32 {
     return switch (f) {
-        .name => 0,
+        .name, .b_clear, .b_clear_notes, .b_load, .b_save => 0,
         .c5speed => smp.c5speed,
         .vol => smp.vol,
         .global_vol => smp.global_vol,
@@ -217,7 +231,7 @@ pub fn cursorValue(smp: *const Smp, ed: *const Editor) u32 {
 pub fn store(smp: *Smp, f: Field, v: u32) void {
     const len = smp.length;
     switch (f) {
-        .name => {},
+        .name, .b_clear, .b_clear_notes, .b_load, .b_save => {},
         .c5speed => smp.c5speed = std.math.clamp(v, 1, MAX_C5),
         .vol => smp.vol = @intCast(@min(v, 64)),
         .global_vol => smp.global_vol = @intCast(@min(v, 64)),
@@ -245,7 +259,7 @@ pub fn store(smp: *Smp, f: Field, v: u32) void {
 /// The field's ceiling (a position field is bounded by the PCM itself).
 pub fn maxOf(smp: *const Smp, s: Slot) u32 {
     return switch (s.kind) {
-        .name => 0,
+        .name, .button => 0,
         .num => s.max,
         .frames => smp.length,
         .hz => MAX_C5,
@@ -317,7 +331,23 @@ pub const Action = union(enum) {
     pass, // not this field's alphabet — fall through to the hotkeys
     write: Patch,
     refuse: []const u8, // with the reason, always
+    /// ENTER on one of the title row's SLOT BUTTONS: the CALLER runs
+    /// the verb on the sample this editor stands in.
+    slot: screens.SlotBtn,
 };
+
+/// Which slot verb a BUTTON field is (the swiedit twin).
+pub fn slotVerbOf(f: Field) screens.SlotBtn {
+    return switch (f) {
+        .b_clear => .clear,
+        .b_clear_notes => .clear_notes,
+        .b_load => .load,
+        else => .save,
+    };
+}
+
+/// The title row's buttons, in the order the arrows walk them.
+pub const SLOT_BTN_FIELDS = [_]Field{ .b_clear, .b_clear_notes, .b_load, .b_save };
 
 fn one(f: Field, v: u32) Action {
     return .{ .write = .{ .set = .{ .items = .{
@@ -338,6 +368,9 @@ fn digit(ch: u8) ?u32 {
 /// One printable key on the field under the cursor.
 pub fn key(ed: *Editor, smp: *const Smp, ch: u8) Action {
     const s = slotOf(ed.cur.idx);
+    // a BUTTON holds no value: every typing road has to decline it, or
+    // a digit would push a before==after undo record (VIII.3b)
+    if (s.kind == .button) return .pass;
     if (s.kind == .name) {
         // text: every printable key belongs to the name, SPACE included
         // (the file dialog's save-mode rule)
@@ -413,6 +446,7 @@ pub fn command(ed: *Editor, smp: *const Smp, cmd: Cmd) Action {
     switch (cmd) {
         .activate => {
             switch (s.kind) {
+                .button => return .{ .slot = slotVerbOf(s.f) },
                 .flag => return applyField(smp, s.f, value(smp, s.f) ^ 1),
                 .cycle => {
                     const n: u32 = if (s.states > 0) s.states else 2;
@@ -457,7 +491,7 @@ pub fn command(ed: *Editor, smp: *const Smp, cmd: Cmd) Action {
 /// shift steps by twelves for the same reason).
 pub fn nudge(ed: *Editor, smp: *const Smp, delta: i16) Action {
     const s = slotOf(ed.cur.idx);
-    if (s.kind == .name) return .pass;
+    if (s.kind == .name or s.kind == .button) return .pass;
     ed.typing = false;
     ed.digits = 0;
     const coarse = delta > 1 or delta < -1;
@@ -590,6 +624,10 @@ pub fn describe(smp: *const Smp, ed: *const Editor, buf: []u8) []const u8 {
     const v = value(smp, s.f);
     return switch (s.f) {
         .name => "sample name, 25 characters (BKSP deletes; SPACE types here)",
+        .b_clear => "CLEAR: blank THIS slot and touch nothing else - every cell keeps the number it types",
+        .b_clear_notes => "CLEAR+NOTES: blank the slot AND wipe every cell that used it - note, volume and effect",
+        .b_load => "LOAD: read a .wav from disk INTO this slot - the part it plays comes straight back",
+        .b_save => "SAVE: write THIS sample out as a .wav beside the song, at its own C5 rate",
         .c5speed => describeC5(smp, buf),
         .vol => fmt(buf, "DEFAULT VOLUME {d}/64 - what a cell with no volume column plays", .{v}),
         .global_vol => fmt(buf, "SAMPLE VOLUME {d}/64 - scales every note of this sample, on top of the cell", .{v}),
@@ -629,6 +667,10 @@ fn fmt(buf: []u8, comptime f: []const u8, args: anytype) []const u8 {
 pub fn fieldLabel(f: Field) []const u8 {
     return switch (f) {
         .name => "NAME",
+        .b_clear => "CLEAR",
+        .b_clear_notes => "CLEAR+NOTES",
+        .b_load => "LOAD",
+        .b_save => "SAVE",
         .c5speed => "C5 SPEED",
         .vol => "DEFAULT VOLUME",
         .global_vol => "SAMPLE VOLUME",
@@ -736,6 +778,22 @@ fn describePoint(smp: *const Smp, f: Field, v: u32, buf: []u8) []const u8 {
 // ---------------------------------------------------------------- tests
 
 const t = std.testing;
+
+test "THE SLOT'S BUTTONS: the sample pane's four" {
+    try t.expectEqual(SLOT_BTN_FIELDS.len, screens.SLOT_BTNS_FILE.len);
+    for (SLOT_BTN_FIELDS, screens.SLOT_BTNS_FILE) |f, want|
+        try t.expectEqual(want, slotVerbOf(f));
+    var ed = Editor{};
+    const smp = Smp{};
+    ed.cur.idx = indexOf(.b_load);
+    try t.expectEqual(screens.SlotBtn.load, command(&ed, &smp, .activate).slot);
+    // a button holds no VALUE and takes no digits — the grid's other
+    // roads must not try to write one
+    try t.expectEqual(@as(u32, 0), value(&smp, .b_save));
+    try t.expectEqual(@as(u32, 0), maxOf(&smp, slotOf(indexOf(.b_save))));
+    try t.expectEqual(Action.pass, key(&ed, &smp, '5'));
+    try t.expectEqual(Action.pass, nudge(&ed, &smp, 1));
+}
 
 /// A little sample to edit: one cycle of a square-ish wave so zero
 /// crossings sit at known frames.

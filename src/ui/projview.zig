@@ -461,12 +461,19 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     });
 
     c.putStr(X, fy + 1, "SWI POOL", theme.sid_hdr, theme.bg);
-    if (st.sid_files.len > 0) {
+    // the CONTENT, not the address space (VIII.3b): all 36 S## slots
+    // exist in every session, so the row lists what is IN them — and
+    // a cleared slot in the middle keeps its number, dim and nameless,
+    // because that is the fact the block exists to preserve
+    const n_pool = st.poolUsed();
+    if (n_pool > 0) {
         var pos: usize = 0;
         var fbuf: [96]u8 = undefined;
-        for (st.sid_files, 0..) |f, i| {
+        for (st.sid_pool[0..n_pool], 0..) |*inst, i| {
+            const f = if (i < st.sid_files.len) st.sid_files[i] else "";
+            const nm: []const u8 = if (f.len > 0) f else if (inst.isBlank()) "-" else inst.nameTrim();
             const seg = std.fmt.bufPrint(fbuf[pos..], "{s}S{X:0>2} {s}", .{
-                if (i == 0) "" else "  ", i + 1, f,
+                if (i == 0) "" else "  ", i + 1, nm,
             }) catch break;
             pos += seg.len;
         }

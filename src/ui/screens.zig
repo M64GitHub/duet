@@ -201,15 +201,19 @@ pub const FileMode = enum {
 /// cockpit's PROJECT row shows it. A rig, a loose S## pool or an open
 /// .zon all make the duet shape; the bare launch's template rig lands
 /// there from the first frame.
+/// `pool_used` is the pool's CONTENT count, never `sid_pool.len` —
+/// since VIII.3b the S## address space is 36 slots in every session,
+/// including a bare `.it`, so the length stopped answering "does this
+/// session carry SID instruments".
 pub fn deriveFileMode(
     has_it: bool,
     has_swm: bool,
     zon_open: bool,
     rig_active: bool,
-    pool_len: usize,
+    pool_used: usize,
 ) FileMode {
     if (has_swm) return if (has_it) .co else .swm;
-    if (zon_open or rig_active or pool_len > 0) return .zon;
+    if (zon_open or rig_active or pool_used > 0) return .zon;
     return if (has_it) .it else .zon;
 }
 
@@ -356,6 +360,55 @@ test "screen list: one face on the song rung and TAB is the old rule" {
 
 // --------------------------------------------------- the wrapped button row
 
+// --------------------------------------------------- THE SLOT'S VERBS
+//
+// VIII.3b, m64's ask: *"the user chooses a sample by number and THERE
+// can do: CLEAR, LOAD SAMPLE, SAVE."* Under THE SLOT LAW a slot is a
+// permanent address, so the verbs that act on ONE of them belong on the
+// detail pane beside s39's `[SAVE]` — not on the rack's bottom button
+// row, where you are standing on no slot at all (which is exactly why
+// COPY and DELETE were kept off it in s45).
+//
+// The VOCABULARY lives here, once, because three editors wear it: the
+// SWI header grid, the sample grid and the I## grid. Each of those owns
+// its own cursor stops (their arrow navigation is their own), and each
+// picks the SET its slot kind can honour — an `I##` has no file format
+// of its own, so it gets the two verbs that need none.
+
+pub const SlotBtn = enum {
+    clear,
+    clear_notes,
+    load,
+    save,
+
+    pub fn label(self: SlotBtn) []const u8 {
+        return switch (self) {
+            .clear => "CLEAR",
+            .clear_notes => "CLR+NOTES",
+            .load => "LOAD",
+            .save => "SAVE",
+        };
+    }
+
+    /// `[LABEL]` plus the space that follows it.
+    pub fn width(self: SlotBtn) usize {
+        return self.label().len + 3;
+    }
+};
+
+/// The slot kinds that HAVE a file of their own (a `P##` is a `.wav`,
+/// an `S##`/`W##` is a `.swi`), and the one that does not.
+pub const SLOT_BTNS_FILE = [_]SlotBtn{ .clear, .clear_notes, .load, .save };
+pub const SLOT_BTNS_PLAIN = [_]SlotBtn{ .clear, .clear_notes };
+
+/// Total width of a button block, for the "does it fit beside the
+/// title text" question the detail panes ask.
+pub fn slotBtnWidth(btns: []const SlotBtn) usize {
+    var w: usize = 0;
+    for (btns) |b| w += b.width();
+    return w -| 1; // the last chip's trailing space is not needed (V.2b)
+}
+
 /// Where one chip in a wrapped row of them lands.
 pub const Chip = struct { row: u8 = 0, x: u16 = 0 };
 
@@ -380,6 +433,22 @@ pub fn wrapChips(widths: []const usize, w: usize, out: []Chip) usize {
         x += cw;
     }
     return rows;
+}
+
+test "THE SLOT'S VERBS: the two sets, and what they cost in columns" {
+    // the file kinds get all four, an I## the two that need no file
+    try t.expectEqual(@as(usize, 4), SLOT_BTNS_FILE.len);
+    try t.expectEqual(@as(usize, 2), SLOT_BTNS_PLAIN.len);
+    // [CLEAR] [CLR+NOTES] [LOAD] [SAVE] = 8+12+7+7 - the last space
+    try t.expectEqual(@as(usize, 33), slotBtnWidth(&SLOT_BTNS_FILE));
+    try t.expectEqual(@as(usize, 19), slotBtnWidth(&SLOT_BTNS_PLAIN));
+    // ... which is why the block wraps at the 80-column floor: the
+    // detail pane is 55 wide there and the SWI title text ends at 35
+    try t.expect(35 + slotBtnWidth(&SLOT_BTNS_FILE) > 55);
+    // ... and does not at 120, where the pane is 95
+    try t.expect(35 + slotBtnWidth(&SLOT_BTNS_FILE) <= 95);
+    // every label fits its own `[..]` with room to spare in the pane
+    for (SLOT_BTNS_FILE) |b| try t.expectEqual(b.label().len + 3, b.width());
 }
 
 test "wrapChips: the rack's own button row" {

@@ -425,7 +425,11 @@ pub fn load(gpa: std.mem.Allocator, path: []const u8) Error!Project {
         const list = try a.alloc([]const u8, raw.swi.len);
         const orig = try a.alloc([]const u8, raw.swi.len);
         for (raw.swi, 0..) |f, i| {
-            list[i] = try resolve(a, dir, f);
+            // an EMPTY entry is a HOLE in the S## address space, not a
+            // path (VIII.3b): the slot exists and holds nothing, and it
+            // must not resolve against the project dir or the loader
+            // would try to read the directory itself as a `.swi`.
+            list[i] = if (f.len == 0) "" else try resolve(a, dir, f);
             orig[i] = try a.dupe(u8, f);
         }
         p.swi = list;

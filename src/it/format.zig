@@ -581,9 +581,28 @@ pub const Module = struct {
         channels: u8,
         frames: []const i16,
     ) !u8 {
+        return self.appendSampleAt(null, name_str, filename, rate, channels, frames);
+    }
+
+    /// ... and the same with a NAMED destination (VIII.3b): the detail
+    /// pane's per-slot [LOAD] puts a `.wav` in the slot the cursor
+    /// stands on, whatever it held before. `null` keeps the first-blank
+    /// rule every other add road follows.
+    pub fn appendSampleAt(
+        self: *Module,
+        at: ?usize,
+        name_str: []const u8,
+        filename: []const u8,
+        rate: u32,
+        channels: u8,
+        frames: []const i16,
+    ) !u8 {
         if (channels == 0 or channels > 2 or frames.len % channels != 0 or frames.len == 0)
             return error.BadSample;
-        const idx = self.firstBlankSample() orelse return error.TooManySamples;
+        const idx = if (at) |a2|
+            (if (a2 < self.samples.len) a2 else return error.BadSample)
+        else
+            self.firstBlankSample() orelse return error.TooManySamples;
         const a = self.arena.allocator();
         self.samples[idx] = .{
             .name = try a.dupe(u8, name_str),
@@ -1001,4 +1020,31 @@ test "slot law: the counts walk down from the top, and patterns floor at 1" {
 
     // and the shared silence is SHARED: two untouched slots, one block
     try t.expectEqual(m.patterns[5].cells.ptr, m.patterns[9].cells.ptr);
+}
+
+test "slot law: an add fills the first blank, and a NAMED slot overrides it" {
+    const gpa = std.testing.allocator;
+    const m = try Module.createEmpty(gpa, "slots");
+    defer m.deinit();
+    const pcm = [_]i16{ 0, 1, -1, 0 };
+
+    // the default road: the first blank slot, so P01 then P02
+    try std.testing.expectEqual(@as(u8, 1), try m.appendSample("a", "a.wav", 8000, 1, &pcm));
+    try std.testing.expectEqual(@as(u8, 2), try m.appendSample("b", "b.wav", 8000, 1, &pcm));
+    // CLEAR P01 and the next add goes back INTO it — P02 never moves
+    try m.clearSample(0);
+    try std.testing.expectEqual(@as(u8, 1), try m.appendSample("c", "c.wav", 8000, 1, &pcm));
+    try std.testing.expectEqualStrings("b", m.samples[1].name);
+
+    // THE PER-SLOT LOAD (VIII.3b): a named destination overwrites the
+    // slot the user is standing on, blank or not
+    try std.testing.expectEqual(@as(u8, 2), try m.appendSampleAt(1, "d", "d.wav", 8000, 1, &pcm));
+    try std.testing.expectEqualStrings("d", m.samples[1].name);
+    try std.testing.expectEqualStrings("c", m.samples[0].name); // untouched
+    // ... and it refuses an address that does not exist
+    try std.testing.expectError(
+        error.BadSample,
+        m.appendSampleAt(SAMPLES_MAX, "x", "x.wav", 8000, 1, &pcm),
+    );
+    try std.testing.expectEqual(@as(usize, 2), m.sampleCount());
 }

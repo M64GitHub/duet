@@ -45,6 +45,7 @@
 const std = @import("std");
 const swinst = @import("../sid/swinst.zig");
 const swmod = @import("../sid/swmod.zig");
+const screens = @import("screens.zig");
 
 pub const Ins = swinst.SwInstrument;
 
@@ -104,8 +105,14 @@ pub const HField = enum {
     frame1_on,
     reset_pw,
     reset_flt,
-    /// The pane's own SAVE button (m64, s37): writes THIS instrument
-    /// — the one whose editor is on screen, no ambiguity — as a .swi.
+    /// THE SLOT'S OWN VERBS on the title row (s37's SAVE, and its
+    /// three neighbours since VIII.3b): they act on THIS instrument —
+    /// the one whose editor is on screen, no ambiguity about which.
+    /// Order matches `screens.SLOT_BTNS_FILE`, which is what the pane
+    /// draws, so the arrows walk them in the order they appear.
+    clear,
+    clear_notes,
+    load,
     save,
 };
 
@@ -142,7 +149,10 @@ const C = swinst;
 /// arrows walk this like any other grid, so nothing needs a TAB.
 pub const HEADER = [_]HSlot{
     .{ .f = .name, .row = 0, .col = 0, .kind = .name },
-    .{ .f = .save, .row = 0, .col = 1, .kind = .button },
+    .{ .f = .clear, .row = 0, .col = 1, .kind = .button },
+    .{ .f = .clear_notes, .row = 0, .col = 2, .kind = .button },
+    .{ .f = .load, .row = 0, .col = 3, .kind = .button },
+    .{ .f = .save, .row = 0, .col = 4, .kind = .button },
 
     .{ .f = .ad_a, .row = 1, .col = 0, .kind = .nib_hi, .off = C.OFF_AD },
     .{ .f = .ad_d, .row = 1, .col = 1, .kind = .nib_lo, .off = C.OFF_AD },
@@ -173,6 +183,21 @@ pub const HEADER = [_]HSlot{
 };
 
 pub const HEADER_ROWS: u8 = 5;
+
+/// Which slot verb a header BUTTON field is. The two lists are the same
+/// four in the same order — pinned below, so adding a verb to one
+/// without the other fails a test rather than drawing the wrong label.
+pub fn slotVerbOf(f: HField) screens.SlotBtn {
+    return switch (f) {
+        .clear => .clear,
+        .clear_notes => .clear_notes,
+        .load => .load,
+        else => .save,
+    };
+}
+
+/// The title row's buttons, in the order the arrows walk them.
+pub const SLOT_BTN_FIELDS = [_]HField{ .clear, .clear_notes, .load, .save };
 
 pub fn slotOf(idx: usize) HSlot {
     return HEADER[@min(idx, HEADER.len - 1)];
@@ -489,9 +514,10 @@ pub const Action = union(enum) {
     pass, // not this field's alphabet — fall through to the hotkeys
     write: Write,
     refuse: []const u8, // with the reason, always
-    /// ENTER on the pane's SAVE button: the CALLER opens the .swi
-    /// save dialog for the instrument this editor stands in.
-    save,
+    /// ENTER on one of the title row's SLOT BUTTONS: the CALLER runs
+    /// the verb on the instrument this editor stands in (CLEAR and
+    /// CLEAR+NOTES are the rack's own two, LOAD/SAVE the `.swi` pair).
+    slot: screens.SlotBtn,
     /// ENTER on the header's CHORD field (s39): the caller steps the
     /// cursor into the chord table — the fx-picker idiom, ENTER on
     /// the field that NAMES a thing opens the thing.
@@ -637,7 +663,7 @@ pub fn command(ed: *Editor, inst: *const Ins, cmd: Cmd) Action {
                 const s = slotOf(c.idx);
                 if (s.f == .chord) return .open_chords; // s39: dive into the table it names
                 switch (s.kind) {
-                    .button => return .save, // the pane's SAVE (m64, s37)
+                    .button => return .{ .slot = slotVerbOf(s.f) },
                     .flag, .flag_inv => {
                         const off = hstore(&out, c.idx, hvalue(inst, c.idx) ^ 1);
                         return .{ .write = .{ .inst = out, .patch = .{ .byte = .{
@@ -1051,6 +1077,9 @@ fn describeHeader(inst: *const Ins, idx: usize, buf: []u8) []const u8 {
     const v = hvalue(inst, idx);
     return switch (slotOf(idx).f) {
         .name => "instrument name, 8 characters (BKSP deletes; SPACE types here)",
+        .clear => "CLEAR: blank THIS slot and touch nothing else - every cell keeps the number it types",
+        .clear_notes => "CLEAR+NOTES: blank the slot AND wipe every cell that used it - note, volume and effect",
+        .load => "LOAD: read a .swi from disk INTO this slot - the part it plays comes straight back",
         .save => "SAVE: write THIS instrument to a .swi file - ENTER opens the dialog, name prefilled",
         .ad_a => fmt(buf, "ATTACK {X:0>1} - how fast the note reaches full volume", .{v}),
         .ad_d => fmt(buf, "DECAY {X:0>1} - the fall from peak down to the sustain level", .{v}),
@@ -1096,6 +1125,32 @@ fn describeHeader(inst: *const Ins, idx: usize, buf: []u8) []const u8 {
 }
 
 // ---------------------------------------------------------------- tests
+
+test "THE SLOT'S BUTTONS: the header's four, in the pane's own order" {
+    // the grid and the drawn block must name the same verbs in the
+    // same order, or ENTER on `[LOAD]` would fire SAVE
+    try t.expectEqual(SLOT_BTN_FIELDS.len, screens.SLOT_BTNS_FILE.len);
+    for (SLOT_BTN_FIELDS, screens.SLOT_BTNS_FILE) |f, want|
+        try t.expectEqual(want, slotVerbOf(f));
+    // they are all BUTTONS on row 0, walked left to right
+    var col: u8 = 0;
+    for (SLOT_BTN_FIELDS) |f| {
+        const sl = HEADER[indexOf(f)];
+        try t.expectEqual(HKind.button, sl.kind);
+        try t.expectEqual(@as(u8, 0), sl.row);
+        try t.expect(sl.col > col);
+        col = sl.col;
+    }
+    // ... and ENTER on one is the verb, not a write
+    var ed = Editor{};
+    const inst = swinst.defaultInstrument();
+    ed.cur = .{ .pane = .header, .idx = indexOf(.clear_notes) };
+    const act = command(&ed, &inst, .activate);
+    try t.expectEqual(screens.SlotBtn.clear_notes, act.slot);
+    // the NAME beside them still takes text, not a verb
+    ed.cur.idx = indexOf(.name);
+    try t.expect(command(&ed, &inst, .activate) != .slot);
+}
 
 const t = std.testing;
 

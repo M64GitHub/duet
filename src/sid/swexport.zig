@@ -40,13 +40,10 @@ pub const MAX_SW_INSTRUMENTS = 36; // MAXINSTAMOUNT 37 = ins 1..36 select
 /// blocks: maxinstamount 37/30/27/23, minus the unusable slot 0). A
 /// second chip therefore costs you seven instruments, which is why the
 /// cockpit prints the number on the row where the chip is switched on.
+/// (The number itself lives in `swmod.instBankCap` — it IS the bank's
+/// address space since VIII.3b, and the loader has to know it.)
 pub fn instCap(chips: usize) usize {
-    return switch (chips) {
-        0, 1 => 36,
-        2 => 29,
-        3 => 26,
-        else => 22,
-    };
+    return swmod.instBankCap(chips);
 }
 
 pub const BuildError = error{
@@ -102,7 +99,11 @@ pub fn build(
     const chips = (channels.len + swmod.VOICES - 1) / swmod.VOICES;
     const layout = swmod.layoutForChips(chips);
     const tracks = layout.tracks();
-    if (pool.len > instCap(chips)) return BuildError.TooManyInstruments;
+    // THE CONTENT, not the address space (VIII.3b): the session hands
+    // over all 36 S## slots and only the filled ones can be over a cap
+    var pool_len = pool.len;
+    while (pool_len > 0 and pool[pool_len - 1].isBlank()) pool_len -= 1;
+    if (pool_len > instCap(chips)) return BuildError.TooManyInstruments;
     var st_local = Stats{};
     const st = if (stats) |s| s else &st_local;
     st.* = .{};
@@ -133,7 +134,11 @@ pub fn build(
     errdefer deinitPartial(gpa, mod);
 
     // ---------------------------------------------------- instruments
-    mod.instruments = try gpa.dupe(swinst.SwInstrument, pool);
+    // the bank is an ADDRESS SPACE like a loaded module's (VIII.3b) —
+    // an exported module the session ADOPTS has to be editable exactly
+    // like one off disk, and `deinit` frees the whole capacity region
+    mod.instruments = try swmod.allocInstBank(gpa, chips, pool_len);
+    @memcpy(mod.instruments[0..pool_len], pool[0..pool_len]);
 
     // single tempo: [speed | $80, speed] (loops on slot 0)
     {
@@ -190,7 +195,7 @@ pub fn build(
                         &empty_map,
                         itp,
                         channels[v],
-                        pool.len,
+                        pool_len,
                         st,
                     );
                     try pat_map.put(key, ptn_no);

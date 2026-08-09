@@ -241,6 +241,39 @@ pub const PATTERNS_CAP: usize = 0x7F;
 /// change in place.
 pub const CHORDS_CAP: usize = 255;
 
+/// THE W## BANK'S ADDRESS SPACE (M27/VIII.3b). SID-Wizard's instrument
+/// cap SHRINKS as chips are added — 36/29/26/22 for 1-4 — because the
+/// C64 runs out of memory, not out of numbering, and that number is a
+/// property of the FILE (`layout.chips`), fixed for the module's life.
+/// So the bank is allocated once at its own cap and every slot in it
+/// exists, born `blankInstrument()`: SID-Wizard's default body under an
+/// eight-space name, which is m64's own ruling — *"they show a default
+/// instrument, obviously without a name, and one can always go to any
+/// instrument and just edit it."* `insamo` stays a save-time derivation
+/// (`instrumentCount`).
+///
+/// This is the ONE copy of the number — `swexport.instCap` delegates
+/// here, because swexport imports swmod and the address space has to be
+/// decidable by the LOADER, which sits below both.
+pub fn instBankCap(chips: usize) usize {
+    return switch (chips) {
+        0, 1 => 36,
+        2 => 29,
+        3 => 26,
+        else => 22,
+    };
+}
+
+/// The bank's allocation: `instBankCap(chips)` slots — or `n`, when a
+/// foreign file declared more than its own chip count allows — all born
+/// blank. The ONLY road that may create a heap module's bank;
+/// `deinit` frees this whole region.
+pub fn allocInstBank(a: std.mem.Allocator, chips: usize, n: usize) ![]swinst.SwInstrument {
+    const buf = try a.alloc(swinst.SwInstrument, @max(instBankCap(chips), n));
+    @memset(buf, swinst.blankInstrument());
+    return buf;
+}
+
 /// How many chords a packed table holds — one per `$7E`/`$7F` mark.
 pub fn countChords(chords: []const u8) usize {
     var n: usize = 0;
@@ -444,9 +477,17 @@ pub const SwModule = struct {
 
     /// The highest chord NUMBER (1-based) any instrument names in its
     /// default-chord byte — the chord table's reference floor.
+    ///
+    /// A BLANK slot names nothing (VIII.3b): its default-chord byte is
+    /// `$01` because that is what SID-Wizard's default body carries,
+    /// not because anybody chose it — and with the bank preallocated
+    /// that prefill would otherwise floor every module's `chordlen` at
+    /// one chord. Same argument as `amber.it`'s liner notes, read from
+    /// the other side: a name is a decision, a prefill is not.
     pub fn highestNamedChord(self: *const SwModule) usize {
         var hi: usize = 0;
         for (self.instruments) |*ins| {
+            if (ins.isBlank()) continue;
             const c = ins.data[swinst.OFF_DEF_CHORD];
             if (c != 0 and c < MAX_CHORDS) hi = @max(hi, c);
         }
@@ -582,31 +623,24 @@ pub const SwModule = struct {
         return true;
     }
 
-    /// Remove one W## from the bank (IV.1). The array is
-    /// exact-allocated, so this REALLOCATES — callers run it with the
-    /// graph torn down (the player and jam hold pointers into it).
-    /// Mechanical only: pattern-row renumbering is the verb's job.
-    pub fn removeInstrument(self: *SwModule, idx: usize) !void {
-        if (idx >= self.instruments.len) return error.OutOfRange;
-        const a = self.allocator;
-        const out = try a.alloc(swinst.SwInstrument, self.instruments.len - 1);
-        @memcpy(out[0..idx], self.instruments[0..idx]);
-        @memcpy(out[idx..], self.instruments[idx + 1 ..]);
-        a.free(self.instruments);
-        self.instruments = out;
+    /// Where an add LANDS in the bank: the FIRST BLANK slot, never
+    /// "the end" (VIII.3b — `firstBlankSample`'s rule, SW side). Clear
+    /// W02 and load a `.swi` and it goes back into W02, leaving W03
+    /// alone. Null = the whole address space holds something, and that
+    /// is SID-Wizard's own cap, not a number of ours.
+    pub fn addInstrument(self: *SwModule, inst: swinst.SwInstrument) ?usize {
+        const i = self.firstBlankInstrument() orelse return null;
+        self.instruments[i] = inst;
+        return i;
     }
 
-    /// removeInstrument's inverse (the undo road): the object verbatim
-    /// back at its slot. Same torn-down-graph contract.
-    pub fn insertInstrument(self: *SwModule, idx: usize, inst: swinst.SwInstrument) !void {
-        if (idx > self.instruments.len) return error.OutOfRange;
-        const a = self.allocator;
-        const out = try a.alloc(swinst.SwInstrument, self.instruments.len + 1);
-        @memcpy(out[0..idx], self.instruments[0..idx]);
-        out[idx] = inst;
-        @memcpy(out[idx + 1 ..], self.instruments[idx..]);
-        a.free(self.instruments);
-        self.instruments = out;
+    /// ... and the question on its own, for a caller that must REFUSE
+    /// before it stops the device (the decide-then-move rule).
+    pub fn firstBlankInstrument(self: *const SwModule) ?usize {
+        for (self.instruments, 0..) |*slot, i| {
+            if (slot.isBlank()) return i;
+        }
+        return null;
     }
 
     pub fn deinit(self: *SwModule) void {
@@ -676,9 +710,11 @@ pub fn createTemplate(gpa: std.mem.Allocator) !*SwModule {
     mod.sequences = seqs;
     for (seqs) |*s| s.* = try allocSeq(gpa, &[_]u8{ 0x01, 0xFF, 0x00 });
 
-    const insts = try gpa.alloc(swinst.SwInstrument, 1);
-    insts[0] = swinst.defaultInstrument();
-    mod.instruments = insts;
+    mod.instruments = try allocInstBank(gpa, 1, 1);
+    // W01 is the NAMED default (`isBlank` says "somebody has been
+    // here"), so a fresh module still saves insamo 1 while W02.. are
+    // the blank slots the law says were always there.
+    mod.instruments[0] = swinst.defaultInstrument();
 
     const cbuf = try gpa.alloc(u8, CHORDS_CAP);
     mod.chords = cbuf[0..0];
@@ -818,9 +854,13 @@ pub fn load(allocator: std.mem.Allocator, bytes: []const u8) LoadError!*SwModule
         computeChordBases(mod.chords, &mod.chord_bases);
     }
 
-    // D. instruments (backwards; each = body incl. size byte + 8-char name)
+    // D. instruments (backwards; each = body incl. size byte + 8-char name).
+    // The file's `insamo` fills the HEAD of the bank's address space
+    // (M27): every slot up to this rig's cap exists from load, born
+    // blank, so `+`-ing to W20 in a six-instrument tune lands on a
+    // slot that was always there — SID-Wizard's own behaviour.
     {
-        const insts = try allocator.alloc(swinst.SwInstrument, ins_amount);
+        const insts = try allocInstBank(allocator, mod.layout.chips, ins_amount);
         mod.instruments = insts;
         var i: usize = ins_amount;
         while (i > 0) {
@@ -1331,7 +1371,7 @@ test "childhood.sws: a 2SID module is six tracks over two chips" {
     try std.testing.expectEqual(@as(usize, 6), mod.sequences.len);
     try std.testing.expectEqual(@as(usize, 1), mod.subtuneCount());
     try std.testing.expectEqual(@as(usize, 73), mod.patternCount());
-    try std.testing.expectEqual(@as(usize, 11), mod.instruments.len);
+    try std.testing.expectEqual(@as(usize, 11), mod.instrumentCount());
     // the highlight that MOVED: byte 5 is a mute/solo $FF in 2SID, and
     // reading it there (the 1SID home) would report 255
     try std.testing.expectEqual(@as(u8, 4), mod.header.highlight);
@@ -1356,7 +1396,7 @@ test "3SID and 4SID: the re-packed header parses too" {
         try std.testing.expectEqual(c.chips, mod.chips());
         try std.testing.expectEqual(c.chips * 3, mod.sequences.len);
         try std.testing.expectEqual(c.pats, mod.patternCount());
-        try std.testing.expectEqual(c.ins, mod.instruments.len);
+        try std.testing.expectEqual(c.ins, mod.instrumentCount());
         try std.testing.expectEqual(@as(u8, 4), mod.header.highlight);
         try std.testing.expectEqual(@as(u8, 64), mod.header.default_pattern_len);
         try std.testing.expect(std.mem.startsWith(u8, authorTrim(&mod.header), "HERMIT"));
@@ -1667,12 +1707,13 @@ test "M27: every phrase number exists, and the first keystroke pays for one" {
     try std.testing.expect(!mod.materializePattern(PATTERNS_CAP));
 }
 
-test "removeInstrument/insertInstrument: the bank round-trips a delete" {
+test "THE SLOT LAW, the bank: clearing W02 never moves W03, and the add goes back into the hole" {
     const gpa = std.testing.allocator;
     const mod = try gpa.create(SwModule);
-    var bank = try gpa.alloc(swinst.SwInstrument, 3);
+    const bank = try allocInstBank(gpa, 1, 3);
     for (&[_]u8{ 'A', 'B', 'C' }, 0..) |ch, i| {
-        bank[i] = .{ .data = @splat(0xFF), .size = 0, .name = @splat(' ') };
+        bank[i] = swinst.defaultInstrument();
+        bank[i].name = @splat(' ');
         bank[i].name[0] = ch;
     }
     mod.* = .{
@@ -1689,18 +1730,33 @@ test "removeInstrument/insertInstrument: the bank round-trips a delete" {
     };
     defer mod.deinit();
 
-    const b = mod.instruments[1]; // W02, verbatim
-    try mod.removeInstrument(1);
-    try std.testing.expectEqual(@as(usize, 2), mod.instruments.len);
+    // the ADDRESS SPACE is the 1-chip cap; the CONTENT is three
+    try std.testing.expectEqual(instBankCap(1), mod.instruments.len);
+    try std.testing.expectEqual(@as(usize, 3), mod.instrumentCount());
+    try std.testing.expectEqual(@as(?usize, 3), mod.firstBlankInstrument());
+
+    // CLEAR W02 — and W03 is still W03, which is the whole block
+    mod.instruments[1] = swinst.blankInstrument();
     try std.testing.expectEqual(@as(u8, 'A'), mod.instruments[0].name[0]);
-    try std.testing.expectEqual(@as(u8, 'C'), mod.instruments[1].name[0]);
-    try mod.insertInstrument(1, b);
-    try std.testing.expectEqual(@as(usize, 3), mod.instruments.len);
-    for (&[_]u8{ 'A', 'B', 'C' }, 0..) |ch, i|
-        try std.testing.expectEqual(ch, mod.instruments[i].name[0]);
-    try std.testing.expectError(error.OutOfRange, mod.removeInstrument(3));
-    try std.testing.expectError(error.OutOfRange, mod.insertInstrument(4, b));
+    try std.testing.expectEqual(@as(u8, 'C'), mod.instruments[2].name[0]);
+    try std.testing.expectEqual(@as(usize, 3), mod.instrumentCount()); // C still saves
+
+    // ... and the next add falls into the HOLE, not onto the end
+    var d = swinst.defaultInstrument();
+    d.name = @splat(' ');
+    d.name[0] = 'D';
+    try std.testing.expectEqual(@as(?usize, 1), mod.addInstrument(d));
+    try std.testing.expectEqual(@as(u8, 'D'), mod.instruments[1].name[0]);
+    try std.testing.expectEqual(@as(u8, 'C'), mod.instruments[2].name[0]);
+
+    // fill it and the ceiling is a plain refusal — SID-Wizard's own
+    for (mod.instruments) |*slot| {
+        if (slot.isBlank()) slot.* = d;
+    }
+    try std.testing.expectEqual(@as(?usize, null), mod.firstBlankInstrument());
+    try std.testing.expectEqual(@as(?usize, null), mod.addInstrument(d));
 }
+
 
 test "patternStreamLen mirrors the writer's per-row arithmetic" {
     // empty row 1 · bare note 1 · note+ins 2 · small-FX 3 · big-FX 4
@@ -1754,7 +1810,7 @@ test "demo-example decodes to the researched values" {
     try std.testing.expectEqual(@as(u8, 2), mod.header.fspeed); // 2x multispeed
     try std.testing.expectEqual(@as(usize, 1), mod.subtuneCount());
     try std.testing.expectEqual(@as(usize, 3), mod.patternCount());
-    try std.testing.expectEqual(@as(usize, 6), mod.instruments.len);
+    try std.testing.expectEqual(@as(usize, 6), mod.instrumentCount());
     // sequences: [01 FF 00] [02 FF 00] [03 FF 00] (pattern n, loop to 0)
     for (mod.sequences, 0..) |s, t| {
         try std.testing.expectEqual(@as(usize, 3), s.len);

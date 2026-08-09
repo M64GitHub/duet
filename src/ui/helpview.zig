@@ -351,11 +351,13 @@ fn drawPattern(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, rx: usize, 
     y += 1;
     p.str(lx, y, "cockpit; +/- auto-repeat.", theme.text_dim, theme.bg);
     y += 1;
-    p.str(lx, y, "'+' past the LAST pattern", theme.text_dim, theme.bg);
+    // VIII.2: the MAKE gate died with the creation verb — every
+    // pattern number exists from load, so `+` simply walks to it
+    p.str(lx, y, "EVERY pattern number exists", theme.text_dim, theme.bg);
     y += 1;
-    p.str(lx, y, "MAKES another (press twice)", theme.text_dim, theme.bg);
+    p.str(lx, y, "from load: '+' and ^G just", theme.text_dim, theme.bg);
     y += 1;
-    p.str(lx, y, "and it joins the song too.", theme.text_dim, theme.bg);
+    p.str(lx, y, "walk out to an empty one.", theme.text_dim, theme.bg);
     y += 2;
     sec(p, lx, y, "VIEW");
     y += 1;
@@ -524,9 +526,26 @@ fn drawInstruments(
     y += 1;
     fixed(p, lx, y, "^D", "COPY the highlighted");
     y += 1;
-    fixed(p, lx, y, "BKSP", "DELETE it (press twice)");
+    // M27's two verbs, and VIII.3b's four buttons. CLEAR never
+    // renumbers — that is the whole block — so the help says so where
+    // the key is named rather than leaving "DELETE" to imply it does.
+    fixed(p, lx, y, "BKSP", "CLEAR it (nothing moves)");
+    y += 1;
+    fixed(p, lx, y, "DEL", "CLEAR + wipe its notes");
+    y += 1;
+    fixed(p, lx, y, "TAB", "next section (I P S W)");
     y += 1;
     fixed(p, lx, y, "END", "the [LOAD] [NEW] [IMPORT]");
+    y += 2;
+    sec(p, lx, y, "THE SLOT'S BUTTONS  (detail pane)");
+    y += 1;
+    fixed(p, lx, y, "CLEAR", "blank it, nothing moves");
+    y += 1;
+    fixed(p, lx, y, "CLR+NOTES", "... and wipe its cells");
+    y += 1;
+    fixed(p, lx, y, "LOAD", "a file INTO this slot");
+    y += 1;
+    fixed(p, lx, y, "SAVE", ".swi / .wav out of it");
     y += 2;
     sec(p, lx, y, "IMPORT  (.swm ins / .it sample)");
     y += 1;

@@ -31,6 +31,7 @@
 const std = @import("std");
 const itf = @import("../it/format.zig");
 const envedit = @import("envedit.zig");
+const screens = @import("screens.zig");
 
 pub const Ins = itf.Instrument;
 
@@ -84,6 +85,11 @@ pub const N_SUBPAGES: usize = @typeInfo(SubPage).@"enum".fields.len;
 
 pub const Field = enum {
     name,
+    /// THE SLOT'S OWN VERBS on the title row (VIII.3b). An I## has no
+    /// file format of its own, so it gets the two that need none —
+    /// `screens.SLOT_BTNS_PLAIN`, which is what the pane draws.
+    b_clear,
+    b_clear_notes,
 
     nna,
     dct,
@@ -109,7 +115,7 @@ pub const Field = enum {
 /// How a field takes input. `.note` displays as a note name and nudges
 /// in semitones; `.signed` allows a '-' sign (pitch-pan separation is
 /// the format's one signed byte).
-pub const Kind = enum { name, num, cycle, flag, note, signed };
+pub const Kind = enum { name, num, cycle, flag, note, signed, button };
 
 pub const Slot = struct {
     f: Field,
@@ -124,6 +130,8 @@ pub const Slot = struct {
 /// The GENERAL parameter grid, in reading order.
 pub const FIELDS = [_]Slot{
     .{ .f = .name, .row = 0, .col = 0, .kind = .name },
+    .{ .f = .b_clear, .row = 0, .col = 1, .kind = .button },
+    .{ .f = .b_clear_notes, .row = 0, .col = 2, .kind = .button },
 
     .{ .f = .nna, .row = 1, .col = 0, .kind = .cycle, .states = 4 },
     .{ .f = .dct, .row = 1, .col = 1, .kind = .cycle, .states = 4 },
@@ -228,7 +236,7 @@ pub fn refocus(ed: *Editor, ins: *const Ins) void {
 
 pub fn value(ins: *const Ins, f: Field) i32 {
     return switch (f) {
-        .name => 0,
+        .name, .b_clear, .b_clear_notes => 0,
         .nna => ins.nna,
         .dct => ins.dct,
         .dca => ins.dca,
@@ -256,7 +264,7 @@ pub fn value(ins: *const Ins, f: Field) i32 {
 pub fn store(ins: *Ins, f: Field, v: i32) void {
     const u: u32 = @intCast(@max(v, 0));
     switch (f) {
-        .name => {},
+        .name, .b_clear, .b_clear_notes => {},
         .nna => ins.nna = @intCast(@min(u, 3)),
         .dct => ins.dct = @intCast(@min(u, 3)),
         .dca => ins.dca = @intCast(@min(u, 2)),
@@ -282,7 +290,7 @@ pub fn store(ins: *Ins, f: Field, v: i32) void {
 
 pub fn maxOf(s: Slot) i32 {
     return switch (s.kind) {
-        .name => 0,
+        .name, .button => 0,
         .num, .note, .signed => s.max,
         .cycle => if (s.states > 0) @as(i32, s.states) - 1 else 1,
         .flag => 1,
@@ -422,7 +430,18 @@ pub const Action = union(enum) {
     pass, // not this field's alphabet — fall through to the hotkeys
     write: Patch,
     refuse: []const u8, // with the reason, always
+    /// ENTER on one of the title row's SLOT BUTTONS: the CALLER runs
+    /// the verb on the instrument this editor stands in.
+    slot: screens.SlotBtn,
 };
+
+/// Which slot verb a BUTTON field is (the swiedit/smpedit twin).
+pub fn slotVerbOf(f: Field) screens.SlotBtn {
+    return if (f == .b_clear) .clear else .clear_notes;
+}
+
+/// The title row's buttons, in the order the arrows walk them.
+pub const SLOT_BTN_FIELDS = [_]Field{ .b_clear, .b_clear_notes };
 
 fn one(f: Field, v: i32) Action {
     return .{ .write = .{ .set = .{ .f = f, .v = v } } };
@@ -454,6 +473,9 @@ pub fn key(ed: *Editor, ins: *const Ins, ctx: Ctx, ch: u8) Action {
     if (ed.sub != .general) return .pass;
 
     const s = slotOf(ed.cur.idx);
+    // a BUTTON holds no value: every typing road declines it, or a
+    // digit would push a before==after undo record (VIII.3b)
+    if (s.kind == .button) return .pass;
     if (s.kind == .name) {
         // text: every printable key belongs to the name, SPACE included
         if (ch < 0x20 or ch > 0x7E) return .pass;
@@ -587,6 +609,7 @@ pub fn command(ed: *Editor, ins: *const Ins, cmd: Cmd) Action {
     switch (cmd) {
         .activate => {
             switch (s.kind) {
+                .button => return .{ .slot = slotVerbOf(s.f) },
                 .flag => return one(s.f, value(ins, s.f) ^ 1),
                 .cycle => {
                     const n: i32 = if (s.states > 0) s.states else 2;
@@ -652,7 +675,7 @@ pub fn nudge(ed: *Editor, ins: *const Ins, ctx: Ctx, delta: i16) Action {
     }
     if (ed.sub != .general) return .pass;
     const s = slotOf(ed.cur.idx);
-    if (s.kind == .name) return .pass;
+    if (s.kind == .name or s.kind == .button) return .pass;
     ed.typing = false;
     ed.digits = 0;
     const cur = value(ins, s.f);
@@ -688,6 +711,8 @@ pub fn describe(ins: *const Ins, ed: *const Editor, buf: []u8) []const u8 {
     const v = value(ins, s.f);
     return switch (s.f) {
         .name => "instrument name, 25 characters (BKSP deletes; SPACE types here)",
+        .b_clear => "CLEAR: blank THIS slot and touch nothing else - every cell keeps the number it types",
+        .b_clear_notes => "CLEAR+NOTES: blank the slot AND wipe every cell that used it - note, volume and effect",
         .nna => switch (v) {
             0 => "NNA CUT: a new note on the channel stops this one dead",
             1 => "NNA CONTINUE: a new note moves this one to a background voice, still ringing",
@@ -835,6 +860,8 @@ fn fmt(buf: []u8, comptime f: []const u8, args: anytype) []const u8 {
 pub fn fieldLabel(f: Field) []const u8 {
     return switch (f) {
         .name => "NAME",
+        .b_clear => "CLEAR",
+        .b_clear_notes => "CLEAR+NOTES",
         .nna => "NEW NOTE ACTION",
         .dct => "DUPLICATE CHECK",
         .dca => "DUPLICATE ACTION",
@@ -857,6 +884,22 @@ pub fn panName(v: i32) []const u8 {
 // ---------------------------------------------------------------- tests
 
 const t = std.testing;
+
+test "THE SLOT'S BUTTONS: an I## gets the two that need no file" {
+    try t.expectEqual(SLOT_BTN_FIELDS.len, screens.SLOT_BTNS_PLAIN.len);
+    for (SLOT_BTN_FIELDS, screens.SLOT_BTNS_PLAIN) |f, want|
+        try t.expectEqual(want, slotVerbOf(f));
+    // ... and NOT the file pair: DUET has no .iti format, so offering
+    // LOAD/SAVE here would be a button that could only ever refuse
+    try t.expectEqual(@as(usize, 2), SLOT_BTN_FIELDS.len);
+    var ed = Editor{};
+    const ins = itf.blankInstrument();
+    ed.cur.idx = indexOf(.b_clear);
+    try t.expectEqual(screens.SlotBtn.clear, command(&ed, &ins, .activate).slot);
+    try t.expectEqual(@as(i32, 0), value(&ins, .b_clear_notes));
+    try t.expectEqual(Action.pass, key(&ed, &ins, .{}, '5'));
+    try t.expectEqual(Action.pass, nudge(&ed, &ins, .{}, 1));
+}
 
 fn testIns() Ins {
     var ins = Ins{ .name = "lead" };

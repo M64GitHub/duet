@@ -314,7 +314,7 @@ test "hand-built module: load(write(m)) reproduces every field" {
     try std.testing.expectEqual(@as(usize, 1), back.subtune_tempos.len);
     try std.testing.expectEqualSlices(u8, &tempos[0], &back.subtune_tempos[0]);
     try std.testing.expectEqual(m.header.fspeed, back.header.fspeed);
-    try std.testing.expectEqual(@as(usize, 1), back.instruments.len);
+    try std.testing.expectEqual(@as(usize, 1), back.instrumentCount());
     try std.testing.expectEqualSlices(
         u8,
         insts[0].data[0 .. @as(usize, insts[0].size) + 1],
@@ -387,7 +387,7 @@ test "NEW SWM template: write(createTemplate) round-trips byte-identically" {
     try std.testing.expectEqual(@as(usize, 3), mod.sequences.len);
     try std.testing.expectEqual(@as(usize, 1), mod.patternCount());
     try std.testing.expectEqual(@as(usize, 64), mod.patterns[0].rows_data.len);
-    try std.testing.expectEqual(@as(usize, 1), mod.instruments.len);
+    try std.testing.expectEqual(@as(usize, 1), mod.instrumentCount());
     try std.testing.expectEqualStrings("saw-solo", mod.instruments[0].nameTrim());
 
     const bytes = try write(gpa, mod);
@@ -409,11 +409,11 @@ test "THE BANK RULE (s41): the rack's NEW appends W02 and round-trips byte-ident
     const gpa = std.testing.allocator;
     const mod = try swmod.createTemplate(gpa);
     defer mod.deinit();
-    // the verb's exact mutation: SW's default instrument appended at
-    // the END of the module's own bank — W01 keeps its meaning, no
-    // pattern ins byte moves (m64's no-renumbering rule)
-    try mod.insertInstrument(mod.instruments.len, swinst.defaultInstrument());
-    try std.testing.expectEqual(@as(usize, 2), mod.instruments.len);
+    // the verb's exact mutation: SW's default instrument into the
+    // FIRST BLANK slot of the module's own bank — W01 keeps its
+    // meaning, no pattern ins byte moves (m64's no-renumbering rule)
+    try std.testing.expectEqual(@as(?usize, 1), mod.addInstrument(swinst.defaultInstrument()));
+    try std.testing.expectEqual(@as(usize, 2), mod.instrumentCount());
     try std.testing.expectEqualStrings("saw-solo", mod.instruments[0].nameTrim());
     try std.testing.expectEqualStrings("saw-solo", mod.instruments[1].nameTrim());
 
@@ -421,7 +421,9 @@ test "THE BANK RULE (s41): the rack's NEW appends W02 and round-trips byte-ident
     defer gpa.free(bytes);
     const back = try swmod.load(gpa, bytes);
     defer back.deinit();
-    try std.testing.expectEqual(@as(usize, 2), back.instruments.len);
+    // insamo saved 2 — the blank tail above it costs the file nothing
+    try std.testing.expectEqual(@as(usize, 2), back.instrumentCount());
+    try std.testing.expectEqual(swmod.instBankCap(1), back.instruments.len);
     const again = try write(gpa, back);
     defer gpa.free(again);
     try std.testing.expectEqualSlices(u8, bytes, again);

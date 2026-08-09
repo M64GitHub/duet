@@ -92,10 +92,16 @@ pub const Src = union(enum) {
         };
     }
 
+    /// How many rows the picker lists — THE SOURCE'S CONTENT, not its
+    /// address space (VIII.3b). Both loaders preallocate now, so `.len`
+    /// would offer 36 W## / 255 P## rows out of a six-instrument tune;
+    /// the derived count still SHOWS the empties BELOW the last filled
+    /// slot (M25's rule — hiding one would renumber the list against
+    /// the file) and simply stops where the file does.
     pub fn count(self: Src) usize {
         return switch (self) {
-            .swm => |m| m.instruments.len,
-            .it => |m| m.samples.len,
+            .swm => |m| m.instrumentCount(),
+            .it => |m| m.sampleCount(),
         };
     }
 };

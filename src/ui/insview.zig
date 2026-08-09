@@ -104,7 +104,7 @@ pub fn drawImportPopup(c: *TextCanvas, st: *const hud.State) void {
         // reach yet: an I## is a note map over these samples
         .it => |m| std.fmt.bufPrint(&buf, "{d} sample{s}  {d} instrument{s}  \"{s}\"", .{
             n,                    plural(n),
-            m.instruments.len,    plural(m.instruments.len),
+            m.instrumentCount(),  plural(m.instrumentCount()),
             m.name[0..@min(m.name.len, 24)],
         }) catch "",
     };
@@ -301,7 +301,10 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     // this is the line that keeps saying it.
     const chips = @max(st.rig.activeCount(), 1);
     const cap = swexport.instCap(chips);
-    const over = st.sid_pool.len > cap;
+    // the CONTENT, not the address space (VIII.3b): all 36 S## slots
+    // exist in every session, and only the filled ones can be over a cap
+    const pool_used = st.poolUsed();
+    const over = pool_used > cap;
     // THE SECTION'S OWN TITLE (M27): which kind, how many of its slots
     // hold something, and how far the list is opened — `used/shown`,
     // both hex like every other address on this screen.
@@ -463,9 +466,9 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         switch (st.fileMode()) {
             .swm, .co => {
                 const wchips = st.swm.?.chips();
-                const wcap = swexport.instCap(wchips);
-                const wn = st.swm.?.instruments.len;
-                const full = wn >= wcap;
+                const wcap = st.swm.?.instruments.len; // the bank IS the cap now
+                const wn = st.swm.?.instrumentCount();
+                const full = st.swm.?.firstBlankInstrument() == null;
                 const bank_line = std.fmt.bufPrint(&cb, "bank {d} of {d} (a {d}SID SID-Wizard's instrument memory){s}", .{
                     wn, wcap, wchips, @as([]const u8, if (full) " - FULL" else ""),
                 }) catch "";
@@ -474,11 +477,11 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
             .zon => {
                 const cap_line = if (over)
                     std.fmt.bufPrint(&cb, "SID pool {d} of {d}: a {d}SID SID-Wizard selects {d} - EXPORT WILL REFUSE", .{
-                        st.sid_pool.len, cap, chips, cap,
+                        pool_used, cap, chips, cap,
                     }) catch ""
                 else
                     std.fmt.bufPrint(&cb, "SID pool {d} of {d} ({d} chip{s}; a second chip costs seven slots)", .{
-                        st.sid_pool.len, cap, chips, if (chips == 1) "" else "s",
+                        pool_used, cap, chips, if (chips == 1) "" else "s",
                     }) catch "";
                 c.putStr(DETAIL_X, 14, cap_line, if (over) theme.accent_pink else theme.text_dim, theme.bg);
             },
@@ -650,6 +653,63 @@ fn drawItStrip(c: *TextCanvas, st: *const hud.State, inst: *const itf.Instrument
     }
 }
 
+
+// ------------------------------------------------- THE SLOT'S BUTTONS
+//
+// VIII.3b, m64's ask: *"the user chooses a sample by number and THERE
+// can do: CLEAR, LOAD SAMPLE, SAVE."* The block rides the detail pane's
+// TITLE ROW beside s39's `[SAVE]` when the width affords it, and drops
+// to its own row at the pane's left margin when it does not — m64's own
+// call: one row normally, wrapping at the 80-column floor rather than
+// eating the pane's prose. All three detail panes share the geometry,
+// so a button is in the same place whatever kind of slot you stand on.
+
+/// Where the block sits and how wide each button is, in SCREEN terms
+/// (x relative to `DETAIL_X`). One row beside the pane's own title text
+/// when the width affords it, else one row of its own at the pane's
+/// left margin — m64's call, and the reason each pane names BOTH rows:
+/// the panes' grids are not the same shape, so the free row under the
+/// title is at a different y in each of the three.
+const BtnRect = struct { dx: usize, y: usize, w: usize };
+
+fn slotBtnRect(
+    btns: []const screens.SlotBtn,
+    i: usize,
+    anchor: usize, // dx past the title's own text
+    title_y: usize,
+    wrap_y: usize, // the free row below it
+    w: usize,
+) BtnRect {
+    const fits = anchor + screens.slotBtnWidth(btns) <= w -| DETAIL_X;
+    var dx: usize = if (fits) anchor else 0;
+    for (btns[0..@min(i, btns.len)]) |b| dx += b.width();
+    return .{
+        .dx = dx,
+        .y = if (fits) title_y else wrap_y,
+        .w = btns[@min(i, btns.len - 1)].label().len + 2,
+    };
+}
+
+/// Which button in the pane's list a field is (null = not one).
+fn btnIdx(fields: anytype, f: anytype) ?usize {
+    for (fields, 0..) |x, i| {
+        if (x == f) return i;
+    }
+    return null;
+}
+
+/// `[LABEL]` in its rect, pink block when the cursor stands on it —
+/// the same cursor every other field in the pane wears.
+fn drawSlotBtn(c: *TextCanvas, r: BtnRect, b: screens.SlotBtn, active: bool) void {
+    var buf: [24]u8 = undefined;
+    const text = std.fmt.bufPrint(&buf, "[{s}]", .{b.label()}) catch b.label();
+    const fg = if (active) theme.bg else theme.text_bright;
+    const bg = if (active) theme.accent_pink else theme.bg;
+    const x = DETAIL_X + r.dx;
+    c.putRepeat(x, r.y, r.w, ' ', fg, bg);
+    c.putStr(x, r.y, text[0..@min(text.len, r.w)], fg, bg);
+}
+
 // ---- GENERAL: the parameter grid -----------------------------------
 
 /// Where a GENERAL field draws (insedit rows 1..5 land at ITI_TOP..).
@@ -659,6 +719,7 @@ fn drawItStrip(c: *TextCanvas, st: *const hud.State, inst: *const itf.Instrument
 fn itiRectOf(f: insedit.Field) Rect {
     return switch (f) {
         .name => .{ .dx = 0, .row = 0, .w = 25 },
+        .b_clear, .b_clear_notes => .{ .dx = 0, .row = 0, .w = 0 }, // drawn by drawSlotBtn
 
         .nna => .{ .dx = 11, .row = 1, .w = 8 },
         .dct => .{ .dx = 34, .row = 1, .w = 5 },
@@ -729,6 +790,16 @@ fn ifield(
     inst: *const itf.Instrument,
     buf: []u8,
 ) void {
+    // THE SLOT'S BUTTONS ride their own geometry (the title row when
+    // it fits, its own row below when it does not) — the pane's grid
+    // has no y for that, so they draw before the rect table is asked
+    if (btnIdx(insedit.SLOT_BTN_FIELDS[0..], f)) |bi| {
+        const BTNS: []const screens.SlotBtn = &screens.SLOT_BTNS_PLAIN;
+        // past "IMPULSE INSTRUMENT" (dx 27, 18 wide); the free row is 5
+        return drawSlotBtn(c, slotBtnRect(BTNS, bi, 47, 4, 5, c.w), BTNS[bi], st.ins_focus == .editor and
+            !st.iti_ed.on_strip and st.iti_ed.sub == .general and
+            insedit.slotOf(st.iti_ed.cur.idx).f == f);
+    }
     const r = itiRectOf(f);
     const x = DETAIL_X + r.dx;
     const y = itiRowY(r.row);
@@ -736,6 +807,7 @@ fn ifield(
     var nb: [3]u8 = undefined;
     const text: []const u8 = switch (f) {
         .name => inst.name,
+        .b_clear, .b_clear_notes => "",
         .nna => switch (v) {
             0 => "CUT",
             1 => "CONTINUE",
@@ -782,7 +854,7 @@ fn ifield(
 /// means it.)
 fn ifieldColor(f: insedit.Field, v: i32, inst: *const itf.Instrument) Rgb {
     return switch (f) {
-        .name => theme.text_bright,
+        .name, .b_clear, .b_clear_notes => theme.text_bright,
         .nna => if (v != 0) theme.note_col else theme.text,
         .dct => if (v != 0) theme.note_col else theme.text_dim,
         .dca => if (inst.dct != 0) theme.text else theme.text_dim,
@@ -1342,6 +1414,7 @@ fn markColor(focused: bool, loop: bool) Rgb {
 fn smpRectOf(f: smpedit.Field) Rect {
     return switch (f) {
         .name => .{ .dx = 0, .row = 0, .w = 25 },
+        .b_clear, .b_clear_notes, .b_load, .b_save => .{ .dx = 0, .row = 0, .w = 0 },
 
         .c5speed => .{ .dx = 3, .row = 1, .w = 6 },
         .vol => .{ .dx = 18, .row = 1, .w = 2 },
@@ -1373,12 +1446,19 @@ fn sfield(
     smp: *const itf.Sample,
     buf: []u8,
 ) void {
+    if (btnIdx(smpedit.SLOT_BTN_FIELDS[0..], f)) |bi| {
+        const BTNS: []const screens.SlotBtn = &screens.SLOT_BTNS_FILE;
+        // past "PCM SAMPLE" (dx 27, 10 wide); the free row is 5
+        return drawSlotBtn(c, slotBtnRect(BTNS, bi, 39, 3, 5, c.w), BTNS[bi], st.ins_focus == .editor and
+            smpedit.slotOf(st.smp_ed.cur.idx).f == f);
+    }
     const r = smpRectOf(f);
     const x = DETAIL_X + r.dx;
     const y = smpRowY(c.h, r.row);
     const v = smpedit.value(smp, f);
     const text: []const u8 = switch (f) {
         .name => smp.name,
+        .b_clear, .b_clear_notes, .b_load, .b_save => "",
         .pan_on => if (v == 1) "ON" else "--",
         .loop_mode, .sus_mode => switch (v) {
             0 => "OFF",
@@ -1769,7 +1849,7 @@ const Rect = struct { dx: usize, row: usize, w: usize };
 fn rectOf(f: swiedit.HField) Rect {
     return switch (f) {
         .name => .{ .dx = 0, .row = 0, .w = 8 },
-        .save => .{ .dx = 35, .row = 0, .w = 6 },
+        .clear, .clear_notes, .load, .save => .{ .dx = 0, .row = 0, .w = 0 },
 
         .ad_a => .{ .dx = 6, .row = 1, .w = 1 },
         .ad_d => .{ .dx = 7, .row = 1, .w = 1 },
@@ -2081,6 +2161,14 @@ fn hfield(
     inst: *const swinst.SwInstrument,
     buf: []u8,
 ) void {
+    if (btnIdx(swiedit.SLOT_BTN_FIELDS[0..], f)) |bi| {
+        const BTNS: []const screens.SlotBtn = &screens.SLOT_BTNS_FILE;
+        // where s39's lone [SAVE] sat, past the SIZE gauge; the free
+        // row is 4 (rowY skips it — row 1 lands at 5)
+        return drawSlotBtn(c, slotBtnRect(BTNS, bi, 35, 3, 4, c.w), BTNS[bi], st.ins_focus == .editor and
+            st.swi_ed.cur.pane == .header and
+            swiedit.slotOf(st.swi_ed.cur.idx).f == f);
+    }
     const r = rectOf(f);
     const x = DETAIL_X + r.dx;
     const y = rowY(r.row);
@@ -2088,7 +2176,7 @@ fn hfield(
     const v = swiedit.hvalue(inst, idx);
     const text: []const u8 = switch (f) {
         .name => inst.nameTrim(),
-        .save => "[SAVE]",
+        .clear, .clear_notes, .load, .save => "", // drawn above
         .hr_type => if (v == 1) "STAC" else "NORM",
         .vib_type => switch (v) {
             0 => "INC",
@@ -2120,7 +2208,7 @@ fn hfield(
 fn fieldColor(f: swiedit.HField, v: u8) Rgb {
     return switch (f) {
         .name => theme.text_bright,
-        .save => theme.text_bright,
+        .clear, .clear_notes, .load, .save => theme.text_bright,
         .ms_pw, .ms_flt, .reset_pw, .reset_flt, .frame1_on => if (v == 1) theme.note_col else theme.text_dim,
         .hr_type => if (v == 1) theme.accent_hot else theme.text,
         .vib_type => theme.vol_col,
