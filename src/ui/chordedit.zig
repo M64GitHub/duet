@@ -24,7 +24,11 @@
 const std = @import("std");
 const swmod = @import("../sid/swmod.zig");
 
-/// Chord numbers are 1-based, $01-$20 — MAX_CHORDS minus slot 0.
+/// Chord numbers are 1-based, $01-$20 — MAX_CHORDS minus slot 0. They
+/// READ in hex since s50: a chord number is an ADDRESS (VII.1's rule),
+/// the `07xx` FX that selects one has always typed hex, and the
+/// instrument header's own CHORD field printed hex while the selector
+/// beside it printed decimal — the two disagreed above chord 9.
 pub const MAX_CHORD: u8 = swmod.MAX_CHORDS - 1;
 /// The highest semitone an entry can carry (the arp dialect's cap).
 pub const MAX_SEMI: u8 = 0x5F;
@@ -37,7 +41,7 @@ pub const Editor = struct {
     /// idiom, m64's ask — type a digit and the chord grows a note),
     /// n+1 the END MARK.
     row: usize = 0,
-    /// The cursor stands ON the `CHORD ◀ nn/32 ▶` selector line (the
+    /// The cursor stands ON the `CHORD ◀ nn/20 ▶` selector line (the
     /// subtune selector's shape, m64's ask): UP from row 0 climbs
     /// here, LEFT/RIGHT pick the chord, DOWN drops back to the rows.
     on_sel: bool = false,
@@ -307,12 +311,15 @@ fn rebuilt(
 pub fn rowText(v: View, row: usize, buf: []u8) []const u8 {
     if (row < v.entries.len) {
         const e = v.entries[row];
-        return std.fmt.bufPrint(buf, "{d:>2}  {X:0>2}  +{d} st", .{
+        // the INDEX is an address (hex, VII.1 — and the SWI tables one
+        // column over have been hex since M13); `+DD st` is a COUNT of
+        // semitones, which is the other half of the same rule
+        return std.fmt.bufPrint(buf, "{X:0>2}  {X:0>2}  +{d} st", .{
             row, e, e,
         }) catch "?";
     }
     if (row == v.entries.len) // ASCII dots: putStr is byte-wise
-        return std.fmt.bufPrint(buf, "{d:>2}  ..", .{row}) catch "?";
+        return std.fmt.bufPrint(buf, "{X:0>2}  ..", .{row}) catch "?";
     return if (v.term == LOOP) "  LOOP  repeat forever" else "  RET   back to WF-arp";
 }
 
@@ -321,7 +328,7 @@ pub fn hint(v: View, row: usize, on_sel: bool, w: usize, buf: []u8) []const u8 {
     _ = buf;
     _ = w;
     if (on_sel)
-        return "CHORD SELECTOR: LEFT/RIGHT pick which chord (1-32) - DOWN edits its rows";
+        return "CHORD SELECTOR: LEFT/RIGHT pick which chord (01-20) - DOWN edits its rows";
     if (row == v.entries.len)
         return "type a semitone 00-5F and the chord grows a note here";
     if (row > v.entries.len)
@@ -434,8 +441,9 @@ test "the 255-byte rail refuses with the reason" {
 test "rowText and hint: the pane's text layer" {
     var buf: [40]u8 = undefined;
     const v = view(&TABLE, 1);
-    try t.expectEqualStrings(" 0  0C  +12 st", rowText(v, 0, &buf));
-    try t.expectEqualStrings(" 2  ..", rowText(v, 2, &buf)); // the append slot
+    // the row INDEX reads hex (s50) — the SWI tables beside it always did
+    try t.expectEqualStrings("00  0C  +12 st", rowText(v, 0, &buf));
+    try t.expectEqualStrings("02  ..", rowText(v, 2, &buf)); // the append slot
     try t.expect(std.mem.indexOf(u8, rowText(v, 3, &buf), "RET") != null);
     try t.expect(std.mem.indexOf(u8, hint(v, 0, false, 80, &buf), "SH+L/R +-1") != null);
     try t.expect(std.mem.indexOf(u8, hint(v, 2, false, 80, &buf), "grows a note") != null);

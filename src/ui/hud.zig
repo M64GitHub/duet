@@ -2514,6 +2514,7 @@ pub fn drawFxPopup(c: *TextCanvas, st: *const State) void {
     widgets.frame(c, x0, y0, w, h, switch (st.fxpick.kind) {
         .fx, .it_fx => " EFFECT (the FX column) ",
         .note => " NOTE-FX (the note column) ",
+        .ins_fx => " INS-FX (the instrument column) ",
         .it_sxx => " Sxx - THE S FAMILY ",
         .it_vol => " THE VOLUME COLUMN ",
     });

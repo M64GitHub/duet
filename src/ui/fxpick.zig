@@ -23,6 +23,14 @@
 //! parameter's high nibble, so it is one level down, not one letter
 //! across). Descriptions are what THIS engine plays — where DUET
 //! ignores an IT effect the line says so rather than implying it.
+//!
+//! THE INS COLUMN (VII.5, m64's ask) is the fourth home, and the one
+//! the refusal opened: VII.3 made ENTER on an ins number JUMP to that
+//! instrument, so a `$3F` or a `$40+` there had to say *"not an
+//! instrument"* — the same key, the BYTE deciding, and a byte that is
+//! not an instrument now PICKS instead of complaining. Its list is
+//! `INS_FX`: the four families that fit $40-$7F, taken out of
+//! `SMALL_FX` itself, plus the `$3F` tie.
 
 const std = @import("std");
 const itf = @import("../it/format.zig");
@@ -89,7 +97,7 @@ pub const SMALL_FX = [_]Entry{
     .{ .code = 0x40, .name = "WAVEFORM x", .desc = "x = wf hi-nibble: 8 noise / 4 pulse / 2 saw / 1 tri", .family = true },
     .{ .code = 0x50, .name = "SUSTAIN x", .desc = "x = sustain = the note's volume", .family = true },
     .{ .code = 0x60, .name = "RELEASE x", .desc = "x = release nibble", .family = true },
-    .{ .code = 0x70, .name = "CHORD x", .desc = "x = chord 1-15 - needs the arp column's $7F call", .family = true },
+    .{ .code = 0x70, .name = "CHORD x", .desc = "x = chord 01-0F - needs the arp column's $7F call", .family = true },
     .{ .code = 0x80, .name = "VIB AMPLITUDE x", .desc = "x = vibrato amplitude", .family = true },
     .{ .code = 0x90, .name = "VIB RATE x", .desc = "x = vibrato rate", .family = true },
     .{ .code = 0xA0, .name = "MAIN VOLUME x", .desc = "x = $D418 volume, every voice", .family = true },
@@ -98,6 +106,34 @@ pub const SMALL_FX = [_]Entry{
     .{ .code = 0xD0, .name = "DETUNE x", .desc = "x = detune, applied as x * 8", .family = true },
     .{ .code = 0xE0, .name = "CTRL NIBBLE x", .desc = "x = test/ring/sync control bits", .family = true },
     .{ .code = 0xF0, .name = "RESONANCE x", .desc = "x = filter resonance", .family = true },
+};
+
+/// THE INS COLUMN'S OWN VOCABULARY (VII.5, m64's ask). The SW ins byte
+/// is not only a number: `$3F` is a tie and `$40-$7F` are FOUR small-FX
+/// families — a NARROWER range than the fx column's fourteen, because
+/// only four fit between $40 and $7F (RESEARCH-SIDWIZARD § pattern row
+/// encoding). The four are taken FROM `SMALL_FX` itself, so the two
+/// lists cannot drift: same byte, same name, same teaching line.
+///
+/// `$3F` rides along because it is the other byte in this column that
+/// is not an instrument, it has no key of its own (you have to know to
+/// type `3F`), and one list for the whole non-instrument half is the
+/// point of the door.
+pub const LEGATO: u8 = 0x3F;
+
+fn insFamily(comptime code: u8) Entry {
+    for (SMALL_FX) |e| {
+        if (e.code == code) return e;
+    }
+    @compileError("no such small-FX family for the ins column");
+}
+
+pub const INS_FX = [_]Entry{
+    .{ .code = LEGATO, .name = "LEGATO  (L=)", .desc = "a tie: this row's note snaps in, envelope kept" },
+    insFamily(0x40),
+    insFamily(0x50),
+    insFamily(0x60),
+    insFamily(0x70),
 };
 
 /// The SW note column's own FX bytes. Vibrato keeps the cell's old
@@ -199,6 +235,7 @@ pub const IT_VOL = [_]Entry{
 pub const Kind = enum {
     fx, // the SWM/SD big + small FX dialect
     note, // the SW note column's own FX bytes
+    ins_fx, // the SW ins column's four families + the tie
     it_fx, // IT's 26 letters
     it_sxx, // ... and the S family behind them
     it_vol, // IT's volume column
@@ -206,9 +243,15 @@ pub const Kind = enum {
     /// The IT lists spell their codes and want the wider popup.
     pub fn isIt(self: Kind) bool {
         return switch (self) {
-            .fx, .note => false,
+            .fx, .note, .ins_fx => false,
             .it_fx, .it_sxx, .it_vol => true,
         };
+    }
+
+    /// This list's pick lands in the INS byte, not the fx one — the
+    /// commit road forks on exactly this question.
+    pub fn isIns(self: Kind) bool {
+        return self == .ins_fx;
     }
 };
 
@@ -216,9 +259,26 @@ pub fn list(kind: Kind) []const Entry {
     return switch (kind) {
         .fx => &FX_LIST,
         .note => &NOTE_FX,
+        .ins_fx => &INS_FX,
         .it_fx => &IT_FX,
         .it_sxx => &IT_SXX,
         .it_vol => &IT_VOL,
+    };
+}
+
+/// THE INS COLUMN'S DOOR (VII.5): which list an ins field opens, by the
+/// dialect its column speaks — or null where the ins byte is a plain
+/// number and there is nothing to pick. It is the `insimport.refusal`
+/// shape: the truth table is the function, so the refusal is pinned
+/// rather than written twice.
+///
+/// The SWM grid and the SD columns share it — `patedit`'s own header
+/// says an SD cell stores the SW ins byte VERBATIM, so the byte that
+/// means WAVEFORM in a `.swm` means WAVEFORM in a hybrid channel too.
+pub fn insKind(col: patedit.ColKind) ?Kind {
+    return switch (col) {
+        .sd => .ins_fx,
+        .it => null, // IT's ins column is a number, and only a number
     };
 }
 
@@ -326,6 +386,50 @@ test "the lists carry the researched vocabulary, aliases excluded" {
     try t.expectEqual(@as(usize, 26), BIG_FX.len);
     try t.expectEqual(@as(usize, 14), SMALL_FX.len);
     try t.expectEqual(@as(usize, 8), NOTE_FX.len);
+}
+
+// VII.5: the ins column carries a NARROWER vocabulary than the fx one —
+// only four families fit between $40 and $7F — and they are the same
+// four bytes, so they must be the same four ROWS.
+test "the ins list is the tie plus the four families $40-$7F, shared with SMALL_FX" {
+    try t.expectEqual(@as(usize, 5), INS_FX.len);
+    try t.expectEqual(LEGATO, INS_FX[0].code);
+    try t.expect(!INS_FX[0].family); // a tie is one byte, not a nibble family
+    for (INS_FX[1..]) |e| {
+        try t.expect(e.family);
+        try t.expect(e.code >= 0x40 and e.code <= 0x70);
+        try t.expectEqual(@as(u8, 0), e.code & 0x0F);
+        // ... and it IS the fx column's row: same name, same teaching
+        var found = false;
+        for (SMALL_FX) |s| {
+            if (s.code != e.code) continue;
+            found = true;
+            try t.expectEqualStrings(s.name, e.name);
+            try t.expectEqualStrings(s.desc, e.desc);
+        }
+        try t.expect(found);
+    }
+    // every row has to FIT the SW popup's teaching line (width 58 - 6)
+    for (INS_FX) |e| try t.expect(e.desc.len <= 52);
+    // the ins byte's own split: nothing here can be mistaken for an
+    // instrument number ($01-$3E) or run past the file's bit-7 flag
+    for (INS_FX) |e| try t.expect(e.code >= 0x3F and e.code <= 0x7F);
+    // preselect finds them the way the cell writes them
+    var st = State{ .kind = .ins_fx };
+    preselect(&st, 0x53); // sustain 3
+    try t.expectEqual(@as(u8, 0x50), selected(&st).code);
+    preselect(&st, LEGATO);
+    try t.expectEqualStrings("LEGATO  (L=)", selected(&st).name);
+    preselect(&st, 0); // an EMPTY ins field opens at the top (m64)
+    try t.expectEqual(@as(usize, 0), st.sel);
+}
+
+test "insKind: the SW dialect picks, IT's plain number does not" {
+    try t.expectEqual(Kind.ins_fx, insKind(.sd).?); // the SWM grid AND the SD columns
+    try t.expect(insKind(.it) == null);
+    try t.expect(Kind.ins_fx.isIns());
+    for ([_]Kind{ .fx, .note, .it_fx, .it_sxx, .it_vol }) |k| try t.expect(!k.isIns());
+    try t.expect(!Kind.ins_fx.isIt()); // the narrow popup, the hex spelling
 }
 
 test "preselect lands on the cell's own effect, families by high nibble" {

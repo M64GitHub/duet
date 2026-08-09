@@ -180,10 +180,12 @@ fn drawImportInsRow(
     c.putStr(x0 + 16, y, size, if (on) fg else theme.text_dim, bg);
     // the chord cue: what rides along, and what is only a byte
     if (r.chord) |ch| {
+        // the chord NUMBER is an address (hex, s50); the note count
+        // beside it is a quantity and keeps base 10
         const cue = if (r.chord_len > 0)
-            std.fmt.bufPrint(&buf, "arps chord {d:0>2} ({d} notes)", .{ ch, r.chord_len }) catch ""
+            std.fmt.bufPrint(&buf, "arps chord {X:0>2} ({d} notes)", .{ ch, r.chord_len }) catch ""
         else
-            std.fmt.bufPrint(&buf, "arps chord {d:0>2} - empty there", .{ch}) catch "";
+            std.fmt.bufPrint(&buf, "arps chord {X:0>2} - empty there", .{ch}) catch "";
         // the same colour the SWI editor paints a $7F arp cell in:
         // it is the same fact, seen from the other side
         c.putStr(x0 + 22, y, cue, if (on) fg else if (r.chord_len > 0)
@@ -1919,7 +1921,9 @@ fn drawChordFace(c: *TextCanvas, st: *const hud.State, w: usize) void {
     c.putStr(x, 10, "CHORD", theme.chan_hdr, theme.bg);
     const sfg = if (ed.on_sel) theme.cursor_fg else theme.accent_hot;
     const sbg = if (ed.on_sel) theme.cursor_bg else theme.bg;
-    const pick = std.fmt.bufPrint(&buf, "{d:0>2}/{d}", .{
+    // BOTH numbers hex (s50): a bare decimal count next to a hex label
+    // reads as one more hex number — VII.3's own trap, one screen over
+    const pick = std.fmt.bufPrint(&buf, "{X:0>2}/{X:0>2}", .{
         ed.chord, chordedit.MAX_CHORD,
     }) catch "";
     c.putRepeat(x + 6, 10, pick.len + 4, ' ', sfg, sbg);
@@ -1990,7 +1994,9 @@ fn drawChordColumn(c: *TextCanvas, st: *const hud.State) void {
     const on_sel = focused and ed.on_sel;
     const sfg = if (on_sel) theme.cursor_fg else theme.accent_hot;
     const sbg = if (on_sel) theme.cursor_bg else theme.bg;
-    const pick = std.fmt.bufPrint(&buf, "{d:0>2}/{d}", .{
+    // BOTH numbers hex (s50): a bare decimal count next to a hex label
+    // reads as one more hex number — VII.3's own trap, one screen over
+    const pick = std.fmt.bufPrint(&buf, "{X:0>2}/{X:0>2}", .{
         ed.chord, chordedit.MAX_CHORD,
     }) catch "";
     c.putRepeat(x + 6, 10, pick.len + 4, ' ', sfg, sbg);

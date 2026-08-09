@@ -583,7 +583,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             start_page = .instruments; // the flag names a sub-page OF ins
             i += 1;
         } else if (std.mem.eql(u8, a, "--fx-list")) {
-            if (i + 1 >= args.len) return usageError("--fx-list <letters|s|vol|sw|swnote>");
+            if (i + 1 >= args.len) return usageError("--fx-list <letters|s|vol|sw|swnote|swins>");
             const fl = args[i + 1];
             start_fx = if (std.mem.eql(u8, fl, "letters"))
                 .it_fx
@@ -595,8 +595,10 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 .fx
             else if (std.mem.eql(u8, fl, "swnote"))
                 .note
+            else if (std.mem.eql(u8, fl, "swins"))
+                .ins_fx
             else
-                return usageError("--fx-list <letters|s|vol|sw|swnote>");
+                return usageError("--fx-list <letters|s|vol|sw|swnote|swins>");
             start_page = .pattern; // the picker lives over the grid
             i += 1;
         } else if (std.mem.eql(u8, a, "--import-src")) {
@@ -2099,7 +2101,7 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\  --ins-page <p>       boot inside the I## editor's sub-page:
         \\                       gen|map|vol|pan|pit (implies --page ins)
         \\  --fx-list <l>        boot with THE FX PICKER up (implies --page fx):
-        \\                       letters|s|vol (IT) - sw|swnote (SID-Wizard)
+        \\                       letters|s|vol (IT) - sw|swnote|swins (SID-Wizard)
         \\  --import-src <m>     boot with THE IMPORT's picker up over that
         \\                       .swm/.sws/.swt/.swq's bank - or an .it's
         \\                       samples (implies --page ins)
@@ -5177,7 +5179,7 @@ fn chordFaceAvail(sess: *const Session, st: *const hud.State) bool {
 /// tables and light THE CHORD COLUMN, narrow ones flip the zone to
 /// the chord FACE — one focus, two presentations (insview picks by
 /// width). `seed` lands on the chord it names when it names one
-/// (1-32; 0 = stay on the last pick).
+/// ($01-$20; 0 = stay on the last pick).
 fn enterChordZone(sess: *Session, st: *hud.State, seed: u8) void {
     if (!chordFaceAvail(sess, st)) return;
     if (seed >= 1 and seed <= chordedit.MAX_CHORD) st.chord_ed.chord = seed;
@@ -5255,7 +5257,7 @@ fn swiEditNav(
 }
 
 /// THE CHORD FACE's non-printable keys. chordedit owns the model; the
-/// `CHORD ◀ nn/32 ▶` SELECTOR line sits above the rows (the subtune
+/// `CHORD ◀ nn/20 ▶` SELECTOR line sits above the rows (the subtune
 /// selector's shape, m64's ask): UP from row 0 climbs onto it,
 /// LEFT/RIGHT there pick the chord, DOWN drops back. On the rows the
 /// house nudges hold: SH+LEFT/RIGHT ±1 semitone, SH+UP/DOWN ±12.
@@ -5363,12 +5365,14 @@ fn chordApply(sess: *Session, st: *hud.State, k: chordedit.Key) bool {
             const v = chordedit.view(table, c);
             st.chord_ed.row = @min(st.chord_ed.row, v.entries.len);
             var buf: [96]u8 = undefined;
+            // hex both sides (s50) — the receipt says the same number
+            // the selector, the header field and the `07xx` FX say
             st.setStatus((if (v.exists)
-                std.fmt.bufPrint(&buf, "CHORD {d:0>2}/{d}: {d} note(s)", .{
+                std.fmt.bufPrint(&buf, "CHORD {X:0>2}/{X:0>2}: {d} note(s)", .{
                     c, chordedit.MAX_CHORD, v.entries.len,
                 })
             else
-                std.fmt.bufPrint(&buf, "CHORD {d:0>2}/{d}: empty - typing makes it real", .{
+                std.fmt.bufPrint(&buf, "CHORD {X:0>2}/{X:0>2}: empty - typing makes it real", .{
                     c, chordedit.MAX_CHORD,
                 })) catch "CHORD");
         },
@@ -7668,8 +7672,12 @@ fn previewSwEntry(st: *hud.State, rig: *swrig.SidRig, jam_hold: *[96]u64, swn: u
 /// RIGHT is one key into the editor — the same landing `;`/`'` + TAB
 /// has always given.
 ///
-/// Returns false on an EMPTY ins field, which is m64's other ruling:
-/// do nothing at all, and leave ENTER free for whatever it becomes.
+/// Returns false whenever the byte is NOT an instrument number, and
+/// `openFxPicker` takes the key from there (VII.5): an EMPTY field —
+/// m64's VII.3 do-nothing case, which he re-ruled in s50 — and the two
+/// bytes this used to refuse by name, `$3F` and `$40+`. The refusal
+/// BECAME the door: same key, the byte deciding, an instrument number
+/// JUMPS and everything else PICKS.
 fn insJump(sess: *Session, st: *hud.State) bool {
     const tgt = editTarget(st, sess);
     const space: hud.State.InsSpace = switch (tgt) {
@@ -7695,11 +7703,11 @@ fn insJump(sess: *Session, st: *hud.State) bool {
     };
     var buf: [96]u8 = undefined;
     switch (st.insSlotOf(space, byte)) {
-        .empty => return false,
-        .not_an_instrument => |why| {
-            st.setStatus(std.fmt.bufPrint(&buf, "{X:0>2}: {s}", .{ byte, why }) catch why);
-            return true;
-        },
+        // both fall through to THE INS-COLUMN PICKER, which is the
+        // whole of VII.5: `insSlotOf` still says WHY they are not
+        // instruments, and the picker is now the better answer than
+        // saying it out loud
+        .empty, .not_an_instrument => return false,
         .missing => |m| {
             // the refusal names the LAST one that exists, in the same
             // hex the cell is written in — a bare count next to a hex
@@ -7773,6 +7781,11 @@ fn insSlotName(st: *const hud.State, idx: usize) []const u8 {
 /// picker IS the key). s43: the IT columns too — the letters off the
 /// FX column, the S family off the param column, and the VOLUME
 /// column's own ten commands, nine of which had no key either.
+///
+/// VII.5 adds the INS column, arriving here only when `insJump` has
+/// declined the byte — so the same ENTER reads as *an instrument
+/// number takes you to the instrument, anything else offers you the
+/// vocabulary*. IT's ins column has no such vocabulary and says so.
 fn openFxPicker(sess: *Session, st: *hud.State) bool {
     const tgt = editTarget(st, sess);
     if (tgt == .none) return false;
@@ -7782,9 +7795,14 @@ fn openFxPicker(sess: *Session, st: *hud.State) bool {
     if (!on_sw and col_kind == .it) {
         const cell = itCellAt(sess, st, tgt.cell.row);
         const kind = fxpick.itKind(field, cell) orelse {
-            // m64's own question, answered where it is asked
-            if (field != .note) return false;
-            st.setStatus("the IT note column has no effects - the VOL and FX columns do");
+            // the two IT fields with nothing to pick, each answered
+            // where the question is asked (m64's own s43 question, and
+            // its VII.5 twin — an ENTER that lands on nothing has to
+            // say why it landed on nothing)
+            st.setStatus(if (field == .ins)
+                "IT's ins column is a plain instrument number - SID/SWM columns carry ins-FX"
+            else
+                "the IT note column has no effects - the VOL and FX columns do");
             return true;
         };
         fxPickShow(st, kind, fxpick.itCur(kind, cell));
@@ -7792,6 +7810,7 @@ fn openFxPicker(sess: *Session, st: *hud.State) bool {
     }
     const pick: fxpick.Kind = switch (field) {
         .fx, .param => .fx,
+        .ins => fxpick.insKind(col_kind) orelse return false,
         .note => if (on_sw) .note else {
             st.setStatus("SD note-FX: not in the hybrid dialect - SW columns carry them");
             return true;
@@ -7803,10 +7822,15 @@ fn openFxPicker(sess: *Session, st: *hud.State) bool {
         .sw_cell => |t| blk: {
             const sm = sess.sw_module.?;
             const row = sm.patterns[st.swm_ptns[@min(t.track, swmod.MAX_TRACKS - 1)]].rowAt(t.row);
-            break :blk if (pick == .note) row.note else row.fx;
+            break :blk switch (pick) {
+                .note => row.note,
+                .ins_fx => row.ins,
+                else => row.fx,
+            };
         },
         .cell => |t| blk: {
             const cell = itCellAt(sess, st, t.row);
+            if (pick.isIns()) break :blk cell.ins;
             break :blk if (cell.fx == patedit.SMALL_FX_ESCAPE and cell.fxparam >= 0x20)
                 cell.fxparam
             else
@@ -7888,6 +7912,10 @@ fn fxPickCommit(
                     row.note
                 else
                     e.code;
+            } else if (st.fxpick.kind.isIns()) {
+                // VII.5: the byte goes in the INSTRUMENT column — the
+                // list is the only difference, the road is the same one
+                row.ins = e.code;
             } else {
                 row.fx = e.code; // big keeps its val; small ignores it
             }
@@ -7895,7 +7923,11 @@ fn fxPickCommit(
         },
         .cell => |t| {
             var cell = itCellAt(sess, st, t.row);
-            if (t.kind == .it) {
+            if (st.fxpick.kind.isIns()) {
+                // an SD column stores the SW ins byte VERBATIM, so the
+                // ins pick needs no escape — unlike the fx one below
+                cell.ins = e.code;
+            } else if (t.kind == .it) {
                 // THE IT DIALECT — the reducer owns the byte rules
                 cell = fxpick.applyIt(st.fxpick.kind, cell, e);
             } else if (e.code < 0x20) {
@@ -9040,24 +9072,24 @@ fn applyImport(
         if (setActiveChords(sess, bytes)) {
             sess.dirty = true;
             st.chords_view = activeChords(sess);
-            note = std.fmt.bufPrint(&nbuf, " + chord {d:0>2} -> {d:0>2}", .{
+            note = std.fmt.bufPrint(&nbuf, " + chord {X:0>2} -> {X:0>2}", .{
                 plan.chord_src.?, plan.chord_dst.?,
             }) catch "";
         } else {
             // a foreign table the capacity contract cannot vouch for
-            note = std.fmt.bufPrint(&nbuf, " - chord {d:0>2} STAYED BEHIND (this table is read-only)", .{
+            note = std.fmt.bufPrint(&nbuf, " - chord {X:0>2} STAYED BEHIND (this table is read-only)", .{
                 plan.chord_src.?,
             }) catch "";
             loud = true;
         }
     } else if (plan.reused) {
-        note = std.fmt.bufPrint(&nbuf, " + chord {d:0>2} = the {d:0>2} you already have", .{
+        note = std.fmt.bufPrint(&nbuf, " + chord {X:0>2} = the {X:0>2} you already have", .{
             plan.chord_src.?, plan.chord_dst.?,
         }) catch "";
     } else if (plan.full) |f| {
         // m64's rule: notify, do not fail. The byte still names the
         // source's number, which is the only honest thing left to say.
-        note = std.fmt.bufPrint(&nbuf, " - chord {d:0>2} STAYED BEHIND ({s})", .{
+        note = std.fmt.bufPrint(&nbuf, " - chord {X:0>2} STAYED BEHIND ({s})", .{
             plan.chord_src.?, f.why(),
         }) catch "";
         loud = true;
@@ -9066,7 +9098,7 @@ fn applyImport(
         // this one WANTED a chord and the switch was off
         if (insimport.chordOf(from)) |c| {
             if (chordedit.view(src.chords, c).entries.len > 0) {
-                note = std.fmt.bufPrint(&nbuf, " - it arps chord {d:0>2}: +CHORDS brings it", .{c}) catch "";
+                note = std.fmt.bufPrint(&nbuf, " - it arps chord {X:0>2}: +CHORDS brings it", .{c}) catch "";
                 loud = true;
             }
         }

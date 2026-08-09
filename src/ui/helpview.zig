@@ -391,7 +391,11 @@ fn drawPattern(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, rx: usize, 
     y += 1;
     fixed(p, rx, y, "ENTER", "on an INS number: jump");
     y += 1;
-    fixed(p, rx, y, "", "to that instrument");
+    fixed(p, rx, y, "", "to it - on an empty or");
+    y += 1;
+    fixed(p, rx, y, "", "$40+ one, the INS-FX");
+    y += 1;
+    fixed(p, rx, y, "", "list (SW columns only)");
     y += 1;
     p.str(rx, y, "in JAM: arrows step channels", theme.text_dim, theme.bg);
     y += 2;

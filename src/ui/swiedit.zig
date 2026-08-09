@@ -1075,7 +1075,7 @@ fn describeHeader(inst: *const Ins, idx: usize, buf: []u8) []const u8 {
             else => "vibrato UP-oriented: swings above the note",
         },
         .octave => fmt(buf, "octave shift {d} semitones (SID-Wizard steps this by twelves)", .{@as(i8, @bitCast(inst.data[C.OFF_OCTAVE]))}),
-        .chord => fmt(buf, "default chord {d} - what arp column $7F runs - ENTER edits the table", .{v}),
+        .chord => fmt(buf, "default chord {X:0>2} - what arp column $7F runs - ENTER edits the table", .{v}),
         .arp_speed => fmt(buf, "WF-table speed ${X:0>2}: every row is held {d} player call(s)", .{ v, @as(u16, v) + 1 }),
         .ms_pw => "in a multispeed tune, run the PULSE table at the full call rate",
         .ms_flt => "in a multispeed tune, run the FILTER table at the full call rate too",
