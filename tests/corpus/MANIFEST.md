@@ -134,8 +134,9 @@ The SWM corpus is vendored from `../SID-Wizard-1.97-sources-examples`
 (WTF-licensed, Hermit / Mihaly Horvath). Seven 1SID `.swm` files pin the
 loader, the packed-NOP RLE and the transport; the four multi-SID files
 below were added in session 18, when the loader/writer/player became
-generic over 1–4 chips. The eighth 1SID file, `chord-demo.swm`, is the
-one DUET-authored member (s38) — the chord-table demo, below.
+generic over 1–4 chips. The eighth and ninth 1SID files are the
+DUET-authored members: `chord-demo.swm` (s38, the chord-table demo) and
+`phrase-lens.swm` (s48, the mixed-length grid) — both below.
 
 `.swm/.sws/.swt/.swq` are ONE container — the chip count is the magic's
 fourth byte (1/S/T/Q) and it moves the header's field offsets around a
@@ -151,7 +152,9 @@ docs/RESEARCH-SIDWIZARD.md, verified field-by-field against all 143 SW
 | 4sid-example.swq | 1,263 | 4SID, 12 tracks, 17 ptn, 11 ins | Hermit's 4SID example — the widest rig SID-Wizard ships, 69-byte header, and the smallest multi-SID file. Oracle score **0**. |
 | chord-demo.swm | 129 | 1SID, 3 tracks, 1 ptn, 1 ins | **The one DUET-authored member** (session 38, m64's ask): the smallest module that PLAYS THE CHORD TABLE. W01 is SW's own default saw-solo with ONE changed byte — WF row `21 7F 00`, the arp column's `$7F` chord-caller — chord 01 is `00 03 07 0C` + `$7F` LOOP, and the single pattern row is `C-5 W01 0701` (big-FX 07 SELECT CHORD). Authored entirely through the editor via ptydrive (NEW SWM → arp `7F` → chord face → FX picker → SAVE AS), so it also pins that road. The register trace cycles C5→D#5→G5→C6 exactly one step per call; without the `$7F` the same file plays a bare saw — the audible difference IS the chord-caller lesson (FX `07xx` only SELECTS; the instrument's arp column PLAYS). |
 
-Byte-identical `write(load(f))` is pinned for all twelve in
+| phrase-lens.swm | 447 | 1SID, 3 tracks, 3 ptn, 6 ins | **The second DUET-authored member** (session 48, M26): `demo-example.swm` with its three phrases resized to **16 / 64 / 32 rows** — the smallest file that makes THE PHRASE AXIS visible. A SID-Wizard pattern is a phrase bound to a channel, so the three columns are three different lengths on one shared row axis: the grid runs to the longest (64), SW01 wears its `───── 16 ─────` rule at row `10` and SW03 its `───── 32 ─────` at row `20`, and the headers read `↕16 ↕64 ↕32`. Authored through the editor via ptydrive (`l 16 ENTER` on SW01, `l 64 ENTER` on SW02, `^S`), so it pins that road too. Before M26 this file rendered as a 16-row grid with 48 rows of phrase 02 unreachable — which is why it exists. |
+
+Byte-identical `write(load(f))` is pinned for all thirteen in
 `swwriter.zig`'s corpus test, and over all 143 files in the SW tree by
 `--resave` (the one refusal is `sng-imports/sixpack.swm`, whose pattern
 stream is 252 bytes — over SWM-spec's own 249 cap, so real SID-Wizard

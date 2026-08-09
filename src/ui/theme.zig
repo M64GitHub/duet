@@ -50,6 +50,14 @@ pub const mode_badge = Rgb{ .r = 255, .g = 196, .b = 96 }; // the header's file-
 /// that track is standing in. Bright against the amber label, because
 /// the number is the payload and the label is the address (m64, s25).
 pub const sw_phrase = text_bright;
+/// THE PHRASE AXIS (M26). `phrase_end` inks the boundary rule a column
+/// wears on the first row its own pattern does not have — dimmer than
+/// the dots, because it marks an ABSENCE and must never compete with a
+/// row that has content. `phrase_len` inks the `↕NN` chip in the column
+/// header: metadata about the column, so it reads quieter than the
+/// phrase number, which is the payload.
+pub const phrase_end = Rgb{ .r = 40, .g = 62, .b = 96 };
+pub const phrase_len = Rgb{ .r = 74, .g = 104, .b = 150 };
 
 // ------------------------------------------------------------ pixels (V3)
 pub const BG_TOP = v3(0.004, 0.010, 0.030);

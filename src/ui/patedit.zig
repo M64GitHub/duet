@@ -126,6 +126,28 @@ pub fn fieldAt(kind: ColKind, idx: usize) Field {
     return fs[@min(idx, fs.len - 1)];
 }
 
+// ------------------------------------------------------- THE END FACE
+
+/// What a grid row IS for one column (M26). Since the row axis became
+/// the UNION of the blocks on screen, a row can be past a particular
+/// block's own end — a state the grid never had, and one it MUST draw,
+/// because `··· ·· ····` on a row the phrase does not have is
+/// indistinguishable from an empty row it does.
+///
+///   cell     - a real row of this block
+///   end_rule - the FIRST row past it: where the boundary is drawn
+///   past     - beyond that: paper, nothing else
+pub const RowFace = enum { cell, end_rule, past };
+
+/// The pure decision. `len` is the block's OWN length (an SW phrase's
+/// rows, or the IT pattern's); a block that reports 0 has no end to
+/// draw — the caller could not measure it, and inventing a boundary
+/// there would be a guess.
+pub fn rowFace(row: usize, len: usize) RowFace {
+    if (len == 0 or row < len) return .cell;
+    return if (row == len) .end_rule else .past;
+}
+
 // ------------------------------------------------------ SW-in-IT dialect
 
 /// fx=$17 carries an fx-column small-FX byte in fxparam (see header).
@@ -541,6 +563,26 @@ test "field walker: IT five fields, SD four, boundaries cross channels" {
     try t.expectEqual(Field.param, fieldAt(kindOf(p.chan, mask), p.idx));
     // SD has no vol stop
     for (fields(.sd)) |f| try t.expect(f != .vol);
+}
+
+// THE END FACE (M26): the axis belongs to the longest block on screen,
+// so every shorter one has rows it does not have — and the difference
+// between "empty row" and "no row" has to be drawable.
+test "rowFace: a block's own end, on a shared axis" {
+    // a 6-row phrase on a 48-row axis (clear-sky's own shape)
+    try t.expectEqual(RowFace.cell, rowFace(0, 6));
+    try t.expectEqual(RowFace.cell, rowFace(5, 6));
+    try t.expectEqual(RowFace.end_rule, rowFace(6, 6)); // exactly one rule
+    try t.expectEqual(RowFace.past, rowFace(7, 6));
+    try t.expectEqual(RowFace.past, rowFace(47, 6));
+    // the LONGEST block never wears a rule: the axis stops with it
+    try t.expectEqual(RowFace.cell, rowFace(47, 48));
+    // a 1-row phrase still gets its rule on row 1, not on row 0
+    try t.expectEqual(RowFace.cell, rowFace(0, 1));
+    try t.expectEqual(RowFace.end_rule, rowFace(1, 1));
+    // unmeasurable = no boundary invented
+    try t.expectEqual(RowFace.cell, rowFace(0, 0));
+    try t.expectEqual(RowFace.cell, rowFace(999, 0));
 }
 
 // ^W narrows the channel face, and the walk narrows with it: the fields

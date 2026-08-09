@@ -580,6 +580,14 @@ pub const State = struct {
         return if (self.swm) |sm| sm.tracks() else 0;
     }
 
+    /// The phrases the SW columns are SHOWING, one 0-based pattern index
+    /// per track (M26). This is what `swmod.combinationRows` reads to
+    /// size the row axis, and what the end faces measure against; it is
+    /// empty without a SW module, so no caller special-cases that.
+    pub fn shownPtns(self: *const State) []const usize {
+        return self.swm_ptns[0..@min(self.swTracks(), swmod.MAX_TRACKS)];
+    }
+
     /// The combined grid: IT channels + the SW tracks on one row axis
     /// (co-playback only — needs both songs). True for UNITY and POLY —
     /// they share layout, headers and flash indexing; only the row
@@ -989,6 +997,18 @@ pub fn patternHeight(rows: usize) usize {
 
 /// The row the view centers on: the playhead when following, else the cursor.
 fn focusRow(st: *const State) usize {
+    // THE FOLLOW ANCHOR on the pure SWM grid (M26). With the columns at
+    // their own lengths there is no single playhead row to center on, so
+    // the view follows the track UNDER THE CURSOR — the one you are
+    // working on, and the only choice that stays still while every other
+    // column changes phrase at its own moment. A column showing a phrase
+    // it is not playing has no playhead to follow, so it yields to
+    // track 0's mirror.
+    if (st.swmView() != null) {
+        if (!st.playing or !st.follow) return st.cursor_row;
+        const t = @min(st.cursor_chan, swmod.MAX_TRACKS - 1);
+        return if (swTrackLive(st, t)) st.swm_rows[t] else st.play_row;
+    }
     if (st.playing and st.follow and st.play_pattern == st.pattern_idx) {
         // POLY: follow the longest block's transport (the anchor) — the
         // shorter blocks' bright laps gather around it by construction
@@ -1240,6 +1260,23 @@ pub fn drawText(c: *TextCanvas, st: *const State) void {
                         const cap = std.fmt.bufPrint(&cb, ":{d:0>2}", .{pidx + 1}) catch "";
                         const ll = std.mem.trimRight(u8, label, " ").len;
                         c.putStr(4 + col * cw + ll, PATTERN_TOP, cap, theme.sw_phrase, theme.bg);
+                        // ...and HOW MANY ROWS that phrase has (M26).
+                        // The chip is metadata about the column, so it
+                        // sits quietly at the far end of the dotted rule
+                        // and the caption keeps the eye. FULL face only:
+                        // the narrow ones have no room, and there the
+                        // end rule in the grid carries the number.
+                        const plen = sm.patterns[pidx].len();
+                        var lb2: [4]u8 = undefined;
+                        const ls = std.fmt.bufPrint(&lb2, "{d}", .{plen}) catch "";
+                        const chip_w = ls.len + 1; // the arrow is one cell
+                        if (cw >= CHAN_W and plen > 0 and
+                            ll + cap.len + 1 + chip_w <= cw - 1)
+                        {
+                            const cx = 4 + col * cw + cw - 1 - chip_w;
+                            c.put(cx, PATTERN_TOP, '↕', theme.phrase_len, theme.bg);
+                            c.putStr(cx + 1, PATTERN_TOP, ls, theme.phrase_len, theme.bg);
+                        }
                     }
                 }
             }
@@ -1474,12 +1511,15 @@ fn swTrackLabel(st: *const State, track: usize, buf: []u8) []const u8 {
     }) catch "????";
 }
 
-/// SW track `track`'s current pattern length.
-fn swTrackLen(st: *const State, track: usize) usize {
+/// SW track `track`'s current pattern length — its OWN, which since
+/// M26 is what the column ends at rather than what the grid is tall.
+/// A track with no phrase to measure falls back to the whole axis: no
+/// end face, which is the honest answer to "we do not know".
+pub fn swTrackLen(st: *const State, track: usize) usize {
     const sm = st.swm orelse return @max(st.n_rows, 1);
     const pidx = st.swm_ptns[@min(track, swmod.MAX_TRACKS - 1)];
     if (pidx < sm.patterns.len) {
-        const r = sm.patterns[pidx].rows;
+        const r = sm.patterns[pidx].len();
         if (r > 0) return r;
     }
     return @max(st.n_rows, 1);
@@ -1674,6 +1714,57 @@ fn paintCellBg(c: *TextCanvas, cw: usize, x: usize, y: usize, block: Rgb, ctx: R
     c.put(x + cw - 1, y, ' ', theme.cursor_fg, ctx);
 }
 
+/// THE END FACE (M26): what a column shows on a row its own block does
+/// not have. The boundary row wears a rule carrying the LENGTH — the
+/// number is the point, so it is drawn wherever it fits and the rule
+/// degrades to plain dashes on the ^W narrow faces (where the header's
+/// `↕NN` chip carries it instead). Everything past that is paper.
+///
+/// The cell background is already painted by the caller, cursor
+/// included: a cursor parked past a column's end is still a cursor, and
+/// a lost one is worse than a wrong one.
+fn drawEndFace(
+    c: *TextCanvas,
+    x: usize,
+    y: usize,
+    cw: usize,
+    face: patedit.RowFace,
+    len: usize,
+    bg: Rgb,
+) void {
+    if (face != .end_rule) return; // .past is paper and nothing else
+    const total = cw -| 1; // the trailing gap belongs BETWEEN columns
+    if (total == 0) return;
+    var nb: [4]u8 = undefined;
+    const num = std.fmt.bufPrint(&nb, "{d}", .{len}) catch "";
+    // three widths, one shape: spaced when a dash can flank each side,
+    // hugging (`─16─`) when only the dashes fit, and a bare rule when
+    // not even the number does — at NOTE width the header has no room
+    // for the chip either, so a rule with no number is still the right
+    // statement: this column stops here.
+    const gap: usize = if (num.len + 4 <= total) 1 else 0;
+    if (num.len + 2 * gap + 2 <= total) {
+        const pad = total - (num.len + 2 * gap);
+        const left = pad / 2;
+        var cx = x;
+        c.putRepeat(cx, y, left, '─', theme.phrase_end, bg);
+        cx += left;
+        if (gap == 1) {
+            c.put(cx, y, ' ', theme.phrase_end, bg);
+            cx += 1;
+        }
+        c.putStr(cx, y, num, theme.phrase_end, bg);
+        cx += num.len;
+        if (gap == 1) {
+            c.put(cx, y, ' ', theme.phrase_end, bg);
+            cx += 1;
+        }
+        c.putRepeat(cx, y, pad - left, '─', theme.phrase_end, bg);
+    } else {
+        c.putRepeat(x, y, total, '─', theme.phrase_end, bg);
+    }
+}
+
 fn drawCell(
     c: *TextCanvas,
     st: *const State,
@@ -1708,6 +1799,10 @@ fn drawCell(
         // the lap line so the wrap boundary reads
         const tlen = swTrackLen(st, track);
         const lr = if (st.polyOn()) row % tlen else row;
+        // UNITY ends every block at its own length, POLY wraps it — the
+        // one line where the two grids differ (M26). A wrapped row is
+        // always a cell, so the end face can only ever appear in UNITY.
+        const face = if (st.polyOn()) patedit.RowFace.cell else patedit.rowFace(row, tlen);
         const sw_ph = st.playing and track < st.swTracks() and
             swTrackLive(st, track) and row == swPlayheadRow(st, track);
         // lap decorations only for blocks that meaningfully wrap (a 1-row
@@ -1732,6 +1827,10 @@ fn drawCell(
         // context, so un-barred cells stay transparent for the pixels
         const bg = if (cur) bg_cur else haloTint(st, col, row, ctx);
         paintCellBg(c, cw, x, y, if (cur) bg_cur else ctx, ctx);
+        if (face != .cell) {
+            drawEndFace(c, x, y, cw, face, tlen, bg);
+            return;
+        }
         const fsel: ?patedit.Field = if (cur and st.edit_mode)
             patedit.fieldAt(.sd, st.cursor_field)
         else
@@ -1753,6 +1852,14 @@ fn drawCell(
             rowCtxBg(st, row, sw_ph, true, false));
         const bg = if (cur) bg_cur else haloTint(st, col, row, ctx);
         paintCellBg(c, cw, x, y, if (cur) bg_cur else ctx, ctx);
+        // the axis is the longest phrase on screen; this column ends at
+        // its OWN (M26) — and says so, because empty rows and rows that
+        // do not exist looked identical before this line
+        const face = patedit.rowFace(row, swTrackLen(st, col));
+        if (face != .cell) {
+            drawEndFace(c, x, y, cw, face, swTrackLen(st, col), bg);
+            return;
+        }
         const fsel: ?patedit.Field = if (cur and st.edit_mode)
             patedit.fieldAt(.sd, st.cursor_field)
         else
@@ -1781,6 +1888,19 @@ fn drawCell(
     const ctx = paperTint(st, col, row, on_playhead, base);
     const bg = if (cur) bg_cur else haloTint(st, col, row, ctx);
     paintCellBg(c, cw, x, y, if (cur) bg_cur else ctx, ctx);
+
+    // UNITY's axis is the union now (M26), so the IT block can be the
+    // SHORT one for the first time — an IT pattern under a longer SW
+    // phrase ends visibly, by the same law its neighbours obey. On the
+    // plain IT grid the axis IS the pattern, so this never fires; POLY
+    // wraps instead.
+    if (st.unityOn() and !st.polyOn()) {
+        const iface = patedit.rowFace(row, ilen);
+        if (iface != .cell) {
+            drawEndFace(c, x, y, cw, iface, ilen, bg);
+            return;
+        }
+    }
 
     if (st.module) |m| {
         var cell = itf.Cell{};
@@ -1836,7 +1956,7 @@ fn drawSwmCell(
         return;
     }
     const pat = &sm.patterns[pidx];
-    const cell: ?swmod.Row = if (row < pat.rows_data.len) pat.rows_data[row] else null;
+    const cell: ?swmod.Row = if (row < pat.len()) pat.rows_data[row] else null;
     var nb: [3]u8 = undefined;
     var ib: [2]u8 = undefined;
     var fb: [4]u8 = undefined;
@@ -2276,7 +2396,7 @@ pub fn drawLenPopup(c: *TextCanvas, st: *const State) void {
         const trk: usize = @min(st.len_sw.?, swmod.MAX_TRACKS - 1);
         const pidx = @min(st.swm_ptns[trk], sm.patterns.len -| 1);
         var lb: [8]u8 = undefined;
-        const rows = if (pidx < sm.patterns.len) sm.patterns[pidx].rows_data.len else 0;
+        const rows = if (pidx < sm.patterns.len) sm.patterns[pidx].len() else 0;
         break :blk std.fmt.bufPrint(&buf, "{s}:{d:0>2}: {d} rows  ->", .{
             std.mem.trimRight(u8, swTrackLabel(st, trk, &lb), " "), pidx + 1, rows,
         }) catch return;

@@ -3185,15 +3185,12 @@ fn syncPattern(st: *hud.State) void {
         st.n_patterns = @max(m.patterns.len, 1);
         if (st.pattern_idx >= st.n_patterns) st.pattern_idx = 0;
         var rows: usize = if (m.patterns.len > 0) m.patterns[st.pattern_idx].rows else 64;
-        if (st.polyOn()) {
-            if (st.swm) |sm| {
-                for (0..st.swTracks()) |t| {
-                    const pidx = st.swm_ptns[t];
-                    if (pidx < sm.patterns.len and sm.patterns[pidx].rows > 0)
-                        rows = @max(rows, sm.patterns[pidx].rows);
-                }
-            }
-        }
+        // THE PHRASE AXIS (M26): UNITY and POLY both run to the LONGEST
+        // block on screen. They differ in what happens PAST a block's
+        // own end — UNITY ends it, POLY wraps it — not in how far the
+        // axis reaches, which is why the union is unconditional here
+        // and the two laws live in drawCell.
+        if (st.swm) |sm| rows = @max(rows, swmod.combinationRows(sm, st.shownPtns()));
         st.n_rows = rows;
         if (st.cursor_row >= st.n_rows) st.cursor_row = st.n_rows - 1;
         return;
@@ -3203,10 +3200,14 @@ fn syncPattern(st: *hud.State) void {
         st.used_chans = sm.tracks();
         st.n_patterns = @max(sm.patterns.len, 1);
         if (st.pattern_idx >= st.n_patterns) st.pattern_idx = 0;
-        const p0 = @min(st.swm_ptns[0], sm.patterns.len -| 1);
-        var rows: usize = if (sm.patterns.len > 0) sm.patterns[p0].rows else 32;
-        if (rows == 0) rows = 32;
-        st.n_rows = rows;
+        // THE PHRASE AXIS (M26): the axis is the UNION of the phrases on
+        // screen, not track 0's. Before this, the grid was as tall as
+        // whatever phrase column one happened to show — which BOTH
+        // trimmed the view when SW01 shrank and hid every row a longer
+        // column had (clear-sky.swm hides 42 rows of phrase 23 that way
+        // with no edit at all). Each column ends at its own length; the
+        // ending is drawn, not clamped (drawCell).
+        st.n_rows = swmod.combinationRows(sm, st.shownPtns());
         if (st.cursor_row >= st.n_rows) st.cursor_row = st.n_rows - 1;
         return;
     }
@@ -3221,6 +3222,16 @@ fn syncPattern(st: *hud.State) void {
         st.n_rows = if (m.patterns.len > 0) m.patterns[st.pattern_idx].rows else 64;
     }
     if (st.cursor_row >= st.n_rows) st.cursor_row = st.n_rows - 1;
+}
+
+/// The row count a NEW IT pattern is born at: the length of the one you
+/// are looking at. Both creation verbs read `st.n_rows` for this until
+/// M26, which was the same number right up until the unity grid took
+/// the UNION axis — after which a new IT pattern would have been seeded
+/// at the longest SW PHRASE's length instead of the IT song's own.
+fn itSeedRows(st: *const hud.State, m: *const itf.Module) u16 {
+    const r: usize = if (st.pattern_idx < m.patterns.len) m.patterns[st.pattern_idx].rows else 0;
+    return @intCast(std.math.clamp(if (r == 0) @as(usize, 64) else r, 1, 256));
 }
 
 /// Move the pattern cursor sideways: `hop` = null walks FIELDS, a number
@@ -3380,7 +3391,7 @@ fn swmMakePhrase(sess: *Session, st: *hud.State, trk: usize, label: []const u8) 
     syncPattern(st);
     st.setStatus(std.fmt.bufPrint(&buf, "{s}: phrase {d:0>2} MADE ({d} rows, empty) - " ++
         "N on the SWM SONG matrix places it", .{
-        label, idx + 1, sm.patterns[idx].rows_data.len,
+        label, idx + 1, sm.patterns[idx].len(),
     }) catch "phrase created");
 }
 
@@ -3459,7 +3470,7 @@ fn growSong(sess: *Session, st: *hud.State) void {
     const before_orders = before_buf[0..n];
     const before_count = m.patterns.len;
 
-    const rows: u16 = @intCast(@min(@max(st.n_rows, 1), 256));
+    const rows: u16 = itSeedRows(st, m);
     const idx = m.appendPattern(rows) catch {
         st.setStatus("no room for another pattern (256)");
         return;
@@ -3709,8 +3720,8 @@ fn applyNewPattern(sess: *Session, st: *hud.State, idx: usize) void {
     const before_orders = before_buf[0..n];
     const before_count = m.patterns.len;
 
-    const rows: u16 = @intCast(@min(st.n_rows, 256));
-    const new_idx = m.appendPattern(if (rows == 0) 64 else rows) catch {
+    const rows: u16 = itSeedRows(st, m);
+    const new_idx = m.appendPattern(rows) catch {
         st.setStatus("no room for another pattern (256)");
         return;
     };
@@ -4341,12 +4352,12 @@ fn swmCreatePattern(sess: *Session, st: *hud.State, on_cursor: bool) void {
     st.dirty = true;
     st.setStatus((if (placed != null)
         std.fmt.bufPrint(&buf, "PATTERN {d:0>2} created ({d} rows) - placed at row {d:0>3}", .{
-            num, sm.patterns[idx].rows_data.len, st.seq_pos,
+            num, sm.patterns[idx].len(), st.seq_pos,
         })
     else
         std.fmt.bufPrint(&buf, "PATTERN {d:0>2} created ({d} rows) - this track is FULL " ++
             "(126 bytes), so it is placed nowhere yet", .{
-            num, sm.patterns[idx].rows_data.len,
+            num, sm.patterns[idx].len(),
         })) catch "pattern created");
 }
 
@@ -6333,7 +6344,7 @@ fn clearSwmCoordRows(sm: *swmod.SwModule, d: *const undo.RackDel) void {
         const c = d.cellAt(i);
         if (c.a >= sm.patterns.len) continue;
         const pat = &sm.patterns[c.a];
-        if (c.b >= pat.rows_data.len) continue;
+        if (c.b >= pat.len()) continue;
         pat.rows_data[c.b].ins = 0;
     }
 }
@@ -6345,7 +6356,7 @@ fn restoreSwmCoordRows(sm: *swmod.SwModule, d: *const undo.RackDel, gone: u8) vo
         const c = d.cellAt(i);
         if (c.a >= sm.patterns.len) continue;
         const pat = &sm.patterns[c.a];
-        if (c.b >= pat.rows_data.len) continue;
+        if (c.b >= pat.len()) continue;
         pat.rows_data[c.b].ins = gone;
     }
 }
@@ -6678,10 +6689,15 @@ fn editTarget(st: *const hud.State, sess: *const Session) EditTarget {
 /// the pattern end are not cells.
 fn swTarget(st: *const hud.State, sess: *const Session, track: usize) EditTarget {
     const sm = sess.sw_module orelse return .none;
-    if (track >= 3) return .none;
+    // the module's OWN track count, not three (M26). This read `>= 3`
+    // from the M7/M8 era, when a .swm was the only shape there was, and
+    // it made columns 4 and up of every .sws/.swt/.swq silently
+    // read-only — while the cell store, the browse, `l` and the undo
+    // scopes around it all already spoke MAX_TRACKS.
+    if (track >= sm.tracks() or track >= swmod.MAX_TRACKS) return .none;
     const pidx = st.swm_ptns[track];
     if (pidx >= sm.patterns.len) return .none;
-    const plen = sm.patterns[pidx].rows_data.len;
+    const plen = sm.patterns[pidx].len();
     if (plen == 0) return .none;
     const row = if (st.polyOn()) st.cursor_row % plen else st.cursor_row;
     if (row >= plen) return .none;
@@ -6901,9 +6917,15 @@ fn applyCellWrite(
     );
     st.dirty = true;
     if (w.advance > 0) {
-        // the cursor advances on the GRID's row axis (poly may be
-        // longer than the pattern — later laps edit the same cells)
-        const last: usize = if (st.n_rows > 0) st.n_rows - 1 else 0;
+        // POLY: the cursor advances on the GRID's row axis, because
+        // later laps edit the same cells. Everywhere else it stops at
+        // THIS block's own last row (M26) — since UNITY's axis is the
+        // union now, walking past the IT pattern's end would park the
+        // cursor on rows this block does not have.
+        const last: usize = if (st.polyOn())
+            st.n_rows -| 1
+        else
+            @max(pat.rows, 1) - 1;
         st.cursor_row = @min(st.cursor_row + w.advance, last);
     }
     if (w.preview) |n|
@@ -6927,7 +6949,7 @@ fn applySwCellWrite(
     const pidx = st.swm_ptns[@min(track, swmod.MAX_TRACKS - 1)];
     if (pidx >= sm.patterns.len) return;
     const pat = &sm.patterns[pidx];
-    if (row >= pat.rows_data.len) return;
+    if (row >= pat.len()) return;
     const before = pat.rows_data[row];
     writeSwRow(pat, row, w.row);
     sess.undo.push(
@@ -6940,7 +6962,11 @@ fn applySwCellWrite(
     sess.swm_dirty = true;
     st.dirty = true;
     if (w.advance > 0) {
-        const last: usize = if (st.n_rows > 0) st.n_rows - 1 else 0;
+        // this COLUMN's own last row (M26) — the axis belongs to the
+        // longest phrase on screen, and typing down a 6-row phrase must
+        // stop at its end rather than walk out into somebody else's
+        // rows. POLY keeps the lap walk: there, later laps ARE cells.
+        const last: usize = if (st.polyOn()) st.n_rows -| 1 else pat.len() - 1;
         st.cursor_row = @min(st.cursor_row + w.advance, last);
     }
     if (w.preview) |swn| previewSwEntry(st, rig, jam_hold, swn, hold);
@@ -7037,7 +7063,7 @@ fn applyUndoRecord(
                         .swrow => |rv| rv,
                         else => return,
                     };
-                    if (row >= pat.rows_data.len) return;
+                    if (row >= pat.len()) return;
                     writeSwRow(pat, row, val);
                     st.cursor_row = @min(row, if (st.n_rows > 0) st.n_rows - 1 else 0);
                 },
@@ -7801,7 +7827,13 @@ fn patternEditChar(
     ch: u8,
 ) bool {
     switch (editTarget(st, sess)) {
-        .none => return false,
+        .none => {
+            // THE END FACE has a keyboard half (M26): the shared axis
+            // lets the cursor stand on a row a column does not have, and
+            // a keystroke there did nothing at all — silently. Say why.
+            swEndRefusal(st, sess, ch);
+            return false;
+        },
         .sw_cell => |t| {
             const sm = sess.sw_module.?;
             const row = sm.patterns[st.swm_ptns[@min(t.track, swmod.MAX_TRACKS - 1)]].rowAt(t.row);
@@ -7829,6 +7861,32 @@ fn patternEditChar(
             }
         },
     }
+}
+
+/// The receipt for typing past a column's own phrase end (M26). Two
+/// gates keep it quiet: the cursor must really be past THIS column's
+/// last row, and `ch` must be a key the field under it would really
+/// have taken — so every letter that is also a hotkey still falls
+/// through without an explanation nobody asked for.
+fn swEndRefusal(st: *hud.State, sess: *const Session, ch: u8) void {
+    const trk = swTrackOfCursor(st) orelse return;
+    const sm = sess.sw_module orelse return;
+    if (trk >= sm.tracks() or trk >= swmod.MAX_TRACKS) return;
+    const pidx = st.swm_ptns[trk];
+    if (pidx >= sm.patterns.len) return;
+    const plen = sm.patterns[pidx].len();
+    if (plen == 0 or st.cursor_row < plen) return;
+    var ed = st.ed; // a dry probe must never move the editor's state
+    const field = patedit.fieldAt(.sd, st.cursor_field);
+    switch (patedit.swmKey(&ed, field, .{}, ch, st.jam_octave, 0)) {
+        .pass => return,
+        .write => {},
+    }
+    var lb: [8]u8 = undefined;
+    var buf: [96]u8 = undefined;
+    st.setStatus(std.fmt.bufPrint(&buf, "{s}: phrase {d:0>2} ends at row {X:0>2} - 'l' grows it", .{
+        swColLabel(sm, trk, &lb), pidx + 1, plen - 1,
+    }) catch "");
 }
 
 /// Would this char type into the field under the cursor? (Dry probe
@@ -10176,7 +10234,7 @@ fn applySwPatternLength(sess: *Session, st: *hud.State, trk: usize, new_rows: u1
     const p = &sm.patterns[pidx];
     var lb: [8]u8 = undefined;
     const label = swColLabel(sm, trk, &lb);
-    if (p.rows_data.len == new_rows) {
+    if (p.len() == new_rows) {
         st.setStatus(std.fmt.bufPrint(&buf, "{s}: phrase {d:0>2} is {d} rows already", .{
             label, pidx + 1, new_rows,
         }) catch "");
@@ -10184,8 +10242,8 @@ fn applySwPatternLength(sess: *Session, st: *hud.State, trk: usize, new_rows: u1
     }
     // the writer's honesty check FIRST — an edit that cannot save is
     // refused, not taken (growth adds empty rows: one stream byte each)
-    if (new_rows > p.rows_data.len) {
-        const need = swmod.patternStreamLen(p.rows_data) + (new_rows - p.rows_data.len);
+    if (new_rows > p.len()) {
+        const need = swmod.patternStreamLen(p.rows_data) + (new_rows - p.len());
         if (need > sww.MAX_PATTERN_BYTES) {
             st.setStatusImportant(std.fmt.bufPrint(&buf, "{s}: {d} rows won't fit the file ({d}/{d} stream bytes)", .{
                 label, new_rows, need, sww.MAX_PATTERN_BYTES,
@@ -10215,9 +10273,29 @@ fn applySwPatternLength(sess: *Session, st: *hud.State, trk: usize, new_rows: u1
     sess.swm_dirty = true;
     st.dirty = true;
     syncPattern(st);
-    st.setStatus(std.fmt.bufPrint(&buf, "{s}: phrase {d:0>2} = {d} rows", .{
-        label, pidx + 1, new_rows,
-    }) catch "LENGTH SET");
+    // A PHRASE IS A PHRASE, not a column (M15c) — so a column showing
+    // the same one just changed length too, and watching it happen with
+    // no explanation is the one genuinely surprising consequence of the
+    // model being right. Name the siblings in the receipt.
+    var sib: [40]u8 = undefined;
+    var sn: usize = 0;
+    for (st.shownPtns(), 0..) |other, t| {
+        if (t == trk or other != pidx) continue;
+        var ob: [8]u8 = undefined;
+        const on = swColLabel(sm, t, &ob);
+        const w = std.fmt.bufPrint(sib[sn..], "{s}{s}", .{
+            if (sn == 0) "" else " ", on,
+        }) catch break;
+        sn += w.len;
+    }
+    st.setStatus(if (sn > 0)
+        std.fmt.bufPrint(&buf, "{s}: phrase {d:0>2} = {d} rows (also on {s})", .{
+            label, pidx + 1, new_rows, sib[0..sn],
+        }) catch "LENGTH SET"
+    else
+        std.fmt.bufPrint(&buf, "{s}: phrase {d:0>2} = {d} rows", .{
+            label, pidx + 1, new_rows,
+        }) catch "LENGTH SET");
 }
 
 /// An SWM pattern's rows as an undo blob: 4 explicit bytes a row (an
@@ -11525,7 +11603,7 @@ fn runSession(
                             const sm = sess.sw_module orelse break :blk @intCast(st.n_rows);
                             const pidx = st.swm_ptns[@min(trk, swmod.MAX_TRACKS - 1)];
                             if (pidx >= sm.patterns.len) break :blk @intCast(st.n_rows);
-                            break :blk @intCast(sm.patterns[pidx].rows_data.len);
+                            break :blk @intCast(sm.patterns[pidx].len());
                         } else @intCast(st.n_rows);
                         switch (k.type) {
                             .Escape => st.len_popup = false,
@@ -12425,13 +12503,24 @@ fn runSession(
                 // to the transport only under ^F — with follow off you
                 // browse phrases against a running song, and a playhead
                 // paints only the columns where the two agree (s25).
+                var shown_moved = false;
                 for (0..p.n_tracks) |t| {
                     const tp = p.trackPub(t);
                     st.swm_play_ptns[t] = if (tp.ptn > 0) @as(usize, tp.ptn) - 1 else 0;
-                    if (st.follow) st.swm_ptns[t] = st.swm_play_ptns[t];
+                    if (st.follow and st.swm_ptns[t] != st.swm_play_ptns[t]) {
+                        st.swm_ptns[t] = st.swm_play_ptns[t];
+                        shown_moved = true;
+                    }
                     st.swm_rows[t] = tp.row;
                     st.swm_seqs[t] = tp.seq; // BYTE offset — the SWM song face converts
                 }
+                // FOLLOW walks the columns onto new phrases one at a
+                // time, and since M26 a phrase carries the axis with it:
+                // a track stepping onto a longer one has to widen the
+                // grid THIS frame or its rows are unreachable until some
+                // other verb happens to re-sync. Only when one moved —
+                // this runs every frame the transport does.
+                if (shown_moved) syncPattern(&st);
                 if (swm_on_screen) {
                     st.play_order = p.trackPub(0).seq; // track-0 orderlist pos
                     st.play_pattern = st.swm_ptns[0];

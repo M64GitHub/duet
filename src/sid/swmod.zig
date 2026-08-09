@@ -150,6 +150,15 @@ pub const Pattern = struct {
     pub fn rowAt(self: *const Pattern, i: usize) Row {
         return if (i < self.rows_data.len) self.rows_data[i] else .{};
     }
+
+    /// THE PATTERN'S LENGTH, one accessor (M26). `rows_data.len` is the
+    /// truth and `rows` the file's display byte; they agree in every
+    /// valid file and `setPatternLen` keeps them agreeing — but a VIEW
+    /// and an EDITOR reading a length two ways is the shape of a future
+    /// bug, so nothing outside the loader/writer reads either field.
+    pub fn len(self: *const Pattern) usize {
+        return self.rows_data.len;
+    }
 };
 
 /// The longest pattern the WRITER can emit (SWM-spec.src's 248 rows /
@@ -175,6 +184,24 @@ pub fn allocPatternRows(a: std.mem.Allocator, src: []const Row) ![]Row {
 pub fn freePatternRows(a: std.mem.Allocator, rows_data: []Row) void {
     if (rows_data.len == 0) return;
     a.free(rows_data.ptr[0..@max(ROWS_CAP, rows_data.len)]);
+}
+
+/// THE PHRASE AXIS (M26): the row axis of a COMBINATION on screen.
+/// SW tracks are independent phrases with their own lengths — M15c made
+/// the column the pattern, II.2 made the length editable per phrase — so
+/// a grid that shows several at once runs to the LONGEST of them and
+/// every column ends at its own. `ptns` is one 0-based pattern index per
+/// shown track (the view's `swm_ptns`, sliced to the module's track
+/// count); out-of-range and degenerate zero-row slots contribute
+/// nothing, and the result is never 0, because a grid with no rows has
+/// nowhere to put the cursor.
+pub fn combinationRows(sm: *const SwModule, ptns: []const usize) usize {
+    var rows: usize = 0;
+    for (ptns) |pidx| {
+        if (pidx >= sm.patterns.len) continue;
+        rows = @max(rows, sm.patterns[pidx].len());
+    }
+    return @max(rows, 1);
 }
 
 /// SID-Wizard's own pattern ceiling: the amount is a byte the format
@@ -1139,10 +1166,11 @@ test "corpus: every vendored module loads with sane structure" {
         for (mod.sequences) |s| try std.testing.expect(s.len > 0);
         count += 1;
     }
-    try std.testing.expectEqual(@as(usize, 12), count);
-    // all four formats are represented: 8 x 1SID (chord-demo.swm is
-    // DUET-authored — the s38 chord-table demo), 2 x 2SID, 3SID, 4SID
-    try std.testing.expectEqual([MAX_CHIPS]usize{ 8, 2, 1, 1 }, chips_seen);
+    try std.testing.expectEqual(@as(usize, 13), count);
+    // all four formats are represented: 9 x 1SID (two are DUET-authored
+    // — chord-demo.swm, the s38 chord-table demo, and phrase-lens.swm,
+    // M26's 16/64/32 mixed-length grid), 2 x 2SID, 3SID, 4SID
+    try std.testing.expectEqual([MAX_CHIPS]usize{ 9, 2, 1, 1 }, chips_seen);
 }
 
 test "the four layouts: geometry the format guarantees" {
@@ -1398,6 +1426,48 @@ test "setPatternLen/setPatternRows: capacity-backed, pointer never moves" {
     try std.testing.expect(mod.setPatternLen(0, ROWS_CAP)); // the cap itself is legal
     try std.testing.expect(!mod.setPatternLen(1, 8));
     try std.testing.expect(!mod.setPatternLen(2, 8));
+}
+
+test "combinationRows: the axis is the UNION of the shown phrases" {
+    const gpa = std.testing.allocator;
+    const mod = try gpa.create(SwModule);
+    const pats = try allocPatternTable(gpa, 3);
+    var six: [6]Row = @splat(.{});
+    var fortyeight: [48]Row = @splat(.{});
+    var twentyfour: [24]Row = @splat(.{});
+    pats[0] = .{ .rows_data = try allocPatternRows(gpa, &six), .rows = 6 };
+    pats[1] = .{ .rows_data = try allocPatternRows(gpa, &fortyeight), .rows = 48 };
+    pats[2] = .{ .rows_data = try allocPatternRows(gpa, &twentyfour), .rows = 24 };
+    mod.* = .{
+        .allocator = gpa,
+        .header = undefined,
+        .sequences = try gpa.alloc([]u8, 0),
+        .patterns = pats,
+        .instruments = try gpa.alloc(swinst.SwInstrument, 0),
+        .chords = try gpa.alloc(u8, 0),
+        .chord_bases = @splat(0),
+        .tempo_table = try gpa.alloc(u8, 0),
+        .tempo_prog_bases = @splat(0),
+        .subtune_tempos = try gpa.alloc([2]u8, 0),
+    };
+    defer mod.deinit();
+
+    // clear-sky's own shape: a 6-row phrase beside a 48-row one
+    try std.testing.expectEqual(@as(usize, 48), combinationRows(mod, &.{ 0, 2, 1 }));
+    // the same phrase on two columns is still its own length
+    try std.testing.expectEqual(@as(usize, 6), combinationRows(mod, &.{ 0, 0, 0 }));
+    // one column is just that column
+    try std.testing.expectEqual(@as(usize, 24), combinationRows(mod, &.{2}));
+    // out-of-range slots contribute nothing, and never zero the axis
+    try std.testing.expectEqual(@as(usize, 6), combinationRows(mod, &.{ 0, 99, 40 }));
+    try std.testing.expectEqual(@as(usize, 1), combinationRows(mod, &.{ 99, 40 }));
+    try std.testing.expectEqual(@as(usize, 1), combinationRows(mod, &.{}));
+    // a resize moves the axis with it — the whole point of the function
+    try std.testing.expect(mod.setPatternLen(0, 64));
+    try std.testing.expectEqual(@as(usize, 64), combinationRows(mod, &.{ 0, 2, 1 }));
+    // and Pattern.len() is what it reads: the truth, not the file byte
+    try std.testing.expectEqual(@as(usize, 64), mod.patterns[0].len());
+    try std.testing.expectEqual(mod.patterns[0].rows_data.len, mod.patterns[0].len());
 }
 
 test "appendPattern/setPatternCount: capacity table, park and re-expose" {
