@@ -7818,28 +7818,35 @@ fn openFxPicker(sess: *Session, st: *hud.State) bool {
         else => return false,
     };
     // reopening on a placed effect starts where the cell is
-    const cur: u8 = switch (tgt) {
+    fxPickShow(st, pick, fxPickCur(sess, st, tgt, pick));
+    return true;
+}
+
+/// THE BYTE THE PICKER IS LOOKING AT, for one target and one SW-dialect
+/// list: what `preselect` lands on, and what `fxpick.applySw` must not
+/// destroy. ONE function, because the open and the commit disagreeing
+/// about which byte a cell "already holds" is precisely how a look
+/// would cost a value (s50). The IT lists do not come here — their
+/// parameter lives in a second byte and `fxpick.applyIt` owns it.
+fn fxPickCur(sess: *const Session, st: *const hud.State, tgt: EditTarget, kind: fxpick.Kind) u8 {
+    return switch (tgt) {
+        .none => 0,
         .sw_cell => |t| blk: {
-            const sm = sess.sw_module.?;
+            const sm = sess.sw_module orelse break :blk 0;
             const row = sm.patterns[st.swm_ptns[@min(t.track, swmod.MAX_TRACKS - 1)]].rowAt(t.row);
-            break :blk switch (pick) {
+            break :blk switch (kind) {
                 .note => row.note,
                 .ins_fx => row.ins,
                 else => row.fx,
             };
         },
+        // an SD cell keeps the ins byte verbatim and the fx byte behind
+        // the $17 escape — sdFxByte is the decode both speak
         .cell => |t| blk: {
             const cell = itCellAt(sess, st, t.row);
-            if (pick.isIns()) break :blk cell.ins;
-            break :blk if (cell.fx == patedit.SMALL_FX_ESCAPE and cell.fxparam >= 0x20)
-                cell.fxparam
-            else
-                cell.fx;
+            break :blk if (kind.isIns()) cell.ins else patedit.sdFxByte(cell);
         },
-        .none => 0,
     };
-    fxPickShow(st, pick, cur);
-    return true;
 }
 
 /// The cell under the cursor on the shown IT pattern (the caller has
@@ -7901,50 +7908,72 @@ fn fxPickCommit(
     e: fxpick.Entry,
 ) void {
     var buf: [96]u8 = undefined;
-    switch (editTarget(st, sess)) {
+    const tgt = editTarget(st, sess);
+    // THE KEEP RULE (m64, s50): when the pick resolves to the byte the
+    // cell ALREADY holds, nothing is stored and nothing is recorded —
+    // a no-op record would make the next ^Z look broken. `kept` carries
+    // the dialed byte to the receipt, so a look that changed nothing
+    // still says what it was looking at.
+    var kept: ?u8 = null;
+    switch (tgt) {
         .none => return,
         .sw_cell => |t| {
             const sm = sess.sw_module.?;
-            var row = sm.patterns[st.swm_ptns[@min(t.track, swmod.MAX_TRACKS - 1)]].rowAt(t.row);
-            if (st.fxpick.kind == .note) {
-                // vibrato keeps an amplitude that is already dialed
-                row.note = if (e.code == 0x60 and row.note >= 0x60 and row.note <= 0x6F)
-                    row.note
-                else
-                    e.code;
-            } else if (st.fxpick.kind.isIns()) {
+            const before = sm.patterns[st.swm_ptns[@min(t.track, swmod.MAX_TRACKS - 1)]].rowAt(t.row);
+            var row = before;
+            const byte = fxpick.applySw(fxPickCur(sess, st, tgt, st.fxpick.kind), e);
+            switch (st.fxpick.kind) {
+                .note => row.note = byte,
                 // VII.5: the byte goes in the INSTRUMENT column — the
                 // list is the only difference, the road is the same one
-                row.ins = e.code;
-            } else {
-                row.fx = e.code; // big keeps its val; small ignores it
+                .ins_fx => row.ins = byte,
+                else => row.fx = byte, // big keeps its val; small ignores it
             }
-            applySwCellWrite(sess, st, rig, jam_hold, t.track, t.row, .{ .row = row }, null);
+            if (std.meta.eql(row, before))
+                kept = if (byte != e.code) byte else null
+            else
+                applySwCellWrite(sess, st, rig, jam_hold, t.track, t.row, .{ .row = row }, null);
         },
         .cell => |t| {
-            var cell = itCellAt(sess, st, t.row);
-            if (st.fxpick.kind.isIns()) {
-                // an SD column stores the SW ins byte VERBATIM, so the
-                // ins pick needs no escape — unlike the fx one below
-                cell.ins = e.code;
-            } else if (t.kind == .it) {
+            const before = itCellAt(sess, st, t.row);
+            var cell = before;
+            // the IT lists never keep a byte this way (their parameter
+            // is a SECOND byte, which applyIt carries on its own), so
+            // `byte` stays the entry's own code down that road
+            var byte: u8 = e.code;
+            if (t.kind == .it and !st.fxpick.kind.isIns()) {
                 // THE IT DIALECT — the reducer owns the byte rules
                 cell = fxpick.applyIt(st.fxpick.kind, cell, e);
-            } else if (e.code < 0x20) {
-                cell.fx = e.code;
             } else {
-                // the SD dialect's small-FX escape ($17 + the byte)
-                cell.fx = patedit.SMALL_FX_ESCAPE;
-                cell.fxparam = e.code;
+                byte = fxpick.applySw(fxPickCur(sess, st, tgt, st.fxpick.kind), e);
+                if (st.fxpick.kind.isIns()) {
+                    // an SD column stores the SW ins byte VERBATIM, so
+                    // the ins pick needs no escape — unlike the fx one
+                    cell.ins = byte;
+                } else if (byte < 0x20) {
+                    cell.fx = byte;
+                } else {
+                    // the SD dialect's small-FX escape ($17 + the byte)
+                    cell.fx = patedit.SMALL_FX_ESCAPE;
+                    cell.fxparam = byte;
+                }
             }
-            applyCellWrite(sess, st, rig, player_inst, jam_hold, t.row, t.kind, .{ .cell = cell }, null);
+            if (std.meta.eql(cell, before))
+                kept = if (byte != e.code) byte else null
+            else
+                applyCellWrite(sess, st, rig, player_inst, jam_hold, t.row, t.kind, .{ .cell = cell }, null);
         },
     }
     // the receipt teaches: the effect's own spelling, name and parameter
-    st.setStatus(if (e.label.len != 0)
-        std.fmt.bufPrint(&buf, "{s} {s}: {s}", .{ e.label, e.name, e.desc }) catch e.name
+    var kbuf: [16]u8 = undefined;
+    const tail: []const u8 = if (kept) |k|
+        std.fmt.bufPrint(&kbuf, " - {X:0>2} kept", .{k}) catch ""
     else
-        std.fmt.bufPrint(&buf, "{s}: {s}", .{ e.name, e.desc }) catch e.name);
+        "";
+    st.setStatus(if (e.label.len != 0)
+        std.fmt.bufPrint(&buf, "{s} {s}: {s}{s}", .{ e.label, e.name, e.desc, tail }) catch e.name
+    else
+        std.fmt.bufPrint(&buf, "{s}: {s}{s}", .{ e.name, e.desc, tail }) catch e.name);
 }
 
 /// EDIT mode: one printable char through the field router. True when

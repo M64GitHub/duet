@@ -325,6 +325,29 @@ pub fn applyIt(kind: Kind, cell: itf.Cell, e: Entry) itf.Cell {
     return c;
 }
 
+/// THE PICK APPLIED, SW dialect — the byte a pick writes over the one
+/// the cell already holds. Serves all three SW-dialect lists (the
+/// SWM/SD fx column, the SW note column, the ins column); the IT lists
+/// have `applyIt`, whose cells carry their parameter in a second byte.
+///
+/// **A FAMILY PICK THAT LANDS ON THE FAMILY THE CELL IS ALREADY IN
+/// KEEPS THE DIALED BYTE** (m64, s50): `preselect` invites you to open
+/// the picker ON a placed effect to see what it is, and that look must
+/// not cost the value you had dialed — `$58` + a pick of `5x` stays
+/// `$58`. Picking `6x` writes `$60`, because that is a DIFFERENT
+/// effect and the old low nibble was the old effect's parameter, not
+/// this one's.
+///
+/// It is the rule the picker already had in one place: IV.5 hand-rolled
+/// it for the note column's vibrato ("keeps an amplitude that is
+/// already dialed"), and IT's S drill keeps its low nibble too. Now
+/// there is ONE of it, and `preselect`'s match is the same test — a
+/// family the picker LANDS on is a family it will not overwrite.
+pub fn applySw(cur: u8, e: Entry) u8 {
+    if (e.family and (cur & 0xF0) == e.code) return cur;
+    return e.code;
+}
+
 pub const State = struct {
     kind: Kind = .fx,
     sel: usize = 0,
@@ -525,6 +548,54 @@ test "applyIt writes the dialect: fx keeps the param, S keeps the value, vol cla
     // the volume pick never touches the effect columns, and vice versa
     try t.expectEqual(@as(u8, 0), out.fx);
     try t.expectEqual(itf.VolCmd.none, applyIt(.it_fx, .{}, IT_FX[0]).volcmd);
+}
+
+// m64's s50 report, from the pattern grid: open the picker on a `58`,
+// it lands on `5x` (preselect), press ENTER and the 8 was gone. The
+// LOOK must not cost the value — and the two halves are one test,
+// because the family preselect LANDS on is the family applySw keeps.
+test "applySw: the family you are already in keeps its dialed byte" {
+    // the ins column, m64's own case
+    const sustain = INS_FX[2];
+    const release = INS_FX[3];
+    try t.expectEqual(@as(u8, 0x50), sustain.code);
+    try t.expectEqual(@as(u8, 0x58), applySw(0x58, sustain)); // kept
+    try t.expectEqual(@as(u8, 0x60), applySw(0x58, release)); // a different effect
+    try t.expectEqual(@as(u8, 0x50), applySw(0x50, sustain)); // already bare: no move
+    try t.expectEqual(@as(u8, 0x50), applySw(0x00, sustain)); // empty cell: the base
+    try t.expectEqual(@as(u8, 0x50), applySw(0x07, sustain)); // an instrument number
+    // $3F LEGATO is not a family — it is one byte, and it always writes
+    try t.expectEqual(@as(u8, LEGATO), applySw(0x3E, INS_FX[0]));
+    try t.expectEqual(@as(u8, LEGATO), applySw(LEGATO, INS_FX[0]));
+    // the fx column's fourteen behave the same way ($9x vib rate)
+    var st = State{ .kind = .fx };
+    preselect(&st, 0x9C);
+    try t.expectEqual(@as(u8, 0x9C), applySw(0x9C, selected(&st)));
+    // ... and a BIG-FX never keeps anything: its parameter is a
+    // separate byte, which the commit leaves alone on its own
+    preselect(&st, 0x03);
+    try t.expectEqual(@as(u8, 0x03), applySw(0x03, selected(&st)));
+    try t.expectEqual(@as(u8, 0x03), applySw(0x0C, BIG_FX[2]));
+    // the note column's vibrato — the rule IV.5 hand-rolled, now shared
+    st = .{ .kind = .note };
+    preselect(&st, 0x6A);
+    try t.expectEqual(@as(u8, 0x6A), applySw(0x6A, selected(&st)));
+    try t.expectEqual(@as(u8, 0x60), applySw(0x25, NOTE_FX[0])); // over a NOTE
+    try t.expectEqual(@as(u8, 0x78), applySw(0x6A, NOTE_FX[1])); // porta: not a family
+    // THE INVARIANT: whatever preselect lands on, applySw keeps. If
+    // these two ever disagree, opening the picker to LOOK destroys a
+    // byte — which is the bug this test exists for.
+    for ([_]Kind{ .fx, .note, .ins_fx }) |k| {
+        var s = State{ .kind = k };
+        for (0..256) |i| {
+            const cur: u8 = @intCast(i);
+            s.sel = 0;
+            preselect(&s, cur);
+            const e = selected(&s);
+            const landed = if (e.family) e.code == (cur & 0xF0) else e.code == cur;
+            if (landed) try t.expectEqual(cur, applySw(cur, e));
+        }
+    }
 }
 
 test "move clamps and the scroll follows the selection" {
