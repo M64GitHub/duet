@@ -38,10 +38,6 @@ pub const Wid = enum(u8) {
     /// split out so each lives on its activity's row (m64's three-row
     /// ruling, session 37).
     save_swm_as,
-    /// The whole-rig model switch. Only the SWM-only form still has it
-    /// (that session has no rig — the .swm owns the chip); the duet form
-    /// switches each chip on its own row.
-    model,
     /// How many PCM columns are live. Purely a view/play number: the
     /// module is 64 wide either way, so lowering it PARKS columns.
     it_chans,
@@ -78,6 +74,12 @@ pub const Wid = enum(u8) {
     /// THE BOUNCE (M18): the song leaves the room as audio — opens
     /// the popup ^E owns, beside the SOUNDS switch.
     export_wav,
+    /// X.5 — THE PAIRING VERB (s58). OPEN replaces now, so co-play
+    /// needs a gesture of its own: `+ CO-PLAY` opens the file dialog
+    /// narrowed to the OTHER half, and in a paired session the same
+    /// cell becomes its exact inverse, naming the half it will release
+    /// (`DROP SWM` / `DROP IT`).
+    coplay,
 };
 
 /// Chip row `i`'s two widget ids.
@@ -108,10 +110,12 @@ pub fn widIsPan(id: u8) bool {
 /// here, next to the drawing that makes it true.
 pub fn hiddenMask(st: *const hud.State) u32 {
     var m: u32 = 0;
+    const owned = fileOwnedChips(st);
     // over the LIVE table, so the bits line up with whichever form is
     // installed (the buttons-only SWM one owns no chip rows and gets 0)
     for (st.proj_form.widgets, 0..) |w, i| {
-        if (w.id == @intFromEnum(Wid.home_rig) and !rigIsAway(&st.rig))
+        // a file-owned chip has no columns, so it can never be "away"
+        if (w.id == @intFromEnum(Wid.home_rig) and (owned != null or !rigIsAway(&st.rig)))
             m |= @as(u32, 1) << @intCast(i);
         // the sketch's parenthesized pair: each appears only when its
         // session shape exists (m64's three-row ruling)
@@ -121,10 +125,38 @@ pub fn hiddenMask(st: *const hud.State) u32 {
             !(st.module != null and st.sidChanCount() > 0))
             m |= @as(u32, 1) << @intCast(i);
         const ci = widChip(w.id) orelse continue;
+        // X.3: the file's count is the rail — a row past it is not a
+        // parked chip you could switch on, it is a chip this tune does
+        // not have, and the cursor must not be able to stand on it
+        if (owned) |n| {
+            if (ci >= n) m |= @as(u32, 1) << @intCast(i);
+            continue;
+        }
         if (widIsPan(w.id) and st.rig.chips[ci].model == null)
             m |= @as(u32, 1) << @intCast(i);
     }
     return m;
+}
+
+/// X.5 — WHAT THE PAIRING CELL SAYS RIGHT NOW. One cell, three
+/// sentences: add the half this session is missing, or release the half
+/// that was added. The label IS the receipt — you read what will happen
+/// before you press it, which is what lets one button carry a verb and
+/// its inverse without a mode.
+pub fn coplayLabel(st: *const hud.State) []const u8 {
+    if (st.module != null and st.swm != null)
+        return if (st.coplay_guest_it) "DROP IT" else "DROP SWM";
+    return if (st.swm != null) "+ CO-PLAY (IT)" else "+ CO-PLAY (SWM)";
+}
+
+/// X.3 — DOES THE FILE OWN THE CHIP COUNT? Non-null in `[SWM]` and
+/// `[CO]`, holding the module's own `chips()`; null in a duet, where the
+/// count is the user's and each chip comes with three pattern columns.
+/// The one predicate the whole shape-aware panel turns on, so the view,
+/// the hidden mask and the key handlers cannot disagree about it.
+pub fn fileOwnedChips(st: *const hud.State) ?usize {
+    const sm = st.swm orelse return null;
+    return @min(sm.chips(), sidrig.MAX_SIDS);
 }
 
 /// Is any LIVE chip bound somewhere other than its fixed home? The one
@@ -150,6 +182,7 @@ pub const FORM_WIDGETS = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.new), .kind = .button, .row = 2, .col = 1 },
     .{ .id = @intFromEnum(Wid.new_it), .kind = .button, .row = 2, .col = 2 },
     .{ .id = @intFromEnum(Wid.new_swm), .kind = .button, .row = 2, .col = 3 },
+    .{ .id = @intFromEnum(Wid.coplay), .kind = .button, .row = 2, .col = 4 },
     .{ .id = @intFromEnum(Wid.save), .kind = .button, .row = 3, .col = 0 },
     .{ .id = @intFromEnum(Wid.save_as), .kind = .button, .row = 3, .col = 1 },
     .{ .id = @intFromEnum(Wid.save_swm_as), .kind = .button, .row = 3, .col = 2 },
@@ -175,17 +208,30 @@ pub const FORM_WIDGETS = [_]widgets.FormWidget{
 
 /// SWM-only sessions: no IT fields to edit — the cockpit is the same
 /// three activity rows (same Wid ids, so projNav's handlers serve
-/// both) + the chip's MODEL switch. SAVE AS is this session's own
+/// both) + THE SIDS TABLE, which since X.3 is the same table the duet
+/// form carries with the file-owned rows made read-only rather than
+/// hidden (it replaced a single whole-rig MODEL switch that could not
+/// tell a `.sws`'s two chips apart). SAVE AS is this session's own
 /// save-somewhere-new, so the co-play split-out button is absent.
 pub const FORM_WIDGETS_SWM = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.open), .kind = .button, .row = 0, .col = 0 },
     .{ .id = @intFromEnum(Wid.new), .kind = .button, .row = 0, .col = 1 },
     .{ .id = @intFromEnum(Wid.new_it), .kind = .button, .row = 0, .col = 2 },
     .{ .id = @intFromEnum(Wid.new_swm), .kind = .button, .row = 0, .col = 3 },
+    .{ .id = @intFromEnum(Wid.coplay), .kind = .button, .row = 0, .col = 4 },
     .{ .id = @intFromEnum(Wid.save), .kind = .button, .row = 1, .col = 0 },
     .{ .id = @intFromEnum(Wid.save_as), .kind = .button, .row = 1, .col = 1 },
     .{ .id = @intFromEnum(Wid.export_wav), .kind = .button, .row = 2, .col = 0 },
-    .{ .id = @intFromEnum(Wid.model), .kind = .button, .row = 2, .col = 1 },
+    // the module's own chips (X.3) — the rows past its count are hidden
+    // by `hiddenMask`, so a 1SID tune walks one row and a .swq four
+    .{ .id = @intFromEnum(Wid.chip0), .kind = .button, .row = 3, .col = 0 },
+    .{ .id = @intFromEnum(Wid.pan0), .kind = .button, .row = 3, .col = 1 },
+    .{ .id = @intFromEnum(Wid.chip1), .kind = .button, .row = 4, .col = 0 },
+    .{ .id = @intFromEnum(Wid.pan1), .kind = .button, .row = 4, .col = 1 },
+    .{ .id = @intFromEnum(Wid.chip2), .kind = .button, .row = 5, .col = 0 },
+    .{ .id = @intFromEnum(Wid.pan2), .kind = .button, .row = 5, .col = 1 },
+    .{ .id = @intFromEnum(Wid.chip3), .kind = .button, .row = 6, .col = 0 },
+    .{ .id = @intFromEnum(Wid.pan3), .kind = .button, .row = 6, .col = 1 },
 };
 
 /// The EXPORT SID button names the FILE the rig will actually produce
@@ -270,24 +316,40 @@ fn focusedWid(st: *const hud.State) ?Wid {
 /// find out from a refusal three weeks later.
 fn drawSids(c: *TextCanvas, st: *const hud.State, buf: []u8, y0: usize) void {
     const fw = focusedWid(st);
+    // X.3 — WHO OWNS THE COUNT (s58). A SW module names its own chips,
+    // so in [SWM] and [CO] the rows are the FILE's: no on/off switch (a
+    // chip the module needs cannot be parked, and arming a fifth would
+    // be the either/or violation), the last column names the SW TRACKS
+    // the chip plays instead of the pattern columns it owns, and MODEL
+    // and PAN stay live because what a chip SOUNDS like was never the
+    // file's to say — SW's own `sid_id` bytes are C64 ADDRESS selectors.
+    const owned = fileOwnedChips(st);
     c.putStr(X, y0, "SIDS", theme.sid_hdr, theme.bg);
     c.putStr(VAL_X + 1, y0, "MODEL", theme.chan_hdr, theme.bg);
     c.putStr(VAL_X + 12, y0, "PAN", theme.chan_hdr, theme.bg);
-    c.putStr(VAL_X + 22, y0, "COLUMNS", theme.chan_hdr, theme.bg);
+    c.putStr(VAL_X + 22, y0, if (owned != null) "VOICES" else "COLUMNS", theme.chan_hdr, theme.bg);
     // the rig's repair verb lives IN the rig's section, on the header
     // row's right edge — and inside the 80-col floor, which the old
-    // numbers-row seat was not (s40)
-    if (rigIsAway(&st.rig))
+    // numbers-row seat was not (s40). A file-owned chip is never "away":
+    // it has no columns to be away FROM.
+    if (owned == null and rigIsAway(&st.rig))
         widgets.button(c, c.w -| 18, y0, "MOVE RIG HOME", fw == .home_rig);
 
     var lbuf: [4]u8 = undefined;
     var pbuf: [5]u8 = undefined;
     for (st.rig.chips, 0..) |chip, i| {
+        if (owned) |n| if (i >= n) break; // the file says how many
         const y = y0 + 1 + i;
         const nbuf = std.fmt.bufPrint(buf, "{d}", .{i + 1}) catch "?";
         c.putStr(X + 2, y, nbuf, theme.text_dim, theme.bg);
         widgets.button(c, VAL_X, y, if (chip.model) |m| m.name() else "off ", fw == chipWid(i));
-        if (chip.model != null) {
+        if (owned != null) {
+            widgets.button(c, VAL_X + 11, y, panLabel(chip.pan, &pbuf), fw == panWid(i));
+            const s = std.fmt.bufPrint(buf, "SW tracks {d}-{d}", .{
+                i * sidrig.VOICES + 1, (i + 1) * sidrig.VOICES,
+            }) catch "";
+            c.putStr(VAL_X + 22, y, s, theme.sid_hdr, theme.bg);
+        } else if (chip.model != null) {
             widgets.button(c, VAL_X + 11, y, panLabel(chip.pan, &pbuf), fw == panWid(i));
             var pos: usize = 0;
             var cbuf: [40]u8 = undefined;
@@ -315,6 +377,25 @@ fn drawSids(c: *TextCanvas, st: *const hud.State, buf: []u8, y0: usize) void {
     // the arithmetic line, sized to survive the 80-column floor whole —
     // the last fact used to fall off the edge there (s40)
     const n = st.rig.activeCount();
+    if (owned) |cn| {
+        // the file-owned sentence answers the questions THIS shape has:
+        // how many chips, where they came from, and what the other half
+        // is doing — never "switch a chip on", which is the one move
+        // that would break the session
+        const src = if (st.swm_path) |p| std.fs.path.basename(p) else "this tune";
+        const s = if (st.module != null)
+            std.fmt.bufPrint(buf, "{d} SID{s} from {s} - CO-PLAY: the module owns them, " ++
+                "the IT half has {d} PCM columns and no SD block", .{
+                cn, if (cn == 1) "" else "s", src, st.rig.it_channels,
+            }) catch ""
+        else
+            std.fmt.bufPrint(buf, "{d} SID{s} from {s} - {d} SW tracks, ins cap {d}" ++
+                " - MODEL and PAN are DUET's, and ride the .zon", .{
+                cn, if (cn == 1) "" else "s", src, cn * sidrig.VOICES, swInstCap(cn),
+            }) catch "";
+        c.putStr(X + 2, y0 + cn + 1, s, theme.text_dim, theme.bg);
+        return;
+    }
     const s = if (n == 0)
         std.fmt.bufPrint(buf, "{d} PCM columns, no SID half - " ++
             "switch a chip on to get three voices", .{st.rig.it_channels}) catch ""
@@ -372,15 +453,25 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         widgets.button(c, VAL_X + 10, 5, "NEW", fw == .new);
         widgets.button(c, VAL_X + 19, 5, "NEW IT", fw == .new_it);
         widgets.button(c, VAL_X + 31, 5, "NEW SWM", fw == .new_swm);
+        widgets.button(c, VAL_X + 45, 5, coplayLabel(st), fw == .coplay);
         widgets.button(c, VAL_X, 6, "SAVE", fw == .save);
         widgets.button(c, VAL_X + 10, 6, "SAVE AS", fw == .save_as);
         widgets.button(c, VAL_X, 7, "EXPORT WAV", fw == .export_wav);
-        c.putStr(VAL_X + 17, 7, "MODEL", theme.chan_hdr, theme.bg);
-        widgets.button(c, VAL_X + 23, 7, st.sid_model_name, fw == .model);
-        c.putStr(X, 9, "SWM session - the SID song owns the chip; no IT half to edit.", theme.text, theme.bg);
+        c.putStr(X, 9, "SWM session - the SID song owns the chips; no IT half to edit.", theme.text, theme.bg);
         c.putStr(X, 10, "SAVE writes the .swm - SAVE AS picks a new file - NEW starts over.", theme.text_dim, theme.bg);
-        sectionRule(c, 12, " FILES ", theme.chan_hdr);
-        drawSwmInfo(c, st, &buf, 13);
+        // X.3: the SETUP table, in this shape too — the whole-rig MODEL
+        // button it replaces could only say ONE thing for every chip,
+        // which is the wrong answer the moment a .sws is open (real
+        // multi-SID rigs mix a 6581 with an 8580 on purpose)
+        // ... and the sections below it follow the chip count, the way
+        // the duet form's do: header, one row per chip, the describe
+        // line, a blank, FILES
+        const sid_y0: usize = 13;
+        const cn = fileOwnedChips(st) orelse 1;
+        sectionRule(c, sid_y0 - 1, " SETUP ", theme.chan_hdr);
+        drawSids(c, st, &buf, sid_y0);
+        sectionRule(c, sid_y0 + cn + 3, " FILES ", theme.chan_hdr);
+        drawSwmInfo(c, st, &buf, sid_y0 + cn + 4);
         drawFieldHint(c, st, &buf);
         footer(c, st);
         return;
@@ -408,6 +499,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     widgets.button(c, VAL_X + 10, 5, "NEW", fw == .new);
     widgets.button(c, VAL_X + 19, 5, "NEW IT", fw == .new_it);
     widgets.button(c, VAL_X + 31, 5, "NEW SWM", fw == .new_swm);
+    widgets.button(c, VAL_X + 45, 5, coplayLabel(st), fw == .coplay);
     widgets.button(c, VAL_X, 6, "SAVE", fw == .save);
     widgets.button(c, VAL_X + 10, 6, "SAVE AS", fw == .save_as);
     if (st.swm != null)
@@ -530,6 +622,26 @@ fn fieldHint(st: *const hud.State, buf: []u8) ?[]const u8 {
             .zon, .co => "SAVE AS: a new .zon project (+ its .it sibling)",
         },
         .save_swm_as => "write the SID half's own module to a new .swm file",
+        // X.5: OPEN replaces, so this is the road into (and out of)
+        // co-play — and the line says which way it goes right now
+        .coplay => if (st.module != null and st.swm != null)
+            (if (st.coplay_guest_it)
+                "DROP IT: release the PCM half - the module plays alone again"
+            else
+                "DROP SWM: release the SID module - a plain IT song again")
+        else if (st.swm != null)
+            "+ CO-PLAY: add an IT song beside this module - the tracker becomes the clock"
+        else
+            "+ CO-PLAY: add a SID-Wizard module beside this song - OPEN alone REPLACES",
+        // the chip rows say what THIS shape can do with them
+        .chip0, .chip1, .chip2, .chip3 => if (fileOwnedChips(st) != null)
+            "the MODULE names the chip count - ENTER flips this one 6581 <-> 8580 (rides the .zon)"
+        else
+            "ENTER cycles off > 8580 > 6581 > off - a live chip owns three SD columns",
+        .pan0, .pan1, .pan2, .pan3 => if (fileOwnedChips(st) != null)
+            "this chip's place in the room - a .swm carries no stereo field, so it is DUET's (and the .zon's)"
+        else
+            "this chip's place in the room - saved with the project",
         .export_swm => "the SD columns become a REAL SID-Wizard module - the rig picks the format",
         // THE HONEST LINE (IX.3): the count is a DISPLAY cap — the player
         // has never read it — so a parked column with notes in it still
@@ -586,24 +698,26 @@ fn numChip(c: *TextCanvas, x: usize, y: usize, st: *const hud.State, which: Wid,
 fn drawSwmInfo(c: *TextCanvas, st: *const hud.State, buf: []u8, y: usize) void {
     const sm = st.swm orelse return;
     c.putStr(X, y, "SWM", theme.sid_hdr, theme.bg);
-    // A MULTI-SID module's chips all land at CENTRE — a faithful sum,
-    // not what two amps in a room sound like; the rig has pan but a
-    // module's chips are the FILE's (HISTORY s20). Since s40 the note
-    // rides the SWM row itself: the old second line collided with the
-    // PROJECT row below it.
+    // A MULTI-SID module names its chips and nothing else about them:
+    // no model, no pan (its `sid_id` bytes are C64 ADDRESS selectors).
+    // Both are DUET's since X.3 and live one section up in SETUP, so
+    // this row points there instead of claiming CENTRE — which stopped
+    // being true the moment the pans became editable and saveable.
+    // Since s40 the note rides the SWM row itself: the old second line
+    // collided with the PROJECT row below it.
     const room = c.w -| VAL_X -| 1;
     const s = if (sm.chips() > 1) blk: {
         // the full teaching when the row affords it, the bare fact when
         // a long author line leaves no room — never a cut-off word
         const full = std.fmt.bufPrint(buf, "\"{s}\"  {d}x multispeed  {d} patterns  {d} W##" ++
-            "  -  {d} SIDs all CENTRED (the chips are the file's, not the rig's)", .{
+            "  -  {d} SIDs, the file's own count - MODEL/PAN in SETUP", .{
             swmod.authorTrim(&sm.header), sm.header.fspeed,
             sm.patternCount(),            sm.instrumentCount(),
             sm.chips(),
         }) catch return;
         if (full.len <= room) break :blk full;
         break :blk std.fmt.bufPrint(buf, "\"{s}\"  {d}x multispeed  {d} patterns  {d} W##" ++
-            "  -  {d} SIDs all CENTRED", .{
+            "  -  {d} SIDs (see SETUP)", .{
             swmod.authorTrim(&sm.header), sm.header.fspeed,
             sm.patternCount(),            sm.instrumentCount(),
             sm.chips(),

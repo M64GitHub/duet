@@ -1292,9 +1292,15 @@ pub fn authorTrim(h: *const Header) []const u8 {
 /// A corpus file's extension is one of the four formats (and names the
 /// chip count — the same claim as the magic's fourth byte, which is why
 /// the tests cross-check them).
+///
+/// CASE-INSENSITIVE since s58, when this became the OPEN dialog's
+/// classifier too: the picker filters with `eqlIgnoreCase`, so a
+/// `TUNE.SWS` off somebody else's disk is listed either way, and a
+/// predicate that then said "not a module" would be the same stale-list
+/// bug one level down.
 pub fn isModuleName(name: []const u8) bool {
     for (&LAYOUTS) |*l| {
-        if (std.mem.endsWith(u8, name, l.ext)) return true;
+        if (std.ascii.endsWithIgnoreCase(name, l.ext)) return true;
     }
     return false;
 }

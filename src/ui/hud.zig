@@ -545,6 +545,10 @@ pub const State = struct {
     jam_octave: u8 = 3, // keyboard base octave (0..7)
     jam_ready: bool = false,
     sid_model_name: []const u8 = "8580",
+    /// X.5: did the PAIRING bring in the IT half? (Mirrors the session's
+    /// `coplay_guest`.) Only the cockpit's one morphing button reads it —
+    /// it decides whether the inverse verb says DROP IT or DROP SWM.
+    coplay_guest_it: bool = false,
     // one slot per SW TRACK (3 per chip, up to 4 chips): a .sws draws
     // six playheads, a .swq twelve
     swm_ptns: [swmod.MAX_TRACKS]usize = @splat(0), // 0-based ptn per track

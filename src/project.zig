@@ -487,6 +487,19 @@ fn buildRig(raw: *const Raw) sidrig.Rig {
             .mos8580;
     }
 
+    // X.5 — A PROJECT THAT NAMES AN SW MODULE HAS NO SD COLUMNS
+    // (s58). Its `.sids` entries describe the MODULE's chips: a model
+    // and a pan, and channels are not theirs to have. `Rig.init` seeds
+    // every chip at its fixed home, so an entry that omits `.channels`
+    // would otherwise inherit CH53-55 — which reads back as a bound
+    // voice, refuses the launch as "--sid-channels cannot combine with
+    // a .swm", and claims three columns in a co-play grid that must not
+    // have any. Unbinding them here is the file's own meaning, and the
+    // session's `adoptFileChips` then parks whatever the module does
+    // not need.
+    if (raw.swm != null) {
+        for (&r.chips) |*c| c.chans = @splat(sidrig.UNBOUND);
+    }
     if (raw.it_channels == null) {
         for (r.chips) |c| {
             if (c.model == null) continue;

@@ -82,6 +82,34 @@ fn templateRig(model: sid_eng.Model) sidrig.Rig {
     return r;
 }
 
+/// X.2 — THE FILE'S CHIPS, ADOPTED INTO THE RIG (s58, m64's ruling).
+///
+/// **A session HAS chips; who decides how many depends on the shape.**
+/// In a duet the USER decides, and arming a chip binds its three SD
+/// columns. An SW module NAMES its own count — `sm.chips()`, the number
+/// the mixer's strips and the bounce's stem list have derived from since
+/// M18 — and DUET still chooses what each chip SOUNDS like. So the rig
+/// carries them either way: a model and a pan per chip and NO channels,
+/// which `Rig.validate` has always tolerated (an UNBOUND voice has
+/// nothing to collide with) and which `project.save`/`buildRig` already
+/// round-trip, so the per-chip model and pan of a `.sws` ride the `.zon`
+/// with no format change at all.
+///
+/// Everything DERIVED stays honest by construction: `sdMask`,
+/// `sdChanCount` and `colCount` all skip unbound voices, so a file-owned
+/// chip draws no column, wires no hybrid (`sid_chan_count` is 0) and
+/// hides the SD-only buttons exactly as before.
+///
+/// A model a `.zon` already declared WINS — the file's will over the
+/// default — and every chip above the module's count parks.
+fn adoptSwmChips(sess: *Session) void {
+    const sm = sess.sw_module orelse return;
+    sess.setRig(sess.rig.adoptFileChips(
+        sm.chips(),
+        @enumFromInt(@intFromEnum(sess.sid_model)),
+    ));
+}
+
 /// A MODULE'S PCM WIDTH, and the one place the two answers live
 /// (IX.1, m64's ruling): a song **with** content opens at the columns
 /// it uses, a song **without** any opens at the fresh default. `cap` is
@@ -1289,6 +1317,12 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                     spec.pool = swi_pool.insts;
                 }
             } else spec.swm = sw_module;
+            // X.2: a SW module's chips (model + pan, no channels) come
+            // from the project when it named them, defaults otherwise —
+            // so an offline bounce hears the same two chips the session
+            // does. The either/or law keeps this off the hybrid road.
+            if (sw_module) |sm| spec.rig = (cli_rig orelse sidrig.Rig.init())
+                .adoptFileChips(sm.chips(), @enumFromInt(@intFromEnum(sid_model orelse sid_eng.Model.mos8580)));
             try runRenderCli(allocator, spec, render_path.?, sid_chan_count, render_stems);
         },
         .run => {
@@ -1348,6 +1382,10 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 sid_model orelse .mos8580,
                 if (sess.module) |m| m.usedChannels() else 4,
             ));
+            // X.2: a SW module names its own chips — before the CLI's
+            // model override runs, so `--sid-model 6581 tune.sws` reaches
+            // both of them the same way it reaches a duet's rig
+            if (sess.sw_module != null) adoptSwmChips(&sess);
             if (sid_model) |m| {
                 for (&sess.rig.chips) |*c| {
                     if (c.model != null) c.model = @enumFromInt(@intFromEnum(m));
@@ -1890,8 +1928,6 @@ fn startExport(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) voi
     er.path_len = uniq.len;
 
     const cap: u64 = @as(u64, ex.capSecs()) * SAMPLE_RATE;
-    const hybrid = sess.module != null and sess.sw_module == null and
-        sess.rig.activeCount() > 0;
     const spec = render.Spec{
         .sample_rate = SAMPLE_RATE,
         .path = er.path_buf[0..er.path_len],
@@ -1902,7 +1938,11 @@ fn startExport(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) voi
         .swm = sess.sw_module,
         .subtune = sess.subtune,
         .pool = sess.swi_pool.insts,
-        .rig = if (hybrid) sess.rig else null,
+        // X.2: the rig is the session's chip INVENTORY in every shape,
+        // so it always rides — the job reads it as the hybrid's binding
+        // when there is no module, and as the module's models+pans when
+        // there is (the either/or law, restated in render.Job)
+        .rig = sess.rig,
         .model = sess.sid_model,
         .sid_mute = if (ex.with_room) sess.sid_mute else 0,
         .room = if (ex.with_room) sess.room else .{},
@@ -2738,6 +2778,11 @@ fn runDumpScreen(
     }
     st.rig = tmpl_rig orelse
         legacyRig(chans, chan_count, sid_model, if (mod) |m| m.usedChannels() else 4);
+    // X.2's twin (s53's rule: the dump takes the same road): a SW module
+    // names its own chips here too, or the headless project page would
+    // show four parked chips for a session that has two live ones
+    if (sw_module) |sm|
+        st.rig = st.rig.adoptFileChips(sm.chips(), @enumFromInt(@intFromEnum(sid_model)));
     for (st.rig.chips, 0..) |c, ci| st.sid_voice_chan[ci] = c.chans;
     buildKeyHint(&st, km);
     st.sid_mask = st.rig.sdMask();
@@ -8282,6 +8327,16 @@ const Session = struct {
     /// consumed by `applyOpen` — the `swi_save_idx` rider's twin, one
     /// direction over.
     load_into: ?usize = null,
+    /// X.4 — THE PAIRING RIDER. `+ CO-PLAY` sets it before the dialog
+    /// opens; `applyOpen` reads it once and clears it. Without it every
+    /// open REPLACES, which is the whole point of the block: one
+    /// gesture, one meaning, and pairing is a verb you can see.
+    add_coplay: bool = false,
+    /// ... and WHICH half the pairing brought in, so the inverse verb
+    /// can name itself (`DROP SWM` / `DROP IT`). Null in a co-play
+    /// session that arrived whole from a `.zon` — there the SID half is
+    /// the guest by convention, because the IT player is the clock.
+    coplay_guest: ?enum { it, swm } = null,
     module_path: ?[]u8 = null, // owned dupes — dialog paths are transient
     swm_path: ?[]u8 = null,
     proj_path: ?[]u8 = null, // the .zon this session saves to (F10)
@@ -8561,7 +8616,7 @@ fn buildGraph(
         // a .sws/.swt/.swq needs its OTHER chips: boot only ever made
         // one, and chip 2's writes would land on a null slot in silence
         if (sid_ok and sm.chips() > 1)
-            addSwmSids(engine, sm, sess.sid_model) catch {};
+            addSwmSids(engine, sm, sess.sid_model, &sess.rig) catch {};
     }
     // M7 hybrid: the IT player clocks the SID from its tick spans.
     //
@@ -9436,6 +9491,74 @@ fn applyImportSample(
 /// the new piece is loaded while the old session still stands, so a bad
 /// file costs nothing. Then stop the device, tear the graph down, swap
 /// the content, rebuild, restart. Loads land STOPPED (tracker rules).
+/// X.4/X.5 — RELEASE THE SID HALF. The module goes, its path goes, and
+/// the chips it owned go with it (they were the FILE's — see
+/// `adoptFileChips`), leaving a plain IT session whose rig is free to be
+/// armed again. Call inside the device-stopped window, graph down.
+fn dropSwmHalf(allocator: std.mem.Allocator, sess: *Session) void {
+    if (sess.sw_module) |m| m.deinit();
+    sess.sw_module = null;
+    if (sess.swm_path) |p| allocator.free(p);
+    sess.swm_path = null;
+    sess.swm_dirty = false;
+    sess.subtune = 0;
+    sess.coplay_guest = null;
+    var r = sess.rig;
+    for (&r.chips) |*c| {
+        c.model = null;
+        c.chans = @splat(sidrig.UNBOUND);
+    }
+    sess.setRig(r);
+    if (sess.module != null) sess.adoptItChannels(); // the cap just lifted
+}
+
+/// ... and its twin: release the PCM half. The song, its path and the
+/// samples/instruments in it go; the module keeps its chips, because
+/// those were never the IT side's.
+fn dropItHalf(allocator: std.mem.Allocator, sess: *Session) void {
+    if (sess.module) |m| m.deinit();
+    sess.module = null;
+    if (sess.module_path) |p| allocator.free(p);
+    sess.module_path = null;
+    sess.template_rig = false;
+    sess.coplay_guest = null;
+}
+
+/// X.5 — UNPAIR: release the half the pairing brought in, through the
+/// same stop -> teardown -> swap -> rebuild cycle every content change
+/// takes. Which half is the button's own label, so the receipt only has
+/// to say what is left.
+fn dropCoplayGuest(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    engine: *sid_eng.SidEngine,
+    rig: *swrig.SidRig,
+    sid_ok: bool,
+    audio_ok: *bool,
+) void {
+    if (sess.module == null or sess.sw_module == null) return;
+    const drop_it = sess.coplay_guest == .it;
+    transportStop(rig, sess.player_inst, sess.sw_player);
+    if (audio_ok.*) audio.stop();
+    teardownGraph(allocator, sess, engine, rig, sid_ok);
+    if (drop_it) dropItHalf(allocator, sess) else dropSwmHalf(allocator, sess);
+    buildGraph(allocator, sess, engine, rig, sid_ok) catch {
+        teardownGraph(allocator, sess, engine, rig, sid_ok);
+    };
+    if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
+        audio_ok.* = false;
+    };
+    st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
+    syncStateContent(st, sess, rig, sid_ok);
+    sess.dirty = true;
+    st.dirty = true;
+    st.setStatus(if (drop_it)
+        "DROPPED the IT half - the module plays alone again"
+    else
+        "DROPPED the SID module - a plain IT song again (its chips went with it)");
+}
+
 fn applyOpen(
     allocator: std.mem.Allocator,
     sess: *Session,
@@ -9453,9 +9576,15 @@ fn applyOpen(
     defer sess.load_into = null;
     const base = std.fs.path.basename(path);
     const Kind = enum { it, swm, swi, zon, wav };
+    // X.1a — ALL FOUR SW EXTENSIONS, through the predicate the CLI, the
+    // dialog's own title and the writer already share. This list was
+    // hand-written and never learned `.sws/.swt/.swq`, so the picker
+    // OFFERED a multi-SID tune and the open then refused it as an
+    // unknown type — m64's *"there is currently NO WAY to open multi
+    // SID tunes"*, in one stale `else if`.
     const kind: Kind = if (std.ascii.endsWithIgnoreCase(path, ".it"))
         .it
-    else if (std.ascii.endsWithIgnoreCase(path, ".swm"))
+    else if (swmod.isModuleName(path))
         .swm
     else if (std.ascii.endsWithIgnoreCase(path, ".swi"))
         .swi
@@ -9473,13 +9602,23 @@ fn applyOpen(
         return;
     }
 
-    // either/or (session 5): SID notes live in IT patterns or SWM ones.
-    // A pristine duet template doesn't count — opening an .swm from a
-    // bare launch releases the untouched untitled song and its reserved
-    // channels so the SWM plays standalone (the pre-template behavior).
-    const pristine_template = sess.template_rig and !sess.dirty;
-    if (kind == .swm and sess.sid_chan_count > 0 and !pristine_template) {
-        st.setStatus("EITHER/OR: SID channels bound - no .swm on top");
+    // X.4 — OPEN REPLACES (s58, m64's ruling). One gesture, one
+    // meaning: the file you pick becomes the session. Before this, an
+    // `.it` onto an SWM session (or a module onto an IT one) silently
+    // KEPT both and changed the session type to co-play — the only road
+    // into `[CO]`, invisible until you were in it, and asymmetric,
+    // because a module onto a duet WITH chips was refused outright
+    // instead. Pairing is a verb now (`+ CO-PLAY`), and it sets
+    // `add_coplay` to say so; everything else replaces.
+    const adding = sess.add_coplay;
+    defer sess.add_coplay = false; // spent by THIS open, like load_into
+    if (adding and kind == .swm and sess.rig.activeCount() > 0 and
+        sess.sw_module == null)
+    {
+        // the duet's own SID half is its SD columns — either/or, said
+        // before anything is read
+        st.setStatus("EITHER/OR: this duet's chips own the SID half - " ++
+            "park them to co-play with a module");
         return;
     }
 
@@ -9587,6 +9726,7 @@ fn applyOpen(
     var imported: u8 = 0; // .wav: the new P## number (0 = table full)
     var imported_w: u8 = 0; // .swi into an SWM session: the new W## (s41)
     var imported_s: ?usize = null; // ... or the S## slot it fell into
+    var released: ?[]const u8 = null; // X.4: the half this open let go
     var imp_rate: u32 = 0;
     var imp_stereo = false;
     transportStop(rig, sess.player_inst, sess.sw_player);
@@ -9595,10 +9735,17 @@ fn applyOpen(
 
     switch (kind) {
         .it => {
+            // X.4: unless this open was asked to PAIR, the other half
+            // goes — an `.it` alone is an `.it` session
+            if (!adding and sess.sw_module != null) {
+                dropSwmHalf(allocator, sess);
+                released = "SID module";
+            }
             if (sess.module) |m| m.deinit();
             sess.module = new_mod;
             if (sess.module_path) |p| allocator.free(p);
             sess.module_path = allocator.dupe(u8, path) catch null;
+            if (adding) sess.coplay_guest = .it;
             if (sess.template_rig) {
                 // the reserved duet columns belong to the template song;
                 // a loaded .it plays as authored (bind via --sid-channels
@@ -9615,18 +9762,21 @@ fn applyOpen(
             }
         },
         .swm => {
-            if (pristine_template) {
-                if (sess.module) |m| m.deinit();
-                sess.module = null;
-                sess.clearRig();
-                sess.template_rig = false;
+            // X.4: the same law from the other side. A pristine bare
+            // launch used to be the ONE case that released its untitled
+            // song here; every open does now, and the receipt says so.
+            if (!adding and sess.module != null) {
+                dropItHalf(allocator, sess);
+                released = "IT song";
             }
+            if (adding) sess.coplay_guest = .swm;
             if (sess.sw_module) |m| m.deinit();
             sess.sw_module = new_swm;
             sess.swm_dirty = false; // fresh rows from disk
             if (sess.swm_path) |p| allocator.free(p);
             sess.swm_path = allocator.dupe(u8, path) catch null;
             sess.subtune = 0;
+            adoptSwmChips(sess); // X.2: the module names its chips
         },
         .swi => append: {
             if (sess.sw_module != null) {
@@ -9711,6 +9861,9 @@ fn applyOpen(
             // project.buildRig, so nothing here has to know.
             sess.setRig(p.rig);
             if (!p.it_channels_declared) sess.adoptItChannels(); // IX.1
+            // X.2: ... and a module in the project names its own chips,
+            // keeping whatever models/pans the `.zon` declared for them
+            if (sess.sw_module != null) adoptSwmChips(sess);
             sess.chan_hop = p.chan_hop;
             sess.subtune = 0;
             sess.template_rig = false;
@@ -9790,6 +9943,15 @@ fn applyOpen(
             "OPENED {s} - pool is {d}, over a {d}SID SID-Wizard's cap of {d}: EXPORT WILL REFUSE",
             .{ base, sess.swi_pool.count(), chips, swexport.instCap(chips) },
         ) catch "OPENED (pool over the export cap)");
+    } else if (released) |half| {
+        // X.4's receipt TEACHES the law at the one moment it applies:
+        // the other half is gone, and the verb that would have kept it
+        // is on the cockpit
+        st.setStatus(std.fmt.bufPrint(&buf, "OPENED {s} - the {s} half was released " ++
+            "(OPEN replaces; + CO-PLAY pairs)", .{ base, half }) catch "OPENED");
+    } else if (adding) {
+        st.setStatus(std.fmt.bufPrint(&buf, "CO-PLAY: {s} added - " ++
+            "the IT player is the clock, DROP unpairs", .{base}) catch "CO-PLAY");
     } else {
         st.setStatus(std.fmt.bufPrint(&buf, "OPENED {s}", .{base}) catch "OPENED");
     }
@@ -10317,13 +10479,20 @@ fn adoptSwiBesideZon(
 /// shows: m64 flipped SID 2 on, read "SID 2 ON (8580) - 6 voices", and
 /// the table and the grid both stayed exactly as they were.
 fn syncRigToState(st: *hud.State, sess: *const Session) void {
-    st.rig = if (sess.module != null) sess.rig else sidrig.Rig.init();
+    // X.2: the rig is the session's chip inventory in EVERY shape now —
+    // an SWM-only session used to be handed a blank one here, which is
+    // why its chips had no model and no pan to set. The derived numbers
+    // do the hiding on their own: a file-owned chip has UNBOUND voices,
+    // so `sdMask`/`sdChanCount`/`colCount` skip it and the grid is
+    // exactly as it was.
+    st.rig = sess.rig;
     st.sid_mask = st.rig.sdMask();
     st.sid_voice_chan = @splat(@splat(sidrig.UNBOUND));
     if (sess.module != null) {
         for (st.rig.chips, 0..) |c, ci| st.sid_voice_chan[ci] = c.chans;
     }
     st.sid_model_name = modelName(sess.sid_model);
+    st.coplay_guest_it = sess.coplay_guest == .it; // X.5: the button's face
     // used_chans is the COLUMN count and follows straight from the rig
     syncPattern(st);
 }
@@ -10716,6 +10885,18 @@ fn applyRig(
     for (new.chips, 0..) |c, i| {
         if ((c.model != null) != (sess.rig.chips[i].model != null)) structural = true;
     }
+    // X.1b — EITHER/OR ON THE RIG ROAD TOO (s58). The law that SID notes
+    // live either in IT patterns or in SWM ones was enforced at the OPEN
+    // door and nowhere else, so arming a chip during co-play built the
+    // one session it forbids: `wireCoPlay` and `wireHybrid` both driving
+    // reSID chip 0. Adding or parking a chip is the MODULE's business
+    // whenever there is one — the panel stopped offering the switch in
+    // X.3, and this is the road it used to come in by.
+    if (structural and sess.sw_module != null) {
+        st.setStatus("EITHER/OR: the SW module owns the chips - " ++
+            "no SD columns while it is loaded");
+        return;
+    }
     if (audio_ok.*) audio.stop();
     sess.setRig(new);
     if (structural) {
@@ -10739,32 +10920,6 @@ fn applyRig(
     // and the SCREEN — st.rig is a copy, so without this the table and
     // the grid keep showing the rig from before the switch
     syncRigToState(st, sess);
-}
-
-/// The cockpit's MODEL switch: flip 6581 <-> 8580 on every live SID.
-/// Device-stopped (reSID's table swap must never race the render), but
-/// the TRANSPORT keeps running — the point is A/B-ing the chip while
-/// the song plays. The next save persists it in the .zon.
-fn applySidModel(
-    sess: *Session,
-    st: *hud.State,
-    engine: *sid_eng.SidEngine,
-    audio_ok: *bool,
-    new: sid_eng.Model,
-) void {
-    if (audio_ok.*) audio.stop();
-    engine.setModelAll(new);
-    sess.sid_model = new;
-    if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
-        audio_ok.* = false;
-    };
-    sess.dirty = true;
-    st.dirty = true;
-    st.sid_model_name = modelName(new);
-    var buf: [64]u8 = undefined;
-    st.setStatus(std.fmt.bufPrint(&buf, "SID model: {s} (saves with the project)", .{
-        modelName(new),
-    }) catch "SID model set");
 }
 
 /// Resize the displayed pattern through the full device-stopped cycle
@@ -11262,6 +11417,7 @@ fn newSwmSession(
     sess.sw_module = sm;
     freshSwiPool(allocator, sess); // ... and exactly as `duet song.swm` boots
     sess.clearRig();
+    adoptSwmChips(sess); // X.2: a fresh 1SID tune owns one chip
     sess.template_rig = false;
     sess.dirty = false;
     sess.swm_dirty = false;
@@ -11563,13 +11719,6 @@ fn projNav(
                     dlg.openForSave(.project, sessFileMode(sess), cfg, def);
                 }
             },
-            .model => applySidModel(
-                sess,
-                st,
-                engine,
-                audio_ok,
-                if (sess.sid_model == .mos6581) .mos8580 else .mos6581,
-            ),
             // THE SOUNDS SWITCH (I.2d): IT's instrument/sample mode.
             // The flag itself is one bool the player re-reads per note
             // trigger, so the flip needs no device cycle — and neither
@@ -11630,6 +11779,26 @@ fn projNav(
                             "(DUET's mix - .swm carries no stereo field)", .{
                             ci + 1, new.chips[ci].pan,
                         }) catch "pan");
+                    }
+                } else if (sess.sw_module) |sm| {
+                    // X.3 — A FILE-OWNED CHIP CANNOT BE PARKED: the
+                    // module needs exactly its own count, so the switch
+                    // is a MODEL flip and never an on/off. (The rows past
+                    // the count are hidden, so this is the belt.)
+                    if (ci >= sm.chips()) {
+                        st.setStatus(std.fmt.bufPrint(&sbuf, "this tune has {d} SID{s} - " ++
+                            "the module names the count", .{
+                            sm.chips(), @as([]const u8, if (sm.chips() == 1) "" else "s"),
+                        }) catch "");
+                    } else {
+                        const flip: sidrig.Model =
+                            if (new.chips[ci].model == .mos8580) .mos6581 else .mos8580;
+                        new.chips[ci].model = flip;
+                        applyRig(allocator, sess, st, engine, rig, sid_ok, audio_ok, new);
+                        st.setStatus(std.fmt.bufPrint(&sbuf, "SID {d}: MOS {s} - " ++
+                            "DUET's choice, the .swm carries no chip type", .{
+                            ci + 1, flip.name(),
+                        }) catch "model");
                     }
                 } else {
                     const next: ?sidrig.Model = switch (new.chips[ci].model orelse
@@ -11709,6 +11878,31 @@ fn projNav(
             // the 'o' key's twin (m64, s39): the button opens ANY
             // supported file, not just .zon — one OPEN, one meaning
             .open => dlg.openFor(.any, sessFileMode(sess), cfg),
+            // X.5 — THE PAIRING VERB, and its inverse in the same cell.
+            // OPEN replaces since X.4, so this is the only road into
+            // co-play: the dialog opens narrowed to the half this
+            // session lacks, and `add_coplay` tells `applyOpen` to KEEP
+            // what is already loaded.
+            .coplay => {
+                if (sess.module != null and sess.sw_module != null) {
+                    dropCoplayGuest(allocator, sess, st, engine, rig, sid_ok, audio_ok);
+                } else if (sess.sw_module != null) {
+                    sess.add_coplay = true;
+                    dlg.openFor(.module, sessFileMode(sess), cfg);
+                    st.setStatus("CO-PLAY: pick the IT song - the tracker becomes the clock");
+                } else if (sess.rig.activeCount() > 0) {
+                    // either/or, said where the gesture is, not after
+                    // the dialog has been navigated
+                    st.setStatus("EITHER/OR: this duet's chips ARE its SID half - " ++
+                        "park them on the SIDS table to co-play a module instead");
+                } else if (sess.module == null) {
+                    st.setStatus("CO-PLAY needs a song first - NEW IT, or OPEN one");
+                } else {
+                    sess.add_coplay = true;
+                    dlg.openFor(.swm, sessFileMode(sess), cfg);
+                    st.setStatus("CO-PLAY: pick the SID module - .swm .sws .swt .swq");
+                }
+            },
             .home_rig => moveRigHome(allocator, sess, st, engine, rig, sid_ok, audio_ok),
             else => {},
         },

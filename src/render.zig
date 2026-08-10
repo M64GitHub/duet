@@ -199,11 +199,31 @@ pub fn wireHybrid(
 /// Give the engine one reSID instance per chip a SW module names — a
 /// .sws is two chips, a .swq four, and chip c's writes go to engine SID
 /// c (the same index the rig uses, so "chip 2" means one thing all the
-/// way down). Every chip lands CENTRED: SW modules carry no pan, and a
-/// centred chip returns unity as an early out, so a 1SID render stays
-/// byte-identical to what it was before multi-SID existed.
-pub fn addSwmSids(engine: *sid_eng.SidEngine, sm: *const swmod.SwModule, model: sid_eng.Model) !void {
-    for (0..sm.chips()) |c| try engine.setSid(c, model, .interpolate);
+/// way down).
+///
+/// X.2 — THE RIG SAYS WHAT EACH ONE IS. An SW module carries no model
+/// and no pan (its `sid_id` bytes are C64 ADDRESS selectors, not chip
+/// types), so those are DUET's to choose, and since s58 they live in the
+/// session's rig as chips with no channels. `chips` is that inventory:
+/// each entry's model wins, its pan is published, and a chip the rig
+/// does not describe falls back to `model` centred — which is exactly
+/// what every render did before, so a 1SID bounce is unmoved.
+pub fn addSwmSids(
+    engine: *sid_eng.SidEngine,
+    sm: *const swmod.SwModule,
+    model: sid_eng.Model,
+    chips: ?*const sidrig.Rig,
+) !void {
+    for (0..sm.chips()) |c| {
+        var m = model;
+        var pan: i8 = 0;
+        if (chips) |r| {
+            if (r.chips[c].model) |cm| m = @enumFromInt(@intFromEnum(cm));
+            pan = r.chips[c].pan;
+        }
+        try engine.setSid(c, m, .interpolate);
+        engine.pan[c].store(pan, .monotonic);
+    }
 }
 
 // ------------------------------------------------------------- the job
@@ -346,9 +366,13 @@ pub const Job = struct {
         self.mc.wire(&self.room, &self.room_gen, spec.sample_rate);
 
         if (spec.module != null) {
-            // M7 hybrid: designated SID channels play SWI instruments
+            // M7 hybrid: designated SID channels play SWI instruments.
+            // EITHER/OR, restated here (s58): a co-play job's rig carries
+            // the MODULE's chips now — model and pan, no channels — so
+            // the presence of an `.swm` is what says which half owns the
+            // engine, exactly as it does in the live session.
             if (spec.rig) |r| {
-                if (r.activeCount() > 0) {
+                if (spec.swm == null and r.activeCount() > 0) {
                     const e = try self.alloc.create(sid_eng.SidEngine);
                     self.engine = e;
                     e.* = sid_eng.SidEngine.init(spec.sample_rate);
@@ -363,7 +387,7 @@ pub const Job = struct {
                 const e = try self.alloc.create(sid_eng.SidEngine);
                 self.engine = e;
                 e.* = sid_eng.SidEngine.init(spec.sample_rate);
-                try addSwmSids(e, sm, spec.model);
+                try addSwmSids(e, sm, spec.model, if (spec.rig) |*r| r else null);
                 e.enabled.store(true, .release); // no lanes: player spans clock it
                 // I.4a GAP FIX: the co-play branch never wired the room —
                 // chip faders/EQs and per-voice mutes were dropped offline
@@ -387,7 +411,7 @@ pub const Job = struct {
             const e = try self.alloc.create(sid_eng.SidEngine);
             self.engine = e;
             e.* = sid_eng.SidEngine.init(spec.sample_rate);
-            try addSwmSids(e, sm, spec.model);
+            try addSwmSids(e, sm, spec.model, if (spec.rig) |*r| r else null);
             e.setLane(swrig.LANE_SONG, 50.0 * @as(f64, @floatFromInt(sm.header.fspeed)));
             // I.4a GAP FIX: runRenderSwm applied NO room and NO sid_mute
             // at all — a .zon's mixer was silently ignored (M18).

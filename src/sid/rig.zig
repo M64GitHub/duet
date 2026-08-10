@@ -313,6 +313,36 @@ pub const Rig = struct {
         };
     }
 
+    /// THE FILE'S CHIPS (s58, block X): the inventory an SW MODULE
+    /// dictates. `n` is the module's own chip count — a `.sws` is two, a
+    /// `.swq` four — and the entries it produces carry a model and a pan
+    /// and NO channels, because the module owns its voices and puts
+    /// nothing in the pattern grid.
+    ///
+    /// The distinction this exists to make: **a duet's chips are the
+    /// user's and come with columns; a module's chips are the file's and
+    /// come with none.** Everything derived — `sdMask`, `sdChanCount`,
+    /// `colCount` — already skips unbound voices, so adopting them
+    /// changes no view and no player wiring; what it buys is a place for
+    /// the MODEL and the PAN of each chip to live, be edited and be
+    /// saved, which an SW module has nowhere to put.
+    ///
+    /// A model already on a chip WINS (a `.zon` that named one), the
+    /// panning survives, and every chip above `n` parks. `it_channels`
+    /// is clamped because a live chip caps the IT side at the SD block's
+    /// home — a co-play IT half was measured before the module arrived.
+    pub fn adoptFileChips(self: Rig, n: usize, default_model: Model) Rig {
+        var r = self;
+        for (&r.chips, 0..) |*c, i| {
+            c.chans = @splat(UNBOUND);
+            if (i < n) {
+                if (c.model == null) c.model = default_model;
+            } else c.model = null;
+        }
+        r.it_channels = @intCast(@max(@as(usize, 1), @min(@as(usize, r.it_channels), r.itCap())));
+        return r;
+    }
+
     /// The free-form binding (`--sid-channels`, legacy projects).
     pub fn setChans(self: *Rig, chip: usize, chans: [VOICES]u8) Error!void {
         if (chip >= MAX_SIDS) return Error.ChipIndexOutOfRange;
@@ -742,4 +772,47 @@ test "model names round-trip the .zon spelling" {
     try t.expectEqual(@as(?Model, .mos6581), Model.parse("6581"));
     try t.expectEqual(@as(?Model, .mos8580), Model.parse("8580"));
     try t.expectEqual(@as(?Model, null), Model.parse("6582"));
+}
+
+// ---- X.2/X.3: THE FILE'S CHIPS ------------------------------------
+// The one derivation the shape-aware cockpit turns on, so it is pinned
+// here rather than discovered from a screenshot.
+
+test "adoptFileChips: the module's count, no columns, and nothing derived moves" {
+    var r = Rig.init();
+    r.it_channels = 16;
+    const two = r.adoptFileChips(2, .mos8580);
+    try t.expectEqual(@as(usize, 2), two.activeCount());
+    try t.expectEqual(@as(?Model, null), two.chips[2].model);
+    // the whole point: file-owned voices are UNBOUND, so every derived
+    // number behaves as if there were no chips on the grid at all
+    try t.expectEqual(@as(u64, 0), two.sdMask());
+    try t.expectEqual(@as(usize, 0), two.sdChanCount());
+    try t.expectEqual(@as(usize, 16), two.colCount());
+    try two.validate();
+}
+
+test "adoptFileChips: a declared model wins, the default fills the rest" {
+    var r = Rig.init();
+    r.chips[1].model = .mos6581; // as a .zon declared it
+    r.chips[1].pan = -40;
+    const two = r.adoptFileChips(2, .mos8580);
+    try t.expectEqual(@as(?Model, .mos8580), two.chips[0].model);
+    try t.expectEqual(@as(?Model, .mos6581), two.chips[1].model);
+    try t.expectEqual(@as(i8, -40), two.chips[1].pan); // pan survives
+}
+
+test "adoptFileChips: shrinking parks the chips the module does not need" {
+    const four = Rig.init().adoptFileChips(4, .mos8580);
+    const one = four.adoptFileChips(1, .mos8580);
+    try t.expectEqual(@as(usize, 1), one.activeCount());
+    try one.validate();
+}
+
+test "adoptFileChips: a wide IT half is clamped under the SD block's home" {
+    var r = Rig.init();
+    r.it_channels = 60; // legal with no chip live (the whole 64)
+    const one = r.adoptFileChips(1, .mos8580);
+    try t.expectEqual(@as(u8, IT_CAP), one.it_channels);
+    try one.validate(); // ... and the result is never an invalid rig
 }
