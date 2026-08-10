@@ -60,7 +60,7 @@ pub const Wid = enum(u8) {
     ins_mode,
     /// MOVE THE RIG HOME. A free-form binding (--sid-channels, or any
     /// project written before session 17) sits in the MIDDLE of the
-    /// grid; the fixed home is CH53-CH64. Raising IT COLS over a
+    /// grid; the fixed home is CH53-CH64. Raising IT CHANNELS over a
     /// free-form chip already migrates it, but only as a SIDE EFFECT of
     /// wanting more PCM columns — this is the same move asked for on
     /// purpose. HIDDEN when every live chip is already home, so the
@@ -427,13 +427,15 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     numChip(c, VAL_X + 12, 8, st, .tempo, m.tempo);
     // how many PCM columns the grid shows. Lowering it PARKS the rest —
     // their bytes stay, which is why the number is safe to fiddle with
-    c.putStr(VAL_X + 18, 8, "IT COLS", theme.chan_hdr, theme.bg);
-    numChip(c, VAL_X + 26, 8, st, .it_chans, st.rig.it_channels);
+    // (the label is four wider than the "IT COLS" it replaced — m64
+    // named it IT CHANNELS, and the row still lands inside 80)
+    c.putStr(VAL_X + 18, 8, "IT CHANNELS", theme.chan_hdr, theme.bg);
+    numChip(c, VAL_X + 30, 8, st, .it_chans, st.rig.it_channels);
     // and how far one Ctrl+Left/Right travels across them
-    c.putStr(VAL_X + 32, 8, "H-HOP", theme.chan_hdr, theme.bg);
-    numChip(c, VAL_X + 38, 8, st, .chan_hop, st.chan_hop);
-    c.putStr(VAL_X + 44, 8, "P-HOP", theme.chan_hdr, theme.bg);
-    numChip(c, VAL_X + 50, 8, st, .pat_hop, st.pat_hop);
+    c.putStr(VAL_X + 36, 8, "H-HOP", theme.chan_hdr, theme.bg);
+    numChip(c, VAL_X + 42, 8, st, .chan_hop, st.chan_hop);
+    c.putStr(VAL_X + 48, 8, "P-HOP", theme.chan_hdr, theme.bg);
+    numChip(c, VAL_X + 54, 8, st, .pat_hop, st.pat_hop);
 
     // ONE BREATH BETWEEN CHAPTERS (m64, s40 second sitting): a blank
     // row above each section rule wherever the height affords it —
@@ -529,7 +531,24 @@ fn fieldHint(st: *const hud.State, buf: []u8) ?[]const u8 {
         },
         .save_swm_as => "write the SID half's own module to a new .swm file",
         .export_swm => "the SD columns become a REAL SID-Wizard module - the rig picks the format",
-        .it_chans => "IT COLS: PCM columns on the grid  -  lowering PARKS the rest, their notes stay",
+        // THE HONEST LINE (IX.3): the count is a DISPLAY cap — the player
+        // has never read it — so a parked column with notes in it still
+        // sounds while nothing on screen draws it. Say so, permanently,
+        // on the page that owns the number; the nudge receipt scrolls
+        // away and this does not.
+        .it_chans => blk: {
+            const m = st.module orelse
+                break :blk "IT CHANNELS: PCM columns on the grid  -  ALT+UP/DOWN on the pattern page";
+            const parked = m.channelsWithCells(st.rig.it_channels, sidrig.MAX_CHANNELS);
+            break :blk if (parked > 0) std.fmt.bufPrint(
+                buf,
+                "IT CHANNELS: columns on the grid  -  {d} parked channel{s} above it STILL PLAY",
+                .{ parked, @as([]const u8, if (parked == 1) "" else "s") },
+            ) catch null else @as(
+                ?[]const u8,
+                "IT CHANNELS: PCM columns on the grid  -  nothing above it holds a note (ALT+UP/DOWN too)",
+            );
+        },
         .chan_hop => std.fmt.bufPrint(
             buf,
             "H-HOP: Ctrl+Left/Right jumps {d} channel{s} in the pattern grid  -  saved with the project",

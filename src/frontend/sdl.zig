@@ -508,16 +508,17 @@ pub const GuiFrontend = struct {
         const event: movy.input.KeyEvent =
             if (!kev.down) .Release else if (kev.repeat) .Repeat else .Press;
 
-        // arrows/home/end fold ctrl OVER shift into the TYPE and carry no
-        // flags; the '~' family and F-keys keep mods as flags — exactly
-        // movy's kitty decode
+        // arrows/home/end fold ctrl OVER shift into the TYPE; the '~'
+        // family and F-keys keep mods as flags — exactly movy's kitty
+        // decode. ALT is a FLAG on the arrows too (IX.2): it has no
+        // KeyType of its own, so `flagged` is what carries it here.
         switch (kev.scancode) {
-            c.SDL_SCANCODE_UP => return bare(if (ctrl) T.CtrlUp else if (shift) T.ShiftUp else T.Up, event),
-            c.SDL_SCANCODE_DOWN => return bare(if (ctrl) T.CtrlDown else if (shift) T.ShiftDown else T.Down, event),
-            c.SDL_SCANCODE_LEFT => return bare(if (ctrl) T.CtrlLeft else if (shift) T.ShiftLeft else T.Left, event),
-            c.SDL_SCANCODE_RIGHT => return bare(if (ctrl) T.CtrlRight else if (shift) T.ShiftRight else T.Right, event),
-            c.SDL_SCANCODE_HOME => return bare(if (ctrl) T.CtrlHome else if (shift) T.ShiftHome else T.Home, event),
-            c.SDL_SCANCODE_END => return bare(if (ctrl) T.CtrlEnd else if (shift) T.ShiftEnd else T.End, event),
+            c.SDL_SCANCODE_UP => return flagged(if (ctrl) T.CtrlUp else if (shift) T.ShiftUp else T.Up, event, shift, alt, ctrl),
+            c.SDL_SCANCODE_DOWN => return flagged(if (ctrl) T.CtrlDown else if (shift) T.ShiftDown else T.Down, event, shift, alt, ctrl),
+            c.SDL_SCANCODE_LEFT => return flagged(if (ctrl) T.CtrlLeft else if (shift) T.ShiftLeft else T.Left, event, shift, alt, ctrl),
+            c.SDL_SCANCODE_RIGHT => return flagged(if (ctrl) T.CtrlRight else if (shift) T.ShiftRight else T.Right, event, shift, alt, ctrl),
+            c.SDL_SCANCODE_HOME => return flagged(if (ctrl) T.CtrlHome else if (shift) T.ShiftHome else T.Home, event, shift, alt, ctrl),
+            c.SDL_SCANCODE_END => return flagged(if (ctrl) T.CtrlEnd else if (shift) T.ShiftEnd else T.End, event, shift, alt, ctrl),
             c.SDL_SCANCODE_PAGEUP => return flagged(T.PageUp, event, shift, alt, ctrl),
             c.SDL_SCANCODE_PAGEDOWN => return flagged(T.PageDown, event, shift, alt, ctrl),
             c.SDL_SCANCODE_DELETE => return flagged(T.Delete, event, shift, alt, ctrl),
@@ -772,6 +773,12 @@ pub const GuiFrontend = struct {
             .{ "sdown", PushSpec{ .scan = c.SDL_SCANCODE_DOWN, .mod = c.SDL_KMOD_LSHIFT } },
             .{ "sleft", PushSpec{ .scan = c.SDL_SCANCODE_LEFT, .mod = c.SDL_KMOD_LSHIFT } },
             .{ "sright", PushSpec{ .scan = c.SDL_SCANCODE_RIGHT, .mod = c.SDL_KMOD_LSHIFT } },
+            // the ALT arrows (IX.2) — ptydrive's own token names, so one
+            // key script reads the same for both harnesses
+            .{ "aup", PushSpec{ .scan = c.SDL_SCANCODE_UP, .mod = c.SDL_KMOD_LALT } },
+            .{ "adown", PushSpec{ .scan = c.SDL_SCANCODE_DOWN, .mod = c.SDL_KMOD_LALT } },
+            .{ "aleft", PushSpec{ .scan = c.SDL_SCANCODE_LEFT, .mod = c.SDL_KMOD_LALT } },
+            .{ "aright", PushSpec{ .scan = c.SDL_SCANCODE_RIGHT, .mod = c.SDL_KMOD_LALT } },
             .{ "enter", PushSpec{ .scan = c.SDL_SCANCODE_RETURN } },
             .{ "esc", PushSpec{ .scan = c.SDL_SCANCODE_ESCAPE } },
             .{ "tab", PushSpec{ .scan = c.SDL_SCANCODE_TAB } },

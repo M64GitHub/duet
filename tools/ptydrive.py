@@ -14,7 +14,8 @@ both kept showing the rig from before the switch.
 
 Key names: up/down/left/right, cup/cdown/cleft/cright (ctrl+arrows =
 the screen map, except on the pattern page where they hop channels),
-sup/sdown/sleft/sright (shift+arrows), c-/c= (ctrl+'-' and ctrl+'=',
+sup/sdown/sleft/sright (shift+arrows), aup/adown/aleft/aright
+(alt+arrows = IT CHANNELS and the zone jump), c-/c= (ctrl+'-' and ctrl+'=',
 sent as kitty CSI-u), enter, esc, tab, stab
 (shift+tab = previous screen), space, bksp, f1..f12, and ^x for a ctrl
 chord (^w ^s ^o ^n ^r ^f). Anything else is sent literally, so "abc"
@@ -44,6 +45,11 @@ KEYS = {
     "cright": E + "[1;5C", "cleft": E + "[1;5D",
     "sup": E + "[1;2A", "sdown": E + "[1;2B",
     "sright": E + "[1;2C", "sleft": E + "[1;2D",
+    # alt+arrows (IX.2): mods 3 = 1 + alt. The arrow keeps its own key
+    # type and carries the flag, so these are the same CSI family --
+    # IT CHANNELS on the vertical axis, THE ZONE JUMP on the horizontal.
+    "aup": E + "[1;3A", "adown": E + "[1;3B",
+    "aright": E + "[1;3C", "aleft": E + "[1;3D",
     "enter": "\r", "esc": E, "tab": "\t", "stab": E + "[Z", "space": " ",
     "bksp": "\x7f",
     "del": E + "[3~",

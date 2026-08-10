@@ -358,6 +358,73 @@ test "screen list: one face on the song rung and TAB is the old rule" {
     try t.expectEqual(Page.pattern, s.page());
 }
 
+// --------------------------------------------------------- THE ZONES
+//
+// IX.4, m64's ask: *"we need a way to comfortably switch between IT and
+// SID in the patternview ... on the MIXER page we can go 3 parts: IT
+// channels, SID channels, master."*
+//
+// SPLIT (rig.zig § SPLIT) already answers half of that question: it PINS
+// the scarce SID columns to the right edge so the many IT columns scroll
+// underneath them, and its own comment says it *"needs NO crossing key"*
+// — which is true of the VIEW and was never true of the CURSOR. At four
+// PCM columns walking across was four presses and nobody noticed; at
+// sixteen it is sixteen. **The split makes the far side visible; this
+// makes it reachable.**
+//
+// A zone is a run of adjacent indices that mean the same KIND of thing —
+// PCM columns, SID columns, the console's output section. One vocabulary
+// serves both pages because both are a single cursor walking a single
+// list, which is the same reason the mixer draws its pin the way the
+// grid does.
+
+pub const MAX_ZONES = 4;
+
+/// Where a jump lands: the index, and which zone it belongs to (the
+/// caller wants both — one to move the cursor, one to name it).
+pub const ZoneHop = struct { idx: usize, zone: usize };
+
+/// Which zone `idx` stands in. `starts` is the first index of each zone,
+/// ascending, beginning at 0 — so `&.{0}` is one zone and `&.{0, 16}` is
+/// two. An index past the end belongs to the last zone.
+pub fn zoneOf(idx: usize, starts: []const usize) usize {
+    var z: usize = 0;
+    for (starts, 0..) |s, i| {
+        if (idx >= s) z = i;
+    }
+    return z;
+}
+
+/// THE ZONE JUMP. Walks `dir` zones from wherever `idx` stands and
+/// answers where to land — `home[z]` if that remembered index still
+/// falls inside zone `z`, else the zone's first index. **It WRAPS**
+/// (m64's ruling; TAB's rack cycle is the precedent — a cycle you can
+/// fall out of is a key that sometimes does nothing).
+///
+/// null = there is only one zone, which is not a failure the caller
+/// should paper over: it is the moment to say WHY (no chip is on, or
+/// this grid has one kind of column), so the key explains itself
+/// instead of feeling broken.
+pub fn zoneJump(
+    idx: usize,
+    dir: i2,
+    n: usize,
+    starts: []const usize,
+    home: []const usize,
+) ?ZoneHop {
+    if (starts.len < 2 or n == 0) return null;
+    const from = zoneOf(idx, starts);
+    const z = if (dir > 0)
+        (from + 1) % starts.len
+    else
+        (from + starts.len - 1) % starts.len;
+    const first = @min(starts[z], n - 1);
+    const end = if (z + 1 < starts.len) @min(starts[z + 1], n) else n;
+    if (z < home.len and home[z] > first and home[z] < end)
+        return .{ .idx = home[z], .zone = z };
+    return .{ .idx = first, .zone = z };
+}
+
 // --------------------------------------------------- the wrapped button row
 
 // --------------------------------------------------- THE SLOT'S VERBS
@@ -469,6 +536,41 @@ pub fn wrapChipGroups(
         at = end;
     }
     return @max(rows, 1);
+}
+
+test "THE ZONES: two halves on the grid, three on the console, and it wraps" {
+    const none: []const usize = &.{};
+
+    // ONE zone is not a jump — the caller owes the user a reason
+    try t.expectEqual(@as(?ZoneHop, null), zoneJump(3, 1, 16, &.{0}, none));
+    try t.expectEqual(@as(?ZoneHop, null), zoneJump(3, 1, 0, &.{ 0, 4 }, none));
+
+    // the grid: sixteen PCM columns then three SID ones
+    const grid: []const usize = &.{ 0, 16 };
+    try t.expectEqual(@as(usize, 0), zoneOf(0, grid));
+    try t.expectEqual(@as(usize, 0), zoneOf(15, grid));
+    try t.expectEqual(@as(usize, 1), zoneOf(16, grid));
+    try t.expectEqual(ZoneHop{ .idx = 16, .zone = 1 }, zoneJump(3, 1, 19, grid, none).?);
+    // ... and BOTH directions cross the same seam, because two zones
+    // make the key a toggle
+    try t.expectEqual(ZoneHop{ .idx = 16, .zone = 1 }, zoneJump(3, -1, 19, grid, none).?);
+    try t.expectEqual(ZoneHop{ .idx = 0, .zone = 0 }, zoneJump(17, 1, 19, grid, none).?);
+
+    // the console: strips, chips, then the pinned output section
+    const console: []const usize = &.{ 0, 16, 17 };
+    try t.expectEqual(ZoneHop{ .idx = 16, .zone = 1 }, zoneJump(2, 1, 20, console, none).?);
+    try t.expectEqual(ZoneHop{ .idx = 17, .zone = 2 }, zoneJump(16, 1, 20, console, none).?);
+    try t.expectEqual(ZoneHop{ .idx = 0, .zone = 0 }, zoneJump(18, 1, 20, console, none).?); // wraps
+    try t.expectEqual(ZoneHop{ .idx = 16, .zone = 1 }, zoneJump(17, -1, 20, console, none).?);
+
+    // COMING BACK lands where you left, not at the zone's rail
+    try t.expectEqual(ZoneHop{ .idx = 5, .zone = 0 }, zoneJump(17, 1, 19, grid, &.{ 5, 0 }).?);
+    // ... but a remembered index the zone no longer holds is dropped
+    // (IT CHANNELS moves under the memory, so it has to be checked)
+    try t.expectEqual(ZoneHop{ .idx = 0, .zone = 0 }, zoneJump(17, 1, 19, grid, &.{ 40, 0 }).?);
+
+    // a zone start past the end still answers inside the list
+    try t.expectEqual(ZoneHop{ .idx = 3, .zone = 1 }, zoneJump(0, 1, 4, &.{ 0, 9 }, none).?);
 }
 
 test "THE SLOT'S VERBS: the two sets, and what they cost in columns" {

@@ -40,6 +40,11 @@ pub const Cell = struct {
 
 pub const MAX_CHANNELS: usize = 64;
 
+/// The narrowest a song ever DRAWS. Not a format rule — every `.it`
+/// carries all 64 channels — but a one-channel tune shown as one column
+/// is a page with nothing on it, so the derived width floors here.
+pub const MIN_CHANNELS: usize = 4;
+
 /// THE SHARED SILENCE (M27). 254 pattern slots × 64 rows × 64 channels
 /// of real storage would be 6 MB of nothing, so an untyped-in slot
 /// BORROWS this one read-only block instead — and that choice is what
@@ -779,8 +784,13 @@ pub const Module = struct {
         return n;
     }
 
-    /// Highest channel with any pattern content, +1 (min 4, max 64).
-    pub fn usedChannels(self: *const Module) usize {
+    /// Highest channel with any pattern content, +1 — or **null when
+    /// the song has none at all**, which is a different answer from
+    /// "four" and the one a fresh session needs (IX.1): an empty module
+    /// has no width to derive, so the caller supplies one instead of
+    /// inheriting a floor that was only ever meant to keep a one-channel
+    /// tune from drawing one column.
+    pub fn contentChannels(self: *const Module) ?usize {
         var max_chan: usize = 0;
         var any = false;
         for (self.patterns) |*pat| {
@@ -796,7 +806,41 @@ pub const Module = struct {
                 }
             }
         }
-        return if (any) @max(max_chan + 1, 4) else 4;
+        return if (any) max_chan + 1 else null;
+    }
+
+    /// Highest channel with any pattern content, +1 (min 4, max 64).
+    pub fn usedChannels(self: *const Module) usize {
+        return @max(self.contentChannels() orelse 0, MIN_CHANNELS);
+    }
+
+    /// Does this one channel hold anything, anywhere in the song? The
+    /// per-channel form of the same walk — what the bounce's stem list
+    /// ticks off and what tells a narrowed grid whether the columns it
+    /// stopped drawing are still making noise (IX.3).
+    pub fn channelHasCells(self: *const Module, chan: usize) bool {
+        if (chan >= MAX_CHANNELS) return false;
+        for (self.patterns) |*p| {
+            if (!p.live()) continue; // M27
+            var r: usize = 0;
+            while (r < p.rows) : (r += 1) {
+                if (!p.at(r, chan).isEmpty()) return true;
+            }
+        }
+        return false;
+    }
+
+    /// ... and how many channels from `from` up to (not including) `to`
+    /// hold notes. A narrowed IT CHANNELS parks columns without muting
+    /// them — the player has never read the count — so this is what the
+    /// receipt and the project screen say out loud (IX.3).
+    pub fn channelsWithCells(self: *const Module, from: usize, to: usize) usize {
+        var n: usize = 0;
+        var c: usize = from;
+        while (c < @min(to, MAX_CHANNELS)) : (c += 1) {
+            if (self.channelHasCells(c)) n += 1;
+        }
+        return n;
     }
 };
 
@@ -1036,6 +1080,24 @@ test "VIII.4: a fresh song opens with an EMPTY orderlist and no live pattern" {
     try t.expect(seeded.patterns[0].live());
     try t.expect(seeded.patterns[0].isBlank()); // live, and still empty
     try t.expect(!seeded.patterns[1].live());
+}
+
+test "contentChannels: no content is NULL, not four (IX.1)" {
+    const m = try Module.createSeeded(t.allocator, "t");
+    defer m.deinit();
+
+    // an empty song has no width to derive — which is a different fact
+    // from "four", and the one a fresh session needs to tell apart
+    try t.expectEqual(@as(?usize, null), m.contentChannels());
+    try t.expectEqual(MIN_CHANNELS, m.usedChannels()); // ... and the floor still holds
+
+    m.patterns[0].cells[0 * MAX_CHANNELS + 0] = .{ .note = 61 };
+    try t.expectEqual(@as(?usize, 1), m.contentChannels());
+    try t.expectEqual(MIN_CHANNELS, m.usedChannels()); // one column still draws four
+
+    m.patterns[0].cells[3 * MAX_CHANNELS + 9] = .{ .note = 61 };
+    try t.expectEqual(@as(?usize, 10), m.contentChannels());
+    try t.expectEqual(@as(usize, 10), m.usedChannels());
 }
 
 test "slot law: the counts walk down from the top, and patterns floor at 1" {

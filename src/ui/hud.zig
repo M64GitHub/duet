@@ -266,6 +266,15 @@ pub const State = struct {
     chan_scroll: usize = 0, // first visible COLUMN (see State.colChan)
     cursor_row: usize = 0,
     cursor_chan: usize = 0,
+    /// THE ZONE JUMP's memory (IX.4): the last COLUMN the cursor stood
+    /// on inside each zone, so ALT+LEFT/RIGHT reads as a toggle back to
+    /// where you were and not as a reset to the zone's first column. A
+    /// remembered index the zone no longer holds is dropped by
+    /// `screens.zoneJump` — IT CHANNELS can move under it.
+    zone_home: [screens.MAX_ZONES]usize = @splat(0),
+    /// ... and the console's own, because it is a different list with a
+    /// different cursor (and three zones instead of two).
+    mix_zone_home: [screens.MAX_ZONES]usize = @splat(0),
     // ---- THE MIXER (M17/I.3b) — the console's view state + mirrors.
     // The room/glance mirrors are copies of the Session's truth
     // (syncStateContent + the two headless dump builders — GOTCHAS:
@@ -564,7 +573,12 @@ pub const State = struct {
     /// SPLIT (F4): pin the SD block to the right edge and scroll the IT
     /// columns underneath it. Orthogonal to `grid` on purpose — see the
     /// layout() comment.
-    split: bool = false,
+    /// SPLIT: the SD block pinned to the right edge while the IT columns
+    /// scroll underneath (rig.zig § SPLIT). **On by default since IX.5** —
+    /// with sixteen PCM columns the SID half starts off-screen otherwise,
+    /// which is the exact problem the pin exists to solve. Inert without
+    /// live chips, so a pure IT song draws the same either way.
+    split: bool = true,
     /// ^W: how wide a channel column is. Session state like SPLIT and
     /// the pulse style — a glance, not a setting, so nothing saves it.
     col_view: ColView = .full,
@@ -786,6 +800,27 @@ pub const State = struct {
         }
         if (self.colChan(col)) |chan| return self.chanSilent(chan);
         return false;
+    }
+
+    /// THE GRID'S ZONES (IX.4): where the KIND of column changes, as the
+    /// first column of each run. What counts as a change depends on the
+    /// grid — the pure IT page splits at the SD block, the co-play grids
+    /// split where the IT block ends and the SW tracks begin, and the
+    /// pure SWM page has one kind of column and therefore no seam at all.
+    /// One entry back means ALT+LEFT/RIGHT has nothing to cross, which
+    /// the caller answers with a reason rather than a dead key.
+    pub fn zoneStarts(self: *const State, out: *[screens.MAX_ZONES]usize) []const usize {
+        out[0] = 0;
+        if (self.swmView() != null) return out[0..1];
+        const at: usize = if (self.unityOn())
+            self.unityItChans() // the IT block, then the SW tracks
+        else if (self.rig.sdChanCount() > 0)
+            self.rig.sdColStart() // the PCM columns, then the SD block
+        else
+            return out[0..1];
+        if (at == 0 or at >= self.used_chans) return out[0..1];
+        out[1] = at;
+        return out[0..2];
     }
 
     /// The view column the edit cursor sits in (the cursor itself stores

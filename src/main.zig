@@ -77,9 +77,22 @@ comptime {
 /// free-form and migrate on demand; new ones never have to.
 fn templateRig(model: sid_eng.Model) sidrig.Rig {
     var r = sidrig.Rig.init(); // chans are already the fixed home
-    r.it_channels = 4;
+    r.it_channels = sidrig.DEFAULT_IT_CHANNELS;
     r.chips[0].model = @enumFromInt(@intFromEnum(model));
     return r;
+}
+
+/// A MODULE'S PCM WIDTH, and the one place the two answers live
+/// (IX.1, m64's ruling): a song **with** content opens at the columns
+/// it uses, a song **without** any opens at the fresh default. `cap` is
+/// what the live rig leaves free — `IT_CAP` while a chip is on, the
+/// whole grid otherwise.
+fn itColsOf(m: *const itf.Module, cap: usize) u8 {
+    const want: usize = if (m.contentChannels()) |n|
+        @max(n, itf.MIN_CHANNELS)
+    else
+        sidrig.DEFAULT_IT_CHANNELS;
+    return @intCast(@max(@as(usize, 1), @min(want, cap)));
 }
 
 /// The legacy single-chip rig: `--sid-channels 4,5,6` and every
@@ -442,7 +455,12 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
     // key can reach needs a headless twin or it cannot be verified at
     // all (the --chan-view rule) — and s37's picker never had one.
     var start_fx: ?fxpick.Kind = null;
-    var start_split = false; // --split: boot with the SD block pinned (F4)
+    // SPLIT IS THE DEFAULT (IX.5, m64: *"I also think we have to display
+    // the patterns in SPLIT view by default"*) — with a wide IT side the
+    // SD block would otherwise start off-screen, which is exactly the
+    // problem the pin was built for. It is inert without live chips
+    // (splitLayout falls back to plain), so a pure IT song is unmoved.
+    var start_split = true; // --no-split boots unpinned; F4 toggles
     // --chan-view: ^W's boot twin, so --dump-screen can see the narrow
     // channel faces (the only way to verify them headlessly)
     var start_col_view: hud.ColView = .full;
@@ -633,6 +651,8 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             i += 1;
         } else if (std.mem.eql(u8, a, "--split")) {
             start_split = true; // F4's boot twin, so --dump-screen sees it
+        } else if (std.mem.eql(u8, a, "--no-split")) {
+            start_split = false; // ... and its other half, since IX.5
         } else if (std.mem.eql(u8, a, "--chan-view")) {
             if (i + 1 >= args.len) return usageError("--chan-view <full|ins|note>");
             const cv = args[i + 1];
@@ -1075,6 +1095,10 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                     .swm = p.raw_swm,
                     .swi = p.raw_swi,
                     .rig = p.rig,
+                    // a migration changes the FORMAT, not what the file
+                    // chose to say — so the field rides back exactly as
+                    // it came in (IX.1)
+                    .declare_it_channels = p.it_channels_declared,
                     .chan_hop = p.chan_hop,
                     .pat_hop = p.pat_hop,
                     .room = p.room,
@@ -1288,6 +1312,9 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             // over the file, and it stays one flag for the whole rig.
             if (sess.proj) |*p| {
                 sess.setRig(p.rig);
+                // a file that did not spell the width out gets it
+                // MEASURED instead of inferred (IX.1)
+                if (!p.it_channels_declared) sess.adoptItChannels();
                 sess.chan_hop = p.chan_hop;
                 sess.pat_hop = p.pat_hop;
                 sess.room = p.room; // THE ROOM rides the .zon (M17)
@@ -1420,6 +1447,14 @@ fn movyToInKey(k: anytype) ?keymap.InKey {
         .CtrlDown => .{ .special = .ctrl_down },
         .CtrlLeft => .{ .special = .ctrl_left },
         .CtrlRight => .{ .special = .ctrl_right },
+        // ALT ON THE ARROWS (IX.2). The arrow keeps its own type and
+        // carries the flag — same shape as the F-key row above, and the
+        // reason there is no `.AltUp`: Ctrl and Shift already spend four
+        // types each, and a third dimension would need eight more.
+        .Up => if (k.alt) .{ .special = .alt_up } else null,
+        .Down => if (k.alt) .{ .special = .alt_down } else null,
+        .Left => if (k.alt) .{ .special = .alt_left } else null,
+        .Right => if (k.alt) .{ .special = .alt_right } else null,
         else => null,
     };
 }
@@ -1653,14 +1688,7 @@ fn parseSeconds(s: []const u8) !u32 {
 /// (the transport stops at RENDER, the popup is modal — nothing can
 /// change underneath) and open SETUP.
 fn channelHasCells(m: *const itf.Module, chan: usize) bool {
-    for (m.patterns) |p| {
-        if (!p.live()) continue; // M27
-        var r: usize = 0;
-        while (r < p.rows) : (r += 1) {
-            if (!p.cells[r * itf.MAX_CHANNELS + chan].isEmpty()) return true;
-        }
-    }
-    return false;
+    return m.channelHasCells(chan); // the walk lives on the module (IX.3)
 }
 
 fn openExportPopup(sess: *Session, st: *hud.State) void {
@@ -2192,7 +2220,8 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\  --import-src <m>     boot with THE IMPORT's picker up over that
         \\                       .swm/.sws/.swt/.swq's bank - or an .it's
         \\                       samples (implies --page ins)
-        \\  --split              boot with the SID block pinned right (F4 toggles)
+        \\  --no-split           boot with the SID block UNpinned - it is pinned by
+        \\                       default since the IT side got wide (F4 toggles)
         \\  --viz <m>            visualizer mode, implies --page viz:
         \\                       vu|spectrum|duo|scope|copper|plasma
         \\  --bars <s>           VU/SPECTRUM bar style: normal|scanlines|gap
@@ -8371,11 +8400,35 @@ const Session = struct {
     /// Drop every chip: an .swm open, or an .it that brought its own
     /// channel count. Parked columns keep their bytes as always.
     fn clearRig(self: *Session) void {
-        var r = sidrig.Rig.init();
+        var r = sidrig.Rig.init(); // no chips left, so the cap is the whole grid
         r.it_channels = if (self.module) |m|
-            @intCast(@max(@as(usize, 1), @min(m.usedChannels(), sidrig.IT_CAP)))
+            itColsOf(m, r.itCap())
         else
-            4;
+            sidrig.DEFAULT_IT_CHANNELS;
+        self.setRig(r);
+    }
+
+    /// THE NEW SONG'S OWN WIDTH (IX.0, m64's report: *"it does not
+    /// update to what is in the IT, when I open different IT files
+    /// after each other"*). The column count is a property of the
+    /// FILE, so it has to be re-derived on EVERY `.it` open — it used
+    /// to happen only while `template_rig` was still true, which is
+    /// the FIRST open of a session and no other. The CHIPS are a
+    /// different fact and stay exactly where they are: this only
+    /// re-sizes the PCM side, under whatever the live rig leaves free.
+    fn adoptItChannels(self: *Session) void {
+        const m = self.module orelse return;
+        // the PCM columns are the ones BELOW the lowest bound voice —
+        // legacyRig's own rule, because a free-form rig sits mid-grid
+        var limit: usize = itColsOf(m, self.rig.itCap());
+        for (self.rig.chips) |c| {
+            if (c.model == null) continue;
+            for (c.chans) |ch| {
+                if (ch < sidrig.MAX_CHANNELS) limit = @min(limit, @as(usize, ch));
+            }
+        }
+        var r = self.rig;
+        r.setItChannels(@intCast(@max(@as(usize, 1), limit))) catch return;
         self.setRig(r);
     }
 
@@ -9533,6 +9586,13 @@ fn applyOpen(
                 // or the project rig)
                 sess.clearRig();
                 sess.template_rig = false;
+            } else {
+                // ... and EVERY other open takes the new song's width
+                // too (IX.0). This used to be the template branch's job
+                // alone, so only the first `.it` of a session was ever
+                // measured and every one after it wore the previous
+                // song's column count.
+                sess.adoptItChannels();
             }
         },
         .swm => {
@@ -9631,6 +9691,7 @@ fn applyOpen(
             // project's sid_channels + sid_model arrived as chip 0 in
             // project.buildRig, so nothing here has to know.
             sess.setRig(p.rig);
+            if (!p.it_channels_declared) sess.adoptItChannels(); // IX.1
             sess.chan_hop = p.chan_hop;
             sess.subtune = 0;
             sess.template_rig = false;
@@ -9824,6 +9885,9 @@ fn saveProjectFiles(
         .it = std.fs.path.basename(it_path),
         .swi = refs[0..nrefs],
         .rig = r,
+        // the width goes in the file only when the user moved it off
+        // what the song itself would answer (IX.1)
+        .declare_it_channels = r.it_channels != itColsOf(m, r.itCap()),
         .chan_hop = chan_hop,
         .pat_hop = pat_hop,
         .comment = comment,
@@ -10330,7 +10394,7 @@ fn migrateChipHome(m: *itf.Module, r: *sidrig.Rig, chip: usize) ?usize {
     return moved;
 }
 
-/// IT COLS: how many PCM columns the grid shows and the player feeds.
+/// IT CHANNELS: how many PCM columns the grid shows and the player feeds.
 /// Nothing is allocated or freed — the module is 64 wide either way — so
 /// lowering this PARKS columns and raising it hands them back with their
 /// bytes intact.
@@ -10338,7 +10402,7 @@ fn migrateChipHome(m: *itf.Module, r: *sidrig.Rig, chip: usize) ?usize {
 /// Raising it over a FREE-FORM chip is the one case that needs work
 /// rather than a refusal: the chip moves to its fixed home first,
 /// carrying its cells. m64 hit this immediately — every project that
-/// exists today is free-form, so IT COLS looked frozen everywhere.
+/// exists today is free-form, so IT CHANNELS looked frozen everywhere.
 fn setItCols(
     allocator: std.mem.Allocator,
     sess: *Session,
@@ -10357,11 +10421,11 @@ fn setItCols(
 
     if (new.setItChannels(want)) |_| {} else |err| switch (err) {
         error.ItChannelsZero => {
-            st.setStatus("IT COLS: a song needs at least one PCM column");
+            st.setStatus("IT CHANNELS: a song needs at least one PCM column");
             return;
         },
         error.ItChannelsOverCap => {
-            st.setStatus(std.fmt.bufPrint(&buf, "IT COLS 1-{d} while a chip is " ++
+            st.setStatus(std.fmt.bufPrint(&buf, "IT CHANNELS 1-{d} while a chip is " ++
                 "live - the SD block's home is CH53-CH64", .{new.itCap()}) catch "refused");
             return;
         },
@@ -10380,13 +10444,13 @@ fn setItCols(
                     moved += n;
                     homed += 1;
                 } else {
-                    st.setStatus("IT COLS: cannot move SID columns home - " ++
+                    st.setStatus("IT CHANNELS: cannot move SID columns home - " ++
                         "CH53-CH64 already hold pattern data");
                     return;
                 }
             }
             new.setItChannels(want) catch {
-                st.setStatus(std.fmt.bufPrint(&buf, "IT COLS refused: 1-{d} " ++
+                st.setStatus(std.fmt.bufPrint(&buf, "IT CHANNELS refused: 1-{d} " ++
                     "with a chip live", .{new.itCap()}) catch "refused");
                 return;
             };
@@ -10396,18 +10460,167 @@ fn setItCols(
     if (new.it_channels == before and homed == 0) return;
     applyRig(allocator, sess, st, engine, rig, sid_ok, audio_ok, new);
     if (homed > 0) {
-        st.setStatus(std.fmt.bufPrint(&buf, "IT COLS {d} - {d} SID chip{s} moved to " ++
+        st.setStatus(std.fmt.bufPrint(&buf, "IT CHANNELS {d} - {d} SID chip{s} moved to " ++
             "CH53+ ({d} cells), same place on screen", .{
             new.it_channels, homed, @as([]const u8, if (homed == 1) "" else "s"), moved,
         }) catch "moved home");
     } else if (new.it_channels < before) {
-        st.setStatus(std.fmt.bufPrint(&buf, "IT COLS {d} - CH{d:0>2}-CH{d:0>2} parked, " ++
-            "not deleted (raise it to get them back)", .{
-            new.it_channels, new.it_channels + 1, before,
-        }) catch "parked");
+        // ... and how many of the parked ones STILL SOUND. The count is
+        // a display cap, not a mute — the player has never read it — so
+        // narrowing can hide a channel that is still in the mix, which
+        // is M26's shape one axis over (content hidden by the view).
+        // Nothing else on screen would say so, so the receipt does.
+        const still = parkedButPlaying(sess, new.it_channels, before);
+        var rbuf: [16]u8 = undefined;
+        const range = if (new.it_channels + 1 == before)
+            std.fmt.bufPrint(&rbuf, "CH{d:0>2}", .{before}) catch "one"
+        else
+            std.fmt.bufPrint(&rbuf, "CH{d:0>2}-CH{d:0>2}", .{ new.it_channels + 1, before }) catch "some";
+        st.setStatus(if (still > 0)
+            std.fmt.bufPrint(&buf, "IT CHANNELS {d} - {s} parked, " ++
+                "{d} still PLAY (raise it to see them again)", .{
+                new.it_channels, range, still,
+            }) catch "parked"
+        else
+            std.fmt.bufPrint(&buf, "IT CHANNELS {d} - {s} parked, " ++
+                "all empty (raise it to get them back)", .{
+                new.it_channels, range,
+            }) catch "parked");
     } else {
-        st.setStatus(std.fmt.bufPrint(&buf, "IT COLS {d}", .{new.it_channels}) catch "");
+        st.setStatus(std.fmt.bufPrint(&buf, "IT CHANNELS {d}", .{new.it_channels}) catch "");
     }
+}
+
+/// How many channels between `from` and `to` (exclusive) hold notes the
+/// transport will still play while the grid no longer draws them (IX.3).
+fn parkedButPlaying(sess: *Session, from: u8, to: u8) usize {
+    const m = sess.module orelse return 0;
+    return m.channelsWithCells(from, to);
+}
+
+/// THE ALT ARROWS (IX.3/IX.4, m64's two asks in one gesture family).
+/// Both axes are about the same thing — *how much of the grid am I
+/// looking at, and which half of it am I standing in* — so they share a
+/// modifier and a dispatcher.
+///
+/// - **ALT+UP/DOWN** move IT CHANNELS, through the SAME `setItCols`
+///   road the project screen's chip uses. One owner means the receipt,
+///   the rig validation and the free-form-chip migration cannot drift
+///   between the two ways in (the s46 precedent: two roads to a value,
+///   one implementation).
+/// - **ALT+LEFT/RIGHT** jump the cursor between the grid's zones, and
+///   the console's. It WRAPS (m64's ruling).
+///
+/// Returns true when the key was spent — including on a REFUSAL, which
+/// is the point: a key that names why it did nothing is not a dead key.
+fn altArrow(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    engine: *sid_eng.SidEngine,
+    rig: *swrig.SidRig,
+    sid_ok: bool,
+    audio_ok: *bool,
+    act: keymap.Action,
+) bool {
+    switch (act) {
+        .it_chans_more, .it_chans_less => {
+            // m64: *"on song screen, in mixer, and pattern view - where
+            // channels are displayed"* — so the key lives on exactly
+            // those three pages and stays out of the way everywhere else
+            switch (st.page()) {
+                .pattern, .song, .mixer => {},
+                else => return false,
+            }
+            if (sess.module == null) {
+                st.setStatus("IT CHANNELS: this session has no IT song");
+                return true;
+            }
+            const d: i32 = if (act == .it_chans_more) 1 else -1;
+            setItCols(allocator, sess, st, engine, rig, sid_ok, audio_ok, @intCast(
+                std.math.clamp(@as(i32, sess.rig.it_channels) + d, 1, 64),
+            ));
+            return true;
+        },
+        .zone_prev, .zone_next => {
+            const dir: i2 = if (act == .zone_next) 1 else -1;
+            switch (st.page()) {
+                .pattern => return zoneJumpGrid(st, dir),
+                .mixer => return zoneJumpMixer(st, dir),
+                else => return false,
+            }
+        },
+        else => return false,
+    }
+}
+
+/// The grid half of the zone jump. The cursor stores a CHANNEL and the
+/// zones are COLUMNS, so the landing goes back through `colChan` — the
+/// same two lines `patternStep` ends on, for the same reason.
+fn zoneJumpGrid(st: *hud.State, dir: i2) bool {
+    var zbuf: [screens.MAX_ZONES]usize = undefined;
+    const starts = st.zoneStarts(&zbuf);
+    const cur = st.cursorCol();
+    const hop = screens.zoneJump(cur, dir, st.used_chans, starts, &st.zone_home) orelse {
+        st.setStatus(if (st.swmView() != null)
+            "ALT+L/R crosses IT <-> SID - this grid is SID columns only"
+        else if (st.swm != null)
+            "ALT+L/R crosses IT <-> SW - press 'v' for the UNITY grid"
+        else
+            "ALT+L/R crosses IT <-> SID - no chip is on (PROJECT arms one)");
+        return true;
+    };
+    st.zone_home[screens.zoneOf(cur, starts)] = cur;
+    st.cursor_chan = st.colChan(hop.idx) orelse hop.idx;
+    st.cursor_field = 0; // land on the note, whatever field you left
+
+    // WHICH HALF is the ZONE's answer, not the column's: an SD column
+    // is a channel too (52..63), so `colChan` says yes to both sides and
+    // the first cut of this receipt called the SID half "the IT half".
+    var buf: [96]u8 = undefined;
+    var lbuf: [4]u8 = undefined;
+    var nbuf: [8]u8 = undefined;
+    const name: []const u8 = if (st.colSwTrack(hop.idx)) |trk|
+        std.fmt.bufPrint(&nbuf, "SW{d:0>2}", .{trk + 1}) catch "SW"
+    else if (st.colChan(hop.idx)) |ch|
+        st.rig.label(@intCast(ch), &lbuf)
+    else
+        "";
+    const it_half = hop.zone == 0;
+    const n = if (it_half) @as(usize, st.rig.it_channels) else st.used_chans - starts[1];
+    st.setStatus(std.fmt.bufPrint(&buf, "{s} - the {s} half ({d} {s}{s})", .{
+        name,
+        if (it_half) "IT" else if (st.unityOn()) "SW" else "SID",
+        n,
+        if (it_half) "channel" else if (st.unityOn()) "track" else "voice",
+        @as([]const u8, if (n == 1) "" else "s"),
+    }) catch "");
+    return true;
+}
+
+/// ... and the console half. Three zones instead of two (m64's own
+/// split: IT channels, SID chips, the output section), off the strip
+/// list's own runs.
+fn zoneJumpMixer(st: *hud.State, dir: i2) bool {
+    const ctx = mixerview.ctxOf(st);
+    var sbuf: [mixedit.MAX_STRIPS]mixedit.StripRef = undefined;
+    const list = mixedit.strips(ctx, &sbuf);
+    var zbuf: [screens.MAX_ZONES]usize = undefined;
+    const starts = mixedit.zoneStarts(ctx, &zbuf);
+    const cur = st.mix_cur.strip;
+    const hop = screens.zoneJump(cur, dir, list.len, starts, &st.mix_zone_home) orelse {
+        st.setStatus("ALT+L/R walks CHANNELS / CHIPS / OUTPUT - this console has one section");
+        return true;
+    };
+    st.mix_zone_home[screens.zoneOf(cur, starts)] = cur;
+    st.mix_cur.strip = hop.idx;
+    mixedit.clamp(&st.mix_cur, ctx); // the slot lists differ per strip kind
+    st.setStatus(switch (list[hop.idx]) {
+        .chan => "THE IT CHANNELS - faders, pans and mutes are the SONG's own",
+        .chip => "THE SID CHIPS - one strip per live chip",
+        else => "THE OUTPUT SECTION - IT-SUM, MASTER, DYN",
+    });
+    return true;
 }
 
 /// THE HOME VERB (cockpit button, HISTORY s20). Same move
@@ -11400,7 +11613,7 @@ fn projNav(
                             var on = sess.rig;
                             on.setModel(ci, .mos8580) catch {
                                 st.setStatus(std.fmt.bufPrint(&sbuf, "SID {d}: needs " ++
-                                    "IT COLS <= {d} (the SD block lives at 53-64)", .{
+                                    "IT CHANNELS <= {d} (the SD block lives at 53-64)", .{
                                     ci + 1, sidrig.IT_CAP,
                                 }) catch "refused");
                                 break :blk true;
@@ -12571,6 +12784,22 @@ fn runSession(
                     if (k.type == .Enter and k.event == .Press and
                         st.page() == .pattern and
                         (insJump(sess, &st) or openFxPicker(sess, &st))) continue;
+                    // THE ALT ARROWS (IX.3/IX.4) — resolved through the
+                    // KEYMAP like every other command, but dispatched
+                    // HERE, ahead of the nav switch, for the reason the
+                    // picker above jumps the queue: alt rides as a FLAG
+                    // on an ordinary arrow and every page's nav handler
+                    // switches on the key TYPE alone, so `patternNav`
+                    // would eat an Alt+Up as a plain cursor move and the
+                    // command road would never see it.
+                    if (k.alt and k.event == .Press) {
+                        if (movyToInKey(k)) |ik| {
+                            if (km.action(ik)) |act| {
+                                if (altArrow(allocator, sess, &st, engine, rig, sid_ok, &audio_ok, act))
+                                    continue;
+                            }
+                        }
+                    }
                     // screen-local structural keys, then configurable actions
                     const consumed = switch (st.page()) {
                         .pattern => patternShiftEdit(&st, sess, rig, player_inst, &jam_hold, k) or
@@ -12783,6 +13012,14 @@ fn runSession(
                             },
                             .export_audio => openExportPopup(sess, &st),
                             .export_sample => exportSampleWav(sess, &st),
+                            // the four ALT-arrow actions are dispatched
+                            // ahead of the nav switch (the flag would
+                            // otherwise be eaten as a plain arrow), but
+                            // they are BINDINGS like any other and can
+                            // be moved to keys that reach this far —
+                            // so the one implementation answers here too
+                            .zone_prev, .zone_next, .it_chans_more, .it_chans_less => _ =
+                                altArrow(allocator, sess, &st, engine, rig, sid_ok, &audio_ok, act),
                             .undo_list => {
                                 st.undo_popup = !st.undo_popup;
                                 st.undo_scroll = 0;

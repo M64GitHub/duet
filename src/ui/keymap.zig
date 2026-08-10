@@ -77,6 +77,18 @@ pub const Action = enum {
     /// Bounce the SELECTED P## sample as a .wav at its own c5speed
     /// (I.4d, the editor-road rider). ^B — the other free chord.
     export_sample,
+    /// THE ZONE JUMP (IX.4, m64): the cursor teleports between the
+    /// halves of the grid — IT columns / SID columns, and on the mixer
+    /// the third one, the output section. Alt+Left/Right, and it WRAPS
+    /// (his ruling; TAB's rack cycle is the precedent). SPLIT keeps the
+    /// far side VISIBLE; this is what makes it REACHABLE.
+    zone_prev,
+    zone_next,
+    /// IT CHANNELS ± 1 from the pattern page (IX.3) — the same knob the
+    /// project screen carries, on the screen where you notice you want
+    /// it. Alt+Up/Down, matching the zone jump's axis-for-axis logic.
+    it_chans_more,
+    it_chans_less,
 };
 
 /// Non-character keys the layout can bind (mirrors the movy KeyTypes
@@ -89,6 +101,9 @@ pub const SpecialKey = enum {
     alt_f7, alt_f8, alt_f9, alt_f10, alt_f11, alt_f12,
     tab, shift_tab, enter,
     ctrl_up, ctrl_down, ctrl_left, ctrl_right,
+    // the ALT arrows (IX.2) — movy had been throwing the flag away on
+    // this whole family, so Alt+Up used to arrive as a bare Up
+    alt_up, alt_down, alt_left, alt_right,
 };
 
 /// One incoming key, as main.zig hands it over.
@@ -247,6 +262,8 @@ fn parseKey(tok: []const u8) Error!InKey {
         .{ "enter", .enter }, .{ "ctrl+up", .ctrl_up },
         .{ "ctrl+down", .ctrl_down }, .{ "ctrl+left", .ctrl_left },
         .{ "ctrl+right", .ctrl_right },
+        .{ "alt+up", .alt_up },       .{ "alt+down", .alt_down },
+        .{ "alt+left", .alt_left },   .{ "alt+right", .alt_right },
     };
     for (specials) |entry| {
         if (std.mem.eql(u8, lower, entry[0])) return .{ .special = entry[1] };
@@ -359,6 +376,13 @@ const DEFAULT_BINDINGS = [_]struct { Action, []const u8 }{
     .{ .chan_solo, "alt+f10" },
     .{ .export_audio, "ctrl+e" },
     .{ .export_sample, "ctrl+b" },
+    // THE ALT ARROWS (IX.3/IX.4). One axis each and both about the same
+    // thing — how much of the grid you are looking at, and which half of
+    // it you are standing in.
+    .{ .zone_prev, "alt+left" },
+    .{ .zone_next, "alt+right" },
+    .{ .it_chans_more, "alt+up" },
+    .{ .it_chans_less, "alt+down" },
 };
 
 pub fn default() Keymap {
@@ -415,6 +439,10 @@ pub fn describe(a: Action) []const u8 {
         .chan_solo => "SOLO channel (glance)",
         .export_audio => "EXPORT AUDIO (bounce)",
         .export_sample => "export P## as WAV",
+        .zone_prev => "jump: IT <- SID half",
+        .zone_next => "jump: IT -> SID half",
+        .it_chans_more => "IT CHANNELS +1",
+        .it_chans_less => "IT CHANNELS -1",
     };
 }
 

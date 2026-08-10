@@ -274,6 +274,11 @@ pub const Project = struct {
     /// here as a single chip, so nothing downstream has to know which
     /// version it was read from.
     rig: sidrig.Rig,
+    /// Did the FILE spell `.it_channels` out? When it did not, the rig
+    /// above carries an inference — and the caller, who has the module
+    /// the inference was about, measures the song instead (IX.1). Same
+    /// rule as an `.it` open: *if the file says, obey; if not, measure.*
+    it_channels_declared: bool,
     /// The pattern editor's channel hop (Ctrl+Left/Right), clamped to
     /// 1..MAX_HOP. Never 0 — a stride of zero is a key that does nothing.
     chan_hop: u8,
@@ -382,6 +387,7 @@ pub fn load(gpa: std.mem.Allocator, path: []const u8) Error!Project {
         .raw_swm = null,
         .raw_swi = &.{},
         .rig = buildRig(&raw),
+        .it_channels_declared = raw.it_channels != null,
         .chan_hop = clampHop(raw.chan_hop orelse 1),
         .pat_hop = clampHop(raw.pat_hop orelse 4),
         .room = .{},
@@ -539,6 +545,16 @@ pub const SaveSpec = struct {
     /// chip and the default column count emits neither, so a plain IT
     /// project stays as short as it ever was.
     rig: sidrig.Rig = sidrig.Rig.init(),
+    /// Does `.it_channels` go in the file at all (IX.1)? A live chip
+    /// always declares it; without one the field used to be dropped on
+    /// the floor unconditionally, so a pure-IT project could not
+    /// remember its own width. The VALUE always comes from `rig` — this
+    /// is only the omit-when-virgin question, and it belongs to the
+    /// CALLER because only the caller knows what a load would infer
+    /// instead: a save compares the rig against the module's own
+    /// derived width, a `--resave` declares exactly what the source
+    /// file declared.
+    declare_it_channels: bool = false,
     /// The pattern editor's channel hop. The default (1) writes nothing.
     chan_hop: u8 = 1,
     pat_hop: u8 = 4,
@@ -737,7 +753,10 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
         .it = spec.it,
         .swm = spec.swm,
         .swi = spec.swi,
-        .it_channels = if (n_chips > 0) spec.rig.it_channels else null,
+        .it_channels = if (n_chips > 0 or spec.declare_it_channels)
+            spec.rig.it_channels
+        else
+            null,
         .sids = if (n_chips > 0) chips[0..n_chips] else null,
         // the default hop writes nothing: a file gains a line only when
         // the song asked for one
@@ -1164,6 +1183,50 @@ test "project: an empty comment and an empty rig write nothing at all" {
     try std.testing.expect(std.mem.indexOf(u8, written, ".comment") == null);
     try std.testing.expect(std.mem.indexOf(u8, written, ".sids") == null);
     try std.testing.expect(std.mem.indexOf(u8, written, ".it_channels") == null);
+}
+
+test "project: a chipless project can declare its own IT CHANNELS (IX.1)" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try tmp.dir.realpath(".", &buf);
+    var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = try std.fmt.bufPrint(&pbuf, "{s}/wide.zon", .{dir});
+
+    // no chips, but a width the song itself would NOT answer with: the
+    // field used to be dropped on the floor whenever the rig was empty,
+    // so a pure-IT project could never remember how wide it was.
+    var r = sidrig.Rig.init();
+    r.it_channels = 24;
+    try save(gpa, path, .{ .name = "wide", .it = "w.it", .rig = r, .declare_it_channels = true });
+    {
+        const written = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
+        defer gpa.free(written);
+        try std.testing.expect(std.mem.indexOf(u8, written, ".it_channels = 24") != null);
+        try std.testing.expect(std.mem.indexOf(u8, written, ".sids") == null);
+    }
+    // ... and it comes back declared, so the loader hands it through
+    // instead of letting the caller measure the song (IX.1)
+    {
+        var p = try load(gpa, path);
+        defer p.deinit();
+        try std.testing.expect(p.it_channels_declared);
+        try std.testing.expectEqual(@as(u8, 24), p.rig.it_channels);
+    }
+    // the same rig with the flag down writes nothing and loads
+    // UNDECLARED — which is what tells the caller to measure
+    try save(gpa, path, .{ .name = "wide", .it = "w.it", .rig = r });
+    {
+        const written = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
+        defer gpa.free(written);
+        try std.testing.expect(std.mem.indexOf(u8, written, ".it_channels") == null);
+    }
+    {
+        var p = try load(gpa, path);
+        defer p.deinit();
+        try std.testing.expect(!p.it_channels_declared);
+    }
 }
 
 test "project: the session chord table round-trips — empty writes nothing" {

@@ -342,7 +342,13 @@ fn drawPattern(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, rx: usize, 
     fixed(p, lx, y, "ARROWS", "field to field, PGUP/HOME");
     y += 1;
     fixed(p, lx, y, "^LT/RT", "hop N channels: H-HOP");
-    y += 2;
+    y += 1;
+    // IX.4/IX.3: the two keys the wide IT side made necessary
+    for ([_]kb.Action{ .zone_next, .it_chans_more, .it_chans_less }) |a| {
+        kv(p, lx, y, lw, km, a);
+        y += 1;
+    }
+    y += 1;
     for ([_]kb.Action{
         .pattern_next,     .pattern_prev,
         .pattern_hop_next, .pattern_hop_prev,
@@ -669,7 +675,7 @@ fn drawProject(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, top: usize)
     y += 1;
     fixed(p, lx, y, "ENTER", "edit field / run button (ESC reverts text)");
     y += 1;
-    fixed(p, lx, y, "digits", "type into SPEED/TEMPO/IT COLS/H-HOP");
+    fixed(p, lx, y, "digits", "type into SPEED/TEMPO/IT CHANNELS/H-HOP");
     y += 1;
     fixed(p, lx, y, "SHIFT+..", "LT/RT nudge 1  UP/DN nudge 10");
     y += 1;

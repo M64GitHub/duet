@@ -32,6 +32,7 @@
 const std = @import("std");
 const dsp = @import("../audio/dsp.zig");
 const ordedit = @import("ordedit.zig");
+const screens = @import("screens.zig"); // THE ZONES — shared with the grid
 
 pub const MAX_STRIPS = 52 + 4 + 3; // PCM cap + chips + IT-SUM + MASTER + DYN
 
@@ -134,6 +135,34 @@ pub fn strips(ctx: Ctx, buf: *[MAX_STRIPS]StripRef) []StripRef {
 /// How many strips of the list belong to the PIN (the output section).
 pub fn pinnedCount(ctx: Ctx) usize {
     return if (ctx.has_module) 3 else 2;
+}
+
+/// THE CONSOLE'S ZONES (IX.4, m64: *"on the MIXER page we can go 3
+/// parts: IT channels, SID channels, master"*). The strip list already
+/// IS those three runs in that order, so this only names where each one
+/// starts — and an EMPTY run is not a zone, or ALT+RIGHT on a chipless
+/// song would stop at a boundary with nothing behind it.
+pub fn zoneStarts(ctx: Ctx, out: *[screens.MAX_ZONES]usize) []const usize {
+    const runs = [_]usize{
+        if (ctx.has_module) @min(ctx.it_channels, 52) else 0, // the CH strips
+        blk: {
+            var c: usize = 0;
+            for (ctx.chips) |on| {
+                if (on) c += 1;
+            }
+            break :blk c;
+        },
+        pinnedCount(ctx), // IT-SUM / MASTER / DYN
+    };
+    var n: usize = 0;
+    var at: usize = 0;
+    for (runs) |len| {
+        if (len == 0) continue;
+        out[n] = at;
+        n += 1;
+        at += len;
+    }
+    return out[0..n];
 }
 
 pub fn slotsOf(ref: StripRef) []const Slot {

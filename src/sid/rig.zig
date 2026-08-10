@@ -61,6 +61,18 @@ pub const SD_BASE: usize = MAX_CHANNELS - MAX_SD_CHANS; // 52
 /// IT columns available while any chip is live.
 pub const IT_CAP: usize = SD_BASE; // 52
 
+/// WHAT A FRESH SONG OPENS AT (IX.1, m64's ruling). A song with no
+/// content has no width to derive — `usedChannels()` answers 4 for the
+/// empty module the same way it answers 4 for a one-channel tune — and
+/// four columns is a SID-Wizard shape, not an Impulse one: schism opens
+/// on the whole grid and DUET opened on a quarter of a duet. So the
+/// fresh roads take this number and the loaded ones keep deriving:
+/// **a song with content opens at its own width, a song without one
+/// opens here.** It is the number ALT+UP/DOWN moves, so it is a
+/// starting point and not a rail — sixteen is what fits a 140-column
+/// window with the SD block pinned beside it.
+pub const DEFAULT_IT_CHANNELS: u8 = 16;
+
 /// Chip model. Values match sid/engine.zig's Model (a C-ABI enum this
 /// module deliberately does not import); main.zig converts across with
 /// @intFromEnum behind a comptime assert.
