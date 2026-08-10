@@ -439,8 +439,11 @@ pub fn describe(a: Action) []const u8 {
         .chan_solo => "SOLO channel (glance)",
         .export_audio => "EXPORT AUDIO (bounce)",
         .export_sample => "export P## as WAV",
-        .zone_prev => "jump: IT <- SID half",
-        .zone_next => "jump: IT -> SID half",
+        // the ZONES are named by the PAGE (the grid's two halves, the
+        // console's three sections), so the describe stays neutral and
+        // each help page adds the nouns on the line below it
+        .zone_prev => "jump to the PREV zone",
+        .zone_next => "jump to the NEXT zone",
         .it_chans_more => "IT CHANNELS +1",
         .it_chans_less => "IT CHANNELS -1",
     };

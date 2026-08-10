@@ -218,7 +218,9 @@ fn drawBody(
         2 => drawSong(p, lx, rx, 0),
         3 => drawPattern(p, km, lx, lw, rx, 0),
         4 => drawInstruments(p, km, lx, lw, rx, 0),
-        5 => drawVolfx(p, lx, 0),
+        // the mixer page is literal keys but for the ZONE JUMP, which is
+        // a real bindable action and renders off the live keymap (IX.7)
+        5 => drawVolfx(p, km, lx, lw, 0),
         else => drawViz(p, lx, 0),
     }
 }
@@ -344,7 +346,11 @@ fn drawPattern(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, rx: usize, 
     fixed(p, lx, y, "^LT/RT", "hop N channels: CH-HOP");
     y += 1;
     // IX.4/IX.3: the two keys the wide IT side made necessary
-    for ([_]kb.Action{ .zone_next, .it_chans_more, .it_chans_less }) |a| {
+    kv(p, lx, y, lw, km, .zone_next);
+    y += 1;
+    fixed(p, lx, y, "", "IT half <-> SID half");
+    y += 1;
+    for ([_]kb.Action{ .it_chans_more, .it_chans_less }) |a| {
         kv(p, lx, y, lw, km, a);
         y += 1;
     }
@@ -690,13 +696,21 @@ fn drawProject(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, top: usize)
     p.str(lx + 9, y, "(first save opens the name dialog)", theme.text_dim, theme.bg);
 }
 
-fn drawVolfx(p: *Pane, lx: usize, top: usize) void {
+fn drawVolfx(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, top: usize) void {
     var y = top;
     sec(p, lx, y, "THE MIXER (a studio console)");
     y += 1;
+    // the three sideways moves in order of stride: one strip, CH-HOP
+    // strips, a whole section
     fixed(p, lx, y, "LT/RT", "walk strips (CH.. SID.. | IT-SUM MASTER DYN)");
     y += 1;
     fixed(p, lx, y, "^LT/RT", "hop CH-HOP strips at a time (the grid's stride)");
+    y += 1;
+    for ([_]kb.Action{ .zone_prev, .zone_next }) |a| {
+        kv(p, lx, y, lw, km, a);
+        y += 1;
+    }
+    fixed(p, lx, y, "", "CHANNELS / CHIPS / OUTPUT, and it wraps");
     y += 1;
     fixed(p, lx, y, "UP/DN", "walk slots (LVL PAN MUT SOL EQ LO MID HI)");
     y += 1;
