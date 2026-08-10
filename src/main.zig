@@ -2801,6 +2801,7 @@ fn runDumpScreen(
     // page that drew nothing at all was invisible to every dump test,
     // because the dump left `ins_scroll` at 0 and got lucky)
     st.clampRackScroll(insview.listHeight(canvas.h, &st));
+    mixerview.clampMixScroll(&st, canvas.w); // ... and the console's (IX.7)
     syncPattern(&st);
 
     drawPage(&canvas, &st, km);
@@ -3866,7 +3867,6 @@ fn mixerNav(
     sess: *Session,
     st: *hud.State,
     player_inst: ?*pl.Player,
-    cols: usize,
     k: anytype,
 ) bool {
     const zero64: [64]u8 = @splat(0);
@@ -3914,22 +3914,11 @@ fn mixerNav(
     var lb: [4]u8 = undefined;
     var msg: [72]u8 = undefined;
     switch (act) {
-        .moved => {
-            // keep the cursor visible in the scroll region (the pin is
-            // always on screen, so it never scrolls)
-            const n_scroll = blk: {
-                var buf: [mixedit.MAX_STRIPS]mixedit.StripRef = undefined;
-                break :blk mixedit.strips(ctx, &buf).len -
-                    mixedit.pinnedCount(ctx);
-            };
-            if (st.mix_cur.strip < n_scroll) {
-                const vis = mixerview.visibleStrips(st, cols);
-                if (st.mix_cur.strip < st.mix_scroll)
-                    st.mix_scroll = st.mix_cur.strip;
-                if (st.mix_cur.strip >= st.mix_scroll + vis)
-                    st.mix_scroll = st.mix_cur.strip + 1 - vis;
-            }
-        },
+        // the scroll-follow moved to `mixerview.clampMixScroll` and runs
+        // once a FRAME (IX.7): living here it covered the walk and
+        // nothing else, so the zone jump could park the cursor
+        // off-screen
+        .moved => {},
         .chan_field => |cf| {
             applyChanFieldByChan(sess, st, player_inst, cf.chan, cf.field, cf.val);
             st.setStatus(std.fmt.bufPrint(&msg, "{s} {s} {d}{s}", .{
@@ -12817,7 +12806,7 @@ fn runSession(
                                 insNav(allocator, sess, &st, engine, rig, sid_ok, &audio_ok, k, &dlg, &cfg)),
                         .visualizer => vizNav(&st, k),
                         .project => projNav(allocator, &st, sess, &dlg, &cfg, engine, rig, sid_ok, &audio_ok, model, k),
-                        .mixer => mixerNav(sess, &st, player_inst, cols, k),
+                        .mixer => mixerNav(sess, &st, player_inst, k),
                     };
                     if (consumed) {
                         // projNav's NEW rebuilds the whole graph — the
@@ -13652,6 +13641,8 @@ fn runSession(
             st.cursor_chan = st.colChan(st.used_chans -| 1) orelse 0;
         }
         hud.clampChanScroll(&st, cols);
+        // ... and the console's own, for the same reason one page over
+        mixerview.clampMixScroll(&st, cols);
 
         // WHICH FACES THE ARRANGE RUNG HAS. The IT one exists while
         // there is an IT song, the SWM one while there is a .swm — so

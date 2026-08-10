@@ -75,6 +75,37 @@ pub fn visibleStrips(st: *const hud.State, w: usize) usize {
     return (w - GUTTER - pin_w) / STRIP_W;
 }
 
+/// CURSOR-FOLLOW for the console's horizontal scroll — `hud.clampChanScroll`
+/// one page over, and it exists for the reason that one does: **the
+/// derivation the screen depends on has to belong to a road every cursor
+/// move takes, not to one key handler.**
+///
+/// It used to live inline in `mixerNav`'s `.moved` branch, which covered
+/// the walk and nothing else — so IX.4's zone jump moved the cursor onto
+/// a chip strip sixteen faders off-screen and the cursor simply vanished
+/// (m64: *"the cursor gets invisible, cause the SID columns are not
+/// visible"*). Called once a frame now, and by the dump path, so every
+/// road that can move `mix_cur` is covered by construction.
+///
+/// The PIN never scrolls: the output section is always on screen, which
+/// is what makes crossing the seam free. A cursor inside it only has to
+/// leave the scroll region alone.
+pub fn clampMixScroll(st: *hud.State, w: usize) void {
+    const ctx = ctxOf(st);
+    var buf: [mixedit.MAX_STRIPS]mixedit.StripRef = undefined;
+    const n_scroll = mixedit.strips(ctx, &buf).len - mixedit.pinnedCount(ctx);
+    const vis = @min(visibleStrips(st, w), n_scroll);
+    if (st.mix_cur.strip < n_scroll) {
+        if (st.mix_cur.strip < st.mix_scroll) st.mix_scroll = st.mix_cur.strip;
+        if (st.mix_cur.strip >= st.mix_scroll + vis)
+            st.mix_scroll = st.mix_cur.strip + 1 - vis;
+    }
+    // ... and never leave the region scrolled past its own end (the
+    // strip count shrinks under it when IT CHANNELS drops or a chip
+    // parks — the rack's own s53 lesson)
+    if (st.mix_scroll + vis > n_scroll) st.mix_scroll = n_scroll -| vis;
+}
+
 fn stripName(st: *const hud.State, ref: mixedit.StripRef, buf: *[10]u8) []const u8 {
     return switch (ref) {
         .chan => |c| std.fmt.bufPrint(buf, "CH{d:0>2}", .{c + 1}) catch "CH",
