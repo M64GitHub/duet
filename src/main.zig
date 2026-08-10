@@ -282,6 +282,24 @@ fn initSwiPool(
     return .{ .insts = list, .names = nm, .paths = ph, .dirty = fl };
 }
 
+/// THE ADDRESS SPACE BELONGS TO THE SESSION, NOT TO THE DOCUMENT
+/// (s58, m64's report: *"when I say NEW in the project screen and jump
+/// to the SID instruments screen: empty list, and I can not import or
+/// edit any of them"*).
+///
+/// `deinitContent` frees the pool along with the song, because a `.zon`
+/// open brings its own; every OTHER road in builds the next one through
+/// `initSwiPool`, so "all 36 slots exist" held everywhere except the
+/// three NEW verbs, which have no file to load and so left the session
+/// holding a ZERO-slot pool. The rack then drew the S## section with
+/// nothing in it — no slot to select, so no slot to edit or import
+/// into. A fresh session gets exactly what a launch with no `.swi`
+/// arguments hands over: `CAP` blank slots.
+fn freshSwiPool(allocator: std.mem.Allocator, sess: *Session) void {
+    sess.swi_pool.deinit(allocator);
+    sess.swi_pool = initSwiPool(allocator, &.{}, &.{}, &.{}) catch .{};
+}
+
 /// Load .swi files (explicit paths + optional directory), sorted by name
 /// within the directory. A file that cannot be read or parsed — and an
 /// EMPTY entry, which is how a `.zon` spells a slot the user cleared —
@@ -8545,10 +8563,20 @@ fn buildGraph(
         if (sid_ok and sm.chips() > 1)
             addSwmSids(engine, sm, sess.sid_model) catch {};
     }
-    // M7 hybrid: the IT player clocks the SID from its tick spans
-    if (sess.module != null and sess.sid_chan_count > 0 and sid_ok and
-        sess.swi_pool.count() > 0)
-    {
+    // M7 hybrid: the IT player clocks the SID from its tick spans.
+    //
+    // THE ARMED CHIP IS THE WHOLE TEST (s58). It used to want a
+    // NON-EMPTY POOL as well, and that was a leftover from before the
+    // slot law: the pool is an ADDRESS SPACE now (36 slots from the
+    // first frame), and an instrument appears in it by an in-place
+    // EDIT that no graph rebuild follows. So a fresh duet — chip armed,
+    // every slot blank — wired no SID at all, and the S## the user then
+    // authored in S01 was audible from the JAM (which reads the live
+    // array) and silent from the GRID forever after, because nothing
+    // ever went back and wired it. `wireHybrid` takes the whole address
+    // space, so wiring it EMPTY costs nothing and every slot filled
+    // later is live the moment it is filled.
+    if (sess.module != null and sess.sid_chan_count > 0 and sid_ok) {
         try wireHybrid(
             allocator,
             sess.player_inst.?,
@@ -11110,6 +11138,7 @@ fn newProject(
     teardownGraph(allocator, sess, engine, rig, sid_ok);
     sess.deinitContent(allocator);
     sess.module = itf.Module.createEmpty(allocator, "untitled") catch null;
+    freshSwiPool(allocator, sess); // the S## slots are a SESSION fact
     sess.setRig(templateRig(sess.sid_model));
     sess.template_rig = true;
     sess.dirty = false;
@@ -11176,6 +11205,10 @@ fn newItSession(
     teardownGraph(allocator, sess, engine, rig, sid_ok);
     sess.deinitContent(allocator);
     sess.module = itf.Module.createEmpty(allocator, "untitled") catch null;
+    // ... in a pure-IT session too: the rack HIDES the S## section
+    // while no chip is armed, and arming one on the cockpit turns this
+    // into a duet — which must find its slots waiting
+    freshSwiPool(allocator, sess);
     sess.clearRig();
     sess.template_rig = false;
     sess.dirty = false;
@@ -11227,6 +11260,7 @@ fn newSwmSession(
     teardownGraph(allocator, sess, engine, rig, sid_ok);
     sess.deinitContent(allocator);
     sess.sw_module = sm;
+    freshSwiPool(allocator, sess); // ... and exactly as `duet song.swm` boots
     sess.clearRig();
     sess.template_rig = false;
     sess.dirty = false;
