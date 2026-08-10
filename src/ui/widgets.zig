@@ -49,7 +49,13 @@ pub fn frame(
 // printable key and claims ESC (revert) — the caller must route keys
 // here BEFORE the global ESC-quits rule and the keymap.
 
-pub const FormKind = enum { button, num, text };
+/// `cycle` is a BUTTON WHOSE LABEL IS ITS VALUE — the SIDS table's MODEL
+/// and PAN switches, where pressing the thing walks a small ring instead
+/// of doing something. ENTER still activates it like any button (the
+/// caller walks its ring forward), and Shift+arrows STEP it either way:
+/// a switch that only moves in one direction is the one control on the
+/// page that does not answer to the LSDJ hand every value in DUET does.
+pub const FormKind = enum { button, num, text, cycle };
 
 /// One focusable element: caller's id + a grid position for arrow
 /// navigation. Rows need not be dense; cols order widgets in a row.
@@ -69,8 +75,8 @@ pub const FormKey = union(enum) {
     esc,
     backspace,
     char: u8,
-    /// Shift+arrows on a num field (LSDJ-style): ±1 left/right, ±10
-    /// up/down. The caller owns the value, so this is an event ask.
+    /// Shift+arrows on a num or cycle field (LSDJ-style): ±1 left/right,
+    /// ±10 up/down. The caller owns the value, so this is an event ask.
     adjust: i16,
 };
 
@@ -80,6 +86,11 @@ pub const FormEvent = union(enum) {
     activated: u8, // button id (ENTER)
     num_commit: struct { id: u8, val: u32 }, // parsed entry; caller clamps
     num_adjust: struct { id: u8, delta: i16 }, // shift+arrows; caller clamps
+    /// Shift+arrows on a `.cycle` switch: the SIGN is the direction the
+    /// ring should walk, the MAGNITUDE the coarseness (±1 the arrow keys'
+    /// fine step, ±10 up/down's). The caller owns the ring — this only
+    /// says which way and how hard.
+    cycled: struct { id: u8, delta: i16 },
     edit_begin: u8, // text field wants editing: call startEdit(current)
     text_commit: u8, // editText() holds the result
     text_cancel,
@@ -165,7 +176,7 @@ pub const Form = struct {
             .left => return self.move(0, -1),
             .right => return self.move(0, 1),
             .enter => switch (w.kind) {
-                .button => return .{ .activated = w.id },
+                .button, .cycle => return .{ .activated = w.id },
                 .text => return .{ .edit_begin = w.id },
                 .num => return self.commitNum() orelse .moved,
             },
@@ -180,9 +191,13 @@ pub const Form = struct {
                 }
                 return .moved;
             },
-            .adjust => |d| if (w.kind == .num) {
-                self.num_len = 0; // a pending entry yields to the nudge
-                return .{ .num_adjust = .{ .id = w.id, .delta = d } };
+            .adjust => |d| switch (w.kind) {
+                .num => {
+                    self.num_len = 0; // a pending entry yields to the nudge
+                    return .{ .num_adjust = .{ .id = w.id, .delta = d } };
+                },
+                .cycle => return .{ .cycled = .{ .id = w.id, .delta = d } },
+                .button, .text => {},
             },
             .esc => {},
         }
@@ -360,6 +375,29 @@ test "form: shift-adjust nudges num fields, falls through elsewhere" {
     try t.expectEqualStrings("", f.numEntry());
     // buttons/text: not consumed
     f.focus = 1;
+    try t.expectEqual(FormEvent.none, f.key(.{ .adjust = 1 }));
+}
+
+// The SIDS table's two switches are VALUES wearing a button's chrome, so
+// they answer to both hands: ENTER walks the ring forward (all a button
+// can say), Shift+arrows step it whichever way the arrow points. m64,
+// session 59: "as opposed to pressing enter".
+test "form: a cycle switch answers ENTER and shift-arrows both" {
+    const ROWS = [_]FormWidget{
+        .{ .id = 0, .kind = .cycle, .row = 0, .col = 0 }, // MODEL
+        .{ .id = 1, .kind = .cycle, .row = 0, .col = 1 }, // PAN
+        .{ .id = 2, .kind = .button, .row = 1, .col = 0 }, // SAVE
+    };
+    var f = Form{ .widgets = &ROWS };
+    try t.expectEqual(@as(u8, 0), f.key(.enter).activated);
+    const fine = f.key(.{ .adjust = -1 });
+    try t.expectEqual(@as(i16, -1), fine.cycled.delta);
+    try t.expectEqual(@as(u8, 0), fine.cycled.id);
+    _ = f.key(.right);
+    try t.expectEqual(@as(u8, 1), f.key(.{ .adjust = 1 }).cycled.id);
+    try t.expectEqual(@as(i16, 10), f.key(.{ .adjust = 10 }).cycled.delta);
+    // a plain button is not a value: the keymap still gets the key
+    f.focus = 2;
     try t.expectEqual(FormEvent.none, f.key(.{ .adjust = 1 }));
 }
 

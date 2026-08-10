@@ -493,6 +493,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
     var start_play = false; // --play: autostart playback (player behavior)
     var start_open = false; // --page open: boot with the file dialog up
     var start_len = false; // --page ptnlen: the pattern-length popup up
+    var start_newsw = false; // --page newsw: the NEW SWM... format picker
     var start_undo = false; // --page undo: the history popup up
     var start_export = false; // --page export: THE BOUNCE popup up
     var start_savereport = false; // --page savereport: VIII.5's popup up
@@ -785,6 +786,9 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             } else if (std.mem.eql(u8, pg, "ptnlen")) blk: {
                 start_len = true; // the 'l' popup over the pattern grid
                 break :blk .pattern;
+            } else if (std.mem.eql(u8, pg, "newsw")) blk: {
+                start_newsw = true; // X.7's picker over the cockpit
+                break :blk .project;
             } else if (std.mem.eql(u8, pg, "undo")) blk: {
                 start_undo = true; // the ^U history over the pattern grid
                 break :blk .pattern;
@@ -1287,7 +1291,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 try dumpSwi(inst, fname);
             }
         },
-        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, if (wavs_pending) wav_files.items else &.{}, start_page, start_viz, start_bars, sid_channels, sid_chan_count, sid_model orelse .mos8580, cli_rig, grid, start_help, start_open, start_len, start_undo, start_export, start_savereport, export_state, start_fx, start_swi, start_smp, start_chords, start_seed, start_import, start_ins_page, start_split, start_col_view, &km),
+        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, if (wavs_pending) wav_files.items else &.{}, start_page, start_viz, start_bars, sid_channels, sid_chan_count, sid_model orelse .mos8580, cli_rig, grid, start_help, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, export_state, start_fx, start_swi, start_smp, start_chords, start_seed, start_import, start_ins_page, start_split, start_col_view, &km),
         .sid_test => |maybe_wav| try runSidTest(allocator, maybe_wav, sid_model orelse .mos6581),
         .swi_test => |maybe_wav| try runSwiTest(allocator, maybe_wav, &swi_pool, sid_model orelse .mos8580),
         .render => {
@@ -1427,14 +1431,14 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                     std.process.exit(1);
                 };
                 defer fe.deinit(allocator);
-                try runSession(gui_fe.GuiFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_undo, start_export, start_savereport, export_state, start_fx, start_swi, start_smp, start_chords, start_seed, start_import, start_ins_page, start_split, start_col_view);
+                try runSession(gui_fe.GuiFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, export_state, start_fx, start_swi, start_smp, start_chords, start_seed, start_import, start_ins_page, start_split, start_col_view);
             } else {
                 var fe = term_fe.TermFrontend.init(allocator) catch |err| switch (err) {
                     error.TermTooSmall => return, // the message already printed
                     else => return err,
                 };
                 defer fe.deinit(allocator);
-                try runSession(term_fe.TermFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_undo, start_export, start_savereport, export_state, start_fx, start_swi, start_smp, start_chords, start_seed, start_import, start_ins_page, start_split, start_col_view);
+                try runSession(term_fe.TermFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, export_state, start_fx, start_swi, start_smp, start_chords, start_seed, start_import, start_ins_page, start_split, start_col_view);
             }
         },
     }
@@ -2664,6 +2668,7 @@ fn runDumpScreen(
     help_open: bool,
     open_dlg: bool,
     len_popup: bool,
+    newsw_popup: bool,
     undo_popup: bool,
     export_popup: bool,
     save_popup: bool,
@@ -2718,6 +2723,7 @@ fn runDumpScreen(
     st.syncFaces();
     st.setPage(page);
     if (help_open) st.help_page = helpview.pageIndexFor(page);
+    st.newsw_popup = newsw_popup;
     st.len_popup = len_popup;
     // the live key's rule, twinned: the cursor on an SW column makes
     // the popup the PHRASE face (a pure .swm grid boots on one)
@@ -2900,6 +2906,7 @@ fn drawPage(canvas: *canvas_mod.TextCanvas, st: *hud.State, km: *const keymap.Ke
         .visualizer => vizview.drawText(canvas, st),
     }
     if (st.len_popup) hud.drawLenPopup(canvas, st);
+    if (st.newsw_popup) hud.drawNewSwPopup(canvas, st);
     if (st.goto_popup) hud.drawGotoPopup(canvas, st);
     if (st.undo_popup) hud.drawUndoPopup(canvas, st);
     if (st.fx_popup) hud.drawFxPopup(canvas, st);
@@ -5064,7 +5071,7 @@ fn openSwiSaveDialog(
     const n = @min(nm.len, stem.len);
     for (nm[0..n], 0..) |ch, j| stem[j] = std.ascii.toLower(ch);
     st.swi_save_idx = @intCast(i);
-    dlg.openForSave(.swi, sessFileMode(sess), cfg, if (n > 0) stem[0..n] else "instrument");
+    dlg.openForSave(.swi, sessFileMode(sess), cfg, if (n > 0) stem[0..n] else "instrument", null);
 }
 
 /// Write one pool instrument to `path` and adopt it as the slot's file.
@@ -7798,6 +7805,19 @@ fn sessFileMode(sess: *const Session) hud.FileMode {
         sess.rig.activeCount() > 0,
         sess.swi_pool.count(),
     );
+}
+
+/// X.7 — WHICH OF THE FOUR NAMES THIS SESSION'S SID HALF WEARS (s59).
+/// A module names its own chips; a duet's rig names them for the
+/// exporter. Both roads end in the same sentence — *the chip count
+/// picks the extension, never the CLI and never a context enum* — and
+/// this is the one place that says it, so the save dialog's suffix and
+/// the EXPORT button's label cannot drift apart. Before the picker made
+/// 2-4 chip sessions easy to CREATE, a `.sws` saved itself as `.swm`:
+/// a file whose name lied about the magic inside it.
+fn sessSwmExt(sess: *const Session) []const u8 {
+    if (sess.sw_module) |sm| return swmod.extForChips(sm.chips());
+    return swmod.extForChips(exportChipCount(sess.rig));
 }
 
 fn sessionDirty(sess: *const Session) bool {
@@ -11111,7 +11131,7 @@ fn saveAction(
         if (sess.swm_path == null) {
             // a session-born module (NEW SWM, IV.3): the first save
             // picks the file — the bare-.it precedent, ^S is SAVE-AS
-            dlg.openForSave(.swm, sessFileMode(sess), cfg, "untitled");
+            dlg.openForSave(.swm, sessFileMode(sess), cfg, "untitled", sessSwmExt(sess));
             return;
         }
         if (writeSessionSwm(allocator, sess, st)) {
@@ -11135,7 +11155,7 @@ fn saveAction(
     // first, which closes s37's noted half-step.
     if (sessFileMode(sess) == .it) {
         const mp = sess.module_path orelse {
-            dlg.openForSave(.module, sessFileMode(sess), cfg, "untitled");
+            dlg.openForSave(.module, sessFileMode(sess), cfg, "untitled", null);
             return;
         };
         _ = writeSessionIt(allocator, sess, st, mp);
@@ -11145,7 +11165,7 @@ fn saveAction(
         std.fs.path.stem(mp)
     else
         "untitled";
-    dlg.openForSave(.project, sessFileMode(sess), cfg, def);
+    dlg.openForSave(.project, sessFileMode(sess), cfg, def, null);
 }
 
 /// What the cockpit's SWM button MEANS in this session shape. One
@@ -11389,13 +11409,20 @@ fn newItSession(
     st.setStatus("NEW IT SONG: untitled, pure PCM - ORDERLIST EMPTY (N on SONG)");
 }
 
-/// NEW SWM (IV.3, the star of the drop-in-SID-Wizard push): a fresh
-/// 1SID tune from scratch — the session becomes SWM-only authoring,
-/// exactly the shape `duet song.swm` boots into, except the
+/// NEW SWM… (IV.3, the star of the drop-in-SID-Wizard push; the picker
+/// is s59): a fresh tune from scratch — the session becomes SWM-only
+/// authoring, exactly the shape `duet song.swm` boots into, except the
 /// module was born here (swmod.createTemplate — VIII.4: **the way
 /// SID-Wizard opens**, the one-row orderlist `01 02 03` over three
 /// empty 64-row phrases, SW's own saw-solo as W01). `^S` opens the
-/// save dialog and writes the .swm.
+/// save dialog and writes the file.
+///
+/// `chips` picks the FORMAT, and nothing else in here changes: the
+/// module names its own chip count, `adoptSwmChips` hands the rig
+/// exactly that many, and the save dialog gets the extension from the
+/// same layout (`.swm/.sws/.swt/.swq`). A 4SID tune opens with twelve
+/// tracks on twelve phrases and an instrument cap of 22 — which the
+/// receipt says, because it is the number that will bite first.
 fn newSwmSession(
     allocator: std.mem.Allocator,
     sess: *Session,
@@ -11405,8 +11432,9 @@ fn newSwmSession(
     sid_ok: bool,
     audio_ok: *bool,
     model: sid_eng.Model,
+    chips: usize,
 ) void {
-    const sm = swmod.createTemplate(allocator) catch {
+    const sm = swmod.createTemplate(allocator, chips) catch {
         st.setStatus("NEW SWM: out of memory");
         return;
     };
@@ -11439,7 +11467,24 @@ fn newSwmSession(
     };
     st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
     syncStateContent(st, sess, rig, sid_ok);
-    st.setStatus("NEW SWM: untitled 1SID - orderlist 01 02 03, W01 saw-solo");
+    // the receipt names the three numbers this choice just fixed: what
+    // it will save as, how many voices came with it, and the cap that
+    // shrinks under a bigger rig (36 > 29 > 26 > 22)
+    var sbuf: [112]u8 = undefined;
+    const n = sm.chips();
+    st.setStatus(std.fmt.bufPrint(&sbuf, "NEW {s}: untitled {d}SID - {d} tracks on phrases 01-{X:0>2}, " ++
+        "W01 saw-solo, ins cap {d}", .{
+        swExtUpperBuf(n, sbuf[96..]), n, sm.tracks(), sm.tracks(), projview.swInstCap(n),
+    }) catch "NEW SWM: untitled - orderlist 01 02 03, W01 saw-solo");
+}
+
+/// ".SWS" — the extension as a receipt spells it (projview's own
+/// `swExtUpper` is private to the view; this is the status line's).
+fn swExtUpperBuf(chips: usize, buf: []u8) []const u8 {
+    const e = projview.swExt(chips);
+    const n = @min(e.len, buf.len);
+    for (buf[0..n], e[0..n]) |*o, c| o.* = std.ascii.toUpper(c);
+    return buf[0..n];
 }
 
 /// VIII.5 — THE SAVE REPORT, taken right after a save WROTE a song
@@ -11641,6 +11686,127 @@ fn newGateOk(
     return true;
 }
 
+/// THE MODEL SWITCH, one step. `dir` says which way the ring walks:
+/// ENTER's forward (+1), or whichever way a SHIFT+arrow points (X.6,
+/// s59) — the same hand that nudges every other value on the page. Every
+/// stop is reversible (a parked chip keeps its columns' bytes), so no
+/// step needs a confirm gate, only a receipt.
+fn cycleChipModel(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    engine: *sid_eng.SidEngine,
+    rig: *swrig.SidRig,
+    sid_ok: bool,
+    audio_ok: *bool,
+    ci: usize,
+    dir: i8,
+) void {
+    var sbuf: [96]u8 = undefined;
+    var new = sess.rig;
+    // X.3 — A FILE-OWNED CHIP CANNOT BE PARKED: the module needs exactly
+    // its own count, so the switch is a MODEL flip and never an on/off.
+    // (The rows past the count are hidden, so this is the belt.) A
+    // two-stop ring reads the same walked either way, so `dir` is moot.
+    if (sess.sw_module) |sm| {
+        if (ci >= sm.chips()) {
+            st.setStatus(std.fmt.bufPrint(&sbuf, "this tune has {d} SID{s} - " ++
+                "the module names the count", .{
+                sm.chips(), @as([]const u8, if (sm.chips() == 1) "" else "s"),
+            }) catch "");
+            return;
+        }
+        const flip: sidrig.Model =
+            if (new.chips[ci].model == .mos8580) .mos6581 else .mos8580;
+        new.chips[ci].model = flip;
+        applyRig(allocator, sess, st, engine, rig, sid_ok, audio_ok, new);
+        st.setStatus(std.fmt.bufPrint(&sbuf, "SID {d}: MOS {s} - " ++
+            "DUET's choice, the .swm carries no chip type", .{
+            ci + 1, flip.name(),
+        }) catch "model");
+        return;
+    }
+    // the duet's own ring: off > 8580 > 6581 > off, and backwards too
+    const was = sess.rig.chips[ci].model;
+    const next: ?sidrig.Model = blk: {
+        const m = was orelse break :blk if (dir >= 0) .mos8580 else .mos6581;
+        break :blk switch (m) {
+            .mos8580 => if (dir >= 0) .mos6581 else null,
+            .mos6581 => if (dir >= 0) null else .mos8580,
+        };
+    };
+    new.setModel(ci, next) catch {
+        st.setStatus(std.fmt.bufPrint(&sbuf, "SID {d}: needs " ++
+            "IT CHANNELS <= {d} (the SD block lives at 53-64)", .{
+            ci + 1, sidrig.IT_CAP,
+        }) catch "refused");
+        return;
+    };
+    applyRig(allocator, sess, st, engine, rig, sid_ok, audio_ok, new);
+    const mm = next orelse {
+        st.setStatus(std.fmt.bufPrint(&sbuf, "SID {d} OFF - its columns " ++
+            "are parked, not deleted (switch on to get them back)", .{
+            ci + 1,
+        }) catch "chip off");
+        return;
+    };
+    if (was != null) {
+        // (no strandedByCap here: cycling the MODEL of a chip that is
+        // already on moves no cap at all)
+        st.setStatus(std.fmt.bufPrint(&sbuf, "SID {d}: MOS {s}", .{
+            ci + 1, mm.name(),
+        }) catch "model");
+    } else if (!strandedByCap(sess, st, ci)) {
+        st.setStatus(std.fmt.bufPrint(&sbuf, "SID {d} ON ({s}) - " ++
+            "{d} voices, exports {s}, instrument cap {d}", .{
+            ci + 1,
+            mm.name(),
+            new.sdChanCount(),
+            projview.swExt(new.activeCount()),
+            projview.swInstCap(new.activeCount()),
+        }) catch "chip on");
+    }
+}
+
+/// THE PAN SWITCH, one step. ENTER walks the five stops forward; a
+/// SHIFT+arrow steps it whichever way it points, FINE (±5, left/right)
+/// or COARSE (a whole stop, up/down) — the LSDJ ±1/±10 split, spelled in
+/// the units a stereo field is read in. A .swm carries no stereo field,
+/// so this is DUET's number in every session shape and rides the .zon.
+fn stepChipPan(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    engine: *sid_eng.SidEngine,
+    rig: *swrig.SidRig,
+    sid_ok: bool,
+    audio_ok: *bool,
+    ci: usize,
+    dir: i8,
+    coarse: bool,
+) void {
+    // a parked chip draws no PAN switch at all (hiddenMask), so this is
+    // the belt — reachable only from the [SWM] form, where nothing parks
+    if (sess.rig.chips[ci].model == null) {
+        st.setStatus("that chip is off - switch its MODEL on first");
+        return;
+    }
+    const cur = sess.rig.chips[ci].pan;
+    const want: i32 = if (coarse)
+        (if (dir >= 0) projview.nextPan(cur) else projview.prevPan(cur))
+    else
+        @as(i32, cur) + @as(i32, dir) * 5;
+    var new = sess.rig;
+    new.setPan(ci, @intCast(std.math.clamp(want, -100, 100))) catch return;
+    applyRig(allocator, sess, st, engine, rig, sid_ok, audio_ok, new);
+    var sbuf: [96]u8 = undefined;
+    var pbuf: [5]u8 = undefined;
+    st.setStatus(std.fmt.bufPrint(&sbuf, "SID {d} pan {s} " ++
+        "(DUET's mix - .swm carries no stereo field)", .{
+        ci + 1, std.mem.trim(u8, projview.panLabel(new.chips[ci].pan, &pbuf), " "),
+    }) catch "pan");
+}
+
 /// Project-page keys: drive the cockpit form and apply what it commits.
 /// Returns true when the key was consumed.
 fn projNav(
@@ -11688,27 +11854,33 @@ fn projNav(
                 newProject(allocator, sess, st, engine, rig, sid_ok, audio_ok, model),
             .new_it => if (newGateOk(sess, st, was_confirm, .new_it, "NEW IT: unsaved changes - ENTER again discards them"))
                 newItSession(allocator, sess, st, engine, rig, sid_ok, audio_ok, model),
-            .new_swm => if (newGateOk(sess, st, was_confirm, .new_swm, "NEW SWM: unsaved changes - ENTER again discards them"))
-                newSwmSession(allocator, sess, st, engine, rig, sid_ok, audio_ok, model),
+            // ... except NEW SWM…, whose gate moved INTO the picker
+            // (X.7): opening a chooser destroys nothing, and the ENTER
+            // that names a format is the one that discards the session
+            .new_swm => {
+                st.newsw_popup = true;
+                st.newsw_sel = 0;
+                st.setStatus("NEW SW TUNE: pick the format - the chip count is the tune's, and final");
+            },
             // CO-PLAY's own save road: the SID half already IS a
             // module — write it somewhere new (the save row's
             // conditional button)
             .save_swm_as => {
                 const def = if (sess.swm_path) |sp| std.fs.path.stem(sp) else "untitled";
-                dlg.openForSave(.swm, sessFileMode(sess), cfg, def);
+                dlg.openForSave(.swm, sessFileMode(sess), cfg, def, sessSwmExt(sess));
             },
             .save => saveAction(allocator, sess, st, dlg, cfg),
             .save_as => {
                 if (sess.module == null and sess.sw_module != null) {
                     // the .swm editor's SAVE AS — a new .swm file
                     const def = if (sess.swm_path) |sp| std.fs.path.stem(sp) else "untitled";
-                    dlg.openForSave(.swm, sessFileMode(sess), cfg, def);
+                    dlg.openForSave(.swm, sessFileMode(sess), cfg, def, sessSwmExt(sess));
                 } else if (sessFileMode(sess) == .it) {
                     // [IT] saves .it ONLY (s42, m64's ruling) — SAVE AS
                     // included; the cockpit's SID switches are the road
                     // to a project when one is wanted
                     const def = if (sess.module_path) |mp| std.fs.path.stem(mp) else "untitled";
-                    dlg.openForSave(.module, sessFileMode(sess), cfg, def);
+                    dlg.openForSave(.module, sessFileMode(sess), cfg, def, null);
                 } else {
                     const def = if (sess.module_path) |mp|
                         std.fs.path.stem(mp)
@@ -11716,7 +11888,7 @@ fn projNav(
                         std.fs.path.stem(sp)
                     else
                         "untitled";
-                    dlg.openForSave(.project, sessFileMode(sess), cfg, def);
+                    dlg.openForSave(.project, sessFileMode(sess), cfg, def, null);
                 }
             },
             // THE SOUNDS SWITCH (I.2d): IT's instrument/sample mode.
@@ -11764,84 +11936,32 @@ fn projNav(
             // THE SIDS TABLE. The MODEL switch cycles off > 8580 > 6581
             // > off; the PAN switch walks its five stops. Both are
             // reversible — a parked chip keeps its columns' bytes — so
-            // neither needs a confirm gate, only a receipt.
-            .chip0, .chip1, .chip2, .chip3, .pan0, .pan1, .pan2, .pan3 => {
-                const ci = projview.widChip(id).?;
-                var new = sess.rig;
-                var sbuf: [96]u8 = undefined;
-                if (projview.widIsPan(id)) {
-                    if (new.chips[ci].model == null) {
-                        st.setStatus("that chip is off - switch its MODEL on first");
-                    } else {
-                        new.chips[ci].pan = projview.nextPan(new.chips[ci].pan);
-                        applyRig(allocator, sess, st, engine, rig, sid_ok, audio_ok, new);
-                        st.setStatus(std.fmt.bufPrint(&sbuf, "SID {d} pan {d} " ++
-                            "(DUET's mix - .swm carries no stereo field)", .{
-                            ci + 1, new.chips[ci].pan,
-                        }) catch "pan");
-                    }
-                } else if (sess.sw_module) |sm| {
-                    // X.3 — A FILE-OWNED CHIP CANNOT BE PARKED: the
-                    // module needs exactly its own count, so the switch
-                    // is a MODEL flip and never an on/off. (The rows past
-                    // the count are hidden, so this is the belt.)
-                    if (ci >= sm.chips()) {
-                        st.setStatus(std.fmt.bufPrint(&sbuf, "this tune has {d} SID{s} - " ++
-                            "the module names the count", .{
-                            sm.chips(), @as([]const u8, if (sm.chips() == 1) "" else "s"),
-                        }) catch "");
-                    } else {
-                        const flip: sidrig.Model =
-                            if (new.chips[ci].model == .mos8580) .mos6581 else .mos8580;
-                        new.chips[ci].model = flip;
-                        applyRig(allocator, sess, st, engine, rig, sid_ok, audio_ok, new);
-                        st.setStatus(std.fmt.bufPrint(&sbuf, "SID {d}: MOS {s} - " ++
-                            "DUET's choice, the .swm carries no chip type", .{
-                            ci + 1, flip.name(),
-                        }) catch "model");
-                    }
-                } else {
-                    const next: ?sidrig.Model = switch (new.chips[ci].model orelse
-                        return blk: {
-                            // off -> 8580, unless the IT side is too wide
-                            var on = sess.rig;
-                            on.setModel(ci, .mos8580) catch {
-                                st.setStatus(std.fmt.bufPrint(&sbuf, "SID {d}: needs " ++
-                                    "IT CHANNELS <= {d} (the SD block lives at 53-64)", .{
-                                    ci + 1, sidrig.IT_CAP,
-                                }) catch "refused");
-                                break :blk true;
-                            };
-                            applyRig(allocator, sess, st, engine, rig, sid_ok, audio_ok, on);
-                            if (!strandedByCap(sess, st, ci))
-                                st.setStatus(std.fmt.bufPrint(&sbuf, "SID {d} ON (8580) - " ++
-                                    "{d} voices, exports {s}, instrument cap {d}", .{
-                                    ci + 1,
-                                    on.sdChanCount(),
-                                    projview.swExt(on.activeCount()),
-                                    projview.swInstCap(on.activeCount()),
-                                }) catch "chip on");
-                            break :blk true;
-                        }) {
-                        .mos8580 => .mos6581,
-                        .mos6581 => null, // the third press parks it
-                    };
-                    new.setModel(ci, next) catch {};
-                    applyRig(allocator, sess, st, engine, rig, sid_ok, audio_ok, new);
-                    if (next) |mm| {
-                        // (no strandedByCap here: cycling the MODEL of a
-                        // chip that is already on moves no cap at all)
-                        st.setStatus(std.fmt.bufPrint(&sbuf, "SID {d}: MOS {s}", .{
-                            ci + 1, mm.name(),
-                        }) catch "model");
-                    } else {
-                        st.setStatus(std.fmt.bufPrint(&sbuf, "SID {d} OFF - its columns " ++
-                            "are parked, not deleted (switch on to get them back)", .{
-                            ci + 1,
-                        }) catch "chip off");
-                    }
-                }
-            },
+            // neither needs a confirm gate, only a receipt. ENTER is the
+            // FORWARD walk; the `.cycled` arm below is the same two
+            // moves with a direction (X.6, s59).
+            .chip0, .chip1, .chip2, .chip3 => cycleChipModel(
+                allocator,
+                sess,
+                st,
+                engine,
+                rig,
+                sid_ok,
+                audio_ok,
+                projview.widChip(id).?,
+                1,
+            ),
+            .pan0, .pan1, .pan2, .pan3 => stepChipPan(
+                allocator,
+                sess,
+                st,
+                engine,
+                rig,
+                sid_ok,
+                audio_ok,
+                projview.widChip(id).?,
+                1,
+                true, // ENTER walks whole stops, as it always has
+            ),
             .export_wav => openExportPopup(sess, st),
             .export_swm => switch (swmVerb(sess)) {
                 // no SID half at all — say what would make one
@@ -11863,7 +11983,7 @@ fn projNav(
                             std.fs.path.stem(mp)
                         else
                             "untitled";
-                        dlg.openForSave(.swm, sessFileMode(sess), cfg, def);
+                        dlg.openForSave(.swm, sessFileMode(sess), cfg, def, sessSwmExt(sess));
                     }
                 },
                 // CO-PLAY: the SID half already IS a module — the same
@@ -11872,7 +11992,7 @@ fn projNav(
                 // a shared/vendored directory)
                 .save_swm => {
                     const def = if (sess.swm_path) |sp| std.fs.path.stem(sp) else "untitled";
-                    dlg.openForSave(.swm, sessFileMode(sess), cfg, def);
+                    dlg.openForSave(.swm, sessFileMode(sess), cfg, def, sessSwmExt(sess));
                 },
             },
             // the 'o' key's twin (m64, s39): the button opens ANY
@@ -11976,17 +12096,38 @@ fn projNav(
                 1,
                 project.MAX_HOP,
             ))),
-            .pan0, .pan1, .pan2, .pan3 => {
-                const ci = projview.widChip(na.id).?;
-                var new = sess.rig;
-                if (new.chips[ci].model == null) return true;
-                new.setPan(ci, @intCast(std.math.clamp(
-                    @as(i32, new.chips[ci].pan) + na.delta * 5,
-                    -100,
-                    100,
-                ))) catch {};
-                applyRig(allocator, sess, st, engine, rig, sid_ok, audio_ok, new);
-            },
+            else => {},
+        },
+        // X.6 — THE SWITCHES ARE VALUES TOO (s59, m64). A MODEL or a PAN
+        // is a number you dial, not a verb you fire, and every other
+        // number on this page already answers to SHIFT+arrows: the sign
+        // says which way the ring walks, the magnitude how coarsely
+        // (left/right fine, up/down a whole stop). ENTER keeps its
+        // forward walk — same two functions, `dir` = +1.
+        .cycled => |cy| switch (@as(projview.Wid, @enumFromInt(cy.id))) {
+            .chip0, .chip1, .chip2, .chip3 => cycleChipModel(
+                allocator,
+                sess,
+                st,
+                engine,
+                rig,
+                sid_ok,
+                audio_ok,
+                projview.widChip(cy.id).?,
+                if (cy.delta >= 0) 1 else -1,
+            ),
+            .pan0, .pan1, .pan2, .pan3 => stepChipPan(
+                allocator,
+                sess,
+                st,
+                engine,
+                rig,
+                sid_ok,
+                audio_ok,
+                projview.widChip(cy.id).?,
+                if (cy.delta >= 0) 1 else -1,
+                @abs(cy.delta) >= 10,
+            ),
             else => {},
         },
     }
@@ -12014,6 +12155,7 @@ fn runSession(
     start_play: bool,
     start_open: bool,
     start_len: bool,
+    start_newsw: bool,
     start_undo: bool,
     start_export: bool,
     start_savereport: bool,
@@ -12094,6 +12236,7 @@ fn runSession(
     vstate.* = .{};
     st.help_open = start_help;
     if (start_help) st.help_page = helpview.pageIndexFor(st.page());
+    st.newsw_popup = start_newsw;
     st.len_popup = start_len;
     // the twin follows the live key's rule exactly: the cursor on an
     // SW column means the popup is the PHRASE face (the column IS the
@@ -12365,11 +12508,61 @@ fn runSession(
                         }
                         continue;
                     }
+                    // X.7 — THE SW FORMAT PICKER (s59): modal, four
+                    // rows, and the ROW is the answer. The NEW-family
+                    // gate lives HERE and not on the button, because
+                    // opening a chooser destroys nothing — the ENTER
+                    // that picks a format is the press that discards
+                    // the session, so that is the one that must ask.
+                    // Moving the cursor disarms it (the same discipline
+                    // projNav keeps): the confirm belongs to the row it
+                    // was given for.
+                    if (st.newsw_popup) {
+                        if (k.event != .Press) continue;
+                        const was_confirm = st.frame_no < st.confirm_new_until;
+                        st.confirm_new_until = 0;
+                        switch (k.type) {
+                            .Escape, .CtrlC => st.newsw_popup = false,
+                            .Up => st.newsw_sel -|= 1,
+                            .Down => st.newsw_sel = @min(
+                                st.newsw_sel + 1,
+                                swmod.MAX_CHIPS - 1,
+                            ),
+                            .Enter => {
+                                const chips: usize = @as(usize, st.newsw_sel) + 1;
+                                var mb: [96]u8 = undefined;
+                                var eb: [8]u8 = undefined;
+                                const msg = std.fmt.bufPrint(&mb, "NEW {s}: unsaved changes - " ++
+                                    "ENTER again discards them", .{
+                                    swExtUpperBuf(chips, &eb),
+                                }) catch "NEW SW TUNE: unsaved changes - ENTER again discards them";
+                                if (newGateOk(sess, &st, was_confirm, .new_swm, msg)) {
+                                    st.newsw_popup = false;
+                                    newSwmSession(allocator, sess, &st, engine, rig, sid_ok, &audio_ok, model, chips);
+                                    // NEW rebuilds the whole graph: the
+                                    // loop's mirrors must never outlive
+                                    // it (the co-play NEW segfault)
+                                    player_inst = sess.player_inst;
+                                    sw_player = sess.sw_player;
+                                }
+                            },
+                            else => {},
+                        }
+                        continue;
+                    }
                     // THE BOUNCE popup (M18): fully modal, first among
                     // the popups. Repeats flow through (held SH+arrows
                     // sweep the length); releases do not.
                     if (st.export_popup) {
                         if (k.event == .Release) continue;
+                        // ... but a repeat only sweeps a NUMBER. Held on
+                        // one of the three RINGS (s59) it would spin
+                        // ROOM/FMT/WRITE many times a second and stop
+                        // wherever the finger came off — a switch is a
+                        // decision, not a drag. The checklist keeps its
+                        // repeats: walking 24 strips is a cursor move.
+                        if (k.event != .Press and !st.exp.in_stems and
+                            st.exp.form.focused().kind == .cycle) continue;
                         if (movyToFormKey(k)) |fk| {
                             const fr: u32 = @truncate(st.frame_no);
                             if (st.exp.key(fk, fr)) |eff| switch (eff) {
@@ -12961,6 +13154,14 @@ fn runSession(
                             // ... and on the song screen, where dragging
                             // a pan across the field is the same gesture
                             (st.page() == .song and st.song.panel == .channels) or
+                            // ... and on the cockpit's PAN switch, which
+                            // is that same drag wearing the SIDS table's
+                            // chrome (s59). ONLY there: the MODEL switch
+                            // beside it rebuilds the audio graph per
+                            // step and the numbers above it jump by tens
+                            // — neither is a thing to hold down.
+                            (st.page() == .project and
+                                projview.widIsPan(st.proj_form.focused().id)) or
                             // ... and on the console, where a held
                             // coarse nudge SWEEPS a fader or band
                             st.page() == .mixer,

@@ -89,6 +89,11 @@ pub const FileDialog = struct {
     // ENTER on a listed file adopts its stem as the name.
     save_mode: bool = false,
     overwrite_armed: bool = false,
+    /// Which of the SW family's four names a `.swm`-context save
+    /// appends (X.7, s59). `openForSave` sets it; it is never guessed
+    /// from the context, because a 4SID module saved as `.swm` is a
+    /// file whose NAME lies about what is inside it.
+    swm_ext: []const u8 = ".swm",
 
     picked_buf: [std.fs.max_path_bytes]u8 = undefined,
     picked_len: usize = 0,
@@ -139,14 +144,21 @@ pub const FileDialog = struct {
 
     /// Open in SAVE mode with a pre-filled name (editable; doubles as
     /// the list filter, so an existing same-named file shows up).
+    /// `swm_ext` is the SW family's fourth name (X.7, s59): a `.swm`
+    /// save means "a SID-Wizard module", and WHICH of the four it is
+    /// comes from the module (or from the rig that will export it) —
+    /// never from the context enum, which cannot tell a `.sws` from a
+    /// `.swm`. Every other context passes null and keeps its own.
     pub fn openForSave(
         self: *FileDialog,
         ctx: Context,
         mode: hud.FileMode,
         cfg: *const config.Config,
         default_name: []const u8,
+        swm_ext: ?[]const u8,
     ) void {
         self.openFor(ctx, mode, cfg);
+        self.swm_ext = swm_ext orelse ".swm";
         self.save_mode = true;
         // openAt listed with save_mode still false, and the mode
         // narrowing (s46) applies only to LOADS — so the listing has to
@@ -156,6 +168,19 @@ pub const FileDialog = struct {
         @memcpy(self.query_buf[0..n], default_name[0..n]);
         self.query_len = n;
         self.refilter();
+    }
+
+    /// The suffix a save in this context appends. Pure, so the rule can
+    /// be asked without a filesystem — and ONE place spells it, which is
+    /// what keeps the SW family's four names (X.7) from being decided
+    /// twice. `.swm` reads the module's own; everything else is fixed.
+    pub fn saveExt(self: *const FileDialog) []const u8 {
+        return switch (self.ctx) {
+            .swm => self.swm_ext, // .swm/.sws/.swt/.swq — the file's own
+            .swi => ".swi", // the SWI editor's save (session 15)
+            .module => ".it", // [IT] mode's bare save (s42)
+            else => ".zon",
+        };
     }
 
     pub fn close(self: *FileDialog) void {
@@ -539,12 +564,7 @@ pub const FileDialog = struct {
         if (self.query_len == 0) return .none;
         var buf: [std.fs.max_path_bytes]u8 = undefined;
         const name = self.query();
-        const want_ext: []const u8 = switch (self.ctx) {
-            .swm => ".swm",
-            .swi => ".swi", // the SWI editor's save (session 15)
-            .module => ".it", // [IT] mode's bare save (s42)
-            else => ".zon",
-        };
+        const want_ext = self.saveExt();
         const ext = if (std.ascii.endsWithIgnoreCase(name, want_ext)) "" else want_ext;
         const joined = std.fmt.bufPrint(&buf, "{s}/{s}{s}", .{
             self.dir(), name, ext,
@@ -650,7 +670,11 @@ pub const FileDialog = struct {
             // the same extension): the SWM verbs write one file, a
             // project writes its .zon + the .it sibling
             (switch (self.ctx) {
-                .swm => " SAVE SWM: name.swm ",
+                // X.7: the SW row NAMES the file it will write — a 4SID
+                // tune says `name.swq`, because that is what lands
+                .swm => std.fmt.bufPrint(&tbuf, " SAVE SW MODULE: name{s} ", .{
+                    self.saveExt(),
+                }) catch " SAVE SW MODULE ",
                 .swi => " SAVE INSTRUMENT: name.swi ",
                 .module => " SAVE IT: name.it ", // [IT] mode's bare save (s42)
                 else => " SAVE PROJECT: name.zon + name.it ",
@@ -986,4 +1010,30 @@ test "THE MODE STRIPS WHAT IT WOULD REFUSE from the listing (s46)" {
     // a buffer too small stops at a whole extension, never mid-word
     var tiny: [8]u8 = undefined;
     try std.testing.expectEqualStrings(".swm", d.extList(&tiny));
+}
+
+// X.7 (s59) — THE SW FAMILY'S FOUR NAMES. A `.swm` SAVE means "a
+// SID-Wizard module"; which of the four it is comes from the file (or
+// the rig that will export it), and the context enum cannot tell them
+// apart. Before the format picker existed this was invisible — nobody
+// had a 4SID session to save — and it would have written `.swq` bytes
+// under a `.swm` name.
+test "save: the SW family's four names ride on the dialog, not the context" {
+    var d = FileDialog{ .gpa = std.testing.allocator };
+    defer d.deinit();
+    d.ctx = .swm;
+    try std.testing.expectEqualStrings(".swm", d.saveExt()); // the default
+    for ([_][]const u8{ ".swm", ".sws", ".swt", ".swq" }) |e| {
+        d.swm_ext = e;
+        try std.testing.expectEqualStrings(e, d.saveExt());
+    }
+    // every other context owns its suffix outright — the SW knob cannot
+    // leak into a project or an instrument save
+    d.swm_ext = ".swq";
+    d.ctx = .project;
+    try std.testing.expectEqualStrings(".zon", d.saveExt());
+    d.ctx = .module;
+    try std.testing.expectEqualStrings(".it", d.saveExt());
+    d.ctx = .swi;
+    try std.testing.expectEqualStrings(".swi", d.saveExt());
 }

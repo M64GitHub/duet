@@ -344,11 +344,25 @@ pub fn patternStreamLen(rows: []const Row) usize {
     return n;
 }
 
+/// SID-Wizard's own default base addresses for the 2nd, 3rd and 4th
+/// chip, as the `sid_id` bytes SPELL them: the byte is an INDEX that
+/// `CalcSIDaddID` resolves (settings.cfg) — 0 is the head of the
+/// typical-address word table (`$D420`), and 6/7 fall through its tail
+/// arithmetic to `$D440`/`$D460`. Those three are `defaultSID2BASE`,
+/// `defaultSID3BASE` and `defaultSID4BASE`, and the real corpus agrees
+/// byte for byte (`thizizda.swt` = 0,6 · `4sid-example.swq` = 0,6,7).
+///
+/// Zeros would have been three chips stacked on ONE address — silent
+/// nonsense on real hardware, and invisible here, because DUET maps
+/// its chips by INDEX and never reads these bytes back.
+pub const SID_ID_DEFAULTS = [MAX_CHIPS - 1]u8{ 0, 6, 7 };
+
 /// The raw header of a fresh n-chip module, corpus-shaped: the magic,
 /// fspeed 1, highlight 4, mute/solo all $FF (one byte per channel),
 /// default pattern length 64, counts zeroed (the writer patches them),
-/// driver 0 (normal), tuning 0 (440 Hz PAL), author spaces. Bytes past
-/// `layout.size` stay zero and are never written.
+/// driver 0 (normal), tuning 0 (440 Hz PAL), author spaces, and the
+/// chips-1 SID-address selectors above. Bytes past `layout.size` stay
+/// zero and are never written.
 pub fn headerTemplate(chips: usize) [MAX_HEADER]u8 {
     const l = layoutForChips(chips);
     var h: [MAX_HEADER]u8 = @splat(0);
@@ -360,6 +374,8 @@ pub fn headerTemplate(chips: usize) [MAX_HEADER]u8 {
         h[6] = 1;
         h[7] = 1;
     }
+    if (l.sid_id) |sid0| // one selector per chip PAST the first
+        @memcpy(h[sid0..][0 .. l.chips - 1], SID_ID_DEFAULTS[0 .. l.chips - 1]);
     for (h[l.mute..][0..l.tracks()]) |*b| b.* = 0xFF; // all channels on
     for (h[l.author..][0..40]) |*b| b.* = ' ';
     return h;
@@ -659,7 +675,7 @@ pub const SwModule = struct {
     }
 };
 
-/// A session-born 1SID module (IV.3, NEW SWM) — **the way SID-Wizard
+/// A session-born module (IV.3, NEW SWM…) — **the way SID-Wizard
 /// opens** (M27 ruling 3, VIII.4, m64 verified against the real
 /// program): the header template, the ONE-ROW orderlist `01 02 03`
 /// (each voice on a phrase of its own, then `$FF $00` — SW's own loop
@@ -667,17 +683,28 @@ pub const SwModule = struct {
 /// funktempo pair at the classic 6, and SID-Wizard's own default
 /// instrument as W01.
 ///
+/// `chips` picks WHICH of the four formats is born (s59): a 2SID tune
+/// is the same tune with six tracks on phrases `01..06`, a 3SID nine,
+/// a 4SID twelve — one phrase per voice, so the first thing you type
+/// still lands somewhere only that voice owns. The chip count is the
+/// only input, because in SW it decides everything else: the magic,
+/// the header geometry, the track count and the instrument cap all
+/// hang off `layoutForChips`.
+///
 /// Nothing here is materialized: the phrases are the shared silence,
 /// and they reach the file anyway because a PLACED pattern is a
 /// reference floor under `patternCount` (an SW orderlist byte is an
 /// index the C64 walks). Every part speaks the capacity contracts, so
 /// the editor can grow it live from the first key; the writer
 /// round-trips it byte-identically (pinned).
-pub fn createTemplate(gpa: std.mem.Allocator) !*SwModule {
+pub fn createTemplate(gpa: std.mem.Allocator, chips: usize) !*SwModule {
+    const layout = layoutForChips(chips);
     const mod = try gpa.create(SwModule);
     errdefer gpa.destroy(mod);
     mod.* = .{
         .allocator = gpa,
+        .layout = layout,
+        .raw_header = headerTemplate(layout.chips),
         .header = .{
             .fspeed = 1,
             .highlight = 4,
@@ -706,17 +733,19 @@ pub fn createTemplate(gpa: std.mem.Allocator) !*SwModule {
         if (mod.tempo_table.len > 0) gpa.free(mod.tempo_table);
         if (mod.subtune_tempos.len > 0) gpa.free(mod.subtune_tempos);
     }
-    mod.patterns = try allocPatternTable(gpa, 3, 64);
+    const tracks = layout.tracks();
+    mod.patterns = try allocPatternTable(gpa, tracks, 64);
 
-    const seqs = try gpa.alloc([]u8, VOICES);
+    const seqs = try gpa.alloc([]u8, tracks);
     for (seqs) |*s| s.* = &.{};
     mod.sequences = seqs;
-    // ONE ROW, THREE PHRASES: voice n opens on phrase n, so the very
-    // first thing you type goes somewhere that is only that voice's.
+    // ONE ROW, ONE PHRASE PER VOICE: voice n opens on phrase n, so the
+    // very first thing you type goes somewhere that is only that
+    // voice's — three phrases on a `.swm`, twelve on a `.swq`.
     for (seqs, 0..) |*s, v|
         s.* = try allocSeq(gpa, &[_]u8{ @intCast(v + 1), 0xFF, 0x00 });
 
-    mod.instruments = try allocInstBank(gpa, 1, 1);
+    mod.instruments = try allocInstBank(gpa, layout.chips, 1);
     // W01 is the NAMED default (`isBlank` says "somebody has been
     // here"), so a fresh module still saves insamo 1 while W02.. are
     // the blank slots the law says were always there.

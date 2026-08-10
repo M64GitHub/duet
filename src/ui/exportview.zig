@@ -168,12 +168,14 @@ fn fieldHint(ex: *const exportedit.State, focus: exportedit.Wid) []const u8 {
         else
             "digits m:ss - 0 or BKSP = AUTO - SH+arrows nudge",
         .fade => "cos^2 tail over the last N seconds - 0 = off",
+        // the three RINGS (s59): the KEYS come first, because the popup
+        // is 56 wide and the tail is what a long line loses
         .room => if (ex.ctx.room_armed)
-            "the room is ARMED: EQ, comp and limiter will print"
+            "SH+arrows: ROOM ARMED - EQ, comp, limiter print"
         else
-            "room is virgin - both spellings are the same render",
-        .format => "PCM16 ships; FLOAT32 is the mastering-grade twin",
-        .write => "stems: one wav per console strip, no master dynamics",
+            "SH+arrows: room virgin - same render either way",
+        .format => "SH+arrows: PCM16 ships, FLOAT32 is the master twin",
+        .write => "SH+arrows - stems: one wav per console strip",
         .render => if (ex.ctx.glances_live)
             "note: solo/mute GLANCES never export - saved facts do"
         else

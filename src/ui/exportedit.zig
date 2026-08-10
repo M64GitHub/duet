@@ -34,9 +34,12 @@ pub const FORM_WIDGETS = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.file), .kind = .text, .row = 0, .col = 0 },
     .{ .id = @intFromEnum(Wid.length), .kind = .num, .row = 1, .col = 0 },
     .{ .id = @intFromEnum(Wid.fade), .kind = .num, .row = 1, .col = 1 },
-    .{ .id = @intFromEnum(Wid.room), .kind = .button, .row = 2, .col = 0 },
-    .{ .id = @intFromEnum(Wid.format), .kind = .button, .row = 2, .col = 1 },
-    .{ .id = @intFromEnum(Wid.write), .kind = .button, .row = 3, .col = 0 },
+    // the popup's three RINGS (s59): `.cycle`, not `.button` — their
+    // label IS their value, so SHIFT+arrows step them like the LENGTH
+    // and FADE numbers beside them, and ENTER keeps its forward walk
+    .{ .id = @intFromEnum(Wid.room), .kind = .cycle, .row = 2, .col = 0 },
+    .{ .id = @intFromEnum(Wid.format), .kind = .cycle, .row = 2, .col = 1 },
+    .{ .id = @intFromEnum(Wid.write), .kind = .cycle, .row = 3, .col = 0 },
     .{ .id = @intFromEnum(Wid.render), .kind = .button, .row = 4, .col = 0 },
     .{ .id = @intFromEnum(Wid.close), .kind = .button, .row = 4, .col = 1 },
 };
@@ -214,6 +217,28 @@ pub const State = struct {
     /// (pinned by a test below).
     const RENDER_INDEX: usize = 6;
 
+    /// THE POPUP'S THREE RINGS, one step. `dir` is which way to walk:
+    /// ENTER's forward (+1), or whichever way a SHIFT+arrow points. ROOM
+    /// and FORMAT hold two stops each, so a direction cannot change what
+    /// they do — WRITE holds three and reads backwards as MIX >
+    /// MIX+STEMS > STEMS, which is the point of having the key at all.
+    fn stepSwitch(st: *State, id: Wid, dir: i8) void {
+        switch (id) {
+            .room => st.with_room = !st.with_room,
+            .format => st.format = if (st.format == .pcm16) .float32 else .pcm16,
+            .write => st.write_mode = if (dir >= 0) switch (st.write_mode) {
+                .mix => .stems,
+                .stems => .both,
+                .both => .mix,
+            } else switch (st.write_mode) {
+                .mix => .both,
+                .both => .stems,
+                .stems => .mix,
+            },
+            else => {},
+        }
+    }
+
     fn setupKey(st: *State, k: widgets.FormKey) ?Effect {
         if (st.in_stems) return st.stemsKey(k);
         const focus: Wid = @enumFromInt(st.form.focused().id);
@@ -238,13 +263,9 @@ pub const State = struct {
             .activated => |id| switch (@as(Wid, @enumFromInt(id))) {
                 .render => return .start,
                 .close => return .close,
-                .room => st.with_room = !st.with_room,
-                .format => st.format = if (st.format == .pcm16) .float32 else .pcm16,
-                .write => st.write_mode = switch (st.write_mode) {
-                    .mix => .stems,
-                    .stems => .both,
-                    .both => .mix,
-                },
+                // ENTER is the FORWARD walk of the same three rings the
+                // `.cycled` arm below steps in either direction
+                .room, .format, .write => st.stepSwitch(@enumFromInt(id), 1),
                 else => {},
             },
             .num_commit => |nc| switch (@as(Wid, @enumFromInt(nc.id))) {
@@ -274,6 +295,10 @@ pub const State = struct {
                 },
                 else => {},
             },
+            // SHIFT+arrows on a ring: the SIGN is the direction. ROOM
+            // and FMT have two stops, so either way flips them; WRITE
+            // has three and walks both ways round (s59).
+            .cycled => |cy| st.stepSwitch(@enumFromInt(cy.id), if (cy.delta >= 0) 1 else -1),
             .edit_begin => st.form.startEdit(st.nameSlice()),
             .text_commit => {
                 const s = st.form.editText();
@@ -413,6 +438,33 @@ test "export: cycles — room, format, write" {
     try t.expectEqual(WriteMode.both, st.write_mode);
     _ = st.key(.enter, 0);
     try t.expectEqual(WriteMode.mix, st.write_mode);
+}
+
+// s59: the same three rings under SHIFT+arrows, which is the hand the
+// LENGTH and FADE numbers beside them already answer to. The DOWN key
+// still dives into the stems checklist — a nudge is not a move.
+test "export: shift-arrows step the rings, and backwards" {
+    var st = State{};
+    st.open(.{ .name = "x", .est_secs = 10 });
+    _ = st.key(.down, 0);
+    _ = st.key(.down, 0); // ROOM
+    _ = st.key(.{ .adjust = 1 }, 0);
+    try t.expect(!st.with_room);
+    _ = st.key(.{ .adjust = -1 }, 0); // two stops: either way flips
+    try t.expect(st.with_room);
+    _ = st.key(.right, 0); // FMT
+    _ = st.key(.{ .adjust = -1 }, 0);
+    try t.expectEqual(wav.Format.float32, st.format);
+    _ = st.key(.down, 0); // WRITE — the three-stop ring
+    try t.expectEqual(Wid.write, @as(Wid, @enumFromInt(st.form.focused().id)));
+    _ = st.key(.{ .adjust = -1 }, 0);
+    try t.expectEqual(WriteMode.both, st.write_mode);
+    _ = st.key(.{ .adjust = -10 }, 0);
+    try t.expectEqual(WriteMode.stems, st.write_mode);
+    _ = st.key(.{ .adjust = 10 }, 0);
+    try t.expectEqual(WriteMode.both, st.write_mode);
+    // and the nudge did NOT dive into the checklist the way DOWN does
+    try t.expect(!st.in_stems);
 }
 
 test "export: RENDER starts, ESC closes setup, armed ESC aborts running" {

@@ -379,7 +379,7 @@ test "sequence edit: one byte in the file, and the undo blob restores identity" 
 
 test "NEW SWM template: write(createTemplate) round-trips byte-identically" {
     const gpa = std.testing.allocator;
-    const mod = try swmod.createTemplate(gpa);
+    const mod = try swmod.createTemplate(gpa, 1);
     defer mod.deinit();
     // the shape NEW SWM promises (VIII.4 — the way SID-Wizard opens):
     // 1SID, the one-row orderlist `01 02 03`, all three phrases empty
@@ -415,9 +415,53 @@ test "NEW SWM template: write(createTemplate) round-trips byte-identically" {
     _ = try swinst.parseBody(body[0 .. sz + 1], &back.instruments[0].name);
 }
 
+// X.7 (s59): the same template in the other three formats. The chip
+// count is the ONLY input — it fixes the magic, the geometry, the track
+// count and the cap — so this walks all four and asks the file itself.
+test "NEW SWS/SWT/SWQ: every format's template writes, reloads and matches" {
+    const gpa = std.testing.allocator;
+    for (1..swmod.MAX_CHIPS + 1) |chips| {
+        const mod = try swmod.createTemplate(gpa, chips);
+        defer mod.deinit();
+        const tracks = chips * swmod.VOICES;
+        try std.testing.expectEqual(chips, mod.chips());
+        try std.testing.expectEqual(tracks, mod.tracks());
+        try std.testing.expectEqual(tracks, mod.sequences.len);
+        // one phrase per voice: `01` ... `0C` on a .swq, each on its own
+        for (mod.sequences, 0..) |s, v|
+            try std.testing.expectEqualSlices(u8, &[_]u8{ @intCast(v + 1), 0xFF, 0x00 }, s);
+        try std.testing.expectEqual(tracks, mod.highestPlacedPattern());
+        try std.testing.expectEqual(tracks, mod.patternCount());
+        try std.testing.expectEqual(swmod.instBankCap(chips), mod.instruments.len);
+        try std.testing.expectEqualStrings("saw-solo", mod.instruments[0].nameTrim());
+
+        const bytes = try write(gpa, mod);
+        defer gpa.free(bytes);
+        // the MAGIC is the format's own (SWM1/SWMS/SWMT/SWMQ), past the
+        // two-byte C64 load address
+        try std.testing.expectEqualSlices(u8, swmod.layoutForChips(chips).magic, bytes[2..6]);
+        const back = try swmod.load(gpa, bytes);
+        defer back.deinit();
+        try std.testing.expectEqual(chips, back.chips());
+        try std.testing.expectEqual(tracks, back.sequences.len);
+        // SW's own default base addresses came along: $D420/$D440/$D460
+        // (`CalcSIDaddID` ids 0/6/7) — zeros would stack every chip on
+        // one address, which nothing here would ever have noticed
+        if (swmod.layoutForChips(chips).sid_id) |off|
+            try std.testing.expectEqualSlices(
+                u8,
+                swmod.SID_ID_DEFAULTS[0 .. chips - 1],
+                back.raw_header[off..][0 .. chips - 1],
+            );
+        const again = try write(gpa, back);
+        defer gpa.free(again);
+        try std.testing.expectEqualSlices(u8, bytes, again);
+    }
+}
+
 test "THE BANK RULE (s41): the rack's NEW appends W02 and round-trips byte-identically" {
     const gpa = std.testing.allocator;
-    const mod = try swmod.createTemplate(gpa);
+    const mod = try swmod.createTemplate(gpa, 1);
     defer mod.deinit();
     // the verb's exact mutation: SW's default instrument into the
     // FIRST BLANK slot of the module's own bank — W01 keeps its

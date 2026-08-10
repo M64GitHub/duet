@@ -289,7 +289,7 @@ test "VIII.5: the report is content minus the orderlist, and blanks never count"
 
 test "VIII.5: an SW phrase reports the COUNT it drags with it" {
     const gpa = t.allocator;
-    const sm = try swmod.createTemplate(gpa);
+    const sm = try swmod.createTemplate(gpa, 1);
     defer sm.deinit();
     // the VIII.4 template: 01 02 03 placed, all empty -> nothing to say
     const clean = build(gpa, null, sm);

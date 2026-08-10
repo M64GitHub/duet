@@ -30,8 +30,11 @@ pub const Wid = enum(u8) {
     /// Impulse Tracker song — pure PCM, no chips armed, SAVE writes
     /// the .it. NEW stays the DUET template (both halves).
     new_it,
-    /// NEW SWM: a fresh 1SID SID-Wizard tune from scratch — the
-    /// session becomes SWM-only authoring, SAVE writes the .swm.
+    /// NEW SWM…: a fresh SID-Wizard tune from scratch — the session
+    /// becomes SWM-only authoring, SAVE writes the file. Since X.7 the
+    /// button opens the FORMAT PICKER: `.swm/.sws/.swt/.swq` are four
+    /// different tunes (1-4 chips, 3-12 tracks), and one button cannot
+    /// carry four verbs. The `…` is the promise that a popup follows.
     new_swm,
     /// CO-PLAY only: the SID half already IS a module — write it
     /// somewhere new. The morphing EXPORT-SWM button's other face,
@@ -146,7 +149,7 @@ pub fn hiddenMask(st: *const hud.State) u32 {
 pub fn coplayLabel(st: *const hud.State) []const u8 {
     if (st.module != null and st.swm != null)
         return if (st.coplay_guest_it) "DROP IT" else "DROP SWM";
-    return if (st.swm != null) "+ CO-PLAY (IT)" else "+ CO-PLAY (SWM)";
+    return if (st.swm != null) "+ CO-PLAY (IT)" else "+ CO-PLAY (SWM...)";
 }
 
 /// X.3 — DOES THE FILE OWN THE CHIP COUNT? Non-null in `[SWM]` and
@@ -195,15 +198,18 @@ pub const FORM_WIDGETS = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.pat_hop), .kind = .num, .row = 5, .col = 4 },
     .{ .id = @intFromEnum(Wid.home_rig), .kind = .button, .row = 5, .col = 5 },
     // THE SIDS TABLE — one row per chip, and the rows exist whether the
-    // chip is live or not so the CAP is visible without being hunted for
-    .{ .id = @intFromEnum(Wid.chip0), .kind = .button, .row = 6, .col = 0 },
-    .{ .id = @intFromEnum(Wid.pan0), .kind = .button, .row = 6, .col = 1 },
-    .{ .id = @intFromEnum(Wid.chip1), .kind = .button, .row = 7, .col = 0 },
-    .{ .id = @intFromEnum(Wid.pan1), .kind = .button, .row = 7, .col = 1 },
-    .{ .id = @intFromEnum(Wid.chip2), .kind = .button, .row = 8, .col = 0 },
-    .{ .id = @intFromEnum(Wid.pan2), .kind = .button, .row = 8, .col = 1 },
-    .{ .id = @intFromEnum(Wid.chip3), .kind = .button, .row = 9, .col = 0 },
-    .{ .id = @intFromEnum(Wid.pan3), .kind = .button, .row = 9, .col = 1 },
+    // chip is live or not so the CAP is visible without being hunted for.
+    // Both switches are `.cycle`: their label IS their value, so SHIFT+
+    // arrows step them like every other value on the page (s59) and ENTER
+    // stays the one-way walk it always was.
+    .{ .id = @intFromEnum(Wid.chip0), .kind = .cycle, .row = 6, .col = 0 },
+    .{ .id = @intFromEnum(Wid.pan0), .kind = .cycle, .row = 6, .col = 1 },
+    .{ .id = @intFromEnum(Wid.chip1), .kind = .cycle, .row = 7, .col = 0 },
+    .{ .id = @intFromEnum(Wid.pan1), .kind = .cycle, .row = 7, .col = 1 },
+    .{ .id = @intFromEnum(Wid.chip2), .kind = .cycle, .row = 8, .col = 0 },
+    .{ .id = @intFromEnum(Wid.pan2), .kind = .cycle, .row = 8, .col = 1 },
+    .{ .id = @intFromEnum(Wid.chip3), .kind = .cycle, .row = 9, .col = 0 },
+    .{ .id = @intFromEnum(Wid.pan3), .kind = .cycle, .row = 9, .col = 1 },
 };
 
 /// SWM-only sessions: no IT fields to edit — the cockpit is the same
@@ -224,14 +230,14 @@ pub const FORM_WIDGETS_SWM = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.export_wav), .kind = .button, .row = 2, .col = 0 },
     // the module's own chips (X.3) — the rows past its count are hidden
     // by `hiddenMask`, so a 1SID tune walks one row and a .swq four
-    .{ .id = @intFromEnum(Wid.chip0), .kind = .button, .row = 3, .col = 0 },
-    .{ .id = @intFromEnum(Wid.pan0), .kind = .button, .row = 3, .col = 1 },
-    .{ .id = @intFromEnum(Wid.chip1), .kind = .button, .row = 4, .col = 0 },
-    .{ .id = @intFromEnum(Wid.pan1), .kind = .button, .row = 4, .col = 1 },
-    .{ .id = @intFromEnum(Wid.chip2), .kind = .button, .row = 5, .col = 0 },
-    .{ .id = @intFromEnum(Wid.pan2), .kind = .button, .row = 5, .col = 1 },
-    .{ .id = @intFromEnum(Wid.chip3), .kind = .button, .row = 6, .col = 0 },
-    .{ .id = @intFromEnum(Wid.pan3), .kind = .button, .row = 6, .col = 1 },
+    .{ .id = @intFromEnum(Wid.chip0), .kind = .cycle, .row = 3, .col = 0 },
+    .{ .id = @intFromEnum(Wid.pan0), .kind = .cycle, .row = 3, .col = 1 },
+    .{ .id = @intFromEnum(Wid.chip1), .kind = .cycle, .row = 4, .col = 0 },
+    .{ .id = @intFromEnum(Wid.pan1), .kind = .cycle, .row = 4, .col = 1 },
+    .{ .id = @intFromEnum(Wid.chip2), .kind = .cycle, .row = 5, .col = 0 },
+    .{ .id = @intFromEnum(Wid.pan2), .kind = .cycle, .row = 5, .col = 1 },
+    .{ .id = @intFromEnum(Wid.chip3), .kind = .cycle, .row = 6, .col = 0 },
+    .{ .id = @intFromEnum(Wid.pan3), .kind = .cycle, .row = 6, .col = 1 },
 };
 
 /// The EXPORT SID button names the FILE the rig will actually produce
@@ -269,12 +275,24 @@ pub fn panLabel(pan: i8, buf: *[5]u8) []const u8 {
     }) catch "  ? ";
 }
 
-/// The next pan stop (ENTER cycles; Shift+arrows nudge by 5).
+/// The next pan stop (ENTER cycles, and SHIFT+Up jumps a whole stop).
 pub fn nextPan(pan: i8) i8 {
     for (PAN_STOPS) |s| {
         if (pan < s) return s;
     }
     return PAN_STOPS[0];
+}
+
+/// The stop BELOW this one — SHIFT+Down's answer, and the reason the
+/// switch stopped being a one-way street (s59). Walking off the left
+/// edge wraps to hard right, exactly as `nextPan` wraps off the right.
+pub fn prevPan(pan: i8) i8 {
+    var i: usize = PAN_STOPS.len;
+    while (i > 0) {
+        i -= 1;
+        if (pan > PAN_STOPS[i]) return PAN_STOPS[i];
+    }
+    return PAN_STOPS[PAN_STOPS.len - 1];
 }
 
 /// SID-Wizard's per-chip-count caps, from settings.cfg — the numbers
@@ -297,6 +315,16 @@ pub fn swExt(chips: usize) []const u8 {
     return swmod.extForChips(chips);
 }
 
+/// X.7 — WHICH OF THE FOUR NAMES THIS SESSION'S SID HALF WEARS. The
+/// view's twin of main's `sessSwmExt`, and the same sentence: a module
+/// names its own chips, a duet's rig names them for the exporter. Every
+/// line that used to hardcode `.swm` asks this instead — a `[SWM]`
+/// session holding a `.sws` must not promise a file it will not write.
+pub fn sessSwExt(st: *const hud.State) []const u8 {
+    if (st.swm) |sm| return swExt(sm.chips());
+    return swExt(@max(st.rig.activeCount(), 1));
+}
+
 fn focusedWid(st: *const hud.State) ?Wid {
     if (st.proj_form.widgets.len == 0) return null;
     return @enumFromInt(st.proj_form.focused().id);
@@ -304,10 +332,15 @@ fn focusedWid(st: *const hud.State) ?Wid {
 
 /// THE SIDS TABLE. Four rows, always — the cap is SID-Wizard's own, and
 /// showing it beats making the user discover it. A row is a chip: its
-/// MODEL switch (ENTER cycles off > 8580 > 6581 > off) and its PAN
-/// switch, then what it owns — its columns when live, its parked cell
-/// count when not. Parking never destroys, so switching a chip off
-/// needs no warning: the count IS the reassurance.
+/// MODEL switch (off > 8580 > 6581 > off) and its PAN switch, then what
+/// it owns — its columns when live, its parked cell count when not.
+/// Parking never destroys, so switching a chip off needs no warning: the
+/// count IS the reassurance.
+///
+/// Both switches are VALUES (s59): SHIFT+Left/Right steps them either
+/// way — the model ring in both directions, the pan by 5 — and ENTER
+/// keeps its one-way walk. A switch you can only push forwards is the
+/// one control on the page that does not answer to the LSDJ hand.
 ///
 /// The last line does the arithmetic an ear (and an exporter) asks for.
 /// Switching a second chip on silently drops the instrument cap from 36
@@ -450,15 +483,17 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
             c.putStr(VAL_X, 3, "(unsaved session)", theme.text_dim, theme.bg);
         }
         widgets.button(c, VAL_X, 5, "OPEN", fw == .open);
-        widgets.button(c, VAL_X + 10, 5, "NEW", fw == .new);
-        widgets.button(c, VAL_X + 19, 5, "NEW IT", fw == .new_it);
-        widgets.button(c, VAL_X + 31, 5, "NEW SWM", fw == .new_swm);
+        widgets.button(c, VAL_X + 9, 5, "NEW", fw == .new);
+        widgets.button(c, VAL_X + 18, 5, "NEW IT", fw == .new_it);
+        widgets.button(c, VAL_X + 30, 5, "NEW SWM...", fw == .new_swm);
         widgets.button(c, VAL_X + 45, 5, coplayLabel(st), fw == .coplay);
         widgets.button(c, VAL_X, 6, "SAVE", fw == .save);
         widgets.button(c, VAL_X + 10, 6, "SAVE AS", fw == .save_as);
         widgets.button(c, VAL_X, 7, "EXPORT WAV", fw == .export_wav);
         c.putStr(X, 9, "SWM session - the SID song owns the chips; no IT half to edit.", theme.text, theme.bg);
-        c.putStr(X, 10, "SAVE writes the .swm - SAVE AS picks a new file - NEW starts over.", theme.text_dim, theme.bg);
+        c.putStr(X, 10, std.fmt.bufPrint(&buf, "SAVE writes the {s} - SAVE AS picks a new file - " ++
+            "NEW starts over.", .{sessSwExt(st)}) catch
+            "SAVE writes the module - SAVE AS picks a new file - NEW starts over.", theme.text_dim, theme.bg);
         // X.3: the SETUP table, in this shape too — the whole-rig MODEL
         // button it replaces could only say ONE thing for every chip,
         // which is the wrong answer the moment a .sws is open (real
@@ -496,9 +531,9 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     // THE THREE ACTIVITY ROWS (m64's session-37 ruling): open+new,
     // save, export — each conditional button on its activity's line
     widgets.button(c, VAL_X, 5, "OPEN", fw == .open);
-    widgets.button(c, VAL_X + 10, 5, "NEW", fw == .new);
-    widgets.button(c, VAL_X + 19, 5, "NEW IT", fw == .new_it);
-    widgets.button(c, VAL_X + 31, 5, "NEW SWM", fw == .new_swm);
+    widgets.button(c, VAL_X + 9, 5, "NEW", fw == .new);
+    widgets.button(c, VAL_X + 18, 5, "NEW IT", fw == .new_it);
+    widgets.button(c, VAL_X + 30, 5, "NEW SWM...", fw == .new_swm);
     widgets.button(c, VAL_X + 45, 5, coplayLabel(st), fw == .coplay);
     widgets.button(c, VAL_X, 6, "SAVE", fw == .save);
     widgets.button(c, VAL_X + 10, 6, "SAVE AS", fw == .save_as);
@@ -609,19 +644,22 @@ fn fieldHint(st: *const hud.State, buf: []u8) ?[]const u8 {
         .export_wav => "bounce the song to audio - the popup owns the knobs (^E too)",
         .new => "NEW: a fresh untitled DUET - PCM channels + a SID chip, saves as .zon project",
         .new_it => "NEW IT: a fresh Impulse Tracker song - pure PCM, no chips, SAVE writes the .it",
-        .new_swm => "NEW SWM: a fresh 1SID SID-Wizard tune - 3 tracks, W01 saw-solo, SAVE writes the .swm",
+        .new_swm => "NEW SW TUNE: pick .swm/.sws/.swt/.swq - 1-4 SIDs, 3-12 tracks, W01 saw-solo",
         .save => switch (st.fileMode()) {
             // the compatibility promise, said where SAVE fires (s42)
             .it => "SAVE writes the .it, and ONLY it - [IT] is a compatibility mode",
-            .swm => "SAVE writes the .swm, and ONLY it - [SWM] is a compatibility mode",
+            .swm => std.fmt.bufPrint(buf, "SAVE writes the {s}, and ONLY it - " ++
+                "[SWM] is a compatibility mode", .{sessSwExt(st)}) catch null,
             .zon, .co => "SAVE writes the .zon project + its .it sibling (a dirty .swm rides along)",
         },
         .save_as => switch (st.fileMode()) {
             .it => "SAVE AS: a new .it file ([IT] saves nothing else)",
-            .swm => "SAVE AS: a new .swm file",
+            .swm => std.fmt.bufPrint(buf, "SAVE AS: a new {s} file", .{sessSwExt(st)}) catch null,
             .zon, .co => "SAVE AS: a new .zon project (+ its .it sibling)",
         },
-        .save_swm_as => "write the SID half's own module to a new .swm file",
+        .save_swm_as => std.fmt.bufPrint(buf, "write the SID half's own module to a new {s} file", .{
+            sessSwExt(st),
+        }) catch null,
         // X.5: OPEN replaces, so this is the road into (and out of)
         // co-play — and the line says which way it goes right now
         .coplay => if (st.module != null and st.swm != null)
@@ -633,15 +671,17 @@ fn fieldHint(st: *const hud.State, buf: []u8) ?[]const u8 {
             "+ CO-PLAY: add an IT song beside this module - the tracker becomes the clock"
         else
             "+ CO-PLAY: add a SID-Wizard module beside this song - OPEN alone REPLACES",
-        // the chip rows say what THIS shape can do with them
+        // the chip rows say what THIS shape can do with them — and since
+        // s59 they name the KEYS first, because the switches answer to
+        // the same SHIFT+arrows every other value on the page does
         .chip0, .chip1, .chip2, .chip3 => if (fileOwnedChips(st) != null)
-            "the MODULE names the chip count - ENTER flips this one 6581 <-> 8580 (rides the .zon)"
+            "SHIFT+Left/Right flips this chip 6581 <-> 8580 (ENTER too) - the MODULE names the count"
         else
-            "ENTER cycles off > 8580 > 6581 > off - a live chip owns three SD columns",
+            "SHIFT+Left/Right walks off > 8580 > 6581 > off (ENTER too) - a live chip owns three SD columns",
         .pan0, .pan1, .pan2, .pan3 => if (fileOwnedChips(st) != null)
-            "this chip's place in the room - a .swm carries no stereo field, so it is DUET's (and the .zon's)"
+            "SHIFT+Left/Right nudges 5, SHIFT+Up/Down jumps a stop - a .swm carries no field, so it is DUET's"
         else
-            "this chip's place in the room - saved with the project",
+            "SHIFT+Left/Right nudges 5, SHIFT+Up/Down jumps a stop - this chip's place in the room, saved",
         .export_swm => "the SD columns become a REAL SID-Wizard module - the rig picks the format",
         // THE HONEST LINE (IX.3): the count is a DISPLAY cap — the player
         // has never read it — so a parked column with notes in it still

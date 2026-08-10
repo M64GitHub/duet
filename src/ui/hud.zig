@@ -413,6 +413,13 @@ pub const State = struct {
     undo_name_len: usize = 0,
     // (VII.2 retired `undo_sd`: it existed only to say "this scope's ins
     // column is hex", and now every ins column is)
+    /// NEW SWM… (s59, X.7): the cockpit's SW-format picker. One button
+    /// cannot carry four verbs — `.swm/.sws/.swt/.swq` are four
+    /// different tunes, not four spellings of one — so the button opens
+    /// this and the ROW is the choice. `newsw_sel` is the CHIP COUNT
+    /// minus one, which is also the row and the LAYOUTS index.
+    newsw_popup: bool = false,
+    newsw_sel: u8 = 0,
     // pattern-length popup ('l' on the pattern page): digit entry
     len_popup: bool = false,
     /// THE FX PICKER (IV.5): ENTER on an FX / SW-note field opens the
@@ -3081,6 +3088,50 @@ pub fn drawLenPopup(c: *TextCanvas, st: *const State) void {
         c.putStr(x0 + w - hint.len - 3, y0 + h - 1, hint, theme.text_dim, theme.header_bg);
 }
 
+/// X.7 — THE SW FORMAT PICKER (s59, `NEW SWM…`). SID-Wizard's four
+/// formats are four different TUNES, not four spellings of one: the
+/// chip count fixes the magic, the track count, the extension and the
+/// instrument cap in one go, and none of that can be changed afterwards
+/// by editing. So the choice happens BEFORE the tune exists, and each
+/// row does the arithmetic it commits you to — the cap especially,
+/// which shrinks 36 > 29 > 26 > 22 and is the number that bites first.
+///
+/// `newsw_sel` is the chip count minus one: the row, the LAYOUTS index
+/// and the answer, all the same small number.
+pub fn drawNewSwPopup(c: *TextCanvas, st: *const State) void {
+    if (!st.newsw_popup) return;
+    const w: usize = 54;
+    const h: usize = swmod.MAX_CHIPS + 6;
+    if (c.w < w + 2 or c.h < h + 2) return;
+    const x0 = (c.w - w) / 2;
+    const y0 = (c.h - h) / 2;
+    widgets.frame(c, x0, y0, w, h, " NEW SID-WIZARD TUNE ");
+    var buf: [64]u8 = undefined;
+    for (0..swmod.MAX_CHIPS) |i| {
+        const chips = i + 1;
+        const l = swmod.layoutForChips(chips);
+        const y = y0 + 2 + i;
+        const on = st.newsw_sel == i;
+        const fg = if (on) theme.bg else theme.text;
+        const bg = if (on) theme.accent_pink else theme.bg;
+        c.putRepeat(x0 + 2, y, w - 4, ' ', fg, bg);
+        var eb: [4]u8 = undefined;
+        for (eb[0..4], l.ext[0..4]) |*o, ch| o.* = std.ascii.toUpper(ch);
+        c.putStr(x0 + 4, y, &eb, if (on) fg else theme.sid_hdr, bg);
+        const s = std.fmt.bufPrint(&buf, "{d} SID{s}   {d: >2} tracks   ins cap {d}", .{
+            chips,
+            @as([]const u8, if (chips == 1) " " else "s"),
+            l.tracks(),
+            swmod.instBankCap(chips),
+        }) catch "";
+        c.putStr(x0 + 12, y, s, fg, bg);
+    }
+    c.putStr(x0 + 3, y0 + h - 3, "a fresh tune: one phrase per voice, W01 saw-solo", theme.text_dim, theme.bg);
+    const hint = " UP/DOWN  ENTER makes it  ESC ";
+    if (hint.len + 4 < w)
+        c.putStr(x0 + w - hint.len - 3, y0 + h - 1, hint, theme.text_dim, theme.header_bg);
+}
+
 /// THE FX PICKER (IV.5): the scrollable all-effects list — code, name,
 /// and the selected effect's parameter teaching on the bottom line
 /// (the UI-explains-itself rule as a surface). The help window's
@@ -3208,7 +3259,7 @@ test "insSlotOf: three address spaces, and the SOUNDS SWITCH picks the IT one" {
     const blank = swinst.defaultInstrument();
     const pool = [_]swinst.SwInstrument{ blank, blank }; // S01..S02
     var bank = [_]swinst.SwInstrument{ blank, blank, blank, blank }; // W01..W04
-    const sm = try swmod.createTemplate(t.allocator);
+    const sm = try swmod.createTemplate(t.allocator, 1);
     defer sm.deinit(); // it destroys itself — no second free
     // W01..W04 on the stack; the template's own bank is handed back
     // before deinit, which owns it
