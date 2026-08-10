@@ -341,7 +341,7 @@ fn drawPattern(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, rx: usize, 
     // the left column is 26 characters wide before the right one starts
     fixed(p, lx, y, "ARROWS", "field to field, PGUP/HOME");
     y += 1;
-    fixed(p, lx, y, "^LT/RT", "hop N channels: H-HOP");
+    fixed(p, lx, y, "^LT/RT", "hop N channels: CH-HOP");
     y += 1;
     // IX.4/IX.3: the two keys the wide IT side made necessary
     for ([_]kb.Action{ .zone_next, .it_chans_more, .it_chans_less }) |a| {
@@ -675,7 +675,7 @@ fn drawProject(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, top: usize)
     y += 1;
     fixed(p, lx, y, "ENTER", "edit field / run button (ESC reverts text)");
     y += 1;
-    fixed(p, lx, y, "digits", "type into SPEED/TEMPO/IT CHANNELS/H-HOP");
+    fixed(p, lx, y, "digits", "type into SPEED/TEMPO/IT CHANNELS/CH-HOP");
     y += 1;
     fixed(p, lx, y, "SHIFT+..", "LT/RT nudge 1  UP/DN nudge 10");
     y += 1;
@@ -696,7 +696,7 @@ fn drawVolfx(p: *Pane, lx: usize, top: usize) void {
     y += 1;
     fixed(p, lx, y, "LT/RT", "walk strips (CH.. SID.. | IT-SUM MASTER DYN)");
     y += 1;
-    fixed(p, lx, y, "^LT/RT", "hop H-HOP strips at a time (the grid's stride)");
+    fixed(p, lx, y, "^LT/RT", "hop CH-HOP strips at a time (the grid's stride)");
     y += 1;
     fixed(p, lx, y, "UP/DN", "walk slots (LVL PAN MUT SOL EQ LO MID HI)");
     y += 1;

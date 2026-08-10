@@ -37,6 +37,15 @@ pub const VERSION = 3;
 /// press crosses the whole song — 16 is two full duets' worth of columns.
 pub const MAX_HOP: u8 = 16;
 
+/// THE CCH-HOP's resting stride (m64, IX.6). It was **1** for as long as
+/// the grid was four columns wide, which made Ctrl+Left/Right an exact
+/// twin of the bare arrows — a key that did nothing you could see. IX.1
+/// gave a fresh song sixteen columns and the papercut became obvious, so
+/// the stride now matches P-HOP's four: one press crosses a duet's PCM
+/// side, four cross the whole default grid. A project that never wrote
+/// `.chan_hop` never expressed an opinion, so it takes this.
+pub const DEFAULT_CHAN_HOP: u8 = 4;
+
 pub fn clampHop(n: u8) u8 {
     return std.math.clamp(n, 1, MAX_HOP);
 }
@@ -283,7 +292,7 @@ pub const Project = struct {
     /// 1..MAX_HOP. Never 0 — a stride of zero is a key that does nothing.
     chan_hop: u8,
     /// THE PATTERN HOP: how far Ctrl+'+' / Ctrl+'-' walk the pattern
-    /// list. Saved for the same reason the H-HOP is — the stride that
+    /// list. Saved for the same reason the CH-HOP is — the stride that
     /// suits a song is a fact about that song's shape, not a glance.
     pat_hop: u8,
     /// THE ROOM (M17): the mixer's saved knobs. A file without a
@@ -388,7 +397,7 @@ pub fn load(gpa: std.mem.Allocator, path: []const u8) Error!Project {
         .raw_swi = &.{},
         .rig = buildRig(&raw),
         .it_channels_declared = raw.it_channels != null,
-        .chan_hop = clampHop(raw.chan_hop orelse 1),
+        .chan_hop = clampHop(raw.chan_hop orelse DEFAULT_CHAN_HOP),
         .pat_hop = clampHop(raw.pat_hop orelse 4),
         .room = .{},
         .sid_mute = 0,
@@ -555,8 +564,10 @@ pub const SaveSpec = struct {
     /// derived width, a `--resave` declares exactly what the source
     /// file declared.
     declare_it_channels: bool = false,
-    /// The pattern editor's channel hop. The default (1) writes nothing.
-    chan_hop: u8 = 1,
+    /// The pattern editor's channel hop. The default writes nothing —
+    /// and a deliberate 1 now DOES write, which it could not before the
+    /// default moved off it (IX.6).
+    chan_hop: u8 = DEFAULT_CHAN_HOP,
     pat_hop: u8 = 4,
     /// THE ROOM (M17). Virgin writes nothing; a dialed-but-bypassed
     /// stage writes `{ on = false, values }` so A/B survives the save.
@@ -760,7 +771,7 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
         .sids = if (n_chips > 0) chips[0..n_chips] else null,
         // the default hop writes nothing: a file gains a line only when
         // the song asked for one
-        .chan_hop = if (spec.chan_hop > 1) clampHop(spec.chan_hop) else null,
+        .chan_hop = if (spec.chan_hop != DEFAULT_CHAN_HOP) clampHop(spec.chan_hop) else null,
         .pat_hop = if (spec.pat_hop != 4) clampHop(spec.pat_hop) else null,
         .mixer = out_mixer,
         .bounce = out_bounce,
@@ -1119,10 +1130,10 @@ test "project: a round trip keeps the header comment and the .comment" {
     try std.testing.expectEqual(@as(u8, 4), q.rig.it_channels);
 }
 
-// The H-HOP is a per-SONG view preference (session 19): the stride that
+// The CCH-HOP is a per-SONG view preference (session 19): the stride that
 // fits a grid follows from how that grid is laid out, so it travels with
 // the project — but only when it is not the default.
-test "project: the channel hop round-trips, clamps, and stays silent at 1" {
+test "project: the channel hop round-trips, clamps, and stays silent at the default" {
     const gpa = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -1137,12 +1148,23 @@ test "project: the channel hop round-trips, clamps, and stays silent at 1" {
         defer p.deinit();
         try std.testing.expectEqual(@as(u8, 3), p.chan_hop);
     }
-    // default: no line in the file, and it reads back as 1
+    // default: no line in the file, and it reads back as the default
     try save(gpa, path, .{ .name = "hop", .it = "h.it" });
     const written = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
     defer gpa.free(written);
     try std.testing.expect(std.mem.indexOf(u8, written, ".chan_hop") == null);
     {
+        var p = try load(gpa, path);
+        defer p.deinit();
+        try std.testing.expectEqual(DEFAULT_CHAN_HOP, p.chan_hop);
+    }
+    // ... and a DELIBERATE 1 now writes, which it could not while 1 was
+    // the default: the stride a song wants is a decision either way
+    try save(gpa, path, .{ .name = "hop", .it = "h.it", .chan_hop = 1 });
+    {
+        const w1 = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
+        defer gpa.free(w1);
+        try std.testing.expect(std.mem.indexOf(u8, w1, ".chan_hop = 1") != null);
         var p = try load(gpa, path);
         defer p.deinit();
         try std.testing.expectEqual(@as(u8, 1), p.chan_hop);

@@ -63,7 +63,7 @@ pub fn ctxOf(st: *const hud.State) mixedit.Ctx {
         .it_channels = if (st.module != null) st.rig.it_channels else 0,
         .chips = chips,
         .has_module = st.module != null,
-        .hop = st.chan_hop, // the pattern grid's own H-HOP stride
+        .hop = st.chan_hop, // the pattern grid's own CH-HOP stride
     };
 }
 

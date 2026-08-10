@@ -102,7 +102,7 @@ pub fn stepField(pos: FieldPos, dir: i2, n_chans: usize, sd_mask: u64, cap: usiz
 /// Hop WHOLE COLUMNS — Ctrl+Left/Right, and the plain arrows while JAM
 /// mode is on (nothing is being typed there, so stopping on every field
 /// is only distance between you and the next channel). `n` is the
-/// H-HOP: 1 channel, or the project's own stride (2 for a duet's
+/// CH-HOP: 1 channel, or the project's own stride (2 for a duet's
 /// stereo pairs, 3 to step chip by chip). The field index RIDES ALONG,
 /// clamped into the target column's list, so a hop is reversible — and
 /// an over-long hop lands on the edge column rather than doing nothing,

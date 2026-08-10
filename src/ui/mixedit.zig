@@ -96,7 +96,7 @@ pub const Ctx = struct {
     it_channels: u8 = 0, // live PCM columns (0 = no module)
     chips: [4]bool = @splat(false),
     has_module: bool = false,
-    /// THE H-HOP (the pattern grid's own stride, `.chan_hop`): how
+    /// THE CH-HOP (the pattern grid's own stride, `.chan_hop`): how
     /// many strips Ctrl+Left/Right jump. A 60-channel console is
     /// unreachable one step at a time — the same problem the pattern
     /// page solved, solved the same way.
@@ -197,7 +197,7 @@ pub const Key = enum {
     right,
     up,
     down,
-    hop_left, // CTRL+LEFT — ctx.hop strips at once (the H-HOP)
+    hop_left, // CTRL+LEFT — ctx.hop strips at once (the CH-HOP)
     hop_right, // CTRL+RIGHT
     inc, // '+' / '='
     dec, // '-'
@@ -351,7 +351,7 @@ pub fn key(cur: *Cursor, ctx: Ctx, vals: Vals, k: Key) ?Action {
             clamp(cur, ctx);
             return .moved;
         },
-        // the H-HOP: ctx.hop strips at a stride, clamped at the ends
+        // the CH-HOP: ctx.hop strips at a stride, clamped at the ends
         // (the pattern grid's own gesture — no wrap, the pin is the
         // far wall)
         .hop_left => {
@@ -834,7 +834,7 @@ test "EQ: every strip kind returns its own action, MID/HI bands address" {
     try t.expectEqual(@as(f32, -1.0), d.master_eq.lo_db);
 }
 
-test "the H-HOP jumps strips at its stride and clamps at the walls" {
+test "the CH-HOP jumps strips at its stride and clamps at the walls" {
     var cur = Cursor{};
     var ctx = testCtx(); // 8 strips: 3 CH + 2 chips + sum + master + dyn
     ctx.hop = 4;

@@ -42,7 +42,7 @@ pub const Action = enum {
     pulse_toggle, // grid pulses: FULL > HALO > CHAR > LINE > PAPER > CLIPPED > OFF
     pattern_next,
     pattern_prev,
-    /// ... the same walk, PATTERN HOP patterns at a time (the H-HOP's
+    /// ... the same walk, PATTERN HOP patterns at a time (the CH-HOP's
     /// twin, and saved with the project for the same reason).
     pattern_hop_next,
     pattern_hop_prev,

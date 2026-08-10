@@ -1181,7 +1181,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             const it_path = try std.fmt.bufPrint(&ibuf, "{s}.it", .{zon_path[0 .. zon_path.len - 4]});
             const author = if (proj) |*p| p.author else "";
             saveProjectFiles(allocator, m, author, swi_pool.paths[0..swi_pool.count()], cli_rig orelse
-                legacyRig(sid_channels, sid_chan_count, sid_model orelse .mos8580, m.usedChannels()), if (proj) |*p| p.chan_hop else 1, if (proj) |*p| p.pat_hop else 4, if (proj) |*p| p.comment else "", if (proj) |*p| p.room else .{}, if (proj) |*p| p.sid_mute else 0, if (proj) |*p| p.bounce else .{}, if (proj) |*p| p.chords[0..p.chords_len] else &.{}, zon_path, it_path) catch |err| {
+                legacyRig(sid_channels, sid_chan_count, sid_model orelse .mos8580, m.usedChannels()), if (proj) |*p| p.chan_hop else project.DEFAULT_CHAN_HOP, if (proj) |*p| p.pat_hop else 4, if (proj) |*p| p.comment else "", if (proj) |*p| p.room else .{}, if (proj) |*p| p.sid_mute else 0, if (proj) |*p| p.bounce else .{}, if (proj) |*p| p.chords[0..p.chords_len] else &.{}, zon_path, it_path) catch |err| {
                 std.debug.print("save-project failed: {}\n", .{err});
                 std.process.exit(1);
             };
@@ -3440,8 +3440,10 @@ fn patternNav(st: *hud.State, k: anytype) bool {
         .Left => patternStep(st, -1, if (st.edit_mode) null else 1),
         .Right => patternStep(st, 1, if (st.edit_mode) null else 1),
         // Ctrl+Left/Right HOP CHANNELS here — the stride is the
-        // project's H-HOP (1 by default; 2 or 3 step a duet's pairs or
-        // a whole chip at a time). Since session 20 the screen list is
+        // project's CH-HOP (FOUR by default since IX.6: at 1 this was an
+        // exact twin of the bare arrows, which is a key you cannot see
+        // work; 2 or 3 step a duet's pairs or a whole chip at a time).
+        // Since session 20 the screen list is
         // strictly vertical, so these two keys are not taken from
         // anything: sideways is what a GRID means, and this is the one
         // page that has one.
@@ -3873,7 +3875,7 @@ fn mixerNav(
         .Right => .right,
         .Up => .up,
         .Down => .down,
-        // the H-HOP, the pattern grid's own stride — a 60-channel
+        // the CH-HOP, the pattern grid's own stride — a 60-channel
         // console is unreachable one step at a time
         .CtrlLeft => .hop_left,
         .CtrlRight => .hop_right,
@@ -8336,7 +8338,7 @@ const Session = struct {
     rig: sidrig.Rig = sidrig.Rig.init(),
     /// The pattern editor's channel hop (Ctrl+Left/Right), saved too:
     /// the stride that fits a grid is a fact about that song's layout.
-    chan_hop: u8 = 1,
+    chan_hop: u8 = project.DEFAULT_CHAN_HOP,
     pat_hop: u8 = 4,
     /// M17 GLANCES: strip mutes over {IT, SID1..4} and the SOLO set
     /// (channels by bit; strips bit 0 = IT, 1..4 = chips). Performance
@@ -11124,7 +11126,7 @@ fn newProject(
     sess.dirty = false;
     sess.swm_dirty = false;
     sess.subtune = 0;
-    sess.chan_hop = 1; // a fresh grid steps one channel at a time
+    sess.chan_hop = project.DEFAULT_CHAN_HOP; // IX.6: four, like the P-HOP
     sess.pat_hop = 4;
     sess.room = .{}; // a fresh duet gets a virgin room (M17)
     sess.sid_mute = 0;
@@ -11190,7 +11192,7 @@ fn newItSession(
     sess.dirty = false;
     sess.swm_dirty = false;
     sess.subtune = 0;
-    sess.chan_hop = 1;
+    sess.chan_hop = project.DEFAULT_CHAN_HOP;
     sess.pat_hop = 4;
     sess.room = .{};
     sess.sid_mute = 0;
@@ -11241,7 +11243,7 @@ fn newSwmSession(
     sess.dirty = false;
     sess.swm_dirty = false;
     sess.subtune = 0;
-    sess.chan_hop = 1;
+    sess.chan_hop = project.DEFAULT_CHAN_HOP;
     sess.pat_hop = 4;
     sess.room = .{};
     sess.sid_mute = 0;
@@ -11402,7 +11404,7 @@ fn clearAllUnplaced(
     }) catch "CLEARED");
 }
 
-/// THE H-HOP: how many channels Ctrl+Left/Right jumps on the pattern
+/// THE CH-HOP: how many channels Ctrl+Left/Right jumps on the pattern
 /// page. Session-owned (it is saved in the .zon), mirrored into the view
 /// state that patternNav reads, and clamped to a real stride — 0 would
 /// be a key that does nothing.
@@ -11415,13 +11417,13 @@ fn setChanHop(sess: *Session, st: *hud.State, n: u8) void {
     }
     st.chan_hop = hop;
     var buf: [80]u8 = undefined;
-    st.setStatus(std.fmt.bufPrint(&buf, "H-HOP {d}: Ctrl+Left/Right jumps {d} channel{s}", .{
+    st.setStatus(std.fmt.bufPrint(&buf, "CH-HOP {d}: Ctrl+Left/Right jumps {d} channel{s}", .{
         hop, hop, @as([]const u8, if (hop == 1) "" else "s"),
-    }) catch "H-HOP");
+    }) catch "CH-HOP");
 }
 
 /// THE PATTERN HOP: how far Ctrl+'+' / Ctrl+'-' walk the pattern list.
-/// The H-HOP's twin, one axis over — same ownership, same clamp, and
+/// The CH-HOP's twin, one axis over — same ownership, same clamp, and
 /// saved for the same reason (the stride that suits a song is a fact
 /// about that song's shape, not a glance).
 fn setPatHop(sess: *Session, st: *hud.State, n: u8) void {

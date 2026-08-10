@@ -306,13 +306,16 @@ pub const State = struct {
     // and the per-KIND last-selected rack entries (what note entry
     // stamps into the ins column; ;/' and the rack feed them)
     cursor_field: usize = 0,
-    /// THE H-HOP (m64, session 19): how many channels Ctrl+Left/Right
-    /// jumps on the pattern page. 1 is a channel at a time; a song whose
-    /// drums live in pairs wants 2, a duet stepping chip by chip wants 3.
+    /// THE CH-HOP (m64, session 19; four by default since IX.6): how many
+    /// channels Ctrl+Left/Right jumps on the pattern page. 1 is a channel
+    /// at a time — which is what the bare arrows already do, and why the
+    /// old default made the key invisible; a song whose drums live in
+    /// pairs wants 2, a duet stepping chip by chip wants 3, and four
+    /// crosses the default sixteen-column grid in four presses.
     /// It rides in the PROJECT, because the stride that fits a song is a
     /// property of that song's layout, not of the machine.
-    chan_hop: u8 = 1,
-    /// THE PATTERN HOP: patterns per Ctrl+'+'/Ctrl+'-'. The H-HOP's twin
+    chan_hop: u8 = proj_mod.DEFAULT_CHAN_HOP,
+    /// THE PATTERN HOP: patterns per Ctrl+'+'/Ctrl+'-'. The CH-HOP's twin
     /// — same reasoning, one axis over.
     pat_hop: u8 = 4,
     edit_mode: bool = true,

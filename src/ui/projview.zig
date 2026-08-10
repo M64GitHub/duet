@@ -45,7 +45,7 @@ pub const Wid = enum(u8) {
     /// How many PCM columns are live. Purely a view/play number: the
     /// module is 64 wide either way, so lowering it PARKS columns.
     it_chans,
-    /// THE H-HOP: channels per Ctrl+Left/Right in the pattern editor.
+    /// THE CH-HOP: channels per Ctrl+Left/Right in the pattern editor.
     chan_hop,
     /// THE PATTERN HOP: patterns per Ctrl+'+'/Ctrl+'-'. Its twin, one
     /// axis over — a hundred-pattern song wants a bigger stride than a
@@ -432,10 +432,10 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     c.putStr(VAL_X + 18, 8, "IT CHANNELS", theme.chan_hdr, theme.bg);
     numChip(c, VAL_X + 30, 8, st, .it_chans, st.rig.it_channels);
     // and how far one Ctrl+Left/Right travels across them
-    c.putStr(VAL_X + 36, 8, "H-HOP", theme.chan_hdr, theme.bg);
-    numChip(c, VAL_X + 42, 8, st, .chan_hop, st.chan_hop);
-    c.putStr(VAL_X + 48, 8, "P-HOP", theme.chan_hdr, theme.bg);
-    numChip(c, VAL_X + 54, 8, st, .pat_hop, st.pat_hop);
+    c.putStr(VAL_X + 36, 8, "CH-HOP", theme.chan_hdr, theme.bg);
+    numChip(c, VAL_X + 43, 8, st, .chan_hop, st.chan_hop);
+    c.putStr(VAL_X + 49, 8, "P-HOP", theme.chan_hdr, theme.bg);
+    numChip(c, VAL_X + 55, 8, st, .pat_hop, st.pat_hop);
 
     // ONE BREATH BETWEEN CHAPTERS (m64, s40 second sitting): a blank
     // row above each section rule wherever the height affords it —
@@ -551,7 +551,7 @@ fn fieldHint(st: *const hud.State, buf: []u8) ?[]const u8 {
         },
         .chan_hop => std.fmt.bufPrint(
             buf,
-            "H-HOP: Ctrl+Left/Right jumps {d} channel{s} in the pattern grid  -  saved with the project",
+            "CH-HOP: Ctrl+Left/Right jumps {d} channel{s} in the pattern grid  -  saved with the project",
             .{ st.chan_hop, @as([]const u8, if (st.chan_hop == 1) "" else "s") },
         ) catch null,
         .pat_hop => std.fmt.bufPrint(
