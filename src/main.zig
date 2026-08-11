@@ -1262,7 +1262,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             const m = module orelse
                 return usageError("--export-swm exports SD columns from an IT song (a loaded .swm resaves via --resave)");
             if (sid_chan_count == 0)
-                return usageError("--export-swm needs a SID rig (--sid-channels N,N,N or a project with one)");
+                return usageError("--export-swm needs SID chips (--sid-channels N,N,N or a project with them)");
             // The RIG picks the format: one chip writes .swm, two .sws,
             // three .swt, four .swq — same container, the magic's fourth
             // byte carries the count. The output extension follows the
@@ -3384,7 +3384,7 @@ fn runBench(allocator: std.mem.Allocator) !void {
     _ = room_gen.fetchAdd(1, .release);
     Stage.line("4 reSID chips, faders+EQs", Chips.run(engine, frames_total, &buf), frames_total);
 
-    std.debug.print("\nbench: every armed stage is the REAL code path the room runs.\n", .{});
+    std.debug.print("\nbench: every armed stage is the REAL code path the mixer runs.\n", .{});
 }
 
 fn runAudioTest() !void {
@@ -4916,7 +4916,7 @@ fn swiAddInstrument(
     if (sessFileMode(sess) == .it) {
         // defensive: the rack hides NEW in [IT] mode, but the rule
         // holds on every road in
-        st.setStatus("no SID instruments in [IT] - a SID chip on the cockpit makes this a duet (.zon)");
+        st.setStatus("no SID instruments in [IT] - a SID chip on the PROJECT page makes this a duet (.zon)");
         return;
     }
     const to_bank = sess.sw_module != null;
@@ -5915,7 +5915,7 @@ fn itiSeedOpen(st: *hud.State) void {
         return;
     };
     if (!m.flags.instruments) {
-        st.setStatus("+I##: needs INSTRUMENT mode - the cockpit's SOUNDS switch turns it on");
+        st.setStatus("+I##: needs INSTRUMENT mode - the PROJECT page's SOUNDS switch turns it on");
         return;
     }
     if (m.firstBlankInstrument() == null) {
@@ -9719,7 +9719,7 @@ fn applyOpen(
             // stays untouched on refusal); only the pool road wants a
             // display name (the bank entry carries its own).
             if (sessFileMode(sess) == .it) {
-                st.setStatus("OPEN REFUSED: no SID instruments in [IT] - a SID chip on the cockpit makes this a duet (.zon)");
+                st.setStatus("OPEN REFUSED: no SID instruments in [IT] - a SID chip on the PROJECT page makes this a duet (.zon)");
                 return;
             }
             if (sess.sw_module != null) {
@@ -10894,11 +10894,11 @@ fn moveRigHome(
 ) void {
     var buf: [128]u8 = undefined;
     if (!projview.rigIsAway(&sess.rig)) {
-        st.setStatus("MOVE RIG HOME: every chip is already on CH53+");
+        st.setStatus("MOVE SIDS HOME: every chip is already on CH53+");
         return;
     }
     const m = sess.module orelse {
-        st.setStatus("MOVE RIG HOME: no song to move cells in");
+        st.setStatus("MOVE SIDS HOME: no song to move cells in");
         return;
     };
     var new = sess.rig;
@@ -10912,7 +10912,7 @@ fn moveRigHome(
             moved += n;
             homed += 1;
         } else {
-            st.setStatus("MOVE RIG HOME: refused - CH53-CH64 already hold pattern data");
+            st.setStatus("MOVE SIDS HOME: refused - CH53-CH64 already hold pattern data");
             if (audio_ok.*) audio.start(SAMPLE_RATE) catch {};
             return;
         }
@@ -10920,7 +10920,7 @@ fn moveRigHome(
     applyRig(allocator, sess, st, engine, rig, sid_ok, audio_ok, new);
     sess.dirty = true;
     st.dirty = true;
-    st.setStatus(std.fmt.bufPrint(&buf, "MOVE RIG HOME: {d} chip{s} now on CH53+ " ++
+    st.setStatus(std.fmt.bufPrint(&buf, "MOVE SIDS HOME: {d} chip{s} now on CH53+ " ++
         "({d} cells travelled), same place on screen", .{
         homed, @as([]const u8, if (homed == 1) "" else "s"), moved,
     }) catch "moved home");
@@ -11296,9 +11296,9 @@ fn writeSessionIt(
     sess.undo.markSaved(); // II.4: this document is the reference now
     st.dirty = false;
     if (!sess.room.virgin() or sess.sid_mute != 0)
-        st.setStatusImportant(std.fmt.bufPrint(&buf, "SAVED {s} - the ROOM is .zon-only, NOT written (a SID chip on the cockpit makes a project)", .{
+        st.setStatusImportant(std.fmt.bufPrint(&buf, "SAVED {s} - MIXER settings are .zon-only, NOT written (a SID chip on the PROJECT page makes a project)", .{
             std.fs.path.basename(path),
-        }) catch "SAVED (room not written)")
+        }) catch "SAVED (mixer settings not written)")
     else
         st.setStatus(std.fmt.bufPrint(&buf, "SAVED {s}", .{
             std.fs.path.basename(path),
@@ -13569,7 +13569,7 @@ fn runSession(
                                     st.setStatus(std.fmt.bufPrint(&msg, "{s} {s} ({s})", .{
                                         st.rig.label(@intCast(chan), &lb),
                                         if (was) "unmuted" else "MUTED",
-                                        if (sd) "the room's bit, rides the .zon" else "the .it's own bit",
+                                        if (sd) "the mixer's bit, rides the .zon" else "the .it's own bit",
                                     }) catch "");
                                 }
                             } else st.setStatus("MUTE: the pattern page (cursor's channel) - or the MIXER"),

@@ -176,9 +176,9 @@ fn fieldHint(ex: *const exportedit.State, focus: exportedit.Wid) []const u8 {
         // the three RINGS (s59): the KEYS come first, because the popup
         // is 56 wide and the tail is what a long line loses
         .room => if (ex.ctx.room_armed)
-            "SH+arrows: ROOM ARMED - EQ, comp, limiter print"
+            "SH+arrows: MIXER ARMED - EQ, comp, limiter print"
         else
-            "SH+arrows: room virgin - same render either way",
+            "SH+arrows: mixer untouched - same render either way",
         .format => "SH+arrows: PCM16 ships, FLOAT32 is the master twin",
         .write => "SH+arrows - stems: one wav per console strip",
         .render => if (ex.ctx.glances_live)

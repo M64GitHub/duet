@@ -529,7 +529,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         // chip with no sentence beside it reads as a broken key
         if (st.module) |m| {
             if (!m.flags.instruments)
-                c.putStr(DETAIL_X, 9, "+I##  needs INSTRUMENT mode - the cockpit's SOUNDS switch turns it on", theme.text_dim, theme.bg)
+                c.putStr(DETAIL_X, 9, "+I##  needs INSTRUMENT mode - the PROJECT page's SOUNDS switch turns it on", theme.text_dim, theme.bg)
             else if (m.firstBlankInstrument() == null)
                 c.putStr(DETAIL_X, 9, "+I##  every I## slot holds an instrument - BKSP clears one", theme.text_dim, theme.bg)
             else if (st.pcmSlotCount() == 0)

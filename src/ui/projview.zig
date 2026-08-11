@@ -543,7 +543,7 @@ fn drawSids(c: *TextCanvas, st: *const hud.State, buf: []u8, y0: usize) void {
     // numbers-row seat was not (s40). A file-owned chip is never "away":
     // it has no columns to be away FROM.
     if (owned == null and rigIsAway(&st.rig))
-        widgets.button(c, c.w -| 18, y0, "MOVE RIG HOME", fw == .home_rig);
+        widgets.button(c, c.w -| 18, y0, "MOVE SIDS HOME", fw == .home_rig);
 
     var lbuf: [4]u8 = undefined;
     var pbuf: [5]u8 = undefined;
@@ -865,8 +865,8 @@ fn fieldHint(st: *const hud.State, buf: []u8) ?[]const u8 {
         .pan0, .pan1, .pan2, .pan3 => if (fileOwnedChips(st) != null)
             "SHIFT+Left/Right nudges 5, SHIFT+Up/Down jumps a stop - a .swm carries no field, so it is DUET's"
         else
-            "SHIFT+Left/Right nudges 5, SHIFT+Up/Down jumps a stop - this chip's place in the room, saved",
-        .export_swm => "the SD columns become a REAL SID-Wizard module - the rig picks the format",
+            "SHIFT+Left/Right nudges 5, SHIFT+Up/Down jumps a stop - this chip's place in the stereo field",
+        .export_swm => "the SD columns become a REAL SID-Wizard module - the number of SID chips picks the format",
         // THE HONEST LINE (IX.3): the count is a DISPLAY cap — the player
         // has never read it — so a parked column with notes in it still
         // sounds while nothing on screen draws it. Say so, permanently,
@@ -895,7 +895,7 @@ fn fieldHint(st: *const hud.State, buf: []u8) ?[]const u8 {
             "P-HOP: Ctrl+'+'/Ctrl+'-' jumps {d} pattern{s} on the pattern page  -  ^G goes to one by number",
             .{ st.pat_hop, @as([]const u8, if (st.pat_hop == 1) "" else "s") },
         ) catch null,
-        .home_rig => "MOVE RIG HOME: put every SID voice on its fixed home CH53-CH64  -  " ++
+        .home_rig => "MOVE SIDS HOME: put every SID voice on its fixed home CH53-CH64  -  " ++
             "cells travel, nothing is lost",
         .ins_mode => if (st.module) |m| @as(?[]const u8, if (m.flags.instruments)
             "SOUNDS: the ins column names I## (map, envelopes, NNA)  -  ENTER back to raw P##"

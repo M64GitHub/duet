@@ -366,7 +366,7 @@ fn drawPattern(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, rx: usize, 
     }
     p.str(lx, y, "the HOP is P-HOP on the", theme.text_dim, theme.bg);
     y += 1;
-    p.str(lx, y, "cockpit; +/- auto-repeat.", theme.text_dim, theme.bg);
+    p.str(lx, y, "PROJECT page; +/- auto-repeat.", theme.text_dim, theme.bg);
     y += 1;
     // VIII.2: the MAKE gate died with the creation verb — every
     // pattern number exists from load, so `+` simply walks to it
@@ -491,9 +491,13 @@ fn drawSong(p: *Pane, lx: usize, rx: usize, top: usize) void {
     y += 1;
     p.str(rx, y, "the song is wide, no more.", theme.text_dim, theme.bg);
     y += 2;
-    p.str(rx, y, "SID pan is the RIG's: it is", theme.text_dim, theme.bg);
+    // s61: the SID rows are EDITABLE here now, so the help says the
+    // gesture instead of pointing somewhere else
+    p.str(rx, y, "SID rows: SHIFT+arrows or", theme.text_dim, theme.bg);
     y += 1;
-    p.str(rx, y, "on the PROJECT page.", theme.text_dim, theme.bg);
+    p.str(rx, y, "L/M/R place the chip. Its", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(rx, y, "type is on the PROJECT page.", theme.text_dim, theme.bg);
     y += 2;
     sec(p, rx, y, "SWM SONG (TAB)");
     y += 1;
@@ -675,7 +679,7 @@ fn drawInstruments(
 
 fn drawProject(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, top: usize) void {
     var y = top;
-    sec(p, lx, y, "THE COCKPIT");
+    sec(p, lx, y, "THE PROJECT PAGE");
     y += 1;
     fixed(p, lx, y, "ARROWS", "move focus");
     y += 1;
@@ -726,7 +730,7 @@ fn drawVolfx(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, top: usize) v
     y += 2;
     p.str(lx, y, "CH strips speak the .it (VOL/PAN 0-64, mute", theme.text_dim, theme.bg);
     y += 1;
-    p.str(lx, y, "bit 7); the room speaks dB and rides the .zon.", theme.text_dim, theme.bg);
+    p.str(lx, y, "bit 7); the mixer speaks dB and rides the .zon.", theme.text_dim, theme.bg);
     y += 1;
     p.str(lx, y, "EQ: LOW shelf 120 Hz - MID 1.2 kHz - HIGH 8 kHz,", theme.text_dim, theme.bg);
     y += 1;
@@ -734,9 +738,9 @@ fn drawVolfx(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, top: usize) v
     y += 1;
     p.str(lx, y, "EQ > fader > COMP > LIMITER - the GR bars HANG", theme.text_dim, theme.bg);
     y += 1;
-    p.str(lx, y, "from the top. Every room stage is BORN BYPASSED:", theme.text_dim, theme.bg);
+    p.str(lx, y, "from the top. Every mixer stage is BORN BYPASSED:", theme.text_dim, theme.bg);
     y += 1;
-    p.str(lx, y, "a virgin room renders byte-identical.", theme.text_dim, theme.bg);
+    p.str(lx, y, "an untouched mixer renders byte-identical.", theme.text_dim, theme.bg);
 }
 
 fn drawViz(p: *Pane, lx: usize, top: usize) void {

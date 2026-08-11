@@ -1630,7 +1630,7 @@ pub fn drawHeader(c: *TextCanvas, st: *const State) void {
         .song_swm => ":: SWM SONG // SID ARRANGE",
         .pattern => ":: IMPULSE//SID TERMINAL TRACKER",
         .instruments => ":: INSTRUMENTS // IT + SID-WIZARD",
-        .mixer => ":: THE MIXER // THE ROOM'S CONSOLE",
+        .mixer => ":: THE MIXER // THE MASTER CONSOLE",
         .visualizer => ":: VISUALIZER // NEON FLOOR",
     };
     c.putStr(11, 0, tagline, theme.text_dim, theme.header_bg);

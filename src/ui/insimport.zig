@@ -143,7 +143,7 @@ pub const Owned = union(enum) {
 pub fn refusal(kind: Kind, mode: screens.FileMode) ?[]const u8 {
     return switch (kind) {
         .swm => if (mode == .it)
-            "no SID instruments in [IT] - a SID chip on the cockpit makes this a duet (.zon)"
+            "no SID instruments in [IT] - a SID chip on the PROJECT page makes this a duet (.zon)"
         else
             null,
         .it => if (mode == .swm)
