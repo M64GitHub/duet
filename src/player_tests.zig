@@ -51,6 +51,7 @@ test {
     _ = @import("ui/insimport.zig"); // ... and THE IMPORT's picker + chord plan
     _ = @import("ui/filedialog.zig"); // ... and the file dialog: fuzzy + the mode's ext narrowing (s46)
     _ = @import("ui/savereport.zig"); // ... and THE SAVE REPORT's derivation (VIII.5)
+    _ = @import("ui/projview.zig"); // ... and THE COCKPIT's height-driven rhythm (s60)
     _ = @import("ui/hud.zig"); // THE RACK'S ADDRESS SPACES — insSlotOf (VII.3)
 }
 test {

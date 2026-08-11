@@ -2,6 +2,13 @@
 //! through the form kit, NEW/SAVE/SAVE AS/OPEN buttons, the SID rig +
 //! file summary below. The first form-kit consumer; main.zig's projNav
 //! drives the form and applies the committed values to the session.
+//!
+//! Since s60 it is also THE FIRST SCREEN — a launch that names no file
+//! lands here — and it reads as THREE CHAPTERS: `── SONG ──` (the
+//! song's fields, then its verb rows), `── SETUP ──` (the SIDS table),
+//! `── FILES ──` (what the session is made of). `layout()` owns the
+//! vertical rhythm for both cockpit shapes; the drawing only asks it
+//! where a row goes.
 
 const std = @import("std");
 const theme = @import("theme.zig");
@@ -177,39 +184,47 @@ pub fn rigIsAway(r: *const sidrig.Rig) bool {
 // line. The parenthesized pair of the sketch — SAVE SWM AS and
 // EXPORT SID — appear only when their session shape exists
 // (hiddenMask), each on its activity's row.
+//
+// The FORM ROWS ARE THE DRAWN ROWS (s60): arrows navigate this grid, so
+// its order has to be the order the eye reads. The song's NUMBERS moved
+// up under AUTHOR — they are the song's fields, and having the three
+// verb rows sandwiched between the fields and their own numbers was the
+// page's one genuinely arbitrary break. MOVE RIG HOME took the SIDS
+// header row it has been DRAWN on since s40, instead of riding the
+// numbers row four lines above it.
 pub const FORM_WIDGETS = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.name), .kind = .text, .row = 0, .col = 0 },
     .{ .id = @intFromEnum(Wid.ins_mode), .kind = .button, .row = 0, .col = 1 },
     .{ .id = @intFromEnum(Wid.author), .kind = .text, .row = 1, .col = 0 },
-    .{ .id = @intFromEnum(Wid.open), .kind = .button, .row = 2, .col = 0 },
-    .{ .id = @intFromEnum(Wid.new), .kind = .button, .row = 2, .col = 1 },
-    .{ .id = @intFromEnum(Wid.new_it), .kind = .button, .row = 2, .col = 2 },
-    .{ .id = @intFromEnum(Wid.new_swm), .kind = .button, .row = 2, .col = 3 },
-    .{ .id = @intFromEnum(Wid.coplay), .kind = .button, .row = 2, .col = 4 },
-    .{ .id = @intFromEnum(Wid.save), .kind = .button, .row = 3, .col = 0 },
-    .{ .id = @intFromEnum(Wid.save_as), .kind = .button, .row = 3, .col = 1 },
-    .{ .id = @intFromEnum(Wid.save_swm_as), .kind = .button, .row = 3, .col = 2 },
-    .{ .id = @intFromEnum(Wid.export_wav), .kind = .button, .row = 4, .col = 0 },
-    .{ .id = @intFromEnum(Wid.export_swm), .kind = .button, .row = 4, .col = 1 },
-    .{ .id = @intFromEnum(Wid.speed), .kind = .num, .row = 5, .col = 0 },
-    .{ .id = @intFromEnum(Wid.tempo), .kind = .num, .row = 5, .col = 1 },
-    .{ .id = @intFromEnum(Wid.it_chans), .kind = .num, .row = 5, .col = 2 },
-    .{ .id = @intFromEnum(Wid.chan_hop), .kind = .num, .row = 5, .col = 3 },
-    .{ .id = @intFromEnum(Wid.pat_hop), .kind = .num, .row = 5, .col = 4 },
-    .{ .id = @intFromEnum(Wid.home_rig), .kind = .button, .row = 5, .col = 5 },
+    .{ .id = @intFromEnum(Wid.speed), .kind = .num, .row = 2, .col = 0 },
+    .{ .id = @intFromEnum(Wid.tempo), .kind = .num, .row = 2, .col = 1 },
+    .{ .id = @intFromEnum(Wid.it_chans), .kind = .num, .row = 2, .col = 2 },
+    .{ .id = @intFromEnum(Wid.chan_hop), .kind = .num, .row = 2, .col = 3 },
+    .{ .id = @intFromEnum(Wid.pat_hop), .kind = .num, .row = 2, .col = 4 },
+    .{ .id = @intFromEnum(Wid.open), .kind = .button, .row = 3, .col = 0 },
+    .{ .id = @intFromEnum(Wid.new), .kind = .button, .row = 3, .col = 1 },
+    .{ .id = @intFromEnum(Wid.new_it), .kind = .button, .row = 3, .col = 2 },
+    .{ .id = @intFromEnum(Wid.new_swm), .kind = .button, .row = 3, .col = 3 },
+    .{ .id = @intFromEnum(Wid.coplay), .kind = .button, .row = 3, .col = 4 },
+    .{ .id = @intFromEnum(Wid.save), .kind = .button, .row = 4, .col = 0 },
+    .{ .id = @intFromEnum(Wid.save_as), .kind = .button, .row = 4, .col = 1 },
+    .{ .id = @intFromEnum(Wid.save_swm_as), .kind = .button, .row = 4, .col = 2 },
+    .{ .id = @intFromEnum(Wid.export_wav), .kind = .button, .row = 5, .col = 0 },
+    .{ .id = @intFromEnum(Wid.export_swm), .kind = .button, .row = 5, .col = 1 },
+    .{ .id = @intFromEnum(Wid.home_rig), .kind = .button, .row = 6, .col = 0 },
     // THE SIDS TABLE — one row per chip, and the rows exist whether the
     // chip is live or not so the CAP is visible without being hunted for.
     // Both switches are `.cycle`: their label IS their value, so SHIFT+
     // arrows step them like every other value on the page (s59) and ENTER
     // stays the one-way walk it always was.
-    .{ .id = @intFromEnum(Wid.chip0), .kind = .cycle, .row = 6, .col = 0 },
-    .{ .id = @intFromEnum(Wid.pan0), .kind = .cycle, .row = 6, .col = 1 },
-    .{ .id = @intFromEnum(Wid.chip1), .kind = .cycle, .row = 7, .col = 0 },
-    .{ .id = @intFromEnum(Wid.pan1), .kind = .cycle, .row = 7, .col = 1 },
-    .{ .id = @intFromEnum(Wid.chip2), .kind = .cycle, .row = 8, .col = 0 },
-    .{ .id = @intFromEnum(Wid.pan2), .kind = .cycle, .row = 8, .col = 1 },
-    .{ .id = @intFromEnum(Wid.chip3), .kind = .cycle, .row = 9, .col = 0 },
-    .{ .id = @intFromEnum(Wid.pan3), .kind = .cycle, .row = 9, .col = 1 },
+    .{ .id = @intFromEnum(Wid.chip0), .kind = .cycle, .row = 7, .col = 0 },
+    .{ .id = @intFromEnum(Wid.pan0), .kind = .cycle, .row = 7, .col = 1 },
+    .{ .id = @intFromEnum(Wid.chip1), .kind = .cycle, .row = 8, .col = 0 },
+    .{ .id = @intFromEnum(Wid.pan1), .kind = .cycle, .row = 8, .col = 1 },
+    .{ .id = @intFromEnum(Wid.chip2), .kind = .cycle, .row = 9, .col = 0 },
+    .{ .id = @intFromEnum(Wid.pan2), .kind = .cycle, .row = 9, .col = 1 },
+    .{ .id = @intFromEnum(Wid.chip3), .kind = .cycle, .row = 10, .col = 0 },
+    .{ .id = @intFromEnum(Wid.pan3), .kind = .cycle, .row = 10, .col = 1 },
 };
 
 /// SWM-only sessions: no IT fields to edit — the cockpit is the same
@@ -239,6 +254,111 @@ pub const FORM_WIDGETS_SWM = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.chip3), .kind = .cycle, .row = 6, .col = 0 },
     .{ .id = @intFromEnum(Wid.pan3), .kind = .cycle, .row = 6, .col = 1 },
 };
+
+// --------------------------------------------------- THE VERTICAL RHYTHM
+
+/// Which cockpit this is: the duet's full form, or the buttons-only
+/// `[SWM]` one. The two pages carry different rows above the SETUP
+/// rule and nothing else differs, so one layout serves both.
+pub const Shape = enum { duet, swm };
+
+/// WHERE EVERY ROW OF THE COCKPIT LANDS — a function of the terminal's
+/// HEIGHT alone, computed once as data instead of spelled into the draw
+/// code. That is what makes "one blank row under every chapter rule"
+/// (m64, s60) a knob rather than a sweep of hand-counted `+1`s, and it
+/// is what lets a test walk every height and prove nothing ever writes
+/// over the hint line.
+///
+/// m64's ruling, s60: **a modern terminal is 30+ rows and the design
+/// targets that** — 80x24 is a floor we survive, not a floor we design
+/// for. So the page is laid out RICH and DEGRADES, dropping in order:
+/// the SONG chapter rule, the blank BELOW each rule, the blank ABOVE
+/// each rule (s40's). At the floor the result is exactly the packed
+/// layout this page had before s60.
+pub const Layout = struct {
+    /// The `── SONG ──` rule, or null when the height cannot afford it.
+    song_rule: ?usize = null,
+    name: usize = 0,
+    author: usize = 0,
+    nums: usize = 0,
+    /// The three activity rows: `verbs`, `verbs + 1`, `verbs + 2`.
+    verbs: usize = 0,
+    /// `[SWM]` only: the two lines that explain the shape.
+    prose: usize = 0,
+    setup_rule: usize = 0,
+    /// The SIDS header; the chip rows follow, then the describe line.
+    sids: usize = 0,
+    files_rule: usize = 0,
+    /// The first inventory row (IT SONG, or the SWM line in `[SWM]`).
+    files: usize = 0,
+    /// The last row this page paints — everything below belongs to the
+    /// ▸ hint (`h - 3`), the page rule (`h - 2`) and the footer.
+    last: usize = 0,
+};
+
+pub fn layout(h: usize, shape: Shape, chip_rows: usize) Layout {
+    var chapters = true; // the SONG rule
+    var air: usize = 1; // the blank BELOW a rule (m64's s60 ask)
+    var lead: usize = 1; // ... and the one ABOVE it (m64's s40 ask)
+    while (true) {
+        const l = build(shape, chip_rows, chapters, lead, air);
+        if (l.last + 4 <= h) return l;
+        if (chapters) {
+            chapters = false;
+        } else if (air > 0) {
+            air = 0;
+        } else if (lead > 0) {
+            lead = 0;
+        } else return l; // below the floor: draw it and let it clip
+    }
+}
+
+fn build(shape: Shape, chip_rows: usize, chapters: bool, lead: usize, air: usize) Layout {
+    var l = Layout{};
+    var y: usize = 3; // under the header's own rule
+    if (shape == .duet) {
+        if (chapters) {
+            y += lead;
+            l.song_rule = y;
+            y += 1 + air;
+        }
+        l.name = y;
+        l.author = y + 1;
+        l.nums = y + 2;
+        y += 3 + lead; // the fields, then a breath before the verbs
+        l.verbs = y;
+        y += 3;
+    } else {
+        l.verbs = y;
+        y += 3 + lead;
+        l.prose = y;
+        y += 2;
+    }
+    y += lead;
+    l.setup_rule = y;
+    y += 1 + air;
+    l.sids = y;
+    y += 1 + chip_rows + 1; // the header, the chips, the describe line
+    y += lead;
+    l.files_rule = y;
+    y += 1 + air;
+    l.files = y;
+    // the duet's inventory is four rows (the SWM one may be blank and
+    // still holds its place); the [SWM] page's is the module + PROJECT
+    l.last = y + @as(usize, if (shape == .duet) 3 else 1);
+    return l;
+}
+
+/// Where the cursor starts when the cockpit is the FIRST screen (s60).
+/// A bare launch has no name worth editing and no file to save; what it
+/// has is a user about to open something — so main puts the focus on
+/// OPEN, whose ▸ hint is the one sentence a fresh session needs.
+pub fn focusOf(list: []const widgets.FormWidget, id: Wid) usize {
+    for (list, 0..) |w, i| {
+        if (w.id == @intFromEnum(id)) return i;
+    }
+    return 0;
+}
 
 /// The EXPORT SID button names the FILE the rig will actually produce
 /// — a two-chip duet exports .sws, and a button that still said ".SWM"
@@ -417,33 +537,33 @@ fn drawSids(c: *TextCanvas, st: *const hud.State, buf: []u8, y0: usize) void {
         // that would break the session
         const src = if (st.swm_path) |p| std.fs.path.basename(p) else "this tune";
         const s = if (st.module != null)
-            std.fmt.bufPrint(buf, "{d} SID{s} from {s} - CO-PLAY: the module owns them, " ++
+            std.fmt.bufPrint(buf, "{d} SID{s} from {s}" ++ DOT ++ "CO-PLAY: the module owns them, " ++
                 "the IT half has {d} PCM columns and no SD block", .{
-                cn, if (cn == 1) "" else "s", src, st.rig.it_channels,
+                cn, plural(cn), src, st.rig.it_channels,
             }) catch ""
         else
-            std.fmt.bufPrint(buf, "{d} SID{s} from {s} - {d} SW tracks, ins cap {d}" ++
-                " - MODEL and PAN are DUET's, and ride the .zon", .{
-                cn, if (cn == 1) "" else "s", src, cn * sidrig.VOICES, swInstCap(cn),
+            std.fmt.bufPrint(buf, "{d} SID{s} from {s}" ++ DOT ++ "{d} SW tracks, ins cap {d}" ++
+                DOT ++ "MODEL and PAN are DUET's, and ride the .zon", .{
+                cn, plural(cn), src, cn * sidrig.VOICES, swInstCap(cn),
             }) catch "";
-        c.putStr(X + 2, y0 + cn + 1, s, theme.text_dim, theme.bg);
+        putJoined(c, X + 2, y0 + cn + 1, s, theme.text_dim);
         return;
     }
     const s = if (n == 0)
-        std.fmt.bufPrint(buf, "{d} PCM columns, no SID half - " ++
+        std.fmt.bufPrint(buf, "{d} PCM columns, no SID half" ++ DOT ++
             "switch a chip on to get three voices", .{st.rig.it_channels}) catch ""
     else if (n == 1)
-        std.fmt.bufPrint(buf, "{d} PCM + {d} SID cols - 1SID exports .it + .swm" ++
-            " - ins cap {d} - IT cap {d}", .{
+        std.fmt.bufPrint(buf, "{d} PCM + {d} SID cols" ++ DOT ++ "1SID exports .it + .swm" ++
+            DOT ++ "ins cap {d}" ++ DOT ++ "IT cap {d}", .{
             st.rig.it_channels, st.rig.sdChanCount(), swInstCap(n), st.rig.itCap(),
         }) catch ""
     else
-        std.fmt.bufPrint(buf, "{d} PCM + {d} SID cols - {d}SID exports .it + {s}" ++
-            " - ins cap {d} - IT cap {d}", .{
+        std.fmt.bufPrint(buf, "{d} PCM + {d} SID cols" ++ DOT ++ "{d}SID exports .it + {s}" ++
+            DOT ++ "ins cap {d}" ++ DOT ++ "IT cap {d}", .{
             st.rig.it_channels,  st.rig.sdChanCount(), n,
             swExt(n),            swInstCap(n),         st.rig.itCap(),
         }) catch "";
-    c.putStr(X + 2, y0 + 5, s, theme.text_dim, theme.bg);
+    putJoined(c, X + 2, y0 + 5, s, theme.text_dim);
 }
 
 /// Non-empty cells sitting in a parked chip's columns.
@@ -476,37 +596,31 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         // three activity rows work — and NEW SWM starts another tune
         // from scratch (IV.3)
         const fw = focusedWid(st);
-        c.putStr(X, 3, "PROJECT", theme.chan_hdr, theme.bg);
-        if (st.project) |p| {
-            c.putStr(VAL_X, 3, if (p.name.len > 0) p.name else "(unnamed)", theme.text_bright, theme.bg);
-        } else {
-            c.putStr(VAL_X, 3, "(unsaved session)", theme.text_dim, theme.bg);
-        }
-        widgets.button(c, VAL_X, 5, "OPEN", fw == .open);
-        widgets.button(c, VAL_X + 9, 5, "NEW", fw == .new);
-        widgets.button(c, VAL_X + 18, 5, "NEW IT", fw == .new_it);
-        widgets.button(c, VAL_X + 30, 5, "NEW SWM...", fw == .new_swm);
-        widgets.button(c, VAL_X + 45, 5, coplayLabel(st), fw == .coplay);
-        widgets.button(c, VAL_X, 6, "SAVE", fw == .save);
-        widgets.button(c, VAL_X + 10, 6, "SAVE AS", fw == .save_as);
-        widgets.button(c, VAL_X, 7, "EXPORT WAV", fw == .export_wav);
-        c.putStr(X, 9, "SWM session - the SID song owns the chips; no IT half to edit.", theme.text, theme.bg);
-        c.putStr(X, 10, std.fmt.bufPrint(&buf, "SAVE writes the {s} - SAVE AS picks a new file - " ++
-            "NEW starts over.", .{sessSwExt(st)}) catch
-            "SAVE writes the module - SAVE AS picks a new file - NEW starts over.", theme.text_dim, theme.bg);
+        const cn = fileOwnedChips(st) orelse 1;
+        const L = layout(h, .swm, cn);
+        widgets.button(c, VAL_X, L.verbs, "OPEN", fw == .open);
+        widgets.button(c, VAL_X + 9, L.verbs, "NEW", fw == .new);
+        widgets.button(c, VAL_X + 18, L.verbs, "NEW IT", fw == .new_it);
+        widgets.button(c, VAL_X + 30, L.verbs, "NEW SWM...", fw == .new_swm);
+        widgets.button(c, VAL_X + 45, L.verbs, coplayLabel(st), fw == .coplay);
+        widgets.button(c, VAL_X, L.verbs + 1, "SAVE", fw == .save);
+        widgets.button(c, VAL_X + 10, L.verbs + 1, "SAVE AS", fw == .save_as);
+        widgets.button(c, VAL_X, L.verbs + 2, "EXPORT WAV", fw == .export_wav);
+        c.putStr(X, L.prose, "SWM session - the SID song owns the chips; no IT half to edit.", theme.text, theme.bg);
+        putJoined(c, X, L.prose + 1, std.fmt.bufPrint(&buf, "SAVE writes the {s}" ++ DOT ++
+            "SAVE AS picks a new file" ++ DOT ++ "NEW starts over.", .{sessSwExt(st)}) catch
+            "SAVE writes the module" ++ DOT ++ "SAVE AS picks a new file" ++ DOT ++ "NEW starts over.", theme.text_dim);
         // X.3: the SETUP table, in this shape too — the whole-rig MODEL
         // button it replaces could only say ONE thing for every chip,
         // which is the wrong answer the moment a .sws is open (real
         // multi-SID rigs mix a 6581 with an 8580 on purpose)
-        // ... and the sections below it follow the chip count, the way
-        // the duet form's do: header, one row per chip, the describe
-        // line, a blank, FILES
-        const sid_y0: usize = 13;
-        const cn = fileOwnedChips(st) orelse 1;
-        sectionRule(c, sid_y0 - 1, " SETUP ", theme.chan_hdr);
-        drawSids(c, st, &buf, sid_y0);
-        sectionRule(c, sid_y0 + cn + 3, " FILES ", theme.chan_hdr);
-        drawSwmInfo(c, st, &buf, sid_y0 + cn + 4);
+        sectionRule(c, L.setup_rule, " SETUP ");
+        drawSids(c, st, &buf, L.sids);
+        sectionRule(c, L.files_rule, " FILES ");
+        drawSwmInfo(c, st, &buf, L.files);
+        // the PROJECT row sits in FILES here too (s60) — it names the
+        // session, which is what that chapter is a list of
+        drawProject(c, st, L.files + 1);
         drawFieldHint(c, st, &buf);
         footer(c, st);
         return;
@@ -515,66 +629,72 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     const fw = focusedWid(st);
     const editing = st.proj_form.editing;
 
-    // ---- the form -----------------------------------------------------
-    c.putStr(X, 3, "NAME", theme.chan_hdr, theme.bg);
+    // ONE BREATH BETWEEN CHAPTERS (m64, s40) — and since s60 one under
+    // the rule as well, plus the SONG rule that makes the top block a
+    // chapter like the other two. Which of those the page can afford is
+    // the layout's business, not the drawing's.
+    // ... and the SIDS table is as tall as the rows it will DRAW: a duet
+    // shows all four (the cap is the point), a co-play only the chips
+    // its module owns, and FILES follows either without a hole under it
+    const L = layout(h, .duet, fileOwnedChips(st) orelse sidrig.MAX_SIDS);
+    const fy = L.files; // first FILES row
+
+    // ---- the song's own fields ----------------------------------------
+    if (L.song_rule) |ry| sectionRule(c, ry, " SONG ");
+    c.putStr(X, L.name, "NAME", theme.chan_hdr, theme.bg);
     const name_val = if (editing and fw == .name) st.proj_form.editText() else m.name;
-    widgets.valueChip(c, VAL_X, 3, NAME_W, name_val, fw == .name, editing and fw == .name);
+    widgets.valueChip(c, VAL_X, L.name, NAME_W, name_val, fw == .name, editing and fw == .name);
     // THE SOUNDS SWITCH (I.2d): the value is the word the rack uses —
     // the ins column names P## raw, or I## with the map in front
-    c.putStr(VAL_X + 30, 3, "SOUNDS", theme.chan_hdr, theme.bg);
-    widgets.button(c, VAL_X + 37, 3, if (m.flags.instruments) "INSTRUMENTS" else "SAMPLES", fw == .ins_mode);
+    c.putStr(VAL_X + 30, L.name, "SOUNDS", theme.chan_hdr, theme.bg);
+    widgets.button(c, VAL_X + 37, L.name, if (m.flags.instruments) "INSTRUMENTS" else "SAMPLES", fw == .ins_mode);
 
-    c.putStr(X, 4, "AUTHOR", theme.chan_hdr, theme.bg);
+    c.putStr(X, L.author, "AUTHOR", theme.chan_hdr, theme.bg);
     const author_val = if (editing and fw == .author) st.proj_form.editText() else st.author;
-    widgets.valueChip(c, VAL_X, 4, NAME_W, author_val, fw == .author, editing and fw == .author);
+    widgets.valueChip(c, VAL_X, L.author, NAME_W, author_val, fw == .author, editing and fw == .author);
 
-    // THE THREE ACTIVITY ROWS (m64's session-37 ruling): open+new,
-    // save, export — each conditional button on its activity's line
-    widgets.button(c, VAL_X, 5, "OPEN", fw == .open);
-    widgets.button(c, VAL_X + 9, 5, "NEW", fw == .new);
-    widgets.button(c, VAL_X + 18, 5, "NEW IT", fw == .new_it);
-    widgets.button(c, VAL_X + 30, 5, "NEW SWM...", fw == .new_swm);
-    widgets.button(c, VAL_X + 45, 5, coplayLabel(st), fw == .coplay);
-    widgets.button(c, VAL_X, 6, "SAVE", fw == .save);
-    widgets.button(c, VAL_X + 10, 6, "SAVE AS", fw == .save_as);
-    if (st.swm != null)
-        widgets.button(c, VAL_X + 23, 6, "SAVE SWM AS", fw == .save_swm_as);
-    widgets.button(c, VAL_X, 7, "EXPORT WAV", fw == .export_wav);
-    if (st.sidChanCount() > 0) {
-        // says what it DOES: the SD columns become a real module, and
-        // the label names the file the RIG will produce
-        var swmb: [32]u8 = undefined;
-        widgets.button(c, VAL_X + 17, 7, swmButtonLabel(st, &swmb), fw == .export_swm);
-    }
-
-    // the song's numbers, on one even rhythm (label, chip, two-cell gap)
-    c.putStr(X, 8, "SPEED", theme.chan_hdr, theme.bg);
-    numChip(c, VAL_X, 8, st, .speed, m.speed);
-    c.putStr(VAL_X + 6, 8, "TEMPO", theme.chan_hdr, theme.bg);
-    numChip(c, VAL_X + 12, 8, st, .tempo, m.tempo);
+    // the song's numbers, on one even rhythm (label, chip, two-cell gap).
+    // They sit with the fields since s60 — they ARE fields, and the verb
+    // rows used to cut them off from the two above them.
+    c.putStr(X, L.nums, "SPEED", theme.chan_hdr, theme.bg);
+    numChip(c, VAL_X, L.nums, st, .speed, m.speed);
+    c.putStr(VAL_X + 6, L.nums, "TEMPO", theme.chan_hdr, theme.bg);
+    numChip(c, VAL_X + 12, L.nums, st, .tempo, m.tempo);
     // how many PCM columns the grid shows. Lowering it PARKS the rest —
     // their bytes stay, which is why the number is safe to fiddle with
     // (the label is four wider than the "IT COLS" it replaced — m64
     // named it IT CHANNELS, and the row still lands inside 80)
-    c.putStr(VAL_X + 18, 8, "IT CHANNELS", theme.chan_hdr, theme.bg);
-    numChip(c, VAL_X + 30, 8, st, .it_chans, st.rig.it_channels);
+    c.putStr(VAL_X + 18, L.nums, "IT CHANNELS", theme.chan_hdr, theme.bg);
+    numChip(c, VAL_X + 30, L.nums, st, .it_chans, st.rig.it_channels);
     // and how far one Ctrl+Left/Right travels across them
-    c.putStr(VAL_X + 36, 8, "CH-HOP", theme.chan_hdr, theme.bg);
-    numChip(c, VAL_X + 43, 8, st, .chan_hop, st.chan_hop);
-    c.putStr(VAL_X + 49, 8, "P-HOP", theme.chan_hdr, theme.bg);
-    numChip(c, VAL_X + 55, 8, st, .pat_hop, st.pat_hop);
+    c.putStr(VAL_X + 36, L.nums, "CH-HOP", theme.chan_hdr, theme.bg);
+    numChip(c, VAL_X + 43, L.nums, st, .chan_hop, st.chan_hop);
+    c.putStr(VAL_X + 49, L.nums, "P-HOP", theme.chan_hdr, theme.bg);
+    numChip(c, VAL_X + 55, L.nums, st, .pat_hop, st.pat_hop);
 
-    // ONE BREATH BETWEEN CHAPTERS (m64, s40 second sitting): a blank
-    // row above each section rule wherever the height affords it —
-    // nobody works at the 80x24 floor, but the floor still degrades
-    // to the packed layout instead of writing over the hint rows.
-    const sp: usize = if (h >= 26) 1 else 0;
-    const fy = 17 + 2 * sp; // first FILES row
+    // THE THREE ACTIVITY ROWS (m64's session-37 ruling): open+new,
+    // save, export — each conditional button on its activity's line
+    widgets.button(c, VAL_X, L.verbs, "OPEN", fw == .open);
+    widgets.button(c, VAL_X + 9, L.verbs, "NEW", fw == .new);
+    widgets.button(c, VAL_X + 18, L.verbs, "NEW IT", fw == .new_it);
+    widgets.button(c, VAL_X + 30, L.verbs, "NEW SWM...", fw == .new_swm);
+    widgets.button(c, VAL_X + 45, L.verbs, coplayLabel(st), fw == .coplay);
+    widgets.button(c, VAL_X, L.verbs + 1, "SAVE", fw == .save);
+    widgets.button(c, VAL_X + 10, L.verbs + 1, "SAVE AS", fw == .save_as);
+    if (st.swm != null)
+        widgets.button(c, VAL_X + 23, L.verbs + 1, "SAVE SWM AS", fw == .save_swm_as);
+    widgets.button(c, VAL_X, L.verbs + 2, "EXPORT WAV", fw == .export_wav);
+    if (st.sidChanCount() > 0) {
+        // says what it DOES: the SD columns become a real module, and
+        // the label names the file the RIG will produce
+        var swmb: [32]u8 = undefined;
+        widgets.button(c, VAL_X + 17, L.verbs + 2, swmButtonLabel(st, &swmb), fw == .export_swm);
+    }
 
-    sectionRule(c, 9 + sp, " SETUP ", theme.sid_hdr);
-    drawSids(c, st, &buf, 10 + sp);
+    sectionRule(c, L.setup_rule, " SETUP ");
+    drawSids(c, st, &buf, L.sids);
 
-    sectionRule(c, fy - 1, " FILES ", theme.chan_hdr);
+    sectionRule(c, L.files_rule, " FILES ");
 
     // ---- the files ----------------------------------------------------
     c.putStr(X, fy, "IT SONG", theme.ins_col, theme.bg);
@@ -585,8 +705,10 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     }
     // the counts sit on the right edge — the same column every FILES
     // row's tail speaks, and the 80-col floor keeps them whole
-    countsLine(c, fy, &buf, "{d} patterns  {d} samples  {d} instruments", .{
-        m.patternCount(), m.sampleCount(), m.instrumentCount(),
+    countsLine(c, fy, &buf, "{d} pattern{s}" ++ DOT ++ "{d} sample{s}" ++ DOT ++ "{d} instrument{s}", .{
+        m.patternCount(),    plural(m.patternCount()),
+        m.sampleCount(),     plural(m.sampleCount()),
+        m.instrumentCount(), plural(m.instrumentCount()),
     });
 
     c.putStr(X, fy + 1, "SWI POOL", theme.sid_hdr, theme.bg);
@@ -613,15 +735,21 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
 
     if (st.swm != null) drawSwmInfo(c, st, &buf, fy + 2);
 
-    c.putStr(X, fy + 3, "PROJECT", theme.chan_hdr, theme.bg);
-    if (st.project) |p| {
-        c.putStr(VAL_X, fy + 3, if (p.name.len > 0) p.name else "(unnamed)", theme.text_bright, theme.bg);
-    } else {
-        c.putStr(VAL_X, fy + 3, "(unsaved session)", theme.text_dim, theme.bg);
-    }
+    drawProject(c, st, fy + 3);
 
     drawFieldHint(c, st, &buf);
     footer(c, st);
+}
+
+/// The PROJECT row: the `.zon` this session is, or the fact that it is
+/// not one yet. Both cockpit shapes draw it at the foot of FILES.
+fn drawProject(c: *TextCanvas, st: *const hud.State, y: usize) void {
+    c.putStr(X, y, "PROJECT", theme.chan_hdr, theme.bg);
+    if (st.project) |p| {
+        c.putStr(VAL_X, y, if (p.name.len > 0) p.name else "(unnamed)", theme.text_bright, theme.bg);
+    } else {
+        c.putStr(VAL_X, y, "(unsaved session)", theme.text_dim, theme.bg);
+    }
 }
 
 /// The cockpit's hint on the HOUSE line (s39, m64's ask): what the
@@ -749,23 +877,25 @@ fn drawSwmInfo(c: *TextCanvas, st: *const hud.State, buf: []u8, y: usize) void {
     const s = if (sm.chips() > 1) blk: {
         // the full teaching when the row affords it, the bare fact when
         // a long author line leaves no room — never a cut-off word
-        const full = std.fmt.bufPrint(buf, "\"{s}\"  {d}x multispeed  {d} patterns  {d} W##" ++
-            "  -  {d} SIDs, the file's own count - MODEL/PAN in SETUP", .{
+        const full = std.fmt.bufPrint(buf, "\"{s}\"" ++ DOT ++ "{d}x multispeed" ++ DOT ++
+            "{d} patterns" ++ DOT ++ "{d} W##" ++ DOT ++
+            "{d} SIDs, the file's own count - MODEL/PAN in SETUP", .{
             swmod.authorTrim(&sm.header), sm.header.fspeed,
             sm.patternCount(),            sm.instrumentCount(),
             sm.chips(),
         }) catch return;
         if (full.len <= room) break :blk full;
-        break :blk std.fmt.bufPrint(buf, "\"{s}\"  {d}x multispeed  {d} patterns  {d} W##" ++
-            "  -  {d} SIDs (see SETUP)", .{
+        break :blk std.fmt.bufPrint(buf, "\"{s}\"" ++ DOT ++ "{d}x multispeed" ++ DOT ++
+            "{d} patterns" ++ DOT ++ "{d} W##" ++ DOT ++ "{d} SIDs (see SETUP)", .{
             swmod.authorTrim(&sm.header), sm.header.fspeed,
             sm.patternCount(),            sm.instrumentCount(),
             sm.chips(),
         }) catch return;
-    } else std.fmt.bufPrint(buf, "\"{s}\"  {d}x multispeed  {d} patterns  {d} instruments (W##)", .{
+    } else std.fmt.bufPrint(buf, "\"{s}\"" ++ DOT ++ "{d}x multispeed" ++ DOT ++
+        "{d} patterns" ++ DOT ++ "{d} instruments (W##)", .{
         swmod.authorTrim(&sm.header), sm.header.fspeed, sm.patternCount(), sm.instrumentCount(),
     }) catch return;
-    c.putStr(VAL_X, y, s[0..@min(s.len, room)], theme.text, theme.bg);
+    putJoined(c, VAL_X, y, s[0..@min(s.len, room)], theme.text);
 }
 
 fn footer(c: *TextCanvas, st: *const hud.State) void {
@@ -777,15 +907,47 @@ fn footer(c: *TextCanvas, st: *const hud.State) void {
         c.putStr(c.w - tag.len - 1 - tw, c.h - 1, tag, theme.text_dim, theme.header_bg);
 }
 
-/// `── SETUP ─────────` — a page's inner chapter line (s40, the
-/// polish sweep; it replaced the unlabeled dotted separator). The rule
-/// glyphs are furniture (`theme.section_rule`); the WORD wears the
-/// section's own colour — amber for SETUP (the rig's own colour), the
-/// label blue for FILES — padded one space each side to lift off the line.
-fn sectionRule(c: *TextCanvas, y: usize, word: []const u8, col: theme.Rgb) void {
+/// `── SETUP ─────────` — a page's inner chapter line (s40, the polish
+/// sweep; it replaced the unlabeled dotted separator). The rule glyphs
+/// are furniture (`theme.section_rule`) and FADE toward the right edge
+/// — a hairline dissolving into the dark, which reads as structure
+/// without boxing anything in. The WORD is one colour in every section
+/// (s60; the identity colours belong to the rows — see `theme`), padded
+/// one space each side to lift off the line.
+fn sectionRule(c: *TextCanvas, y: usize, word: []const u8) void {
     const x0 = X - 1;
-    c.putRepeat(x0, y, c.w -| x0 -| 2, 0x2500, theme.section_rule, theme.bg); // ─
-    c.putStr(x0 + 2, y, word, col, theme.bg);
+    const n = c.w -| x0 -| 2;
+    var i: usize = 0;
+    while (i < n) : (i += 1) {
+        const q = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(@max(n -| 1, 1)));
+        // theme.mix clamps, so everything left of the fade point is solid
+        const f = (q - theme.section_fade) / (1.0 - theme.section_fade);
+        c.put(x0 + i, y, 0x2500, theme.mix(theme.section_rule, theme.bg, f), theme.bg); // ─
+    }
+    c.putStr(x0 + 2, y, word, theme.section_hdr, theme.bg);
+}
+
+/// THE QUIET JOIN (s60). `·` in the furniture colour where a formatted
+/// line separates one fact from the next — the facts stay bright and the
+/// punctuation recedes, which is the difference between a line you scan
+/// and a line you read. `putStr` is byte-wise (it always has been), so a
+/// middot cannot travel INSIDE a formatted string; this sentinel byte
+/// can, and `putJoined` swaps it for the glyph at draw time. One byte,
+/// one cell — every column downstream still lands where it was counted.
+const DOT = " \x01 ";
+
+fn putJoined(c: *TextCanvas, x: usize, y: usize, s: []const u8, fg: theme.Rgb) void {
+    for (s, 0..) |b, i| {
+        if (b == 1) {
+            c.put(x + i, y, 0x00B7, theme.dots, theme.bg); // ·
+        } else c.put(x + i, y, b, fg, theme.bg);
+    }
+}
+
+/// "s" unless there is exactly one of them — a count row that says
+/// "1 patterns" is the kind of thing a polish pass exists to remove.
+fn plural(n: usize) []const u8 {
+    return if (n == 1) "" else "s";
 }
 
 /// A FILES row's tail — the counts — on the page's right edge, dim.
@@ -799,7 +961,7 @@ fn countsLine(
 ) void {
     const s = std.fmt.bufPrint(buf, fmt, args) catch return;
     const x = @max(c.w -| s.len -| 2, VAL_X + 28);
-    c.putStr(x, y, s, theme.text_dim, theme.bg);
+    putJoined(c, x, y, s, theme.text_dim);
 }
 
 fn base(path: []const u8) []const u8 {
@@ -816,4 +978,77 @@ fn line(
 ) void {
     const s = std.fmt.bufPrint(buf, fmt, args) catch return;
     c.putStr(x, y, s, theme.text, theme.bg);
+}
+
+// ---------------------------------------------------------------- tests
+
+const tst = std.testing;
+
+// The one thing a height-driven layout must never do: write over the
+// ▸ hint line, the page rule or the footer. Every height from the
+// 80x24 floor up, both shapes, every chip count — the ladder either
+// finds a rhythm that fits or it degrades until one does.
+test "layout: nothing ever reaches the hint line" {
+    for ([_]Shape{ .duet, .swm }) |shape| {
+        var chips: usize = 1;
+        while (chips <= sidrig.MAX_SIDS) : (chips += 1) {
+            var h: usize = 24;
+            while (h <= 80) : (h += 1) {
+                const l = layout(h, shape, chips);
+                try tst.expect(l.last + 4 <= h);
+                // and the chapters stay in order, with the SIDS table
+                // (header + chips + describe) clearing the FILES rule
+                if (l.song_rule) |ry| try tst.expect(ry < l.name);
+                try tst.expect(l.verbs + 2 < l.setup_rule);
+                try tst.expect(l.setup_rule < l.sids);
+                try tst.expect(l.sids + chips + 1 < l.files_rule);
+                try tst.expect(l.files_rule < l.files);
+                try tst.expect(l.files <= l.last);
+                if (shape == .duet) {
+                    try tst.expect(l.name < l.author);
+                    try tst.expect(l.author < l.nums);
+                    try tst.expect(l.nums < l.verbs);
+                }
+            }
+        }
+    }
+}
+
+// m64's s60 ruling: a modern terminal is 30+ rows, so the page is laid
+// out RICH and degrades — the SONG rule first, then the blank BELOW
+// each rule, then s40's blank above it. At the 80x24 floor the result
+// is exactly the packed layout that shipped before this session.
+test "layout: the rhythm degrades in m64's order" {
+    const roomy = layout(40, .duet, sidrig.MAX_SIDS);
+    try tst.expect(roomy.song_rule != null);
+    try tst.expectEqual(@as(usize, 2), roomy.sids - roomy.setup_rule); // rule, blank, table
+    try tst.expectEqual(@as(usize, 2), roomy.files - roomy.files_rule);
+
+    // the SONG rule goes FIRST: the blank under a rule is what m64 asked
+    // for, the extra chapter is this session's own idea
+    const mid = layout(30, .duet, sidrig.MAX_SIDS);
+    try tst.expectEqual(@as(?usize, null), mid.song_rule);
+    try tst.expectEqual(@as(usize, 2), mid.sids - mid.setup_rule);
+
+    const tight = layout(28, .duet, sidrig.MAX_SIDS); // ... then the air
+    try tst.expectEqual(@as(usize, 1), tight.sids - tight.setup_rule);
+    try tst.expectEqual(@as(usize, 1), tight.verbs - (tight.nums + 1)); // s40's blank survives
+
+    const floor = layout(24, .duet, sidrig.MAX_SIDS); // the pre-s60 packing
+    try tst.expectEqual(@as(?usize, null), floor.song_rule);
+    try tst.expectEqual(@as(usize, 3), floor.name);
+    try tst.expectEqual(@as(usize, 9), floor.setup_rule);
+    try tst.expectEqual(@as(usize, 10), floor.sids);
+    try tst.expectEqual(@as(usize, 17), floor.files);
+}
+
+test "focusOf: the bare launch's cursor finds OPEN in either table" {
+    try tst.expectEqual(
+        @as(u8, @intFromEnum(Wid.open)),
+        FORM_WIDGETS[focusOf(&FORM_WIDGETS, .open)].id,
+    );
+    try tst.expectEqual(
+        @as(u8, @intFromEnum(Wid.open)),
+        FORM_WIDGETS_SWM[focusOf(&FORM_WIDGETS_SWM, .open)].id,
+    );
 }

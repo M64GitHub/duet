@@ -171,12 +171,29 @@ pub const env_glow_dot: f32 = 0.45; // the dot outglows the cursor node
 pub const env_spark = accent;
 pub const env_spark_ghost = dots;
 
-// -------------------------- labeled SECTION RULES (text; s40)
+// -------------------------- labeled SECTION RULES (text; s40, s60)
 // `── SETUP ──────` — a page's inner chapters. The rule glyphs are
 // furniture (the dots colour, one step below `sep` so the page's own
-// frame still outranks them); the WORD wears the section's colour —
-// amber for SETUP (the rig's SID identity), the label blue elsewhere.
+// frame still outranks them), and since s60 they FADE OUT toward the
+// right edge: a hairline that ends in the dark reads as structure
+// without drawing a box around anything.
+//
+// The WORD is ONE colour in every section (s60, m64: *"the coloring
+// seems arbitrary ... maybe we can just make the separator colors
+// uniform"*). It used to wear the section's own identity — amber for
+// SETUP, label blue for FILES — and that is exactly the rule to drop:
+// DUET's two identity colours (ICE for the IT half, EMBER for the SID
+// half) belong to the ROWS that carry those facts, and a heading
+// borrowing one makes a page look coloured by accident instead of by
+// law. The hierarchy that remains reads top to bottom: rule glyphs
+// (dimmest) < field labels (`chan_hdr`) < section headings (this) <
+// the values themselves.
 pub const section_rule = dots;
+pub const section_hdr = text;
+/// Where along a rule the fade begins, as a fraction of its length
+/// (0 = fading from the label itself, 1 = no fade). The left end stays
+/// solid so the word always sits on a real line.
+pub const section_fade: f32 = 0.45;
 
 // ------------------- the song screen's DENSITY STRIP (V3, pixels)
 //

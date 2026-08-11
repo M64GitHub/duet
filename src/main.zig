@@ -486,6 +486,10 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
     var render_stems = false; // --stems: one wav per console strip
     var swi_dir: ?[]const u8 = null;
     var start_page: hud.Page = .pattern;
+    // Did a FLAG name the first screen? A bare launch lands on the
+    // cockpit instead of the grid (s60), and that default must never
+    // win over something the command line asked for.
+    var page_set = false;
     var start_help = false; // --page help: open the '?' popup
     var start_viz: hud.Viz = .vu; // --viz: visualizer mode to start on
     var start_bars: hud.BarStyle = .clean; // --bars: VU/SPECTRUM style
@@ -728,6 +732,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             else
                 return usageError("--ins-page <gen|map|vol|pan|pit>");
             start_page = .instruments; // the flag names a sub-page OF ins
+            page_set = true;
             i += 1;
         } else if (std.mem.eql(u8, a, "--fx-list")) {
             if (i + 1 >= args.len) return usageError("--fx-list <letters|s|vol|sw|swnote|swins|swvib>");
@@ -749,11 +754,13 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             else
                 return usageError("--fx-list <letters|s|vol|sw|swnote|swins|swvib>");
             start_page = .pattern; // the picker lives over the grid
+            page_set = true;
             i += 1;
         } else if (std.mem.eql(u8, a, "--import-src")) {
             if (i + 1 >= args.len) return usageError("--import-src <module.swm|song.it>");
             start_import = args[i + 1];
             start_page = .instruments; // the picker lives over the rack
+            page_set = true;
             i += 1;
         } else if (std.mem.eql(u8, a, "--swm-view")) {
             grid = .swm; // alias for --view swm
@@ -761,6 +768,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
         } else if (std.mem.eql(u8, a, "--page")) {
             if (i + 1 >= args.len) return usageError("--page <pattern|ins|swi|smp|chords|seed|import|proj|song|swmsong|mixer|viz|help|savereport>");
             const pg = args[i + 1];
+            page_set = true;
             start_page = if (std.mem.eql(u8, pg, "ins"))
                 .instruments
             else if (std.mem.eql(u8, pg, "proj"))
@@ -845,6 +853,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             else
                 return usageError("--viz <vu|spectrum|duo|scope|copper|plasma>");
             start_page = .visualizer;
+            page_set = true;
             i += 1;
         } else if (std.mem.eql(u8, a, "--bars")) {
             // VU/SPECTRUM bar style (UP/DOWN cycles it in-app)
@@ -1403,6 +1412,15 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             // the pool of that fresh song (hybrid wires up immediately).
             const fully_bare = sess.module == null and sess.sw_module == null and
                 sess.proj == null and sess.swi_pool.count() == 0;
+            // THE FIRST SCREEN (s60, m64): a launch that names NO file
+            // lands on the COCKPIT, not the grid. A fresh untitled
+            // duet's pattern page is an empty grid with nothing to say;
+            // the project page is the one screen that answers "what am
+            // I in, and what do I do next" — OPEN, the three NEW verbs,
+            // the rig, the files — and the first thing most launches
+            // want is to open something. Naming a file still lands you
+            // on the grid, and `--page` always wins.
+            if (fully_bare and !page_set) start_page = .project;
             if (sess.module == null and sess.sw_module == null and sess.proj == null) {
                 sess.module = try itf.Module.createEmpty(allocator, "untitled");
                 if (sess.sid_chan_count == 0) {
@@ -12224,6 +12242,15 @@ fn runSession(
     st.bar_style = start_bars;
     st.proj_form.widgets = &projview.FORM_WIDGETS;
     syncStateContent(&st, sess, rig, sid_ok);
+    // ... and when the cockpit is the FIRST screen (a launch that named
+    // no file — main's `page_set` rule), the cursor starts on OPEN
+    // rather than on the untitled song's NAME: the ▸ hint under it is
+    // the one sentence a fresh session needs, and the first ENTER is
+    // the file dialog. AFTER syncStateContent, which installs the form
+    // for the session's shape and resets its focus with it.
+    if (start_page == .project and sess.module_path == null and
+        sess.swm_path == null and sess.proj_path == null and !sess.dirty)
+        st.proj_form.focus = projview.focusOf(st.proj_form.widgets, .open);
     // syncStateContent picked the content default (co-play -> unity);
     // the CLI's resolved choice (--view, or that same default) wins
     // at boot — but never a grid the content can't show
