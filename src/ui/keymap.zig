@@ -7,8 +7,26 @@
 //! because IT's commands live on the PIANO GAP KEYS and F-row, leaving
 //! the letter rows to the notes). `--keys file.zon` or
 //! ~/.config/duet/keys.zon loads one; the reload_keys action
-//! (default F12) re-reads it live. docs/keymaps/ ships examples
+//! (default ^K) re-reads it live. docs/keymaps/ ships examples
 //! (sidwizard.zon = F1-F4 transport, m64's old home).
+//!
+//! THE F-ROW IS IMPULSE TRACKER'S (s63, m64: *"the closest match to
+//! impulse tracker / schismtracker"*). Every F-key that IT defines
+//! means in DUET what it means there — F1 help, F2 pattern editor,
+//! **F4 the instrument lists**, F5-F8 transport, F9/F10 load/save,
+//! **F11 the order list**, **F12 the song setup** — and the four
+//! DUET verbs that used to sit on F4/F11/F12 moved to ctrl chords
+//! (^T split, ^K reload, `i`/^F4 load instrument). The ONE deliberate
+//! deviation is **F3**, which stays the grid pulse: m64's ruling, and
+//! F4 reaches the sample list IT keeps there anyway.
+//!
+//! The modified F-row is IT's too: ALT+F1..F8 mute channels 1-8,
+//! ALT+F9/F10 mute/solo the cursor's channel, ^F2 pattern length,
+//! ^F4 the instrument library, ^F5/^F6 the transport twins, and
+//! SHIFT+F10 the export. Only kitty/xterm modifier-parameter forms
+//! carry those (`CSI 1;5Q` = Ctrl+F2) — a legacy terminal sends the
+//! bare key, so every one of them is an ALTERNATIVE to a plain
+//! binding, never the only way in.
 //!
 //! Deliberately movy-free: main.zig converts movy key events into
 //! `InKey` at the boundary, so this file tests in the pure roots.
@@ -40,6 +58,23 @@ pub const Action = enum {
     /// JUMP, not a toggle: standing on the pattern page it stays there,
     /// where TAB would flip you to the instruments.
     page_pattern,
+    /// F4 — GO TO THE INSTRUMENT LISTS, and walk them. IT spends two
+    /// keys here (F3 sample list, F4 instrument list); DUET's lists are
+    /// four sections of ONE page, so one key ROTATES them: I## -> P##
+    /// -> S## -> W## -> I##, skipping whatever this session does not
+    /// have. m64's law (s63): *"it shall rotate through what CURRENTLY
+    /// TAB is doing, just NOT go back to pattern view"* — so unlike
+    /// TAB's cycle this one never walks off the end, and in a session
+    /// with a single list it simply goes there.
+    page_rack,
+    /// F11 — GO TO THE ORDER LIST. IT's own key, and the page it lands
+    /// on carries the panning table beside the orders, which is exactly
+    /// what IT calls it ("Order List and Panning").
+    page_song,
+    /// F12 — GO TO THE PROJECT PAGE = IT's "Song Variables & Directory
+    /// Configuration": the name, the author, speed/tempo, how many IT
+    /// channels, which chips are on, and where the files are.
+    page_project,
     grid_cycle, // co-play pattern grid: IT > UNITY > POLY > SWM
     split_toggle, // pin the SD block to the right edge (session 17)
     col_view, // channel width: FULL > NOTE+INS > NOTE (session 19)
@@ -76,6 +111,18 @@ pub const Action = enum {
     /// SOLO the cursor's channel: a GLANCE — a performance mask over
     /// the mutes, never saved, never dirties. IT's own Alt+F10.
     chan_solo,
+    /// MUTE CHANNEL 1..8 BY NUMBER — IT's ALT+F1..ALT+F8, the row that
+    /// completes the ALT+F9/F10 pair we already had. The channel is in
+    /// the KEY, so unlike `chan_mute` these need no cursor and work
+    /// from any page; they toggle the same saved bit.
+    chan_mute_1,
+    chan_mute_2,
+    chan_mute_3,
+    chan_mute_4,
+    chan_mute_5,
+    chan_mute_6,
+    chan_mute_7,
+    chan_mute_8,
     /// THE BOUNCE (M18): the export popup, from any page. ^E is on
     /// GOTCHAS' free cross-terminal list — it works on legacy too.
     export_audio,
@@ -104,6 +151,15 @@ pub const SpecialKey = enum {
     // and xterm both speak CSI num;mods~, so these are not kitty-only
     alt_f1, alt_f2, alt_f3, alt_f4, alt_f5, alt_f6,
     alt_f7, alt_f8, alt_f9, alt_f10, alt_f11, alt_f12,
+    // ... and the other two modifier rows (s63, the IT F-row pass).
+    // The whole family is here even though the default layout uses
+    // five of them: a partial row would be a trap for anyone writing
+    // a layout file ("why can I bind ^F2 but not ^F3?"), and the cost
+    // is 24 bytes of table.
+    ctrl_f1, ctrl_f2, ctrl_f3, ctrl_f4, ctrl_f5, ctrl_f6,
+    ctrl_f7, ctrl_f8, ctrl_f9, ctrl_f10, ctrl_f11, ctrl_f12,
+    shift_f1, shift_f2, shift_f3, shift_f4, shift_f5, shift_f6,
+    shift_f7, shift_f8, shift_f9, shift_f10, shift_f11, shift_f12,
     tab, shift_tab, enter,
     ctrl_up, ctrl_down, ctrl_left, ctrl_right,
     // the ALT arrows (IX.2) — movy had been throwing the flag away on
@@ -170,9 +226,51 @@ pub const Keymap = struct {
         self.name_len = n;
     }
 
+    /// Rebuild ONE action's labels from the live tables — for whoever
+    /// just had a key taken away (see `bind`). The order is the tables'
+    /// (chars, ctrl chords, specials) rather than the spec's, which is
+    /// the price of not keeping every layout file's text around; it
+    /// only ever applies to an action that lost a binding.
+    fn relabel(self: *Keymap, a: Action) void {
+        var acc = LabelAcc{};
+        var tok_buf: [20]u8 = undefined;
+        var pretty_buf: [LABEL_MAX]u8 = undefined;
+        for (self.chars, 0..) |slot, ch| {
+            if (slot != a) continue;
+            tok_buf[0] = @intCast(ch);
+            acc.add(prettyToken(tok_buf[0..1], .{ .char = @intCast(ch) }, &pretty_buf));
+        }
+        for (self.ctrls, 0..) |slot, i| {
+            if (slot != a) continue;
+            const ch: u8 = @intCast(i + 0x20);
+            acc.add(prettyToken("", .{ .ctrl = ch }, &pretty_buf));
+        }
+        var it_s = self.specials.iterator();
+        while (it_s.next()) |e| {
+            if (e.value.* != a) continue;
+            // the tag names ARE the tokens with '_' for '+', which is
+            // what makes one pretty-printer serve both roads in
+            const tag = @tagName(e.key);
+            if (tag.len > tok_buf.len) continue;
+            for (tag, 0..) |ch, i| tok_buf[i] = if (ch == '_') '+' else ch;
+            const tok = tok_buf[0..tag.len];
+            acc.add(prettyToken(tok, .{ .special = e.key }, &pretty_buf));
+        }
+        self.labels.set(a, acc.first);
+        self.labels_all.set(a, acc.all);
+    }
+
     /// Bind an action: comma-separated alternatives ("+,="), "none"
     /// unbinds. The first token becomes the footer label; ALL tokens
     /// build the help label ("ctrl+x" renders as "^X").
+    ///
+    /// A key can only belong to ONE action, so binding a key another
+    /// action already holds TAKES it — and the loser's label is then a
+    /// lie the help popup prints in good faith (s63: `sidwizard.zon`
+    /// puts the transport on F1-F4, and F2/F4 still read as the pattern
+    /// jump and the instrument list). Whoever is robbed gets relabelled
+    /// from the live tables, so the screen can only ever name keys that
+    /// really reach it.
     fn bind(self: *Keymap, a: Action, spec: []const u8) Error!void {
         // unbind previous keys of this action
         for (&self.chars) |*slot| {
@@ -192,11 +290,15 @@ pub const Keymap = struct {
         var first = true;
         var all: [LABEL_ALL_MAX]u8 = @splat(' ');
         var all_n: usize = 0;
+        var robbed = std.EnumSet(Action).initEmpty();
         var toks = std.mem.splitScalar(u8, spec, ',');
         while (toks.next()) |tok_raw| {
             const tok = std.mem.trim(u8, tok_raw, " ");
             if (tok.len == 0) continue;
             const key = try parseKey(tok);
+            if (self.action(key)) |prev| {
+                if (prev != a) robbed.insert(prev);
+            }
             switch (key) {
                 .char => |ch| self.chars[ch] = a,
                 .ctrl => |ch| if (ch >= 0x20 and ch < 0x7f) {
@@ -220,15 +322,54 @@ pub const Keymap = struct {
             }
         }
         self.labels_all.set(a, all);
+        // ... and whoever lost a key to this one says so on the glass
+        var it_r = robbed.iterator();
+        while (it_r.next()) |prev| self.relabel(prev);
+    }
+};
+
+/// Builds the two label strings key by key: the FIRST one for the
+/// footer, all of them joined for the help popup. `bind` walks the
+/// spec's own order and `relabel` the tables', so the joining rule
+/// lives here once instead of in both.
+const LabelAcc = struct {
+    all: [LABEL_ALL_MAX]u8 = @splat(' '),
+    n: usize = 0,
+    first: [LABEL_MAX]u8 = @splat(' '),
+    got_first: bool = false,
+
+    fn add(self: *LabelAcc, pretty: []const u8) void {
+        if (!self.got_first) {
+            self.got_first = true;
+            const k = @min(pretty.len, LABEL_MAX);
+            @memcpy(self.first[0..k], pretty[0..k]);
+        }
+        if (self.n + pretty.len + @intFromBool(self.n > 0) <= LABEL_ALL_MAX) {
+            if (self.n > 0) self.n += 1; // the joining space
+            @memcpy(self.all[self.n .. self.n + pretty.len], pretty);
+            self.n += pretty.len;
+        }
     }
 };
 
 /// Display form of one key token: uppercased; "ctrl+x" tightens to "^X".
+/// The ctrl F-keys tighten the same way ("ctrl+f4" -> "^F4"), because ^
+/// is what this UI has always drawn for Ctrl and the help column pays
+/// for every character. ALT+F9 and SHIFT+F10 stay spelled out — there
+/// is no established glyph for either, and inventing one would teach a
+/// key nobody can type back.
 fn prettyToken(tok: []const u8, key: InKey, buf: *[LABEL_MAX]u8) []const u8 {
     if (key == .ctrl) {
         buf[0] = '^';
         buf[1] = std.ascii.toUpper(key.ctrl);
         return buf[0..2];
+    }
+    if (tok.len > 5 and tok.len <= LABEL_MAX + 4 and
+        std.ascii.eqlIgnoreCase(tok[0..5], "ctrl+"))
+    {
+        buf[0] = '^';
+        for (tok[5..], 1..) |ch, i| buf[i] = std.ascii.toUpper(ch);
+        return buf[0 .. tok.len - 4];
     }
     const n = @min(tok.len, LABEL_MAX);
     for (tok[0..n], 0..) |ch, i| buf[i] = std.ascii.toUpper(ch);
@@ -263,6 +404,18 @@ fn parseKey(tok: []const u8) Error!InKey {
         .{ "alt+f7", .alt_f7 },   .{ "alt+f8", .alt_f8 },
         .{ "alt+f9", .alt_f9 },   .{ "alt+f10", .alt_f10 },
         .{ "alt+f11", .alt_f11 }, .{ "alt+f12", .alt_f12 },
+        .{ "ctrl+f1", .ctrl_f1 },   .{ "ctrl+f2", .ctrl_f2 },
+        .{ "ctrl+f3", .ctrl_f3 },   .{ "ctrl+f4", .ctrl_f4 },
+        .{ "ctrl+f5", .ctrl_f5 },   .{ "ctrl+f6", .ctrl_f6 },
+        .{ "ctrl+f7", .ctrl_f7 },   .{ "ctrl+f8", .ctrl_f8 },
+        .{ "ctrl+f9", .ctrl_f9 },   .{ "ctrl+f10", .ctrl_f10 },
+        .{ "ctrl+f11", .ctrl_f11 }, .{ "ctrl+f12", .ctrl_f12 },
+        .{ "shift+f1", .shift_f1 },   .{ "shift+f2", .shift_f2 },
+        .{ "shift+f3", .shift_f3 },   .{ "shift+f4", .shift_f4 },
+        .{ "shift+f5", .shift_f5 },   .{ "shift+f6", .shift_f6 },
+        .{ "shift+f7", .shift_f7 },   .{ "shift+f8", .shift_f8 },
+        .{ "shift+f9", .shift_f9 },   .{ "shift+f10", .shift_f10 },
+        .{ "shift+f11", .shift_f11 }, .{ "shift+f12", .shift_f12 },
         .{ "tab", .tab },     .{ "shift+tab", .shift_tab },
         .{ "enter", .enter }, .{ "ctrl+up", .ctrl_up },
         .{ "ctrl+down", .ctrl_down }, .{ "ctrl+left", .ctrl_left },
@@ -300,12 +453,16 @@ fn parseKey(tok: []const u8) Error!InKey {
 /// The built-in layout: Impulse Tracker transport + instrument select,
 /// our established view keys elsewhere.
 const DEFAULT_BINDINGS = [_]struct { Action, []const u8 }{
-    .{ .play_start, "f5" }, // IT: F5 = play song
+    // IT: F5 = play song, and its Ctrl+F5 twin means the same thing
+    // there ("play song" as opposed to F5's "info page, playing")
+    .{ .play_start, "f5,ctrl+f5" },
     .{ .play_pattern, "f6" }, // IT: F6 = play pattern
     // IT: F7 = play from mark/position. On the SONG screen the mark is
     // the selected order, which is what "from here" means while you are
     // arranging — the same verb, read on the screen you are on.
-    .{ .play_resume, "f7" },
+    // IT's pattern-editor Ctrl+F6 ("play from current row") is the same
+    // sentence about the position you are standing on.
+    .{ .play_resume, "f7,ctrl+f6" },
     .{ .stop, "f8" }, // IT: F8 = stop
     .{ .rewind, "ctrl+r" },
     // THE PAIR (m64, session 20): TAB goes to the NOTES, SHIFT+TAB to
@@ -330,12 +487,19 @@ const DEFAULT_BINDINGS = [_]struct { Action, []const u8 }{
     // in s62, which moved to ^V — "V for VIEW", and a ctrl chord is
     // where the other view switches already live (^W width, ^F follow).
     .{ .page_pattern, "f2" },
+    // ... and F4 is IT's instrument list — one key for all four of our
+    // lists, because they are four sections of one page (see the action)
+    .{ .page_rack, "f4" },
+    .{ .page_song, "f11" }, // IT: F11 = order list and panning
+    .{ .page_project, "f12" }, // IT: F12 = song variables & config
     .{ .grid_cycle, "ctrl+v" },
     // SPLIT is a TOGGLE, not a member of the grid cycle: pinning
     // is orthogonal to IT/UNITY/POLY/SWM, so folding it in would
-    // multiply four states into eight. F4 sits beside F3's pulses —
-    // the "how the grid looks" cluster, which lost F2 to the editor.
-    .{ .split_toggle, "f4" },
+    // multiply four states into eight. It sat on F4 until s63 gave
+    // that key back to IT's instrument list, and ^T is where the rest
+    // of the "how the grid looks" cluster already lives (^V grid, ^W
+    // width, ^F follow) — m64 picked the letter.
+    .{ .split_toggle, "ctrl+t" },
     // ^W = WIDTH: how much of each channel is drawn. Its own key
     // because it is orthogonal to the grid cycle and to SPLIT —
     // folding three widths into F2's four grids would make twelve
@@ -362,16 +526,20 @@ const DEFAULT_BINDINGS = [_]struct { Action, []const u8 }{
     // lives in SHIFT+arrows' last-note insert)
     .{ .jam_toggle, "space" },
     .{ .jam_all_off, "enter" },
-    .{ .reload_keys, "f12" },
+    // ^K for KEYS: the F12 it used to sit on is IT's song-setup page,
+    // and re-reading a layout file is a DUET verb IT has no key for
+    .{ .reload_keys, "ctrl+k" },
     // 'o' is a jam piano key on the instruments screen (piano wins
     // there) — F9 opens everywhere, straight IT tradition
     .{ .open_file, "o,f9,ctrl+o" },
-    // same shadow story: 'i' is jam piano on the instruments screen,
-    // F11 works everywhere (F10 = save, IT's muscle memory)
-    .{ .open_instrument, "i,f11" },
+    // same shadow story: 'i' is jam piano on the instruments screen.
+    // ^F4 is IT's Instrument Library — the key that loads a sound into
+    // the list F4 shows, which is exactly this dialog (it took over
+    // from the F11 that now goes to the order list).
+    .{ .open_instrument, "i,ctrl+f4" },
     .{ .project_save, "f10,ctrl+s" },
     .{ .project_new, "ctrl+n" },
-    .{ .pattern_length, "l" },
+    .{ .pattern_length, "l,ctrl+f2" }, // IT: ^F2 = set pattern length
     // UNDO (session 23). ^Z/^Y are the layout everyone already has in
     // their hands, and both are free here; movy disables ISIG, so ^Z
     // arrives as a key and not as a suspend. ^U opens the history —
@@ -383,7 +551,19 @@ const DEFAULT_BINDINGS = [_]struct { Action, []const u8 }{
     // (legacy Ctrl+M IS Enter — the binding never fires there).
     .{ .chan_mute, "ctrl+m,alt+f9" },
     .{ .chan_solo, "alt+f10" },
-    .{ .export_audio, "ctrl+e" },
+    // ... and the eight numbered ones below them, IT's own row. They
+    // name their channel, so they are the one mute that needs no cursor.
+    .{ .chan_mute_1, "alt+f1" },
+    .{ .chan_mute_2, "alt+f2" },
+    .{ .chan_mute_3, "alt+f3" },
+    .{ .chan_mute_4, "alt+f4" },
+    .{ .chan_mute_5, "alt+f5" },
+    .{ .chan_mute_6, "alt+f6" },
+    .{ .chan_mute_7, "alt+f7" },
+    .{ .chan_mute_8, "alt+f8" },
+    // SHIFT+F10 = schism's "export module (to WAV, AIFF)", which is
+    // what THE BOUNCE is
+    .{ .export_audio, "ctrl+e,shift+f10" },
     .{ .export_sample, "ctrl+b" },
     // THE ALT ARROWS (IX.3/IX.4). One axis each and both about the same
     // thing — how much of the grid you are looking at, and which half of
@@ -419,7 +599,12 @@ pub fn describe(a: Action) []const u8 {
         .screen_right => "screen list down (alias)",
         .help => "this help",
         .quit => "quit",
+        // these four are the help column's widest lines: 24 characters
+        // is what `kv` leaves after the key, and a 25th is simply cut
         .page_pattern => "go to the PATTERN editor",
+        .page_rack => "INSTRUMENTS: next list",
+        .page_song => "go to the ORDER LIST",
+        .page_project => "go to the PROJECT page",
         .grid_cycle => "grid IT>UNITY>POLY>SWM",
         .split_toggle => "SPLIT: pin SID columns",
         .col_view => "channel width (3 looks)",
@@ -447,7 +632,18 @@ pub fn describe(a: Action) []const u8 {
         .undo_list => "undo history popup",
         .chan_mute => "MUTE channel (saved)",
         .chan_solo => "SOLO channel (glance)",
-        .export_audio => "EXPORT AUDIO (bounce)",
+        .chan_mute_1 => "MUTE channel 1",
+        .chan_mute_2 => "MUTE channel 2",
+        .chan_mute_3 => "MUTE channel 3",
+        .chan_mute_4 => "MUTE channel 4",
+        .chan_mute_5 => "MUTE channel 5",
+        .chan_mute_6 => "MUTE channel 6",
+        .chan_mute_7 => "MUTE channel 7",
+        .chan_mute_8 => "MUTE channel 8",
+        // "(bounce)" cost four columns the SHIFT+F10 alternative needs:
+        // a 12-character label leaves 19 for the description, and the
+        // old one was 21 — so the help printed "EXPORT AUDIO (bounc"
+        .export_audio => "EXPORT AUDIO (wav)",
         .export_sample => "export P## as WAV",
         // the ZONES are named by the PAGE (the grid's two halves, the
         // console's three sections), so the describe stays neutral and
@@ -478,6 +674,9 @@ const Raw = struct {
     help: ?[]const u8 = null,
     quit: ?[]const u8 = null,
     page_pattern: ?[]const u8 = null,
+    page_rack: ?[]const u8 = null,
+    page_song: ?[]const u8 = null,
+    page_project: ?[]const u8 = null,
     grid_cycle: ?[]const u8 = null,
     split_toggle: ?[]const u8 = null,
     col_view: ?[]const u8 = null,
@@ -505,8 +704,24 @@ const Raw = struct {
     undo_list: ?[]const u8 = null,
     chan_mute: ?[]const u8 = null,
     chan_solo: ?[]const u8 = null,
+    chan_mute_1: ?[]const u8 = null,
+    chan_mute_2: ?[]const u8 = null,
+    chan_mute_3: ?[]const u8 = null,
+    chan_mute_4: ?[]const u8 = null,
+    chan_mute_5: ?[]const u8 = null,
+    chan_mute_6: ?[]const u8 = null,
+    chan_mute_7: ?[]const u8 = null,
+    chan_mute_8: ?[]const u8 = null,
     export_audio: ?[]const u8 = null,
     export_sample: ?[]const u8 = null,
+    // IX.3/IX.4 shipped without their fields here, so no layout file
+    // could reach them — a keymap that cannot rebind an action is a
+    // keymap with a hole in it (s63 found it while adding the four
+    // above). EVERY action in the enum belongs in this struct.
+    zone_prev: ?[]const u8 = null,
+    zone_next: ?[]const u8 = null,
+    it_chans_more: ?[]const u8 = null,
+    it_chans_less: ?[]const u8 = null,
 };
 
 pub const LoadError = error{ KeymapParse, BadKeyToken, OutOfMemory };
@@ -515,8 +730,9 @@ pub const LoadError = error{ KeymapParse, BadKeyToken, OutOfMemory };
 pub fn loadSlice(gpa: std.mem.Allocator, src: [:0]const u8) LoadError!Keymap {
     var diag: std.zon.parse.Diagnostics = .{};
     defer diag.deinit(gpa);
-    // Raw crossed std.zon's default comptime budget at 23 fields
-    @setEvalBranchQuota(8000);
+    // Raw crossed std.zon's default comptime budget at 23 fields; s63
+    // took it to 60 and the parser wanted the room again
+    @setEvalBranchQuota(24000);
     const raw = std.zon.parse.fromSlice(Raw, gpa, src, &diag, .{}) catch |err|
         switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
@@ -587,7 +803,7 @@ test "default layout: Impulse Tracker transport on F5-F8" {
     try std.testing.expectEqual(Action.jam_toggle, km.action(.{ .char = ' ' }).?);
     try std.testing.expectEqualStrings("SPACE", km.label(.jam_toggle));
     try std.testing.expectEqual(Action.open_instrument, km.action(.{ .char = 'i' }).?);
-    try std.testing.expectEqual(Action.open_instrument, km.action(.{ .special = .f11 }).?);
+    try std.testing.expectEqual(Action.open_instrument, km.action(.{ .special = .ctrl_f4 }).?);
     // F9/F10 = load/save, the IT muscle memory — plus the ctrl chords
     try std.testing.expectEqual(Action.open_file, km.action(.{ .special = .f9 }).?);
     try std.testing.expectEqual(Action.project_save, km.action(.{ .special = .f10 }).?);
@@ -613,6 +829,79 @@ test "default layout: Impulse Tracker transport on F5-F8" {
     try std.testing.expectEqualStrings("O F9 ^O", km.labelAll(.open_file));
     try std.testing.expectEqualStrings("^N", km.labelAll(.project_new));
     try std.testing.expectEqualStrings("impulse", km.name());
+}
+
+// THE F-ROW IS IMPULSE TRACKER'S (s63). One test per key IT defines,
+// because "closest match to IT" is a promise about muscle memory and
+// muscle memory is exactly what a silent rebinding breaks.
+test "default layout: the F-row means what Impulse Tracker means" {
+    const km = default();
+    // the page jumps: F2 pattern, F4 the lists, F11 orders, F12 setup
+    try std.testing.expectEqual(Action.page_pattern, km.action(.{ .special = .f2 }).?);
+    try std.testing.expectEqual(Action.page_rack, km.action(.{ .special = .f4 }).?);
+    try std.testing.expectEqual(Action.page_song, km.action(.{ .special = .f11 }).?);
+    try std.testing.expectEqual(Action.page_project, km.action(.{ .special = .f12 }).?);
+    // F3 is DUET's one deliberate deviation (m64's ruling): IT's sample
+    // list is one of the four F4 walks, and the pulse keeps the key
+    try std.testing.expectEqual(Action.pulse_toggle, km.action(.{ .special = .f3 }).?);
+    // ALT+F1..F8 = mute channels 1-8, the row under IT's ALT+F9/F10
+    try std.testing.expectEqual(Action.chan_mute_1, km.action(.{ .special = .alt_f1 }).?);
+    try std.testing.expectEqual(Action.chan_mute_8, km.action(.{ .special = .alt_f8 }).?);
+    try std.testing.expectEqual(Action.chan_mute, km.action(.{ .special = .alt_f9 }).?);
+    try std.testing.expectEqual(Action.chan_solo, km.action(.{ .special = .alt_f10 }).?);
+    // the modified twins IT puts on the same verbs
+    try std.testing.expectEqual(Action.pattern_length, km.action(.{ .special = .ctrl_f2 }).?);
+    try std.testing.expectEqual(Action.open_instrument, km.action(.{ .special = .ctrl_f4 }).?);
+    try std.testing.expectEqual(Action.play_start, km.action(.{ .special = .ctrl_f5 }).?);
+    try std.testing.expectEqual(Action.play_resume, km.action(.{ .special = .ctrl_f6 }).?);
+    try std.testing.expectEqual(Action.export_audio, km.action(.{ .special = .shift_f10 }).?);
+    // ... and the DUET verbs that moved off the F-row to make room
+    try std.testing.expectEqual(Action.split_toggle, km.action(.{ .ctrl = 't' }).?);
+    try std.testing.expectEqual(Action.reload_keys, km.action(.{ .ctrl = 'k' }).?);
+    // the keys they left are IT's now, not silently double-bound
+    try std.testing.expectEqual(Action.page_rack, km.action(.{ .special = .f4 }).?);
+    try std.testing.expectEqual(Action.page_project, km.action(.{ .special = .f12 }).?);
+    // ^ is the Ctrl glyph everywhere, including on an F-key; ALT and
+    // SHIFT stay spelled out
+    try std.testing.expectEqualStrings("I ^F4", km.labelAll(.open_instrument));
+    try std.testing.expectEqualStrings("L ^F2", km.labelAll(.pattern_length));
+    try std.testing.expectEqualStrings("^E SHIFT+F10", km.labelAll(.export_audio));
+    try std.testing.expectEqualStrings("^M ALT+F9", km.labelAll(.chan_mute));
+    try std.testing.expectEqualStrings("F5 ^F5", km.labelAll(.play_start));
+    try std.testing.expectEqualStrings("F4", km.label(.page_rack));
+    try std.testing.expectEqualStrings("^T", km.label(.split_toggle));
+}
+
+// A layout file that cannot reach an action is a hole in the layout
+// (IX.3/IX.4 shipped with four). The enum is the contract; `Raw` has to
+// spell every one of its names.
+test "every action has a field in the on-disk shape" {
+    inline for (@typeInfo(Action).@"enum".fields) |f| {
+        if (!@hasField(Raw, f.name)) {
+            std.debug.print("keymap: Raw has no field for .{s}\n", .{f.name});
+            return error.ActionNotBindable;
+        }
+    }
+}
+
+test "modified F-keys parse, rebind and unbind like any other key" {
+    const gpa = std.testing.allocator;
+    const km = try loadSlice(gpa,
+        \\.{
+        \\    .zone_next = "shift+f3",
+        \\    .page_rack = "ctrl+f12",
+        \\    .chan_mute_3 = "none",
+        \\}
+    );
+    try std.testing.expectEqual(Action.zone_next, km.action(.{ .special = .shift_f3 }).?);
+    try std.testing.expectEqual(Action.page_rack, km.action(.{ .special = .ctrl_f12 }).?);
+    try std.testing.expectEqualStrings("^F12", km.label(.page_rack));
+    try std.testing.expectEqualStrings("SHIFT+F3", km.label(.zone_next));
+    // the keys they came from are free again
+    try std.testing.expectEqual(@as(?Action, null), km.action(.{ .special = .f4 }));
+    try std.testing.expectEqual(@as(?Action, null), km.action(.{ .special = .alt_f3 }));
+    // ... and the ALT row's other seven are untouched
+    try std.testing.expectEqual(Action.chan_mute_4, km.action(.{ .special = .alt_f4 }).?);
 }
 
 test "zon overlay rebinds, unbinds, and renames (sidwizard)" {
@@ -642,6 +931,32 @@ test "zon overlay rebinds, unbinds, and renames (sidwizard)" {
     try std.testing.expectEqual(Action.help, km.action(.{ .char = '?' }).?);
     try std.testing.expectEqual(Action.ins_next, km.action(.{ .char = '\'' }).?);
     try std.testing.expectEqualStrings("F1", km.label(.play_start));
+}
+
+// THE SCREEN CANNOT NAME A KEY THAT DOES NOT REACH IT (s63). Before
+// this, a layout that took F2 for the transport left the help popup
+// printing "F2  go to the PATTERN editor" beside "F2  resume" — both
+// in good faith, one of them false.
+test "a stolen key stops being printed by the action that lost it" {
+    const gpa = std.testing.allocator;
+    const km = try loadSlice(gpa,
+        \\.{ .play_resume = "f2", .stop = "f4" }
+    );
+    try std.testing.expectEqual(Action.play_resume, km.action(.{ .special = .f2 }).?);
+    try std.testing.expectEqual(Action.stop, km.action(.{ .special = .f4 }).?);
+    // the two jumps that lost their keys now read as unbound, which is
+    // exactly what they are — the help prints "(unbound)" for them
+    try std.testing.expectEqualStrings("", km.label(.page_pattern));
+    try std.testing.expectEqualStrings("", km.labelAll(.page_rack));
+
+    // ... and an action that keeps its OTHER keys keeps naming those
+    const km2 = try loadSlice(gpa,
+        \\.{ .grid_cycle = "f9" }
+    );
+    try std.testing.expectEqual(Action.grid_cycle, km2.action(.{ .special = .f9 }).?);
+    try std.testing.expectEqual(Action.open_file, km2.action(.{ .char = 'o' }).?);
+    try std.testing.expectEqualStrings("O ^O", km2.labelAll(.open_file));
+    try std.testing.expectEqualStrings("O", km2.label(.open_file));
 }
 
 test "bad key tokens are rejected loudly" {

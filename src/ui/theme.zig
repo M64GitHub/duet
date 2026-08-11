@@ -101,6 +101,15 @@ pub const logo_mark_width: f32 = 0.45;
 /// out no longer grows the mark past this; it just leaves more air
 /// around it.
 pub const logo_mark_max_s: f32 = 2.0;
+/// ... and the FLOOR, in output pixels of the logotype's ink (s63,
+/// m64: *"when it does not fit in the calculated size - let it try the
+/// lower sizes, it might fit then"*). Above `s = 1` the mark scales in
+/// whole mask pixels; below it, in whole OUTPUT pixels — 7 is the ink's
+/// own height, so 6 is one rung down and the last one where the four
+/// letters still read as letters rather than a bar of light. A page
+/// with less room than this keeps its empty rows: *a page with nothing
+/// to spare spares nothing.*
+pub const logo_mark_min_px: i32 = 6;
 
 // ------------------------------------------------- visualizer pixels (V3)
 pub const VIZ_BAR_LO = v3(0.014, 0.065, 0.38); // bar base: deep blue

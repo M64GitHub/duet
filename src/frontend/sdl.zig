@@ -804,10 +804,24 @@ pub const GuiFrontend = struct {
         }
         if (tok.len == 2 and tok[0] == '^') // ^x = ctrl chord
             return .{ .key = std.ascii.toLower(tok[1]), .mod = c.SDL_KMOD_LCTRL };
-        if (tok.len >= 2 and tok[0] == 'f') { // f1..f12
-            if (std.fmt.parseInt(u8, tok[1..], 10)) |n| {
-                if (n >= 1 and n <= 12)
-                    return .{ .scan = @intCast(c.SDL_SCANCODE_F1 + @as(c_int, n) - 1) };
+        // f1..f12, and the s63 modifier rows: cf4 / af9 / sf10 read the
+        // same in a --gui-keys script as in a ptydrive one
+        if (tok.len >= 2 and (tok[0] == 'f' or
+            (tok.len >= 3 and tok[1] == 'f' and
+                (tok[0] == 'c' or tok[0] == 'a' or tok[0] == 's'))))
+        {
+            const digits = if (tok[0] == 'f') tok[1..] else tok[2..];
+            const mod: c.SDL_Keymod = switch (tok[0]) {
+                'c' => c.SDL_KMOD_LCTRL,
+                'a' => c.SDL_KMOD_LALT,
+                's' => c.SDL_KMOD_LSHIFT,
+                else => 0,
+            };
+            if (std.fmt.parseInt(u8, digits, 10)) |n| {
+                if (n >= 1 and n <= 12) return .{
+                    .scan = @intCast(c.SDL_SCANCODE_F1 + @as(c_int, n) - 1),
+                    .mod = mod,
+                };
             } else |_| {}
         }
         // literal: type it out, one char per frame

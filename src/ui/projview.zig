@@ -360,14 +360,29 @@ pub fn layoutFor(st: *const hud.State, h: usize) Layout {
 }
 
 /// THE FREE BAND — the text rows the wordmark may stand in: everything
-/// under the last chapter and above the ▸ hint, with ONE CLEAR ROW at
-/// each end so the mark sits IN the room rather than against a row of
-/// facts or on top of the hint line. Null when the height leaves no
-/// room at all, which is the 80x24 floor's answer and has to stay that
-/// way — a page with nothing to spare spares nothing.
-pub fn markBand(rows: usize, l: Layout) ?struct { top: usize, bot: usize } {
-    const top = l.last + 2;
-    const bot = rows -| 5; // rows - 3 is the hint, rows - 4 the clear row
+/// under the last chapter and above the ▸ hint, with CLEAR ROWS at each
+/// end so the mark sits IN the room rather than against a row of facts
+/// or on top of the hint line. Null when the height leaves no room at
+/// all, which is the 80x24 floor's answer and has to stay that way — a
+/// page with nothing to spare spares nothing.
+///
+/// `rung` is THE LADDER (s63, m64: *"I see the logo now often not
+/// visible ... I also feel the logo has the space most likely"*, and he
+/// was right: at 36 rows the cockpit ends with four empty rows under it
+/// and the mark was taking two of them as clearance, then failing to
+/// fit in the other two). Rung 0 is the roomy seat the wordmark shipped
+/// with; each rung gives one clear row back, because a mark DRAWN a row
+/// from the hint says more than a mark not drawn at all. The caller
+/// walks the rungs and takes the first that fits.
+pub const MARK_RUNGS: usize = 3;
+
+pub fn markBand(rows: usize, l: Layout, rung: usize) ?struct { top: usize, bot: usize } {
+    // rows - 3 is the ▸ hint; rung 0 keeps two rows off it, rung 1 one,
+    // rung 2 none. The mark and the hint are never on the same ROW in
+    // any of them — what is being spent here is air, not safety.
+    const bot_off: usize = if (rung >= 2) 3 else if (rung >= 1) 4 else 5;
+    const top = l.last + if (rung >= 2) @as(usize, 1) else 2;
+    const bot = rows -| bot_off;
     if (bot <= top) return null;
     return .{ .top = top, .bot = bot };
 }
@@ -388,22 +403,31 @@ pub fn drawPixels(f: *movy.Frame, st: *const hud.State) void {
     const rows: usize = @intCast(@divTrunc(f.h, 2));
     const cols: usize = @intCast(f.w);
     if (rows < 8 or cols < 20) return;
-    const band = markBand(rows, layoutFor(st, rows)) orelse return;
-    const top = band.top;
-    const bot = band.bot;
+    const l = layoutFor(st, rows);
     // the box's RIGHT edge is where the section rules end, so the mark
     // is aligned to the page rather than to the window; its width is
     // capped so a tall terminal grows a signature, not a poster
     const span: usize = @intFromFloat(@as(f32, @floatFromInt(cols)) * theme.logo_mark_width);
     const box_w = @min(cols -| X -| 2, span);
-    logoview.drawMark(
-        f,
-        @intCast(cols -| 2 -| box_w),
-        @intCast(top * 2),
-        @intCast(box_w),
-        @intCast((bot - top) * 2),
-        theme.logo_mark,
-    );
+    // THE LADDER, twice: the CRISP size wherever it fits — air spent
+    // before sharpness — and only if no rung can hold it, the rungs
+    // below 1:1 in the roomiest band the page has. Trying `.reduced`
+    // per rung instead would draw a small mark in a generous band while
+    // a tighter one had room for the real thing.
+    for ([_]logoview.MarkFit{ .crisp, .reduced }) |fit| {
+        for (0..MARK_RUNGS) |rung| {
+            const band = markBand(rows, l, rung) orelse continue;
+            if (logoview.drawMark(
+                f,
+                @intCast(cols -| 2 -| box_w),
+                @intCast(band.top * 2),
+                @intCast(box_w),
+                @intCast((band.bot - band.top) * 2),
+                theme.logo_mark,
+                fit,
+            )) return;
+        }
+    }
 }
 
 /// Where the cursor starts when the cockpit is the FIRST screen (s60).
@@ -786,7 +810,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         }
         c.putStr(VAL_X, fy + 1, fbuf[0..pos], theme.text, theme.bg);
     } else {
-        line(c, VAL_X, fy + 1, &buf, "(empty - i/F11 loads .swi/.wav)", .{});
+        line(c, VAL_X, fy + 1, &buf, "(empty - i or ^F4 loads .swi/.wav)", .{});
     }
 
     if (st.swm != null) drawSwmInfo(c, st, &buf, fy + 2);
@@ -1097,13 +1121,41 @@ test "layout: the rhythm degrades in m64's order" {
 // row of facts, never on the hint line, and at the floor never at all.
 test "markBand: the wordmark's room clears both ends, and the floor has none" {
     const floor = layout(24, .duet, sidrig.MAX_SIDS);
-    try tst.expectEqual(@as(?usize, null), if (markBand(24, floor)) |b| b.top else null);
+    for (0..MARK_RUNGS) |rung| {
+        try tst.expectEqual(@as(?usize, null), if (markBand(24, floor, rung)) |b| b.top else null);
+    }
 
     const roomy = layout(40, .duet, sidrig.MAX_SIDS);
-    const band = markBand(40, roomy).?;
+    const band = markBand(40, roomy, 0).?;
     try tst.expect(band.top > roomy.last); // clear of the last chapter
     try tst.expect(band.bot < 40 - 3); // ... and of the ▸ hint
     try tst.expect(band.bot > band.top);
+}
+
+// THE LADDER (s63): every rung is roomier than the one before it, and
+// none of them ever reaches a row of facts or the ▸ hint. m64's case
+// was 36 rows — four empty rows under the page, two of them spent as
+// clearance and the mark then too big for the other two.
+test "markBand: the rungs only ever spend AIR, and each gives more room" {
+    var rows: usize = 24;
+    while (rows <= 80) : (rows += 1) {
+        const l = layout(rows, .duet, sidrig.MAX_SIDS);
+        var prev_h: usize = 0;
+        for (0..MARK_RUNGS) |rung| {
+            const b = markBand(rows, l, rung) orelse continue;
+            try tst.expect(b.top > l.last); // never ON the last chapter
+            try tst.expect(b.bot <= rows - 3); // never ON the ▸ hint
+            try tst.expect(b.bot > b.top);
+            try tst.expect(b.bot - b.top >= prev_h); // roomier, or the same
+            prev_h = b.bot - b.top;
+        }
+    }
+    // the 36-row cockpit: rung 0 has one row, the last rung has four
+    const l36 = layout(36, .duet, sidrig.MAX_SIDS);
+    try tst.expectEqual(@as(usize, 1), markBand(36, l36, 0).?.bot - markBand(36, l36, 0).?.top);
+    const wide = markBand(36, l36, MARK_RUNGS - 1).?;
+    try tst.expectEqual(@as(usize, 4), wide.bot - wide.top);
+    try tst.expectEqual(l36.last + 1, wide.top);
 }
 
 test "focusOf: the bare launch's cursor finds OPEN in either table" {

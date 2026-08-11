@@ -636,7 +636,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     else
         std.fmt.bufPrint(
             &obuf,
-            "TAB pattern  UP/DN select  RIGHT edit  Z..M Q2W3.. jam (oct {d})  [ ] octave  ESC quit",
+            "TAB/F4 next list  UP/DN select  RIGHT edit  Z..M Q2W3.. jam (oct {d})  [ ] octave  ESC quit",
             .{st.jam_octave},
         ) catch "";
     c.putStr(1, h - 1, foot, theme.text, theme.header_bg);
@@ -653,8 +653,11 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     else
         "[jam off]";
     const tw = hud.drawTimeChip(c, st);
-    if (tag.len + 1 + tw < c.w)
-        c.putStr(c.w - tag.len - 1 - tw, h - 1, tag, theme.text_dim, theme.header_bg);
+    // s62's rule, which this footer was left out of: a right-aligned tag
+    // guarded only by "does it fit on the row" MEETS the hint on its
+    // left — at 80 columns the jam chip was printing over the tail of
+    // this line. `drawFooterTag` drops it instead of overlapping.
+    _ = hud.drawFooterTag(c, tag, 1 + foot.len, tw);
 }
 
 // ------------------------------------------------------------- IT detail

@@ -48,6 +48,21 @@ var mask_w: usize = 0;
 var mask_h: usize = 0;
 var mask_buf: [MASK_CAP]u8 = undefined;
 
+/// THE INK, not the canvas (s63). The artwork carries a transparent
+/// border — one pixel all round today, whatever a redraw gives it
+/// tomorrow — and a fit computed from the FILE reserves rows for
+/// pixels that draw nothing. At watermark size that border was a
+/// quarter of the height: the mark needed 4.5 text rows to put 3.5
+/// rows of letters on the page, and a cockpit with four spare rows
+/// got no signature at all (m64: *"I also feel the logo has the space
+/// most likely"*). The splash and the `--help` masthead are unaffected
+/// — they draw the whole file, border and all, into a frame that has
+/// room to spare.
+var ink_x: usize = 0;
+var ink_y: usize = 0;
+var ink_w: usize = 0;
+var ink_h: usize = 0;
+
 pub fn init(allocator: std.mem.Allocator) !void {
     if (mask_w != 0) return;
     const surf = try movy.RenderSurface.createFromPngData(allocator, LOGO_PNG);
@@ -59,6 +74,31 @@ pub fn init(allocator: std.mem.Allocator) !void {
     }
     mask_w = surf.w;
     mask_h = surf.h;
+
+    var x0: usize = mask_w;
+    var y0: usize = mask_h;
+    var x1: usize = 0;
+    var y1: usize = 0;
+    for (0..mask_h) |y| {
+        for (0..mask_w) |x| {
+            if (mask_buf[y * mask_w + x] == 0) continue;
+            x0 = @min(x0, x);
+            y0 = @min(y0, y);
+            x1 = @max(x1, x);
+            y1 = @max(y1, y);
+        }
+    }
+    if (x1 < x0 or y1 < y0) { // an all-black PNG: keep the old behaviour
+        ink_x = 0;
+        ink_y = 0;
+        ink_w = mask_w;
+        ink_h = mask_h;
+        return;
+    }
+    ink_x = x0;
+    ink_y = y0;
+    ink_w = x1 - x0 + 1;
+    ink_h = y1 - y0 + 1;
 }
 
 inline fn maskAt(mx: i32, my: i32) f32 {
@@ -70,7 +110,9 @@ inline fn maskAt(mx: i32, my: i32) f32 {
 }
 
 /// Box-filter coverage of the mask over [ua,ub) x [va,vb) in mask
-/// space. Upscaling only, so the box spans at most 2x2 mask cells.
+/// space. The box spans 2x2 mask cells when upscaling and a little
+/// more when the watermark takes a rung below 1:1 (s63) — the loop
+/// walks whatever it covers, so both are the same area average.
 fn coverage(ua: f32, va: f32, ub: f32, vb: f32) f32 {
     var acc: f32 = 0;
     var my: i32 = @intFromFloat(@floor(va));
@@ -158,18 +200,25 @@ pub fn writeHelpLogo(w: anytype, color: bool, indent: []const u8) !void {
 /// aspect kept, then seated bottom-right — the classic watermark seat,
 /// and the one that balances a page whose every row is left-aligned.
 /// Too small a box draws NOTHING rather than a smear.
-pub fn drawMark(f: *movy.Frame, bx: i32, by: i32, bw: i32, bh: i32, alpha: f32) void {
-    if (mask_w == 0 or bw <= 0 or bh <= 0) return;
-    const mwf: f32 = @floatFromInt(mask_w);
-    const mhf: f32 = @floatFromInt(mask_h);
+/// Which sizes the mark may use. `.crisp` is the whole-pixels-per-mask-
+/// pixel look the wordmark shipped with; `.reduced` opens the rungs
+/// below it, for a page whose spare room is a row short of 1:1.
+pub const MarkFit = enum { crisp, reduced };
+
+/// The scale the box affords, or null when even the smallest rung is
+/// too big for it. Split out of `drawMark` so the caller can ask for
+/// the CRISP answer everywhere it might fit before settling for a
+/// smaller one (`projview.drawPixels` walks its band ladder twice).
+fn markScale(bw: i32, bh: i32, fit: MarkFit) ?f32 {
+    const iwf: f32 = @floatFromInt(ink_w);
+    const ihf: f32 = @floatFromInt(ink_h);
     // WHOLE PIXELS PER MASK PIXEL. The splash scales fractionally
     // because at its size the soft box-filtered edge is what the bloom
     // eats; the logotype is an OUTLINE mark, though, and at watermark
     // size a fractional scale spreads its 1px strokes over two pixels
     // each until the letterforms close up and it reads as a lit BLOCK.
     // Floored, s = 1 is exactly the `--help` masthead's 1:1 (one mask
-    // pixel per half-block), which is the smallest size this logotype
-    // is legible at, and every step up stays crisp.
+    // pixel per half-block), and every step up stays crisp.
     //
     // ... and CAPPED (m64's eye, s60): the box grows with the window,
     // and an outline mark grows its STROKES with the scale, so past
@@ -177,16 +226,45 @@ pub fn drawMark(f: *movy.Frame, bx: i32, by: i32, bw: i32, bh: i32, alpha: f32) 
     // shape behind the page. Zooming the font out gives the mark more
     // air now, not more size.
     const s = @min(@floor(@min(
-        @as(f32, @floatFromInt(bw)) / mwf,
-        @as(f32, @floatFromInt(bh)) / mhf,
+        @as(f32, @floatFromInt(bw)) / iwf,
+        @as(f32, @floatFromInt(bh)) / ihf,
     )), theme.logo_mark_max_s);
-    if (s < 1.0) return; // no room for one pixel per mask pixel
-    const w: i32 = @intFromFloat(@round(mwf * s));
-    const h: i32 = @intFromFloat(@round(mhf * s));
+    if (s >= 1.0) return s;
+    if (fit == .crisp) return null;
+
+    // THE LOWER RUNGS (s63, m64: *"when it does not fit in the
+    // calculated size - let it try the lower sizes, it might fit
+    // then"*). Below 1:1 the only honest ladder is whole OUTPUT
+    // pixels: each rung is one pixel shorter, the aspect follows, and
+    // the box filter AVERAGES the mask down rather than smearing it up
+    // — the failure the floor above guards against is an upscale, and
+    // this is not one. `theme.logo_mark_min_px` is where the letters
+    // stop being letters; under that we still draw nothing.
+    const iw: i32 = @intCast(ink_w);
+    const ih: i32 = @intCast(ink_h);
+    var hp: i32 = @min(bh, ih - 1);
+    while (hp >= theme.logo_mark_min_px) : (hp -= 1) {
+        const wp = @divTrunc(iw * hp + @divTrunc(ih, 2), ih); // aspect, rounded
+        if (wp <= bw) return @as(f32, @floatFromInt(hp)) / ihf;
+    }
+    return null;
+}
+
+pub fn drawMark(f: *movy.Frame, bx: i32, by: i32, bw: i32, bh: i32, alpha: f32, fit: MarkFit) bool {
+    if (mask_w == 0 or ink_w == 0 or bw <= 0 or bh <= 0) return false;
+    const iwf: f32 = @floatFromInt(ink_w);
+    const ihf: f32 = @floatFromInt(ink_h);
+    const s = markScale(bw, bh, fit) orelse return false;
+    const w: i32 = @intFromFloat(@round(iwf * s));
+    const h: i32 = @intFromFloat(@round(ihf * s));
     const x0 = bx + bw - w;
     const y0 = by + bh - h;
     const x0f: f32 = @floatFromInt(x0);
     const y0f: f32 = @floatFromInt(y0);
+    // the mask is sampled from the INK's corner, so the artwork's
+    // transparent border costs the page nothing
+    const inkxf: f32 = @floatFromInt(ink_x);
+    const inkyf: f32 = @floatFromInt(ink_y);
     const inv_s = 1.0 / s;
     const fh = f.h;
 
@@ -199,10 +277,10 @@ pub fn drawMark(f: *movy.Frame, bx: i32, by: i32, bw: i32, bh: i32, alpha: f32) 
         var dx: i32 = @max(x0, 0);
         while (dx < @min(x0 + w, f.w)) : (dx += 1) {
             const ua = (@as(f32, @floatFromInt(dx)) - x0f) * inv_s;
-            const cov = coverage(ua, va, ua + inv_s, va + inv_s);
+            const cov = coverage(inkxf + ua, inkyf + va, inkxf + ua + inv_s, inkyf + va + inv_s);
             if (cov <= 0.004) continue;
             const base = ICE.lerp(PINK, std.math.clamp(
-                (va + 0.5 * inv_s) / mhf * 1.2 - 0.1,
+                (va + 0.5 * inv_s) / ihf * 1.2 - 0.1,
                 0.0,
                 1.0,
             ));
@@ -210,6 +288,7 @@ pub fn drawMark(f: *movy.Frame, bx: i32, by: i32, bw: i32, bh: i32, alpha: f32) 
             f.gpx(dx, dy, base.scale(theme.logo_mark_glow * cov));
         }
     }
+    return true;
 }
 
 fn ss(x: f32) f32 {

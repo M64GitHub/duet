@@ -293,9 +293,12 @@ fn drawGlobal(
     kv(p, rx, y, rw, km, .screen_prev);
     y += 1;
     // s62: F2 is IT's pattern-editor key, and a jump belongs beside the
-    // two flips it is NOT
-    kv(p, rx, y, rw, km, .page_pattern);
-    y += 1;
+    // two flips it is NOT — s63 gave it the other three, so the F-row
+    // reaches every screen the way Impulse Tracker's does
+    for ([_]kb.Action{ .page_pattern, .page_rack, .page_song, .page_project }) |a| {
+        kv(p, rx, y, rw, km, a);
+        y += 1;
+    }
     fixed(p, rx, y, "^UP/DN", "up and down this list");
     y += 2;
     drawScreenList(p, st, rx + 2, y);
@@ -375,6 +378,20 @@ fn drawPattern(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, rx: usize, 
         .chan_mute,        .chan_solo,
     }) |a| {
         kv(p, lx, y, lw, km, a);
+        y += 1;
+    }
+    // IT's numbered row, which needs no cursor — one line for eight
+    // keys, because eight `kv`s of "MUTE channel N" would say the same
+    // thing eight times and push everything below them off the page.
+    // The RANGE is only claimed while the eight ARE a range: this page
+    // renders the live layout, so a scattered one gets the first key.
+    if (km.action(.{ .special = .alt_f1 }) == .chan_mute_1 and
+        km.action(.{ .special = .alt_f8 }) == .chan_mute_8)
+    {
+        fixed(p, lx, y, "ALT+F1-8", "MUTE channels 1-8");
+        y += 1;
+    } else if (km.label(.chan_mute_1).len > 0) {
+        fixed(p, lx, y, km.label(.chan_mute_1), "MUTE channel 1 (1-8)");
         y += 1;
     }
     p.str(lx, y, "the HOP is P-HOP on the", theme.text_dim, theme.bg);
@@ -579,6 +596,13 @@ fn drawInstruments(
     y += 1;
     fixed(p, lx, y, "TAB", "next section (I P S W)");
     y += 1;
+    // the same walk on IT's instrument-list key, and the difference is
+    // the whole reason both exist: TAB's cycle leaves for the pattern
+    // grid at the end, F4's comes back round to the first list
+    if (km.label(.page_rack).len > 0) {
+        fixed(p, lx, y, km.label(.page_rack), "... and it never leaves");
+        y += 1;
+    }
     fixed(p, lx, y, "END", "the list's buttons, below");
     y += 2;
     // the VIII refinements emptied the button row of everything that

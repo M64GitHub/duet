@@ -17,9 +17,11 @@ the screen map, except on the pattern page where they hop channels),
 sup/sdown/sleft/sright (shift+arrows), aup/adown/aleft/aright
 (alt+arrows = IT CHANNELS and the zone jump), c-/c= (ctrl+'-' and ctrl+'=',
 sent as kitty CSI-u), enter, esc, tab, stab
-(shift+tab = previous screen), space, bksp, f1..f12, and ^x for a ctrl
-chord (^w ^s ^o ^n ^r ^f). Anything else is sent literally, so "abc"
-types three characters.
+(shift+tab = previous screen), space, bksp, f1..f12, cf1..cf12 /
+af1..af12 / sf1..sf12 (ctrl/alt/shift + an F-key: ^F4 loads an
+instrument, ALT+F1-F8 mute channels 1-8, SHIFT+F10 exports), and ^x for
+a ctrl chord (^w ^s ^o ^n ^r ^f). Anything else is sent literally, so
+"abc" types three characters.
 """
 import os
 import pty
@@ -67,6 +69,19 @@ KEYS = {
     "f5": E + "[15~", "f6": E + "[17~", "f7": E + "[18~", "f8": E + "[19~",
     "f9": E + "[20~", "f10": E + "[21~", "f11": E + "[23~", "f12": E + "[24~",
 }
+
+# THE MODIFIED F-ROW (s63): af9 = ALT+F9 = mute, cf4 = CTRL+F4 = load an
+# instrument, sf10 = SHIFT+F10 = export. A bare F-key has no modifier
+# field at all, so these are a different grammar, not a flag on the ones
+# above: F1/F2/F4 become CSI 1;<m>{P,Q,S} and everything else CSI <n>;<m>~
+# (<m> = 1 + shift1 + alt2 + ctrl4 — the same numbers as the arrows).
+_FMOD = {"c": 5, "a": 3, "s": 2}
+_FTAIL = {1: "1;{}P", 2: "1;{}Q", 3: "13;{}~", 4: "1;{}S",
+          5: "15;{}~", 6: "17;{}~", 7: "18;{}~", 8: "19;{}~",
+          9: "20;{}~", 10: "21;{}~", 11: "23;{}~", 12: "24;{}~"}
+for _p, _m in _FMOD.items():
+    for _n, _t in _FTAIL.items():
+        KEYS[f"{_p}f{_n}"] = E + "[" + _t.format(_m)
 
 def keybytes(k):
     """A key name, a ^letter ctrl chord, or literal text."""

@@ -1487,6 +1487,24 @@ fn movyToFormKey(k: anytype) ?widgets.FormKey {
     };
 }
 
+/// Which of one F-key's four bindings a keypress means. Only a
+/// kitty/xterm modifier-parameter form (`CSI 1;5Q`, `CSI 21;2~`) ever
+/// sets a flag — a legacy terminal sends the bare key and lands on the
+/// last argument, which is why every modified F-key in the default
+/// layout is an alternative to something typeable without one.
+fn fkey(
+    k: anytype,
+    with_ctrl: keymap.SpecialKey,
+    with_alt: keymap.SpecialKey,
+    with_shift: keymap.SpecialKey,
+    bare: keymap.SpecialKey,
+) keymap.SpecialKey {
+    if (k.ctrl) return with_ctrl;
+    if (k.alt) return with_alt;
+    if (k.shift) return with_shift;
+    return bare;
+}
+
 /// movy key event -> keymap key (null = not bindable).
 fn movyToInKey(k: anytype) ?keymap.InKey {
     return switch (k.type) {
@@ -1505,19 +1523,24 @@ fn movyToInKey(k: anytype) ?keymap.InKey {
             break :blk if (ch >= 0x20 and ch < 0x7f) .{ .ctrl = ch } else null;
         } else null,
         // movy carries alt on F-keys since s29 (CSI 20;3~ = Alt+F9 —
-        // kitty and xterm alike); legacy bare sequences leave it false
-        .F1 => .{ .special = if (k.alt) .alt_f1 else .f1 },
-        .F2 => .{ .special = if (k.alt) .alt_f2 else .f2 },
-        .F3 => .{ .special = if (k.alt) .alt_f3 else .f3 },
-        .F4 => .{ .special = if (k.alt) .alt_f4 else .f4 },
-        .F5 => .{ .special = if (k.alt) .alt_f5 else .f5 },
-        .F6 => .{ .special = if (k.alt) .alt_f6 else .f6 },
-        .F7 => .{ .special = if (k.alt) .alt_f7 else .f7 },
-        .F8 => .{ .special = if (k.alt) .alt_f8 else .f8 },
-        .F9 => .{ .special = if (k.alt) .alt_f9 else .f9 },
-        .F10 => .{ .special = if (k.alt) .alt_f10 else .f10 },
-        .F11 => .{ .special = if (k.alt) .alt_f11 else .f11 },
-        .F12 => .{ .special = if (k.alt) .alt_f12 else .f12 },
+        // kitty and xterm alike); legacy bare sequences leave it false.
+        // s63 took the other two modifier rows for the IT F-row (^F2
+        // pattern length, ^F4 the instrument library, SHIFT+F10 the
+        // export): one PRECEDENCE for all twelve keys, ctrl before alt
+        // before shift, so a chord with two modifiers lands on exactly
+        // one binding instead of on whichever arm was written first.
+        .F1 => .{ .special = fkey(k, .ctrl_f1, .alt_f1, .shift_f1, .f1) },
+        .F2 => .{ .special = fkey(k, .ctrl_f2, .alt_f2, .shift_f2, .f2) },
+        .F3 => .{ .special = fkey(k, .ctrl_f3, .alt_f3, .shift_f3, .f3) },
+        .F4 => .{ .special = fkey(k, .ctrl_f4, .alt_f4, .shift_f4, .f4) },
+        .F5 => .{ .special = fkey(k, .ctrl_f5, .alt_f5, .shift_f5, .f5) },
+        .F6 => .{ .special = fkey(k, .ctrl_f6, .alt_f6, .shift_f6, .f6) },
+        .F7 => .{ .special = fkey(k, .ctrl_f7, .alt_f7, .shift_f7, .f7) },
+        .F8 => .{ .special = fkey(k, .ctrl_f8, .alt_f8, .shift_f8, .f8) },
+        .F9 => .{ .special = fkey(k, .ctrl_f9, .alt_f9, .shift_f9, .f9) },
+        .F10 => .{ .special = fkey(k, .ctrl_f10, .alt_f10, .shift_f10, .f10) },
+        .F11 => .{ .special = fkey(k, .ctrl_f11, .alt_f11, .shift_f11, .f11) },
+        .F12 => .{ .special = fkey(k, .ctrl_f12, .alt_f12, .shift_f12, .f12) },
         .Tab => .{ .special = .tab },
         .ShiftTab => .{ .special = .shift_tab },
         .Enter => .{ .special = .enter },
@@ -2311,7 +2334,7 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\                       vu|spectrum|duo|scope|copper|plasma
         \\  --bars <s>           VU/SPECTRUM bar style: normal|scanlines|gap
         \\  --keys <file.zon>    keymap overlay (default: the Impulse layout; also
-        \\                       auto-loads ~/.config/duet/keys.zon; F12 reloads)
+        \\                       auto-loads ~/.config/duet/keys.zon; ^K reloads)
         \\  --sid-channels <a[,b[,c]]>
         \\                       hybrid mode: bind 1-based pattern channels to SID
         \\                       voices; the ins column there picks a .swi (1-based)
@@ -4263,6 +4286,35 @@ fn applyChanFieldByChan(
     st.dirty = true;
 }
 
+/// FLIP ONE CHANNEL'S MUTE, and say what happened. The bit lives in
+/// two different places depending on what the channel IS — the room's
+/// per-voice word for an SD channel, the .it's `chan_pan` bit 7 for a
+/// PCM one — so reading the current state is the whole job here and
+/// `applyChanFieldByChan` does the writing (s63: the cursor's ^M/Alt+F9
+/// and IT's numbered ALT+F1..F8 row are the same verb aimed two ways).
+fn toggleChanMute(
+    sess: *Session,
+    st: *hud.State,
+    player_inst: ?*pl.Player,
+    chan: usize,
+) void {
+    const m = sess.module orelse return;
+    if (chan >= itf.MAX_CHANNELS) return;
+    const was = if (sess.rig.locOf(@intCast(chan))) |loc|
+        sess.sid_mute >> @intCast(@as(usize, loc.chip) * 3 + loc.voice) & 1 == 1
+    else
+        m.chan_pan[chan] & 128 != 0;
+    applyChanFieldByChan(sess, st, player_inst, chan, .mute, if (was) 0 else 1);
+    const sd = sess.rig.locOf(@intCast(chan)) != null;
+    var lb: [4]u8 = undefined;
+    var msg: [72]u8 = undefined;
+    st.setStatus(std.fmt.bufPrint(&msg, "{s} {s} ({s})", .{
+        st.rig.label(@intCast(chan), &lb),
+        if (was) "unmuted" else "MUTED",
+        if (sd) "saved in the project" else "saved in the song",
+    }) catch "");
+}
+
 /// SWM song-screen cursor + keys. The matrix is (track x position); the
 /// SUBTUNE picker is one UP from its top row rather than a key of its
 /// own, so LEFT/RIGHT mean "pick a subtune" up there and "walk tracks"
@@ -4706,6 +4758,33 @@ fn rackSectionStep(st: *hud.State, dir: i8) bool {
         return true;
     }
     return false;
+}
+
+/// F4 = IT's instrument list, and DUET's four lists are four sections
+/// of one page — so the key ROTATES them (m64, s63: *"it shall rotate
+/// through what CURRENTLY TAB is doing, just NOT go back to pattern
+/// view"*). That is the ONE difference from the TAB cycle above: where
+/// TAB walks off the end into the grid, F4 comes back round to the
+/// first section, and a session with a single list (a pure `.swm`: only
+/// W##) simply lands on it and stays.
+///
+/// Coming from ANOTHER page it enters at the cycle's start rather than
+/// where the rack was left, for the same reason TAB does (s53's bug 3):
+/// a rotate key that resumes mid-cycle can never reach the sections
+/// before its resume point.
+fn rackRotate(st: *hud.State) void {
+    if (rackSectionStep(st, 1)) return;
+    // off the end: WRAP. `rackSectionStep` has already parked the
+    // cursor's row in `sec_sel`, so re-entering restores each list
+    // where its own cursor was.
+    const before = st.rackSec();
+    st.enterRack(true);
+    if (st.rackSec() == before) {
+        var buf: [72]u8 = undefined;
+        st.setStatus(std.fmt.bufPrint(&buf, "{s} - the only list this session has", .{
+            hud.secTag(before),
+        }) catch "");
+    } else rackSecReceipt(st, st.rackSec());
 }
 
 // ---------------------------------------------- THE SWI EDITOR (M10)
@@ -13519,6 +13598,48 @@ fn runSession(
                                 st.setPage(.pattern);
                                 pageTransitions(&st, rig, engine, sid_ok, old);
                             },
+                            // F4/F11/F12 — the other three IT jumps
+                            // (s63). Same shape as F2: they LAND, they
+                            // never toggle, so the muscle memory holds
+                            // wherever you were. F4 alone has somewhere
+                            // further to go, and rotates its four lists.
+                            .page_rack => {
+                                const old = st.page();
+                                if (old != .instruments) {
+                                    // in from another screen: the cycle
+                                    // STARTS, exactly as TAB's does, or
+                                    // the sections before the resume
+                                    // point are unreachable (s53's bug 3)
+                                    st.setPage(.instruments);
+                                    st.enterRack(true);
+                                    rackSecReceipt(&st, st.rackSec());
+                                } else if (st.ins_focus != .rack) {
+                                    // standing INSIDE a slot's editor:
+                                    // the list is what F4 names, so come
+                                    // back out to it — on THIS section,
+                                    // not the cycle's first (ESC's move)
+                                    st.ins_focus = .rack;
+                                    rackSecReceipt(&st, st.rackSec());
+                                } else rackRotate(&st);
+                                pageTransitions(&st, rig, engine, sid_ok, old);
+                            },
+                            .page_song => {
+                                const old = st.page();
+                                // ALWAYS the IT order list, F2's law
+                                // exactly: a muscle-memory key that
+                                // lands somewhere else depending on
+                                // where you were is not one. TAB still
+                                // flips the rung to the SWM orders, and
+                                // a session with no IT song lands there
+                                // by itself (the face correction).
+                                st.setPage(.song);
+                                pageTransitions(&st, rig, engine, sid_ok, old);
+                            },
+                            .page_project => {
+                                const old = st.page();
+                                st.setPage(.project);
+                                pageTransitions(&st, rig, engine, sid_ok, old);
+                            },
                             .help => {
                                 st.help_open = true;
                                 // jump to the current view's page (m64);
@@ -13596,27 +13717,33 @@ fn runSession(
                             // gate mask derives from it); SOLO is a
                             // glance mask, never saved, never dirties.
                             .chan_mute => if (st.page() == .pattern and sess.module != null) {
-                                const chan = st.cursor_chan;
-                                if (chan < itf.MAX_CHANNELS) {
-                                    const m = sess.module.?;
-                                    // the current state lives where the fact
-                                    // lives: SD voices in the room's bits,
-                                    // PCM channels in the .it's bit 7
-                                    const was = if (sess.rig.locOf(@intCast(chan))) |loc|
-                                        sess.sid_mute >> @intCast(@as(usize, loc.chip) * 3 + loc.voice) & 1 == 1
-                                    else
-                                        m.chan_pan[chan] & 128 != 0;
-                                    applyChanFieldByChan(sess, &st, player_inst, chan, .mute, if (was) 0 else 1);
-                                    const sd = sess.rig.locOf(@intCast(chan)) != null;
-                                    var lb: [4]u8 = undefined;
-                                    var msg: [72]u8 = undefined;
-                                    st.setStatus(std.fmt.bufPrint(&msg, "{s} {s} ({s})", .{
-                                        st.rig.label(@intCast(chan), &lb),
-                                        if (was) "unmuted" else "MUTED",
-                                        if (sd) "saved in the project" else "saved in the song",
-                                    }) catch "");
-                                }
+                                toggleChanMute(sess, &st, player_inst, st.cursor_chan);
                             } else st.setStatus("MUTE: the pattern page (cursor's channel) - or the MIXER"),
+                            // ... and IT's numbered row (s63). The KEY
+                            // names the channel, so there is no cursor
+                            // to be on the right page for: these work
+                            // wherever you are, exactly as IT's do.
+                            .chan_mute_1,
+                            .chan_mute_2,
+                            .chan_mute_3,
+                            .chan_mute_4,
+                            .chan_mute_5,
+                            .chan_mute_6,
+                            .chan_mute_7,
+                            .chan_mute_8,
+                            => {
+                                const n: usize = @intFromEnum(act) - @intFromEnum(keymap.Action.chan_mute_1);
+                                if (sess.module == null) {
+                                    st.setStatus("MUTE: this session has no IT song");
+                                } else if (n >= sess.rig.it_channels) {
+                                    var msg: [72]u8 = undefined;
+                                    st.setStatus(std.fmt.bufPrint(
+                                        &msg,
+                                        "MUTE CH{d:0>2}: this song is {d} channels wide",
+                                        .{ n + 1, sess.rig.it_channels },
+                                    ) catch "");
+                                } else toggleChanMute(sess, &st, player_inst, n);
+                            },
                             .chan_solo => if (st.page() == .pattern and sess.module != null) {
                                 const chan = st.cursor_chan;
                                 if (chan < itf.MAX_CHANNELS) {
