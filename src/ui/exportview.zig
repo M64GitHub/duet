@@ -167,24 +167,24 @@ fn drawSetup(c: *canvas_mod.TextCanvas, st: *const hud.State, o: Origin) void {
 
 fn fieldHint(ex: *const exportedit.State, focus: exportedit.Wid) []const u8 {
     return switch (focus) {
-        .file => "the name; lands beside the song - never overwrites",
+        .file => "the name - written beside the song, never overwrites",
         .length => if (ex.ctx.swm_only)
             "SWM loops forever: digits m:ss set the length"
         else
             "digits m:ss - 0 or BKSP = AUTO - SH+arrows nudge",
-        .fade => "cos^2 tail over the last N seconds - 0 = off",
+        .fade => "fade out over the last N seconds - 0 = off",
         // the three RINGS (s59): the KEYS come first, because the popup
         // is 56 wide and the tail is what a long line loses
         .room => if (ex.ctx.room_armed)
-            "SH+arrows: MIXER ARMED - EQ, comp, limiter print"
+            "SH+arrows: MIXER ON - EQ, comp and limiter apply"
         else
             "SH+arrows: mixer untouched - same render either way",
-        .format => "SH+arrows: PCM16 ships, FLOAT32 is the master twin",
-        .write => "SH+arrows - stems: one wav per console strip",
+        .format => "SH+arrows: PCM16 to share, FLOAT32 to master from",
+        .write => "SH+arrows - stems: one wav per mixer strip",
         .render => if (ex.ctx.glances_live)
-            "note: solo/mute GLANCES never export - saved facts do"
+            "note: live solo/mute is ignored, saved mutes apply"
         else
-            "ENTER bounces; the receipt tells the whole story",
+            "ENTER renders it - a report follows when it is done",
         .close => "ESC closes too",
     };
 }

@@ -154,7 +154,7 @@ pub fn drawImportPopup(c: *TextCanvas, st: *const hud.State) void {
         .it => |m| {
             if (st.import.sel < m.samples.len) {
                 const s = &m.samples[st.import.sel];
-                c.putStr(x0 + 3, sw_y, "RIDES ALONG:", theme.accent, theme.bg);
+                c.putStr(x0 + 3, sw_y, "COMES WITH:", theme.accent, theme.bg);
                 c.putStr(x0 + 16, sw_y, importRides(s, buf[0..RIDES_W]), theme.text_dim, theme.bg);
             }
         },
@@ -509,7 +509,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
 
     // ---- right pane: detail -----------------------------------------
     if (st.ins_sel >= total) {
-        const lead = if (total == 0) "the rack is empty" else "the list's own buttons";
+        const lead = if (total == 0) "this list is empty" else "buttons for the whole list";
         c.putStr(DETAIL_X, 5, lead, theme.text_dim, theme.bg);
         // THE FILE MODE writes the IMPORT line (s41/s42): each mode
         // names what the source can BE, because the kind a file carries
@@ -1396,7 +1396,7 @@ fn drawSmpDetail(c: *TextCanvas, st: *const hud.State, idx: usize) void {
         smpedit.seconds(smp, len),
         @as([]const u8, if (smp.flags.bits16) "16" else "8"),
         @as([]const u8, if (smp.channels == 2) "STEREO" else "MONO"),
-        @as([]const u8, if (m.flags.instruments) "" else "   (sample mode: the ins column plays it)"),
+        @as([]const u8, if (m.flags.instruments) "" else "   (SAMPLES mode: play it by its P## number)"),
     });
 
     // ---- the waveform: pixels below, geometry here -------------------

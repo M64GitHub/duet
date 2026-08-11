@@ -217,7 +217,7 @@ fn drawBody(
         1 => drawProject(p, km, lx, lw, 0),
         2 => drawSong(p, lx, rx, 0),
         3 => drawPattern(p, km, lx, lw, rx, 0),
-        4 => drawInstruments(p, km, lx, lw, rx, 0),
+        4 => drawInstruments(p, km, lx, lw, rx, rw, 0),
         // the mixer page is literal keys but for the ZONE JUMP, which is
         // a real bindable action and renders off the live keymap (IX.7)
         5 => drawVolfx(p, km, lx, lw, 0),
@@ -229,9 +229,18 @@ fn sec(p: *Pane, x: usize, y: usize, t: []const u8) void {
     p.str(x, y, t, theme.chan_hdr, theme.bg);
 }
 
+/// A key column and its meaning. The value sits at +9 — unless the key
+/// is that long itself, in which case it is PUSHED rather than allowed
+/// to touch.
+///
+/// s62 found this trap three times in one session: `EXPAND +20` drew
+/// `EXPAND +2show 20 more slots` (and had been for seven sessions),
+/// `CLR+NOTES` ran straight into its own description, and a new
+/// `NEW SWM..` line did it again while being written. Counting to nine
+/// is not a thing an author should have to do; the column does it.
 fn fixed(p: *Pane, x: usize, y: usize, keys: []const u8, what: []const u8) void {
     p.str(x, y, keys, theme.accent_hot, theme.bg);
-    p.str(x + 9, y, what, theme.text, theme.bg);
+    p.str(x + @max(@as(usize, 9), keys.len + 1), y, what, theme.text, theme.bg);
 }
 
 fn drawGlobal(
@@ -282,6 +291,10 @@ fn drawGlobal(
     kv(p, rx, y, rw, km, .screen_next);
     y += 1;
     kv(p, rx, y, rw, km, .screen_prev);
+    y += 1;
+    // s62: F2 is IT's pattern-editor key, and a jump belongs beside the
+    // two flips it is NOT
+    kv(p, rx, y, rw, km, .page_pattern);
     y += 1;
     fixed(p, rx, y, "^UP/DN", "up and down this list");
     y += 2;
@@ -438,7 +451,7 @@ fn drawPattern(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, rx: usize, 
     y += 1;
     p.str(rx, y, "the column IS the pattern;", theme.text_dim, theme.bg);
     y += 1;
-    p.str(rx, y, "the header wears its number.", theme.text_dim, theme.bg);
+    p.str(rx, y, "the header shows its number.", theme.text_dim, theme.bg);
 }
 
 fn drawSong(p: *Pane, lx: usize, rx: usize, top: usize) void {
@@ -528,10 +541,20 @@ fn drawInstruments(
     lx: usize,
     lw: usize,
     rx: usize,
+    rw: usize,
     top: usize,
 ) void {
+    // s62, m64: *"it is arranged a bit strange. We could do better and
+    // use the width, rather than having this long part only on the left
+    // side!"* — and the numbers were stark: the LEFT column ran 57 rows
+    // while the RIGHT stopped at 16, so the page scrolled 39 rows with
+    // half its width blank. Nothing was wrong with the content; the
+    // SPLIT was, because every section had been appended to the left as
+    // it was written. The seam is now a MEANING: **left is the LIST and
+    // the verbs that act on a slot from it; right is what happens once
+    // you step INTO one.** That lands the two columns at 40 and 42.
     var y = top;
-    sec(p, lx, y, "THE RACK  (letters are the piano)");
+    sec(p, lx, y, "THE INSTRUMENT LIST");
     y += 1;
     fixed(p, lx, y, "UP/DOWN", "select I## P## S## W##");
     y += 1;
@@ -567,11 +590,17 @@ fn drawInstruments(
     y += 1;
     fixed(p, lx, y, "+I##", "new I##: pick its sample");
     y += 1;
-    fixed(p, lx, y, "EXPAND +20", "show 20 more slots");
+    // the step is ONE knob (hud.RACK_EXTENT_STEP) and this line used to
+    // hard-code the old $20; it also spent ten columns on a nine-column
+    // key slot, which ate the description's first letter
+    fixed(p, lx, y, "EXPAND", std.fmt.comptimePrint(
+        "show {X:0>2} more slots",
+        .{hud.RACK_EXTENT_STEP},
+    ));
     y += 1;
     fixed(p, lx, y, "SHRINK", "... only the ones in use");
     y += 1;
-    p.str(lx, y, "a DIM button is at its rail", theme.text_dim, theme.bg);
+    p.str(lx, y, "a DIM button is at its limit", theme.text_dim, theme.bg);
     y += 2;
     sec(p, lx, y, "THE SLOT'S BUTTONS  (detail pane)");
     y += 1;
@@ -605,46 +634,11 @@ fn drawInstruments(
     p.str(lx, y, "chord ($7F) bring one along;", theme.text_dim, theme.bg);
     y += 1;
     p.str(lx, y, "a SAMPLE brings all of itself", theme.text_dim, theme.bg);
-    y += 2;
-    sec(p, lx, y, "THE SAMPLE EDITOR  (P##)");
-    y += 1;
-    fixed(p, lx, y, "arrows", "name/tuning/loop/vib");
-    y += 1;
-    fixed(p, lx, y, "digits", "type; ENTER switches");
-    y += 1;
-    fixed(p, lx, y, "z", "snap a zero crossing");
-    y += 1;
-    fixed(p, lx, y, "SH+arrow", "nudge (C5: a semitone)");
-    y += 1;
-    kv(p, lx, y, lw, km, .export_sample);
-    y += 1;
-    p.str(lx, y, "a sample lives in the .it -", theme.text_dim, theme.bg);
-    y += 1;
-    p.str(lx, y, "the PROJECT save writes it", theme.text_dim, theme.bg);
-    y += 2;
-    sec(p, lx, y, "THE I## EDITOR");
-    y += 1;
-    fixed(p, lx, y, "UP+strip", "GENERAL MAP VOL PAN PITCH");
-    y += 1;
-    fixed(p, lx, y, "MAP: a", "spread it to every key");
-    y += 2;
-    sec(p, lx, y, "ITS ENVELOPES (VOL/PAN/PITCH)");
-    y += 1;
-    fixed(p, lx, y, "UP/DOWN", "walk nodes  L/R: tick|val");
-    y += 1;
-    fixed(p, lx, y, "SH+arrow", "DRAG the node, 2D");
-    y += 1;
-    fixed(p, lx, y, "ENTER", "+node (midpoint)");
-    y += 1;
-    fixed(p, lx, y, "BKSP", "-node");
-    y += 1;
-    fixed(p, lx, y, "s S l L", "sustain/loop band on node");
-    y += 1;
-    fixed(p, lx, y, "e c f", "on/off carry filter");
 
-    // right column: the SID half, then what both editors share
+    // ---- right column: what happens once you step INTO a slot. Every
+    // editor lives here, and the keys they SHARE close the column.
     y = top;
-    sec(p, rx, y, "THE SWI EDITOR (S## W##)");
+    sec(p, rx, y, "THE SWI EDITOR  (S## W##)");
     y += 1;
     fixed(p, rx, y, "arrows", "params, then tables");
     y += 1;
@@ -661,11 +655,49 @@ fn drawInstruments(
     const save = km.labelAll(.project_save);
     fixed(p, rx, y, if (save.len > 0) save else "F10", "write the .swi");
     y += 2;
-    sec(p, rx, y, "BOTH EDITORS");
+    sec(p, rx, y, "THE SAMPLE EDITOR  (P##)");
+    y += 1;
+    fixed(p, rx, y, "arrows", "name/tuning/loop/vib");
+    y += 1;
+    fixed(p, rx, y, "digits", "type; ENTER switches");
+    y += 1;
+    fixed(p, rx, y, "z", "snap a zero crossing");
+    y += 1;
+    fixed(p, rx, y, "SH+arrow", "nudge (C5: a semitone)");
+    y += 1;
+    kv(p, rx, y, rw, km, .export_sample);
+    y += 1;
+    p.str(rx, y, "a sample lives in the .it -", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(rx, y, "the PROJECT save writes it", theme.text_dim, theme.bg);
+    y += 2;
+    sec(p, rx, y, "THE I## EDITOR");
+    y += 1;
+    fixed(p, rx, y, "UP+strip", "GENERAL MAP VOL PAN PITCH");
+    y += 1;
+    fixed(p, rx, y, "MAP: a", "spread it to every key");
+    y += 2;
+    sec(p, rx, y, "ITS ENVELOPES (VOL/PAN/PITCH)");
+    y += 1;
+    fixed(p, rx, y, "UP/DOWN", "walk nodes  L/R: tick|val");
+    y += 1;
+    fixed(p, rx, y, "SH+arrow", "DRAG the node, 2D");
+    y += 1;
+    fixed(p, rx, y, "ENTER", "+node (midpoint)");
+    y += 1;
+    fixed(p, rx, y, "BKSP", "-node");
+    y += 1;
+    fixed(p, rx, y, "s S l L", "sustain/loop band on node");
+    y += 1;
+    fixed(p, rx, y, "e c f", "on/off carry filter");
+    y += 2;
+    // "BOTH EDITORS" was true when there were two; this column names
+    // four, so the heading had to stop counting
+    sec(p, rx, y, "IN EVERY EDITOR");
     y += 1;
     fixed(p, rx, y, "RIGHT", "or ENTER: step in");
     y += 1;
-    fixed(p, rx, y, "ESC", "hand the rack back");
+    fixed(p, rx, y, "ESC", "back to the list");
     y += 1;
     fixed(p, rx, y, "LEFT", "... off the 1st field");
     y += 1;
@@ -677,27 +709,68 @@ fn drawInstruments(
     p.str(rx, y + 2, "reads the value back to you", theme.text_dim, theme.bg);
 }
 
+/// s62: this page listed TWO buttons on a page that has had eight since
+/// IV.3's three activity rows, and its one save line said ".zon+.it" —
+/// true in a duet and wrong in the other three modes. The verbs and what
+/// SAVE writes are the two things a reader actually comes here for, so
+/// they get the room; the mode badge is named as the thing that decides.
 fn drawProject(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, top: usize) void {
+    _ = lw;
+    _ = km;
     var y = top;
     sec(p, lx, y, "THE PROJECT PAGE");
     y += 1;
     fixed(p, lx, y, "ARROWS", "move focus");
     y += 1;
-    fixed(p, lx, y, "ENTER", "edit field / run button (ESC reverts text)");
+    fixed(p, lx, y, "ENTER", "edit a field, or run a button (ESC reverts text)");
     y += 1;
-    fixed(p, lx, y, "digits", "type into SPEED/TEMPO/IT CHANNELS/CH-HOP");
+    fixed(p, lx, y, "SHIFT+..", "LT/RT nudge 1, UP/DN nudge 10 - switches walk too");
     y += 1;
-    fixed(p, lx, y, "SHIFT+..", "LT/RT nudge 1  UP/DN nudge 10");
+    fixed(p, lx, y, "digits", "type into SPEED / TEMPO / IT CHANNELS / CH-HOP");
     y += 1;
-    p.str(lx + 9, y, "the line under the fields says what each one does", theme.text_dim, theme.bg);
+    p.str(lx + 9, y, "the line under the fields says what the focused one does", theme.text_dim, theme.bg);
     y += 2;
-    sec(p, lx, y, "BUTTONS");
+    // s62, m64: *"'THE VERB ROWS' — that is again more developer slang.
+    // What should a music editor think when reading it? These are just
+    // buttons here."* Right: "verb rows" is IV.3's design language for
+    // the three-row grouping, and a reader sees buttons that touch
+    // FILES. SAVE keeps its own block below because it is not a list of
+    // buttons — it is one button answered four ways.
+    sec(p, lx, y, "FILE OPERATIONS");
     y += 1;
-    fixed(p, lx, y, "NEW", "fresh untitled duet (press twice when dirty)");
+    fixed(p, lx, y, "OPEN", "any supported file - it REPLACES this session");
     y += 1;
-    kv(p, lx, y, lw + 20, km, .project_save);
+    fixed(p, lx, y, "NEW", "a fresh duet    NEW IT  a bare Impulse song");
     y += 1;
-    p.str(lx + 9, y, "(first save opens the name dialog)", theme.text_dim, theme.bg);
+    fixed(p, lx, y, "NEW SWM..", "a SID tune: pick .swm / .sws / .swt / .swq");
+    y += 1;
+    fixed(p, lx, y, "+CO-PLAY", "add the other half; once paired it DROPS it again");
+    y += 1;
+    fixed(p, lx, y, "EXPORT", "WAV renders audio (^E) - SID writes the SD columns");
+    y += 1;
+    p.str(lx + 9, y, "out as a real SID-Wizard module", theme.text_dim, theme.bg);
+    y += 2;
+    // WHAT SAVE WRITES IS THE MODE BADGE'S ANSWER, and the badge is on
+    // screen while you read this — the header's right edge
+    sec(p, lx, y, "WHAT SAVE WRITES  (the badge top-right says which)");
+    y += 1;
+    fixed(p, lx, y, "[DUET]", "the .zon project + its .it song (+ a changed .swm)");
+    y += 1;
+    fixed(p, lx, y, "[IT]", "the .it, and only it");
+    y += 1;
+    fixed(p, lx, y, "[SWM]", "the module, and only it");
+    y += 1;
+    fixed(p, lx, y, "[CO]", "the project, both halves saved with it");
+    y += 1;
+    p.str(lx + 9, y, "SAVE AS picks a new name; the first save always asks", theme.text_dim, theme.bg);
+    y += 2;
+    sec(p, lx, y, "SETUP  (one row per SID chip)");
+    y += 1;
+    fixed(p, lx, y, "SHIFT+..", "LT/RT walks a chip off > 8580 > 6581 > off");
+    y += 1;
+    p.str(lx + 9, y, "on its PAN: LT/RT nudge 5, UP/DN jump a whole stop", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(lx + 9, y, "a chip that is ON adds three SID columns to the grid", theme.text_dim, theme.bg);
 }
 
 fn drawVolfx(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, top: usize) void {
@@ -728,9 +801,9 @@ fn drawVolfx(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, top: usize) v
     y += 1;
     fixed(p, lx, y, "m s", "mute / solo the cursor's strip");
     y += 2;
-    p.str(lx, y, "CH strips speak the .it (VOL/PAN 0-64, mute", theme.text_dim, theme.bg);
+    p.str(lx, y, "CH strips are the song's own VOL/PAN 0-64 and", theme.text_dim, theme.bg);
     y += 1;
-    p.str(lx, y, "bit 7); the mixer speaks dB and rides the .zon.", theme.text_dim, theme.bg);
+    p.str(lx, y, "mute; the dB knobs are the project's.", theme.text_dim, theme.bg);
     y += 1;
     p.str(lx, y, "EQ: LOW shelf 120 Hz - MID 1.2 kHz - HIGH 8 kHz,", theme.text_dim, theme.bg);
     y += 1;

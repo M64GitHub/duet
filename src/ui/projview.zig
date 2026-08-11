@@ -594,13 +594,13 @@ fn drawSids(c: *TextCanvas, st: *const hud.State, buf: []u8, y0: usize) void {
         // that would break the session
         const src = if (st.swm_path) |p| std.fs.path.basename(p) else "this tune";
         const s = if (st.module != null)
-            std.fmt.bufPrint(buf, "{d} SID{s} from {s}" ++ DOT ++ "CO-PLAY: the module owns them, " ++
-                "the IT half has {d} PCM columns and no SD block", .{
+            std.fmt.bufPrint(buf, "{d} SID{s} from {s}" ++ DOT ++ "the module brings the chips" ++
+                DOT ++ "{d} PCM columns, no SID columns", .{
                 cn, plural(cn), src, st.rig.it_channels,
             }) catch ""
         else
             std.fmt.bufPrint(buf, "{d} SID{s} from {s}" ++ DOT ++ "{d} SW tracks, ins cap {d}" ++
-                DOT ++ "MODEL and PAN are DUET's, and ride the .zon", .{
+                DOT ++ "MODEL and PAN are DUET's own, saved in the .zon", .{
                 cn, plural(cn), src, cn * sidrig.VOICES, swInstCap(cn),
             }) catch "";
         putJoined(c, X + 2, y0 + cn + 1, s, theme.text_dim);
@@ -662,7 +662,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         widgets.button(c, VAL_X, L.verbs + 1, "SAVE", fw == .save);
         widgets.button(c, VAL_X + 10, L.verbs + 1, "SAVE AS", fw == .save_as);
         widgets.button(c, VAL_X, L.verbs + 2, "EXPORT WAV", fw == .export_wav);
-        c.putStr(X, L.prose, "SWM session - the SID song owns the chips; no IT half to edit.", theme.text, theme.bg);
+        c.putStr(X, L.prose, "SWM session - this module brings its own chips; there is no IT song to edit.", theme.text, theme.bg);
         putJoined(c, X, L.prose + 1, std.fmt.bufPrint(&buf, "SAVE writes the {s}" ++ DOT ++
             "SAVE AS picks a new file" ++ DOT ++ "NEW starts over.", .{sessSwExt(st)}) catch
             "SAVE writes the module" ++ DOT ++ "SAVE AS picks a new file" ++ DOT ++ "NEW starts over.", theme.text_dim);
@@ -820,12 +820,19 @@ fn drawFieldHint(c: *TextCanvas, st: *const hud.State, buf: []u8) void {
     c.putStr(X + 2, c.h - 3, hint[0..@min(hint.len, c.w -| (X + 2))], theme.text, theme.bg);
 }
 
+/// Does this session HAVE a SID half — armed chips of its own, or a
+/// loaded module? Several hints describe what the SID side does with a
+/// number, and in `[IT]` there is no SID side to describe.
+fn hasSidHalf(st: *const hud.State) bool {
+    return st.swm != null or st.rig.activeCount() > 0;
+}
+
 /// What the focused field MEANS, in one line. Only the fields whose
 /// four-character label cannot carry it — the rest say it themselves.
 fn fieldHint(st: *const hud.State, buf: []u8) ?[]const u8 {
     return switch (focusedWid(st) orelse return null) {
-        .open => "OPEN: any supported file - project, song, module, instrument, sample ('o' anywhere)",
-        .export_wav => "bounce the song to audio - the popup owns the knobs (^E too)",
+        .open => "OPEN: a project, song, module, instrument or sample - 'o' here, F9 anywhere",
+        .export_wav => "EXPORT WAV: render the song to a .wav - length, fade and stems next (^E)",
         .new => "NEW: a fresh untitled DUET - PCM channels + a SID chip, saves as .zon project",
         .new_it => "NEW IT: a fresh Impulse Tracker song - pure PCM, no chips, SAVE writes the .it",
         .new_swm => "NEW SW TUNE: pick .swm/.sws/.swt/.swq - 1-4 SIDs, 3-12 tracks, W01 saw-solo",
@@ -834,14 +841,14 @@ fn fieldHint(st: *const hud.State, buf: []u8) ?[]const u8 {
             .it => "SAVE writes the .it, and ONLY it - [IT] is a compatibility mode",
             .swm => std.fmt.bufPrint(buf, "SAVE writes the {s}, and ONLY it - " ++
                 "[SWM] is a compatibility mode", .{sessSwExt(st)}) catch null,
-            .zon, .co => "SAVE writes the .zon project + its .it sibling (a dirty .swm rides along)",
+            .zon, .co => "SAVE writes the .zon project and its .it song (and the .swm, if changed)",
         },
         .save_as => switch (st.fileMode()) {
             .it => "SAVE AS: a new .it file ([IT] saves nothing else)",
             .swm => std.fmt.bufPrint(buf, "SAVE AS: a new {s} file", .{sessSwExt(st)}) catch null,
-            .zon, .co => "SAVE AS: a new .zon project (+ its .it sibling)",
+            .zon, .co => "SAVE AS: a new .zon project (and the .it song beside it)",
         },
-        .save_swm_as => std.fmt.bufPrint(buf, "write the SID half's own module to a new {s} file", .{
+        .save_swm_as => std.fmt.bufPrint(buf, "SAVE SWM AS: write the SID module to its own new {s} file", .{
             sessSwExt(st),
         }) catch null,
         // X.5: OPEN replaces, so this is the road into (and out of)
@@ -852,7 +859,14 @@ fn fieldHint(st: *const hud.State, buf: []u8) ?[]const u8 {
             else
                 "DROP SWM: release the SID module - a plain IT song again")
         else if (st.swm != null)
-            "+ CO-PLAY: add an IT song beside this module - the tracker becomes the clock"
+            "+ CO-PLAY: add an IT song beside this module - the IT song sets the tempo"
+            // THE EITHER/OR LAW, SAID BEFORE THE PRESS (s62). A duet's
+            // armed chips ARE its SID half, so this button REFUSES here —
+            // and the hint promised the opposite, which is the same lie
+            // F2 and F4 were telling one key over. A hint has to know
+            // what its own button will do.
+        else if (st.rig.activeCount() > 0)
+            "+ CO-PLAY: this duet's chips ARE its SID half - switch them off below first"
         else
             "+ CO-PLAY: add a SID-Wizard module beside this song - OPEN alone REPLACES",
         // the chip rows say what THIS shape can do with them — and since
@@ -861,9 +875,9 @@ fn fieldHint(st: *const hud.State, buf: []u8) ?[]const u8 {
         .chip0, .chip1, .chip2, .chip3 => if (fileOwnedChips(st) != null)
             "SHIFT+Left/Right flips this chip 6581 <-> 8580 (ENTER too) - the MODULE names the count"
         else
-            "SHIFT+Left/Right walks off > 8580 > 6581 > off (ENTER too) - a live chip owns three SD columns",
+            "SHIFT+Left/Right walks off > 8580 > 6581 > off (ENTER too) - a chip ON gives 3 SID columns",
         .pan0, .pan1, .pan2, .pan3 => if (fileOwnedChips(st) != null)
-            "SHIFT+Left/Right nudges 5, SHIFT+Up/Down jumps a stop - a .swm carries no field, so it is DUET's"
+            "SHIFT+Left/Right nudges 5, SHIFT+Up/Down jumps a stop - a .swm stores no pan, DUET does"
         else
             "SHIFT+Left/Right nudges 5, SHIFT+Up/Down jumps a stop - this chip's place in the stereo field",
         .export_swm => "the SD columns become a REAL SID-Wizard module - the number of SID chips picks the format",
@@ -901,8 +915,17 @@ fn fieldHint(st: *const hud.State, buf: []u8) ?[]const u8 {
             "SOUNDS: the ins column names I## (map, envelopes, NNA)  -  ENTER back to raw P##"
         else
             "SOUNDS: the ins column plays P## raw  -  ENTER switches to I## instruments") else null,
-        .speed => "SPEED: ticks per row (the IT clock the SID half rides on too)",
-        .tempo => "TEMPO: BPM  -  Axx/Txx in the pattern bend both while it plays",
+        // ... and these two only have a SID half to talk about when the
+        // session HAS one: in [IT] they were describing a half that is
+        // not there, which is m64's own complaint one page over
+        .speed => if (hasSidHalf(st))
+            "SPEED: ticks per row  -  the SID half plays at this speed too"
+        else
+            "SPEED: ticks per row  -  fewer ticks is a faster song",
+        .tempo => if (hasSidHalf(st))
+            "TEMPO: BPM  -  Axx/Txx in the pattern bend both halves while it plays"
+        else
+            "TEMPO: BPM  -  Axx/Txx in the pattern bend it while it plays",
         else => null,
     };
 }
@@ -935,7 +958,7 @@ fn drawSwmInfo(c: *TextCanvas, st: *const hud.State, buf: []u8, y: usize) void {
         // a long author line leaves no room — never a cut-off word
         const full = std.fmt.bufPrint(buf, "\"{s}\"" ++ DOT ++ "{d}x multispeed" ++ DOT ++
             "{d} patterns" ++ DOT ++ "{d} W##" ++ DOT ++
-            "{d} SIDs, the file's own count - MODEL/PAN in SETUP", .{
+            "{d} SIDs, set by the file - MODEL/PAN in SETUP", .{
             swmod.authorTrim(&sm.header), sm.header.fspeed,
             sm.patternCount(),            sm.instrumentCount(),
             sm.chips(),
@@ -958,9 +981,8 @@ fn footer(c: *TextCanvas, st: *const hud.State) void {
     c.fillRow(c.h - 1, theme.text, theme.header_bg);
     c.putStr(1, c.h - 1, st.keyHint(), theme.text, theme.header_bg);
     const tw = hud.drawTimeChip(c, st);
-    const tag = "[project: UP/DN focus  ENTER edit/run  digits type]";
-    if (tag.len + 1 + tw < c.w)
-        c.putStr(c.w - tag.len - 1 - tw, c.h - 1, tag, theme.text_dim, theme.header_bg);
+    const tag = "UP/DN focus   ENTER edit/run   digits type";
+    _ = hud.drawFooterTag(c, tag, 1 + st.keyHint().len, tw);
 }
 
 /// The page's chapter line, at this page's own margins — the kit owns

@@ -747,7 +747,7 @@ pub fn describe(ins: *const Ins, ed: *const Editor, buf: []u8) []const u8 {
             }),
         .global_vol => fmt(buf, "INSTRUMENT VOLUME {d}/128 - scales every note this instrument plays", .{v}),
         .dfp_on => if (v == 1)
-            fmt(buf, "DEFAULT PAN ON: notes move the channel to {s} - a sample's OWN pan overrides it", .{
+            fmt(buf, "DEFAULT PAN ON: notes move the channel to {s} - unless the sample sets its own", .{
                 panName(value(ins, .dfp)),
             })
         else

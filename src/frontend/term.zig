@@ -30,6 +30,53 @@ pub fn panicCleanup() void {
     }
 }
 
+/// EAT THE QUIT KEY'S OWN RELEASE REPORT before handing the terminal
+/// back (m64, s62: *"I see this typed into the terminal: ';1:3u'"*).
+///
+/// With the kitty protocol on we ask for event types (`CSI >11u`), so
+/// ESC down sends `CSI 27;1u` and ESC UP sends `CSI 27;1:3u`. We quit on
+/// the DOWN — so the UP lands in the tty a few milliseconds later, after
+/// we are gone, and the SHELL reads it: readline swallows `ESC [ 2 7` as
+/// an unknown sequence and prints the rest at the prompt. Measured
+/// through a pty running a real `sh`: the leak starts at a gap of about
+/// **10 ms**, which is every keypress a human makes.
+///
+/// `CSI <u` alone cannot fix it. It stops the terminal generating NEW
+/// reports; it cannot recall one already on the wire. So: pop the flags,
+/// then ask Primary Device Attributes and **read until its reply**.
+/// Everything the terminal queued before it processed the pop sits in
+/// front of that reply, so draining to it drains exactly what would have
+/// leaked — and anything after the pop is never generated at all. That
+/// ordering is what makes this a fix rather than a timing guess; the
+/// deadline below is only a guarantee against a terminal that never
+/// answers DA, never the mechanism.
+fn drainPendingInput() void {
+    _ = std.posix.write(std.posix.STDOUT_FILENO, "\x1b[c") catch return;
+    var pfd = [_]std.posix.pollfd{.{
+        .fd = std.posix.STDIN_FILENO,
+        .events = std.posix.POLL.IN,
+        .revents = 0,
+    }};
+    var buf: [512]u8 = undefined;
+    // the DA reply is `ESC [ ? ... c`; nothing else we might swallow on
+    // the way ends in 'c' after a `?`, and a kitty report ends in 'u'
+    var seen_q = false;
+    var waited_ms: i32 = 0;
+    while (waited_ms < 150) {
+        const n = std.posix.poll(&pfd, 10) catch return;
+        if (n == 0) {
+            waited_ms += 10;
+            continue;
+        }
+        const got = std.posix.read(std.posix.STDIN_FILENO, &buf) catch return;
+        if (got == 0) return;
+        for (buf[0..got]) |b| {
+            if (b == '?') seen_q = true;
+            if (seen_q and b == 'c') return; // the DA reply: we are past it
+        }
+    }
+}
+
 pub const TermFrontend = struct {
     screen: movy.Screen,
     dout: *movy.DiffOutput,
@@ -87,13 +134,23 @@ pub const TermFrontend = struct {
         };
     }
 
+
     pub fn deinit(self: *TermFrontend, allocator: std.mem.Allocator) void {
         self.dout.deinit(); // joins the writer thread first
         self.screen.deinit(allocator);
+        // the pop FIRST, then drain to the DA reply — still in raw mode,
+        // because canonical mode would line-buffer what we are eating
         if (self.kitty) movy.input.disableKittyKeyboard();
+        drainPendingInput();
         active = false;
         movy.terminal.endAlternateScreen();
         movy.terminal.endRawMode();
+        // ... and give the SHELL its cursor back, in panicCleanup's
+        // order. `Screen.deinit` does show it, but from INSIDE the
+        // alternate screen — whether that survives the `?47l` is the
+        // terminal's business, and leaving a user without a cursor is
+        // not a thing to leave to chance.
+        movy.terminal.cursorOn();
     }
 
     /// True kitty terminals report key releases; the session's jam
@@ -146,6 +203,13 @@ pub const TermFrontend = struct {
         self.dout = ndout;
         self.cols = cols;
         self.rows = rows;
+        // THE CURSOR COMES BACK ON A RESIZE, and that is the whole of
+        // m64's *"we never switch the cursor off"* (s62): `Screen.init`
+        // hides it and `Screen.deinit` SHOWS it again, so build-new-
+        // first runs them in exactly the wrong order — hide, hide, SHOW
+        // — and the block cursor sits in the grid for the rest of the
+        // session. Proven by tracing the pty stream for `?25l`/`?25h`.
+        movy.terminal.cursorOff();
         // stale glyphs can sit outside the new paint area (the centering
         // offset moved) — hard-clear once
         _ = std.posix.write(std.posix.STDOUT_FILENO, "\x1b[2J\x1b[H") catch 0;

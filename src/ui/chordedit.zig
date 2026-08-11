@@ -112,7 +112,7 @@ pub const Action = union(enum) {
     selected: u8,
 };
 
-const FULL = "chord table full (255 bytes - the format's own length byte)";
+const FULL = "chord table full - 255 bytes is all a SID-Wizard module can hold";
 
 /// The one router. `chords` is the module's packed table (read-only
 /// here); `out` receives the rebuilt table when the action is `.set`.

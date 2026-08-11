@@ -207,7 +207,7 @@ pub const IT_FX = [_]Entry{
     .{ .code = 10, .label = "J", .name = "ARPEGGIO", .desc = "xy = the note, +x, +y semitones - one per tick" },
     .{ .code = 11, .label = "K", .name = "VIBRATO + VOL SLIDE", .desc = "xy = the Dxy slide; vibrato keeps its own memory" },
     .{ .code = 12, .label = "L", .name = "TONE PORTA + VOL SLIDE", .desc = "xy = the Dxy slide; the glide keeps Gxx's memory" },
-    .{ .code = 13, .label = "M", .name = "SET CHANNEL VOLUME", .desc = "xx = 0-64, this channel's own fader (the mixer's)" },
+    .{ .code = 13, .label = "M", .name = "SET CHANNEL VOLUME", .desc = "xx = 0-64, the same fader the mixer's CH strip has" },
     .{ .code = 14, .label = "N", .name = "CHANNEL VOL SLIDE", .desc = "xy = up x / down y per tick; NxF NFy once, fine" },
     .{ .code = 15, .label = "O", .name = "SAMPLE OFFSET", .desc = "xx = start xx*256 samples in (SAx adds the highs)" },
     .{ .code = 16, .label = "P", .name = "PAN SLIDE", .desc = "xy = left x / right y per tick; PxF PFy once, fine" },

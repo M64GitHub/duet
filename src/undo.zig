@@ -806,7 +806,7 @@ pub fn scopeName(scope: Scope, buf: []u8) []const u8 {
                 sq.trk / swmod.VOICES + 1, sq.trk % swmod.VOICES + 1, sq.sub + 1,
             }) catch "SWM SEQ"),
         .project => "PROJECT",
-        .rack => "THE RACK",
+        .rack => "INSTRUMENT LIST",
         .mixer => "MIXER",
         .swm_chords => "SW CHORDS",
         .patterns => "PATTERNS",

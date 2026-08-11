@@ -264,15 +264,14 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     c.putStr(1, c.h - 1, st.keyHint(), theme.text, theme.header_bg);
     const tag: []const u8 = switch (st.viz) {
         .vu, .spectrum => switch (st.bar_style) {
-            .clean => "[<- -> mode   ^ v bars: NORMAL]",
-            .scan => "[<- -> mode   ^ v bars: SCANLINES]",
-            .gap => "[<- -> mode   ^ v bars: GAP]",
+            .clean => "<- -> mode   ^ v bars: NORMAL",
+            .scan => "<- -> mode   ^ v bars: SCANLINES",
+            .gap => "<- -> mode   ^ v bars: GAP",
         },
-        else => "[<- -> switch visualization]",
+        else => "<- -> switch visualization",
     };
     const tw = hud.drawTimeChip(c, st);
-    if (tag.len + 1 + tw < c.w)
-        c.putStr(c.w - tag.len - 1 - tw, c.h - 1, tag, theme.text_dim, theme.header_bg);
+    _ = hud.drawFooterTag(c, tag, 1 + st.keyHint().len, tw);
 }
 
 fn drawDuoLabels(c: *TextCanvas) void {

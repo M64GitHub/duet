@@ -477,9 +477,9 @@ fn footer(
         const sl = mixedit.slotsOf(ref);
         const slot = sl[@min(st.mix_cur.slot, sl.len - 1)];
         break :blk switch (slot) {
-            .vol => "VOL 0-64 (the .it's own number)  +/- nudge  SH+UP/DN coarse  m/s mute/solo",
+            .vol => "VOL 0-64: the channel's own volume  +/- nudge  SH+UP/DN coarse  m/s mute/solo",
             .pan => switch (ref) {
-                .chan => "PAN 0-64 (the .it's)  +/- nudge  SH+UP/DN coarse",
+                .chan => "PAN 0-64: the channel's own pan  +/- nudge  SH+UP/DN coarse",
                 else => "chip PAN L100..R100  -  +/- nudge, or the SONG page's SID row",
             },
             .fader => "mixer fader dB  +/- 0.5  SH+UP/DN 3.0  ENTER bypass  0 = 0dB  (nudge ARMS)",
@@ -489,7 +489,7 @@ fn footer(
             .eq_lo => "LOW shelf 120 Hz  +/-1 dB  SH+UP/DN 3  0 flat  ENTER byp",
             .eq_mid => "MID peak 1.2 kHz  +/-1 dB  SH+UP/DN 3  0 flat  ENTER byp",
             .eq_hi => "HIGH shelf 8 kHz  +/-1 dB  SH+UP/DN 3  0 flat  ENTER byp",
-            .comp => "master COMP (after the fader)  ENTER/b bypass  0 defaults  the bar hangs its GR",
+            .comp => "master COMP (after the fader)  ENTER/b bypass  0 defaults  the bar shows the squeeze",
             .comp_thr => "COMP threshold dB: where reduction starts  +/-1  SH+UP/DN 6  0 = -18",
             .comp_rat => "COMP ratio: dB in per dB out above THR  +/- walk 1.5..20  (6 dB soft knee)",
             .comp_atk => "COMP attack ms  +/- walk 0.1..30 - slower lets transients punch through",
@@ -501,9 +501,9 @@ fn footer(
     };
     c.putStr(1, c.h - 1, hint, theme.text, theme.header_bg);
     const tw = hud.drawTimeChip(c, st);
-    const tag = "[the full console - I.3f dreams]";
-    if (tag.len + 1 + tw < c.w)
-        c.putStr(c.w - tag.len - 1 - tw, c.h - 1, tag, theme.text_dim, theme.header_bg);
+    const tag = "ALT+L/R jumps sections";
+    // the mixer's left text is the SLOT hint, not the key hint
+    _ = hud.drawFooterTag(c, tag, 1 + hint.len, tw);
 }
 
 // -------------------------------------------------------------- pixels

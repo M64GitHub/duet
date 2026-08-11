@@ -752,13 +752,14 @@ fn footer(c: *TextCanvas, st: *const hud.State, ctx: ?ordedit.Ctx) void {
     const tw = hud.drawTimeChip(c, st);
     const tag: []const u8 = if (ctx) |x|
         (if (x.has_channels)
-            "[song: LEFT/RIGHT cross to the channels  F7 plays from here]"
+            // the \u{25b8} line under the list already ends with "F7 plays
+            // from here", so this one names the crossing and stops
+            "LEFT/RIGHT cross to the channels"
         else
-            "[song: widen the window for the channel table]")
+            "widen the window for the channel table")
     else
-        "[song: order list]";
-    if (tag.len + 1 + tw < c.w)
-        c.putStr(c.w - tag.len - 1 - tw, c.h - 1, tag, theme.text_dim, theme.header_bg);
+        "the order list";
+    _ = hud.drawFooterTag(c, tag, 1 + st.keyHint().len, tw);
 }
 
 // ------------------------------------------------------------------ tests

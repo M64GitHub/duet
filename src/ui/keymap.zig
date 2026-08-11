@@ -35,6 +35,11 @@ pub const Action = enum {
     screen_right, // sideways) — bound, they mean up/down
     help, // toggle the help popup
     quit,
+    /// F2 — GO TO THE PATTERN EDITOR, Impulse Tracker's own key (m64,
+    /// s62: *"I want to be more IT muscle memory compliant"*). It is a
+    /// JUMP, not a toggle: standing on the pattern page it stays there,
+    /// where TAB would flip you to the instruments.
+    page_pattern,
     grid_cycle, // co-play pattern grid: IT > UNITY > POLY > SWM
     split_toggle, // pin the SD block to the right edge (session 17)
     col_view, // channel width: FULL > NOTE+INS > NOTE (session 19)
@@ -321,11 +326,15 @@ const DEFAULT_BINDINGS = [_]struct { Action, []const u8 }{
     // f/v/g/s belong to the PIANO and the hex fields (m64, session
     // 12): the letter rows type, commands live on F-keys and ctrl
     // chords. sidwizard.zon restores the old letter home.
-    .{ .grid_cycle, "f2" },
+    // IT: F2 = the pattern editor. It took F2 back from the grid cycle
+    // in s62, which moved to ^V — "V for VIEW", and a ctrl chord is
+    // where the other view switches already live (^W width, ^F follow).
+    .{ .page_pattern, "f2" },
+    .{ .grid_cycle, "ctrl+v" },
     // SPLIT is a TOGGLE, not a member of the grid cycle: pinning
     // is orthogonal to IT/UNITY/POLY/SWM, so folding it in would
-    // multiply four states into eight. F4 sits with F2 grid and
-    // F3 pulses — the "how the grid looks" cluster.
+    // multiply four states into eight. F4 sits beside F3's pulses —
+    // the "how the grid looks" cluster, which lost F2 to the editor.
     .{ .split_toggle, "f4" },
     // ^W = WIDTH: how much of each channel is drawn. Its own key
     // because it is orthogonal to the grid cycle and to SPLIT —
@@ -410,6 +419,7 @@ pub fn describe(a: Action) []const u8 {
         .screen_right => "screen list down (alias)",
         .help => "this help",
         .quit => "quit",
+        .page_pattern => "go to the PATTERN editor",
         .grid_cycle => "grid IT>UNITY>POLY>SWM",
         .split_toggle => "SPLIT: pin SID columns",
         .col_view => "channel width (3 looks)",
@@ -467,6 +477,7 @@ const Raw = struct {
     screen_right: ?[]const u8 = null,
     help: ?[]const u8 = null,
     quit: ?[]const u8 = null,
+    page_pattern: ?[]const u8 = null,
     grid_cycle: ?[]const u8 = null,
     split_toggle: ?[]const u8 = null,
     col_view: ?[]const u8 = null,

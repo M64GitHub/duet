@@ -965,7 +965,7 @@ fn jumpText(inst: *const Ins, p: Pane, here: u8, target: u8, buf: []u8) []const 
             jumpRow(inst, p, target),
         });
     if (target < base or (target - base) % 3 != 0)
-        return fmt(buf, "JUMP ${X:0>2} raw: not a row start (the player lands askew)", .{target});
+        return fmt(buf, "JUMP ${X:0>2}: not the start of a row - the table would play out of step", .{target});
     return fmt(buf, "JUMP to row {X:0>2} (stored as ${X:0>2}, the offset the player uses)", .{
         (target - base) / 3, target,
     });

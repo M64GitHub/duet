@@ -1633,18 +1633,31 @@ pub fn drawHeader(c: *TextCanvas, st: *const State) void {
         .mixer => ":: THE MIXER // THE MASTER CONSOLE",
         .visualizer => ":: VISUALIZER // NEON FLOOR",
     };
-    c.putStr(11, 0, tagline, theme.text_dim, theme.header_bg);
+    // THE RIGHT SIDE GOES DOWN FIRST, AND THE TAGLINE YIELDS TO IT
+    // (s62). Both used to be right-/left-aligned against the WINDOW with
+    // nothing between them, so a long receipt landed INSIDE the tagline:
+    // `:: IMPULSE//SID TERMINAL TRACKGRID: no IT song beside this…`. It
+    // is the footer's collision one bar up (GOTCHAS § Verifying the UI).
+    // A transient status is the only NEWS on this row, so it wins whole
+    // and the tagline is DROPPED rather than half-overwritten — it is an
+    // identity line, and it comes straight back when the status expires.
+    var right_x: usize = w;
     // transient status (keymap reload etc.) wins the right side
     if (st.status()) |msg| {
         // white so transients stand out; PINK for the safety confirms
         const col = if (st.status_important) theme.accent_pink else theme.text_bright;
         // CLIP, never drop: a receipt too long for this terminal used to
         // draw nothing at all, which is the worst of the three answers.
-        // (VIII.6 — the same fix as the buffer it comes out of.)
-        const room = w -| 2;
+        // (VIII.6 — the same fix as the buffer it comes out of.) The
+        // clip is against the WORDMARK, not the window: at 80 columns a
+        // long receipt used to start at column 3 and print `DUETGRID: a
+        // duet is ONE grid…`.
+        const room = w -| 11;
         const shown = msg[0..@min(msg.len, room)];
-        if (shown.len > 0)
-            c.putStr(w - shown.len - 1, 0, shown, col, theme.header_bg);
+        if (shown.len > 0) {
+            right_x = w - shown.len - 1;
+            c.putStr(right_x, 0, shown, col, theme.header_bg);
+        }
     } else {
         const audio_s = if (st.audio_rate > 0)
             (std.fmt.bufPrint(&abuf, "{d}Hz", .{st.audio_rate}) catch "ERR")
@@ -1654,9 +1667,13 @@ pub fn drawHeader(c: *TextCanvas, st: *const State) void {
             if (st.kitty) "ON" else "OFF",
             audio_s,
         }) catch "";
-        if (status_s.len + 1 < w)
-            c.putStr(w - status_s.len - 1, 0, status_s, theme.text, theme.header_bg);
+        if (status_s.len + 1 < w) {
+            right_x = w - status_s.len - 1;
+            c.putStr(right_x, 0, status_s, theme.text, theme.header_bg);
+        }
     }
+    if (11 + tagline.len + 1 <= right_x)
+        c.putStr(11, 0, tagline, theme.text_dim, theme.header_bg);
 
     // song line: name left; the right side is per-view IDENTITY with a
     // transport prefix that joins only while the song RUNS (m64's
@@ -1781,6 +1798,32 @@ pub fn drawTimeChip(c: *TextCanvas, st: *const State) usize {
     return s.len + 1;
 }
 
+/// THE FOOTER'S RIGHT-HAND CAPTION, and the guard it never had: every
+/// page right-aligned its `[page: keys]` tag against the WINDOW and
+/// nothing checked the KEY HINT already occupying the left of the same
+/// row. At 120 columns the song page's tag landed one column inside it
+/// and drew `^UP/DLEFT/RIGHT cross to the channels` — the s49 help
+/// column collision, one bar down (GOTCHAS § Verifying the UI).
+///
+/// `left_len` is what the caller already wrote from column 1 (the key
+/// hint on most pages, the slot hint on the mixer) and `tw` is
+/// `drawTimeChip`'s width. A caption that cannot clear it by a space is
+/// DROPPED rather than cut: it is a hint, not a receipt, and half a key
+/// list reads as a whole one. Returns the column it used, or null.
+pub fn drawFooterTag(
+    c: *TextCanvas,
+    tag: []const u8,
+    left_len: usize,
+    tw: usize,
+) ?usize {
+    if (tag.len == 0) return null;
+    if (tag.len + tw + 2 > c.w) return null;
+    const x = c.w - tag.len - 1 - tw;
+    if (x <= left_len + 1) return null; // would touch or overlap the hint
+    c.putStr(x, c.h - 1, tag, theme.text_dim, theme.header_bg);
+    return x;
+}
+
 pub fn drawText(c: *TextCanvas, st: *const State) void {
     const w = c.w;
     const h = c.h;
@@ -1902,24 +1945,23 @@ pub fn drawText(c: *TextCanvas, st: *const State) void {
     }
 
     // footer: key hint left; right side outward-in — the pink JAM flag
-    // (m64: the mode must never be a guess), the state tag, then the
-    // per-kind LAST instruments the editor stamps (;/' feed these)
+    // (m64: the mode must never be a guess), the live view state, then
+    // the per-kind LAST instruments the editor stamps (;/' feed these)
+    //
+    // THE HEADER SAYS WHAT YOU HAVE OPEN, THE FOOTER WHAT YOU ARE DOING
+    // TO IT (s62, m64: *"we already show the mode in top right!"*). This
+    // corner used to spell the SESSION SHAPE out in prose — "IT song
+    // playback", "[SID-Wizard playback]", "[co-play: UNITY grid]" — and
+    // every word of that but the view name is the MODE BADGE's job:
+    // [DUET]/[CO]/[SWM]/[IT] sits at the identity row's right edge
+    // permanently, where a transient status can never cover it. What is
+    // left is the state that lives ONLY here: whether the cursor
+    // FOLLOWS the transport, and — in co-play, the one session with two
+    // halves to look at — which GRID you are looking through. Both are
+    // quiet label+value chips, because JAM stays the only inverted thing
+    // on the bar: that look means "this changes what your keys do".
     c.fillRow(h - 1, theme.text, theme.header_bg);
-    const co_play = st.module != null and st.swm != null;
     c.putStr(1, h - 1, st.keyHint(), theme.text, theme.header_bg);
-    const tag: []const u8 = if (co_play)
-        switch (st.grid) {
-            .it => "[co-play: IT grid]",
-            .unity => "[co-play: UNITY grid]",
-            .poly => "[co-play: POLY grid]",
-            .swm => "[co-play: SWM grid]",
-        }
-    else if (st.module != null)
-        (if (st.follow and st.playing) "[following]" else "[M2 - sample playback]")
-    else if (st.swm != null)
-        "[SID-Wizard playback]"
-    else
-        "[empty song]";
     var rx = w -| 1;
     rx -|= drawTimeChip(c, st); // pink playback clock owns the corner
     if (!st.edit_mode) {
@@ -1927,12 +1969,42 @@ pub fn drawText(c: *TextCanvas, st: *const State) void {
         c.putStr(rx, h - 1, " JAM ", theme.bg, theme.accent_pink);
         rx -|= 1;
     }
-    if (tag.len + 1 < rx) {
-        rx -= tag.len;
-        c.putStr(rx, h - 1, tag, theme.text_dim, theme.header_bg);
+    // ... and neither chip may write into the key hint on the left of
+    // the same row (the drawFooterTag rule, applied by hand because
+    // these two stack outward-in beside JAM)
+    const hint_end = 1 + st.keyHint().len;
+    if (st.follow and st.playing and rx > hint_end + 7) {
+        rx -= 6;
+        c.putStr(rx, h - 1, "FOLLOW", theme.text, theme.header_bg);
         rx -|= 1;
     }
-    if (st.swm != null and rx >= 40) {
+    // the chip's PRESENCE is the sign that there are two halves at all,
+    // so it draws in co-play and nowhere else — 'v' cycles it and says
+    // so on the status line (main.zig), which is where the four names
+    // are taught
+    if (st.module != null and st.swm != null) {
+        const view: []const u8 = switch (st.grid) {
+            .it => "IT",
+            .unity => "UNITY",
+            .poly => "POLY",
+            .swm => "SWM",
+        };
+        if (rx > hint_end + view.len + 6) {
+            rx -= view.len;
+            c.putStr(rx, h - 1, view, theme.text_bright, theme.header_bg);
+            rx -= 5;
+            c.putStr(rx, h - 1, "GRID ", theme.text_dim, theme.header_bg);
+            rx -|= 1;
+        }
+    }
+    // THE STAMPS OBEY THE SAME CLEARANCE (s62). Their old floors were
+    // `rx >= 40` / `rx >= 48` — a guess at "is there room", made before
+    // the key hint was as long as it is, and at the 80-column floor a
+    // co-play session drew them straight through it: the bar read
+    // `TAB pat/iP01 ------  GRID UNITY`. A missing stamp costs a glance
+    // (the instruments page header carries `I nn P nn S nn`); a key hint
+    // with a number growing out of the middle of it costs trust.
+    if (st.swm != null and rx > hint_end + 5) {
         // "W02" — what SWM-cell entry stamps (the bank namespace)
         var wb: [3]u8 = .{ '-', '-', '-' };
         var wcol = theme.text_dim;
@@ -1946,7 +2018,7 @@ pub fn drawText(c: *TextCanvas, st: *const State) void {
         rx -|= 4;
         c.putStr(rx, h - 1, &wb, wcol, theme.header_bg);
     }
-    if (st.module != null and st.swmView() == null and rx >= 48) {
+    if (st.module != null and st.swmView() == null and rx > hint_end + 8) {
         // "P03 S01" — what note entry writes per column kind; a dim
         // half has nothing of that kind selected yet
         var pb: [3]u8 = .{ '-', '-', '-' };
@@ -3005,7 +3077,7 @@ pub fn drawSaveReportPopup(c: *TextCanvas, st: *const State) void {
         c.putStr(x0 + 3, y0 + 2, std.fmt.bufPrint(&buf, "CLEARED {d} - the next save is {d} bytes smaller.", .{
             st.save_cleared, st.save_bytes,
         }) catch "CLEARED", theme.accent_hot, theme.bg);
-        c.putStr(x0 + 3, y0 + 4, "^Z puts them back: one gesture, one step.", theme.text_dim, theme.bg);
+        c.putStr(x0 + 3, y0 + 4, "^Z puts them all back, in one step.", theme.text_dim, theme.bg);
         const done_hint = " ^S saves again  ESC ";
         if (done_hint.len + 4 < w)
             c.putStr(x0 + w - done_hint.len - 3, y0 + h - 1, done_hint, theme.text_dim, theme.header_bg);

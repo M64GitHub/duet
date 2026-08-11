@@ -2069,7 +2069,12 @@ fn startExport(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) voi
 fn exportSampleWav(sess: *Session, st: *hud.State) void {
     var buf: [200]u8 = undefined;
     const smp = smpTarget(sess, st) orelse {
-        st.setStatus("EXPORT SAMPLE: select a P## first (^B bounces the selected sample)");
+        // an SWM-only session has no P## to select AT ALL, so "select
+        // one first" pointed at a list that is not in this session
+        st.setStatus(if (sess.module == null)
+            "EXPORT SAMPLE: no IT song here - PCM samples live in an .it"
+        else
+            "EXPORT SAMPLE: select a P## on the instruments page first");
         return;
     };
     if (!smp.flags.has_data or smp.length == 0 or smp.data.len == 0) {
@@ -4808,7 +4813,7 @@ const TEST_NOTE_FRAMES: u64 = 120; // ~2 s at the 60 Hz UI clock
 fn swiTestNote(st: *hud.State, rig: *swrig.SidRig, jam_hold: *[96]u64) void {
     if (!st.jam_ready) {
         st.setStatus(if (st.playing)
-            "the playing song owns the SID voices - it plays your edits live"
+            "the song is playing - what you hear already has your edits in it"
         else
             "no SID engine in this session");
         return;
@@ -6060,7 +6065,7 @@ fn itiDuplicate(
     teardownGraph(allocator, sess, engine, rig, sid_ok);
     const n = m.duplicateInstrument(idx) catch |err| blk: {
         st.setStatusImportant(if (err == error.TooManyInstruments)
-            "COPY: 99 instruments is IT's own ceiling"
+            "COPY: 99 instruments is the IT format's limit"
         else
             "COPY: out of memory");
         break :blk 0;
@@ -8062,7 +8067,7 @@ fn openFxPicker(sess: *Session, st: *hud.State) bool {
         .fx, .param => .fx,
         .ins => fxpick.insKind(col_kind) orelse return false,
         .note => if (on_sw) .note else {
-            st.setStatus("SD note-FX: not in the hybrid dialect - SW columns carry them");
+            st.setStatus("SID columns in an IT song carry no note-FX - only a real .swm has them");
             return true;
         },
         else => return false,
@@ -9016,7 +9021,7 @@ fn auditionTry(
             return;
         }
         if (sidJamMuted(rig)) {
-            st.setStatus("AUDITION: stop playback - the song owns the SID voices");
+            st.setStatus("AUDITION: stop playback first - the song is using every SID voice");
             return;
         }
         const bytes = std.fs.cwd().readFileAlloc(allocator, path, 4096) catch |err| {
@@ -9321,7 +9326,7 @@ fn importAudition(
                 return;
             }
             if (sidJamMuted(rig)) {
-                st.setStatus("AUDITION: stop playback - the song owns the SID voices");
+                st.setStatus("AUDITION: stop playback first - the song is using every SID voice");
                 return;
             }
             var buf: [16]u8 = undefined;
@@ -9679,8 +9684,8 @@ fn applyOpen(
     {
         // the duet's own SID half is its SD columns — either/or, said
         // before anything is read
-        st.setStatus("EITHER/OR: this duet's chips own the SID half - " ++
-            "park them to co-play with a module");
+        st.setStatus("CO-PLAY: switch this project's own SID chips off first - " ++
+            "a module brings its own");
         return;
     }
 
@@ -10013,7 +10018,7 @@ fn applyOpen(
             "(OPEN replaces; + CO-PLAY pairs)", .{ base, half }) catch "OPENED");
     } else if (adding) {
         st.setStatus(std.fmt.bufPrint(&buf, "CO-PLAY: {s} added - " ++
-            "the IT player is the clock, DROP unpairs", .{base}) catch "CO-PLAY");
+            "the IT song sets the tempo, DROP unpairs them", .{base}) catch "CO-PLAY");
     } else {
         st.setStatus(std.fmt.bufPrint(&buf, "OPENED {s}", .{base}) catch "OPENED");
     }
@@ -10763,6 +10768,28 @@ fn parkedButPlaying(sess: *Session, from: u8, to: u8) usize {
 ///
 /// Returns true when the key was spent — including on a REFUSAL, which
 /// is the point: a key that names why it did nothing is not a dead key.
+/// WHY THIS SESSION HAS ONLY ONE HALF — the one place every refusal
+/// about the missing half asks, because **the answer is different in
+/// each shape and three of them used to guess the same wrong one.**
+///
+/// The trap is the EITHER/OR law: a duet's armed chips ARE its SID half,
+/// so `+ CO-PLAY` REFUSES there — and "press + CO-PLAY" is exactly what
+/// the grid cycle and the cockpit hint both said. m64, s62: *"I press F2
+/// on the grid. I am in DUET mode … But obviously I can not add an SWM,
+/// as I am not in IT mode."* **A refusal that names a road this same
+/// session would refuse is worse than one that names no road at all.**
+///
+/// `lead` is the caller's own subject, so each key keeps its voice.
+fn oneHalfWhy(sess: *const Session, comptime lead: []const u8) []const u8 {
+    if (sess.module == null and sess.sw_module == null)
+        return lead ++ "nothing is loaded - OPEN a song, or NEW IT / NEW SW TUNE";
+    if (sess.sw_module != null) // [SWM]: a module, no IT song beside it
+        return lead ++ "no IT song here - '+ CO-PLAY' on the PROJECT page adds one";
+    if (sess.rig.activeCount() > 0) // [DUET]: the SD columns ARE the SID half
+        return lead ++ "a duet is ONE grid - its SID columns sit beside the PCM ones";
+    return lead ++ "one song here - '+ CO-PLAY' on the PROJECT page adds a module";
+}
+
 fn altArrow(
     allocator: std.mem.Allocator,
     sess: *Session,
@@ -10772,6 +10799,7 @@ fn altArrow(
     sid_ok: bool,
     audio_ok: *bool,
     act: keymap.Action,
+    km: *const keymap.Keymap,
 ) bool {
     switch (act) {
         .it_chans_more, .it_chans_less => {
@@ -10795,7 +10823,7 @@ fn altArrow(
         .zone_prev, .zone_next => {
             const dir: i2 = if (act == .zone_next) 1 else -1;
             switch (st.page()) {
-                .pattern => return zoneJumpGrid(st, dir),
+                .pattern => return zoneJumpGrid(st, dir, km),
                 .mixer => return zoneJumpMixer(st, dir),
                 else => return false,
             }
@@ -10807,15 +10835,22 @@ fn altArrow(
 /// The grid half of the zone jump. The cursor stores a CHANNEL and the
 /// zones are COLUMNS, so the landing goes back through `colChan` — the
 /// same two lines `patternStep` ends on, for the same reason.
-fn zoneJumpGrid(st: *hud.State, dir: i2) bool {
+fn zoneJumpGrid(st: *hud.State, dir: i2, km: *const keymap.Keymap) bool {
     var zbuf: [screens.MAX_ZONES]usize = undefined;
     const starts = st.zoneStarts(&zbuf);
     const cur = st.cursorCol();
     const hop = screens.zoneJump(cur, dir, st.used_chans, starts, &st.zone_home) orelse {
+        // the grid key is KEYMAP-BOUND and overlays move it (the
+        // sidwizard.zon layout reclaims F2 for transport), so the label
+        // comes off the LIVE map — this line named 'v', which stopped
+        // being a binding when the grid's alphabet capture took it back
+        var kb: [80]u8 = undefined;
         st.setStatus(if (st.swmView() != null)
             "ALT+L/R crosses IT <-> SID - this grid is SID columns only"
         else if (st.swm != null)
-            "ALT+L/R crosses IT <-> SW - press 'v' for the UNITY grid"
+            (std.fmt.bufPrint(&kb, "ALT+L/R crosses IT <-> SW - {s} picks the UNITY grid", .{
+                km.labelAll(.grid_cycle),
+            }) catch "ALT+L/R crosses IT <-> SW")
         else
             "ALT+L/R crosses IT <-> SID - no chip is on (PROJECT arms one)");
         return true;
@@ -10866,7 +10901,7 @@ fn zoneJumpMixer(st: *hud.State, dir: i2) bool {
     st.mix_cur.strip = hop.idx;
     mixedit.clamp(&st.mix_cur, ctx); // the slot lists differ per strip kind
     st.setStatus(switch (list[hop.idx]) {
-        .chan => "THE IT CHANNELS - faders, pans and mutes are the SONG's own",
+        .chan => "THE IT CHANNELS - faders, pans and mutes belong to the song",
         .chip => "THE SID CHIPS - one strip per live chip",
         else => "THE OUTPUT SECTION - IT-SUM, MASTER, DYN",
     });
@@ -10955,8 +10990,8 @@ fn applyRig(
     // whenever there is one — the panel stopped offering the switch in
     // X.3, and this is the road it used to come in by.
     if (structural and sess.sw_module != null) {
-        st.setStatus("EITHER/OR: the SW module owns the chips - " ++
-            "no SD columns while it is loaded");
+        st.setStatus("a SID module is loaded and brings its own chips - " ++
+            "no SID columns in the IT grid");
         return;
     }
     if (audio_ok.*) audio.stop();
@@ -12048,7 +12083,7 @@ fn projNav(
             .export_wav => openExportPopup(sess, st),
             .export_swm => switch (swmVerb(sess)) {
                 // no SID half at all — say what would make one
-                .none => st.setStatus("no SID half here: bind SD columns, or load a .swm"),
+                .none => st.setStatus("no SID half here: switch a SID chip on, or load a .swm"),
                 // DUET: the SD columns become a module (the gate that
                 // can still fail, with its reason)
                 .export_sd => {
@@ -12092,12 +12127,12 @@ fn projNav(
                 } else if (sess.sw_module != null) {
                     sess.add_coplay = true;
                     dlg.openFor(.module, sessFileMode(sess), cfg);
-                    st.setStatus("CO-PLAY: pick the IT song - the tracker becomes the clock");
+                    st.setStatus("CO-PLAY: pick the IT song - it will set the tempo for both");
                 } else if (sess.rig.activeCount() > 0) {
                     // either/or, said where the gesture is, not after
                     // the dialog has been navigated
-                    st.setStatus("EITHER/OR: this duet's chips ARE its SID half - " ++
-                        "park them on the SIDS table to co-play a module instead");
+                    st.setStatus("CO-PLAY: switch this project's own SID chips off first - " ++
+                        "the SIDS table on the PROJECT page does it");
                 } else if (sess.module == null) {
                     st.setStatus("CO-PLAY needs a song first - NEW IT, or OPEN one");
                 } else {
@@ -13312,7 +13347,7 @@ fn runSession(
                     if (k.alt and k.event == .Press) {
                         if (movyToInKey(k)) |ik| {
                             if (km.action(ik)) |act| {
-                                if (altArrow(allocator, sess, &st, engine, rig, sid_ok, &audio_ok, act))
+                                if (altArrow(allocator, sess, &st, engine, rig, sid_ok, &audio_ok, act, &km))
                                     continue;
                             }
                         }
@@ -13475,6 +13510,15 @@ fn runSession(
                                 });
                                 pageTransitions(&st, rig, engine, sid_ok, old);
                             },
+                            // F2, IT's own pattern-editor key (s62). A JUMP,
+                            // not a toggle: TAB flips pattern<->instruments,
+                            // and this one always LANDS on the pattern — which
+                            // is the whole point of a muscle-memory key.
+                            .page_pattern => {
+                                const old = st.page();
+                                st.setPage(.pattern);
+                                pageTransitions(&st, rig, engine, sid_ok, old);
+                            },
                             .help => {
                                 st.help_open = true;
                                 // jump to the current view's page (m64);
@@ -13536,7 +13580,7 @@ fn runSession(
                             // be moved to keys that reach this far —
                             // so the one implementation answers here too
                             .zone_prev, .zone_next, .it_chans_more, .it_chans_less => _ =
-                                altArrow(allocator, sess, &st, engine, rig, sid_ok, &audio_ok, act),
+                                altArrow(allocator, sess, &st, engine, rig, sid_ok, &audio_ok, act, &km),
                             .undo_list => {
                                 st.undo_popup = !st.undo_popup;
                                 st.undo_scroll = 0;
@@ -13569,7 +13613,7 @@ fn runSession(
                                     st.setStatus(std.fmt.bufPrint(&msg, "{s} {s} ({s})", .{
                                         st.rig.label(@intCast(chan), &lb),
                                         if (was) "unmuted" else "MUTED",
-                                        if (sd) "the mixer's bit, rides the .zon" else "the .it's own bit",
+                                        if (sd) "saved in the project" else "saved in the song",
                                     }) catch "");
                                 }
                             } else st.setStatus("MUTE: the pattern page (cursor's channel) - or the MIXER"),
@@ -13597,6 +13641,11 @@ fn runSession(
                                     st.setStatusImportant("press again to quit");
                                 }
                             },
+                            // s62: the footer chip is four short words, so
+                            // the SWITCH is where they are taught — the
+                            // pulse_toggle precedent, one stop down this
+                            // same switch. Before this the key changed the
+                            // whole grid and said nothing at all.
                             .grid_cycle => {
                                 if (st.module != null and st.swm != null) {
                                     st.grid = switch (st.grid) {
@@ -13607,7 +13656,13 @@ fn runSession(
                                     };
                                     st.cursor_chan = 0;
                                     syncPattern(&st);
-                                }
+                                    st.setStatus(switch (st.grid) {
+                                        .it => "GRID IT - the Impulse song's channels alone",
+                                        .unity => "GRID UNITY - both halves on one axis, cut at the IT pattern's length",
+                                        .poly => "GRID POLY - both halves, each block wrapping at its own length",
+                                        .swm => "GRID SWM - the SID module's tracks alone",
+                                    });
+                                } else st.setStatus(oneHalfWhy(sess, "GRID: "));
                             },
                             .split_toggle => {
                                 st.split = !st.split;
@@ -13618,8 +13673,14 @@ fn runSession(
                                 // re-clamped it (HISTORY s20)
                                 st.pin_scroll = 0;
                                 if (st.rig.sdChanCount() == 0) {
-                                    st.setStatus("SPLIT: no SID chip to pin " ++
-                                        "(add one on the project page)");
+                                    // ... and the same trap one key over: in
+                                    // [CO]/[SWM] there is nothing to pin AND
+                                    // no chip may be armed, so "add one on
+                                    // the project page" was a closed road
+                                    st.setStatus(if (sess.sw_module != null)
+                                        "SPLIT: nothing to pin - a SID module owns its chips, not the IT grid"
+                                    else
+                                        "SPLIT: no SID chip to pin - the PROJECT page's SIDS table arms one");
                                 } else {
                                     var sb: [72]u8 = undefined;
                                     st.setStatus(std.fmt.bufPrint(
@@ -13652,7 +13713,13 @@ fn runSession(
                                     },
                                 ) catch "CHANNELS");
                             },
-                            .follow_toggle => st.follow = !st.follow,
+                            .follow_toggle => {
+                                st.follow = !st.follow;
+                                st.setStatus(if (st.follow)
+                                    "FOLLOW ON - the cursor moves with the playing row"
+                                else
+                                    "FOLLOW OFF - the cursor stays where you put it");
+                            },
                             .pulse_toggle => {
                                 st.pulse = switch (st.pulse) {
                                     .full => .halo,
