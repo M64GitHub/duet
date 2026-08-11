@@ -280,6 +280,62 @@ fn absDiff(a: u8, b: u8) u8 {
     return if (a > b) a - b else b - a;
 }
 
+// ---------------------------------------------------- rules and joins
+//
+// The house furniture, shared by every page that wants a chapter or a
+// quiet separator. It lived in `projview` for one session (s60); the
+// song screen wanted the same three things the day after, which is the
+// usual sign that something belongs in the kit.
+
+/// `── SETUP ─────────` — a page's inner chapter line. The rule glyphs
+/// are furniture (`theme.section_rule`) and FADE toward the right edge:
+/// a hairline dissolving into the dark reads as structure without
+/// drawing a box around anything. The WORD is one colour in every
+/// section (`theme.section_hdr`) — the identity colours (ice for the IT
+/// half, ember for the SID half) belong to the ROWS that carry those
+/// facts, and a heading borrowing one makes a page look coloured by
+/// accident instead of by law (m64, s60).
+pub fn sectionRule(c: *TextCanvas, x0: usize, y: usize, w: usize, word: []const u8) void {
+    var i: usize = 0;
+    while (i < w) : (i += 1) {
+        const q = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(@max(w -| 1, 1)));
+        // theme.mix clamps, so everything left of the fade point is solid
+        const f = (q - theme.section_fade) / (1.0 - theme.section_fade);
+        c.put(x0 + i, y, 0x2500, theme.mix(theme.section_rule, theme.bg, f), theme.bg); // ─
+    }
+    if (word.len > 0) c.putStr(x0 + 2, y, word, theme.section_hdr, theme.bg);
+}
+
+/// The same hairline standing UP — the seam between two panels side by
+/// side (the song screen's order list and its channel table). It fades
+/// DOWNWARD for the same reason its twin fades right: the far end of a
+/// rule is where the page stops having anything to say.
+pub fn panelRule(c: *TextCanvas, x: usize, y0: usize, h: usize) void {
+    var i: usize = 0;
+    while (i < h) : (i += 1) {
+        const q = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(@max(h -| 1, 1)));
+        const f = (q - theme.section_fade) / (1.0 - theme.section_fade);
+        c.put(x, y0 + i, 0x2502, theme.mix(theme.section_rule, theme.bg, f), theme.bg); // │
+    }
+}
+
+/// THE QUIET JOIN. `·` in the furniture colour where a formatted line
+/// separates one fact from the next — the facts stay bright and the
+/// punctuation recedes, which is the difference between a line you scan
+/// and a line you read. `putStr` is byte-wise (it always has been), so a
+/// middot cannot travel INSIDE a formatted string; this sentinel byte
+/// can, and `putJoined` swaps it for the glyph at draw time. One byte,
+/// one cell — every column downstream still lands where it was counted.
+pub const DOT = " \x01 ";
+
+pub fn putJoined(c: *TextCanvas, x: usize, y: usize, s: []const u8, fg: theme.Rgb) void {
+    for (s, 0..) |b, i| {
+        if (b == 1) {
+            c.put(x + i, y, 0x00B7, theme.dots, theme.bg); // ·
+        } else c.put(x + i, y, b, fg, theme.bg);
+    }
+}
+
 /// A button chip: "[ LABEL ]", focus inverts to cursor colors.
 pub fn button(c: *TextCanvas, x: usize, y: usize, label: []const u8, is_focused: bool) void {
     const fg = if (is_focused) theme.cursor_fg else theme.text_bright;

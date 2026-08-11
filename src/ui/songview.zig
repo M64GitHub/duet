@@ -45,13 +45,62 @@ const TIME_X: usize = 13; // "0:00" .. "99:59"
 const STRIP_X: usize = 19; // the density strip
 const PANEL_A: usize = 2; // the panel's own left edge (col 2 = the gutter)
 
-// --- the channel panel's columns --------------------------------------
-const CH_W: usize = 30;
-const CH_VOL: usize = 6;
-const CH_PAN: usize = 11;
-const CH_ROOM: usize = 16;
-const ROOM_W: usize = 9;
-const CH_MUTE: usize = 26;
+// --- the channel panel's columns (s61: the MIXER FACE) ----------------
+//
+// One fact per widget, which is what the old table did not have: the
+// ROOM field carried the pan in its POSITION and the volume in its
+// WIDTH at the same time, on a field of dots, and sixteen centred
+// channels drew sixteen identical `···███···`. Now VOL owns the level
+// and ROOM owns the place — a rail with a centre tick and one marker,
+// wide enough to be worth reading.
+//
+// THE LEVEL IS A NUMBER, NOT A BAR, and the detour is worth recording:
+// a bar column was built twice (glyphs, then a pixel ribbon on the
+// density strip's own ramp) and thrown away both times, because THE
+// DATA MAKES IT A WALL. Every channel of a fresh song sits at 64, so
+// sixteen rows of "full" is a solid rectangle whichever layer draws it
+// — the same wall the dots had been, in a brighter colour. The level
+// grades the NUMBER's ink instead (dim at silence, bright at full):
+// one thin glyph triple per row, no rectangle, and the deviation from
+// full is what the eye catches, which is the thing worth catching.
+// Levels that MOVE belong to THE MIXER (M17), which has meters.
+const CH_W: usize = 32;
+const CH_VOL: usize = 5;
+const CH_PAN: usize = 9;
+const CH_ROOM: usize = 14;
+const ROOM_W: usize = 13;
+const CH_MUTE: usize = 28;
+
+/// WHICH CHANNEL ROWS THE TABLE IS SHOWING — the scroll window, and how
+/// many rows the SID footer takes off the bottom of it. One place, so
+/// the scroll rule reads as a rule instead of as six lines in the
+/// middle of the drawing.
+const ChanRows = struct {
+    first: usize = 0,
+    pcm_room: usize = 0,
+    pcm_drawn: usize = 0,
+    chips: usize = 0,
+};
+
+fn chanRows(st: *const hud.State, visible: usize) ChanRows {
+    const n_pcm: usize = st.rig.it_channels;
+    const chips = st.rig.activeCount();
+    // the SID rows are a FOOTER for the table, not part of it — they
+    // never scroll and they follow the last PCM row directly, so a
+    // four-column duet reads as seven lines and not as two clusters
+    // with a hole between them
+    const chip_rows: usize = if (chips > 0) chips + 2 else 0;
+    const pcm_room = visible -| chip_rows;
+    var first: usize = 0;
+    if (n_pcm > pcm_room and st.song.col > pcm_room / 2)
+        first = @min(st.song.col - pcm_room / 2, n_pcm - pcm_room);
+    return .{
+        .first = first,
+        .pcm_room = pcm_room,
+        .pcm_drawn = @min(n_pcm -| first, pcm_room),
+        .chips = chips,
+    };
+}
 
 pub fn listHeight(rows: usize) usize {
     return if (rows > TOP + BOTTOM) rows - TOP - BOTTOM else 1;
@@ -62,7 +111,10 @@ pub fn listHeight(rows: usize) usize {
 /// not focusable either, which is the same rule the cockpit's hidden
 /// widgets follow one level down.
 pub fn channelX(w: usize, strip_w: usize) ?usize {
-    const a_end = PANEL_A + STRIP_X + strip_w + 2;
+    // three columns of gutter: the seam (s61) stands in the MIDDLE one,
+    // with clear air on both sides — a rule touching the strip reads as
+    // the strip's border instead of as the boundary between two panels
+    const a_end = PANEL_A + STRIP_X + strip_w + 3;
     if (w < a_end + CH_W + 1) return null;
     return @min(a_end, w - CH_W - 1);
 }
@@ -75,7 +127,7 @@ pub fn stripWidth(st: *const hud.State, w: usize) usize {
     if (w < PANEL_A + STRIP_X + 4) return 0;
     const room = w - PANEL_A - STRIP_X - 2;
     // leave the channel panel its space when the terminal can hold both
-    const shared = if (room > CH_W + 2) room - CH_W - 2 else room;
+    const shared = if (room > CH_W + 3) room - CH_W - 3 else room;
     return @min(want, @max(shared, 0));
 }
 
@@ -267,12 +319,22 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     const tl = timelineOf(m, st.sid_mask);
 
     drawOrders(c, st, m, &tl, strip_w, visible, &buf);
-    if (bx) |x| drawChannels(c, st, m, x, visible, &buf);
+    if (bx) |x| {
+        // THE SEAM (s61): the two panels sat side by side with nothing
+        // between them, so the right one read as loose text beside the
+        // list rather than as a panel of its own. A hairline from the
+        // header row down, fading as it goes — the project page's
+        // chapter rule, stood up.
+        widgets.panelRule(c, x -| 2, 3, visible + 1);
+        drawChannels(c, st, m, x, visible, &buf);
+    }
 
     // ---- the two lines that explain the screen -------------------------
     const ctx = ctxFor(st, m, w);
     var hbuf: [192]u8 = undefined;
-    c.putStr(3, h - 4, ordedit.hint(st.song, ctx, w, &hbuf), theme.text_dim, theme.bg);
+    // sized for the room it actually has: the line starts at column 3,
+    // so handing it the full width cut its last words off the edge
+    widgets.putJoined(c, 3, h - 4, ordedit.hint(st.song, ctx, w -| 4, &hbuf), theme.text_dim);
     drawSummary(c, m, &tl, h - 3, &buf);
     footer(c, st, ctx);
 }
@@ -458,6 +520,7 @@ pub fn drawPixels(f: *movy.Frame, st: *const hud.State) void {
             if (q > 0) f.gpx(px, y + 1, cv.scale(theme.strip_glow * q));
         }
     }
+
 }
 
 fn drawChannels(
@@ -474,21 +537,14 @@ fn drawChannels(
     c.putStr(x + CH_ROOM, 3, "ROOM", theme.chan_hdr, theme.bg);
 
     const n_pcm: usize = st.rig.it_channels;
-    const chips = st.rig.activeCount();
-    // the SID rows are a FOOTER for the table, not part of it — they
-    // never scroll and they follow the last PCM row directly, so a
-    // four-column duet reads as seven lines and not as two clusters
-    // with a hole between them
-    const chip_rows: usize = if (chips > 0) chips + 2 else 0;
-    const pcm_room = visible -| chip_rows;
-    var first: usize = 0;
-    if (n_pcm > pcm_room and st.song.col > pcm_room / 2)
-        first = @min(st.song.col - pcm_room / 2, n_pcm - pcm_room);
-    const pcm_drawn = @min(n_pcm -| first, pcm_room);
+    const r = chanRows(st, visible);
+    const chips = r.chips;
+    const first = r.first;
+    const pcm_drawn = r.pcm_drawn;
 
     var lbuf: [4]u8 = undefined;
     var i: usize = 0;
-    while (i < pcm_room) : (i += 1) {
+    while (i < r.pcm_room) : (i += 1) {
         const col = first + i;
         if (col >= n_pcm) break;
         const chan = st.rig.colChan(col) orelse continue;
@@ -502,27 +558,43 @@ fn drawChannels(
         c.putStr(x, y, st.rig.label(@intCast(chan), &lbuf), theme.chan_hdr, rbg);
 
         const vol = @min(m.chan_vol[chan], ordedit.VOL_MAX);
+        // the number's INK is the level: a pulled-down channel recedes,
+        // a full one stands up, and a column of them reads as a mix
+        // without a single bar being drawn
+        const vfg = if (muted) theme.text_dim else theme.mix(
+            theme.dots,
+            theme.text_bright,
+            @as(f32, @floatFromInt(vol)) / @as(f32, @floatFromInt(ordedit.VOL_MAX)),
+        );
         cell(c, x + CH_VOL, y, 3, std.fmt.bufPrint(buf, "{d: >3}", .{vol}) catch "",
-            on_cursor and st.song.field == .vol, st.blink_on, base, rbg);
+            on_cursor and st.song.field == .vol, st.blink_on, vfg, rbg);
 
         var pb: [5]u8 = undefined;
         cell(c, x + CH_PAN, y, 4, ordedit.panText(m.chan_pan[chan], &pb),
             on_cursor and st.song.field == .pan, st.blink_on, base, rbg);
 
-        drawRoom(c, x + CH_ROOM, y, m.chan_pan[chan], vol, muted, rbg);
+        drawRoom(c, x + CH_ROOM, y, m.chan_pan[chan], muted, rbg, theme.accent);
 
         if (muted) {
             cell(c, x + CH_MUTE, y, 4, "MUTE",
                 on_cursor and st.song.field == .mute, st.blink_on, theme.mute_red, rbg);
         } else {
-            cell(c, x + CH_MUTE, y, 4, if (on_cursor and st.song.field == .mute) " on " else "    ",
+            // an idle mute cell draws NOTHING: four spaces are four
+            // opaque cells, and an opaque cell is a black hole punched
+            // in the page's backdrop (the same rule the order list's
+            // row wash follows around the density strip)
+            cell(c, x + CH_MUTE, y, 4, if (on_cursor and st.song.field == .mute) " on " else "",
                 on_cursor and st.song.field == .mute, st.blink_on, theme.dots, rbg);
         }
     }
 
     if (chips == 0) return;
+    // THE SID HALF's own rows, under a labelled rule rather than the row
+    // of dots that used to sit there (m64, s61) — the table has two
+    // kinds of row in it, and a chapter line says so where a dotted
+    // fence only said "something changes here"
     const cy = TOP + pcm_drawn;
-    c.putRepeat(x, cy, CH_W - 1, '\u{00b7}', theme.dots, theme.bg);
+    widgets.sectionRule(c, x, cy, CH_W - 1, " SID ");
     var ci: usize = 0;
     var drawn: usize = 0;
     while (ci < st.rig.chips.len and drawn < chips) : (ci += 1) {
@@ -533,17 +605,19 @@ fn drawChannels(
         if (y >= TOP + visible) break;
         const name = std.fmt.bufPrint(buf, "{d}:1-3", .{ci + 1}) catch "";
         c.putStr(x, y, name, theme.sid_hdr, theme.bg);
+        // a chip has no per-voice volume of its own: the level column
+        // says so with the rail alone, which is the honest empty bar
         c.putStr(x + CH_VOL, y, " --", theme.dots, theme.bg);
         var pbuf: [5]u8 = undefined;
         c.putStr(x + CH_PAN, y, chipPan(chip.pan, &pbuf), theme.text_dim, theme.bg);
-        drawRoom(c, x + CH_ROOM, y, chipPanByte(chip.pan), ordedit.VOL_MAX, false, theme.bg);
+        drawRoom(c, x + CH_ROOM, y, chipPanByte(chip.pan), false, theme.bg, theme.sid_hdr);
         c.putStr(x + CH_MUTE, y, "rig", theme.text_dim, theme.bg);
     }
     // one line saying where the SID half's pan actually lives, so the
     // read-only rows are an answer rather than an omission
     const ny = cy + 1 + drawn;
     if (ny < TOP + visible)
-        c.putStr(x, ny, "SID pan is the RIG's - PROJECT page", theme.text_dim, theme.bg);
+        widgets.putJoined(c, x, ny, "SID pan is the RIG's" ++ widgets.DOT ++ "PROJECT page", theme.text_dim);
 }
 
 /// A focusable value cell: inverts under the cursor, blinking like every
@@ -568,36 +642,38 @@ fn cell(
 }
 
 /// THE ROOM: where this column sits in the stereo field, drawn rather
-/// than numbered. The bar's LENGTH is its volume, so a quiet channel
-/// panned hard right reads as a short mark on the right — which is what
-/// it sounds like.
+/// than numbered — the PAN number one column left says the same thing
+/// exactly, and this says it at a glance down the table.
+///
+/// A RAIL WITH A CENTRE TICK, and one marker on it (s61). What was here
+/// before was a field of dots with a 1-3 cell block on it whose WIDTH
+/// carried the volume — two facts in one widget, and on a fresh duet
+/// sixteen channels drew sixteen identical `···███···`. A mark means
+/// nothing without the line it is a mark ON: the rail gives the eye the
+/// span, the tick gives it centre, and the level moved to its own bar.
+/// The marker wears the row's identity — ice for a PCM channel, ember
+/// for a chip — so the column also says WHAT is standing where.
 fn drawRoom(
     c: *TextCanvas,
     x: usize,
     y: usize,
     raw_pan: u8,
-    vol: u8,
     muted: bool,
     bg: theme.Rgb,
+    ink: theme.Rgb,
 ) void {
     const pan = raw_pan & 0x7F;
-    c.putRepeat(x, y, ROOM_W, '\u{00b7}', theme.dots, bg);
-    if (muted or vol == 0) return;
+    c.putRepeat(x, y, ROOM_W, 0x2500, theme.dots, bg); // ─
+    c.put(x + ROOM_W / 2, y, 0x253C, theme.phrase_len, bg); // ┼ centre
     if (pan == ordedit.PAN_SURROUND) { // surround is everywhere at once
-        c.putRepeat(x, y, ROOM_W, '\u{2550}', theme.pink_dim, bg); // ═
+        c.putRepeat(x, y, ROOM_W, 0x2550, theme.pink_dim, bg); // ═
         return;
     }
     const p = @min(pan, ordedit.PAN_MAX);
-    const centre = (ROOM_W - 1) * @as(usize, p) / ordedit.PAN_MAX;
-    // width follows volume: full level spans three cells, a quiet
-    // channel one — so a soft pad and a loud lead read differently
-    // even when they sit in the same place
-    const half: usize = 1 + @as(usize, vol) / 48;
-    const lo = centre -| (half - 1);
-    const hi = @min(centre + half - 1, ROOM_W - 1);
-    var i = lo;
-    while (i <= hi) : (i += 1)
-        c.put(x + i, y, '\u{2588}', theme.accent, bg); // █
+    const at = (ROOM_W - 1) * @as(usize, p) / ordedit.PAN_MAX;
+    // a MUTED channel keeps its place, dimmed: where it sits is still
+    // true, and it is what you are about to un-mute into
+    c.put(x + at, y, 0x2588, if (muted) theme.text_dim else ink, bg); // █
 }
 
 fn chipPan(pan: i8, buf: *[5]u8) []const u8 {
@@ -646,17 +722,17 @@ fn drawSummary(
     // song that runs Axx/Txx has no single one, and saying "at 6/125"
     // there would be the lie the whole timeline exists to stop telling
     const s = if (tl.varies)
-        (std.fmt.bufPrint(buf, "{d} orders  {d} patterns  {d} unused  -  " ++
-            "total {s}  (Axx/Txx followed)", .{
+        (std.fmt.bufPrint(buf, "{d} orders" ++ widgets.DOT ++ "{d} patterns" ++ widgets.DOT ++
+            "{d} unused" ++ widgets.DOT ++ "total {s}  (Axx/Txx followed)", .{
             m.orders.len, n_pat, unused, timeText(tl.total, &tb),
         }) catch "")
     else
-        (std.fmt.bufPrint(buf, "{d} orders  {d} patterns  {d} unused  -  " ++
-            "total {s} at {d}/{d}", .{
+        (std.fmt.bufPrint(buf, "{d} orders" ++ widgets.DOT ++ "{d} patterns" ++ widgets.DOT ++
+            "{d} unused" ++ widgets.DOT ++ "total {s} at {d}/{d}", .{
             m.orders.len, n_pat, unused, timeText(tl.total, &tb),
             m.speed,      m.tempo,
         }) catch "");
-    c.putStr(3, y, s, theme.text_dim, theme.bg);
+    widgets.putJoined(c, 3, y, s, theme.text_dim);
 }
 
 fn footer(c: *TextCanvas, st: *const hud.State, ctx: ?ordedit.Ctx) void {

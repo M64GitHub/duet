@@ -963,42 +963,15 @@ fn footer(c: *TextCanvas, st: *const hud.State) void {
         c.putStr(c.w - tag.len - 1 - tw, c.h - 1, tag, theme.text_dim, theme.header_bg);
 }
 
-/// `── SETUP ─────────` — a page's inner chapter line (s40, the polish
-/// sweep; it replaced the unlabeled dotted separator). The rule glyphs
-/// are furniture (`theme.section_rule`) and FADE toward the right edge
-/// — a hairline dissolving into the dark, which reads as structure
-/// without boxing anything in. The WORD is one colour in every section
-/// (s60; the identity colours belong to the rows — see `theme`), padded
-/// one space each side to lift off the line.
+/// The page's chapter line, at this page's own margins — the kit owns
+/// the drawing (`widgets.sectionRule`), the song screen wanted the same
+/// furniture the day after this page grew it.
 fn sectionRule(c: *TextCanvas, y: usize, word: []const u8) void {
-    const x0 = X - 1;
-    const n = c.w -| x0 -| 2;
-    var i: usize = 0;
-    while (i < n) : (i += 1) {
-        const q = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(@max(n -| 1, 1)));
-        // theme.mix clamps, so everything left of the fade point is solid
-        const f = (q - theme.section_fade) / (1.0 - theme.section_fade);
-        c.put(x0 + i, y, 0x2500, theme.mix(theme.section_rule, theme.bg, f), theme.bg); // ─
-    }
-    c.putStr(x0 + 2, y, word, theme.section_hdr, theme.bg);
+    widgets.sectionRule(c, X - 1, y, c.w -| (X - 1) -| 2, word);
 }
 
-/// THE QUIET JOIN (s60). `·` in the furniture colour where a formatted
-/// line separates one fact from the next — the facts stay bright and the
-/// punctuation recedes, which is the difference between a line you scan
-/// and a line you read. `putStr` is byte-wise (it always has been), so a
-/// middot cannot travel INSIDE a formatted string; this sentinel byte
-/// can, and `putJoined` swaps it for the glyph at draw time. One byte,
-/// one cell — every column downstream still lands where it was counted.
-const DOT = " \x01 ";
-
-fn putJoined(c: *TextCanvas, x: usize, y: usize, s: []const u8, fg: theme.Rgb) void {
-    for (s, 0..) |b, i| {
-        if (b == 1) {
-            c.put(x + i, y, 0x00B7, theme.dots, theme.bg); // ·
-        } else c.put(x + i, y, b, fg, theme.bg);
-    }
-}
+const DOT = widgets.DOT;
+const putJoined = widgets.putJoined;
 
 /// "s" unless there is exactly one of them — a count row that says
 /// "1 patterns" is the kind of thing a polish pass exists to remove.

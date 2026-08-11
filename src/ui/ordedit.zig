@@ -494,10 +494,13 @@ pub fn hint(cur: Cursor, ctx: Ctx, w: usize, buf: []u8) []const u8 {
         else
             "N: all placed";
         const rest = buf[24..];
+        // s61: the joins are `\x01` middots (the view swaps the glyph in)
+        // and the line was RE-CUT to fit — at 120 columns the old one ran
+        // three characters off the right edge and lost "…from here"
         return if (wide)
-            (std.fmt.bufPrint(rest, "ORDER: 0-F set the pattern  -  '+' skip  '-' end  -  " ++
-                "'n' repeats this one, {s}, DEL drops it  -  F7 plays from here", .{n_does}) catch
-                "ORDER: 0-F set the pattern  -  '+' skip  '-' end")
+            (std.fmt.bufPrint(rest, "ORDER: 0-F sets the pattern \x01 '+' skip \x01 '-' end \x01 " ++
+                "'n' repeats \x01 {s} \x01 DEL drops \x01 F7 plays from here", .{n_does}) catch
+                "ORDER: 0-F sets the pattern")
         else
             (std.fmt.bufPrint(rest, "ORDER: 0-F=pattern  '+' skip  '-' end  " ++
                 "n repeat  {s}  DEL drop", .{n_does}) catch
