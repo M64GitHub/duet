@@ -90,6 +90,17 @@ pub const logo_mark_glow: f32 = 0.012;
 /// it until a signature had become a poster behind the page — this is
 /// the line between the two. Toward 1.0 is the poster.
 pub const logo_mark_width: f32 = 0.45;
+/// ... and the hard ceiling on pixels-per-mask-pixel, which is the knob
+/// that actually decides the mark's CHARACTER. The logotype is an
+/// OUTLINE, so its strokes thicken with the scale: at `s = 1` (the
+/// `--help` masthead's 1:1) they are hairlines, at 2 they are still a
+/// drawn mark, and from 3 up they are slabs — a shape rather than a
+/// signature, and the page reads as if it had a background. **m64's
+/// eye, s60: cap it at 2** ("I find it can get smaller in such
+/// situations by capping s max 2, this looks nice"). Zooming the font
+/// out no longer grows the mark past this; it just leaves more air
+/// around it.
+pub const logo_mark_max_s: f32 = 2.0;
 
 // ------------------------------------------------- visualizer pixels (V3)
 pub const VIZ_BAR_LO = v3(0.014, 0.065, 0.38); // bar base: deep blue

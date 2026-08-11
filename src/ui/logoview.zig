@@ -170,10 +170,16 @@ pub fn drawMark(f: *movy.Frame, bx: i32, by: i32, bw: i32, bh: i32, alpha: f32) 
     // Floored, s = 1 is exactly the `--help` masthead's 1:1 (one mask
     // pixel per half-block), which is the smallest size this logotype
     // is legible at, and every step up stays crisp.
-    const s = @floor(@min(
+    //
+    // ... and CAPPED (m64's eye, s60): the box grows with the window,
+    // and an outline mark grows its STROKES with the scale, so past
+    // `theme.logo_mark_max_s` the signature turns into a slab-lettered
+    // shape behind the page. Zooming the font out gives the mark more
+    // air now, not more size.
+    const s = @min(@floor(@min(
         @as(f32, @floatFromInt(bw)) / mwf,
         @as(f32, @floatFromInt(bh)) / mhf,
-    ));
+    )), theme.logo_mark_max_s);
     if (s < 1.0) return; // no room for one pixel per mask pixel
     const w: i32 = @intFromFloat(@round(mwf * s));
     const h: i32 = @intFromFloat(@round(mhf * s));
