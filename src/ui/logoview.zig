@@ -138,6 +138,74 @@ pub fn writeHelpLogo(w: anytype, color: bool, indent: []const u8) !void {
     }
 }
 
+/// THE WATERMARK (s60) — the logotype standing quietly in a page's own
+/// empty space, at a fraction of the splash's light. The cockpit is the
+/// FIRST SCREEN now, and the room under its last chapter read as a page
+/// that stopped rather than a page that ends.
+///
+/// Same mask, same box-filter coverage, same ICE -> PINK ramp as the
+/// splash: this is the program's face, not a near-miss of it. What
+/// differs is the LIGHT. The solid is lerped `alpha` of the way from
+/// the page's own backdrop (recomputed here, exactly as the splash and
+/// `hud.drawPixels` do, so the mark sits IN the gradient rather than on
+/// top of a guess), and the glow feed is a twentieth of the splash's
+/// steady one — a filled shape feeding the blur from its interior
+/// drifts white (the M11 rule), and a watermark that blooms is not a
+/// watermark. It is also perfectly STATIC: identical bytes every frame,
+/// so the dirty-row encoder never re-sends those rows.
+///
+/// The box is a PIXEL rect; the mark is fitted inside it with its
+/// aspect kept, then seated bottom-right — the classic watermark seat,
+/// and the one that balances a page whose every row is left-aligned.
+/// Too small a box draws NOTHING rather than a smear.
+pub fn drawMark(f: *movy.Frame, bx: i32, by: i32, bw: i32, bh: i32, alpha: f32) void {
+    if (mask_w == 0 or bw <= 0 or bh <= 0) return;
+    const mwf: f32 = @floatFromInt(mask_w);
+    const mhf: f32 = @floatFromInt(mask_h);
+    // WHOLE PIXELS PER MASK PIXEL. The splash scales fractionally
+    // because at its size the soft box-filtered edge is what the bloom
+    // eats; the logotype is an OUTLINE mark, though, and at watermark
+    // size a fractional scale spreads its 1px strokes over two pixels
+    // each until the letterforms close up and it reads as a lit BLOCK.
+    // Floored, s = 1 is exactly the `--help` masthead's 1:1 (one mask
+    // pixel per half-block), which is the smallest size this logotype
+    // is legible at, and every step up stays crisp.
+    const s = @floor(@min(
+        @as(f32, @floatFromInt(bw)) / mwf,
+        @as(f32, @floatFromInt(bh)) / mhf,
+    ));
+    if (s < 1.0) return; // no room for one pixel per mask pixel
+    const w: i32 = @intFromFloat(@round(mwf * s));
+    const h: i32 = @intFromFloat(@round(mhf * s));
+    const x0 = bx + bw - w;
+    const y0 = by + bh - h;
+    const x0f: f32 = @floatFromInt(x0);
+    const y0f: f32 = @floatFromInt(y0);
+    const inv_s = 1.0 / s;
+    const fh = f.h;
+
+    var dy: i32 = @max(y0, 0);
+    while (dy < @min(y0 + h, fh)) : (dy += 1) {
+        const dyf: f32 = @floatFromInt(dy);
+        const ny = dyf / @as(f32, @floatFromInt(@max(fh - 1, 1)));
+        const bgc = theme.BG_TOP.lerp(theme.BG_BOT, ny);
+        const va = (dyf - y0f) * inv_s;
+        var dx: i32 = @max(x0, 0);
+        while (dx < @min(x0 + w, f.w)) : (dx += 1) {
+            const ua = (@as(f32, @floatFromInt(dx)) - x0f) * inv_s;
+            const cov = coverage(ua, va, ua + inv_s, va + inv_s);
+            if (cov <= 0.004) continue;
+            const base = ICE.lerp(PINK, std.math.clamp(
+                (va + 0.5 * inv_s) / mhf * 1.2 - 0.1,
+                0.0,
+                1.0,
+            ));
+            f.px(dx, dy, bgc.lerp(base, alpha * cov));
+            f.gpx(dx, dy, base.scale(theme.logo_mark_glow * cov));
+        }
+    }
+}
+
 fn ss(x: f32) f32 {
     const t = std.math.clamp(x, 0.0, 1.0);
     return t * t * (3.0 - 2.0 * t);

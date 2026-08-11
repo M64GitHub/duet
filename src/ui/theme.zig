@@ -75,6 +75,22 @@ pub const MOTE = v3(0.05, 0.20, 0.42);
 pub const LOGO_ICE = v3(0.55, 0.85, 1.00);
 pub const LOGO_PINK = v3(0.88, 0.42, 1.00);
 
+/// THE WATERMARK (s60, `logoview.drawMark`): how far the logotype is
+/// lerped from the page's backdrop toward its own colours where a page
+/// has empty room to spare — the cockpit's band under FILES. Two knobs
+/// because they do different jobs: the SOLID is the mark's presence,
+/// and the GLOW is whether it belongs to the room's light at all. Keep
+/// the glow tiny — a filled shape feeding the blur from its interior
+/// drifts white (the M11 rule), and a watermark that blooms stops being
+/// one. Raise `logo_mark` to make it read from further away.
+pub const logo_mark: f32 = 0.13;
+pub const logo_mark_glow: f32 = 0.012;
+/// ... and how much of the page's WIDTH the mark may span. The band it
+/// stands in grows with the terminal, and the logotype would grow with
+/// it until a signature had become a poster behind the page — this is
+/// the line between the two. Toward 1.0 is the poster.
+pub const logo_mark_width: f32 = 0.45;
+
 // ------------------------------------------------- visualizer pixels (V3)
 pub const VIZ_BAR_LO = v3(0.014, 0.065, 0.38); // bar base: deep blue
 pub const VIZ_BAR_HI = LOGO_PINK; // bar tip: the DUET pink

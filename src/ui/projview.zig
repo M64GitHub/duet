@@ -11,8 +11,10 @@
 //! where a row goes.
 
 const std = @import("std");
+const movy = @import("movy");
 const theme = @import("theme.zig");
 const hud = @import("hud.zig");
+const logoview = @import("logoview.zig");
 const widgets = @import("widgets.zig");
 const swmod = @import("../sid/swmod.zig");
 const sidrig = @import("../sid/rig.zig");
@@ -349,6 +351,61 @@ fn build(shape: Shape, chip_rows: usize, chapters: bool, lead: usize, air: usize
     return l;
 }
 
+/// THE LAYOUT THIS SESSION'S COCKPIT IS DRAWN WITH — shape and chip
+/// count read off the state, so the text pass and the pixel pass cannot
+/// disagree about where the page ends.
+pub fn layoutFor(st: *const hud.State, h: usize) Layout {
+    if (st.module == null) return layout(h, .swm, fileOwnedChips(st) orelse 1);
+    return layout(h, .duet, fileOwnedChips(st) orelse sidrig.MAX_SIDS);
+}
+
+/// THE FREE BAND — the text rows the wordmark may stand in: everything
+/// under the last chapter and above the ▸ hint, with ONE CLEAR ROW at
+/// each end so the mark sits IN the room rather than against a row of
+/// facts or on top of the hint line. Null when the height leaves no
+/// room at all, which is the 80x24 floor's answer and has to stay that
+/// way — a page with nothing to spare spares nothing.
+pub fn markBand(rows: usize, l: Layout) ?struct { top: usize, bot: usize } {
+    const top = l.last + 2;
+    const bot = rows -| 5; // rows - 3 is the hint, rows - 4 the clear row
+    if (bot <= top) return null;
+    return .{ .top = top, .bot = bot };
+}
+
+/// THE WORDMARK (s60, m64: *"let's try a dim DUET wordmark"*). The
+/// cockpit is the first screen now, and on a modern terminal its
+/// chapters end well above the hint line — room that read as a page
+/// which STOPPED rather than one that ends. The logotype fills it at a
+/// whisper: `logoview.drawMark` seats it bottom-right of the free band,
+/// which is everything under the last chapter and above the ▸ line.
+///
+/// The band is computed from the SAME layout the text pass drew, so the
+/// mark can never crowd a row — and when the height leaves no band (the
+/// 80x24 floor, or a `.swq`'s four chip rows on a short window) the
+/// fit fails and nothing is drawn at all.
+pub fn drawPixels(f: *movy.Frame, st: *const hud.State) void {
+    if (st.page() != .project) return;
+    const rows: usize = @intCast(@divTrunc(f.h, 2));
+    const cols: usize = @intCast(f.w);
+    if (rows < 8 or cols < 20) return;
+    const band = markBand(rows, layoutFor(st, rows)) orelse return;
+    const top = band.top;
+    const bot = band.bot;
+    // the box's RIGHT edge is where the section rules end, so the mark
+    // is aligned to the page rather than to the window; its width is
+    // capped so a tall terminal grows a signature, not a poster
+    const span: usize = @intFromFloat(@as(f32, @floatFromInt(cols)) * theme.logo_mark_width);
+    const box_w = @min(cols -| X -| 2, span);
+    logoview.drawMark(
+        f,
+        @intCast(cols -| 2 -| box_w),
+        @intCast(top * 2),
+        @intCast(box_w),
+        @intCast((bot - top) * 2),
+        theme.logo_mark,
+    );
+}
+
 /// Where the cursor starts when the cockpit is the FIRST screen (s60).
 /// A bare launch has no name worth editing and no file to save; what it
 /// has is a user about to open something — so main puts the focus on
@@ -596,8 +653,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         // three activity rows work — and NEW SWM starts another tune
         // from scratch (IV.3)
         const fw = focusedWid(st);
-        const cn = fileOwnedChips(st) orelse 1;
-        const L = layout(h, .swm, cn);
+        const L = layoutFor(st, h);
         widgets.button(c, VAL_X, L.verbs, "OPEN", fw == .open);
         widgets.button(c, VAL_X + 9, L.verbs, "NEW", fw == .new);
         widgets.button(c, VAL_X + 18, L.verbs, "NEW IT", fw == .new_it);
@@ -636,7 +692,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     // ... and the SIDS table is as tall as the rows it will DRAW: a duet
     // shows all four (the cap is the point), a co-play only the chips
     // its module owns, and FILES follows either without a hole under it
-    const L = layout(h, .duet, fileOwnedChips(st) orelse sidrig.MAX_SIDS);
+    const L = layoutFor(st, h);
     const fy = L.files; // first FILES row
 
     // ---- the song's own fields ----------------------------------------
@@ -1040,6 +1096,19 @@ test "layout: the rhythm degrades in m64's order" {
     try tst.expectEqual(@as(usize, 9), floor.setup_rule);
     try tst.expectEqual(@as(usize, 10), floor.sids);
     try tst.expectEqual(@as(usize, 17), floor.files);
+}
+
+// The wordmark stands in the room the page has to SPARE — never in a
+// row of facts, never on the hint line, and at the floor never at all.
+test "markBand: the wordmark's room clears both ends, and the floor has none" {
+    const floor = layout(24, .duet, sidrig.MAX_SIDS);
+    try tst.expectEqual(@as(?usize, null), if (markBand(24, floor)) |b| b.top else null);
+
+    const roomy = layout(40, .duet, sidrig.MAX_SIDS);
+    const band = markBand(40, roomy).?;
+    try tst.expect(band.top > roomy.last); // clear of the last chapter
+    try tst.expect(band.bot < 40 - 3); // ... and of the ▸ hint
+    try tst.expect(band.bot > band.top);
 }
 
 test "focusOf: the bare launch's cursor finds OPEN in either table" {

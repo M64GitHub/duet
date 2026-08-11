@@ -2371,6 +2371,9 @@ fn runShot(
     st.setPage(page);
     st.viz = viz;
     st.bar_style = bars;
+    // the cockpit's WORDMARK needs the mask whether or not the splash
+    // ran (s60) — the shot twin of the session's own unconditional init
+    logoview.init(allocator) catch {};
 
     if (logo) {
         // the DUET logo splash at frame N (glow accumulates like live)
@@ -2595,6 +2598,9 @@ fn runShot(
             for (&st.chan_flash) |*fl| fl.* *= hud.FLASH_DECAY;
             frame.beginFrame();
             hud.drawPixels(frame, &st);
+            // ... and the cockpit's wordmark, when THIS is the page
+            // (`--shot N out.png --page proj`); it self-gates
+            projview.drawPixels(frame, &st);
             frame.composite();
         }
     }
@@ -12366,7 +12372,12 @@ fn runSession(
     // chrome, ~3 s; any key skips. The caller decides (the template
     // means content is never null here); --page logo forces it.
     var logo_until: u64 = if (start_logo) logoview.LOGO_FRAMES else 0;
-    if (logo_until != 0) try logoview.init(allocator); // decode the mask once
+    // decode the mask once, splash or not: since s60 the cockpit wears
+    // the same logotype as a WATERMARK, and a session that skipped the
+    // splash must not be the one session without it (`catch {}` — a
+    // tracker that cannot decode its own PNG still runs, it just has no
+    // logo, exactly as `--help` treats it)
+    logoview.init(allocator) catch {};
 
     var next_deadline: i128 = std.time.nanoTimestamp();
     var quit = false;
@@ -14267,6 +14278,9 @@ fn runSession(
             // ... and THE MIXER's meters (M17)
             mixerview.drawPixels(frame, &st);
             exportview.drawPixels(frame, &st);
+            // ... and the cockpit's WORDMARK in whatever room its
+            // chapters left over (s60 — the first screen signs itself)
+            projview.drawPixels(frame, &st);
         }
         if (dlg.open) {
             // dim a soft margin around the popup: the glow bleeding
