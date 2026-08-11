@@ -141,6 +141,7 @@ pub fn ctxFor(st: *const hud.State, m: *const itf.Module, cols: usize) ordedit.C
     return .{
         .n_orders = m.orders.len,
         .n_pcm = st.rig.it_channels,
+        .n_chips = st.rig.activeCount(),
         .has_channels = channelX(cols, strip) != null,
         .can_grow = m.ordersCanGrow(),
         .next_unused = firstUnusedPattern(m),
@@ -534,7 +535,7 @@ fn drawChannels(
     c.putStr(x, 3, "CH", theme.chan_hdr, theme.bg);
     c.putStr(x + CH_VOL, 3, "VOL", theme.chan_hdr, theme.bg);
     c.putStr(x + CH_PAN, 3, "PAN", theme.chan_hdr, theme.bg);
-    c.putStr(x + CH_ROOM, 3, "ROOM", theme.chan_hdr, theme.bg);
+    c.putStr(x + CH_ROOM, 3, "STEREO", theme.chan_hdr, theme.bg);
 
     const n_pcm: usize = st.rig.it_channels;
     const r = chanRows(st, visible);
@@ -601,23 +602,32 @@ fn drawChannels(
         const chip = st.rig.chips[ci];
         if (chip.model == null) continue;
         const y = cy + 1 + drawn;
+        const row = n_pcm + drawn; // the cursor's own index for this row
         drawn += 1;
         if (y >= TOP + visible) break;
-        const name = std.fmt.bufPrint(buf, "{d}:1-3", .{ci + 1}) catch "";
-        c.putStr(x, y, name, theme.sid_hdr, theme.bg);
-        // a chip has no per-voice volume of its own: the level column
-        // says so with the rail alone, which is the honest empty bar
-        c.putStr(x + CH_VOL, y, " --", theme.dots, theme.bg);
+        const on_cursor = st.song.panel == .channels and row == st.song.col;
+        const rbg = if (on_cursor) theme.cursor_row_bg else theme.bg;
+        if (on_cursor) c.putRepeat(x, y, CH_W - 1, ' ', theme.text, rbg);
+        const name = std.fmt.bufPrint(buf, "SID {d}", .{ci + 1}) catch "";
+        c.putStr(x, y, name, theme.sid_hdr, rbg);
+        // a chip has no per-voice volume and no mute of its own —
+        // `chan_vol`/`chan_pan` mean nothing to a SID voice — so those
+        // two columns say so plainly instead of offering a switch that
+        // would lie. Its PLACE is DUET's, and editable right here (s61).
+        c.putStr(x + CH_VOL, y, " --", theme.dots, rbg);
         var pbuf: [5]u8 = undefined;
-        c.putStr(x + CH_PAN, y, chipPan(chip.pan, &pbuf), theme.text_dim, theme.bg);
-        drawRoom(c, x + CH_ROOM, y, chipPanByte(chip.pan), false, theme.bg, theme.sid_hdr);
-        c.putStr(x + CH_MUTE, y, "rig", theme.text_dim, theme.bg);
+        cell(c, x + CH_PAN, y, 4, chipPan(chip.pan, &pbuf),
+            on_cursor and st.song.field == .pan, st.blink_on, theme.text, rbg);
+        drawRoom(c, x + CH_ROOM, y, chipPanByte(chip.pan), false, rbg, theme.sid_hdr);
+        // nothing in the MUTE column: the row is editable now, so the
+        // `rig` tag that used to sit there has nothing left to warn about
     }
-    // one line saying where the SID half's pan actually lives, so the
-    // read-only rows are an answer rather than an omission
+    // ... and the one thing these rows still cannot do, in words a
+    // first-time reader owns (m64, s61: "our users are not familiar with
+    // 'the rig' and 'the room'")
     const ny = cy + 1 + drawn;
     if (ny < TOP + visible)
-        widgets.putJoined(c, x, ny, "SID pan is the RIG's" ++ widgets.DOT ++ "PROJECT page", theme.text_dim);
+        widgets.putJoined(c, x, ny, "chip type (6581/8580) is on the PROJECT page", theme.text_dim);
 }
 
 /// A focusable value cell: inverts under the cursor, blinking like every

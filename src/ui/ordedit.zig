@@ -64,6 +64,13 @@ pub const Cursor = struct {
 pub const Ctx = struct {
     n_orders: usize = 0,
     n_pcm: usize = 0,
+    /// The SID chip rows UNDER the PCM ones (s61). They are part of the
+    /// same table and the same cursor walk — a chip's stereo place is
+    /// editable right here, where you are looking at the mix, and not
+    /// only on the cockpit. What they do NOT have is a volume or a mute:
+    /// `chan_vol`/`chan_pan` mean nothing to a SID voice, so a chip row
+    /// offers the PAN field alone and the walk skips the other two.
+    n_chips: usize = 0,
     has_channels: bool = true,
     /// Room for one more order position (the list is under its cap).
     can_grow: bool = true,
@@ -120,9 +127,32 @@ pub const Action = union(enum) {
     set_chan: struct { col: usize, field: ChanField, val: u8 },
     /// ENTER on the order list: show that position's pattern.
     show_pattern: usize,
+    /// A CHIP's stereo place (s61). `chip` is the row's own index into
+    /// the LIVE chips, in rig order. Two shapes, because the ring the
+    /// cockpit's switch walks lives with the rig and not in here: a STEP
+    /// asks the caller to walk it (the same `stepChipPan` the cockpit
+    /// calls, so there is one implementation of what a "stop" is), and a
+    /// SET names the place outright, which is what L/M/R mean.
+    set_chip_pan: struct { chip: usize, how: ChipPan },
+};
+
+pub const ChipPan = union(enum) {
+    step: struct { dir: i8, coarse: bool },
+    set: i8,
 };
 
 // ------------------------------------------------------------- the walk
+
+/// Every row of the channel table: the PCM columns, then the chips.
+pub fn chanRows(ctx: Ctx) usize {
+    return ctx.n_pcm + ctx.n_chips;
+}
+
+/// Is the cursor standing on a chip row? Its `col` runs past the PCM
+/// columns into the SID footer, and a chip has ONE editable field.
+pub fn onChip(cur: Cursor, ctx: Ctx) bool {
+    return cur.panel == .channels and cur.col >= ctx.n_pcm and cur.col < chanRows(ctx);
+}
 
 /// The fields LEFT/RIGHT walk, in order: the order list's single column,
 /// then the channel table's three. The seam is just the boundary between
@@ -136,23 +166,25 @@ fn fieldIndex(cur: Cursor) usize {
 }
 
 fn setFieldIndex(cur: *Cursor, idx: usize, ctx: Ctx) void {
-    if (idx == 0 or !ctx.has_channels or ctx.n_pcm == 0) {
+    if (idx == 0 or !ctx.has_channels or chanRows(ctx) == 0) {
         cur.panel = .orders;
         return;
     }
     cur.panel = .channels;
     cur.field = @enumFromInt(@min(idx - 1, 2));
+    if (onChip(cur.*, ctx)) cur.field = .pan; // a chip has no other
 }
 
-fn lastFieldIndex(ctx: Ctx) usize {
-    return if (ctx.has_channels and ctx.n_pcm > 0) 3 else 0;
+fn lastFieldIndex(cur: Cursor, ctx: Ctx) usize {
+    if (!ctx.has_channels or chanRows(ctx) == 0) return 0;
+    return if (onChip(cur, ctx)) 2 else 3; // 2 = pan, the chip's only one
 }
 
 /// Rows in the panel the cursor is in (its vertical extent).
 fn rowsOf(cur: Cursor, ctx: Ctx) usize {
     return switch (cur.panel) {
         .orders => ctx.n_orders,
-        .channels => ctx.n_pcm,
+        .channels => chanRows(ctx),
     };
 }
 
@@ -173,10 +205,15 @@ fn setRow(cur: *Cursor, row: usize) void {
 /// Put the cursor back inside whatever the page currently offers — the
 /// list shrank, a chip parked, the window narrowed.
 pub fn clamp(cur: *Cursor, ctx: Ctx) void {
-    if (cur.panel == .channels and (!ctx.has_channels or ctx.n_pcm == 0))
+    const rows = chanRows(ctx);
+    if (cur.panel == .channels and (!ctx.has_channels or rows == 0))
         cur.panel = .orders;
     if (ctx.n_orders > 0) cur.order = @min(cur.order, ctx.n_orders - 1);
-    if (ctx.n_pcm > 0) cur.col = @min(cur.col, ctx.n_pcm - 1) else cur.col = 0;
+    if (rows > 0) cur.col = @min(cur.col, rows - 1) else cur.col = 0;
+    // a chip parked (or a module dropped) under a cursor that was on a
+    // chip row leaves it on a PCM one — and the field has to be legal
+    // for whichever kind of row it landed on
+    if (onChip(cur.*, ctx)) cur.field = .pan;
 }
 
 // ------------------------------------------------------------ shift-entry
@@ -241,9 +278,13 @@ pub fn key(
     switch (k) {
         .left, .right => {
             const idx = fieldIndex(cur.*);
-            const last = lastFieldIndex(ctx);
+            const last = lastFieldIndex(cur.*, ctx);
             if (k == .left) {
-                if (idx > 0) setFieldIndex(cur, idx - 1, ctx);
+                // a chip row has one field, so LEFT off it crosses the
+                // seam rather than walking to a VOL that is not there
+                if (onChip(cur.*, ctx)) {
+                    setFieldIndex(cur, 0, ctx);
+                } else if (idx > 0) setFieldIndex(cur, idx - 1, ctx);
             } else {
                 if (idx < last) setFieldIndex(cur, idx + 1, ctx);
             }
@@ -262,6 +303,9 @@ pub fn key(
                 else => n - 1,
             };
             setRow(cur, next);
+            // crossing into the SID footer with the cursor on VOL or
+            // MUTE lands it on the one field a chip has
+            if (onChip(cur.*, ctx)) cur.field = .pan;
             return .moved;
         },
         .insert, .insert_new => {
@@ -298,6 +342,13 @@ pub fn key(
         .enter => switch (cur.panel) {
             .orders => return .{ .show_pattern = cur.order },
             .channels => {
+                // ENTER on a chip walks its stereo ring forward — the
+                // cockpit switch's own gesture, on the cockpit's own
+                // stops
+                if (onChip(cur.*, ctx)) return .{ .set_chip_pan = .{
+                    .chip = cur.col - ctx.n_pcm,
+                    .how = .{ .step = .{ .dir = 1, .coarse = true } },
+                } };
                 if (cur.field != .mute) return .pass; // F7 and friends
                 const chan = cur.col;
                 const now: u8 = if (chan < chan_pan.len) chan_pan[chan] else 0;
@@ -334,6 +385,15 @@ fn adjustAt(
             } };
         },
         .channels => {
+            // a chip: FINE is +-5 of stereo width, COARSE a whole stop —
+            // the cockpit's split, in the units a stereo field is read in
+            if (onChip(cur, ctx)) return .{ .set_chip_pan = .{
+                .chip = cur.col - ctx.n_pcm,
+                .how = .{ .step = .{
+                    .dir = if (delta >= 0) 1 else -1,
+                    .coarse = @abs(delta) >= 10,
+                } },
+            } };
             if (cur.col >= ctx.n_pcm) return .moved;
             const chan = cur.col;
             switch (cur.field) {
@@ -401,6 +461,23 @@ fn charAt(
             } };
         },
         .channels => {
+            // L/M/R put a CHIP somewhere too — the same three letters,
+            // on the rig's own -100..100 line. There is no surround for
+            // a SID: two chips in a room is the whole stereo field it
+            // has, and 'S' would name a place it cannot stand in.
+            if (onChip(cur, ctx)) {
+                const at: ?i8 = switch (std.ascii.toLower(ch)) {
+                    'l' => -100,
+                    'm' => 0,
+                    'r' => 100,
+                    else => null,
+                };
+                if (at) |v| return .{ .set_chip_pan = .{
+                    .chip = cur.col - ctx.n_pcm,
+                    .how = .{ .set = v },
+                } };
+                return .pass;
+            }
             if (cur.col >= ctx.n_pcm) return .pass;
             const chan = cur.col;
             const raw: u8 = if (chan < chan_pan.len) chan_pan[chan] else 0;
@@ -506,6 +583,14 @@ pub fn hint(cur: Cursor, ctx: Ctx, w: usize, buf: []u8) []const u8 {
                 "n repeat  {s}  DEL drop", .{n_does}) catch
                 "ORDER: 0-F=pattern  '+' skip  '-' end");
     }
+    // a CHIP row has one field and its own units — say the gesture, and
+    // say the one thing this row still cannot do, in plain words
+    if (onChip(cur, ctx))
+        return if (wide)
+            "SID CHIP: Shift+left/right moves it 5 \x01 Shift+up/down a whole step \x01 " ++
+                "L / M / R put it hard left, centre, right"
+        else
+            "SID CHIP: Shift+arrows move it \x01 L/M/R hard left, centre, right";
     return switch (cur.field) {
         .vol => if (wide)
             "CHANNEL VOL: 0-64, the level this column sits at in the mix  -  digits type, Shift+arrows nudge"
@@ -758,4 +843,71 @@ test "song cursor: vertical moves stay inside their own panel" {
     clamp(&c, small);
     try t.expectEqual(@as(usize, 1), c.order);
     try t.expectEqual(@as(usize, 0), c.col);
+}
+
+// THE SID ROWS ARE PART OF THE TABLE (s61, m64: *"why not make just a
+// control there to adjust the panning ALSO on the song page for
+// SIDs?"*). A chip has ONE editable fact — where it stands — so the
+// walk must reach it, snap the field to PAN whichever field it came in
+// on, and refuse the two columns a SID voice does not have.
+const CHIP_CTX = Ctx{ .n_orders = ORDERS.len, .n_pcm = 4, .n_chips = 2 };
+
+fn pressChip(cur: *Cursor, k: Key) Action {
+    return key(cur, CHIP_CTX, k, &ORDERS, &VOLS, &PANS);
+}
+
+test "song cursor: the SID rows join the table, with PAN as their only field" {
+    var c = Cursor{ .panel = .channels, .col = 3, .field = .vol };
+    _ = pressChip(&c, .down); // off the last PCM row, into the chips
+    try t.expectEqual(@as(usize, 4), c.col);
+    try t.expect(onChip(c, CHIP_CTX));
+    try t.expectEqual(ChanField.pan, c.field); // VOL is not a chip's
+
+    _ = pressChip(&c, .down);
+    try t.expectEqual(@as(usize, 5), c.col);
+    _ = pressChip(&c, .down); // the table ends with the last chip
+    try t.expectEqual(@as(usize, 5), c.col);
+
+    // one field: RIGHT stays put, LEFT crosses the seam rather than
+    // walking to a VOL cell that is not drawn
+    _ = pressChip(&c, .right);
+    try t.expectEqual(ChanField.pan, c.field);
+    try t.expectEqual(Panel.channels, c.panel);
+    _ = pressChip(&c, .left);
+    try t.expectEqual(Panel.orders, c.panel);
+    _ = pressChip(&c, .right); // back, and still on the chip's own field
+    try t.expectEqual(ChanField.pan, c.field);
+
+    // a chip parked under the cursor leaves it on a real row
+    var gone = CHIP_CTX;
+    gone.n_chips = 0;
+    clamp(&c, gone);
+    try t.expectEqual(@as(usize, 3), c.col);
+}
+
+test "song cursor: a chip's place steps, jumps and can be named outright" {
+    var c = Cursor{ .panel = .channels, .col = 4, .field = .pan };
+    const fine = pressChip(&c, .{ .adjust = 1 });
+    try t.expectEqual(@as(usize, 0), fine.set_chip_pan.chip); // the FIRST live chip
+    try t.expectEqual(@as(i8, 1), fine.set_chip_pan.how.step.dir);
+    try t.expect(!fine.set_chip_pan.how.step.coarse);
+
+    const coarse = pressChip(&c, .{ .adjust = -10 });
+    try t.expectEqual(@as(i8, -1), coarse.set_chip_pan.how.step.dir);
+    try t.expect(coarse.set_chip_pan.how.step.coarse);
+
+    // ENTER walks the ring forward — the cockpit switch's own gesture
+    const walk = pressChip(&c, .enter);
+    try t.expectEqual(@as(i8, 1), walk.set_chip_pan.how.step.dir);
+    try t.expect(walk.set_chip_pan.how.step.coarse);
+
+    // L / M / R name the place; the second chip's row reports chip 1
+    c.col = 5;
+    try t.expectEqual(@as(i8, -100), pressChip(&c, .{ .char = 'l' }).set_chip_pan.how.set);
+    try t.expectEqual(@as(i8, 0), pressChip(&c, .{ .char = 'm' }).set_chip_pan.how.set);
+    const right = pressChip(&c, .{ .char = 'R' });
+    try t.expectEqual(@as(i8, 100), right.set_chip_pan.how.set);
+    try t.expectEqual(@as(usize, 1), right.set_chip_pan.chip);
+    // 'S' is IT's surround and a SID cannot stand there
+    try t.expectEqual(Action.pass, pressChip(&c, .{ .char = 's' }));
 }

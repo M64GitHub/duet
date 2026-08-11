@@ -3667,10 +3667,15 @@ fn swPatternLoopRequest(st: *const hud.State, sp: *swplayer.SwPlayer) void {
 /// back effects as values; this applies them, records them, and tells
 /// the transport when a write changed something it is already playing.
 fn songNav(
+    allocator: std.mem.Allocator,
     sess: *Session,
     st: *hud.State,
     player_inst: ?*pl.Player,
     sw_player: ?*swplayer.SwPlayer,
+    engine: *sid_eng.SidEngine,
+    rig: *swrig.SidRig,
+    sid_ok: bool,
+    audio_ok: *bool,
     k: anytype,
     cols: usize,
 ) bool {
@@ -3741,6 +3746,19 @@ fn songNav(
         },
         .delete_order => |idx| applyOrderStructural(sess, st, player_inst, .{ .delete = idx }),
         .set_chan => |w| applyChanWrite(sess, st, player_inst, w.col, w.field, w.val),
+        // s61 — A CHIP'S PLACE, EDITED WHERE YOU SEE THE MIX. The row
+        // index counts LIVE chips, so it maps to the rig through the
+        // same walk the table draws; both roads then land in the
+        // cockpit's own functions, which is what keeps one meaning for
+        // "a stop" and one place that rebuilds the graph.
+        .set_chip_pan => |w| if (liveChipIndex(sess, w.chip)) |ci| switch (w.how) {
+            .step => |sp| stepChipPan(
+                allocator, sess, st, engine, rig, sid_ok, audio_ok, ci, sp.dir, sp.coarse,
+            ),
+            .set => |v| applyChipPan(
+                allocator, sess, st, engine, rig, sid_ok, audio_ok, ci, v,
+            ),
+        },
         .show_pattern => |idx| {
             const o = m.orders[@min(idx, m.orders.len - 1)];
             if (o < m.patterns.len) {
@@ -11792,6 +11810,20 @@ fn cycleChipModel(
     }
 }
 
+/// The k-th LIVE chip's index in the rig — the channel table's SID rows
+/// are the live ones in rig order, so a row number has to walk past the
+/// parked ones to name a chip. null when the table and the rig have
+/// disagreed for a frame (a chip parked under the cursor).
+fn liveChipIndex(sess: *const Session, nth: usize) ?usize {
+    var seen: usize = 0;
+    for (sess.rig.chips, 0..) |chip, i| {
+        if (chip.model == null) continue;
+        if (seen == nth) return i;
+        seen += 1;
+    }
+    return null;
+}
+
 /// THE PAN SWITCH, one step. ENTER walks the five stops forward; a
 /// SHIFT+arrow steps it whichever way it points, FINE (±5, left/right)
 /// or COARSE (a whole stop, up/down) — the LSDJ ±1/±10 split, spelled in
@@ -11820,14 +11852,41 @@ fn stepChipPan(
         (if (dir >= 0) projview.nextPan(cur) else projview.prevPan(cur))
     else
         @as(i32, cur) + @as(i32, dir) * 5;
+    applyChipPan(allocator, sess, st, engine, rig, sid_ok, audio_ok, ci, want);
+}
+
+/// ... and the place itself, once the caller has decided on one. The
+/// song screen's L/M/R name it outright; the switch walks to it.
+fn applyChipPan(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    engine: *sid_eng.SidEngine,
+    rig: *swrig.SidRig,
+    sid_ok: bool,
+    audio_ok: *bool,
+    ci: usize,
+    want: i32,
+) void {
+    if (sess.rig.chips[ci].model == null) {
+        st.setStatus("that chip is off - switch its MODEL on first");
+        return;
+    }
     var new = sess.rig;
     new.setPan(ci, @intCast(std.math.clamp(want, -100, 100))) catch return;
     applyRig(allocator, sess, st, engine, rig, sid_ok, audio_ok, new);
     var sbuf: [96]u8 = undefined;
     var pbuf: [5]u8 = undefined;
-    st.setStatus(std.fmt.bufPrint(&sbuf, "SID {d} pan {s} " ++
-        "(DUET's mix - .swm carries no stereo field)", .{
-        ci + 1, std.mem.trim(u8, projview.panLabel(new.chips[ci].pan, &pbuf), " "),
+    // the receipt says the PLACE; the parenthetical only exists for the
+    // sessions where somebody might expect the FILE to remember it, and
+    // says so without the house slang (m64, s61)
+    st.setStatus(std.fmt.bufPrint(&sbuf, "SID {d} pan {s}{s}", .{
+        ci + 1,
+        std.mem.trim(u8, projview.panLabel(new.chips[ci].pan, &pbuf), " "),
+        @as([]const u8, if (sess.sw_module != null)
+            " - a SID-Wizard file has no stereo field, so DUET keeps this one"
+        else
+            ""),
     }) catch "pan");
 }
 
@@ -13262,7 +13321,7 @@ fn runSession(
                     const consumed = switch (st.page()) {
                         .pattern => patternShiftEdit(&st, sess, rig, player_inst, &jam_hold, k) or
                             patternNav(&st, k),
-                        .song => songNav(sess, &st, player_inst, sw_player, k, cols),
+                        .song => songNav(allocator, sess, &st, player_inst, sw_player, engine, rig, sid_ok, &audio_ok, k, cols),
                         .song_swm => swmSongNav(sess, &st, k),
                         .instruments => (st.ins_focus == .editor and
                             (swiEditNav(allocator, sess, &st, engine, rig, sid_ok, &audio_ok, &dlg, &cfg, k) or

@@ -90,9 +90,14 @@ fn drawSetup(c: *canvas_mod.TextCanvas, st: *const hud.State, o: Origin) void {
         std.fmt.bufPrint(&buf, "{d} s", .{ex.fade_secs}) catch "?";
     widgets.valueChip(c, o.x + 32, o.y + 4, 6, fade_txt, focus == .fade, false);
 
-    // ROOM + FORMAT
-    label(c, o.x + LBL_X, o.y + 6, "ROOM");
-    widgets.button(c, o.x + VAL_X, o.y + 6, if (ex.with_room) "WITH THE ROOM" else "BARE SONG", focus == .room);
+    // THE HONESTY SWITCH + FORMAT. It is "the room" everywhere inside
+    // this program, and on screen it is not: nothing else the user can
+    // see teaches that word (the mixer page never says it), so the
+    // switch names what it DOES — the bounce sounds like the app, or it
+    // does not (m64, s61: "our users are not familiar with 'the rig'
+    // and 'the room'").
+    label(c, o.x + LBL_X, o.y + 6, "MIXER");
+    widgets.button(c, o.x + VAL_X, o.y + 6, if (ex.with_room) "AS YOU HEAR IT" else "RAW SONG", focus == .room);
     label(c, o.x + 30, o.y + 6, "FMT");
     widgets.button(c, o.x + 35, o.y + 6, switch (ex.format) {
         .pcm16 => "PCM16",
@@ -295,13 +300,13 @@ fn drawDone(c: *canvas_mod.TextCanvas, st: *const hud.State, o: Origin) void {
         c.putStr(o.x + PAD, o.y + 6, l2, if (rc.clips > 0) theme.mute_red else theme.text, theme.bg);
 
         const room_line: []const u8 = if (rc.stems and ex.with_room)
-            "with the room - stems skip the dynamics"
+            "as you hear it - stems skip the master compressor"
         else if (rc.stems)
-            "bare song - raw stems"
+            "raw song - raw stems"
         else if (ex.with_room)
-            "with the room"
+            "as you hear it"
         else
-            "bare song";
+            "raw song";
         c.putStr(o.x + PAD, o.y + 8, room_line, theme.text_dim, theme.bg);
         if (rc.files > 1) {
             const l3 = std.fmt.bufPrint(&buf, "{d} files", .{rc.files}) catch "";

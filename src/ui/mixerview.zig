@@ -480,7 +480,7 @@ fn footer(
             .vol => "VOL 0-64 (the .it's own number)  +/- nudge  SH+UP/DN coarse  m/s mute/solo",
             .pan => switch (ref) {
                 .chan => "PAN 0-64 (the .it's)  +/- nudge  SH+UP/DN coarse",
-                else => "chip PAN L100..R100 (the rig's)  +/- nudge",
+                else => "chip PAN L100..R100  -  +/- nudge, or the SONG page's SID row",
             },
             .fader => "room fader dB  +/- 0.5  SH+UP/DN 3.0  ENTER bypass  0 = 0dB  (nudge ARMS)",
             .mute => "ENTER/m toggle MUTE",
