@@ -40,6 +40,7 @@ const std = @import("std");
 const itf = @import("../it/format.zig");
 const swmod = @import("../sid/swmod.zig");
 const swhy = @import("../sid/swhybrid.zig");
+const fxm = @import("../audio/fx.zig");
 
 // --------------------------------------------------------------- fields
 
@@ -160,23 +161,53 @@ pub const SdFx = union(enum) {
     none,
     big: struct { fx: u8, val: u8 }, // $01-$1F + parameter
     small: u8, // $20-$FF
+    /// M33: one of DUET's own four sends ($18-$1B here — the SW
+    /// player's dead aliases). It is NOT a SW byte: nothing about it
+    /// reaches the chip, so the decoder is where it forks off.
+    duet: struct { unit: fxm.Unit, val: u8 },
 };
 
 pub fn decodeSdFx(cell: itf.Cell) SdFx {
     if (cell.fx == 0) return .none;
+    if (fxm.sendUnitOf(.sd, cell.fx, cell.fxparam)) |u|
+        return .{ .duet = .{ .unit = u, .val = fxm.sendAmount(cell.fxparam) } };
     if (cell.fx == SMALL_FX_ESCAPE and cell.fxparam >= 0x20)
         return .{ .small = cell.fxparam };
     return .{ .big = .{ .fx = cell.fx, .val = cell.fxparam } };
 }
 
 /// The byte the SD FX field displays and shift-types through: the
-/// big-FX number, or the small-FX byte itself.
+/// big-FX number, or the small-FX byte itself. A DUET send has no
+/// hex face at all — it draws its LETTER (see `duetFxLetter`).
 pub fn sdFxByte(cell: itf.Cell) u8 {
     return switch (decodeSdFx(cell)) {
         .none => 0,
         .big => |b| b.fx,
         .small => |s| s,
+        .duet => 0,
     };
+}
+
+// ------------------------------------------------------- M33: the sends
+//
+// THE ONE QUESTION the grid asks about a cell, in one place: is this a
+// DUET send, and if so which unit? The BYTE differs per dialect
+// (fx.zig § the grid's sends) and the LETTER does not, which is why
+// every drawing, dumping and picking path goes through here.
+
+pub fn duetSend(kind: ColKind, cell: itf.Cell) ?struct { unit: fxm.Unit, val: u8 } {
+    const d: fxm.Dialect = switch (kind) {
+        .it => .it,
+        .sd => .sd,
+    };
+    const u = fxm.sendUnitOf(d, cell.fx, cell.fxparam) orelse return null;
+    return .{ .unit = u, .val = fxm.sendAmount(cell.fxparam) };
+}
+
+/// `a`-`d`, the console's own send rows. The grid paints them in their
+/// own colour (theme.fx_duet) so they cannot be read as IT's `Axx`.
+pub fn duetFxLetter(unit: fxm.Unit) u8 {
+    return fxm.sendLetterOf(unit);
 }
 
 /// The volume column's parameter ceiling, per command: v and p reach
@@ -405,6 +436,23 @@ pub fn key(
                 return .{ .write = .{ .cell = c } };
             }
             if (hexNibble(ch)) |nib| {
+                // M33: a send is an AMOUNT with a rail — 0..100, the
+                // same 0..100 the console shows, written $00-$64. The
+                // window RESTARTS rather than clamping when the next
+                // digit would leave the range (the volume column's own
+                // rule): the two digits on screen always say what will
+                // play, and a cell can never hold a number the mixer
+                // would quietly cut down.
+                if (duetSend(kind, c)) |d| {
+                    // the pair bit is STORAGE (fx.zig § the grid's
+                    // sends): the digits dial the AMOUNT and the bit
+                    // rides along untouched, so `b` never becomes `a`
+                    // halfway through typing a number.
+                    const nb: u16 = @as(u16, fxm.sendAmount(c.fxparam)) << 4 | nib;
+                    const v: u8 = if (nb > fxm.SEND_MAX) nib else @intCast(nb);
+                    c.fxparam = fxm.sendParam(d.unit, v);
+                    return .{ .write = .{ .cell = c } };
+                }
                 c.fxparam = c.fxparam << 4 | nib;
                 return .{ .write = .{ .cell = c } };
             }
@@ -566,6 +614,58 @@ pub fn transpose(ed: *Editor, cell: itf.Cell, delta: i8, stamp: u8) ?Write {
 // ------------------------------------------------------------------ tests
 
 const t = std.testing;
+
+test "M33: the sends decode on both dialects, and the value has a rail" {
+    // the IT side: the four bytes past Z, spelled a-d
+    for (fxm.IT_SEND_FX, 0..) |b, i| {
+        const cell = itf.Cell{ .fx = b, .fxparam = fxm.sendParam(@enumFromInt(i), 40) };
+        const d = duetSend(.it, cell).?;
+        try t.expectEqual(@as(usize, i), @intFromEnum(d.unit));
+        try t.expectEqual(@as(u8, 40), d.val);
+        try t.expectEqual(fxm.SEND_LETTERS[i], duetFxLetter(d.unit));
+        // ... and the same byte on an SD column is NOT one of ours
+        try t.expect(duetSend(.sd, cell) == null or b == 0x1B);
+    }
+    // the SD side: the SW player's dead aliases, same letters
+    for (fxm.SD_SEND_FX, 0..) |b, i| {
+        const cell = itf.Cell{ .fx = b, .fxparam = fxm.sendParam(@enumFromInt(i), 12) };
+        switch (decodeSdFx(cell)) {
+            .duet => |d| {
+                try t.expectEqual(@as(usize, i), @intFromEnum(d.unit));
+                try t.expectEqual(@as(u8, 12), d.val);
+            },
+            else => return error.NotADuetSend,
+        }
+        try t.expectEqual(@as(u8, 0), sdFxByte(cell)); // no hex face
+    }
+    // the escape and the big-FX road are untouched by the fork
+    try t.expectEqual(@as(u8, 0x9C), sdFxByte(.{ .fx = SMALL_FX_ESCAPE, .fxparam = 0x9C }));
+    try t.expectEqual(@as(u8, 0x03), sdFxByte(.{ .fx = 0x03, .fxparam = 0x40 }));
+
+    // THE RAIL: a send is 0..100, so the window restarts rather than
+    // ever standing on a number the mixer would cut down
+    var ed = Editor{};
+    var c = itf.Cell{ .fx = fxm.IT_SEND_FX[0] };
+    inline for (.{ '6', '4' }) |k| {
+        switch (key(&ed, .it, .param, c, k, 4, 0)) {
+            .write => |w| c = w.cell,
+            .pass => return error.KeyRefused,
+        }
+    }
+    try t.expectEqual(@as(u8, 100), c.fxparam); // $64 exactly
+    switch (key(&ed, .it, .param, c, '9', 4, 0)) {
+        .write => |w| c = w.cell,
+        .pass => return error.KeyRefused,
+    }
+    try t.expectEqual(@as(u8, 9), c.fxparam); // $649 would be 100+: restart
+    // an ordinary IT param keeps its plain shift-entry
+    var g = itf.Cell{ .fx = 7, .fxparam = 0x64 };
+    switch (key(&ed, .it, .param, g, '9', 4, 0)) {
+        .write => |w| g = w.cell,
+        .pass => return error.KeyRefused,
+    }
+    try t.expectEqual(@as(u8, 0x49), g.fxparam);
+}
 
 test "field walker: IT five fields, SD four, boundaries cross channels" {
     // channels: 0 = IT, 1 = SD (mask bit 1)

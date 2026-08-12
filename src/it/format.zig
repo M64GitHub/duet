@@ -887,9 +887,73 @@ pub fn volText(volcmd: VolCmd, param: u8, out: *[3]u8) []const u8 {
     return out;
 }
 
+/// M33 — DUET'S OWN SENDS, and why they are declared in the .it
+/// format's own file: they are `.it` effect bytes, stored in `.it`
+/// cells, and this is where an effect byte learns how to spell itself.
+///
+/// **THE SPACE PAST `Z`, AND WHAT IS ACTUALLY FREE IN IT.** The effect
+/// field is masked `& 0x1f` by every loader (ours at `loader.zig`,
+/// schism's at `fmt/it.c`), so the alphabet is 31 bytes and `A..Z`
+/// spends 26. Five are left, and MEASUREMENT — not the spec — decided
+/// which are ours (`openmpt123 --render`, one file per byte, RMS held
+/// against an untouched reference):
+///
+///   `$1B` `$1E` `$1F`  inert at every parameter        -> OURS
+///   `$1C`             OpenMPT's `\` smooth MIDI macro  -> taken
+///   `$1D`             a LIVE command over there: `$28`
+///                     dips the channel and `$64` SILENCES it -> taken
+///
+/// schism drops all five (`csf_import_s3m_effect`'s `default:`), but
+/// OpenMPT is what most people would open a `.it` in, and a DUET file
+/// that mutes a channel elsewhere is not a trade worth making.
+///
+/// **SO THREE BYTES CARRY FOUR SENDS.** An amount is 0..100, which is
+/// SEVEN bits — so the parameter's bit 7 is free, and it picks which
+/// of a PAIR the cell means. `$1B` is `a`/`b`, `$1E` is `c`/`d`, and
+/// `$1F` stays in reserve for whatever M33 grows. The user never sees
+/// the bit: the grid draws four letters and the amount, exactly as if
+/// there were four commands (the SW-in-IT dialect's own precedent —
+/// display and storage have never been the same thing there either).
+pub const DUET_SEND_FX = [2]u8{ 0x1B, 0x1E };
+
+/// The parameter's bit 7: clear = the FIRST of the pair (a, c), set =
+/// the second (b, d). Bits 0-6 are the amount.
+pub const DUET_SEND_PAIR: u8 = 0x80;
+pub const DUET_SEND_VAL: u8 = 0x7F;
+
+/// What they SPELL: the console's own send rows, lowercased so a glance
+/// never reads one as IT's `Axx`-`Dxx` (the grid paints them in their
+/// own colour for the same reason).
+pub const DUET_SEND_LETTERS = "abcd";
+
+/// Which of the four a cell is, if any — the byte NAMES THE PAIR and
+/// the parameter picks the half, so both are needed to answer.
+pub fn duetSendIndex(fx: u8, param: u8) ?u8 {
+    for (DUET_SEND_FX, 0..) |b, i| {
+        if (b == fx)
+            return @intCast(i * 2 + @intFromBool(param & DUET_SEND_PAIR != 0));
+    }
+    return null;
+}
+
+/// The amount a send parameter carries, railed at the 0..100 the
+/// console shows.
+pub fn duetSendAmount(param: u8) u8 {
+    return @min(param & DUET_SEND_VAL, 100);
+}
+
 /// fx must be != 0; returns 3 chars into out ("A08" style).
 pub fn fxText(fx: u8, param: u8, out: *[3]u8) []const u8 {
     const HEX = "0123456789ABCDEF";
+    if (duetSendIndex(fx, param)) |i| {
+        // the pair bit is STORAGE, never a digit: the cell shows the
+        // letter and the amount, the way it was typed
+        const v = duetSendAmount(param);
+        out[0] = DUET_SEND_LETTERS[i];
+        out[1] = HEX[v >> 4];
+        out[2] = HEX[v & 15];
+        return out;
+    }
     out[0] = if (fx >= 1 and fx <= 26) 'A' + fx - 1 else '?';
     out[1] = HEX[param >> 4];
     out[2] = HEX[param & 15];
@@ -897,6 +961,30 @@ pub fn fxText(fx: u8, param: u8, out: *[3]u8) []const u8 {
 }
 
 // ------------------------------------------------------------------ tests
+
+test "M33: the sends spell themselves, and dodge the two taken bytes" {
+    var b: [3]u8 = undefined;
+    // the pair bit picks the letter and never shows up as a digit
+    try std.testing.expectEqualStrings("a28", fxText(DUET_SEND_FX[0], 0x28, &b));
+    try std.testing.expectEqualStrings("b28", fxText(DUET_SEND_FX[0], 0xA8, &b));
+    try std.testing.expectEqualStrings("c00", fxText(DUET_SEND_FX[1], 0, &b));
+    try std.testing.expectEqualStrings("d64", fxText(DUET_SEND_FX[1], 0xE4, &b));
+    try std.testing.expectEqual(@as(u8, 0), duetSendIndex(DUET_SEND_FX[0], 0x28).?);
+    try std.testing.expectEqual(@as(u8, 3), duetSendIndex(DUET_SEND_FX[1], 0xE4).?);
+    try std.testing.expectEqual(@as(u8, 100), duetSendAmount(0xFF)); // the rail
+    // the alphabet is untouched, and the two TAKEN bytes stay unspelled:
+    // $1C is OpenMPT's smooth MIDI macro, $1D a live command there
+    try std.testing.expectEqualStrings("Z80", fxText(26, 0x80, &b));
+    try std.testing.expectEqualStrings("?00", fxText(0x1C, 0, &b));
+    try std.testing.expectEqualStrings("?64", fxText(0x1D, 0x64, &b));
+    try std.testing.expect(duetSendIndex(0x1C, 0) == null);
+    try std.testing.expect(duetSendIndex(0x1D, 0) == null);
+    for (DUET_SEND_FX) |f| {
+        try std.testing.expect(f > 26); // past Z, every one of them
+        try std.testing.expect(f <= 0x1F); // ... and inside the & 0x1f window
+        try std.testing.expect(f != 0x1C and f != 0x1D);
+    }
+}
 
 const t = std.testing;
 

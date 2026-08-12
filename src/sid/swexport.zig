@@ -29,6 +29,7 @@
 const std = @import("std");
 const itf = @import("../it/format.zig");
 const patedit = @import("../ui/patedit.zig");
+const fxm = @import("../audio/fx.zig");
 const swmod = @import("swmod.zig");
 const swinst = @import("swinst.zig");
 const swhy = @import("swhybrid.zig");
@@ -61,6 +62,7 @@ pub const Stats = struct {
     patterns: usize = 0, // SWM patterns built (after dedup)
     notes: usize = 0, // real notes exported
     dropped_tempo_fx: usize = 0, // $10-$15/$1D/$1E bytes (no-ops here)
+    dropped_duet_fx: usize = 0, // M33 sends: a 6581 has no reverb
     wrapped_notes: usize = 0, // notes octave-wrapped into SW range
     dangling_ins: usize = 0, // ins refs beyond the pool (silent)
 };
@@ -286,6 +288,10 @@ fn convertPattern(
                 }
             },
             .small => |s| row.fx = s,
+            // M33: the grid's own sends drive the ROOM, and the room
+            // does not fit in a .swm — the receipt says so rather than
+            // shipping a byte the C64 would read as a cutoff shift.
+            .duet => st.dropped_duet_fx += 1,
         }
         if (row.note != 0 or row.ins != 0 or row.fx != 0) any = true;
         out.* = row;
@@ -369,6 +375,8 @@ test "export: dialect cells become SW rows, tempo family drops, dedup shares" {
     put(p, 8, 4, .{ .note = 49, .ins = 0x3F }); // legato
     put(p, 10, 4, .{ .fx = 0x14, .fxparam = 0x80 }); // Txx: tempo family -> dropped
     put(p, 12, 4, .{ .note = 1 }); // C-0: below SW range -> wraps up
+    // M33: a DUET send is the mixer's, not the chip's -> dropped whole
+    put(p, 14, 4, .{ .fx = fxm.SD_SEND_FX[1], .fxparam = 40 });
     put(p, 0, 5, .{ .note = 61, .ins = 2 }); // voice 1 has content
     // voice 2 (chan 6) stays empty -> shares the empty pattern
 
@@ -396,6 +404,8 @@ test "export: dialect cells become SW rows, tempo family drops, dedup shares" {
     try t.expectEqual(swmod.Row{ .note = 0x25, .ins = 0x3F }, rows[8]);
     try t.expectEqual(swmod.Row{}, rows[10]); // Txx dropped whole
     try t.expectEqual(@as(u8, 0x01), rows[12].note); // C-0 wrapped to C-1
+    try t.expectEqual(swmod.Row{}, rows[14]); // the send does not travel
+    try t.expectEqual(@as(usize, 1), st.dropped_duet_fx);
     try t.expectEqual(@as(usize, 1), st.dropped_tempo_fx);
     try t.expectEqual(@as(usize, 1), st.wrapped_notes);
     // single tempo 6, fspeed 1, empty tables

@@ -140,6 +140,12 @@ pub const SidEngine = struct {
     room: ?*const dsp.Room = null,
     room_gen: ?*const std.atomic.Value(u32) = null,
     room_seen: u32 = std.math.maxInt(u32),
+    /// THE AUTOMATION LAYER (M33), read-only here: the sends the grid
+    /// wrote, folded over the room's own amounts. Its generation is
+    /// checked beside the room's — same span boundary, same one
+    /// compare.
+    auto: ?*const dsp.fx.Auto = null,
+    auto_seen: u32 = std.math.maxInt(u32),
     chip_on: [MAX_SIDS]bool = @splat(false),
     chip_tgt: [MAX_SIDS]f32 = @splat(1.0),
     chip_ramp: [MAX_SIDS]dsp.GainRamp = @splat(.{}),
@@ -196,6 +202,14 @@ pub const SidEngine = struct {
         self.room_seen = std.math.maxInt(u32);
     }
 
+    /// ... and the layer the GRID's sends land in (M33). An SD column
+    /// writes its CHIP's send, so this engine is where those bytes turn
+    /// into gains — the player is the writer, `auto.gen` the news.
+    pub fn wireAuto(self: *SidEngine, auto: *const dsp.fx.Auto) void {
+        self.auto = auto;
+        self.auto_seen = std.math.maxInt(u32);
+    }
+
     /// The room changed: copy the chip fader + EQ stages (loadRoom's
     /// twin — span boundary, recompute only where a knob moved).
     fn loadRoom(self: *SidEngine) void {
@@ -207,7 +221,10 @@ pub const SidEngine = struct {
             if (!was_on and self.chip_on[ci])
                 self.chip_ramp[ci].snap(self.chip_tgt[ci]);
             self.chip_eq[ci].config(self.sample_rate, &r.chips[ci].eq);
-            self.chip_send[ci] = dsp.fx.gainsOf(r.chip_send[ci], &r.fx);
+            self.chip_send[ci] = dsp.fx.gainsOf(
+                dsp.fx.autoChip(self.auto, ci, r.chip_send[ci]),
+                &r.fx,
+            );
             self.chip_sending[ci] = dsp.fx.anyGain(self.chip_send[ci]);
         }
     }
@@ -317,11 +334,15 @@ pub const SidEngine = struct {
             for (&self.chip_peak_pub) |*p| p.store(0, .monotonic);
             return;
         }
-        // the room's chip faders travel by generation (M17)
+        // the room's chip faders travel by generation (M17) — and the
+        // grid's sends over them by their own (M33), which moves at row
+        // rate while the room's moves at edit rate.
         if (self.room_gen) |rg| {
             const rgen = rg.load(.acquire);
-            if (rgen != self.room_seen) {
+            const agen = if (self.auto) |a| a.gen.load(.acquire) else self.auto_seen;
+            if (rgen != self.room_seen or agen != self.auto_seen) {
                 self.room_seen = rgen;
+                self.auto_seen = agen;
                 self.loadRoom();
             }
         }

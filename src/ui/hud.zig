@@ -286,6 +286,10 @@ pub const State = struct {
     mix_cur: mixedit.Cursor = .{},
     mix_scroll: usize = 0, // first visible strip of the SCROLL region
     mix_room: dsp.Room = .{},
+    /// M33 — the GRID's sends, snapshotted beside the room they ride
+    /// over. The console draws what is PLAYING, in the DUET colour, so
+    /// a knob the pattern is moving still says the truth about itself.
+    mix_auto: dsp.fx.Auto = .{},
     mix_sid_mute: u16 = 0,
     mix_strip_mute: [5]bool = @splat(false),
     mix_solo_chans: u64 = 0,
@@ -2775,6 +2779,9 @@ fn drawItFace(
     }
     const fx: []const u8 =
         if (cell.fx != 0) itf.fxText(cell.fx, cell.fxparam, &fb) else "";
+    // M33: one of DUET's own four sends wears the DUET colour, letter
+    // and value together — the cell is not an IT effect at all
+    const fx_base = if (itf.duetSendIndex(cell.fx, cell.fxparam) != null) theme.fx_duet else theme.fx_col;
     const nbase = switch (cell.note) {
         itf.NOTE_OFF, itf.NOTE_CUT, itf.NOTE_FADE => theme.pink_dim,
         else => theme.note_col,
@@ -2788,12 +2795,12 @@ fn drawItFace(
     const lv = pieceLook(isF(fsel, .vol), cur, theme.vol_col, bg, bg_cur);
     drawPiece(c, x + 7, y, vol, 3, lv.fg, lv.bg, isF(fsel, .vol) or cur);
     if (isF(fsel, .fx) or isF(fsel, .param)) {
-        const lf = pieceLook(isF(fsel, .fx), cur, theme.fx_col, bg, bg_cur);
+        const lf = pieceLook(isF(fsel, .fx), cur, fx_base, bg, bg_cur);
         drawPiece(c, x + 11, y, if (fx.len > 0) fx[0..1] else "", 1, lf.fg, lf.bg, true);
-        const lp = pieceLook(isF(fsel, .param), cur, theme.fx_col, bg, bg_cur);
+        const lp = pieceLook(isF(fsel, .param), cur, fx_base, bg, bg_cur);
         drawPiece(c, x + 12, y, if (fx.len > 0) fx[1..3] else "", 2, lp.fg, lp.bg, true);
     } else {
-        const lf = pieceLook(false, cur, theme.fx_col, bg, bg_cur);
+        const lf = pieceLook(false, cur, fx_base, bg, bg_cur);
         drawPiece(c, x + 11, y, fx, 3, lf.fg, lf.bg, cur);
     }
 }
@@ -2835,6 +2842,7 @@ fn drawSdFace(
     }
     var fxs: []const u8 = "";
     var vals: []const u8 = "";
+    var fx_base = theme.fx_col;
     switch (patedit.decodeSdFx(cell)) {
         .none => {},
         .big => |b| {
@@ -2842,6 +2850,14 @@ fn drawSdFace(
             vals = std.fmt.bufPrint(&vb, "{X:0>2}", .{b.val}) catch "";
         },
         .small => |s| fxs = std.fmt.bufPrint(&fb, "{X:0>2}", .{s}) catch "",
+        // M33: the same letter the IT columns show, in the same colour
+        // — this cell drives the ROOM, and a hex byte here would read
+        // as a SW command it is not
+        .duet => |d| {
+            fxs = std.fmt.bufPrint(&fb, "{c} ", .{patedit.duetFxLetter(d.unit)}) catch "";
+            vals = std.fmt.bufPrint(&vb, "{X:0>2}", .{d.val}) catch "";
+            fx_base = theme.fx_duet;
+        },
     }
     const nbase = switch (cell.note) {
         itf.NOTE_OFF, itf.NOTE_CUT, itf.NOTE_FADE => theme.pink_dim,
@@ -2853,9 +2869,9 @@ fn drawSdFace(
     const li = pieceLook(isF(fsel, .ins), cur, ins_base, bg, bg_cur);
     drawPiece(c, x + 4, y, ins, 2, li.fg, li.bg, isF(fsel, .ins) or cur);
     if (fcap < 3) return; // ^W NOTE+INS face
-    const lf = pieceLook(isF(fsel, .fx), cur, theme.fx_col, bg, bg_cur);
+    const lf = pieceLook(isF(fsel, .fx), cur, fx_base, bg, bg_cur);
     drawPiece(c, x + 7, y, fxs, 2, lf.fg, lf.bg, isF(fsel, .fx) or cur);
-    const lp = pieceLook(isF(fsel, .param), cur, theme.fx_col, bg, bg_cur);
+    const lp = pieceLook(isF(fsel, .param), cur, fx_base, bg, bg_cur);
     drawPiece(c, x + 9, y, vals, 2, lp.fg, lp.bg, isF(fsel, .param) or cur);
 }
 
@@ -3277,6 +3293,7 @@ pub fn drawFxPopup(c: *TextCanvas, st: *const State) void {
         .ins_fx => " INS-FX (the instrument column) ",
         .it_sxx => " Sxx - THE S FAMILY ",
         .it_vol => " THE VOLUME COLUMN ",
+        .duet => " DUET FX - THE SENDS (a-d) ",
     });
     const scroll = @min(st.fxpick.scroll, es.len -| vis);
     var i: usize = 0;

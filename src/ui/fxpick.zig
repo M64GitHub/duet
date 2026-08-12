@@ -35,6 +35,7 @@
 const std = @import("std");
 const itf = @import("../it/format.zig");
 const patedit = @import("patedit.zig");
+const fxm = @import("../audio/fx.zig");
 
 pub const Entry = struct {
     /// The byte the pick enters: the big-FX code, a small-FX family
@@ -55,6 +56,10 @@ pub const Entry = struct {
     /// Picking this row opens ANOTHER list instead of committing (IT's
     /// S family — ENTER walks in, it does not enter a byte).
     drill: ?Kind = null,
+    /// A DOOR, not an effect: `code` addresses nothing, so `preselect`
+    /// must never land on it (M33's DUET FX row sits in two lists whose
+    /// bytes it does not share).
+    marker: bool = false,
 };
 
 /// Big-FX $01-$1F (one param byte follows in the pattern). $17-$1B are
@@ -176,7 +181,7 @@ pub const NOTE_VIB = [_]Entry{
     .{ .code = 0x6F, .name = "AMPLITUDE F", .desc = "the deepest - merges with the instrument's rate" },
 };
 
-pub const FX_LIST = BIG_FX ++ SMALL_FX;
+pub const FX_LIST = BIG_FX ++ SMALL_FX ++ [_]Entry{DUET_ROW};
 
 // ------------------------------------------------------- the IT dialect
 
@@ -221,6 +226,38 @@ pub const IT_FX = [_]Entry{
     .{ .code = 24, .label = "X", .name = "SET PAN", .desc = "xx = $00 left .. $80 middle .. $FF right" },
     .{ .code = 25, .label = "Y", .name = "PANBRELLO", .desc = "xy = speed x, depth y - stored, NOT PLAYED yet" },
     .{ .code = 26, .label = "Z", .name = "MIDI MACRO / FILTER", .desc = "xx < $80 = cutoff (under SF0), $80-$8F = resonance" },
+    DUET_ROW,
+};
+
+// ------------------------------------------------------ M33: the sends
+//
+// m64's own shape, verbatim: *"an entry DUET FX - and a list pops with
+// the DUET effects"*. It sits at the FOOT of both dialects' lists — the
+// IT letters and the SW big/small families — because it belongs to
+// NEITHER: these are DUET's own four commands, they drive the room's
+// send FX, and the byte they store differs per dialect while the letter
+// never does (`audio/fx.zig` § the grid's sends).
+//
+// On a real `.swm` row the door REFUSES with the reason (main.zig): a
+// SID-Wizard row has four bytes and every one of them goes to a C64.
+
+pub const DUET_ROW = Entry{
+    .code = 0,
+    .marker = true,
+    .label = "a-d",
+    .name = "DUET FX (the SEND FX)",
+    .desc = "ENTER opens DUET's own four - the mixer's SEND units",
+    .drill = .duet,
+};
+
+/// `code` is the UNIT (0-3), not a byte: the commit road turns it into
+/// this column's own effect byte, because the two dialects spell the
+/// same command differently.
+pub const DUET_FX = [_]Entry{
+    .{ .code = 0, .label = "a", .name = "SEND A -> DELAY", .desc = "vv = this strip into the DELAY, $00-$64 = 0-100" },
+    .{ .code = 1, .label = "b", .name = "SEND B -> REVERB", .desc = "vv = this strip into the REVERB, $00-$64 = 0-100" },
+    .{ .code = 2, .label = "c", .name = "SEND C -> CHORUS", .desc = "vv = this strip into the CHORUS, $00-$64 = 0-100" },
+    .{ .code = 3, .label = "d", .name = "SEND D -> DRIVE", .desc = "vv = this strip into the DRIVE, $00-$64 = 0-100" },
 };
 
 /// The S family: the sub-command is the parameter's HIGH nibble, so a
@@ -267,12 +304,15 @@ pub const Kind = enum {
     it_fx, // IT's 26 letters
     it_sxx, // ... and the S family behind them
     it_vol, // IT's volume column
+    duet, // M33: DUET's own four sends, off either dialect's list
 
     /// The IT lists spell their codes and want the wider popup.
     pub fn isIt(self: Kind) bool {
         return switch (self) {
             .fx, .note, .note_vib, .ins_fx => false,
-            .it_fx, .it_sxx, .it_vol => true,
+            // the sends spell their codes as LETTERS and want the wide
+            // popup, whichever dialect's list opened them
+            .it_fx, .it_sxx, .it_vol, .duet => true,
         };
     }
 
@@ -298,6 +338,7 @@ pub fn list(kind: Kind) []const Entry {
         .it_fx => &IT_FX,
         .it_sxx => &IT_SXX,
         .it_vol => &IT_VOL,
+        .duet => &DUET_FX,
     };
 }
 
@@ -335,6 +376,9 @@ pub fn itCur(kind: Kind, cell: itf.Cell) u8 {
     return switch (kind) {
         .it_vol => @intFromEnum(cell.volcmd),
         .it_sxx => cell.fxparam,
+        // M33: the sends are addressed by UNIT, and $FF matches no row,
+        // so a cell holding something else opens on SEND A
+        .duet => itf.duetSendIndex(cell.fx, cell.fxparam) orelse 0xFF,
         else => cell.fx,
     };
 }
@@ -400,6 +444,7 @@ pub const State = struct {
 pub fn preselect(st: *State, cur: u8) void {
     const es = list(st.kind);
     for (es, 0..) |e, i| {
+        if (e.marker) continue; // a door addresses no byte
         const match = if (e.family) e.code == (cur & 0xF0) else e.code == cur;
         if (match) {
             st.sel = i;
@@ -536,17 +581,59 @@ test "preselect lands on the cell's own effect, families by high nibble" {
     try t.expectEqual(@as(u8, 0x60), selected(&st).code);
 }
 
+test "M33: the DUET FX door stands in both dialects and addresses no byte" {
+    // the door is the LAST row of both lists, and it only ever drills
+    try t.expectEqual(Kind.duet, IT_FX[IT_FX.len - 1].drill.?);
+    try t.expectEqual(Kind.duet, FX_LIST[FX_LIST.len - 1].drill.?);
+    try t.expect(IT_FX[IT_FX.len - 1].marker);
+    try t.expect(FX_LIST[FX_LIST.len - 1].marker);
+    // ... and nothing else in either list is a marker
+    for (IT_FX[0 .. IT_FX.len - 1]) |e| try t.expect(!e.marker);
+    for (FX_LIST[0 .. FX_LIST.len - 1]) |e| try t.expect(!e.marker);
+
+    // behind it: four rows, addressed by UNIT (not by byte — the two
+    // dialects spell them differently and the commit road resolves it)
+    try t.expectEqual(@as(usize, 4), DUET_FX.len);
+    for (DUET_FX, 0..) |e, i| {
+        try t.expectEqual(@as(u8, @intCast(i)), e.code);
+        try t.expectEqual(fxm.SEND_LETTERS[i], e.label[0]);
+        try t.expect(!e.family and e.drill == null and !e.marker);
+        try t.expect(e.desc.len <= DESC_ROOM);
+    }
+
+    // A DOOR IS NOT AN EFFECT: preselect must never land on one — the
+    // SW list's own $FF (resonance F) used to be the byte that could
+    var st = State{ .kind = .fx };
+    preselect(&st, 0xFF);
+    try t.expect(FX_LIST[st.sel].code == 0xF0 or !FX_LIST[st.sel].marker);
+    try t.expect(!FX_LIST[st.sel].marker);
+
+    // reopening ON a placed send lands on its own row
+    st = .{ .kind = .duet };
+    preselect(&st, itCur(.duet, .{ .fx = fxm.IT_SEND_FX[2], .fxparam = fxm.sendParam(.chorus, 40) }));
+    try t.expectEqual(@as(usize, 2), st.sel); // SEND C
+    // ... and on anything else, on the first
+    preselect(&st, itCur(.duet, .{ .fx = 7, .fxparam = 40 }));
+    try t.expectEqual(@as(usize, 0), st.sel);
+}
+
 test "the IT letters are the WHOLE alphabet, in the file's own order" {
-    try t.expectEqual(@as(usize, 26), IT_FX.len);
-    for (IT_FX, 0..) |e, i| {
+    // 26 letters + M33's DUET FX door at the foot (the letters keep
+    // their indices, so the door can only ever be last)
+    try t.expectEqual(@as(usize, 27), IT_FX.len);
+    const letters = IT_FX[0..26];
+    for (letters, 0..) |e, i| {
         try t.expectEqual(@as(u8, @intCast(i + 1)), e.code); // A..Z = 1..26
         try t.expectEqual(@as(usize, 1), e.label.len);
         try t.expectEqual(@as(u8, 'A' + @as(u8, @intCast(i))), e.label[0]);
         try t.expect(!e.family); // the letters are not nibble families
+        try t.expect(!e.marker);
         try t.expect(e.desc.len <= DESC_ROOM); // it must FIT the teaching line
     }
+    try t.expect(IT_FX[26].marker);
+    try t.expectEqual(Kind.duet, IT_FX[26].drill.?);
     // only S walks in, and it walks into the S family
-    for (IT_FX) |e| {
+    for (letters) |e| {
         if (e.code == IT_S) try t.expectEqual(Kind.it_sxx, e.drill.?) else try t.expect(e.drill == null);
     }
     // the S rows are HIGH nibbles (the low one stays the dialed value)

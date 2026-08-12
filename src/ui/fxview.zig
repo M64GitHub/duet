@@ -94,9 +94,32 @@ fn stripLevel(st: *const hud.State, ref: fxedit.Ref) f32 {
     };
 }
 
+/// What the strip is ACTUALLY sending: the console's own amount, with
+/// the GRID's over it where a pattern wrote one (M33). The page draws
+/// the automated number in the DUET colour — the knob you see stays
+/// the knob you hear, and where it moved on its own, it says so.
 fn sendsOf(st: *const hud.State, ref: fxedit.Ref) [fx.N_UNITS]u8 {
     const sref = fxedit.sendRefOf(ref) orelse return @splat(0);
-    return st.mix_room.sendsOf(sref);
+    const room = st.mix_room.sendsOf(sref);
+    return switch (sref) {
+        .chan => |c| fx.autoChan(&st.mix_auto, c, room),
+        .chip => |c| fx.autoChip(&st.mix_auto, c, room),
+        .it_sum => room, // no column pours into the sum: nothing to write it
+    };
+}
+
+/// ... and WHICH of the four the grid is driving right now.
+fn autoMask(st: *const hud.State, ref: fxedit.Ref) [fx.N_UNITS]bool {
+    var out: [fx.N_UNITS]bool = @splat(false);
+    if (!st.mix_auto.any) return out;
+    const sref = fxedit.sendRefOf(ref) orelse return out;
+    const over: [fx.N_UNITS]u8 = switch (sref) {
+        .chan => |c| if (c < fx.AUTO_CHANNELS) st.mix_auto.chan[c] else @splat(fx.AUTO_NONE),
+        .chip => |c| if (c < fx.AUTO_CHIPS) st.mix_auto.chip[c] else @splat(fx.AUTO_NONE),
+        .it_sum => @splat(fx.AUTO_NONE),
+    };
+    for (over, 0..) |v, i| out[i] = v != fx.AUTO_NONE;
+    return out;
 }
 
 /// The 3-cell glance bar beside a send's number: the value is the
@@ -170,10 +193,13 @@ fn drawStrip(
 
     const r0 = slotRow0(c.h);
     const sends = sendsOf(st, ref);
+    const driven = autoMask(st, ref);
     for (sends, 0..) |v, si| {
         const on_cursor = selected and st.fx_cur.slot == si;
         const fg = if (on_cursor)
             theme.cursor_fg
+        else if (driven[si])
+            theme.fx_duet // the GRID is writing this one (M33)
         else if (v > 0) theme.FX_INK[si] else theme.text_dim;
         const bg = if (on_cursor) theme.cursor_bg else theme.bg;
         var cell: [STRIP_W]u8 = @splat(' ');

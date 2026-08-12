@@ -759,7 +759,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             page_set = true;
             i += 1;
         } else if (std.mem.eql(u8, a, "--fx-list")) {
-            if (i + 1 >= args.len) return usageError("--fx-list <letters|s|vol|sw|swnote|swins|swvib>");
+            if (i + 1 >= args.len) return usageError("--fx-list <letters|s|vol|duet|sw|swnote|swins|swvib>");
             const fl = args[i + 1];
             start_fx = if (std.mem.eql(u8, fl, "letters"))
                 .it_fx
@@ -775,8 +775,10 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 .ins_fx
             else if (std.mem.eql(u8, fl, "swvib"))
                 .note_vib
+            else if (std.mem.eql(u8, fl, "duet"))
+                .duet // M33: DUET's own four, off either dialect's list
             else
-                return usageError("--fx-list <letters|s|vol|sw|swnote|swins|swvib>");
+                return usageError("--fx-list <letters|s|vol|duet|sw|swnote|swins|swvib>");
             start_page = .pattern; // the picker lives over the grid
             page_set = true;
             i += 1;
@@ -1652,6 +1654,11 @@ fn transportResume(it: ?*pl.Player, sw: ?*swplayer.SwPlayer) void {
 }
 
 fn transportStop(rig: *swrig.SidRig, it: ?*pl.Player, sw: ?*swplayer.SwPlayer) void {
+    // M33: the grid's sends live exactly as long as the transport does.
+    // Stopping hands the room back to the console — which is the whole
+    // ownership rule in one line, and it is why the page can show an
+    // automated number without ever saving one.
+    if (it) |p| if (p.auto) |a| a.clear();
     if (it) |p| p.playing.store(false, .release);
     if (sw) |p| p.playing.store(false, .release);
     // the players stop calling the chip, but its last written state keeps
@@ -2378,6 +2385,7 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\                       gen|map|vol|pan|pit (implies --page ins)
         \\  --fx-list <l>        boot with THE FX PICKER up (implies --page fx):
         \\                       letters|s|vol (IT) - sw|swnote|swins|swvib (SW)
+        \\                       duet (DUET's own four sends, a-d)
         \\  --import-src <m>     boot with THE IMPORT's picker up over that
         \\                       .swm/.sws/.swt/.swq's bank - or an .it's
         \\                       samples (implies --page ins)
@@ -4277,6 +4285,17 @@ fn sendIndexOfRef(ref: dsp.SendRef) u8 {
     };
 }
 
+/// THE CONSOLE'S MIRROR (M17 + M33): the room the UI draws from, and
+/// the automation layer over it. One function so the two can never
+/// drift a frame apart — a send drawn from a stale layer would say a
+/// number nothing is playing.
+fn mixMirror(st: *hud.State, sess: *const Session) void {
+    st.mix_room = sess.room;
+    st.mix_auto.chan = sess.auto.chan;
+    st.mix_auto.chip = sess.auto.chip;
+    st.mix_auto.any = sess.auto.any;
+}
+
 fn sendRefOfIndex(i: u8) ?dsp.SendRef {
     if (i == 0) return .it_sum;
     if (i >= 60) {
@@ -4483,7 +4502,7 @@ fn fxNav(sess: *Session, st: *hud.State, player_inst: ?*pl.Player, k: anytype) b
         .strip_mute => |i| glanceStripMute(sess, st, i),
         .strip_solo => |i| glanceStripSolo(sess, st, i),
     }
-    st.mix_room = sess.room;
+    mixMirror(st, sess);
     st.mix_strip_mute = sess.strip_mute;
     st.mix_solo_chans = sess.solo_chans;
     st.mix_solo_strips = sess.solo_strips;
@@ -4624,7 +4643,7 @@ fn mixerNav(
     }
     // the console's mirrors must not wait a frame for the sync pass —
     // the value you just dialed is the value you see
-    st.mix_room = sess.room;
+    mixMirror(st, sess);
     st.mix_sid_mute = sess.sid_mute;
     st.mix_strip_mute = sess.strip_mute;
     st.mix_solo_chans = sess.solo_chans;
@@ -5546,7 +5565,7 @@ fn swiAddInstrument(
     st.sid_files = sess.swi_pool.names;
     st.swi_dirty = sess.swi_pool.dirty;
     // THE MIXER's mirrors (M17) — the meters ride the frame loop
-    st.mix_room = sess.room;
+    mixMirror(st, sess);
     st.mix_sid_mute = sess.sid_mute;
     st.mix_strip_mute = sess.strip_mute;
     st.mix_solo_chans = sess.solo_chans;
@@ -7244,7 +7263,7 @@ fn syncRackMirrors(sess: *Session, st: *hud.State, rig: *swrig.SidRig, sid_ok: b
     st.sid_pool = sess.swi_pool.insts;
     st.sid_files = sess.swi_pool.names;
     st.swi_dirty = sess.swi_pool.dirty;
-    st.mix_room = sess.room;
+    mixMirror(st, sess);
     st.mix_sid_mute = sess.sid_mute;
     st.mix_strip_mute = sess.strip_mute;
     st.mix_solo_chans = sess.solo_chans;
@@ -7734,8 +7753,38 @@ fn applyCellWrite(
             @max(pat.rows, 1) - 1;
         st.cursor_row = @min(st.cursor_row + w.advance, last);
     }
+    armSendUnit(sess, st, kind, w.cell);
     if (w.preview) |n|
         previewEntry(st, rig, player_inst, jam_hold, kind, n, hold);
+}
+
+/// M33 — WRITING A SEND ARMS ITS UNIT. The console's own rule (dialing
+/// a bypassed knob IS the intent to hear it, `fxedit.zig`), moved to
+/// the grid: a cell that says "40% into the DELAY" against a bypassed
+/// delay would be silent, and silence is the one thing an effect must
+/// never be by accident.
+///
+/// It is the EDIT that arms, not the transport — so the fact lands in
+/// the `.zon` where a saved fact belongs, `^Z` on the MIXER scope takes
+/// it back, and the playing transport is left doing what M17 says it
+/// does: reading the room, never writing it.
+fn armSendUnit(sess: *Session, st: *hud.State, kind: patedit.ColKind, cell: itf.Cell) void {
+    const d = patedit.duetSend(kind, cell) orelse return;
+    if (sess.room.fx.isOn(d.unit)) return;
+    var k = sess.room.fx;
+    switch (d.unit) {
+        .delay => k.delay.on = true,
+        .reverb => k.reverb.on = true,
+        .chorus => k.chorus.on = true,
+        .drive => k.drive.on = true,
+    }
+    applyFxUnit(sess, st, d.unit, k);
+    var buf: [96]u8 = undefined;
+    st.setStatus(std.fmt.bufPrint(
+        &buf,
+        "SEND {c} armed the {s} - it was bypassed, so this cell would have been silent",
+        .{ std.ascii.toUpper(fx.sendLetterOf(d.unit)), fx.unitName(d.unit) },
+    ) catch "send unit armed");
 }
 
 /// Store an SWM-cell Write into the live SwModule rows — the same
@@ -8719,6 +8768,15 @@ fn fxPickDrill(sess: *Session, st: *hud.State, sub: fxpick.Kind) void {
     const from = st.fxpick.kind;
     const from_sel = st.fxpick.sel;
     const tgt = editTarget(st, sess);
+    // M33 — THE DOOR THAT REFUSES. The DUET FX row sits in the SW
+    // dialect's list, which the SWM grid shares with the SD columns —
+    // but a `.swm` row is four bytes that all go to a C64, so there is
+    // nowhere to put a send there. Say that, rather than open a list
+    // whose every pick would have to fail.
+    if (sub == .duet and tgt == .sw_cell) {
+        st.setStatus("DUET FX are the mixer's own - a .swm row has no byte for them (a SID has no reverb). SID columns in a duet do.");
+        return;
+    }
     const cur: u8 = if (sub.isIt()) blk: {
         const cell = switch (tgt) {
             .cell => |t| itCellAt(sess, st, t.row),
@@ -8759,6 +8817,10 @@ fn fxPickCommit(
 ) void {
     var buf: [96]u8 = undefined;
     const tgt = editTarget(st, sess);
+    // M33: which units were bypassed BEFORE this pick, so the receipt
+    // can say that placing the cell armed one (`armSendUnit` sets its
+    // own status, and this road's receipt lands after it)
+    const fx_before = sess.room.fx;
     // THE KEEP RULE (m64, s50): when the pick resolves to the byte the
     // cell ALREADY holds, nothing is stored and nothing is recorded —
     // a no-op record would make the next ^Z look broken. `kept` carries
@@ -8791,7 +8853,26 @@ fn fxPickCommit(
             // is a SECOND byte, which applyIt carries on its own), so
             // `byte` stays the entry's own code down that road
             var byte: u8 = e.code;
-            if (t.kind == .it and !st.fxpick.kind.isIns()) {
+            if (st.fxpick.kind == .duet) {
+                // M33: the list addresses a UNIT and the column picks
+                // the byte — the one place the two dialects' spellings
+                // are resolved. A cell that was not a send yet and has
+                // no parameter starts at the console's own default,
+                // because `a00` is a command that does nothing.
+                const unit: fx.Unit = @enumFromInt(e.code);
+                // the amount the cell already carries — its own if it
+                // was a send, whatever the old effect's parameter was
+                // otherwise (the picker's "big keeps its val" rule),
+                // and the console's default where there is nothing.
+                const amt: u8 = if (patedit.duetSend(t.kind, cell)) |d|
+                    d.val
+                else if (cell.fxparam != 0)
+                    @min(cell.fxparam, fx.SEND_MAX)
+                else
+                    fxedit.SEND_DEFAULT;
+                cell.fx = fx.sendFxByte(if (t.kind == .sd) .sd else .it, unit);
+                cell.fxparam = fx.sendParam(unit, amt);
+            } else if (t.kind == .it and !st.fxpick.kind.isIns()) {
                 // THE IT DIALECT — the reducer owns the byte rules
                 cell = fxpick.applyIt(st.fxpick.kind, cell, e);
             } else {
@@ -8815,11 +8896,16 @@ fn fxPickCommit(
         },
     }
     // the receipt teaches: the effect's own spelling, name and parameter
-    var kbuf: [16]u8 = undefined;
-    const tail: []const u8 = if (kept) |k|
+    var kbuf: [24]u8 = undefined;
+    var tail: []const u8 = if (kept) |k|
         std.fmt.bufPrint(&kbuf, " - {X:0>2} kept", .{k}) catch ""
     else
         "";
+    if (st.fxpick.kind == .duet) {
+        const u: fx.Unit = @enumFromInt(e.code);
+        if (!fx_before.isOn(u) and sess.room.fx.isOn(u))
+            tail = std.fmt.bufPrint(&kbuf, " - {s} ARMED", .{fx.unitName(u)}) catch "";
+    }
     st.setStatus(if (e.label.len != 0)
         std.fmt.bufPrint(&buf, "{s} {s}: {s}{s}", .{ e.label, e.name, e.desc, tail }) catch e.name
     else
@@ -9082,6 +9168,10 @@ const Session = struct {
     /// in main's .run branch, always passed by pointer).
     room: dsp.Room = .{},
     room_gen: std.atomic.Value(u32) = std.atomic.Value(u32).init(1),
+    /// THE AUTOMATION LAYER (M33): the sends the GRID wrote, over the
+    /// room's own amounts. The transport is its only writer and it is
+    /// never saved — a performance, not a document (see `fx.Auto`).
+    auto: fx.Auto = .{},
     master_chain: dsp.MasterChain = .{},
     /// THE SEND FX RACK (M32) — about a megabyte of delay lines and
     /// tank buffers, so it lives on the HEAP and the Session holds the
@@ -9251,6 +9341,7 @@ fn buildGraph(
         p.* = pl.Player.init(m, SAMPLE_RATE);
         p.loop_song = true;
         p.wireRoom(&sess.room, &sess.room_gen); // M17: before the device
+        p.wireAuto(&sess.auto); // M33: ... and where the grid's sends land
         sess.player_inst = p;
         audio.active_player = p;
     }
@@ -9348,6 +9439,7 @@ fn buildGraph(
     // faders and the MASTER chain read the same Room the player does,
     // and the callback runs the chain after both renderers.
     engine.wireRoom(&sess.room, &sess.room_gen);
+    engine.wireAuto(&sess.auto);
     sess.master_chain.wire(&sess.room, &sess.room_gen, SAMPLE_RATE);
     audio.active_master = &sess.master_chain;
     // M32: ... and the SEND FX rack, between the two. It is built ONCE
@@ -9451,7 +9543,7 @@ fn syncStateContent(
     st.sid_files = sess.swi_pool.names;
     st.swi_dirty = sess.swi_pool.dirty;
     // THE MIXER's mirrors (M17) — the meters ride the frame loop
-    st.mix_room = sess.room;
+    mixMirror(st, sess);
     st.mix_sid_mute = sess.sid_mute;
     st.mix_strip_mute = sess.strip_mute;
     st.mix_solo_chans = sess.solo_chans;
@@ -10883,7 +10975,8 @@ fn applyExportSwm(
         st.setStatusImportant(msg);
         return;
     };
-    const bent = stats.dropped_tempo_fx + stats.wrapped_notes + stats.dangling_ins;
+    const bent = stats.dropped_tempo_fx + stats.wrapped_notes + stats.dangling_ins +
+        stats.dropped_duet_fx;
     const msg = (if (bent > 0)
         std.fmt.bufPrint(&sbuf, "exported {s} - {d} ptn, {d} bent (--export-swm details)", .{
             std.fs.path.basename(real_path), stats.patterns, bent,
@@ -10963,6 +11056,10 @@ fn printExportNotes(stats: *const swexport.Stats, tempo: u8, r: ?sidrig.Rig) voi
     if (stats.dropped_tempo_fx > 0) std.debug.print(
         "  note: {d} time-family FX dropped (time belongs to the IT clock — SDx/Txx and the $10-$15 family don't travel)\n",
         .{stats.dropped_tempo_fx},
+    );
+    if (stats.dropped_duet_fx > 0) std.debug.print(
+        "  note: {d} DUET send FX dropped (a/b/c/d drive DUET's own room — a SID has no reverb to send to)\n",
+        .{stats.dropped_duet_fx},
     );
     if (stats.wrapped_notes > 0) std.debug.print(
         "  note: {d} notes octave-wrapped into SW's C-1..A#8\n",
@@ -15133,7 +15230,7 @@ fn runSession(
         // the mixer page last computed — and the peaks it does not
         // swap-read keep max-accumulating, so the first frame back
         // would have shown a spike that was minutes old.
-        st.mix_room = sess.room;
+        mixMirror(&st, sess);
         st.mix_sid_mute = sess.sid_mute;
         st.mix_strip_mute = sess.strip_mute;
         st.mix_solo_chans = sess.solo_chans;

@@ -128,6 +128,34 @@ what lets carried counts play their extra passes).
 | patloop-breakinflight.it | 30 (3.60 s) | A Cxx fires while a FOREIGN channel's count is in flight — only a loop jump on the same row suppresses a break. schismtracker suppresses here (any in-flight count); the oracle says fire, and the oracle wins. |
 | patloop-pastend.it | 22 (2.64 s) | LoopStartAfterPatternEnd: pat1's SB1 inherits target 8 ≥ its 4 rows, so the loop falls through to the NEXT ORDER, row 0. |
 
+## sends.it + sends.zon — the grid's own SEND FX (M33)
+
+Authored by `mkit.py send-demo` (session 66). **One song, two channels
+holding the SAME steady tone**, so the pair is its own control: channel
+1 is dry, channel 2 opens `b64` (SEND B -> REVERB, 100) at row 0 and
+shuts it with `b00` at row $20. `sends.zon` is the other half — it arms
+the REVERB and dials NOTHING from the console, so every drop of wet in
+a render came from the grid.
+
+**The A/B is the file against itself.** Render `sends.zon`, then the
+same file with `.on = false`, and subtract: the difference IS the wet.
+
+```
+ t  dry   wet(on-off)        row $20 lands at 3.84 s
+ 0  3200     4253            the send is open ...
+ 3  3201     4013
+ 4  3199     2414            ... and the grid shut it: the tail rings out
+ 6  3199      192
+```
+
+**It is also the compat pin.** The two send cells hold effect byte
+`$1B` — one of the three past `Z` that MEASUREMENT (not the spec) says
+OpenMPT ignores. Render this file and a copy with the cells removed
+through `openmpt123 --render --no-float --dither 0` and the two WAVs
+are **byte-identical**: our command is invisible over there. The same
+test on `$1D` is why that byte is not ours — OpenMPT silences the
+channel at parameter `$64`.
+
 ## swm/ — SID-Wizard modules, all four formats
 
 The SWM corpus is vendored from `../SID-Wizard-1.97-sources-examples`

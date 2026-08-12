@@ -438,6 +438,11 @@ pub const Player = struct {
     /// feed. null = no rack = no taps = the pre-FX code path, byte for
     /// byte. Wired beside the room, before the device runs.
     fx: ?*fxm.FxRack = null,
+    /// THE AUTOMATION LAYER (M33): the sends this transport wrote from
+    /// the grid, over the room's own amounts. Wired beside the room and
+    /// the rack; null = no automation = M32's code exactly. The player
+    /// is its only WRITER (row time, audio thread).
+    auto: ?*fxm.Auto = null,
     /// Audio-side copies of the send AMOUNTS as gains, zeroed wherever
     /// the unit is bypassed (`loadRoom`) — so the mix loop asks "does
     /// this channel feed anything" and never "is the delay armed".
@@ -586,6 +591,56 @@ pub const Player = struct {
         self.room_seen = std.math.maxInt(u32); // re-read the amounts
     }
 
+    /// UI thread, before the device runs: the layer the GRID's sends
+    /// land in (M33). The storage outlives restarts — `restart` clears
+    /// its contents, never its address, exactly like the visited map.
+    pub fn wireAuto(self: *Player, auto: *fxm.Auto) void {
+        self.auto = auto;
+        auto.clear();
+        self.room_seen = std.math.maxInt(u32); // re-read the amounts
+    }
+
+    /// A send written from the grid, on the strip this COLUMN pours
+    /// into: an IT channel is its own strip, an SD column is its CHIP's
+    /// (reSID sums three voices into one output — see fx.Auto). The
+    /// override lands in the layer, then the gains this player mixes
+    /// with are recomputed; the chips' own copies ride `auto.gen`,
+    /// which every setter bumps.
+    fn writeSend(self: *Player, ci: usize, unit: fxm.Unit, val: u8) void {
+        const auto = self.auto orelse return;
+        if (self.isSidChan(ci)) {
+            const chip = self.chipOfChan(ci) orelse return;
+            auto.setChip(chip, unit, val);
+        } else {
+            auto.setChan(ci, unit, val);
+            const r = self.room orelse return;
+            self.chan_send_g[ci] = fxm.gainsOf(
+                fxm.autoChan(self.auto, ci, r.chan_send[ci]),
+                &r.fx,
+            );
+            if (fxm.anyGain(self.chan_send_g[ci])) self.any_chan_send = true;
+        }
+    }
+
+    /// Where a channel sits in the array, for the handlers that are
+    /// handed the channel and need its NUMBER (S7x's past-note actions
+    /// were the first; the grid's sends are the second).
+    fn chanIndexOf(self: *const Player, ch: *const Channel) usize {
+        return (@intFromPtr(ch) - @intFromPtr(&self.channels[0])) / @sizeOf(Channel);
+    }
+
+    /// Which chip owns this SD column — the reverse of `sid_voice_chan`,
+    /// asked at row time only.
+    fn chipOfChan(self: *const Player, ci: usize) ?usize {
+        for (self.sid_voice_chan, 0..) |map, chip| {
+            if (self.sids[chip] == null) continue;
+            for (map) |c| {
+                if (c == ci) return chip;
+            }
+        }
+        return null;
+    }
+
     /// The taps parallel to a span that starts `base` frames into the
     /// buffer this player was handed.
     fn tapsAt(self: *Player, base: usize, frames: usize) fxm.Taps {
@@ -628,7 +683,7 @@ pub const Player = struct {
         // one hoisted bool in the mix loop.
         var any_cs = false;
         for (&self.chan_send_g, 0..) |*g, i| {
-            g.* = fxm.gainsOf(r.chan_send[i], &r.fx);
+            g.* = fxm.gainsOf(fxm.autoChan(self.auto, i, r.chan_send[i]), &r.fx);
             any_cs = any_cs or fxm.anyGain(g.*);
         }
         self.any_chan_send = any_cs;
@@ -652,6 +707,7 @@ pub const Player = struct {
         const room = self.room;
         const room_gen = self.room_gen;
         const fx = self.fx;
+        const auto = self.auto;
         const visited = self.visited;
         self.* = Player.init(mod, rate);
         self.loop_song = loop_song;
@@ -667,6 +723,11 @@ pub const Player = struct {
         self.room = room;
         self.room_gen = room_gen;
         self.fx = fx;
+        // A fresh transport is a fresh performance (M33): the grid's
+        // sends start clear, which is what makes an offline render of
+        // the same song the same bytes every time.
+        self.auto = auto;
+        if (auto) |a| a.clear();
         self.swm_call_fn = swm_call_fn;
         self.swm_call_ctx = swm_call_ctx;
         self.swm_fspeed = swm_fspeed;
@@ -1133,7 +1194,9 @@ pub const Player = struct {
     fn sdRowIn(cell: itf.Cell, delay: u8) swhy.RowIn {
         var r = swhy.RowIn{ .note = cell.note, .ins = cell.ins, .delay = delay };
         switch (patedit.decodeSdFx(cell)) {
-            .none => {},
+            // a DUET send is not a SW byte: the room hears it (M33,
+            // processRowEffects), the chip never does
+            .none, .duet => {},
             .big => |b| {
                 r.fx = b.fx;
                 r.val = b.val;
@@ -1301,7 +1364,14 @@ pub const Player = struct {
             // SEx/SBx row flow) and $14 Txx, both excluded from the SW
             // vocabulary on principle (IT owns time). Anything else would
             // collide: dialect $01/$02/$03 are IT Axx/Bxx/Cxx.
-            if (self.isSidChan(ci) and !sdTimeFx(cell.fx)) continue;
+            if (self.isSidChan(ci)) {
+                // ... and DUET's own four (M33), which are neither: the
+                // dialect's bytes for them are the SW player's DEAD
+                // aliases, so nothing about them reaches the chip.
+                if (fxm.sendUnitOf(.sd, cell.fx, cell.fxparam)) |u|
+                    self.writeSend(ci, u, fxm.sendAmount(cell.fxparam));
+                if (!sdTimeFx(cell.fx)) continue;
+            }
 
             // tone portamento flags before trigger
             ch.toneporta = (cell.fx == fxIdx('G') or cell.fx == fxIdx('L') or
@@ -1872,6 +1942,15 @@ pub const Player = struct {
     fn handleEffect(self: *Player, ch: *Channel, tick0: bool) void {
         const cell = ch.cell;
         if (cell.fx == 0) return;
+        // M33 — THE FOUR LETTERS PAST Z. Ahead of the switch because
+        // they are not IT's letters at all: `A..Z` spends $01-$1A and
+        // these live in the space every loader keeps but no tracker
+        // spells. One write per row, at tick 0, like every other
+        // set-a-value command.
+        if (fxm.sendUnitOf(.it, cell.fx, cell.fxparam)) |u| {
+            if (tick0) self.writeSend(self.chanIndexOf(ch), u, fxm.sendAmount(cell.fxparam));
+            return;
+        }
         const param = cell.fxparam;
         const x: i32 = param >> 4;
         const y: i32 = param & 0xF;
@@ -4683,6 +4762,98 @@ test "I.2e: the dot lights in a fresh duet - live-armed envelope, ring jam, idle
     const pos = p.env_pos_pub[0].load(.monotonic);
     try std.testing.expect(pos != ENV_POS_NONE);
     try std.testing.expect(pos <= 24); // on the curve, not past it
+}
+
+test "M33: the grid's sends move the strip's gains, and only while playing" {
+    const gpa = std.testing.allocator;
+    const m = try itf.Module.createSeeded(gpa, "sends");
+    defer m.deinit();
+    const W = itf.MAX_CHANNELS;
+    const cells = m.patterns[0].cells;
+    // channel 0: SEND B (reverb) 40 at row 0, then 0 at row 4.
+    // channel 1: SEND A (delay) $64 = the full 100 at row 0.
+    cells[0 * W + 0] = .{ .fx = fxm.IT_SEND_FX[1], .fxparam = fxm.sendParam(.reverb, 40) };
+    cells[4 * W + 0] = .{ .fx = fxm.IT_SEND_FX[1], .fxparam = fxm.sendParam(.reverb, 0) };
+    cells[0 * W + 1] = .{ .fx = fxm.IT_SEND_FX[0], .fxparam = fxm.sendParam(.delay, 100) };
+
+    var room = dsp.Room{};
+    room.fx.delay.on = true;
+    room.fx.reverb.on = true;
+    room.chan_send[0] = .{ 0, 10, 0, 0 }; // the console's own reverb send
+    var gen = std.atomic.Value(u32).init(1);
+    var auto = fxm.Auto{};
+
+    const p = try gpa.create(Player);
+    defer gpa.destroy(p);
+    p.* = Player.init(m, 48000);
+    p.wireRoom(&room, &gen);
+    p.wireAuto(&auto);
+    p.playing.store(true, .release);
+    p.loadRoom();
+
+    // before a row runs, the console's number is the whole truth
+    try std.testing.expectApproxEqAbs(@as(f32, 0.10), p.chan_send_g[0][1], 1e-6);
+
+    p.processTick(); // row 0
+    try std.testing.expectApproxEqAbs(@as(f32, 0.40), p.chan_send_g[0][1], 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f32, 1.00), p.chan_send_g[1][0], 1e-6);
+    // the room itself was never touched — a performance, not an edit
+    try std.testing.expectEqual(@as(u8, 10), room.chan_send[0][1]);
+
+    // ... and a later row takes it back down to nothing (not back to 10)
+    var tick: u32 = 0;
+    while (tick < 4 * 6) : (tick += 1) p.processTick();
+    try std.testing.expectApproxEqAbs(@as(f32, 0.0), p.chan_send_g[0][1], 1e-6);
+
+    // a fresh transport is a fresh performance: the console rules again
+    p.restart();
+    p.loadRoom();
+    try std.testing.expect(!auto.any);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.10), p.chan_send_g[0][1], 1e-6);
+}
+
+test "M33: an SD column's send is its CHIP's, and never reaches the chip" {
+    const gpa = std.testing.allocator;
+    const m = try itf.Module.createSeeded(gpa, "sdsend");
+    defer m.deinit();
+    var insts = try loadSdfxInsts(gpa);
+    const W = itf.MAX_CHANNELS;
+    const cells = m.patterns[0].cells;
+    // chip 0 owns channels 0-2, chip 1 owns 3-5. The send is written on
+    // VOICE 2 of chip 1 — it must land on chip 1's strip, not chip 0's.
+    cells[0 * W + 5] = .{ .fx = fxm.SD_SEND_FX[2], .fxparam = fxm.sendParam(.chorus, 55) };
+
+    const Cap = struct {
+        var n: usize = 0;
+        fn w(ctx: *anyopaque, addr: u8, val: u8) void {
+            _ = ctx;
+            _ = addr;
+            _ = val;
+            n += 1;
+        }
+    };
+    Cap.n = 0;
+    var a = swhy.HybridSid{ .pool = &insts, .write_fn = Cap.w };
+    var b = swhy.HybridSid{ .pool = &insts, .write_fn = Cap.w };
+    var auto = fxm.Auto{};
+    const p = try gpa.create(Player);
+    defer gpa.destroy(p);
+    p.* = Player.init(m, 48000);
+    p.playing.store(true, .release);
+    p.sids[0] = &a;
+    p.sids[1] = &b;
+    p.sid_mask = 0b111111;
+    p.sid_voice_chan[0] = .{ 0, 1, 2 };
+    p.sid_voice_chan[1] = .{ 3, 4, 5 };
+    p.wireAuto(&auto);
+
+    p.processTick();
+    p.sidTick();
+    try std.testing.expectEqual(@as(u8, fxm.AUTO_NONE), auto.chip[0][2]);
+    try std.testing.expectEqual(@as(u8, 55), auto.chip[1][2]);
+    // the SW side never saw a byte: $18-$1B are its DEAD aliases, and
+    // the decoder forks them off before the hybrid driver runs
+    try std.testing.expectEqual(@as(u8, 0), b.chip.flshift);
 }
 
 test "note frequencies" {

@@ -29,6 +29,12 @@ pub const note_col = Rgb{ .r = 236, .g = 246, .b = 255 };
 pub const ins_col = Rgb{ .r = 120, .g = 200, .b = 255 };
 pub const vol_col = Rgb{ .r = 140, .g = 180, .b = 240 };
 pub const fx_col = Rgb{ .r = 100, .g = 150, .b = 220 };
+/// M33 — DUET's own four send commands (`a`-`d`) wherever a cell shows
+/// one. ONE colour for all four (m64's ruling): the point is not to
+/// tell the units apart — the letter does that — it is to say at a
+/// glance that this is not IT's `Axx`. Green: nothing else in a cell
+/// is, and it is the room's colour on the console's meters.
+pub const fx_duet = Rgb{ .r = 120, .g = 230, .b = 170 };
 pub const dots = Rgb{ .r = 46, .g = 74, .b = 118 };
 pub const rownum = Rgb{ .r = 88, .g = 126, .b = 180 };
 pub const rownum_beat = Rgb{ .r = 150, .g = 200, .b = 255 };

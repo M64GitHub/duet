@@ -308,6 +308,11 @@ pub const Job = struct {
     // why a Job is heap-created and never moves.
     room: dsp.Room,
     room_gen: std.atomic.Value(u32),
+    /// ... and the layer the GRID's sends land in (M33). The job owns
+    /// its own, cleared at wire time, so a bounce hears exactly the
+    /// automation the song writes and nothing the live session left
+    /// behind.
+    auto: fxm.Auto = .{},
     mc: dsp.MasterChain = .{},
     /// THE SEND FX (M32) — allocated only when a unit is actually
     /// armed (a megabyte of delay lines is not worth carrying for a
@@ -379,6 +384,7 @@ pub const Job = struct {
             p.wireVisited(vmap);
             p.playing.store(true, .release);
             p.wireRoom(&self.room, &self.room_gen);
+            p.wireAuto(&self.auto);
         }
         self.mc.wire(&self.room, &self.room_gen, spec.sample_rate);
         // THE STEMS LAW, one axis over (M18: stems carry linear stages
@@ -417,6 +423,7 @@ pub const Job = struct {
                     e.* = sid_eng.SidEngine.init(spec.sample_rate);
                     e.enabled.store(true, .release); // no lanes: player spans clock it
                     e.wireRoom(&self.room, &self.room_gen);
+            e.wireAuto(&self.auto);
                     var rr = r;
                     try wireHybrid(self.alloc, self.p.?, &self.live, e, spec.pool, &rr, spec.sid_mute, &self.chords, &self.chord_bases);
                 }
@@ -432,6 +439,7 @@ pub const Job = struct {
                 // chip faders/EQs and per-voice mutes were dropped offline
                 // while the live session applied them (M18).
                 e.wireRoom(&self.room, &self.room_gen);
+            e.wireAuto(&self.auto);
                 const sp = try self.alloc.create(swplayer.SwPlayer);
                 self.sw_player = sp;
                 sp.* = swplayer.SwPlayer.init(sm, spec.subtune);
@@ -455,6 +463,7 @@ pub const Job = struct {
             // I.4a GAP FIX: runRenderSwm applied NO room and NO sid_mute
             // at all — a .zon's mixer was silently ignored (M18).
             e.wireRoom(&self.room, &self.room_gen);
+            e.wireAuto(&self.auto);
             const sp = try self.alloc.create(swplayer.SwPlayer);
             self.sw_player = sp;
             sp.* = swplayer.SwPlayer.init(sm, spec.subtune);

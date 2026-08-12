@@ -42,6 +42,15 @@ SEMIS = {"C-": 0, "C#": 1, "D-": 2, "D#": 3, "E-": 4, "F-": 5,
          "F#": 6, "G-": 7, "G#": 8, "A-": 9, "A#": 10, "B-": 11}
 
 
+# M33 — DUET's four SEND commands, as `it/format.zig` declares them:
+# a DELAY · b REVERB · c CHORUS · d DRIVE. THREE bytes past Z are free
+# ($1C is OpenMPT's smooth MIDI macro and $1D a live command there —
+# measured, see the format), so a byte carries a PAIR and the
+# parameter's bit 7 picks the half. $1F is held in reserve.
+DUET_SEND_FX = {"a": (0x1B, 0x00), "b": (0x1B, 0x80),
+                "c": (0x1E, 0x00), "d": (0x1E, 0x80)}
+
+
 def note_val(s):
     """'C-5' -> IT file note byte (0..119); OFF/CUT/FADE pass through."""
     if isinstance(s, int):
@@ -179,7 +188,12 @@ class Pattern:
         self.cells = {}  # (row, chan) -> [note, ins, vol, fx, fxparam]
 
     def set(self, row, chan, note=None, ins=0, vol=None, fx=None):
-        """fx: 'D0F' style — letter + two hex digits."""
+        """fx: 'D0F' style — letter + two hex digits.
+
+        CASE MATTERS for a-d: lowercase is DUET's own SEND family (M33,
+        the four effect bytes past Z that no other tracker spells), and
+        uppercase is IT's A..D. That is exactly what the grid draws.
+        """
         assert 0 <= row < self.rows and 0 <= chan < 64
         c = [None, 0, None, 0, 0]
         if note is not None:
@@ -188,8 +202,13 @@ class Pattern:
         if vol is not None:
             c[2] = vol
         if fx:
-            c[3] = ord(fx[0].upper()) - ord("A") + 1
-            c[4] = int(fx[1:], 16)
+            send = DUET_SEND_FX.get(fx[0])
+            if send:
+                c[3], pair = send
+                c[4] = pair | min(int(fx[1:], 16), 100)
+            else:
+                c[3] = ord(fx[0].upper()) - ord("A") + 1
+                c[4] = int(fx[1:], 16)
         self.cells[(row, chan)] = c
 
     def pack(self):
@@ -455,6 +474,30 @@ def hybrid_demo(path):
         p.set(r, CH_BELL, note=n, ins=3)
     p.set(62, CH_BELL, note="OFF")
 
+    s.orders = [0]
+    n = s.write(path)
+    print(f"wrote {path} ({n} bytes)")
+
+
+def send_demo(path):
+    """M33 THE SENDS FROM THE GRID: one voice, one send, written twice.
+
+    Channel 1 holds a long tone; channel 2 holds the SAME tone with the
+    REVERB send opened to 100 at row 0 and shut at row 32 — so the two
+    halves of one render are the A/B, and no second file is needed.
+
+    Play with:  duet tests/corpus/sends.zon   (the .zon arms the reverb)
+    """
+    s = Song("m33 send automation", speed=6, tempo=125)
+    tn = s.add_sample("tone", tone(period=48, cycles=900))
+
+    p = s.pattern(rows=64)
+    DRY, WET = 0, 1
+    for r in (0, 32):
+        p.set(r, DRY, note="C-5", ins=tn)
+    # the send OPENS on the first half and SHUTS on the second
+    p.set(0, WET, note="C-5", ins=tn, fx="b64")   # SEND B -> REVERB, $64 = 100
+    p.set(32, WET, note="C-5", ins=tn, fx="b00")  # ... and back to nothing
     s.orders = [0]
     n = s.write(path)
     print(f"wrote {path} ({n} bytes)")
@@ -1155,6 +1198,9 @@ def patloop_corpus(dirpath):
 def main():
     if len(sys.argv) == 3 and sys.argv[1] == "hybrid-demo":
         hybrid_demo(sys.argv[2])
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "send-demo":
+        send_demo(sys.argv[2])
         return
     if len(sys.argv) == 3 and sys.argv[1] == "co-demo":
         co_demo(sys.argv[2])

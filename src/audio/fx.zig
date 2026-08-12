@@ -32,6 +32,9 @@
 
 const std = @import("std");
 const dsp = @import("dsp.zig");
+/// M33 only: the four `.it` effect bytes the grid's sends ride, kept
+/// where the format spells them (a pure module — no cycle here).
+const itf = @import("../it/format.zig");
 
 /// DELAY · REVERB · CHORUS · DRIVE. The order is the page order, the
 /// send-row order (A/B/C/D) and the `.zon` order — one list, so a unit
@@ -189,6 +192,210 @@ pub const Knobs = struct {
 
 pub const RET_MIN_DB: f32 = -24.0;
 pub const RET_MAX_DB: f32 = 12.0;
+
+// ================================================== M33: the grid's sends
+//
+// THE LETTERS PAST Z. A send is a room knob, so it holds still for the
+// whole song — until the GRID writes it, which is what makes an FX part
+// of the arrangement instead of the mix. The command needed a free
+// effect byte, and `Zxx` is not one: DUET has played it as IT's filter
+// macro since I.3d and the `flt-*` oracle rows ride on it.
+//
+// **WHAT IS FREE, AND HOW IT WAS DECIDED.** IT's effect byte is masked
+// `& 0x1f` by every loader, so `A..Z` spends 26 of 31 and five are
+// left. `it/format.zig` carries the full finding: `$1C` is OpenMPT's
+// `\`, `$1D` is a LIVE command over there (measured: `$64` silences
+// the channel), and **`$1B`/`$1E`/`$1F` are inert at every parameter**.
+// So three bytes carry four sends: the amount is 0..100 = seven bits,
+// and the parameter's bit 7 picks which of a PAIR the cell means.
+// `$1F` stays in reserve.
+//
+// **SD columns get their own two.** They are IT cells wearing the SW
+// face (patedit's dialect), and the SW big-FX space is full — but
+// `$17-$1B` are DEAD ALIASES of `$1C` in the real player, `$17` is
+// already the small-FX escape, so `$18`/`$19` carry the pairs and
+// `$1A`/`$1B` are the reserve. That is why the tables below differ:
+// **the LETTER is the law and the byte is dialect-local**, exactly
+// like the escape.
+//
+// **The SWM grid gets nothing** (m64's ruling): a `.swm` row is four
+// bytes with no hole in them, and every one of them goes to a C64 that
+// has never heard of a reverb.
+
+/// What the grid calls each unit — the console's own send-row letters
+/// (A DELAY · B REVERB · C CHORUS · D DRIVE), lowercased so a glance
+/// cannot confuse them with IT's `Axx`-`Dxx`. The grid draws them in
+/// their own colour for the same reason (m64, s66).
+pub const SEND_LETTERS = itf.DUET_SEND_LETTERS;
+
+/// The effect byte per unit on a plain IT column — declared where an
+/// `.it` effect byte belongs (`it/format.zig`, which also spells it).
+/// Two units share each byte and the parameter's bit 7 tells them
+/// apart.
+pub const IT_SEND_FX = [N_UNITS]u8{
+    itf.DUET_SEND_FX[0], itf.DUET_SEND_FX[0],
+    itf.DUET_SEND_FX[1], itf.DUET_SEND_FX[1],
+};
+
+/// ... and on an SD column, where the free bytes are the SW player's
+/// dead aliases instead.
+pub const SD_SEND_FX = [N_UNITS]u8{ 0x18, 0x18, 0x19, 0x19 };
+
+/// The parameter's bit 7 = the second unit of the pair; bits 0-6 the
+/// amount. Never drawn, never typed — see `it/format.zig`.
+pub const SEND_PAIR = itf.DUET_SEND_PAIR;
+pub const SEND_VAL = itf.DUET_SEND_VAL;
+
+/// Which grid a cell came out of. The bytes fork here and nowhere else.
+pub const Dialect = enum { it, sd };
+
+fn sendTable(d: Dialect) [N_UNITS]u8 {
+    return switch (d) {
+        .it => IT_SEND_FX,
+        .sd => SD_SEND_FX,
+    };
+}
+
+pub fn sendFxByte(d: Dialect, u: Unit) u8 {
+    return sendTable(d)[@intFromEnum(u)];
+}
+
+/// The parameter a send stores: the pair bit for `b`/`d`, and the
+/// amount railed at the 0..100 the console shows.
+pub fn sendParam(u: Unit, amount: u8) u8 {
+    const pair: u8 = if (@intFromEnum(u) & 1 != 0) SEND_PAIR else 0;
+    return pair | @min(amount, SEND_MAX);
+}
+
+pub fn sendAmount(param: u8) u8 {
+    return @min(param & SEND_VAL, SEND_MAX);
+}
+
+/// The unit this cell drives in this dialect, or null for "not one of
+/// ours" — the one question the player, the grid, the picker and the
+/// dumps all ask. BOTH bytes are needed: the effect names the pair and
+/// the parameter picks the half.
+pub fn sendUnitOf(d: Dialect, fx_byte: u8, param: u8) ?Unit {
+    if (fx_byte == 0) return null;
+    const tbl = sendTable(d);
+    for (tbl, 0..) |b, i| {
+        if (b != fx_byte) continue;
+        const second = param & SEND_PAIR != 0;
+        return @enumFromInt((i & ~@as(usize, 1)) + @intFromBool(second));
+    }
+    return null;
+}
+
+pub fn sendLetterOf(u: Unit) u8 {
+    return SEND_LETTERS[@intFromEnum(u)];
+}
+
+/// The three-letter name the picker and the hint lines use.
+pub fn unitName(u: Unit) []const u8 {
+    return switch (u) {
+        .delay => "DELAY",
+        .reverb => "REVERB",
+        .chorus => "CHORUS",
+        .drive => "DRIVE",
+    };
+}
+
+// -------------------------------------------------------- the automation
+
+/// THE AUTOMATION LAYER (M33). A send written from the grid is a
+/// PERFORMANCE, not an edit: it never touches `dsp.Room`, so M17's
+/// ownership line holds exactly — the room stays the USER's, and what
+/// the transport writes lives here, on top of it, until the transport
+/// restarts.
+///
+/// Consequences worth having in one place:
+///   - `^Z` has nothing to take back. The undoable act is the CELL
+///     (scope `.pattern`) or the KNOB (scope `.mixer`); a performance is
+///     neither.
+///   - an offline render is deterministic: `restart()` clears every
+///     override, so a bounce hears the same rows write the same values.
+///   - the `.zon` never grows a fact nobody typed.
+///
+/// It is written by the AUDIO thread (at row time) and read by the audio
+/// thread (the PCM mix and the chip render, both inside the same
+/// callback). The UI only ever reads it, to show a moving number — hence
+/// the plain bytes and the generation, not a lock.
+pub const AUTO_NONE: u8 = 0xFF;
+pub const AUTO_CHANNELS: usize = 64; // mirrors itf.MAX_CHANNELS
+pub const AUTO_CHIPS: usize = 4; // mirrors engine.MAX_SIDS
+
+pub const Auto = struct {
+    /// per IT channel — the strip a PCM column pours into
+    chan: [AUTO_CHANNELS][N_UNITS]u8 = @splat(@splat(AUTO_NONE)),
+    /// per CHIP — where an SD column's send lands, because reSID sums
+    /// three voices into one output and a per-voice send would need a
+    /// per-voice chip. Three columns share one knob; the last row to
+    /// write it wins.
+    chip: [AUTO_CHIPS][N_UNITS]u8 = @splat(@splat(AUTO_NONE)),
+    /// bumped by every write, so a consumer that CACHES gains (the SID
+    /// engine does) knows to re-read without polling 16 bytes a span.
+    gen: std.atomic.Value(u32) = std.atomic.Value(u32).init(1),
+    /// Is anything overridden at all? One hoisted bool: a song with no
+    /// send commands never pays for the layer.
+    any: bool = false,
+
+    pub fn clear(self: *Auto) void {
+        self.chan = @splat(@splat(AUTO_NONE));
+        self.chip = @splat(@splat(AUTO_NONE));
+        self.any = false;
+        _ = self.gen.fetchAdd(1, .release);
+    }
+
+    pub fn setChan(self: *Auto, ci: usize, u: Unit, val: u8) void {
+        if (ci >= AUTO_CHANNELS) return;
+        self.chan[ci][@intFromEnum(u)] = @min(val, SEND_MAX);
+        self.any = true;
+        _ = self.gen.fetchAdd(1, .release);
+    }
+
+    pub fn setChip(self: *Auto, chip: usize, u: Unit, val: u8) void {
+        if (chip >= AUTO_CHIPS) return;
+        self.chip[chip][@intFromEnum(u)] = @min(val, SEND_MAX);
+        self.any = true;
+        _ = self.gen.fetchAdd(1, .release);
+    }
+
+    /// The amounts a strip actually plays: the grid's where it wrote
+    /// one, the console's everywhere else. THE one derivation — the
+    /// mixer, the engine and the page all go through it.
+    pub fn amountsChan(self: *const Auto, ci: usize, room: [N_UNITS]u8) [N_UNITS]u8 {
+        if (ci >= AUTO_CHANNELS) return room;
+        return merge(self.chan[ci], room);
+    }
+
+    pub fn amountsChip(self: *const Auto, chip: usize, room: [N_UNITS]u8) [N_UNITS]u8 {
+        if (chip >= AUTO_CHIPS) return room;
+        return merge(self.chip[chip], room);
+    }
+
+    fn merge(over: [N_UNITS]u8, room: [N_UNITS]u8) [N_UNITS]u8 {
+        var out = room;
+        for (over, 0..) |o, i| {
+            if (o != AUTO_NONE) out[i] = o;
+        }
+        return out;
+    }
+};
+
+/// A strip's amounts with an OPTIONAL automation layer folded in — the
+/// null case is every path that has no transport (unit tests, the
+/// standalone renders), and it is the M32 code exactly.
+pub fn autoChan(a: ?*const Auto, ci: usize, room: [N_UNITS]u8) [N_UNITS]u8 {
+    const auto = a orelse return room;
+    if (!auto.any) return room;
+    return auto.amountsChan(ci, room);
+}
+
+pub fn autoChip(a: ?*const Auto, chip: usize, room: [N_UNITS]u8) [N_UNITS]u8 {
+    const auto = a orelse return room;
+    if (!auto.any) return room;
+    return auto.amountsChip(chip, room);
+}
 
 /// A strip's four send amounts as GAINS, with the units that are not
 /// live zeroed out — so "does this strip need a tap at all" is one
@@ -1014,6 +1221,63 @@ pub const FxRack = struct {
 // ---------------------------------------------------------------- tests
 
 const t = std.testing;
+
+test "M33: the two dialects' bytes are free where they live, and the letters are not" {
+    // IT: past Z ($1A), inside the & 0x1f window, and never the two
+    // bytes the measurement took away ($1C OpenMPT's, $1D live there)
+    for (IT_SEND_FX) |b| {
+        try t.expect(b > 0x1A and b <= 0x1F);
+        try t.expect(b != 0x1C and b != 0x1D);
+    }
+    // SD: the SW player's DEAD aliases ($17-$1B), never the escape
+    for (SD_SEND_FX) |b| {
+        try t.expect(b >= 0x18 and b <= 0x1B);
+        try t.expect(b != 0x17);
+    }
+    // a PAIR per byte, and four distinct letters
+    try t.expectEqual(IT_SEND_FX[0], IT_SEND_FX[1]);
+    try t.expectEqual(IT_SEND_FX[2], IT_SEND_FX[3]);
+    try t.expect(IT_SEND_FX[0] != IT_SEND_FX[2]);
+    try t.expectEqual(SD_SEND_FX[0], SD_SEND_FX[1]);
+    try t.expect(SD_SEND_FX[0] != SD_SEND_FX[2]);
+    for (0..N_UNITS) |i| {
+        for (i + 1..N_UNITS) |j| try t.expect(SEND_LETTERS[i] != SEND_LETTERS[j]);
+    }
+    // the round trip both ways, per dialect, amount and all
+    inline for (.{ Dialect.it, Dialect.sd }) |d| {
+        inline for (.{ Unit.delay, Unit.reverb, Unit.chorus, Unit.drive }) |u| {
+            const prm = sendParam(u, 40);
+            try t.expectEqual(u, sendUnitOf(d, sendFxByte(d, u), prm).?);
+            try t.expectEqual(@as(u8, 40), sendAmount(prm));
+        }
+        try t.expect(sendUnitOf(d, 0, 0) == null);
+        try t.expect(sendUnitOf(d, 1, 0) == null); // $01 is A / SLIDE UP
+        try t.expect(sendUnitOf(d, 0x1D, 0) == null); // ... and OpenMPT's
+    }
+    try t.expectEqual(@as(u8, SEND_MAX), sendAmount(0xFF)); // the rail
+}
+
+test "M33: the automation layer is an overlay, and clear hands the room back" {
+    var a = Auto{};
+    const room = [N_UNITS]u8{ 10, 20, 0, 0 };
+    // nothing written: the console's own numbers, untouched
+    try t.expectEqual(room, autoChan(&a, 3, room));
+    try t.expectEqual(room, autoChip(&a, 1, room));
+
+    a.setChan(3, .reverb, 55);
+    try t.expectEqual([N_UNITS]u8{ 10, 55, 0, 0 }, autoChan(&a, 3, room));
+    try t.expectEqual(room, autoChan(&a, 4, room)); // the neighbour is not moved
+    a.setChip(1, .drive, 200); // over the rail: clamped where it lands
+    try t.expectEqual(@as(u8, SEND_MAX), a.chip[1][3]);
+
+    const before = a.gen.load(.acquire);
+    a.clear();
+    try t.expect(a.gen.load(.acquire) != before); // the engine must re-read
+    try t.expect(!a.any);
+    try t.expectEqual(room, autoChan(&a, 3, room));
+    // and a null layer is M32 exactly
+    try t.expectEqual(room, autoChan(null, 3, room));
+}
 
 fn rms(buf: []const f32) f32 {
     var acc: f64 = 0;
