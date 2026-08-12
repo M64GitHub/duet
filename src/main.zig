@@ -67,6 +67,14 @@ comptime {
         @intFromEnum(sid_eng.Model.mos6581));
     std.debug.assert(@intFromEnum(sidrig.Model.mos8580) ==
         @intFromEnum(sid_eng.Model.mos8580));
+    // ... and the same pairing for THE SAMPLING KNOB (s64): the rig's
+    // three stops are reSID's first three methods, in reSID's order.
+    std.debug.assert(@intFromEnum(sidrig.Quality.fast) ==
+        @intFromEnum(sid_eng.Sampling.fast));
+    std.debug.assert(@intFromEnum(sidrig.Quality.interpolate) ==
+        @intFromEnum(sid_eng.Sampling.interpolate));
+    std.debug.assert(@intFromEnum(sidrig.Quality.resample) ==
+        @intFromEnum(sid_eng.Sampling.resample));
 }
 
 /// THE DUET TEMPLATE'S RIG: four PCM columns and one chip AT ITS FIXED
@@ -476,6 +484,9 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
     // 8580, SID-Wizard's home chip; --sid-test stays 6581 = the M5
     // regression numbers).
     var sid_model: ?sid_eng.Model = null;
+    // s64: the reSID sampling method, when the COMMAND LINE names one.
+    // Null = whatever the project (or the default) says.
+    var sid_quality: ?sidrig.Quality = null;
     var module_path: ?[]const u8 = null;
     var swm_path: ?[]const u8 = null;
     var project_path: ?[]const u8 = null;
@@ -584,6 +595,15 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 .mos8580
             else
                 return usageError("--sid-model <6581|8580>");
+            i += 1;
+        } else if (std.mem.eql(u8, a, "--sid-quality")) {
+            // s64 — the rig-wide reSID sampling method. The FILE's own
+            // choice wins unless this says otherwise, same rule as
+            // --sid-model, so an A/B is one flag and never an edit.
+            if (i + 1 >= args.len)
+                return usageError("--sid-quality <fast|interpolate|resample>");
+            sid_quality = sidrig.Quality.parse(args[i + 1]) orelse
+                return usageError("--sid-quality <fast|interpolate|resample>");
             i += 1;
         } else if (std.mem.eql(u8, a, "--seconds")) {
             if (i + 1 >= args.len) return usageError("--seconds <n|mm:ss>");
@@ -961,6 +981,15 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
     if (sid_chan_count > 0 and swi_pool.count() == 0 and cli_rig == null)
         return usageError("--sid-channels needs SWI instruments (.swi args or --swi-dir)");
 
+    // s64 — THE SAMPLING KNOB IS A RIG FACT, so the CLI's override lands
+    // on the rig itself, once, before any mode reads it: the bounce, the
+    // save, the dump and the session all take it from there. (Each mode
+    // that BUILDS a fallback rig instead of finding one re-applies it —
+    // the interactive road on `sess.rig`, `--save-project` below.)
+    if (sid_quality) |q| {
+        if (cli_rig) |*r| r.quality = q;
+    }
+
     // load the referenced modules before any terminal state exists;
     // an IT song and a SWM song can both be present (project / CLI) —
     // they co-play (M8): the IT player is the timing master and the SWM
@@ -1239,8 +1268,10 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             var ibuf: [std.fs.max_path_bytes]u8 = undefined;
             const it_path = try std.fmt.bufPrint(&ibuf, "{s}.it", .{zon_path[0 .. zon_path.len - 4]});
             const author = if (proj) |*p| p.author else "";
-            saveProjectFiles(allocator, m, author, swi_pool.paths[0..swi_pool.count()], cli_rig orelse
-                legacyRig(sid_channels, sid_chan_count, sid_model orelse .mos8580, m.usedChannels()), if (proj) |*p| p.chan_hop else project.DEFAULT_CHAN_HOP, if (proj) |*p| p.pat_hop else 4, if (proj) |*p| p.comment else "", if (proj) |*p| p.room else .{}, if (proj) |*p| p.sid_mute else 0, if (proj) |*p| p.bounce else .{}, if (proj) |*p| p.chords[0..p.chords_len] else &.{}, zon_path, it_path) catch |err| {
+            var save_rig = cli_rig orelse
+                legacyRig(sid_channels, sid_chan_count, sid_model orelse .mos8580, m.usedChannels());
+            if (sid_quality) |q| save_rig.quality = q; // s64, the built-here rig too
+            saveProjectFiles(allocator, m, author, swi_pool.paths[0..swi_pool.count()], save_rig, if (proj) |*p| p.chan_hop else project.DEFAULT_CHAN_HOP, if (proj) |*p| p.pat_hop else 4, if (proj) |*p| p.comment else "", if (proj) |*p| p.room else .{}, if (proj) |*p| p.sid_mute else 0, if (proj) |*p| p.bounce else .{}, if (proj) |*p| p.chords[0..p.chords_len] else &.{}, zon_path, it_path) catch |err| {
                 std.debug.print("save-project failed: {}\n", .{err});
                 std.process.exit(1);
             };
@@ -1301,8 +1332,8 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             }
         },
         .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, if (wavs_pending) wav_files.items else &.{}, start_page, start_viz, start_bars, sid_channels, sid_chan_count, sid_model orelse .mos8580, cli_rig, grid, start_help, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, export_state, start_fx, start_swi, start_smp, start_chords, start_seed, start_import, start_ins_page, start_split, start_col_view, &km),
-        .sid_test => |maybe_wav| try runSidTest(allocator, maybe_wav, sid_model orelse .mos6581),
-        .swi_test => |maybe_wav| try runSwiTest(allocator, maybe_wav, &swi_pool, sid_model orelse .mos8580),
+        .sid_test => |maybe_wav| try runSidTest(allocator, maybe_wav, sid_model orelse .mos6581, sid_quality orelse .interpolate),
+        .swi_test => |maybe_wav| try runSwiTest(allocator, maybe_wav, &swi_pool, sid_model orelse .mos8580, sid_quality orelse .interpolate),
         .render => {
             // both loaded = M8 co-playback (IT is the timing master).
             // --bare is the honesty switch: the song files only, no
@@ -1336,6 +1367,14 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             // does. The either/or law keeps this off the hybrid road.
             if (sw_module) |sm| spec.rig = (cli_rig orelse sidrig.Rig.init())
                 .adoptFileChips(sm.chips(), @enumFromInt(@intFromEnum(sid_model orelse sid_eng.Model.mos8580)));
+            // THE SAMPLING KNOB reaches the bounce too (s64): the rig
+            // carries the project's choice, and --sid-quality overrides
+            // it — so an A/B of the three methods is two renders and a
+            // flag, with no file edited in between. A render with no rig
+            // has no chip to sample, so there is nothing to override.
+            if (sid_quality) |q| {
+                if (spec.rig) |*r| r.quality = q;
+            }
             try runRenderCli(allocator, spec, render_path.?, sid_chan_count, render_stems);
         },
         .run => {
@@ -1405,6 +1444,9 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 }
                 sess.sid_model = m;
             }
+            // ... and --sid-quality wins over the .zon the same way, for
+            // the same reason: the CLI is where an A/B is run from (s64)
+            if (sid_quality) |q| sess.rig.quality = q;
             defer sess.deinitContent(allocator);
             // a launch with no song gets the DUET TEMPLATE: an untitled
             // module with channels 05-07 reserved as SID voices 1-3 —
@@ -2340,6 +2382,8 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\                       voices; the ins column there picks a .swi (1-based)
         \\  --swi-dir <path>     load every .swi in a directory (name-sorted)
         \\  --sid-model <m>      force the chip: 6581|8580 (default: content-driven)
+        \\  --sid-quality <q>    reSID sampling: fast|interpolate|resample
+        \\                         (default interpolate; the .zon may name one)
         \\  --subtune <n>        SWM subtune to play, 0-based
         \\
         \\headless:
@@ -3099,6 +3143,7 @@ fn runSwiTest(
     maybe_wav: ?[]const u8,
     swi_pool: *const SwiPool,
     model: sid_eng.Model,
+    quality: sidrig.Quality,
 ) !void {
     const n_used = swi_pool.count();
     if (n_used == 0)
@@ -3110,7 +3155,7 @@ fn runSwiTest(
     defer allocator.destroy(engine);
     engine.* = sid_eng.SidEngine.init(SAMPLE_RATE);
     defer engine.deinit();
-    _ = try engine.addSid(model, .interpolate);
+    _ = try engine.addSid(model, @enumFromInt(@intFromEnum(quality)));
     engine.setLane(0, 50.0);
 
     const sp = try allocator.create(swrig.ScriptPlayer);
@@ -3177,12 +3222,20 @@ fn runSwiTest(
 /// M5 smoke test: reSID + the multispeed frame lanes (50/100/200 Hz),
 /// driven by the hardcoded register test player. With a wav path it runs
 /// headless; without, it plays 6 seconds on the audio device.
-fn runSidTest(allocator: std.mem.Allocator, maybe_wav: ?[]const u8, model: sid_eng.Model) !void {
+fn runSidTest(
+    allocator: std.mem.Allocator,
+    maybe_wav: ?[]const u8,
+    model: sid_eng.Model,
+    quality: sidrig.Quality,
+) !void {
     const engine = try allocator.create(sid_eng.SidEngine);
     defer allocator.destroy(engine);
     engine.* = sid_eng.SidEngine.init(SAMPLE_RATE);
     defer engine.deinit();
-    _ = try engine.addSid(model, .interpolate);
+    // s64: the diagnostics honour --sid-quality too, so the three
+    // sampling methods can be A/B'd from the one path that plays a
+    // known script through a known chip.
+    _ = try engine.addSid(model, @enumFromInt(@intFromEnum(quality)));
     engine.setLane(0, 50.0);
     engine.setLane(1, 100.0);
     engine.setLane(2, 200.0);
@@ -3422,12 +3475,23 @@ fn runAudioTest() !void {
     const cbs = audio.state.callbacks.load(.monotonic);
     const frames = audio.state.frames.load(.monotonic);
     const rate = audio.actualRate();
+    // THE CPU METER, headlessly (s64): the same counters the title bar
+    // reads, printed as the session average and the worst single
+    // callback. With no player wired this is the FLOOR — what the empty
+    // callback, the memset and the tap cost on this machine.
+    var meter: audio.load_mod.Meter = .{};
+    meter.sample(&audio.load);
+    const life = audio.load.lifetime();
     audio.stop();
     std.debug.print("audio: {d} callbacks, {d} frames @ {d} Hz (~{d} ms of audio)\n", .{
         cbs,
         frames,
         rate,
         if (rate > 0) frames * 1000 / rate else 0,
+    });
+    std.debug.print("audio: callback load {d:.2}% of realtime (worst single callback {d}%)\n", .{
+        life * 100.0,
+        meter.peakPercent(),
     });
     if (cbs == 0) return error.NoAudioCallbacks;
     std.debug.print("audio: OK\n", .{});
@@ -11924,6 +11988,61 @@ fn cycleChipModel(
     }
 }
 
+/// THE SAMPLING KNOB, one step (s64, m64's ask). Rig-wide, and the
+/// cheapest switch on the page to apply: reSID keeps every register,
+/// envelope and oscillator across `set_sampling_parameters` — only its
+/// resampling tables are rebuilt — so this can be walked mid-note and
+/// the note carries on in the new voice. It still rides the
+/// device-stopped cycle, because that rebuild ALLOCATES and the audio
+/// thread may never see a chip mid-swap.
+///
+/// No graph teardown: the chips, the drivers and the columns are all
+/// exactly as they were. Only the way their MHz becomes the device's
+/// kHz changed.
+fn stepQuality(
+    sess: *Session,
+    st: *hud.State,
+    engine: *sid_eng.SidEngine,
+    sid_ok: bool,
+    audio_ok: *bool,
+    dir: i8,
+) void {
+    var sbuf: [112]u8 = undefined;
+    const want = sess.rig.quality.step(dir);
+    if (audio_ok.*) audio.stop();
+    var applied = true;
+    if (sid_ok) applied = engine.setSamplingAll(@enumFromInt(@intFromEnum(want)));
+    if (!applied) {
+        // reSID validates the clock/rate ratio and can refuse. Put the
+        // rig back the way it sounded rather than leave a switch saying
+        // one thing and four chips doing another.
+        _ = engine.setSamplingAll(@enumFromInt(@intFromEnum(sess.rig.quality)));
+        if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
+            audio_ok.* = false;
+        };
+        st.setStatus(std.fmt.bufPrint(&sbuf, "SID QUALITY: reSID refused " ++
+            "{s} at {d} Hz - staying on {s}", .{
+            want.name(), SAMPLE_RATE, sess.rig.quality.name(),
+        }) catch "SID QUALITY: reSID refused that method");
+        return;
+    }
+    var new = sess.rig;
+    new.quality = want;
+    sess.setRig(new);
+    if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
+        audio_ok.* = false;
+    };
+    sess.dirty = true;
+    st.dirty = true;
+    syncRigToState(st, sess);
+    // the receipt names the other half of the trade, and where to watch
+    // it land — the header's CPU number is the same session's answer
+    st.setStatus(std.fmt.bufPrint(&sbuf, "SID QUALITY: {s} - {s} " ++
+        "(the CPU % on the top row says what it costs)", .{
+        want.word(), want.blurb(),
+    }) catch "SID QUALITY changed");
+}
+
 /// The k-th LIVE chip's index in the rig — the channel table's SID rows
 /// are the live ones in rig order, so a row number has to walk past the
 /// parked ones to name a chip. null when the table and the rig have
@@ -12159,6 +12278,7 @@ fn projNav(
                 1,
                 true, // ENTER walks whole stops, as it always has
             ),
+            .quality => stepQuality(sess, st, engine, sid_ok, audio_ok, 1),
             .export_wav => openExportPopup(sess, st),
             .export_swm => switch (swmVerb(sess)) {
                 // no SID half at all — say what would make one
@@ -12325,6 +12445,14 @@ fn projNav(
                 if (cy.delta >= 0) 1 else -1,
                 @abs(cy.delta) >= 10,
             ),
+            .quality => stepQuality(
+                sess,
+                st,
+                engine,
+                sid_ok,
+                audio_ok,
+                if (cy.delta >= 0) 1 else -1,
+            ),
             else => {},
         },
     }
@@ -12389,7 +12517,11 @@ fn runSession(
     defer engine.deinit();
     var sid_ok = true;
     sess.sid_model = model; // boot-resolved (CLI > .zon > 8580)
-    _ = engine.addSid(model, .interpolate) catch {
+    // ... and the SAMPLING KNOB the same way (s64): the rig arrives
+    // carrying the project's choice, or the default, or what
+    // --sid-quality said. Every chip this session ever builds is built
+    // with it — buildGraph reads the same field.
+    _ = engine.addSid(model, @enumFromInt(@intFromEnum(sess.rig.quality))) catch {
         sid_ok = false;
     };
     const rig = try allocator.create(swrig.SidRig);
@@ -12553,6 +12685,10 @@ fn runSession(
     logoview.init(allocator) catch {};
 
     var next_deadline: i128 = std.time.nanoTimestamp();
+    // THE CPU METER's UI half (s64) — the audio thread publishes raw
+    // counters, this keeps the ballistics and lives exactly as long as
+    // the session does.
+    var load_meter: audio.load_mod.Meter = .{};
     var quit = false;
     while (!quit) {
         next_deadline += FRAME_NS;
@@ -14431,6 +14567,15 @@ fn runSession(
 
         st.frame_no += 1;
         st.blink_on = (st.frame_no / 30) % 2 == 0;
+
+        // ---- THE CPU METER (s64): one read of the callback's published
+        // counters per drawn frame — the delta since the last frame IS
+        // the load over that frame, smoothed in load.zig's ballistics.
+        // The device may be off (a graph cycle, no sound card): the
+        // header draws nothing then, and the meter holds rather than
+        // diving, so a rig switch does not read as a load collapse.
+        load_meter.sample(&audio.load);
+        st.cpu_pct = load_meter.percent();
 
         // ---- visualizer: pull the audio tap + level atomics (UI side)
         if (st.page() == .visualizer) {

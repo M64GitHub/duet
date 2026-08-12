@@ -53,6 +53,21 @@ pub const Sid = struct {
         c.sm_sid_set_model(self.ptr, @intFromEnum(model));
     }
 
+    /// Swap the SAMPLING METHOD in place (s64). Like setModel this keeps
+    /// every register, envelope and oscillator where it was — reSID only
+    /// rebuilds its resampling tables — so the switch can be flicked
+    /// mid-note and the note carries on. ALLOCATES (the FIR table), so:
+    /// device-stopped cycle only, never the audio thread. Returns false
+    /// if reSID refuses the combination, and then NOTHING changed.
+    pub fn setSampling(self: *Sid, sampling: Sampling, sample_rate: u32) bool {
+        return c.sm_sid_set_sampling(
+            self.ptr,
+            PAL_CLOCK,
+            @intFromEnum(sampling),
+            @intCast(sample_rate),
+        ) == 0;
+    }
+
     pub fn write(self: *Sid, addr: u8, value: u8) void {
         c.sm_sid_write(self.ptr, addr, value);
     }
@@ -258,6 +273,18 @@ pub const SidEngine = struct {
         for (&self.sids) |*slot| {
             if (slot.*) |*s| s.setModel(model);
         }
+    }
+
+    /// THE SAMPLING KNOB (s64), rig-wide: every live chip, one method.
+    /// False if any chip refused — reSID validates the ratio, and a rig
+    /// half-switched would be the one state nothing on screen can say.
+    /// Device-stopped only — see Sid.setSampling.
+    pub fn setSamplingAll(self: *SidEngine, sampling: Sampling) bool {
+        var ok = true;
+        for (&self.sids) |*slot| {
+            if (slot.*) |*s| ok = s.setSampling(sampling, self.sample_rate) and ok;
+        }
+        return ok;
     }
 
     pub fn resetAll(self: *SidEngine) void {

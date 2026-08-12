@@ -795,6 +795,22 @@ fn drawProject(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, top: usize)
     p.str(lx + 9, y, "on its PAN: LT/RT nudge 5, UP/DN jump a whole stop", theme.text_dim, theme.bg);
     y += 1;
     p.str(lx + 9, y, "a chip that is ON adds three SID columns to the grid", theme.text_dim, theme.bg);
+    y += 2;
+    // s64 — the knob and the meter that answers it, together, because
+    // one is only legible next to the other
+    sec(p, lx, y, "QUALITY  (the SIDS header row) + the CPU %");
+    y += 1;
+    fixed(p, lx, y, "SHIFT+..", "LT/RT walks FAST > INTERP > RESAMPLE");
+    y += 1;
+    p.str(lx + 9, y, "how reSID turns the chip's 1 MHz into 48 kHz:", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(lx + 9, y, "FAST is ~4x cheaper, RESAMPLE band-limits away the", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(lx + 9, y, "aliasing for ~16% more. One knob, every chip.", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(lx + 9, y, "CPU % (top right) is what PLAYBACK costs: the audio", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(lx + 9, y, "callback's share of its own budget - 100% drops out.", theme.text_dim, theme.bg);
 }
 
 fn drawVolfx(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, top: usize) void {

@@ -226,6 +226,16 @@ pub const env_spark_ghost = dots;
 // the values themselves.
 pub const section_rule = dots;
 pub const section_hdr = text;
+
+// ------------------------------- THE CPU METER's two thresholds (s64)
+//
+// The title bar's `CPU nn%` is the audio callback's share of its own
+// budget, so the numbers are not taste: **100 % is the dropout line.**
+// It turns EMBER at half the budget — where a spare chip or a heavier
+// sampling method is still an easy yes — and PINK at three quarters,
+// which is the last place a warning is any use.
+pub const CPU_WARN_PCT: u16 = 50;
+pub const CPU_HOT_PCT: u16 = 75;
 /// Where along a rule the fade begins, as a fraction of its length
 /// (0 = fading from the label itself, 1 = no fade). The left end stays
 /// solid so the word always sits on a real line.

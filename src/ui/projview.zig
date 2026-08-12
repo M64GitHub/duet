@@ -74,6 +74,13 @@ pub const Wid = enum(u8) {
     /// purpose. HIDDEN when every live chip is already home, so the
     /// button's presence IS the diagnosis (HISTORY s20).
     home_rig,
+    /// THE SAMPLING KNOB (s64, m64's ask): how reSID turns the chip's
+    /// ~1 MHz into the device's 48 kHz — FAST / INTERP / RESAMPLE, one
+    /// switch for the whole rig. It rides the SIDS header row rather
+    /// than a row of its own because the cockpit has exactly zero
+    /// vertical slack left at the 80x24 floor (s60's ladder is fully
+    /// spent there), and because it belongs to the table it labels.
+    quality,
     // one MODEL switch + one PAN switch per chip, in rig order
     chip0,
     chip1,
@@ -214,6 +221,9 @@ pub const FORM_WIDGETS = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.export_wav), .kind = .button, .row = 5, .col = 0 },
     .{ .id = @intFromEnum(Wid.export_swm), .kind = .button, .row = 5, .col = 1 },
     .{ .id = @intFromEnum(Wid.home_rig), .kind = .button, .row = 6, .col = 0 },
+    // ... and the SAMPLING switch shares that row: the SIDS header line
+    // carries the table's two page-level controls, one at each end
+    .{ .id = @intFromEnum(Wid.quality), .kind = .cycle, .row = 6, .col = 1 },
     // THE SIDS TABLE — one row per chip, and the rows exist whether the
     // chip is live or not so the CAP is visible without being hunted for.
     // Both switches are `.cycle`: their label IS their value, so SHIFT+
@@ -245,16 +255,19 @@ pub const FORM_WIDGETS_SWM = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.save), .kind = .button, .row = 1, .col = 0 },
     .{ .id = @intFromEnum(Wid.save_as), .kind = .button, .row = 1, .col = 1 },
     .{ .id = @intFromEnum(Wid.export_wav), .kind = .button, .row = 2, .col = 0 },
+    // the SIDS header row — the module owns the chip COUNT, never how
+    // reSID samples them, so the knob is here in this shape too
+    .{ .id = @intFromEnum(Wid.quality), .kind = .cycle, .row = 3, .col = 0 },
     // the module's own chips (X.3) — the rows past its count are hidden
     // by `hiddenMask`, so a 1SID tune walks one row and a .swq four
-    .{ .id = @intFromEnum(Wid.chip0), .kind = .cycle, .row = 3, .col = 0 },
-    .{ .id = @intFromEnum(Wid.pan0), .kind = .cycle, .row = 3, .col = 1 },
-    .{ .id = @intFromEnum(Wid.chip1), .kind = .cycle, .row = 4, .col = 0 },
-    .{ .id = @intFromEnum(Wid.pan1), .kind = .cycle, .row = 4, .col = 1 },
-    .{ .id = @intFromEnum(Wid.chip2), .kind = .cycle, .row = 5, .col = 0 },
-    .{ .id = @intFromEnum(Wid.pan2), .kind = .cycle, .row = 5, .col = 1 },
-    .{ .id = @intFromEnum(Wid.chip3), .kind = .cycle, .row = 6, .col = 0 },
-    .{ .id = @intFromEnum(Wid.pan3), .kind = .cycle, .row = 6, .col = 1 },
+    .{ .id = @intFromEnum(Wid.chip0), .kind = .cycle, .row = 4, .col = 0 },
+    .{ .id = @intFromEnum(Wid.pan0), .kind = .cycle, .row = 4, .col = 1 },
+    .{ .id = @intFromEnum(Wid.chip1), .kind = .cycle, .row = 5, .col = 0 },
+    .{ .id = @intFromEnum(Wid.pan1), .kind = .cycle, .row = 5, .col = 1 },
+    .{ .id = @intFromEnum(Wid.chip2), .kind = .cycle, .row = 6, .col = 0 },
+    .{ .id = @intFromEnum(Wid.pan2), .kind = .cycle, .row = 6, .col = 1 },
+    .{ .id = @intFromEnum(Wid.chip3), .kind = .cycle, .row = 7, .col = 0 },
+    .{ .id = @intFromEnum(Wid.pan3), .kind = .cycle, .row = 7, .col = 1 },
 };
 
 // --------------------------------------------------- THE VERTICAL RHYTHM
@@ -566,8 +579,27 @@ fn drawSids(c: *TextCanvas, st: *const hud.State, buf: []u8, y0: usize) void {
     // row's right edge — and inside the 80-col floor, which the old
     // numbers-row seat was not (s40). A file-owned chip is never "away":
     // it has no columns to be away FROM.
-    if (owned == null and rigIsAway(&st.rig))
+    const away = owned == null and rigIsAway(&st.rig);
+    if (away)
         widgets.button(c, c.w -| 18, y0, "MOVE SIDS HOME", fw == .home_rig);
+    // THE SAMPLING SWITCH (s64) shares this row, right-aligned, and to
+    // the LEFT of that button when both are up. It SHRINKS before it
+    // goes: at the 80-column floor with MOVE SIDS HOME showing there is
+    // room for the switch but not for its word, and a switch you can
+    // still reach beats a label you can read. The values are padded to
+    // RESAMPLE's width for the same reason — a cell that reflowed as it
+    // walked would push itself off the edge at exactly the width that
+    // cannot afford it.
+    const qlab = st.rig.quality.label();
+    const qright = if (away) (c.w -| 18) -| 1 else c.w -| 1;
+    const qsw = qlab.len + 4; // the drawn `[ RESAMPLE ]`
+    const qmin = VAL_X + 30; // clear of the COLUMNS/VOICES header
+    if (qright >= qmin + qsw + 8) {
+        c.putStr(qright - qsw - 8, y0, "QUALITY", theme.chan_hdr, theme.bg);
+        widgets.button(c, qright - qsw, y0, qlab, fw == .quality);
+    } else if (qright >= qmin + qsw) {
+        widgets.button(c, qright - qsw, y0, qlab, fw == .quality);
+    }
 
     var lbuf: [4]u8 = undefined;
     var pbuf: [5]u8 = undefined;
@@ -900,6 +932,13 @@ fn fieldHint(st: *const hud.State, buf: []u8) ?[]const u8 {
             "SHIFT+Left/Right flips this chip 6581 <-> 8580 (ENTER too) - the MODULE names the count"
         else
             "SHIFT+Left/Right walks off > 8580 > 6581 > off (ENTER too) - a chip ON gives 3 SID columns",
+        // THE SAMPLING KNOB says the KEYS, then the TRADE — the two
+        // things you cannot get from the three words on the switch
+        .quality => std.fmt.bufPrint(
+            buf,
+            "SHIFT+Left/Right walks FAST > INTERP > RESAMPLE - {s}",
+            .{st.rig.quality.blurb()},
+        ) catch "QUALITY: how reSID makes 48 kHz from the chip's 1 MHz",
         .pan0, .pan1, .pan2, .pan3 => if (fileOwnedChips(st) != null)
             "SHIFT+Left/Right nudges 5, SHIFT+Up/Down jumps a stop - a .swm stores no pan, DUET does"
         else
@@ -1156,6 +1195,49 @@ test "markBand: the rungs only ever spend AIR, and each gives more room" {
     const wide = markBand(36, l36, MARK_RUNGS - 1).?;
     try tst.expectEqual(@as(usize, 4), wide.bot - wide.top);
     try tst.expectEqual(l36.last + 1, wide.top);
+}
+
+test "the sampling switch is on the SIDS header row of BOTH cockpits" {
+    // s64. The knob is DUET's in every session shape — a SW module names
+    // how many chips it has, never how reSID samples them — so it has to
+    // be present, and reachable, in the buttons-only [SWM] form too.
+    for ([_][]const widgets.FormWidget{ &FORM_WIDGETS, &FORM_WIDGETS_SWM }) |form| {
+        var found: ?widgets.FormWidget = null;
+        var first_chip: ?widgets.FormWidget = null;
+        for (form) |w| {
+            if (w.id == @intFromEnum(Wid.quality)) found = w;
+            if (w.id == @intFromEnum(Wid.chip0)) first_chip = w;
+        }
+        const q = found orelse return error.NoQualitySwitch;
+        // its LABEL is its value, so it walks with SHIFT+arrows (s59)
+        try tst.expectEqual(widgets.FormKind.cycle, q.kind);
+        // ... and it sits one row ABOVE the first chip: the table's
+        // header line, which is where it is drawn
+        try tst.expectEqual(first_chip.?.row - 1, q.row);
+    }
+}
+
+test "the sampling switch is never hidden - the rig can always be re-sampled" {
+    // Every other cockpit switch can vanish (a parked chip's PAN, a
+    // button whose session shape is absent). This one may not: a form
+    // can only reach a widget the mask leaves visible, and there is no
+    // session shape in which the sampling method stops applying.
+    var st = hud.State{};
+    st.proj_form = .{ .widgets = &FORM_WIDGETS };
+    var qi: usize = 0;
+    for (FORM_WIDGETS, 0..) |w, i| {
+        if (w.id == @intFromEnum(Wid.quality)) qi = i;
+    }
+    // ... with a chip on, with every chip parked, and with a rig away
+    // from its fixed home (the one state that draws MOVE SIDS HOME
+    // beside it, and the tightest the header row ever gets)
+    try tst.expect((hiddenMask(&st) >> @intCast(qi)) & 1 == 0);
+    st.rig = sidrig.Rig.init();
+    try st.rig.setModel(0, .mos8580);
+    try tst.expect((hiddenMask(&st) >> @intCast(qi)) & 1 == 0);
+    st.rig.chips[0].chans = .{ 4, 5, 6 }; // free-form: away from home
+    try tst.expect(rigIsAway(&st.rig));
+    try tst.expect((hiddenMask(&st) >> @intCast(qi)) & 1 == 0);
 }
 
 test "focusOf: the bare launch's cursor finds OPEN in either table" {

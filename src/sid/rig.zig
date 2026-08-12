@@ -95,6 +95,92 @@ pub const Model = enum(u8) {
     }
 };
 
+/// HOW reSID TURNS THE CHIP'S ~1 MHz INTO THE DEVICE'S 48 kHz — the
+/// sampling method, ONE KNOB FOR THE WHOLE RIG (m64's ruling, s64).
+/// Per-chip is what reSID's API would allow, but the setting is an
+/// output-quality/CPU trade, not a fact about a chip: a mix where chip 1
+/// aliases and chip 2 does not is one sound wearing two characters.
+///
+/// Values match sid/engine.zig's `Sampling`, the C-ABI enum this module
+/// deliberately does not import; main.zig converts across with
+/// @intFromEnum behind a comptime assert, exactly like `Model`.
+///
+/// Measured on this machine (one 6581, 3 voices + filter, PAL -> 48 kHz,
+/// `zig c++ -O2`), per chip, as a share of one core:
+///
+///   fast         0.37 %   the sample at the span boundary, no more
+///   interpolate  1.64 %   DUET's default since M2 — linear between two
+///   resample     1.90 %   band-limited (Kaiser-windowed sinc): reSID's
+///                         reference quality, and the aliasing goes
+///
+/// reSID ships a FOURTH method, SAMPLE_RESAMPLE_FAST. DUET does not
+/// offer it: measured here it is no faster than `resample`, and it
+/// allocates an 11.9 MB FIR table per chip (47 MB on a four-chip rig).
+pub const Quality = enum(u8) {
+    fast = 0,
+    interpolate = 1,
+    resample = 2,
+
+    /// The switch's label — PADDED to the widest, so cycling the value
+    /// never reflows the cell (the MODEL switch's `off ` trick).
+    pub fn label(self: Quality) []const u8 {
+        return switch (self) {
+            .fast => "FAST    ",
+            .interpolate => "INTERP  ",
+            .resample => "RESAMPLE",
+        };
+    }
+
+    /// The switch's word without the padding — receipts and help text.
+    pub fn word(self: Quality) []const u8 {
+        return switch (self) {
+            .fast => "FAST",
+            .interpolate => "INTERP",
+            .resample => "RESAMPLE",
+        };
+    }
+
+    /// The CLI / .zon spelling — lower case, reSID's own vocabulary.
+    pub fn name(self: Quality) []const u8 {
+        return switch (self) {
+            .fast => "fast",
+            .interpolate => "interpolate",
+            .resample => "resample",
+        };
+    }
+
+    /// What it costs and what it buys — the tail of the cockpit's hint
+    /// line, so the trade is never something you had to know already.
+    /// Budgeted: the whole hint has to survive the 80-column floor, and
+    /// the keys in front of this take 49 of it.
+    pub fn blurb(self: Quality) []const u8 {
+        return switch (self) {
+            .fast => "cheapest, it aliases",
+            .interpolate => "DUET's default",
+            .resample => "band-limited, ~16% more",
+        };
+    }
+
+    /// The CLI/.zon spelling; null for anything else. `interp` is
+    /// accepted because it is what the switch shows.
+    pub fn parse(s: []const u8) ?Quality {
+        if (std.mem.eql(u8, s, "fast")) return .fast;
+        if (std.mem.eql(u8, s, "interpolate") or std.mem.eql(u8, s, "interp"))
+            return .interpolate;
+        if (std.mem.eql(u8, s, "resample")) return .resample;
+        return null;
+    }
+
+    /// One step of the ring, either way — it wraps, like the MODEL
+    /// switch's off > 8580 > 6581 > off.
+    pub fn step(self: Quality, dir: i8) Quality {
+        const n = 3;
+        const cur: i8 = @intCast(@intFromEnum(self));
+        const d: i8 = if (dir >= 0) 1 else -1;
+        return @enumFromInt(@as(u8, @intCast(@mod(cur + d, n))));
+    }
+};
+
 pub const Error = error{
     /// More live IT columns than the SD home leaves room for.
     ItChannelsOverCap,
@@ -139,6 +225,10 @@ pub const Rig = struct {
     /// a view/play number: the module is 64 wide either way, so lowering
     /// this PARKS columns rather than deleting them.
     it_channels: u8 = 4,
+    /// THE SAMPLING KNOB (s64) — rig-wide, saved with the project, and
+    /// what every reSID instance in the session is built with. It is
+    /// inventory the same way the chips are: what the rig SOUNDS like.
+    quality: Quality = .interpolate,
 
     pub fn init() Rig {
         var r = Rig{};
@@ -505,6 +595,34 @@ test "fixed home: the four chips tile channels 52..63 exactly" {
     // 12 distinct channels, the top of the 64, nothing below SD_BASE
     try t.expectEqual(@as(usize, MAX_SD_CHANS), @popCount(seen));
     try t.expectEqual(@as(u64, 0), seen & ((@as(u64, 1) << SD_BASE) - 1));
+}
+
+test "the sampling knob: a wrapping ring, one spelling in, one out" {
+    // a fresh rig plays what DUET has always played — the knob is new,
+    // the sound it defaults to is not (every oracle number depends on it)
+    try t.expectEqual(Quality.interpolate, Rig.init().quality);
+
+    // the ring wraps, both ways, like the MODEL switch's off > 8580 > 6581
+    try t.expectEqual(Quality.interpolate, Quality.fast.step(1));
+    try t.expectEqual(Quality.resample, Quality.interpolate.step(1));
+    try t.expectEqual(Quality.fast, Quality.resample.step(1));
+    try t.expectEqual(Quality.resample, Quality.fast.step(-1));
+    try t.expectEqual(Quality.interpolate, Quality.resample.step(-1));
+    try t.expectEqual(Quality.fast, Quality.interpolate.step(-1));
+
+    // what the .zon writes, the .zon reads back
+    for ([_]Quality{ .fast, .interpolate, .resample }) |q|
+        try t.expectEqual(q, Quality.parse(q.name()).?);
+    // ... and the switch's own word is accepted too
+    try t.expectEqual(Quality.interpolate, Quality.parse("interp").?);
+    try t.expectEqual(@as(?Quality, null), Quality.parse("resample-fast"));
+    try t.expectEqual(@as(?Quality, null), Quality.parse(""));
+
+    // the cell never reflows when the value walks (s59's switches are
+    // drawn as `[ label ]`, and a jumping bracket reads as a redraw bug)
+    const w = Quality.fast.label().len;
+    for ([_]Quality{ .fast, .interpolate, .resample }) |q|
+        try t.expectEqual(w, q.label().len);
 }
 
 test "a chipless rig is a plain IT song with the whole 64 available" {

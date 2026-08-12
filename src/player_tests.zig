@@ -27,6 +27,9 @@ test {
     _ = @import("audio/dsp.zig"); // THE ROOM (M17) — faders, the master chain
 }
 test {
+    _ = @import("audio/load.zig"); // THE CPU METER (s64) — the callback's own load
+}
+test {
     _ = @import("audio/wav.zig"); // the sample-import reader + the stream writer
 }
 test {

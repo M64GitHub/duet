@@ -326,6 +326,12 @@ pub const State = struct {
     blink_on: bool = true,
     kitty: bool = false,
     audio_rate: u32 = 0,
+    /// THE CPU METER (s64, m64's ask): the audio callback's smoothed
+    /// load, in whole percent, refreshed once a frame from
+    /// `audio.load`. Three digits is the whole budget on the title bar
+    /// — `audio/load.zig` clamps it there and explains why the number
+    /// is callback load and not process CPU.
+    cpu_pct: u16 = 0,
     frame_no: u64 = 0,
     // playback view state (mirrored from the player snapshot each frame)
     playing: bool = false,
@@ -1663,13 +1669,36 @@ pub fn drawHeader(c: *TextCanvas, st: *const State) void {
             (std.fmt.bufPrint(&abuf, "{d}Hz", .{st.audio_rate}) catch "ERR")
         else
             "OFF";
-        const status_s = std.fmt.bufPrint(&buf, "KITTY {s}  AUDIO {s}", .{
+        // THE CPU METER (s64) joins the rig's own status chips: what
+        // PLAYBACK costs, as a share of the audio callback's budget —
+        // 100 % is the dropout line, and the number goes hot before it.
+        // Only when a device is actually running: with no callback there
+        // is no load to report, and a permanent `CPU 0%` would read as
+        // an answer rather than as silence.
+        var cbuf: [12]u8 = undefined;
+        const cpu_s: []const u8 = if (st.audio_rate > 0)
+            (std.fmt.bufPrint(&cbuf, "  CPU {d}%", .{
+                @min(st.cpu_pct, @as(u16, 999)),
+            }) catch "")
+        else
+            "";
+        const status_s = std.fmt.bufPrint(&buf, "KITTY {s}  AUDIO {s}{s}", .{
             if (st.kitty) "ON" else "OFF",
             audio_s,
+            cpu_s,
         }) catch "";
         if (status_s.len + 1 < w) {
             right_x = w - status_s.len - 1;
             c.putStr(right_x, 0, status_s, theme.text, theme.header_bg);
+            // ... and the number alone takes the warning colour, so a
+            // busy rig is visible from across the room without reading
+            if (cpu_s.len > 0 and st.cpu_pct >= theme.CPU_WARN_PCT) {
+                const col = if (st.cpu_pct >= theme.CPU_HOT_PCT)
+                    theme.accent_pink
+                else
+                    theme.sid_hdr;
+                c.putStr(right_x + status_s.len - cpu_s.len + 2, 0, cpu_s[2..], col, theme.header_bg);
+            }
         }
     }
     if (11 + tagline.len + 1 <= right_x)

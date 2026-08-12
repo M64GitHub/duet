@@ -72,6 +72,11 @@ const Raw = struct {
     /// v2: the chip inventory + how many PCM columns are live.
     sids: []const RawChip = &.{},
     it_channels: ?u8 = null,
+    /// v3 additive (s64): THE SAMPLING KNOB — how reSID turns the chip's
+    /// MHz into the device's kHz, rig-wide. Absent = `interpolate`, what
+    /// DUET has always played, so every project written before this
+    /// sounds exactly as it did.
+    sid_quality: ?[]const u8 = null,
     /// How many channels Ctrl+Left/Right hops in the pattern editor.
     /// A view preference, but a per-SONG one: the stride that fits a
     /// grid follows from how that grid is laid out. Absent = 1.
@@ -250,6 +255,8 @@ pub const Error = error{
     ProjectChannelsWithoutSwi,
     ProjectBadChannels,
     ProjectBadModel,
+    /// `.sid_quality` spelled as something reSID has no method for.
+    ProjectBadQuality,
     ProjectNothingReferenced,
     ProjectVersionTooNew,
     OutOfMemory,
@@ -373,6 +380,9 @@ pub fn load(gpa: std.mem.Allocator, path: []const u8) Error!Project {
     if (raw.it_channels) |n| {
         if (n == 0 or n > 64) return error.ProjectBadChannels;
     }
+    if (raw.sid_quality) |q| {
+        if (sidrig.Quality.parse(q) == null) return error.ProjectBadQuality;
+    }
 
     // ---- resolve into the arena -------------------------------------
     var arena = std.heap.ArenaAllocator.init(gpa);
@@ -463,6 +473,10 @@ pub fn load(gpa: std.mem.Allocator, path: []const u8) Error!Project {
 fn buildRig(raw: *const Raw) sidrig.Rig {
     var r = sidrig.Rig.init();
     var limit: usize = if (raw.it_channels) |n| n else 64;
+    // THE SAMPLING KNOB rides the rig because it IS rig inventory: what
+    // the chips sound like. Absent, or unparseable in a hand-edited
+    // file, leaves the default the loader already validated (s64).
+    if (raw.sid_quality) |q| r.quality = sidrig.Quality.parse(q) orelse r.quality;
 
     if (raw.sids.len > 0) {
         for (raw.sids, 0..) |c, i| {
@@ -646,6 +660,10 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
         swi: []const []const u8 = &.{},
         it_channels: ?u8 = null,
         sids: ?[]const OutChip = null,
+        /// Written only when it is NOT the default (s64) — a project
+        /// that never touched the switch keeps the bytes it had, so
+        /// every round-trip pinned before this session still matches.
+        sid_quality: ?[]const u8 = null,
         chan_hop: ?u8 = null,
         pat_hop: ?u8 = null,
         mixer: ?OutMixer = null,
@@ -782,6 +800,10 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
         else
             null,
         .sids = if (n_chips > 0) chips[0..n_chips] else null,
+        .sid_quality = if (spec.rig.quality != .interpolate)
+            spec.rig.quality.name()
+        else
+            null,
         // the default hop writes nothing: a file gains a line only when
         // the song asked for one
         .chan_hop = if (spec.chan_hop != DEFAULT_CHAN_HOP) clampHop(spec.chan_hop) else null,
@@ -1202,6 +1224,56 @@ test "project: the channel hop round-trips, clamps, and stays silent at the defa
         defer p.deinit();
         try std.testing.expectEqual(MAX_HOP, p.chan_hop);
     }
+}
+
+test "project: the sampling knob round-trips, and the default writes nothing" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try tmp.dir.realpath(".", &buf);
+    var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = try std.fmt.bufPrint(&pbuf, "{s}/q.zon", .{dir});
+
+    var rig = sidrig.Rig.init();
+    try rig.setModel(0, .mos8580);
+    rig.quality = .resample;
+    try save(gpa, path, .{ .name = "q", .it = "q.it", .rig = rig });
+    {
+        const w = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
+        defer gpa.free(w);
+        try std.testing.expect(std.mem.indexOf(u8, w, ".sid_quality = \"resample\"") != null);
+        var p = try load(gpa, path);
+        defer p.deinit();
+        try std.testing.expectEqual(sidrig.Quality.resample, p.rig.quality);
+    }
+    // THE DEFAULT IS SILENT: every .zon written before s64 has no such
+    // line, and every one written after it that never touched the switch
+    // must still not — that is what keeps the pinned round trips byte-identical
+    rig.quality = .interpolate;
+    try save(gpa, path, .{ .name = "q", .it = "q.it", .rig = rig });
+    {
+        const w = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
+        defer gpa.free(w);
+        try std.testing.expect(std.mem.indexOf(u8, w, ".sid_quality") == null);
+        var p = try load(gpa, path);
+        defer p.deinit();
+        try std.testing.expectEqual(sidrig.Quality.interpolate, p.rig.quality);
+    }
+    // a file with no knob at all sounds like DUET always has
+    try std.fs.cwd().writeFile(.{ .sub_path = path, .data = ".{ .it = \"q.it\" }" });
+    {
+        var p = try load(gpa, path);
+        defer p.deinit();
+        try std.testing.expectEqual(sidrig.Quality.interpolate, p.rig.quality);
+    }
+    // ... and a spelling reSID has no method for is REFUSED at the door,
+    // not silently played as something else
+    try std.fs.cwd().writeFile(.{
+        .sub_path = path,
+        .data = ".{ .it = \"q.it\", .sid_quality = \"resample-fast\" }",
+    });
+    try std.testing.expectError(Error.ProjectBadQuality, load(gpa, path));
 }
 
 test "project: an empty comment and an empty rig write nothing at all" {

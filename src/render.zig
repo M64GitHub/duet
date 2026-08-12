@@ -169,7 +169,15 @@ pub fn wireHybrid(
     var k: usize = 0;
     for (r.chips, 0..) |c, ci| {
         const model = c.model orelse continue;
-        try engine.setSid(ci, @enumFromInt(@intFromEnum(model)), .interpolate);
+        // THE SAMPLING KNOB is the rig's (s64), so every chip this rig
+        // builds — live or offline — is built with the one the project
+        // saved. A .zon that never touched it says `interpolate`, which
+        // is what every render did before, so no oracle row moves.
+        try engine.setSid(
+            ci,
+            @enumFromInt(@intFromEnum(model)),
+            @enumFromInt(@intFromEnum(r.quality)),
+        );
         const rc = &live.chips[k];
         k += 1;
         rc.wire = .{ .engine = engine, .idx = ci };
@@ -217,11 +225,15 @@ pub fn addSwmSids(
     for (0..sm.chips()) |c| {
         var m = model;
         var pan: i8 = 0;
+        // no rig at all (a bare `--render tune.swm`) plays what DUET has
+        // always played; a rig brings its own sampling knob (s64)
+        var q = sidrig.Quality.interpolate;
         if (chips) |r| {
             if (r.chips[c].model) |cm| m = @enumFromInt(@intFromEnum(cm));
             pan = r.chips[c].pan;
+            q = r.quality;
         }
-        try engine.setSid(c, m, .interpolate);
+        try engine.setSid(c, m, @enumFromInt(@intFromEnum(q)));
         engine.pan[c].store(pan, .monotonic);
     }
 }

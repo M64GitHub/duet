@@ -11,6 +11,12 @@ const player_mod = @import("../player/player.zig");
 const sid_mod = @import("../sid/engine.zig");
 const dsp = @import("dsp.zig");
 pub const tap = @import("tap.zig");
+pub const load_mod = @import("load.zig");
+
+/// THE CPU METER (s64): the callback times itself and publishes the
+/// ratio; the UI thread reads it once a frame. See load.zig for why this
+/// number and not whole-process CPU%.
+pub var load: load_mod.Load = .{};
 
 /// Set on the main thread BEFORE start(); never changed while the device runs.
 pub var active_player: ?*player_mod.Player = null;
@@ -32,6 +38,10 @@ pub const State = struct {
 pub var state: State = .{};
 
 export fn sm_audio_callback(out: [*]f32, frame_count: u32, channels: u32) void {
+    // the stopwatch starts before the first sample and stops after the
+    // last: everything this callback costs is playback's cost, mix
+    // stages and tap included (two clock reads, no locks — load.zig)
+    const t0 = load.begin();
     _ = state.callbacks.fetchAdd(1, .monotonic);
     _ = state.frames.fetchAdd(frame_count, .monotonic);
 
@@ -47,6 +57,7 @@ export fn sm_audio_callback(out: [*]f32, frame_count: u32, channels: u32) void {
         tap.master.push(out[0..n]);
     }
 
+    load.end(t0, frame_count, state.sample_rate.load(.monotonic));
 }
 
 pub fn start(sample_rate: u32) !void {
