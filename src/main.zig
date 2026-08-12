@@ -11982,7 +11982,7 @@ fn writeSessionIt(
     sess.undo.markSaved(); // II.4: this document is the reference now
     st.dirty = false;
     if (!sess.room.virgin() or sess.sid_mute != 0)
-        st.setStatusImportant(std.fmt.bufPrint(&buf, "SAVED {s} - MIXER settings are .zon-only, NOT written (a SID chip on the PROJECT page makes a project)", .{
+        st.setStatusImportant(std.fmt.bufPrint(&buf, "SAVED {s} - MIXER and FX settings are .zon-only, NOT written (a SID chip on the PROJECT page makes a project)", .{
             std.fs.path.basename(path),
         }) catch "SAVED (mixer settings not written)")
     else
