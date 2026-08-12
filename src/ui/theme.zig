@@ -340,6 +340,36 @@ pub const mix_gr_range_db: f32 = 18.0;
 /// The hanging bar's bottom-tip bloom (mix_glow_top's twin).
 pub const mix_glow_gr: f32 = 0.30;
 
+/// THE SEND FX (M32) — ONE COLOUR PER UNIT, and it is the same colour
+/// wherever that unit appears: the thin feed bar beside a strip's
+/// meter, the tower's own name, its IN/RETURN meters. Four hues that
+/// stay apart at a glance and stay out of the two IDENTITY colours
+/// (ice = IT, amber = SID): the echo is cyan, the room green, the
+/// chorus violet, the drive the ember-red of something overdriven.
+pub const FX_LO = [4]V3{
+    v3(0.02, 0.18, 0.22), // DELAY
+    v3(0.04, 0.20, 0.10), // REVERB
+    v3(0.14, 0.06, 0.26), // CHORUS
+    v3(0.26, 0.07, 0.03), // DRIVE
+};
+pub const FX_HI = [4]V3{
+    v3(0.30, 0.95, 1.00),
+    v3(0.35, 1.00, 0.55),
+    v3(0.72, 0.45, 1.00),
+    v3(1.00, 0.45, 0.18),
+};
+/// The same four as TEXT ink, for the send row values and the tower
+/// headings (a colour is never the only channel — the words say it too).
+pub const FX_INK = [4]Rgb{
+    .{ .r = 90, .g = 220, .b = 235 },
+    .{ .r = 105, .g = 225, .b = 140 },
+    .{ .r = 180, .g = 130, .b = 240 },
+    .{ .r = 240, .g = 130, .b = 80 },
+};
+/// A send's feed bar is THIN beside the strip's own meter — the same
+/// idiom as a chip's three ADSR minis, one lane per unit.
+pub const fx_feed_w: i32 = 1;
+
 /// Pixel-space lerp — the V3 twin of `mix` (which works in u8 text
 /// colours). t clamps to [0,1].
 pub fn mixV3(a: V3, b: V3, t: f32) V3 {

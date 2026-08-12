@@ -35,6 +35,7 @@
 const std = @import("std");
 const itf = @import("it/format.zig");
 const swmod = @import("sid/swmod.zig");
+const fx = @import("audio/fx.zig"); // THE SEND FX (M32) — a unit's knobs
 
 pub const CAP_RECORDS: usize = 256;
 pub const CAP_SCOPES: usize = 64;
@@ -156,6 +157,15 @@ pub const Addr = union(enum) {
     mix_comp,
     /// The master limiter; the value is a `.lim`.
     mix_lim,
+    /// THE SEND FX (M32) — one strip's four SEND amounts, as one
+    /// record (the EQ's whole-state rule: a strip is one target). The
+    /// value is a `.sends`; the u8 is the strip in the `.zon`'s own
+    /// numbering — 0 = IT-SUM, 1..52 = channel, 60..63 = chip+60.
+    mix_send: u8,
+    /// One FX unit's whole knob set (`.fx_unit` value) — arm-plus-nudge
+    /// is one gesture here too, and the units are few enough that the
+    /// unit index IS the address.
+    mix_fx: u8,
     // ---- the snapshot class (II.2) ----------------------------------
     /// An IT pattern's LENGTH (`.it_pattern` scope names which). The
     /// value is a `.pat_geo` — the arena never frees, so {rows, cells}
@@ -354,6 +364,12 @@ pub const Value = union(enum) {
     comp: struct { on: bool, thr: f32, ratio: f32, atk: f32, rel: f32, mk: f32 },
     /// the master limiter's whole state
     lim: struct { on: bool, ceil: f32 },
+    /// a strip's four SEND amounts (M32), 0..100 each
+    sends: [4]u8,
+    /// one FX unit's whole knob set — carried as the room's own struct
+    /// so a record cannot describe a unit in a shape the audio side
+    /// does not read (the four are one union, tagged by the unit)
+    fx_unit: fx.Knobs,
     /// an IT pattern's whole geometry (II.2): a POINTER into the
     /// module arena, which never frees — so this is a snapshot that
     /// costs two words. NOT store-owned (take/release pass it through);
@@ -887,6 +903,20 @@ pub fn addrText(addr: Addr, buf: []u8) []const u8 {
         .mix_chan_eq => |c| std.fmt.bufPrint(buf, "CH{d:0>2} EQ", .{c + 1}) catch "EQ",
         .mix_comp => "MASTER COMP",
         .mix_lim => "MASTER LIM",
+        // THE SENDS (M32): the strip in the numbering the `.zon` uses
+        .mix_send => |w| switch (w) {
+            0 => "IT SUM SENDS",
+            else => if (w >= 60)
+                std.fmt.bufPrint(buf, "SID{d} SENDS", .{w - 59}) catch "SENDS"
+            else
+                std.fmt.bufPrint(buf, "CH{d:0>2} SENDS", .{w}) catch "SENDS",
+        },
+        .mix_fx => |u| switch (@as(fx.Unit, @enumFromInt(@min(u, 3)))) {
+            .delay => "DELAY",
+            .reverb => "REVERB",
+            .chorus => "CHORUS",
+            .drive => "DRIVE",
+        },
         .pat_len, .swm_pat_len => "LENGTH",
         .rack_del => "DELETE",
         .chords_all => "CHORDS",
@@ -1027,6 +1057,40 @@ pub fn describe(rec: Record, buf: []u8) []const u8 {
             break :blk std.fmt.bufPrint(buf, "{s}  {s} > {s}", .{
                 where, limText(rec.before, &ka), limText(rec.after, &kb),
             }) catch where;
+        },
+        // the sends: name the one that moved (the EQ's diff rule)
+        .mix_send => blk: {
+            const sa = valSends(rec.before);
+            const sb = valSends(rec.after);
+            const names = [4][]const u8{ "DLY", "REV", "CHO", "DRV" };
+            var moved: usize = 4;
+            var n: usize = 0;
+            for (sa, sb, 0..) |x, y, i| {
+                if (x != y) {
+                    moved = i;
+                    n += 1;
+                }
+            }
+            if (n == 1) break :blk std.fmt.bufPrint(buf, "{s} {s}  {d} > {d}", .{
+                where, names[moved], sa[moved], sb[moved],
+            }) catch where;
+            break :blk std.fmt.bufPrint(buf, "{s}  {d}/{d}/{d}/{d} > {d}/{d}/{d}/{d}", .{
+                where, sa[0], sa[1], sa[2], sa[3], sb[0], sb[1], sb[2], sb[3],
+            }) catch where;
+        },
+        // an FX unit: its state, and whether the knobs moved with it
+        .mix_fx => |u| blk: {
+            const unit: fx.Unit = @enumFromInt(@min(u, 3));
+            const ka = valFx(rec.before);
+            const kb = valFx(rec.after);
+            const on_a = ka.isOn(unit);
+            const on_b = kb.isOn(unit);
+            if (on_a != on_b) break :blk std.fmt.bufPrint(buf, "{s}  {s} > {s}", .{
+                where,
+                if (on_a) "ON" else "BYP",
+                if (on_b) "ON" else "BYP",
+            }) catch where;
+            break :blk std.fmt.bufPrint(buf, "{s}  knob moved", .{where}) catch where;
         },
         .smp_field => std.fmt.bufPrint(buf, "{s}  {d} > {d}", .{
             where, wordOf(rec.before), wordOf(rec.after),
@@ -1309,6 +1373,20 @@ fn valComp(v: Value) CompVal {
     return switch (v) {
         .comp => |c| c,
         else => .{ .on = false, .thr = 0, .ratio = 1, .atk = 0, .rel = 0, .mk = 0 },
+    };
+}
+
+fn valSends(v: Value) [4]u8 {
+    return switch (v) {
+        .sends => |s| s,
+        else => @splat(0),
+    };
+}
+
+fn valFx(v: Value) fx.Knobs {
+    return switch (v) {
+        .fx_unit => |k| k,
+        else => .{},
     };
 }
 

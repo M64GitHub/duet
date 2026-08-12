@@ -34,7 +34,7 @@ pub fn pageIndexFor(p: hud.Page) u8 {
         .song, .song_swm => 2,
         .pattern => 3,
         .instruments => 4,
-        .mixer => 5,
+        .mixer, .mixer_fx => 5,
         .visualizer => 6,
     };
 }
@@ -209,7 +209,10 @@ fn drawBody(
     // The one-column pages own the full width and set no split.
     p.edge = x0 + bw - 2; // the scrollbar's seat
     p.split = switch (page) {
-        0, 2, 3, 4 => rx,
+        // the MIXER page joined them in M32: the strips on the left,
+        // the send FX on the right (the instruments page's own seam —
+        // left is the thing, right is what you do to it)
+        0, 2, 3, 4, 5 => rx,
         else => 0,
     };
     switch (page) {
@@ -220,7 +223,7 @@ fn drawBody(
         4 => drawInstruments(p, km, lx, lw, rx, rw, 0),
         // the mixer page is literal keys but for the ZONE JUMP, which is
         // a real bindable action and renders off the live keymap (IX.7)
-        5 => drawVolfx(p, km, lx, lw, 0),
+        5 => drawVolfx(p, km, lx, lw, rx, 0),
         else => drawViz(p, lx, 0),
     }
 }
@@ -815,47 +818,95 @@ fn drawProject(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, top: usize)
     p.str(lx + 9, y, "callback's share of its own budget - 100% drops out.", theme.text_dim, theme.bg);
 }
 
-fn drawVolfx(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, top: usize) void {
+fn drawVolfx(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, rx: usize, top: usize) void {
     var y = top;
     sec(p, lx, y, "THE MIXER (a studio console)");
     y += 1;
     // the three sideways moves in order of stride: one strip, CH-HOP
     // strips, a whole section
-    fixed(p, lx, y, "LT/RT", "walk strips (CH.. SID.. | IT-SUM MASTER DYN)");
+    fixed(p, lx, y, "LT/RT", "walk strips, any zone");
     y += 1;
-    fixed(p, lx, y, "^LT/RT", "hop CH-HOP strips at a time (the grid's stride)");
+    fixed(p, lx, y, "^LT/RT", "hop CH-HOP strips at once");
     y += 1;
     for ([_]kb.Action{ .zone_prev, .zone_next }) |a| {
         kv(p, lx, y, lw, km, a);
         y += 1;
     }
-    fixed(p, lx, y, "", "CHANNELS / CHIPS / OUTPUT, and it wraps");
+    fixed(p, lx, y, "", "CHANNELS / CHIPS / OUTPUT");
     y += 1;
-    fixed(p, lx, y, "UP/DN", "walk slots (LVL PAN MUT SOL EQ LO MID HI)");
+    fixed(p, lx, y, "UP/DN", "walk the strip's rows");
     y += 1;
-    fixed(p, lx, y, "+/-", "nudge fine, = SH+LT/RT  (SH+UP/DN coarse)");
+    fixed(p, lx, y, "+/-", "fine nudge, SH+UP/DN big");
     y += 1;
-    fixed(p, lx, y, "", "hold any nudge to SWEEP the knob");
+    fixed(p, lx, y, "", "hold a nudge to SWEEP");
     y += 1;
-    fixed(p, lx, y, "ENTER b", "fader/EQ/COMP/LIM BYPASS (a nudge ARMS)");
+    fixed(p, lx, y, "ENTER b", "bypass (a nudge ARMS it)");
     y += 1;
-    fixed(p, lx, y, "0", "armed fader 0 dB / EQ flat / DYN defaults");
+    fixed(p, lx, y, "0", "0 dB / flat / defaults");
     y += 1;
-    fixed(p, lx, y, "m s", "mute / solo the cursor's strip");
+    fixed(p, lx, y, "m s", "mute / solo this strip");
     y += 2;
-    p.str(lx, y, "CH strips are the song's own VOL/PAN 0-64 and", theme.text_dim, theme.bg);
+    p.str(lx, y, "CH strips are the song's own", theme.text_dim, theme.bg);
     y += 1;
-    p.str(lx, y, "mute; the dB knobs are the project's.", theme.text_dim, theme.bg);
+    p.str(lx, y, "VOL/PAN 0-64; the dB knobs are", theme.text_dim, theme.bg);
     y += 1;
-    p.str(lx, y, "EQ: LOW shelf 120 Hz - MID 1.2 kHz - HIGH 8 kHz,", theme.text_dim, theme.bg);
+    p.str(lx, y, "the .zon's. EQ: 120 Hz shelf,", theme.text_dim, theme.bg);
     y += 1;
-    p.str(lx, y, "+-12 dB, per strip. DYN is the master's chain:", theme.text_dim, theme.bg);
+    p.str(lx, y, "1.2 kHz, 8 kHz shelf, +-12 dB.", theme.text_dim, theme.bg);
     y += 1;
-    p.str(lx, y, "EQ > fader > COMP > LIMITER - the GR bars HANG", theme.text_dim, theme.bg);
+    p.str(lx, y, "DYN is the master chain: EQ >", theme.text_dim, theme.bg);
     y += 1;
-    p.str(lx, y, "from the top. Every mixer stage is BORN BYPASSED:", theme.text_dim, theme.bg);
+    p.str(lx, y, "fader > COMP > LIMITER, its GR", theme.text_dim, theme.bg);
     y += 1;
-    p.str(lx, y, "an untouched mixer renders byte-identical.", theme.text_dim, theme.bg);
+    p.str(lx, y, "bars hanging. Every stage is BORN", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(lx, y, "BYPASSED: untouched is identical.", theme.text_dim, theme.bg);
+
+    // THE SEND FX (M32) — the same seam the instruments page uses: the
+    // left column is the strips themselves, the right one is what
+    // happens once you send them somewhere
+    var ry = top;
+    sec(p, rx, ry, "SEND FX (TAB from the mixer)");
+    ry += 1;
+    fixed(p, rx, ry, "TAB", "the strips, FX 1/2, FX 2/2");
+    ry += 1;
+    fixed(p, rx, ry, "A B C D", "one send per unit, 0-100");
+    ry += 1;
+    fixed(p, rx, ry, "+/-", "nudge 1, SH+UP/DN 10");
+    ry += 1;
+    fixed(p, rx, ry, "ENTER", "a send off, and back");
+    ry += 1;
+    fixed(p, rx, ry, "a", "this send on EVERY strip");
+    ry += 1;
+    fixed(p, rx, ry, "0", "send off / knob to default");
+    ry += 1;
+    fixed(p, rx, ry, "ENTER b", "on a tower: its BYPASS");
+    ry += 1;
+    fixed(p, rx, ry, "s", "hear the RETURNS alone");
+    ry += 2;
+    p.str(rx, ry, "DELAY: echo. TIME counts ROWS, so", theme.text_dim, theme.bg);
+    ry += 1;
+    p.str(rx, ry, "it follows the song's tempo; MODE", theme.text_dim, theme.bg);
+    ry += 1;
+    p.str(rx, ry, "PING bounces it left to right.", theme.text_dim, theme.bg);
+    ry += 1;
+    p.str(rx, ry, "REVERB: SPACE picks ROOM/PLATE/HALL", theme.text_dim, theme.bg);
+    ry += 1;
+    p.str(rx, ry, "- DECAY how long, DAMP how dark.", theme.text_dim, theme.bg);
+    ry += 1;
+    p.str(rx, ry, "CHORUS: 2-4 sweeping copies; heavy", theme.text_dim, theme.bg);
+    ry += 1;
+    p.str(rx, ry, "FDBK flanges. DRIVE: distortion,", theme.text_dim, theme.bg);
+    ry += 1;
+    p.str(rx, ry, "CRUSH is the C64 one. DUCK bows a", theme.text_dim, theme.bg);
+    ry += 2;
+    p.str(rx, ry, "return under the dry mix.", theme.text_dim, theme.bg);
+    ry += 1;
+    p.str(rx, ry, "A send taps the strip AFTER its own", theme.text_dim, theme.bg);
+    ry += 1;
+    p.str(rx, ry, "fader, pan and EQ; the returns land", theme.text_dim, theme.bg);
+    ry += 1;
+    p.str(rx, ry, "in the mix before the MASTER chain.", theme.text_dim, theme.bg);
 }
 
 fn drawViz(p: *Pane, lx: usize, top: usize) void {

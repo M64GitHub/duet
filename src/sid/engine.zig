@@ -150,6 +150,13 @@ pub const SidEngine = struct {
     /// f32 twin of `tmp` for the EQ path (the biquads run on floats;
     /// the bypassed loops keep converting inline, untouched).
     ftmp: [4096]f32 = undefined,
+    /// THE SENDS (M32): a chip that feeds an FX bus renders through
+    /// `stmp` — its own stereo contribution, placed in the room — so
+    /// the tap and the mix add read the same samples. Zeroed sends
+    /// never reach this path: the three loops below stay the old code.
+    stmp: [4096 * 2]f32 = undefined,
+    chip_send: [MAX_SIDS][dsp.fx.N_UNITS]f32 = @splat(@splat(0)),
+    chip_sending: [MAX_SIDS]bool = @splat(false),
     /// Per-chip strip meter: peak |sample| of the chip's last span,
     /// post-fader pre-pan (the strip you hear, mono — the chip is a
     /// mono source in the room), f32 bits. Pure reads; UI decays.
@@ -200,6 +207,8 @@ pub const SidEngine = struct {
             if (!was_on and self.chip_on[ci])
                 self.chip_ramp[ci].snap(self.chip_tgt[ci]);
             self.chip_eq[ci].config(self.sample_rate, &r.chips[ci].eq);
+            self.chip_send[ci] = dsp.fx.gainsOf(r.chip_send[ci], &r.fx);
+            self.chip_sending[ci] = dsp.fx.anyGain(self.chip_send[ci]);
         }
     }
 
@@ -298,7 +307,9 @@ pub const SidEngine = struct {
     }
 
     /// Add into an interleaved stereo f32 buffer, slicing at lane frames.
-    pub fn render(self: *SidEngine, out: []f32) void {
+    /// `taps` (M32) runs parallel to `out`: a chip with a dialed send
+    /// writes its own placed signal there as well as into the mix.
+    pub fn render(self: *SidEngine, out: []f32, taps: dsp.fx.Taps) void {
         if (!self.enabled.load(.acquire)) {
             for (&self.env_pub) |*chip| {
                 for (chip) |*e| e.store(0, .monotonic);
@@ -351,7 +362,7 @@ pub const SidEngine = struct {
                 const c_left: usize = @intFromFloat(@ceil(ln.countdown));
                 n = @min(n, @max(c_left, 1));
             }
-            self.renderSpan(out[frame * 2 .. (frame + n) * 2], n);
+            self.renderSpan(out[frame * 2 .. (frame + n) * 2], n, taps.sub(frame, n));
             for (&self.lanes) |*ln| {
                 if (ln.active) ln.countdown -= @floatFromInt(n);
             }
@@ -365,7 +376,7 @@ pub const SidEngine = struct {
         }
     }
 
-    fn renderSpan(self: *SidEngine, out: []f32, n: usize) void {
+    fn renderSpan(self: *SidEngine, out: []f32, n: usize, taps: dsp.fx.Taps) void {
         const scale: f32 = self.gain / 32768.0;
         for (&self.sids, 0..) |*slot, ci| {
             if (slot.*) |*s| {
@@ -373,6 +384,45 @@ pub const SidEngine = struct {
                 const g = self.panGains(ci);
                 var peak: f32 = 0;
                 const eq = &self.chip_eq[ci];
+                if (taps.any and self.chip_sending[ci]) {
+                    // THE SENDING PATH (M32) — one honest route: to
+                    // float, EQ, fader, pan into `stmp`, then add it
+                    // and tap it. It costs a buffer, and it only ever
+                    // runs for a chip whose send is actually dialed.
+                    const st = self.stmp[0 .. n * 2];
+                    for (self.tmp[0..n], 0..) |smp, i|
+                        self.ftmp[i] = @as(f32, @floatFromInt(smp)) * scale;
+                    if (eq.on) eq.processMono(self.ftmp[0..n]);
+                    const tgt = self.chip_tgt[ci];
+                    const ramp_frames: f32 =
+                        @floatFromInt(@max(self.sample_rate / 1000, 1));
+                    const d = (tgt - self.chip_ramp[ci].cur) / ramp_frames;
+                    var fg = self.chip_ramp[ci].cur;
+                    for (self.ftmp[0..n], 0..) |fv, i| {
+                        var v = fv;
+                        if (self.chip_on[ci]) {
+                            if (fg != tgt) {
+                                fg += d;
+                                if ((d > 0 and fg > tgt) or
+                                    (d < 0 and fg < tgt)) fg = tgt;
+                            }
+                            v = fv * fg;
+                        }
+                        peak = @max(peak, @abs(v));
+                        st[i * 2] = v * g[0];
+                        st[i * 2 + 1] = v * g[1];
+                    }
+                    if (self.chip_on[ci]) self.chip_ramp[ci].cur = fg;
+                    for (st, 0..) |v, i| out[i] += v;
+                    taps.addStrip(st, self.chip_send[ci]);
+                    const prev0: f32 =
+                        @bitCast(self.chip_peak_pub[ci].load(.monotonic));
+                    self.chip_peak_pub[ci].store(
+                        @bitCast(@max(peak, prev0)),
+                        .monotonic,
+                    );
+                    continue;
+                }
                 if (eq.on) {
                     // the EQ path (I.3c): convert once, filter MONO in
                     // place, then fader + pan-add off the floats — the

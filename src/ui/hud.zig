@@ -16,6 +16,7 @@ const proj_mod = @import("../project.zig");
 const undo = @import("../undo.zig");
 const dsp = @import("../audio/dsp.zig");
 const mixedit = @import("mixedit.zig");
+const fxedit = @import("fxedit.zig"); // THE SEND FX (M32) — the console's twin
 const widgets = @import("widgets.zig");
 const patedit = @import("patedit.zig");
 const swiedit = @import("swiedit.zig");
@@ -275,6 +276,8 @@ pub const State = struct {
     /// ... and the console's own, because it is a different list with a
     /// different cursor (and three zones instead of two).
     mix_zone_home: [screens.MAX_ZONES]usize = @splat(0),
+    /// ... and the SEND FX page's, for the same reason again (M32).
+    fx_zone_home: [screens.MAX_ZONES]usize = @splat(0),
     // ---- THE MIXER (M17/I.3b) — the console's view state + mirrors.
     // The room/glance mirrors are copies of the Session's truth
     // (syncStateContent + the two headless dump builders — GOTCHAS:
@@ -300,6 +303,23 @@ pub const State = struct {
     /// UI-side off the master chain's gr_pub atomics.
     mix_gr_comp: f32 = 0,
     mix_gr_lim: f32 = 0,
+    // ---- THE SEND FX (M32) — the console's second face. The sends and
+    // the unit knobs live in `mix_room` (they are room facts like every
+    // other console knob); what is here is the page's own view state
+    // and the meters the rack publishes.
+    fx_cur: fxedit.Cursor = .{},
+    fx_scroll: usize = 0,
+    /// which pair of towers is pinned — TAB walks it (0, 1, then out)
+    fx_group: u8 = 0,
+    /// per unit: what the sends deliver, and what comes back
+    fx_in_level: [4]f32 = @splat(0),
+    fx_ret_level: [4]f32 = @splat(0),
+    /// the ECHO's resolved time at the live tempo, in ms — a number has
+    /// to say what it is relative to (s64), and "3 rows" only means
+    /// something against a speed and a tempo
+    fx_time_ms: u32 = 0,
+    /// SOLO THE RETURNS (a glance, never saved)
+    fx_solo: bool = false,
     // the editor (1f): the cursor's FIELD within the channel (index
     // into patedit.fields for the channel's kind), EDIT-first mode
     // (SPACE toggles JAM — m64's SW deviation), the reducer state,
@@ -1637,6 +1657,7 @@ pub fn drawHeader(c: *TextCanvas, st: *const State) void {
         .pattern => ":: IMPULSE//SID TERMINAL TRACKER",
         .instruments => ":: INSTRUMENTS // IT + SID-WIZARD",
         .mixer => ":: THE MIXER // THE MASTER CONSOLE",
+        .mixer_fx => ":: MIXER FX // DELAY REVERB CHORUS DRIVE",
         .visualizer => ":: VISUALIZER // NEON FLOOR",
     };
     // THE RIGHT SIDE GOES DOWN FIRST, AND THE TAGLINE YIELDS TO IT
@@ -1769,7 +1790,7 @@ fn headerInfo(st: *const State, buf: []u8) []const u8 {
         // the musical pages: edit target + the clock (live while
         // playing). The pure SWM grid never reaches this switch — the
         // early return above owns it, PAT-chip-free.
-        .pattern, .song, .mixer => std.fmt.bufPrint(buf[used..], "PAT {X:0>2}/{X:0>2}  SPD {d} BPM {d}", .{
+        .pattern, .song, .mixer, .mixer_fx => std.fmt.bufPrint(buf[used..], "PAT {X:0>2}/{X:0>2}  SPD {d} BPM {d}", .{
             st.pattern_idx,                                      st.pat_used,
             if (st.playing) st.live_speed else defaultSpeed(st), if (st.playing) st.live_tempo else defaultTempo(st),
         }) catch "",

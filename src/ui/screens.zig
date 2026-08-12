@@ -40,18 +40,20 @@
 
 const std = @import("std");
 
-pub const Page = enum { project, song, song_swm, pattern, instruments, mixer, visualizer };
+pub const Page = enum { project, song, song_swm, pattern, instruments, mixer, mixer_fx, visualizer };
 
 pub const ROWS = [_][2]Page{
     .{ .project, .project },
     .{ .song, .song_swm }, // THE ARRANGE RUNG — IT | SWM, in co-play
     .{ .pattern, .instruments }, // THE WORK RUNG
-    .{ .mixer, .mixer },
+    .{ .mixer, .mixer_fx }, // THE CONSOLE RUNG — the strips | the sends
     .{ .visualizer, .visualizer },
 };
 
 /// The rung holding both working screens (TAB's home).
 pub const WORK_ROW: usize = 2;
+/// ... and the console's, whose second face is the send FX (M32).
+pub const MIX_ROW: usize = 3;
 /// ... and the one holding the two orderlists.
 pub const SONG_ROW: usize = 1;
 
@@ -65,7 +67,8 @@ pub fn cellOf(p: Page) [2]usize {
         .song_swm => .{ 1, SONG_ROW },
         .pattern => .{ 0, WORK_ROW },
         .instruments => .{ 1, WORK_ROW },
-        .mixer => .{ 0, 3 },
+        .mixer => .{ 0, MIX_ROW },
+        .mixer_fx => .{ 1, MIX_ROW },
         .visualizer => .{ 0, 4 },
     };
 }
@@ -78,6 +81,7 @@ pub fn title(p: Page) []const u8 {
         .pattern => "PATTERN",
         .instruments => "INSTRUMENTS",
         .mixer => "THE MIXER",
+        .mixer_fx => "MIXER FX",
         .visualizer => "VISUALIZER",
     };
 }
@@ -90,6 +94,8 @@ pub const DEFAULT_FACES: u16 = blk: {
     var m: u16 = 0;
     for (0..ROWS.len) |r| m |= 1 << @as(u4, @intCast(r * 2));
     m |= 1 << @as(u4, @intCast(WORK_ROW * 2 + 1));
+    // the console's FX face is always there: the room always has one
+    m |= 1 << @as(u4, @intCast(MIX_ROW * 2 + 1));
     break :blk m;
 };
 
@@ -304,9 +310,10 @@ test "screen list: every page has a cell, and the cell answers with it" {
         try t.expectEqual(p, c.page());
         try t.expect(title(p).len > 0);
     }
-    // exactly two rungs have two faces
+    // exactly three rungs have two faces: the work pair, the two
+    // orderlists, and the console's strips | sends (M32)
     for (ROWS, 0..) |r, i| {
-        if (i == WORK_ROW or i == SONG_ROW) {
+        if (i == WORK_ROW or i == SONG_ROW or i == MIX_ROW) {
             try t.expect(r[0] != r[1]);
         } else {
             try t.expectEqual(r[0], r[1]);

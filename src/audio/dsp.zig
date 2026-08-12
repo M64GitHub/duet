@@ -22,6 +22,7 @@
 //! player root.
 
 const std = @import("std");
+pub const fx = @import("fx.zig"); // THE SEND FX (M32) — the room's units
 
 pub const MAX_CHIPS = 4; // mirrors engine.MAX_SIDS (rig re-states it too)
 pub const MAX_CHANNELS = 64; // mirrors itf.MAX_CHANNELS (rig's rule)
@@ -140,6 +141,15 @@ pub const Room = struct {
     /// `.zon`; indices are CHANNELS (the fixed home — parked channels
     /// keep their entries, SD channels 52..63 never get one).
     chan_eq: [MAX_CHANNELS]Eq = @splat(.{}),
+    /// THE SENDS (M32): how much of each mixing strip goes to each of
+    /// the four FX units, 0..100. Indices are the strip's own home —
+    /// channels here, chips below, and the IT-SUM's own four.
+    chan_send: [MAX_CHANNELS][fx.N_UNITS]u8 = @splat(@splat(0)),
+    chip_send: [MAX_CHIPS][fx.N_UNITS]u8 = @splat(@splat(0)),
+    sum_send: [fx.N_UNITS]u8 = @splat(0),
+    /// ... and the units those buses feed (DELAY · REVERB · CHORUS ·
+    /// DRIVE), all four born bypassed like every other room stage.
+    fx: fx.Knobs = .{},
 
     pub fn virgin(self: *const Room) bool {
         if (!self.it_sum.virgin() or !self.master.virgin()) return false;
@@ -150,8 +160,48 @@ pub const Room = struct {
         for (&self.chan_eq) |*e| {
             if (!e.virgin()) return false;
         }
+        if (!self.fx.virgin()) return false;
+        for (&self.chan_send) |*s| {
+            for (s) |v| {
+                if (v != 0) return false;
+            }
+        }
+        for (&self.chip_send) |*s| {
+            for (s) |v| {
+                if (v != 0) return false;
+            }
+        }
+        for (self.sum_send) |v| {
+            if (v != 0) return false;
+        }
         return true;
     }
+
+    /// A strip's own four amounts, wherever the strip lives — the one
+    /// derivation the console, the taps and the writer all share.
+    pub fn sendsOf(self: *const Room, ref: SendRef) [fx.N_UNITS]u8 {
+        return switch (ref) {
+            .chan => |c| self.chan_send[c],
+            .chip => |c| self.chip_send[c],
+            .it_sum => self.sum_send,
+        };
+    }
+
+    pub fn setSends(self: *Room, ref: SendRef, v: [fx.N_UNITS]u8) void {
+        switch (ref) {
+            .chan => |c| self.chan_send[c] = v,
+            .chip => |c| self.chip_send[c] = v,
+            .it_sum => self.sum_send = v,
+        }
+    }
+};
+
+/// WHICH STRIP a send belongs to. The output section (MASTER, DYN) is
+/// absent on purpose: you cannot send the mix into itself.
+pub const SendRef = union(enum) {
+    chan: u8,
+    chip: u8,
+    it_sum,
 };
 
 // ------------------------------------------------------------ the math

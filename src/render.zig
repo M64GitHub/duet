@@ -26,6 +26,7 @@ const itf = @import("it/format.zig");
 const pl = @import("player/player.zig");
 const wav = @import("audio/wav.zig");
 const dsp = @import("audio/dsp.zig");
+const fxm = @import("audio/fx.zig"); // THE SEND FX (M32)
 const sid_eng = @import("sid/engine.zig");
 const swinst = @import("sid/swinst.zig");
 const swmod = @import("sid/swmod.zig");
@@ -45,9 +46,9 @@ pub const CHUNK = 4096;
 /// the player's span renderer -> engine audio (no lanes; the tracker tick
 /// IS the SID frame clock).
 pub const HybridWiring = struct {
-    pub fn render(ctx: *anyopaque, out: []f32) void {
+    pub fn render(ctx: *anyopaque, out: []f32, taps: fxm.Taps) void {
         const e: *sid_eng.SidEngine = @ptrCast(@alignCast(ctx));
-        e.render(out); // renders EVERY live chip and sums them
+        e.render(out, taps); // renders EVERY live chip and sums them
     }
 };
 
@@ -101,10 +102,10 @@ pub const CoPlay = struct {
         self.drainReset();
         self.sw.playerCall(self.engine);
     }
-    pub fn render(ctx: *anyopaque, out: []f32) void {
+    pub fn render(ctx: *anyopaque, out: []f32, taps: fxm.Taps) void {
         const self: *CoPlay = @ptrCast(@alignCast(ctx));
         self.drainReset();
-        self.engine.render(out);
+        self.engine.render(out, taps);
     }
     fn drainReset(self: *CoPlay) void {
         if (self.sw.reset_request.swap(false, .acq_rel)) {
@@ -308,6 +309,10 @@ pub const Job = struct {
     room: dsp.Room,
     room_gen: std.atomic.Value(u32),
     mc: dsp.MasterChain = .{},
+    /// THE SEND FX (M32) — allocated only when a unit is actually
+    /// armed (a megabyte of delay lines is not worth carrying for a
+    /// render that has no echo in it).
+    fx: ?*fxm.FxRack = null,
 
     p: ?*pl.Player = null,
     vmap: ?*pl.VisitedMap = null,
@@ -376,6 +381,28 @@ pub const Job = struct {
             p.wireRoom(&self.room, &self.room_gen);
         }
         self.mc.wire(&self.room, &self.room_gen, spec.sample_rate);
+        // THE STEMS LAW, one axis over (M18: stems carry linear stages
+        // only, so they still sum to the mix). Delay, reverb and chorus
+        // are linear and ride along; the DRIVE's waveshaper and every
+        // DUCK are not, so a stem pass silences them and the receipt
+        // says so.
+        if (spec.solo != null) {
+            self.room.fx.drive.on = false;
+            self.room.fx.delay.duck = 0;
+            self.room.fx.reverb.duck = 0;
+            self.room.fx.chorus.duck = 0;
+            self.room.fx.drive.duck = 0;
+        }
+        if (fxm.anyLive(&self.room.fx)) {
+            const rack = try self.alloc.create(fxm.FxRack);
+            rack.* = .{};
+            self.fx = rack;
+            rack.wire(&self.room, &self.room_gen, spec.sample_rate);
+            if (self.p) |p| {
+                p.wireFx(rack);
+                rack.clock = &p.snapshot; // rows, from this render's own clock
+            }
+        }
 
         if (spec.module != null) {
             // M7 hybrid: designated SID channels play SWI instruments.
@@ -501,7 +528,13 @@ pub const Job = struct {
             if (self.ended() or self.total >= self.spec.max_frames)
                 return .{ .done = try self.finalize() };
             @memset(buf[0..], 0);
-            if (self.p) |p| p.render(buf[0..]) else if (self.engine) |e| e.render(buf[0..]);
+            var taps = fxm.Taps{};
+            if (self.fx) |f| {
+                if (f.begin(CHUNK)) taps = f.taps(0, CHUNK);
+            }
+            if (self.p) |p| p.render(buf[0..]) else if (self.engine) |e|
+                e.render(buf[0..], taps);
+            if (self.fx) |f| f.process(buf[0..]);
             self.mc.process(buf[0..]);
             const remain = self.spec.max_frames - self.total;
             const take: usize = @intCast(@min(@as(u64, CHUNK), remain));
@@ -621,6 +654,7 @@ pub const Job = struct {
             e.deinit();
             self.alloc.destroy(e);
         }
+        if (self.fx) |f| self.alloc.destroy(f);
         if (self.vmap) |v| self.alloc.destroy(v);
         if (self.p) |p| self.alloc.destroy(p);
         self.alloc.destroy(self);

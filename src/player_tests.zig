@@ -49,6 +49,7 @@ test {
     _ = @import("ui/insedit.zig"); // ... and the IT instrument editor (I.2b)
     _ = @import("ui/envedit.zig"); // ... and its envelope graph editor (I.2c)
     _ = @import("ui/mixedit.zig"); // ... and THE MIXER's strips (M17, I.3b)
+    _ = @import("ui/fxedit.zig"); // ... and the SEND FX page (M32)
     _ = @import("ui/exportedit.zig"); // ... and THE BOUNCE's popup (M18, I.4b)
     _ = @import("ui/chordedit.zig"); // ... and the SWM chord table (IV.4)
     _ = @import("ui/insimport.zig"); // ... and THE IMPORT's picker + chord plan

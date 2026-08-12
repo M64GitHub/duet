@@ -18,6 +18,7 @@ const swhy = @import("../sid/swhybrid.zig");
 const rig = @import("../sid/rig.zig"); // MAX_SIDS — the chip inventory's cap
 const patedit = @import("../ui/patedit.zig"); // movy-free: the SW-in-IT dialect decoder
 const dsp = @import("../audio/dsp.zig"); // THE ROOM (M17) — the IT-SUM stage lives here
+const fxm = @import("../audio/fx.zig"); // THE SEND FX (M32) — the buses a strip feeds
 
 const SENTINEL_ROW: u32 = 0xFFFE; // "advance to next order" (schism PROCESS_NEXT_ORDER)
 const MAX_VOL: i32 = 64;
@@ -433,6 +434,17 @@ pub const Player = struct {
     sum_peak_pub: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
     sum_buf: [dsp.SPAN_FRAMES * 2]f32 = undefined,
     eq_scratch: [dsp.SPAN_FRAMES * 2]f32 = undefined,
+    /// THE SEND FX (M32): the rack whose buses this player's strips
+    /// feed. null = no rack = no taps = the pre-FX code path, byte for
+    /// byte. Wired beside the room, before the device runs.
+    fx: ?*fxm.FxRack = null,
+    /// Audio-side copies of the send AMOUNTS as gains, zeroed wherever
+    /// the unit is bypassed (`loadRoom`) — so the mix loop asks "does
+    /// this channel feed anything" and never "is the delay armed".
+    chan_send_g: [64][fxm.N_UNITS]f32 = @splat(@splat(0)),
+    sum_send_g: [fxm.N_UNITS]f32 = @splat(0),
+    any_chan_send: bool = false,
+    any_sum_send: bool = false,
 
     // song clock
     speed: u32 = 6,
@@ -508,8 +520,9 @@ pub const Player = struct {
     sid_voice_chan: [rig.MAX_SIDS][3]u8 = @splat(@splat(255)),
     /// Renders the SID engine into a span; called inside mixSpan so chip
     /// audio follows the register writes at tick-boundary precision, and
-    /// on the idle path so jam lanes / release tails keep sounding.
-    sid_render_fn: ?*const fn (ctx: *anyopaque, out: []f32) void = null,
+    /// on the idle path so jam lanes / release tails keep sounding. The
+    /// `Taps` run parallel to `out` (M32) — the chips' own sends.
+    sid_render_fn: ?*const fn (ctx: *anyopaque, out: []f32, taps: fxm.Taps) void = null,
     sid_render_ctx: *anyopaque = undefined,
     sid_fetch_armed: bool = false, // stage A done for the upcoming row
     tick_was_new_row: bool = false,
@@ -565,6 +578,21 @@ pub const Player = struct {
         self.room_seen = std.math.maxInt(u32);
     }
 
+    /// UI thread, before the device runs: the FX rack this player's
+    /// channel strips send into. Its buses are addressed in the FINAL
+    /// bus's own frames, which is why `render` carries the offset down.
+    pub fn wireFx(self: *Player, rack: *fxm.FxRack) void {
+        self.fx = rack;
+        self.room_seen = std.math.maxInt(u32); // re-read the amounts
+    }
+
+    /// The taps parallel to a span that starts `base` frames into the
+    /// buffer this player was handed.
+    fn tapsAt(self: *Player, base: usize, frames: usize) fxm.Taps {
+        const rack = self.fx orelse return .{};
+        return rack.taps(base, frames);
+    }
+
     /// Offline render only (the --render family): wire the song-end
     /// oracle. With a map present the transport follows the full IT
     /// law — list-end/`---` wrap to order 0, backward jumps play on —
@@ -595,6 +623,17 @@ pub const Player = struct {
             any = any or eq.on;
         }
         self.any_chan_eq = any;
+        // ... and the sends (M32), as gains. A unit that is bypassed
+        // zeroes every send into it here, so the whole question costs
+        // one hoisted bool in the mix loop.
+        var any_cs = false;
+        for (&self.chan_send_g, 0..) |*g, i| {
+            g.* = fxm.gainsOf(r.chan_send[i], &r.fx);
+            any_cs = any_cs or fxm.anyGain(g.*);
+        }
+        self.any_chan_send = any_cs;
+        self.sum_send_g = fxm.gainsOf(r.sum_send, &r.fx);
+        self.any_sum_send = fxm.anyGain(self.sum_send_g);
     }
 
     pub fn restart(self: *Player) void {
@@ -612,6 +651,7 @@ pub const Player = struct {
         const swm_fspeed = self.swm_fspeed;
         const room = self.room;
         const room_gen = self.room_gen;
+        const fx = self.fx;
         const visited = self.visited;
         self.* = Player.init(mod, rate);
         self.loop_song = loop_song;
@@ -626,6 +666,7 @@ pub const Player = struct {
         // room_seen resets to maxInt with init, forcing a fresh loadRoom
         self.room = room;
         self.room_gen = room_gen;
+        self.fx = fx;
         self.swm_call_fn = swm_call_fn;
         self.swm_call_ctx = swm_call_ctx;
         self.swm_fspeed = swm_fspeed;
@@ -801,11 +842,14 @@ pub const Player = struct {
             }
             const n = @min(total - frame, @as(usize, self.jam_tick_left));
             const span = out[frame * 2 .. (frame + n) * 2];
+            const tp = self.tapsAt(frame, n);
+            const jam_send = tp.any and self.any_sum_send;
             if (!self.sum_on and !self.sum_eq.on) {
                 for (&self.bg) |*v| {
                     if (v.active and v.host_chan == JAM_HOST) self.mixVoice(v, span);
                 }
                 self.scanSumPeak(span);
+                if (jam_send) tp.addStrip(span, self.sum_send_g);
             } else {
                 // jam previews ride the IT-SUM strip like everything
                 // PCM (M17) — same routing as mixPcmSpan, jam-only
@@ -821,12 +865,13 @@ pub const Player = struct {
                     if (self.sum_on)
                         self.sum_ramp.apply(sb, self.sum_tgt, self.rate);
                     self.scanSumPeak(sb);
+                    if (jam_send) tp.sub(off / 2, m / 2).addStrip(sb, self.sum_send_g);
                     const sl = span[off .. off + m];
                     for (sb, 0..) |s, i| sl[i] += s;
                     off += m;
                 }
             }
-            if (self.sid_render_fn) |f| f(self.sid_render_ctx, span);
+            if (self.sid_render_fn) |f| f(self.sid_render_ctx, span, tp);
             frame += n;
             self.jam_tick_left -= @intCast(n);
         }
@@ -885,7 +930,7 @@ pub const Player = struct {
             if (self.anyJamVoice()) {
                 self.renderIdleJam(out);
             } else if (self.sid_render_fn) |f| {
-                f(self.sid_render_ctx, out);
+                f(self.sid_render_ctx, out, self.tapsAt(0, out.len / 2));
             }
             return;
         }
@@ -915,7 +960,7 @@ pub const Player = struct {
                 const off = self.swm_tick_len * self.swm_sub_idx / self.swm_fspeed;
                 n = @min(n, @as(usize, off - self.swm_elapsed));
             }
-            self.mixSpan(out[frame * 2 .. (frame + n) * 2]);
+            self.mixSpan(out[frame * 2 .. (frame + n) * 2], frame);
             frame += n;
             self.samples_until_tick -= @intCast(n);
             if (self.swm_call_fn) |f| {
@@ -2598,11 +2643,15 @@ pub const Player = struct {
 
     // ------------------------------------------------------------- mixing
 
-    fn mixSpan(self: *Player, out: []f32) void {
-        self.mixPcmSpan(out);
+    fn mixSpan(self: *Player, out: []f32, base: usize) void {
+        // ONE Taps for the whole span, handed to both halves: the PCM
+        // side writes at its own offsets, the SID side at its lane
+        // offsets, and neither has to know where the span sits (M32).
+        const tp = self.tapsAt(base, out.len / 2);
+        self.mixPcmSpan(out, tp);
         // SID chips render the same span: register writes from this tick
         // boundary land sample-accurately, like the engine's own lanes
-        if (self.sid_render_fn) |f| f(self.sid_render_ctx, out);
+        if (self.sid_render_fn) |f| f(self.sid_render_ctx, out, tp);
     }
 
     /// The PCM half of a span: every channel voice + the background
@@ -2616,9 +2665,10 @@ pub const Player = struct {
     /// path ends with the exact sum meter: `out`/`sum_buf` holds ONLY
     /// this span's PCM at the scan (the bus was zeroed by the callback
     /// and each region is written once).
-    fn mixPcmSpan(self: *Player, out: []f32) void {
+    fn mixPcmSpan(self: *Player, out: []f32, taps: fxm.Taps) void {
         const sum_stage = self.sum_on or self.sum_eq.on;
-        if (!sum_stage and !self.any_chan_eq) {
+        const sending = taps.any and (self.any_chan_send or self.any_sum_send);
+        if (!sum_stage and !self.any_chan_eq and !sending) {
             for (&self.channels) |*ch| self.mixVoice(&ch.v, out);
             for (&self.bg) |*v| self.mixVoice(v, out);
             self.scanSumPeak(out);
@@ -2628,25 +2678,34 @@ pub const Player = struct {
         while (off < out.len) {
             const n = @min(out.len - off, self.sum_buf.len);
             const span = out[off .. off + n];
+            const sub = if (sending) taps.sub(off / 2, n / 2) else fxm.Taps{};
             const dest = if (sum_stage) d: {
                 const sb = self.sum_buf[0..n];
                 @memset(sb, 0);
                 break :d sb;
             } else span;
-            if (!self.any_chan_eq) {
+            if (!self.any_chan_eq and !(sending and self.any_chan_send)) {
                 for (&self.channels) |*ch| self.mixVoice(&ch.v, dest);
                 for (&self.bg) |*v| self.mixVoice(v, dest);
             } else {
-                self.mixChannelsEq(dest, n);
+                self.mixChannelsEq(dest, n, sub);
             }
             if (sum_stage) {
                 if (self.sum_eq.on) self.sum_eq.processStereo(dest);
                 if (self.sum_on)
                     self.sum_ramp.apply(dest, self.sum_tgt, self.rate);
                 self.scanSumPeak(dest);
+                // THE IT-SUM's OWN SEND (M32): one knob puts the whole
+                // PCM side into a unit, and it taps POST its fader —
+                // `dest` is this span's PCM and nothing else, the same
+                // fact the sum meter has always relied on.
+                if (sending and self.any_sum_send)
+                    sub.addStrip(dest, self.sum_send_g);
                 for (dest, 0..) |s, i| span[i] += s;
             } else {
                 self.scanSumPeak(span);
+                if (sending and self.any_sum_send)
+                    sub.addStrip(span, self.sum_send_g);
             }
             off += n;
         }
@@ -2660,10 +2719,13 @@ pub const Player = struct {
     /// the trailing loop covers background voices whose host has none
     /// (jam previews included: JAM_HOST is no strip — they ride the
     /// IT-SUM like everything PCM).
-    fn mixChannelsEq(self: *Player, dest: []f32, n: usize) void {
+    fn mixChannelsEq(self: *Player, dest: []f32, n: usize, taps: fxm.Taps) void {
         for (&self.channels, 0..) |*ch, ci| {
             const eq = &self.chan_eqs[ci];
-            if (!eq.on) {
+            const send = if (taps.any) self.chan_send_g[ci] else
+                [_]f32{0} ** fxm.N_UNITS;
+            const sends = taps.any and fxm.anyGain(send);
+            if (!eq.on and !sends) {
                 self.mixVoice(&ch.v, dest);
                 continue;
             }
@@ -2673,13 +2735,18 @@ pub const Player = struct {
             for (&self.bg) |*v| {
                 if (v.active and v.host_chan == ci) self.mixVoice(v, sc);
             }
-            eq.processStereo(sc);
+            if (eq.on) eq.processStereo(sc);
+            // the scratch IS the channel strip — post its own volume,
+            // pan and EQ — so this is a POST-FADER send by construction
+            if (sends) taps.addStrip(sc, send);
             for (sc, 0..) |s, i| dest[i] += s;
         }
         for (&self.bg) |*v| {
             if (!v.active) continue;
             if (v.host_chan < self.chan_eqs.len and
-                self.chan_eqs[v.host_chan].on) continue; // folded above
+                (self.chan_eqs[v.host_chan].on or
+                    (taps.any and fxm.anyGain(self.chan_send_g[v.host_chan]))))
+                continue; // folded above
             self.mixVoice(v, dest);
         }
     }

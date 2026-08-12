@@ -30,6 +30,7 @@
 const std = @import("std");
 const sidrig = @import("sid/rig.zig");
 const dsp = @import("audio/dsp.zig");
+const fx = @import("audio/fx.zig"); // THE SEND FX (M32) — knobs the room saves
 
 pub const VERSION = 3;
 
@@ -147,6 +148,85 @@ const RawMixer = struct {
     /// (the .it's bit 7 on SID-bound channels is the pan-disable
     /// interchange convention and cannot double as a user mute)
     sid_mute: []const struct { chip: u8, voice: u8 } = &.{},
+    /// THE SENDS (M32), sparse and 1-based — only a strip that feeds
+    /// something appears, and each entry names the units by their own
+    /// short names rather than by A/B/C/D, so a hand-read `.zon` says
+    /// what it does.
+    chan_send: []const RawSend = &.{},
+    chip_send: []const RawSend = &.{},
+    sum_send: ?RawSendAmt = null,
+    /// ... and the four units the buses feed.
+    fx: ?RawFx = null,
+};
+
+/// One strip's four send amounts (0..100).
+const RawSendAmt = struct {
+    dly: u8 = 0,
+    rev: u8 = 0,
+    cho: u8 = 0,
+    drv: u8 = 0,
+};
+/// ... with the strip it belongs to (1-based channel or chip).
+const RawSend = struct {
+    idx: u8,
+    dly: u8 = 0,
+    rev: u8 = 0,
+    cho: u8 = 0,
+    drv: u8 = 0,
+};
+
+/// The four units, the file's spelling. Every default mirrors the
+/// runtime knob, so an absent field reads as the virgin one.
+const RawDelay = struct {
+    on: bool = false,
+    sync: bool = true,
+    rows2: u8 = 6,
+    ms: u16 = 375,
+    fdbk: u8 = 40,
+    tone: i8 = 0,
+    mode: []const u8 = "ping",
+    width: u8 = 100,
+    to_rev: u8 = 0,
+    duck: u8 = 0,
+    ret: f32 = 0,
+};
+const RawReverb = struct {
+    on: bool = false,
+    space: []const u8 = "plate",
+    decay: u8 = 60,
+    damp: u8 = 40,
+    pre: u8 = 20,
+    width: u8 = 100,
+    locut: u8 = 20,
+    duck: u8 = 0,
+    ret: f32 = 0,
+};
+const RawChorus = struct {
+    on: bool = false,
+    rate: u8 = 30,
+    depth: u8 = 40,
+    voices: u8 = 3,
+    spread: u8 = 100,
+    fdbk: i8 = 0,
+    tone: i8 = 0,
+    duck: u8 = 0,
+    ret: f32 = 0,
+};
+const RawDrive = struct {
+    on: bool = false,
+    shape: []const u8 = "soft",
+    drive: u8 = 30,
+    tone: i8 = 0,
+    bits: u8 = 8,
+    rate_div: u8 = 1,
+    duck: u8 = 0,
+    ret: f32 = 0,
+};
+const RawFx = struct {
+    delay: ?RawDelay = null,
+    reverb: ?RawReverb = null,
+    chorus: ?RawChorus = null,
+    drive: ?RawDrive = null,
 };
 
 /// THE BOUNCE's resting knobs (M18, I.4d): what the export popup
@@ -247,6 +327,81 @@ fn buildRoom(raw: *const Raw, room: *dsp.Room, sid_mute: *u16) void {
         sid_mute.* |= @as(u16, 1) <<
             @intCast((@as(usize, v.chip) - 1) * 3 + v.voice - 1);
     }
+    // THE SENDS (M32) — clamped to the knob's own rail on the way in
+    for (mx.chan_send) |e| {
+        if (e.idx < 1 or e.idx > sidrig.MAX_CHANNELS) continue;
+        room.chan_send[e.idx - 1] = sendAmts(e.dly, e.rev, e.cho, e.drv);
+    }
+    for (mx.chip_send) |e| {
+        if (e.idx < 1 or e.idx > sidrig.MAX_SIDS) continue;
+        room.chip_send[e.idx - 1] = sendAmts(e.dly, e.rev, e.cho, e.drv);
+    }
+    if (mx.sum_send) |e| room.sum_send = sendAmts(e.dly, e.rev, e.cho, e.drv);
+    if (mx.fx) |f| buildFx(&f, &room.fx);
+}
+
+fn sendAmts(dly: u8, rev: u8, cho: u8, drv: u8) [fx.N_UNITS]u8 {
+    return .{
+        @min(dly, fx.SEND_MAX),
+        @min(rev, fx.SEND_MAX),
+        @min(cho, fx.SEND_MAX),
+        @min(drv, fx.SEND_MAX),
+    };
+}
+
+/// A name the file spells that this build does not know falls back to
+/// the DEFAULT rather than refusing the project (the loader-sanitizes
+/// house rule — a `.zon` from a newer DUET still opens).
+fn enumOf(comptime T: type, name: []const u8, dflt: T) T {
+    return std.meta.stringToEnum(T, name) orelse dflt;
+}
+
+fn buildFx(raw: *const RawFx, k: *fx.Knobs) void {
+    if (raw.delay) |d| k.delay = .{
+        .on = d.on,
+        .sync = d.sync,
+        .rows2 = std.math.clamp(d.rows2, 1, 32),
+        .ms = std.math.clamp(d.ms, fx.MS_MIN, fx.MS_MAX),
+        .fdbk = @min(d.fdbk, 95),
+        .tone = std.math.clamp(d.tone, -50, 50),
+        .mode = enumOf(fx.DelayMode, d.mode, .ping),
+        .width = @min(d.width, 100),
+        .to_rev = @min(d.to_rev, 100),
+        .duck = @min(d.duck, 100),
+        .ret_db = clampDb(d.ret, fx.RET_MIN_DB, fx.RET_MAX_DB),
+    };
+    if (raw.reverb) |v| k.reverb = .{
+        .on = v.on,
+        .space = enumOf(fx.Space, v.space, .plate),
+        .decay = @min(v.decay, 100),
+        .damp = @min(v.damp, 100),
+        .pre_ms = @min(v.pre, 200),
+        .width = @min(v.width, 100),
+        .locut = @min(v.locut, 100),
+        .duck = @min(v.duck, 100),
+        .ret_db = clampDb(v.ret, fx.RET_MIN_DB, fx.RET_MAX_DB),
+    };
+    if (raw.chorus) |c| k.chorus = .{
+        .on = c.on,
+        .rate = @min(c.rate, 100),
+        .depth = @min(c.depth, 100),
+        .voices = std.math.clamp(c.voices, 2, 4),
+        .spread = @min(c.spread, 100),
+        .fdbk = std.math.clamp(c.fdbk, -95, 95),
+        .tone = std.math.clamp(c.tone, -50, 50),
+        .duck = @min(c.duck, 100),
+        .ret_db = clampDb(c.ret, fx.RET_MIN_DB, fx.RET_MAX_DB),
+    };
+    if (raw.drive) |d| k.drive = .{
+        .on = d.on,
+        .shape = enumOf(fx.Shape, d.shape, .soft),
+        .drive = @min(d.drive, 100),
+        .tone = std.math.clamp(d.tone, -50, 50),
+        .bits = std.math.clamp(d.bits, 1, 16),
+        .rate_div = std.math.clamp(d.rate_div, 1, 64),
+        .duck = @min(d.duck, 100),
+        .ret_db = clampDb(d.ret, fx.RET_MIN_DB, fx.RET_MAX_DB),
+    };
 }
 
 pub const Error = error{
@@ -629,6 +784,59 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
     const OutVoice = struct { chip: u8, voice: u8 };
     const OutComp = struct { on: bool, thr: f32, ratio: f32, atk: f32, rel: f32, mk: f32 };
     const OutLim = struct { on: bool, ceil: f32 };
+    const OutSend = struct { idx: u8, dly: u8 = 0, rev: u8 = 0, cho: u8 = 0, drv: u8 = 0 };
+    const OutSendAmt = struct { dly: u8 = 0, rev: u8 = 0, cho: u8 = 0, drv: u8 = 0 };
+    const OutDelay = struct {
+        on: bool,
+        sync: bool,
+        rows2: u8,
+        ms: u16,
+        fdbk: u8,
+        tone: i8,
+        mode: []const u8,
+        width: u8,
+        to_rev: u8,
+        duck: u8,
+        ret: f32,
+    };
+    const OutReverb = struct {
+        on: bool,
+        space: []const u8,
+        decay: u8,
+        damp: u8,
+        pre: u8,
+        width: u8,
+        locut: u8,
+        duck: u8,
+        ret: f32,
+    };
+    const OutChorus = struct {
+        on: bool,
+        rate: u8,
+        depth: u8,
+        voices: u8,
+        spread: u8,
+        fdbk: i8,
+        tone: i8,
+        duck: u8,
+        ret: f32,
+    };
+    const OutDrive = struct {
+        on: bool,
+        shape: []const u8,
+        drive: u8,
+        tone: i8,
+        bits: u8,
+        rate_div: u8,
+        duck: u8,
+        ret: f32,
+    };
+    const OutFx = struct {
+        delay: ?OutDelay = null,
+        reverb: ?OutReverb = null,
+        chorus: ?OutChorus = null,
+        drive: ?OutDrive = null,
+    };
     const OutMixer = struct {
         it_sum: ?OutStrip = null,
         master: ?OutStrip = null,
@@ -637,6 +845,10 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
         sids: ?[]const OutMixChip = null,
         chan_eq: ?[]const OutChanEq = null,
         sid_mute: ?[]const OutVoice = null,
+        chan_send: ?[]const OutSend = null,
+        chip_send: ?[]const OutSend = null,
+        sum_send: ?OutSendAmt = null,
+        fx: ?OutFx = null,
     };
     const OutBounce = struct {
         seconds: ?u32 = null,
@@ -700,6 +912,62 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
             if (l.virgin()) return null;
             return .{ .on = l.on, .ceil = l.ceil_db };
         }
+        fn anySend(a: [fx.N_UNITS]u8) bool {
+            for (a) |v| {
+                if (v != 0) return true;
+            }
+            return false;
+        }
+        fn outFx(k: fx.Knobs) ?OutFx {
+            if (k.virgin()) return null;
+            return .{
+                .delay = if (k.delay.virgin()) null else .{
+                    .on = k.delay.on,
+                    .sync = k.delay.sync,
+                    .rows2 = k.delay.rows2,
+                    .ms = k.delay.ms,
+                    .fdbk = k.delay.fdbk,
+                    .tone = k.delay.tone,
+                    .mode = @tagName(k.delay.mode),
+                    .width = k.delay.width,
+                    .to_rev = k.delay.to_rev,
+                    .duck = k.delay.duck,
+                    .ret = k.delay.ret_db,
+                },
+                .reverb = if (k.reverb.virgin()) null else .{
+                    .on = k.reverb.on,
+                    .space = @tagName(k.reverb.space),
+                    .decay = k.reverb.decay,
+                    .damp = k.reverb.damp,
+                    .pre = k.reverb.pre_ms,
+                    .width = k.reverb.width,
+                    .locut = k.reverb.locut,
+                    .duck = k.reverb.duck,
+                    .ret = k.reverb.ret_db,
+                },
+                .chorus = if (k.chorus.virgin()) null else .{
+                    .on = k.chorus.on,
+                    .rate = k.chorus.rate,
+                    .depth = k.chorus.depth,
+                    .voices = k.chorus.voices,
+                    .spread = k.chorus.spread,
+                    .fdbk = k.chorus.fdbk,
+                    .tone = k.chorus.tone,
+                    .duck = k.chorus.duck,
+                    .ret = k.chorus.ret_db,
+                },
+                .drive = if (k.drive.virgin()) null else .{
+                    .on = k.drive.on,
+                    .shape = @tagName(k.drive.shape),
+                    .drive = k.drive.drive,
+                    .tone = k.drive.tone,
+                    .bits = k.drive.bits,
+                    .rate_div = k.drive.rate_div,
+                    .duck = k.drive.duck,
+                    .ret = k.drive.ret_db,
+                },
+            };
+        }
     };
 
     // Chips are written up to the LAST live one, so a rig using only
@@ -759,6 +1027,33 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
         };
         n_mix_mutes += 1;
     }
+    // the sends: sparse, only strips that actually feed a unit
+    var send_ch: [sidrig.MAX_CHANNELS]OutSend = undefined;
+    var n_send_ch: usize = 0;
+    for (spec.room.chan_send, 0..) |a, i| {
+        if (!H.anySend(a)) continue;
+        send_ch[n_send_ch] = .{
+            .idx = @intCast(i + 1),
+            .dly = a[0],
+            .rev = a[1],
+            .cho = a[2],
+            .drv = a[3],
+        };
+        n_send_ch += 1;
+    }
+    var send_chip: [sidrig.MAX_SIDS]OutSend = undefined;
+    var n_send_chip: usize = 0;
+    for (spec.room.chip_send, 0..) |a, i| {
+        if (!H.anySend(a)) continue;
+        send_chip[n_send_chip] = .{
+            .idx = @intCast(i + 1),
+            .dly = a[0],
+            .rev = a[1],
+            .cho = a[2],
+            .drv = a[3],
+        };
+        n_send_chip += 1;
+    }
     var bounce_stems: [56]u16 = undefined;
     for (spec.bounce.stems[0..spec.bounce.stems_len], 0..) |v, i| bounce_stems[i] = v;
     var chords16: [255]u16 = undefined;
@@ -785,6 +1080,15 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
         .sids = if (n_mix_chips > 0) mix_chips[0..n_mix_chips] else null,
         .chan_eq = if (n_mix_ceq > 0) mix_ceq[0..n_mix_ceq] else null,
         .sid_mute = if (n_mix_mutes > 0) mix_mutes[0..n_mix_mutes] else null,
+        .chan_send = if (n_send_ch > 0) send_ch[0..n_send_ch] else null,
+        .chip_send = if (n_send_chip > 0) send_chip[0..n_send_chip] else null,
+        .sum_send = if (H.anySend(spec.room.sum_send)) .{
+            .dly = spec.room.sum_send[0],
+            .rev = spec.room.sum_send[1],
+            .cho = spec.room.sum_send[2],
+            .drv = spec.room.sum_send[3],
+        } else null,
+        .fx = H.outFx(spec.room.fx),
     };
 
     const out = Out{
@@ -819,6 +1123,10 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
         if (spec.header[spec.header.len - 1] != '\n')
             aw.writer.writeByte('\n') catch return error.OutOfMemory;
     }
+    // the writer walks the Out tree at COMPTIME, and M32's four FX
+    // structs pushed it past the default quota — a bigger document,
+    // not a loop (GOTCHAS § Zig 0.15)
+    @setEvalBranchQuota(20000);
     std.zon.stringify.serialize(out, .{
         .emit_default_optional_fields = false,
     }, &aw.writer) catch return error.OutOfMemory;

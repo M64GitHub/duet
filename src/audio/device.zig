@@ -10,6 +10,7 @@ const c = @cImport(@cInclude("ma_shim.h"));
 const player_mod = @import("../player/player.zig");
 const sid_mod = @import("../sid/engine.zig");
 const dsp = @import("dsp.zig");
+const fx_mod = @import("fx.zig");
 pub const tap = @import("tap.zig");
 pub const load_mod = @import("load.zig");
 
@@ -26,6 +27,11 @@ pub var active_sid: ?*sid_mod.SidEngine = null;
 /// meter see post-master audio. null (or a bypassed chain) = no pass
 /// at all, the pre-mixer callback byte for byte.
 pub var active_master: ?*dsp.MasterChain = null;
+/// THE SEND FX (M32): the rack whose buses the two renderers feed. It
+/// CLEARS before they run and RETURNS after them, so the wet lands in
+/// the mix ahead of the master chain. null (or nothing armed) = no
+/// clear, no taps, no pass — the pre-FX callback byte for byte.
+pub var active_fx: ?*fx_mod.FxRack = null;
 
 pub const State = struct {
     callbacks: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
@@ -50,8 +56,13 @@ export fn sm_audio_callback(out: [*]f32, frame_count: u32, channels: u32) void {
 
     // the tracker player and the SID engine render (add) into the buffer
     if (channels == 2) {
+        var taps = fx_mod.Taps{};
+        if (active_fx) |f| {
+            if (f.begin(frame_count)) taps = f.taps(0, frame_count);
+        }
         if (active_player) |p| p.render(out[0..n]);
-        if (active_sid) |s| s.render(out[0..n]);
+        if (active_sid) |s| s.render(out[0..n], taps);
+        if (active_fx) |f| f.process(out[0..n]);
         if (active_master) |m| m.process(out[0..n]);
         // final mix -> the visualizer's lock-free tap (PCM + SID alike)
         tap.master.push(out[0..n]);

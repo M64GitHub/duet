@@ -169,6 +169,9 @@ const insimport = @import("ui/insimport.zig");
 const savereport = @import("ui/savereport.zig");
 const mixerview = @import("ui/mixerview.zig");
 const mixedit = @import("ui/mixedit.zig");
+const fxview = @import("ui/fxview.zig"); // THE SEND FX page (M32)
+const fxedit = @import("ui/fxedit.zig");
+const fx = @import("audio/fx.zig");
 const helpview = @import("ui/helpview.zig");
 const vizview = @import("ui/vizview.zig");
 const logoview = @import("ui/logoview.zig");
@@ -511,6 +514,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
     var start_newsw = false; // --page newsw: the NEW SWM... format picker
     var start_undo = false; // --page undo: the history popup up
     var start_export = false; // --page export: THE BOUNCE popup up
+    var start_fx_group: u8 = 0; // --page mixfx2: the second pair of towers
     var start_savereport = false; // --page savereport: VIII.5's popup up
     var export_state: exportedit.Phase = .setup; // --export-state twin
     // --page fx / --fx-list: THE FX PICKER up over the grid. A popup a
@@ -786,7 +790,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             grid = .swm; // alias for --view swm
             view_set = true;
         } else if (std.mem.eql(u8, a, "--page")) {
-            if (i + 1 >= args.len) return usageError("--page <pattern|ins|swi|smp|chords|seed|import|proj|song|swmsong|mixer|viz|help|savereport>");
+            if (i + 1 >= args.len) return usageError("--page <pattern|ins|swi|smp|chords|seed|import|proj|song|swmsong|mixer|mixfx|viz|help|savereport>");
             const pg = args[i + 1];
             page_set = true;
             start_page = if (std.mem.eql(u8, pg, "ins"))
@@ -800,6 +804,12 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             else if (std.mem.eql(u8, pg, "mixer") or
                 std.mem.eql(u8, pg, "volfx")) // the old name still lands
                 .mixer
+            else if (std.mem.eql(u8, pg, "mixfx"))
+                .mixer_fx
+            else if (std.mem.eql(u8, pg, "mixfx2")) blk: {
+                start_fx_group = 1; // the second pair of towers
+                break :blk .mixer_fx;
+            }
             else if (std.mem.eql(u8, pg, "viz"))
                 .visualizer
             else if (std.mem.eql(u8, pg, "help")) blk: {
@@ -1331,7 +1341,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 try dumpSwi(inst, fname);
             }
         },
-        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, if (wavs_pending) wav_files.items else &.{}, start_page, start_viz, start_bars, sid_channels, sid_chan_count, sid_model orelse .mos8580, cli_rig, grid, start_help, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, export_state, start_fx, start_swi, start_smp, start_chords, start_seed, start_import, start_ins_page, start_split, start_col_view, &km),
+        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, if (wavs_pending) wav_files.items else &.{}, start_page, start_viz, start_bars, sid_channels, sid_chan_count, sid_model orelse .mos8580, cli_rig, grid, start_help, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, export_state, start_fx, start_swi, start_smp, start_chords, start_seed, start_import, start_ins_page, start_split, start_col_view, start_fx_group, &km),
         .sid_test => |maybe_wav| try runSidTest(allocator, maybe_wav, sid_model orelse .mos6581, sid_quality orelse .interpolate),
         .swi_test => |maybe_wav| try runSwiTest(allocator, maybe_wav, &swi_pool, sid_model orelse .mos8580, sid_quality orelse .interpolate),
         .render => {
@@ -1491,14 +1501,14 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                     std.process.exit(1);
                 };
                 defer fe.deinit(allocator);
-                try runSession(gui_fe.GuiFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, export_state, start_fx, start_swi, start_smp, start_chords, start_seed, start_import, start_ins_page, start_split, start_col_view);
+                try runSession(gui_fe.GuiFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, export_state, start_fx, start_swi, start_smp, start_chords, start_seed, start_import, start_ins_page, start_split, start_col_view, start_fx_group);
             } else {
                 var fe = term_fe.TermFrontend.init(allocator) catch |err| switch (err) {
                     error.TermTooSmall => return, // the message already printed
                     else => return err,
                 };
                 defer fe.deinit(allocator);
-                try runSession(term_fe.TermFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, export_state, start_fx, start_swi, start_smp, start_chords, start_seed, start_import, start_ins_page, start_split, start_col_view);
+                try runSession(term_fe.TermFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, export_state, start_fx, start_swi, start_smp, start_chords, start_seed, start_import, start_ins_page, start_split, start_col_view, start_fx_group);
             }
         },
     }
@@ -2359,7 +2369,8 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\interactive:
         \\  --play               start playback on launch (a tracker loads stopped)
         \\  --page <p>           start screen: pattern|ins|swi|smp|chords|seed|import|
-        \\                       proj|song|swmsong|mixer|viz|help|logo
+        \\                       proj|song|swmsong|mixer|mixfx|viz|help|logo
+        \\                       (mixfx = the SEND FX face; mixfx2 = its second pair)
         \\  --view <g>           co-play pattern grid: it|unity|poly|swm ('v' cycles)
         \\  --chan-view <c>      channel width: full|ins|note (^W cycles) - the
         \\                       narrow faces drop the vol/fx pieces and fit more song
@@ -2779,6 +2790,8 @@ fn runDumpScreen(
     iti_page: ?insedit.SubPage,
     split: bool,
     col_view: hud.ColView,
+    /// --page mixfx2: which pair of FX towers the page opens on (M32)
+    fx_group: u8,
     km: *const keymap.Keymap,
 ) !void {
     var canvas = try canvas_mod.TextCanvas.init(allocator, 120, 40);
@@ -2867,6 +2880,7 @@ fn runDumpScreen(
     }
     st.split = split;
     st.col_view = col_view;
+    st.fx_group = @min(fx_group, fxedit.N_GROUPS - 1);
     st.proj_form.widgets = if (mod == null and sw_module != null)
         &projview.FORM_WIDGETS_SWM
     else
@@ -2967,6 +2981,7 @@ fn runDumpScreen(
     // because the dump left `ins_scroll` at 0 and got lucky)
     st.clampRackScroll(insview.listHeight(canvas.h, &st));
     mixerview.clampMixScroll(&st, canvas.w); // ... and the console's (IX.7)
+    fxview.clampScroll(&st, canvas.w); // ... and its FX face's (M32)
     syncPattern(&st);
 
     drawPage(&canvas, &st, km);
@@ -2999,6 +3014,7 @@ fn drawPage(canvas: *canvas_mod.TextCanvas, st: *hud.State, km: *const keymap.Ke
         .song => songview.drawText(canvas, st),
         .song_swm => swmsongview.drawText(canvas, st),
         .mixer => mixerview.drawText(canvas, st),
+        .mixer_fx => fxview.drawText(canvas, st),
         .visualizer => vizview.drawText(canvas, st),
     }
     if (st.len_popup) hud.drawLenPopup(canvas, st);
@@ -3182,7 +3198,7 @@ fn runSwiTest(
             // result type and n*2 would wrap (the CLAUDE.md wav.zig gotcha)
             const n: usize = @intCast(@min(buf.len / 2, total_frames - total));
             @memset(buf[0 .. n * 2], 0);
-            engine.render(buf[0 .. n * 2]);
+            engine.render(buf[0 .. n * 2], .{});
             try out.appendSlice(allocator, buf[0 .. n * 2]);
             for (buf[0 .. n * 2], 0..) |s, si| {
                 const idx = @min((total + si / 2) / spi, peaks.len - 1);
@@ -3256,7 +3272,7 @@ fn runSidTest(
         var peak: f32 = 0;
         while (total < seconds * SAMPLE_RATE) {
             @memset(buf[0..], 0);
-            engine.render(buf[0..]);
+            engine.render(buf[0..], .{});
             try out.appendSlice(allocator, buf[0..]);
             for (buf) |s| peak = @max(peak, @abs(s));
             total += 4096;
@@ -3418,6 +3434,59 @@ fn runBench(allocator: std.mem.Allocator) !void {
         _ = room_gen.fetchAdd(1, .release);
     }
 
+    // ---- THE SEND FX (M32): each unit over a full bus, then all four
+    // at once — what an armed rack costs the callback it runs in
+    {
+        const rack = try allocator.create(fx.FxRack);
+        defer allocator.destroy(rack);
+        rack.* = .{};
+        rack.wire(&room, &room_gen, SAMPLE_RATE);
+        const Fx = struct {
+            fn run(r: *fx.FxRack, total: usize, b: []f32) u64 {
+                var t = std.time.Timer.start() catch unreachable;
+                var done: usize = 0;
+                while (done < total) {
+                    const n = @min(b.len / 2, total - done);
+                    _ = r.begin(n);
+                    const tp = r.taps(0, n);
+                    for (b[0 .. n * 2], 0..) |*s, bi| s.* = 0.4 *
+                        @sin(@as(f32, @floatFromInt(done * 2 + bi)) * 0.02);
+                    tp.addStrip(b[0 .. n * 2], @splat(0.5));
+                    r.process(b[0 .. n * 2]);
+                    done += n;
+                }
+                return t.read();
+            }
+        };
+        const names = [_][]const u8{ "DELAY", "REVERB", "CHORUS", "DRIVE" };
+        for (names, 0..) |nm, ui| {
+            room.fx = .{};
+            switch (@as(fx.Unit, @enumFromInt(ui))) {
+                .delay => room.fx.delay = .{ .on = true, .fdbk = 60 },
+                .reverb => room.fx.reverb = .{ .on = true, .space = .hall },
+                .chorus => room.fx.chorus = .{ .on = true, .voices = 4 },
+                .drive => room.fx.drive = .{ .on = true, .drive = 70 },
+            }
+            _ = room_gen.fetchAdd(1, .release);
+            var lbuf: [40]u8 = undefined;
+            Stage.line(
+                std.fmt.bufPrint(&lbuf, "SEND FX: {s} alone", .{nm}) catch nm,
+                Fx.run(rack, frames_total, &buf),
+                frames_total,
+            );
+        }
+        room.fx = .{
+            .delay = .{ .on = true, .fdbk = 60, .to_rev = 40 },
+            .reverb = .{ .on = true, .space = .hall },
+            .chorus = .{ .on = true, .voices = 4 },
+            .drive = .{ .on = true, .drive = 70 },
+        };
+        _ = room_gen.fetchAdd(1, .release);
+        Stage.line("SEND FX: all four armed", Fx.run(rack, frames_total, &buf), frames_total);
+        room.fx = .{};
+        _ = room_gen.fetchAdd(1, .release);
+    }
+
     // ---- reSID: four chips, gated saw on every voice, faders on/off
     const engine = try allocator.create(sid_eng.SidEngine);
     defer allocator.destroy(engine);
@@ -3442,7 +3511,7 @@ fn runBench(allocator: std.mem.Allocator) !void {
             while (warm < SAMPLE_RATE / 5) {
                 const n = @min(b.len / 2, SAMPLE_RATE / 5 - warm);
                 @memset(b[0 .. n * 2], 0);
-                e.render(b[0 .. n * 2]);
+                e.render(b[0 .. n * 2], .{});
                 warm += n;
             }
             var t = std.time.Timer.start() catch unreachable;
@@ -3450,7 +3519,7 @@ fn runBench(allocator: std.mem.Allocator) !void {
             while (done < total) {
                 const n = @min(b.len / 2, total - done);
                 @memset(b[0 .. n * 2], 0);
-                e.render(b[0 .. n * 2]);
+                e.render(b[0 .. n * 2], .{});
                 done += n;
             }
             return t.read();
@@ -4060,6 +4129,232 @@ fn applyRoomLim(sess: *Session, st: *hud.State, new: dsp.Lim) void {
     );
     _ = sess.room_gen.fetchAdd(1, .release);
     st.dirty = true;
+}
+
+/// The `.zon`'s own strip numbering for a send record's address: 0 is
+/// the IT-SUM, 1..52 a channel (1-based), 60..63 a chip. One function
+/// both ways, so an undo can never land a channel's sends on a chip.
+fn sendIndexOfRef(ref: dsp.SendRef) u8 {
+    return switch (ref) {
+        .it_sum => 0,
+        .chan => |c| c + 1,
+        .chip => |c| 60 + c,
+    };
+}
+
+fn sendRefOfIndex(i: u8) ?dsp.SendRef {
+    if (i == 0) return .it_sum;
+    if (i >= 60) {
+        if (i - 60 >= sidrig.MAX_SIDS) return null;
+        return .{ .chip = i - 60 };
+    }
+    if (i - 1 >= itf.MAX_CHANNELS) return null;
+    return .{ .chan = i - 1 };
+}
+
+/// One strip's four SEND amounts land (M32): the whole set as ONE
+/// record — a strip is one target, the EQ's rule — then the generation
+/// bump the taps read at the next span boundary.
+fn applySends(
+    sess: *Session,
+    st: *hud.State,
+    ref: dsp.SendRef,
+    new: [fx.N_UNITS]u8,
+) void {
+    const before = sess.room.sendsOf(ref);
+    if (std.meta.eql(before, new)) return;
+    sess.room.setSends(ref, new);
+    sess.undo.push(
+        .mixer,
+        .{ .mix_send = sendIndexOfRef(ref) },
+        .{ .sends = before },
+        .{ .sends = new },
+        undoRun(st),
+    );
+    _ = sess.room_gen.fetchAdd(1, .release);
+    st.dirty = true;
+}
+
+/// One FX unit's whole knob set lands, the dynamics' shape.
+fn applyFxUnit(sess: *Session, st: *hud.State, u: fx.Unit, new: fx.Knobs) void {
+    const before = sess.room.fx;
+    if (std.meta.eql(before, new)) return;
+    sess.room.fx = new;
+    sess.undo.push(
+        .mixer,
+        .{ .mix_fx = @intFromEnum(u) },
+        .{ .fx_unit = before },
+        .{ .fx_unit = new },
+        undoRun(st),
+    );
+    _ = sess.room_gen.fetchAdd(1, .release);
+    st.dirty = true;
+}
+
+/// TAB ON THE CONSOLE RUNG (M32) — the rack's cycle, one page over:
+/// the strips, then each pinned PAIR of FX towers, then out to the
+/// strips again. Returns true when it consumed the key; false leaves
+/// the plain work-rung flip to its owner.
+///
+/// The cursor and the scroll come along: walking into the FX page
+/// lands on the strip you were standing on, so a channel's fader and
+/// its four sends are one keypress apart.
+fn mixTabStep(st: *hud.State, fwd: bool) bool {
+    var msg: [72]u8 = undefined;
+    if (st.page() == .mixer) {
+        if (!fwd) return false; // SHIFT+TAB out of the console: unchanged
+        st.fx_group = 0;
+        st.fx_cur.strip = st.mix_cur.strip;
+        st.fx_scroll = st.mix_scroll;
+        st.setPage(.mixer_fx);
+        st.setStatus("SEND FX 1/2 - DELAY + REVERB  (TAB: chorus + drive)");
+        return true;
+    }
+    if (st.page() != .mixer_fx) return false;
+    if (fwd) {
+        if (fxedit.tabNext(st.fx_group)) |g| {
+            st.fx_group = g;
+            fxedit.clamp(&st.fx_cur, fxview.ctxOf(st));
+            st.setStatus(std.fmt.bufPrint(
+                &msg,
+                "SEND FX {d}/{d} - CHORUS + DRIVE  (TAB: back to the mixer)",
+                .{ g + 1, fxedit.N_GROUPS },
+            ) catch "");
+            return true;
+        }
+        st.mix_cur.strip = st.fx_cur.strip;
+        st.mix_scroll = st.fx_scroll;
+        st.setPage(.mixer);
+        st.setStatus("THE MIXER - the strips themselves");
+        return true;
+    }
+    // backwards: the same ring, the other way
+    if (st.fx_group > 0) {
+        st.fx_group -= 1;
+        fxedit.clamp(&st.fx_cur, fxview.ctxOf(st));
+        st.setStatus("SEND FX 1/2 - DELAY + REVERB");
+        return true;
+    }
+    st.mix_cur.strip = st.fx_cur.strip;
+    st.mix_scroll = st.fx_scroll;
+    st.setPage(.mixer);
+    st.setStatus("THE MIXER - the strips themselves");
+    return true;
+}
+
+/// THE SEND FX page's keys (M32): movy -> fxedit.Key, then the values
+/// through the same `.mixer` scope every console knob uses. Returns
+/// true when consumed.
+fn fxNav(sess: *Session, st: *hud.State, k: anytype) bool {
+    const ek: fxedit.Key = switch (k.type) {
+        .Left => .left,
+        .Right => .right,
+        .Up => .up,
+        .Down => .down,
+        .CtrlLeft => .hop_left,
+        .CtrlRight => .hop_right,
+        .ShiftUp => .inc_coarse,
+        .ShiftDown => .dec_coarse,
+        .ShiftRight => .inc,
+        .ShiftLeft => .dec,
+        .Enter => .enter,
+        .Char => blk: {
+            if (k.sequence.len == 0) return false;
+            break :blk switch (k.sequence[0]) {
+                '+', '=' => .inc,
+                '-', '_' => .dec,
+                'b' => .bypass,
+                's' => .solo,
+                'a' => .all,
+                '0' => .zero,
+                else => return false,
+            };
+        },
+        else => return false,
+    };
+    const ctx = fxview.ctxOf(st);
+    const act = fxedit.key(&st.fx_cur, ctx, .{ .room = &sess.room }, ek) orelse
+        return false;
+    var msg: [96]u8 = undefined;
+    var lb: [4]u8 = undefined;
+    switch (act) {
+        .moved => {},
+        .sends => |sv| {
+            applySends(sess, st, sv.ref, sv.v);
+            const sl = fxedit.slotsOf(fxRefAt(st, ctx));
+            const si = fxedit.sendIndex(sl[@min(st.fx_cur.slot, sl.len - 1)]) orelse 0;
+            st.setStatus(std.fmt.bufPrint(&msg, "{s} -> {s} {d}", .{
+                sendStripName(st, sv.ref, &lb),
+                fxedit.unitName(@enumFromInt(si)),
+                sv.v[si],
+            }) catch "");
+        },
+        .sends_all => |sa| {
+            // ONE amount onto every send-capable strip — a 16-channel
+            // song is not a place to dial the same number sixteen times
+            var n: usize = 0;
+            var buf: [fxedit.MAX_STRIPS]fxedit.Ref = undefined;
+            for (fxedit.strips(ctx, &buf)) |ref| {
+                const sref = fxedit.sendRefOf(ref) orelse continue;
+                var v = sess.room.sendsOf(sref);
+                if (v[sa.unit] == sa.v) continue;
+                v[sa.unit] = sa.v;
+                applySends(sess, st, sref, v);
+                n += 1;
+            }
+            st.setStatus(std.fmt.bufPrint(&msg, "{s} SEND {d} on {d} strip(s)", .{
+                fxedit.unitName(@enumFromInt(sa.unit)),
+                sa.v,
+                n,
+            }) catch "");
+        },
+        .delay => |d| {
+            var kn = sess.room.fx;
+            kn.delay = d;
+            applyFxUnit(sess, st, .delay, kn);
+        },
+        .reverb => |r| {
+            var kn = sess.room.fx;
+            kn.reverb = r;
+            applyFxUnit(sess, st, .reverb, kn);
+        },
+        .chorus => |c| {
+            var kn = sess.room.fx;
+            kn.chorus = c;
+            applyFxUnit(sess, st, .chorus, kn);
+        },
+        .drive => |d| {
+            var kn = sess.room.fx;
+            kn.drive = d;
+            applyFxUnit(sess, st, .drive, kn);
+        },
+        .solo => {
+            sess.fx_solo = !sess.fx_solo;
+            if (sess.fx) |rack| rack.solo.store(sess.fx_solo, .monotonic);
+            st.fx_solo = sess.fx_solo;
+            st.setStatus(if (sess.fx_solo)
+                "the RETURNS alone - press s again for the whole mix"
+            else
+                "the whole mix again");
+        },
+    }
+    st.mix_room = sess.room;
+    return true;
+}
+
+/// The strip the cursor stands on (for a receipt's name).
+fn fxRefAt(st: *const hud.State, ctx: fxedit.Ctx) fxedit.Ref {
+    var buf: [fxedit.MAX_STRIPS]fxedit.Ref = undefined;
+    const list = fxedit.strips(ctx, &buf);
+    return list[@min(st.fx_cur.strip, list.len - 1)];
+}
+
+fn sendStripName(st: *const hud.State, ref: dsp.SendRef, buf: *[4]u8) []const u8 {
+    return switch (ref) {
+        .chan => |c| st.rig.label(c, buf),
+        .chip => |c| std.fmt.bufPrint(buf, "SID{d}", .{c + 1}) catch "SID",
+        .it_sum => "IT SUM",
+    };
 }
 
 /// THE MIXER's keys (M17/I.3b): movy -> mixedit.Key, then the returned
@@ -5135,6 +5430,7 @@ fn swiAddInstrument(
     st.mix_strip_mute = sess.strip_mute;
     st.mix_solo_chans = sess.solo_chans;
     st.mix_solo_strips = sess.solo_strips;
+    st.fx_solo = sess.fx_solo; // the SEND FX page's own glance (M32)
     for (0..sidrig.MAX_SIDS) |mci| st.mix_chip_pan[mci] = sess.rig.chips[mci].pan;
     st.jam_ready = sid_ok and rig.jam.count() > 0;
 
@@ -6832,6 +7128,7 @@ fn syncRackMirrors(sess: *Session, st: *hud.State, rig: *swrig.SidRig, sid_ok: b
     st.mix_strip_mute = sess.strip_mute;
     st.mix_solo_chans = sess.solo_chans;
     st.mix_solo_strips = sess.solo_strips;
+    st.fx_solo = sess.fx_solo; // the SEND FX page's own glance (M32)
     for (0..sidrig.MAX_SIDS) |mci| st.mix_chip_pan[mci] = sess.rig.chips[mci].pan;
     st.jam_ready = sid_ok and rig.jam.count() > 0;
     // M27: the rack's cursor belongs to the section on screen, and
@@ -7170,8 +7467,10 @@ fn undoScope(st: *const hud.State) ?undo.Scope {
         },
         // the console is ONE target (the .channels-table precedent);
         // the song facts its CH strips edit keep their own .channels
-        // scope — ^Z here takes back the ROOM's knobs
-        .mixer => return .mixer,
+        // scope — ^Z here takes back the ROOM's knobs. Its FX face is
+        // the SAME target: sends and units are room knobs, and a
+        // second scope would split one console across two histories.
+        .mixer, .mixer_fx => return .mixer,
         else => return null,
     }
 }
@@ -7606,6 +7905,32 @@ fn applyUndoRecord(
                         else => return,
                     };
                     sess.room.lim = .{ .on = lv.on, .ceil_db = lv.ceil };
+                    _ = sess.room_gen.fetchAdd(1, .release);
+                },
+                // THE SENDS (M32): the address is the strip in the
+                // `.zon`'s own numbering — 0 the IT-SUM, 1..52 a
+                // channel, 60+ a chip
+                .mix_send => |which| {
+                    const sv = switch (v) {
+                        .sends => |x| x,
+                        else => return,
+                    };
+                    const ref = sendRefOfIndex(which) orelse return;
+                    sess.room.setSends(ref, sv);
+                    _ = sess.room_gen.fetchAdd(1, .release);
+                },
+                .mix_fx => |u| {
+                    const kv = switch (v) {
+                        .fx_unit => |x| x,
+                        else => return,
+                    };
+                    if (u > 3) return;
+                    switch (@as(fx.Unit, @enumFromInt(u))) {
+                        .delay => sess.room.fx.delay = kv.delay,
+                        .reverb => sess.room.fx.reverb = kv.reverb,
+                        .chorus => sess.room.fx.chorus = kv.chorus,
+                        .drive => sess.room.fx.drive = kv.drive,
+                    }
                     _ = sess.room_gen.fetchAdd(1, .release);
                 },
                 else => return,
@@ -8637,6 +8962,14 @@ const Session = struct {
     room: dsp.Room = .{},
     room_gen: std.atomic.Value(u32) = std.atomic.Value(u32).init(1),
     master_chain: dsp.MasterChain = .{},
+    /// THE SEND FX RACK (M32) — about a megabyte of delay lines and
+    /// tank buffers, so it lives on the HEAP and the Session holds the
+    /// pointer. Built once with the session (before the device runs —
+    /// the active_player rule) and wired to the room like every other
+    /// stage; arming a unit only flips a bool the rack reads.
+    fx: ?*fx.FxRack = null,
+    /// SOLO THE RETURNS — a glance, never saved (the strip mutes' rule)
+    fx_solo: bool = false,
     /// the persistent engine (chips outlive content reloads) — the
     /// gate mask lives on it, so the mask composer needs the pointer
     engine_inst: ?*sid_eng.SidEngine = null,
@@ -8896,6 +9229,25 @@ fn buildGraph(
     engine.wireRoom(&sess.room, &sess.room_gen);
     sess.master_chain.wire(&sess.room, &sess.room_gen, SAMPLE_RATE);
     audio.active_master = &sess.master_chain;
+    // M32: ... and the SEND FX rack, between the two. It is built ONCE
+    // per session (a megabyte of delay lines is not worth rebuilding
+    // for a file open) and re-wired here, because the PLAYER changes
+    // with the graph and the delay counts its rows off that player's
+    // clock. Out of memory is not fatal: no rack means no sends, and
+    // the room's units simply never sound.
+    if (sess.fx == null) {
+        if (allocator.create(fx.FxRack)) |rack| {
+            rack.* = .{};
+            sess.fx = rack;
+        } else |_| {}
+    }
+    if (sess.fx) |rack| {
+        rack.wire(&sess.room, &sess.room_gen, SAMPLE_RATE);
+        rack.clock = if (sess.player_inst) |p| &p.snapshot else null;
+        rack.solo.store(sess.fx_solo, .monotonic);
+        if (sess.player_inst) |p| p.wireFx(rack);
+        audio.active_fx = rack;
+    }
     // A graph rebuild replaces the content — glances (solo, strip
     // mutes) are performance state over the OLD content and reset with
     // it; the masks then re-derive from the new module's saved bits.
@@ -8918,6 +9270,10 @@ fn teardownGraph(
     audio.active_player = null;
     audio.active_sid = null;
     audio.active_master = null;
+    audio.active_fx = null;
+    // the rack's CLOCK points into the player that is about to be
+    // freed — the tail can keep ringing, the pointer may not dangle
+    if (sess.fx) |rack| rack.clock = null;
     rig.jam.pushAllOff();
     // THE JAM SURVIVES THE CYCLE — it is the one runtime the rebuild
     // does not destroy, and its VOICES hold `*const SwInstrument`
@@ -8979,6 +9335,7 @@ fn syncStateContent(
     st.mix_strip_mute = sess.strip_mute;
     st.mix_solo_chans = sess.solo_chans;
     st.mix_solo_strips = sess.solo_strips;
+    st.fx_solo = sess.fx_solo; // the SEND FX page's own glance (M32)
     for (0..sidrig.MAX_SIDS) |mci| st.mix_chip_pan[mci] = sess.rig.chips[mci].pan;
     // reserved SID columns show even before instruments arrive (the
     // duet template) — the grid advertises the rig, hybrid wires up
@@ -10968,6 +11325,7 @@ fn altArrow(
             switch (st.page()) {
                 .pattern => return zoneJumpGrid(st, dir, km),
                 .mixer => return zoneJumpMixer(st, dir),
+                .mixer_fx => return zoneJumpFx(st, dir),
                 else => return false,
             }
         },
@@ -11047,6 +11405,32 @@ fn zoneJumpMixer(st: *hud.State, dir: i2) bool {
         .chan => "THE IT CHANNELS - faders, pans and mutes belong to the song",
         .chip => "THE SID CHIPS - one strip per live chip",
         else => "THE OUTPUT SECTION - IT-SUM, MASTER, DYN",
+    });
+    return true;
+}
+
+/// The FX page's zone jump (M32) — the console's own three runs, one
+/// page over: the CH strips, the chips, then the pinned towers. It
+/// keeps its own homes, because it is a different cursor over a
+/// different list (the `mix_zone_home` lesson, IX.4).
+fn zoneJumpFx(st: *hud.State, dir: i2) bool {
+    const ctx = fxview.ctxOf(st);
+    var sbuf: [fxedit.MAX_STRIPS]fxedit.Ref = undefined;
+    const list = fxedit.strips(ctx, &sbuf);
+    var zbuf: [screens.MAX_ZONES]usize = undefined;
+    const starts = fxedit.zoneStarts(ctx, &zbuf);
+    const cur = st.fx_cur.strip;
+    const hop = screens.zoneJump(cur, dir, list.len, starts, &st.fx_zone_home) orelse {
+        st.setStatus("ALT+L/R walks CHANNELS / CHIPS / THE UNITS - this page has one section");
+        return true;
+    };
+    st.fx_zone_home[screens.zoneOf(cur, starts)] = cur;
+    st.fx_cur.strip = hop.idx;
+    fxedit.clamp(&st.fx_cur, ctx);
+    st.setStatus(switch (list[hop.idx]) {
+        .chan => "THE IT CHANNELS - four sends each",
+        .chip => "THE SID CHIPS - four sends each",
+        else => "THE UNITS - the knobs behind the sends",
     });
     return true;
 }
@@ -12494,6 +12878,8 @@ fn runSession(
     start_ins_page: ?insedit.SubPage,
     start_split: bool,
     start_col_view: hud.ColView,
+    /// --page mixfx2: which pair of FX towers the page opens on (M32)
+    start_fx_group: u8,
 ) !void {
     var km = km_in; // mutable: reload_keys re-reads the layout live
     // the frontend (terminal raw-mode stack / SDL window) is already up;
@@ -12613,6 +12999,7 @@ fn runSession(
     if (start_seed) itiSeedOpen(&st);
     st.split = start_split;
     st.col_view = start_col_view;
+    st.fx_group = @min(start_fx_group, fxedit.N_GROUPS - 1);
     if (start_swi and st.swiSel() != null) {
         st.ins_focus = .editor; // --page swi: land inside the instrument
         swiedit.refocus(&st.swi_ed, st.swiSel().?);
@@ -13583,6 +13970,7 @@ fn runSession(
                         .visualizer => vizNav(&st, k),
                         .project => projNav(allocator, &st, sess, &dlg, &cfg, engine, rig, sid_ok, &audio_ok, model, k),
                         .mixer => mixerNav(sess, &st, player_inst, k),
+                        .mixer_fx => fxNav(sess, &st, k),
                     };
                     if (consumed) {
                         // projNav's NEW rebuilds the whole graph — the
@@ -13695,6 +14083,10 @@ fn runSession(
                                     rackSectionStep(&st, if (fwd) 1 else -1))
                                 {
                                     // the rack turned its own page
+                                } else if (mixTabStep(&st, fwd)) {
+                                    // ... and the console turned its own
+                                    // (M32): the strips, FX 1/2, FX 2/2,
+                                    // and out — the rack's cycle exactly
                                 } else {
                                     st.toggleWork(if (fwd) .pattern else .instruments);
                                     // ... and coming BACK IN re-enters the
@@ -14499,6 +14891,7 @@ fn runSession(
         hud.clampChanScroll(&st, cols);
         // ... and the console's own, for the same reason one page over
         mixerview.clampMixScroll(&st, cols);
+        fxview.clampScroll(&st, cols);
 
         // WHICH FACES THE ARRANGE RUNG HAS. The IT one exists while
         // there is an IT song, the SWM one while there is a .swm — so
@@ -14653,6 +15046,18 @@ fn runSession(
             st.mix_gr_comp = @max(gc, st.mix_gr_comp * fall);
             const gl: f32 = @bitCast(sess.master_chain.gr_pub[1].swap(0, .monotonic));
             st.mix_gr_lim = @max(gl, st.mix_gr_lim * fall);
+            // THE SEND FX (M32): what each unit was fed, what it gave
+            // back, and the echo's time resolved against the LIVE
+            // tempo — the same swap-read + decay ballistics
+            if (sess.fx) |rack| {
+                for (0..fx.N_UNITS) |u| {
+                    const iv: f32 = @bitCast(rack.in_pub[u].swap(0, .monotonic));
+                    st.fx_in_level[u] = @max(iv, st.fx_in_level[u] * fall);
+                    const rv: f32 = @bitCast(rack.ret_pub[u].swap(0, .monotonic));
+                    st.fx_ret_level[u] = @max(rv, st.fx_ret_level[u] * fall);
+                }
+                st.fx_time_ms = rack.time_pub.load(.monotonic) * 1000 / SAMPLE_RATE;
+            }
         }
 
         // ---- pixels: gradient + glow accents (the viz page takes over,
@@ -14673,8 +15078,9 @@ fn runSession(
             // ... and the sample editor paints its waveform over the
             // page backdrop (the instruments screen's own pixel layer)
             insview.drawPixels(frame, &st);
-            // ... and THE MIXER's meters (M17)
+            // ... and THE MIXER's meters (M17), and the FX page's (M32)
             mixerview.drawPixels(frame, &st);
+            fxview.drawPixels(frame, &st);
             exportview.drawPixels(frame, &st);
             // ... and the cockpit's WORDMARK in whatever room its
             // chapters left over (s60 — the first screen signs itself)
