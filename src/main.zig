@@ -10836,11 +10836,20 @@ fn applyImport(
     };
     const from = &src.instruments[st.import.sel];
     if (sess.sw_module) |sm| { // the bank's own ceiling, before anything moves
-        const cap = swexport.instCap(sm.chips());
-        if (sm.instruments.len >= cap) {
-            st.setStatusImportant(std.fmt.bufPrint(&buf, "IMPORT REFUSED: bank full ({d} of {d} - a {d}SID SID-Wizard)", .{
-                sm.instruments.len, cap, sm.chips(),
-            }) catch "IMPORT REFUSED: bank full");
+        // THE `.len` TRIAGE, EIGHTH INSTANCE: this asked
+        // `instruments.len >= instCap(chips)` — and since VIII.3b the
+        // bank IS the address space, so the two numbers are the SAME
+        // number and the guard was true on an empty module. Every
+        // import into an SWM was refused with "bank full (36 of 36)"
+        // over a bank holding one instrument. The question is "is
+        // there a blank slot", which is the one `addInstrument` asks
+        // underneath — a capacity guard duplicated above the writer is
+        // a second copy of a rule, and the second copy is the one that
+        // rots (s55's lesson, unlearned twice).
+        if (sm.firstBlankInstrument() == null) {
+            st.setStatusImportant(std.fmt.bufPrint(&buf, "IMPORT REFUSED: all {d} W## slots hold an instrument - BKSP clears one", .{
+                sm.instruments.len,
+            }) catch "IMPORT REFUSED: every W## slot holds an instrument");
             return;
         }
     }
@@ -10888,21 +10897,32 @@ fn applyImport(
         }
     }
 
-    const bank_before = if (sess.sw_module) |sm| sm.instruments.len else 0;
-    const pool_before = sess.swi_pool.insts.len;
+    // WHERE IT WILL LAND, asked before the add — the same `.len` rot
+    // one floor down: this read the two arrays' LENGTHS either side of
+    // the call and named the newcomer by the length afterwards, which
+    // was the append law. Neither array has grown since VIII.3b, so the
+    // tag was never built and the chord clause below it never reached
+    // the screen. The destination is the FIRST BLANK slot, which is
+    // exactly what `addInstrument`/`poolAdd` pick.
+    const bank_dest = if (sess.sw_module) |sm| sm.firstBlankInstrument() else null;
+    const pool_dest = sess.swi_pool.firstBlank();
     swiAddInstrument(allocator, sess, st, engine, rig, sid_ok, audio_ok, .{
         .import = .{ .inst = plan.inst, .from = sess.importName() },
     });
     if (note.len == 0) return; // swiAddInstrument's own receipt stands
 
-    // it landed (or it did not — then the failure receipt stands too)
+    // it landed (or it did not — then the failure receipt stands too,
+    // which is why the slot is READ BACK instead of assumed)
     var tag: []const u8 = "";
     var tbuf: [8]u8 = undefined;
     if (sess.sw_module) |sm| {
-        if (sm.instruments.len > bank_before)
-            tag = std.fmt.bufPrint(&tbuf, "W{X:0>2}", .{sm.instruments.len}) catch "";
-    } else if (sess.swi_pool.insts.len > pool_before) {
-        tag = std.fmt.bufPrint(&tbuf, "S{X:0>2}", .{sess.swi_pool.insts.len}) catch "";
+        if (bank_dest) |d| {
+            if (!sm.instruments[d].isBlank())
+                tag = std.fmt.bufPrint(&tbuf, "W{X:0>2}", .{d + 1}) catch "";
+        }
+    } else if (pool_dest) |d| {
+        if (!sess.swi_pool.insts[d].isBlank())
+            tag = std.fmt.bufPrint(&tbuf, "S{X:0>2}", .{d + 1}) catch "";
     }
     if (tag.len == 0) return;
     const line = std.fmt.bufPrint(&buf, "{s} IMPORTED {s}{s}", .{
@@ -11171,13 +11191,21 @@ fn applyOpen(
                 st.setStatus("OPEN REFUSED: no SID instruments in [IT] - a SID chip on the PROJECT page makes this a duet (.zon)");
                 return;
             }
-            if (sess.sw_module != null) {
-                const sm = sess.sw_module.?;
-                const cap = swexport.instCap(sm.chips());
-                if (sm.instruments.len >= cap) {
-                    st.setStatus(std.fmt.bufPrint(&buf, "OPEN REFUSED: bank full ({d} of {d} - a {d}SID SID-Wizard)", .{
-                        sm.instruments.len, cap, sm.chips(),
-                    }) catch "OPEN REFUSED: bank full");
+            if (sess.sw_module) |sm| {
+                // THE `.len` TRIAGE, NINTH INSTANCE — the IMPORT road's
+                // twin, broken the same way and reached by the button
+                // people actually press: `instruments.len >= instCap`
+                // compares the address space against itself, so LOAD on
+                // a fresh NEW SWM refused with "bank full (36 of 36)".
+                // The question is `firstBlankInstrument`, and a per-slot
+                // [LOAD] does not even ask it — it named its own
+                // destination, and a named slot is always there.
+                if (slotDest(sess, st, .bank) == null and
+                    sm.firstBlankInstrument() == null)
+                {
+                    st.setStatus(std.fmt.bufPrint(&buf, "OPEN REFUSED: all {d} W## slots hold an instrument - BKSP clears one", .{
+                        sm.instruments.len,
+                    }) catch "OPEN REFUSED: every W## slot holds an instrument");
                     return;
                 }
             } else {

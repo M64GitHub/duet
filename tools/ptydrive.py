@@ -11,6 +11,12 @@ both kept showing the rig from before the switch.
   tools/ptydrive.py --page proj song.zon -- down down down down down enter
   tools/ptydrive.py --rows 3,4 song.zon -- f4
   tools/ptydrive.py --grep "2:1" song.zon -- cdown
+  tools/ptydrive.py --cwd tests/insload --home /tmp/h -- cf4 saw enter
+
+--cwd runs the tracker somewhere else (the file dialog opens there when
+nothing is remembered); --home points $HOME at a scratch directory, so
+the dialog cannot inherit -- or overwrite -- the real config's last-used
+folder. tools/ins-matrix.py uses both.
 
 Key names: up/down/left/right, cup/cdown/cleft/cright (ctrl+arrows =
 the screen map, except on the pattern page where they hop channels),
@@ -112,11 +118,21 @@ CUP = re.compile(r"\x1b\[(\d*);?(\d*)H")
 OTHER = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x07]*\x07|\x1b[()][B0]")
 
 
-def run(args, keys, settle=1.5, per=0.35):
+def run(args, keys, settle=1.5, per=0.35, cwd=None, env=None):
+    """Drive one session. `cwd` is where the tracker RUNS, which is the
+    directory its file dialog opens in when nothing is remembered; `env`
+    overrides the child's environment on top of the inherited one --
+    HOME above all, because ~/.config/duet/config.zon is where the
+    dialog's last-used directory LIVES and where picking a file WRITES
+    one. A battery that does not move HOME is neither repeatable (it
+    opens wherever the human last browsed) nor polite (it edits that
+    memory). Both default to today's behaviour."""
     pid, fd = pty.fork()
     if pid == 0:
         os.environ.update(TERM="xterm-256color", LINES=str(ROWS), COLUMNS=str(COLS))
-        os.chdir(ROOT)
+        if env:
+            os.environ.update(env)
+        os.chdir(cwd or ROOT)
         os.execv(BIN, [BIN] + args)
         os._exit(1)
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
@@ -189,15 +205,19 @@ def main(argv):
         args, keys = argv[:cut], argv[cut + 1:]
     else:
         args, keys = argv, []
-    rows = grep = None
+    rows = grep = cwd = home = None
     out = []
-    while args and args[0] in ("--rows", "--grep"):
+    while args and args[0] in ("--rows", "--grep", "--cwd", "--home"):
         if args[0] == "--rows":
             rows = [int(x) for x in args[1].split(",")]
-        else:
+        elif args[0] == "--grep":
             grep = args[1]
+        elif args[0] == "--cwd":
+            cwd = args[1]
+        else:
+            home = args[1]
         args = args[2:]
-    lines = screen(run(args, keys))
+    lines = screen(run(args, keys, cwd=cwd, env={"HOME": home} if home else None))
     for i, line in enumerate(lines):
         if not line.strip():
             continue
