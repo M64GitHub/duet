@@ -11430,7 +11430,8 @@ fn zoneJumpFx(st: *hud.State, dir: i2) bool {
     st.setStatus(switch (list[hop.idx]) {
         .chan => "THE IT CHANNELS - four sends each",
         .chip => "THE SID CHIPS - four sends each",
-        else => "THE UNITS - the knobs behind the sends",
+        .it_sum => "THE IT SUM - one send for the whole PCM side",
+        .unit => "THE UNITS - the knobs behind the sends",
     });
     return true;
 }

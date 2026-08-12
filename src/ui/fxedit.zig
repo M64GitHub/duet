@@ -202,8 +202,18 @@ pub fn pinnedCount(_: Ctx) usize {
     return 2; // the two towers, always
 }
 
-/// THE ZONES (IX.4's gesture, this page's own three runs): the CH
-/// strips, the chips, then the towers. An empty run is not a zone.
+/// THE ZONES (IX.4's gesture, this page's own FOUR runs): the CH
+/// strips, the chips, the IT-SUM, then the towers. An empty run is not
+/// a zone.
+///
+/// The console's third zone is its OUTPUT SECTION, and the obvious
+/// translation — "the sum and the towers" — is wrong here: the IT-SUM
+/// is a SENDING STRIP like every channel and chip (one knob for the
+/// whole PCM side), while the towers are the units those sends feed.
+/// Lumping them made ALT+RIGHT land on the sum while the receipt said
+/// THE UNITS, which is m64's *"it does not jump over into the FX
+/// sections"* exactly: the jump worked, the destination was one strip
+/// short (s65).
 pub fn zoneStarts(ctx: Ctx, out: *[screens.MAX_ZONES]usize) []const usize {
     const runs = [_]usize{
         if (ctx.has_module) @min(ctx.it_channels, 52) else 0,
@@ -214,7 +224,8 @@ pub fn zoneStarts(ctx: Ctx, out: *[screens.MAX_ZONES]usize) []const usize {
             }
             break :blk c;
         },
-        (if (ctx.has_module) @as(usize, 1) else 0) + pinnedCount(ctx),
+        if (ctx.has_module) 1 else 0, // the IT-SUM, its own stop
+        pinnedCount(ctx), // the two unit towers
     };
     var n: usize = 0;
     var at: usize = 0;
@@ -543,6 +554,14 @@ fn nudgeKnob(slot: Slot, kn: *const fx.Knobs, up: bool, coarse: bool) ?Action {
         .v_shape, .v_drive, .v_tone, .v_bits, .v_rate, .v_duck, .v_ret => {
             var v = kn.drive;
             v.on = true;
+            // BITS and RATE are CRUSH's, so dialing one PICKS CRUSH —
+            // arm-by-shaping, the same rule that arms a bypassed fader
+            // when you nudge it. Without this the two rows read `-` and
+            // answer nothing on the other three shapes, which is a knob
+            // that looks broken (m64: *"I can not change parameters
+            // BITS, RATE"*, s65).
+            if ((slot == .v_bits or slot == .v_rate) and v.shape != .crush)
+                v.shape = .crush;
             switch (slot) {
                 .v_shape => v.shape = ringStep(fx.Shape, v.shape, up),
                 .v_drive => v.drive = nudged(v.drive, up, coarse, 100),
@@ -810,6 +829,25 @@ test "strips: the send-capable ones, then this page's two towers" {
     for (l2) |r| try t.expect(r != .unit or r.unit != .delay);
 }
 
+test "the zones: the IT-SUM is a SENDING strip, the towers are their own" {
+    var zbuf: [screens.MAX_ZONES]usize = undefined;
+    const ctx = testCtx(); // 3 CH + 2 chips + sum + 2 towers
+    const starts = zoneStarts(ctx, &zbuf);
+    // four stops, and the third is the SUM ALONE — lumping it with the
+    // towers made ALT+RIGHT land one strip short of the units while the
+    // receipt said it had arrived (m64's report, s65)
+    try t.expectEqualSlices(usize, &.{ 0, 3, 5, 6 }, starts);
+    var buf: [MAX_STRIPS]Ref = undefined;
+    const list = strips(ctx, &buf);
+    try t.expect(list[starts[2]] == .it_sum);
+    try t.expect(list[starts[3]] == .unit);
+    // an empty run is not a zone: an SWM-only session has chips and
+    // towers and nothing else
+    const swm_only = Ctx{ .chips = .{ true, false, false, false } };
+    const s2 = zoneStarts(swm_only, &zbuf);
+    try t.expectEqualSlices(usize, &.{ 0, 1 }, s2);
+}
+
 test "TAB walks console -> 1/2 -> 2/2 -> out" {
     try t.expectEqual(@as(?u8, 1), tabNext(0));
     try t.expectEqual(@as(?u8, null), tabNext(1));
@@ -929,6 +967,38 @@ test "'0' is the born value, and a bypassed unit refuses it" {
     room.fx.drive.shape = .crush;
     cur.slot = 5;
     try t.expectEqual(@as(u8, 2), key(&cur, ctx, vals, .inc).?.drive.rate_div);
+}
+
+test "BITS and RATE belong to CRUSH, so dialing one PICKS it" {
+    var cur = Cursor{};
+    var ctx = testCtx();
+    ctx.group = 1;
+    var room: dsp.Room = .{};
+    const vals = Vals{ .room = &room };
+    cur.strip = 7; // the DRIVE tower
+    cur.slot = 4; // BITS — and the born shape is SOFT, which never reads it
+    const a = key(&cur, ctx, vals, .inc).?;
+    try t.expectEqual(fx.Shape.crush, a.drive.shape); // arm-by-shaping
+    try t.expectEqual(@as(u8, 9), a.drive.bits);
+    try t.expect(a.drive.on);
+    cur.slot = 5; // RATE, the same rule
+    const b = key(&cur, ctx, vals, .inc).?;
+    try t.expectEqual(fx.Shape.crush, b.drive.shape);
+    try t.expectEqual(@as(u8, 2), b.drive.rate_div);
+    // ... and once CRUSH is the shape, the ring still walks off it
+    room.fx.drive.shape = .crush;
+    cur.slot = 1; // TYPE
+    try t.expectEqual(fx.Shape.soft, key(&cur, ctx, vals, .inc).?.drive.shape);
+    // the OTHER knobs never touch the shape
+    room.fx.drive.shape = .fold;
+    cur.slot = 2; // AMT
+    try t.expectEqual(fx.Shape.fold, key(&cur, ctx, vals, .inc).?.drive.shape);
+    // and the face follows: `-` until the shape reads them, then a value
+    var vb: [8]u8 = undefined;
+    var kn = fx.Knobs{};
+    try t.expectEqualStrings("-", valueText(&kn, .v_bits, &vb));
+    kn.drive.shape = .crush;
+    try t.expectEqualStrings("8", valueText(&kn, .v_bits, &vb));
 }
 
 test "the chorus and the reverb speak their own dialects" {

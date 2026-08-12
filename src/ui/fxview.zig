@@ -308,8 +308,8 @@ fn hintFor(st: *const hud.State, slot: fxedit.Slot, buf: []u8) []const u8 {
         .v_shape => "SOFT saturates  HARD clips  FOLD turns back  CRUSH is the C64",
         .v_drive => "how hard it is pushed into the shape",
         .v_tone => "tame the fizz (minus) or thin the mud (plus), after the shape",
-        .v_bits => "CRUSH only: bits left - 8 is a sampler, 4 is a toy",
-        .v_rate => "CRUSH only: hold every Nth sample - 1/8 is an old digi",
+        .v_bits => "bits left: 8 is a sampler, 4 a toy - dialing picks CRUSH",
+        .v_rate => "hold every Nth sample - 1/8 is an old digi player, picks CRUSH",
         .v_duck => "the dirt bows under the dry mix while it is loud",
         .v_ret => "how loud the dirt comes back  +/- 0.5 dB  0 = unity",
     };
