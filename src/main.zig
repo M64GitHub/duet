@@ -14995,14 +14995,21 @@ fn runSession(
         // EVERY path that edits the room (undo replay included) on
         // EVERY page — the pattern grid dims silenced columns off
         // them; the meters swap-read the audio-side peaks, decayed
-        // UI-side, on the console only.
+        // UI-side, on THE CONSOLE — which since M32 is TWO pages.
+        //
+        // The FX face draws the same strip levels (its feed lanes are
+        // level x send) and its own IN/RETURN pairs, so gating this on
+        // `.mixer` alone left every bar on that page FROZEN at whatever
+        // the mixer page last computed — and the peaks it does not
+        // swap-read keep max-accumulating, so the first frame back
+        // would have shown a spike that was minutes old.
         st.mix_room = sess.room;
         st.mix_sid_mute = sess.sid_mute;
         st.mix_strip_mute = sess.strip_mute;
         st.mix_solo_chans = sess.solo_chans;
         st.mix_solo_strips = sess.solo_strips;
         for (0..sidrig.MAX_SIDS) |mci| st.mix_chip_pan[mci] = sess.rig.chips[mci].pan;
-        if (st.page() == .mixer) {
+        if (st.page() == .mixer or st.page() == .mixer_fx) {
             const fall = theme.mix_meter_fall;
             if (player_inst) |p| {
                 const sp: f32 = @bitCast(p.sum_peak_pub.swap(0, .monotonic));
