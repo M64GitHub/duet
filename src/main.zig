@@ -2589,18 +2589,21 @@ fn runShot(
             insview.drawPixels(frame, &st);
             frame.composite();
         }
-    } else if (page == .mixer) {
-        // THE MIXER's synthesized twin (M17): a template duet's strips
-        // with the meters PARKED at staged levels — the console lit the
-        // way a running mix would light it, PNG-checkable headless (the
-        // env-dot tick-45 precedent; the text half rides --dump-screen)
+    } else if (screens.isConsole(page)) {
+        // THE CONSOLE's synthesized twin (M17): a template duet's
+        // strips with the meters PARKED at staged levels — the console
+        // lit the way a running mix would light it, PNG-checkable
+        // headless (the env-dot tick-45 precedent; the text half rides
+        // --dump-screen). BOTH faces (M32): the FX page's feed lanes
+        // and its IN/RETURN pairs are meters too, and a twin that only
+        // knew one of them would leave the other unverifiable.
         const mod = try itf.Module.createEmpty(allocator, "shot");
         defer mod.deinit();
         st.module = mod;
         st.rig = templateRig(.mos8580);
         st.sid_mask = st.rig.sdMask();
         st.syncFaces();
-        st.setPage(.mixer);
+        st.setPage(page);
         st.mix_room.it_sum.fader = .{ .on = true, .db = -2.0 };
         st.mix_room.chips[0].fader = .{ .on = true, .db = 1.5 };
         // a dialed EQ on CH02 and the chip (I.3c) — the shot shows a
@@ -2624,12 +2627,28 @@ fn runShot(
         st.mix_sum_level = 0.75;
         st.mix_master_l = 0.66;
         st.mix_master_r = 0.58;
+        // ... and the SEND FX face's own facts (M32): three strips
+        // feeding three different units, the two pinned towers lit at
+        // what they were fed and what they gave back
+        st.mix_room.chan_send[0] = .{ 60, 25, 0, 0 };
+        st.mix_room.chan_send[1] = .{ 0, 80, 0, 0 };
+        st.mix_room.chan_send[2] = .{ 0, 0, 45, 30 };
+        st.mix_room.chip_send[0] = .{ 35, 70, 0, 0 };
+        st.mix_room.sum_send = .{ 0, 20, 0, 0 };
+        st.mix_room.fx.delay = .{ .on = true, .fdbk = 55, .to_rev = 30 };
+        st.mix_room.fx.reverb = .{ .on = true, .space = .hall, .decay = 72 };
+        st.mix_room.fx.chorus = .{ .on = true, .voices = 4 };
+        st.mix_room.fx.drive = .{ .on = true, .shape = .crush, .bits = 6 };
+        st.fx_in_level = .{ 0.52, 0.78, 0.34, 0.21 };
+        st.fx_ret_level = .{ 0.61, 0.83, 0.40, 0.28 };
+        st.fx_time_ms = 360;
         var i: u32 = 0;
         while (i < frames) : (i += 1) {
             st.frame_no = i;
             frame.beginFrame();
             hud.drawPixels(frame, &st);
             mixerview.drawPixels(frame, &st);
+            fxview.drawPixels(frame, &st);
             exportview.drawPixels(frame, &st);
             frame.composite();
         }
@@ -11409,8 +11428,10 @@ fn altArrow(
             // channels are displayed"* — so the key lives on exactly
             // those three pages and stays out of the way everywhere else
             switch (st.page()) {
-                .pattern, .song, .mixer => {},
-                else => return false,
+                .pattern, .song => {},
+                // ... and the console, both faces: they draw a strip
+                // per channel, which is what this key changes
+                else => if (!screens.isConsole(st.page())) return false,
             }
             if (sess.module == null) {
                 st.setStatus("IT CHANNELS: this session has no IT song");
@@ -13967,8 +13988,11 @@ fn runSession(
                     // a cursor).
                     const cursor_repeat = switch (k.type) {
                         .Up, .Down, .Left, .Right => switch (st.page()) {
-                            .pattern, .song, .song_swm, .instruments, .mixer => true,
-                            else => false,
+                            .pattern, .song, .song_swm, .instruments => true,
+                            // BOTH console faces, by the one predicate:
+                            // naming `.mixer` here left the FX pages
+                            // press-only the day they existed (s65)
+                            else => screens.isConsole(st.page()),
                         },
                         // the CHANNEL HOP is a cursor move too, so it
                         // repeats where it is one — and ONLY there
@@ -13977,7 +14001,7 @@ fn runSession(
                         // SCREEN, which must never fire twice off one
                         // press
                         .CtrlLeft, .CtrlRight => st.page() == .pattern or
-                            st.page() == .mixer,
+                            screens.isConsole(st.page()),
                         else => false,
                     };
                     // ... and so does a HELD NUDGE inside an editor
@@ -13999,14 +14023,15 @@ fn runSession(
                             // — neither is a thing to hold down.
                             (st.page() == .project and
                                 projview.widIsPan(st.proj_form.focused().id)) or
-                            // ... and on the console, where a held
-                            // coarse nudge SWEEPS a fader or band
-                            st.page() == .mixer,
+                            // ... and on the console — either face —
+                            // where a held coarse nudge SWEEPS a fader,
+                            // a band or a send
+                            screens.isConsole(st.page()),
                         // holding '+' or '-' on a console knob is the
                         // same sweep in fine steps (the mixer page has
                         // no typing, so a repeating Char is never a
                         // typed run here)
-                        .Char => st.page() == .mixer and k.sequence.len > 0 and
+                        .Char => screens.isConsole(st.page()) and k.sequence.len > 0 and
                             switch (k.sequence[0]) {
                                 '+', '=', '-', '_' => true,
                                 else => false,

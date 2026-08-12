@@ -73,6 +73,17 @@ pub fn cellOf(p: Page) [2]usize {
     };
 }
 
+/// IS THIS THE CONSOLE? The mixer and its send-FX faces are ONE
+/// screen wearing two (M32) — same strips, same cursor idiom, same
+/// keys — so every behaviour that means *the console* asks THIS rather
+/// than naming a page. Hand-written page lists are how the FX face got
+/// frozen meters and dead auto-repeat in its first evening (s65): the
+/// list said `.mixer`, and there was suddenly another face that meant
+/// the same thing.
+pub fn isConsole(p: Page) bool {
+    return p == .mixer or p == .mixer_fx;
+}
+
 pub fn title(p: Page) []const u8 {
     return switch (p) {
         .project => "PROJECT",
@@ -300,6 +311,17 @@ test "screen list: TAB is the notes, SHIFT+TAB is the sounds, both flip" {
     _ = c.move(-1);
     _ = c.move(1);
     try t.expectEqual(Page.pattern, c.page());
+}
+
+test "the console is every face of its own rung" {
+    // whatever the console rung holds IS the console — so a new face
+    // cannot be added without this answering for it
+    for (ROWS[MIX_ROW]) |p| try t.expect(isConsole(p));
+    // ... and nothing else is
+    for (std.enums.values(Page)) |p| {
+        const on_rung = cellOf(p)[1] == MIX_ROW;
+        try t.expectEqual(on_rung, isConsole(p));
+    }
 }
 
 test "screen list: every page has a cell, and the cell answers with it" {
