@@ -27,6 +27,7 @@
 const std = @import("std");
 const dsp = @import("../audio/dsp.zig");
 const fx = @import("../audio/fx.zig");
+const ordedit = @import("ordedit.zig"); // PAN_MUTE_BIT — the song's own mute
 const screens = @import("screens.zig");
 
 pub const MAX_STRIPS = 52 + 4 + 1 + 2; // channels + chips + IT-SUM + 2 towers
@@ -285,7 +286,8 @@ pub const Key = enum {
     dec_coarse,
     enter,
     bypass, // 'b'
-    solo, // 's' — audition the returns alone
+    mute, // 'm' — the strip's own mute (a tower's is its bypass)
+    solo, // 's' — the strip's solo, or a tower's RETURN audition
     all, // 'a' — this send amount onto every strip of its kind
     zero, // '0'
 };
@@ -301,11 +303,22 @@ pub const Action = union(enum) {
     chorus: fx.Chorus,
     drive: fx.Drive,
     /// SOLO THE RETURNS — a glance, never saved
-    solo,
+    ret_solo,
+    /// The console's own facts, reached from this page too (M32's
+    /// second sitting): a channel's mute is the SONG's bit, a chip's or
+    /// the sum's is a glance — the same values `mixedit` returns, so
+    /// main.zig answers them by the same road.
+    chan_field: struct { chan: u8, val: u8 },
+    chan_solo: u8,
+    strip_mute: u8, // 0 = IT-SUM, 1..4 = chip + 1
+    strip_solo: u8,
 };
 
 pub const Vals = struct {
     room: *const dsp.Room,
+    /// the song's packed pan bytes — bit 7 is a channel's own mute
+    /// (null in the tests and in a chip-only session)
+    chan_pan: ?*const [64]u8 = null,
 };
 
 fn nudged(v: u8, up: bool, coarse: bool, max: u8) u8 {
@@ -391,7 +404,28 @@ pub fn key(cur: *Cursor, ctx: Ctx, vals: Vals, k: Key) ?Action {
             if (cur.slot + 1 < sl.len) cur.slot += 1;
             return .moved;
         },
-        .solo => return .solo,
+        // 'm' and 's' mean what they mean on the console — the strip
+        // under the cursor — and on a UNIT TOWER, where there is no
+        // strip, they mean the two things a unit can be silenced by:
+        // its own bypass, and an audition of the returns alone.
+        .mute => switch (ref) {
+            .chan => |c| {
+                const pans = vals.chan_pan orelse return null;
+                return .{ .chan_field = .{
+                    .chan = c,
+                    .val = @intFromBool(pans[c] & ordedit.PAN_MUTE_BIT == 0),
+                } };
+            },
+            .chip => |c| return .{ .strip_mute = c + 1 },
+            .it_sum => return .{ .strip_mute = 0 },
+            .unit => return key(cur, ctx, vals, .bypass), // mute = bypass
+        },
+        .solo => switch (ref) {
+            .chan => |c| return .{ .chan_solo = c },
+            .chip => |c| return .{ .strip_solo = c + 1 },
+            .it_sum => return .{ .strip_solo = 0 },
+            .unit => return .ret_solo,
+        },
         .all => {
             const si = sendIndex(slot) orelse return null;
             const sref = sendRefOf(ref) orelse return null;
@@ -999,6 +1033,36 @@ test "BITS and RATE belong to CRUSH, so dialing one PICKS it" {
     try t.expectEqualStrings("-", valueText(&kn, .v_bits, &vb));
     kn.drive.shape = .crush;
     try t.expectEqualStrings("8", valueText(&kn, .v_bits, &vb));
+}
+
+test "m and s reach the console's own facts, and a tower answers its way" {
+    var cur = Cursor{};
+    const ctx = testCtx();
+    var room: dsp.Room = .{};
+    var pans: [64]u8 = @splat(32);
+    const vals = Vals{ .room = &room, .chan_pan = &pans };
+
+    // a CH strip: the SONG's own mute bit, the mixer's value shape
+    const a = key(&cur, ctx, vals, .mute).?;
+    try t.expectEqual(@as(u8, 0), a.chan_field.chan);
+    try t.expectEqual(@as(u8, 1), a.chan_field.val);
+    pans[0] |= ordedit.PAN_MUTE_BIT;
+    try t.expectEqual(@as(u8, 0), key(&cur, ctx, vals, .mute).?.chan_field.val);
+    try t.expectEqual(@as(u8, 0), key(&cur, ctx, vals, .solo).?.chan_solo);
+
+    // a chip and the IT-SUM are GLANCES, numbered as the console
+    // numbers them (0 = the sum, 1..4 = chip + 1)
+    cur.strip = 3; // chip 0
+    try t.expectEqual(@as(u8, 1), key(&cur, ctx, vals, .mute).?.strip_mute);
+    cur.strip = 5; // IT-SUM
+    try t.expectEqual(@as(u8, 0), key(&cur, ctx, vals, .mute).?.strip_mute);
+    try t.expectEqual(@as(u8, 0), key(&cur, ctx, vals, .solo).?.strip_solo);
+
+    // a TOWER has no strip: 'm' is the unit's BYPASS and 's' is the
+    // audition of the returns
+    cur.strip = 6; // the DELAY tower
+    try t.expect(key(&cur, ctx, vals, .mute).?.delay.on);
+    try t.expect(key(&cur, ctx, vals, .solo).? == .ret_solo);
 }
 
 test "the chorus and the reverb speak their own dialects" {

@@ -844,7 +844,7 @@ fn drawVolfx(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, rx: usize, to
     y += 1;
     fixed(p, lx, y, "0", "0 dB / flat / defaults");
     y += 1;
-    fixed(p, lx, y, "m s", "mute / solo this strip");
+    fixed(p, lx, y, "m s", "mute/solo this strip (^M)");
     y += 2;
     p.str(lx, y, "CH strips are the song's own", theme.text_dim, theme.bg);
     y += 1;
@@ -882,7 +882,9 @@ fn drawVolfx(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, rx: usize, to
     ry += 1;
     fixed(p, rx, ry, "ENTER b", "on a tower: its BYPASS");
     ry += 1;
-    fixed(p, rx, ry, "s", "hear the RETURNS alone");
+    fixed(p, rx, ry, "m s", "mute / solo this strip");
+    ry += 1;
+    fixed(p, rx, ry, "s", "a tower: the RETURNS alone");
     ry += 2;
     p.str(rx, ry, "DELAY: echo. TIME counts ROWS, so", theme.text_dim, theme.bg);
     ry += 1;

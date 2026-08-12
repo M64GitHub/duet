@@ -4131,6 +4131,122 @@ fn applyRoomLim(sess: *Session, st: *hud.State, new: dsp.Lim) void {
     st.dirty = true;
 }
 
+/// THE GLANCE VERBS (M17), factored out of `mixerNav` in M32 so the
+/// console's SECOND face reaches exactly the same facts by exactly the
+/// same road — one strip's mute means one thing on all three pages.
+fn stripName5(i: u8) []const u8 {
+    return if (i == 0)
+        "IT SUM"
+    else
+        ([_][]const u8{ "SID1", "SID2", "SID3", "SID4" })[@min(i - 1, 3)];
+}
+
+fn soloCount(sess: *const Session) usize {
+    return @popCount(sess.solo_chans) + @popCount(sess.solo_strips);
+}
+
+fn glanceChanSolo(sess: *Session, st: *hud.State, ch: u8) void {
+    sess.solo_chans ^= @as(u64, 1) << @intCast(ch);
+    publishMixMasks(sess);
+    var lb: [4]u8 = undefined;
+    var msg: [72]u8 = undefined;
+    const n = soloCount(sess);
+    st.setStatus(std.fmt.bufPrint(&msg, "SOLO {s} {s} ({d} soloed{s})", .{
+        st.rig.label(ch, &lb),
+        if (sess.solo_chans >> @intCast(ch) & 1 == 1) "on" else "off",
+        n,
+        if (n == 0) " - all play" else "",
+    }) catch "");
+}
+
+fn glanceStripMute(sess: *Session, st: *hud.State, i: u8) void {
+    if (i >= sess.strip_mute.len) return;
+    sess.strip_mute[i] = !sess.strip_mute[i];
+    publishMixMasks(sess);
+    var msg: [72]u8 = undefined;
+    st.setStatus(std.fmt.bufPrint(&msg, "{s} {s} (a glance - never saved)", .{
+        stripName5(i),
+        if (sess.strip_mute[i]) "MUTED" else "unmuted",
+    }) catch "");
+}
+
+fn glanceStripSolo(sess: *Session, st: *hud.State, i: u8) void {
+    sess.solo_strips ^= @as(u8, 1) << @intCast(i);
+    publishMixMasks(sess);
+    var msg: [72]u8 = undefined;
+    const n = soloCount(sess);
+    st.setStatus(std.fmt.bufPrint(&msg, "SOLO {s} {s} ({d} soloed{s})", .{
+        stripName5(i),
+        if (sess.solo_strips >> @intCast(i) & 1 == 1) "on" else "off",
+        n,
+        if (n == 0) " - all play" else "",
+    }) catch "");
+}
+
+/// THE CONSOLE'S OWN MUTE/SOLO, from the KEYMAP's actions (`^M`,
+/// ALT+F9, ALT+F10). m64 pressed `^M` on the mixer and got *"MUTE: the
+/// pattern page (cursor's channel) - or the MIXER"* — a message naming
+/// the road he was already standing on, which is the s62 law twice
+/// over: a key belongs to ONE action, and a hint has to know what its
+/// own button will do. On any console face these now mute or solo THE
+/// CURSOR'S STRIP, exactly as the bare `m`/`s` do. Returns false when
+/// the page is not a console (the caller keeps its own answer).
+fn consoleMuteSolo(
+    sess: *Session,
+    st: *hud.State,
+    player_inst: ?*pl.Player,
+    solo: bool,
+) bool {
+    switch (st.page()) {
+        .mixer => {
+            const ctx = mixerview.ctxOf(st);
+            var buf: [mixedit.MAX_STRIPS]mixedit.StripRef = undefined;
+            const list = mixedit.strips(ctx, &buf);
+            switch (list[@min(st.mix_cur.strip, list.len - 1)]) {
+                .chan => |c| if (solo) glanceChanSolo(sess, st, c) else muteChanStrip(sess, st, player_inst, c),
+                .chip => |c| if (solo) glanceStripSolo(sess, st, c + 1) else glanceStripMute(sess, st, c + 1),
+                .it_sum => if (solo) glanceStripSolo(sess, st, 0) else glanceStripMute(sess, st, 0),
+                .master, .dyn => st.setStatus("the output end has no mute - it is the room itself"),
+            }
+        },
+        .mixer_fx => {
+            const ctx = fxview.ctxOf(st);
+            var buf: [fxedit.MAX_STRIPS]fxedit.Ref = undefined;
+            const list = fxedit.strips(ctx, &buf);
+            switch (list[@min(st.fx_cur.strip, list.len - 1)]) {
+                .chan => |c| if (solo) glanceChanSolo(sess, st, c) else muteChanStrip(sess, st, player_inst, c),
+                .chip => |c| if (solo) glanceStripSolo(sess, st, c + 1) else glanceStripMute(sess, st, c + 1),
+                .it_sum => if (solo) glanceStripSolo(sess, st, 0) else glanceStripMute(sess, st, 0),
+                .unit => return false, // a tower answers 'm'/'s' its own way
+            }
+        },
+        else => return false,
+    }
+    st.mix_strip_mute = sess.strip_mute;
+    st.mix_solo_chans = sess.solo_chans;
+    st.mix_solo_strips = sess.solo_strips;
+    return true;
+}
+
+/// One CH strip's mute — the SONG's own bit (pan bit 7), through the
+/// same `.channels` road the song page and the console share.
+fn muteChanStrip(
+    sess: *Session,
+    st: *hud.State,
+    player_inst: ?*pl.Player,
+    chan: u8,
+) void {
+    const m = sess.module orelse return;
+    const on = m.chan_pan[chan] & ordedit.PAN_MUTE_BIT == 0;
+    applyChanFieldByChan(sess, st, player_inst, chan, .mute, @intFromBool(on));
+    var lb: [4]u8 = undefined;
+    var msg: [72]u8 = undefined;
+    st.setStatus(std.fmt.bufPrint(&msg, "{s} {s} (the .it's own bit)", .{
+        st.rig.label(chan, &lb),
+        if (on) "MUTED" else "unmuted",
+    }) catch "");
+}
+
 /// The `.zon`'s own strip numbering for a send record's address: 0 is
 /// the IT-SUM, 1..52 a channel (1-based), 60..63 a chip. One function
 /// both ways, so an undo can never land a channel's sends on a chip.
@@ -4245,7 +4361,7 @@ fn mixTabStep(st: *hud.State, fwd: bool) bool {
 /// THE SEND FX page's keys (M32): movy -> fxedit.Key, then the values
 /// through the same `.mixer` scope every console knob uses. Returns
 /// true when consumed.
-fn fxNav(sess: *Session, st: *hud.State, k: anytype) bool {
+fn fxNav(sess: *Session, st: *hud.State, player_inst: ?*pl.Player, k: anytype) bool {
     const ek: fxedit.Key = switch (k.type) {
         .Left => .left,
         .Right => .right,
@@ -4264,6 +4380,7 @@ fn fxNav(sess: *Session, st: *hud.State, k: anytype) bool {
                 '+', '=' => .inc,
                 '-', '_' => .dec,
                 'b' => .bypass,
+                'm' => .mute,
                 's' => .solo,
                 'a' => .all,
                 '0' => .zero,
@@ -4272,9 +4389,13 @@ fn fxNav(sess: *Session, st: *hud.State, k: anytype) bool {
         },
         else => return false,
     };
+    const zero64: [64]u8 = @splat(0);
     const ctx = fxview.ctxOf(st);
-    const act = fxedit.key(&st.fx_cur, ctx, .{ .room = &sess.room }, ek) orelse
-        return false;
+    const vals = fxedit.Vals{
+        .room = &sess.room,
+        .chan_pan = if (sess.module) |m| &m.chan_pan else &zero64,
+    };
+    const act = fxedit.key(&st.fx_cur, ctx, vals, ek) orelse return false;
     var msg: [96]u8 = undefined;
     var lb: [4]u8 = undefined;
     switch (act) {
@@ -4328,7 +4449,7 @@ fn fxNav(sess: *Session, st: *hud.State, k: anytype) bool {
             kn.drive = d;
             applyFxUnit(sess, st, .drive, kn);
         },
-        .solo => {
+        .ret_solo => {
             sess.fx_solo = !sess.fx_solo;
             if (sess.fx) |rack| rack.solo.store(sess.fx_solo, .monotonic);
             st.fx_solo = sess.fx_solo;
@@ -4337,8 +4458,16 @@ fn fxNav(sess: *Session, st: *hud.State, k: anytype) bool {
             else
                 "the whole mix again");
         },
+        // the console's own facts, by the console's own roads
+        .chan_field => |cf| muteChanStrip(sess, st, player_inst, cf.chan),
+        .chan_solo => |ch| glanceChanSolo(sess, st, ch),
+        .strip_mute => |i| glanceStripMute(sess, st, i),
+        .strip_solo => |i| glanceStripSolo(sess, st, i),
     }
     st.mix_room = sess.room;
+    st.mix_strip_mute = sess.strip_mute;
+    st.mix_solo_chans = sess.solo_chans;
+    st.mix_solo_strips = sess.solo_strips;
     return true;
 }
 
@@ -4427,17 +4556,7 @@ fn mixerNav(
                 if (cf.field == .mute) " (the .it's own bit)" else "",
             }) catch "");
         },
-        .chan_solo => |ch| {
-            sess.solo_chans ^= @as(u64, 1) << @intCast(ch);
-            publishMixMasks(sess);
-            const n = @popCount(sess.solo_chans) + @popCount(sess.solo_strips);
-            st.setStatus(std.fmt.bufPrint(&msg, "SOLO {s} {s} ({d} soloed{s})", .{
-                st.rig.label(ch, &lb),
-                if (sess.solo_chans >> @intCast(ch) & 1 == 1) "on" else "off",
-                n,
-                if (n == 0) " - all play" else "",
-            }) catch "");
-        },
+        .chan_solo => |ch| glanceChanSolo(sess, st, ch),
         .sum_fader => |f| applyRoomFader(sess, st, 0, &sess.room.it_sum.fader, f),
         .chip_fader => |cf| applyRoomFader(
             sess,
@@ -4481,25 +4600,8 @@ fn mixerNav(
                 st.dirty = true;
             }
         },
-        .strip_mute => |i| {
-            sess.strip_mute[i] = !sess.strip_mute[i];
-            publishMixMasks(sess);
-            st.setStatus(std.fmt.bufPrint(&msg, "{s} {s} (a glance - never saved)", .{
-                if (i == 0) "IT SUM" else ([_][]const u8{ "SID1", "SID2", "SID3", "SID4" })[i - 1],
-                if (sess.strip_mute[i]) "MUTED" else "unmuted",
-            }) catch "");
-        },
-        .strip_solo => |i| {
-            sess.solo_strips ^= @as(u8, 1) << @intCast(i);
-            publishMixMasks(sess);
-            const n = @popCount(sess.solo_chans) + @popCount(sess.solo_strips);
-            st.setStatus(std.fmt.bufPrint(&msg, "SOLO {s} {s} ({d} soloed{s})", .{
-                if (i == 0) "IT SUM" else ([_][]const u8{ "SID1", "SID2", "SID3", "SID4" })[i - 1],
-                if (sess.solo_strips >> @intCast(i) & 1 == 1) "on" else "off",
-                n,
-                if (n == 0) " - all play" else "",
-            }) catch "");
-        },
+        .strip_mute => |i| glanceStripMute(sess, st, i),
+        .strip_solo => |i| glanceStripSolo(sess, st, i),
     }
     // the console's mirrors must not wait a frame for the sync pass —
     // the value you just dialed is the value you see
@@ -13971,7 +14073,7 @@ fn runSession(
                         .visualizer => vizNav(&st, k),
                         .project => projNav(allocator, &st, sess, &dlg, &cfg, engine, rig, sid_ok, &audio_ok, model, k),
                         .mixer => mixerNav(sess, &st, player_inst, k),
-                        .mixer_fx => fxNav(sess, &st, k),
+                        .mixer_fx => fxNav(sess, &st, player_inst, k),
                     };
                     if (consumed) {
                         // projNav's NEW rebuilds the whole graph — the
@@ -14247,7 +14349,8 @@ fn runSession(
                             // glance mask, never saved, never dirties.
                             .chan_mute => if (st.page() == .pattern and sess.module != null) {
                                 toggleChanMute(sess, &st, player_inst, st.cursor_chan);
-                            } else st.setStatus("MUTE: the pattern page (cursor's channel) - or the MIXER"),
+                            } else if (!consoleMuteSolo(sess, &st, player_inst, false))
+                                st.setStatus("MUTE: the cursor's channel on the pattern page, or a console strip"),
                             // ... and IT's numbered row (s63). The KEY
                             // names the channel, so there is no cursor
                             // to be on the right page for: these work
@@ -14288,7 +14391,8 @@ fn runSession(
                                         if (n == 0) " - all play" else "",
                                     }) catch "");
                                 }
-                            } else st.setStatus("SOLO: the pattern page (cursor's channel) - or the MIXER"),
+                            } else if (!consoleMuteSolo(sess, &st, player_inst, true))
+                                st.setStatus("SOLO: the cursor's channel on the pattern page, or a console strip"),
                             .quit => {
                                 if (quit_armed) {
                                     quit = true;

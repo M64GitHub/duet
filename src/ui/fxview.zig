@@ -268,11 +268,11 @@ fn footer(c: *TextCanvas, st: *const hud.State, list: []const fxedit.Ref) void {
 /// because rows only mean something against the song's tempo (s64).
 fn hintFor(st: *const hud.State, slot: fxedit.Slot, buf: []u8) []const u8 {
     return switch (slot) {
-        .send_dly => "how much of this strip goes to the DELAY  +/- 1  a = all strips",
-        .send_rev => "how much of this strip goes to the REVERB  +/- 1  a = all strips",
-        .send_cho => "how much of this strip goes to the CHORUS  +/- 1  a = all strips",
-        .send_drv => "how much of this strip goes to the DRIVE  +/- 1  a = all strips",
-        .d_state => "the ECHO  ENTER/b bypass  s = hear the returns alone",
+        .send_dly => "this strip into the DELAY  +/- 1  a all strips  m/s mute/solo",
+        .send_rev => "this strip into the REVERB  +/- 1  a all strips  m/s mute/solo",
+        .send_cho => "this strip into the CHORUS  +/- 1  a all strips  m/s mute/solo",
+        .send_drv => "this strip into the DRIVE  +/- 1  a all strips  m/s mute/solo",
+        .d_state => "the ECHO  ENTER/b/m bypass  s hears the returns alone",
         .d_time => std.fmt.bufPrint(
             buf,
             "echo time - {d} ms at this tempo  +/- walks the rows",
@@ -286,7 +286,7 @@ fn hintFor(st: *const hud.State, slot: fxedit.Slot, buf: []u8) []const u8 {
         .d_torev => "pour the echo into the REVERB too  -  0 keeps them apart",
         .d_duck => "the echo bows under the dry mix while it is loud  0 = never",
         .d_ret => "how loud the echo comes back  +/- 0.5 dB  0 = unity",
-        .r_state => "the ROOM  ENTER/b bypass  s = hear the returns alone",
+        .r_state => "the ROOM  ENTER/b/m bypass  s hears the returns alone",
         .r_space => "ROOM small and quick - PLATE the classic - HALL long, wide",
         .r_decay => "how long the tail rings, 0.25 s to 12 s",
         .r_damp => "how fast the highs leave the tail: more = darker room",
@@ -295,7 +295,7 @@ fn hintFor(st: *const hud.State, slot: fxedit.Slot, buf: []u8) []const u8 {
         .r_locut => "take the bottom off the tail so the bass stays clean",
         .r_duck => "the tail bows under the dry mix while it is loud  0 = never",
         .r_ret => "how loud the room comes back  +/- 0.5 dB  0 = unity",
-        .c_state => "the CHORUS  ENTER/b bypass  s = hear the returns alone",
+        .c_state => "the CHORUS  ENTER/b/m bypass  s hears the returns alone",
         .c_rate => "how fast the voices sweep, 0.05 to 8 Hz",
         .c_depth => "how far they sweep - deep and slow is the wide one",
         .c_voices => "2, 3 or 4 sweeping copies - more is thicker and softer",
@@ -304,7 +304,7 @@ fn hintFor(st: *const hud.State, slot: fxedit.Slot, buf: []u8) []const u8 {
         .c_tone => "the colour of what feeds back: minus darker, plus thinner",
         .c_duck => "the chorus bows under the dry mix while it is loud",
         .c_ret => "how loud the chorus comes back  +/- 0.5 dB  0 = unity",
-        .v_state => "DISTORTION - blend dirt in without losing the clean signal",
+        .v_state => "DISTORTION on a bus  ENTER/b/m bypass  s hears it alone",
         .v_shape => "SOFT saturates  HARD clips  FOLD turns back  CRUSH is the C64",
         .v_drive => "how hard it is pushed into the shape",
         .v_tone => "tame the fizz (minus) or thin the mud (plus), after the shape",
