@@ -804,9 +804,11 @@ fn drawProject(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, top: usize)
     y += 1;
     p.str(lx + 9, y, "how reSID turns the chip's 1 MHz into 48 kHz:", theme.text_dim, theme.bg);
     y += 1;
-    p.str(lx + 9, y, "FAST is ~4x cheaper, RESAMPLE band-limits away the", theme.text_dim, theme.bg);
+    p.str(lx + 9, y, "FAST costs a quarter of INTERP and aliases;", theme.text_dim, theme.bg);
     y += 1;
-    p.str(lx + 9, y, "aliasing for ~16% more. One knob, every chip.", theme.text_dim, theme.bg);
+    p.str(lx + 9, y, "RESAMPLE band-limits it away for 16% more than", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(lx + 9, y, "INTERP. One knob, every chip in the rig.", theme.text_dim, theme.bg);
     y += 1;
     p.str(lx + 9, y, "CPU % (top right) is what PLAYBACK costs: the audio", theme.text_dim, theme.bg);
     y += 1;

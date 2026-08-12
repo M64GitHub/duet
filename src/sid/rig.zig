@@ -151,13 +151,21 @@ pub const Quality = enum(u8) {
 
     /// What it costs and what it buys — the tail of the cockpit's hint
     /// line, so the trade is never something you had to know already.
+    ///
+    /// THE COST IS RELATIVE, AND HAS TO SAY SO (m64, s64): these lines
+    /// are read a few columns from a readout that shows literal CPU
+    /// percent, and `~16% more` there reads as *sixteen points of CPU*
+    /// rather than *sixteen percent more than INTERP*. `dearer` and
+    /// `cheaper` can only be comparisons, so the number can only be
+    /// read against the stop the ring just walked past.
+    ///
     /// Budgeted: the whole hint has to survive the 80-column floor, and
-    /// the keys in front of this take 49 of it.
+    /// the keys in front of this take 50 of it.
     pub fn blurb(self: Quality) []const u8 {
         return switch (self) {
-            .fast => "cheapest, it aliases",
+            .fast => "aliases, 4x cheaper",
             .interpolate => "DUET's default",
-            .resample => "band-limited, ~16% more",
+            .resample => "band-limited, 16% dearer",
         };
     }
 
