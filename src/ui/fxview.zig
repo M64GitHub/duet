@@ -292,7 +292,37 @@ fn drawSettings(c: *TextCanvas, st: *const hud.State) void {
     while (b < vis) : (b += 1) {
         drawBlock(c, st, first + b, fxedit.blockX(lay, b), lay);
     }
+    // THE SEAM, in the METER ZONE only (m64, s67): a hairline in the
+    // column between two blocks, hanging from the lane rules and fading
+    // out by the row the parameters start on — where the blocks' own
+    // WASH takes the separating over. The song page's seam, one screen
+    // over, doing the same job for the same reason.
+    b = 1;
+    while (b < vis) : (b += 1) {
+        seam(
+            c,
+            fxedit.blockX(lay, b) -| 1,
+            TITLE_ROW,
+            slotRow0(c.h, .settings) -| TITLE_ROW,
+        );
+    }
     footer(c, st, list);
+}
+
+/// THE SEAM between two blocks: a hairline down the meter zone that is
+/// spent by the row the parameters start on, where each block's own
+/// WASH takes the separating over. It fades LINEARLY over its whole
+/// length rather than borrowing `widgets.panelRule`'s curve — that one
+/// is tuned to a rule under a heading (solid for its first 45 %, gone
+/// by two thirds), and this one has to still be legible most of the way
+/// down and land on nothing exactly where the text begins.
+fn seam(c: *TextCanvas, x: usize, y0: usize, h: usize) void {
+    var i: usize = 0;
+    while (i < h) : (i += 1) {
+        const q = @as(f32, @floatFromInt(i)) /
+            @as(f32, @floatFromInt(@max(h -| 1, 1)));
+        c.put(x, y0 + i, 0x2502, theme.mix(theme.sep, theme.bg, q), theme.bg); // │
+    }
 }
 
 /// One unit: its RETURN STRIP, then its KNOBS.
@@ -331,7 +361,10 @@ fn drawBlock(
     // rule, the savereport's own trick)
     c.putRepeat(x, TITLE_ROW + 1, lay.ret_w - 1, '─', theme.sep, theme.bg);
     c.putStr(x + 1, TITLE_ROW + 1, "RETURN", theme.text_dim, theme.bg);
-    c.putRepeat(x + lay.ret_w, TITLE_ROW + 1, lay.unit_w - 1, '─', theme.sep, theme.bg);
+    // ... and it runs the lane's FULL width, so it lands against the
+    // seam on its right exactly as the return's rule does on its left
+    // (m64's eye, s67: one character, and the block closes)
+    c.putRepeat(x + lay.ret_w, TITLE_ROW + 1, lay.unit_w, '─', theme.sep, theme.bg);
 
     const r0 = slotRow0(c.h, .settings);
     // THE BLOCK'S WASH: the whole band first, so a block is a rectangle

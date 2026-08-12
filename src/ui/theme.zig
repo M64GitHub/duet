@@ -387,7 +387,10 @@ pub const FX_INK = [4]Rgb{
 /// already speaks in colour (m64's call, s67 — he asked for the line
 /// first and then replaced it with this). Low enough that the text
 /// contrast is untouched; high enough that the eye finds the edges.
-pub const fx_wash: f32 = 0.11;
+/// **THE KNOB TO TASTE**, and the one m64 dials: 0.11 read too strong
+/// beside the seam above it, so the wash sits here and the rule in the
+/// meter zone carries the separation where there is no text to tint.
+pub const fx_wash: f32 = 0.07;
 
 pub fn fxBg(u: usize) Rgb {
     return mix(bg, FX_INK[@min(u, FX_INK.len - 1)], fx_wash);
