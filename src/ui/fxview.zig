@@ -258,7 +258,10 @@ fn drawStrip(
             theme.cursor_fg
         else if (driven[si])
             theme.fx_duet // the GRID is writing this one (M33)
-        else if (v > 0) theme.FX_INK[si] else theme.text_dim;
+            // a strip pouring NOTHING into this unit is a value nobody
+            // is reading — grey, like every other dead one (s67), and
+            // its glance dots go with it
+        else if (v > 0) theme.FX_INK[si] else theme.value_off;
         const bg = if (on_cursor) theme.cursor_bg else theme.bg;
         var cell: [STRIP_W]u8 = @splat(' ');
         var vb: [4]u8 = undefined;
