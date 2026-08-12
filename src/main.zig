@@ -4784,9 +4784,17 @@ fn songNav(
         .Home => .home,
         .End => .end,
         .Enter => .enter,
-        // movy reports no INSERT key, so the pair is IT's own letters:
         // 'n' another one of these, 'N' the next pattern nothing places
-        .Delete, .Backspace => .delete,
+        // — IT's own letters, and the pair this list has always had.
+        // **INS and SHIFT+BKSP say the same thing** (s71, m64): they are
+        // the insert half of DEL/BKSP everywhere else in DUET, and the
+        // hand that just learned them on the grid arrives here with
+        // them. `n`'s meaning, because the grid's insert makes a row
+        // like the one you stand on. (movy grew a real Insert key in
+        // XII.0; before that this list only had the letters.)
+        .Insert => .insert,
+        .Backspace => if (k.shift) .insert else .delete,
+        .Delete => .delete,
         // Shift+arrows NUDGE, the form kit's own convention: +-1
         // sideways, +-10 vertically, on whatever number is under the
         // cursor. (IT keeps '+'/'-' for the two MARKS, so the counting
@@ -5854,7 +5862,11 @@ fn swmSongNav(sess: *Session, st: *hud.State, k: anytype) bool {
     // ---- the edit keys -------------------------------------------------
     const ek: seqedit.Key = switch (k.type) {
         .Enter => .enter,
-        .Delete, .Backspace => .delete,
+        // the IT face's own pair, one screen over (s71): INS and
+        // SHIFT+BKSP are `n` — another one of this entry
+        .Insert => .insert,
+        .Backspace => if (k.shift) .insert else .delete,
+        .Delete => .delete,
         // Shift+arrows NUDGE, the form kit's convention: +-1 sideways,
         // +-10 vertically, on whatever number the entry carries
         .ShiftLeft => .{ .adjust = -1 },
@@ -6879,13 +6891,27 @@ fn swiEditNav(
             }
             return swiAct(sess, st, act);
         },
+        // ... and INS / SHIFT+BKSP are ENTER's twins in a table (s71,
+        // m64: *"SHIFT+BACKSPACE (intuitive for insert)"*) — the insert
+        // half of the pair whose delete half is right below. In the
+        // HEADER they mean nothing: there is no row there to make.
+        .Insert => {
+            if (st.swi_ed.cur.pane == .header) return true;
+            return swiAct(sess, st, swiedit.command(&st.swi_ed, slot, .activate));
+        },
         // BKSP deletes a character in the name and a ROW in the tables
         // (macOS keyboards reach the real Delete only through fn)
-        .Backspace, .Delete => return swiAct(sess, st, swiedit.command(
-            &st.swi_ed,
-            slot,
-            if (st.swi_ed.cur.pane == .header) .backspace else .delete_row,
-        )),
+        .Backspace, .Delete => {
+            if (k.shift and k.type == .Backspace) {
+                if (st.swi_ed.cur.pane == .header) return true;
+                return swiAct(sess, st, swiedit.command(&st.swi_ed, slot, .activate));
+            }
+            return swiAct(sess, st, swiedit.command(
+                &st.swi_ed,
+                slot,
+                if (st.swi_ed.cur.pane == .header) .backspace else .delete_row,
+            ));
+        },
         .Home => st.swi_ed.cur = .{},
         else => return false,
     }

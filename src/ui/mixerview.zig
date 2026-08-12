@@ -330,10 +330,9 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     c.putStr(0, r0 + 6, "MID ", theme.text_dim, theme.bg);
     c.putStr(0, r0 + 7, "HI  ", theme.text_dim, theme.bg);
 
-    // scroll arrows when the region holds more than it shows
+    // the LEFT arrow when the region holds more than it shows; the
+    // right one waits for the seam (below) — it lives in the same cell
     if (first > 0) c.put(GUTTER - 1, TITLE_ROW, '<', theme.accent, theme.bg);
-    if (first + vis < n_scroll)
-        c.put(pin_x - 1, TITLE_ROW, '>', theme.accent, theme.bg);
 
     var slot_i: usize = 0;
     while (slot_i < vis + pin) : (slot_i += 1) {
@@ -347,6 +346,12 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     // the seam: one dim rule between the scroll region and the pin
     var y: usize = TITLE_ROW;
     while (y < h - 2) : (y += 1) c.put(pin_x - 1, y, '│', theme.sep, theme.bg);
+    // ... and THEN the right arrow, into the seam's top cell. It was
+    // drawn before the rule for two sessions, which painted over it
+    // every frame: the left arrow stood alone in its own gutter and
+    // looked like the only one there was (m64, s71).
+    if (first + vis < n_scroll)
+        c.put(pin_x - 1, TITLE_ROW, '>', theme.accent, theme.bg);
 
     footer(c, st, list, ctx);
 }

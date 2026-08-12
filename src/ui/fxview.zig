@@ -202,9 +202,9 @@ fn drawSends(c: *TextCanvas, st: *const hud.State) void {
         );
     }
 
+    // the LEFT arrow now; the right one after the seam, whose cell it
+    // shares (see mixerview — the rule used to paint over it)
     if (first > 0) c.put(GUTTER - 1, TITLE_ROW, '<', theme.accent, theme.bg);
-    if (first + vis < list.len)
-        c.put(pin_x - 1, TITLE_ROW, '>', theme.accent, theme.bg);
 
     var i: usize = 0;
     while (i < vis) : (i += 1) {
@@ -225,6 +225,8 @@ fn drawSends(c: *TextCanvas, st: *const hud.State) void {
     c.putRepeat(pin_x + 1, TITLE_ROW + 1, fx.N_UNITS * MINI_W, '─', theme.sep, theme.bg);
     var y: usize = TITLE_ROW;
     while (y < h - 2) : (y += 1) c.put(pin_x - 1, y, '│', theme.sep, theme.bg);
+    if (first + vis < list.len)
+        c.put(pin_x - 1, TITLE_ROW, '>', theme.accent, theme.bg);
 
     footer(c, st, list);
 }

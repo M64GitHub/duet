@@ -69,9 +69,16 @@ pub const IT_CAP: usize = SD_BASE; // 52
 /// fresh roads take this number and the loaded ones keep deriving:
 /// **a song with content opens at its own width, a song without one
 /// opens here.** It is the number ALT+UP/DOWN moves, so it is a
-/// starting point and not a rail — sixteen is what fits a 140-column
-/// window with the SD block pinned beside it.
-pub const DEFAULT_IT_CHANNELS: u8 = 16;
+/// starting point and not a rail.
+///
+/// **EIGHT** since s71, m64's ruling: *"this is often sufficient, and we
+/// do not need to deal with moving around the cursor so much and better
+/// for the mixer view. One can always add."* Sixteen was chosen for what
+/// FITS (a 140-column window with the SD block pinned beside it), which
+/// is a different question from what a tune STARTS as — and it cost a
+/// cursor walk on the grid and a scroll on the console before a single
+/// note was typed.
+pub const DEFAULT_IT_CHANNELS: u8 = 8;
 
 /// Chip model. Values match sid/engine.zig's Model (a C-ABI enum this
 /// module deliberately does not import); main.zig converts across with
