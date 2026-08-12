@@ -524,6 +524,28 @@ fn drawBlock(p: *Pane, km: *const kb.Keymap, lx: usize, rx: usize, top: usize) v
     y += 1;
     p.str(lx, y, "the IT/SID seam.", theme.text_dim, theme.bg);
     y += 2;
+    sec(p, lx, y, "ON A SID-WIZARD GRID");
+    y += 1;
+    p.str(lx, y, "Every verb here works on the", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(lx, y, "SW tracks too. A column IS a", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(lx, y, "phrase, so a verb runs ONCE", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(lx, y, "per phrase however many", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(lx, y, "tracks show it, and each", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(lx, y, "column stops at its own", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(lx, y, "length. The clipboard never", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(lx, y, "crosses between a song and a", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(lx, y, "phrase - the two spell a note", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(lx, y, "and an instrument differently.", theme.text_dim, theme.bg);
+    y += 2;
     y = top;
     sec(p, rx, y, "ON THE BLOCK");
     y += 1;
@@ -567,7 +589,7 @@ fn drawBlock(p: *Pane, km: *const kb.Keymap, lx: usize, rx: usize, top: usize) v
     y += 1;
     fixed(p, rx, y, "SH+BKSP", "... the same insert");
     y += 1;
-    fixed(p, rx, y, "ALT+ them", "the whole pattern row");
+    fixed(p, rx, y, "ALT+ them", "the whole row, one side");
     y += 2;
 }
 

@@ -29,6 +29,7 @@
 
 const std = @import("std");
 const itf = @import("../it/format.zig");
+const swmod = @import("../sid/swmod.zig");
 const patedit = @import("patedit.zig");
 
 pub const ColKind = patedit.ColKind;
@@ -497,6 +498,13 @@ pub const Clip = struct {
     col1: usize = 0,
     nf: usize = 0, // fields per channel — the kind's field count
     kind: ColKind = .it,
+    /// WHICH DOCUMENT it was cut from (XII.4). `kind` says how many
+    /// fields a column has; this says whether those bytes are an IT
+    /// pattern's or a SID-Wizard PHRASE's — the two spell a note and an
+    /// instrument number differently (an SD cell holds an IT note and a
+    /// pool index, an SW row holds an SW note byte and a W## number), so
+    /// a clip may only ever land back in the document it came from.
+    sw: bool = false,
 
     pub fn empty(self: Clip) bool {
         return self.rows == 0 or self.chans == 0;
@@ -546,6 +554,72 @@ pub fn fieldEmpty(c: itf.Cell, f: patedit.Field) bool {
         .fx => c.fx == 0,
         .param => c.fxparam == 0,
     };
+}
+
+// -------------------------------------------- THE SW SIDE (XII.4)
+//
+// A block on the SWM grid edits a SID-Wizard PHRASE, whose row is four
+// bytes and not an `itf.Cell`. Rather than write every verb twice, the
+// ops carry SW rows in the SD dialect's cell face — the two are the
+// same four bytes under different names — so `copyField`, `clearField`,
+// `fieldEmpty` and every transform above serve both documents.
+
+/// One phrase row, wearing a cell's face.
+pub fn swCell(r: swmod.Row) itf.Cell {
+    return .{ .note = r.note, .ins = r.ins, .fx = r.fx, .fxparam = r.val };
+}
+
+/// ... and back. The volume pair is not carried: the SD field list has
+/// no volume stop, so nothing in a block op can ever have written one.
+pub fn swRow(c: itf.Cell) swmod.Row {
+    return .{ .note = c.note, .ins = c.ins, .fx = c.fx, .val = c.fxparam };
+}
+
+/// A block verb's pitch shift. `top` is the highest byte that IS a
+/// pitch in this document — 120 for an IT pattern (its SD columns
+/// included: the M7 hybrid stores an IT note and maps it at playback),
+/// $5F for a phrase row, whose $6x vibrato and $7E gate-off sit above
+/// the notes. Anything past it is a marker, and a marker is never
+/// transposed; null means the cell did not move, so no record is owed.
+pub fn transposeNote(c: itf.Cell, top: u8, delta: i16) ?itf.Cell {
+    if (c.note < 1 or c.note > top) return null;
+    var o = c;
+    o.note = @intCast(std.math.clamp(@as(i16, c.note) + delta, 1, @as(i16, top)));
+    return if (o.note == c.note) null else o;
+}
+
+test "XII.4: a phrase row and a cell are the same four bytes" {
+    const r = swmod.Row{ .note = 0x25, .ins = 0x0C, .fx = 0x11, .val = 0x40 };
+    const c = swCell(r);
+    try t.expectEqual(@as(u8, 0x25), c.note);
+    try t.expectEqual(@as(u8, 0x0C), c.ins);
+    try t.expectEqual(@as(u8, 0x11), c.fx);
+    try t.expectEqual(@as(u8, 0x40), c.fxparam); // the big-FX value
+    try t.expectEqual(r, swRow(c)); // ... and the round trip is exact
+
+    // the four SD fields reach exactly those four bytes and no others
+    for (patedit.fields(.sd)) |f| try t.expect(!fieldEmpty(c, f));
+    try t.expectEqual(itf.VolCmd.none, swCell(.{}).volcmd);
+}
+
+test "XII.4: each document transposes inside its OWN note space" {
+    // IT (and the hybrid's SD columns, which hold IT notes): 1..120
+    try t.expectEqual(@as(u8, 62), transposeNote(.{ .note = 61 }, 120, 1).?.note);
+    try t.expectEqual(@as(u8, 108), transposeNote(.{ .note = 96 }, 120, 12).?.note);
+    try t.expectEqual(@as(u8, 120), transposeNote(.{ .note = 119 }, 120, 12).?.note); // the rail
+    try t.expect(transposeNote(.{ .note = 120 }, 120, 12) == null); // at it: no record
+    try t.expect(transposeNote(.{ .note = itf.NOTE_OFF }, 120, 1) == null); // === is not a pitch
+
+    // SW phrase rows: 1..$5F, with $6x vibrato and $7E gate-off above
+    try t.expectEqual(@as(u8, 0x26), transposeNote(.{ .note = 0x25 }, 0x5F, 1).?.note);
+    try t.expectEqual(@as(u8, 0x5F), transposeNote(.{ .note = 0x5E }, 0x5F, 12).?.note);
+    try t.expect(transposeNote(.{ .note = 0x64 }, 0x5F, 1) == null); // a vibrato byte
+    try t.expect(transposeNote(.{ .note = 0x7E }, 0x5F, -1) == null); // gate off
+    // ... and the IT rail is NOT the SW one: a hybrid SD cell at IT note
+    // 96 moves, where the SW rail would have refused it (the bug this
+    // pair pins — ALT+Q used to read the COLUMN's kind, not the file's)
+    try t.expect(transposeNote(.{ .note = 96 }, 0x5F, 1) == null);
+    try t.expect(transposeNote(.{ .note = 96 }, 120, 1) != null);
 }
 
 test "XII: paste is a per-field merge, and vol moves as a pair" {

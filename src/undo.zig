@@ -207,6 +207,16 @@ pub const Addr = union(enum) {
     /// readable. The op rides along because "PAT 04 CLEARED" would be a
     /// lie on a paste — a record has to say which verb ran.
     pat_block: struct { pat: u16, op: BlockOp },
+    /// ... and the same verb on the SW side (XII.4), one record per
+    /// PHRASE it touched. The value is `sw_pat_clear`'s blob (4 bytes a
+    /// row) because SW patterns are capacity-backed and a copy is the
+    /// only thing that can be put back.
+    ///
+    /// It rides the `.patterns` scope even when it touched ONE phrase:
+    /// a block on the SWM grid spans phrases the way a block on the IT
+    /// grid spans channels, so the target of the gesture IS the table
+    /// (VIII.5's own argument). One group per gesture.
+    sw_block: struct { pat: u16, op: BlockOp },
 };
 
 /// The block verbs a `pat_block` record can carry. The names are the
@@ -670,6 +680,16 @@ pub const Store = struct {
         return n;
     }
 
+    /// WHEN this scope was last written or walked — the same LRU tick
+    /// `elsewhere` ranks by, exposed because ^Z sometimes has to choose
+    /// between two stacks that both hold something (XII.4: a block op on
+    /// the SW side is a `.patterns` gesture, while the cell the cursor
+    /// stands on keeps its own phrase's stack). 0 = never touched.
+    pub fn stampOf(self: *const Store, scope: Scope) u64 {
+        const st = self.findConst(scope) orelse return 0;
+        return st.stamp;
+    }
+
     /// The scope's history for the popup. Never allocates.
     pub fn view(self: *const Store, scope: Scope) View {
         const st = self.findConst(scope) orelse return .{};
@@ -968,6 +988,7 @@ pub fn addrText(addr: Addr, buf: []u8) []const u8 {
         .pat_clear => |p| std.fmt.bufPrint(buf, "PAT {X:0>2}", .{p}) catch "PATTERN",
         .sw_pat_clear => |p| std.fmt.bufPrint(buf, "PHRASE {X:0>2}", .{p + 1}) catch "PHRASE",
         .pat_block => |b| std.fmt.bufPrint(buf, "PAT {X:0>2}", .{b.pat}) catch "PATTERN",
+        .sw_block => |b| std.fmt.bufPrint(buf, "PHRASE {X:0>2}", .{b.pat + 1}) catch "PHRASE",
     };
 }
 
@@ -1197,6 +1218,9 @@ pub fn describe(rec: Record, buf: []u8) []const u8 {
         // say for itself
         .pat_block => |pb| std.fmt.bufPrint(buf, "{s}  BLOCK {s}", .{
             where, pb.op.name(),
+        }) catch where,
+        .sw_block => |sb| std.fmt.bufPrint(buf, "{s}  BLOCK {s}", .{
+            where, sb.op.name(),
         }) catch where,
         // a chord edit reads as the table's two sizes — the popup line
         // names the CHORD via the scope column beside it
@@ -2033,6 +2057,38 @@ test "RackDel: pack/unpack round trip, views into the blob" {
     var buf: [96]u8 = undefined;
     const rec = Record{ .addr = .rack_del, .before = .{ .blob = bytes }, .after = .none };
     try t.expectEqualStrings("DELETE P05 \"kick\"  (2 refs emptied)", describe(rec, &buf));
+}
+
+test "XII.4: an SW block op is one group in the TABLE, naming its phrase" {
+    var s = Store.init(t.allocator);
+    defer s.deinit();
+    const rows = [_]u8{0} ** (16 * 4);
+    // one gesture, two phrases — the shape a block over two SWM tracks
+    // makes: one group, so ^Z takes both back at once
+    s.beginGroup();
+    s.push(.patterns, .{ .sw_block = .{ .pat = 4, .op = .transpose } }, .{ .blob = &rows }, .{ .blob = &rows }, 1);
+    s.push(.patterns, .{ .sw_block = .{ .pat = 9, .op = .transpose } }, .{ .blob = &rows }, .{ .blob = &rows }, 1);
+    s.endGroup();
+    try std.testing.expectEqual(@as(usize, 1), s.steps(.patterns, .undo));
+    const u = s.step(.patterns, .undo).?;
+    try std.testing.expectEqual(@as(usize, 2), u.len);
+    var buf: [80]u8 = undefined;
+    // 1-BASED, the phrase convention — and the VERB, because a snapshot
+    // record stands for a whole gesture
+    try t.expectEqualStrings("PHRASE 05  BLOCK TRANSPOSED", describe(u[0], &buf));
+    try t.expectEqualStrings("PHRASE 0A  BLOCK TRANSPOSED", describe(u[1], &buf));
+}
+
+test "XII.4: stampOf ranks the stacks by when the hand last touched them" {
+    var s = Store.init(t.allocator);
+    defer s.deinit();
+    s.push(.{ .swm_pattern = 3 }, .{ .swrow = 0 }, .{ .swrow = .{} }, .{ .swrow = .{ .note = 1 } }, 1);
+    try t.expect(s.stampOf(.{ .swm_pattern = 3 }) > s.stampOf(.patterns));
+    const rows = [_]u8{0} ** 4;
+    s.push(.patterns, .{ .sw_block = .{ .pat = 3, .op = .clear } }, .{ .blob = &rows }, .{ .blob = &rows }, 2);
+    // the table is the newer of the two now — which is what ^Z follows
+    try t.expect(s.stampOf(.patterns) > s.stampOf(.{ .swm_pattern = 3 }));
+    try t.expectEqual(@as(u64, 0), s.stampOf(.{ .it_pattern = 7 })); // never touched
 }
 
 test "describe: an swm_pat_len blob pair reads as the two lengths" {

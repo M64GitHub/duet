@@ -1497,14 +1497,25 @@ pub const State = struct {
     /// The field walker's 4-field-column mask for the CURRENT grid:
     /// the SD hybrid channels, plus the SW columns on the unity/poly
     /// and SWM grids (same field shape: note/ins/fx/val).
+    ///
+    /// THE TRACK COUNT IS THE MODULE'S (XII.4). Both halves used to say
+    /// THREE — true of a `.swm` and of nothing else — so on a `.sws`,
+    /// `.swt` or `.swq` every track past the third wore the IT column's
+    /// FIVE-field face: the cursor stopped on a volume field the SW
+    /// dialect has no stop for, and THE MARK's seam split one grid into
+    /// two "sides" at track 4.
     pub fn fieldMask(self: *const State) u64 {
-        if (self.swmView() != null) return 0b111;
+        if (self.swmView() != null) return trackBits(self.swTracks(), 0);
         var m = self.sid_mask;
-        if (self.unityOn()) {
-            const base = self.unityItChans();
-            for (0..3) |t| {
-                if (base + t < 64) m |= @as(u64, 1) << @intCast(base + t);
-            }
+        if (self.unityOn()) m |= trackBits(self.swTracks(), self.unityItChans());
+        return m;
+    }
+
+    /// `n` set bits starting at `base`, clamped to the 64-column word.
+    fn trackBits(n: usize, base: usize) u64 {
+        var m: u64 = 0;
+        for (0..@min(n, swmod.MAX_TRACKS)) |t| {
+            if (base + t < 64) m |= @as(u64, 1) << @intCast(base + t);
         }
         return m;
     }
@@ -1514,7 +1525,7 @@ pub const State = struct {
     /// with the SD block at its fixed home, walking channels would make
     /// the cursor cross forty-odd parked columns to reach the chip.
     pub fn colFieldMask(self: *const State) u64 {
-        if (self.swmView() != null) return 0b111;
+        if (self.swmView() != null) return trackBits(self.swTracks(), 0);
         var m: u64 = 0;
         const n = @min(self.used_chans, @as(usize, 64));
         for (0..n) |col| {
@@ -3417,13 +3428,23 @@ pub fn drawOpsPopup(c: *TextCanvas, st: *const State, km: *const kb_mod.Keymap) 
 
     // the scope, spelled: a BLOCK if one is marked, else the side the
     // cursor stands on (which IS the whole pattern when the song has no
-    // SID columns — so the word tells you which of the two you have)
+    // SID columns — so the word tells you which of the two you have).
+    // On a SID-Wizard grid the columns are PHRASES, and calling them a
+    // pattern would name a thing that file does not have.
     var tbuf: [64]u8 = undefined;
     const g = st.selGrid();
     const title = if (st.sel.rect(g)) |r| blk: {
         const all = r.chans() >= st.used_chans;
+        const sw = st.swmView() != null;
         break :blk std.fmt.bufPrint(&tbuf, " {s} OPS - {d} ROWS x {d} CH ", .{
-            if (st.ops.marked) (if (all) "PATTERN" else "SIDE") else "BLOCK",
+            if (!st.ops.marked)
+                @as([]const u8, "BLOCK")
+            else if (!all)
+                "SIDE"
+            else if (sw)
+                "PHRASE"
+            else
+                "PATTERN",
             r.rows(),
             r.chans(),
         }) catch " OPS ";
@@ -3946,4 +3967,30 @@ test "TAB re-enters the rack at the end of the cycle it left from" {
     st.enterRack(true);
     try t.expectEqual(RackSec.iti, st.rackSec());
     try t.expectEqual(@as(usize, 0), st.ins_sel);
+}
+
+test "XII.4: the SW field mask counts the module's TRACKS, not three" {
+    const t = std.testing;
+    // A `.swm` is three tracks and a `.sws` six — the mask said `0b111`
+    // for every SID-Wizard grid, so on any module past one chip the
+    // tracks from the fourth up wore the IT column's FIVE-field face:
+    // the cursor stopped on a volume field the dialect has no stop for,
+    // and THE MARK's seam split one grid into two "sides" at track 4.
+    inline for ([_]usize{ 1, 2, 4 }) |chips| {
+        const sm = try swmod.createTemplate(t.allocator, chips);
+        defer sm.deinit();
+        var st = State{};
+        st.swm = sm;
+        st.used_chans = sm.tracks();
+        const want: u64 = (@as(u64, 1) << @intCast(sm.tracks())) - 1;
+        try t.expectEqual(want, st.colFieldMask());
+        try t.expectEqual(want, st.fieldMask());
+        // ... so every column is one of the SD dialect's 4-field ones,
+        // and the mark's run covers the whole side
+        const g = st.selGrid();
+        for (0..sm.tracks()) |c| try t.expectEqual(@as(usize, 4), g.fieldCount(c));
+        const run = patsel.runBounds(g, 0);
+        try t.expectEqual(@as(usize, 0), run.lo);
+        try t.expectEqual(sm.tracks() - 1, run.hi);
+    }
 }

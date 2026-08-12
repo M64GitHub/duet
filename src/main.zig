@@ -3729,33 +3729,187 @@ fn patternStep(st: *hud.State, dir: i2, hop: ?usize) void {
 
 // ------------------------------------------------ THE MARK's block ops
 
-/// Every block verb takes the same road (XII phase 2): take a PRIVATE
-/// copy of the pattern's cells, mutate the copy, swap it in, and record
-/// ONE `pat_block` snapshot. That is II.2's snapshot class — a 500-cell
-/// paste undoes as the gesture it was instead of as 500 records, and the
-/// history line says which verb ran. It costs a pattern-sized copy per
-/// op out of the module arena (which never frees); the alternative was
-/// per-cell records, and CAP_RECORDS is 256, so a whole-side op would
-/// have evicted the history it belongs to.
-fn blockBegin(sess: *Session, st: *hud.State) ?[]itf.Cell {
-    const m = sess.module orelse return null;
-    if (st.pattern_idx >= m.patterns.len) return null;
+// Every block verb takes the same road (XII phase 2): take a PRIVATE
+// copy of the cells, mutate the copy, publish it in one go, and record
+// ONE snapshot. That is II.2's snapshot class — a 500-cell paste undoes
+// as the gesture it was instead of as 500 records, and the history line
+// says which verb ran. It costs a pattern-sized copy per op out of the
+// module arena (which never frees); the alternative was per-cell
+// records, and CAP_RECORDS is 256, so a whole-side op would have
+// evicted the history it belongs to.
+//
+// XII.4 gave the road its second DOCUMENT rather than a second set of
+// verbs: the copy can be an IT pattern's cells or a SID-Wizard module's
+// phrases, and only `blockBegin`, `blockCommit` and `blockCell` know
+// which.
+
+/// WHICH DOCUMENT a grid column belongs to (XII.4). The pattern page
+/// draws two of them: the IT song's cells — the M7 hybrid's SD columns
+/// included, because those ARE IT cells — and the SID-Wizard module's
+/// PHRASES, which are another file entirely, with its own row shape, its
+/// own note space and its own instrument numbers. Every block verb asks
+/// this first: the two are stored, recorded and written back by
+/// different roads, and `colSwTrack` is the ONE derivation of which is
+/// which (undoScope and the phrase browse read the same one).
+const BlockDoc = enum { it, sw };
+
+fn blockDoc(st: *const hud.State, col: usize) BlockDoc {
+    return if (st.colSwTrack(col) != null) .sw else .it;
+}
+
+/// The run of columns belonging to the same document as `col` — what
+/// "the whole row" means when two songs share a grid. `runBounds` is the
+/// same idea one law over (it splits by field SHAPE, which is what the
+/// mark's seam needs); this splits by whose file the bytes are in.
+fn docSpan(st: *const hud.State, col: usize) struct { lo: usize, hi: usize } {
+    const n = @max(st.used_chans, 1);
+    const c = @min(col, n - 1);
+    const doc = blockDoc(st, c);
+    var lo = c;
+    while (lo > 0 and blockDoc(st, lo - 1) == doc) lo -= 1;
+    var hi = c;
+    while (hi + 1 < n and blockDoc(st, hi + 1) == doc) hi += 1;
+    return .{ .lo = lo, .hi = hi };
+}
+
+/// The working copy itself. **IT**: the pattern's cells, out of the
+/// module arena. **SW**: one copy of every PHRASE the block's columns
+/// show, held as `itf.Cell`s in the SD dialect — which is what lets
+/// every transform below be the same code for both sides. Two columns
+/// showing the SAME phrase share one buffer (`home`), because a phrase
+/// is a phrase and not a column (M15c): without that, transposing a
+/// two-column block over one phrase would move it two semitones.
+const BlockBuf = struct {
+    doc: BlockDoc = .it,
+    /// .it — the pattern's cells, `rows * MAX_CHANNELS` of them
+    cells: []itf.Cell = &.{},
+    /// .sw — the first grid column held, and how many
+    col0: usize = 0,
+    ncols: usize = 0,
+    pidx: [swmod.MAX_TRACKS]usize = @splat(NONE),
+    /// which held column owns this one's buffer (itself, or the first
+    /// column showing the same phrase)
+    home: [swmod.MAX_TRACKS]usize = @splat(0),
+    /// each column's OWN row count — a phrase's length, never the grid's
+    /// union axis
+    len: [swmod.MAX_TRACKS]usize = @splat(0),
+    rows: [swmod.MAX_TRACKS][swmod.ROWS_CAP]itf.Cell = undefined,
+
+    const NONE = std.math.maxInt(usize);
+};
+
+/// Open a block op on the grid columns `col0..col1`. False = there is
+/// nothing to work on, and the caller has already been told why.
+fn blockBegin(
+    sess: *Session,
+    st: *hud.State,
+    buf: *BlockBuf,
+    col0: usize,
+    col1: usize,
+) bool {
+    buf.* = .{ .doc = blockDoc(st, col0), .col0 = col0 };
+    if (buf.doc == .sw) {
+        const sm = sess.sw_module orelse return false;
+        var col = col0;
+        while (col <= col1 and buf.ncols < swmod.MAX_TRACKS) : (col += 1) {
+            const i = buf.ncols;
+            buf.ncols += 1;
+            buf.home[i] = i;
+            // a column of the OTHER document is held and left empty, so
+            // the accessor skips it: a block that somehow reached across
+            // the seam can still only edit the side it was anchored on
+            const trk = st.colSwTrack(col) orelse continue;
+            if (trk >= swmod.MAX_TRACKS or trk >= sm.tracks()) continue;
+            const p = st.swm_ptns[trk];
+            if (p >= sm.patterns.len) continue;
+            if (!sm.materializePattern(p)) {
+                st.setStatus("out of memory - the phrase could not be created");
+                return false;
+            }
+            buf.pidx[i] = p;
+            var j: usize = 0;
+            while (j < i and buf.pidx[j] != p) j += 1;
+            if (j < i) { // the same phrase, one column over
+                buf.home[i] = buf.home[j];
+                buf.len[i] = buf.len[j];
+                continue;
+            }
+            const pat = &sm.patterns[p];
+            const n = @min(pat.len(), swmod.ROWS_CAP);
+            buf.len[i] = n;
+            for (0..n) |r| buf.rows[i][r] = patsel.swCell(pat.rows_data[r]);
+        }
+        return buf.ncols > 0;
+    }
+    const m = sess.module orelse return false;
+    if (st.pattern_idx >= m.patterns.len) return false;
     m.materializePattern(st.pattern_idx) catch {
         st.setStatus("out of memory - the pattern could not be created");
-        return null;
+        return false;
     };
     const pat = &m.patterns[st.pattern_idx];
     const copy = m.arena.allocator().alloc(itf.Cell, pat.cells.len) catch {
         st.setStatus("out of memory - the block op did not run");
-        return null;
+        return false;
     };
     @memcpy(copy, pat.cells);
-    return copy;
+    buf.cells = copy;
+    return true;
 }
 
-fn blockCommit(sess: *Session, st: *hud.State, cells: []itf.Cell, op: undo.BlockOp) bool {
+/// Publish the copy and record the gesture. False = the verb changed
+/// nothing.
+fn blockCommit(sess: *Session, st: *hud.State, buf: *BlockBuf, op: undo.BlockOp) bool {
+    // ONE RECORD PER PHRASE, ONE GROUP PER GESTURE, in the `.patterns`
+    // scope: a block on the SWM grid spans phrases the way a block on
+    // the IT grid spans channels, so the target IS the table — VIII.5's
+    // own argument, and the reason that scope exists. The rows go back
+    // one at a time through the store function every SW edit uses
+    // (support bytes first, note LAST), because the transport is reading
+    // this phrase while we write it.
+    if (buf.doc == .sw) {
+        const sm = sess.sw_module orelse return false;
+        var bbuf: [swmod.ROWS_CAP * 4]u8 = undefined;
+        var abuf: [swmod.ROWS_CAP * 4]u8 = undefined;
+        var changed: usize = 0;
+        sess.undo.closeRun();
+        sess.undo.beginGroup();
+        for (0..buf.ncols) |i| {
+            if (buf.home[i] != i or buf.len[i] == 0) continue;
+            const p = buf.pidx[i];
+            if (p >= sm.patterns.len) continue;
+            const pat = &sm.patterns[p];
+            const n = @min(buf.len[i], pat.len());
+            var any = false;
+            for (0..n) |r| {
+                if (!std.meta.eql(pat.rows_data[r], patsel.swRow(buf.rows[i][r]))) {
+                    any = true;
+                    break;
+                }
+            }
+            if (!any) continue;
+            const before = packSwRows(pat.rows_data, &bbuf);
+            for (0..n) |r| writeSwRow(pat, r, patsel.swRow(buf.rows[i][r]));
+            const after = packSwRows(pat.rows_data, &abuf);
+            sess.undo.push(
+                .patterns,
+                .{ .sw_block = .{ .pat = @intCast(p), .op = op } },
+                .{ .blob = before },
+                .{ .blob = after },
+                undoRun(st),
+            );
+            changed += 1;
+        }
+        sess.undo.endGroup();
+        sess.undo.closeRun();
+        if (changed == 0) return false;
+        sess.swm_dirty = true;
+        st.dirty = true;
+        return true;
+    }
     const m = sess.module orelse return false;
     const pat = &m.patterns[st.pattern_idx];
+    const cells = buf.cells;
     // A VERB THAT CHANGED NOTHING OWES NO RECORD. Transposing a block
     // with no notes in it, reversing an empty one, pasting a clip that
     // lands entirely past the end — all of them used to leave an undo
@@ -3782,14 +3936,53 @@ fn blockCommit(sess: *Session, st: *hud.State, cells: []itf.Cell, op: undo.Block
     return true;
 }
 
-/// The block's cells, in the pattern's own coordinates. Columns are the
-/// grid's; `colChan` is the one conversion, exactly as the walker does
-/// it — an SD block's columns are nowhere near their channel numbers.
-fn blockCell(st: *const hud.State, cells: []itf.Cell, row: usize, col: usize) ?*itf.Cell {
+/// The block's cell at (row, column), inside the working copy. Columns
+/// are the GRID's, and each document does its own conversion: `colChan`
+/// on the IT side (an SD block's columns are nowhere near their channel
+/// numbers), the held-column window on the SW side — where a row past
+/// THIS phrase's own end is not a cell at all.
+fn blockCell(st: *const hud.State, buf: *BlockBuf, row: usize, col: usize) ?*itf.Cell {
+    if (buf.doc == .sw) {
+        if (col < buf.col0) return null;
+        const c = col - buf.col0;
+        if (c >= buf.ncols or row >= buf.len[c]) return null;
+        return &buf.rows[buf.home[c]][row];
+    }
     const chan = st.colChan(col) orelse return null;
     if (chan >= itf.MAX_CHANNELS) return null;
     const i = row * itf.MAX_CHANNELS + chan;
-    return if (i < cells.len) &cells[i] else null;
+    return if (i < buf.cells.len) &buf.cells[i] else null;
+}
+
+/// How many rows this COLUMN actually has — the IT pattern's own length,
+/// or this phrase's. Never `st.n_rows`: on the unity and poly grids that
+/// is the UNION of every block on screen (M26), and a row verb that
+/// trusted it walked an IT pattern off the end of its own cells.
+fn blockColRows(buf: *const BlockBuf, col: usize) usize {
+    if (buf.doc == .sw) {
+        if (col < buf.col0 or col - buf.col0 >= buf.ncols) return 0;
+        return buf.len[col - buf.col0];
+    }
+    return buf.cells.len / itf.MAX_CHANNELS;
+}
+
+/// One cell of the LIVE document — what COPY reads. The same column
+/// arithmetic as `blockCell`, with no working copy in the way.
+fn blockCellRead(st: *const hud.State, sess: *const Session, row: usize, col: usize) itf.Cell {
+    if (st.colSwTrack(col)) |trk| {
+        const sm = sess.sw_module orelse return .{};
+        if (trk >= swmod.MAX_TRACKS or trk >= sm.tracks()) return .{};
+        const p = st.swm_ptns[trk];
+        if (p >= sm.patterns.len) return .{};
+        const pat = &sm.patterns[p];
+        return if (row < pat.len()) patsel.swCell(pat.rows_data[row]) else .{};
+    }
+    const m = sess.module orelse return .{};
+    if (st.pattern_idx >= m.patterns.len) return .{};
+    const chan = st.colChan(col) orelse return .{};
+    if (chan >= itf.MAX_CHANNELS) return .{};
+    const pat = &m.patterns[st.pattern_idx];
+    return if (row < pat.rows) pat.at(row, chan) else .{};
 }
 
 /// COPY (Alt-C) — and the first half of CUT. Fills the session
@@ -3798,9 +3991,6 @@ fn blockCell(st: *const hud.State, cells: []itf.Cell, row: usize, col: usize) ?*
 fn blockCopy(sess: *Session, st: *hud.State, allocator: std.mem.Allocator) bool {
     const g = st.selGrid();
     const r = st.sel.rect(g) orelse return false;
-    const m = sess.module orelse return false;
-    if (st.pattern_idx >= m.patterns.len) return false;
-    const pat = &m.patterns[st.pattern_idx];
 
     const c0 = r.col0 / r.nf;
     const c1 = r.col1 / r.nf;
@@ -3819,8 +4009,7 @@ fn blockCopy(sess: *Session, st: *hud.State, allocator: std.mem.Allocator) bool 
     while (row <= r.row1) : (row += 1) {
         var c = c0;
         while (c <= c1) : (c += 1) {
-            const chan = st.colChan(r.lo + c) orelse 0;
-            sess.clip_buf[i] = pat.at(row, chan);
+            sess.clip_buf[i] = blockCellRead(st, sess, row, r.lo + c);
             i += 1;
         }
     }
@@ -3832,6 +4021,7 @@ fn blockCopy(sess: *Session, st: *hud.State, allocator: std.mem.Allocator) bool 
         .col1 = r.col1 - c0 * r.nf,
         .nf = r.nf,
         .kind = g.kindOf(r.lo),
+        .sw = blockDoc(st, r.lo) == .sw,
     };
     st.clip = sess.clip; // the header chip's copy (cells stay session-side)
     return true;
@@ -3857,8 +4047,27 @@ fn blockPaste(sess: *Session, st: *hud.State, mix: bool) bool {
             "the clipboard holds SID columns - the cursor is on an IT one");
         return true;
     }
-    const cells = blockBegin(sess, st) orelse return true;
+    // ... and the same question one level down: an SD cell and a phrase
+    // row have the same four fields but spell them differently (an IT
+    // note and a pool number here, an SW note byte and a W## number
+    // there), so a clip only ever lands back in the document it came
+    // from. Converting between them is a named op the plan calls
+    // CROSS-SEAM TRANSLATE, and it is not this key.
+    const doc = blockDoc(st, at_col);
+    if ((doc == .sw) != clip.sw) {
+        st.setStatus(if (clip.sw)
+            "the clipboard holds SID-Wizard phrase rows - paste it on an SW track"
+        else
+            "the clipboard holds IT song cells - paste it on an IT channel");
+        return true;
+    }
+    var bb: BlockBuf = undefined;
     const run = patsel.runBounds(g, at_col);
+    // exactly the columns the clip can reach: its own width, stopped at
+    // the run's edge (so the receipt's phrase count is about what was
+    // pasted and not about the tracks beside it)
+    if (!blockBegin(sess, st, &bb, at_col, @min(at_col + clip.chans - 1, run.hi)))
+        return true;
     var clipped = false;
     var r: usize = 0;
     while (r < clip.rows) : (r += 1) {
@@ -3876,7 +4085,13 @@ fn blockPaste(sess: *Session, st: *hud.State, mix: bool) bool {
                 clipped = true;
                 break;
             }
-            const dst = blockCell(st, cells, row, col) orelse continue;
+            // ... and at a column's OWN end: on the SWM grid every
+            // phrase has its own length, so a clip can land whole in one
+            // track and be cut short in the next
+            const dst = blockCell(st, &bb, row, col) orelse {
+                if (row >= blockColRows(&bb, col)) clipped = true;
+                continue;
+            };
             const src = sess.clip_buf[r * clip.chans + c];
             var f: usize = 0;
             while (f < clip.nf) : (f += 1) {
@@ -3888,21 +4103,40 @@ fn blockPaste(sess: *Session, st: *hud.State, mix: bool) bool {
             }
         }
     }
-    if (!blockCommit(sess, st, cells, if (mix) .mix else .paste)) {
+    if (!blockCommit(sess, st, &bb, if (mix) .mix else .paste)) {
+        // ... and WHY it changed nothing, since there are two reasons and
+        // only one of them is a mistake: the clip fell off the end, or
+        // the cells already held exactly this (paste a block back over
+        // itself and nothing moved — which is not an error at all).
         st.setStatus(if (mix)
             "MIX PASTE: every field it would fill is already taken"
+        else if (clipped)
+            "PASTE: nothing landed - the cursor is past the end"
         else
-            "PASTE: nothing landed - the cursor is past the end");
+            "PASTE: those cells already hold this");
         return true;
     }
     var buf: [96]u8 = undefined;
-    st.setStatus(std.fmt.bufPrint(&buf, "{s} {d} ROWS x {d} CH{s}", .{
+    var pnb: [32]u8 = undefined;
+    st.setStatus(std.fmt.bufPrint(&buf, "{s} {d} ROWS x {d} CH{s}{s}", .{
         if (mix) "MIXED" else "PASTED",
         @min(clip.rows, st.n_rows - @min(st.cursor_row, st.n_rows - 1)),
         clip.chans,
-        if (clipped) " - clipped at the end" else "",
+        blockPhraseNote(&bb, clip.chans, &pnb),
+        if (clipped) @as([]const u8, " - clipped at the end") else "",
     }) catch "PASTED");
     return true;
+}
+
+/// WHICH INSTRUMENT NUMBER "the current one" is (ALT+S, and the
+/// picker's SET INSTRUMENT). Three namespaces meet on this grid — I##/P##
+/// on an IT channel, S## in the SID pool on a hybrid one, W## in the
+/// module's own bank on an SW track — and the rack keeps a last
+/// selection per kind so a stamp always speaks the column's language.
+fn blockStamp(st: *const hud.State) i16 {
+    const col = st.cursorCol();
+    if (blockDoc(st, col) == .sw) return st.stampForSw();
+    return @intCast(st.stampFor(patedit.kindOf(st.cursor_chan, st.sid_mask)));
 }
 
 /// The in-place verbs: everything that rewrites the marked cells and
@@ -3916,13 +4150,14 @@ fn blockRun(sess: *Session, st: *hud.State, op: undo.BlockOp, arg: i16) bool {
         return true;
     };
     const kind = g.kindOf(r.lo);
-    const cells = blockBegin(sess, st) orelse return true;
+    var bb: BlockBuf = undefined;
+    if (!blockBegin(sess, st, &bb, r.lo, r.hi)) return true;
     var touched: usize = 0;
     var row = r.row0;
     while (row <= r.row1) : (row += 1) {
         var col = r.lo;
         while (col <= r.hi) : (col += 1) {
-            const dst = blockCell(st, cells, row, col) orelse continue;
+            const dst = blockCell(st, &bb, row, col) orelse continue;
             var f: usize = 0;
             while (f < r.nf) : (f += 1) {
                 if (!st.sel.contains(g, col, f, row)) continue;
@@ -3937,7 +4172,7 @@ fn blockRun(sess: *Session, st: *hud.State, op: undo.BlockOp, arg: i16) bool {
                     // not a semitone away from anything
                     .transpose, .octave => {
                         if (fld != .note) continue;
-                        if (blockNote(dst.*, kind, arg)) |n| {
+                        if (blockNote(dst.*, bb.doc, arg)) |n| {
                             dst.* = n;
                             touched += 1;
                         }
@@ -3955,16 +4190,34 @@ fn blockRun(sess: *Session, st: *hud.State, op: undo.BlockOp, arg: i16) bool {
         }
     }
     var buf: [96]u8 = undefined;
-    if (!blockCommit(sess, st, cells, op)) {
+    if (!blockCommit(sess, st, &bb, op)) {
         st.setStatus(std.fmt.bufPrint(&buf, "{s}: nothing in the block to change", .{
             op.name(),
         }) catch "nothing to change");
         return true;
     }
-    st.setStatus(std.fmt.bufPrint(&buf, "BLOCK {s}: {d} ROWS x {d} CH", .{
-        op.name(), r.rows(), r.chans(),
+    var pnb: [32]u8 = undefined;
+    st.setStatus(std.fmt.bufPrint(&buf, "BLOCK {s}: {d} ROWS x {d} CH{s}", .{
+        op.name(), r.rows(), r.chans(), blockPhraseNote(&bb, r.chans(), &pnb),
     }) catch "BLOCK");
     return true;
+}
+
+/// "- 2 PHRASES" when the block's columns collapse onto fewer phrases
+/// than they have columns. This is the SWM grid's own surprise, and it
+/// belongs on screen: a phrase two tracks show is ONE document (M15c),
+/// so the verb runs on it once — otherwise a two-column transpose would
+/// move it two semitones.
+fn blockPhraseNote(bb: *const BlockBuf, chans: usize, buf: []u8) []const u8 {
+    if (bb.doc != .sw) return "";
+    var n: usize = 0;
+    for (0..bb.ncols) |i| {
+        if (bb.home[i] == i and bb.len[i] != 0) n += 1;
+    }
+    if (n == 0 or n >= chans) return "";
+    return std.fmt.bufPrint(buf, " - {d} PHRASE{s}", .{
+        n, @as([]const u8, if (n == 1) "" else "S"),
+    }) catch "";
 }
 
 /// THE SHAPE OPS (XII.3) — the verbs that reorder a block's ROWS
@@ -3985,41 +4238,49 @@ fn blockShapeOp(sess: *Session, st: *hud.State, op: undo.BlockOp) bool {
         return true;
     }
     const kind = g.kindOf(r.lo);
-    const cells = blockBegin(sess, st) orelse return true;
+    var bb: BlockBuf = undefined;
+    if (!blockBegin(sess, st, &bb, r.lo, r.hi)) return true;
     var src: [itf.ROWS_MAX]itf.Cell = undefined;
     var out: [itf.ROWS_MAX]itf.Cell = undefined;
     var col = r.lo;
     while (col <= r.hi) : (col += 1) {
-        // read the column's block rows
+        // EACH COLUMN REORDERS WHAT IT HAS. On the SWM grid the row axis
+        // is the union of the phrases on screen (M26), so a 16-row block
+        // over an 8-row phrase reaches eight rows that column does not
+        // have — and reversing a column against rows that do not exist
+        // would flush its notes out of the end.
+        const rows = blockColRows(&bb, col);
+        const cn = if (r.row0 >= rows) 0 else @min(n, rows - r.row0);
+        if (cn < 2) continue;
         var i: usize = 0;
-        while (i < n) : (i += 1) {
-            src[i] = if (blockCell(st, cells, r.row0 + i, col)) |p| p.* else .{};
+        while (i < cn) : (i += 1) {
+            src[i] = if (blockCell(st, &bb, r.row0 + i, col)) |p| p.* else .{};
         }
-        @memset(out[0..n], .{});
+        @memset(out[0..cn], .{});
         switch (op) {
-            .reverse => for (0..n) |k| {
-                out[k] = src[n - 1 - k];
+            .reverse => for (0..cn) |k| {
+                out[k] = src[cn - 1 - k];
             },
             // ONE transform per direction. Rolling down used to be
             // "roll up n-1 times", which was clever and wrong: every
             // call commits, so a 64-row block cost 63 undo records and
             // 63 pattern-sized copies (m64 hit it immediately).
-            .roll_up => for (0..n) |k| {
-                out[k] = src[(k + 1) % n]; // the top wraps to the bottom
+            .roll_up => for (0..cn) |k| {
+                out[k] = src[(k + 1) % cn]; // the top wraps to the bottom
             },
-            .roll_down => for (0..n) |k| {
-                out[k] = src[(k + n - 1) % n]; // ... and back the other way
+            .roll_down => for (0..cn) |k| {
+                out[k] = src[(k + cn - 1) % cn]; // ... and back the other way
             },
             .interp => {
-                for (0..n) |k| out[k] = src[k];
-                interpColumn(out[0..n], src[0..n], st, g, col, kind);
+                for (0..cn) |k| out[k] = src[k];
+                interpColumn(out[0..cn], src[0..cn], kind, bb.doc);
             },
             else => {},
         }
         // ... and back, but only where the block actually reaches
         i = 0;
-        while (i < n) : (i += 1) {
-            const dst = blockCell(st, cells, r.row0 + i, col) orelse continue;
+        while (i < cn) : (i += 1) {
+            const dst = blockCell(st, &bb, r.row0 + i, col) orelse continue;
             var f: usize = 0;
             while (f < r.nf) : (f += 1) {
                 if (!st.sel.contains(g, col, f, r.row0 + i)) continue;
@@ -4028,14 +4289,15 @@ fn blockShapeOp(sess: *Session, st: *hud.State, op: undo.BlockOp) bool {
         }
     }
     var buf: [96]u8 = undefined;
-    if (!blockCommit(sess, st, cells, op)) {
+    if (!blockCommit(sess, st, &bb, op)) {
         st.setStatus(std.fmt.bufPrint(&buf, "{s}: nothing in the block to change", .{
             op.name(),
         }) catch "nothing to change");
         return true;
     }
-    st.setStatus(std.fmt.bufPrint(&buf, "BLOCK {s}: {d} ROWS x {d} CH", .{
-        op.name(), n, r.chans(),
+    var pnb: [32]u8 = undefined;
+    st.setStatus(std.fmt.bufPrint(&buf, "BLOCK {s}: {d} ROWS x {d} CH{s}", .{
+        op.name(), n, r.chans(), blockPhraseNote(&bb, r.chans(), &pnb),
     }) catch "BLOCK");
     return true;
 }
@@ -4047,22 +4309,19 @@ fn blockShapeOp(sess: *Session, st: *hud.State, op: undo.BlockOp) bool {
 fn interpColumn(
     out: []itf.Cell,
     src: []const itf.Cell,
-    st: *const hud.State,
-    g: patsel.Grid,
-    col: usize,
     kind: patedit.ColKind,
+    doc: BlockDoc,
 ) void {
     const n = src.len;
     if (n < 3) return; // the ends ARE the block: nothing between them
     const a = src[0];
     const b = src[n - 1];
+    const top = noteTop(doc);
     var f: usize = 0;
     while (f < patedit.fields(kind).len) : (f += 1) {
         const fld = patedit.fieldAt(kind, f);
-        if (!st.sel.contains(g, col, f, 0) and
-            !st.sel.contains(g, col, f, st.cursor_row)) {}
         const pair: ?struct { lo: i32, hi: i32 } = switch (fld) {
-            .note => if (a.note >= 1 and a.note <= 120 and b.note >= 1 and b.note <= 120)
+            .note => if (a.note >= 1 and a.note <= top and b.note >= 1 and b.note <= top)
                 .{ .lo = a.note, .hi = b.note }
             else
                 null,
@@ -4101,24 +4360,23 @@ fn interpColumn(
     }
 }
 
-/// One cell's pitch, moved. The two dialects keep their own note
-/// spaces (SD stores SW bytes, `sw = it - 12`), so the shift goes
-/// through patedit's rails rather than a bare add — and a marker
-/// (===/^^^/~~~) is never a pitch.
-fn blockNote(c: itf.Cell, kind: patedit.ColKind, delta: i16) ?itf.Cell {
-    var o = c;
-    const d: i16 = delta;
-    switch (kind) {
-        .it => {
-            if (o.note < 1 or o.note > 120) return null;
-            o.note = @intCast(std.math.clamp(@as(i16, o.note) + d, 1, 120));
-        },
-        .sd => {
-            if (o.note < 1 or o.note > 0x5F) return null; // markers/note-FX
-            o.note = @intCast(std.math.clamp(@as(i16, o.note) + d, 1, 0x5F));
-        },
-    }
-    return if (o.note == c.note) null else o;
+/// The highest byte that is a PITCH in this document, and the rail a
+/// transpose stops at. The two keep their own note spaces — an IT cell
+/// holds 1..120 (its SD columns included: the M7 hybrid stores an IT
+/// note and maps it at playback), an SW phrase row holds SW's own
+/// 1..$5F, with `$6x` vibrato and `$7E` gate-off above it. Reading the
+/// COLUMN's kind instead of the DOCUMENT was the bug this replaces: on
+/// a hybrid grid ALT+Q refused every SD note above B-7 and clamped the
+/// rest there, while SHIFT+UP on the same cell moved it happily.
+fn noteTop(doc: BlockDoc) u8 {
+    return switch (doc) {
+        .it => 120,
+        .sw => 0x5F,
+    };
+}
+
+fn blockNote(c: itf.Cell, doc: BlockDoc, delta: i16) ?itf.Cell {
+    return patsel.transposeNote(c, noteTop(doc), delta);
 }
 
 // ------------------------------------------------ THE OPS PICKER (XII.3)
@@ -4175,12 +4433,7 @@ fn opsRun(
         .semi_down => _ = blockRun(sess, st, .transpose, -1),
         .oct_up => _ = blockRun(sess, st, .octave, 12),
         .oct_down => _ = blockRun(sess, st, .octave, -12),
-        .set_ins => _ = blockRun(
-            sess,
-            st,
-            .set_ins,
-            @intCast(st.stampFor(patedit.kindOf(st.cursor_chan, st.sid_mask))),
-        ),
+        .set_ins => _ = blockRun(sess, st, .set_ins, blockStamp(st)),
         .interpolate => _ = blockShapeOp(sess, st, .interp),
         .reverse => _ = blockShapeOp(sess, st, .reverse),
         .roll_up => _ = blockShapeOp(sess, st, .roll_up),
@@ -4231,7 +4484,8 @@ fn opsKey(
 /// than remember.
 fn patternRowVerbs(sess: *Session, st: *hud.State, k: anytype) bool {
     if (k.event != .Press and k.event != .Repeat) return false;
-    if (st.page() != .pattern or st.module == null) return false;
+    if (st.page() != .pattern) return false;
+    if (st.module == null and st.swm == null) return false;
     const insert = switch (k.type) {
         .Insert => true,
         .Backspace => k.shift,
@@ -4243,40 +4497,63 @@ fn patternRowVerbs(sess: *Session, st: *hud.State, k: anytype) bool {
     // would ever find.
     if (!insert and st.sel.on) return blockRun(sess, st, .clear, 0);
     if (!st.edit_mode) return false;
+    // ALT widens the verb to the whole row — of THIS DOCUMENT, which on
+    // a plain IT song is every column it has (the SD ones included: the
+    // hybrid's SID voices are cells of the same pattern) and on the
+    // combined grids stops at the seam, because the IT song's row and
+    // the phrases' row are not the same row.
     const whole_row = k.alt;
-    const cells = blockBegin(sess, st) orelse return true;
-    const last = @max(st.n_rows, 1) - 1;
-    const from = @min(st.cursor_row, last);
-    var col: usize = 0;
-    const n_cols = if (whole_row) st.used_chans else 1;
-    while (col < n_cols) : (col += 1) {
-        const c = if (whole_row) col else st.cursorCol();
-        const chan = st.colChan(c) orelse continue;
-        if (chan >= itf.MAX_CHANNELS) continue;
+    const cur = st.cursorCol();
+    const span = docSpan(st, cur);
+    const c0 = if (whole_row) span.lo else cur;
+    const c1 = if (whole_row) span.hi else cur;
+    var bb: BlockBuf = undefined;
+    if (!blockBegin(sess, st, &bb, c0, c1)) return true;
+    var col = c0;
+    while (col <= c1) : (col += 1) {
+        // THIS COLUMN'S OWN ROWS, never the grid's axis. On the unity and
+        // poly grids `st.n_rows` is the UNION of the IT pattern and every
+        // phrase on screen (M26) — so trusting it here walked a 32-row
+        // pattern up to row 39 of a 40-row phrase and off the end of its
+        // own cells: a panic in a Debug build and a heap overwrite in a
+        // shipped one, from one press of DEL.
+        const rows = blockColRows(&bb, col);
+        if (rows == 0) continue;
+        const last = rows - 1;
+        if (st.cursor_row > last) continue; // past this column's end
+        const from = st.cursor_row;
         if (insert) {
             // push down; the last row falls off the end (IT's own)
             var r = last;
             while (r > from) : (r -= 1) {
-                cells[r * itf.MAX_CHANNELS + chan] = cells[(r - 1) * itf.MAX_CHANNELS + chan];
+                const src = blockCell(st, &bb, r - 1, col) orelse continue;
+                const dst = blockCell(st, &bb, r, col) orelse continue;
+                dst.* = src.*;
             }
-            cells[from * itf.MAX_CHANNELS + chan] = .{};
         } else {
             var r = from;
             while (r < last) : (r += 1) {
-                cells[r * itf.MAX_CHANNELS + chan] = cells[(r + 1) * itf.MAX_CHANNELS + chan];
+                const src = blockCell(st, &bb, r + 1, col) orelse continue;
+                const dst = blockCell(st, &bb, r, col) orelse continue;
+                dst.* = src.*;
             }
-            cells[last * itf.MAX_CHANNELS + chan] = .{};
         }
+        if (blockCell(st, &bb, if (insert) from else last, col)) |p| p.* = .{};
     }
-    if (!blockCommit(sess, st, cells, if (insert) .row_ins else .row_del)) {
+    if (!blockCommit(sess, st, &bb, if (insert) .row_ins else .row_del)) {
         st.setStatus("the rows here are already empty");
         return true;
     }
     var buf: [80]u8 = undefined;
     st.setStatus(std.fmt.bufPrint(&buf, "{s} ROW {X:0>2} - {s}", .{
         if (insert) "INSERTED" else "DELETED",
-        from,
-        if (whole_row) "the whole pattern row" else "this channel",
+        st.cursor_row,
+        if (!whole_row)
+            (if (bb.doc == .sw) "this track" else "this channel")
+        else if (bb.doc == .sw)
+            "every track on this side"
+        else
+            "the whole pattern row",
     }) catch "ROW");
     return true;
 }
@@ -8323,18 +8600,26 @@ fn undoScopeFor(sess: *const Session, st: *const hud.State, dir: ?undo.Dir) ?und
     // — otherwise the one gesture the user is most likely to regret is
     // the one key that cannot reach it.
     if (st.page() == .pattern) {
-        const here_empty = if (dir) |d|
-            sess.undo.depth(scope, d) == 0
+        const here = if (dir) |d|
+            sess.undo.depth(scope, d)
         else
-            sess.undo.view(scope).recs.len == 0;
-        if (here_empty) {
-            const table_has = if (dir) |d|
-                sess.undo.depth(.patterns, d) > 0
-            else
-                sess.undo.view(.patterns).recs.len > 0;
-            if (table_has) return .patterns;
-        }
-        return scope;
+            sess.undo.view(scope).recs.len;
+        const table = if (dir) |d|
+            sess.undo.depth(.patterns, d)
+        else
+            sess.undo.view(.patterns).recs.len;
+        if (table == 0) return scope;
+        // ... and XII.4 widened it: a BLOCK OP on the SW side is a table
+        // gesture too (it edits phrases, which are the table's), so the
+        // table is no longer only reachable from a pattern with no
+        // history of its own — it wins whenever it is the NEWER of the
+        // two. ^Z takes back what the hand did last, which is the only
+        // thing anyone means by it.
+        if (here == 0) return .patterns;
+        return if (sess.undo.stampOf(.patterns) > sess.undo.stampOf(scope))
+            .patterns
+        else
+            scope;
     }
     if (st.page() != .instruments or st.ins_focus != .rack) return scope;
     const here_empty = if (dir) |d|
@@ -8999,6 +9284,28 @@ fn applyUndoRecord(
                 var rows_buf: [swmod.ROWS_CAP]swmod.Row = undefined;
                 const rows = unpackSwRows(bytes, &rows_buf) orelse return;
                 if (!sm.setPatternRows(idx, rows)) return;
+                sess.swm_dirty = true;
+                syncPattern(st);
+            },
+            // XII.4 — a block verb on the SW side, one record per phrase
+            // it touched. No op here ever RESIZES a phrase, so the rows
+            // go back one at a time through the store function every SW
+            // edit uses (support bytes first, note LAST): the transport
+            // may be playing this phrase while the undo lands.
+            .sw_block => |idx| {
+                const sm = sess.sw_module orelse return;
+                if (idx.pat >= sm.patterns.len) return;
+                const bytes = switch (v) {
+                    .blob => |b| b,
+                    else => return,
+                };
+                var rows_buf: [swmod.ROWS_CAP]swmod.Row = undefined;
+                const rows = unpackSwRows(bytes, &rows_buf) orelse return;
+                if (!sm.materializePattern(idx.pat)) return;
+                const pat = &sm.patterns[idx.pat];
+                if (rows.len == pat.len()) {
+                    for (rows, 0..) |r, i| writeSwRow(pat, i, r);
+                } else if (!sm.setPatternRows(idx.pat, rows)) return;
                 sess.swm_dirty = true;
                 syncPattern(st);
             },
@@ -15291,12 +15598,7 @@ fn runSession(
                             .block_semi_down => _ = blockRun(sess, &st, .transpose, -1),
                             .block_oct_up => _ = blockRun(sess, &st, .octave, 12),
                             .block_oct_down => _ = blockRun(sess, &st, .octave, -12),
-                            .block_set_ins => _ = blockRun(
-                                sess,
-                                &st,
-                                .set_ins,
-                                @intCast(st.stampFor(patedit.kindOf(st.cursor_chan, st.sid_mask))),
-                            ),
+                            .block_set_ins => _ = blockRun(sess, &st, .set_ins, blockStamp(&st)),
                             .undo_list => {
                                 st.undo_popup = !st.undo_popup;
                                 st.undo_scroll = 0;
