@@ -194,6 +194,17 @@ pub fn unitOf(slot: Slot) ?fx.Unit {
     };
 }
 
+/// Is this a section's own STATE row — the switch whose value is the
+/// word `ON`/`BYP`? That word is the news on a bypassed unit, so it is
+/// never dimmed, and on a unit's own row the LABEL is its name (which
+/// the page draws in the unit's colour).
+pub fn isStateSlot(slot: Slot) bool {
+    return switch (slot) {
+        .d_state, .r_state, .c_state, .v_state, .ret_eq => true,
+        else => false,
+    };
+}
+
 /// Is this one of the return strip's rows?
 pub fn isRetSlot(slot: Slot) bool {
     return switch (slot) {
@@ -353,6 +364,12 @@ pub const Layout = struct {
 pub const VALUE_W: usize = 5;
 /// The settings face's left margin — the scroll arrow's own column.
 pub const SET_MARGIN: usize = 1;
+/// ... and the air between two blocks (m64, s67). The blocks carry a
+/// WASH of their unit's colour, so one unwashed column between them is
+/// what makes four panels out of one continuous band — and it is what a
+/// separator RULE would have cost, without putting furniture on a page
+/// that already speaks in colour.
+pub const SET_GAP: usize = 1;
 pub const LAYOUT_SHORT = Layout{ .long = false, .ret_w = 10, .unit_w = 12 };
 pub const LAYOUT_LONG = Layout{ .long = true, .ret_w = 12, .unit_w = 16 };
 
@@ -361,18 +378,26 @@ pub const LAYOUT_LONG = Layout{ .long = true, .ret_w = 12, .unit_w = 16 };
 /// console's own short labels, and below four blocks the face scrolls
 /// like every other one.
 pub fn layoutFor(w: usize) Layout {
-    return if (w >= SET_MARGIN + UNITS.len * LAYOUT_LONG.blockW())
-        LAYOUT_LONG
-    else
-        LAYOUT_SHORT;
+    return if (w >= widthFor(LAYOUT_LONG, UNITS.len)) LAYOUT_LONG else LAYOUT_SHORT;
+}
+
+/// What `n` blocks of a layout occupy, gaps and margin included.
+pub fn widthFor(l: Layout, n: usize) usize {
+    return SET_MARGIN + n * l.blockW() + (n -| 1) * SET_GAP;
 }
 
 /// How many settings COLUMNS fit (two per unit, and a block never
 /// splits — half a unit on the glass is a lie about what is there).
 pub fn visibleBlocks(w: usize) usize {
     const l = layoutFor(w);
-    const room = w -| SET_MARGIN;
-    return @max(1, @min(UNITS.len, room / l.blockW()));
+    // the last block needs no gap after it, so lend one and divide
+    const room = (w -| SET_MARGIN) + SET_GAP;
+    return @max(1, @min(UNITS.len, room / (l.blockW() + SET_GAP)));
+}
+
+/// Where block `i` of the visible run starts.
+pub fn blockX(l: Layout, i: usize) usize {
+    return SET_MARGIN + i * (l.blockW() + SET_GAP);
 }
 
 pub const Cursor = struct {
@@ -1218,14 +1243,20 @@ test "the layout: four blocks, and the words grow when they fit" {
     try t.expect(!narrow.long);
     try t.expectEqual(@as(usize, 22), narrow.blockW());
     try t.expectEqual(@as(usize, 3), visibleBlocks(80));
-    // 89 columns is where the fourth block lands
-    try t.expectEqual(@as(usize, 4), visibleBlocks(89));
-    try t.expect(!layoutFor(112).long);
-    // ... and 113 is where the full words do
+    // 92 columns is where the fourth block lands (4 x 22 + 3 gaps + 1)
+    try t.expectEqual(@as(usize, 92), widthFor(LAYOUT_SHORT, 4));
+    try t.expectEqual(@as(usize, 4), visibleBlocks(92));
+    try t.expectEqual(@as(usize, 3), visibleBlocks(91));
+    try t.expect(!layoutFor(115).long);
+    // ... and 116 is where the full words do
     const wide = layoutFor(120);
     try t.expect(wide.long);
     try t.expectEqual(@as(usize, 28), wide.blockW());
+    try t.expectEqual(@as(usize, 116), widthFor(LAYOUT_LONG, 4));
     try t.expectEqual(@as(usize, 4), visibleBlocks(120));
+    // ... and every block lands where the width says it does
+    try t.expectEqual(SET_MARGIN, blockX(wide, 0));
+    try t.expectEqual(widthFor(wide, 4) - wide.blockW(), blockX(wide, 3));
     // every lane: label at +1, value 5 wide against the end
     try t.expectEqual(@as(usize, 5), wide.labelW(wide.ret_w));
     try t.expectEqual(@as(usize, 7), wide.valueX(wide.ret_w));

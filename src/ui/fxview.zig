@@ -290,7 +290,7 @@ fn drawSettings(c: *TextCanvas, st: *const hud.State) void {
 
     var b: usize = 0;
     while (b < vis) : (b += 1) {
-        drawBlock(c, st, first + b, fxedit.SET_MARGIN + b * lay.blockW(), lay);
+        drawBlock(c, st, first + b, fxedit.blockX(lay, b), lay);
     }
     footer(c, st, list);
 }
@@ -334,6 +334,13 @@ fn drawBlock(
     c.putRepeat(x + lay.ret_w, TITLE_ROW + 1, lay.unit_w - 1, '─', theme.sep, theme.bg);
 
     const r0 = slotRow0(c.h, .settings);
+    // THE BLOCK'S WASH: the whole band first, so a block is a rectangle
+    // and not a staircase where one lane's list is shorter than the
+    // other's. The rows draw over it carrying the same background.
+    const wash = theme.fxBg(ui);
+    for (0..fxedit.slotRows(.settings)) |row| {
+        c.putRepeat(x, r0 + row, lay.blockW(), ' ', theme.text_dim, wash);
+    }
     // the RETURN lane
     const eq = st.mix_room.fx.retEqOf(u);
     for (fxedit.slotsOf(.{ .ret = u }), 0..) |slot, row| {
@@ -344,11 +351,12 @@ fn drawBlock(
             .ret_solo => if (st.fx_solo[ui]) theme.solo_green else null,
             else => null,
         };
-        // a dead stage's rows go dim — but the WORDS carry the state
-        // ("BYP"), colour is never the only channel (the s27 rule)
+        // a dead stage's values recede — but the WORDS carry the state
+        // ("BYP"), colour is never the only channel (the s27 rule), and
+        // a SECTION'S OWN WORD is never dimmed: it is the news.
         const dim = switch (slot) {
             .ret_lvl => !on,
-            .ret_eq, .ret_lo, .ret_mid, .ret_hi => !eq.on,
+            .ret_lo, .ret_mid, .ret_hi => !eq.on,
             else => false,
         };
         drawRow(c, .{
@@ -360,11 +368,15 @@ fn drawBlock(
             .on_cursor = cur.strip == block * 2 and cur.slot == row,
             .dim = dim,
             .ink = state_col,
+            .bg = wash,
         });
     }
-    // ... and the KNOBS
+    // ... and the KNOBS, whose STATE row wears the unit's own colour on
+    // its name (m64, s67) — the block says which effect it is twice,
+    // once at the top and once on the switch you reach for
     for (fxedit.slotsOf(.{ .unit = u }), 0..) |slot, row| {
         var vb: [8]u8 = undefined;
+        const is_state = fxedit.isStateSlot(slot);
         drawRow(c, .{
             .x = x + lay.ret_w,
             .y = r0 + row,
@@ -372,8 +384,10 @@ fn drawBlock(
             .label = fxedit.labelOf(slot, lay.long),
             .value = fxedit.valueText(&st.mix_room.fx, u, slot, &vb),
             .on_cursor = cur.strip == block * 2 + 1 and cur.slot == row,
-            .dim = !on,
+            .dim = !on and !is_state,
             .ink = null,
+            .label_ink = if (is_state) theme.FX_INK[ui] else null,
+            .bg = wash,
         });
     }
 }
@@ -405,6 +419,11 @@ const Row = struct {
     dim: bool,
     /// a state colour that beats the dim rule (MUTED red, SOLO green)
     ink: ?theme.Rgb,
+    /// the unit's own colour on ITS name (the state row's label)
+    label_ink: ?theme.Rgb = null,
+    /// the block's wash — every cell in a unit's band carries it, which
+    /// is what tells the four blocks apart
+    bg: theme.Rgb = theme.bg,
 };
 
 /// One self-labeled row: the label at +1, the value right against the
@@ -423,13 +442,15 @@ fn drawRow(c: *TextCanvas, r: Row) void {
         c.putStr(r.x, r.y, cell[0..w], theme.cursor_fg, theme.cursor_bg);
         return;
     }
-    c.putStr(r.x, r.y, cell[0..vx], theme.text_dim, theme.bg);
+    c.putStr(r.x, r.y, cell[0..vx], r.label_ink orelse theme.text_dim, r.bg);
+    // a dead value goes GREY, not label-blue: an address and a number
+    // that wear one ink are a wall of text (s67)
     c.putStr(
         r.x + vx,
         r.y,
         cell[vx..w],
-        r.ink orelse (if (r.dim) theme.text_dim else theme.text),
-        theme.bg,
+        r.ink orelse (if (r.dim) theme.value_off else theme.text),
+        r.bg,
     );
 }
 
@@ -574,7 +595,7 @@ pub fn drawPixels(f: *movy.Frame, st: *const hud.State) void {
         var b: usize = 0;
         while (b < vis) : (b += 1) {
             const u = first + b;
-            const x: i32 = @intCast(fxedit.SET_MARGIN + b * lay.blockW());
+            const x: i32 = @intCast(fxedit.blockX(lay, b));
             // ONE bar per return, and its own row says which signal it
             // is (m64's setting: IN or OUT, per unit)
             const lvl = if (st.fx_meter_out[u]) st.fx_ret_level[u] else st.fx_in_level[u];

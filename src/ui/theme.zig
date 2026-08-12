@@ -18,6 +18,15 @@ pub const header_bg = Rgb{ .r = 3, .g = 10, .b = 26 };
 pub const text = Rgb{ .r = 168, .g = 208, .b = 248 };
 pub const text_dim = Rgb{ .r = 88, .g = 126, .b = 180 };
 pub const text_bright = Rgb{ .r = 236, .g = 246, .b = 255 };
+/// A VALUE NOBODY IS READING — a knob under a bypassed stage (s67).
+/// `text_dim` is the LABEL's blue, so dimming a value to it painted the
+/// console's lower half one uniform colour: label and value the same
+/// ink, row after row, and nothing to tell an address from a number
+/// (m64: *"the lower half of the screen is an all-blueish text block"*).
+/// This is GREY and darker than the label, so a dead value recedes
+/// behind the word that names it instead of merging with it. A STATE
+/// row's own word (`BYP`/`ON`) never wears it — that word IS the news.
+pub const value_off = Rgb{ .r = 78, .g = 82, .b = 92 };
 pub const accent = Rgb{ .r = 86, .g = 168, .b = 255 };
 pub const accent_hot = Rgb{ .r = 150, .g = 224, .b = 255 };
 pub const accent_pink = Rgb{ .r = 224, .g = 128, .b = 255 }; // special markers (SW legato "L=")
@@ -372,6 +381,18 @@ pub const FX_INK = [4]Rgb{
     .{ .r = 180, .g = 130, .b = 240 },
     .{ .r = 240, .g = 130, .b = 80 },
 };
+/// THE FOUR BLOCKS' WASH (XI.2). Each unit's value band sits on a few
+/// percent of its own colour, which is what tells four blocks apart
+/// where a separator RULE would have been furniture on a page that
+/// already speaks in colour (m64's call, s67 — he asked for the line
+/// first and then replaced it with this). Low enough that the text
+/// contrast is untouched; high enough that the eye finds the edges.
+pub const fx_wash: f32 = 0.11;
+
+pub fn fxBg(u: usize) Rgb {
+    return mix(bg, FX_INK[@min(u, FX_INK.len - 1)], fx_wash);
+}
+
 /// A send's feed bar is THIN beside the strip's own meter — the same
 /// idiom as a chip's three ADSR minis, one lane per unit.
 pub const fx_feed_w: i32 = 1;

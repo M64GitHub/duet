@@ -410,6 +410,12 @@ fn drawStrip(
                 st.mix_room.comp.on
             else
                 st.mix_room.lim.on;
+            // A STATE ROW'S OWN WORD IS NEVER DIM (s67, m64: *"this BYP
+            // should be visible, and always in the brighter color like
+            // on the mixer channels"*). `BYP` is the news on a bypassed
+            // section — the fader rows have always drawn it bright, and
+            // the sections drew theirs in the label's own blue.
+            const is_state = slot == .comp or slot == .lim;
             var cell: [STRIP_W]u8 = @splat(' ');
             @memcpy(cell[1 .. 1 + label.len], label);
             // usize, spelled out: @min against the comptime bound 4
@@ -427,7 +433,7 @@ fn drawStrip(
                     x + 5,
                     r0 + row,
                     cell[5..],
-                    if (sec_on) theme.text else theme.text_dim,
+                    if (sec_on or is_state) theme.text else theme.value_off,
                     theme.bg,
                 );
             }
@@ -441,11 +447,13 @@ fn drawStrip(
         };
         // a bypassed EQ's rows go dim — but the WORDS carry the state
         // ("BYP"), colour is never the only channel (the s27 rule)
+        // ... and the same rule on a strip: `.eq` is the section's own
+        // word, so it stays bright; the three BANDS under it recede.
         const dimmed = switch (slot) {
-            .eq, .eq_lo, .eq_mid, .eq_hi => !eq_on,
+            .eq_lo, .eq_mid, .eq_hi => !eq_on,
             else => false,
         };
-        const base: theme.Rgb = if (dimmed) theme.text_dim else theme.text;
+        const base: theme.Rgb = if (dimmed) theme.value_off else theme.text;
         const fg = if (on_cursor) theme.cursor_fg else (state_col orelse base);
         const bg = if (on_cursor) theme.cursor_bg else theme.bg;
         // pad the cell so the cursor reads as a block, not a word
