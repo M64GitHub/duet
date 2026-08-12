@@ -177,6 +177,14 @@ const RawSend = struct {
 
 /// The four units, the file's spelling. Every default mirrors the
 /// runtime knob, so an absent field reads as the virgin one.
+/// A RETURN STRIP's EQ (XI.2) — the console's three bands, spelled the
+/// way every other EQ in the file is. Absent = the virgin one.
+const RawRetEq = struct {
+    on: bool = false,
+    lo: f32 = 0,
+    mid: f32 = 0,
+    hi: f32 = 0,
+};
 const RawDelay = struct {
     on: bool = false,
     sync: bool = true,
@@ -189,6 +197,7 @@ const RawDelay = struct {
     to_rev: u8 = 0,
     duck: u8 = 0,
     ret: f32 = 0,
+    ret_eq: ?RawRetEq = null,
 };
 const RawReverb = struct {
     on: bool = false,
@@ -200,6 +209,7 @@ const RawReverb = struct {
     locut: u8 = 20,
     duck: u8 = 0,
     ret: f32 = 0,
+    ret_eq: ?RawRetEq = null,
 };
 const RawChorus = struct {
     on: bool = false,
@@ -211,6 +221,7 @@ const RawChorus = struct {
     tone: i8 = 0,
     duck: u8 = 0,
     ret: f32 = 0,
+    ret_eq: ?RawRetEq = null,
 };
 const RawDrive = struct {
     on: bool = false,
@@ -221,6 +232,7 @@ const RawDrive = struct {
     rate_div: u8 = 1,
     duck: u8 = 0,
     ret: f32 = 0,
+    ret_eq: ?RawRetEq = null,
 };
 const RawFx = struct {
     delay: ?RawDelay = null,
@@ -356,6 +368,11 @@ fn enumOf(comptime T: type, name: []const u8, dflt: T) T {
     return std.meta.stringToEnum(T, name) orelse dflt;
 }
 
+fn retEqOf(raw: ?RawRetEq) dsp.Eq {
+    const e = raw orelse return .{};
+    return eqOf(e.on, e.lo, e.mid, e.hi);
+}
+
 fn buildFx(raw: *const RawFx, k: *fx.Knobs) void {
     if (raw.delay) |d| k.delay = .{
         .on = d.on,
@@ -369,6 +386,7 @@ fn buildFx(raw: *const RawFx, k: *fx.Knobs) void {
         .to_rev = @min(d.to_rev, 100),
         .duck = @min(d.duck, 100),
         .ret_db = clampDb(d.ret, fx.RET_MIN_DB, fx.RET_MAX_DB),
+        .ret_eq = retEqOf(d.ret_eq),
     };
     if (raw.reverb) |v| k.reverb = .{
         .on = v.on,
@@ -380,6 +398,7 @@ fn buildFx(raw: *const RawFx, k: *fx.Knobs) void {
         .locut = @min(v.locut, 100),
         .duck = @min(v.duck, 100),
         .ret_db = clampDb(v.ret, fx.RET_MIN_DB, fx.RET_MAX_DB),
+        .ret_eq = retEqOf(v.ret_eq),
     };
     if (raw.chorus) |c| k.chorus = .{
         .on = c.on,
@@ -391,6 +410,7 @@ fn buildFx(raw: *const RawFx, k: *fx.Knobs) void {
         .tone = std.math.clamp(c.tone, -50, 50),
         .duck = @min(c.duck, 100),
         .ret_db = clampDb(c.ret, fx.RET_MIN_DB, fx.RET_MAX_DB),
+        .ret_eq = retEqOf(c.ret_eq),
     };
     if (raw.drive) |d| k.drive = .{
         .on = d.on,
@@ -401,6 +421,7 @@ fn buildFx(raw: *const RawFx, k: *fx.Knobs) void {
         .rate_div = std.math.clamp(d.rate_div, 1, 64),
         .duck = @min(d.duck, 100),
         .ret_db = clampDb(d.ret, fx.RET_MIN_DB, fx.RET_MAX_DB),
+        .ret_eq = retEqOf(d.ret_eq),
     };
 }
 
@@ -798,6 +819,7 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
         to_rev: u8,
         duck: u8,
         ret: f32,
+        ret_eq: ?OutEq = null,
     };
     const OutReverb = struct {
         on: bool,
@@ -809,6 +831,7 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
         locut: u8,
         duck: u8,
         ret: f32,
+        ret_eq: ?OutEq = null,
     };
     const OutChorus = struct {
         on: bool,
@@ -820,6 +843,7 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
         tone: i8,
         duck: u8,
         ret: f32,
+        ret_eq: ?OutEq = null,
     };
     const OutDrive = struct {
         on: bool,
@@ -830,6 +854,7 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
         rate_div: u8,
         duck: u8,
         ret: f32,
+        ret_eq: ?OutEq = null,
     };
     const OutFx = struct {
         delay: ?OutDelay = null,
@@ -933,6 +958,12 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
                     .to_rev = k.delay.to_rev,
                     .duck = k.delay.duck,
                     .ret = k.delay.ret_db,
+                    .ret_eq = if (k.delay.ret_eq.virgin()) null else .{
+                        .on = k.delay.ret_eq.on,
+                        .lo = k.delay.ret_eq.lo_db,
+                        .mid = k.delay.ret_eq.mid_db,
+                        .hi = k.delay.ret_eq.hi_db,
+                    },
                 },
                 .reverb = if (k.reverb.virgin()) null else .{
                     .on = k.reverb.on,
@@ -944,6 +975,12 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
                     .locut = k.reverb.locut,
                     .duck = k.reverb.duck,
                     .ret = k.reverb.ret_db,
+                    .ret_eq = if (k.reverb.ret_eq.virgin()) null else .{
+                        .on = k.reverb.ret_eq.on,
+                        .lo = k.reverb.ret_eq.lo_db,
+                        .mid = k.reverb.ret_eq.mid_db,
+                        .hi = k.reverb.ret_eq.hi_db,
+                    },
                 },
                 .chorus = if (k.chorus.virgin()) null else .{
                     .on = k.chorus.on,
@@ -955,6 +992,12 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
                     .tone = k.chorus.tone,
                     .duck = k.chorus.duck,
                     .ret = k.chorus.ret_db,
+                    .ret_eq = if (k.chorus.ret_eq.virgin()) null else .{
+                        .on = k.chorus.ret_eq.on,
+                        .lo = k.chorus.ret_eq.lo_db,
+                        .mid = k.chorus.ret_eq.mid_db,
+                        .hi = k.chorus.ret_eq.hi_db,
+                    },
                 },
                 .drive = if (k.drive.virgin()) null else .{
                     .on = k.drive.on,
@@ -965,6 +1008,12 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
                     .rate_div = k.drive.rate_div,
                     .duck = k.drive.duck,
                     .ret = k.drive.ret_db,
+                    .ret_eq = if (k.drive.ret_eq.virgin()) null else .{
+                        .on = k.drive.ret_eq.on,
+                        .lo = k.drive.ret_eq.lo_db,
+                        .mid = k.drive.ret_eq.mid_db,
+                        .hi = k.drive.ret_eq.hi_db,
+                    },
                 },
             };
         }

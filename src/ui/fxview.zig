@@ -1,18 +1,25 @@
-//! THE SEND FX PAGE (M32) — the console's second face. One page, the
-//! mixer's own geometry: the same strips scroll on the left carrying
-//! four SEND rows, and TWO UNIT TOWERS are PINNED at the right edge.
-//! TAB walks which pair is pinned (the console, FX 1/2, FX 2/2, out),
-//! so four units fit without a fourth screen and the sends never leave
-//! the glass while you dial one.
+//! THE CONSOLE'S TWO FX FACES (M32, reshaped in XI.2) — TAB walks the
+//! mixer, then these, then back out.
+//!
+//! THE SENDS (`--page mixfx`) is the mixer's own geometry with the send
+//! rows in the gutter: the same strips scroll on the left, each
+//! carrying four amounts, and NOTHING is pinned — the units moved to
+//! the face next door, so every column the terminal has goes to the
+//! strips. Four MINI METERS at the right edge say what the four units
+//! are doing with what they are being poured (a summary, no knobs).
+//!
+//! FX AND RETURN SETTINGS (`--page mixfx2`) is one BLOCK per unit, four
+//! side by side, each block two columns: the unit's RETURN STRIP on the
+//! left — its own bar, then the console's rows (level, mute, solo, EQ)
+//! — and the unit's KNOBS on the right. m64's shape, XI.2: *"the level
+//! bar and below it the EQ settings, so it looks similar like a mixer
+//! strip, directly next to it (right) the FX parameters"*.
 //!
 //! Two layers, the house convention: the TEXT face carries every value
 //! and state (amounts, dB, ON/BYP, the resolved echo time) so
-//! `--dump-screen --page mixfx` sees the whole page; the PIXEL face is
-//! the meters — each strip's own level beside FOUR THIN FEED LANES,
-//! one per unit, showing what that strip is actually pouring in (the
-//! chip strip's three ADSR minis, one idea over), and each tower's
-//! IN/RETURN pair. The meter zone's text cells stay TRANSPARENT
-//! (ch == 0) — a space would punch a hole in the pixels (GOTCHAS).
+//! `--dump-screen` sees the whole page; the PIXEL face is the meters.
+//! The meter zone's text cells stay TRANSPARENT (ch == 0) — a space
+//! would punch a hole in the pixels (GOTCHAS).
 //!
 //! The reducer behind the keys is `fxedit.zig`; main.zig applies its
 //! values through the same `.mixer` scope every console knob uses.
@@ -27,16 +34,26 @@ const mixerview = @import("mixerview.zig");
 const TextCanvas = @import("canvas.zig").TextCanvas;
 
 pub const STRIP_W: usize = 9; // the console's own strip width
-pub const TOWER_W: usize = 11; // ... and a unit tower's, wider for its words
 pub const GUTTER: usize = 6; // "A DLY " — the send rows name themselves
+/// The sends face's right edge: one mini meter per unit, and the letter
+/// over it. No knobs — the settings face owns those.
+pub const MINI_W: usize = 2;
+pub const MINI_PIN: usize = fx.N_UNITS * MINI_W + 2;
 const TITLE_ROW: usize = 3;
 const ZONE_TOP: usize = 5;
+/// The return strip's bar, in cells (the console's own is 3 — this one
+/// is the block's anchor, so it gets one more).
+const RET_BAR_W: i32 = 4;
 
-fn slotRow0(h: usize) usize {
-    return h - (fxedit.SLOT_ROWS + 2); // the slot rows, the rule, the footer
+pub fn faceOf(st: *const hud.State) fxedit.Face {
+    return fxedit.faceOf(st.fx_face);
 }
 
-/// The page's strip context — the console's, plus which pair is pinned.
+fn slotRow0(h: usize, face: fxedit.Face) usize {
+    return h - (fxedit.slotRows(face) + 2); // the rows, the rule, the footer
+}
+
+/// The page's strip context — the console's, plus which face this is.
 pub fn ctxOf(st: *const hud.State) fxedit.Ctx {
     const m = mixerview.ctxOf(st);
     return .{
@@ -44,41 +61,61 @@ pub fn ctxOf(st: *const hud.State) fxedit.Ctx {
         .chips = m.chips,
         .has_module = m.has_module,
         .hop = m.hop,
-        .group = st.fx_group,
+        .face = faceOf(st),
     };
 }
 
+/// The cursor this face walks with (XI.2: each face keeps its own).
+pub fn cursorOf(st: *hud.State) *fxedit.Cursor {
+    return if (faceOf(st) == .sends) &st.fx_cur else &st.fxset_cur;
+}
+
+pub fn cursorOfConst(st: *const hud.State) fxedit.Cursor {
+    return if (faceOf(st) == .sends) st.fx_cur else st.fxset_cur;
+}
+
 pub fn visibleStrips(st: *const hud.State, w: usize) usize {
-    const pin_w = fxedit.pinnedCount(ctxOf(st)) * TOWER_W + 1;
-    if (w <= GUTTER + pin_w + STRIP_W) return 1;
-    return (w - GUTTER - pin_w) / STRIP_W;
+    if (faceOf(st) == .settings) return fxedit.visibleBlocks(w) * 2;
+    if (w <= GUTTER + MINI_PIN + STRIP_W) return 1;
+    return (w - GUTTER - MINI_PIN) / STRIP_W;
 }
 
 /// CURSOR-FOLLOW (IX.7's law: the derivation belongs to a road every
 /// cursor move takes, not to one key handler) — run once a frame and
-/// from the dump path, exactly like the console's.
+/// from the dump path, exactly like the console's. On the settings
+/// face the step is a BLOCK: half a unit on the glass is a lie about
+/// what is there.
 pub fn clampScroll(st: *hud.State, w: usize) void {
     const ctx = ctxOf(st);
     var buf: [fxedit.MAX_STRIPS]fxedit.Ref = undefined;
-    const n_scroll = fxedit.strips(ctx, &buf).len - fxedit.pinnedCount(ctx);
-    const vis = @min(visibleStrips(st, w), n_scroll);
-    if (st.fx_cur.strip < n_scroll) {
+    const n = fxedit.strips(ctx, &buf).len;
+    if (n == 0) return;
+    if (ctx.face == .settings) {
+        const blocks = n / 2;
+        const vis = @min(fxedit.visibleBlocks(w), blocks);
+        const cur_block = st.fxset_cur.strip / 2;
+        var first = st.fxset_scroll / 2;
+        if (cur_block < first) first = cur_block;
+        if (cur_block >= first + vis) first = cur_block + 1 - vis;
+        if (first + vis > blocks) first = blocks - vis;
+        st.fxset_scroll = first * 2;
+        return;
+    }
+    const vis = @min(visibleStrips(st, w), n);
+    if (st.fx_cur.strip < n) {
         if (st.fx_cur.strip < st.fx_scroll) st.fx_scroll = st.fx_cur.strip;
         if (st.fx_cur.strip >= st.fx_scroll + vis)
             st.fx_scroll = st.fx_cur.strip + 1 - vis;
     }
-    if (st.fx_scroll + vis > n_scroll) st.fx_scroll = n_scroll -| vis;
+    if (st.fx_scroll + vis > n) st.fx_scroll = n -| vis;
 }
 
-fn stripName(st: *const hud.State, ref: fxedit.Ref, buf: *[12]u8) []const u8 {
+fn stripName(ref: fxedit.Ref, buf: *[12]u8) []const u8 {
     return switch (ref) {
         .chan => |c| std.fmt.bufPrint(buf, "CH{d:0>2}", .{c + 1}) catch "CH",
         .chip => |c| std.fmt.bufPrint(buf, "SID{d}", .{c + 1}) catch "SID",
         .it_sum => "IT SUM",
-        .unit => |u| blk: {
-            _ = st;
-            break :blk fxedit.unitName(u);
-        },
+        .ret, .unit => |u| fxedit.unitName(u),
     };
 }
 
@@ -90,7 +127,7 @@ fn stripLevel(st: *const hud.State, ref: fxedit.Ref) f32 {
         .chan => |c| if (c < st.mix_ch_level.len) st.mix_ch_level[c] else 0,
         .chip => |c| st.mix_chip_level[c],
         .it_sum => st.mix_sum_level,
-        .unit => 0,
+        .ret, .unit => 0,
     };
 }
 
@@ -134,37 +171,58 @@ fn barCell(v: u8, i: usize) u21 {
 }
 
 pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
-    const h = c.h;
     hud.drawHeader(c, st);
+    if (faceOf(st) == .settings) drawSettings(c, st) else drawSends(c, st);
+}
 
+// ------------------------------------------------------------ the sends
+
+fn drawSends(c: *TextCanvas, st: *const hud.State) void {
+    const h = c.h;
     const ctx = ctxOf(st);
     var sbuf: [fxedit.MAX_STRIPS]fxedit.Ref = undefined;
     const list = fxedit.strips(ctx, &sbuf);
-    const pin = fxedit.pinnedCount(ctx);
-    const n_scroll = list.len - pin;
-    const vis = @min(visibleStrips(st, c.w), n_scroll);
-    const first = @min(st.fx_scroll, n_scroll -| vis);
-    const pin_x = c.w - pin * TOWER_W;
-    const r0 = slotRow0(h);
+    const vis = @min(visibleStrips(st, c.w), list.len);
+    const first = @min(st.fx_scroll, list.len -| vis);
+    const pin_x = c.w - MINI_PIN;
+    const r0 = slotRow0(h, .sends);
 
-    // the send-row gutter: the letter, then the unit it feeds
+    // the send-row gutter: the letter, then the unit it feeds — DIM
+    // while that unit is bypassed, so a send pouring into nothing says
+    // so where you are dialing it (XI.2, the price of unpinning)
     for (0..fx.N_UNITS) |i| {
         const slot: fxedit.Slot = @enumFromInt(i);
-        c.putStr(0, r0 + i, fxedit.slotLabel(slot), theme.FX_INK[i], theme.bg);
+        const u: fx.Unit = @enumFromInt(i);
+        c.putStr(
+            0,
+            r0 + i,
+            fxedit.slotLabel(slot),
+            if (st.mix_room.fx.isOn(u)) theme.FX_INK[i] else theme.text_dim,
+            theme.bg,
+        );
     }
 
     if (first > 0) c.put(GUTTER - 1, TITLE_ROW, '<', theme.accent, theme.bg);
-    if (first + vis < n_scroll)
+    if (first + vis < list.len)
         c.put(pin_x - 1, TITLE_ROW, '>', theme.accent, theme.bg);
 
     var i: usize = 0;
     while (i < vis) : (i += 1) {
         drawStrip(c, st, list[first + i], first + i, GUTTER + i * STRIP_W);
     }
-    var p: usize = 0;
-    while (p < pin) : (p += 1) {
-        drawTower(c, st, list[n_scroll + p], n_scroll + p, pin_x + p * TOWER_W);
+
+    // the mini meters: the units' own letters over the bars the pixel
+    // layer draws under them (IN thin, RETURN wide)
+    for (0..fx.N_UNITS) |u| {
+        c.put(
+            pin_x + 1 + u * MINI_W,
+            TITLE_ROW,
+            @as(u21, 'A') + @as(u21, @intCast(u)),
+            if (st.mix_room.fx.isOn(@enumFromInt(u))) theme.FX_INK[u] else theme.text_dim,
+            theme.bg,
+        );
     }
+    c.putRepeat(pin_x + 1, TITLE_ROW + 1, fx.N_UNITS * MINI_W, '─', theme.sep, theme.bg);
     var y: usize = TITLE_ROW;
     while (y < h - 2) : (y += 1) c.put(pin_x - 1, y, '│', theme.sep, theme.bg);
 
@@ -180,7 +238,7 @@ fn drawStrip(
 ) void {
     const selected = st.fx_cur.strip == list_idx;
     var nbuf: [12]u8 = undefined;
-    const name = stripName(st, ref, &nbuf);
+    const name = stripName(ref, &nbuf);
     const nx = x + (STRIP_W -| name.len) / 2;
     c.putStr(
         nx,
@@ -191,7 +249,7 @@ fn drawStrip(
     );
     c.putRepeat(x, TITLE_ROW + 1, STRIP_W - 1, '─', theme.sep, theme.bg);
 
-    const r0 = slotRow0(c.h);
+    const r0 = slotRow0(c.h, .sends);
     const sends = sendsOf(st, ref);
     const driven = autoMask(st, ref);
     for (sends, 0..) |v, si| {
@@ -215,77 +273,186 @@ fn drawStrip(
     }
 }
 
-fn drawTower(
+// --------------------------------------------------------- the settings
+
+fn drawSettings(c: *TextCanvas, st: *const hud.State) void {
+    const ctx = ctxOf(st);
+    var sbuf: [fxedit.MAX_STRIPS]fxedit.Ref = undefined;
+    const list = fxedit.strips(ctx, &sbuf);
+    const lay = fxedit.layoutFor(c.w);
+    const blocks = list.len / 2;
+    const vis = @min(fxedit.visibleBlocks(c.w), blocks);
+    const first = @min(st.fxset_scroll / 2, blocks -| vis);
+
+    if (first > 0) c.put(0, TITLE_ROW, '<', theme.accent, theme.bg);
+    if (first + vis < blocks)
+        c.put(c.w - 1, TITLE_ROW, '>', theme.accent, theme.bg);
+
+    var b: usize = 0;
+    while (b < vis) : (b += 1) {
+        drawBlock(c, st, first + b, fxedit.SET_MARGIN + b * lay.blockW(), lay);
+    }
+    footer(c, st, list);
+}
+
+/// One unit: its RETURN STRIP, then its KNOBS.
+fn drawBlock(
     c: *TextCanvas,
     st: *const hud.State,
-    ref: fxedit.Ref,
-    list_idx: usize,
+    block: usize,
     x: usize,
+    lay: fxedit.Layout,
 ) void {
-    const u = ref.unit;
+    const u = fxedit.UNITS[block];
     const ui = @intFromEnum(u);
-    const selected = st.fx_cur.strip == list_idx;
-    const name = fxedit.unitName(u);
     const on = st.mix_room.fx.isOn(u);
+    const cur = st.fxset_cur;
+
+    // the block's name, centred over both lanes, with the SEND LETTER
+    // beside it — the row on the sends face and the block here are
+    // visibly the same thing
+    const name = fxedit.unitName(u);
+    const nx = x + (lay.blockW() -| (name.len + 2)) / 2;
     c.putStr(
-        x + 1,
+        nx,
         TITLE_ROW,
         name,
-        if (selected) theme.accent_hot else theme.FX_INK[ui],
+        if (cur.strip / 2 == block) theme.accent_hot else theme.FX_INK[ui],
         theme.bg,
     );
-    // the send LETTER over its own tower, so the row on the left and
-    // the tower on the right are visibly the same thing
-    c.put(x + TOWER_W - 2, TITLE_ROW, @as(u21, 'A') + @as(u21, @intCast(ui)), theme.FX_INK[ui], theme.bg);
-    c.putRepeat(x, TITLE_ROW + 1, TOWER_W - 1, '─', theme.sep, theme.bg);
+    c.put(
+        nx + name.len + 1,
+        TITLE_ROW,
+        @as(u21, 'A') + @as(u21, @intCast(ui)),
+        theme.FX_INK[ui],
+        theme.bg,
+    );
+    // the left lane's rule says what the lane IS (the word inside the
+    // rule, the savereport's own trick)
+    c.putRepeat(x, TITLE_ROW + 1, lay.ret_w - 1, '─', theme.sep, theme.bg);
+    c.putStr(x + 1, TITLE_ROW + 1, "RETURN", theme.text_dim, theme.bg);
+    c.putRepeat(x + lay.ret_w, TITLE_ROW + 1, lay.unit_w - 1, '─', theme.sep, theme.bg);
 
-    const r0 = slotRow0(c.h);
-    const slots = fxedit.slotsOf(ref);
-    for (slots, 0..) |slot, row| {
+    const r0 = slotRow0(c.h, .settings);
+    // the RETURN lane
+    const eq = st.mix_room.fx.retEqOf(u);
+    for (fxedit.slotsOf(.{ .ret = u }), 0..) |slot, row| {
         var vb: [8]u8 = undefined;
-        const txt = fxedit.valueText(&st.mix_room.fx, slot, &vb);
-        const label = fxedit.slotLabel(slot);
-        const on_cursor = selected and st.fx_cur.slot == row;
-        var cell: [TOWER_W]u8 = @splat(' ');
-        @memcpy(cell[0..label.len], label);
-        // usize, SPELLED OUT: `@min` against a comptime bound narrows
-        // its result (5 fits a u3), and `6 + n` then overflows that u3
-        // at n = 2 — the mixer's own trap, sixth sighting (GOTCHAS)
-        const n: usize = @min(txt.len, cell.len - 6);
-        @memcpy(cell[6 .. 6 + n], txt[0..n]);
-        if (on_cursor) {
-            c.putStr(x, r0 + row, &cell, theme.cursor_fg, theme.cursor_bg);
-        } else {
-            c.putStr(x, r0 + row, cell[0..6], theme.text_dim, theme.bg);
-            c.putStr(
-                x + 6,
-                r0 + row,
-                cell[6..],
-                if (on) theme.text else theme.text_dim,
-                theme.bg,
-            );
-        }
+        const txt = retValueText(st, u, slot, &vb);
+        const state_col: ?theme.Rgb = switch (slot) {
+            .ret_mute => if (st.fx_ret_mute[ui]) theme.mute_red else null,
+            .ret_solo => if (st.fx_solo[ui]) theme.solo_green else null,
+            else => null,
+        };
+        // a dead stage's rows go dim — but the WORDS carry the state
+        // ("BYP"), colour is never the only channel (the s27 rule)
+        const dim = switch (slot) {
+            .ret_lvl => !on,
+            .ret_eq, .ret_lo, .ret_mid, .ret_hi => !eq.on,
+            else => false,
+        };
+        drawRow(c, .{
+            .x = x,
+            .y = r0 + row,
+            .lane_w = lay.ret_w,
+            .label = fxedit.labelOf(slot, lay.long),
+            .value = txt,
+            .on_cursor = cur.strip == block * 2 and cur.slot == row,
+            .dim = dim,
+            .ink = state_col,
+        });
+    }
+    // ... and the KNOBS
+    for (fxedit.slotsOf(.{ .unit = u }), 0..) |slot, row| {
+        var vb: [8]u8 = undefined;
+        drawRow(c, .{
+            .x = x + lay.ret_w,
+            .y = r0 + row,
+            .lane_w = lay.unit_w,
+            .label = fxedit.labelOf(slot, lay.long),
+            .value = fxedit.valueText(&st.mix_room.fx, u, slot, &vb),
+            .on_cursor = cur.strip == block * 2 + 1 and cur.slot == row,
+            .dim = !on,
+            .ink = null,
+        });
     }
 }
+
+/// The return rows the ROOM does not hold: the three glances, in the
+/// console's own words (`MUTE`/`on`, `SOLO`/`-`).
+fn retValueText(
+    st: *const hud.State,
+    u: fx.Unit,
+    slot: fxedit.Slot,
+    buf: *[8]u8,
+) []const u8 {
+    const ui = @intFromEnum(u);
+    return switch (slot) {
+        .ret_meter => if (st.fx_meter_out[ui]) "OUT" else "IN",
+        .ret_mute => if (st.fx_ret_mute[ui]) "MUTE" else "on",
+        .ret_solo => if (st.fx_solo[ui]) "SOLO" else "-",
+        else => fxedit.valueText(&st.mix_room.fx, u, slot, buf),
+    };
+}
+
+const Row = struct {
+    x: usize,
+    y: usize,
+    lane_w: usize,
+    label: []const u8,
+    value: []const u8,
+    on_cursor: bool,
+    dim: bool,
+    /// a state colour that beats the dim rule (MUTED red, SOLO green)
+    ink: ?theme.Rgb,
+};
+
+/// One self-labeled row: the label at +1, the value right against the
+/// lane's end, and the cell padded so the cursor reads as a block
+/// rather than a word (the DYN tower's shape, one lane wider).
+fn drawRow(c: *TextCanvas, r: Row) void {
+    var cell: [32]u8 = @splat(' ');
+    const w = @min(r.lane_w, cell.len);
+    const lab_w = w - 7;
+    const ln = @min(r.label.len, lab_w);
+    @memcpy(cell[1 .. 1 + ln], r.label[0..ln]);
+    const vx = w - 5;
+    const vn = @min(r.value.len, @as(usize, 5));
+    @memcpy(cell[vx .. vx + vn], r.value[0..vn]);
+    if (r.on_cursor) {
+        c.putStr(r.x, r.y, cell[0..w], theme.cursor_fg, theme.cursor_bg);
+        return;
+    }
+    c.putStr(r.x, r.y, cell[0..vx], theme.text_dim, theme.bg);
+    c.putStr(
+        r.x + vx,
+        r.y,
+        cell[vx..w],
+        r.ink orelse (if (r.dim) theme.text_dim else theme.text),
+        theme.bg,
+    );
+}
+
+// ----------------------------------------------------------- the footer
 
 fn footer(c: *TextCanvas, st: *const hud.State, list: []const fxedit.Ref) void {
     c.putRepeat(0, c.h - 2, c.w, '─', theme.sep, theme.bg);
     c.fillRow(c.h - 1, theme.text, theme.header_bg);
     var hbuf: [160]u8 = undefined;
+    const cur = cursorOfConst(st);
     const hint: []const u8 = blk: {
-        if (st.fx_cur.strip >= list.len) break :blk "";
-        const ref = list[st.fx_cur.strip];
-        const sl = fxedit.slotsOf(ref);
-        const slot = sl[@min(st.fx_cur.slot, sl.len - 1)];
+        if (cur.strip >= list.len) break :blk "";
+        const sl = fxedit.slotsOf(list[cur.strip]);
+        const slot = sl[@min(cur.slot, sl.len - 1)];
         break :blk hintFor(st, slot, &hbuf);
     };
     c.putStr(1, c.h - 1, hint, theme.text, theme.header_bg);
     const tw = hud.drawTimeChip(c, st);
     // the tag says where TAB goes NEXT — the page teaches its own cycle
-    const tag: []const u8 = if (st.fx_group == 0)
-        "FX 1/2  TAB: chorus+drive"
+    const tag: []const u8 = if (faceOf(st) == .sends)
+        "THE SENDS  TAB: the FX and their returns"
     else
-        "FX 2/2  TAB: back to the mixer";
+        "FX + RETURNS  TAB: back to the mixer";
     _ = hud.drawFooterTag(c, tag, 1 + hint.len, tw);
 }
 
@@ -293,12 +460,31 @@ fn footer(c: *TextCanvas, st: *const hud.State, list: []const fxedit.Ref) void {
 /// number that means a TIME says what it is in milliseconds here,
 /// because rows only mean something against the song's tempo (s64).
 fn hintFor(st: *const hud.State, slot: fxedit.Slot, buf: []u8) []const u8 {
+    // A SEND POURING INTO A BYPASSED UNIT is the one thing this face
+    // can no longer show you by pointing at the unit, so it says it
+    // (XI.2 — the sends and the units are one TAB apart now).
+    if (fxedit.sendIndex(slot)) |si| {
+        const u: fx.Unit = @enumFromInt(si);
+        if (!st.mix_room.fx.isOn(u)) return std.fmt.bufPrint(
+            buf,
+            "this strip into the {s} - which is BYPASSED: TAB to switch it on",
+            .{fxedit.unitName(u)},
+        ) catch "this strip into a BYPASSED unit";
+    }
     return switch (slot) {
         .send_dly => "this strip into the DELAY  +/- 1  a all strips  m/s mute/solo",
         .send_rev => "this strip into the REVERB  +/- 1  a all strips  m/s mute/solo",
         .send_cho => "this strip into the CHORUS  +/- 1  a all strips  m/s mute/solo",
         .send_drv => "this strip into the DRIVE  +/- 1  a all strips  m/s mute/solo",
-        .d_state => "the ECHO  ENTER/b/m bypass  s hears the returns alone",
+        .ret_meter => "the bar above: IN what the sends pour in, OUT what comes back",
+        .ret_lvl => "how loud this effect comes back  +/- 0.5 dB  0 = unity",
+        .ret_mute => "drop what comes back - the effect keeps running, tail and all",
+        .ret_solo => "hear this return alone: the dry drops, the sends keep feeding",
+        .ret_eq => "shape what comes back, before the level  ENTER/b bypass",
+        .ret_lo => "the bottom of what comes back  +/- 1 dB  SH+UP/DN 3",
+        .ret_mid => "the middle of what comes back  +/- 1 dB  SH+UP/DN 3",
+        .ret_hi => "the top of what comes back  +/- 1 dB  SH+UP/DN 3",
+        .d_state => "the ECHO  ENTER/b/m bypass  s hears all four returns alone",
         .d_time => std.fmt.bufPrint(
             buf,
             "echo time - {d} ms at this tempo  +/- walks the rows",
@@ -311,8 +497,7 @@ fn hintFor(st: *const hud.State, slot: fxedit.Slot, buf: []u8) []const u8 {
         .d_width => "how far apart the taps sit: 0 centred, 100 hard L/R",
         .d_torev => "pour the echo into the REVERB too  -  0 keeps them apart",
         .d_duck => "the echo bows under the dry mix while it is loud  0 = never",
-        .d_ret => "how loud the echo comes back  +/- 0.5 dB  0 = unity",
-        .r_state => "the ROOM  ENTER/b/m bypass  s hears the returns alone",
+        .r_state => "the ROOM  ENTER/b/m bypass  s hears all four returns alone",
         .r_space => "ROOM small and quick - PLATE the classic - HALL long, wide",
         .r_decay => "how long the tail rings, 0.25 s to 12 s",
         .r_damp => "how fast the highs leave the tail: more = darker room",
@@ -320,8 +505,7 @@ fn hintFor(st: *const hud.State, slot: fxedit.Slot, buf: []u8) []const u8 {
         .r_width => "how wide the tail sits: 0 mono, 100 full stereo",
         .r_locut => "take the bottom off the tail so the bass stays clean",
         .r_duck => "the tail bows under the dry mix while it is loud  0 = never",
-        .r_ret => "how loud the room comes back  +/- 0.5 dB  0 = unity",
-        .c_state => "the CHORUS  ENTER/b/m bypass  s hears the returns alone",
+        .c_state => "the CHORUS  ENTER/b/m bypass  s hears all four returns alone",
         .c_rate => "how fast the voices sweep, 0.05 to 8 Hz",
         .c_depth => "how far they sweep - deep and slow is the wide one",
         .c_voices => "2, 3 or 4 sweeping copies - more is thicker and softer",
@@ -329,15 +513,13 @@ fn hintFor(st: *const hud.State, slot: fxedit.Slot, buf: []u8) []const u8 {
         .c_fdbk => "past about 40 it stops being a chorus and flanges",
         .c_tone => "the colour of what feeds back: minus darker, plus thinner",
         .c_duck => "the chorus bows under the dry mix while it is loud",
-        .c_ret => "how loud the chorus comes back  +/- 0.5 dB  0 = unity",
-        .v_state => "DISTORTION on a bus  ENTER/b/m bypass  s hears it alone",
+        .v_state => "DISTORTION on a bus  ENTER/b/m bypass  s hears the returns",
         .v_shape => "SOFT saturates  HARD clips  FOLD turns back  CRUSH is the C64",
         .v_drive => "how hard it is pushed into the shape",
         .v_tone => "tame the fizz (minus) or thin the mud (plus), after the shape",
         .v_bits => "bits left: 8 is a sampler, 4 a toy - dialing picks CRUSH",
         .v_rate => "hold every Nth sample - 1/8 is an old digi player, picks CRUSH",
         .v_duck => "the dirt bows under the dry mix while it is loud",
-        .v_ret => "how loud the dirt comes back  +/- 0.5 dB  0 = unity",
     };
 }
 
@@ -381,18 +563,33 @@ pub fn drawPixels(f: *movy.Frame, st: *const hud.State) void {
     const w: usize = @intCast(f.w);
     const rows: usize = @intCast(@divTrunc(f.h, 2));
     if (rows < 20) return;
+    const face = faceOf(st);
+    const top_px: i32 = @intCast(ZONE_TOP * 2);
+    const bot_px: i32 = @intCast((slotRow0(rows, face) - 1) * 2);
+
+    if (face == .settings) {
+        const lay = fxedit.layoutFor(w);
+        const vis = @min(fxedit.visibleBlocks(w), fxedit.UNITS.len);
+        const first = @min(st.fxset_scroll / 2, fxedit.UNITS.len -| vis);
+        var b: usize = 0;
+        while (b < vis) : (b += 1) {
+            const u = first + b;
+            const x: i32 = @intCast(fxedit.SET_MARGIN + b * lay.blockW());
+            // ONE bar per return, and its own row says which signal it
+            // is (m64's setting: IN or OUT, per unit)
+            const lvl = if (st.fx_meter_out[u]) st.fx_ret_level[u] else st.fx_in_level[u];
+            const off: i32 = @intCast((lay.ret_w - @as(usize, @intCast(RET_BAR_W))) / 2);
+            bar(f, x + off, RET_BAR_W, top_px, bot_px, lvl, theme.FX_LO[u], theme.FX_HI[u]);
+        }
+        return;
+    }
 
     const ctx = ctxOf(st);
     var sbuf: [fxedit.MAX_STRIPS]fxedit.Ref = undefined;
     const list = fxedit.strips(ctx, &sbuf);
-    const pin = fxedit.pinnedCount(ctx);
-    const n_scroll = list.len - pin;
-    const vis = @min(visibleStrips(st, w), n_scroll);
-    const first = @min(st.fx_scroll, n_scroll -| vis);
-    const pin_x = w - pin * TOWER_W;
-
-    const top_px: i32 = @intCast(ZONE_TOP * 2);
-    const bot_px: i32 = @intCast((slotRow0(rows) - 1) * 2);
+    const vis = @min(visibleStrips(st, w), list.len);
+    const first = @min(st.fx_scroll, list.len -| vis);
+    const pin_x = w - MINI_PIN;
 
     var i: usize = 0;
     while (i < vis) : (i += 1) {
@@ -429,14 +626,12 @@ pub fn drawPixels(f: *movy.Frame, st: *const hud.State) void {
             );
         }
     }
-    var p: usize = 0;
-    while (p < pin) : (p += 1) {
-        const u = @intFromEnum(list[n_scroll + p].unit);
-        const x: i32 = @intCast(pin_x + p * TOWER_W);
-        // IN (thin, what the sends deliver) beside RETURN (wide, what
-        // comes back) — a unit that is fed but silent is a bypass you
-        // can SEE
-        bar(f, x + 1, 2, top_px, bot_px, st.fx_in_level[u], theme.FX_LO[u], theme.FX_HI[u]);
-        bar(f, x + 5, 4, top_px, bot_px, st.fx_ret_level[u], theme.FX_LO[u], theme.FX_HI[u]);
+    // the mini meters: IN (thin) beside RETURN (wide), per unit — a
+    // unit that is fed but silent is a bypass you can SEE, and it is
+    // the only thing this face still says about the units themselves
+    for (0..fx.N_UNITS) |u| {
+        const x: i32 = @intCast(pin_x + 1 + u * MINI_W);
+        bar(f, x, 1, top_px, bot_px, st.fx_in_level[u], theme.FX_LO[u], theme.FX_HI[u]);
+        bar(f, x + 1, 1, top_px, bot_px, st.fx_ret_level[u], theme.FX_LO[u], theme.FX_HI[u]);
     }
 }

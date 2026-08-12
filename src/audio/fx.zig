@@ -87,7 +87,11 @@ pub const Delay = struct {
     width: u8 = 100, // how far apart the two taps sit
     to_rev: u8 = 0, // % of the echo poured into the REVERB
     duck: u8 = 0, // 0 = off, exactly
+    /// THE RETURN (XI.2): its level and its own 3-band EQ. The return
+    /// is a console STRIP, so both live here beside the unit they come
+    /// back from — one fact, one home, and `virgin` keeps covering it.
     ret_db: f32 = 0,
+    ret_eq: dsp.Eq = .{},
 
     pub fn virgin(self: *const Delay) bool {
         return std.meta.eql(self.*, Delay{});
@@ -109,6 +113,7 @@ pub const Reverb = struct {
     locut: u8 = 20, // 0..100 -> 20 .. 400 Hz off the tail's bottom
     duck: u8 = 0,
     ret_db: f32 = 0,
+    ret_eq: dsp.Eq = .{},
 
     pub fn virgin(self: *const Reverb) bool {
         return std.meta.eql(self.*, Reverb{});
@@ -125,6 +130,7 @@ pub const Chorus = struct {
     tone: i8 = 0,
     duck: u8 = 0,
     ret_db: f32 = 0,
+    ret_eq: dsp.Eq = .{},
 
     pub fn virgin(self: *const Chorus) bool {
         return std.meta.eql(self.*, Chorus{});
@@ -144,6 +150,7 @@ pub const Drive = struct {
     rate_div: u8 = 1, // CRUSH: hold every N samples, 1..64
     duck: u8 = 0,
     ret_db: f32 = 0,
+    ret_eq: dsp.Eq = .{},
 
     pub fn virgin(self: *const Drive) bool {
         return std.meta.eql(self.*, Drive{});
@@ -177,6 +184,17 @@ pub const Knobs = struct {
             .reverb => self.reverb.ret_db,
             .chorus => self.chorus.ret_db,
             .drive => self.drive.ret_db,
+        };
+    }
+
+    /// A return's own EQ knobs (XI.2) — the console's `dsp.Eq`, so the
+    /// strip's three bands mean exactly what they mean everywhere else.
+    pub fn retEqOf(self: *const Knobs, u: Unit) dsp.Eq {
+        return switch (u) {
+            .delay => self.delay.ret_eq,
+            .reverb => self.reverb.ret_eq,
+            .chorus => self.chorus.ret_eq,
+            .drive => self.drive.ret_eq,
         };
     }
 
@@ -1014,6 +1032,10 @@ pub const FxRack = struct {
     live: [N_UNITS]bool = @splat(false),
     ret: [N_UNITS]dsp.GainRamp = @splat(.{}),
     ret_tgt: [N_UNITS]f32 = @splat(1),
+    /// THE RETURN STRIPS' EQ (XI.2): the console's own 3-band, one per
+    /// return, AHEAD of the return gain — M17's signal path, where a
+    /// strip's EQ sits before its fader.
+    ret_eq: [N_UNITS]dsp.Eq3 = @splat(.{}),
     duck_depth: [N_UNITS]f32 = @splat(0),
     to_rev: f32 = 0,
 
@@ -1028,7 +1050,18 @@ pub const FxRack = struct {
     /// while dialing. The dry is dropped at the rack, so the sends
     /// still feed the units — that is what makes it an audition and
     /// not a mute.
-    solo: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+    ///
+    /// XI.2 made it a MASK, one bit per unit: 0 = the whole mix, and
+    /// any bit set drops the dry and returns only the units named. The
+    /// group audition (`s` on a unit's knobs) is the mask with all four
+    /// bits, so the console's two solo gestures are ONE state and can
+    /// never disagree.
+    solo: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
+    /// ... and the returns' MUTES, the same shape. A muted return is
+    /// dropped AT THE MIX while its unit keeps running and keeps its
+    /// tail — which is exactly what a bypass is not. Solo does not
+    /// override it (the console's own composition, `publishMixMasks`).
+    mute: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
     /// Per unit: what went IN (the send sum) and what came BACK, as
     /// f32 bits, max-accumulated — the chip peaks' publish pattern.
     in_pub: [N_UNITS]std.atomic.Value(u32) = @splat(std.atomic.Value(u32).init(0)),
@@ -1057,6 +1090,7 @@ pub const FxRack = struct {
         self.span = 0;
         self.live = @splat(false);
         self.ret = @splat(.{});
+        for (&self.ret_eq) |*e| e.resetState();
         self.delay.reset();
         self.plate.reset();
         self.chorus.reset();
@@ -1095,6 +1129,8 @@ pub const FxRack = struct {
             ));
             if (!was and self.live[i]) self.ret[i].snap(self.ret_tgt[i]);
             self.duck_depth[i] = @as(f32, @floatFromInt(@min(k.duckOf(u), 100))) / 100.0;
+            const req = k.retEqOf(u);
+            self.ret_eq[i].config(self.rate, &req);
         }
         self.delay.config(self.rate, &k.delay, rows);
         self.plate.config(self.rate, &k.reverb);
@@ -1174,7 +1210,15 @@ pub const FxRack = struct {
         for (self.live, self.duck_depth) |on, d| ducking = ducking or (on and d > 0);
         if (ducking) self.ducker.key(out[0..n], self.duck_scratch[0 .. n / 2]);
 
-        if (self.solo.load(.monotonic)) @memset(out[0..n], 0);
+        // THE RETURN STRIPS' two glances (XI.2). Solo is an audition:
+        // the DRY goes, the sends keep feeding, and only the soloed
+        // returns come back. Mute drops a return with the dry intact.
+        // A muted return that is also soloed stays muted — the console's
+        // own composition (`publishMixMasks`), so the two rows never
+        // argue about which wins.
+        const solo_mask = self.solo.load(.monotonic);
+        const mute_mask = self.mute.load(.monotonic);
+        if (solo_mask != 0) @memset(out[0..n], 0);
 
         inline for (.{ Unit.delay, Unit.reverb, Unit.chorus, Unit.drive }) |u| {
             const i = @intFromEnum(u);
@@ -1197,8 +1241,15 @@ pub const FxRack = struct {
                     .chorus => self.chorus.process(bus),
                     .drive => self.drive.process(bus),
                 }
-                // the return: level, then the duck, then into the mix
-                self.ret[i].apply(bus, self.ret_tgt[i], self.rate);
+                // THE RETURN STRIP: its EQ, then its fader, then the
+                // duck, then into the mix. A silenced return rides the
+                // fader's own ramp to zero — no click, and the tail
+                // keeps running underneath it.
+                if (self.ret_eq[i].on) self.ret_eq[i].processStereo(bus);
+                const bit = @as(u32, 1) << i;
+                const heard = (solo_mask == 0 or solo_mask & bit != 0) and
+                    mute_mask & bit == 0;
+                self.ret[i].apply(bus, if (heard) self.ret_tgt[i] else 0, self.rate);
                 var out_peak: f32 = 0;
                 const depth = self.duck_depth[i];
                 var j: usize = 0;
@@ -1544,7 +1595,7 @@ test "the rack: a live unit returns wet, and SOLO drops the dry" {
     try t.expectEqual(@as(f32, 1.0), out[0]); // dry untouched
     try t.expectApproxEqAbs(@as(f32, 1.0), out[480 * 2], 0.001); // the echo
     // SOLO: the dry goes, the wet stays — an audition, not a mute
-    rack.solo.store(true, .monotonic);
+    rack.solo.store(0b1111, .monotonic); // the group gesture = all four
     _ = rack.begin(2400);
     const tp2 = rack.taps(0, 2400);
     tp2.addStrip(&strip, g);
@@ -1554,6 +1605,107 @@ test "the rack: a live unit returns wet, and SOLO drops the dry" {
     rack.process(&out2);
     try t.expectEqual(@as(f32, 0), out2[0]);
     try t.expect(out2[480 * 2] > 0.5);
+}
+
+test "the return strips: mute drops what comes back, the unit keeps running" {
+    var room: dsp.Room = .{};
+    // two units live off one strip, so the masks have something to pick
+    room.fx.delay = .{ .on = true, .sync = false, .ms = 10, .mode = .mono, .fdbk = 0 };
+    room.fx.drive = .{ .on = true, .shape = .soft, .drive = 0 };
+    var gen = std.atomic.Value(u32).init(1);
+    const rack = try heapRack();
+    defer t.allocator.destroy(rack);
+    rack.wire(&room, &gen, 48000);
+
+    // a STEADY strip and a steady dry, probed well past both the 10 ms
+    // echo and the 1 ms declick ramp: every number below is a settled
+    // one, so a missing return shows up as arithmetic
+    var strip: [2400 * 2]f32 = @splat(0.5);
+    var g: [N_UNITS]f32 = @splat(0);
+    g[@intFromEnum(Unit.delay)] = 1.0;
+    g[@intFromEnum(Unit.drive)] = 1.0;
+    const DRY: f32 = 0.25;
+
+    const Run = struct {
+        fn probe(r: *FxRack, s: *[2400 * 2]f32, gains: [N_UNITS]f32) f32 {
+            _ = r.begin(2400);
+            r.taps(0, 2400).addStrip(s, gains);
+            var out: [2400 * 2]f32 = @splat(DRY);
+            r.process(&out);
+            return out[2000 * 2];
+        }
+    };
+
+    const plain = Run.probe(rack, &strip, g); // dry + both returns
+    try t.expect(plain > DRY + 0.5);
+
+    // MUTE the delay's return: exactly its 0.5 leaves, the dry and the
+    // other return stay where they were
+    rack.mute.store(@as(u32, 1) << @intFromEnum(Unit.delay), .monotonic);
+    const muted = Run.probe(rack, &strip, g);
+    try t.expectApproxEqAbs(plain - 0.5, muted, 0.01);
+
+    // SOLO one return: the dry goes AND the other return with it
+    rack.mute.store(0, .monotonic);
+    rack.solo.store(@as(u32, 1) << @intFromEnum(Unit.delay), .monotonic);
+    const soloed = Run.probe(rack, &strip, g);
+    try t.expectApproxEqAbs(@as(f32, 0.5), soloed, 0.01);
+
+    // ... and a return that is BOTH soloed and muted stays muted (the
+    // console's own composition — solo never overrides a mute)
+    rack.mute.store(@as(u32, 1) << @intFromEnum(Unit.delay), .monotonic);
+    try t.expect(@abs(Run.probe(rack, &strip, g)) < 0.01);
+
+    // the glances OFF again is the mix it started as
+    rack.mute.store(0, .monotonic);
+    rack.solo.store(0, .monotonic);
+    try t.expectApproxEqAbs(plain, Run.probe(rack, &strip, g), 0.01);
+}
+
+test "the return strips: the EQ shapes what comes back, ahead of the fader" {
+    var room: dsp.Room = .{};
+    room.fx.drive = .{ .on = true, .shape = .soft, .drive = 0 };
+    var gen = std.atomic.Value(u32).init(1);
+    const rack = try heapRack();
+    defer t.allocator.destroy(rack);
+    rack.wire(&room, &gen, 48000);
+
+    // a 12 kHz tone through the return: the HIGH shelf must move it
+    var strip: [2400 * 2]f32 = undefined;
+    for (0..2400) |i| {
+        const s = @sin(@as(f32, @floatFromInt(i)) * std.math.pi * 0.5) * 0.5;
+        strip[i * 2] = s;
+        strip[i * 2 + 1] = s;
+    }
+    var g: [N_UNITS]f32 = @splat(0);
+    g[@intFromEnum(Unit.drive)] = 1.0;
+
+    const peak = struct {
+        fn of(r: *FxRack, s: *[2400 * 2]f32, gains: [N_UNITS]f32) f32 {
+            _ = r.begin(2400);
+            r.taps(0, 2400).addStrip(s, gains);
+            var out: [2400 * 2]f32 = @splat(0);
+            r.process(&out);
+            var p: f32 = 0;
+            for (out[1200 * 2 ..]) |v| p = @max(p, @abs(v));
+            return p;
+        }
+    }.of;
+
+    const flat = peak(rack, &strip, g);
+    room.fx.drive.ret_eq = .{ .on = true, .hi_db = -12 };
+    _ = gen.fetchAdd(1, .release);
+    const cut = peak(rack, &strip, g);
+    try t.expect(cut < flat * 0.5); // the shelf really took the top off
+
+    room.fx.drive.ret_eq = .{ .on = true, .hi_db = 6 };
+    _ = gen.fetchAdd(1, .release);
+    try t.expect(peak(rack, &strip, g) > flat);
+
+    // a BYPASSED EQ is the flat path, byte for byte
+    room.fx.drive.ret_eq = .{ .on = false, .hi_db = 6 };
+    _ = gen.fetchAdd(1, .release);
+    try t.expectApproxEqAbs(flat, peak(rack, &strip, g), 0.0001);
 }
 
 test "the rack: DUCK 0 is exactly the return, and depth really bows it" {
