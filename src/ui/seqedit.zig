@@ -63,7 +63,47 @@ pub const Key = union(enum) {
     insert_new, // 'N' — a new section: the unused pattern
     delete,
     enter,
+    /// THE PICKER's road (s72): a kind, straight in. The letters below
+    /// resolve to the same values, so the popup and the chord are one
+    /// implementation and not two.
+    kind: Kind,
 };
+
+/// What an entry can BE. The letters are the glyphs the cell shows;
+/// `pattern` has no letter of its own because digits type it.
+pub const Kind = enum { pattern, transpose, volume, tempo, jump, subtune, separator, end };
+
+/// Does this entry END a track? SID-Wizard's own rule, and the law this
+/// editor keeps: **every orderlist column ends in an END or a JUMP**
+/// (m64, s72). Both halt the walk down the list — the jump by leaving
+/// it — so both are terminators and neither may be walked past.
+pub fn isTerminal(e: swmod.SeqEntry) bool {
+    return switch (e) {
+        .end, .jump => true,
+        else => false,
+    };
+}
+
+pub fn kindIsTerminal(k: Kind) bool {
+    return switch (k) {
+        .end, .jump, .subtune => true,
+        else => false,
+    };
+}
+
+/// The LAST entry of a sequence, and whether it terminates it. A file
+/// somebody else wrote can arrive unterminated — DUET never rewrites
+/// loaded bytes — so this is a question, not an assumption.
+pub fn lastEntry(seq: []const u8) ?swmod.SeqEntry {
+    var it = swmod.SeqIter{ .seq = seq };
+    var last: ?swmod.SeqEntry = null;
+    while (it.next()) |s| last = s.entry;
+    return last;
+}
+
+pub fn terminated(seq: []const u8) bool {
+    return isTerminal(lastEntry(seq) orelse return false);
+}
 
 pub const Action = union(enum) {
     /// Not ours — let the keymap see it.
@@ -101,19 +141,39 @@ pub fn entryAt(seq: []const u8, pos: usize) ?swmod.SeqStep {
 }
 
 const PAST_END =
-    "this track has ended - n repeats its last entry, N starts a section";
+    "this track has ended - typing here ADDS a row at its end ('N' too)";
 
 /// The one router. `seq` is read-only here: the reducer needs current
 /// values to shift digits into and rows to convert through, and hands
 /// the result back as a VALUE for the caller to encode, apply, record.
 pub fn key(seq: []const u8, pos: usize, ctx: Ctx, k: Key) Action {
-    const step = entryAt(seq, pos);
+    // PAST THIS TRACK'S END the cursor is standing on nothing — the
+    // matrix is ragged, and those rows belong to the longer tracks
+    // beside it. A placing verb still MEANS this track, so it resolves
+    // onto the row that ends it and adds there (s72). Everything below
+    // then reads as "at the end", which is the terminator law's own
+    // case: a phrase goes ABOVE the end, and END/JUMP convert it.
+    // (`applySeqEdit` lands the edit on that row and takes the cursor
+    // with it, so what you typed is where you are.)
+    const past = pos >= ctx.n_entries and ctx.n_entries > 0;
+    // the raw cell for the verbs that are ABOUT a row (repeat it, drop
+    // it, open what it names), the resolved one for the verbs that PLACE
+    // something — those mean the track, and the track ends where it ends
+    const raw = entryAt(seq, pos);
+    const step = if (past) entryAt(seq, ctx.n_entries - 1) else raw;
 
     switch (k) {
-        .char => |ch| return charAt(seq, step, ctx, ch),
-        .adjust => |d| return adjustAt(seq, step, ctx, d),
-        .insert => {
+        .char => |ch| return charAt(seq, step, ctx, ch, past),
+        .kind => |kd| {
             const s = step orelse return .{ .refuse = PAST_END };
+            return kindAt(seq, s, ctx, kd, past);
+        },
+        .adjust => |d| return adjustAt(seq, step, ctx, d, past),
+        .insert => {
+            // 'n' is "another one of THIS entry", and past the end there
+            // is no this — repeating the terminator would give a track
+            // two ends
+            const s = raw orelse return .{ .refuse = PAST_END };
             return .{ .insert = s.entry };
         },
         .insert_new => {
@@ -138,13 +198,19 @@ pub fn key(seq: []const u8, pos: usize, ctx: Ctx, k: Key) Action {
             return .{ .insert_after = .{ .pattern = nu } };
         },
         .delete => {
-            if (step == null) return .{ .refuse = PAST_END };
+            const s = raw orelse return .{ .refuse = PAST_END };
             if (ctx.n_entries <= 1)
                 return .{ .refuse = "the last entry stays - a track needs one" };
+            // THE TERMINATOR LAW: the row that ends the track is not a
+            // row you can drop — every SID-Wizard orderlist ends in an
+            // END or a JUMP, and one that ended in a phrase would walk
+            // the C64 into whatever bytes came next.
+            if (atTrackEnd(seq, s))
+                return .{ .refuse = "a track ends in an END or a JUMP - drop a row above it instead" };
             return .delete;
         },
         .enter => {
-            const s = step orelse return .{ .refuse = PAST_END };
+            const s = raw orelse return .{ .refuse = PAST_END };
             return switch (s.entry) {
                 .pattern => |p| .{ .show_pattern = if (p == 0) 1 else p },
                 .jump => |tgt| if (tgt & 0x80 != 0) blk: {
@@ -159,7 +225,7 @@ pub fn key(seq: []const u8, pos: usize, ctx: Ctx, k: Key) Action {
     }
 }
 
-fn charAt(seq: []const u8, step: ?swmod.SeqStep, ctx: Ctx, ch: u8) Action {
+fn charAt(seq: []const u8, step: ?swmod.SeqStep, ctx: Ctx, ch: u8, past: bool) Action {
     // THE ALPHABET IS THE FIELD'S, not the screen's (patedit's rule, one
     // grid over): a-f are digits on a PATTERN or a JUMP row — addresses,
     // shown in hex since s48 — and stay hotkeys on a transpose, a volume
@@ -175,9 +241,59 @@ fn charAt(seq: []const u8, step: ?swmod.SeqStep, ctx: Ctx, ch: u8) Action {
         return .pass;
     };
 
+    // A DIGIT ON THE ROW THAT ENDS THE TRACK ADDS A PHRASE ABOVE IT.
+    // The END has no digits of its own to shift, and replacing it is
+    // the one thing the terminator law forbids — so the obvious gesture
+    // (stand on the end, type the next phrase number) grows the list
+    // instead. A JUMP's digits ARE its value, the row it loops to, so it
+    // keeps them — unless the cursor came from PAST the end, where the
+    // digit was never about the terminator at all.
+    if (numeric and (past or (atTrackEnd(seq, s) and s.entry == .end))) {
+        return .{ .insert = .{ .pattern = ordedit.typeHexDigit(
+            0,
+            ordedit.hexDigit(ch) orelse return .pass,
+            ctx.max_pattern,
+        ) } };
+    }
     if (numeric) return typeInto(seq, s.entry, ctx, ch);
 
-    return switch (kindKey(ch) orelse return .pass) {
+    return kindAt(seq, s, ctx, kindKey(ch) orelse return .pass, past);
+}
+
+/// Is this step the one that ENDS the track? Both halves matter: it has
+/// to BE a terminator, and it has to be the LAST entry — a foreign file
+/// can carry a jump in the middle of a list, and that one is an
+/// ordinary row.
+fn atTrackEnd(seq: []const u8, s: swmod.SeqStep) bool {
+    return isTerminal(s.entry) and s.at + s.len >= seq.len;
+}
+
+/// ... by row, for the caller (the picker asks it to pick its scope).
+pub fn atEnd(seq: []const u8, pos: usize) bool {
+    return atTrackEnd(seq, entryAt(seq, pos) orelse return false);
+}
+
+/// PLACE A KIND on the entry under the cursor — the one road the letters
+/// and the picker both take.
+///
+/// **THE TERMINATOR LAW** lives here (m64, s72: *"in sid wizard every
+/// orderlist column ends with either END or a JMP … there may never be
+/// an 'empty' slot at the end"*). On the row that ENDS the track:
+///
+///   - another TERMINATOR converts it in place — END becomes a jump,
+///     a jump becomes an END. That is the only thing the last row can
+///     turn into.
+///   - anything else INSERTS ABOVE it instead of replacing it, so the
+///     track grows and its end goes on being its end. Typing a phrase
+///     number onto the END is how you add a row, and it stays legal.
+fn kindAt(seq: []const u8, s: swmod.SeqStep, ctx: Ctx, kd: Kind, past: bool) Action {
+    if ((past or atTrackEnd(seq, s)) and !kindIsTerminal(kd))
+        return .{ .insert = defaultOf(kd, ctx) };
+    return switch (kd) {
+        .pattern => switch (s.entry) {
+            .pattern => .{ .refuse = "already a phrase - 0-F set its number" },
+            else => .{ .set = .{ .pattern = 1 } },
+        },
         .transpose => switch (s.entry) {
             // 't' on a transpose flips it — the sign has no digit key
             .transpose => |v| .{ .set = .{ .transpose = -v } },
@@ -210,13 +326,26 @@ fn charAt(seq: []const u8, step: ?swmod.SeqStep, ctx: Ctx, ch: u8) Action {
             else => .{ .set = .{ .separator = 0xF0 } },
         },
         .end => switch (s.entry) {
-            .end => .{ .refuse = "already the END (DEL drops it, digits put a pattern here)" },
+            .end => .{ .refuse = "already the END ('j' loops instead, DEL drops the row)" },
             else => .{ .set = .end },
         },
     };
 }
 
-const Kind = enum { transpose, volume, tempo, jump, subtune, separator, end };
+/// What a kind is BORN as when it is placed rather than typed.
+fn defaultOf(kd: Kind, ctx: Ctx) swmod.SeqEntry {
+    _ = ctx;
+    return switch (kd) {
+        .pattern => .{ .pattern = 1 },
+        .transpose => .{ .transpose = 0 },
+        .volume => .{ .volume = VOL_MAX },
+        .tempo => .{ .tempo = 6 },
+        .jump => .{ .jump = 0 },
+        .subtune => .{ .jump = 0x80 },
+        .separator => .{ .separator = 0xF0 },
+        .end => .end,
+    };
+}
 
 /// THE KIND KEYS ARE THE GLYPHS THE CELL SHOWS — t/v/s/j/u — plus IT's
 /// own two: '+' the mark that plays nothing, '-' the mark that stops.
@@ -290,12 +419,22 @@ fn typeInto(seq: []const u8, e: swmod.SeqEntry, ctx: Ctx, ch: u8) Action {
 /// Shift+arrows, on whatever number the entry carries. On a mark they
 /// rejoin the number line at pattern 01 (IT's own rule, floor 1 here
 /// because SW patterns count from 1).
-fn adjustAt(seq: []const u8, step: ?swmod.SeqStep, ctx: Ctx, delta: i16) Action {
+fn adjustAt(seq: []const u8, step: ?swmod.SeqStep, ctx: Ctx, delta: i16, past: bool) Action {
     const s = step orelse return .{ .refuse = PAST_END };
+    // PAST THE END there is no number under the cursor to count, and
+    // what the nudge means is *put one here*: phrase 01, added above
+    // the track's end (m64, s72 — *"shift R on an empty cell need to
+    // increase 'empty' to 01"*).
+    if (past) return .{ .insert = .{
+        .pattern = @intCast(std.math.clamp(@as(i32, delta), 1, @as(i32, ctx.max_pattern))),
+    } };
     switch (s.entry) {
         .pattern => |p| {
-            const base: i32 = @max(p, 1);
-            const v = std.math.clamp(base + delta, 1, @as(i32, ctx.max_pattern));
+            // `00` is SW's empty phrase byte, and one step up from it is
+            // **01** — `@max(p, 1) + delta` handed back 02 and skipped
+            // the number the nudge was reaching for (m64, s72). The
+            // FLOOR is still 1: there is no phrase 0 to count down to.
+            const v = std.math.clamp(@as(i32, p) + delta, 1, @as(i32, ctx.max_pattern));
             return .{ .set = .{ .pattern = @intCast(v) } };
         },
         .transpose => |tr| return .{ .set = .{
@@ -318,9 +457,14 @@ fn adjustAt(seq: []const u8, step: ?swmod.SeqStep, ctx: Ctx, delta: i16) Action 
             const off = swmod.seqByteAt(seq, @intCast(row));
             return .{ .set = .{ .jump = @intCast(@min(off, 0x7F)) } };
         },
-        .separator, .end => return .{ .set = .{
-            .pattern = @intCast(std.math.clamp(@as(i32, delta), 1, @as(i32, ctx.max_pattern))),
-        } },
+        .separator, .end => {
+            // a mark rejoins the number line at phrase 01 — but on the
+            // row that ENDS the track it does it by ADDING one above,
+            // because the end goes on being the end (the terminator law)
+            const p: u8 = @intCast(std.math.clamp(@as(i32, delta), 1, @as(i32, ctx.max_pattern)));
+            if (atTrackEnd(seq, s)) return .{ .insert = .{ .pattern = p } };
+            return .{ .set = .{ .pattern = p } };
+        },
     }
 }
 
@@ -332,11 +476,17 @@ pub fn hint(seq: []const u8, pos: usize, ctx: Ctx, w: usize, buf: []u8) []const 
     const wide = w >= 100;
     const step = entryAt(seq, pos) orelse {
         const last = ctx.n_entries -| 1;
+        // PAST THE TRACK'S END the old line taught two keys and stopped
+        // — which is where m64 went looking for a way to place a JUMP
+        // and found none (s72). It names the road now: any placing key
+        // lands on the track's own end, and ENTER lists them.
+        // the row is an ADDRESS, so it reads HEX — the base the matrix
+        // shows its rows in (s48's rule; this line had been decimal)
         return std.fmt.bufPrint(
             buf,
-            "this track ends at {d:0>3} - n repeats its last entry, N starts a section",
+            "this track ends at {X:0>3} - typing here ADDS a row there, ENTER lists the kinds",
             .{last},
-        ) catch "this track has ended";
+        ) catch "this track has ended - ENTER lists what to add";
     };
     return switch (step.entry) {
         .pattern => if (wide)
@@ -350,11 +500,13 @@ pub fn hint(seq: []const u8, pos: usize, ctx: Ctx, w: usize, buf: []u8) []const 
         .volume => "MAIN VOLUME 0-15: digits type it, Shift+arrows nudge",
         .tempo => "TRACK TEMPO 0-63: digits type it, Shift+arrows nudge",
         .jump => |tgt| if (tgt & 0x80 != 0)
-            "SUBTUNE JUMP: digits pick the subtune - ENTER goes there"
+            "SUBTUNE JUMP: digits pick the subtune - ENTER goes there, '-' ends instead"
         else
-            "JUMP: digits pick the ROW it loops to - ENTER follows it",
+            "JUMP: digits pick the ROW it loops to - ENTER follows it, '-' ends instead",
         .separator => "a visual rule: digits put a pattern here, '-' makes it the END",
-        .end => "END: digits put a pattern here instead - DEL drops it",
+        // the terminator's own line, and it says what the two keys that
+        // reach it do — 'j' is the only OTHER thing this row can be
+        .end => "END of the track: 0-F add a phrase above it, 'j' loops instead",
     };
 }
 
@@ -469,14 +621,103 @@ test "delete keeps one entry; ENTER opens, follows, or explains" {
     try t.expect(press(3, .enter) == .refuse); // a tempo is not a pattern
 }
 
-test "past the ragged end every verb signposts, hotkeys still pass" {
-    try t.expect(press(20, .{ .char = '5' }) == .refuse);
-    try t.expect(press(20, .{ .char = 'v' }) == .refuse);
+test "s72: past the ragged end a PLACING verb adds a row at the track's end" {
+    // SEQ ends in a JUMP at entry 6, so entry 6 IS the terminator and
+    // everything placed from out here goes ABOVE it (the terminator law)
+    try t.expectEqual(swmod.SeqEntry{ .pattern = 5 }, press(20, .{ .char = '5' }).insert);
+    try t.expectEqual(swmod.SeqEntry{ .volume = 15 }, press(20, .{ .char = 'v' }).insert);
+    try t.expectEqual(swmod.SeqEntry{ .transpose = 0 }, press(20, .{ .kind = .transpose }).insert);
+    // ... and the nudge means "put one here": phrase 01, not 02 and not
+    // a nudge of whatever the terminator carries (m64's own ask)
+    try t.expectEqual(swmod.SeqEntry{ .pattern = 1 }, press(20, .{ .adjust = 1 }).insert);
+    // a TERMINATOR placed out here converts the end instead of doubling it
+    try t.expectEqual(swmod.SeqEntry.end, press(20, .{ .kind = .end }).set);
+    try t.expectEqual(swmod.SeqEntry{ .jump = 0x80 }, press(20, .{ .kind = .subtune }).set);
+    // 'N' adds the unused phrase above the end; 'n' has no THIS entry to
+    // repeat out here, and repeating the terminator would give a track
+    // two ends
+    try t.expectEqual(swmod.SeqEntry{ .pattern = 3 }, press(20, .insert_new).insert);
     try t.expect(press(20, .insert) == .refuse);
     try t.expect(press(20, .delete) == .refuse);
     try t.expect(press(20, .enter) == .refuse);
-    try t.expect(press(20, .{ .adjust = 1 }) == .refuse);
+    // a letter nobody bound is still a hotkey, wherever the cursor is
     try t.expectEqual(Action.pass, press(20, .{ .char = 'q' }));
+}
+
+test "s72: THE TERMINATOR LAW - a track ends in an END or a JUMP" {
+    // P01 END: two entries, the second one the end of the track
+    const seq = [_]u8{ 0x01, 0xFE };
+    const ctx = Ctx{ .n_entries = 2, .max_pattern = 9, .n_subtunes = 1, .next_unused = 2 };
+
+    // it can only become the OTHER terminator (m64: "the End can via
+    // ENTER only be changed to a JMP")
+    try t.expectEqual(swmod.SeqEntry{ .jump = 0 }, key(&seq, 1, ctx, .{ .kind = .jump }).set);
+    try t.expectEqual(swmod.SeqEntry{ .jump = 0x80 }, key(&seq, 1, ctx, .{ .char = 'u' }).set);
+    try t.expect(key(&seq, 1, ctx, .{ .kind = .end }) == .refuse); // already it
+
+    // everything else lands ABOVE it, so the end goes on being the end
+    try t.expectEqual(swmod.SeqEntry{ .pattern = 7 }, key(&seq, 1, ctx, .{ .char = '7' }).insert);
+    try t.expectEqual(swmod.SeqEntry{ .pattern = 1 }, key(&seq, 1, ctx, .{ .adjust = 1 }).insert);
+    try t.expectEqual(swmod.SeqEntry{ .tempo = 6 }, key(&seq, 1, ctx, .{ .kind = .tempo }).insert);
+    try t.expectEqual(swmod.SeqEntry{ .separator = 0xF0 }, key(&seq, 1, ctx, .{ .char = '+' }).insert);
+
+    // ... and it cannot be dropped: a column that ended in a phrase
+    // would walk the C64 into whatever bytes came next
+    try t.expect(key(&seq, 1, ctx, .delete) == .refuse);
+    try t.expectEqual(Action.delete, key(&seq, 0, ctx, .delete)); // a row above it: fine
+
+    // A JUMP's OWN DIGITS still pick the row it loops to — that is its
+    // value, not a phrase number (the one thing the END has not got)
+    const loop = [_]u8{ 0x01, 0x02, 0xFF, 0x00 };
+    const lctx = Ctx{ .n_entries = 3, .max_pattern = 9, .n_subtunes = 1 };
+    try t.expectEqual(swmod.SeqEntry{ .jump = 1 }, key(&loop, 2, lctx, .{ .char = '1' }).set);
+    try t.expectEqual(swmod.SeqEntry.end, key(&loop, 2, lctx, .{ .char = '-' }).set);
+
+    // A JUMP IN THE MIDDLE of a foreign list is an ordinary row: the law
+    // is about the LAST entry, not about the byte
+    const mid = [_]u8{ 0xFF, 0x00, 0x01, 0xFE };
+    const mctx = Ctx{ .n_entries = 3, .max_pattern = 9, .n_subtunes = 1 };
+    try t.expectEqual(Action.delete, key(&mid, 0, mctx, .delete));
+    // ... so a kind REPLACES it there, where the same key one row down
+    // (on the real end) would have inserted above instead
+    try t.expectEqual(swmod.SeqEntry{ .transpose = 0 }, key(&mid, 0, mctx, .{ .kind = .transpose }).set);
+    try t.expectEqual(swmod.SeqEntry{ .transpose = 0 }, key(&mid, 2, mctx, .{ .kind = .transpose }).insert);
+}
+
+test "s72: the empty phrase byte nudges to 01, not past it" {
+    // `00` is SW's empty phrase: one step up is 01 (it used to be 02,
+    // because the floor was applied before the delta)
+    const seq = [_]u8{ 0x00, 0xFE };
+    const ctx = Ctx{ .n_entries = 2, .max_pattern = 9 };
+    try t.expectEqual(swmod.SeqEntry{ .pattern = 1 }, key(&seq, 0, ctx, .{ .adjust = 1 }).set);
+    try t.expectEqual(swmod.SeqEntry{ .pattern = 1 }, key(&seq, 0, ctx, .{ .adjust = -1 }).set);
+    try t.expectEqual(swmod.SeqEntry{ .pattern = 9 }, key(&seq, 0, ctx, .{ .adjust = 10 }).set);
+    // ... and from a real phrase it still counts one at a time
+    const one = [_]u8{ 0x01, 0xFE };
+    try t.expectEqual(swmod.SeqEntry{ .pattern = 2 }, key(&one, 0, ctx, .{ .adjust = 1 }).set);
+}
+
+test "s72: the picker's kinds are the letters' kinds" {
+    // every kind reachable by letter is reachable by Key.kind, and both
+    // land on the same entry — one implementation, two roads
+    const pairs = [_]struct { ch: u8, kd: Kind }{
+        .{ .ch = 't', .kd = .transpose },
+        .{ .ch = 'v', .kd = .volume },
+        .{ .ch = 's', .kd = .tempo },
+        .{ .ch = 'j', .kd = .jump },
+        .{ .ch = 'u', .kd = .subtune },
+        .{ .ch = '+', .kd = .separator },
+        .{ .ch = '-', .kd = .end },
+    };
+    for (pairs) |p| {
+        const a = press(0, .{ .char = p.ch });
+        const b = press(0, .{ .kind = p.kd });
+        try t.expectEqual(a.set, b.set);
+    }
+    // PHRASE has no letter — the digits are its key — so the picker is
+    // the only road to "make this row a phrase" without typing a number
+    try t.expectEqual(swmod.SeqEntry{ .pattern = 1 }, press(4, .{ .kind = .pattern }).set);
+    try t.expect(press(0, .{ .kind = .pattern }) == .refuse); // already one
 }
 
 test "hint: one line per kind, and the ragged-end signpost names the row" {

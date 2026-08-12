@@ -671,6 +671,10 @@ fn drawSong(p: *Pane, lx: usize, rx: usize, top: usize) void {
     y += 1;
     fixed(p, rx, y, "ENTER", "open ptn / follow jump");
     y += 1;
+    fixed(p, rx, y, "", "... or LIST the kinds");
+    y += 1;
+    fixed(p, rx, y, "^P", "that list, from any cell");
+    y += 1;
     fixed(p, rx, y, "SH+ARR", "count up/down (1 / 10)");
     y += 2;
     p.str(rx, y, "the keys are the glyphs", theme.text_dim, theme.bg);
@@ -678,6 +682,22 @@ fn drawSong(p: *Pane, lx: usize, rx: usize, top: usize) void {
     p.str(rx, y, "the cells show; jumps", theme.text_dim, theme.bg);
     y += 1;
     p.str(rx, y, "read as row numbers.", theme.text_dim, theme.bg);
+    y += 2;
+    p.str(rx, y, "EVERY TRACK ENDS in an END", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(rx, y, "or a JUMP, as SID-Wizard's", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(rx, y, "own do. That row takes only", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(rx, y, "the other one; anything else", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(rx, y, "you place lands ABOVE it,", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(rx, y, "and DEL keeps it. Below a", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(rx, y, "shorter track, typing adds", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(rx, y, "a row at its own end.", theme.text_dim, theme.bg);
 }
 
 fn drawInstruments(

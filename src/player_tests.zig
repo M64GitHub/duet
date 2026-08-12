@@ -44,6 +44,7 @@ test {
     _ = @import("ui/fxpick.zig"); // ... and THE FX PICKER's lists + rules
     _ = @import("ui/ordedit.zig"); // the song screen: orders + channels
     _ = @import("ui/seqedit.zig"); // ... and the SWM face: the sequence keys
+    _ = @import("ui/seqpick.zig"); // ... and its kind picker (s72)
     _ = @import("ui/helpview.zig"); // the help popup: the clipped, scrolling pane
     _ = @import("ui/songview.zig"); // the song clock + the density strip
     _ = @import("ui/swiedit.zig"); // the SWI instrument editor reducer

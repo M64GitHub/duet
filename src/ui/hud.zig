@@ -21,6 +21,7 @@ const widgets = @import("widgets.zig");
 const patedit = @import("patedit.zig");
 const patsel = @import("patsel.zig"); // THE MARK (XII)
 const opspick = @import("opspick.zig"); // ... and its ops picker (XII.3)
+const seqpick = @import("seqpick.zig"); // the SWM orderlist's kind picker (s72)
 const kb_mod = @import("keymap.zig"); // the LIVE layout: the picker prints real keys
 const swiedit = @import("swiedit.zig");
 const smpedit = @import("smpedit.zig");
@@ -371,6 +372,9 @@ pub const State = struct {
     /// THE OPS PICKER's popup (XII.3) and its cursor.
     ops_popup: bool = false,
     ops: opspick.State = .{},
+    /// THE SEQUENCE KIND PICKER's (s72), on the SWM song face.
+    seq_popup: bool = false,
+    seq_pick: seqpick.State = .{},
     last_pcm_sel: ?usize = null,
     last_sid_sel: ?usize = null,
     last_swm_sel: ?usize = null, // W## — the SWM-cell stamp namespace
@@ -3483,6 +3487,66 @@ pub fn drawOpsPopup(c: *TextCanvas, st: *const State, km: *const kb_mod.Keymap) 
         std.fmt.bufPrint(&fbuf, " /{s}  ENTER runs  ESC ", .{filter}) catch " ESC "
     else
         " ENTER runs  TYPE to filter  ESC ";
+    if (foot.len + 4 < w)
+        c.putStr(x0 + 3, y0 + h - 1, foot, theme.text_dim, theme.header_bg);
+}
+
+/// THE SEQUENCE KIND PICKER (s72) — what the cell under the cursor on
+/// the SWM song matrix may BECOME. Its title carries the scope the same
+/// way the ops picker's does: on the row that ends a track it names the
+/// law that narrowed the list, because a list that quietly lost five
+/// rows teaches nothing.
+pub fn drawSeqPopup(c: *TextCanvas, st: *const State) void {
+    if (!st.seq_popup) return;
+    const w: usize = 60;
+    const filter = st.seq_pick.filter();
+    const scope = st.seq_pick.scope;
+    const n = seqpick.count(filter, scope);
+    const max_vis = c.h -| 9;
+    const vis = @min(@max(n, 1), @max(max_vis, 4));
+    const h = vis + 5;
+    if (c.w < w + 2 or c.h < h + 2) return;
+    const x0 = (c.w - w) / 2;
+    const y0 = (c.h - h) / 2;
+
+    var tbuf: [64]u8 = undefined;
+    const title = if (scope == .terminal)
+        " THE TRACK'S END - it may only be an END or a JUMP "
+    else if (st.seq_pick.past)
+        std.fmt.bufPrint(&tbuf, " ADD AT ROW {X:0>2} - THE TRACK'S OWN END ", .{st.seq_pick.row}) catch " ADD AT THE TRACK'S END "
+    else
+        // the row is an ADDRESS: hex, like the matrix draws it (s48)
+        std.fmt.bufPrint(&tbuf, " PLACE AT ROW {X:0>2} ", .{st.seq_pick.row}) catch " PLACE HERE ";
+    widgets.frame(c, x0, y0, w, h, title);
+
+    const scroll = @min(st.seq_pick.scroll, n -| vis);
+    var i: usize = 0;
+    while (i < vis) : (i += 1) {
+        const idx = scroll + i;
+        const e = seqpick.nth(filter, scope, idx) orelse break;
+        const y = y0 + 1 + i;
+        const on = idx == st.seq_pick.sel;
+        const fg = if (on) theme.bg else theme.text;
+        const bg = if (on) theme.accent_pink else theme.bg;
+        c.putRepeat(x0 + 2, y, w - 4, ' ', fg, bg);
+        c.putStr(x0 + 3, y, e.name, fg, bg);
+        // the key that does the same thing, right-aligned — the fast
+        // road printed beside the slow one
+        if (e.key.len + 6 < w)
+            c.putStr(x0 + w - 3 - e.key.len, y, e.key, if (on) fg else theme.accent_hot, bg);
+    }
+    widgets.scrollbar(c, x0 + w - 2, y0 + 1, vis, n, vis, scroll);
+
+    const room = w - 6;
+    if (st.seq_pick.selected()) |sel|
+        c.putStr(x0 + 3, y0 + h - 3, sel.desc[0..@min(sel.desc.len, room)], theme.text_dim, theme.bg)
+    else
+        c.putStr(x0 + 3, y0 + h - 3, "nothing matches - BACKSPACE widens it", theme.text_dim, theme.bg);
+    var fbuf: [48]u8 = undefined;
+    const foot = if (filter.len > 0)
+        std.fmt.bufPrint(&fbuf, " /{s}  ENTER places  ESC ", .{filter}) catch " ESC "
+    else
+        " ENTER places  TYPE to filter  ESC ";
     if (foot.len + 4 < w)
         c.putStr(x0 + 3, y0 + h - 1, foot, theme.text_dim, theme.header_bg);
 }

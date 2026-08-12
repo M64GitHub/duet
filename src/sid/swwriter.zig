@@ -383,11 +383,14 @@ test "NEW SWM template: write(createTemplate) round-trips byte-identically" {
     defer mod.deinit();
     // the shape NEW SWM promises (VIII.4 — the way SID-Wizard opens):
     // 1SID, the one-row orderlist `01 02 03`, all three phrases empty
-    // at 64 rows, SW's own saw-solo as W01
+    // at 64 rows, SW's own saw-solo as W01 — and since s72 a row 001
+    // that says END on every track, because every SID-Wizard orderlist
+    // ends in an END or a JUMP and a fresh tune should show the law
+    // rather than hide it in a `$FF 00` loop (m64)
     try std.testing.expectEqual(@as(usize, 1), mod.chips());
     try std.testing.expectEqual(@as(usize, 3), mod.sequences.len);
     for (mod.sequences, 0..) |s, v|
-        try std.testing.expectEqualSlices(u8, &[_]u8{ @intCast(v + 1), 0xFF, 0x00 }, s);
+        try std.testing.expectEqualSlices(u8, &[_]u8{ @intCast(v + 1), 0xFE }, s);
     // NOTHING is materialized — the phrases reach the file because a
     // PLACED pattern is `patternCount`'s reference floor (M27/VIII.1)
     try std.testing.expectEqual(@as(usize, 3), mod.highestPlacedPattern());
@@ -428,8 +431,9 @@ test "NEW SWS/SWT/SWQ: every format's template writes, reloads and matches" {
         try std.testing.expectEqual(tracks, mod.tracks());
         try std.testing.expectEqual(tracks, mod.sequences.len);
         // one phrase per voice: `01` ... `0C` on a .swq, each on its own
+        // — and the END under it (s72)
         for (mod.sequences, 0..) |s, v|
-            try std.testing.expectEqualSlices(u8, &[_]u8{ @intCast(v + 1), 0xFF, 0x00 }, s);
+            try std.testing.expectEqualSlices(u8, &[_]u8{ @intCast(v + 1), 0xFE }, s);
         try std.testing.expectEqual(tracks, mod.highestPlacedPattern());
         try std.testing.expectEqual(tracks, mod.patternCount());
         try std.testing.expectEqual(swmod.instBankCap(chips), mod.instruments.len);

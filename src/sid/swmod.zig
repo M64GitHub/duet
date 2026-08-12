@@ -742,8 +742,15 @@ pub fn createTemplate(gpa: std.mem.Allocator, chips: usize) !*SwModule {
     // ONE ROW, ONE PHRASE PER VOICE: voice n opens on phrase n, so the
     // very first thing you type goes somewhere that is only that
     // voice's — three phrases on a `.swm`, twelve on a `.swq`.
+    //
+    // ... AND A ROW 001 THAT SAYS **END** (m64, s72: *"the orderlist
+    // must open not only with order 00: 01, 02, 03 — but also an END on
+    // each channel in order 01"*). Every SID-Wizard orderlist ends in an
+    // END or a JUMP; opening on the END shows a first-time user the law
+    // instead of hiding it inside a `$FF 00` loop, and ENTER on that row
+    // turns it into the loop the moment the tune wants one.
     for (seqs, 0..) |*s, v|
-        s.* = try allocSeq(gpa, &[_]u8{ @intCast(v + 1), 0xFF, 0x00 });
+        s.* = try allocSeq(gpa, &[_]u8{ @intCast(v + 1), 0xFE });
 
     mod.instruments = try allocInstBank(gpa, layout.chips, 1);
     // W01 is the NAMED default (`isBlank` says "somebody has been

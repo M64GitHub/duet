@@ -207,7 +207,17 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         c.putStr(3, hint_y + 1, "LEFT/RIGHT pick it - DOWN returns to the matrix", theme.text_dim, theme.bg);
     } else if (seqOf(sm, sub, st.seq_track)) |seq| {
         if (stepAt(seq, st.seq_pos)) |step| {
-            c.putStr(3, hint_y, cellHint(step.entry), theme.text_dim, theme.bg);
+            // the END says which of the two terminators it is, since
+            // that is the one fact its three letters do not carry
+            c.putStr(3, hint_y, if (step.entry == .end and seqedit.atEnd(seq, st.seq_pos))
+                "END - the row that ENDS this track (a JUMP is the other way to end one)"
+            else
+                cellHint(step.entry), theme.text_dim, theme.bg);
+        } else {
+            // PAST THE TRACK'S END this line was simply absent (s72):
+            // the one cell where a first-time user has no idea what he
+            // is standing on drew nothing at all about it.
+            c.putStr(3, hint_y, "nothing here - this track is shorter than the one beside it", theme.text_dim, theme.bg);
         }
         const ctx = ctxFor(sm, sub, st.seq_track);
         c.putStr(3, hint_y + 1, seqedit.hint(seq, st.seq_pos, ctx, w, &buf), theme.text_dim, theme.bg);

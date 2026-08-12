@@ -3071,6 +3071,7 @@ fn drawPage(canvas: *canvas_mod.TextCanvas, st: *hud.State, km: *const keymap.Ke
     if (st.undo_popup) hud.drawUndoPopup(canvas, st);
     if (st.fx_popup) hud.drawFxPopup(canvas, st);
     if (st.ops_popup) hud.drawOpsPopup(canvas, st, km);
+    if (st.seq_popup) hud.drawSeqPopup(canvas, st);
     if (st.import_popup) insview.drawImportPopup(canvas, st);
     if (st.seed_popup) insview.drawSeedPopup(canvas, st);
     if (st.help_open) helpview.draw(canvas, st, km);
@@ -5888,7 +5889,30 @@ fn swmSongNav(sess: *Session, st: *hud.State, k: anytype) bool {
     const sub = @min(st.sub_view, subs -| 1);
     const seq = swmsongview.seqOf(sm, sub, st.seq_track) orelse return false;
     const ctx = swmsongview.ctxFor(sm, sub, st.seq_track);
-    const act = seqedit.key(seq, st.seq_pos, ctx, ek);
+
+    // ENTER KEEPS ITS VERB WHERE THE CELL NAMES SOMETHING — a phrase to
+    // show on the grid, a jump to follow — and opens THE KIND PICKER
+    // where it named nothing (m64's ruling, s72). It is the pattern
+    // grid's own law: ENTER opens what the cell names, and the list of
+    // what it could be where it names none.
+    if (ek == .enter and seqPickerWanted(seq, st.seq_pos)) {
+        seqPickOpen(st, seq);
+        return true;
+    }
+
+    return seqRun(sess, st, sm, rows, seqedit.key(seq, st.seq_pos, ctx, ek), ek);
+}
+
+/// Apply one reducer verdict on the SWM song face. Shared by the keys
+/// and by the picker, so a picked kind and its letter are one road.
+fn seqRun(
+    sess: *Session,
+    st: *hud.State,
+    sm: *const swmod.SwModule,
+    rows: usize,
+    act: seqedit.Action,
+    ek: seqedit.Key,
+) bool {
     switch (act) {
         .pass => return false,
         // a refused verb says WHY — a key that silently does nothing
@@ -5910,9 +5934,100 @@ fn swmSongNav(sess: *Session, st: *hud.State, k: anytype) bool {
             st.sub_view = s2;
             st.seq_pos = @min(st.seq_pos, swmsongview.rowCount(sm, s2) -| 1);
         },
-        .set, .insert, .insert_after, .delete => applySeqEdit(sess, st, act),
+        .set, .insert, .insert_after, .delete => applySeqEdit(sess, st, act, ek),
     }
     return true;
+}
+
+/// Does ENTER have nothing else to do on this cell? A phrase names a
+/// phrase and a jump names a row or a subtune; everything else — the
+/// seq-FX, the rule, the END, and a cell past the track's end — named
+/// nothing, so ENTER lists what the row could be instead.
+fn seqPickerWanted(seq: []const u8, pos: usize) bool {
+    const s = seqedit.entryAt(seq, pos) orelse return true;
+    return switch (s.entry) {
+        .pattern, .jump => false,
+        else => true,
+    };
+}
+
+/// Open the picker on the cursor's cell, with the scope the terminator
+/// law leaves it: the row that ENDS a track may only be an END or a
+/// JUMP, so that is all the list offers there.
+fn seqPickOpen(st: *hud.State, seq: []const u8) void {
+    // ... and past the track's end the pick lands on the END row, so
+    // the title names THAT row rather than the one the cursor is on
+    const n = swmod.seqLen(seq);
+    const past = st.seq_pos >= n and n > 0;
+    st.seq_pick = .{
+        .scope = if (seqedit.atEnd(seq, st.seq_pos)) .terminal else .any,
+        .row = if (past) n - 1 else st.seq_pos,
+        .past = past,
+    };
+    st.seq_popup = true;
+}
+
+/// `^P` on the SWM song face — the picker from ANY cell, including the
+/// phrases and jumps where ENTER keeps its own verb. Snaps a cursor
+/// standing past this track's end onto the end first, exactly as an
+/// edit key does, so the list it opens is a list about a real row.
+fn seqPickHere(st: *hud.State) void {
+    if (st.seq_on_subtune) {
+        st.setStatus("the SUBTUNE selector - DOWN into the matrix, then ^P lists the row's kinds");
+        return;
+    }
+    const sm = st.swm orelse return;
+    const sub = @min(st.sub_view, sm.subtuneCount() -| 1);
+    const seq = swmsongview.seqOf(sm, sub, st.seq_track) orelse return;
+    const n = swmod.seqLen(seq);
+    if (n == 0) return;
+    if (st.seq_pos >= n) st.seq_pos = n - 1;
+    seqPickOpen(st, seq);
+}
+
+/// The picker's own keys while it is up. Modal, like every picker in
+/// DUET: it takes the whole keyboard, which is what lets it spend bare
+/// letters on a filter while the matrix underneath keeps its own.
+fn seqPickKey(sess: *Session, st: *hud.State, k: anytype) bool {
+    if (!st.seq_popup) return false;
+    if (k.event != .Press and k.event != .Repeat) return true;
+    switch (k.type) {
+        .Escape => st.seq_popup = false,
+        .Up => st.seq_pick.move(8, -1),
+        .Down => st.seq_pick.move(8, 1),
+        .PageUp => st.seq_pick.move(8, -8),
+        .PageDown => st.seq_pick.move(8, 8),
+        .Home => st.seq_pick.move(8, -999),
+        .End => st.seq_pick.move(8, 999),
+        .Backspace => st.seq_pick.backspace(),
+        .Enter => {
+            const sel = st.seq_pick.selected() orelse return true;
+            st.seq_popup = false;
+            seqPlaceKind(sess, st, sel.kind);
+        },
+        .Char => if (k.sequence.len == 1) st.seq_pick.type_(k.sequence[0]),
+        else => {},
+    }
+    return true;
+}
+
+/// Run one picked kind — through the reducer, exactly as its letter
+/// does. The picker is a second road to the same verb, never a second
+/// implementation.
+fn seqPlaceKind(sess: *Session, st: *hud.State, kd: seqedit.Kind) void {
+    const sm = st.swm orelse return;
+    const sub = @min(st.sub_view, sm.subtuneCount() -| 1);
+    const seq = swmsongview.seqOf(sm, sub, st.seq_track) orelse return;
+    const ctx = swmsongview.ctxFor(sm, sub, st.seq_track);
+    const key: seqedit.Key = .{ .kind = kd };
+    _ = seqRun(
+        sess,
+        st,
+        sm,
+        swmsongview.rowCount(sm, sub),
+        seqedit.key(seq, st.seq_pos, ctx, key),
+        key,
+    );
 }
 
 /// Every column's shown phrase clamped to the table — after an undone
@@ -5931,38 +6046,50 @@ fn clampSwmPtns(st: *hud.State, sm: *const swmod.SwModule) void {
 /// there is no smaller record that could restore what an insert moved.
 /// No device stop anywhere: the sequence buffer never moves, and the
 /// transport re-reads and bounds-checks every byte it walks.
-fn applySeqEdit(sess: *Session, st: *hud.State, act: seqedit.Action) void {
+fn applySeqEdit(sess: *Session, st: *hud.State, act: seqedit.Action, ek: seqedit.Key) void {
     const sm = sess.sw_module orelse return;
     const sub = @min(st.sub_view, sm.subtuneCount() -| 1);
     const seq_idx = sub * sm.tracks() + st.seq_track;
     if (seq_idx >= sm.sequences.len) return;
     const seq = sm.sequences[seq_idx];
 
+    // WHICH ROW THE EDIT LANDS ON. Normally the cursor's — but past
+    // this track's end the cursor stands on nothing (the matrix is
+    // ragged), and the reducer has already decided the verb belongs to
+    // the row that ENDS the track. Resolve there and take the cursor
+    // with it: an edit you cannot see is an edit you cannot trust.
+    const n_entries = swmod.seqLen(seq);
+    var row = st.seq_pos;
+    var cursor_to: ?usize = null;
+    if (row >= n_entries and n_entries > 0) {
+        row = n_entries - 1;
+        cursor_to = row;
+    }
+
     var enc: [2]u8 = undefined;
     var at: usize = undefined;
     var old_len: usize = 0;
     var new_bytes: []const u8 = &.{};
-    var cursor_to: ?usize = null;
     switch (act) {
         .set => |e| {
-            const s = seqedit.entryAt(seq, st.seq_pos) orelse return;
+            const s = seqedit.entryAt(seq, row) orelse return;
             at = s.at;
             old_len = s.len;
             new_bytes = swmod.encodeEntry(e, &enc);
         },
         .insert => |e| {
-            const s = seqedit.entryAt(seq, st.seq_pos) orelse return;
+            const s = seqedit.entryAt(seq, row) orelse return;
             at = s.at;
             new_bytes = swmod.encodeEntry(e, &enc);
         },
         .insert_after => |e| {
-            const s = seqedit.entryAt(seq, st.seq_pos) orelse return;
+            const s = seqedit.entryAt(seq, row) orelse return;
             at = s.at + @min(s.len, seq.len - s.at);
             new_bytes = swmod.encodeEntry(e, &enc);
-            cursor_to = st.seq_pos + 1;
+            cursor_to = row + 1;
         },
         .delete => {
-            const s = seqedit.entryAt(seq, st.seq_pos) orelse return;
+            const s = seqedit.entryAt(seq, row) orelse return;
             at = s.at;
             old_len = s.len;
         },
@@ -5994,20 +6121,28 @@ fn applySeqEdit(sess: *Session, st: *hud.State, act: seqedit.Action) void {
     st.dirty = true;
     if (cursor_to) |p| st.seq_pos = p;
 
-    // both insert verbs report what they did — 'n' and 'N' are not
-    // synonyms, and the receipt is how that is taught (the IT face's
-    // own wording, s24)
+    // EVERY INSERT REPORTS WHAT IT DID, and they are three different
+    // things: 'n' repeats this entry, 'N' places the phrase nothing
+    // uses, and a kind placed on the row that ENDS the track goes ABOVE
+    // it (the terminator law, s72) — which is the one a receipt has to
+    // say out loud, because the row the cursor stands on is not the row
+    // that changed meaning.
     switch (act) {
         .insert, .insert_after => |e| {
             var g: [4]u8 = undefined;
-            var buf: [72]u8 = undefined;
-            st.setStatus(std.fmt.bufPrint(&buf, "row {d:0>3}: {s}{s}", .{
+            var buf: [80]u8 = undefined;
+            const why: []const u8 = switch (ek) {
+                .insert => " again",
+                .insert_new => " placed (it was unused)",
+                else => " added above the track's end",
+            };
+            // the row is an ADDRESS and the matrix draws it in HEX
+            // (s48) — this receipt had been answering in decimal, so
+            // "row 060" named the row the screen calls 3C
+            st.setStatus(std.fmt.bufPrint(&buf, "row {X:0>2}: {s}{s}", .{
                 st.seq_pos,
                 swmod.entryText(swmod.displayEntry(edited, e), &g),
-                @as([]const u8, if (act == .insert_after)
-                    " placed (it was unused)"
-                else
-                    " again"),
+                why,
             }) catch "");
         },
         else => {},
@@ -14823,6 +14958,8 @@ fn runSession(
                     // spend bare letters on a filter while the grid
                     // underneath keeps every letter it owns
                     if (opsKey(allocator, sess, &st, k)) continue;
+                    // ... and its twin on the SWM song face (s72)
+                    if (seqPickKey(sess, &st, k)) continue;
                     // pattern-length popup (modal): digit entry, ENTER
                     // applies through the device-stopped cycle
                     // THE FX PICKER (IV.5): fully modal, the popup order
@@ -15617,7 +15754,16 @@ fn runSession(
                                 if (st.sel.on and !blockCopy(sess, &st, allocator)) continue;
                                 _ = blockRun(sess, &st, .cut, 0);
                             },
-                            .pattern_ops => opsOpen(&st),
+                            // ONE ACTION, THE PAGE PICKS THE TARGET (the
+                            // s65 rule `chan_mute` already follows): on
+                            // the grid it is the BLOCK's ops, on the SWM
+                            // song face the list of what a sequence row
+                            // may be. Both are "the command list for
+                            // what is under the cursor".
+                            .pattern_ops => if (st.page() == .song_swm)
+                                seqPickHere(&st)
+                            else
+                                opsOpen(&st),
                             .block_paste => _ = blockPaste(sess, &st, false),
                             .block_mix => _ = blockPaste(sess, &st, true),
                             .block_semi_up => _ = blockRun(sess, &st, .transpose, 1),
