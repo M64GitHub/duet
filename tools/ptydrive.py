@@ -19,9 +19,11 @@ sup/sdown/sleft/sright (shift+arrows), aup/adown/aleft/aright
 sent as kitty CSI-u), enter, esc, tab, stab
 (shift+tab = previous screen), space, bksp, f1..f12, cf1..cf12 /
 af1..af12 / sf1..sf12 (ctrl/alt/shift + an F-key: ^F4 loads an
-instrument, ALT+F1-F8 mute channels 1-8, SHIFT+F10 exports), and ^x for
-a ctrl chord (^w ^s ^o ^n ^r ^f). Anything else is sent literally, so
-"abc" types three characters.
+instrument, ALT+F1-F8 mute channels 1-8, SHIFT+F10 exports), ^x for
+a ctrl chord (^w ^s ^o ^n ^r ^f), alt+x / alt+shift+x for the block
+verbs (alt+b marks, alt+d ladders, alt+c copies), and bksp/sbksp/del/ins
+for the row verbs. Anything else is sent literally, so "abc" types three
+characters.
 """
 import os
 import pty
@@ -54,7 +56,14 @@ KEYS = {
     "aright": E + "[1;3C", "aleft": E + "[1;3D",
     "enter": "\r", "esc": E, "tab": "\t", "stab": E + "[Z", "space": " ",
     "bksp": "\x7f",
-    "del": E + "[3~",
+    # THE ROW VERBS (XII): shift+backspace and insert. Both need the
+    # kitty CSI-u forms -- 0x7f alone cannot say "shifted", and CSI 2~
+    # had no key type at all until movy grew one.
+    "sbksp": E + "[127;2u",
+    "del": E + "[3~", "ins": E + "[2~",
+    # ... and IT's ALT pair, which widen the row verbs to the whole
+    # pattern row (mods 3 = 1 + alt, the same grammar as the F-row)
+    "adel": E + "[3;3~", "ains": E + "[2;3~",
     "home": E + "[H", "end": E + "[F",
     "pgup": E + "[5~", "pgdn": E + "[6~",
     # kitty CSI-u for the ctrl+PUNCTUATION bindings (the pattern hop).
@@ -84,11 +93,18 @@ for _p, _m in _FMOD.items():
         KEYS[f"{_p}f{_n}"] = E + "[" + _t.format(_m)
 
 def keybytes(k):
-    """A key name, a ^letter ctrl chord, or literal text."""
+    """A key name, a ^letter ctrl chord, an alt+x chord, or literal text."""
     if k in KEYS:
         return KEYS[k].encode()
     if len(k) == 2 and k[0] == "^" and k[1].isalpha():
         return bytes([ord(k[1].lower()) - 96])  # ^W -> 0x17, the legacy C0
+    # THE ALT LETTERS (XII), spelled as the keymap spells them. mods
+    # 3 = 1 + alt, 4 = 1 + shift + alt; the codepoint is the BASE
+    # character, which is what the protocol reports while it is on.
+    if k.startswith("alt+shift+") and len(k) == 11:
+        return f"{E}[{ord(k[10].lower())};4u".encode()
+    if k.startswith("alt+") and len(k) == 5:
+        return f"{E}[{ord(k[4].lower())};3u".encode()
     return k.encode()
 
 

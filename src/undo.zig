@@ -200,6 +200,50 @@ pub const Addr = union(enum) {
     /// The value is `swm_pat_len`'s blob (4 bytes a row), and the
     /// apply is the same LIVE `setPatternRows`.
     sw_pat_clear: u16,
+    // ---- THE MARK's block ops (XII, `.it_pattern` scope) -------------
+    /// One block verb, whole. The value is `pat_len`'s own `.pat_geo`
+    /// (the SNAPSHOT class): a 500-cell paste is ONE record instead of
+    /// 500, so it undoes as the gesture it was and the history stays
+    /// readable. The op rides along because "PAT 04 CLEARED" would be a
+    /// lie on a paste — a record has to say which verb ran.
+    pat_block: struct { pat: u16, op: BlockOp },
+};
+
+/// The block verbs a `pat_block` record can carry. The names are the
+/// ones the status line and the history print, so they are the user's
+/// words and not the code's.
+pub const BlockOp = enum {
+    cut,
+    paste,
+    mix,
+    clear,
+    transpose,
+    octave,
+    set_ins,
+    row_del,
+    row_ins,
+    reverse,
+    roll_up,
+    roll_down,
+    interp,
+
+    pub fn name(self: BlockOp) []const u8 {
+        return switch (self) {
+            .cut => "CUT",
+            .paste => "PASTE",
+            .mix => "MIX PASTE",
+            .clear => "CLEARED",
+            .transpose => "TRANSPOSED",
+            .octave => "OCTAVE",
+            .set_ins => "SET INSTRUMENT",
+            .row_del => "DELETE ROW",
+            .row_ins => "INSERT ROW",
+            .reverse => "REVERSED",
+            .roll_up => "ROLLED UP",
+            .roll_down => "ROLLED DOWN",
+            .interp => "INTERPOLATED",
+        };
+    }
 };
 
 /// Which rack list a delete package belongs to. `.swi` is the loose
@@ -923,6 +967,7 @@ pub fn addrText(addr: Addr, buf: []u8) []const u8 {
         // VIII.5: the scope is the whole table, so the addr says WHICH
         .pat_clear => |p| std.fmt.bufPrint(buf, "PAT {X:0>2}", .{p}) catch "PATTERN",
         .sw_pat_clear => |p| std.fmt.bufPrint(buf, "PHRASE {X:0>2}", .{p + 1}) catch "PHRASE",
+        .pat_block => |b| std.fmt.bufPrint(buf, "PAT {X:0>2}", .{b.pat}) catch "PATTERN",
     };
 }
 
@@ -1146,6 +1191,12 @@ pub fn describe(rec: Record, buf: []u8) []const u8 {
         }) catch where,
         .sw_pat_clear => std.fmt.bufPrint(buf, "{s}  CLEARED ({X} rows)", .{
             where, valText(rec.before).len / 4,
+        }) catch where,
+        // XII: the VERB, because one snapshot record stands for a whole
+        // gesture and "which one" is the only thing the geometry cannot
+        // say for itself
+        .pat_block => |pb| std.fmt.bufPrint(buf, "{s}  BLOCK {s}", .{
+            where, pb.op.name(),
         }) catch where,
         // a chord edit reads as the table's two sizes — the popup line
         // names the CHORD via the scope column beside it

@@ -1,0 +1,595 @@
+//! THE MARK (XII) — the pattern grid's selection, as a pure movy-free
+//! reducer in the patedit mold: state lives with the caller
+//! (`hud.State` embeds a `Sel`), every verb is a function of state plus
+//! the grid's shape, and the tests run from the player root.
+//!
+//! THE MODEL, one sentence: **a block has an ANCHOR and a LEAD, and
+//! while it is FOLLOWING the lead is the cursor.** Arrows therefore
+//! need no special case — they move the cursor and the block grows
+//! behind it — and typing, transposing and playing all keep working
+//! while a block is being spanned. `lock` stops the following (ENTER,
+//! or any op running); the cursor is free again and the block stays
+//! where it is. Only ESC / Alt-U clear it.
+//!
+//! TWO WAYS IN, and they divide the labour:
+//!   Alt-B  free select — field-granular, so "just the volume column"
+//!          is a real block, the way IT's shift-arrows mark one.
+//!   Alt-D  THE LADDER — musical spans, always the WHOLE channel entry:
+//!          beat -> bar -> rest of the pattern -> channel -> side.
+//!          IT's own `Alt-D` ("quick mark n/2n/4n lines") with two
+//!          rungs grown on top, and the rungs are the TUNE's grid
+//!          (`PHiligt`), not a constant.
+//!
+//! THE SEAM (law 3): a block never crosses from IT columns to SID ones.
+//! The anchor picks the side and `runBounds` finds the maximal run of
+//! same-kind channels around it — a run, not a half, because the M7
+//! hybrid lets any channel be SID, so the two "sides" interleave in
+//! general. Inside one run every channel has the same field count,
+//! which is what makes the flattened column arithmetic below legal.
+
+const std = @import("std");
+const itf = @import("../it/format.zig");
+const patedit = @import("patedit.zig");
+
+pub const ColKind = patedit.ColKind;
+
+/// A cell address on the grid. `field` indexes the column kind's field
+/// list (patedit.fields), not a character position.
+pub const Pos = struct {
+    chan: usize = 0,
+    field: usize = 0,
+    row: usize = 0,
+};
+
+/// Everything about the grid a selection verb needs. Built at the call
+/// site from the live module so nothing here has to know what a Module
+/// is — the same reason patedit takes cells and not patterns.
+pub const Grid = struct {
+    rows: usize = 64,
+    chans: usize = 8,
+    sd_mask: u64 = 0,
+    /// The tune's own row grid (`Module.beatRows()` / `barRows()`).
+    beat: u8 = 4,
+    bar: u8 = 16,
+
+    pub fn kindOf(self: Grid, chan: usize) ColKind {
+        return patedit.kindOf(chan, self.sd_mask);
+    }
+
+    pub fn fieldCount(self: Grid, chan: usize) usize {
+        return patedit.fields(self.kindOf(chan)).len;
+    }
+};
+
+/// The maximal run of SAME-KIND channels containing `chan` — the block's
+/// world. Extending stops at its edges, which is the seam made into an
+/// arithmetic fact instead of a check scattered over the verbs.
+pub fn runBounds(g: Grid, chan: usize) struct { lo: usize, hi: usize } {
+    const n = @max(g.chans, 1);
+    const c = @min(chan, n - 1);
+    const kind = g.kindOf(c);
+    var lo = c;
+    while (lo > 0 and g.kindOf(lo - 1) == kind) lo -= 1;
+    var hi = c;
+    while (hi + 1 < n and g.kindOf(hi + 1) == kind) hi += 1;
+    return .{ .lo = lo, .hi = hi };
+}
+
+/// A normalized block, in the FLATTENED column space of its own run:
+/// `col = (chan - lo) * fields_per_chan + field`. Legal because a run
+/// is single-kind, and it turns "does this cell fall inside" into two
+/// range checks instead of a three-way case on first/middle/last
+/// channel.
+pub const Rect = struct {
+    row0: usize,
+    row1: usize,
+    col0: usize,
+    col1: usize,
+    lo: usize, // the run's first channel
+    hi: usize, // ... and its last
+    nf: usize, // fields per channel inside the run
+
+    pub fn rows(self: Rect) usize {
+        return self.row1 - self.row0 + 1;
+    }
+
+    pub fn cols(self: Rect) usize {
+        return self.col1 - self.col0 + 1;
+    }
+
+    /// How many CHANNELS the block touches — what the readout says,
+    /// because "3 channels" is a thing a musician can see and
+    /// "11 columns" is not.
+    pub fn chans(self: Rect) usize {
+        const c0 = self.col0 / self.nf;
+        const c1 = self.col1 / self.nf;
+        return c1 - c0 + 1;
+    }
+};
+
+/// Which rung of the ladder the mark stands on. `free` means it was
+/// spanned by hand, so Alt-D starts a fresh ladder from the cursor.
+pub const Rung = enum {
+    free,
+    beat,
+    bar,
+    rest,
+    chan,
+    side,
+
+    /// What Alt-D would do NEXT — the hint line's whole job, and the
+    /// reason a progressive gesture is discoverable instead of magic.
+    /// `null` = the top: the ladder is idempotent there rather than
+    /// wrapping, so hammering the key can never silently shrink a
+    /// block back to four rows.
+    pub fn next(self: Rung) ?Rung {
+        return switch (self) {
+            .free => .beat,
+            .beat => .bar,
+            .bar => .rest,
+            .rest => .chan,
+            .chan => .side,
+            .side => null,
+        };
+    }
+
+    pub fn name(self: Rung) []const u8 {
+        return switch (self) {
+            .free => "block",
+            .beat => "beat",
+            .bar => "bar",
+            .rest => "rest of pattern",
+            .chan => "channel",
+            .side => "side",
+        };
+    }
+};
+
+pub const Sel = struct {
+    on: bool = false,
+    /// The lead is the cursor while this is true (see the header).
+    following: bool = false,
+    anchor: Pos = .{},
+    lead: Pos = .{},
+    rung: Rung = .free,
+    /// Where the ladder was started, so rung 2 measures from the CURSOR
+    /// and not from rung 1's lead — otherwise every press would
+    /// compound and "bar" would mean "a bar past the beat".
+    root: Pos = .{},
+    /// WHICH pattern the block was made in. Opaque here — the reducer
+    /// never looks at it — but the caller stamps it and drops the mark
+    /// when it stops matching, because a block that survived browsing
+    /// would be a rectangle over content it never covered.
+    pat: usize = 0,
+
+    pub fn clear(self: *Sel) void {
+        self.* = .{};
+    }
+
+    pub fn lock(self: *Sel) void {
+        self.following = false;
+    }
+
+    /// Alt-B: anchor here and start following. Pressing it again while
+    /// following re-anchors — the cheapest way to say "no, from here".
+    pub fn begin(self: *Sel, g: Grid, cur: Pos) void {
+        const p = clampPos(g, cur);
+        self.* = .{
+            .on = true,
+            .following = true,
+            .anchor = p,
+            .lead = p,
+            .rung = .free,
+            .root = p,
+        };
+    }
+
+    /// The cursor moved. Only a FOLLOWING block hears it — a locked one
+    /// stays put while the cursor walks away to the paste target, which
+    /// is the half of the model text editors do not have.
+    pub fn follow(self: *Sel, g: Grid, cur: Pos) void {
+        if (!self.on or !self.following) return;
+        self.lead = clampToRun(g, self.anchor, cur);
+        self.rung = .free;
+    }
+
+    /// Alt-E: close the block at the cursor without ever following.
+    pub fn markEnd(self: *Sel, g: Grid, cur: Pos) void {
+        if (!self.on) {
+            self.begin(g, cur);
+            self.following = false;
+            return;
+        }
+        self.lead = clampToRun(g, self.anchor, cur);
+        self.following = false;
+        self.rung = .free;
+    }
+
+    /// Alt-D: step the ladder. A block that was spanned by hand (or no
+    /// block at all) starts a fresh one rooted at the cursor.
+    pub fn ladder(self: *Sel, g: Grid, cur: Pos) void {
+        const root = if (self.on and self.rung != .free) self.root else clampPos(g, cur);
+        const nxt = if (self.on) (self.rung.next() orelse self.rung) else .beat;
+        self.applyRung(g, root, nxt);
+    }
+
+    /// Alt-L: the whole channel, again the whole side — IT's own
+    /// "mark entire column/pattern", where our "pattern" is the SIDE
+    /// (law 3), because the other half is a different dialect.
+    pub fn markColumn(self: *Sel, g: Grid, cur: Pos) void {
+        const root = if (self.on and self.rung != .free) self.root else clampPos(g, cur);
+        const nxt: Rung = if (self.on and self.rung == .chan) .side else .chan;
+        self.applyRung(g, root, nxt);
+    }
+
+    fn applyRung(self: *Sel, g: Grid, root: Pos, rung: Rung) void {
+        const last_row = @max(g.rows, 1) - 1;
+        const run = runBounds(g, root.chan);
+        const nf = @max(g.fieldCount(root.chan), 1);
+        var a = root;
+        var l = root;
+        switch (rung) {
+            // the ladder is never field-granular: these are musical
+            // spans, and free select (Alt-B) is the surgical road
+            .free, .beat, .bar, .rest => {
+                a.field = 0;
+                l.field = nf - 1;
+                l.row = switch (rung) {
+                    .beat => beatEnd(root.row, g.beat, last_row),
+                    .bar => beatEnd(root.row, g.bar, last_row),
+                    else => last_row,
+                };
+            },
+            .chan => {
+                a.field = 0;
+                a.row = 0;
+                l.field = nf - 1;
+                l.row = last_row;
+            },
+            .side => {
+                a = .{ .chan = run.lo, .field = 0, .row = 0 };
+                l = .{ .chan = run.hi, .field = nf - 1, .row = last_row };
+            },
+        }
+        self.* = .{
+            .on = true,
+            .following = false,
+            .anchor = a,
+            .lead = l,
+            .rung = rung,
+            .root = root,
+        };
+    }
+
+    /// The block, normalized. Callers that draw or edit go through this
+    /// and never touch anchor/lead directly.
+    pub fn rect(self: Sel, g: Grid) ?Rect {
+        if (!self.on) return null;
+        const run = runBounds(g, self.anchor.chan);
+        const nf = @max(g.fieldCount(self.anchor.chan), 1);
+        const a_col = flatCol(self.anchor, run.lo, nf);
+        const l_col = flatCol(self.lead, run.lo, nf);
+        const last_row = @max(g.rows, 1) - 1;
+        return .{
+            .row0 = @min(@min(self.anchor.row, self.lead.row), last_row),
+            .row1 = @min(@max(self.anchor.row, self.lead.row), last_row),
+            .col0 = @min(a_col, l_col),
+            .col1 = @max(a_col, l_col),
+            .lo = run.lo,
+            .hi = run.hi,
+            .nf = nf,
+        };
+    }
+
+    /// Is this cell inside the block? The drawing pass asks once per
+    /// drawn cell, so it stays two comparisons and no allocation.
+    pub fn contains(self: Sel, g: Grid, chan: usize, field: usize, row: usize) bool {
+        const r = self.rect(g) orelse return false;
+        if (row < r.row0 or row > r.row1) return false;
+        if (chan < r.lo or chan > r.hi) return false;
+        const col = flatCol(.{ .chan = chan, .field = field }, r.lo, r.nf);
+        return col >= r.col0 and col <= r.col1;
+    }
+};
+
+fn flatCol(p: Pos, lo: usize, nf: usize) usize {
+    const c = if (p.chan > lo) p.chan - lo else 0;
+    return c * nf + @min(p.field, nf - 1);
+}
+
+fn clampPos(g: Grid, p: Pos) Pos {
+    const chan = @min(p.chan, @max(g.chans, 1) - 1);
+    return .{
+        .chan = chan,
+        .field = @min(p.field, @max(g.fieldCount(chan), 1) - 1),
+        .row = @min(p.row, @max(g.rows, 1) - 1),
+    };
+}
+
+/// The seam, enforced: a lead outside the anchor's run stops at the
+/// run's edge instead of jumping the fence.
+fn clampToRun(g: Grid, anchor: Pos, cur: Pos) Pos {
+    const p = clampPos(g, cur);
+    const run = runBounds(g, anchor.chan);
+    const chan = std.math.clamp(p.chan, run.lo, run.hi);
+    return .{
+        .chan = chan,
+        .field = @min(p.field, @max(g.fieldCount(chan), 1) - 1),
+        .row = p.row,
+    };
+}
+
+/// The last row of the grid unit `row` stands in — so a cursor sitting
+/// ON a boundary marks exactly one unit, and one sitting inside marks
+/// the tail of the one it is in. Ending AT the next boundary instead
+/// would hand back a block that straddles two beats, which is never
+/// what a musician means by "this beat".
+fn beatEnd(row: usize, unit: u8, last_row: usize) usize {
+    const u = @max(@as(usize, unit), 1);
+    return @min(row - (row % u) + u - 1, last_row);
+}
+
+// ------------------------------------------------------------------ tests
+
+const t = std.testing;
+
+const IT8 = Grid{ .rows = 64, .chans = 8, .sd_mask = 0, .beat = 4, .bar = 16 };
+
+test "XII: anchor and lead — following, then locked" {
+    var s = Sel{};
+    try t.expect(!s.on);
+    s.begin(IT8, .{ .chan = 2, .field = 1, .row = 10 });
+    try t.expect(s.on and s.following);
+
+    // while following, the lead IS the cursor
+    s.follow(IT8, .{ .chan = 3, .field = 0, .row = 14 });
+    var r = s.rect(IT8).?;
+    try t.expectEqual(@as(usize, 10), r.row0);
+    try t.expectEqual(@as(usize, 14), r.row1);
+    try t.expectEqual(@as(usize, 5), r.rows());
+    try t.expectEqual(@as(usize, 2), r.chans());
+
+    // ENTER locks: the cursor walks away, the block stays put
+    s.lock();
+    s.follow(IT8, .{ .chan = 7, .field = 0, .row = 40 });
+    r = s.rect(IT8).?;
+    try t.expectEqual(@as(usize, 14), r.row1);
+    try t.expectEqual(@as(usize, 2), r.chans());
+
+    // ESC is the only thing that ends it
+    s.clear();
+    try t.expect(!s.on);
+    try t.expectEqual(@as(?Rect, null), s.rect(IT8));
+}
+
+test "XII: the ladder walks the TUNE's grid and tops out" {
+    var s = Sel{};
+    const cur = Pos{ .chan = 1, .field = 2, .row = 6 };
+
+    // rung 1 — the beat the cursor stands in, ending where it ends
+    s.ladder(IT8, cur);
+    try t.expectEqual(Rung.beat, s.rung);
+    var r = s.rect(IT8).?;
+    try t.expectEqual(@as(usize, 6), r.row0);
+    try t.expectEqual(@as(usize, 7), r.row1);
+    // never field-granular: the whole channel entry, all five IT fields
+    try t.expectEqual(@as(usize, 5), r.cols());
+
+    // rung 2 measures from the ROOT, not from rung 1's lead
+    s.ladder(IT8, .{ .chan = 9, .field = 9, .row = 99 }); // cursor ignored
+    try t.expectEqual(Rung.bar, s.rung);
+    r = s.rect(IT8).?;
+    try t.expectEqual(@as(usize, 6), r.row0);
+    try t.expectEqual(@as(usize, 15), r.row1);
+
+    s.ladder(IT8, cur); // rest of the pattern
+    r = s.rect(IT8).?;
+    try t.expectEqual(@as(usize, 6), r.row0);
+    try t.expectEqual(@as(usize, 63), r.row1);
+
+    s.ladder(IT8, cur); // the whole channel
+    r = s.rect(IT8).?;
+    try t.expectEqual(@as(usize, 0), r.row0);
+    try t.expectEqual(@as(usize, 1), r.chans());
+
+    s.ladder(IT8, cur); // the whole side
+    try t.expectEqual(Rung.side, s.rung);
+    r = s.rect(IT8).?;
+    try t.expectEqual(@as(usize, 8), r.chans());
+
+    // ... and it STOPS there rather than wrapping back to four rows
+    s.ladder(IT8, cur);
+    try t.expectEqual(Rung.side, s.rung);
+    try t.expectEqual(@as(?Rung, null), s.rung.next());
+    try t.expectEqual(@as(usize, 8), s.rect(IT8).?.chans());
+
+    // a tune written in 3 marks in 3 (PHiligt is the file's, not ours)
+    const waltz = Grid{ .rows = 48, .chans = 4, .beat = 3, .bar = 12 };
+    var w = Sel{};
+    w.ladder(waltz, .{ .chan = 0, .field = 0, .row = 4 });
+    try t.expectEqual(@as(usize, 5), w.rect(waltz).?.row1); // rows 3..5
+    w.ladder(waltz, .{ .chan = 0, .field = 0, .row = 4 });
+    try t.expectEqual(@as(usize, 11), w.rect(waltz).?.row1);
+}
+
+test "XII: a block never crosses the seam" {
+    // channels 0-2 IT, 3-4 SID, 5-7 IT — the M7 hybrid interleaves, so
+    // the block's world is the RUN around the anchor, not a half
+    const hy = Grid{ .rows = 64, .chans = 8, .sd_mask = 0b11000, .beat = 4, .bar = 16 };
+
+    var s = Sel{};
+    s.begin(hy, .{ .chan = 1, .field = 0, .row = 0 });
+    s.follow(hy, .{ .chan = 7, .field = 0, .row = 8 }); // way past the wall
+    var r = s.rect(hy).?;
+    try t.expectEqual(@as(usize, 0), r.lo);
+    try t.expectEqual(@as(usize, 2), r.hi); // stopped at the last IT column
+    try t.expect(!s.contains(hy, 3, 0, 0)); // the SID side is untouched
+    try t.expect(s.contains(hy, 2, 0, 0));
+
+    // anchored on the SID side, the run is the two SID columns — and
+    // an SD channel has FOUR fields, not five, which is exactly why the
+    // flattened column arithmetic is per-run
+    var d = Sel{};
+    d.begin(hy, .{ .chan = 3, .field = 0, .row = 0 });
+    d.follow(hy, .{ .chan = 0, .field = 0, .row = 0 });
+    r = d.rect(hy).?;
+    try t.expectEqual(@as(usize, 3), r.lo);
+    try t.expectEqual(@as(usize, 4), r.hi);
+    try t.expectEqual(@as(usize, 4), r.nf);
+    try t.expect(!d.contains(hy, 2, 0, 0));
+
+    // "the whole side" is the run, and stops at the wall too
+    d.markColumn(hy, .{ .chan = 3, .field = 0, .row = 0 });
+    d.markColumn(hy, .{ .chan = 3, .field = 0, .row = 0 });
+    try t.expectEqual(Rung.side, d.rung);
+    try t.expectEqual(@as(usize, 2), d.rect(hy).?.chans());
+    try t.expect(!d.contains(hy, 5, 0, 0));
+}
+
+test "XII: contains walks fields, not whole channels" {
+    var s = Sel{};
+    // just the VOLUME column (IT field 2), four rows of it
+    s.begin(IT8, .{ .chan = 1, .field = 2, .row = 4 });
+    s.follow(IT8, .{ .chan = 1, .field = 2, .row = 7 });
+    try t.expect(s.contains(IT8, 1, 2, 4));
+    try t.expect(s.contains(IT8, 1, 2, 7));
+    try t.expect(!s.contains(IT8, 1, 1, 4)); // the ins column beside it
+    try t.expect(!s.contains(IT8, 1, 3, 4)); // ... and the fx column
+    try t.expect(!s.contains(IT8, 1, 2, 8)); // one row past the end
+    try t.expect(!s.contains(IT8, 2, 2, 4)); // the next channel
+
+    // spanning two channels fills the MIDDLE of the flattened run: from
+    // ch1's vol to ch2's ins is vol/fx/param + note/ins, not a column
+    // sliver of each
+    s.follow(IT8, .{ .chan = 2, .field = 1, .row = 4 });
+    try t.expect(s.contains(IT8, 1, 4, 4)); // ch1 param
+    try t.expect(s.contains(IT8, 2, 0, 4)); // ch2 note
+    try t.expect(s.contains(IT8, 2, 1, 4)); // ch2 ins
+    try t.expect(!s.contains(IT8, 2, 2, 4)); // ... and no further
+    try t.expect(!s.contains(IT8, 1, 1, 4)); // nor back before the start
+}
+
+test "XII: the hint line's next rung" {
+    try t.expectEqualStrings("beat", (Rung.free.next().?).name());
+    try t.expectEqualStrings("bar", (Rung.beat.next().?).name());
+    try t.expectEqualStrings("rest of pattern", (Rung.bar.next().?).name());
+    try t.expectEqualStrings("channel", (Rung.rest.next().?).name());
+    try t.expectEqualStrings("side", (Rung.chan.next().?).name());
+    try t.expectEqual(@as(?Rung, null), Rung.side.next());
+}
+
+// ------------------------------------------------------- the clipboard
+
+/// THE CLIPBOARD's SHAPE (XII phase 2). The cells live in a buffer the
+/// caller owns — a whole side of a 256-row pattern is sixteen thousand
+/// of them, which is not something the UI state should carry — and this
+/// says how to read it: `buf[r * chans + c]`, with `col0..col1` naming
+/// the FIELD window in the same flattened space `Rect` uses.
+///
+/// THE PASTE LAW: a clip remembers WHICH FIELDS it holds, and paste
+/// lands them on those same fields. The cursor supplies the row and the
+/// channel, never the field — so a volume column cannot land in an
+/// effect column, and "paste" never has to ask what you meant.
+pub const Clip = struct {
+    rows: usize = 0,
+    chans: usize = 0,
+    col0: usize = 0, // clip-local flattened column (see Rect)
+    col1: usize = 0,
+    nf: usize = 0, // fields per channel — the kind's field count
+    kind: ColKind = .it,
+
+    pub fn empty(self: Clip) bool {
+        return self.rows == 0 or self.chans == 0;
+    }
+
+    /// Is this clip-local (channel, field) part of what was copied?
+    /// The middle channels of a multi-channel clip are full; only the
+    /// first and last are cut short, which is the flattened space's
+    /// whole point.
+    pub fn holds(self: Clip, c: usize, f: usize) bool {
+        if (self.nf == 0) return false;
+        const col = c * self.nf + f;
+        return col >= self.col0 and col <= self.col1;
+    }
+};
+
+/// Copy ONE field across. Paste is a per-field merge and never a cell
+/// assignment: the fields outside the clip's window must survive it.
+pub fn copyField(dst: itf.Cell, src: itf.Cell, f: patedit.Field) itf.Cell {
+    var o = dst;
+    switch (f) {
+        .note => o.note = src.note,
+        .ins => o.ins = src.ins,
+        // the volume column is a PAIR (command + parameter) and moves
+        // as one — half of it would be a different command
+        .vol => {
+            o.volcmd = src.volcmd;
+            o.volparam = src.volparam;
+        },
+        .fx => o.fx = src.fx,
+        .param => o.fxparam = src.fxparam,
+    }
+    return o;
+}
+
+pub fn clearField(c: itf.Cell, f: patedit.Field) itf.Cell {
+    return copyField(c, .{}, f);
+}
+
+/// Is this field unwritten? MIX PASTE's whole question — it fills the
+/// gaps and leaves everything that is already playing alone.
+pub fn fieldEmpty(c: itf.Cell, f: patedit.Field) bool {
+    return switch (f) {
+        .note => c.note == 0,
+        .ins => c.ins == 0,
+        .vol => c.volcmd == .none,
+        .fx => c.fx == 0,
+        .param => c.fxparam == 0,
+    };
+}
+
+test "XII: paste is a per-field merge, and vol moves as a pair" {
+    const src = itf.Cell{ .note = 49, .ins = 3, .volcmd = .vol, .volparam = 40, .fx = 7, .fxparam = 0x12 };
+    const dst = itf.Cell{ .note = 61, .ins = 9 };
+
+    // one field at a time — everything else survives
+    var o = copyField(dst, src, .note);
+    try t.expectEqual(@as(u8, 49), o.note);
+    try t.expectEqual(@as(u8, 9), o.ins); // untouched
+
+    // the volume PAIR travels together
+    o = copyField(dst, src, .vol);
+    try t.expectEqual(itf.VolCmd.vol, o.volcmd);
+    try t.expectEqual(@as(u8, 40), o.volparam);
+    try t.expectEqual(@as(u8, 61), o.note);
+
+    // fx and its param are separate fields (the cursor stops on both)
+    o = copyField(dst, src, .fx);
+    try t.expectEqual(@as(u8, 7), o.fx);
+    try t.expectEqual(@as(u8, 0), o.fxparam);
+
+    // clear is the same road with an empty source
+    o = clearField(src, .vol);
+    try t.expectEqual(itf.VolCmd.none, o.volcmd);
+    try t.expectEqual(@as(u8, 0), o.volparam);
+    try t.expectEqual(@as(u8, 49), o.note);
+
+    // ... and MIX PASTE's question
+    try t.expect(fieldEmpty(dst, .vol));
+    try t.expect(!fieldEmpty(dst, .note));
+    try t.expect(!fieldEmpty(src, .fx));
+}
+
+test "XII: a clip remembers which fields it holds" {
+    // two IT channels, from ch0's VOL to ch1's INS
+    const c = Clip{ .rows = 4, .chans = 2, .nf = 5, .col0 = 2, .col1 = 1 * 5 + 1, .kind = .it };
+    try t.expect(!c.empty());
+    try t.expect(!c.holds(0, 0)); // ch0 note — before the window
+    try t.expect(!c.holds(0, 1)); // ch0 ins
+    try t.expect(c.holds(0, 2)); // ch0 vol — the start
+    try t.expect(c.holds(0, 4)); // ch0 param
+    try t.expect(c.holds(1, 0)); // ch1 note
+    try t.expect(c.holds(1, 1)); // ch1 ins — the end
+    try t.expect(!c.holds(1, 2)); // ch1 vol — past it
+    try t.expect((Clip{}).empty());
+}

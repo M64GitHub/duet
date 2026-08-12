@@ -358,6 +358,11 @@ pub const ORDERS_CAP: usize = 256;
 /// reservation is ~6 KB.
 pub const PATTERNS_CAP: usize = 256;
 
+/// The most rows one IT pattern can hold — the loader's own bound
+/// (`rows > 256` is Corrupt), named so the editors can size a stack
+/// buffer against the same number the format guarantees.
+pub const ROWS_MAX: usize = 256;
+
 /// THE SLOT LAW's pattern ADDRESS SPACE (M27): `$00-$FD`, because
 /// `$FE` is `+++` and `$FF` is `---` in the orderlist, so those two
 /// numbers can never name a pattern. The byte's own rail minus its two
@@ -398,6 +403,15 @@ pub const Module = struct {
     tempo: u8 = 125,
     pan_sep: u8 = 128,
     pwd: u8 = 0,
+    /// IT's `PHiligt` pair — the editor's row grid, saved with the tune
+    /// (minor = the beat, major = the bar), and stored here VERBATIM:
+    /// the loader used to skip both while the writer emitted a constant
+    /// 4/16, which held byte-identity only because the corpus agrees.
+    /// XII gave them a job — the mark ladder's rungs are this grid, so
+    /// a tune written in 3 marks in 3 — but read them through
+    /// `beatRows`/`barRows`, never raw: a file may carry 0.
+    hilight_minor: u8 = 4,
+    hilight_major: u8 = 16,
     chan_pan: [MAX_CHANNELS]u8 = @splat(32),
     chan_vol: [MAX_CHANNELS]u8 = @splat(64),
     orders: []u8 = &.{}, // 0xFE = skip (+++), 0xFF = end (---)
@@ -417,6 +431,17 @@ pub const Module = struct {
         const gpa = self.gpa;
         self.arena.deinit();
         gpa.destroy(self);
+    }
+
+    /// The row grid the EDITOR draws and the mark ladder steps, with
+    /// IT's own defaults standing in for a file that saved zeros. The
+    /// stored bytes stay untouched so a resave is still byte-identical.
+    pub fn beatRows(self: *const Module) u8 {
+        return if (self.hilight_minor == 0) 4 else self.hilight_minor;
+    }
+
+    pub fn barRows(self: *const Module) u8 {
+        return if (self.hilight_major == 0) 16 else self.hilight_major;
     }
 
     /// A fresh, saveable song, **the way Impulse Tracker opens** (M27

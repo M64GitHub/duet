@@ -39,6 +39,8 @@ test {
     _ = @import("ui/screens.zig"); // THE SCREEN LIST — rungs + the pair
     _ = @import("ui/widgets.zig"); // the form kit reducer
     _ = @import("ui/patedit.zig"); // the pattern editor reducer
+    _ = @import("ui/patsel.zig"); // THE MARK (XII) — the grid's selection
+    _ = @import("ui/opspick.zig"); // ... and its ops picker (XII.3)
     _ = @import("ui/fxpick.zig"); // ... and THE FX PICKER's lists + rules
     _ = @import("ui/ordedit.zig"); // the song screen: orders + channels
     _ = @import("ui/seqedit.zig"); // ... and the SWM face: the sequence keys

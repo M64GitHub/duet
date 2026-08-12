@@ -37,8 +37,11 @@ pub fn write(gpa: std.mem.Allocator, mod: *const itf.Module) Error![]u8 {
     // ------------------------------------------------------------ header
     try out.appendSlice(gpa, "IMPM");
     try name(gpa, &out, mod.name, 26);
-    try out.append(gpa, 4); // pattern highlight: minor beat
-    try out.append(gpa, 16); // major beat (cosmetic; not in Module)
+    // pattern highlight (PHiligt): the tune's own grid since XII —
+    // loaded verbatim, written back verbatim. A hand-built Module
+    // carries the 4/16 that used to be hardcoded here.
+    try out.append(gpa, mod.hilight_minor);
+    try out.append(gpa, mod.hilight_major);
     try u16le(gpa, &out, @intCast(mod.orders.len));
     try u16le(gpa, &out, @intCast(n_ins));
     try u16le(gpa, &out, @intCast(n_smp));

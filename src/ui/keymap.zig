@@ -141,6 +141,30 @@ pub const Action = enum {
     /// it. Alt+Up/Down, matching the zone jump's axis-for-axis logic.
     it_chans_more,
     it_chans_less,
+    /// THE MARK (XII) — IT's own block keys, on the alt letters DUET
+    /// had never spent. A block is a STATE, not a mode: it is visible,
+    /// it survives the cursor walking away, and ESC is always the way
+    /// out. See SELECTION-PLAN.md for the laws.
+    mark_begin, // Alt-B: anchor here, the block follows the cursor
+    mark_end, // Alt-E: close it at the cursor
+    mark_ladder, // Alt-D: beat > bar > rest > channel > side
+    mark_column, // Alt-L: the whole channel, again the whole side
+    mark_clear, // Alt-U: unmark (ESC does it too)
+    /// ... and what runs ON a block (XII phase 2). IT's letters again,
+    /// and the same rule as the marks: the whole vocabulary was free.
+    block_copy, // Alt-C
+    block_cut, // Alt-Z
+    block_paste, // Alt-P
+    block_mix, // Alt-M: only into empty fields
+    block_semi_up, // Alt-Q / SHIFT+RIGHT
+    block_semi_down, // Alt-A / SHIFT+LEFT
+    block_oct_up, // Alt-Shift-Q / SHIFT+UP
+    block_oct_down, // Alt-Shift-A / SHIFT+DOWN
+    block_set_ins, // Alt-S: re-voice the block to the current instrument
+    /// THE OPS PICKER (XII.3) — the menu m64 asked for. It runs on the
+    /// block if there is one, and marks the side if there is not, so
+    /// the scope is always something you can SEE before you pick.
+    pattern_ops,
 };
 
 /// Non-character keys the layout can bind (mirrors the movy KeyTypes
@@ -171,6 +195,13 @@ pub const SpecialKey = enum {
 pub const InKey = union(enum) {
     char: u8, // printable ASCII (case-sensitive)
     ctrl: u8, // Ctrl+letter, lowercase 'a'..'z'
+    // THE ALT LETTERS (XII): IT spends all 26 of them on the pattern
+    // grid's block verbs, and DUET had bound none — the whole space was
+    // free. They arrive as movy's `.AltChar`, so they never touch the
+    // piano or a text field, and `alt_shift` is the second row IT uses
+    // for the octave twins of Alt+Q/Alt+A.
+    alt: u8, // Alt+printable, lowercase
+    alt_shift: u8, // Alt+Shift+printable, lowercase
     special: SpecialKey,
 };
 
@@ -188,6 +219,12 @@ pub const Keymap = struct {
     /// bigger stride". Widening the table costs 70 bytes and opens the
     /// punctuation space for every future binding.
     ctrls: [96]?Action = @splat(null),
+    /// Alt+PRINTABLE and its shifted row, indexed the same way. Two
+    /// tables rather than one with a flag: `action` is a lookup, and a
+    /// lookup that has to branch on a modifier is a switch pretending
+    /// to be an index.
+    alts: [96]?Action = @splat(null),
+    alt_shifts: [96]?Action = @splat(null),
     specials: std.EnumArray(SpecialKey, ?Action) =
         std.EnumArray(SpecialKey, ?Action).initFill(null),
     /// primary binding text per action (footer hints: the FIRST key)
@@ -216,6 +253,11 @@ pub const Keymap = struct {
         return switch (k) {
             .char => |ch| if (ch < 128) self.chars[ch] else null,
             .ctrl => |ch| if (ch >= 0x20 and ch < 0x7f) self.ctrls[ch - 0x20] else null,
+            .alt => |ch| if (ch >= 0x20 and ch < 0x7f) self.alts[ch - 0x20] else null,
+            .alt_shift => |ch| if (ch >= 0x20 and ch < 0x7f)
+                self.alt_shifts[ch - 0x20]
+            else
+                null,
             .special => |s| self.specials.get(s),
         };
     }
@@ -244,6 +286,20 @@ pub const Keymap = struct {
             if (slot != a) continue;
             const ch: u8 = @intCast(i + 0x20);
             acc.add(prettyToken("", .{ .ctrl = ch }, &pretty_buf));
+        }
+        for (self.alts, 0..) |slot, i| {
+            if (slot != a) continue;
+            const ch: u8 = @intCast(i + 0x20);
+            @memcpy(tok_buf[0..4], "alt+");
+            tok_buf[4] = ch;
+            acc.add(prettyToken(tok_buf[0..5], .{ .alt = ch }, &pretty_buf));
+        }
+        for (self.alt_shifts, 0..) |slot, i| {
+            if (slot != a) continue;
+            const ch: u8 = @intCast(i + 0x20);
+            @memcpy(tok_buf[0..10], "alt+shift+");
+            tok_buf[10] = ch;
+            acc.add(prettyToken(tok_buf[0..11], .{ .alt_shift = ch }, &pretty_buf));
         }
         var it_s = self.specials.iterator();
         while (it_s.next()) |e| {
@@ -279,6 +335,12 @@ pub const Keymap = struct {
         for (&self.ctrls) |*slot| {
             if (slot.* == a) slot.* = null;
         }
+        for (&self.alts) |*slot| {
+            if (slot.* == a) slot.* = null;
+        }
+        for (&self.alt_shifts) |*slot| {
+            if (slot.* == a) slot.* = null;
+        }
         var it_s = self.specials.iterator();
         while (it_s.next()) |e| {
             if (e.value.* == a) e.value.* = null;
@@ -303,6 +365,12 @@ pub const Keymap = struct {
                 .char => |ch| self.chars[ch] = a,
                 .ctrl => |ch| if (ch >= 0x20 and ch < 0x7f) {
                     self.ctrls[ch - 0x20] = a;
+                },
+                .alt => |ch| if (ch >= 0x20 and ch < 0x7f) {
+                    self.alts[ch - 0x20] = a;
+                },
+                .alt_shift => |ch| if (ch >= 0x20 and ch < 0x7f) {
+                    self.alt_shifts[ch - 0x20] = a;
                 },
                 .special => |s| self.specials.set(s, a),
             }
@@ -447,6 +515,22 @@ fn parseKey(tok: []const u8) Error!InKey {
             return .{ .ctrl = std.ascii.toLower(ch) };
         }
     }
+    // "alt+x" and "alt+shift+x" — the block verbs (XII). The alt F-keys
+    // and the alt arrows matched in the table above, so what reaches
+    // here is one printable character. Both rows are kitty-only by
+    // physics: legacy input spells alt as an ESC prefix, which no
+    // parser can tell from Escape followed by typing — the same deal
+    // Shift+SPACE and the ctrl punctuation already have. The ORIGINAL
+    // byte again, so alt++ stays distinct from alt+=; a letter folds to
+    // lowercase because the SHIFT row is a table of its own.
+    if (lower.len == 5 and std.mem.startsWith(u8, lower, "alt+")) {
+        const ch = tok[4];
+        if (ch >= 0x20 and ch < 0x7f) return .{ .alt = std.ascii.toLower(ch) };
+    }
+    if (lower.len == 11 and std.mem.startsWith(u8, lower, "alt+shift+")) {
+        const ch = tok[10];
+        if (ch >= 0x20 and ch < 0x7f) return .{ .alt_shift = std.ascii.toLower(ch) };
+    }
     return error.BadKeyToken;
 }
 
@@ -572,6 +656,31 @@ const DEFAULT_BINDINGS = [_]struct { Action, []const u8 }{
     .{ .zone_next, "alt+right" },
     .{ .it_chans_more, "alt+up" },
     .{ .it_chans_less, "alt+down" },
+    // THE MARK (XII): Impulse Tracker's own block keys, letter for
+    // letter (schism's helptext, "Block Functions"). Nothing had to
+    // move to make room — DUET had bound the alt F-row and the alt
+    // arrows, and not one alt LETTER.
+    .{ .mark_begin, "alt+b" },
+    .{ .mark_end, "alt+e" },
+    .{ .mark_ladder, "alt+d" },
+    .{ .mark_column, "alt+l" },
+    .{ .mark_clear, "alt+u" },
+    // ... and the ops. Alt-Q/Alt-A are IT's transpose pair and
+    // Alt-Shift-Q/A its octave twins; SHIFT+arrows does the same thing
+    // on the pattern page, because m64's LSDJ law says a value answers
+    // SHIFT+arrows and a marked block is just a bigger value.
+    .{ .block_copy, "alt+c" },
+    .{ .block_cut, "alt+z" },
+    .{ .block_paste, "alt+p" },
+    .{ .block_mix, "alt+m" },
+    .{ .block_semi_up, "alt+q" },
+    .{ .block_semi_down, "alt+a" },
+    .{ .block_oct_up, "alt+shift+q" },
+    .{ .block_oct_down, "alt+shift+a" },
+    .{ .block_set_ins, "alt+s" },
+    // ^P is free, and the one letter everybody already reads as
+    // "the command list" (m64's own suggestion)
+    .{ .pattern_ops, "ctrl+p" },
 };
 
 pub fn default() Keymap {
@@ -652,6 +761,24 @@ pub fn describe(a: Action) []const u8 {
         .zone_next => "jump to the NEXT zone",
         .it_chans_more => "IT CHANNELS +1",
         .it_chans_less => "IT CHANNELS -1",
+        // the help column is 21 characters wide past the key, and a
+        // truncated hint teaches nothing — the three lines under the
+        // list on the PATTERN page carry the rest of the sentence
+        .mark_begin => "mark from here",
+        .mark_end => "end the block here",
+        .mark_ladder => "beat>bar>rest>ch>side",
+        .mark_column => "the whole channel",
+        .mark_clear => "unmark (ESC too)",
+        .block_copy => "copy the block",
+        .block_cut => "cut the block",
+        .block_paste => "paste at the cursor",
+        .block_mix => "paste into gaps only",
+        .block_semi_up => "block +1 semitone",
+        .block_semi_down => "block -1 semitone",
+        .block_oct_up => "block +1 octave",
+        .block_oct_down => "block -1 octave",
+        .block_set_ins => "block: set instrument",
+        .pattern_ops => "the command list",
     };
 }
 
@@ -722,6 +849,21 @@ const Raw = struct {
     zone_next: ?[]const u8 = null,
     it_chans_more: ?[]const u8 = null,
     it_chans_less: ?[]const u8 = null,
+    mark_begin: ?[]const u8 = null,
+    mark_end: ?[]const u8 = null,
+    mark_ladder: ?[]const u8 = null,
+    mark_column: ?[]const u8 = null,
+    mark_clear: ?[]const u8 = null,
+    block_copy: ?[]const u8 = null,
+    block_cut: ?[]const u8 = null,
+    block_paste: ?[]const u8 = null,
+    block_mix: ?[]const u8 = null,
+    block_semi_up: ?[]const u8 = null,
+    block_semi_down: ?[]const u8 = null,
+    block_oct_up: ?[]const u8 = null,
+    block_oct_down: ?[]const u8 = null,
+    block_set_ins: ?[]const u8 = null,
+    pattern_ops: ?[]const u8 = null,
 };
 
 pub const LoadError = error{ KeymapParse, BadKeyToken, OutOfMemory };
@@ -1019,4 +1161,61 @@ test "space token and alternatives parse" {
     try km.bind(.help, "h,H");
     try std.testing.expectEqual(Action.help, km.action(.{ .char = 'H' }).?);
     try std.testing.expectEqual(@as(?Action, null), km.action(.{ .char = '?' }));
+}
+
+test "XII: the alt letters are their own row, and THE MARK lives there" {
+    var km = default();
+    // THE FINDING THAT SHAPED XII: DUET bound the alt F-keys and the
+    // alt arrows, and not one alt LETTER — so IT's block vocabulary
+    // (which spends all 26) could land whole, with nothing moved out of
+    // its way. These five are IT's own, letter for letter.
+    try std.testing.expectEqual(Action.mark_begin, km.action(.{ .alt = 'b' }).?);
+    try std.testing.expectEqual(Action.mark_end, km.action(.{ .alt = 'e' }).?);
+    try std.testing.expectEqual(Action.mark_ladder, km.action(.{ .alt = 'd' }).?);
+    try std.testing.expectEqual(Action.mark_column, km.action(.{ .alt = 'l' }).?);
+    try std.testing.expectEqual(Action.mark_clear, km.action(.{ .alt = 'u' }).?);
+    try std.testing.expectEqualStrings("ALT+D", km.label(.mark_ladder));
+    // the SHIFTED row holds exactly IT's octave pair — Alt-Q/Alt-A move
+    // a semitone, their shifted twins an octave, and the two rows are
+    // different keys rather than one key with a flag
+    try std.testing.expectEqual(Action.block_semi_up, km.action(.{ .alt = 'q' }).?);
+    try std.testing.expectEqual(Action.block_oct_up, km.action(.{ .alt_shift = 'q' }).?);
+    try std.testing.expectEqual(Action.block_semi_down, km.action(.{ .alt = 'a' }).?);
+    try std.testing.expectEqual(Action.block_oct_down, km.action(.{ .alt_shift = 'a' }).?);
+    try std.testing.expectEqualStrings("ALT+SHIFT+Q", km.label(.block_oct_up));
+    // ... and the bare letters are all still the piano's
+    try std.testing.expectEqual(@as(?Action, null), km.action(.{ .char = 'd' }));
+
+    const bare_b = km.action(.{ .char = 'b' });
+    try km.bind(.help, "alt+b,alt+shift+q");
+    try std.testing.expectEqual(Action.help, km.action(.{ .alt = 'b' }).?);
+    try std.testing.expectEqual(Action.help, km.action(.{ .alt_shift = 'q' }).?);
+    // two ROWS, not one row with a flag: taking alt+shift+q for `help`
+    // left alt+q exactly where it was (IT's semitone), and taking alt+b
+    // left alt+shift+b unbound
+    try std.testing.expectEqual(Action.block_semi_up, km.action(.{ .alt = 'q' }).?);
+    try std.testing.expectEqual(@as(?Action, null), km.action(.{ .alt_shift = 'b' }));
+    // ... and the bare letter is untouched — it still belongs to the
+    // piano and the FX alphabet, which is the whole reason alt got its
+    // own KeyType instead of a flag on .Char
+    try std.testing.expectEqual(bare_b, km.action(.{ .char = 'b' }));
+    try std.testing.expectEqualStrings("ALT+B", km.label(.help));
+
+    // the alt F-row and the alt arrows still parse as their specials —
+    // "alt+f9" is six characters, the letter row is five
+    try std.testing.expectEqual(Action.chan_mute, km.action(.{ .special = .alt_f9 }).?);
+    try std.testing.expectEqual(Action.zone_next, km.action(.{ .special = .alt_right }).?);
+
+    // taking a key relabels whoever lost it, through the new tables too
+    try km.bind(.stop, "alt+b");
+    try std.testing.expectEqual(Action.stop, km.action(.{ .alt = 'b' }).?);
+    try std.testing.expectEqualStrings("ALT+SHIFT+Q", km.label(.help));
+
+    // and a layout file can spell both rows
+    const gpa = std.testing.allocator;
+    const over = try loadSlice(gpa,
+        \\.{ .undo = "alt+u", .redo = "alt+shift+u" }
+    );
+    try std.testing.expectEqual(Action.undo, over.action(.{ .alt = 'u' }).?);
+    try std.testing.expectEqual(Action.redo, over.action(.{ .alt_shift = 'u' }).?);
 }

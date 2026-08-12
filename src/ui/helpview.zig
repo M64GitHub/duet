@@ -22,21 +22,33 @@ const TextCanvas = @import("canvas.zig").TextCanvas;
 /// claiming which presentation you tested).
 pub const BODY_W: usize = 78;
 
-pub const N_PAGES: u8 = 7;
+pub const N_PAGES: u8 = 8;
 const NAMES = [N_PAGES][]const u8{
-    "GLOBAL", "PROJ", "SONG", "PATTERN", "INS", "MIXER", "VIZ",
+    "GLOBAL", "PROJ", "SONG", "PATTERN", "BLOCK", "INS", "MIXER", "VIZ",
 };
 
 /// The help page a view jumps to when '?' opens (GLOBAL is one ◀ away).
+///
+/// XII gave the pattern page a SECOND destination: with a block marked,
+/// '?' lands on BLOCK instead. The mark's vocabulary is a page's worth
+/// of keys on its own, and the jump is what makes it findable without
+/// already knowing it is there — the same trick that put you on
+/// PATTERN in the first place.
 pub fn pageIndexFor(p: hud.Page) u8 {
     return switch (p) {
         .project => 1,
         .song, .song_swm => 2,
         .pattern => 3,
-        .instruments => 4,
-        .mixer, .mixer_fx => 5,
-        .visualizer => 6,
+        .instruments => 5,
+        .mixer, .mixer_fx => 6,
+        .visualizer => 7,
     };
+}
+
+/// ... and the same question with the block state folded in.
+pub fn pageIndexForState(st: *const hud.State) u8 {
+    if (st.page() == .pattern and st.sel.on) return 4;
+    return pageIndexFor(st.page());
 }
 
 /// A CLIPPED, MEASURING WINDOW onto the popup's body — and the reason a
@@ -212,7 +224,7 @@ fn drawBody(
         // the MIXER page joined them in M32: the strips on the left,
         // the send FX on the right (the instruments page's own seam —
         // left is the thing, right is what you do to it)
-        0, 2, 3, 4, 5 => rx,
+        0, 2, 3, 4, 5, 6 => rx,
         else => 0,
     };
     switch (page) {
@@ -220,10 +232,11 @@ fn drawBody(
         1 => drawProject(p, km, lx, lw, 0),
         2 => drawSong(p, lx, rx, 0),
         3 => drawPattern(p, km, lx, lw, rx, 0),
-        4 => drawInstruments(p, km, lx, lw, rx, rw, 0),
+        4 => drawBlock(p, km, lx, rx, 0),
+        5 => drawInstruments(p, km, lx, lw, rx, rw, 0),
         // the mixer page is literal keys but for the ZONE JUMP, which is
         // a real bindable action and renders off the live keymap (IX.7)
-        5 => drawVolfx(p, km, lx, lw, rx, 0),
+        6 => drawVolfx(p, km, lx, lw, rx, 0),
         else => drawViz(p, lx, 0),
     }
 }
@@ -463,6 +476,22 @@ fn drawPattern(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, rx: usize, 
     y += 1;
     p.str(rx, y, "the vibrato amplitude", theme.text_dim, theme.bg);
     y += 2;
+    // THE MARK (XII). IT's block keys, and the two sentences that make
+    // the state legible: how the block grows, and how it ends.
+    sec(p, rx, y, "A BLOCK (the BLOCK page)");
+    y += 1;
+    kv(p, rx, y, 30, km, .mark_begin);
+    y += 1;
+    kv(p, rx, y, 30, km, .mark_ladder);
+    y += 1;
+    kv(p, rx, y, 30, km, .pattern_ops);
+    y += 1;
+    p.str(rx, y, "the whole vocabulary is one", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(rx, y, "page over: mark something and", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(rx, y, "'?' lands on it.", theme.text_dim, theme.bg);
+    y += 2;
     sec(p, rx, y, "SW COLUMNS (.swm)");
     y += 1;
     fixed(p, rx, y, "+  -", "THIS column's phrase");
@@ -472,6 +501,74 @@ fn drawPattern(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, rx: usize, 
     p.str(rx, y, "the column IS the pattern;", theme.text_dim, theme.bg);
     y += 1;
     p.str(rx, y, "the header shows its number.", theme.text_dim, theme.bg);
+}
+
+/// THE BLOCK PAGE (XII.3) — the mark's whole vocabulary, on a page of
+/// its own because it IS a page's worth, and '?' lands here whenever a
+/// block is up. Left is how you get one, right is what you do to it.
+fn drawBlock(p: *Pane, km: *const kb.Keymap, lx: usize, rx: usize, top: usize) void {
+    var y = top;
+    sec(p, lx, y, "THE MARK (a block)");
+    y += 1;
+    for ([_]kb.Action{ .mark_begin, .mark_ladder, .mark_column, .mark_end, .mark_clear }) |a| {
+        kv(p, lx, y, 30, km, a);
+        y += 1;
+    }
+    p.str(lx, y, "MARKING = still following the", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(lx, y, "cursor; ENTER holds it, then", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(lx, y, "the cursor walks off freely.", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(lx, y, "A block stays on ONE side of", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(lx, y, "the IT/SID seam.", theme.text_dim, theme.bg);
+    y += 2;
+    y = top;
+    sec(p, rx, y, "ON THE BLOCK");
+    y += 1;
+    kv(p, rx, y, 30, km, .pattern_ops);
+    y += 1;
+    p.str(rx, y, "  ^P lists them all, with their", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(rx, y, "  keys; no block = the whole", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(rx, y, "  side, marked so you see it.", theme.text_dim, theme.bg);
+    y += 1;
+    for ([_]kb.Action{
+        .block_copy,  .block_cut,
+        .block_paste, .block_mix,
+        .block_set_ins,
+    }) |a| {
+        kv(p, rx, y, 30, km, a);
+        y += 1;
+    }
+    fixed(p, rx, y, "ALT+Q/A", "semitone +/-");
+    y += 1;
+    fixed(p, rx, y, "+SHIFT", "... an octave");
+    y += 1;
+    fixed(p, rx, y, "SHIFT+..", "arrows do both too");
+    y += 1;
+    fixed(p, rx, y, "DEL", "clear the block");
+    y += 1;
+    fixed(p, rx, y, "^P only", "interpolate, reverse, roll");
+    y += 1;
+    p.str(rx, y, "paste lands on the FIELDS it", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(rx, y, "was cut from: the cursor gives", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(rx, y, "the row and the channel only.", theme.text_dim, theme.bg);
+    y += 2;
+    sec(p, rx, y, "ROWS (with no block)");
+    y += 1;
+    fixed(p, rx, y, "DEL BKSP", "delete row, pull up");
+    y += 1;
+    fixed(p, rx, y, "INS", "insert row, push down");
+    y += 1;
+    fixed(p, rx, y, "SH+BKSP", "... the same insert");
+    y += 1;
+    fixed(p, rx, y, "ALT+ them", "the whole pattern row");
+    y += 2;
 }
 
 fn drawSong(p: *Pane, lx: usize, rx: usize, top: usize) void {

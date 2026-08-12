@@ -181,6 +181,8 @@ const filedialog = @import("ui/filedialog.zig");
 const screens = @import("ui/screens.zig");
 const widgets = @import("ui/widgets.zig");
 const patedit = @import("ui/patedit.zig");
+const patsel = @import("ui/patsel.zig"); // THE MARK (XII)
+const opspick = @import("ui/opspick.zig"); // ... and its ops picker (XII.3)
 const swiedit = @import("ui/swiedit.zig");
 const smpedit = @import("ui/smpedit.zig");
 const insedit = @import("ui/insedit.zig");
@@ -1460,6 +1462,9 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             // the same reason: the CLI is where an A/B is run from (s64)
             if (sid_quality) |q| sess.rig.quality = q;
             defer sess.deinitContent(allocator);
+            // the clipboard outlives every document in the session, so
+            // it is freed with the SESSION and not with the content
+            defer if (sess.clip_buf.len > 0) allocator.free(sess.clip_buf);
             // a launch with no song gets the DUET TEMPLATE: an untitled
             // module with channels 05-07 reserved as SID voices 1-3 —
             // every new song is born a duet. Loose .swi args land in
@@ -1576,6 +1581,20 @@ fn movyToInKey(k: anytype) ?keymap.InKey {
             const ch: u8 = if (b >= 1 and b <= 26) 'a' + b - 1 else b;
             break :blk if (ch >= 0x20 and ch < 0x7f) .{ .ctrl = ch } else null;
         } else null,
+        // THE ALT LETTERS (XII). movy hands them over as their own
+        // type, the way it always has for Ctrl+printable — so an alt
+        // chord cannot be mistaken for typing on its way through the
+        // cascade, and an UNBOUND one lands on nothing instead of on
+        // the piano. Kitty-protocol terminals only; the SDL window
+        // synthesizes the same key.
+        .AltChar => if (k.sequence.len > 0 and
+            k.sequence[0] >= 0x20 and k.sequence[0] < 0x7f)
+            (if (k.shift)
+                keymap.InKey{ .alt_shift = k.sequence[0] }
+            else
+                keymap.InKey{ .alt = k.sequence[0] })
+        else
+            null,
         // movy carries alt on F-keys since s29 (CSI 20;3~ = Alt+F9 —
         // kitty and xterm alike); legacy bare sequences leave it false.
         // s63 took the other two modifier rows for the IT F-row (^F2
@@ -3051,6 +3070,7 @@ fn drawPage(canvas: *canvas_mod.TextCanvas, st: *hud.State, km: *const keymap.Ke
     if (st.goto_popup) hud.drawGotoPopup(canvas, st);
     if (st.undo_popup) hud.drawUndoPopup(canvas, st);
     if (st.fx_popup) hud.drawFxPopup(canvas, st);
+    if (st.ops_popup) hud.drawOpsPopup(canvas, st, km);
     if (st.import_popup) insview.drawImportPopup(canvas, st);
     if (st.seed_popup) insview.drawSeedPopup(canvas, st);
     if (st.help_open) helpview.draw(canvas, st, km);
@@ -3626,6 +3646,11 @@ fn initSwmView(st: *hud.State, sm: *const swmod.SwModule) void {
 }
 
 fn syncPattern(st: *hud.State) void {
+    // THE MARK belongs to the pattern it was made in (XII): browsing
+    // away drops it rather than leaving a block hanging over content it
+    // never covered. Every road that changes `pattern_idx` ends here,
+    // which is why the check lives here and not on the browse keys.
+    if (st.sel.on and st.sel.pat != st.pattern_idx) st.sel.clear();
     if (st.unityOn()) {
         // unity grid: the IT geometry rules the row axis; the three SW
         // tracks are appended as extra columns. POLY extends the axis to
@@ -3702,8 +3727,606 @@ fn patternStep(st: *hud.State, dir: i2, hop: ?usize) void {
     st.cursor_field = p.idx;
 }
 
+// ------------------------------------------------ THE MARK's block ops
+
+/// Every block verb takes the same road (XII phase 2): take a PRIVATE
+/// copy of the pattern's cells, mutate the copy, swap it in, and record
+/// ONE `pat_block` snapshot. That is II.2's snapshot class — a 500-cell
+/// paste undoes as the gesture it was instead of as 500 records, and the
+/// history line says which verb ran. It costs a pattern-sized copy per
+/// op out of the module arena (which never frees); the alternative was
+/// per-cell records, and CAP_RECORDS is 256, so a whole-side op would
+/// have evicted the history it belongs to.
+fn blockBegin(sess: *Session, st: *hud.State) ?[]itf.Cell {
+    const m = sess.module orelse return null;
+    if (st.pattern_idx >= m.patterns.len) return null;
+    m.materializePattern(st.pattern_idx) catch {
+        st.setStatus("out of memory - the pattern could not be created");
+        return null;
+    };
+    const pat = &m.patterns[st.pattern_idx];
+    const copy = m.arena.allocator().alloc(itf.Cell, pat.cells.len) catch {
+        st.setStatus("out of memory - the block op did not run");
+        return null;
+    };
+    @memcpy(copy, pat.cells);
+    return copy;
+}
+
+fn blockCommit(sess: *Session, st: *hud.State, cells: []itf.Cell, op: undo.BlockOp) bool {
+    const m = sess.module orelse return false;
+    const pat = &m.patterns[st.pattern_idx];
+    // A VERB THAT CHANGED NOTHING OWES NO RECORD. Transposing a block
+    // with no notes in it, reversing an empty one, pasting a clip that
+    // lands entirely past the end — all of them used to leave an undo
+    // step that undid nothing, which is the same lie as counting a roll
+    // sixty-three times. The copy is already made and the arena cannot
+    // take it back; a wasted 24 KB is the cheaper mistake.
+    if (std.mem.eql(u8, std.mem.sliceAsBytes(cells), std.mem.sliceAsBytes(pat.cells)))
+        return false;
+    const before = pat.*;
+    // SAME LENGTH as the block it replaces, so the publish is a pointer
+    // swap the audio thread cannot read into trouble (materialize's own
+    // rule, and the reason no op here may resize).
+    pat.* = .{ .rows = before.rows, .cells = cells };
+    sess.undo.closeRun(); // its own gesture, both sides
+    sess.undo.push(
+        .{ .it_pattern = @intCast(st.pattern_idx) },
+        .{ .pat_block = .{ .pat = @intCast(st.pattern_idx), .op = op } },
+        .{ .pat_geo = .{ .rows = before.rows, .cells = before.cells } },
+        .{ .pat_geo = .{ .rows = pat.rows, .cells = pat.cells } },
+        undoRun(st),
+    );
+    sess.undo.closeRun();
+    st.dirty = true;
+    return true;
+}
+
+/// The block's cells, in the pattern's own coordinates. Columns are the
+/// grid's; `colChan` is the one conversion, exactly as the walker does
+/// it — an SD block's columns are nowhere near their channel numbers.
+fn blockCell(st: *const hud.State, cells: []itf.Cell, row: usize, col: usize) ?*itf.Cell {
+    const chan = st.colChan(col) orelse return null;
+    if (chan >= itf.MAX_CHANNELS) return null;
+    const i = row * itf.MAX_CHANNELS + chan;
+    return if (i < cells.len) &cells[i] else null;
+}
+
+/// COPY (Alt-C) — and the first half of CUT. Fills the session
+/// clipboard from the marked block; the buffer is allocated once and
+/// kept, so a copy never fails for want of memory after the first.
+fn blockCopy(sess: *Session, st: *hud.State, allocator: std.mem.Allocator) bool {
+    const g = st.selGrid();
+    const r = st.sel.rect(g) orelse return false;
+    const m = sess.module orelse return false;
+    if (st.pattern_idx >= m.patterns.len) return false;
+    const pat = &m.patterns[st.pattern_idx];
+
+    const c0 = r.col0 / r.nf;
+    const c1 = r.col1 / r.nf;
+    const chans = c1 - c0 + 1;
+    const need = r.rows() * chans;
+    if (sess.clip_buf.len < need) {
+        const grown = allocator.alloc(itf.Cell, need) catch {
+            st.setStatus("out of memory - nothing was copied");
+            return false;
+        };
+        if (sess.clip_buf.len > 0) allocator.free(sess.clip_buf);
+        sess.clip_buf = grown;
+    }
+    var i: usize = 0;
+    var row = r.row0;
+    while (row <= r.row1) : (row += 1) {
+        var c = c0;
+        while (c <= c1) : (c += 1) {
+            const chan = st.colChan(r.lo + c) orelse 0;
+            sess.clip_buf[i] = pat.at(row, chan);
+            i += 1;
+        }
+    }
+    sess.clip = .{
+        .rows = r.rows(),
+        .chans = chans,
+        // rebased to the clip's own first channel
+        .col0 = r.col0 - c0 * r.nf,
+        .col1 = r.col1 - c0 * r.nf,
+        .nf = r.nf,
+        .kind = g.kindOf(r.lo),
+    };
+    st.clip = sess.clip; // the header chip's copy (cells stay session-side)
+    return true;
+}
+
+/// PASTE (Alt-P) and MIX PASTE (Alt-M). The clip lands with its
+/// top-left at the CURSOR, on the fields it was cut from — the cursor
+/// supplies the row and the column, never the field, which is what
+/// keeps a volume column out of an effect column.
+fn blockPaste(sess: *Session, st: *hud.State, mix: bool) bool {
+    if (st.page() != .pattern) return false;
+    const clip = sess.clip;
+    if (clip.empty()) {
+        st.setStatus("nothing on the clipboard - ALT+C copies a block");
+        return true;
+    }
+    const g = st.selGrid();
+    const at_col = st.cursorCol();
+    if (g.kindOf(at_col) != clip.kind) {
+        st.setStatus(if (clip.kind == .it)
+            "the clipboard holds IT columns - the cursor is on a SID one"
+        else
+            "the clipboard holds SID columns - the cursor is on an IT one");
+        return true;
+    }
+    const cells = blockBegin(sess, st) orelse return true;
+    const run = patsel.runBounds(g, at_col);
+    var clipped = false;
+    var r: usize = 0;
+    while (r < clip.rows) : (r += 1) {
+        const row = st.cursor_row + r;
+        if (row >= st.n_rows) {
+            clipped = true;
+            break;
+        }
+        var c: usize = 0;
+        while (c < clip.chans) : (c += 1) {
+            const col = at_col + c;
+            // the seam again: a paste stops at the run's edge for the
+            // same reason a block never spans it
+            if (col > run.hi) {
+                clipped = true;
+                break;
+            }
+            const dst = blockCell(st, cells, row, col) orelse continue;
+            const src = sess.clip_buf[r * clip.chans + c];
+            var f: usize = 0;
+            while (f < clip.nf) : (f += 1) {
+                if (!clip.holds(c, f)) continue;
+                const fld = patedit.fieldAt(clip.kind, f);
+                // MIX fills the gaps and leaves what is playing alone
+                if (mix and !patsel.fieldEmpty(dst.*, fld)) continue;
+                dst.* = patsel.copyField(dst.*, src, fld);
+            }
+        }
+    }
+    if (!blockCommit(sess, st, cells, if (mix) .mix else .paste)) {
+        st.setStatus(if (mix)
+            "MIX PASTE: every field it would fill is already taken"
+        else
+            "PASTE: nothing landed - the cursor is past the end");
+        return true;
+    }
+    var buf: [96]u8 = undefined;
+    st.setStatus(std.fmt.bufPrint(&buf, "{s} {d} ROWS x {d} CH{s}", .{
+        if (mix) "MIXED" else "PASTED",
+        @min(clip.rows, st.n_rows - @min(st.cursor_row, st.n_rows - 1)),
+        clip.chans,
+        if (clipped) " - clipped at the end" else "",
+    }) catch "PASTED");
+    return true;
+}
+
+/// The in-place verbs: everything that rewrites the marked cells and
+/// needs no clipboard. One loop, because they differ only in what they
+/// do to a field.
+fn blockRun(sess: *Session, st: *hud.State, op: undo.BlockOp, arg: i16) bool {
+    if (st.page() != .pattern) return false;
+    const g = st.selGrid();
+    const r = st.sel.rect(g) orelse {
+        st.setStatus("no block - ALT+B marks one, ALT+D ladders one");
+        return true;
+    };
+    const kind = g.kindOf(r.lo);
+    const cells = blockBegin(sess, st) orelse return true;
+    var touched: usize = 0;
+    var row = r.row0;
+    while (row <= r.row1) : (row += 1) {
+        var col = r.lo;
+        while (col <= r.hi) : (col += 1) {
+            const dst = blockCell(st, cells, row, col) orelse continue;
+            var f: usize = 0;
+            while (f < r.nf) : (f += 1) {
+                if (!st.sel.contains(g, col, f, row)) continue;
+                const fld = patedit.fieldAt(kind, f);
+                switch (op) {
+                    .clear, .cut => {
+                        if (!patsel.fieldEmpty(dst.*, fld)) touched += 1;
+                        dst.* = patsel.clearField(dst.*, fld);
+                    },
+                    // the pitch verbs only ever touch a NOTE, whatever
+                    // else the block covers — an instrument number is
+                    // not a semitone away from anything
+                    .transpose, .octave => {
+                        if (fld != .note) continue;
+                        if (blockNote(dst.*, kind, arg)) |n| {
+                            dst.* = n;
+                            touched += 1;
+                        }
+                    },
+                    .set_ins => {
+                        if (fld != .ins) continue;
+                        const v: u8 = @intCast(@max(arg, 0) & 0xFF);
+                        if (v == 0 or dst.note == 0) continue; // a number needs a note
+                        dst.ins = v;
+                        touched += 1;
+                    },
+                    else => {},
+                }
+            }
+        }
+    }
+    var buf: [96]u8 = undefined;
+    if (!blockCommit(sess, st, cells, op)) {
+        st.setStatus(std.fmt.bufPrint(&buf, "{s}: nothing in the block to change", .{
+            op.name(),
+        }) catch "nothing to change");
+        return true;
+    }
+    st.setStatus(std.fmt.bufPrint(&buf, "BLOCK {s}: {d} ROWS x {d} CH", .{
+        op.name(), r.rows(), r.chans(),
+    }) catch "BLOCK");
+    return true;
+}
+
+/// THE SHAPE OPS (XII.3) — the verbs that reorder a block's ROWS
+/// rather than rewrite its cells one at a time. They all read a
+/// column's block rows into one buffer, transform that, and write back
+/// only the FIELDS the block covers, so "reverse just the volume
+/// column" means exactly what it says.
+fn blockShapeOp(sess: *Session, st: *hud.State, op: undo.BlockOp) bool {
+    if (st.page() != .pattern) return false;
+    const g = st.selGrid();
+    const r = st.sel.rect(g) orelse {
+        st.setStatus("no block - ALT+B marks one, ALT+D ladders one");
+        return true;
+    };
+    const n = r.rows();
+    if (n < 2) {
+        st.setStatus("a one-row block has no shape to change");
+        return true;
+    }
+    const kind = g.kindOf(r.lo);
+    const cells = blockBegin(sess, st) orelse return true;
+    var src: [itf.ROWS_MAX]itf.Cell = undefined;
+    var out: [itf.ROWS_MAX]itf.Cell = undefined;
+    var col = r.lo;
+    while (col <= r.hi) : (col += 1) {
+        // read the column's block rows
+        var i: usize = 0;
+        while (i < n) : (i += 1) {
+            src[i] = if (blockCell(st, cells, r.row0 + i, col)) |p| p.* else .{};
+        }
+        @memset(out[0..n], .{});
+        switch (op) {
+            .reverse => for (0..n) |k| {
+                out[k] = src[n - 1 - k];
+            },
+            // ONE transform per direction. Rolling down used to be
+            // "roll up n-1 times", which was clever and wrong: every
+            // call commits, so a 64-row block cost 63 undo records and
+            // 63 pattern-sized copies (m64 hit it immediately).
+            .roll_up => for (0..n) |k| {
+                out[k] = src[(k + 1) % n]; // the top wraps to the bottom
+            },
+            .roll_down => for (0..n) |k| {
+                out[k] = src[(k + n - 1) % n]; // ... and back the other way
+            },
+            .interp => {
+                for (0..n) |k| out[k] = src[k];
+                interpColumn(out[0..n], src[0..n], st, g, col, kind);
+            },
+            else => {},
+        }
+        // ... and back, but only where the block actually reaches
+        i = 0;
+        while (i < n) : (i += 1) {
+            const dst = blockCell(st, cells, r.row0 + i, col) orelse continue;
+            var f: usize = 0;
+            while (f < r.nf) : (f += 1) {
+                if (!st.sel.contains(g, col, f, r.row0 + i)) continue;
+                dst.* = patsel.copyField(dst.*, out[i], patedit.fieldAt(kind, f));
+            }
+        }
+    }
+    var buf: [96]u8 = undefined;
+    if (!blockCommit(sess, st, cells, op)) {
+        st.setStatus(std.fmt.bufPrint(&buf, "{s}: nothing in the block to change", .{
+            op.name(),
+        }) catch "nothing to change");
+        return true;
+    }
+    st.setStatus(std.fmt.bufPrint(&buf, "BLOCK {s}: {d} ROWS x {d} CH", .{
+        op.name(), n, r.chans(),
+    }) catch "BLOCK");
+    return true;
+}
+
+/// INTERPOLATE one column: a straight line from the block's first
+/// value to its last, per field. The rule that makes it safe is
+/// "BOTH ENDS OR NOTHING" — a ramp needs two numbers, and inventing
+/// one of them would write notes nobody played.
+fn interpColumn(
+    out: []itf.Cell,
+    src: []const itf.Cell,
+    st: *const hud.State,
+    g: patsel.Grid,
+    col: usize,
+    kind: patedit.ColKind,
+) void {
+    const n = src.len;
+    if (n < 3) return; // the ends ARE the block: nothing between them
+    const a = src[0];
+    const b = src[n - 1];
+    var f: usize = 0;
+    while (f < patedit.fields(kind).len) : (f += 1) {
+        const fld = patedit.fieldAt(kind, f);
+        if (!st.sel.contains(g, col, f, 0) and
+            !st.sel.contains(g, col, f, st.cursor_row)) {}
+        const pair: ?struct { lo: i32, hi: i32 } = switch (fld) {
+            .note => if (a.note >= 1 and a.note <= 120 and b.note >= 1 and b.note <= 120)
+                .{ .lo = a.note, .hi = b.note }
+            else
+                null,
+            .ins => if (a.ins != 0 and b.ins != 0) .{ .lo = a.ins, .hi = b.ins } else null,
+            .vol => if (a.volcmd != .none and b.volcmd != .none)
+                .{ .lo = a.volparam, .hi = b.volparam }
+            else
+                null,
+            .param => if (a.fx != 0 and b.fx != 0) .{ .lo = a.fxparam, .hi = b.fxparam } else null,
+            // an effect LETTER is not a number: there is nothing
+            // between A and G to land on
+            .fx => null,
+        };
+        const p = pair orelse continue;
+        var k: usize = 1;
+        while (k + 1 < n) : (k += 1) {
+            const num = (p.hi - p.lo) * @as(i32, @intCast(k));
+            const den: i32 = @intCast(n - 1);
+            // round to nearest, so a ramp does not lean one way
+            const step = @divTrunc(num * 2 + (if (num < 0) -den else den), den * 2);
+            const v: u8 = @intCast(std.math.clamp(p.lo + step, 0, 255));
+            switch (fld) {
+                .note => out[k].note = v,
+                .ins => out[k].ins = v,
+                .vol => {
+                    out[k].volcmd = a.volcmd;
+                    out[k].volparam = v;
+                },
+                .param => {
+                    if (out[k].fx == 0) out[k].fx = a.fx;
+                    out[k].fxparam = v;
+                },
+                .fx => {},
+            }
+        }
+    }
+}
+
+/// One cell's pitch, moved. The two dialects keep their own note
+/// spaces (SD stores SW bytes, `sw = it - 12`), so the shift goes
+/// through patedit's rails rather than a bare add — and a marker
+/// (===/^^^/~~~) is never a pitch.
+fn blockNote(c: itf.Cell, kind: patedit.ColKind, delta: i16) ?itf.Cell {
+    var o = c;
+    const d: i16 = delta;
+    switch (kind) {
+        .it => {
+            if (o.note < 1 or o.note > 120) return null;
+            o.note = @intCast(std.math.clamp(@as(i16, o.note) + d, 1, 120));
+        },
+        .sd => {
+            if (o.note < 1 or o.note > 0x5F) return null; // markers/note-FX
+            o.note = @intCast(std.math.clamp(@as(i16, o.note) + d, 1, 0x5F));
+        },
+    }
+    return if (o.note == c.note) null else o;
+}
+
+// ------------------------------------------------ THE OPS PICKER (XII.3)
+
+/// Open it. **With no block, opening MARKS the side the cursor is on**
+/// — so the scope is never invisible: you see exactly what the verb
+/// will hit before you pick one. Backing out with ESC takes that mark
+/// away again (a menu that leaves a selection behind has edited your
+/// screen), while running something keeps it, because the next verb
+/// almost always means the same block.
+fn opsOpen(st: *hud.State) void {
+    if (st.page() != .pattern) return;
+    st.ops = .{};
+    if (!st.sel.on) {
+        st.sel.markColumn(st.selGrid(), st.selCursor()); // the channel...
+        st.sel.markColumn(st.selGrid(), st.selCursor()); // ... then the side
+        st.sel.pat = st.pattern_idx;
+        st.ops.marked = true;
+    }
+    st.ops_popup = true;
+}
+
+fn opsClose(st: *hud.State, cancelled: bool) void {
+    st.ops_popup = false;
+    if (cancelled and st.ops.marked) st.sel.clear();
+    st.ops.marked = false;
+}
+
+/// Run one picked op. Every entry lands on a verb that already exists —
+/// the picker is a second road to the same implementation, never a
+/// second implementation.
+fn opsRun(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    op: opspick.Op,
+) void {
+    switch (op) {
+        .copy => {
+            if (blockCopy(sess, st, allocator)) {
+                var cb: [72]u8 = undefined;
+                st.setStatus(std.fmt.bufPrint(&cb, "COPIED {d} ROWS x {d} CH", .{
+                    sess.clip.rows, sess.clip.chans,
+                }) catch "COPIED");
+            }
+        },
+        .cut => {
+            if (blockCopy(sess, st, allocator)) _ = blockRun(sess, st, .cut, 0);
+        },
+        .paste => _ = blockPaste(sess, st, false),
+        .mix => _ = blockPaste(sess, st, true),
+        .clear => _ = blockRun(sess, st, .clear, 0),
+        .semi_up => _ = blockRun(sess, st, .transpose, 1),
+        .semi_down => _ = blockRun(sess, st, .transpose, -1),
+        .oct_up => _ = blockRun(sess, st, .octave, 12),
+        .oct_down => _ = blockRun(sess, st, .octave, -12),
+        .set_ins => _ = blockRun(
+            sess,
+            st,
+            .set_ins,
+            @intCast(st.stampFor(patedit.kindOf(st.cursor_chan, st.sid_mask))),
+        ),
+        .interpolate => _ = blockShapeOp(sess, st, .interp),
+        .reverse => _ = blockShapeOp(sess, st, .reverse),
+        .roll_up => _ = blockShapeOp(sess, st, .roll_up),
+        .roll_down => _ = blockShapeOp(sess, st, .roll_down),
+    }
+}
+
+/// The picker's own keys, while it is up. It owns the keyboard: a menu
+/// that let the grid keep typing underneath would be a mode nobody
+/// could see the edge of.
+fn opsKey(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    k: anytype,
+) bool {
+    if (!st.ops_popup) return false;
+    if (k.event != .Press and k.event != .Repeat) return true;
+    switch (k.type) {
+        .Escape => opsClose(st, true),
+        .Up => st.ops.move(12, -1),
+        .Down => st.ops.move(12, 1),
+        .PageUp => st.ops.move(12, -12),
+        .PageDown => st.ops.move(12, 12),
+        .Home => st.ops.move(12, -999),
+        .End => st.ops.move(12, 999),
+        .Backspace => st.ops.backspace(),
+        .Enter => {
+            const sel = st.ops.selected() orelse return true;
+            opsClose(st, false);
+            opsRun(allocator, sess, st, sel.op);
+        },
+        .Char => if (k.sequence.len == 1) st.ops.type_(k.sequence[0]),
+        else => {},
+    }
+    return true;
+}
+
+/// THE ROW VERBS (XII, m64's ask) — IT's `Ins`/`Del` pair, scoped to
+/// the CHANNEL, because a note that leaves its instrument and effect
+/// behind is not a phrase. BACKSPACE and SHIFT+BACKSPACE are the same
+/// two on m64's reflex; ALT+INS/DEL widen them to the whole pattern
+/// row, exactly as IT spells it.
+///
+/// And the one context rule: **with a block up, DEL clears the block.**
+/// Two meanings for one key, told apart by the most visible thing on
+/// the screen — which is the kind of context you can look at rather
+/// than remember.
+fn patternRowVerbs(sess: *Session, st: *hud.State, k: anytype) bool {
+    if (k.event != .Press and k.event != .Repeat) return false;
+    if (st.page() != .pattern or st.module == null) return false;
+    const insert = switch (k.type) {
+        .Insert => true,
+        .Backspace => k.shift,
+        .Delete => false,
+        else => return false,
+    };
+    // BOTH delete keys, not just DEL: an exception carved into one of a
+    // pair that means the same thing everywhere else is a rule nobody
+    // would ever find.
+    if (!insert and st.sel.on) return blockRun(sess, st, .clear, 0);
+    if (!st.edit_mode) return false;
+    const whole_row = k.alt;
+    const cells = blockBegin(sess, st) orelse return true;
+    const last = @max(st.n_rows, 1) - 1;
+    const from = @min(st.cursor_row, last);
+    var col: usize = 0;
+    const n_cols = if (whole_row) st.used_chans else 1;
+    while (col < n_cols) : (col += 1) {
+        const c = if (whole_row) col else st.cursorCol();
+        const chan = st.colChan(c) orelse continue;
+        if (chan >= itf.MAX_CHANNELS) continue;
+        if (insert) {
+            // push down; the last row falls off the end (IT's own)
+            var r = last;
+            while (r > from) : (r -= 1) {
+                cells[r * itf.MAX_CHANNELS + chan] = cells[(r - 1) * itf.MAX_CHANNELS + chan];
+            }
+            cells[from * itf.MAX_CHANNELS + chan] = .{};
+        } else {
+            var r = from;
+            while (r < last) : (r += 1) {
+                cells[r * itf.MAX_CHANNELS + chan] = cells[(r + 1) * itf.MAX_CHANNELS + chan];
+            }
+            cells[last * itf.MAX_CHANNELS + chan] = .{};
+        }
+    }
+    if (!blockCommit(sess, st, cells, if (insert) .row_ins else .row_del)) {
+        st.setStatus("the rows here are already empty");
+        return true;
+    }
+    var buf: [80]u8 = undefined;
+    st.setStatus(std.fmt.bufPrint(&buf, "{s} ROW {X:0>2} - {s}", .{
+        if (insert) "INSERTED" else "DELETED",
+        from,
+        if (whole_row) "the whole pattern row" else "this channel",
+    }) catch "ROW");
+    return true;
+}
+
+/// THE MARK's five verbs (XII). Each is one call into the reducer plus
+/// the receipt it owes the glass — the block itself is pure state, so
+/// there is nothing here but routing.
+fn markVerb(st: *hud.State, act: keymap.Action, km: *const keymap.Keymap) bool {
+    if (st.page() != .pattern) return false;
+    const g = st.selGrid();
+    const cur = st.selCursor();
+    var buf: [96]u8 = undefined;
+    switch (act) {
+        .mark_begin => {
+            st.sel.begin(g, cur);
+            st.sel.pat = st.pattern_idx; // the block belongs to THIS pattern
+            st.setStatus("MARK from here - arrows span it, ENTER holds it");
+            return true;
+        },
+        .mark_clear => {
+            const had = st.sel.on;
+            st.sel.clear();
+            st.setStatus(if (had) "unmarked" else "no block to unmark");
+            return true;
+        },
+        .mark_end => st.sel.markEnd(g, cur),
+        .mark_ladder => st.sel.ladder(g, cur),
+        .mark_column => st.sel.markColumn(g, cur),
+        else => return false,
+    }
+    st.sel.pat = st.pattern_idx;
+    const r = st.sel.rect(g) orelse return true;
+    // the LADDER announces its own next rung — the whole reason a
+    // progressive gesture is discoverable instead of magic. The key
+    // comes off the LIVE map, so a re-bound layout still tells the
+    // truth (the s63 rule).
+    st.setStatus(if (st.sel.rung.next()) |nxt|
+        std.fmt.bufPrint(&buf, "MARK {d} ROWS x {d} CH - {s} again -> {s}", .{
+            r.rows(), r.chans(), km.label(.mark_ladder), nxt.name(),
+        }) catch "MARK"
+    else
+        std.fmt.bufPrint(&buf, "MARK {d} ROWS x {d} CH - the whole side, the ladder's top", .{
+            r.rows(), r.chans(),
+        }) catch "MARK");
+    return true;
+}
+
 /// Pattern-screen cursor keys. Returns true when the key was consumed.
 fn patternNav(st: *hud.State, k: anytype) bool {
+    defer if (st.sel.following) st.sel.follow(st.selGrid(), st.selCursor());
     switch (k.type) {
         .Up => st.cursor_row = if (st.cursor_row > 0) st.cursor_row - 1 else 0,
         .Down => {
@@ -7968,6 +8591,20 @@ fn applyUndoRecord(
                     pat.* = .{ .rows = g.rows, .cells = g.cells };
                     syncPattern(st);
                 },
+                // THE MARK's ops (XII) ride the same snapshot road —
+                // one record for the whole block, restored by the same
+                // pointer swap. Nothing here had to learn a new way to
+                // write a pattern, which is why the op is in the ADDR
+                // and not in a second mechanism.
+                .pat_block => {
+                    const g = switch (v) {
+                        .pat_geo => |g| g,
+                        else => return,
+                    };
+                    if (g.rows == 0 or g.cells.len < @as(usize, g.rows) * itf.MAX_CHANNELS) return;
+                    pat.* = .{ .rows = g.rows, .cells = g.cells };
+                    syncPattern(st);
+                },
                 else => return,
             }
         },
@@ -8454,6 +9091,7 @@ fn groupNeedsCycle(recs: []const undo.Record) bool {
     for (recs) |r| {
         if (r.addr == .pat_len or r.addr == .rack_del) return true;
         if (r.addr == .pat_clear) return true; // VIII.5, the same swap
+        if (r.addr == .pat_block) return true; // XII, the same swap again
     }
     return false;
 }
@@ -9100,6 +9738,16 @@ fn patternShiftEdit(
         else => return false,
     };
     if (!st.edit_mode) return false;
+    // A MARKED BLOCK IS JUST A BIGGER VALUE (XII): m64's LSDJ law says
+    // SHIFT+arrows changes the value under the cursor, and when a block
+    // is up, "under the cursor" is the block. Same law, same keys, one
+    // undo record — and it is IT's Alt-Q/Alt-A pair by another road.
+    if (st.sel.on) return blockRun(
+        sess,
+        st,
+        if (delta == 1 or delta == -1) .transpose else .octave,
+        delta,
+    );
     switch (editTarget(st, sess)) {
         .none => return false,
         .sw_cell => |t| {
@@ -9130,6 +9778,14 @@ fn patternShiftEdit(
 const Session = struct {
     proj: ?project.Project = null,
     module: ?*itf.Module = null,
+    /// THE MARK's clipboard (XII). The shape lives in `clip`, the cells
+    /// in a buffer allocated on the FIRST copy and kept for the session
+    /// — a whole side of a 256-row pattern is 16k cells, which belongs
+    /// on the heap and not in the UI state. It outlives documents on
+    /// purpose: copying a phrase out of one tune and into another is
+    /// the point of having a clipboard at all.
+    clip: patsel.Clip = .{},
+    clip_buf: []itf.Cell = &.{},
     sw_module: ?*swmod.SwModule = null,
     swi_pool: SwiPool = .{},
     /// THE PER-SLOT LOAD's destination (VIII.3b): the global rack index
@@ -13801,6 +14457,11 @@ fn runSession(
                         }
                         continue;
                     }
+                    // THE OPS PICKER (XII.3): modal like its siblings —
+                    // it takes the WHOLE keyboard, which is what lets it
+                    // spend bare letters on a filter while the grid
+                    // underneath keeps every letter it owns
+                    if (opsKey(allocator, sess, &st, k)) continue;
                     // pattern-length popup (modal): digit entry, ENTER
                     // applies through the device-stopped cycle
                     // THE FX PICKER (IV.5): fully modal, the popup order
@@ -14050,6 +14711,16 @@ fn runSession(
                         st.confirm_pat_until = 0;
                     if (k.type == .Escape) {
                         if (k.event != .Press) continue; // a held ESC never quits
+                        // THE MARK (XII): ESC is always the way out of a
+                        // block, and it takes precedence over the quit
+                        // gate — the ESC-ambush rule says what you SEE
+                        // is what the key does, and a marked block is
+                        // the most visible thing on the screen.
+                        if (st.page() == .pattern and st.sel.on) {
+                            st.sel.clear();
+                            st.setStatus("unmarked");
+                            continue;
+                        }
                         if (quit_armed) {
                             quit = true;
                         } else {
@@ -14244,6 +14915,26 @@ fn runSession(
                     // instrument (VII.3) — the same key, a different
                     // field, tried first because the picker declines
                     // .ins anyway and this reads in plan order
+                    // ... but a block that is still FOLLOWING claims the
+                    // key first (XII): ENTER holds the mark where it
+                    // stands, and the cursor goes back to being free.
+                    // It is the one gesture that has to outrank the
+                    // picker, because it is the way OUT of a state the
+                    // whole grid is currently wearing.
+                    if (k.type == .Enter and k.event == .Press and
+                        st.page() == .pattern and st.sel.following)
+                    {
+                        st.sel.lock();
+                        var mb: [72]u8 = undefined;
+                        const g = st.selGrid();
+                        st.setStatus(if (st.sel.rect(g)) |r|
+                            std.fmt.bufPrint(&mb, "MARK held: {d} ROWS x {d} CH", .{
+                                r.rows(), r.chans(),
+                            }) catch "MARK held"
+                        else
+                            "MARK held");
+                        continue;
+                    }
                     if (k.type == .Enter and k.event == .Press and
                         st.page() == .pattern and
                         (insJump(sess, &st) or openFxPicker(sess, &st))) continue;
@@ -14266,6 +14957,7 @@ fn runSession(
                     // screen-local structural keys, then configurable actions
                     const consumed = switch (st.page()) {
                         .pattern => patternShiftEdit(&st, sess, rig, player_inst, &jam_hold, k) or
+                            patternRowVerbs(sess, &st, k) or
                             patternNav(&st, k),
                         .song => songNav(allocator, sess, &st, player_inst, sw_player, engine, rig, sid_ok, &audio_ok, k, cols),
                         .song_swm => swmSongNav(sess, &st, k),
@@ -14481,7 +15173,7 @@ fn runSession(
                                 st.help_open = true;
                                 // jump to the current view's page (m64);
                                 // GLOBAL sits one LEFT away
-                                st.help_page = helpview.pageIndexFor(st.page());
+                                st.help_page = helpview.pageIndexForState(&st);
                             },
                             .open_file => dlg.openFor(.any, sessFileMode(sess), &cfg),
                             .open_instrument => dlg.openFor(.swi, sessFileMode(sess), &cfg),
@@ -14539,6 +15231,44 @@ fn runSession(
                             // so the one implementation answers here too
                             .zone_prev, .zone_next, .it_chans_more, .it_chans_less => _ =
                                 altArrow(allocator, sess, &st, engine, rig, sid_ok, &audio_ok, act, &km),
+                            // THE MARK (XII) — pattern page only; every
+                            // other screen lets the chord fall through
+                            // to nothing, which is what an unbound alt
+                            // letter has always done
+                            .mark_begin, .mark_end, .mark_ladder, .mark_column, .mark_clear => _ =
+                                markVerb(&st, act, &km),
+                            // ... and what runs ON the block. COPY is
+                            // the only one that writes nothing, so it
+                            // is the only one outside blockRun.
+                            .block_copy => {
+                                if (st.page() != .pattern) continue;
+                                if (!st.sel.on) {
+                                    st.setStatus("no block - ALT+B marks one, ALT+D ladders one");
+                                } else if (blockCopy(sess, &st, allocator)) {
+                                    var cb: [72]u8 = undefined;
+                                    st.setStatus(std.fmt.bufPrint(&cb, "COPIED {d} ROWS x {d} CH", .{
+                                        sess.clip.rows, sess.clip.chans,
+                                    }) catch "COPIED");
+                                }
+                            },
+                            .block_cut => {
+                                if (st.page() != .pattern) continue;
+                                if (st.sel.on and !blockCopy(sess, &st, allocator)) continue;
+                                _ = blockRun(sess, &st, .cut, 0);
+                            },
+                            .pattern_ops => opsOpen(&st),
+                            .block_paste => _ = blockPaste(sess, &st, false),
+                            .block_mix => _ = blockPaste(sess, &st, true),
+                            .block_semi_up => _ = blockRun(sess, &st, .transpose, 1),
+                            .block_semi_down => _ = blockRun(sess, &st, .transpose, -1),
+                            .block_oct_up => _ = blockRun(sess, &st, .octave, 12),
+                            .block_oct_down => _ = blockRun(sess, &st, .octave, -12),
+                            .block_set_ins => _ = blockRun(
+                                sess,
+                                &st,
+                                .set_ins,
+                                @intCast(st.stampFor(patedit.kindOf(st.cursor_chan, st.sid_mask))),
+                            ),
                             .undo_list => {
                                 st.undo_popup = !st.undo_popup;
                                 st.undo_scroll = 0;

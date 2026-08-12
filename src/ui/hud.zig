@@ -19,6 +19,9 @@ const mixedit = @import("mixedit.zig");
 const fxedit = @import("fxedit.zig"); // THE SEND FX (M32) — the console's twin
 const widgets = @import("widgets.zig");
 const patedit = @import("patedit.zig");
+const patsel = @import("patsel.zig"); // THE MARK (XII)
+const opspick = @import("opspick.zig"); // ... and its ops picker (XII.3)
+const kb_mod = @import("keymap.zig"); // the LIVE layout: the picker prints real keys
 const swiedit = @import("swiedit.zig");
 const smpedit = @import("smpedit.zig");
 const chordedit = @import("chordedit.zig");
@@ -357,6 +360,17 @@ pub const State = struct {
     pat_hop: u8 = 4,
     edit_mode: bool = true,
     ed: patedit.Editor = .{},
+    /// THE MARK (XII) — the block, in the grid's COLUMN space (the same
+    /// space the field walker steps, not channel numbers: the SD block
+    /// parks at a fixed home far from the PCM channels, so only columns
+    /// are contiguous on screen).
+    sel: patsel.Sel = .{},
+    /// ... and the shape of what was last copied, mirrored here for the
+    /// header chip (the CELLS live with the session — see Session.clip).
+    clip: patsel.Clip = .{},
+    /// THE OPS PICKER's popup (XII.3) and its cursor.
+    ops_popup: bool = false,
+    ops: opspick.State = .{},
     last_pcm_sel: ?usize = null,
     last_sid_sel: ?usize = null,
     last_swm_sel: ?usize = null, // W## — the SWM-cell stamp namespace
@@ -1513,6 +1527,39 @@ pub const State = struct {
         return m;
     }
 
+    /// THE TUNE'S ROW GRID (XII) — IT's `PHiligt`, loaded since the
+    /// mark ladder needed rungs that mean something. The beat lift on
+    /// the grid reads the same pair, so a waltz LOOKS like a waltz.
+    pub fn beatRows(self: *const State) u8 {
+        if (self.module) |m| return m.beatRows();
+        return 4;
+    }
+
+    pub fn barRows(self: *const State) u8 {
+        if (self.module) |m| return m.barRows();
+        return 16;
+    }
+
+    /// What THE MARK measures against. Column space (see `sel`).
+    pub fn selGrid(self: *const State) patsel.Grid {
+        return .{
+            .rows = self.n_rows,
+            .chans = self.used_chans,
+            .sd_mask = self.colFieldMask(),
+            .beat = self.beatRows(),
+            .bar = self.barRows(),
+        };
+    }
+
+    /// ... and where the cursor is standing in it.
+    pub fn selCursor(self: *const State) patsel.Pos {
+        return .{
+            .chan = self.cursorCol(),
+            .field = self.cursor_field,
+            .row = self.cursor_row,
+        };
+    }
+
     /// Feed the per-KIND last-selection memory from the current rack
     /// selection (called each frame and after session loads — the
     /// editor's note entry stamps these, never raw ins_sel, so a SID
@@ -1844,7 +1891,30 @@ fn headerInfo(st: *const State, buf: []u8) []const u8 {
         // the cockpit and the neon floor speak for themselves
         .project, .visualizer => "",
     };
-    return buf[0 .. used + id.len];
+    var end = used + id.len;
+    // THE MARK's chip (XII) — there only while a block is, and the WORD
+    // carries the phase: MARKING still follows the cursor, MARK is held.
+    // Both numbers name their unit, because a bare "4x1" says nothing
+    // about what it counts.
+    if (st.page() == .pattern) {
+        if (if (st.sel.on) st.sel.rect(st.selGrid()) else null) |r| {
+            const s = std.fmt.bufPrint(buf[end..], "  {s} {d} ROWS x {d} CH", .{
+                if (st.sel.following) "MARKING" else "MARK",
+                r.rows(),
+                r.chans(),
+            }) catch "";
+            end += s.len;
+        } else if (!st.clip.empty()) {
+            // ONE slot, never both: while a block is up the grid itself
+            // is showing you its size, so the clipboard takes the seat
+            // only when there is nothing marked to contradict it
+            const s = std.fmt.bufPrint(buf[end..], "  CLIP {d} ROWS x {d} CH", .{
+                st.clip.rows, st.clip.chans,
+            }) catch "";
+            end += s.len;
+        }
+    }
+    return buf[0..end];
 }
 
 fn defaultSpeed(st: *const State) usize {
@@ -2128,7 +2198,7 @@ fn drawPatternRow(c: *TextCanvas, st: *const State, y: usize, row: usize, lay: L
     const label = std.fmt.bufPrint(&buf, "{X:0>2}", .{row}) catch "??";
     const lcol = if (row == st.cursor_row or on_playhead)
         theme.text_bright
-    else if (row % 4 == 0)
+    else if (row % st.beatRows() == 0)
         theme.rownum_beat
     else
         theme.rownum;
@@ -2137,7 +2207,7 @@ fn drawPatternRow(c: *TextCanvas, st: *const State, y: usize, row: usize, lay: L
         theme.playhead_bg
     else if (row == st.cursor_row)
         theme.cursor_row_bg
-    else if (row % 4 == 0)
+    else if (row % st.beatRows() == 0)
         theme.row_beat_bg
     else
         theme.bg);
@@ -2203,7 +2273,7 @@ pub fn clampChanScroll(st: *State, cols: usize) void {
 }
 
 /// Background for a cell's row context: playhead > cursor-row bar >
-/// every-4th-row beat lift. `ph_sid` greens the playhead and `bar_sid`
+/// the beat lift (the TUNE's grid since XII, not every 4th row). `ph_sid` greens the playhead and `bar_sid`
 /// grays the cursor bar for cells on SID voices; the pure SWM grid keeps
 /// the blue bar (whole grid is one SID song, nothing to contrast against)
 /// but green playheads.
@@ -2211,7 +2281,7 @@ fn rowCtxBg(st: *const State, row: usize, ph: bool, ph_sid: bool, bar_sid: bool)
     if (ph) return if (ph_sid) theme.playhead_sid_bg else theme.playhead_bg;
     if (row == st.cursor_row)
         return if (bar_sid) theme.cursor_row_bg_sid else theme.cursor_row_bg;
-    if (row % 4 == 0) return theme.row_beat_bg;
+    if (row % st.beatRows() == 0) return theme.row_beat_bg;
     return theme.bg;
 }
 
@@ -2501,6 +2571,19 @@ fn drawEndFace(
     }
 }
 
+/// Which of a cell's fields THE MARK covers, one bit per field (XII).
+/// Asked once per drawn cell, so it stays a handful of range checks and
+/// touches nothing when no block is up.
+fn markMask(st: *const State, col: usize, row: usize) u8 {
+    if (!st.sel.on) return 0;
+    const g = st.selGrid();
+    var m: u8 = 0;
+    for (0..5) |f| {
+        if (st.sel.contains(g, col, f, row)) m |= @as(u8, 1) << @intCast(f);
+    }
+    return m;
+}
+
 fn drawCell(
     c: *TextCanvas,
     st: *const State,
@@ -2571,7 +2654,7 @@ fn drawCell(
             patedit.fieldAt(.sd, st.cursor_field)
         else
             null;
-        if (st.swm) |sm| drawSwmCell(c, st, sm, x, y, lr, track, bg, cur, fsel, fcap);
+        if (st.swm) |sm| drawSwmCell(c, st, sm, x, y, lr, track, bg, cur, fsel, markMask(st, col, row), st.sel.following, fcap);
         return;
     }
 
@@ -2600,7 +2683,7 @@ fn drawCell(
             patedit.fieldAt(.sd, st.cursor_field)
         else
             null;
-        drawSwmCell(c, st, sm, x, y, row, col, bg, cur, fsel, fcap);
+        drawSwmCell(c, st, sm, x, y, row, col, bg, cur, fsel, markMask(st, col, row), st.sel.following, fcap);
         return;
     }
 
@@ -2652,10 +2735,11 @@ fn drawCell(
             patedit.fieldAt(if (sid) .sd else .it, st.cursor_field)
         else
             null;
+        const mask = markMask(st, col, row);
         if (sid)
-            drawSdFace(c, cell, x, y, bg, bg_cur, cur, fsel, fcap)
+            drawSdFace(c, cell, x, y, bg, bg_cur, cur, fsel, mask, st.sel.following, fcap)
         else
-            drawItFace(c, cell, x, y, bg, bg_cur, cur, fsel, fcap);
+            drawItFace(c, cell, x, y, bg, bg_cur, cur, fsel, mask, st.sel.following, fcap);
         return;
     }
 
@@ -2680,6 +2764,8 @@ fn drawSwmCell(
     bg: Rgb,
     cur: bool,
     fsel: ?patedit.Field,
+    mask: u8,
+    live: bool,
     fcap: usize,
 ) void {
     if (chan >= sm.tracks()) {
@@ -2722,19 +2808,19 @@ fn drawSwmCell(
     // now — the .swm editor); the fx piece splits 2+2 under the cursor
     // like the SD face
     const nbase = if (std.mem.eql(u8, note, "===")) theme.pink_dim else theme.note_col;
-    const ln = pieceLook(isF(fsel, .note), cur, nbase, bg, bg);
+    const ln = pieceLook(isF(fsel, .note), cur, nbase, markBg(mask, 0, live, bg), bg);
     drawPiece(c, x, y, note, 3, ln.fg, ln.bg, isF(fsel, .note) or cur);
     if (fcap < 2) return; // NOTE face: the note IS the column
-    const li = pieceLook(isF(fsel, .ins), cur, ins_col, bg, bg);
+    const li = pieceLook(isF(fsel, .ins), cur, ins_col, markBg(mask, 1, live, bg), bg);
     drawPiece(c, x + 4, y, insx, 2, li.fg, li.bg, isF(fsel, .ins) or cur);
     if (fcap < 3) return; // NOTE+INS
-    if (fsel != null) {
-        const lf = pieceLook(isF(fsel, .fx), cur, theme.fx_col, bg, bg);
+    if (fsel != null or markSplits(mask, 2, 3)) {
+        const lf = pieceLook(isF(fsel, .fx), cur, theme.fx_col, markBg(mask, 2, live, bg), bg);
         drawPiece(c, x + 7, y, if (fx.len >= 2) fx[0..2] else fx, 2, lf.fg, lf.bg, true);
-        const lp = pieceLook(isF(fsel, .param), cur, theme.fx_col, bg, bg);
+        const lp = pieceLook(isF(fsel, .param), cur, theme.fx_col, markBg(mask, 3, live, bg), bg);
         drawPiece(c, x + 9, y, if (fx.len == 4) fx[2..4] else "", 2, lp.fg, lp.bg, true);
     } else {
-        drawPiece(c, x + 7, y, fx, 4, if (cur) theme.cursor_fg else theme.fx_col, bg, cur);
+        drawPiece(c, x + 7, y, fx, 4, if (cur) theme.cursor_fg else theme.fx_col, markBg(mask, 2, live, bg), cur);
     }
 }
 
@@ -2760,6 +2846,23 @@ fn pieceLook(active: bool, cur: bool, base: Rgb, bg: Rgb, bg_cur: Rgb) Look {
     return .{ .fg = base, .bg = bg };
 }
 
+/// A field piece's background, tinted where THE MARK covers it (XII).
+/// Field-granular because the block is: "just the volume column" is a
+/// real block, and the glass has to say so rather than washing the
+/// whole cell and hoping. The wash goes OVER the row context, so the
+/// playhead and the cursor bar read straight through it.
+fn markBg(mask: u8, idx: u3, live: bool, bg: Rgb) Rgb {
+    if ((mask >> idx) & 1 == 0) return bg;
+    return theme.mix(bg, theme.mark_bg, if (live) theme.MARK_TINT_LIVE else theme.MARK_TINT);
+}
+
+/// Does the mark cover exactly ONE of a face's two fx pieces? Then the
+/// piece has to split even without the cursor on it, or the wash would
+/// lie about where the block ends.
+fn markSplits(mask: u8, a: u3, b: u3) bool {
+    return ((mask >> a) & 1) != ((mask >> b) & 1);
+}
+
 fn isF(fsel: ?patedit.Field, f: patedit.Field) bool {
     return if (fsel) |s| s == f else false;
 }
@@ -2775,6 +2878,8 @@ fn drawItFace(
     bg_cur: Rgb,
     cur: bool,
     fsel: ?patedit.Field,
+    mask: u8,
+    live: bool,
     fcap: usize,
 ) void {
     var nb: [3]u8 = undefined;
@@ -2804,21 +2909,21 @@ fn drawItFace(
         itf.NOTE_OFF, itf.NOTE_CUT, itf.NOTE_FADE => theme.pink_dim,
         else => theme.note_col,
     };
-    const ln = pieceLook(isF(fsel, .note), cur, nbase, bg, bg_cur);
+    const ln = pieceLook(isF(fsel, .note), cur, nbase, markBg(mask, 0, live, bg), bg_cur);
     drawPiece(c, x, y, note, 3, ln.fg, ln.bg, isF(fsel, .note) or cur);
     if (fcap < 2) return; // ^W NOTE face
-    const li = pieceLook(isF(fsel, .ins), cur, theme.ins_col, bg, bg_cur);
+    const li = pieceLook(isF(fsel, .ins), cur, theme.ins_col, markBg(mask, 1, live, bg), bg_cur);
     drawPiece(c, x + 4, y, ins, 2, li.fg, li.bg, isF(fsel, .ins) or cur);
     if (fcap < 3) return; // ^W NOTE+INS face
-    const lv = pieceLook(isF(fsel, .vol), cur, theme.vol_col, bg, bg_cur);
+    const lv = pieceLook(isF(fsel, .vol), cur, theme.vol_col, markBg(mask, 2, live, bg), bg_cur);
     drawPiece(c, x + 7, y, vol, 3, lv.fg, lv.bg, isF(fsel, .vol) or cur);
-    if (isF(fsel, .fx) or isF(fsel, .param)) {
-        const lf = pieceLook(isF(fsel, .fx), cur, fx_base, bg, bg_cur);
+    if (isF(fsel, .fx) or isF(fsel, .param) or markSplits(mask, 3, 4)) {
+        const lf = pieceLook(isF(fsel, .fx), cur, fx_base, markBg(mask, 3, live, bg), bg_cur);
         drawPiece(c, x + 11, y, if (fx.len > 0) fx[0..1] else "", 1, lf.fg, lf.bg, true);
-        const lp = pieceLook(isF(fsel, .param), cur, fx_base, bg, bg_cur);
+        const lp = pieceLook(isF(fsel, .param), cur, fx_base, markBg(mask, 4, live, bg), bg_cur);
         drawPiece(c, x + 12, y, if (fx.len > 0) fx[1..3] else "", 2, lp.fg, lp.bg, true);
     } else {
-        const lf = pieceLook(false, cur, fx_base, bg, bg_cur);
+        const lf = pieceLook(false, cur, fx_base, markBg(mask, 3, live, bg), bg_cur);
         drawPiece(c, x + 11, y, fx, 3, lf.fg, lf.bg, cur);
     }
 }
@@ -2836,6 +2941,8 @@ fn drawSdFace(
     bg_cur: Rgb,
     cur: bool,
     fsel: ?patedit.Field,
+    mask: u8,
+    live: bool,
     fcap: usize,
 ) void {
     var nb: [3]u8 = undefined;
@@ -2881,15 +2988,15 @@ fn drawSdFace(
         itf.NOTE_OFF, itf.NOTE_CUT, itf.NOTE_FADE => theme.pink_dim,
         else => theme.note_col,
     };
-    const ln = pieceLook(isF(fsel, .note), cur, nbase, bg, bg_cur);
+    const ln = pieceLook(isF(fsel, .note), cur, nbase, markBg(mask, 0, live, bg), bg_cur);
     drawPiece(c, x, y, note, 3, ln.fg, ln.bg, isF(fsel, .note) or cur);
     if (fcap < 2) return; // ^W NOTE face
-    const li = pieceLook(isF(fsel, .ins), cur, ins_base, bg, bg_cur);
+    const li = pieceLook(isF(fsel, .ins), cur, ins_base, markBg(mask, 1, live, bg), bg_cur);
     drawPiece(c, x + 4, y, ins, 2, li.fg, li.bg, isF(fsel, .ins) or cur);
     if (fcap < 3) return; // ^W NOTE+INS face
-    const lf = pieceLook(isF(fsel, .fx), cur, fx_base, bg, bg_cur);
+    const lf = pieceLook(isF(fsel, .fx), cur, fx_base, markBg(mask, 2, live, bg), bg_cur);
     drawPiece(c, x + 7, y, fxs, 2, lf.fg, lf.bg, isF(fsel, .fx) or cur);
-    const lp = pieceLook(isF(fsel, .param), cur, fx_base, bg, bg_cur);
+    const lp = pieceLook(isF(fsel, .param), cur, fx_base, markBg(mask, 3, live, bg), bg_cur);
     drawPiece(c, x + 9, y, vals, 2, lp.fg, lp.bg, isF(fsel, .param) or cur);
 }
 
@@ -3292,6 +3399,73 @@ pub fn drawNewSwPopup(c: *TextCanvas, st: *const State) void {
 /// and the selected effect's parameter teaching on the bottom line
 /// (the UI-explains-itself rule as a surface). The help window's
 /// scrollbar, the popup frame idiom.
+/// THE OPS PICKER (XII.3). One popup, and its TITLE is the design: it
+/// names the scope and its size, so "what will this run on" is answered
+/// before anything is picked. Every row prints the chord that does the
+/// same thing — the picker's job is to make itself unnecessary.
+pub fn drawOpsPopup(c: *TextCanvas, st: *const State, km: *const kb_mod.Keymap) void {
+    if (!st.ops_popup) return;
+    const w: usize = 62;
+    const filter = st.ops.filter();
+    const n = opspick.count(filter);
+    const max_vis = c.h -| 9;
+    const vis = @min(@max(n, 1), @max(max_vis, 4));
+    const h = vis + 5;
+    if (c.w < w + 2 or c.h < h + 2) return;
+    const x0 = (c.w - w) / 2;
+    const y0 = (c.h - h) / 2;
+
+    // the scope, spelled: a BLOCK if one is marked, else the side the
+    // cursor stands on (which IS the whole pattern when the song has no
+    // SID columns — so the word tells you which of the two you have)
+    var tbuf: [64]u8 = undefined;
+    const g = st.selGrid();
+    const title = if (st.sel.rect(g)) |r| blk: {
+        const all = r.chans() >= st.used_chans;
+        break :blk std.fmt.bufPrint(&tbuf, " {s} OPS - {d} ROWS x {d} CH ", .{
+            if (st.ops.marked) (if (all) "PATTERN" else "SIDE") else "BLOCK",
+            r.rows(),
+            r.chans(),
+        }) catch " OPS ";
+    } else " OPS - nothing marked ";
+    widgets.frame(c, x0, y0, w, h, title);
+
+    const scroll = @min(st.ops.scroll, n -| vis);
+    var i: usize = 0;
+    while (i < vis) : (i += 1) {
+        const idx = scroll + i;
+        const e = opspick.nth(filter, idx) orelse break;
+        const y = y0 + 1 + i;
+        const on = idx == st.ops.sel;
+        const fg = if (on) theme.bg else theme.text;
+        const bg = if (on) theme.accent_pink else theme.bg;
+        c.putRepeat(x0 + 2, y, w - 4, ' ', fg, bg);
+        c.putStr(x0 + 3, y, e.name, fg, bg);
+        // ... and the key it duplicates, right-aligned: the fast road,
+        // printed beside the slow one
+        if (e.act) |a| {
+            const lab = km.label(a);
+            if (lab.len > 0 and lab.len + 6 < w)
+                c.putStr(x0 + w - 3 - lab.len, y, lab, if (on) fg else theme.accent_hot, bg);
+        }
+    }
+    widgets.scrollbar(c, x0 + w - 2, y0 + 1, vis, n, vis, scroll);
+
+    // the teaching line, then the filter/keys line
+    const room = w - 6;
+    if (st.ops.selected()) |sel|
+        c.putStr(x0 + 3, y0 + h - 3, sel.desc[0..@min(sel.desc.len, room)], theme.text_dim, theme.bg)
+    else
+        c.putStr(x0 + 3, y0 + h - 3, "nothing matches - BACKSPACE widens it", theme.text_dim, theme.bg);
+    var fbuf: [48]u8 = undefined;
+    const foot = if (filter.len > 0)
+        std.fmt.bufPrint(&fbuf, " /{s}  ENTER runs  ESC ", .{filter}) catch " ESC "
+    else
+        " ENTER runs  TYPE to filter  ESC ";
+    if (foot.len + 4 < w)
+        c.putStr(x0 + 3, y0 + h - 1, foot, theme.text_dim, theme.header_bg);
+}
+
 pub fn drawFxPopup(c: *TextCanvas, st: *const State) void {
     if (!st.fx_popup) return;
     // the IT lists teach in whole words ("SB0 marks the row, SBx jumps

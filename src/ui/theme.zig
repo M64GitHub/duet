@@ -56,7 +56,17 @@ pub const playhead_sid_bg = Rgb{ .r = 7, .g = 38, .b = 40 }; // SID playhead: te
 pub const playhead_echo_bg = Rgb{ .r = 10, .g = 22, .b = 44 }; // IT clock crossing SW tracks: dim blue echo
 pub const cursor_row_bg = Rgb{ .r = 13, .g = 32, .b = 66 }; // full-row bar under the edit cursor
 pub const cursor_row_bg_sid = Rgb{ .r = 17, .g = 23, .b = 36 }; // ...dimmed/grayed over SID channels
-pub const row_beat_bg = Rgb{ .r = 9, .g = 15, .b = 28 }; // every 4th row, faint lift
+pub const row_beat_bg = Rgb{ .r = 9, .g = 15, .b = 28 }; // the beat lift (the TUNE's grid, XII)
+// THE MARK (XII): the block is a WASH over whatever the row context
+// already painted, never a replacement — so the playhead and the
+// cursor bar stay readable straight through a marked block, and the
+// tint says "these fields" on a field-granular one. `mark_bg_live` is
+// the block that is still following the cursor: the same hue, further
+// up, because a block that is still growing is the thing you are
+// looking at.
+pub const mark_bg = Rgb{ .r = 46, .g = 96, .b = 120 };
+pub const MARK_TINT: f32 = 0.42;
+pub const MARK_TINT_LIVE: f32 = 0.58;
 pub const lap_bg = Rgb{ .r = 24, .g = 13, .b = 36 }; // POLY lap start: violet wrap marker
 pub const chan_hdr = Rgb{ .r = 70, .g = 110, .b = 170 };
 pub const sid_hdr = Rgb{ .r = 255, .g = 196, .b = 96 }; // SID channel badge (warm amber vs the blue PCM scheme)

@@ -73,7 +73,13 @@ pub fn load(gpa: std.mem.Allocator, data: []const u8) Error!*itf.Module {
     if (!std.mem.eql(u8, magic, "IMPM")) return error.NotAnItFile;
 
     mod.name = try dupName(a, try r.bytes(26));
-    try r.skip(2); // pattern row highlight
+    // pattern row highlight (PHiligt): minor, major. Kept VERBATIM
+    // since XII — including a zero, which plenty of files carry and
+    // which must survive the resave. `beatRows`/`barRows` are where the
+    // fallback lives, so the bytes stay the file's and the ladder still
+    // has a rung it can step.
+    mod.hilight_minor = try r.byte();
+    mod.hilight_major = try r.byte();
     const ordnum = try r.u16le();
     const insnum = try r.u16le();
     const smpnum = try r.u16le();
@@ -172,7 +178,7 @@ pub fn load(gpa: std.mem.Allocator, data: []const u8) Error!*itf.Module {
         try r.seek(para);
         const packed_len = try r.u16le();
         const rows = try r.u16le();
-        if (rows == 0 or rows > 256) return error.Corrupt;
+        if (rows == 0 or rows > itf.ROWS_MAX) return error.Corrupt;
         try r.skip(4);
         const packed_data = try r.bytes(packed_len);
         pat.* = try loadPattern(a, packed_data, rows);

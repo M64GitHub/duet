@@ -11,8 +11,9 @@
 //!                         base codepoint + shift flag on .Char, ctrl
 //!                         folded over shift into arrow/home/end TYPES,
 //!                         .CtrlChar carrying the lowercase char, flags
-//!                         on F-keys and the Del/PgUp/PgDn family, alt+
-//!                         printables dropped (kitty maps them .Other),
+//!                         on F-keys and the Del/PgUp/PgDn family,
+//!                         .AltChar for alt+printables (XII gave them a
+//!                         type — they used to be dropped as .Other),
 //!                         true Press/Repeat/Release everywhere.
 //!
 //! Frontend-OWNED keys (this window IS the terminal emulator, and a
@@ -522,10 +523,13 @@ pub const GuiFrontend = struct {
             c.SDL_SCANCODE_PAGEUP => return flagged(T.PageUp, event, shift, alt, ctrl),
             c.SDL_SCANCODE_PAGEDOWN => return flagged(T.PageDown, event, shift, alt, ctrl),
             c.SDL_SCANCODE_DELETE => return flagged(T.Delete, event, shift, alt, ctrl),
+            c.SDL_SCANCODE_INSERT => return flagged(T.Insert, event, shift, alt, ctrl),
             c.SDL_SCANCODE_RETURN, c.SDL_SCANCODE_KP_ENTER => return bare(T.Enter, event),
             c.SDL_SCANCODE_ESCAPE => return bare(T.Escape, event),
             c.SDL_SCANCODE_TAB => return bare(if (shift) T.ShiftTab else T.Tab, event),
-            c.SDL_SCANCODE_BACKSPACE => return bare(T.Backspace, event),
+            // flagged since XII: the row verbs read SHIFT off Backspace,
+            // and the kitty side carries it now
+            c.SDL_SCANCODE_BACKSPACE => return flagged(T.Backspace, event, shift, alt, ctrl),
             c.SDL_SCANCODE_F1...c.SDL_SCANCODE_F12 => return flagged(
                 @enumFromInt(@intFromEnum(T.F1) + (kev.scancode - c.SDL_SCANCODE_F1)),
                 event,
@@ -561,7 +565,20 @@ pub const GuiFrontend = struct {
             self.seq_buf[0] = std.ascii.toLower(@intCast(kc));
             return .{ .type = .CtrlChar, .sequence = self.seq_buf[0..1], .event = event };
         }
-        if (ctrl or alt) return null; // kitty maps these .Other; the app never binds them
+        if (alt and !ctrl and kc < 0x7f) {
+            // ... and Alt+printable the same, since XII: the block
+            // verbs are IT's alt letters, and the window has to spell
+            // them exactly as kitty does (CSI 98;3u = Alt+B). SHIFT
+            // rides along because the character is lowercased here too.
+            self.seq_buf[0] = std.ascii.toLower(@intCast(kc));
+            return .{
+                .type = .AltChar,
+                .sequence = self.seq_buf[0..1],
+                .event = event,
+                .shift = shift,
+            };
+        }
+        if (ctrl or alt) return null; // ctrl+alt: kitty maps it .Other, so do we
         const n = std.unicode.utf8Encode(@intCast(kc), &self.seq_buf) catch return null;
         return .{
             .type = .Char,
@@ -785,7 +802,11 @@ pub const GuiFrontend = struct {
             .{ "stab", PushSpec{ .scan = c.SDL_SCANCODE_TAB, .mod = c.SDL_KMOD_LSHIFT } },
             .{ "space", PushSpec{ .key = ' ' } },
             .{ "bksp", PushSpec{ .scan = c.SDL_SCANCODE_BACKSPACE } },
+            .{ "sbksp", PushSpec{ .scan = c.SDL_SCANCODE_BACKSPACE, .mod = c.SDL_KMOD_LSHIFT } },
             .{ "del", PushSpec{ .scan = c.SDL_SCANCODE_DELETE } },
+            .{ "ins", PushSpec{ .scan = c.SDL_SCANCODE_INSERT } },
+            .{ "adel", PushSpec{ .scan = c.SDL_SCANCODE_DELETE, .mod = c.SDL_KMOD_LALT } },
+            .{ "ains", PushSpec{ .scan = c.SDL_SCANCODE_INSERT, .mod = c.SDL_KMOD_LALT } },
             .{ "pgup", PushSpec{ .scan = c.SDL_SCANCODE_PAGEUP } },
             .{ "pgdn", PushSpec{ .scan = c.SDL_SCANCODE_PAGEDOWN } },
             .{ "home", PushSpec{ .scan = c.SDL_SCANCODE_HOME } },
@@ -804,6 +825,15 @@ pub const GuiFrontend = struct {
         }
         if (tok.len == 2 and tok[0] == '^') // ^x = ctrl chord
             return .{ .key = std.ascii.toLower(tok[1]), .mod = c.SDL_KMOD_LCTRL };
+        // the XII alt letters, spelled the way the KEYMAP spells them —
+        // a key script then reads like the binding it is exercising
+        if (tok.len == 5 and std.mem.startsWith(u8, tok, "alt+"))
+            return .{ .key = std.ascii.toLower(tok[4]), .mod = c.SDL_KMOD_LALT };
+        if (tok.len == 11 and std.mem.startsWith(u8, tok, "alt+shift+"))
+            return .{
+                .key = std.ascii.toLower(tok[10]),
+                .mod = c.SDL_KMOD_LALT | c.SDL_KMOD_LSHIFT,
+            };
         // f1..f12, and the s63 modifier rows: cf4 / af9 / sf10 read the
         // same in a --gui-keys script as in a ptydrive one
         if (tok.len >= 2 and (tok[0] == 'f' or
