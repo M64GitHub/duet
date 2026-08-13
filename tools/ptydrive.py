@@ -12,6 +12,7 @@ both kept showing the rig from before the switch.
   tools/ptydrive.py --rows 3,4 song.zon -- f4
   tools/ptydrive.py --grep "2:1" song.zon -- cdown
   tools/ptydrive.py --cwd tests/insload --home /tmp/h -- cf4 saw enter
+  tools/ptydrive.py --kitty song.swm -- senter        # the KITTY ON path
 
 --cwd runs the tracker somewhere else (the file dialog opens there when
 nothing is remembered); --home points $HOME at a scratch directory, so
@@ -122,7 +123,7 @@ CUP = re.compile(r"\x1b\[(\d*);?(\d*)H")
 OTHER = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x07]*\x07|\x1b[()][B0]")
 
 
-def run(args, keys, settle=1.5, per=0.35, cwd=None, env=None):
+def run(args, keys, settle=1.5, per=0.35, cwd=None, env=None, kitty=False):
     """Drive one session. `cwd` is where the tracker RUNS, which is the
     directory its file dialog opens in when nothing is remembered; `env`
     overrides the child's environment on top of the inherited one --
@@ -130,7 +131,16 @@ def run(args, keys, settle=1.5, per=0.35, cwd=None, env=None):
     dialog's last-used directory LIVES and where picking a file WRITES
     one. A battery that does not move HOME is neither repeatable (it
     opens wherever the human last browsed) nor polite (it edits that
-    memory). Both default to today's behaviour."""
+    memory). Both default to today's behaviour.
+
+    `kitty` ANSWERS THE HANDSHAKE (s75). A pty is not a terminal: it
+    never replies to `CSI ? u`, so detectKittyKeyboard times out and
+    every run before this one drove the LEGACY input path -- while a
+    real session on m64's kitty drives the other one, where keys carry
+    modifier flags and report press/repeat/release. That is a blind spot
+    of exactly the shape the bug it was written for had. With this on we
+    play the terminal: `CSI ? 11 u` (flags supported) then `CSI ? 62 c`
+    (the DA reply that ends detection), and the header reads KITTY ON."""
     pid, fd = pty.fork()
     if pid == 0:
         os.environ.update(TERM="xterm-256color", LINES=str(ROWS), COLUMNS=str(COLS))
@@ -142,15 +152,24 @@ def run(args, keys, settle=1.5, per=0.35, cwd=None, env=None):
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
     buf = []
 
+    answered = [not kitty]
+
     def pump(t):
         end = time.time() + t
         while time.time() < end:
             r, _, _ = select.select([fd], [], [], 0.05)
             if r:
                 try:
-                    buf.append(os.read(fd, 1 << 20).decode("utf-8", "replace"))
+                    chunk = os.read(fd, 1 << 20).decode("utf-8", "replace")
                 except OSError:
                     return
+                buf.append(chunk)
+                # the flags query goes out in raw mode before the first
+                # frame and waits 200ms for an answer -- one reply, then
+                # the app pushes its own flags and we are in kitty mode
+                if not answered[0] and "\x1b[?u" in chunk:
+                    answered[0] = True
+                    os.write(fd, b"\x1b[?11u\x1b[?62;c")
 
     pump(settle)
     for k in keys:
@@ -210,8 +229,13 @@ def main(argv):
     else:
         args, keys = argv, []
     rows = grep = cwd = home = None
+    kitty = False
     out = []
-    while args and args[0] in ("--rows", "--grep", "--cwd", "--home"):
+    while args and args[0] in ("--rows", "--grep", "--cwd", "--home", "--kitty"):
+        if args[0] == "--kitty":  # a flag, not a pair
+            kitty = True
+            args = args[1:]
+            continue
         if args[0] == "--rows":
             rows = [int(x) for x in args[1].split(",")]
         elif args[0] == "--grep":
@@ -221,7 +245,8 @@ def main(argv):
         else:
             home = args[1]
         args = args[2:]
-    lines = screen(run(args, keys, cwd=cwd, env={"HOME": home} if home else None))
+    lines = screen(run(args, keys, cwd=cwd,
+                       env={"HOME": home} if home else None, kitty=kitty))
     for i, line in enumerate(lines):
         if not line.strip():
             continue

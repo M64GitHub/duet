@@ -532,10 +532,15 @@ pub fn hint(seq: []const u8, pos: usize, ctx: Ctx, w: usize, buf: []u8) []const 
         ) catch "this track has ended - ENTER lists what to add";
     };
     return switch (step.entry) {
+        // `^P`, NOT ENTER (m64, s75). On a cell that already names a
+        // phrase ENTER keeps its own verb — it opens that phrase on the
+        // grid — so `seqPickerWanted` says no here and the picker is
+        // `^P`'s alone. The line had been promising a key that does
+        // something else on the very row it is drawn under.
         .pattern => if (wide)
-            "0-F set the phrase  -  t/v/s seq-FX, '+' section mark  -  n repeat, N new, DEL drop  -  ENTER lists them"
+            "0-F set the phrase  -  t/v/s seq-FX, '+' section mark  -  n repeat, N new, DEL drop  -  ^P lists them"
         else
-            "0-F=phrase  t/v/s FX  '+' mark  n/N/DEL  ENTER lists them",
+            "0-F=phrase  t/v/s FX  '+' mark  n/N/DEL  ^P lists them",
         .transpose => if (wide)
             "TRANSPOSE: digits set the amount, 't' flips the sign, Shift+arrows count through zero"
         else

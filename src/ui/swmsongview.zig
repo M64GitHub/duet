@@ -243,7 +243,13 @@ pub fn stepAt(seq: []const u8, pos: usize) ?swmod.SeqStep {
 pub fn cellHint(e: swmod.SeqEntry) []const u8 {
     return switch (e) {
         .empty => "$00 - what lies AFTER a track's end; not a value a song carries",
-        .pattern => "PHRASE - plays here, then the list advances (SHIFT+ENTER opens the row)",
+        // WHAT A PHRASE CELL IS was the one line here that taught
+        // nothing (m64, s75: *"not helpful"*) — every cell in the column
+        // plays and then the list advances, so the sentence described
+        // the ORDERLIST, not the cell. It names the two keys that are
+        // actually reachable from here instead, and `^P` is the one
+        // that puts a seq-FX on a row that already holds a phrase.
+        .pattern => "PHRASE - SHIFT+ENTER opens the whole ROW; ^P lists TRANSPOSE, VOLUME, TEMPO",
         .transpose => "TRANSPOSE - semitones applied from the next pattern on ($90 = original)",
         .volume => "MAIN VOLUME - this chip's level, from the next row",
         .tempo => "TRACK TEMPO - frames per row for this track, from the next row",

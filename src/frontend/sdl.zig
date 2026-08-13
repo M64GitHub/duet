@@ -524,7 +524,12 @@ pub const GuiFrontend = struct {
             c.SDL_SCANCODE_PAGEDOWN => return flagged(T.PageDown, event, shift, alt, ctrl),
             c.SDL_SCANCODE_DELETE => return flagged(T.Delete, event, shift, alt, ctrl),
             c.SDL_SCANCODE_INSERT => return flagged(T.Insert, event, shift, alt, ctrl),
-            c.SDL_SCANCODE_RETURN, c.SDL_SCANCODE_KP_ENTER => return bare(T.Enter, event),
+            // flagged since s75, for Backspace's reason one line down:
+            // the SWM matrix reads SHIFT off ENTER (the whole row onto
+            // the grid), and kitty spells that `CSI 13;2u`. `bare` threw
+            // the modifier away here, so the window ran PLAIN enter and
+            // the feature was invisible in `duet-gui`.
+            c.SDL_SCANCODE_RETURN, c.SDL_SCANCODE_KP_ENTER => return flagged(T.Enter, event, shift, alt, ctrl),
             c.SDL_SCANCODE_ESCAPE => return bare(T.Escape, event),
             c.SDL_SCANCODE_TAB => return bare(if (shift) T.ShiftTab else T.Tab, event),
             // flagged since XII: the row verbs read SHIFT off Backspace,
@@ -797,6 +802,7 @@ pub const GuiFrontend = struct {
             .{ "aleft", PushSpec{ .scan = c.SDL_SCANCODE_LEFT, .mod = c.SDL_KMOD_LALT } },
             .{ "aright", PushSpec{ .scan = c.SDL_SCANCODE_RIGHT, .mod = c.SDL_KMOD_LALT } },
             .{ "enter", PushSpec{ .scan = c.SDL_SCANCODE_RETURN } },
+            .{ "senter", PushSpec{ .scan = c.SDL_SCANCODE_RETURN, .mod = c.SDL_KMOD_LSHIFT } },
             .{ "esc", PushSpec{ .scan = c.SDL_SCANCODE_ESCAPE } },
             .{ "tab", PushSpec{ .scan = c.SDL_SCANCODE_TAB } },
             .{ "stab", PushSpec{ .scan = c.SDL_SCANCODE_TAB, .mod = c.SDL_KMOD_LSHIFT } },
