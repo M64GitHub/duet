@@ -7216,6 +7216,7 @@ fn swiTestNote(st: *hud.State, rig: *swrig.SidRig, jam_hold: *[96]u64) void {
 /// looping PCM note, which rings just as forever as a table that never
 /// gates off (session 16 — the SID half alone was only half a kill).
 fn insKillNotes(
+    sess: *Session,
     st: *hud.State,
     rig: *swrig.SidRig,
     player_inst: ?*pl.Player,
@@ -7223,6 +7224,12 @@ fn insKillNotes(
 ) void {
     rig.jam.pushAllOff();
     if (player_inst) |p| p.jamPush(false, pl.JAM_OFF_ALL, 0);
+    // ... and every DUST slot (XIII.b): SH+SPACE is this page's "all
+    // notes off", and once the rack can JAM a D## the synth is one of
+    // the things holding a note
+    if (sess.dust) |d| {
+        for (&d.slots) |*sl| sl.pushAllOff();
+    }
     @memset(jam_hold, 0);
     st.setStatus("notes off");
 }
@@ -7589,7 +7596,7 @@ fn swiEditChar(
 ) bool {
     const slot = swiTarget(sess, st) orelse return false;
     if (ch == ' ' and shift) {
-        insKillNotes(st, rig, player_inst, jam_hold);
+        insKillNotes(sess, st, rig, player_inst, jam_hold);
         return true;
     }
     if (swiAct(sess, st, swiedit.key(&st.swi_ed, slot, ch))) return true;
@@ -8044,7 +8051,7 @@ fn smpEditChar(
 ) bool {
     const smp = smpTarget(sess, st) orelse return false;
     if (ch == ' ' and shift) {
-        insKillNotes(st, rig, player_inst, jam_hold);
+        insKillNotes(sess, st, rig, player_inst, jam_hold);
         return true;
     }
     if (smpAct(sess, st, smpedit.key(&st.smp_ed, smp, ch))) return true;
@@ -8246,7 +8253,7 @@ fn itiEditChar(
 ) bool {
     const ins = itiTarget(sess, st) orelse return false;
     if (ch == ' ' and shift) {
-        insKillNotes(st, rig, player_inst, jam_hold);
+        insKillNotes(sess, st, rig, player_inst, jam_hold);
         return true;
     }
     // kitty reports shift+letter as the BASE letter + a flag (movy
@@ -8492,7 +8499,7 @@ fn dustEditChar(
 ) bool {
     const patch = dustTarget(sess, st) orelse return false;
     if (ch == ' ' and shift) {
-        insKillNotes(st, rig, player_inst, jam_hold);
+        insKillNotes(sess, st, rig, player_inst, jam_hold);
         return true;
     }
     // 'f' follows the playhead on the cursor's column (§6.2), and it is
@@ -9508,13 +9515,17 @@ fn jamPianoOn(
     semi: u8,
 ) void {
     const swn = jamNoteVal(st.jam_octave, semi);
-    // XIII — THE SLOT SELECTOR IS THE JAM (DESIGN-DUST §6.1). On the
-    // grid the CURSOR'S COLUMN names the instance, so JAM mode over a
-    // SYN column plays THAT slot and not the rack's selection: you
-    // always hear the real thing — that slot, its patch, its strip, its
-    // place in the room. (The instruments page has no DUST section
-    // until the editor faces land, so this is the pattern page's rule
-    // and the whole of it for now.)
+    // XIII — THE SLOT SELECTOR IS THE JAM (DESIGN-DUST §6.1), and it
+    // answers on BOTH pages because both name an instance:
+    //
+    //   the GRID: the cursor's COLUMN is the slot. JAM mode over a SYN
+    //   column plays THAT one and not the rack's selection.
+    //   the RACK: the D## under the cursor is the PATCH, and the SLOT
+    //   SELECTOR names the instance it plays on — so the piano sounds
+    //   the real thing: that slot, that patch, its strip, its place in
+    //   the room. Passing the patch as the ins byte is the ins column's
+    //   own gesture, so picking a D## and playing it also POINTS the
+    //   slot at it, which is what the selector promises (§6.1).
     if (st.page() == .pattern) {
         if (st.dustSlotOf(st.cursor_chan)) |slot| {
             if (sess.dust) |rack| {
@@ -9523,6 +9534,19 @@ fn jamPianoOn(
                 return;
             }
         }
+    } else if (st.dustSelIdx()) |di| {
+        if (sess.dust) |rack| {
+            const slot = st.dust_slot;
+            if (slot < sidrig.MAX_DUST and rack.on[slot]) {
+                rack.slots[slot].pushNoteOn(itJamNote(swn), @intCast(di + 1));
+                if (!kitty) jam_hold[swn] = st.frame_no + 20;
+                return;
+            }
+        }
+        // a D## with no armed slot behind it: say so rather than
+        // swallowing the key (the receipt names the road that works)
+        st.setStatus("no SYN slot armed - the PROJECT page's SETUP table arms one");
+        return;
     }
     if (itJamIns(st)) |ins_code| {
         if (player_inst) |p| {
@@ -16169,6 +16193,18 @@ fn runSession(
                                 const swn = jamNoteVal(st.jam_octave, semi);
                                 rig.jam.pushNoteOff(swn);
                                 if (player_inst) |p| p.jamPush(false, itJamNote(swn), 0);
+                                // ... and DUST (XIII), which this fan-out
+                                // had never included: under the kitty
+                                // protocol the RELEASE is the only thing
+                                // that ends a jammed note (the timeout
+                                // road is the legacy terminal's), so a
+                                // SYN note held its gate until the next
+                                // note or F8. Each slot's ring compares
+                                // the note against the one it holds, so a
+                                // release meant for another key is free.
+                                if (sess.dust) |d| {
+                                    for (&d.slots) |*sl| sl.pushNoteOff(itJamNote(swn));
+                                }
                             }
                         }
                         continue;
@@ -16834,7 +16870,7 @@ fn runSession(
                         k.event == .Press and k.sequence.len == 1 and
                         k.sequence[0] == ' ' and k.shift)
                     {
-                        insKillNotes(&st, rig, player_inst, &jam_hold);
+                        insKillNotes(sess, &st, rig, player_inst, &jam_hold);
                         continue;
                     }
                     // editor focus: the FIELD takes its alphabet (hex or
@@ -16875,11 +16911,22 @@ fn runSession(
                     // page ON SCREEN — nudge a node, hit a key, watch
                     // the dot ride the curve. Inside the pages letters
                     // stay verbs ('c' carry, 's' sustain...).
+                    // XIII.b: a D## row jams too, and so does its FACE
+                    // STRIP — the I## precedent exactly (the strip has no
+                    // alphabet of its own, and jamming from it keeps the
+                    // table you are editing ON SCREEN: nudge a step, hit a
+                    // key, hear it). Inside a face the letters are the
+                    // field's (hex digits, the name), so the piano stays
+                    // out. The `< insCount()` half of the old guard was
+                    // "does the cursor name something playable" — a D##
+                    // lives ABOVE that number and is very much playable.
                     if (st.page() == .instruments and
                         (st.ins_focus == .rack or
-                            (st.itiSel() != null and st.iti_ed.on_strip)) and
+                            (st.itiSel() != null and st.iti_ed.on_strip) or
+                            (st.dustSelIdx() != null and st.dust_ed.zone == .strip)) and
                         k.type == .Char and
-                        st.ins_sel < st.insCount() and k.sequence.len > 0 and
+                        (st.ins_sel < st.insCount() or st.dustSelIdx() != null) and
+                        k.sequence.len > 0 and
                         jamSemitone(std.ascii.toLower(k.sequence[0])) != null)
                     {
                         if (k.event != .Press) continue; // Repeat = held note

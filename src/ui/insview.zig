@@ -672,6 +672,12 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     const on_it_entry = st.ins_sel < st.sidBase() and st.module != null;
     const tag: []const u8 = if (st.ins_focus == .editor)
         std.fmt.bufPrint(&tbuf, "[test oct {d}]", .{st.jam_octave}) catch "[test]"
+    else if (st.dustSelIdx() != null)
+        // XIII.b: a D## row is PLAYABLE — the piano sounds it on the
+        // selected slot, so the tag must not read as the button row's
+        // "keys fall through" (which is what `>= insCount()` used to
+        // mean, before a section lived above that number)
+        (if (st.rig.dustCount() > 0) "[jam: DUST]" else "[no SYN armed]")
     else if (st.ins_sel >= st.insCount())
         "[load]" // the button slot: keys fall through to the keymap
     else if (on_it_entry)
