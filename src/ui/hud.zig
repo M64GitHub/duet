@@ -27,6 +27,7 @@ const swiedit = @import("swiedit.zig");
 const smpedit = @import("smpedit.zig");
 const chordedit = @import("chordedit.zig");
 const tempoedit = @import("tempoedit.zig");
+const version = @import("../version.zig");
 const fxpick = @import("fxpick.zig");
 const insimport = @import("insimport.zig");
 const savereport = @import("savereport.zig");
@@ -1781,10 +1782,11 @@ pub fn drawHeader(c: *TextCanvas, st: *const State) void {
     var buf: [192]u8 = undefined;
     var abuf: [24]u8 = undefined;
 
-    // title bar — the DUET wordmark, pink like nothing else
+    // title bar — the DUET wordmark, pink like nothing else. The
+    // version is the SHORT form (src/version.zig): identity, not news.
     c.fillRow(0, theme.text, theme.header_bg);
     c.putStr(1, 0, "DUET", theme.accent_pink, theme.header_bg);
-    c.putStr(6, 0, "0.1", theme.text_dim, theme.header_bg);
+    c.putStr(6, 0, version.BAR, theme.text_dim, theme.header_bg);
     const tagline: []const u8 = switch (st.page()) {
         .project => ":: PROJECT // SONG SETUP",
         .song => ":: SONG // ARRANGE",

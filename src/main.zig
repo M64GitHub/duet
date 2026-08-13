@@ -165,6 +165,7 @@ const ordedit = @import("ui/ordedit.zig");
 const seqedit = @import("ui/seqedit.zig");
 const chordedit = @import("ui/chordedit.zig");
 const tempoedit = @import("ui/tempoedit.zig");
+const version = @import("version.zig");
 const fxpick = @import("ui/fxpick.zig");
 const insimport = @import("ui/insimport.zig");
 const savereport = @import("ui/savereport.zig");
@@ -2382,9 +2383,8 @@ fn printHelp(allocator: std.mem.Allocator) !void {
     logoview.init(allocator) catch {}; // help still prints without the logo
     try w.writeAll("\n");
     try logoview.writeHelpLogo(w, color, "  ");
+    try w.print("\n  IMPULSE // SID TERMINAL TRACKER  ·  v{s}\n", .{version.STRING});
     try w.writeAll(
-        \\
-        \\  IMPULSE // SID TERMINAL TRACKER
         \\
         \\usage: duet [files...] [options]
         \\
