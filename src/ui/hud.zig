@@ -1183,6 +1183,9 @@ pub const State = struct {
             self.rack_extent[@intFromEnum(sec)] = @intCast(@min(off + 1, 0xFFFF));
     }
 
+    /// (Pinned by `rack: selectSlot turns the page` in the test block
+    /// below — the s82 bug was a road that set `ins_sel` by hand and
+    /// let this function drag it back.)
     /// KEEP THE CURSOR IN THE SECTION ON SCREEN (M27), once a frame.
     /// The rack's index is global, so anything that changes which
     /// section is showing — THE SOUNDS SWITCH flipping a sample-mode
@@ -1204,6 +1207,17 @@ pub const State = struct {
     pub fn itSmpCount(self: *const State) usize {
         return if (self.module) |m| m.samples.len else 0;
     }
+    /// The first S## slot that actually holds an instrument, as a
+    /// GLOBAL rack index — the stamp's fallback before the pool has
+    /// ever been selected in. Null when the pool is empty, which is
+    /// the case the receipt explains out loud.
+    pub fn firstFilledPool(self: *const State) ?usize {
+        for (self.sid_pool, 0..) |*ins, i| {
+            if (!ins.isBlank()) return self.sidBase() + i;
+        }
+        return null;
+    }
+
     /// Index of the first SID entry (= count of all IT entries).
     pub fn sidBase(self: *const State) usize {
         return self.itInsCount() + self.itSmpCount();
@@ -1721,7 +1735,17 @@ pub const State = struct {
             // column it is — `stampForChan` is the one that knows.
             .syn => return 0,
             .sd => {
-                const idx = self.last_sid_sel orelse return 0;
+                // NO SELECTION YET IS NOT "NO INSTRUMENT" (s82, m64's
+                // report: "I enter C-5 and it does not make a sound").
+                // The rack keeps a LAST selection PER KIND, and before
+                // the S## section has ever been visited there is no
+                // last — so a duet that loaded a `.swi` on the command
+                // line typed silent notes into its SID columns forever.
+                // The fallback is the first pool slot that HOLDS
+                // something, which is the same "first filled" reasoning
+                // every other slot road uses; the moment a real
+                // selection happens it wins.
+                const idx = self.last_sid_sel orelse self.firstFilledPool() orelse return 0;
                 const base = self.sidBase();
                 if (idx < base or idx >= base + self.sid_pool.len) return 0;
                 return @intCast(@min(idx - base + 1, 0x3E));
@@ -4027,6 +4051,86 @@ test "the rack's button row: what is on it, and in what groups" {
 // row to 255 and the session's clamp — still following the GLOBAL index
 // — scrolled the page clean off its own end. What the user saw was a
 // SAMPLES page with no samples, no numbers and no cursor.
+// s82, m64's report: "I press enter on the 01 of the SID column and I
+// jump to the sample bank, not to the SID pool." The jump resolved the
+// right slot — the receipt said `S01` — and then `syncRackSel` dragged
+// the selection back, because the road had set `ins_sel` BY HAND while
+// the rack was still showing P##. `selectSlot` is the one road that
+// turns the page too; this pins the difference so no future jump can
+// take the short way again.
+test "rack: selectSlot turns the PAGE, and the sync leaves it alone" {
+    const t = std.testing;
+    var m = itf.Module{
+        .gpa = t.allocator,
+        .arena = std.heap.ArenaAllocator.init(t.allocator),
+    };
+    defer m.arena.deinit();
+    try m.initInstruments(&.{});
+    try m.initSamples(&.{});
+    const blank = swinst.defaultInstrument();
+    const pool = [_]swinst.SwInstrument{blank} ** 36;
+
+    var st = State{};
+    st.module = &m;
+    st.sid_pool = &pool;
+    st.sid_mask = 0b111;
+    st.rack_sec = .smp; // a fresh session opens on the samples
+
+    // BY HAND: the selection is set, the page is not, and the sync
+    // walks it straight back into the section on screen
+    const s01 = st.sidBase();
+    st.ins_sel = s01;
+    st.syncRackSel();
+    try t.expect(st.ins_sel != s01);
+    try t.expectEqual(RackSec.smp, st.rack_sec);
+
+    // THROUGH selectSlot: the page follows the slot, and the sync — the
+    // very thing that undid the hand-set one — leaves it exactly there
+    st.selectSlot(s01);
+    try t.expectEqual(RackSec.pool, st.rack_sec);
+    try t.expectEqual(s01, st.ins_sel);
+    st.syncRackSel();
+    try t.expectEqual(s01, st.ins_sel);
+    try t.expectEqual(RackSec.pool, st.rack_sec);
+}
+
+// ... and the other half of the same report: "I enter C-5 and it does
+// not make a sound". The rack keeps a LAST selection per KIND, and
+// before the S## section has ever been visited there is no last — so a
+// duet that loaded a `.swi` on the command line stamped nothing and
+// previewed nothing, forever. The fallback is the first FILLED slot.
+test "rack: an SD column stamps the first filled pool slot before any pick" {
+    const t = std.testing;
+    var m = itf.Module{
+        .gpa = t.allocator,
+        .arena = std.heap.ArenaAllocator.init(t.allocator),
+    };
+    defer m.arena.deinit();
+    try m.initInstruments(&.{});
+    try m.initSamples(&.{});
+    // the S## address space as a fresh session has it: every slot
+    // exists and every one is BLANK (the slot law)
+    var pool = [_]swinst.SwInstrument{swinst.blankInstrument()} ** 36;
+
+    var st = State{};
+    st.module = &m;
+    st.sid_pool = &pool;
+    st.sid_mask = 0b111;
+
+    // an EMPTY pool has nothing to stamp, and says so elsewhere
+    try t.expectEqual(@as(u8, 0), st.stampFor(.sd));
+    try t.expectEqual(@as(?usize, null), st.firstFilledPool());
+
+    // S03 holds something: it is what a typed note names
+    pool[2] = swinst.defaultInstrument();
+    try t.expectEqual(@as(?usize, st.sidBase() + 2), st.firstFilledPool());
+    try t.expectEqual(@as(u8, 3), st.stampFor(.sd));
+
+    // ... and a real selection always wins over the fallback
+    st.last_sid_sel = st.sidBase();
+    try t.expectEqual(@as(u8, 1), st.stampFor(.sd));
+}
+
 test "clampRackScroll counts in the SECTION's rows, not the rack's" {
     const t = std.testing;
     var m = itf.Module{

@@ -9219,7 +9219,16 @@ fn previewEntry(
         },
         .sd => {
             const stamp = st.stampFor(.sd);
-            if (stamp == 0 or !st.jam_ready) return;
+            if (stamp == 0) {
+                // A SID column with no instrument SELECTED can only be
+                // silent — there is nothing to play. Silence with no
+                // reason is the one thing the screen may not do (m64's
+                // rule), so it says which key fills the pool.
+                st.setStatus("no SID instrument selected - 'i' or ^F4 loads a " ++
+                    ".swi into the S## pool, then type its number in the ins column");
+                return;
+            }
+            if (!st.jam_ready) return;
             rig.jam.pushNoteOn(swn, @as(usize, stamp) - 1);
             if (hold) |hf| jam_hold[swn] = st.frame_no + hf;
         },
@@ -10519,7 +10528,16 @@ fn insJump(sess: *Session, st: *hud.State) bool {
             return true;
         },
         .slot => |idx| {
-            st.ins_sel = idx;
+            // THROUGH `selectSlot`, NEVER by hand (M27). Setting
+            // `ins_sel` alone points the cursor at a row the list is
+            // NOT DRAWING: the rack shows one SECTION at a time, and
+            // `syncRackSel` drags the selection back into whichever one
+            // that is on the very next frame. m64's road found it —
+            // fresh session (the rack has never left P##), ENTER on an
+            // SD column's `01`, receipt says `S01`, page shows the
+            // SAMPLE bank, selection back on P01. `selectSlot`'s own
+            // doc names this jump as a caller; it just never was one.
+            st.selectSlot(idx);
             st.ins_focus = .rack; // the piano, not the field grid
             st.rack_btn = 0;
             st.toggleWork(.instruments);
