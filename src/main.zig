@@ -1737,7 +1737,12 @@ fn transportResume(it: ?*pl.Player, sw: ?*swplayer.SwPlayer) void {
     }
 }
 
-fn transportStop(rig: *swrig.SidRig, it: ?*pl.Player, sw: ?*swplayer.SwPlayer) void {
+fn transportStop(
+    rig: *swrig.SidRig,
+    it: ?*pl.Player,
+    sw: ?*swplayer.SwPlayer,
+    dust: ?*dustrack.DustRack,
+) void {
     // M33: the grid's sends live exactly as long as the transport does.
     // Stopping hands the room back to the console — which is the whole
     // ownership rule in one line, and it is why the page can show an
@@ -1751,9 +1756,22 @@ fn transportStop(rig: *swrig.SidRig, it: ?*pl.Player, sw: ?*swplayer.SwPlayer) v
     // state honest), the raw registers via the rig's span-aligned silence.
     rig.jam.pushAllOff();
     rig.requestSilence();
+    // THE STOP KEY KILLS EVERYTHING THAT IS SOUNDING (m64, s83). Two
+    // roads were still ringing after F8: a PCM jam voice holding a long
+    // sample (a release lets a one-shot run to its END — you had to wait
+    // it out), and every armed DUST slot (its own chip, its own release
+    // tail, and a wave table that keeps scanning). Both are asked here,
+    // both take it at their next span head.
+    if (it) |p| p.jamPush(false, pl.JAM_KILL_ALL, 0);
+    if (dust) |d| d.requestReset();
 }
 
-fn transportRewind(rig: *swrig.SidRig, it: ?*pl.Player, sw: ?*swplayer.SwPlayer) void {
+fn transportRewind(
+    rig: *swrig.SidRig,
+    it: ?*pl.Player,
+    sw: ?*swplayer.SwPlayer,
+    dust: ?*dustrack.DustRack,
+) void {
     if (it) |p| {
         p.playing.store(false, .release);
         p.reset_request.store(true, .release);
@@ -1766,6 +1784,8 @@ fn transportRewind(rig: *swrig.SidRig, it: ?*pl.Player, sw: ?*swplayer.SwPlayer)
     // hybrid SID voices and jam tails need the rig's kill as well)
     rig.jam.pushAllOff();
     rig.requestSilence();
+    if (it) |p| p.jamPush(false, pl.JAM_KILL_ALL, 0);
+    if (dust) |d| d.requestReset();
 }
 
 // -------------------------------------------------------------- renderer
@@ -7322,7 +7342,7 @@ fn swiAddInstrument(
         };
     }
 
-    transportStop(rig, sess.player_inst, sess.sw_player);
+    transportStop(rig, sess.player_inst, sess.sw_player, sess.dust);
     if (audio_ok.*) audio.stop();
     teardownGraph(allocator, sess, engine, rig, sid_ok);
     // WHERE IT LANDED — the FIRST BLANK slot in either home (VIII.3b),
@@ -8631,7 +8651,7 @@ fn itiSeedCommit(
         const cut = raw[0..@min(raw.len, 25)];
         break :blk if (itf.nameIsBlank(cut)) "" else cut;
     };
-    transportStop(rig, sess.player_inst, sess.sw_player);
+    transportStop(rig, sess.player_inst, sess.sw_player, sess.dust);
     if (audio_ok.*) audio.stop();
     teardownGraph(allocator, sess, engine, rig, sid_ok);
     const n = m.appendInstrument(sname, smp) catch |err| blk: {
@@ -8682,7 +8702,7 @@ fn seedInstruments(
     var buf: [96]u8 = undefined;
     const m = sess.module orelse return;
     if (m.sampleCount() == 0 or m.instrumentCount() != 0) return;
-    transportStop(rig, sess.player_inst, sess.sw_player);
+    transportStop(rig, sess.player_inst, sess.sw_player, sess.dust);
     if (audio_ok.*) audio.stop();
     teardownGraph(allocator, sess, engine, rig, sid_ok);
     var made: usize = 0;
@@ -8722,7 +8742,7 @@ fn itiDuplicate(
     var buf: [96]u8 = undefined;
     const idx = st.itiSelIdx() orelse return;
     const m = sess.module orelse return;
-    transportStop(rig, sess.player_inst, sess.sw_player);
+    transportStop(rig, sess.player_inst, sess.sw_player, sess.dust);
     if (audio_ok.*) audio.stop();
     teardownGraph(allocator, sess, engine, rig, sid_ok);
     const n = m.duplicateInstrument(idx) catch |err| blk: {
@@ -8778,7 +8798,7 @@ fn smpDuplicate(
         return;
     }
 
-    transportStop(rig, sess.player_inst, sess.sw_player);
+    transportStop(rig, sess.player_inst, sess.sw_player, sess.dust);
     if (audio_ok.*) audio.stop();
     teardownGraph(allocator, sess, engine, rig, sid_ok);
     const n = m.duplicateSample(idx) catch |err| blk: {
@@ -9308,7 +9328,7 @@ fn rackDeleteVerb(
     defer allocator.free(pkg);
     const d = undo.RackDel.unpack(pkg) orelse return;
 
-    transportStop(rig, sess.player_inst, sess.sw_player);
+    transportStop(rig, sess.player_inst, sess.sw_player, sess.dust);
     if (audio_ok.*) audio.stop();
     teardownGraph(allocator, sess, engine, rig, sid_ok);
     const shifted = rackDelApply(allocator, sess, st, &d);
@@ -10702,7 +10722,7 @@ fn applyUndoGroupCycled(
         applyUndoGroup(allocator, sess, st, scope, recs, dir);
         return;
     }
-    transportStop(rig, sess.player_inst, sess.sw_player);
+    transportStop(rig, sess.player_inst, sess.sw_player, sess.dust);
     if (audio_ok.*) audio.stop();
     teardownGraph(allocator, sess, engine, rig, sid_ok);
     applyUndoGroup(allocator, sess, st, scope, recs, dir);
@@ -12705,7 +12725,7 @@ fn applyImportSample(
         return;
     }
 
-    transportStop(rig, sess.player_inst, sess.sw_player);
+    transportStop(rig, sess.player_inst, sess.sw_player, sess.dust);
     if (audio_ok.*) audio.stop();
     teardownGraph(allocator, sess, engine, rig, sid_ok);
     const n = m.importSample(from) catch |err| blk: {
@@ -12795,7 +12815,7 @@ fn dropCoplayGuest(
 ) void {
     if (sess.module == null or sess.sw_module == null) return;
     const drop_it = sess.coplay_guest == .it;
-    transportStop(rig, sess.player_inst, sess.sw_player);
+    transportStop(rig, sess.player_inst, sess.sw_player, sess.dust);
     if (audio_ok.*) audio.stop();
     teardownGraph(allocator, sess, engine, rig, sid_ok);
     if (drop_it) dropItHalf(allocator, sess) else dropSwmHalf(allocator, sess);
@@ -12993,7 +13013,7 @@ fn applyOpen(
     var released: ?[]const u8 = null; // X.4: the half this open let go
     var imp_rate: u32 = 0;
     var imp_stereo = false;
-    transportStop(rig, sess.player_inst, sess.sw_player);
+    transportStop(rig, sess.player_inst, sess.sw_player, sess.dust);
     if (audio_ok.*) audio.stop();
     teardownGraph(allocator, sess, engine, rig, sid_ok);
 
@@ -14362,7 +14382,7 @@ fn applyPatternLength(
         return;
     }
     const before = m.patterns[st.pattern_idx]; // {rows, cells} by value
-    transportStop(rig, sess.player_inst, sess.sw_player);
+    transportStop(rig, sess.player_inst, sess.sw_player, sess.dust);
     if (audio_ok.*) audio.stop();
     teardownGraph(allocator, sess, engine, rig, sid_ok);
     m.resizePattern(st.pattern_idx, rows) catch {};
@@ -14703,7 +14723,7 @@ fn newProject(
     audio_ok: *bool,
     model: sid_eng.Model,
 ) void {
-    transportStop(rig, sess.player_inst, sess.sw_player);
+    transportStop(rig, sess.player_inst, sess.sw_player, sess.dust);
     if (audio_ok.*) audio.stop();
     teardownGraph(allocator, sess, engine, rig, sid_ok);
     sess.deinitContent(allocator);
@@ -14770,7 +14790,7 @@ fn newItSession(
     audio_ok: *bool,
     model: sid_eng.Model,
 ) void {
-    transportStop(rig, sess.player_inst, sess.sw_player);
+    transportStop(rig, sess.player_inst, sess.sw_player, sess.dust);
     if (audio_ok.*) audio.stop();
     teardownGraph(allocator, sess, engine, rig, sid_ok);
     sess.deinitContent(allocator);
@@ -14833,7 +14853,7 @@ fn newSwmSession(
         st.setStatus("NEW SWM: out of memory");
         return;
     };
-    transportStop(rig, sess.player_inst, sess.sw_player);
+    transportStop(rig, sess.player_inst, sess.sw_player, sess.dust);
     if (audio_ok.*) audio.stop();
     teardownGraph(allocator, sess, engine, rig, sid_ok);
     sess.deinitContent(allocator);
@@ -14956,7 +14976,7 @@ fn clearAllUnplaced(
     const bytes = r.bytes;
     var cleared: usize = 0;
 
-    transportStop(rig, sess.player_inst, sess.sw_player);
+    transportStop(rig, sess.player_inst, sess.sw_player, sess.dust);
     if (audio_ok.*) audio.stop();
     teardownGraph(allocator, sess, engine, rig, sid_ok);
 
@@ -16332,7 +16352,7 @@ fn runSession(
                                 .close => st.export_popup = false,
                                 .start => {
                                     // the moment of truth stops the band
-                                    transportStop(rig, player_inst, sw_player);
+                                    transportStop(rig, player_inst, sw_player, sess.dust);
                                     startExport(allocator, sess, &st);
                                 },
                                 .abort => abortExport(allocator, sess, &st),
@@ -17130,11 +17150,25 @@ fn runSession(
                                     st.setStatus(swComboText(&st, "F6: looping", &fb));
                                 } else transportStart(null, sw_player);
                             },
-                            .stop => transportStop(rig, player_inst, sw_player),
+                            .stop => {
+                                // F8 IS THE PANIC KEY (m64, s83): it
+                                // stops the transport AND kills every
+                                // sounding thing — the PCM jam (a long
+                                // one-shot used to ring on to its end),
+                                // the SID jam, the chips' registers and
+                                // every armed DUST slot. The UI's own
+                                // note-hold bookkeeping goes with them,
+                                // or a key released afterwards would
+                                // send a note-off to a voice that is
+                                // already gone.
+                                transportStop(rig, player_inst, sw_player, sess.dust);
+                                @memset(&jam_hold, 0);
+                                st.setStatus("STOPPED - all sound off");
+                            },
                             .rewind => {
                                 play_t_carry = 0;
                                 play_t_anchor = audio.state.frames.load(.monotonic);
-                                transportRewind(rig, player_inst, sw_player);
+                                transportRewind(rig, player_inst, sw_player, sess.dust);
                             },
                             // TAB = the NOTES, SHIFT+TAB = the SOUNDS —
                             // and standing on either one, both flip to

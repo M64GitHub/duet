@@ -478,3 +478,100 @@ test "DUST: a SYN column's note plays, and the IT side never sees it" {
     // and the slot really is holding the note the pattern named
     try std.testing.expectEqual(@as(u8, 61), rack.slots[0].note);
 }
+
+// ---------------------------------------------- F8 IS THE PANIC KEY (s83)
+//
+// m64: *"F8 should always kill all audio ... I was jamming with a long
+// audiosample, and always have to wait until it stops playing."* Two
+// roads were leaking past the stop key, and both are pinned here.
+
+test "stop: the kill silences a long one-shot a release would let ring" {
+    const std = @import("std");
+    const itf = @import("it/format.zig");
+    const pl = @import("player/player.zig");
+    const gpa = std.testing.allocator;
+    const m = try itf.Module.createSeeded(gpa, "t");
+    defer m.deinit();
+
+    // a LONG one-shot: no loop, no envelope — a plain release leaves it
+    // running to its end, which is exactly the complaint
+    const N = 132300; // 3 s at 44100
+    const data = try gpa.alloc(i16, N);
+    defer gpa.free(data);
+    for (data, 0..) |*v, i| {
+        const ph = @as(f32, @floatFromInt(i)) * 0.05;
+        v.* = @intFromFloat(20000.0 * @sin(ph));
+    }
+    const num = try m.appendSample("long", "long.wav", 44100, 1, data);
+
+    const p = try gpa.create(pl.Player);
+    defer gpa.destroy(p);
+    p.* = pl.Player.init(m, 48000);
+
+    var out: [4800]f32 = undefined; // 50 ms stereo, transport STOPPED
+    p.jamPush(true, 61, pl.JAM_RAW_SAMPLE | num);
+    @memset(&out, 0);
+    p.render(out[0..]);
+    try std.testing.expect(peakOf(out[0..]) > 0.01);
+
+    // A RELEASE IS NOT A STOP: half a second later it is still sounding
+    p.jamPush(false, pl.JAM_OFF_ALL, 0);
+    for (0..10) |_| {
+        @memset(&out, 0);
+        p.render(out[0..]);
+    }
+    try std.testing.expect(peakOf(out[0..]) > 0.01);
+
+    // ... and the KILL takes it inside a few ticks, without a hard cut
+    p.jamPush(false, pl.JAM_KILL_ALL, 0);
+    var quiet = false;
+    var i: usize = 0;
+    while (i < 20 and !quiet) : (i += 1) {
+        @memset(&out, 0);
+        p.render(out[0..]);
+        if (peakOf(out[0..]) == 0) quiet = true;
+    }
+    try std.testing.expect(quiet);
+    try std.testing.expect(i < 20);
+}
+
+test "stop: a DUST slot goes silent when the transport does" {
+    const std = @import("std");
+    const dust = @import("sid/dust.zig");
+    const Cap = struct {
+        gate: [3]u8 = @splat(0),
+        fn write(ctx: *anyopaque, reg: u8, val: u8, src: dust.Src) void {
+            _ = src;
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            if (reg == 4) self.gate[0] = val;
+            if (reg == 11) self.gate[1] = val;
+            if (reg == 18) self.gate[2] = val;
+        }
+    };
+    var bank: [dust.PATCHES]dust.Patch = @splat(dust.defaultPatch());
+    // a wave table is RUNNING: the stop has to take the scan with it,
+    // or the slot keeps writing to a chip that is meant to be silent
+    bank[0].wave_clock = .{ .len = 2, .rate = 100 };
+    bank[0].wave[0] = .{ .hold = false, .ctrl = 0x41 };
+    bank[0].wave[1] = .{ .hold = false, .ctrl = 0x21 };
+    var cap = Cap{};
+    var slot = dust.Slot{ .bank = &bank, .write_fn = Cap.write, .write_ctx = &cap };
+
+    slot.noteOn(61, 1);
+    try std.testing.expect(cap.gate[0] & 1 == 1);
+
+    // the transport's road in (`DustRack.requestReset` sets this word);
+    // it is taken at the next span head, before anything else
+    slot.reset_request.store(true, .release);
+    slot.drain();
+    for (0..3) |v| try std.testing.expectEqual(@as(u8, 0), cap.gate[v]);
+    try std.testing.expectEqual(@as(?u8, null), slot.scanPos(.wave));
+}
+
+/// The loudest sample in a span — the two tests above ask it of the
+/// same buffer before and after a kill.
+fn peakOf(buf: []const f32) f32 {
+    var pk: f32 = 0;
+    for (buf) |s| pk = @max(pk, @abs(s));
+    return pk;
+}

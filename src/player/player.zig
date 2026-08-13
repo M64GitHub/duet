@@ -28,6 +28,12 @@ const BG_VOICES: usize = 192;
 // PCM jam encodings
 pub const JAM_OFF_ALL: u8 = 0xFF; // note value: release every jam voice
 pub const JAM_CUT_PREVIEW: u8 = 0xFE; // note value: fade the preview voices out
+/// note value: KILL every jam voice, whatever it is holding (F8, s83).
+/// Not a release — a release leaves a one-shot sample ringing to its
+/// end and an instrument fading at its OWN rate, which can be forever
+/// (`fadeout` 0 never decrements). This is the stop key's answer: a
+/// two-tick fade nothing can outlive, and no click.
+pub const JAM_KILL_ALL: u8 = 0xFD;
 pub const JAM_RAW_SAMPLE: u8 = 0x80; // ins flag: play sample ins&0x7F directly
 /// Raw-sample numbers $7E/$7F address the two PREVIEW SLOTS instead of a
 /// module sample — the file dialog's audition (SPACE) plays a .wav that
@@ -71,6 +77,10 @@ const Voice = struct {
     /// releases the sustain loop one tick later than the flag flips.
     keyoff_prev: bool = false,
     fading: bool = false,
+    /// F8's kill (s83): fade at a FIXED brisk rate rather than at the
+    /// instrument's own, so a voice with `fadeout` 0 — which never
+    /// decrements — still dies when the stop key says so.
+    killing: bool = false,
     fadeout_vol: i32 = 65536,
     vol: i32 = 64, // note volume 0-64
     sample_gvl: i32 = 64,
@@ -859,6 +869,20 @@ pub const Player = struct {
     }
 
     fn jamNoteOff(self: *Player, note: u8) void {
+        if (note == JAM_KILL_ALL) {
+            // THE STOP KEY MEANS STOP (m64, s83): every jam voice, held
+            // or ringing out, previews included — the same two-tick fade
+            // the preview cut uses, on a rate the instrument cannot
+            // stretch.
+            for (&self.bg) |*v| {
+                if (!v.active or v.host_chan != JAM_HOST) continue;
+                v.keyoff = true;
+                v.fading = true;
+                v.killing = true;
+                v.fadeout_vol = @min(v.fadeout_vol, 8192);
+            }
+            return;
+        }
         if (note == JAM_CUT_PREVIEW) {
             // a new audition replaces the old one: brisk fade (2 ticks),
             // never a hard stop — a cut mid-waveform clicks
@@ -2580,7 +2604,13 @@ pub const Player = struct {
                 }
             }
             if (v.fading) {
-                v.fadeout_vol -= @intCast(@min(ip.fadeout << 1, 65536));
+                // a KILLED voice fades at the fixed brisk rate: the
+                // instrument's own can be slower than the song and
+                // `fadeout` 0 would never end (s83)
+                v.fadeout_vol -= if (v.killing)
+                    4096
+                else
+                    @as(i32, @intCast(@min(ip.fadeout << 1, 65536)));
                 if (v.fadeout_vol <= 0) {
                     v.fadeout_vol = 0;
                     v.active = false;
