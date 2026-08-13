@@ -397,7 +397,16 @@ pub const State = struct {
     live_speed: usize = 6, // the RUNNING clock (Axx/Txx breathe here);
     live_tempo: usize = 125, // stopped, the header shows module defaults
     play_secs: usize = 0, // transport clock for the pink footer time
-    swm_subtune: usize = 0, // playing subtune (track 0; seq jumps move it)
+    /// What the header's `SUBT n/m` chip names: the PLAYING subtune
+    /// while the transport runs (track 0; seq jumps move it), and the
+    /// SELECTED one while it does not — since s77 the selector is where
+    /// playback starts, so a chip reading 1 beside a selector reading 3
+    /// would be naming a subtune nothing is about to play.
+    swm_subtune: usize = 0,
+    /// The raw `subtune_pub`, kept only to spot the EDGE — a `U##` jump
+    /// takes the order face with it, and "the pub changed" is not a
+    /// question `swm_subtune` can answer any more.
+    swm_sub_pub: u8 = 0,
     /// THE SCREEN LIST cursor: the rung, plus the sticky half of the
     /// work rung. Home = PATTERN. (screens.zig owns the rules.)
     nav: screens.Cursor = .{},

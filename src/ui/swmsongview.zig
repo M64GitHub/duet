@@ -228,7 +228,9 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         c.putStr(3, hint_y, "NEW SUBTUNE - another set of orderlists, one per track, with its own tempo", theme.text_dim, theme.bg);
         c.putStr(3, hint_y + 1, subtuneBtnHint(sm, &buf), theme.text_dim, theme.bg);
     } else if (st.seq_on_subtune) {
-        c.putStr(3, hint_y, "SUBTUNE - a set of orderlists, one per track", theme.text_dim, theme.bg);
+        // ... and what PICKING one does, which since s77 is more than
+        // look: the transport starts on whatever is shown here
+        c.putStr(3, hint_y, "SUBTUNE - a set of orderlists, one per track - F5 plays the one shown here", theme.text_dim, theme.bg);
         c.putStr(3, hint_y + 1, if (w >= 100)
             "LEFT/RIGHT pick it - RIGHT past the last one reaches [+ SUBTUNE] - DOWN to the matrix"
         else
@@ -306,7 +308,9 @@ fn footer(c: *TextCanvas, st: *const hud.State) void {
     c.putRepeat(0, c.h - 2, c.w, '\u{2500}', theme.sep, theme.bg);
     c.fillRow(c.h - 1, theme.text, theme.header_bg);
     c.putStr(1, c.h - 1, st.keyHint(), theme.text, theme.header_bg);
-    const tw = hud.drawTimeChip(c, st);
-    const tag = "one orderlist per track";
-    _ = hud.drawFooterTag(c, tag, 1 + st.keyHint().len, tw);
+    // NO FOOTER TAG (m64, s77: *"one orderlist per track — that is
+    // confusing, not helpful. we need not explain such things."*). The
+    // matrix says it by being a matrix; a caption that describes the
+    // shape of a screen you are already looking at is furniture.
+    _ = hud.drawTimeChip(c, st);
 }

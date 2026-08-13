@@ -5810,11 +5810,16 @@ fn swmSongNav(sess: *Session, st: *hud.State, k: anytype) bool {
     // the thing that makes another entry).
     if (st.seq_on_subtune) switch (k.type) {
         .Left => {
-            if (st.seq_sub_btn) st.seq_sub_btn = false else if (st.sub_view > 0) st.sub_view -= 1;
+            if (st.seq_sub_btn)
+                st.seq_sub_btn = false
+            else if (st.sub_view > 0) swmSelectSubtune(sess, st, st.sub_view - 1);
             return true;
         },
         .Right => {
-            if (st.sub_view + 1 < subs) st.sub_view += 1 else st.seq_sub_btn = true;
+            if (st.sub_view + 1 < subs)
+                swmSelectSubtune(sess, st, st.sub_view + 1)
+            else
+                st.seq_sub_btn = true;
             return true;
         },
         .Down => {
@@ -5959,10 +5964,10 @@ fn seqRun(
             }
         },
         .goto_row => |r| st.seq_pos = @min(r, rows -| 1),
-        .goto_subtune => |s2| {
-            st.sub_view = s2;
-            st.seq_pos = @min(st.seq_pos, swmsongview.rowCount(sm, s2) -| 1);
-        },
+        // ENTER on a `U##`: follow it, exactly as the transport does —
+        // and through the one road, so what F5 would start moves with
+        // the face (s77).
+        .goto_subtune => |s2| swmSelectSubtune(sess, st, s2),
         .set, .insert, .insert_after, .delete => applySeqEdit(sess, st, act, ek),
     }
     return true;
@@ -5999,10 +6004,11 @@ fn swmAddSubtune(sess: *Session, st: *hud.State) void {
     };
 
     // ... and land ON it: the selector now reads the number this made,
-    // and the matrix under it is the new set of orderlists.
-    st.sub_view = made;
+    // the matrix under it is the new set of orderlists, and F5 starts
+    // there (the pick is the transport's source of truth since s77).
     st.seq_pos = 0;
     st.seq_track = @min(st.seq_track, sm.tracks() -| 1);
+    swmSelectSubtune(sess, st, made);
     sess.swm_dirty = true;
     st.dirty = true;
 
@@ -6037,19 +6043,7 @@ fn swmAddSubtune(sess: *Session, st: *hud.State) void {
 /// moved would lose work you can see.
 fn seqShowRow(st: *hud.State, sm: *const swmod.SwModule) bool {
     const sub = @min(st.sub_view, sm.subtuneCount() -| 1);
-    var moved: usize = 0;
-    for (0..@min(sm.tracks(), swmod.MAX_TRACKS)) |t| {
-        const seq = swmsongview.seqOf(sm, sub, t) orelse continue;
-        const s = seqedit.entryAt(seq, st.seq_pos) orelse continue;
-        const p = switch (s.entry) {
-            .pattern => |v| v,
-            else => continue,
-        };
-        const idx: usize = @as(usize, @max(p, 1)) - 1;
-        if (idx >= sm.patterns.len) continue;
-        st.swm_ptns[t] = idx;
-        moved += 1;
-    }
+    const moved = seqRowToPtns(st, sm, sub, st.seq_pos);
     if (moved == 0) {
         st.setStatus("no phrase on this row - ENTER opens the one under the cursor");
         return true;
@@ -6062,6 +6056,66 @@ fn seqShowRow(st: *hud.State, sm: *const swmod.SwModule) bool {
     var buf: [80]u8 = undefined;
     st.setStatus(swComboText(st, "on the grid:", &buf));
     return true;
+}
+
+/// **One orderlist ROW onto the columns** — one phrase per track,
+/// whatever that row names. Returns how many columns moved; a track
+/// whose row holds a seq-FX, a section mark or a terminator keeps the
+/// phrase it was showing, because those name no phrase and blanking a
+/// column because its neighbour moved would lose work you can see.
+///
+/// Two callers, and the reason they are one function: SHIFT+ENTER
+/// (a row you pointed at) and a SUBTUNE CHANGE (row 00 of the one you
+/// just picked, s77) mean the same thing to the grid.
+fn seqRowToPtns(st: *hud.State, sm: *const swmod.SwModule, sub: usize, pos: usize) usize {
+    var moved: usize = 0;
+    for (0..@min(sm.tracks(), swmod.MAX_TRACKS)) |t| {
+        const seq = swmsongview.seqOf(sm, sub, t) orelse continue;
+        const s = seqedit.entryAt(seq, pos) orelse continue;
+        const p = switch (s.entry) {
+            .pattern => |v| v,
+            else => continue,
+        };
+        const idx: usize = @as(usize, @max(p, 1)) - 1;
+        if (idx >= sm.patterns.len) continue;
+        st.swm_ptns[t] = idx;
+        moved += 1;
+    }
+    return moved;
+}
+
+/// **PICK A SUBTUNE** — the one road, because since s77 the selector is
+/// not a view knob but the SOURCE OF TRUTH for playback (m64: *"F5
+/// always considers the CURRENT subtune"*). Three things move together
+/// and none of them may drift from the others:
+///
+///   1. `st.sub_view` — the matrix on screen, and the cursor with it.
+///   2. `sess.subtune` + the live `SwPlayer.subtune` — where the NEXT
+///      reset starts. The player reads that field only inside
+///      `setSubtune`, which runs on the reset drain, and every
+///      `reset_request` is a release-store — so writing it here is
+///      published by whatever start comes next (the `pattern_req`
+///      idiom, one field wide). Nothing restarts a RUNNING transport:
+///      picking is still browsing, F5 is still the verb.
+///   3. THE GRID — the columns show row 00 of the subtune you picked,
+///      so the pattern view follows the arrangement you are looking at.
+fn swmSelectSubtune(sess: *Session, st: *hud.State, sub: usize) void {
+    const sm = sess.sw_module orelse return;
+    const n = @min(sub, sm.subtuneCount() -| 1);
+    st.sub_view = n;
+    sess.subtune = @intCast(@min(n, 0xFF));
+    if (sess.sw_player) |p| p.subtune = @intCast(@min(n, 0x7F));
+    st.seq_pos = @min(st.seq_pos, swmsongview.rowCount(sm, n) -| 1);
+    // ... and the grid follows the pick. Only while the transport is
+    // NOT driving the columns itself — under ^F a running song owns
+    // them, and writing here would be overwritten a frame later anyway.
+    if (!(st.playing and st.follow)) {
+        if (seqRowToPtns(st, sm, n, 0) > 0) {
+            if (st.seq_track < swmod.MAX_TRACKS) st.pattern_idx = st.swm_ptns[st.seq_track];
+            st.cursor_row = 0;
+            syncPattern(st);
+        }
+    }
 }
 
 /// Does ENTER have nothing else to do on this cell? A phrase names a
@@ -10905,7 +10959,13 @@ fn syncStateContent(
     st.last_swm_sel = null;
     st.chan_scroll = 0;
     st.song = .{};
-    st.sub_view = 0;
+    // THE SELECTOR IS WHERE PLAYBACK STARTS (s77), so it opens on the
+    // subtune the session will play — `--subtune 2` used to start the
+    // transport on 2 while the matrix drew 1. Every load road resets
+    // `sess.subtune` to 0 first, so a fresh file still opens on its own.
+    st.sub_view = sess.subtune;
+    st.swm_subtune = sess.subtune;
+    st.swm_sub_pub = 0; // the fresh player has published nothing yet
     st.seq_pos = 0;
     st.seq_track = 0;
     st.seq_scroll = 0;
@@ -16385,8 +16445,25 @@ fn runSession(
             }
         }
         if (sw_player) |p| {
-            st.swm_subtune = p.subtune_pub.load(.acquire);
+            const sub_pub = p.subtune_pub.load(.acquire);
             const sw_running = p.playing.load(.acquire);
+            // **A SUBTUNE JUMP TAKES THE ORDER FACE WITH IT** (s77, m64:
+            // *"on subtune jumps we switch the orderlist to that
+            // subtune"*). A `U##` moves track 0 into another set of
+            // orderlists, and the matrix has no other way to show it —
+            // the playhead only paints where `sub == swm_subtune`, so a
+            // face that stayed behind would simply go dead. Only on a
+            // CHANGE, and only while the transport runs: a parked pub
+            // from the last stop must never yank a browsing cursor.
+            if (sw_running and sub_pub != st.swm_sub_pub) {
+                if (sess.sw_module) |sm| if (sub_pub < sm.subtuneCount()) {
+                    st.sub_view = sub_pub;
+                    st.seq_pos = @min(st.seq_pos, swmsongview.rowCount(sm, sub_pub) -| 1);
+                };
+            }
+            st.swm_sub_pub = sub_pub;
+            // the chip names what plays, or — stopped — what WOULD
+            st.swm_subtune = if (sw_running) sub_pub else st.sub_view;
             if (swm_on_screen and player_inst == null) st.playing = sw_running;
             // THE TRANSPORT OWNS THE PER-TRACK POSITIONS ONLY WHILE IT
             // RUNS. Stopped, swm_ptns is BROWSE state — the seed, the

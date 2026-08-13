@@ -970,6 +970,51 @@ test "reset silences EVERY chip of a multi-SID module" {
     }
 }
 
+// THE SELECTOR IS WHERE PLAYBACK STARTS (s77, m64: *"F5 always
+// considers the CURRENT subtune"*). The UI writes `subtune` and then
+// release-stores `reset_request`; the drain acq_rel-swaps the flag and
+// reads the field, so the pick is published by the start that follows —
+// the `pattern_req` idiom, one field wide. This pins that a reset lands
+// track 0 on the picked subtune's orderlist, and that a SUBTUNE JUMP
+// moves `subtune_pub` (what the order face follows) without touching
+// the start subtune, which is what makes F5 repeatable.
+test "s77: a reset starts on the SELECTED subtune; a jump moves only the pub" {
+    const gpa = std.testing.allocator;
+    const mod = try swmod.createTemplate(gpa, 1);
+    defer mod.deinit();
+    try std.testing.expectEqual(@as(?usize, 1), mod.addSubtune());
+    // subtune 1 ends in a jump to subtune 2 (`$FF $81`), subtune 2 in
+    // its own END — the shape `subjumper.swm` plays
+    try std.testing.expect(mod.setSeq(0, &[_]u8{ 0x01, 0xFF, 0x81 }));
+
+    var p = SwPlayer.init(mod, 0);
+    var fe = FakeEngine{};
+    try std.testing.expectEqual(@as(usize, 0), p.tracks[0].seq_idx);
+
+    // the UI's pick, then a start: the drain lands on subtune 2
+    p.subtune = 1;
+    p.reset_request.store(true, .release);
+    p.playerCall(&fe); // stopped: the reset drain runs, nothing else
+    try std.testing.expectEqual(@as(u8, 1), p.subtune);
+    try std.testing.expectEqual(mod.tracks(), p.tracks[0].seq_idx);
+
+    // ... and back, which is the same road (nothing is one-way)
+    p.subtune = 0;
+    p.reset_request.store(true, .release);
+    p.playerCall(&fe);
+    try std.testing.expectEqual(@as(usize, 0), p.tracks[0].seq_idx);
+
+    // NOW THE JUMP: run subtune 1 until track 0 follows its `U02`. The
+    // START subtune stays 0, so F5 is repeatable — only the pub moves,
+    // and the order face follows THAT.
+    p.playing.store(true, .release);
+    var i: u32 = 0;
+    while (i < 4000 and p.subtune_pub.load(.acquire) == 0) : (i += 1) p.playerCall(&fe);
+    try std.testing.expectEqual(@as(u8, 1), p.subtune_pub.load(.acquire));
+    try std.testing.expectEqual(@as(u8, 0), p.subtune);
+    try std.testing.expectEqual(mod.tracks(), p.tracks[0].seq_idx);
+}
+
 test "demo-example plays: notes trigger, registers move" {
     const gpa = std.testing.allocator;
     const bytes = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/swm/demo-example.swm", 1 << 20);
