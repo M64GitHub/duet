@@ -301,6 +301,17 @@ fn kindAt(seq: []const u8, s: swmod.SeqStep, ctx: Ctx, kd: Kind, past: bool) Act
     // terminator has nothing to play and its jump would loop on itself.
     if (kindIsTerminal(kd) and s.at == 0)
         return .{ .refuse = "an orderlist cannot BEGIN with an END or a JUMP - put a phrase first" };
+    // ... AND A TERMINATOR ONLY EVER LANDS ON THE ROW THAT ALREADY ENDS
+    // THE TRACK (m64, s73: *"you can not place a JMP arbitrary in the
+    // orderlist. Only on the END marker. Same with U."*). SID-Wizard has
+    // no END/JUMP keys at all — you type hex, and its writer allows
+    // `$FE`/`$FF` in exactly one place: `chkfeff` is reached only when
+    // the byte under the cursor is ALREADY one, and refuses any result
+    // below `$FE`; every other row takes the `cmp #$fe / bcs notwri1`
+    // road, commented *"but don't allow typing $fe/$ff anywhere"*. To
+    // move a track's end, drop the rows above it — the end comes up.
+    if (kindIsTerminal(kd) and !(past or atTrackEnd(seq, s)))
+        return .{ .refuse = "an END or a JUMP only goes on the row that ENDS the track - DEL rows to move it up" };
     return switch (kd) {
         .pattern => switch (s.entry) {
             .pattern => .{ .refuse = "already a phrase - 0-F set its number" },
@@ -522,9 +533,9 @@ pub fn hint(seq: []const u8, pos: usize, ctx: Ctx, w: usize, buf: []u8) []const 
     };
     return switch (step.entry) {
         .pattern => if (wide)
-            "0-F set the pattern  -  t/v/s seq-FX, j/u jumps, '+' rule, '-' END  -  n repeat, N new, DEL drop"
+            "0-F set the phrase  -  t/v/s seq-FX, '+' section mark  -  n repeat, N new, DEL drop  -  ENTER lists them"
         else
-            "0-F=pattern  t/v/s FX  j/u jump  '+' rule  '-' END  n/N/DEL",
+            "0-F=phrase  t/v/s FX  '+' mark  n/N/DEL  ENTER lists them",
         .transpose => if (wide)
             "TRANSPOSE: digits set the amount, 't' flips the sign, Shift+arrows count through zero"
         else
@@ -532,14 +543,15 @@ pub fn hint(seq: []const u8, pos: usize, ctx: Ctx, w: usize, buf: []u8) []const 
         .volume => "MAIN VOLUME 0-15: digits type it, Shift+arrows nudge",
         .tempo => "TRACK TEMPO 0-63: digits type it, Shift+arrows nudge",
         .jump => |tgt| if (tgt & 0x80 != 0)
-            "SUBTUNE JUMP: digits pick the subtune - ENTER goes there, '-' ends instead"
+            "SUBTUNE JUMP ends the track: digits pick it, '-' halts instead, 'j' loops"
         else
-            "JUMP: digits pick the ROW it loops to - ENTER follows it, '-' ends instead",
+            "JUMP ends the track: digits pick the ROW - ENTER follows it, '-' halts instead",
         .empty => "$00 - not a song value in SID-Wizard: 0-F make it a phrase",
-        .separator => "a SECTION MARK: 0-F put a phrase here, Shift+arrows count the ID",
+        .separator => "SECTION MARK: Shift+arrows count its ID, 0-F put a phrase here",
         // the terminator's own line, and it says what the two keys that
         // reach it do — 'j' is the only OTHER thing this row can be
-        .end => "END of the track: 0-F add a phrase above it, 'j' loops instead",
+        // the ONE row j/u/- are legal on, so it is the row that says so
+        .end => "END of the track: 'j'/'u' loop instead, 0-F add a phrase above it",
     };
 }
 
@@ -588,15 +600,14 @@ test "the kind keys are the glyphs the cell shows" {
     try t.expectEqual(swmod.SeqEntry{ .transpose = 0 }, press(0, .{ .char = 't' }).set);
     try t.expectEqual(swmod.SeqEntry{ .volume = 15 }, press(0, .{ .char = 'v' }).set);
     try t.expectEqual(swmod.SeqEntry{ .tempo = 6 }, press(0, .{ .char = 'S' }).set);
-    // ... but NOT a terminator on row 0: "Orderlist must not begin with
-    // $FE/$FF!" is the SID-Wizard manual's own rule (s73)
-    try t.expect(press(0, .{ .char = 'j' }) == .refuse);
-    try t.expect(press(0, .{ .char = 'u' }) == .refuse);
-    try t.expectEqual(swmod.SeqEntry{ .jump = 0 }, press(2, .{ .char = 'j' }).set);
-    try t.expectEqual(swmod.SeqEntry{ .jump = 0x80 }, press(2, .{ .char = 'u' }).set);
     try t.expectEqual(swmod.SeqEntry{ .separator = 0xF0 }, press(0, .{ .char = '+' }).set);
-    try t.expect(press(0, .{ .char = '-' }) == .refuse); // ... nor an END on row 0
-    try t.expectEqual(swmod.SeqEntry.end, press(2, .{ .char = '-' }).set);
+    // ... but a TERMINATOR only on the row that already ends the track
+    // (s73): SEQ's entry 6 is its jump, so j/u/- land only there
+    try t.expect(press(0, .{ .char = 'j' }) == .refuse);
+    try t.expect(press(2, .{ .char = 'u' }) == .refuse);
+    try t.expect(press(4, .{ .char = '-' }) == .refuse);
+    try t.expectEqual(swmod.SeqEntry{ .jump = 0x80 }, press(6, .{ .char = 'u' }).set);
+    try t.expectEqual(swmod.SeqEntry.end, press(6, .{ .char = '-' }).set);
     // 't' on a transpose FLIPS it; the others refuse their own kind
     try t.expectEqual(swmod.SeqEntry{ .transpose = 2 }, press(1, .{ .char = 't' }).set);
     try t.expect(press(2, .{ .char = 'v' }) == .refuse);
@@ -784,6 +795,32 @@ test "s73: INS on the END makes a PHRASE 01, never a second end" {
     try t.expectEqual(swmod.SeqEntry{ .pattern = 1 }, key(&lj, 0, lctx, .insert).insert);
 }
 
+test "s73: a terminator goes ONLY on the row that ends the track" {
+    // m64: "you can not place a JMP arbitrary in the orderlist. Only on
+    // the END marker. Same with U." SID-Wizard has no END/JUMP keys —
+    // its writer reaches `$FE`/`$FF` only through `chkfeff`, which runs
+    // when the byte under the cursor is ALREADY one.
+    const seq = [_]u8{ 0x01, 0x02, 0x03, 0xFE };
+    const ctx = Ctx{ .n_entries = 4, .max_pattern = 0x20, .n_subtunes = 2 };
+    for ([_]Kind{ .end, .jump, .subtune }) |kd| {
+        try t.expect(key(&seq, 0, ctx, .{ .kind = kd }) == .refuse);
+        try t.expect(key(&seq, 1, ctx, .{ .kind = kd }) == .refuse);
+        try t.expect(key(&seq, 2, ctx, .{ .kind = kd }) == .refuse);
+    }
+    // ... and on the end they convert, which is the only edit it takes
+    try t.expectEqual(swmod.SeqEntry{ .jump = 0 }, key(&seq, 3, ctx, .{ .kind = .jump }).set);
+    try t.expectEqual(swmod.SeqEntry{ .jump = 0x80 }, key(&seq, 3, ctx, .{ .kind = .subtune }).set);
+    // the BODY kinds are the mirror image: fine anywhere, and above the
+    // end rather than over it
+    try t.expectEqual(swmod.SeqEntry{ .tempo = 6 }, key(&seq, 1, ctx, .{ .kind = .tempo }).set);
+    try t.expectEqual(swmod.SeqEntry{ .tempo = 6 }, key(&seq, 3, ctx, .{ .kind = .tempo }).insert);
+}
+
+fn seqedit_kind_is_terminal_or_same(kd: Kind) bool {
+    // row 0 of SEQ is a phrase: only the three terminators refuse there
+    return kindIsTerminal(kd);
+}
+
 test "s72: the picker's kinds are the letters' kinds" {
     // every kind reachable by letter is reachable by Key.kind, and both
     // land on the same entry — one implementation, two roads
@@ -797,9 +834,14 @@ test "s72: the picker's kinds are the letters' kinds" {
         .{ .ch = '-', .kd = .end },
     };
     for (pairs) |p| {
+        // compare the ACTIONS, not their payloads: on a row where the
+        // kind is refused both roads must refuse, and reading `.set` off
+        // a refusal is how a test stops testing what it says it does
         const a = press(0, .{ .char = p.ch });
         const b = press(0, .{ .kind = p.kd });
-        try t.expectEqual(a.set, b.set);
+        try t.expectEqual(@as(std.meta.Tag(Action), a), @as(std.meta.Tag(Action), b));
+        if (a == .set) try t.expectEqual(a.set, b.set);
+        if (a == .refuse) try t.expect(seqedit_kind_is_terminal_or_same(p.kd));
     }
     // PHRASE has no letter — the digits are its key — so the picker is
     // the only road to "make this row a phrase" without typing a number

@@ -5960,7 +5960,10 @@ fn seqPickOpen(st: *hud.State, seq: []const u8) void {
     const n = swmod.seqLen(seq);
     const past = st.seq_pos >= n and n > 0;
     st.seq_pick = .{
-        .scope = if (seqedit.atEnd(seq, st.seq_pos)) .terminal else .any,
+        // past the end the pick ADDS a row at the track's end, so the
+        // list is the body's — the terminators belong to the row that
+        // already is one
+        .scope = if (seqedit.atEnd(seq, st.seq_pos)) .terminal else .body,
         .row = if (past) n - 1 else st.seq_pos,
         .past = past,
     };

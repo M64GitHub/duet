@@ -49,14 +49,19 @@ pub const ENTRIES = [_]Entry{
     .{ .kind = .end, .name = "END", .key = "-", .desc = "the track halts here and the others play on" },
 };
 
-/// What may be placed on THIS row. `.terminal` is the row that ends the
-/// track: the two terminators and nothing else.
-pub const Scope = enum { any, terminal };
+/// What may be placed on THIS row — and the two halves do not overlap.
+/// `.terminal` is the row that ENDS the track: the three kinds that can
+/// end one, and nothing else. `.body` is every other row: everything
+/// that is NOT a terminator, because SID-Wizard allows an `$FE`/`$FF`
+/// in exactly one place (s73) and a picker row that refuses teaches
+/// nothing.
+pub const Scope = enum { body, terminal };
 
 pub fn inScope(e: Entry, scope: Scope) bool {
+    const terminal = seqedit.kindIsTerminal(e.kind);
     return switch (scope) {
-        .any => true,
-        .terminal => seqedit.kindIsTerminal(e.kind),
+        .body => !terminal,
+        .terminal => terminal,
     };
 }
 
@@ -98,7 +103,7 @@ pub const State = struct {
     scroll: usize = 0,
     filter_buf: [16]u8 = @splat(0),
     filter_len: usize = 0,
-    scope: Scope = .any,
+    scope: Scope = .body,
     /// Which row the pick will land on, and whether the cursor was past
     /// the track's end when it opened — the title says both, because a
     /// popup that edits a row you are not standing on owes you that.
@@ -168,12 +173,18 @@ test "s72: the terminator row offers the terminators and nothing else" {
     var i: usize = 0;
     while (nth("", .terminal, i)) |e| : (i += 1)
         try t.expect(seqedit.kindIsTerminal(e.kind));
-    try t.expectEqual(ENTRIES.len, count("", .any));
+    // ... and the BODY is the other five: the two halves partition the
+    // list, so every row a scope offers is a row that will land
+    try t.expectEqual(ENTRIES.len - 3, count("", .body));
+    var j: usize = 0;
+    while (nth("", .body, j)) |e| : (j += 1)
+        try t.expect(!seqedit.kindIsTerminal(e.kind));
 
-    // ... and a filter narrows inside the scope, never past it
+    // a filter narrows inside the scope, never past it
     try t.expectEqual(@as(usize, 2), count("jump", .terminal)); // JUMP, SUBTUNE JUMP
     try t.expectEqual(@as(usize, 0), count("phrase", .terminal));
-    try t.expectEqual(@as(usize, 1), count("phrase", .any));
+    try t.expectEqual(@as(usize, 0), count("jump", .body));
+    try t.expectEqual(@as(usize, 1), count("phrase", .body));
 }
 
 test "s72: the cursor stays inside the list the scope leaves" {
@@ -184,16 +195,16 @@ test "s72: the cursor stays inside the list the scope leaves" {
     try t.expectEqual(Kind.jump, st.selected().?.kind);
 
     // typing narrows and puts the cursor on the first survivor
-    st.scope = .any;
-    st.sel = 6;
+    st.scope = .body;
+    st.sel = 4;
     st.type_('T');
     st.type_('e');
     try t.expectEqualStrings("Te", st.filter());
-    try t.expectEqual(@as(usize, 1), count(st.filter(), .any)); // TRACK TEMPO
+    try t.expectEqual(@as(usize, 1), count(st.filter(), .body)); // TRACK TEMPO
     try t.expectEqual(Kind.tempo, st.selected().?.kind);
     st.backspace();
     st.backspace();
-    try t.expectEqual(ENTRIES.len, count(st.filter(), .any));
+    try t.expectEqual(ENTRIES.len - 3, count(st.filter(), .body));
 
     // a filter nothing matches leaves no selection, which is the
     // correct answer rather than a wrong one
