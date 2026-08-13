@@ -294,12 +294,25 @@ pub const Slot = struct {
     // ---- audio-thread consumer -----------------------------------
 
     /// Drain the ring. Called at a span head, before anything renders.
+    /// A PENDING RESET IS TAKEN BY WHOEVER REACHES IT FIRST, and both
+    /// roads reach it before their own event — which is the whole
+    /// point. The transport's restart (F5/F6/stop) stores the request
+    /// on the UI's word and the PLAYER dispatches row 0 in the SAME
+    /// render call, so a reset applied at the rack's span head would
+    /// land AFTER the note it was meant to precede: gate up, then
+    /// silence, one span later. That is a CLICK where a note should be
+    /// (m64, s82: "the first note is not audible... it appears the DUST
+    /// synthesizer needs time to warm up" — it did not; it was being
+    /// switched off a hair after being switched on, and only on the
+    /// first row after a start, which is why a LOOP played it fine).
+    fn takeReset(self: *Slot) void {
+        if (!self.reset_request.swap(false, .acq_rel)) return;
+        while (self.ring.pop()) |_| {} // stale intents die with the world
+        self.silence();
+    }
+
     pub fn drain(self: *Slot) void {
-        if (self.reset_request.swap(false, .acq_rel)) {
-            while (self.ring.pop()) |_| {} // stale intents die with the world
-            self.silence();
-            return;
-        }
+        self.takeReset();
         while (self.ring.pop()) |raw| {
             const kind: CmdKind = @enumFromInt(@as(u8, @truncate(raw >> 24)));
             const a: u8 = @truncate(raw);
@@ -458,6 +471,8 @@ pub const Slot = struct {
     /// One SYN cell, at the row's tick boundary. The player hands the
     /// fields over verbatim; the dialect (§5.2) lives here.
     pub fn row(self: *Slot, note: u8, ins: u8) void {
+        // BEFORE the note, never after it (see `takeReset`)
+        self.takeReset();
         if (note == 0) {
             // an ins column on its own re-points the slot without
             // retriggering — the same gesture the editor's selector makes

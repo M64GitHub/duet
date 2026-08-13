@@ -366,6 +366,63 @@ test "DUST: an armed slot renders, an unarmed rack writes nothing at all" {
     try std.testing.expect(last < peak / 4);
 }
 
+// m64, s82: "I place a note on the SYN channel at row 00 and press F6 —
+// this note is not audible, it makes a click. Then it plays the note on
+// 04. When the pattern LOOPS, the first note plays correctly. It appears
+// the DUST synthesizer needs time to warm up."
+//
+// It did not. F6 restarts the transport, and `restart` asks every slot
+// to silence itself — but the PLAYER dispatches row 0 in the SAME render
+// call, and the rack drained that request at its span head, which is
+// AFTER the note-on it was meant to precede. Gate up, then silence, a
+// hair later: a click where a note should be, on the first row after a
+// start and nowhere else. A pending reset is taken BEFORE the event of
+// whichever road reaches it first now.
+test "DUST: a restart does not eat the note on the row it restarts into" {
+    const std = @import("std");
+    const itf = @import("it/format.zig");
+    const pl = @import("player/player.zig");
+    const sidrig = @import("sid/rig.zig");
+    const dustm = @import("sid/dust.zig");
+    const dustrack = @import("sid/dustrack.zig");
+    const gpa = std.testing.allocator;
+
+    const m = try itf.Module.createSeeded(gpa, "t");
+    defer m.deinit();
+    const SYN1: usize = sidrig.DUST_BASE;
+    m.patterns[0].cells[SYN1] = .{ .note = 61, .ins = 1 }; // row 0: C-5 D01
+
+    var bank: [dustm.PATCHES]dustm.Patch = @splat(dustm.defaultPatch());
+    const rack = try gpa.create(dustrack.DustRack);
+    defer gpa.destroy(rack);
+    rack.* = dustrack.DustRack.init(48000);
+    defer rack.deinit();
+    try rack.arm(0, &bank, 0, .interpolate);
+    rack.enabled.store(true, .release);
+
+    const p = try gpa.create(pl.Player);
+    defer gpa.destroy(p);
+    p.* = pl.Player.init(m, 48000);
+    p.dust[0] = &rack.slots[0];
+    p.dust_mask = @as(u64, 1) << @intCast(SYN1);
+    p.dust_render_fn = dustrack.DustRack.renderFn;
+    p.dust_render_ctx = rack;
+    p.playing.store(true, .release);
+
+    // F6's own road: the transport restarts, and row 0 lands in the very
+    // next render call — the exact frame the bug lived in
+    p.reset_request.store(true, .release);
+    var out: [9600]f32 = undefined;
+    var peak: f32 = 0;
+    for (0..4) |_| {
+        @memset(out[0..], 0);
+        p.render(out[0..]);
+        for (out) |s| peak = @max(peak, @abs(s));
+    }
+    try std.testing.expect(peak > 0.05); // it SOUNDS, and keeps sounding
+    try std.testing.expect(rack.slots[0].gate); // ... because the gate is still up
+}
+
 // THE MOMENT XIII.a EXISTS FOR, as a test: a note typed on the SYN1
 // column plays DUST — dispatched by the player at the row's tick
 // boundary, rendered inside that same span — and NOTHING about it
