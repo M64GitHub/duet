@@ -10464,9 +10464,22 @@ fn insJump(sess: *Session, st: *hud.State) bool {
         .cell => |t| switch (t.kind) {
             .it => .it,
             .sd => .sd,
-            // XIII: a SYN ins is a PATCH ADDRESS, and the rack has no
-            // D## section to jump to until the editor faces land
-            .syn => return false,
+            // XIII: a SYN ins is a PATCH ADDRESS into DUST's own bank,
+            // and the rack has no D## section to jump INTO until the
+            // editor faces land (XIII.b). Returning false here handed
+            // ENTER to the next taker, which walked the cursor into the
+            // SAMPLE bank — a jump to the wrong namespace is worse than
+            // no jump, so the key is CONSUMED and says why.
+            .syn => {
+                if (patedit.fieldAt(.syn, st.cursor_field) != .ins) return false;
+                var sb: [96]u8 = undefined;
+                const slot = st.dustSlotOf(st.cursor_chan) orelse return false;
+                st.setStatus(std.fmt.bufPrint(&sb, "D{X:0>2} is a DUST patch on " ++
+                    "SYN{d} - its editor arrives with the tables (XIII.b)", .{
+                    @as(usize, st.rig.dust[slot].patch) + 1, slot + 1,
+                }) catch "a DUST patch");
+                return true;
+            },
         },
     };
     // the INS field only — every other stop on the walk is somebody
@@ -10833,7 +10846,11 @@ fn patternEditChar(
             const pat = &m.patterns[st.pattern_idx];
             const field = patedit.fieldAt(t.kind, st.cursor_field);
             const cell = pat.at(t.row, st.cursor_chan);
-            const stamp = st.stampFor(t.kind);
+            // XIII: `stampForChan`, not `stampFor` — a SYN column's
+            // stamp is THAT SLOT's current patch, which the kind alone
+            // cannot know. Typing a note there wrote no ins byte at all
+            // until this (m64's first report: "C-5 ··").
+            const stamp = st.stampForChan(st.cursor_chan);
             switch (patedit.key(&st.ed, t.kind, field, cell, ch, st.jam_octave, stamp)) {
                 .pass => return false,
                 .write => |w| {
@@ -10938,7 +10955,7 @@ fn patternShiftEdit(
             const m = sess.module.?;
             const pat = &m.patterns[st.pattern_idx];
             const cell = pat.at(t.row, st.cursor_chan);
-            if (patedit.transpose(&st.ed, cell, delta, st.stampFor(t.kind))) |w|
+            if (patedit.transpose(&st.ed, cell, delta, st.stampForChan(st.cursor_chan))) |w|
                 applyCellWrite(sess, st, rig, player_inst, jam_hold, t.row, t.kind, w, 15);
             return true;
         },
@@ -13772,6 +13789,19 @@ fn applyRig(
     for (new.chips, 0..) |c, i| {
         if ((c.model != null) != (sess.rig.chips[i].model != null)) structural = true;
     }
+    // XIII — A DUST SLOT IS STRUCTURAL TOO. Arming one builds a reSID
+    // instance and hands the PLAYER a pointer to the slot state, both of
+    // which may only happen inside the device-stopped cycle — so the
+    // switch has to reach it. It did not in s82's first cut: the rig,
+    // the mask and the SYN column all appeared (they are view facts,
+    // published by `setRig`/`syncRigToState`) while `wireDust` was never
+    // called at all, so the column drew, took notes, and made no sound.
+    // A `.zon` that arrived with a slot armed played, because boot goes
+    // through `buildGraph` — which is exactly why no headless test saw
+    // it. m64 found it in one press.
+    for (new.dust, 0..) |d, i| {
+        if (d.on != sess.rig.dust[i].on) structural = true;
+    }
     // X.1b — EITHER/OR ON THE RIG ROAD TOO (s58). The law that SID notes
     // live either in IT patterns or in SWM ones was enforced at the OPEN
     // door and nowhere else, so arming a chip during co-play built the
@@ -14695,6 +14725,20 @@ fn cycleDustSlot(
     };
     applyRig(allocator, sess, st, engine, rig, sid_ok, audio_ok, new);
     if (!on) {
+        // THE RECEIPT SAYS WHAT HAPPENED, NOT WHAT WAS ASKED. A slot is
+        // armed by the RIG and made audible by the RACK, and s82's first
+        // cut moved only the first of those — the switch said ON, the
+        // column appeared, and nothing made a sound. The rack's own
+        // `on[]` is the fact worth reporting, so this road can never
+        // lie again (and an out-of-memory rack, which is real, says so).
+        const wired = if (sess.dust) |d| d.on[slot] else false;
+        if (!wired) {
+            st.setStatus(std.fmt.bufPrint(&sbuf, "SYN{d}: the slot is armed but " ++
+                "no chip could be built for it - the column will be silent", .{
+                slot + 1,
+            }) catch "SYN: no chip");
+            return;
+        }
         st.setStatus(std.fmt.bufPrint(&sbuf, "SYN{d} ON - a whole SID for one " ++
             "voice, on CH{d}" ++ widgets.DOT ++ "patch D{X:0>2}" ++ widgets.DOT ++ "IT cap {d}", .{
             slot + 1,
