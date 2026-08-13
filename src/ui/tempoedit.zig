@@ -116,6 +116,10 @@ pub const Key = union(enum) {
     adjust: i16, // ±1 (SH+LEFT/RIGHT) / ±10 (SH+UP/DOWN)
     select: i8, // the ◀ ▶ selector: WHICH program
     enter, // one more row below (the SWI tables' ENTER)
+    /// SH+BKSP / INS (s80, m64's third notes): an "empty" row ABOVE
+    /// the cursor — default tempo 1, his pick (0 is a degenerate
+    /// row) — the push-down pair every other table answers.
+    insert,
     delete, // drop the row; a program's last row takes the program
 };
 
@@ -205,7 +209,7 @@ pub fn key(
         },
         .enter => {
             if (row >= n) return .{
-                .refuse = "an empty slot - type a tempo 0-127 and the program grows a row",
+                .refuse = "an empty slot - type a tempo 0-127 or SH+arrows to set a value",
             };
             if (n >= MAX_PROG_LEN) return .{
                 .refuse = "a tempo program holds 32 rows - SID-Wizard's own cap",
@@ -214,6 +218,15 @@ pub fn key(
             // SWI tables' ENTER — for a groove, duplication is the
             // edit you almost always mean)
             return applyRows(table, ed.prog, v.rows, .{ .insert = .{ row + 1, v.rows[row] & 0x7F } }, row + 1, budget, out);
+        },
+        .insert => {
+            if (n >= MAX_PROG_LEN) return .{
+                .refuse = "a tempo program holds 32 rows - SID-Wizard's own cap",
+            };
+            // the push-down: a default-1 row ABOVE the cursor; on the
+            // dots row it appends, on a virtual program it MAKES the
+            // program (materializing any gap)
+            return applyRows(table, ed.prog, v.rows, .{ .insert = .{ @min(row, n), 1 } }, @min(row, n), budget, out);
         },
         .delete => {
             if (row >= n) return .{
@@ -431,10 +444,10 @@ pub fn hint(v: View, row: usize, on_sel: bool) []const u8 {
     if (on_sel)
         return "LEFT/RIGHT pick the program 01-3E - DOWN edits rows - FX $12/$15 launch it";
     if (row >= v.rows.len)
-        return "type a tempo 0-127 - or SH+arrows - and the program grows a row here";
+        return "type a tempo 0-127 or SH+arrows to set a value";
     if (row + 1 == v.rows.len)
-        return "the LAST row loops the program - digits type - DEL drops - SH arrows nudge";
-    return "frames per row - digits type - ENTER row below - DEL drops - SH arrows nudge";
+        return "the LAST row loops the program - SH+BKSP above - DEL drops - SH arrows nudge";
+    return "frames per row - ENTER below - SH+BKSP above - DEL drops - SH arrows nudge";
 }
 
 // ------------------------------------------------------------------ tests
@@ -550,6 +563,20 @@ test "the LSDJ birth: a nudge on the dots row makes the row (m64)" {
     try t.expectEqualSlices(u8, &[_]u8{ 0x06, 0x06, 0x05, 0x86, 0x08, 0x80, 0x03, 0x84 }, d.bytes);
 }
 
+test "SH+BKSP inserts a default-1 row ABOVE the cursor (m64, third notes)" {
+    var out: [swmod.TEMPO_CAP]u8 = undefined;
+    // prog 1 row 2 (value 5): the 5 slides down, a 1 takes its place
+    const a = key(&TABLE, &Editor{ .prog = 1, .row = 2 }, .insert, BUDGET, &out).set;
+    try t.expectEqualSlices(u8, &[_]u8{ 0x06, 0x06, 0x01, 0x05, 0x86 }, a.bytes[0..5]);
+    try t.expectEqual(@as(usize, 2), a.row); // the cursor is ON the new row
+    // on the dots row it appends a 1 (nothing below to push down)
+    const b = key(&TABLE, &Editor{ .prog = 2, .row = 1 }, .insert, BUDGET, &out).set;
+    try t.expectEqualSlices(u8, &[_]u8{ 0x08, 0x81 }, b.bytes[4..6]);
+    // and on a virtual program it MAKES the program
+    const c = key(&.{}, &Editor{ .prog = 1, .row = 0 }, .insert, BUDGET, &out).set;
+    try t.expectEqualSlices(u8, &[_]u8{0x81}, c.bytes);
+}
+
 test "deleting a program's last row drops it - embedded ones hold place" {
     var out: [swmod.TEMPO_CAP]u8 = undefined;
     // prog 3 = [3,4↺]: drop both rows -> the table ends after prog 2
@@ -640,7 +667,8 @@ test "rowText and hint: the pane's text layer" {
     try t.expectEqualStrings("03    6", rowText(v, 3, &buf)); // the loop row's VALUE
     try t.expectEqualStrings("04   ..", rowText(v, 4, &buf)); // the append slot
     try t.expect(std.mem.indexOf(u8, hint(v, 0, true), "01-3E") != null);
-    try t.expect(std.mem.indexOf(u8, hint(v, 4, false), "grows a row") != null);
+    try t.expect(std.mem.indexOf(u8, hint(v, 4, false), "to set a value") != null);
     try t.expect(std.mem.indexOf(u8, hint(v, 3, false), "LAST row loops") != null);
     try t.expect(std.mem.indexOf(u8, hint(v, 0, false), "frames per row") != null);
+    try t.expect(std.mem.indexOf(u8, hint(v, 0, false), "SH+BKSP above") != null);
 }

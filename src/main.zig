@@ -6150,7 +6150,12 @@ fn swmTempoNav(sess: *Session, st: *hud.State, k: anytype) bool {
                 return tempoApply(sess, st, .enter);
             return true;
         },
-        .Backspace, .Delete => return tempoApply(sess, st, .delete),
+        // INS / SH+BKSP push a default-1 row in ABOVE (m64's third
+        // notes — the pair every other table answers); plain BKSP and
+        // DEL drop the row
+        .Insert => return tempoApply(sess, st, .insert),
+        .Backspace => return tempoApply(sess, st, if (k.shift) .insert else .delete),
+        .Delete => return tempoApply(sess, st, .delete),
         .Char => {
             if (k.sequence.len != 1) return false;
             return tempoApply(sess, st, .{ .char = k.sequence[0] });
@@ -7477,20 +7482,22 @@ fn swiEditNav(
             }
             return swiAct(sess, st, act);
         },
-        // ... and INS / SHIFT+BKSP are ENTER's twins in a table (s71,
-        // m64: *"SHIFT+BACKSPACE (intuitive for insert)"*) — the insert
-        // half of the pair whose delete half is right below. In the
-        // HEADER they mean nothing: there is no row there to make.
+        // ... and INS / SHIFT+BKSP insert ABOVE the cursor (s71 m64:
+        // *"SHIFT+BACKSPACE (intuitive for insert)"*; s80 his catch:
+        // both had shipped wired to ENTER's insert-BELOW — the
+        // `.insert_row` verb existed, tested, and NOTHING called it).
+        // ENTER stays the "one more row below" key; this pair is the
+        // push-down. In the HEADER they mean nothing: no row to make.
         .Insert => {
             if (st.swi_ed.cur.pane == .header) return true;
-            return swiAct(sess, st, swiedit.command(&st.swi_ed, slot, .activate));
+            return swiAct(sess, st, swiedit.command(&st.swi_ed, slot, .insert_row));
         },
         // BKSP deletes a character in the name and a ROW in the tables
         // (macOS keyboards reach the real Delete only through fn)
         .Backspace, .Delete => {
             if (k.shift and k.type == .Backspace) {
                 if (st.swi_ed.cur.pane == .header) return true;
-                return swiAct(sess, st, swiedit.command(&st.swi_ed, slot, .activate));
+                return swiAct(sess, st, swiedit.command(&st.swi_ed, slot, .insert_row));
             }
             return swiAct(sess, st, swiedit.command(
                 &st.swi_ed,

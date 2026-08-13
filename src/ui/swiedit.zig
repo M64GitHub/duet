@@ -1215,6 +1215,23 @@ test "insert/delete relocate every pointer: table ptrs, gate-offs, $FE targets" 
     );
 }
 
+test "INS inserts ABOVE the cursor, ENTER below (s80: m64's catch)" {
+    // the `.insert_row` verb existed since s71 and NOTHING called it —
+    // INS and SH+BKSP shipped wired to `.activate`, ENTER's
+    // insert-below. This is the routing pin the wiring never had.
+    var inst = blank();
+    inst.data[C.WF_TABLE] = 0x21; // row 0 wears a value to displace
+    var ed = Editor{ .cur = .{ .pane = .wf, .idx = 0, .col = 0 } };
+    const above = command(&ed, &inst, .insert_row).write.inst;
+    // the marked row slid DOWN: the new row 0 is blank, row 1 keeps $21
+    try t.expectEqual(@as(u8, 0), above.data[rowOffset(&above, .wf, 0)]);
+    try t.expectEqual(@as(u8, 0x21), above.data[rowOffset(&above, .wf, 1)]);
+    const below = command(&ed, &inst, .activate).write.inst;
+    // ENTER: row 0 keeps its value, the new row lands under it
+    try t.expectEqual(@as(u8, 0x21), below.data[rowOffset(&below, .wf, 0)]);
+    try t.expectEqual(@as(u8, 0), below.data[rowOffset(&below, .wf, 1)]);
+}
+
 test "insert refuses at the format's cap, delete refuses an empty table" {
     var inst = blank();
     // 119 is the real ceiling: 120 body bytes minus the terminator
