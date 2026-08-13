@@ -1567,11 +1567,23 @@ pub const State = struct {
     /// the grid reads the same pair, so a waltz LOOKS like a waltz.
     pub fn beatRows(self: *const State) u8 {
         if (self.module) |m| return m.beatRows();
+        // ... AND THE SW HALF HAS THE SAME NUMBER (s79): SID-Wizard's
+        // header byte +5 is the *pattern highlight step*, its Shift+H/J
+        // pair, and until now DUET drew every SWM grid in fours no
+        // matter what the tune said. Same argument XII made for IT — a
+        // waltz should LOOK like a waltz — and it is why the cockpit
+        // can offer HIGHLIGHT as a knob that does something.
+        if (self.swm) |sm| if (sm.header.highlight > 0) return sm.header.highlight;
         return 4;
     }
 
     pub fn barRows(self: *const State) u8 {
         if (self.module) |m| return m.barRows();
+        // SW carries ONE highlight number, not IT's pair, so the bar is
+        // four of its beats — the relation the IT default already has
+        // (4 and 16) rather than a second constant that ignores it.
+        if (self.swm) |sm| if (sm.header.highlight > 0)
+            return @intCast(@min(@as(usize, sm.header.highlight) * 4, 255));
         return 16;
     }
 

@@ -28,6 +28,26 @@ const NUM_W: usize = 4;
 pub const Wid = enum(u8) {
     name,
     author,
+    // ---- THE SWM SESSION'S OWN SONG FIELDS (s79) -----------------------
+    //
+    // Their own ids rather than a shape branch on `name`/`author`: those
+    // two commit into `sess.module`, which an SWM session has not got,
+    // so sharing them would be one `.?` away from a crash and would put
+    // "which document is this?" inside every handler. A [SWM] tune's
+    // facts are its OWN — the 40-char info field split at the colon,
+    // and the three header bytes SID-Wizard lets you set.
+    /// The TITLE half of the info field.
+    sw_name,
+    /// ... and the AUTHOR half. Together they write `AUTHOR:TITLE`.
+    sw_author,
+    /// `fspeed` 1..8 — player calls per PAL frame (SW's Shift+F/G).
+    sw_speed,
+    /// The pattern highlight step (SW's Shift+H/J), which since s79 is
+    /// what the SWM grid's beat lift actually counts in.
+    sw_hilite,
+    /// The default pattern length: the length a phrase HAS until
+    /// somebody resizes it (`l` on the grid).
+    sw_ptnlen,
     new,
     save,
     save_as,
@@ -247,27 +267,37 @@ pub const FORM_WIDGETS = [_]widgets.FormWidget{
 /// tell a `.sws`'s two chips apart). SAVE AS is this session's own
 /// save-somewhere-new, so the co-play split-out button is absent.
 pub const FORM_WIDGETS_SWM = [_]widgets.FormWidget{
-    .{ .id = @intFromEnum(Wid.open), .kind = .button, .row = 0, .col = 0 },
-    .{ .id = @intFromEnum(Wid.new), .kind = .button, .row = 0, .col = 1 },
-    .{ .id = @intFromEnum(Wid.new_it), .kind = .button, .row = 0, .col = 2 },
-    .{ .id = @intFromEnum(Wid.new_swm), .kind = .button, .row = 0, .col = 3 },
-    .{ .id = @intFromEnum(Wid.coplay), .kind = .button, .row = 0, .col = 4 },
-    .{ .id = @intFromEnum(Wid.save), .kind = .button, .row = 1, .col = 0 },
-    .{ .id = @intFromEnum(Wid.save_as), .kind = .button, .row = 1, .col = 1 },
-    .{ .id = @intFromEnum(Wid.export_wav), .kind = .button, .row = 2, .col = 0 },
+    // ITS OWN SONG BLOCK since s79 (m64: *"we can already fill in the
+    // song name from the SID-Wizard tune — should also make it editable
+    // — else we can not name our tune, author, and what SID WIZARD
+    // provides there"*). The page opened on its buttons before, which
+    // meant a `.swm` was the one document in DUET you could not NAME.
+    .{ .id = @intFromEnum(Wid.sw_name), .kind = .text, .row = 0, .col = 0 },
+    .{ .id = @intFromEnum(Wid.sw_author), .kind = .text, .row = 1, .col = 0 },
+    .{ .id = @intFromEnum(Wid.sw_speed), .kind = .num, .row = 2, .col = 0 },
+    .{ .id = @intFromEnum(Wid.sw_hilite), .kind = .num, .row = 2, .col = 1 },
+    .{ .id = @intFromEnum(Wid.sw_ptnlen), .kind = .num, .row = 2, .col = 2 },
+    .{ .id = @intFromEnum(Wid.open), .kind = .button, .row = 3, .col = 0 },
+    .{ .id = @intFromEnum(Wid.new), .kind = .button, .row = 3, .col = 1 },
+    .{ .id = @intFromEnum(Wid.new_it), .kind = .button, .row = 3, .col = 2 },
+    .{ .id = @intFromEnum(Wid.new_swm), .kind = .button, .row = 3, .col = 3 },
+    .{ .id = @intFromEnum(Wid.coplay), .kind = .button, .row = 3, .col = 4 },
+    .{ .id = @intFromEnum(Wid.save), .kind = .button, .row = 4, .col = 0 },
+    .{ .id = @intFromEnum(Wid.save_as), .kind = .button, .row = 4, .col = 1 },
+    .{ .id = @intFromEnum(Wid.export_wav), .kind = .button, .row = 5, .col = 0 },
     // the SIDS header row — the module owns the chip COUNT, never how
     // reSID samples them, so the knob is here in this shape too
-    .{ .id = @intFromEnum(Wid.quality), .kind = .cycle, .row = 3, .col = 0 },
+    .{ .id = @intFromEnum(Wid.quality), .kind = .cycle, .row = 6, .col = 0 },
     // the module's own chips (X.3) — the rows past its count are hidden
     // by `hiddenMask`, so a 1SID tune walks one row and a .swq four
-    .{ .id = @intFromEnum(Wid.chip0), .kind = .cycle, .row = 4, .col = 0 },
-    .{ .id = @intFromEnum(Wid.pan0), .kind = .cycle, .row = 4, .col = 1 },
-    .{ .id = @intFromEnum(Wid.chip1), .kind = .cycle, .row = 5, .col = 0 },
-    .{ .id = @intFromEnum(Wid.pan1), .kind = .cycle, .row = 5, .col = 1 },
-    .{ .id = @intFromEnum(Wid.chip2), .kind = .cycle, .row = 6, .col = 0 },
-    .{ .id = @intFromEnum(Wid.pan2), .kind = .cycle, .row = 6, .col = 1 },
-    .{ .id = @intFromEnum(Wid.chip3), .kind = .cycle, .row = 7, .col = 0 },
-    .{ .id = @intFromEnum(Wid.pan3), .kind = .cycle, .row = 7, .col = 1 },
+    .{ .id = @intFromEnum(Wid.chip0), .kind = .cycle, .row = 7, .col = 0 },
+    .{ .id = @intFromEnum(Wid.pan0), .kind = .cycle, .row = 7, .col = 1 },
+    .{ .id = @intFromEnum(Wid.chip1), .kind = .cycle, .row = 8, .col = 0 },
+    .{ .id = @intFromEnum(Wid.pan1), .kind = .cycle, .row = 8, .col = 1 },
+    .{ .id = @intFromEnum(Wid.chip2), .kind = .cycle, .row = 9, .col = 0 },
+    .{ .id = @intFromEnum(Wid.pan2), .kind = .cycle, .row = 9, .col = 1 },
+    .{ .id = @intFromEnum(Wid.chip3), .kind = .cycle, .row = 10, .col = 0 },
+    .{ .id = @intFromEnum(Wid.pan3), .kind = .cycle, .row = 10, .col = 1 },
 };
 
 // --------------------------------------------------- THE VERTICAL RHYTHM
@@ -331,21 +361,22 @@ pub fn layout(h: usize, shape: Shape, chip_rows: usize) Layout {
 fn build(shape: Shape, chip_rows: usize, chapters: bool, lead: usize, air: usize) Layout {
     var l = Layout{};
     var y: usize = 3; // under the header's own rule
-    if (shape == .duet) {
-        if (chapters) {
-            y += lead;
-            l.song_rule = y;
-            y += 1 + air;
-        }
-        l.name = y;
-        l.author = y + 1;
-        l.nums = y + 2;
-        y += 3 + lead; // the fields, then a breath before the verbs
-        l.verbs = y;
-        y += 3;
-    } else {
-        l.verbs = y;
-        y += 3 + lead;
+    // BOTH SHAPES OPEN ON THE SONG BLOCK since s79 — a `.swm` has a
+    // name, an author and settings of its own, and the page that used
+    // to start at the buttons was the reason you could not type them.
+    if (chapters) {
+        y += lead;
+        l.song_rule = y;
+        y += 1 + air;
+    }
+    l.name = y;
+    l.author = y + 1;
+    l.nums = y + 2;
+    y += 3 + lead; // the fields, then a breath before the verbs
+    l.verbs = y;
+    y += 3;
+    if (shape == .swm) { // ... and the two lines that explain the shape
+        y += lead;
         l.prose = y;
         y += 2;
     }
@@ -705,11 +736,12 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     c.putRepeat(0, h - 2, w, '─', theme.sep, theme.bg);
 
     const m = st.module orelse {
-        // SWM-only session: no IT fields to edit, but the cockpit's
-        // three activity rows work — and NEW SWM starts another tune
+        // SWM-only session: the module's OWN song block (s79), then the
+        // cockpit's three activity rows — NEW SWM starts another tune
         // from scratch (IV.3)
         const fw = focusedWid(st);
         const L = layoutFor(st, h);
+        drawSwmSong(c, st, &buf, L, fw);
         widgets.button(c, VAL_X, L.verbs, "OPEN", fw == .open);
         widgets.button(c, VAL_X + 9, L.verbs, "NEW", fw == .new);
         widgets.button(c, VAL_X + 18, L.verbs, "NEW IT", fw == .new_it);
@@ -892,6 +924,14 @@ fn fieldHint(st: *const hud.State, buf: []u8) ?[]const u8 {
         .new => "NEW: a fresh untitled DUET - PCM channels + a SID chip, saves as .zon project",
         .new_it => "NEW IT: a fresh Impulse Tracker song - pure PCM, no chips, SAVE writes the .it",
         .new_swm => "NEW SW TUNE: pick .swm/.sws/.swt/.swq - 1-4 SIDs, 3-12 tracks, W01 saw-solo",
+        // THE MODULE'S OWN FIELDS (s79). SID-Wizard gives a tune ONE
+        // 40-character line and a convention for using it, so both
+        // halves say that out loud rather than pretending to be two.
+        .sw_name => "NAME: the tune's title - it shares ONE 40-char line with AUTHOR (SW's)",
+        .sw_author => "AUTHOR: goes before the title as AUTHOR:TITLE - SID-Wizard's convention",
+        .sw_speed => "MULTISPEED: player calls per PAL frame, 1-8 - SID-Wizard's own cap",
+        .sw_hilite => "HIGHLIGHT: the grid lifts every Nth row - a waltz LOOKS like a waltz",
+        .sw_ptnlen => "PHRASE LEN: what a phrase is until 'l' on the grid resizes that one",
         .save => switch (st.fileMode()) {
             // the compatibility promise, said where SAVE fires (s42)
             .it => "SAVE writes the .it, and ONLY it - [IT] is a compatibility mode",
@@ -1005,9 +1045,72 @@ fn numChip(c: *TextCanvas, x: usize, y: usize, st: *const hud.State, which: Wid,
     widgets.valueChip(c, x, y, NUM_W, s, is_focused, is_focused and entry.len > 0);
 }
 
+/// **THE [SWM] SESSION'S SONG BLOCK** (s79). The same three rows the
+/// duet page has, speaking the module's own facts: SID-Wizard's 40-char
+/// info field as the two fields it means, its SUBTUNE count, and the
+/// three header bytes it lets you set. It is the whole reason a `.swm`
+/// stopped being the one document in DUET you could not name.
+fn drawSwmSong(
+    c: *TextCanvas,
+    st: *const hud.State,
+    buf: []u8,
+    L: Layout,
+    fw: ?Wid,
+) void {
+    const sm = st.swm orelse return;
+    const editing = st.proj_form.editing;
+    if (L.song_rule) |ry| sectionRule(c, ry, " SONG ");
+
+    c.putStr(X, L.name, "NAME", theme.chan_hdr, theme.bg);
+    const name_val = if (editing and fw == .sw_name)
+        st.proj_form.editText()
+    else
+        swmod.infoTitle(&sm.header);
+    widgets.valueChip(c, VAL_X, L.name, NAME_W, name_val, fw == .sw_name, editing and fw == .sw_name);
+
+    // THE SUBTUNE COUNT rides the NAME row, where the duet shape keeps
+    // its SOUNDS switch — a fact, not a knob: `[+ SUBTUNE]` on the song
+    // screen is the verb, and a second road to it would be a second
+    // implementation. It says the CAP too, because "3" alone does not
+    // say whether there is room for another (m64's own rule).
+    c.putStr(VAL_X + 30, L.name, "SUBTUNES", theme.chan_hdr, theme.bg);
+    putJoined(c, VAL_X + 39, L.name, std.fmt.bufPrint(buf, "{d} of {d}", .{
+        sm.subtuneCount(), sm.subtuneCap(),
+    }) catch "", theme.text_bright);
+
+    c.putStr(X, L.author, "AUTHOR", theme.chan_hdr, theme.bg);
+    const auth_val = if (editing and fw == .sw_author)
+        st.proj_form.editText()
+    else
+        swmod.infoAuthor(&sm.header);
+    widgets.valueChip(c, VAL_X, L.author, NAME_W, auth_val, fw == .sw_author, editing and fw == .sw_author);
+
+    // ... and the three header bytes SID-Wizard lets you set, on the
+    // duet row's own rhythm (label, chip, two-cell gap).
+    c.putStr(X, L.nums, "MULTISPEED", theme.chan_hdr, theme.bg);
+    numChip(c, VAL_X + 1, L.nums, st, .sw_speed, sm.header.fspeed);
+    c.putStr(VAL_X + 7, L.nums, "HIGHLIGHT", theme.chan_hdr, theme.bg);
+    numChip(c, VAL_X + 17, L.nums, st, .sw_hilite, sm.header.highlight);
+    c.putStr(VAL_X + 23, L.nums, "PHRASE LEN", theme.chan_hdr, theme.bg);
+    numChip(c, VAL_X + 34, L.nums, st, .sw_ptnlen, sm.header.default_pattern_len);
+}
+
 fn drawSwmInfo(c: *TextCanvas, st: *const hud.State, buf: []u8, y: usize) void {
     const sm = st.swm orelse return;
     c.putStr(X, y, "SWM", theme.sid_hdr, theme.bg);
+    // ... AND IN A [SWM] SESSION THE TITLE IS NOT REPEATED HERE (s79):
+    // it has an editable field of its own two chapters up now, and one
+    // fact drawn twice is the shape M31 spent a session removing. The
+    // co-play shape keeps it — there the SONG block is the IT song's,
+    // and this row is the only place the module's own line appears.
+    if (st.module == null) {
+        const s = std.fmt.bufPrint(buf, "{d}x multispeed" ++ DOT ++ "{d} patterns" ++ DOT ++
+            "{d} instruments (W##)" ++ DOT ++ "{d} SW tracks", .{
+            sm.header.fspeed, sm.patternCount(), sm.instrumentCount(), sm.tracks(),
+        }) catch return;
+        putJoined(c, VAL_X, y, s[0..@min(s.len, c.w -| VAL_X -| 1)], theme.text);
+        return;
+    }
     // A MULTI-SID module names its chips and nothing else about them:
     // no model, no pan (its `sid_id` bytes are C64 ADDRESS selectors).
     // Both are DUET's since X.3 and live one section up in SETUP, so

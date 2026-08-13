@@ -14164,6 +14164,72 @@ fn applyChipPan(
 
 /// Project-page keys: drive the cockpit form and apply what it commits.
 /// Returns true when the key was consumed.
+/// The three header bytes the cockpit's `[SWM]` shape lets you dial.
+const SwHeaderNum = enum { fspeed, highlight, ptnlen };
+
+/// One of them, set + published + reported. Each has a REAL effect and
+/// each says what it is, because a knob that changes nothing you can
+/// hear or see is furniture:
+///
+///   - `fspeed` is player calls per PAL frame, so the SONG LANE moves
+///     with it — no graph rebuild, the lane is a float the engine reads
+///     (`buildGraph` sets the same one). Range is SID-Wizard's own 1..8.
+///   - `highlight` is the grid's beat step (`hud.beatRows` since s79).
+///   - `default_pattern_len` is the length a phrase HAS until somebody
+///     resizes it — the shared silence is handed out at this length, so
+///     it only reaches phrases nobody has typed in.
+fn setSwHeaderNum(
+    sess: *Session,
+    st: *hud.State,
+    engine: *sid_eng.SidEngine,
+    which: SwHeaderNum,
+    raw: i32,
+) void {
+    const sm = sess.sw_module orelse return;
+    var buf: [110]u8 = undefined;
+    switch (which) {
+        .fspeed => {
+            const v: u8 = @intCast(std.math.clamp(raw, 1, 8));
+            sm.header.fspeed = v;
+            // the song lane, live — the one place a multispeed number
+            // is ACTED on outside a rebuild
+            if (sess.coplay == null)
+                engine.setLane(swrig.LANE_SONG, 50.0 * @as(f64, @floatFromInt(v)));
+            st.setStatus(std.fmt.bufPrint(&buf, "MULTISPEED {d}x - {d} player calls per PAL frame (SID-Wizard's cap is 8)", .{
+                v, v,
+            }) catch "");
+        },
+        .highlight => {
+            const v: u8 = @intCast(std.math.clamp(raw, 1, 64));
+            sm.header.highlight = v;
+            st.setStatus(std.fmt.bufPrint(&buf, "HIGHLIGHT {d} - the grid lifts every {d}th row, and a bar is four of them", .{
+                v, v,
+            }) catch "");
+        },
+        .ptnlen => {
+            const v: u8 = @intCast(std.math.clamp(raw, 1, @as(i32, @intCast(swmod.ROWS_CAP))));
+            sm.header.default_pattern_len = v;
+            st.setStatus(std.fmt.bufPrint(&buf, "PHRASE LEN {d} - the length a phrase has until 'l' resizes it", .{
+                v,
+            }) catch "");
+        },
+    }
+    sess.swm_dirty = true;
+    st.dirty = true;
+}
+
+/// A typed [SWM] text field landed: mark the module dirty and say which
+/// half of SID-Wizard's one 40-character field just moved.
+fn swmDirtyReceipt(sess: *Session, st: *hud.State, field: []const u8) void {
+    const sm = sess.sw_module orelse return;
+    sess.swm_dirty = true;
+    st.dirty = true;
+    var buf: [110]u8 = undefined;
+    st.setStatus(std.fmt.bufPrint(&buf, "{s} set - the {s} carries ONE 40-char line, and it now reads \"{s}\"", .{
+        field, projview.sessSwExt(st), swmod.authorTrim(&sm.header),
+    }) catch "");
+}
+
 fn projNav(
     allocator: std.mem.Allocator,
     st: *hud.State,
@@ -14385,6 +14451,13 @@ fn projNav(
         .edit_begin => |id| switch (@as(projview.Wid, @enumFromInt(id))) {
             .name => st.proj_form.startEdit(sess.module.?.name),
             .author => st.proj_form.startEdit(st.author),
+            // the [SWM] session's own pair — the 40-char info field's
+            // two halves (s79); they only exist where `sess.module` is
+            // null, which is why they are not the two above
+            .sw_name => if (sess.sw_module) |sm|
+                st.proj_form.startEdit(swmod.infoTitle(&sm.header)),
+            .sw_author => if (sess.sw_module) |sm|
+                st.proj_form.startEdit(swmod.infoAuthor(&sm.header)),
             else => {},
         },
         .text_commit => |id| switch (@as(projview.Wid, @enumFromInt(id))) {
@@ -14399,6 +14472,27 @@ fn projNav(
                 st.author = sess.author_buf[0..sess.author_len];
                 sess.dirty = true;
                 st.dirty = true;
+            },
+            // THE MODULE'S OWN 40 CHARACTERS. Both halves write the one
+            // field, `AUTHOR:TITLE` — and ONLY a typed key ever reaches
+            // here, which is what keeps every file nobody edited
+            // byte-identical (a field that is merely SPLIT for display
+            // cannot change its own padding).
+            .sw_name => if (sess.sw_module) |sm| {
+                var ab: [40]u8 = undefined;
+                const a = swmod.infoAuthor(&sm.header);
+                const n = @min(a.len, ab.len);
+                @memcpy(ab[0..n], a[0..n]);
+                swmod.setInfo(&sm.header, ab[0..n], st.proj_form.editText());
+                swmDirtyReceipt(sess, st, "NAME");
+            },
+            .sw_author => if (sess.sw_module) |sm| {
+                var tb: [40]u8 = undefined;
+                const t = swmod.infoTitle(&sm.header);
+                const n = @min(t.len, tb.len);
+                @memcpy(tb[0..n], t[0..n]);
+                swmod.setInfo(&sm.header, st.proj_form.editText(), tb[0..n]);
+                swmDirtyReceipt(sess, st, "AUTHOR");
             },
             else => {},
         },
@@ -14417,6 +14511,9 @@ fn projNav(
             .it_chans => setItCols(allocator, sess, st, engine, rig, sid_ok, audio_ok, @intCast(@min(nc.val, 255))),
             .chan_hop => setChanHop(sess, st, @intCast(@min(nc.val, 255))),
             .pat_hop => setPatHop(sess, st, @intCast(@min(nc.val, 255))),
+            .sw_speed => setSwHeaderNum(sess, st, engine, .fspeed, @intCast(@min(nc.val, 255))),
+            .sw_hilite => setSwHeaderNum(sess, st, engine, .highlight, @intCast(@min(nc.val, 255))),
+            .sw_ptnlen => setSwHeaderNum(sess, st, engine, .ptnlen, @intCast(@min(nc.val, 255))),
             else => {},
         },
         .num_adjust => |na| switch (@as(projview.Wid, @enumFromInt(na.id))) {
@@ -14452,6 +14549,21 @@ fn projNav(
                 1,
                 project.MAX_HOP,
             ))),
+            // the SHIFT+arrow half of the module's three header numbers
+            // (the LSDJ rule — every value on this page answers them)
+            .sw_speed, .sw_hilite, .sw_ptnlen => |_| if (sess.sw_module) |sm| {
+                const which: SwHeaderNum = switch (@as(projview.Wid, @enumFromInt(na.id))) {
+                    .sw_speed => .fspeed,
+                    .sw_hilite => .highlight,
+                    else => .ptnlen,
+                };
+                const cur: i32 = switch (which) {
+                    .fspeed => sm.header.fspeed,
+                    .highlight => sm.header.highlight,
+                    .ptnlen => sm.header.default_pattern_len,
+                };
+                setSwHeaderNum(sess, st, engine, which, cur + na.delta);
+            },
             else => {},
         },
         // X.6 — THE SWITCHES ARE VALUES TOO (s59, m64). A MODEL or a PAN

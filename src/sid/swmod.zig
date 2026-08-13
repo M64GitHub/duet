@@ -1525,6 +1525,59 @@ pub fn authorTrim(h: *const Header) []const u8 {
     return h.author[0..end];
 }
 
+// ------------------------------------------------- THE 40-CHAR INFO FIELD
+//
+// SID-Wizard gives a tune ONE text field (`AUTHORPOS`, 40 characters at
+// the header's tail) and a CONVENTION for putting two things in it:
+// `AUTHOR:TITLE`. Its own exporter writes that shape (`SWMconvert`, and
+// DUET's `exportInfoLine` has emitted it since the export landed), and
+// the shipped tunes keep it — `HERMIT:STALKER BANDIT BASE RADIO MUSIC`,
+// `NECROPOLO:SUBTUNE JUMPER`.
+//
+// So the cockpit shows it as the two fields it means, and joins them
+// back on the way in. **Nothing calls `setInfo` unless a key was
+// typed**, which is what keeps every untouched file byte-identical: a
+// field that is only ever SPLIT for display cannot change padding, and
+// a tune with no colon in it round-trips as its own title.
+
+/// The AUTHOR half — everything before the first `:`, or nothing when
+/// the field carries no colon (then it is all title).
+pub fn infoAuthor(h: *const Header) []const u8 {
+    const all = authorTrim(h);
+    const i = std.mem.indexOfScalar(u8, all, ':') orelse return all[0..0];
+    return all[0..i];
+}
+
+/// ... and the TITLE half: everything after it, or the whole field.
+pub fn infoTitle(h: *const Header) []const u8 {
+    const all = authorTrim(h);
+    const i = std.mem.indexOfScalar(u8, all, ':') orelse return all;
+    return all[i + 1 ..];
+}
+
+/// Write the two halves back as one field. Space-padded to 40, which is
+/// what the template and every SW save carry; the colon is only emitted
+/// when there IS an author, so a title-only tune stays title-only.
+pub fn setInfo(h: *Header, author: []const u8, title: []const u8) void {
+    var out: [40]u8 = @splat(' ');
+    var n: usize = 0;
+    for (author) |ch| {
+        if (n >= out.len) break;
+        out[n] = ch;
+        n += 1;
+    }
+    if (author.len > 0 and n < out.len) {
+        out[n] = ':';
+        n += 1;
+    }
+    for (title) |ch| {
+        if (n >= out.len) break;
+        out[n] = ch;
+        n += 1;
+    }
+    h.author = out;
+}
+
 // ---------------------------------------------------------------- tests
 
 /// A corpus file's extension is one of the four formats (and names the
