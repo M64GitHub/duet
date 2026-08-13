@@ -5860,6 +5860,14 @@ fn swmSongNav(sess: *Session, st: *hud.State, k: anytype) bool {
         else => {},
     }
 
+    // SHIFT+ENTER PUTS THE WHOLE ROW ON THE GRID (m64, s74) — and it is
+    // SID-Wizard's own key, plural and all: *"ENTER (+Sh.) Go to
+    // pattern(s) in pos"*. Plain ENTER opens the one under the cursor;
+    // this one opens what the ROW plays, which is the combination the
+    // tune actually sounds at that position.
+    if (k.type == .Enter and k.shift and (k.event == .Press or k.event == .Repeat))
+        return seqShowRow(st, sm);
+
     // ---- the edit keys -------------------------------------------------
     const ek: seqedit.Key = switch (k.type) {
         .Enter => .enter,
@@ -5936,6 +5944,40 @@ fn seqRun(
         },
         .set, .insert, .insert_after, .delete => applySeqEdit(sess, st, act, ek),
     }
+    return true;
+}
+
+/// SHIFT+ENTER on the SWM matrix: show **every phrase this row plays**,
+/// one per track, and land in the grid. A track whose row holds a seq-FX,
+/// a section mark or a terminator keeps the phrase it was showing —
+/// those name no phrase, and blanking a column because its neighbour
+/// moved would lose work you can see.
+fn seqShowRow(st: *hud.State, sm: *const swmod.SwModule) bool {
+    const sub = @min(st.sub_view, sm.subtuneCount() -| 1);
+    var moved: usize = 0;
+    for (0..@min(sm.tracks(), swmod.MAX_TRACKS)) |t| {
+        const seq = swmsongview.seqOf(sm, sub, t) orelse continue;
+        const s = seqedit.entryAt(seq, st.seq_pos) orelse continue;
+        const p = switch (s.entry) {
+            .pattern => |v| v,
+            else => continue,
+        };
+        const idx: usize = @as(usize, @max(p, 1)) - 1;
+        if (idx >= sm.patterns.len) continue;
+        st.swm_ptns[t] = idx;
+        moved += 1;
+    }
+    if (moved == 0) {
+        st.setStatus("no phrase on this row - ENTER opens the one under the cursor");
+        return true;
+    }
+    if (st.seq_track < swmod.MAX_TRACKS) st.pattern_idx = st.swm_ptns[st.seq_track];
+    st.follow = false; // browsing: the screen is yours, not the transport's
+    st.cursor_row = 0;
+    syncPattern(st);
+    st.setPage(.pattern);
+    var buf: [80]u8 = undefined;
+    st.setStatus(swComboText(st, "on the grid:", &buf));
     return true;
 }
 

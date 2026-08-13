@@ -243,7 +243,7 @@ pub fn stepAt(seq: []const u8, pos: usize) ?swmod.SeqStep {
 pub fn cellHint(e: swmod.SeqEntry) []const u8 {
     return switch (e) {
         .empty => "$00 - what lies AFTER a track's end; not a value a song carries",
-        .pattern => "PHRASE - plays here, then the list advances",
+        .pattern => "PHRASE - plays here, then the list advances (SHIFT+ENTER opens the row)",
         .transpose => "TRANSPOSE - semitones applied from the next pattern on ($90 = original)",
         .volume => "MAIN VOLUME - this chip's level, from the next row",
         .tempo => "TRACK TEMPO - frames per row for this track, from the next row",

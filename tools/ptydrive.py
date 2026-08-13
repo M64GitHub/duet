@@ -66,6 +66,10 @@ KEYS = {
     # kitty CSI-u forms -- 0x7f alone cannot say "shifted", and CSI 2~
     # had no key type at all until movy grew one.
     "sbksp": E + "[127;2u",
+    # SHIFT+ENTER (s74): the SWM matrix's "put the whole ROW on the grid".
+    # Plain Enter is one byte and cannot carry a modifier, so this is the
+    # kitty CSI-u form -- the same grammar sbksp needed.
+    "senter": E + "[13;2u",
     "del": E + "[3~", "ins": E + "[2~",
     # ... and IT's ALT pair, which widen the row verbs to the whole
     # pattern row (mods 3 = 1 + alt, the same grammar as the F-row)
