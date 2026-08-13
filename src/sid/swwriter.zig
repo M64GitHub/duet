@@ -463,6 +463,47 @@ test "NEW SWS/SWT/SWQ: every format's template writes, reloads and matches" {
     }
 }
 
+// The [+ SUBTUNE] button's file half: a subtune the SESSION made has to
+// reach the disk as a subtune SID-Wizard reads back, which is the header
+// byte `seqamo` (= subtunes x tracks) and one funktempo pair per subtune
+// at the tail. Nothing in the writer changed for it — this pins that.
+test "[+ SUBTUNE]: a created subtune writes, reloads and re-writes identically" {
+    const gpa = std.testing.allocator;
+    for ([_]usize{ 1, 2 }) |chips| { // the two formats that hold more than one
+        const mod = try swmod.createTemplate(gpa, chips);
+        defer mod.deinit();
+        const tracks = chips * swmod.VOICES;
+        try std.testing.expectEqual(@as(?usize, 1), mod.addSubtune());
+
+        const bytes = try write(gpa, mod);
+        defer gpa.free(bytes);
+        const back = try swmod.load(gpa, bytes);
+        defer back.deinit();
+        try std.testing.expectEqual(@as(usize, 2), back.subtuneCount());
+        try std.testing.expectEqual(tracks * 2, back.sequences.len);
+        try std.testing.expectEqual(@as(usize, 2), back.subtune_tempos.len);
+        // subtune 2's orderlists are the phrases past subtune 1's, one
+        // per track, each ending in its END
+        for (0..tracks) |t| {
+            try std.testing.expectEqualSlices(u8, &[_]u8{ @intCast(t + 1), 0xFE }, back.sequences[t]);
+            try std.testing.expectEqualSlices(
+                u8,
+                &[_]u8{ @intCast(tracks + t + 1), 0xFE },
+                back.sequences[tracks + t],
+            );
+        }
+        // the placed phrases are a REFERENCE FLOOR: both subtunes' worth
+        try std.testing.expectEqual(tracks * 2, back.patternCount());
+        try std.testing.expectEqualSlices(u8, &swmod.DEF_SUBTEMPO, &back.subtune_tempos[1]);
+        // ... and the reload can grow again, with its capacity intact
+        try std.testing.expectEqual(swmod.layoutForChips(chips).maxSubtunes(), back.subtuneCap());
+
+        const again = try write(gpa, back);
+        defer gpa.free(again);
+        try std.testing.expectEqualSlices(u8, bytes, again);
+    }
+}
+
 test "THE BANK RULE (s41): the rack's NEW appends W02 and round-trips byte-identically" {
     const gpa = std.testing.allocator;
     const mod = try swmod.createTemplate(gpa, 1);

@@ -678,6 +678,12 @@ fn drawSong(p: *Pane, lx: usize, rx: usize, top: usize) void {
     fixed(p, rx, y, "^P", "that list, from any cell");
     y += 1;
     fixed(p, rx, y, "SH+ARR", "count up/down (1 / 10)");
+    y += 1;
+    // the SUBTUNE line is one UP from the matrix, and the button on it
+    // is the only way to make another set of orderlists
+    fixed(p, rx, y, "UP", "at the top: SUBTUNE");
+    y += 1;
+    fixed(p, rx, y, "N", "there: a NEW subtune");
     y += 2;
     p.str(rx, y, "the keys are the glyphs", theme.text_dim, theme.bg);
     y += 1;

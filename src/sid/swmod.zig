@@ -95,6 +95,22 @@ pub const Layout = struct {
     pub fn tracks(self: *const Layout) usize {
         return VOICES * @as(usize, self.chips);
     }
+
+    /// `maxsubtuneamount + 1` — how many subtunes SID-Wizard itself
+    /// gives this format, and the reason it is not one number: the C64
+    /// runs out of memory, so the cap SHRINKS with the chip count
+    /// (`SWM-spec.src:5` = `8-1` for 1SID, `settings.cfg:100/128/157` =
+    /// `2-1`, `1-1`, `1-1`). **A 3SID or 4SID tune has exactly one
+    /// subtune** — SID-Wizard's own `incSubt` refuses past the cap, and
+    /// a file that carried more could not be opened in the editor it
+    /// belongs to.
+    pub fn maxSubtunes(self: *const Layout) usize {
+        return switch (self.chips) {
+            1 => 8,
+            2 => 2,
+            else => 1,
+        };
+    }
 };
 
 pub const LAYOUTS = [MAX_CHIPS]Layout{
@@ -415,6 +431,12 @@ pub const SwModule = struct {
     tempo_table: []u8, // packed tempo programs
     tempo_prog_bases: [64]u8, // program number -> offset
     subtune_tempos: [][2]u8, // [left, right] per subtune
+    /// How many SUBTUNE SLOTS the two tables above were reserved for
+    /// (`allocSeqTable`/`allocSubtuneTempos`) — the sequences in groups
+    /// of `tracks()`, the funktempos one each. 0 = an exact allocation
+    /// (the exporter, the tests), which `addSubtune` refuses to grow:
+    /// the `chords_cap` twin-field shape, for the same reason.
+    subtune_cap: usize = 0,
 
     /// SID voices this module drives = 3 per chip. Orderlists come in
     /// groups of this many, one group per subtune.
@@ -428,6 +450,19 @@ pub const SwModule = struct {
 
     pub fn subtuneCount(self: *const SwModule) usize {
         return self.sequences.len / self.tracks();
+    }
+
+    /// How many subtunes this module could still grow to — its format's
+    /// SID-Wizard cap, or the count it arrived with when a converter
+    /// handed us more than that (we never SHRINK somebody's file).
+    pub fn subtuneCap(self: *const SwModule) usize {
+        return self.subtune_cap;
+    }
+
+    /// Slots behind the two subtune tables: the reservation when there
+    /// is one, the live length when there is not.
+    fn seqSlots(self: *const SwModule) usize {
+        return @max(self.subtune_cap * self.tracks(), self.sequences.len);
     }
 
     // ------------------------------------------------ THE SAVED COUNTS
@@ -552,6 +587,78 @@ pub const SwModule = struct {
         return true;
     }
 
+    /// **CREATE A SUBTUNE** — one more set of orderlists, with a
+    /// funktempo pair of its own. Returns its 0-based number, or null
+    /// when the reservation is full (which IS the format's cap: see
+    /// `Layout.maxSubtunes`).
+    ///
+    /// SID-Wizard has no such verb, because it never needs one — every
+    /// subtune slot exists from load and the editor only SELECTS
+    /// (`keyhandler.inc`'s `incSubt`: *"increment subtune / cmp
+    /// #maxsubtuneamount"* and nothing else). DUET reserves the same
+    /// slots and keeps a LIVE LENGTH in front of them, so creating one
+    /// is that length moving by a group: **no allocation, no pointer
+    /// move**, and safe under a playing transport — the orderlists and
+    /// the tempo pair are written BEFORE the count that reaches them
+    /// (setSeq's torn-read discipline, one level up; `swplayer` reads
+    /// `subtuneCount()` off `sequences.len` and indexes
+    /// `subtune_tempos` behind it).
+    ///
+    /// **What it is born as:** one phrase per track, then the END —
+    /// SID-Wizard's own new tune (`menu.inc`'s `CINITUN`: *"create a
+    /// default subtune with pattern 1..3"*, which is what
+    /// `createTemplate` opens on). The numbers 01 02 03 belong to
+    /// subtune 1 though, so this reaches for phrases nothing PLACES and
+    /// nobody has typed in — `N`'s rule ("the lowest phrase number this
+    /// subtune does not place") asked of the whole module. With none
+    /// left it falls back to SID-Wizard's own empty orderlist, the lone
+    /// `$FE`, which the editor grows from the first digit.
+    pub fn addSubtune(self: *SwModule) ?usize {
+        const subs = self.subtuneCount();
+        if (self.subtune_cap == 0 or subs >= self.subtune_cap) return null;
+        const trk = self.tracks();
+        const seq_buf = self.sequences.ptr[0 .. self.subtune_cap * trk];
+        const tem_buf = self.subtune_tempos.ptr[0..self.subtune_cap];
+
+        // WHICH PHRASE NUMBERS ARE SPOKEN FOR: placed by any orderlist
+        // of any subtune, or typed in (a phrase nobody places can still
+        // hold work — that is the save report's whole subject).
+        var taken: [PATTERNS_CAP + 1]bool = @splat(true); // 0 is not a phrase
+        var n: usize = 1;
+        while (n <= self.patterns.len and n <= PATTERNS_CAP) : (n += 1)
+            taken[n] = !self.patternIsBlank(n - 1);
+        for (self.sequences) |seq| {
+            var it = SeqIter{ .seq = seq };
+            while (it.next()) |s| switch (s.entry) {
+                .pattern => |p| if (p >= 1 and p <= PATTERNS_CAP) {
+                    taken[p] = true;
+                },
+                else => {},
+            };
+        }
+
+        var free_n: usize = 1;
+        for (0..trk) |t| {
+            const slot = &seq_buf[subs * trk + t];
+            if (slot.len == 0 or slot.len > SEQ_CAP) return null; // not ours to write
+            while (free_n <= PATTERNS_CAP and taken[free_n]) free_n += 1;
+            var born: [2]u8 = .{ 0, 0xFE };
+            var bytes: []const u8 = PARKED_SEQ[0..];
+            if (free_n <= PATTERNS_CAP) {
+                taken[free_n] = true;
+                born[0] = @intCast(free_n);
+                bytes = born[0..];
+            }
+            const buf = slot.ptr[0..SEQ_CAP];
+            @memcpy(buf[0..bytes.len], bytes);
+            slot.* = buf[0..bytes.len];
+        }
+        tem_buf[subs] = DEF_SUBTEMPO;
+        self.subtune_tempos = tem_buf[0 .. subs + 1];
+        self.sequences = seq_buf[0 .. (subs + 1) * trk]; // published LAST
+        return subs;
+    }
+
     /// Resize a pattern LIVE (II.2) — the column IS the pattern, so
     /// this is the SW face of the `l` popup. Length-only over the
     /// capacity backing: grow writes empty payload rows first and the
@@ -662,8 +769,7 @@ pub const SwModule = struct {
 
     pub fn deinit(self: *SwModule) void {
         const a = self.allocator;
-        for (self.sequences) |s| freeSeq(a, s);
-        a.free(self.sequences);
+        freeSeqTable(a, self.sequences, self.seqSlots());
         freePatternTable(a, self.patterns);
         a.free(self.instruments);
         if (self.chords_cap > 0)
@@ -671,7 +777,7 @@ pub const SwModule = struct {
         else
             a.free(self.chords);
         a.free(self.tempo_table);
-        a.free(self.subtune_tempos);
+        a.free(self.subtune_tempos.ptr[0..@max(self.subtune_cap, self.subtune_tempos.len)]);
         a.destroy(self);
     }
 };
@@ -722,23 +828,26 @@ pub fn createTemplate(gpa: std.mem.Allocator, chips: usize) !*SwModule {
         .tempo_table = &.{},
         .tempo_prog_bases = @splat(0),
         .subtune_tempos = &.{},
+        // room for every subtune SID-Wizard would give this format, so
+        // the SWM song face's [+ SUBTUNE] never has to allocate
+        .subtune_cap = layout.maxSubtunes(),
     };
     errdefer {
-        for (mod.sequences) |s| freeSeq(gpa, s);
-        if (mod.sequences.len > 0) gpa.free(mod.sequences);
+        if (mod.sequences.len > 0)
+            freeSeqTable(gpa, mod.sequences, mod.subtune_cap * layout.tracks());
         if (mod.patterns.len > 0) freePatternTable(gpa, mod.patterns);
         if (mod.instruments.len > 0) gpa.free(mod.instruments);
         if (mod.chords_cap > 0)
             gpa.free(mod.chords.ptr[0..mod.chords_cap])
         else if (mod.chords.len > 0) gpa.free(mod.chords);
         if (mod.tempo_table.len > 0) gpa.free(mod.tempo_table);
-        if (mod.subtune_tempos.len > 0) gpa.free(mod.subtune_tempos);
+        if (mod.subtune_tempos.len > 0)
+            gpa.free(mod.subtune_tempos.ptr[0..mod.subtune_cap]);
     }
     const tracks = layout.tracks();
     mod.patterns = try allocPatternTable(gpa, tracks, 64);
 
-    const seqs = try gpa.alloc([]u8, tracks);
-    for (seqs) |*s| s.* = &.{};
+    const seqs = try allocSeqTable(gpa, tracks, tracks, mod.subtune_cap);
     mod.sequences = seqs;
     // ONE ROW, ONE PHRASE PER VOICE: voice n opens on phrase n, so the
     // very first thing you type goes somewhere that is only that
@@ -763,7 +872,7 @@ pub fn createTemplate(gpa: std.mem.Allocator, chips: usize) !*SwModule {
     mod.chords = cbuf[0..0];
     mod.chords_cap = cbuf.len;
     mod.tempo_table = try gpa.alloc(u8, 0);
-    const tempos = try gpa.alloc([2]u8, 1);
+    const tempos = try allocSubtuneTempos(gpa, 1, mod.subtune_cap);
     tempos[0] = .{ 6 | 0x80, 6 };
     mod.subtune_tempos = tempos;
     return mod;
@@ -838,26 +947,32 @@ pub fn load(allocator: std.mem.Allocator, bytes: []const u8) LoadError!*SwModule
         .tempo_table = &.{},
         .tempo_prog_bases = @splat(0),
         .subtune_tempos = &.{},
+        // ROOM TO GROW: the format's own cap — or the count the file
+        // arrived with, when a converter wrote past it. We never shrink
+        // somebody's file, and `addSubtune` then simply has nowhere to
+        // go, which is the same answer SID-Wizard's `incSubt` gives.
+        .subtune_cap = @min(@max(lay.maxSubtunes(), subtunes), MAX_SUBTUNES),
     };
     // (errdefer of individual arrays handled by deinit-on-error below)
     errdefer {
         const a = allocator;
-        for (mod.sequences) |s| freeSeq(a, s);
-        if (mod.sequences.len > 0) a.free(mod.sequences);
+        if (mod.sequences.len > 0)
+            freeSeqTable(a, mod.sequences, mod.subtune_cap * tracks);
         if (mod.patterns.len > 0) freePatternTable(a, mod.patterns);
         if (mod.instruments.len > 0) a.free(mod.instruments);
         if (mod.chords_cap > 0)
             a.free(mod.chords.ptr[0..mod.chords_cap])
         else if (mod.chords.len > 0) a.free(mod.chords);
         if (mod.tempo_table.len > 0) a.free(mod.tempo_table);
-        if (mod.subtune_tempos.len > 0) a.free(mod.subtune_tempos);
+        if (mod.subtune_tempos.len > 0)
+            a.free(mod.subtune_tempos.ptr[0..mod.subtune_cap]);
     }
 
     var cur = Cursor{ .data = m, .pos = m.len };
 
     // A. subtune funktempos (2 per subtune, last subtune at EOF)
     {
-        const tempos = try allocator.alloc([2]u8, subtunes);
+        const tempos = try allocSubtuneTempos(allocator, subtunes, mod.subtune_cap);
         mod.subtune_tempos = tempos;
         var i: usize = subtunes;
         while (i > 0) {
@@ -971,8 +1086,7 @@ pub fn load(allocator: std.mem.Allocator, bytes: []const u8) LoadError!*SwModule
 
     // F. sequences (backwards: size byte, then size bytes)
     {
-        const seqs = try allocator.alloc([]u8, seq_amount);
-        for (seqs) |*s| s.* = &.{};
+        const seqs = try allocSeqTable(allocator, seq_amount, tracks, mod.subtune_cap);
         mod.sequences = seqs;
         var i: usize = seq_amount;
         while (i > 0) {
@@ -1081,6 +1195,70 @@ pub fn allocSeq(a: std.mem.Allocator, src: []const u8) ![]u8 {
 pub fn freeSeq(a: std.mem.Allocator, s: []u8) void {
     if (s.len == 0) return;
     a.free(s.ptr[0..@max(SEQ_CAP, s.len)]);
+}
+
+/// **THE UNUSED SUBTUNE, SID-WIZARD'S OWN.** Its depacker fills every
+/// sequence past the file's count with exactly this
+/// (`packdepack.inc`: *"clear unused sequence area"* / *"hardwired
+/// delimiter to 1st position of unused sequence"*) — an orderlist that
+/// is nothing but its END. So in SID-Wizard all `maxsubtuneamount`
+/// subtunes exist from the moment a tune is loaded and `selsubt` only
+/// ever SELECTS one; what its packer saves is the sequences up to the
+/// last NON-EMPTY one. DUET's table is that same reservation with a
+/// live LENGTH in front of it (`subtune_cap`), which is what makes
+/// `addSubtune` a length move instead of an allocation.
+pub const PARKED_SEQ = [_]u8{0xFE};
+
+/// `defsubtempo1`/`defsubtempo2` — the funktempo pair SID-Wizard hands
+/// a subtune nobody has set (`settings.cfg:305-306`, used for workfile
+/// initialization). Bit 7 on the left byte means SINGLE tempo, so this
+/// reads "tempo 6", with 3 parked in the second slot for the day
+/// somebody toggles funktempo on.
+pub const DEF_SUBTEMPO = [2]u8{ 0x86, 0x83 };
+
+/// The allocation behind a module's sequence TABLE: `n` LIVE orderlists
+/// over a reservation of `subtune_cap` groups, the parked tail born as
+/// `PARKED_SEQ`. The live slots come back empty for the caller to fill
+/// (the loader reads them out of the file, `createTemplate` writes the
+/// opening row) — every one of them still has to go through `allocSeq`.
+///
+/// This pair is the ONLY one that may create or free a module's table
+/// (the allocPatternTable contract, orderlist-shaped): `deinit` frees
+/// the CAPACITY region, so a table built any other way is an invalid
+/// free waiting. A module that never went through here keeps
+/// `subtune_cap = 0` and is exact — the exporter's and the tests'
+/// hand-built tables, which cannot grow and do not need to.
+pub fn allocSeqTable(
+    a: std.mem.Allocator,
+    n: usize,
+    tracks_n: usize,
+    subtune_cap: usize,
+) ![][]u8 {
+    const buf = try a.alloc([]u8, @max(subtune_cap * tracks_n, n));
+    for (buf) |*s| s.* = &.{};
+    errdefer {
+        for (buf) |s| freeSeq(a, s);
+        a.free(buf);
+    }
+    for (buf[@min(n, buf.len)..]) |*s| s.* = try allocSeq(a, &PARKED_SEQ);
+    return buf[0..n];
+}
+
+/// The other half: the parked tail owns sequences too, so the walk
+/// covers the whole capacity region (freePatternTable's shape).
+pub fn freeSeqTable(a: std.mem.Allocator, sequences: [][]u8, slots: usize) void {
+    if (sequences.len == 0 and slots == 0) return;
+    const buf = sequences.ptr[0..@max(slots, sequences.len)];
+    for (buf) |s| freeSeq(a, s);
+    a.free(buf);
+}
+
+/// The subtune funktempo table, same reservation as the sequences: one
+/// pair per subtune slot, the parked ones at SID-Wizard's default.
+pub fn allocSubtuneTempos(a: std.mem.Allocator, n: usize, subtune_cap: usize) ![][2]u8 {
+    const buf = try a.alloc([2]u8, @max(subtune_cap, n));
+    for (buf) |*p| p.* = DEF_SUBTEMPO;
+    return buf[0..n];
 }
 
 pub const SeqEntry = union(enum) {
@@ -1777,6 +1955,103 @@ test "M27: every phrase number exists, and the first keystroke pays for one" {
     try std.testing.expectEqual(@as(u8, 0x25), mod.patterns[40].rows_data[0].note);
     // out of range is the only refusal left
     try std.testing.expect(!mod.materializePattern(PATTERNS_CAP));
+}
+
+test "addSubtune: the length moves, the pointers do not, and the format caps it" {
+    const gpa = std.testing.allocator;
+    const mod = try createTemplate(gpa, 1);
+    defer mod.deinit();
+
+    // a fresh `.swm` opens on ONE subtune over room for SID-Wizard's
+    // eight (`SWM-spec.src:5`)
+    try std.testing.expectEqual(@as(usize, 1), mod.subtuneCount());
+    try std.testing.expectEqual(@as(usize, 8), mod.subtuneCap());
+    const seq_base = mod.sequences.ptr;
+    const tem_base = mod.subtune_tempos.ptr;
+    const first_base = mod.sequences[0].ptr;
+
+    // ... and the second one is a LENGTH MOVE: no table reallocates, no
+    // orderlist that already existed goes anywhere
+    try std.testing.expectEqual(@as(?usize, 1), mod.addSubtune());
+    try std.testing.expectEqual(@as(usize, 2), mod.subtuneCount());
+    try std.testing.expectEqual(seq_base, mod.sequences.ptr);
+    try std.testing.expectEqual(tem_base, mod.subtune_tempos.ptr);
+    try std.testing.expectEqual(first_base, mod.sequences[0].ptr);
+    // subtune 1 is untouched: 01/02/03 then END
+    try std.testing.expectEqualSlices(u8, &[_]u8{ 0x01, 0xFE }, mod.sequences[0]);
+    // ONE PHRASE PER TRACK, and the numbers subtune 1 does not place
+    try std.testing.expectEqualSlices(u8, &[_]u8{ 0x04, 0xFE }, mod.sequences[3]);
+    try std.testing.expectEqualSlices(u8, &[_]u8{ 0x05, 0xFE }, mod.sequences[4]);
+    try std.testing.expectEqualSlices(u8, &[_]u8{ 0x06, 0xFE }, mod.sequences[5]);
+    // ... with SID-Wizard's own default funktempo pair (settings.cfg)
+    try std.testing.expectEqualSlices(u8, &DEF_SUBTEMPO, &mod.subtune_tempos[1]);
+    try std.testing.expectEqual(@as(usize, 2), mod.subtune_tempos.len);
+
+    // the editor reaches it: SEQ_CAP is still behind every new orderlist
+    try std.testing.expect(mod.setSeq(3, &[_]u8{ 0x04, 0x07, 0xFF, 0x00 }));
+    try std.testing.expectEqual(first_base, mod.sequences[0].ptr);
+
+    // eight is the cap, and the ninth is a plain refusal
+    var made: usize = 2;
+    while (mod.addSubtune()) |_| made += 1;
+    try std.testing.expectEqual(@as(usize, 8), made);
+    try std.testing.expectEqual(@as(usize, 8), mod.subtuneCount());
+    try std.testing.expectEqual(@as(?usize, null), mod.addSubtune());
+}
+
+test "addSubtune: the caps are SID-Wizard's own, and an exact table refuses" {
+    const gpa = std.testing.allocator;
+    // 3SID and 4SID hold ONE subtune (`settings.cfg:128/157`) — a tune
+    // DUET grew a second one into could not be opened in the editor it
+    // belongs to
+    for ([_]usize{ 3, 4 }) |chips| {
+        const mod = try createTemplate(gpa, chips);
+        defer mod.deinit();
+        try std.testing.expectEqual(@as(usize, 1), mod.subtuneCap());
+        try std.testing.expectEqual(@as(?usize, null), mod.addSubtune());
+    }
+    { // 2SID: exactly two, six orderlists each
+        const mod = try createTemplate(gpa, 2);
+        defer mod.deinit();
+        try std.testing.expectEqual(@as(?usize, 1), mod.addSubtune());
+        try std.testing.expectEqual(@as(usize, 12), mod.sequences.len);
+        try std.testing.expectEqualSlices(u8, &[_]u8{ 0x07, 0xFE }, mod.sequences[6]);
+        try std.testing.expectEqual(@as(?usize, null), mod.addSubtune());
+    }
+    { // a hand-built module has an EXACT table and is not growable
+        const mod = try gpa.create(SwModule);
+        const seqs = try gpa.alloc([]u8, 3);
+        for (seqs) |*s| s.* = try allocSeq(gpa, &[_]u8{ 0x01, 0xFE });
+        mod.* = .{
+            .allocator = gpa,
+            .header = undefined,
+            .sequences = seqs,
+            .patterns = try allocPatternTable(gpa, 1, 64),
+            .instruments = try gpa.alloc(swinst.SwInstrument, 0),
+            .chords = try gpa.alloc(u8, 0),
+            .chord_bases = @splat(0),
+            .tempo_table = try gpa.alloc(u8, 0),
+            .tempo_prog_bases = @splat(0),
+            .subtune_tempos = try allocSubtuneTempos(gpa, 1, 0),
+        };
+        defer mod.deinit();
+        try std.testing.expectEqual(@as(?usize, null), mod.addSubtune());
+    }
+}
+
+test "addSubtune: a phrase somebody typed in is not a FREE phrase" {
+    const gpa = std.testing.allocator;
+    const mod = try createTemplate(gpa, 1);
+    defer mod.deinit();
+    // 04 holds work nothing places (the save report's own subject), and
+    // 05 is placed by subtune 1 — so the new subtune opens on 06 07 08
+    try std.testing.expect(mod.materializePattern(3));
+    mod.patterns[3].rows_data[0] = .{ .note = 0x25, .ins = 1 };
+    try std.testing.expect(mod.setSeq(0, &[_]u8{ 0x01, 0x05, 0xFE }));
+    try std.testing.expectEqual(@as(?usize, 1), mod.addSubtune());
+    try std.testing.expectEqualSlices(u8, &[_]u8{ 0x06, 0xFE }, mod.sequences[3]);
+    try std.testing.expectEqualSlices(u8, &[_]u8{ 0x07, 0xFE }, mod.sequences[4]);
+    try std.testing.expectEqualSlices(u8, &[_]u8{ 0x08, 0xFE }, mod.sequences[5]);
 }
 
 test "THE SLOT LAW, the bank: clearing W02 never moves W03, and the add goes back into the hole" {

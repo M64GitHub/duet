@@ -642,6 +642,12 @@ pub const State = struct {
     /// needs no crossing key. LEFT/RIGHT then mean "pick" up there and
     /// "walk tracks" down here.
     seq_on_subtune: bool = false,
+    /// ... and one stop FURTHER right, past the last subtune: the
+    /// **[+ SUBTUNE] button** (the rack's virtual-last-slot idiom, one
+    /// screen over — walking RIGHT off the end of a list lands on the
+    /// thing that makes another entry). Only meaningful while
+    /// `seq_on_subtune`; every road into the matrix clears it.
+    seq_sub_btn: bool = false,
     // M8 co-playback: which grid the pattern page shows ('v' cycles;
     // only meaningful when both songs are loaded)
     grid: Grid = .it,

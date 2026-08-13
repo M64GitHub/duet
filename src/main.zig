@@ -5804,20 +5804,40 @@ fn swmSongNav(sess: *Session, st: *hud.State, k: anytype) bool {
     const subs = sm.subtuneCount();
     if (st.sub_view >= subs) st.sub_view = subs -| 1;
     const rows = swmsongview.rowCount(sm, st.sub_view);
+    // THE SELECTOR LINE is its own little row of stops: the subtunes,
+    // then the [+ SUBTUNE] button one further right (the rack's
+    // virtual-last-slot idiom — walking off the end of a list lands on
+    // the thing that makes another entry).
     if (st.seq_on_subtune) switch (k.type) {
         .Left => {
-            if (st.sub_view > 0) st.sub_view -= 1;
+            if (st.seq_sub_btn) st.seq_sub_btn = false else if (st.sub_view > 0) st.sub_view -= 1;
             return true;
         },
         .Right => {
-            if (st.sub_view + 1 < subs) st.sub_view += 1;
+            if (st.sub_view + 1 < subs) st.sub_view += 1 else st.seq_sub_btn = true;
             return true;
         },
         .Down => {
             st.seq_on_subtune = false;
+            st.seq_sub_btn = false;
             return true;
         },
         .Up => return true, // the top is the top
+        .Enter => {
+            if (st.seq_sub_btn and k.event == .Press) swmAddSubtune(sess, st);
+            return true;
+        },
+        // 'N' is the button's letter twin — the same verb without the
+        // walk, from anywhere on this line (the picker/letters rule).
+        // Both cases: legacy terminals send the capital, kitty the base
+        // key plus a shift flag.
+        .Char => {
+            if (k.sequence.len != 1) return false;
+            const ch = k.sequence[0];
+            if (ch != 'n' and ch != 'N') return false;
+            if (k.event == .Press) swmAddSubtune(sess, st);
+            return true;
+        },
         // no edits from up here — the matrix cell the keys would land
         // in is not what the cursor is standing on
         else => return false,
@@ -5826,6 +5846,7 @@ fn swmSongNav(sess: *Session, st: *hud.State, k: anytype) bool {
         .Up => {
             if (st.seq_pos == 0) {
                 st.seq_on_subtune = true;
+                st.seq_sub_btn = false; // arriving from below is arriving at the PICKER
             } else st.seq_pos -= 1;
             return true;
         },
@@ -5945,6 +5966,68 @@ fn seqRun(
         .set, .insert, .insert_after, .delete => applySeqEdit(sess, st, act, ek),
     }
     return true;
+}
+
+/// **[+ SUBTUNE]** — the SWM song face's create verb (ENTER on the
+/// button, `N` anywhere on the selector line). A subtune IS a set of
+/// orderlists, so this is the one thing the SW order editor could not
+/// do: SID-Wizard never needs the verb (all `maxsubtuneamount` of its
+/// subtunes exist from load and `selsubt` only selects), and DUET sized
+/// its tables the same way — so the whole gesture is `addSubtune`
+/// moving a LENGTH. No allocation, no pointer move, **no device stop**:
+/// the orderlists and the funktempo pair are written before the count
+/// that reaches them, exactly as `setSeq` publishes an edited list.
+///
+/// Not undoable, and deliberately: DUET's other structural table verbs
+/// (`+I##`, the rack's COPY) are not either, and an empty subtune costs
+/// a file nothing but its `$FE`s.
+fn swmAddSubtune(sess: *Session, st: *hud.State) void {
+    var buf: [120]u8 = undefined;
+    const sm = sess.sw_module orelse return;
+    const made = sm.addSubtune() orelse {
+        // THE REFUSAL NAMES THE CAP AND WHOSE IT IS — a 3SID tune with
+        // two subtunes is a file SID-Wizard could not open.
+        st.setStatus(if (sm.subtuneCap() <= 1)
+            std.fmt.bufPrint(&buf, "a {s} holds ONE subtune - SID-Wizard's own cap for {d} SIDs", .{
+                sm.layout.ext, sm.chips(),
+            }) catch "this format holds one subtune"
+        else
+            std.fmt.bufPrint(&buf, "{d} subtunes is all a {s} holds - SID-Wizard's own cap", .{
+                sm.subtuneCap(), sm.layout.ext,
+            }) catch "this format holds no more subtunes");
+        return;
+    };
+
+    // ... and land ON it: the selector now reads the number this made,
+    // and the matrix under it is the new set of orderlists.
+    st.sub_view = made;
+    st.seq_pos = 0;
+    st.seq_track = @min(st.seq_track, sm.tracks() -| 1);
+    sess.swm_dirty = true;
+    st.dirty = true;
+
+    // WHICH PHRASES IT OPENED ON, because that is the one fact the
+    // screen does not yet show (the cursor is still up on the button)
+    // — and on a module whose whole table is spoken for, why there are
+    // none.
+    var pb: [64]u8 = undefined;
+    var n: usize = 0;
+    for (0..sm.tracks()) |t| {
+        const seq = swmsongview.seqOf(sm, made, t) orelse continue;
+        if (seq.len == 0 or seq[0] == 0 or seq[0] > 0x7F) continue;
+        n += (std.fmt.bufPrint(pb[n..], "{s}{X:0>2}", .{
+            @as([]const u8, if (n == 0) "" else " "),
+            seq[0],
+        }) catch "").len;
+    }
+    st.setStatus(if (n == 0)
+        std.fmt.bufPrint(&buf, "SUBTUNE {d} of {d} created - every phrase is taken: each track opens on its END", .{
+            made + 1, sm.subtuneCap(),
+        }) catch "subtune created"
+    else
+        std.fmt.bufPrint(&buf, "SUBTUNE {d} of {d} created - phrases {s}, one per track", .{
+            made + 1, sm.subtuneCap(), pb[0..n],
+        }) catch "subtune created");
 }
 
 /// SHIFT+ENTER on the SWM matrix: show **every phrase this row plays**,
@@ -10827,6 +10910,7 @@ fn syncStateContent(
     st.seq_track = 0;
     st.seq_scroll = 0;
     st.seq_on_subtune = false;
+    st.seq_sub_btn = false;
     st.swm_ptns = @splat(0);
     st.swm_rows = @splat(0);
     if (st.swmView()) |sm| initSwmView(st, sm) else if (sess.sw_module) |sm| initSwmPtns(st, sm);

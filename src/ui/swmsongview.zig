@@ -23,6 +23,11 @@ pub const TOP: usize = 7; // header (3) + subtune line + gap + column head
 const POS_W: usize = 4; // "000 "
 const CELL_W: usize = 5; // four glyphs + a gap
 
+/// What the CREATE button says. A verb and its object, because the one
+/// thing the subtune line does not otherwise show is that there can be
+/// more of them.
+pub const BTN_LABEL = "+ SUBTUNE";
+
 pub fn listHeight(rows: usize) usize {
     // -4, not -3: the last list row used to share y with the hint line
     // (h-4), which hid the cursor exactly when END scrolled it to the
@@ -120,7 +125,8 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     // ---- the subtune line: the M6c leftover, finally on a screen -------
     const subs = sm.subtuneCount();
     const sub = @min(st.sub_view, subs -| 1);
-    const on_sub = st.seq_on_subtune;
+    const on_btn = st.seq_on_subtune and st.seq_sub_btn;
+    const on_sub = st.seq_on_subtune and !on_btn;
     c.putStr(3, 3, "SUBTUNE", theme.chan_hdr, theme.bg);
     const sfg = if (on_sub) theme.cursor_fg else if (subs > 1) theme.accent_hot else theme.text_dim;
     const sbg = if (on_sub) theme.cursor_bg else theme.bg;
@@ -129,10 +135,25 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     c.put(11, 3, '\u{25c0}', sfg, sbg); // putStr is byte-wise: codepoints
     c.putStr(13, 3, pick, sfg, sbg); //     go through put(), never a literal
     c.put(13 + pick.len + 1, 3, '\u{25b6}', sfg, sbg);
-    const info_x = 13 + pick.len + 4;
-    const info = std.fmt.bufPrint(&buf, "{d} tracks  {d} patterns  {d}x multispeed", .{
+
+    // THE BUTTON, the rack's own shape: `[LABEL]`, lit while it would do
+    // something and dim while it would refuse — on a `.swt`/`.swq` it is
+    // dim from birth, because SID-Wizard gives those formats ONE subtune
+    // and the button is where a first-time user reads that.
+    const bx = 13 + pick.len + 4;
+    const can_add = subs < sm.subtuneCap();
+    const bfg = if (on_btn) theme.cursor_fg else if (can_add) theme.text_bright else theme.text_dim;
+    const bbg = if (on_btn) theme.cursor_bg else theme.header_bg;
+    c.putStr(bx, 3, "[" ++ BTN_LABEL ++ "]", bfg, bbg);
+
+    const info_x = bx + BTN_LABEL.len + 4;
+    // the multispeed clause is the first thing to go when the window is
+    // narrow: at 80 columns the button and the PLAYING chip come first
+    const info = (if (w >= 100) std.fmt.bufPrint(&buf, "{d} tracks  {d} patterns  {d}x multispeed", .{
         sm.tracks(), sm.patternCount(), sm.header.fspeed,
-    }) catch "";
+    }) else std.fmt.bufPrint(&buf, "{d} tracks  {d} patterns", .{
+        sm.tracks(), sm.patternCount(),
+    })) catch "";
     c.putStr(info_x, 3, info, theme.text_dim, theme.bg);
     if (sub == st.swm_subtune and st.playing)
         c.putStr(info_x + info.len + 2, 3, "> PLAYING", theme.accent_pink, theme.bg);
@@ -203,9 +224,15 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
 
     // ---- what the cell under the cursor IS, and what the keys do ------
     const hint_y = h - 4;
-    if (st.seq_on_subtune) {
+    if (on_btn) {
+        c.putStr(3, hint_y, "NEW SUBTUNE - another set of orderlists, one per track, with its own tempo", theme.text_dim, theme.bg);
+        c.putStr(3, hint_y + 1, subtuneBtnHint(sm, &buf), theme.text_dim, theme.bg);
+    } else if (st.seq_on_subtune) {
         c.putStr(3, hint_y, "SUBTUNE - a set of orderlists, one per track", theme.text_dim, theme.bg);
-        c.putStr(3, hint_y + 1, "LEFT/RIGHT pick it - DOWN returns to the matrix", theme.text_dim, theme.bg);
+        c.putStr(3, hint_y + 1, if (w >= 100)
+            "LEFT/RIGHT pick it - RIGHT past the last one reaches [+ SUBTUNE] - DOWN to the matrix"
+        else
+            "LEFT/RIGHT pick it - DOWN to the matrix - RIGHT past the last: [+ SUBTUNE]", theme.text_dim, theme.bg);
     } else if (seqOf(sm, sub, st.seq_track)) |seq| {
         if (stepAt(seq, st.seq_pos)) |step| {
             // the END says which of the two terminators it is, since
@@ -235,6 +262,22 @@ pub fn stepAt(seq: []const u8, pos: usize) ?swmod.SeqStep {
         if (n == pos) return s;
     }
     return null;
+}
+
+/// The button's second line: how to press it, or — when the format is
+/// full — WHY it is dim, in SID-Wizard's own numbers. A cap that only
+/// showed up as a refusal would teach nothing until you hit it.
+pub fn subtuneBtnHint(sm: *const swmod.SwModule, buf: []u8) []const u8 {
+    const cap = sm.subtuneCap();
+    if (sm.subtuneCount() < cap)
+        return "ENTER makes it - 'N' does the same, from anywhere on this line";
+    if (cap <= 1)
+        return std.fmt.bufPrint(buf, "a {s} holds ONE subtune - SID-Wizard's own cap for {d} SIDs", .{
+            sm.layout.ext, sm.chips(),
+        }) catch "this format holds one subtune";
+    return std.fmt.bufPrint(buf, "all {d} are here - a {s} holds no more, and that is SID-Wizard's cap", .{
+        cap, sm.layout.ext,
+    }) catch "every subtune this format holds is here";
 }
 
 /// One line saying what the highlighted entry does. Seq-FX are the whole
