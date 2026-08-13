@@ -538,9 +538,9 @@ pub fn hint(seq: []const u8, pos: usize, ctx: Ctx, w: usize, buf: []u8) []const 
         // `^P`'s alone. The line had been promising a key that does
         // something else on the very row it is drawn under.
         .pattern => if (wide)
-            "0-F set the phrase  -  t/v/s seq-FX, '+' section mark  -  n repeat, N new, DEL drop  -  ^P lists them"
+            "0-F set the phrase  -  t/v/s seq-FX, '+' section mark  -  n repeat, N new, DEL drop"
         else
-            "0-F=phrase  t/v/s FX  '+' mark  n/N/DEL  ^P lists them",
+            "0-F=phrase  t/v/s FX  '+' mark  n/N/DEL  ^P lists special",
         .transpose => if (wide)
             "TRANSPOSE: digits set the amount, 't' flips the sign, Shift+arrows count through zero"
         else
