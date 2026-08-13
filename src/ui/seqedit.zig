@@ -174,6 +174,13 @@ pub fn key(seq: []const u8, pos: usize, ctx: Ctx, k: Key) Action {
             // is no this — repeating the terminator would give a track
             // two ends
             const s = raw orelse return .{ .refuse = PAST_END };
+            // ... AND ON THE ROW THAT ENDS THE TRACK IT MAKES A PHRASE,
+            // not a second end (m64, s73). **01**, which is what
+            // SID-Wizard's own insert writes into the freed place
+            // (`commonsubs.seqInst`: *"lda #$01 — value to write into
+            // empty place"*) — m64 checked it against the real thing:
+            // *"It seems to me it ALWAYS just inserts a pattern 01"*.
+            if (atTrackEnd(seq, s)) return .{ .insert = .{ .pattern = 1 } };
             return .{ .insert = s.entry };
         },
         .insert_new => {
@@ -289,6 +296,11 @@ pub fn atEnd(seq: []const u8, pos: usize) bool {
 fn kindAt(seq: []const u8, s: swmod.SeqStep, ctx: Ctx, kd: Kind, past: bool) Action {
     if ((past or atTrackEnd(seq, s)) and !kindIsTerminal(kd))
         return .{ .insert = defaultOf(kd, ctx) };
+    // "Orderlist must not begin with $FE/$FF!" — the SID-Wizard manual's
+    // own exclamation mark (section III.3). A list whose first byte is a
+    // terminator has nothing to play and its jump would loop on itself.
+    if (kindIsTerminal(kd) and s.at == 0)
+        return .{ .refuse = "an orderlist cannot BEGIN with an END or a JUMP - put a phrase first" };
     return switch (kd) {
         .pattern => switch (s.entry) {
             .pattern => .{ .refuse = "already a phrase - 0-F set its number" },
@@ -330,6 +342,16 @@ fn kindAt(seq: []const u8, s: swmod.SeqStep, ctx: Ctx, kd: Kind, past: bool) Act
             else => .{ .set = .end },
         },
     };
+}
+
+/// A TYPED PHRASE NUMBER IS NEVER `$00`. SID-Wizard's value writer says
+/// it in one line — *"don't let pattern number to be $00 (it's special
+/// value)"*, followed by *"write 1 if user wants to write 0"* — because
+/// `$00` is the EMPTY slot and not a phrase (m64, s73: *"why can I enter
+/// 00? I thought 00 is the 'empty' mark"*). Typing `0` gives phrase 01,
+/// and the empty slot is placed by its own road, never by a digit.
+fn phraseOf(v: u8) swmod.SeqEntry {
+    return .{ .pattern = @max(v, 1) };
 }
 
 /// What a kind is BORN as when it is placed rather than typed.
@@ -374,9 +396,15 @@ fn typeInto(seq: []const u8, e: swmod.SeqEntry, ctx: Ctx, ch: u8) Action {
     const hexd = ordedit.hexDigit(ch) orelse return .pass;
     const dec: ?u8 = if (ch >= '0' and ch <= '9') ch - '0' else null;
     switch (e) {
-        .pattern => |p| return .{ .set = .{
-            .pattern = ordedit.typeHexDigit(p, hexd, ctx.max_pattern),
-        } },
+        // A `$00` FROM A FOREIGN FILE takes a number, so it is never a
+        // dead cell — DUET's own editor cannot make one (SW's cannot
+        // either: `$00` is the zero-fill after the end), but a converter
+        // could, and a row you cannot fill would be a hole with a cursor
+        // in it
+        .empty => return .{ .set = phraseOf(ordedit.typeHexDigit(0, hexd, ctx.max_pattern)) },
+        .pattern => |p| return .{ .set = phraseOf(
+            ordedit.typeHexDigit(p, hexd, ctx.max_pattern),
+        ) },
         .transpose => |v| {
             // digits type the MAGNITUDE, the sign stays ('t' flips it)
             const d = dec orelse return .pass;
@@ -429,6 +457,10 @@ fn adjustAt(seq: []const u8, step: ?swmod.SeqStep, ctx: Ctx, delta: i16, past: b
         .pattern = @intCast(std.math.clamp(@as(i32, delta), 1, @as(i32, ctx.max_pattern))),
     } };
     switch (s.entry) {
+        // `$00` is the empty slot, and one step up from it is 01
+        .empty => return .{ .set = .{
+            .pattern = @intCast(std.math.clamp(@as(i32, delta), 1, @as(i32, ctx.max_pattern))),
+        } },
         .pattern => |p| {
             // `00` is SW's empty phrase byte, and one step up from it is
             // **01** — `@max(p, 1) + delta` handed back 02 and skipped
@@ -503,7 +535,8 @@ pub fn hint(seq: []const u8, pos: usize, ctx: Ctx, w: usize, buf: []u8) []const 
             "SUBTUNE JUMP: digits pick the subtune - ENTER goes there, '-' ends instead"
         else
             "JUMP: digits pick the ROW it loops to - ENTER follows it, '-' ends instead",
-        .separator => "a visual rule: digits put a pattern here, '-' makes it the END",
+        .empty => "$00 - not a song value in SID-Wizard: 0-F make it a phrase",
+        .separator => "a SECTION MARK: 0-F put a phrase here, Shift+arrows count the ID",
         // the terminator's own line, and it says what the two keys that
         // reach it do — 'j' is the only OTHER thing this row can be
         .end => "END of the track: 0-F add a phrase above it, 'j' loops instead",
@@ -555,10 +588,15 @@ test "the kind keys are the glyphs the cell shows" {
     try t.expectEqual(swmod.SeqEntry{ .transpose = 0 }, press(0, .{ .char = 't' }).set);
     try t.expectEqual(swmod.SeqEntry{ .volume = 15 }, press(0, .{ .char = 'v' }).set);
     try t.expectEqual(swmod.SeqEntry{ .tempo = 6 }, press(0, .{ .char = 'S' }).set);
-    try t.expectEqual(swmod.SeqEntry{ .jump = 0 }, press(0, .{ .char = 'j' }).set);
-    try t.expectEqual(swmod.SeqEntry{ .jump = 0x80 }, press(0, .{ .char = 'u' }).set);
+    // ... but NOT a terminator on row 0: "Orderlist must not begin with
+    // $FE/$FF!" is the SID-Wizard manual's own rule (s73)
+    try t.expect(press(0, .{ .char = 'j' }) == .refuse);
+    try t.expect(press(0, .{ .char = 'u' }) == .refuse);
+    try t.expectEqual(swmod.SeqEntry{ .jump = 0 }, press(2, .{ .char = 'j' }).set);
+    try t.expectEqual(swmod.SeqEntry{ .jump = 0x80 }, press(2, .{ .char = 'u' }).set);
     try t.expectEqual(swmod.SeqEntry{ .separator = 0xF0 }, press(0, .{ .char = '+' }).set);
-    try t.expectEqual(swmod.SeqEntry.end, press(0, .{ .char = '-' }).set);
+    try t.expect(press(0, .{ .char = '-' }) == .refuse); // ... nor an END on row 0
+    try t.expectEqual(swmod.SeqEntry.end, press(2, .{ .char = '-' }).set);
     // 't' on a transpose FLIPS it; the others refuse their own kind
     try t.expectEqual(swmod.SeqEntry{ .transpose = 2 }, press(1, .{ .char = 't' }).set);
     try t.expect(press(2, .{ .char = 'v' }) == .refuse);
@@ -695,6 +733,55 @@ test "s72: the empty phrase byte nudges to 01, not past it" {
     // ... and from a real phrase it still counts one at a time
     const one = [_]u8{ 0x01, 0xFE };
     try t.expectEqual(swmod.SeqEntry{ .pattern = 2 }, key(&one, 0, ctx, .{ .adjust = 1 }).set);
+}
+
+test "s73: $00 IS WHAT COMES AFTER THE END - never a song value" {
+    // m64, having started the real SID-Wizard: *"It seems to me it
+    // ALWAYS just inserts a pattern 01! and i have NO WAY to enter a 00.
+    // 00 can not be in the song, i guess it is what is after end."* Its
+    // sources say the same in four places — `datawriter.inc`: "don't let
+    // pattern number to be $00 (it's special value)" / "write 1 if user
+    // wants to write 0" / "don't let pattern $00 to be overwritten";
+    // `commonsubs.sseqend`: the cursor SNAPS off a `$00` to the end.
+    const seq = [_]u8{ 0x05, 0x00, 0xFE };
+    const ctx = Ctx{ .n_entries = 3, .max_pattern = 0x7F, .n_subtunes = 1 };
+    // shift-entry still shifts: 05 + '0' = 50
+    try t.expectEqual(swmod.SeqEntry{ .pattern = 0x50 }, key(&seq, 0, ctx, .{ .char = '0' }).set);
+    // ... and where the shift OVERFLOWS and restarts at zero, the zero
+    // becomes ONE rather than the empty slot
+    const z = [_]u8{ 0x10, 0xFE };
+    const zctx = Ctx{ .n_entries = 2, .max_pattern = 0x20, .n_subtunes = 1 };
+    try t.expectEqual(swmod.SeqEntry{ .pattern = 1 }, key(&z, 0, zctx, .{ .char = '0' }).set);
+
+    // THE EMPTY SLOT IS A ROW: a digit fills it, a nudge starts it at 01
+    try t.expectEqual(swmod.SeqEntry{ .pattern = 7 }, key(&seq, 1, ctx, .{ .char = '7' }).set);
+    try t.expectEqual(swmod.SeqEntry{ .pattern = 1 }, key(&seq, 1, ctx, .{ .adjust = 1 }).set);
+    // ... and NOTHING can create one: it decodes (a foreign file could
+    // carry one) and it draws as dots, but no key, nudge or picker row
+    // makes one, because it is not a value a song has
+    inline for (@typeInfo(Kind).@"enum".fields) |f| {
+        const kd: Kind = @enumFromInt(f.value);
+        const a = key(&seq, 0, ctx, .{ .kind = kd });
+        if (a == .set) try t.expect(a.set != .empty);
+        if (a == .insert) try t.expect(a.insert != .empty);
+    }
+}
+
+test "s73: INS on the END makes a PHRASE 01, never a second end" {
+    // SID-Wizard's `seqInst` writes `$01` into the freed place, and m64
+    // confirmed it against the running editor
+    const seq = [_]u8{ 0x05, 0x07, 0xFE };
+    const ctx = Ctx{ .n_entries = 3, .max_pattern = 0x20, .n_subtunes = 1 };
+    try t.expectEqual(swmod.SeqEntry{ .pattern = 1 }, key(&seq, 2, ctx, .insert).insert);
+    // ... on an ordinary row it still repeats THAT row (DUET's own 'n',
+    // the IT face's verb — only the END row differs)
+    try t.expectEqual(swmod.SeqEntry{ .pattern = 5 }, key(&seq, 0, ctx, .insert).insert);
+    // a track that is ONLY an end gets the same phrase 01
+    const lone = [_]u8{0xFE};
+    const lctx = Ctx{ .n_entries = 1, .max_pattern = 0x20, .n_subtunes = 1 };
+    try t.expectEqual(swmod.SeqEntry{ .pattern = 1 }, key(&lone, 0, lctx, .insert).insert);
+    const lj = [_]u8{ 0xFF, 0x00 };
+    try t.expectEqual(swmod.SeqEntry{ .pattern = 1 }, key(&lj, 0, lctx, .insert).insert);
 }
 
 test "s72: the picker's kinds are the letters' kinds" {

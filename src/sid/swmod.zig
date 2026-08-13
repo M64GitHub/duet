@@ -465,9 +465,10 @@ pub const SwModule = struct {
         for (self.sequences) |seq| {
             var it = SeqIter{ .seq = seq };
             while (it.next()) |s| switch (s.entry) {
-                // $00 plays as pattern 1 (the player's own chordBase-style
-                // floor), so it places number 1, not number 0.
-                .pattern => |p| hi = @max(hi, @max(@as(usize, p), 1)),
+                .pattern => |p| hi = @max(hi, @as(usize, p)),
+                // `$00` places NOTHING (s73): it is the empty slot, not
+                // phrase 1 — the player floors it at 1 to have something
+                // to read, which is not the same as the tune using it
                 else => {},
             };
         }
@@ -1083,11 +1084,23 @@ pub fn freeSeq(a: std.mem.Allocator, s: []u8) void {
 }
 
 pub const SeqEntry = union(enum) {
-    pattern: u8, // $01..$7F ($00 plays as pattern 1)
+    /// `$00` — **NOT a phrase number** (s73). SID-Wizard's own displayer
+    /// says so in one line: *"if zero, display dots - zero has special
+    /// meaning now, not used as pattern"* (`displayer2.inc`), and its
+    /// value writer refuses to make one: *"don't let pattern number to
+    /// be $00 (it's special value)"* — typing 0 writes 1. It is the
+    /// EMPTY slot, and DUET draws it as dots like SW does. The player
+    /// still plays it as pattern 1, which is what the C64 does with it.
+    empty,
+    pattern: u8, // $01..$7F
     transpose: i8, // $80..$9F, $90 = original
     volume: u8, // $A0..$AF, 0..15
     tempo: u8, // $B0..$EF, 0..63 ($B0 = sentinel no-op)
-    separator: u8, // $F0..$FD — SID-Wizard's visual rule, a NOP
+    /// `$F0..$FD` — SID-Wizard's "Separator NOP with section ID": a
+    /// divider that does nothing to the sound and carries a number so
+    /// you can tell your sections apart. SW draws it `--` (for `$F0`)
+    /// through `-D`, which is where the ID shows.
+    separator: u8,
     end, // $FE — the track halts here
     jump: u8, // $FF xx — byte offset, or $80|subtune
 };
@@ -1106,7 +1119,8 @@ pub const SeqIter = struct {
         const b = self.seq[at];
         self.pos += 1;
         const entry: SeqEntry = switch (b) {
-            0x00...0x7F => .{ .pattern = b },
+            0x00 => .empty, // SW's own: "not used as pattern"
+            0x01...0x7F => .{ .pattern = b },
             0x80...0x9F => .{ .transpose = @as(i8, @bitCast(b -% 0x90)) },
             0xA0...0xAF => .{ .volume = b & 0x0F },
             0xB0...0xEF => .{ .tempo = b - 0xB0 },
@@ -1158,6 +1172,7 @@ pub fn seqByteAt(seq: []const u8, idx: usize) usize {
 /// editor can build, and `encode(decode(b)) == b` for every legal byte.
 pub fn encodeEntry(e: SeqEntry, out: *[2]u8) []const u8 {
     switch (e) {
+        .empty => out[0] = 0,
         .pattern => |p| out[0] = p & 0x7F,
         .transpose => |s| out[0] = 0x90 +% @as(u8, @bitCast(s)), // -16..+15
         .volume => |v| out[0] = 0xA0 | (v & 0x0F),
@@ -1242,6 +1257,9 @@ pub fn seqReplace(
 /// so do COUNTS elsewhere: a quantity is not an address.
 pub fn entryText(e: SeqEntry, out: *[4]u8) []const u8 {
     return switch (e) {
+        // SID-Wizard draws `$00` as dots and so do we — it is the empty
+        // slot, and a number there would read as a phrase that plays
+        .empty => "\u{00b7}\u{00b7}",
         .pattern => |p| std.fmt.bufPrint(out, "{X:0>2}", .{p}) catch "??",
         .transpose => |s| if (s == 0)
             " 00"
@@ -1251,7 +1269,13 @@ pub fn entryText(e: SeqEntry, out: *[4]u8) []const u8 {
             }) catch "+??"),
         .volume => |v| std.fmt.bufPrint(out, "V{d:0>2}", .{v}) catch "V??",
         .tempo => |v| std.fmt.bufPrint(out, "S{d:0>2}", .{v}) catch "S??",
-        .separator => "----", // a rule; ASCII, because putStr is byte-wise
+        // SID-Wizard's own two characters: `--` for $F0, then `-1`..`-D`
+        // — the SECTION ID is the second one, and drawing four dashes
+        // for all fourteen threw it away (s73)
+        .separator => |b| if (b == 0xF0)
+            "--"
+        else
+            (std.fmt.bufPrint(out, "-{X}", .{b & 0x0F}) catch "--"),
         .end => "END",
         .jump => |target| if (target & 0x80 != 0)
             (std.fmt.bufPrint(out, "U{d:0>2}", .{(target & 0x7F) + 1}) catch "U??")
@@ -1833,7 +1857,22 @@ test "entryText/displayEntry: glyphs, and the operand-as-row convention" {
     try std.testing.expectEqualStrings(" 00", entryText(.{ .transpose = 0 }, &b));
     try std.testing.expectEqualStrings("V05", entryText(.{ .volume = 5 }, &b));
     try std.testing.expectEqualStrings("S06", entryText(.{ .tempo = 6 }, &b));
-    try std.testing.expectEqualStrings("----", entryText(.{ .separator = 0xF0 }, &b));
+    // SID-Wizard's own separator glyphs: `--` for $F0, then the SECTION
+    // ID as the second character (s73, its manual: "Separator is seen as
+    // '--' to '-D'")
+    try std.testing.expectEqualStrings("--", entryText(.{ .separator = 0xF0 }, &b));
+    try std.testing.expectEqualStrings("-7", entryText(.{ .separator = 0xF7 }, &b));
+    try std.testing.expectEqualStrings("-D", entryText(.{ .separator = 0xFD }, &b));
+    // ... and `$00` is the EMPTY slot, drawn as dots the way SW draws it
+    // ("if zero, display dots - zero has special meaning now, not used
+    // as pattern" — displayer2.inc)
+    // two dots, the width SW draws it at and the width the view already
+    // draws a row a short track does not have — one "nothing" glyph
+    try std.testing.expectEqualStrings("\u{00b7}\u{00b7}", entryText(.empty, &b));
+    var eb: [2]u8 = undefined;
+    try std.testing.expectEqualSlices(u8, &[_]u8{0}, encodeEntry(.empty, &eb));
+    var zit = SeqIter{ .seq = &[_]u8{0} };
+    try std.testing.expectEqual(SeqEntry.empty, zit.next().?.entry);
     try std.testing.expectEqualStrings("END", entryText(.end, &b));
     try std.testing.expectEqualStrings("J05", entryText(.{ .jump = 5 }, &b));
     try std.testing.expectEqualStrings("J0A", entryText(.{ .jump = 10 }, &b));

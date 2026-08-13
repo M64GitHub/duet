@@ -6059,12 +6059,16 @@ fn applySeqEdit(sess: *Session, st: *hud.State, act: seqedit.Action, ek: seqedit
     // the row that ENDS the track. Resolve there and take the cursor
     // with it: an edit you cannot see is an edit you cannot trust.
     const n_entries = swmod.seqLen(seq);
+    // ... and whether that row is the one that ENDS the track, captured
+    // BEFORE the edit because the receipt has to say which of the three
+    // inserts this was
     var row = st.seq_pos;
     var cursor_to: ?usize = null;
     if (row >= n_entries and n_entries > 0) {
         row = n_entries - 1;
         cursor_to = row;
     }
+    const was_end = seqedit.atEnd(seq, row);
 
     var enc: [2]u8 = undefined;
     var at: usize = undefined;
@@ -6132,7 +6136,7 @@ fn applySeqEdit(sess: *Session, st: *hud.State, act: seqedit.Action, ek: seqedit
             var g: [4]u8 = undefined;
             var buf: [80]u8 = undefined;
             const why: []const u8 = switch (ek) {
-                .insert => " again",
+                .insert => if (was_end) " added above the track's end" else " again",
                 .insert_new => " placed (it was unused)",
                 else => " added above the track's end",
             };
@@ -16451,6 +16455,21 @@ fn runSession(
                     st.seq_scroll = st.seq_track + 1 - n_vis;
                 st.seq_scroll = @min(st.seq_scroll, sm.tracks() -| n_vis);
                 st.seq_pos = @min(st.seq_pos, swmsongview.rowCount(sm, st.sub_view) - 1);
+                // ... AND NEVER BELOW **THIS TRACK'S** END (s73). It is
+                // SID-Wizard's own `sseqend`: *"set position to end of
+                // orderlist, if there is $00 under cursor (when moving
+                // cursor to shorter sequence)"* — the rows under a short
+                // track belong to the long ones beside it, and parking
+                // there is standing on somebody else's list. m64:
+                // *"you can not go below an END or JMP marker or Uxx
+                // with the cursor."* One clamp, once a frame, so it
+                // holds after a move, a track switch, a subtune change
+                // and an edit that shortened the list.
+                const sub_now = @min(st.sub_view, sm.subtuneCount() -| 1);
+                if (swmsongview.seqOf(sm, sub_now, st.seq_track)) |sq| {
+                    const n = swmod.seqLen(sq);
+                    if (n > 0 and st.seq_pos >= n) st.seq_pos = n - 1;
+                }
             }
         }
 

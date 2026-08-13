@@ -70,6 +70,7 @@ pub fn ctxFor(sm: *const swmod.SwModule, sub: usize, track: usize) seqedit.Ctx {
 
 fn entryColor(e: swmod.SeqEntry) theme.Rgb {
     return switch (e) {
+        .empty => theme.dots, // `$00`: the empty slot, drawn as dots
         .pattern => theme.text_bright,
         .transpose, .volume, .tempo => theme.sid_hdr,
         .separator => theme.dots,
@@ -241,11 +242,12 @@ pub fn stepAt(seq: []const u8, pos: usize) ?swmod.SeqStep {
 /// glyphs cannot carry "this transposes every following pattern".
 pub fn cellHint(e: swmod.SeqEntry) []const u8 {
     return switch (e) {
-        .pattern => "PATTERN - plays here, then the list advances",
+        .empty => "$00 - what lies AFTER a track's end; not a value a song carries",
+        .pattern => "PHRASE - plays here, then the list advances",
         .transpose => "TRANSPOSE - semitones applied from the next pattern on ($90 = original)",
         .volume => "MAIN VOLUME - this chip's level, from the next row",
         .tempo => "TRACK TEMPO - frames per row for this track, from the next row",
-        .separator => "SEPARATOR - a visual rule, does nothing to the sound",
+        .separator => "SECTION MARK - SID-Wizard's separator: a labelled rule, no sound",
         .end => "END - this track halts here (the others keep playing)",
         .jump => "JUMP - the orderlist loops to this position (U## = a subtune jump)",
     };
