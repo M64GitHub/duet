@@ -155,7 +155,12 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         sm.tracks(), sm.patternCount(),
     })) catch "";
     c.putStr(info_x, 3, info, theme.text_dim, theme.bg);
-    if (sub == st.swm_subtune and st.playing)
+    // ... and WHERE THE TRANSPORT IS. Split across subtunes the matrix
+    // holds one set of orderlists and the tracks are in several, so the
+    // marker says that instead of pointing at a row it cannot vouch for.
+    if (st.playing and st.swm_split)
+        c.putStr(info_x + info.len + 2, 3, "> SUBTUNES SPLIT", theme.sid_hdr, theme.bg)
+    else if (sub == st.swm_subtune and st.playing)
         c.putStr(info_x + info.len + 2, 3, "> PLAYING", theme.accent_pink, theme.bg);
 
     // ---- the matrix ----------------------------------------------------
@@ -232,9 +237,9 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         // look: the transport starts on whatever is shown here
         c.putStr(3, hint_y, "SUBTUNE - a set of orderlists, one per track - F5 plays the one shown here", theme.text_dim, theme.bg);
         c.putStr(3, hint_y + 1, if (w >= 100)
-            "LEFT/RIGHT pick it - RIGHT past the last one reaches [+ SUBTUNE] - DOWN to the matrix"
+            "SHIFT+LEFT/RIGHT pick it - LEFT/RIGHT walk to [+ SUBTUNE] - DOWN into the matrix"
         else
-            "LEFT/RIGHT pick it - DOWN to the matrix - RIGHT past the last: [+ SUBTUNE]", theme.text_dim, theme.bg);
+            "SH+LEFT/RIGHT pick it - LEFT/RIGHT to [+ SUBTUNE] - DOWN to the matrix", theme.text_dim, theme.bg);
     } else if (seqOf(sm, sub, st.seq_track)) |seq| {
         if (stepAt(seq, st.seq_pos)) |step| {
             // the END says which of the two terminators it is, since
@@ -272,7 +277,7 @@ pub fn stepAt(seq: []const u8, pos: usize) ?swmod.SeqStep {
 pub fn subtuneBtnHint(sm: *const swmod.SwModule, buf: []u8) []const u8 {
     const cap = sm.subtuneCap();
     if (sm.subtuneCount() < cap)
-        return "ENTER makes it - 'N' does the same, from anywhere on this line";
+        return "ENTER makes it - 'N' does the same - LEFT goes back to the subtunes";
     if (cap <= 1)
         return std.fmt.bufPrint(buf, "a {s} holds ONE subtune - SID-Wizard's own cap for {d} SIDs", .{
             sm.layout.ext, sm.chips(),

@@ -1548,6 +1548,7 @@ test "corpus: every vendored module loads with sane structure" {
     var dir = try std.fs.cwd().openDir("tests/corpus/swm", .{ .iterate = true });
     defer dir.close();
     var count: usize = 0;
+    var multi_subtune: usize = 0;
     var chips_seen: [MAX_CHIPS]usize = @splat(0);
     var iter = dir.iterate();
     while (try iter.next()) |e| {
@@ -1571,6 +1572,7 @@ test "corpus: every vendored module loads with sane structure" {
             mod.subtuneCount() * mod.tracks(),
         );
         try std.testing.expect(mod.subtuneCount() >= 1);
+        if (mod.subtuneCount() > 1) multi_subtune += 1;
         for (mod.patterns[0..mod.patternCount()]) |p| {
             // the decoded stream and the file's row-count byte agree —
             // the invariant that makes rows_data the transport's truth
@@ -1581,11 +1583,16 @@ test "corpus: every vendored module loads with sane structure" {
         for (mod.sequences) |s| try std.testing.expect(s.len > 0);
         count += 1;
     }
-    try std.testing.expectEqual(@as(usize, 13), count);
-    // all four formats are represented: 9 x 1SID (two are DUET-authored
+    try std.testing.expectEqual(@as(usize, 15), count);
+    // all four formats are represented: 11 x 1SID (two are DUET-authored
     // — chord-demo.swm, the s38 chord-table demo, and phrase-lens.swm,
-    // M26's 16/64/32 mixed-length grid), 2 x 2SID, 3SID, 4SID
-    try std.testing.expectEqual([MAX_CHIPS]usize{ 9, 2, 1, 1 }, chips_seen);
+    // M26's 16/64/32 mixed-length grid; two more are s78's multi-subtune
+    // pair, subjumper.swm and fallout-menu.swm), 2 x 2SID, 3SID, 4SID
+    try std.testing.expectEqual([MAX_CHIPS]usize{ 11, 2, 1, 1 }, chips_seen);
+    // ... AND THE CORPUS CAN SEE A SECOND SUBTUNE AT ALL (s78): every
+    // file was single-subtune until the two above, so nothing in the
+    // loader's subtune arithmetic had a witness with more than one.
+    try std.testing.expect(multi_subtune >= 2);
 }
 
 test "the four layouts: geometry the format guarantees" {

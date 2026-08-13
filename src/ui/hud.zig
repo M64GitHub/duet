@@ -407,6 +407,11 @@ pub const State = struct {
     /// takes the order face with it, and "the pub changed" is not a
     /// question `swm_subtune` can answer any more.
     swm_sub_pub: u8 = 0,
+    /// Are the tracks in DIFFERENT subtunes right now? A `$FF $8x` moves
+    /// one track's orderlist, so this is possible — and while it holds,
+    /// the matrix (which draws one subtune's lists) cannot show the
+    /// truth. It stops following and says so instead.
+    swm_split: bool = false,
     /// THE SCREEN LIST cursor: the rung, plus the sticky half of the
     /// work rung. Home = PATTERN. (screens.zig owns the rules.)
     nav: screens.Cursor = .{},

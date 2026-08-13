@@ -5804,22 +5804,27 @@ fn swmSongNav(sess: *Session, st: *hud.State, k: anytype) bool {
     const subs = sm.subtuneCount();
     if (st.sub_view >= subs) st.sub_view = subs -| 1;
     const rows = swmsongview.rowCount(sm, st.sub_view);
-    // THE SELECTOR LINE is its own little row of stops: the subtunes,
-    // then the [+ SUBTUNE] button one further right (the rack's
-    // virtual-last-slot idiom — walking off the end of a list lands on
-    // the thing that makes another entry).
+    // THE SELECTOR LINE is its own little row of STOPS — the subtune
+    // picker, then the [+ SUBTUNE] button — and the LSDJ rule decides
+    // which arrows do what (m64, s59 and again s78): **plain arrows
+    // WALK, SHIFT+arrows change the VALUE**. It is the same split every
+    // other field in DUET speaks, and it is what makes the button
+    // reachable in one press instead of eight.
     if (st.seq_on_subtune) switch (k.type) {
         .Left => {
-            if (st.seq_sub_btn)
-                st.seq_sub_btn = false
-            else if (st.sub_view > 0) swmSelectSubtune(sess, st, st.sub_view - 1);
+            st.seq_sub_btn = false;
             return true;
         },
         .Right => {
-            if (st.sub_view + 1 < subs)
-                swmSelectSubtune(sess, st, st.sub_view + 1)
-            else
-                st.seq_sub_btn = true;
+            st.seq_sub_btn = true;
+            return true;
+        },
+        .ShiftLeft => {
+            if (st.sub_view > 0) swmSelectSubtune(sess, st, st.sub_view - 1);
+            return true;
+        },
+        .ShiftRight => {
+            if (st.sub_view + 1 < subs) swmSelectSubtune(sess, st, st.sub_view + 1);
             return true;
         },
         .Down => {
@@ -16455,13 +16460,35 @@ fn runSession(
             // face that stayed behind would simply go dead. Only on a
             // CHANGE, and only while the transport runs: a parked pub
             // from the last stop must never yank a browsing cursor.
-            if (sw_running and sub_pub != st.swm_sub_pub) {
+            // DO THE TRACKS AGREE? A `$FF $8x` moves ONE track's
+            // orderlist (SID-Wizard's `SETSEQA`: *"SET SEQUENCE ON ONE
+            // TRACK"*), so "the playing subtune" is only a fact while
+            // every track is in the same one. Split, the matrix cannot
+            // draw the truth at all — it holds one subtune's lists —
+            // so it stays put and the line says SUBTUNES SPLIT.
+            st.swm_split = false;
+            if (sw_running) {
+                for (1..p.n_tracks) |t| {
+                    if (p.trackPub(t).sub != sub_pub) {
+                        st.swm_split = true;
+                        break;
+                    }
+                }
+            }
+            if (sw_running and !st.swm_split and sub_pub != st.swm_sub_pub) {
                 if (sess.sw_module) |sm| if (sub_pub < sm.subtuneCount()) {
                     st.sub_view = sub_pub;
                     st.seq_pos = @min(st.seq_pos, swmsongview.rowCount(sm, sub_pub) -| 1);
                 };
             }
             st.swm_sub_pub = sub_pub;
+            // ... AND THE JUMP IS ONLY BORROWED (s78, m64: *"only on
+            // PLAYBACK you display the subtune jump, and on playback
+            // stopped you go back"*). `sess.subtune` is what the SELECTOR
+            // picked and the two are equal by construction — only the
+            // follow above can part them — so this is the whole rule.
+            if (!sw_running and st.sub_view != sess.subtune)
+                swmSelectSubtune(sess, &st, sess.subtune);
             // the chip names what plays, or — stopped — what WOULD
             st.swm_subtune = if (sw_running) sub_pub else st.sub_view;
             if (swm_on_screen and player_inst == null) st.playing = sw_running;

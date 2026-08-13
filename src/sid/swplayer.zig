@@ -85,7 +85,17 @@ pub const TrackPub = packed struct(u32) {
     row: u8 = 0,
     seq: u8 = 0, // orderlist position
     halted: bool = false,
-    _pad: u7 = 0,
+    /// **WHICH SUBTUNE THIS TRACK IS IN** (s78). A `$FF $8x` rewrites
+    /// ONE channel's orderlist pointer — SID-Wizard's own `SETSEQA` is
+    /// commented *"SET SEQUENCE ON ONE TRACK (USED BY SUBTUNE-JUMP
+    /// FX)"* — so the tracks can genuinely be in different subtunes at
+    /// once, and the order face has to be able to ASK before it draws
+    /// one of them. (No SW 1.97 example does it: 10 of 102 modules have
+    /// subtunes, all 10 jump every track together. DUET can now make
+    /// subtunes, so its users can be the first.) Five bits out of the
+    /// seven that were spare — `MAX_SUBTUNES` is 32.
+    sub: u5 = 0,
+    _pad: u2 = 0,
 };
 
 pub const SwPlayer = struct {
@@ -406,6 +416,7 @@ pub const SwPlayer = struct {
                 .row = t.ui_row,
                 .seq = t.ui_seq,
                 .halted = t.halted,
+                .sub = @intCast(@min(t.seq_idx / self.n_tracks, 31)),
             };
             self.track_pub[i].store(@bitCast(pub_val), .release);
         }
@@ -1013,6 +1024,39 @@ test "s77: a reset starts on the SELECTED subtune; a jump moves only the pub" {
     try std.testing.expectEqual(@as(u8, 1), p.subtune_pub.load(.acquire));
     try std.testing.expectEqual(@as(u8, 0), p.subtune);
     try std.testing.expectEqual(mod.tracks(), p.tracks[0].seq_idx);
+}
+
+// A `$FF $8x` moves ONE track (SID-Wizard's `SETSEQA`: *"SET SEQUENCE
+// ON ONE TRACK (USED BY SUBTUNE-JUMP FX)"*), so the tracks can be in
+// different subtunes at once — and the order face, which holds one
+// subtune's orderlists, must be able to ASK before it draws one. No SW
+// 1.97 example does it (10 of 102 modules have subtunes; all 10 jump
+// every track together), so the witness has to be built here.
+test "s78: a subtune jump is PER TRACK, and every track publishes its own" {
+    const gpa = std.testing.allocator;
+    const mod = try swmod.createTemplate(gpa, 1);
+    defer mod.deinit();
+    try std.testing.expectEqual(@as(?usize, 1), mod.addSubtune());
+    // track 0 jumps to subtune 2 after one phrase; tracks 1 and 2 loop
+    // where they are — the split no shipped tune has ever had
+    try std.testing.expect(mod.setSeq(0, &[_]u8{ 0x01, 0xFF, 0x81 }));
+    try std.testing.expect(mod.setSeq(1, &[_]u8{ 0x02, 0xFF, 0x00 }));
+    try std.testing.expect(mod.setSeq(2, &[_]u8{ 0x03, 0xFF, 0x00 }));
+
+    var p = SwPlayer.init(mod, 0);
+    var fe = FakeEngine{};
+    p.playing.store(true, .release);
+    var i: u32 = 0;
+    while (i < 4000 and p.subtune_pub.load(.acquire) == 0) : (i += 1) p.playerCall(&fe);
+    // track 0 moved; the other two did not, and each says so for itself
+    try std.testing.expectEqual(@as(u5, 1), p.trackPub(0).sub);
+    try std.testing.expectEqual(@as(u5, 0), p.trackPub(1).sub);
+    try std.testing.expectEqual(@as(u5, 0), p.trackPub(2).sub);
+    // ... which is exactly the question the order face asks: do they
+    // agree? (main.zig stops following and says SUBTUNES SPLIT.)
+    const agree = p.trackPub(1).sub == p.trackPub(0).sub and
+        p.trackPub(2).sub == p.trackPub(0).sub;
+    try std.testing.expect(!agree);
 }
 
 test "demo-example plays: notes trigger, registers move" {

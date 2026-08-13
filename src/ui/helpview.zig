@@ -683,6 +683,8 @@ fn drawSong(p: *Pane, lx: usize, rx: usize, top: usize) void {
     // is the only way to make another set of orderlists
     fixed(p, rx, y, "UP", "at the top: SUBTUNE");
     y += 1;
+    fixed(p, rx, y, "SH+LT/RT", "... pick one (F5 plays it)");
+    y += 1;
     fixed(p, rx, y, "N", "there: a NEW subtune");
     y += 2;
     p.str(rx, y, "the keys are the glyphs", theme.text_dim, theme.bg);
