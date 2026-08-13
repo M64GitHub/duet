@@ -78,6 +78,11 @@ pub const Scope = union(enum) {
     /// `.orders` precedent: every W## shares it, so per-chord scopes
     /// would split one document across thirty-two histories.
     swm_chords,
+    /// The SWM's TEMPO TABLE + the subtune funktempo pairs (s80) —
+    /// the chords argument one table over: sixty-two programs, one
+    /// document. The pair records live here too, because "the tune's
+    /// tempo" is one target however it is expressed.
+    swm_tempo,
     /// THE PATTERN TABLE AS ONE TARGET (VIII.5). The SAVE REPORT's
     /// CLEAR ALL empties every unplaced pattern in one gesture, and a
     /// gesture is one step — but the patterns it touches live in a
@@ -189,6 +194,13 @@ pub const Addr = union(enum) {
     /// so there is no patch smaller than the table, and at ≤ 255
     /// bytes the table is small. LIVE (setChords, no cycle).
     chords_all,
+    /// The WHOLE packed tempo table (s80, `.swm_tempo` scope) — the
+    /// chords argument at ≤ 119 bytes. LIVE (setTempoTable + the
+    /// player's re-arm flag, no cycle).
+    tempo_all,
+    /// One subtune's funktempo pair (s80, same scope); the u8 is the
+    /// subtune, the values are 2-byte blobs.
+    tempo_pair: u8,
     // ---- THE SAVE REPORT's CLEAR ALL (VIII.5, `.patterns` scope) -----
     /// One IT pattern the verb emptied; the u16 is its number, because
     /// the scope names the TABLE rather than one pattern. The value is
@@ -889,6 +901,7 @@ pub fn scopeName(scope: Scope, buf: []u8) []const u8 {
         .rack => "INSTRUMENT LIST",
         .mixer => "MIXER",
         .swm_chords => "SW CHORDS",
+        .swm_tempo => "SW TEMPO",
         .patterns => "PATTERNS",
     };
 }
@@ -984,6 +997,8 @@ pub fn addrText(addr: Addr, buf: []u8) []const u8 {
         .pat_len, .swm_pat_len => "LENGTH",
         .rack_del => "DELETE",
         .chords_all => "CHORDS",
+        .tempo_all => "PROGRAMS",
+        .tempo_pair => |s| std.fmt.bufPrint(buf, "SUBT {d}", .{s + 1}) catch "SUBTUNE",
         // VIII.5: the scope is the whole table, so the addr says WHICH
         .pat_clear => |p| std.fmt.bufPrint(buf, "PAT {X:0>2}", .{p}) catch "PATTERN",
         .sw_pat_clear => |p| std.fmt.bufPrint(buf, "PHRASE {X:0>2}", .{p + 1}) catch "PHRASE",
@@ -1227,6 +1242,20 @@ pub fn describe(rec: Record, buf: []u8) []const u8 {
         .chords_all => std.fmt.bufPrint(buf, "{s}  {d} > {d} bytes", .{
             where, valText(rec.before).len, valText(rec.after).len,
         }) catch where,
+        .tempo_all => std.fmt.bufPrint(buf, "{s}  {d} > {d} bytes", .{
+            where, valText(rec.before).len, valText(rec.after).len,
+        }) catch where,
+        // the pair's line is a DIFF in its own dialect: single tempo
+        // as one number, funktempo as the alternating two
+        .tempo_pair => blk: {
+            var b1: [12]u8 = undefined;
+            var b2: [12]u8 = undefined;
+            break :blk std.fmt.bufPrint(buf, "{s}  {s} > {s}", .{
+                where,
+                pairDiffText(valText(rec.before), &b1),
+                pairDiffText(valText(rec.after), &b2),
+            }) catch where;
+        },
         // a delete's line names the slot, the sound, and what it took
         // with it — the popup is the receipt's long form
         .rack_del => blk: {
@@ -1386,6 +1415,16 @@ fn valText(v: Value) []const u8 {
         .blob => |b| b,
         else => "",
     };
+}
+/// A funktempo pair blob as its field text: left bit7 SET = a single
+/// tempo, CLEAR = the alternating two (the tempoedit.pairText dialect,
+/// kept local — undo imports no ui module).
+fn pairDiffText(blob: []const u8, buf: []u8) []const u8 {
+    if (blob.len < 2) return "?";
+    return (if (blob[0] & 0x80 != 0)
+        std.fmt.bufPrint(buf, "TEMPO {d}", .{blob[0] & 0x7F})
+    else
+        std.fmt.bufPrint(buf, "TEMPO {d}/{d}", .{ blob[0] & 0x7F, blob[1] & 0x7F })) catch "?";
 }
 /// The scalar in a record, for callers composing their own line (the
 /// popup names sample fields with the editor's own labels).

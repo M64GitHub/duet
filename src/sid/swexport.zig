@@ -142,10 +142,14 @@ pub fn build(
     mod.instruments = try swmod.allocInstBank(gpa, chips, pool_len);
     @memcpy(mod.instruments[0..pool_len], pool[0..pool_len]);
 
-    // single tempo: [speed | $80, speed] (loops on slot 0)
+    // single tempo: [speed | $80, speed | $80] (loops on slot 0). The
+    // PARKED right byte keeps bit7 too — SID-Wizard's own defsubtempo2
+    // does ($83), and a funktempo toggle (bit7 off the LEFT byte) makes
+    // the right byte the pair's terminator, without which SW's player
+    // walks off the pair into the track slots. (s80)
     {
         const tempos = try gpa.alloc([2]u8, 1);
-        tempos[0] = .{ opts.speed | 0x80, opts.speed };
+        tempos[0] = .{ opts.speed | 0x80, opts.speed | 0x80 };
         mod.subtune_tempos = tempos;
     }
     // capacity-backed (IV.4): an exported module the session ADOPTS
@@ -157,7 +161,13 @@ pub fn build(
     mod.chords = cbuf[0..nch];
     mod.chords_cap = cbuf.len;
     swmod.computeChordBases(mod.chords, &mod.chord_bases);
-    mod.tempo_table = try gpa.alloc(u8, 0);
+    // capacity-backed for the same adoption reason: the session that
+    // ADOPTS this export gets a live tempo pane like any loaded module
+    // (the table itself still exports EMPTY — the duet's tempo
+    // semantics ARE the empty table)
+    const tbuf = try gpa.alloc(u8, swmod.TEMPO_CAP);
+    mod.tempo_table = tbuf[0..0];
+    mod.tempo_cap = tbuf.len;
 
     // ----------------------------- patterns: one per (it pattern, track)
     // dedup'd by that key; all-empty patterns also dedup by row count
@@ -408,8 +418,9 @@ test "export: dialect cells become SW rows, tempo family drops, dedup shares" {
     try t.expectEqual(@as(usize, 1), st.dropped_duet_fx);
     try t.expectEqual(@as(usize, 1), st.dropped_tempo_fx);
     try t.expectEqual(@as(usize, 1), st.wrapped_notes);
-    // single tempo 6, fspeed 1, empty tables
-    try t.expectEqual([2]u8{ 0x86, 0x06 }, sm.subtune_tempos[0]);
+    // single tempo 6 with the parked byte bit7-set (s80 — the SW
+    // funktempo-toggle terminator invariant), fspeed 1, empty tables
+    try t.expectEqual([2]u8{ 0x86, 0x86 }, sm.subtune_tempos[0]);
     try t.expectEqual(@as(u8, 1), sm.header.fspeed);
     try t.expectEqual(@as(usize, 0), sm.chords.len);
     // the header info line carries the author

@@ -128,6 +128,16 @@ pub const SwPlayer = struct {
     // UI control (audio thread reads, UI writes)
     playing: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     reset_request: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+    /// LIVE TEMPO EDITS (s80, the tempo pane): `tempo_tbl` is a
+    /// SNAPSHOT taken at setSubtune, so an edited module is inaudible
+    /// until the next reset — unless the UI raises one of these after
+    /// publishing (bytes first, flag last — the s45 rule). The refresh
+    /// runs on the AUDIO thread at a call boundary. Two flags because
+    /// the two halves stomp differently: re-copying the pairs would
+    /// overwrite tempo state the $10-$15 FX wrote, so a programs-only
+    /// edit must leave them alone.
+    tempo_progs_dirty: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+    tempo_pair_dirty: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     /// F6's PATTERN TRANSPORT (s25): the UI writes `pattern_req` — one
     /// 1-based pattern number per track — then release-stores the flag;
     /// the drain acq_rel-swaps the flag before reading the payload, so
@@ -327,6 +337,31 @@ pub const SwPlayer = struct {
         if (self.reset_request.swap(false, .acq_rel)) {
             self.setSubtune(self.subtune);
             silence(self, e);
+        }
+        // the tempo pane's live re-arm (s80): refresh the snapshot's
+        // edited half only. After a request above these are duplicate
+        // copies of what setSubtune just read — harmless by design.
+        if (self.tempo_pair_dirty.swap(false, .acq_rel)) {
+            const tempos = self.module.subtune_tempos;
+            if (tempos.len != 0) {
+                const pair = tempos[@min(self.subtune, tempos.len - 1)];
+                self.tempo_tbl[0] = pair[0];
+                self.tempo_tbl[1] = pair[1];
+                for (0..self.n_tracks) |ti| {
+                    const s = trkSlot(ti);
+                    self.tempo_tbl[s] = pair[0];
+                    self.tempo_tbl[s + 1] = pair[1];
+                }
+            }
+        }
+        if (self.tempo_progs_dirty.swap(false, .acq_rel)) {
+            const progs = self.tempoProgs();
+            const plen = @min(self.module.tempo_table.len, self.tempo_tbl.len - progs);
+            @memcpy(self.tempo_tbl[progs .. progs + plen], self.module.tempo_table[0..plen]);
+            // a SHRUNK table leaves stale bytes behind; repaint them
+            // with the splat default so a stale TMPPOS reads tempo 6,
+            // never last week's groove
+            @memset(self.tempo_tbl[progs + plen ..], 6);
         }
         if (!self.playing.load(.acquire)) return;
         self.callUngated(e);

@@ -257,6 +257,25 @@ pub const PATTERNS_CAP: usize = 0x7F;
 /// change in place.
 pub const CHORDS_CAP: usize = 255;
 
+/// The tempo table's backing buffer. SID-Wizard's whole TEMPOTBL area
+/// is 128 bytes (`SWM-spec.src:19 TempoTableLen=128`), and the runtime
+/// head — the main pair, the per-track pairs and the dummy program 0 —
+/// eats `2 + 2*tracks + 1` of it, so the SAVED programs can never
+/// legally exceed `tempoBudget()` (119 on a 1SID). The buffer rounds up
+/// to 120 so one constant covers every format; the per-format budget is
+/// the EDITOR's rail, this is only the allocation.
+pub const TEMPO_CAP: usize = 120;
+
+/// How many packed tempo-program bytes a module of `chips` SIDs can
+/// carry and still survive SID-Wizard's own round trip: the packer
+/// stops at `TempoTableLen - (RESTEMP-TEMPOTBL)` (`packdepack.inc:233`)
+/// but the DEPACKER restores one byte fewer (`packdepack.inc:468`,
+/// `(TempoTableLen-1)-(RESTEMP-TEMPOTBL)`), so the safe cap is
+/// 119/113/107/101 for 1-4 chips = `125 - 6*chips`.
+pub fn tempoBudget(chips: usize) usize {
+    return 125 - 6 * chips;
+}
+
 /// THE W## BANK'S ADDRESS SPACE (M27/VIII.3b). SID-Wizard's instrument
 /// cap SHRINKS as chips are added — 36/29/26/22 for 1-4 — because the
 /// C64 runs out of memory, not out of numbering, and that number is a
@@ -302,6 +321,21 @@ pub fn countChords(chords: []const u8) usize {
 /// chord number n (1-based) starts after the (n-1)th $7E/$7F — the
 /// loader's rule, shared with every edit (setChords recomputes IN
 /// PLACE: the chips point at this array, so values update live).
+/// Program n starts after the (n-1)th bit7-terminated entry; program
+/// numbering matches Big-FX $12/$15 parameters (1-based, slot 0 = start
+/// of table). The chord scan's shape one table over: a terminator on
+/// the very last byte opens no new base.
+pub fn computeTempoBases(table: []const u8, bases: *[64]u8) void {
+    bases.* = @splat(0);
+    var prog: usize = 0;
+    for (table, 0..) |b, k| {
+        if (b & 0x80 != 0 and prog + 1 < bases.len and k + 1 < table.len) {
+            prog += 1;
+            bases[prog] = @intCast(k + 1);
+        }
+    }
+}
+
 pub fn computeChordBases(chords: []const u8, bases: *[MAX_CHORDS]u8) void {
     bases.* = @splat(0);
     if (chords.len == 0) return;
@@ -429,6 +463,12 @@ pub const SwModule = struct {
     chords_cap: usize = 0,
     chord_bases: [MAX_CHORDS]u8, // chord number -> offset into chords
     tempo_table: []u8, // packed tempo programs
+    /// The chords_cap twin for the tempo table: how many bytes stand
+    /// behind `tempo_table.ptr`. 0 = an exact allocation (hand-built
+    /// test modules), which `setTempoTable` refuses to grow — a tempo
+    /// table is legally EMPTY (12 of our 15 corpus modules), so a bare
+    /// slice cannot carry the convention.
+    tempo_cap: usize = 0,
     tempo_prog_bases: [64]u8, // program number -> offset
     subtune_tempos: [][2]u8, // [left, right] per subtune
     /// How many SUBTUNE SLOTS the two tables above were reserved for
@@ -727,6 +767,38 @@ pub const SwModule = struct {
         return true;
     }
 
+    /// Publish an edited tempo table (the tempo pane): `setChords`'
+    /// exact shape one table over — value bytes in place, the length
+    /// last on grow / first on shrink, the program bases recomputed IN
+    /// PLACE (the audio thread's `progBase` reads them live; a torn
+    /// base is a bounded wrong jump, never an out-of-range one).
+    /// Refuses a table the capacity contract cannot vouch for. The
+    /// per-format byte budget (`tempoBudget`) is the editor's refusal,
+    /// not this one's — a foreign file past it still round-trips.
+    pub fn setTempoTable(self: *SwModule, bytes: []const u8) bool {
+        if (self.tempo_cap == 0) return false;
+        if (bytes.len > self.tempo_cap) return false;
+        const buf = self.tempo_table.ptr[0..self.tempo_cap];
+        if (bytes.len >= self.tempo_table.len) {
+            @memcpy(buf[0..bytes.len], bytes);
+            self.tempo_table = buf[0..bytes.len];
+        } else {
+            self.tempo_table = buf[0..bytes.len];
+            @memcpy(buf[0..bytes.len], bytes);
+        }
+        computeTempoBases(self.tempo_table, &self.tempo_prog_bases);
+        return true;
+    }
+
+    /// Write a subtune's funktempo pair in place (two u8 stores into
+    /// the reservation-backed table — no length moves, so the audio
+    /// thread's per-frame read never races a realloc).
+    pub fn setSubtuneTempo(self: *SwModule, sub: usize, pair: [2]u8) bool {
+        if (sub >= self.subtune_tempos.len) return false;
+        self.subtune_tempos[sub] = pair;
+        return true;
+    }
+
     /// Pay for a phrase's rows the first time somebody types in it
     /// (M27). Idempotent, and the ONLY road from "addressable" to
     /// "live". LIVE under a running transport: the rows are filled
@@ -776,7 +848,10 @@ pub const SwModule = struct {
             a.free(self.chords.ptr[0..self.chords_cap])
         else
             a.free(self.chords);
-        a.free(self.tempo_table);
+        if (self.tempo_cap > 0)
+            a.free(self.tempo_table.ptr[0..self.tempo_cap])
+        else
+            a.free(self.tempo_table);
         a.free(self.subtune_tempos.ptr[0..@max(self.subtune_cap, self.subtune_tempos.len)]);
         a.destroy(self);
     }
@@ -840,7 +915,9 @@ pub fn createTemplate(gpa: std.mem.Allocator, chips: usize) !*SwModule {
         if (mod.chords_cap > 0)
             gpa.free(mod.chords.ptr[0..mod.chords_cap])
         else if (mod.chords.len > 0) gpa.free(mod.chords);
-        if (mod.tempo_table.len > 0) gpa.free(mod.tempo_table);
+        if (mod.tempo_cap > 0)
+            gpa.free(mod.tempo_table.ptr[0..mod.tempo_cap])
+        else if (mod.tempo_table.len > 0) gpa.free(mod.tempo_table);
         if (mod.subtune_tempos.len > 0)
             gpa.free(mod.subtune_tempos.ptr[0..mod.subtune_cap]);
     }
@@ -871,9 +948,18 @@ pub fn createTemplate(gpa: std.mem.Allocator, chips: usize) !*SwModule {
     const cbuf = try gpa.alloc(u8, CHORDS_CAP);
     mod.chords = cbuf[0..0];
     mod.chords_cap = cbuf.len;
-    mod.tempo_table = try gpa.alloc(u8, 0);
+    const tbuf = try gpa.alloc(u8, TEMPO_CAP);
+    mod.tempo_table = tbuf[0..0];
+    mod.tempo_cap = tbuf.len;
+    // SID-Wizard's exact defsubtempo pair — tempo 6, with 3 PARKED
+    // BIT7-SET in the second slot. The bit matters beyond fidelity:
+    // if the pair is ever toggled to funktempo (our ENTER, SW's C=+T
+    // just flips bit7 on the LEFT byte), the right byte must still
+    // terminate the two-entry program or SW's player walks off the
+    // pair into the track slots. (s80; the pre-s80 template parked a
+    // plain 6 there.)
     const tempos = try allocSubtuneTempos(gpa, 1, mod.subtune_cap);
-    tempos[0] = .{ 6 | 0x80, 6 };
+    tempos[0] = DEF_SUBTEMPO;
     mod.subtune_tempos = tempos;
     return mod;
 }
@@ -963,7 +1049,9 @@ pub fn load(allocator: std.mem.Allocator, bytes: []const u8) LoadError!*SwModule
         if (mod.chords_cap > 0)
             a.free(mod.chords.ptr[0..mod.chords_cap])
         else if (mod.chords.len > 0) a.free(mod.chords);
-        if (mod.tempo_table.len > 0) a.free(mod.tempo_table);
+        if (mod.tempo_cap > 0)
+            a.free(mod.tempo_table.ptr[0..mod.tempo_cap])
+        else if (mod.tempo_table.len > 0) a.free(mod.tempo_table);
         if (mod.subtune_tempos.len > 0)
             a.free(mod.subtune_tempos.ptr[0..mod.subtune_cap]);
     }
@@ -982,23 +1070,17 @@ pub fn load(allocator: std.mem.Allocator, bytes: []const u8) LoadError!*SwModule
         }
     }
 
-    // B. tempo table (packed tempo programs)
+    // B. tempo table (packed tempo programs) — capacity-backed like
+    // the chords one section over, so the tempo pane can move its
+    // length live; a foreign table longer than TEMPO_CAP still loads
+    // whole (we never shrink somebody's file)
     {
         const raw = try cur.takeSlice(tempo_len);
-        mod.tempo_table = try allocator.dupe(u8, raw);
-        // program n starts after the (n-1)th bit7-terminated entry;
-        // program numbering matches Big-FX $12/$15 parameters (1-based,
-        // slot 0 = start of table)
-        var prog: usize = 0;
-        var idx: u8 = 0;
-        mod.tempo_prog_bases[0] = 0;
-        for (mod.tempo_table, 0..) |b, k| {
-            if (b & 0x80 != 0 and prog + 1 < mod.tempo_prog_bases.len and k + 1 < mod.tempo_table.len) {
-                prog += 1;
-                idx = @intCast(k + 1);
-                mod.tempo_prog_bases[prog] = idx;
-            }
-        }
+        const tbuf = try allocator.alloc(u8, @max(TEMPO_CAP, raw.len));
+        @memcpy(tbuf[0..raw.len], raw);
+        mod.tempo_table = tbuf[0..raw.len];
+        mod.tempo_cap = tbuf.len;
+        computeTempoBases(mod.tempo_table, &mod.tempo_prog_bases);
     }
 
     // C. chord table — capacity-backed (IV.4), so the editor can move
@@ -2349,4 +2431,79 @@ test "slot law: chordsSavedLen cuts trailing empties, but not a NAMED one" {
     mod.chords = cbuf[0..9];
     mod.chords[8] = 0x7E;
     try std.testing.expectEqual(@as(usize, 9), mod.chordsSavedLen());
+}
+
+test "tempoBudget: SID-Wizard's own packer bounds, per chip count" {
+    // packdepack.inc:233 caps the packer at TempoTableLen-(RESTEMP-
+    // TEMPOTBL); the depacker restores one byte fewer (line 468)
+    try std.testing.expectEqual(@as(usize, 119), tempoBudget(1));
+    try std.testing.expectEqual(@as(usize, 113), tempoBudget(2));
+    try std.testing.expectEqual(@as(usize, 107), tempoBudget(3));
+    try std.testing.expectEqual(@as(usize, 101), tempoBudget(4));
+    try std.testing.expect(tempoBudget(1) < TEMPO_CAP);
+}
+
+test "computeTempoBases: program n starts after the (n-1)th terminator" {
+    var bases: [64]u8 = undefined;
+    // easyliving's opening shape: [0B 8B][06 85][09 08 08 88] ...
+    const tbl = [_]u8{ 0x0B, 0x8B, 0x06, 0x85, 0x09, 0x08, 0x08, 0x88 };
+    computeTempoBases(&tbl, &bases);
+    try std.testing.expectEqual(@as(u8, 0), bases[0]); // program 1
+    try std.testing.expectEqual(@as(u8, 2), bases[1]); // program 2
+    try std.testing.expectEqual(@as(u8, 4), bases[2]); // program 3
+    // a terminator on the LAST byte opens no base (the loader's rule)
+    try std.testing.expectEqual(@as(u8, 0), bases[3]);
+    computeTempoBases(&.{}, &bases);
+    try std.testing.expectEqual(@as(u8, 0), bases[1]);
+}
+
+test "setTempoTable: the publish discipline and the capacity refusal" {
+    const gpa = std.testing.allocator;
+    const mod = try createTemplate(gpa, 1);
+    defer mod.deinit();
+
+    // the template is born EMPTY but capacity-backed (SW saves an
+    // empty tune with ZERO tempo bytes — the editor's "00" row is its
+    // RAM dummy, not the file)
+    try std.testing.expectEqual(@as(usize, 0), mod.tempo_table.len);
+    try std.testing.expectEqual(TEMPO_CAP, mod.tempo_cap);
+    // ... and carries SID-Wizard's exact defsubtempo pair, parked
+    // byte bit7-set and all (settings.cfg:305-306)
+    try std.testing.expectEqual(DEF_SUBTEMPO, mod.subtune_tempos[0]);
+
+    // grow: congabeat's shuffle groove
+    const groove = [_]u8{ 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x05, 0x0A, 0x8A };
+    const ptr_before = mod.tempo_table.ptr;
+    try std.testing.expect(mod.setTempoTable(&groove));
+    try std.testing.expectEqualSlices(u8, &groove, mod.tempo_table);
+    try std.testing.expectEqual(ptr_before, mod.tempo_table.ptr); // never moves
+    try std.testing.expectEqual(@as(u8, 0), mod.tempo_prog_bases[0]);
+    try std.testing.expectEqual(@as(u8, 0), mod.tempo_prog_bases[1]); // one program only
+
+    // shrink back to empty
+    try std.testing.expect(mod.setTempoTable(&.{}));
+    try std.testing.expectEqual(@as(usize, 0), mod.tempo_table.len);
+    try std.testing.expectEqual(ptr_before, mod.tempo_table.ptr);
+
+    // the capacity rail refuses; so does a table nothing backs
+    const too_big = [_]u8{0x06} ** (TEMPO_CAP + 1);
+    try std.testing.expect(!mod.setTempoTable(&too_big));
+    var exact = SwModule{
+        .allocator = gpa,
+        .header = mod.header,
+        .sequences = &.{},
+        .patterns = &.{},
+        .instruments = &.{},
+        .chords = &.{},
+        .chord_bases = @splat(0),
+        .tempo_table = &.{},
+        .tempo_prog_bases = @splat(0),
+        .subtune_tempos = &.{},
+    };
+    try std.testing.expect(!exact.setTempoTable(&groove));
+
+    // the pair setter writes in place and bounds-checks
+    try std.testing.expect(mod.setSubtuneTempo(0, .{ 0x85, 0x83 }));
+    try std.testing.expectEqual([2]u8{ 0x85, 0x83 }, mod.subtune_tempos[0]);
+    try std.testing.expect(!mod.setSubtuneTempo(9, .{ 0x85, 0x83 }));
 }

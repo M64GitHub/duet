@@ -164,6 +164,7 @@ const swmsongview = @import("ui/swmsongview.zig");
 const ordedit = @import("ui/ordedit.zig");
 const seqedit = @import("ui/seqedit.zig");
 const chordedit = @import("ui/chordedit.zig");
+const tempoedit = @import("ui/tempoedit.zig");
 const fxpick = @import("ui/fxpick.zig");
 const insimport = @import("ui/insimport.zig");
 const savereport = @import("ui/savereport.zig");
@@ -535,6 +536,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
     var start_swi = false; // --page swi: the instruments page, EDITOR focused
     var start_smp = false; // --page smp: ... with the SAMPLE editor focused
     var start_chords = false; // --page chords: ... the CHORD FACE (IV.4)
+    var start_tempo = false; // --page tempo: the song face, TEMPO PANE focused (s80)
     var start_seed = false; // --page seed: ... +I##'s SAMPLE PICKER over it
     // --page import + --import-src: THE IMPORT's picker, headless. Same
     // rule as --fx-list above: a popup a key can reach needs a boot twin
@@ -794,7 +796,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             grid = .swm; // alias for --view swm
             view_set = true;
         } else if (std.mem.eql(u8, a, "--page")) {
-            if (i + 1 >= args.len) return usageError("--page <pattern|ins|swi|smp|chords|seed|import|proj|song|swmsong|mixer|mixfx|viz|help|savereport>");
+            if (i + 1 >= args.len) return usageError("--page <pattern|ins|swi|smp|chords|tempo|seed|import|proj|song|swmsong|mixer|mixfx|viz|help|savereport>");
             const pg = args[i + 1];
             page_set = true;
             start_page = if (std.mem.eql(u8, pg, "ins"))
@@ -856,6 +858,9 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             } else if (std.mem.eql(u8, pg, "chords")) blk: {
                 start_chords = true; // ... the module's CHORD FACE (IV.4)
                 break :blk .instruments;
+            } else if (std.mem.eql(u8, pg, "tempo")) blk: {
+                start_tempo = true; // the song face, TEMPO PANE focused (s80)
+                break :blk .song_swm;
             } else if (std.mem.eql(u8, pg, "seed")) blk: {
                 // ... and +I##'s picker over it: OUR samples, so unlike
                 // `--page import` it needs no second file to show
@@ -1345,7 +1350,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 try dumpSwi(inst, fname);
             }
         },
-        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, if (wavs_pending) wav_files.items else &.{}, start_page, start_viz, start_bars, sid_channels, sid_chan_count, sid_model orelse .mos8580, cli_rig, grid, start_help, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, export_state, start_fx, start_swi, start_smp, start_chords, start_seed, start_import, start_ins_page, start_split, start_col_view, start_fx_face, &km),
+        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, if (wavs_pending) wav_files.items else &.{}, start_page, start_viz, start_bars, sid_channels, sid_chan_count, sid_model orelse .mos8580, cli_rig, grid, start_help, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, export_state, start_fx, start_swi, start_smp, start_chords, start_tempo, start_seed, start_import, start_ins_page, start_split, start_col_view, start_fx_face, &km),
         .sid_test => |maybe_wav| try runSidTest(allocator, maybe_wav, sid_model orelse .mos6581, sid_quality orelse .interpolate),
         .swi_test => |maybe_wav| try runSwiTest(allocator, maybe_wav, &swi_pool, sid_model orelse .mos8580, sid_quality orelse .interpolate),
         .render => {
@@ -1508,14 +1513,14 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                     std.process.exit(1);
                 };
                 defer fe.deinit(allocator);
-                try runSession(gui_fe.GuiFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, export_state, start_fx, start_swi, start_smp, start_chords, start_seed, start_import, start_ins_page, start_split, start_col_view, start_fx_face);
+                try runSession(gui_fe.GuiFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, export_state, start_fx, start_swi, start_smp, start_chords, start_tempo, start_seed, start_import, start_ins_page, start_split, start_col_view, start_fx_face);
             } else {
                 var fe = term_fe.TermFrontend.init(allocator) catch |err| switch (err) {
                     error.TermTooSmall => return, // the message already printed
                     else => return err,
                 };
                 defer fe.deinit(allocator);
-                try runSession(term_fe.TermFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, export_state, start_fx, start_swi, start_smp, start_chords, start_seed, start_import, start_ins_page, start_split, start_col_view, start_fx_face);
+                try runSession(term_fe.TermFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, export_state, start_fx, start_swi, start_smp, start_chords, start_tempo, start_seed, start_import, start_ins_page, start_split, start_col_view, start_fx_face);
             }
         },
     }
@@ -2394,7 +2399,7 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\
         \\interactive:
         \\  --play               start playback on launch (a tracker loads stopped)
-        \\  --page <p>           start screen: pattern|ins|swi|smp|chords|seed|import|
+        \\  --page <p>           start screen: pattern|ins|swi|smp|chords|tempo|seed|import|
         \\                       proj|song|swmsong|mixer|mixfx|viz|help|logo
         \\                       (mixfx = the SENDS face; mixfx2 = the FX units
         \\                       and their return strips)
@@ -2831,6 +2836,7 @@ fn runDumpScreen(
     swi_edit: bool,
     smp_edit: bool,
     chords_face: bool,
+    tempo_pane: bool,
     seed_pick: bool,
     /// --import-src: the module THE IMPORT's picker reads (s45).
     import_src: ?[]const u8,
@@ -2991,6 +2997,15 @@ fn runDumpScreen(
             st.ins_focus = .chords;
         }
     }
+    // the tempo pane's dump mirrors (s80) — the module's table and the
+    // shown subtune's pair, exactly what the live road syncs per frame
+    if (st.swm) |sm2| {
+        st.tempo_view = sm2.tempo_table;
+        if (sm2.subtune_tempos.len > 0)
+            st.tempo_pair_view = sm2.subtune_tempos[@min(st.sub_view, sm2.subtune_tempos.len - 1)];
+    }
+    // --page tempo: the song face with THE TEMPO PANE focused
+    if (tempo_pane and st.swm != null) st.seq_on_tempo = true;
     // --page seed: +I##'s picker, which needs NO synthesis and no second
     // file — the rows are this song's own samples, and the target the
     // title names is the first empty I##
@@ -3030,6 +3045,8 @@ fn runDumpScreen(
     st.clampRackScroll(insview.listHeight(canvas.h, &st));
     mixerview.clampMixScroll(&st, canvas.w); // ... and the console's (IX.7)
     fxview.clampScroll(&st, canvas.w); // ... and its FX face's (M32)
+    // the tempo pane's FIT is a frame fact too (s80/IX.7's lesson)
+    st.tempo_pane_fits = if (st.swm) |tsm| swmsongview.paneFits(tsm, canvas.w) else false;
     syncPattern(&st);
 
     drawPage(&canvas, &st, km);
@@ -5804,46 +5821,87 @@ fn swmSongNav(sess: *Session, st: *hud.State, k: anytype) bool {
     const subs = sm.subtuneCount();
     if (st.sub_view >= subs) st.sub_view = subs -| 1;
     const rows = swmsongview.rowCount(sm, st.sub_view);
+    // THE TEMPO PANE (s80) is the page's second zone; while the cursor
+    // is inside it, the keys are its
+    if (st.seq_on_tempo) return swmTempoNav(sess, st, k);
     // THE SELECTOR LINE is its own little row of STOPS — the subtune
-    // picker, then the [+ SUBTUNE] button — and the LSDJ rule decides
-    // which arrows do what (m64, s59 and again s78): **plain arrows
-    // WALK, SHIFT+arrows change the VALUE**. It is the same split every
-    // other field in DUET speaks, and it is what makes the button
-    // reachable in one press instead of eight.
+    // picker, the [+ SUBTUNE] button, then (s80) the TEMPO field — and
+    // the LSDJ rule decides which arrows do what (m64, s59 and again
+    // s78): **plain arrows WALK, SHIFT+arrows change the VALUE**. It is
+    // the same split every other field in DUET speaks, and it is what
+    // makes the stops reachable in one press instead of eight.
     if (st.seq_on_subtune) switch (k.type) {
         .Left => {
-            st.seq_sub_btn = false;
+            st.seq_sub_stop = switch (st.seq_sub_stop) {
+                .pick, .btn => .pick,
+                .tempo => .btn,
+            };
             return true;
         },
         .Right => {
-            st.seq_sub_btn = true;
+            st.seq_sub_stop = switch (st.seq_sub_stop) {
+                .pick => .btn,
+                .btn, .tempo => .tempo,
+            };
             return true;
         },
         .ShiftLeft => {
-            if (st.sub_view > 0) swmSelectSubtune(sess, st, st.sub_view - 1);
+            if (st.seq_sub_stop == .tempo)
+                tempoPairApply(sess, st, tempoedit.pairNudge(pairOf(sess, st), 0, -1))
+            else if (st.sub_view > 0) swmSelectSubtune(sess, st, st.sub_view - 1);
             return true;
         },
         .ShiftRight => {
-            if (st.sub_view + 1 < subs) swmSelectSubtune(sess, st, st.sub_view + 1);
+            if (st.seq_sub_stop == .tempo)
+                tempoPairApply(sess, st, tempoedit.pairNudge(pairOf(sess, st), 0, 1))
+            else if (st.sub_view + 1 < subs) swmSelectSubtune(sess, st, st.sub_view + 1);
+            return true;
+        },
+        // the pair's SECOND tempo — only real in funktempo mode, and
+        // the refusal teaches the key that makes it real
+        .ShiftUp, .ShiftDown => {
+            if (st.seq_sub_stop != .tempo) return false;
+            const pair = pairOf(sess, st);
+            if (!tempoedit.pairIsFunk(pair)) {
+                st.setStatus("a single tempo has no 2nd value - ENTER makes it a FUNKTEMPO");
+                return true;
+            }
+            tempoPairApply(sess, st, tempoedit.pairNudge(pair, 1, if (k.type == .ShiftUp) 1 else -1));
             return true;
         },
         .Down => {
             st.seq_on_subtune = false;
-            st.seq_sub_btn = false;
+            st.seq_sub_stop = .pick;
             return true;
         },
         .Up => return true, // the top is the top
         .Enter => {
-            if (st.seq_sub_btn and k.event == .Press) swmAddSubtune(sess, st);
+            if (k.event != .Press) return true;
+            switch (st.seq_sub_stop) {
+                .btn => swmAddSubtune(sess, st),
+                // single ↔ funktempo — SID-Wizard's own C=+T, an EOR
+                // on the left byte (the right byte's terminator bit is
+                // repaired on the way, never on load)
+                .tempo => tempoPairApply(sess, st, tempoedit.pairToggle(pairOf(sess, st))),
+                .pick => {},
+            }
             return true;
         },
-        // 'N' is the button's letter twin — the same verb without the
-        // walk, from anywhere on this line (the picker/letters rule).
-        // Both cases: legacy terminals send the capital, kitty the base
-        // key plus a shift flag.
         .Char => {
             if (k.sequence.len != 1) return false;
             const ch = k.sequence[0];
+            // digits TYPE the tempo field (decimal — a tempo is a
+            // QUANTITY, the orderlist's own `t` dialect)
+            if (st.seq_sub_stop == .tempo) {
+                if (std.fmt.charToDigit(ch, 10) catch null) |d| {
+                    tempoPairApply(sess, st, tempoedit.pairType(pairOf(sess, st), d));
+                    return true;
+                }
+            }
+            // 'N' is the button's letter twin — the same verb without the
+            // walk, from anywhere on this line (the picker/letters rule).
+            // Both cases: legacy terminals send the capital, kitty the base
+            // key plus a shift flag.
             if (ch != 'n' and ch != 'N') return false;
             if (k.event == .Press) swmAddSubtune(sess, st);
             return true;
@@ -5856,7 +5914,7 @@ fn swmSongNav(sess: *Session, st: *hud.State, k: anytype) bool {
         .Up => {
             if (st.seq_pos == 0) {
                 st.seq_on_subtune = true;
-                st.seq_sub_btn = false; // arriving from below is arriving at the PICKER
+                st.seq_sub_stop = .pick; // arriving from below is arriving at the PICKER
             } else st.seq_pos -= 1;
             return true;
         },
@@ -5869,7 +5927,15 @@ fn swmSongNav(sess: *Session, st: *hud.State, k: anytype) bool {
             return true;
         },
         .Right => {
-            if (st.seq_track + 1 < sm.tracks()) st.seq_track += 1;
+            if (st.seq_track + 1 < sm.tracks()) {
+                st.seq_track += 1;
+            } else if (st.tempo_pane_fits) {
+                // RIGHT off the last track walks into THE TEMPO PANE
+                // (the chord face's own move, one page over)
+                enterTempoPane(sess, st);
+            } else {
+                st.setStatus("the TEMPO pane needs a wider window for this track count");
+            }
             return true;
         },
         .PageUp => {
@@ -5991,6 +6057,191 @@ fn seqRun(
 /// Not undoable, and deliberately: DUET's other structural table verbs
 /// (`+I##`, the rack's COPY) are not either, and an empty subtune costs
 /// a file nothing but its `$FE`s.
+/// The shown subtune's funktempo pair — the TEMPO field's read half.
+fn pairOf(sess: *const Session, st: *const hud.State) [2]u8 {
+    const sm = sess.sw_module orelse return swmod.DEF_SUBTEMPO;
+    if (sm.subtune_tempos.len == 0) return swmod.DEF_SUBTEMPO;
+    return sm.subtune_tempos[@min(st.sub_view, sm.subtune_tempos.len - 1)];
+}
+
+/// Step the cursor into THE TEMPO PANE (s80) — RIGHT off the last
+/// track, or the zone jump. The caller checked `tempo_pane_fits`.
+fn enterTempoPane(sess: *Session, st: *hud.State) void {
+    const sm = sess.sw_module orelse return;
+    st.seq_on_tempo = true;
+    st.seq_on_subtune = false;
+    st.seq_sub_stop = .pick;
+    st.tempo_ed.on_sel = false;
+    const v = tempoedit.view(sm.tempo_table, st.tempo_ed.prog);
+    st.tempo_ed.row = @min(st.tempo_ed.row, v.rows.len);
+}
+
+fn leaveTempoPane(st: *hud.State) void {
+    st.seq_on_tempo = false;
+    st.tempo_ed.on_sel = false;
+}
+
+/// THE TEMPO PANE's keys (s80): rows + a selector line, the chord
+/// face's model one page over — UP from row 0 climbs onto
+/// `TEMPO ◀ nn ▶`, LEFT walks back to the matrix (the pane is one
+/// column wide), the edit keys route through tempoedit (the reducer
+/// owns the key model) and land in tempoApply — the surgery, the
+/// record, the receipt, the player's re-arm.
+fn swmTempoNav(sess: *Session, st: *hud.State, k: anytype) bool {
+    const sm = sess.sw_module orelse return false;
+    const v = tempoedit.view(sm.tempo_table, st.tempo_ed.prog);
+    const n = v.rows.len;
+    if (st.tempo_ed.on_sel) switch (k.type) {
+        // the selector PICKS with plain arrows (the chord selector's
+        // own move — up here LEFT cannot mean "leave", picking needs
+        // it) and with SHIFT for the s46 muscle-memory pair
+        .Left, .ShiftLeft => return tempoApply(sess, st, .{ .select = -1 }),
+        .Right, .ShiftRight => return tempoApply(sess, st, .{ .select = 1 }),
+        .Down => {
+            st.tempo_ed.on_sel = false;
+            return true;
+        },
+        .Up => return true, // the top is the top
+        .Escape => {
+            leaveTempoPane(st);
+            return true;
+        },
+        else => return false,
+    };
+    switch (k.type) {
+        .Up => {
+            if (st.tempo_ed.row == 0)
+                st.tempo_ed.on_sel = true
+            else
+                st.tempo_ed.row -= 1;
+            return true;
+        },
+        .Down => {
+            if (st.tempo_ed.row < n) st.tempo_ed.row += 1; // n = the append slot
+            return true;
+        },
+        .Left, .Escape => {
+            leaveTempoPane(st);
+            return true;
+        },
+        .Right => return true, // the rail
+        .PageUp => {
+            st.tempo_ed.row -|= 8;
+            return true;
+        },
+        .PageDown => {
+            st.tempo_ed.row = @min(st.tempo_ed.row + 8, n);
+            return true;
+        },
+        .Home => {
+            st.tempo_ed.row = 0;
+            return true;
+        },
+        .End => {
+            st.tempo_ed.row = n;
+            return true;
+        },
+        .ShiftLeft => return tempoApply(sess, st, .{ .adjust = -1 }),
+        .ShiftRight => return tempoApply(sess, st, .{ .adjust = 1 }),
+        .ShiftUp => return tempoApply(sess, st, .{ .adjust = 10 }),
+        .ShiftDown => return tempoApply(sess, st, .{ .adjust = -10 }),
+        .Enter => {
+            if (k.event == .Press or k.event == .Repeat)
+                return tempoApply(sess, st, .enter);
+            return true;
+        },
+        .Backspace, .Delete => return tempoApply(sess, st, .delete),
+        .Char => {
+            if (k.sequence.len != 1) return false;
+            return tempoApply(sess, st, .{ .char = k.sequence[0] });
+        },
+        else => return false,
+    }
+}
+
+/// Apply one tempoedit verdict — chordApply's exact shape: the whole
+/// packed table both ways in the `.swm_tempo` scope, published through
+/// the capacity contract, and the PLAYER told to re-arm its snapshot
+/// (the chords road never needed that half: the chips re-read their
+/// slice per call, the tempo table is copied at setSubtune).
+fn tempoApply(sess: *Session, st: *hud.State, k: tempoedit.Key) bool {
+    const sm = sess.sw_module orelse return false;
+    var out: [swmod.TEMPO_CAP]u8 = undefined;
+    const table = sm.tempo_table;
+    switch (tempoedit.key(table, &st.tempo_ed, k, swmod.tempoBudget(sm.chips()), &out)) {
+        .pass => return false,
+        .refuse => |why| st.setStatusImportant(why),
+        .selected => |p| {
+            st.tempo_ed.prog = p;
+            const tv = tempoedit.view(table, p);
+            st.tempo_ed.row = @min(st.tempo_ed.row, tv.rows.len);
+            var buf: [96]u8 = undefined;
+            // hex program numbers both sides — the same number the
+            // $12/$15 operands type
+            st.setStatus((if (tv.exists)
+                std.fmt.bufPrint(&buf, "TEMPO PROG {X:0>2}/{X:0>2}: {d} row(s) - FX $12/$15 launch it", .{
+                    p, tempoedit.MAX_PROG, tv.rows.len,
+                })
+            else
+                std.fmt.bufPrint(&buf, "TEMPO PROG {X:0>2}/{X:0>2}: empty - typing makes it real", .{
+                    p, tempoedit.MAX_PROG,
+                })) catch "TEMPO PROG");
+        },
+        .set => |s| {
+            // 256, not TEMPO_CAP: a foreign table can be longer, and
+            // its `before` must ride the record whole
+            var before_buf: [256]u8 = undefined;
+            @memcpy(before_buf[0..table.len], table);
+            const before = before_buf[0..table.len];
+            if (!sm.setTempoTable(s.bytes)) {
+                st.setStatusImportant("TEMPO: this module's table is read-only (foreign shape)");
+                return true;
+            }
+            sess.swm_dirty = true;
+            if (sess.sw_player) |p| p.tempo_progs_dirty.store(true, .release);
+            sess.undo.push(
+                .swm_tempo,
+                .tempo_all,
+                .{ .blob = before },
+                .{ .blob = s.bytes },
+                undoRun(st),
+            );
+            st.dirty = true;
+            st.tempo_ed.row = s.row;
+        },
+    }
+    return true;
+}
+
+/// Write the shown subtune's funktempo pair — the TEMPO field's edit
+/// half. A nudge that moved nothing records nothing (the s50 keep
+/// rule's other face), and the player re-arms the PAIR half only.
+fn tempoPairApply(sess: *Session, st: *hud.State, pair: [2]u8) void {
+    const sm = sess.sw_module orelse return;
+    if (sm.subtune_tempos.len == 0) return;
+    const sub = @min(st.sub_view, sm.subtune_tempos.len - 1);
+    const before = sm.subtune_tempos[sub];
+    if (before[0] == pair[0] and before[1] == pair[1]) return;
+    if (!sm.setSubtuneTempo(sub, pair)) return;
+    sess.swm_dirty = true;
+    if (sess.sw_player) |p| p.tempo_pair_dirty.store(true, .release);
+    sess.undo.push(
+        .swm_tempo,
+        .{ .tempo_pair = @intCast(sub) },
+        .{ .blob = &before },
+        .{ .blob = &pair },
+        undoRun(st),
+    );
+    st.dirty = true;
+    var buf: [64]u8 = undefined;
+    var pb: [16]u8 = undefined;
+    st.setStatus(std.fmt.bufPrint(&buf, "SUBTUNE {d} {s}{s}", .{
+        sub + 1,
+        tempoedit.pairText(pair, &pb),
+        if (tempoedit.pairIsFunk(pair)) " - rows alternate the two" else "",
+    }) catch "TEMPO");
+}
+
 fn swmAddSubtune(sess: *Session, st: *hud.State) void {
     var buf: [120]u8 = undefined;
     const sm = sess.sw_module orelse return;
@@ -8916,9 +9167,13 @@ fn undoScope(st: *const hud.State) ?undo.Scope {
         },
         // the SWM face: one scope per (subtune, track) — the matrix has
         // up to twelve independent lists on screen, and ^Z takes back
-        // only the one the cursor stands in
+        // only the one the cursor stands in. THE TEMPO PANE and the
+        // selector line's TEMPO field are the page's OTHER target
+        // (s80): ^Z there takes back a tempo, never an orderlist byte.
         .song_swm => {
             const sm = st.swm orelse return null;
+            if (st.seq_on_tempo or (st.seq_on_subtune and st.seq_sub_stop == .tempo))
+                return .swm_tempo;
             if (st.seq_track >= sm.tracks()) return null;
             const sub = @min(st.sub_view, sm.subtuneCount() -| 1);
             return .{ .swm_seq = .{
@@ -9005,6 +9260,11 @@ fn undoRun(st: *const hud.State) u64 {
     // one step, moving row or SELECTOR starts a new one
     h = h *% 31 +% st.chord_ed.chord;
     h = h *% 31 +% st.chord_ed.row;
+    // ... and the tempo pane's (s80), the same rule one table over
+    h = h *% 31 +% st.tempo_ed.prog;
+    h = h *% 31 +% st.tempo_ed.row;
+    h = h *% 31 +% @intFromBool(st.seq_on_tempo);
+    h = h *% 31 +% @intFromEnum(st.seq_sub_stop);
     h = h *% 31 +% st.smp_ed.cur.idx;
     h = h *% 31 +% st.mix_cur.strip; // the console: 5 nudges = 1 gesture,
     h = h *% 31 +% st.mix_cur.slot; //  any strip/slot move starts a new one
@@ -9609,6 +9869,36 @@ fn applyUndoRecord(
             const cv = chordedit.view(activeChords(sess), st.chord_ed.chord);
             st.chord_ed.row = @min(st.chord_ed.row, cv.entries.len);
         },
+        // THE TEMPO TABLE (s80): the chords' shape one table over —
+        // whole blobs for the programs, the 2-byte pair per subtune —
+        // both LIVE through setTempoTable/setSubtuneTempo plus the
+        // player's re-arm flags. The cursor follows: clamp the pane
+        // row into the restored program.
+        .swm_tempo => {
+            const sm = sess.sw_module orelse return;
+            switch (rec.addr) {
+                .tempo_all => {
+                    const bytes = switch (v) {
+                        .blob => |b| b,
+                        else => return,
+                    };
+                    if (!sm.setTempoTable(bytes)) return;
+                    if (sess.sw_player) |p| p.tempo_progs_dirty.store(true, .release);
+                    const tv = tempoedit.view(sm.tempo_table, st.tempo_ed.prog);
+                    st.tempo_ed.row = @min(st.tempo_ed.row, tv.rows.len);
+                },
+                .tempo_pair => |sub| {
+                    const bytes = switch (v) {
+                        .blob => |b| b,
+                        else => return,
+                    };
+                    if (bytes.len < 2) return;
+                    if (!sm.setSubtuneTempo(sub, .{ bytes[0], bytes[1] })) return;
+                    if (sess.sw_player) |p| p.tempo_pair_dirty.store(true, .release);
+                },
+                else => return,
+            }
+        },
         // THE SAVE REPORT's CLEAR ALL (VIII.5): the scope is the whole
         // TABLE, so the addr names the pattern and one group carries
         // every one the button emptied. Both halves reuse the LENGTH
@@ -9889,6 +10179,15 @@ fn syncUndoView(sess: *Session, st: *hud.State) void {
     // ... and the chord face's table mirror rides the same once-a-frame
     // sync (the dump path seeds its own)
     st.chords_view = activeChords(sess);
+    // ... and the tempo pane's two mirrors (s80), same reason
+    if (sess.sw_module) |sm| {
+        st.tempo_view = sm.tempo_table;
+        if (sm.subtune_tempos.len > 0)
+            st.tempo_pair_view = sm.subtune_tempos[@min(st.sub_view, sm.subtune_tempos.len - 1)];
+    } else {
+        st.tempo_view = &.{};
+        st.tempo_pair_view = swmod.DEF_SUBTEMPO;
+    }
     st.syncRackSel(); // M27: the cursor belongs to the section on screen
     // the chord column follows the instrument (s39): a fresh selection
     // whose default-chord byte names a chord shows THAT chord — the
@@ -10975,7 +11274,8 @@ fn syncStateContent(
     st.seq_track = 0;
     st.seq_scroll = 0;
     st.seq_on_subtune = false;
-    st.seq_sub_btn = false;
+    st.seq_sub_stop = .pick;
+    st.seq_on_tempo = false;
     st.swm_ptns = @splat(0);
     st.swm_rows = @splat(0);
     if (st.swmView()) |sm| initSwmView(st, sm) else if (sess.sw_module) |sm| initSwmPtns(st, sm);
@@ -10983,6 +11283,9 @@ fn syncStateContent(
     st.sid_model_name = modelName(sess.sid_model);
     st.chords_view = activeChords(sess);
     st.chord_ed = .{};
+    st.tempo_ed = .{};
+    st.tempo_view = if (sess.sw_module) |sm| sm.tempo_table else &.{};
+    st.tempo_pair_view = pairOf(sess, st);
     st.chan_hop = sess.chan_hop; // the project's own pattern-grid stride
     st.pat_hop = sess.pat_hop;
     st.author = sess.author_buf[0..sess.author_len];
@@ -12971,6 +13274,23 @@ fn altArrow(
                 .pattern => return zoneJumpGrid(st, dir, km),
                 .mixer => return zoneJumpMixer(st, dir),
                 .mixer_fx => return zoneJumpFx(st, dir),
+                // the SWM song face's two zones (s80): the orderlist
+                // matrix and the tempo pane. Two zones wrap, so next
+                // and prev are the same hop; with the pane absent the
+                // refusal NAMES the reason (IX.4's rule).
+                .song_swm => {
+                    if (st.swm == null) return false;
+                    if (st.seq_on_tempo) {
+                        leaveTempoPane(st);
+                        return true;
+                    }
+                    if (!st.tempo_pane_fits) {
+                        st.setStatus("one zone here: the TEMPO pane needs a wider window for this track count");
+                        return true;
+                    }
+                    enterTempoPane(sess, st);
+                    return true;
+                },
                 else => return false,
             }
         },
@@ -14640,6 +14960,7 @@ fn runSession(
     start_swi: bool,
     start_smp: bool,
     start_chords: bool,
+    start_tempo: bool,
     start_seed: bool,
     start_import: ?[]const u8,
     start_ins_page: ?insedit.SubPage,
@@ -14781,6 +15102,9 @@ fn runSession(
             st.ins_focus = .chords;
         }
     }
+    // --page tempo (s80): the song face with THE TEMPO PANE focused —
+    // the mirrors ride the ordinary per-frame sync before the first draw
+    if (start_tempo and st.swm != null) st.seq_on_tempo = true;
     buildKeyHint(&st, &km);
 
     // the file dialog + its config (shared favorites, last dirs)
@@ -16784,6 +17108,11 @@ fn runSession(
         // ... and the console's own, for the same reason one page over
         mixerview.clampMixScroll(&st, cols);
         fxview.clampScroll(&st, cols);
+        // the tempo pane's FIT (s80): derived once a frame, and a
+        // cursor inside a pane a RESIZE just removed steps back out —
+        // a focus with nothing on screen is the s52 bug class
+        st.tempo_pane_fits = if (st.swm) |tsm| swmsongview.paneFits(tsm, cols) else false;
+        if (!st.tempo_pane_fits and st.seq_on_tempo) leaveTempoPane(&st);
 
         // WHICH FACES THE ARRANGE RUNG HAS. The IT one exists while
         // there is an IT song, the SWM one while there is a .swm — so

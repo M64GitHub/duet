@@ -26,6 +26,7 @@ const kb_mod = @import("keymap.zig"); // the LIVE layout: the picker prints real
 const swiedit = @import("swiedit.zig");
 const smpedit = @import("smpedit.zig");
 const chordedit = @import("chordedit.zig");
+const tempoedit = @import("tempoedit.zig");
 const fxpick = @import("fxpick.zig");
 const insimport = @import("insimport.zig");
 const savereport = @import("savereport.zig");
@@ -240,6 +241,10 @@ pub const ColView = enum {
 /// presentations (s39): wide windows keep the tables and light THE
 /// CHORD COLUMN beside FILTER, narrow ones flip the zone to the FACE.
 pub const InsFocus = enum { rack, editor, chords };
+
+/// The SWM song face's selector-line stops, left to right: the subtune
+/// picker, the [+ SUBTUNE] button, and (s80) the subtune's TEMPO field.
+pub const SubStop = enum { pick, btn, tempo };
 
 /// The two-press confirm window: 2 s at 60 fps. Arm deadline and pink
 /// message share it exactly — see setStatusImportant.
@@ -656,12 +661,31 @@ pub const State = struct {
     /// needs no crossing key. LEFT/RIGHT then mean "pick" up there and
     /// "walk tracks" down here.
     seq_on_subtune: bool = false,
-    /// ... and one stop FURTHER right, past the last subtune: the
+    /// ... and the stops FURTHER right along that line: the
     /// **[+ SUBTUNE] button** (the rack's virtual-last-slot idiom, one
-    /// screen over — walking RIGHT off the end of a list lands on the
-    /// thing that makes another entry). Only meaningful while
-    /// `seq_on_subtune`; every road into the matrix clears it.
-    seq_sub_btn: bool = false,
+    /// screen over) and, since s80, **the subtune's TEMPO field** (the
+    /// funktempo pair — the tune's base tempo, per subtune). Only
+    /// meaningful while `seq_on_subtune`; every road into the matrix
+    /// resets it to the picker.
+    seq_sub_stop: SubStop = .pick,
+    /// THE TEMPO PANE (s80): the song face's second zone, beside the
+    /// matrix — RIGHT off the last track walks in, LEFT/ESC walk back,
+    /// ALT+arrows jump. Its cursor is `tempo_ed`.
+    seq_on_tempo: bool = false,
+    /// Whether the pane FITS at the current width (a 12-track .swq at
+    /// 80 columns has ~13 free columns) — derived ONCE A FRAME beside
+    /// the other clamps (IX.7's lesson: a handler-local fit check is
+    /// correct exactly until someone writes another handler), and the
+    /// entry keys refuse by it.
+    tempo_pane_fits: bool = true,
+    /// The tempo pane's cursor (s80): which program the ◀ ▶ selector
+    /// stands on, and which row of it.
+    tempo_ed: tempoedit.Editor = .{},
+    /// The module's packed tempo table, mirrored each frame so the
+    /// pane (and its dumps) draw from State alone.
+    tempo_view: []const u8 = &.{},
+    /// ... and the SHOWN subtune's funktempo pair, same reason.
+    tempo_pair_view: [2]u8 = swmod.DEF_SUBTEMPO,
     // M8 co-playback: which grid the pattern page shows ('v' cycles;
     // only meaningful when both songs are loaded)
     grid: Grid = .it,

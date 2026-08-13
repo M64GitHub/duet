@@ -16,6 +16,7 @@ const theme = @import("theme.zig");
 const hud = @import("hud.zig");
 const widgets = @import("widgets.zig");
 const seqedit = @import("seqedit.zig");
+const tempoedit = @import("tempoedit.zig");
 const swmod = @import("../sid/swmod.zig");
 const TextCanvas = @import("canvas.zig").TextCanvas;
 
@@ -108,6 +109,19 @@ pub fn visibleTracks(sm: *const swmod.SwModule, w: usize) usize {
     return @max(@min(room, sm.tracks()), 1);
 }
 
+/// THE TEMPO PANE (s80): the song face's second zone, just past the
+/// matrix's scrollbar. Absent when the width cannot hold it (a
+/// 12-track .swq at 80 columns has ~13 free columns) — the entry keys
+/// refuse by `st.tempo_pane_fits`, which the frame clamp derives from
+/// exactly this pair of functions.
+pub const PANE_W: usize = 17; // "TEMPO ◀ 01/3E ▶" and a margin
+pub fn paneX(sm: *const swmod.SwModule, w: usize) usize {
+    return 3 + POS_W + visibleTracks(sm, w) * CELL_W + 3;
+}
+pub fn paneFits(sm: *const swmod.SwModule, w: usize) bool {
+    return paneX(sm, w) + PANE_W <= w;
+}
+
 pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     const w = c.w;
     const h = c.h;
@@ -125,8 +139,9 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     // ---- the subtune line: the M6c leftover, finally on a screen -------
     const subs = sm.subtuneCount();
     const sub = @min(st.sub_view, subs -| 1);
-    const on_btn = st.seq_on_subtune and st.seq_sub_btn;
-    const on_sub = st.seq_on_subtune and !on_btn;
+    const on_btn = st.seq_on_subtune and st.seq_sub_stop == .btn;
+    const on_tmp = st.seq_on_subtune and st.seq_sub_stop == .tempo;
+    const on_sub = st.seq_on_subtune and st.seq_sub_stop == .pick;
     c.putStr(3, 3, "SUBTUNE", theme.chan_hdr, theme.bg);
     const sfg = if (on_sub) theme.cursor_fg else if (subs > 1) theme.accent_hot else theme.text_dim;
     const sbg = if (on_sub) theme.cursor_bg else theme.bg;
@@ -146,7 +161,19 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     const bbg = if (on_btn) theme.cursor_bg else theme.header_bg;
     c.putStr(bx, 3, "[" ++ BTN_LABEL ++ "]", bfg, bbg);
 
-    const info_x = bx + BTN_LABEL.len + 4;
+    // THE SUBTUNE'S TEMPO (s80) — the funktempo pair at the file's
+    // tail, the tune's base tempo, one pair per subtune. A VALUE field
+    // in the LSDJ mold: digits type it, SHIFT+arrows nudge, ENTER
+    // flips single ↔ funktempo. It wears the seq-FX tempo colour —
+    // the `t` cells in the matrix set the same fact per track.
+    var pbuf: [16]u8 = undefined;
+    const ptxt = tempoedit.pairText(st.tempo_pair_view, &pbuf);
+    const tx = bx + BTN_LABEL.len + 4;
+    const tfg = if (on_tmp) theme.cursor_fg else theme.sid_hdr;
+    const tbg = if (on_tmp) theme.cursor_bg else theme.bg;
+    c.putStr(tx, 3, ptxt, tfg, tbg);
+
+    const info_x = tx + ptxt.len + 3;
     // the multispeed clause is the first thing to go when the window is
     // narrow: at 80 columns the button and the PLAYING chip come first
     const info = (if (w >= 100) std.fmt.bufPrint(&buf, "{d} tracks  {d} patterns  {d}x multispeed", .{
@@ -227,9 +254,19 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     }
     widgets.scrollbar(c, 3 + POS_W + n_vis * CELL_W, TOP, visible, rows, visible, first);
 
+    // ---- the tempo pane (s80): the second zone, beside the matrix ------
+    if (paneFits(sm, w)) drawTempoPane(c, st, sm, w);
+
     // ---- what the cell under the cursor IS, and what the keys do ------
     const hint_y = h - 4;
-    if (on_btn) {
+    if (st.seq_on_tempo) {
+        const v = tempoedit.view(st.tempo_view, st.tempo_ed.prog);
+        c.putStr(3, hint_y, tempoedit.hint(v, st.tempo_ed.row, st.tempo_ed.on_sel), theme.text_dim, theme.bg);
+        c.putStr(3, hint_y + 1, "LEFT/ESC back to the orderlist - the TEMPO up top is this subtune's default", theme.text_dim, theme.bg);
+    } else if (on_tmp) {
+        c.putStr(3, hint_y, "DEFAULT TEMPO - frames per row for this subtune, until an FX changes it", theme.text_dim, theme.bg);
+        c.putStr(3, hint_y + 1, "digits type - SH+L/R +-1 - SH+UP/DN the 2nd - ENTER toggles FUNKTEMPO", theme.text_dim, theme.bg);
+    } else if (on_btn) {
         c.putStr(3, hint_y, "NEW SUBTUNE - another set of orderlists, one per track, with its own tempo", theme.text_dim, theme.bg);
         c.putStr(3, hint_y + 1, subtuneBtnHint(sm, &buf), theme.text_dim, theme.bg);
     } else if (st.seq_on_subtune) {
@@ -258,6 +295,69 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         c.putStr(3, hint_y + 1, seqedit.hint(seq, st.seq_pos, ctx, w, &buf), theme.text_dim, theme.bg);
     }
     footer(c, st);
+}
+
+/// THE TEMPO PANE (s80): one tempo program at a time behind a
+/// `TEMPO ◀ nn/3E ▶` selector — SID-Wizard's own presentation (its
+/// `seltemp` walks 1..62 over a table where every program exists in
+/// RAM). Row indices hex (addresses), tempos decimal (quantities —
+/// the `t` cells one zone over type decimal too), the LAST row of a
+/// program wearing the loop mark: the bit7 terminator IS the loop
+/// point, so the mark is structure, not a row of its own.
+fn drawTempoPane(c: *TextCanvas, st: *const hud.State, sm: *const swmod.SwModule, w: usize) void {
+    const x = paneX(sm, w);
+    const in_zone = st.seq_on_tempo;
+    const ed = &st.tempo_ed;
+    const v = tempoedit.view(st.tempo_view, ed.prog);
+    var buf: [24]u8 = undefined;
+
+    // the selector line, the subtune picker's look one row set over
+    const on_sel = in_zone and ed.on_sel;
+    const sfg = if (on_sel) theme.cursor_fg else if (in_zone) theme.accent_hot else theme.sid_hdr;
+    const sbg = if (on_sel) theme.cursor_bg else theme.bg;
+    c.putStr(x, 5, "TEMPO", theme.chan_hdr, theme.bg);
+    const pick = std.fmt.bufPrint(&buf, "{X:0>2}/{X:0>2}", .{ ed.prog, tempoedit.MAX_PROG }) catch "";
+    c.putRepeat(x + 6, 5, pick.len + 4, ' ', sfg, sbg);
+    c.put(x + 6, 5, '\u{25c0}', sfg, sbg); // putStr is byte-wise: codepoints
+    c.putStr(x + 8, 5, pick, sfg, sbg); //     go through put(), never a literal
+    c.put(x + 8 + pick.len + 1, 5, '\u{25b6}', sfg, sbg);
+
+    // the rows + the append slot, scrolled around the cursor the way
+    // the matrix is (derived each draw — dump-safe, nothing stored)
+    const n = v.rows.len;
+    const visible = listHeight(c.h);
+    var first: usize = 0;
+    if (n + 1 > visible and ed.row > visible / 2)
+        first = @min(ed.row - visible / 2, n + 1 - visible);
+    var i: usize = 0;
+    while (i < visible) : (i += 1) {
+        const row = first + i;
+        if (row > n) break; // n = the append slot, the last drawable
+        const y = TOP + i;
+        const cur = in_zone and !ed.on_sel and row == ed.row;
+        const bg = if (cur)
+            (if (st.blink_on) theme.cursor_bg else theme.cursor_bg_blink)
+        else
+            theme.bg;
+        if (cur) c.putRepeat(x, y, PANE_W - 3, ' ', theme.cursor_fg, bg);
+        const txt = tempoedit.rowText(v, row, &buf);
+        const fg = if (cur) theme.cursor_fg else if (row < n) theme.text_bright else theme.dots;
+        c.putStr(x, y, txt, fg, bg);
+        // the loop mark: « (JetBrains Mono has no ↺ — the GUI shot
+        // catches a missing glyph as '?', the VI.3 lesson re-learned)
+        if (row + 1 == n and v.terminated)
+            c.put(x + 8, y, '\u{00ab}', if (cur) theme.cursor_fg else theme.sid_hdr, bg);
+    }
+
+    // the gauge and the teacher, below the rows (guarded off the hints)
+    const gy = TOP + @min(n + 1, visible) + 1;
+    if (gy + 1 < c.h - 4) {
+        const gauge = std.fmt.bufPrint(&buf, "{d}/{d} bytes", .{
+            st.tempo_view.len, swmod.tempoBudget(sm.chips()),
+        }) catch "";
+        c.putStr(x, gy, gauge, theme.text_dim, theme.bg);
+        c.putStr(x, gy + 1, "FX $12/$15 launch", theme.text_dim, theme.bg);
+    }
 }
 
 /// The `pos`'th ENTRY of a sequence (not its `pos`'th byte — see

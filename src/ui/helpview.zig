@@ -686,6 +686,13 @@ fn drawSong(p: *Pane, lx: usize, rx: usize, top: usize) void {
     fixed(p, rx, y, "SH+LT/RT", "... pick one (F5 plays it)");
     y += 1;
     fixed(p, rx, y, "N", "there: a NEW subtune");
+    y += 1;
+    // s80: the tempo pane and the TEMPO field
+    fixed(p, rx, y, "RIGHT", "past tracks: TEMPO pane");
+    y += 1;
+    fixed(p, rx, y, "", "... the FX $12/$15 grooves");
+    y += 1;
+    fixed(p, rx, y, "ENTER", "on TEMPO: funktempo on/off");
     y += 2;
     p.str(rx, y, "the keys are the glyphs", theme.text_dim, theme.bg);
     y += 1;
