@@ -34,6 +34,8 @@ const swplayer = @import("sid/swplayer.zig");
 const swrig = @import("sid/swrig.zig");
 const swhy = @import("sid/swhybrid.zig");
 const sidrig = @import("sid/rig.zig");
+const dustm = @import("sid/dust.zig"); // DUST (XIII) — the pure core
+const dustrack = @import("sid/dustrack.zig"); // ... and its reSID side
 
 /// The render span. 4096 frames — the offline block size since M4;
 /// progress granularity for the popup's bar (~85 ms at 48 kHz).
@@ -285,6 +287,10 @@ pub const Spec = struct {
     /// The session/project chord table (s37) — the hybrid chips play
     /// it; the job copies it into its own pinned buffer.
     chords: []const u8 = &.{},
+    /// XIII — DUST's patch bank, BY VALUE (the room's own rule): the
+    /// job copies it, so a render is a pure function of the file and
+    /// nothing the session edits mid-bounce can move a sample.
+    dust_bank: [dustm.PATCHES]dustm.Patch = @splat(dustm.defaultPatch()),
     solo: ?Solo = null,
 };
 
@@ -331,6 +337,15 @@ pub const Job = struct {
     sw_player: ?*swplayer.SwPlayer = null,
     coplay: ?*CoPlay = null,
     sw_rig: ?*swrig.SidRig = null,
+    /// XIII — DUST offline. The I.4a lesson BY NAME: both wiring gaps
+    /// that session found were offline roads missing what the live path
+    /// had, so the synth is wired here in the same breath as the live
+    /// one. A `.zon` with armed slots renders them; `--bare` KEEPS them
+    /// (DUST is the song, not the room).
+    dust: ?*dustrack.DustRack = null,
+    /// The job's own copy of the patch bank — pinned, like the chords,
+    /// because the slots hold a pointer into it and a Job never moves.
+    dust_bank: [dustm.PATCHES]dustm.Patch = @splat(dustm.defaultPatch()),
 
     writer: ?wav.StreamWriter = null,
     mem: std.ArrayList(f32) = .{},
@@ -477,6 +492,31 @@ pub const Job = struct {
             e.enabled.store(true, .release);
             e.gate_mask.store(spec.sid_mute, .release);
         }
+
+        // XIII — DUST: one instance per armed slot, wired to the player
+        // exactly as the live graph wires it (wireDust's twin).
+        if (spec.module != null) if (spec.rig) |r| {
+            if (r.dustCount() > 0 and spec.swm == null) {
+                const d = try self.alloc.create(dustrack.DustRack);
+                self.dust = d;
+                d.* = dustrack.DustRack.init(spec.sample_rate);
+                self.dust_bank = spec.dust_bank;
+                for (0..sidrig.MAX_DUST) |i| {
+                    if (!r.dust[i].on) continue;
+                    d.arm(i, &self.dust_bank, r.dust[i].patch, r.quality) catch
+                        d.park(i);
+                }
+                d.enabled.store(d.anyOn(), .release);
+                const p = self.p.?;
+                for (0..sidrig.MAX_DUST) |i|
+                    p.dust[i] = if (d.on[i]) &d.slots[i] else null;
+                p.dust_mask = r.dustMask();
+                if (d.anyOn()) {
+                    p.dust_render_fn = dustrack.DustRack.renderFn;
+                    p.dust_render_ctx = d;
+                }
+            }
+        };
 
         // The stem selection: mute masks over everything but the strip.
         // PCM channels via glance_mute (a muted voice still advances
@@ -662,6 +702,10 @@ pub const Job = struct {
         if (self.engine) |e| {
             e.deinit();
             self.alloc.destroy(e);
+        }
+        if (self.dust) |d| {
+            d.deinit();
+            self.alloc.destroy(d);
         }
         if (self.fx) |f| self.alloc.destroy(f);
         if (self.vmap) |v| self.alloc.destroy(v);

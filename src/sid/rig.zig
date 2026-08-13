@@ -61,6 +61,38 @@ pub const SD_BASE: usize = MAX_CHANNELS - MAX_SD_CHANS; // 52
 /// IT columns available while any chip is live.
 pub const IT_CAP: usize = SD_BASE; // 52
 
+/// THE FIXED HOME, EXTENDED (block XIII, `docs/DESIGN-DUST.md` §3).
+/// DUST is a DUET-native SID synth that owns a WHOLE reSID instance per
+/// slot, so a slot is one pattern column, not three — and its home sits
+/// directly below the SD block, by exactly the same argument that put
+/// the chips at the tail of the 64: storage never moves, so nothing can
+/// ever land on anything, and parking stays free and reversible.
+///
+///   channels 0..47   PCM (the IT side, capped at 48 while DUST is on)
+///   channels 48..51  SYN1..SYN4 — one per DUST slot
+///   channels 52..63  the SD block — chip c voice v
+pub const MAX_DUST: usize = 4;
+pub const DUST_BASE: usize = SD_BASE - MAX_DUST; // 48
+/// IT columns available while any DUST slot is armed — the same stated
+/// price the chips charge at 52, four columns lower.
+pub const IT_CAP_DUST: usize = DUST_BASE; // 48
+
+/// Slot s's home channel. The cockpit never writes anything else: a
+/// DUST slot has no free-form binding, because unlike an M7 chip it
+/// never had a pre-session-17 shape to keep working.
+pub fn dustChan(slot: usize) u8 {
+    return @intCast(DUST_BASE + slot);
+}
+
+/// One DUST slot. `on` is armed/parked and `patch` is the slot's
+/// CURRENT PATCH pointer (D01..D20, 0-based) — the two facts the SLOT
+/// owns. Everything about the SOUND lives in the patch bank, everything
+/// about the MIX lives in the strip.
+pub const DustSlot = struct {
+    on: bool = false,
+    patch: u8 = 0,
+};
+
 /// WHAT A FRESH SONG OPENS AT (IX.1, m64's ruling). A song with no
 /// content has no width to derive — `usedChannels()` answers 4 for the
 /// empty module the same way it answers 4 for a one-channel tune — and
@@ -203,6 +235,8 @@ pub const Error = error{
     ChipIndexOutOfRange,
     /// A free-form binding overlaps the live IT columns or another chip.
     ChannelCollision,
+    /// There are four DUST slots (block XIII).
+    DustSlotOutOfRange,
 };
 
 /// Which chip and voice a pattern channel drives (both 0-based).
@@ -244,6 +278,12 @@ pub const Rig = struct {
     /// what every reSID instance in the session is built with. It is
     /// inventory the same way the chips are: what the rig SOUNDS like.
     quality: Quality = .interpolate,
+    /// THE DUST SLOTS (block XIII). Four, at channels 48..51, and BORN
+    /// UNARMED: a rig with no slot on is byte-for-byte the rig DUET had
+    /// before the synth existed — every derivation below returns
+    /// exactly what it returned, which is what makes the block-wide
+    /// census possible at all.
+    dust: [MAX_DUST]DustSlot = @splat(.{}),
 
     pub fn init() Rig {
         var r = Rig{};
@@ -292,33 +332,90 @@ pub const Rig = struct {
         return mask;
     }
 
-    /// How many IT columns this rig may show. The 52 cap is the price of
-    /// the fixed home — with no chip live there is nothing to protect and
-    /// the whole 64 is available.
+    // ---- THE DUST SLOTS (block XIII) --------------------------------
+
+    /// Armed slots. Zero for every session that predates DUST, and for
+    /// every session that never arms one.
+    pub fn dustCount(self: *const Rig) usize {
+        var n: usize = 0;
+        for (&self.dust) |d| {
+            if (d.on) n += 1;
+        }
+        return n;
+    }
+
+    pub fn dustOn(self: *const Rig, slot: usize) bool {
+        return slot < MAX_DUST and self.dust[slot].on;
+    }
+
+    /// Bit per pattern channel that is an ARMED DUST slot — `dustMask`
+    /// beside `sdMask`, read by `patedit.kindOf` to decide a cell's
+    /// dialect. A parked slot is not in it: its column is hidden, so
+    /// nothing can interpret its bytes as anything at all.
+    pub fn dustMask(self: *const Rig) u64 {
+        var mask: u64 = 0;
+        for (&self.dust, 0..) |d, s| {
+            if (d.on) mask |= @as(u64, 1) << @intCast(DUST_BASE + s);
+        }
+        return mask;
+    }
+
+    /// Which slot a pattern channel drives — armed slots only, so a
+    /// parked one's channel reads as the plain IT column it becomes.
+    pub fn dustSlotOf(self: *const Rig, chan: u8) ?usize {
+        if (chan < DUST_BASE or chan >= DUST_BASE + MAX_DUST) return null;
+        const s = @as(usize, chan) - DUST_BASE;
+        return if (self.dust[s].on) s else null;
+    }
+
+    /// How many IT columns this rig may show. Each fixed home costs the
+    /// IT side the channels it occupies: 48 with a DUST slot armed, 52
+    /// with only chips, the whole 64 with neither.
     pub fn itCap(self: *const Rig) usize {
+        if (self.dustCount() > 0) return IT_CAP_DUST;
         return if (self.activeCount() > 0) IT_CAP else MAX_CHANNELS;
     }
 
     // ---- the view column map ---------------------------------------
 
-    /// Columns the grid draws: the live IT channels, then every active
-    /// chip's three voices in chip order. This is where "contiguous and
-    /// appended" is true — storage stays at the fixed home so that
-    /// nothing has to move when either count changes.
+    /// Columns the grid draws: the live IT channels, then the armed
+    /// DUST slots, then every active chip's three voices in chip order.
+    /// This is where "contiguous and appended" is true — storage stays
+    /// at the fixed homes so that nothing has to move when any count
+    /// changes.
     pub fn colCount(self: *const Rig) usize {
-        return @as(usize, self.it_channels) + self.sdChanCount();
+        return @as(usize, self.it_channels) + self.rigChanCount();
     }
 
-    /// View column where the SD block begins — the seam SPLIT pins to the
-    /// right edge, and the boundary LEFT/RIGHT crosses without a key.
-    pub fn sdColStart(self: *const Rig) usize {
+    /// The RIG SIDE of the grid: the SYN columns and the SD block, in
+    /// that order. SPLIT pins this whole run to the right edge (a SYN
+    /// column is as scarce as a SID voice), and the zone jump treats it
+    /// as one side.
+    pub fn rigChanCount(self: *const Rig) usize {
+        return self.dustCount() + self.sdChanCount();
+    }
+
+    /// View column where the rig side begins — the seam SPLIT pins to
+    /// the right edge, and the boundary LEFT/RIGHT crosses without a key.
+    pub fn rigColStart(self: *const Rig) usize {
         return self.it_channels;
+    }
+
+    /// View column where the SD block begins (the SYN columns sit in
+    /// front of it since block XIII).
+    pub fn sdColStart(self: *const Rig) usize {
+        return self.it_channels + self.dustCount();
     }
 
     /// Pattern channel drawn at a view column, or null past the end.
     pub fn colChan(self: *const Rig, col: usize) ?u8 {
         if (col < self.it_channels) return @intCast(col);
         var rest = col - self.it_channels;
+        for (&self.dust, 0..) |d, s| {
+            if (!d.on) continue;
+            if (rest == 0) return dustChan(s);
+            rest -= 1;
+        }
         for (&self.chips) |c| {
             if (c.model == null) continue;
             for (c.chans) |ch| {
@@ -331,12 +428,19 @@ pub const Rig = struct {
     }
 
     /// The inverse — where a channel is drawn, or null when it is parked
-    /// (a chip that is off, or an IT column past it_channels).
+    /// (a chip that is off, a slot that is off, or an IT column past
+    /// it_channels).
     pub fn colOf(self: *const Rig, chan: u8) ?usize {
         if (chan >= MAX_CHANNELS) return null;
-        if (chan < self.it_channels and self.sdMask() >> @intCast(chan) & 1 == 0)
+        if (chan < self.it_channels and
+            (self.sdMask() | self.dustMask()) >> @intCast(chan) & 1 == 0)
             return chan;
         var col: usize = self.it_channels;
+        for (&self.dust, 0..) |d, s| {
+            if (!d.on) continue;
+            if (dustChan(s) == chan) return col;
+            col += 1;
+        }
         for (&self.chips) |c| {
             if (c.model == null) continue;
             for (c.chans) |ch| {
@@ -368,12 +472,21 @@ pub const Rig = struct {
         return null;
     }
 
-    /// The column header: "CH01".."CH64" for PCM, "1:1".."4:3" for a SID
-    /// voice. Chip:voice was always the interesting fact about an SD
-    /// column — with the fixed home the channel number is an
-    /// implementation detail, and with four chips the chip number is what
-    /// you actually need to read.
+    /// The column header: "CH01".."CH64" for PCM, "SYN1".."SYN4" for an
+    /// armed DUST slot, "1:1".."4:3" for a SID voice. Chip:voice was
+    /// always the interesting fact about an SD column — with the fixed
+    /// home the channel number is an implementation detail, and with
+    /// four chips the chip number is what you actually need to read.
+    /// A DUST slot is a WHOLE chip, so it wears the track's own name
+    /// (m64: the synth is DUST, the tracks are SYN).
     pub fn label(self: *const Rig, chan: u8, buf: *[4]u8) []const u8 {
+        if (self.dustSlotOf(chan)) |s| {
+            buf[0] = 'S';
+            buf[1] = 'Y';
+            buf[2] = 'N';
+            buf[3] = '1' + @as(u8, @intCast(s));
+            return buf[0..4];
+        }
         if (self.locOf(chan)) |l| {
             buf[0] = '1' + l.chip;
             buf[1] = ':';
@@ -448,6 +561,32 @@ pub const Rig = struct {
         return r;
     }
 
+    /// ARM or PARK a DUST slot (block XIII). Parking always works —
+    /// nothing is lost, the column keeps its bytes and becomes a plain
+    /// IT column again — so only arming can refuse, and it refuses for
+    /// exactly one reason: the IT side is already using channel 48+.
+    pub fn setDust(self: *Rig, slot: usize, on: bool) Error!void {
+        if (slot >= MAX_DUST) return Error.DustSlotOutOfRange;
+        const save = self.dust[slot].on;
+        self.dust[slot].on = on;
+        if (!on) return; // parking cannot break anything
+        if (self.it_channels > self.itCap()) {
+            self.dust[slot].on = save;
+            return Error.ItChannelsOverCap;
+        }
+        self.validate() catch |e| {
+            self.dust[slot].on = save;
+            return e;
+        };
+    }
+
+    /// Point a slot at another patch (D01..D20). Always legal — the
+    /// bank is an address space and every slot in it exists.
+    pub fn setDustPatch(self: *Rig, slot: usize, patch: u8) void {
+        if (slot >= MAX_DUST) return;
+        self.dust[slot].patch = patch;
+    }
+
     /// The free-form binding (`--sid-channels`, legacy projects).
     pub fn setChans(self: *Rig, chip: usize, chans: [VOICES]u8) Error!void {
         if (chip >= MAX_SIDS) return Error.ChipIndexOutOfRange;
@@ -464,12 +603,14 @@ pub const Rig = struct {
         self.chips[chip].pan = @max(@as(i8, -100), @min(@as(i8, 100), pan));
     }
 
-    /// No live SID voice may sit on a live IT column or on another live
-    /// chip's voice. Only reachable through free-form bindings — the
-    /// fixed home tiles 52..63 exactly and can never collide.
+    /// No live SID voice may sit on a live IT column, on another live
+    /// chip's voice, or in an ARMED DUST slot's home. Only reachable
+    /// through free-form bindings — the fixed homes tile 48..63 exactly
+    /// and can never collide with each other.
     pub fn validate(self: *const Rig) Error!void {
         if (self.it_channels == 0) return Error.ItChannelsZero;
         if (self.it_channels > self.itCap()) return Error.ItChannelsOverCap;
+        const dmask = self.dustMask();
         var seen: u64 = 0;
         for (&self.chips) |c| {
             if (c.model == null) continue;
@@ -478,6 +619,7 @@ pub const Rig = struct {
                 const bit = @as(u64, 1) << @intCast(ch);
                 if (seen & bit != 0) return Error.ChannelCollision;
                 if (ch < self.it_channels) return Error.ChannelCollision;
+                if (dmask & bit != 0) return Error.ChannelCollision;
                 seen |= bit;
             }
         }
@@ -570,8 +712,12 @@ pub fn splitLayout(
 ) Layout {
     const plain = plainLayout(scroll, n_cols, cap);
     if (!split) return plain;
-    const sd_start = r.sdColStart();
-    const sd_n = r.sdChanCount();
+    // THE RIG SIDE, not just the chips (block XIII): a SYN column is as
+    // scarce as a SID voice and sits in the same run, so the pin holds
+    // both. With no DUST slot armed these two are `sdColStart` and
+    // `sdChanCount` exactly, which is why no existing layout moves.
+    const sd_start = r.rigColStart();
+    const sd_n = r.rigChanCount();
     if (sd_n == 0 or sd_start + sd_n > n_cols) return plain;
 
     // The half-rule is the pin's GUARANTEE, not its ceiling. Claim half,
@@ -897,6 +1043,137 @@ test "split: the pinned side scrolls, and clamps at both ends" {
     try t.expectEqual(@as(usize, 7), c.pin_scroll); // 12 - 5
     try t.expectEqual(@as(usize, 51), c.colAt(c.pin_at + 4)); // the last one
     try t.expect(!c.pinHasMore());
+}
+
+// ---- XIII.a: THE DUST SLOTS ---------------------------------------
+
+test "born unarmed: a rig with no DUST slot is the rig DUET always had" {
+    const r = Rig.init();
+    try t.expectEqual(@as(usize, 0), r.dustCount());
+    try t.expectEqual(@as(u64, 0), r.dustMask());
+    try t.expectEqual(@as(usize, 64), r.itCap()); // not 48
+    try t.expectEqual(@as(usize, 4), r.colCount()); // the template's four
+    try t.expectEqual(r.sdColStart(), r.rigColStart());
+    try t.expectEqual(r.sdChanCount(), r.rigChanCount());
+    // and every DUST channel reads as the plain IT column it is
+    var b: [4]u8 = undefined;
+    try t.expectEqualStrings("CH49", r.label(48, &b));
+    try t.expectEqual(@as(?usize, null), r.dustSlotOf(48));
+}
+
+test "the fixed home extended: SYN1..4 tile 48..51, right under the chips" {
+    try t.expectEqual(@as(usize, 48), DUST_BASE);
+    try t.expectEqual(SD_BASE, DUST_BASE + MAX_DUST); // they abut exactly
+    var seen: u64 = 0;
+    for (0..MAX_DUST) |s| {
+        try t.expectEqual(@as(u8, @intCast(DUST_BASE + s)), dustChan(s));
+        seen |= @as(u64, 1) << @intCast(dustChan(s));
+    }
+    try t.expectEqual(@as(usize, MAX_DUST), @popCount(seen));
+    try t.expectEqual(@as(u64, 0), seen & ((@as(u64, 1) << DUST_BASE) - 1));
+}
+
+test "one armed slot: a column between the PCM block and the chips" {
+    var r = Rig.init();
+    try r.setDust(0, true);
+    try r.setModel(0, .mos8580);
+    try t.expectEqual(@as(usize, 1), r.dustCount());
+    try t.expectEqual(@as(usize, 4 + 1 + 3), r.colCount());
+
+    // the view order is PCM · SYN · SD (DESIGN-DUST §5.1)
+    var buf: [MAX_CHANNELS]u8 = undefined;
+    try t.expectEqualSlices(u8, &.{ 0, 1, 2, 3, 48, 52, 53, 54 }, r.columns(&buf));
+    try t.expectEqual(@as(?usize, 4), r.colOf(48));
+    try t.expectEqual(@as(?u8, 48), r.colChan(4));
+    try t.expectEqual(@as(usize, 5), r.sdColStart()); // the chips moved right
+    try t.expectEqual(@as(usize, 4), r.rigColStart()); // ... the rig side did not
+
+    var b: [4]u8 = undefined;
+    try t.expectEqualStrings("SYN1", r.label(48, &b));
+    try t.expectEqualStrings("1:1", r.label(52, &b));
+    try t.expectEqual(@as(u64, 1) << 48, r.dustMask());
+    try t.expectEqual(@as(usize, 0), r.dustSlotOf(48).?);
+}
+
+test "a gap in the slots closes in the view, and parking never destroys" {
+    var r = Rig.init();
+    try r.setDust(1, true);
+    try r.setDust(3, true);
+    var buf: [MAX_CHANNELS]u8 = undefined;
+    try t.expectEqualSlices(u8, &.{ 0, 1, 2, 3, 49, 51 }, r.columns(&buf));
+    try t.expectEqual(@as(?usize, 5), r.colOf(51));
+    try t.expectEqual(@as(?usize, null), r.colOf(50)); // slot 2 is parked
+
+    // park slot 1: the channel keeps its bytes and goes back to being
+    // an IT column — nothing about the rig moved
+    try r.setDust(1, false);
+    try t.expectEqualSlices(u8, &.{ 0, 1, 2, 3, 51 }, r.columns(&buf));
+    var b: [4]u8 = undefined;
+    try t.expectEqualStrings("CH50", r.label(49, &b));
+    try r.setDust(1, true); // ... and back, exactly where it was
+    try t.expectEqualSlices(u8, &.{ 0, 1, 2, 3, 49, 51 }, r.columns(&buf));
+}
+
+test "the 48 cap is real, refuses both ways, and lifts when the last slot parks" {
+    var r = Rig.init();
+    try r.setItChannels(52);
+    try t.expectError(Error.ItChannelsOverCap, r.setDust(0, true));
+    try t.expect(!r.dustOn(0)); // the refusal left no trace
+
+    try r.setItChannels(48);
+    try r.setDust(0, true);
+    try t.expectEqual(@as(usize, IT_CAP_DUST), r.itCap());
+    try t.expectError(Error.ItChannelsOverCap, r.setItChannels(49));
+    try t.expectEqual(@as(u8, 48), r.it_channels);
+
+    // a chip on top does not lower it further — 48 is already under 52
+    try r.setModel(0, .mos8580);
+    try t.expectEqual(@as(usize, 48), r.itCap());
+    // parking every slot hands the chips' own 52 back
+    try r.setDust(0, false);
+    try t.expectEqual(@as(usize, IT_CAP), r.itCap());
+    try r.setItChannels(52);
+    // ... and now the slot cannot come back until the IT side yields
+    try t.expectError(Error.ItChannelsOverCap, r.setDust(0, true));
+    try t.expectError(Error.DustSlotOutOfRange, r.setDust(MAX_DUST, true));
+}
+
+test "a free-form chip may not squat in an armed slot's home" {
+    var r = Rig.init();
+    try r.setItChannels(3);
+    try r.setChans(0, .{ 47, 48, 49 }); // straight through the DUST homes
+    try r.setModel(0, .mos8580);
+    try t.expectError(Error.ChannelCollision, r.setDust(1, true));
+    // the fixed home is fine, because the two blocks tile
+    try r.setChans(0, homeChans(0));
+    try r.setDust(1, true);
+    try r.validate();
+}
+
+test "colChan and colOf round-trip over a full four-slot, four-chip rig" {
+    var r = Rig.init();
+    try r.setItChannels(8);
+    for (0..MAX_DUST) |s| try r.setDust(s, true);
+    for (0..MAX_SIDS) |c| try r.setModel(c, .mos8580);
+    try t.expectEqual(@as(usize, 8 + 4 + 12), r.colCount());
+    for (0..r.colCount()) |col| {
+        const ch = r.colChan(col).?;
+        try t.expectEqual(@as(?usize, col), r.colOf(ch));
+    }
+    try t.expectEqual(@as(?u8, null), r.colChan(r.colCount()));
+}
+
+test "split pins the whole rig side: the SYN columns never scroll away" {
+    var r = Rig.init();
+    try r.setItChannels(40);
+    try r.setDust(0, true);
+    try r.setModel(0, .mos8580); // 40 PCM + 1 SYN + 3 SID
+    const n_cols = r.colCount();
+    const lay = splitLayout(&r, true, 0, 0, n_cols, 10);
+    try t.expectEqual(@as(usize, 4), lay.n_pinned); // SYN1 + the three voices
+    try t.expectEqual(@as(usize, 40), lay.pin_first);
+    try t.expectEqual(@as(usize, 40), lay.colAt(lay.pin_at)); // SYN1 first
+    try t.expectEqual(@as(usize, 43), lay.colAt(lay.pin_at + 3));
 }
 
 test "model names round-trip the .zon spelling" {

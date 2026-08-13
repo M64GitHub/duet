@@ -707,6 +707,15 @@ pub const State = struct {
     pin_scroll: usize = 0,
     // M7 hybrid: bit per pattern channel bound to a SID voice
     sid_mask: u64 = 0,
+    /// XIII (DUST): bit per pattern channel that is an ARMED SYN slot.
+    /// Zero in every session that has not armed one, which is what
+    /// keeps every derivation below reading exactly as it did.
+    syn_mask: u64 = 0,
+    /// THE CANVAS HEIGHT, mirrored once a frame — the cockpit's
+    /// degradation ladder is a function of it, and the KEY path
+    /// (`hiddenMask`) has to resolve the same rung the DRAW path did or
+    /// the cursor can stand on a row that was not painted.
+    proj_h: usize = 40,
     // visualizer screen: active mode + bar style + SID voice -> pattern
     // channel map (hybrid; 255 = unbound) for the envelope bars
     viz: Viz = .vu,
@@ -788,6 +797,24 @@ pub const State = struct {
         return (self.sid_mask >> @intCast(chan)) & 1 != 0;
     }
 
+    /// Is this pattern channel an armed DUST slot (XIII)?
+    pub fn isDustChan(self: *const State, chan: usize) bool {
+        return chan < 64 and (self.syn_mask >> @intCast(chan)) & 1 != 0;
+    }
+
+    /// WHICH DIALECT A CHANNEL SPEAKS — the one place the question is
+    /// asked, so the grid, the editor and the preview can never
+    /// disagree about a column.
+    pub fn colKindOf(self: *const State, chan: usize) patedit.ColKind {
+        return patedit.kindOf(chan, self.sid_mask, self.syn_mask);
+    }
+
+    /// The DUST slot a channel drives, or null. Armed slots only.
+    pub fn dustSlotOf(self: *const State, chan: usize) ?usize {
+        if (!self.isDustChan(chan)) return null;
+        return @as(usize, chan) - sidrig.DUST_BASE;
+    }
+
     /// Which chip and voice a pattern channel drives. Everything that
     /// used to assume "voice v of THE chip" — envelope bars, note
     /// flashes, VU labels — goes through here now.
@@ -803,6 +830,20 @@ pub const State = struct {
     /// Total live SID columns across every chip.
     pub fn sidChanCount(self: *const State) usize {
         return @popCount(self.sid_mask);
+    }
+
+    /// The instrument number note entry writes on THIS channel. Every
+    /// dialect but one answers from the kind alone (`stampFor`); a SYN
+    /// column's answer is the SLOT'S OWN CURRENT PATCH (XIII), so that
+    /// a typed note replays the sound you just heard instead of
+    /// whatever the slot happens to point at later.
+    pub fn stampForChan(self: *const State, chan: usize) u8 {
+        const kind = self.colKindOf(chan);
+        if (kind == .syn) {
+            const slot = self.dustSlotOf(chan) orelse return 0;
+            return self.rig.dust[slot].patch +| 1; // D01..D20, 1-based
+        }
+        return self.stampFor(kind);
     }
 
     /// Total entries in the unified instrument list: IT instruments,
@@ -1327,6 +1368,7 @@ pub const State = struct {
             self.project != null,
             self.rig.activeCount() > 0,
             self.poolUsed(),
+            self.rig.dustCount() > 0, // XIII: an armed slot IS a duet
         );
     }
 
@@ -1675,6 +1717,9 @@ pub const State = struct {
     /// 0 = nothing to stamp.
     pub fn stampFor(self: *const State, kind: patedit.ColKind) u8 {
         switch (kind) {
+            // XIII: which patch a SYN column stamps depends on WHICH
+            // column it is — `stampForChan` is the one that knows.
+            .syn => return 0,
             .sd => {
                 const idx = self.last_sid_sel orelse return 0;
                 const base = self.sidBase();

@@ -156,6 +156,34 @@ are **byte-identical**: our command is invisible over there. The same
 test on `$1D` is why that byte is not ours — OpenMPT silences the
 channel at parameter `$64`.
 
+## dust/ — DUST, the DUET-native SID synth (XIII.a)
+
+`dust-demo.it` + `dust-demo.zon`, authored session 82. **The smallest
+file that makes a DUST slot sound**, and the first corpus member whose
+notes are played by nothing else in the tracker: the `.it` holds four
+notes and a release on channel 49 — SYN1's fixed home, `DUST_BASE + 0`
+— and every other column is empty, so the render is DUST's alone. The
+`.zon` arms slot 1 at patch D01, which is a blank patch, which is THE
+DEFAULT PATCH: three sawtooth voices nine cents apart on one reSID.
+
+```
+ t     midi   what
+ 0.00   48    C-4, the arpeggio's root
+ 0.96   52    E-4
+ 1.92   55    G-4
+ 2.88   60    C-5 — then `===` releases it through the chip's ADSR
+```
+
+Rendered: `--render out.wav --seconds 5 tests/corpus/dust/dust-demo.zon`
+= 3.93 s, peak 0.373. The pitches above are what an autocorrelation of
+that render reads, and they are the whole oracle DUST can have: it has
+no external reference implementation, so **we are our own** (the
+determinism law — a render is a pure function of the file, and the
+golden pins come with XIII.f).
+
+**Park the slot and this file goes silent** — that is the born-unarmed
+law made audible, and the reason the `.zon` is a separate half.
+
 ## swm/ — SID-Wizard modules, all four formats
 
 The SWM corpus is vendored from `../SID-Wizard-1.97-sources-examples`

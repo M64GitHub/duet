@@ -228,29 +228,43 @@ pub fn deriveFileMode(
     zon_open: bool,
     rig_active: bool,
     pool_used: usize,
+    dust_armed: bool,
 ) FileMode {
     if (has_swm) return if (has_it) .co else .swm;
-    if (zon_open or rig_active or pool_used > 0) return .zon;
+    if (zon_open or rig_active or pool_used > 0 or dust_armed) return .zon;
     return if (has_it) .it else .zon;
+}
+
+test "file mode: an armed DUST slot IS a duet (XIII)" {
+    // A DUST slot's sound lives in the patch bank, and an `.it` has
+    // nowhere to put one — so a session with a slot armed can only be
+    // the shape that saves a `.zon`. Without this the mode could fall
+    // back to `[IT]` (park the last chip, no project open yet) and the
+    // next `^S` would write a bare `.it` and drop the synth on the floor.
+    try t.expectEqual(FileMode.zon, deriveFileMode(true, false, false, false, 0, true));
+    // ... and parking every slot hands the bare song back
+    try t.expectEqual(FileMode.it, deriveFileMode(true, false, false, false, 0, false));
+    // an `.swm` still wins: DUST is refused in that shape entirely
+    try t.expectEqual(FileMode.swm, deriveFileMode(false, true, false, false, 0, true));
 }
 
 test "file mode: m64's four, from the session shape" {
     // the compatibility modes: a bare file, nothing else
-    try t.expectEqual(FileMode.it, deriveFileMode(true, false, false, false, 0));
-    try t.expectEqual(FileMode.swm, deriveFileMode(false, true, false, false, 0));
+    try t.expectEqual(FileMode.it, deriveFileMode(true, false, false, false, 0, false));
+    try t.expectEqual(FileMode.swm, deriveFileMode(false, true, false, false, 0, false));
     // co-play: both songs; an swm always wins over the duet facts
-    try t.expectEqual(FileMode.co, deriveFileMode(true, true, false, false, 0));
-    try t.expectEqual(FileMode.co, deriveFileMode(true, true, true, true, 3));
+    try t.expectEqual(FileMode.co, deriveFileMode(true, true, false, false, 0, false));
+    try t.expectEqual(FileMode.co, deriveFileMode(true, true, true, true, 3, false));
     // the duet shape: an open .zon, a rig, or a loose pool each make it
-    try t.expectEqual(FileMode.zon, deriveFileMode(true, false, true, false, 0));
-    try t.expectEqual(FileMode.zon, deriveFileMode(true, false, false, true, 0));
-    try t.expectEqual(FileMode.zon, deriveFileMode(true, false, false, false, 2));
+    try t.expectEqual(FileMode.zon, deriveFileMode(true, false, true, false, 0, false));
+    try t.expectEqual(FileMode.zon, deriveFileMode(true, false, false, true, 0, false));
+    try t.expectEqual(FileMode.zon, deriveFileMode(true, false, false, false, 2, false));
     // the bare launch (template duet) carries a rig from the first frame
-    try t.expectEqual(FileMode.zon, deriveFileMode(true, false, false, true, 0));
+    try t.expectEqual(FileMode.zon, deriveFileMode(true, false, false, true, 0, false));
     // an swm wrapped by a .zon still EDITS as [SWM]
-    try t.expectEqual(FileMode.swm, deriveFileMode(false, true, true, false, 0));
+    try t.expectEqual(FileMode.swm, deriveFileMode(false, true, true, false, 0, false));
     // nothing at all (unreachable in practice) reads as the duet
-    try t.expectEqual(FileMode.zon, deriveFileMode(false, false, false, false, 0));
+    try t.expectEqual(FileMode.zon, deriveFileMode(false, false, false, false, 0, false));
 }
 
 test "screen list: vertical only, and it does not wrap" {

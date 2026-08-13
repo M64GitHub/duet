@@ -11,6 +11,7 @@ const player_mod = @import("../player/player.zig");
 const sid_mod = @import("../sid/engine.zig");
 const dsp = @import("dsp.zig");
 const fx_mod = @import("fx.zig");
+const dust_mod = @import("../sid/dustrack.zig"); // DUST (XIII)
 pub const tap = @import("tap.zig");
 pub const load_mod = @import("load.zig");
 
@@ -32,6 +33,12 @@ pub var active_master: ?*dsp.MasterChain = null;
 /// the mix ahead of the master chain. null (or nothing armed) = no
 /// clear, no taps, no pass — the pre-FX callback byte for byte.
 pub var active_fx: ?*fx_mod.FxRack = null;
+/// DUST (XIII), the PLAYER-LESS road only. In a session the synth
+/// renders inside the player's spans (a note dispatched at a tick
+/// boundary must be heard from that boundary's sample), so this stays
+/// null there. `--dust-test` has no song and no player, and this is how
+/// it reaches the device.
+pub var active_dust: ?*dust_mod.DustRack = null;
 
 pub const State = struct {
     callbacks: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
@@ -62,6 +69,7 @@ export fn sm_audio_callback(out: [*]f32, frame_count: u32, channels: u32) void {
         }
         if (active_player) |p| p.render(out[0..n]);
         if (active_sid) |s| s.render(out[0..n], taps);
+        if (active_dust) |d| d.render(out[0..n]);
         if (active_fx) |f| f.process(out[0..n]);
         if (active_master) |m| m.process(out[0..n]);
         // final mix -> the visualizer's lock-free tap (PCM + SID alike)

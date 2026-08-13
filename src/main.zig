@@ -45,6 +45,12 @@ const swhy = @import("sid/swhybrid.zig");
 // `sidrig` because `rig` is already the swrig.Rig local in the terminal
 // loop (the jam/song engine's rig, a different thing entirely).
 const sidrig = @import("sid/rig.zig");
+// DUST (XIII) — the DUET-native SID synth: `dustm` is the pure core
+// (patches, the note engine, the write funnel), `dustrack` the reSID
+// side (one instance per armed slot). `docs/DESIGN-DUST.md` is the
+// authority for both.
+const dustm = @import("sid/dust.zig");
+const dustrack = @import("sid/dustrack.zig");
 const dsp = @import("audio/dsp.zig");
 // THE BOUNCE (M18) — the stepping RenderJob; the wiring glue (LiveRig,
 // CoPlay, wireHybrid, addSwmSids) moved there with it, so the live
@@ -223,6 +229,7 @@ const Mode = union(enum) {
     dump_pat: usize,
     render,
     sid_test: ?[]const u8, // optional wav path; null = live playback
+    dust_test: ?[]const u8, // XIII: DUST through the runtime (wav or live)
     swi_test: ?[]const u8, // optional wav path; null = live playback
     swi_dump,
     swm_trace: []const u8, // register-trace output path
@@ -665,6 +672,14 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 i += 1;
             } else {
                 mode = .{ .sid_test = null };
+            }
+        } else if (std.mem.eql(u8, a, "--dust-test")) {
+            // the --sid-test twin, one synth over: optional out.wav
+            if (i + 1 < args.len and args[i + 1].len > 0 and args[i + 1][0] != '-') {
+                mode = .{ .dust_test = args[i + 1] };
+                i += 1;
+            } else {
+                mode = .{ .dust_test = null };
             }
         } else if (std.mem.eql(u8, a, "--swi-test")) {
             if (i + 1 < args.len and args[i + 1].len > 0 and args[i + 1][0] != '-' and
@@ -1353,6 +1368,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
         },
         .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, if (wavs_pending) wav_files.items else &.{}, start_page, start_viz, start_bars, sid_channels, sid_chan_count, sid_model orelse .mos8580, cli_rig, grid, start_help, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, export_state, start_fx, start_swi, start_smp, start_chords, start_tempo, start_seed, start_import, start_ins_page, start_split, start_col_view, start_fx_face, &km),
         .sid_test => |maybe_wav| try runSidTest(allocator, maybe_wav, sid_model orelse .mos6581, sid_quality orelse .interpolate),
+        .dust_test => |maybe_wav| try runDustTest(allocator, maybe_wav, sid_quality orelse .interpolate),
         .swi_test => |maybe_wav| try runSwiTest(allocator, maybe_wav, &swi_pool, sid_model orelse .mos8580, sid_quality orelse .interpolate),
         .render => {
             // both loaded = M8 co-playback (IT is the timing master).
@@ -1379,6 +1395,15 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                     spec.rig = cli_rig orelse
                         legacyRig(sid_channels, sid_chan_count, sid_model orelse .mos8580, m.usedChannels());
                     spec.pool = swi_pool.insts;
+                } else if (cli_rig) |r| {
+                    // XIII: a project can carry a rig with no CHIP in it
+                    // and still have something to play — DUST's slots are
+                    // inventory too, and `sid_chan_count` only ever
+                    // counted SID voices. Everything the job derives
+                    // from the rig skips an inactive chip already, so a
+                    // chipless rig changes no other road (the pool stays
+                    // out: with no chip there is no hybrid to feed).
+                    if (r.dustCount() > 0) spec.rig = r;
                 }
             } else spec.swm = sw_module;
             // X.2: a SW module's chips (model + pan, no channels) come
@@ -2076,6 +2101,9 @@ fn startExport(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) voi
         .sid_mute = if (ex.with_room) sess.sid_mute else 0,
         .room = if (ex.with_room) sess.room else .{},
         .chords = sess.chords, // song data: the honesty switch keeps them
+        // XIII: DUST is the SONG, not the room — `--bare` keeps it, and
+        // the bank rides by value so a bounce is a pure function of it
+        .dust_bank = sess.dust_bank,
     };
     er.exact = !ex.len_auto;
     er.total_est = if (ex.len_auto and ex.ctx.est_secs > 0)
@@ -2450,6 +2478,7 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\  --dump-pat <n>       print pattern n as text
         \\  --swi-dump           print parsed .swi headers + tables
         \\  --sid-test [o.wav]   SID engine check (1x/2x/4x lanes)
+        \\  --dust-test [o.wav]  DUST: the default patch through a real slot
         \\  --swi-test [o.wav]   SW instruments through the runtime
         \\  --audio-test         audio device + callback stats
         \\  -h, --help           this help
@@ -3043,6 +3072,9 @@ fn runDumpScreen(
     // page that drew nothing at all was invisible to every dump test,
     // because the dump left `ins_scroll` at 0 and got lucky)
     st.clampRackScroll(insview.listHeight(canvas.h, &st));
+    // XIII: the cockpit's DUST rows degrade with the height, and the
+    // key path resolves the same rung the draw path does
+    st.proj_h = canvas.h;
     mixerview.clampMixScroll(&st, canvas.w); // ... and the console's (IX.7)
     fxview.clampScroll(&st, canvas.w); // ... and its FX face's (M32)
     // the tempo pane's FIT is a frame fact too (s80/IX.7's lesson)
@@ -3299,6 +3331,92 @@ fn runSwiTest(
             n_used, secs,
         });
         std.Thread.sleep(@as(u64, secs + 1) * std.time.ns_per_s);
+    }
+}
+
+/// XIII.a — `--dust-test`: the DEFAULT PATCH through a REAL slot, on a
+/// real reSID instance, with no song, no project and no device in the
+/// way. The `--sid-test` twin: with a wav path it renders headless and
+/// refuses to claim success on silence; without one it plays the same
+/// script out loud.
+///
+/// The script is an arpeggio with a HELD tail — four note-ons, one
+/// note-off — because that is the whole of XIII.a's engine: dispatch,
+/// retrigger (gate down, gate up, inside one span) and release through
+/// the chip's own envelope.
+fn runDustTest(
+    allocator: std.mem.Allocator,
+    maybe_wav: ?[]const u8,
+    quality: sidrig.Quality,
+) !void {
+    var bank: [dustm.PATCHES]dustm.Patch = @splat(dustm.defaultPatch());
+    const rack = try allocator.create(dustrack.DustRack);
+    defer allocator.destroy(rack);
+    rack.* = dustrack.DustRack.init(SAMPLE_RATE);
+    defer rack.deinit();
+    try rack.arm(0, &bank, 0, quality);
+    rack.enabled.store(true, .release);
+
+    // C-4 E-4 G-4 C-5, then let the last one ring out
+    const script = [_]u8{ 49, 53, 56, 61 };
+    const step_frames: usize = SAMPLE_RATE / 2; // half a second each
+    const total: usize = step_frames * (script.len + 2);
+
+    if (maybe_wav) |path| {
+        var out: std.ArrayList(f32) = .{};
+        defer out.deinit(allocator);
+        var buf: [2048 * 2]f32 = undefined;
+        var done: usize = 0;
+        var peak: f32 = 0;
+        var next: usize = 0;
+        while (done < total) {
+            if (next < script.len and done >= next * step_frames) {
+                rack.slots[0].pushNoteOn(script[next], 1);
+                next += 1;
+            } else if (next == script.len and done >= (script.len + 1) * step_frames) {
+                rack.slots[0].pushNoteOff(script[script.len - 1]);
+                next += 1;
+            }
+            // @as(usize, ...): @min with a comptime bound NARROWS the
+            // result type, and `n * 2` then wraps to zero at a full
+            // span — the wav writer's own comment, and the sixth time
+            // this has bitten (GOTCHAS § Zig 0.15)
+            const n: usize = @min(@as(usize, buf.len / 2), total - done);
+            @memset(buf[0 .. n * 2], 0);
+            rack.render(buf[0 .. n * 2]);
+            try out.appendSlice(allocator, buf[0 .. n * 2]);
+            for (buf[0 .. n * 2]) |v| peak = @max(peak, @abs(v));
+            done += n;
+        }
+        try wav.writeStereo16(path, SAMPLE_RATE, out.items);
+        const p = &bank[0];
+        std.debug.print(
+            "dust-test: SYN1 = D01 \"{s}\" ({s}, {d} voices, detune {d}/{d}/{d} c)\n" ++
+                "dust-test: rendered {d:.1}s  peak {d:.3}  -> {s}\n",
+            .{
+                p.nameTrim(),         p.model.name(),        @as(usize, 3),
+                p.detune_cents[0],    p.detune_cents[1],     p.detune_cents[2],
+                @as(f32, @floatFromInt(total)) / @as(f32, @floatFromInt(SAMPLE_RATE)),
+                peak,                 path,
+            },
+        );
+        if (peak < 0.01) return error.DustSilent;
+    } else {
+        // the live road: a player-less session, so the rack renders
+        // from the callback itself
+        audio.active_dust = rack;
+        defer audio.active_dust = null;
+        try audio.start(SAMPLE_RATE);
+        defer audio.stop();
+        std.debug.print("dust-test: playing the default patch — C-4 E-4 G-4 C-5...\n", .{});
+        for (script) |n| {
+            rack.slots[0].pushNoteOn(n, 1);
+            std.Thread.sleep(500 * std.time.ns_per_ms);
+        }
+        std.Thread.sleep(500 * std.time.ns_per_ms);
+        rack.slots[0].pushNoteOff(script[script.len - 1]);
+        std.Thread.sleep(700 * std.time.ns_per_ms);
+        std.debug.print("dust-test: done\n", .{});
     }
 }
 
@@ -3600,6 +3718,49 @@ fn runBench(allocator: std.mem.Allocator) !void {
     for (0..4) |ci| room.chips[ci].eq = .{ .on = true, .lo_db = 2, .hi_db = -3 };
     _ = room_gen.fetchAdd(1, .release);
     Stage.line("4 reSID chips, faders+EQs", Chips.run(engine, frames_total, &buf), frames_total);
+
+    // ---- DUST (XIII): four armed slots, each a WHOLE reSID with three
+    // voices held down, through the strip the session renders them in
+    // (DC blocker and meters included). The number to read it against
+    // is the four-chip row above: a DUST slot costs what a chip costs,
+    // because it IS one — what it buys is a synth the raster never
+    // allowed on top.
+    {
+        var bank: [dustm.PATCHES]dustm.Patch = @splat(dustm.defaultPatch());
+        const drack = try allocator.create(dustrack.DustRack);
+        defer allocator.destroy(drack);
+        drack.* = dustrack.DustRack.init(SAMPLE_RATE);
+        defer drack.deinit();
+        const Dust = struct {
+            fn run(d: *dustrack.DustRack, total: usize, b: []f32) u64 {
+                var warm: usize = 0;
+                while (warm < SAMPLE_RATE / 5) {
+                    const n: usize = @min(@as(usize, b.len / 2), SAMPLE_RATE / 5 - warm);
+                    @memset(b[0 .. n * 2], 0);
+                    d.render(b[0 .. n * 2]);
+                    warm += n;
+                }
+                var t = std.time.Timer.start() catch unreachable;
+                var done: usize = 0;
+                while (done < total) {
+                    const n: usize = @min(@as(usize, b.len / 2), total - done);
+                    @memset(b[0 .. n * 2], 0);
+                    d.render(b[0 .. n * 2]);
+                    done += n;
+                }
+                return t.read();
+            }
+        };
+        try drack.arm(0, &bank, 0, .interpolate);
+        drack.enabled.store(true, .release);
+        drack.slots[0].pushNoteOn(61, 1);
+        Stage.line("DUST: 1 slot (3 voices)", Dust.run(drack, frames_total, &buf), frames_total);
+        for (1..sidrig.MAX_DUST) |i| {
+            try drack.arm(i, &bank, 0, .interpolate);
+            drack.slots[i].pushNoteOn(@intCast(49 + i * 4), 1);
+        }
+        Stage.line("DUST: 4 slots (12 voices)", Dust.run(drack, frames_total, &buf), frames_total);
+    }
 
     std.debug.print("\nbench: every armed stage is the REAL code path the mixer runs.\n", .{});
 }
@@ -4154,7 +4315,7 @@ fn blockPaste(sess: *Session, st: *hud.State, mix: bool) bool {
 fn blockStamp(st: *const hud.State) i16 {
     const col = st.cursorCol();
     if (blockDoc(st, col) == .sw) return st.stampForSw();
-    return @intCast(st.stampFor(patedit.kindOf(st.cursor_chan, st.sid_mask)));
+    return @intCast(st.stampForChan(st.cursor_chan));
 }
 
 /// The in-place verbs: everything that rewrites the marked cells and
@@ -8991,6 +9152,7 @@ fn itJamIns(st: *const hud.State) ?u8 {
 /// lane). Shared by the instruments page and the pattern page's JAM
 /// mode; non-kitty terminals get the timed auto-off.
 fn jamPianoOn(
+    sess: *Session,
     st: *hud.State,
     rig: *swrig.SidRig,
     player_inst: ?*pl.Player,
@@ -8999,6 +9161,22 @@ fn jamPianoOn(
     semi: u8,
 ) void {
     const swn = jamNoteVal(st.jam_octave, semi);
+    // XIII — THE SLOT SELECTOR IS THE JAM (DESIGN-DUST §6.1). On the
+    // grid the CURSOR'S COLUMN names the instance, so JAM mode over a
+    // SYN column plays THAT slot and not the rack's selection: you
+    // always hear the real thing — that slot, its patch, its strip, its
+    // place in the room. (The instruments page has no DUST section
+    // until the editor faces land, so this is the pattern page's rule
+    // and the whole of it for now.)
+    if (st.page() == .pattern) {
+        if (st.dustSlotOf(st.cursor_chan)) |slot| {
+            if (sess.dust) |rack| {
+                rack.slots[slot].pushNoteOn(itJamNote(swn), 0);
+                if (!kitty) jam_hold[swn] = st.frame_no + 20;
+                return;
+            }
+        }
+    }
     if (itJamIns(st)) |ins_code| {
         if (player_inst) |p| {
             p.jamPush(true, itJamNote(swn), ins_code);
@@ -9015,16 +9193,30 @@ fn jamPianoOn(
 /// the entry just stamped). `hold` = auto-off deadline in frames
 /// (null: the kitty release fan-out gates it off).
 fn previewEntry(
+    sess: *Session,
     st: *hud.State,
     rig: *swrig.SidRig,
     player_inst: ?*pl.Player,
     jam_hold: *[96]u64,
+    chan: usize,
     kind: patedit.ColKind,
     it_note: u8,
     hold: ?u64,
 ) void {
     const swn = swhy.mapNote(it_note); // jam_hold speaks SW note numbers
     switch (kind) {
+        // XIII — THE SLOT SELECTOR IS THE JAM (DESIGN-DUST §6.1): on
+        // the grid the CURSOR'S COLUMN names the instance, so a typed
+        // note is heard on the very slot that will play it, through its
+        // own strip, in its own place in the room. There is no jam
+        // instance anywhere in DUST, and this is why there needs to be
+        // none.
+        .syn => {
+            const rack = sess.dust orelse return;
+            const slot = st.dustSlotOf(chan) orelse return;
+            rack.slots[slot].pushNoteOn(it_note, 0); // 0 = the slot's own patch
+            if (hold) |hf| jam_hold[swn] = st.frame_no + hf;
+        },
         .sd => {
             const stamp = st.stampFor(.sd);
             if (stamp == 0 or !st.jam_ready) return;
@@ -9068,7 +9260,7 @@ fn editTarget(st: *const hud.State, sess: *const Session) EditTarget {
     if (row >= pat.rows) return .none;
     return .{ .cell = .{
         .row = row,
-        .kind = patedit.kindOf(st.cursor_chan, st.sid_mask),
+        .kind = st.colKindOf(st.cursor_chan),
     } };
 }
 
@@ -9367,7 +9559,7 @@ fn applyCellWrite(
     }
     armSendUnit(sess, st, kind, w.cell);
     if (w.preview) |n|
-        previewEntry(st, rig, player_inst, jam_hold, kind, n, hold);
+        previewEntry(sess, st, rig, player_inst, jam_hold, st.cursor_chan, kind, n, hold);
 }
 
 /// M33 — WRITING A SEND ARMS ITS UNIT. The console's own rule (dialing
@@ -9493,7 +9685,7 @@ fn applyUndoRecord(
                     st.cursor_chan = c.chan;
                     st.cursor_field = patedit.clampIdx(
                         st.cursor_field,
-                        patedit.kindOf(c.chan, st.sid_mask),
+                        st.colKindOf(c.chan),
                         st.col_view.fieldCap(),
                     );
                 },
@@ -10168,6 +10360,7 @@ fn sessFileMode(sess: *const Session) hud.FileMode {
         sess.proj != null,
         sess.rig.activeCount() > 0,
         sess.swi_pool.count(),
+        sess.rig.dustCount() > 0, // XIII: an armed slot IS a duet
     );
 }
 
@@ -10271,6 +10464,9 @@ fn insJump(sess: *Session, st: *hud.State) bool {
         .cell => |t| switch (t.kind) {
             .it => .it,
             .sd => .sd,
+            // XIII: a SYN ins is a PATCH ADDRESS, and the rack has no
+            // D## section to jump to until the editor faces land
+            .syn => return false,
         },
     };
     // the INS field only — every other stop on the walk is somebody
@@ -10895,6 +11091,17 @@ const Session = struct {
     /// the persistent engine (chips outlive content reloads) — the
     /// gate mask lives on it, so the mask composer needs the pointer
     engine_inst: ?*sid_eng.SidEngine = null,
+    /// DUST (XIII) — THE PATCH BANK. Thirty-two slots, all of them
+    /// existing from the first frame (the slot law), every blank one
+    /// the DEFAULT PATCH. The audio thread reads it LIVE through a
+    /// pointer, never a copy (THE STALE JAM, s44), which is why it
+    /// lives here and not inside the rack.
+    dust_bank: [dustm.PATCHES]dustm.Patch = @splat(dustm.defaultPatch()),
+    /// ... and the reSID side: four instances' worth of buffers, so it
+    /// lives on the HEAP like the FX rack, and it is only ever built
+    /// when a slot is actually armed. BORN UNARMED means born
+    /// UNALLOCATED too.
+    dust: ?*dustrack.DustRack = null,
     /// THE UNDO HISTORY (session 23), one logical stack per TARGET. It
     /// belongs to the session and not to hud.State because it is about
     /// the DOCUMENT, not the view — and because a headless dump builds
@@ -11146,6 +11353,12 @@ fn buildGraph(
         // hybrid/co-play: the player renders the engine inside its spans
         audio.active_sid = if (sess.hybridOn() or sess.coplay != null) null else engine;
     }
+    // XIII — DUST: one reSID instance per ARMED slot, built HERE (the
+    // device is stopped through this cycle; reSID's FIR setup
+    // allocates). Nothing is created for a session that arms nothing,
+    // which is the born-unarmed law made structural rather than
+    // promised.
+    try wireDust(allocator, sess);
     // M17: the whole audio graph joins the room — the engine's chip
     // faders and the MASTER chain read the same Room the player does,
     // and the callback runs the chain after both renderers.
@@ -11183,6 +11396,49 @@ fn buildGraph(
     publishMixMasks(sess);
 }
 
+/// XIII — ARM THE DUST SLOTS the rig asks for, and park the rest. Runs
+/// inside the device-stopped cycle (buildGraph's own), which is the one
+/// place a reSID instance may be constructed or destroyed.
+///
+/// The rack is allocated on FIRST ARM and kept for the session (the
+/// FxRack's rule: a megabyte of chip state is not worth rebuilding for
+/// a file open), so a session that never arms a slot never allocates
+/// one. Out of memory is not fatal: no rack means no DUST, and the SYN
+/// columns simply stay silent.
+fn wireDust(allocator: std.mem.Allocator, sess: *Session) !void {
+    const want = sess.rig.dustCount() > 0;
+    if (want and sess.dust == null) {
+        const r = allocator.create(dustrack.DustRack) catch return;
+        r.* = dustrack.DustRack.init(SAMPLE_RATE);
+        sess.dust = r;
+    }
+    const rack = sess.dust orelse return;
+    for (0..sidrig.MAX_DUST) |s| {
+        if (sess.rig.dust[s].on) {
+            rack.arm(
+                s,
+                &sess.dust_bank,
+                sess.rig.dust[s].patch,
+                sess.rig.quality,
+            ) catch rack.park(s);
+        } else rack.park(s);
+    }
+    rack.enabled.store(rack.anyOn(), .release);
+    // the PLAYER points at the pure slots (it never learns what reSID
+    // is) and renders the rack inside its own spans
+    if (sess.player_inst) |p| {
+        for (0..sidrig.MAX_DUST) |s|
+            p.dust[s] = if (rack.on[s]) &rack.slots[s] else null;
+        p.dust_mask = sess.rig.dustMask();
+        if (rack.anyOn()) {
+            p.dust_render_fn = dustrack.DustRack.renderFn;
+            p.dust_render_ctx = rack;
+        } else {
+            p.dust_render_fn = null;
+        }
+    }
+}
+
 /// Undo buildGraph: unhook the callback, silence the SID, free the
 /// players. Call ONLY with the audio device stopped. Content stays.
 fn teardownGraph(
@@ -11218,6 +11474,14 @@ fn teardownGraph(
     rig.jam.chords_src = null;
     rig.jam.chord_bases_src = null;
     rig.setMode(.off); // the boot default; build/pageTransitions re-raise
+    // XIII: the DUST slots go silent with everything else. The rack
+    // SURVIVES the cycle (it is the session's, like the FX rack) but
+    // its instances are re-armed by the next `wireDust`, and nothing
+    // may render between the two.
+    if (sess.dust) |d| {
+        d.enabled.store(false, .release);
+        d.resetAll();
+    }
     if (sid_ok) engine.resetAll(); // no held gates survive into the next song
     engine.enabled.store(false, .release);
     if (sess.coplay) |cp| allocator.destroy(cp);
@@ -13023,6 +13287,7 @@ fn syncRigToState(st: *hud.State, sess: *const Session) void {
     // exactly as it was.
     st.rig = sess.rig;
     st.sid_mask = st.rig.sdMask();
+    st.syn_mask = st.rig.dustMask(); // XIII: the armed DUST slots' columns
     st.sid_voice_chan = @splat(@splat(sidrig.UNBOUND));
     if (sess.module != null) {
         for (st.rig.chips, 0..) |c, ci| st.sid_voice_chan[ci] = c.chans;
@@ -14370,6 +14635,79 @@ fn cycleChipModel(
     }
 }
 
+/// XIII — ARM OR PARK A DUST SLOT. The chips' own switch, one kind of
+/// inventory over: reversible in both directions (a parked slot's
+/// column keeps every byte), so it needs a receipt and never a gate.
+///
+/// STRICT DUET, BOTH DOORS (DESIGN-DUST ruling 4). Every refusal names
+/// the shape that works, because a switch that says nothing is a bug
+/// report waiting to be filed:
+///
+///   [SWM] / [CO] — the module owns the chips and the tracks; DUST is
+///                  the duet's own instrument and there is nowhere in
+///                  a `.swm` to put a patch bank.
+///   [IT]         — a bare Impulse song has nowhere to SAVE the bank
+///                  either. SAVE AS a project and the slots are there.
+///   IT CHANNELS  — the fixed home is CH49-CH52, so the IT side caps at
+///                  48 while any slot is armed (the chips' own law,
+///                  four columns lower).
+fn cycleDustSlot(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    engine: *sid_eng.SidEngine,
+    rig: *swrig.SidRig,
+    sid_ok: bool,
+    audio_ok: *bool,
+    slot: usize,
+) void {
+    var sbuf: [128]u8 = undefined;
+    if (slot >= sidrig.MAX_DUST) return;
+    const on = sess.rig.dust[slot].on;
+    if (!on) {
+        // the two shape refusals, in the order a session can hit them
+        if (sess.sw_module != null) {
+            st.setStatus("DUST is the duet's own synth - a SID-Wizard module " ++
+                "brings its own chips and has nowhere to keep a patch");
+            return;
+        }
+        if (sess.module == null) {
+            st.setStatus("DUST needs a song to put its notes in - NEW makes a duet");
+            return;
+        }
+        if (sessFileMode(sess) == .it) {
+            st.setStatus("[IT] is a bare Impulse song - DUST's patches live in " ++
+                "the .zon, so SAVE AS a project (or NEW) first");
+            return;
+        }
+    }
+    var new = sess.rig;
+    new.setDust(slot, !on) catch |e| {
+        st.setStatus(switch (e) {
+            error.ItChannelsOverCap => std.fmt.bufPrint(&sbuf, "SYN{d}: needs " ++
+                "IT CHANNELS <= {d} (SYN1-4 live on CH49-CH52)", .{
+                slot + 1, sidrig.IT_CAP_DUST,
+            }) catch "refused",
+            else => std.fmt.bufPrint(&sbuf, "SYN{d}: a SID voice is bound to " ++
+                "CH{d} - MOVE SIDS HOME first", .{ slot + 1, sidrig.DUST_BASE + slot + 1 }) catch "refused",
+        });
+        return;
+    };
+    applyRig(allocator, sess, st, engine, rig, sid_ok, audio_ok, new);
+    if (!on) {
+        st.setStatus(std.fmt.bufPrint(&sbuf, "SYN{d} ON - a whole SID for one " ++
+            "voice, on CH{d}" ++ widgets.DOT ++ "patch D{X:0>2}" ++ widgets.DOT ++ "IT cap {d}", .{
+            slot + 1,
+            sidrig.DUST_BASE + slot + 1,
+            @as(usize, sess.rig.dust[slot].patch) + 1,
+            sess.rig.itCap(),
+        }) catch "SYN on");
+    } else {
+        st.setStatus(std.fmt.bufPrint(&sbuf, "SYN{d} OFF - its column is parked, " ++
+            "not deleted (switch on to get it back)", .{slot + 1}) catch "SYN off");
+    }
+}
+
 /// THE SAMPLING KNOB, one step (s64, m64's ask). Rig-wide, and the
 /// cheapest switch on the page to apply: reSID keeps every register,
 /// envelope and oscillator across `set_sampling_parameters` — only its
@@ -14726,6 +15064,16 @@ fn projNav(
                 1,
                 true, // ENTER walks whole stops, as it always has
             ),
+            .syn0, .syn1, .syn2, .syn3 => cycleDustSlot(
+                allocator,
+                sess,
+                st,
+                engine,
+                rig,
+                sid_ok,
+                audio_ok,
+                projview.widSyn(id).?,
+            ),
             .quality => stepQuality(sess, st, engine, sid_ok, audio_ok, 1),
             .export_wav => openExportPopup(sess, st),
             .export_swm => switch (swmVerb(sess)) {
@@ -14947,6 +15295,19 @@ fn projNav(
                 audio_ok,
                 if (cy.delta >= 0) 1 else -1,
             ),
+            // XIII: an ARM switch has two stops, so either direction is
+            // the same flip — the LSDJ rule (s59) says it must answer
+            // SHIFT+arrows all the same, and it does.
+            .syn0, .syn1, .syn2, .syn3 => cycleDustSlot(
+                allocator,
+                sess,
+                st,
+                engine,
+                rig,
+                sid_ok,
+                audio_ok,
+                projview.widSyn(cy.id).?,
+            ),
             else => {},
         },
     }
@@ -15030,6 +15391,13 @@ fn runSession(
     // reload stops the device before touching them (applyOpen)
     try buildGraph(allocator, sess, engine, rig, sid_ok);
     defer teardownGraph(allocator, sess, engine, rig, sid_ok);
+    // the DUST rack outlives every content swap (the FX rack's rule),
+    // so it is freed with the SESSION and not with the graph
+    defer if (sess.dust) |d| {
+        d.deinit();
+        allocator.destroy(d);
+        sess.dust = null;
+    };
     // loop-local mirrors of the graph — refreshed after every applyOpen
     var player_inst: ?*pl.Player = sess.player_inst;
     var sw_player: ?*swplayer.SwPlayer = sess.sw_player;
@@ -15947,7 +16315,7 @@ fn runSession(
                     {
                         if (k.event != .Press) continue; // Repeat = held note
                         const semi = jamSemitone(std.ascii.toLower(k.sequence[0])).?;
-                        jamPianoOn(&st, rig, player_inst, &jam_hold, st.kitty, semi);
+                        jamPianoOn(sess, &st, rig, player_inst, &jam_hold, st.kitty, semi);
                         continue;
                     }
                     // pattern page (the editor, m64's session-11 model):
@@ -15981,7 +16349,7 @@ fn runSession(
                         } else if (st.ins_sel < st.insCount()) {
                             if (jamSemitone(std.ascii.toLower(ch))) |semi| {
                                 if (k.event != .Press) continue; // held note
-                                jamPianoOn(&st, rig, player_inst, &jam_hold, st.kitty, semi);
+                                jamPianoOn(sess, &st, rig, player_inst, &jam_hold, st.kitty, semi);
                                 continue;
                             }
                         }
@@ -16775,6 +17143,12 @@ fn runSession(
             if (dl.* != 0 and st.frame_no >= dl.*) {
                 rig.jam.pushNoteOff(@intCast(note));
                 if (player_inst) |p| p.jamPush(false, itJamNote(@intCast(note)), 0);
+                // ... and every DUST slot (XIII): the ring compares the
+                // note against the one it is holding, so a release for
+                // somebody else's key is free and harmless
+                if (sess.dust) |d| {
+                    for (&d.slots) |*sl| sl.pushNoteOff(itJamNote(@intCast(note)));
+                }
                 dl.* = 0;
             }
         }
@@ -17063,6 +17437,21 @@ fn runSession(
                                 exact = true;
                             }
                         }
+                    } else if (st.dustSlotOf(st.colChan(c) orelse c)) |sl| {
+                        // XIII: a SYN column's level is its own chip's
+                        // ADSR counter (the rack publishes the loudest
+                        // of the three voices) and its trigger is the
+                        // slot's own note counter — the SD column's two
+                        // signals, one synth over
+                        if (sess.dust) |d| {
+                            lvl = @as(f32, @floatFromInt(
+                                d.env_pub[sl].load(.monotonic),
+                            )) / 255.0;
+                            const t = d.slots[sl].note_trig.load(.monotonic);
+                            trig = t != prev_trig[c];
+                            prev_trig[c] = t;
+                            exact = true;
+                        }
                     } else if (st.sidLocOf(st.colChan(c) orelse c)) |l| {
                         lvl = envLevel(engine, l.chip, l.voice);
                         if (player_inst) |p| {
@@ -17128,6 +17517,9 @@ fn runSession(
             st.cursor_chan = st.colChan(st.used_chans -| 1) orelse 0;
         }
         hud.clampChanScroll(&st, cols);
+        // XIII: the cockpit's DUST rows degrade with the HEIGHT, and
+        // the key path must resolve the same rung the draw path did
+        st.proj_h = rows;
         // ... and the console's own, for the same reason one page over
         mixerview.clampMixScroll(&st, cols);
         fxview.clampScroll(&st, cols);
@@ -17175,7 +17567,7 @@ fn runSession(
         // per-kind LAST instrument memory follows the rack selection
         st.cursor_field = patedit.clampIdx(
             st.cursor_field,
-            patedit.kindOf(st.cursor_chan, st.fieldMask()),
+            patedit.kindOf(st.cursor_chan, st.fieldMask(), 0),
             st.col_view.fieldCap(), // ^W narrowed the face under the cursor
         );
         st.noteInsSelection();

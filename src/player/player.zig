@@ -16,6 +16,7 @@ const itf = @import("../it/format.zig");
 const tables = @import("tables.zig");
 const swhy = @import("../sid/swhybrid.zig");
 const rig = @import("../sid/rig.zig"); // MAX_SIDS — the chip inventory's cap
+const dustm = @import("../sid/dust.zig"); // DUST (XIII) — the synth's pure core
 const patedit = @import("../ui/patedit.zig"); // movy-free: the SW-in-IT dialect decoder
 const dsp = @import("../audio/dsp.zig"); // THE ROOM (M17) — the IT-SUM stage lives here
 const fxm = @import("../audio/fx.zig"); // THE SEND FX (M32) — the buses a strip feeds
@@ -532,6 +533,23 @@ pub const Player = struct {
     sid_fetch_armed: bool = false, // stage A done for the upcoming row
     tick_was_new_row: bool = false,
 
+    // ---- XIII: DUST, the DUET-native SID synth (all null/0 = no DUST).
+    //
+    // A slot is a WHOLE reSID instance and a whole pattern column, so
+    // unlike the hybrid there is no voice map: slot s IS channel
+    // `rig.DUST_BASE + s`. The pointers are to PURE `dust.Slot` state
+    // (the rack that owns the chips lives on the other side of the
+    // render hook, so this file stays reSID-free), and the notes are
+    // dispatched from `dustTick` at the row's own tick boundary — the
+    // same clock, the same sample, as a PCM note on the row beside it.
+    dust: [rig.MAX_DUST]?*dustm.Slot = @splat(null),
+    dust_mask: u64 = 0, // bit per pattern channel that is an armed slot
+    /// Renders the DUST rack into a span; called wherever the SID
+    /// engine's own hook is, so held notes ring while the transport is
+    /// stopped and the keyboard's jam is heard at the span head.
+    dust_render_fn: ?*const fn (ctx: *anyopaque, out: []f32) void = null,
+    dust_render_ctx: *anyopaque = undefined,
+
     // ---- M8 co-playback: the SWM transport fired from tracker ticks
     // (fn null = none). The SW player's 50 Hz PAL frame IS the tracker
     // tick here — at 125 BPM x speed 6 that is bit-authentic 50 Hz, and
@@ -701,6 +719,10 @@ pub const Player = struct {
         const sid_voice_chan = self.sid_voice_chan;
         const sid_render_fn = self.sid_render_fn;
         const sid_render_ctx = self.sid_render_ctx;
+        const dust_slots = self.dust;
+        const dust_mask = self.dust_mask;
+        const dust_render_fn = self.dust_render_fn;
+        const dust_render_ctx = self.dust_render_ctx;
         const swm_call_fn = self.swm_call_fn;
         const swm_call_ctx = self.swm_call_ctx;
         const swm_fspeed = self.swm_fspeed;
@@ -719,6 +741,10 @@ pub const Player = struct {
         self.sid_voice_chan = sid_voice_chan;
         self.sid_render_fn = sid_render_fn;
         self.sid_render_ctx = sid_render_ctx;
+        self.dust = dust_slots;
+        self.dust_mask = dust_mask;
+        self.dust_render_fn = dust_render_fn;
+        self.dust_render_ctx = dust_render_ctx;
         // room_seen resets to maxInt with init, forcing a fresh loadRoom
         self.room = room;
         self.room_gen = room_gen;
@@ -733,6 +759,14 @@ pub const Player = struct {
         self.swm_fspeed = swm_fspeed;
         for (sids) |maybe| {
             if (maybe) |hs| hs.hardReset();
+        }
+        // ... and every DUST slot: a rewind is silence, and a held note
+        // that survived it would ring over the first bar forever. The
+        // REQUEST, not the write — `restart` can be called from the UI
+        // thread (reset_request's own road), and a register write there
+        // would race the rack's render.
+        for (dust_slots) |maybe| {
+            if (maybe) |sl| sl.reset_request.store(true, .release);
         }
         self.playing.store(was_playing, .release);
     }
@@ -933,6 +967,7 @@ pub const Player = struct {
                 }
             }
             if (self.sid_render_fn) |f| f(self.sid_render_ctx, span, tp);
+            if (self.dust_render_fn) |f| f(self.dust_render_ctx, span);
             frame += n;
             self.jam_tick_left -= @intCast(n);
         }
@@ -990,8 +1025,13 @@ pub const Player = struct {
             // SID renders inside (jam lanes fire, release tails ring)
             if (self.anyJamVoice()) {
                 self.renderIdleJam(out);
-            } else if (self.sid_render_fn) |f| {
-                f(self.sid_render_ctx, out, self.tapsAt(0, out.len / 2));
+            } else {
+                if (self.sid_render_fn) |f|
+                    f(self.sid_render_ctx, out, self.tapsAt(0, out.len / 2));
+                // DUST rings on through a stop, and the keyboard plays
+                // it there: the SLOT SELECTOR IS THE JAM (DESIGN-DUST
+                // §6.1), so this path is the jam's whole audio road.
+                if (self.dust_render_fn) |f| f(self.dust_render_ctx, out);
             }
             return;
         }
@@ -1004,6 +1044,7 @@ pub const Player = struct {
                 if (self.ended) break;
                 self.updateVoices();
                 self.sidTick();
+                self.dustTick();
                 self.samples_until_tick = self.nextTickSamples();
                 if (self.swm_call_fn) |f| {
                     // SWM co-playback, call 0: the full player tick rides
@@ -1119,6 +1160,33 @@ pub const Player = struct {
 
     inline fn isSidChan(self: *const Player, chan: usize) bool {
         return (self.sid_mask >> @intCast(chan)) & 1 != 0;
+    }
+
+    /// XIII: an ARMED DUST slot's column. Its cells are the SYN
+    /// dialect — the synth reads them, the IT machine does not touch
+    /// them (no trigger, no effects, no voice), exactly as an SD column
+    /// belongs to the hybrid driver.
+    inline fn isDustChan(self: *const Player, chan: usize) bool {
+        return (self.dust_mask >> @intCast(chan)) & 1 != 0;
+    }
+
+    /// One tracker tick for the DUST slots. Unlike the hybrid there is
+    /// no spread to mirror: DUST has no raster and no hard-restart
+    /// frames to spend (XIII.d gives it a real one), so a note lands ON
+    /// the row boundary — the same sample as the PCM note beside it.
+    ///
+    /// Runs right after `processTick`, so the row is latched and every
+    /// transport decision is already made.
+    fn dustTick(self: *Player) void {
+        if (!self.tick_was_new_row) return;
+        for (self.dust, 0..) |maybe, s| {
+            const slot = maybe orelse continue;
+            const ci = @as(usize, rig.DUST_BASE) + s;
+            if (ci >= itf.MAX_CHANNELS) continue;
+            const cell = self.channels[ci].cell;
+            if (cell.note == 0 and cell.ins == 0) continue;
+            slot.row(cell.note, cell.ins);
+        }
     }
 
     /// One tracker tick for the SID channels: SID-Wizard's tick-role
@@ -1348,6 +1416,12 @@ pub const Player = struct {
 
         for (&self.channels, 0..) |*ch, ci| {
             const cell = ch.cell;
+            // XIII: a SYN cell belongs to DUST (dustTick). Its fx
+            // column is the synth's own vocabulary (XIII.e), so not one
+            // byte of it may reach the IT effect machine — the guard is
+            // AHEAD of the SDx latch below, or an `S`-shaped DUST byte
+            // would arm a note delay on a channel that has no voice.
+            if (self.isDustChan(ci)) continue;
 
             // SDx note delay: defer everything about this cell
             if (cell.fx == fxIdx('S') and cell.fxparam >> 4 == 0xD and !repeat) {
@@ -1420,6 +1494,7 @@ pub const Player = struct {
 
     fn processLaterTick(self: *Player) void {
         for (&self.channels, 0..) |*ch, ci| {
+            if (self.isDustChan(ci)) continue; // SYN cells are DUST's
             // pending SDx trigger (SID channels: the hybrid driver runs
             // its own SDx countdown from the row-tick handoff)
             if (ch.note_delay != 0 and ch.note_delay == self.ticks_since_row) {
@@ -1433,6 +1508,7 @@ pub const Player = struct {
             }
             // SD cells are dialect, not IT effects (see processRowEffects)
             if (self.isSidChan(ci) and !sdTimeFx(ch.cell.fx)) continue;
+
             self.handleVolCol(ch, false);
             self.handleEffect(ch, false);
         }
@@ -2731,6 +2807,8 @@ pub const Player = struct {
         // SID chips render the same span: register writes from this tick
         // boundary land sample-accurately, like the engine's own lanes
         if (self.sid_render_fn) |f| f(self.sid_render_ctx, out, tp);
+        // ... and DUST's own instances, on the same boundary (XIII)
+        if (self.dust_render_fn) |f| f(self.dust_render_ctx, out);
     }
 
     /// The PCM half of a span: every channel voice + the background

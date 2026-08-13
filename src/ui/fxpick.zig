@@ -355,6 +355,9 @@ pub fn insKind(col: patedit.ColKind) ?Kind {
     return switch (col) {
         .sd => .ins_fx,
         .it => null, // IT's ins column is a number, and only a number
+        // XIII: a SYN ins is a PATCH ADDRESS — a number too, until the
+        // dust list arrives with the dialect (XIII.e)
+        .syn => null,
     };
 }
 

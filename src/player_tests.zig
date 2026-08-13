@@ -66,6 +66,16 @@ test {
     _ = @import("sid/swexport.zig"); // EXPORT SID -> .SWM (crosses it/ui/sid)
     _ = @import("sid/swiwriter.zig"); // .swi save (its tests reach into ui/)
     _ = @import("sid/rig.zig"); // THE RIG — chips, the fixed home, columns
+    _ = @import("sid/dust.zig"); // DUST (XIII) — the synth's pure core
+}
+
+// dust.zig restates the PAL clock rather than importing engine.zig (it
+// stays cImport-free so `zig build test` never links reSID). If the two
+// ever drift, every DUST note is in the wrong key.
+test "DUST's clock is the engine's clock" {
+    const dust = @import("sid/dust.zig");
+    const eng = @import("sid/engine.zig");
+    try @import("std").testing.expectEqual(eng.PAL_CLOCK, dust.PAL_CLOCK);
 }
 
 // rig.zig restates the 64 rather than importing the IT format (it stays
@@ -305,4 +315,108 @@ test "createEmpty + appendSample + a note = audible PCM" {
     var peak: f32 = 0;
     for (out) |s| peak = @max(peak, @abs(s));
     try std.testing.expect(peak > 0.05);
+}
+
+// ---- XIII.a — DUST, through the real thing --------------------------
+//
+// `dust.zig` is unit-tested on its own (it is pure); these two are the
+// SEAM: the pure core driving a REAL reSID instance, and the player
+// dispatching a SYN column's notes at the row's own tick boundary.
+// Only this test root links the chip, which is why they live here.
+
+test "DUST: an armed slot renders, an unarmed rack writes nothing at all" {
+    const std = @import("std");
+    const dustm = @import("sid/dust.zig");
+    const dustrack = @import("sid/dustrack.zig");
+    const gpa = std.testing.allocator;
+
+    var bank: [dustm.PATCHES]dustm.Patch = @splat(dustm.defaultPatch());
+    const rack = try gpa.create(dustrack.DustRack);
+    defer gpa.destroy(rack);
+    rack.* = dustrack.DustRack.init(48000);
+    defer rack.deinit();
+
+    // BORN UNARMED: enabled, nothing armed, and the buffer is untouched
+    rack.enabled.store(true, .release);
+    var out: [4800]f32 = @splat(0);
+    rack.render(out[0..]);
+    for (out) |s| try std.testing.expectEqual(@as(f32, 0), s);
+
+    // armed + a note: the default patch sounds, and it keeps sounding
+    // across spans (the chip's envelope is state, not a one-shot)
+    try rack.arm(0, &bank, 0, .interpolate);
+    rack.slots[0].pushNoteOn(61, 1); // C-5 through D01
+    var peak: f32 = 0;
+    for (0..6) |_| {
+        @memset(out[0..], 0);
+        rack.render(out[0..]);
+        for (out) |s| peak = @max(peak, @abs(s));
+    }
+    try std.testing.expect(peak > 0.05);
+
+    // ... and a note-off releases it: the tail decays toward silence
+    rack.slots[0].pushNoteOff(61);
+    var last: f32 = 0;
+    for (0..40) |_| {
+        @memset(out[0..], 0);
+        rack.render(out[0..]);
+        last = 0;
+        for (out) |s| last = @max(last, @abs(s));
+    }
+    try std.testing.expect(last < peak / 4);
+}
+
+// THE MOMENT XIII.a EXISTS FOR, as a test: a note typed on the SYN1
+// column plays DUST — dispatched by the player at the row's tick
+// boundary, rendered inside that same span — and NOTHING about it
+// reaches the IT machine (no voice, no effect, no PCM).
+test "DUST: a SYN column's note plays, and the IT side never sees it" {
+    const std = @import("std");
+    const itf = @import("it/format.zig");
+    const pl = @import("player/player.zig");
+    const sidrig = @import("sid/rig.zig");
+    const dustm = @import("sid/dust.zig");
+    const dustrack = @import("sid/dustrack.zig");
+    const gpa = std.testing.allocator;
+
+    const m = try itf.Module.createSeeded(gpa, "t");
+    defer m.deinit();
+    // a sample on channel 0 so "the IT side is silent" means something
+    var sq: [2000]i16 = undefined;
+    for (&sq, 0..) |*s, i| s.* = if ((i / 40) % 2 == 0) 20000 else -20000;
+    _ = try m.appendSample("beep", "beep.wav", 8363, 1, &sq);
+    const SYN1: usize = sidrig.DUST_BASE;
+    m.patterns[0].cells[SYN1] = .{ .note = 61, .ins = 1 }; // row 0: C-5 D01
+
+    var bank: [dustm.PATCHES]dustm.Patch = @splat(dustm.defaultPatch());
+    const rack = try gpa.create(dustrack.DustRack);
+    defer gpa.destroy(rack);
+    rack.* = dustrack.DustRack.init(48000);
+    defer rack.deinit();
+    try rack.arm(0, &bank, 0, .interpolate);
+    rack.enabled.store(true, .release);
+
+    const p = try gpa.create(pl.Player);
+    defer gpa.destroy(p);
+    p.* = pl.Player.init(m, 48000);
+    p.dust[0] = &rack.slots[0];
+    p.dust_mask = @as(u64, 1) << @intCast(SYN1);
+    p.dust_render_fn = dustrack.DustRack.renderFn;
+    p.dust_render_ctx = rack;
+    p.playing.store(true, .release);
+
+    var out: [9600]f32 = undefined;
+    var peak: f32 = 0;
+    for (0..4) |_| {
+        @memset(out[0..], 0);
+        p.render(out[0..]);
+        for (out) |s| peak = @max(peak, @abs(s));
+    }
+    try std.testing.expect(peak > 0.05);
+    // the cell is DUST's alone: the IT machine started no voice for it
+    for (&p.channels, 0..) |*ch, i| {
+        if (i == SYN1) try std.testing.expect(!ch.v.active);
+    }
+    // and the slot really is holding the note the pattern named
+    try std.testing.expectEqual(@as(u8, 61), rack.slots[0].note);
 }

@@ -110,6 +110,14 @@ pub const Wid = enum(u8) {
     pan1,
     pan2,
     pan3,
+    /// DUST (XIII) — one ARM switch per SYN slot, in slot order. The
+    /// rows sit under the chips in SETUP because that is what they
+    /// are: rig inventory, the second kind of chip this session can
+    /// own. `docs/DESIGN-DUST.md` §5.1.
+    syn0,
+    syn1,
+    syn2,
+    syn3,
     /// THE BOUNCE (M18): the song leaves the room as audio — opens
     /// the popup ^E owns, beside the SOUNDS switch.
     export_wav,
@@ -128,6 +136,17 @@ pub fn chipWid(i: usize) Wid {
 pub fn panWid(i: usize) Wid {
     return @enumFromInt(@intFromEnum(Wid.pan0) + @as(u8, @intCast(i)));
 }
+/// DUST slot `i`'s ARM switch.
+pub fn synWid(i: usize) Wid {
+    return @enumFromInt(@intFromEnum(Wid.syn0) + @as(u8, @intCast(i)));
+}
+/// Which DUST slot a widget belongs to, or null.
+pub fn widSyn(id: u8) ?usize {
+    const s0 = @intFromEnum(Wid.syn0);
+    if (id >= s0 and id < s0 + sidrig.MAX_DUST) return id - s0;
+    return null;
+}
+
 /// Which chip a widget belongs to, or null when it is not a chip row.
 pub fn widChip(id: u8) ?usize {
     const c0 = @intFromEnum(Wid.chip0);
@@ -162,6 +181,11 @@ pub fn hiddenMask(st: *const hud.State) u32 {
             m |= @as(u32, 1) << @intCast(i);
         if (w.id == @intFromEnum(Wid.export_swm) and
             !(st.module != null and st.sidChanCount() > 0))
+            m |= @as(u32, 1) << @intCast(i);
+        // XIII: DUST is STRICT DUET — the rows are not drawn in the
+        // `[SWM]`/`[CO]` shapes, nor at a height the ladder could not
+        // afford them at, so they must not be focusable there either
+        if (widSyn(w.id) != null and synRows(st) == 0)
             m |= @as(u32, 1) << @intCast(i);
         const ci = widChip(w.id) orelse continue;
         // X.3: the file's count is the rail — a row past it is not a
@@ -257,6 +281,12 @@ pub const FORM_WIDGETS = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.pan2), .kind = .cycle, .row = 9, .col = 1 },
     .{ .id = @intFromEnum(Wid.chip3), .kind = .cycle, .row = 10, .col = 0 },
     .{ .id = @intFromEnum(Wid.pan3), .kind = .cycle, .row = 10, .col = 1 },
+    // ... and DUST's four slots under them (XIII). Same table, same
+    // walk: a SYN slot is a chip you cannot buy anywhere else.
+    .{ .id = @intFromEnum(Wid.syn0), .kind = .cycle, .row = 11, .col = 0 },
+    .{ .id = @intFromEnum(Wid.syn1), .kind = .cycle, .row = 11, .col = 1 },
+    .{ .id = @intFromEnum(Wid.syn2), .kind = .cycle, .row = 11, .col = 2 },
+    .{ .id = @intFromEnum(Wid.syn3), .kind = .cycle, .row = 11, .col = 3 },
 };
 
 /// SWM-only sessions: no IT fields to edit — the cockpit is the same
@@ -342,11 +372,18 @@ pub const Layout = struct {
 };
 
 pub fn layout(h: usize, shape: Shape, chip_rows: usize) Layout {
+    return layoutRows(h, shape, chip_rows, 0);
+}
+
+/// ... and with DUST's own rows under the chips (XIII). `syn_rows` is 0
+/// in every shape that cannot arm a slot, which is what keeps the
+/// pre-DUST page exactly where it was on every height.
+pub fn layoutRows(h: usize, shape: Shape, chip_rows: usize, syn_rows: usize) Layout {
     var chapters = true; // the SONG rule
     var air: usize = 1; // the blank BELOW a rule (m64's s60 ask)
     var lead: usize = 1; // ... and the one ABOVE it (m64's s40 ask)
     while (true) {
-        const l = build(shape, chip_rows, chapters, lead, air);
+        const l = build(shape, chip_rows + syn_rows, chapters, lead, air);
         if (l.last + 4 <= h) return l;
         if (chapters) {
             chapters = false;
@@ -400,7 +437,43 @@ fn build(shape: Shape, chip_rows: usize, chapters: bool, lead: usize, air: usize
 /// disagree about where the page ends.
 pub fn layoutFor(st: *const hud.State, h: usize) Layout {
     if (st.module == null) return layout(h, .swm, fileOwnedChips(st) orelse 1);
-    return layout(h, .duet, fileOwnedChips(st) orelse sidrig.MAX_SIDS);
+    return layoutRows(
+        h,
+        .duet,
+        fileOwnedChips(st) orelse sidrig.MAX_SIDS,
+        synRowsFor(st, h),
+    );
+}
+
+/// HOW MANY SYN ROWS THIS SESSION'S SETUP TABLE WANTS (XIII): one for
+/// the four switches, and one more for the sentence that only exists
+/// while a slot is armed. NONE outside a duet — DUST is STRICT DUET
+/// (ruling 4), and a row that could only ever refuse is furniture. The
+/// refusal still exists on the door you CAN reach (`cycleDustSlot`),
+/// where it can name the shape that works.
+fn synWant(st: *const hud.State) usize {
+    if (st.module == null or st.swm != null) return 0;
+    return if (st.rig.dustCount() > 0) 2 else 1;
+}
+
+/// ... and how many it can AFFORD at this height. THE LADDER, one rung
+/// longer (s60's own philosophy: the page is laid out RICH and
+/// DEGRADES): the sentence goes first, then the switch row, and at the
+/// 80x24 floor — which m64 ruled is a floor we survive, not one we
+/// design for — the cockpit is exactly the page it was before DUST.
+/// `hiddenMask` reads the same number, so a switch that is not DRAWN
+/// can never be FOCUSED either.
+pub fn synRowsFor(st: *const hud.State, h: usize) usize {
+    var want = synWant(st);
+    const chips = fileOwnedChips(st) orelse sidrig.MAX_SIDS;
+    while (want > 0) : (want -= 1) {
+        if (layoutRows(h, .duet, chips, want).last + 4 <= h) return want;
+    }
+    return 0;
+}
+
+pub fn synRows(st: *const hud.State) usize {
+    return synRowsFor(st, st.proj_h);
 }
 
 /// THE FREE BAND — the text rows the wordmark may stand in: everything
@@ -592,7 +665,7 @@ fn focusedWid(st: *const hud.State) ?Wid {
 /// to 29 and changes the export target from .swm to .sws — if the
 /// cockpit doesn't say so on the line where you flicked the switch, you
 /// find out from a refusal three weeks later.
-fn drawSids(c: *TextCanvas, st: *const hud.State, buf: []u8, y0: usize) void {
+fn drawSids(c: *TextCanvas, st: *const hud.State, buf: []u8, y0: usize, syn_n: usize) void {
     const fw = focusedWid(st);
     // X.3 — WHO OWNS THE COUNT (s58). A SW module names its own chips,
     // so in [SWM] and [CO] the rows are the FILE's: no on/off switch (a
@@ -671,9 +744,34 @@ fn drawSids(c: *TextCanvas, st: *const hud.State, buf: []u8, y0: usize) void {
         }
     }
 
+    // ---- DUST's four slots (XIII), under the chips ------------------
+    // A SYN slot is a WHOLE reSID instance driven from software, so it
+    // is rig inventory and it lives in the rig's own table. One switch
+    // per row: the type column is fixed text until a second engine
+    // exists, and the last column says the same thing a chip's does —
+    // which pattern column the slot owns.
+    if (syn_n > 0) {
+        // ONE ROW, FOUR SWITCHES. A slot has exactly one fact of its
+        // own to switch (armed or parked — the SOUND is in the patch,
+        // the MIX is on the strip), and four rows of one switch each
+        // would cost the 80x24 floor its FILES chapter. The cap is
+        // still visible without hunting for it, which is why the
+        // parked ones are drawn at all.
+        const y = y0 + 1 + sidrig.MAX_SIDS;
+        c.putStr(X, y, "DUST", theme.sid_hdr, theme.bg);
+        var sbuf: [8]u8 = undefined;
+        for (0..sidrig.MAX_DUST) |i| {
+            const x = VAL_X + i * 15;
+            const on = st.rig.dust[i].on;
+            c.putStr(x, y, std.fmt.bufPrint(&sbuf, "SYN{d}", .{i + 1}) catch "SYN?", if (on) theme.chan_hdr else theme.text_dim, theme.bg);
+            widgets.button(c, x + 5, y, if (on) "ON  " else "off ", fw == synWid(i));
+        }
+    }
+
     // the arithmetic line, sized to survive the 80-column floor whole —
     // the last fact used to fall off the edge there (s40)
     const n = st.rig.activeCount();
+    const dust_n0 = st.rig.dustCount();
     if (owned) |cn| {
         // the file-owned sentence answers the questions THIS shape has:
         // how many chips, where they came from, and what the other half
@@ -693,7 +791,12 @@ fn drawSids(c: *TextCanvas, st: *const hud.State, buf: []u8, y0: usize) void {
         putJoined(c, X + 2, y0 + cn + 1, s, theme.text_dim);
         return;
     }
-    const s = if (n == 0)
+    const s = if (n == 0 and dust_n0 > 0)
+        // a session with a SYN slot HAS a SID — just not a
+        // SID-Wizard one, which is what this row is a list of
+        std.fmt.bufPrint(buf, "{d} PCM columns" ++ DOT ++ "no SID-Wizard chip" ++ DOT ++
+            "switch one on for three more voices", .{st.rig.it_channels}) catch ""
+    else if (n == 0)
         std.fmt.bufPrint(buf, "{d} PCM columns, no SID half" ++ DOT ++
             "switch a chip on to get three voices", .{st.rig.it_channels}) catch ""
     else if (n == 1)
@@ -707,7 +810,29 @@ fn drawSids(c: *TextCanvas, st: *const hud.State, buf: []u8, y0: usize) void {
             st.rig.it_channels,  st.rig.sdChanCount(), n,
             swExt(n),            swInstCap(n),         st.rig.itCap(),
         }) catch "";
-    putJoined(c, X + 2, y0 + 5, s, theme.text_dim);
+    // ... and the DUST sentence only when the ladder KEPT its row: at a
+    // height that dropped it, these two lines would land on the FILES
+    // chapter below
+    const dust_n = if (syn_n >= 2) dust_n0 else 0;
+    if (dust_n > 0) {
+        // the SYN half gets its own sentence when it exists, because
+        // the chips' arithmetic line has no room left and because what
+        // a slot IS deserves saying once: a whole SID for one voice.
+        // ITS OWN BUFFER: `s` above is a slice INTO `buf`, so
+        // formatting over it here would print this line twice.
+        var dbuf: [160]u8 = undefined;
+        // sized to survive the 80-column floor WHOLE (the arithmetic
+        // line's own rule, s40): the cap is the price a slot charges,
+        // so it is the fact that earns the last words
+        const ds = std.fmt.bufPrint(&dbuf, "{d} SYN column{s}" ++ DOT ++
+            "a whole SID each, driven by software" ++ DOT ++ "IT cap {d}", .{
+            dust_n, plural(dust_n), st.rig.itCap(),
+        }) catch "";
+        putJoined(c, X + 2, y0 + 2 + sidrig.MAX_SIDS, ds, theme.text_dim);
+        putJoined(c, X + 2, y0 + 3 + sidrig.MAX_SIDS, s, theme.text_dim);
+        return;
+    }
+    putJoined(c, X + 2, y0 + 1 + sidrig.MAX_SIDS + syn_n, s, theme.text_dim);
 }
 
 /// Non-empty cells sitting in a parked chip's columns.
@@ -759,7 +884,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         // which is the wrong answer the moment a .sws is open (real
         // multi-SID rigs mix a 6581 with an 8580 on purpose)
         sectionRule(c, L.setup_rule, " SETUP ");
-        drawSids(c, st, &buf, L.sids);
+        drawSids(c, st, &buf, L.sids, synRowsFor(st, h));
         sectionRule(c, L.files_rule, " FILES ");
         drawSwmInfo(c, st, &buf, L.files);
         // the PROJECT row sits in FILES here too (s60) — it names the
@@ -836,7 +961,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     }
 
     sectionRule(c, L.setup_rule, " SETUP ");
-    drawSids(c, st, &buf, L.sids);
+    drawSids(c, st, &buf, L.sids, synRowsFor(st, h));
 
     sectionRule(c, L.files_rule, " FILES ");
 
@@ -908,6 +1033,22 @@ fn drawFieldHint(c: *TextCanvas, st: *const hud.State, buf: []u8) void {
     c.putStr(X + 2, c.h - 3, hint[0..@min(hint.len, c.w -| (X + 2))], theme.text, theme.bg);
 }
 
+/// XIII — the ARM switch's own line: what a DUST slot is, which
+/// column it takes, and (while it is off) what it will cost.
+fn synHint(st: *const hud.State, buf: []u8) []const u8 {
+    const i = widSyn(@intFromEnum(focusedWid(st) orelse return "")) orelse return "";
+    if (st.rig.dust[i].on) {
+        return std.fmt.bufPrint(buf, "SYN{d}: a whole SID driven by software, " ++
+            "playing patch D{X:0>2} on CH{d} - off parks the column, keeps the notes", .{
+            i + 1, @as(usize, st.rig.dust[i].patch) + 1, sidrig.DUST_BASE + i + 1,
+        }) catch "SYN: DUST's own column";
+    }
+    return std.fmt.bufPrint(buf, "SYN{d}: arm DUST here - one whole SID for one " ++
+        "voice, on CH{d}; the IT side then caps at {d}", .{
+        i + 1, sidrig.DUST_BASE + i + 1, sidrig.IT_CAP_DUST,
+    }) catch "SYN: arm a DUST slot";
+}
+
 /// Does this session HAVE a SID half — armed chips of its own, or a
 /// loaded module? Several hints describe what the SID side does with a
 /// number, and in `[IT]` there is no SID side to describe.
@@ -924,6 +1065,10 @@ fn fieldHint(st: *const hud.State, buf: []u8) ?[]const u8 {
         .new => "NEW: a fresh untitled DUET - PCM channels + a SID chip, saves as .zon project",
         .new_it => "NEW IT: a fresh Impulse Tracker song - pure PCM, no chips, SAVE writes the .it",
         .new_swm => "NEW SW TUNE: pick .swm/.sws/.swt/.swq - 1-4 SIDs, 3-12 tracks, W01 saw-solo",
+        // XIII: what a SYN slot IS, in the one line the switch has —
+        // and it names the price, because arming one takes four IT
+        // columns away and that must never be a surprise
+        .syn0, .syn1, .syn2, .syn3 => synHint(st, buf),
         // THE MODULE'S OWN FIELDS (s79). SID-Wizard gives a tune ONE
         // 40-character line and a convention for using it, so both
         // halves say that out loud rather than pretending to be two.
@@ -1229,6 +1374,39 @@ test "layout: nothing ever reaches the hint line" {
             }
         }
     }
+}
+
+// XIII — THE DUST RUNG. Two more rows at the bottom of SETUP (the four
+// ARM switches, and the sentence that only exists while a slot is
+// armed) on a page whose 80x24 layout had exactly zero slack. So they
+// join the ladder: the sentence goes first, then the switch row, and at
+// the floor the cockpit is the page it was before the synth existed.
+test "layout: the DUST rows degrade, and the floor is the pre-DUST page" {
+    var chips: usize = 1;
+    while (chips <= sidrig.MAX_SIDS) : (chips += 1) {
+        var syn: usize = 0;
+        while (syn <= 2) : (syn += 1) {
+            var h: usize = 24;
+            while (h <= 80) : (h += 1) {
+                const l = layoutRows(h, .duet, chips, syn);
+                // the invariant that matters: with the rows the ladder
+                // ACTUALLY resolved, nothing reaches the hint line
+                if (l.last + 4 <= h) {
+                    try tst.expect(l.sids + chips + syn + 1 < l.files_rule);
+                }
+            }
+        }
+    }
+    // at the floor the block is exactly the pre-DUST one...
+    const floor = layoutRows(24, .duet, sidrig.MAX_SIDS, 0);
+    try tst.expectEqual(layout(24, .duet, sidrig.MAX_SIDS).last, floor.last);
+    // ... and it is the only rung that fits there, both rows over it
+    try tst.expect(layoutRows(24, .duet, sidrig.MAX_SIDS, 1).last + 4 > 24);
+    try tst.expect(layoutRows(24, .duet, sidrig.MAX_SIDS, 2).last + 4 > 24);
+    // a roomy terminal keeps both, and every row still clears FILES
+    const roomy = layoutRows(40, .duet, sidrig.MAX_SIDS, 2);
+    try tst.expect(roomy.last + 4 <= 40);
+    try tst.expect(roomy.sids + sidrig.MAX_SIDS + 2 + 1 < roomy.files_rule);
 }
 
 // m64's s60 ruling: a modern terminal is 30+ rows, so the page is laid

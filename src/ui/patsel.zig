@@ -49,12 +49,17 @@ pub const Grid = struct {
     rows: usize = 64,
     chans: usize = 8,
     sd_mask: u64 = 0,
+    /// The armed DUST slots (XIII). A SYN column is its own DIALECT, so
+    /// it is its own run: THE MARK cannot span the seam between it and
+    /// an IT column, for the same reason a clip refuses the other
+    /// document (XII.4). The bytes would copy; the meaning would not.
+    syn_mask: u64 = 0,
     /// The tune's own row grid (`Module.beatRows()` / `barRows()`).
     beat: u8 = 4,
     bar: u8 = 16,
 
     pub fn kindOf(self: Grid, chan: usize) ColKind {
-        return patedit.kindOf(chan, self.sd_mask);
+        return patedit.kindOf(chan, self.sd_mask, self.syn_mask);
     }
 
     pub fn fieldCount(self: Grid, chan: usize) usize {

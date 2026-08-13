@@ -98,6 +98,26 @@ const Raw = struct {
     /// int list (u16 on disk — a u8 slice is a STRING to ZON, the
     /// sid_channels lesson). Absent = empty.
     chords: []const u16 = &.{},
+    /// v3 additive (XIII): DUST's armed slots. Absent = BORN UNARMED,
+    /// which is every project written before the synth existed and
+    /// every one written since that never armed one.
+    dust: ?RawDust = null,
+};
+
+/// DUST's `.zon` block, first form (XIII.a). Only ARMED slots are
+/// written — absence IS parked, the slot law's own spelling — and each
+/// carries the one other fact the SLOT owns: which patch it plays. The
+/// patch BANK joins this block in XIII.b, when the first knob a patch
+/// can carry becomes editable; until then every D## is the default
+/// patch and there is nothing about it worth a line.
+const RawDust = struct {
+    slots: []const RawDustSlot = &.{},
+};
+const RawDustSlot = struct {
+    /// 1-based, SYN1..SYN4 (the file speaks the screen's numbers)
+    slot: u8,
+    /// 1-based, D01..D20 hex on screen. Absent = D01.
+    patch: u8 = 1,
 };
 
 /// One fader / one EQ, as the file spells them. `on` is the BYPASS
@@ -559,6 +579,13 @@ pub fn load(gpa: std.mem.Allocator, path: []const u8) Error!Project {
     if (raw.sid_quality) |q| {
         if (sidrig.Quality.parse(q) == null) return error.ProjectBadQuality;
     }
+    if (raw.dust) |d| {
+        if (d.slots.len > sidrig.MAX_DUST) return error.ProjectBadChannels;
+        for (d.slots) |sl| {
+            if (sl.slot < 1 or sl.slot > sidrig.MAX_DUST)
+                return error.ProjectBadChannels;
+        }
+    }
 
     // ---- resolve into the arena -------------------------------------
     var arena = std.heap.ArenaAllocator.init(gpa);
@@ -677,6 +704,18 @@ fn buildRig(raw: *const Raw) sidrig.Rig {
             .mos8580;
     }
 
+    // XIII — THE DUST SLOTS. They are rig inventory like the chips, so
+    // they live on the Rig and travel with it; the patch pointer is
+    // clamped onto the bank's own rail (the loader-sanitizes rule).
+    if (raw.dust) |d| {
+        for (d.slots) |sl| {
+            if (sl.slot < 1 or sl.slot > sidrig.MAX_DUST) continue;
+            const i = @as(usize, sl.slot) - 1;
+            r.dust[i].on = true;
+            r.dust[i].patch = if (sl.patch == 0) 0 else @min(sl.patch - 1, 31);
+        }
+    }
+
     // X.5 — A PROJECT THAT NAMES AN SW MODULE HAS NO SD COLUMNS
     // (s58). Its `.sids` entries describe the MODULE's chips: a model
     // and a pan, and channels are not theirs to have. `Rig.init` seeds
@@ -699,7 +738,10 @@ fn buildRig(raw: *const Raw) sidrig.Rig {
         }
         if (limit == 64) limit = 4; // no chips: the template's four
     }
-    r.it_channels = @intCast(@max(@as(usize, 1), @min(limit, sidrig.IT_CAP)));
+    // the cap is the RIG's now (48 with a DUST slot armed, 52 with only
+    // chips, 64 with neither) — a file declaring both is clamped with
+    // no complaint, the adoptFileChips precedent
+    r.it_channels = @intCast(@max(@as(usize, 1), @min(limit, r.itCap())));
     // A hand-edited file can still describe an impossible rig; fall back
     // to the migration's own answer rather than refusing to open it.
     r.validate() catch {
@@ -783,6 +825,13 @@ pub const SaveSpec = struct {
     /// writes nothing.
     chords: []const u8 = &.{},
 };
+
+/// The DUST slots a save writes — read straight off the rig, so the
+/// caller never has to remember they exist. BORN UNARMED writes
+/// nothing at all.
+fn dustVirgin(r: *const sidrig.Rig) bool {
+    return r.dustCount() == 0;
+}
 
 pub const SaveError = error{ ProjectWrite, OutOfMemory };
 
@@ -885,6 +934,8 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
         // lesson) — the parser accepts the int list into u8 fine
         stems: ?[]const u16 = null,
     };
+    const OutDustSlot = struct { slot: u8, patch: u8 = 1 };
+    const OutDust = struct { slots: []const OutDustSlot };
     const Out = struct {
         version: u32,
         name: []const u8,
@@ -905,6 +956,8 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
         pat_hop: ?u8 = null,
         mixer: ?OutMixer = null,
         bounce: ?OutBounce = null,
+        /// XIII: absent unless a slot is armed (BORN UNARMED).
+        dust: ?OutDust = null,
         // u16 on disk: a u8 slice is a STRING to ZON (the sid_channels
         // lesson, third application)
         chords: ?[]const u16 = null,
@@ -1140,6 +1193,14 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
         .fx = H.outFx(spec.room.fx),
     };
 
+    var dslots: [sidrig.MAX_DUST]OutDustSlot = undefined;
+    var n_dust: usize = 0;
+    for (spec.rig.dust, 0..) |d, i| {
+        if (!d.on) continue;
+        dslots[n_dust] = .{ .slot = @intCast(i + 1), .patch = d.patch +| 1 };
+        n_dust += 1;
+    }
+
     const out = Out{
         .version = VERSION,
         .name = spec.name,
@@ -1164,6 +1225,7 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
         .mixer = out_mixer,
         .bounce = out_bounce,
         .chords = if (n_chords > 0) chords16[0..n_chords] else null,
+        .dust = if (dustVirgin(&spec.rig)) null else .{ .slots = dslots[0..n_dust] },
     };
     var aw: std.Io.Writer.Allocating = .init(gpa);
     defer aw.deinit();
@@ -1631,6 +1693,75 @@ test "project: the sampling knob round-trips, and the default writes nothing" {
         .data = ".{ .it = \"q.it\", .sid_quality = \"resample-fast\" }",
     });
     try std.testing.expectError(Error.ProjectBadQuality, load(gpa, path));
+}
+
+// XIII.a — the `.dust` block's first form. Three laws in one test:
+// BORN UNARMED writes nothing, an armed slot round-trips with its patch
+// pointer, and the IT side is clamped under the slots' fixed home the
+// way a live chip already clamps it under theirs.
+test "project: the DUST block round-trips, and an unarmed rig writes nothing" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try tmp.dir.realpath(".", &buf);
+    var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = try std.fmt.bufPrint(&pbuf, "{s}/d.zon", .{dir});
+
+    // BORN UNARMED: not one byte about DUST in a project that has none
+    var rig = sidrig.Rig.init();
+    try save(gpa, path, .{ .name = "d", .it = "d.it", .rig = rig });
+    {
+        const w = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
+        defer gpa.free(w);
+        try std.testing.expect(std.mem.indexOf(u8, w, ".dust") == null);
+    }
+
+    // two slots armed, one of them pointing at D03
+    try rig.setDust(0, true);
+    try rig.setDust(2, true);
+    rig.setDustPatch(2, 2); // 0-based here, D03 on screen
+    try save(gpa, path, .{ .name = "d", .it = "d.it", .rig = rig });
+    const written = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
+    defer gpa.free(written);
+    try std.testing.expect(std.mem.indexOf(u8, written, ".dust") != null);
+    {
+        var p = try load(gpa, path);
+        defer p.deinit();
+        try std.testing.expectEqual(@as(usize, 2), p.rig.dustCount());
+        try std.testing.expect(p.rig.dust[0].on);
+        try std.testing.expect(!p.rig.dust[1].on); // absence IS parked
+        try std.testing.expect(p.rig.dust[2].on);
+        try std.testing.expectEqual(@as(u8, 0), p.rig.dust[0].patch);
+        try std.testing.expectEqual(@as(u8, 2), p.rig.dust[2].patch);
+        // save -> load -> save is byte-identical
+        var p2: [std.fs.max_path_bytes]u8 = undefined;
+        const path2 = try std.fmt.bufPrint(&p2, "{s}/d2.zon", .{dir});
+        try save(gpa, path2, .{ .name = "d", .it = "d.it", .rig = p.rig });
+        const w2 = try std.fs.cwd().readFileAlloc(gpa, path2, 1 << 20);
+        defer gpa.free(w2);
+        try std.testing.expectEqualStrings(written, w2);
+    }
+
+    // a hand-edited file that declares both a wide IT side and a slot
+    // is CLAMPED onto the rails rather than refused
+    try std.fs.cwd().writeFile(.{
+        .sub_path = path,
+        .data = ".{ .it = \"d.it\", .it_channels = 60, " ++
+            ".dust = .{ .slots = .{ .{ .slot = 1 } } } }",
+    });
+    {
+        var p = try load(gpa, path);
+        defer p.deinit();
+        try std.testing.expectEqual(@as(u8, sidrig.IT_CAP_DUST), p.rig.it_channels);
+        try p.rig.validate();
+    }
+    // ... and a slot number the format has no room for is REFUSED
+    try std.fs.cwd().writeFile(.{
+        .sub_path = path,
+        .data = ".{ .it = \"d.it\", .dust = .{ .slots = .{ .{ .slot = 9 } } } }",
+    });
+    try std.testing.expectError(Error.ProjectBadChannels, load(gpa, path));
 }
 
 test "project: an empty comment and an empty rig write nothing at all" {
