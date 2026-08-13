@@ -31,6 +31,7 @@ const std = @import("std");
 const sidrig = @import("sid/rig.zig");
 const dsp = @import("audio/dsp.zig");
 const fx = @import("audio/fx.zig"); // THE SEND FX (M32) — knobs the room saves
+const dustm = @import("sid/dust.zig"); // DUST (XIII) — the patch bank lives here
 
 pub const VERSION = 3;
 
@@ -104,20 +105,81 @@ const Raw = struct {
     dust: ?RawDust = null,
 };
 
-/// DUST's `.zon` block, first form (XIII.a). Only ARMED slots are
-/// written — absence IS parked, the slot law's own spelling — and each
-/// carries the one other fact the SLOT owns: which patch it plays. The
-/// patch BANK joins this block in XIII.b, when the first knob a patch
-/// can carry becomes editable; until then every D## is the default
-/// patch and there is nothing about it worth a line.
+/// DUST's `.zon` block. Only ARMED slots are written — absence IS
+/// parked, the slot law's own spelling — and each carries the one other
+/// fact the SLOT owns: which patch it plays.
+///
+/// XIII.b adds THE BANK. Only NON-BLANK patches appear, for the same
+/// reason: a blank D## IS the default patch (THREE SAWS), so absence
+/// carries it exactly. Inside a patch every field defaults to the
+/// runtime's own, so a file holds only what a hand has moved — and
+/// `ignore_unknown_fields` plus the `engine` byte mean a patch written
+/// by a later DUST opens here with what this build understands.
 const RawDust = struct {
     slots: []const RawDustSlot = &.{},
+    patches: []const RawPatch = &.{},
 };
 const RawDustSlot = struct {
     /// 1-based, SYN1..SYN4 (the file speaks the screen's numbers)
     slot: u8,
     /// 1-based, D01..D20 hex on screen. Absent = D01.
     patch: u8 = 1,
+};
+
+/// One table's clock and its steps. The step types are DUST's own — they
+/// are plain structs of ints, bools and enums, they carry the runtime
+/// defaults, and ZON writes an unmoved one as `.{}`, so the file says
+/// what the table says and nothing more. (Fixed-size arrays serialize as
+/// containers, so the `[]const u8`-is-a-string gotcha does not reach
+/// `phase`; only SLICES of u8 are strings to ZON.)
+fn RawTable(comptime Step: type) type {
+    return struct {
+        len: u8 = 0,
+        loop_start: u8 = 0,
+        loop_end: u8 = 0,
+        dir: dustm.ScanDir = .fwd,
+        rate_mode: dustm.RateMode = .hz,
+        rate: f32 = 50.0,
+        phase: [3]u8 = @splat(0),
+        steps: []const Step = &.{},
+    };
+}
+
+const RawTables = struct {
+    wave: ?RawTable(dustm.WaveStep) = null,
+    pitch: ?RawTable(dustm.PitchStep) = null,
+    pulse: ?RawTable(dustm.PulseStep) = null,
+    filter: ?RawTable(dustm.FilterStep) = null,
+};
+
+const RawFilterBase = struct {
+    cutoff: u16 = 1024,
+    res: u8 = 0,
+    route: u8 = 0,
+    lp: bool = false,
+    bp: bool = false,
+    hp: bool = false,
+};
+
+const RawPatch = struct {
+    /// 1-based D01..D20 — the file speaks the screen's numbers.
+    idx: u8,
+    /// The TYPE + VERSION dispatch key, first (§4.2).
+    engine: u8 = dustm.ENGINE_DUST_V1,
+    name: []const u8 = "",
+    /// "6581" | "8580", the `.sids[]` spelling. Absent = 6581.
+    model: ?[]const u8 = null,
+    control_hz: u16 = 1000,
+    volume: u8 = 15,
+    /// Per voice, all three: waveform base, pulse width, the AD/SR
+    /// register pair packed AD<<8|SR, enable, detune in cents.
+    wave_base: [3]u8 = @splat(0x20),
+    pw: [3]u16 = @splat(2048),
+    adsr: [3]u16 = @splat(0x08C8),
+    enable: [3]bool = @splat(true),
+    detune: [3]i8 = .{ 0, -9, 9 },
+    filter: RawFilterBase = .{},
+    tables: ?RawTables = null,
 };
 
 /// One fader / one EQ, as the file spells them. `on` is the BYPASS
@@ -510,6 +572,12 @@ pub const Project = struct {
     /// the 255-byte format rail. Absent = empty.
     chords: [255]u8,
     chords_len: usize,
+    /// XIII.b — DUST'S PATCH BANK, all 32 slots, in the arena (a bank
+    /// by value would put ~48 KB inside every Project). EMPTY when the
+    /// file carried no `.patches` at all, which is the same session as
+    /// one full of default patches — absence IS the default (§the slot
+    /// law) — so the caller can skip the copy entirely.
+    dust_bank: []const dustm.Patch,
 
     pub fn deinit(self: *Project) void {
         self.arena.deinit();
@@ -617,6 +685,7 @@ pub fn load(gpa: std.mem.Allocator, path: []const u8) Error!Project {
         .bounce = .{},
         .chords = @splat(0),
         .chords_len = 0,
+        .dust_bank = try buildDustBank(&raw, a),
     };
     buildRoom(&raw, &p.room, &p.sid_mute);
     // the session chord table (s37): bytes load-clamped to the rail
@@ -824,6 +893,10 @@ pub const SaveSpec = struct {
     /// played by the hybrid/jam, handed to the SWM export. Empty
     /// writes nothing.
     chords: []const u8 = &.{},
+    /// XIII.b — DUST's patch bank. Only NON-BLANK patches are written
+    /// (a blank D## IS the default patch), so a session that armed a
+    /// slot and touched nothing writes slots and no bank at all.
+    dust_bank: []const dustm.Patch = &.{},
 };
 
 /// The DUST slots a save writes — read straight off the rig, so the
@@ -831,6 +904,113 @@ pub const SaveSpec = struct {
 /// nothing at all.
 fn dustVirgin(r: *const sidrig.Rig) bool {
     return r.dustCount() == 0;
+}
+
+/// XIII.b — THE BANK, from the file. Every slot exists (the slot law),
+/// every absent one IS the default patch, and every number arrives
+/// LOAD-CLAMPED onto the rail its editor uses: a hand-edited `.zon`
+/// can say anything, and nothing downstream of here should have to ask
+/// whether a length is inside its table.
+fn buildDustBank(raw: *const Raw, a: std.mem.Allocator) Error![]const dustm.Patch {
+    const d = raw.dust orelse return &.{};
+    if (d.patches.len == 0) return &.{};
+    const bank = try a.alloc(dustm.Patch, dustm.PATCHES);
+    for (bank) |*slot| slot.* = dustm.defaultPatch();
+    for (d.patches) |rp| {
+        if (rp.idx < 1 or rp.idx > dustm.PATCHES) continue;
+        const p = &bank[@as(usize, rp.idx) - 1];
+        p.engine = rp.engine;
+        p.setName(rp.name);
+        if (rp.model) |m| p.model = sidrig.Model.parse(m) orelse .mos6581;
+        p.control_hz = std.math.clamp(rp.control_hz, 250, 4000);
+        p.volume = @intCast(@min(rp.volume, 15));
+        p.wave_base = rp.wave_base;
+        for (rp.pw, 0..) |v, i| p.pw[i] = @min(v, 4095);
+        p.adsr = rp.adsr;
+        p.voice_enable = rp.enable;
+        p.detune_cents = rp.detune;
+        p.filter_base = .{
+            .cutoff = @min(rp.filter.cutoff, 2047),
+            .resonance = @intCast(@min(rp.filter.res, 15)),
+            .route = @intCast(@min(rp.filter.route, 7)),
+            .lp = rp.filter.lp,
+            .bp = rp.filter.bp,
+            .hp = rp.filter.hp,
+        };
+        const tabs = rp.tables orelse continue;
+        if (tabs.wave) |tb| loadTable(tb, p.clockOf(.wave), &p.wave);
+        if (tabs.pitch) |tb| loadTable(tb, p.clockOf(.pitch), &p.pitch);
+        if (tabs.pulse) |tb| loadTable(tb, p.clockOf(.pulse), &p.pulse);
+        if (tabs.filter) |tb| loadTable(tb, p.clockOf(.filter), &p.filter);
+    }
+    return bank;
+}
+
+/// Has any of the four tables been touched? (A patch whose tables are
+/// all default writes no `.tables` block at all.)
+fn dustTablesVirgin(p: *const dustm.Patch) bool {
+    const blank = dustm.Patch{};
+    return std.meta.eql(p.wave_clock, blank.wave_clock) and
+        std.meta.eql(p.pitch_clock, blank.pitch_clock) and
+        std.meta.eql(p.pulse_clock, blank.pulse_clock) and
+        std.meta.eql(p.filter_clock, blank.filter_clock) and
+        std.meta.eql(p.wave, blank.wave) and
+        std.meta.eql(p.pitch, blank.pitch) and
+        std.meta.eql(p.pulse, blank.pulse) and
+        std.meta.eql(p.filter, blank.filter);
+}
+
+/// One table, out. The steps written run to the LAST AUTHORED ONE, not
+/// to `len`: shortening a table to audition part of it must not delete
+/// the tail on the next save (§6.2's own rule, one layer down). Null
+/// when the table has neither a clock nor a step — the file stays quiet
+/// about what nobody wrote.
+fn outTable(clock: dustm.TableClock, steps: anytype) ?RawTable(@TypeOf(steps[0])) {
+    const Step = @TypeOf(steps[0]);
+    var n: usize = 0;
+    for (steps, 0..) |s, i| {
+        if (!std.meta.eql(s, Step{})) n = i + 1;
+    }
+    n = @max(n, clock.len);
+    if (n == 0 and std.meta.eql(clock, dustm.TableClock{})) return null;
+    return .{
+        .len = clock.len,
+        .loop_start = clock.loop_start,
+        .loop_end = clock.loop_end,
+        .dir = clock.dir,
+        .rate_mode = clock.rate_mode,
+        .rate = clock.rate,
+        .phase = clock.phase,
+        .steps = steps[0..n],
+    };
+}
+
+/// One table off the file: the clock, then as many steps as the file
+/// carries. Steps PAST `len` are kept (a table shortened to audition
+/// must lose nothing — §6.2), and a length longer than the steps given
+/// simply scans over defaults.
+fn loadTable(
+    raw: anytype,
+    clock: *dustm.TableClock,
+    steps: anytype,
+) void {
+    clock.* = .{
+        .len = @min(raw.len, dustm.TABLE_LEN),
+        .loop_start = @min(raw.loop_start, dustm.TABLE_LEN - 1),
+        .loop_end = @min(raw.loop_end, dustm.TABLE_LEN - 1),
+        .dir = raw.dir,
+        .rate_mode = raw.rate_mode,
+        .rate = if (std.math.isFinite(raw.rate)) raw.rate else 50.0,
+        .phase = .{
+            @min(raw.phase[0], dustm.TABLE_LEN - 1),
+            @min(raw.phase[1], dustm.TABLE_LEN - 1),
+            @min(raw.phase[2], dustm.TABLE_LEN - 1),
+        },
+    };
+    for (raw.steps, 0..) |s, i| {
+        if (i >= steps.len) break;
+        steps[i] = s;
+    }
 }
 
 pub const SaveError = error{ ProjectWrite, OutOfMemory };
@@ -935,7 +1115,12 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
         stems: ?[]const u16 = null,
     };
     const OutDustSlot = struct { slot: u8, patch: u8 = 1 };
-    const OutDust = struct { slots: []const OutDustSlot };
+    // the bank is written in the SAME shape it is read (RawPatch), so
+    // there is exactly one description of a patch on disk
+    const OutDust = struct {
+        slots: []const OutDustSlot,
+        patches: ?[]const RawPatch = null,
+    };
     const Out = struct {
         version: u32,
         name: []const u8,
@@ -1200,6 +1385,42 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
         dslots[n_dust] = .{ .slot = @intCast(i + 1), .patch = d.patch +| 1 };
         n_dust += 1;
     }
+    // THE BANK (XIII.b). The step slices point straight INTO the caller's
+    // patches — nothing is copied, and every patch that has never been
+    // touched is simply not here.
+    var dpatches: [dustm.PATCHES]RawPatch = undefined;
+    var n_patch: usize = 0;
+    for (spec.dust_bank, 0..) |*p, i| {
+        if (i >= dustm.PATCHES or p.isBlank()) continue;
+        dpatches[n_patch] = .{
+            .idx = @intCast(i + 1),
+            .engine = p.engine,
+            .name = p.nameTrim(),
+            .model = if (p.model != .mos6581) p.model.name() else null,
+            .control_hz = p.control_hz,
+            .volume = p.volume,
+            .wave_base = p.wave_base,
+            .pw = p.pw,
+            .adsr = p.adsr,
+            .enable = p.voice_enable,
+            .detune = p.detune_cents,
+            .filter = .{
+                .cutoff = p.filter_base.cutoff,
+                .res = p.filter_base.resonance,
+                .route = p.filter_base.route,
+                .lp = p.filter_base.lp,
+                .bp = p.filter_base.bp,
+                .hp = p.filter_base.hp,
+            },
+            .tables = if (dustTablesVirgin(p)) null else .{
+                .wave = outTable(p.wave_clock, &p.wave),
+                .pitch = outTable(p.pitch_clock, &p.pitch),
+                .pulse = outTable(p.pulse_clock, &p.pulse),
+                .filter = outTable(p.filter_clock, &p.filter),
+            },
+        };
+        n_patch += 1;
+    }
 
     const out = Out{
         .version = VERSION,
@@ -1225,7 +1446,10 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
         .mixer = out_mixer,
         .bounce = out_bounce,
         .chords = if (n_chords > 0) chords16[0..n_chords] else null,
-        .dust = if (dustVirgin(&spec.rig)) null else .{ .slots = dslots[0..n_dust] },
+        .dust = if (dustVirgin(&spec.rig) and n_patch == 0) null else .{
+            .slots = dslots[0..n_dust],
+            .patches = if (n_patch > 0) dpatches[0..n_patch] else null,
+        },
     };
     var aw: std.Io.Writer.Allocating = .init(gpa);
     defer aw.deinit();
@@ -1762,6 +1986,120 @@ test "project: the DUST block round-trips, and an unarmed rig writes nothing" {
         .data = ".{ .it = \"d.it\", .dust = .{ .slots = .{ .{ .slot = 9 } } } }",
     });
     try std.testing.expectError(Error.ProjectBadChannels, load(gpa, path));
+}
+
+// XIII.b — THE BANK. The same three laws one level down: a bank of
+// untouched patches writes nothing (a blank D## IS the default patch),
+// an authored one round-trips to the byte, and a hand-edited file is
+// clamped onto the rails rather than trusted.
+test "project: the DUST patch bank round-trips, and blank patches write nothing" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try tmp.dir.realpath(".", &buf);
+    var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = try std.fmt.bufPrint(&pbuf, "{s}/b.zon", .{dir});
+
+    var rig = sidrig.Rig.init();
+    try rig.setDust(0, true);
+    var bank: [dustm.PATCHES]dustm.Patch = @splat(dustm.defaultPatch());
+
+    // a bank nobody has touched: the slots go in the file, the patches
+    // do not — 32 untouched patches say exactly what absence says
+    try save(gpa, path, .{ .name = "b", .it = "b.it", .rig = rig, .dust_bank = &bank });
+    {
+        const w = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
+        defer gpa.free(w);
+        try std.testing.expect(std.mem.indexOf(u8, w, ".slots") != null);
+        try std.testing.expect(std.mem.indexOf(u8, w, ".patches") == null);
+        var p = try load(gpa, path);
+        defer p.deinit();
+        try std.testing.expectEqual(@as(usize, 0), p.dust_bank.len);
+    }
+
+    // ... and now author one: a name, a voice knob, and a wave table
+    // with a loop and a rate
+    bank[1].setName("PULSE CHATTER");
+    bank[1].pw[0] = 0x800;
+    bank[1].wave_clock = .{ .len = 3, .loop_start = 1, .rate_mode = .per_tick, .rate = 2 };
+    bank[1].wave[0] = .{ .hold = false, .ctrl = 0x41 };
+    bank[1].wave[1] = .{ .hold = false, .ctrl = 0x21 };
+    bank[1].wave[2] = .{ .hold = false, .ctrl = 0x40 };
+    bank[1].pitch_clock = .{ .len = 2, .dir = .pingpong };
+    bank[1].pitch[1] = .{ .mode = .rel_semitone, .value = 7 };
+    try save(gpa, path, .{ .name = "b", .it = "b.it", .rig = rig, .dust_bank = &bank });
+    const written = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
+    defer gpa.free(written);
+    try std.testing.expect(std.mem.indexOf(u8, written, "PULSE CHATTER") != null);
+    // ONE patch, not thirty-two: absence IS the default
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, written, ".idx ="));
+    // ... and only the two tables that hold something
+    try std.testing.expect(std.mem.indexOf(u8, written, ".pulse") == null);
+
+    var p = try load(gpa, path);
+    defer p.deinit();
+    try std.testing.expectEqual(dustm.PATCHES, p.dust_bank.len);
+    const got = &p.dust_bank[1];
+    try std.testing.expectEqualStrings("PULSE CHATTER", got.nameTrim());
+    try std.testing.expectEqual(@as(u16, 0x800), got.pw[0]);
+    try std.testing.expectEqual(@as(u8, 3), got.wave_clock.len);
+    try std.testing.expectEqual(@as(u8, 1), got.wave_clock.loop_start);
+    try std.testing.expectEqual(dustm.RateMode.per_tick, got.wave_clock.rate_mode);
+    try std.testing.expectEqual(@as(f32, 2), got.wave_clock.rate);
+    try std.testing.expectEqual(@as(u8, 0x41), got.wave[0].ctrl);
+    try std.testing.expect(!got.wave[0].hold);
+    try std.testing.expect(got.wave[3].hold); // past the end: still blank
+    try std.testing.expectEqual(dustm.ScanDir.pingpong, got.pitch_clock.dir);
+    try std.testing.expectEqual(@as(i16, 7), got.pitch[1].value);
+    // D01 was never touched, so it IS the default patch
+    try std.testing.expect(p.dust_bank[0].isBlank());
+
+    // save -> load -> save is byte-identical
+    var p2buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path2 = try std.fmt.bufPrint(&p2buf, "{s}/b2.zon", .{dir});
+    try save(gpa, path2, .{
+        .name = "b",
+        .it = "b.it",
+        .rig = p.rig,
+        .dust_bank = p.dust_bank,
+    });
+    const w2 = try std.fs.cwd().readFileAlloc(gpa, path2, 1 << 20);
+    defer gpa.free(w2);
+    try std.testing.expectEqualStrings(written, w2);
+
+    // A TABLE SHORTENED TO AUDITION MUST NOT LOSE ITS TAIL (§6.2): the
+    // rows past `len` keep their data through a save
+    var short = bank;
+    short[1].wave_clock.len = 1;
+    try save(gpa, path2, .{ .name = "b", .it = "b.it", .rig = rig, .dust_bank = &short });
+    {
+        var p3 = try load(gpa, path2);
+        defer p3.deinit();
+        try std.testing.expectEqual(@as(u8, 1), p3.dust_bank[1].wave_clock.len);
+        try std.testing.expectEqual(@as(u8, 0x40), p3.dust_bank[1].wave[2].ctrl);
+    }
+
+    // a hand-edited file is CLAMPED, never trusted: a length past the
+    // table, a cutoff past 11 bits, a control clock out of its rails
+    try std.fs.cwd().writeFile(.{ .sub_path = path, .data =
+        \\.{ .it = "b.it", .dust = .{ .slots = .{ .{ .slot = 1 } }, .patches = .{
+        \\  .{ .idx = 1, .control_hz = 9000, .volume = 200,
+        \\     .filter = .{ .cutoff = 9999, .res = 99 },
+        \\     .tables = .{ .wave = .{ .len = 200, .phase = .{ 99, 0, 0 } } } },
+        \\  .{ .idx = 99 } } } }
+    });
+    {
+        var p4 = try load(gpa, path);
+        defer p4.deinit();
+        const q = &p4.dust_bank[0];
+        try std.testing.expectEqual(@as(u16, 4000), q.control_hz);
+        try std.testing.expectEqual(@as(u4, 15), q.volume);
+        try std.testing.expectEqual(@as(u16, 2047), q.filter_base.cutoff);
+        try std.testing.expectEqual(@as(u4, 15), q.filter_base.resonance);
+        try std.testing.expectEqual(@as(u8, dustm.TABLE_LEN), q.wave_clock.len);
+        try std.testing.expectEqual(@as(u8, dustm.TABLE_LEN - 1), q.wave_clock.phase[0]);
+    }
 }
 
 test "project: an empty comment and an empty rig write nothing at all" {

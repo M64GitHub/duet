@@ -23,6 +23,8 @@ const patsel = @import("patsel.zig"); // THE MARK (XII)
 const opspick = @import("opspick.zig"); // ... and its ops picker (XII.3)
 const seqpick = @import("seqpick.zig"); // the SWM orderlist's kind picker (s72)
 const kb_mod = @import("keymap.zig"); // the LIVE layout: the picker prints real keys
+const dustm = @import("../sid/dust.zig"); // DUST (XIII) — the patch bank's shapes
+const dustedit = @import("dustedit.zig"); // ... and its faces (XIII.b)
 const swiedit = @import("swiedit.zig");
 const smpedit = @import("smpedit.zig");
 const chordedit = @import("chordedit.zig");
@@ -44,10 +46,16 @@ pub const Page = screens.Page;
 
 /// THE RACK'S SECTIONS (M27). One kind per page: IT instruments, IT
 /// samples, the duet's free SID pool, the SWM's own bank.
-pub const RackSec = enum { iti, smp, pool, bank };
-pub const RACK_SECS: usize = 4;
+/// XIII.b — `.dust` is the fifth: D01..D20, the patch bank, shown only
+/// while a slot is armed (DESIGN-DUST §6.1 — wherever the editor exists,
+/// an instance exists). It lives ABOVE `insCount()` in the rack's index
+/// space, which is what keeps every instrument road below it (`swiSel`,
+/// the stamps, the jam pool) reading exactly as it did: a D## index is
+/// not an instrument, and every one of those asks that question already.
+pub const RackSec = enum { iti, smp, pool, bank, dust };
+pub const RACK_SECS: usize = 5;
 /// The cycle TAB walks, in the rack's own top-to-bottom order.
-pub const RACK_SEC_ORDER = [RACK_SECS]RackSec{ .iti, .smp, .pool, .bank };
+pub const RACK_SEC_ORDER = [RACK_SECS]RackSec{ .iti, .smp, .pool, .bank, .dust };
 /// HOW FAR A TABLE OPENS, and how far one press moves it (m64, the VIII
 /// refinements): *"usually one starts with 0 instruments and then adds a
 /// few ... the only button below the list is an EXPAND button. It will
@@ -74,7 +82,7 @@ pub const RACK_EXTENT_STEP: u16 = 0x10;
 /// size a stepped list produces, so hiding their tail behind a press
 /// would be the cure applied where there is no disease. `$FFFF` means
 /// "whatever the address space is"; `secShown` clamps it.
-pub const RACK_EXTENT_START = [RACK_SECS]u16{ RACK_EXTENT_STEP, RACK_EXTENT_STEP, 0xFFFF, 0xFFFF };
+pub const RACK_EXTENT_START = [RACK_SECS]u16{ RACK_EXTENT_STEP, RACK_EXTENT_STEP, 0xFFFF, 0xFFFF, 0xFFFF };
 /// The three-character name a receipt or a card calls a section by —
 /// one string, because the status line, the rack's own title and the
 /// button card were writing it three times.
@@ -84,6 +92,7 @@ pub fn secTag(sec: RackSec) []const u8 {
         .smp => "P##",
         .pool => "S##",
         .bank => "W##",
+        .dust => "D##",
     };
 }
 
@@ -630,6 +639,26 @@ pub const State = struct {
     /// an IT instrument — the sub-page strip, the GENERAL grid and the
     /// note map. Its sub-page is a GLANCE (nothing saves it).
     iti_ed: insedit.Editor = .{},
+    // ---- DUST (XIII.b) ----------------------------------------------
+    /// The session's patch bank, mirrored each frame (the `chords_view`
+    /// rule: the faces and their dumps draw from State alone).
+    dust_bank: []const dustm.Patch = &.{},
+    /// THE SLOT SELECTOR (§6.1): which armed slot the editor is looking
+    /// through, and therefore which instance the jam sounds. There is no
+    /// jam instance anywhere in DUST — this IS the answer.
+    dust_slot: u8 = 0,
+    /// The D## editor's own cursor (the face strip, the VOICE grid, the
+    /// four table viewports).
+    dust_ed: dustedit.Editor = .{},
+    /// Where each table's scan stands on the SELECTED slot right now,
+    /// published from the audio thread — the four playheads, which sit
+    /// at different rows because that IS the concept (§6.2).
+    dust_scan: [dustm.TABLES]?u8 = @splat(null),
+    /// THE BUDGET ROW, §6.2: register writes and table steps per second
+    /// on the selected slot, plus the worst callback in the window.
+    dust_writes: u32 = 0,
+    dust_steps: u32 = 0,
+    dust_peak_writes: u32 = 0,
     jam_octave: u8 = 3, // keyboard base octave (0..7)
     jam_ready: bool = false,
     sid_model_name: []const u8 = "8580",
@@ -1018,6 +1047,9 @@ pub const State = struct {
             .iti, .smp => self.module != null,
             .pool => self.poolUsed() > 0 or (self.module != null and self.swm == null and self.sid_mask != 0),
             .bank => self.swm != null,
+            // wherever the DUST editor exists, an INSTANCE exists (m64's
+            // ruling): no armed slot, no section
+            .dust => self.rig.dustCount() > 0,
         };
     }
 
@@ -1028,6 +1060,7 @@ pub const State = struct {
             .smp => self.itInsCount(),
             .pool => self.sidBase(),
             .bank => self.sidBase() + self.sid_pool.len,
+            .dust => self.insCount(),
         };
     }
 
@@ -1038,6 +1071,7 @@ pub const State = struct {
             .smp => self.itSmpCount(),
             .pool => self.sid_pool.len,
             .bank => self.swmInsCount(),
+            .dust => if (self.rig.dustCount() > 0) dustm.PATCHES else 0,
         };
     }
 
@@ -1048,6 +1082,7 @@ pub const State = struct {
             .smp => if (self.module) |m| m.sampleCount() else 0,
             .pool => self.poolUsed(),
             .bank => if (self.swm) |sm| sm.instrumentCount() else 0,
+            .dust => self.dustUsed(),
         };
     }
 
@@ -1158,8 +1193,28 @@ pub const State = struct {
         if (self.ins_scroll + vis > shown) self.ins_scroll = shown -| vis;
     }
 
+    /// How many D## hold something other than the default patch. A blank
+    /// D## IS the default patch (the slot law), so this is what the rack
+    /// draws bright and what the `.zon` writes.
+    pub fn dustUsed(self: *const State) usize {
+        var n: usize = 0;
+        for (self.dust_bank) |*p| {
+            if (!p.isBlank()) n += 1;
+        }
+        return n;
+    }
+
+    /// The patch a D## row names, or null off the section.
+    pub fn dustSelIdx(self: *const State) ?usize {
+        if (!self.secExists(.dust)) return null;
+        const base = self.secBase(.dust);
+        if (self.ins_sel < base or self.ins_sel >= base + dustm.PATCHES) return null;
+        return self.ins_sel - base;
+    }
+
     /// Which section a global rack index belongs to (M27).
     pub fn secOf(self: *const State, idx: usize) RackSec {
+        if (self.secExists(.dust) and idx >= self.secBase(.dust)) return .dust;
         if (idx >= self.secBase(.bank)) return .bank;
         if (idx >= self.secBase(.pool)) return .pool;
         if (idx >= self.secBase(.smp)) return .smp;

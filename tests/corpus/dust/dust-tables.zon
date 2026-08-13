@@ -1,0 +1,71 @@
+// XIII.b — THE SCAN ENGINE, in one file. The same four notes as
+// `dust-demo` (the same `.it`), played by a patch whose four tables
+// each run on their OWN clock:
+//
+//   WAVE   50 Hz   pulse / saw / pulse / triangle, gate up on every
+//                  step — the classic C64 chatter, at the PAL frame
+//                  rate a real player would have been locked to
+//   PITCH  25 Hz   0 / +3 / +7 semitones: a minor arpeggio that is
+//                  HALF the wave table's speed, which is the thing no
+//                  raster-locked driver can do
+//   PULSE 200 Hz   set $100, then +$18 every step, looping on the
+//                  delta — a pulse sweep four times the frame rate
+//   FILTER  8 Hz   two steps that move only the CUTOFF; resonance,
+//                  mode and routing are left HOLDING (the `····`
+//                  cells), which is §4.3's rule made audible
+//
+// The point of the file: four playheads at four unrelated rates on one
+// note. Render it and diff it against dust-demo's — the notes are the
+// same bytes; everything else is the engine.
+.{
+    .version = 3,
+    .name = "dust-tables",
+    .it = "dust-demo.it",
+    .it_channels = 8,
+    .dust = .{
+        .slots = .{.{ .slot = 1, .patch = 1 }},
+        .patches = .{.{
+            .idx = 1,
+            .name = "FOUR CLOCKS",
+            .filter = .{ .cutoff = 1200, .res = 8, .route = 7, .lp = true },
+            .tables = .{
+                .wave = .{
+                    .len = 4,
+                    .rate = 5.0e1,
+                    .steps = .{
+                        .{ .hold = false, .ctrl = 65 },
+                        .{ .hold = false, .ctrl = 33 },
+                        .{ .hold = false, .ctrl = 65 },
+                        .{ .hold = false, .ctrl = 17 },
+                    },
+                },
+                .pitch = .{
+                    .len = 3,
+                    .rate = 2.5e1,
+                    .steps = .{
+                        .{ .value = 0 },
+                        .{ .value = 3 },
+                        .{ .value = 7 },
+                    },
+                },
+                .pulse = .{
+                    .len = 2,
+                    .loop_start = 1,
+                    .rate = 2.0e2,
+                    .steps = .{
+                        .{ .mode = .absolute, .value = 256 },
+                        .{ .mode = .delta, .value = 24 },
+                    },
+                },
+                .filter = .{
+                    .len = 2,
+                    .rate = 8.0e0,
+                    .steps = .{
+                        .{ .cutoff = 400, .set_cutoff = true },
+                        .{ .cutoff = 1600, .set_cutoff = true },
+                    },
+                },
+            },
+        }},
+    },
+}

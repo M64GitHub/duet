@@ -26,6 +26,9 @@ const screens = @import("screens.zig");
 const swmod = @import("../sid/swmod.zig");
 const smpedit = @import("smpedit.zig");
 const insedit = @import("insedit.zig");
+const dustm = @import("../sid/dust.zig"); // DUST (XIII.b) — the patch bank
+const sidrig = @import("../sid/rig.zig"); // ... and MAX_DUST, for the slot selector
+const dustedit = @import("dustedit.zig"); // ... and its faces
 const envedit = @import("envedit.zig");
 const TextCanvas = @import("canvas.zig").TextCanvas;
 const Rgb = theme.Rgb;
@@ -396,6 +399,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         .smp => "P## SAMPLES",
         .pool => "S## SID POOL",
         .bank => "W## SWM BANK",
+        .dust => "D## PATCHES",
     };
     const label = if (over and sec == .pool)
         std.fmt.bufPrint(&buf, "{s} {X:0>2}>{X:0>2}", .{ sec_name, st.secUsed(sec), cap }) catch sec_name
@@ -449,6 +453,21 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
             const tag_fg = if (selected) fg else if (si >= cap) theme.accent_pink else if (blank) theme.text_dim else theme.sid_hdr;
             c.putStr(1, y, tag, tag_fg, bg);
             const nm = if (blank) EMPTY_ROW else inst.nameTrim();
+            c.putStr(5, y, nm[0..@min(nm.len, LIST_W - 6)], if (selected) fg else if (blank) theme.text_dim else fg, bg);
+        } else if (idx >= st.secBase(.dust) and st.secExists(.dust)) {
+            // XIII.b — THE DUST BANK. A blank D## IS the default patch
+            // (the slot law), so an untouched row shows the default's own
+            // name dim rather than "- empty -": every slot here MAKES A
+            // SOUND, which is the saw-solo precedent one synth over.
+            const di = idx - st.secBase(.dust);
+            const patch: ?*const dustm.Patch = if (di < st.dust_bank.len)
+                &st.dust_bank[di]
+            else
+                null;
+            const blank = if (patch) |pp| pp.isBlank() else true;
+            const tag = std.fmt.bufPrint(&buf, "D{X:0>2}", .{di + 1}) catch "D??";
+            c.putStr(1, y, tag, if (selected) fg else if (blank) theme.text_dim else theme.sid_hdr, bg);
+            const nm = if (patch) |pp| pp.nameTrim() else "";
             c.putStr(5, y, nm[0..@min(nm.len, LIST_W - 6)], if (selected) fg else if (blank) theme.text_dim else fg, bg);
         } else {
             // the SWM song's embedded instrument bank
@@ -597,6 +616,8 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         drawItDetail(c, st, st.ins_sel);
     } else if (st.ins_sel < it_ins + it_smp) {
         drawSmpDetail(c, st, st.ins_sel - it_ins);
+    } else if (st.dustSelIdx()) |di| {
+        drawDustDetail(c, st, di, w);
     } else if (st.ins_sel < it_ins + it_smp + st.sid_pool.len) {
         const si = st.ins_sel - it_ins - it_smp;
         const src = if (si < st.sid_files.len) st.sid_files[si] else "";
@@ -614,7 +635,14 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     // footer says what THIS field does, not what the screen can do
     // (these stay inside 80 columns beside the [test oct N] chip — the
     // help popup carries the rest)
-    const foot = if (st.ins_focus == .editor and st.smpSel() != null)
+    const foot = if (st.ins_focus == .editor and st.dustSelIdx() != null)
+        (if (st.dust_ed.zone == .strip)
+            "LEFT/RIGHT turn the face  DOWN edits  ESC back"
+        else if (st.dust_ed.face == .tables)
+            "arrows  digits type  SH+arrows nudge  ENTER +step  BKSP -step  f follow"
+        else
+            "arrows move  digits type  SH+arrows nudge  SPACE test  ESC back")
+    else if (st.ins_focus == .editor and st.smpSel() != null)
         (if (smpedit.slotOf(st.smp_ed.cur.idx).kind == .frames)
             "arrows move  digits type  z zero-cross  SPACE test  ESC back"
         else
@@ -1927,6 +1955,475 @@ fn spliceColumn(
     const top = mid - @as(i32, @intFromFloat(@round(hi * half)));
     const bot = mid - @as(i32, @intFromFloat(@round(lo * half)));
     return .{ @min(top, bot), @max(top, bot) };
+}
+
+// ----------------------------------------------------------- DUST detail
+//
+// XIII.b — THE PATCH FACES. The same anatomy as every other detail pane
+// in this program: a selector STRIP that is a cursor stop, a field grid
+// or a table zone under it, and one line at the bottom that says in
+// plain language what the cursor is standing on. `dustedit` owns every
+// rule; this draws them.
+//
+// THE FOUR TABLES SIDE BY SIDE, each with its OWN viewport (m64's call,
+// §6.2) — the SWI editor's three-column idiom with a fourth column and
+// independent scrolling, because four playheads sitting at different
+// rows IS the concept and a shared scroll would hide it.
+
+const DUST_STRIP_Y: usize = 3;
+/// One table column's stride. THIRTEEN is the 80-column floor's answer
+/// (four of them plus the row numbers fit the 55-column pane exactly);
+/// where the pane can afford the SWI editor's own 19 it takes it, and
+/// spends the difference on the wave column's 8-slot mnemonic — the tell
+/// that says which bits a control byte actually set.
+const DTAB_W_NARROW: usize = 13;
+const DTAB_W_WIDE: usize = 19;
+const DTAB_TOP: usize = 5; // the first header line
+
+fn dtabW(w: usize) usize {
+    const pane = w -| DETAIL_X;
+    return if (pane >= DTAB_W_WIDE * dustm.TABLES) DTAB_W_WIDE else DTAB_W_NARROW;
+}
+
+fn dustFaceStrip(c: *TextCanvas, st: *const hud.State, x: usize) void {
+    const ed = &st.dust_ed;
+    const on = st.ins_focus == .editor and ed.zone == .strip;
+    var dx = x;
+    for (std.enums.values(dustedit.Face)) |f| {
+        const here = f == ed.face;
+        const fg = if (here and on)
+            theme.cursor_fg
+        else if (here) theme.accent_hot else theme.text_dim;
+        const bg = if (here and on) theme.cursor_bg else theme.bg;
+        const lbl = f.label();
+        c.putRepeat(dx, DUST_STRIP_Y, lbl.len + 2, ' ', fg, bg);
+        c.putStr(dx + 1, DUST_STRIP_Y, lbl, fg, bg);
+        dx += lbl.len + 3;
+    }
+}
+
+/// The whole pane for one D##.
+fn drawDustDetail(c: *TextCanvas, st: *const hud.State, di: usize, w: usize) void {
+    var buf: [192]u8 = undefined;
+    const x = DETAIL_X;
+    const p: *const dustm.Patch = if (di < st.dust_bank.len)
+        &st.dust_bank[di]
+    else
+        &dustm.defaultPatch();
+    const ed = &st.dust_ed;
+
+    dustFaceStrip(c, st, x);
+    // THE SLOT SELECTOR (§6.1), on the strip's own row: there is no jam
+    // instance anywhere in DUST, so the slot named here IS the one the
+    // keyboard sounds. It is dropped rather than overlapped when the
+    // width runs out (the footer tag's rule).
+    const sel = std.fmt.bufPrint(&buf, "D{X:0>2} PLAYS ON SYN{d}", .{
+        di + 1, @as(usize, st.dust_slot) + 1,
+    }) catch "";
+    const strip_end = x + 32; // VOICE TABLES MOD MACRO + its padding
+    if (strip_end + sel.len + 1 < w)
+        c.putStr(w - sel.len - 1, DUST_STRIP_Y, sel, theme.text_dim, theme.bg);
+
+    switch (ed.face) {
+        .voice => drawDustVoice(c, st, p, w),
+        .tables => drawDustTables(c, st, p, w),
+        .mod, .macro => {
+            const card1 = if (ed.face == .mod)
+                "THE MOD FACE arrives in XIII.c: four LFOs, two DAHDSR envelopes,"
+            else
+                "THE MACRO FACE arrives in XIII.e: sixteen SFx slots, each a";
+            const line2 = if (ed.face == .mod)
+                "an eight-route matrix, and the RESOLUTION panel that says which"
+            else
+                "destination with its own range and curve, plus Zxx into the";
+            const line3 = if (ed.face == .mod)
+                "layer set a value - base, held, modulation, final."
+            else
+                "selected slot. The tables are on the face to the left.";
+            c.putStr(x, DTAB_TOP + 1, card1, theme.text_dim, theme.bg);
+            c.putStr(x, DTAB_TOP + 2, line2, theme.text_dim, theme.bg);
+            c.putStr(x, DTAB_TOP + 3, line3, theme.text_dim, theme.bg);
+        },
+    }
+
+    // ---- the hint line: what the cursor is standing on ---------------
+    var hbuf: [192]u8 = undefined;
+    if (st.ins_focus == .editor) {
+        const text = dustedit.describe(p, ed, &hbuf);
+        c.put(x, c.h - 3, 0x25B8, theme.accent_pink, theme.bg); // ▸
+        c.putStr(x + 2, c.h - 3, text[0..@min(text.len, w -| (x + 2))], theme.text, theme.bg);
+    } else {
+        c.putStr(x, c.h - 3, "RIGHT edits", theme.text, theme.bg);
+        c.putStr(x + 14, c.h - 3, "SPACE jams this patch on the selected slot", theme.text_dim, theme.bg);
+    }
+}
+
+/// One VOICE-face cell: the value in its own dialect, pink when focused.
+fn dfield(
+    c: *TextCanvas,
+    st: *const hud.State,
+    p: *const dustm.Patch,
+    f: dustedit.Field,
+    dx: usize,
+    y: usize,
+    wid: usize,
+    buf: []u8,
+) void {
+    const s = dustedit.FIELDS[dustedit.indexOf(f)];
+    const v = dustedit.value(p, f);
+    const text: []const u8 = switch (s.kind) {
+        .text => p.nameTrim(),
+        .cycle => p.model.name(),
+        .flag => if (v != 0) "on" else "--",
+        // A REGISTER READS HEX, CONTIGUOUS — `8800`, never `88 00`
+        // (m64, s83): the nibble count is the field's own width.
+        .hex => switch (s.nibbles) {
+            1 => std.fmt.bufPrint(buf, "{X:0>1}", .{@as(u32, @intCast(v))}) catch "?",
+            3 => std.fmt.bufPrint(buf, "{X:0>3}", .{@as(u32, @intCast(v))}) catch "???",
+            4 => std.fmt.bufPrint(buf, "{X:0>4}", .{@as(u32, @intCast(v))}) catch "????",
+            else => std.fmt.bufPrint(buf, "{X:0>2}", .{@as(u32, @intCast(v))}) catch "??",
+        },
+        // ... and a QUANTITY reads decimal, signed where it can be
+        .dec => std.fmt.bufPrint(buf, "{d}", .{v}) catch "?",
+        .sdec => std.fmt.bufPrint(buf, "{s}{d}", .{
+            @as([]const u8, if (v > 0) "+" else ""), v,
+        }) catch "?",
+    };
+    const active = st.ins_focus == .editor and st.dust_ed.zone != .strip and
+        st.dust_ed.face == .voice and dustedit.slotOf(st.dust_ed.cur).f == f;
+    const fg = if (active) theme.bg else switch (s.kind) {
+        .flag => if (v != 0) theme.note_col else theme.text_dim,
+        .text => theme.text_bright,
+        else => theme.text,
+    };
+    const bg = if (active) theme.accent_pink else theme.bg;
+    c.putRepeat(dx, y, wid, ' ', fg, bg);
+    c.putStr(dx, y, text[0..@min(text.len, wid)], fg, bg);
+    if (active and s.kind == .text and st.dust_ed.name_len < wid)
+        c.put(dx + st.dust_ed.name_len, y, 0x2588, theme.bg, theme.accent_pink); // █
+}
+
+/// THE VOICE FACE: identity, the control clock, the three-voice column
+/// grid, and the filter the note starts from.
+fn drawDustVoice(c: *TextCanvas, st: *const hud.State, p: *const dustm.Patch, w: usize) void {
+    _ = w;
+    var buf: [64]u8 = undefined;
+    const x = DETAIL_X;
+    const row0 = DTAB_TOP;
+    const V: [3]usize = .{ x + 8, x + 16, x + 24 }; // the three voice columns
+
+    c.putStr(x, row0, "NAME", theme.chan_hdr, theme.bg);
+    dfield(c, st, p, .name, x + 8, row0, 24, &buf);
+    c.putStr(x + 34, row0, "CHIP", theme.chan_hdr, theme.bg);
+    dfield(c, st, p, .model, x + 39, row0, 4, &buf);
+
+    c.putStr(x, row0 + 1, "CLOCK", theme.chan_hdr, theme.bg);
+    dfield(c, st, p, .control_hz, x + 8, row0 + 1, 4, &buf);
+    c.putStr(x + 13, row0 + 1, "Hz", theme.text_dim, theme.bg);
+    c.putStr(x + 34, row0 + 1, "VOL", theme.chan_hdr, theme.bg);
+    dfield(c, st, p, .volume, x + 39, row0 + 1, 1, &buf);
+
+    // the three-voice grid
+    for (0..3) |v| {
+        const hdr = std.fmt.bufPrint(&buf, "V{d}", .{v + 1}) catch "V?";
+        c.putStr(V[v], row0 + 2, hdr, theme.sid_hdr, theme.bg);
+    }
+    const rows = [_]struct { label: []const u8, f: [3]dustedit.Field, wid: usize }{
+        .{ .label = "WAVE", .f = .{ .wave1, .wave2, .wave3 }, .wid = 2 },
+        .{ .label = "PW", .f = .{ .pw1, .pw2, .pw3 }, .wid = 3 },
+        .{ .label = "ADSR", .f = .{ .adsr1, .adsr2, .adsr3 }, .wid = 4 },
+        .{ .label = "DETUNE", .f = .{ .det1, .det2, .det3 }, .wid = 4 },
+        .{ .label = "ON", .f = .{ .on1, .on2, .on3 }, .wid = 2 },
+    };
+    for (rows, 0..) |r, i| {
+        const y = row0 + 3 + i;
+        c.putStr(x, y, r.label, theme.chan_hdr, theme.bg);
+        for (0..3) |v| dfield(c, st, p, r.f[v], V[v], y, r.wid, &buf);
+    }
+    c.putStr(x + 34, row0 + 6, "cents", theme.text_dim, theme.bg);
+
+    // the filter the note STARTS from (the table writes over it)
+    const fy = row0 + 9;
+    c.putStr(x, fy, "FILTER", theme.chan_hdr, theme.bg);
+    c.putStr(x + 8, fy, "CUT", theme.text_dim, theme.bg);
+    dfield(c, st, p, .cutoff, x + 12, fy, 3, &buf);
+    c.putStr(x + 17, fy, "RES", theme.text_dim, theme.bg);
+    dfield(c, st, p, .res, x + 21, fy, 1, &buf);
+    c.putStr(x + 24, fy, "ROUTE", theme.text_dim, theme.bg);
+    dfield(c, st, p, .route, x + 30, fy, 1, &buf);
+    c.putStr(x + 33, fy, "LP", theme.text_dim, theme.bg);
+    dfield(c, st, p, .lp, x + 36, fy, 2, &buf);
+    c.putStr(x + 39, fy, "BP", theme.text_dim, theme.bg);
+    dfield(c, st, p, .bp, x + 42, fy, 2, &buf);
+    c.putStr(x + 45, fy, "HP", theme.text_dim, theme.bg);
+    dfield(c, st, p, .hp, x + 48, fy, 2, &buf);
+    if (p.filter_clock.on())
+        c.putStr(x, fy + 1, "(the FILTER table writes over these from step 00)", theme.text_dim, theme.bg);
+}
+
+/// How many step rows the tables can show at this height.
+pub fn dustRowsVisible(h: usize) usize {
+    const top = DTAB_TOP + dustedit.HEAD_ROWS + 1;
+    return if (h > top + 4) h - top - 4 else 1;
+}
+
+/// Keep the cursor's step on screen — per table, since each one has its
+/// own viewport (the caller owns the scroll, the rack's contract).
+pub fn dustScrollFollow(ed: *dustedit.Editor, p: *const dustm.Patch, h: usize) void {
+    if (ed.face != .tables or ed.zone != .steps) return;
+    const vis = dustRowsVisible(h);
+    const i = @intFromEnum(ed.tab);
+    if (ed.row < ed.scroll[i]) ed.scroll[i] = ed.row;
+    if (ed.row >= ed.scroll[i] + vis) ed.scroll[i] = @intCast(ed.row + 1 - vis);
+    _ = p;
+}
+
+/// THE TABLES FACE.
+fn drawDustTables(c: *TextCanvas, st: *const hud.State, p: *const dustm.Patch, w: usize) void {
+    var buf: [96]u8 = undefined;
+    const x = DETAIL_X;
+    const ed = &st.dust_ed;
+    const vis = dustRowsVisible(c.h);
+    const names = [_][]const u8{ "WAVE", "PITCH", "PULSE", "FILTER" };
+    const stride = dtabW(w);
+
+    for (0..dustm.TABLES) |ti| {
+        const tb: dustm.Table = @enumFromInt(@as(u2, @intCast(ti)));
+        const tx = x + ti * stride;
+        if (tx + 4 >= w) break;
+        const clock = p.clockAt(tb);
+        const here = ed.tab == tb;
+        c.putStr(tx, DTAB_TOP - 1, names[ti], if (here) theme.accent_hot else theme.chan_hdr, theme.bg);
+
+        // ---- the 3x3 header grid ------------------------------------
+        drawDustHead(c, st, clock, tb, tx, &buf);
+
+        // ---- the steps ----------------------------------------------
+        const top = DTAB_TOP + dustedit.HEAD_ROWS;
+        const scroll: usize = ed.scroll[ti];
+        const last = dustedit.appendRow(p, tb);
+        var i: usize = 0;
+        while (i < vis) : (i += 1) {
+            const row = scroll + i;
+            if (row > last) break;
+            const y = top + i;
+            const idx = std.fmt.bufPrint(&buf, "{X:0>2}", .{row}) catch "??";
+            // THE PLAYHEAD: where this table's scan actually stands right
+            // now. Four of them at four different rows is the whole idea.
+            const playing = if (ti < st.dust_scan.len) st.dust_scan[ti] else null;
+            const lit = playing != null and playing.? == row;
+            c.putStr(tx, y, idx, if (lit) theme.accent_hot else theme.rownum, theme.bg);
+            drawDustStep(c, st, p, tb, @intCast(row), tx + 3, y, stride, &buf);
+        }
+        if (scroll > 0) c.put(tx + stride - 2, DTAB_TOP + dustedit.HEAD_ROWS, '^', theme.text_dim, theme.bg);
+        if (last >= scroll + vis) {
+            const more = std.fmt.bufPrint(&buf, "+{d}", .{last + 1 - scroll - vis}) catch "+?";
+            c.putStr(tx, top + vis - 1, more, theme.text_dim, theme.bg);
+        }
+    }
+
+    // ---- THE BUDGET ROW (§6.2) --------------------------------------
+    // the write budget made visible: push a scan toward 4 kHz and the
+    // number climbs BEFORE you hear it.
+    const by = c.h - 4;
+    const budget = std.fmt.bufPrint(&buf, "{d} writes/s  {d} steps/s  peak {d}/block  SYN{d}", .{
+        st.dust_writes, st.dust_steps, st.dust_peak_writes, @as(usize, st.dust_slot) + 1,
+    }) catch "";
+    c.putStr(x, by, budget[0..@min(budget.len, w -| x)], theme.text_dim, theme.bg);
+}
+
+fn dustHeadCell(
+    c: *TextCanvas,
+    st: *const hud.State,
+    tb: dustm.Table,
+    hrow: u8,
+    hcol: u8,
+    dx: usize,
+    y: usize,
+    wid: usize,
+    text: []const u8,
+    dim: bool,
+) void {
+    const ed = &st.dust_ed;
+    const on = st.ins_focus == .editor and ed.face == .tables and
+        ed.zone == .head and ed.tab == tb and ed.head_row == hrow and ed.head_col == hcol;
+    const fg = if (on) theme.bg else if (dim) theme.text_dim else theme.text;
+    const bg = if (on) theme.accent_pink else theme.bg;
+    c.putRepeat(dx, y, wid, ' ', fg, bg);
+    c.putStr(dx, y, text[0..@min(text.len, wid)], fg, bg);
+}
+
+fn drawDustHead(
+    c: *TextCanvas,
+    st: *const hud.State,
+    clock: *const dustm.TableClock,
+    tb: dustm.Table,
+    tx: usize,
+    buf: []u8,
+) void {
+    const off = clock.len == 0;
+    // line 0: the RATE and its UNIT, then the direction
+    const rate = std.fmt.bufPrint(buf[0..24], "{d:.0}", .{clock.rate}) catch "?";
+    dustHeadCell(c, st, tb, 0, 0, tx, DTAB_TOP, 4, rate, off);
+    const unit: []const u8 = switch (clock.rate_mode) {
+        .hz => "Hz",
+        .per_tick => "/tk",
+        .per_row => "/rw",
+    };
+    dustHeadCell(c, st, tb, 0, 1, tx + 5, DTAB_TOP, 3, unit, off);
+    const dir: []const u8 = switch (clock.dir) {
+        .fwd => "fwd",
+        .rev => "rev",
+        .pingpong => "png",
+        .random => "rnd",
+    };
+    dustHeadCell(c, st, tb, 0, 2, tx + 9, DTAB_TOP, 3, dir, off);
+
+    // line 1: LEN and the loop it walks
+    const len = std.fmt.bufPrint(buf[24..40], "L{X:0>2}", .{clock.len}) catch "L??";
+    dustHeadCell(c, st, tb, 1, 0, tx, DTAB_TOP + 1, 3, len, off);
+    const la = std.fmt.bufPrint(buf[40..48], "{X:0>2}", .{clock.loopA()}) catch "??";
+    dustHeadCell(c, st, tb, 1, 1, tx + 4, DTAB_TOP + 1, 2, la, off);
+    c.putStr(tx + 6, DTAB_TOP + 1, "-", theme.text_dim, theme.bg);
+    const lb = std.fmt.bufPrint(buf[48..56], "{X:0>2}", .{clock.loopB()}) catch "??";
+    dustHeadCell(c, st, tb, 1, 2, tx + 7, DTAB_TOP + 1, 2, lb, off);
+
+    // line 2: the three per-voice read offsets
+    for (0..3) |v| {
+        const ph = std.fmt.bufPrint(buf[56 + v * 8 ..][0..8], "{X:0>2}", .{clock.phase[v]}) catch "??";
+        dustHeadCell(c, st, tb, 2, @intCast(v), tx + v * 4, DTAB_TOP + 2, 2, ph, off or clock.phase[v] == 0);
+    }
+}
+
+/// One step cell, in its table's own dialect. Past `len` it is the
+/// APPEND row — dots that grow a step when typed into (s80's rule).
+fn drawDustStep(
+    c: *TextCanvas,
+    st: *const hud.State,
+    p: *const dustm.Patch,
+    tb: dustm.Table,
+    row: u8,
+    dx: usize,
+    y: usize,
+    stride: usize,
+    buf: []u8,
+) void {
+    const ed = &st.dust_ed;
+    const focused = st.ins_focus == .editor and ed.face == .tables and
+        ed.zone == .steps and ed.tab == tb and ed.row == row;
+    const append = row >= p.clockAt(tb).len;
+    const cols = dustedit.stepCols(tb);
+    // each table's cell layout inside its column, as (offset, width)
+    const lay: [4][2]usize = switch (tb) {
+        .wave => .{ .{ 0, 2 }, .{ 3, 0 }, .{ 0, 0 }, .{ 0, 0 } },
+        .pitch => .{ .{ 0, 1 }, .{ 1, 5 }, .{ 0, 0 }, .{ 0, 0 } },
+        .pulse => .{ .{ 0, 1 }, .{ 1, 4 }, .{ 0, 0 }, .{ 0, 0 } },
+        .filter => .{ .{ 0, 3 }, .{ 4, 1 }, .{ 6, 1 }, .{ 8, 1 } },
+    };
+    var col: u8 = 0;
+    while (col < cols) : (col += 1) {
+        const on = focused and ed.col == col;
+        const fg = if (on) theme.bg else theme.text;
+        const bg = if (on) theme.accent_pink else theme.bg;
+        const wid = lay[col][1];
+        const cx = dx + lay[col][0];
+        if (append or dustStepEmpty(p, tb, row, col)) {
+            // `··` — this step says nothing, and the held value stays
+            // where the table last put it (§4.3's hold rule, on screen)
+            c.putRepeat(cx, y, wid, if (on) ' ' else '\u{00B7}', if (on) fg else theme.dots, bg);
+            continue;
+        }
+        const text = dustStepText(p, tb, row, col, buf);
+        c.putRepeat(cx, y, wid, ' ', fg, bg);
+        c.putStr(cx, y, text[0..@min(text.len, wid)], if (on)
+            fg
+        else
+            dustStepColor(p, tb, row, col), bg);
+    }
+    // the wave column's tell: the waveform bits, so a gate bit that is
+    // NOT set can be seen rather than deduced (§6.2). It needs the wide
+    // stride; at the 80-column floor the hint line carries it instead.
+    if (tb == .wave and !append and stride >= DTAB_W_WIDE) {
+        const s = p.wave[row];
+        if (!s.hold) {
+            var bits: [8]u8 = undefined;
+            for (0..8) |b| {
+                const set = (s.ctrl >> @intCast(7 - b)) & 1 != 0;
+                bits[b] = if (set) dustedit.WAVE_BITS[b] else '.';
+            }
+            c.putStr(dx + 3, y, bits[0..8], theme.text_dim, theme.bg);
+        }
+    }
+}
+
+/// Does this cell say NOTHING? (A wave/pulse hold, or a filter field
+/// whose `set_` flag is off — §4.3 rule 3.)
+fn dustStepEmpty(p: *const dustm.Patch, tb: dustm.Table, row: u8, col: u8) bool {
+    return switch (tb) {
+        .wave => p.wave[row].hold,
+        .pitch => false, // every pitch step says something (00 IS the root)
+        .pulse => p.pulse[row].mode == .hold and col == 1,
+        .filter => switch (col) {
+            0 => !p.filter[row].set_cutoff,
+            1 => !p.filter[row].set_res,
+            2 => !p.filter[row].set_mode,
+            else => !p.filter[row].set_route,
+        },
+    };
+}
+
+fn dustStepColor(p: *const dustm.Patch, tb: dustm.Table, row: u8, col: u8) theme.Rgb {
+    return switch (tb) {
+        .wave => if (p.wave[row].ctrl & 1 != 0) theme.note_col else theme.vol_col,
+        .pitch => if (col == 0) theme.fx_col else theme.ins_col,
+        .pulse => if (col == 0) theme.fx_col else theme.vol_col,
+        .filter => theme.text,
+    };
+}
+
+fn dustStepText(
+    p: *const dustm.Patch,
+    tb: dustm.Table,
+    row: u8,
+    col: u8,
+    buf: []u8,
+) []const u8 {
+    switch (tb) {
+        .wave => return std.fmt.bufPrint(buf, "{X:0>2}", .{p.wave[row].ctrl}) catch "??",
+        .pitch => {
+            const s = p.pitch[row];
+            if (col == 0) return switch (s.mode) {
+                .rel_semitone => "+",
+                .abs_note => "=",
+                .detune_cents => "~",
+                .glide_to => ">",
+            };
+            return std.fmt.bufPrint(buf, "{d}", .{s.value}) catch "?";
+        },
+        .pulse => {
+            const s = p.pulse[row];
+            if (col == 0) return switch (s.mode) {
+                .hold => "-",
+                .absolute => "=",
+                .delta => "+",
+            };
+            return std.fmt.bufPrint(buf, "{X:0>3}", .{@as(u16, @intCast(@min(@abs(s.value), 4095)))}) catch "???";
+        },
+        .filter => {
+            const s = p.filter[row];
+            return switch (col) {
+                0 => std.fmt.bufPrint(buf, "{X:0>3}", .{s.cutoff}) catch "???",
+                1 => std.fmt.bufPrint(buf, "{X}", .{s.res}) catch "?",
+                2 => blk: {
+                    const bits: u8 = @as(u8, @intFromBool(s.lp)) |
+                        (@as(u8, @intFromBool(s.bp)) << 1) |
+                        (@as(u8, @intFromBool(s.hp)) << 2);
+                    break :blk std.fmt.bufPrint(buf, "{X}", .{bits}) catch "?";
+                },
+                else => std.fmt.bufPrint(buf, "{X}", .{s.route}) catch "?",
+            };
+        },
+    }
 }
 
 // ------------------------------------------------------------ SWI detail

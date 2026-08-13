@@ -93,6 +93,12 @@ pub const Scope = union(enum) {
     /// from the report popup directly, and from a pattern whose own
     /// stack is empty (`undoScopeFor`, the rack fallthrough's twin).
     patterns,
+    /// A DUST PATCH (XIII.b) — one scope per D##, the `.swi`/`.sample`
+    /// shape: a patch is a slot, and thirty-two of them are thirty-two
+    /// documents. The bank lives in the SESSION (not in a module), so
+    /// these survive a file open exactly as long as the bank does — the
+    /// store is cleared by the same road that clears every other scope.
+    dust: u16,
 };
 
 /// Which unit inside the scope the record names. The scope says WHICH
@@ -229,6 +235,24 @@ pub const Addr = union(enum) {
     /// grid spans channels, so the target of the gesture IS the table
     /// (VIII.5's own argument). One group per gesture.
     sw_block: struct { pat: u16, op: BlockOp },
+    // ---- DUST (XIII.b) ----------------------------------------------
+    /// One VOICE-face scalar (`@intFromEnum(dustedit.Field)`); the value
+    /// is a `.word` holding the i32 bitcast, the `ii_field` shape.
+    du_field: u8,
+    /// The patch's name, as a blob both ways.
+    du_name,
+    /// One table's CLOCK, whole (`@intFromEnum(dust.Table)`): rate, unit,
+    /// length, loop and the three phases travel together, because
+    /// arming a table by typing a length and then turning its rate is
+    /// one gesture per press and the clock is one target (the EQ rule).
+    du_clock: u8,
+    /// One STEP of one table — the blob is the step struct verbatim,
+    /// which is 2 to 12 bytes depending on the table.
+    du_step: struct { tab: u8, row: u8 },
+    /// A STRUCTURAL row op: the whole table AND its clock as one blob,
+    /// because an insert moves every step after it and relocates the
+    /// loop (the `.seq_all` argument, one editor over).
+    du_table: u8,
 };
 
 /// The block verbs a `pat_block` record can carry. The names are the
@@ -885,6 +909,8 @@ pub fn scopeName(scope: Scope, buf: []u8) []const u8 {
         }) catch "SID INSTRUMENT",
         .sample => |i| std.fmt.bufPrint(buf, "P{X:0>2}", .{i + 1}) catch "SAMPLE",
         .it_instrument => |i| std.fmt.bufPrint(buf, "I{X:0>2}", .{i + 1}) catch "INSTRUMENT",
+        // DUST's own rack label, hex like the rest (XIII.b)
+        .dust => |i| std.fmt.bufPrint(buf, "D{X:0>2}", .{i + 1}) catch "DUST PATCH",
         .orders => "ORDERLIST",
         .channels => "CHANNELS",
         // chip:voice, the matrix's own column headers; the subtune only
@@ -936,6 +962,16 @@ pub fn rowText(r: swmod.Row, out: *[13]u8) []const u8 {
     return out[0..12];
 }
 
+/// DUST's four tables, by the names the face draws (XIII.b).
+fn dustTableName(tb: u8) []const u8 {
+    return switch (tb) {
+        0 => "WAVE",
+        1 => "PITCH",
+        2 => "PULSE",
+        else => "FILTER",
+    };
+}
+
 /// WHERE an edit landed, compact enough for the status line's receipt.
 pub fn addrText(addr: Addr, buf: []u8) []const u8 {
     return switch (addr) {
@@ -943,8 +979,13 @@ pub fn addrText(addr: Addr, buf: []u8) []const u8 {
         .swrow => |r| std.fmt.bufPrint(buf, "R{d:0>2}", .{r}) catch "row",
         .ins_byte => |off| std.fmt.bufPrint(buf, "BYTE {X:0>2}", .{off}) catch "byte",
         .ins_whole => "TABLE EDIT",
-        .smp_field, .proj_field, .ii_field => |f| std.fmt.bufPrint(buf, "FIELD {d}", .{f}) catch "field",
-        .smp_name, .ii_name => "NAME",
+        .smp_field, .proj_field, .ii_field, .du_field => |f| std.fmt.bufPrint(buf, "FIELD {d}", .{f}) catch "field",
+        .smp_name, .ii_name, .du_name => "NAME",
+        // the four tables by name — a receipt that says "TABLE 2" makes
+        // the reader count enum members
+        .du_clock => |tb| std.fmt.bufPrint(buf, "{s} CLOCK", .{dustTableName(tb)}) catch "clock",
+        .du_step => |s2| std.fmt.bufPrint(buf, "{s} {X:0>2}", .{ dustTableName(s2.tab), s2.row }) catch "step",
+        .du_table => |tb| std.fmt.bufPrint(buf, "{s} TABLE", .{dustTableName(tb)}) catch "table",
         .ii_map => |row| blk: {
             var nb: [3]u8 = undefined;
             _ = itf.noteText(@intCast(@as(u32, row) + 1), &nb);
@@ -1199,6 +1240,17 @@ pub fn describe(rec: Record, buf: []u8) []const u8 {
             where, valText(rec.before), valText(rec.after),
         }) catch where,
         .ins_whole, .orders_all, .proj_field, .ii_map_all => std.fmt.bufPrint(buf, "{s}", .{where}) catch where,
+        // DUST (XIII.b): a scalar reads as its two numbers, a name and
+        // the whole-value classes as what they are
+        .du_field => std.fmt.bufPrint(buf, "{s}  {d} > {d}", .{
+            where,
+            @as(i32, @bitCast(wordOf(rec.before))),
+            @as(i32, @bitCast(wordOf(rec.after))),
+        }) catch where,
+        .du_name => std.fmt.bufPrint(buf, "{s}  \"{s}\" > \"{s}\"", .{
+            where, valText(rec.before), valText(rec.after),
+        }) catch where,
+        .du_clock, .du_step, .du_table => std.fmt.bufPrint(buf, "{s}", .{where}) catch where,
         // the record is the whole sequence twice over, so the line can
         // be the DIFF: the one entry that changed, appeared or went —
         // in the matrix's own glyphs, jump operands as row numbers

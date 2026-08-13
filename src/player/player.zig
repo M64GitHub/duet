@@ -1178,6 +1178,22 @@ pub const Player = struct {
     /// Runs right after `processTick`, so the row is latched and every
     /// transport decision is already made.
     fn dustTick(self: *Player) void {
+        // XIII.b — THE SONG'S OWN CLOCK, published every tick: a table in
+        // `per_tick`/`per_row` mode is measured against it, so it follows
+        // an `Axx`/`Txx` without anything being dialed on the patch. The
+        // tick length is the same arithmetic `nextTickSamples` does, minus
+        // its fractional carry (which is a sample of jitter on a number
+        // that spans whole rows).
+        const tick_samples = @as(f64, @floatFromInt(self.rate)) * 5.0 /
+            (@as(f64, @floatFromInt(@max(self.tempo, 1))) * 2.0);
+        for (self.dust) |maybe| {
+            const slot = maybe orelse continue;
+            slot.setClock(
+                @floatFromInt(self.rate),
+                tick_samples,
+                @floatFromInt(@max(self.speed, 1)),
+            );
+        }
         if (!self.tick_was_new_row) return;
         for (self.dust, 0..) |maybe, s| {
             const slot = maybe orelse continue;

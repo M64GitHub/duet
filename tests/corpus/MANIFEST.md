@@ -174,6 +174,19 @@ DEFAULT PATCH: three sawtooth voices nine cents apart on one reSID.
  2.88   60    C-5 — then `===` releases it through the chip's ADSR
 ```
 
+`dust-tables.zon` (XIII.b, session 83) plays **the same `.it`** — the
+same four notes, byte for byte — through a patch whose four tables each
+run on their own clock: the WAVE table at 50 Hz (pulse/saw/pulse/
+triangle, the PAL frame rate a real player would be locked to), the
+PITCH table at 25 Hz (0/+3/+7 semitones — an arpeggio at HALF the wave
+table's speed, which is the thing no raster-locked driver can do), a
+PULSE sweep at 200 Hz (set, then `+$18` every step, looping on the
+delta) and a FILTER table at 8 Hz that moves only the cutoff and leaves
+resonance, mode and routing HOLDING. **The pair is the letter's own A/B**:
+same notes, same instrument slot, and the only difference in the render
+is the engine. `--render --seconds 5` gives 3.93 s peak 0.536 against
+dust-demo's 0.373, and a `--resave` of it renders byte-identically.
+
 Rendered: `--render out.wav --seconds 5 tests/corpus/dust/dust-demo.zon`
 = 3.93 s, peak 0.373. The pitches above are what an autocorrelation of
 that render reads, and they are the whole oracle DUST can have: it has

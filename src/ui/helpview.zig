@@ -738,7 +738,7 @@ fn drawInstruments(
     var y = top;
     sec(p, lx, y, "THE INSTRUMENT LIST");
     y += 1;
-    fixed(p, lx, y, "UP/DOWN", "select I## P## S## W##");
+    fixed(p, lx, y, "UP/DOWN", "select I## P## S## W## D##");
     y += 1;
     fixed(p, lx, y, "ZSXDCV..", "jam it - lower octave");
     y += 1;
@@ -883,6 +883,23 @@ fn drawInstruments(
     fixed(p, rx, y, "s S l L", "sustain/loop band on node");
     y += 1;
     fixed(p, rx, y, "e c f", "on/off carry filter");
+    y += 2;
+    // XIII.b — the fifth list and its faces. D## is shown only while a
+    // DUST slot is armed, which is why the line says so: a help page
+    // naming a section nobody can reach is worse than no line.
+    sec(p, rx, y, "THE D## EDITOR  (DUST)");
+    y += 1;
+    fixed(p, rx, y, "UP+strip", "VOICE TABLES MOD MACRO");
+    y += 1;
+    fixed(p, rx, y, "arrows", "the 4 tables are one face");
+    y += 1;
+    fixed(p, rx, y, "UP", "over row 00: the CLOCK");
+    y += 1;
+    fixed(p, rx, y, "SH+arrow", "nudge (UP/DN = coarse)");
+    y += 1;
+    fixed(p, rx, y, "f", "follow the playhead");
+    y += 1;
+    p.str(rx, y, "armed in SETUP on PROJECT", theme.text_dim, theme.bg);
     y += 2;
     // "BOTH EDITORS" was true when there were two; this column names
     // four, so the heading had to stop counting

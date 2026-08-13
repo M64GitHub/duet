@@ -72,9 +72,193 @@ pub const FilterBase = struct {
     hp: bool = false,
 };
 
-/// One patch. XIII.a's fields only — every later letter appends, and
-/// the `.zon` block reads absent fields as the default, so a patch
-/// written by any build opens in any other.
+// ------------------------------------------------------------ the tables
+//
+// XIII.b — THE SCAN ENGINE. Four tables, and the whole point of them is
+// the CLOCK: every C64 player advances its tables once per raster IRQ,
+// because that is when the player runs. DUST gives each table its own
+// clock in Hz (DESIGN-DUST §1), so one parameter walks from a slow morph
+// through classic SID chatter into audio-rate register motion where a
+// wavetable stops being a sequencer and becomes an oscillator.
+//
+// THE TABLES ARE SHARED BY THE THREE VOICES (§4.2). Per-voice variation
+// comes from `phase` — three read offsets into ONE table — never from
+// duplicated data: `{0,8,16}` is three grains reading the same material
+// at different points, and in chord mode the same three numbers are a
+// strum.
+
+/// Which table. The order is the one the TABLES face draws in.
+pub const Table = enum(u2) { wave, pitch, pulse, filter };
+pub const TABLES: usize = 4;
+
+pub const ScanDir = enum(u2) { fwd, rev, pingpong, random };
+
+/// What the rate NUMBER means. A number must say what it is relative to
+/// (m64's rule), so the unit is part of the fact and travels with it:
+/// `.hz` is steps per second (free-running, the thing no C64 can do),
+/// `.per_tick` is TICKS PER STEP and `.per_row` ROWS PER STEP — the two
+/// that lock a table to the song's own clock and follow every tempo
+/// change for free.
+pub const RateMode = enum(u2) { hz, per_tick, per_row };
+
+pub const RATE_MIN_HZ: f32 = 0.1;
+pub const RATE_MAX_HZ: f32 = 4000.0;
+/// Rails for the two song-locked modes. The floor is a SIXTEENTH of a
+/// tick (sixteen steps per tick), and it is that small for a reason
+/// beyond speed: one tick per step converts to 1/6 of a ROW, so a
+/// coarser floor would change the table's speed the moment its unit was
+/// spelled differently. 64 rows per step is most of a pattern.
+pub const RATE_MIN_DIV: f32 = 1.0 / 16.0;
+pub const RATE_MAX_DIV: f32 = 64.0;
+
+/// The transport clock a slot runs against — the sample rate it is
+/// rendered at plus the song's tick, which is what `.per_tick` and
+/// `.per_row` are relative to. The player publishes the tick side each
+/// row (`setClock`); the defaults are IT's own 125 BPM / speed 6, so a
+/// song-locked table is musical before the transport has ever run.
+pub const Clock = struct {
+    sample_rate: f64 = 44100.0,
+    /// Samples in one tracker tick (tempo 125 at 44.1 kHz = 882).
+    tick_samples: f64 = 882.0,
+    /// Ticks in one row (the song's SPEED).
+    row_ticks: f64 = 6.0,
+};
+
+/// One table's clock and shape. `len == 0` is the whole disabled state:
+/// a table with no rows never runs, never writes, and leaves every held
+/// value at the patch's base (§4.3 rule 2) — which is why a default
+/// patch with four empty tables sounds EXACTLY like XIII.a's did.
+pub const TableClock = struct {
+    len: u8 = 0,
+    /// THE LOOP is `[loop_start .. loopEnd()]`, inclusive. `loop_end`
+    /// 0 (or past the end) reads as the table's LAST step, so a table
+    /// typed row by row loops the whole of itself with nothing to dial
+    /// — and a ONE-SHOT is `loop_start = len - 1`, which parks the scan
+    /// on the final step and holds every value it set.
+    loop_start: u8 = 0,
+    loop_end: u8 = 0,
+    dir: ScanDir = .fwd,
+    rate_mode: RateMode = .hz,
+    /// Hz, or ticks-per-step, or rows-per-step — `rate_mode` says which.
+    /// 50 Hz is the PAL frame rate: a fresh table runs at the speed
+    /// every C64 tune you have ever heard runs at, and then you turn it.
+    rate: f32 = 50.0,
+    /// Per-voice READ OFFSET into this table (§4.2). Not a delay: voice
+    /// v reads step `(pos + phase[v]) % len` on the same clock edge.
+    phase: [3]u8 = @splat(0),
+
+    pub fn on(self: *const TableClock) bool {
+        return self.len > 0;
+    }
+
+    /// The last step that exists.
+    pub fn last(self: *const TableClock) u8 {
+        return if (self.len == 0) 0 else self.len - 1;
+    }
+
+    /// Where the loop starts, clamped into the table.
+    pub fn loopA(self: *const TableClock) u8 {
+        return @min(self.loop_start, self.last());
+    }
+
+    /// ... and where it ends: 0 or out of range means "the last step".
+    pub fn loopB(self: *const TableClock) u8 {
+        const l = self.last();
+        const b = if (self.loop_end == 0 or self.loop_end > l) l else self.loop_end;
+        return @max(b, self.loopA());
+    }
+
+    /// How many samples one step lasts. The floor is ONE SAMPLE: §4.5's
+    /// ceiling is the sample rate itself, and a step that claimed less
+    /// would be a spin, not a sound.
+    pub fn stepSamples(self: *const TableClock, clk: Clock) f64 {
+        const s: f64 = switch (self.rate_mode) {
+            .hz => clk.sample_rate /
+                @as(f64, std.math.clamp(self.rate, RATE_MIN_HZ, RATE_MAX_HZ)),
+            .per_tick => @as(f64, std.math.clamp(self.rate, RATE_MIN_DIV, RATE_MAX_DIV)) *
+                clk.tick_samples,
+            .per_row => @as(f64, std.math.clamp(self.rate, RATE_MIN_DIV, RATE_MAX_DIV)) *
+                clk.tick_samples * clk.row_ticks,
+        };
+        return @max(s, 1.0);
+    }
+
+    /// The same, as the rate the status row reports (steps per second).
+    pub fn stepsPerSec(self: *const TableClock, clk: Clock) f32 {
+        const s = self.stepSamples(clk);
+        return @floatCast(clk.sample_rate / @max(s, 1.0));
+    }
+};
+
+/// A wave step IS the $D404 control byte (§4.3: the tables are
+/// deliberately non-uniform — this one does not offset a base, it IS
+/// the register). Bit 0 is the GATE and belongs to whoever owns it
+/// (`gate_source`); everything above it is the waveform.
+pub const WaveStep = struct {
+    /// `··` on screen: this step says nothing and the held value stays
+    /// exactly where the table last put it. HOLD IS NOT BASE (§4.3).
+    hold: bool = true,
+    ctrl: u8 = 0,
+};
+
+/// How a pitch step reads. Every one of them lands in the SAME place —
+/// a cent offset on the played note — so the pitch is summed once and
+/// converted once (§4.3; the I.3d++ lesson, where converting twice
+/// played a whole melody at half height).
+pub const PitchMode = enum(u2) {
+    /// semitones off the played note — the arpeggio idiom
+    rel_semitone,
+    /// an IT note number, played instead of the note (a drum table)
+    abs_note,
+    /// cents off the played note — the fine one
+    detune_cents,
+    /// slide to `value` semitones over THIS STEP's own duration, so
+    /// the table's clock IS the glide speed
+    glide_to,
+};
+
+pub const PitchStep = struct {
+    mode: PitchMode = .rel_semitone,
+    value: i16 = 0,
+};
+
+/// Pulse width: absolute, or a per-step DELTA — which is how a table
+/// sweeps a pulse without a fifth clock (SID-Wizard's own idiom).
+pub const PulseMode = enum(u2) { hold, absolute, delta };
+
+pub const PulseStep = struct {
+    mode: PulseMode = .hold,
+    /// 0..4095 absolute, or a signed delta. HEX everywhere it is drawn
+    /// (m64, s83): a pulse width is a register, and the SWI editor's
+    /// pulse table already speaks hex.
+    value: i16 = 0,
+};
+
+/// The filter is CHIP-WIDE — one filter, three voices — so this table
+/// is read once per step and not per voice. Every field holds unless
+/// its `set_` flag is on: a filter table written the normal way (one
+/// cutoff, then dots) must not saw-jitter back to base (§4.3 rule 3).
+pub const FilterStep = struct {
+    cutoff: u16 = 1024,
+    res: u4 = 0,
+    route: u3 = 0,
+    lp: bool = false,
+    bp: bool = false,
+    hp: bool = false,
+    set_cutoff: bool = false,
+    set_res: bool = false,
+    set_mode: bool = false,
+    set_route: bool = false,
+
+    /// Does this step say anything at all? (`····` on screen.)
+    pub fn silent(self: *const FilterStep) bool {
+        return !(self.set_cutoff or self.set_res or self.set_mode or self.set_route);
+    }
+};
+
+/// One patch. XIII.a's fields plus XIII.b's four tables — every later
+/// letter appends, and the `.zon` block reads absent fields as the
+/// default, so a patch written by any build opens in any other.
 pub const Patch = struct {
     engine: u8 = ENGINE_DUST_V1,
     name: [NAME_LEN]u8 = @splat(0),
@@ -88,9 +272,10 @@ pub const Patch = struct {
     voice_mode: VoiceMode = .unison,
     hard_restart: HardRestart = .off,
     gate_source: GateSource = .wave_table,
-    /// Per voice: the $D404 control byte's WAVEFORM half. Bit 0 (GATE)
+    /// Per voice: the $D404 control byte's WAVEFORM half — the value a
+    /// note STARTS from (the wave table writes over it). Bit 0 (GATE)
     /// is never the patch's — §4.3's held gate composites it in.
-    wave: [3]u8 = @splat(0x20),
+    wave_base: [3]u8 = @splat(0x20),
     /// Per voice: $D402/$D403, 12 bits (0..4095; 2048 = a square).
     pw: [3]u16 = @splat(2048),
     /// Per voice: the AD ($D405) and SR ($D406) register pair, packed
@@ -100,9 +285,45 @@ pub const Patch = struct {
     /// Per voice, cents. THE FAT: three saws a few cents apart is the
     /// thing a raster-locked player cannot hold steady.
     detune_cents: [3]i8 = .{ 0, -9, 9 },
-    filter: FilterBase = .{},
+    /// The filter the note STARTS from — XIII.b's filter table writes
+    /// over the held state from here (§4.2's `filter_base`).
+    filter_base: FilterBase = .{},
     /// $D418's low nibble — the chip's master volume.
     volume: u4 = 15,
+
+    // ---- XIII.b: THE FOUR TABLES, each on its own clock ------------
+    //
+    // BORN EMPTY, all four (m64's ruling, s83: *"keep it table-free"*)
+    // — arming a slot sounds EXACTLY like the build he verified by ear,
+    // and the tables are what you author on top of it.
+    wave_clock: TableClock = .{},
+    pitch_clock: TableClock = .{},
+    pulse_clock: TableClock = .{},
+    filter_clock: TableClock = .{},
+    wave: [TABLE_LEN]WaveStep = @splat(.{}),
+    pitch: [TABLE_LEN]PitchStep = @splat(.{}),
+    pulse: [TABLE_LEN]PulseStep = @splat(.{}),
+    filter: [TABLE_LEN]FilterStep = @splat(.{}),
+
+    /// The clock of one table, by index — the four faces, the scan
+    /// engine and the `.zon` all walk them in the same order.
+    pub fn clockOf(self: *Patch, tb: Table) *TableClock {
+        return switch (tb) {
+            .wave => &self.wave_clock,
+            .pitch => &self.pitch_clock,
+            .pulse => &self.pulse_clock,
+            .filter => &self.filter_clock,
+        };
+    }
+
+    pub fn clockAt(self: *const Patch, tb: Table) *const TableClock {
+        return switch (tb) {
+            .wave => &self.wave_clock,
+            .pitch => &self.pitch_clock,
+            .pulse => &self.pulse_clock,
+            .filter => &self.filter_clock,
+        };
+    }
 
     /// The name without its zero padding.
     pub fn nameTrim(self: *const Patch) []const u8 {
@@ -156,6 +377,14 @@ pub const Src = enum(u8) {
     common,
     /// a full silence (arm, park, transport stop, reset)
     reset,
+    // XIII.b — the four scans. Attribution is per REGISTER, so the
+    // trace can answer "which step did that" for each one separately:
+    // a control byte comes from the wave table, a frequency from the
+    // pitch table, and the two are on different clocks.
+    wave_tab,
+    pitch_tab,
+    pulse_tab,
+    filter_tab,
 };
 
 pub const WriteFn = *const fn (ctx: *anyopaque, reg: u8, val: u8, src: Src) void;
@@ -229,6 +458,84 @@ fn cmd(kind: CmdKind, a: u8, b: u8) u32 {
     return (@as(u32, @intFromEnum(kind)) << 24) | (@as(u32, b) << 8) | a;
 }
 
+// --------------------------------------------------------------- the scan
+
+/// Never-due: a disabled table's accumulator, far enough out that no
+/// block can reach it and no arithmetic on it can overflow.
+const NEVER: f64 = 1.0e18;
+
+/// How many steps ONE table may take at a single span head. The rate
+/// cap and the one-sample step floor already bound this; the counter is
+/// the belt to that pair of braces (§4.5's budget asserts), and it is
+/// what stops a pathological clock from spinning the audio thread.
+pub const MAX_SUBSTEPS: usize = 64;
+
+/// One table's running scan. The position is the TABLE's, shared by the
+/// three voices; each of them reads it through its own `phase`.
+pub const TableRun = struct {
+    /// Where the scan stands (0..len-1).
+    pos: u8 = 0,
+    /// Which way pingpong is currently walking.
+    up: bool = true,
+    /// Samples until the next step. <= 0 = due now.
+    acc: f64 = NEVER,
+    /// Has this table been started for the note that is playing? A
+    /// table that gains its first row WHILE a note is held arms on the
+    /// spot — the whole reason the bank is read live is that you nudge
+    /// a knob and HEAR it.
+    armed: bool = false,
+    /// `ScanDir.random`'s state, seeded per note (§3).
+    rng: u32 = 1,
+    /// Steps taken since the note started (the budget row, and the
+    /// playhead the TABLES face draws).
+    steps: u32 = 0,
+};
+
+/// xorshift32 — the fixed-seed generator the random pan/volume law
+/// already uses (I.2e). Never zero, never the clock.
+fn xorshift(s: *u32) u32 {
+    var x = s.*;
+    if (x == 0) x = 0x9E37_79B9;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    s.* = x;
+    return x;
+}
+
+/// Walk one table one step. All four directions live here, and the
+/// loop they walk is `[loopA .. loopB]` — a scan that starts OUTSIDE
+/// it (position 0 with a loop that begins at 3) walks in and then
+/// stays, which is what makes a one-shot intro plus a loop the
+/// natural thing to author.
+fn advanceScan(c: *const TableClock, r: *TableRun) void {
+    const a = c.loopA();
+    const b = c.loopB();
+    switch (c.dir) {
+        .fwd => r.pos = if (r.pos >= b) a else r.pos + 1,
+        .rev => r.pos = if (r.pos <= a) b else r.pos - 1,
+        .pingpong => {
+            if (a == b) {
+                r.pos = a;
+            } else if (r.up) {
+                if (r.pos >= b) {
+                    r.up = false;
+                    r.pos = b - 1;
+                } else r.pos += 1;
+            } else {
+                if (r.pos <= a) {
+                    r.up = true;
+                    r.pos = a + 1;
+                } else r.pos -= 1;
+            }
+        },
+        .random => {
+            const span: u32 = @as(u32, b - a) + 1;
+            r.pos = a + @as(u8, @intCast(xorshift(&r.rng) % span));
+        },
+    }
+}
+
 // --------------------------------------------------------------- the slot
 
 /// One DUST slot's runtime: the note it is holding, the registers it
@@ -262,6 +569,63 @@ pub const Slot = struct {
     /// 4-bit resonance almost never. The write budget bounds itself.
     shadow: [25]u8 = @splat(0),
     shadow_set: [25]bool = @splat(false),
+
+    // ---- XIII.b: THE HELD VALUES and the four scans ----------------
+    //
+    // THE LAYERING LAW (§4.3), the half of it this letter owns: every
+    // modulatable parameter has a HELD value, per voice. Note-on seeds
+    // it from the patch base; a disabled table leaves it there for the
+    // whole note; an enabled table's step either WRITES it or is a HOLD,
+    // and a hold keeps it exactly where the table last put it — *hold is
+    // not base*, or every filter table written the normal way (one
+    // cutoff, then dots) saw-jitters. XIII.c stacks modulation on top as
+    // an offset that is never written back into these.
+
+    /// Waveform bits per voice ($D404 & $FE) — bit 0 is never in here.
+    h_wave: [3]u8 = @splat(0x20),
+    /// GATE, PER VOICE. §4.3 writes it singular, and the SID does not:
+    /// each voice has its own control register, and three voices reading
+    /// one wave table at different `phase` offsets is exactly how a
+    /// grain cloud gates (XIII.d). One phase gives all three the same
+    /// gate, which is the design's own case unchanged. (Amendment A16.)
+    h_gate: [3]bool = @splat(false),
+    /// Pulse width per voice, 0..4095.
+    h_pw: [3]u16 = @splat(2048),
+    /// The pitch OFFSET on the played note, in cents, per voice — the
+    /// pitch table's whole output. Summed with the patch detune and
+    /// converted ONCE in `sidFreq`.
+    h_cents: [3]i32 = @splat(0),
+    /// The chip-wide filter state (one filter, three voices).
+    h_filt: FilterBase = .{},
+
+    /// A glide in flight per voice (`PitchMode.glide_to`): from/to in
+    /// cents, and how far along it is in samples. The control clock
+    /// moves it; nothing else in XIII.b needs that clock, so it only
+    /// runs while one of these is live.
+    gl_on: [3]bool = @splat(false),
+    gl_from: [3]i32 = @splat(0),
+    gl_to: [3]i32 = @splat(0),
+    gl_t: [3]f64 = @splat(0),
+    gl_len: [3]f64 = @splat(1),
+
+    /// Each table's scan, and the control clock's own accumulator. Both
+    /// count SAMPLES DOWN: <= 0 means due at this span head.
+    runs: [TABLES]TableRun = @splat(.{}),
+    ctrl_acc: f64 = 0,
+    /// What the tables are measured against (the player publishes the
+    /// tick side; `dustrack` the sample rate).
+    clock: Clock = .{},
+    /// THE DETERMINISM LAW (§3): `ScanDir.random` is seeded PER NOTE from
+    /// a fixed per-slot seed, never from a clock, so a render is a pure
+    /// function of the file and a golden render can exist at all.
+    seed: u32 = 0x5EED_D057,
+
+    /// Budget counters for the TABLES face's status row — plain u32s
+    /// because only the audio thread touches them; `dustrack` samples
+    /// and publishes them (writes per second, steps per second, the
+    /// worst block).
+    blk_writes: u32 = 0,
+    blk_steps: u32 = 0,
 
     ring: Ring = .{},
     /// UI sets it on arm/park/stop; the audio thread silences the chip
@@ -351,6 +715,7 @@ pub const Slot = struct {
         if (self.shadow_set[reg] and self.shadow[reg] == val) return;
         self.shadow[reg] = val;
         self.shadow_set[reg] = true;
+        self.blk_writes +%= 1;
         self.write_fn(self.write_ctx, reg, val, src);
     }
 
@@ -364,6 +729,7 @@ pub const Slot = struct {
         if (reg >= self.shadow.len) return;
         self.shadow[reg] = val;
         self.shadow_set[reg] = true;
+        self.blk_writes +%= 1;
         self.write_fn(self.write_ctx, reg, val, src);
     }
 
@@ -379,9 +745,23 @@ pub const Slot = struct {
     pub fn silence(self: *Slot) void {
         self.note = 0;
         self.gate = false;
+        self.h_gate = @splat(false);
+        self.gl_on = @splat(false);
+        for (&self.runs) |*r| r.* = .{};
+        self.ctrl_acc = 0;
         self.shadow_set = @splat(false);
         for (0..3) |v| self.putForce(@intCast(v * 7 + 4), 0, .reset);
         self.putForce(24, 0, .reset); // volume + filter mode
+    }
+
+    /// What the transport is doing, for the two song-locked rate modes.
+    /// Called from the player's own tick; harmless while it is stopped.
+    pub fn setClock(self: *Slot, sample_rate: f64, tick_samples: f64, row_ticks: f64) void {
+        self.clock = .{
+            .sample_rate = @max(sample_rate, 1.0),
+            .tick_samples = @max(tick_samples, 1.0),
+            .row_ticks = @max(row_ticks, 1.0),
+        };
     }
 
     pub fn noteOn(self: *Slot, note: u8, ins: u8) void {
@@ -404,27 +784,37 @@ pub const Slot = struct {
         if (self.gate) {
             for (0..3) |v| {
                 if (!p.voice_enable[v]) continue;
-                self.putForce(@intCast(v * 7 + 4), ctrlByte(p.wave[v], false), .note_off);
+                self.putForce(@intCast(v * 7 + 4), ctrlByte(self.h_wave[v], false), .note_off);
             }
         }
 
         self.note = note;
         self.gate = true;
+        // §4.3 rule 1: the held values are SEEDED from the patch base...
+        self.h_wave = .{ p.wave_base[0] & 0xFE, p.wave_base[1] & 0xFE, p.wave_base[2] & 0xFE };
+        self.h_gate = @splat(true);
+        self.h_pw = .{ @min(p.pw[0], 4095), @min(p.pw[1], 4095), @min(p.pw[2], 4095) };
+        self.h_cents = @splat(0);
+        self.h_filt = p.filter_base;
+        self.gl_on = @splat(false);
+        // ... and then every enabled table starts at its own first step
+        // and writes over them, which is what a table IS.
+        self.startTables(p, note);
+
         for (0..3) |v| {
             const base: u8 = @intCast(v * 7);
             if (!p.voice_enable[v]) {
                 self.put(base + 4, 0, .patch);
                 continue;
             }
-            const f = sidFreq(note, p.detune_cents[v]);
+            const f = sidFreq(note, @as(i32, p.detune_cents[v]) + self.h_cents[v]);
             self.put(base + 0, @truncate(f), .note_on);
             self.put(base + 1, @truncate(f >> 8), .note_on);
-            const pw = @min(p.pw[v], 4095);
-            self.put(base + 2, @truncate(pw), .patch);
-            self.put(base + 3, @truncate(pw >> 8), .patch);
+            self.put(base + 2, @truncate(self.h_pw[v]), .patch);
+            self.put(base + 3, @truncate(self.h_pw[v] >> 8), .patch);
             self.put(base + 5, @truncate(p.adsr[v] >> 8), .patch);
             self.put(base + 6, @truncate(p.adsr[v]), .patch);
-            self.putForce(base + 4, ctrlByte(p.wave[v], true), .note_on);
+            self.putForce(base + 4, ctrlByte(self.h_wave[v], self.h_gate[v]), .note_on);
         }
         self.writeCommon(p);
         const nt = &self.note_trig;
@@ -432,6 +822,10 @@ pub const Slot = struct {
     }
 
     /// `===` / `~~~`: drop the gate and let the chip's own RELEASE run.
+    /// The TABLES KEEP SCANNING — a filter or pulse table shaping the
+    /// release tail is the point of having them — but the gate stays
+    /// down: `self.gate` is the note, `h_gate[v]` is the table's bit,
+    /// and the composite needs both.
     pub fn noteOff(self: *Slot) void {
         if (!self.gate) return;
         self.gate = false;
@@ -441,31 +835,286 @@ pub const Slot = struct {
         };
         for (0..3) |v| {
             if (!p.voice_enable[v]) continue;
-            self.putForce(@intCast(v * 7 + 4), ctrlByte(p.wave[v], false), .note_off);
+            self.putForce(@intCast(v * 7 + 4), ctrlByte(self.h_wave[v], false), .note_off);
         }
     }
 
-    /// `^^^`: the waveform goes with the gate — a cut, not a release.
+    /// `^^^`: the waveform goes with the gate — a cut, not a release —
+    /// and the scans stop with it. Nothing is left running that could
+    /// write to a chip that is meant to be silent.
     pub fn cut(self: *Slot) void {
         self.gate = false;
         self.note = 0;
+        for (&self.runs) |*r| {
+            r.armed = false;
+            r.acc = NEVER;
+        }
+        self.gl_on = @splat(false);
         for (0..3) |v| self.putForce(@intCast(v * 7 + 4), 0, .note_off);
     }
 
     /// The chip-wide registers: cutoff, resonance + routing, mode +
-    /// volume. Written at note-on for now; XIII.b's filter table takes
-    /// the first three over, and the volume becomes a mod destination.
+    /// volume — read off the HELD filter state, which note-on seeds
+    /// from `filter_base` and the filter table writes over.
     fn writeCommon(self: *Slot, p: *const Patch) void {
-        const fc = @min(p.filter.cutoff, 2047);
-        self.put(21, @truncate(fc & 0x07), .common); // FC lo: 3 bits
-        self.put(22, @truncate(fc >> 3), .common); // FC hi: 8 bits
-        self.put(23, (@as(u8, p.filter.resonance) << 4) |
-            @as(u8, p.filter.route), .common);
+        const src: Src = if (p.filter_clock.on()) .filter_tab else .common;
+        const fc = @min(self.h_filt.cutoff, 2047);
+        self.put(21, @truncate(fc & 0x07), src); // FC lo: 3 bits
+        self.put(22, @truncate(fc >> 3), src); // FC hi: 8 bits
+        self.put(23, (@as(u8, self.h_filt.resonance) << 4) |
+            @as(u8, self.h_filt.route), src);
         var mode: u8 = @as(u8, p.volume);
-        if (p.filter.lp) mode |= 0x10;
-        if (p.filter.bp) mode |= 0x20;
-        if (p.filter.hp) mode |= 0x40;
-        self.put(24, mode, .common);
+        if (self.h_filt.lp) mode |= 0x10;
+        if (self.h_filt.bp) mode |= 0x20;
+        if (self.h_filt.hp) mode |= 0x40;
+        self.put(24, mode, src);
+    }
+
+    // ------------------------------------------------------ THE SCAN ENGINE
+    //
+    // XIII.b. Three entry points, all on the audio thread, all at span
+    // boundaries — which is what makes every write sample-accurate
+    // (§4.5): `tickDue` fires everything that has come due, `nextEvent`
+    // says how far the caller may render before the next one, `advance`
+    // spends that time. `dustrack` walks the three in a loop.
+
+    /// Start every enabled table for a fresh note: position at the head
+    /// (or the TAIL for a reverse scan — a table read backwards starts
+    /// where it ends), the random generator seeded from the note (§3),
+    /// and step 0 applied so the note's first sample already carries it.
+    fn startTables(self: *Slot, p: *const Patch, note: u8) void {
+        for (0..TABLES) |ti| {
+            const tb: Table = @enumFromInt(ti);
+            const c = p.clockAt(tb);
+            const r = &self.runs[ti];
+            r.* = .{};
+            if (!c.on()) continue;
+            r.pos = if (c.dir == .rev) c.last() else 0;
+            r.up = c.dir != .rev;
+            // deterministic per (slot seed, patch, note, table): the same
+            // file renders the same random scan, every time, forever
+            r.rng = self.seed ^ (@as(u32, note) << 8) ^
+                (@as(u32, self.patch_idx) << 16) ^ (@as(u32, @intCast(ti)) << 24);
+            r.armed = true;
+            r.acc = c.stepSamples(self.clock);
+            self.applyStep(p, tb, c);
+            r.steps = 1;
+        }
+    }
+
+    /// The step under the scan, per voice through its own phase. This is
+    /// the LAYERING LAW's producer half: it writes held values and
+    /// nothing else — no register leaves here, `emit` does that once.
+    fn applyStep(self: *Slot, p: *const Patch, tb: Table, c: *const TableClock) void {
+        const r = &self.runs[@intFromEnum(tb)];
+        const len: usize = @max(c.len, 1);
+        switch (tb) {
+            .wave => for (0..3) |v| {
+                const s = p.wave[(@as(usize, r.pos) + c.phase[v]) % len];
+                if (s.hold) continue;
+                self.h_wave[v] = s.ctrl & 0xFE;
+                // THE GATE'S OWNER (§4.3/§4.5): while the wave table has
+                // it, bit 0 of the step is the gate — the SID-Wizard
+                // idiom, where a `$40` row IS a gate-off. Under a grain
+                // gate (XIII.d) the bit belongs to the grain engine and
+                // the face dims the slot rather than lying about it.
+                if (p.gate_source == .wave_table) self.h_gate[v] = (s.ctrl & 1) != 0;
+            },
+            .pitch => for (0..3) |v| {
+                const s = p.pitch[(@as(usize, r.pos) + c.phase[v]) % len];
+                switch (s.mode) {
+                    .rel_semitone => {
+                        self.h_cents[v] = @as(i32, s.value) * 100;
+                        self.gl_on[v] = false;
+                    },
+                    .detune_cents => {
+                        self.h_cents[v] = s.value;
+                        self.gl_on[v] = false;
+                    },
+                    .abs_note => {
+                        // an absolute note becomes an offset, so the sum
+                        // still converts exactly once
+                        const target: i32 = @intCast(@min(@max(s.value, 1), 120));
+                        self.h_cents[v] = (target - @as(i32, self.note)) * 100;
+                        self.gl_on[v] = false;
+                    },
+                    .glide_to => {
+                        self.gl_from[v] = self.h_cents[v];
+                        self.gl_to[v] = @as(i32, s.value) * 100;
+                        self.gl_t[v] = 0;
+                        self.gl_len[v] = c.stepSamples(self.clock);
+                        self.gl_on[v] = self.gl_to[v] != self.gl_from[v];
+                    },
+                }
+            },
+            .pulse => for (0..3) |v| {
+                const s = p.pulse[(@as(usize, r.pos) + c.phase[v]) % len];
+                switch (s.mode) {
+                    .hold => {},
+                    .absolute => self.h_pw[v] = @intCast(std.math.clamp(s.value, 0, 4095)),
+                    .delta => {
+                        const nv = @as(i32, self.h_pw[v]) + s.value;
+                        self.h_pw[v] = @intCast(std.math.clamp(nv, 0, 4095));
+                    },
+                }
+            },
+            // ONE filter, so ONE read: the chip has a single filter for
+            // its three voices, and a per-voice phase on it would mean
+            // three answers to a question with one register.
+            .filter => {
+                const s = p.filter[(@as(usize, r.pos) + c.phase[0]) % len];
+                if (s.set_cutoff) self.h_filt.cutoff = @min(s.cutoff, 2047);
+                if (s.set_res) self.h_filt.resonance = s.res;
+                if (s.set_route) self.h_filt.route = s.route;
+                if (s.set_mode) {
+                    self.h_filt.lp = s.lp;
+                    self.h_filt.bp = s.bp;
+                    self.h_filt.hp = s.hp;
+                }
+            },
+        }
+    }
+
+    /// Does anything need the CONTROL clock this instant? In XIII.b only
+    /// a glide does; XIII.c's LFOs and mod envelopes join it. When
+    /// nothing does, the clock is not scheduled at all — a patch with no
+    /// motion slices no spans and costs exactly what XIII.a cost.
+    fn needsControl(self: *const Slot) bool {
+        return self.gl_on[0] or self.gl_on[1] or self.gl_on[2];
+    }
+
+    fn controlTick(self: *Slot, period: f64) void {
+        for (0..3) |v| {
+            if (!self.gl_on[v]) continue;
+            self.gl_t[v] = @min(self.gl_t[v] + period, self.gl_len[v]);
+            const k = self.gl_t[v] / @max(self.gl_len[v], 1.0);
+            const d: f64 = @floatFromInt(self.gl_to[v] - self.gl_from[v]);
+            self.h_cents[v] = self.gl_from[v] + @as(i32, @intFromFloat(@round(d * k)));
+            if (self.gl_t[v] >= self.gl_len[v]) {
+                self.h_cents[v] = self.gl_to[v];
+                self.gl_on[v] = false;
+            }
+        }
+    }
+
+    /// Every register the held values imply, at this instant. `put` is
+    /// write-on-change, so calling it costs only what actually MOVED —
+    /// a smooth pulse sweep writes nearly every step, a resonance that
+    /// has not changed writes nothing (§4.3).
+    fn emit(self: *Slot, p: *const Patch) void {
+        if (self.note == 0) return;
+        const src_f: Src = if (p.pitch_clock.on()) .pitch_tab else .note_on;
+        const src_p: Src = if (p.pulse_clock.on()) .pulse_tab else .patch;
+        const src_w: Src = if (p.wave_clock.on()) .wave_tab else .patch;
+        for (0..3) |v| {
+            const base: u8 = @intCast(v * 7);
+            if (!p.voice_enable[v]) continue;
+            const f = sidFreq(self.note, @as(i32, p.detune_cents[v]) + self.h_cents[v]);
+            self.put(base + 0, @truncate(f), src_f);
+            self.put(base + 1, @truncate(f >> 8), src_f);
+            self.put(base + 2, @truncate(self.h_pw[v]), src_p);
+            self.put(base + 3, @truncate(self.h_pw[v] >> 8), src_p);
+            self.put(base + 4, ctrlByte(self.h_wave[v], self.gate and self.h_gate[v]), src_w);
+        }
+        self.writeCommon(p);
+    }
+
+    /// FIRE EVERYTHING DUE, at this span head. Called before the caller
+    /// renders a single sample, so every write it makes is heard from
+    /// this sample on.
+    pub fn tickDue(self: *Slot) void {
+        const p = self.patch() orelse return;
+        if (self.note == 0) return;
+        var moved = false;
+        for (0..TABLES) |ti| {
+            const tb: Table = @enumFromInt(ti);
+            const c = p.clockAt(tb);
+            const r = &self.runs[ti];
+            if (!c.on()) {
+                // a table emptied mid-note stops; the held values it set
+                // stay exactly where they are (hold is not base)
+                r.armed = false;
+                r.acc = NEVER;
+                continue;
+            }
+            if (!r.armed) {
+                // A TABLE THAT JUST GAINED ITS FIRST ROW, under a held
+                // note: arm it here and it speaks on this very sample.
+                // The bank is read live precisely so that authoring is
+                // audible without a retrigger.
+                r.pos = if (c.dir == .rev) c.last() else 0;
+                r.up = c.dir != .rev;
+                r.rng = self.seed ^ (@as(u32, self.note) << 8) ^
+                    (@as(u32, self.patch_idx) << 16) ^ (@as(u32, @intCast(ti)) << 24);
+                r.armed = true;
+                r.acc = c.stepSamples(self.clock);
+                self.applyStep(p, tb, c);
+                r.steps +%= 1;
+                self.blk_steps +%= 1;
+                moved = true;
+                continue;
+            }
+            if (r.pos > c.last()) r.pos = c.last(); // the table shrank under it
+            var n: usize = 0;
+            while (r.acc <= 0 and n < MAX_SUBSTEPS) : (n += 1) {
+                advanceScan(c, r);
+                self.applyStep(p, tb, c);
+                r.acc += c.stepSamples(self.clock);
+                r.steps +%= 1;
+                self.blk_steps +%= 1;
+                moved = true;
+            }
+            // the budget rail: a clock this fast has already been
+            // clamped to one step per sample, so this only ever catches
+            // a rate that changed under a long-overdue accumulator
+            if (r.acc <= 0) r.acc = 1;
+        }
+        if (self.needsControl()) {
+            const period = @max(self.clock.sample_rate /
+                @as(f64, @floatFromInt(@max(p.control_hz, 1))), 1.0);
+            var n: usize = 0;
+            while (self.ctrl_acc <= 0 and n < MAX_SUBSTEPS) : (n += 1) {
+                self.controlTick(period);
+                self.ctrl_acc += period;
+                moved = true;
+            }
+            if (self.ctrl_acc <= 0) self.ctrl_acc = period;
+        } else self.ctrl_acc = 0; // idle: due the instant something needs it
+        if (moved) self.emit(p);
+    }
+
+    /// How far the caller may render before something comes due. Never
+    /// zero (a step is at least one sample — §4.5's ceiling IS the
+    /// sample rate) and never more than the caller asked for, so a slot
+    /// with no table running answers `max` and the render loop is the
+    /// one XIII.a shipped.
+    pub fn nextEvent(self: *const Slot, max: usize) usize {
+        if (max == 0) return 0;
+        var best: f64 = @floatFromInt(max);
+        for (self.runs) |r| {
+            if (r.armed and r.acc < best) best = r.acc;
+        }
+        if (self.needsControl() and self.ctrl_acc < best) best = self.ctrl_acc;
+        if (!(best >= 1.0)) return 1; // NaN included
+        if (best >= @as(f64, @floatFromInt(max))) return max;
+        return @intFromFloat(@floor(best));
+    }
+
+    /// `n` samples have been rendered.
+    pub fn advance(self: *Slot, n: usize) void {
+        if (n == 0) return;
+        const dt: f64 = @floatFromInt(n);
+        for (&self.runs) |*r| {
+            if (r.armed) r.acc -= dt;
+        }
+        if (self.needsControl()) self.ctrl_acc -= dt;
+    }
+
+    /// The scan position each table stands on — the TABLES face's four
+    /// playheads, and the only thing the UI needs off this object.
+    pub fn scanPos(self: *const Slot, tb: Table) ?u8 {
+        const r = &self.runs[@intFromEnum(tb)];
+        return if (r.armed) r.pos else null;
     }
 
     /// One SYN cell, at the row's tick boundary. The player hands the
@@ -569,7 +1218,7 @@ test "the default patch is what a blank D## is, and it makes a sound" {
     // three enabled saw voices, detuned — silence is not a default
     for (0..3) |v| {
         try t.expect(p.voice_enable[v]);
-        try t.expectEqual(@as(u8, 0x20), p.wave[v]); // sawtooth, gate clear
+        try t.expectEqual(@as(u8, 0x20), p.wave_base[v]); // sawtooth, gate clear
     }
     try t.expect(p.detune_cents[1] != p.detune_cents[2]);
     try t.expectEqual(@as(u4, 15), p.volume);
@@ -728,4 +1377,398 @@ test "the DC blocker passes audio and eats a constant" {
     dc.process(&tone);
     for (tone) |s| peak = @max(peak, @abs(s));
     try t.expect(peak > 0.99);
+}
+
+// ------------------------------------------- XIII.b: THE SCAN ENGINE
+//
+// DUST has no external reference implementation, so we become our own
+// (§3): every rule the tables follow is pinned here, in the pure core,
+// where a test can read the registers as they leave the funnel.
+
+/// Render `n` samples the way `dustrack` does — fire what is due, ask
+/// how far it is safe to go, spend that time. Every test below drives
+/// the engine through this, so they all exercise the real loop.
+///
+/// The trailing `tickDue` is the head of the NEXT span, and it is not a
+/// convenience: a step that comes due exactly at sample `n` is heard
+/// FROM sample `n`, so the registers a test reads afterwards are the
+/// ones the chip has at that boundary.
+fn runSamples(s: *Slot, n: usize) void {
+    var done: usize = 0;
+    while (done < n) {
+        s.tickDue();
+        const step = s.nextEvent(n - done);
+        s.advance(step);
+        done += step;
+    }
+    s.tickDue();
+}
+
+/// A patch with one table dialed, ready to have steps written into it.
+fn tabPatch(tb: Table, len: u8, hz: f32) Patch {
+    var p = defaultPatch();
+    const c = p.clockOf(tb);
+    c.len = len;
+    c.rate_mode = .hz;
+    c.rate = hz;
+    return p;
+}
+
+test "tables: a table-free patch is XIII.a exactly — no events, no writes" {
+    var bank: [PATCHES]Patch = @splat(defaultPatch());
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+    s.noteOn(61, 1);
+    const after_note = cap.n;
+
+    // nothing is armed, so the engine asks for the WHOLE block (which
+    // is what keeps the born-unarmed census byte-identical: the render
+    // loop never subdivides) and a second of it writes nothing at all
+    try t.expectEqual(@as(usize, 4096), s.nextEvent(4096));
+    runSamples(&s, 44100);
+    try t.expectEqual(after_note, cap.n);
+    try t.expectEqual(@as(?u8, null), s.scanPos(.wave));
+}
+
+test "tables: the wave table walks the control register on its own clock" {
+    var bank: [PATCHES]Patch = @splat(tabPatch(.wave, 4, 100.0)); // 441 samples/step
+    for ([_]u8{ 0x21, 0x41, 0x11, 0x81 }, 0..) |ctrl, i|
+        bank[0].wave[i] = .{ .hold = false, .ctrl = ctrl };
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+
+    s.noteOn(61, 1);
+    try t.expectEqual(@as(u8, 0x21), cap.regs[4]); // step 0 IS the note's first sample
+    try t.expectEqual(@as(u8, 0), s.scanPos(.wave).?);
+
+    runSamples(&s, 441); // ... one step later
+    try t.expectEqual(@as(u8, 0x41), cap.regs[4]);
+    try t.expectEqual(Src.wave_tab, cap.srcs[4]);
+    runSamples(&s, 441);
+    try t.expectEqual(@as(u8, 0x11), cap.regs[4]);
+    runSamples(&s, 441);
+    try t.expectEqual(@as(u8, 0x81), cap.regs[4]);
+    runSamples(&s, 441); // ... and round it goes
+    try t.expectEqual(@as(u8, 0x21), cap.regs[4]);
+    try t.expectEqual(@as(u8, 0), s.scanPos(.wave).?);
+
+    // the tables drive the OTHER two voices from the same steps
+    try t.expectEqual(cap.regs[4], cap.regs[11]);
+    try t.expectEqual(cap.regs[4], cap.regs[18]);
+}
+
+test "tables: bit 0 of a wave step IS the gate while the wave table owns it" {
+    var bank: [PATCHES]Patch = @splat(tabPatch(.wave, 2, 100.0));
+    bank[0].wave[0] = .{ .hold = false, .ctrl = 0x41 }; // pulse, gate UP
+    bank[0].wave[1] = .{ .hold = false, .ctrl = 0x40 }; // pulse, gate DOWN
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+
+    s.noteOn(61, 1);
+    try t.expectEqual(@as(u8, 0x41), cap.regs[4]);
+    runSamples(&s, 441);
+    try t.expectEqual(@as(u8, 0x40), cap.regs[4]); // the SID-Wizard gate-off row
+    runSamples(&s, 441);
+    try t.expectEqual(@as(u8, 0x41), cap.regs[4]); // ... and a real retrigger
+
+    // ... but a RELEASED note keeps its gate down whatever the table says
+    s.noteOff();
+    try t.expectEqual(@as(u8, 0x40), cap.regs[4]);
+    runSamples(&s, 441 * 2);
+    try t.expectEqual(@as(u8, 0), cap.regs[4] & 1);
+}
+
+test "tables: hold is not base — a step that says nothing changes nothing" {
+    var bank: [PATCHES]Patch = @splat(tabPatch(.filter, 4, 100.0));
+    bank[0].filter[0] = .{ .cutoff = 800, .set_cutoff = true };
+    // steps 1..3 are dots: the cutoff must STAY at 800, or a filter
+    // table written the normal way saw-jitters back to base every pass
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+
+    s.noteOn(61, 1);
+    const hi = cap.regs[22];
+    try t.expectEqual(@as(u8, 800 >> 3), hi);
+    cap.n = 0;
+    runSamples(&s, 441 * 3);
+    try t.expectEqual(hi, cap.regs[22]);
+    try t.expectEqual(@as(usize, 0), cap.count(22)); // write-on-change: silence
+    // ... and the same for the wave table's own hold
+    try t.expect(bank[0].wave[0].hold);
+}
+
+test "tables: the loop is [start..end], 0 means the last step, one-shot parks" {
+    var c = TableClock{ .len = 8 };
+    try t.expectEqual(@as(u8, 0), c.loopA());
+    try t.expectEqual(@as(u8, 7), c.loopB()); // 0 = "the end of the table"
+    c.loop_end = 3;
+    try t.expectEqual(@as(u8, 3), c.loopB());
+    c.loop_end = 99; // past the end is the end
+    try t.expectEqual(@as(u8, 7), c.loopB());
+
+    // a scan that starts OUTSIDE the loop walks in and stays
+    c = .{ .len = 6, .loop_start = 4 };
+    var r = TableRun{ .pos = 0, .armed = true };
+    const walk = [_]u8{ 1, 2, 3, 4, 5, 4, 5, 4 };
+    for (walk) |want| {
+        advanceScan(&c, &r);
+        try t.expectEqual(want, r.pos);
+    }
+    // ONE-SHOT: loop_start on the last step, so the scan parks there
+    // holding every value it set
+    c = .{ .len = 4, .loop_start = 3 };
+    r = .{ .pos = 0, .armed = true };
+    for ([_]u8{ 1, 2, 3, 3, 3 }) |want| {
+        advanceScan(&c, &r);
+        try t.expectEqual(want, r.pos);
+    }
+}
+
+test "tables: all four scan directions, and random is DETERMINISTIC" {
+    // reverse starts at the tail and walks down
+    var c = TableClock{ .len = 4, .dir = .rev };
+    var r = TableRun{ .pos = 3, .armed = true };
+    for ([_]u8{ 2, 1, 0, 3, 2 }) |want| {
+        advanceScan(&c, &r);
+        try t.expectEqual(want, r.pos);
+    }
+    // pingpong bounces off both rails without repeating them
+    c = .{ .len = 4, .dir = .pingpong };
+    r = .{ .pos = 0, .armed = true, .up = true };
+    for ([_]u8{ 1, 2, 3, 2, 1, 0, 1, 2 }) |want| {
+        advanceScan(&c, &r);
+        try t.expectEqual(want, r.pos);
+    }
+    // a one-row loop cannot bounce anywhere
+    c = .{ .len = 4, .dir = .pingpong, .loop_start = 2, .loop_end = 2 };
+    r = .{ .pos = 2, .armed = true };
+    advanceScan(&c, &r);
+    try t.expectEqual(@as(u8, 2), r.pos);
+
+    // random stays inside the loop, and the SAME seed gives the SAME
+    // walk — THE DETERMINISM LAW (§3): a render is a pure function of
+    // the file, or a golden render cannot exist
+    c = .{ .len = 16, .dir = .random, .loop_start = 4, .loop_end = 11 };
+    var a = TableRun{ .rng = 12345, .armed = true };
+    var b = TableRun{ .rng = 12345, .armed = true };
+    var seen: u16 = 0;
+    for (0..64) |_| {
+        advanceScan(&c, &a);
+        advanceScan(&c, &b);
+        try t.expectEqual(a.pos, b.pos);
+        try t.expect(a.pos >= 4 and a.pos <= 11);
+        seen |= @as(u16, 1) << @intCast(a.pos - 4);
+    }
+    try t.expectEqual(@as(u16, 0xFF), seen); // it really does wander
+}
+
+test "tables: the three rate modes, and what each number is relative to" {
+    const clk = Clock{ .sample_rate = 44100, .tick_samples = 882, .row_ticks = 6 };
+    // Hz is free-running: 100 steps a second is 441 samples each
+    var c = TableClock{ .len = 4, .rate_mode = .hz, .rate = 100 };
+    try t.expectEqual(@as(f64, 441), c.stepSamples(clk));
+    // ... and it is railed at both ends rather than dividing by zero
+    c.rate = 0;
+    try t.expectEqual(clk.sample_rate / RATE_MIN_HZ, c.stepSamples(clk));
+    c.rate = 1_000_000;
+    try t.expectEqual(clk.sample_rate / RATE_MAX_HZ, c.stepSamples(clk));
+
+    // TICKS PER STEP follows the song's tempo for free
+    c = .{ .len = 4, .rate_mode = .per_tick, .rate = 1 };
+    try t.expectEqual(@as(f64, 882), c.stepSamples(clk));
+    c.rate = 2;
+    try t.expectEqual(@as(f64, 1764), c.stepSamples(clk));
+    // ROWS PER STEP: a whole row is speed x tick
+    c = .{ .len = 4, .rate_mode = .per_row, .rate = 1 };
+    try t.expectEqual(@as(f64, 882 * 6), c.stepSamples(clk));
+    // and the same table at half a row
+    c.rate = 0.5;
+    try t.expectEqual(@as(f64, 882 * 3), c.stepSamples(clk));
+    // the floor is ONE SAMPLE: §4.5's ceiling is the sample rate itself
+    c = .{ .len = 4, .rate_mode = .hz, .rate = RATE_MAX_HZ };
+    try t.expect(c.stepSamples(.{ .sample_rate = 1000 }) == 1.0);
+}
+
+test "tables: an audio-rate scan sub-steps at SAMPLE boundaries" {
+    // 4 kHz on a 44.1 kHz slot: 11.025 samples per step, which no block
+    // boundary lines up with — the accumulator keeps the fraction
+    var bank: [PATCHES]Patch = @splat(tabPatch(.wave, 2, 4000.0));
+    bank[0].wave[0] = .{ .hold = false, .ctrl = 0x21 };
+    bank[0].wave[1] = .{ .hold = false, .ctrl = 0x41 };
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+    s.noteOn(61, 1);
+
+    // the engine never asks to render past an event, and never asks for
+    // zero samples (a step is at least one sample)
+    var done: usize = 0;
+    var min_span: usize = 9999;
+    while (done < 44100) {
+        s.tickDue();
+        const step = s.nextEvent(4096);
+        try t.expect(step >= 1 and step <= 12);
+        min_span = @min(min_span, step);
+        s.advance(step);
+        done += step;
+    }
+    try t.expect(min_span >= 1);
+    // one second at 4 kHz is 4000 steps, give or take the block's tail
+    const steps = s.runs[@intFromEnum(Table.wave)].steps;
+    try t.expect(steps > 3900 and steps < 4100);
+}
+
+test "tables: per-voice PHASE is three reads of one table" {
+    var bank: [PATCHES]Patch = @splat(tabPatch(.wave, 4, 100.0));
+    bank[0].wave_clock.phase = .{ 0, 1, 2 };
+    for ([_]u8{ 0x21, 0x41, 0x11, 0x81 }, 0..) |ctrl, i|
+        bank[0].wave[i] = .{ .hold = false, .ctrl = ctrl };
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+
+    s.noteOn(61, 1);
+    // three grains reading the SAME material at different points
+    try t.expectEqual(@as(u8, 0x21), cap.regs[4]);
+    try t.expectEqual(@as(u8, 0x41), cap.regs[11]);
+    try t.expectEqual(@as(u8, 0x11), cap.regs[18]);
+    runSamples(&s, 441);
+    try t.expectEqual(@as(u8, 0x41), cap.regs[4]);
+    try t.expectEqual(@as(u8, 0x11), cap.regs[11]);
+    try t.expectEqual(@as(u8, 0x81), cap.regs[18]);
+}
+
+test "tables: the pitch table's four modes all land in ONE conversion" {
+    var bank: [PATCHES]Patch = @splat(tabPatch(.pitch, 4, 100.0));
+    bank[0].detune_cents = @splat(0); // read the table alone
+    bank[0].pitch[0] = .{ .mode = .rel_semitone, .value = 0 };
+    bank[0].pitch[1] = .{ .mode = .rel_semitone, .value = 12 };
+    bank[0].pitch[2] = .{ .mode = .detune_cents, .value = -50 };
+    bank[0].pitch[3] = .{ .mode = .abs_note, .value = 70 }; // A-5
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+
+    s.noteOn(61, 1); // C-5
+    const root = sidFreq(61, 0);
+    try t.expectEqual(@as(u8, @truncate(root >> 8)), cap.regs[1]);
+    runSamples(&s, 441);
+    try t.expectEqual(@as(u8, @truncate(sidFreq(61, 1200) >> 8)), cap.regs[1]);
+    runSamples(&s, 441);
+    try t.expectEqual(@as(u8, @truncate(sidFreq(61, -50) >> 8)), cap.regs[1]);
+    runSamples(&s, 441);
+    // an absolute note is an offset by the time it reaches the register:
+    // ONE conversion, once (the I.3d++ lesson)
+    try t.expectEqual(@as(u8, @truncate(sidFreq(70, 0) >> 8)), cap.regs[1]);
+    try t.expectEqual(Src.pitch_tab, cap.srcs[1]);
+}
+
+test "tables: glide_to slides over the step's own duration" {
+    var bank: [PATCHES]Patch = @splat(tabPatch(.pitch, 2, 10.0)); // 4410/step
+    bank[0].detune_cents = @splat(0);
+    bank[0].control_hz = 1000;
+    bank[0].pitch[0] = .{ .mode = .rel_semitone, .value = 0 };
+    bank[0].pitch[1] = .{ .mode = .glide_to, .value = 12 };
+    bank[0].pitch_clock.loop_start = 1; // park on the glide, do not wrap
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+
+    s.noteOn(61, 1);
+    try t.expect(!s.needsControl()); // nothing continuous yet: no control clock
+    runSamples(&s, 4410); // the glide step arrives
+    try t.expect(s.needsControl());
+    runSamples(&s, 2205); // ... halfway
+    const mid: u16 = (@as(u16, cap.regs[1]) << 8) | cap.regs[0];
+    try t.expect(mid > sidFreq(61, 500) and mid < sidFreq(61, 700));
+    runSamples(&s, 2205); // ... and home
+    try t.expectEqual(sidFreq(61, 1200), (@as(u16, cap.regs[1]) << 8) | cap.regs[0]);
+    try t.expect(!s.needsControl()); // arrived: the clock stops again
+}
+
+test "tables: the pulse table sweeps by delta and rails at 12 bits" {
+    var bank: [PATCHES]Patch = @splat(tabPatch(.pulse, 2, 100.0));
+    bank[0].pw = @splat(2048);
+    bank[0].pulse[0] = .{ .mode = .absolute, .value = 0x100 }; // the start
+    bank[0].pulse[1] = .{ .mode = .delta, .value = 0x200 }; // ... then sweep
+    bank[0].pulse_clock.loop_start = 1; // loop ON the delta: one long climb
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+
+    s.noteOn(61, 1);
+    try t.expectEqual(@as(u8, 0x00), cap.regs[2]);
+    try t.expectEqual(@as(u8, 0x01), cap.regs[3]);
+    runSamples(&s, 441); // +0x200
+    try t.expectEqual(@as(u8, 0x03), cap.regs[3]);
+    // ... and it climbs to the 12-bit rail and stops there, rather than
+    // wrapping through zero mid-sweep
+    runSamples(&s, 441 * 40);
+    try t.expectEqual(@as(u8, 0x0F), cap.regs[3]);
+    try t.expectEqual(@as(u8, 0xFF), cap.regs[2]);
+}
+
+test "tables: a table that gains its first row under a held note speaks" {
+    // THE BANK IS READ LIVE (s44): authoring is audible without a
+    // retrigger, which is the whole reason the pointer is not a copy
+    var bank: [PATCHES]Patch = @splat(defaultPatch());
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+    s.noteOn(61, 1);
+    runSamples(&s, 441);
+    const before = cap.regs[4];
+
+    bank[0].wave[0] = .{ .hold = false, .ctrl = 0x41 }; // ... type a row
+    bank[0].wave_clock.len = 1;
+    runSamples(&s, 64);
+    try t.expect(cap.regs[4] != before);
+    try t.expectEqual(@as(u8, 0x41), cap.regs[4]);
+
+    // ... and emptying it again stops the scan, leaving the held value
+    // exactly where the table put it (hold is not base)
+    bank[0].wave_clock.len = 0;
+    runSamples(&s, 4410);
+    try t.expectEqual(@as(u8, 0x41), cap.regs[4]);
+    try t.expectEqual(@as(?u8, null), s.scanPos(.wave));
+}
+
+test "tables: a cut stops the scans; a release lets them shape the tail" {
+    var bank: [PATCHES]Patch = @splat(tabPatch(.pulse, 2, 100.0));
+    bank[0].pulse[0] = .{ .mode = .absolute, .value = 0x100 };
+    bank[0].pulse[1] = .{ .mode = .absolute, .value = 0x800 };
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+
+    s.noteOn(61, 1);
+    s.noteOff(); // === : the tables keep running under the release
+    runSamples(&s, 441);
+    try t.expectEqual(@as(u8, 0x08), cap.regs[3]);
+
+    s.noteOn(61, 1);
+    s.cut(); // ^^^ : everything stops, and nothing writes to a dead chip
+    cap.n = 0;
+    runSamples(&s, 44100);
+    try t.expectEqual(@as(usize, 0), cap.n);
+    try t.expectEqual(@as(?u8, null), s.scanPos(.pulse));
+}
+
+test "tables: the song-locked modes follow the transport's own clock" {
+    var bank: [PATCHES]Patch = @splat(tabPatch(.wave, 2, 1.0));
+    bank[0].wave_clock.rate_mode = .per_tick;
+    bank[0].wave_clock.rate = 1; // one step per tick
+    bank[0].wave[0] = .{ .hold = false, .ctrl = 0x21 };
+    bank[0].wave[1] = .{ .hold = false, .ctrl = 0x41 };
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+    s.setClock(44100, 882, 6); // tempo 125, speed 6
+
+    s.noteOn(61, 1);
+    runSamples(&s, 881);
+    try t.expectEqual(@as(u8, 0x21), cap.regs[4]); // still the first tick
+    runSamples(&s, 1);
+    try t.expectEqual(@as(u8, 0x41), cap.regs[4]); // ... and the tick lands
+
+    // double the tempo and the table doubles with it, nothing dialed:
+    // the step already scheduled runs out at the OLD tick, and every
+    // one after it is on the new clock
+    s.setClock(44100, 441, 6);
+    runSamples(&s, 882);
+    try t.expectEqual(@as(u8, 0x21), cap.regs[4]);
+    runSamples(&s, 441);
+    try t.expectEqual(@as(u8, 0x41), cap.regs[4]);
 }
