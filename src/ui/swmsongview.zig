@@ -349,7 +349,10 @@ fn drawTempoPane(c: *TextCanvas, st: *const hud.State, sm: *const swmod.SwModule
             c.put(x + 8, y, '\u{00ab}', if (cur) theme.cursor_fg else theme.sid_hdr, bg);
     }
 
-    // the gauge and the teacher, below the rows (guarded off the hints)
+    // the gauge and the teachers, below the rows (guarded off the
+    // hints). The « line exists because m64 had to ASK what the mark
+    // was (second sitting) — a glyph the screen never explains is a
+    // glyph the screen may not use.
     const gy = TOP + @min(n + 1, visible) + 1;
     if (gy + 1 < c.h - 4) {
         const gauge = std.fmt.bufPrint(&buf, "{d}/{d} bytes", .{
@@ -357,6 +360,10 @@ fn drawTempoPane(c: *TextCanvas, st: *const hud.State, sm: *const swmod.SwModule
         }) catch "";
         c.putStr(x, gy, gauge, theme.text_dim, theme.bg);
         c.putStr(x, gy + 1, "FX $12/$15 launch", theme.text_dim, theme.bg);
+        if (gy + 2 < c.h - 4) {
+            c.put(x, gy + 2, '\u{00ab}', theme.sid_hdr, theme.bg);
+            c.putStr(x + 2, gy + 2, "loops to row 00", theme.text_dim, theme.bg);
+        }
     }
 }
 

@@ -6188,6 +6188,15 @@ fn tempoApply(sess: *Session, st: *hud.State, k: tempoedit.Key) bool {
                 })) catch "TEMPO PROG");
         },
         .set => |s| {
+            // AN EDIT THAT MOVED NO BYTES RECORDS NOTHING (the s50
+            // keep rule): DEL on an embedded empty program rebuilds
+            // the same table — its $80 placeholder holds the
+            // numbering — so the receipt teaches instead
+            if (std.mem.eql(u8, s.bytes, table)) {
+                st.setStatus("an empty program holds the numbering for the ones after it - DEL the last program first");
+                st.tempo_ed.row = s.row;
+                return true;
+            }
             // 256, not TEMPO_CAP: a foreign table can be longer, and
             // its `before` must ride the record whole
             var before_buf: [256]u8 = undefined;

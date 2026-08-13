@@ -163,7 +163,14 @@ pub fn key(
         },
         .char => |ch| {
             if (ch == '.') {
-                if (row >= n) return .pass;
+                if (row >= n) {
+                    // '.' on the dots row births a 0 row — 0 is a
+                    // legal value everywhere (the manual's own range)
+                    if (n >= MAX_PROG_LEN) return .{
+                        .refuse = "a tempo program holds 32 rows - SID-Wizard's own cap",
+                    };
+                    return applyRows(table, ed.prog, v.rows, .{ .append = 0 }, n, budget, out);
+                }
                 return applyRows(table, ed.prog, v.rows, .{ .set = .{ row, 0 } }, row, budget, out);
             }
             const d = std.fmt.charToDigit(ch, 10) catch return .pass;
@@ -183,9 +190,16 @@ pub fn key(
             return applyRows(table, ed.prog, v.rows, .{ .append = d }, n, budget, out);
         },
         .adjust => |d| {
-            if (row >= n) return .{
-                .refuse = "an empty slot - type a tempo 0-127 and the program grows a row",
-            };
+            if (row >= n) {
+                // THE LSDJ BIRTH (m64, second sitting): a nudge on the
+                // dots row makes the row it would have nudged —
+                // SH+RIGHT births a 1, SH+UP a 10, the down pair a 0
+                if (n >= MAX_PROG_LEN) return .{
+                    .refuse = "a tempo program holds 32 rows - SID-Wizard's own cap",
+                };
+                const bv = ordedit.nudge(0, d, MAX_TEMPO);
+                return applyRows(table, ed.prog, v.rows, .{ .append = bv }, n, budget, out);
+            }
             const nv = ordedit.nudge(v.rows[row] & 0x7F, d, MAX_TEMPO);
             return applyRows(table, ed.prog, v.rows, .{ .set = .{ row, nv } }, row, budget, out);
         },
@@ -261,10 +275,22 @@ fn applyRows(
 
 /// The packed table with program `num` replaced by `values` (bit 7
 /// goes on the last one) — materializing the gap before it as SW's
-/// own $80 empties when the table is shorter, and CROPPING trailing
-/// empty programs afterwards, exactly as SW's packer does
-/// (packdepack.inc:216-226: a $80 at position 0 or right after a
-/// terminator is an empty program; trailing ones are not saved).
+/// own $80 empties when the table is shorter. Deleting a program's
+/// last row (`values` empty) DROPS it when it is the table's last
+/// program and leaves SW's `$80` placeholder when it is embedded, so
+/// `$12`/`$15` operands never renumber.
+///
+/// **No save-time cleanup happens here (s80, second sitting).** The
+/// first cut cropped trailing empty programs the way SW's packer does
+/// (packdepack.inc:216-226) — and a program whose only row is 0 IS
+/// the byte `$80`, so typing 0 as a program's first row created it
+/// and silently cropped it (m64's first-test catch). What the hand
+/// typed stays visible now; a lone 0 row displays exactly the "00"
+/// row SID-Wizard's own editor shows for the same state, and DEL is
+/// the one verb that takes it away. (SW's save would still crop a
+/// trailing one — keeping it is the safe direction; CROPPING embedded
+/// ones was the numbering hazard.)
+///
 /// null means the buffer refused (caller turns that into the budget
 /// sentence).
 pub fn rebuild(
@@ -273,6 +299,7 @@ pub fn rebuild(
     values: []const u8,
     out: *[swmod.TEMPO_CAP]u8,
 ) ?[]const u8 {
+    const total = count(table);
     var w: usize = 0;
     var n: usize = 0; // programs fully written so far (source side)
     var start: usize = 0;
@@ -282,7 +309,7 @@ pub fn rebuild(
             n += 1;
             if (n == num) {
                 replaced = true;
-                w = writeProg(out, w, values) orelse return null;
+                w = writeProg(out, w, values, num >= total) orelse return null;
             } else {
                 w = copyProg(out, w, table[start .. i + 1]) orelse return null;
             }
@@ -294,12 +321,12 @@ pub fn rebuild(
         n += 1;
         if (n == num) {
             replaced = true;
-            w = writeProg(out, w, values) orelse return null;
+            w = writeProg(out, w, values, true) orelse return null;
         } else {
             var vals: [256]u8 = undefined; // foreign tails can exceed TEMPO_CAP
             const tail = table[start..];
             for (tail, 0..) |b, i| vals[i] = b & 0x7F;
-            w = writeProg(out, w, vals[0..tail.len]) orelse return null;
+            w = writeProg(out, w, vals[0..tail.len], false) orelse return null;
         }
     }
     if (!replaced) {
@@ -309,20 +336,17 @@ pub fn rebuild(
             out[w] = 0x80;
             w += 1;
         }
-        w = writeProg(out, w, values) orelse return null;
+        w = writeProg(out, w, values, true) orelse return null;
     }
-    // crop trailing empty programs (SW's own packer rule): a trailing
-    // $80 whose predecessor is a terminator — or which stands alone —
-    // was never worth a byte
-    while (w > 0 and out[w - 1] == 0x80 and (w == 1 or out[w - 2] & 0x80 != 0)) w -= 1;
     return out[0..w];
 }
 
-fn writeProg(out: *[swmod.TEMPO_CAP]u8, w: usize, values: []const u8) ?usize {
+fn writeProg(out: *[swmod.TEMPO_CAP]u8, w: usize, values: []const u8, last: bool) ?usize {
     if (values.len == 0) {
-        // an EMPTY program is one $80 byte — the placeholder that
-        // holds the numbering for the programs after it (trailing
-        // ones crop right after this pass)
+        // a deleted LAST program leaves no byte; an embedded one
+        // leaves SW's $80 placeholder — it holds the numbering for
+        // the programs after it
+        if (last) return w;
         if (w + 1 > out.len) return null;
         out[w] = 0x80;
         return w + 1;
@@ -407,7 +431,7 @@ pub fn hint(v: View, row: usize, on_sel: bool) []const u8 {
     if (on_sel)
         return "LEFT/RIGHT pick the program 01-3E - DOWN edits rows - FX $12/$15 launch it";
     if (row >= v.rows.len)
-        return "type a tempo 0-127 (frames per row) and the program grows a row here";
+        return "type a tempo 0-127 - or SH+arrows - and the program grows a row here";
     if (row + 1 == v.rows.len)
         return "the LAST row loops the program - digits type - DEL drops - SH arrows nudge";
     return "frames per row - digits type - ENTER row below - DEL drops - SH arrows nudge";
@@ -499,9 +523,34 @@ test "a program past the count materializes SW's $80 empties" {
     // first digit — one byte, value|bit7
     const b = key(&.{}, &Editor{ .prog = 1, .row = 0 }, .{ .char = '6' }, BUDGET, &out).set;
     try t.expectEqualSlices(u8, &[_]u8{0x86}, b.bytes);
+    // ... INCLUDING a 0 (m64's first-test catch: the first cut cropped
+    // the lone $80 the way SW's packer would, so typing 0 as a
+    // program's first row created it and silently ate it). It shows
+    // as `00 0 «` — the very "00" row SID-Wizard displays for the
+    // same state.
+    const z = key(&.{}, &Editor{ .prog = 1, .row = 0 }, .{ .char = '0' }, BUDGET, &out).set;
+    try t.expectEqualSlices(u8, &[_]u8{0x80}, z.bytes);
+    const zv = view(z.bytes, 1);
+    try t.expectEqual(@as(usize, 1), zv.rows.len);
 }
 
-test "deleting a program's last row crops it - embedded ones hold place" {
+test "the LSDJ birth: a nudge on the dots row makes the row (m64)" {
+    var out: [swmod.TEMPO_CAP]u8 = undefined;
+    // prog 2 = [8↺], append slot at row 1: SH+RIGHT births a 1
+    const a = key(&TABLE, &Editor{ .prog = 2, .row = 1 }, .{ .adjust = 1 }, BUDGET, &out).set;
+    try t.expectEqualSlices(u8, &[_]u8{ 0x06, 0x06, 0x05, 0x86, 0x08, 0x81, 0x03, 0x84 }, a.bytes);
+    try t.expectEqual(@as(usize, 1), a.row);
+    // SH+UP births a 10; the down pair clamps to a 0 row
+    const b = key(&.{}, &Editor{ .prog = 1, .row = 0 }, .{ .adjust = 10 }, BUDGET, &out).set;
+    try t.expectEqualSlices(u8, &[_]u8{0x8A}, b.bytes);
+    const c = key(&.{}, &Editor{ .prog = 1, .row = 0 }, .{ .adjust = -1 }, BUDGET, &out).set;
+    try t.expectEqualSlices(u8, &[_]u8{0x80}, c.bytes);
+    // '.' on the dots row births a 0 row too
+    const d = key(&TABLE, &Editor{ .prog = 2, .row = 1 }, .{ .char = '.' }, BUDGET, &out).set;
+    try t.expectEqualSlices(u8, &[_]u8{ 0x06, 0x06, 0x05, 0x86, 0x08, 0x80, 0x03, 0x84 }, d.bytes);
+}
+
+test "deleting a program's last row drops it - embedded ones hold place" {
     var out: [swmod.TEMPO_CAP]u8 = undefined;
     // prog 3 = [3,4↺]: drop both rows -> the table ends after prog 2
     const a = key(&TABLE, &Editor{ .prog = 3, .row = 1 }, .delete, BUDGET, &out).set;
@@ -511,10 +560,19 @@ test "deleting a program's last row crops it - embedded ones hold place" {
     // prog 3 keeps its number ($12/$15 operands in patterns point at it)
     const c = key(&TABLE, &Editor{ .prog = 2, .row = 0 }, .delete, BUDGET, &out).set;
     try t.expectEqualSlices(u8, &[_]u8{ 0x06, 0x06, 0x05, 0x86, 0x80, 0x03, 0x84 }, c.bytes);
-    // ... and dropping the LAST program behind it cascades the crop
+    // dropping prog 3 behind it leaves the placeholder VISIBLE (no
+    // silent cascade — what the hand made, only DEL takes away)...
     const d = key(c.bytes, &Editor{ .prog = 3, .row = 1 }, .delete, BUDGET, &out).set;
     const e2 = key(d.bytes, &Editor{ .prog = 3, .row = 0 }, .delete, BUDGET, &out).set;
-    try t.expectEqualSlices(u8, &[_]u8{ 0x06, 0x06, 0x05, 0x86 }, e2.bytes);
+    try t.expectEqualSlices(u8, &[_]u8{ 0x06, 0x06, 0x05, 0x86, 0x80 }, e2.bytes);
+    // ... and DEL on ITS only row (now the last program) drops it too
+    const f = key(e2.bytes, &Editor{ .prog = 2, .row = 0 }, .delete, BUDGET, &out).set;
+    try t.expectEqualSlices(u8, &[_]u8{ 0x06, 0x06, 0x05, 0x86 }, f.bytes);
+    // DEL on an EMBEDDED placeholder's row rebuilds the same bytes —
+    // the caller's identical-bytes check turns that into the teaching
+    // receipt instead of a no-op undo record
+    const g = key(c.bytes, &Editor{ .prog = 2, .row = 0 }, .delete, BUDGET, &out).set;
+    try t.expectEqualSlices(u8, c.bytes, g.bytes);
 }
 
 test "the rails refuse with their reasons" {
@@ -531,8 +589,8 @@ test "the rails refuse with their reasons" {
     try t.expectEqual(@as(u8, 2), key(&TABLE, &Editor{ .prog = 1 }, .{ .select = 1 }, BUDGET, &out).selected);
     try t.expectEqual(@as(u8, 1), key(&TABLE, &Editor{ .prog = 1 }, .{ .select = -5 }, BUDGET, &out).selected);
     try t.expectEqual(MAX_PROG, key(&TABLE, &Editor{ .prog = MAX_PROG }, .{ .select = 1 }, BUDGET, &out).selected);
-    // append-slot refusals teach, never silence
-    try t.expect(key(&TABLE, &Editor{ .prog = 1, .row = 4 }, .{ .adjust = 1 }, BUDGET, &out) == .refuse);
+    // the append slot: DEL still refuses with the reason (a nudge
+    // BIRTHS a row since the second sitting — tested above)
     try t.expect(key(&TABLE, &Editor{ .prog = 1, .row = 4 }, .delete, BUDGET, &out) == .refuse);
 }
 
