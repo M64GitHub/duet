@@ -96,9 +96,16 @@ pub const Key = union(enum) {
     /// ±1 (SH+LEFT/RIGHT) / ±12 (SH+UP/DOWN) on an entry — and ON
     /// THE END MARK any adjust FLIPS RETURN ↔ LOOP (m64's ask: the
     /// mark nudges like a value, it does not ENTER like a verb).
+    /// ON THE APPEND SLOT it BIRTHS the note it would have nudged
+    /// (s80's LSDJ rule, third table to take it).
     adjust: i16,
     select: i8, // the ◀ ▶ selector: WHICH chord
     enter, // entry row: one more row below (the SWI tables' ENTER)
+    /// SH+BKSP / INS (s80): an "empty" note ABOVE the cursor — `+0
+    /// semitones`, which is a chord's own neutral (the ROOT), where
+    /// the tempo table's empty is a 1 because a 0-frame row is
+    /// degenerate. The push-down every other table answers.
+    insert,
     delete, // drop the entry row (the append slot and mark stay)
 };
 
@@ -159,15 +166,20 @@ pub fn key(
                 const flipped: u8 = if (v.term == LOOP) RETURN else LOOP;
                 return rebuilt(chords, ed.chord, v.entries, flipped, row, out);
             }
-            if (row == n) return .{
-                .refuse = "an empty slot - type a semitone 00-5F and the chord grows a note",
-            };
+            var buf: [swmod.CHORDS_CAP]u8 = undefined;
+            if (row == n) {
+                // THE LSDJ BIRTH (m64, s80): a nudge on the append slot
+                // makes the note it would have nudged — SH+RIGHT births
+                // a `01`, SH+UP an octave, the down pair the root
+                const bv: u8 = @intCast(std.math.clamp(d, 0, @as(i16, MAX_SEMI)));
+                const born = editedEntries(v.entries, &buf, .{ .append = bv });
+                return rebuilt(chords, ed.chord, born, v.term, n, out);
+            }
             const nv: u8 = @intCast(std.math.clamp(
                 @as(i16, v.entries[row]) + d,
                 0,
                 @as(i16, MAX_SEMI),
             ));
-            var buf: [swmod.CHORDS_CAP]u8 = undefined;
             const e = editedEntries(v.entries, &buf, .{ .set = .{ row, nv } });
             return rebuilt(chords, ed.chord, e, v.term, row, out);
         },
@@ -182,6 +194,17 @@ pub fn key(
             var buf: [swmod.CHORDS_CAP]u8 = undefined;
             const e = editedEntries(v.entries, &buf, .{ .insert = .{ row + 1, v.entries[row] } });
             return rebuilt(chords, ed.chord, e, v.term, row + 1, out);
+        },
+        .insert => {
+            // the push-down: a `+0 st` note ABOVE the cursor. On the
+            // append slot (and the mark, which sits past it) there is
+            // nothing below to push, so it lands at the end — one
+            // expression, because `editedEntries` treats an insert at
+            // len as an append.
+            const at = @min(row, n);
+            var buf: [swmod.CHORDS_CAP]u8 = undefined;
+            const e = editedEntries(v.entries, &buf, .{ .insert = .{ at, 0 } });
+            return rebuilt(chords, ed.chord, e, v.term, at, out);
         },
         .delete => {
             if (row == n + 1) return .{
@@ -330,10 +353,10 @@ pub fn hint(v: View, row: usize, on_sel: bool, w: usize, buf: []u8) []const u8 {
     if (on_sel)
         return "CHORD SELECTOR: LEFT/RIGHT pick which chord (01-20) - DOWN edits its rows";
     if (row == v.entries.len)
-        return "type a semitone 00-5F and the chord grows a note here";
+        return "type a semitone 00-5F or SH+arrows to set a value";
     if (row > v.entries.len)
         return "END MARK: SH+LEFT/RIGHT flips RETURN (back to WF-arp) / LOOP (repeat forever)";
-    return "digits 00-5F semitones - ENTER row below - DEL drops - SH+L/R +-1 - SH+UP/DN +-12";
+    return "semitones 00-5F - ENTER below - SH+BKSP above - DEL drops - SH arrows nudge";
 }
 
 // ------------------------------------------------------------------ tests
@@ -405,8 +428,36 @@ test "the END MARK nudges: any adjust flips RETURN <-> LOOP" {
     // chord 2 is empty: append 0, mark at 1 — LOOP flips back to RET
     const b = key(&TABLE, &Editor{ .chord = 2, .row = 1 }, .{ .adjust = -1 }, &out).set;
     try t.expectEqual(RETURN, b.bytes[3]);
-    // the append slot refuses an adjust with the reason
-    try t.expect(key(&TABLE, &Editor{ .chord = 1, .row = 2 }, .{ .adjust = 1 }, &out) == .refuse);
+}
+
+test "the LSDJ birth: a nudge on the append slot makes the note (m64)" {
+    var out: [swmod.CHORDS_CAP]u8 = undefined;
+    // chord 1 = [0C 10], append slot at row 2: SH+RIGHT births a 01
+    const a = key(&TABLE, &Editor{ .chord = 1, .row = 2 }, .{ .adjust = 1 }, &out).set;
+    try t.expectEqualSlices(u8, &[_]u8{ 0x0C, 0x10, 0x01, RETURN }, a.bytes[0..4]);
+    try t.expectEqual(@as(usize, 2), a.row); // the cursor lands ON it
+    // SH+UP births an octave; the down pair clamps to the root
+    const b = key(&TABLE, &Editor{ .chord = 2, .row = 0 }, .{ .adjust = 12 }, &out).set;
+    try t.expectEqualSlices(u8, &[_]u8{ 0x0C, 0x10, RETURN, 0x0C, LOOP }, b.bytes[0..5]);
+    const c = key(&TABLE, &Editor{ .chord = 2, .row = 0 }, .{ .adjust = -1 }, &out).set;
+    try t.expectEqualSlices(u8, &[_]u8{ 0x0C, 0x10, RETURN, 0x00, LOOP }, c.bytes[0..5]);
+}
+
+test "SH+BKSP inserts a +0 st note ABOVE the cursor (m64)" {
+    var out: [swmod.CHORDS_CAP]u8 = undefined;
+    // chord 1 row 1 (the $10): it slides down, the root takes its place
+    const a = key(&TABLE, &Editor{ .chord = 1, .row = 1 }, .insert, &out).set;
+    try t.expectEqualSlices(u8, &[_]u8{ 0x0C, 0x00, 0x10, RETURN }, a.bytes[0..4]);
+    try t.expectEqual(@as(usize, 1), a.row);
+    // on the append slot AND on the end mark it lands at the end —
+    // there is nothing below either of them to push down
+    const b = key(&TABLE, &Editor{ .chord = 1, .row = 2 }, .insert, &out).set;
+    try t.expectEqualSlices(u8, &[_]u8{ 0x0C, 0x10, 0x00, RETURN }, b.bytes[0..4]);
+    const c = key(&TABLE, &Editor{ .chord = 1, .row = 3 }, .insert, &out).set;
+    try t.expectEqualSlices(u8, &[_]u8{ 0x0C, 0x10, 0x00, RETURN }, c.bytes[0..4]);
+    // ... and on a chord past the packed count it MATERIALIZES it
+    const d = key(&TABLE, &Editor{ .chord = 5, .row = 0 }, .insert, &out).set;
+    try t.expectEqualSlices(u8, &(TABLE ++ [_]u8{ RETURN, 0x00, RETURN }), d.bytes);
 }
 
 test "delete drops the entry, never the append slot or the end mark" {
@@ -445,8 +496,8 @@ test "rowText and hint: the pane's text layer" {
     try t.expectEqualStrings("00  0C  +12 st", rowText(v, 0, &buf));
     try t.expectEqualStrings("02  ..", rowText(v, 2, &buf)); // the append slot
     try t.expect(std.mem.indexOf(u8, rowText(v, 3, &buf), "RET") != null);
-    try t.expect(std.mem.indexOf(u8, hint(v, 0, false, 80, &buf), "SH+L/R +-1") != null);
-    try t.expect(std.mem.indexOf(u8, hint(v, 2, false, 80, &buf), "grows a note") != null);
+    try t.expect(std.mem.indexOf(u8, hint(v, 0, false, 80, &buf), "SH+BKSP above") != null);
+    try t.expect(std.mem.indexOf(u8, hint(v, 2, false, 80, &buf), "to set a value") != null);
     try t.expect(std.mem.indexOf(u8, hint(v, 3, false, 80, &buf), "SH+LEFT/RIGHT flips") != null);
     try t.expect(std.mem.indexOf(u8, hint(v, 0, true, 80, &buf), "LEFT/RIGHT pick") != null);
 }

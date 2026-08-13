@@ -7576,9 +7576,16 @@ fn chordNav(sess: *Session, st: *hud.State, k: anytype) bool {
             }
             return chordApply(sess, st, .enter);
         },
+        // INS / SH+BKSP push a `+0 st` note in ABOVE (s80, the pair
+        // the SWI tables and the tempo pane answer); plain BKSP and
+        // DEL drop the row
+        .Insert => {
+            if (ed.on_sel) return true;
+            return chordApply(sess, st, .insert);
+        },
         .Backspace, .Delete => {
             if (ed.on_sel) return true;
-            return chordApply(sess, st, .delete);
+            return chordApply(sess, st, if (k.shift and k.type == .Backspace) .insert else .delete);
         },
         else => return false,
     }
