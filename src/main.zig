@@ -14876,38 +14876,52 @@ fn zoneJumpGrid(st: *hud.State, dir: i2, km: *const keymap.Keymap) bool {
         // being a binding when the grid's alphabet capture took it back
         var kb: [80]u8 = undefined;
         st.setStatus(if (st.swmView() != null)
-            "ALT+L/R crosses IT <-> SID - this grid is SID columns only"
+            "ALT+L/R crosses the blocks - this grid is SID columns only"
         else if (st.swm != null)
             (std.fmt.bufPrint(&kb, "ALT+L/R crosses IT <-> SW - {s} picks the UNITY grid", .{
                 km.labelAll(.grid_cycle),
             }) catch "ALT+L/R crosses IT <-> SW")
         else
-            "ALT+L/R crosses IT <-> SID - no chip is on (PROJECT arms one)");
+            "ALT+L/R crosses IT <-> SYN <-> SID - nothing is armed (see PROJECT)");
         return true;
     };
     st.zone_home[screens.zoneOf(cur, starts)] = cur;
     st.cursor_chan = st.colChan(hop.idx) orelse hop.idx;
     st.cursor_field = 0; // land on the note, whatever field you left
 
-    // WHICH HALF is the ZONE's answer, not the column's: an SD column
-    // is a channel too (52..63), so `colChan` says yes to both sides and
-    // the first cut of this receipt called the SID half "the IT half".
+    // WHICH BLOCK is the landed COLUMN's dialect (s92 — three blocks
+    // now that SYN columns are a zone of their own): `colKindOf` names
+    // it, and the count is the zone's own width off `starts` — the
+    // first cut hard-coded two halves and called the SID one "the IT
+    // half"; the second forgot the synths entirely.
     var buf: [96]u8 = undefined;
     var lbuf: [4]u8 = undefined;
     var nbuf: [8]u8 = undefined;
+    const on_sw = st.colSwTrack(hop.idx) != null;
     const name: []const u8 = if (st.colSwTrack(hop.idx)) |trk|
         std.fmt.bufPrint(&nbuf, "SW{d:0>2}", .{trk + 1}) catch "SW"
     else if (st.colChan(hop.idx)) |ch|
         st.rig.label(@intCast(ch), &lbuf)
     else
         "";
-    const it_half = hop.zone == 0;
-    const n = if (it_half) @as(usize, st.rig.it_channels) else st.used_chans - starts[1];
-    st.setStatus(std.fmt.bufPrint(&buf, "{s} - the {s} half ({d} {s}{s})", .{
+    const zend = if (hop.zone + 1 < starts.len) starts[hop.zone + 1] else st.used_chans;
+    const n = zend -| starts[hop.zone];
+    const kind: patedit.ColKind = if (on_sw) .it else st.colKindOf(st.cursor_chan);
+    const word: []const u8 = if (on_sw) "SW" else switch (kind) {
+        .it => "IT",
+        .sd => "SID",
+        .syn => "SYN",
+    };
+    const noun: []const u8 = if (on_sw) "track" else switch (kind) {
+        .it => "channel",
+        .sd => "voice",
+        .syn => "synth",
+    };
+    st.setStatus(std.fmt.bufPrint(&buf, "{s} - the {s} block ({d} {s}{s})", .{
         name,
-        if (it_half) "IT" else if (st.unityOn()) "SW" else "SID",
+        word,
         n,
-        if (it_half) "channel" else if (st.unityOn()) "track" else "voice",
+        noun,
         @as([]const u8, if (n == 1) "" else "s"),
     }) catch "");
     return true;

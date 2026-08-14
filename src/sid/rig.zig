@@ -389,8 +389,8 @@ pub const Rig = struct {
 
     /// The RIG SIDE of the grid: the SYN columns and the SD block, in
     /// that order. SPLIT pins this whole run to the right edge (a SYN
-    /// column is as scarce as a SID voice), and the zone jump treats it
-    /// as one side.
+    /// column is as scarce as a SID voice); the zone jump walks them as
+    /// TWO blocks since s92 — IT / SYN / SID, whichever exist.
     pub fn rigChanCount(self: *const Rig) usize {
         return self.dustCount() + self.sdChanCount();
     }

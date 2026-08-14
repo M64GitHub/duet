@@ -1032,15 +1032,31 @@ pub const State = struct {
     pub fn zoneStarts(self: *const State, out: *[screens.MAX_ZONES]usize) []const usize {
         out[0] = 0;
         if (self.swmView() != null) return out[0..1];
-        const at: usize = if (self.unityOn())
-            self.unityItChans() // the IT block, then the SW tracks
-        else if (self.rig.sdChanCount() > 0)
-            self.rig.sdColStart() // the PCM columns, then the SD block
-        else
-            return out[0..1];
-        if (at == 0 or at >= self.used_chans) return out[0..1];
-        out[1] = at;
-        return out[0..2];
+        if (self.unityOn()) {
+            const at = self.unityItChans(); // the IT block, then the SW tracks
+            if (at == 0 or at >= self.used_chans) return out[0..1];
+            out[1] = at;
+            return out[0..2];
+        }
+        // the grid's own blocks IN COLUMN ORDER (s92, m64's catch: a
+        // duet with SYN columns and no chips had no jump at all, and
+        // with both the seam sat past the synths): the IT channels,
+        // then the SYN columns, then the SD block — each a zone only
+        // while it holds a column, exactly like the console's walk.
+        var n: usize = 1;
+        const syn_at = self.rig.rigColStart();
+        if (self.rig.dustCount() > 0 and syn_at > 0 and syn_at < self.used_chans) {
+            out[n] = syn_at;
+            n += 1;
+        }
+        const sd_at = self.rig.sdColStart();
+        if (self.rig.sdChanCount() > 0 and sd_at > 0 and sd_at < self.used_chans and
+            sd_at != out[n - 1])
+        {
+            out[n] = sd_at;
+            n += 1;
+        }
+        return out[0..n];
     }
 
     /// The view column the edit cursor sits in (the cursor itself stores

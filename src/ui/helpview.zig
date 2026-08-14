@@ -380,7 +380,7 @@ fn drawPattern(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, rx: usize, 
     // IX.4/IX.3: the two keys the wide IT side made necessary
     kv(p, lx, y, lw, km, .zone_next);
     y += 1;
-    fixed(p, lx, y, "", "IT half <-> SID half");
+    fixed(p, lx, y, "", "IT / SYN / SID blocks");
     y += 1;
     for ([_]kb.Action{ .it_chans_more, .it_chans_less }) |a| {
         kv(p, lx, y, lw, km, a);
