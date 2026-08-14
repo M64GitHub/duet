@@ -39,7 +39,9 @@ const duskm = @import("sid/dusk.zig"); // DUSK (XIV) — the K## bank lives here
 /// `.tables` block (MORPH + PITCH through the scan engine) — the same
 /// law, the same gate (A40, the writer-side law): an s90-era build must refuse a
 /// file it would otherwise silently strip the wavetable synth from.
-pub const VERSION = 5;
+/// v6 (s95, XIV.b+): the `.mixer` block's `.dusk` strips + `.dusk_send`
+/// — an older build would silently strip a DUSK mix instead.
+pub const VERSION = 6;
 
 /// The pattern editor's channel hop can be big, but not so big that one
 /// press crosses the whole song — 16 is two full duets' worth of columns.
@@ -390,6 +392,14 @@ const RawMixer = struct {
         eq: RawEq = .{},
         pan: i8 = 0,
     } = &.{},
+    /// DUSK's eight (XIV.b+, v6) — the pot is a BALANCE over the
+    /// slot's own stereo, so the field says so (§8's strip-chain law).
+    dusk: []const struct {
+        slot: u8,
+        fader: RawFader = .{},
+        eq: RawEq = .{},
+        bal: i8 = 0,
+    } = &.{},
     /// sparse, 1-based channel — only dialed channels appear
     chan_eq: []const struct {
         ch: u8,
@@ -409,6 +419,7 @@ const RawMixer = struct {
     chan_send: []const RawSend = &.{},
     chip_send: []const RawSend = &.{},
     syn_send: []const RawSend = &.{},
+    dusk_send: []const RawSend = &.{},
     sum_send: ?RawSendAmt = null,
     /// ... and the four units the buses feed.
     fx: ?RawFx = null,
@@ -596,6 +607,18 @@ fn buildRoom(raw: *const Raw, room: *dsp.Room, sid_mute: *u16) void {
             100,
         ));
     }
+    for (mx.dusk) |s| {
+        if (s.slot < 1 or s.slot > sidrig.MAX_DUSK) continue;
+        room.dusk[s.slot - 1] = .{
+            .fader = faderOf(s.fader),
+            .eq = eqOf(s.eq.on, s.eq.lo, s.eq.mid, s.eq.hi),
+        };
+        room.dusk_bal[s.slot - 1] = @intCast(std.math.clamp(
+            @as(i16, s.bal),
+            -100,
+            100,
+        ));
+    }
     for (mx.chan_eq) |c| {
         if (c.ch < 1 or c.ch > sidrig.MAX_CHANNELS) continue;
         room.chan_eq[c.ch - 1] = eqOf(c.on, c.lo, c.mid, c.hi);
@@ -618,6 +641,10 @@ fn buildRoom(raw: *const Raw, room: *dsp.Room, sid_mute: *u16) void {
     for (mx.syn_send) |e| {
         if (e.idx < 1 or e.idx > sidrig.MAX_DUST) continue;
         room.dust_send[e.idx - 1] = sendAmts(e.dly, e.rev, e.cho, e.drv);
+    }
+    for (mx.dusk_send) |e| {
+        if (e.idx < 1 or e.idx > sidrig.MAX_DUSK) continue;
+        room.dusk_send[e.idx - 1] = sendAmts(e.dly, e.rev, e.cho, e.drv);
     }
     if (mx.sum_send) |e| room.sum_send = sendAmts(e.dly, e.rev, e.cho, e.drv);
     if (mx.fx) |f| buildFx(&f, &room.fx);
@@ -1529,6 +1556,13 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
         eq: ?OutEq = null,
         pan: ?i8 = null,
     };
+    // ... and DUSK's (XIV.b+, v6): the pot is a BALANCE (§8's law).
+    const OutMixDusk = struct {
+        slot: u8,
+        fader: ?OutFader = null,
+        eq: ?OutEq = null,
+        bal: ?i8 = null,
+    };
     const OutChanEq = struct { ch: u8, on: bool, lo: f32, mid: f32, hi: f32 };
     const OutVoice = struct { chip: u8, voice: u8 };
     const OutComp = struct { on: bool, thr: f32, ratio: f32, atk: f32, rel: f32, mk: f32 };
@@ -1597,11 +1631,13 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
         lim: ?OutLim = null,
         sids: ?[]const OutMixChip = null,
         syn: ?[]const OutMixSyn = null,
+        dusk: ?[]const OutMixDusk = null,
         chan_eq: ?[]const OutChanEq = null,
         sid_mute: ?[]const OutVoice = null,
         chan_send: ?[]const OutSend = null,
         chip_send: ?[]const OutSend = null,
         syn_send: ?[]const OutSend = null,
+        dusk_send: ?[]const OutSend = null,
         sum_send: ?OutSendAmt = null,
         fx: ?OutFx = null,
     };
@@ -1812,6 +1848,19 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
         };
         n_mix_syn += 1;
     }
+    var mix_dusk: [sidrig.MAX_DUSK]OutMixDusk = undefined;
+    var n_mix_dusk: usize = 0;
+    for (spec.room.dusk, 0..) |s, i| {
+        const bal = spec.room.dusk_bal[i];
+        if (s.virgin() and bal == 0) continue;
+        mix_dusk[n_mix_dusk] = .{
+            .slot = @intCast(i + 1),
+            .fader = H.outFader(s.fader),
+            .eq = H.outEq(s.eq),
+            .bal = if (bal != 0) bal else null,
+        };
+        n_mix_dusk += 1;
+    }
     var mix_ceq: [sidrig.MAX_CHANNELS]OutChanEq = undefined;
     var n_mix_ceq: usize = 0;
     for (spec.room.chan_eq, 0..) |e, i| {
@@ -1875,6 +1924,19 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
         };
         n_send_syn += 1;
     }
+    var send_dusk: [sidrig.MAX_DUSK]OutSend = undefined;
+    var n_send_dusk: usize = 0;
+    for (spec.room.dusk_send, 0..) |a, i| {
+        if (!H.anySend(a)) continue;
+        send_dusk[n_send_dusk] = .{
+            .idx = @intCast(i + 1),
+            .dly = a[0],
+            .rev = a[1],
+            .cho = a[2],
+            .drv = a[3],
+        };
+        n_send_dusk += 1;
+    }
     var bounce_stems: [60]u16 = undefined;
     for (spec.bounce.stems[0..spec.bounce.stems_len], 0..) |v, i| bounce_stems[i] = v;
     var chords16: [255]u16 = undefined;
@@ -1900,11 +1962,13 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
         .lim = H.outLim(spec.room.lim),
         .sids = if (n_mix_chips > 0) mix_chips[0..n_mix_chips] else null,
         .syn = if (n_mix_syn > 0) mix_syn[0..n_mix_syn] else null,
+        .dusk = if (n_mix_dusk > 0) mix_dusk[0..n_mix_dusk] else null,
         .chan_eq = if (n_mix_ceq > 0) mix_ceq[0..n_mix_ceq] else null,
         .sid_mute = if (n_mix_mutes > 0) mix_mutes[0..n_mix_mutes] else null,
         .chan_send = if (n_send_ch > 0) send_ch[0..n_send_ch] else null,
         .chip_send = if (n_send_chip > 0) send_chip[0..n_send_chip] else null,
         .syn_send = if (n_send_syn > 0) send_syn[0..n_send_syn] else null,
+        .dusk_send = if (n_send_dusk > 0) send_dusk[0..n_send_dusk] else null,
         .sum_send = if (H.anySend(spec.room.sum_send)) .{
             .dly = spec.room.sum_send[0],
             .rev = spec.room.sum_send[1],
@@ -2384,6 +2448,60 @@ test "project: DUST's strips round-trip, and an undialed slot writes nothing" {
     try std.testing.expect(std.mem.indexOf(u8, c, ".syn") == null);
 }
 
+// XIV.b+ — DUSK's strips in the file (v6): the DUST test's laws one
+// bank over, with the pot spelled `.bal` because it IS one (§8).
+test "project: DUSK's strips round-trip, and an undialed slot writes nothing" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try tmp.dir.realpath(".", &buf);
+    var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const zon_path = try std.fmt.bufPrint(&pbuf, "{s}/dk.zon", .{dir});
+
+    var room: dsp.Room = .{};
+    room.dusk[0].fader = .{ .on = true, .db = -3.0 };
+    room.dusk[0].eq = .{ .on = true, .lo_db = 2, .mid_db = 0, .hi_db = 0 };
+    room.dusk_bal[0] = -70;
+    room.dusk_bal[7] = 70; // bal ONLY on the last slot: still a dialed strip
+    room.dusk_send[1] = .{ 0, 30, 0, 0 };
+    try save(gpa, zon_path, .{ .name = "dk", .it = "dk.it", .room = room });
+
+    var p = try load(gpa, zon_path);
+    defer p.deinit();
+    try std.testing.expect(p.room.dusk[0].fader.on);
+    try std.testing.expectEqual(@as(f32, -3.0), p.room.dusk[0].fader.db);
+    try std.testing.expectEqual(@as(f32, 2.0), p.room.dusk[0].eq.lo_db);
+    try std.testing.expectEqual(@as(i8, -70), p.room.dusk_bal[0]);
+    try std.testing.expectEqual(@as(i8, 70), p.room.dusk_bal[7]);
+    try std.testing.expect(p.room.dusk[1].virgin());
+    try std.testing.expectEqual(@as(u8, 30), p.room.dusk_send[1][1]);
+
+    // resave-losslessness, byte for byte
+    var pbuf2: [std.fs.max_path_bytes]u8 = undefined;
+    const zon2 = try std.fmt.bufPrint(&pbuf2, "{s}/dk2.zon", .{dir});
+    try save(gpa, zon2, .{ .name = "dk", .it = "dk.it", .room = p.room });
+    const a = try tmp.dir.readFileAlloc(gpa, "dk.zon", 1 << 16);
+    defer gpa.free(a);
+    const b = try tmp.dir.readFileAlloc(gpa, "dk2.zon", 1 << 16);
+    defer gpa.free(b);
+    try std.testing.expectEqualStrings(a, b);
+    try std.testing.expect(std.mem.indexOf(u8, a, ".dusk = ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, a, ".bal = -70") != null);
+    try std.testing.expect(std.mem.indexOf(u8, a, ".dusk_send = ") != null);
+    // ... and a room dialed everywhere EXCEPT DUSK writes no `.dusk`
+    // inside `.mixer` (the arm block elsewhere still spells `.dusk` —
+    // scope the probe to the mixer's text)
+    var room2: dsp.Room = .{};
+    room2.dust_pan[0] = 10;
+    var pbuf3: [std.fs.max_path_bytes]u8 = undefined;
+    const zon3 = try std.fmt.bufPrint(&pbuf3, "{s}/nodk.zon", .{dir});
+    try save(gpa, zon3, .{ .name = "nodk", .it = "n.it", .room = room2 });
+    const c = try tmp.dir.readFileAlloc(gpa, "nodk.zon", 1 << 16);
+    defer gpa.free(c);
+    try std.testing.expect(std.mem.indexOf(u8, c, ".dusk") == null);
+}
+
 test "project: reserved-columns save (no swi yet) loads back" {
     const gpa = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
@@ -2823,7 +2941,7 @@ test "project: the DUSK tables and alias round-trip, and virgin tables write not
     const written = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
     defer gpa.free(written);
     // the virgin patch stays quiet about what nobody wrote
-    try std.testing.expect(std.mem.indexOf(u8, written, ".version = 5") != null);
+    try std.testing.expect(std.mem.indexOf(u8, written, ".version = 6") != null);
     try std.testing.expect(std.mem.indexOf(u8, written, "PLAIN") != null);
     const plain_at = std.mem.indexOf(u8, written, "PLAIN").?;
     const swept_at = std.mem.indexOf(u8, written, "SWEPT").?;

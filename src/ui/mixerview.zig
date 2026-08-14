@@ -61,10 +61,13 @@ pub fn ctxOf(st: *const hud.State) mixedit.Ctx {
     }
     var syn: [4]bool = @splat(false);
     for (st.rig.dust, 0..) |d, i| syn[i] = d.on;
+    var dusk: [8]bool = @splat(false);
+    for (st.rig.dusk, 0..) |d, i| dusk[i] = d.on;
     return .{
         .it_channels = if (st.module != null) st.rig.it_channels else 0,
         .chips = chips,
         .syn = syn, // XIII.b+: one strip per ARMED DUST slot
+        .dusk = dusk, // XIV.b+: ... and per armed DUSK slot
         .has_module = st.module != null,
         .hop = st.chan_hop, // the pattern grid's own CH-HOP stride
     };
@@ -126,12 +129,19 @@ fn stripName(st: *const hud.State, ref: mixedit.StripRef, buf: *[10]u8) []const 
             break :blk buf[0..8];
         },
         // XIII.b+ — the slot AND the patch it is pointed at, because
-        // balancing two synths starts with knowing which is which
-        // (`D03` is the rack's own address, hex like every other one)
-        .syn => |s| std.fmt.bufPrint(buf, "SYN{d} D{X:0>2}", .{
+        // balancing two synths starts with knowing which is which. The
+        // slot half wears the s93 rename (DUST1..4 / DUSK1..8), which
+        // spent the bank letter's column: the patch rides as the BARE
+        // hex byte, the grid's own ins-column idiom — the word already
+        // names the bank a strip of that kind can point at.
+        .syn => |s| std.fmt.bufPrint(buf, "DUST{d} {X:0>2}", .{
             s + 1,
             @as(u16, st.rig.dust[s].patch) + 1,
-        }) catch "SYN",
+        }) catch "DUST",
+        .dusk => |s| std.fmt.bufPrint(buf, "DUSK{d} {X:0>2}", .{
+            s + 1,
+            @as(u16, st.rig.dusk[s].patch) + 1,
+        }) catch "DUSK",
         .it_sum => "IT SUM",
         .master => "MASTER",
         .dyn => "DYN",
@@ -151,6 +161,7 @@ fn eqKnobs(st: *const hud.State, ref: mixedit.StripRef) dsp.Eq {
         .chan => |c| st.mix_room.chan_eq[c],
         .chip => |c| st.mix_room.chips[c].eq,
         .syn => |s| st.mix_room.dust[s].eq,
+        .dusk => |s| st.mix_room.dusk[s].eq,
         .it_sum => st.mix_room.it_sum.eq,
         .master => st.mix_room.master.eq,
         .dyn => .{}, // the tower has no EQ; its sections dim themselves
@@ -194,6 +205,7 @@ fn slotText(
                 .master => st.mix_room.master.fader,
                 .chip => |c| st.mix_room.chips[c].fader,
                 .syn => |s| st.mix_room.dust[s].fader,
+                .dusk => |s| st.mix_room.dusk[s].fader,
                 .chan, .dyn => return "",
             };
             var fb: [6]u8 = undefined;
@@ -210,6 +222,9 @@ fn slotText(
             .chip => |c| return panText9(st.mix_chip_pan[c], buf),
             // the ROOM's pot (XIII.b+), drawn in the chip pot's dialect
             .syn => |s| return panText9(st.mix_room.dust_pan[s], buf),
+            // ... and DUSK's BALANCE (XIV.b+) wears the same face: the
+            // number's meaning differs (the hint says so), not its text
+            .dusk => |s| return panText9(st.mix_room.dusk_bal[s], buf),
             else => return "",
         },
         .mute => switch (ref) {
@@ -217,6 +232,10 @@ fn slotText(
                 m.?.chan_pan[c] & ordedit.PAN_MUTE_BIT != 0) "MUTE" else "on",
             .chip => |c| return if (st.mix_strip_mute[1 + c]) "MUTE" else "on",
             .syn => |s| return if (st.mix_strip_mute[mixedit.synStripIndex(s)])
+                "MUTE"
+            else
+                "on",
+            .dusk => |s| return if (st.mix_strip_mute[mixedit.duskStripIndex(s)])
                 "MUTE"
             else
                 "on",
@@ -234,6 +253,11 @@ fn slotText(
                 "-",
             .syn => |s| return if (st.mix_solo_strips >>
                 @intCast(mixedit.synStripIndex(s)) & 1 == 1)
+                "SOLO"
+            else
+                "-",
+            .dusk => |s| return if (st.mix_solo_strips >>
+                @intCast(mixedit.duskStripIndex(s)) & 1 == 1)
                 "SOLO"
             else
                 "-",
@@ -308,7 +332,7 @@ fn slotAtRow(ref: mixedit.StripRef, row: usize) ?mixedit.Slot {
     const sl = mixedit.slotsOf(ref);
     return switch (ref) {
         .chan => if (row < 4) sl[row] else null, // vol,pan,mute,solo
-        .chip, .syn => if (row < 4) sl[row] else null, // fader,pan,mute,solo
+        .chip, .syn, .dusk => if (row < 4) sl[row] else null, // fader,pan,mute,solo
         .it_sum => switch (row) {
             0 => .fader,
             2 => .mute,
@@ -517,6 +541,7 @@ fn footer(
             .pan => switch (ref) {
                 .chan => "PAN 0-64: the channel's own pan  +/- nudge  SH+UP/DN coarse  0 centres",
                 .syn => "this synth's PAN L100..R100  +/- 5  SH+UP/DN 20  0 centres",
+                .dusk => "stereo BALANCE L100..R100: far side turns down  +/-5  SH+UP/DN 20  0 centres",
                 else => "chip PAN L100..R100  +/- 5  SH+UP/DN 20  0 centres  (also on the SONG page)",
             },
             .fader => "mixer fader dB  +/- 0.5  SH+UP/DN 3.0  ENTER bypass  0 = 0dB  (nudge ARMS)",
@@ -676,6 +701,12 @@ pub fn drawPixels(f: *movy.Frame, st: *const hud.State) void {
             .syn => |sl| {
                 barColumn(f, x + 1, 3, top_px, bot_px, st.mix_syn_level[sl], theme.STRIP_SYN_LO, theme.STRIP_SYN_HI);
                 barColumn(f, x + 5, 3, top_px, bot_px, st.mix_syn_env[sl], theme.STRIP_SYN_LO, theme.MIX_SYN_ADSR);
+            },
+            // XIV.b+ — DUSK's twin pair in its own rose: the strip's
+            // level beside the software ladder's loudest instance
+            .dusk => |sl| {
+                barColumn(f, x + 1, 3, top_px, bot_px, st.mix_dusk_level[sl], theme.STRIP_DUSK_LO, theme.STRIP_DUSK_HI);
+                barColumn(f, x + 5, 3, top_px, bot_px, st.mix_dusk_env[sl], theme.STRIP_DUSK_LO, theme.MIX_DUSK_ADSR);
             },
             .it_sum => barColumn(
                 f,

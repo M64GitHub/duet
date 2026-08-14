@@ -319,10 +319,12 @@ pub const State = struct {
     mix_auto: dsp.fx.Auto = .{},
     mix_sid_mute: u16 = 0,
     /// The strip glances: 0 = IT-SUM, 1..4 = the chips, 5..8 = DUST's
-    /// four slots (XIII.b+ — `mixedit.synStripIndex`).
-    mix_strip_mute: [9]bool = @splat(false),
+    /// four slots (XIII.b+ — `mixedit.synStripIndex`), 9..16 = DUSK's
+    /// eight (XIV.b+ — `duskStripIndex`; index 16 is why the solo mask
+    /// below outgrew u16).
+    mix_strip_mute: [mixedit.N_STRIP_GLANCES]bool = @splat(false),
     mix_solo_chans: u64 = 0,
-    mix_solo_strips: u16 = 0,
+    mix_solo_strips: u32 = 0,
     mix_chip_pan: [4]i8 = @splat(0),
     mix_sum_level: f32 = 0,
     mix_chip_level: [4]f32 = @splat(0),
@@ -331,6 +333,10 @@ pub const State = struct {
     /// pre-pan) over the loudest of its three ADSR counters.
     mix_syn_level: [4]f32 = @splat(0),
     mix_syn_env: [4]f32 = @splat(0),
+    /// The DUSK strips' pair (XIV.b+): peak post-fader pre-balance,
+    /// and the software ladder's loudest live instance.
+    mix_dusk_level: [8]f32 = @splat(0),
+    mix_dusk_env: [8]f32 = @splat(0),
     mix_ch_level: [64]f32 = @splat(0),
     mix_master_l: f32 = 0,
     mix_master_r: f32 = 0,
@@ -1021,12 +1027,16 @@ pub const State = struct {
                 return true;
             return false;
         }
-        // XIV letter a: a DUSK column has NO strip yet (they arrive at
-        // XIV.b+ with the console row), so nothing can silence it — and
-        // the grid must say what the ears hear, so it never dims. The
-        // unguarded-else lesson (s84): without this arm the column
-        // would wear the IT-SUM's mute over a bus it never touches.
-        if (self.duskSlotOf(chan)) |_| return false;
+        // XIV.b+: a DUSK column answers to its OWN strip now — the
+        // DUST arm's law one bank over (never the IT-SUM's mute; the
+        // slot's bus is its own).
+        if (self.duskSlotOf(chan)) |sl| {
+            const si: u5 = @intCast(mixedit.duskStripIndex(@intCast(sl)));
+            if (self.mix_strip_mute[si]) return true;
+            if (solo_any and !chan_solo and
+                self.mix_solo_strips >> si & 1 == 0) return true;
+            return false;
+        }
         // XIII.b+: a SYN column answers to its OWN strip, not to the
         // IT-SUM's — a DUST slot never passes through the PCM bus, so
         // muting the sum must not dim its columns.

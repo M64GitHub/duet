@@ -1,0 +1,65 @@
+// XIV.b+ — THE STRIPS, in one file. TWO armed DUSK slots, which is
+// the moment the letter exists for (dust-strips' argument, one bank
+// over): with one synth there is nothing to balance.
+//
+// The `.it` beside it (`mkit.py dusk-strips`) plays DUSK1 low on the
+// beat and DUSK2 an octave up between the beats, so the two lines
+// never share a row — which strip is which is audible before a knob
+// moves.
+//
+// The mix below is the letter's whole point, and every number in it
+// is a `.mixer` fact. The pot is a BALANCE, not a pan (§8's
+// strip-chain law): a DUSK slot is a STEREO source, so the knob only
+// turns the far side down — until XIV.e's `width` the source is
+// dual-mono and the audible result is placement, but the law the file
+// speaks is already the stereo one.
+//
+//   DUSK1  balanced LEFT (-70), fader -3 dB, a little low shelf
+//   DUSK2  balanced RIGHT (+70), fader 0 dB armed, a little high
+//          shelf and 30 into the DELAY — a send from a DUSK strip
+//
+// Render it and read the two halves apart (`tools/wav_lr.py`); park
+// the `.mixer.dusk` block and the same file is centred — the A/B.
+//
+// The file is `.version = 6` on purpose: an s94 build REFUSES it with
+// "written by a newer DUET (file v6, this build reads v5)" — A40's
+// gate, and the refusal IS this file's A/B.
+.{
+    .version = 6,
+    .name = "xiv.b+ dusk strips",
+    .it = "dusk-strips.it",
+    .it_channels = 8,
+    .mixer = .{
+        .dusk = .{
+            .{
+                .slot = 1,
+                .fader = .{ .on = true, .db = -3 },
+                .eq = .{ .on = true, .lo = 3 },
+                .bal = -70,
+            },
+            .{
+                .slot = 2,
+                .fader = .{ .on = true, .db = 0 },
+                .eq = .{ .on = true, .hi = 2 },
+                .bal = 70,
+            },
+        },
+        .dusk_send = .{.{ .idx = 2, .dly = 30 }},
+        .fx = .{ .delay = .{ .on = true, .rows2 = 3, .fdbk = 30, .ret = 0 } },
+    },
+    .dusk = .{
+        .slots = .{
+            .{ .slot = 1 },
+            .{ .slot = 2, .patch = 2 },
+        },
+        .patches = .{
+            .{
+                .idx = 2,
+                .name = "OFFBEAT",
+                .morph = 0.65,
+                .adsr = 0x29C6,
+                .amp = 52,
+            },
+        },
+    },
+}

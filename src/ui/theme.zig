@@ -295,6 +295,12 @@ pub const STRIP_SID_HI = v3(1.00, 0.74, 0.28); //     amber like its columns
 /// own rather than a second amber.
 pub const STRIP_SYN_LO = v3(0.17, 0.06, 0.32);
 pub const STRIP_SYN_HI = v3(0.80, 0.56, 1.00);
+/// ... and DUSK's fourth (XIV.b+): the console can show four families
+/// side by side now — PCM ice, chip amber, DUST violet — so the
+/// wavetable synth wears the hour it is named for, a sunset rose that
+/// reads warm beside the violet without drifting into the amber.
+pub const STRIP_DUSK_LO = v3(0.26, 0.07, 0.15);
+pub const STRIP_DUSK_HI = v3(1.00, 0.52, 0.62);
 /// Below 1.0 the low end of the ramp opens up, which is where a sparse
 /// pattern lives — the difference between "two notes" and "nothing" is
 /// the one this strip most needs to show.
@@ -333,6 +339,10 @@ pub const MIX_ADSR = v3(0.62, 0.38, 0.10); // a chip's three envelope minis
 /// stays in DUST's own hue — an amber tip on a violet strip would read
 /// as a chip, which is the one thing the two colours exist to prevent.
 pub const MIX_SYN_ADSR = v3(0.95, 0.66, 1.00);
+/// ... and a DUSK strip's (XIV.b+): the software ladder's level, the
+/// loudest live instance — in the rose family for the same reason the
+/// SYN mini stays violet.
+pub const MIX_DUSK_ADSR = v3(1.00, 0.72, 0.78);
 pub const mix_glow_top: f32 = 0.32; // the bar's top-edge bloom
 pub const mix_glow_clip: f32 = 0.55; // clipping SHOUTS
 /// UI meter ballistics: fall per frame (the peaks the audio thread

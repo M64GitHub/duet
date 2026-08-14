@@ -531,6 +531,36 @@ def dust_strips(path):
     print(f"wrote {path} ({n} bytes)")
 
 
+def dusk_strips(path):
+    """XIV.b+ THE STRIPS: two DUSK slots, so there is something to
+    balance — dust-strips' shape one bank over, with the pot a BALANCE.
+
+    DUSK1 (channel 41) holds a low two-bar line on K01, DUSK2 (channel
+    42) answers an octave up on the off-beats — the two never land on
+    the same row, so which strip is which is audible before a knob is
+    touched. The `.zon` beside it (tests/corpus/dusk/dusk-strips.zon,
+    v6) is the mix: DUSK1 balanced left with its fader down and a low
+    shelf, DUSK2 balanced right feeding the delay.
+
+    Play with:  duet tests/corpus/dusk/dusk-strips.zon   (then F12 ->
+    the console, ALT+RIGHT to reach THE DUSK SYNTHS)
+    """
+    s = Song("xiv.b+ dusk strips", speed=6, tempo=125)
+    p = s.pattern(rows=32)
+    DUSK1, DUSK2 = 40, 41  # THE FIXED HOME, 0-based: channels 41 and 42
+    for i, n in enumerate(["C-3", "C-3", "D#3", "G-3"]):
+        p.set(i * 8, DUSK1, note=n, ins=1)  # K01, the default patch
+    for i, n in enumerate(["G-4", "A#4", "G-4", "D-5"]):
+        p.set(i * 8 + 4, DUSK2, note=n, ins=2)  # K02
+    # both release early enough that the ~204 ms tails complete inside
+    # the render — the file ends in true silence (the corpus law)
+    p.set(28, DUSK1, note="===")
+    p.set(28, DUSK2, note="===")
+    s.orders = [0]
+    n = s.write(path)
+    print(f"wrote {path} ({n} bytes)")
+
+
 def dusk_first(path):
     """XIV.a THE SLOT + THE VOICE: DUSK's first corpus file — two slots
     on the built-in morph table, so the letter is audible in one listen.
@@ -1495,6 +1525,9 @@ def main():
         return
     if len(sys.argv) == 3 and sys.argv[1] == "dust-strips":
         dust_strips(sys.argv[2])
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "dusk-strips":
+        dusk_strips(sys.argv[2])
         return
     if len(sys.argv) == 3 and sys.argv[1] == "dusk-first":
         dusk_first(sys.argv[2])

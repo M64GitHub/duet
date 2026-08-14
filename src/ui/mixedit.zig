@@ -34,7 +34,7 @@ const dsp = @import("../audio/dsp.zig");
 const ordedit = @import("ordedit.zig");
 const screens = @import("screens.zig"); // THE ZONES — shared with the grid
 
-pub const MAX_STRIPS = 52 + 4 + 4 + 3; // PCM cap + chips + SYN + IT-SUM/MASTER/DYN
+pub const MAX_STRIPS = 52 + 4 + 4 + 8 + 3; // PCM cap + chips + DUST + DUSK + IT-SUM/MASTER/DYN
 
 pub const FADER_MIN_DB: f32 = -60.0;
 pub const FADER_MAX_DB: f32 = 12.0;
@@ -65,6 +65,14 @@ pub const StripRef = union(enum) {
     /// rows are a chip strip's exactly, PAN included: DUST's pan is a
     /// MIX fact and lives in the room (DESIGN-DUST §5.5).
     syn: u8,
+    /// An ARMED DUSK slot (0..7), XIV.b+ — the same rows one bank over
+    /// (the walk order is the SETUP ladder's: DUST's four, then
+    /// DUSK's eight), except the pot: a DUSK slot is a STEREO source,
+    /// so its PAN row is a BALANCE over that stereo — the far side
+    /// attenuates, nothing ever boosts (DESIGN-DUSK §8's strip-chain
+    /// law). Same key gestures, same rails, its own room fact
+    /// (`dusk_bal`) and its own undo address.
+    dusk: u8,
     it_sum,
     master,
     /// THE DYN TOWER (I.3e): the master chain's comp + limiter as one
@@ -103,6 +111,8 @@ pub const Ctx = struct {
     /// The ARMED DUST slots (XIII.b+) — a parked one has no strip, the
     /// way a parked chip has none.
     syn: [4]bool = @splat(false),
+    /// ... and the ARMED DUSK slots (XIV.b+), the same law.
+    dusk: [8]bool = @splat(false),
     has_module: bool = false,
     /// THE CH-HOP (the pattern grid's own stride, `.chan_hop`): how
     /// many strips Ctrl+Left/Right jump. A 60-channel console is
@@ -132,6 +142,12 @@ pub fn strips(ctx: Ctx, buf: *[MAX_STRIPS]StripRef) []StripRef {
     for (ctx.syn, 0..) |on, i| {
         if (on) {
             buf[n] = .{ .syn = @intCast(i) };
+            n += 1;
+        }
+    }
+    for (ctx.dusk, 0..) |on, i| {
+        if (on) {
+            buf[n] = .{ .dusk = @intCast(i) };
             n += 1;
         }
     }
@@ -174,6 +190,13 @@ pub fn zoneStarts(ctx: Ctx, out: *[screens.MAX_ZONES]usize) []const usize {
             }
             break :blk c;
         },
+        blk: {
+            var c: usize = 0;
+            for (ctx.dusk) |on| {
+                if (on) c += 1;
+            }
+            break :blk c;
+        },
         pinnedCount(ctx), // IT-SUM / MASTER / DYN
     };
     var n: usize = 0;
@@ -190,7 +213,7 @@ pub fn zoneStarts(ctx: Ctx, out: *[screens.MAX_ZONES]usize) []const usize {
 pub fn slotsOf(ref: StripRef) []const Slot {
     return switch (ref) {
         .chan => &.{ .vol, .pan, .mute, .solo, .eq, .eq_lo, .eq_mid, .eq_hi },
-        .chip, .syn => &.{ .fader, .pan, .mute, .solo, .eq, .eq_lo, .eq_mid, .eq_hi },
+        .chip, .syn, .dusk => &.{ .fader, .pan, .mute, .solo, .eq, .eq_lo, .eq_mid, .eq_hi },
         .it_sum => &.{ .fader, .mute, .solo, .eq, .eq_lo, .eq_mid, .eq_hi },
         .master => &.{ .fader, .eq, .eq_lo, .eq_mid, .eq_hi },
         .dyn => &.{
@@ -244,21 +267,27 @@ pub const Action = union(enum) {
     sum_fader: dsp.Fader,
     chip_fader: struct { chip: u8, f: dsp.Fader },
     syn_fader: struct { slot: u8, f: dsp.Fader },
+    dusk_fader: struct { slot: u8, f: dsp.Fader },
     master_fader: dsp.Fader,
     chip_pan: struct { chip: u8, pan: i8 }, // the rig's fact
     /// ... and DUST's, which is the ROOM's (XIII.b+, m64's ruling)
     syn_pan: struct { slot: u8, pan: i8 },
+    /// DUSK's pot is a BALANCE over the slot's own stereo (§8's
+    /// strip-chain law) — same gesture, its own room fact and record
+    dusk_bal: struct { slot: u8, bal: i8 },
     /// the room's EQs (I.3c) — the WHOLE new state travels, so an
     /// arm-plus-nudge is one value, one record, one gesture
     chan_eq: struct { chan: u8, eq: dsp.Eq },
     sum_eq: dsp.Eq,
     chip_eq: struct { chip: u8, eq: dsp.Eq },
     syn_eq: struct { slot: u8, eq: dsp.Eq },
+    dusk_eq: struct { slot: u8, eq: dsp.Eq },
     master_eq: dsp.Eq,
     /// the master dynamics (I.3e) — the EQ's whole-state rule
     master_comp: dsp.Comp,
     master_lim: dsp.Lim,
-    /// strip glances: 0 = IT-SUM, 1..4 = chip+1, 5..8 = DUST slot+5
+    /// strip glances: 0 = IT-SUM, 1..4 = chip+1, 5..8 = DUST slot+5,
+    /// 9..16 = DUSK slot+9
     strip_mute: u8,
     strip_solo: u8,
 };
@@ -268,6 +297,14 @@ pub const Action = union(enum) {
 pub fn synStripIndex(slot: u8) u8 {
     return 5 + slot;
 }
+
+/// ... and a DUSK slot's, one bank past DUST's four.
+pub fn duskStripIndex(slot: u8) u8 {
+    return 9 + slot;
+}
+
+/// How many strip glances exist (the arrays and the solo mask size).
+pub const N_STRIP_GLANCES = 17;
 
 /// What the reducer needs to read to compute new values.
 pub const Vals = struct {
@@ -296,6 +333,7 @@ fn faderOf(vals: Vals, ref: StripRef) dsp.Fader {
         .master => vals.room.master.fader,
         .chip => |c| vals.room.chips[c].fader,
         .syn => |s| vals.room.dust[s].fader,
+        .dusk => |s| vals.room.dusk[s].fader,
         .chan, .dyn => .{},
     };
 }
@@ -306,6 +344,7 @@ fn faderAct(ref: StripRef, f: dsp.Fader) Action {
         .master => .{ .master_fader = f },
         .chip => |c| .{ .chip_fader = .{ .chip = c, .f = f } },
         .syn => |s| .{ .syn_fader = .{ .slot = s, .f = f } },
+        .dusk => |s| .{ .dusk_fader = .{ .slot = s, .f = f } },
         .chan, .dyn => unreachable,
     };
 }
@@ -315,6 +354,7 @@ fn eqOf(vals: Vals, ref: StripRef) dsp.Eq {
         .chan => |c| vals.room.chan_eq[c],
         .chip => |c| vals.room.chips[c].eq,
         .syn => |s| vals.room.dust[s].eq,
+        .dusk => |s| vals.room.dusk[s].eq,
         .it_sum => vals.room.it_sum.eq,
         .master => vals.room.master.eq,
         .dyn => .{},
@@ -326,6 +366,7 @@ fn eqAct(ref: StripRef, e: dsp.Eq) Action {
         .chan => |c| .{ .chan_eq = .{ .chan = c, .eq = e } },
         .chip => |c| .{ .chip_eq = .{ .chip = c, .eq = e } },
         .syn => |s| .{ .syn_eq = .{ .slot = s, .eq = e } },
+        .dusk => |s| .{ .dusk_eq = .{ .slot = s, .eq = e } },
         .it_sum => .{ .sum_eq = e },
         .master => .{ .master_eq = e },
         .dyn => unreachable,
@@ -416,6 +457,7 @@ pub fn key(cur: *Cursor, ctx: Ctx, vals: Vals, k: Key) ?Action {
             } },
             .chip => |c| .{ .strip_mute = c + 1 },
             .syn => |s| .{ .strip_mute = synStripIndex(s) },
+            .dusk => |s| .{ .strip_mute = duskStripIndex(s) },
             .it_sum => .{ .strip_mute = 0 },
             .master, .dyn => null, // the output end has no mute — it is the room
         },
@@ -423,6 +465,7 @@ pub fn key(cur: *Cursor, ctx: Ctx, vals: Vals, k: Key) ?Action {
             .chan => |c| .{ .chan_solo = c },
             .chip => |c| .{ .strip_solo = c + 1 },
             .syn => |s| .{ .strip_solo = synStripIndex(s) },
+            .dusk => |s| .{ .strip_solo = duskStripIndex(s) },
             .it_sum => .{ .strip_solo = 0 },
             .master, .dyn => null,
         },
@@ -481,6 +524,22 @@ pub fn key(cur: *Cursor, ctx: Ctx, vals: Vals, k: Key) ?Action {
                             .slot = s,
                             .pan = @intCast(std.math.clamp(
                                 cur_pan + (if (up_dir) d else -d),
+                                -100,
+                                100,
+                            )),
+                        } };
+                    },
+                    // ... and a DUSK strip's is a BALANCE (§8's law):
+                    // one gesture, the same rails, its own meaning —
+                    // the far side attenuates instead of the source
+                    // re-panning
+                    .dusk => |s| {
+                        const d: i8 = if (coarse) 20 else CHIP_PAN_STEP;
+                        const cur_bal: i16 = vals.room.dusk_bal[s];
+                        return .{ .dusk_bal = .{
+                            .slot = s,
+                            .bal = @intCast(std.math.clamp(
+                                cur_bal + (if (up_dir) d else -d),
                                 -100,
                                 100,
                             )),
@@ -606,6 +665,10 @@ pub fn key(cur: *Cursor, ctx: Ctx, vals: Vals, k: Key) ?Action {
                 .syn => |s| {
                     if (vals.room.dust_pan[s] == 0) return null;
                     return .{ .syn_pan = .{ .slot = s, .pan = 0 } };
+                },
+                .dusk => |s| {
+                    if (vals.room.dusk_bal[s] == 0) return null;
+                    return .{ .dusk_bal = .{ .slot = s, .bal = 0 } };
                 },
                 else => return null,
             },
@@ -1077,6 +1140,70 @@ test "SYN strips: fader, EQ, the ROOM's pan, and the glance indices" {
     try t.expect(e.syn_eq.eq.on);
     try t.expectEqual(@as(u8, 0), e.syn_eq.slot);
     try t.expectEqual(dsp.EQ_STEP_COARSE, e.syn_eq.eq.mid_db);
+}
+
+// ---- XIV.b+ — THE DUSK STRIPS ---------------------------------------
+
+test "DUSK strips: armed slots stand after DUST's, before the output" {
+    var ctx = testCtx(); // 3 CH + chips 0,2 + sum + master + dyn
+    ctx.syn = .{ true, false, false, false };
+    ctx.dusk = .{ true, false, false, true, false, false, false, true };
+    var buf: [MAX_STRIPS]StripRef = undefined;
+    const list = strips(ctx, &buf);
+    try t.expectEqual(@as(usize, 12), list.len);
+    try t.expectEqual(@as(u8, 0), list[5].syn); // DUST first (the ladder)
+    try t.expectEqual(@as(u8, 0), list[6].dusk); // then DUSK's armed
+    try t.expectEqual(@as(u8, 3), list[7].dusk); // parked slots skipped
+    try t.expectEqual(@as(u8, 7), list[8].dusk);
+    try t.expect(list[9] == .it_sum);
+    // the DUSK run is a ZONE of its own (ALT+arrows) — five runs when
+    // everything is armed, and nothing while no slot is
+    var zbuf: [screens.MAX_ZONES]usize = undefined;
+    try t.expectEqualSlices(usize, &.{ 0, 3, 5, 6, 9 }, zoneStarts(ctx, &zbuf));
+    // a DUSK strip walks a chip strip's rows exactly
+    try t.expectEqualSlices(Slot, slotsOf(.{ .chip = 0 }), slotsOf(.{ .dusk = 0 }));
+    // ... and the glance indices sit one bank past DUST's
+    try t.expectEqual(@as(u8, 9), duskStripIndex(0));
+    try t.expectEqual(@as(u8, 16), duskStripIndex(7));
+}
+
+test "DUSK strips: fader, EQ, and the BALANCE pot (the room's own law)" {
+    var cur = Cursor{};
+    var ctx = testCtx();
+    ctx.dusk[0] = true;
+    var room: dsp.Room = .{};
+    const vols: [64]u8 = @splat(64);
+    const pans: [64]u8 = @splat(32);
+    const vals = Vals{ .chan_vol = &vols, .chan_pan = &pans, .room = &room };
+
+    cur.strip = 5; // DUSK1 (3 CH + 2 chips)
+    // the fader: arm-by-shaping, the room's own knob
+    const a = key(&cur, ctx, vals, .inc).?;
+    try t.expect(a.dusk_fader.f.on);
+    try t.expectEqual(@as(u8, 0), a.dusk_fader.slot);
+    try t.expectEqual(@as(f32, 0.5), a.dusk_fader.f.db);
+
+    // the BALANCE: the pan row's gesture, DUSK's own fact — chip-pot
+    // steps, the rails clamp, '0' centres and refuses when centred
+    cur.slot = 1;
+    const b = key(&cur, ctx, vals, .dec).?;
+    try t.expectEqual(@as(i8, -CHIP_PAN_STEP), b.dusk_bal.bal);
+    room.dusk_bal[0] = 95;
+    try t.expectEqual(@as(i8, 100), key(&cur, ctx, vals, .inc_coarse).?.dusk_bal.bal);
+    try t.expectEqual(@as(i8, 0), key(&cur, ctx, vals, .zero).?.dusk_bal.bal);
+    room.dusk_bal[0] = 0;
+    try t.expect(key(&cur, ctx, vals, .zero) == null);
+
+    // mute/solo are the strip glances, one bank past DUST's four
+    try t.expectEqual(@as(u8, 9), key(&cur, ctx, vals, .mute).?.strip_mute);
+    try t.expectEqual(@as(u8, 9), key(&cur, ctx, vals, .solo).?.strip_solo);
+
+    // and the EQ addresses its own slot
+    cur.slot = 6; // eq_mid
+    const e = key(&cur, ctx, vals, .inc_coarse).?;
+    try t.expect(e.dusk_eq.eq.on);
+    try t.expectEqual(@as(u8, 0), e.dusk_eq.slot);
+    try t.expectEqual(dsp.EQ_STEP_COARSE, e.dusk_eq.eq.mid_db);
 }
 
 test "strip glances: chips and the IT-SUM mute/solo as masks, master refuses" {

@@ -26,6 +26,7 @@ pub const fx = @import("fx.zig"); // THE SEND FX (M32) — the room's units
 
 pub const MAX_CHIPS = 4; // mirrors engine.MAX_SIDS (rig re-states it too)
 pub const MAX_DUST = 4; // ... and rig.MAX_DUST — DUST's four slots (XIII.b+)
+pub const MAX_DUSK = 8; // ... and rig.MAX_DUSK — DUSK's eight (XIV.b+)
 pub const MAX_CHANNELS = 64; // mirrors itf.MAX_CHANNELS (rig's rule)
 
 /// Frames per DSP slice: a strip/sum buffer's capacity. Spans longer
@@ -141,6 +142,14 @@ pub const Room = struct {
     /// undone by the `.mixer` scope. -100 (hard left) .. +100.
     dust: [MAX_DUST]Strip = @splat(.{}),
     dust_pan: [MAX_DUST]i8 = @splat(0),
+    /// DUSK's eight (XIV.b+), the same shape one bank over — except the
+    /// pot: a DUSK slot is a STEREO source, so its placement is a
+    /// BALANCE over that stereo (the far side attenuates, the near side
+    /// stays at unity, centre touches nothing) where a DUST slot is a
+    /// mono source constant-power-panned INTO stereo. §8's strip-chain
+    /// law, and the reason the field is not called `dusk_pan`.
+    dusk: [MAX_DUSK]Strip = @splat(.{}),
+    dusk_bal: [MAX_DUSK]i8 = @splat(0),
     master: Strip = .{},
     /// The master DYNAMICS (I.3e): comp then limiter, AFTER the master
     /// fader (M17's signal path — pushing the fader drives the comp).
@@ -156,6 +165,7 @@ pub const Room = struct {
     chan_send: [MAX_CHANNELS][fx.N_UNITS]u8 = @splat(@splat(0)),
     chip_send: [MAX_CHIPS][fx.N_UNITS]u8 = @splat(@splat(0)),
     dust_send: [MAX_DUST][fx.N_UNITS]u8 = @splat(@splat(0)),
+    dusk_send: [MAX_DUSK][fx.N_UNITS]u8 = @splat(@splat(0)),
     sum_send: [fx.N_UNITS]u8 = @splat(0),
     /// ... and the units those buses feed (DELAY · REVERB · CHORUS ·
     /// DRIVE), all four born bypassed like every other room stage.
@@ -172,6 +182,12 @@ pub const Room = struct {
         }
         for (self.dust_pan) |p| {
             if (p != 0) return false;
+        }
+        for (&self.dusk) |*d| {
+            if (!d.virgin()) return false;
+        }
+        for (self.dusk_bal) |b| {
+            if (b != 0) return false;
         }
         for (&self.chan_eq) |*e| {
             if (!e.virgin()) return false;
@@ -192,6 +208,11 @@ pub const Room = struct {
                 if (v != 0) return false;
             }
         }
+        for (&self.dusk_send) |*s| {
+            for (s) |v| {
+                if (v != 0) return false;
+            }
+        }
         for (self.sum_send) |v| {
             if (v != 0) return false;
         }
@@ -205,6 +226,7 @@ pub const Room = struct {
             .chan => |c| self.chan_send[c],
             .chip => |c| self.chip_send[c],
             .dust => |s| self.dust_send[s],
+            .dusk => |s| self.dusk_send[s],
             .it_sum => self.sum_send,
         };
     }
@@ -214,6 +236,7 @@ pub const Room = struct {
             .chan => |c| self.chan_send[c] = v,
             .chip => |c| self.chip_send[c] = v,
             .dust => |s| self.dust_send[s] = v,
+            .dusk => |s| self.dusk_send[s] = v,
             .it_sum => self.sum_send = v,
         }
     }
@@ -225,6 +248,7 @@ pub const SendRef = union(enum) {
     chan: u8,
     chip: u8,
     dust: u8,
+    dusk: u8,
     it_sum,
 };
 

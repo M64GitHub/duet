@@ -424,7 +424,10 @@ test "screen list: one face on the song rung and TAB is the old rule" {
 // list, which is the same reason the mixer draws its pin the way the
 // grid does.
 
-pub const MAX_ZONES = 4;
+// Five since XIV.b+: the console's walk can hold CH strips, chips,
+// DUST's four, DUSK's eight and the pinned output — the grid itself
+// still uses four (IT / DUSK / DUST / SID).
+pub const MAX_ZONES = 5;
 
 /// Where a jump lands: the index, and which zone it belongs to (the
 /// caller wants both — one to move the cursor, one to name it).

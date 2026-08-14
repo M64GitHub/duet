@@ -958,6 +958,19 @@ pub const Slot = struct {
         return false;
     }
 
+    /// The loudest instance's amp-envelope counter (0-255) — the strip
+    /// meter's second bar (XIV.b+), DUST's `env_pub` said in DUSK's own
+    /// machinery: there is no reSID to ask, but the software ladder
+    /// keeps the same 8-bit level the chip's would. Pure read; the rack
+    /// publishes it after each render call.
+    pub fn envPeak(self: *const Slot) u8 {
+        var best: u8 = 0;
+        for (&self.pool) |*i| {
+            if (i.live()) best = @max(best, i.env.level);
+        }
+        return best;
+    }
+
     // ---- XIV.b: the scan engine, per instance --------------------
 
     /// Start every enabled table for a fresh note (XIII.b's

@@ -46,7 +46,7 @@ const ordedit = @import("ordedit.zig"); // PAN_MUTE_BIT — the song's own mute
 const mixedit = @import("mixedit.zig"); // faderText/bandText — one console dialect
 const screens = @import("screens.zig");
 
-pub const MAX_STRIPS = 52 + 4 + 4 + 1; // channels + chips + SYN + IT-SUM
+pub const MAX_STRIPS = 52 + 4 + 4 + 8 + 1; // channels + chips + DUST + DUSK + IT-SUM
 
 /// The four units, in the order both faces name them.
 pub const UNITS = [_]fx.Unit{ .delay, .reverb, .chorus, .drive };
@@ -74,6 +74,10 @@ pub const Ref = union(enum) {
     /// an ARMED DUST slot (XIII.b+) — a strip like any other, so it
     /// pours into the four units like any other
     syn: u8,
+    /// ... and an ARMED DUSK slot (XIV.b+), the same argument one bank
+    /// over — its tap is the placed STEREO, but a send neither knows
+    /// nor cares what shape its strip poured
+    dusk: u8,
     it_sum,
     /// a unit's RETURN STRIP (the settings face's left column)
     ret: fx.Unit,
@@ -172,7 +176,7 @@ pub fn slotRows(face: Face) usize {
 
 pub fn slotsOf(ref: Ref) []const Slot {
     return switch (ref) {
-        .chan, .chip, .syn, .it_sum => &SEND_SLOTS,
+        .chan, .chip, .syn, .dusk, .it_sum => &SEND_SLOTS,
         .ret => &RET_SLOTS,
         .unit => |u| switch (u) {
             .delay => &DELAY_SLOTS,
@@ -231,6 +235,7 @@ pub const Ctx = struct {
     it_channels: u8 = 0,
     chips: [4]bool = @splat(false),
     syn: [4]bool = @splat(false), // the armed DUST slots (XIII.b+)
+    dusk: [8]bool = @splat(false), // ... and DUSK's eight (XIV.b+)
     has_module: bool = false,
     hop: u8 = 1,
     /// which face this is
@@ -260,6 +265,12 @@ pub fn strips(ctx: Ctx, buf: *[MAX_STRIPS]Ref) []Ref {
             for (ctx.syn, 0..) |on, i| {
                 if (on) {
                     buf[n] = .{ .syn = @intCast(i) };
+                    n += 1;
+                }
+            }
+            for (ctx.dusk, 0..) |on, i| {
+                if (on) {
+                    buf[n] = .{ .dusk = @intCast(i) };
                     n += 1;
                 }
             }
@@ -314,6 +325,13 @@ pub fn zoneStarts(ctx: Ctx, out: *[screens.MAX_ZONES]usize) []const usize {
             }
             break :blk c;
         },
+        blk: {
+            var c: usize = 0;
+            for (ctx.dusk) |on| {
+                if (on) c += 1;
+            }
+            break :blk c;
+        },
         if (ctx.has_module) 1 else 0, // the IT-SUM, its own stop
     };
     var n: usize = 0;
@@ -339,6 +357,7 @@ pub fn sendRefOf(ref: Ref) ?dsp.SendRef {
         .chan => |c| .{ .chan = c },
         .chip => |c| .{ .chip = c },
         .syn => |s| .{ .dust = s },
+        .dusk => |s| .{ .dusk = s },
         .it_sum => .it_sum,
         .ret, .unit => null,
     };
@@ -591,6 +610,7 @@ pub fn key(cur: *Cursor, ctx: Ctx, vals: Vals, k: Key) ?Action {
             },
             .chip => |c| return .{ .strip_mute = c + 1 },
             .syn => |s| return .{ .strip_mute = mixedit.synStripIndex(s) },
+            .dusk => |s| return .{ .strip_mute = mixedit.duskStripIndex(s) },
             .it_sum => return .{ .strip_mute = 0 },
             .ret => |u| return .{ .ret_mute = u },
             .unit => return key(cur, ctx, vals, .bypass), // mute = bypass
@@ -599,6 +619,7 @@ pub fn key(cur: *Cursor, ctx: Ctx, vals: Vals, k: Key) ?Action {
             .chan => |c| return .{ .chan_solo = c },
             .chip => |c| return .{ .strip_solo = c + 1 },
             .syn => |s| return .{ .strip_solo = mixedit.synStripIndex(s) },
+            .dusk => |s| return .{ .strip_solo = mixedit.duskStripIndex(s) },
             .it_sum => return .{ .strip_solo = 0 },
             .ret => |u| return .{ .ret_solo = u },
             .unit => return .ret_solo_all,

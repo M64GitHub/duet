@@ -255,6 +255,9 @@ pub const Solo = union(enum) {
     /// its own, and every OTHER stem has to mute it or the mix would
     /// carry the synth once per file instead of once.
     syn: u8,
+    /// One DUSK slot (XIV.b+) — B8's birth-mask finally has its rows:
+    /// the same whole-strip law, a stereo stem out of the balance.
+    dusk: u8,
 };
 
 pub const Sink = enum { file, mem };
@@ -545,6 +548,10 @@ pub const Job = struct {
                 const d = try self.alloc.create(duskrack.DuskRack);
                 self.dusk = d;
                 d.* = duskrack.DuskRack.init(spec.sample_rate, self.alloc);
+                // XIV.b+ — THE CONSOLE, offline (the I.4a lesson by
+                // name, dust's wiring one bank over). `--bare` hands
+                // this job a virgin room, which is the bypassed strip.
+                d.wireRoom(&self.room, &self.room_gen);
                 self.dusk_bank = spec.dusk_bank;
                 d.buildSets(&self.dusk_bank, m.samples);
                 for (0..sidrig.MAX_DUSK) |i| {
@@ -577,10 +584,9 @@ pub const Job = struct {
             // stem would be in the sum four times over. `.syn` below
             // keeps exactly one.
             if (self.dust) |d| d.mute.store(0b1111, .release);
-            // XIV letter a — DUSK has NO stem rows yet (they arrive
-            // with its strips, XIV.b+), so a stem set simply does not
-            // carry the synth: silenced in every stem rather than
-            // smeared into all of them. Named as a limitation.
+            // ... and DUSK's eight the same way (the mask predates its
+            // rows — B8 took it at letter a so a stem set could refuse
+            // to smear a synth it could not yet isolate).
             if (self.dusk) |d| d.mute.store(0xFF, .release);
             switch (so) {
                 .syn => |sl| {
@@ -591,6 +597,18 @@ pub const Job = struct {
                     if (self.engine) |e| e.gate_mask.store(0xFFF, .release);
                     if (self.dust) |d|
                         d.mute.store(0b1111 & ~(@as(u8, 1) << @intCast(sl)), .release);
+                },
+                // XIV.b+ — a DUSK stem: every PCM channel glanced off,
+                // every chip gated, DUST whole-muted (above), and the
+                // one slot's bit cleared out of DUSK's own mask
+                .dusk => |sl| {
+                    if (self.p) |p| {
+                        p.glance_mute.store(all & ~sd, .monotonic);
+                        _ = p.chan_setup_gen.fetchAdd(1, .release);
+                    }
+                    if (self.engine) |e| e.gate_mask.store(0xFFF, .release);
+                    if (self.dusk) |d|
+                        d.mute.store(0xFF & ~(@as(u8, 1) << @intCast(sl)), .release);
                 },
                 .chan => |c| {
                     if (self.p) |p| {

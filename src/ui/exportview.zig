@@ -127,7 +127,8 @@ fn drawSetup(c: *canvas_mod.TextCanvas, st: *const hud.State, o: Origin) void {
             const lab = switch (sp.kind) {
                 .chan => std.fmt.bufPrint(&lb, "CH{d:0>2}", .{sp.idx + 1}) catch "CH??",
                 .chip => std.fmt.bufPrint(&lb, "SID{d}", .{sp.idx + 1}) catch "SID?",
-                .syn => std.fmt.bufPrint(&lb, "SYN{d}", .{sp.idx + 1}) catch "SYN?",
+                .syn => std.fmt.bufPrint(&lb, "DUST{d}", .{sp.idx + 1}) catch "DUST",
+                .dusk => std.fmt.bufPrint(&lb, "DUSK{d}", .{sp.idx + 1}) catch "DUSK",
             };
             const fg = if (curs)
                 theme.cursor_fg

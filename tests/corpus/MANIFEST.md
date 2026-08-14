@@ -440,6 +440,20 @@ build refuses it — `written by a newer DUET (file v5, this build
 reads v4)`. Measured: **peak 0.690** over 3.93 s, ending in true
 RMS-0 silence.
 
+`dusk-strips.it` + `dusk-strips.zon` (XIV.b+, session 95) are **THE
+STRIPS' own demo** — dust-strips' shape one bank over, two armed DUSK
+slots whose lines never share a row (`python3 tools/mkit.py
+dusk-strips` writes the `.it`): DUSK1 low on the beat, BALANCED left
+(−70) with its fader at −3 dB and a low shelf; DUSK2 (K02 `OFFBEAT`,
+morph 65%) an octave up between the beats, balanced right (+70) and
+sending 30 into the DELAY. Every number is a `.mixer` fact and the pot
+is a **BALANCE, not a pan** (§8's strip-chain law): the far side turns
+down, nothing boosts — measured thirds 4305/2760 L-leaning where
+dust-strips' constant-power pan reads 4298/1032, and `--bare` renders
+the same file EXACTLY centred (5179/5179). Peak **0.384** (bare
+0.488), ends in true silence. The A/B is the version gate a third
+time: `.version = 6`, refused by the s94 build in words.
+
 ## swm/ — SID-Wizard modules, all four formats
 
 The SWM corpus is vendored from `../SID-Wizard-1.97-sources-examples`

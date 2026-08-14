@@ -2020,8 +2020,16 @@ fn runRenderCli(
     if (spec.rig) |r| {
         if (spec.swm == null) for (r.dust, 0..) |d, k| {
             if (!d.on) continue;
-            const label = try std.fmt.bufPrint(&lbuf, "SYN{d}", .{k + 1});
+            const label = try std.fmt.bufPrint(&lbuf, "DUST{d}", .{k + 1});
             try runStemJob(allocator, &stem_spec, dir, idx, label, .{ .syn = @intCast(k) }, &pbuf);
+            idx += 1;
+        };
+        // XIV.b+ — DUSK's armed slots, the same law: a stereo stem out
+        // of the strip's balance.
+        if (spec.swm == null) for (r.dusk, 0..) |d, k| {
+            if (!d.on) continue;
+            const label = try std.fmt.bufPrint(&lbuf, "DUSK{d}", .{k + 1});
+            try runStemJob(allocator, &stem_spec, dir, idx, label, .{ .dusk = @intCast(k) }, &pbuf);
             idx += 1;
         };
     }
@@ -2268,6 +2276,19 @@ fn openExportPopup(sess: *Session, st: *hud.State) void {
                 };
                 ctx.strip_count += 1;
             }
+            // XIV.b+ — and DUSK's armed slots, the same law (B8's
+            // birth-mask gets its rows at last).
+            for (sess.rig.dusk, 0..) |d, k| {
+                if (!d.on) continue;
+                const ch: usize = sidrig.DUSK_BASE + k;
+                ctx.strips[ctx.strip_count] = .{
+                    .kind = .dusk,
+                    .idx = @intCast(k),
+                    .muted = sess.strip_mute[mixedit.duskStripIndex(@intCast(k))],
+                    .empty = !channelHasCells(m, ch),
+                };
+                ctx.strip_count += 1;
+            }
         } else if (sess.sw_module) |sm| {
             for (0..@min(sm.chips(), 4)) |k| {
                 ctx.strips[ctx.strip_count] = .{ .kind = .chip, .idx = @intCast(k) };
@@ -2357,7 +2378,9 @@ fn partLabel(er: *const ExportRun, buf: *[8]u8) []const u8 {
         return switch (solo) {
             .chan => |c| std.fmt.bufPrint(buf, "CH{d:0>2}", .{c + 1}) catch "CH??",
             .chip => |k| std.fmt.bufPrint(buf, "SID{d}", .{k + 1}) catch "SID?",
-            .syn => |k| std.fmt.bufPrint(buf, "SYN{d}", .{k + 1}) catch "SYN?",
+            // the stem files wear the s93 names too
+            .syn => |k| std.fmt.bufPrint(buf, "DUST{d}", .{k + 1}) catch "DUST",
+            .dusk => |k| std.fmt.bufPrint(buf, "DUSK{d}", .{k + 1}) catch "DUSK",
         };
     }
     return "MIX";
@@ -2428,8 +2451,13 @@ fn startExport(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) voi
         .room = if (ex.with_room) sess.room else .{},
         .chords = sess.chords, // song data: the honesty switch keeps them
         // XIII: DUST is the SONG, not the room — `--bare` keeps it, and
-        // the bank rides by value so a bounce is a pure function of it
+        // the bank rides by value so a bounce is a pure function of it.
+        // BOTH banks, always as a pair (the s93 dustCount/duskCount
+        // lesson): this line missing was XIV.a's own I.4a — the popup
+        // bounce rendered every K## as the DEFAULT patch while the CLI
+        // road carried the real bank.
         .dust_bank = sess.dust_bank,
+        .dusk_bank = sess.dusk_bank,
     };
     er.exact = !ex.len_auto;
     er.total_est = if (ex.len_auto and ex.ctx.est_secs > 0)
@@ -2456,6 +2484,7 @@ fn startExport(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) voi
                 .chan => .{ .chan = sp.idx },
                 .chip => .{ .chip = sp.idx },
                 .syn => .{ .syn = sp.idx },
+                .dusk => .{ .dusk = sp.idx },
             };
             er.queue_len += 1;
         }
@@ -5772,8 +5801,13 @@ fn applyRoomLim(sess: *Session, st: *hud.State, new: dsp.Lim) void {
 /// same road — one strip's mute means one thing on all three pages.
 fn stripName5(i: u8) []const u8 {
     if (i == 0) return "IT SUM";
-    if (i >= 5) // XIII.b+ — DUST's four sit past the chips
-        return ([_][]const u8{ "SYN1", "SYN2", "SYN3", "SYN4" })[@min(i - 5, 3)];
+    if (i >= 9) // XIV.b+ — DUSK's eight, one bank past DUST's
+        return ([_][]const u8{
+            "DUSK1", "DUSK2", "DUSK3", "DUSK4",
+            "DUSK5", "DUSK6", "DUSK7", "DUSK8",
+        })[@min(i - 9, 7)];
+    if (i >= 5) // XIII.b+ — DUST's four sit past the chips (s93 names)
+        return ([_][]const u8{ "DUST1", "DUST2", "DUST3", "DUST4" })[@min(i - 5, 3)];
     return ([_][]const u8{ "SID1", "SID2", "SID3", "SID4" })[@min(i - 1, 3)];
 }
 
@@ -5808,7 +5842,7 @@ fn glanceStripMute(sess: *Session, st: *hud.State, i: u8) void {
 
 fn glanceStripSolo(sess: *Session, st: *hud.State, i: u8) void {
     if (i >= sess.strip_mute.len) return;
-    sess.solo_strips ^= @as(u16, 1) << @intCast(i);
+    sess.solo_strips ^= @as(u32, 1) << @intCast(i);
     publishMixMasks(sess);
     var msg: [72]u8 = undefined;
     const n = soloCount(sess);
@@ -5846,6 +5880,10 @@ fn consoleMuteSolo(
                     const i = mixedit.synStripIndex(sl);
                     if (solo) glanceStripSolo(sess, st, i) else glanceStripMute(sess, st, i);
                 },
+                .dusk => |sl| {
+                    const i = mixedit.duskStripIndex(sl);
+                    if (solo) glanceStripSolo(sess, st, i) else glanceStripMute(sess, st, i);
+                },
                 .it_sum => if (solo) glanceStripSolo(sess, st, 0) else glanceStripMute(sess, st, 0),
                 .master, .dyn => st.setStatus("the output end has no mute - it is the room itself"),
             }
@@ -5860,6 +5898,10 @@ fn consoleMuteSolo(
                 .chip => |c| if (solo) glanceStripSolo(sess, st, c + 1) else glanceStripMute(sess, st, c + 1),
                 .syn => |sl| {
                     const i = mixedit.synStripIndex(sl);
+                    if (solo) glanceStripSolo(sess, st, i) else glanceStripMute(sess, st, i);
+                },
+                .dusk => |sl| {
+                    const i = mixedit.duskStripIndex(sl);
                     if (solo) glanceStripSolo(sess, st, i) else glanceStripMute(sess, st, i);
                 },
                 .it_sum => if (solo) glanceStripSolo(sess, st, 0) else glanceStripMute(sess, st, 0),
@@ -5903,6 +5945,7 @@ fn sendIndexOfRef(ref: dsp.SendRef) u8 {
         .chan => |c| c + 1,
         .chip => |c| 60 + c,
         .dust => |s| 70 + s, // XIII.b+ — DUST's four, past the chips
+        .dusk => |s| 80 + s, // XIV.b+ — DUSK's eight, one decade over
     };
 }
 
@@ -5919,6 +5962,10 @@ fn mixMirror(st: *hud.State, sess: *const Session) void {
 
 fn sendRefOfIndex(i: u8) ?dsp.SendRef {
     if (i == 0) return .it_sum;
+    if (i >= 80) {
+        if (i - 80 >= sidrig.MAX_DUSK) return null;
+        return .{ .dusk = i - 80 };
+    }
     if (i >= 70) {
         if (i - 70 >= sidrig.MAX_DUST) return null;
         return .{ .dust = i - 70 };
@@ -6212,6 +6259,7 @@ fn sendStripName(st: *const hud.State, ref: dsp.SendRef, buf: *[5]u8) []const u8
         .chip => |c| std.fmt.bufPrint(buf, "SID{d}", .{c + 1}) catch "SID",
         // the s93 rename: the tracks wear the synth's own name
         .dust => |s| std.fmt.bufPrint(buf, "DUST{d}", .{s + 1}) catch "DUST",
+        .dusk => |s| std.fmt.bufPrint(buf, "DUSK{d}", .{s + 1}) catch "DUSK",
         .it_sum => "IT SUM",
     };
 }
@@ -6303,6 +6351,15 @@ fn mixerNav(
             &sess.room.dust[sf.slot].fader,
             sf.f,
         ),
+        // XIV.b+ — DUSK's eight take the next decade of the fader/EQ
+        // numbering (10..17), one bank past DUST's 6..9
+        .dusk_fader => |df| applyRoomFader(
+            sess,
+            st,
+            10 + df.slot,
+            &sess.room.dusk[df.slot].fader,
+            df.f,
+        ),
         .chan_eq => |ce| applyRoomEq(
             sess,
             st,
@@ -6324,6 +6381,13 @@ fn mixerNav(
             .{ .mix_eq = 6 + se.slot },
             &sess.room.dust[se.slot].eq,
             se.eq,
+        ),
+        .dusk_eq => |de| applyRoomEq(
+            sess,
+            st,
+            .{ .mix_eq = 10 + de.slot },
+            &sess.room.dusk[de.slot].eq,
+            de.eq,
         ),
         .master_eq => |e| applyRoomEq(sess, st, .{ .mix_eq = 5 }, &sess.room.master.eq, e),
         .master_comp => |cv| applyRoomComp(sess, st, cv),
@@ -6356,6 +6420,24 @@ fn mixerNav(
                     .{ .mix_syn_pan = sp.slot },
                     .{ .word = @bitCast(@as(i32, before)) },
                     .{ .word = @bitCast(@as(i32, sp.pan)) },
+                    undoRun(st),
+                );
+                _ = sess.room_gen.fetchAdd(1, .release);
+                st.dirty = true;
+            }
+        },
+        // ... and DUSK's BALANCE (XIV.b+), the same road with its own
+        // address — the record class keeps the pot's meaning readable
+        // in the history popup
+        .dusk_bal => |db| {
+            const before = sess.room.dusk_bal[db.slot];
+            if (before != db.bal) {
+                sess.room.dusk_bal[db.slot] = db.bal;
+                sess.undo.push(
+                    .mixer,
+                    .{ .mix_dusk_bal = db.slot },
+                    .{ .word = @bitCast(@as(i32, before)) },
+                    .{ .word = @bitCast(@as(i32, db.bal)) },
                     undoRun(st),
                 );
                 _ = sess.room_gen.fetchAdd(1, .release);
@@ -6436,12 +6518,27 @@ fn publishMixMasks(sess: *Session) void {
         }
         if (sup) dmask |= @as(u8, 1) << @intCast(s);
     }
+    // XIV.b+ — DUSK's eight, the same composition one bank over (its
+    // mask predates its rows: letter a's stem sets already used it).
+    var kmask: u8 = 0;
+    for (0..sidrig.MAX_DUSK) |s| {
+        const i = mixedit.duskStripIndex(@intCast(s));
+        var sup = sess.strip_mute[i];
+        if (solo_any) {
+            const ch = sidrig.DUSK_BASE + s;
+            const chan_solo = (sess.solo_chans >> @intCast(ch)) & 1 == 1;
+            const strip_solo = (sess.solo_strips >> @intCast(i)) & 1 == 1;
+            if (!chan_solo and !strip_solo) sup = true;
+        }
+        if (sup) kmask |= @as(u8, 1) << @intCast(s);
+    }
     if (sess.player_inst) |p| {
         p.glance_mute.store(glance, .monotonic);
         _ = p.chan_setup_gen.fetchAdd(1, .release);
     }
     if (sess.engine_inst) |e| e.gate_mask.store(gate, .release);
     if (sess.dust) |d| d.mute.store(dmask, .release);
+    if (sess.dusk) |d| d.mute.store(kmask, .release);
 }
 
 /// `chan_setup_gen` is what makes the slider you just dragged move the
@@ -11342,6 +11439,7 @@ fn applyUndoRecord(
                         5 => &sess.room.master.fader,
                         1, 2, 3, 4 => &sess.room.chips[which - 1].fader,
                         6, 7, 8, 9 => &sess.room.dust[which - 6].fader,
+                        10...17 => &sess.room.dusk[which - 10].fader,
                         else => return,
                     };
                     slot.* = .{ .on = f.on, .db = f.db };
@@ -11377,6 +11475,20 @@ fn applyUndoRecord(
                     ));
                     _ = sess.room_gen.fetchAdd(1, .release);
                 },
+                // ... and DUSK's balance (XIV.b+), the same room road
+                .mix_dusk_bal => |slot| {
+                    const w = switch (v) {
+                        .word => |x| x,
+                        else => return,
+                    };
+                    if (slot >= sidrig.MAX_DUSK) return;
+                    sess.room.dusk_bal[slot] = @intCast(std.math.clamp(
+                        @as(i32, @bitCast(w)),
+                        -100,
+                        100,
+                    ));
+                    _ = sess.room_gen.fetchAdd(1, .release);
+                },
                 .mix_eq => |which| {
                     const e = switch (v) {
                         .eq => |x| x,
@@ -11387,6 +11499,7 @@ fn applyUndoRecord(
                         5 => &sess.room.master.eq,
                         1, 2, 3, 4 => &sess.room.chips[which - 1].eq,
                         6, 7, 8, 9 => &sess.room.dust[which - 6].eq,
+                        10...17 => &sess.room.dusk[which - 10].eq,
                         else => return,
                     };
                     slot.* = .{ .on = e.on, .lo_db = e.lo, .mid_db = e.mid, .hi_db = e.hi };
@@ -12948,10 +13061,12 @@ const Session = struct {
     /// state — never saved, never dirties, reset when a graph rebuild
     /// replaces the content. publishMixMasks composes them (plus the
     /// saved mutes) into the player's glance mask and the engine's
-    /// gate mask.
-    strip_mute: [9]bool = @splat(false),
+    /// gate mask. Indices are mixedit's glance numbering: 0 IT-SUM,
+    /// 1..4 chips, 5..8 DUST, 9..16 DUSK — index 16 is why the solo
+    /// mask is u32.
+    strip_mute: [mixedit.N_STRIP_GLANCES]bool = @splat(false),
     solo_chans: u64 = 0,
-    solo_strips: u16 = 0,
+    solo_strips: u32 = 0,
     /// Per-SID-voice MUTE (bit chip*3+voice) — a SAVED room fact that
     /// rides the `.zon` (M17 amendment, found in I.3b: the `.it`'s
     /// bit 7 on SID-BOUND channels is the pan-disable interchange
@@ -13352,6 +13467,10 @@ fn wireDusk(allocator: std.mem.Allocator, sess: *Session) !void {
         sess.dusk = r;
     }
     const rack = sess.dusk orelse return;
+    // XIV.b+ — the console: its knobs travel by generation, wired once
+    // and never again (wireDust's contract, one bank over); the mask
+    // composer publishes the strip glances over it.
+    rack.wireRoom(&sess.room, &sess.room_gen);
     // the frames: every K## resolved against the LIVE sample bank, on
     // the one road where the swap is safe. A session with no module
     // still gets the built-in table (sample $00 needs no bank).
@@ -15754,9 +15873,9 @@ fn zoneJumpGrid(st: *hud.State, dir: i2, km: *const keymap.Keymap) bool {
     return true;
 }
 
-/// ... and the console half. Three zones instead of two (m64's own
-/// split: IT channels, SID chips, the output section), off the strip
-/// list's own runs.
+/// ... and the console half. The zones are the strip list's own runs
+/// (m64's split, grown with the rig: IT channels, SID chips, DUST,
+/// DUSK, the output section).
 fn zoneJumpMixer(st: *hud.State, dir: i2) bool {
     const ctx = mixerview.ctxOf(st);
     var sbuf: [mixedit.MAX_STRIPS]mixedit.StripRef = undefined;
@@ -15765,7 +15884,7 @@ fn zoneJumpMixer(st: *hud.State, dir: i2) bool {
     const starts = mixedit.zoneStarts(ctx, &zbuf);
     const cur = st.mix_cur.strip;
     const hop = screens.zoneJump(cur, dir, list.len, starts, &st.mix_zone_home) orelse {
-        st.setStatus("ALT+L/R walks CHANNELS / CHIPS / SYNTHS / OUTPUT - this console has one section");
+        st.setStatus("ALT+L/R walks CHANNELS / CHIPS / DUST / DUSK / OUTPUT - this console has one section");
         return true;
     };
     st.mix_zone_home[screens.zoneOf(cur, starts)] = cur;
@@ -15774,7 +15893,8 @@ fn zoneJumpMixer(st: *hud.State, dir: i2) bool {
     st.setStatus(switch (list[hop.idx]) {
         .chan => "THE IT CHANNELS - faders, pans and mutes belong to the song",
         .chip => "THE SID CHIPS - one strip per live chip",
-        .syn => "THE SYNTHS - one strip per armed DUST slot",
+        .syn => "THE DUST SYNTHS - one strip per armed slot",
+        .dusk => "THE DUSK SYNTHS - one STEREO strip per armed slot",
         else => "THE OUTPUT SECTION - IT-SUM, MASTER, DYN",
     });
     return true;
@@ -15794,7 +15914,7 @@ fn zoneJumpFx(st: *hud.State, dir: i2) bool {
     const cur = fcur.strip;
     const hop = screens.zoneJump(cur, dir, list.len, starts, &st.fx_zone_home) orelse {
         st.setStatus(if (ctx.face == .sends)
-            "ALT+L/R walks CHANNELS / CHIPS / SYNTHS / THE IT SUM - this page has one section"
+            "ALT+L/R walks CHANNELS / CHIPS / DUST / DUSK / THE IT SUM - this page has one section"
         else
             "ALT+L/R walks the four units - this page has one");
         return true;
@@ -15806,7 +15926,8 @@ fn zoneJumpFx(st: *hud.State, dir: i2) bool {
     st.setStatus(switch (list[hop.idx]) {
         .chan => "THE IT CHANNELS - four sends each",
         .chip => "THE SID CHIPS - four sends each",
-        .syn => "THE SYNTHS - four sends each",
+        .syn => "THE DUST SYNTHS - four sends each",
+        .dusk => "THE DUSK SYNTHS - four sends each",
         .it_sum => "THE IT SUM - one send for the whole PCM side",
         .ret, .unit => |u| std.fmt.bufPrint(
             &zmsg,
@@ -20032,6 +20153,22 @@ fn runSession(
             } else {
                 st.mix_syn_level = @splat(0);
                 st.mix_syn_env = @splat(0);
+            }
+            // XIV.b+ — the DUSK strips' pair, the same ballistics: the
+            // rack's peak (post-fader pre-balance) and the software
+            // ladder's loudest live instance
+            if (sess.dusk) |d| {
+                for (0..sidrig.MAX_DUSK) |sl| {
+                    const dp: f32 = @bitCast(d.peak_pub[sl].swap(0, .monotonic));
+                    st.mix_dusk_level[sl] = @max(dp, st.mix_dusk_level[sl] * fall);
+                    const de: f32 = @as(f32, @floatFromInt(
+                        d.env_pub[sl].load(.monotonic),
+                    )) / 255.0;
+                    st.mix_dusk_env[sl] = @max(de, st.mix_dusk_env[sl] * fall);
+                }
+            } else {
+                st.mix_dusk_level = @splat(0);
+                st.mix_dusk_env = @splat(0);
             }
             // MASTER: the tap is post-master by placement — the meter
             // hears exactly what leaves the room

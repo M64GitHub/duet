@@ -48,9 +48,9 @@ pub const FORM_WIDGETS = [_]widgets.FormWidget{
 pub const Effect = enum { start, abort, close };
 
 /// One console strip the stems checklist can tick — the mixer's own
-/// unit (M18): a pure-PCM channel, a whole chip, or (XIII.b+) one of
-/// DUST's slots, which is a whole reSID of its own.
-pub const StripKind = enum(u2) { chan, chip, syn };
+/// unit (M18): a pure-PCM channel, a whole chip, (XIII.b+) one of
+/// DUST's slots, or (XIV.b+) one of DUSK's — each a whole strip.
+pub const StripKind = enum(u2) { chan, chip, syn, dusk };
 pub const StripInfo = struct {
     kind: StripKind,
     idx: u8,
@@ -59,7 +59,11 @@ pub const StripInfo = struct {
     /// no cells anywhere — starts unticked
     empty: bool = false,
 };
-pub const MAX_STRIPS = 60; // 52 channels + 4 chips + DUST's 4
+/// 52 channels + 4 chips + DUST's 4 + DUSK's 8 as a BUFFER bound. The
+/// REACHABLE count stays ≤ 56 (the u64 `stems_sel` is safe): arming
+/// any DUSK slot caps the IT side at 40 columns and any DUST slot at
+/// 48 (`itCap`), so the kinds can never all be full at once.
+pub const MAX_STRIPS = 68;
 
 /// Facts frozen at popup open (the transport stops at RENDER, the
 /// popup is modal, so nothing here can change underneath).
