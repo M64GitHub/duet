@@ -32,8 +32,12 @@ const sidrig = @import("sid/rig.zig");
 const dsp = @import("audio/dsp.zig");
 const fx = @import("audio/fx.zig"); // THE SEND FX (M32) — knobs the room saves
 const dustm = @import("sid/dust.zig"); // DUST (XIII) — the patch bank lives here
+const duskm = @import("sid/dusk.zig"); // DUSK (XIV) — the K## bank lives here
 
-pub const VERSION = 3;
+/// v4 (s93): the `.dusk` block — NEW VOCABULARY SHIPS WITH A VERSION
+/// BUMP (A40, the writer-side law): an s90-era build must refuse a
+/// file it would otherwise silently strip the wavetable synth from.
+pub const VERSION = 4;
 
 /// The pattern editor's channel hop can be big, but not so big that one
 /// press crosses the whole song — 16 is two full duets' worth of columns.
@@ -103,6 +107,9 @@ const Raw = struct {
     /// which is every project written before the synth existed and
     /// every one written since that never armed one.
     dust: ?RawDust = null,
+    /// v4 (XIV): DUSK — the wavetable synth's armed slots + K## bank.
+    /// Absent = BORN UNARMED, the same law one block over.
+    dusk: ?RawDusk = null,
 };
 
 /// DUST's `.zon` block. Only ARMED slots are written — absence IS
@@ -124,6 +131,36 @@ const RawDustSlot = struct {
     slot: u8,
     /// 1-based, D01..D20 hex on screen. Absent = D01.
     patch: u8 = 1,
+};
+
+/// DUSK's `.zon` block (XIV) — RawDust's law one bank over: only ARMED
+/// slots, only NON-BLANK patches (a blank K## IS the default patch,
+/// AFTERGLOW), every field the runtime's own default so a file holds
+/// only what a hand has moved.
+const RawDusk = struct {
+    slots: []const RawDuskSlot = &.{},
+    patches: []const RawDuskPatch = &.{},
+};
+const RawDuskSlot = struct {
+    /// 1-based, DUSK1..DUSK8 (the file speaks the screen's numbers)
+    slot: u8,
+    /// 1-based, K01..K20 hex on screen. Absent = K01.
+    patch: u8 = 1,
+};
+/// One K## patch on disk — read and written in the SAME shape (the
+/// OutDust rule: exactly one description of a patch on disk).
+const RawDuskPatch = struct {
+    idx: u8,
+    /// THE TYPE + VERSION dispatch key, first.
+    engine: u8 = duskm.ENGINE_DUSK_V1,
+    name: []const u8 = "",
+    /// S## the oscillator reads; $00 = the BUILT-IN morph table.
+    sample: u8 = 0,
+    frame_len: u16 = duskm.FRAME_LEN_DEFAULT,
+    /// the SID-nibble amp ADSR, four nibbles as one u16 (`0x00F6`)
+    adsr: u16 = 0x00F6,
+    amp: u8 = duskm.AMP_MAX,
+    morph: f32 = 0.0,
 };
 
 /// One table's clock and its steps. The step types are DUST's own — they
@@ -710,6 +747,8 @@ pub const Project = struct {
     /// one full of default patches — absence IS the default (§the slot
     /// law) — so the caller can skip the copy entirely.
     dust_bank: []const dustm.Patch,
+    /// XIV — DUSK's K## BANK, the same contract one bank over.
+    dusk_bank: []const duskm.Patch,
 
     pub fn deinit(self: *Project) void {
         self.arena.deinit();
@@ -870,6 +909,13 @@ pub fn load(gpa: std.mem.Allocator, path: []const u8) Error!Project {
                 return error.ProjectBadChannels;
         }
     }
+    if (raw.dusk) |d| {
+        if (d.slots.len > sidrig.MAX_DUSK) return error.ProjectBadChannels;
+        for (d.slots) |sl| {
+            if (sl.slot < 1 or sl.slot > sidrig.MAX_DUSK)
+                return error.ProjectBadChannels;
+        }
+    }
 
     // ---- resolve into the arena -------------------------------------
     var arena = std.heap.ArenaAllocator.init(gpa);
@@ -902,6 +948,7 @@ pub fn load(gpa: std.mem.Allocator, path: []const u8) Error!Project {
         .chords = @splat(0),
         .chords_len = 0,
         .dust_bank = try buildDustBank(&raw, a),
+        .dusk_bank = try buildDuskBank(&raw, a),
     };
     buildRoom(&raw, &p.room, &p.sid_mute);
     // the session chord table (s37): bytes load-clamped to the rail
@@ -998,6 +1045,16 @@ fn buildRig(raw: *const Raw) sidrig.Rig {
             const i = @as(usize, sl.slot) - 1;
             r.dust[i].on = true;
             r.dust[i].patch = if (sl.patch == 0) 0 else @min(sl.patch - 1, 31);
+        }
+    }
+
+    // XIV — THE DUSK SLOTS, the same law one block lower.
+    if (raw.dusk) |d| {
+        for (d.slots) |sl| {
+            if (sl.slot < 1 or sl.slot > sidrig.MAX_DUSK) continue;
+            const i = @as(usize, sl.slot) - 1;
+            r.dusk[i].on = true;
+            r.dusk[i].patch = if (sl.patch == 0) 0 else @min(sl.patch - 1, 31);
         }
     }
 
@@ -1113,6 +1170,8 @@ pub const SaveSpec = struct {
     /// (a blank D## IS the default patch), so a session that armed a
     /// slot and touched nothing writes slots and no bank at all.
     dust_bank: []const dustm.Patch = &.{},
+    /// XIV — DUSK's K## bank, the same contract.
+    dusk_bank: []const duskm.Patch = &.{},
 };
 
 /// The DUST slots a save writes — read straight off the rig, so the
@@ -1120,6 +1179,35 @@ pub const SaveSpec = struct {
 /// nothing at all.
 fn dustVirgin(r: *const sidrig.Rig) bool {
     return r.dustCount() == 0;
+}
+
+fn duskVirgin(r: *const sidrig.Rig) bool {
+    return r.duskCount() == 0;
+}
+
+/// XIV — THE K## BANK, from the file. buildDustBank's contract one bank
+/// over: every slot exists, absence IS the default patch, every number
+/// arrives LOAD-CLAMPED onto its editor's rail.
+fn buildDuskBank(raw: *const Raw, a: std.mem.Allocator) Error![]const duskm.Patch {
+    const d = raw.dusk orelse return &.{};
+    if (d.patches.len == 0) return &.{};
+    const bank = try a.alloc(duskm.Patch, duskm.PATCHES);
+    for (bank) |*slot| slot.* = duskm.defaultPatch();
+    for (d.patches) |rp| {
+        if (rp.idx < 1 or rp.idx > duskm.PATCHES) continue;
+        const p = &bank[@as(usize, rp.idx) - 1];
+        p.engine = rp.engine;
+        p.setName(rp.name);
+        p.sample = rp.sample;
+        p.frame_len = std.math.clamp(rp.frame_len, duskm.FRAME_LEN_MIN, duskm.FRAME_LEN_MAX);
+        p.adsr = rp.adsr;
+        p.amp = @min(rp.amp, duskm.AMP_MAX);
+        p.morph = if (std.math.isFinite(rp.morph))
+            std.math.clamp(rp.morph, 0.0, 1.0)
+        else
+            0.0;
+    }
+    return bank;
 }
 
 /// XIII.b — THE BANK, from the file. Every slot exists (the slot law),
@@ -1447,6 +1535,11 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
         slots: []const OutDustSlot,
         patches: ?[]const RawPatch = null,
     };
+    const OutDuskSlot = struct { slot: u8, patch: u8 = 1 };
+    const OutDusk = struct {
+        slots: []const OutDuskSlot,
+        patches: ?[]const RawDuskPatch = null,
+    };
     const Out = struct {
         version: u32,
         name: []const u8,
@@ -1469,6 +1562,8 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
         bounce: ?OutBounce = null,
         /// XIII: absent unless a slot is armed (BORN UNARMED).
         dust: ?OutDust = null,
+        /// XIV: DUSK, the same law.
+        dusk: ?OutDusk = null,
         // u16 on disk: a u8 slice is a STRING to ZON (the sid_channels
         // lesson, third application)
         chords: ?[]const u16 = null,
@@ -1857,6 +1952,32 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
         n_patch += 1;
     }
 
+    // XIV — DUSK's slots + K## bank, the DUST writer one bank over:
+    // sparse, only what a hand has moved.
+    var kslots: [sidrig.MAX_DUSK]OutDuskSlot = undefined;
+    var n_dusk: usize = 0;
+    for (spec.rig.dusk, 0..) |d, i| {
+        if (!d.on) continue;
+        kslots[n_dusk] = .{ .slot = @intCast(i + 1), .patch = d.patch +| 1 };
+        n_dusk += 1;
+    }
+    var kpatches: [duskm.PATCHES]RawDuskPatch = undefined;
+    var n_kpatch: usize = 0;
+    for (spec.dusk_bank, 0..) |*p, i| {
+        if (i >= duskm.PATCHES or p.isBlank()) continue;
+        kpatches[n_kpatch] = .{
+            .idx = @intCast(i + 1),
+            .engine = p.engine,
+            .name = p.nameTrim(),
+            .sample = p.sample,
+            .frame_len = p.frame_len,
+            .adsr = p.adsr,
+            .amp = p.amp,
+            .morph = p.morph,
+        };
+        n_kpatch += 1;
+    }
+
     const out = Out{
         .version = VERSION,
         .name = spec.name,
@@ -1884,6 +2005,10 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
         .dust = if (dustVirgin(&spec.rig) and n_patch == 0) null else .{
             .slots = dslots[0..n_dust],
             .patches = if (n_patch > 0) dpatches[0..n_patch] else null,
+        },
+        .dusk = if (duskVirgin(&spec.rig) and n_kpatch == 0) null else .{
+            .slots = kslots[0..n_dusk],
+            .patches = if (n_kpatch > 0) kpatches[0..n_kpatch] else null,
         },
     };
     var aw: std.Io.Writer.Allocating = .init(gpa);
@@ -2479,6 +2604,96 @@ test "project: the DUST block round-trips, and an unarmed rig writes nothing" {
     try std.fs.cwd().writeFile(.{
         .sub_path = path,
         .data = ".{ .it = \"d.it\", .dust = .{ .slots = .{ .{ .slot = 9 } } } }",
+    });
+    try std.testing.expectError(Error.ProjectBadChannels, load(gpa, path));
+}
+
+// XIV.a — the `.dusk` block: the DUST block's three laws one bank over,
+// plus the K## patch fields' own round trip and load-clamps.
+test "project: the DUSK block + K## bank round-trip, unarmed writes nothing" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try tmp.dir.realpath(".", &buf);
+    var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = try std.fmt.bufPrint(&pbuf, "{s}/k.zon", .{dir});
+
+    // BORN UNARMED: not one byte about DUSK in a project that has none
+    var rig = sidrig.Rig.init();
+    try save(gpa, path, .{ .name = "k", .it = "k.it", .rig = rig });
+    {
+        const w = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
+        defer gpa.free(w);
+        try std.testing.expect(std.mem.indexOf(u8, w, ".dusk") == null);
+    }
+
+    // three slots armed across the eight, one pointing at K04, and an
+    // authored patch in K02
+    try rig.setDusk(0, true);
+    try rig.setDusk(4, true);
+    try rig.setDusk(7, true);
+    rig.setDuskPatch(4, 3); // 0-based here, K04 on screen
+    var bank: [duskm.PATCHES]duskm.Patch = @splat(duskm.defaultPatch());
+    bank[1].setName("GLASS PAD");
+    bank[1].sample = 7;
+    bank[1].frame_len = 1024;
+    bank[1].adsr = 0x28C9;
+    bank[1].amp = 48;
+    bank[1].morph = 0.25;
+    try save(gpa, path, .{ .name = "k", .it = "k.it", .rig = rig, .dusk_bank = &bank });
+    const written = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
+    defer gpa.free(written);
+    try std.testing.expect(std.mem.indexOf(u8, written, ".dusk") != null);
+    {
+        var p = try load(gpa, path);
+        defer p.deinit();
+        try std.testing.expectEqual(@as(usize, 3), p.rig.duskCount());
+        try std.testing.expect(p.rig.dusk[0].on);
+        try std.testing.expect(!p.rig.dusk[1].on); // absence IS parked
+        try std.testing.expect(p.rig.dusk[4].on);
+        try std.testing.expect(p.rig.dusk[7].on);
+        try std.testing.expectEqual(@as(u8, 3), p.rig.dusk[4].patch);
+        // the bank: K02 carries the hand's work, K01 is blank (absent)
+        try std.testing.expectEqual(duskm.PATCHES, p.dusk_bank.len);
+        try std.testing.expect(p.dusk_bank[0].isBlank());
+        const got = &p.dusk_bank[1];
+        try std.testing.expectEqualStrings("GLASS PAD", got.nameTrim());
+        try std.testing.expectEqual(@as(u8, 7), got.sample);
+        try std.testing.expectEqual(@as(u16, 1024), got.frame_len);
+        try std.testing.expectEqual(@as(u16, 0x28C9), got.adsr);
+        try std.testing.expectEqual(@as(u8, 48), got.amp);
+        try std.testing.expectApproxEqAbs(@as(f32, 0.25), got.morph, 1e-6);
+        // save -> load -> save is byte-identical
+        var p2buf: [std.fs.max_path_bytes]u8 = undefined;
+        const path2 = try std.fmt.bufPrint(&p2buf, "{s}/k2.zon", .{dir});
+        try save(gpa, path2, .{ .name = "k", .it = "k.it", .rig = p.rig, .dusk_bank = p.dusk_bank });
+        const w2 = try std.fs.cwd().readFileAlloc(gpa, path2, 1 << 20);
+        defer gpa.free(w2);
+        try std.testing.expectEqualStrings(written, w2);
+    }
+
+    // a hand-edited file: the IT side clamps under the DUSK home, and
+    // the patch numbers clamp onto their rails rather than being trusted
+    try std.fs.cwd().writeFile(.{
+        .sub_path = path,
+        .data = ".{ .it = \"k.it\", .it_channels = 60, " ++
+            ".dusk = .{ .slots = .{ .{ .slot = 1 } }, .patches = .{ " ++
+            ".{ .idx = 1, .frame_len = 60000, .amp = 200, .morph = 7.5 } } } }",
+    });
+    {
+        var p = try load(gpa, path);
+        defer p.deinit();
+        try std.testing.expectEqual(@as(u8, sidrig.IT_CAP_DUSK), p.rig.it_channels);
+        try p.rig.validate();
+        try std.testing.expectEqual(duskm.FRAME_LEN_MAX, p.dusk_bank[0].frame_len);
+        try std.testing.expectEqual(duskm.AMP_MAX, p.dusk_bank[0].amp);
+        try std.testing.expectApproxEqAbs(@as(f32, 1.0), p.dusk_bank[0].morph, 1e-6);
+    }
+    // ... and a slot number the format has no room for is REFUSED
+    try std.fs.cwd().writeFile(.{
+        .sub_path = path,
+        .data = ".{ .it = \"k.it\", .dusk = .{ .slots = .{ .{ .slot = 9 } } } }",
     });
     try std.testing.expectError(Error.ProjectBadChannels, load(gpa, path));
 }

@@ -25,6 +25,8 @@ const seqpick = @import("seqpick.zig"); // the SWM orderlist's kind picker (s72)
 const kb_mod = @import("keymap.zig"); // the LIVE layout: the picker prints real keys
 const dustm = @import("../sid/dust.zig"); // DUST (XIII) — the patch bank's shapes
 const dustedit = @import("dustedit.zig"); // ... and its faces (XIII.b)
+const duskm = @import("../sid/dusk.zig"); // DUSK (XIV) — the K## bank's shapes
+const duskedit = @import("duskedit.zig"); // ... and its faces (XIV.a)
 const swiedit = @import("swiedit.zig");
 const smpedit = @import("smpedit.zig");
 const chordedit = @import("chordedit.zig");
@@ -52,10 +54,12 @@ pub const Page = screens.Page;
 /// space, which is what keeps every instrument road below it (`swiSel`,
 /// the stamps, the jam pool) reading exactly as it did: a D## index is
 /// not an instrument, and every one of those asks that question already.
-pub const RackSec = enum { iti, smp, pool, bank, dust };
-pub const RACK_SECS: usize = 5;
+/// XIV — `.dusk` is the sixth: K01..K20, DUSK's own bank, shown only
+/// while a DUSK slot is armed (the same law as D##, one synth over).
+pub const RackSec = enum { iti, smp, pool, bank, dust, dusk };
+pub const RACK_SECS: usize = 6;
 /// The cycle TAB walks, in the rack's own top-to-bottom order.
-pub const RACK_SEC_ORDER = [RACK_SECS]RackSec{ .iti, .smp, .pool, .bank, .dust };
+pub const RACK_SEC_ORDER = [RACK_SECS]RackSec{ .iti, .smp, .pool, .bank, .dust, .dusk };
 /// HOW FAR A TABLE OPENS, and how far one press moves it (m64, the VIII
 /// refinements): *"usually one starts with 0 instruments and then adds a
 /// few ... the only button below the list is an EXPAND button. It will
@@ -82,7 +86,7 @@ pub const RACK_EXTENT_STEP: u16 = 0x10;
 /// size a stepped list produces, so hiding their tail behind a press
 /// would be the cure applied where there is no disease. `$FFFF` means
 /// "whatever the address space is"; `secShown` clamps it.
-pub const RACK_EXTENT_START = [RACK_SECS]u16{ RACK_EXTENT_STEP, RACK_EXTENT_STEP, 0xFFFF, 0xFFFF, 0xFFFF };
+pub const RACK_EXTENT_START = [RACK_SECS]u16{ RACK_EXTENT_STEP, RACK_EXTENT_STEP, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF };
 /// The three-character name a receipt or a card calls a section by —
 /// one string, because the status line, the rack's own title and the
 /// button card were writing it three times.
@@ -93,6 +97,7 @@ pub fn secTag(sec: RackSec) []const u8 {
         .pool => "S##",
         .bank => "W##",
         .dust => "D##",
+        .dusk => "K##",
     };
 }
 
@@ -679,6 +684,20 @@ pub const State = struct {
     dust_vel: u8 = dustm.VEL_MAX,
     dust_macro_sel: u8 = 0,
     dust_macro: [dustm.MACROS]?u8 = @splat(null),
+    // ---- DUSK (XIV.a) -----------------------------------------------
+    /// The session's K## bank, mirrored each frame (the dust_bank rule).
+    dusk_bank: []const duskm.Patch = &.{},
+    /// The armed DUSK columns' mask (`rig.duskMask()`, synced beside
+    /// `syn_mask`) — the fourth dialect's own bit set.
+    dusk_mask: u64 = 0,
+    /// THE SLOT SELECTOR, DUSK's own (the §6.1 law one bank over):
+    /// which armed slot the K## editor looks through and the jam sounds.
+    dusk_slot: u8 = 0,
+    /// The K## editor's cursor (the faces, XIV.a: VOICE only).
+    dusk_ed: duskedit.Editor = .{},
+    /// Sounding note instances on the selected slot (the pool readout),
+    /// published from the audio thread.
+    dusk_live: u8 = 0,
     jam_octave: u8 = 3, // keyboard base octave (0..7)
     jam_ready: bool = false,
     sid_model_name: []const u8 = "8580",
@@ -851,17 +870,27 @@ pub const State = struct {
         return chan < 64 and (self.syn_mask >> @intCast(chan)) & 1 != 0;
     }
 
+    pub fn isDuskChan(self: *const State, chan: usize) bool {
+        return chan < 64 and (self.dusk_mask >> @intCast(chan)) & 1 != 0;
+    }
+
     /// WHICH DIALECT A CHANNEL SPEAKS — the one place the question is
     /// asked, so the grid, the editor and the preview can never
     /// disagree about a column.
     pub fn colKindOf(self: *const State, chan: usize) patedit.ColKind {
-        return patedit.kindOf(chan, self.sid_mask, self.syn_mask);
+        return patedit.kindOf(chan, self.sid_mask, self.syn_mask, self.dusk_mask);
     }
 
     /// The DUST slot a channel drives, or null. Armed slots only.
     pub fn dustSlotOf(self: *const State, chan: usize) ?usize {
         if (!self.isDustChan(chan)) return null;
         return @as(usize, chan) - sidrig.DUST_BASE;
+    }
+
+    /// The DUSK slot a channel drives, or null. Armed slots only (XIV).
+    pub fn duskSlotOf(self: *const State, chan: usize) ?usize {
+        if (!self.isDuskChan(chan)) return null;
+        return @as(usize, chan) - sidrig.DUSK_BASE;
     }
 
     /// Which chip and voice a pattern channel drives. Everything that
@@ -891,6 +920,10 @@ pub const State = struct {
         if (kind == .syn) {
             const slot = self.dustSlotOf(chan) orelse return 0;
             return self.rig.dust[slot].patch +| 1; // D01..D20, 1-based
+        }
+        if (kind == .dusk) {
+            const slot = self.duskSlotOf(chan) orelse return 0;
+            return self.rig.dusk[slot].patch +| 1; // K01..K20, 1-based
         }
         return self.stampFor(kind);
     }
@@ -984,6 +1017,12 @@ pub const State = struct {
                 return true;
             return false;
         }
+        // XIV letter a: a DUSK column has NO strip yet (they arrive at
+        // XIV.b+ with the console row), so nothing can silence it — and
+        // the grid must say what the ears hear, so it never dims. The
+        // unguarded-else lesson (s84): without this arm the column
+        // would wear the IT-SUM's mute over a bus it never touches.
+        if (self.duskSlotOf(chan)) |_| return false;
         // XIII.b+: a SYN column answers to its OWN strip, not to the
         // IT-SUM's — a DUST slot never passes through the PCM bus, so
         // muting the sum must not dim its columns.
@@ -1038,14 +1077,20 @@ pub const State = struct {
             out[1] = at;
             return out[0..2];
         }
-        // the grid's own blocks IN COLUMN ORDER (s92, m64's catch: a
-        // duet with SYN columns and no chips had no jump at all, and
-        // with both the seam sat past the synths): the IT channels,
-        // then the SYN columns, then the SD block — each a zone only
-        // while it holds a column, exactly like the console's walk.
+        // the grid's own blocks IN COLUMN ORDER (s92, m64's catch; XIV
+        // adds the fourth): the IT channels, then the DUSK columns,
+        // then the SYN/DUST columns, then the SD block — each a zone
+        // only while it holds a column, exactly like the console's walk.
         var n: usize = 1;
-        const syn_at = self.rig.rigColStart();
-        if (self.rig.dustCount() > 0 and syn_at > 0 and syn_at < self.used_chans) {
+        const dusk_at = self.rig.rigColStart();
+        if (self.rig.duskCount() > 0 and dusk_at > 0 and dusk_at < self.used_chans) {
+            out[n] = dusk_at;
+            n += 1;
+        }
+        const syn_at = self.rig.dustColStart();
+        if (self.rig.dustCount() > 0 and syn_at > 0 and syn_at < self.used_chans and
+            syn_at != out[n - 1])
+        {
             out[n] = syn_at;
             n += 1;
         }
@@ -1096,6 +1141,7 @@ pub const State = struct {
             // wherever the DUST editor exists, an INSTANCE exists (m64's
             // ruling): no armed slot, no section
             .dust => self.rig.dustCount() > 0,
+            .dusk => self.rig.duskCount() > 0,
         };
     }
 
@@ -1107,6 +1153,7 @@ pub const State = struct {
             .pool => self.sidBase(),
             .bank => self.sidBase() + self.sid_pool.len,
             .dust => self.insCount(),
+            .dusk => self.insCount() + self.secSlots(.dust),
         };
     }
 
@@ -1118,6 +1165,7 @@ pub const State = struct {
             .pool => self.sid_pool.len,
             .bank => self.swmInsCount(),
             .dust => if (self.rig.dustCount() > 0) dustm.PATCHES else 0,
+            .dusk => if (self.rig.duskCount() > 0) duskm.PATCHES else 0,
         };
     }
 
@@ -1129,6 +1177,7 @@ pub const State = struct {
             .pool => self.poolUsed(),
             .bank => if (self.swm) |sm| sm.instrumentCount() else 0,
             .dust => self.dustUsed(),
+            .dusk => self.duskUsed(),
         };
     }
 
@@ -1258,8 +1307,26 @@ pub const State = struct {
         return self.ins_sel - base;
     }
 
+    /// XIV — how many K## hold something other than the default patch.
+    pub fn duskUsed(self: *const State) usize {
+        var n: usize = 0;
+        for (self.dusk_bank) |*p| {
+            if (!p.isBlank()) n += 1;
+        }
+        return n;
+    }
+
+    /// The patch a K## row names, or null off the section.
+    pub fn duskSelIdx(self: *const State) ?usize {
+        if (!self.secExists(.dusk)) return null;
+        const base = self.secBase(.dusk);
+        if (self.ins_sel < base or self.ins_sel >= base + duskm.PATCHES) return null;
+        return self.ins_sel - base;
+    }
+
     /// Which section a global rack index belongs to (M27).
     pub fn secOf(self: *const State, idx: usize) RackSec {
+        if (self.secExists(.dusk) and idx >= self.secBase(.dusk)) return .dusk;
         if (self.secExists(.dust) and idx >= self.secBase(.dust)) return .dust;
         if (idx >= self.secBase(.bank)) return .bank;
         if (idx >= self.secBase(.pool)) return .pool;
@@ -1483,7 +1550,8 @@ pub const State = struct {
             self.project != null,
             self.rig.activeCount() > 0,
             self.poolUsed(),
-            self.rig.dustCount() > 0, // XIII: an armed slot IS a duet
+            // XIII/XIV: an armed synth slot IS a duet, either engine
+            self.rig.dustCount() > 0 or self.rig.duskCount() > 0,
         );
     }
 
@@ -1832,9 +1900,10 @@ pub const State = struct {
     /// 0 = nothing to stamp.
     pub fn stampFor(self: *const State, kind: patedit.ColKind) u8 {
         switch (kind) {
-            // XIII: which patch a SYN column stamps depends on WHICH
-            // column it is — `stampForChan` is the one that knows.
-            .syn => return 0,
+            // XIII/XIV: which patch a SYN or DUSK column stamps depends
+            // on WHICH column it is — `stampForChan` is the one that
+            // knows.
+            .syn, .dusk => return 0,
             .sd => {
                 // NO SELECTION YET IS NOT "NO INSTRUMENT" (s82, m64's
                 // report: "I enter C-5 and it does not make a sound").
@@ -2225,7 +2294,7 @@ pub fn drawText(c: *TextCanvas, st: *const State) void {
     const unity_it = if (st.unityOn()) st.unityItChans() else st.used_chans;
     if (st.chan_scroll > 0) c.put(2, PATTERN_TOP, '<', theme.accent_hot, theme.bg);
     var col: usize = 0;
-    var lbuf: [4]u8 = undefined;
+    var lbuf: [5]u8 = undefined;
     while (col < vis) : (col += 1) {
         const view_col = lay.colAt(col);
         const chan_opt = st.colChan(view_col);

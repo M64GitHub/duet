@@ -54,7 +54,10 @@ const fxm = @import("../audio/fx.zig");
 /// FIELD SHAPE is IT's, which is why the walker treats the two alike —
 /// nothing in it leaks into IT or SW semantics, and the oracles never
 /// see it.
-pub const ColKind = enum { it, sd, syn };
+/// ... and — since block XIV — DUSK's own columns, the FOURTH dialect:
+/// the ins column is a K## PATCH ADDRESS, the vol column will be
+/// velocity (XIV.f), and the field shape is IT's, like SYN's.
+pub const ColKind = enum { it, sd, syn, dusk };
 
 pub const Field = enum { note, ins, vol, fx, param };
 
@@ -63,7 +66,7 @@ const SD_FIELDS = [_]Field{ .note, .ins, .fx, .param }; // param = big-FX val
 
 pub fn fields(kind: ColKind) []const Field {
     return switch (kind) {
-        .it, .syn => &IT_FIELDS,
+        .it, .syn, .dusk => &IT_FIELDS,
         .sd => &SD_FIELDS,
     };
 }
@@ -79,14 +82,15 @@ pub fn fieldsCap(kind: ColKind, cap: usize) []const Field {
     return fs[0..cap];
 }
 
-/// Which dialect a pattern channel speaks. Both masks are the rig's
-/// own (`sdMask`/`dustMask`) and they can never overlap — the fixed
-/// homes tile 48..63 exactly — so the order of the two tests is a
-/// readability choice, not a rule.
-pub fn kindOf(chan: usize, sd_mask: u64, syn_mask: u64) ColKind {
+/// Which dialect a pattern channel speaks. All three masks are the
+/// rig's own (`sdMask`/`dustMask`/`duskMask`) and they can never
+/// overlap — the fixed homes tile 40..63 exactly — so the order of the
+/// tests is a readability choice, not a rule.
+pub fn kindOf(chan: usize, sd_mask: u64, syn_mask: u64, dusk_mask: u64) ColKind {
     if (chan >= 64) return .it;
     if ((sd_mask >> @intCast(chan)) & 1 != 0) return .sd;
     if ((syn_mask >> @intCast(chan)) & 1 != 0) return .syn;
+    if ((dusk_mask >> @intCast(chan)) & 1 != 0) return .dusk;
     return .it;
 }
 
@@ -103,7 +107,7 @@ pub const FieldPos = struct { chan: usize, idx: usize };
 /// SYN column's shape is an IT column's, so `kindOf(.., 0)` here is
 /// exact rather than approximate.)
 pub fn stepField(pos: FieldPos, dir: i2, n_chans: usize, sd_mask: u64, cap: usize) FieldPos {
-    const nf = fieldsCap(kindOf(pos.chan, sd_mask, 0), cap).len;
+    const nf = fieldsCap(kindOf(pos.chan, sd_mask, 0, 0), cap).len;
     const idx = @min(pos.idx, nf - 1);
     if (dir > 0) {
         if (idx + 1 < nf) return .{ .chan = pos.chan, .idx = idx + 1 };
@@ -112,7 +116,7 @@ pub fn stepField(pos: FieldPos, dir: i2, n_chans: usize, sd_mask: u64, cap: usiz
     } else {
         if (idx > 0) return .{ .chan = pos.chan, .idx = idx - 1 };
         if (pos.chan > 0) {
-            const pk = kindOf(pos.chan - 1, sd_mask, 0);
+            const pk = kindOf(pos.chan - 1, sd_mask, 0, 0);
             return .{ .chan = pos.chan - 1, .idx = fieldsCap(pk, cap).len - 1 };
         }
         return .{ .chan = pos.chan, .idx = 0 };
@@ -135,7 +139,7 @@ pub fn hopColumn(pos: FieldPos, dir: i2, n: usize, n_chans: usize, sd_mask: u64,
         @min(pos.chan + step, last)
     else
         pos.chan -| step;
-    return .{ .chan = chan, .idx = clampIdx(pos.idx, kindOf(chan, sd_mask, 0), cap) };
+    return .{ .chan = chan, .idx = clampIdx(pos.idx, kindOf(chan, sd_mask, 0, 0), cap) };
 }
 
 /// Clamp a field index into the channel kind's list (after channel
@@ -223,6 +227,10 @@ pub fn duetSend(kind: ColKind, cell: itf.Cell) ?struct { unit: fxm.Unit, val: u8
         // meaning, one strip over.
         .it, .syn => .it,
         .sd => .sd,
+        // XIV letter a: a DUSK column has NO strip yet, so it draws no
+        // send letter until XIV.b+ claims the byte (patedit.duetSend
+        // says so — the XIII.b+ deferral, one synth over).
+        .dusk => return null,
     };
     const u = fxm.sendUnitOf(d, cell.fx, cell.fxparam) orelse return null;
     return .{ .unit = u, .val = fxm.sendAmount(cell.fxparam) };
@@ -353,8 +361,9 @@ pub fn key(
             // reads hex (s48). No rail: the bank's ceiling is how many
             // patches EXIST, and `dust.Slot.selectPatch` refuses the rest
             // rather than making the same keystroke mean two things in
-            // two adjacent columns.
-            .it, .syn => {
+            // two adjacent columns. XIV: a DUSK ins (K01..K20) is the
+            // same law, one bank over.
+            .it, .syn, .dusk => {
                 if (ch == '.') {
                     c.ins = 0;
                     return .{ .write = .{ .cell = c } };
@@ -442,7 +451,9 @@ pub fn key(
             // the SYN column's FX vocabulary is DUST's (`SFx`/`Zxx`,
             // XIII.e) and IT-LETTER shaped, so the alphabet is the same
             // here; which letters MEAN something is the dialect's call.
-            .it, .syn => {
+            // XIV: a DUSK cell types the same letters; its dialect
+            // arrives at XIV.f and until then the bytes are data.
+            .it, .syn, .dusk => {
                 if (ch == '.') {
                     c.fx = 0;
                     c.fxparam = 0; // canonical: no param without a command
@@ -729,22 +740,22 @@ test "field walker: IT five fields, SD four, boundaries cross channels" {
     var p = FieldPos{ .chan = 0, .idx = 0 };
     // walk right through the IT channel: note ins vol fx param
     for (0..4) |_| p = stepField(p, 1, 2, mask, 0);
-    try t.expectEqual(Field.param, fieldAt(kindOf(p.chan, mask, 0), p.idx));
+    try t.expectEqual(Field.param, fieldAt(kindOf(p.chan, mask, 0, 0), p.idx));
     try t.expectEqual(@as(usize, 0), p.chan);
     // next right crosses into the SD channel at its note field
     p = stepField(p, 1, 2, mask, 0);
     try t.expectEqual(@as(usize, 1), p.chan);
-    try t.expectEqual(Field.note, fieldAt(kindOf(p.chan, mask, 0), p.idx));
+    try t.expectEqual(Field.note, fieldAt(kindOf(p.chan, mask, 0, 0), p.idx));
     // SD walks note ins fx param — four stops, then clamps at the edge
     for (0..3) |_| p = stepField(p, 1, 2, mask, 0);
-    try t.expectEqual(Field.param, fieldAt(kindOf(p.chan, mask, 0), p.idx));
+    try t.expectEqual(Field.param, fieldAt(kindOf(p.chan, mask, 0, 0), p.idx));
     const clamped = stepField(p, 1, 2, mask, 0);
     try t.expectEqual(p, clamped);
     // left from the SD note field lands on the IT param field
     p = .{ .chan = 1, .idx = 0 };
     p = stepField(p, -1, 2, mask, 0);
     try t.expectEqual(@as(usize, 0), p.chan);
-    try t.expectEqual(Field.param, fieldAt(kindOf(p.chan, mask, 0), p.idx));
+    try t.expectEqual(Field.param, fieldAt(kindOf(p.chan, mask, 0, 0), p.idx));
     // SD has no vol stop
     for (fields(.sd)) |f| try t.expect(f != .vol);
 }

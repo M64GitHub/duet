@@ -228,10 +228,13 @@ pub fn deriveFileMode(
     zon_open: bool,
     rig_active: bool,
     pool_used: usize,
-    dust_armed: bool,
+    /// ANY synth slot armed — DUST or DUSK (XIV joined XIII here): both
+    /// keep their sound in the `.zon`, so either one makes the duet
+    /// shape and neither may fall back to a bare `.it`.
+    synth_armed: bool,
 ) FileMode {
     if (has_swm) return if (has_it) .co else .swm;
-    if (zon_open or rig_active or pool_used > 0 or dust_armed) return .zon;
+    if (zon_open or rig_active or pool_used > 0 or synth_armed) return .zon;
     return if (has_it) .it else .zon;
 }
 

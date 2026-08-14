@@ -379,6 +379,34 @@ migration, never a quiet new truth). The trace's attribution makes a
 miss auditable at a glance: the diff names the register, the sample
 and the SOURCE (`wave_tab`, `mod_route`, `grain`, ...) that moved.
 
+## dusk/ — DUSK, the wavetable synth (block XIV)
+
+`dusk-first.it` + `dusk-first.zon` (XIV.a, session 93) are **THE SLOT +
+THE VOICE's own demo** — two slots on the BUILT-IN morph table, so the
+letter is audible with an empty sample bank (`python3 tools/mkit.py
+dusk-first` writes the `.it`):
+
+- **DUSK1 — THE POOL.** A walking line on K01 (AFTERGLOW: morph 0 =
+  the saw end of the built-in table, ADSR `00F6`): every ~204 ms
+  release tail SINGS UNDER the next note — the note-instance pool is
+  the audible fact — then a `===` lets one ring into a gap and a `^^^`
+  proves the cut beats a tail.
+- **DUSK2 — THE KNOBS.** Two long pad notes on K02 (`HALF LIGHT`, the
+  `.zon`'s own patch: morph 65% — into the pulse→sine half of the
+  table — ADSR `A9C6`, a 500 ms swell whose 204 ms tail completes
+  inside the render, LEVEL 48). Every letter-a knob on the wire at
+  once.
+
+**The A/B is the VERSION GATE** (A40, and this is the first corpus
+file to lean on it): the `.zon` is `.version = 4`, so a pre-XIV build
+REFUSES it whole — `written by a newer DUET (file v4, this build
+reads v3)` — instead of silently stripping the synth. Measured on
+this build: **peak 0.559** over 3.93 s, the row-25 gap carries the
+released tail at RMS ~2276, and the last 0.15 s reads **RMS 0** — the
+saw-solo law's second half, the note ENDS. `--dusk-test` renders the
+default patch alone (built-in table, a morph sweep over the arpeggio):
+**peak 0.346**. Formal golden pins arrive with XIV.g, `dust-ab`'s twin.
+
 ## swm/ — SID-Wizard modules, all four formats
 
 The SWM corpus is vendored from `../SID-Wizard-1.97-sources-examples`

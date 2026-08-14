@@ -544,7 +544,7 @@ fn drawChannels(
     const first = r.first;
     const pcm_drawn = r.pcm_drawn;
 
-    var lbuf: [4]u8 = undefined;
+    var lbuf: [5]u8 = undefined;
     var i: usize = 0;
     while (i < r.pcm_room) : (i += 1) {
         const col = first + i;

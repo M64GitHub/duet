@@ -54,12 +54,13 @@ pub const Grid = struct {
     /// an IT column, for the same reason a clip refuses the other
     /// document (XII.4). The bytes would copy; the meaning would not.
     syn_mask: u64 = 0,
+    dusk_mask: u64 = 0,
     /// The tune's own row grid (`Module.beatRows()` / `barRows()`).
     beat: u8 = 4,
     bar: u8 = 16,
 
     pub fn kindOf(self: Grid, chan: usize) ColKind {
-        return patedit.kindOf(chan, self.sd_mask, self.syn_mask);
+        return patedit.kindOf(chan, self.sd_mask, self.syn_mask, self.dusk_mask);
     }
 
     pub fn fieldCount(self: Grid, chan: usize) usize {

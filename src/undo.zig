@@ -100,6 +100,10 @@ pub const Scope = union(enum) {
     /// these survive a file open exactly as long as the bank does — the
     /// store is cleared by the same road that clears every other scope.
     dust: u16,
+    /// A DUSK PATCH (XIV) — one scope per K##, the D## shape exactly.
+    /// The `du_*` addr classes are SCOPE-RELATIVE: under this scope a
+    /// `du_field` ordinal is a `duskedit.Field`.
+    dusk: u16,
 };
 
 /// Which unit inside the scope the record names. The scope says WHICH
@@ -936,6 +940,8 @@ pub fn scopeName(scope: Scope, buf: []u8) []const u8 {
         .it_instrument => |i| std.fmt.bufPrint(buf, "I{X:0>2}", .{i + 1}) catch "INSTRUMENT",
         // DUST's own rack label, hex like the rest (XIII.b)
         .dust => |i| std.fmt.bufPrint(buf, "D{X:0>2}", .{i + 1}) catch "DUST PATCH",
+        // ... and DUSK's (XIV)
+        .dusk => |i| std.fmt.bufPrint(buf, "K{X:0>2}", .{i + 1}) catch "DUSK PATCH",
         .orders => "ORDERLIST",
         .channels => "CHANNELS",
         // chip:voice, the matrix's own column headers; the subtune only

@@ -36,6 +36,8 @@ const swhy = @import("sid/swhybrid.zig");
 const sidrig = @import("sid/rig.zig");
 const dustm = @import("sid/dust.zig"); // DUST (XIII) — the pure core
 const dustrack = @import("sid/dustrack.zig"); // ... and its reSID side
+const duskm = @import("sid/dusk.zig"); // DUSK (XIV) — the wavetable core
+const duskrack = @import("sid/duskrack.zig"); // ... and its frame-memory side
 
 /// The render span. 4096 frames — the offline block size since M4;
 /// progress granularity for the popup's bar (~85 ms at 48 kHz).
@@ -295,6 +297,8 @@ pub const Spec = struct {
     /// job copies it, so a render is a pure function of the file and
     /// nothing the session edits mid-bounce can move a sample.
     dust_bank: [dustm.PATCHES]dustm.Patch = @splat(dustm.defaultPatch()),
+    /// XIV — DUSK's K## bank, the same rule.
+    dusk_bank: [duskm.PATCHES]duskm.Patch = @splat(duskm.defaultPatch()),
     solo: ?Solo = null,
 };
 
@@ -350,6 +354,11 @@ pub const Job = struct {
     /// The job's own copy of the patch bank — pinned, like the chords,
     /// because the slots hold a pointer into it and a Job never moves.
     dust_bank: [dustm.PATCHES]dustm.Patch = @splat(dustm.defaultPatch()),
+    /// XIV — DUSK offline, the same I.4a law: the rack owns the frame
+    /// memory (built once at wire time — the job's graph is its own
+    /// device-stopped cycle) and the bank is pinned like DUST's.
+    dusk: ?*duskrack.DuskRack = null,
+    dusk_bank: [duskm.PATCHES]duskm.Patch = @splat(duskm.defaultPatch()),
 
     writer: ?wav.StreamWriter = null,
     mem: std.ArrayList(f32) = .{},
@@ -528,6 +537,32 @@ pub const Job = struct {
             }
         };
 
+        // XIV — DUSK offline: wireDusk's twin, the same I.4a law. The
+        // job IS a device-stopped world, so the frame memory is built
+        // right here, against the module's own sample bank.
+        if (spec.module) |m| if (spec.rig) |r| {
+            if (r.duskCount() > 0 and spec.swm == null) {
+                const d = try self.alloc.create(duskrack.DuskRack);
+                self.dusk = d;
+                d.* = duskrack.DuskRack.init(spec.sample_rate, self.alloc);
+                self.dusk_bank = spec.dusk_bank;
+                d.buildSets(&self.dusk_bank, m.samples);
+                for (0..sidrig.MAX_DUSK) |i| {
+                    if (!r.dusk[i].on) continue;
+                    d.arm(i, &self.dusk_bank, r.dusk[i].patch) catch d.park(i);
+                }
+                d.enabled.store(d.anyOn(), .release);
+                const p = self.p.?;
+                for (0..sidrig.MAX_DUSK) |i|
+                    p.dusk[i] = if (d.on[i]) &d.slots[i] else null;
+                p.dusk_mask = r.duskMask();
+                if (d.anyOn()) {
+                    p.dusk_render_fn = duskrack.DuskRack.renderFn;
+                    p.dusk_render_ctx = d;
+                }
+            }
+        };
+
         // The stem selection: mute masks over everything but the strip.
         // PCM channels via glance_mute (a muted voice still advances
         // bit-for-bit — stems stay sample-aligned); SID via the gate
@@ -542,6 +577,11 @@ pub const Job = struct {
             // stem would be in the sum four times over. `.syn` below
             // keeps exactly one.
             if (self.dust) |d| d.mute.store(0b1111, .release);
+            // XIV letter a — DUSK has NO stem rows yet (they arrive
+            // with its strips, XIV.b+), so a stem set simply does not
+            // carry the synth: silenced in every stem rather than
+            // smeared into all of them. Named as a limitation.
+            if (self.dusk) |d| d.mute.store(0xFF, .release);
             switch (so) {
                 .syn => |sl| {
                     if (self.p) |p| {
@@ -728,6 +768,10 @@ pub const Job = struct {
             self.alloc.destroy(e);
         }
         if (self.dust) |d| {
+            d.deinit();
+            self.alloc.destroy(d);
+        }
+        if (self.dusk) |d| {
             d.deinit();
             self.alloc.destroy(d);
         }

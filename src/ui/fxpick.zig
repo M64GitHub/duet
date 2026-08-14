@@ -430,6 +430,8 @@ pub fn insKind(col: patedit.ColKind) ?Kind {
         // only a number — the patch it addresses is where its
         // vocabulary lives (the D## editor's four faces)
         .syn => null,
+        // XIV: a DUSK ins is a K## address, the same answer
+        .dusk => null,
     };
 }
 

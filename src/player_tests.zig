@@ -68,6 +68,8 @@ test {
     _ = @import("sid/swiwriter.zig"); // .swi save (its tests reach into ui/)
     _ = @import("sid/rig.zig"); // THE RIG — chips, the fixed home, columns
     _ = @import("sid/dust.zig"); // DUST (XIII) — the synth's pure core
+    _ = @import("sid/dusk.zig"); // DUSK (XIV) — the wavetable synth's pure core
+    _ = @import("sid/duskrack.zig"); // ... and its frame-memory side (pure too)
 }
 
 // dust.zig restates the PAL clock rather than importing engine.zig (it

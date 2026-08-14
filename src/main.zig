@@ -52,6 +52,9 @@ const sidrig = @import("sid/rig.zig");
 const dustm = @import("sid/dust.zig");
 const dustrack = @import("sid/dustrack.zig");
 const dustedit = @import("ui/dustedit.zig"); // ... and the patch faces (XIII.b)
+const duskm = @import("sid/dusk.zig"); // DUSK (XIV) — the wavetable synth
+const duskrack = @import("sid/duskrack.zig");
+const duskedit = @import("ui/duskedit.zig"); // ... and the K## faces (XIV.a)
 const dsp = @import("audio/dsp.zig");
 // THE BOUNCE (M18) — the stepping RenderJob; the wiring glue (LiveRig,
 // CoPlay, wireHybrid, addSwmSids) moved there with it, so the live
@@ -231,6 +234,7 @@ const Mode = union(enum) {
     render,
     sid_test: ?[]const u8, // optional wav path; null = live playback
     dust_test: ?[]const u8, // XIII: DUST through the runtime (wav or live)
+    dusk_test: ?[]const u8, // XIV: DUSK's default patch through a real slot
     swi_test: ?[]const u8, // optional wav path; null = live playback
     swi_dump,
     swm_trace: []const u8, // register-trace output path
@@ -563,6 +567,8 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
     // --dust-face: the D## editor's boot twin, one per FACE (the
     // --ins-page precedent, DESIGN-DUST §6.3)
     var start_dust_face: ?dustedit.Face = null;
+    // ... and DUSK's (XIV), the same twin one bank over
+    var start_dusk_face: ?duskedit.Face = null;
     var grid: hud.Grid = .it; // --view: which pattern grid to start on
     var view_set = false; // explicit --view wins over the co-play default
     var keys_path_arg: ?[]const u8 = null; // --keys <layout.zon>
@@ -697,6 +703,14 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             } else {
                 mode = .{ .dust_test = null };
             }
+        } else if (std.mem.eql(u8, a, "--dusk-test")) {
+            // XIV: the wavetable synth's own smoke test
+            if (i + 1 < args.len and args[i + 1].len > 0 and args[i + 1][0] != '-') {
+                mode = .{ .dusk_test = args[i + 1] };
+                i += 1;
+            } else {
+                mode = .{ .dusk_test = null };
+            }
         } else if (std.mem.eql(u8, a, "--swi-test")) {
             if (i + 1 < args.len and args[i + 1].len > 0 and args[i + 1][0] != '-' and
                 !std.mem.endsWith(u8, args[i + 1], ".swi"))
@@ -789,6 +803,21 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 .macro
             else
                 return usageError("--dust-face <voice|tables|mod|macro>");
+            i += 1;
+        } else if (std.mem.eql(u8, a, "--dusk-face")) {
+            // XIV: the K## editor's boot twin
+            if (i + 1 >= args.len) return usageError("--dusk-face <voice|tables|mod|macro>");
+            const df = args[i + 1];
+            start_dusk_face = if (std.mem.eql(u8, df, "voice"))
+                duskedit.Face.voice
+            else if (std.mem.eql(u8, df, "tables"))
+                .tables
+            else if (std.mem.eql(u8, df, "mod"))
+                .mod
+            else if (std.mem.eql(u8, df, "macro"))
+                .macro
+            else
+                return usageError("--dusk-face <voice|tables|mod|macro>");
             i += 1;
         } else if (std.mem.eql(u8, a, "--ins-page")) {
             if (i + 1 >= args.len) return usageError("--ins-page <gen|map|vol|pan|pit>");
@@ -1010,6 +1039,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
     // I.4a lesson by name: a wiring gap on the offline path is a render
     // that plays something other than the session does.
     var boot_dust_bank: [dustm.PATCHES]dustm.Patch = @splat(dustm.defaultPatch());
+    var boot_dusk_bank: [duskm.PATCHES]duskm.Patch = @splat(duskm.defaultPatch());
     var proj: ?project.Project = null;
     defer if (proj) |*p| p.deinit();
     if (project_path) |pp| {
@@ -1038,6 +1068,10 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             for (p.dust_bank, 0..) |dp, di| {
                 if (di >= dustm.PATCHES) break;
                 boot_dust_bank[di] = dp;
+            }
+            for (p.dusk_bank, 0..) |dp, di| {
+                if (di >= duskm.PATCHES) break;
+                boot_dusk_bank[di] = dp;
             }
             for (p.rig.chips) |c| {
                 if (c.model == null) continue;
@@ -1289,6 +1323,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                     .bounce = p.bounce,
                     .chords = p.chords[0..p.chords_len],
                     .dust_bank = p.dust_bank,
+                    .dusk_bank = p.dusk_bank,
                     .header = project.leadingComment(src),
                 }) catch |err| {
                     std.debug.print("resave: project write failed: {}\n", .{err});
@@ -1367,7 +1402,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             var save_rig = cli_rig orelse
                 legacyRig(sid_channels, sid_chan_count, sid_model orelse .mos8580, m.usedChannels());
             if (sid_quality) |q| save_rig.quality = q; // s64, the built-here rig too
-            saveProjectFiles(allocator, m, author, swi_pool.paths[0..swi_pool.count()], save_rig, if (proj) |*p| p.chan_hop else project.DEFAULT_CHAN_HOP, if (proj) |*p| p.pat_hop else 4, if (proj) |*p| p.comment else "", if (proj) |*p| p.room else .{}, if (proj) |*p| p.sid_mute else 0, if (proj) |*p| p.bounce else .{}, if (proj) |*p| p.chords[0..p.chords_len] else &.{}, if (proj) |*p| p.dust_bank else &.{}, zon_path, it_path) catch |err| {
+            saveProjectFiles(allocator, m, author, swi_pool.paths[0..swi_pool.count()], save_rig, if (proj) |*p| p.chan_hop else project.DEFAULT_CHAN_HOP, if (proj) |*p| p.pat_hop else 4, if (proj) |*p| p.comment else "", if (proj) |*p| p.room else .{}, if (proj) |*p| p.sid_mute else 0, if (proj) |*p| p.bounce else .{}, if (proj) |*p| p.chords[0..p.chords_len] else &.{}, if (proj) |*p| p.dust_bank else &.{}, if (proj) |*p| p.dusk_bank else &.{}, zon_path, it_path) catch |err| {
                 std.debug.print("save-project failed: {}\n", .{err});
                 std.process.exit(1);
             };
@@ -1427,9 +1462,10 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 try dumpSwi(inst, fname);
             }
         },
-        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, if (wavs_pending) wav_files.items else &.{}, start_page, start_viz, start_bars, sid_channels, sid_chan_count, sid_model orelse .mos8580, cli_rig, grid, start_help, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, export_state, start_fx, start_swi, start_smp, start_chords, start_tempo, start_seed, start_import, start_ins_page, start_dust_face, start_split, start_col_view, start_fx_face, &km),
+        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, if (wavs_pending) wav_files.items else &.{}, start_page, start_viz, start_bars, sid_channels, sid_chan_count, sid_model orelse .mos8580, cli_rig, grid, start_help, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, export_state, start_fx, start_swi, start_smp, start_chords, start_tempo, start_seed, start_import, start_ins_page, start_dust_face, start_dusk_face, start_split, start_col_view, start_fx_face, &km),
         .sid_test => |maybe_wav| try runSidTest(allocator, maybe_wav, sid_model orelse .mos6581, sid_quality orelse .interpolate),
         .dust_test => |maybe_wav| try runDustTest(allocator, maybe_wav, sid_quality orelse .interpolate),
+        .dusk_test => |maybe_wav| try runDuskTest(allocator, maybe_wav),
         .swi_test => |maybe_wav| try runSwiTest(allocator, maybe_wav, &swi_pool, sid_model orelse .mos8580, sid_quality orelse .interpolate),
         .render, .dust_trace => {
             // both loaded = M8 co-playback (IT is the timing master).
@@ -1451,6 +1487,8 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 // ... and so is DUST (--bare keeps it: the synth is the
                 // song, not the room)
                 .dust_bank = boot_dust_bank,
+                // ... and DUSK (XIV), by the same I.4a law
+                .dusk_bank = boot_dusk_bank,
             };
             if (module) |m| {
                 spec.module = m;
@@ -1467,7 +1505,8 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                     // from the rig skips an inactive chip already, so a
                     // chipless rig changes no other road (the pool stays
                     // out: with no chip there is no hybrid to feed).
-                    if (r.dustCount() > 0) spec.rig = r;
+                    // XIV: DUSK slots are inventory by the same sentence.
+                    if (r.dustCount() > 0 or r.duskCount() > 0) spec.rig = r;
                 }
             } else spec.swm = sw_module;
             // X.2: a SW module's chips (model + pan, no channels) come
@@ -1553,6 +1592,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 // 32 default patches, which is what the session is born
                 // with, so nothing to do in that case.
                 adoptDustBank(&sess, p.dust_bank);
+                adoptDuskBank(&sess, p.dusk_bank); // XIV — same contract
             } else sess.setRig(legacyRig(
                 sess.sid_channels,
                 sess.sid_chan_count,
@@ -1619,14 +1659,14 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                     std.process.exit(1);
                 };
                 defer fe.deinit(allocator);
-                try runSession(gui_fe.GuiFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, export_state, start_fx, start_swi, start_smp, start_chords, start_tempo, start_seed, start_import, start_ins_page, start_dust_face, start_split, start_col_view, start_fx_face);
+                try runSession(gui_fe.GuiFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, export_state, start_fx, start_swi, start_smp, start_chords, start_tempo, start_seed, start_import, start_ins_page, start_dust_face, start_dusk_face, start_split, start_col_view, start_fx_face);
             } else {
                 var fe = term_fe.TermFrontend.init(allocator) catch |err| switch (err) {
                     error.TermTooSmall => return, // the message already printed
                     else => return err,
                 };
                 defer fe.deinit(allocator);
-                try runSession(term_fe.TermFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, export_state, start_fx, start_swi, start_smp, start_chords, start_tempo, start_seed, start_import, start_ins_page, start_dust_face, start_split, start_col_view, start_fx_face);
+                try runSession(term_fe.TermFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, export_state, start_fx, start_swi, start_smp, start_chords, start_tempo, start_seed, start_import, start_ins_page, start_dust_face, start_dusk_face, start_split, start_col_view, start_fx_face);
             }
         },
     }
@@ -1788,6 +1828,7 @@ fn transportStop(
     it: ?*pl.Player,
     sw: ?*swplayer.SwPlayer,
     dust: ?*dustrack.DustRack,
+    dusk: ?*duskrack.DuskRack,
 ) void {
     // M33: the grid's sends live exactly as long as the transport does.
     // Stopping hands the room back to the console — which is the whole
@@ -1810,6 +1851,9 @@ fn transportStop(
     // both take it at their next span head.
     if (it) |p| p.jamPush(false, pl.JAM_KILL_ALL, 0);
     if (dust) |d| d.requestReset();
+    // XIV: ... and every DUSK pool — a release tail must not outlive
+    // the stop key (the silence list, DESIGN-DUSK §9).
+    if (dusk) |d| d.requestReset();
 }
 
 fn transportRewind(
@@ -1817,6 +1861,7 @@ fn transportRewind(
     it: ?*pl.Player,
     sw: ?*swplayer.SwPlayer,
     dust: ?*dustrack.DustRack,
+    dusk: ?*duskrack.DuskRack,
 ) void {
     if (it) |p| {
         p.playing.store(false, .release);
@@ -1832,6 +1877,7 @@ fn transportRewind(
     rig.requestSilence();
     if (it) |p| p.jamPush(false, pl.JAM_KILL_ALL, 0);
     if (dust) |d| d.requestReset();
+    if (dusk) |d| d.requestReset();
 }
 
 // -------------------------------------------------------------- renderer
@@ -3157,6 +3203,7 @@ fn runDumpScreen(
     import_src: ?[]const u8,
     iti_page: ?insedit.SubPage,
     dust_face: ?dustedit.Face,
+    dusk_face: ?duskedit.Face,
     split: bool,
     col_view: hud.ColView,
     /// --page mixfx2: which of the console's two FX faces to open
@@ -3302,8 +3349,12 @@ fn runDumpScreen(
     // frame; this path never runs a frame)
     if (proj) |dp| {
         if (dp.dust_bank.len >= dustm.PATCHES) st.dust_bank = dp.dust_bank[0..dustm.PATCHES];
+        // XIV — and DUSK's (the headless-dump gotcha: set in all three
+        // state builders or the dump quietly shows a default)
+        if (dp.dusk_bank.len >= duskm.PATCHES) st.dusk_bank = dp.dusk_bank[0..duskm.PATCHES];
     }
     if (dust_face) |face| selectFirstDust(&st, face); // --dust-face: D##'s
+    if (dusk_face) |face| selectFirstDusk(&st, face); // --dusk-face: K##'s (XIV)
     // the dump's own mirror — the module's table, else the project's
     // session chords (the live road mirrors activeChords per frame)
     if (st.swm) |sm|
@@ -3713,6 +3764,87 @@ fn runDustTest(
     }
 }
 
+/// XIV — DUSK's own smoke test, `--dust-test`'s twin: the DEFAULT PATCH
+/// (AFTERGLOW — the built-in morph table at morph 0, a saw) through a
+/// real slot with no song, no project and no device in the way. The
+/// script is the same arpeggio with a held tail, plus a morph sweep on
+/// the last note so the one gesture IT cannot make is in the render.
+fn runDuskTest(allocator: std.mem.Allocator, maybe_wav: ?[]const u8) !void {
+    var bank: [duskm.PATCHES]duskm.Patch = @splat(duskm.defaultPatch());
+    const rack = try allocator.create(duskrack.DuskRack);
+    defer allocator.destroy(rack);
+    rack.* = duskrack.DuskRack.init(SAMPLE_RATE, allocator);
+    defer rack.deinit();
+    rack.buildSets(&bank, &.{}); // no song: every K## is the built-in
+    try rack.arm(0, &bank, 0);
+    rack.enabled.store(true, .release);
+
+    // C-4 E-4 G-4 C-5, then let the last one ring; the tail MORPHS
+    const script = [_]u8{ 49, 53, 56, 61 };
+    const step_frames: usize = SAMPLE_RATE / 2; // half a second each
+    const total: usize = step_frames * (script.len + 2);
+
+    if (maybe_wav) |path| {
+        var out: std.ArrayList(f32) = .{};
+        defer out.deinit(allocator);
+        var buf: [2048 * 2]f32 = undefined;
+        var done: usize = 0;
+        var peak: f32 = 0;
+        var next: usize = 0;
+        while (done < total) {
+            if (next < script.len and done >= next * step_frames) {
+                rack.slots[0].pushNoteOn(script[next], 1);
+                next += 1;
+            } else if (next == script.len and done >= (script.len + 1) * step_frames) {
+                rack.slots[0].pushNoteOff(script[script.len - 1]);
+                next += 1;
+            }
+            // THE MORPH KNOB IS LIVE: sweep it over the whole script so
+            // the render carries the synth's own gesture (saw > pulse >
+            // sine on the built-in table)
+            bank[0].morph = @as(f32, @floatFromInt(done)) / @as(f32, @floatFromInt(total));
+            // usize, explicitly: @min with a comptime bound narrows and
+            // n*2 wraps to an empty slice (GOTCHAS § Zig 0.15, seventh)
+            const n: usize = @min(@as(usize, buf.len / 2), total - done);
+            @memset(buf[0 .. n * 2], 0);
+            rack.render(buf[0 .. n * 2], .{});
+            try out.appendSlice(allocator, buf[0 .. n * 2]);
+            for (buf[0 .. n * 2]) |v| peak = @max(peak, @abs(v));
+            done += n;
+        }
+        try wav.writeStereo16(path, SAMPLE_RATE, out.items);
+        const p = &bank[0];
+        std.debug.print(
+            "dusk-test: DUSK1 = K01 \"{s}\" (built-in table, {d} frames x {d}, ADSR {X:0>4})\n" ++
+                "dusk-test: rendered {d:.1}s  peak {d:.3}  -> {s}\n",
+            .{
+                p.nameTrim(),
+                duskm.BUILTIN_FRAMES,
+                duskm.BUILTIN_FLEN,
+                p.adsr,
+                @as(f32, @floatFromInt(total)) / @as(f32, @floatFromInt(SAMPLE_RATE)),
+                peak,
+                path,
+            },
+        );
+        if (peak < 0.01) return error.DuskSilent;
+    } else {
+        audio.active_dusk = rack;
+        defer audio.active_dusk = null;
+        try audio.start(SAMPLE_RATE);
+        defer audio.stop();
+        std.debug.print("dusk-test: playing the default patch — C-4 E-4 G-4 C-5...\n", .{});
+        for (script) |n| {
+            rack.slots[0].pushNoteOn(n, 1);
+            std.Thread.sleep(500 * std.time.ns_per_ms);
+        }
+        std.Thread.sleep(500 * std.time.ns_per_ms);
+        rack.slots[0].pushNoteOff(script[script.len - 1]);
+        std.Thread.sleep(700 * std.time.ns_per_ms);
+        std.debug.print("dusk-test: done\n", .{});
+    }
+}
+
 /// M5 smoke test: reSID + the multispeed frame lanes (50/100/200 Hz),
 /// driven by the hardcoded register test player. With a wav path it runs
 /// headless; without, it plays 6 seconds on the audio device.
@@ -4113,6 +4245,41 @@ fn runBench(allocator: std.mem.Allocator) !void {
             drack.slots[i].pushNoteOn(@intCast(49 + i * 4), 1);
         }
         Stage.line("DUST: 4 slots (12 voices)", Dust.run(drack, frames_total, &buf), frames_total);
+    }
+
+    // ---- DUSK (XIV): the wavetable synth at full spread — all EIGHT
+    // slots armed, each holding notes so release tails stack instances.
+    // The number to read it against is the DUST rows above: this is the
+    // whole point of eight slots being affordable — an oscillator and
+    // an envelope are arithmetic, a reSID is a chip.
+    {
+        var kbank: [duskm.PATCHES]duskm.Patch = @splat(duskm.defaultPatch());
+        const krack = try allocator.create(duskrack.DuskRack);
+        defer allocator.destroy(krack);
+        krack.* = duskrack.DuskRack.init(SAMPLE_RATE, allocator);
+        defer krack.deinit();
+        kbank[0].adsr = 0x00FF; // 24 s tails: the instances pile up
+        krack.buildSets(&kbank, &.{});
+        const Dusk = struct {
+            fn run(d: *duskrack.DuskRack, total: usize, b: []f32) u64 {
+                var t = std.time.Timer.start() catch unreachable;
+                var done: usize = 0;
+                while (done < total) {
+                    const n: usize = @min(@as(usize, b.len / 2), total - done);
+                    @memset(b[0 .. n * 2], 0);
+                    d.render(b[0 .. n * 2], .{});
+                    done += n;
+                }
+                return t.read();
+            }
+        };
+        for (0..sidrig.MAX_DUSK) |i| {
+            try krack.arm(i, &kbank, 0);
+            // four overlapping notes per slot: 32 live instances total
+            for (0..4) |k| krack.slots[i].noteOn(@intCast(40 + i * 3 + k * 5), 1);
+        }
+        krack.enabled.store(true, .release);
+        Stage.line("DUSK: 8 slots, 32 instances", Dusk.run(krack, frames_total, &buf), frames_total);
     }
 
     std.debug.print("\nbench: every armed stage is the REAL code path the mixer runs.\n", .{});
@@ -5617,7 +5784,7 @@ fn soloCount(sess: *const Session) usize {
 fn glanceChanSolo(sess: *Session, st: *hud.State, ch: u8) void {
     sess.solo_chans ^= @as(u64, 1) << @intCast(ch);
     publishMixMasks(sess);
-    var lb: [4]u8 = undefined;
+    var lb: [5]u8 = undefined;
     var msg: [72]u8 = undefined;
     const n = soloCount(sess);
     st.setStatus(std.fmt.bufPrint(&msg, "SOLO {s} {s} ({d} soloed{s})", .{
@@ -5719,7 +5886,7 @@ fn muteChanStrip(
     const m = sess.module orelse return;
     const on = m.chan_pan[chan] & ordedit.PAN_MUTE_BIT == 0;
     applyChanFieldByChan(sess, st, player_inst, chan, .mute, @intFromBool(on));
-    var lb: [4]u8 = undefined;
+    var lb: [5]u8 = undefined;
     var msg: [72]u8 = undefined;
     st.setStatus(std.fmt.bufPrint(&msg, "{s} {s} (the .it's own bit)", .{
         st.rig.label(chan, &lb),
@@ -5891,7 +6058,7 @@ fn fxNav(sess: *Session, st: *hud.State, player_inst: ?*pl.Player, k: anytype) b
     const cur = fxview.cursorOf(st);
     const act = fxedit.key(cur, ctx, vals, ek) orelse return false;
     var msg: [96]u8 = undefined;
-    var lb: [4]u8 = undefined;
+    var lb: [5]u8 = undefined;
     switch (act) {
         .moved => {},
         .sends => |sv| {
@@ -6039,11 +6206,12 @@ fn publishFxGlances(sess: *Session, st: *hud.State) void {
     st.fx_meter_out = sess.fx_meter_out;
 }
 
-fn sendStripName(st: *const hud.State, ref: dsp.SendRef, buf: *[4]u8) []const u8 {
+fn sendStripName(st: *const hud.State, ref: dsp.SendRef, buf: *[5]u8) []const u8 {
     return switch (ref) {
         .chan => |c| st.rig.label(c, buf),
         .chip => |c| std.fmt.bufPrint(buf, "SID{d}", .{c + 1}) catch "SID",
-        .dust => |s| std.fmt.bufPrint(buf, "SYN{d}", .{s + 1}) catch "SYN",
+        // the s93 rename: the tracks wear the synth's own name
+        .dust => |s| std.fmt.bufPrint(buf, "DUST{d}", .{s + 1}) catch "DUST",
         .it_sum => "IT SUM",
     };
 }
@@ -6101,7 +6269,7 @@ fn mixerNav(
         .chip_pan = pans,
     };
     const act = mixedit.key(&st.mix_cur, ctx, vals, ek) orelse return false;
-    var lb: [4]u8 = undefined;
+    var lb: [5]u8 = undefined;
     var msg: [72]u8 = undefined;
     switch (act) {
         // the scroll-follow moved to `mixerview.clampMixScroll` and runs
@@ -6380,7 +6548,7 @@ fn toggleChanMute(
         m.chan_pan[chan] & 128 != 0;
     applyChanFieldByChan(sess, st, player_inst, chan, .mute, if (was) 0 else 1);
     const sd = sess.rig.locOf(@intCast(chan)) != null;
-    var lb: [4]u8 = undefined;
+    var lb: [5]u8 = undefined;
     var msg: [72]u8 = undefined;
     st.setStatus(std.fmt.bufPrint(&msg, "{s} {s} ({s})", .{
         st.rig.label(@intCast(chan), &lb),
@@ -7290,6 +7458,13 @@ fn insNav(
             dustedit.refocus(&st.dust_ed, patch);
             return true;
         }
+        // XIV — a K## opens DUSK's faces (the same chain: a new editor
+        // that is not in it is handed back to the list forever — s83)
+        if (duskTarget(sess, st)) |patch| {
+            st.ins_focus = .editor;
+            duskedit.refocus(&st.dusk_ed, patch);
+            return true;
+        }
     }
     // M27: every walk is INSIDE the section on screen — its first slot
     // to its virtual button row.
@@ -7383,6 +7558,7 @@ fn rackSecReceipt(st: *hud.State, sec: hud.RackSec) void {
             .pool => "S## SID POOL",
             .bank => "W## SWM BANK",
             .dust => "D## DUST PATCHES",
+            .dusk => "K## DUSK PATCHES",
         },
         st.secUsed(sec),
         st.secShown(sec),
@@ -7586,6 +7762,10 @@ fn insKillNotes(
     if (sess.dust) |d| {
         for (&d.slots) |*sl| sl.pushAllOff();
     }
+    // ... and every DUSK slot (XIV), the same list
+    if (sess.dusk) |d| {
+        for (&d.slots) |*sl| sl.pushAllOff();
+    }
     @memset(jam_hold, 0);
     st.setStatus("notes off");
 }
@@ -7705,7 +7885,7 @@ fn swiAddInstrument(
         };
     }
 
-    transportStop(rig, sess.player_inst, sess.sw_player, sess.dust);
+    transportStop(rig, sess.player_inst, sess.sw_player, sess.dust, sess.dusk);
     if (audio_ok.*) audio.stop();
     teardownGraph(allocator, sess, engine, rig, sid_ok);
     // WHERE IT LANDED — the FIRST BLANK slot in either home (VIII.3b),
@@ -8283,6 +8463,16 @@ fn selectFirstDust(st: *hud.State, face: dustedit.Face) void {
     st.noteInsSelection();
 }
 
+/// XIV — the --dusk-face twin's landing.
+fn selectFirstDusk(st: *hud.State, face: duskedit.Face) void {
+    if (!st.secExists(.dusk)) return;
+    st.selectSlot(st.secBase(.dusk));
+    st.ins_focus = .editor;
+    st.dusk_ed = .{ .face = face, .zone = .fields };
+    if (st.dusk_bank.len > 0) duskedit.refocus(&st.dusk_ed, &st.dusk_bank[0]);
+    st.noteInsSelection();
+}
+
 fn selectFirstInstrument(st: *hud.State, sub: insedit.SubPage) void {
     if (st.itInsCount() == 0) return;
     st.ins_sel = 0;
@@ -8701,6 +8891,13 @@ fn dustTarget(sess: *Session, st: *const hud.State) ?*dustm.Patch {
     return &sess.dust_bank[di];
 }
 
+/// XIV — the K## the rack cursor names, or null off the section.
+fn duskTarget(sess: *Session, st: *const hud.State) ?*duskm.Patch {
+    const ki = st.duskSelIdx() orelse return null;
+    if (ki >= duskm.PATCHES) return null;
+    return &sess.dusk_bank[ki];
+}
+
 /// A table's whole image — the clock followed by its steps — for the
 /// structural records. The bytes are the structs verbatim (in-process
 /// only, the `RackDel.obj` convention).
@@ -8957,9 +9154,9 @@ fn dustEditChar(
         if (n >= 1 and n <= sidrig.MAX_DUST) {
             if (st.rig.dustOn(n - 1)) {
                 dustSlotSet(sess, st, n - 1);
-            } else st.setStatus(std.fmt.bufPrint(&sbuf, "SYN{d} is parked - " ++
+            } else st.setStatus(std.fmt.bufPrint(&sbuf, "DUST{d} is parked - " ++
                 "SETUP on the project page arms it", .{n}) catch "parked");
-        } else st.setStatus("the SYN slots are 1-4");
+        } else st.setStatus("the DUST slots are 1-4");
         return true;
     }
     // 'f' follows the playhead on the cursor's column (§6.2), and it is
@@ -9064,12 +9261,12 @@ fn dustSlotStep(sess: *Session, st: *hud.State, dir: i32) bool {
         if (st.rig.dustOn(@intCast(next))) break;
     } else {
         if (st.rig.dustCount() <= 1)
-            st.setStatus(std.fmt.bufPrint(&sbuf, "SYN{d} is the only armed slot - " ++
+            st.setStatus(std.fmt.bufPrint(&sbuf, "DUST{d} is the only armed slot - " ++
                 "SETUP on the project page arms more", .{
                 @as(usize, st.dust_slot) + 1,
             }) catch "one armed slot")
         else
-            st.setStatus(std.fmt.bufPrint(&sbuf, "SYN{d} - no armed slot further " ++
+            st.setStatus(std.fmt.bufPrint(&sbuf, "DUST{d} - no armed slot further " ++
                 "{s}", .{
                 @as(usize, st.dust_slot) + 1,
                 @as([]const u8, if (dir < 0) "left" else "right"),
@@ -9090,12 +9287,12 @@ fn dustSlotSet(sess: *Session, st: *hud.State, slot: usize) void {
     if (st.secExists(.dust)) st.selectSlot(st.secBase(.dust) + pi);
     st.ins_focus = .editor; // the faces stay under the cursor
     const nm = sess.dust_bank[pi].nameTrim();
-    st.setStatus(std.fmt.bufPrint(&sbuf, "SYN{d} - the faces show D{X:0>2}{s}{s}, SPACE sounds this slot", .{
+    st.setStatus(std.fmt.bufPrint(&sbuf, "DUST{d} - the faces show D{X:0>2}{s}{s}, SPACE sounds this slot", .{
         @as(usize, st.dust_slot) + 1,
         pi + 1,
         @as([]const u8, if (nm.len > 0) " " else ""),
         nm,
-    }) catch "the SYN slot");
+    }) catch "the DUST slot");
 }
 
 /// SPACE on the D## editor: play the patch ON THE SELECTED SLOT. There
@@ -9110,7 +9307,7 @@ fn dustTestNote(sess: *Session, st: *hud.State, jam_hold: *[96]u64) void {
     };
     const slot = st.dust_slot;
     if (slot >= sidrig.MAX_DUST or !rack.on[slot]) {
-        st.setStatus("SYN slot parked - arm one in SETUP to hear a patch");
+        st.setStatus("DUST slot parked - arm one in SETUP to hear a patch");
         return;
     }
     const swn = jamNoteVal(st.jam_octave, 0);
@@ -9121,6 +9318,249 @@ fn dustTestNote(sess: *Session, st: *hud.State, jam_hold: *[96]u64) void {
 /// The scratch patch every reducer call writes into (1.4 KB — too big
 /// for a return value, and only ever touched from the UI thread).
 var dust_scratch: dustm.Patch = .{};
+
+// ------------------------------------------------------------ DUSK (XIV)
+
+var dusk_scratch: duskm.Patch = .{};
+
+/// Publish one K## edit into the live patch and record it — dustApply's
+/// contract one bank over, plus the one thing DUST never needed: a
+/// STRUCTURAL edit (`sample`/`frame_len`) owns frame MEMORY, so the
+/// store returns true and the caller runs the device-stopped cycle
+/// (`wireDusk` rebuilds the sets inside `buildGraph`).
+fn duskApply(sess: *Session, st: *hud.State, out: *const duskm.Patch, what: duskedit.What) bool {
+    const ki = st.duskSelIdx() orelse return false;
+    const live = duskTarget(sess, st) orelse return false;
+    // THE ENGINE GATE (A39's law, one bank over): LEFT ALONE means not
+    // edited either — a v1 store would mangle fields a newer DUSK means
+    // differently, then save the mangling.
+    if (live.engine != duskm.ENGINE_DUSK_V1) {
+        var ebuf: [96]u8 = undefined;
+        st.setStatus(std.fmt.bufPrint(
+            &ebuf,
+            "K{X:0>2} RIDES ENGINE v{d} - THIS DUET PLAYS v1: PATCH KEPT AS-IS, NOT EDITED",
+            .{ ki + 1, live.engine },
+        ) catch "UNKNOWN ENGINE - PATCH KEPT AS-IS, NOT EDITED");
+        return false;
+    }
+    const sc = undo.Scope{ .dusk = @intCast(ki) };
+    switch (what) {
+        .name => {
+            sess.undo.push(
+                sc,
+                .du_name,
+                .{ .blob = live.nameTrim() },
+                .{ .blob = out.nameTrim() },
+                undoRun(st),
+            );
+            live.name = out.name;
+            return false;
+        },
+        .field => |f| {
+            sess.undo.push(
+                sc,
+                .{ .du_field = @intFromEnum(f) },
+                .{ .word = @bitCast(duskedit.value(live, f)) },
+                .{ .word = @bitCast(duskedit.value(out, f)) },
+                undoRun(st),
+            );
+            duskedit.store(live, f, duskedit.value(out, f));
+            sess.dirty = true;
+            st.dirty = true;
+            return duskedit.structural(f);
+        },
+    }
+}
+
+/// Run a reducer Action: apply + record, and when the store moved the
+/// frame memory's inputs, the device-stopped cycle right behind it —
+/// so the next note plays the sample the field now names.
+fn duskAct(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    engine: *sid_eng.SidEngine,
+    rig: *swrig.SidRig,
+    sid_ok: bool,
+    audio_ok: *bool,
+    out: *const duskm.Patch,
+    act: duskedit.Action,
+) bool {
+    switch (act) {
+        .write => |what| {
+            if (duskApply(sess, st, out, what)) {
+                if (audio_ok.*) audio.stop();
+                teardownGraph(allocator, sess, engine, rig, sid_ok);
+                buildGraph(allocator, sess, engine, rig, sid_ok) catch {
+                    teardownGraph(allocator, sess, engine, rig, sid_ok);
+                };
+                if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
+                    audio_ok.* = false;
+                };
+            }
+            return true;
+        },
+        .refuse => |why| {
+            st.setStatusImportant(why);
+            return true;
+        },
+        .pass => return false,
+    }
+}
+
+/// One printable key inside the K## editor.
+fn duskEditChar(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    engine: *sid_eng.SidEngine,
+    rig: *swrig.SidRig,
+    sid_ok: bool,
+    audio_ok: *bool,
+    player_inst: ?*pl.Player,
+    jam_hold: *[96]u64,
+    ch: u8,
+    shift: bool,
+) bool {
+    _ = player_inst;
+    const patch = duskTarget(sess, st) orelse return false;
+    if (ch == ' ' and shift) {
+        // handled by the caller's insKillNotes road via the rack chain;
+        // consumed here so the piano never sees SHIFT+SPACE
+        return false;
+    }
+    // THE CHIP TAKES ITS NUMBER TYPED (the DUST rule): a digit picks
+    // the armed slot; one that names nothing is CONSUMED with the
+    // reason.
+    if (st.dusk_ed.zone == .syn and ch >= '0' and ch <= '9') {
+        var sbuf: [96]u8 = undefined;
+        const n: usize = ch - '0';
+        if (n >= 1 and n <= sidrig.MAX_DUSK) {
+            if (st.rig.duskOn(n - 1)) {
+                duskSlotSet(sess, st, n - 1);
+            } else st.setStatus(std.fmt.bufPrint(&sbuf, "DUSK{d} is parked - " ++
+                "SETUP on the project page arms it", .{n}) catch "parked");
+        } else st.setStatus("the DUSK slots are 1-8");
+        return true;
+    }
+    if (ch == ' ') {
+        duskTestNote(sess, st, jam_hold);
+        return true;
+    }
+    return duskAct(allocator, sess, st, engine, rig, sid_ok, audio_ok, &dusk_scratch, duskedit.key(&st.dusk_ed, patch, &dusk_scratch, ch));
+}
+
+/// The K## editor's navigation and value keys.
+fn duskEditNav(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    engine: *sid_eng.SidEngine,
+    rig: *swrig.SidRig,
+    sid_ok: bool,
+    audio_ok: *bool,
+    k: anytype,
+) bool {
+    const patch = duskTarget(sess, st) orelse return false;
+    switch (k.type) {
+        .Escape => st.ins_focus = .rack,
+        .Left => if (!duskedit.moveHoriz(&st.dusk_ed, -1)) {
+            st.ins_focus = .rack;
+        },
+        .Right => _ = duskedit.moveHoriz(&st.dusk_ed, 1),
+        .Up => if (!duskedit.moveVert(&st.dusk_ed, -1)) {
+            st.ins_focus = .rack;
+        },
+        .Down => _ = duskedit.moveVert(&st.dusk_ed, 1),
+        // LSDJ everywhere; on the strip SHIFT+LEFT/RIGHT is THE SLOT
+        // SELECTOR itself (the DUST rule, one bank over)
+        .ShiftLeft => {
+            if (st.dusk_ed.zone == .strip or st.dusk_ed.zone == .syn)
+                return duskSlotStep(sess, st, -1);
+            return duskAct(allocator, sess, st, engine, rig, sid_ok, audio_ok, &dusk_scratch, duskedit.nudge(&st.dusk_ed, patch, &dusk_scratch, -1, false));
+        },
+        .ShiftRight => {
+            if (st.dusk_ed.zone == .strip or st.dusk_ed.zone == .syn)
+                return duskSlotStep(sess, st, 1);
+            return duskAct(allocator, sess, st, engine, rig, sid_ok, audio_ok, &dusk_scratch, duskedit.nudge(&st.dusk_ed, patch, &dusk_scratch, 1, false));
+        },
+        .ShiftUp => return duskAct(allocator, sess, st, engine, rig, sid_ok, audio_ok, &dusk_scratch, duskedit.nudge(&st.dusk_ed, patch, &dusk_scratch, 1, true)),
+        .ShiftDown => return duskAct(allocator, sess, st, engine, rig, sid_ok, audio_ok, &dusk_scratch, duskedit.nudge(&st.dusk_ed, patch, &dusk_scratch, -1, true)),
+        .Enter => {
+            if (st.dusk_ed.zone == .strip or st.dusk_ed.zone == .syn) {
+                _ = duskedit.moveVert(&st.dusk_ed, 1); // step into the face
+                return true;
+            }
+            return false;
+        },
+        .Backspace => return duskAct(allocator, sess, st, engine, rig, sid_ok, audio_ok, &dusk_scratch, duskedit.backspace(&st.dusk_ed, patch, &dusk_scratch)),
+        .Home => {
+            st.dusk_ed.cur = 0;
+            duskedit.refocus(&st.dusk_ed, patch);
+        },
+        else => return false,
+    }
+    return true;
+}
+
+/// The DUSK slot selector's SHIFT+arrows walk (the DUST law).
+fn duskSlotStep(sess: *Session, st: *hud.State, dir: i32) bool {
+    var sbuf: [96]u8 = undefined;
+    const cap: i32 = @intCast(sidrig.MAX_DUSK);
+    var next: i32 = @as(i32, st.dusk_slot) + dir;
+    while (next >= 0 and next < cap) : (next += dir) {
+        if (st.rig.duskOn(@intCast(next))) break;
+    } else {
+        if (st.rig.duskCount() <= 1)
+            st.setStatus(std.fmt.bufPrint(&sbuf, "DUSK{d} is the only armed slot - " ++
+                "SETUP on the project page arms more", .{
+                @as(usize, st.dusk_slot) + 1,
+            }) catch "one armed slot")
+        else
+            st.setStatus(std.fmt.bufPrint(&sbuf, "DUSK{d} - no armed slot further " ++
+                "{s}", .{
+                @as(usize, st.dusk_slot) + 1,
+                @as([]const u8, if (dir < 0) "left" else "right"),
+            }) catch "the end of the armed slots");
+        return true;
+    }
+    duskSlotSet(sess, st, @intCast(next));
+    return true;
+}
+
+/// Land the DUSK selector on an ARMED slot; the faces follow.
+fn duskSlotSet(sess: *Session, st: *hud.State, slot: usize) void {
+    var sbuf: [96]u8 = undefined;
+    st.dusk_slot = @intCast(slot);
+    const pi: usize = @min(st.rig.dusk[slot].patch, duskm.PATCHES - 1);
+    if (st.secExists(.dusk)) st.selectSlot(st.secBase(.dusk) + pi);
+    st.ins_focus = .editor; // the faces stay under the cursor
+    const nm = sess.dusk_bank[pi].nameTrim();
+    st.setStatus(std.fmt.bufPrint(&sbuf, "DUSK{d} - the faces show K{X:0>2}{s}{s}, SPACE sounds this slot", .{
+        @as(usize, st.dusk_slot) + 1,
+        pi + 1,
+        @as([]const u8, if (nm.len > 0) " " else ""),
+        nm,
+    }) catch "the DUSK slot");
+}
+
+/// SPACE on the K## editor: play the patch ON THE SELECTED SLOT — the
+/// slot selector IS the jam (the §6.1 law, one bank over).
+fn duskTestNote(sess: *Session, st: *hud.State, jam_hold: *[96]u64) void {
+    const ki = st.duskSelIdx() orelse return;
+    const rack = sess.dusk orelse {
+        st.setStatus("no DUSK slot is armed - the PROJECT page's SETUP table arms one");
+        return;
+    };
+    const slot = st.dusk_slot;
+    if (slot >= sidrig.MAX_DUSK or !rack.on[slot]) {
+        st.setStatus("DUSK slot parked - arm one in SETUP to hear a patch");
+        return;
+    }
+    const swn = jamNoteVal(st.jam_octave, 0);
+    rack.slots[slot].pushNoteOn(itJamNote(swn), @intCast(ki + 1));
+    jam_hold[swn] = st.frame_no + TEST_NOTE_FRAMES;
+}
 
 /// The rack's `[+I##]` button, first half: OPEN THE PICKER (m64, the
 /// VIII refinements). *"It shall pick the FIRST EMPTY instrument. And
@@ -9187,7 +9627,7 @@ fn itiSeedCommit(
         const cut = raw[0..@min(raw.len, 25)];
         break :blk if (itf.nameIsBlank(cut)) "" else cut;
     };
-    transportStop(rig, sess.player_inst, sess.sw_player, sess.dust);
+    transportStop(rig, sess.player_inst, sess.sw_player, sess.dust, sess.dusk);
     if (audio_ok.*) audio.stop();
     teardownGraph(allocator, sess, engine, rig, sid_ok);
     const n = m.appendInstrument(sname, smp) catch |err| blk: {
@@ -9238,7 +9678,7 @@ fn seedInstruments(
     var buf: [96]u8 = undefined;
     const m = sess.module orelse return;
     if (m.sampleCount() == 0 or m.instrumentCount() != 0) return;
-    transportStop(rig, sess.player_inst, sess.sw_player, sess.dust);
+    transportStop(rig, sess.player_inst, sess.sw_player, sess.dust, sess.dusk);
     if (audio_ok.*) audio.stop();
     teardownGraph(allocator, sess, engine, rig, sid_ok);
     var made: usize = 0;
@@ -9278,7 +9718,7 @@ fn itiDuplicate(
     var buf: [96]u8 = undefined;
     const idx = st.itiSelIdx() orelse return;
     const m = sess.module orelse return;
-    transportStop(rig, sess.player_inst, sess.sw_player, sess.dust);
+    transportStop(rig, sess.player_inst, sess.sw_player, sess.dust, sess.dusk);
     if (audio_ok.*) audio.stop();
     teardownGraph(allocator, sess, engine, rig, sid_ok);
     const n = m.duplicateInstrument(idx) catch |err| blk: {
@@ -9334,7 +9774,7 @@ fn smpDuplicate(
         return;
     }
 
-    transportStop(rig, sess.player_inst, sess.sw_player, sess.dust);
+    transportStop(rig, sess.player_inst, sess.sw_player, sess.dust, sess.dusk);
     if (audio_ok.*) audio.stop();
     teardownGraph(allocator, sess, engine, rig, sid_ok);
     const n = m.duplicateSample(idx) catch |err| blk: {
@@ -9864,7 +10304,7 @@ fn rackDeleteVerb(
     defer allocator.free(pkg);
     const d = undo.RackDel.unpack(pkg) orelse return;
 
-    transportStop(rig, sess.player_inst, sess.sw_player, sess.dust);
+    transportStop(rig, sess.player_inst, sess.sw_player, sess.dust, sess.dusk);
     if (audio_ok.*) audio.stop();
     teardownGraph(allocator, sess, engine, rig, sid_ok);
     const shifted = rackDelApply(allocator, sess, st, &d);
@@ -10063,6 +10503,14 @@ fn jamPianoOn(
                 return;
             }
         }
+        // XIV: a DUSK column's jam plays ITS slot, the same law
+        if (st.duskSlotOf(st.cursor_chan)) |slot| {
+            if (sess.dusk) |rack| {
+                rack.slots[slot].pushNoteOn(itJamNote(swn), 0);
+                if (!kitty) jam_hold[swn] = st.frame_no + 20;
+                return;
+            }
+        }
     } else if (st.dustSelIdx()) |di| {
         if (sess.dust) |rack| {
             const slot = st.dust_slot;
@@ -10074,7 +10522,19 @@ fn jamPianoOn(
         }
         // a D## with no armed slot behind it: say so rather than
         // swallowing the key (the receipt names the road that works)
-        st.setStatus("no SYN slot armed - the PROJECT page's SETUP table arms one");
+        st.setStatus("no DUST slot armed - the PROJECT page's SETUP table arms one");
+        return;
+    } else if (st.duskSelIdx()) |ki| {
+        // XIV: a K## row is playable the same way, on the DUSK selector
+        if (sess.dusk) |rack| {
+            const slot = st.dusk_slot;
+            if (slot < sidrig.MAX_DUSK and rack.on[slot]) {
+                rack.slots[slot].pushNoteOn(itJamNote(swn), @intCast(ki + 1));
+                if (!kitty) jam_hold[swn] = st.frame_no + 20;
+                return;
+            }
+        }
+        st.setStatus("no DUSK slot armed - the PROJECT page's SETUP table arms one");
         return;
     }
     if (itJamIns(st)) |ins_code| {
@@ -10114,6 +10574,15 @@ fn previewEntry(
         .syn => {
             const rack = sess.dust orelse return;
             const slot = st.dustSlotOf(chan) orelse return;
+            rack.slots[slot].pushNoteOn(it_note, 0); // 0 = the slot's own patch
+            if (hold) |hf| jam_hold[swn] = st.frame_no + hf;
+        },
+        // XIV — the same law, one bank over: the cursor's DUSK column
+        // names the slot, and the jam sounds it (release tails ring
+        // through their own amp ADSR, so a held key is real).
+        .dusk => {
+            const rack = sess.dusk orelse return;
+            const slot = st.duskSlotOf(chan) orelse return;
             rack.slots[slot].pushNoteOn(it_note, 0); // 0 = the slot's own patch
             if (hold) |hf| jam_hold[swn] = st.frame_no + hf;
         },
@@ -10269,6 +10738,8 @@ fn undoScope(st: *const hud.State) ?undo.Scope {
             // every one of its slots would otherwise read as the rack's
             // own virtual button row.
             if (st.dustSelIdx()) |i| return .{ .dust = @intCast(i) };
+            // XIV — a DUSK patch, the same rule one bank over
+            if (st.duskSelIdx()) |i| return .{ .dusk = @intCast(i) };
             // what the rack cursor NAMES decides, exactly as it decides
             // which of the three editors the keys reach. The BUTTON ROW
             // (and an empty rack) is the LIST's own stop, so it names
@@ -11148,6 +11619,39 @@ fn applyUndoRecord(
             }
             st.dirty = true;
         },
+        // DUSK (XIV): the D## shape one bank over — the `du_*` classes
+        // are SCOPE-RELATIVE, so a `du_field` ordinal here is a
+        // `duskedit.Field`. A structural field's frame rebuild is the
+        // CALLER's (duskGroupNeedsCycle holds the graph torn down).
+        .dusk => |ki| {
+            if (ki >= duskm.PATCHES) return;
+            const patch = &sess.dusk_bank[ki];
+            if (st.secExists(.dusk)) st.selectSlot(st.secBase(.dusk) + ki);
+            switch (rec.addr) {
+                .du_field => |fi| {
+                    const n_fields = @typeInfo(duskedit.Field).@"enum".fields.len;
+                    if (fi >= n_fields) return;
+                    const f: duskedit.Field = @enumFromInt(fi);
+                    duskedit.store(patch, f, @bitCast(switch (v) {
+                        .word => |w| w,
+                        else => return,
+                    }));
+                    st.dusk_ed.face = .voice;
+                    st.dusk_ed.zone = .fields;
+                    st.dusk_ed.cur = duskedit.indexOf(f);
+                },
+                .du_name => {
+                    const bytes = switch (v) {
+                        .blob => |b| b,
+                        else => return,
+                    };
+                    patch.setName(bytes);
+                    st.dusk_ed.name_len = @intCast(patch.nameTrim().len);
+                },
+                else => return,
+            }
+            st.dirty = true;
+        },
         // THE CHORD TABLE (IV.4): the whole packed table both ways,
         // published into the ACTIVE home (module or session, s37) —
         // LIVE, the chips re-read the buffer every frame. The cursor
@@ -11338,6 +11842,23 @@ fn groupNeedsCycle(recs: []const undo.Record) bool {
     return false;
 }
 
+/// XIV — does this DUSK-scoped group move the FRAME MEMORY's inputs?
+/// A restored `sample`/`frame_len` needs the sets rebuilt, which only
+/// the device-stopped cycle may do (the same reason the edit itself
+/// cycled).
+fn duskGroupNeedsCycle(recs: []const undo.Record) bool {
+    for (recs) |r| {
+        switch (r.addr) {
+            .du_field => |fi| {
+                const n = @typeInfo(duskedit.Field).@"enum".fields.len;
+                if (fi < n and duskedit.structural(@enumFromInt(fi))) return true;
+            },
+            else => {},
+        }
+    }
+    return false;
+}
+
 /// applyUndoGroup, wrapped in the device-stopped cycle when the group
 /// needs one — the same stop → teardown → store → rebuild shape the
 /// edit itself used (applyPatternLength). Callers must refresh their
@@ -11354,11 +11875,12 @@ fn applyUndoGroupCycled(
     recs: []const undo.Record,
     dir: undo.Dir,
 ) void {
-    if (!groupNeedsCycle(recs)) {
+    const dusk_cycle = scope == .dusk and duskGroupNeedsCycle(recs);
+    if (!groupNeedsCycle(recs) and !dusk_cycle) {
         applyUndoGroup(allocator, sess, st, scope, recs, dir);
         return;
     }
-    transportStop(rig, sess.player_inst, sess.sw_player, sess.dust);
+    transportStop(rig, sess.player_inst, sess.sw_player, sess.dust, sess.dusk);
     if (audio_ok.*) audio.stop();
     teardownGraph(allocator, sess, engine, rig, sid_ok);
     applyUndoGroup(allocator, sess, st, scope, recs, dir);
@@ -11438,7 +11960,8 @@ fn sessFileMode(sess: *const Session) hud.FileMode {
         sess.proj != null,
         sess.rig.activeCount() > 0,
         sess.swi_pool.count(),
-        sess.rig.dustCount() > 0, // XIII: an armed slot IS a duet
+        // XIII/XIV: an armed synth slot IS a duet, either engine
+        sess.rig.dustCount() > 0 or sess.rig.duskCount() > 0,
     );
 }
 
@@ -11487,6 +12010,7 @@ fn syncUndoView(sess: *Session, st: *hud.State) void {
     // is READ from the live objects once a frame, the `chords_view`
     // rule — the faces and their dumps then draw from State alone.
     syncDustToState(st, sess);
+    syncDuskToState(st, sess); // XIV: ... and DUSK's, the same rule
     st.syncRackSel(); // M27: the cursor belongs to the section on screen
     // the chord column follows the instrument (s39): a fresh selection
     // whose default-chord byte names a chord shows THAT chord — the
@@ -11575,12 +12099,42 @@ fn insJump(sess: *Session, st: *hud.State) bool {
                 st.rack_btn = 0;
                 st.toggleWork(.instruments);
                 const nm = sess.dust_bank[byte - 1].nameTrim();
-                st.setStatus(std.fmt.bufPrint(&sb, "D{X:0>2}{s}{s} on SYN{d} - TAB back to the pattern", .{
+                st.setStatus(std.fmt.bufPrint(&sb, "D{X:0>2}{s}{s} on DUST{d} - TAB back to the pattern", .{
                     byte,
                     @as([]const u8, if (nm.len > 0) " " else ""),
                     nm,
                     slot + 1,
                 }) catch "jumped to the DUST patch");
+                return true;
+            },
+            // XIV: a DUSK ins is a K## address — the same jump, one
+            // bank over (VII.3 closes over DUSK from birth).
+            .dusk => {
+                if (patedit.fieldAt(.dusk, st.cursor_field) != .ins) return false;
+                var sb: [96]u8 = undefined;
+                const slot = st.duskSlotOf(st.cursor_chan) orelse return false;
+                const byte: u8 = itCellAt(sess, st, t.row).ins;
+                if (byte == 0) return false; // empty: the picker's key
+                if (byte > duskm.PATCHES) {
+                    st.setStatus(std.fmt.bufPrint(&sb, "K{X:0>2}: the DUSK bank ends at " ++
+                        "K{X:0>2} - every patch lives in the .zon's own 32", .{
+                        byte, duskm.PATCHES,
+                    }) catch "past the DUSK bank");
+                    return true;
+                }
+                if (!st.secExists(.dusk)) return false;
+                st.dusk_slot = @intCast(slot);
+                st.selectSlot(st.secBase(.dusk) + byte - 1);
+                st.ins_focus = .rack;
+                st.rack_btn = 0;
+                st.toggleWork(.instruments);
+                const nm = sess.dusk_bank[byte - 1].nameTrim();
+                st.setStatus(std.fmt.bufPrint(&sb, "K{X:0>2}{s}{s} on DUSK{d} - TAB back to the pattern", .{
+                    byte,
+                    @as([]const u8, if (nm.len > 0) " " else ""),
+                    nm,
+                    slot + 1,
+                }) catch "jumped to the DUSK patch");
                 return true;
             },
         },
@@ -12283,6 +12837,13 @@ const Session = struct {
     /// when a slot is actually armed. BORN UNARMED means born
     /// UNALLOCATED too.
     dust: ?*dustrack.DustRack = null,
+    /// XIV — DUSK's K## bank, the same live-read contract as DUST's
+    /// bank one field up (THE STALE JAM: the audio thread reads THIS
+    /// array through a pointer, never a copy).
+    dusk_bank: [duskm.PATCHES]duskm.Patch = @splat(duskm.defaultPatch()),
+    /// ... and the frame-memory side, heap-allocated on first arm like
+    /// the DUST rack. BORN UNARMED means born UNALLOCATED.
+    dusk: ?*duskrack.DuskRack = null,
     /// THE UNDO HISTORY (session 23), one logical stack per TARGET. It
     /// belongs to the session and not to hud.State because it is about
     /// the DOCUMENT, not the view — and because a headless dump builds
@@ -12540,6 +13101,10 @@ fn buildGraph(
     // which is the born-unarmed law made structural rather than
     // promised.
     try wireDust(allocator, sess);
+    // XIV — DUSK: the wavetable synth's slots, the same cycle. The
+    // frame memory (mips-to-be) is rebuilt here too, because this is
+    // the one place the audio thread is guaranteed not to be reading.
+    try wireDusk(allocator, sess);
     // M17: the whole audio graph joins the room — the engine's chip
     // faders and the MASTER chain read the same Room the player does,
     // and the callback runs the chain after both renderers.
@@ -12599,6 +13164,57 @@ fn adoptDustBank(sess: *Session, bank: []const dustm.Patch) void {
     for (bank, 0..) |p, i| {
         if (i >= dustm.PATCHES) break;
         sess.dust_bank[i] = p;
+    }
+}
+
+/// XIV — TAKE A PROJECT'S K## BANK (adoptDustBank's contract, one bank
+/// over: absence = 32 default patches, never a pointer into the arena).
+fn adoptDuskBank(sess: *Session, bank: []const duskm.Patch) void {
+    sess.dusk_bank = @splat(duskm.defaultPatch());
+    for (bank, 0..) |p, i| {
+        if (i >= duskm.PATCHES) break;
+        sess.dusk_bank[i] = p;
+    }
+}
+
+/// XIV — ARM THE DUSK SLOTS the rig asks for, park the rest, and
+/// REBUILD THE FRAME MEMORY. Runs inside the device-stopped cycle —
+/// `buildSets` allocates and swaps the descriptors sounding notes read,
+/// neither of which the audio thread may witness. The rack is allocated
+/// on first arm and kept for the session (the DUST rack's rule).
+fn wireDusk(allocator: std.mem.Allocator, sess: *Session) !void {
+    const want = sess.rig.duskCount() > 0;
+    if (want and sess.dusk == null) {
+        const r = allocator.create(duskrack.DuskRack) catch return;
+        r.* = duskrack.DuskRack.init(SAMPLE_RATE, allocator);
+        sess.dusk = r;
+    }
+    const rack = sess.dusk orelse return;
+    // the frames: every K## resolved against the LIVE sample bank, on
+    // the one road where the swap is safe. A session with no module
+    // still gets the built-in table (sample $00 needs no bank).
+    rack.buildSets(
+        &sess.dusk_bank,
+        if (sess.module) |m| m.samples else &.{},
+    );
+    for (0..sidrig.MAX_DUSK) |s| {
+        if (sess.rig.dusk[s].on) {
+            rack.arm(s, &sess.dusk_bank, sess.rig.dusk[s].patch) catch rack.park(s);
+        } else rack.park(s);
+    }
+    rack.enabled.store(rack.anyOn(), .release);
+    // the player points at the pure slots and renders the rack inside
+    // its own spans (dust's contract, one synth over)
+    if (sess.player_inst) |p| {
+        for (0..sidrig.MAX_DUSK) |s|
+            p.dusk[s] = if (rack.on[s]) &rack.slots[s] else null;
+        p.dusk_mask = sess.rig.duskMask();
+        if (rack.anyOn()) {
+            p.dusk_render_fn = duskrack.DuskRack.renderFn;
+            p.dusk_render_ctx = rack;
+        } else {
+            p.dusk_render_fn = null;
+        }
     }
 }
 
@@ -12681,6 +13297,12 @@ fn teardownGraph(
     // its instances are re-armed by the next `wireDust`, and nothing
     // may render between the two.
     if (sess.dust) |d| {
+        d.enabled.store(false, .release);
+        d.resetAll();
+    }
+    // XIV: DUSK's pools go silent the same way; the rack survives, the
+    // next wireDusk re-arms and rebuilds the frames.
+    if (sess.dusk) |d| {
         d.enabled.store(false, .release);
         d.resetAll();
     }
@@ -13438,7 +14060,7 @@ fn applyImportSample(
         return;
     }
 
-    transportStop(rig, sess.player_inst, sess.sw_player, sess.dust);
+    transportStop(rig, sess.player_inst, sess.sw_player, sess.dust, sess.dusk);
     if (audio_ok.*) audio.stop();
     teardownGraph(allocator, sess, engine, rig, sid_ok);
     const n = m.importSample(from) catch |err| blk: {
@@ -13528,7 +14150,7 @@ fn dropCoplayGuest(
 ) void {
     if (sess.module == null or sess.sw_module == null) return;
     const drop_it = sess.coplay_guest == .it;
-    transportStop(rig, sess.player_inst, sess.sw_player, sess.dust);
+    transportStop(rig, sess.player_inst, sess.sw_player, sess.dust, sess.dusk);
     if (audio_ok.*) audio.stop();
     teardownGraph(allocator, sess, engine, rig, sid_ok);
     if (drop_it) dropItHalf(allocator, sess) else dropSwmHalf(allocator, sess);
@@ -13736,7 +14358,7 @@ fn applyOpen(
     var released: ?[]const u8 = null; // X.4: the half this open let go
     var imp_rate: u32 = 0;
     var imp_stereo = false;
-    transportStop(rig, sess.player_inst, sess.sw_player, sess.dust);
+    transportStop(rig, sess.player_inst, sess.sw_player, sess.dust, sess.dusk);
     if (audio_ok.*) audio.stop();
     teardownGraph(allocator, sess, engine, rig, sid_ok);
 
@@ -13852,11 +14474,13 @@ fn applyOpen(
                 sess.chords = sess.chords_buf[0..np.chords_len];
                 swmod.computeChordBases(sess.chords, &sess.chord_bases);
                 adoptDustBank(sess, np.dust_bank); // XIII.b
+                adoptDuskBank(sess, np.dusk_bank); // XIV
             } else {
                 sess.room = .{};
                 sess.sid_mute = 0;
                 sess.export_cfg = .{};
                 sess.dust_bank = @splat(dustm.defaultPatch());
+                sess.dusk_bank = @splat(duskm.defaultPatch());
             }
             _ = sess.room_gen.fetchAdd(1, .release);
             sess.module = new_mod;
@@ -14019,6 +14643,8 @@ fn saveProjectFiles(
     /// XIII.b — DUST's patch bank. Only non-blank patches reach the
     /// file; an empty slice writes nothing at all.
     dust_bank: []const dustm.Patch,
+    /// XIV — DUSK's K## bank, the same contract.
+    dusk_bank: []const duskm.Patch,
     zon_path: []const u8,
     it_path: []const u8,
 ) !void {
@@ -14090,6 +14716,7 @@ fn saveProjectFiles(
         .bounce = bounce,
         .chords = chords,
         .dust_bank = dust_bank,
+        .dusk_bank = dusk_bank,
         .header = if (old) |o| project.leadingComment(o) else "",
     });
 }
@@ -14410,6 +15037,7 @@ fn applySave(
         sess.export_cfg,
         sess.chords,
         &sess.dust_bank, // XIII.b — the patches, non-blank ones only
+        &sess.dusk_bank, // XIV — the K## bank, same contract
         zon_path,
         it_path,
     ) catch |err| {
@@ -14508,6 +15136,7 @@ fn syncRigToState(st: *hud.State, sess: *const Session) void {
     st.rig = sess.rig;
     st.sid_mask = st.rig.sdMask();
     st.syn_mask = st.rig.dustMask(); // XIII: the armed DUST slots' columns
+    st.dusk_mask = st.rig.duskMask(); // XIV: ... and the armed DUSK slots'
     st.sid_voice_chan = @splat(@splat(sidrig.UNBOUND));
     if (sess.module != null) {
         for (st.rig.chips, 0..) |c, ci| st.sid_voice_chan[ci] = c.chans;
@@ -14572,6 +15201,28 @@ fn syncDustToState(st: *hud.State, sess: *const Session) void {
         const i = @intFromEnum(st.dust_ed.tab);
         if (st.dust_scan[i]) |pos| st.dust_ed.row = pos;
     }
+}
+
+/// XIV — DUSK into the VIEW state, once a frame (syncDustToState's
+/// shape, one bank over): the K## bank, the slot selector's clamp
+/// (a parked slot would name an instance that does not exist), and
+/// the pool readout off the audio thread.
+fn syncDuskToState(st: *hud.State, sess: *const Session) void {
+    st.dusk_bank = &sess.dusk_bank;
+    if (!st.rig.duskOn(st.dusk_slot)) {
+        st.dusk_slot = 0;
+        for (0..sidrig.MAX_DUSK) |i| {
+            if (st.rig.duskOn(i)) {
+                st.dusk_slot = @intCast(i);
+                break;
+            }
+        }
+    }
+    st.dusk_live = 0;
+    const rack = sess.dusk orelse return;
+    const slot = st.dusk_slot;
+    if (slot >= sidrig.MAX_DUSK or !rack.on[slot]) return;
+    st.dusk_live = rack.slots[slot].live_pub.load(.monotonic);
 }
 
 /// THE EXPORT'S CHANNEL LIST: every LIVE chip's three voices in
@@ -14895,7 +15546,7 @@ fn zoneJumpGrid(st: *hud.State, dir: i2, km: *const keymap.Keymap) bool {
     // first cut hard-coded two halves and called the SID one "the IT
     // half"; the second forgot the synths entirely.
     var buf: [96]u8 = undefined;
-    var lbuf: [4]u8 = undefined;
+    var lbuf: [5]u8 = undefined;
     var nbuf: [8]u8 = undefined;
     const on_sw = st.colSwTrack(hop.idx) != null;
     const name: []const u8 = if (st.colSwTrack(hop.idx)) |trk|
@@ -14910,12 +15561,13 @@ fn zoneJumpGrid(st: *hud.State, dir: i2, km: *const keymap.Keymap) bool {
     const word: []const u8 = if (on_sw) "SW" else switch (kind) {
         .it => "IT",
         .sd => "SID",
-        .syn => "SYN",
+        .syn => "DUST", // the s93 rename: the tracks wear the synth's name
+        .dusk => "DUSK",
     };
     const noun: []const u8 = if (on_sw) "track" else switch (kind) {
         .it => "channel",
         .sd => "voice",
-        .syn => "synth",
+        .syn, .dusk => "synth",
     };
     st.setStatus(std.fmt.bufPrint(&buf, "{s} - the {s} block ({d} {s}{s})", .{
         name,
@@ -15077,6 +15729,13 @@ fn applyRig(
     for (new.dust, 0..) |d, i| {
         if (d.on != sess.rig.dust[i].on) structural = true;
     }
+    // XIV — A DUSK SLOT IS STRUCTURAL TOO, by the same s82 lesson: the
+    // frame memory is built and the player handed pointers only inside
+    // the device-stopped cycle. Any new rig fact that owns hardware (or
+    // heap the audio thread reads) must join this comparison.
+    for (new.dusk, 0..) |d, i| {
+        if (d.on != sess.rig.dusk[i].on) structural = true;
+    }
     // X.1b — EITHER/OR ON THE RIG ROAD TOO (s58). The law that SID notes
     // live either in IT patterns or in SWM ones was enforced at the OPEN
     // door and nowhere else, so arming a chip during co-play built the
@@ -15139,7 +15798,7 @@ fn applyPatternLength(
         return;
     }
     const before = m.patterns[st.pattern_idx]; // {rows, cells} by value
-    transportStop(rig, sess.player_inst, sess.sw_player, sess.dust);
+    transportStop(rig, sess.player_inst, sess.sw_player, sess.dust, sess.dusk);
     if (audio_ok.*) audio.stop();
     teardownGraph(allocator, sess, engine, rig, sid_ok);
     m.resizePattern(st.pattern_idx, rows) catch {};
@@ -15480,7 +16139,7 @@ fn newProject(
     audio_ok: *bool,
     model: sid_eng.Model,
 ) void {
-    transportStop(rig, sess.player_inst, sess.sw_player, sess.dust);
+    transportStop(rig, sess.player_inst, sess.sw_player, sess.dust, sess.dusk);
     if (audio_ok.*) audio.stop();
     teardownGraph(allocator, sess, engine, rig, sid_ok);
     sess.deinitContent(allocator);
@@ -15547,7 +16206,7 @@ fn newItSession(
     audio_ok: *bool,
     model: sid_eng.Model,
 ) void {
-    transportStop(rig, sess.player_inst, sess.sw_player, sess.dust);
+    transportStop(rig, sess.player_inst, sess.sw_player, sess.dust, sess.dusk);
     if (audio_ok.*) audio.stop();
     teardownGraph(allocator, sess, engine, rig, sid_ok);
     sess.deinitContent(allocator);
@@ -15610,7 +16269,7 @@ fn newSwmSession(
         st.setStatus("NEW SWM: out of memory");
         return;
     };
-    transportStop(rig, sess.player_inst, sess.sw_player, sess.dust);
+    transportStop(rig, sess.player_inst, sess.sw_player, sess.dust, sess.dusk);
     if (audio_ok.*) audio.stop();
     teardownGraph(allocator, sess, engine, rig, sid_ok);
     sess.deinitContent(allocator);
@@ -15733,7 +16392,7 @@ fn clearAllUnplaced(
     const bytes = r.bytes;
     var cleared: usize = 0;
 
-    transportStop(rig, sess.player_inst, sess.sw_player, sess.dust);
+    transportStop(rig, sess.player_inst, sess.sw_player, sess.dust, sess.dusk);
     if (audio_ok.*) audio.stop();
     teardownGraph(allocator, sess, engine, rig, sid_ok);
 
@@ -15989,11 +16648,11 @@ fn cycleDustSlot(
     var new = sess.rig;
     new.setDust(slot, !on) catch |e| {
         st.setStatus(switch (e) {
-            error.ItChannelsOverCap => std.fmt.bufPrint(&sbuf, "SYN{d}: needs " ++
-                "IT CHANNELS <= {d} (SYN1-4 live on CH49-CH52)", .{
+            error.ItChannelsOverCap => std.fmt.bufPrint(&sbuf, "DUST{d}: needs " ++
+                "IT CHANNELS <= {d} (DUST1-4 live on CH49-CH52)", .{
                 slot + 1, sidrig.IT_CAP_DUST,
             }) catch "refused",
-            else => std.fmt.bufPrint(&sbuf, "SYN{d}: a SID voice is bound to " ++
+            else => std.fmt.bufPrint(&sbuf, "DUST{d}: a SID voice is bound to " ++
                 "CH{d} - MOVE SIDS HOME first", .{ slot + 1, sidrig.DUST_BASE + slot + 1 }) catch "refused",
         });
         return;
@@ -16008,22 +16667,89 @@ fn cycleDustSlot(
         // lie again (and an out-of-memory rack, which is real, says so).
         const wired = if (sess.dust) |d| d.on[slot] else false;
         if (!wired) {
-            st.setStatus(std.fmt.bufPrint(&sbuf, "SYN{d}: the slot is armed but " ++
+            st.setStatus(std.fmt.bufPrint(&sbuf, "DUST{d}: the slot is armed but " ++
                 "no chip could be built for it - the column will be silent", .{
                 slot + 1,
-            }) catch "SYN: no chip");
+            }) catch "DUST: no chip");
             return;
         }
-        st.setStatus(std.fmt.bufPrint(&sbuf, "SYN{d} ON - a whole SID for one " ++
+        st.setStatus(std.fmt.bufPrint(&sbuf, "DUST{d} ON - a whole SID for one " ++
             "voice, on CH{d}" ++ widgets.DOT ++ "patch D{X:0>2}" ++ widgets.DOT ++ "IT cap {d}", .{
             slot + 1,
             sidrig.DUST_BASE + slot + 1,
             @as(usize, sess.rig.dust[slot].patch) + 1,
             sess.rig.itCap(),
-        }) catch "SYN on");
+        }) catch "DUST on");
     } else {
-        st.setStatus(std.fmt.bufPrint(&sbuf, "SYN{d} OFF - its column is parked, " ++
-            "not deleted (switch on to get it back)", .{slot + 1}) catch "SYN off");
+        st.setStatus(std.fmt.bufPrint(&sbuf, "DUST{d} OFF - its column is parked, " ++
+            "not deleted (switch on to get it back)", .{slot + 1}) catch "DUST off");
+    }
+}
+
+/// XIV — ARM/PARK A DUSK SLOT: cycleDustSlot's law one synth over,
+/// with the same strict-duet doors and the same honest receipt (the
+/// rack's own `on[]` is what gets reported, never the ask).
+fn cycleDuskSlot(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    engine: *sid_eng.SidEngine,
+    rig: *swrig.SidRig,
+    sid_ok: bool,
+    audio_ok: *bool,
+    slot: usize,
+) void {
+    var sbuf: [128]u8 = undefined;
+    if (slot >= sidrig.MAX_DUSK) return;
+    const on = sess.rig.dusk[slot].on;
+    if (!on) {
+        if (sess.sw_module != null) {
+            st.setStatus("DUSK is the duet's own synth - a SID-Wizard module " ++
+                "brings its own chips and has nowhere to keep a patch");
+            return;
+        }
+        if (sess.module == null) {
+            st.setStatus("DUSK needs a song to put its notes in - NEW makes a duet");
+            return;
+        }
+        if (sessFileMode(sess) == .it) {
+            st.setStatus("[IT] is a bare Impulse song - DUSK's patches live in " ++
+                "the .zon, so SAVE AS a project (or NEW) first");
+            return;
+        }
+    }
+    var new = sess.rig;
+    new.setDusk(slot, !on) catch |e| {
+        st.setStatus(switch (e) {
+            error.ItChannelsOverCap => std.fmt.bufPrint(&sbuf, "DUSK{d}: needs " ++
+                "IT CHANNELS <= {d} (DUSK1-8 live on CH41-CH48)", .{
+                slot + 1, sidrig.IT_CAP_DUSK,
+            }) catch "refused",
+            else => std.fmt.bufPrint(&sbuf, "DUSK{d}: a SID voice is bound to " ++
+                "CH{d} - MOVE SIDS HOME first", .{ slot + 1, sidrig.DUSK_BASE + slot + 1 }) catch "refused",
+        });
+        return;
+    };
+    applyRig(allocator, sess, st, engine, rig, sid_ok, audio_ok, new);
+    if (!on) {
+        const wired = if (sess.dusk) |d| d.on[slot] else false;
+        if (!wired) {
+            st.setStatus(std.fmt.bufPrint(&sbuf, "DUSK{d}: the slot is armed but " ++
+                "no rack could be built for it - the column will be silent", .{
+                slot + 1,
+            }) catch "DUSK: no rack");
+            return;
+        }
+        st.setStatus(std.fmt.bufPrint(&sbuf, "DUSK{d} ON - a morphing wavetable " ++
+            "voice, on CH{d}" ++ widgets.DOT ++ "patch K{X:0>2}" ++ widgets.DOT ++ "IT cap {d}", .{
+            slot + 1,
+            sidrig.DUSK_BASE + slot + 1,
+            @as(usize, sess.rig.dusk[slot].patch) + 1,
+            sess.rig.itCap(),
+        }) catch "DUSK on");
+    } else {
+        st.setStatus(std.fmt.bufPrint(&sbuf, "DUSK{d} OFF - its column is parked, " ++
+            "not deleted (switch on to get it back)", .{slot + 1}) catch "DUSK off");
     }
 }
 
@@ -16393,6 +17119,16 @@ fn projNav(
                 audio_ok,
                 projview.widSyn(id).?,
             ),
+            .dusk0, .dusk1, .dusk2, .dusk3, .dusk4, .dusk5, .dusk6, .dusk7 => cycleDuskSlot(
+                allocator,
+                sess,
+                st,
+                engine,
+                rig,
+                sid_ok,
+                audio_ok,
+                projview.widDusk(id).?,
+            ),
             .quality => stepQuality(sess, st, engine, sid_ok, audio_ok, 1),
             .export_wav => openExportPopup(sess, st),
             .export_swm => switch (swmVerb(sess)) {
@@ -16627,6 +17363,16 @@ fn projNav(
                 audio_ok,
                 projview.widSyn(cy.id).?,
             ),
+            .dusk0, .dusk1, .dusk2, .dusk3, .dusk4, .dusk5, .dusk6, .dusk7 => cycleDuskSlot(
+                allocator,
+                sess,
+                st,
+                engine,
+                rig,
+                sid_ok,
+                audio_ok,
+                projview.widDusk(cy.id).?,
+            ),
             else => {},
         },
     }
@@ -16668,6 +17414,7 @@ fn runSession(
     start_import: ?[]const u8,
     start_ins_page: ?insedit.SubPage,
     start_dust_face: ?dustedit.Face,
+    start_dusk_face: ?duskedit.Face,
     start_split: bool,
     start_col_view: hud.ColView,
     /// --page mixfx2: which pair of FX towers the page opens on (M32)
@@ -16809,6 +17556,10 @@ fn runSession(
         syncDustToState(&st, sess);
         selectFirstDust(&st, face);
     }
+    if (start_dusk_face) |face| { // --dusk-face (XIV)
+        syncDuskToState(&st, sess);
+        selectFirstDusk(&st, face);
+    }
     if (start_chords and st.swm != null) {
         // --page chords: first W## selected, THE CHORD FACE focused
         const wbase = st.sidBase() + st.sid_pool.len;
@@ -16936,6 +17687,12 @@ fn runSession(
                                 // the note against the one it holds, so a
                                 // release meant for another key is free.
                                 if (sess.dust) |d| {
+                                    for (&d.slots) |*sl| sl.pushNoteOff(itJamNote(swn));
+                                }
+                                // ... and DUSK (XIV), the same fan-out:
+                                // a release ends the newest held
+                                // instance and its ADSR carries the tail
+                                if (sess.dusk) |d| {
                                     for (&d.slots) |*sl| sl.pushNoteOff(itJamNote(swn));
                                 }
                             }
@@ -17121,7 +17878,7 @@ fn runSession(
                                 .close => st.export_popup = false,
                                 .start => {
                                     // the moment of truth stops the band
-                                    transportStop(rig, player_inst, sw_player, sess.dust);
+                                    transportStop(rig, player_inst, sw_player, sess.dust, sess.dusk);
                                     startExport(allocator, sess, &st);
                                 },
                                 .abort => abortExport(allocator, sess, &st),
@@ -17619,11 +18376,13 @@ fn runSession(
                             if (swiTarget(sess, &st) != null or
                                 smpTarget(sess, &st) != null or
                                 itiTarget(sess, &st) != null or
-                                dustTarget(sess, &st) != null) continue;
+                                dustTarget(sess, &st) != null or
+                                duskTarget(sess, &st) != null) continue;
                         } else if (swiEditChar(sess, &st, rig, player_inst, &jam_hold, k.sequence[0], k.shift) or
                             smpEditChar(sess, &st, rig, player_inst, &jam_hold, k.sequence[0], k.shift) or
                             itiEditChar(sess, &st, rig, player_inst, &jam_hold, k.sequence[0], k.shift) or
-                            dustEditChar(sess, &st, rig, player_inst, &jam_hold, k.sequence[0], k.shift))
+                            dustEditChar(sess, &st, rig, player_inst, &jam_hold, k.sequence[0], k.shift) or
+                            duskEditChar(allocator, sess, &st, engine, rig, sid_ok, &audio_ok, player_inst, &jam_hold, k.sequence[0], k.shift))
                         {
                             continue;
                         }
@@ -17657,7 +18416,9 @@ fn runSession(
                         (st.ins_focus == .rack or
                             (st.itiSel() != null and st.iti_ed.on_strip) or
                             (st.dustSelIdx() != null and
-                                (st.dust_ed.zone == .strip or st.dust_ed.zone == .syn))) and
+                                (st.dust_ed.zone == .strip or st.dust_ed.zone == .syn)) or
+                            (st.duskSelIdx() != null and
+                                (st.dusk_ed.zone == .strip or st.dusk_ed.zone == .syn))) and
                         k.type == .Char and
                         (st.ins_sel < st.insCount() or st.dustSelIdx() != null) and
                         k.sequence.len > 0 and
@@ -17838,7 +18599,8 @@ fn runSession(
                             (swiEditNav(allocator, sess, &st, engine, rig, sid_ok, &audio_ok, &dlg, &cfg, k) or
                                 smpEditNav(allocator, sess, &st, engine, rig, sid_ok, &audio_ok, &dlg, &cfg, k) or
                                 itiEditNav(allocator, sess, &st, engine, rig, sid_ok, &audio_ok, &dlg, &cfg, k) or
-                                dustEditNav(sess, &st, k))) or
+                                dustEditNav(sess, &st, k) or
+                                duskEditNav(allocator, sess, &st, engine, rig, sid_ok, &audio_ok, k))) or
                             (st.ins_focus == .chords and chordNav(sess, &st, k)) or
                             (st.ins_focus == .rack and
                                 insNav(allocator, sess, &st, engine, rig, sid_ok, &audio_ok, k, &dlg, &cfg)),
@@ -17942,14 +18704,14 @@ fn runSession(
                                 // or a key released afterwards would
                                 // send a note-off to a voice that is
                                 // already gone.
-                                transportStop(rig, player_inst, sw_player, sess.dust);
+                                transportStop(rig, player_inst, sw_player, sess.dust, sess.dusk);
                                 @memset(&jam_hold, 0);
                                 st.setStatus("STOPPED - all sound off");
                             },
                             .rewind => {
                                 play_t_carry = 0;
                                 play_t_anchor = audio.state.frames.load(.monotonic);
-                                transportRewind(rig, player_inst, sw_player, sess.dust);
+                                transportRewind(rig, player_inst, sw_player, sess.dust, sess.dusk);
                             },
                             // TAB = the NOTES, SHIFT+TAB = the SOUNDS —
                             // and standing on either one, both flip to
@@ -18210,7 +18972,7 @@ fn runSession(
                                     sess.solo_chans ^= @as(u64, 1) << @intCast(chan);
                                     publishMixMasks(sess);
                                     const n = @popCount(sess.solo_chans) + @popCount(sess.solo_strips);
-                                    var lb: [4]u8 = undefined;
+                                    var lb: [5]u8 = undefined;
                                     var msg: [64]u8 = undefined;
                                     st.setStatus(std.fmt.bufPrint(&msg, "SOLO {s} {s} ({d} soloed{s})", .{
                                         st.rig.label(@intCast(chan), &lb),
@@ -18817,6 +19579,22 @@ fn runSession(
                             prev_trig[c] = t;
                             exact = true;
                         }
+                    } else if (st.duskSlotOf(st.colChan(c) orelse c)) |sl| {
+                        // XIV: a DUSK column's level is the rack's own
+                        // peak (there is no chip envelope to read) and
+                        // its trigger the slot's note counter
+                        if (sess.dusk) |d| {
+                            // SWAP, not load: the peak is a max-hold and
+                            // this VU is its only consumer until the
+                            // strips land (XIV.b+) — a plain load would
+                            // pin the bar at the loudest note forever
+                            const dp: f32 = @bitCast(d.peak_pub[sl].swap(0, .monotonic));
+                            lvl = @min(dp * 2.0, 1.0);
+                            const t = d.slots[sl].note_trig.load(.monotonic);
+                            trig = t != prev_trig[c];
+                            prev_trig[c] = t;
+                            exact = true;
+                        }
                     } else if (st.sidLocOf(st.colChan(c) orelse c)) |l| {
                         lvl = envLevel(engine, l.chip, l.voice);
                         if (player_inst) |p| {
@@ -18932,7 +19710,7 @@ fn runSession(
         // per-kind LAST instrument memory follows the rack selection
         st.cursor_field = patedit.clampIdx(
             st.cursor_field,
-            patedit.kindOf(st.cursor_chan, st.fieldMask(), 0),
+            patedit.kindOf(st.cursor_chan, st.fieldMask(), 0, 0),
             st.col_view.fieldCap(), // ^W narrowed the face under the cursor
         );
         st.noteInsSelection();

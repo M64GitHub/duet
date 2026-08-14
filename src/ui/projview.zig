@@ -118,6 +118,16 @@ pub const Wid = enum(u8) {
     syn1,
     syn2,
     syn3,
+    /// XIV — DUSK's eight ARM switches, the SYN row's law one synth
+    /// over (much lighter than a reSID, so there are eight).
+    dusk0,
+    dusk1,
+    dusk2,
+    dusk3,
+    dusk4,
+    dusk5,
+    dusk6,
+    dusk7,
     /// THE BOUNCE (M18): the song leaves the room as audio — opens
     /// the popup ^E owns, beside the SOUNDS switch.
     export_wav,
@@ -144,6 +154,17 @@ pub fn synWid(i: usize) Wid {
 pub fn widSyn(id: u8) ?usize {
     const s0 = @intFromEnum(Wid.syn0);
     if (id >= s0 and id < s0 + sidrig.MAX_DUST) return id - s0;
+    return null;
+}
+
+/// DUSK slot `i`'s ARM switch (XIV).
+pub fn duskWid(i: usize) Wid {
+    return @enumFromInt(@intFromEnum(Wid.dusk0) + @as(u8, @intCast(i)));
+}
+/// Which DUSK slot a widget belongs to, or null.
+pub fn widDusk(id: u8) ?usize {
+    const d0 = @intFromEnum(Wid.dusk0);
+    if (id >= d0 and id < d0 + sidrig.MAX_DUSK) return id - d0;
     return null;
 }
 
@@ -186,6 +207,10 @@ pub fn hiddenMask(st: *const hud.State) u32 {
         // `[SWM]`/`[CO]` shapes, nor at a height the ladder could not
         // afford them at, so they must not be focusable there either
         if (widSyn(w.id) != null and synRows(st) == 0)
+            m |= @as(u32, 1) << @intCast(i);
+        // XIV: DUSK is strict duet too, and its row rides the same
+        // ladder — not drawn means not focusable.
+        if (widDusk(w.id) != null and duskRows(st) == 0)
             m |= @as(u32, 1) << @intCast(i);
         const ci = widChip(w.id) orelse continue;
         // X.3: the file's count is the rail — a row past it is not a
@@ -287,6 +312,16 @@ pub const FORM_WIDGETS = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.syn1), .kind = .cycle, .row = 11, .col = 1 },
     .{ .id = @intFromEnum(Wid.syn2), .kind = .cycle, .row = 11, .col = 2 },
     .{ .id = @intFromEnum(Wid.syn3), .kind = .cycle, .row = 11, .col = 3 },
+    // ... and DUSK's eight under them (XIV), one row of eight compact
+    // switches — the wavetable synth is light enough to afford them.
+    .{ .id = @intFromEnum(Wid.dusk0), .kind = .cycle, .row = 12, .col = 0 },
+    .{ .id = @intFromEnum(Wid.dusk1), .kind = .cycle, .row = 12, .col = 1 },
+    .{ .id = @intFromEnum(Wid.dusk2), .kind = .cycle, .row = 12, .col = 2 },
+    .{ .id = @intFromEnum(Wid.dusk3), .kind = .cycle, .row = 12, .col = 3 },
+    .{ .id = @intFromEnum(Wid.dusk4), .kind = .cycle, .row = 12, .col = 4 },
+    .{ .id = @intFromEnum(Wid.dusk5), .kind = .cycle, .row = 12, .col = 5 },
+    .{ .id = @intFromEnum(Wid.dusk6), .kind = .cycle, .row = 12, .col = 6 },
+    .{ .id = @intFromEnum(Wid.dusk7), .kind = .cycle, .row = 12, .col = 7 },
 };
 
 /// SWM-only sessions: no IT fields to edit — the cockpit is the same
@@ -441,7 +476,7 @@ pub fn layoutFor(st: *const hud.State, h: usize) Layout {
         h,
         .duet,
         fileOwnedChips(st) orelse sidrig.MAX_SIDS,
-        synRowsFor(st, h),
+        synRowsFor(st, h) + duskRowsFor(st, h),
     );
 }
 
@@ -474,6 +509,29 @@ pub fn synRowsFor(st: *const hud.State, h: usize) usize {
 
 pub fn synRows(st: *const hud.State) usize {
     return synRowsFor(st, st.proj_h);
+}
+
+/// XIV — DUSK's own rows: the SYN ladder one block down. The younger
+/// block gives way first (its rows are computed with the SYN rows
+/// already seated), so at the 80x24 floor the cockpit is exactly the
+/// page it was before either synth.
+fn duskWant(st: *const hud.State) usize {
+    if (st.module == null or st.swm != null) return 0;
+    return if (st.rig.duskCount() > 0) 2 else 1;
+}
+
+pub fn duskRowsFor(st: *const hud.State, h: usize) usize {
+    var want = duskWant(st);
+    const chips = fileOwnedChips(st) orelse sidrig.MAX_SIDS;
+    const syn = synRowsFor(st, h);
+    while (want > 0) : (want -= 1) {
+        if (layoutRows(h, .duet, chips, syn + want).last + 4 <= h) return want;
+    }
+    return 0;
+}
+
+pub fn duskRows(st: *const hud.State) usize {
+    return duskRowsFor(st, st.proj_h);
 }
 
 /// THE FREE BAND — the text rows the wordmark may stand in: everything
@@ -665,7 +723,7 @@ fn focusedWid(st: *const hud.State) ?Wid {
 /// to 29 and changes the export target from .swm to .sws — if the
 /// cockpit doesn't say so on the line where you flicked the switch, you
 /// find out from a refusal three weeks later.
-fn drawSids(c: *TextCanvas, st: *const hud.State, buf: []u8, y0: usize, syn_n: usize) void {
+fn drawSids(c: *TextCanvas, st: *const hud.State, buf: []u8, y0: usize, syn_n: usize, dusk_n_rows: usize) void {
     const fw = focusedWid(st);
     // X.3 — WHO OWNS THE COUNT (s58). A SW module names its own chips,
     // so in [SWM] and [CO] the rows are the FILE's: no on/off switch (a
@@ -705,7 +763,7 @@ fn drawSids(c: *TextCanvas, st: *const hud.State, buf: []u8, y0: usize, syn_n: u
         widgets.button(c, qright - qsw, y0, qlab, fw == .quality);
     }
 
-    var lbuf: [4]u8 = undefined;
+    var lbuf: [5]u8 = undefined;
     var pbuf: [5]u8 = undefined;
     for (st.rig.chips, 0..) |chip, i| {
         if (owned) |n| if (i >= n) break; // the file says how many
@@ -763,8 +821,23 @@ fn drawSids(c: *TextCanvas, st: *const hud.State, buf: []u8, y0: usize, syn_n: u
         for (0..sidrig.MAX_DUST) |i| {
             const x = VAL_X + i * 15;
             const on = st.rig.dust[i].on;
-            c.putStr(x, y, std.fmt.bufPrint(&sbuf, "SYN{d}", .{i + 1}) catch "SYN?", if (on) theme.chan_hdr else theme.text_dim, theme.bg);
-            widgets.button(c, x + 5, y, if (on) "ON  " else "off ", fw == synWid(i));
+            // the s93 rename: the tracks wear the synth's own name
+            c.putStr(x, y, std.fmt.bufPrint(&sbuf, "DUST{d}", .{i + 1}) catch "DUST?", if (on) theme.chan_hdr else theme.text_dim, theme.bg);
+            widgets.button(c, x + 6, y, if (on) "ON  " else "off ", fw == synWid(i));
+        }
+    }
+    if (dusk_n_rows > 0) {
+        // XIV — DUSK's eight, one row of compact cells (a digit and a
+        // switch each: the row label carries the name, so the cells can
+        // afford to be narrow enough for eight to fit the 80 floor).
+        const y = y0 + 1 + sidrig.MAX_SIDS + syn_n;
+        c.putStr(X, y, "DUSK", theme.sid_hdr, theme.bg);
+        var dbuf2: [4]u8 = undefined;
+        for (0..sidrig.MAX_DUSK) |i| {
+            const x = VAL_X + i * 8;
+            const on = st.rig.dusk[i].on;
+            c.putStr(x, y, std.fmt.bufPrint(&dbuf2, "{d}", .{i + 1}) catch "?", if (on) theme.chan_hdr else theme.text_dim, theme.bg);
+            widgets.button(c, x + 1, y, if (on) "ON " else "off", fw == duskWid(i));
         }
     }
 
@@ -815,7 +888,7 @@ fn drawSids(c: *TextCanvas, st: *const hud.State, buf: []u8, y0: usize, syn_n: u
     // chapter below
     const dust_n = if (syn_n >= 2) dust_n0 else 0;
     if (dust_n > 0) {
-        // the SYN half gets its own sentence when it exists, because
+        // the DUST half gets its own sentence when it exists, because
         // the chips' arithmetic line has no room left and because what
         // a slot IS deserves saying once: a whole SID for one voice.
         // ITS OWN BUFFER: `s` above is a slice INTO `buf`, so
@@ -824,15 +897,23 @@ fn drawSids(c: *TextCanvas, st: *const hud.State, buf: []u8, y0: usize, syn_n: u
         // sized to survive the 80-column floor WHOLE (the arithmetic
         // line's own rule, s40): the cap is the price a slot charges,
         // so it is the fact that earns the last words
-        const ds = std.fmt.bufPrint(&dbuf, "{d} SYN column{s}" ++ DOT ++
+        const ds = std.fmt.bufPrint(&dbuf, "{d} DUST column{s}" ++ DOT ++
             "a whole SID each, driven by software" ++ DOT ++ "IT cap {d}", .{
             dust_n, plural(dust_n), st.rig.itCap(),
         }) catch "";
         putJoined(c, X + 2, y0 + 2 + sidrig.MAX_SIDS, ds, theme.text_dim);
-        putJoined(c, X + 2, y0 + 3 + sidrig.MAX_SIDS, s, theme.text_dim);
-        return;
     }
-    putJoined(c, X + 2, y0 + 1 + sidrig.MAX_SIDS + syn_n, s, theme.text_dim);
+    // XIV — DUSK's own sentence, when its ladder kept the row
+    if (dusk_n_rows >= 2 and st.rig.duskCount() > 0) {
+        var kbuf: [160]u8 = undefined;
+        const kn = st.rig.duskCount();
+        const ks = std.fmt.bufPrint(&kbuf, "{d} DUSK column{s}" ++ DOT ++
+            "IT's samples as morphing wavetables" ++ DOT ++ "IT cap {d}", .{
+            kn, plural(kn), st.rig.itCap(),
+        }) catch "";
+        putJoined(c, X + 2, y0 + 1 + sidrig.MAX_SIDS + syn_n + 1, ks, theme.text_dim);
+    }
+    putJoined(c, X + 2, y0 + 1 + sidrig.MAX_SIDS + syn_n + dusk_n_rows, s, theme.text_dim);
 }
 
 /// Non-empty cells sitting in a parked chip's columns.
@@ -884,7 +965,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         // which is the wrong answer the moment a .sws is open (real
         // multi-SID rigs mix a 6581 with an 8580 on purpose)
         sectionRule(c, L.setup_rule, " SETUP ");
-        drawSids(c, st, &buf, L.sids, synRowsFor(st, h));
+        drawSids(c, st, &buf, L.sids, synRowsFor(st, h), duskRowsFor(st, h));
         sectionRule(c, L.files_rule, " FILES ");
         drawSwmInfo(c, st, &buf, L.files);
         // the PROJECT row sits in FILES here too (s60) — it names the
@@ -961,7 +1042,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     }
 
     sectionRule(c, L.setup_rule, " SETUP ");
-    drawSids(c, st, &buf, L.sids, synRowsFor(st, h));
+    drawSids(c, st, &buf, L.sids, synRowsFor(st, h), duskRowsFor(st, h));
 
     sectionRule(c, L.files_rule, " FILES ");
 
@@ -1038,15 +1119,30 @@ fn drawFieldHint(c: *TextCanvas, st: *const hud.State, buf: []u8) void {
 fn synHint(st: *const hud.State, buf: []u8) []const u8 {
     const i = widSyn(@intFromEnum(focusedWid(st) orelse return "")) orelse return "";
     if (st.rig.dust[i].on) {
-        return std.fmt.bufPrint(buf, "SYN{d}: a whole SID driven by software, " ++
+        return std.fmt.bufPrint(buf, "DUST{d}: a whole SID driven by software, " ++
             "playing patch D{X:0>2} on CH{d} - off parks the column, keeps the notes", .{
             i + 1, @as(usize, st.rig.dust[i].patch) + 1, sidrig.DUST_BASE + i + 1,
-        }) catch "SYN: DUST's own column";
+        }) catch "DUST's own column";
     }
-    return std.fmt.bufPrint(buf, "SYN{d}: arm DUST here - one whole SID for one " ++
+    return std.fmt.bufPrint(buf, "DUST{d}: arm DUST here - one whole SID for one " ++
         "voice, on CH{d}; the IT side then caps at {d}", .{
         i + 1, sidrig.DUST_BASE + i + 1, sidrig.IT_CAP_DUST,
-    }) catch "SYN: arm a DUST slot";
+    }) catch "arm a DUST slot";
+}
+
+/// XIV — the DUSK switches' hint, the SYN one's shape.
+fn duskHint(st: *const hud.State, buf: []u8) []const u8 {
+    const i = widDusk(@intFromEnum(focusedWid(st) orelse return "")) orelse return "";
+    if (st.rig.dusk[i].on) {
+        return std.fmt.bufPrint(buf, "DUSK{d}: a morphing wavetable synth, " ++
+            "playing patch K{X:0>2} on CH{d} - off parks the column, keeps the notes", .{
+            i + 1, @as(usize, st.rig.dusk[i].patch) + 1, sidrig.DUSK_BASE + i + 1,
+        }) catch "DUSK's own column";
+    }
+    return std.fmt.bufPrint(buf, "DUSK{d}: arm the wavetable synth here - it plays " ++
+        "the sample bank, on CH{d}; the IT side then caps at {d}", .{
+        i + 1, sidrig.DUSK_BASE + i + 1, sidrig.IT_CAP_DUSK,
+    }) catch "arm a DUSK slot";
 }
 
 /// Does this session HAVE a SID half — armed chips of its own, or a
@@ -1069,6 +1165,7 @@ fn fieldHint(st: *const hud.State, buf: []u8) ?[]const u8 {
         // and it names the price, because arming one takes four IT
         // columns away and that must never be a surprise
         .syn0, .syn1, .syn2, .syn3 => synHint(st, buf),
+        .dusk0, .dusk1, .dusk2, .dusk3, .dusk4, .dusk5, .dusk6, .dusk7 => duskHint(st, buf),
         // THE MODULE'S OWN FIELDS (s79). SID-Wizard gives a tune ONE
         // 40-character line and a convention for using it, so both
         // halves say that out loud rather than pretending to be two.

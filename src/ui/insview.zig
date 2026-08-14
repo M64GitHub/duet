@@ -27,6 +27,8 @@ const swmod = @import("../sid/swmod.zig");
 const smpedit = @import("smpedit.zig");
 const insedit = @import("insedit.zig");
 const dustm = @import("../sid/dust.zig"); // DUST (XIII.b) — the patch bank
+const duskm = @import("../sid/dusk.zig"); // DUSK (XIV) — the K## bank
+const duskedit = @import("duskedit.zig"); // ... and its faces
 const sidrig = @import("../sid/rig.zig"); // ... and MAX_DUST, for the slot selector
 const dustedit = @import("dustedit.zig"); // ... and its faces
 const envedit = @import("envedit.zig");
@@ -400,6 +402,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         .pool => "S## SID POOL",
         .bank => "W## SWM BANK",
         .dust => "D## PATCHES",
+        .dusk => "K## PATCHES",
     };
     const label = if (over and sec == .pool)
         std.fmt.bufPrint(&buf, "{s} {X:0>2}>{X:0>2}", .{ sec_name, st.secUsed(sec), cap }) catch sec_name
@@ -454,6 +457,25 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
             c.putStr(1, y, tag, tag_fg, bg);
             const nm = if (blank) EMPTY_ROW else inst.nameTrim();
             c.putStr(5, y, nm[0..@min(nm.len, LIST_W - 6)], if (selected) fg else if (blank) theme.text_dim else fg, bg);
+        } else if (idx >= st.secBase(.dusk) and st.secExists(.dusk)) {
+            // XIV — THE DUSK BANK: the D## row's law one bank over (a
+            // blank K## IS the default patch, AFTERGLOW, and it sounds).
+            const ki = idx - st.secBase(.dusk);
+            const patch: ?*const duskm.Patch = if (ki < st.dusk_bank.len)
+                &st.dusk_bank[ki]
+            else
+                null;
+            const blank = if (patch) |pp| pp.isBlank() else true;
+            const tag = std.fmt.bufPrint(&buf, "K{X:0>2}", .{ki + 1}) catch "K??";
+            c.putStr(1, y, tag, if (selected) fg else if (blank) theme.text_dim else theme.sid_hdr, bg);
+            const nm = if (patch) |pp| pp.nameTrim() else "";
+            c.putStr(5, y, nm[0..@min(nm.len, LIST_W - 6)], if (selected) fg else if (blank) theme.text_dim else fg, bg);
+            if (patch) |pp| {
+                if (pp.engine != duskm.ENGINE_DUSK_V1) {
+                    const vt = std.fmt.bufPrint(&buf, "v{d}", .{pp.engine}) catch "v?";
+                    c.putStr(LIST_W - 1 - vt.len, y, vt, theme.accent_pink, bg);
+                }
+            }
         } else if (idx >= st.secBase(.dust) and st.secExists(.dust)) {
             // XIII.b — THE DUST BANK. A blank D## IS the default patch
             // (the slot law), so an untouched row shows the default's own
@@ -627,6 +649,8 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         drawSmpDetail(c, st, st.ins_sel - it_ins);
     } else if (st.dustSelIdx()) |di| {
         drawDustDetail(c, st, di, w);
+    } else if (st.duskSelIdx()) |ki| {
+        drawDuskDetail(c, st, ki, w);
     } else if (st.ins_sel < it_ins + it_smp + st.sid_pool.len) {
         const si = st.ins_sel - it_ins - it_smp;
         const src = if (si < st.sid_files.len) st.sid_files[si] else "";
@@ -651,6 +675,13 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
             "SHIFT+LEFT/RIGHT pick the slot  DOWN edits  ESC back"
         else if (st.dust_ed.face == .tables)
             "arrows  digits type  SH+arrows nudge  ENTER +step  BKSP -step  f follow"
+        else
+            "arrows move  digits type  SH+arrows nudge  SPACE test  ESC back")
+    else if (st.ins_focus == .editor and st.duskSelIdx() != null)
+        (if (st.dusk_ed.zone == .strip)
+            "LEFT/RIGHT turn the face  DOWN edits  ESC back"
+        else if (st.dusk_ed.zone == .syn)
+            "SHIFT+LEFT/RIGHT pick the slot  DOWN edits  ESC back"
         else
             "arrows move  digits type  SH+arrows nudge  SPACE test  ESC back")
     else if (st.ins_focus == .editor and st.smpSel() != null)
@@ -688,7 +719,9 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         // selected slot, so the tag must not read as the button row's
         // "keys fall through" (which is what `>= insCount()` used to
         // mean, before a section lived above that number)
-        (if (st.rig.dustCount() > 0) "[jam: DUST]" else "[no SYN armed]")
+        (if (st.rig.dustCount() > 0) "[jam: DUST]" else "[no DUST armed]")
+    else if (st.duskSelIdx() != null)
+        (if (st.rig.duskCount() > 0) "[jam: DUSK]" else "[no DUSK armed]")
     else if (st.ins_sel >= st.insCount())
         "[load]" // the button slot: keys fall through to the keymap
     else if (on_it_entry)
@@ -2099,6 +2132,192 @@ fn drawDustDetail(c: *TextCanvas, st: *const hud.State, di: usize, w: usize) voi
         c.putStr(x, c.h - 3, "RIGHT edits", theme.text, theme.bg);
         c.putStr(x + 14, c.h - 3, "SPACE jams this patch on the selected slot", theme.text_dim, theme.bg);
     }
+}
+
+/// XIV — the whole pane for one K## (drawDustDetail's shape, one bank
+/// over; XIV.a ships the VOICE face and three read-only cards).
+fn drawDuskDetail(c: *TextCanvas, st: *const hud.State, ki: usize, w: usize) void {
+    var buf: [192]u8 = undefined;
+    const x = DETAIL_X;
+    const p: *const duskm.Patch = if (ki < st.dusk_bank.len)
+        &st.dusk_bank[ki]
+    else
+        &duskm.defaultPatch();
+    const ed = &st.dusk_ed;
+
+    // the face strip (VOICE · TABLES · MOD · MACRO)
+    {
+        const on = st.ins_focus == .editor and ed.zone == .strip;
+        var dx = x;
+        for (std.enums.values(duskedit.Face)) |f| {
+            const here = f == ed.face;
+            const fg = if (here and on)
+                theme.cursor_fg
+            else if (here) theme.accent_hot else theme.text_dim;
+            const bg = if (here and on) theme.cursor_bg else theme.bg;
+            const lbl = f.label();
+            c.putRepeat(dx, DUST_STRIP_Y, lbl.len + 2, ' ', fg, bg);
+            c.putStr(dx + 1, DUST_STRIP_Y, lbl, fg, bg);
+            dx += lbl.len + 3;
+        }
+    }
+    // THE SLOT SELECTOR — the subtune picker's chip, DUSK's own
+    var pb: [8]u8 = undefined;
+    const pick = std.fmt.bufPrint(&pb, "{d}/{d}", .{
+        @as(usize, st.dusk_slot) + 1, st.rig.dusk.len,
+    }) catch "?";
+    const tag = std.fmt.bufPrint(&buf, "K{X:0>2}", .{ki + 1}) catch "";
+    const chip_w = pick.len + 4;
+    const total = tag.len + 2 + 5 + chip_w; // "K01  DUSK ◀ n/N ▶"
+    const strip_end = x + 32;
+    if (strip_end + total + 1 < w) {
+        var cx = w - total - 1;
+        c.putStr(cx, DUST_STRIP_Y, tag, theme.text_dim, theme.bg);
+        cx += tag.len + 2;
+        c.putStr(cx, DUST_STRIP_Y, "DUSK", theme.chan_hdr, theme.bg);
+        cx += 5;
+        const on_chip = st.ins_focus == .editor and ed.zone == .syn;
+        const sfg = if (on_chip)
+            theme.cursor_fg
+        else if (st.rig.duskCount() > 1) theme.accent_hot else theme.text_dim;
+        const sbg = if (on_chip) theme.cursor_bg else theme.bg;
+        c.putRepeat(cx, DUST_STRIP_Y, chip_w, ' ', sfg, sbg);
+        c.put(cx, DUST_STRIP_Y, '\u{25c0}', sfg, sbg);
+        c.putStr(cx + 2, DUST_STRIP_Y, pick, sfg, sbg);
+        c.put(cx + 2 + pick.len + 1, DUST_STRIP_Y, '\u{25b6}', sfg, sbg);
+    }
+
+    // THE ENGINE BANNER — LEFT ALONE, the XIII.f discipline verbatim
+    if (p.engine != duskm.ENGINE_DUSK_V1) {
+        const y = DUST_STRIP_Y + 2;
+        const m1 = std.fmt.bufPrint(&buf, "ENGINE v{d} - THIS DUET PLAYS v1", .{p.engine}) catch "";
+        c.putStr(x, y, m1[0..@min(m1.len, w -| x)], theme.accent_pink, theme.bg);
+        const m2 = "the patch is KEPT AS-IS: not played, not edited, saved byte-verbatim";
+        c.putStr(x, y + 2, m2[0..@min(m2.len, w -| x)], theme.text, theme.bg);
+        return;
+    }
+
+    if (ed.face.pending()) |letter| {
+        // a read-only card naming its letter (the XIII.b precedent)
+        const y = DUST_STRIP_Y + 2;
+        const m1 = std.fmt.bufPrint(&buf, "{s} arrives with {s}", .{ ed.face.label(), letter }) catch "";
+        c.putStr(x, y, m1[0..@min(m1.len, w -| x)], theme.text, theme.bg);
+        c.putStr(x, y + 1, "the VOICE face is whole today", theme.text_dim, theme.bg);
+    } else {
+        drawDuskVoice(c, st, p, w);
+    }
+
+    // ---- the hint line: what the cursor is standing on ---------------
+    var hbuf: [192]u8 = undefined;
+    if (st.ins_focus == .editor) {
+        const text = duskedit.describe(p, ed, &hbuf);
+        c.put(x, c.h - 3, 0x25B8, theme.accent_pink, theme.bg); // ▸
+        c.putStr(x + 2, c.h - 3, text[0..@min(text.len, w -| (x + 2))], theme.text, theme.bg);
+    } else {
+        c.putStr(x, c.h - 3, "RIGHT edits", theme.text, theme.bg);
+        c.putStr(x + 14, c.h - 3, "SPACE jams this patch on the selected slot", theme.text_dim, theme.bg);
+    }
+}
+
+/// The K## VOICE face: what the oscillator reads, the amp ADSR (drawn
+/// contiguous, the s92 digit idiom), the LEVEL, and the pool readout.
+fn drawDuskVoice(c: *TextCanvas, st: *const hud.State, p: *const duskm.Patch, w: usize) void {
+    const x = DETAIL_X;
+    var buf: [64]u8 = undefined;
+    const ed = &st.dusk_ed;
+    const dflt = duskm.Patch{};
+    const focused = st.ins_focus == .editor and ed.zone == .fields;
+    const y0 = DUST_STRIP_Y + 2;
+
+    // row 0: the name
+    c.putStr(x, y0, "NAME", theme.text_dim, theme.bg);
+    {
+        const on = focused and duskedit.slotOf(ed.cur).f == .name;
+        const nm = p.nameTrim();
+        const fg = if (on) theme.cursor_fg else theme.text;
+        const bg = if (on) theme.cursor_bg else theme.bg;
+        c.putRepeat(x + 7, y0, duskm.NAME_LEN, ' ', fg, bg);
+        c.putStr(x + 7, y0, nm[0..@min(nm.len, duskm.NAME_LEN)], fg, bg);
+    }
+
+    // row 1: SAMPLE · FRAME · MORPH — what the oscillator reads
+    const y1 = y0 + 2;
+    c.putStr(x, y1, "SAMPLE", theme.text_dim, theme.bg);
+    {
+        const on = focused and duskedit.slotOf(ed.cur).f == .sample;
+        const fg = if (on) theme.cursor_fg else if (p.sample == dflt.sample) theme.value_off else theme.text;
+        const bg = if (on) theme.cursor_bg else theme.bg;
+        if (p.sample == 0) {
+            c.putStr(x + 7, y1, "BUILT-IN", fg, bg);
+        } else {
+            const s = std.fmt.bufPrint(&buf, "S{X:0>2}     ", .{p.sample}) catch "S??";
+            c.putStr(x + 7, y1, s, fg, bg);
+        }
+    }
+    c.putStr(x + 17, y1, "FRAME", theme.text_dim, theme.bg);
+    {
+        const on = focused and duskedit.slotOf(ed.cur).f == .frame_len;
+        const fg = if (on) theme.cursor_fg else if (p.frame_len == dflt.frame_len) theme.value_off else theme.text;
+        const bg = if (on) theme.cursor_bg else theme.bg;
+        const s = std.fmt.bufPrint(&buf, "{d: <4}", .{p.frame_len}) catch "?";
+        c.putStr(x + 23, y1, s, fg, bg);
+    }
+    c.putStr(x + 29, y1, "MORPH", theme.text_dim, theme.bg);
+    {
+        const on = focused and duskedit.slotOf(ed.cur).f == .morph;
+        const fg = if (on) theme.cursor_fg else if (p.morph == dflt.morph) theme.value_off else theme.text;
+        const bg = if (on) theme.cursor_bg else theme.bg;
+        // cast before formatting: {d} on a SIGNED int prints a '+'
+        // (GOTCHAS § Zig 0.15)
+        const s = std.fmt.bufPrint(&buf, "{d: >3}%", .{@as(u32, @intCast(duskedit.value(p, .morph)))}) catch "?";
+        c.putStr(x + 35, y1, s, fg, bg);
+    }
+    // the receipt, not a mystery (DESIGN-DUSK §10): a named S## that
+    // holds nothing renders silence, and the face says so
+    if (p.sample != 0) {
+        const empty = blk: {
+            const m = st.module orelse break :blk true;
+            const si = @as(usize, p.sample) - 1;
+            if (si >= m.samples.len) break :blk true;
+            break :blk m.samples[si].data.len == 0;
+        };
+        if (empty) {
+            const s = std.fmt.bufPrint(&buf, "S{X:0>2} IS EMPTY - the notes render silence", .{p.sample}) catch "";
+            c.putStr(x, y1 + 1, s[0..@min(s.len, w -| x)], theme.accent_pink, theme.bg);
+        }
+    }
+
+    // row 2: the amp ADSR (contiguous nibbles) and the LEVEL
+    const y2 = y1 + 3;
+    c.putStr(x, y2, "ADSR", theme.text_dim, theme.bg);
+    {
+        const nibs = [4]duskedit.Field{ .atk, .dec, .sus, .rel };
+        const adsr_dim = p.adsr == dflt.adsr;
+        for (nibs, 0..) |f, i| {
+            const on = focused and duskedit.slotOf(ed.cur).f == f;
+            const fg = if (on) theme.cursor_fg else if (adsr_dim) theme.value_off else theme.text;
+            const bg = if (on) theme.cursor_bg else theme.bg;
+            const v: u8 = @intCast(duskedit.value(p, f));
+            const ch: u8 = if (v < 10) '0' + v else 'A' + (v - 10);
+            c.put(x + 7 + i, y2, ch, fg, bg);
+        }
+    }
+    c.putStr(x + 17, y2, "LEVEL", theme.text_dim, theme.bg);
+    {
+        const on = focused and duskedit.slotOf(ed.cur).f == .amp;
+        const fg = if (on) theme.cursor_fg else if (p.amp == dflt.amp) theme.value_off else theme.text;
+        const bg = if (on) theme.cursor_bg else theme.bg;
+        const s = std.fmt.bufPrint(&buf, "{d: >2}", .{p.amp}) catch "?";
+        c.putStr(x + 23, y2, s, fg, bg);
+    }
+
+    // the pool readout: instances sounding on the selected slot NOW
+    const y3 = y2 + 2;
+    const s = std.fmt.bufPrint(&buf, "pool {d}/{d} sounding" ++ widgets.DOT ++
+        "a new note sends the last into its RELEASE", .{
+        st.dusk_live, duskm.POOL,
+    }) catch "";
+    c.putStr(x, y3, s[0..@min(s.len, w -| x)], theme.text_dim, theme.bg);
 }
 
 /// The value-default patch every VOICE cell is compared against (s92):

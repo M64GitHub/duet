@@ -531,6 +531,49 @@ def dust_strips(path):
     print(f"wrote {path} ({n} bytes)")
 
 
+def dusk_first(path):
+    """XIV.a THE SLOT + THE VOICE: DUSK's first corpus file — two slots
+    on the built-in morph table, so the letter is audible in one listen.
+
+    DUSK1 (channel 41) walks a line on K01 (AFTERGLOW, morph 0 = the
+    saw): the notes OVERLAP through their ~204 ms release tails — the
+    note-instance pool is the audible fact — then a `===` lets one ring
+    and a `^^^` proves the cut beats a tail. DUSK2 (channel 42) holds
+    two long notes on K02, which the `.zon` beside it dials to morph
+    65% (into the pulse>sine half of the built-in table), a slow-attack
+    pad ADSR (A9C6: 500 ms swell, 204 ms tail completing inside the render) and LEVEL 48 — every letter-a knob on the wire.
+
+    The `.zon` (tests/corpus/dusk/dusk-first.zon) is v4: a pre-XIV
+    build REFUSES it by version (A40's gate — the refusal IS the A/B).
+
+    Play with:  duet tests/corpus/dusk/dusk-first.zon
+    """
+    s = Song("xiv.a dusk first", speed=6, tempo=125)
+    p = s.pattern(rows=32)
+    DUSK1, DUSK2 = 40, 41  # THE FIXED HOME, 0-based: channels 41 and 42
+
+    # the walking line: quarter-note steps, each tail singing under the
+    # next note (the pool), then the two end verbs
+    for i, n in enumerate(["C-4", "D#4", "G-4", "C-5", "A#4", "G-4"]):
+        p.set(i * 4, DUSK1, note=n, ins=1)  # K01, the default patch
+    p.set(24, DUSK1, note="===")  # release: the tail carries out
+    p.set(26, DUSK1, note="C-3", ins=1)
+    p.set(30, DUSK1, note="^^^")  # the cut beats the tail
+
+    # the pad: two long notes, the second starting UNDER the first's
+    # release — K02's slow attack makes the overlap unmistakable. The
+    # last release lands early enough that its 204 ms tail COMPLETES
+    # inside the render, so the file ends in true silence.
+    p.set(0, DUSK2, note="C-3", ins=2)
+    p.set(14, DUSK2, note="===")
+    p.set(16, DUSK2, note="F-3", ins=2)
+    p.set(26, DUSK2, note="===")
+
+    s.orders = [0]
+    n = s.write(path)
+    print(f"wrote {path} ({n} bytes)")
+
+
 def dust_topos(path):
     """XIII.d THE TOPOLOGIES: three DUST slots, one topology each, so the
     letter is audible in one listen.
@@ -1396,6 +1439,9 @@ def main():
         return
     if len(sys.argv) == 3 and sys.argv[1] == "dust-strips":
         dust_strips(sys.argv[2])
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "dusk-first":
+        dusk_first(sys.argv[2])
         return
     if len(sys.argv) == 3 and sys.argv[1] == "dust-topos":
         dust_topos(sys.argv[2])

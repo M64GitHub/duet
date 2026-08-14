@@ -93,6 +93,37 @@ pub const DustSlot = struct {
     patch: u8 = 0,
 };
 
+/// THE FIXED HOME, EXTENDED AGAIN (block XIV, `docs/DESIGN-DUSK.md` §3).
+/// DUSK is the wavetable synth — IT's own sample bank driven by DUST's
+/// modulation brain — and it is MUCH lighter than a reSID, so it gets
+/// EIGHT slots (m64's s93 ruling). Same derivation, one block lower:
+///
+///   channels 0..39   PCM (the IT side, capped at 40 while DUSK is on)
+///   channels 40..47  DUSK1..DUSK8 — one per DUSK slot
+///   channels 48..51  DUST1..DUST4 (the SYN block, renamed s93)
+///   channels 52..63  the SD block — chip c voice v
+///
+/// If a later DUET ever wants more slots they take 32..39 — this home
+/// never renumbers.
+pub const MAX_DUSK: usize = 8;
+pub const DUSK_BASE: usize = DUST_BASE - MAX_DUSK; // 40
+/// IT columns available while any DUSK slot is armed — the same stated
+/// price DUST charges at 48, eight columns lower.
+pub const IT_CAP_DUSK: usize = DUSK_BASE; // 40
+
+/// Slot s's home channel — fixed, like DUST's.
+pub fn duskChan(slot: usize) u8 {
+    return @intCast(DUSK_BASE + slot);
+}
+
+/// One DUSK slot: armed/parked plus the slot's CURRENT PATCH pointer
+/// (K01..K20, 0-based). The `DustSlot` shape, one bank over — the sound
+/// lives in the K## patch, the mix in the strip (XIV.b+).
+pub const DuskSlot = struct {
+    on: bool = false,
+    patch: u8 = 0,
+};
+
 /// WHAT A FRESH SONG OPENS AT (IX.1, m64's ruling). A song with no
 /// content has no width to derive — `usedChannels()` answers 4 for the
 /// empty module the same way it answers 4 for a one-channel tune — and
@@ -237,6 +268,8 @@ pub const Error = error{
     ChannelCollision,
     /// There are four DUST slots (block XIII).
     DustSlotOutOfRange,
+    /// There are eight DUSK slots (block XIV).
+    DuskSlotOutOfRange,
 };
 
 /// Which chip and voice a pattern channel drives (both 0-based).
@@ -284,6 +317,10 @@ pub const Rig = struct {
     /// exactly what it returned, which is what makes the block-wide
     /// census possible at all.
     dust: [MAX_DUST]DustSlot = @splat(.{}),
+    /// THE DUSK SLOTS (block XIV). Eight, at channels 40..47, born
+    /// unarmed by the same law — a rig with no slot on derives exactly
+    /// what it derived before the wavetable synth existed.
+    dusk: [MAX_DUSK]DuskSlot = @splat(.{}),
 
     pub fn init() Rig {
         var r = Rig{};
@@ -368,10 +405,44 @@ pub const Rig = struct {
         return if (self.dust[s].on) s else null;
     }
 
+    // ---- THE DUSK SLOTS (block XIV) ---------------------------------
+
+    /// Armed DUSK slots. Zero for every session that predates the
+    /// wavetable synth, and for every session that never arms one.
+    pub fn duskCount(self: *const Rig) usize {
+        var n: usize = 0;
+        for (&self.dusk) |d| {
+            if (d.on) n += 1;
+        }
+        return n;
+    }
+
+    pub fn duskOn(self: *const Rig, slot: usize) bool {
+        return slot < MAX_DUSK and self.dusk[slot].on;
+    }
+
+    /// Bit per pattern channel that is an ARMED DUSK slot — the fourth
+    /// dialect's mask, `duskMask` beside `dustMask` beside `sdMask`.
+    pub fn duskMask(self: *const Rig) u64 {
+        var mask: u64 = 0;
+        for (&self.dusk, 0..) |d, s| {
+            if (d.on) mask |= @as(u64, 1) << @intCast(DUSK_BASE + s);
+        }
+        return mask;
+    }
+
+    /// Which DUSK slot a pattern channel drives — armed slots only.
+    pub fn duskSlotOf(self: *const Rig, chan: u8) ?usize {
+        if (chan < DUSK_BASE or chan >= DUSK_BASE + MAX_DUSK) return null;
+        const s = @as(usize, chan) - DUSK_BASE;
+        return if (self.dusk[s].on) s else null;
+    }
+
     /// How many IT columns this rig may show. Each fixed home costs the
-    /// IT side the channels it occupies: 48 with a DUST slot armed, 52
-    /// with only chips, the whole 64 with neither.
+    /// IT side the channels it occupies: 40 with a DUSK slot armed, 48
+    /// with a DUST slot, 52 with only chips, the whole 64 with none.
     pub fn itCap(self: *const Rig) usize {
+        if (self.duskCount() > 0) return IT_CAP_DUSK;
         if (self.dustCount() > 0) return IT_CAP_DUST;
         return if (self.activeCount() > 0) IT_CAP else MAX_CHANNELS;
     }
@@ -387,12 +458,12 @@ pub const Rig = struct {
         return @as(usize, self.it_channels) + self.rigChanCount();
     }
 
-    /// The RIG SIDE of the grid: the SYN columns and the SD block, in
-    /// that order. SPLIT pins this whole run to the right edge (a SYN
-    /// column is as scarce as a SID voice); the zone jump walks them as
-    /// TWO blocks since s92 — IT / SYN / SID, whichever exist.
+    /// The RIG SIDE of the grid: the DUSK columns, the SYN/DUST columns
+    /// and the SD block, in channel order. SPLIT pins this whole run to
+    /// the right edge; the zone jump walks the blocks in column order —
+    /// IT / DUSK / DUST / SID, whichever exist.
     pub fn rigChanCount(self: *const Rig) usize {
-        return self.dustCount() + self.sdChanCount();
+        return self.duskCount() + self.dustCount() + self.sdChanCount();
     }
 
     /// View column where the rig side begins — the seam SPLIT pins to
@@ -401,16 +472,26 @@ pub const Rig = struct {
         return self.it_channels;
     }
 
-    /// View column where the SD block begins (the SYN columns sit in
-    /// front of it since block XIII).
+    /// View column where the DUST (SYN) block begins — the DUSK columns
+    /// sit in front of it since block XIV.
+    pub fn dustColStart(self: *const Rig) usize {
+        return self.it_channels + self.duskCount();
+    }
+
+    /// View column where the SD block begins.
     pub fn sdColStart(self: *const Rig) usize {
-        return self.it_channels + self.dustCount();
+        return self.it_channels + self.duskCount() + self.dustCount();
     }
 
     /// Pattern channel drawn at a view column, or null past the end.
     pub fn colChan(self: *const Rig, col: usize) ?u8 {
         if (col < self.it_channels) return @intCast(col);
         var rest = col - self.it_channels;
+        for (&self.dusk, 0..) |d, s| {
+            if (!d.on) continue;
+            if (rest == 0) return duskChan(s);
+            rest -= 1;
+        }
         for (&self.dust, 0..) |d, s| {
             if (!d.on) continue;
             if (rest == 0) return dustChan(s);
@@ -433,9 +514,14 @@ pub const Rig = struct {
     pub fn colOf(self: *const Rig, chan: u8) ?usize {
         if (chan >= MAX_CHANNELS) return null;
         if (chan < self.it_channels and
-            (self.sdMask() | self.dustMask()) >> @intCast(chan) & 1 == 0)
+            (self.sdMask() | self.dustMask() | self.duskMask()) >> @intCast(chan) & 1 == 0)
             return chan;
         var col: usize = self.it_channels;
+        for (&self.dusk, 0..) |d, s| {
+            if (!d.on) continue;
+            if (duskChan(s) == chan) return col;
+            col += 1;
+        }
         for (&self.dust, 0..) |d, s| {
             if (!d.on) continue;
             if (dustChan(s) == chan) return col;
@@ -472,20 +558,22 @@ pub const Rig = struct {
         return null;
     }
 
-    /// The column header: "CH01".."CH64" for PCM, "SYN1".."SYN4" for an
-    /// armed DUST slot, "1:1".."4:3" for a SID voice. Chip:voice was
-    /// always the interesting fact about an SD column — with the fixed
-    /// home the channel number is an implementation detail, and with
-    /// four chips the chip number is what you actually need to read.
-    /// A DUST slot is a WHOLE chip, so it wears the track's own name
-    /// (m64: the synth is DUST, the tracks are SYN).
-    pub fn label(self: *const Rig, chan: u8, buf: *[4]u8) []const u8 {
+    /// The column header: "CH01".."CH64" for PCM, "DUST1".."DUST4" for
+    /// an armed DUST slot (m64's s93 rename — the tracks wear the
+    /// synth's own name now that a second synth exists), "DUSK1".."DUSK8"
+    /// for an armed DUSK slot, "1:1".."4:3" for a SID voice. Chip:voice
+    /// was always the interesting fact about an SD column — with the
+    /// fixed home the channel number is an implementation detail.
+    pub fn label(self: *const Rig, chan: u8, buf: *[5]u8) []const u8 {
         if (self.dustSlotOf(chan)) |s| {
-            buf[0] = 'S';
-            buf[1] = 'Y';
-            buf[2] = 'N';
-            buf[3] = '1' + @as(u8, @intCast(s));
-            return buf[0..4];
+            @memcpy(buf[0..4], "DUST");
+            buf[4] = '1' + @as(u8, @intCast(s));
+            return buf[0..5];
+        }
+        if (self.duskSlotOf(chan)) |s| {
+            @memcpy(buf[0..4], "DUSK");
+            buf[4] = '1' + @as(u8, @intCast(s));
+            return buf[0..5];
         }
         if (self.locOf(chan)) |l| {
             buf[0] = '1' + l.chip;
@@ -587,6 +675,30 @@ pub const Rig = struct {
         self.dust[slot].patch = patch;
     }
 
+    /// ARM or PARK a DUSK slot (block XIV) — `setDust`'s law one block
+    /// lower: parking always works, arming refuses only when the IT
+    /// side is already using channel 40+.
+    pub fn setDusk(self: *Rig, slot: usize, on: bool) Error!void {
+        if (slot >= MAX_DUSK) return Error.DuskSlotOutOfRange;
+        const save = self.dusk[slot].on;
+        self.dusk[slot].on = on;
+        if (!on) return; // parking cannot break anything
+        if (self.it_channels > self.itCap()) {
+            self.dusk[slot].on = save;
+            return Error.ItChannelsOverCap;
+        }
+        self.validate() catch |e| {
+            self.dusk[slot].on = save;
+            return e;
+        };
+    }
+
+    /// Point a DUSK slot at another patch (K01..K20). Always legal.
+    pub fn setDuskPatch(self: *Rig, slot: usize, patch: u8) void {
+        if (slot >= MAX_DUSK) return;
+        self.dusk[slot].patch = patch;
+    }
+
     /// The free-form binding (`--sid-channels`, legacy projects).
     pub fn setChans(self: *Rig, chip: usize, chans: [VOICES]u8) Error!void {
         if (chip >= MAX_SIDS) return Error.ChipIndexOutOfRange;
@@ -604,13 +716,13 @@ pub const Rig = struct {
     }
 
     /// No live SID voice may sit on a live IT column, on another live
-    /// chip's voice, or in an ARMED DUST slot's home. Only reachable
-    /// through free-form bindings — the fixed homes tile 48..63 exactly
+    /// chip's voice, or in an ARMED DUST/DUSK slot's home. Only reachable
+    /// through free-form bindings — the fixed homes tile 40..63 exactly
     /// and can never collide with each other.
     pub fn validate(self: *const Rig) Error!void {
         if (self.it_channels == 0) return Error.ItChannelsZero;
         if (self.it_channels > self.itCap()) return Error.ItChannelsOverCap;
-        const dmask = self.dustMask();
+        const dmask = self.dustMask() | self.duskMask();
         var seen: u64 = 0;
         for (&self.chips) |c| {
             if (c.model == null) continue;
@@ -870,7 +982,7 @@ test "labels: PCM by channel number, SID by chip:voice" {
     var r = Rig.init();
     try r.setModel(0, .mos8580);
     try r.setModel(3, .mos6581);
-    var b: [4]u8 = undefined;
+    var b: [5]u8 = undefined;
     try t.expectEqualStrings("CH01", r.label(0, &b));
     try t.expectEqualStrings("CH52", r.label(51, &b));
     try t.expectEqualStrings("1:1", r.label(52, &b));
@@ -887,7 +999,7 @@ test "free-form rigs (--sid-channels 4,5,6) still bind, and still collide" {
 
     var buf: [MAX_CHANNELS]u8 = undefined;
     try t.expectEqualSlices(u8, &.{ 0, 1, 2, 3, 4, 5 }, r.columns(&buf));
-    var b: [4]u8 = undefined;
+    var b: [5]u8 = undefined;
     try t.expectEqualStrings("1:1", r.label(3, &b)); // still a chip, still 1:1
 
     // growing the IT side over a live voice refuses instead of silently
@@ -1056,7 +1168,7 @@ test "born unarmed: a rig with no DUST slot is the rig DUET always had" {
     try t.expectEqual(r.sdColStart(), r.rigColStart());
     try t.expectEqual(r.sdChanCount(), r.rigChanCount());
     // and every DUST channel reads as the plain IT column it is
-    var b: [4]u8 = undefined;
+    var b: [5]u8 = undefined;
     try t.expectEqualStrings("CH49", r.label(48, &b));
     try t.expectEqual(@as(?usize, null), r.dustSlotOf(48));
 }
@@ -1088,8 +1200,8 @@ test "one armed slot: a column between the PCM block and the chips" {
     try t.expectEqual(@as(usize, 5), r.sdColStart()); // the chips moved right
     try t.expectEqual(@as(usize, 4), r.rigColStart()); // ... the rig side did not
 
-    var b: [4]u8 = undefined;
-    try t.expectEqualStrings("SYN1", r.label(48, &b));
+    var b: [5]u8 = undefined;
+    try t.expectEqualStrings("DUST1", r.label(48, &b)); // the s93 rename
     try t.expectEqualStrings("1:1", r.label(52, &b));
     try t.expectEqual(@as(u64, 1) << 48, r.dustMask());
     try t.expectEqual(@as(usize, 0), r.dustSlotOf(48).?);
@@ -1108,10 +1220,63 @@ test "a gap in the slots closes in the view, and parking never destroys" {
     // an IT column — nothing about the rig moved
     try r.setDust(1, false);
     try t.expectEqualSlices(u8, &.{ 0, 1, 2, 3, 51 }, r.columns(&buf));
-    var b: [4]u8 = undefined;
+    var b: [5]u8 = undefined;
     try t.expectEqualStrings("CH50", r.label(49, &b));
     try r.setDust(1, true); // ... and back, exactly where it was
     try t.expectEqualSlices(u8, &.{ 0, 1, 2, 3, 49, 51 }, r.columns(&buf));
+}
+
+test "XIV: the DUSK home is 40..47 and the view order is PCM/DUSK/DUST/SD" {
+    var r = Rig.init();
+    try r.setModel(0, .mos8580);
+    try r.setDust(0, true);
+    try r.setDusk(0, true);
+    try r.setDusk(5, true);
+    try t.expectEqual(@as(usize, 2), r.duskCount());
+    try t.expectEqual(@as(usize, 4 + 2 + 1 + 3), r.colCount());
+
+    var buf: [MAX_CHANNELS]u8 = undefined;
+    try t.expectEqualSlices(u8, &.{ 0, 1, 2, 3, 40, 45, 48, 52, 53, 54 }, r.columns(&buf));
+    try t.expectEqual(@as(?usize, 4), r.colOf(40));
+    try t.expectEqual(@as(?usize, 5), r.colOf(45));
+    try t.expectEqual(@as(?u8, 45), r.colChan(5));
+    try t.expectEqual(@as(usize, 4), r.rigColStart());
+    try t.expectEqual(@as(usize, 6), r.dustColStart()); // DUSK sits in front
+    try t.expectEqual(@as(usize, 7), r.sdColStart());
+
+    var b: [5]u8 = undefined;
+    try t.expectEqualStrings("DUSK1", r.label(40, &b));
+    try t.expectEqualStrings("DUSK6", r.label(45, &b));
+    try t.expectEqual((@as(u64, 1) << 40) | (@as(u64, 1) << 45), r.duskMask());
+    try t.expectEqual(@as(usize, 5), r.duskSlotOf(45).?);
+    try t.expectEqual(@as(?usize, null), r.duskSlotOf(41)); // parked = plain IT
+
+    // parking never destroys, and the gap closes in the view
+    try r.setDusk(0, false);
+    try t.expectEqualSlices(u8, &.{ 0, 1, 2, 3, 45, 48, 52, 53, 54 }, r.columns(&buf));
+    try t.expectEqualStrings("CH41", r.label(40, &b));
+}
+
+test "XIV: the 40 cap is real, refuses both ways, and lifts when the last slot parks" {
+    var r = Rig.init();
+    try r.setItChannels(52);
+    try t.expectError(Error.ItChannelsOverCap, r.setDusk(0, true));
+    try t.expect(!r.duskOn(0)); // the refusal left no trace
+
+    try r.setItChannels(40);
+    try r.setDusk(3, true);
+    try t.expectEqual(@as(usize, IT_CAP_DUSK), r.itCap());
+    try t.expectError(Error.ItChannelsOverCap, r.setItChannels(41));
+    try t.expectEqual(@as(u8, 40), r.it_channels);
+
+    // a DUST slot on top does not lower it further — 40 is the floor
+    try r.setDust(0, true);
+    try t.expectEqual(@as(usize, IT_CAP_DUSK), r.itCap());
+    try r.setDust(0, false);
+
+    try r.setDusk(3, false);
+    try t.expectEqual(@as(usize, MAX_CHANNELS), r.itCap()); // lifts whole
+    try r.setItChannels(64);
 }
 
 test "the 48 cap is real, refuses both ways, and lifts when the last slot parks" {

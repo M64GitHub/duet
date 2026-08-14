@@ -17,6 +17,7 @@ const tables = @import("tables.zig");
 const swhy = @import("../sid/swhybrid.zig");
 const rig = @import("../sid/rig.zig"); // MAX_SIDS — the chip inventory's cap
 const dustm = @import("../sid/dust.zig"); // DUST (XIII) — the synth's pure core
+const duskm = @import("../sid/dusk.zig"); // DUSK (XIV) — the wavetable synth's pure core
 const patedit = @import("../ui/patedit.zig"); // movy-free: the SW-in-IT dialect decoder
 const dsp = @import("../audio/dsp.zig"); // THE ROOM (M17) — the IT-SUM stage lives here
 const fxm = @import("../audio/fx.zig"); // THE SEND FX (M32) — the buses a strip feeds
@@ -561,6 +562,17 @@ pub const Player = struct {
     dust_render_fn: ?*const fn (ctx: *anyopaque, out: []f32, taps: fxm.Taps) void = null,
     dust_render_ctx: *anyopaque = undefined,
 
+    // ---- XIV: DUSK, the wavetable synth (all null/0 = no DUSK).
+    //
+    // DUST's shape one block lower: slot s IS channel `rig.DUSK_BASE + s`,
+    // the pointers are to PURE `dusk.Slot` state, the notes are
+    // dispatched from `duskTick` at the row's own tick boundary, and the
+    // rack that owns the frame memory lives behind the render hook.
+    dusk: [rig.MAX_DUSK]?*duskm.Slot = @splat(null),
+    dusk_mask: u64 = 0, // bit per pattern channel that is an armed slot
+    dusk_render_fn: ?*const fn (ctx: *anyopaque, out: []f32, taps: fxm.Taps) void = null,
+    dusk_render_ctx: *anyopaque = undefined,
+
     // ---- M8 co-playback: the SWM transport fired from tracker ticks
     // (fn null = none). The SW player's 50 Hz PAL frame IS the tracker
     // tick here — at 125 BPM x speed 6 that is bit-authentic 50 Hz, and
@@ -740,6 +752,10 @@ pub const Player = struct {
         const dust_mask = self.dust_mask;
         const dust_render_fn = self.dust_render_fn;
         const dust_render_ctx = self.dust_render_ctx;
+        const dusk_slots = self.dusk;
+        const dusk_mask = self.dusk_mask;
+        const dusk_render_fn = self.dusk_render_fn;
+        const dusk_render_ctx = self.dusk_render_ctx;
         const swm_call_fn = self.swm_call_fn;
         const swm_call_ctx = self.swm_call_ctx;
         const swm_fspeed = self.swm_fspeed;
@@ -762,6 +778,10 @@ pub const Player = struct {
         self.dust_mask = dust_mask;
         self.dust_render_fn = dust_render_fn;
         self.dust_render_ctx = dust_render_ctx;
+        self.dusk = dusk_slots;
+        self.dusk_mask = dusk_mask;
+        self.dusk_render_fn = dusk_render_fn;
+        self.dusk_render_ctx = dusk_render_ctx;
         // room_seen resets to maxInt with init, forcing a fresh loadRoom
         self.room = room;
         self.room_gen = room_gen;
@@ -783,6 +803,11 @@ pub const Player = struct {
         // thread (reset_request's own road), and a register write there
         // would race the rack's render.
         for (dust_slots) |maybe| {
+            if (maybe) |sl| sl.reset_request.store(true, .release);
+        }
+        // ... and every DUSK slot, the same law: a release tail that
+        // survived a rewind would sing over the first bar.
+        for (dusk_slots) |maybe| {
             if (maybe) |sl| sl.reset_request.store(true, .release);
         }
         self.playing.store(was_playing, .release);
@@ -999,6 +1024,7 @@ pub const Player = struct {
             }
             if (self.sid_render_fn) |f| f(self.sid_render_ctx, span, tp);
             if (self.dust_render_fn) |f| f(self.dust_render_ctx, span, tp);
+            if (self.dusk_render_fn) |f| f(self.dusk_render_ctx, span, tp);
             frame += n;
             self.jam_tick_left -= @intCast(n);
         }
@@ -1063,6 +1089,8 @@ pub const Player = struct {
                 // it there: the SLOT SELECTOR IS THE JAM (DESIGN-DUST
                 // §6.1), so this path is the jam's whole audio road.
                 if (self.dust_render_fn) |f| f(self.dust_render_ctx, out, tp);
+                // ... and DUSK's tails and jam, the same road (XIV).
+                if (self.dusk_render_fn) |f| f(self.dusk_render_ctx, out, tp);
             }
             return;
         }
@@ -1076,6 +1104,7 @@ pub const Player = struct {
                 self.updateVoices();
                 self.sidTick();
                 self.dustTick();
+                self.duskTick();
                 self.samples_until_tick = self.nextTickSamples();
                 if (self.swm_call_fn) |f| {
                     // SWM co-playback, call 0: the full player tick rides
@@ -1199,6 +1228,42 @@ pub const Player = struct {
     /// belongs to the hybrid driver.
     inline fn isDustChan(self: *const Player, chan: usize) bool {
         return (self.dust_mask >> @intCast(chan)) & 1 != 0;
+    }
+
+    /// XIV: an ARMED DUSK slot's column — the fourth dialect. The synth
+    /// reads its cells; the IT machine does not touch them.
+    inline fn isDuskChan(self: *const Player, chan: usize) bool {
+        return (self.dusk_mask >> @intCast(chan)) & 1 != 0;
+    }
+
+    /// One tracker tick for the DUSK slots (letter a: the note and the
+    /// K## address; the dialect's own letters are XIV.f's). A note lands
+    /// ON the row boundary — the same sample as the PCM note beside it.
+    /// Runs right after `processTick`, so the row is latched and every
+    /// transport decision is already made.
+    fn duskTick(self: *Player) void {
+        if (!self.tick_was_new_row) return;
+        for (self.dusk, 0..) |maybe, s| {
+            const slot = maybe orelse continue;
+            const ci = @as(usize, rig.DUSK_BASE) + s;
+            if (ci >= itf.MAX_CHANNELS) continue;
+            const cell = self.channels[ci].cell;
+            if (cell.note == 0 and cell.ins == 0) continue;
+            slot.row(duskCell(cell));
+        }
+    }
+
+    /// An IT cell as DUSK reads it — the conversion lives HERE because
+    /// `dusk.zig` is pure (the `synCell` rule, one synth over). vel/fx
+    /// ride along for XIV.f; letter a's `row` reads note and ins.
+    fn duskCell(cell: itf.Cell) duskm.Cell {
+        return .{
+            .note = cell.note,
+            .ins = cell.ins,
+            .vel = if (cell.volcmd == .vol) @min(cell.volparam, duskm.VEL_MAX) else null,
+            .fx = cell.fx,
+            .param = cell.fxparam,
+        };
     }
 
     /// One tracker tick for the DUST slots. A note lands ON the row
@@ -1566,6 +1631,8 @@ pub const Player = struct {
             // AHEAD of the SDx latch below, or an `S`-shaped DUST byte
             // would arm a note delay on a channel that has no voice.
             if (self.isDustChan(ci)) continue;
+            // XIV: a DUSK cell belongs to DUSK (duskTick), same law.
+            if (self.isDuskChan(ci)) continue;
 
             // SDx note delay: defer everything about this cell
             if (cell.fx == fxIdx('S') and cell.fxparam >> 4 == 0xD and !repeat) {
@@ -1639,6 +1706,7 @@ pub const Player = struct {
     fn processLaterTick(self: *Player) void {
         for (&self.channels, 0..) |*ch, ci| {
             if (self.isDustChan(ci)) continue; // SYN cells are DUST's
+            if (self.isDuskChan(ci)) continue; // DUSK cells are DUSK's
             // pending SDx trigger (SID channels: the hybrid driver runs
             // its own SDx countdown from the row-tick handoff)
             if (ch.note_delay != 0 and ch.note_delay == self.ticks_since_row) {
@@ -2959,6 +3027,8 @@ pub const Player = struct {
         if (self.sid_render_fn) |f| f(self.sid_render_ctx, out, tp);
         // ... and DUST's own instances, on the same boundary (XIII)
         if (self.dust_render_fn) |f| f(self.dust_render_ctx, out, tp);
+        // ... and DUSK's, one block over (XIV)
+        if (self.dusk_render_fn) |f| f(self.dusk_render_ctx, out, tp);
     }
 
     /// The PCM half of a span: every channel voice + the background
