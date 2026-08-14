@@ -239,6 +239,9 @@ const RawPatch = struct {
     strum_ms: u16 = 0,
     grain_hz: f32 = 96.0,
     grain_adsr: u16 = 0,
+    /// XIII.d+ — the stagger, % of the grain period. 0 = all three
+    /// windows on the same edge, which is what XIII.d shipped.
+    grain_spread: u8 = 0,
     tables: ?RawTables = null,
     /// XIII.c: absent = BORN STILL (four LFOs off, two constant
     /// envelopes, eight routes addressing nothing).
@@ -1059,6 +1062,7 @@ fn buildDustBank(raw: *const Raw, a: std.mem.Allocator) Error![]const dustm.Patc
         else
             96.0;
         p.grain_adsr = rp.grain_adsr;
+        p.grain_spread = @min(rp.grain_spread, 100);
         if (rp.mod) |md| loadMod(md, p);
         const tabs = rp.tables orelse continue;
         if (tabs.wave) |tb| loadTable(tb, p.clockOf(.wave), &p.wave);
@@ -1673,6 +1677,7 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
             .strum_ms = p.strum_ms,
             .grain_hz = p.grain_hz,
             .grain_adsr = p.grain_adsr,
+            .grain_spread = p.grain_spread,
             .tables = if (dustTablesVirgin(p)) null else .{
                 .wave = outTable(p.wave_clock, &p.wave),
                 .pitch = outTable(p.pitch_clock, &p.pitch),
@@ -2731,6 +2736,7 @@ test "project: XIII.d's TOPOLOGY round-trips, and a unison patch writes none" {
     bank[0].hard_restart = .full;
     bank[0].hr_ms = 12;
     bank[0].strum_ms = 40;
+    bank[0].grain_spread = 33;
     try save(gpa, path, .{ .name = "m", .it = "m.it", .rig = rig, .dust_bank = &bank });
     const written = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
     defer gpa.free(written);
@@ -2749,6 +2755,7 @@ test "project: XIII.d's TOPOLOGY round-trips, and a unison patch writes none" {
     try std.testing.expectEqual(dustm.HardRestart.full, got.hard_restart);
     try std.testing.expectEqual(@as(u16, 12), got.hr_ms);
     try std.testing.expectEqual(@as(u16, 40), got.strum_ms);
+    try std.testing.expectEqual(@as(u8, 33), got.grain_spread);
 
     // save -> load -> save is byte-identical
     var p2buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -2769,7 +2776,7 @@ test "project: XIII.d's TOPOLOGY round-trips, and a unison patch writes none" {
     try std.fs.cwd().writeFile(.{ .sub_path = path, .data =
         \\.{ .it = "m.it", .dust = .{ .slots = .{ .{ .slot = 1 } }, .patches = .{
         \\  .{ .idx = 1, .chord = .{ 99, -99, 0 }, .strum_ms = 9000,
-        \\     .grain_hz = 4.0e3, .hr_ms = 9000 } } } }
+        \\     .grain_hz = 4.0e3, .hr_ms = 9000, .grain_spread = 200 } } } }
     });
     {
         var p3 = try load(gpa, path);
@@ -2780,5 +2787,6 @@ test "project: XIII.d's TOPOLOGY round-trips, and a unison patch writes none" {
         try std.testing.expectEqual(dustm.STRUM_MAX_MS, q.strum_ms);
         try std.testing.expectEqual(dustm.GRAIN_MAX_HZ, q.grain_hz);
         try std.testing.expectEqual(dustm.HR_MAX_MS, q.hr_ms);
+        try std.testing.expectEqual(@as(u8, 100), q.grain_spread);
     }
 }

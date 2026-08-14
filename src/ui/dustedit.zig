@@ -113,6 +113,7 @@ pub const Field = enum {
     strum,
     grain_hz,
     grain_adsr,
+    grain_spread,
 
     /// The voice a per-voice field belongs to, or null.
     pub fn voice(self: Field) ?usize {
@@ -191,7 +192,8 @@ pub const FIELDS = [_]Slot{
     // THE GRAIN WINDOW — dim until the gate source says grain, because
     // until then neither number can reach the chip.
     .{ .f = .grain_hz, .row = 9, .col = 0, .kind = .rate },
-    .{ .f = .grain_adsr, .row = 9, .col = 1, .kind = .hex, .max = 65535, .nibbles = 4, .coarse = 256 },
+    .{ .f = .grain_spread, .row = 9, .col = 1, .kind = .dec, .max = 100, .coarse = 10 },
+    .{ .f = .grain_adsr, .row = 9, .col = 2, .kind = .hex, .max = 65535, .nibbles = 4, .coarse = 256 },
 
     .{ .f = .cutoff, .row = 10, .col = 0, .kind = .hex, .max = 2047, .nibbles = 3, .coarse = 128 },
     .{ .f = .res, .row = 10, .col = 1, .kind = .hex, .max = 15, .nibbles = 1, .coarse = 4 },
@@ -241,6 +243,7 @@ pub fn value(p: *const Patch, f: Field) i32 {
         // rate that comes back is the rate that went in, exactly.
         .grain_hz => @bitCast(p.grain_hz),
         .grain_adsr => p.grain_adsr,
+        .grain_spread => p.grain_spread,
     };
 }
 
@@ -278,6 +281,7 @@ pub fn store(p: *Patch, f: Field, raw: i32) void {
         .strum => p.strum_ms = @intCast(v),
         .grain_hz => {}, // handled above, in its own dialect
         .grain_adsr => p.grain_adsr = @intCast(v),
+        .grain_spread => p.grain_spread = @intCast(v),
     }
 }
 
@@ -1619,8 +1623,20 @@ fn describeField(p: *const Patch, f: Field, buf: []u8) []const u8 {
         .hr_ms => "the restart's window, ms - spent BEFORE the note (a jam note at its front)",
         .chord1, .chord2, .chord3 => "this voice's interval from the played note, SEMITONES (chord mode)",
         .strum => "each voice's gate rises this many ms after the one before it",
-        .grain_hz => "THE GRAIN CLOCK: how often the window retriggers (useful to ~125 Hz)",
-        .grain_adsr => "the grain WINDOW, as the chip's own ADSR: 0000 = 2 ms up, 6 ms to nothing",
+        .grain_hz => if (p.gate_source != .grain)
+            "the grain clock - dim because the GATE above belongs to the wave table"
+        else
+            "THE GRAIN CLOCK: how often the window retriggers (useful to ~125 Hz)",
+        .grain_adsr => if (p.gate_source != .grain)
+            "the grain window - dim because the GATE above belongs to the wave table"
+        else
+            "the grain WINDOW, as the chip's own ADSR: 0000 = 2 ms up, 6 ms to nothing",
+        .grain_spread => if (p.gate_source != .grain)
+            "the stagger - dim because the GATE above belongs to the wave table"
+        else if (p.grain_spread == 0)
+            "0: all three windows on the same edge - one thick grain per period"
+        else
+            "the three voices stand this far apart, % of the period - the cloud's density",
     };
 }
 

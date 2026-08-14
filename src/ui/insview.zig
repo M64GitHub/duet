@@ -2226,10 +2226,14 @@ fn drawDustVoice(c: *TextCanvas, st: *const hud.State, p: *const dustm.Patch, w:
     c.putStr(x + 8, gy, "RATE", theme.text_dim, theme.bg);
     dfield(c, st, p, .grain_hz, x + 13, gy, 6, &buf, !grain);
     c.putStr(x + 20, gy, "Hz", theme.text_dim, theme.bg);
-    c.putStr(x + 24, gy, "WINDOW", theme.text_dim, theme.bg);
-    dfield(c, st, p, .grain_adsr, x + 31, gy, 4, &buf, !grain);
-    if (!grain)
-        c.putStr(x + 37, gy, "(gate: wave)", theme.text_dim, theme.bg);
+    // THE STAGGER (XIII.d+): how far apart the three windows stand, in
+    // per cent of the period — the knob that makes a cloud out of a
+    // chopper, and a different thing from a table's read PHASE.
+    c.putStr(x + 24, gy, "SPREAD", theme.text_dim, theme.bg);
+    dfield(c, st, p, .grain_spread, x + 31, gy, 3, &buf, !grain);
+    c.putStr(x + 35, gy, "%", theme.text_dim, theme.bg);
+    c.putStr(x + 38, gy, "WINDOW", theme.text_dim, theme.bg);
+    dfield(c, st, p, .grain_adsr, x + 45, gy, 4, &buf, !grain);
 
     // ---- the filter the note STARTS from (the table writes over it)
     const fy = row0 + 12;

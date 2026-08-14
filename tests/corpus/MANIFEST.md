@@ -156,7 +156,7 @@ are **byte-identical**: our command is invisible over there. The same
 test on `$1D` is why that byte is not ours — OpenMPT silences the
 channel at parameter `$64`.
 
-## dust/ — DUST, the DUET-native SID synth (XIII.a, XIII.b, XIII.b+, XIII.c, XIII.d)
+## dust/ — DUST, the DUET-native SID synth (XIII.a, XIII.b, XIII.b+, XIII.c, XIII.d, XIII.d+)
 
 `dust-demo.it` + `dust-demo.zon`, authored session 82. **The smallest
 file that makes a DUST slot sound**, and the first corpus member whose
@@ -280,6 +280,25 @@ binary: 0.654, and a different sound from sample 0). One caveat worth
 knowing: that trick works because unknown ZON *fields* are ignored,
 while an unknown *enum literal* is a hard parse error — which is why
 this file's LFO goes to `cutoff` and not to the new `grain_rate`.
+
+`dust-wobble.zon` + `dust-cloud.zon` (XIII.d+, session 86) are the
+grain engine's own A/B, on the same held notes (`dust-topos.it`, SYN2).
+Both put a 6-step WAVE table at 12 Hz and read it at phases 0/2/4 under
+the grain gate — the engine takes bit 0 and nothing else, so every table
+keeps scanning and each voice holds a different waveform at each window.
+The difference is the CLOUD:
+
+- **`dust-wobble`** — spread 0, 50 Hz: all three windows on one edge, so
+  one ~8 ms burst per 20 ms. A chopper with a moving timbre. **41 of 60**
+  2 ms RMS windows over 0.30-0.42 s are near-silent.
+- **`dust-cloud`** — spread 33 at 45 Hz, so a grain starts every 7.4 ms
+  and the 26 ms window makes them OVERLAP; plus the SCATTER: two
+  sample-and-hold LFOs retriggered **on grain** (`detune_all` ±90 c so
+  every grain has its own pitch, `scan_jmp_wav` ±5 so every grain reads
+  a different step of the table) and a slow triangle on `grain_spread`
+  so the density itself breathes. **6 of 60** near-silent.
+
+Peaks: 0.479 (wobble) and 0.429 (cloud) at `--seconds 6`.
 
 ## swm/ — SID-Wizard modules, all four formats
 

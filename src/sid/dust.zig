@@ -301,8 +301,10 @@ pub const LfoShape = enum(u4) { off, tri, saw_up, saw_dn, pulse, sine, s_and_h, 
 
 /// When the phase goes back to the start. `free` breathes independently
 /// of the sequence, `on_note` locks to it — both are wanted (the spec's
-/// own words). `on_grain` waits for the grain engine (XIII.d) and runs
-/// as `on_note` until it exists.
+/// own words) — and `on_grain` (XIII.d+) restarts on every GRAIN, which
+/// is how a sample-and-hold gives each grain its own pitch, width or
+/// place in the table. With no grain gate running it behaves as
+/// `on_note`, because then there are no grains to lock to.
 pub const LfoRetrig = enum(u2) { free, on_note, on_grain };
 
 /// The LFO rails. The ceiling is 100 Hz and it is not arbitrary: an LFO
@@ -478,6 +480,7 @@ pub const ModDest = enum(u6) {
     // three grains fire together (m64's ruling, s86), so there is no
     // stagger to point at and a list entry pointing at nothing lies.
     grain_rate,
+    grain_spread,
     sync_gate,
     ring_gate,
 
@@ -506,6 +509,7 @@ pub const ModDest = enum(u6) {
             .scan_jump_pulse => "scan_jmp_pul",
             .master_vol => "master_vol",
             .grain_rate => "grain_rate",
+            .grain_spread => "grain_spread",
             .sync_gate => "sync_gate",
             .ring_gate => "ring_gate",
         };
@@ -528,7 +532,7 @@ pub const ModDest = enum(u6) {
             .scan_rate_pulse, .scan_jump_pulse => "pulse table",
             .scan_rate_filter => "filter table",
             .master_vol => "the chip",
-            .grain_rate => "the grain clock",
+            .grain_rate, .grain_spread => "the grain clock",
             .sync_gate, .ring_gate => "all voices",
         };
     }
@@ -545,6 +549,7 @@ pub const ModDest = enum(u6) {
             .scan_rate_wave, .scan_rate_pitch, .scan_rate_pulse, .scan_rate_filter => "% of the rate that table is dialed at",
             .scan_jump_wave, .scan_jump_pulse => "steps into the table",
             .grain_rate => "Hz on top of the dialed grain rate",
+            .grain_spread => "% of the grain period the voices stand apart",
             .sync_gate, .ring_gate => "a switch: above 0 ON, below 0 OFF",
         };
     }
@@ -563,6 +568,7 @@ pub const ModDest = enum(u6) {
             .scan_rate_wave, .scan_rate_pitch, .scan_rate_pulse, .scan_rate_filter => 50,
             .scan_jump_wave, .scan_jump_pulse => 4,
             .grain_rate => 20,
+            .grain_spread => 20,
             .sync_gate, .ring_gate => 1,
         };
     }
@@ -578,6 +584,7 @@ pub const ModDest = enum(u6) {
             .scan_rate_wave, .scan_rate_pitch, .scan_rate_pulse, .scan_rate_filter => 400,
             .scan_jump_wave, .scan_jump_pulse => @intCast(TABLE_LEN - 1),
             .grain_rate => 200,
+            .grain_spread => 100,
             .sync_gate, .ring_gate => 1,
         };
     }
@@ -593,6 +600,7 @@ pub const ModDest = enum(u6) {
             .scan_rate_wave, .scan_rate_pitch, .scan_rate_pulse, .scan_rate_filter => 25,
             .scan_jump_wave, .scan_jump_pulse => 8,
             .grain_rate => 10,
+            .grain_spread => 10,
             .sync_gate, .ring_gate => 1,
         };
     }
@@ -614,6 +622,7 @@ pub const ModDest = enum(u6) {
             .scan_jump_wave, .scan_jump_pulse => "jump the read position by whole steps",
             .master_vol => "$D418's low nibble - audio rate here amplitude-modulates the chip",
             .grain_rate => "the grain engine's own clock, Hz - a crooked grain rhythm is a route, not a fifth table",
+            .grain_spread => "how far apart the three voices' windows stand, % of the period - the cloud's density",
             .sync_gate => "forces every voice's SYNC bit on (positive) or off (negative) - hard sync, switched",
             .ring_gate => "forces every voice's RING bit on (positive) or off (negative) - ring mod, switched",
         };
@@ -696,6 +705,15 @@ pub const Patch = struct {
     /// gate while it owns it. Useful windows top out near 100-125 Hz
     /// (§4.4); `ModDest.grain_rate` is how a grain rhythm goes crooked.
     grain_hz: f32 = 96.0,
+    /// THE STAGGER, per cent of the grain period: voice v's window opens
+    /// `v * grain_spread %` after voice 0's. ZERO is the letter XIII.d
+    /// shipped — all three on the same edge, one thick grain per period
+    /// — and it is what makes a CLOUD out of a chopper, because three
+    /// streams a third of a period apart overlap instead of pulsing.
+    /// A grain's CONTENT is still whatever the tables are holding for
+    /// that voice, so a stagger in TIME and the per-voice table phase
+    /// (a position in the MATERIAL) are two different knobs on purpose.
+    grain_spread: u8 = 0,
     /// THE GRAIN WINDOW, as the chip's own AD/SR pair (AD<<8|SR): a
     /// REAL window, nothing like a playable note — attack $0 is 2 ms,
     /// decay $0 is 6 ms to a sustain of zero. Written at note-on while
@@ -980,8 +998,10 @@ pub const Mods = struct {
     scan_rate: [TABLES]f32 = @splat(0),
     /// whole steps, per table
     scan_jump: [TABLES]f32 = @splat(0),
-    /// XIII.d — Hz on top of the dialed grain rate.
+    /// XIII.d — Hz on top of the dialed grain rate, and (XIII.d+) per
+    /// cent on top of the dialed stagger.
     grain: f32 = 0,
+    spread: f32 = 0,
     /// ... and the two SWITCHES: above zero forces the bit on, below it
     /// forces it off, and ZERO leaves the wave byte exactly as the patch
     /// and the wave table left it.
@@ -1282,10 +1302,19 @@ pub const Slot = struct {
     /// the previous note's tail.
     hr_at: f64 = 0,
     hr_armed: bool = false,
-    /// THE GRAIN CLOCK: samples until the next window, and whether it is
-    /// running at all (only ever while the grain engine owns the gate).
+    /// THE GRAIN CLOCK: samples until VOICE 0's next window, and whether
+    /// it is running at all (only ever while the grain engine owns the
+    /// gate). Voice 0 IS the clock; voices 1 and 2 are its echoes inside
+    /// the period, re-seeded from the live spread at every edge — so a
+    /// `grain_spread` route moves the pattern while it plays, and a
+    /// spread of zero puts all three back on the same edge in the same
+    /// order (which is what keeps XIII.d's renders byte-identical).
     grain_acc: f64 = NEVER,
     grain_on: bool = false,
+    /// Voices 1 and 2: samples until their window, and whether one is
+    /// owed at all this period.
+    grain_at: [2]f64 = @splat(0),
+    grain_pend: [2]bool = @splat(false),
 
     /// Each table's scan, and the control clock's own accumulator. Both
     /// count SAMPLES DOWN: <= 0 means due at this span head.
@@ -1596,6 +1625,9 @@ pub const Slot = struct {
         // ... and THE GRAIN ENGINE takes the gate if the patch says so.
         self.grain_on = self.grainOwns(p);
         self.grain_acc = if (self.grain_on) self.grainPeriod(p) else NEVER;
+        // the note's own gate opened all three; the echoes are owed from
+        // voice 0's FIRST edge, not from here
+        self.grain_pend = @splat(false);
 
         for (0..3) |v| {
             const base: u8 = @intCast(v * 7);
@@ -1659,6 +1691,7 @@ pub const Slot = struct {
         }
         self.grain_on = false;
         self.grain_acc = NEVER;
+        self.grain_pend = @splat(false);
     }
 
     /// `^^^`: the waveform goes with the gate — a cut, not a release —
@@ -1682,6 +1715,7 @@ pub const Slot = struct {
         self.hr_armed = false;
         self.grain_on = false;
         self.grain_acc = NEVER;
+        self.grain_pend = @splat(false);
         self.mods = .{};
         self.mod_live = false;
         self.publishIdle();
@@ -1744,6 +1778,7 @@ pub const Slot = struct {
         self.gate = false;
         self.grain_on = false;
         self.grain_acc = NEVER;
+        self.grain_pend = @splat(false);
         for (0..3) |v| {
             if (!p.voice_enable[v]) continue;
             const base: u8 = @intCast(v * 7);
@@ -1763,22 +1798,59 @@ pub const Slot = struct {
     /// RELEASE -> ATTACK and `putForce` is what keeps a shadow compare
     /// from swallowing either half.
     ///
-    /// THE THREE FIRE TOGETHER (m64's ruling, s86): what differs between
-    /// the voices is what the tables are holding at that instant — the
-    /// per-table phase, which is the TABLES face's own fact.
-    fn grainEdge(self: *Slot, p: *const Patch) void {
-        for (0..3) |v| {
-            if (!p.voice_enable[v]) continue;
-            // the grain engine owns bit 0 while it runs, so the held
-            // gate is ITS value now — a wave step's bit never reaches
-            // the chip (§4.5, ownership is structural)
-            self.h_gate[v] = true;
-            if (self.pend[v]) continue; // this voice has not arrived yet
-            const reg: u8 = @intCast(v * 7 + 4);
-            const w = self.waveBits(v);
-            self.putForce(reg, ctrlByte(w, false), .grain);
-            self.putForce(reg, ctrlByte(w, true), .grain);
+    /// ONE VOICE'S window opens. The three used to fire together and
+    /// nothing else (XIII.d); XIII.d+ gives them a STAGGER, because
+    /// three streams a third of a period apart is the difference
+    /// between a cloud and a chopper — and what each grain CONTAINS is
+    /// still whatever the tables are holding for that voice, which is
+    /// the other half of the same idea.
+    fn grainEdge(self: *Slot, p: *const Patch, v: usize) void {
+        if (!p.voice_enable[v]) return;
+        // the grain engine owns bit 0 while it runs, so the held gate is
+        // ITS value now — a wave step's bit never reaches the chip
+        // (§4.5, ownership is structural)
+        self.h_gate[v] = true;
+        if (self.pend[v]) return; // this voice has not arrived yet
+        const reg: u8 = @intCast(v * 7 + 4);
+        const w = self.waveBits(v);
+        self.putForce(reg, ctrlByte(w, false), .grain);
+        self.putForce(reg, ctrlByte(w, true), .grain);
+    }
+
+    /// XIII.d+ — EVERY GRAIN IS AN LFO EDGE, for the LFOs that asked.
+    /// `on_grain` was a stub that behaved as `on_note` from XIII.c until
+    /// there was a grain engine to wait for; now the phase restarts and
+    /// both random shapes REDRAW on each window, which is what turns a
+    /// repeating gate train into a scatter: sample-and-hold into pitch,
+    /// pulse width or `scan_jump_wave` gives every grain its own note,
+    /// its own width, its own place in the material.
+    ///
+    /// The draw happens on the SLOT'S clock (voice 0's edge), not on
+    /// each voice's, because one LFO feeds all three: a value per grain
+    /// PERIOD is a number the three grains of that period share, and
+    /// redrawing three times would mean a grain's pitch changing while
+    /// it sounds.
+    fn retrigGrainLfos(self: *Slot, p: *const Patch) void {
+        for (&self.lfo, 0..) |*r, i| {
+            if (p.lfos[i].retrig != .on_grain or !p.lfos[i].on()) continue;
+            r.phase = 0;
+            // ... the FADE is not restarted: it is a per-note
+            // articulation, exactly as it is for `free` (XIII.c).
+            r.held = r.next;
+            r.next = randBipolar(&r.rng);
         }
+        for (0..LFOS) |i| self.lfoTick(p, i, 0);
+    }
+
+    /// The stagger as a fraction of one period, with its route summed
+    /// on. Zero is XIII.d exactly: every voice on voice 0's own edge.
+    fn grainSpread(self: *const Slot, p: *const Patch) f64 {
+        const pct = std.math.clamp(
+            @as(f32, @floatFromInt(p.grain_spread)) + self.mods.spread,
+            0.0,
+            100.0,
+        );
+        return @as(f64, pct) / 100.0;
     }
 
     /// The chip-wide registers: cutoff, resonance + routing, mode +
@@ -2183,6 +2255,7 @@ pub const Slot = struct {
                 .scan_jump_pulse => m.scan_jump[2] += v,
                 // XIII.d — the grain clock in Hz, and the two switches
                 .grain_rate => m.grain += v,
+                .grain_spread => m.spread += v,
                 .sync_gate => m.sync += v,
                 .ring_gate => m.ring += v,
             }
@@ -2585,11 +2658,33 @@ pub const Slot = struct {
         if (self.grain_on) {
             var n: usize = 0;
             while (self.grain_acc <= 0 and n < MAX_SUBSTEPS) : (n += 1) {
-                self.grainEdge(p);
-                self.grain_acc += self.grainPeriod(p);
+                const period = self.grainPeriod(p);
+                self.grainEdge(p, 0);
+                // THE GRAIN IS THE LFO'S OWN EDGE TOO (XIII.d+): an LFO
+                // set to `on grain` restarts here, so a sample-and-hold
+                // draws a NEW number for every grain — pitch, pulse
+                // width or a jump into the wave table — which is the
+                // difference between a cloud and a loop.
+                self.retrigGrainLfos(p);
+                self.grain_acc += period;
+                // ... and the two echoes are re-seeded from the LIVE
+                // spread every period: a zero puts them on this very
+                // edge, in voice order, which is XIII.d's own stream of
+                // writes exactly.
+                const off = self.grainSpread(p) * period;
+                for (0..2) |k| {
+                    self.grain_at[k] = off * @as(f64, @floatFromInt(k + 1));
+                    self.grain_pend[k] = true;
+                }
                 moved = true;
             }
             if (self.grain_acc <= 0) self.grain_acc = self.grainPeriod(p);
+            for (0..2) |k| {
+                if (!self.grain_pend[k] or self.grain_at[k] > 0) continue;
+                self.grain_pend[k] = false;
+                self.grainEdge(p, k + 1);
+                moved = true;
+            }
         }
 
         if (self.needsControl()) {
@@ -2634,6 +2729,9 @@ pub const Slot = struct {
             if (self.pend[v] and self.pend_at[v] < best) best = self.pend_at[v];
         }
         if (self.grain_on and self.grain_acc < best) best = self.grain_acc;
+        if (self.grain_on) for (0..2) |k| {
+            if (self.grain_pend[k] and self.grain_at[k] < best) best = self.grain_at[k];
+        };
         if (self.hr_armed and self.hr_at < best) best = self.hr_at;
         if (!(best >= 1.0)) return 1; // NaN included
         if (best >= @as(f64, @floatFromInt(max))) return max;
@@ -2651,7 +2749,12 @@ pub const Slot = struct {
         for (0..3) |v| {
             if (self.pend[v]) self.pend_at[v] -= dt;
         }
-        if (self.grain_on) self.grain_acc -= dt;
+        if (self.grain_on) {
+            self.grain_acc -= dt;
+            for (0..2) |k| {
+                if (self.grain_pend[k]) self.grain_at[k] -= dt;
+            }
+        }
         if (self.hr_armed) self.hr_at -= dt;
     }
 
@@ -4109,4 +4212,133 @@ test "grain_rate: a route makes the grain rhythm crooked" {
     const before2 = cap2.count(4);
     runSamples(&s2, 4410);
     try t.expect(cap2.count(4) - before2 > plain);
+}
+
+// --------------------------------------------- XIII.d+, THE CLOUD
+
+test "cloud: the stagger puts the three windows a third of a period apart" {
+    var bank: [PATCHES]Patch = @splat(defaultPatch());
+    bank[0].gate_source = .grain;
+    bank[0].grain_hz = 100; // 441 samples at 44.1 kHz
+    bank[0].grain_spread = 33;
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+    s.noteOn(61, 1);
+    const v1_at_note = cap.count(11);
+    const v2_at_note = cap.count(18);
+
+    // voice 0 IS the clock: its edge lands at one period...
+    runSamples(&s, 441);
+    try t.expectEqual(v1_at_note, cap.count(11)); // ... and the echoes
+    try t.expectEqual(v2_at_note, cap.count(18)); //     are still owed
+    // ... voice 1 a third of a period later ...
+    runSamples(&s, 146);
+    try t.expectEqual(v1_at_note + 2, cap.count(11));
+    try t.expectEqual(v2_at_note, cap.count(18));
+    // ... and voice 2 a third after that
+    runSamples(&s, 146);
+    try t.expectEqual(v2_at_note + 2, cap.count(18));
+
+    // THE DENSITY IS THE POINT: one clock at 100 Hz, three streams —
+    // 300 windows a second instead of 100
+    var cap2 = Cap{};
+    var s2 = testSlot(&cap2, &bank);
+    s2.noteOn(61, 1);
+    runSamples(&s2, 4410); // 100 ms
+    const staggered = cap2.count(4) + cap2.count(11) + cap2.count(18);
+    bank[0].grain_spread = 0;
+    var cap3 = Cap{};
+    var s3 = testSlot(&cap3, &bank);
+    s3.noteOn(61, 1);
+    runSamples(&s3, 4410);
+    // ... and the same count either way, give or take the two echoes
+    // the last edge still owes when the clock is cut: a stagger MOVES
+    // windows, it does not add them (three streams, one clock).
+    const together = cap3.count(4) + cap3.count(11) + cap3.count(18);
+    try t.expect(together >= staggered and together - staggered <= 4);
+}
+
+test "cloud: spread 0 is XIII.d exactly - one edge, voice order" {
+    var bank: [PATCHES]Patch = @splat(defaultPatch());
+    bank[0].gate_source = .grain;
+    bank[0].grain_hz = 100;
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+    s.noteOn(61, 1);
+    cap.n = 0;
+    runSamples(&s, 441); // exactly one grain edge
+
+    // six writes, in voice order, each an off/on pair — the stream
+    // XIII.d emitted, byte for byte
+    try t.expectEqual(@as(usize, 6), cap.n);
+    const want = [_]struct { reg: u8, val: u8 }{
+        .{ .reg = 4, .val = 0x20 },  .{ .reg = 4, .val = 0x21 },
+        .{ .reg = 11, .val = 0x20 }, .{ .reg = 11, .val = 0x21 },
+        .{ .reg = 18, .val = 0x20 }, .{ .reg = 18, .val = 0x21 },
+    };
+    for (want, 0..) |w, i| {
+        try t.expectEqual(w.reg, cap.log[i].reg);
+        try t.expectEqual(w.val, cap.log[i].val);
+        try t.expectEqual(Src.grain, cap.log[i].src);
+    }
+}
+
+test "cloud: on_grain redraws the sample-and-hold for every grain" {
+    var bank: [PATCHES]Patch = @splat(defaultPatch());
+    bank[0].gate_source = .grain;
+    bank[0].grain_hz = 50;
+    bank[0].lfos[0] = .{ .shape = .s_and_h, .rate = 1, .retrig = .on_grain };
+    bank[0].routes[0] = .{ .src = .lfo_a, .dst = .detune_all, .amount = 100 };
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+    s.noteOn(61, 1);
+
+    // every window arrives on a pitch of its own: the frequency
+    // register moves between grains, and it is the LFO redrawing rather
+    // than any table (this patch has none)
+    var seen: [8]u8 = @splat(0);
+    var n: usize = 0;
+    for (0..8) |_| {
+        runSamples(&s, 882); // one grain
+        seen[n] = cap.regs[0];
+        n += 1;
+    }
+    var distinct: usize = 0;
+    for (0..n) |i| {
+        var dup = false;
+        for (0..i) |j| {
+            if (seen[i] == seen[j]) dup = true;
+        }
+        if (!dup) distinct += 1;
+    }
+    try t.expect(distinct >= 4);
+
+    // ... and the SAME patch with `on note` holds ONE value for the
+    // whole note, which is what makes the two words different
+    bank[0].lfos[0].retrig = .on_note;
+    var cap2 = Cap{};
+    var s2 = testSlot(&cap2, &bank);
+    s2.noteOn(61, 1);
+    const first = cap2.regs[0];
+    for (0..8) |_| runSamples(&s2, 882);
+    try t.expectEqual(first, cap2.regs[0]);
+}
+
+test "cloud: a grain_spread route moves the pattern while it plays" {
+    var bank: [PATCHES]Patch = @splat(defaultPatch());
+    bank[0].gate_source = .grain;
+    bank[0].grain_hz = 100;
+    bank[0].grain_spread = 0;
+    // `note` reads +0.81 at note 100, so this route opens the stagger
+    // to ~40 % without a hand on the knob
+    bank[0].routes[0] = .{ .src = .note, .dst = .grain_spread, .amount = 50 };
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+    s.noteOn(100, 1);
+    cap.n = 0;
+    runSamples(&s, 441);
+    // voice 0 alone on the edge — the echoes are late now, where with
+    // no route they would have been in this very pass
+    try t.expectEqual(@as(usize, 2), cap.n);
+    try t.expectEqual(@as(u8, 4), cap.log[0].reg);
 }
