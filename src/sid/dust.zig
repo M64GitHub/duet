@@ -921,7 +921,7 @@ pub const ResRow = enum(u8) {
 
     pub fn label(self: ResRow) []const u8 {
         return switch (self) {
-            .pw => "PW V1",
+            .pw => "PW",
             .cutoff => "CUTOFF",
             .res => "RESON",
             .cents => "PITCH ct", // ... and its unit, because a cent is not a register
@@ -930,6 +930,17 @@ pub const ResRow = enum(u8) {
             .adsr_d => "DECAY",
             .adsr_s => "SUSTAIN",
             .adsr_r => "RELEASE",
+        };
+    }
+
+    /// Is this parameter PER VOICE? The SID has three of some things and
+    /// one of others, and the panel says which by drawing a voice column
+    /// on the ones that have it (the filter and the master volume are
+    /// the chip's, so their row shows no voice at all).
+    pub fn perVoice(self: ResRow) bool {
+        return switch (self) {
+            .cutoff, .res, .vol => false,
+            else => true,
         };
     }
 
@@ -944,14 +955,25 @@ pub const ResRow = enum(u8) {
         };
     }
 
-    /// Does a route point here? (The panel lists a row only when a table
-    /// or a route is actually contributing — §6.2.)
-    pub fn wants(self: ResRow, d: ModDest) bool {
+    /// Does a route point at this parameter ON THIS VOICE? (The panel
+    /// lists a row only where a table or a route is actually
+    /// contributing — §6.2 — and a per-voice destination must show up on
+    /// the voice it names, or the one place that answers "which layer
+    /// did that" cannot see the route you just dialed.)
+    pub fn wants(self: ResRow, d: ModDest, v: usize) bool {
         return switch (self) {
-            .pw => d == .pw_1 or d == .pw_all,
+            .pw => d == .pw_all or d == switch (v) {
+                0 => ModDest.pw_1,
+                1 => ModDest.pw_2,
+                else => ModDest.pw_3,
+            },
+            .cents => d == .detune_all or d == switch (v) {
+                0 => ModDest.freq_1,
+                1 => ModDest.freq_2,
+                else => ModDest.freq_3,
+            },
             .cutoff => d == .cutoff,
             .res => d == .resonance,
-            .cents => d == .freq_1 or d == .detune_all,
             .vol => d == .master_vol,
             .adsr_a => d == .adsr_a,
             .adsr_d => d == .adsr_d,
@@ -1116,10 +1138,13 @@ pub const Slot = struct {
     gl_t: [3]f64 = @splat(0),
     gl_len: [3]f64 = @splat(1),
 
-    /// Which step last wrote each RESOLUTION row's held value, 1-based
-    /// (0 = the patch's base, untouched). The panel's `from` column, and
-    /// the answer to "which entry set this, forty steps ago".
-    h_from: [N_RES]u8 = @splat(0),
+    /// Which step last wrote each RESOLUTION row's held value, PER
+    /// VOICE, 1-based (0 = the patch's base, untouched). The panel's
+    /// `from` column, and the answer to "which entry set this, forty
+    /// steps ago" — per voice because three voices read one table
+    /// through three `phase` offsets, so they can be on three
+    /// different steps at the same instant.
+    h_from: [N_RES][3]u8 = @splat(@splat(0)),
 
     // ---- XIII.c: THE RESOLVER --------------------------------------
     //
@@ -1168,12 +1193,14 @@ pub const Slot = struct {
     /// last sounded, published from the audio thread.
     patch_pub: std.atomic.Value(u8) = std.atomic.Value(u8).init(0),
     /// THE RESOLUTION PANEL's live publication (XIII.c, §6.2): one word
-    /// per row, four i16 layers packed into it, written where the
-    /// registers are. One word means the UI can never read a `held` from
-    /// this control tick beside a `final` from the last one.
-    res_pub: [N_RES]std.atomic.Value(u64) = @splat(std.atomic.Value(u64).init(0)),
+    /// per row PER VOICE, four i16 layers packed into it, written where
+    /// the registers are. One word means the UI can never read a `held`
+    /// from this control tick beside a `final` from the last one; PER
+    /// VOICE means a route aimed at one voice is visible on the panel,
+    /// which is the whole reason the panel exists (m64, s85).
+    res_pub: [N_RES][3]std.atomic.Value(u64) = @splat(@splat(std.atomic.Value(u64).init(0))),
     /// ... and which step wrote each row's held value, 1-based.
-    res_from: [N_RES]std.atomic.Value(u16) = @splat(std.atomic.Value(u16).init(0)),
+    res_from: [N_RES][3]std.atomic.Value(u16) = @splat(@splat(std.atomic.Value(u16).init(0))),
     /// Is a note sounding at all? The panel shows LAYERS while it is,
     /// and the patch's bare bases when it is not.
     res_live: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
@@ -1297,7 +1324,7 @@ pub const Slot = struct {
         self.lfo = @splat(.{});
         self.env = @splat(.{});
         self.mods = .{};
-        self.h_from = @splat(0);
+        self.h_from = @splat(@splat(0));
         self.mod_live = false;
         self.publishIdle();
         for (0..3) |v| self.putForce(@intCast(v * 7 + 4), 0, .reset);
@@ -1347,7 +1374,7 @@ pub const Slot = struct {
         self.h_cents = @splat(0);
         self.h_filt = p.filter_base;
         self.gl_on = @splat(false);
-        self.h_from = @splat(0);
+        self.h_from = @splat(@splat(0));
         // the last note's offsets die with it, so the first step of this
         // one reads its table at the position the table actually starts
         // from (a `scan_jump` route re-applies a control tick later)
@@ -1504,8 +1531,8 @@ pub const Slot = struct {
     /// Note down which step wrote a resolution row's held value — the
     /// panel's `from` column, and the whole reason it can answer "which
     /// entry set this" about a step that ran forty steps ago.
-    fn noteFrom(self: *Slot, rr: ResRow, pos: u8) void {
-        self.h_from[@intFromEnum(rr)] = pos +| 1;
+    fn noteFrom(self: *Slot, rr: ResRow, v: usize, pos: u8) void {
+        self.h_from[@intFromEnum(rr)][@min(v, 2)] = pos +| 1;
     }
 
     fn applyStep(self: *Slot, p: *const Patch, tb: Table, c: *const TableClock) void {
@@ -1525,7 +1552,7 @@ pub const Slot = struct {
             },
             .pitch => for (0..3) |v| {
                 const s = p.pitch[self.readIdx(tb, r.pos, c.phase[v], len)];
-                if (v == 0) self.noteFrom(.cents, r.pos);
+                self.noteFrom(.cents, v, r.pos);
                 switch (s.mode) {
                     .rel_semitone => {
                         self.h_cents[v] = @as(i32, s.value) * 100;
@@ -1561,20 +1588,22 @@ pub const Slot = struct {
                         self.h_pw[v] = @intCast(std.math.clamp(nv, 0, 4095));
                     },
                 }
-                if (v == 0 and s.mode != .hold) self.noteFrom(.pw, r.pos);
+                if (s.mode != .hold) self.noteFrom(.pw, v, r.pos);
             },
             // ONE filter, so ONE read: the chip has a single filter for
             // its three voices, and a per-voice phase on it would mean
             // three answers to a question with one register.
             .filter => {
                 const s = p.filter[self.readIdx(tb, r.pos, c.phase[0], len)];
+                // the filter is the CHIP's, so its row is voice-less and
+                // its origin is recorded once
                 if (s.set_cutoff) {
                     self.h_filt.cutoff = @min(s.cutoff, 2047);
-                    self.noteFrom(.cutoff, r.pos);
+                    self.noteFrom(.cutoff, 0, r.pos);
                 }
                 if (s.set_res) {
                     self.h_filt.resonance = s.res;
-                    self.noteFrom(.res, r.pos);
+                    self.noteFrom(.res, 0, r.pos);
                 }
                 if (s.set_route) self.h_filt.route = s.route;
                 if (s.set_mode) {
@@ -1975,58 +2004,72 @@ pub const Slot = struct {
 
     // ---- what the RESOLUTION panel reads ---------------------------
 
-    fn setRes(self: *Slot, rr: ResRow, v: ResView) void {
+    fn setRes(self: *Slot, rr: ResRow, voice: usize, v: ResView) void {
         const i = @intFromEnum(rr);
-        self.res_pub[i].store(packRes(v), .monotonic);
-        self.res_from[i].store(self.h_from[i], .monotonic);
+        const k = @min(voice, 2);
+        self.res_pub[i][k].store(packRes(v), .monotonic);
+        self.res_from[i][k].store(self.h_from[i][k], .monotonic);
     }
 
     /// §4.3 made visible: for every parameter a patch can argue about,
     /// the three layers and what came out. Written where the registers
     /// are, so the panel and the chip agree by construction.
     fn publishRes(self: *Slot, p: *const Patch) void {
-        const base_c: i32 = p.detune_cents[0];
-        self.setRes(.pw, .{
-            .base = clamp16(@min(p.pw[0], 4095)),
-            .held = clamp16(self.h_pw[0]),
-            .mod = clamp16(modI(self.mods.pw[0])),
-            .final = clamp16(self.finalPw(0)),
-        });
-        self.setRes(.cutoff, .{
+        // THE CHIP'S OWN, once: one filter and one master volume, three
+        // voices — so these rows have no voice to name.
+        self.setRes(.cutoff, 0, .{
             .base = clamp16(@min(p.filter_base.cutoff, 2047)),
             .held = clamp16(@min(self.h_filt.cutoff, 2047)),
             .mod = clamp16(modI(self.mods.cutoff)),
             .final = clamp16(self.finalCutoff()),
         });
-        self.setRes(.res, .{
+        self.setRes(.res, 0, .{
             .base = p.filter_base.resonance,
             .held = self.h_filt.resonance,
             .mod = clamp16(modI(self.mods.res)),
             .final = self.finalRes(),
         });
-        self.setRes(.cents, .{
-            .base = clamp16(base_c),
-            .held = clamp16(base_c + self.h_cents[0]),
-            .mod = clamp16(modI(self.mods.cents[0])),
-            .final = clamp16(self.finalCents(p, 0)),
-        });
-        self.setRes(.vol, .{
+        self.setRes(.vol, 0, .{
             .base = p.volume,
             .held = p.volume,
             .mod = clamp16(modI(self.mods.vol)),
             .final = self.finalVol(p),
         });
-        const w = p.adsr[0];
-        const fw = self.finalAdsr(p, 0);
-        for ([_]ResRow{ .adsr_a, .adsr_d, .adsr_s, .adsr_r }, 0..) |rr, k| {
-            const sh: u4 = @intCast(12 - k * 4);
-            const nib: i16 = @intCast((w >> sh) & 0xF);
-            self.setRes(rr, .{
-                .base = nib,
-                .held = nib,
-                .mod = clamp16(modI(self.mods.adsr[k])),
-                .final = @intCast((fw >> sh) & 0xF),
+        // ... and everything the SID has three of, three times: a route
+        // aimed at ONE voice has to be visible on that voice's row.
+        for (0..3) |v| {
+            self.setRes(.pw, v, .{
+                .base = clamp16(@min(p.pw[v], 4095)),
+                .held = clamp16(self.h_pw[v]),
+                .mod = clamp16(modI(self.mods.pw[v])),
+                .final = clamp16(self.finalPw(v)),
             });
+            // THE PITCH ROW IS THE OFFSET THE RESOLVER PRODUCED, not the
+            // frequency the register ends up at: base 0 is the played
+            // note itself, held is what the pitch table left, and the
+            // voice's own static DETUNE is a VOICE-face knob added after
+            // (`finalCents` sums it). Put the detune in here and the
+            // three voices of the DEFAULT patch — a chorus nine cents
+            // apart — would never agree, so the panel would print three
+            // lines to say one thing.
+            self.setRes(.cents, v, .{
+                .base = 0,
+                .held = clamp16(self.h_cents[v]),
+                .mod = clamp16(modI(self.mods.cents[v])),
+                .final = clamp16(self.h_cents[v] + modI(self.mods.cents[v])),
+            });
+            const w = p.adsr[v];
+            const fw = self.finalAdsr(p, v);
+            for ([_]ResRow{ .adsr_a, .adsr_d, .adsr_s, .adsr_r }, 0..) |rr, k| {
+                const sh: u4 = @intCast(12 - k * 4);
+                const nib: i16 = @intCast((w >> sh) & 0xF);
+                self.setRes(rr, v, .{
+                    .base = nib,
+                    .held = nib,
+                    .mod = clamp16(modI(self.mods.adsr[k])),
+                    .final = @intCast((fw >> sh) & 0xF),
+                });
+            }
         }
         self.res_live.store(true, .monotonic);
     }
@@ -2035,17 +2078,21 @@ pub const Slot = struct {
     /// bases rather than showing the last note's ghost.
     fn publishIdle(self: *Slot) void {
         for (0..N_RES) |i| {
-            self.res_pub[i].store(0, .monotonic);
-            self.res_from[i].store(0, .monotonic);
+            for (0..3) |k| {
+                self.res_pub[i][k].store(0, .monotonic);
+                self.res_from[i][k].store(0, .monotonic);
+            }
         }
         self.res_live.store(false, .monotonic);
     }
 
-    /// One published row, for the UI thread.
-    pub fn resRow(self: *const Slot, rr: ResRow) ResView {
+    /// One published row, for the UI thread. A voice-less row (the
+    /// filter, the master volume) lives at voice 0.
+    pub fn resRow(self: *const Slot, rr: ResRow, voice: usize) ResView {
         const i = @intFromEnum(rr);
-        var v = unpackRes(self.res_pub[i].load(.monotonic));
-        v.from = self.res_from[i].load(.monotonic);
+        const k = @min(voice, 2);
+        var v = unpackRes(self.res_pub[i][k].load(.monotonic));
+        v.from = self.res_from[i][k].load(.monotonic);
         return v;
     }
 
@@ -3177,7 +3224,7 @@ test "mod: THE RESOLUTION PANEL publishes base, held, mod and final" {
 
     try t.expect(!s.resLive());
     s.noteOn(61, 1);
-    const r = s.resRow(.pw);
+    const r = s.resRow(.pw, 0);
     try t.expect(s.resLive());
     try t.expectEqual(@as(i16, 0x800), r.base); // the patch's own
     try t.expectEqual(@as(i16, 0x400), r.held); // what the table left
@@ -3188,12 +3235,49 @@ test "mod: THE RESOLUTION PANEL publishes base, held, mod and final" {
     // the FROM column follows the table: a hold leaves it naming the
     // step that actually set the value, forty steps ago
     runSamples(&s, 441);
-    try t.expectEqual(@as(u16, 1), s.resRow(.pw).from);
+    try t.expectEqual(@as(u16, 1), s.resRow(.pw, 0).from);
 
     // a cut takes the whole panel back to the patch's bases
     s.cut();
     try t.expect(!s.resLive());
-    try t.expectEqual(@as(i16, 0), s.resRow(.pw).final);
+    try t.expectEqual(@as(i16, 0), s.resRow(.pw, 0).final);
+}
+
+test "mod: the panel is PER VOICE - a route on ONE voice is visible" {
+    // m64's catch (s85): the panel's whole job is to say which layer
+    // moved a value, so a route aimed at voice 2 has to be readable ON
+    // VOICE 2 — and it must not show up on the voices it never reaches.
+    var bank: [PATCHES]Patch = @splat(defaultPatch());
+    bank[0].pw = @splat(0x800);
+    bank[0].lfos[0] = .{ .shape = .pulse, .rate = 0.1, .depth = 100 };
+    bank[0].routes[0] = .{ .src = .lfo_a, .dst = .pw_2, .amount = 600 };
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+
+    s.noteOn(61, 1);
+    try t.expectEqual(@as(i16, 0), s.resRow(.pw, 0).mod);
+    try t.expectEqual(@as(i16, 600), s.resRow(.pw, 1).mod);
+    try t.expectEqual(@as(i16, 0), s.resRow(.pw, 2).mod);
+    try t.expectEqual(@as(i16, 0x800 + 600), s.resRow(.pw, 1).final);
+    // ... and the register agrees with the row
+    try t.expectEqual(@as(u16, 0x800 + 600), capPw(&cap, 1));
+
+    // the parameter map that decides which rows even appear knows it too
+    try t.expect(ResRow.pw.wants(.pw_2, 1));
+    try t.expect(!ResRow.pw.wants(.pw_2, 0));
+    try t.expect(ResRow.pw.wants(.pw_all, 2));
+    try t.expect(ResRow.cents.wants(.freq_3, 2));
+    try t.expect(!ResRow.cents.wants(.freq_3, 1));
+    // ... and the chip's own rows have no voice to argue about
+    try t.expect(!ResRow.cutoff.perVoice());
+    try t.expect(ResRow.pw.perVoice());
+
+    // THE PITCH ROW IS THE RESOLVER'S OFFSET, not the register: the
+    // voice's static detune is a VOICE-face knob added after, so three
+    // detuned voices still agree here (and the panel prints ONE line)
+    try t.expectEqual(@as(i16, 0), s.resRow(.cents, 0).base);
+    try t.expectEqual(@as(i16, 0), s.resRow(.cents, 1).base);
+    try t.expectEqual(s.resRow(.cents, 0).final, s.resRow(.cents, 2).final);
 }
 
 test "mod: every route reaches its own destination" {

@@ -666,11 +666,12 @@ pub const State = struct {
     dust_steps: u32 = 0,
     dust_peak_writes: u32 = 0,
     /// XIII.c — THE RESOLUTION PANEL's live layers for the selected
-    /// slot: base | held | mod | final, per parameter, plus the step
-    /// that wrote the held value. Read off the audio thread's own
-    /// publication once a frame; all zero (and `live` false) when
-    /// nothing is sounding, and the panel then draws the patch's bases.
-    dust_res: [dustm.N_RES]dustm.ResView = @splat(.{}),
+    /// slot: base | held | mod | final, per parameter AND PER VOICE,
+    /// plus the step that wrote the held value. Read off the audio
+    /// thread's own publication once a frame; all zero (and `live`
+    /// false) when nothing is sounding, and the panel then draws the
+    /// patch's bases.
+    dust_res: [dustm.N_RES][3]dustm.ResView = @splat(@splat(.{})),
     dust_res_live: bool = false,
     jam_octave: u8 = 3, // keyboard base octave (0..7)
     jam_ready: bool = false,

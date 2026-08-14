@@ -14112,7 +14112,7 @@ fn syncDustToState(st: *hud.State, sess: *const Session) void {
     st.dust_writes = 0;
     st.dust_steps = 0;
     st.dust_peak_writes = 0;
-    st.dust_res = @splat(.{});
+    st.dust_res = @splat(@splat(.{}));
     st.dust_res_live = false;
     const rack = sess.dust orelse return;
     const slot = st.dust_slot;
@@ -14129,7 +14129,7 @@ fn syncDustToState(st: *hud.State, sess: *const Session) void {
     // display decimation is a UI fact, not a control-rate one.
     for (0..dustm.N_RES) |i| {
         const rr: dustm.ResRow = @enumFromInt(@as(u8, @intCast(i)));
-        st.dust_res[i] = rack.slots[slot].resRow(rr);
+        for (0..3) |v| st.dust_res[i][v] = rack.slots[slot].resRow(rr, v);
     }
     st.dust_res_live = rack.slots[slot].resLive();
     // FOLLOW (§6.2, off by default): the cursor's own column rides its
@@ -18531,7 +18531,7 @@ fn runSession(
                     // a table can shrink under the cursor via ^Z, and
                     // each of the four viewports follows its own row
                     dustedit.clamp(&st.dust_ed, patch);
-                    insview.dustScrollFollow(&st.dust_ed, patch, rows);
+                    insview.dustScrollFollow(&st.dust_ed, patch, &st, rows);
                 } else st.ins_focus = .rack;
             }
         }

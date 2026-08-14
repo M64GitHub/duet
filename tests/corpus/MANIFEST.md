@@ -219,10 +219,10 @@ Open it on the INSTRUMENTS page's MOD face with the transport running and
 the RESOLUTION panel reads the whole of §4.3 back at you, live:
 
 ```
-RESOLUTION  BASE  HELD  MOD   FINAL  FROM
- PW V1      800   800   +640  E40    lfo_a
- CUTOFF     12C   12C   +33D  469    env_a
- PITCH ct   0     0     +18   18     lfo_b
+RESOLUTION V  BASE  HELD  MOD   FINAL  FROM
+ PW       1-3 800   800   +640  E40    lfo_a
+ CUTOFF   -   12C   12C   +33D  469    env_a
+ PITCH ct 1-3 0     0     +18   18     lfo_b
 ```
 
 Rendered: `--render out.wav --seconds 5 tests/corpus/dust/dust-demo.zon`

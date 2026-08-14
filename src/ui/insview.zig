@@ -2165,10 +2165,16 @@ pub fn dustRowsVisible(h: usize) usize {
 
 /// Keep the cursor's step on screen — per table, since each one has its
 /// own viewport (the caller owns the scroll, the rack's contract).
-pub fn dustScrollFollow(ed: *dustedit.Editor, p: *const dustm.Patch, h: usize) void {
+pub fn dustScrollFollow(
+    ed: *dustedit.Editor,
+    p: *const dustm.Patch,
+    st: *const hud.State,
+    h: usize,
+) void {
     // (the TABLES half needs only the cursor; the MOD half reads the
-    // patch, because how tall its pinned panel is depends on it)
-    if (ed.face == .mod) return dustModScrollFollow(ed, p, h);
+    // patch AND the live layers, because how tall its pinned panel is
+    // depends on how many lines have something to say)
+    if (ed.face == .mod) return dustModScrollFollow(ed, p, st, h);
     if (ed.face != .tables or ed.zone != .steps) return;
     const vis = dustRowsVisible(h);
     const i = @intFromEnum(ed.tab);
@@ -2214,33 +2220,115 @@ fn modHeaderOf(row: u8) usize {
 /// How many RESOLUTION rows are worth drawing: only parameters a table
 /// or a route is actually contributing to (§6.2's own rule). Capped, so
 /// a patch that modulates everything cannot eat the knobs above it.
-const MOD_RES_MAX: usize = 4;
+const MOD_RES_MAX: usize = 5;
 
-fn modResRows(p: *const dustm.Patch, out: *[MOD_RES_MAX]dustm.ResRow) usize {
+/// One line of the panel: WHICH parameter, and which VOICES of it are
+/// being shown on this line.
+///
+/// THE COLLAPSE RULE (m64's catch, s85 — *"the pinned panel can only
+/// show V1 PWM, right?"*): the SID has three of some things, so a route
+/// aimed at `pw_2` has to be visible or the one place that answers
+/// "which layer did that" cannot see the route you just dialed. Every
+/// voice something contributes to gets a line — and voices whose four
+/// columns are IDENTICAL share one, so `pw_all` over three voices that
+/// agree stays a single row reading `V1-3` and only splits when the
+/// numbers actually differ.
+const ModResLine = struct {
+    row: dustm.ResRow,
+    /// bit per voice
+    voices: u3,
+    /// the layers, taken from the first voice in the mask
+    view: dustm.ResView,
+    /// bit per ROUTE reaching those voices — part of the collapse key,
+    /// because two voices with the same numbers but different
+    /// contributors are two different answers (and while nothing is
+    /// sounding the numbers are all dashes, so the contributors are the
+    /// ONLY thing telling them apart)
+    routes: u8,
+};
+
+/// Which routes reach this parameter on this voice.
+fn resRoutes(p: *const dustm.Patch, rr: dustm.ResRow, v: usize) u8 {
+    var m: u8 = 0;
+    for (p.routes, 0..) |rt, i| {
+        if (rt.live() and rr.wants(rt.dst, v)) m |= @as(u8, 1) << @intCast(i);
+    }
+    return m;
+}
+
+fn modResLines(
+    p: *const dustm.Patch,
+    st: *const hud.State,
+    out: *[MOD_RES_MAX]ModResLine,
+) usize {
     var n: usize = 0;
     for (std.enums.values(dustm.ResRow)) |rr| {
-        if (n >= MOD_RES_MAX) break;
-        var live = false;
-        if (rr.table()) |tb| live = p.clockAt(tb).on();
-        if (!live) {
-            for (p.routes) |rt| {
-                if (rt.live() and rr.wants(rt.dst)) {
-                    live = true;
-                    break;
+        const nv: usize = if (rr.perVoice()) 3 else 1;
+        var pending: u3 = 0; // voices still to place on a line
+        var v: usize = 0;
+        while (v < nv) : (v += 1) {
+            var live = false;
+            if (rr.table()) |tb| live = p.clockAt(tb).on();
+            if (!live) {
+                for (p.routes) |rt| {
+                    if (rt.live() and rr.wants(rt.dst, v)) {
+                        live = true;
+                        break;
+                    }
                 }
             }
+            if (live) pending |= @as(u3, 1) << @intCast(v);
         }
-        if (!live) continue;
-        out[n] = rr;
-        n += 1;
+        while (pending != 0 and n < MAX_RES_LINES) {
+            const first: usize = @ctz(pending);
+            var mask: u3 = @as(u3, 1) << @intCast(first);
+            const view = resViewOf(p, st, rr, first);
+            const routes = resRoutes(p, rr, first);
+            var k = first + 1;
+            while (k < nv) : (k += 1) {
+                if (pending & (@as(u3, 1) << @intCast(k)) == 0) continue;
+                if (!std.meta.eql(resViewOf(p, st, rr, k), view)) continue;
+                if (resRoutes(p, rr, k) != routes) continue;
+                mask |= @as(u3, 1) << @intCast(k);
+            }
+            pending &= ~mask;
+            if (n < MOD_RES_MAX) {
+                out[n] = .{ .row = rr, .voices = mask, .view = view, .routes = routes };
+            }
+            n += 1;
+        }
     }
     return n;
 }
 
+/// Everything a line needs, for one voice: the layers off the audio
+/// thread with the BASE re-read from the PATCH (a fact of the file, so
+/// it is right before a note has ever played).
+fn resViewOf(
+    p: *const dustm.Patch,
+    st: *const hud.State,
+    rr: dustm.ResRow,
+    voice: usize,
+) dustm.ResView {
+    var v = st.dust_res[@intFromEnum(rr)][@min(voice, 2)];
+    v.base = resBase(p, rr, voice);
+    if (!st.dust_res_live) {
+        v.held = 0;
+        v.mod = 0;
+        v.final = 0;
+    }
+    return v;
+}
+
+/// A hard rail on the loop above — the panel is capped for the drawing,
+/// but the COUNT keeps going so the header can say how many were left
+/// out rather than pretending they do not exist.
+const MAX_RES_LINES: usize = dustm.N_RES * 3;
+
 /// The scrolling half's height, and where the pinned panel starts.
-fn modPanelTop(p: *const dustm.Patch, h: usize) usize {
-    var rows: [MOD_RES_MAX]dustm.ResRow = undefined;
-    const n = modResRows(p, &rows);
+fn modPanelTop(p: *const dustm.Patch, st: *const hud.State, h: usize) usize {
+    var rows: [MOD_RES_MAX]ModResLine = undefined;
+    const n = @min(modResLines(p, st, &rows), MOD_RES_MAX);
     const panel = n + 1; // its own header, always
     const bottom = h -| 4;
     const pinned = bottom -| (panel -| 1);
@@ -2251,9 +2339,14 @@ fn modPanelTop(p: *const dustm.Patch, h: usize) usize {
     return @min(pinned, DTAB_TOP + MOD_LINES + 1);
 }
 
-pub fn dustModScrollFollow(ed: *dustedit.Editor, p: *const dustm.Patch, h: usize) void {
+pub fn dustModScrollFollow(
+    ed: *dustedit.Editor,
+    p: *const dustm.Patch,
+    st: *const hud.State,
+    h: usize,
+) void {
     if (ed.zone != .steps) return;
-    const top = modPanelTop(p, h);
+    const top = modPanelTop(p, st, h);
     const vis = (top -| 1) -| DTAB_TOP; // one blank line above the panel
     if (vis == 0) return;
     const at = modLineOf(ed.mod_row);
@@ -2341,7 +2434,7 @@ fn drawDustMod(c: *TextCanvas, st: *const hud.State, p: *const dustm.Patch, w: u
     var buf: [96]u8 = undefined;
     const x = DETAIL_X;
     const ed = &st.dust_ed;
-    const top = modPanelTop(p, c.h);
+    const top = modPanelTop(p, st, c.h);
     const vis = (top -| 1) -| DTAB_TOP;
     const scroll: usize = ed.mod_scroll;
 
@@ -2500,37 +2593,57 @@ fn drawDustRes(
     buf: []u8,
 ) void {
     const x = DETAIL_X;
-    var rows: [MOD_RES_MAX]dustm.ResRow = undefined;
-    const n = modResRows(p, &rows);
+    var rows: [MOD_RES_MAX]ModResLine = undefined;
+    const total = modResLines(p, st, &rows);
+    const n = @min(total, MOD_RES_MAX);
     const live = st.dust_res_live;
     c.putStr(x, top, "RESOLUTION", theme.chan_hdr, theme.bg);
+    if (x + 11 < w) c.putStr(x + 11, top, "V", theme.chan_hdr, theme.bg);
     for ([_][]const u8{ "BASE", "HELD", "MOD", "FINAL" }, 0..) |t, i| {
-        const cx = x + 12 + i * 6;
+        const cx = x + 14 + i * 6;
         if (cx + t.len < w) c.putStr(cx, top, t, theme.chan_hdr, theme.bg);
     }
-    if (x + 37 + 4 < w)
-        c.putStr(x + 37, top, if (live) "FROM" else "(nothing sounding)", theme.text_dim, theme.bg);
+    if (x + 39 + 4 < w) {
+        // the header's own tail says WHY a column is dashes, and where
+        // any line the panel had no room for went
+        var hb: [40]u8 = undefined;
+        // a line the panel had no room for is the surprising fact, so it
+        // takes the header first; the dashes already say nothing is
+        // sounding without being told
+        const tail: []const u8 = if (total > n)
+            std.fmt.bufPrint(&hb, "FROM  +{d} more", .{total - n}) catch "FROM"
+        else if (!live)
+            "(nothing sounding)"
+        else
+            "FROM";
+        c.putStr(x + 39, top, tail, theme.text_dim, theme.bg);
+    }
     if (n == 0) {
-        c.putStr(x + 12, top, "                        ", theme.text_dim, theme.bg);
-        c.putStr(x + 12, top, "- no table and no route is moving anything yet", theme.text_dim, theme.bg);
+        c.putStr(x + 11, top, "                                             ", theme.text_dim, theme.bg);
+        c.putStr(x + 11, top, "- no table and no route is moving anything yet", theme.text_dim, theme.bg);
         return;
     }
-    for (rows[0..n], 0..) |rr, i| {
+    for (rows[0..n], 0..) |ln, i| {
         const y = top + 1 + i;
         if (y >= c.h -| 3) break;
-        var v = st.dust_res[@intFromEnum(rr)];
-        // THE BASE IS THE PATCH'S OWN, always: it is a fact of the file,
-        // not of the run, so the panel can show it before a note has
-        // ever played (and the other three columns say `-` until one has)
-        v.base = resBase(p, rr);
+        const rr = ln.row;
+        const v = ln.view;
         c.putStr(x + 1, y, rr.label(), theme.text, theme.bg);
+        // WHICH VOICES this line is speaking for — its own little column,
+        // because "PW" and "PW on voice 2" are different answers and the
+        // panel exists to be unambiguous
+        if (x + 13 < w) {
+            var vb: [8]u8 = undefined;
+            c.putRepeat(x + 10, y, 3, ' ', theme.text_dim, theme.bg);
+            c.putStr(x + 10, y, voiceTag(ln.voices, rr.perVoice(), &vb), theme.text_dim, theme.bg);
+        }
         // A REGISTER READS HEX, a quantity decimal (the house rule): the
         // pitch row is CENTS and reads decimal; everything else here is
         // a register value and reads hex.
         const hex = rr != .cents;
         const cells = [4]i32{ v.base, v.held, v.mod, v.final };
         for (cells, 0..) |raw, k| {
-            const cx = x + 12 + k * 6;
+            const cx = x + 14 + k * 6;
             if (cx + 5 >= w) break;
             const text: []const u8 = if (!live)
                 (if (k == 0) fmtRes(buf, raw, hex, false) else "-")
@@ -2547,28 +2660,45 @@ fn drawDustRes(
         }
         // ... and WHO did it: the step that wrote the held value, then
         // every route that is adding to it
-        if (x + 37 < w) {
+        if (x + 39 < w) {
             var fb: [64]u8 = undefined;
-            const from = resFrom(p, rr, v.from, &fb);
-            c.putRepeat(x + 37, y, w -| (x + 37), ' ', theme.text_dim, theme.bg);
-            c.putStr(x + 37, y, from[0..@min(from.len, w -| (x + 37))], theme.text_dim, theme.bg);
+            const from = resFrom(p, rr, ln.routes, v.from, &fb);
+            c.putRepeat(x + 39, y, w -| (x + 39), ' ', theme.text_dim, theme.bg);
+            c.putStr(x + 39, y, from[0..@min(from.len, w -| (x + 39))], theme.text_dim, theme.bg);
         }
     }
 }
 
+/// The voice column: `1`, `2`, `1-3`, `13` — or nothing at all on a row
+/// the chip has only one of.
+fn voiceTag(mask: u3, per_voice: bool, buf: []u8) []const u8 {
+    if (!per_voice) return "-";
+    if (mask == 0b111) return "1-3";
+    var n: usize = 0;
+    for (0..3) |v| {
+        if (mask & (@as(u3, 1) << @intCast(v)) == 0) continue;
+        if (n < buf.len) {
+            buf[n] = '1' + @as(u8, @intCast(v));
+            n += 1;
+        }
+    }
+    return buf[0..n];
+}
+
 /// A resolution row's BASE, straight off the patch (§4.3 rule 1: the
 /// held value is SEEDED from here at note-on).
-fn resBase(p: *const dustm.Patch, rr: dustm.ResRow) i16 {
+fn resBase(p: *const dustm.Patch, rr: dustm.ResRow, voice: usize) i16 {
+    const v = @min(voice, 2);
     return switch (rr) {
-        .pw => @intCast(@min(p.pw[0], 4095)),
+        .pw => @intCast(@min(p.pw[v], 4095)),
         .cutoff => @intCast(@min(p.filter_base.cutoff, 2047)),
         .res => p.filter_base.resonance,
-        .cents => p.detune_cents[0],
+        .cents => 0, // the played note itself; the voice's detune is the VOICE face's
         .vol => p.volume,
-        .adsr_a => @intCast((p.adsr[0] >> 12) & 0xF),
-        .adsr_d => @intCast((p.adsr[0] >> 8) & 0xF),
-        .adsr_s => @intCast((p.adsr[0] >> 4) & 0xF),
-        .adsr_r => @intCast(p.adsr[0] & 0xF),
+        .adsr_a => @intCast((p.adsr[v] >> 12) & 0xF),
+        .adsr_d => @intCast((p.adsr[v] >> 8) & 0xF),
+        .adsr_s => @intCast((p.adsr[v] >> 4) & 0xF),
+        .adsr_r => @intCast(p.adsr[v] & 0xF),
     };
 }
 
@@ -2589,7 +2719,13 @@ fn fmtRes(buf: []u8, v: i32, hex: bool, signed: bool) []const u8 {
 /// The `from` column: the step that set the held value, plus every
 /// route contributing to this row. "pulse 0B + lfo_a" is the sentence
 /// the panel exists to write.
-fn resFrom(p: *const dustm.Patch, rr: dustm.ResRow, from: u16, buf: []u8) []const u8 {
+fn resFrom(
+    p: *const dustm.Patch,
+    rr: dustm.ResRow,
+    routes: u8,
+    from: u16,
+    buf: []u8,
+) []const u8 {
     var n: usize = 0;
     if (from > 0) {
         if (rr.table()) |tb| {
@@ -2603,8 +2739,10 @@ fn resFrom(p: *const dustm.Patch, rr: dustm.ResRow, from: u16, buf: []u8) []cons
             n += s.len;
         }
     }
-    for (p.routes) |rt| {
-        if (!rt.live() or !rr.wants(rt.dst)) continue;
+    // only the routes that reach THIS line's voices — a `pw_2` route has
+    // no business being named on voice 1's line
+    for (p.routes, 0..) |rt, i| {
+        if (routes & (@as(u8, 1) << @intCast(i)) == 0) continue;
         const s = std.fmt.bufPrint(buf[n..], "{s}{s}", .{
             @as([]const u8, if (n > 0) " + " else ""),
             rt.src.label(),
