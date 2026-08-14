@@ -402,6 +402,56 @@ pub const ModEnv = struct {
     loop: bool = false,
 };
 
+/// XIII.e++ — WHO SHAPES THE NOTE (§8j, amendment A35). `chip` is the
+/// SID's own ADSR, exactly as every letter before this one. Picking a
+/// mod envelope means it OWNS this patch's amplitude: the gain becomes
+/// `level × envelope` (the VCA convention — amplitude is the one
+/// destination where *base plus offset* is the wrong arithmetic), the
+/// per-voice pair is forced to `CALC_ADSR` so the SID is a
+/// constant-amplitude oscillator, and the gate is HELD past note-off
+/// until the envelope reaches idle (A36). The envelope is not consumed
+/// — it stays a mod source for everything else.
+pub const AmpSrc = enum(u2) {
+    chip,
+    env_a,
+    env_b,
+
+    /// Which `env[]` run owns the amplitude, or null for the chip.
+    pub fn envIndex(self: AmpSrc) ?usize {
+        return switch (self) {
+            .chip => null,
+            .env_a => 0,
+            .env_b => 1,
+        };
+    }
+
+    /// Is envelope `i` the owner?
+    pub fn owns(self: AmpSrc, i: usize) bool {
+        return switch (self) {
+            .chip => false,
+            .env_a => i == 0,
+            .env_b => i == 1,
+        };
+    }
+};
+
+/// XIII.e++ — the calc envelope's retrigger (A37): a new note attacks
+/// from where the envelope STANDS (legato) or from silence (a clean
+/// articulation per note). It is the calc envelope's version of the
+/// question `hard_restart` asks about the chip's — and neither answer
+/// can click, because the chip is constant.
+pub const AmpTrig = enum(u1) { keep, zero };
+
+/// The pair a calc-mode voice carries: attack 0, decay 0, sustain F,
+/// RELEASE 0 — m64's own call on the last nibble (§8j). While the gate
+/// is up the release does nothing at all, and at the note's true end
+/// our gain is already zero, so R is inaudible *whatever* it is; zeroing
+/// it too makes all four nibbles dim honestly, keeps a fast gate table
+/// sharp instead of smearing it into a 300 ms tail, and means the chip
+/// contributes ×1 or ×0 and nothing else. The cost, stated plainly: no
+/// soft, decaying table gate-off in calc mode — that patch is `chip`'s.
+pub const CALC_ADSR: u16 = 0x00F0;
+
 /// WHERE A ROUTE READS FROM. Every source lands in −1..+1; the four
 /// marked UNIPOLAR only ever produce 0..+1, which is what the `bipolar`
 /// curve exists to re-centre.
@@ -875,6 +925,16 @@ pub const Patch = struct {
     /// 64 is unity and it is exactly 1.0, so a patch nobody has turned
     /// down does not multiply a single sample (`ampGain`).
     amp: u8 = AMP_MAX,
+    /// XIII.e++ — WHO SHAPES THE NOTE (§8j). `.chip` is every letter
+    /// before this one, byte for byte; an envelope OWNS the level
+    /// (`level × env`, the pair held at `CALC_ADSR`, the gate held past
+    /// note-off until it reaches idle). A VIRGIN envelope is a constant
+    /// 1.0, so picking one does not drop the sound out while you go to
+    /// the MOD face to shape it — the right way to arm a mode.
+    amp_src: AmpSrc = .chip,
+    /// ... and how a retrigger treats it (A37): attack from where it
+    /// stands (`keep`, the default — legato) or from silence (`zero`).
+    amp_trig: AmpTrig = .keep,
 
     // ---- XIII.b: THE FOUR TABLES, each on its own clock ------------
     //
@@ -1550,6 +1610,17 @@ pub const Slot = struct {
     grain_at: [2]f64 = @splat(0),
     grain_pend: [2]bool = @splat(false),
 
+    // ---- XIII.e++: THE AMP ENVELOPE --------------------------------
+
+    /// THE HELD GATE (A36): the note has ended but the calc envelope has
+    /// not — the SID must keep driving the sound for a software release
+    /// to be heard at all, so the wire gate stays up until the envelope
+    /// reaches idle and `tickDue` drops it. It is XIII.d's own sentence
+    /// in the other direction: `pend[]` is *this gate is not up yet*,
+    /// this is *this gate is not down yet*. Everything that silences a
+    /// slot (`cut`, `silence`, a retrigger) beats it.
+    amp_hold: bool = false,
+
     // ---- XIII.e: THE DIALECT ---------------------------------------
     //
     // What the COLUMN is saying, right now. Every one of these is a
@@ -1752,12 +1823,19 @@ pub const Slot = struct {
         return (wave & 0xFE) | @intFromBool(gate);
     }
 
+    /// XIII.e++ — is the NOTE's half of the gate up? The note itself, or
+    /// the calc envelope still ringing past it (A36).
+    fn noteDriving(self: *const Slot) bool {
+        return self.gate or self.amp_hold;
+    }
+
     /// XIII.d — IS THIS VOICE'S GATE UP? Three facts compose into it:
-    /// the NOTE (`gate`), whoever owns bit 0 (`h_gate`, the wave table
-    /// or the grain engine), and whether the strum or a restart is still
-    /// holding this particular voice back.
+    /// the NOTE (`gate` — or the calc envelope's hold past it, A36),
+    /// whoever owns bit 0 (`h_gate`, the wave table or the grain
+    /// engine), and whether the strum or a restart is still holding
+    /// this particular voice back.
     fn gateNow(self: *const Slot, v: usize) bool {
-        return self.gate and self.h_gate[v] and !self.pend[v];
+        return self.noteDriving() and self.h_gate[v] and !self.pend[v];
     }
 
     /// XIII.d — the waveform bits as they LEAVE, with the two gate
@@ -1778,8 +1856,10 @@ pub const Slot = struct {
     /// Does the GRAIN ENGINE own bit 0 right now? Ownership is
     /// structural (§4.5): while it does, the bit of every wave-table
     /// step is ignored and the grain clock writes `h_gate` instead.
+    /// The held gate counts (XIII.e++): a cloud released under a calc
+    /// envelope keeps graining while our envelope fades it out.
     fn grainOwns(self: *const Slot, p: *const Patch) bool {
-        return p.gate_source == .grain and self.gate;
+        return p.gate_source == .grain and self.noteDriving();
     }
 
     /// One grain window, in samples — the dialed rate with a
@@ -1794,13 +1874,17 @@ pub const Slot = struct {
     }
 
     /// The AD/SR pair a voice is actually carrying, before the four
-    /// nibble routes. Three answers, in the order they override each
-    /// other: a FULL restart's slam, then the grain WINDOW (§4.4 — the
-    /// per-voice A/D/S cannot apply while the grain engine gates), then
-    /// the patch's own.
+    /// nibble routes. Four answers, in the order they override each
+    /// other (§8j): a FULL restart's slam, then the grain WINDOW (§4.4
+    /// — the per-voice A/D/S cannot apply while the grain engine
+    /// gates), then the CALC pair (XIII.e++ — a grain gate keeps its
+    /// window, because the window IS the chip's envelope doing its job,
+    /// and the calc envelope scales the whole cloud on top), then the
+    /// patch's own.
     fn adsrBase(self: *const Slot, p: *const Patch, v: usize) u16 {
         if (self.hr_slam) return 0x0000;
         if (self.grainOwns(p)) return p.grain_adsr;
+        if (p.amp_src != .chip) return CALC_ADSR;
         return p.adsr[@min(v, 2)];
     }
 
@@ -1817,11 +1901,15 @@ pub const Slot = struct {
         // XIII.d: a waiting gate, a restart mid-window and a running
         // grain clock are all state a silence must forget, or the next
         // note would inherit half of a note that no longer exists.
+        // XIII.e++: the calc envelope's held gate with them — stop,
+        // reset, park and F8 all come through here, and every one of
+        // them must beat a 60-second release rather than wait it out.
         self.pend = @splat(false);
         self.pend_at = @splat(0);
         self.hr_slam = false;
         self.hr_pre = false;
         self.hr_armed = false;
+        self.amp_hold = false;
         self.grain_on = false;
         self.grain_acc = NEVER;
         // ... and every modulator with them: an LFO that kept its phase
@@ -1874,19 +1962,26 @@ pub const Slot = struct {
         }
         if (note == 0 or note > 120) return;
         const p = self.patch() orelse return;
+        const calc = p.amp_src != .chip;
 
         // THE RETRIGGER, honestly: drop the gate first so reSID's
         // envelope generator sees RELEASE -> ATTACK. Both writes land
         // in the same span, which is what makes it a retrigger and not
         // a click. (A REAL hard restart — the window spent before the
         // note — is below, and the player's lookahead usually spent it
-        // already.)
-        if (self.gate) {
+        // already.) IN CALC MODE THE CHIP STAYS OPEN (XIII.e++): the
+        // SID is a constant-amplitude oscillator, and the articulation
+        // between two notes belongs to OUR envelope — `amp_trig` says
+        // whether it attacks from where it stands or from silence.
+        if ((self.gate or self.amp_hold) and !calc) {
             for (0..3) |v| {
                 if (!p.voice_enable[v]) continue;
                 self.putForce(@intCast(v * 7 + 4), ctrlByte(self.waveBits(v), false), .note_off);
             }
         }
+        // a retrigger handles the held gate itself (§8j): the new note
+        // owns the wire from here
+        self.amp_hold = false;
 
         self.note = note;
         self.gate = true;
@@ -1924,7 +2019,9 @@ pub const Slot = struct {
         // off its own front (there is nothing to peek), and the STRUM,
         // which staggers the three from there. Both zero by default, and
         // then this whole block resolves to "now" for every voice.
-        const front: f64 = if (p.hard_restart != .off and !self.hr_pre)
+        // A calc patch spends NO window (§8j): there is no chip envelope
+        // left to restart, and the face dims RESTART to say so.
+        const front: f64 = if (p.hard_restart != .off and !self.hr_pre and !calc)
             @max(self.msSamples(p.hr_ms), 1.0)
         else
             0;
@@ -1988,6 +2085,18 @@ pub const Slot = struct {
             for (0..3) |v| self.putForce(@intCast(v * 7 + 4), 0, .note_off);
             return;
         };
+        // XIII.e++ — THE HELD GATE (A36): while a calc envelope owns the
+        // amplitude, note-off is OUR envelope's release and the chip
+        // must keep driving the sound for it to be heard at all. The
+        // wire gate stays up (a grain clock keeps graining under it),
+        // and `tickDue` drops everything the moment the envelope
+        // reaches idle. The chip's own release never sounds here — our
+        // gain is already zero when the gate finally falls, which is
+        // the whole reason `CALC_ADSR` may carry release 0.
+        if (p.amp_src != .chip) {
+            self.amp_hold = true;
+            return;
+        }
         // XIII.d, §4.4 — UNDER A GRAIN GATE THE CHIP IS CARRYING THE
         // WINDOW's fast pair, so the note's OWN release goes on FIRST
         // and the gate drops after it: the window (fast) and the tail
@@ -2028,6 +2137,9 @@ pub const Slot = struct {
         self.pend = @splat(false);
         self.hr_slam = false;
         self.hr_armed = false;
+        // a cut beats the held gate (§8j's list): the calc envelope's
+        // release is part of a note, and a cut ends the note
+        self.amp_hold = false;
         self.grain_on = false;
         self.grain_acc = NEVER;
         self.grain_pend = @splat(false);
@@ -2064,6 +2176,10 @@ pub const Slot = struct {
     pub fn wantsRestart(self: *const Slot) bool {
         if (self.hr_pre) return false;
         const p = self.patch() orelse return false;
+        // XIII.e++: in calc mode there is no chip envelope left to
+        // restart — the face dims RESTART, and the engine agrees, so
+        // the player never peeks for a patch the window cannot serve.
+        if (p.amp_src != .chip) return false;
         return p.hard_restart != .off;
     }
 
@@ -2076,7 +2192,7 @@ pub const Slot = struct {
     /// shorter restart, never a late note).
     pub fn armRestart(self: *Slot, until: f64) void {
         const p = self.patch() orelse return;
-        if (p.hard_restart == .off or self.hr_pre) return;
+        if (p.hard_restart == .off or self.hr_pre or p.amp_src != .chip) return;
         const at = until - self.msSamples(p.hr_ms);
         if (at <= 0) return self.beginRestart();
         self.hr_at = at;
@@ -2092,7 +2208,7 @@ pub const Slot = struct {
 
     pub fn beginRestart(self: *Slot) void {
         const p = self.patch() orelse return;
-        if (p.hard_restart == .off) return;
+        if (p.hard_restart == .off or p.amp_src != .chip) return;
         if (self.hr_pre) return; // one window per note
         self.hr_pre = true;
         self.hr_armed = false;
@@ -2474,6 +2590,7 @@ pub const Slot = struct {
             const len = self.stageLen(e, r.stage);
             if (r.t < len) break;
             r.t -= len;
+            const leaving = r.stage;
             r.stage = switch (r.stage) {
                 .delay => .attack,
                 .attack => .hold,
@@ -2483,6 +2600,10 @@ pub const Slot = struct {
                 .decay => if (e.loop) .delay else .sustain,
                 else => .idle,
             };
+            // XIII.e++ (A37): a `keep` retrigger's carried floor lives
+            // exactly as long as the attack that absorbs it — a looping
+            // shape's later passes dip to their drawn zero.
+            if (leaving == .attack) r.from = 0;
             if (r.stage == .idle) {
                 r.val = 0;
                 r.from = 0;
@@ -2492,8 +2613,13 @@ pub const Slot = struct {
         const len = self.stageLen(e, r.stage);
         const k: f32 = if (len <= 0) 1.0 else @floatCast(r.t / len);
         r.val = switch (r.stage) {
-            .delay => 0,
-            .attack => bend(k, e.curve),
+            // `from` is 0 on every road but the calc envelope's `keep`
+            // retrigger (startMods): the level the new note took over
+            // at, held through the delay and risen from in the attack.
+            // `0 + (1-0)*bend` is `bend` to the bit, so nothing else
+            // moves.
+            .delay => r.from,
+            .attack => r.from + (1.0 - r.from) * bend(k, e.curve),
             .hold => 1,
             .decay => 1.0 + (sus - 1.0) * bend(k, e.curve),
             .sustain => sus,
@@ -2636,6 +2762,14 @@ pub const Slot = struct {
     /// on the spot — and an envelope parked on its sustain is a
     /// constant, so it stops asking for the clock until the note lets go.
     fn modLive(self: *const Slot, p: *const Patch) bool {
+        // XIII.e++: the calc envelope is motion whether or not a route
+        // reads it — it IS the gain — and after note-off it is the only
+        // thing that can ever drop the held gate (A36). Parked on its
+        // sustain it is a constant and costs nothing, like any other.
+        if (p.amp_src.envIndex()) |ai| {
+            const e = &self.env[ai];
+            if (e.stage != .idle and e.stage != .sustain) return true;
+        }
         for (p.routes) |rt| {
             if (!rt.live()) continue;
             switch (rt.src) {
@@ -2675,7 +2809,21 @@ pub const Slot = struct {
             r.held = randBipolar(&r.rng);
             r.next = randBipolar(&r.rng);
         }
-        for (&self.env) |*e| e.* = .{ .stage = .delay };
+        for (&self.env, 0..) |*e, i| {
+            // XIII.e++ (A37): the CALC envelope may attack from where it
+            // STANDS — a retrigger mid-release carries its level into
+            // the new note's attack as a floor the ramp rises from, and
+            // the floor is absorbed the moment the attack completes
+            // (`envTick` zeroes it), so a LOOPING shape still dips to
+            // its drawn zero. Every other envelope — and `zero`, and a
+            // fresh note from silence — starts at 0 exactly as XIII.c
+            // shipped, which is what keeps the census still.
+            const start: f32 = if (p.amp_src.owns(i) and p.amp_trig == .keep)
+                e.val
+            else
+                0;
+            e.* = .{ .stage = .delay, .val = start, .from = start };
+        }
         for (0..LFOS) |i| self.lfoTick(p, i, 0);
         for (0..MOD_ENVS) |i| self.envTick(p, i, 0);
         self.mods = self.resolve(p);
@@ -2817,7 +2965,15 @@ pub const Slot = struct {
             0,
             @as(i32, AMP_MAX),
         );
-        return @as(f32, @floatFromInt(v)) / @as(f32, @floatFromInt(AMP_MAX));
+        const base = @as(f32, @floatFromInt(v)) / @as(f32, @floatFromInt(AMP_MAX));
+        // XIII.e++ (§8j): while a mod envelope OWNS the amplitude the
+        // gain is `level × envelope` — velocity and routes scale the
+        // PEAK, the envelope shapes the note over time, and the two
+        // compose the way a synth's velocity and EG do. A VIRGIN
+        // envelope sits at sustain 100 % = exactly 1.0, so picking one
+        // multiplies by unity and nothing audible moves.
+        const ai = p.amp_src.envIndex() orelse return base;
+        return base * self.env[ai].val;
     }
 
     /// The level as the RESOLUTION panel counts it (0..64), so the
@@ -2832,6 +2988,11 @@ pub const Slot = struct {
     /// during a decay stutters, and why that is a feature.
     fn finalAdsr(self: *const Slot, p: *const Patch, v: usize) u16 {
         const w = self.adsrBase(p, v);
+        // XIII.e++ (§8j): in calc mode the chip contributes ×1 or ×0 and
+        // NOTHING ELSE — the four nibbles are dim on the face and a
+        // route cannot secretly un-dim them. Under a grain gate the
+        // window's pair stays modulatable, exactly as it was.
+        if (p.amp_src != .chip and !self.grainOwns(p)) return w;
         const m = self.mods.adsr;
         if (m[0] == 0 and m[1] == 0 and m[2] == 0 and m[3] == 0) return w; // XIII.b exactly
         var out: u16 = 0;
@@ -2880,12 +3041,18 @@ pub const Slot = struct {
         // XIII.e+ — and the patch's OWN level, which is where velocity
         // lands. There is no table for it, so held IS base: the layers
         // this row shows are the patch's number and what the column
-        // (and any route) took off it.
+        // (and any route) took off it. XIII.e++: `final` is the value
+        // AFTER the calc envelope's multiply — the one place you can
+        // watch the envelope working in the level's own units (§8j).
         self.setRes(.amp, 0, .{
             .base = p.amp,
             .held = p.amp,
             .mod = clamp16(modI(self.mods.amp)),
-            .final = clamp16(self.finalAmp(p)),
+            .final = clamp16(if (p.amp_src.envIndex()) |ai|
+                @intFromFloat(@round(@as(f32, @floatFromInt(self.finalAmp(p))) *
+                    std.math.clamp(self.env[ai].val, 0.0, 1.0)))
+            else
+                self.finalAmp(p)),
         });
         // ... and everything the SID has three of, three times: a route
         // aimed at ONE voice has to be visible on that voice's row.
@@ -3139,6 +3306,24 @@ pub const Slot = struct {
             }
             if (self.ctrl_acc <= 0) self.ctrl_acc = period;
         } else self.ctrl_acc = 0; // idle: due the instant something needs it
+
+        // XIII.e++ — THE HELD GATE COMES DOWN (A36): the calc envelope
+        // just reached idle (in a control tick above), so the note is
+        // over in OUR arithmetic and the wire may finally hear it —
+        // `gateNow` flips, `emit` below writes the control bytes, and
+        // the grain clock (if any) stops at the next span head's
+        // re-derive with zero further edges. If the patch stopped being
+        // calc under the hold, the hold has nothing to wait for.
+        if (self.amp_hold) {
+            const idle = if (p.amp_src.envIndex()) |ai|
+                self.env[ai].stage == .idle
+            else
+                true;
+            if (idle) {
+                self.amp_hold = false;
+                moved = true;
+            }
+        }
         if (moved) {
             // THE MATRIX IS RESOLVED WHERE SOMETHING MOVED, and nowhere
             // else: a table step changed a position, a control tick
@@ -5262,4 +5447,192 @@ test "level: the patch's own level scales it, and a route reaches it" {
     s2.row(.{ .note = 100, .ins = 1 }); // `note` reads +0.81 up here
     try t.expect(s2.ampGain() > 40.0 / 64.0);
     try t.expect(s2.ampGain() <= 1.0); // and it rails at unity
+}
+
+// ------------------------------------------------- XIII.e++: THE AMP ENVELOPE
+
+test "amp env: an envelope OWNS the level - level x env on OUR gain, $00F0 on the wire" {
+    var bank: [PATCHES]Patch = @splat(defaultPatch());
+    bank[0].amp_src = .env_a;
+    bank[0].mod_envs[0] = .{ .attack_ms = 100, .sustain = 50, .release_ms = 100 };
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+
+    s.noteOn(61, 1);
+    // the chip is a constant-amplitude oscillator: A0 D0 S F R 0 —
+    // release 0 included (m64's call, §8j), on all three voices
+    try t.expectEqual(@as(u8, 0x00), cap.regs[5]);
+    try t.expectEqual(@as(u8, 0xF0), cap.regs[6]);
+    try t.expectEqual(@as(u8, 0x00), cap.regs[12]);
+    try t.expectEqual(@as(u8, 0xF0), cap.regs[13]);
+    // the gain starts at the attack's floor and rises — OUR shaping,
+    // not one register of the chip's
+    try t.expectEqual(@as(f32, 0.0), s.ampGain());
+    runSamples(&s, 2205); // 50 ms of a 100 ms attack
+    try t.expect(s.ampGain() > 0.3 and s.ampGain() < 0.7);
+    runSamples(&s, 6615); // well past it: parked at sustain 50 %
+    try t.expectApproxEqAbs(@as(f32, 0.5), s.ampGain(), 0.01);
+    // the RESOLUTION panel's LEVEL row shows the multiply (§8j):
+    // base the patch's 64, final the value AFTER the envelope
+    const rv = s.resRow(.amp, 0);
+    try t.expectEqual(@as(i16, 64), rv.base);
+    try t.expectEqual(@as(i16, 32), rv.final);
+}
+
+test "amp env: the held gate outlives note-off by exactly the release" {
+    var bank: [PATCHES]Patch = @splat(defaultPatch());
+    bank[0].amp_src = .env_b;
+    bank[0].mod_envs[1] = .{ .release_ms = 100 }; // otherwise virgin: constant 1.0
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+
+    s.noteOn(61, 1);
+    runSamples(&s, 441);
+    try t.expectEqual(@as(f32, 1.0), s.ampGain()); // sustain 100 % = unity exactly
+    try t.expectEqual(@as(u8, 0x21), cap.regs[4]); // saw + gate
+
+    s.noteOff();
+    // the wire gate did NOT drop with the note (A36): the SID must keep
+    // driving the sound for a software release to be heard at all
+    try t.expect(s.amp_hold);
+    try t.expectEqual(@as(u8, 0x21), cap.regs[4]);
+    runSamples(&s, 3970); // ~90 ms into a 100 ms release: up, and fading
+    try t.expectEqual(@as(u8, 0x21), cap.regs[4]);
+    try t.expect(s.ampGain() > 0.0 and s.ampGain() < 0.2);
+    runSamples(&s, 530); // past the release (+ a control tick)
+    try t.expect(!s.amp_hold);
+    try t.expectEqual(@as(u8, 0x20), cap.regs[4]); // ... and NOW it fell
+    try t.expectEqual(@as(f32, 0.0), s.ampGain());
+}
+
+test "amp env: a cut and a reset both beat the held gate" {
+    var bank: [PATCHES]Patch = @splat(defaultPatch());
+    bank[0].amp_src = .env_a;
+    bank[0].mod_envs[0] = .{ .release_ms = 60000 }; // the 60-second tail
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+
+    s.noteOn(61, 1);
+    s.noteOff();
+    try t.expect(s.amp_hold);
+    s.cut(); // `^^^`
+    try t.expect(!s.amp_hold);
+    try t.expectEqual(@as(u8, 0x00), cap.regs[4]); // waveform AND gate gone
+
+    s.noteOn(61, 1);
+    s.noteOff();
+    try t.expect(s.amp_hold);
+    s.silence(); // stop / reset_request / park / F8 all land here
+    try t.expect(!s.amp_hold);
+    try t.expectEqual(@as(u8, 0x00), cap.regs[4]);
+}
+
+test "amp env: RETRIG keep attacks from where it stands, zero from silence" {
+    var bank: [PATCHES]Patch = @splat(defaultPatch());
+    bank[0].amp_src = .env_a;
+    bank[0].mod_envs[0] = .{ .attack_ms = 50, .release_ms = 200 };
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+
+    // ride the release down to about half...
+    s.noteOn(61, 1);
+    runSamples(&s, 4410); // through the attack, parked at 1.0
+    s.noteOff();
+    runSamples(&s, 4410); // 100 ms of a 200 ms release
+    const standing = s.ampGain();
+    try t.expect(standing > 0.3 and standing < 0.7);
+
+    // KEEP (the default): the new note's attack rises FROM there —
+    // legato — and no gate cycle is written, because the articulation
+    // is the envelope's and the chip stays a constant carrier
+    cap.n = 0;
+    s.noteOn(61, 1);
+    try t.expect(s.ampGain() >= standing - 0.01);
+    for (cap.log[0..cap.n]) |w| {
+        if (w.reg == 4) try t.expectEqual(@as(u8, 0x21), w.val);
+    }
+
+    // ... and ZERO snaps to silence first: a clean articulation per
+    // note, and it cannot click, because the chip is constant and the
+    // rack's own millisecond ramp carries the step
+    bank[0].amp_trig = .zero;
+    runSamples(&s, 4410);
+    s.noteOff();
+    runSamples(&s, 4410);
+    try t.expect(s.ampGain() > 0.3);
+    s.noteOn(61, 1);
+    try t.expectEqual(@as(f32, 0.0), s.ampGain());
+}
+
+test "amp env: grain + calc keeps the WINDOW's pair and grains through the release" {
+    var bank: [PATCHES]Patch = @splat(defaultPatch());
+    bank[0].gate_source = .grain;
+    bank[0].grain_hz = 100;
+    bank[0].grain_adsr = 0x1234;
+    bank[0].amp_src = .env_a;
+    bank[0].mod_envs[0] = .{ .release_ms = 100 };
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+
+    s.noteOn(61, 1);
+    // GRAIN wins the pair (§8j): the window IS the chip's envelope
+    // doing its job, and the calc envelope scales the cloud on top
+    try t.expectEqual(@as(u8, 0x12), cap.regs[5]);
+    try t.expectEqual(@as(u8, 0x34), cap.regs[6]);
+
+    // note-off: the cloud keeps graining while OUR envelope fades it —
+    // the release is granular, which is the compose the spec promises
+    s.noteOff();
+    try t.expect(s.grain_on);
+    cap.n = 0;
+    runSamples(&s, 2205); // 50 ms = ~5 more windows
+    try t.expect(cap.count(4) >= 8);
+
+    runSamples(&s, 2646); // past the release: gate falls, the clock stops
+    try t.expect(!s.amp_hold);
+    try t.expect(!s.grain_on);
+    const quiet = cap.n;
+    runSamples(&s, 4410);
+    try t.expectEqual(quiet, cap.n); // and nothing writes any more
+}
+
+test "amp env: hard restart is inert while an envelope owns the level" {
+    var bank: [PATCHES]Patch = @splat(defaultPatch());
+    bank[0].amp_src = .env_a;
+    bank[0].hard_restart = .full;
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+
+    // the player never peeks for a window this patch cannot serve...
+    try t.expect(!s.wantsRestart());
+    // ... and a jam note spends NO front: the gate is up on the note's
+    // own sample, the pair is the CALC pair and never the slam's $0000
+    s.noteOn(61, 1);
+    try t.expect(!s.hr_slam);
+    for (0..3) |v| try t.expect(!s.pend[v]);
+    try t.expectEqual(@as(u8, 0x21), cap.regs[4]);
+    try t.expectEqual(@as(u8, 0x00), cap.regs[5]);
+    try t.expectEqual(@as(u8, 0xF0), cap.regs[6]);
+}
+
+test "amp env: a virgin envelope is unity exactly, and the pair stays fixed" {
+    var bank: [PATCHES]Patch = @splat(defaultPatch());
+    bank[0].amp_src = .env_a; // env A untouched: 0/0/0/0 at sustain 100 %
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+
+    // picking a virgin envelope must not drop the sound out (§8j): a
+    // fresh ModEnv is a CONSTANT 1.0, and 1.0 × gain is gain to the bit
+    s.noteOn(61, 1);
+    try t.expectEqual(@as(f32, 1.0), s.ampGain());
+    runSamples(&s, 4410);
+    try t.expectEqual(@as(f32, 1.0), s.ampGain());
+
+    // an ADSR route cannot secretly un-dim the four nibbles: in calc
+    // mode the chip contributes ×1 or ×0 and NOTHING else (§8j)
+    bank[0].routes[0] = .{ .src = .note, .dst = .adsr_s, .amount = -8 };
+    s.noteOn(100, 1); // `note` reads +0.81 up here, so the route resolves
+    try t.expect(s.mods.adsr[2] != 0);
+    try t.expectEqual(@as(u8, 0x00), cap.regs[5]);
+    try t.expectEqual(@as(u8, 0xF0), cap.regs[6]);
 }

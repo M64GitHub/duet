@@ -2078,6 +2078,12 @@ fn dfield(
                 .soft => "soft",
                 .full => "full",
             },
+            .amp_src => switch (p.amp_src) {
+                .chip => "chip",
+                .env_a => "env a",
+                .env_b => "env b",
+            },
+            .amp_trig => if (p.amp_trig == .keep) "keep" else "zero",
             else => "?",
         },
         .flag => if (v != 0) "on" else "--",
@@ -2139,6 +2145,9 @@ fn drawDustVoice(c: *TextCanvas, st: *const hud.State, p: *const dustm.Patch, w:
     const row0 = DTAB_TOP;
     const V: [3]usize = .{ x + 8, x + 18, x + 28 }; // the three voice columns
     const grain = p.gate_source == .grain;
+    // XIII.e++ — an ENV owns the level: the chip's envelope is out of
+    // the way entirely, and the face says so (§8j's dim table).
+    const calc = p.amp_src != .chip;
 
     c.putStr(x, row0, "NAME", theme.chan_hdr, theme.bg);
     dfield(c, st, p, .name, x + 8, row0, 24, &buf, false);
@@ -2163,9 +2172,11 @@ fn drawDustVoice(c: *TextCanvas, st: *const hud.State, p: *const dustm.Patch, w:
     dfield(c, st, p, .mode, x + 8, ty, 6, &buf, false);
     c.putStr(x + 16, ty, "GATE", theme.chan_hdr, theme.bg);
     dfield(c, st, p, .gate_src, x + 21, ty, 8, &buf, false);
-    c.putStr(x + 31, ty, "RESTART", theme.chan_hdr, theme.bg);
-    dfield(c, st, p, .hard_restart, x + 39, ty, 4, &buf, false);
-    dfield(c, st, p, .hr_ms, x + 44, ty, 3, &buf, p.hard_restart == .off);
+    // XIII.e++: RESTART dims whole in calc mode — there is no chip
+    // envelope left to restart (RETRIG on the ADSR row is its twin).
+    c.putStr(x + 31, ty, "RESTART", if (calc) theme.text_dim else theme.chan_hdr, theme.bg);
+    dfield(c, st, p, .hard_restart, x + 39, ty, 4, &buf, calc);
+    dfield(c, st, p, .hr_ms, x + 44, ty, 3, &buf, calc or p.hard_restart == .off);
     c.putStr(x + 48, ty, "ms", theme.text_dim, theme.bg);
 
     // ---- the three-voice grid
@@ -2198,8 +2209,10 @@ fn drawDustVoice(c: *TextCanvas, st: *const hud.State, p: *const dustm.Patch, w:
     }{
         .{ .label = "PW", .f = .{ .pw1, .pw2, .pw3 }, .wid = 3, .dim = false },
         // under a GRAIN gate the window's own pair is what reaches the
-        // chip and only the RELEASE nibble of these still applies (§4.4)
-        .{ .label = "ADSR", .f = .{ .adsr1, .adsr2, .adsr3 }, .wid = 4, .dim = grain },
+        // chip and only the RELEASE nibble of these still applies
+        // (§4.4); under a CALC envelope the chip's envelope is not in
+        // use at all (§8j) — the cursor hint says which
+        .{ .label = "ADSR", .f = .{ .adsr1, .adsr2, .adsr3 }, .wid = 4, .dim = grain or calc },
         .{ .label = "DETUNE", .f = .{ .det1, .det2, .det3 }, .wid = 4, .dim = false },
         .{ .label = "CHORD", .f = .{ .chord1, .chord2, .chord3 }, .wid = 3, .dim = p.voice_mode != .chord },
         .{ .label = "ON", .f = .{ .on1, .on2, .on3 }, .wid = 2, .dim = false },
@@ -2211,8 +2224,17 @@ fn drawDustVoice(c: *TextCanvas, st: *const hud.State, p: *const dustm.Patch, w:
     }
     c.putStr(x + 33, row0 + 8, "cents", theme.text_dim, theme.bg);
     c.putStr(x + 33, row0 + 9, "semis", theme.text_dim, theme.bg);
-    if (grain)
-        c.putStr(x + 33, row0 + 7, "(release only)", theme.text_dim, theme.bg);
+
+    // XIII.e++ — WHO SHAPES THE NOTE, on the ADSR row where the answer
+    // belongs (§8j): `chip` is the pair to its left, an ENV owns the
+    // level and the pair dims. RETRIG is the calc envelope's own
+    // restart question, one cell away; in chip mode it is the dim one.
+    // (The grain gate's release-only nuance moved into the ADSR cursor
+    // hint — this row's width now carries cells, not a parenthesis.)
+    c.putStr(x + 33, row0 + 7, "SRC", theme.chan_hdr, theme.bg);
+    dfield(c, st, p, .amp_src, x + 37, row0 + 7, 5, &buf, false);
+    c.putStr(x + 43, row0 + 7, "RETRIG", if (calc) theme.chan_hdr else theme.text_dim, theme.bg);
+    dfield(c, st, p, .amp_trig, x + 50, row0 + 7, 4, &buf, !calc);
 
     // THE STRUM rides the chord's row: both are how a note ARRIVES, and
     // it applies in every mode - a flam on three detuned saws is free.

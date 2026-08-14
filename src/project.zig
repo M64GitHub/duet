@@ -238,6 +238,13 @@ const RawPatch = struct {
     /// XIII.e+ — the patch's own output level, 0..64 (64 = unity, and
     /// exactly what an untouched patch says, so it is never written).
     amp: u8 = 64,
+    /// XIII.e++ — who shapes the note: `chip` (the SID's own ADSR, the
+    /// default — absent carries every pre-§8j file exactly) or a mod
+    /// envelope that OWNS the level; and how a retrigger treats it
+    /// (`keep` = attack from where it stands, `zero` = from silence).
+    /// Enums serialize BY NAME, so both are additive.
+    amp_src: dustm.AmpSrc = .chip,
+    amp_trig: dustm.AmpTrig = .keep,
     /// Per voice, all three: waveform base, pulse width, the AD/SR
     /// register pair packed AD<<8|SR, enable, detune in cents.
     wave_base: [3]u8 = @splat(0x20),
@@ -1057,6 +1064,8 @@ fn buildDustBank(raw: *const Raw, a: std.mem.Allocator) Error![]const dustm.Patc
         p.control_hz = std.math.clamp(rp.control_hz, 250, 4000);
         p.volume = @intCast(@min(rp.volume, 15));
         p.amp = @min(rp.amp, dustm.AMP_MAX);
+        p.amp_src = rp.amp_src;
+        p.amp_trig = rp.amp_trig;
         p.wave_base = rp.wave_base;
         for (rp.pw, 0..) |v, i| p.pw[i] = @min(v, 4095);
         p.adsr = rp.adsr;
@@ -1727,6 +1736,8 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
             .control_hz = p.control_hz,
             .volume = p.volume,
             .amp = p.amp,
+            .amp_src = p.amp_src,
+            .amp_trig = p.amp_trig,
             .wave_base = p.wave_base,
             .pw = p.pw,
             .adsr = p.adsr,
@@ -2865,4 +2876,57 @@ test "project: XIII.d's TOPOLOGY round-trips, and a unison patch writes none" {
         try std.testing.expectEqual(dustm.HR_MAX_MS, q.hr_ms);
         try std.testing.expectEqual(@as(u8, 100), q.grain_spread);
     }
+}
+
+test "project: XIII.e++'s AMP ENVELOPE round-trips, and .chip writes nothing" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try tmp.dir.realpath(".", &buf);
+    var fpbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const fpath = try std.fmt.bufPrint(&fpbuf, "{s}/m.zon", .{dir});
+
+    var rig = sidrig.Rig.init();
+    try rig.setDust(0, true);
+    var bank: [dustm.PATCHES]dustm.Patch = @splat(dustm.defaultPatch());
+
+    // `.chip` is the default: a patch that never picked an envelope
+    // writes not one amp_src line, so every pre-§8j file reads back as
+    // the file it was
+    bank[0].setName("PLAIN");
+    try save(gpa, fpath, .{ .name = "m", .it = "m.it", .rig = rig, .dust_bank = &bank });
+    {
+        const w = try std.fs.cwd().readFileAlloc(gpa, fpath, 1 << 20);
+        defer gpa.free(w);
+        try std.testing.expect(std.mem.indexOf(u8, w, "amp_src") == null);
+        try std.testing.expect(std.mem.indexOf(u8, w, "amp_trig") == null);
+    }
+
+    // ... and dialed, both travel by NAME
+    bank[0].amp_src = .env_a;
+    bank[0].amp_trig = .zero;
+    try save(gpa, fpath, .{ .name = "m", .it = "m.it", .rig = rig, .dust_bank = &bank });
+    const written = try std.fs.cwd().readFileAlloc(gpa, fpath, 1 << 20);
+    defer gpa.free(written);
+    try std.testing.expect(std.mem.indexOf(u8, written, ".amp_src = .env_a") != null);
+    try std.testing.expect(std.mem.indexOf(u8, written, ".amp_trig = .zero") != null);
+
+    var p = try load(gpa, fpath);
+    defer p.deinit();
+    try std.testing.expectEqual(dustm.AmpSrc.env_a, p.dust_bank[0].amp_src);
+    try std.testing.expectEqual(dustm.AmpTrig.zero, p.dust_bank[0].amp_trig);
+
+    // save -> load -> save is byte-identical
+    var p2buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path2 = try std.fmt.bufPrint(&p2buf, "{s}/m2.zon", .{dir});
+    try save(gpa, path2, .{
+        .name = "m",
+        .it = "m.it",
+        .rig = p.rig,
+        .dust_bank = p.dust_bank,
+    });
+    const w2 = try std.fs.cwd().readFileAlloc(gpa, path2, 1 << 20);
+    defer gpa.free(w2);
+    try std.testing.expectEqualStrings(written, w2);
 }

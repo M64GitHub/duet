@@ -116,6 +116,10 @@ pub const Field = enum {
     grain_hz,
     grain_adsr,
     grain_spread,
+    // XIII.e++ — THE AMP ENVELOPE. Appended (the undo-ordinal law):
+    // who shapes the note, and how a retrigger treats our envelope.
+    amp_src,
+    amp_trig,
 
     /// The voice a per-voice field belongs to, or null.
     pub fn voice(self: Field) ?usize {
@@ -179,6 +183,13 @@ pub const FIELDS = [_]Slot{
     .{ .f = .adsr1, .row = 5, .col = 0, .kind = .hex, .max = 65535, .nibbles = 4, .coarse = 256 },
     .{ .f = .adsr2, .row = 5, .col = 1, .kind = .hex, .max = 65535, .nibbles = 4, .coarse = 256 },
     .{ .f = .adsr3, .row = 5, .col = 2, .kind = .hex, .max = 65535, .nibbles = 4, .coarse = 256 },
+    // XIII.e++ — WHO SHAPES THE NOTE, on the ADSR row where the answer
+    // belongs: `chip` is the pair to its left; an envelope OWNS the
+    // level (`level × env`, $00F0 held, the gate held past note-off)
+    // and the four nibbles dim. RETRIG is the calc envelope's own
+    // hard-restart question, one cell away.
+    .{ .f = .amp_src, .row = 5, .col = 3, .kind = .cycle, .max = 2 },
+    .{ .f = .amp_trig, .row = 5, .col = 4, .kind = .cycle, .max = 1 },
 
     .{ .f = .det1, .row = 6, .col = 0, .kind = .sdec, .min = -128, .max = 127, .coarse = 12 },
     .{ .f = .det2, .row = 6, .col = 1, .kind = .sdec, .min = -128, .max = 127, .coarse = 12 },
@@ -251,6 +262,8 @@ pub fn value(p: *const Patch, f: Field) i32 {
         .grain_hz => @bitCast(p.grain_hz),
         .grain_adsr => p.grain_adsr,
         .grain_spread => p.grain_spread,
+        .amp_src => @intFromEnum(p.amp_src),
+        .amp_trig => @intFromEnum(p.amp_trig),
     };
 }
 
@@ -290,6 +303,8 @@ pub fn store(p: *Patch, f: Field, raw: i32) void {
         .grain_hz => {}, // handled above, in its own dialect
         .grain_adsr => p.grain_adsr = @intCast(v),
         .grain_spread => p.grain_spread = @intCast(v),
+        .amp_src => p.amp_src = @enumFromInt(@as(u2, @intCast(@min(v, 2)))),
+        .amp_trig => p.amp_trig = @enumFromInt(@as(u1, @intCast(@min(v, 1)))),
     }
 }
 
@@ -1869,7 +1884,12 @@ fn describeField(p: *const Patch, f: Field, buf: []u8) []const u8 {
         .amp => "THIS PATCH's own level, 0-64, before the mixer - smooth, ramped, and where VELOCITY lands",
         .wave1, .wave2, .wave3 => "this voice's $D404 waveform bits - the value a note STARTS from (bit 0, the gate, is never yours)",
         .pw1, .pw2, .pw3 => "this voice's pulse width, hex, 000-FFF ($D402/3) - 800 is a square",
-        .adsr1, .adsr2, .adsr3 => "attack decay sustain release, one nibble each ($D405/6)",
+        .adsr1, .adsr2, .adsr3 => if (p.amp_src != .chip)
+            "dim: an ENV owns the level (SRC, right) - the chip is held flat at $00F0"
+        else if (p.gate_source == .grain)
+            "dim under a GRAIN gate: the WINDOW's pair is on the chip, only R still applies"
+        else
+            "attack decay sustain release, one nibble each ($D405/6)",
         .det1, .det2, .det3 => "this voice's detune in CENTS - what three saws a few cents apart are made of",
         .on1, .on2, .on3 => "is this voice part of the patch at all",
         .cutoff => "the filter cutoff a note STARTS from, hex 000-7FF ($D415/6)",
@@ -1892,12 +1912,17 @@ fn describeField(p: *const Patch, f: Field, buf: []u8) []const u8 {
             "GRAIN: the engine gates, and a wave step's own gate bit never reaches the chip"
         else
             "WAVE TABLE: bit 0 of each step IS the gate - the SID-Wizard idiom",
-        .hard_restart => switch (p.hard_restart) {
+        .hard_restart => if (p.amp_src != .chip)
+            "dim: an ENV owns the level, so there is no chip envelope left to restart"
+        else switch (p.hard_restart) {
             .off => "no restart: a note starts wherever the envelope stood",
             .soft => "SOFT: gate down for the window; the envelope falls at its own release rate",
             .full => "FULL: gate down and the pair slammed, so the envelope hits zero first",
         },
-        .hr_ms => "the restart's window, ms - spent BEFORE the note (a jam note at its front)",
+        .hr_ms => if (p.amp_src != .chip)
+            "dim: an ENV owns the level, so there is no chip envelope left to restart"
+        else
+            "the restart's window, ms - spent BEFORE the note (a jam note at its front)",
         .chord1, .chord2, .chord3 => "this voice's interval from the played note, SEMITONES (chord mode)",
         .strum => "each voice's gate rises this many ms after the one before it",
         .grain_hz => if (p.gate_source != .grain)
@@ -1914,6 +1939,19 @@ fn describeField(p: *const Patch, f: Field, buf: []u8) []const u8 {
             "0: all three windows on the same edge - one thick grain per period"
         else
             "the three voices stand this far apart, % of the period - the cloud's density",
+        // XIII.e++ — the selector says what it changes, and each mode
+        // says what it is doing NOW (§8j).
+        .amp_src => switch (p.amp_src) {
+            .chip => "CHIP: the SID's own ADSR shapes the note - pick ENV A/B and it OWNS the level",
+            .env_a => "ENV A owns the level: LEVEL x envelope, gate held until it fades out",
+            .env_b => "ENV B owns the level: LEVEL x envelope, gate held until it fades out",
+        },
+        .amp_trig => if (p.amp_src == .chip)
+            "retrigger - dim until an ENV owns the level (SRC, one field left)"
+        else if (p.amp_trig == .keep)
+            "KEEP: a new note's envelope attacks from where it STANDS - legato"
+        else
+            "ZERO: a new note's envelope attacks from SILENCE - a clean hit per note",
     };
 }
 
@@ -2797,6 +2835,41 @@ test "dustedit: XIII.d - the grain clock is the one float on the face" {
     var q = dust.defaultPatch();
     store(&q, .grain_hz, value(&p, .grain_hz));
     try t.expectEqual(@as(f32, 96.5), q.grain_hz);
+}
+
+test "dustedit: XIII.e++ - SRC hands the level to an envelope, RETRIG cycles" {
+    var p = dust.defaultPatch();
+    var out = p;
+    var ed = Editor{};
+    refocus(&ed, &p);
+
+    // the selector cycles chip -> env A -> env B -> chip, and the digit
+    // of the one you want also works
+    ed.cur = indexOf(.amp_src);
+    try t.expectEqual(Kind.cycle, slotOf(ed.cur).kind);
+    _ = nudge(&ed, &p, &out, 1, false);
+    p = out;
+    try t.expectEqual(dust.AmpSrc.env_a, p.amp_src);
+    _ = nudge(&ed, &p, &out, 1, false);
+    p = out;
+    try t.expectEqual(dust.AmpSrc.env_b, p.amp_src);
+    _ = nudge(&ed, &p, &out, 1, false);
+    p = out;
+    try t.expectEqual(dust.AmpSrc.chip, p.amp_src); // wraps
+    _ = key(&ed, &p, &out, '1');
+    p = out;
+    try t.expectEqual(dust.AmpSrc.env_a, p.amp_src);
+
+    // the retrigger is a TWO-WORD cycle, not a bare checkbox (§8j):
+    // keep <-> zero, and it sits one cell right of the selector
+    ed.cur = indexOf(.amp_trig);
+    _ = nudge(&ed, &p, &out, 1, false);
+    p = out;
+    try t.expectEqual(dust.AmpTrig.zero, p.amp_trig);
+    _ = nudge(&ed, &p, &out, 1, false);
+    p = out;
+    try t.expectEqual(dust.AmpTrig.keep, p.amp_trig);
+    try t.expectEqual(indexOf(.amp_trig), indexOf(.amp_src) + 1);
 }
 
 test "dustedit: XIII.d - arrows reach every field on the VOICE face" {

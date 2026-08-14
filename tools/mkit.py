@@ -643,6 +643,58 @@ def dust_dialect(path):
     print(f"wrote {path} ({n} bytes)")
 
 
+def dust_ampenv(path):
+    """XIII.e++ THE AMP ENVELOPE: the three things `SRC env` can say that
+    nothing before it could, one armed slot each.
+
+    SYN1 (channel 49) is THE SOFTWARE RELEASE: three pad notes, each cut
+    with `===` into a GAP. The patch's own chip pair carries RELEASE 0,
+    so a build that ignores `amp_src` cuts every note dead at its `===`;
+    with ENV A owning the level the gate is HELD past note-off and a
+    900 ms release sings into each gap — the tail IS the letter.
+
+    SYN2 (channel 50) is RETRIG KEEP: a fast line with no note-offs into
+    a 150 ms attack. Each retrigger attacks from where the envelope
+    STANDS, so the notes melt together — legato typed as plain notes.
+
+    SYN3 (channel 51) is RETRIG ZERO: the same line, one patch over,
+    where every note snaps to silence first — a clean articulation per
+    note. Under a build that ignores the fields SYN2 and SYN3 render
+    IDENTICALLY, which is the pin: the difference you hear is the
+    checkbox.
+
+    Play with:  duet tests/corpus/dust/dust-ampenv.zon
+    """
+    # 40 rows so the LAST tail fits inside the song: the third `===`
+    # lands at 3.6 s and the 900 ms release needs the floor under it —
+    # a render that ends at the pattern's edge would cut the very thing
+    # this file exists to play.
+    s = Song("xiii.e++ the amp envelope", speed=6, tempo=125)
+    p = s.pattern(rows=40)
+    SYN1, SYN2, SYN3 = 48, 49, 50  # THE FIXED HOME, 0-based
+
+    # ---- the release: note, cut, GAP — the tail rings where nothing
+    # plays, which no chip release-0 patch could do
+    for i, n in enumerate(["C-3", "E-3", "G-3"]):
+        p.set(i * 12, SYN1, note=n, ins=1)
+        p.set(i * 12 + 6, SYN1, note="===")
+
+    # ---- keep: the line slurs ----------------------------------------
+    run = ["C-4", "E-4", "G-4", "B-4"]
+    for i, n in enumerate(run):
+        p.set(8 + i * 2, SYN2, note=n, ins=2)
+    p.set(16, SYN2, note="===")
+
+    # ---- zero: the same line articulates -----------------------------
+    for i, n in enumerate(run):
+        p.set(16 + i * 2, SYN3, note=n, ins=3)
+    p.set(24, SYN3, note="===")
+
+    s.orders = [0]
+    n = s.write(path)
+    print(f"wrote {path} ({n} bytes)")
+
+
 def co_demo(path):
     """The M8 co-playback demo: PCM drums that ride along SID-Wizard's
     'Feel The Conga Beat' (tests/corpus/swm/congabeat.swm).
@@ -1350,6 +1402,9 @@ def main():
         return
     if len(sys.argv) == 3 and sys.argv[1] == "dust-dialect":
         dust_dialect(sys.argv[2])
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "dust-ampenv":
+        dust_ampenv(sys.argv[2])
         return
     if len(sys.argv) == 3 and sys.argv[1] == "co-demo":
         co_demo(sys.argv[2])

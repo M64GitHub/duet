@@ -332,6 +332,35 @@ three armed slots, one half of the letter each
 columns entirely, so it renders FLAT. Peak 0.568 at `--seconds 6`
 (3.93 s of song); the three stems are 0.401 / 0.460 / 0.581.
 
+`dust-ampenv.it` + `dust-ampenv.zon` (XIII.e++, session 89) are **THE
+AMP ENVELOPE's own demo** — the three things `SRC env` can say that
+nothing before §8j could, one armed slot each
+(`python3 tools/mkit.py dust-ampenv`; 40 rows so the last tail fits
+inside the song):
+
+- **SYN1 — THE SOFTWARE RELEASE.** Three pad notes, each cut with `===`
+  into a gap, on a patch whose own chip pair carries **release 0**
+  (`$08C0`) while ENV A owns the level with a 900 ms release. The gate
+  is HELD past every note-off (A36) and the tail sings where nothing
+  plays.
+- **SYN2 — RETRIG KEEP.** A fast four-note line with no note-offs into
+  a 150 ms attack: each retrigger attacks from where the envelope
+  stands, so the line melts together, and not one chip gate cycles
+  under it.
+- **SYN3 — RETRIG ZERO.** The same line one patch over: every note
+  snaps to silence first, a clean articulation each — and neither
+  setting can click, because the chip is a constant-amplitude
+  oscillator throughout.
+
+**The file is the A/B, measured**: a pre-XIII.e++ build loads this same
+`.zon` (`ignore_unknown_fields`), drops the three `amp_src`/`amp_trig`
+lines, and renders the chip's own ADSR. At `--seconds 6` (4.86 s of
+song): peak 0.407 vs the old build's 0.527; the final gap (3.70–4.40 s,
+after the last `===`) reads **RMS 1037 vs 18** — the release vs dead
+silence; and the 40 ms after each lead retrigger reads **3148 (keep) vs
+718 (zero)** on this build where the old one renders both lines at
+**exactly 3463** — the checkbox is invisible to it, which is the pin.
+
 ## swm/ — SID-Wizard modules, all four formats
 
 The SWM corpus is vendored from `../SID-Wizard-1.97-sources-examples`
