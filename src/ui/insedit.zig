@@ -11,7 +11,7 @@
 //! IT-semantics teaching: what NNA CONTINUE actually does to a channel,
 //! when a fadeout fires, who wins when two default pans disagree.
 //!
-//! THE SUB-PAGE STRIP (settled for I.2, CURRENT-PLAN): the I## detail
+//! THE SUB-PAGE STRIP (settled for I.2, s26 — docs/DESIGN.md M16): the I## detail
 //! is five pages — GENERAL · MAP · VOL · PAN · PITCH — behind a
 //! selector strip that is a STOP ON THE SAME CURSOR (the subtune-picker
 //! precedent, no key spent): UP from the top row lands on it,

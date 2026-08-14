@@ -13903,8 +13903,9 @@ fn poolOverCap(sess: *const Session) bool {
 
 /// The SAVE core: write <stem>.it + <stem>.zon side by side. The
 /// WRITTEN .it carries its SID columns pan-disabled (bit 7) so foreign
-/// trackers play silence there instead of pool-index garbage (HANDOFF
-/// item 5, decided with the save path) — the live module is never
+/// trackers play silence there instead of pool-index garbage (decided
+/// with the save path — docs/HISTORY.md's HANDOFF archive, item 5)
+/// — the live module is never
 /// touched; loads clear the bit again (clearSidPanMute). swi
 /// references become basenames when they sit in the .zon's directory,
 /// absolute paths otherwise.

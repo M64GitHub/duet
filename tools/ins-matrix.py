@@ -207,7 +207,7 @@ def cases():
 
 def run_case(c, pickdir, tmp, per):
     home = tempfile.mkdtemp(prefix="home-", dir=tmp)  # fresh config per case
-    # THE THROWAWAY LEAD (HANDOFF, s53): ptydrive's settle races the
+    # THE THROWAWAY LEAD (s53 — docs/HISTORY.md): ptydrive's settle races the
     # audio device, so the FIRST key can be dropped — and on a bare
     # launch the splash eats one besides. `f8` is stop, which a stopped
     # tracker answers by staying stopped, so it costs nothing whether it
