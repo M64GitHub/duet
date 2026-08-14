@@ -120,6 +120,14 @@ pub const Field = enum {
     // who shapes the note, and how a retrigger treats our envelope.
     amp_src,
     amp_trig,
+    // s92 THE POLISH — THE ADSR DIGITS (m64's ask). Appended (the
+    // undo-ordinal law): each SID envelope nibble is its OWN cursor
+    // stop, so a digit types one nibble and LSDJ nudges it alone. The
+    // combined adsr1/2/3 above are RETIRED from FIELDS but keep their
+    // ordinal — an old undo record still restores the whole register.
+    atk1, dec1, sus1, rel1,
+    atk2, dec2, sus2, rel2,
+    atk3, dec3, sus3, rel3,
 
     /// The voice a per-voice field belongs to, or null.
     pub fn voice(self: Field) ?usize {
@@ -127,6 +135,21 @@ pub const Field = enum {
             .wave1, .pw1, .adsr1, .det1, .on1, .chord1 => 0,
             .wave2, .pw2, .adsr2, .det2, .on2, .chord2 => 1,
             .wave3, .pw3, .adsr3, .det3, .on3, .chord3 => 2,
+            .atk1, .dec1, .sus1, .rel1 => 0,
+            .atk2, .dec2, .sus2, .rel2 => 1,
+            .atk3, .dec3, .sus3, .rel3 => 2,
+            else => null,
+        };
+    }
+
+    /// The envelope nibble a digit field addresses: 0 A .. 3 R (the
+    /// register's own order, $D405 high nibble first).
+    pub fn adsrNib(self: Field) ?u2 {
+        return switch (self) {
+            .atk1, .atk2, .atk3 => 0,
+            .dec1, .dec2, .dec3 => 1,
+            .sus1, .sus2, .sus3 => 2,
+            .rel1, .rel2, .rel3 => 3,
             else => null,
         };
     }
@@ -154,70 +177,87 @@ pub const Slot = struct {
 
 /// The VOICE grid, in reading order. Row 0 is the title row, rows 2..6
 /// the three-voice columns, row 7 the filter the note starts from.
+///
+/// COLUMNS COUNT IN EIGHTS (s92): the three voice bands sit at 0/8/16
+/// so the ADSR row's four digit stops (band + 0..3) stay NEARER their
+/// own voice's band than the next one — `moveVert` picks by column
+/// distance, and a digit column one step wide broke that at spacing 1.
 pub const FIELDS = [_]Slot{
     .{ .f = .name, .row = 0, .col = 0, .kind = .text },
-    .{ .f = .model, .row = 0, .col = 1, .kind = .cycle, .max = 1 },
+    .{ .f = .model, .row = 0, .col = 8, .kind = .cycle, .max = 1 },
 
     .{ .f = .control_hz, .row = 1, .col = 0, .kind = .dec, .min = 250, .max = 4000, .coarse = 250 },
-    .{ .f = .volume, .row = 1, .col = 1, .kind = .hex, .max = 15, .nibbles = 1, .coarse = 4 },
+    .{ .f = .volume, .row = 1, .col = 8, .kind = .hex, .max = 15, .nibbles = 1, .coarse = 4 },
     // XIII.e+ — THE PATCH'S OWN LEVEL, beside the chip's nibble on
     // purpose: they are two different things one word away from each
     // other, and the hint line says which is which.
-    .{ .f = .amp, .row = 1, .col = 2, .kind = .dec, .max = dust.AMP_MAX, .coarse = 8 },
+    .{ .f = .amp, .row = 1, .col = 16, .kind = .dec, .max = dust.AMP_MAX, .coarse = 8 },
 
     // XIII.d — THE TOPOLOGY ROW: who the three voices are, who owns the
     // gate, and what the note spends before it starts.
     .{ .f = .mode, .row = 2, .col = 0, .kind = .cycle, .max = 1 },
-    .{ .f = .gate_src, .row = 2, .col = 1, .kind = .cycle, .max = 1 },
-    .{ .f = .hard_restart, .row = 2, .col = 2, .kind = .cycle, .max = 2 },
-    .{ .f = .hr_ms, .row = 2, .col = 3, .kind = .dec, .min = 1, .max = dust.HR_MAX_MS, .coarse = 10 },
+    .{ .f = .gate_src, .row = 2, .col = 8, .kind = .cycle, .max = 1 },
+    .{ .f = .hard_restart, .row = 2, .col = 16, .kind = .cycle, .max = 2 },
+    .{ .f = .hr_ms, .row = 2, .col = 24, .kind = .dec, .min = 1, .max = dust.HR_MAX_MS, .coarse = 10 },
 
     .{ .f = .wave1, .row = 3, .col = 0, .kind = .hex, .max = 255, .nibbles = 2 },
-    .{ .f = .wave2, .row = 3, .col = 1, .kind = .hex, .max = 255, .nibbles = 2 },
-    .{ .f = .wave3, .row = 3, .col = 2, .kind = .hex, .max = 255, .nibbles = 2 },
+    .{ .f = .wave2, .row = 3, .col = 8, .kind = .hex, .max = 255, .nibbles = 2 },
+    .{ .f = .wave3, .row = 3, .col = 16, .kind = .hex, .max = 255, .nibbles = 2 },
 
     .{ .f = .pw1, .row = 4, .col = 0, .kind = .hex, .max = 4095, .nibbles = 3, .coarse = 256 },
-    .{ .f = .pw2, .row = 4, .col = 1, .kind = .hex, .max = 4095, .nibbles = 3, .coarse = 256 },
-    .{ .f = .pw3, .row = 4, .col = 2, .kind = .hex, .max = 4095, .nibbles = 3, .coarse = 256 },
+    .{ .f = .pw2, .row = 4, .col = 8, .kind = .hex, .max = 4095, .nibbles = 3, .coarse = 256 },
+    .{ .f = .pw3, .row = 4, .col = 16, .kind = .hex, .max = 4095, .nibbles = 3, .coarse = 256 },
 
-    .{ .f = .adsr1, .row = 5, .col = 0, .kind = .hex, .max = 65535, .nibbles = 4, .coarse = 256 },
-    .{ .f = .adsr2, .row = 5, .col = 1, .kind = .hex, .max = 65535, .nibbles = 4, .coarse = 256 },
-    .{ .f = .adsr3, .row = 5, .col = 2, .kind = .hex, .max = 65535, .nibbles = 4, .coarse = 256 },
+    // s92 THE ADSR DIGITS: four one-nibble stops per voice, drawn as
+    // one contiguous register (`08C0`, the number dialect) — the cursor
+    // walks the digits, a keypress types ONE, LSDJ nudges ONE.
+    .{ .f = .atk1, .row = 5, .col = 0, .kind = .hex, .max = 15, .nibbles = 1, .coarse = 4 },
+    .{ .f = .dec1, .row = 5, .col = 1, .kind = .hex, .max = 15, .nibbles = 1, .coarse = 4 },
+    .{ .f = .sus1, .row = 5, .col = 2, .kind = .hex, .max = 15, .nibbles = 1, .coarse = 4 },
+    .{ .f = .rel1, .row = 5, .col = 3, .kind = .hex, .max = 15, .nibbles = 1, .coarse = 4 },
+    .{ .f = .atk2, .row = 5, .col = 8, .kind = .hex, .max = 15, .nibbles = 1, .coarse = 4 },
+    .{ .f = .dec2, .row = 5, .col = 9, .kind = .hex, .max = 15, .nibbles = 1, .coarse = 4 },
+    .{ .f = .sus2, .row = 5, .col = 10, .kind = .hex, .max = 15, .nibbles = 1, .coarse = 4 },
+    .{ .f = .rel2, .row = 5, .col = 11, .kind = .hex, .max = 15, .nibbles = 1, .coarse = 4 },
+    .{ .f = .atk3, .row = 5, .col = 16, .kind = .hex, .max = 15, .nibbles = 1, .coarse = 4 },
+    .{ .f = .dec3, .row = 5, .col = 17, .kind = .hex, .max = 15, .nibbles = 1, .coarse = 4 },
+    .{ .f = .sus3, .row = 5, .col = 18, .kind = .hex, .max = 15, .nibbles = 1, .coarse = 4 },
+    .{ .f = .rel3, .row = 5, .col = 19, .kind = .hex, .max = 15, .nibbles = 1, .coarse = 4 },
     // XIII.e++ — WHO SHAPES THE NOTE, on the ADSR row where the answer
     // belongs: `chip` is the pair to its left; an envelope OWNS the
     // level (`level × env`, $00F0 held, the gate held past note-off)
     // and the four nibbles dim. RETRIG is the calc envelope's own
     // hard-restart question, one cell away.
-    .{ .f = .amp_src, .row = 5, .col = 3, .kind = .cycle, .max = 2 },
-    .{ .f = .amp_trig, .row = 5, .col = 4, .kind = .cycle, .max = 1 },
+    .{ .f = .amp_src, .row = 5, .col = 24, .kind = .cycle, .max = 2 },
+    .{ .f = .amp_trig, .row = 5, .col = 32, .kind = .cycle, .max = 1 },
 
     .{ .f = .det1, .row = 6, .col = 0, .kind = .sdec, .min = -128, .max = 127, .coarse = 12 },
-    .{ .f = .det2, .row = 6, .col = 1, .kind = .sdec, .min = -128, .max = 127, .coarse = 12 },
-    .{ .f = .det3, .row = 6, .col = 2, .kind = .sdec, .min = -128, .max = 127, .coarse = 12 },
+    .{ .f = .det2, .row = 6, .col = 8, .kind = .sdec, .min = -128, .max = 127, .coarse = 12 },
+    .{ .f = .det3, .row = 6, .col = 16, .kind = .sdec, .min = -128, .max = 127, .coarse = 12 },
 
     // THE CHORD — intervals in SPACE, semitones, one per voice — and
     // THE STRUM beside them, because both are how a note ARRIVES.
     .{ .f = .chord1, .row = 7, .col = 0, .kind = .sdec, .min = -dust.CHORD_MAX, .max = dust.CHORD_MAX, .coarse = 12 },
-    .{ .f = .chord2, .row = 7, .col = 1, .kind = .sdec, .min = -dust.CHORD_MAX, .max = dust.CHORD_MAX, .coarse = 12 },
-    .{ .f = .chord3, .row = 7, .col = 2, .kind = .sdec, .min = -dust.CHORD_MAX, .max = dust.CHORD_MAX, .coarse = 12 },
-    .{ .f = .strum, .row = 7, .col = 3, .kind = .dec, .max = dust.STRUM_MAX_MS, .coarse = 10 },
+    .{ .f = .chord2, .row = 7, .col = 8, .kind = .sdec, .min = -dust.CHORD_MAX, .max = dust.CHORD_MAX, .coarse = 12 },
+    .{ .f = .chord3, .row = 7, .col = 16, .kind = .sdec, .min = -dust.CHORD_MAX, .max = dust.CHORD_MAX, .coarse = 12 },
+    .{ .f = .strum, .row = 7, .col = 24, .kind = .dec, .max = dust.STRUM_MAX_MS, .coarse = 10 },
 
     .{ .f = .on1, .row = 8, .col = 0, .kind = .flag, .max = 1 },
-    .{ .f = .on2, .row = 8, .col = 1, .kind = .flag, .max = 1 },
-    .{ .f = .on3, .row = 8, .col = 2, .kind = .flag, .max = 1 },
+    .{ .f = .on2, .row = 8, .col = 8, .kind = .flag, .max = 1 },
+    .{ .f = .on3, .row = 8, .col = 16, .kind = .flag, .max = 1 },
 
     // THE GRAIN WINDOW — dim until the gate source says grain, because
     // until then neither number can reach the chip.
     .{ .f = .grain_hz, .row = 9, .col = 0, .kind = .rate },
-    .{ .f = .grain_spread, .row = 9, .col = 1, .kind = .dec, .max = 100, .coarse = 10 },
-    .{ .f = .grain_adsr, .row = 9, .col = 2, .kind = .hex, .max = 65535, .nibbles = 4, .coarse = 256 },
+    .{ .f = .grain_spread, .row = 9, .col = 8, .kind = .dec, .max = 100, .coarse = 10 },
+    .{ .f = .grain_adsr, .row = 9, .col = 16, .kind = .hex, .max = 65535, .nibbles = 4, .coarse = 256 },
 
     .{ .f = .cutoff, .row = 10, .col = 0, .kind = .hex, .max = 2047, .nibbles = 3, .coarse = 128 },
-    .{ .f = .res, .row = 10, .col = 1, .kind = .hex, .max = 15, .nibbles = 1, .coarse = 4 },
-    .{ .f = .route, .row = 10, .col = 2, .kind = .hex, .max = 7, .nibbles = 1, .coarse = 1 },
-    .{ .f = .lp, .row = 10, .col = 3, .kind = .flag, .max = 1 },
-    .{ .f = .bp, .row = 10, .col = 4, .kind = .flag, .max = 1 },
-    .{ .f = .hp, .row = 10, .col = 5, .kind = .flag, .max = 1 },
+    .{ .f = .res, .row = 10, .col = 8, .kind = .hex, .max = 15, .nibbles = 1, .coarse = 4 },
+    .{ .f = .route, .row = 10, .col = 16, .kind = .hex, .max = 7, .nibbles = 1, .coarse = 1 },
+    .{ .f = .lp, .row = 10, .col = 24, .kind = .flag, .max = 1 },
+    .{ .f = .bp, .row = 10, .col = 32, .kind = .flag, .max = 1 },
+    .{ .f = .hp, .row = 10, .col = 40, .kind = .flag, .max = 1 },
 };
 
 pub fn slotOf(idx: usize) Slot {
@@ -264,11 +304,32 @@ pub fn value(p: *const Patch, f: Field) i32 {
         .grain_spread => p.grain_spread,
         .amp_src => @intFromEnum(p.amp_src),
         .amp_trig => @intFromEnum(p.amp_trig),
+        // s92 — one nibble of the voice's ADSR register, A first
+        .atk1, .dec1, .sus1, .rel1,
+        .atk2, .dec2, .sus2, .rel2,
+        .atk3, .dec3, .sus3, .rel3,
+        => (p.adsr[f.voice().?] >> adsrShift(f)) & 0xF,
     };
+}
+
+/// How far a digit field's nibble sits from bit 0: A is the register's
+/// top nibble ($D405 high), R its bottom ($D406 low).
+fn adsrShift(f: Field) u4 {
+    return @intCast(12 - @as(u8, f.adsrNib().?) * 4);
 }
 
 /// ... and back in, clamped onto its own rail.
 pub fn store(p: *Patch, f: Field, raw: i32) void {
+    // the combined ADSR words are RETIRED from FIELDS (s92 split them
+    // into digits), so `indexOf` cannot find their rail — an old undo
+    // record still restores the whole register through here
+    switch (f) {
+        .adsr1, .adsr2, .adsr3 => {
+            p.adsr[f.voice().?] = @intCast(std.math.clamp(raw, 0, 65535));
+            return;
+        },
+        else => {},
+    }
     const s = FIELDS[indexOf(f)];
     // the rate is bits, not a quantity — clamping it as one would make
     // 96.0 Hz into something that is not a number at all
@@ -305,6 +366,15 @@ pub fn store(p: *Patch, f: Field, raw: i32) void {
         .grain_spread => p.grain_spread = @intCast(v),
         .amp_src => p.amp_src = @enumFromInt(@as(u2, @intCast(@min(v, 2)))),
         .amp_trig => p.amp_trig = @enumFromInt(@as(u1, @intCast(@min(v, 1)))),
+        .atk1, .dec1, .sus1, .rel1,
+        .atk2, .dec2, .sus2, .rel2,
+        .atk3, .dec3, .sus3, .rel3,
+        => {
+            const vi = f.voice().?;
+            const sh = adsrShift(f);
+            const mask = @as(u16, 0xF) << sh;
+            p.adsr[vi] = (p.adsr[vi] & ~mask) | (@as(u16, @intCast(v)) << sh);
+        },
     }
 }
 
@@ -861,12 +931,14 @@ pub fn moveHoriz(ed: *Editor, p: *const Patch, dx: i8) bool {
     ed.typing = false;
     ed.digits = 0;
     if (ed.zone == .strip) {
-        // the strip's own LEFT/RIGHT turns the PAGE (the selector idiom)
+        // the strip's own LEFT/RIGHT turns the PAGE — the I## selector's
+        // CLAMP, not a wrap (s92, m64's ask): LEFT off the first face
+        // leaves for the patches list, the same left edge every face
+        // body already has, so walking left always LANDS somewhere.
         const n: i32 = @intCast(N_FACES);
-        var i: i32 = @intFromEnum(ed.face) + dx;
-        if (i < 0) i = n - 1;
-        if (i >= n) i = 0;
-        ed.face = @enumFromInt(@as(u2, @intCast(i)));
+        const i: i32 = @intFromEnum(ed.face) + dx;
+        if (i < 0) return false;
+        ed.face = @enumFromInt(@as(u2, @intCast(@min(i, n - 1))));
         clamp(ed, p);
         return true;
     }
@@ -1829,8 +1901,10 @@ fn shiftDown(comptime T: type, arr: *[dust.TABLE_LEN]T, at: u8, len: u8) void {
 /// on this page that means naming the register a byte lands in and what
 /// the number is relative to.
 pub fn describe(p: *const Patch, ed: *const Editor, buf: []u8) []const u8 {
+    // the strip's hint carries BOTH keys within the 80-column floor's
+    // 53-character budget — DOWN is the footer's word, not repeated here
     if (ed.zone == .strip)
-        return std.fmt.bufPrint(buf, "{s} - LEFT/RIGHT pick a face, DOWN steps in", .{
+        return std.fmt.bufPrint(buf, "{s} - LEFT/RIGHT face, SHIFT+LEFT/RIGHT SYN slot", .{
             ed.face.label(),
         }) catch "the face selector";
     if (ed.face == .mod) return describeMod(p, ed, buf);
@@ -1952,6 +2026,21 @@ fn describeField(p: *const Patch, f: Field, buf: []u8) []const u8 {
             "KEEP: a new note's envelope attacks from where it STANDS - legato"
         else
             "ZERO: a new note's envelope attacks from SILENCE - a clean hit per note",
+        // s92 — each digit is its own stop, so each one says which
+        // nibble it is; the dim states read as the combined field did
+        .atk1, .dec1, .sus1, .rel1,
+        .atk2, .dec2, .sus2, .rel2,
+        .atk3, .dec3, .sus3, .rel3,
+        => if (p.amp_src != .chip)
+            "dim: an ENV owns the level (SRC, right) - the chip is held flat at $00F0"
+        else if (p.gate_source == .grain and f.adsrNib().? != 3)
+            "dim under a GRAIN gate: the WINDOW's pair is on the chip, only R still applies"
+        else switch (f.adsrNib().?) {
+            0 => "ATTACK, 0 fastest F slowest ($D405 high nibble) - the rise to full",
+            1 => "DECAY, 0 fastest F slowest ($D405 low nibble) - the fall to sustain",
+            2 => "SUSTAIN level, 0 silent F full ($D406 high nibble) - held while gated",
+            3 => "RELEASE, 0 fastest F slowest ($D406 low nibble) - the fade after note-off",
+        },
     };
 }
 
@@ -2224,13 +2313,18 @@ test "dustedit: the faces, and the strip is a cursor stop" {
     try t.expectEqual(Zone.strip, ed.zone);
     try t.expect(!moveVert(&ed, &p, -1));
 
-    // the strip turns the page, and it wraps
+    // the strip turns the page — and CLAMPS (s92, the I## selector's
+    // rule): LEFT off the first face leaves for the patches list
     _ = moveHoriz(&ed, &p, 1);
     try t.expectEqual(Face.tables, ed.face);
     _ = moveHoriz(&ed, &p, -1);
     try t.expectEqual(Face.voice, ed.face);
-    _ = moveHoriz(&ed, &p, -1);
+    try t.expect(!moveHoriz(&ed, &p, -1));
+    try t.expectEqual(Face.voice, ed.face);
+    // ... and the right end holds instead of wrapping
+    for (0..5) |_| _ = moveHoriz(&ed, &p, 1);
     try t.expectEqual(Face.macro, ed.face);
+    ed.face = .voice;
     // ... and as of XIII.e every one of the four is BUILT: nothing on
     // this strip is a card that names a letter any more
     for (std.enums.values(Face)) |f|
@@ -2253,14 +2347,26 @@ test "dustedit: the VOICE grid types hex, nudges LSDJ, and clamps" {
     p = out;
     try t.expectEqual(@as(u16, 0x800), p.pw[0]);
 
-    // ... and the ADSR is four adjacent nibbles, no separator
-    ed.cur = indexOf(.adsr1);
+    // ... and the ADSR is four adjacent nibbles, EACH ITS OWN STOP
+    // (s92): a digit types one nibble, the cursor walks to the next
     ed.typing = false;
-    for ("0A8C") |ch| {
+    const digits = [4]Field{ .atk1, .dec1, .sus1, .rel1 };
+    for (digits, "0A8C") |df, ch| {
+        ed.cur = indexOf(df);
+        ed.typing = false;
         _ = key(&ed, &p, &out, ch);
         p = out;
     }
     try t.expectEqual(@as(u16, 0x0A8C), p.adsr[0]);
+    // LSDJ on one digit moves ONLY that nibble: fine +1 on R...
+    ed.cur = indexOf(.rel1);
+    _ = nudge(&ed, &p, &out, 1, false);
+    p = out;
+    try t.expectEqual(@as(u16, 0x0A8D), p.adsr[0]);
+    // ... coarse +4, clamped at the nibble's own F
+    _ = nudge(&ed, &p, &out, 1, true);
+    p = out;
+    try t.expectEqual(@as(u16, 0x0A8F), p.adsr[0]);
 
     // SHIFT+arrows move everything (m64's standing rule): fine ±1...
     ed.cur = indexOf(.det2);

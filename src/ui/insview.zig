@@ -2028,16 +2028,34 @@ fn drawDustDetail(c: *TextCanvas, st: *const hud.State, di: usize, w: usize) voi
     const ed = &st.dust_ed;
 
     dustFaceStrip(c, st, x);
-    // THE SLOT SELECTOR (§6.1), on the strip's own row: there is no jam
-    // instance anywhere in DUST, so the slot named here IS the one the
-    // keyboard sounds. It is dropped rather than overlapped when the
-    // width runs out (the footer tag's rule).
-    const sel = std.fmt.bufPrint(&buf, "D{X:0>2} PLAYS ON SYN{d}", .{
-        di + 1, @as(usize, st.dust_slot) + 1,
-    }) catch "";
+    // THE SLOT SELECTOR (§6.1) wears the SUBTUNE PICKER's look (s92,
+    // m64's ask): the pane's patch on its left, the armed slot the
+    // editor looks through inside the chip. SHIFT+LEFT/RIGHT pick it
+    // while the strip is the cursor stop; a lone armed slot still says
+    // which one it is (dim, nothing to pick). There is no jam instance
+    // anywhere in DUST, so the slot named here IS the one the keyboard
+    // sounds. Dropped rather than overlapped when the width runs out
+    // (the footer tag's rule).
+    var pb: [8]u8 = undefined;
+    const pick = std.fmt.bufPrint(&pb, "{d}/{d}", .{
+        @as(usize, st.dust_slot) + 1, st.rig.dust.len,
+    }) catch "?";
+    const tag = std.fmt.bufPrint(&buf, "D{X:0>2}", .{di + 1}) catch "";
+    const chip_w = pick.len + 4;
+    const total = tag.len + 2 + 4 + chip_w; // "D01  SYN ◀ n/N ▶"
     const strip_end = x + 32; // VOICE TABLES MOD MACRO + its padding
-    if (strip_end + sel.len + 1 < w)
-        c.putStr(w - sel.len - 1, DUST_STRIP_Y, sel, theme.text_dim, theme.bg);
+    if (strip_end + total + 1 < w) {
+        var cx = w - total - 1;
+        c.putStr(cx, DUST_STRIP_Y, tag, theme.text_dim, theme.bg);
+        cx += tag.len + 2;
+        c.putStr(cx, DUST_STRIP_Y, "SYN", theme.chan_hdr, theme.bg);
+        cx += 4;
+        const sfg = if (st.rig.dustCount() > 1) theme.accent_hot else theme.text_dim;
+        c.putRepeat(cx, DUST_STRIP_Y, chip_w, ' ', sfg, theme.bg);
+        c.put(cx, DUST_STRIP_Y, '\u{25c0}', sfg, theme.bg); // putStr is byte-wise:
+        c.putStr(cx + 2, DUST_STRIP_Y, pick, sfg, theme.bg); // codepoints go
+        c.put(cx + 2 + pick.len + 1, DUST_STRIP_Y, '\u{25b6}', sfg, theme.bg); // through put()
+    }
 
     // XIII.f — THE ENGINE BANNER. A patch whose engine byte this build
     // does not know is LEFT ALONE (§4.2): drawing v1 readings of bytes
@@ -2074,6 +2092,11 @@ fn drawDustDetail(c: *TextCanvas, st: *const hud.State, di: usize, w: usize) voi
         c.putStr(x + 14, c.h - 3, "SPACE jams this patch on the selected slot", theme.text_dim, theme.bg);
     }
 }
+
+/// The value-default patch every VOICE cell is compared against (s92):
+/// a field still AT this value draws `value_off`. The NAME is not part
+/// of the comparison, so `defaultPatch()`'s christening does not matter.
+const DUST_DEFAULT: dustm.Patch = .{};
 
 /// One VOICE-face cell: the value in its own dialect, pink when focused.
 /// `dim` is the face's own honesty (§6.2): a field that CANNOT apply in
@@ -2130,10 +2153,21 @@ fn dfield(
     };
     const active = st.ins_focus == .editor and st.dust_ed.zone != .strip and
         st.dust_ed.face == .voice and dustedit.slotOf(st.dust_ed.cur).f == f;
-    const fg = if (active) theme.bg else if (dim) theme.text_dim else switch (s.kind) {
-        .flag => if (v != 0) theme.note_col else theme.text_dim,
+    // A DIMMED OR UNTOUCHED VALUE MUST NOT WEAR THE LABEL'S COLOUR
+    // (s92, the mixer's s67 rule): a value still at the patch default
+    // recedes to grey, so the page says at a glance what has been
+    // DIALED — and a field the topology parks goes the same grey. An
+    // ADSR digit is judged by its WHOLE register: one dialed nibble
+    // brightens all four, because a patchwork inside one contiguous
+    // number would read as four numbers.
+    const untouched = s.kind != .text and if (f.adsrNib() != null)
+        p.adsr[f.voice().?] == DUST_DEFAULT.adsr[f.voice().?]
+    else
+        v == dustedit.value(&DUST_DEFAULT, f);
+    const fg = if (active) theme.bg else if (dim) theme.value_off else switch (s.kind) {
+        .flag => if (v != 0) theme.note_col else theme.value_off,
         .text => theme.text_bright,
-        else => theme.text,
+        else => if (untouched) theme.value_off else theme.text,
     };
     const bg = if (active) theme.accent_pink else theme.bg;
     c.putRepeat(dx, y, wid, ' ', fg, bg);
@@ -2237,15 +2271,30 @@ fn drawDustVoice(c: *TextCanvas, st: *const hud.State, p: *const dustm.Patch, w:
         // under a GRAIN gate the window's own pair is what reaches the
         // chip and only the RELEASE nibble of these still applies
         // (§4.4); under a CALC envelope the chip's envelope is not in
-        // use at all (§8j) — the cursor hint says which
-        .{ .label = "ADSR", .f = .{ .adsr1, .adsr2, .adsr3 }, .wid = 4, .dim = grain or calc },
+        // use at all (§8j) — the cursor hint says which. The four
+        // digits are FOUR STOPS drawn as one contiguous register
+        // (s92): `atk1` marks the row, the loop below spells the rest.
+        .{ .label = "ADSR", .f = .{ .atk1, .atk2, .atk3 }, .wid = 4, .dim = grain or calc },
         .{ .label = "DETUNE", .f = .{ .det1, .det2, .det3 }, .wid = 4, .dim = false },
         .{ .label = "CHORD", .f = .{ .chord1, .chord2, .chord3 }, .wid = 3, .dim = p.voice_mode != .chord },
         .{ .label = "ON", .f = .{ .on1, .on2, .on3 }, .wid = 2, .dim = false },
     };
+    const adsr_digits = [3][4]dustedit.Field{
+        .{ .atk1, .dec1, .sus1, .rel1 },
+        .{ .atk2, .dec2, .sus2, .rel2 },
+        .{ .atk3, .dec3, .sus3, .rel3 },
+    };
     for (rows, 0..) |r, i| {
         const y = row0 + 6 + i;
         c.putStr(x, y, r.label, if (r.dim) theme.text_dim else theme.chan_hdr, theme.bg);
+        if (r.f[0] == .atk1) {
+            // one cell per NIBBLE, adjacent, so the cursor (and the
+            // pink block) lands on a single digit — `08C0` still reads
+            // as one register (the number dialect, s83)
+            for (0..3) |v| for (adsr_digits[v], 0..) |df, k|
+                dfield(c, st, p, df, V[v] + k, y, 1, &buf, r.dim);
+            continue;
+        }
         for (0..3) |v| dfield(c, st, p, r.f[v], V[v], y, r.wid, &buf, r.dim);
     }
     c.putStr(x + 33, row0 + 8, "cents", theme.text_dim, theme.bg);
@@ -2339,13 +2388,14 @@ pub fn dustScrollFollow(
 // with the layer that set each value named. When a patch sounds wrong
 // that panel says which layer did it; without it, that is a guess.
 
-/// The stack's own lines: a header per block, then its rows. Headers
-/// are lines but not cursor stops, which is why the two numbering
-/// systems exist at all.
+/// The stack's own lines: a header per block, then its rows, then ONE
+/// line of air before the next block (s92, m64's ask — three tables
+/// run together read as one). Headers and air are lines but not cursor
+/// stops, which is why the two numbering systems exist at all.
 const MOD_HDR_LFO: usize = 0;
-const MOD_HDR_ENV: usize = dustm.LFOS + 1;
-const MOD_HDR_RTE: usize = dustm.LFOS + dustm.MOD_ENVS + 2;
-const MOD_LINES: usize = dustm.LFOS + dustm.MOD_ENVS + dustm.MOD_ROUTES + 3;
+const MOD_HDR_ENV: usize = dustm.LFOS + 2;
+const MOD_HDR_RTE: usize = dustm.LFOS + dustm.MOD_ENVS + 4;
+const MOD_LINES: usize = dustm.LFOS + dustm.MOD_ENVS + dustm.MOD_ROUTES + 5;
 
 /// Which stack line a cursor row draws on.
 fn modLineOf(row: u8) usize {
@@ -2527,7 +2577,9 @@ fn dmodCell(
     const ed = &st.dust_ed;
     const on = st.ins_focus == .editor and ed.face == .mod and ed.zone == .steps and
         ed.mod_row == row and ed.mod_col == col;
-    const fg = if (on) theme.bg else if (hi) theme.text else theme.text_dim;
+    // a value on an object that is doing NOTHING is grey, not the
+    // label's blue (the mixer's s67 rule, here since s92)
+    const fg = if (on) theme.bg else if (hi) theme.text else theme.value_off;
     const bg = if (on) theme.accent_pink else theme.bg;
     c.putRepeat(dx, y, wid, ' ', fg, bg);
     // an EMPTY cell is one middle dot, and it is written as a CODEPOINT:
@@ -2590,28 +2642,31 @@ fn drawDustMod(c: *TextCanvas, st: *const hud.State, p: *const dustm.Patch, w: u
     while (ln < scroll + vis and ln < MOD_LINES) : (ln += 1) {
         const y = DTAB_TOP + (ln - scroll);
         if (ln == MOD_HDR_LFO) {
-            c.putStr(x, y, "LFO", theme.chan_hdr, theme.bg);
+            c.putStr(x, y, "LFO", theme.table_hdr, theme.bg);
             const hdr = [dustedit.LFO_COLS][]const u8{ "SHAPE", "RATE", "UNI", "DPTH", "RTRG", "QNT", "PH", "FADE" };
-            for (hdr, 0..) |t, i| c.putStr(x + MOD_LFO_X[i], y, t, theme.chan_hdr, theme.bg);
+            for (hdr, 0..) |t, i| c.putStr(x + MOD_LFO_X[i], y, t, theme.table_hdr, theme.bg);
             continue;
         }
         if (ln == MOD_HDR_ENV) {
-            c.putStr(x, y, "ENV", theme.chan_hdr, theme.bg);
+            c.putStr(x, y, "ENV", theme.table_hdr, theme.bg);
             const hdr = [dustedit.ENV_COLS][]const u8{ "DLY", "ATK", "HLD", "DEC", "SUS%", "REL", "CRV", "LOOP" };
-            for (hdr, 0..) |t, i| c.putStr(x + MOD_ENV_X[i], y, t, theme.chan_hdr, theme.bg);
+            for (hdr, 0..) |t, i| c.putStr(x + MOD_ENV_X[i], y, t, theme.table_hdr, theme.bg);
             continue;
         }
         if (ln == MOD_HDR_RTE) {
-            c.putStr(x, y, "RTE", theme.chan_hdr, theme.bg);
+            c.putStr(x, y, "RTE", theme.table_hdr, theme.bg);
             const hdr = [dustedit.ROUTE_COLS][]const u8{ "SOURCE", "DESTINATION", "AMOUNT", "CRV" };
-            for (hdr, 0..) |t, i| c.putStr(x + MOD_RTE_X[i], y, t, theme.chan_hdr, theme.bg);
-            if (x + 38 + 6 < w) c.putStr(x + 38, y, "TARGET", theme.chan_hdr, theme.bg);
+            for (hdr, 0..) |t, i| c.putStr(x + MOD_RTE_X[i], y, t, theme.table_hdr, theme.bg);
+            if (x + 38 + 6 < w) c.putStr(x + 38, y, "TARGET", theme.table_hdr, theme.bg);
             continue;
         }
         if (ln < MOD_HDR_ENV) {
-            drawModLfo(c, st, p, @intCast(ln - MOD_HDR_LFO - 1), y, &buf);
+            // the line after the block's last row is AIR, not a row
+            const idx = ln - MOD_HDR_LFO - 1;
+            if (idx < dustm.LFOS) drawModLfo(c, st, p, @intCast(idx), y, &buf);
         } else if (ln < MOD_HDR_RTE) {
-            drawModEnv(c, st, p, @intCast(ln - MOD_HDR_ENV - 1), y, &buf);
+            const idx = ln - MOD_HDR_ENV - 1;
+            if (idx < dustm.MOD_ENVS) drawModEnv(c, st, p, @intCast(idx), y, &buf);
         } else {
             drawModRoute(c, st, p, @intCast(ln - MOD_HDR_RTE - 1), y, w, &buf);
         }
@@ -2724,8 +2779,9 @@ fn drawModRoute(
     // where that mistake gets made. It goes first when width runs out.
     if (x + 38 + 11 < w) {
         const tgt = rt.dst.target();
-        c.putRepeat(x + 38, y, @min(w -| (x + 38), 12), ' ', theme.text_dim, theme.bg);
-        c.putStr(x + 38, y, tgt, theme.text_dim, theme.bg);
+        const tfg = if (live) theme.text_dim else theme.value_off;
+        c.putRepeat(x + 38, y, @min(w -| (x + 38), 12), ' ', tfg, theme.bg);
+        c.putStr(x + 38, y, tgt, tfg, theme.bg);
     }
 }
 
@@ -2745,11 +2801,11 @@ fn drawDustRes(
     const total = modResLines(p, st, &rows);
     const n = @min(total, MOD_RES_MAX);
     const live = st.dust_res_live;
-    c.putStr(x, top, "RESOLUTION", theme.chan_hdr, theme.bg);
-    if (x + 11 < w) c.putStr(x + 11, top, "V", theme.chan_hdr, theme.bg);
+    c.putStr(x, top, "RESOLUTION", theme.table_hdr, theme.bg);
+    if (x + 11 < w) c.putStr(x + 11, top, "V", theme.table_hdr, theme.bg);
     for ([_][]const u8{ "BASE", "HELD", "MOD", "FINAL" }, 0..) |t, i| {
         const cx = x + 14 + i * 6;
-        if (cx + t.len < w) c.putStr(cx, top, t, theme.chan_hdr, theme.bg);
+        if (cx + t.len < w) c.putStr(cx, top, t, theme.table_hdr, theme.bg);
     }
     if (x + 39 + 4 < w) {
         // the header's own tail says WHY a column is dashes, and where
@@ -2951,9 +3007,9 @@ fn drawDustMacro(c: *TextCanvas, st: *const hud.State, p: *const dustm.Patch, w:
         const y = DTAB_TOP + (ln - scroll);
         if (ln == 0) {
             const hdr = [dustedit.MACRO_COLS][]const u8{ "LABEL", "DESTINATION", "MIN", "MAX", "CRV" };
-            for (hdr, 0..) |t, i| c.putStr(x + MAC_X[i], y, t, theme.chan_hdr, theme.bg);
+            for (hdr, 0..) |t, i| c.putStr(x + MAC_X[i], y, t, theme.table_hdr, theme.bg);
             if (x + MAC_NOW_X + 4 < w)
-                c.putStr(x + MAC_NOW_X, y, "NOW", theme.chan_hdr, theme.bg);
+                c.putStr(x + MAC_NOW_X, y, "NOW", theme.table_hdr, theme.bg);
             continue;
         }
         drawMacRow(c, st, p, @intCast(ln - 1), y, w, &buf);
@@ -3040,7 +3096,8 @@ fn dmacCell(
     const ed = &st.dust_ed;
     const on = st.ins_focus == .editor and ed.face == .macro and ed.zone == .steps and
         ed.mac_row == row and ed.mac_col == col;
-    const fg = if (on) theme.bg else if (hi) theme.text else theme.text_dim;
+    // an unbound macro's cells are grey, not the label's blue (s92)
+    const fg = if (on) theme.bg else if (hi) theme.text else theme.value_off;
     const bg = if (on) theme.accent_pink else theme.bg;
     c.putRepeat(dx, y, wid, ' ', fg, bg);
     if (text.len == 0) {
@@ -3073,7 +3130,7 @@ fn drawDustTables(c: *TextCanvas, st: *const hud.State, p: *const dustm.Patch, w
         if (tx + 4 >= w) break;
         const clock = p.clockAt(tb);
         const here = ed.tab == tb;
-        c.putStr(tx, DTAB_TOP - 1, names[ti], if (here) theme.accent_hot else theme.chan_hdr, theme.bg);
+        c.putStr(tx, DTAB_TOP - 1, names[ti], if (here) theme.accent_hot else theme.table_hdr, theme.bg);
 
         // ---- the 3x3 header grid ------------------------------------
         drawDustHead(c, st, clock, tb, tx, &buf);
@@ -3127,7 +3184,9 @@ fn dustHeadCell(
     const ed = &st.dust_ed;
     const on = st.ins_focus == .editor and ed.face == .tables and
         ed.zone == .head and ed.tab == tb and ed.head_row == hrow and ed.head_col == hcol;
-    const fg = if (on) theme.bg else if (dim) theme.text_dim else theme.text;
+    // a clock nothing runs (len 0) shows grey values, not the label's
+    // blue (the mixer's s67 rule, here since s92)
+    const fg = if (on) theme.bg else if (dim) theme.value_off else theme.text;
     const bg = if (on) theme.accent_pink else theme.bg;
     c.putRepeat(dx, y, wid, ' ', fg, bg);
     c.putStr(dx, y, text[0..@min(text.len, wid)], fg, bg);

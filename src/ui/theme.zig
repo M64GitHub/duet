@@ -27,6 +27,12 @@ pub const text_bright = Rgb{ .r = 236, .g = 246, .b = 255 };
 /// behind the word that names it instead of merging with it. A STATE
 /// row's own word (`BYP`/`ON`) never wears it — that word IS the news.
 pub const value_off = Rgb{ .r = 78, .g = 82, .b = 92 };
+/// A TABLE'S HEADER ROW (s92) — the MOD face's `LFO SHAPE RATE ...`
+/// lines, the RESOLUTION and MACRO headers, the TABLES titles. One step
+/// brighter than `text_dim` so a header reads as a header over its
+/// rows, and clearly short of `accent_hot`, which stays the SELECTED
+/// thing's colour.
+pub const table_hdr = Rgb{ .r = 120, .g = 160, .b = 214 };
 pub const accent = Rgb{ .r = 86, .g = 168, .b = 255 };
 pub const accent_hot = Rgb{ .r = 150, .g = 224, .b = 255 };
 pub const accent_pink = Rgb{ .r = 224, .g = 128, .b = 255 }; // special markers (SW legato "L=")

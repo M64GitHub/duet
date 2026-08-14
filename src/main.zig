@@ -8984,8 +8984,16 @@ fn dustEditNav(sess: *Session, st: *hud.State, k: anytype) bool {
         },
         .Down => _ = dustedit.moveVert(&st.dust_ed, patch, 1),
         // LSDJ EVERYWHERE (m64): fine on LEFT/RIGHT, coarse on UP/DOWN
-        .ShiftLeft => return dustAct(sess, st, &dust_scratch, dustedit.nudge(&st.dust_ed, patch, &dust_scratch, -1, false)),
-        .ShiftRight => return dustAct(sess, st, &dust_scratch, dustedit.nudge(&st.dust_ed, patch, &dust_scratch, 1, false)),
+        // — except on the STRIP, where the value under SHIFT+LEFT/RIGHT
+        // is THE SLOT SELECTOR itself (s92, §6.1's chip)
+        .ShiftLeft => {
+            if (st.dust_ed.zone == .strip) return dustSlotStep(sess, st, -1);
+            return dustAct(sess, st, &dust_scratch, dustedit.nudge(&st.dust_ed, patch, &dust_scratch, -1, false));
+        },
+        .ShiftRight => {
+            if (st.dust_ed.zone == .strip) return dustSlotStep(sess, st, 1);
+            return dustAct(sess, st, &dust_scratch, dustedit.nudge(&st.dust_ed, patch, &dust_scratch, 1, false));
+        },
         .ShiftUp => return dustAct(sess, st, &dust_scratch, dustedit.nudge(&st.dust_ed, patch, &dust_scratch, 1, true)),
         .ShiftDown => return dustAct(sess, st, &dust_scratch, dustedit.nudge(&st.dust_ed, patch, &dust_scratch, -1, true)),
         .Enter => {
@@ -9021,6 +9029,46 @@ fn dustEditNav(sess: *Session, st: *hud.State, k: anytype) bool {
         },
         else => return false,
     }
+    return true;
+}
+
+/// THE SLOT SELECTOR's own key (s92, §6.1): SHIFT+LEFT/RIGHT on the
+/// strip walks the ARMED slots — parked ones are not stops, the ends
+/// hold (the subtune picker's clamp) — and the faces follow to the
+/// patch the slot PLAYS, so picking a slot answers "what does SYN2
+/// sound like" in one gesture. `syncDustToState` never fights this:
+/// it only repairs a slot that stops being armed.
+fn dustSlotStep(sess: *Session, st: *hud.State, dir: i32) bool {
+    var sbuf: [96]u8 = undefined;
+    const cap: i32 = @intCast(sidrig.MAX_DUST);
+    var next: i32 = @as(i32, st.dust_slot) + dir;
+    while (next >= 0 and next < cap) : (next += dir) {
+        if (st.rig.dustOn(@intCast(next))) break;
+    } else {
+        if (st.rig.dustCount() <= 1)
+            st.setStatus(std.fmt.bufPrint(&sbuf, "SYN{d} is the only armed slot - " ++
+                "SETUP on the project page arms more", .{
+                @as(usize, st.dust_slot) + 1,
+            }) catch "one armed slot")
+        else
+            st.setStatus(std.fmt.bufPrint(&sbuf, "SYN{d} - no armed slot further " ++
+                "{s}", .{
+                @as(usize, st.dust_slot) + 1,
+                @as([]const u8, if (dir < 0) "left" else "right"),
+            }) catch "the end of the armed slots");
+        return true;
+    }
+    st.dust_slot = @intCast(next);
+    const pi: usize = @min(st.rig.dust[@intCast(next)].patch, dustm.PATCHES - 1);
+    if (st.secExists(.dust)) st.selectSlot(st.secBase(.dust) + pi);
+    st.ins_focus = .editor; // the faces stay under the cursor
+    const nm = sess.dust_bank[pi].nameTrim();
+    st.setStatus(std.fmt.bufPrint(&sbuf, "SYN{d} - the faces show D{X:0>2}{s}{s}, SPACE sounds this slot", .{
+        @as(usize, st.dust_slot) + 1,
+        pi + 1,
+        @as([]const u8, if (nm.len > 0) " " else ""),
+        nm,
+    }) catch "the SYN slot");
     return true;
 }
 
@@ -11473,20 +11521,40 @@ fn insJump(sess: *Session, st: *hud.State) bool {
         .cell => |t| switch (t.kind) {
             .it => .it,
             .sd => .sd,
-            // XIII: a SYN ins is a PATCH ADDRESS into DUST's own bank,
-            // and the rack has no D## section to jump INTO until the
-            // editor faces land (XIII.b). Returning false here handed
-            // ENTER to the next taker, which walked the cursor into the
-            // SAMPLE bank — a jump to the wrong namespace is worse than
-            // no jump, so the key is CONSUMED and says why.
+            // XIII: a SYN ins is a PATCH ADDRESS into DUST's own bank —
+            // and since s92 ENTER JUMPS there like every other column's
+            // (VII.3): through `selectSlot` (the rack turns the page),
+            // with the column's own slot becoming the selected instance
+            // (§6.1: on the grid, the cursor's column names it). An
+            // empty cell falls to the picker (VII.5); a byte past the
+            // bank refuses BY NAME and is CONSUMED — falling through
+            // would land ENTER in the wrong namespace (the s82 lesson).
             .syn => {
                 if (patedit.fieldAt(.syn, st.cursor_field) != .ins) return false;
                 var sb: [96]u8 = undefined;
                 const slot = st.dustSlotOf(st.cursor_chan) orelse return false;
-                st.setStatus(std.fmt.bufPrint(&sb, "D{X:0>2} is a DUST patch on " ++
-                    "SYN{d} - its editor arrives with the tables (XIII.b)", .{
-                    @as(usize, st.rig.dust[slot].patch) + 1, slot + 1,
-                }) catch "a DUST patch");
+                const byte: u8 = itCellAt(sess, st, t.row).ins;
+                if (byte == 0) return false; // empty: the picker's key
+                if (byte > dustm.PATCHES) {
+                    st.setStatus(std.fmt.bufPrint(&sb, "D{X:0>2}: the DUST bank ends at " ++
+                        "D{X:0>2} - every patch lives in the .zon's own 32", .{
+                        byte, dustm.PATCHES,
+                    }) catch "past the DUST bank");
+                    return true;
+                }
+                if (!st.secExists(.dust)) return false;
+                st.dust_slot = @intCast(slot);
+                st.selectSlot(st.secBase(.dust) + byte - 1);
+                st.ins_focus = .rack;
+                st.rack_btn = 0;
+                st.toggleWork(.instruments);
+                const nm = sess.dust_bank[byte - 1].nameTrim();
+                st.setStatus(std.fmt.bufPrint(&sb, "D{X:0>2}{s}{s} on SYN{d} - TAB back to the pattern", .{
+                    byte,
+                    @as([]const u8, if (nm.len > 0) " " else ""),
+                    nm,
+                    slot + 1,
+                }) catch "jumped to the DUST patch");
                 return true;
             },
         },
