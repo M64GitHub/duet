@@ -665,6 +665,13 @@ pub const State = struct {
     dust_writes: u32 = 0,
     dust_steps: u32 = 0,
     dust_peak_writes: u32 = 0,
+    /// XIII.c — THE RESOLUTION PANEL's live layers for the selected
+    /// slot: base | held | mod | final, per parameter, plus the step
+    /// that wrote the held value. Read off the audio thread's own
+    /// publication once a frame; all zero (and `live` false) when
+    /// nothing is sounding, and the panel then draws the patch's bases.
+    dust_res: [dustm.N_RES]dustm.ResView = @splat(.{}),
+    dust_res_live: bool = false,
     jam_octave: u8 = 3, // keyboard base octave (0..7)
     jam_ready: bool = false,
     sid_model_name: []const u8 = "8580",
@@ -3769,6 +3776,10 @@ pub fn drawFxPopup(c: *TextCanvas, st: *const State) void {
         .it_sxx => " Sxx - THE S FAMILY ",
         .it_vol => " THE VOLUME COLUMN ",
         .duet => " DUET FX - THE SENDS (a-d) ",
+        // XIII.c — DUST's two vocabularies, the only lists here that
+        // address a synth's own enum instead of a pattern byte
+        .dust_src => " MOD SOURCE (what moves it) ",
+        .dust_dst => " MOD DESTINATION (what it moves) ",
     });
     const scroll = @min(st.fxpick.scroll, es.len -| vis);
     var i: usize = 0;
@@ -3780,6 +3791,14 @@ pub fn drawFxPopup(c: *TextCanvas, st: *const State) void {
         const on = idx == st.fxpick.sel;
         const fg = if (on) theme.bg else theme.text;
         const bg = if (on) theme.accent_pink else theme.bg;
+        // DUST's two lists have no code column at all: their `code` is
+        // an enum ordinal, which is a fact about our storage and not
+        // something a reader should be shown (XIII.c)
+        if (fxpick.isDust(st.fxpick.kind)) {
+            c.putRepeat(x0 + 2, y, w - 4, ' ', fg, bg);
+            c.putStr(x0 + 3, y, e.name, fg, bg);
+            continue;
+        }
         var lbuf: [8]u8 = undefined;
         // the IT rows spell themselves (A, S3x, v); the SW rows are hex
         const code = (if (e.label.len != 0)

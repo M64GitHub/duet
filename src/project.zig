@@ -161,6 +161,54 @@ const RawFilterBase = struct {
     hp: bool = false,
 };
 
+/// XIII.c — THE MODULATION, sparse and 1-based like every other index
+/// this file writes (`.sids[]`, `.syn[]`): only an LFO, envelope or
+/// route a hand has MOVED appears, because absence carries the default
+/// exactly. Every field defaults to the runtime's own, so a file holds
+/// what was dialed and nothing else.
+const RawLfo = struct {
+    /// 1-based, LFO A..D on screen
+    idx: u8,
+    shape: dustm.LfoShape = .off,
+    rate_mode: dustm.RateMode = .hz,
+    rate: f32 = 5.0,
+    phase: u8 = 0,
+    retrig: dustm.LfoRetrig = .on_note,
+    quantize: u8 = 0,
+    fade_ms: u16 = 0,
+    depth: i8 = 100,
+};
+
+const RawModEnv = struct {
+    /// 1-based, ENV A..B on screen
+    idx: u8,
+    delay_ms: u16 = 0,
+    attack_ms: u16 = 0,
+    hold_ms: u16 = 0,
+    decay_ms: u16 = 0,
+    /// percent
+    sustain: u8 = 100,
+    release_ms: u16 = 0,
+    curve: dustm.Curve = .lin,
+    loop: bool = false,
+};
+
+const RawRoute = struct {
+    /// 1-based, the matrix's own row number
+    idx: u8,
+    src: dustm.ModSource = .lfo_a,
+    dst: dustm.ModDest = .none,
+    /// in the DESTINATION's own units (cents, cutoff units, % ...)
+    amount: i16 = 0,
+    curve: dustm.RouteCurve = .lin,
+};
+
+const RawMod = struct {
+    lfos: []const RawLfo = &.{},
+    envs: []const RawModEnv = &.{},
+    routes: []const RawRoute = &.{},
+};
+
 const RawPatch = struct {
     /// 1-based D01..D20 — the file speaks the screen's numbers.
     idx: u8,
@@ -180,6 +228,9 @@ const RawPatch = struct {
     detune: [3]i8 = .{ 0, -9, 9 },
     filter: RawFilterBase = .{},
     tables: ?RawTables = null,
+    /// XIII.c: absent = BORN STILL (four LFOs off, two constant
+    /// envelopes, eight routes addressing nothing).
+    mod: ?RawMod = null,
 };
 
 /// One fader / one EQ, as the file spells them. `on` is the BYPASS
@@ -971,6 +1022,7 @@ fn buildDustBank(raw: *const Raw, a: std.mem.Allocator) Error![]const dustm.Patc
             .bp = rp.filter.bp,
             .hp = rp.filter.hp,
         };
+        if (rp.mod) |md| loadMod(md, p);
         const tabs = rp.tables orelse continue;
         if (tabs.wave) |tb| loadTable(tb, p.clockOf(.wave), &p.wave);
         if (tabs.pitch) |tb| loadTable(tb, p.clockOf(.pitch), &p.pitch);
@@ -978,6 +1030,48 @@ fn buildDustBank(raw: *const Raw, a: std.mem.Allocator) Error![]const dustm.Patc
         if (tabs.filter) |tb| loadTable(tb, p.clockOf(.filter), &p.filter);
     }
     return bank;
+}
+
+/// The modulation off the file, every number LOAD-CLAMPED onto the rail
+/// its editor uses — a hand-written `.zon` can say anything, and the
+/// audio thread should never have to ask whether a depth is in range.
+fn loadMod(md: RawMod, p: *dustm.Patch) void {
+    for (md.lfos) |rl| {
+        if (rl.idx < 1 or rl.idx > dustm.LFOS) continue;
+        p.lfos[@as(usize, rl.idx) - 1] = .{
+            .shape = rl.shape,
+            .rate_mode = rl.rate_mode,
+            .rate = if (std.math.isFinite(rl.rate)) rl.rate else 5.0,
+            .phase = rl.phase,
+            .retrig = rl.retrig,
+            .quantize = rl.quantize,
+            .fade_ms = rl.fade_ms,
+            .depth = @intCast(std.math.clamp(@as(i32, rl.depth), -100, 100)),
+        };
+    }
+    for (md.envs) |re| {
+        if (re.idx < 1 or re.idx > dustm.MOD_ENVS) continue;
+        p.mod_envs[@as(usize, re.idx) - 1] = .{
+            .delay_ms = re.delay_ms,
+            .attack_ms = re.attack_ms,
+            .hold_ms = re.hold_ms,
+            .decay_ms = re.decay_ms,
+            .sustain = @min(re.sustain, 100),
+            .release_ms = re.release_ms,
+            .curve = re.curve,
+            .loop = re.loop,
+        };
+    }
+    for (md.routes) |rr| {
+        if (rr.idx < 1 or rr.idx > dustm.MOD_ROUTES) continue;
+        const max = rr.dst.amountMax();
+        p.routes[@as(usize, rr.idx) - 1] = .{
+            .src = rr.src,
+            .dst = rr.dst,
+            .amount = @intCast(std.math.clamp(@as(i32, rr.amount), -max, max)),
+            .curve = rr.curve,
+        };
+    }
 }
 
 /// Has any of the four tables been touched? (A patch whose tables are
@@ -1460,9 +1554,60 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
     // patches — nothing is copied, and every patch that has never been
     // touched is simply not here.
     var dpatches: [dustm.PATCHES]RawPatch = undefined;
+    // ... and XIII.c's modulation, which needs backing storage of its
+    // own because RawMod holds slices into it.
+    var dlfos: [dustm.PATCHES][dustm.LFOS]RawLfo = undefined;
+    var denvs: [dustm.PATCHES][dustm.MOD_ENVS]RawModEnv = undefined;
+    var drts: [dustm.PATCHES][dustm.MOD_ROUTES]RawRoute = undefined;
     var n_patch: usize = 0;
     for (spec.dust_bank, 0..) |*p, i| {
         if (i >= dustm.PATCHES or p.isBlank()) continue;
+        // sparse, and only what a hand has MOVED: an LFO still shaped
+        // `off` is the default, so absence carries it exactly
+        var nl: usize = 0;
+        for (p.lfos, 0..) |l, k| {
+            if (std.meta.eql(l, dustm.Lfo{})) continue;
+            dlfos[n_patch][nl] = .{
+                .idx = @intCast(k + 1),
+                .shape = l.shape,
+                .rate_mode = l.rate_mode,
+                .rate = l.rate,
+                .phase = l.phase,
+                .retrig = l.retrig,
+                .quantize = l.quantize,
+                .fade_ms = l.fade_ms,
+                .depth = l.depth,
+            };
+            nl += 1;
+        }
+        var ne: usize = 0;
+        for (p.mod_envs, 0..) |e, k| {
+            if (std.meta.eql(e, dustm.ModEnv{})) continue;
+            denvs[n_patch][ne] = .{
+                .idx = @intCast(k + 1),
+                .delay_ms = e.delay_ms,
+                .attack_ms = e.attack_ms,
+                .hold_ms = e.hold_ms,
+                .decay_ms = e.decay_ms,
+                .sustain = e.sustain,
+                .release_ms = e.release_ms,
+                .curve = e.curve,
+                .loop = e.loop,
+            };
+            ne += 1;
+        }
+        var nr: usize = 0;
+        for (p.routes, 0..) |rt, k| {
+            if (std.meta.eql(rt, dustm.ModRoute{})) continue;
+            drts[n_patch][nr] = .{
+                .idx = @intCast(k + 1),
+                .src = rt.src,
+                .dst = rt.dst,
+                .amount = rt.amount,
+                .curve = rt.curve,
+            };
+            nr += 1;
+        }
         dpatches[n_patch] = .{
             .idx = @intCast(i + 1),
             .engine = p.engine,
@@ -1488,6 +1633,11 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
                 .pitch = outTable(p.pitch_clock, &p.pitch),
                 .pulse = outTable(p.pulse_clock, &p.pulse),
                 .filter = outTable(p.filter_clock, &p.filter),
+            },
+            .mod = if (nl == 0 and ne == 0 and nr == 0) null else .{
+                .lfos = dlfos[n_patch][0..nl],
+                .envs = denvs[n_patch][0..ne],
+                .routes = drts[n_patch][0..nr],
             },
         };
         n_patch += 1;
@@ -2230,6 +2380,111 @@ test "project: the DUST patch bank round-trips, and blank patches write nothing"
         try std.testing.expectEqual(@as(u4, 15), q.filter_base.resonance);
         try std.testing.expectEqual(@as(u8, dustm.TABLE_LEN), q.wave_clock.len);
         try std.testing.expectEqual(@as(u8, dustm.TABLE_LEN - 1), q.wave_clock.phase[0]);
+    }
+}
+
+test "project: DUST's MODULATION round-trips, and a still patch writes none" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try tmp.dir.realpath(".", &buf);
+    var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = try std.fmt.bufPrint(&pbuf, "{s}/m.zon", .{dir});
+
+    var rig = sidrig.Rig.init();
+    try rig.setDust(0, true);
+    var bank: [dustm.PATCHES]dustm.Patch = @splat(dustm.defaultPatch());
+
+    // a patch with a name but no modulation writes no `.mod` block:
+    // BORN STILL is what absence means (XIII.c)
+    bank[0].setName("QUIET");
+    try save(gpa, path, .{ .name = "m", .it = "m.it", .rig = rig, .dust_bank = &bank });
+    {
+        const w = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
+        defer gpa.free(w);
+        try std.testing.expect(std.mem.indexOf(u8, w, ".mod") == null);
+    }
+
+    // ... and now dial one of each: an LFO, an envelope, two routes
+    bank[0].lfos[1] = .{
+        .shape = .s_and_h,
+        .rate_mode = .per_row,
+        .rate = 2,
+        .phase = 0x40,
+        .retrig = .free,
+        .quantize = 8,
+        .fade_ms = 250,
+        .depth = -60,
+    };
+    bank[0].mod_envs[0] = .{
+        .delay_ms = 10,
+        .attack_ms = 200,
+        .decay_ms = 400,
+        .sustain = 30,
+        .release_ms = 600,
+        .curve = .exp,
+        .loop = true,
+    };
+    bank[0].routes[0] = .{ .src = .lfo_b, .dst = .pw_all, .amount = 800, .curve = .bipolar };
+    bank[0].routes[3] = .{ .src = .env_a, .dst = .detune_all, .amount = -150 };
+    try save(gpa, path, .{ .name = "m", .it = "m.it", .rig = rig, .dust_bank = &bank });
+    const written = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
+    defer gpa.free(written);
+    // SPARSE: one LFO of four, one envelope of two, two routes of eight
+    try std.testing.expect(std.mem.indexOf(u8, written, ".s_and_h") != null);
+    try std.testing.expect(std.mem.indexOf(u8, written, ".pw_all") != null);
+    // the patch's own, plus one LFO, one envelope and two routes
+    try std.testing.expectEqual(@as(usize, 5), std.mem.count(u8, written, ".idx ="));
+
+    var p = try load(gpa, path);
+    defer p.deinit();
+    const got = &p.dust_bank[0];
+    try std.testing.expectEqual(dustm.LfoShape.s_and_h, got.lfos[1].shape);
+    try std.testing.expectEqual(dustm.RateMode.per_row, got.lfos[1].rate_mode);
+    try std.testing.expectEqual(@as(u8, 0x40), got.lfos[1].phase);
+    try std.testing.expectEqual(dustm.LfoRetrig.free, got.lfos[1].retrig);
+    try std.testing.expectEqual(@as(i8, -60), got.lfos[1].depth);
+    try std.testing.expectEqual(dustm.LfoShape.off, got.lfos[0].shape); // untouched
+    try std.testing.expectEqual(@as(u16, 400), got.mod_envs[0].decay_ms);
+    try std.testing.expectEqual(dustm.Curve.exp, got.mod_envs[0].curve);
+    try std.testing.expect(got.mod_envs[0].loop);
+    try std.testing.expectEqual(dustm.ModDest.pw_all, got.routes[0].dst);
+    try std.testing.expectEqual(@as(i16, 800), got.routes[0].amount);
+    try std.testing.expectEqual(dustm.RouteCurve.bipolar, got.routes[0].curve);
+    try std.testing.expectEqual(@as(i16, -150), got.routes[3].amount);
+    try std.testing.expectEqual(dustm.ModDest.none, got.routes[1].dst); // ... and the gap
+
+    // save -> load -> save is byte-identical
+    var p2buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path2 = try std.fmt.bufPrint(&p2buf, "{s}/m2.zon", .{dir});
+    try save(gpa, path2, .{
+        .name = "m",
+        .it = "m.it",
+        .rig = p.rig,
+        .dust_bank = p.dust_bank,
+    });
+    const w2 = try std.fs.cwd().readFileAlloc(gpa, path2, 1 << 20);
+    defer gpa.free(w2);
+    try std.testing.expectEqualStrings(written, w2);
+
+    // a hand-written file is CLAMPED: an amount past its destination's
+    // own rail, a depth past 100 %, a sustain past 100
+    try std.fs.cwd().writeFile(.{ .sub_path = path, .data =
+        \\.{ .it = "m.it", .dust = .{ .slots = .{ .{ .slot = 1 } }, .patches = .{
+        \\  .{ .idx = 1, .mod = .{
+        \\     .lfos = .{ .{ .idx = 1, .shape = .tri, .depth = 120 } },
+        \\     .envs = .{ .{ .idx = 1, .sustain = 200 } },
+        \\     .routes = .{ .{ .idx = 1, .dst = .resonance, .amount = 9000 },
+        \\                  .{ .idx = 9, .dst = .cutoff, .amount = 1 } } } } } } }
+    });
+    {
+        var p3 = try load(gpa, path);
+        defer p3.deinit();
+        const q = &p3.dust_bank[0];
+        try std.testing.expectEqual(@as(i8, 100), q.lfos[0].depth);
+        try std.testing.expectEqual(@as(u8, 100), q.mod_envs[0].sustain);
+        try std.testing.expectEqual(@as(i16, 15), q.routes[0].amount); // resonance is a nibble
     }
 }
 

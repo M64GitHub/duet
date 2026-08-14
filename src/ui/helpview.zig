@@ -897,6 +897,12 @@ fn drawInstruments(
     y += 1;
     fixed(p, rx, y, "f", "follow the playhead");
     y += 1;
+    // XIII.c — the MOD face's own two lines: the vocabulary picker and
+    // the panel that says which layer moved a value
+    fixed(p, rx, y, "ENTER", "MOD: pick source/dest");
+    y += 1;
+    fixed(p, rx, y, "MOD foot", "base|held|mod|final, live");
+    y += 1;
     p.str(rx, y, "armed in SETUP (PROJECT)", theme.text_dim, theme.bg);
     y += 2;
     // "BOTH EDITORS" was true when there were two; this column names

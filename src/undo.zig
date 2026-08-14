@@ -36,6 +36,7 @@ const std = @import("std");
 const itf = @import("it/format.zig");
 const swmod = @import("sid/swmod.zig");
 const fx = @import("audio/fx.zig"); // THE SEND FX (M32) — a unit's knobs
+const dustm = @import("sid/dust.zig"); // DUST (XIII.c) — a route reads back
 
 pub const CAP_RECORDS: usize = 256;
 pub const CAP_SCOPES: usize = 64;
@@ -258,6 +259,15 @@ pub const Addr = union(enum) {
     /// because an insert moves every step after it and relocates the
     /// loop (the `.seq_all` argument, one editor over).
     du_table: u8,
+    // ---- DUST's modulation (XIII.c) ---------------------------------
+    /// One whole LFO / mod envelope / route, as a blob. The OBJECT is
+    /// the target, not the cell: arming an LFO by giving it a shape and
+    /// then turning its rate is two presses on one thing, and the popup
+    /// line reads better as a diff of the object (the `du_clock` and EQ
+    /// argument, one face over).
+    du_lfo: u8,
+    du_env: u8,
+    du_route: u8,
 };
 
 /// The block verbs a `pat_block` record can carry. The names are the
@@ -967,6 +977,23 @@ pub fn rowText(r: swmod.Row, out: *[13]u8) []const u8 {
     return out[0..12];
 }
 
+/// A route's blob, read back as the sentence the matrix draws — the
+/// record IS the struct, so the line can say where the route points
+/// instead of just naming its row (XIII.c).
+fn describeRoute(where: []const u8, blob: []const u8, buf: []u8) []const u8 {
+    const fallback = std.fmt.bufPrint(buf, "{s}", .{where}) catch where;
+    if (blob.len != @sizeOf(dustm.ModRoute)) return fallback;
+    var rt: dustm.ModRoute = undefined;
+    @memcpy(std.mem.asBytes(&rt), blob);
+    if (rt.dst == .none) return std.fmt.bufPrint(buf, "{s}  off", .{where}) catch fallback;
+    return std.fmt.bufPrint(buf, "{s}  {s} > {s} {d}", .{
+        where,
+        rt.src.label(),
+        rt.dst.label(),
+        rt.amount,
+    }) catch fallback;
+}
+
 /// DUST's four tables, by the names the face draws (XIII.b).
 fn dustTableName(tb: u8) []const u8 {
     return switch (tb) {
@@ -988,6 +1015,9 @@ pub fn addrText(addr: Addr, buf: []u8) []const u8 {
         .smp_name, .ii_name, .du_name => "NAME",
         // the four tables by name — a receipt that says "TABLE 2" makes
         // the reader count enum members
+        .du_lfo => |i| std.fmt.bufPrint(buf, "LFO {c}", .{@as(u8, 'A') + @min(i, 3)}) catch "lfo",
+        .du_env => |i| std.fmt.bufPrint(buf, "ENV {c}", .{@as(u8, 'A') + @min(i, 1)}) catch "env",
+        .du_route => |i| std.fmt.bufPrint(buf, "ROUTE {d}", .{@as(usize, i) + 1}) catch "route",
         .du_clock => |tb| std.fmt.bufPrint(buf, "{s} CLOCK", .{dustTableName(tb)}) catch "clock",
         .du_step => |s2| std.fmt.bufPrint(buf, "{s} {X:0>2}", .{ dustTableName(s2.tab), s2.row }) catch "step",
         .du_table => |tb| std.fmt.bufPrint(buf, "{s} TABLE", .{dustTableName(tb)}) catch "table",
@@ -1260,7 +1290,11 @@ pub fn describe(rec: Record, buf: []u8) []const u8 {
         .du_name => std.fmt.bufPrint(buf, "{s}  \"{s}\" > \"{s}\"", .{
             where, valText(rec.before), valText(rec.after),
         }) catch where,
-        .du_clock, .du_step, .du_table => std.fmt.bufPrint(buf, "{s}", .{where}) catch where,
+        .du_clock, .du_step, .du_table, .du_lfo, .du_env => std.fmt.bufPrint(buf, "{s}", .{where}) catch where,
+        // ... but a ROUTE is small enough to read back as a sentence,
+        // and "ROUTE 1  lfo_a -> pw_all" is the line that says what the
+        // press actually did
+        .du_route => describeRoute(where, valText(rec.after), buf),
         // the record is the whole sequence twice over, so the line can
         // be the DIFF: the one entry that changed, appeared or went —
         // in the matrix's own glyphs, jump operands as row numbers

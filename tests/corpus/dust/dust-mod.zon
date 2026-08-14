@@ -1,0 +1,66 @@
+// XIII.c — THE RESOLVER, in one file. The same four notes as
+// `dust-demo` (the same `.it`), played by a patch with NO TABLE AT ALL
+// — everything that moves here is modulation, which is exactly §4.3's
+// own headline case:
+//
+//   "a disabled table plus an LFO = classic PWM"
+//
+// What is dialed:
+//
+//   LFO A   3 Hz triangle  -> pw_all  +1600      the pulse width
+//                                                breathing around the
+//                                                patch's own $800, on a
+//                                                patch whose pulse
+//                                                table is empty
+//   LFO B   5.5 Hz sine    -> detune_all +25c    a VIBRATO that fades
+//           fade 400 ms                          in after the attack —
+//                                                the oldest trick there
+//                                                is, and one no C64
+//                                                player table holds
+//   ENV A   250 ms attack  -> cutoff  +1400      a filter sweep from a
+//           700 ms decay                         DAHDSR that is NOT the
+//           sustain 20 %                         chip's ADSR: the SID
+//           exp curve                            has one envelope per
+//                                                voice and it is spent
+//                                                on the note
+//
+// The point of the file: none of it is a table, so a render diffed
+// against dust-demo's is the resolver alone — and every layer it moves
+// is readable on the MOD face's RESOLUTION panel while it plays.
+.{
+    .version = 3,
+    .name = "dust-mod",
+    .it = "dust-demo.it",
+    .it_channels = 8,
+    .dust = .{
+        .slots = .{.{ .slot = 1, .patch = 1 }},
+        .patches = .{.{
+            .idx = 1,
+            .name = "MOD LAB",
+            // PULSE on all three voices: PWM needs a pulse to widen
+            .wave_base = .{ 64, 64, 64 },
+            .filter = .{ .cutoff = 300, .res = 10, .route = 7, .lp = true },
+            .mod = .{
+                .lfos = .{
+                    .{ .idx = 1, .shape = .tri, .rate = 3.0e0 },
+                    .{ .idx = 2, .shape = .sine, .rate = 5.5e0, .fade_ms = 400 },
+                },
+                .envs = .{
+                    .{
+                        .idx = 1,
+                        .attack_ms = 250,
+                        .decay_ms = 700,
+                        .sustain = 20,
+                        .release_ms = 300,
+                        .curve = .exp,
+                    },
+                },
+                .routes = .{
+                    .{ .idx = 1, .src = .lfo_a, .dst = .pw_all, .amount = 1600 },
+                    .{ .idx = 2, .src = .lfo_b, .dst = .detune_all, .amount = 25 },
+                    .{ .idx = 3, .src = .env_a, .dst = .cutoff, .amount = 1400 },
+                },
+            },
+        }},
+    },
+}

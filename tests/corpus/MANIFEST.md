@@ -156,7 +156,7 @@ are **byte-identical**: our command is invisible over there. The same
 test on `$1D` is why that byte is not ours — OpenMPT silences the
 channel at parameter `$64`.
 
-## dust/ — DUST, the DUET-native SID synth (XIII.a, XIII.b, XIII.b+)
+## dust/ — DUST, the DUET-native SID synth (XIII.a, XIII.b, XIII.b+, XIII.c)
 
 `dust-demo.it` + `dust-demo.zon`, authored session 82. **The smallest
 file that makes a DUST slot sound**, and the first corpus member whose
@@ -201,6 +201,29 @@ pouring 30 into the delay. `--render --seconds 5` gives 3.93 s peak
 0.50 s (SYN2 answering) it swings to **2220/3042** — which is the pan
 made measurable rather than asserted. `--stems` writes ten wavs whose
 sum is the mix within **1 LSB**, SYN1 peaking 0.296 and SYN2 0.735.
+
+`dust-mod.zon` (XIII.c, session 85) plays **the same `.it` again** — a
+third reading of dust-demo's four notes, this time through a patch with
+**no table at all**, so everything that moves in it is MODULATION. It is
+§4.3's own headline case made into a file: *a disabled table plus an LFO
+is classic PWM*. Dialed: LFO A, a 3 Hz triangle into `pw_all` at +1600
+(the pulse width breathing around the patch's own $800, on a patch whose
+pulse table is empty); LFO B, a 5.5 Hz sine into `detune_all` at +25
+cents with a 400 ms FADE (a vibrato that arrives after the attack, which
+no C64 player table holds); and ENV A, a DAHDSR — 250 ms attack, 700 ms
+decay, 20 % sustain, exp — into `cutoff` at +1400, a filter sweep from an
+envelope that is *not* the chip's ADSR (the SID has one per voice and it
+is spent on the note). `--render --seconds 5` gives 3.93 s peak 0.523
+against dust-demo's 0.373, and a `--resave` of it renders byte-identically.
+Open it on the INSTRUMENTS page's MOD face with the transport running and
+the RESOLUTION panel reads the whole of §4.3 back at you, live:
+
+```
+RESOLUTION  BASE  HELD  MOD   FINAL  FROM
+ PW V1      800   800   +640  E40    lfo_a
+ CUTOFF     12C   12C   +33D  469    env_a
+ PITCH ct   0     0     +18   18     lfo_b
+```
 
 Rendered: `--render out.wav --seconds 5 tests/corpus/dust/dust-demo.zon`
 = 3.93 s, peak 0.373. The pitches above are what an autocorrelation of

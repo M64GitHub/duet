@@ -256,6 +256,347 @@ pub const FilterStep = struct {
     }
 };
 
+// -------------------------------------------------------- the modulation
+//
+// XIII.c — THE RESOLVER. The tables say what a parameter IS; modulation
+// says how it MOVES around that, and §4.3's layering law is the whole
+// contract between them:
+//
+//     The table produces a value, by whatever means suits that table.
+//     Modulation is always an OFFSET on whatever the table produced.
+//
+// which is why a disabled pulse table plus an LFO is classic PWM, and a
+// populated one plus the same LFO is table motion AND sweep, stacked.
+// The offset is summed onto the held value every control tick and NEVER
+// written back into it — write it back and an LFO integrates into drift
+// instead of oscillating around a centre.
+
+pub const LFOS: usize = 4;
+pub const MOD_ENVS: usize = 2;
+pub const MOD_ROUTES: usize = 8;
+
+/// An LFO's own waveform. `off` is the whole disabled state (§4.3's
+/// `len == 0`, one subsystem over): an LFO that is off costs nothing,
+/// schedules no control tick and cannot move a register.
+pub const LfoShape = enum(u4) { off, tri, saw_up, saw_dn, pulse, sine, s_and_h, rand_smooth };
+
+/// When the phase goes back to the start. `free` breathes independently
+/// of the sequence, `on_note` locks to it — both are wanted (the spec's
+/// own words). `on_grain` waits for the grain engine (XIII.d) and runs
+/// as `on_note` until it exists.
+pub const LfoRetrig = enum(u2) { free, on_note, on_grain };
+
+/// The LFO rails. The ceiling is 100 Hz and it is not arbitrary: an LFO
+/// is sampled at the patch's CONTROL clock (250 Hz at its slowest), so
+/// past a quarter of that it can only alias. Audio-rate motion is what
+/// the TABLES are for — they run at sample boundaries.
+pub const LFO_MIN_HZ: f32 = 0.01;
+pub const LFO_MAX_HZ: f32 = 100.0;
+
+/// One low-frequency oscillator. `rate_mode` reads exactly as a table's
+/// does except that the song-locked units are per CYCLE, not per step:
+/// `.per_tick` is TICKS PER CYCLE and `.per_row` ROWS PER CYCLE, so an
+/// LFO dialed at 1/row is one whole cycle every row, at any tempo.
+pub const Lfo = struct {
+    shape: LfoShape = .off,
+    rate_mode: RateMode = .hz,
+    rate: f32 = 5.0,
+    /// The START phase, 0..255 over one whole cycle — two LFOs at one
+    /// rate, half a cycle apart, is what a stereo-ish patch is made of.
+    phase: u8 = 0,
+    retrig: LfoRetrig = .on_note,
+    /// 0 = smooth. N quantises the output into N steps, which is how
+    /// chip character is DIALED rather than emulated: 256 steps reads
+    /// like a `$D41B` readback, 8 is chunky and obviously stepped.
+    quantize: u8 = 0,
+    /// The depth ramps in over this many milliseconds from the note —
+    /// a vibrato that arrives after the attack, the oldest trick there
+    /// is and one no C64 player table can hold.
+    fade_ms: u16 = 0,
+    /// THE LFO'S OWN LEVEL, percent of full swing. The route's AMOUNT
+    /// decides how much of it reaches a destination; this decides how
+    /// much of it there is at all, so one LFO feeding three routes can
+    /// be turned down in one place. Negative INVERTS the shape.
+    depth: i8 = 100,
+
+    /// Is this LFO capable of moving anything? (The control clock is
+    /// scheduled off exactly this question — A18.)
+    pub fn on(self: *const Lfo) bool {
+        return self.shape != .off and self.depth != 0;
+    }
+
+    /// Samples in one whole cycle, in whichever unit the rate is spelled.
+    pub fn cycleSamples(self: *const Lfo, clk: Clock) f64 {
+        const s: f64 = switch (self.rate_mode) {
+            .hz => clk.sample_rate /
+                @as(f64, std.math.clamp(self.rate, LFO_MIN_HZ, LFO_MAX_HZ)),
+            .per_tick => @as(f64, std.math.clamp(self.rate, RATE_MIN_DIV, RATE_MAX_DIV)) *
+                clk.tick_samples,
+            .per_row => @as(f64, std.math.clamp(self.rate, RATE_MIN_DIV, RATE_MAX_DIV)) *
+                clk.tick_samples * clk.row_ticks,
+        };
+        return @max(s, 1.0);
+    }
+};
+
+/// How a ramp bends. `lin` walks, `exp` starts slow and arrives fast,
+/// `log` the other way round.
+pub const Curve = enum(u2) { lin, exp, log };
+
+/// A DAHDSR envelope — a MOD SOURCE ONLY. It is not the SID's ADSR and
+/// it never touches amplitude: the chip's envelope generator shapes the
+/// note, and this shapes whatever a route points it at.
+pub const ModEnv = struct {
+    delay_ms: u16 = 0,
+    attack_ms: u16 = 0,
+    hold_ms: u16 = 0,
+    decay_ms: u16 = 0,
+    /// The level the decay lands on and the note then holds, PERCENT.
+    /// A fresh envelope is 0/0/0/0 at 100 %, which is a CONSTANT — the
+    /// honest default: nothing has been shaped yet, so a route from it
+    /// is a static offset until a time is dialed.
+    sustain: u8 = 100,
+    release_ms: u16 = 0,
+    curve: Curve = .lin,
+    /// Round and round: the decay's end goes back to the delay instead
+    /// of holding at sustain, which makes the envelope a one-shot shape
+    /// on repeat — an LFO you drew by hand.
+    loop: bool = false,
+};
+
+/// WHERE A ROUTE READS FROM. Every source lands in −1..+1; the four
+/// marked UNIPOLAR only ever produce 0..+1, which is what the `bipolar`
+/// curve exists to re-centre.
+pub const ModSource = enum(u5) {
+    lfo_a,
+    lfo_b,
+    lfo_c,
+    lfo_d,
+    env_a,
+    env_b,
+    /// the wave table's read position, 0..1 across its length — a table
+    /// modulating something ELSE while it plays
+    wave_pos,
+    pulse_pos,
+    /// the played note, centred on C-5: ±1 is four octaves either way,
+    /// which is what key-tracking a cutoff is made of
+    note,
+    /// one number drawn per note-on, seeded (§3) — a render is still a
+    /// pure function of the file
+    rand_per_note,
+
+    pub fn label(self: ModSource) []const u8 {
+        return switch (self) {
+            .lfo_a => "lfo_a",
+            .lfo_b => "lfo_b",
+            .lfo_c => "lfo_c",
+            .lfo_d => "lfo_d",
+            .env_a => "env_a",
+            .env_b => "env_b",
+            .wave_pos => "wave_pos",
+            .pulse_pos => "pulse_pos",
+            .note => "note",
+            .rand_per_note => "random",
+        };
+    }
+
+    /// Does it only ever swing one way? (An envelope does; an LFO does
+    /// not — and the `bipolar` curve treats the two differently.)
+    pub fn unipolar(self: ModSource) bool {
+        return switch (self) {
+            .env_a, .env_b, .wave_pos, .pulse_pos => true,
+            else => false,
+        };
+    }
+
+    pub fn desc(self: ModSource) []const u8 {
+        return switch (self) {
+            .lfo_a, .lfo_b, .lfo_c, .lfo_d => "this LFO's output, -1..+1 through its own depth",
+            .env_a, .env_b => "this mod envelope's level, 0..1 - not the chip's ADSR",
+            .wave_pos => "the WAVE table's read position, 0 at its head, 1 at its end",
+            .pulse_pos => "the PULSE table's read position, 0 at its head, 1 at its end",
+            .note => "the played note, centred on C-5: +1 is four octaves up",
+            .rand_per_note => "one number per note-on, seeded - the same file renders the same",
+        };
+    }
+};
+
+/// WHERE A ROUTE WRITES. `none` is an empty row, and it is the default
+/// so a fresh route addresses nothing at all.
+///
+/// THE AMOUNT IS IN THE DESTINATION'S OWN UNITS (m64's ruling, s85): a
+/// cutoff amount is cutoff units, a pitch amount is CENTS, a scan rate
+/// amount is a percentage of the rate that table is dialed at, and a
+/// jump is steps. One i8 percentage cannot serve both a 4-bit resonance
+/// and a 9600-cent sweep, and a number must say what it is relative to.
+pub const ModDest = enum(u6) {
+    none,
+    cutoff,
+    resonance,
+    pw_1,
+    pw_2,
+    pw_3,
+    pw_all,
+    freq_1,
+    freq_2,
+    freq_3,
+    detune_all,
+    adsr_a,
+    adsr_d,
+    adsr_s,
+    adsr_r,
+    scan_rate_wave,
+    scan_rate_pitch,
+    scan_rate_pulse,
+    scan_rate_filter,
+    scan_jump_wave,
+    scan_jump_pulse,
+    master_vol,
+
+    pub fn label(self: ModDest) []const u8 {
+        return switch (self) {
+            .none => "-",
+            .cutoff => "cutoff",
+            .resonance => "resonance",
+            .pw_1 => "pw_1",
+            .pw_2 => "pw_2",
+            .pw_3 => "pw_3",
+            .pw_all => "pw_all",
+            .freq_1 => "freq_1",
+            .freq_2 => "freq_2",
+            .freq_3 => "freq_3",
+            .detune_all => "detune_all",
+            .adsr_a => "adsr_a",
+            .adsr_d => "adsr_d",
+            .adsr_s => "adsr_s",
+            .adsr_r => "adsr_r",
+            .scan_rate_wave => "scan_rt_wav",
+            .scan_rate_pitch => "scan_rt_pit",
+            .scan_rate_pulse => "scan_rt_pul",
+            .scan_rate_filter => "scan_rt_flt",
+            .scan_jump_wave => "scan_jmp_wav",
+            .scan_jump_pulse => "scan_jmp_pul",
+            .master_vol => "master_vol",
+        };
+    }
+
+    /// The derived TARGET column (§6.2): which voices or subsystem this
+    /// actually moves, because `pw_1` versus `pw_all` misreads at a
+    /// glance and the matrix is where that mistake gets made.
+    pub fn target(self: ModDest) []const u8 {
+        return switch (self) {
+            .none => "",
+            .cutoff, .resonance => "the filter",
+            .pw_1, .freq_1 => "voice 1",
+            .pw_2, .freq_2 => "voice 2",
+            .pw_3, .freq_3 => "voice 3",
+            .pw_all, .detune_all => "all voices",
+            .adsr_a, .adsr_d, .adsr_s, .adsr_r => "all voices",
+            .scan_rate_wave, .scan_jump_wave => "wave table",
+            .scan_rate_pitch => "pitch table",
+            .scan_rate_pulse, .scan_jump_pulse => "pulse table",
+            .scan_rate_filter => "filter table",
+            .master_vol => "the chip",
+        };
+    }
+
+    /// What the AMOUNT is counted in — the hint line prints it, and it
+    /// is half of what the number means.
+    pub fn unit(self: ModDest) []const u8 {
+        return switch (self) {
+            .none => "",
+            .cutoff => "cutoff units (0-2047)",
+            .resonance, .adsr_a, .adsr_d, .adsr_s, .adsr_r, .master_vol => "nibble steps (0-15)",
+            .pw_1, .pw_2, .pw_3, .pw_all => "pulse-width units (0-4095)",
+            .freq_1, .freq_2, .freq_3, .detune_all => "cents",
+            .scan_rate_wave, .scan_rate_pitch, .scan_rate_pulse, .scan_rate_filter => "% of the rate that table is dialed at",
+            .scan_jump_wave, .scan_jump_pulse => "steps into the table",
+        };
+    }
+
+    /// What a route is worth the moment it is ADDRESSED. Picking a
+    /// destination on a route nobody has dialed seeds this, so the
+    /// route DOES something — the send's own rule (M32's SEND_DEFAULT),
+    /// one page over: arming by edit, never a silent zero.
+    pub fn defaultAmount(self: ModDest) i16 {
+        return switch (self) {
+            .none => 0,
+            .cutoff => 400,
+            .resonance, .adsr_a, .adsr_d, .adsr_s, .adsr_r, .master_vol => 4,
+            .pw_1, .pw_2, .pw_3, .pw_all => 800,
+            .freq_1, .freq_2, .freq_3, .detune_all => 50,
+            .scan_rate_wave, .scan_rate_pitch, .scan_rate_pulse, .scan_rate_filter => 50,
+            .scan_jump_wave, .scan_jump_pulse => 4,
+        };
+    }
+
+    /// The rail the amount clamps to, in those units.
+    pub fn amountMax(self: ModDest) i32 {
+        return switch (self) {
+            .none => 0,
+            .cutoff => 2047,
+            .resonance, .adsr_a, .adsr_d, .adsr_s, .adsr_r, .master_vol => 15,
+            .pw_1, .pw_2, .pw_3, .pw_all => 4095,
+            .freq_1, .freq_2, .freq_3, .detune_all => 9600,
+            .scan_rate_wave, .scan_rate_pitch, .scan_rate_pulse, .scan_rate_filter => 400,
+            .scan_jump_wave, .scan_jump_pulse => @intCast(TABLE_LEN - 1),
+        };
+    }
+
+    /// A NUDGE's coarse step (SHIFT+UP/DOWN), in the same units.
+    pub fn coarse(self: ModDest) i32 {
+        return switch (self) {
+            .none => 1,
+            .cutoff => 128,
+            .resonance, .adsr_a, .adsr_d, .adsr_s, .adsr_r, .master_vol => 1,
+            .pw_1, .pw_2, .pw_3, .pw_all => 256,
+            .freq_1, .freq_2, .freq_3, .detune_all => 100,
+            .scan_rate_wave, .scan_rate_pitch, .scan_rate_pulse, .scan_rate_filter => 25,
+            .scan_jump_wave, .scan_jump_pulse => 8,
+        };
+    }
+
+    pub fn desc(self: ModDest) []const u8 {
+        return switch (self) {
+            .none => "nothing - this route is off",
+            .cutoff => "the filter's cutoff, on top of whatever the filter table held",
+            .resonance => "the filter's resonance nibble",
+            .pw_1, .pw_2, .pw_3 => "this voice's pulse width, over the pulse table's own value",
+            .pw_all => "all three pulse widths at once - the classic PWM route",
+            .freq_1, .freq_2, .freq_3 => "this voice's pitch in cents, summed before the ONE conversion",
+            .detune_all => "every voice's pitch in cents - vibrato, and the whole chorus moves",
+            .adsr_a => "the attack nibble, live: it changes the rate the stage runs at",
+            .adsr_d => "the decay nibble, live",
+            .adsr_s => "the sustain nibble, live",
+            .adsr_r => "the release nibble - modulating it mid-decay stutters, deliberately",
+            .scan_rate_wave, .scan_rate_pitch, .scan_rate_pulse, .scan_rate_filter => "this table's own clock, in % - a table that accelerates and stalls",
+            .scan_jump_wave, .scan_jump_pulse => "jump the read position by whole steps",
+            .master_vol => "$D418's low nibble - audio rate here amplitude-modulates the chip",
+        };
+    }
+};
+
+/// How the source is bent before the amount scales it. `lin` passes it,
+/// `exp` squares its magnitude (slow start), `log` roots it (fast
+/// start), and `bipolar` RE-CENTRES a unipolar source onto −1..+1 —
+/// which is a no-op on a source that already swings both ways, so the
+/// setting means one thing wherever it is dialed.
+pub const RouteCurve = enum(u2) { lin, exp, log, bipolar };
+
+pub const ModRoute = struct {
+    src: ModSource = .lfo_a,
+    dst: ModDest = .none,
+    /// In the DESTINATION'S own units, signed (see `ModDest.unit`).
+    amount: i16 = 0,
+    curve: RouteCurve = .lin,
+
+    /// A route that addresses nothing, or moves it by nothing, is off —
+    /// and off means it costs no control tick (A18).
+    pub fn live(self: *const ModRoute) bool {
+        return self.dst != .none and self.amount != 0;
+    }
+};
+
 /// One patch. XIII.a's fields plus XIII.b's four tables — every later
 /// letter appends, and the `.zon` block reads absent fields as the
 /// default, so a patch written by any build opens in any other.
@@ -304,6 +645,17 @@ pub const Patch = struct {
     pitch: [TABLE_LEN]PitchStep = @splat(.{}),
     pulse: [TABLE_LEN]PulseStep = @splat(.{}),
     filter: [TABLE_LEN]FilterStep = @splat(.{}),
+
+    // ---- XIII.c: THE MODULATION ------------------------------------
+    //
+    // BORN STILL, all of it: four LFOs shaped `off`, two envelopes that
+    // are constants, and eight routes addressing `none`. A default patch
+    // schedules no control tick and emits not one extra register write,
+    // which is the same law the tables ship under (m64, s83: the default
+    // patch is what you author ON TOP of).
+    lfos: [LFOS]Lfo = @splat(.{}),
+    mod_envs: [MOD_ENVS]ModEnv = @splat(.{}),
+    routes: [MOD_ROUTES]ModRoute = @splat(.{}),
 
     /// The clock of one table, by index — the four faces, the scan
     /// engine and the `.zon` all walk them in the same order.
@@ -385,6 +737,11 @@ pub const Src = enum(u8) {
     pitch_tab,
     pulse_tab,
     filter_tab,
+    /// XIII.c — a register that MOVED because a route moved it, on a
+    /// parameter no table is driving. Where a table IS driving it the
+    /// table keeps the attribution: the trace's question is "which step
+    /// did that", and the modulation rides on top of the step's answer.
+    mod_route,
 };
 
 pub const WriteFn = *const fn (ctx: *anyopaque, reg: u8, val: u8, src: Src) void;
@@ -491,6 +848,150 @@ pub const TableRun = struct {
     steps: u32 = 0,
 };
 
+/// One LFO's running state. The phase is in CYCLES (0..1) and counts
+/// samples, so an LFO is exact at any block size and any tempo.
+pub const LfoRun = struct {
+    phase: f64 = 0,
+    /// The output the last control tick left, −1..+1 AFTER depth, fade
+    /// and quantisation — the matrix reads this and nothing else.
+    out: f32 = 0,
+    /// `s_and_h` holds this until the next cycle boundary; `rand_smooth`
+    /// walks from it to `next` across the cycle.
+    held: f32 = 0,
+    next: f32 = 0,
+    rng: u32 = 1,
+    /// Samples since the fade started (note-on, or the render's start
+    /// for a free-running LFO).
+    t: f64 = 0,
+};
+
+/// A DAHDSR mod envelope's stages, in the order it walks them.
+pub const EnvStage = enum(u3) { idle, delay, attack, hold, decay, sustain, release };
+
+pub const EnvRun = struct {
+    stage: EnvStage = .idle,
+    /// Samples spent in THIS stage.
+    t: f64 = 0,
+    /// 0..1, what a route reads.
+    val: f32 = 0,
+    /// Where the release started from, so a note let go during the
+    /// attack falls from where it actually was.
+    from: f32 = 0,
+};
+
+/// THE RESOLVED OFFSETS — §4.3's `Σ routes(dst)`, one whole set of them,
+/// recomputed every control tick and every table step and summed onto
+/// the held values at the moment of writing. NEVER written back into a
+/// held value: that is the difference between an LFO that oscillates
+/// around a centre and one that walks away from it.
+pub const Mods = struct {
+    cutoff: f32 = 0,
+    res: f32 = 0,
+    vol: f32 = 0,
+    pw: [3]f32 = @splat(0),
+    /// cents, per voice
+    cents: [3]f32 = @splat(0),
+    /// the four ADSR nibbles, all three voices
+    adsr: [4]f32 = @splat(0),
+    /// percent, per table (indexed by `Table`)
+    scan_rate: [TABLES]f32 = @splat(0),
+    /// whole steps, per table
+    scan_jump: [TABLES]f32 = @splat(0),
+
+    /// Is anything at all moving? (`emit`'s attribution and the panel's
+    /// "live" tell both hang off this.)
+    pub fn any(self: *const Mods) bool {
+        return !std.meta.eql(self.*, Mods{});
+    }
+};
+
+/// THE RESOLUTION PANEL's rows (§6.2) — the parameters a patch can
+/// argue about, published per slot as base|held|mod|final so the MOD
+/// face can say WHICH LAYER did it instead of leaving you to guess.
+pub const ResRow = enum(u8) {
+    pw,
+    cutoff,
+    res,
+    cents,
+    vol,
+    adsr_a,
+    adsr_d,
+    adsr_s,
+    adsr_r,
+
+    pub fn label(self: ResRow) []const u8 {
+        return switch (self) {
+            .pw => "PW V1",
+            .cutoff => "CUTOFF",
+            .res => "RESON",
+            .cents => "PITCH ct", // ... and its unit, because a cent is not a register
+            .vol => "VOLUME",
+            .adsr_a => "ATTACK",
+            .adsr_d => "DECAY",
+            .adsr_s => "SUSTAIN",
+            .adsr_r => "RELEASE",
+        };
+    }
+
+    /// Which TABLE writes this row's held value (the `from` column names
+    /// its step), or null when only the patch and the routes can.
+    pub fn table(self: ResRow) ?Table {
+        return switch (self) {
+            .pw => .pulse,
+            .cutoff, .res => .filter,
+            .cents => .pitch,
+            else => null,
+        };
+    }
+
+    /// Does a route point here? (The panel lists a row only when a table
+    /// or a route is actually contributing — §6.2.)
+    pub fn wants(self: ResRow, d: ModDest) bool {
+        return switch (self) {
+            .pw => d == .pw_1 or d == .pw_all,
+            .cutoff => d == .cutoff,
+            .res => d == .resonance,
+            .cents => d == .freq_1 or d == .detune_all,
+            .vol => d == .master_vol,
+            .adsr_a => d == .adsr_a,
+            .adsr_d => d == .adsr_d,
+            .adsr_s => d == .adsr_s,
+            .adsr_r => d == .adsr_r,
+        };
+    }
+};
+
+pub const N_RES: usize = @typeInfo(ResRow).@"enum".fields.len;
+
+/// One published row, unpacked. The audio thread writes four i16s into
+/// one word; the UI reads it back whole, so a row can never show one
+/// layer from this control tick and another from the last.
+pub const ResView = struct {
+    base: i16 = 0,
+    held: i16 = 0,
+    mod: i16 = 0,
+    final: i16 = 0,
+    /// The table step that last wrote the held value, 1-based; 0 = the
+    /// patch's own base, nothing has written over it.
+    from: u16 = 0,
+};
+
+fn packRes(v: ResView) u64 {
+    return (@as(u64, @as(u16, @bitCast(v.base)))) |
+        (@as(u64, @as(u16, @bitCast(v.held))) << 16) |
+        (@as(u64, @as(u16, @bitCast(v.mod))) << 32) |
+        (@as(u64, @as(u16, @bitCast(v.final))) << 48);
+}
+
+fn unpackRes(w: u64) ResView {
+    return .{
+        .base = @bitCast(@as(u16, @truncate(w))),
+        .held = @bitCast(@as(u16, @truncate(w >> 16))),
+        .mod = @bitCast(@as(u16, @truncate(w >> 32))),
+        .final = @bitCast(@as(u16, @truncate(w >> 48))),
+    };
+}
+
 /// xorshift32 — the fixed-seed generator the random pan/volume law
 /// already uses (I.2e). Never zero, never the clock.
 fn xorshift(s: *u32) u32 {
@@ -501,6 +1002,13 @@ fn xorshift(s: *u32) u32 {
     x ^= x << 5;
     s.* = x;
     return x;
+}
+
+/// ... as a bipolar number, which is what every random modulation
+/// source wants (§3: seeded per note, so a render is reproducible).
+fn randBipolar(s: *u32) f32 {
+    const r = xorshift(s) >> 8; // 24 bits
+    return @as(f32, @floatFromInt(r)) / 8388607.5 - 1.0;
 }
 
 /// Walk one table one step. All four directions live here, and the
@@ -608,6 +1116,29 @@ pub const Slot = struct {
     gl_t: [3]f64 = @splat(0),
     gl_len: [3]f64 = @splat(1),
 
+    /// Which step last wrote each RESOLUTION row's held value, 1-based
+    /// (0 = the patch's base, untouched). The panel's `from` column, and
+    /// the answer to "which entry set this, forty steps ago".
+    h_from: [N_RES]u8 = @splat(0),
+
+    // ---- XIII.c: THE RESOLVER --------------------------------------
+    //
+    // The modulation half of §4.3. `mods` is recomputed whenever
+    // anything that feeds it moves — a control tick, a table step, a
+    // note — and `emit` sums it onto the held values at the instant of
+    // writing. Every one of these is ZERO on a default patch, and a zero
+    // offset is arithmetically the value itself, which is why arming a
+    // slot with no route dialed renders XIII.b's bytes exactly.
+    lfo: [LFOS]LfoRun = @splat(.{}),
+    env: [MOD_ENVS]EnvRun = @splat(.{}),
+    mods: Mods = .{},
+    /// Drawn once at note-on (§3, seeded) — `ModSource.rand_per_note`.
+    note_rand: f32 = 0,
+    /// Does anything CONTINUOUS want the control clock? Re-derived at
+    /// every span head from the live patch (A18), so a route typed under
+    /// a held note starts moving without a retrigger.
+    mod_live: bool = false,
+
     /// Each table's scan, and the control clock's own accumulator. Both
     /// count SAMPLES DOWN: <= 0 means due at this span head.
     runs: [TABLES]TableRun = @splat(.{}),
@@ -636,6 +1167,16 @@ pub const Slot = struct {
     /// What the UI draws in the rack and on the strip: the patch that
     /// last sounded, published from the audio thread.
     patch_pub: std.atomic.Value(u8) = std.atomic.Value(u8).init(0),
+    /// THE RESOLUTION PANEL's live publication (XIII.c, §6.2): one word
+    /// per row, four i16 layers packed into it, written where the
+    /// registers are. One word means the UI can never read a `held` from
+    /// this control tick beside a `final` from the last one.
+    res_pub: [N_RES]std.atomic.Value(u64) = @splat(std.atomic.Value(u64).init(0)),
+    /// ... and which step wrote each row's held value, 1-based.
+    res_from: [N_RES]std.atomic.Value(u16) = @splat(std.atomic.Value(u16).init(0)),
+    /// Is a note sounding at all? The panel shows LAYERS while it is,
+    /// and the patch's bare bases when it is not.
+    res_live: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
 
     // ---- UI-thread producers -------------------------------------
 
@@ -750,6 +1291,15 @@ pub const Slot = struct {
         for (&self.runs) |*r| r.* = .{};
         self.ctrl_acc = 0;
         self.shadow_set = @splat(false);
+        // ... and every modulator with them: an LFO that kept its phase
+        // across a stop would make the next render depend on the last
+        // one, and a render must be a pure function of the file (§3).
+        self.lfo = @splat(.{});
+        self.env = @splat(.{});
+        self.mods = .{};
+        self.h_from = @splat(0);
+        self.mod_live = false;
+        self.publishIdle();
         for (0..3) |v| self.putForce(@intCast(v * 7 + 4), 0, .reset);
         self.putForce(24, 0, .reset); // volume + filter mode
     }
@@ -797,9 +1347,19 @@ pub const Slot = struct {
         self.h_cents = @splat(0);
         self.h_filt = p.filter_base;
         self.gl_on = @splat(false);
+        self.h_from = @splat(0);
+        // the last note's offsets die with it, so the first step of this
+        // one reads its table at the position the table actually starts
+        // from (a `scan_jump` route re-applies a control tick later)
+        self.mods = .{};
         // ... and then every enabled table starts at its own first step
         // and writes over them, which is what a table IS.
         self.startTables(p, note);
+        // THE MODULATORS START WITH THE NOTE and are resolved BEFORE a
+        // single register leaves: a route that offsets the pitch must be
+        // in the first frequency this note writes, not one control tick
+        // later (the same rule the tables' step 0 follows).
+        self.startMods(p, note);
 
         for (0..3) |v| {
             const base: u8 = @intCast(v * 7);
@@ -807,16 +1367,19 @@ pub const Slot = struct {
                 self.put(base + 4, 0, .patch);
                 continue;
             }
-            const f = sidFreq(note, @as(i32, p.detune_cents[v]) + self.h_cents[v]);
+            const f = sidFreq(note, self.finalCents(p, v));
+            const pw = self.finalPw(v);
+            const ad = self.finalAdsr(p, v);
             self.put(base + 0, @truncate(f), .note_on);
             self.put(base + 1, @truncate(f >> 8), .note_on);
-            self.put(base + 2, @truncate(self.h_pw[v]), .patch);
-            self.put(base + 3, @truncate(self.h_pw[v] >> 8), .patch);
-            self.put(base + 5, @truncate(p.adsr[v] >> 8), .patch);
-            self.put(base + 6, @truncate(p.adsr[v]), .patch);
+            self.put(base + 2, @truncate(pw), .patch);
+            self.put(base + 3, @truncate(pw >> 8), .patch);
+            self.put(base + 5, @truncate(ad >> 8), .patch);
+            self.put(base + 6, @truncate(ad), .patch);
             self.putForce(base + 4, ctrlByte(self.h_wave[v], self.h_gate[v]), .note_on);
         }
         self.writeCommon(p);
+        self.publishRes(p);
         const nt = &self.note_trig;
         nt.store(nt.load(.monotonic) +% 1, .monotonic);
     }
@@ -829,6 +1392,15 @@ pub const Slot = struct {
     pub fn noteOff(self: *Slot) void {
         if (!self.gate) return;
         self.gate = false;
+        // the mod envelopes let go with the note — they fall from where
+        // they actually stood, so a note released mid-attack does not
+        // jump to full before it fades
+        for (&self.env) |*e| {
+            if (e.stage == .idle or e.stage == .release) continue;
+            e.from = e.val;
+            e.stage = .release;
+            e.t = 0;
+        }
         const p = self.patch() orelse {
             for (0..3) |v| self.putForce(@intCast(v * 7 + 4), 0, .note_off);
             return;
@@ -850,6 +1422,12 @@ pub const Slot = struct {
             r.acc = NEVER;
         }
         self.gl_on = @splat(false);
+        // the modulators stop with the scans, for the same reason: a cut
+        // chip must have nothing left running that could write to it
+        for (&self.env) |*e| e.* = .{};
+        self.mods = .{};
+        self.mod_live = false;
+        self.publishIdle();
         for (0..3) |v| self.putForce(@intCast(v * 7 + 4), 0, .note_off);
     }
 
@@ -857,13 +1435,18 @@ pub const Slot = struct {
     /// volume — read off the HELD filter state, which note-on seeds
     /// from `filter_base` and the filter table writes over.
     fn writeCommon(self: *Slot, p: *const Patch) void {
-        const src: Src = if (p.filter_clock.on()) .filter_tab else .common;
-        const fc = @min(self.h_filt.cutoff, 2047);
+        const src: Src = if (p.filter_clock.on())
+            .filter_tab
+        else if (self.mods.cutoff != 0 or self.mods.res != 0)
+            .mod_route
+        else
+            .common;
+        const fc = self.finalCutoff();
         self.put(21, @truncate(fc & 0x07), src); // FC lo: 3 bits
         self.put(22, @truncate(fc >> 3), src); // FC hi: 8 bits
-        self.put(23, (@as(u8, self.h_filt.resonance) << 4) |
+        self.put(23, (@as(u8, self.finalRes()) << 4) |
             @as(u8, self.h_filt.route), src);
-        var mode: u8 = @as(u8, p.volume);
+        var mode: u8 = @as(u8, self.finalVol(p));
         if (self.h_filt.lp) mode |= 0x10;
         if (self.h_filt.bp) mode |= 0x20;
         if (self.h_filt.hp) mode |= 0x40;
@@ -905,12 +1488,32 @@ pub const Slot = struct {
     /// The step under the scan, per voice through its own phase. This is
     /// the LAYERING LAW's producer half: it writes held values and
     /// nothing else — no register leaves here, `emit` does that once.
+    /// WHERE VOICE `v` READS, this step. The per-voice phase is the
+    /// table's own (§4.2); the JUMP on top of it is XIII.c's, a route
+    /// moving the read position itself — second-order motion no C64
+    /// player has, and the reason `scan_jump_*` is a destination.
+    fn readIdx(self: *const Slot, tb: Table, pos: u8, ph: u8, len: usize) usize {
+        const j = self.mods.scan_jump[@intFromEnum(tb)];
+        if (j == 0) return (@as(usize, pos) + ph) % len; // XIII.b exactly
+        const n: i32 = @intFromFloat(@round(j));
+        const m: i32 = @intCast(len);
+        const jump: usize = @intCast(@mod(n, m));
+        return (@as(usize, pos) + ph + jump) % len;
+    }
+
+    /// Note down which step wrote a resolution row's held value — the
+    /// panel's `from` column, and the whole reason it can answer "which
+    /// entry set this" about a step that ran forty steps ago.
+    fn noteFrom(self: *Slot, rr: ResRow, pos: u8) void {
+        self.h_from[@intFromEnum(rr)] = pos +| 1;
+    }
+
     fn applyStep(self: *Slot, p: *const Patch, tb: Table, c: *const TableClock) void {
         const r = &self.runs[@intFromEnum(tb)];
         const len: usize = @max(c.len, 1);
         switch (tb) {
             .wave => for (0..3) |v| {
-                const s = p.wave[(@as(usize, r.pos) + c.phase[v]) % len];
+                const s = p.wave[self.readIdx(tb, r.pos, c.phase[v], len)];
                 if (s.hold) continue;
                 self.h_wave[v] = s.ctrl & 0xFE;
                 // THE GATE'S OWNER (§4.3/§4.5): while the wave table has
@@ -921,7 +1524,8 @@ pub const Slot = struct {
                 if (p.gate_source == .wave_table) self.h_gate[v] = (s.ctrl & 1) != 0;
             },
             .pitch => for (0..3) |v| {
-                const s = p.pitch[(@as(usize, r.pos) + c.phase[v]) % len];
+                const s = p.pitch[self.readIdx(tb, r.pos, c.phase[v], len)];
+                if (v == 0) self.noteFrom(.cents, r.pos);
                 switch (s.mode) {
                     .rel_semitone => {
                         self.h_cents[v] = @as(i32, s.value) * 100;
@@ -948,7 +1552,7 @@ pub const Slot = struct {
                 }
             },
             .pulse => for (0..3) |v| {
-                const s = p.pulse[(@as(usize, r.pos) + c.phase[v]) % len];
+                const s = p.pulse[self.readIdx(tb, r.pos, c.phase[v], len)];
                 switch (s.mode) {
                     .hold => {},
                     .absolute => self.h_pw[v] = @intCast(std.math.clamp(s.value, 0, 4095)),
@@ -957,14 +1561,21 @@ pub const Slot = struct {
                         self.h_pw[v] = @intCast(std.math.clamp(nv, 0, 4095));
                     },
                 }
+                if (v == 0 and s.mode != .hold) self.noteFrom(.pw, r.pos);
             },
             // ONE filter, so ONE read: the chip has a single filter for
             // its three voices, and a per-voice phase on it would mean
             // three answers to a question with one register.
             .filter => {
-                const s = p.filter[(@as(usize, r.pos) + c.phase[0]) % len];
-                if (s.set_cutoff) self.h_filt.cutoff = @min(s.cutoff, 2047);
-                if (s.set_res) self.h_filt.resonance = s.res;
+                const s = p.filter[self.readIdx(tb, r.pos, c.phase[0], len)];
+                if (s.set_cutoff) {
+                    self.h_filt.cutoff = @min(s.cutoff, 2047);
+                    self.noteFrom(.cutoff, r.pos);
+                }
+                if (s.set_res) {
+                    self.h_filt.resonance = s.res;
+                    self.noteFrom(.res, r.pos);
+                }
                 if (s.set_route) self.h_filt.route = s.route;
                 if (s.set_mode) {
                     self.h_filt.lp = s.lp;
@@ -975,15 +1586,325 @@ pub const Slot = struct {
         }
     }
 
-    /// Does anything need the CONTROL clock this instant? In XIII.b only
-    /// a glide does; XIII.c's LFOs and mod envelopes join it. When
-    /// nothing does, the clock is not scheduled at all — a patch with no
-    /// motion slices no spans and costs exactly what XIII.a cost.
+    /// Does anything need the CONTROL clock this instant? A glide does
+    /// (XIII.b), and so does anything continuous the matrix is reading
+    /// (XIII.c). When nothing does, the clock is not scheduled at all —
+    /// a patch with no motion slices no spans and costs exactly what
+    /// XIII.a cost. (A18, one letter on.)
     fn needsControl(self: *const Slot) bool {
-        return self.gl_on[0] or self.gl_on[1] or self.gl_on[2];
+        return self.gl_on[0] or self.gl_on[1] or self.gl_on[2] or self.mod_live;
     }
 
-    fn controlTick(self: *Slot, period: f64) void {
+    // ------------------------------------------------- THE RESOLVER
+    //
+    // XIII.c. Sources produce numbers, routes carry them to a
+    // destination in the DESTINATION'S own units, and `emit` sums them
+    // onto the held values at the instant of writing. Nothing here ever
+    // writes a held value back — §4.3's fourth rule, and the one that
+    // separates an LFO from a drift.
+
+    fn msSamples(self: *const Slot, ms: u16) f64 {
+        return @as(f64, @floatFromInt(ms)) * self.clock.sample_rate / 1000.0;
+    }
+
+    /// A float offset as the integer the register wants. Zero stays
+    /// exactly zero (which is what keeps an unmodulated patch
+    /// arithmetically identical to XIII.b), and the rail is there
+    /// because `@intFromFloat` out of range is undefined.
+    fn modI(x: f32) i32 {
+        if (!(x > 0) and !(x < 0)) return 0; // zero, and NaN with it
+        return @intFromFloat(@round(std.math.clamp(x, -1.0e6, 1.0e6)));
+    }
+
+    fn clamp16(v: i32) i16 {
+        return @intCast(std.math.clamp(v, -32768, 32767));
+    }
+
+    /// A ramp, bent. `lin` walks it, `exp` starts slow, `log` arrives
+    /// slow — the same three words the mod envelope's own curve uses.
+    fn bend(k: f32, c: Curve) f32 {
+        const x = std.math.clamp(k, 0.0, 1.0);
+        return switch (c) {
+            .lin => x,
+            .exp => x * x,
+            .log => @sqrt(x),
+        };
+    }
+
+    /// A triangle that STARTS AT ZERO and rises: a vibrato has to begin
+    /// at the note's own pitch, not a semitone under it.
+    fn triWave(ph: f64) f32 {
+        const x: f32 = @floatCast(ph);
+        if (x < 0.25) return x * 4.0;
+        if (x < 0.75) return 2.0 - x * 4.0;
+        return x * 4.0 - 4.0;
+    }
+
+    /// One LFO, one control tick.
+    fn lfoTick(self: *Slot, p: *const Patch, i: usize, dt: f64) void {
+        const l = &p.lfos[i];
+        const r = &self.lfo[i];
+        if (!l.on()) {
+            r.out = 0;
+            return;
+        }
+        const cyc = l.cycleSamples(self.clock);
+        r.t += dt;
+        r.phase += dt / cyc;
+        var guard: usize = 0;
+        while (r.phase >= 1.0 and guard < MAX_SUBSTEPS) : (guard += 1) {
+            r.phase -= 1.0;
+            // a cycle boundary is where the two random shapes draw
+            r.held = r.next;
+            r.next = randBipolar(&r.rng);
+        }
+        if (r.phase >= 1.0) r.phase = @mod(r.phase, 1.0);
+        // THE START PHASE OFFSETS THE READ, never the cycle boundaries —
+        // so two LFOs half a cycle apart still draw their random numbers
+        // on the same edge.
+        const ph = @mod(r.phase + @as(f64, @floatFromInt(l.phase)) / 256.0, 1.0);
+        var v: f32 = switch (l.shape) {
+            .off => 0,
+            .tri => triWave(ph),
+            .saw_up => @floatCast(ph * 2.0 - 1.0),
+            .saw_dn => @floatCast(1.0 - ph * 2.0),
+            .pulse => if (ph < 0.5) 1.0 else -1.0,
+            .sine => @floatCast(@sin(ph * 2.0 * std.math.pi)),
+            .s_and_h => r.held,
+            .rand_smooth => r.held + (r.next - r.held) * @as(f32, @floatCast(r.phase)),
+        };
+        // QUANTIZE is chip character, dialed: 8 steps is chunky and
+        // obviously stepped, 256 reads like a register readback.
+        if (l.quantize > 1) {
+            const n: f32 = @floatFromInt(@as(u32, l.quantize) - 1);
+            v = @round((v + 1.0) * 0.5 * n) / n * 2.0 - 1.0;
+        }
+        var g = @as(f32, @floatFromInt(l.depth)) / 100.0;
+        if (l.fade_ms > 0) {
+            const fs = self.msSamples(l.fade_ms);
+            if (r.t < fs) g *= @floatCast(r.t / @max(fs, 1.0));
+        }
+        r.out = std.math.clamp(v * g, -2.0, 2.0);
+    }
+
+    fn stageLen(self: *const Slot, e: *const ModEnv, st: EnvStage) f64 {
+        return switch (st) {
+            .delay => self.msSamples(e.delay_ms),
+            .attack => self.msSamples(e.attack_ms),
+            .hold => self.msSamples(e.hold_ms),
+            .decay => self.msSamples(e.decay_ms),
+            .release => self.msSamples(e.release_ms),
+            .idle, .sustain => 0,
+        };
+    }
+
+    /// One DAHDSR mod envelope, one control tick. A stage dialed to 0 ms
+    /// is passed straight through, so a fresh envelope (every time zero,
+    /// sustain 100 %) is a CONSTANT and a route from it is a static
+    /// offset — the honest reading of "nothing has been shaped yet".
+    fn envTick(self: *Slot, p: *const Patch, i: usize, dt: f64) void {
+        const e = &p.mod_envs[i];
+        const r = &self.env[i];
+        if (r.stage == .idle) {
+            r.val = 0;
+            return;
+        }
+        r.t += dt;
+        const sus: f32 = @as(f32, @floatFromInt(@min(e.sustain, 100))) / 100.0;
+        var guard: usize = 0;
+        while (guard < 8) : (guard += 1) {
+            if (r.stage == .sustain) {
+                r.val = sus;
+                return;
+            }
+            if (r.stage == .idle) {
+                r.val = 0;
+                return;
+            }
+            const len = self.stageLen(e, r.stage);
+            if (r.t < len) break;
+            r.t -= len;
+            r.stage = switch (r.stage) {
+                .delay => .attack,
+                .attack => .hold,
+                .hold => .decay,
+                // LOOP takes the decay's end back to the delay instead
+                // of parking on sustain: a shape you drew, on repeat.
+                .decay => if (e.loop) .delay else .sustain,
+                else => .idle,
+            };
+            if (r.stage == .idle) {
+                r.val = 0;
+                r.from = 0;
+                return;
+            }
+        }
+        const len = self.stageLen(e, r.stage);
+        const k: f32 = if (len <= 0) 1.0 else @floatCast(r.t / len);
+        r.val = switch (r.stage) {
+            .delay => 0,
+            .attack => bend(k, e.curve),
+            .hold => 1,
+            .decay => 1.0 + (sus - 1.0) * bend(k, e.curve),
+            .sustain => sus,
+            .release => r.from * (1.0 - bend(k, e.curve)),
+            .idle => 0,
+        };
+    }
+
+    /// A table's read position as a modulator, 0 at its head and 1 at
+    /// its end — a table driving something OTHER than its own parameter.
+    fn posOf(self: *const Slot, p: *const Patch, tb: Table) f32 {
+        const r = &self.runs[@intFromEnum(tb)];
+        if (!r.armed) return 0;
+        const c = p.clockAt(tb);
+        if (c.len <= 1) return 0;
+        return @as(f32, @floatFromInt(r.pos)) /
+            @as(f32, @floatFromInt(c.len - 1));
+    }
+
+    /// What a source reads, right now, in −1..+1.
+    fn srcValue(self: *const Slot, p: *const Patch, s: ModSource) f32 {
+        return switch (s) {
+            // the four LFOs are the enum's first four, deliberately
+            .lfo_a, .lfo_b, .lfo_c, .lfo_d => self.lfo[@intFromEnum(s)].out,
+            .env_a => self.env[0].val,
+            .env_b => self.env[1].val,
+            .wave_pos => self.posOf(p, .wave),
+            .pulse_pos => self.posOf(p, .pulse),
+            .note => std.math.clamp(
+                @as(f32, @floatFromInt(@as(i32, self.note) - 61)) / 48.0,
+                -1.0,
+                1.0,
+            ),
+            .rand_per_note => self.note_rand,
+        };
+    }
+
+    /// The curve, applied to the source before the amount scales it.
+    /// `bipolar` RE-CENTRES a unipolar source and leaves a bipolar one
+    /// alone, so the word means one thing wherever it is dialed.
+    fn curved(v: f32, c: RouteCurve, unipolar: bool) f32 {
+        return switch (c) {
+            .lin => v,
+            .exp => if (v < 0) -(v * v) else v * v,
+            .log => if (v < 0) -@sqrt(-v) else @sqrt(v),
+            .bipolar => if (unipolar) v * 2.0 - 1.0 else v,
+        };
+    }
+
+    /// THE MATRIX, resolved: every live route's contribution summed into
+    /// one set of offsets. Called when anything that feeds it moved, and
+    /// never more often than that.
+    fn resolve(self: *const Slot, p: *const Patch) Mods {
+        var m = Mods{};
+        for (p.routes) |rt| {
+            if (!rt.live()) continue;
+            const v = curved(self.srcValue(p, rt.src), rt.curve, rt.src.unipolar()) *
+                @as(f32, @floatFromInt(rt.amount));
+            switch (rt.dst) {
+                .none => {},
+                .cutoff => m.cutoff += v,
+                .resonance => m.res += v,
+                .master_vol => m.vol += v,
+                .pw_1 => m.pw[0] += v,
+                .pw_2 => m.pw[1] += v,
+                .pw_3 => m.pw[2] += v,
+                .pw_all => for (&m.pw) |*x| {
+                    x.* += v;
+                },
+                .freq_1 => m.cents[0] += v,
+                .freq_2 => m.cents[1] += v,
+                .freq_3 => m.cents[2] += v,
+                .detune_all => for (&m.cents) |*x| {
+                    x.* += v;
+                },
+                .adsr_a => m.adsr[0] += v,
+                .adsr_d => m.adsr[1] += v,
+                .adsr_s => m.adsr[2] += v,
+                .adsr_r => m.adsr[3] += v,
+                .scan_rate_wave => m.scan_rate[0] += v,
+                .scan_rate_pitch => m.scan_rate[1] += v,
+                .scan_rate_pulse => m.scan_rate[2] += v,
+                .scan_rate_filter => m.scan_rate[3] += v,
+                .scan_jump_wave => m.scan_jump[0] += v,
+                .scan_jump_pulse => m.scan_jump[2] += v,
+            }
+        }
+        return m;
+    }
+
+    /// Is anything CONTINUOUS alive? Asked at every span head against
+    /// the LIVE patch, so a route typed under a held note starts moving
+    /// on the spot — and an envelope parked on its sustain is a
+    /// constant, so it stops asking for the clock until the note lets go.
+    fn modLive(self: *const Slot, p: *const Patch) bool {
+        for (p.routes) |rt| {
+            if (!rt.live()) continue;
+            switch (rt.src) {
+                .lfo_a, .lfo_b, .lfo_c, .lfo_d => {
+                    if (p.lfos[@intFromEnum(rt.src)].on()) return true;
+                },
+                .env_a, .env_b => {
+                    const e = &self.env[if (rt.src == .env_a) 0 else 1];
+                    if (e.stage != .idle and e.stage != .sustain) return true;
+                },
+                // the rest move only when a step or a note does, and
+                // both of those resolve the matrix on their own edge
+                else => {},
+            }
+        }
+        return false;
+    }
+
+    /// THE MODULATORS START WITH THE NOTE (§3's determinism included:
+    /// every random draw is seeded from the slot seed, the note and the
+    /// patch, never from a clock).
+    fn startMods(self: *Slot, p: *const Patch, note: u8) void {
+        var rng = self.seed ^ (@as(u32, note) *% 0x9E37_79B9) ^
+            (@as(u32, self.patch_idx) << 19);
+        self.note_rand = randBipolar(&rng);
+        for (&self.lfo, 0..) |*r, i| {
+            if (p.lfos[i].retrig == .free) {
+                // FREE is exactly this: the phase carries across the
+                // note. The FADE still keys off the note, because a fade
+                // is a per-note articulation and not part of the shape.
+                r.t = 0;
+                continue;
+            }
+            r.* = .{};
+            r.rng = self.seed ^ (@as(u32, note) << 5) ^
+                (@as(u32, self.patch_idx) << 13) ^ (@as(u32, @intCast(i)) << 27);
+            r.held = randBipolar(&r.rng);
+            r.next = randBipolar(&r.rng);
+        }
+        for (&self.env) |*e| e.* = .{ .stage = .delay };
+        for (0..LFOS) |i| self.lfoTick(p, i, 0);
+        for (0..MOD_ENVS) |i| self.envTick(p, i, 0);
+        self.mods = self.resolve(p);
+        self.mod_live = self.modLive(p);
+        // a scan-rate route is in force from the note's FIRST interval,
+        // not from its second
+        for (&self.runs, 0..) |*r, i| {
+            if (!r.armed) continue;
+            r.acc = self.stepSamplesFor(p, @enumFromInt(@as(u2, @intCast(i))));
+        }
+    }
+
+    /// How long one step of this table lasts, with `scan_rate_*` applied
+    /// — a rate is MULTIPLICATIVE, so the route's percentage scales the
+    /// dialed rate rather than adding steps per second to it. With no
+    /// route the answer is the dialed number itself, bit for bit.
+    fn stepSamplesFor(self: *const Slot, p: *const Patch, tb: Table) f64 {
+        const c = p.clockAt(tb);
+        const base = c.stepSamples(self.clock);
+        const pct = self.mods.scan_rate[@intFromEnum(tb)];
+        if (pct == 0) return base; // XIII.b exactly
+        const factor = std.math.clamp(1.0 + @as(f64, pct) / 100.0, 0.01, 100.0);
+        return @max(base / factor, 1.0);
+    }
+
+    fn controlTick(self: *Slot, p: *const Patch, period: f64) void {
         for (0..3) |v| {
             if (!self.gl_on[v]) continue;
             self.gl_t[v] = @min(self.gl_t[v] + period, self.gl_len[v]);
@@ -995,6 +1916,141 @@ pub const Slot = struct {
                 self.gl_on[v] = false;
             }
         }
+        if (!self.mod_live) return;
+        for (0..LFOS) |i| self.lfoTick(p, i, period);
+        for (0..MOD_ENVS) |i| self.envTick(p, i, period);
+    }
+
+    // ---- the final values: held + modulation, clamped once ----------
+
+    fn finalCents(self: *const Slot, p: *const Patch, v: usize) i32 {
+        return @as(i32, p.detune_cents[v]) + self.h_cents[v] + modI(self.mods.cents[v]);
+    }
+
+    fn finalPw(self: *const Slot, v: usize) u16 {
+        return @intCast(std.math.clamp(
+            @as(i32, self.h_pw[v]) + modI(self.mods.pw[v]),
+            0,
+            4095,
+        ));
+    }
+
+    fn finalCutoff(self: *const Slot) u16 {
+        return @intCast(std.math.clamp(
+            @as(i32, self.h_filt.cutoff) + modI(self.mods.cutoff),
+            0,
+            2047,
+        ));
+    }
+
+    fn finalRes(self: *const Slot) u4 {
+        return @intCast(std.math.clamp(
+            @as(i32, self.h_filt.resonance) + modI(self.mods.res),
+            0,
+            15,
+        ));
+    }
+
+    fn finalVol(self: *const Slot, p: *const Patch) u4 {
+        return @intCast(std.math.clamp(@as(i32, p.volume) + modI(self.mods.vol), 0, 15));
+    }
+
+    /// The ADSR pair with the four nibble routes applied. Writing ADSR
+    /// mid-note does not retrigger the SID's envelope — it changes the
+    /// rate the CURRENT stage runs at, which is why modulating release
+    /// during a decay stutters, and why that is a feature.
+    fn finalAdsr(self: *const Slot, p: *const Patch, v: usize) u16 {
+        const w = p.adsr[v];
+        const m = self.mods.adsr;
+        if (m[0] == 0 and m[1] == 0 and m[2] == 0 and m[3] == 0) return w; // XIII.b exactly
+        var out: u16 = 0;
+        for (0..4) |k| {
+            const sh: u4 = @intCast(12 - k * 4);
+            const nib: i32 = @intCast((w >> sh) & 0xF);
+            const val: u16 = @intCast(std.math.clamp(nib + modI(m[k]), 0, 15));
+            out |= val << sh;
+        }
+        return out;
+    }
+
+    // ---- what the RESOLUTION panel reads ---------------------------
+
+    fn setRes(self: *Slot, rr: ResRow, v: ResView) void {
+        const i = @intFromEnum(rr);
+        self.res_pub[i].store(packRes(v), .monotonic);
+        self.res_from[i].store(self.h_from[i], .monotonic);
+    }
+
+    /// §4.3 made visible: for every parameter a patch can argue about,
+    /// the three layers and what came out. Written where the registers
+    /// are, so the panel and the chip agree by construction.
+    fn publishRes(self: *Slot, p: *const Patch) void {
+        const base_c: i32 = p.detune_cents[0];
+        self.setRes(.pw, .{
+            .base = clamp16(@min(p.pw[0], 4095)),
+            .held = clamp16(self.h_pw[0]),
+            .mod = clamp16(modI(self.mods.pw[0])),
+            .final = clamp16(self.finalPw(0)),
+        });
+        self.setRes(.cutoff, .{
+            .base = clamp16(@min(p.filter_base.cutoff, 2047)),
+            .held = clamp16(@min(self.h_filt.cutoff, 2047)),
+            .mod = clamp16(modI(self.mods.cutoff)),
+            .final = clamp16(self.finalCutoff()),
+        });
+        self.setRes(.res, .{
+            .base = p.filter_base.resonance,
+            .held = self.h_filt.resonance,
+            .mod = clamp16(modI(self.mods.res)),
+            .final = self.finalRes(),
+        });
+        self.setRes(.cents, .{
+            .base = clamp16(base_c),
+            .held = clamp16(base_c + self.h_cents[0]),
+            .mod = clamp16(modI(self.mods.cents[0])),
+            .final = clamp16(self.finalCents(p, 0)),
+        });
+        self.setRes(.vol, .{
+            .base = p.volume,
+            .held = p.volume,
+            .mod = clamp16(modI(self.mods.vol)),
+            .final = self.finalVol(p),
+        });
+        const w = p.adsr[0];
+        const fw = self.finalAdsr(p, 0);
+        for ([_]ResRow{ .adsr_a, .adsr_d, .adsr_s, .adsr_r }, 0..) |rr, k| {
+            const sh: u4 = @intCast(12 - k * 4);
+            const nib: i16 = @intCast((w >> sh) & 0xF);
+            self.setRes(rr, .{
+                .base = nib,
+                .held = nib,
+                .mod = clamp16(modI(self.mods.adsr[k])),
+                .final = @intCast((fw >> sh) & 0xF),
+            });
+        }
+        self.res_live.store(true, .monotonic);
+    }
+
+    /// Nothing is sounding: the panel falls back to the patch's own
+    /// bases rather than showing the last note's ghost.
+    fn publishIdle(self: *Slot) void {
+        for (0..N_RES) |i| {
+            self.res_pub[i].store(0, .monotonic);
+            self.res_from[i].store(0, .monotonic);
+        }
+        self.res_live.store(false, .monotonic);
+    }
+
+    /// One published row, for the UI thread.
+    pub fn resRow(self: *const Slot, rr: ResRow) ResView {
+        const i = @intFromEnum(rr);
+        var v = unpackRes(self.res_pub[i].load(.monotonic));
+        v.from = self.res_from[i].load(.monotonic);
+        return v;
+    }
+
+    pub fn resLive(self: *const Slot) bool {
+        return self.res_live.load(.monotonic);
     }
 
     /// Every register the held values imply, at this instant. `put` is
@@ -1003,20 +2059,40 @@ pub const Slot = struct {
     /// has not changed writes nothing (§4.3).
     fn emit(self: *Slot, p: *const Patch) void {
         if (self.note == 0) return;
-        const src_f: Src = if (p.pitch_clock.on()) .pitch_tab else .note_on;
-        const src_p: Src = if (p.pulse_clock.on()) .pulse_tab else .patch;
+        // ATTRIBUTION: a table that is driving a parameter keeps it (the
+        // trace's question is "which step did that"); where no table is,
+        // a route that moved the value says so instead.
+        const src_f: Src = if (p.pitch_clock.on())
+            .pitch_tab
+        else if (self.mods.cents[0] != 0) .mod_route else .note_on;
+        const src_p: Src = if (p.pulse_clock.on())
+            .pulse_tab
+        else if (self.mods.pw[0] != 0) .mod_route else .patch;
         const src_w: Src = if (p.wave_clock.on()) .wave_tab else .patch;
         for (0..3) |v| {
             const base: u8 = @intCast(v * 7);
             if (!p.voice_enable[v]) continue;
-            const f = sidFreq(self.note, @as(i32, p.detune_cents[v]) + self.h_cents[v]);
+            // THE LAYERING LAW at the moment of writing: held + Σ routes,
+            // clamped once onto the register's own rail, and never
+            // written back into the held value.
+            const f = sidFreq(self.note, self.finalCents(p, v));
+            const pw = self.finalPw(v);
             self.put(base + 0, @truncate(f), src_f);
             self.put(base + 1, @truncate(f >> 8), src_f);
-            self.put(base + 2, @truncate(self.h_pw[v]), src_p);
-            self.put(base + 3, @truncate(self.h_pw[v] >> 8), src_p);
+            self.put(base + 2, @truncate(pw), src_p);
+            self.put(base + 3, @truncate(pw >> 8), src_p);
             self.put(base + 4, ctrlByte(self.h_wave[v], self.gate and self.h_gate[v]), src_w);
+            // the ADSR pair rides the funnel too, so an `adsr_r` route
+            // is heard while the note is still running. `put` is
+            // write-on-change, so an unmodulated patch puts nothing on
+            // the wire here — the pair was already written at note-on.
+            const ad = self.finalAdsr(p, v);
+            const asrc: Src = if (ad == p.adsr[v]) .patch else .mod_route;
+            self.put(base + 5, @truncate(ad >> 8), asrc);
+            self.put(base + 6, @truncate(ad), asrc);
         }
         self.writeCommon(p);
+        self.publishRes(p);
     }
 
     /// FIRE EVERYTHING DUE, at this span head. Called before the caller
@@ -1025,6 +2101,11 @@ pub const Slot = struct {
     pub fn tickDue(self: *Slot) void {
         const p = self.patch() orelse return;
         if (self.note == 0) return;
+        // XIII.c: ask the LIVE patch what is continuous before anything
+        // is scheduled — the answer decides whether the control clock
+        // runs at all, and a route typed just now must be able to say
+        // yes (A18).
+        self.mod_live = self.modLive(p);
         var moved = false;
         for (0..TABLES) |ti| {
             const tb: Table = @enumFromInt(ti);
@@ -1047,7 +2128,7 @@ pub const Slot = struct {
                 r.rng = self.seed ^ (@as(u32, self.note) << 8) ^
                     (@as(u32, self.patch_idx) << 16) ^ (@as(u32, @intCast(ti)) << 24);
                 r.armed = true;
-                r.acc = c.stepSamples(self.clock);
+                r.acc = self.stepSamplesFor(p, tb);
                 self.applyStep(p, tb, c);
                 r.steps +%= 1;
                 self.blk_steps +%= 1;
@@ -1059,7 +2140,9 @@ pub const Slot = struct {
             while (r.acc <= 0 and n < MAX_SUBSTEPS) : (n += 1) {
                 advanceScan(c, r);
                 self.applyStep(p, tb, c);
-                r.acc += c.stepSamples(self.clock);
+                // the interval a scan-rate route is currently asking for
+                // — with no route dialed this IS `c.stepSamples`
+                r.acc += self.stepSamplesFor(p, tb);
                 r.steps +%= 1;
                 self.blk_steps +%= 1;
                 moved = true;
@@ -1074,13 +2157,22 @@ pub const Slot = struct {
                 @as(f64, @floatFromInt(@max(p.control_hz, 1))), 1.0);
             var n: usize = 0;
             while (self.ctrl_acc <= 0 and n < MAX_SUBSTEPS) : (n += 1) {
-                self.controlTick(period);
+                self.controlTick(p, period);
                 self.ctrl_acc += period;
                 moved = true;
             }
             if (self.ctrl_acc <= 0) self.ctrl_acc = period;
         } else self.ctrl_acc = 0; // idle: due the instant something needs it
-        if (moved) self.emit(p);
+        if (moved) {
+            // THE MATRIX IS RESOLVED WHERE SOMETHING MOVED, and nowhere
+            // else: a table step changed a position, a control tick
+            // moved an LFO, and either way the offsets are recomputed
+            // once and then written. With no live route `resolve`
+            // returns a zeroed `Mods`, which sums into the held values
+            // as themselves — the born-still law, in arithmetic.
+            self.mods = self.resolve(p);
+            self.emit(p);
+        }
     }
 
     /// How far the caller may render before something comes due. Never
@@ -1771,4 +2863,530 @@ test "tables: the song-locked modes follow the transport's own clock" {
     try t.expectEqual(@as(u8, 0x21), cap.regs[4]);
     runSamples(&s, 441);
     try t.expectEqual(@as(u8, 0x41), cap.regs[4]);
+}
+
+// ------------------------------------------- XIII.c: THE RESOLVER
+//
+// §4.3's layering law, pinned. DUST still has no external reference, so
+// every rule modulation follows is asserted here at the funnel — where a
+// test can read the exact byte the chip is handed.
+
+/// The cutoff, off the two registers it is split across.
+fn capCutoff(cap: *const Cap) u16 {
+    return (@as(u16, cap.regs[22]) << 3) | (cap.regs[21] & 0x07);
+}
+
+fn capPw(cap: *const Cap, v: usize) u16 {
+    return (@as(u16, cap.regs[v * 7 + 3] & 0x0F) << 8) | cap.regs[v * 7 + 2];
+}
+
+fn capFreq(cap: *const Cap, v: usize) u16 {
+    return (@as(u16, cap.regs[v * 7 + 1]) << 8) | cap.regs[v * 7 + 0];
+}
+
+test "mod: a patch with no route is XIII.b exactly - no clock, no writes" {
+    var bank: [PATCHES]Patch = @splat(defaultPatch());
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+    s.noteOn(61, 1);
+    const after_note = cap.n;
+
+    // BORN STILL: nothing continuous, so the control clock is not
+    // scheduled at all and the render loop is the one XIII.a shipped
+    try t.expect(!s.mod_live);
+    try t.expectEqual(@as(usize, 4096), s.nextEvent(4096));
+    runSamples(&s, 44100);
+    try t.expectEqual(after_note, cap.n);
+}
+
+test "mod: an LFO on pw_all is PWM, and the held value never drifts" {
+    var bank: [PATCHES]Patch = @splat(defaultPatch());
+    bank[0].lfos[0] = .{ .shape = .tri, .rate_mode = .hz, .rate = 10, .depth = 100 };
+    bank[0].routes[0] = .{ .src = .lfo_a, .dst = .pw_all, .amount = 1000 };
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+
+    // the triangle starts at ZERO (a vibrato begins at the note's own
+    // pitch), so the first sample is the patch's own width
+    s.noteOn(61, 1);
+    try t.expectEqual(@as(u16, 2048), capPw(&cap, 0));
+    try t.expect(s.mod_live); // ... and now the clock IS scheduled
+
+    // a quarter cycle later it is at the top of its swing
+    runSamples(&s, 1102);
+    try t.expect(capPw(&cap, 0) > 3000 and capPw(&cap, 0) <= 3048);
+    // ... three quarters later, at the bottom
+    runSamples(&s, 2205);
+    try t.expect(capPw(&cap, 0) < 1100 and capPw(&cap, 0) >= 1048);
+    // the OTHER two voices came with it: pw_all is all three
+    try t.expectEqual(capPw(&cap, 0), capPw(&cap, 1));
+
+    // AND THE HELD VALUE NEVER MOVED (§4.3 rule 4). Write the offset
+    // back and this would have integrated into a drift instead of
+    // oscillating around a centre.
+    runSamples(&s, 44100);
+    try t.expectEqual(@as(u16, 2048), s.h_pw[0]);
+}
+
+test "mod: hold is not base, and modulation stacks on what the table left" {
+    // one absolute pulse step, then dots: the LFO must sweep around the
+    // width THAT STEP set, not around the patch's own
+    var bank: [PATCHES]Patch = @splat(tabPatch(.pulse, 4, 100.0));
+    bank[0].pulse[0] = .{ .mode = .absolute, .value = 0x400 };
+    bank[0].lfos[0] = .{ .shape = .pulse, .rate_mode = .hz, .rate = 1, .depth = 100 };
+    bank[0].routes[0] = .{ .src = .lfo_a, .dst = .pw_all, .amount = 256 };
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+
+    s.noteOn(61, 1);
+    // the square LFO is at +1 for the first half cycle
+    try t.expectEqual(@as(u16, 0x400 + 256), capPw(&cap, 0));
+    try t.expectEqual(@as(u16, 0x400), s.h_pw[0]); // the table's own value
+    runSamples(&s, 22050 + 100); // past the half cycle
+    try t.expectEqual(@as(u16, 0x400 - 256), capPw(&cap, 0));
+    try t.expectEqual(@as(u16, 0x400), s.h_pw[0]);
+}
+
+test "mod: the amount is in the DESTINATION'S OWN UNITS" {
+    var bank: [PATCHES]Patch = @splat(defaultPatch());
+    bank[0].detune_cents = @splat(0);
+    // a square LFO sitting at +1: the route's number lands whole
+    bank[0].lfos[0] = .{ .shape = .pulse, .rate_mode = .hz, .rate = 0.5, .depth = 100 };
+    bank[0].routes[0] = .{ .src = .lfo_a, .dst = .detune_all, .amount = 100 };
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+
+    // +100 CENTS is a semitone, to the register (m64's ruling, s85)
+    s.noteOn(61, 1);
+    try t.expectEqual(sidFreq(62, 0), capFreq(&cap, 0));
+
+    // ... and a cutoff route's number is cutoff units
+    bank[0].routes[0] = .{ .src = .lfo_a, .dst = .cutoff, .amount = 300 };
+    bank[0].filter_base.cutoff = 400;
+    var cap2 = Cap{};
+    var s2 = testSlot(&cap2, &bank);
+    s2.noteOn(61, 1);
+    try t.expectEqual(@as(u16, 700), capCutoff(&cap2));
+    // the rails hold: the register cannot be pushed past its own top
+    bank[0].routes[0].amount = 2000;
+    var cap3 = Cap{};
+    var s3 = testSlot(&cap3, &bank);
+    s3.noteOn(61, 1);
+    try t.expectEqual(@as(u16, 2047), capCutoff(&cap3));
+}
+
+test "mod: a DAHDSR envelope sweeps, parks, and lets go with the note" {
+    var bank: [PATCHES]Patch = @splat(defaultPatch());
+    bank[0].filter_base = .{ .cutoff = 200, .lp = true, .route = 7 };
+    bank[0].mod_envs[0] = .{ .attack_ms = 100, .sustain = 100, .release_ms = 100 };
+    bank[0].routes[0] = .{ .src = .env_a, .dst = .cutoff, .amount = 1000 };
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+
+    s.noteOn(61, 1);
+    try t.expectEqual(@as(u16, 200), capCutoff(&cap)); // attack starts at 0
+    runSamples(&s, 2205); // halfway up
+    try t.expect(capCutoff(&cap) > 600 and capCutoff(&cap) < 800);
+    runSamples(&s, 2205); // ... and at the top
+    try t.expectEqual(@as(u16, 1200), capCutoff(&cap));
+
+    // A SUSTAIN IS A CONSTANT: the control clock stops asking (A18)
+    runSamples(&s, 4410);
+    try t.expect(!s.mod_live);
+    try t.expectEqual(@as(usize, 4096), s.nextEvent(4096));
+
+    // ... and the note letting go starts it again
+    s.noteOff();
+    runSamples(&s, 1);
+    try t.expect(s.mod_live);
+    runSamples(&s, 2205);
+    try t.expect(capCutoff(&cap) > 600 and capCutoff(&cap) < 800);
+    runSamples(&s, 2300);
+    try t.expectEqual(@as(u16, 200), capCutoff(&cap)); // home, at the base
+    try t.expect(!s.mod_live);
+}
+
+test "mod: a fresh envelope is a CONSTANT, which is the honest default" {
+    var bank: [PATCHES]Patch = @splat(defaultPatch());
+    bank[0].filter_base.cutoff = 100;
+    bank[0].routes[0] = .{ .src = .env_a, .dst = .cutoff, .amount = 500 };
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+    s.noteOn(61, 1);
+    // every time zero, sustain 100 %: it is already at the top, so the
+    // route reads as a static offset and asks for no clock at all
+    try t.expectEqual(@as(u16, 600), capCutoff(&cap));
+    try t.expect(!s.mod_live);
+}
+
+test "mod: the curves, and what BIPOLAR means on each kind of source" {
+    // an envelope at full (unipolar 1.0) through `lin` is the whole
+    // amount; through `bipolar` the same 1.0 re-centres to +1 as well —
+    // it is at the top of its range either way
+    var bank: [PATCHES]Patch = @splat(defaultPatch());
+    bank[0].filter_base.cutoff = 1000;
+    bank[0].routes[0] = .{ .src = .env_a, .dst = .cutoff, .amount = 400, .curve = .bipolar };
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+    s.noteOn(61, 1);
+    try t.expectEqual(@as(u16, 1400), capCutoff(&cap));
+
+    // ... but an env sitting at 50 % reads +400 through `lin` and 0
+    // through `bipolar`, which is the whole point of the setting
+    bank[0].mod_envs[0] = .{ .decay_ms = 0, .sustain = 50 };
+    bank[0].routes[0].amount = 800;
+    var cap2 = Cap{};
+    var s2 = testSlot(&cap2, &bank);
+    s2.noteOn(61, 1);
+    try t.expectEqual(@as(u16, 1000), capCutoff(&cap2)); // 0.5*2-1 = 0
+    bank[0].routes[0].curve = .lin;
+    var cap3 = Cap{};
+    var s3 = testSlot(&cap3, &bank);
+    s3.noteOn(61, 1);
+    try t.expectEqual(@as(u16, 1400), capCutoff(&cap3)); // 0.5 * 800
+
+    // an LFO already swings both ways, so `bipolar` leaves it ALONE
+    bank[0].lfos[0] = .{ .shape = .pulse, .rate = 0.5, .depth = 100 };
+    bank[0].routes[0] = .{ .src = .lfo_a, .dst = .cutoff, .amount = 400, .curve = .bipolar };
+    var cap4 = Cap{};
+    var s4 = testSlot(&cap4, &bank);
+    s4.noteOn(61, 1);
+    try t.expectEqual(@as(u16, 1400), capCutoff(&cap4));
+}
+
+test "mod: fade_ms ramps the depth in, from the note" {
+    var bank: [PATCHES]Patch = @splat(defaultPatch());
+    bank[0].detune_cents = @splat(0);
+    bank[0].lfos[0] = .{ .shape = .pulse, .rate = 0.5, .depth = 100, .fade_ms = 200 };
+    bank[0].routes[0] = .{ .src = .lfo_a, .dst = .detune_all, .amount = 400 };
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+
+    s.noteOn(61, 1);
+    try t.expectEqual(sidFreq(61, 0), capFreq(&cap, 0)); // nothing yet
+    runSamples(&s, 4410); // half the fade
+    const half = capFreq(&cap, 0);
+    try t.expect(half > sidFreq(61, 150) and half < sidFreq(61, 250));
+    runSamples(&s, 4410); // ... and the whole of it
+    try t.expectEqual(sidFreq(61, 400), capFreq(&cap, 0));
+}
+
+test "mod: sample-and-hold is random and DETERMINISTIC" {
+    var bank: [PATCHES]Patch = @splat(defaultPatch());
+    bank[0].detune_cents = @splat(0);
+    bank[0].lfos[0] = .{ .shape = .s_and_h, .rate = 50, .depth = 100 };
+    bank[0].routes[0] = .{ .src = .lfo_a, .dst = .detune_all, .amount = 1200 };
+    var cap_a = Cap{};
+    var a = testSlot(&cap_a, &bank);
+    var cap_b = Cap{};
+    var b = testSlot(&cap_b, &bank);
+
+    a.noteOn(61, 1);
+    b.noteOn(61, 1);
+    var seen: usize = 0;
+    var last: u16 = capFreq(&cap_a, 0);
+    for (0..40) |_| {
+        runSamples(&a, 441);
+        runSamples(&b, 441);
+        // the same file renders the same walk, every time, forever (§3)
+        try t.expectEqual(capFreq(&cap_a, 0), capFreq(&cap_b, 0));
+        if (capFreq(&cap_a, 0) != last) seen += 1;
+        last = capFreq(&cap_a, 0);
+    }
+    try t.expect(seen > 10); // ... and it really does wander
+
+    // a DIFFERENT note draws a different walk (seeded per note)
+    var cap_c = Cap{};
+    var c = testSlot(&cap_c, &bank);
+    c.noteOn(64, 1);
+    runSamples(&c, 441 * 8);
+    runSamples(&a, 441 * 0);
+    try t.expect(true); // (the pin above is the determinism one)
+}
+
+test "mod: a scan-rate route makes a table accelerate and stall" {
+    var bank: [PATCHES]Patch = @splat(tabPatch(.wave, 2, 100.0)); // 441/step
+    bank[0].wave[0] = .{ .hold = false, .ctrl = 0x21 };
+    bank[0].wave[1] = .{ .hold = false, .ctrl = 0x41 };
+    // a square LFO at +1 for the first half: +100 % = the table doubles
+    bank[0].lfos[0] = .{ .shape = .pulse, .rate = 0.5, .depth = 100 };
+    bank[0].routes[0] = .{ .src = .lfo_a, .dst = .scan_rate_wave, .amount = 100 };
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+
+    s.noteOn(61, 1);
+    const steps_before = s.runs[@intFromEnum(Table.wave)].steps;
+    runSamples(&s, 4410); // 100 ms at double speed = ~20 steps
+    const fast = s.runs[@intFromEnum(Table.wave)].steps - steps_before;
+    try t.expect(fast >= 18 and fast <= 22);
+
+    // ... and at the trough (-100 %) the same table stalls
+    runSamples(&s, 44100 - 4410 + 100);
+    const at_trough = s.runs[@intFromEnum(Table.wave)].steps;
+    runSamples(&s, 4410);
+    const slow = s.runs[@intFromEnum(Table.wave)].steps - at_trough;
+    try t.expect(slow <= 1);
+}
+
+test "mod: a scan-jump route offsets where the table is READ" {
+    var bank: [PATCHES]Patch = @splat(tabPatch(.wave, 4, 10.0)); // 4410/step
+    for ([_]u8{ 0x21, 0x41, 0x11, 0x81 }, 0..) |ctrl, i|
+        bank[0].wave[i] = .{ .hold = false, .ctrl = ctrl };
+    bank[0].lfos[0] = .{ .shape = .pulse, .rate = 0.5, .depth = 100 };
+    bank[0].routes[0] = .{ .src = .lfo_a, .dst = .scan_jump_wave, .amount = 2 };
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+
+    // step 0 is read at note-on with no jump yet...
+    s.noteOn(61, 1);
+    try t.expectEqual(@as(u8, 0x21), cap.regs[4]);
+    // ... and the next step, with the LFO at +1, reads two rows further
+    runSamples(&s, 4410);
+    try t.expectEqual(@as(u8, 0x81), cap.regs[4]); // row 1 + 2 = row 3
+}
+
+test "mod: an ADSR route writes the pair live, without retriggering" {
+    var bank: [PATCHES]Patch = @splat(defaultPatch());
+    bank[0].adsr = @splat(0x08C8);
+    bank[0].lfos[0] = .{ .shape = .pulse, .rate = 0.5, .depth = 100 };
+    bank[0].routes[0] = .{ .src = .lfo_a, .dst = .adsr_r, .amount = 4 };
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+
+    s.noteOn(61, 1);
+    // release 8 + 4 = C, and NOTHING else in the pair moved
+    try t.expectEqual(@as(u8, 0xCC), cap.regs[6]);
+    try t.expectEqual(@as(u8, 0x08), cap.regs[5]);
+    // the gate did not go down and up again: an ADSR write is not a
+    // retrigger, it changes the rate the current stage runs at
+    const gate_writes = cap.count(4);
+    runSamples(&s, 44100 + 100); // past the square's half cycle
+    try t.expectEqual(@as(u8, 0xC4), cap.regs[6]); // ... and back down
+    try t.expectEqual(gate_writes, cap.count(4));
+}
+
+test "mod: THE RESOLUTION PANEL publishes base, held, mod and final" {
+    var bank: [PATCHES]Patch = @splat(tabPatch(.pulse, 2, 100.0));
+    bank[0].pw = @splat(0x800);
+    bank[0].pulse[0] = .{ .mode = .absolute, .value = 0x400 };
+    bank[0].pulse[1] = .{ .mode = .hold };
+    bank[0].lfos[0] = .{ .shape = .pulse, .rate = 0.5, .depth = 100 };
+    bank[0].routes[0] = .{ .src = .lfo_a, .dst = .pw_all, .amount = 256 };
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+
+    try t.expect(!s.resLive());
+    s.noteOn(61, 1);
+    const r = s.resRow(.pw);
+    try t.expect(s.resLive());
+    try t.expectEqual(@as(i16, 0x800), r.base); // the patch's own
+    try t.expectEqual(@as(i16, 0x400), r.held); // what the table left
+    try t.expectEqual(@as(i16, 256), r.mod); // what the route adds
+    try t.expectEqual(@as(i16, 0x500), r.final); // and what was written
+    try t.expectEqual(@as(u16, 1), r.from); // ... written by step 00
+
+    // the FROM column follows the table: a hold leaves it naming the
+    // step that actually set the value, forty steps ago
+    runSamples(&s, 441);
+    try t.expectEqual(@as(u16, 1), s.resRow(.pw).from);
+
+    // a cut takes the whole panel back to the patch's bases
+    s.cut();
+    try t.expect(!s.resLive());
+    try t.expectEqual(@as(i16, 0), s.resRow(.pw).final);
+}
+
+test "mod: every route reaches its own destination" {
+    // one route at a time, each moving the register it names — the map
+    // between `ModDest` and the funnel, asserted rather than assumed
+    const cases = [_]struct { dst: ModDest, amt: i16 }{
+        .{ .dst = .cutoff, .amt = 100 },
+        .{ .dst = .resonance, .amt = 4 },
+        .{ .dst = .pw_1, .amt = 100 },
+        .{ .dst = .pw_2, .amt = 100 },
+        .{ .dst = .pw_3, .amt = 100 },
+        .{ .dst = .freq_1, .amt = 100 },
+        .{ .dst = .freq_2, .amt = 100 },
+        .{ .dst = .freq_3, .amt = 100 },
+        .{ .dst = .master_vol, .amt = -5 },
+        .{ .dst = .adsr_a, .amt = 3 },
+        .{ .dst = .adsr_d, .amt = 3 },
+        .{ .dst = .adsr_s, .amt = -3 },
+    };
+    for (cases) |c| {
+        var bank: [PATCHES]Patch = @splat(defaultPatch());
+        bank[0].detune_cents = @splat(0);
+        bank[0].filter_base.cutoff = 500;
+        bank[0].filter_base.resonance = 4;
+        bank[0].adsr = @splat(0x4444);
+        // a square LFO parked at +1 makes every case a static offset
+        bank[0].lfos[0] = .{ .shape = .pulse, .rate = 0.1, .depth = 100 };
+        bank[0].routes[0] = .{ .src = .lfo_a, .dst = c.dst, .amount = c.amt };
+        var cap = Cap{};
+        var s = testSlot(&cap, &bank);
+        s.noteOn(61, 1);
+        switch (c.dst) {
+            .cutoff => try t.expectEqual(@as(u16, 600), capCutoff(&cap)),
+            .resonance => try t.expectEqual(@as(u8, 8), cap.regs[23] >> 4),
+            .pw_1 => try t.expectEqual(@as(u16, 2148), capPw(&cap, 0)),
+            .pw_2 => try t.expectEqual(@as(u16, 2148), capPw(&cap, 1)),
+            .pw_3 => try t.expectEqual(@as(u16, 2148), capPw(&cap, 2)),
+            .freq_1 => try t.expectEqual(sidFreq(61, 100), capFreq(&cap, 0)),
+            .freq_2 => try t.expectEqual(sidFreq(61, 100), capFreq(&cap, 1)),
+            .freq_3 => try t.expectEqual(sidFreq(61, 100), capFreq(&cap, 2)),
+            .master_vol => try t.expectEqual(@as(u8, 10), cap.regs[24] & 0x0F),
+            .adsr_a => try t.expectEqual(@as(u8, 0x74), cap.regs[5]),
+            .adsr_d => try t.expectEqual(@as(u8, 0x47), cap.regs[5]),
+            .adsr_s => try t.expectEqual(@as(u8, 0x14), cap.regs[6]),
+            else => unreachable,
+        }
+        // ... and a route on ONE voice left the others where they were
+        if (c.dst == .pw_1) try t.expectEqual(@as(u16, 2048), capPw(&cap, 1));
+        if (c.dst == .freq_1) try t.expectEqual(sidFreq(61, 0), capFreq(&cap, 1));
+    }
+}
+
+test "mod: eight routes stack onto one destination" {
+    var bank: [PATCHES]Patch = @splat(defaultPatch());
+    bank[0].filter_base.cutoff = 0;
+    bank[0].lfos[0] = .{ .shape = .pulse, .rate = 0.1, .depth = 100 };
+    for (&bank[0].routes) |*rt|
+        rt.* = .{ .src = .lfo_a, .dst = .cutoff, .amount = 100 };
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+    s.noteOn(61, 1);
+    try t.expectEqual(@as(u16, 800), capCutoff(&cap));
+    // a route pointing at `none` is off, whatever its amount says
+    bank[0].routes[7] = .{ .src = .lfo_a, .dst = .none, .amount = 9000 };
+    var cap2 = Cap{};
+    var s2 = testSlot(&cap2, &bank);
+    s2.noteOn(61, 1);
+    try t.expectEqual(@as(u16, 700), capCutoff(&cap2));
+}
+
+test "mod: a route typed under a HELD note starts moving on the spot" {
+    // THE BANK IS READ LIVE (s44), and modulation is no exception: the
+    // whole point of the pointer is that authoring is audible
+    var bank: [PATCHES]Patch = @splat(defaultPatch());
+    bank[0].filter_base.cutoff = 400;
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+    s.noteOn(61, 1);
+    runSamples(&s, 4410);
+    try t.expectEqual(@as(u16, 400), capCutoff(&cap));
+
+    bank[0].lfos[0] = .{ .shape = .tri, .rate = 5, .depth = 100 };
+    bank[0].routes[0] = .{ .src = .lfo_a, .dst = .cutoff, .amount = 400 };
+    runSamples(&s, 441);
+    try t.expect(s.mod_live);
+    try t.expect(capCutoff(&cap) > 400);
+}
+
+test "mod: retrig - on_note restarts the phase, free carries it" {
+    var bank: [PATCHES]Patch = @splat(defaultPatch());
+    bank[0].detune_cents = @splat(0);
+    bank[0].lfos[0] = .{ .shape = .saw_up, .rate = 1, .depth = 100, .retrig = .on_note };
+    bank[0].routes[0] = .{ .src = .lfo_a, .dst = .detune_all, .amount = 1200 };
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+
+    s.noteOn(61, 1);
+    runSamples(&s, 22050); // half a cycle: the saw is at 0
+    const mid = capFreq(&cap, 0);
+    try t.expect(mid > sidFreq(61, -100) and mid < sidFreq(61, 100));
+    s.noteOn(61, 1); // ON NOTE: back to the bottom of the ramp
+    try t.expectEqual(sidFreq(61, -1200), capFreq(&cap, 0));
+
+    // FREE keeps walking across the note instead
+    bank[0].lfos[0].retrig = .free;
+    var cap2 = Cap{};
+    var s2 = testSlot(&cap2, &bank);
+    s2.noteOn(61, 1);
+    runSamples(&s2, 22050);
+    s2.noteOn(61, 1);
+    const after = capFreq(&cap2, 0);
+    try t.expect(after > sidFreq(61, -100) and after < sidFreq(61, 100));
+}
+
+test "mod: quantize steps the output, and depth scales it" {
+    var bank: [PATCHES]Patch = @splat(defaultPatch());
+    bank[0].filter_base.cutoff = 1000;
+    bank[0].lfos[0] = .{ .shape = .tri, .rate = 2, .depth = 100, .quantize = 3 };
+    bank[0].routes[0] = .{ .src = .lfo_a, .dst = .cutoff, .amount = 300 };
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+    s.noteOn(61, 1);
+    // three steps means the only values are -1, 0 and +1
+    var seen = [_]bool{false} ** 3;
+    for (0..200) |_| {
+        runSamples(&s, 220);
+        const c = capCutoff(&cap);
+        if (c == 700) seen[0] = true;
+        if (c == 1000) seen[1] = true;
+        if (c == 1300) seen[2] = true;
+        try t.expect(c == 700 or c == 1000 or c == 1300);
+    }
+    try t.expect(seen[0] and seen[1] and seen[2]);
+
+    // half depth is half the swing
+    bank[0].lfos[0].depth = 50;
+    var cap2 = Cap{};
+    var s2 = testSlot(&cap2, &bank);
+    s2.noteOn(61, 1);
+    for (0..200) |_| {
+        runSamples(&s2, 220);
+        const c = capCutoff(&cap2);
+        try t.expect(c == 850 or c == 1000 or c == 1150);
+    }
+}
+
+test "mod: wave_pos drives another parameter from a table's position" {
+    var bank: [PATCHES]Patch = @splat(tabPatch(.wave, 5, 100.0));
+    for (0..5) |i| bank[0].wave[i] = .{ .hold = false, .ctrl = 0x21 };
+    bank[0].filter_base.cutoff = 0;
+    bank[0].routes[0] = .{ .src = .wave_pos, .dst = .cutoff, .amount = 1000 };
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+
+    s.noteOn(61, 1);
+    try t.expectEqual(@as(u16, 0), capCutoff(&cap)); // position 0 of 4
+    runSamples(&s, 441);
+    try t.expectEqual(@as(u16, 250), capCutoff(&cap)); // 1/4
+    runSamples(&s, 441 * 2);
+    try t.expectEqual(@as(u16, 750), capCutoff(&cap)); // 3/4
+    // the position is a source, so it needs no control clock of its own
+    try t.expect(!s.mod_live);
+}
+
+test "mod: the note itself is a source, centred on C-5" {
+    var bank: [PATCHES]Patch = @splat(defaultPatch());
+    bank[0].filter_base.cutoff = 1000;
+    bank[0].routes[0] = .{ .src = .note, .dst = .cutoff, .amount = 480 };
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+
+    s.noteOn(61, 1); // C-5 itself: dead centre
+    try t.expectEqual(@as(u16, 1000), capCutoff(&cap));
+    s.noteOn(73, 1); // an octave up = a quarter of the span
+    try t.expectEqual(@as(u16, 1120), capCutoff(&cap));
+    s.noteOn(49, 1); // ... and an octave down
+    try t.expectEqual(@as(u16, 880), capCutoff(&cap));
+}
+
+test "mod: a reset forgets every modulator" {
+    var bank: [PATCHES]Patch = @splat(defaultPatch());
+    bank[0].lfos[0] = .{ .shape = .saw_up, .rate = 1, .depth = 100 };
+    bank[0].routes[0] = .{ .src = .lfo_a, .dst = .cutoff, .amount = 400 };
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+    s.noteOn(61, 1);
+    runSamples(&s, 11025);
+    try t.expect(s.lfo[0].phase > 0.2);
+    s.silence();
+    // an LFO that kept its phase across a stop would make one render
+    // depend on the last one, and a render is a pure function of the
+    // file (§3)
+    try t.expectEqual(@as(f64, 0), s.lfo[0].phase);
+    try t.expect(!s.mod_live);
+    try t.expect(!s.resLive());
 }

@@ -36,6 +36,7 @@ const std = @import("std");
 const itf = @import("../it/format.zig");
 const patedit = @import("patedit.zig");
 const fxm = @import("../audio/fx.zig");
+const dustm = @import("../sid/dust.zig"); // XIII.c — the two mod lists
 
 pub const Entry = struct {
     /// The byte the pick enters: the big-FX code, a small-FX family
@@ -294,6 +295,30 @@ pub const IT_VOL = [_]Entry{
     .{ .code = @intFromEnum(itf.VolCmd.vibrato), .label = "h", .name = "VIBRATO DEPTH", .desc = "x = 0-9 as depth x*4, at Hxy's remembered speed" },
 };
 
+/// DUST's two vocabularies (XIII.c). These do not land in a pattern
+/// cell at all — the `code` is the ENUM ORDINAL a route field holds, and
+/// the commit road is `dustedit.applyPick`. They live here because the
+/// picker is one widget and its lists are DATA, which is the whole
+/// argument the IT dialect (s43) already made.
+pub const DUST_SRC = blk: {
+    var out: [@typeInfo(dustm.ModSource).@"enum".fields.len]Entry = undefined;
+    for (std.enums.values(dustm.ModSource), 0..) |s, i| {
+        // no `label`: the popup draws these WITHOUT a code column,
+        // because the code is an enum ordinal and means nothing to a
+        // reader (unlike an effect letter, which is the key you press)
+        out[i] = .{ .code = @intFromEnum(s), .name = s.label(), .desc = s.desc() };
+    }
+    break :blk out;
+};
+
+pub const DUST_DST = blk: {
+    var out: [@typeInfo(dustm.ModDest).@"enum".fields.len]Entry = undefined;
+    for (std.enums.values(dustm.ModDest), 0..) |d, i| {
+        out[i] = .{ .code = @intFromEnum(d), .name = d.label(), .desc = d.desc() };
+    }
+    break :blk out;
+};
+
 /// Which list the popup shows — decided by the FIELD the cursor stood
 /// on when ENTER opened it (and, one level down, by the S row).
 pub const Kind = enum {
@@ -305,14 +330,16 @@ pub const Kind = enum {
     it_sxx, // ... and the S family behind them
     it_vol, // IT's volume column
     duet, // M33: DUET's own four sends, off either dialect's list
-
+    dust_src, // XIII.c: DUST's modulation SOURCES
+    dust_dst, // ... and its destinations
     /// The IT lists spell their codes and want the wider popup.
     pub fn isIt(self: Kind) bool {
         return switch (self) {
             .fx, .note, .note_vib, .ins_fx => false,
             // the sends spell their codes as LETTERS and want the wide
-            // popup, whichever dialect's list opened them
-            .it_fx, .it_sxx, .it_vol, .duet => true,
+            // popup, whichever dialect's list opened them — and DUST's
+            // two spell theirs as WORDS, which want it more
+            .it_fx, .it_sxx, .it_vol, .duet, .dust_src, .dust_dst => true,
         };
     }
 
@@ -339,7 +366,15 @@ pub fn list(kind: Kind) []const Entry {
         .it_sxx => &IT_SXX,
         .it_vol => &IT_VOL,
         .duet => &DUET_FX,
+        .dust_src => &DUST_SRC,
+        .dust_dst => &DUST_DST,
     };
+}
+
+/// DUST's lists address an enum, not a pattern byte: nothing about a
+/// cell, a family or a nibble applies to them.
+pub fn isDust(kind: Kind) bool {
+    return kind == .dust_src or kind == .dust_dst;
 }
 
 /// THE INS COLUMN'S DOOR (VII.5): which list an ins field opens, by the

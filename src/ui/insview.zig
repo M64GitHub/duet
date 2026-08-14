@@ -2033,22 +2033,11 @@ fn drawDustDetail(c: *TextCanvas, st: *const hud.State, di: usize, w: usize) voi
     switch (ed.face) {
         .voice => drawDustVoice(c, st, p, w),
         .tables => drawDustTables(c, st, p, w),
-        .mod, .macro => {
-            const card1 = if (ed.face == .mod)
-                "THE MOD FACE arrives in XIII.c: four LFOs, two DAHDSR envelopes,"
-            else
-                "THE MACRO FACE arrives in XIII.e: sixteen SFx slots, each a";
-            const line2 = if (ed.face == .mod)
-                "an eight-route matrix, and the RESOLUTION panel that says which"
-            else
-                "destination with its own range and curve, plus Zxx into the";
-            const line3 = if (ed.face == .mod)
-                "layer set a value - base, held, modulation, final."
-            else
-                "selected slot. The tables are on the face to the left.";
-            c.putStr(x, DTAB_TOP + 1, card1, theme.text_dim, theme.bg);
-            c.putStr(x, DTAB_TOP + 2, line2, theme.text_dim, theme.bg);
-            c.putStr(x, DTAB_TOP + 3, line3, theme.text_dim, theme.bg);
+        .mod => drawDustMod(c, st, p, w),
+        .macro => {
+            c.putStr(x, DTAB_TOP + 1, "THE MACRO FACE arrives in XIII.e: sixteen SFx slots, each a", theme.text_dim, theme.bg);
+            c.putStr(x, DTAB_TOP + 2, "destination with its own range and curve, plus Zxx into the", theme.text_dim, theme.bg);
+            c.putStr(x, DTAB_TOP + 3, "selected slot. The tables are on the face to the left.", theme.text_dim, theme.bg);
         },
     }
 
@@ -2081,6 +2070,7 @@ fn dfield(
         .text => p.nameTrim(),
         .cycle => p.model.name(),
         .flag => if (v != 0) "on" else "--",
+        .rate => "", // the MOD face's LFO clock; never a VOICE field
         // A REGISTER READS HEX, CONTIGUOUS — `8800`, never `88 00`
         // (m64, s83): the nibble count is the field's own width.
         .hex => switch (s.nibbles) {
@@ -2176,12 +2166,453 @@ pub fn dustRowsVisible(h: usize) usize {
 /// Keep the cursor's step on screen — per table, since each one has its
 /// own viewport (the caller owns the scroll, the rack's contract).
 pub fn dustScrollFollow(ed: *dustedit.Editor, p: *const dustm.Patch, h: usize) void {
+    // (the TABLES half needs only the cursor; the MOD half reads the
+    // patch, because how tall its pinned panel is depends on it)
+    if (ed.face == .mod) return dustModScrollFollow(ed, p, h);
     if (ed.face != .tables or ed.zone != .steps) return;
     const vis = dustRowsVisible(h);
     const i = @intFromEnum(ed.tab);
     if (ed.row < ed.scroll[i]) ed.scroll[i] = ed.row;
     if (ed.row >= ed.scroll[i] + vis) ed.scroll[i] = @intCast(ed.row + 1 - vis);
-    _ = p;
+}
+
+// ------------------------------------------------------------- THE MOD FACE
+//
+// XIII.c, m64's ruling (s85): ONE STACKED PAGE THAT SCROLLS, with the
+// RESOLUTION panel PINNED at the bottom. The scrolling half is three
+// small tables — four LFOs, two DAHDSR envelopes, eight routes — and the
+// pinned half is §4.3 made visible: base | held | mod | final, live,
+// with the layer that set each value named. When a patch sounds wrong
+// that panel says which layer did it; without it, that is a guess.
+
+/// The stack's own lines: a header per block, then its rows. Headers
+/// are lines but not cursor stops, which is why the two numbering
+/// systems exist at all.
+const MOD_HDR_LFO: usize = 0;
+const MOD_HDR_ENV: usize = dustm.LFOS + 1;
+const MOD_HDR_RTE: usize = dustm.LFOS + dustm.MOD_ENVS + 2;
+const MOD_LINES: usize = dustm.LFOS + dustm.MOD_ENVS + dustm.MOD_ROUTES + 3;
+
+/// Which stack line a cursor row draws on.
+fn modLineOf(row: u8) usize {
+    const cell = dustedit.modAt(row, 0);
+    return switch (cell.zone) {
+        .lfo => MOD_HDR_LFO + 1 + cell.idx,
+        .env => MOD_HDR_ENV + 1 + cell.idx,
+        .route => MOD_HDR_RTE + 1 + cell.idx,
+    };
+}
+
+fn modHeaderOf(row: u8) usize {
+    return switch (dustedit.modAt(row, 0).zone) {
+        .lfo => MOD_HDR_LFO,
+        .env => MOD_HDR_ENV,
+        .route => MOD_HDR_RTE,
+    };
+}
+
+/// How many RESOLUTION rows are worth drawing: only parameters a table
+/// or a route is actually contributing to (§6.2's own rule). Capped, so
+/// a patch that modulates everything cannot eat the knobs above it.
+const MOD_RES_MAX: usize = 4;
+
+fn modResRows(p: *const dustm.Patch, out: *[MOD_RES_MAX]dustm.ResRow) usize {
+    var n: usize = 0;
+    for (std.enums.values(dustm.ResRow)) |rr| {
+        if (n >= MOD_RES_MAX) break;
+        var live = false;
+        if (rr.table()) |tb| live = p.clockAt(tb).on();
+        if (!live) {
+            for (p.routes) |rt| {
+                if (rt.live() and rr.wants(rt.dst)) {
+                    live = true;
+                    break;
+                }
+            }
+        }
+        if (!live) continue;
+        out[n] = rr;
+        n += 1;
+    }
+    return n;
+}
+
+/// The scrolling half's height, and where the pinned panel starts.
+fn modPanelTop(p: *const dustm.Patch, h: usize) usize {
+    var rows: [MOD_RES_MAX]dustm.ResRow = undefined;
+    const n = modResRows(p, &rows);
+    const panel = n + 1; // its own header, always
+    const bottom = h -| 4;
+    const pinned = bottom -| (panel -| 1);
+    // PINNED means never scrolled off, not "always at the floor": where
+    // the whole stack fits, the panel sits one line under it and the
+    // page reads as one column. It cannot drift, because a stack that
+    // fits does not scroll.
+    return @min(pinned, DTAB_TOP + MOD_LINES + 1);
+}
+
+pub fn dustModScrollFollow(ed: *dustedit.Editor, p: *const dustm.Patch, h: usize) void {
+    if (ed.zone != .steps) return;
+    const top = modPanelTop(p, h);
+    const vis = (top -| 1) -| DTAB_TOP; // one blank line above the panel
+    if (vis == 0) return;
+    const at = modLineOf(ed.mod_row);
+    var s: usize = ed.mod_scroll;
+    if (at < s) s = at;
+    if (at >= s + vis) s = at + 1 - vis;
+    // ... and if the block's own header sits just above the top edge,
+    // take it: a row of eight numbers with no labels teaches nothing
+    const hdr = modHeaderOf(ed.mod_row);
+    if (s == hdr + 1) s = hdr;
+    if (s + vis > MOD_LINES) s = MOD_LINES -| vis;
+    ed.mod_scroll = @intCast(@min(s, 255));
+}
+
+/// One MOD cell: the value in its own dialect, pink when the cursor is
+/// on it. `hi` marks a value that is doing something (a shape that is
+/// not off, a route that points somewhere) so a dialed page reads at a
+/// glance.
+fn dmodCell(
+    c: *TextCanvas,
+    st: *const hud.State,
+    row: u8,
+    col: u8,
+    dx: usize,
+    y: usize,
+    wid: usize,
+    text: []const u8,
+    hi: bool,
+) void {
+    const ed = &st.dust_ed;
+    const on = st.ins_focus == .editor and ed.face == .mod and ed.zone == .steps and
+        ed.mod_row == row and ed.mod_col == col;
+    const fg = if (on) theme.bg else if (hi) theme.text else theme.text_dim;
+    const bg = if (on) theme.accent_pink else theme.bg;
+    c.putRepeat(dx, y, wid, ' ', fg, bg);
+    // an EMPTY cell is one middle dot, and it is written as a CODEPOINT:
+    // `putStr` is byte-wise, so a `·` handed to it arrives as `Â·` (the
+    // s83 gotcha, and it bit again here)
+    if (text.len == 0) {
+        c.put(dx, y, 0x00B7, if (on) fg else theme.dots, bg);
+        return;
+    }
+    c.putStr(dx, y, text[0..@min(text.len, wid)], fg, bg);
+}
+
+/// The eight LFO columns and the eight envelope ones, at their own x.
+const MOD_LFO_X = [dustedit.LFO_COLS]usize{ 4, 10, 17, 21, 26, 31, 35, 38 };
+const MOD_LFO_W = [dustedit.LFO_COLS]usize{ 5, 6, 3, 4, 4, 3, 2, 5 };
+const MOD_ENV_X = [dustedit.ENV_COLS]usize{ 4, 10, 16, 22, 28, 33, 39, 43 };
+const MOD_ENV_W = [dustedit.ENV_COLS]usize{ 5, 5, 5, 5, 4, 5, 3, 4 };
+const MOD_RTE_X = [dustedit.ROUTE_COLS]usize{ 4, 14, 27, 34 };
+const MOD_RTE_W = [dustedit.ROUTE_COLS]usize{ 9, 12, 6, 3 };
+
+fn shortShape(s: dustm.LfoShape) []const u8 {
+    return switch (s) {
+        .off => "off",
+        .tri => "tri",
+        .saw_up => "saw+",
+        .saw_dn => "saw-",
+        .pulse => "sqr",
+        .sine => "sine",
+        .s_and_h => "s&h",
+        .rand_smooth => "rand",
+    };
+}
+
+fn shortCurve(c: dustm.Curve) []const u8 {
+    return switch (c) {
+        .lin => "lin",
+        .exp => "exp",
+        .log => "log",
+    };
+}
+
+fn shortRouteCurve(c: dustm.RouteCurve) []const u8 {
+    return switch (c) {
+        .lin => "lin",
+        .exp => "exp",
+        .log => "log",
+        .bipolar => "bip",
+    };
+}
+
+fn drawDustMod(c: *TextCanvas, st: *const hud.State, p: *const dustm.Patch, w: usize) void {
+    var buf: [96]u8 = undefined;
+    const x = DETAIL_X;
+    const ed = &st.dust_ed;
+    const top = modPanelTop(p, c.h);
+    const vis = (top -| 1) -| DTAB_TOP;
+    const scroll: usize = ed.mod_scroll;
+
+    var ln: usize = scroll;
+    while (ln < scroll + vis and ln < MOD_LINES) : (ln += 1) {
+        const y = DTAB_TOP + (ln - scroll);
+        if (ln == MOD_HDR_LFO) {
+            c.putStr(x, y, "LFO", theme.chan_hdr, theme.bg);
+            const hdr = [dustedit.LFO_COLS][]const u8{ "SHAPE", "RATE", "UNI", "DPTH", "RTRG", "QNT", "PH", "FADE" };
+            for (hdr, 0..) |t, i| c.putStr(x + MOD_LFO_X[i], y, t, theme.chan_hdr, theme.bg);
+            continue;
+        }
+        if (ln == MOD_HDR_ENV) {
+            c.putStr(x, y, "ENV", theme.chan_hdr, theme.bg);
+            const hdr = [dustedit.ENV_COLS][]const u8{ "DLY", "ATK", "HLD", "DEC", "SUS%", "REL", "CRV", "LOOP" };
+            for (hdr, 0..) |t, i| c.putStr(x + MOD_ENV_X[i], y, t, theme.chan_hdr, theme.bg);
+            continue;
+        }
+        if (ln == MOD_HDR_RTE) {
+            c.putStr(x, y, "RTE", theme.chan_hdr, theme.bg);
+            const hdr = [dustedit.ROUTE_COLS][]const u8{ "SOURCE", "DESTINATION", "AMOUNT", "CRV" };
+            for (hdr, 0..) |t, i| c.putStr(x + MOD_RTE_X[i], y, t, theme.chan_hdr, theme.bg);
+            if (x + 38 + 6 < w) c.putStr(x + 38, y, "TARGET", theme.chan_hdr, theme.bg);
+            continue;
+        }
+        if (ln < MOD_HDR_ENV) {
+            drawModLfo(c, st, p, @intCast(ln - MOD_HDR_LFO - 1), y, &buf);
+        } else if (ln < MOD_HDR_RTE) {
+            drawModEnv(c, st, p, @intCast(ln - MOD_HDR_ENV - 1), y, &buf);
+        } else {
+            drawModRoute(c, st, p, @intCast(ln - MOD_HDR_RTE - 1), y, w, &buf);
+        }
+    }
+    // the scroll tells, the tables' own two
+    if (scroll > 0) c.putStr(x + 50, DTAB_TOP, "^", theme.text_dim, theme.bg);
+    if (scroll + vis < MOD_LINES)
+        c.putStr(x + 50, DTAB_TOP + vis - 1, "v", theme.text_dim, theme.bg);
+
+    drawDustRes(c, st, p, top, w, &buf);
+}
+
+fn drawModLfo(
+    c: *TextCanvas,
+    st: *const hud.State,
+    p: *const dustm.Patch,
+    idx: u8,
+    y: usize,
+    buf: []u8,
+) void {
+    const x = DETAIL_X;
+    const l = &p.lfos[idx];
+    const on = l.on();
+    const row = dustedit.modRowOf(.lfo, idx);
+    const name = std.fmt.bufPrint(buf[0..4], " {c}", .{@as(u8, 'A') + idx}) catch " ?";
+    c.putStr(x, y, name, if (on) theme.accent_hot else theme.text_dim, theme.bg);
+    const texts = [dustedit.LFO_COLS][]const u8{
+        shortShape(l.shape),
+        std.fmt.bufPrint(buf[4..16], "{d:.2}", .{l.rate}) catch "?",
+        switch (l.rate_mode) {
+            .hz => "Hz",
+            .per_tick => "/tk",
+            .per_row => "/rw",
+        },
+        std.fmt.bufPrint(buf[16..24], "{s}{d}", .{
+            @as([]const u8, if (l.depth > 0) "+" else ""),
+            l.depth,
+        }) catch "?",
+        switch (l.retrig) {
+            .free => "free",
+            .on_note => "note",
+            .on_grain => "grn",
+        },
+        std.fmt.bufPrint(buf[24..32], "{d}", .{l.quantize}) catch "?",
+        std.fmt.bufPrint(buf[32..40], "{X:0>2}", .{l.phase}) catch "??",
+        std.fmt.bufPrint(buf[40..52], "{d}", .{l.fade_ms}) catch "?",
+    };
+    for (texts, 0..) |t, i|
+        dmodCell(c, st, row, @intCast(i), x + MOD_LFO_X[i], y, MOD_LFO_W[i], t, on);
+}
+
+fn drawModEnv(
+    c: *TextCanvas,
+    st: *const hud.State,
+    p: *const dustm.Patch,
+    idx: u8,
+    y: usize,
+    buf: []u8,
+) void {
+    const x = DETAIL_X;
+    const e = &p.mod_envs[idx];
+    // an envelope with every time at zero is a CONSTANT — true, dim, and
+    // exactly what the hint line says about it
+    const shaped = !std.meta.eql(e.*, dustm.ModEnv{});
+    const row = dustedit.modRowOf(.env, idx);
+    const name = std.fmt.bufPrint(buf[0..4], " {c}", .{@as(u8, 'A') + idx}) catch " ?";
+    c.putStr(x, y, name, if (shaped) theme.accent_hot else theme.text_dim, theme.bg);
+    const texts = [dustedit.ENV_COLS][]const u8{
+        std.fmt.bufPrint(buf[4..12], "{d}", .{e.delay_ms}) catch "?",
+        std.fmt.bufPrint(buf[12..20], "{d}", .{e.attack_ms}) catch "?",
+        std.fmt.bufPrint(buf[20..28], "{d}", .{e.hold_ms}) catch "?",
+        std.fmt.bufPrint(buf[28..36], "{d}", .{e.decay_ms}) catch "?",
+        std.fmt.bufPrint(buf[36..44], "{d}", .{e.sustain}) catch "?",
+        std.fmt.bufPrint(buf[44..52], "{d}", .{e.release_ms}) catch "?",
+        shortCurve(e.curve),
+        if (e.loop) "on" else "--",
+    };
+    for (texts, 0..) |t, i|
+        dmodCell(c, st, row, @intCast(i), x + MOD_ENV_X[i], y, MOD_ENV_W[i], t, shaped);
+}
+
+fn drawModRoute(
+    c: *TextCanvas,
+    st: *const hud.State,
+    p: *const dustm.Patch,
+    idx: u8,
+    y: usize,
+    w: usize,
+    buf: []u8,
+) void {
+    const x = DETAIL_X;
+    const rt = &p.routes[idx];
+    const live = rt.live();
+    const row = dustedit.modRowOf(.route, idx);
+    const name = std.fmt.bufPrint(buf[0..4], " {d}", .{idx + 1}) catch " ?";
+    c.putStr(x, y, name, if (live) theme.accent_hot else theme.rownum, theme.bg);
+    const texts = [dustedit.ROUTE_COLS][]const u8{
+        rt.src.label(),
+        if (rt.dst == .none) "" else rt.dst.label(),
+        if (rt.dst == .none) "" else std.fmt.bufPrint(buf[4..16], "{s}{d}", .{
+            @as([]const u8, if (rt.amount > 0) "+" else ""),
+            rt.amount,
+        }) catch "?",
+        shortRouteCurve(rt.curve),
+    };
+    for (texts, 0..) |t, i|
+        dmodCell(c, st, row, @intCast(i), x + MOD_RTE_X[i], y, MOD_RTE_W[i], t, live);
+    // THE TARGET COLUMN is DERIVED and never editable (§6.2): `pw_1`
+    // against `pw_all` misreads at a glance, and the matrix is exactly
+    // where that mistake gets made. It goes first when width runs out.
+    if (x + 38 + 11 < w) {
+        const tgt = rt.dst.target();
+        c.putRepeat(x + 38, y, @min(w -| (x + 38), 12), ' ', theme.text_dim, theme.bg);
+        c.putStr(x + 38, y, tgt, theme.text_dim, theme.bg);
+    }
+}
+
+/// THE RESOLUTION PANEL — §4.3 made visible, pinned at the bottom so it
+/// is readable while a knob is under your hand. Rows appear only for
+/// parameters something is actually contributing to.
+fn drawDustRes(
+    c: *TextCanvas,
+    st: *const hud.State,
+    p: *const dustm.Patch,
+    top: usize,
+    w: usize,
+    buf: []u8,
+) void {
+    const x = DETAIL_X;
+    var rows: [MOD_RES_MAX]dustm.ResRow = undefined;
+    const n = modResRows(p, &rows);
+    const live = st.dust_res_live;
+    c.putStr(x, top, "RESOLUTION", theme.chan_hdr, theme.bg);
+    for ([_][]const u8{ "BASE", "HELD", "MOD", "FINAL" }, 0..) |t, i| {
+        const cx = x + 12 + i * 6;
+        if (cx + t.len < w) c.putStr(cx, top, t, theme.chan_hdr, theme.bg);
+    }
+    if (x + 37 + 4 < w)
+        c.putStr(x + 37, top, if (live) "FROM" else "(nothing sounding)", theme.text_dim, theme.bg);
+    if (n == 0) {
+        c.putStr(x + 12, top, "                        ", theme.text_dim, theme.bg);
+        c.putStr(x + 12, top, "- no table and no route is moving anything yet", theme.text_dim, theme.bg);
+        return;
+    }
+    for (rows[0..n], 0..) |rr, i| {
+        const y = top + 1 + i;
+        if (y >= c.h -| 3) break;
+        var v = st.dust_res[@intFromEnum(rr)];
+        // THE BASE IS THE PATCH'S OWN, always: it is a fact of the file,
+        // not of the run, so the panel can show it before a note has
+        // ever played (and the other three columns say `-` until one has)
+        v.base = resBase(p, rr);
+        c.putStr(x + 1, y, rr.label(), theme.text, theme.bg);
+        // A REGISTER READS HEX, a quantity decimal (the house rule): the
+        // pitch row is CENTS and reads decimal; everything else here is
+        // a register value and reads hex.
+        const hex = rr != .cents;
+        const cells = [4]i32{ v.base, v.held, v.mod, v.final };
+        for (cells, 0..) |raw, k| {
+            const cx = x + 12 + k * 6;
+            if (cx + 5 >= w) break;
+            const text: []const u8 = if (!live)
+                (if (k == 0) fmtRes(buf, raw, hex, false) else "-")
+            else if (k == 2)
+                fmtRes(buf, raw, hex, true) // the MOD column is signed
+            else
+                fmtRes(buf, raw, hex, false);
+            const col = if (k == 3) theme.accent_hot else if (k == 2 and raw != 0)
+                theme.note_col
+            else
+                theme.text;
+            c.putRepeat(cx, y, 5, ' ', col, theme.bg);
+            c.putStr(cx, y, text[0..@min(text.len, 5)], col, theme.bg);
+        }
+        // ... and WHO did it: the step that wrote the held value, then
+        // every route that is adding to it
+        if (x + 37 < w) {
+            var fb: [64]u8 = undefined;
+            const from = resFrom(p, rr, v.from, &fb);
+            c.putRepeat(x + 37, y, w -| (x + 37), ' ', theme.text_dim, theme.bg);
+            c.putStr(x + 37, y, from[0..@min(from.len, w -| (x + 37))], theme.text_dim, theme.bg);
+        }
+    }
+}
+
+/// A resolution row's BASE, straight off the patch (§4.3 rule 1: the
+/// held value is SEEDED from here at note-on).
+fn resBase(p: *const dustm.Patch, rr: dustm.ResRow) i16 {
+    return switch (rr) {
+        .pw => @intCast(@min(p.pw[0], 4095)),
+        .cutoff => @intCast(@min(p.filter_base.cutoff, 2047)),
+        .res => p.filter_base.resonance,
+        .cents => p.detune_cents[0],
+        .vol => p.volume,
+        .adsr_a => @intCast((p.adsr[0] >> 12) & 0xF),
+        .adsr_d => @intCast((p.adsr[0] >> 8) & 0xF),
+        .adsr_s => @intCast((p.adsr[0] >> 4) & 0xF),
+        .adsr_r => @intCast(p.adsr[0] & 0xF),
+    };
+}
+
+fn fmtRes(buf: []u8, v: i32, hex: bool, signed: bool) []const u8 {
+    if (hex) {
+        if (v < 0) return std.fmt.bufPrint(buf[64..], "-{X:0>3}", .{@abs(v)}) catch "?";
+        return std.fmt.bufPrint(buf[64..], "{s}{X:0>3}", .{
+            @as([]const u8, if (signed and v > 0) "+" else ""),
+            @as(u32, @intCast(v)),
+        }) catch "?";
+    }
+    return std.fmt.bufPrint(buf[64..], "{s}{d}", .{
+        @as([]const u8, if (signed and v > 0) "+" else ""),
+        v,
+    }) catch "?";
+}
+
+/// The `from` column: the step that set the held value, plus every
+/// route contributing to this row. "pulse 0B + lfo_a" is the sentence
+/// the panel exists to write.
+fn resFrom(p: *const dustm.Patch, rr: dustm.ResRow, from: u16, buf: []u8) []const u8 {
+    var n: usize = 0;
+    if (from > 0) {
+        if (rr.table()) |tb| {
+            const nm: []const u8 = switch (tb) {
+                .wave => "wave",
+                .pitch => "pitch",
+                .pulse => "pulse",
+                .filter => "filter",
+            };
+            const s = std.fmt.bufPrint(buf[n..], "{s} {X:0>2}", .{ nm, from - 1 }) catch "";
+            n += s.len;
+        }
+    }
+    for (p.routes) |rt| {
+        if (!rt.live() or !rr.wants(rt.dst)) continue;
+        const s = std.fmt.bufPrint(buf[n..], "{s}{s}", .{
+            @as([]const u8, if (n > 0) " + " else ""),
+            rt.src.label(),
+        }) catch break;
+        n += s.len;
+    }
+    if (n == 0) return "the patch";
+    return buf[0..n];
 }
 
 /// THE TABLES FACE.

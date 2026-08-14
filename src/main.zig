@@ -797,7 +797,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             page_set = true;
             i += 1;
         } else if (std.mem.eql(u8, a, "--fx-list")) {
-            if (i + 1 >= args.len) return usageError("--fx-list <letters|s|vol|duet|sw|swnote|swins|swvib>");
+            if (i + 1 >= args.len) return usageError("--fx-list <letters|s|vol|duet|sw|swnote|swins|swvib|modsrc|moddst>");
             const fl = args[i + 1];
             start_fx = if (std.mem.eql(u8, fl, "letters"))
                 .it_fx
@@ -815,9 +815,20 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 .note_vib
             else if (std.mem.eql(u8, fl, "duet"))
                 .duet // M33: DUET's own four, off either dialect's list
+            // XIII.c — DUST's two mod vocabularies. They open on the D##
+            // editor, not the grid, so the twin lands on the INSTRUMENTS
+            // page (the list is what the twin is for; the page under it
+            // is where the key actually lives).
+            else if (std.mem.eql(u8, fl, "modsrc"))
+                .dust_src
+            else if (std.mem.eql(u8, fl, "moddst"))
+                .dust_dst
             else
-                return usageError("--fx-list <letters|s|vol|duet|sw|swnote|swins|swvib>");
-            start_page = .pattern; // the picker lives over the grid
+                return usageError("--fx-list <letters|s|vol|duet|sw|swnote|swins|swvib|modsrc|moddst>");
+            start_page = if (start_fx.? == .dust_src or start_fx.? == .dust_dst)
+                .instruments // DUST's two open over the D## editor
+            else
+                .pattern; // every other list lives over the grid
             page_set = true;
             i += 1;
         } else if (std.mem.eql(u8, a, "--import-src")) {
@@ -2524,6 +2535,7 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\  --fx-list <l>        boot with THE FX PICKER up (implies --page fx):
         \\                       letters|s|vol (IT) - sw|swnote|swins|swvib (SW)
         \\                       duet (DUET's own four sends, a-d)
+        \\                       modsrc|moddst (DUST's mod matrix, over the D##)
         \\  --import-src <m>     boot with THE IMPORT's picker up over that
         \\                       .swm/.sws/.swt/.swq's bank - or an .it's
         \\                       samples (implies --page ins)
@@ -3847,6 +3859,29 @@ fn runBench(allocator: std.mem.Allocator) !void {
         drack.enabled.store(true, .release);
         drack.slots[0].pushNoteOn(61, 1);
         Stage.line("DUST: 1 slot (3 voices)", Dust.run(drack, frames_total, &buf), frames_total);
+        // XIII.c — THE RESOLVER, WORKING: the same slot with every LFO
+        // running and all eight routes live, at the control clock's
+        // default 1 kHz. The number to read it against is the row above:
+        // what the modulation costs is the difference, and it is small
+        // because reSID dwarfs the control maths (§4.1).
+        {
+            for (&bank[0].lfos, 0..) |*l, i| l.* = .{
+                .shape = @enumFromInt(@as(u4, @intCast(1 + i))),
+                .rate = 3.0 + @as(f32, @floatFromInt(i)),
+            };
+            const dsts = [_]dustm.ModDest{
+                .pw_all,   .cutoff,        .detune_all,    .resonance,
+                .adsr_r,   .master_vol,    .scan_rate_wave, .freq_1,
+            };
+            for (&bank[0].routes, 0..) |*rt, i| rt.* = .{
+                .src = @enumFromInt(@as(u5, @intCast(i % 6))),
+                .dst = dsts[i],
+                .amount = dsts[i].defaultAmount(),
+            };
+            drack.slots[0].pushNoteOn(61, 1);
+            Stage.line("DUST: 1 slot + 8 live routes", Dust.run(drack, frames_total, &buf), frames_total);
+            bank[0] = dustm.defaultPatch();
+        }
         for (1..sidrig.MAX_DUST) |i| {
             try drack.arm(i, &bank, 0, .interpolate);
             drack.slots[i].pushNoteOn(@intCast(49 + i * 4), 1);
@@ -8564,6 +8599,54 @@ fn dustApply(sess: *Session, st: *hud.State, out: *const dustm.Patch, what: dust
             );
             dustTableRestore(live, tb, a);
         },
+        // XIII.c — one whole modulator per record. Each of the three is
+        // a small fixed struct the audio thread reads field by field, so
+        // the store is a plain assignment and the blob is the object.
+        .lfo => |i| {
+            if (i >= dustm.LFOS) return;
+            const b = std.mem.asBytes(&live.lfos[i]);
+            @memcpy(before_buf[0..b.len], b);
+            const a = std.mem.asBytes(&out.lfos[i]);
+            @memcpy(after_buf[0..a.len], a);
+            if (scope) |sc| sess.undo.push(
+                sc,
+                .{ .du_lfo = i },
+                .{ .blob = before_buf[0..b.len] },
+                .{ .blob = after_buf[0..a.len] },
+                undoRun(st),
+            );
+            live.lfos[i] = out.lfos[i];
+        },
+        .env => |i| {
+            if (i >= dustm.MOD_ENVS) return;
+            const b = std.mem.asBytes(&live.mod_envs[i]);
+            @memcpy(before_buf[0..b.len], b);
+            const a = std.mem.asBytes(&out.mod_envs[i]);
+            @memcpy(after_buf[0..a.len], a);
+            if (scope) |sc| sess.undo.push(
+                sc,
+                .{ .du_env = i },
+                .{ .blob = before_buf[0..b.len] },
+                .{ .blob = after_buf[0..a.len] },
+                undoRun(st),
+            );
+            live.mod_envs[i] = out.mod_envs[i];
+        },
+        .route => |i| {
+            if (i >= dustm.MOD_ROUTES) return;
+            const b = std.mem.asBytes(&live.routes[i]);
+            @memcpy(before_buf[0..b.len], b);
+            const a = std.mem.asBytes(&out.routes[i]);
+            @memcpy(after_buf[0..a.len], a);
+            if (scope) |sc| sess.undo.push(
+                sc,
+                .{ .du_route = i },
+                .{ .blob = before_buf[0..b.len] },
+                .{ .blob = after_buf[0..a.len] },
+                undoRun(st),
+            );
+            live.routes[i] = out.routes[i];
+        },
     }
     st.dirty = true;
 }
@@ -8643,6 +8726,14 @@ fn dustEditNav(sess: *Session, st: *hud.State, k: anytype) bool {
                 _ = dustedit.moveVert(&st.dust_ed, patch, 1); // step into the face
                 return true;
             }
+            // XIII.c — THE PICKER IS THE TEACHER (§6.1): ten sources and
+            // twenty-two destinations are a vocabulary, so ENTER opens
+            // the list with a line per entry. SHIFT+arrows still cycle
+            // them in place, which is the speed road.
+            if (dustedit.pickAt(&st.dust_ed)) |what| {
+                fxPickShow(st, if (what == .src) .dust_src else .dust_dst, dustedit.pickCur(patch, &st.dust_ed));
+                return true;
+            }
             return dustAct(sess, st, &dust_scratch, dustedit.command(&st.dust_ed, patch, &dust_scratch, .insert_below));
         },
         // s80's sentence, one editor over: ENTER inserts BELOW,
@@ -8657,6 +8748,8 @@ fn dustEditNav(sess: *Session, st: *hud.State, k: anytype) bool {
         .Home => {
             st.dust_ed.row = 0;
             st.dust_ed.cur = 0;
+            st.dust_ed.mod_row = 0;
+            st.dust_ed.mod_col = 0;
             dustedit.refocus(&st.dust_ed, patch);
         },
         else => return false,
@@ -10644,6 +10737,48 @@ fn applyUndoRecord(
                     st.dust_ed.zone = .steps;
                     st.dust_ed.row = @min(st.dust_ed.row, dustedit.appendRow(patch, tb));
                 },
+                // XIII.c: the three modulators, each restored whole into
+                // the LIVE patch — and the cursor walks to what moved,
+                // so `^Z` is something you can SEE as well as hear.
+                .du_lfo => |i| {
+                    const bytes = switch (v) {
+                        .blob => |b| b,
+                        else => return,
+                    };
+                    if (i >= dustm.LFOS) return;
+                    const dst = std.mem.asBytes(&patch.lfos[i]);
+                    if (bytes.len != dst.len) return;
+                    @memcpy(dst, bytes);
+                    st.dust_ed.face = .mod;
+                    st.dust_ed.zone = .steps;
+                    st.dust_ed.mod_row = dustedit.modRowOf(.lfo, i);
+                },
+                .du_env => |i| {
+                    const bytes = switch (v) {
+                        .blob => |b| b,
+                        else => return,
+                    };
+                    if (i >= dustm.MOD_ENVS) return;
+                    const dst = std.mem.asBytes(&patch.mod_envs[i]);
+                    if (bytes.len != dst.len) return;
+                    @memcpy(dst, bytes);
+                    st.dust_ed.face = .mod;
+                    st.dust_ed.zone = .steps;
+                    st.dust_ed.mod_row = dustedit.modRowOf(.env, i);
+                },
+                .du_route => |i| {
+                    const bytes = switch (v) {
+                        .blob => |b| b,
+                        else => return,
+                    };
+                    if (i >= dustm.MOD_ROUTES) return;
+                    const dst = std.mem.asBytes(&patch.routes[i]);
+                    if (bytes.len != dst.len) return;
+                    @memcpy(dst, bytes);
+                    st.dust_ed.face = .mod;
+                    st.dust_ed.zone = .steps;
+                    st.dust_ed.mod_row = dustedit.modRowOf(.route, i);
+                },
                 else => return,
             }
             st.dirty = true;
@@ -11305,6 +11440,28 @@ fn fxPickCommit(
     e: fxpick.Entry,
 ) void {
     var buf: [96]u8 = undefined;
+    // XIII.c — DUST'S TWO LISTS address an ENUM, not a pattern cell, so
+    // they fork before the target is even asked for. The commit goes
+    // through `dustedit.applyPick`, which is the same store a typed
+    // digit uses: one record, one receipt, one seeded amount.
+    if (fxpick.isDust(st.fxpick.kind)) {
+        const patch = dustTarget(sess, st) orelse return;
+        const act = dustedit.applyPick(&st.dust_ed, patch, &dust_scratch, e.code);
+        _ = dustAct(sess, st, &dust_scratch, act);
+        const rt = &patch.routes[@min(
+            dustedit.modAt(st.dust_ed.mod_row, 0).idx,
+            dustm.MOD_ROUTES - 1,
+        )];
+        st.setStatus(std.fmt.bufPrint(&buf, "{s}: {s}{s}", .{
+            e.name,
+            e.desc,
+            if (st.fxpick.kind == .dust_dst and rt.dst != .none)
+                std.fmt.bufPrint(buf[64..], " ({d} {s})", .{ rt.amount, rt.dst.unit() }) catch ""
+            else
+                "",
+        }) catch e.name);
+        return;
+    }
     const tgt = editTarget(st, sess);
     // M33: which units were bypassed BEFORE this pick, so the receipt
     // can say that placing the cell armed one (`armSendUnit` sets its
@@ -13955,6 +14112,8 @@ fn syncDustToState(st: *hud.State, sess: *const Session) void {
     st.dust_writes = 0;
     st.dust_steps = 0;
     st.dust_peak_writes = 0;
+    st.dust_res = @splat(.{});
+    st.dust_res_live = false;
     const rack = sess.dust orelse return;
     const slot = st.dust_slot;
     if (slot >= sidrig.MAX_DUST or !rack.on[slot]) return;
@@ -13965,6 +14124,14 @@ fn syncDustToState(st: *hud.State, sess: *const Session) void {
     st.dust_writes = rack.writes_pub[slot].load(.monotonic);
     st.dust_steps = rack.steps_pub[slot].load(.monotonic);
     st.dust_peak_writes = rack.peak_writes_pub[slot].load(.monotonic);
+    // THE RESOLUTION PANEL (XIII.c, §6.2): the three layers and what came
+    // out, read off the audio thread's own publication once a FRAME —
+    // display decimation is a UI fact, not a control-rate one.
+    for (0..dustm.N_RES) |i| {
+        const rr: dustm.ResRow = @enumFromInt(@as(u8, @intCast(i)));
+        st.dust_res[i] = rack.slots[slot].resRow(rr);
+    }
+    st.dust_res_live = rack.slots[slot].resLive();
     // FOLLOW (§6.2, off by default): the cursor's own column rides its
     // playhead, which is how you watch a long table run
     if (st.dust_ed.follow and st.dust_ed.face == .tables) {
