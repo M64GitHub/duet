@@ -235,6 +235,9 @@ const RawPatch = struct {
     model: ?[]const u8 = null,
     control_hz: u16 = 1000,
     volume: u8 = 15,
+    /// XIII.e+ — the patch's own output level, 0..64 (64 = unity, and
+    /// exactly what an untouched patch says, so it is never written).
+    amp: u8 = 64,
     /// Per voice, all three: waveform base, pulse width, the AD/SR
     /// register pair packed AD<<8|SR, enable, detune in cents.
     wave_base: [3]u8 = @splat(0x20),
@@ -1053,6 +1056,7 @@ fn buildDustBank(raw: *const Raw, a: std.mem.Allocator) Error![]const dustm.Patc
         if (rp.model) |m| p.model = sidrig.Model.parse(m) orelse .mos6581;
         p.control_hz = std.math.clamp(rp.control_hz, 250, 4000);
         p.volume = @intCast(@min(rp.volume, 15));
+        p.amp = @min(rp.amp, dustm.AMP_MAX);
         p.wave_base = rp.wave_base;
         for (rp.pw, 0..) |v, i| p.pw[i] = @min(v, 4095);
         p.adsr = rp.adsr;
@@ -1722,6 +1726,7 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
             .model = if (p.model != .mos6581) p.model.name() else null,
             .control_hz = p.control_hz,
             .volume = p.volume,
+            .amp = p.amp,
             .wave_base = p.wave_base,
             .pw = p.pw,
             .adsr = p.adsr,

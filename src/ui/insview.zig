@@ -2150,6 +2150,11 @@ fn drawDustVoice(c: *TextCanvas, st: *const hud.State, p: *const dustm.Patch, w:
     c.putStr(x + 13, row0 + 1, "Hz", theme.text_dim, theme.bg);
     c.putStr(x + 34, row0 + 1, "VOL", theme.chan_hdr, theme.bg);
     dfield(c, st, p, .volume, x + 39, row0 + 1, 1, &buf, false);
+    // XIII.e+ — the patch's OWN level beside the chip's nibble. Two
+    // words apart because they are two different things, and the one
+    // on the right is the one the vol column drives.
+    c.putStr(x + 42, row0 + 1, "LEVEL", theme.chan_hdr, theme.bg);
+    dfield(c, st, p, .amp, x + 48, row0 + 1, 2, &buf, false);
 
     // ---- THE TOPOLOGY ROW: who the voices are, who owns the gate, and
     // what a note spends before it starts.
@@ -2794,6 +2799,7 @@ fn resBase(p: *const dustm.Patch, rr: dustm.ResRow, voice: usize) i16 {
         .adsr_d => @intCast((p.adsr[v] >> 8) & 0xF),
         .adsr_s => @intCast((p.adsr[v] >> 4) & 0xF),
         .adsr_r => @intCast(p.adsr[v] & 0xF),
+        .amp => p.amp,
     };
 }
 

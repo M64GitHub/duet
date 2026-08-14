@@ -307,10 +307,14 @@ three armed slots, one half of the letter each
 
 - **SYN1 — VELOCITY.** One note four times with `64 / 40 / 20 / 8` in
   the vol column, into a patch that leaves the VELOCITY BINDING exactly
-  as a fresh patch carries it (the chip's master volume, −15..0). Full
+  as a fresh patch carries it (the patch's own level, −64..0). Full
   velocity is arithmetically INERT, so the first note renders as though
-  the binding were not there; the RMS of the four is **1606 / 1237 /
-  522 / 202**, a decrescendo typed in a column.
+  the binding were not there, and the four step down. **Rows 25-28 are
+  the SWELL** — vol cells with NO note, walking the level back up under
+  the last one — which is the gesture that decided XIII.e+: driving
+  `$D418`'s four-bit nibble it was four hard DAC steps you could hear
+  as clicks (m64, s88), and driving the patch's own ramped `amp` it is
+  a crescendo that writes not one register.
 - **SYN2 — THE MACROS.** Two bindings with ranges of their own (M01
   walks the cutoff 0..1600, M02 the pulse width −1600..1750 through an
   `exp` curve), and the pattern only says how far between them it is:

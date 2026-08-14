@@ -303,6 +303,10 @@ pub const MACRO_MAX: u8 = 127;
 /// An empty vol column IS full velocity (§5.2), which is what makes the
 /// binding below arithmetically inert on a file that never types one.
 pub const VEL_MAX: u8 = 64;
+/// THE PATCH'S OWN LEVEL, full scale. The same 0..64 the vol column
+/// counts in, deliberately: velocity's whole span reaches from silence
+/// to unity with nothing to convert (m64, s88).
+pub const AMP_MAX: u8 = 64;
 /// What a macro reads before anything has been sent to it. Past
 /// `MACRO_MAX`, so it can never be confused with a value.
 pub const NOT_SENT: u8 = 0xFF;
@@ -539,14 +543,23 @@ pub const Bind = struct {
     }
 };
 
-/// THE VELOCITY BINDING as a fresh patch carries it (m64's ruling,
-/// s87): pointing at the chip's own master volume, spanning −15..0.
-/// Full velocity therefore offsets by EXACTLY ZERO — every pinned
-/// render stays byte-identical — and a quieter note is genuinely
-/// quieter, on the one level control a SID has that reaches all three
-/// voices and the filter together.
+/// THE VELOCITY BINDING as a fresh patch carries it: pointing at the
+/// patch's own level, spanning the whole of it (−64..0 on a base of
+/// 64, so velocity 0 is silence and velocity 64 is unity).
+///
+/// **IT USED TO POINT AT `master_vol` AND THAT WAS AUDIBLY WRONG**
+/// (m64, s88, playing the letter he had just ruled on): $D418 is four
+/// bits, so a velocity could only ever land on one of sixteen steps —
+/// and every one of those steps is a DAC jump you can HEAR as a click,
+/// which is a fine thing to have when you want it and a terrible thing
+/// to put under every note. `amp` is ours, 64 steps wide, ramped over
+/// a millisecond. The chip's nibble is still a destination for anyone
+/// who wants that sound on purpose.
+///
+/// Full velocity offsets by EXACTLY ZERO either way, which is what
+/// keeps a file with no vol column rendering as it always did.
 pub fn defaultVelBind() Bind {
-    return .{ .dest = .master_vol, .min = -@as(i16, 15), .max = 0 };
+    return .{ .dest = .amp, .min = -@as(i16, AMP_MAX), .max = 0 };
 }
 
 /// WHERE A ROUTE WRITES. `none` is an empty row, and it is the default
@@ -590,6 +603,14 @@ pub const ModDest = enum(u6) {
     grain_spread,
     sync_gate,
     ring_gate,
+    /// XIII.e+ — THE PATCH'S OWN LEVEL, and the one destination on this
+    /// list that is not a SID register at all: a gain we apply to the
+    /// slot's own signal before the mixer, in smooth steps of 1/64.
+    /// `master_vol` above is the chip's four-bit nibble and it CLICKS —
+    /// sixteen hard DAC steps, which is exactly what makes digi
+    /// playback possible on a 6581 and exactly what you do not want
+    /// under a velocity (m64, s88).
+    amp,
 
     pub fn label(self: ModDest) []const u8 {
         return switch (self) {
@@ -619,6 +640,7 @@ pub const ModDest = enum(u6) {
             .grain_spread => "grain_spread",
             .sync_gate => "sync_gate",
             .ring_gate => "ring_gate",
+            .amp => "amp",
         };
     }
 
@@ -641,6 +663,7 @@ pub const ModDest = enum(u6) {
             .master_vol => "the chip",
             .grain_rate, .grain_spread => "the grain clock",
             .sync_gate, .ring_gate => "all voices",
+            .amp => "the patch out",
         };
     }
 
@@ -658,6 +681,7 @@ pub const ModDest = enum(u6) {
             .grain_rate => "Hz on top of the dialed grain rate",
             .grain_spread => "% of the grain period the voices stand apart",
             .sync_gate, .ring_gate => "a switch: above 0 ON, below 0 OFF",
+            .amp => "level steps (0-64), 64 being the patch at full",
         };
     }
 
@@ -677,6 +701,7 @@ pub const ModDest = enum(u6) {
             .grain_rate => 20,
             .grain_spread => 20,
             .sync_gate, .ring_gate => 1,
+            .amp => 16,
         };
     }
 
@@ -693,6 +718,7 @@ pub const ModDest = enum(u6) {
             .grain_rate => 200,
             .grain_spread => 100,
             .sync_gate, .ring_gate => 1,
+            .amp => AMP_MAX,
         };
     }
 
@@ -709,6 +735,7 @@ pub const ModDest = enum(u6) {
             .grain_rate => 10,
             .grain_spread => 10,
             .sync_gate, .ring_gate => 1,
+            .amp => 8,
         };
     }
 
@@ -727,11 +754,12 @@ pub const ModDest = enum(u6) {
             .adsr_r => "the release nibble - modulating it mid-decay stutters, deliberately",
             .scan_rate_wave, .scan_rate_pitch, .scan_rate_pulse, .scan_rate_filter => "this table's own clock, in % - a table that accelerates and stalls",
             .scan_jump_wave, .scan_jump_pulse => "jump the read position by whole steps",
-            .master_vol => "$D418's low nibble - audio rate here amplitude-modulates the chip",
+            .master_vol => "$D418's low nibble - 16 HARD steps: it CLICKS (see amp)",
             .grain_rate => "the grain engine's own clock, Hz - a crooked grain rhythm is a route, not a fifth table",
             .grain_spread => "how far apart the three voices' windows stand, % of the period - the cloud's density",
             .sync_gate => "forces every voice's SYNC bit on (positive) or off (negative) - hard sync, switched",
             .ring_gate => "forces every voice's RING bit on (positive) or off (negative) - ring mod, switched",
+            .amp => "the patch's own level before the mixer - smooth, no clicks",
         };
     }
 };
@@ -831,8 +859,22 @@ pub const Patch = struct {
     /// The filter the note STARTS from — XIII.b's filter table writes
     /// over the held state from here (§4.2's `filter_base`).
     filter_base: FilterBase = .{},
-    /// $D418's low nibble — the chip's master volume.
+    /// $D418's low nibble — the chip's master volume. FOUR BITS, and
+    /// writing it steps the DAC: sixteen hard jumps that CLICK, which
+    /// is a real SID sound (it is how digi playback works) and a bad
+    /// place to put a velocity. `amp` below is the smooth one.
     volume: u4 = 15,
+    /// THE PATCH'S OWN OUTPUT LEVEL, 0..64 (XIII.e+, m64's ask, s88) —
+    /// **ours, not the chip's**: a gain applied to the slot's signal
+    /// after its DC blocker and BEFORE the mixer strip, ramped over a
+    /// millisecond so nothing it does can click. It is what VELOCITY
+    /// drives by default, and it is a patch fact rather than a mix one
+    /// because it balances the BANK: two patches at the same fader
+    /// should be as loud as their author meant them to be.
+    ///
+    /// 64 is unity and it is exactly 1.0, so a patch nobody has turned
+    /// down does not multiply a single sample (`ampGain`).
+    amp: u8 = AMP_MAX,
 
     // ---- XIII.b: THE FOUR TABLES, each on its own clock ------------
     //
@@ -866,10 +908,10 @@ pub const Patch = struct {
     // does and §4.3 needs no exception for them.
 
     /// THE VELOCITY BINDING — where the vol column goes. Born pointing
-    /// at the master volume across −15..0, which is inert at full
+    /// at the patch's own level across −64..0, which is inert at full
     /// velocity (`defaultVelBind`): a file that never types a vol cell
     /// renders exactly as it did before this letter existed.
-    vel: Bind = .{ .dest = .master_vol, .min = -@as(i16, 15), .max = 0 },
+    vel: Bind = .{ .dest = .amp, .min = -@as(i16, AMP_MAX), .max = 0 },
     /// THE SIXTEEN `SFx` SLOTS. Born addressing nothing at all — a
     /// macro is what you bind, and an unbound one is not a knob that
     /// lies (A14's argument, §5.4's ranges).
@@ -1191,6 +1233,8 @@ pub const Mods = struct {
     /// and the wave table left it.
     sync: f32 = 0,
     ring: f32 = 0,
+    /// XIII.e+ — level steps on the patch's own gain, 64 being unity.
+    amp: f32 = 0,
 
     /// Is anything at all moving? (`emit`'s attribution and the panel's
     /// "live" tell both hang off this.)
@@ -1212,6 +1256,10 @@ pub const ResRow = enum(u8) {
     adsr_d,
     adsr_s,
     adsr_r,
+    /// XIII.e+ — the patch's own level, 0..64. It is on the panel for
+    /// the reason the panel exists: velocity lands here now, and a
+    /// number you cannot see moving is a number you cannot debug.
+    amp,
 
     pub fn label(self: ResRow) []const u8 {
         return switch (self) {
@@ -1224,6 +1272,7 @@ pub const ResRow = enum(u8) {
             .adsr_d => "DECAY",
             .adsr_s => "SUSTAIN",
             .adsr_r => "RELEASE",
+            .amp => "LEVEL",
         };
     }
 
@@ -1233,7 +1282,7 @@ pub const ResRow = enum(u8) {
     /// the chip's, so their row shows no voice at all).
     pub fn perVoice(self: ResRow) bool {
         return switch (self) {
-            .cutoff, .res, .vol => false,
+            .cutoff, .res, .vol, .amp => false,
             else => true,
         };
     }
@@ -1273,6 +1322,7 @@ pub const ResRow = enum(u8) {
             .adsr_d => d == .adsr_d,
             .adsr_s => d == .adsr_s,
             .adsr_r => d == .adsr_r,
+            .amp => d == .amp,
         };
     }
 };
@@ -2546,6 +2596,7 @@ pub const Slot = struct {
             .grain_spread => m.spread += v,
             .sync_gate => m.sync += v,
             .ring_gate => m.ring += v,
+            .amp => m.amp += v,
         }
     }
 
@@ -2751,6 +2802,30 @@ pub const Slot = struct {
         return @intCast(std.math.clamp(@as(i32, p.volume) + modI(self.mods.vol), 0, 15));
     }
 
+    /// XIII.e+ — THE PATCH'S OWN LEVEL as a gain, 0..1. The one "final"
+    /// value that is not a register: `dustrack` multiplies the slot's
+    /// signal by it after the DC blocker and before the strip, ramped,
+    /// so nothing it does can click the way $D418 does.
+    ///
+    /// **64 RETURNS EXACTLY 1.0**, which is what lets the rack skip the
+    /// multiply entirely on a patch nobody has turned down — the
+    /// born-unarmed law's own argument, one stage over.
+    pub fn ampGain(self: *const Slot) f32 {
+        const p = self.patch() orelse return 1.0;
+        const v = std.math.clamp(
+            @as(i32, p.amp) + modI(self.mods.amp),
+            0,
+            @as(i32, AMP_MAX),
+        );
+        return @as(f32, @floatFromInt(v)) / @as(f32, @floatFromInt(AMP_MAX));
+    }
+
+    /// The level as the RESOLUTION panel counts it (0..64), so the
+    /// panel can show velocity working in the units it is dialed in.
+    fn finalAmp(self: *const Slot, p: *const Patch) i32 {
+        return std.math.clamp(@as(i32, p.amp) + modI(self.mods.amp), 0, @as(i32, AMP_MAX));
+    }
+
     /// The ADSR pair with the four nibble routes applied. Writing ADSR
     /// mid-note does not retrigger the SID's envelope — it changes the
     /// rate the CURRENT stage runs at, which is why modulating release
@@ -2801,6 +2876,16 @@ pub const Slot = struct {
             .held = p.volume,
             .mod = clamp16(modI(self.mods.vol)),
             .final = self.finalVol(p),
+        });
+        // XIII.e+ — and the patch's OWN level, which is where velocity
+        // lands. There is no table for it, so held IS base: the layers
+        // this row shows are the patch's number and what the column
+        // (and any route) took off it.
+        self.setRes(.amp, 0, .{
+            .base = p.amp,
+            .held = p.amp,
+            .mod = clamp16(modI(self.mods.amp)),
+            .final = clamp16(self.finalAmp(p)),
         });
         // ... and everything the SID has three of, three times: a route
         // aimed at ONE voice has to be visible on that voice's row.
@@ -4856,31 +4941,36 @@ test "dialect: velocity is inert at full and audible below it" {
     var cap = Cap{};
     var s = testSlot(&cap, &bank);
 
-    // the binding a fresh patch carries: master volume, -15..0
-    try t.expectEqual(ModDest.master_vol, bank[0].vel.dest);
+    // the binding a fresh patch carries: the patch's OWN level, whole
+    try t.expectEqual(ModDest.amp, bank[0].vel.dest);
     try t.expect(bank[0].vel.live());
 
-    // NO vol column at all == full velocity == the volume nibble the
-    // patch dialed, untouched. This is the law the corpus renders hold.
+    // NO vol column at all == full velocity == unity, EXACTLY — which
+    // is the law the corpus renders hold, and the reason the rack can
+    // skip the multiply.
     s.row(.{ .note = 61, .ins = 1 });
-    try t.expectEqual(@as(u8, 15), cap.regs[24] & 0x0F);
+    try t.expectEqual(@as(f32, 1.0), s.ampGain());
     try t.expectEqual(@as(u8, VEL_MAX), s.vel);
+    // the CHIP's own volume is untouched by any of it
+    try t.expectEqual(@as(u8, 15), cap.regs[24] & 0x0F);
 
-    // half velocity takes half the range with it
+    // half velocity takes half the level with it
     s.row(.{ .note = 61, .vel = 32 });
-    try t.expectEqual(@as(u8, 7), cap.regs[24] & 0x0F); // 15 - 15*0.5 = 7.5 -> 7
-    // ... and zero is silence, on the one level control the chip has
+    try t.expectApproxEqAbs(@as(f32, 0.5), s.ampGain(), 0.001);
+    // ... and zero is silence
     s.row(.{ .note = 61, .vel = 0 });
-    try t.expectEqual(@as(u8, 0), cap.regs[24] & 0x0F);
+    try t.expectEqual(@as(f32, 0), s.ampGain());
     // an EXPLICIT 64 is the same as no cell at all
     s.row(.{ .note = 61, .vel = 64 });
-    try t.expectEqual(@as(u8, 15), cap.regs[24] & 0x0F);
+    try t.expectEqual(@as(f32, 1.0), s.ampGain());
 
     // and a note with no vol column after a quiet one is FULL again:
     // velocity is the note's own, not a channel level that persists
     s.row(.{ .note = 61, .vel = 10 });
-    try t.expect(cap.regs[24] & 0x0F < 5);
+    try t.expect(s.ampGain() < 0.2);
     s.row(.{ .note = 61 });
+    try t.expectEqual(@as(f32, 1.0), s.ampGain());
+    // through all of it the chip's nibble never moved
     try t.expectEqual(@as(u8, 15), cap.regs[24] & 0x0F);
 }
 
@@ -5100,4 +5190,76 @@ test "dialect: a binding maps its range through its curve" {
     // and a range of nothing is not live at all
     try t.expect(!(Bind{ .dest = .cutoff }).live());
     try t.expect(!(Bind{ .min = 100, .max = 900 }).live());
+}
+
+// --------------------------------------------------- XIII.e+ THE LEVEL
+//
+// m64, s88, playing the letter he had just ruled on: *"The volume (VEL)
+// routing to the SID volume. This makes hard clicks when manipulating."*
+// He was right and the fix is his own: velocity drives a level of OUR
+// OWN now — 0..64, before the mixer, ramped in `dustrack` — and $D418's
+// four-bit nibble stays a destination for anyone who wants that sound
+// deliberately.
+
+test "level: velocity moves OUR gain and puts NOTHING on the wire" {
+    var bank: [PATCHES]Patch = @splat(defaultPatch());
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+
+    // the binding a fresh patch carries, after s88
+    try t.expectEqual(ModDest.amp, bank[0].vel.dest);
+    try t.expectEqual(@as(i16, -@as(i16, AMP_MAX)), bank[0].vel.min);
+
+    // FULL velocity is exactly unity, and exactly 1.0 — which is what
+    // lets the rack skip the multiply and keeps every render that never
+    // turned it down byte-identical
+    s.row(.{ .note = 61, .ins = 1 });
+    try t.expectEqual(@as(f32, 1.0), s.ampGain());
+
+    // A SWELL MID-NOTE: a vol cell with no note, the exact gesture that
+    // clicked. It moves our gain and writes not one register.
+    cap.n = 0;
+    s.row(.{ .vel = 20 });
+    try t.expectEqual(@as(usize, 0), cap.n);
+    try t.expectApproxEqAbs(@as(f32, 20.0 / 64.0), s.ampGain(), 0.001);
+    s.row(.{ .vel = 0 });
+    try t.expectEqual(@as(f32, 0), s.ampGain()); // silence, and still no write
+    try t.expectEqual(@as(usize, 0), cap.n);
+
+    // ... AND POINTED AT THE CHIP'S NIBBLE IT IS A DAC STEP, which is
+    // what it sounded like. The destination is still there on purpose:
+    // stepping $D418 is a real SID sound (it is how digi works), it is
+    // just a terrible place to put every note's dynamic.
+    bank[0].vel = .{ .dest = .master_vol, .min = -15, .max = 0 };
+    var cap2 = Cap{};
+    var s2 = testSlot(&cap2, &bank);
+    s2.row(.{ .note = 61, .ins = 1 });
+    cap2.n = 0;
+    s2.row(.{ .vel = 20 });
+    try t.expect(cap2.count(24) > 0); // $D418, hard, mid-note
+    try t.expectEqual(@as(f32, 1.0), s2.ampGain()); // and our gain untouched
+}
+
+test "level: the patch's own level scales it, and a route reaches it" {
+    var bank: [PATCHES]Patch = @splat(defaultPatch());
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+
+    // a patch turned down balances the BANK, and velocity rides on it
+    bank[0].amp = 32;
+    s.row(.{ .note = 61, .ins = 1 });
+    try t.expectApproxEqAbs(@as(f32, 0.5), s.ampGain(), 0.001);
+    s.row(.{ .vel = 32 }); // half of a half
+    try t.expectApproxEqAbs(@as(f32, 0.0), s.ampGain(), 0.001);
+
+    // and it is a mod destination like any other: a tremolo is a route
+    bank[0] = defaultPatch();
+    bank[0].vel = .{};
+    bank[0].amp = 40;
+    bank[0].routes[0] = .{ .src = .note, .dst = .amp, .amount = 24 };
+    var cap2 = Cap{};
+    var s2 = testSlot(&cap2, &bank);
+    s2.row(.{ .note = 100, .ins = 1 }); // `note` reads +0.81 up here
+    try t.expect(s2.ampGain() > 40.0 / 64.0);
+    try t.expect(s2.ampGain() <= 1.0); // and it rails at unity
 }

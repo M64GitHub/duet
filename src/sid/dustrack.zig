@@ -99,6 +99,12 @@ pub const DustRack = struct {
     fader_on: [MAX]bool = @splat(false),
     fader_tgt: [MAX]f32 = @splat(1.0),
     ramp: [MAX]dsp.GainRamp = @splat(.{}),
+    /// XIII.e+ — THE PATCH'S OWN LEVEL, ramped. It is not a strip stage
+    /// (the strip is the console's; this is the instrument's), so it
+    /// has its own ramp and it sits BEFORE the strip — but it borrows
+    /// the fader's millisecond, because the reason both exist is the
+    /// same: a gain that jumps is a click.
+    amp_ramp: [MAX]dsp.GainRamp = @splat(.{}),
     /// MONO, between the slot's render and the pan-add — a SYN strip is
     /// a mono source placed in the room, the chip strip's own model.
     eq: [MAX]dsp.Eq3 = @splat(.{}),
@@ -227,6 +233,10 @@ pub const DustRack = struct {
         };
         self.dc[slot].config(self.sample_rate);
         self.dc[slot].reset();
+        // XIII.e+ — a fresh instance starts at the level the patch
+        // says, not at the one the last patch in this slot left behind:
+        // an arm is not a fade-in.
+        self.amp_ramp[slot].snap(self.slots[slot].ampGain());
         self.on[slot] = true;
     }
 
@@ -237,6 +247,7 @@ pub const DustRack = struct {
         if (self.sids[slot]) |*s| s.deinit();
         self.sids[slot] = null;
         self.slots[slot] = .{};
+        self.amp_ramp[slot].snap(1.0);
         self.peak_pub[slot].store(0, .monotonic);
         self.env_pub[slot].store(0, .monotonic);
         self.writes_pub[slot].store(0, .monotonic);
@@ -345,6 +356,34 @@ pub const DustRack = struct {
                 for (self.tmp[0..n], 0..) |smp, i|
                     f[i] = @as(f32, @floatFromInt(smp)) * (GAIN / 32768.0);
                 self.dc[s].process(f);
+                // XIII.e+ — THE PATCH'S OWN LEVEL, and the whole reason
+                // it exists: velocity used to drive $D418's four-bit
+                // nibble, which is sixteen hard DAC steps and every one
+                // of them audible as a CLICK (m64, s88 — playing the
+                // letter he had just ruled on). This is ours: 0..64,
+                // smooth, ramped over a millisecond, and applied AFTER
+                // the DC blocker so there is no offset for a moving
+                // gain to turn into a thump.
+                //
+                // A patch at full level returns EXACTLY 1.0 and the
+                // ramp is already sitting there, so the branch is not
+                // taken at all — which is what keeps every render that
+                // never turned it down byte-identical.
+                const amp = self.slots[s].ampGain();
+                if (amp != 1.0 or self.amp_ramp[s].cur != 1.0) {
+                    const ramp_frames: f32 =
+                        @floatFromInt(@max(self.sample_rate / 1000, 1));
+                    const d = (amp - self.amp_ramp[s].cur) / ramp_frames;
+                    var ag = self.amp_ramp[s].cur;
+                    for (f) |*v| {
+                        if (ag != amp) {
+                            ag += d;
+                            if ((d > 0 and ag > amp) or (d < 0 and ag < amp)) ag = amp;
+                        }
+                        v.* *= ag;
+                    }
+                    self.amp_ramp[s].cur = ag;
+                }
                 // THE STRIP (XIII.b+), in the chip strip's own order —
                 // EQ mono, then the fader ramped per frame, both in
                 // place on `f`. Every stage is born bypassed, and a

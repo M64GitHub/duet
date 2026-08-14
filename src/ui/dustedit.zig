@@ -78,6 +78,7 @@ pub const Field = enum {
     model,
     control_hz,
     volume,
+    amp,
     // the three-voice grid, column-major per row
     wave1,
     wave2,
@@ -155,6 +156,10 @@ pub const FIELDS = [_]Slot{
 
     .{ .f = .control_hz, .row = 1, .col = 0, .kind = .dec, .min = 250, .max = 4000, .coarse = 250 },
     .{ .f = .volume, .row = 1, .col = 1, .kind = .hex, .max = 15, .nibbles = 1, .coarse = 4 },
+    // XIII.e+ — THE PATCH'S OWN LEVEL, beside the chip's nibble on
+    // purpose: they are two different things one word away from each
+    // other, and the hint line says which is which.
+    .{ .f = .amp, .row = 1, .col = 2, .kind = .dec, .max = dust.AMP_MAX, .coarse = 8 },
 
     // XIII.d — THE TOPOLOGY ROW: who the three voices are, who owns the
     // gate, and what the note spends before it starts.
@@ -222,6 +227,7 @@ pub fn value(p: *const Patch, f: Field) i32 {
         .model => @intFromEnum(p.model),
         .control_hz => p.control_hz,
         .volume => p.volume,
+        .amp => p.amp,
         .wave1, .wave2, .wave3 => p.wave_base[f.voice().?],
         .pw1, .pw2, .pw3 => p.pw[f.voice().?],
         .adsr1, .adsr2, .adsr3 => p.adsr[f.voice().?],
@@ -263,6 +269,7 @@ pub fn store(p: *Patch, f: Field, raw: i32) void {
         .model => p.model = @enumFromInt(@as(u1, @intCast(@min(v, 1)))),
         .control_hz => p.control_hz = @intCast(v),
         .volume => p.volume = @intCast(v),
+        .amp => p.amp = @intCast(v),
         .wave1, .wave2, .wave3 => p.wave_base[f.voice().?] = @intCast(v),
         .pw1, .pw2, .pw3 => p.pw[f.voice().?] = @intCast(v),
         .adsr1, .adsr2, .adsr3 => p.adsr[f.voice().?] = @intCast(v),
@@ -1858,7 +1865,8 @@ fn describeField(p: *const Patch, f: Field, buf: []u8) []const u8 {
             p.model.name(),
         }) catch "the patch's own chip model",
         .control_hz => "the CONTROL clock, Hz: how often modulation is resolved (250-4000)",
-        .volume => "$D418's low nibble - the chip's master volume, 0-F",
+        .volume => "$D418's low nibble, 0-F - the CHIP's volume, and it CLICKS when it moves (that is the digi trick)",
+        .amp => "THIS PATCH's own level, 0-64, before the mixer - smooth, ramped, and where VELOCITY lands",
         .wave1, .wave2, .wave3 => "this voice's $D404 waveform bits - the value a note STARTS from (bit 0, the gate, is never yours)",
         .pw1, .pw2, .pw3 => "this voice's pulse width, hex, 000-FFF ($D402/3) - 800 is a square",
         .adsr1, .adsr2, .adsr3 => "attack decay sustain release, one nibble each ($D405/6)",
@@ -2825,9 +2833,10 @@ test "dustedit: the MACRO face is seventeen rows of one object" {
     var ed = Editor{ .face = .macro, .zone = .steps };
     try t.expectEqual(@as(u8, 17), MACRO_ROWS);
 
-    // ROW 0 IS VELOCITY'S, and it is the binding a fresh patch carries
-    try t.expectEqual(dust.ModDest.master_vol, bindAt(&p, 0).dest);
-    try t.expectEqual(@as(i16, -15), bindAt(&p, 0).min);
+    // ROW 0 IS VELOCITY'S, and it is the binding a fresh patch carries:
+    // the patch's OWN level (s88 — the chip's nibble clicked)
+    try t.expectEqual(dust.ModDest.amp, bindAt(&p, 0).dest);
+    try t.expectEqual(@as(i16, -@as(i16, dust.AMP_MAX)), bindAt(&p, 0).min);
     try t.expectEqual(@as(i16, 0), bindAt(&p, 0).max);
     // ... and rows 1.. are the sixteen `SFx` slots, born addressing
     // nothing (a macro is what you bind; an unbound one is not a knob

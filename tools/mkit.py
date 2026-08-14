@@ -607,6 +607,13 @@ def dust_dialect(path):
     # ---- velocity: one note, four dynamics ---------------------------
     for i, v in enumerate([64, 40, 20, 8]):
         p.set(i * 8, SYN1, note="C-4", ins=1, vol=v)
+    # ... and THE SWELL, which is the case that decides whether velocity
+    # is smooth: vol cells with NO note under the last one, walking the
+    # level back up. Driving $D418's four-bit nibble this reads as four
+    # hard DAC steps you can hear as clicks (m64, s88); driving the
+    # patch's own ramped level it is a crescendo.
+    for i, v in enumerate([16, 28, 44, 64]):
+        p.set(25 + i, SYN1, vol=v)
     p.set(31, SYN1, note="===")
 
     # ---- the macros: one held note, two of them swept ----------------
