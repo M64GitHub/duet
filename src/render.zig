@@ -249,6 +249,10 @@ pub fn addSwmSids(
 pub const Solo = union(enum) {
     chan: u8,
     chip: u8,
+    /// One DUST slot (XIII.b+) — a whole reSID, so it is a stem row of
+    /// its own, and every OTHER stem has to mute it or the mix would
+    /// carry the synth once per file instead of once.
+    syn: u8,
 };
 
 pub const Sink = enum { file, mem };
@@ -500,6 +504,11 @@ pub const Job = struct {
                 const d = try self.alloc.create(dustrack.DustRack);
                 self.dust = d;
                 d.* = dustrack.DustRack.init(spec.sample_rate);
+                // XIII.b+ — THE CONSOLE, offline (the I.4a lesson by
+                // name: an offline road missing what the live path has).
+                // `--bare` hands this job a virgin room, which is
+                // exactly the bypassed strip.
+                d.wireRoom(&self.room, &self.room_gen);
                 self.dust_bank = spec.dust_bank;
                 for (0..sidrig.MAX_DUST) |i| {
                     if (!r.dust[i].on) continue;
@@ -527,7 +536,21 @@ pub const Job = struct {
         if (spec.solo) |so| {
             const sd: u64 = if (self.p) |p| p.sid_mask else 0;
             const all: u64 = ~@as(u64, 0);
+            // XIII.b+ — DUST is on its own stem rows, so every OTHER
+            // row silences all four slots: a synth that played in every
+            // stem would be in the sum four times over. `.syn` below
+            // keeps exactly one.
+            if (self.dust) |d| d.mute.store(0b1111, .release);
             switch (so) {
+                .syn => |sl| {
+                    if (self.p) |p| {
+                        p.glance_mute.store(all & ~sd, .monotonic);
+                        _ = p.chan_setup_gen.fetchAdd(1, .release);
+                    }
+                    if (self.engine) |e| e.gate_mask.store(0xFFF, .release);
+                    if (self.dust) |d|
+                        d.mute.store(0b1111 & ~(@as(u8, 1) << @intCast(sl)), .release);
+                },
                 .chan => |c| {
                     if (self.p) |p| {
                         const keep = @as(u64, 1) << @intCast(c);

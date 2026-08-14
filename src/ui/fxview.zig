@@ -59,6 +59,7 @@ pub fn ctxOf(st: *const hud.State) fxedit.Ctx {
     return .{
         .it_channels = m.it_channels,
         .chips = m.chips,
+        .syn = m.syn, // XIII.b+: DUST's armed slots send too
         .has_module = m.has_module,
         .hop = m.hop,
         .face = faceOf(st),
@@ -114,6 +115,7 @@ fn stripName(ref: fxedit.Ref, buf: *[12]u8) []const u8 {
     return switch (ref) {
         .chan => |c| std.fmt.bufPrint(buf, "CH{d:0>2}", .{c + 1}) catch "CH",
         .chip => |c| std.fmt.bufPrint(buf, "SID{d}", .{c + 1}) catch "SID",
+        .syn => |s| std.fmt.bufPrint(buf, "SYN{d}", .{s + 1}) catch "SYN",
         .it_sum => "IT SUM",
         .ret, .unit => |u| fxedit.unitName(u),
     };
@@ -126,6 +128,7 @@ fn stripLevel(st: *const hud.State, ref: fxedit.Ref) f32 {
     return switch (ref) {
         .chan => |c| if (c < st.mix_ch_level.len) st.mix_ch_level[c] else 0,
         .chip => |c| st.mix_chip_level[c],
+        .syn => |s| st.mix_syn_level[s],
         .it_sum => st.mix_sum_level,
         .ret, .unit => 0,
     };
@@ -141,6 +144,9 @@ fn sendsOf(st: *const hud.State, ref: fxedit.Ref) [fx.N_UNITS]u8 {
     return switch (sref) {
         .chan => |c| fx.autoChan(&st.mix_auto, c, room),
         .chip => |c| fx.autoChip(&st.mix_auto, c, room),
+        // XIII.b+: a SYN column has no send letters yet (XIII.e), so
+        // the knob IS the whole truth on a DUST strip
+        .dust => room,
         .it_sum => room, // no column pours into the sum: nothing to write it
     };
 }
@@ -153,7 +159,7 @@ fn autoMask(st: *const hud.State, ref: fxedit.Ref) [fx.N_UNITS]bool {
     const over: [fx.N_UNITS]u8 = switch (sref) {
         .chan => |c| if (c < fx.AUTO_CHANNELS) st.mix_auto.chan[c] else @splat(fx.AUTO_NONE),
         .chip => |c| if (c < fx.AUTO_CHIPS) st.mix_auto.chip[c] else @splat(fx.AUTO_NONE),
-        .it_sum => @splat(fx.AUTO_NONE),
+        .dust, .it_sum => @splat(fx.AUTO_NONE),
     };
     for (over, 0..) |v, i| out[i] = v != fx.AUTO_NONE;
     return out;

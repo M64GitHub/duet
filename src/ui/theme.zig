@@ -283,6 +283,12 @@ pub const STRIP_PCM_LO = v3(0.05, 0.17, 0.45); // one note in the pattern
 pub const STRIP_PCM_HI = LOGO_ICE; // wall to wall
 pub const STRIP_SID_LO = v3(0.26, 0.11, 0.010); // ... and the SID half,
 pub const STRIP_SID_HI = v3(1.00, 0.74, 0.28); //     amber like its columns
+/// DUST's own third identity (XIII.b+). Its slots are whole SID chips,
+/// but on a console that shows SID1..4 and SYN1..4 side by side the two
+/// have to be told apart at a glance — so the synth gets a hue of its
+/// own rather than a second amber.
+pub const STRIP_SYN_LO = v3(0.17, 0.06, 0.32);
+pub const STRIP_SYN_HI = v3(0.80, 0.56, 1.00);
 /// Below 1.0 the low end of the ramp opens up, which is where a sparse
 /// pattern lives — the difference between "two notes" and "nothing" is
 /// the one this strip most needs to show.
@@ -317,6 +323,10 @@ pub const MIX_MASTER_LO = v3(0.10, 0.14, 0.28); // master bar, quiet
 pub const MIX_MASTER_HI = v3(0.88, 0.95, 1.00); // ... full scale
 pub const MIX_CLIP = v3(1.00, 0.16, 0.10); // the honest red
 pub const MIX_ADSR = v3(0.62, 0.38, 0.10); // a chip's three envelope minis
+/// ... and a SYN strip's one (XIII.b+). It is the SLOT's envelope, so it
+/// stays in DUST's own hue — an amber tip on a violet strip would read
+/// as a chip, which is the one thing the two colours exist to prevent.
+pub const MIX_SYN_ADSR = v3(0.95, 0.66, 1.00);
 pub const mix_glow_top: f32 = 0.32; // the bar's top-edge bloom
 pub const mix_glow_clip: f32 = 0.55; // clipping SHOUTS
 /// UI meter ballistics: fall per frame (the peaks the audio thread

@@ -69,7 +69,7 @@ export fn sm_audio_callback(out: [*]f32, frame_count: u32, channels: u32) void {
         }
         if (active_player) |p| p.render(out[0..n]);
         if (active_sid) |s| s.render(out[0..n], taps);
-        if (active_dust) |d| d.render(out[0..n]);
+        if (active_dust) |d| d.render(out[0..n], taps);
         if (active_fx) |f| f.process(out[0..n]);
         if (active_master) |m| m.process(out[0..n]);
         // final mix -> the visualizer's lock-free tap (PCM + SID alike)

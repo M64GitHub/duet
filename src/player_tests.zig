@@ -340,7 +340,7 @@ test "DUST: an armed slot renders, an unarmed rack writes nothing at all" {
     // BORN UNARMED: enabled, nothing armed, and the buffer is untouched
     rack.enabled.store(true, .release);
     var out: [4800]f32 = @splat(0);
-    rack.render(out[0..]);
+    rack.render(out[0..], .{});
     for (out) |s| try std.testing.expectEqual(@as(f32, 0), s);
 
     // armed + a note: the default patch sounds, and it keeps sounding
@@ -350,7 +350,7 @@ test "DUST: an armed slot renders, an unarmed rack writes nothing at all" {
     var peak: f32 = 0;
     for (0..6) |_| {
         @memset(out[0..], 0);
-        rack.render(out[0..]);
+        rack.render(out[0..], .{});
         for (out) |s| peak = @max(peak, @abs(s));
     }
     try std.testing.expect(peak > 0.05);
@@ -360,11 +360,87 @@ test "DUST: an armed slot renders, an unarmed rack writes nothing at all" {
     var last: f32 = 0;
     for (0..40) |_| {
         @memset(out[0..], 0);
-        rack.render(out[0..]);
+        rack.render(out[0..], .{});
         last = 0;
         for (out) |s| last = @max(last, @abs(s));
     }
     try std.testing.expect(last < peak / 4);
+}
+
+// XIII.b+ — THE SYN STRIP, through the real thing. Three laws: a room
+// nobody dialed is the XIII.a render SAMPLE FOR SAMPLE (born bypassed,
+// the block's own bar), a dialed knob moves it, and a MUTE drops the
+// arrival while the slot keeps running underneath.
+test "DUST: the strip is transparent until it is dialed, then it is not" {
+    const std = @import("std");
+    const dustm = @import("sid/dust.zig");
+    const dustrack = @import("sid/dustrack.zig");
+    const dsp = @import("audio/dsp.zig");
+    const gpa = std.testing.allocator;
+
+    var bank: [dustm.PATCHES]dustm.Patch = @splat(dustm.defaultPatch());
+    var room: dsp.Room = .{};
+    var gen = std.atomic.Value(u32).init(1);
+
+    // the same slot, the same note, rendered twice: once with NO room
+    // wired (XIII.a's loop) and once through a VIRGIN one
+    var ref: [4800]f32 = undefined;
+    var got: [4800]f32 = undefined;
+    for ([_]bool{ false, true }) |wired| {
+        const rack = try gpa.create(dustrack.DustRack);
+        defer gpa.destroy(rack);
+        rack.* = dustrack.DustRack.init(48000);
+        defer rack.deinit();
+        rack.enabled.store(true, .release);
+        if (wired) rack.wireRoom(&room, &gen);
+        try rack.arm(0, &bank, 0, .interpolate);
+        rack.slots[0].pushNoteOn(61, 1);
+        const out = if (wired) &got else &ref;
+        @memset(out[0..], 0);
+        rack.render(out[0..], .{});
+    }
+    try std.testing.expectEqualSlices(f32, ref[0..], got[0..]);
+
+    // ... and now DIAL it: hard left places the whole strip on L, and
+    // the meter says the fader is doing something
+    const rack = try gpa.create(dustrack.DustRack);
+    defer gpa.destroy(rack);
+    rack.* = dustrack.DustRack.init(48000);
+    defer rack.deinit();
+    rack.enabled.store(true, .release);
+    rack.wireRoom(&room, &gen);
+    try rack.arm(0, &bank, 0, .interpolate);
+    rack.slots[0].pushNoteOn(61, 1);
+    room.dust_pan[0] = -100;
+    room.dust[0].fader = .{ .on = true, .db = -6.0 };
+    _ = gen.fetchAdd(1, .release);
+    var l: f32 = 0;
+    var r: f32 = 0;
+    for (0..4) |_| {
+        @memset(got[0..], 0);
+        rack.render(got[0..], .{});
+        var i: usize = 0;
+        while (i < got.len) : (i += 2) {
+            l = @max(l, @abs(got[i]));
+            r = @max(r, @abs(got[i + 1]));
+        }
+    }
+    try std.testing.expect(l > 0.02);
+    try std.testing.expect(r < l / 20.0); // hard left really is left
+
+    // THE MUTE drops the arrival, and the slot keeps running under it:
+    // unmuting brings the SAME envelope back, not a note-on
+    rack.mute.store(0b0001, .release);
+    @memset(got[0..], 0);
+    rack.render(got[0..], .{});
+    for (got) |s| try std.testing.expectEqual(@as(f32, 0), s);
+    try std.testing.expect(rack.peak_pub[0].load(.monotonic) != 0); // still metered
+    rack.mute.store(0, .release);
+    @memset(got[0..], 0);
+    rack.render(got[0..], .{});
+    var back: f32 = 0;
+    for (got) |s| back = @max(back, @abs(s));
+    try std.testing.expect(back > 0.02);
 }
 
 // m64, s82: "I place a note on the SYN channel at row 00 and press F6 —

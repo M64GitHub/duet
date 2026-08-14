@@ -556,8 +556,9 @@ pub const Player = struct {
     dust_mask: u64 = 0, // bit per pattern channel that is an armed slot
     /// Renders the DUST rack into a span; called wherever the SID
     /// engine's own hook is, so held notes ring while the transport is
-    /// stopped and the keyboard's jam is heard at the span head.
-    dust_render_fn: ?*const fn (ctx: *anyopaque, out: []f32) void = null,
+    /// stopped and the keyboard's jam is heard at the span head. `Taps`
+    /// run parallel to `out` (M32) — a SYN strip's own sends (XIII.b+).
+    dust_render_fn: ?*const fn (ctx: *anyopaque, out: []f32, taps: fxm.Taps) void = null,
     dust_render_ctx: *anyopaque = undefined,
 
     // ---- M8 co-playback: the SWM transport fired from tracker ticks
@@ -991,7 +992,7 @@ pub const Player = struct {
                 }
             }
             if (self.sid_render_fn) |f| f(self.sid_render_ctx, span, tp);
-            if (self.dust_render_fn) |f| f(self.dust_render_ctx, span);
+            if (self.dust_render_fn) |f| f(self.dust_render_ctx, span, tp);
             frame += n;
             self.jam_tick_left -= @intCast(n);
         }
@@ -1050,12 +1051,12 @@ pub const Player = struct {
             if (self.anyJamVoice()) {
                 self.renderIdleJam(out);
             } else {
-                if (self.sid_render_fn) |f|
-                    f(self.sid_render_ctx, out, self.tapsAt(0, out.len / 2));
+                const tp = self.tapsAt(0, out.len / 2);
+                if (self.sid_render_fn) |f| f(self.sid_render_ctx, out, tp);
                 // DUST rings on through a stop, and the keyboard plays
                 // it there: the SLOT SELECTOR IS THE JAM (DESIGN-DUST
                 // §6.1), so this path is the jam's whole audio road.
-                if (self.dust_render_fn) |f| f(self.dust_render_ctx, out);
+                if (self.dust_render_fn) |f| f(self.dust_render_ctx, out, tp);
             }
             return;
         }
@@ -2854,7 +2855,7 @@ pub const Player = struct {
         // boundary land sample-accurately, like the engine's own lanes
         if (self.sid_render_fn) |f| f(self.sid_render_ctx, out, tp);
         // ... and DUST's own instances, on the same boundary (XIII)
-        if (self.dust_render_fn) |f| f(self.dust_render_ctx, out);
+        if (self.dust_render_fn) |f| f(self.dust_render_ctx, out, tp);
     }
 
     /// The PCM half of a span: every channel voice + the background

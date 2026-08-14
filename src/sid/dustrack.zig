@@ -20,23 +20,36 @@
 //! is armed. A session with no slot on is byte-for-byte the session
 //! DUET had before the synth existed.
 //!
-//! WHAT THE STRIP IS TODAY (XIII.a): pan-neutral, DC-blocked, metered,
-//! and downstream of it the master chain like everything else. The
-//! CONSOLE's SYN strips — fader, EQ, the four sends, and the `.mixer`
-//! entries that save them — are the console's own job and are recorded
-//! as this block's next rider; a saved knob nobody can move would be
-//! worse than no knob at all.
+//! THE STRIP (XIII.b+). Each armed slot is a full console strip now, the
+//! chip strip's own shape and order: DC blocker, 3-band EQ, fader, PAN,
+//! then the add into the stereo bus with the four SENDS tapped off the
+//! placed signal. Every stage is BORN BYPASSED and the bypassed path is
+//! literally the XIII.a loop, so an undialed room renders sample for
+//! sample what it rendered before the strips existed. The knobs ride
+//! `dsp.Room.dust[]`/`dust_pan[]`/`dust_send[]` and travel by
+//! GENERATION, the SidEngine's own contract — no device stop for a
+//! fader. The MUTE is a mask the UI composes (glance + solo), read once
+//! per render call at a span boundary: a muted slot still renders and
+//! still advances, it just does not arrive.
 
 const std = @import("std");
 const dust = @import("dust.zig");
 const engine = @import("engine.zig");
 const sidrig = @import("rig.zig");
+const dsp = @import("../audio/dsp.zig"); // THE ROOM — the strips' knobs
 
 pub const MAX = sidrig.MAX_DUST;
 
 /// The same normalisation `SidEngine` uses, so a SYN column and a SID
 /// chip arrive at the mixer at comparable level.
 const GAIN: f32 = 0.55;
+
+/// The engine's own pan normaliser (`SidEngine.panGains`, same law and
+/// the same reason): constant power, and CENTRE RETURNS UNITY EXACTLY
+/// as an early out — cos(pi/4)*sqrt2 is 1.0000001 in f32, which is
+/// enough to move samples across a PCM16 rounding boundary and break the
+/// byte-identical A/B against the pre-strip renderer.
+const SQRT2: f32 = std.math.sqrt2;
 
 /// One slot's register sink: the rack plus WHICH instance.
 const Wire = struct {
@@ -65,6 +78,31 @@ pub const DustRack = struct {
     on: [MAX]bool = @splat(false),
     /// Nothing renders until this is true — the SidEngine's own switch.
     enabled: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+
+    // ---- XIII.b+: THE STRIP ------------------------------------------
+    //
+    // The room, read by GENERATION at a span boundary (the SidEngine's
+    // contract verbatim). null = no console wired = the XIII.a loop.
+    room: ?*const dsp.Room = null,
+    room_gen: ?*const std.atomic.Value(u32) = null,
+    room_seen: u32 = std.math.maxInt(u32),
+    /// Per-slot MUTE, bit per slot — the console's glance composed with
+    /// SOLO by `publishMixMasks`, exactly like the engine's gate mask.
+    /// A muted slot renders and advances; only the arrival is dropped.
+    mute: std.atomic.Value(u8) = std.atomic.Value(u8).init(0),
+    fader_on: [MAX]bool = @splat(false),
+    fader_tgt: [MAX]f32 = @splat(1.0),
+    ramp: [MAX]dsp.GainRamp = @splat(.{}),
+    /// MONO, between the slot's render and the pan-add — a SYN strip is
+    /// a mono source placed in the room, the chip strip's own model.
+    eq: [MAX]dsp.Eq3 = @splat(.{}),
+    pan: [MAX]i8 = @splat(0),
+    send_g: [MAX][dsp.fx.N_UNITS]f32 = @splat(@splat(0)),
+    sending: [MAX]bool = @splat(false),
+    /// The placed stereo contribution, built only for a slot whose send
+    /// is actually dialed — so the tap and the mix add read the same
+    /// samples (the chip's `stmp`, one synth over).
+    stmp: [4096 * 2]f32 = undefined,
 
     /// Per-slot peak of the last span (post-DC, pre-master), f32 bits —
     /// the strip meter and the grid's column VU. Pure reads; the UI
@@ -101,6 +139,43 @@ pub const DustRack = struct {
         var r = DustRack{ .sample_rate = sample_rate };
         for (&r.dc) |*d| d.config(sample_rate);
         return r;
+    }
+
+    /// UI thread, BEFORE the device runs: hand the rack the console.
+    /// (`SidEngine.wireRoom`'s twin — same contract, same thread rule.)
+    pub fn wireRoom(
+        self: *DustRack,
+        room: *const dsp.Room,
+        gen: *const std.atomic.Value(u32),
+    ) void {
+        self.room = room;
+        self.room_gen = gen;
+        self.room_seen = std.math.maxInt(u32);
+    }
+
+    /// The room changed: copy each slot's strip stages (loadRoom's twin,
+    /// span boundary, coefficients recomputed only where a knob moved).
+    fn loadRoom(self: *DustRack) void {
+        const r = self.room orelse return;
+        for (0..MAX) |s| {
+            const was_on = self.fader_on[s];
+            self.fader_on[s] = r.dust[s].fader.on;
+            self.fader_tgt[s] = dsp.dbToLin(r.dust[s].fader.db);
+            if (!was_on and self.fader_on[s]) self.ramp[s].snap(self.fader_tgt[s]);
+            self.eq[s].config(self.sample_rate, &r.dust[s].eq);
+            self.pan[s] = r.dust_pan[s];
+            self.send_g[s] = dsp.fx.gainsOf(r.dust_send[s], &r.fx);
+            self.sending[s] = dsp.fx.anyGain(self.send_g[s]);
+        }
+    }
+
+    /// Constant-power L/R gains for a slot's pan (the engine's law).
+    fn panGains(self: *const DustRack, slot: usize) [2]f32 {
+        const p8 = self.pan[slot];
+        if (p8 == 0) return .{ 1.0, 1.0 };
+        const p = @as(f32, @floatFromInt(p8)) / 100.0; // -1..1
+        const theta = (p + 1.0) * (std.math.pi / 4.0); // 0..pi/2
+        return .{ @cos(theta) * SQRT2, @sin(theta) * SQRT2 };
     }
 
     /// UI thread, device stopped. Wires the slot's ring to its own
@@ -155,6 +230,10 @@ pub const DustRack = struct {
         self.acc_writes[slot] = 0;
         self.acc_steps[slot] = 0;
         self.acc_peak[slot] = 0;
+        // the strip's own memory goes with the instance: a re-armed slot
+        // starts from its knobs, never from the last one's ring
+        self.eq[slot].resetState();
+        self.room_seen = std.math.maxInt(u32); // ... and re-reads them
     }
 
     pub fn deinit(self: *DustRack) void {
@@ -179,6 +258,9 @@ pub const DustRack = struct {
             self.slots[s].silence();
             if (self.sids[s]) |*sid| sid.reset();
             self.dc[s].reset();
+            // biquad ring state zeroes where its host resets (M17):
+            // offline renders start deterministic, nothing rings across
+            self.eq[s].resetState();
         }
     }
 
@@ -197,15 +279,31 @@ pub const DustRack = struct {
     }
 
     /// Add into an interleaved stereo f32 buffer. The player calls this
-    /// once per span; `out.len/2` frames.
-    pub fn render(self: *DustRack, out: []f32) void {
+    /// once per span; `out.len/2` frames. `taps` (M32) runs parallel to
+    /// `out`: a slot with a dialed send writes its own placed signal
+    /// there as well as into the mix.
+    pub fn render(self: *DustRack, out: []f32, taps: dsp.fx.Taps) void {
         if (!self.enabled.load(.acquire)) return;
         const total = out.len / 2;
         if (total == 0) return;
+        // the console's knobs travel by generation (M17's contract), read
+        // once per call = at a span boundary = sample-accurate
+        if (self.room_gen) |rg| {
+            const rgen = rg.load(.acquire);
+            if (rgen != self.room_seen) {
+                self.room_seen = rgen;
+                self.loadRoom();
+            }
+        }
+        const mute_mask = self.mute.load(.acquire);
         for (0..MAX) |s| {
             if (!self.on[s]) continue;
             self.slots[s].drain(); // the keyboard's notes, at the span head
             var sid = &(self.sids[s] orelse continue);
+            const muted = (mute_mask >> @intCast(s)) & 1 == 1;
+            const g = self.panGains(s);
+            const centred = g[0] == 1.0 and g[1] == 1.0;
+            const tap_on = taps.any and self.sending[s] and !muted;
             var done: usize = 0;
             var peak: f32 = 0;
             while (done < total) {
@@ -220,18 +318,60 @@ pub const DustRack = struct {
                 self.slots[s].tickDue();
                 // usize, explicitly: @min with a comptime bound narrows,
                 // and the span arithmetic below would wrap (GOTCHAS)
-                const room: usize = @min(total - done, @as(usize, self.tmp.len));
-                const n: usize = self.slots[s].nextEvent(room);
+                const avail: usize = @min(total - done, @as(usize, self.tmp.len));
+                const n: usize = self.slots[s].nextEvent(avail);
                 sid.render(self.tmp[0..n]);
                 const f = self.ftmp[0..n];
                 for (self.tmp[0..n], 0..) |smp, i|
                     f[i] = @as(f32, @floatFromInt(smp)) * (GAIN / 32768.0);
                 self.dc[s].process(f);
+                // THE STRIP (XIII.b+), in the chip strip's own order —
+                // EQ mono, then the fader ramped per frame, both in
+                // place on `f`. Every stage is born bypassed, and a
+                // bypassed one does not touch a sample.
+                if (self.eq[s].on) self.eq[s].processMono(f);
+                if (self.fader_on[s]) {
+                    const tgt = self.fader_tgt[s];
+                    const ramp_frames: f32 =
+                        @floatFromInt(@max(self.sample_rate / 1000, 1));
+                    const d = (tgt - self.ramp[s].cur) / ramp_frames;
+                    var fg = self.ramp[s].cur;
+                    for (f) |*v| {
+                        if (fg != tgt) {
+                            fg += d;
+                            if ((d > 0 and fg > tgt) or (d < 0 and fg < tgt)) fg = tgt;
+                        }
+                        v.* *= fg;
+                    }
+                    self.ramp[s].cur = fg;
+                }
+                // the meter is post-fader PRE-PAN: the strip you hear,
+                // mono, the chip strip's own rule
+                for (f) |v| peak = @max(peak, @abs(v));
                 const span = out[(done + 0) * 2 .. (done + n) * 2];
-                for (f, 0..) |v, i| {
-                    span[i * 2] += v;
-                    span[i * 2 + 1] += v;
-                    peak = @max(peak, @abs(v));
+                if (!muted) {
+                    if (centred) {
+                        // the XIII.a loop, sample for sample
+                        for (f, 0..) |v, i| {
+                            span[i * 2] += v;
+                            span[i * 2 + 1] += v;
+                        }
+                    } else {
+                        for (f, 0..) |v, i| {
+                            span[i * 2] += v * g[0];
+                            span[i * 2 + 1] += v * g[1];
+                        }
+                    }
+                }
+                if (tap_on) {
+                    // the placed stereo contribution, so the tap and the
+                    // mix add read the same samples
+                    const st = self.stmp[0 .. n * 2];
+                    for (f, 0..) |v, i| {
+                        st[i * 2] = v * g[0];
+                        st[i * 2 + 1] = v * g[1];
+                    }
+                    taps.sub(done, n).addStrip(st, self.send_g[s]);
                 }
                 self.slots[s].advance(n);
                 done += n;
@@ -269,8 +409,8 @@ pub const DustRack = struct {
     }
 
     /// The render hook the player calls inside its spans.
-    pub fn renderFn(ctx: *anyopaque, out: []f32) void {
+    pub fn renderFn(ctx: *anyopaque, out: []f32, taps: dsp.fx.Taps) void {
         const self: *DustRack = @ptrCast(@alignCast(ctx));
-        self.render(out);
+        self.render(out, taps);
     }
 };

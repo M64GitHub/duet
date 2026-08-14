@@ -1013,7 +1013,7 @@ fn drawVolfx(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, rx: usize, to
         kv(p, lx, y, lw, km, a);
         y += 1;
     }
-    fixed(p, lx, y, "", "CHANNELS / CHIPS / OUTPUT");
+    fixed(p, lx, y, "", "CHANNELS/CHIPS/SYNTHS/OUT");
     y += 1;
     fixed(p, lx, y, "UP/DN", "walk the strip's rows");
     y += 1;
@@ -1042,6 +1042,12 @@ fn drawVolfx(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, rx: usize, to
     p.str(lx, y, "bars hanging. Every stage is BORN", theme.text_dim, theme.bg);
     y += 1;
     p.str(lx, y, "BYPASSED: untouched is identical.", theme.text_dim, theme.bg);
+    y += 1;
+    // XIII.b+ — the SYN strips only exist while a slot is armed, so the
+    // page says what they ARE rather than where they went
+    p.str(lx, y, "SYN strips (one per armed DUST", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(lx, y, "slot) carry their own PAN here.", theme.text_dim, theme.bg);
 
     // THE SEND FX (M32) — the same seam the instruments page uses: the
     // left column is the strips themselves, the right one is what

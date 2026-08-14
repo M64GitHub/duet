@@ -313,13 +313,19 @@ pub const State = struct {
     /// a knob the pattern is moving still says the truth about itself.
     mix_auto: dsp.fx.Auto = .{},
     mix_sid_mute: u16 = 0,
-    mix_strip_mute: [5]bool = @splat(false),
+    /// The strip glances: 0 = IT-SUM, 1..4 = the chips, 5..8 = DUST's
+    /// four slots (XIII.b+ — `mixedit.synStripIndex`).
+    mix_strip_mute: [9]bool = @splat(false),
     mix_solo_chans: u64 = 0,
-    mix_solo_strips: u8 = 0,
+    mix_solo_strips: u16 = 0,
     mix_chip_pan: [4]i8 = @splat(0),
     mix_sum_level: f32 = 0,
     mix_chip_level: [4]f32 = @splat(0),
     mix_chip_env: [4][3]f32 = @splat(@splat(0)),
+    /// ... and the SYN strips' pair: the slot's own peak (post-fader,
+    /// pre-pan) over the loudest of its three ADSR counters.
+    mix_syn_level: [4]f32 = @splat(0),
+    mix_syn_env: [4]f32 = @splat(0),
     mix_ch_level: [64]f32 = @splat(0),
     mix_master_l: f32 = 0,
     mix_master_r: f32 = 0,
@@ -962,6 +968,16 @@ pub const State = struct {
             if (solo_any and !chan_solo and
                 self.mix_solo_strips >> @intCast(1 + loc.chip) & 1 == 0)
                 return true;
+            return false;
+        }
+        // XIII.b+: a SYN column answers to its OWN strip, not to the
+        // IT-SUM's — a DUST slot never passes through the PCM bus, so
+        // muting the sum must not dim its columns.
+        if (self.dustSlotOf(chan)) |sl| {
+            const si: u4 = @intCast(mixedit.synStripIndex(@intCast(sl)));
+            if (self.mix_strip_mute[si]) return true;
+            if (solo_any and !chan_solo and
+                self.mix_solo_strips >> si & 1 == 0) return true;
             return false;
         }
         const m = self.module orelse return false;

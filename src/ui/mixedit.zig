@@ -34,7 +34,7 @@ const dsp = @import("../audio/dsp.zig");
 const ordedit = @import("ordedit.zig");
 const screens = @import("screens.zig"); // THE ZONES — shared with the grid
 
-pub const MAX_STRIPS = 52 + 4 + 3; // PCM cap + chips + IT-SUM + MASTER + DYN
+pub const MAX_STRIPS = 52 + 4 + 4 + 3; // PCM cap + chips + SYN + IT-SUM/MASTER/DYN
 
 pub const FADER_MIN_DB: f32 = -60.0;
 pub const FADER_MAX_DB: f32 = 12.0;
@@ -60,6 +60,11 @@ pub const REL_LADDER = [_]f32{ 50, 100, 200, 400, 800, 1600 }; // ms
 pub const StripRef = union(enum) {
     chan: u8, // a live IT column (channel index — columns are channels here)
     chip: u8, // a live chip (0..3)
+    /// An ARMED DUST slot (0..3), XIII.b+. It is rig, so it stands in
+    /// the rig zone — after the chips, before the pinned output. Its
+    /// rows are a chip strip's exactly, PAN included: DUST's pan is a
+    /// MIX fact and lives in the room (DESIGN-DUST §5.5).
+    syn: u8,
     it_sum,
     master,
     /// THE DYN TOWER (I.3e): the master chain's comp + limiter as one
@@ -95,6 +100,9 @@ pub const Slot = enum {
 pub const Ctx = struct {
     it_channels: u8 = 0, // live PCM columns (0 = no module)
     chips: [4]bool = @splat(false),
+    /// The ARMED DUST slots (XIII.b+) — a parked one has no strip, the
+    /// way a parked chip has none.
+    syn: [4]bool = @splat(false),
     has_module: bool = false,
     /// THE CH-HOP (the pattern grid's own stride, `.chan_hop`): how
     /// many strips Ctrl+Left/Right jump. A 60-channel console is
@@ -121,6 +129,12 @@ pub fn strips(ctx: Ctx, buf: *[MAX_STRIPS]StripRef) []StripRef {
             n += 1;
         }
     }
+    for (ctx.syn, 0..) |on, i| {
+        if (on) {
+            buf[n] = .{ .syn = @intCast(i) };
+            n += 1;
+        }
+    }
     if (ctx.has_module) {
         buf[n] = .it_sum;
         n += 1;
@@ -139,15 +153,23 @@ pub fn pinnedCount(ctx: Ctx) usize {
 
 /// THE CONSOLE'S ZONES (IX.4, m64: *"on the MIXER page we can go 3
 /// parts: IT channels, SID channels, master"*). The strip list already
-/// IS those three runs in that order, so this only names where each one
+/// IS those runs in that order, so this only names where each one
 /// starts — and an EMPTY run is not a zone, or ALT+RIGHT on a chipless
-/// song would stop at a boundary with nothing behind it.
+/// song would stop at a boundary with nothing behind it. Which is also
+/// why DUST's four (XIII.b+) cost nothing until a slot is armed.
 pub fn zoneStarts(ctx: Ctx, out: *[screens.MAX_ZONES]usize) []const usize {
     const runs = [_]usize{
         if (ctx.has_module) @min(ctx.it_channels, 52) else 0, // the CH strips
         blk: {
             var c: usize = 0;
             for (ctx.chips) |on| {
+                if (on) c += 1;
+            }
+            break :blk c;
+        },
+        blk: {
+            var c: usize = 0;
+            for (ctx.syn) |on| {
                 if (on) c += 1;
             }
             break :blk c;
@@ -168,7 +190,7 @@ pub fn zoneStarts(ctx: Ctx, out: *[screens.MAX_ZONES]usize) []const usize {
 pub fn slotsOf(ref: StripRef) []const Slot {
     return switch (ref) {
         .chan => &.{ .vol, .pan, .mute, .solo, .eq, .eq_lo, .eq_mid, .eq_hi },
-        .chip => &.{ .fader, .pan, .mute, .solo, .eq, .eq_lo, .eq_mid, .eq_hi },
+        .chip, .syn => &.{ .fader, .pan, .mute, .solo, .eq, .eq_lo, .eq_mid, .eq_hi },
         .it_sum => &.{ .fader, .mute, .solo, .eq, .eq_lo, .eq_mid, .eq_hi },
         .master => &.{ .fader, .eq, .eq_lo, .eq_mid, .eq_hi },
         .dyn => &.{
@@ -221,21 +243,31 @@ pub const Action = union(enum) {
     /// the room's knobs — .mixer scope, room_gen
     sum_fader: dsp.Fader,
     chip_fader: struct { chip: u8, f: dsp.Fader },
+    syn_fader: struct { slot: u8, f: dsp.Fader },
     master_fader: dsp.Fader,
     chip_pan: struct { chip: u8, pan: i8 }, // the rig's fact
+    /// ... and DUST's, which is the ROOM's (XIII.b+, m64's ruling)
+    syn_pan: struct { slot: u8, pan: i8 },
     /// the room's EQs (I.3c) — the WHOLE new state travels, so an
     /// arm-plus-nudge is one value, one record, one gesture
     chan_eq: struct { chan: u8, eq: dsp.Eq },
     sum_eq: dsp.Eq,
     chip_eq: struct { chip: u8, eq: dsp.Eq },
+    syn_eq: struct { slot: u8, eq: dsp.Eq },
     master_eq: dsp.Eq,
     /// the master dynamics (I.3e) — the EQ's whole-state rule
     master_comp: dsp.Comp,
     master_lim: dsp.Lim,
-    /// strip glances: 0 = IT-SUM, 1..4 = chip+1
+    /// strip glances: 0 = IT-SUM, 1..4 = chip+1, 5..8 = DUST slot+5
     strip_mute: u8,
     strip_solo: u8,
 };
+
+/// The glance index of a DUST slot's strip (the numbering above, in one
+/// place — the mask composer and the receipts both read it).
+pub fn synStripIndex(slot: u8) u8 {
+    return 5 + slot;
+}
 
 /// What the reducer needs to read to compute new values.
 pub const Vals = struct {
@@ -263,6 +295,7 @@ fn faderOf(vals: Vals, ref: StripRef) dsp.Fader {
         .it_sum => vals.room.it_sum.fader,
         .master => vals.room.master.fader,
         .chip => |c| vals.room.chips[c].fader,
+        .syn => |s| vals.room.dust[s].fader,
         .chan, .dyn => .{},
     };
 }
@@ -272,6 +305,7 @@ fn faderAct(ref: StripRef, f: dsp.Fader) Action {
         .it_sum => .{ .sum_fader = f },
         .master => .{ .master_fader = f },
         .chip => |c| .{ .chip_fader = .{ .chip = c, .f = f } },
+        .syn => |s| .{ .syn_fader = .{ .slot = s, .f = f } },
         .chan, .dyn => unreachable,
     };
 }
@@ -280,6 +314,7 @@ fn eqOf(vals: Vals, ref: StripRef) dsp.Eq {
     return switch (ref) {
         .chan => |c| vals.room.chan_eq[c],
         .chip => |c| vals.room.chips[c].eq,
+        .syn => |s| vals.room.dust[s].eq,
         .it_sum => vals.room.it_sum.eq,
         .master => vals.room.master.eq,
         .dyn => .{},
@@ -290,6 +325,7 @@ fn eqAct(ref: StripRef, e: dsp.Eq) Action {
     return switch (ref) {
         .chan => |c| .{ .chan_eq = .{ .chan = c, .eq = e } },
         .chip => |c| .{ .chip_eq = .{ .chip = c, .eq = e } },
+        .syn => |s| .{ .syn_eq = .{ .slot = s, .eq = e } },
         .it_sum => .{ .sum_eq = e },
         .master => .{ .master_eq = e },
         .dyn => unreachable,
@@ -379,12 +415,14 @@ pub fn key(cur: *Cursor, ctx: Ctx, vals: Vals, k: Key) ?Action {
                 .val = @intFromBool(vals.chan_pan[c] & ordedit.PAN_MUTE_BIT == 0),
             } },
             .chip => |c| .{ .strip_mute = c + 1 },
+            .syn => |s| .{ .strip_mute = synStripIndex(s) },
             .it_sum => .{ .strip_mute = 0 },
             .master, .dyn => null, // the output end has no mute — it is the room
         },
         .solo => return switch (ref) {
             .chan => |c| .{ .chan_solo = c },
             .chip => |c| .{ .strip_solo = c + 1 },
+            .syn => |s| .{ .strip_solo = synStripIndex(s) },
             .it_sum => .{ .strip_solo = 0 },
             .master, .dyn => null,
         },
@@ -426,6 +464,21 @@ pub fn key(cur: *Cursor, ctx: Ctx, vals: Vals, k: Key) ?Action {
                         const cur_pan: i16 = vals.chip_pan[c];
                         return .{ .chip_pan = .{
                             .chip = c,
+                            .pan = @intCast(std.math.clamp(
+                                cur_pan + (if (up_dir) d else -d),
+                                -100,
+                                100,
+                            )),
+                        } };
+                    },
+                    // the same pot, the other owner: a SYN strip's pan
+                    // is the ROOM's, so the value comes back for the
+                    // `.mixer` scope and not for the rig (XIII.b+)
+                    .syn => |s| {
+                        const d: i8 = if (coarse) 20 else CHIP_PAN_STEP;
+                        const cur_pan: i16 = vals.room.dust_pan[s];
+                        return .{ .syn_pan = .{
+                            .slot = s,
                             .pan = @intCast(std.math.clamp(
                                 cur_pan + (if (up_dir) d else -d),
                                 -100,
@@ -537,6 +590,24 @@ pub fn key(cur: *Cursor, ctx: Ctx, vals: Vals, k: Key) ?Action {
                 if (!f.on) return null; // a dead knob stays where it is
                 f.db = 0;
                 return faderAct(ref, f);
+            },
+            // '0' is THE NEUTRAL wherever it lands, and on a pan pot the
+            // neutral is the centre (XIII.b+: the SYN strip's pot and the
+            // chip's are one gesture, so they answer the same key)
+            .pan => switch (ref) {
+                .chan => |c| {
+                    if (vals.chan_pan[c] & 0x7f == 32) return null;
+                    return .{ .chan_field = .{ .chan = c, .field = .pan, .val = 32 } };
+                },
+                .chip => |c| {
+                    if (vals.chip_pan[c] == 0) return null;
+                    return .{ .chip_pan = .{ .chip = c, .pan = 0 } };
+                },
+                .syn => |s| {
+                    if (vals.room.dust_pan[s] == 0) return null;
+                    return .{ .syn_pan = .{ .slot = s, .pan = 0 } };
+                },
+                else => return null,
             },
             .eq => {
                 var e = eqOf(vals, ref);
@@ -942,6 +1013,70 @@ test "the DYN tower: ENTER is the section's bypass, 0 is the default" {
     // m/s on the tower refuse like the master's (it is the room)
     try t.expect(key(&cur, ctx, vals, .mute) == null);
     try t.expect(key(&cur, ctx, vals, .solo) == null);
+}
+
+// ---- XIII.b+ — THE SYN STRIPS ---------------------------------------
+
+test "SYN strips: armed slots stand between the chips and the output" {
+    var ctx = testCtx(); // 3 CH + chips 0,2 + sum + master + dyn
+    ctx.syn = .{ true, false, false, true };
+    var buf: [MAX_STRIPS]StripRef = undefined;
+    const list = strips(ctx, &buf);
+    try t.expectEqual(@as(usize, 10), list.len);
+    try t.expectEqual(@as(u8, 0), list[5].syn); // right after the chips
+    try t.expectEqual(@as(u8, 3), list[6].syn); // parked slots skipped
+    try t.expect(list[7] == .it_sum);
+    // ... and they are a ZONE of their own (ALT+arrows), which costs
+    // nothing while no slot is armed
+    var zbuf: [screens.MAX_ZONES]usize = undefined;
+    try t.expectEqualSlices(usize, &.{ 0, 3, 5, 7 }, zoneStarts(ctx, &zbuf));
+    try t.expectEqualSlices(usize, &.{ 0, 3, 5 }, zoneStarts(testCtx(), &zbuf));
+    // a SYN strip walks a chip strip's rows exactly
+    try t.expectEqualSlices(
+        Slot,
+        slotsOf(.{ .chip = 0 }),
+        slotsOf(.{ .syn = 0 }),
+    );
+}
+
+test "SYN strips: fader, EQ, the ROOM's pan, and the glance indices" {
+    var cur = Cursor{};
+    var ctx = testCtx();
+    ctx.syn = .{ true, false, false, false };
+    var room: dsp.Room = .{};
+    const vols: [64]u8 = @splat(64);
+    const pans: [64]u8 = @splat(32);
+    const vals = Vals{ .chan_vol = &vols, .chan_pan = &pans, .room = &room };
+
+    cur.strip = 5; // SYN1
+    // the fader: arm-by-shaping, the room's own knob
+    const a = key(&cur, ctx, vals, .inc).?;
+    try t.expect(a.syn_fader.f.on);
+    try t.expectEqual(@as(u8, 0), a.syn_fader.slot);
+    try t.expectEqual(@as(f32, 0.5), a.syn_fader.f.db);
+
+    // the PAN is the STRIP'S (m64's ruling): it comes back as a room
+    // value, in the chip pot's own steps, and clamps at the rails
+    cur.slot = 1;
+    const b = key(&cur, ctx, vals, .dec).?;
+    try t.expectEqual(@as(i8, -CHIP_PAN_STEP), b.syn_pan.pan);
+    room.dust_pan[0] = -95;
+    try t.expectEqual(@as(i8, -100), key(&cur, ctx, vals, .dec_coarse).?.syn_pan.pan);
+    // '0' centres a pan pot, and refuses when it is already centred
+    try t.expectEqual(@as(i8, 0), key(&cur, ctx, vals, .zero).?.syn_pan.pan);
+    room.dust_pan[0] = 0;
+    try t.expect(key(&cur, ctx, vals, .zero) == null);
+
+    // mute/solo are the strip glances, past the chips' four
+    try t.expectEqual(@as(u8, 5), key(&cur, ctx, vals, .mute).?.strip_mute);
+    try t.expectEqual(@as(u8, 5), key(&cur, ctx, vals, .solo).?.strip_solo);
+
+    // and the EQ addresses its own slot
+    cur.slot = 6; // eq_mid
+    const e = key(&cur, ctx, vals, .inc_coarse).?;
+    try t.expect(e.syn_eq.eq.on);
+    try t.expectEqual(@as(u8, 0), e.syn_eq.slot);
+    try t.expectEqual(dsp.EQ_STEP_COARSE, e.syn_eq.eq.mid_db);
 }
 
 test "strip glances: chips and the IT-SUM mute/solo as masks, master refuses" {

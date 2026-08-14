@@ -1,0 +1,54 @@
+// XIII.b+ — THE SYN STRIPS, in one file. TWO armed DUST slots, which
+// is the moment the letter exists for: with one synth there is nothing
+// to balance, and with two there is nothing else you want first.
+//
+// The `.it` beside it (`mkit.py dust-strips`) plays SYN1 low on the
+// beat and SYN2 an octave up between the beats, so the two lines never
+// share a row — which strip is which is audible before a knob moves.
+//
+// The mix below is the whole point of the letter, and every number in
+// it is a `.mixer` fact, not a rig one:
+//
+//   SYN1  hard-ish LEFT (-70), fader -3 dB, a little low shelf
+//   SYN2  hard-ish RIGHT (+70), fader 0 dB armed, a little high shelf
+//         and 30 into the DELAY — a send from a synth strip
+//
+// Render it and read the two halves apart (`tools/wav_lr.py`); park the
+// `.syn` block and the same file is centred, which is the A/B.
+.{
+    .version = 3,
+    .name = "dust-strips",
+    .it = "dust-strips.it",
+    .it_channels = 8,
+    .mixer = .{
+        .syn = .{
+            .{
+                .slot = 1,
+                .fader = .{ .on = true, .db = -3 },
+                .eq = .{ .on = true, .lo = 3 },
+                .pan = -70,
+            },
+            .{
+                .slot = 2,
+                .fader = .{ .on = true, .db = 0 },
+                .eq = .{ .on = true, .hi = 2 },
+                .pan = 70,
+            },
+        },
+        .syn_send = .{.{ .idx = 2, .dly = 30 }},
+        .fx = .{ .delay = .{ .on = true, .rows2 = 3, .fdbk = 30, .ret = 0 } },
+    },
+    .dust = .{
+        .slots = .{
+            .{ .slot = 1, .patch = 1 },
+            .{ .slot = 2, .patch = 2 },
+        },
+        .patches = .{.{
+            .idx = 2,
+            .name = "OFFBEAT",
+            .adsr = .{ 0x0088, 0x0088, 0x0088 },
+            .pw = .{ 1024, 1200, 900 },
+            .wave_base = .{ 0x40, 0x40, 0x40 },
+        }},
+    },
+}

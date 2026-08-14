@@ -503,6 +503,34 @@ def send_demo(path):
     print(f"wrote {path} ({n} bytes)")
 
 
+def dust_strips(path):
+    """XIII.b+ THE SYN STRIPS: two DUST slots, so there is something to
+    balance.
+
+    SYN1 (channel 49) holds a low two-bar line, SYN2 (channel 50) answers
+    an octave up on the off-beats — the two never land on the same row,
+    so which strip is which is audible before a knob is touched. The
+    `.zon` beside it (tests/corpus/dust/dust-strips.zon) is the mix: one
+    slot placed left with its fader down, the other right.
+
+    Play with:  duet tests/corpus/dust/dust-strips.zon   (then F12 -> the
+    console, ALT+RIGHT twice to reach THE SYNTHS)
+    """
+    s = Song("xiii.b+ syn strips", speed=6, tempo=125)
+    p = s.pattern(rows=32)
+    SYN1, SYN2 = 48, 49  # the FIXED HOME, 0-based: channels 49 and 50
+    low = ["C-3", "C-3", "D#3", "G-3"]
+    for i, n in enumerate(low):
+        p.set(i * 8, SYN1, note=n, ins=1)  # D01, the default patch
+    for i, n in enumerate(["G-4", "A#4", "G-4", "D-5"]):
+        p.set(i * 8 + 4, SYN2, note=n, ins=2)  # D02
+    p.set(31, SYN1, note="===")
+    p.set(31, SYN2, note="===")
+    s.orders = [0]
+    n = s.write(path)
+    print(f"wrote {path} ({n} bytes)")
+
+
 def co_demo(path):
     """The M8 co-playback demo: PCM drums that ride along SID-Wizard's
     'Feel The Conga Beat' (tests/corpus/swm/congabeat.swm).
@@ -1201,6 +1229,9 @@ def main():
         return
     if len(sys.argv) == 3 and sys.argv[1] == "send-demo":
         send_demo(sys.argv[2])
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "dust-strips":
+        dust_strips(sys.argv[2])
         return
     if len(sys.argv) == 3 and sys.argv[1] == "co-demo":
         co_demo(sys.argv[2])

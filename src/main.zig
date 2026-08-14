@@ -1914,6 +1914,18 @@ fn runRenderCli(
         try runStemJob(allocator, &stem_spec, dir, idx, label, .{ .chip = @intCast(k) }, &pbuf);
         idx += 1;
     }
+    // ... and DUST's armed slots (XIII.b+): a slot is a whole reSID and
+    // a whole strip, so it is a stem of its own — without this row the
+    // synth would ride along inside every OTHER stem and the set would
+    // no longer sum to the mix.
+    if (spec.rig) |r| {
+        if (spec.swm == null) for (r.dust, 0..) |d, k| {
+            if (!d.on) continue;
+            const label = try std.fmt.bufPrint(&lbuf, "SYN{d}", .{k + 1});
+            try runStemJob(allocator, &stem_spec, dir, idx, label, .{ .syn = @intCast(k) }, &pbuf);
+            idx += 1;
+        };
+    }
     std.debug.print("stems: {d} wavs -> {s}/ (master comp/limiter skipped)\n", .{ idx - 1, dir });
 }
 
@@ -1995,6 +2007,21 @@ fn openExportPopup(sess: *Session, st: *hud.State) void {
             for (sess.rig.chips, 0..) |ch, k| {
                 if (ch.model == null) continue;
                 ctx.strips[ctx.strip_count] = .{ .kind = .chip, .idx = @intCast(k) };
+                ctx.strip_count += 1;
+            }
+            // XIII.b+ — an armed DUST slot is a strip, so it is a stem
+            // row: a whole reSID cannot ride along inside somebody
+            // else's file. Its column decides `empty` the way a PCM
+            // channel's does, and its MUTE is the console's glance.
+            for (sess.rig.dust, 0..) |d, k| {
+                if (!d.on) continue;
+                const ch: usize = sidrig.DUST_BASE + k;
+                ctx.strips[ctx.strip_count] = .{
+                    .kind = .syn,
+                    .idx = @intCast(k),
+                    .muted = sess.strip_mute[mixedit.synStripIndex(@intCast(k))],
+                    .empty = !channelHasCells(m, ch),
+                };
                 ctx.strip_count += 1;
             }
         } else if (sess.sw_module) |sm| {
@@ -2086,6 +2113,7 @@ fn partLabel(er: *const ExportRun, buf: *[8]u8) []const u8 {
         return switch (solo) {
             .chan => |c| std.fmt.bufPrint(buf, "CH{d:0>2}", .{c + 1}) catch "CH??",
             .chip => |k| std.fmt.bufPrint(buf, "SID{d}", .{k + 1}) catch "SID?",
+            .syn => |k| std.fmt.bufPrint(buf, "SYN{d}", .{k + 1}) catch "SYN?",
         };
     }
     return "MIX";
@@ -2183,6 +2211,7 @@ fn startExport(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) voi
             er.queue[er.queue_len] = switch (sp.kind) {
                 .chan => .{ .chan = sp.idx },
                 .chip => .{ .chip = sp.idx },
+                .syn => .{ .syn = sp.idx },
             };
             er.queue_len += 1;
         }
@@ -3446,7 +3475,7 @@ fn runDustTest(
             // this has bitten (GOTCHAS § Zig 0.15)
             const n: usize = @min(@as(usize, buf.len / 2), total - done);
             @memset(buf[0 .. n * 2], 0);
-            rack.render(buf[0 .. n * 2]);
+            rack.render(buf[0 .. n * 2], .{});
             try out.appendSlice(allocator, buf[0 .. n * 2]);
             for (buf[0 .. n * 2]) |v| peak = @max(peak, @abs(v));
             done += n;
@@ -3800,7 +3829,7 @@ fn runBench(allocator: std.mem.Allocator) !void {
                 while (warm < SAMPLE_RATE / 5) {
                     const n: usize = @min(@as(usize, b.len / 2), SAMPLE_RATE / 5 - warm);
                     @memset(b[0 .. n * 2], 0);
-                    d.render(b[0 .. n * 2]);
+                    d.render(b[0 .. n * 2], .{});
                     warm += n;
                 }
                 var t = std.time.Timer.start() catch unreachable;
@@ -3808,7 +3837,7 @@ fn runBench(allocator: std.mem.Allocator) !void {
                 while (done < total) {
                     const n: usize = @min(@as(usize, b.len / 2), total - done);
                     @memset(b[0 .. n * 2], 0);
-                    d.render(b[0 .. n * 2]);
+                    d.render(b[0 .. n * 2], .{});
                     done += n;
                 }
                 return t.read();
@@ -5314,10 +5343,10 @@ fn applyRoomLim(sess: *Session, st: *hud.State, new: dsp.Lim) void {
 /// console's SECOND face reaches exactly the same facts by exactly the
 /// same road — one strip's mute means one thing on all three pages.
 fn stripName5(i: u8) []const u8 {
-    return if (i == 0)
-        "IT SUM"
-    else
-        ([_][]const u8{ "SID1", "SID2", "SID3", "SID4" })[@min(i - 1, 3)];
+    if (i == 0) return "IT SUM";
+    if (i >= 5) // XIII.b+ — DUST's four sit past the chips
+        return ([_][]const u8{ "SYN1", "SYN2", "SYN3", "SYN4" })[@min(i - 5, 3)];
+    return ([_][]const u8{ "SID1", "SID2", "SID3", "SID4" })[@min(i - 1, 3)];
 }
 
 fn soloCount(sess: *const Session) usize {
@@ -5350,7 +5379,8 @@ fn glanceStripMute(sess: *Session, st: *hud.State, i: u8) void {
 }
 
 fn glanceStripSolo(sess: *Session, st: *hud.State, i: u8) void {
-    sess.solo_strips ^= @as(u8, 1) << @intCast(i);
+    if (i >= sess.strip_mute.len) return;
+    sess.solo_strips ^= @as(u16, 1) << @intCast(i);
     publishMixMasks(sess);
     var msg: [72]u8 = undefined;
     const n = soloCount(sess);
@@ -5384,6 +5414,10 @@ fn consoleMuteSolo(
             switch (list[@min(st.mix_cur.strip, list.len - 1)]) {
                 .chan => |c| if (solo) glanceChanSolo(sess, st, c) else muteChanStrip(sess, st, player_inst, c),
                 .chip => |c| if (solo) glanceStripSolo(sess, st, c + 1) else glanceStripMute(sess, st, c + 1),
+                .syn => |sl| {
+                    const i = mixedit.synStripIndex(sl);
+                    if (solo) glanceStripSolo(sess, st, i) else glanceStripMute(sess, st, i);
+                },
                 .it_sum => if (solo) glanceStripSolo(sess, st, 0) else glanceStripMute(sess, st, 0),
                 .master, .dyn => st.setStatus("the output end has no mute - it is the room itself"),
             }
@@ -5396,6 +5430,10 @@ fn consoleMuteSolo(
             switch (list[@min(cur.strip, list.len - 1)]) {
                 .chan => |c| if (solo) glanceChanSolo(sess, st, c) else muteChanStrip(sess, st, player_inst, c),
                 .chip => |c| if (solo) glanceStripSolo(sess, st, c + 1) else glanceStripMute(sess, st, c + 1),
+                .syn => |sl| {
+                    const i = mixedit.synStripIndex(sl);
+                    if (solo) glanceStripSolo(sess, st, i) else glanceStripMute(sess, st, i);
+                },
                 .it_sum => if (solo) glanceStripSolo(sess, st, 0) else glanceStripMute(sess, st, 0),
                 // a return and a unit answer 'm'/'s' their own way
                 .ret, .unit => return false,
@@ -5436,6 +5474,7 @@ fn sendIndexOfRef(ref: dsp.SendRef) u8 {
         .it_sum => 0,
         .chan => |c| c + 1,
         .chip => |c| 60 + c,
+        .dust => |s| 70 + s, // XIII.b+ — DUST's four, past the chips
     };
 }
 
@@ -5452,6 +5491,10 @@ fn mixMirror(st: *hud.State, sess: *const Session) void {
 
 fn sendRefOfIndex(i: u8) ?dsp.SendRef {
     if (i == 0) return .it_sum;
+    if (i >= 70) {
+        if (i - 70 >= sidrig.MAX_DUST) return null;
+        return .{ .dust = i - 70 };
+    }
     if (i >= 60) {
         if (i - 60 >= sidrig.MAX_SIDS) return null;
         return .{ .chip = i - 60 };
@@ -5739,6 +5782,7 @@ fn sendStripName(st: *const hud.State, ref: dsp.SendRef, buf: *[4]u8) []const u8
     return switch (ref) {
         .chan => |c| st.rig.label(c, buf),
         .chip => |c| std.fmt.bufPrint(buf, "SID{d}", .{c + 1}) catch "SID",
+        .dust => |s| std.fmt.bufPrint(buf, "SYN{d}", .{s + 1}) catch "SYN",
         .it_sum => "IT SUM",
     };
 }
@@ -5823,6 +5867,13 @@ fn mixerNav(
             cf.f,
         ),
         .master_fader => |f| applyRoomFader(sess, st, 5, &sess.room.master.fader, f),
+        .syn_fader => |sf| applyRoomFader(
+            sess,
+            st,
+            6 + sf.slot,
+            &sess.room.dust[sf.slot].fader,
+            sf.f,
+        ),
         .chan_eq => |ce| applyRoomEq(
             sess,
             st,
@@ -5837,6 +5888,13 @@ fn mixerNav(
             .{ .mix_eq = 1 + ce.chip },
             &sess.room.chips[ce.chip].eq,
             ce.eq,
+        ),
+        .syn_eq => |se| applyRoomEq(
+            sess,
+            st,
+            .{ .mix_eq = 6 + se.slot },
+            &sess.room.dust[se.slot].eq,
+            se.eq,
         ),
         .master_eq => |e| applyRoomEq(sess, st, .{ .mix_eq = 5 }, &sess.room.master.eq, e),
         .master_comp => |cv| applyRoomComp(sess, st, cv),
@@ -5854,6 +5912,24 @@ fn mixerNav(
                     undoRun(st),
                 );
                 syncRigToState(st, sess);
+                st.dirty = true;
+            }
+        },
+        // DUST's pan is the ROOM's (XIII.b+, m64's ruling) — so it
+        // travels the `.mixer` road every other console knob takes,
+        // and the audio side hears it at the next span boundary
+        .syn_pan => |sp| {
+            const before = sess.room.dust_pan[sp.slot];
+            if (before != sp.pan) {
+                sess.room.dust_pan[sp.slot] = sp.pan;
+                sess.undo.push(
+                    .mixer,
+                    .{ .mix_syn_pan = sp.slot },
+                    .{ .word = @bitCast(@as(i32, before)) },
+                    .{ .word = @bitCast(@as(i32, sp.pan)) },
+                    undoRun(st),
+                );
+                _ = sess.room_gen.fetchAdd(1, .release);
                 st.dirty = true;
             }
         },
@@ -5913,11 +5989,30 @@ fn publishMixMasks(sess: *Session) void {
             if (sup) gate |= @as(u16, 1) << @intCast(c * 3 + v);
         }
     }
+    // XIII.b+ — DUST's four strips: a whole reSID each, so the mute is
+    // the STRIP's, not a voice gate. A muted slot still renders and
+    // still advances; only its arrival in the bus is dropped.
+    var dmask: u8 = 0;
+    for (0..sidrig.MAX_DUST) |s| {
+        const i = mixedit.synStripIndex(@intCast(s));
+        var sup = sess.strip_mute[i];
+        if (solo_any) {
+            // the chip branch's own rule: a slot survives a solo if its
+            // STRIP is soloed or its COLUMN is (the fixed home says
+            // which channel that is)
+            const ch = sidrig.DUST_BASE + s;
+            const chan_solo = (sess.solo_chans >> @intCast(ch)) & 1 == 1;
+            const strip_solo = (sess.solo_strips >> @intCast(i)) & 1 == 1;
+            if (!chan_solo and !strip_solo) sup = true;
+        }
+        if (sup) dmask |= @as(u8, 1) << @intCast(s);
+    }
     if (sess.player_inst) |p| {
         p.glance_mute.store(glance, .monotonic);
         _ = p.chan_setup_gen.fetchAdd(1, .release);
     }
     if (sess.engine_inst) |e| e.gate_mask.store(gate, .release);
+    if (sess.dust) |d| d.mute.store(dmask, .release);
 }
 
 /// `chan_setup_gen` is what makes the slider you just dragged move the
@@ -10222,6 +10317,7 @@ fn applyUndoRecord(
                         0 => &sess.room.it_sum.fader,
                         5 => &sess.room.master.fader,
                         1, 2, 3, 4 => &sess.room.chips[which - 1].fader,
+                        6, 7, 8, 9 => &sess.room.dust[which - 6].fader,
                         else => return,
                     };
                     slot.* = .{ .on = f.on, .db = f.db };
@@ -10242,6 +10338,21 @@ fn applyUndoRecord(
                     if (sess.engine_inst) |e| e.pan[chip].store(pan, .monotonic);
                     syncRigToState(st, sess);
                 },
+                // ... and DUST's own pot, which is a ROOM knob: the
+                // generation bump is all the audio side needs (XIII.b+)
+                .mix_syn_pan => |slot| {
+                    const w = switch (v) {
+                        .word => |x| x,
+                        else => return,
+                    };
+                    if (slot >= sidrig.MAX_DUST) return;
+                    sess.room.dust_pan[slot] = @intCast(std.math.clamp(
+                        @as(i32, @bitCast(w)),
+                        -100,
+                        100,
+                    ));
+                    _ = sess.room_gen.fetchAdd(1, .release);
+                },
                 .mix_eq => |which| {
                     const e = switch (v) {
                         .eq => |x| x,
@@ -10251,6 +10362,7 @@ fn applyUndoRecord(
                         0 => &sess.room.it_sum.eq,
                         5 => &sess.room.master.eq,
                         1, 2, 3, 4 => &sess.room.chips[which - 1].eq,
+                        6, 7, 8, 9 => &sess.room.dust[which - 6].eq,
                         else => return,
                     };
                     slot.* = .{ .on = e.on, .lo_db = e.lo, .mid_db = e.mid, .hi_db = e.hi };
@@ -11549,9 +11661,9 @@ const Session = struct {
     /// replaces the content. publishMixMasks composes them (plus the
     /// saved mutes) into the player's glance mask and the engine's
     /// gate mask.
-    strip_mute: [5]bool = @splat(false),
+    strip_mute: [9]bool = @splat(false),
     solo_chans: u64 = 0,
-    solo_strips: u8 = 0,
+    solo_strips: u16 = 0,
     /// Per-SID-voice MUTE (bit chip*3+voice) — a SAVED room fact that
     /// rides the `.zon` (M17 amendment, found in I.3b: the `.it`'s
     /// bit 7 on SID-BOUND channels is the pan-disable interchange
@@ -11926,6 +12038,10 @@ fn wireDust(allocator: std.mem.Allocator, sess: *Session) !void {
         sess.dust = r;
     }
     const rack = sess.dust orelse return;
+    // XIII.b+ — the console: its knobs travel by generation, so this is
+    // wired once and never again (the SidEngine's own contract), and the
+    // mask composer publishes the strip glances over it.
+    rack.wireRoom(&sess.room, &sess.room_gen);
     for (0..sidrig.MAX_DUST) |s| {
         if (sess.rig.dust[s].on) {
             rack.arm(
@@ -14207,7 +14323,7 @@ fn zoneJumpMixer(st: *hud.State, dir: i2) bool {
     const starts = mixedit.zoneStarts(ctx, &zbuf);
     const cur = st.mix_cur.strip;
     const hop = screens.zoneJump(cur, dir, list.len, starts, &st.mix_zone_home) orelse {
-        st.setStatus("ALT+L/R walks CHANNELS / CHIPS / OUTPUT - this console has one section");
+        st.setStatus("ALT+L/R walks CHANNELS / CHIPS / SYNTHS / OUTPUT - this console has one section");
         return true;
     };
     st.mix_zone_home[screens.zoneOf(cur, starts)] = cur;
@@ -14216,6 +14332,7 @@ fn zoneJumpMixer(st: *hud.State, dir: i2) bool {
     st.setStatus(switch (list[hop.idx]) {
         .chan => "THE IT CHANNELS - faders, pans and mutes belong to the song",
         .chip => "THE SID CHIPS - one strip per live chip",
+        .syn => "THE SYNTHS - one strip per armed DUST slot",
         else => "THE OUTPUT SECTION - IT-SUM, MASTER, DYN",
     });
     return true;
@@ -14235,7 +14352,7 @@ fn zoneJumpFx(st: *hud.State, dir: i2) bool {
     const cur = fcur.strip;
     const hop = screens.zoneJump(cur, dir, list.len, starts, &st.fx_zone_home) orelse {
         st.setStatus(if (ctx.face == .sends)
-            "ALT+L/R walks CHANNELS / CHIPS / THE IT SUM - this page has one section"
+            "ALT+L/R walks CHANNELS / CHIPS / SYNTHS / THE IT SUM - this page has one section"
         else
             "ALT+L/R walks the four units - this page has one");
         return true;
@@ -14247,6 +14364,7 @@ fn zoneJumpFx(st: *hud.State, dir: i2) bool {
     st.setStatus(switch (list[hop.idx]) {
         .chan => "THE IT CHANNELS - four sends each",
         .chip => "THE SID CHIPS - four sends each",
+        .syn => "THE SYNTHS - four sends each",
         .it_sum => "THE IT SUM - one send for the whole PCM side",
         .ret, .unit => |u| std.fmt.bufPrint(
             &zmsg,
@@ -18321,6 +18439,22 @@ fn runSession(
                         st.mix_chip_env[ci][v] = @max(ev, st.mix_chip_env[ci][v] * fall);
                     }
                 }
+            }
+            // XIII.b+ — the SYN strips read the rack's own two publishes
+            // (peak post-fader pre-pan, and the loudest of the slot's
+            // three ADSR counters), same swap-read + decay ballistics
+            if (sess.dust) |d| {
+                for (0..sidrig.MAX_DUST) |sl| {
+                    const dp: f32 = @bitCast(d.peak_pub[sl].swap(0, .monotonic));
+                    st.mix_syn_level[sl] = @max(dp, st.mix_syn_level[sl] * fall);
+                    const de: f32 = @as(f32, @floatFromInt(
+                        d.env_pub[sl].load(.monotonic),
+                    )) / 255.0;
+                    st.mix_syn_env[sl] = @max(de, st.mix_syn_env[sl] * fall);
+                }
+            } else {
+                st.mix_syn_level = @splat(0);
+                st.mix_syn_env = @splat(0);
             }
             // MASTER: the tap is post-master by placement — the meter
             // hears exactly what leaves the room

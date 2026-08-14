@@ -150,16 +150,20 @@ pub const Addr = union(enum) {
     /// One SID voice's mute (chip*3+voice, 0..11) — a `.zon` room
     /// fact; the value is a `.byte` 0/1.
     sid_mute: u8,
-    /// One room fader (0 = IT-SUM, 1..4 = chip, 5 = MASTER); the
-    /// value is a `.fader` — on/off and dB travel as ONE record, so
-    /// arming-by-nudge undoes as one gesture.
+    /// One room fader (0 = IT-SUM, 1..4 = chip, 5 = MASTER, 6..9 =
+    /// DUST slot + 6); the value is a `.fader` — on/off and dB travel
+    /// as ONE record, so arming-by-nudge undoes as one gesture.
     mix_fader: u8,
     /// One chip's pan pot (the rig's fact, edited on the console);
     /// the value is a `.word` carrying the i8 as a bitcast i32.
     mix_chip_pan: u8,
-    /// A strip EQ (0 = IT-SUM, 1..4 = chip, 5 = MASTER — mix_fader's
-    /// own numbering); the value is an `.eq` — on/off and all three
-    /// bands travel as ONE record, the fader's arm-by-nudge rule.
+    /// ... and one DUST slot's, which is the ROOM's fact (XIII.b+) —
+    /// same value shape, different owner and different scope entry.
+    mix_syn_pan: u8,
+    /// A strip EQ (0 = IT-SUM, 1..4 = chip, 5 = MASTER, 6..9 = DUST
+    /// slot + 6 — mix_fader's own numbering); the value is an `.eq` —
+    /// on/off and all three bands travel as ONE record, the fader's
+    /// arm-by-nudge rule.
     mix_eq: u8,
     /// A channel strip's EQ (the channel index).
     mix_chan_eq: u8,
@@ -171,7 +175,8 @@ pub const Addr = union(enum) {
     /// THE SEND FX (M32) — one strip's four SEND amounts, as one
     /// record (the EQ's whole-state rule: a strip is one target). The
     /// value is a `.sends`; the u8 is the strip in the `.zon`'s own
-    /// numbering — 0 = IT-SUM, 1..52 = channel, 60..63 = chip+60.
+    /// numbering — 0 = IT-SUM, 1..52 = channel, 60..63 = chip+60,
+    /// 70..73 = DUST slot+70.
     mix_send: u8,
     /// One FX unit's whole knob set (`.fx_unit` value) — arm-plus-nudge
     /// is one gesture here too, and the units are few enough that the
@@ -1010,12 +1015,15 @@ pub fn addrText(addr: Addr, buf: []u8) []const u8 {
         .mix_fader => |w| switch (w) {
             0 => "IT FADER",
             5 => "MASTER FADER",
+            6, 7, 8, 9 => std.fmt.bufPrint(buf, "SYN{d} FADER", .{w - 5}) catch "FADER",
             else => std.fmt.bufPrint(buf, "SID{d} FADER", .{w}) catch "FADER",
         },
         .mix_chip_pan => |c| std.fmt.bufPrint(buf, "SID{d} PAN", .{c + 1}) catch "PAN",
+        .mix_syn_pan => |s| std.fmt.bufPrint(buf, "SYN{d} PAN", .{s + 1}) catch "PAN",
         .mix_eq => |w| switch (w) {
             0 => "IT EQ",
             5 => "MASTER EQ",
+            6, 7, 8, 9 => std.fmt.bufPrint(buf, "SYN{d} EQ", .{w - 5}) catch "EQ",
             else => std.fmt.bufPrint(buf, "SID{d} EQ", .{w}) catch "EQ",
         },
         .mix_chan_eq => |c| std.fmt.bufPrint(buf, "CH{d:0>2} EQ", .{c + 1}) catch "EQ",
@@ -1024,7 +1032,9 @@ pub fn addrText(addr: Addr, buf: []u8) []const u8 {
         // THE SENDS (M32): the strip in the numbering the `.zon` uses
         .mix_send => |w| switch (w) {
             0 => "IT SUM SENDS",
-            else => if (w >= 60)
+            else => if (w >= 70)
+                std.fmt.bufPrint(buf, "SYN{d} SENDS", .{w - 69}) catch "SENDS"
+            else if (w >= 60)
                 std.fmt.bufPrint(buf, "SID{d} SENDS", .{w - 59}) catch "SENDS"
             else
                 std.fmt.bufPrint(buf, "CH{d:0>2} SENDS", .{w}) catch "SENDS",
@@ -1100,7 +1110,7 @@ pub fn describe(rec: Record, buf: []u8) []const u8 {
                 where, faderText(rec.before, &fa), faderText(rec.after, &fb),
             }) catch where;
         },
-        .mix_chip_pan => std.fmt.bufPrint(buf, "{s}  {d} > {d}", .{
+        .mix_chip_pan, .mix_syn_pan => std.fmt.bufPrint(buf, "{s}  {d} > {d}", .{
             where,
             @as(i32, @bitCast(wordOf(rec.before))),
             @as(i32, @bitCast(wordOf(rec.after))),

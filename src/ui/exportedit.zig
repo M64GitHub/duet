@@ -48,8 +48,9 @@ pub const FORM_WIDGETS = [_]widgets.FormWidget{
 pub const Effect = enum { start, abort, close };
 
 /// One console strip the stems checklist can tick — the mixer's own
-/// unit (M18): a pure-PCM channel or a whole chip.
-pub const StripKind = enum(u2) { chan, chip };
+/// unit (M18): a pure-PCM channel, a whole chip, or (XIII.b+) one of
+/// DUST's slots, which is a whole reSID of its own.
+pub const StripKind = enum(u2) { chan, chip, syn };
 pub const StripInfo = struct {
     kind: StripKind,
     idx: u8,
@@ -58,7 +59,7 @@ pub const StripInfo = struct {
     /// no cells anywhere — starts unticked
     empty: bool = false,
 };
-pub const MAX_STRIPS = 56; // 52 channels + 4 chips
+pub const MAX_STRIPS = 60; // 52 channels + 4 chips + DUST's 4
 
 /// Facts frozen at popup open (the transport stops at RENDER, the
 /// popup is modal, so nothing here can change underneath).

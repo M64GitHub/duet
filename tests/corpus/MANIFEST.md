@@ -156,7 +156,7 @@ are **byte-identical**: our command is invisible over there. The same
 test on `$1D` is why that byte is not ours — OpenMPT silences the
 channel at parameter `$64`.
 
-## dust/ — DUST, the DUET-native SID synth (XIII.a)
+## dust/ — DUST, the DUET-native SID synth (XIII.a, XIII.b, XIII.b+)
 
 `dust-demo.it` + `dust-demo.zon`, authored session 82. **The smallest
 file that makes a DUST slot sound**, and the first corpus member whose
@@ -186,6 +186,21 @@ resonance, mode and routing HOLDING. **The pair is the letter's own A/B**:
 same notes, same instrument slot, and the only difference in the render
 is the engine. `--render --seconds 5` gives 3.93 s peak 0.536 against
 dust-demo's 0.373, and a `--resave` of it renders byte-identically.
+
+`dust-strips.it` + `dust-strips.zon` (XIII.b+, session 84) are the
+first corpus member with **TWO armed slots**, which is the moment the
+console's SYN strips exist for — with one synth there is nothing to
+balance. The `.it` (`python3 tools/mkit.py dust-strips`) puts SYN1's
+low line on the beat (channel 49) and SYN2's answer an octave up
+between the beats (channel 50), so the two never share a row and which
+strip is which is audible before a knob moves. The `.zon` is the MIX,
+and every number in it is a `.mixer` fact: SYN1 at −3 dB with a low
+shelf, placed L70; SYN2 at 0 dB with a high shelf, placed R70 and
+pouring 30 into the delay. `--render --seconds 5` gives 3.93 s peak
+0.738; the first 0.40 s (SYN1 alone) reads **4298/1032** L/R and from
+0.50 s (SYN2 answering) it swings to **2220/3042** — which is the pan
+made measurable rather than asserted. `--stems` writes ten wavs whose
+sum is the mix within **1 LSB**, SYN1 peaking 0.296 and SYN2 0.735.
 
 Rendered: `--render out.wav --seconds 5 tests/corpus/dust/dust-demo.zon`
 = 3.93 s, peak 0.373. The pitches above are what an autocorrelation of

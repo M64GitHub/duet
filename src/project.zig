@@ -218,6 +218,16 @@ const RawMixer = struct {
         fader: RawFader = .{},
         eq: RawEq = .{},
     } = &.{},
+    /// DUST's four strips (XIII.b+), the same shape one slot over —
+    /// sparse, 1-based, only dialed slots appear. The PAN lives HERE
+    /// and not in `.dust`: a chip's pan is a rig fact only because it
+    /// predates the console, and DUST's is a mix fact from birth.
+    syn: []const struct {
+        slot: u8,
+        fader: RawFader = .{},
+        eq: RawEq = .{},
+        pan: i8 = 0,
+    } = &.{},
     /// sparse, 1-based channel — only dialed channels appear
     chan_eq: []const struct {
         ch: u8,
@@ -236,6 +246,7 @@ const RawMixer = struct {
     /// what it does.
     chan_send: []const RawSend = &.{},
     chip_send: []const RawSend = &.{},
+    syn_send: []const RawSend = &.{},
     sum_send: ?RawSendAmt = null,
     /// ... and the four units the buses feed.
     fx: ?RawFx = null,
@@ -274,7 +285,7 @@ const RawDelay = struct {
     ms: u16 = 375,
     fdbk: u8 = 40,
     tone: i8 = 0,
-    mode: []const u8 = "ping",
+    mode: ?[]const u8 = null,
     width: u8 = 100,
     to_rev: u8 = 0,
     duck: u8 = 0,
@@ -283,7 +294,7 @@ const RawDelay = struct {
 };
 const RawReverb = struct {
     on: bool = false,
-    space: []const u8 = "plate",
+    space: ?[]const u8 = null,
     decay: u8 = 60,
     damp: u8 = 40,
     pre: u8 = 20,
@@ -307,7 +318,7 @@ const RawChorus = struct {
 };
 const RawDrive = struct {
     on: bool = false,
-    shape: []const u8 = "soft",
+    shape: ?[]const u8 = null,
     drive: u8 = 30,
     tone: i8 = 0,
     bits: u8 = 8,
@@ -339,7 +350,7 @@ pub const ExportCfg = struct {
     write: u8 = 0,
     /// ticked strips, 1-based console order; empty = derive the
     /// default (everything unmuted and non-empty) at popup open
-    stems: [56]u8 = @splat(0),
+    stems: [60]u8 = @splat(0),
     stems_len: u8 = 0,
 
     pub fn virgin(c: *const ExportCfg) bool {
@@ -411,6 +422,18 @@ fn buildRoom(raw: *const Raw, room: *dsp.Room, sid_mute: *u16) void {
             .eq = eqOf(s.eq.on, s.eq.lo, s.eq.mid, s.eq.hi),
         };
     }
+    for (mx.syn) |s| {
+        if (s.slot < 1 or s.slot > sidrig.MAX_DUST) continue;
+        room.dust[s.slot - 1] = .{
+            .fader = faderOf(s.fader),
+            .eq = eqOf(s.eq.on, s.eq.lo, s.eq.mid, s.eq.hi),
+        };
+        room.dust_pan[s.slot - 1] = @intCast(std.math.clamp(
+            @as(i16, s.pan),
+            -100,
+            100,
+        ));
+    }
     for (mx.chan_eq) |c| {
         if (c.ch < 1 or c.ch > sidrig.MAX_CHANNELS) continue;
         room.chan_eq[c.ch - 1] = eqOf(c.on, c.lo, c.mid, c.hi);
@@ -430,6 +453,10 @@ fn buildRoom(raw: *const Raw, room: *dsp.Room, sid_mute: *u16) void {
         if (e.idx < 1 or e.idx > sidrig.MAX_SIDS) continue;
         room.chip_send[e.idx - 1] = sendAmts(e.dly, e.rev, e.cho, e.drv);
     }
+    for (mx.syn_send) |e| {
+        if (e.idx < 1 or e.idx > sidrig.MAX_DUST) continue;
+        room.dust_send[e.idx - 1] = sendAmts(e.dly, e.rev, e.cho, e.drv);
+    }
     if (mx.sum_send) |e| room.sum_send = sendAmts(e.dly, e.rev, e.cho, e.drv);
     if (mx.fx) |f| buildFx(&f, &room.fx);
 }
@@ -446,8 +473,15 @@ fn sendAmts(dly: u8, rev: u8, cho: u8, drv: u8) [fx.N_UNITS]u8 {
 /// A name the file spells that this build does not know falls back to
 /// the DEFAULT rather than refusing the project (the loader-sanitizes
 /// house rule — a `.zon` from a newer DUET still opens).
-fn enumOf(comptime T: type, name: []const u8, dflt: T) T {
-    return std.meta.stringToEnum(T, name) orelse dflt;
+/// The name is OPTIONAL on the way in for a reason the crash taught:
+/// `std.zon.parse.free` walks every field and frees what looks like a
+/// slice, INCLUDING one the parser never allocated because the file
+/// omitted it and the struct's default filled it in — so a non-empty
+/// string default is an invalid free waiting for the first hand-edited
+/// `.zon` (GOTCHAS § The .zon). Absent = the default, spelled here.
+fn enumOf(comptime T: type, name: ?[]const u8, dflt: T) T {
+    const n = name orelse return dflt;
+    return std.meta.stringToEnum(T, n) orelse dflt;
 }
 
 fn retEqOf(raw: ?RawRetEq) dsp.Eq {
@@ -1030,6 +1064,13 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
     const OutEq = struct { on: bool = false, lo: f32 = 0, mid: f32 = 0, hi: f32 = 0 };
     const OutStrip = struct { fader: ?OutFader = null, eq: ?OutEq = null };
     const OutMixChip = struct { chip: u8, fader: ?OutFader = null, eq: ?OutEq = null };
+    // DUST's strip (XIII.b+): the chip's, plus the PAN it owns.
+    const OutMixSyn = struct {
+        slot: u8,
+        fader: ?OutFader = null,
+        eq: ?OutEq = null,
+        pan: ?i8 = null,
+    };
     const OutChanEq = struct { ch: u8, on: bool, lo: f32, mid: f32, hi: f32 };
     const OutVoice = struct { chip: u8, voice: u8 };
     const OutComp = struct { on: bool, thr: f32, ratio: f32, atk: f32, rel: f32, mk: f32 };
@@ -1097,10 +1138,12 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
         comp: ?OutComp = null,
         lim: ?OutLim = null,
         sids: ?[]const OutMixChip = null,
+        syn: ?[]const OutMixSyn = null,
         chan_eq: ?[]const OutChanEq = null,
         sid_mute: ?[]const OutVoice = null,
         chan_send: ?[]const OutSend = null,
         chip_send: ?[]const OutSend = null,
+        syn_send: ?[]const OutSend = null,
         sum_send: ?OutSendAmt = null,
         fx: ?OutFx = null,
     };
@@ -1291,6 +1334,19 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
         };
         n_mix_chips += 1;
     }
+    var mix_syn: [sidrig.MAX_DUST]OutMixSyn = undefined;
+    var n_mix_syn: usize = 0;
+    for (spec.room.dust, 0..) |s, i| {
+        const pan = spec.room.dust_pan[i];
+        if (s.virgin() and pan == 0) continue;
+        mix_syn[n_mix_syn] = .{
+            .slot = @intCast(i + 1),
+            .fader = H.outFader(s.fader),
+            .eq = H.outEq(s.eq),
+            .pan = if (pan != 0) pan else null,
+        };
+        n_mix_syn += 1;
+    }
     var mix_ceq: [sidrig.MAX_CHANNELS]OutChanEq = undefined;
     var n_mix_ceq: usize = 0;
     for (spec.room.chan_eq, 0..) |e, i| {
@@ -1341,7 +1397,20 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
         };
         n_send_chip += 1;
     }
-    var bounce_stems: [56]u16 = undefined;
+    var send_syn: [sidrig.MAX_DUST]OutSend = undefined;
+    var n_send_syn: usize = 0;
+    for (spec.room.dust_send, 0..) |a, i| {
+        if (!H.anySend(a)) continue;
+        send_syn[n_send_syn] = .{
+            .idx = @intCast(i + 1),
+            .dly = a[0],
+            .rev = a[1],
+            .cho = a[2],
+            .drv = a[3],
+        };
+        n_send_syn += 1;
+    }
+    var bounce_stems: [60]u16 = undefined;
     for (spec.bounce.stems[0..spec.bounce.stems_len], 0..) |v, i| bounce_stems[i] = v;
     var chords16: [255]u16 = undefined;
     const n_chords = @min(spec.chords.len, chords16.len);
@@ -1365,10 +1434,12 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
         .comp = H.outComp(spec.room.comp),
         .lim = H.outLim(spec.room.lim),
         .sids = if (n_mix_chips > 0) mix_chips[0..n_mix_chips] else null,
+        .syn = if (n_mix_syn > 0) mix_syn[0..n_mix_syn] else null,
         .chan_eq = if (n_mix_ceq > 0) mix_ceq[0..n_mix_ceq] else null,
         .sid_mute = if (n_mix_mutes > 0) mix_mutes[0..n_mix_mutes] else null,
         .chan_send = if (n_send_ch > 0) send_ch[0..n_send_ch] else null,
         .chip_send = if (n_send_chip > 0) send_chip[0..n_send_chip] else null,
+        .syn_send = if (n_send_syn > 0) send_syn[0..n_send_syn] else null,
         .sum_send = if (H.anySend(spec.room.sum_send)) .{
             .dly = spec.room.sum_send[0],
             .rev = spec.room.sum_send[1],
@@ -1669,6 +1740,66 @@ test "project: the room round-trips — and a virgin room writes nothing" {
     defer q.deinit();
     try std.testing.expect(q.room.virgin());
     try std.testing.expectEqual(@as(u16, 0), q.sid_mute);
+}
+
+// XIII.b+ — THE SYN STRIPS in the file. Same three laws as the room
+// above, one strip kind over: what is dialed round-trips, an undialed
+// slot writes nothing, and the PAN lives HERE (a mix fact) rather than
+// in the `.dust` block beside the slot's arm bit.
+test "project: DUST's strips round-trip, and an undialed slot writes nothing" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try tmp.dir.realpath(".", &buf);
+    var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const zon_path = try std.fmt.bufPrint(&pbuf, "{s}/syn.zon", .{dir});
+
+    var room: dsp.Room = .{};
+    room.dust[0].fader = .{ .on = true, .db = -4.5 };
+    room.dust[0].eq = .{ .on = true, .lo_db = 3, .mid_db = 0, .hi_db = -2 };
+    room.dust_pan[0] = -40;
+    room.dust[2].fader = .{ .on = false, .db = 1.5 }; // dialed, bypassed
+    room.dust_pan[3] = 65; // pan ONLY: still a dialed strip
+    room.dust_send[0] = .{ 25, 0, 0, 0 };
+    try save(gpa, zon_path, .{ .name = "syn", .it = "syn.it", .room = room });
+
+    var p = try load(gpa, zon_path);
+    defer p.deinit();
+    try std.testing.expect(p.room.dust[0].fader.on);
+    try std.testing.expectEqual(@as(f32, -4.5), p.room.dust[0].fader.db);
+    try std.testing.expectEqual(@as(f32, -2.0), p.room.dust[0].eq.hi_db);
+    try std.testing.expectEqual(@as(i8, -40), p.room.dust_pan[0]);
+    try std.testing.expect(!p.room.dust[2].fader.on); // bypassed…
+    try std.testing.expectEqual(@as(f32, 1.5), p.room.dust[2].fader.db); // …dialed
+    try std.testing.expect(p.room.dust[1].virgin());
+    try std.testing.expectEqual(@as(i8, 0), p.room.dust_pan[1]);
+    try std.testing.expectEqual(@as(i8, 65), p.room.dust_pan[3]);
+    try std.testing.expectEqual(@as(u8, 25), p.room.dust_send[0][0]);
+
+    // resave-losslessness: the second file is the first, byte for byte
+    var pbuf2: [std.fs.max_path_bytes]u8 = undefined;
+    const zon2 = try std.fmt.bufPrint(&pbuf2, "{s}/syn2.zon", .{dir});
+    try save(gpa, zon2, .{ .name = "syn", .it = "syn.it", .room = p.room });
+    const a = try tmp.dir.readFileAlloc(gpa, "syn.zon", 1 << 16);
+    defer gpa.free(a);
+    const b = try tmp.dir.readFileAlloc(gpa, "syn2.zon", 1 << 16);
+    defer gpa.free(b);
+    try std.testing.expectEqualStrings(a, b);
+    // slot 2 is in the file (dialed-but-bypassed survives), slot 2's
+    // NEIGHBOUR is not — absence IS virgin, the slot law's own spelling
+    try std.testing.expect(std.mem.indexOf(u8, a, ".syn = ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, a, ".slot = 2") == null);
+    try std.testing.expect(std.mem.indexOf(u8, a, ".syn_send = ") != null);
+    // ... and a room dialed everywhere EXCEPT DUST writes no `.syn`
+    var room2: dsp.Room = .{};
+    room2.master.fader = .{ .on = true, .db = 1.0 };
+    var pbuf3: [std.fs.max_path_bytes]u8 = undefined;
+    const zon3 = try std.fmt.bufPrint(&pbuf3, "{s}/nosyn.zon", .{dir});
+    try save(gpa, zon3, .{ .name = "nosyn", .it = "n.it", .room = room2 });
+    const c = try tmp.dir.readFileAlloc(gpa, "nosyn.zon", 1 << 16);
+    defer gpa.free(c);
+    try std.testing.expect(std.mem.indexOf(u8, c, ".syn") == null);
 }
 
 test "project: reserved-columns save (no swi yet) loads back" {
