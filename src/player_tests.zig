@@ -651,3 +651,143 @@ fn peakOf(buf: []const f32) f32 {
     for (buf) |s| pk = @max(pk, @abs(s));
     return pk;
 }
+
+// ------------------------------------------------------- XIII.e THE DIALECT
+//
+// The SYN column, end to end: the PLAYER reads the vol and fx columns
+// and hands them to the synth, and the IT machine never sees a byte of
+// it. The engine's own semantics are pinned in `dust.zig`; what these
+// pin is the ROAD — the conversion, the tick counting, and the two
+// guards the letter needed (a glide is not an arrival; a delayed note
+// is still a note).
+
+test "DUST: the SYN column's vol and fx reach the synth, and only it" {
+    const std = @import("std");
+    const itf = @import("it/format.zig");
+    const pl = @import("player/player.zig");
+    const sidrig = @import("sid/rig.zig");
+    const dustm = @import("sid/dust.zig");
+    const dustrack = @import("sid/dustrack.zig");
+    const gpa = std.testing.allocator;
+
+    const m = try itf.Module.createSeeded(gpa, "t");
+    defer m.deinit();
+    const SYN1: usize = sidrig.DUST_BASE;
+    // row 0: C-5 on D01 at velocity 20, and an SF2 on the same row
+    m.patterns[0].cells[SYN1] = .{
+        .note = 61,
+        .ins = 1,
+        .volcmd = .vol,
+        .volparam = 20,
+    };
+    // row 1: Z7F — the macro value, into the slot SFx picked
+    m.patterns[0].cells[SYN1 + 64] = .{ .fx = dustm.FX_Z, .fxparam = 0x7F };
+
+    var bank: [dustm.PATCHES]dustm.Patch = @splat(dustm.defaultPatch());
+    bank[0].macros[0] = .{ .dest = .cutoff, .min = 0, .max = 1500 };
+    const rack = try gpa.create(dustrack.DustRack);
+    defer gpa.destroy(rack);
+    rack.* = dustrack.DustRack.init(48000);
+    defer rack.deinit();
+    try rack.arm(0, &bank, 0, .interpolate);
+    rack.enabled.store(true, .release);
+
+    const p = try gpa.create(pl.Player);
+    defer gpa.destroy(p);
+    p.* = pl.Player.init(m, 48000);
+    p.dust[0] = &rack.slots[0];
+    p.dust_mask = @as(u64, 1) << @intCast(SYN1);
+    p.dust_render_fn = dustrack.DustRack.renderFn;
+    p.dust_render_ctx = rack;
+    p.playing.store(true, .release);
+
+    var out: [9600]f32 = undefined; // 4800 stereo frames = 5 ticks
+    for (0..3) |_| { // ... so three of them cover rows 0 and 1
+        @memset(out[0..], 0);
+        p.render(out[0..]);
+    }
+    // THE VOL COLUMN IS VELOCITY: the cell said 20, the slot holds 20
+    try std.testing.expectEqual(@as(u8, 20), rack.slots[0].vel);
+    // ... and `Zxx` reached macro slot 0 (nothing selected it, so it is
+    // the one `SFx` starts on)
+    try std.testing.expectEqual(@as(?u8, 0x7F), rack.slots[0].dialMacro(0));
+    // the IT machine started no voice for any of it
+    try std.testing.expect(!p.channels[SYN1].v.active);
+}
+
+test "DUST: SDx delays the whole cell, and a glide is not an arrival" {
+    const std = @import("std");
+    const itf = @import("it/format.zig");
+    const pl = @import("player/player.zig");
+    const sidrig = @import("sid/rig.zig");
+    const dustm = @import("sid/dust.zig");
+    const dustrack = @import("sid/dustrack.zig");
+    const gpa = std.testing.allocator;
+
+    const m = try itf.Module.createSeeded(gpa, "t");
+    defer m.deinit();
+    const SYN1: usize = sidrig.DUST_BASE;
+    // row 0: a plain note. row 1: the SAME note, three ticks late.
+    m.patterns[0].cells[SYN1] = .{ .note = 61, .ins = 1 };
+    m.patterns[0].cells[SYN1 + 64] = .{
+        .note = 63,
+        .fx = dustm.FX_S,
+        .fxparam = 0xD3,
+    };
+
+    var bank: [dustm.PATCHES]dustm.Patch = @splat(dustm.defaultPatch());
+    bank[0].hard_restart = .full; // the restart must follow the delay
+    const rack = try gpa.create(dustrack.DustRack);
+    defer gpa.destroy(rack);
+    rack.* = dustrack.DustRack.init(48000);
+    defer rack.deinit();
+    try rack.arm(0, &bank, 0, .interpolate);
+    rack.enabled.store(true, .release);
+
+    const p = try gpa.create(pl.Player);
+    defer gpa.destroy(p);
+    p.* = pl.Player.init(m, 48000);
+    p.dust[0] = &rack.slots[0];
+    p.dust_mask = @as(u64, 1) << @intCast(SYN1);
+    p.dust_render_fn = dustrack.DustRack.renderFn;
+    p.dust_render_ctx = rack;
+    p.playing.store(true, .release);
+
+    // one tick at a time (960 samples at 48 kHz, tempo 125): the row-1
+    // note must NOT be sounding for the first three of its row's ticks
+    var out: [1920]f32 = undefined;
+    for (0..6) |_| { // row 0
+        @memset(out[0..], 0);
+        p.render(out[0..]);
+    }
+    try std.testing.expectEqual(@as(u8, 61), rack.slots[0].note);
+    for (0..3) |_| { // row 1, ticks 0-2: the cell is WAITING
+        @memset(out[0..], 0);
+        p.render(out[0..]);
+        try std.testing.expectEqual(@as(u8, 61), rack.slots[0].note);
+    }
+    @memset(out[0..], 0);
+    p.render(out[0..]); // tick 3: it lands
+    try std.testing.expectEqual(@as(u8, 63), rack.slots[0].note);
+
+    // ... and A GLIDE IS NOT AN ARRIVAL: the restart's lookahead must
+    // leave a `Gxx` row alone, or the window it spends kills the very
+    // note the glide is carrying (measured on the corpus file first).
+    m.patterns[0].cells[SYN1 + 64] = .{
+        .note = 63,
+        .fx = dustm.FX_G,
+        .fxparam = 0x20,
+    };
+    p.restart();
+    rack.slots[0].silence();
+    p.playing.store(true, .release);
+    for (0..12) |_| {
+        @memset(out[0..], 0);
+        p.render(out[0..]);
+    }
+    // the note the pattern started is STILL the note that is sounding,
+    // and its gate never went down
+    try std.testing.expectEqual(@as(u8, 61), rack.slots[0].note);
+    try std.testing.expect(rack.slots[0].gate);
+    try std.testing.expect(rack.slots[0].fx_cents > 0);
+}

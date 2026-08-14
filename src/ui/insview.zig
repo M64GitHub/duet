@@ -2034,11 +2034,7 @@ fn drawDustDetail(c: *TextCanvas, st: *const hud.State, di: usize, w: usize) voi
         .voice => drawDustVoice(c, st, p, w),
         .tables => drawDustTables(c, st, p, w),
         .mod => drawDustMod(c, st, p, w),
-        .macro => {
-            c.putStr(x, DTAB_TOP + 1, "THE MACRO FACE arrives in XIII.e: sixteen SFx slots, each a", theme.text_dim, theme.bg);
-            c.putStr(x, DTAB_TOP + 2, "destination with its own range and curve, plus Zxx into the", theme.text_dim, theme.bg);
-            c.putStr(x, DTAB_TOP + 3, "selected slot. The tables are on the face to the left.", theme.text_dim, theme.bg);
-        },
+        .macro => drawDustMacro(c, st, p, w),
     }
 
     // ---- the hint line: what the cursor is standing on ---------------
@@ -2273,6 +2269,7 @@ pub fn dustScrollFollow(
     // patch AND the live layers, because how tall its pinned panel is
     // depends on how many lines have something to say)
     if (ed.face == .mod) return dustModScrollFollow(ed, p, st, h);
+    if (ed.face == .macro) return dustMacScrollFollow(ed, h);
     if (ed.face != .tables or ed.zone != .steps) return;
     const vis = dustRowsVisible(h);
     const i = @intFromEnum(ed.tab);
@@ -2849,6 +2846,162 @@ fn resFrom(
     }
     if (n == 0) return "the patch";
     return buf[0..n];
+}
+
+// ----------------------------------------------------------- THE MACRO FACE
+//
+// XIII.e. What the COLUMN can say to this patch, and where each thing
+// it says lands. Seventeen rows of one grid, because they are all the
+// same object: VELOCITY's binding at the head, then the sixteen `SFx`
+// slots. The last two lines TEACH the pair — `SFx` picks, `Zxx` sends —
+// because a command nobody knows the spelling of is not a feature.
+
+const MAC_X = [dustedit.MACRO_COLS]usize{ 4, 17, 30, 37, 44 };
+const MAC_W = [dustedit.MACRO_COLS]usize{ 12, 12, 6, 6, 3 };
+/// Where the read-only NOW column starts. It goes first when the width
+/// runs out, exactly as the route row's TARGET does.
+const MAC_NOW_X: usize = 48;
+/// header + the seventeen rows
+const MAC_LINES: usize = 1 + dustedit.MACRO_ROWS;
+
+/// How many lines the stack can show — two are kept for the teaching
+/// block, which is the whole reason the face is legible to somebody who
+/// has never typed an `SFx`.
+fn macVisible(h: usize) usize {
+    const bottom = h -| 6;
+    return if (bottom > DTAB_TOP) bottom - DTAB_TOP else 1;
+}
+
+pub fn dustMacScrollFollow(ed: *dustedit.Editor, h: usize) void {
+    if (ed.zone != .steps) return;
+    const vis = macVisible(h);
+    if (vis == 0) return;
+    const at: usize = @as(usize, ed.mac_row) + 1; // the header is line 0
+    var s: usize = ed.mac_scroll;
+    if (at < s) s = at;
+    if (at >= s + vis) s = at + 1 - vis;
+    if (s == 1) s = 0; // take the header when it is one line away
+    if (s + vis > MAC_LINES) s = MAC_LINES -| vis;
+    ed.mac_scroll = @intCast(@min(s, 255));
+}
+
+fn drawDustMacro(c: *TextCanvas, st: *const hud.State, p: *const dustm.Patch, w: usize) void {
+    var buf: [96]u8 = undefined;
+    const x = DETAIL_X;
+    const ed = &st.dust_ed;
+    const vis = macVisible(c.h);
+    const scroll: usize = ed.mac_scroll;
+
+    var ln: usize = scroll;
+    while (ln < scroll + vis and ln < MAC_LINES) : (ln += 1) {
+        const y = DTAB_TOP + (ln - scroll);
+        if (ln == 0) {
+            const hdr = [dustedit.MACRO_COLS][]const u8{ "LABEL", "DESTINATION", "MIN", "MAX", "CRV" };
+            for (hdr, 0..) |t, i| c.putStr(x + MAC_X[i], y, t, theme.chan_hdr, theme.bg);
+            if (x + MAC_NOW_X + 4 < w)
+                c.putStr(x + MAC_NOW_X, y, "NOW", theme.chan_hdr, theme.bg);
+            continue;
+        }
+        drawMacRow(c, st, p, @intCast(ln - 1), y, w, &buf);
+    }
+    if (scroll > 0) c.putStr(x + 46, DTAB_TOP, "^", theme.text_dim, theme.bg);
+    if (scroll + vis < MAC_LINES)
+        c.putStr(x + 46, DTAB_TOP + vis - 1, "v", theme.text_dim, theme.bg);
+
+    // ---- the two lines that teach the pair ---------------------------
+    const ty = c.h -| 5;
+    const sel = std.fmt.bufPrint(&buf, "SF{X:0>1} picks the slot   Z00-Z7F sends into it   the selected slot is M{X:0>2}", .{
+        @as(usize, st.dust_macro_sel) & 0xF,
+        @as(usize, st.dust_macro_sel) + 1,
+    }) catch "";
+    c.putStr(x, ty, sel[0..@min(sel.len, w -| x)], theme.text_dim, theme.bg);
+    const vel = "the vol column is VELOCITY 0-64 (empty = 64) and lands on the VEL row";
+    c.putStr(x, ty + 1, vel[0..@min(vel.len, w -| x)], theme.text_dim, theme.bg);
+}
+
+fn drawMacRow(
+    c: *TextCanvas,
+    st: *const hud.State,
+    p: *const dustm.Patch,
+    row: u8,
+    y: usize,
+    w: usize,
+    buf: []u8,
+) void {
+    const x = DETAIL_X;
+    const b = dustedit.bindAt(p, row);
+    const live = b.live();
+    // the row's own identity, which is not the label: the label is a
+    // name you choose, `VEL`/`M01` is where the pattern addresses it
+    const tag = if (row == 0)
+        "VEL"
+    else
+        std.fmt.bufPrint(buf[0..4], "M{X:0>2}", .{@as(usize, row)}) catch "M??";
+    c.putStr(x, y, tag, if (live) theme.accent_hot else theme.rownum, theme.bg);
+    const texts = [dustedit.MACRO_COLS][]const u8{
+        if (b.labelTrim().len > 0)
+            b.labelTrim()
+        else if (row == 0) "velocity" else "",
+        if (b.dest == .none) "" else b.dest.label(),
+        if (b.dest == .none) "" else std.fmt.bufPrint(buf[8..20], "{s}{d}", .{
+            @as([]const u8, if (b.min > 0) "+" else ""),
+            b.min,
+        }) catch "?",
+        if (b.dest == .none) "" else std.fmt.bufPrint(buf[20..32], "{s}{d}", .{
+            @as([]const u8, if (b.max > 0) "+" else ""),
+            b.max,
+        }) catch "?",
+        shortBindCurve(b.curve),
+    };
+    for (texts, 0..) |t, i|
+        dmacCell(c, st, row, @intCast(i), x + MAC_X[i], y, MAC_W[i], t, live);
+
+    // THE NOW COLUMN is what the COLUMN is holding this instant, read
+    // off the audio thread — the velocity of the note that is playing
+    // and the last `Zxx` each macro was sent. A macro nobody has sent
+    // anything to shows nothing at all, because that is the difference
+    // that decides whether its range applies (§5.4).
+    if (x + MAC_NOW_X + 4 >= w) return;
+    const now: []const u8 = if (row == 0)
+        std.fmt.bufPrint(buf[32..44], "{d}", .{st.dust_vel}) catch ""
+    else if (st.dust_macro[@min(row - 1, dustm.MACROS - 1)]) |v|
+        std.fmt.bufPrint(buf[32..44], "z{X:0>2}", .{v}) catch ""
+    else
+        "";
+    c.putRepeat(x + MAC_NOW_X, y, @min(w -| (x + MAC_NOW_X), 5), ' ', theme.text_dim, theme.bg);
+    c.putStr(x + MAC_NOW_X, y, now, theme.accent_hot, theme.bg);
+}
+
+fn dmacCell(
+    c: *TextCanvas,
+    st: *const hud.State,
+    row: u8,
+    col: u8,
+    dx: usize,
+    y: usize,
+    wid: usize,
+    text: []const u8,
+    hi: bool,
+) void {
+    const ed = &st.dust_ed;
+    const on = st.ins_focus == .editor and ed.face == .macro and ed.zone == .steps and
+        ed.mac_row == row and ed.mac_col == col;
+    const fg = if (on) theme.bg else if (hi) theme.text else theme.text_dim;
+    const bg = if (on) theme.accent_pink else theme.bg;
+    c.putRepeat(dx, y, wid, ' ', fg, bg);
+    if (text.len == 0) {
+        c.put(dx, y, 0x00B7, if (on) fg else theme.dots, bg);
+        return;
+    }
+    c.putStr(dx, y, text[0..@min(text.len, wid)], fg, bg);
+}
+
+fn shortBindCurve(cv: dustm.BindCurve) []const u8 {
+    return switch (cv) {
+        .lin => "lin",
+        .exp => "exp",
+        .log => "log",
+    };
 }
 
 /// THE TABLES FACE.

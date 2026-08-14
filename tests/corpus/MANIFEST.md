@@ -300,6 +300,34 @@ The difference is the CLOUD:
 
 Peaks: 0.479 (wobble) and 0.429 (cloud) at `--seconds 6`.
 
+`dust-dialect.it` + `dust-dialect.zon` (XIII.e, session 87) are **the
+SYN COLUMN's own demo** — everything the pattern can say to a patch, on
+three armed slots, one half of the letter each
+(`python3 tools/mkit.py dust-dialect`):
+
+- **SYN1 — VELOCITY.** One note four times with `64 / 40 / 20 / 8` in
+  the vol column, into a patch that leaves the VELOCITY BINDING exactly
+  as a fresh patch carries it (the chip's master volume, −15..0). Full
+  velocity is arithmetically INERT, so the first note renders as though
+  the binding were not there; the RMS of the four is **1606 / 1237 /
+  522 / 202**, a decrescendo typed in a column.
+- **SYN2 — THE MACROS.** Two bindings with ranges of their own (M01
+  walks the cutoff 0..1600, M02 the pulse width −1600..1750 through an
+  `exp` curve), and the pattern only says how far between them it is:
+  `SF0` picks M01 and a column of `Zxx` sweeps it under ONE held note,
+  then `SF1` switches to M02 and sweeps that. Not one route is dialed —
+  a macro IS a route the pattern turns.
+- **SYN3 — THE FOUR GESTURES A ROUTE CANNOT MAKE.** `G20` glides C-3 →
+  G-3 without retriggering (measured: 65.3 → 96.0 Hz across rows 4-7,
+  arriving and stopping), `F28` slides up over four rows and `E28`
+  walks back down, and `SD3` lands the last note three ticks off its
+  own row — with the hard restart's window following it there.
+
+**The file is the A/B**: a build from before XIII.e loads the same
+`.it`, takes the notes and the ins column and ignores the vol and fx
+columns entirely, so it renders FLAT. Peak 0.568 at `--seconds 6`
+(3.93 s of song); the three stems are 0.401 / 0.460 / 0.581.
+
 ## swm/ — SID-Wizard modules, all four formats
 
 The SWM corpus is vendored from `../SID-Wizard-1.97-sources-examples`

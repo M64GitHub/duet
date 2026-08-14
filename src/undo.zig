@@ -273,6 +273,11 @@ pub const Addr = union(enum) {
     du_lfo: u8,
     du_env: u8,
     du_route: u8,
+    // ---- DUST's dialect (XIII.e) ------------------------------------
+    /// One whole BINDING — row 0 is VELOCITY's, 1..16 the `SFx` macro
+    /// slots. Same argument as the three above: a binding is ADDRESSED
+    /// and then RANGED, which is three presses on one object.
+    du_bind: u8,
 };
 
 /// The block verbs a `pat_block` record can carry. The names are the
@@ -999,6 +1004,22 @@ fn describeRoute(where: []const u8, blob: []const u8, buf: []u8) []const u8 {
     }) catch fallback;
 }
 
+/// XIII.e — one binding, as the history reads it: what it points at
+/// and the range the pattern moves it across.
+fn describeBind(where: []const u8, blob: []const u8, buf: []u8) []const u8 {
+    const fallback = std.fmt.bufPrint(buf, "{s}", .{where}) catch where;
+    if (blob.len != @sizeOf(dustm.Bind)) return fallback;
+    var b: dustm.Bind = undefined;
+    @memcpy(std.mem.asBytes(&b), blob);
+    if (b.dest == .none) return std.fmt.bufPrint(buf, "{s}  off", .{where}) catch fallback;
+    return std.fmt.bufPrint(buf, "{s}  {s} {d}..{d}", .{
+        where,
+        b.dest.label(),
+        b.min,
+        b.max,
+    }) catch fallback;
+}
+
 /// DUST's four tables, by the names the face draws (XIII.b).
 fn dustTableName(tb: u8) []const u8 {
     return switch (tb) {
@@ -1024,6 +1045,10 @@ pub fn addrText(addr: Addr, buf: []u8) []const u8 {
         .du_lfo => |i| std.fmt.bufPrint(buf, "LFO {c}", .{@as(u8, 'A') + @min(i, 3)}) catch "lfo",
         .du_env => |i| std.fmt.bufPrint(buf, "ENV {c}", .{@as(u8, 'A') + @min(i, 1)}) catch "env",
         .du_route => |i| std.fmt.bufPrint(buf, "ROUTE {d}", .{@as(usize, i) + 1}) catch "route",
+        .du_bind => |i| if (i == 0)
+            "VELOCITY"
+        else
+            std.fmt.bufPrint(buf, "MACRO {X:0>2}", .{@as(usize, i)}) catch "macro",
         .du_clock => |tb| std.fmt.bufPrint(buf, "{s} CLOCK", .{dustTableName(tb)}) catch "clock",
         .du_step => |s2| std.fmt.bufPrint(buf, "{s} {X:0>2}", .{ dustTableName(s2.tab), s2.row }) catch "step",
         .du_table => |tb| std.fmt.bufPrint(buf, "{s} TABLE", .{dustTableName(tb)}) catch "table",
@@ -1306,6 +1331,7 @@ pub fn describe(rec: Record, buf: []u8) []const u8 {
         // and "ROUTE 1  lfo_a -> pw_all" is the line that says what the
         // press actually did
         .du_route => describeRoute(where, valText(rec.after), buf),
+        .du_bind => describeBind(where, valText(rec.after), buf),
         // the record is the whole sequence twice over, so the line can
         // be the DIFF: the one entry that changed, appeared or went —
         // in the matrix's own glyphs, jump operands as row numbers

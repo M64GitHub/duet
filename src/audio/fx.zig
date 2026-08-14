@@ -341,6 +341,7 @@ pub fn unitName(u: Unit) []const u8 {
 pub const AUTO_NONE: u8 = 0xFF;
 pub const AUTO_CHANNELS: usize = 64; // mirrors itf.MAX_CHANNELS
 pub const AUTO_CHIPS: usize = 4; // mirrors engine.MAX_SIDS
+pub const AUTO_DUST: usize = 4; // mirrors rig.MAX_DUST — DUST's four slots
 
 pub const Auto = struct {
     /// per IT channel — the strip a PCM column pours into
@@ -350,6 +351,11 @@ pub const Auto = struct {
     /// per-voice chip. Three columns share one knob; the last row to
     /// write it wins.
     chip: [AUTO_CHIPS][N_UNITS]u8 = @splat(@splat(AUTO_NONE)),
+    /// XIII.e — per DUST SLOT. A SYN column has the simplest answer of
+    /// the three: one column, one slot, one reSID instance, one strip.
+    /// (A chip needs the sharing rule above because three SD columns
+    /// pour into one output; a slot has no such crowd.)
+    dust: [AUTO_DUST][N_UNITS]u8 = @splat(@splat(AUTO_NONE)),
     /// bumped by every write, so a consumer that CACHES gains (the SID
     /// engine does) knows to re-read without polling 16 bytes a span.
     gen: std.atomic.Value(u32) = std.atomic.Value(u32).init(1),
@@ -360,6 +366,7 @@ pub const Auto = struct {
     pub fn clear(self: *Auto) void {
         self.chan = @splat(@splat(AUTO_NONE));
         self.chip = @splat(@splat(AUTO_NONE));
+        self.dust = @splat(@splat(AUTO_NONE));
         self.any = false;
         _ = self.gen.fetchAdd(1, .release);
     }
@@ -378,6 +385,13 @@ pub const Auto = struct {
         _ = self.gen.fetchAdd(1, .release);
     }
 
+    pub fn setDust(self: *Auto, slot: usize, u: Unit, val: u8) void {
+        if (slot >= AUTO_DUST) return;
+        self.dust[slot][@intFromEnum(u)] = @min(val, SEND_MAX);
+        self.any = true;
+        _ = self.gen.fetchAdd(1, .release);
+    }
+
     /// The amounts a strip actually plays: the grid's where it wrote
     /// one, the console's everywhere else. THE one derivation — the
     /// mixer, the engine and the page all go through it.
@@ -389,6 +403,11 @@ pub const Auto = struct {
     pub fn amountsChip(self: *const Auto, chip: usize, room: [N_UNITS]u8) [N_UNITS]u8 {
         if (chip >= AUTO_CHIPS) return room;
         return merge(self.chip[chip], room);
+    }
+
+    pub fn amountsDust(self: *const Auto, slot: usize, room: [N_UNITS]u8) [N_UNITS]u8 {
+        if (slot >= AUTO_DUST) return room;
+        return merge(self.dust[slot], room);
     }
 
     fn merge(over: [N_UNITS]u8, room: [N_UNITS]u8) [N_UNITS]u8 {
@@ -413,6 +432,12 @@ pub fn autoChip(a: ?*const Auto, chip: usize, room: [N_UNITS]u8) [N_UNITS]u8 {
     const auto = a orelse return room;
     if (!auto.any) return room;
     return auto.amountsChip(chip, room);
+}
+
+pub fn autoDust(a: ?*const Auto, slot: usize, room: [N_UNITS]u8) [N_UNITS]u8 {
+    const auto = a orelse return room;
+    if (!auto.any) return room;
+    return auto.amountsDust(slot, room);
 }
 
 /// A strip's four send amounts as GAINS, with the units that are not

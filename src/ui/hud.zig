@@ -673,6 +673,12 @@ pub const State = struct {
     /// patch's bases.
     dust_res: [dustm.N_RES][3]dustm.ResView = @splat(@splat(.{})),
     dust_res_live: bool = false,
+    /// XIII.e — the MACRO face's NOW column: what the COLUMN is holding
+    /// on the selected slot. `null` in a macro means nothing has been
+    /// sent to it, which is not the same as a zero (§5.4).
+    dust_vel: u8 = dustm.VEL_MAX,
+    dust_macro_sel: u8 = 0,
+    dust_macro: [dustm.MACROS]?u8 = @splat(null),
     jam_octave: u8 = 3, // keyboard base octave (0..7)
     jam_ready: bool = false,
     sid_model_name: []const u8 = "8580",
@@ -3781,6 +3787,9 @@ pub fn drawFxPopup(c: *TextCanvas, st: *const State) void {
         // address a synth's own enum instead of a pattern byte
         .dust_src => " MOD SOURCE (what moves it) ",
         .dust_dst => " MOD DESTINATION (what it moves) ",
+        // XIII.e — and the SYN column's own, which DO land in a cell
+        .dust_fx => " THE SYN COLUMN'S EFFECTS ",
+        .dust_sxx => " Sxx - DUST'S TWO ",
     });
     const scroll = @min(st.fxpick.scroll, es.len -| vis);
     var i: usize = 0;

@@ -209,6 +209,22 @@ const RawMod = struct {
     routes: []const RawRoute = &.{},
 };
 
+/// XIII.e — ONE BINDING, as the file spells it: the sixteen `SFx` macro
+/// slots and the one VELOCITY carries, in the same shape because they
+/// are the same thing with different inputs. Sparse and 1-based like
+/// everything else here; the velocity binding writes its own field and
+/// leaves `idx` alone.
+const RawBind = struct {
+    /// 1-based, M01..M16 on the MACRO face.
+    idx: u8 = 0,
+    label: []const u8 = "",
+    dest: dustm.ModDest = .none,
+    /// where the input's 0 and its top land, in `dest`'s own units
+    min: i16 = 0,
+    max: i16 = 0,
+    curve: dustm.BindCurve = .lin,
+};
+
 const RawPatch = struct {
     /// 1-based D01..D20 — the file speaks the screen's numbers.
     idx: u8,
@@ -246,6 +262,12 @@ const RawPatch = struct {
     /// XIII.c: absent = BORN STILL (four LFOs off, two constant
     /// envelopes, eight routes addressing nothing).
     mod: ?RawMod = null,
+    /// XIII.e — THE DIALECT. `vel` ABSENT is the binding a fresh patch
+    /// carries (master volume, −15..0, inert at full velocity), so a
+    /// file that never touched it says nothing and reads back the same;
+    /// `macros` is sparse, and an unbound slot is not written at all.
+    vel: ?RawBind = null,
+    macros: []const RawBind = &.{},
 };
 
 /// One fader / one EQ, as the file spells them. `on` is the BYPASS
@@ -1064,6 +1086,14 @@ fn buildDustBank(raw: *const Raw, a: std.mem.Allocator) Error![]const dustm.Patc
         p.grain_adsr = rp.grain_adsr;
         p.grain_spread = @min(rp.grain_spread, 100);
         if (rp.mod) |md| loadMod(md, p);
+        // XIII.e — the dialect. Absent `vel` keeps the default binding
+        // the patch was born with (a file says nothing about what it
+        // never touched); the macros are sparse and 1-based.
+        if (rp.vel) |rb| p.vel = loadBind(rb);
+        for (rp.macros) |rb| {
+            if (rb.idx < 1 or rb.idx > dustm.MACROS) continue;
+            p.macros[@as(usize, rb.idx) - 1] = loadBind(rb);
+        }
         const tabs = rp.tables orelse continue;
         if (tabs.wave) |tb| loadTable(tb, p.clockOf(.wave), &p.wave);
         if (tabs.pitch) |tb| loadTable(tb, p.clockOf(.pitch), &p.pitch);
@@ -1113,6 +1143,34 @@ fn loadMod(md: RawMod, p: *dustm.Patch) void {
             .curve = rr.curve,
         };
     }
+}
+
+/// XIII.e — one binding out. `idx` is 0 on the velocity binding, which
+/// has a field of its own and no list to be sparse in.
+///
+/// BY POINTER, and it matters: `labelTrim` returns a SLICE INTO the
+/// binding, so a by-value parameter would hand the writer a view of a
+/// copy that dies at the return — the label came out as the stack's
+/// leftovers, and the round-trip caught it (GOTCHAS).
+fn outBind(b: *const dustm.Bind, idx: u8) RawBind {
+    return .{
+        .idx = idx,
+        .label = b.labelTrim(),
+        .dest = b.dest,
+        .min = b.min,
+        .max = b.max,
+        .curve = b.curve,
+    };
+}
+
+/// XIII.e — one binding in, clamped onto its destination's own rail.
+fn loadBind(rb: RawBind) dustm.Bind {
+    var b = dustm.Bind{ .dest = rb.dest, .curve = rb.curve };
+    b.setLabel(rb.label);
+    const max = rb.dest.amountMax();
+    b.min = @intCast(std.math.clamp(@as(i32, rb.min), -max, max));
+    b.max = @intCast(std.math.clamp(@as(i32, rb.max), -max, max));
+    return b;
 }
 
 /// Has any of the four tables been touched? (A patch whose tables are
@@ -1600,6 +1658,7 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
     var dlfos: [dustm.PATCHES][dustm.LFOS]RawLfo = undefined;
     var denvs: [dustm.PATCHES][dustm.MOD_ENVS]RawModEnv = undefined;
     var drts: [dustm.PATCHES][dustm.MOD_ROUTES]RawRoute = undefined;
+    var dmac: [dustm.PATCHES][dustm.MACROS]RawBind = undefined;
     var n_patch: usize = 0;
     for (spec.dust_bank, 0..) |*p, i| {
         if (i >= dustm.PATCHES or p.isBlank()) continue;
@@ -1649,6 +1708,13 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
             };
             nr += 1;
         }
+        // XIII.e — the sixteen, sparse: an unbound slot is an absence
+        var nm: usize = 0;
+        for (&p.macros, 0..) |*b, k| {
+            if (std.meta.eql(b.*, dustm.Bind{})) continue;
+            dmac[n_patch][nm] = outBind(b, @intCast(k + 1));
+            nm += 1;
+        }
         dpatches[n_patch] = .{
             .idx = @intCast(i + 1),
             .engine = p.engine,
@@ -1689,6 +1755,11 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
                 .envs = denvs[n_patch][0..ne],
                 .routes = drts[n_patch][0..nr],
             },
+            .vel = if (std.meta.eql(p.vel, dustm.defaultVelBind()))
+                null
+            else
+                outBind(&p.vel, 0),
+            .macros = dmac[n_patch][0..nm],
         };
         n_patch += 1;
     }

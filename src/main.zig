@@ -797,7 +797,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             page_set = true;
             i += 1;
         } else if (std.mem.eql(u8, a, "--fx-list")) {
-            if (i + 1 >= args.len) return usageError("--fx-list <letters|s|vol|duet|sw|swnote|swins|swvib|modsrc|moddst>");
+            if (i + 1 >= args.len) return usageError("--fx-list <letters|s|vol|duet|sw|swnote|swins|swvib|modsrc|moddst|dust|dusts>");
             const fl = args[i + 1];
             start_fx = if (std.mem.eql(u8, fl, "letters"))
                 .it_fx
@@ -823,8 +823,15 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 .dust_src
             else if (std.mem.eql(u8, fl, "moddst"))
                 .dust_dst
+            // XIII.e — the SYN COLUMN's own vocabulary, which does land
+            // in a pattern cell: it opens over the grid like every
+            // other cell list.
+            else if (std.mem.eql(u8, fl, "dust"))
+                .dust_fx
+            else if (std.mem.eql(u8, fl, "dusts"))
+                .dust_sxx
             else
-                return usageError("--fx-list <letters|s|vol|duet|sw|swnote|swins|swvib|modsrc|moddst>");
+                return usageError("--fx-list <letters|s|vol|duet|sw|swnote|swins|swvib|modsrc|moddst|dust|dusts>");
             start_page = if (start_fx.? == .dust_src or start_fx.? == .dust_dst)
                 .instruments // DUST's two open over the D## editor
             else
@@ -3880,6 +3887,33 @@ fn runBench(allocator: std.mem.Allocator) !void {
             };
             drack.slots[0].pushNoteOn(61, 1);
             Stage.line("DUST: 1 slot + 8 live routes", Dust.run(drack, frames_total, &buf), frames_total);
+            bank[0] = dustm.defaultPatch();
+        }
+        // XIII.e — THE DIALECT AT FULL LOAD: all sixteen macro slots
+        // bound AND sent, plus velocity, so every control tick sums
+        // seventeen bindings on top of whatever the matrix is doing.
+        // Read it against the first row: what the COLUMN costs is the
+        // difference, and it is a handful of multiply-adds per tick.
+        {
+            const dsts = [_]dustm.ModDest{
+                .pw_all,      .cutoff,     .detune_all,     .resonance,
+                .adsr_r,      .master_vol, .scan_rate_wave, .freq_1,
+                .freq_2,      .freq_3,     .pw_1,           .pw_2,
+                .adsr_a,      .adsr_d,     .adsr_s,         .grain_rate,
+            };
+            for (&bank[0].macros, 0..) |*b, i| b.* = .{
+                .dest = dsts[i],
+                .min = 0,
+                .max = dsts[i].defaultAmount(),
+            };
+            drack.slots[0].pushNoteOn(61, 1);
+            // every slot SENT, or an unsent macro would cost nothing at
+            // all and the row would measure the wrong thing
+            for (0..dustm.MACROS) |i| {
+                drack.slots[0].row(.{ .fx = dustm.FX_S, .param = 0xF0 | @as(u8, @intCast(i)) });
+                drack.slots[0].row(.{ .fx = dustm.FX_Z, .param = 0x60 });
+            }
+            Stage.line("DUST: 1 slot + 16 macros + velocity", Dust.run(drack, frames_total, &buf), frames_total);
             bank[0] = dustm.defaultPatch();
         }
         // XIII.d — THE GRAIN GATE, working: a window at 96 Hz is six
@@ -8664,6 +8698,25 @@ fn dustApply(sess: *Session, st: *hud.State, out: *const dustm.Patch, what: dust
             );
             live.routes[i] = out.routes[i];
         },
+        // XIII.e — one whole BINDING, the same shape: velocity's is row
+        // 0 and the sixteen macro slots follow it.
+        .bind => |i| {
+            if (i >= dustedit.MACRO_ROWS) return;
+            const lb = dustedit.bindOf(live, i);
+            const ob = dustedit.bindAt(out, i);
+            const b = std.mem.asBytes(lb);
+            @memcpy(before_buf[0..b.len], b);
+            const a = std.mem.asBytes(ob);
+            @memcpy(after_buf[0..a.len], a);
+            if (scope) |sc| sess.undo.push(
+                sc,
+                .{ .du_bind = i },
+                .{ .blob = before_buf[0..b.len] },
+                .{ .blob = after_buf[0..a.len] },
+                undoRun(st),
+            );
+            lb.* = ob.*;
+        },
     }
     st.dirty = true;
 }
@@ -10804,6 +10857,22 @@ fn applyUndoRecord(
                     st.dust_ed.zone = .steps;
                     st.dust_ed.mod_row = dustedit.modRowOf(.route, i);
                 },
+                // XIII.e — a binding, restored whole, with the cursor
+                // walking to the row that moved (the same rule: `^Z` is
+                // something you can SEE as well as hear).
+                .du_bind => |i| {
+                    const bytes = switch (v) {
+                        .blob => |b| b,
+                        else => return,
+                    };
+                    if (i >= dustedit.MACRO_ROWS) return;
+                    const dst = std.mem.asBytes(dustedit.bindOf(patch, i));
+                    if (bytes.len != dst.len) return;
+                    @memcpy(dst, bytes);
+                    st.dust_ed.face = .macro;
+                    st.dust_ed.zone = .steps;
+                    st.dust_ed.mac_row = i;
+                },
                 else => return,
             }
             st.dirty = true;
@@ -11350,6 +11419,23 @@ fn openFxPicker(sess: *Session, st: *hud.State) bool {
         fxPickShow(st, kind, fxpick.itCur(kind, cell));
         return true;
     }
+    // XIII.e — THE SYN COLUMN'S OWN DOOR. Its dialect is IT-letter
+    // shaped, so it walks the IT road (`applyIt`, the S drill, the
+    // param column's field-sensitivity) with its own short lists.
+    if (col_kind == .syn) {
+        const cell = itCellAt(sess, st, tgt.cell.row);
+        const kind = fxpick.dustKind(field, cell) orelse {
+            st.setStatus(if (field == .vol)
+                "a SYN cell's volume IS velocity, 0-64 - it has no commands, only the number"
+            else if (field == .ins)
+                "a SYN ins is a PATCH ADDRESS (D01-D20) - the patch is where its knobs live"
+                            else
+                "the SYN note column plays notes - the FX column carries DUST's own vocabulary");
+            return true;
+        };
+        fxPickShow(st, kind, fxpick.itCur(kind, cell));
+        return true;
+    }
     const pick: fxpick.Kind = switch (field) {
         .fx, .param => .fx,
         .ins => fxpick.insKind(col_kind) orelse return false,
@@ -11473,18 +11559,29 @@ fn fxPickCommit(
         const patch = dustTarget(sess, st) orelse return;
         const act = dustedit.applyPick(&st.dust_ed, patch, &dust_scratch, e.code);
         _ = dustAct(sess, st, &dust_scratch, act);
-        const rt = &patch.routes[@min(
-            dustedit.modAt(st.dust_ed.mod_row, 0).idx,
-            dustm.MOD_ROUTES - 1,
-        )];
-        st.setStatus(std.fmt.bufPrint(&buf, "{s}: {s}{s}", .{
-            e.name,
-            e.desc,
-            if (st.fxpick.kind == .dust_dst and rt.dst != .none)
-                std.fmt.bufPrint(buf[64..], " ({d} {s})", .{ rt.amount, rt.dst.unit() }) catch ""
-            else
-                "",
-        }) catch e.name);
+        // the receipt says what the pick SEEDED, in the destination's
+        // own units — a route says its amount, a binding its range
+        const tail: []const u8 = if (st.fxpick.kind != .dust_dst)
+            ""
+        else if (st.dust_ed.face == .macro) blk: {
+            const b = dustedit.bindAt(patch, st.dust_ed.mac_row);
+            break :blk if (b.dest == .none) "" else std.fmt.bufPrint(
+                buf[64..],
+                " ({d}..{d} {s})",
+                .{ b.min, b.max, b.dest.unit() },
+            ) catch "";
+        } else blk: {
+            const rt = &patch.routes[@min(
+                dustedit.modAt(st.dust_ed.mod_row, 0).idx,
+                dustm.MOD_ROUTES - 1,
+            )];
+            break :blk if (rt.dst == .none) "" else std.fmt.bufPrint(
+                buf[64..],
+                " ({d} {s})",
+                .{ rt.amount, rt.dst.unit() },
+            ) catch "";
+        };
+        st.setStatus(std.fmt.bufPrint(&buf, "{s}: {s}{s}", .{ e.name, e.desc, tail }) catch e.name);
         return;
     }
     const tgt = editTarget(st, sess);
@@ -11543,8 +11640,10 @@ fn fxPickCommit(
                     fxedit.SEND_DEFAULT;
                 cell.fx = fx.sendFxByte(if (t.kind == .sd) .sd else .it, unit);
                 cell.fxparam = fx.sendParam(unit, amt);
-            } else if (t.kind == .it and !st.fxpick.kind.isIns()) {
-                // THE IT DIALECT — the reducer owns the byte rules
+            } else if ((t.kind == .it or t.kind == .syn) and !st.fxpick.kind.isIns()) {
+                // THE IT DIALECT — the reducer owns the byte rules, and
+                // XIII.e's SYN lists are the same shape (IT letters, a
+                // parameter in its own byte), so they take this road too
                 cell = fxpick.applyIt(st.fxpick.kind, cell, e);
             } else {
                 byte = fxpick.applySw(fxPickCur(sess, st, tgt, st.fxpick.kind), e);
@@ -12224,6 +12323,7 @@ fn wireDust(allocator: std.mem.Allocator, sess: *Session) !void {
     // wired once and never again (the SidEngine's own contract), and the
     // mask composer publishes the strip glances over it.
     rack.wireRoom(&sess.room, &sess.room_gen);
+    rack.wireAuto(&sess.auto); // XIII.e: ... and the grid's own sends
     for (0..sidrig.MAX_DUST) |s| {
         if (sess.rig.dust[s].on) {
             rack.arm(
@@ -14139,6 +14239,9 @@ fn syncDustToState(st: *hud.State, sess: *const Session) void {
     st.dust_peak_writes = 0;
     st.dust_res = @splat(@splat(.{}));
     st.dust_res_live = false;
+    st.dust_vel = dustm.VEL_MAX;
+    st.dust_macro_sel = 0;
+    st.dust_macro = @splat(null);
     const rack = sess.dust orelse return;
     const slot = st.dust_slot;
     if (slot >= sidrig.MAX_DUST or !rack.on[slot]) return;
@@ -14157,6 +14260,10 @@ fn syncDustToState(st: *hud.State, sess: *const Session) void {
         for (0..3) |v| st.dust_res[i][v] = rack.slots[slot].resRow(rr, v);
     }
     st.dust_res_live = rack.slots[slot].resLive();
+    // XIII.e — and what the COLUMN is holding, for the MACRO face
+    st.dust_vel = rack.slots[slot].dialVel();
+    st.dust_macro_sel = rack.slots[slot].dialSel();
+    for (0..dustm.MACROS) |i| st.dust_macro[i] = rack.slots[slot].dialMacro(i);
     // FOLLOW (§6.2, off by default): the cursor's own column rides its
     // playhead, which is how you watch a long table run
     if (st.dust_ed.follow and st.dust_ed.face == .tables) {

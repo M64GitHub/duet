@@ -889,7 +889,7 @@ fn drawInstruments(
     // naming a section nobody can reach is worse than no line.
     sec(p, rx, y, "THE D## EDITOR (DUST)");
     y += 1;
-    fixed(p, rx, y, "UP+strip", "VOICE TABLES MOD");
+    fixed(p, rx, y, "UP+strip", "VOICE TABLES MOD MACRO");
     y += 1;
     fixed(p, rx, y, "arrows", "4 tables, one face");
     y += 1;
@@ -902,6 +902,11 @@ fn drawInstruments(
     fixed(p, rx, y, "ENTER", "MOD: pick source/dest");
     y += 1;
     fixed(p, rx, y, "MOD foot", "base|held|mod|final, live");
+    y += 1;
+    // XIII.e — where the PATTERN's own two numbers land. The face is
+    // the only place that says which parameter a `Zxx` moves, so the
+    // help names it rather than leaving the command unexplained.
+    fixed(p, rx, y, "MACRO", "SFx/Zxx + the vol column");
     y += 1;
     p.str(rx, y, "armed in SETUP (PROJECT)", theme.text_dim, theme.bg);
     y += 2;

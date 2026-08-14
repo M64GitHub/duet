@@ -1,0 +1,97 @@
+// XIII.e — THE DIALECT, in one file. THREE armed DUST slots, one half
+// of the letter each, so all of it is audible in a single listen:
+//
+//   SYN1  VELOCITY. The `.it` plays one note four times with 64 / 40 /
+//         20 / 8 in the vol column, and this patch leaves the VELOCITY
+//         BINDING exactly as a fresh patch carries it — pointing at the
+//         chip's master volume across −15..0. Full velocity is
+//         therefore arithmetically INERT (the first note renders as
+//         though the binding were not there) and the three after it
+//         step down. It is a decrescendo typed in a column, which is a
+//         thing DUST had no way to say before this letter.
+//
+//   SYN2  THE MACROS. Two bindings with RANGES of their own — M01 walks
+//         the cutoff from 300 to 1900, M02 the pulse width from 400 to
+//         3800 — and the pattern only says how far between them it is.
+//         `SF0` picks M01 and a column of `Zxx` sweeps it under one
+//         held note; `SF1` switches to M02 and sweeps that. One note,
+//         two parameters, and not one route dialed: a macro is a route
+//         the PATTERN turns, and the range is what keeps it musical
+//         (§5.4 — a full-span cutoff sweep almost never is).
+//
+//   SYN3  THE FOUR GESTURES A ROUTE CANNOT MAKE. `G20` glides from C-3
+//         to G-3 without retriggering (a glide needs the note before it
+//         AND the note after it, which only the pattern knows), `F28`
+//         slides up over four rows and `E28` walks back down (a slide
+//         runs in the pattern's own time), and `SD3` lands the last
+//         note three ticks off the row it is written on — with the hard
+//         restart's window following it there, because a delayed note
+//         is still a note, just later.
+//
+// THE FILE IS THE A/B. A build from before XIII.e loads this same
+// `.it`, takes the notes and the ins column, and ignores the vol and fx
+// columns entirely: no decrescendo, no sweeps, no glide, no delay. It
+// renders FLAT — the way `dust-tables` was the scan engine's A/B and
+// `dust-mod` was the resolver's.
+//
+//   duet tests/corpus/dust/dust-dialect.zon
+//   duet --render out.wav --seconds 7 tests/corpus/dust/dust-dialect.zon
+.{
+    .version = 3,
+    .name = "dust-dialect",
+    .it = "dust-dialect.it",
+    .it_channels = 8,
+    .mixer = .{
+        .syn = .{
+            .{ .slot = 1, .fader = .{ .on = true, .db = -1 }, .pan = -30 },
+            .{ .slot = 2, .fader = .{ .on = true, .db = -3 }, .pan = 35 },
+            .{ .slot = 3, .fader = .{ .on = true, .db = 0 }, .pan = 0 },
+        },
+    },
+    .dust = .{
+        .slots = .{
+            .{ .slot = 1, .patch = 1 },
+            .{ .slot = 2, .patch = 2 },
+            .{ .slot = 3, .patch = 3 },
+        },
+        .patches = .{
+            .{
+                .idx = 1,
+                .name = "VELOCITY SAWS",
+                .wave_base = .{ 0x20, 0x20, 0x20 },
+                .adsr = .{ 0x08A8, 0x08A8, 0x08A8 },
+                .detune = .{ 0, -9, 9 },
+                // `.vel` is ABSENT on purpose: what this slot plays is
+                // the binding every patch is born with, which is the
+                // point being made.
+            },
+            .{
+                .idx = 2,
+                .name = "TWO MACROS",
+                .wave_base = .{ 0x40, 0x40, 0x40 },
+                .pw = .{ 2048, 1900, 2200 },
+                .adsr = .{ 0x0089, 0x0089, 0x0089 },
+                .detune = .{ 0, -11, 10 },
+                .filter = .{ .cutoff = 300, .res = 8, .route = 7, .lp = true },
+                // velocity out of the way — this patch is about `Zxx`,
+                // and an unbound binding contributes nothing at all
+                .vel = .{ .dest = .none },
+                .macros = .{
+                    .{ .idx = 1, .label = "CUTOFF", .dest = .cutoff, .min = 0, .max = 1600 },
+                    .{ .idx = 2, .label = "WIDTH", .dest = .pw_all, .min = -1600, .max = 1750, .curve = .exp },
+                },
+            },
+            .{
+                .idx = 3,
+                .name = "GLIDE BASS",
+                .hard_restart = .full,
+                .hr_ms = 10,
+                .wave_base = .{ 0x40, 0x40, 0x20 },
+                .pw = .{ 1280, 1400, 2048 },
+                .adsr = .{ 0x0A68, 0x0A68, 0x0A68 },
+                .detune = .{ 0, -7, 6 },
+                .filter = .{ .cutoff = 700, .res = 10, .route = 7, .lp = true },
+            },
+        },
+    },
+}

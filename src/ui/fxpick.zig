@@ -295,6 +295,33 @@ pub const IT_VOL = [_]Entry{
     .{ .code = @intFromEnum(itf.VolCmd.vibrato), .label = "h", .name = "VIBRATO DEPTH", .desc = "x = 0-9 as depth x*4, at Hxy's remembered speed" },
 };
 
+/// XIII.e — THE SYN COLUMN'S OWN VOCABULARY. Short by design (m64's
+/// ruling, s87): the macro pair, THE FOUR GESTURES A ROUTE CANNOT MAKE,
+/// and the strip's four sends. Everything else a SID synth can do is a
+/// table or a route, and putting a second spelling on it would mean two
+/// owners of one sound.
+///
+/// The letters are IT's own numbering, because a SYN cell IS an IT cell
+/// — and `Zxx`/`SFx` are IT's macro pair meaning exactly what they mean
+/// over there. On IT channels those two are the filter macro (I.3d,
+/// oracle-pinned); here the dialect is ours, so they are free (§5.2).
+pub const DUST_FX = [_]Entry{
+    .{ .code = 'G' - 'A' + 1, .label = "Gxx", .name = "GLIDE TO NOTE", .desc = "xx = cents per TICK toward the cell's note, no retrigger" },
+    .{ .code = 'F' - 'A' + 1, .label = "Fxx", .name = "PITCH SLIDE UP", .desc = "xx = cents per TICK, while the command is on the row" },
+    .{ .code = 'E' - 'A' + 1, .label = "Exx", .name = "PITCH SLIDE DOWN", .desc = "xx = cents per TICK - 00 repeats this column's last one" },
+    .{ .code = 'Z' - 'A' + 1, .label = "Zxx", .name = "MACRO VALUE", .desc = "xx = 00-7F into the macro SFx picked; MACRO binds it" },
+    .{ .code = 'S' - 'A' + 1, .label = "Sxx", .marker = true, .name = "THE S FAMILY", .desc = "ENTER opens it: SFx picks a macro, SDx delays the note", .drill = .dust_sxx },
+    DUET_ROW,
+};
+
+/// The `S` family, DUST's half of it: two sub-commands, and no more
+/// than two. IT's other nine are PCM voice behaviour a synth slot has
+/// no equivalent for — offering them would be a list of refusals.
+pub const DUST_SXX = [_]Entry{
+    .{ .code = 0xF0, .label = "SFx", .family = true, .name = "SELECT MACRO", .desc = "x = which of the sixteen Zxx sends into (SF0 = M01)" },
+    .{ .code = 0xD0, .label = "SDx", .family = true, .name = "NOTE DELAY", .desc = "x = ticks the WHOLE cell waits; the restart follows it" },
+};
+
 /// DUST's two vocabularies (XIII.c). These do not land in a pattern
 /// cell at all — the `code` is the ENUM ORDINAL a route field holds, and
 /// the commit road is `dustedit.applyPick`. They live here because the
@@ -332,6 +359,8 @@ pub const Kind = enum {
     duet, // M33: DUET's own four sends, off either dialect's list
     dust_src, // XIII.c: DUST's modulation SOURCES
     dust_dst, // ... and its destinations
+    dust_fx, // XIII.e: the SYN column's own vocabulary
+    dust_sxx, // ... and the S family behind it
     /// The IT lists spell their codes and want the wider popup.
     pub fn isIt(self: Kind) bool {
         return switch (self) {
@@ -339,7 +368,7 @@ pub const Kind = enum {
             // the sends spell their codes as LETTERS and want the wide
             // popup, whichever dialect's list opened them — and DUST's
             // two spell theirs as WORDS, which want it more
-            .it_fx, .it_sxx, .it_vol, .duet, .dust_src, .dust_dst => true,
+            .it_fx, .it_sxx, .it_vol, .duet, .dust_src, .dust_dst, .dust_fx, .dust_sxx => true,
         };
     }
 
@@ -368,6 +397,8 @@ pub fn list(kind: Kind) []const Entry {
         .duet => &DUET_FX,
         .dust_src => &DUST_SRC,
         .dust_dst => &DUST_DST,
+        .dust_fx => &DUST_FX,
+        .dust_sxx => &DUST_SXX,
     };
 }
 
@@ -375,6 +406,11 @@ pub fn list(kind: Kind) []const Entry {
 /// cell, a family or a nibble applies to them.
 pub fn isDust(kind: Kind) bool {
     return kind == .dust_src or kind == .dust_dst;
+}
+
+/// ... and which ones DO land in a pattern cell, in the SYN dialect.
+pub fn isSynFx(kind: Kind) bool {
+    return kind == .dust_fx or kind == .dust_sxx;
 }
 
 /// THE INS COLUMN'S DOOR (VII.5): which list an ins field opens, by the
@@ -390,8 +426,9 @@ pub fn insKind(col: patedit.ColKind) ?Kind {
     return switch (col) {
         .sd => .ins_fx,
         .it => null, // IT's ins column is a number, and only a number
-        // XIII: a SYN ins is a PATCH ADDRESS — a number too, until the
-        // dust list arrives with the dialect (XIII.e)
+        // XIII: a SYN ins is a PATCH ADDRESS, which is a number and
+        // only a number — the patch it addresses is where its
+        // vocabulary lives (the D## editor's four faces)
         .syn => null,
     };
 }
@@ -408,12 +445,23 @@ pub fn itKind(field: patedit.Field, cell: itf.Cell) ?Kind {
     };
 }
 
+/// XIII.e — the SYN column's own door. Same shape, its own lists, and
+/// the VOL column has nothing to pick because it holds ONE number: a
+/// SYN cell's volume is velocity, and velocity has no commands.
+pub fn dustKind(field: patedit.Field, cell: itf.Cell) ?Kind {
+    return switch (field) {
+        .fx => .dust_fx,
+        .param => if (cell.fx == IT_S) .dust_sxx else .dust_fx,
+        .note, .ins, .vol => null,
+    };
+}
+
 /// The cell byte a list preselects against, so reopening the picker on
 /// a placed effect starts where the cell already is.
 pub fn itCur(kind: Kind, cell: itf.Cell) u8 {
     return switch (kind) {
         .it_vol => @intFromEnum(cell.volcmd),
-        .it_sxx => cell.fxparam,
+        .it_sxx, .dust_sxx => cell.fxparam,
         // M33: the sends are addressed by UNIT, and $FF matches no row,
         // so a cell holding something else opens on SEND A
         .duet => itf.duetSendIndex(cell.fx, cell.fxparam) orelse 0xFF,
@@ -433,7 +481,7 @@ pub fn applyIt(kind: Kind, cell: itf.Cell, e: Entry) itf.Cell {
             c.volcmd = @enumFromInt(e.code);
             c.volparam = @min(c.volparam, patedit.volMax(c.volcmd));
         },
-        .it_sxx => {
+        .it_sxx, .dust_sxx => {
             c.fx = IT_S;
             c.fxparam = (e.code & 0xF0) | (c.fxparam & 0x0F);
         },

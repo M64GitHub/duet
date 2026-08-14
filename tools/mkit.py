@@ -575,6 +575,67 @@ def dust_topos(path):
     print(f"wrote {path} ({n} bytes)")
 
 
+def dust_dialect(path):
+    """XIII.e THE DIALECT: everything the SYN COLUMN can say, on one
+    pattern, so the letter is audible in one listen.
+
+    SYN1 (channel 49) is the VELOCITY line — the same note four times at
+    64 / 40 / 20 / 8, into a patch whose velocity binding is the default
+    one (the chip's master volume). It is a decrescendo typed in the vol
+    column, which is a thing DUST could not do before this letter.
+
+    SYN2 (channel 50) is the MACROS: `SF0` picks macro M01 (bound to the
+    cutoff on D02) and a column of `Zxx` sweeps it under one held note,
+    then `SF1` switches to M02 (pulse width) and sweeps that. One note,
+    two macros, no route dialed.
+
+    SYN3 (channel 51) is THE FOUR GESTURES A ROUTE CANNOT MAKE: a `Gxx`
+    glide between two notes, an `Fxx` slide up, an `Exx` slide back
+    down, and an `SD3` note delay that lands a note three ticks off the
+    row it is written on.
+
+    A build from before XIII.e reads none of it: it takes the notes and
+    the ins column and ignores the vol and fx columns entirely, so the
+    same file renders FLAT — which is what makes it the A/B.
+
+    Play with:  duet tests/corpus/dust/dust-dialect.zon
+    """
+    s = Song("xiii.e the dialect", speed=6, tempo=125)
+    p = s.pattern(rows=32)
+    SYN1, SYN2, SYN3 = 48, 49, 50  # THE FIXED HOME, 0-based
+
+    # ---- velocity: one note, four dynamics ---------------------------
+    for i, v in enumerate([64, 40, 20, 8]):
+        p.set(i * 8, SYN1, note="C-4", ins=1, vol=v)
+    p.set(31, SYN1, note="===")
+
+    # ---- the macros: one held note, two of them swept ----------------
+    p.set(0, SYN2, note="C-5", ins=2)
+    p.set(0, SYN2, note="C-5", ins=2, fx="SF0")   # M01 = the cutoff
+    for i, z in enumerate([0x10, 0x30, 0x50, 0x70, 0x7F]):
+        p.set(1 + i * 2, SYN2, fx="Z%02X" % z)
+    p.set(12, SYN2, fx="SF1")                      # M02 = the pulse width
+    for i, z in enumerate([0x7F, 0x60, 0x40, 0x20, 0x00]):
+        p.set(13 + i * 2, SYN2, fx="Z%02X" % z)
+    p.set(24, SYN2, note="===")
+
+    # ---- the four gestures -------------------------------------------
+    p.set(0, SYN3, note="C-3", ins=3)
+    p.set(4, SYN3, note="G-3", fx="G20")           # glide up to G-3
+    p.set(8, SYN3, note="C-3", ins=3)
+    for r in range(9, 13):
+        p.set(r, SYN3, fx="F28")                   # slide up, four rows
+    for r in range(13, 17):
+        p.set(r, SYN3, fx="E28")                   # ... and back down
+    p.set(20, SYN3, note="C-3", ins=3)
+    p.set(24, SYN3, note="G-2", ins=3, fx="SD3")   # three ticks late
+    p.set(31, SYN3, note="===")
+
+    s.orders = [0]
+    n = s.write(path)
+    print(f"wrote {path} ({n} bytes)")
+
+
 def co_demo(path):
     """The M8 co-playback demo: PCM drums that ride along SID-Wizard's
     'Feel The Conga Beat' (tests/corpus/swm/congabeat.swm).
@@ -1279,6 +1340,9 @@ def main():
         return
     if len(sys.argv) == 3 and sys.argv[1] == "dust-topos":
         dust_topos(sys.argv[2])
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "dust-dialect":
+        dust_dialect(sys.argv[2])
         return
     if len(sys.argv) == 3 and sys.argv[1] == "co-demo":
         co_demo(sys.argv[2])

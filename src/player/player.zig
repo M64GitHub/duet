@@ -640,6 +640,12 @@ pub const Player = struct {
         if (self.isSidChan(ci)) {
             const chip = self.chipOfChan(ci) orelse return;
             auto.setChip(chip, unit, val);
+        } else if (self.isDustChan(ci)) {
+            // XIII.e — a SYN column pours into its SLOT'S strip, which
+            // is a strip of the room like any other (XIII.b+). One
+            // column, one slot, one instance: unlike a chip, there is
+            // nothing here for three columns to share.
+            auto.setDust(ci - rig.DUST_BASE, unit, val);
         } else {
             auto.setChan(ci, unit, val);
             const r = self.room orelse return;
@@ -1222,15 +1228,51 @@ pub const Player = struct {
             );
         }
         self.dustRestartPeek(tick_samples);
+        // XIII.e — THE ONE COMMAND THAT COUNTS TICKS. `SDx` holds a
+        // whole cell back, and this is the tick it counts; every other
+        // slot answers instantly and this call does nothing at all.
+        // It runs on EVERY tick, including the row's own, and before
+        // the new row is handed over — a delay that expires on the tick
+        // a new row latches belongs to the row that armed it.
+        for (self.dust) |maybe| (maybe orelse continue).tickRow();
         if (!self.tick_was_new_row) return;
         for (self.dust, 0..) |maybe, s| {
             const slot = maybe orelse continue;
             const ci = @as(usize, rig.DUST_BASE) + s;
             if (ci >= itf.MAX_CHANNELS) continue;
             const cell = self.channels[ci].cell;
-            if (cell.note == 0 and cell.ins == 0) continue;
-            slot.row(cell.note, cell.ins);
+            // XIII.e — the STRIP's own four sends, on a SYN column at
+            // last (M33's letters past `Z`). They are strip-level and
+            // dialect-independent, so they are read here and never
+            // reach the synth's own vocabulary below.
+            if (fxm.sendUnitOf(.it, cell.fx, cell.fxparam)) |u| {
+                self.writeSend(ci, u, fxm.sendAmount(cell.fxparam));
+                continue;
+            }
+            if (cell.note == 0 and cell.ins == 0 and
+                cell.fx == 0 and cell.volcmd == .none) continue;
+            slot.row(synCell(cell));
         }
+    }
+
+    /// An IT cell as the synth reads it (§5.2 — the SYN dialect). The
+    /// conversion lives HERE because `dust.zig` is pure: it never learns
+    /// what an `itf.Cell` is, exactly as `swvoice` never learns what a
+    /// pattern is.
+    ///
+    /// THE VOL COLUMN IS VELOCITY, 0..64 — and only the plain `v`
+    /// command is one. IT's nine other volume commands are pan slides
+    /// and volume slides that belong to a PCM voice; a SYN cell has
+    /// none, so they read as "no velocity here" rather than as a number
+    /// that would mean something else.
+    fn synCell(cell: itf.Cell) dustm.SynCell {
+        return .{
+            .note = cell.note,
+            .ins = cell.ins,
+            .vel = if (cell.volcmd == .vol) @min(cell.volparam, dustm.VEL_MAX) else null,
+            .fx = cell.fx,
+            .param = cell.fxparam,
+        };
     }
 
     /// XIII.d — THE HARD RESTART'S LOOKAHEAD. `tick_count` is how many
@@ -1268,12 +1310,26 @@ pub const Player = struct {
             const slot = maybe orelse continue;
             const ci = @as(usize, rig.DUST_BASE) + s;
             if (ci >= itf.MAX_CHANNELS) continue;
-            const note = pat.at(np.row, ci).note;
-            if (note == 0 or note > 120) {
+            const cell = pat.at(np.row, ci);
+            // XIII.e — A GLIDE IS NOT AN ARRIVAL. `Gxx` names a
+            // DESTINATION, not a trigger: nothing retriggers, so there
+            // is nothing to restart into, and spending the window would
+            // kill the very note the glide is carrying. (Measured: the
+            // corpus file's glide went silent until this guard existed.)
+            if (cell.note == 0 or cell.note > 120 or cell.fx == dustm.FX_G) {
                 slot.cancelRestart();
                 continue;
             }
-            slot.armRestart(until);
+            // XIII.e — A DELAYED NOTE IS STILL A NOTE, just later.
+            // `SDx` moves it x ticks off the row, so the window is
+            // counted back from where it will actually land: the peek
+            // knows the distance in ticks and the tick in samples, and
+            // the restart stays exactly as long as it was dialed.
+            var until_here = until;
+            if (cell.fx == dustm.FX_S and (cell.fxparam >> 4) == dustm.S_DELAY) {
+                until_here += @as(f64, @floatFromInt(cell.fxparam & 0xF)) * tick_samples;
+            }
+            slot.armRestart(until_here);
         }
     }
 

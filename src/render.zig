@@ -509,6 +509,7 @@ pub const Job = struct {
                 // `--bare` hands this job a virgin room, which is
                 // exactly the bypassed strip.
                 d.wireRoom(&self.room, &self.room_gen);
+                d.wireAuto(&self.auto); // XIII.e: ... and the grid's sends
                 self.dust_bank = spec.dust_bank;
                 for (0..sidrig.MAX_DUST) |i| {
                     if (!r.dust[i].on) continue;

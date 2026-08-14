@@ -216,13 +216,13 @@ pub fn sdFxByte(cell: itf.Cell) u8 {
 
 pub fn duetSend(kind: ColKind, cell: itf.Cell) ?struct { unit: fxm.Unit, val: u8 } {
     const d: fxm.Dialect = switch (kind) {
-        .it => .it,
+        // XIII.e — THE SYN COLUMN CLAIMS THE BYTES. A slot is a strip
+        // (XIII.b+) with the same four sends every other strip has, and
+        // the letters are IT's own — M33's two bytes past `Z` — because
+        // a SYN cell IS an IT cell: same bytes, same colour, same
+        // meaning, one strip over.
+        .it, .syn => .it,
         .sd => .sd,
-        // XIII.a: a SYN column has no send letters YET. Its strip is
-        // real, so they are free the moment the dialect claims a byte
-        // for them (XIII.e) — until then the column must not DRAW a
-        // letter nothing plays.
-        .syn => return null,
     };
     const u = fxm.sendUnitOf(d, cell.fx, cell.fxparam) orelse return null;
     return .{ .unit = u, .val = fxm.sendAmount(cell.fxparam) };
@@ -390,6 +390,29 @@ pub fn key(
             },
         },
         .vol => {
+            // XIII.e — A SYN CELL'S VOL COLUMN IS VELOCITY, and only
+            // that: 0..64, decimal, empty = full. IT's nine other
+            // volume commands are pan slides and volume slides that
+            // belong to a PCM voice, and a SYN column has no voice to
+            // slide — so the digits here can only ever mean the one
+            // number, which is why they never need a command letter
+            // in front of them.
+            if (kind == .syn) {
+                if (ch == '.') {
+                    c.volcmd = .none;
+                    c.volparam = 0;
+                    return .{ .write = .{ .cell = c } };
+                }
+                if (ch >= '0' and ch <= '9') {
+                    const d = ch - '0';
+                    const cur: u16 = if (c.volcmd == .vol) c.volparam else 0;
+                    const v = cur * 10 + d;
+                    c.volcmd = .vol;
+                    c.volparam = if (v > 64) d else @intCast(v);
+                    return .{ .write = .{ .cell = c } };
+                }
+                return .pass;
+            }
             // IT only (the SD walker never lands here). Digits dial the
             // command THAT IS THERE — v/p their two-digit 0-64, every
             // command letter its single 0-9 (s43: before the FX picker
@@ -1086,4 +1109,35 @@ test "transpose: semitone/octave, LSDJ insert on empty, markers immune" {
     // off/cut/fade are not pitches
     cell = itf.Cell{ .note = itf.NOTE_OFF };
     try t.expectEqual(@as(?Write, null), transpose(&ed, cell, 1, 0));
+}
+
+test "XIII.e: a SYN cell's vol column is velocity, and only a number" {
+    var ed = Editor{};
+    const cell = itf.Cell{};
+
+    // digits build the number, decimally, and it rails at 64
+    var c = cell;
+    for ("40") |ch| {
+        c = key(&ed, .syn, .vol, c, ch, 3, 0).write.cell;
+    }
+    try t.expectEqual(itf.VolCmd.vol, c.volcmd);
+    try t.expectEqual(@as(u16, 40), c.volparam);
+    // 409 would be past the rail, so the last digit STARTS a new number
+    const c2 = key(&ed, .syn, .vol, c, '9', 3, 0).write.cell;
+    try t.expectEqual(@as(u16, 9), c2.volparam);
+
+    // IT's nine other volume commands have no meaning on a SYN cell —
+    // a slot has no PCM voice to pan or slide — so their letters are
+    // not this column's alphabet at all
+    for ("vpabcdefgh") |ch| try t.expect(key(&ed, .syn, .vol, c, ch, 3, 0) == .pass);
+    // ... and '.' clears it back to no velocity, which IS full velocity
+    const cleared = key(&ed, .syn, .vol, c, '.', 3, 0).write.cell;
+    try t.expectEqual(itf.VolCmd.none, cleared.volcmd);
+
+    // AND THE SEND LETTERS ARE THE COLUMN'S TOO (XIII.b+ gave the slot
+    // a strip; this letter gives it the bytes): the same family past `Z` an
+    // IT channel spells, because a SYN cell IS an IT cell.
+    const send = itf.Cell{ .fx = itf.DUET_SEND_FX[0], .fxparam = 40 };
+    try t.expect(duetSend(.syn, send) != null);
+    try t.expectEqual(duetSend(.it, send).?.unit, duetSend(.syn, send).?.unit);
 }

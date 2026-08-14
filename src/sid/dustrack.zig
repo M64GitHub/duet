@@ -86,6 +86,12 @@ pub const DustRack = struct {
     room: ?*const dsp.Room = null,
     room_gen: ?*const std.atomic.Value(u32) = null,
     room_seen: u32 = std.math.maxInt(u32),
+    /// XIII.e — THE GRID'S OWN SENDS (M33's letters, on a SYN column at
+    /// last). Read exactly as the SidEngine reads it: by generation, at
+    /// a span boundary, folded into the strip's gains where a row wrote
+    /// one. Null = no transport = the console's amounts alone.
+    auto: ?*const dsp.fx.Auto = null,
+    auto_seen: u32 = std.math.maxInt(u32),
     /// Per-slot MUTE, bit per slot — the console's glance composed with
     /// SOLO by `publishMixMasks`, exactly like the engine's gate mask.
     /// A muted slot renders and advances; only the arrival is dropped.
@@ -153,6 +159,13 @@ pub const DustRack = struct {
         self.room_seen = std.math.maxInt(u32);
     }
 
+    /// UI thread, before the device runs: the layer the GRID's sends
+    /// land in (`SidEngine.wireAuto`'s twin, same contract).
+    pub fn wireAuto(self: *DustRack, auto: *const dsp.fx.Auto) void {
+        self.auto = auto;
+        self.auto_seen = std.math.maxInt(u32);
+    }
+
     /// The room changed: copy each slot's strip stages (loadRoom's twin,
     /// span boundary, coefficients recomputed only where a knob moved).
     fn loadRoom(self: *DustRack) void {
@@ -164,7 +177,10 @@ pub const DustRack = struct {
             if (!was_on and self.fader_on[s]) self.ramp[s].snap(self.fader_tgt[s]);
             self.eq[s].config(self.sample_rate, &r.dust[s].eq);
             self.pan[s] = r.dust_pan[s];
-            self.send_g[s] = dsp.fx.gainsOf(r.dust_send[s], &r.fx);
+            self.send_g[s] = dsp.fx.gainsOf(
+                dsp.fx.autoDust(self.auto, s, r.dust_send[s]),
+                &r.fx,
+            );
             self.sending[s] = dsp.fx.anyGain(self.send_g[s]);
         }
     }
@@ -290,8 +306,12 @@ pub const DustRack = struct {
         // once per call = at a span boundary = sample-accurate
         if (self.room_gen) |rg| {
             const rgen = rg.load(.acquire);
-            if (rgen != self.room_seen) {
+            // ... and so do the GRID's (XIII.e): one generation each,
+            // one reload when either of them moves.
+            const agen = if (self.auto) |a| a.gen.load(.acquire) else self.auto_seen;
+            if (rgen != self.room_seen or agen != self.auto_seen) {
                 self.room_seen = rgen;
+                self.auto_seen = agen;
                 self.loadRoom();
             }
         }
