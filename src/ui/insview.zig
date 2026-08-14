@@ -2054,6 +2054,10 @@ fn drawDustDetail(c: *TextCanvas, st: *const hud.State, di: usize, w: usize) voi
 }
 
 /// One VOICE-face cell: the value in its own dialect, pink when focused.
+/// `dim` is the face's own honesty (§6.2): a field that CANNOT apply in
+/// the topology the patch is dialed to says so by going grey, and stays
+/// editable — dialing a chord interval before switching to chord mode is
+/// a normal way to work.
 fn dfield(
     c: *TextCanvas,
     st: *const hud.State,
@@ -2063,14 +2067,25 @@ fn dfield(
     y: usize,
     wid: usize,
     buf: []u8,
+    dim: bool,
 ) void {
     const s = dustedit.FIELDS[dustedit.indexOf(f)];
     const v = dustedit.value(p, f);
     const text: []const u8 = switch (s.kind) {
         .text => p.nameTrim(),
-        .cycle => p.model.name(),
+        .cycle => switch (f) {
+            .model => p.model.name(),
+            .mode => if (p.voice_mode == .chord) "chord" else "unison",
+            .gate_src => if (p.gate_source == .grain) "grain" else "wave tbl",
+            .hard_restart => switch (p.hard_restart) {
+                .off => "off",
+                .soft => "soft",
+                .full => "full",
+            },
+            else => "?",
+        },
         .flag => if (v != 0) "on" else "--",
-        .rate => "", // the MOD face's LFO clock; never a VOICE field
+        .rate => dustedit.grainRateText(p, buf),
         // A REGISTER READS HEX, CONTIGUOUS — `8800`, never `88 00`
         // (m64, s83): the nibble count is the field's own width.
         .hex => switch (s.nibbles) {
@@ -2087,7 +2102,7 @@ fn dfield(
     };
     const active = st.ins_focus == .editor and st.dust_ed.zone != .strip and
         st.dust_ed.face == .voice and dustedit.slotOf(st.dust_ed.cur).f == f;
-    const fg = if (active) theme.bg else switch (s.kind) {
+    const fg = if (active) theme.bg else if (dim) theme.text_dim else switch (s.kind) {
         .flag => if (v != 0) theme.note_col else theme.text_dim,
         .text => theme.text_bright,
         else => theme.text,
@@ -2099,62 +2114,141 @@ fn dfield(
         c.put(dx + st.dust_ed.name_len, y, 0x2588, theme.bg, theme.accent_pink); // █
 }
 
-/// THE VOICE FACE: identity, the control clock, the three-voice column
-/// grid, and the filter the note starts from.
+/// Does the filter TABLE write this field on any step it will reach? The
+/// base then no longer applies to it and the face says so by dimming it
+/// (§6.2) — which is how you see at a glance which bases are reachable
+/// instead of wondering why one of them does nothing.
+fn dustFilterWritten(p: *const dustm.Patch, which: enum { cutoff, res, mode, route }) bool {
+    const len = p.filter_clock.len;
+    if (len == 0) return false;
+    for (p.filter[0..@min(len, dustm.TABLE_LEN)]) |s| {
+        const hit = switch (which) {
+            .cutoff => s.set_cutoff,
+            .res => s.set_res,
+            .mode => s.set_mode,
+            .route => s.set_route,
+        };
+        if (hit) return true;
+    }
+    return false;
+}
+
+/// THE VOICE FACE (XIII.d, whole): identity, the control clock, the
+/// TOPOLOGY row, the three-voice column grid with the chord and the
+/// strum in it, the grain window, and the filter the note starts from.
 fn drawDustVoice(c: *TextCanvas, st: *const hud.State, p: *const dustm.Patch, w: usize) void {
     _ = w;
     var buf: [64]u8 = undefined;
     const x = DETAIL_X;
     const row0 = DTAB_TOP;
-    const V: [3]usize = .{ x + 8, x + 16, x + 24 }; // the three voice columns
+    const V: [3]usize = .{ x + 8, x + 18, x + 28 }; // the three voice columns
+    const grain = p.gate_source == .grain;
 
     c.putStr(x, row0, "NAME", theme.chan_hdr, theme.bg);
-    dfield(c, st, p, .name, x + 8, row0, 24, &buf);
+    dfield(c, st, p, .name, x + 8, row0, 24, &buf, false);
     c.putStr(x + 34, row0, "CHIP", theme.chan_hdr, theme.bg);
-    dfield(c, st, p, .model, x + 39, row0, 4, &buf);
+    dfield(c, st, p, .model, x + 39, row0, 4, &buf, false);
 
     c.putStr(x, row0 + 1, "CLOCK", theme.chan_hdr, theme.bg);
-    dfield(c, st, p, .control_hz, x + 8, row0 + 1, 4, &buf);
+    dfield(c, st, p, .control_hz, x + 8, row0 + 1, 4, &buf, false);
     c.putStr(x + 13, row0 + 1, "Hz", theme.text_dim, theme.bg);
     c.putStr(x + 34, row0 + 1, "VOL", theme.chan_hdr, theme.bg);
-    dfield(c, st, p, .volume, x + 39, row0 + 1, 1, &buf);
+    dfield(c, st, p, .volume, x + 39, row0 + 1, 1, &buf, false);
 
-    // the three-voice grid
+    // ---- THE TOPOLOGY ROW: who the voices are, who owns the gate, and
+    // what a note spends before it starts.
+    const ty = row0 + 2;
+    c.putStr(x, ty, "MODE", theme.chan_hdr, theme.bg);
+    dfield(c, st, p, .mode, x + 8, ty, 6, &buf, false);
+    c.putStr(x + 16, ty, "GATE", theme.chan_hdr, theme.bg);
+    dfield(c, st, p, .gate_src, x + 21, ty, 8, &buf, false);
+    c.putStr(x + 31, ty, "RESTART", theme.chan_hdr, theme.bg);
+    dfield(c, st, p, .hard_restart, x + 39, ty, 4, &buf, false);
+    dfield(c, st, p, .hr_ms, x + 44, ty, 3, &buf, p.hard_restart == .off);
+    c.putStr(x + 48, ty, "ms", theme.text_dim, theme.bg);
+
+    // ---- the three-voice grid
     for (0..3) |v| {
         const hdr = std.fmt.bufPrint(&buf, "V{d}", .{v + 1}) catch "V?";
-        c.putStr(V[v], row0 + 2, hdr, theme.sid_hdr, theme.bg);
+        c.putStr(V[v], row0 + 3, hdr, theme.sid_hdr, theme.bg);
     }
-    const rows = [_]struct { label: []const u8, f: [3]dustedit.Field, wid: usize }{
-        .{ .label = "WAVE", .f = .{ .wave1, .wave2, .wave3 }, .wid = 2 },
-        .{ .label = "PW", .f = .{ .pw1, .pw2, .pw3 }, .wid = 3 },
-        .{ .label = "ADSR", .f = .{ .adsr1, .adsr2, .adsr3 }, .wid = 4 },
-        .{ .label = "DETUNE", .f = .{ .det1, .det2, .det3 }, .wid = 4 },
-        .{ .label = "ON", .f = .{ .on1, .on2, .on3 }, .wid = 2 },
+    c.putStr(x, row0 + 4, "WAVE", theme.chan_hdr, theme.bg);
+    for (0..3) |v| {
+        dfield(c, st, p, ([3]dustedit.Field{ .wave1, .wave2, .wave3 })[v], V[v], row0 + 4, 2, &buf, false);
+        // ... and the byte SPELLED OUT under it, set bits bright: sync
+        // and ring are bits of this byte (m64's ruling, s86 — one fact,
+        // one owner), so this is where they are taught. The gate slot
+        // can never be the patch's, so it draws as a dot.
+        for (0..8) |b| {
+            const set = (p.wave_base[v] >> @intCast(7 - b)) & 1 != 0;
+            const gate = b == 7;
+            const ch: u8 = if (set and !gate) dustedit.WAVE_BITS[b] else '.';
+            c.put(V[v] + b, row0 + 5, ch, if (set and !gate)
+                theme.note_col
+            else
+                theme.dots, theme.bg);
+        }
+    }
+    const rows = [_]struct {
+        label: []const u8,
+        f: [3]dustedit.Field,
+        wid: usize,
+        dim: bool,
+    }{
+        .{ .label = "PW", .f = .{ .pw1, .pw2, .pw3 }, .wid = 3, .dim = false },
+        // under a GRAIN gate the window's own pair is what reaches the
+        // chip and only the RELEASE nibble of these still applies (§4.4)
+        .{ .label = "ADSR", .f = .{ .adsr1, .adsr2, .adsr3 }, .wid = 4, .dim = grain },
+        .{ .label = "DETUNE", .f = .{ .det1, .det2, .det3 }, .wid = 4, .dim = false },
+        .{ .label = "CHORD", .f = .{ .chord1, .chord2, .chord3 }, .wid = 3, .dim = p.voice_mode != .chord },
+        .{ .label = "ON", .f = .{ .on1, .on2, .on3 }, .wid = 2, .dim = false },
     };
     for (rows, 0..) |r, i| {
-        const y = row0 + 3 + i;
-        c.putStr(x, y, r.label, theme.chan_hdr, theme.bg);
-        for (0..3) |v| dfield(c, st, p, r.f[v], V[v], y, r.wid, &buf);
+        const y = row0 + 6 + i;
+        c.putStr(x, y, r.label, if (r.dim) theme.text_dim else theme.chan_hdr, theme.bg);
+        for (0..3) |v| dfield(c, st, p, r.f[v], V[v], y, r.wid, &buf, r.dim);
     }
-    c.putStr(x + 34, row0 + 6, "cents", theme.text_dim, theme.bg);
+    c.putStr(x + 33, row0 + 8, "cents", theme.text_dim, theme.bg);
+    c.putStr(x + 33, row0 + 9, "semis", theme.text_dim, theme.bg);
+    if (grain)
+        c.putStr(x + 33, row0 + 7, "(release only)", theme.text_dim, theme.bg);
 
-    // the filter the note STARTS from (the table writes over it)
-    const fy = row0 + 9;
+    // THE STRUM rides the chord's row: both are how a note ARRIVES, and
+    // it applies in every mode - a flam on three detuned saws is free.
+    c.putStr(x + 39, row0 + 9, "STRUM", theme.chan_hdr, theme.bg);
+    dfield(c, st, p, .strum, x + 45, row0 + 9, 3, &buf, false);
+    c.putStr(x + 49, row0 + 9, "ms", theme.text_dim, theme.bg);
+
+    // ---- THE GRAIN WINDOW (§4.4), keyed to the GATE SOURCE and not to
+    // the mode: rhythmic gating in unison is a thing you may want.
+    const gy = row0 + 11;
+    c.putStr(x, gy, "GRAIN", if (grain) theme.chan_hdr else theme.text_dim, theme.bg);
+    c.putStr(x + 8, gy, "RATE", theme.text_dim, theme.bg);
+    dfield(c, st, p, .grain_hz, x + 13, gy, 6, &buf, !grain);
+    c.putStr(x + 20, gy, "Hz", theme.text_dim, theme.bg);
+    c.putStr(x + 24, gy, "WINDOW", theme.text_dim, theme.bg);
+    dfield(c, st, p, .grain_adsr, x + 31, gy, 4, &buf, !grain);
+    if (!grain)
+        c.putStr(x + 37, gy, "(gate: wave)", theme.text_dim, theme.bg);
+
+    // ---- the filter the note STARTS from (the table writes over it)
+    const fy = row0 + 12;
     c.putStr(x, fy, "FILTER", theme.chan_hdr, theme.bg);
     c.putStr(x + 8, fy, "CUT", theme.text_dim, theme.bg);
-    dfield(c, st, p, .cutoff, x + 12, fy, 3, &buf);
+    dfield(c, st, p, .cutoff, x + 12, fy, 3, &buf, dustFilterWritten(p, .cutoff));
     c.putStr(x + 17, fy, "RES", theme.text_dim, theme.bg);
-    dfield(c, st, p, .res, x + 21, fy, 1, &buf);
+    dfield(c, st, p, .res, x + 21, fy, 1, &buf, dustFilterWritten(p, .res));
     c.putStr(x + 24, fy, "ROUTE", theme.text_dim, theme.bg);
-    dfield(c, st, p, .route, x + 30, fy, 1, &buf);
+    dfield(c, st, p, .route, x + 30, fy, 1, &buf, dustFilterWritten(p, .route));
+    const mode_written = dustFilterWritten(p, .mode);
     c.putStr(x + 33, fy, "LP", theme.text_dim, theme.bg);
-    dfield(c, st, p, .lp, x + 36, fy, 2, &buf);
+    dfield(c, st, p, .lp, x + 36, fy, 2, &buf, mode_written);
     c.putStr(x + 39, fy, "BP", theme.text_dim, theme.bg);
-    dfield(c, st, p, .bp, x + 42, fy, 2, &buf);
+    dfield(c, st, p, .bp, x + 42, fy, 2, &buf, mode_written);
     c.putStr(x + 45, fy, "HP", theme.text_dim, theme.bg);
-    dfield(c, st, p, .hp, x + 48, fy, 2, &buf);
+    dfield(c, st, p, .hp, x + 48, fy, 2, &buf, mode_written);
     if (p.filter_clock.on())
-        c.putStr(x, fy + 1, "(the FILTER table writes over these from step 00)", theme.text_dim, theme.bg);
+        c.putStr(x, fy + 1, "(a dim base is one the FILTER table writes over)", theme.text_dim, theme.bg);
 }
 
 /// How many step rows the tables can show at this height.

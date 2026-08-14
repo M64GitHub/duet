@@ -3882,6 +3882,16 @@ fn runBench(allocator: std.mem.Allocator) !void {
             Stage.line("DUST: 1 slot + 8 live routes", Dust.run(drack, frames_total, &buf), frames_total);
             bank[0] = dustm.defaultPatch();
         }
+        // XIII.d — THE GRAIN GATE, working: a window at 96 Hz is six
+        // forced control writes per edge, which is the busiest thing a
+        // topology can ask for. Read it against the first row.
+        {
+            bank[0].gate_source = .grain;
+            bank[0].grain_hz = 96;
+            drack.slots[0].pushNoteOn(61, 1);
+            Stage.line("DUST: 1 slot + a 96 Hz grain gate", Dust.run(drack, frames_total, &buf), frames_total);
+            bank[0] = dustm.defaultPatch();
+        }
         for (1..sidrig.MAX_DUST) |i| {
             try drack.arm(i, &bank, 0, .interpolate);
             drack.slots[i].pushNoteOn(@intCast(49 + i * 4), 1);
@@ -8550,9 +8560,16 @@ fn dustApply(sess: *Session, st: *hud.State, out: *const dustm.Patch, what: dust
             live.name = out.name;
         },
         .field => |f| {
+            // the grain clock is the one FLOAT on the face, so its
+            // record says so — the word is the same bitcast either way,
+            // and only the popup line reads it differently
+            const addr: undo.Addr = if (dustedit.slotOf(dustedit.indexOf(f)).kind == .rate)
+                .du_rate
+            else
+                .{ .du_field = @intFromEnum(f) };
             if (scope) |sc| sess.undo.push(
                 sc,
-                .{ .du_field = @intFromEnum(f) },
+                addr,
                 .{ .word = @bitCast(dustedit.value(live, f)) },
                 .{ .word = @bitCast(dustedit.value(out, f)) },
                 undoRun(st),
@@ -10688,6 +10705,14 @@ fn applyUndoRecord(
                     }));
                     st.dust_ed.face = .voice;
                     st.dust_ed.cur = dustedit.indexOf(f);
+                },
+                .du_rate => {
+                    dustedit.store(patch, .grain_hz, @bitCast(switch (v) {
+                        .word => |w| w,
+                        else => return,
+                    }));
+                    st.dust_ed.face = .voice;
+                    st.dust_ed.cur = dustedit.indexOf(.grain_hz);
                 },
                 .du_name => {
                     const bytes = switch (v) {

@@ -227,6 +227,18 @@ const RawPatch = struct {
     enable: [3]bool = @splat(true),
     detune: [3]i8 = .{ 0, -9, 9 },
     filter: RawFilterBase = .{},
+    /// XIII.d — THE TOPOLOGIES. Every one of them defaulted, so absence
+    /// carries the shape XIII.c shipped exactly: unison, the wave table
+    /// owning the gate, no restart, no strum, no grain.
+    voice_mode: dustm.VoiceMode = .unison,
+    gate_source: dustm.GateSource = .wave_table,
+    hard_restart: dustm.HardRestart = .off,
+    hr_ms: u16 = 8,
+    /// semitones from the played note, per voice (chord mode)
+    chord: [3]i8 = @splat(0),
+    strum_ms: u16 = 0,
+    grain_hz: f32 = 96.0,
+    grain_adsr: u16 = 0,
     tables: ?RawTables = null,
     /// XIII.c: absent = BORN STILL (four LFOs off, two constant
     /// envelopes, eight routes addressing nothing).
@@ -684,6 +696,13 @@ pub fn load(gpa: std.mem.Allocator, path: []const u8) Error!Project {
 
     var diag: std.zon.parse.Diagnostics = .{};
     defer diag.deinit(gpa);
+    // THE PARSER UNROLLS EVERY FIELD OF EVERY STRUCT IT MEETS at
+    // comptime, so the default 1000-branch quota is spent by the shape
+    // of `Raw` itself: XIII.d's eight new patch fields were the ones
+    // that crossed it, and the error names std's own parse.zig rather
+    // than anything here (docs/GOTCHAS.md § The .zon). The writer has
+    // carried the same line since M18.
+    @setEvalBranchQuota(20000);
     const raw = std.zon.parse.fromSlice(Raw, gpa, src, &diag, .{
         .ignore_unknown_fields = true, // forward compat: newer fields load
     }) catch |err| switch (err) {
@@ -1022,6 +1041,24 @@ fn buildDustBank(raw: *const Raw, a: std.mem.Allocator) Error![]const dustm.Patc
             .bp = rp.filter.bp,
             .hp = rp.filter.hp,
         };
+        // XIII.d, load-clamped like everything else here: a hand-written
+        // `.zon` can say anything, and the audio thread must never have
+        // to ask whether a grain rate is a number.
+        p.voice_mode = rp.voice_mode;
+        p.gate_source = rp.gate_source;
+        p.hard_restart = rp.hard_restart;
+        p.hr_ms = std.math.clamp(rp.hr_ms, dustm.HR_MIN_MS, dustm.HR_MAX_MS);
+        for (rp.chord, 0..) |v, i| p.chord[i] = @intCast(std.math.clamp(
+            @as(i32, v),
+            -@as(i32, dustm.CHORD_MAX),
+            @as(i32, dustm.CHORD_MAX),
+        ));
+        p.strum_ms = @min(rp.strum_ms, dustm.STRUM_MAX_MS);
+        p.grain_hz = if (std.math.isFinite(rp.grain_hz))
+            std.math.clamp(rp.grain_hz, dustm.GRAIN_MIN_HZ, dustm.GRAIN_MAX_HZ)
+        else
+            96.0;
+        p.grain_adsr = rp.grain_adsr;
         if (rp.mod) |md| loadMod(md, p);
         const tabs = rp.tables orelse continue;
         if (tabs.wave) |tb| loadTable(tb, p.clockOf(.wave), &p.wave);
@@ -1628,6 +1665,14 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
                 .bp = p.filter_base.bp,
                 .hp = p.filter_base.hp,
             },
+            .voice_mode = p.voice_mode,
+            .gate_source = p.gate_source,
+            .hard_restart = p.hard_restart,
+            .hr_ms = p.hr_ms,
+            .chord = p.chord,
+            .strum_ms = p.strum_ms,
+            .grain_hz = p.grain_hz,
+            .grain_adsr = p.grain_adsr,
             .tables = if (dustTablesVirgin(p)) null else .{
                 .wave = outTable(p.wave_clock, &p.wave),
                 .pitch = outTable(p.pitch_clock, &p.pitch),
@@ -2649,4 +2694,91 @@ test "project: hand-authored bounce garbage lands on the rails" {
     // 0 and 200 are not strips; only the 7 survives
     try std.testing.expectEqual(@as(u8, 1), p.bounce.stems_len);
     try std.testing.expectEqual(@as(u8, 7), p.bounce.stems[0]);
+}
+
+test "project: XIII.d's TOPOLOGY round-trips, and a unison patch writes none" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try tmp.dir.realpath(".", &buf);
+    var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = try std.fmt.bufPrint(&pbuf, "{s}/m.zon", .{dir});
+
+    var rig = sidrig.Rig.init();
+    try rig.setDust(0, true);
+    var bank: [dustm.PATCHES]dustm.Patch = @splat(dustm.defaultPatch());
+
+    // BORN AS XIII.c LEFT IT: a patch nobody has re-shaped writes not
+    // one topology line, so a file from the letter before opens as the
+    // file it was
+    bank[0].setName("PLAIN");
+    try save(gpa, path, .{ .name = "m", .it = "m.it", .rig = rig, .dust_bank = &bank });
+    {
+        const w = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
+        defer gpa.free(w);
+        try std.testing.expect(std.mem.indexOf(u8, w, "voice_mode") == null);
+        try std.testing.expect(std.mem.indexOf(u8, w, "grain") == null);
+        try std.testing.expect(std.mem.indexOf(u8, w, "chord") == null);
+    }
+
+    // ... and now every one of them, dialed
+    bank[0].voice_mode = .chord;
+    bank[0].chord = .{ 0, 4, 7 };
+    bank[0].gate_source = .grain;
+    bank[0].grain_hz = 72.5;
+    bank[0].grain_adsr = 0x0130;
+    bank[0].hard_restart = .full;
+    bank[0].hr_ms = 12;
+    bank[0].strum_ms = 40;
+    try save(gpa, path, .{ .name = "m", .it = "m.it", .rig = rig, .dust_bank = &bank });
+    const written = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
+    defer gpa.free(written);
+    try std.testing.expect(std.mem.indexOf(u8, written, ".voice_mode = .chord") != null);
+    try std.testing.expect(std.mem.indexOf(u8, written, ".gate_source = .grain") != null);
+    try std.testing.expect(std.mem.indexOf(u8, written, ".hard_restart = .full") != null);
+
+    var p = try load(gpa, path);
+    defer p.deinit();
+    const got = &p.dust_bank[0];
+    try std.testing.expectEqual(dustm.VoiceMode.chord, got.voice_mode);
+    try std.testing.expectEqual([3]i8{ 0, 4, 7 }, got.chord);
+    try std.testing.expectEqual(dustm.GateSource.grain, got.gate_source);
+    try std.testing.expectEqual(@as(f32, 72.5), got.grain_hz);
+    try std.testing.expectEqual(@as(u16, 0x0130), got.grain_adsr);
+    try std.testing.expectEqual(dustm.HardRestart.full, got.hard_restart);
+    try std.testing.expectEqual(@as(u16, 12), got.hr_ms);
+    try std.testing.expectEqual(@as(u16, 40), got.strum_ms);
+
+    // save -> load -> save is byte-identical
+    var p2buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path2 = try std.fmt.bufPrint(&p2buf, "{s}/m2.zon", .{dir});
+    try save(gpa, path2, .{
+        .name = "m",
+        .it = "m.it",
+        .rig = p.rig,
+        .dust_bank = p.dust_bank,
+    });
+    const w2 = try std.fs.cwd().readFileAlloc(gpa, path2, 1 << 20);
+    defer gpa.free(w2);
+    try std.testing.expectEqualStrings(written, w2);
+
+    // a hand-written file is CLAMPED onto the rails the editor uses: an
+    // interval past three octaves, a strum past half a second, a grain
+    // rate past the engine's own ceiling
+    try std.fs.cwd().writeFile(.{ .sub_path = path, .data =
+        \\.{ .it = "m.it", .dust = .{ .slots = .{ .{ .slot = 1 } }, .patches = .{
+        \\  .{ .idx = 1, .chord = .{ 99, -99, 0 }, .strum_ms = 9000,
+        \\     .grain_hz = 4.0e3, .hr_ms = 9000 } } } }
+    });
+    {
+        var p3 = try load(gpa, path);
+        defer p3.deinit();
+        const q = &p3.dust_bank[0];
+        try std.testing.expectEqual(dustm.CHORD_MAX, q.chord[0]);
+        try std.testing.expectEqual(-dustm.CHORD_MAX, q.chord[1]);
+        try std.testing.expectEqual(dustm.STRUM_MAX_MS, q.strum_ms);
+        try std.testing.expectEqual(dustm.GRAIN_MAX_HZ, q.grain_hz);
+        try std.testing.expectEqual(dustm.HR_MAX_MS, q.hr_ms);
+    }
 }

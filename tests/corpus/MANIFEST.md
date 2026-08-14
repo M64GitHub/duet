@@ -156,7 +156,7 @@ are **byte-identical**: our command is invisible over there. The same
 test on `$1D` is why that byte is not ours — OpenMPT silences the
 channel at parameter `$64`.
 
-## dust/ — DUST, the DUET-native SID synth (XIII.a, XIII.b, XIII.b+, XIII.c)
+## dust/ — DUST, the DUET-native SID synth (XIII.a, XIII.b, XIII.b+, XIII.c, XIII.d)
 
 `dust-demo.it` + `dust-demo.zon`, authored session 82. **The smallest
 file that makes a DUST slot sound**, and the first corpus member whose
@@ -234,6 +234,52 @@ golden pins come with XIII.f).
 
 **Park the slot and this file goes silent** — that is the born-unarmed
 law made audible, and the reason the `.zon` is a separate half.
+
+`dust-topos.it` + `dust-topos.zon` (XIII.d, session 86) are the first
+corpus member with **THREE armed slots**, one TOPOLOGY each, so the
+whole letter is audible in one listen. The `.it`
+(`python3 tools/mkit.py dust-topos`) plays four chord ROOTS on SYN1
+(channel 49), two long held notes on SYN2 (channel 50) and a bass on
+every other row on SYN3 (channel 51) — 190 ms apart, so each bass note
+starts while the last one is still ringing. The `.zon` gives each slot
+the topology that reads it:
+
+- **D01 STRUM CHORD** — `voice_mode = .chord` with intervals
+  `{0, +4, +7}` and `strum_ms = 45`, so a single root becomes a triad
+  whose three gates rise 45 ms apart and the chord ROLLS. (Intervals in
+  TIME are a PITCH TABLE, which is why there is no `sequential` mode:
+  amendment A23.) Measurable: with a flat ADSR and a 150 ms strum the
+  render's RMS climbs in three steps — one voice 0.055, two 0.092,
+  three 0.120.
+- **D02 GRAIN CLOUD** — `gate_source = .grain` at 64 Hz through a
+  window of the chip's own making (`grain_adsr = 0000`: 2 ms up, 6 ms
+  down to nothing). All three voices fire TOGETHER (m64's ruling, s86);
+  what differs is what they HOLD — three pulse widths, three detunes.
+  The render's 2 ms-window RMS reads a clean 64 Hz train (peaks every
+  ~16 ms, 0.113 to 0.007 between them). Its note-off writes the note's
+  own release BEFORE dropping the gate (§4.4), so the tail is the
+  patch's and not the window's.
+- **D03 HR BASS** — `hard_restart = .full`, 12 ms. THE RESTART IS
+  SPENT BEFORE THE NOTE: the player peeks the coming row and hands the
+  slot its window, so the tail of the previous note is driven to zero
+  and the attack lands ON the row boundary. The A/B against the same
+  file with `.off` is the clearest picture the letter has — 2 ms RMS
+  windows around the note at 0.240 s:
+
+```
+  off   ... 0.05 0.01 0.03 0.04 0.06 0.08 0.10 0.11 0.12 0.12 | 0.20 0.16 ...
+  full  ... 0.05 0.01 0.03 0.04 0.03 0.02 0.01 0.00 0.00      | 0.18 0.33 ...
+                                                        note ^
+```
+
+**THE FILE IS THE A/B**: every topology field in it is additive, so a
+pre-XIII.d build loads the same file, ignores all of them and renders it
+flat — the way `dust-tables` was the scan engine's A/B and `dust-mod`
+the resolver's. `--render --seconds 7` gives peak 0.642 (the pre-XIII.d
+binary: 0.654, and a different sound from sample 0). One caveat worth
+knowing: that trick works because unknown ZON *fields* are ignored,
+while an unknown *enum literal* is a hard parse error — which is why
+this file's LFO goes to `cutoff` and not to the new `grain_rate`.
 
 ## swm/ — SID-Wizard modules, all four formats
 

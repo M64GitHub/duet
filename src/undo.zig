@@ -245,6 +245,11 @@ pub const Addr = union(enum) {
     /// One VOICE-face scalar (`@intFromEnum(dustedit.Field)`); the value
     /// is a `.word` holding the i32 bitcast, the `ii_field` shape.
     du_field: u8,
+    /// XIII.d — the VOICE face's one FLOAT, the grain clock. Its own
+    /// class because the word is float BITS: read back as an integer
+    /// the popup would print nonsense, and a receipt that lies about
+    /// what a press did is worse than no receipt at all.
+    du_rate,
     /// The patch's name, as a blob both ways.
     du_name,
     /// One table's CLOCK, whole (`@intFromEnum(dust.Table)`): rate, unit,
@@ -1013,6 +1018,7 @@ pub fn addrText(addr: Addr, buf: []u8) []const u8 {
         .ins_whole => "TABLE EDIT",
         .smp_field, .proj_field, .ii_field, .du_field => |f| std.fmt.bufPrint(buf, "FIELD {d}", .{f}) catch "field",
         .smp_name, .ii_name, .du_name => "NAME",
+        .du_rate => "GRAIN RATE",
         // the four tables by name — a receipt that says "TABLE 2" makes
         // the reader count enum members
         .du_lfo => |i| std.fmt.bufPrint(buf, "LFO {c}", .{@as(u8, 'A') + @min(i, 3)}) catch "lfo",
@@ -1286,6 +1292,11 @@ pub fn describe(rec: Record, buf: []u8) []const u8 {
             where,
             @as(i32, @bitCast(wordOf(rec.before))),
             @as(i32, @bitCast(wordOf(rec.after))),
+        }) catch where,
+        .du_rate => std.fmt.bufPrint(buf, "{s}  {d:.1} > {d:.1} Hz", .{
+            where,
+            @as(f32, @bitCast(wordOf(rec.before))),
+            @as(f32, @bitCast(wordOf(rec.after))),
         }) catch where,
         .du_name => std.fmt.bufPrint(buf, "{s}  \"{s}\" > \"{s}\"", .{
             where, valText(rec.before), valText(rec.after),

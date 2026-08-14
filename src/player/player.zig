@@ -1195,10 +1195,12 @@ pub const Player = struct {
         return (self.dust_mask >> @intCast(chan)) & 1 != 0;
     }
 
-    /// One tracker tick for the DUST slots. Unlike the hybrid there is
-    /// no spread to mirror: DUST has no raster and no hard-restart
-    /// frames to spend (XIII.d gives it a real one), so a note lands ON
-    /// the row boundary — the same sample as the PCM note beside it.
+    /// One tracker tick for the DUST slots. A note lands ON the row
+    /// boundary — the same sample as the PCM note beside it — and the
+    /// only thing that happens ahead of it is XIII.d's HARD RESTART,
+    /// which peeks the coming row exactly as `sidTick` does for the
+    /// chips and hands each slot its window so the ATTACK, not the
+    /// restart, lands on the beat.
     ///
     /// Runs right after `processTick`, so the row is latched and every
     /// transport decision is already made.
@@ -1219,6 +1221,7 @@ pub const Player = struct {
                 @floatFromInt(@max(self.speed, 1)),
             );
         }
+        self.dustRestartPeek(tick_samples);
         if (!self.tick_was_new_row) return;
         for (self.dust, 0..) |maybe, s| {
             const slot = maybe orelse continue;
@@ -1227,6 +1230,50 @@ pub const Player = struct {
             const cell = self.channels[ci].cell;
             if (cell.note == 0 and cell.ins == 0) continue;
             slot.row(cell.note, cell.ins);
+        }
+    }
+
+    /// XIII.d — THE HARD RESTART'S LOOKAHEAD. `tick_count` is how many
+    /// ticks are left of this row INCLUDING the one just entered, so the
+    /// next row is exactly that many tick-lengths away; `peekNextPosition`
+    /// says which row that is (the same read-only mirror the chips' own
+    /// two-tick spread has used since M6 — all IT control flow is decided
+    /// on row tick 0, which is what makes the peek exact). Each armed
+    /// slot is told the distance and decides for itself how much of it to
+    /// spend, in samples.
+    ///
+    /// A NOTE, not a marker: `===`/`~~~`/`^^^` end a note, and there is
+    /// nothing to hard restart INTO.
+    fn dustRestartPeek(self: *Player, tick_samples: f64) void {
+        if (self.row_count > 1) return; // an SEx repeat is not a new row
+        const until = @as(f64, @floatFromInt(self.tick_count)) * tick_samples;
+        // the cheap question first: does ANY armed slot want a window
+        // this close? A patch with `hard restart off` never peeks.
+        var want = false;
+        for (self.dust) |maybe| {
+            const slot = maybe orelse continue;
+            if (slot.wantsRestart()) {
+                want = true;
+                break;
+            }
+        }
+        if (!want) return;
+        const np = self.peekNextPosition() orelse {
+            for (self.dust) |maybe| (maybe orelse continue).cancelRestart();
+            return;
+        };
+        if (np.pattern >= self.mod.patterns.len) return;
+        const pat = &self.mod.patterns[np.pattern];
+        for (self.dust, 0..) |maybe, s| {
+            const slot = maybe orelse continue;
+            const ci = @as(usize, rig.DUST_BASE) + s;
+            if (ci >= itf.MAX_CHANNELS) continue;
+            const note = pat.at(np.row, ci).note;
+            if (note == 0 or note > 120) {
+                slot.cancelRestart();
+                continue;
+            }
+            slot.armRestart(until);
         }
     }
 

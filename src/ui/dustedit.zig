@@ -100,13 +100,26 @@ pub const Field = enum {
     lp,
     bp,
     hp,
+    // XIII.d — THE TOPOLOGIES. Appended, all of them: an undo record
+    // addresses a field by its ORDINAL (`du_field`), so the ones that
+    // already exist keep the number they had.
+    mode,
+    gate_src,
+    hard_restart,
+    hr_ms,
+    chord1,
+    chord2,
+    chord3,
+    strum,
+    grain_hz,
+    grain_adsr,
 
     /// The voice a per-voice field belongs to, or null.
     pub fn voice(self: Field) ?usize {
         return switch (self) {
-            .wave1, .pw1, .adsr1, .det1, .on1 => 0,
-            .wave2, .pw2, .adsr2, .det2, .on2 => 1,
-            .wave3, .pw3, .adsr3, .det3, .on3 => 2,
+            .wave1, .pw1, .adsr1, .det1, .on1, .chord1 => 0,
+            .wave2, .pw2, .adsr2, .det2, .on2, .chord2 => 1,
+            .wave3, .pw3, .adsr3, .det3, .on3, .chord3 => 2,
             else => null,
         };
     }
@@ -141,32 +154,51 @@ pub const FIELDS = [_]Slot{
     .{ .f = .control_hz, .row = 1, .col = 0, .kind = .dec, .min = 250, .max = 4000, .coarse = 250 },
     .{ .f = .volume, .row = 1, .col = 1, .kind = .hex, .max = 15, .nibbles = 1, .coarse = 4 },
 
-    .{ .f = .wave1, .row = 2, .col = 0, .kind = .hex, .max = 255, .nibbles = 2 },
-    .{ .f = .wave2, .row = 2, .col = 1, .kind = .hex, .max = 255, .nibbles = 2 },
-    .{ .f = .wave3, .row = 2, .col = 2, .kind = .hex, .max = 255, .nibbles = 2 },
+    // XIII.d — THE TOPOLOGY ROW: who the three voices are, who owns the
+    // gate, and what the note spends before it starts.
+    .{ .f = .mode, .row = 2, .col = 0, .kind = .cycle, .max = 1 },
+    .{ .f = .gate_src, .row = 2, .col = 1, .kind = .cycle, .max = 1 },
+    .{ .f = .hard_restart, .row = 2, .col = 2, .kind = .cycle, .max = 2 },
+    .{ .f = .hr_ms, .row = 2, .col = 3, .kind = .dec, .min = 1, .max = dust.HR_MAX_MS, .coarse = 10 },
 
-    .{ .f = .pw1, .row = 3, .col = 0, .kind = .hex, .max = 4095, .nibbles = 3, .coarse = 256 },
-    .{ .f = .pw2, .row = 3, .col = 1, .kind = .hex, .max = 4095, .nibbles = 3, .coarse = 256 },
-    .{ .f = .pw3, .row = 3, .col = 2, .kind = .hex, .max = 4095, .nibbles = 3, .coarse = 256 },
+    .{ .f = .wave1, .row = 3, .col = 0, .kind = .hex, .max = 255, .nibbles = 2 },
+    .{ .f = .wave2, .row = 3, .col = 1, .kind = .hex, .max = 255, .nibbles = 2 },
+    .{ .f = .wave3, .row = 3, .col = 2, .kind = .hex, .max = 255, .nibbles = 2 },
 
-    .{ .f = .adsr1, .row = 4, .col = 0, .kind = .hex, .max = 65535, .nibbles = 4, .coarse = 256 },
-    .{ .f = .adsr2, .row = 4, .col = 1, .kind = .hex, .max = 65535, .nibbles = 4, .coarse = 256 },
-    .{ .f = .adsr3, .row = 4, .col = 2, .kind = .hex, .max = 65535, .nibbles = 4, .coarse = 256 },
+    .{ .f = .pw1, .row = 4, .col = 0, .kind = .hex, .max = 4095, .nibbles = 3, .coarse = 256 },
+    .{ .f = .pw2, .row = 4, .col = 1, .kind = .hex, .max = 4095, .nibbles = 3, .coarse = 256 },
+    .{ .f = .pw3, .row = 4, .col = 2, .kind = .hex, .max = 4095, .nibbles = 3, .coarse = 256 },
 
-    .{ .f = .det1, .row = 5, .col = 0, .kind = .sdec, .min = -128, .max = 127, .coarse = 12 },
-    .{ .f = .det2, .row = 5, .col = 1, .kind = .sdec, .min = -128, .max = 127, .coarse = 12 },
-    .{ .f = .det3, .row = 5, .col = 2, .kind = .sdec, .min = -128, .max = 127, .coarse = 12 },
+    .{ .f = .adsr1, .row = 5, .col = 0, .kind = .hex, .max = 65535, .nibbles = 4, .coarse = 256 },
+    .{ .f = .adsr2, .row = 5, .col = 1, .kind = .hex, .max = 65535, .nibbles = 4, .coarse = 256 },
+    .{ .f = .adsr3, .row = 5, .col = 2, .kind = .hex, .max = 65535, .nibbles = 4, .coarse = 256 },
 
-    .{ .f = .on1, .row = 6, .col = 0, .kind = .flag, .max = 1 },
-    .{ .f = .on2, .row = 6, .col = 1, .kind = .flag, .max = 1 },
-    .{ .f = .on3, .row = 6, .col = 2, .kind = .flag, .max = 1 },
+    .{ .f = .det1, .row = 6, .col = 0, .kind = .sdec, .min = -128, .max = 127, .coarse = 12 },
+    .{ .f = .det2, .row = 6, .col = 1, .kind = .sdec, .min = -128, .max = 127, .coarse = 12 },
+    .{ .f = .det3, .row = 6, .col = 2, .kind = .sdec, .min = -128, .max = 127, .coarse = 12 },
 
-    .{ .f = .cutoff, .row = 7, .col = 0, .kind = .hex, .max = 2047, .nibbles = 3, .coarse = 128 },
-    .{ .f = .res, .row = 7, .col = 1, .kind = .hex, .max = 15, .nibbles = 1, .coarse = 4 },
-    .{ .f = .route, .row = 7, .col = 2, .kind = .hex, .max = 7, .nibbles = 1, .coarse = 1 },
-    .{ .f = .lp, .row = 7, .col = 3, .kind = .flag, .max = 1 },
-    .{ .f = .bp, .row = 7, .col = 4, .kind = .flag, .max = 1 },
-    .{ .f = .hp, .row = 7, .col = 5, .kind = .flag, .max = 1 },
+    // THE CHORD — intervals in SPACE, semitones, one per voice — and
+    // THE STRUM beside them, because both are how a note ARRIVES.
+    .{ .f = .chord1, .row = 7, .col = 0, .kind = .sdec, .min = -dust.CHORD_MAX, .max = dust.CHORD_MAX, .coarse = 12 },
+    .{ .f = .chord2, .row = 7, .col = 1, .kind = .sdec, .min = -dust.CHORD_MAX, .max = dust.CHORD_MAX, .coarse = 12 },
+    .{ .f = .chord3, .row = 7, .col = 2, .kind = .sdec, .min = -dust.CHORD_MAX, .max = dust.CHORD_MAX, .coarse = 12 },
+    .{ .f = .strum, .row = 7, .col = 3, .kind = .dec, .max = dust.STRUM_MAX_MS, .coarse = 10 },
+
+    .{ .f = .on1, .row = 8, .col = 0, .kind = .flag, .max = 1 },
+    .{ .f = .on2, .row = 8, .col = 1, .kind = .flag, .max = 1 },
+    .{ .f = .on3, .row = 8, .col = 2, .kind = .flag, .max = 1 },
+
+    // THE GRAIN WINDOW — dim until the gate source says grain, because
+    // until then neither number can reach the chip.
+    .{ .f = .grain_hz, .row = 9, .col = 0, .kind = .rate },
+    .{ .f = .grain_adsr, .row = 9, .col = 1, .kind = .hex, .max = 65535, .nibbles = 4, .coarse = 256 },
+
+    .{ .f = .cutoff, .row = 10, .col = 0, .kind = .hex, .max = 2047, .nibbles = 3, .coarse = 128 },
+    .{ .f = .res, .row = 10, .col = 1, .kind = .hex, .max = 15, .nibbles = 1, .coarse = 4 },
+    .{ .f = .route, .row = 10, .col = 2, .kind = .hex, .max = 7, .nibbles = 1, .coarse = 1 },
+    .{ .f = .lp, .row = 10, .col = 3, .kind = .flag, .max = 1 },
+    .{ .f = .bp, .row = 10, .col = 4, .kind = .flag, .max = 1 },
+    .{ .f = .hp, .row = 10, .col = 5, .kind = .flag, .max = 1 },
 };
 
 pub fn slotOf(idx: usize) Slot {
@@ -198,12 +230,29 @@ pub fn value(p: *const Patch, f: Field) i32 {
         .lp => @intFromBool(p.filter_base.lp),
         .bp => @intFromBool(p.filter_base.bp),
         .hp => @intFromBool(p.filter_base.hp),
+        .mode => @intFromEnum(p.voice_mode),
+        .gate_src => @intFromEnum(p.gate_source),
+        .hard_restart => @intFromEnum(p.hard_restart),
+        .hr_ms => p.hr_ms,
+        .chord1, .chord2, .chord3 => p.chord[f.voice().?],
+        .strum => p.strum_ms,
+        // THE ONE FLOAT ON THIS PAGE rides its own bits through the
+        // editor's i32: an undo record stores the word verbatim, so the
+        // rate that comes back is the rate that went in, exactly.
+        .grain_hz => @bitCast(p.grain_hz),
+        .grain_adsr => p.grain_adsr,
     };
 }
 
 /// ... and back in, clamped onto its own rail.
 pub fn store(p: *Patch, f: Field, raw: i32) void {
     const s = FIELDS[indexOf(f)];
+    // the rate is bits, not a quantity — clamping it as one would make
+    // 96.0 Hz into something that is not a number at all
+    if (s.kind == .rate) {
+        p.grain_hz = clampGrainRate(@bitCast(raw));
+        return;
+    }
     const v = std.math.clamp(raw, s.min, s.max);
     switch (f) {
         .name => {},
@@ -221,7 +270,26 @@ pub fn store(p: *Patch, f: Field, raw: i32) void {
         .lp => p.filter_base.lp = v != 0,
         .bp => p.filter_base.bp = v != 0,
         .hp => p.filter_base.hp = v != 0,
+        .mode => p.voice_mode = @enumFromInt(@as(u2, @intCast(@min(v, 1)))),
+        .gate_src => p.gate_source = @enumFromInt(@as(u1, @intCast(@min(v, 1)))),
+        .hard_restart => p.hard_restart = @enumFromInt(@as(u2, @intCast(@min(v, 2)))),
+        .hr_ms => p.hr_ms = @intCast(v),
+        .chord1, .chord2, .chord3 => p.chord[f.voice().?] = @intCast(v),
+        .strum => p.strum_ms = @intCast(v),
+        .grain_hz => {}, // handled above, in its own dialect
+        .grain_adsr => p.grain_adsr = @intCast(v),
     }
+}
+
+/// The grain clock's rails (§4.4's own numbers).
+pub fn clampGrainRate(v: f32) f32 {
+    if (!(v > 0)) return dust.GRAIN_MIN_HZ; // zero, negatives and NaN
+    return std.math.clamp(v, dust.GRAIN_MIN_HZ, dust.GRAIN_MAX_HZ);
+}
+
+/// The grain rate as it reads on the face: one decimal, always.
+pub fn grainRateText(p: *const Patch, buf: []u8) []const u8 {
+    return std.fmt.bufPrint(buf, "{d:.1}", .{p.grain_hz}) catch "?";
 }
 
 // -------------------------------------------------------- the TABLES face
@@ -858,8 +926,23 @@ fn modNudge(ed: *Editor, p: *const Patch, out: *Patch, delta: i32, coarse: bool)
 fn voiceKey(ed: *Editor, p: *const Patch, out: *Patch, ch: u8) Action {
     const s = slotOf(ed.cur);
     switch (s.kind) {
-        // `.rate` is the MOD face's LFO clock and never lands here
-        .rate => return .pass,
+        // THE GRAIN CLOCK — the one f32 on this face. Digits shift in
+        // decimally the way the LFO's own rate does, '.' zeroes it back
+        // onto its floor.
+        .rate => {
+            if (ch == '.') {
+                out.grain_hz = clampGrainRate(0);
+                ed.typing = false;
+                return .{ .write = .{ .field = s.f } };
+            }
+            if (ch < '0' or ch > '9') return .pass;
+            const d: f32 = @floatFromInt(ch - '0');
+            const base: f32 = if (ed.typing) p.grain_hz else 0;
+            out.grain_hz = clampGrainRate(base * 10 + d);
+            ed.typing = true;
+            ed.digits +|= 1;
+            return .{ .write = .{ .field = s.f } };
+        },
         .text => {
             if (ch < 0x20 or ch > 0x7E) return .pass;
             if (ed.name_len >= dust.NAME_LEN)
@@ -1210,6 +1293,15 @@ pub fn nudge(ed: *Editor, p: *const Patch, out: *Patch, delta: i32, coarse: bool
     if (ed.face == .voice) {
         const s = slotOf(ed.cur);
         if (s.kind == .text) return .pass;
+        if (s.kind == .rate) {
+            // a rate is MULTIPLICATIVE to the ear (the tables' own rule):
+            // coarse doubles and halves, fine walks by a whole Hz
+            out.grain_hz = clampGrainRate(if (coarse)
+                p.grain_hz * (if (delta > 0) @as(f32, 2.0) else 0.5)
+            else
+                p.grain_hz + @as(f32, @floatFromInt(delta)));
+            return .{ .write = .{ .field = s.f } };
+        }
         const step: i32 = if (coarse) s.coarse else 1;
         const v = value(p, s.f) + delta * step;
         const wrapped = if (s.kind == .cycle or s.kind == .flag)
@@ -1505,6 +1597,30 @@ fn describeField(p: *const Patch, f: Field, buf: []u8) []const u8 {
         .lp => "low-pass on the way out ($D418 bit 4)",
         .bp => "band-pass ($D418 bit 5)",
         .hp => "high-pass ($D418 bit 6)",
+        // XIII.d — THE TOPOLOGIES. Each sentence has to carry where the
+        // thing it names actually lives, because two of them live on
+        // other faces entirely.
+        // THE FIRST CLAUSE IS THE WHOLE MESSAGE: at the 80-column floor
+        // the pane truncates a hint around here, so nothing that only
+        // the tail explains may be the point of the sentence.
+        .mode => if (p.voice_mode == .chord)
+            "CHORD: each voice takes its own interval below (an arp in TIME is a PITCH TABLE)"
+        else
+            "UNISON: one note on all three voices (a GRAIN cloud is the GATE, one field right)",
+        .gate_src => if (p.gate_source == .grain)
+            "GRAIN: the engine gates, and a wave step's own gate bit never reaches the chip"
+        else
+            "WAVE TABLE: bit 0 of each step IS the gate - the SID-Wizard idiom",
+        .hard_restart => switch (p.hard_restart) {
+            .off => "no restart: a note starts wherever the envelope stood",
+            .soft => "SOFT: gate down for the window; the envelope falls at its own release rate",
+            .full => "FULL: gate down and the pair slammed, so the envelope hits zero first",
+        },
+        .hr_ms => "the restart's window, ms - spent BEFORE the note (a jam note at its front)",
+        .chord1, .chord2, .chord3 => "this voice's interval from the played note, SEMITONES (chord mode)",
+        .strum => "each voice's gate rises this many ms after the one before it",
+        .grain_hz => "THE GRAIN CLOCK: how often the window retriggers (useful to ~125 Hz)",
+        .grain_adsr => "the grain WINDOW, as the chip's own ADSR: 0000 = 2 ms up, 6 ms to nothing",
     };
 }
 
@@ -2253,4 +2369,134 @@ test "dustedit: an envelope's times are milliseconds, its sustain a percent" {
     ed.mod_col = @intFromEnum(EnvCol.decay);
     const act = nudge(&ed, &p, &out, 1, true);
     try t.expectEqual(@as(u8, 1), act.write.env);
+}
+
+test "dustedit: XIII.d - the topology row, the chord, the strum" {
+    var p = dust.defaultPatch();
+    var out = p;
+    var ed = Editor{};
+    refocus(&ed, &p);
+
+    // the two vocabularies CYCLE on SHIFT+arrows like every other enum
+    ed.cur = indexOf(.mode);
+    _ = nudge(&ed, &p, &out, 1, false);
+    p = out;
+    try t.expectEqual(dust.VoiceMode.chord, p.voice_mode);
+    _ = nudge(&ed, &p, &out, 1, false);
+    p = out;
+    try t.expectEqual(dust.VoiceMode.unison, p.voice_mode); // wraps
+
+    ed.cur = indexOf(.gate_src);
+    _ = nudge(&ed, &p, &out, 1, false);
+    p = out;
+    try t.expectEqual(dust.GateSource.grain, p.gate_source);
+
+    // three states, and the digit of the one you want also works
+    ed.cur = indexOf(.hard_restart);
+    _ = key(&ed, &p, &out, '2');
+    p = out;
+    try t.expectEqual(dust.HardRestart.full, p.hard_restart);
+
+    // a QUANTITY reads decimal: milliseconds, typed and nudged
+    ed.cur = indexOf(.hr_ms);
+    ed.typing = false;
+    for ("25") |ch| {
+        _ = key(&ed, &p, &out, ch);
+        p = out;
+    }
+    try t.expectEqual(@as(u16, 25), p.hr_ms);
+    _ = nudge(&ed, &p, &out, -1, true);
+    p = out;
+    try t.expectEqual(@as(u16, 15), p.hr_ms);
+
+    // the chord is SIGNED semitones, one per voice
+    ed.cur = indexOf(.chord2);
+    ed.typing = false;
+    _ = key(&ed, &p, &out, '4');
+    p = out;
+    try t.expectEqual(@as(i8, 4), p.chord[1]);
+    _ = nudge(&ed, &p, &out, 1, true); // an octave
+    p = out;
+    try t.expectEqual(@as(i8, 16), p.chord[1]);
+    // ... and its rail is three octaves either way
+    for (0..8) |_| {
+        _ = nudge(&ed, &p, &out, 1, true);
+        p = out;
+    }
+    try t.expectEqual(dust.CHORD_MAX, p.chord[1]);
+
+    ed.cur = indexOf(.strum);
+    ed.typing = false;
+    for ("60") |ch| {
+        _ = key(&ed, &p, &out, ch);
+        p = out;
+    }
+    try t.expectEqual(@as(u16, 60), p.strum_ms);
+}
+
+test "dustedit: XIII.d - the grain clock is the one float on the face" {
+    var p = dust.defaultPatch();
+    var out = p;
+    var ed = Editor{};
+    refocus(&ed, &p);
+    ed.cur = indexOf(.grain_hz);
+    try t.expectEqual(Kind.rate, slotOf(ed.cur).kind);
+
+    // digits shift in decimally, the LFO rate's own dialect
+    for ("120") |ch| {
+        _ = key(&ed, &p, &out, ch);
+        p = out;
+    }
+    try t.expectEqual(@as(f32, 120), p.grain_hz);
+
+    // a rate is MULTIPLICATIVE to the ear: coarse halves and doubles
+    _ = nudge(&ed, &p, &out, -1, true);
+    p = out;
+    try t.expectEqual(@as(f32, 60), p.grain_hz);
+    // ... fine walks by a whole Hz
+    _ = nudge(&ed, &p, &out, 1, false);
+    p = out;
+    try t.expectEqual(@as(f32, 61), p.grain_hz);
+    // and the rails hold from both ends
+    for (0..12) |_| {
+        _ = nudge(&ed, &p, &out, 1, true);
+        p = out;
+    }
+    try t.expectEqual(dust.GRAIN_MAX_HZ, p.grain_hz);
+    ed.typing = false;
+    _ = key(&ed, &p, &out, '.');
+    p = out;
+    try t.expectEqual(dust.GRAIN_MIN_HZ, p.grain_hz);
+
+    // THE VALUE TRAVELS AS BITS, so an undo record carries it exactly
+    p.grain_hz = 96.5;
+    var q = dust.defaultPatch();
+    store(&q, .grain_hz, value(&p, .grain_hz));
+    try t.expectEqual(@as(f32, 96.5), q.grain_hz);
+}
+
+test "dustedit: XIII.d - arrows reach every field on the VOICE face" {
+    var p = dust.defaultPatch();
+    var ed = Editor{};
+    refocus(&ed, &p);
+    // walk DOWN the rows and RIGHT along each: no field is unreachable
+    var seen: [FIELDS.len]bool = @splat(false);
+    var guard: usize = 0;
+    while (guard < 256) : (guard += 1) {
+        seen[ed.cur] = true;
+        if (ed.cur + 1 >= FIELDS.len) break;
+        if (!moveHoriz(&ed, &p, 1)) break;
+    }
+    ed.cur = 0;
+    guard = 0;
+    while (guard < 64) : (guard += 1) {
+        seen[ed.cur] = true;
+        _ = moveVert(&ed, &p, 1);
+    }
+    for (seen, 0..) |ok, i| {
+        if (!ok) {
+            std.debug.print("unreachable VOICE field: {s}\n", .{@tagName(FIELDS[i].f)});
+            try t.expect(false);
+        }
+    }
 }

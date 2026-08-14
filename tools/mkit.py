@@ -531,6 +531,50 @@ def dust_strips(path):
     print(f"wrote {path} ({n} bytes)")
 
 
+def dust_topos(path):
+    """XIII.d THE TOPOLOGIES: three DUST slots, one topology each, so the
+    letter is audible in one listen.
+
+    SYN1 (channel 49) plays four chord ROOTS — the patch turns each into
+    a strummed triad. SYN2 (channel 50) holds two long notes for the
+    GRAIN engine to window. SYN3 (channel 51) plays a fast repeated bass
+    where every note spends a FULL hard restart, which is exactly the
+    case the restart exists for.
+
+    The `.zon` beside it (tests/corpus/dust/dust-topos.zon) carries the
+    three patches. A build from before XIII.d ignores every topology
+    field in it and renders the same file flat — the file IS the A/B.
+
+    Play with:  duet tests/corpus/dust/dust-topos.zon
+    """
+    s = Song("xiii.d topologies", speed=6, tempo=125)
+    p = s.pattern(rows=32)
+    SYN1, SYN2, SYN3 = 48, 49, 50  # THE FIXED HOME, 0-based
+
+    # the chord roots: I - IV - V - I, one per bar, D01 strums each
+    for i, n in enumerate(["C-4", "F-3", "G-3", "C-4"]):
+        p.set(i * 8, SYN1, note=n, ins=1)
+    p.set(31, SYN1, note="===")
+
+    # two long notes for the grain cloud to chop, D02
+    p.set(0, SYN2, note="C-6", ins=2)
+    p.set(15, SYN2, note="===")
+    p.set(16, SYN2, note="G-5", ins=2)
+    p.set(31, SYN2, note="===")
+
+    # ... and a bass on every other row, D03: at this rate a note starts
+    # while the last one is still ringing, which is what a hard restart
+    # is for
+    bass = ["C-2", "C-2", "D#2", "C-2", "G-1", "C-2", "A#1", "G-1"]
+    for i in range(16):
+        p.set(i * 2, SYN3, note=bass[i % len(bass)], ins=3)
+    p.set(31, SYN3, note="===")
+
+    s.orders = [0, 0]
+    n = s.write(path)
+    print(f"wrote {path} ({n} bytes)")
+
+
 def co_demo(path):
     """The M8 co-playback demo: PCM drums that ride along SID-Wizard's
     'Feel The Conga Beat' (tests/corpus/swm/congabeat.swm).
@@ -1232,6 +1276,9 @@ def main():
         return
     if len(sys.argv) == 3 and sys.argv[1] == "dust-strips":
         dust_strips(sys.argv[2])
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "dust-topos":
+        dust_topos(sys.argv[2])
         return
     if len(sys.argv) == 3 and sys.argv[1] == "co-demo":
         co_demo(sys.argv[2])

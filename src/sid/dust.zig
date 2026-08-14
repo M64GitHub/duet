@@ -51,9 +51,28 @@ pub const PAL_CLOCK: f64 = 985248.0;
 
 // ------------------------------------------------------------ the patch
 
-pub const VoiceMode = enum(u2) { unison, grain, chord };
+/// WHERE THE THREE VOICES' PITCHES COME FROM — and only that. The spec
+/// had a third word here (`grain`), but a grain cloud is a GATE
+/// topology, not a pitch one: `gate_source` names it, and the two are
+/// deliberately independent (§13's own note), so the third word said
+/// nothing this enum could act on. (Amendment A28.)
+pub const VoiceMode = enum(u2) { unison, chord };
 pub const GateSource = enum(u1) { wave_table, grain };
 pub const HardRestart = enum(u2) { off, soft, full };
+
+/// XIII.d's rails. The grain rate tops out well past the ~125 Hz the
+/// window can still resolve at, deliberately: §4.4's accidents live up
+/// there and the ADSR delay bug is EXPOSED, not suppressed.
+pub const GRAIN_MIN_HZ: f32 = 0.5;
+pub const GRAIN_MAX_HZ: f32 = 250.0;
+/// The hard restart's window, ms. A C64 spends whole frames (20 ms);
+/// DUST is not raster-locked, so it spends exactly what it is dialed.
+pub const HR_MIN_MS: u16 = 1;
+pub const HR_MAX_MS: u16 = 200;
+/// The strum's stagger between one voice and the next, ms.
+pub const STRUM_MAX_MS: u16 = 500;
+/// A chord interval's rail, semitones either way.
+pub const CHORD_MAX: i8 = 36;
 
 /// The filter as the patch seeds it at note-on (§4.2 `filter_base`).
 /// XIII.b's filter TABLE writes over the held value from here; the
@@ -452,6 +471,15 @@ pub const ModDest = enum(u6) {
     scan_jump_wave,
     scan_jump_pulse,
     master_vol,
+    // XIII.d — the three the gate topologies bring with them. They join
+    // at the END because ZON serialises an enum BY NAME: every entry
+    // above keeps its spelling, so a `.zon` written by any build opens
+    // in any other (amendment A21). `grain_spread` is NOT here — the
+    // three grains fire together (m64's ruling, s86), so there is no
+    // stagger to point at and a list entry pointing at nothing lies.
+    grain_rate,
+    sync_gate,
+    ring_gate,
 
     pub fn label(self: ModDest) []const u8 {
         return switch (self) {
@@ -477,6 +505,9 @@ pub const ModDest = enum(u6) {
             .scan_jump_wave => "scan_jmp_wav",
             .scan_jump_pulse => "scan_jmp_pul",
             .master_vol => "master_vol",
+            .grain_rate => "grain_rate",
+            .sync_gate => "sync_gate",
+            .ring_gate => "ring_gate",
         };
     }
 
@@ -497,6 +528,8 @@ pub const ModDest = enum(u6) {
             .scan_rate_pulse, .scan_jump_pulse => "pulse table",
             .scan_rate_filter => "filter table",
             .master_vol => "the chip",
+            .grain_rate => "the grain clock",
+            .sync_gate, .ring_gate => "all voices",
         };
     }
 
@@ -511,6 +544,8 @@ pub const ModDest = enum(u6) {
             .freq_1, .freq_2, .freq_3, .detune_all => "cents",
             .scan_rate_wave, .scan_rate_pitch, .scan_rate_pulse, .scan_rate_filter => "% of the rate that table is dialed at",
             .scan_jump_wave, .scan_jump_pulse => "steps into the table",
+            .grain_rate => "Hz on top of the dialed grain rate",
+            .sync_gate, .ring_gate => "a switch: above 0 ON, below 0 OFF",
         };
     }
 
@@ -527,6 +562,8 @@ pub const ModDest = enum(u6) {
             .freq_1, .freq_2, .freq_3, .detune_all => 50,
             .scan_rate_wave, .scan_rate_pitch, .scan_rate_pulse, .scan_rate_filter => 50,
             .scan_jump_wave, .scan_jump_pulse => 4,
+            .grain_rate => 20,
+            .sync_gate, .ring_gate => 1,
         };
     }
 
@@ -540,6 +577,8 @@ pub const ModDest = enum(u6) {
             .freq_1, .freq_2, .freq_3, .detune_all => 9600,
             .scan_rate_wave, .scan_rate_pitch, .scan_rate_pulse, .scan_rate_filter => 400,
             .scan_jump_wave, .scan_jump_pulse => @intCast(TABLE_LEN - 1),
+            .grain_rate => 200,
+            .sync_gate, .ring_gate => 1,
         };
     }
 
@@ -553,6 +592,8 @@ pub const ModDest = enum(u6) {
             .freq_1, .freq_2, .freq_3, .detune_all => 100,
             .scan_rate_wave, .scan_rate_pitch, .scan_rate_pulse, .scan_rate_filter => 25,
             .scan_jump_wave, .scan_jump_pulse => 8,
+            .grain_rate => 10,
+            .sync_gate, .ring_gate => 1,
         };
     }
 
@@ -572,6 +613,9 @@ pub const ModDest = enum(u6) {
             .scan_rate_wave, .scan_rate_pitch, .scan_rate_pulse, .scan_rate_filter => "this table's own clock, in % - a table that accelerates and stalls",
             .scan_jump_wave, .scan_jump_pulse => "jump the read position by whole steps",
             .master_vol => "$D418's low nibble - audio rate here amplitude-modulates the chip",
+            .grain_rate => "the grain engine's own clock, Hz - a crooked grain rhythm is a route, not a fifth table",
+            .sync_gate => "forces every voice's SYNC bit on (positive) or off (negative) - hard sync, switched",
+            .ring_gate => "forces every voice's RING bit on (positive) or off (negative) - ring mod, switched",
         };
     }
 };
@@ -626,6 +670,39 @@ pub const Patch = struct {
     /// Per voice, cents. THE FAT: three saws a few cents apart is the
     /// thing a raster-locked player cannot hold steady.
     detune_cents: [3]i8 = .{ 0, -9, 9 },
+
+    // ---- XIII.d: THE TOPOLOGIES ------------------------------------
+    //
+    // BORN AS XIII.c LEFT IT: unison, the wave table owning the gate, no
+    // restart, no strum. Every field below is arithmetically inert until
+    // it is dialed, which is the block's own law one letter on.
+
+    /// THE CHORD: semitones from the played note, per voice — intervals
+    /// in SPACE, and only while `voice_mode` is `.chord`. Summed into
+    /// `finalCents` beside the static detune, so a chord and a vibrato
+    /// stack instead of multiplying into nonsense (§3.2). Intervals in
+    /// TIME are a PITCH TABLE, which is strictly more arp than the
+    /// spec's `sequential` was (amendment A23).
+    chord: [3]i8 = @splat(0),
+    /// THE STRUM: voice v's gate rises `v * strum_ms` after the note.
+    /// Zero is simultaneous, and it applies in every mode — a flam on
+    /// three detuned saws is free and good.
+    strum_ms: u16 = 0,
+    /// THE RESTART's window. What `hard_restart` spends: the player's
+    /// lookahead takes it off the TAIL of what came before (so the
+    /// attack lands on the row), a jam note off its own front.
+    hr_ms: u16 = 8,
+    /// THE GRAIN CLOCK, Hz — how often the grain engine retriggers the
+    /// gate while it owns it. Useful windows top out near 100-125 Hz
+    /// (§4.4); `ModDest.grain_rate` is how a grain rhythm goes crooked.
+    grain_hz: f32 = 96.0,
+    /// THE GRAIN WINDOW, as the chip's own AD/SR pair (AD<<8|SR): a
+    /// REAL window, nothing like a playable note — attack $0 is 2 ms,
+    /// decay $0 is 6 ms to a sustain of zero. Written at note-on while
+    /// the grain engine owns the gate, and the per-voice A/D/S cannot
+    /// apply while it does (§4.4) — the face dims them rather than
+    /// lying about it.
+    grain_adsr: u16 = 0x0000,
     /// The filter the note STARTS from — XIII.b's filter table writes
     /// over the held state from here (§4.2's `filter_base`).
     filter_base: FilterBase = .{},
@@ -742,6 +819,12 @@ pub const Src = enum(u8) {
     /// table keeps the attribution: the trace's question is "which step
     /// did that", and the modulation rides on top of the step's answer.
     mod_route,
+    // XIII.d — the two the gate topologies own. A grain edge is not a
+    // note and not a table step, and a hard restart happens BEFORE the
+    // note it belongs to, so both would be unattributable as anything
+    // else.
+    grain,
+    hard_restart,
 };
 
 pub const WriteFn = *const fn (ctx: *anyopaque, reg: u8, val: u8, src: Src) void;
@@ -897,6 +980,13 @@ pub const Mods = struct {
     scan_rate: [TABLES]f32 = @splat(0),
     /// whole steps, per table
     scan_jump: [TABLES]f32 = @splat(0),
+    /// XIII.d — Hz on top of the dialed grain rate.
+    grain: f32 = 0,
+    /// ... and the two SWITCHES: above zero forces the bit on, below it
+    /// forces it off, and ZERO leaves the wave byte exactly as the patch
+    /// and the wave table left it.
+    sync: f32 = 0,
+    ring: f32 = 0,
 
     /// Is anything at all moving? (`emit`'s attribution and the panel's
     /// "live" tell both hang off this.)
@@ -1164,6 +1254,39 @@ pub const Slot = struct {
     /// a held note starts moving without a retrigger.
     mod_live: bool = false,
 
+    // ---- XIII.d: THE TOPOLOGIES ------------------------------------
+    //
+    // Two things hold a gate DOWN and one holds it open: the strum
+    // staggers the three voices, a jam note's hard restart spends its
+    // window before the first of them, and the grain engine retriggers
+    // all three on its own clock. All three are inert on a patch that
+    // has not dialed them, so a XIII.c file renders XIII.c's bytes.
+
+    /// THIS VOICE'S GATE HAS NOT RISEN YET, and how many samples it has
+    /// left to wait. One mechanism for the strum and the restart,
+    /// because both are the same sentence.
+    pend: [3]bool = @splat(false),
+    pend_at: [3]f64 = @splat(0),
+    /// A FULL hard restart in flight: the ADSR is slammed to $0000 so
+    /// the envelope falls at the fastest rate the chip has. While it
+    /// stands, `adsrBase` tells everyone the same truth about the pair.
+    hr_slam: bool = false,
+    /// The player's lookahead already spent the window for the note that
+    /// is about to arrive — so the note itself must not spend it twice.
+    hr_pre: bool = false,
+    /// A restart the player has SCHEDULED: samples until it starts. The
+    /// player peeks the row and knows when it lands; the window is
+    /// counted back from there in SAMPLES, because a tick boundary
+    /// almost never falls where a window begins (20 ms ticks, an 8 ms
+    /// window) and rounding it to one would spend the wrong amount of
+    /// the previous note's tail.
+    hr_at: f64 = 0,
+    hr_armed: bool = false,
+    /// THE GRAIN CLOCK: samples until the next window, and whether it is
+    /// running at all (only ever while the grain engine owns the gate).
+    grain_acc: f64 = NEVER,
+    grain_on: bool = false,
+
     /// Each table's scan, and the control clock's own accumulator. Both
     /// count SAMPLES DOWN: <= 0 means due at this span head.
     runs: [TABLES]TableRun = @splat(.{}),
@@ -1308,6 +1431,58 @@ pub const Slot = struct {
         return (wave & 0xFE) | @intFromBool(gate);
     }
 
+    /// XIII.d — IS THIS VOICE'S GATE UP? Three facts compose into it:
+    /// the NOTE (`gate`), whoever owns bit 0 (`h_gate`, the wave table
+    /// or the grain engine), and whether the strum or a restart is still
+    /// holding this particular voice back.
+    fn gateNow(self: *const Slot, v: usize) bool {
+        return self.gate and self.h_gate[v] and !self.pend[v];
+    }
+
+    /// XIII.d — the waveform bits as they LEAVE, with the two gate
+    /// destinations applied: a positive route forces the bit on, a
+    /// negative one forces it off, and ZERO leaves the byte exactly as
+    /// the patch and the wave table left it. Sync and ring stay bits of
+    /// the wave byte (m64's ruling, s86) — one fact, one owner, and the
+    /// VOICE face teaches them in place.
+    fn waveBits(self: *const Slot, v: usize) u8 {
+        var w = self.h_wave[v] & 0xFE;
+        const s = modI(self.mods.sync);
+        if (s > 0) w |= 0x02 else if (s < 0) w &= 0xFD;
+        const r = modI(self.mods.ring);
+        if (r > 0) w |= 0x04 else if (r < 0) w &= 0xFB;
+        return w;
+    }
+
+    /// Does the GRAIN ENGINE own bit 0 right now? Ownership is
+    /// structural (§4.5): while it does, the bit of every wave-table
+    /// step is ignored and the grain clock writes `h_gate` instead.
+    fn grainOwns(self: *const Slot, p: *const Patch) bool {
+        return p.gate_source == .grain and self.gate;
+    }
+
+    /// One grain window, in samples — the dialed rate with a
+    /// `grain_rate` route summed onto it.
+    fn grainPeriod(self: *const Slot, p: *const Patch) f64 {
+        const hz = std.math.clamp(
+            p.grain_hz + self.mods.grain,
+            GRAIN_MIN_HZ,
+            GRAIN_MAX_HZ,
+        );
+        return @max(self.clock.sample_rate / @as(f64, hz), 1.0);
+    }
+
+    /// The AD/SR pair a voice is actually carrying, before the four
+    /// nibble routes. Three answers, in the order they override each
+    /// other: a FULL restart's slam, then the grain WINDOW (§4.4 — the
+    /// per-voice A/D/S cannot apply while the grain engine gates), then
+    /// the patch's own.
+    fn adsrBase(self: *const Slot, p: *const Patch, v: usize) u16 {
+        if (self.hr_slam) return 0x0000;
+        if (self.grainOwns(p)) return p.grain_adsr;
+        return p.adsr[@min(v, 2)];
+    }
+
     /// Everything off, every held value forgotten. Safe before audio
     /// starts and at any span head.
     pub fn silence(self: *Slot) void {
@@ -1318,6 +1493,16 @@ pub const Slot = struct {
         for (&self.runs) |*r| r.* = .{};
         self.ctrl_acc = 0;
         self.shadow_set = @splat(false);
+        // XIII.d: a waiting gate, a restart mid-window and a running
+        // grain clock are all state a silence must forget, or the next
+        // note would inherit half of a note that no longer exists.
+        self.pend = @splat(false);
+        self.pend_at = @splat(0);
+        self.hr_slam = false;
+        self.hr_pre = false;
+        self.hr_armed = false;
+        self.grain_on = false;
+        self.grain_acc = NEVER;
         // ... and every modulator with them: an LFO that kept its phase
         // across a stop would make the next render depend on the last
         // one, and a render must be a pure function of the file (§3).
@@ -1356,12 +1541,13 @@ pub const Slot = struct {
         // THE RETRIGGER, honestly: drop the gate first so reSID's
         // envelope generator sees RELEASE -> ATTACK. Both writes land
         // in the same span, which is what makes it a retrigger and not
-        // a click. (Hard restart — a real one, over its own frames —
-        // is XIII.d.)
+        // a click. (A REAL hard restart — the window spent before the
+        // note — is below, and the player's lookahead usually spent it
+        // already.)
         if (self.gate) {
             for (0..3) |v| {
                 if (!p.voice_enable[v]) continue;
-                self.putForce(@intCast(v * 7 + 4), ctrlByte(self.h_wave[v], false), .note_off);
+                self.putForce(@intCast(v * 7 + 4), ctrlByte(self.waveBits(v), false), .note_off);
             }
         }
 
@@ -1388,6 +1574,29 @@ pub const Slot = struct {
         // later (the same rule the tables' step 0 follows).
         self.startMods(p, note);
 
+        // XIII.d — WHEN EACH VOICE'S GATE MAY RISE. Two delays stack:
+        // the RESTART's window, which a pattern note has already spent
+        // through the player's lookahead and a JAM note can only take
+        // off its own front (there is nothing to peek), and the STRUM,
+        // which staggers the three from there. Both zero by default, and
+        // then this whole block resolves to "now" for every voice.
+        const front: f64 = if (p.hard_restart != .off and !self.hr_pre)
+            @max(self.msSamples(p.hr_ms), 1.0)
+        else
+            0;
+        self.hr_slam = front > 0 and p.hard_restart == .full;
+        self.hr_pre = false;
+        self.hr_armed = false;
+        const strum = self.msSamples(p.strum_ms);
+        for (0..3) |v| {
+            const d = front + @as(f64, @floatFromInt(v)) * strum;
+            self.pend[v] = d > 0;
+            self.pend_at[v] = d;
+        }
+        // ... and THE GRAIN ENGINE takes the gate if the patch says so.
+        self.grain_on = self.grainOwns(p);
+        self.grain_acc = if (self.grain_on) self.grainPeriod(p) else NEVER;
+
         for (0..3) |v| {
             const base: u8 = @intCast(v * 7);
             if (!p.voice_enable[v]) {
@@ -1403,7 +1612,7 @@ pub const Slot = struct {
             self.put(base + 3, @truncate(pw >> 8), .patch);
             self.put(base + 5, @truncate(ad >> 8), .patch);
             self.put(base + 6, @truncate(ad), .patch);
-            self.putForce(base + 4, ctrlByte(self.h_wave[v], self.h_gate[v]), .note_on);
+            self.putForce(base + 4, ctrlByte(self.waveBits(v), self.gateNow(v)), .note_on);
         }
         self.writeCommon(p);
         self.publishRes(p);
@@ -1432,10 +1641,24 @@ pub const Slot = struct {
             for (0..3) |v| self.putForce(@intCast(v * 7 + 4), 0, .note_off);
             return;
         };
+        // XIII.d, §4.4 — UNDER A GRAIN GATE THE CHIP IS CARRYING THE
+        // WINDOW's fast pair, so the note's OWN release goes on FIRST
+        // and the gate drops after it: the window (fast) and the tail
+        // (slow) act at different times and never collide. Without this
+        // a grain patch cuts off dead at note-off and the cause is not
+        // visible anywhere.
+        const grain = p.gate_source == .grain;
         for (0..3) |v| {
             if (!p.voice_enable[v]) continue;
-            self.putForce(@intCast(v * 7 + 4), ctrlByte(self.h_wave[v], false), .note_off);
+            const base: u8 = @intCast(v * 7);
+            if (grain) {
+                self.put(base + 5, @truncate(p.adsr[v] >> 8), .note_off);
+                self.put(base + 6, @truncate(p.adsr[v]), .note_off);
+            }
+            self.putForce(base + 4, ctrlByte(self.waveBits(v), false), .note_off);
         }
+        self.grain_on = false;
+        self.grain_acc = NEVER;
     }
 
     /// `^^^`: the waveform goes with the gate — a cut, not a release —
@@ -1450,12 +1673,112 @@ pub const Slot = struct {
         }
         self.gl_on = @splat(false);
         // the modulators stop with the scans, for the same reason: a cut
-        // chip must have nothing left running that could write to it
+        // chip must have nothing left running that could write to it —
+        // and XIII.d's clocks are no different: a grain train and a gate
+        // still waiting to rise would both write to a cut chip.
         for (&self.env) |*e| e.* = .{};
+        self.pend = @splat(false);
+        self.hr_slam = false;
+        self.hr_armed = false;
+        self.grain_on = false;
+        self.grain_acc = NEVER;
         self.mods = .{};
         self.mod_live = false;
         self.publishIdle();
         for (0..3) |v| self.putForce(@intCast(v * 7 + 4), 0, .note_off);
+    }
+
+    /// XIII.d — THE HARD RESTART, SPENT BEFORE THE NOTE. m64's ruling
+    /// (s86) was to take the chips' own road: `dustTick` peeks the row
+    /// that is coming — the exact machinery `sidTick` has used for the
+    /// SW hard-restart spread since M6 — and hands the slot its window
+    /// here, so the restart eats the TAIL of what came before and the
+    /// attack lands exactly on the row boundary instead of `hr_ms`
+    /// behind it. That is how a C64 spends its HR frames, and it is why
+    /// hard restart is a timing feature and not a latency.
+    ///
+    /// `soft` drops the gate and lets the envelope fall at the patch's
+    /// own release rate. `full` slams the pair to $0000 as well, so it
+    /// falls at the fastest rate the chip has and the next attack starts
+    /// from a known place — the ADSR delay bug included, exposed rather
+    /// than suppressed (§4.4).
+    /// Would this slot spend a window at all? The player asks before it
+    /// peeks anything, so a rig of patches with no restart dialed costs
+    /// exactly what it cost in XIII.c.
+    pub fn wantsRestart(self: *const Slot) bool {
+        if (self.hr_pre) return false;
+        const p = self.patch() orelse return false;
+        return p.hard_restart != .off;
+    }
+
+    /// A NOTE IS COMING IN `until` SAMPLES — the player peeked the row
+    /// and is telling the slot, every tick, until it fires. The patch
+    /// decides how much of that time it wants: the window is counted
+    /// BACK from the note, so the restart ends exactly where the attack
+    /// begins. A window longer than the time available spends what
+    /// there is and no more (a 200 ms restart on a 60 ms row is a
+    /// shorter restart, never a late note).
+    pub fn armRestart(self: *Slot, until: f64) void {
+        const p = self.patch() orelse return;
+        if (p.hard_restart == .off or self.hr_pre) return;
+        const at = until - self.msSamples(p.hr_ms);
+        if (at <= 0) return self.beginRestart();
+        self.hr_at = at;
+        self.hr_armed = true;
+    }
+
+    /// ... and the row that was coming is not coming any more (a jump, a
+    /// stop, an edit): forget the appointment, but never un-spend a
+    /// window that has already been spent.
+    pub fn cancelRestart(self: *Slot) void {
+        self.hr_armed = false;
+    }
+
+    pub fn beginRestart(self: *Slot) void {
+        const p = self.patch() orelse return;
+        if (p.hard_restart == .off) return;
+        if (self.hr_pre) return; // one window per note
+        self.hr_pre = true;
+        self.hr_armed = false;
+        self.hr_slam = p.hard_restart == .full;
+        self.gate = false;
+        self.grain_on = false;
+        self.grain_acc = NEVER;
+        for (0..3) |v| {
+            if (!p.voice_enable[v]) continue;
+            const base: u8 = @intCast(v * 7);
+            if (self.hr_slam) {
+                self.put(base + 5, 0, .hard_restart);
+                self.put(base + 6, 0, .hard_restart);
+            }
+            self.putForce(base + 4, ctrlByte(self.waveBits(v), false), .hard_restart);
+        }
+    }
+
+    /// ONE GRAIN. The SID has no per-voice volume, so a grain is
+    /// windowed by RETRIGGERING the gate through the chip's own envelope
+    /// generator (§4.4): the gate drops and rises inside one sample, and
+    /// reSID acts on the WRITE rather than the value
+    /// (EnvelopeGenerator::writeCONTROL_REG), so the pair is a real
+    /// RELEASE -> ATTACK and `putForce` is what keeps a shadow compare
+    /// from swallowing either half.
+    ///
+    /// THE THREE FIRE TOGETHER (m64's ruling, s86): what differs between
+    /// the voices is what the tables are holding at that instant — the
+    /// per-table phase, which is the TABLES face's own fact.
+    fn grainEdge(self: *Slot, p: *const Patch) void {
+        for (0..3) |v| {
+            if (!p.voice_enable[v]) continue;
+            // the grain engine owns bit 0 while it runs, so the held
+            // gate is ITS value now — a wave step's bit never reaches
+            // the chip (§4.5, ownership is structural)
+            self.h_gate[v] = true;
+            if (self.pend[v]) continue; // this voice has not arrived yet
+            const reg: u8 = @intCast(v * 7 + 4);
+            const w = self.waveBits(v);
+            self.putForce(reg, ctrlByte(w, false), .grain);
+            self.putForce(reg, ctrlByte(w, true), .grain);
+        }
     }
 
     /// The chip-wide registers: cutoff, resonance + routing, mode +
@@ -1858,6 +2181,10 @@ pub const Slot = struct {
                 .scan_rate_filter => m.scan_rate[3] += v,
                 .scan_jump_wave => m.scan_jump[0] += v,
                 .scan_jump_pulse => m.scan_jump[2] += v,
+                // XIII.d — the grain clock in Hz, and the two switches
+                .grain_rate => m.grain += v,
+                .sync_gate => m.sync += v,
+                .ring_gate => m.ring += v,
             }
         }
         return m;
@@ -1952,8 +2279,19 @@ pub const Slot = struct {
 
     // ---- the final values: held + modulation, clamped once ----------
 
+    /// XIII.d — THE CHORD's own summand: intervals in SPACE, semitones
+    /// from the played note, and only while the patch says `chord`. It
+    /// sits beside the static detune rather than inside the pitch
+    /// table's held value, which is what lets a chord and a vibrato
+    /// stack instead of arguing (§3.2).
+    fn chordCents(p: *const Patch, v: usize) i32 {
+        if (p.voice_mode != .chord) return 0;
+        return @as(i32, p.chord[@min(v, 2)]) * 100;
+    }
+
     fn finalCents(self: *const Slot, p: *const Patch, v: usize) i32 {
-        return @as(i32, p.detune_cents[v]) + self.h_cents[v] + modI(self.mods.cents[v]);
+        return @as(i32, p.detune_cents[v]) + chordCents(p, v) +
+            self.h_cents[v] + modI(self.mods.cents[v]);
     }
 
     fn finalPw(self: *const Slot, v: usize) u16 {
@@ -1989,7 +2327,7 @@ pub const Slot = struct {
     /// rate the CURRENT stage runs at, which is why modulating release
     /// during a decay stutters, and why that is a feature.
     fn finalAdsr(self: *const Slot, p: *const Patch, v: usize) u16 {
-        const w = p.adsr[v];
+        const w = self.adsrBase(p, v);
         const m = self.mods.adsr;
         if (m[0] == 0 and m[1] == 0 and m[2] == 0 and m[3] == 0) return w; // XIII.b exactly
         var out: u16 = 0;
@@ -2058,14 +2396,19 @@ pub const Slot = struct {
                 .mod = clamp16(modI(self.mods.cents[v])),
                 .final = clamp16(self.h_cents[v] + modI(self.mods.cents[v])),
             });
+            // BASE is the PATCH's own pair; HELD is the one actually in
+            // force, which is where the grain WINDOW and a hard
+            // restart's slam become visible instead of mysterious — the
+            // panel's whole job (§4.3 made visible).
             const w = p.adsr[v];
+            const hw = self.adsrBase(p, v);
             const fw = self.finalAdsr(p, v);
             for ([_]ResRow{ .adsr_a, .adsr_d, .adsr_s, .adsr_r }, 0..) |rr, k| {
                 const sh: u4 = @intCast(12 - k * 4);
                 const nib: i16 = @intCast((w >> sh) & 0xF);
                 self.setRes(rr, v, .{
                     .base = nib,
-                    .held = nib,
+                    .held = @intCast((hw >> sh) & 0xF),
                     .mod = clamp16(modI(self.mods.adsr[k])),
                     .final = @intCast((fw >> sh) & 0xF),
                 });
@@ -2128,15 +2471,19 @@ pub const Slot = struct {
             self.put(base + 1, @truncate(f >> 8), src_f);
             self.put(base + 2, @truncate(pw), src_p);
             self.put(base + 3, @truncate(pw >> 8), src_p);
-            self.put(base + 4, ctrlByte(self.h_wave[v], self.gate and self.h_gate[v]), src_w);
             // the ADSR pair rides the funnel too, so an `adsr_r` route
             // is heard while the note is still running. `put` is
             // write-on-change, so an unmodulated patch puts nothing on
             // the wire here — the pair was already written at note-on.
+            // IT GOES BEFORE THE CONTROL BYTE (XIII.d): when this write
+            // is the one that raises a strummed or restarted gate, the
+            // pair the note actually wants has to be on the chip when
+            // the attack starts, not one register later.
             const ad = self.finalAdsr(p, v);
-            const asrc: Src = if (ad == p.adsr[v]) .patch else .mod_route;
+            const asrc: Src = if (ad == self.adsrBase(p, v)) .patch else .mod_route;
             self.put(base + 5, @truncate(ad >> 8), asrc);
             self.put(base + 6, @truncate(ad), asrc);
+            self.put(base + 4, ctrlByte(self.waveBits(v), self.gateNow(v)), src_w);
         }
         self.writeCommon(p);
         self.publishRes(p);
@@ -2199,6 +2546,52 @@ pub const Slot = struct {
             // a rate that changed under a long-overdue accumulator
             if (r.acc <= 0) r.acc = 1;
         }
+        // XIII.d — THE SCHEDULED RESTART, first: it belongs to the note
+        // that has not arrived yet, and everything below belongs to the
+        // one that is still sounding.
+        if (self.hr_armed and self.hr_at <= 0) {
+            self.hr_armed = false;
+            self.beginRestart();
+            moved = true;
+        }
+
+        // XIII.d — A GATE THAT WAS WAITING. The strum's stagger and a
+        // jam note's restart window both land here; the last voice to
+        // arrive ends the restart, so the pair the note wants goes on
+        // the chip WITH its gate (`emit` writes the ADSR first).
+        var gate_rose = false;
+        for (0..3) |v| {
+            if (!self.pend[v] or self.pend_at[v] > 0) continue;
+            self.pend[v] = false;
+            gate_rose = true;
+            moved = true;
+        }
+        // ... and ONLY a gate that actually rose ends the slam. A
+        // restart the player SCHEDULED has no pending gate to end it —
+        // its end is the note itself, and `noteOn` is where it lifts.
+        if (gate_rose and self.hr_slam and
+            !self.pend[0] and !self.pend[1] and !self.pend[2])
+            self.hr_slam = false;
+
+        // ... and THE GRAIN CLOCK, re-derived every span head like the
+        // control clock is: a patch switched to a grain gate under a
+        // held note starts graining on the spot, which is the same law
+        // that lets a table gain its first row and speak (XIII.b).
+        const grain = self.grainOwns(p);
+        if (grain != self.grain_on) {
+            self.grain_on = grain;
+            self.grain_acc = if (grain) self.grainPeriod(p) else NEVER;
+        }
+        if (self.grain_on) {
+            var n: usize = 0;
+            while (self.grain_acc <= 0 and n < MAX_SUBSTEPS) : (n += 1) {
+                self.grainEdge(p);
+                self.grain_acc += self.grainPeriod(p);
+                moved = true;
+            }
+            if (self.grain_acc <= 0) self.grain_acc = self.grainPeriod(p);
+        }
+
         if (self.needsControl()) {
             const period = @max(self.clock.sample_rate /
                 @as(f64, @floatFromInt(@max(p.control_hz, 1))), 1.0);
@@ -2234,6 +2627,14 @@ pub const Slot = struct {
             if (r.armed and r.acc < best) best = r.acc;
         }
         if (self.needsControl() and self.ctrl_acc < best) best = self.ctrl_acc;
+        // XIII.d's two: a gate still to rise and the next grain window.
+        // Both are NEVER on a patch that has dialed neither, so a XIII.c
+        // file still renders its blocks whole.
+        for (0..3) |v| {
+            if (self.pend[v] and self.pend_at[v] < best) best = self.pend_at[v];
+        }
+        if (self.grain_on and self.grain_acc < best) best = self.grain_acc;
+        if (self.hr_armed and self.hr_at < best) best = self.hr_at;
         if (!(best >= 1.0)) return 1; // NaN included
         if (best >= @as(f64, @floatFromInt(max))) return max;
         return @intFromFloat(@floor(best));
@@ -2247,6 +2648,11 @@ pub const Slot = struct {
             if (r.armed) r.acc -= dt;
         }
         if (self.needsControl()) self.ctrl_acc -= dt;
+        for (0..3) |v| {
+            if (self.pend[v]) self.pend_at[v] -= dt;
+        }
+        if (self.grain_on) self.grain_acc -= dt;
+        if (self.hr_armed) self.hr_at -= dt;
     }
 
     /// The scan position each table stands on — the TABLES face's four
@@ -3473,4 +3879,234 @@ test "mod: a reset forgets every modulator" {
     try t.expectEqual(@as(f64, 0), s.lfo[0].phase);
     try t.expect(!s.mod_live);
     try t.expect(!s.resLive());
+}
+
+// ------------------------------------------------- XIII.d, THE TOPOLOGIES
+
+test "topologies: a XIII.c patch is still XIII.c — nothing new is armed" {
+    var bank: [PATCHES]Patch = @splat(defaultPatch());
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+    s.noteOn(61, 1);
+    // no strum, no restart, no grain: the gate is up on the note itself
+    // and not one of XIII.d's three clocks is running, so the render
+    // loop still gets the whole block it asked for
+    for (0..3) |v| try t.expect(!s.pend[v]);
+    try t.expect(!s.grain_on);
+    try t.expect(!s.hr_armed and !s.hr_slam);
+    try t.expectEqual(@as(usize, 4096), s.nextEvent(4096));
+    const after_note = cap.n;
+    runSamples(&s, 44100);
+    try t.expectEqual(after_note, cap.n);
+}
+
+test "chord: the intervals are in the frequency, and only in chord mode" {
+    var bank: [PATCHES]Patch = @splat(defaultPatch());
+    bank[0].chord = .{ 0, 4, 7 }; // a major triad
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+
+    // UNISON: the chord is dialed but says nothing (a mode, not a knob
+    // that leaks) — voice 2 is the patch's own -9 cent detune, no more
+    s.noteOn(61, 1);
+    try t.expectEqual(sidFreq(61, -9), @as(u16, cap.regs[7]) | (@as(u16, cap.regs[8]) << 8));
+
+    // CHORD: the same voice is a major third up, WITH its detune —
+    // §3.2's own rule, the interval and the detune stacking rather than
+    // arguing
+    bank[0].voice_mode = .chord;
+    s.noteOn(61, 1);
+    try t.expectEqual(sidFreq(61, 400 - 9), @as(u16, cap.regs[7]) | (@as(u16, cap.regs[8]) << 8));
+    try t.expectEqual(sidFreq(61, 700 + 9), @as(u16, cap.regs[14]) | (@as(u16, cap.regs[15]) << 8));
+    // ... and voice 1, whose interval is 0, is exactly where it was
+    try t.expectEqual(sidFreq(61, 0), @as(u16, cap.regs[0]) | (@as(u16, cap.regs[1]) << 8));
+}
+
+test "strum: each voice's gate rises the dialed number of ms after the last" {
+    var bank: [PATCHES]Patch = @splat(defaultPatch());
+    bank[0].strum_ms = 100;
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+    s.noteOn(61, 1);
+
+    // voice 1 is immediate; the other two are waiting, and their
+    // registers are already set up — only the GATE is held back
+    try t.expectEqual(@as(u8, 0x21), cap.regs[4]);
+    try t.expectEqual(@as(u8, 0x20), cap.regs[11]);
+    try t.expectEqual(@as(u8, 0x20), cap.regs[18]);
+    try t.expect(cap.regs[12] != 0 or cap.regs[13] != 0); // v2's frequency IS written
+
+    runSamples(&s, 4410); // 100 ms
+    try t.expectEqual(@as(u8, 0x21), cap.regs[11]);
+    try t.expectEqual(@as(u8, 0x20), cap.regs[18]);
+    runSamples(&s, 4410); // 200 ms
+    try t.expectEqual(@as(u8, 0x21), cap.regs[18]);
+    // the strum is over: nothing is pending and no clock is left running
+    for (0..3) |v| try t.expect(!s.pend[v]);
+    try t.expectEqual(@as(usize, 4096), s.nextEvent(4096));
+}
+
+test "grain: the window retriggers at its own rate, all three together" {
+    var bank: [PATCHES]Patch = @splat(defaultPatch());
+    bank[0].gate_source = .grain;
+    bank[0].grain_hz = 100;
+    bank[0].grain_adsr = 0x0000;
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+
+    s.noteOn(61, 1);
+    // §4.4: the WINDOW's pair is on the chip, not the note's
+    try t.expectEqual(@as(u8, 0x00), cap.regs[5]);
+    try t.expectEqual(@as(u8, 0x00), cap.regs[6]);
+    const at_note = cap.count(4);
+
+    runSamples(&s, 4410); // 100 ms at 100 Hz = ten windows...
+    // ... each of them a gate-off and a gate-on, forced through the
+    // funnel so reSID sees a real RELEASE -> ATTACK
+    try t.expectEqual(at_note + 20, cap.count(4));
+    try t.expectEqual(@as(u8, 0x21), cap.regs[4]); // ... and it ends up
+    try t.expectEqual(@as(u8, 0x21), cap.regs[11]); // open, on all three
+    try t.expectEqual(@as(u8, 0x21), cap.regs[18]);
+
+    // NOTE-OFF: the note's own release goes on the chip BEFORE the gate
+    // drops (§4.4), or the tail would be the window's 6 ms
+    cap.n = 0;
+    s.noteOff();
+    var sr_at: ?usize = null;
+    var gate_at: ?usize = null;
+    for (cap.log[0..cap.n], 0..) |w, i| {
+        if (w.reg == 6 and w.val == 0xC8 and sr_at == null) sr_at = i;
+        if (w.reg == 4 and w.val == 0x20 and gate_at == null) gate_at = i;
+    }
+    try t.expect(sr_at != null and gate_at != null);
+    try t.expect(sr_at.? < gate_at.?);
+    try t.expect(!s.grain_on);
+}
+
+test "grain: the wave table's gate bit never reaches the chip" {
+    var bank: [PATCHES]Patch = @splat(tabPatch(.wave, 2, 50));
+    bank[0].gate_source = .grain;
+    bank[0].grain_hz = 10; // slow, so no edge lands inside the window below
+    bank[0].wave[0] = .{ .hold = false, .ctrl = 0x41 }; // pulse + GATE
+    bank[0].wave[1] = .{ .hold = false, .ctrl = 0x40 }; // pulse, gate OFF — a SW-idiom cut
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+    s.noteOn(61, 1);
+    runSamples(&s, 1764); // 40 ms: two wave steps, no grain edge yet
+    // the step that says "gate off" is ignored — ownership is
+    // structural, not a convention (§4.5)
+    try t.expectEqual(@as(u8, 0x41), cap.regs[4]);
+    try t.expect(s.h_gate[0]);
+}
+
+test "hard restart: the window is spent BEFORE the note, and the pair comes back with it" {
+    var bank: [PATCHES]Patch = @splat(defaultPatch());
+    bank[0].hard_restart = .full;
+    bank[0].hr_ms = 10;
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+    s.hr_pre = true; // pretend the previous note's window was spent
+    s.noteOn(61, 1);
+    runSamples(&s, 22050);
+
+    // the player peeks a note 20 ms away: the window is 10 ms, so the
+    // restart is scheduled for 10 ms from now — not now, and not late
+    s.armRestart(882);
+    try t.expect(s.hr_armed);
+    runSamples(&s, 300);
+    try t.expectEqual(@as(u8, 0x21), cap.regs[4]); // still sounding
+    runSamples(&s, 300);
+    // ... and now the gate is down and the pair is slammed, so the
+    // envelope falls at the fastest rate the chip has
+    try t.expectEqual(@as(u8, 0x20), cap.regs[4]);
+    try t.expectEqual(@as(u8, 0x00), cap.regs[5]);
+    try t.expectEqual(@as(u8, 0x00), cap.regs[6]);
+
+    // the note lands on its own boundary: gate up on the spot, because
+    // the window was already spent, and its own ADSR back with it
+    runSamples(&s, 441);
+    s.noteOn(61, 1);
+    try t.expectEqual(@as(u8, 0x21), cap.regs[4]);
+    try t.expectEqual(@as(u8, 0x08), cap.regs[5]);
+    try t.expectEqual(@as(u8, 0xC8), cap.regs[6]);
+    try t.expect(!s.hr_slam and !s.hr_pre);
+}
+
+test "hard restart: a JAM note has nothing to peek, so it spends the window at its front" {
+    var bank: [PATCHES]Patch = @splat(defaultPatch());
+    bank[0].hard_restart = .soft;
+    bank[0].hr_ms = 5;
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+
+    s.noteOn(61, 1);
+    // SOFT leaves the pair alone — the envelope falls at its own release
+    // rate — and the gate simply waits
+    try t.expectEqual(@as(u8, 0x20), cap.regs[4]);
+    try t.expectEqual(@as(u8, 0x08), cap.regs[5]);
+    runSamples(&s, 110); // 2.5 ms: still inside the window
+    try t.expectEqual(@as(u8, 0x20), cap.regs[4]);
+    runSamples(&s, 221); // 5 ms
+    try t.expectEqual(@as(u8, 0x21), cap.regs[4]);
+}
+
+test "hard restart: a window longer than the time available spends what there is" {
+    var bank: [PATCHES]Patch = @splat(defaultPatch());
+    bank[0].hard_restart = .full;
+    bank[0].hr_ms = 200; // longer than the row it would be spent in
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+    s.hr_pre = true;
+    s.noteOn(61, 1);
+    s.armRestart(441); // the note is 10 ms away, the window wants 200
+    // a shorter restart, never a late note
+    try t.expect(!s.hr_armed);
+    try t.expect(s.hr_pre);
+    try t.expectEqual(@as(u8, 0x20), cap.regs[4]);
+}
+
+test "sync/ring: a route switches the bit, and zero leaves the byte alone" {
+    var bank: [PATCHES]Patch = @splat(defaultPatch());
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+
+    // no route: the wave byte is exactly the patch's
+    s.noteOn(100, 1);
+    try t.expectEqual(@as(u8, 0x21), cap.regs[4]);
+
+    // `note` reads +0.81 at note 100, so a positive amount forces SYNC
+    bank[0].routes[0] = .{ .src = .note, .dst = .sync_gate, .amount = 1 };
+    s.noteOn(100, 1);
+    try t.expectEqual(@as(u8, 0x23), cap.regs[4]);
+    bank[0].routes[0].dst = .ring_gate;
+    s.noteOn(100, 1);
+    try t.expectEqual(@as(u8, 0x25), cap.regs[4]);
+
+    // ... and a NEGATIVE one forces a bit the patch set back OFF
+    bank[0].wave_base = @splat(0x24); // saw + ring
+    bank[0].routes[0].amount = -1;
+    s.noteOn(100, 1);
+    try t.expectEqual(@as(u8, 0x21), cap.regs[4]);
+}
+
+test "grain_rate: a route makes the grain rhythm crooked" {
+    var bank: [PATCHES]Patch = @splat(defaultPatch());
+    bank[0].gate_source = .grain;
+    bank[0].grain_hz = 50;
+    var cap = Cap{};
+    var s = testSlot(&cap, &bank);
+    s.noteOn(100, 1);
+    const before = cap.count(4);
+    runSamples(&s, 4410);
+    const plain = cap.count(4) - before;
+
+    // +50 Hz scaled by the source's own +0.81 = ~90 Hz: more windows in
+    // the same 100 ms, and that is a fifth table nobody had to author
+    bank[0].routes[0] = .{ .src = .note, .dst = .grain_rate, .amount = 50 };
+    var cap2 = Cap{};
+    var s2 = testSlot(&cap2, &bank);
+    s2.noteOn(100, 1);
+    const before2 = cap2.count(4);
+    runSamples(&s2, 4410);
+    try t.expect(cap2.count(4) - before2 > plain);
 }
