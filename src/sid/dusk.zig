@@ -1,4 +1,4 @@
-//! DUSK — the wavetable synth's PURE CORE (block XIV, letter a).
+//! DUSK — the wavetable synth's PURE CORE (block XIV, letters a..b).
 //!
 //! IT's own sample bank driven by DUST's modulation brain: a morphing
 //! wavetable oscillator playing frames out of S## (or the BUILT-IN
@@ -24,9 +24,24 @@
 //! the PAL clock the rest of the family measures by. The envelope is an
 //! 8-bit counter with the chip's own piecewise slow-down thresholds —
 //! the staircase on a long tail IS the family sound, on purpose.
+//!
+//! XIV.b — THE MORPH TABLE + MIPS. Two tables (MORPH, PITCH) ride
+//! XIII.b's scan engine — same clocks, same directions, same rate
+//! units — but the SCANNERS RUN PER NOTE INSTANCE (DESIGN-DUSK §7):
+//! every note gets the table from the top, correct under overlap, and
+//! a release tail keeps walking ITS OWN scan while the next note
+//! starts another. The FILTER table waits for its filter (XIV.c) — a
+//! table whose output nothing consumes would be a knob that lies.
+//! MIPS answer the one real DSP problem: a 2048-sample frame two
+//! octaves up aliases audibly, so `buildMips` halves each frame
+//! through a half-band FIR per octave (built on the device-stopped
+//! road, DUSK-owned memory) and the oscillator picks the level whose
+//! content fits under Nyquist. `alias: raw` keeps the unfiltered read
+//! reachable ON PURPOSE — crunch is a choice, not a discovery.
 
 const std = @import("std");
 const rig = @import("rig.zig");
+const dust = @import("dust.zig");
 
 pub const MAX_SLOTS: usize = rig.MAX_DUSK; // 8
 pub const PATCHES: usize = 32; // K01..K20 (hex)
@@ -55,10 +70,163 @@ pub const FRAME_LEN_MIN: u16 = 8;
 pub const FRAME_LEN_MAX: u16 = 4096;
 pub const FRAME_LEN_DEFAULT: u16 = 2048;
 
+// -------------------------------------------------- the scan engine (XIV.b)
+//
+// XIII.b's machinery, imported where it is data and mirrored where
+// DUST's shape does not fit (DESIGN-DUSK §4: sharing is by import,
+// never by editing the frozen engine). The clocks speak the same three
+// units, walk the same four directions, and sub-step on the same
+// one-sample floor — a DUST hand lands on a DUSK table and already
+// knows it.
+
+pub const ScanDir = dust.ScanDir;
+pub const RateMode = dust.RateMode;
+/// The transport clock (sample rate + the song's tick), published by
+/// the player every tick — `.per_tick`/`.per_row` tables follow every
+/// tempo change for free.
+pub const Clock = dust.Clock;
+/// One scanner's running state (pos, pingpong direction, the sample
+/// accumulator, the per-note rng) — dust's struct verbatim; DUSK keeps
+/// one PER TABLE PER NOTE INSTANCE.
+pub const TableRun = dust.TableRun;
+/// The pitch table speaks DUST's own dialect, step for step.
+pub const PitchStep = dust.PitchStep;
+pub const PitchMode = dust.PitchMode;
+
+pub const TABLE_LEN: usize = 64;
+
+/// Which table. The order is the one the TABLES face draws in; the
+/// FILTER table appends here when XIV.c gives it a filter to feed.
+pub const Table = enum { morph, pitch };
+pub const TABLES: usize = @typeInfo(Table).@"enum".fields.len;
+
+/// One table's clock and shape — XIII.b's `TableClock` minus the
+/// per-voice `phase` offsets: those are DUST's three-voices-one-table
+/// idiom, and DUSK's scanners are per NOTE INSTANCE (§7); its poly
+/// letter staggers by STRUM, not by table phase. `len == 0` is the
+/// whole disabled state: a table with no rows never runs and leaves
+/// the value at the patch's base — which is why a letter-a `.zon`
+/// renders letter-a's bytes.
+pub const TableClock = struct {
+    len: u8 = 0,
+    /// THE LOOP is `[loop_start .. loopEnd()]`, inclusive. `loop_end`
+    /// 0 (or past the end) reads as the table's LAST step, so a table
+    /// typed row by row loops the whole of itself with nothing to dial
+    /// — and a ONE-SHOT is `loop_start = len - 1`, which parks the scan
+    /// on the final step and holds every value it set.
+    loop_start: u8 = 0,
+    loop_end: u8 = 0,
+    dir: ScanDir = .fwd,
+    rate_mode: RateMode = .hz,
+    /// Hz, or ticks-per-step, or rows-per-step — `rate_mode` says which.
+    /// 50 Hz is the PAL frame rate: a fresh table runs at the speed
+    /// every C64 tune you have ever heard runs at, and then you turn it.
+    rate: f32 = 50.0,
+
+    pub fn on(self: *const TableClock) bool {
+        return self.len > 0;
+    }
+
+    /// The last step that exists.
+    pub fn last(self: *const TableClock) u8 {
+        return if (self.len == 0) 0 else self.len - 1;
+    }
+
+    /// Where the loop starts, clamped into the table.
+    pub fn loopA(self: *const TableClock) u8 {
+        return @min(self.loop_start, self.last());
+    }
+
+    /// ... and where it ends: 0 or out of range means "the last step".
+    pub fn loopB(self: *const TableClock) u8 {
+        const l = self.last();
+        const b = if (self.loop_end == 0 or self.loop_end > l) l else self.loop_end;
+        return @max(b, self.loopA());
+    }
+
+    /// How many samples one step lasts — XIII.b's arithmetic on
+    /// XIII.b's rails. The floor is ONE SAMPLE, which is also what
+    /// bounds the per-sample catch-up loop in `render`.
+    pub fn stepSamples(self: *const TableClock, clk: Clock) f64 {
+        const s: f64 = switch (self.rate_mode) {
+            .hz => clk.sample_rate /
+                @as(f64, std.math.clamp(self.rate, dust.RATE_MIN_HZ, dust.RATE_MAX_HZ)),
+            .per_tick => @as(f64, std.math.clamp(self.rate, dust.RATE_MIN_DIV, dust.RATE_MAX_DIV)) *
+                clk.tick_samples,
+            .per_row => @as(f64, std.math.clamp(self.rate, dust.RATE_MIN_DIV, dust.RATE_MAX_DIV)) *
+                clk.tick_samples * clk.row_ticks,
+        };
+        return @max(s, 1.0);
+    }
+
+    /// The same, as the rate the status row reports (steps per second).
+    pub fn stepsPerSec(self: *const TableClock, clk: Clock) f32 {
+        const s = self.stepSamples(clk);
+        return @floatCast(clk.sample_rate / @max(s, 1.0));
+    }
+};
+
+/// A morph step: the PulseStep shape one axis over (§7). `value` is a
+/// PERCENT of the frame axis — the VOICE face's own dialect for the
+/// morph knob (a position is a quantity, s48) — absolute 0..100, delta
+/// signed. Stored as an integer so a table is fixed-point exact.
+pub const MorphMode = enum(u2) { hold, absolute, delta };
+
+pub const MorphStep = struct {
+    mode: MorphMode = .hold,
+    value: i8 = 0,
+};
+
+/// The mip switch (§5): `clean` reads the band-limited level the pitch
+/// asks for; `raw` always reads level 0 — the unfiltered frames, kept
+/// reachable on purpose.
+pub const Alias = enum(u1) { clean, raw };
+
+/// XIII.b's table walk, per-instance (the one piece that could not be
+/// imported: dust's takes its own clock type). All four directions,
+/// and the loop walked is `[loopA .. loopB]` — a scan that starts
+/// OUTSIDE it walks in and then stays.
+fn advanceScan(c: *const TableClock, r: *TableRun) void {
+    const a = c.loopA();
+    const b = c.loopB();
+    switch (c.dir) {
+        .fwd => r.pos = if (r.pos >= b) a else r.pos + 1,
+        .rev => r.pos = if (r.pos <= a) b else r.pos - 1,
+        .pingpong => {
+            if (a == b) {
+                r.pos = a;
+            } else if (r.up) {
+                if (r.pos >= b) {
+                    r.up = false;
+                    r.pos = b - 1;
+                } else r.pos += 1;
+            } else {
+                if (r.pos <= a) {
+                    r.up = true;
+                    r.pos = a + 1;
+                } else r.pos -= 1;
+            }
+        },
+        .random => {
+            const span: u32 = @as(u32, b - a) + 1;
+            r.pos = a + @as(u8, @intCast(xorshift(&r.rng) % span));
+        },
+    }
+}
+
+fn xorshift(s: *u32) u32 {
+    var x = s.*;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    s.* = x;
+    return x;
+}
+
 // ------------------------------------------------------------ the patch
 
-/// One K## patch — letter a's fields only; the letters add their own
-/// (tables at b, filter at c, the mod matrix at d, the voice grid at e).
+/// One K## patch — letters a..b's fields; the letters add their own
+/// (filter at c, the mod matrix at d, the voice grid at e).
 /// Every field defaults to the DEFAULT PATCH's value, so a blank K## IS
 /// the default patch and omit-when-virgin serializes nothing.
 pub const Patch = struct {
@@ -82,9 +250,21 @@ pub const Patch = struct {
     /// strip's fader is still the console's.
     amp: u8 = AMP_MAX,
     /// THE MORPH (0..1): position along the frame axis, the one gesture
-    /// IT structurally cannot make. Letter a it is the knob (live, per
-    /// span); letter b makes it a table, letter d a mod destination.
+    /// IT structurally cannot make. The knob is LIVE per span while the
+    /// morph table is silent; an armed table takes over (the layering
+    /// law: the table produces the value) and XIV.d stacks modulation
+    /// on top as an offset.
     morph: f32 = 0.0,
+    /// XIV.b — `clean` follows the pitch into the band-limited mips;
+    /// `raw` always reads the unfiltered frames.
+    alias: Alias = .clean,
+
+    // XIV.b — the two tables, BORN EMPTY (the XIII law: the default
+    // patch is the plain sound, the tables are what you author on top).
+    morph_clock: TableClock = .{},
+    morph_steps: [TABLE_LEN]MorphStep = @splat(.{}),
+    pitch_clock: TableClock = .{},
+    pitch_steps: [TABLE_LEN]PitchStep = @splat(.{}),
 
     pub fn nameTrim(self: *const Patch) []const u8 {
         var end: usize = NAME_LEN;
@@ -102,6 +282,22 @@ pub const Patch = struct {
     /// field for field — absence in the `.zon` carries it exactly.
     pub fn isBlank(self: *const Patch) bool {
         return std.meta.eql(self.*, defaultPatch());
+    }
+
+    /// The clock of one table, by index — the faces, the scan engine
+    /// and the writer all reach through these two.
+    pub fn clockOf(self: *Patch, tb: Table) *TableClock {
+        return switch (tb) {
+            .morph => &self.morph_clock,
+            .pitch => &self.pitch_clock,
+        };
+    }
+
+    pub fn clockAt(self: *const Patch, tb: Table) *const TableClock {
+        return switch (tb) {
+            .morph => &self.morph_clock,
+            .pitch => &self.pitch_clock,
+        };
     }
 
     pub fn nibA(self: *const Patch) u4 {
@@ -130,8 +326,18 @@ pub fn defaultPatch() Patch {
 
 // ------------------------------------------------------- the frame data
 
-/// A wavetable the oscillator can play: `frames` frames of `frame_len`
-/// samples, frame f at `data[f*frame_len ..]`. The rack builds these in
+/// How small a mip frame may get: below 16 samples a frame holds fewer
+/// than 8 harmonics and the chain has nothing left to protect.
+pub const MIN_MIP_FLEN: u32 = 16;
+/// 4096 (the frame rail's ceiling) halves eight times to 16 — plus
+/// level 0 itself.
+pub const MAX_MIPS: usize = 9;
+
+/// A wavetable the oscillator can play: `levels` band-limited copies,
+/// level 0 the original (`frames` frames of `frame_len` samples, frame
+/// f at `data[f*frame_len ..]`), level k the same frames at
+/// `frame_len >> k` samples each, low-passed for its own Nyquist —
+/// laid out level after level in one buffer. The rack builds these in
 /// the DEVICE-STOPPED cycle (from S## PCM, or the built-in generator)
 /// and hands the bank's worth to every slot; the audio thread only ever
 /// READS them, and a swap rides the same stopped cycle that built them.
@@ -139,6 +345,9 @@ pub const FrameSet = struct {
     data: []const f32 = &.{},
     frame_len: u32 = 0,
     frames: u32 = 0,
+    /// Mip levels present in `data` (1 = level 0 only, the pre-mips
+    /// shape — every hand-built test set stays valid unchanged).
+    levels: u8 = 1,
 
     /// Can a note play this? An empty S## (or one too short for a
     /// single frame) renders SILENCE and the face says so — a receipt,
@@ -147,12 +356,110 @@ pub const FrameSet = struct {
         return self.frames > 0 and self.frame_len >= 2 and
             self.data.len >= self.frames * self.frame_len;
     }
+
+    /// Level k's frame length. Exact: the chain only ever halves.
+    pub fn levelLen(self: *const FrameSet, k: u8) u32 {
+        return self.frame_len >> @intCast(k);
+    }
+
+    /// Where level k starts in `data`.
+    pub fn levelOff(self: *const FrameSet, k: u8) usize {
+        var off: usize = 0;
+        var j: u8 = 0;
+        while (j < k) : (j += 1) off += @as(usize, self.frames) * (self.frame_len >> @intCast(j));
+        return off;
+    }
 };
+
+/// How many mip levels a frame length supports: halve while the result
+/// stays even-divisible and holds at least MIN_MIP_FLEN samples. A
+/// frame length that goes odd stops the chain (a 100-sample frame:
+/// 100 → 50 → 25 stops at 50) — decimating an odd cycle would shift
+/// its period, which is a pitch error, not a filter.
+pub fn mipLevels(frame_len: u32) u8 {
+    var k: u8 = 1;
+    var l = frame_len;
+    while (k < MAX_MIPS and l % 2 == 0 and l / 2 >= MIN_MIP_FLEN) : (k += 1) l /= 2;
+    return k;
+}
+
+/// The whole set's sample count, all levels.
+pub fn mipTotalLen(frames: u32, frame_len: u32, levels: u8) usize {
+    var total: usize = 0;
+    var k: u8 = 0;
+    while (k < levels) : (k += 1) total += @as(usize, frames) * (frame_len >> @intCast(k));
+    return total;
+}
+
+/// The half-band FIR's half-width: 63 taps total, every even tap but
+/// the centre zero by construction, ~74 dB of Blackman stopband — past
+/// audibility for wavetable material.
+const HB_M: usize = 31;
+
+/// Fill the mip chain. `data` holds level 0 in place at its head and
+/// room for `mipTotalLen(...)` in all; each level is built from the
+/// one above it by CIRCULAR half-band filtering per frame (a frame is
+/// one cycle of a waveform, so circular is exact — no edge case, no
+/// transient) and decimation by two. Pure arithmetic in a fixed order:
+/// deterministic, golden-render safe.
+pub fn buildMips(data: []f32, frames: u32, frame_len: u32, levels: u8) void {
+    std.debug.assert(data.len >= mipTotalLen(frames, frame_len, levels));
+    if (levels <= 1) return;
+    // the kernel: windowed-sinc half-band, normalized to exact DC unity
+    var h: [HB_M + 1]f64 = undefined; // h[0] = centre, h[n] = tap ±n
+    h[0] = 0.5;
+    var sum: f64 = 0.5;
+    for (1..HB_M + 1) |n| {
+        const x = @as(f64, @floatFromInt(n));
+        const sinc = @sin(std.math.pi * x / 2.0) / (std.math.pi * x / 2.0);
+        const w = 0.42 + 0.5 * @cos(std.math.pi * x / HB_M) +
+            0.08 * @cos(2.0 * std.math.pi * x / HB_M);
+        h[n] = 0.5 * sinc * w;
+        sum += 2.0 * h[n];
+    }
+    for (&h) |*v| v.* /= sum;
+
+    var src_off: usize = 0;
+    var src_len: u32 = frame_len;
+    var k: u8 = 1;
+    while (k < levels) : (k += 1) {
+        const dst_len = src_len / 2;
+        const dst_off = src_off + @as(usize, frames) * src_len;
+        for (0..frames) |f| {
+            const src = data[src_off + f * src_len ..][0..src_len];
+            const dst = data[dst_off + f * dst_len ..][0..dst_len];
+            for (dst, 0..) |*o, j| {
+                const c = 2 * j;
+                var acc: f64 = h[0] * src[c];
+                var n: usize = 1;
+                while (n <= HB_M) : (n += 2) {
+                    const a = src[(c + n) % src_len];
+                    const b = src[(c + src_len - (n % src_len)) % src_len];
+                    acc += h[n] * (@as(f64, a) + @as(f64, b));
+                }
+                o.* = @floatCast(acc);
+            }
+        }
+        src_off = dst_off;
+        src_len = dst_len;
+    }
+}
+
+/// Which mip a phase increment wants: the smallest level whose frame
+/// advances at most one sample per output sample — content under
+/// Nyquist by construction. `raw` reads level 0 forever.
+pub fn mipLevel(set: *const FrameSet, inc: f64, alias: Alias) u8 {
+    if (alias == .raw or set.levels <= 1) return 0;
+    var k: u8 = 0;
+    var e = inc;
+    while (e > 1.0 and k + 1 < set.levels) : (k += 1) e *= 0.5;
+    return k;
+}
 
 /// THE BUILT-IN MORPH TABLE's geometry (s93 ruling 7): a band-limited
 /// saw -> pulse -> sine morph, generated additively — no file, no
-/// randomness, byte-identical forever. 64 harmonics keeps it bright
-/// without inviting the alias floor up before mips land (XIV.b).
+/// randomness, byte-identical forever. 64 harmonics keeps it bright;
+/// its mips ride the same chain as everything else's (one code path).
 pub const BUILTIN_FRAMES: usize = 32;
 pub const BUILTIN_FLEN: usize = 512;
 pub const BUILTIN_HARMONICS: usize = 64;
@@ -201,7 +508,8 @@ pub fn fillBuiltin(data: []f32) void {
 /// `dust.sidFreq` (IT note 70 is A-5 = 440 Hz), so a C-4 typed on a
 /// DUSK column and a DUST column is the same pitch. ONE CONVERSION,
 /// ONCE (the I.3d++ lesson): the caller sums everything in cents and
-/// lands here exactly one time per note event.
+/// lands here exactly one time per pitch EVENT — note-on, a pitch-table
+/// step, a glide's landing.
 pub fn noteHz(note: u8, cents: f64) f64 {
     const semis = @as(f64, @floatFromInt(@as(i32, note) - 70)) + cents / 100.0;
     return 440.0 * @exp2(semis / 12.0);
@@ -301,8 +609,8 @@ fn cmd(kind: CmdKind, a: u8, b: u8) u32 {
 // ------------------------------------------------------- the note instance
 
 /// One sounding note: its own oscillator phase, its own envelope, its
-/// own patch capture. THE SCOPE SPLIT (DESIGN-DUSK §8): everything here
-/// is note-scoped; the slot owns only what every note shares.
+/// own table scanners. THE SCOPE SPLIT (DESIGN-DUSK §8): everything
+/// here is note-scoped; the slot owns only what every note shares.
 pub const Inst = struct {
     env: EnvRun = .{},
     /// which K## this note plays — captured at note-on, read LIVE from
@@ -313,10 +621,11 @@ pub const Inst = struct {
     /// steal order: the oldest NOTE goes whole, never a voice out of a
     /// chord (DESIGN-DUSK §8)
     born: u32 = 0,
-    /// oscillator phase in samples through the frame, 0..frame_len
+    /// oscillator phase in samples through the LEVEL-0 frame,
+    /// 0..frame_len — mip levels read it through an exact 2^-k scale
     phase: f64 = 0,
-    /// phase increment per output sample — the ONE place a pitch became
-    /// a rate, at note-on
+    /// phase increment per output sample at level-0 scale — the ONE
+    /// place a pitch becomes a rate, recomputed only on pitch EVENTS
     inc: f64 = 0,
     /// the frames this note reads — captured at note-on; any road that
     /// swaps sets rides the device-stopped cycle and resets the pool
@@ -324,6 +633,38 @@ pub const Inst = struct {
     /// the patch's LEVEL, ramped per sample (XIII.e+'s millisecond, per
     /// instance because two instances can ride two patches)
     amp_cur: f32 = 1.0,
+
+    // ---- XIV.b: the per-instance scanners and what they hold -------
+
+    /// One scanner per table, restarted at THIS note's note-on (§7) —
+    /// a release tail keeps walking its own scan under the next note.
+    runs: [TABLES]TableRun = @splat(.{}),
+    /// The morph table's held value (0..1). Seeded from the knob at
+    /// note-on; while the table stays silent the KNOB is live instead
+    /// (letter a's road, unchanged).
+    h_morph: f32 = 0,
+    /// The pitch table's whole output, in cents on the played note.
+    h_cents: f64 = 0,
+    /// A glide in flight (`PitchMode.glide_to`): the per-sample cents
+    /// delta, the inc RATIO that is that delta (2^(d/1200), one
+    /// multiply per sample), where it lands and how far away that is.
+    gl_on: bool = false,
+    gl_d: f64 = 0,
+    gl_ratio: f64 = 1.0,
+    gl_to: f64 = 0,
+    gl_left: f64 = 0,
+
+    // ---- the cached read state (recomputed on morph/pitch events) --
+
+    /// the mip in use (0 with `alias: raw` or a set with no mips)
+    level: u8 = 0,
+    /// level's frame length and the EXACT 2^-level phase scale
+    r_flen: u32 = 0,
+    r_scale: f64 = 1.0,
+    /// the two frames the morph blends, at the current level
+    r_lo: []const f32 = &.{},
+    r_hi: []const f32 = &.{},
+    r_ff: f32 = 0,
 
     pub fn live(self: *const Inst) bool {
         return self.env.stage != .idle;
@@ -357,8 +698,13 @@ pub const Slot = struct {
     births: u32 = 0,
 
     sample_rate: f64 = 44100.0,
-    /// reserved for the poly letter's per-note random phase — fixed per
-    /// slot, never from a clock (THE DETERMINISM LAW)
+    /// The song's own clock, published by the player every tick — what
+    /// `.per_tick`/`.per_row` table rates are measured against. The
+    /// defaults are IT's 125 BPM / speed 6, so a song-locked table is
+    /// musical before the transport has ever run.
+    clock: Clock = .{},
+    /// seeds the per-note scan rng — fixed per slot, never from a
+    /// clock (THE DETERMINISM LAW)
     seed: u32 = 0x5EED_D05C,
 
     ring: Ring = .{},
@@ -390,6 +736,40 @@ pub const Slot = struct {
     /// editor's selector, and a `.zon` reopening a project).
     pub fn pushPatch(self: *Slot, idx: u8) void {
         _ = self.ring.push(cmd(.patch, idx, 0));
+    }
+
+    /// The song's clock, published by the player every tick (dust's
+    /// own road, one synth over). Audio thread only.
+    pub fn setClock(self: *Slot, sample_rate: f64, tick_samples: f64, row_ticks: f64) void {
+        self.clock = .{
+            .sample_rate = sample_rate,
+            .tick_samples = tick_samples,
+            .row_ticks = row_ticks,
+        };
+    }
+
+    /// The scan position of one table on the NEWEST live instance —
+    /// the TABLES face's playhead (the Resolution-panel law: the panel
+    /// shows the newest note). UI-thread read of plain fields, racy
+    /// and benign like dust's own `scanPos`.
+    pub fn scanPos(self: *const Slot, tb: Table) ?u8 {
+        const inst = self.newestLive() orelse return null;
+        const r = &inst.runs[@intFromEnum(tb)];
+        return if (r.armed) r.pos else null;
+    }
+
+    fn newestLive(self: *const Slot) ?*const Inst {
+        var best: ?*const Inst = null;
+        var best_age: u32 = std.math.maxInt(u32);
+        for (&self.pool) |*i| {
+            if (!i.live()) continue;
+            const age = self.births -% i.born;
+            if (age < best_age) {
+                best_age = age;
+                best = i;
+            }
+        }
+        return best;
     }
 
     // ---- audio-thread consumer -----------------------------------
@@ -488,10 +868,12 @@ pub const Slot = struct {
             .note = note,
             .born = self.births,
             .phase = 0,
-            .inc = noteHz(note, 0) * @as(f64, @floatFromInt(set.frame_len)) / self.sample_rate,
             .set = set.*,
             .amp_cur = @as(f32, @floatFromInt(@min(p.amp, AMP_MAX))) / AMP_MAX,
             .env = .{ .stage = .attack, .level = 0, .wait = 0 },
+            // the knob seeds the held value; an armed table writes over
+            // it from its own step 0 below
+            .h_morph = std.math.clamp(p.morph, 0.0, 1.0),
         };
         if (!inst.set.ok()) {
             // an empty S## renders SILENCE (the face says why) — the
@@ -499,6 +881,14 @@ pub const Slot = struct {
             inst.env = .{};
             return;
         }
+        // XIV.b — start the scanners (XIII.b's startTables, instance-
+        // scoped): position at the head (or the TAIL for a reverse
+        // scan), rng seeded per note, step 0 applied so the note's
+        // first sample already carries it.
+        self.startTables(inst, p);
+        // then the ONE conversion, with everything step 0 said summed in
+        self.updateInc(inst);
+        self.refreshRead(inst, p);
         _ = self.note_trig.fetchAdd(1, .monotonic);
         self.patch_pub.store(self.patch_idx, .monotonic);
     }
@@ -568,11 +958,157 @@ pub const Slot = struct {
         return false;
     }
 
+    // ---- XIV.b: the scan engine, per instance --------------------
+
+    /// Start every enabled table for a fresh note (XIII.b's
+    /// `startTables`, one scanner set per instance). Deterministic per
+    /// (slot seed, patch, note, table, birth): the same file renders
+    /// the same random scan, every time, forever — and two repeats of
+    /// one note each get their own walk, because each is its own note.
+    fn startTables(self: *Slot, inst: *Inst, p: *const Patch) void {
+        for (0..TABLES) |ti| {
+            const tb: Table = @enumFromInt(ti);
+            inst.runs[ti] = .{};
+            if (p.clockAt(tb).on()) self.armTable(inst, p, tb);
+        }
+    }
+
+    /// Arm ONE table on one instance: position at the head (or the
+    /// tail for a reverse scan), rng seeded, step 0 applied. Also the
+    /// mid-note road — a table that gains its first row WHILE a note
+    /// is held arms on the spot (the live-bank promise: you nudge a
+    /// knob and HEAR it).
+    fn armTable(self: *Slot, inst: *Inst, p: *const Patch, tb: Table) void {
+        const c = p.clockAt(tb);
+        const r = &inst.runs[@intFromEnum(tb)];
+        r.* = .{};
+        r.pos = if (c.dir == .rev) c.last() else 0;
+        r.up = c.dir != .rev;
+        r.rng = self.seed ^ (@as(u32, inst.note) << 8) ^
+            (@as(u32, inst.patch_idx) << 16) ^
+            (@as(u32, @intCast(@intFromEnum(tb))) << 24) ^
+            (inst.born *% 0x9E37_79B9);
+        if (r.rng == 0) r.rng = 1;
+        r.armed = true;
+        r.acc = c.stepSamples(self.clock);
+        self.applyStep(inst, p, tb);
+        r.steps = 1;
+    }
+
+    /// The step under one scanner, applied to ITS instance's held
+    /// values. The layering law's producer half, one instance at a
+    /// time: it writes held values and nothing else.
+    fn applyStep(self: *Slot, inst: *Inst, p: *const Patch, tb: Table) void {
+        const r = &inst.runs[@intFromEnum(tb)];
+        const c = p.clockAt(tb);
+        const idx: usize = @min(r.pos, c.last());
+        switch (tb) {
+            .morph => {
+                const s = p.morph_steps[idx];
+                switch (s.mode) {
+                    .hold => {},
+                    // percent, the knob's own dialect — clamped onto the
+                    // axis whatever a hand-written file says
+                    .absolute => inst.h_morph = std.math.clamp(
+                        @as(f32, @floatFromInt(s.value)) / 100.0,
+                        0.0,
+                        1.0,
+                    ),
+                    .delta => inst.h_morph = std.math.clamp(
+                        inst.h_morph + @as(f32, @floatFromInt(s.value)) / 100.0,
+                        0.0,
+                        1.0,
+                    ),
+                }
+            },
+            .pitch => {
+                const s = p.pitch_steps[idx];
+                switch (s.mode) {
+                    .rel_semitone => {
+                        inst.h_cents = @as(f64, @floatFromInt(s.value)) * 100.0;
+                        inst.gl_on = false;
+                    },
+                    .detune_cents => {
+                        inst.h_cents = @floatFromInt(s.value);
+                        inst.gl_on = false;
+                    },
+                    .abs_note => {
+                        // an absolute note becomes an offset, so the sum
+                        // still converts exactly once
+                        const target: i32 = @intCast(@min(@max(s.value, 1), 120));
+                        inst.h_cents = @floatFromInt((target - @as(i32, inst.note)) * 100);
+                        inst.gl_on = false;
+                    },
+                    .glide_to => {
+                        // slide to `value` semitones over THIS STEP's own
+                        // duration — the table's clock IS the glide speed.
+                        // A cents ramp is exponential in frequency, so the
+                        // per-sample delta becomes ONE inc multiply. A scan
+                        // PARKED on a glide step re-applies it every
+                        // interval; re-asking for the target already in
+                        // flight CONTINUES the ramp (restarting from the
+                        // current position would asymptote and never land).
+                        const to = @as(f64, @floatFromInt(s.value)) * 100.0;
+                        const len = c.stepSamples(self.clock);
+                        if (inst.gl_on and inst.gl_to == to) {
+                            // already gliding there: let it land
+                        } else if (to == inst.h_cents or len < 1.0) {
+                            inst.gl_on = false;
+                        } else {
+                            inst.gl_to = to;
+                            inst.gl_left = len;
+                            inst.gl_d = (to - inst.h_cents) / len;
+                            inst.gl_ratio = @exp2(inst.gl_d / 1200.0);
+                            inst.gl_on = true;
+                        }
+                    },
+                }
+            },
+        }
+    }
+
+    /// The ONE conversion (I.3d++): note + the pitch table's cents ->
+    /// a level-0 phase increment. Called on pitch EVENTS only; a glide
+    /// rides its precomputed ratio between events.
+    fn updateInc(self: *Slot, inst: *Inst) void {
+        inst.inc = noteHz(inst.note, inst.h_cents) *
+            @as(f64, @floatFromInt(inst.set.frame_len)) / self.sample_rate;
+    }
+
+    /// What the morph IS right now: an armed table's held value, or the
+    /// live knob (letter a's road — reading the bank per span is what
+    /// makes a knob nudge audible on the sounding note).
+    fn morphOf(inst: *const Inst, p: *const Patch) f32 {
+        if (inst.runs[@intFromEnum(Table.morph)].armed) return inst.h_morph;
+        return std.math.clamp(p.morph, 0.0, 1.0);
+    }
+
+    /// Recompute the cached read state: the mip level the pitch asks
+    /// for (unless `alias: raw`), and the two frames the morph blends
+    /// at that level. Cheap — a handful of index arithmetic — and run
+    /// only at span heads and on morph/pitch events.
+    fn refreshRead(self: *Slot, inst: *Inst, p: *const Patch) void {
+        _ = self;
+        const set = &inst.set;
+        inst.level = mipLevel(set, inst.inc, p.alias);
+        const fl = set.levelLen(inst.level);
+        inst.r_flen = fl;
+        inst.r_scale = 1.0 / @as(f64, @floatFromInt(@as(u32, 1) << @intCast(inst.level)));
+        const off = set.levelOff(inst.level);
+        const m = morphOf(inst, p);
+        const mpos = m * @as(f32, @floatFromInt(set.frames - 1));
+        const f0: u32 = @intFromFloat(mpos);
+        const f1: u32 = @min(f0 + 1, set.frames - 1);
+        inst.r_ff = mpos - @as(f32, @floatFromInt(f0));
+        inst.r_lo = set.data[off + @as(usize, f0) * fl ..][0..fl];
+        inst.r_hi = set.data[off + @as(usize, f1) * fl ..][0..fl];
+    }
+
     // ---- the envelope, per sample --------------------------------
 
     /// Samples per envelope counter step for a nibble, at this slot's
     /// rate — the chip's period table re-based from PAL cycles.
-    inline fn stepSamples(self: *const Slot, nib: u4) f64 {
+    inline fn stepSamplesEnv(self: *const Slot, nib: u4) f64 {
         return @as(f64, @floatFromInt(RATE_CYCLES[nib])) * self.sample_rate / PAL_CLOCK;
     }
 
@@ -589,10 +1125,10 @@ pub const Slot = struct {
                 .attack => {
                     if (e.level == 255) {
                         e.stage = .decay;
-                        e.wait += self.stepSamples(p.nibD()) * @as(f64, @floatFromInt(ladderDiv(e.level)));
+                        e.wait += self.stepSamplesEnv(p.nibD()) * @as(f64, @floatFromInt(ladderDiv(e.level)));
                     } else {
                         e.level += 1;
-                        e.wait += self.stepSamples(p.nibA());
+                        e.wait += self.stepSamplesEnv(p.nibA());
                     }
                 },
                 .decay => {
@@ -602,7 +1138,7 @@ pub const Slot = struct {
                         break;
                     }
                     e.level -= 1;
-                    e.wait += self.stepSamples(p.nibD()) * @as(f64, @floatFromInt(ladderDiv(e.level)));
+                    e.wait += self.stepSamplesEnv(p.nibD()) * @as(f64, @floatFromInt(ladderDiv(e.level)));
                 },
                 .sustain => break, // holds until noteOff; costs nothing
                 .release => {
@@ -612,7 +1148,7 @@ pub const Slot = struct {
                     }
                     e.level -= 1;
                     const nib: u4 = if (e.fast) 0 else p.nibR();
-                    e.wait += self.stepSamples(nib) * @as(f64, @floatFromInt(ladderDiv(e.level)));
+                    e.wait += self.stepSamplesEnv(nib) * @as(f64, @floatFromInt(ladderDiv(e.level)));
                 },
             }
         }
@@ -621,7 +1157,7 @@ pub const Slot = struct {
             const sus: u8 = @as(u8, p.nibS()) * 17;
             if (e.level > sus) {
                 e.stage = .decay;
-                e.wait = self.stepSamples(p.nibD()) * @as(f64, @floatFromInt(ladderDiv(e.level)));
+                e.wait = self.stepSamplesEnv(p.nibD()) * @as(f64, @floatFromInt(ladderDiv(e.level)));
             }
         }
         return @as(f32, @floatFromInt(e.level)) / 255.0;
@@ -629,9 +1165,11 @@ pub const Slot = struct {
 
     // ---- the oscillator ------------------------------------------
 
-    /// Render `out.len` mono samples, ADDING into `out`. The rack hands
-    /// spans already cut at tick boundaries (the player's own geometry),
-    /// so there is nothing to sub-slice until the tables land (XIV.b).
+    /// Render `out.len` mono samples, ADDING into `out`. The scanners
+    /// advance INSIDE the sample loop on their own accumulators, so a
+    /// table step lands on its exact sample — the XIII.b promise, with
+    /// no span sub-slicing needed. The one-sample step floor bounds the
+    /// catch-up while; a table cannot spin the audio thread.
     pub fn render(self: *Slot, out: []f32) void {
         const bank = self.bank orelse return;
         var live: u8 = 0;
@@ -650,18 +1188,18 @@ pub const Slot = struct {
                 continue;
             }
             live += 1;
-            const fl = set.frame_len;
-            const flf = @as(f64, @floatFromInt(fl));
-            // THE MORPH KNOB IS LIVE: read once per span, a blend
-            // between the two adjacent frames — a morph is a crossfade,
-            // never a jump (DESIGN-DUSK §5).
-            const mpos = std.math.clamp(p.morph, 0.0, 1.0) *
-                @as(f32, @floatFromInt(set.frames - 1));
-            const f0: u32 = @intFromFloat(mpos);
-            const f1: u32 = @min(f0 + 1, set.frames - 1);
-            const ff: f32 = mpos - @as(f32, @floatFromInt(f0));
-            const base0 = set.data[@as(usize, f0) * fl ..][0..fl];
-            const base1 = set.data[@as(usize, f1) * fl ..][0..fl];
+            // SPAN HEAD: a table that gained its first row under a held
+            // note arms on the spot; the knob, the alias switch and any
+            // step edit are re-read — the live-bank promise.
+            inline for (0..TABLES) |ti| {
+                const tb: Table = @enumFromInt(ti);
+                if (!inst.runs[ti].armed and p.clockAt(tb).on())
+                    self.armTable(inst, p, tb);
+            }
+            self.updateInc(inst);
+            self.refreshRead(inst, p);
+            const fl0 = set.frame_len;
+            const flf = @as(f64, @floatFromInt(fl0));
             // the patch's LEVEL, ramped over ~1 ms (XIII.e+'s law): a
             // knob that jumps is a click
             const amp_tgt = @as(f32, @floatFromInt(@min(p.amp, AMP_MAX))) / AMP_MAX;
@@ -669,11 +1207,48 @@ pub const Slot = struct {
             for (out) |*o| {
                 const g = self.envAdvance(inst, p);
                 if (inst.env.stage == .idle) break;
-                const ia: u32 = @intFromFloat(inst.phase);
-                const ib: u32 = if (ia + 1 >= fl) 0 else ia + 1;
-                const pf: f32 = @floatCast(inst.phase - @as(f64, @floatFromInt(ia)));
-                const s0 = base0[ia] + (base0[ib] - base0[ia]) * pf;
-                const s1 = base1[ia] + (base1[ib] - base1[ia]) * pf;
+                // the scanners: each spends the samples its clock owes.
+                // stepSamples >= 1 bounds the while by the span itself.
+                var dirty = false;
+                inline for (0..TABLES) |ti| {
+                    const tb: Table = @enumFromInt(ti);
+                    const r = &inst.runs[ti];
+                    if (r.armed and p.clockAt(tb).on()) {
+                        r.acc -= 1.0;
+                        while (r.acc <= 0) {
+                            advanceScan(p.clockAt(tb), r);
+                            self.applyStep(inst, p, tb);
+                            r.acc += p.clockAt(tb).stepSamples(self.clock);
+                            r.steps +%= 1;
+                            dirty = true;
+                        }
+                    }
+                }
+                if (inst.gl_on) {
+                    // the ramp: one add, one multiply — exact at landing
+                    inst.h_cents += inst.gl_d;
+                    inst.inc *= inst.gl_ratio;
+                    inst.gl_left -= 1.0;
+                    if (inst.gl_left <= 0) {
+                        inst.h_cents = inst.gl_to;
+                        inst.gl_on = false;
+                        dirty = true; // snap: recompute inc exactly
+                    } else {
+                        // a glide can cross a mip boundary mid-flight
+                        const lv = mipLevel(set, inst.inc, p.alias);
+                        if (lv != inst.level) dirty = true;
+                    }
+                }
+                if (dirty) {
+                    self.updateInc(inst);
+                    self.refreshRead(inst, p);
+                }
+                const ps = inst.phase * inst.r_scale; // exact ×1.0 at level 0
+                const ia: u32 = @intFromFloat(ps);
+                const ib: u32 = if (ia + 1 >= inst.r_flen) 0 else ia + 1;
+                const pf: f32 = @floatCast(ps - @as(f64, @floatFromInt(ia)));
+                const s0 = inst.r_lo[ia] + (inst.r_lo[ib] - inst.r_lo[ia]) * pf;
+                const s1 = inst.r_hi[ia] + (inst.r_hi[ib] - inst.r_hi[ia]) * pf;
                 var a = inst.amp_cur;
                 if (a != amp_tgt) {
                     a = if (a < amp_tgt)
@@ -682,7 +1257,7 @@ pub const Slot = struct {
                         @max(a - amp_d, amp_tgt);
                     inst.amp_cur = a;
                 }
-                o.* += (s0 + (s1 - s0) * ff) * g * a;
+                o.* += (s0 + (s1 - s0) * inst.r_ff) * g * a;
                 inst.phase += inst.inc;
                 if (inst.phase >= flf) inst.phase -= flf;
                 if (inst.phase >= flf or inst.phase < 0) inst.phase = 0; // rail: absurd inc
@@ -766,6 +1341,14 @@ test "dusk: a blank K## IS the default patch, and it is named" {
     var q = defaultPatch();
     q.morph = 0.5;
     try t.expect(!q.isBlank());
+    // XIV.b's fields count too: a dialed table or the alias switch is
+    // an authored fact, not a blank
+    var r = defaultPatch();
+    r.morph_clock.len = 1;
+    try t.expect(!r.isBlank());
+    var s = defaultPatch();
+    s.alias = .raw;
+    try t.expect(!s.isBlank());
 }
 
 test "dusk: the default patch SOUNDS and ENDS (the saw-solo law, both halves)" {
@@ -972,4 +1555,258 @@ test "dusk: frame count floors and the tail past it is ignored (the Polyend shap
     const set = testSet(data[0..20], 8); // 2 whole frames + a 4-sample tail
     try t.expectEqual(@as(u32, 2), set.frames);
     try t.expect(set.ok());
+}
+
+// ---------------------------------------------------- XIV.b: the tables
+
+test "dusk tables: absolute writes the held value and HOLD IS NOT BASE" {
+    // two frames -1 / +1; the table pins morph to 100% then holds — the
+    // knob (0) must NOT bleed back in on the hold step
+    var data: [16]f32 = undefined;
+    for (data[0..8]) |*v| v.* = -1.0;
+    for (data[8..16]) |*v| v.* = 1.0;
+    var bed = TestBed{};
+    bed.wire(testSet(&data, 8));
+    bed.bank[0].adsr = 0x00F0;
+    bed.bank[0].morph = 0.0; // the knob says frame 0
+    bed.bank[0].morph_clock = .{ .len = 2, .rate = 4000.0 };
+    bed.bank[0].morph_steps[0] = .{ .mode = .absolute, .value = 100 };
+    bed.bank[0].morph_steps[1] = .{ .mode = .hold };
+    bed.slot.noteOn(70, 0);
+    var warm: [512]f32 = @splat(0);
+    bed.slot.render(&warm);
+    var buf: [64]f32 = @splat(0);
+    bed.slot.render(&buf);
+    // held at 100%: reads frame 1 (+1), not the knob's frame 0
+    for (buf) |v| try t.expectApproxEqAbs(@as(f32, 1.0), v, 1e-5);
+}
+
+test "dusk tables: a disabled morph table leaves the KNOB live (letter a's road)" {
+    var data: [16]f32 = undefined;
+    for (data[0..8]) |*v| v.* = -1.0;
+    for (data[8..16]) |*v| v.* = 1.0;
+    var bed = TestBed{};
+    bed.wire(testSet(&data, 8));
+    bed.bank[0].adsr = 0x00F0;
+    bed.bank[0].morph = 0.0;
+    bed.slot.noteOn(70, 0);
+    var warm: [256]f32 = @splat(0);
+    bed.slot.render(&warm);
+    bed.bank[0].morph = 1.0; // nudged mid-note, no table anywhere
+    var buf: [32]f32 = @splat(0);
+    bed.slot.render(&buf);
+    for (buf) |v| try t.expectApproxEqAbs(@as(f32, 1.0), v, 1e-5);
+}
+
+test "dusk tables: delta accumulates and clamps on the axis rails" {
+    const flat: [8]f32 = @splat(0.0);
+    var bed = TestBed{};
+    bed.wire(testSet(&flat, 8));
+    var p = &bed.bank[0];
+    p.morph_clock = .{ .len = 1, .rate = 4000.0 };
+    p.morph_steps[0] = .{ .mode = .delta, .value = 30 };
+    bed.slot.noteOn(70, 0);
+    // step 0 applied at note-on: 0.0 + 0.3
+    try t.expectApproxEqAbs(@as(f32, 0.3), bed.slot.pool[0].h_morph, 1e-5);
+    // ~11 samples per step at 4 kHz: run 500 samples = ~45 steps -> rail
+    var buf: [500]f32 = @splat(0);
+    bed.slot.render(&buf);
+    try t.expectApproxEqAbs(@as(f32, 1.0), bed.slot.pool[0].h_morph, 1e-5);
+}
+
+test "dusk tables: scanners are PER INSTANCE - a tail keeps its own scan" {
+    const flat: [8]f32 = @splat(0.5);
+    var bed = TestBed{};
+    bed.wire(testSet(&flat, 8));
+    var p = &bed.bank[0];
+    p.adsr = 0x00FF; // long release: the first note stays live
+    // a slow one-shot: park on the last step after walking there
+    p.morph_clock = .{ .len = 4, .loop_start = 3, .rate = 4000.0 };
+    p.morph_steps[0] = .{ .mode = .absolute, .value = 10 };
+    p.morph_steps[3] = .{ .mode = .absolute, .value = 90 };
+    bed.slot.noteOn(60, 0);
+    var warm: [2048]f32 = @splat(0); // plenty for 4 steps at 4 kHz
+    bed.slot.render(&warm);
+    const first = &bed.slot.pool[0];
+    try t.expectEqual(@as(u8, 3), first.runs[0].pos); // parked on the one-shot's end
+    try t.expectApproxEqAbs(@as(f32, 0.9), first.h_morph, 1e-5);
+    bed.slot.noteOn(72, 0); // the tail sings under this one
+    // the NEW instance starts its own scan from the top...
+    const second = bed.slot.newestLive().?;
+    try t.expectEqual(@as(u8, 0), second.runs[0].pos);
+    try t.expectApproxEqAbs(@as(f32, 0.1), second.h_morph, 1e-5);
+    // ...and the tail's scan state is untouched
+    try t.expectEqual(@as(u8, 3), first.runs[0].pos);
+    try t.expectApproxEqAbs(@as(f32, 0.9), first.h_morph, 1e-5);
+}
+
+test "dusk tables: the pitch table's four modes land in cents exactly" {
+    const flat: [64]f32 = @splat(0.5);
+    var bed = TestBed{};
+    bed.wire(testSet(&flat, 64));
+    var p = &bed.bank[0];
+    p.pitch_clock = .{ .len = 1, .rate = 50.0 };
+    // rel_semitone: +12 doubles the increment
+    p.pitch_steps[0] = .{ .mode = .rel_semitone, .value = 12 };
+    bed.slot.noteOn(70, 0);
+    const inc_up = bed.slot.pool[0].inc;
+    bed.slot.silence();
+    p.pitch_steps[0] = .{ .mode = .rel_semitone, .value = 0 };
+    bed.slot.noteOn(70, 0);
+    const inc_base = bed.slot.pool[0].inc;
+    try t.expectApproxEqAbs(inc_base * 2.0, inc_up, 1e-9);
+    // abs_note: play 82 instead of 70 — the same doubling
+    bed.slot.silence();
+    p.pitch_steps[0] = .{ .mode = .abs_note, .value = 82 };
+    bed.slot.noteOn(70, 0);
+    try t.expectApproxEqAbs(inc_base * 2.0, bed.slot.pool[0].inc, 1e-9);
+    // detune_cents: +1200 is the octave spelled fine
+    bed.slot.silence();
+    p.pitch_steps[0] = .{ .mode = .detune_cents, .value = 1200 };
+    bed.slot.noteOn(70, 0);
+    try t.expectApproxEqAbs(inc_base * 2.0, bed.slot.pool[0].inc, 1e-9);
+}
+
+test "dusk tables: glide_to ramps across its own step and LANDS exactly" {
+    const flat: [64]f32 = @splat(0.5);
+    var bed = TestBed{};
+    bed.wire(testSet(&flat, 64));
+    var p = &bed.bank[0];
+    p.adsr = 0x00F0;
+    // one-shot glide: 100 Hz clock = 441 samples per step, to +12 st
+    p.pitch_clock = .{ .len = 1, .loop_start = 0, .rate = 100.0 };
+    p.pitch_steps[0] = .{ .mode = .glide_to, .value = 12 };
+    bed.slot.noteOn(70, 0);
+    const inst = &bed.slot.pool[0];
+    try t.expect(inst.gl_on);
+    const inc0 = noteHz(70, 0) * 64.0 / 44100.0;
+    // half way: the pitch is BETWEEN the ends (a ramp, not a jump)
+    var half: [220]f32 = @splat(0);
+    bed.slot.render(&half);
+    try t.expect(inst.inc > inc0 * 1.1 and inst.inc < inc0 * 1.9);
+    // past the step: landed on exactly +1200 cents
+    var rest: [400]f32 = @splat(0);
+    bed.slot.render(&rest);
+    try t.expectApproxEqAbs(@as(f64, 1200.0), inst.h_cents, 1e-9);
+    try t.expectApproxEqAbs(inc0 * 2.0, inst.inc, 1e-9);
+}
+
+test "dusk tables: a song-locked rate follows setClock" {
+    var c = TableClock{ .len = 4, .rate_mode = .per_tick, .rate = 2.0 };
+    const slow = Clock{ .sample_rate = 44100.0, .tick_samples = 882.0, .row_ticks = 6.0 };
+    const fast = Clock{ .sample_rate = 44100.0, .tick_samples = 441.0, .row_ticks = 6.0 };
+    try t.expectApproxEqAbs(@as(f64, 1764.0), c.stepSamples(slow), 1e-9);
+    try t.expectApproxEqAbs(@as(f64, 882.0), c.stepSamples(fast), 1e-9);
+    c.rate_mode = .per_row;
+    try t.expectApproxEqAbs(@as(f64, 1764.0 * 6.0), c.stepSamples(slow), 1e-9);
+}
+
+test "dusk tables: the scan directions walk XIII.b's loop law" {
+    const c = TableClock{ .len = 4, .loop_start = 1, .rate = 50.0 };
+    var r = TableRun{ .pos = 0, .armed = true };
+    // fwd from OUTSIDE the loop: walks in, then loops [1..3]
+    const want = [_]u8{ 1, 2, 3, 1, 2 };
+    for (want) |w| {
+        advanceScan(&c, &r);
+        try t.expectEqual(w, r.pos);
+    }
+    // random is deterministic per seed
+    const rc = TableClock{ .len = 8, .dir = .random, .rate = 50.0 };
+    var a = TableRun{ .rng = 12345, .armed = true };
+    var b = TableRun{ .rng = 12345, .armed = true };
+    for (0..16) |_| {
+        advanceScan(&rc, &a);
+        advanceScan(&rc, &b);
+        try t.expectEqual(a.pos, b.pos);
+        try t.expect(a.pos < 8);
+    }
+}
+
+// ------------------------------------------------------ XIV.b: the mips
+
+test "dusk mips: the chain halves, stops before odd, floors at 16" {
+    try t.expectEqual(@as(u8, 8), mipLevels(2048)); // 2048..16
+    try t.expectEqual(@as(u8, 9), mipLevels(4096)); // the cap
+    try t.expectEqual(@as(u8, 6), mipLevels(512)); // 512..16
+    try t.expectEqual(@as(u8, 3), mipLevels(100)); // 100, 50, 25 - then 25 is odd
+    try t.expectEqual(@as(u8, 1), mipLevels(8)); // under the floor: level 0 only
+    try t.expectEqual(@as(usize, 2048 + 1024 + 512), mipTotalLen(1, 2048, 3));
+}
+
+test "dusk mips: a level passes its band and kills what folds" {
+    // one 64-sample frame carrying harmonic 3 and harmonic 28. Level 1
+    // (32 samples, band < 16) must keep 3 near unity and crush 28.
+    const FL: usize = 64;
+    const levels = 2;
+    var data: [FL + FL / 2]f32 = undefined;
+    for (data[0..FL], 0..) |*v, i| {
+        const x = @as(f64, @floatFromInt(i)) / FL;
+        v.* = @floatCast(@sin(2.0 * std.math.pi * 3.0 * x) +
+            @sin(2.0 * std.math.pi * 28.0 * x));
+    }
+    buildMips(&data, 1, FL, levels);
+    const mip = data[FL..][0 .. FL / 2];
+    // DFT the two bins on the decimated frame
+    var mag3: f64 = 0;
+    var mag28: f64 = 0;
+    for ([2]f64{ 3, 28 }, 0..) |k, which| {
+        var re: f64 = 0;
+        var im: f64 = 0;
+        // harmonic 28 of the ORIGINAL folds to 32-28=4 in the 32-sample
+        // frame if it survives — measure it there
+        const bin: f64 = if (which == 0) k else 32.0 - k;
+        for (mip, 0..) |v, i| {
+            const ph = 2.0 * std.math.pi * bin * @as(f64, @floatFromInt(i)) / 32.0;
+            re += v * @cos(ph);
+            im -= v * @sin(ph);
+        }
+        const m = @sqrt(re * re + im * im) / 16.0; // /(N/2): amplitude
+        if (which == 0) mag3 = m else mag28 = m;
+    }
+    try t.expect(mag3 > 0.9 and mag3 < 1.1); // the passband is flat
+    try t.expect(mag28 < 0.02); // the folded harmonic is gone (>34 dB)
+    // determinism: a second build is bit-identical
+    var again: [FL + FL / 2]f32 = undefined;
+    @memcpy(again[0..FL], data[0..FL]);
+    buildMips(&again, 1, FL, levels);
+    try t.expectEqualSlices(f32, data[FL..], again[FL..]);
+}
+
+test "dusk mips: the level follows the pitch and alias:raw pins level 0" {
+    var data: [64 + 32 + 16]f32 = @splat(0.1);
+    buildMips(&data, 1, 64, 3);
+    const set = FrameSet{ .data = &data, .frame_len = 64, .frames = 1, .levels = 3 };
+    try t.expectEqual(@as(u8, 0), mipLevel(&set, 0.8, .clean));
+    try t.expectEqual(@as(u8, 1), mipLevel(&set, 1.5, .clean)); // one octave over
+    try t.expectEqual(@as(u8, 2), mipLevel(&set, 3.0, .clean)); // two octaves
+    try t.expectEqual(@as(u8, 2), mipLevel(&set, 100.0, .clean)); // capped by the chain
+    try t.expectEqual(@as(u8, 0), mipLevel(&set, 100.0, .raw)); // the crunch switch
+    try t.expectEqual(@as(usize, 64), set.levelOff(1));
+    try t.expectEqual(@as(usize, 96), set.levelOff(2));
+    try t.expectEqual(@as(u32, 16), set.levelLen(2));
+}
+
+test "dusk mips: a high note reads a deeper level and still renders" {
+    // 64-sample frames, 2 mip levels; a note 3 octaves over the 1:1
+    // pitch must pick level 1+ under `clean` and level 0 under `raw`
+    var data: [128 + 64]f32 = undefined;
+    for (data[0..64], 0..) |*v, i| v.* = @floatCast(@sin(2.0 * std.math.pi * @as(f64, @floatFromInt(i)) / 64.0));
+    for (data[64..128], 0..) |*v, i| v.* = @floatCast(@sin(2.0 * std.math.pi * @as(f64, @floatFromInt(i)) / 64.0));
+    buildMips(&data, 2, 64, 2);
+    var bed = TestBed{};
+    bed.wire(.{ .data = &data, .frame_len = 64, .frames = 2, .levels = 2 });
+    bed.bank[0].adsr = 0x00F0;
+    // 64-sample frame at 44.1k: 1:1 is ~689 Hz; note 110 is ~4.4 kHz ->
+    // inc ~6.4 -> level capped at 1
+    bed.slot.noteOn(110, 0);
+    var buf: [256]f32 = @splat(0);
+    bed.slot.render(&buf);
+    try t.expectEqual(@as(u8, 1), bed.slot.pool[0].level);
+    var peak: f32 = 0;
+    for (buf) |v| peak = @max(peak, @abs(v));
+    try t.expect(peak > 0.1); // the deeper level is audible material
+    bed.bank[0].alias = .raw; // the live switch pins the raw read
+    var buf2: [64]f32 = @splat(0);
+    bed.slot.render(&buf2);
+    try t.expectEqual(@as(u8, 0), bed.slot.pool[0].level);
 }

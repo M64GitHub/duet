@@ -693,11 +693,15 @@ pub const State = struct {
     /// THE SLOT SELECTOR, DUSK's own (the §6.1 law one bank over):
     /// which armed slot the K## editor looks through and the jam sounds.
     dusk_slot: u8 = 0,
-    /// The K## editor's cursor (the faces, XIV.a: VOICE only).
+    /// The K## editor's cursor (the faces; VOICE + TABLES live since
+    /// XIV.b).
     dusk_ed: duskedit.Editor = .{},
     /// Sounding note instances on the selected slot (the pool readout),
     /// published from the audio thread.
     dusk_live: u8 = 0,
+    /// XIV.b — where the NEWEST live note's scanners stand on the
+    /// selected slot, per table (the TABLES face's playheads).
+    dusk_scan: [duskm.TABLES]?u8 = @splat(null),
     jam_octave: u8 = 3, // keyboard base octave (0..7)
     jam_ready: bool = false,
     sid_model_name: []const u8 = "8580",
@@ -3431,6 +3435,12 @@ pub fn setUndoName(st: *State, s: []const u8) void {
 /// in the editor — so the naming lands here, where both the popup and
 /// main.zig's status-line receipt can reach it.
 pub fn undoWhere(addr: undo.Addr, buf: []u8) []const u8 {
+    return undoWhereIn(null, addr, buf);
+}
+
+/// `undoWhere` with the record's SCOPE at hand — the `du_*` table
+/// classes name MORPH/PITCH under a `.dusk` scope (XIV.b).
+pub fn undoWhereIn(scope: ?undo.Scope, addr: undo.Addr, buf: []u8) []const u8 {
     if (addr == .smp_field) {
         const fi = addr.smp_field;
         if (fi < @typeInfo(smpedit.Field).@"enum".fields.len)
@@ -3447,30 +3457,30 @@ pub fn undoWhere(addr: undo.Addr, buf: []u8) []const u8 {
         if (cf.field < n)
             return std.fmt.bufPrint(buf, "CH{d:0>2} {s}", .{
                 cf.chan + 1, ordedit.fieldLabel(@enumFromInt(cf.field)),
-            }) catch undo.addrText(addr, buf);
+            }) catch undo.addrTextIn(scope, addr, buf);
     }
-    return undo.addrText(addr, buf);
+    return undo.addrTextIn(scope, addr, buf);
 }
 
 /// One history line: where, from what, to what.
-fn undoLine(rec: undo.Record, buf: []u8) []const u8 {
+fn undoLine(scope: ?undo.Scope, rec: undo.Record, buf: []u8) []const u8 {
     if (rec.addr == .smp_field) {
         var wbuf: [24]u8 = undefined;
         return std.fmt.bufPrint(buf, "{s}  {d} > {d}", .{
-            undoWhere(rec.addr, &wbuf),
+            undoWhereIn(scope, rec.addr, &wbuf),
             undo.wordOf(rec.before),
             undo.wordOf(rec.after),
-        }) catch undo.describe(rec, buf);
+        }) catch undo.describeIn(scope, rec, buf);
     }
     if (rec.addr == .ii_field) {
         var wbuf: [24]u8 = undefined;
         return std.fmt.bufPrint(buf, "{s}  {d} > {d}", .{
-            undoWhere(rec.addr, &wbuf),
+            undoWhereIn(scope, rec.addr, &wbuf),
             @as(i32, @bitCast(undo.wordOf(rec.before))),
             @as(i32, @bitCast(undo.wordOf(rec.after))),
-        }) catch undo.describe(rec, buf);
+        }) catch undo.describeIn(scope, rec, buf);
     }
-    return undo.describe(rec, buf);
+    return undo.describeIn(scope, rec, buf);
 }
 
 /// THE UNDO HISTORY (^U): the scope's stack, newest at the top. The
@@ -3515,7 +3525,7 @@ pub fn drawUndoPopup(c: *TextCanvas, st: *const State) void {
             if (line >= rows) break;
         }
         var buf: [96]u8 = undefined;
-        const text = undoLine(v.recs[idx], &buf);
+        const text = undoLine(v.scope, v.recs[idx], &buf);
         const sel = i == st.undo_sel;
         const fg = if (done) theme.text else theme.text_dim;
         var nbuf: [8]u8 = undefined;

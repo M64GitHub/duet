@@ -1242,6 +1242,19 @@ pub const Player = struct {
     /// Runs right after `processTick`, so the row is latched and every
     /// transport decision is already made.
     fn duskTick(self: *Player) void {
+        // XIV.b — THE SONG'S OWN CLOCK, published every tick (dust's
+        // road, one synth over): a table in `per_tick`/`per_row` mode
+        // follows an `Axx`/`Txx` with nothing dialed on the patch.
+        const tick_samples = @as(f64, @floatFromInt(self.rate)) * 5.0 /
+            (@as(f64, @floatFromInt(@max(self.tempo, 1))) * 2.0);
+        for (self.dusk) |maybe| {
+            const slot = maybe orelse continue;
+            slot.setClock(
+                @floatFromInt(self.rate),
+                tick_samples,
+                @floatFromInt(@max(self.speed, 1)),
+            );
+        }
         if (!self.tick_was_new_row) return;
         for (self.dusk, 0..) |maybe, s| {
             const slot = maybe orelse continue;

@@ -405,7 +405,40 @@ this build: **peak 0.559** over 3.93 s, the row-25 gap carries the
 released tail at RMS ~2276, and the last 0.15 s reads **RMS 0** — the
 saw-solo law's second half, the note ENDS. `--dusk-test` renders the
 default patch alone (built-in table, a morph sweep over the arpeggio):
-**peak 0.346**. Formal golden pins arrive with XIV.g, `dust-ab`'s twin.
+**peak 0.345** (0.346 before XIV.b — mips shave what folded).
+Formal golden pins arrive with XIV.g, `dust-ab`'s twin.
+
+**XIV.b moved this file's RENDER BYTES on purpose** (s94): `alias:
+clean` is the default, so the built-in table's high notes now read
+band-limited mips. Same music — waveform correlation 0.9995 against
+the s93 build, printed peak still 0.559 — with the fold-back gone.
+The a-build's exact bytes remain reachable per patch via `alias = raw`.
+
+`dusk-tables.it` + `dusk-tables.zon` (XIV.b, session 94) are **THE
+MORPH TABLE + MIPS' own demo** — four slots, one new fact each
+(`python3 tools/mkit.py dusk-tables` writes the `.it`):
+
+- **DUSK1 — THE MORPH TABLE.** Two long pads on K01 (`TIDES`): an
+  absolute 0/35/70/100 sweep at 2 rows/step, PINGPONG — and because
+  the scanners run PER NOTE INSTANCE, the second pad restarts the
+  sweep from the top while the first one's tail finishes its own
+  (brightness arc measured: saw→sine→saw, min at the 100% turnaround).
+- **DUSK2 — THE PITCH TABLE.** Quarter notes on K02 (`ARPWAVE`)
+  through a 0/+3/+7 table at 25 Hz — the C64 arp idiom on a wavetable
+  (cycle period measured: exactly 120 ms).
+- **DUSK3 — GLIDE_TO.** A bass on K03 (`RISER`) whose one-step table
+  is `glide_to +12` PARKED on itself (`loop_start 0`): every note is a
+  500 ms portamento that LANDS (pitch-tracked: +0.0 cents at the
+  octave — the continue-guard, not a Zeno restart; a re-applied glide
+  to the target already in flight continues instead of restarting).
+- **DUSK4 — ALIAS RAW.** A high line on K04 (`GRIT`, `alias = raw`):
+  the unfiltered level-0 read folding on purpose — measured at 2× the
+  HF energy of the same line under `clean`.
+
+**The A/B is the VERSION GATE again**: `.version = 5`, so the s93
+build refuses it — `written by a newer DUET (file v5, this build
+reads v4)`. Measured: **peak 0.690** over 3.93 s, ending in true
+RMS-0 silence.
 
 ## swm/ — SID-Wizard modules, all four formats
 

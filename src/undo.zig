@@ -515,6 +515,9 @@ pub const Elsewhere = struct { scope: Scope, n: usize };
 pub const View = struct {
     recs: []const Record = &.{},
     cursor: usize = 0,
+    /// The scope the records came from — the popup needs it because the
+    /// `du_*` addr classes are SCOPE-RELATIVE (XIV.b).
+    scope: ?Scope = null,
 };
 
 const Stack = struct {
@@ -757,8 +760,8 @@ pub const Store = struct {
 
     /// The scope's history for the popup. Never allocates.
     pub fn view(self: *const Store, scope: Scope) View {
-        const st = self.findConst(scope) orelse return .{};
-        return .{ .recs = st.recs[0..st.len], .cursor = st.cursor };
+        const st = self.findConst(scope) orelse return .{ .scope = scope };
+        return .{ .recs = st.recs[0..st.len], .cursor = st.cursor, .scope = scope };
     }
 
     /// The most recently touched OTHER scope that still has history.
@@ -1036,6 +1039,34 @@ fn dustTableName(tb: u8) []const u8 {
     };
 }
 
+/// ... and DUSK's (XIV.b) — the `du_*` classes are SCOPE-RELATIVE, so
+/// the same table ordinal names a different face under a `.dusk` scope.
+fn duskTableName(tb: u8) []const u8 {
+    return switch (tb) {
+        0 => "MORPH",
+        else => "PITCH",
+    };
+}
+
+fn scopeTableName(scope: ?Scope, tb: u8) []const u8 {
+    if (scope) |sc| {
+        if (sc == .dusk) return duskTableName(tb);
+    }
+    return dustTableName(tb);
+}
+
+/// `addrText` with the SCOPE at hand, for the classes whose meaning is
+/// scope-relative (the du-table trio). Callers holding a whole record
+/// use this; the scopeless `addrText` keeps reading as DUST's.
+pub fn addrTextIn(scope: ?Scope, addr: Addr, buf: []u8) []const u8 {
+    switch (addr) {
+        .du_clock => |tb| return std.fmt.bufPrint(buf, "{s} CLOCK", .{scopeTableName(scope, tb)}) catch "clock",
+        .du_step => |s2| return std.fmt.bufPrint(buf, "{s} {X:0>2}", .{ scopeTableName(scope, s2.tab), s2.row }) catch "step",
+        .du_table => |tb| return std.fmt.bufPrint(buf, "{s} TABLE", .{scopeTableName(scope, tb)}) catch "table",
+        else => return addrText(addr, buf),
+    }
+}
+
 /// WHERE an edit landed, compact enough for the status line's receipt.
 pub fn addrText(addr: Addr, buf: []u8) []const u8 {
     return switch (addr) {
@@ -1129,8 +1160,14 @@ pub fn addrText(addr: Addr, buf: []u8) []const u8 {
 /// popup, the status line and the tests — the house habit
 /// (swiedit/smpedit describe).
 pub fn describe(rec: Record, buf: []u8) []const u8 {
+    return describeIn(null, rec, buf);
+}
+
+/// `describe` with the record's SCOPE at hand — the du-table classes
+/// name a different face under a `.dusk` scope (XIV.b).
+pub fn describeIn(scope: ?Scope, rec: Record, buf: []u8) []const u8 {
     var w: [16]u8 = undefined;
-    const where = addrText(rec.addr, &w);
+    const where = addrTextIn(scope, rec.addr, &w);
     var a: [14]u8 = undefined;
     var b: [14]u8 = undefined;
     return switch (rec.addr) {

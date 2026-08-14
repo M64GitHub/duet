@@ -35,9 +35,11 @@ const dustm = @import("sid/dust.zig"); // DUST (XIII) — the patch bank lives h
 const duskm = @import("sid/dusk.zig"); // DUSK (XIV) — the K## bank lives here
 
 /// v4 (s93): the `.dusk` block — NEW VOCABULARY SHIPS WITH A VERSION
-/// BUMP (A40, the writer-side law): an s90-era build must refuse a
+/// BUMP. v5 (s94, XIV.b): a K## patch may carry `.alias` and a
+/// `.tables` block (MORPH + PITCH through the scan engine) — the same
+/// law, the same gate (A40, the writer-side law): an s90-era build must refuse a
 /// file it would otherwise silently strip the wavetable synth from.
-pub const VERSION = 4;
+pub const VERSION = 5;
 
 /// The pattern editor's channel hop can be big, but not so big that one
 /// press crosses the whole song — 16 is two full duets' worth of columns.
@@ -161,6 +163,31 @@ const RawDuskPatch = struct {
     adsr: u16 = 0x00F6,
     amp: u8 = duskm.AMP_MAX,
     morph: f32 = 0.0,
+    /// v5 (XIV.b): `clean` reads the band-limited mips, `raw` the
+    /// unfiltered frames. Absent = clean, which is every pre-b file.
+    alias: duskm.Alias = .clean,
+    /// v5 (XIV.b): the MORPH + PITCH tables. Absent = both empty.
+    tables: ?RawDuskTables = null,
+};
+
+/// One DUSK table on disk — the DUST `RawTable` minus the per-voice
+/// `phase` offsets (DUSK's scanners are per NOTE INSTANCE, §7 — there
+/// is no phase to write).
+fn RawDuskTable(comptime Step: type) type {
+    return struct {
+        len: u8 = 0,
+        loop_start: u8 = 0,
+        loop_end: u8 = 0,
+        dir: dustm.ScanDir = .fwd,
+        rate_mode: dustm.RateMode = .hz,
+        rate: f32 = 50.0,
+        steps: []const Step = &.{},
+    };
+}
+
+const RawDuskTables = struct {
+    morph: ?RawDuskTable(duskm.MorphStep) = null,
+    pitch: ?RawDuskTable(duskm.PitchStep) = null,
 };
 
 /// One table's clock and its steps. The step types are DUST's own — they
@@ -1206,8 +1233,68 @@ fn buildDuskBank(raw: *const Raw, a: std.mem.Allocator) Error![]const duskm.Patc
             std.math.clamp(rp.morph, 0.0, 1.0)
         else
             0.0;
+        p.alias = rp.alias;
+        // v5 (XIV.b) — the two tables, load-clamped like DUST's
+        const tabs = rp.tables orelse continue;
+        if (tabs.morph) |tb| loadDuskTable(tb, &p.morph_clock, &p.morph_steps);
+        if (tabs.pitch) |tb| loadDuskTable(tb, &p.pitch_clock, &p.pitch_steps);
     }
     return bank;
+}
+
+/// One DUSK table off the file (XIV.b): the clock, then as many steps
+/// as the file carries — DUST's `loadTable` minus the phase row. Steps
+/// past `len` are kept (a table shortened to audition must lose
+/// nothing), and a longer length simply scans over defaults.
+fn loadDuskTable(
+    raw: anytype,
+    clock: *duskm.TableClock,
+    steps: anytype,
+) void {
+    clock.* = .{
+        .len = @min(raw.len, duskm.TABLE_LEN),
+        .loop_start = @min(raw.loop_start, duskm.TABLE_LEN - 1),
+        .loop_end = @min(raw.loop_end, duskm.TABLE_LEN - 1),
+        .dir = raw.dir,
+        .rate_mode = raw.rate_mode,
+        .rate = if (std.math.isFinite(raw.rate)) raw.rate else 50.0,
+    };
+    for (raw.steps, 0..) |s, i| {
+        if (i >= steps.len) break;
+        steps[i] = s;
+    }
+}
+
+/// Has either DUSK table been touched? (A patch whose tables are all
+/// default writes no `.tables` block at all — omit-when-virgin.)
+fn duskTablesVirgin(p: *const duskm.Patch) bool {
+    const blank = duskm.Patch{};
+    return std.meta.eql(p.morph_clock, blank.morph_clock) and
+        std.meta.eql(p.pitch_clock, blank.pitch_clock) and
+        std.meta.eql(p.morph_steps, blank.morph_steps) and
+        std.meta.eql(p.pitch_steps, blank.pitch_steps);
+}
+
+/// One DUSK table, out — DUST's `outTable` rule: the steps written run
+/// to the LAST AUTHORED ONE, not to `len`; null when the table has
+/// neither a clock nor a step.
+fn outDuskTable(clock: duskm.TableClock, steps: anytype) ?RawDuskTable(@TypeOf(steps[0])) {
+    const Step = @TypeOf(steps[0]);
+    var n: usize = 0;
+    for (steps, 0..) |s, i| {
+        if (!std.meta.eql(s, Step{})) n = i + 1;
+    }
+    n = @max(n, clock.len);
+    if (n == 0 and std.meta.eql(clock, duskm.TableClock{})) return null;
+    return .{
+        .len = clock.len,
+        .loop_start = clock.loop_start,
+        .loop_end = clock.loop_end,
+        .dir = clock.dir,
+        .rate_mode = clock.rate_mode,
+        .rate = clock.rate,
+        .steps = steps[0..n],
+    };
 }
 
 /// XIII.b — THE BANK, from the file. Every slot exists (the slot law),
@@ -1974,6 +2061,12 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
             .adsr = p.adsr,
             .amp = p.amp,
             .morph = p.morph,
+            .alias = p.alias,
+            // v5 (XIV.b) — only what a hand has moved
+            .tables = if (duskTablesVirgin(p)) null else .{
+                .morph = outDuskTable(p.morph_clock, p.morph_steps[0..]),
+                .pitch = outDuskTable(p.pitch_clock, p.pitch_steps[0..]),
+            },
         };
         n_kpatch += 1;
     }
@@ -2696,6 +2789,81 @@ test "project: the DUSK block + K## bank round-trip, unarmed writes nothing" {
         .data = ".{ .it = \"k.it\", .dusk = .{ .slots = .{ .{ .slot = 9 } } } }",
     });
     try std.testing.expectError(Error.ProjectBadChannels, load(gpa, path));
+}
+
+// XIV.b — the K## tables + the alias switch: v5's vocabulary under
+// v4's three laws (omit-when-virgin, byte round-trip, load-clamped).
+test "project: the DUSK tables and alias round-trip, and virgin tables write nothing" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try tmp.dir.realpath(".", &buf);
+    var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = try std.fmt.bufPrint(&pbuf, "{s}/kt.zon", .{dir});
+
+    var rig = sidrig.Rig.init();
+    try rig.setDusk(0, true);
+    var bank: [duskm.PATCHES]duskm.Patch = @splat(duskm.defaultPatch());
+    // K01: only the NAME moved — the file must carry the patch but NO
+    // `.tables` block and no `.alias` line
+    bank[0].setName("PLAIN");
+    // K02: a morph sweep, a pitch arp, and the raw switch
+    bank[1].setName("SWEPT");
+    bank[1].alias = .raw;
+    bank[1].morph_clock = .{ .len = 2, .rate_mode = .per_tick, .rate = 1, .dir = .pingpong };
+    bank[1].morph_steps[0] = .{ .mode = .absolute, .value = 10 };
+    bank[1].morph_steps[1] = .{ .mode = .delta, .value = -5 };
+    bank[1].pitch_clock = .{ .len = 3, .loop_start = 1, .rate = 800 };
+    bank[1].pitch_steps[0] = .{ .mode = .rel_semitone, .value = 0 };
+    bank[1].pitch_steps[1] = .{ .mode = .rel_semitone, .value = 12 };
+    bank[1].pitch_steps[2] = .{ .mode = .glide_to, .value = -12 };
+
+    try save(gpa, path, .{ .name = "kt", .it = "kt.it", .rig = rig, .dusk_bank = &bank });
+    const written = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
+    defer gpa.free(written);
+    // the virgin patch stays quiet about what nobody wrote
+    try std.testing.expect(std.mem.indexOf(u8, written, ".version = 5") != null);
+    try std.testing.expect(std.mem.indexOf(u8, written, "PLAIN") != null);
+    const plain_at = std.mem.indexOf(u8, written, "PLAIN").?;
+    const swept_at = std.mem.indexOf(u8, written, "SWEPT").?;
+    const between = written[plain_at..swept_at];
+    try std.testing.expect(std.mem.indexOf(u8, between, ".tables") == null);
+    try std.testing.expect(std.mem.indexOf(u8, between, ".alias") == null);
+
+    var p = try load(gpa, path);
+    defer p.deinit();
+    const got = &p.dusk_bank[1];
+    try std.testing.expectEqual(duskm.Alias.raw, got.alias);
+    try std.testing.expectEqual(@as(u8, 2), got.morph_clock.len);
+    try std.testing.expectEqual(duskm.ScanDir.pingpong, got.morph_clock.dir);
+    try std.testing.expectEqual(duskm.RateMode.per_tick, got.morph_clock.rate_mode);
+    try std.testing.expectEqual(duskm.MorphMode.delta, got.morph_steps[1].mode);
+    try std.testing.expectEqual(@as(i8, -5), got.morph_steps[1].value);
+    try std.testing.expectEqual(@as(u8, 3), got.pitch_clock.len);
+    try std.testing.expectEqual(@as(u8, 1), got.pitch_clock.loop_start);
+    try std.testing.expectEqual(duskm.PitchMode.glide_to, got.pitch_steps[2].mode);
+    try std.testing.expectEqual(@as(i16, -12), got.pitch_steps[2].value);
+    try std.testing.expect(p.dusk_bank[0].isBlank() == false); // the name moved
+    // save -> load -> save is byte-identical
+    var p2buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path2 = try std.fmt.bufPrint(&p2buf, "{s}/kt2.zon", .{dir});
+    try save(gpa, path2, .{ .name = "kt", .it = "kt.it", .rig = p.rig, .dusk_bank = p.dusk_bank });
+    const w2 = try std.fs.cwd().readFileAlloc(gpa, path2, 1 << 20);
+    defer gpa.free(w2);
+    try std.testing.expectEqualStrings(written, w2);
+
+    // a hand-edited table is CLAMPED onto its rails, never trusted
+    try std.fs.cwd().writeFile(.{
+        .sub_path = path,
+        .data = ".{ .it = \"kt.it\", .dusk = .{ .slots = .{ .{ .slot = 1 } }, .patches = .{ " ++
+            ".{ .idx = 1, .tables = .{ .morph = .{ .len = 200, .loop_start = 99, .rate = 1.0e30 } } } } } }",
+    });
+    var q = try load(gpa, path);
+    defer q.deinit();
+    try std.testing.expectEqual(@as(u8, duskm.TABLE_LEN), q.dusk_bank[0].morph_clock.len);
+    try std.testing.expectEqual(@as(u8, duskm.TABLE_LEN - 1), q.dusk_bank[0].morph_clock.loop_start);
+    try std.testing.expect(std.math.isFinite(q.dusk_bank[0].morph_clock.rate));
 }
 
 // XIII.b — THE BANK. The same three laws one level down: a bank of

@@ -2202,7 +2202,9 @@ fn drawDuskDetail(c: *TextCanvas, st: *const hud.State, ki: usize, w: usize) voi
         const y = DUST_STRIP_Y + 2;
         const m1 = std.fmt.bufPrint(&buf, "{s} arrives with {s}", .{ ed.face.label(), letter }) catch "";
         c.putStr(x, y, m1[0..@min(m1.len, w -| x)], theme.text, theme.bg);
-        c.putStr(x, y + 1, "the VOICE face is whole today", theme.text_dim, theme.bg);
+        c.putStr(x, y + 1, "VOICE and TABLES are whole today", theme.text_dim, theme.bg);
+    } else if (ed.face == .tables) {
+        drawDuskTables(c, st, p, w);
     } else {
         drawDuskVoice(c, st, p, w);
     }
@@ -2272,6 +2274,15 @@ fn drawDuskVoice(c: *TextCanvas, st: *const hud.State, p: *const duskm.Patch, w:
         const s = std.fmt.bufPrint(&buf, "{d: >3}%", .{@as(u32, @intCast(duskedit.value(p, .morph)))}) catch "?";
         c.putStr(x + 35, y1, s, fg, bg);
     }
+    // XIV.b — the alias switch: clean rides the mips, raw is the crunch
+    c.putStr(x + 41, y1, "ALIAS", theme.text_dim, theme.bg);
+    {
+        const on = focused and duskedit.slotOf(ed.cur).f == .alias;
+        const fg = if (on) theme.cursor_fg else if (p.alias == dflt.alias) theme.value_off else theme.text;
+        const bg = if (on) theme.cursor_bg else theme.bg;
+        const s: []const u8 = if (p.alias == .clean) "clean" else "raw  ";
+        c.putStr(x + 47, y1, s, fg, bg);
+    }
     // the receipt, not a mystery (DESIGN-DUSK §10): a named S## that
     // holds nothing renders silence, and the face says so
     if (p.sample != 0) {
@@ -2318,6 +2329,249 @@ fn drawDuskVoice(c: *TextCanvas, st: *const hud.State, p: *const duskm.Patch, w:
         st.dusk_live, duskm.POOL,
     }) catch "";
     c.putStr(x, y3, s[0..@min(s.len, w -| x)], theme.text_dim, theme.bg);
+}
+
+// ---------------------------------------------------- the DUSK TABLES face
+//
+// XIV.b — XIII.b's face one bank over: MORPH and PITCH live, and a
+// third column that is a CARD naming the letter that builds it (the
+// filter table lands WITH its filter, XIV.c — a table whose output
+// nothing consumes would be a knob that lies). The playhead is the
+// NEWEST live note's own scan (the Resolution-panel law): DUSK's
+// scanners run per note instance, so the lit row is that note's.
+
+fn duskTabW(w: usize) usize {
+    const pane = w -| DETAIL_X;
+    // three columns: the two live tables plus the filter card
+    return if (pane >= DTAB_W_WIDE * 3) DTAB_W_WIDE else DTAB_W_NARROW;
+}
+
+/// How many step rows the DUSK tables can show at this height.
+pub fn duskRowsVisible(h: usize) usize {
+    const top = DTAB_TOP + duskedit.HEAD_ROWS + 1;
+    return if (h > top + 4) h - top - 4 else 1;
+}
+
+/// Keep the cursor's step on screen — per table, each its own viewport.
+pub fn duskScrollFollow(ed: *duskedit.Editor, p: *const duskm.Patch, h: usize) void {
+    duskedit.clamp(ed, p);
+    if (ed.face != .tables or ed.zone != .fields) return;
+    const vis = duskRowsVisible(h);
+    const i = @intFromEnum(ed.tab);
+    if (ed.row < ed.scroll[i]) ed.scroll[i] = ed.row;
+    if (ed.row >= ed.scroll[i] + vis) ed.scroll[i] = @intCast(ed.row + 1 - vis);
+}
+
+fn drawDuskTables(c: *TextCanvas, st: *const hud.State, p: *const duskm.Patch, w: usize) void {
+    var buf: [96]u8 = undefined;
+    const x = DETAIL_X;
+    const ed = &st.dusk_ed;
+    const vis = duskRowsVisible(c.h);
+    const names = [_][]const u8{ "MORPH", "PITCH" };
+    const stride = duskTabW(w);
+
+    for (0..duskm.TABLES) |ti| {
+        const tb: duskm.Table = @enumFromInt(@as(u1, @intCast(ti)));
+        const tx = x + ti * stride;
+        if (tx + 4 >= w) break;
+        const clock = p.clockAt(tb);
+        const here = ed.tab == tb;
+        c.putStr(tx, DTAB_TOP - 1, names[ti], if (here) theme.accent_hot else theme.table_hdr, theme.bg);
+
+        // ---- the 2x3 header grid ------------------------------------
+        drawDuskHead(c, st, clock, tb, tx, &buf);
+
+        // ---- the steps ----------------------------------------------
+        const top = DTAB_TOP + duskedit.HEAD_ROWS;
+        const scroll: usize = ed.scroll[ti];
+        const last = duskedit.appendRow(p, tb);
+        var i: usize = 0;
+        while (i < vis) : (i += 1) {
+            const row = scroll + i;
+            if (row > last) break;
+            const y = top + i;
+            const idx = std.fmt.bufPrint(&buf, "{X:0>2}", .{row}) catch "??";
+            // THE PLAYHEAD: where the NEWEST live note's scan stands.
+            const playing = if (ti < st.dusk_scan.len) st.dusk_scan[ti] else null;
+            const lit = playing != null and playing.? == row;
+            c.putStr(tx, y, idx, if (lit) theme.accent_hot else theme.rownum, theme.bg);
+            drawDuskStep(c, st, p, tb, @intCast(row), tx + 3, y, &buf);
+        }
+        if (scroll > 0) c.put(tx + stride - 2, top, '^', theme.text_dim, theme.bg);
+        if (last >= scroll + vis) {
+            const more = std.fmt.bufPrint(&buf, "+{d}", .{last + 1 - scroll - vis}) catch "+?";
+            c.putStr(tx, top + vis - 1, more, theme.text_dim, theme.bg);
+        }
+    }
+
+    // ---- the third column: the filter's card (XIV.c) ----------------
+    const fx_col = x + duskm.TABLES * stride;
+    if (fx_col + 6 < w) {
+        c.putStr(fx_col, DTAB_TOP - 1, "FILTER", theme.text_dim, theme.bg);
+        c.putStr(fx_col, DTAB_TOP, "XIV.c", theme.value_off, theme.bg);
+        c.putStr(fx_col, DTAB_TOP + 1, "with the", theme.value_off, theme.bg);
+        c.putStr(fx_col, DTAB_TOP + 2, "SVF", theme.value_off, theme.bg);
+    }
+
+    // the footer: what the scanners cost is arithmetic, so the row
+    // reports the SPEED each clock resolves to — a number must say
+    // what it is relative to, and Hz is the shared floor
+    const by = c.h - 4;
+    const clk = duskm.Clock{}; // the nominal 125/6 — the engine follows the song's
+    const foot = std.fmt.bufPrint(&buf, "morph {d:.1}/s  pitch {d:.1}/s  per NOTE - each note scans from the top  DUSK{d}", .{
+        p.clockAt(.morph).stepsPerSec(clk),
+        p.clockAt(.pitch).stepsPerSec(clk),
+        @as(usize, st.dusk_slot) + 1,
+    }) catch "";
+    c.putStr(x, by, foot[0..@min(foot.len, w -| x)], theme.text_dim, theme.bg);
+}
+
+fn duskHeadCell(
+    c: *TextCanvas,
+    st: *const hud.State,
+    tb: duskm.Table,
+    hrow: u8,
+    hcol: u8,
+    dx: usize,
+    y: usize,
+    wid: usize,
+    text: []const u8,
+    dim: bool,
+) void {
+    const ed = &st.dusk_ed;
+    const on = st.ins_focus == .editor and ed.face == .tables and
+        ed.zone == .head and ed.tab == tb and ed.head_row == hrow and ed.head_col == hcol;
+    // a clock nothing runs (len 0) shows grey values, not the label's
+    // blue (the mixer's s67 rule, the DUST tables' own)
+    const fg = if (on) theme.bg else if (dim) theme.value_off else theme.text;
+    const bg = if (on) theme.accent_pink else theme.bg;
+    c.putRepeat(dx, y, wid, ' ', fg, bg);
+    c.putStr(dx, y, text[0..@min(text.len, wid)], fg, bg);
+}
+
+fn drawDuskHead(
+    c: *TextCanvas,
+    st: *const hud.State,
+    clock: *const duskm.TableClock,
+    tb: duskm.Table,
+    tx: usize,
+    buf: []u8,
+) void {
+    const off = clock.len == 0;
+    // line 0: the RATE and its UNIT, then the direction
+    const rate = std.fmt.bufPrint(buf[0..24], "{d:.0}", .{clock.rate}) catch "?";
+    duskHeadCell(c, st, tb, 0, 0, tx, DTAB_TOP, 4, rate, off);
+    const unit: []const u8 = switch (clock.rate_mode) {
+        .hz => "Hz",
+        .per_tick => "/tk",
+        .per_row => "/rw",
+    };
+    duskHeadCell(c, st, tb, 0, 1, tx + 5, DTAB_TOP, 3, unit, off);
+    const dir: []const u8 = switch (clock.dir) {
+        .fwd => "fwd",
+        .rev => "rev",
+        .pingpong => "png",
+        .random => "rnd",
+    };
+    duskHeadCell(c, st, tb, 0, 2, tx + 9, DTAB_TOP, 3, dir, off);
+
+    // line 1: LEN and the loop it walks
+    const len = std.fmt.bufPrint(buf[24..40], "L{X:0>2}", .{clock.len}) catch "L??";
+    duskHeadCell(c, st, tb, 1, 0, tx, DTAB_TOP + 1, 3, len, off);
+    const la = std.fmt.bufPrint(buf[40..48], "{X:0>2}", .{clock.loopA()}) catch "??";
+    duskHeadCell(c, st, tb, 1, 1, tx + 4, DTAB_TOP + 1, 2, la, off);
+    c.putStr(tx + 6, DTAB_TOP + 1, "-", theme.text_dim, theme.bg);
+    const lb = std.fmt.bufPrint(buf[48..56], "{X:0>2}", .{clock.loopB()}) catch "??";
+    duskHeadCell(c, st, tb, 1, 2, tx + 7, DTAB_TOP + 1, 2, lb, off);
+}
+
+/// One step cell, in its table's own dialect. Past `len` it is the
+/// APPEND row — dots that grow a step when typed into (s80's rule).
+fn drawDuskStep(
+    c: *TextCanvas,
+    st: *const hud.State,
+    p: *const duskm.Patch,
+    tb: duskm.Table,
+    row: u8,
+    dx: usize,
+    y: usize,
+    buf: []u8,
+) void {
+    const ed = &st.dusk_ed;
+    const focused = st.ins_focus == .editor and ed.face == .tables and
+        ed.zone == .fields and ed.tab == tb and ed.row == row;
+    const append = row >= p.clockAt(tb).len;
+    const cols = duskedit.stepCols(tb);
+    // each table's cell layout inside its column, as (offset, width)
+    const lay: [2][2]usize = switch (tb) {
+        .morph => .{ .{ 0, 1 }, .{ 1, 4 } },
+        .pitch => .{ .{ 0, 1 }, .{ 1, 5 } },
+    };
+    var col: u8 = 0;
+    while (col < cols) : (col += 1) {
+        const on = focused and ed.col == col;
+        const fg = if (on) theme.bg else theme.text;
+        const bg = if (on) theme.accent_pink else theme.bg;
+        const wid = lay[col][1];
+        const cx = dx + lay[col][0];
+        if (append or duskStepEmpty(p, tb, row, col)) {
+            // `··` — this step says nothing, and the held value stays
+            // where the table last put it (the hold rule, on screen)
+            c.putRepeat(cx, y, wid, if (on) ' ' else '\u{00B7}', if (on) fg else theme.dots, bg);
+            continue;
+        }
+        const text = duskStepText(p, tb, row, col, buf);
+        c.putRepeat(cx, y, wid, ' ', fg, bg);
+        c.putStr(cx, y, text[0..@min(text.len, wid)], if (on)
+            fg
+        else
+            duskStepColor(tb, col), bg);
+    }
+}
+
+/// Does this cell say NOTHING? (A morph hold's value cell.)
+fn duskStepEmpty(p: *const duskm.Patch, tb: duskm.Table, row: u8, col: u8) bool {
+    return switch (tb) {
+        .morph => p.morph_steps[row].mode == .hold and col == 1,
+        .pitch => false, // every pitch step says something (00 IS the root)
+    };
+}
+
+fn duskStepColor(tb: duskm.Table, col: u8) theme.Rgb {
+    return switch (tb) {
+        .morph => if (col == 0) theme.fx_col else theme.vol_col,
+        .pitch => if (col == 0) theme.fx_col else theme.ins_col,
+    };
+}
+
+fn duskStepText(
+    p: *const duskm.Patch,
+    tb: duskm.Table,
+    row: u8,
+    col: u8,
+    buf: []u8,
+) []const u8 {
+    switch (tb) {
+        .morph => {
+            const s = p.morph_steps[row];
+            if (col == 0) return switch (s.mode) {
+                .hold => "-",
+                .absolute => "=",
+                .delta => "+",
+            };
+            return std.fmt.bufPrint(buf, "{d}", .{s.value}) catch "?";
+        },
+        .pitch => {
+            const s = p.pitch_steps[row];
+            if (col == 0) return switch (s.mode) {
+                .rel_semitone => "+",
+                .abs_note => "=",
+                .detune_cents => "~",
+                .glide_to => ">",
+            };
+            return std.fmt.bufPrint(buf, "{d}", .{s.value}) catch "?";
+        },
+    }
 }
 
 /// The value-default patch every VOICE cell is compared against (s92):

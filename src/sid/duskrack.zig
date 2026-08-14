@@ -10,7 +10,10 @@
 //! frames into DUSK-OWNED f32 storage in the DEVICE-STOPPED cycle
 //! (`buildSets`), the reSID-FIR precedent: nothing allocates near the
 //! audio thread, and a swap can only happen while it is not running.
-//! Mips (XIV.b) will ride the same road.
+//! XIV.b: the same road now also builds each set's MIP CHAIN — level 0
+//! verbatim, then band-limited halvings (`dusk.buildMips`) — so a high
+//! note reads frames that fit under Nyquist and `alias: raw` still has
+//! the untouched level 0 to point at.
 //!
 //! WHERE IT RENDERS. Inside the player's spans, exactly like DUST
 //! (`dusk_render_fn` beside `dust_render_fn`), so a note dispatched at a
@@ -79,15 +82,21 @@ pub const DuskRack = struct {
 
     /// The built-in morph table, generated on first need (device-stopped
     /// road — it allocates). Deterministic: a pure function of nothing.
+    /// XIV.b: its mips ride the same half-band chain as every S##'s —
+    /// one code path, and the built-in stays clean at any pitch.
     fn builtinSet(self: *DuskRack) dusk.FrameSet {
+        const levels = dusk.mipLevels(dusk.BUILTIN_FLEN);
         if (self.builtin.len == 0) {
-            self.builtin = self.a.alloc(f32, dusk.BUILTIN_FRAMES * dusk.BUILTIN_FLEN) catch return .{};
+            const total = dusk.mipTotalLen(dusk.BUILTIN_FRAMES, dusk.BUILTIN_FLEN, levels);
+            self.builtin = self.a.alloc(f32, total) catch return .{};
             dusk.fillBuiltin(self.builtin);
+            dusk.buildMips(self.builtin, dusk.BUILTIN_FRAMES, dusk.BUILTIN_FLEN, levels);
         }
         return .{
             .data = self.builtin,
             .frame_len = dusk.BUILTIN_FLEN,
             .frames = dusk.BUILTIN_FRAMES,
+            .levels = levels,
         };
     }
 
@@ -116,17 +125,20 @@ pub const DuskRack = struct {
             const flen = @as(u32, std.math.clamp(p.frame_len, dusk.FRAME_LEN_MIN, dusk.FRAME_LEN_MAX));
             const frames = smp.length / flen; // floored; the tail is ignored
             if (frames == 0) continue;
-            const total = @as(usize, frames) * flen;
+            // XIV.b: level 0 at the head, the band-limited mips behind it
+            const levels = dusk.mipLevels(flen);
+            const total = dusk.mipTotalLen(frames, flen, levels);
             const buf = self.a.alloc(f32, total) catch continue;
             const ch = @max(@as(usize, smp.channels), 1);
-            for (buf, 0..) |*v, k| {
+            for (buf[0 .. @as(usize, frames) * flen], 0..) |*v, k| {
                 // mono-ize on the way in: frames are waveforms, not mixes
                 var acc: i32 = 0;
                 for (0..ch) |c| acc += smp.data[k * ch + c];
                 v.* = @as(f32, @floatFromInt(acc)) / (32768.0 * @as(f32, @floatFromInt(ch)));
             }
+            dusk.buildMips(buf, frames, flen, levels);
             self.storage[i] = buf;
-            self.sets[i] = .{ .data = buf, .frame_len = flen, .frames = frames };
+            self.sets[i] = .{ .data = buf, .frame_len = flen, .frames = frames, .levels = levels };
         }
         // the old descriptors may be freed: no instance survives a rebuild
         for (&self.slots) |*s| s.silence();
@@ -274,9 +286,17 @@ test "duskrack: buildSets converts an S## (mono-ized, floored, tail dropped)" {
     try t.expectEqual(@as(u32, 2), set.frames); // floored, the tail dropped
     for (set.data) |v| try t.expectEqual(@as(f32, 0), v); // L+R averaged
 
-    // K02 stays on the BUILT-IN (sample $00): the saw-solo law's floor
+    // K02 stays on the BUILT-IN (sample $00): the saw-solo law's floor —
+    // and XIV.b gives it the full mip chain (512 halves to 16)
     try t.expect(rack.sets[1].ok());
     try t.expectEqual(@as(u32, dusk.BUILTIN_FLEN), rack.sets[1].frame_len);
+    try t.expectEqual(dusk.mipLevels(dusk.BUILTIN_FLEN), rack.sets[1].levels);
+    try t.expectEqual(
+        dusk.mipTotalLen(dusk.BUILTIN_FRAMES, dusk.BUILTIN_FLEN, rack.sets[1].levels),
+        rack.builtin.len,
+    );
+    // an 8-sample frame is under the mip floor: level 0 only, unchanged
+    try t.expectEqual(@as(u8, 1), rack.sets[0].levels);
 
     // an S## the bank does not have renders SILENCE, not a crash
     bank[2].sample = 9;

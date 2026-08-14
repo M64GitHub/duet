@@ -8898,6 +8898,50 @@ fn duskTarget(sess: *Session, st: *const hud.State) ?*duskm.Patch {
     return &sess.dusk_bank[ki];
 }
 
+/// XIV.b — a DUSK table's whole image (clock + steps) and one step's
+/// bytes, for the structural undo records (dust's convention, one bank
+/// over; in-process only).
+fn duskTableImage(p: *const duskm.Patch, tb: duskm.Table, buf: []u8) []const u8 {
+    const clock = std.mem.asBytes(p.clockAt(tb));
+    const steps: []const u8 = switch (tb) {
+        .morph => std.mem.sliceAsBytes(p.morph_steps[0..]),
+        .pitch => std.mem.sliceAsBytes(p.pitch_steps[0..]),
+    };
+    if (clock.len + steps.len > buf.len) return "";
+    @memcpy(buf[0..clock.len], clock);
+    @memcpy(buf[clock.len..][0..steps.len], steps);
+    return buf[0 .. clock.len + steps.len];
+}
+
+fn duskTableRestore(p: *duskm.Patch, tb: duskm.Table, img: []const u8) void {
+    const clock = std.mem.asBytes(p.clockOf(tb));
+    const steps: []u8 = switch (tb) {
+        .morph => std.mem.sliceAsBytes(p.morph_steps[0..]),
+        .pitch => std.mem.sliceAsBytes(p.pitch_steps[0..]),
+    };
+    if (img.len != clock.len + steps.len) return;
+    @memcpy(clock, img[0..clock.len]);
+    @memcpy(steps, img[clock.len..]);
+}
+
+fn duskStepImage(p: *const duskm.Patch, tb: duskm.Table, row: u8) []const u8 {
+    if (row >= duskm.TABLE_LEN) return "";
+    return switch (tb) {
+        .morph => std.mem.asBytes(&p.morph_steps[row]),
+        .pitch => std.mem.asBytes(&p.pitch_steps[row]),
+    };
+}
+
+fn duskStepRestore(p: *duskm.Patch, tb: duskm.Table, row: u8, img: []const u8) void {
+    if (row >= duskm.TABLE_LEN) return;
+    const dst: []u8 = switch (tb) {
+        .morph => std.mem.asBytes(&p.morph_steps[row]),
+        .pitch => std.mem.asBytes(&p.pitch_steps[row]),
+    };
+    if (img.len != dst.len) return;
+    @memcpy(dst, img);
+}
+
 /// A table's whole image — the clock followed by its steps — for the
 /// structural records. The bytes are the structs verbatim (in-process
 /// only, the `RackDel.obj` convention).
@@ -9344,6 +9388,8 @@ fn duskApply(sess: *Session, st: *hud.State, out: *const duskm.Patch, what: dusk
         return false;
     }
     const sc = undo.Scope{ .dusk = @intCast(ki) };
+    var before_buf: [1024]u8 = undefined;
+    var after_buf: [1024]u8 = undefined;
     switch (what) {
         .name => {
             sess.undo.push(
@@ -9368,6 +9414,58 @@ fn duskApply(sess: *Session, st: *hud.State, out: *const duskm.Patch, what: dusk
             sess.dirty = true;
             st.dirty = true;
             return duskedit.structural(f);
+        },
+        // XIV.b — the tables, dust's three record shapes one bank over.
+        // All LIVE: the per-instance scanners read the bank every span,
+        // so no rebuild follows a table edit.
+        .clock => |tb| {
+            const b = std.mem.asBytes(live.clockAt(tb));
+            @memcpy(before_buf[0..b.len], b);
+            const a = std.mem.asBytes(out.clockAt(tb));
+            @memcpy(after_buf[0..a.len], a);
+            sess.undo.push(
+                sc,
+                .{ .du_clock = @intFromEnum(tb) },
+                .{ .blob = before_buf[0..b.len] },
+                .{ .blob = after_buf[0..a.len] },
+                undoRun(st),
+            );
+            live.clockOf(tb).* = out.clockAt(tb).*;
+            sess.dirty = true;
+            st.dirty = true;
+            return false;
+        },
+        .step => |sp| {
+            const b = duskStepImage(live, sp.tab, sp.row);
+            @memcpy(before_buf[0..b.len], b);
+            const a = duskStepImage(out, sp.tab, sp.row);
+            @memcpy(after_buf[0..a.len], a);
+            sess.undo.push(
+                sc,
+                .{ .du_step = .{ .tab = @intFromEnum(sp.tab), .row = sp.row } },
+                .{ .blob = before_buf[0..b.len] },
+                .{ .blob = after_buf[0..a.len] },
+                undoRun(st),
+            );
+            duskStepRestore(live, sp.tab, sp.row, a);
+            sess.dirty = true;
+            st.dirty = true;
+            return false;
+        },
+        .table => |tb| {
+            const b = duskTableImage(live, tb, &before_buf);
+            const a = duskTableImage(out, tb, &after_buf);
+            sess.undo.push(
+                sc,
+                .{ .du_table = @intFromEnum(tb) },
+                .{ .blob = b },
+                .{ .blob = a },
+                undoRun(st),
+            );
+            duskTableRestore(live, tb, a);
+            sess.dirty = true;
+            st.dirty = true;
+            return false;
         },
     }
 }
@@ -9443,6 +9541,18 @@ fn duskEditChar(
         } else st.setStatus("the DUSK slots are 1-8");
         return true;
     }
+    // 'f' follows the playhead on the cursor's column (the XIII.b
+    // glance, one bank over) — nothing saves it, nothing records it
+    if ((ch == 'f' or ch == 'F') and st.dusk_ed.face == .tables and
+        st.dusk_ed.zone != .strip and st.dusk_ed.zone != .syn)
+    {
+        _ = duskedit.command(&st.dusk_ed, patch, &dusk_scratch, .toggle_follow);
+        st.setStatus(if (st.dusk_ed.follow)
+            "FOLLOW on - the table scrolls with the newest note's own playhead"
+        else
+            "FOLLOW off");
+        return true;
+    }
     if (ch == ' ') {
         duskTestNote(sess, st, jam_hold);
         return true;
@@ -9464,14 +9574,14 @@ fn duskEditNav(
     const patch = duskTarget(sess, st) orelse return false;
     switch (k.type) {
         .Escape => st.ins_focus = .rack,
-        .Left => if (!duskedit.moveHoriz(&st.dusk_ed, -1)) {
+        .Left => if (!duskedit.moveHoriz(&st.dusk_ed, patch, -1)) {
             st.ins_focus = .rack;
         },
-        .Right => _ = duskedit.moveHoriz(&st.dusk_ed, 1),
-        .Up => if (!duskedit.moveVert(&st.dusk_ed, -1)) {
+        .Right => _ = duskedit.moveHoriz(&st.dusk_ed, patch, 1),
+        .Up => if (!duskedit.moveVert(&st.dusk_ed, patch, -1)) {
             st.ins_focus = .rack;
         },
-        .Down => _ = duskedit.moveVert(&st.dusk_ed, 1),
+        .Down => _ = duskedit.moveVert(&st.dusk_ed, patch, 1),
         // LSDJ everywhere; on the strip SHIFT+LEFT/RIGHT is THE SLOT
         // SELECTOR itself (the DUST rule, one bank over)
         .ShiftLeft => {
@@ -9488,14 +9598,23 @@ fn duskEditNav(
         .ShiftDown => return duskAct(allocator, sess, st, engine, rig, sid_ok, audio_ok, &dusk_scratch, duskedit.nudge(&st.dusk_ed, patch, &dusk_scratch, -1, true)),
         .Enter => {
             if (st.dusk_ed.zone == .strip or st.dusk_ed.zone == .syn) {
-                _ = duskedit.moveVert(&st.dusk_ed, 1); // step into the face
+                _ = duskedit.moveVert(&st.dusk_ed, patch, 1); // step into the face
                 return true;
             }
-            return false;
+            // s80's sentence, one editor over: ENTER inserts BELOW
+            return duskAct(allocator, sess, st, engine, rig, sid_ok, audio_ok, &dusk_scratch, duskedit.command(&st.dusk_ed, patch, &dusk_scratch, .insert_below));
         },
-        .Backspace => return duskAct(allocator, sess, st, engine, rig, sid_ok, audio_ok, &dusk_scratch, duskedit.backspace(&st.dusk_ed, patch, &dusk_scratch)),
+        // ... SHIFT+BACKSPACE inserts ABOVE, BACKSPACE deletes. (There
+        // is no ShiftBackspace KeyType — the flag rides the plain one.)
+        .Backspace, .Delete => return duskAct(allocator, sess, st, engine, rig, sid_ok, audio_ok, &dusk_scratch, duskedit.command(
+            &st.dusk_ed,
+            patch,
+            &dusk_scratch,
+            if (k.shift and k.type == .Backspace) .insert_above else .backspace,
+        )),
         .Home => {
             st.dusk_ed.cur = 0;
+            st.dusk_ed.row = 0;
             duskedit.refocus(&st.dusk_ed, patch);
         },
         else => return false,
@@ -11648,6 +11767,49 @@ fn applyUndoRecord(
                     patch.setName(bytes);
                     st.dusk_ed.name_len = @intCast(patch.nameTrim().len);
                 },
+                // XIV.b — the tables, restored whole into the LIVE bank
+                // (the per-instance scanners re-read it every span, so
+                // no cycle follows); the cursor walks to what moved.
+                .du_clock => |tbi| {
+                    const bytes = switch (v) {
+                        .blob => |b| b,
+                        else => return,
+                    };
+                    if (tbi >= duskm.TABLES) return;
+                    const tb: duskm.Table = @enumFromInt(@as(u1, @intCast(tbi)));
+                    const dst = std.mem.asBytes(patch.clockOf(tb));
+                    if (bytes.len != dst.len) return;
+                    @memcpy(dst, bytes);
+                    st.dusk_ed.face = .tables;
+                    st.dusk_ed.tab = tb;
+                    st.dusk_ed.zone = .head;
+                },
+                .du_step => |sp| {
+                    const bytes = switch (v) {
+                        .blob => |b| b,
+                        else => return,
+                    };
+                    if (sp.tab >= duskm.TABLES) return;
+                    const tb: duskm.Table = @enumFromInt(@as(u1, @intCast(sp.tab)));
+                    duskStepRestore(patch, tb, sp.row, bytes);
+                    st.dusk_ed.face = .tables;
+                    st.dusk_ed.tab = tb;
+                    st.dusk_ed.zone = .fields;
+                    st.dusk_ed.row = sp.row;
+                },
+                .du_table => |tbi| {
+                    const bytes = switch (v) {
+                        .blob => |b| b,
+                        else => return,
+                    };
+                    if (tbi >= duskm.TABLES) return;
+                    const tb: duskm.Table = @enumFromInt(@as(u1, @intCast(tbi)));
+                    duskTableRestore(patch, tb, bytes);
+                    st.dusk_ed.face = .tables;
+                    st.dusk_ed.tab = tb;
+                    st.dusk_ed.zone = .fields;
+                    st.dusk_ed.row = @min(st.dusk_ed.row, duskedit.appendRow(patch, tb));
+                },
                 else => return,
             }
             st.dirty = true;
@@ -11802,7 +11964,7 @@ fn undoStep(
         // a GROUP is named by its LAST store — smpedit lands the loop
         // window first and the switch that arms it last, and the switch
         // is what the user thinks they did
-        hud.undoWhere(recs[recs.len - 1].addr, &abuf),
+        hud.undoWhereIn(scope, recs[recs.len - 1].addr, &abuf),
         left,
     }) catch verb);
 }
@@ -15219,10 +15381,23 @@ fn syncDuskToState(st: *hud.State, sess: *const Session) void {
         }
     }
     st.dusk_live = 0;
+    st.dusk_scan = @splat(null);
     const rack = sess.dusk orelse return;
     const slot = st.dusk_slot;
     if (slot >= sidrig.MAX_DUSK or !rack.on[slot]) return;
     st.dusk_live = rack.slots[slot].live_pub.load(.monotonic);
+    // XIV.b — the TABLES face's playheads: where the NEWEST live note's
+    // scanners stand (the Resolution-panel law, one bank over)
+    for (0..duskm.TABLES) |i| {
+        const tb: duskm.Table = @enumFromInt(@as(u1, @intCast(i)));
+        st.dusk_scan[i] = rack.slots[slot].scanPos(tb);
+    }
+    // FOLLOW (off by default): the cursor's own column rides the
+    // newest note's playhead
+    if (st.dusk_ed.follow and st.dusk_ed.face == .tables) {
+        const i = @intFromEnum(st.dusk_ed.tab);
+        if (st.dusk_scan[i]) |pos| st.dusk_ed.row = pos;
+    }
 }
 
 /// THE EXPORT'S CHANNEL LIST: every LIVE chip's three voices in
@@ -19759,6 +19934,14 @@ fn runSession(
                     // each of the four viewports follows its own row
                     dustedit.clamp(&st.dust_ed, patch);
                     insview.dustScrollFollow(&st.dust_ed, patch, &st, rows);
+                } else if (duskTarget(sess, &st)) |patch| {
+                    // XIV.b: the K## faces joined the chain the day
+                    // their tables could shrink under ^Z — and joining
+                    // it is also what lets the editor HOLD focus (the
+                    // s83 twin: the chain's else hands every editor it
+                    // does not know back to the list, forever)
+                    duskedit.clamp(&st.dusk_ed, patch);
+                    insview.duskScrollFollow(&st.dusk_ed, patch, rows);
                 } else st.ins_focus = .rack;
             }
         }

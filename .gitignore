@@ -6,6 +6,9 @@ zig-out/
 # README screenshots ship with the docs — stray renders stay ignored.
 !assets/*.png
 *.wav
+# the 40 Polyend wavetables (~40 MB) are m64's working material, kept
+# OUT of the repo by his s94 ruling — corpus tests use tiny mkit tables
+tests/corpus/samples/wavetables/
 .oracle-build/
 __pycache__/
 # session tooling worktrees (Claude Code), never sources

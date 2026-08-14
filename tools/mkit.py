@@ -574,6 +574,62 @@ def dusk_first(path):
     print(f"wrote {path} ({n} bytes)")
 
 
+def dusk_tables(path):
+    """XIV.b THE MORPH TABLE + MIPS: the letter's corpus file — four
+    slots, one new fact each, audible in one listen.
+
+    DUSK1 (channel 41, K01 TIDES) holds two long pads whose MORPH TABLE
+    sweeps the built-in saw>pulse>sine axis at 2 rows/step, pingpong —
+    and because DUSK's scanners run PER NOTE INSTANCE, the second pad
+    restarts the sweep from the top while the first one's tail is still
+    finishing its own. DUSK2 (channel 42, K02 ARPWAVE) plays quarter
+    notes through a 0/+3/+7 PITCH TABLE at 25 Hz — the C64 arp idiom on
+    a wavetable. DUSK3 (channel 43, K03 RISER) plays a bass whose
+    one-step pitch table is a GLIDE_TO +12 parked on itself: every note
+    is a 500 ms portamento rise that LANDS (the continue-guard, not the
+    Zeno restart). DUSK4 (channel 44, K04 GRIT) runs a high line with
+    `alias = raw` — the unfiltered read, fizzing on purpose, which is
+    exactly the sound `clean` (everyone else here) no longer makes.
+
+    The `.zon` (tests/corpus/dusk/dusk-tables.zon) is v5: a pre-XIV.b
+    build REFUSES it by version (A40's gate — the refusal IS the A/B).
+
+    Play with:  duet tests/corpus/dusk/dusk-tables.zon
+    """
+    s = Song("xiv.b dusk tables", speed=6, tempo=125)
+    p = s.pattern(rows=32)
+    DUSK1, DUSK2, DUSK3, DUSK4 = 40, 41, 42, 43  # THE FIXED HOME, 0-based
+
+    # the morphing pads: the second starts under the first one's tail,
+    # and each runs the morph table from ITS OWN top
+    p.set(0, DUSK1, note="C-3", ins=1)
+    p.set(14, DUSK1, note="===")
+    p.set(16, DUSK1, note="F-3", ins=1)
+    p.set(28, DUSK1, note="===")
+
+    # the arp: quarter notes, the pitch table chords each one
+    for i, n in enumerate(["C-4", "D#4", "G-4", "C-5", "A#4", "G-4"]):
+        p.set(i * 4, DUSK2, note=n, ins=2)
+    p.set(26, DUSK2, note="===")
+
+    # the risers: every note glides +12 semitones across 500 ms
+    p.set(4, DUSK3, note="C-2", ins=3)
+    p.set(12, DUSK3, note="D#2", ins=3)
+    p.set(20, DUSK3, note="F-2", ins=3)
+    p.set(27, DUSK3, note="===")
+
+    # the raw line: high enough that level 0 audibly folds — the choice
+    p.set(8, DUSK4, note="C-6", ins=4)
+    p.set(10, DUSK4, note="E-6", ins=4)
+    p.set(12, DUSK4, note="G-6", ins=4)
+    p.set(14, DUSK4, note="C-7", ins=4)
+    p.set(16, DUSK4, note="===")
+
+    s.orders = [0]
+    n = s.write(path)
+    print(f"wrote {path} ({n} bytes)")
+
+
 def dust_topos(path):
     """XIII.d THE TOPOLOGIES: three DUST slots, one topology each, so the
     letter is audible in one listen.
@@ -1442,6 +1498,9 @@ def main():
         return
     if len(sys.argv) == 3 and sys.argv[1] == "dusk-first":
         dusk_first(sys.argv[2])
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "dusk-tables":
+        dusk_tables(sys.argv[2])
         return
     if len(sys.argv) == 3 and sys.argv[1] == "dust-topos":
         dust_topos(sys.argv[2])
