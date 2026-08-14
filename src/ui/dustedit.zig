@@ -758,7 +758,13 @@ pub fn clampLfoRate(v: f32, mode: dust.RateMode) f32 {
 
 // ------------------------------------------------------------- the cursor
 
-pub const Zone = enum { strip, head, steps };
+/// `.syn` is THE SLOT SELECTOR's chip at the strip row's right end
+/// (s92, m64: *"I can not reach the instance switcher with the
+/// cursor"*) — a stop of its own, one RIGHT past the last face, the
+/// subtune picker's idiom. The slot it picks is VIEW state
+/// (`hud.State.dust_slot`), so the reducer only owns the cursor; the
+/// caller owns the switch.
+pub const Zone = enum { strip, syn, head, steps };
 
 pub const Editor = struct {
     face: Face = .voice,
@@ -843,8 +849,8 @@ pub fn appendRow(p: *const Patch, tb: Table) u8 {
 pub fn moveVert(ed: *Editor, p: *const Patch, dy: i8) bool {
     ed.typing = false;
     ed.digits = 0;
-    if (ed.zone == .strip) {
-        if (dy < 0) return false; // UP off the strip: back to the rack
+    if (ed.zone == .strip or ed.zone == .syn) {
+        if (dy < 0) return false; // UP off the strip row: back to the rack
         ed.zone = if (ed.face == .tables) .head else .steps;
         return true;
     }
@@ -930,15 +936,25 @@ pub fn moveVert(ed: *Editor, p: *const Patch, dy: i8) bool {
 pub fn moveHoriz(ed: *Editor, p: *const Patch, dx: i8) bool {
     ed.typing = false;
     ed.digits = 0;
+    if (ed.zone == .syn) {
+        // the chip: LEFT walks back onto the faces, the right edge holds
+        if (dx < 0) ed.zone = .strip;
+        return true;
+    }
     if (ed.zone == .strip) {
         // the strip's own LEFT/RIGHT turns the PAGE — the I## selector's
         // CLAMP, not a wrap (s92, m64's ask): LEFT off the first face
         // leaves for the patches list, the same left edge every face
         // body already has, so walking left always LANDS somewhere.
+        // RIGHT past the LAST face steps onto THE SLOT SELECTOR's chip.
         const n: i32 = @intCast(N_FACES);
         const i: i32 = @intFromEnum(ed.face) + dx;
         if (i < 0) return false;
-        ed.face = @enumFromInt(@as(u2, @intCast(@min(i, n - 1))));
+        if (i >= n) {
+            ed.zone = .syn;
+            return true;
+        }
+        ed.face = @enumFromInt(@as(u2, @intCast(i)));
         clamp(ed, p);
         return true;
     }
@@ -1043,7 +1059,7 @@ fn clampTo(v: i32, s: Slot) i32 {
 /// patch to store.
 pub fn key(ed: *Editor, p: *const Patch, out: *Patch, ch: u8) Action {
     out.* = p.*;
-    if (ed.zone == .strip) return .pass;
+    if (ed.zone == .strip or ed.zone == .syn) return .pass;
     if (ed.face == .macro) return macroKey(ed, p, out, ch);
     if (ed.face == .mod) return modKey(ed, p, out, ch);
     if (ed.face == .voice) return voiceKey(ed, p, out, ch);
@@ -1594,7 +1610,7 @@ fn filterKey(ed: *Editor, p: *const Patch, out: *Patch, ch: u8, grew: bool) bool
 /// step first — s80's rule).
 pub fn nudge(ed: *Editor, p: *const Patch, out: *Patch, delta: i32, coarse: bool) Action {
     out.* = p.*;
-    if (ed.zone == .strip) return .pass;
+    if (ed.zone == .strip or ed.zone == .syn) return .pass;
     ed.typing = false;
     ed.digits = 0;
     if (ed.face == .macro) return macroNudge(ed, p, out, delta, coarse);
@@ -1752,7 +1768,7 @@ pub const Cmd = enum { insert_below, insert_above, delete, backspace, clear, tog
 
 pub fn command(ed: *Editor, p: *const Patch, out: *Patch, cmd: Cmd) Action {
     out.* = p.*;
-    if (ed.zone == .strip) return .pass;
+    if (ed.zone == .strip or ed.zone == .syn) return .pass;
     if (ed.face == .macro) {
         const row = @min(ed.mac_row, MACRO_ROWS - 1);
         const col = @min(ed.mac_col, MACRO_COLS - 1);
@@ -1907,6 +1923,8 @@ pub fn describe(p: *const Patch, ed: *const Editor, buf: []u8) []const u8 {
         return std.fmt.bufPrint(buf, "{s} - LEFT/RIGHT face, SHIFT+LEFT/RIGHT SYN slot", .{
             ed.face.label(),
         }) catch "the face selector";
+    if (ed.zone == .syn)
+        return "the SYN slot - SHIFT+LEFT/RIGHT picks the armed one";
     if (ed.face == .mod) return describeMod(p, ed, buf);
     if (ed.face == .macro) return describeMacro(p, ed, buf);
     if (ed.face == .voice) return describeField(p, slotOf(ed.cur).f, buf);
@@ -2151,7 +2169,7 @@ pub fn lfoRateText(l: *const dust.Lfo, buf: []u8) []const u8 {
 pub const Pick = enum { src, dst };
 
 pub fn pickAt(ed: *const Editor) ?Pick {
-    if (ed.zone == .strip) return null;
+    if (ed.zone == .strip or ed.zone == .syn) return null;
     // XIII.e — the MACRO face addresses the SAME vocabulary, so it
     // opens the same list: a binding is a route the pattern turns.
     if (ed.face == .macro) {
@@ -2321,9 +2339,23 @@ test "dustedit: the faces, and the strip is a cursor stop" {
     try t.expectEqual(Face.voice, ed.face);
     try t.expect(!moveHoriz(&ed, &p, -1));
     try t.expectEqual(Face.voice, ed.face);
-    // ... and the right end holds instead of wrapping
+    // ... and one RIGHT past the LAST face lands on THE SLOT
+    // SELECTOR's chip — a stop of its own (s92, m64: "I can not reach
+    // the instance switcher with the cursor"); its right edge holds,
+    // UP leaves for the rack, LEFT walks back without turning the page
     for (0..5) |_| _ = moveHoriz(&ed, &p, 1);
     try t.expectEqual(Face.macro, ed.face);
+    try t.expectEqual(Zone.syn, ed.zone);
+    try t.expect(!moveVert(&ed, &p, -1));
+    try t.expectEqual(Zone.syn, ed.zone);
+    _ = moveHoriz(&ed, &p, -1);
+    try t.expectEqual(Zone.strip, ed.zone);
+    try t.expectEqual(Face.macro, ed.face);
+    // DOWN from the chip steps into the face like the strip does
+    ed.zone = .syn;
+    try t.expect(moveVert(&ed, &p, 1));
+    try t.expectEqual(Zone.steps, ed.zone);
+    ed.zone = .strip;
     ed.face = .voice;
     // ... and as of XIII.e every one of the four is BUILT: nothing on
     // this strip is a card that names a letter any more
@@ -2638,6 +2670,11 @@ test "dustedit: every cursor stop explains itself" {
     ed.mac_row = 1; // M01, bound to the cutoff above
     ed.mac_col = @intFromEnum(MacroCol.max);
     try t.expect(std.mem.indexOf(u8, describe(&p, &ed, &buf), "cutoff units") != null);
+    // ... and the two strip-row stops (s92: the chip is a stop too)
+    ed.zone = .strip;
+    try t.expect(describe(&p, &ed, &buf).len > 10);
+    ed.zone = .syn;
+    try t.expect(std.mem.indexOf(u8, describe(&p, &ed, &buf), "SYN slot") != null);
 }
 
 test "dustedit: the MOD face is one stacked page - 4 LFOs, 2 envs, 8 routes" {

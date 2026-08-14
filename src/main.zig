@@ -8947,10 +8947,25 @@ fn dustEditChar(
         insKillNotes(sess, st, rig, player_inst, jam_hold);
         return true;
     }
+    // THE CHIP TAKES ITS NUMBER TYPED (s92 — typed input follows the
+    // display, and the chip reads decimal 1..4): a digit picks that
+    // slot if it is armed; one that names nothing is CONSUMED with the
+    // reason, because a digit that returns false lands in the jam.
+    if (st.dust_ed.zone == .syn and ch >= '0' and ch <= '9') {
+        var sbuf: [96]u8 = undefined;
+        const n: usize = ch - '0';
+        if (n >= 1 and n <= sidrig.MAX_DUST) {
+            if (st.rig.dustOn(n - 1)) {
+                dustSlotSet(sess, st, n - 1);
+            } else st.setStatus(std.fmt.bufPrint(&sbuf, "SYN{d} is parked - " ++
+                "SETUP on the project page arms it", .{n}) catch "parked");
+        } else st.setStatus("the SYN slots are 1-4");
+        return true;
+    }
     // 'f' follows the playhead on the cursor's column (§6.2), and it is
     // a GLANCE — nothing saves it and nothing records it
     if ((ch == 'f' or ch == 'F') and st.dust_ed.face == .tables and
-        st.dust_ed.zone != .strip)
+        st.dust_ed.zone != .strip and st.dust_ed.zone != .syn)
     {
         _ = dustedit.command(&st.dust_ed, patch, &dust_scratch, .toggle_follow);
         st.setStatus(if (st.dust_ed.follow)
@@ -8984,20 +8999,23 @@ fn dustEditNav(sess: *Session, st: *hud.State, k: anytype) bool {
         },
         .Down => _ = dustedit.moveVert(&st.dust_ed, patch, 1),
         // LSDJ EVERYWHERE (m64): fine on LEFT/RIGHT, coarse on UP/DOWN
-        // — except on the STRIP, where the value under SHIFT+LEFT/RIGHT
-        // is THE SLOT SELECTOR itself (s92, §6.1's chip)
+        // — except on the STRIP ROW, where the value under
+        // SHIFT+LEFT/RIGHT is THE SLOT SELECTOR itself (s92, §6.1's
+        // chip; `.syn` is the chip stood on, `.strip` the speed road)
         .ShiftLeft => {
-            if (st.dust_ed.zone == .strip) return dustSlotStep(sess, st, -1);
+            if (st.dust_ed.zone == .strip or st.dust_ed.zone == .syn)
+                return dustSlotStep(sess, st, -1);
             return dustAct(sess, st, &dust_scratch, dustedit.nudge(&st.dust_ed, patch, &dust_scratch, -1, false));
         },
         .ShiftRight => {
-            if (st.dust_ed.zone == .strip) return dustSlotStep(sess, st, 1);
+            if (st.dust_ed.zone == .strip or st.dust_ed.zone == .syn)
+                return dustSlotStep(sess, st, 1);
             return dustAct(sess, st, &dust_scratch, dustedit.nudge(&st.dust_ed, patch, &dust_scratch, 1, false));
         },
         .ShiftUp => return dustAct(sess, st, &dust_scratch, dustedit.nudge(&st.dust_ed, patch, &dust_scratch, 1, true)),
         .ShiftDown => return dustAct(sess, st, &dust_scratch, dustedit.nudge(&st.dust_ed, patch, &dust_scratch, -1, true)),
         .Enter => {
-            if (st.dust_ed.zone == .strip) {
+            if (st.dust_ed.zone == .strip or st.dust_ed.zone == .syn) {
                 _ = dustedit.moveVert(&st.dust_ed, patch, 1); // step into the face
                 return true;
             }
@@ -9058,8 +9076,17 @@ fn dustSlotStep(sess: *Session, st: *hud.State, dir: i32) bool {
             }) catch "the end of the armed slots");
         return true;
     }
-    st.dust_slot = @intCast(next);
-    const pi: usize = @min(st.rig.dust[@intCast(next)].patch, dustm.PATCHES - 1);
+    dustSlotSet(sess, st, @intCast(next));
+    return true;
+}
+
+/// Land the selector on an ARMED slot: the faces follow to the patch
+/// it plays, the receipt names both. Shared by the SHIFT+arrows walk
+/// and the chip's own typed digit (s92).
+fn dustSlotSet(sess: *Session, st: *hud.State, slot: usize) void {
+    var sbuf: [96]u8 = undefined;
+    st.dust_slot = @intCast(slot);
+    const pi: usize = @min(st.rig.dust[slot].patch, dustm.PATCHES - 1);
     if (st.secExists(.dust)) st.selectSlot(st.secBase(.dust) + pi);
     st.ins_focus = .editor; // the faces stay under the cursor
     const nm = sess.dust_bank[pi].nameTrim();
@@ -9069,7 +9096,6 @@ fn dustSlotStep(sess: *Session, st: *hud.State, dir: i32) bool {
         @as([]const u8, if (nm.len > 0) " " else ""),
         nm,
     }) catch "the SYN slot");
-    return true;
 }
 
 /// SPACE on the D## editor: play the patch ON THE SELECTED SLOT. There
@@ -17616,7 +17642,8 @@ fn runSession(
                     if (st.page() == .instruments and
                         (st.ins_focus == .rack or
                             (st.itiSel() != null and st.iti_ed.on_strip) or
-                            (st.dustSelIdx() != null and st.dust_ed.zone == .strip)) and
+                            (st.dustSelIdx() != null and
+                                (st.dust_ed.zone == .strip or st.dust_ed.zone == .syn))) and
                         k.type == .Char and
                         (st.ins_sel < st.insCount() or st.dustSelIdx() != null) and
                         k.sequence.len > 0 and

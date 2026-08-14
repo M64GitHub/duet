@@ -647,6 +647,8 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     const foot = if (st.ins_focus == .editor and st.dustSelIdx() != null)
         (if (st.dust_ed.zone == .strip)
             "LEFT/RIGHT turn the face  DOWN edits  ESC back"
+        else if (st.dust_ed.zone == .syn)
+            "SHIFT+LEFT/RIGHT pick the slot  DOWN edits  ESC back"
         else if (st.dust_ed.face == .tables)
             "arrows  digits type  SH+arrows nudge  ENTER +step  BKSP -step  f follow"
         else
@@ -2050,11 +2052,17 @@ fn drawDustDetail(c: *TextCanvas, st: *const hud.State, di: usize, w: usize) voi
         cx += tag.len + 2;
         c.putStr(cx, DUST_STRIP_Y, "SYN", theme.chan_hdr, theme.bg);
         cx += 4;
-        const sfg = if (st.rig.dustCount() > 1) theme.accent_hot else theme.text_dim;
-        c.putRepeat(cx, DUST_STRIP_Y, chip_w, ' ', sfg, theme.bg);
-        c.put(cx, DUST_STRIP_Y, '\u{25c0}', sfg, theme.bg); // putStr is byte-wise:
-        c.putStr(cx + 2, DUST_STRIP_Y, pick, sfg, theme.bg); // codepoints go
-        c.put(cx + 2 + pick.len + 1, DUST_STRIP_Y, '\u{25b6}', sfg, theme.bg); // through put()
+        // a cursor STOP of its own (s92): one RIGHT past the last face
+        // — lit exactly like the subtune picker's chip when stood on
+        const on_chip = st.ins_focus == .editor and ed.zone == .syn;
+        const sfg = if (on_chip)
+            theme.cursor_fg
+        else if (st.rig.dustCount() > 1) theme.accent_hot else theme.text_dim;
+        const sbg = if (on_chip) theme.cursor_bg else theme.bg;
+        c.putRepeat(cx, DUST_STRIP_Y, chip_w, ' ', sfg, sbg);
+        c.put(cx, DUST_STRIP_Y, '\u{25c0}', sfg, sbg); // putStr is byte-wise:
+        c.putStr(cx + 2, DUST_STRIP_Y, pick, sfg, sbg); // codepoints go
+        c.put(cx + 2 + pick.len + 1, DUST_STRIP_Y, '\u{25b6}', sfg, sbg); // through put()
     }
 
     // XIII.f — THE ENGINE BANNER. A patch whose engine byte this build
@@ -2152,6 +2160,7 @@ fn dfield(
         }) catch "?",
     };
     const active = st.ins_focus == .editor and st.dust_ed.zone != .strip and
+        st.dust_ed.zone != .syn and
         st.dust_ed.face == .voice and dustedit.slotOf(st.dust_ed.cur).f == f;
     // A DIMMED OR UNTOUCHED VALUE MUST NOT WEAR THE LABEL'S COLOUR
     // (s92, the mixer's s67 rule): a value still at the patch default
