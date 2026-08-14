@@ -361,6 +361,24 @@ silence; and the 40 ms after each lead retrigger reads **3148 (keep) vs
 718 (zero)** on this build where the old one renders both lines at
 **exactly 3463** — the checkbox is invisible to it, which is the pin.
 
+### The golden pins (XIII.f, session 90) — these nine files are FROZEN
+
+Every `.zon` above is a **pinned artifact** now, not just a demo:
+`sh tools/dust-ab.sh` renders each at the seconds its paragraph names
+and checks the wav's sha256 **and** the byte-exact `--dust-trace`
+stream against `tests/golden/dust/` (PINS + gzipped traces; blessed
+s90 from the s89 binary's own bytes — the letter that froze them moved
+no sample, which the bless proved). **The bar: 9/9 renders, 9/9
+traces.** DUST has no external reference implementation, so this
+battery IS the oracle — a moved pin is a regression unless the session
+ruled the change, and a ruled change re-blesses EXPLICITLY
+(`bless` prints the diff it is blessing away; quote it in a note here
+or in `docs/DESIGN-DUST.md`, and if an existing v1 patch now SOUNDS
+different, that is the engine-version conversation: v2 + explicit
+migration, never a quiet new truth). The trace's attribution makes a
+miss auditable at a glance: the diff names the register, the sample
+and the SOURCE (`wave_tab`, `mod_route`, `grain`, ...) that moved.
+
 ## swm/ — SID-Wizard modules, all four formats
 
 The SWM corpus is vendored from `../SID-Wizard-1.97-sources-examples`

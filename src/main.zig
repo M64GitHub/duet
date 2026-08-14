@@ -234,6 +234,7 @@ const Mode = union(enum) {
     swi_test: ?[]const u8, // optional wav path; null = live playback
     swi_dump,
     swm_trace: []const u8, // register-trace output path
+    dust_trace, // XIII.f: DUST's attributed write stream (path rides dust_trace_path)
     resave: []const u8, // load the .it, write it back out (M8b save path)
     save_proj: []const u8, // write <out>.zon + <out>.it from the session (M9)
     export_swm: []const u8, // the duet's SD columns as a real .swm
@@ -510,6 +511,10 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
     var render_fade: u32 = 0; // --fade N: cos^2 tail over the last N s
     var render_bare = false; // --bare: the honesty switch, headless
     var render_stems = false; // --stems: one wav per console strip
+    // --dust-trace (XIII.f): the write funnel's stream on disk, with its
+    // attribution. A MODIFIER on --render (one job, both artifacts) and a
+    // mode of its own without it (same job, the PCM into memory).
+    var dust_trace_path: ?[]const u8 = null;
     var swi_dir: ?[]const u8 = null;
     var start_page: hud.Page = .pattern;
     // Did a FLAG name the first screen? A bare launch lands on the
@@ -637,6 +642,13 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             render_bare = true;
         } else if (std.mem.eql(u8, a, "--stems")) {
             render_stems = true;
+        } else if (std.mem.eql(u8, a, "--dust-trace")) {
+            if (i + 1 >= args.len) return usageError("--dust-trace <out.trace>");
+            dust_trace_path = args[i + 1];
+            // --render given (before OR after) wins the mode; the path
+            // then rides along as its modifier
+            if (mode == .run) mode = .dust_trace;
+            i += 1;
         } else if (std.mem.eql(u8, a, "--export-state")) {
             // the popup twin's phase, for --page export dumps/shots
             if (i + 1 >= args.len) return usageError("--export-state <setup|running|done>");
@@ -1003,6 +1015,10 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
     if (project_path) |pp| {
         proj = project.load(allocator, pp) catch |err| {
             std.debug.print("project: failed to load {s}: {}\n", .{ pp, err });
+            // the reason in words, when load() had one (XIII.f) — the
+            // version gate's line, or the parse diagnostic's first
+            if (project.loadNote().len > 0)
+                std.debug.print("project: {s}\n", .{project.loadNote()});
             std.process.exit(1);
         };
         const p = &proj.?;
@@ -1415,7 +1431,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
         .sid_test => |maybe_wav| try runSidTest(allocator, maybe_wav, sid_model orelse .mos6581, sid_quality orelse .interpolate),
         .dust_test => |maybe_wav| try runDustTest(allocator, maybe_wav, sid_quality orelse .interpolate),
         .swi_test => |maybe_wav| try runSwiTest(allocator, maybe_wav, &swi_pool, sid_model orelse .mos8580, sid_quality orelse .interpolate),
-        .render => {
+        .render, .dust_trace => {
             // both loaded = M8 co-playback (IT is the timing master).
             // --bare is the honesty switch: the song files only, no
             // room, no saved SID mutes — exactly what a bare .it render
@@ -1468,7 +1484,19 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             if (sid_quality) |q| {
                 if (spec.rig) |*r| r.quality = q;
             }
-            try runRenderCli(allocator, spec, render_path.?, sid_chan_count, render_stems);
+            if (mode == .dust_trace) {
+                // trace only: the same job renders the same samples —
+                // they go to memory, and the trace is the artifact
+                spec.sink = .mem;
+                try runDustTraceCli(allocator, spec, dust_trace_path.?);
+            } else try runRenderCli(
+                allocator,
+                spec,
+                render_path.?,
+                sid_chan_count,
+                render_stems,
+                dust_trace_path,
+            );
         },
         .run => {
             // the session OWNS the content from here on (the file
@@ -1879,14 +1907,21 @@ fn runRenderCli(
     path: []const u8,
     sid_chan_count: usize,
     stems: bool,
+    dust_trace_path: ?[]const u8,
 ) !void {
     var spec = spec_in;
     spec.path = path;
     {
         const job = try render.Job.create(allocator, spec);
         defer job.destroy();
+        var sink = DustTraceSink{ .allocator = allocator };
+        defer sink.deinit();
+        if (dust_trace_path != null) try sink.install(job);
         const st = try job.runToEnd();
         printRenderLine(&spec, st, sid_chan_count, path);
+        // the MIX carries the trace; --stems' per-strip jobs re-render
+        // and would tell the same story once per file
+        if (dust_trace_path) |tp| try sink.finish(&spec, st, tp);
     }
     if (!stems) return;
 
@@ -1965,6 +2000,151 @@ fn runStemJob(
     const secs = @as(f64, @floatFromInt(st.frames)) /
         @as(f64, @floatFromInt(spec.sample_rate));
     std.debug.print("  stem {d:0>2} {s}  {d:.2}s  peak {d:.3}\n", .{ idx, label, secs, st.peak });
+}
+
+/// XIII.f — THE DUST TRACE. The write funnel has carried WHO-WROTE-THAT
+/// since XIII.a (`dust.Src`, per write); this is the consumer: every
+/// REAL chip write (the shadow compare already ate the no-ops) as one
+/// text line — absolute sample, register, value, source — plus the
+/// TABLES face's write budget as a footer, dumpable at last. One block
+/// per armed slot, each in its own time order: the render walks slots
+/// serially, so a merged stream would interleave by span geometry
+/// instead of by music — and a per-slot block diffs clean when only one
+/// patch changed.
+const DustTraceSink = struct {
+    allocator: std.mem.Allocator,
+    bufs: [dustrack.MAX]std.ArrayList(u8) = @splat(.{}),
+    counts: [dustrack.MAX][SRC_COUNT]u64 = @splat(@splat(0)),
+    oom: bool = false,
+
+    const SRC_COUNT = @typeInfo(dustm.Src).@"enum".fields.len;
+    const legend = blk: {
+        var s: []const u8 = "# sources:";
+        for (@typeInfo(dustm.Src).@"enum".fields) |f| s = s ++ " " ++ f.name;
+        break :blk s ++ "\n";
+    };
+
+    fn hook(ctx: *anyopaque, t: u64, slot: u8, reg: u8, val: u8, src: dustm.Src) void {
+        const self: *DustTraceSink = @ptrCast(@alignCast(ctx));
+        if (slot >= dustrack.MAX) return;
+        var line: [64]u8 = undefined;
+        const s = std.fmt.bufPrint(&line, "{d:>9}  ${X:0>4}=${X:0>2}  {s}\n", .{
+            t, 0xD400 + @as(u32, reg), val, @tagName(src),
+        }) catch return;
+        self.bufs[slot].appendSlice(self.allocator, s) catch {
+            self.oom = true;
+            return;
+        };
+        self.counts[slot][@intFromEnum(src)] += 1;
+    }
+
+    /// Between Job.create and the stepping — the only moment a trace
+    /// may attach (offline only; nothing live ever calls this).
+    fn install(self: *DustTraceSink, job: *render.Job) !void {
+        const d = job.dust orelse {
+            std.debug.print(
+                "dust-trace: the file arms no SYN slot — nothing DUST would write\n",
+                .{},
+            );
+            std.process.exit(1);
+        };
+        d.trace_fn = DustTraceSink.hook;
+        d.trace_ctx = self;
+    }
+
+    fn slotTotal(self: *const DustTraceSink, s: usize) u64 {
+        var n: u64 = 0;
+        for (self.counts[s]) |c| n += c;
+        return n;
+    }
+
+    fn finish(
+        self: *DustTraceSink,
+        spec: *const render.Spec,
+        st: render.Stats,
+        path: []const u8,
+    ) !void {
+        if (self.oom) {
+            std.debug.print("dust-trace: out of memory, trace incomplete — not written\n", .{});
+            std.process.exit(1);
+        }
+        const a = self.allocator;
+        const secs = @as(f64, @floatFromInt(st.frames)) /
+            @as(f64, @floatFromInt(spec.sample_rate));
+        var out: std.ArrayList(u8) = .{};
+        defer out.deinit(a);
+        var buf: [160]u8 = undefined;
+        try out.appendSlice(a, "# duet --dust-trace v1\n");
+        try out.appendSlice(a, try std.fmt.bufPrint(
+            &buf,
+            "# rendered {d:.2} s ({d} samples at {d} Hz); a line is: <sample>  <register>=<value>  <source>\n",
+            .{ secs, st.frames, spec.sample_rate },
+        ));
+        try out.appendSlice(a, legend);
+        var slots: u32 = 0;
+        var total: u64 = 0;
+        for (0..dustrack.MAX) |s| {
+            const armed = if (spec.rig) |r| r.dust[s].on else false;
+            if (!armed) continue;
+            slots += 1;
+            const pi: usize = if (spec.rig) |r| @min(r.dust[s].patch, dustm.PATCHES - 1) else 0;
+            const p = &spec.dust_bank[pi];
+            try out.appendSlice(a, try std.fmt.bufPrint(
+                &buf,
+                "#\n# SYN{d}  D{X:0>2} \"{s}\"\n",
+                .{ s + 1, pi + 1, p.nameTrim() },
+            ));
+            try out.appendSlice(a, self.bufs[s].items);
+            const n = self.slotTotal(s);
+            total += n;
+            try out.appendSlice(a, try std.fmt.bufPrint(
+                &buf,
+                "# SYN{d} budget: {d} writes over {d:.2} s ({d:.0}/s)\n",
+                .{ s + 1, n, secs, if (secs > 0) @as(f64, @floatFromInt(n)) / secs else 0 },
+            ));
+            // the attribution, summed — the one-glance diff when a
+            // golden pin moves
+            try out.appendSlice(a, "#  ");
+            inline for (@typeInfo(dustm.Src).@"enum".fields, 0..) |f, si| {
+                if (self.counts[s][si] > 0) try out.appendSlice(a, try std.fmt.bufPrint(
+                    &buf,
+                    "  {s} {d}",
+                    .{ f.name, self.counts[s][si] },
+                ));
+            }
+            try out.appendSlice(a, "\n");
+        }
+        try out.appendSlice(a, try std.fmt.bufPrint(
+            &buf,
+            "#\n# total: {d} writes, {d} slot(s)\n",
+            .{ total, slots },
+        ));
+        try std.fs.cwd().writeFile(.{ .sub_path = path, .data = out.items });
+        std.debug.print("dust-trace: {d} writes, {d} slot(s), {d:.2}s -> {s}\n", .{
+            total, slots, secs, path,
+        });
+    }
+
+    fn deinit(self: *DustTraceSink) void {
+        for (&self.bufs) |*b| b.deinit(self.allocator);
+    }
+};
+
+/// --dust-trace without --render: the SAME job renders the same samples
+/// (into memory — a trace must be what a render does, not a second
+/// engine), and the trace is the artifact.
+fn runDustTraceCli(
+    allocator: std.mem.Allocator,
+    spec: render.Spec,
+    trace_path: []const u8,
+) !void {
+    const job = try render.Job.create(allocator, spec);
+    defer job.destroy();
+    var sink = DustTraceSink{ .allocator = allocator };
+    defer sink.deinit();
+    try sink.install(job);
+    const st = try job.runToEnd();
+    try sink.finish(&job.spec, st, trace_path);
 }
 
 /// "185" or "3:05" — the LENGTH flag's two spellings (M18).
@@ -2569,6 +2749,8 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\  --bare               the honesty switch: no room, no saved SID mutes
         \\  --stems              also bounce every console strip -> <out>-stems/
         \\  --swm-trace <out>    dump the SWM SID-register stream
+        \\  --dust-trace <out>   DUST's register stream, source-attributed
+        \\                       (alone or beside --render; same job either way)
         \\  --resave <out.it>    load the .it, write it back (save-path round-trip)
         \\  --resave <out.swm>   same for a .swm (byte-identical for SW saves)
         \\  --resave <out.swi>   same for a .swi instrument (324/324 identical)
@@ -8579,6 +8761,21 @@ fn dustStepRestore(p: *dustm.Patch, tb: dustm.Table, row: u8, img: []const u8) v
 fn dustApply(sess: *Session, st: *hud.State, out: *const dustm.Patch, what: dustedit.What) void {
     const di = st.dustSelIdx() orelse return;
     const live = dustTarget(sess, st) orelse return;
+    // XIII.f — THE ENGINE GATE. A patch riding an engine byte this
+    // build does not know is LEFT ALONE (§4.2): it already never
+    // PLAYS (Slot.patch() returns null), and it must not be EDITED
+    // either — a v1 store into it would mangle fields a newer DUST
+    // means differently, then save the mangling. One gate on the one
+    // apply road covers every face; the refusal says why.
+    if (live.engine != dustm.ENGINE_DUST_V1) {
+        var ebuf: [96]u8 = undefined;
+        st.setStatus(std.fmt.bufPrint(
+            &ebuf,
+            "D{X:0>2} RIDES ENGINE v{d} - THIS DUET PLAYS v1: PATCH KEPT AS-IS, NOT EDITED",
+            .{ di + 1, live.engine },
+        ) catch "UNKNOWN ENGINE - PATCH KEPT AS-IS, NOT EDITED");
+        return;
+    }
     const scope: ?undo.Scope = .{ .dust = @intCast(di) };
     var before_buf: [1024]u8 = undefined;
     var after_buf: [1024]u8 = undefined;
@@ -13392,7 +13589,17 @@ fn applyOpen(
         },
         .zon => {
             new_proj = project.load(allocator, path) catch {
-                st.setStatus(std.fmt.bufPrint(&buf, "OPEN FAILED: {s} (project)", .{base}) catch "OPEN FAILED");
+                // XIII.f — the refusal SPEAKS. The reason is the version
+                // words ("written by a newer DUET ...") or the parse
+                // diagnostic's first line — which is the one that NAMES
+                // an unknown enum literal, i.e. a newer build's
+                // vocabulary (GOTCHAS) — never a bare shrug.
+                const note = project.loadNote();
+                var nbuf: [192]u8 = undefined;
+                st.setStatus(if (note.len > 0)
+                    std.fmt.bufPrint(&nbuf, "OPEN FAILED: {s} - {s}", .{ base, note }) catch "OPEN FAILED"
+                else
+                    std.fmt.bufPrint(&buf, "OPEN FAILED: {s} (project)", .{base}) catch "OPEN FAILED");
                 return;
             };
             const p = &new_proj.?;

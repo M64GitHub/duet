@@ -58,10 +58,27 @@ const Wire = struct {
 
     fn write(ctx: *anyopaque, reg: u8, val: u8, src: dust.Src) void {
         const w: *Wire = @ptrCast(@alignCast(ctx));
-        _ = src; // XIII.f: the trace reads it; the chip never does
+        // XIII.f — THE TRACE tees off here, attribution and all; the
+        // chip itself never reads `src`. Offline roads only: nothing
+        // live ever installs a trace_fn, so the audio thread pays one
+        // null check and no more.
+        if (w.rack.trace_fn) |tf|
+            tf(w.rack.trace_ctx, w.rack.trace_now, w.slot, reg, val, src);
         if (w.rack.sids[w.slot]) |*s| s.write(reg, val);
     }
 };
+
+/// XIII.f — the trace's sink: WHO wrote WHAT and WHEN. `t` is the
+/// absolute sample the write lands on (span head + offset — the same
+/// instant `put` made it sample-accurate), `slot` the SYN index 0-3.
+pub const TraceFn = *const fn (
+    ctx: *anyopaque,
+    t: u64,
+    slot: u8,
+    reg: u8,
+    val: u8,
+    src: dust.Src,
+) void;
 
 pub const DustRack = struct {
     sample_rate: u32,
@@ -115,6 +132,22 @@ pub const DustRack = struct {
     /// is actually dialed — so the tap and the mix add read the same
     /// samples (the chip's `stmp`, one synth over).
     stmp: [4096 * 2]f32 = undefined,
+
+    // ---- XIII.f: THE TRACE (offline only) ---------------------------
+    //
+    // Installed by the CLI's render road between Job.create and the
+    // stepping, NEVER by a live session — the sink allocates, and the
+    // hard rule stands. With trace_fn null (the only live state) the
+    // render loop pays one branch per span cut and the funnel one null
+    // check per real write.
+    trace_fn: ?TraceFn = null,
+    trace_ctx: *anyopaque = undefined,
+    /// Absolute samples rendered before the current span.
+    trace_base: u64 = 0,
+    /// The absolute sample the NEXT funnel write belongs to — kept
+    /// current at every point a slot can write (drain at the span head,
+    /// tickDue at each cut).
+    trace_now: u64 = 0,
 
     /// Per-slot peak of the last span (post-DC, pre-master), f32 bits —
     /// the strip meter and the grid's column VU. Pure reads; the UI
@@ -329,6 +362,7 @@ pub const DustRack = struct {
         const mute_mask = self.mute.load(.acquire);
         for (0..MAX) |s| {
             if (!self.on[s]) continue;
+            if (self.trace_fn != null) self.trace_now = self.trace_base;
             self.slots[s].drain(); // the keyboard's notes, at the span head
             var sid = &(self.sids[s] orelse continue);
             const muted = (mute_mask >> @intCast(s)) & 1 == 1;
@@ -346,6 +380,8 @@ pub const DustRack = struct {
                 // that far. With no table running the answer is the whole
                 // block and this is the loop XIII.a shipped, sample for
                 // sample.
+                if (self.trace_fn != null)
+                    self.trace_now = self.trace_base + @as(u64, done);
                 self.slots[s].tickDue();
                 // usize, explicitly: @min with a comptime bound narrows,
                 // and the span arithmetic below would wrap (GOTCHAS)
@@ -442,6 +478,7 @@ pub const DustRack = struct {
             self.env_pub[s].store(@max(e3[0], @max(e3[1], e3[2])), .monotonic);
             self.publishBudget(s, total);
         }
+        if (self.trace_fn != null) self.trace_base += @as(u64, total);
     }
 
     /// Roll the slot's own counters into a rate. The window is a quarter

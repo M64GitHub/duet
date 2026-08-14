@@ -716,9 +716,71 @@ pub const Project = struct {
     }
 };
 
+// ------------------------------------------------- the refusal, in words
+//
+// XIII.f — THE ENGINE-VERSION DISCIPLINE's reader half. A refusal must
+// SPEAK: the CLI prints the full diagnostic to stderr, but a running
+// session OWNS the terminal, so the status line is the only road the
+// reason has onto the screen. load() leaves its last failure here in
+// words short enough for that line; success clears it.
+
+var load_note_buf: [96]u8 = undefined;
+var load_note_len: usize = 0;
+
+/// Why the last load() refused — "" when it did not (or died before it
+/// had a reason, e.g. an unreadable file). UI thread only, like load().
+pub fn loadNote() []const u8 {
+    return load_note_buf[0..load_note_len];
+}
+
+fn noteSet(comptime fmt: []const u8, args: anytype) void {
+    var w: std.Io.Writer = .fixed(&load_note_buf);
+    w.print(fmt, args) catch {}; // truncated is still the reason
+    load_note_len = w.buffered().len;
+}
+
+/// The parse diagnostic's FIRST LINE — which is the one that names an
+/// unknown enum literal, the trap GOTCHAS records: a future ModSource/
+/// ModDest name is a hard parse error to this build, and the name IS
+/// the story ("expected enum literal" + where).
+fn noteDiag(diag: *const std.zon.parse.Diagnostics) void {
+    var tmp: [256]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&tmp);
+    w.print("{f}", .{diag.*}) catch {};
+    var line = w.buffered();
+    if (std.mem.indexOfScalar(u8, line, '\n')) |nl| line = line[0..nl];
+    const n = @min(line.len, load_note_buf.len);
+    @memcpy(load_note_buf[0..n], line[0..n]);
+    load_note_len = n;
+}
+
+/// The `.version = N` integer, found TEXTUALLY — only to order the
+/// too-new refusal ahead of the grammar. An unknown enum literal is a
+/// hard parse error (GOTCHAS), so a file written by a newer DUET would
+/// otherwise die as a syntax accident before the version check could
+/// say the true reason. Null = the file spells no version (Raw's
+/// default applies, and the parser decides everything).
+fn preScanVersion(src: []const u8) ?u32 {
+    var i: usize = 0;
+    while (std.mem.indexOfPos(u8, src, i, ".version")) |at| {
+        i = at + 1;
+        var j = at + ".version".len;
+        while (j < src.len and (src[j] == ' ' or src[j] == '\t')) j += 1;
+        if (j >= src.len or src[j] != '=') continue;
+        j += 1;
+        while (j < src.len and (src[j] == ' ' or src[j] == '\t')) j += 1;
+        const s = j;
+        while (j < src.len and src[j] >= '0' and src[j] <= '9') j += 1;
+        if (j == s) continue;
+        return std.fmt.parseInt(u32, src[s..j], 10) catch null;
+    }
+    return null;
+}
+
 /// Load + validate a project file. All returned strings live in the
 /// project's arena.
 pub fn load(gpa: std.mem.Allocator, path: []const u8) Error!Project {
+    load_note_len = 0;
     const src = std.fs.cwd().readFileAllocOptions(
         gpa,
         path,
@@ -728,6 +790,15 @@ pub fn load(gpa: std.mem.Allocator, path: []const u8) Error!Project {
         0,
     ) catch return error.ProjectParse;
     defer gpa.free(src);
+
+    // the version gate BEFORE the grammar (XIII.f): a too-new file
+    // refuses AS a too-new file, whatever vocabulary it carries
+    if (preScanVersion(src)) |v| {
+        if (v > VERSION) {
+            noteSet("written by a newer DUET (file v{d}, this build reads v{d})", .{ v, VERSION });
+            return error.ProjectVersionTooNew;
+        }
+    }
 
     var diag: std.zon.parse.Diagnostics = .{};
     defer diag.deinit(gpa);
@@ -744,13 +815,19 @@ pub fn load(gpa: std.mem.Allocator, path: []const u8) Error!Project {
         error.OutOfMemory => return error.OutOfMemory,
         error.ParseZon => {
             std.debug.print("project: {s}: {f}\n", .{ path, diag });
+            noteDiag(&diag);
             return error.ProjectParse;
         },
     };
     defer std.zon.parse.free(gpa, raw);
 
     // ---- validation --------------------------------------------------
-    if (raw.version > VERSION) return error.ProjectVersionTooNew;
+    if (raw.version > VERSION) {
+        // the pre-scan's belt has a suspender: a spelling the scan
+        // missed still refuses with the same words
+        noteSet("written by a newer DUET (file v{d}, this build reads v{d})", .{ raw.version, VERSION });
+        return error.ProjectVersionTooNew;
+    }
     if (raw.swm != null and raw.swi.len > 0) return error.ProjectBothSwmAndSwi;
     if (raw.it == null and raw.swm == null and raw.swi.len == 0)
         return error.ProjectNothingReferenced;
@@ -2918,6 +2995,89 @@ test "project: XIII.e++'s AMP ENVELOPE round-trips, and .chip writes nothing" {
     try std.testing.expectEqual(dustm.AmpTrig.zero, p.dust_bank[0].amp_trig);
 
     // save -> load -> save is byte-identical
+    var p2buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path2 = try std.fmt.bufPrint(&p2buf, "{s}/m2.zon", .{dir});
+    try save(gpa, path2, .{
+        .name = "m",
+        .it = "m.it",
+        .rig = p.rig,
+        .dust_bank = p.dust_bank,
+    });
+    const w2 = try std.fs.cwd().readFileAlloc(gpa, path2, 1 << 20);
+    defer gpa.free(w2);
+    try std.testing.expectEqualStrings(written, w2);
+}
+
+test "project: XIII.f — a too-new file refuses BY VERSION, whatever vocabulary it carries" {
+    const gpa = std.testing.allocator;
+    // THE TRAP (GOTCHAS § the .zon): an unknown enum literal is a hard
+    // parse error, so without the pre-scan this file would die as a
+    // syntax accident before the version check ran. With it, the
+    // version says the true reason FIRST — the reader half of the
+    // engine-version discipline: a future DUET bumps `.version` when
+    // it writes vocabulary we cannot parse, and we refuse the file AS
+    // a newer file, in words.
+    try std.testing.expectError(error.ProjectVersionTooNew, parseInline(gpa,
+        \\.{
+        \\    .version = 9,
+        \\    .it = "x.it",
+        \\    .dust = .{ .patches = .{.{ .idx = 1, .amp_src = .env_from_the_future }} },
+        \\}
+    ));
+    try std.testing.expect(std.mem.indexOf(u8, loadNote(), "newer DUET") != null);
+    try std.testing.expect(std.mem.indexOf(u8, loadNote(), "v9") != null);
+
+    // vocabulary alone — the file that slips through without a bump —
+    // still refuses, and the note NAMES the literal: never a shrug
+    try std.testing.expectError(error.ProjectParse, parseInline(gpa,
+        \\.{
+        \\    .version = 3,
+        \\    .it = "x.it",
+        \\    .dust = .{ .patches = .{.{ .idx = 1, .amp_src = .env_from_the_future }} },
+        \\}
+    ));
+    try std.testing.expect(std.mem.indexOf(u8, loadNote(), "env_from_the_future") != null);
+
+    // a load that succeeds clears the note
+    var p = try parseInline(gpa,
+        \\.{ .version = 3, .it = "x.it" }
+    );
+    p.deinit();
+    try std.testing.expectEqual(@as(usize, 0), loadNote().len);
+}
+
+test "project: XIII.f — a foreign engine byte travels byte-verbatim" {
+    // The write half of `an unknown engine byte plays nothing at all`
+    // (dust.zig): LEFT ALONE means the byte goes back out exactly as it
+    // came in, so a v2 patch survives a v1 build's save — minus fields
+    // v1 never parsed, which is why the DISCIPLINE makes a v2-writing
+    // build bump `.version` (then a v1 build refuses the whole file and
+    // never gets to half-keep it; this path is the belt for the file
+    // that arrives unbumped anyway).
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try tmp.dir.realpath(".", &buf);
+    var fpbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const fpath = try std.fmt.bufPrint(&fpbuf, "{s}/m.zon", .{dir});
+
+    var rig = sidrig.Rig.init();
+    try rig.setDust(0, true);
+    var bank: [dustm.PATCHES]dustm.Patch = @splat(dustm.defaultPatch());
+    bank[0].engine = 2; // a patch from a DUST we have not written yet
+    bank[0].setName("FROM THE FUTURE");
+    try save(gpa, fpath, .{ .name = "m", .it = "m.it", .rig = rig, .dust_bank = &bank });
+    const written = try std.fs.cwd().readFileAlloc(gpa, fpath, 1 << 20);
+    defer gpa.free(written);
+    try std.testing.expect(std.mem.indexOf(u8, written, ".engine = 2") != null);
+
+    var p = try load(gpa, fpath);
+    defer p.deinit();
+    try std.testing.expectEqual(@as(u8, 2), p.dust_bank[0].engine);
+
+    // save -> load -> save is byte-identical: the byte neither migrates
+    // nor vanishes on a build that does not know it
     var p2buf: [std.fs.max_path_bytes]u8 = undefined;
     const path2 = try std.fmt.bufPrint(&p2buf, "{s}/m2.zon", .{dir});
     try save(gpa, path2, .{

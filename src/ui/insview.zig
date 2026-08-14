@@ -469,6 +469,15 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
             c.putStr(1, y, tag, if (selected) fg else if (blank) theme.text_dim else theme.sid_hdr, bg);
             const nm = if (patch) |pp| pp.nameTrim() else "";
             c.putStr(5, y, nm[0..@min(nm.len, LIST_W - 6)], if (selected) fg else if (blank) theme.text_dim else fg, bg);
+            // XIII.f — a foreign engine byte wears its version on the
+            // row (right edge, over the name's tail if it must); the
+            // detail pane's banner explains it in words
+            if (patch) |pp| {
+                if (pp.engine != dustm.ENGINE_DUST_V1) {
+                    const vt = std.fmt.bufPrint(&buf, "v{d}", .{pp.engine}) catch "v?";
+                    c.putStr(LIST_W - 1 - vt.len, y, vt, theme.accent_pink, bg);
+                }
+            }
         } else {
             // the SWM song's embedded instrument bank
             const wi = idx - it_ins - it_smp - st.sid_pool.len;
@@ -2029,6 +2038,23 @@ fn drawDustDetail(c: *TextCanvas, st: *const hud.State, di: usize, w: usize) voi
     const strip_end = x + 32; // VOICE TABLES MOD MACRO + its padding
     if (strip_end + sel.len + 1 < w)
         c.putStr(w - sel.len - 1, DUST_STRIP_Y, sel, theme.text_dim, theme.bg);
+
+    // XIII.f — THE ENGINE BANNER. A patch whose engine byte this build
+    // does not know is LEFT ALONE (§4.2): drawing v1 readings of bytes
+    // that mean something newer would be a quiet lie, so the pane says
+    // the truth instead — on every face, since none of them can render
+    // it. Playing already refuses (Slot.patch() is null) and editing
+    // refuses with the same words (dustApply's gate).
+    if (p.engine != dustm.ENGINE_DUST_V1) {
+        const y = DUST_STRIP_Y + 2;
+        const m1 = std.fmt.bufPrint(&buf, "ENGINE v{d} - THIS DUET PLAYS v1", .{p.engine}) catch "";
+        c.putStr(x, y, m1[0..@min(m1.len, w -| x)], theme.accent_pink, theme.bg);
+        const m2 = "the patch is KEPT AS-IS: not played, not edited, saved byte-verbatim";
+        c.putStr(x, y + 2, m2[0..@min(m2.len, w -| x)], theme.text, theme.bg);
+        const m3 = "a newer DUET reads it; delete (BKSP) is the one verb it answers";
+        c.putStr(x, y + 3, m3[0..@min(m3.len, w -| x)], theme.text_dim, theme.bg);
+        return;
+    }
 
     switch (ed.face) {
         .voice => drawDustVoice(c, st, p, w),

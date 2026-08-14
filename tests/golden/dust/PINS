@@ -1,0 +1,13 @@
+# DUST golden pins — blessed 2026-08-14 by tools/dust-ab.sh bless
+# A re-bless is EXPLICIT: it ships with a MANIFEST/DESIGN-DUST note
+# and, if a v1 patch now SOUNDS different, the engine-version bump.
+# name seconds wav-sha256 peak
+dust-demo 5 1d7bc6777e11f65e622bfd27b94b496de74f378e9c23973bfeef265783428c75 0.373
+dust-tables 5 ab56895d98412a8623bd942b1209a4a67a39d5ae6c72c64634363d67da4fa56d 0.536
+dust-strips 5 0938e1eeb24e84b18dbdd799a93996ae331f2e23cec27fadb84b2a8e1729a074 0.738
+dust-mod 5 01e936b9e1946ca71a367248715628d02968093a6f2f90f3a051b68cc0754f57 0.523
+dust-topos 7 6a7b54154e49abc30ae532cc5b9f312b76ea5685489eb75c62f36dd434e406bb 0.642
+dust-wobble 6 77edbd5937fc76874356826047caf420a82a6368b66d13cd00178a1cbcff9653 0.479
+dust-cloud 6 4f30d35d640b3d7fe3b69ad233716ec547998fd211f1daf07970ada8fe391b67 0.429
+dust-dialect 6 b3e11caad1429cd630d6b29b9dcde27f1be680127892d2cbf3b3b98b8d72dde4 0.568
+dust-ampenv 6 d034b3bd8f44345125ce37f8ac6e70f73ab7f532d5d0eddea3d6c426d1347dc3 0.407
