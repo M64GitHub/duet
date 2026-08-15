@@ -45,15 +45,26 @@ pub const Pos = struct {
 /// Everything about the grid a selection verb needs. Built at the call
 /// site from the live module so nothing here has to know what a Module
 /// is — the same reason patedit takes cells and not patterns.
+///
+/// ALL THREE MASKS ARE VIEW-COLUMN MASKS, not channel masks (XII.5).
+/// `hud.State` keeps the rig's own channel-space masks under the same
+/// names, and `selGrid` is where they are re-plotted onto the drawn
+/// columns — a duet's first DUSK column is CHANNEL 40 but COLUMN
+/// `it_channels`. Handing the channel-space mask straight through
+/// compiles and walls nothing, which is exactly how the synth seams
+/// shipped open.
 pub const Grid = struct {
     rows: usize = 64,
     chans: usize = 8,
     sd_mask: u64 = 0,
-    /// The armed DUST slots (XIII). A SYN column is its own DIALECT, so
-    /// it is its own run: THE MARK cannot span the seam between it and
-    /// an IT column, for the same reason a clip refuses the other
-    /// document (XII.4). The bytes would copy; the meaning would not.
+    /// The armed DUST slots' columns (XIII). A SYN column is its own
+    /// DIALECT, so it is its own run: THE MARK cannot span the seam
+    /// between it and an IT column, for the same reason a clip refuses
+    /// the other document (XII.4). The bytes would copy; the meaning
+    /// would not.
     syn_mask: u64 = 0,
+    /// ... and the armed DUSK slots' (XIV): the same law, the fourth
+    /// dialect — DUST↔DUSK is a wall too.
     dusk_mask: u64 = 0,
     /// The tune's own row grid (`Module.beatRows()` / `barRows()`).
     beat: u8 = 4,
@@ -451,6 +462,74 @@ test "XII: a block never crosses the seam" {
     try t.expectEqual(Rung.side, d.rung);
     try t.expectEqual(@as(usize, 2), d.rect(hy).?.chans());
     try t.expect(!d.contains(hy, 5, 0, 0));
+}
+
+test "XII.5: each synth is its own run — five dialects, four walls" {
+    // the duet view order (rig.columns: PCM · DUSK · DUST · SD), in the
+    // mark's own COLUMN space: 0-1 IT, 2-3 DUSK, 4 the ONE armed DUST
+    // slot, 5-7 SD
+    const zg = Grid{
+        .rows = 32,
+        .chans = 8,
+        .sd_mask = 0b11100000,
+        .syn_mask = 0b00010000,
+        .dusk_mask = 0b00001100,
+        .beat = 4,
+        .bar = 16,
+    };
+    try t.expectEqual(ColKind.it, zg.kindOf(1));
+    try t.expectEqual(ColKind.dusk, zg.kindOf(2));
+    try t.expectEqual(ColKind.syn, zg.kindOf(4));
+    try t.expectEqual(ColKind.sd, zg.kindOf(5));
+    // a DUSK column wears the five-field IT face; SD keeps its four —
+    // which is why the wall must be the KIND and never the field count
+    try t.expectEqual(@as(usize, 5), zg.fieldCount(2));
+    try t.expectEqual(@as(usize, 5), zg.fieldCount(4));
+    try t.expectEqual(@as(usize, 4), zg.fieldCount(5));
+
+    // an IT drag stops at the DUSK wall
+    var s = Sel{};
+    s.begin(zg, .{ .chan = 0, .field = 0, .row = 0 });
+    s.follow(zg, .{ .chan = 7, .field = 0, .row = 4 });
+    var r = s.rect(zg).?;
+    try t.expectEqual(@as(usize, 1), r.hi);
+    try t.expect(!s.contains(zg, 2, 0, 0));
+
+    // a DUSK drag stops at BOTH its walls: IT on the left, DUST on the
+    // right — two synths are two dialects, never one "synth side"
+    s.begin(zg, .{ .chan = 3, .field = 0, .row = 0 });
+    s.follow(zg, .{ .chan = 0, .field = 0, .row = 0 });
+    try t.expectEqual(@as(usize, 2), s.rect(zg).?.lo);
+    s.follow(zg, .{ .chan = 7, .field = 0, .row = 0 });
+    r = s.rect(zg).?;
+    try t.expectEqual(@as(usize, 3), r.hi);
+    try t.expect(!s.contains(zg, 4, 0, 0));
+
+    // the ONE armed DUST slot is a run of ONE (m64's own case): the
+    // lead can go nowhere left or right, and "the whole side" is that
+    // single column
+    s.begin(zg, .{ .chan = 4, .field = 0, .row = 0 });
+    s.follow(zg, .{ .chan = 7, .field = 2, .row = 3 });
+    r = s.rect(zg).?;
+    try t.expectEqual(@as(usize, 4), r.lo);
+    try t.expectEqual(@as(usize, 4), r.hi);
+    try t.expectEqual(@as(usize, 1), r.chans());
+    try t.expect(s.contains(zg, 4, 2, 3)); // rows still follow the cursor
+    try t.expect(!s.contains(zg, 5, 0, 0));
+    s.markColumn(zg, .{ .chan = 4, .field = 0, .row = 0 });
+    s.markColumn(zg, .{ .chan = 4, .field = 0, .row = 0 });
+    try t.expectEqual(Rung.side, s.rung);
+    try t.expectEqual(@as(usize, 1), s.rect(zg).?.chans());
+
+    // ... and the ladder's side on the SD run reaches exactly the SD
+    // columns, as it always did
+    var d = Sel{};
+    d.markColumn(zg, .{ .chan = 6, .field = 0, .row = 0 });
+    d.markColumn(zg, .{ .chan = 6, .field = 0, .row = 0 });
+    r = d.rect(zg).?;
+    try t.expectEqual(@as(usize, 5), r.lo);
+    try t.expectEqual(@as(usize, 7), r.hi);
+    try t.expectEqual(@as(usize, 3), r.chans());
 }
 
 test "XII: contains walks fields, not whole channels" {

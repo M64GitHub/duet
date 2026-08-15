@@ -1864,15 +1864,43 @@ pub const State = struct {
         return 16;
     }
 
-    /// What THE MARK measures against. Column space (see `sel`).
+    /// What THE MARK measures against. Column space (see `sel`) — the
+    /// masks are re-plotted from the rig's CHANNEL homes onto the VIEW
+    /// columns here (a duet's first DUSK column is channel 40 but
+    /// column `it_channels`), through `colKindOf`, the one place the
+    /// dialect question is answered — so the mark's walls can never
+    /// disagree with what the grid draws. XII.5 closed the hole where
+    /// this filled only `sd_mask`: the synth columns read as IT, and a
+    /// block dragged straight across the IT↔DUST/DUSK seams. One walk
+    /// builds all three masks, because `markMask` asks per drawn cell.
     pub fn selGrid(self: *const State) patsel.Grid {
-        return .{
+        var g = patsel.Grid{
             .rows = self.n_rows,
             .chans = self.used_chans,
-            .sd_mask = self.colFieldMask(),
             .beat = self.beatRows(),
             .bar = self.barRows(),
         };
+        if (self.swmView() != null) {
+            g.sd_mask = trackBits(self.swTracks(), 0);
+            return g;
+        }
+        const n = @min(self.used_chans, @as(usize, 64));
+        for (0..n) |col| {
+            const bit = @as(u64, 1) << @intCast(col);
+            // no channel = an appended SW track: the 4-field face,
+            // exactly as colFieldMask reads it
+            const kind: patedit.ColKind = if (self.colChan(col)) |ch|
+                self.colKindOf(ch)
+            else
+                .sd;
+            switch (kind) {
+                .it => {},
+                .sd => g.sd_mask |= bit,
+                .syn => g.syn_mask |= bit,
+                .dusk => g.dusk_mask |= bit,
+            }
+        }
+        return g;
     }
 
     /// ... and where the cursor is standing in it.
@@ -2246,9 +2274,15 @@ fn headerInfo(st: *const State, buf: []u8) []const u8 {
         } else if (!st.clip.empty()) {
             // ONE slot, never both: while a block is up the grid itself
             // is showing you its size, so the clipboard takes the seat
-            // only when there is nothing marked to contradict it
-            const s = std.fmt.bufPrint(buf[end..], "  CLIP {d} ROWS x {d} CH", .{
-                st.clip.rows, st.clip.chans,
+            // only when there is nothing marked to contradict it.
+            // The DIALECT leads (XII.5): five kinds of column can feed
+            // this clipboard now and a clip only lands back on its own
+            // kind, so the chip says which one it is holding — the
+            // block's columns are visible, a clip's are not.
+            const s = std.fmt.bufPrint(buf[end..], "  {s} CLIP {d} ROWS x {d} CH", .{
+                if (st.clip.sw) "SW" else patedit.kindWord(st.clip.kind),
+                st.clip.rows,
+                st.clip.chans,
             }) catch "";
             end += s.len;
         }
@@ -4497,5 +4531,48 @@ test "XII.4: the SW field mask counts the module's TRACKS, not three" {
         const run = patsel.runBounds(g, 0);
         try t.expectEqual(@as(usize, 0), run.lo);
         try t.expectEqual(sm.tracks() - 1, run.hi);
+    }
+}
+
+test "XII.5: selGrid re-plots the rig's masks into COLUMN space" {
+    const t = std.testing;
+    var m = itf.Module{
+        .gpa = t.allocator,
+        .arena = std.heap.ArenaAllocator.init(t.allocator),
+    };
+    defer m.arena.deinit();
+
+    var st = State{};
+    st.module = &m;
+    st.rig = sidrig.Rig.init(); // it_channels = 4
+    try st.rig.setModel(0, .mos8580);
+    try st.rig.setDusk(0, true);
+    try st.rig.setDusk(5, true); // a GAP in the slots: the view still packs
+    try st.rig.setDust(2, true);
+    // exactly what syncRigToState publishes every frame
+    st.sid_mask = st.rig.sdMask();
+    st.syn_mask = st.rig.dustMask();
+    st.dusk_mask = st.rig.duskMask();
+    st.used_chans = st.rig.colCount(); // 4 IT + 2 DUSK + 1 DUST + 3 SD
+
+    // channel space says 40/45 (DUSK), 50 (DUST), 52..54 (SD); the VIEW
+    // packs them at columns 4-5, 6 and 7-9 — and the mark measures
+    // COLUMNS, which is the whole reason selGrid re-plots. Handing the
+    // channel masks through unmapped would wall nothing before col 40.
+    const g = st.selGrid();
+    try t.expectEqual(@as(u64, 0b0000110000), g.dusk_mask);
+    try t.expectEqual(@as(u64, 0b0001000000), g.syn_mask);
+    try t.expectEqual(@as(u64, 0b1110000000), g.sd_mask);
+
+    // ... so the walls stand: four runs, one per dialect
+    inline for (.{
+        .{ 0, 0, 3 }, // the IT block
+        .{ 4, 4, 5 }, // both DUSK columns, the slot gap closed
+        .{ 6, 6, 6 }, // the one DUST slot is a run of one
+        .{ 8, 7, 9 }, // the chip's three SD voices
+    }) |want| {
+        const run = patsel.runBounds(g, want[0]);
+        try t.expectEqual(@as(usize, want[1]), run.lo);
+        try t.expectEqual(@as(usize, want[2]), run.hi);
     }
 }

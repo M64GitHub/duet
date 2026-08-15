@@ -4972,10 +4972,16 @@ fn blockPaste(sess: *Session, st: *hud.State, mix: bool) bool {
     const g = st.selGrid();
     const at_col = st.cursorCol();
     if (g.kindOf(at_col) != clip.kind) {
-        st.setStatus(if (clip.kind == .it)
-            "the clipboard holds IT columns - the cursor is on a SID one"
-        else
-            "the clipboard holds SID columns - the cursor is on an IT one");
+        // FIVE dialects meet on this grid since the synths (XII.5), and
+        // the refusal names both sides in the channel header's own
+        // words — a DUST clip on a DUSK column is the same wall as an
+        // IT clip on a SID one: the bytes would copy, the meaning
+        // would not.
+        var kb: [96]u8 = undefined;
+        st.setStatus(std.fmt.bufPrint(&kb, "the clipboard holds {s} columns - the cursor is on {s} one", .{
+            patedit.kindWord(clip.kind),
+            kindPhrase(g.kindOf(at_col)),
+        }) catch "the clipboard holds another dialect - it cannot land here");
         return true;
     }
     // ... and the same question one level down: an SD cell and a phrase
@@ -5059,15 +5065,31 @@ fn blockPaste(sess: *Session, st: *hud.State, mix: bool) bool {
     return true;
 }
 
+/// The kind with its own article — for the refusals that put a dialect
+/// in the middle of a sentence.
+fn kindPhrase(kind: patedit.ColKind) []const u8 {
+    return switch (kind) {
+        .it => "an IT",
+        .sd => "a SID",
+        .syn => "a DUST",
+        .dusk => "a DUSK",
+    };
+}
+
 /// WHICH INSTRUMENT NUMBER "the current one" is (ALT+S, and the
-/// picker's SET INSTRUMENT). Three namespaces meet on this grid — I##/P##
-/// on an IT channel, S## in the SID pool on a hybrid one, W## in the
-/// module's own bank on an SW track — and the rack keeps a last
-/// selection per kind so a stamp always speaks the column's language.
-fn blockStamp(st: *const hud.State) i16 {
-    const col = st.cursorCol();
+/// picker's SET INSTRUMENT) — asked of the BLOCK's own column, never
+/// the cursor's, because a LOCKED block can be far from where the
+/// cursor stands. Five namespaces meet on this grid — I##/P## on an IT
+/// channel, S## in the SID pool on a hybrid one, W## in the module's
+/// own bank on an SW track, and since the synths D##/K##, where "the
+/// current one" is that COLUMN's slot's own patch (`stampForChan`, the
+/// same number a typed note would stamp there). The rack's per-kind
+/// last selection keeps the first three answers column-independent;
+/// the synth answer is the reason the question is per column.
+fn blockStampAt(st: *const hud.State, col: usize) u8 {
     if (blockDoc(st, col) == .sw) return st.stampForSw();
-    return @intCast(st.stampForChan(st.cursor_chan));
+    const chan = st.colChan(col) orelse return 0;
+    return st.stampForChan(chan);
 }
 
 /// The in-place verbs: everything that rewrites the marked cells and
@@ -5110,7 +5132,9 @@ fn blockRun(sess: *Session, st: *hud.State, op: undo.BlockOp, arg: i16) bool {
                     },
                     .set_ins => {
                         if (fld != .ins) continue;
-                        const v: u8 = @intCast(@max(arg, 0) & 0xFF);
+                        // per COLUMN, not the verb's arg: on a synth
+                        // run each column stamps its OWN slot's patch
+                        const v = blockStampAt(st, col);
                         if (v == 0 or dst.note == 0) continue; // a number needs a note
                         dst.ins = v;
                         touched += 1;
@@ -5364,7 +5388,7 @@ fn opsRun(
         .semi_down => _ = blockRun(sess, st, .transpose, -1),
         .oct_up => _ = blockRun(sess, st, .octave, 12),
         .oct_down => _ = blockRun(sess, st, .octave, -12),
-        .set_ins => _ = blockRun(sess, st, .set_ins, blockStamp(st)),
+        .set_ins => _ = blockRun(sess, st, .set_ins, 0),
         .interpolate => _ = blockShapeOp(sess, st, .interp),
         .reverse => _ = blockShapeOp(sess, st, .reverse),
         .roll_up => _ = blockShapeOp(sess, st, .roll_up),
@@ -16308,12 +16332,9 @@ fn zoneJumpGrid(st: *hud.State, dir: i2, km: *const keymap.Keymap) bool {
     const zend = if (hop.zone + 1 < starts.len) starts[hop.zone + 1] else st.used_chans;
     const n = zend -| starts[hop.zone];
     const kind: patedit.ColKind = if (on_sw) .it else st.colKindOf(st.cursor_chan);
-    const word: []const u8 = if (on_sw) "SW" else switch (kind) {
-        .it => "IT",
-        .sd => "SID",
-        .syn => "DUST", // the s93 rename: the tracks wear the synth's name
-        .dusk => "DUSK",
-    };
+    // the one vocabulary (patedit.kindWord) — the refusals and the CLIP
+    // chip say the same words this receipt does
+    const word: []const u8 = if (on_sw) "SW" else patedit.kindWord(kind);
     const noun: []const u8 = if (on_sw) "track" else switch (kind) {
         .it => "channel",
         .sd => "voice",
@@ -19674,7 +19695,7 @@ fn runSession(
                             .block_semi_down => _ = blockRun(sess, &st, .transpose, -1),
                             .block_oct_up => _ = blockRun(sess, &st, .octave, 12),
                             .block_oct_down => _ = blockRun(sess, &st, .octave, -12),
-                            .block_set_ins => _ = blockRun(sess, &st, .set_ins, blockStamp(&st)),
+                            .block_set_ins => _ = blockRun(sess, &st, .set_ins, 0),
                             .undo_list => {
                                 st.undo_popup = !st.undo_popup;
                                 st.undo_scroll = 0;

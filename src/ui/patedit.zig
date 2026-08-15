@@ -82,6 +82,19 @@ pub fn fieldsCap(kind: ColKind, cap: usize) []const Field {
     return fs[0..cap];
 }
 
+/// The dialect's on-screen name. The zone jump, the paste refusals and
+/// the CLIP chip all speak THIS word — one vocabulary, so a refusal
+/// names the same thing the channel header does (`.syn` wears the
+/// synth's name on the glass, the s93 rename).
+pub fn kindWord(kind: ColKind) []const u8 {
+    return switch (kind) {
+        .it => "IT",
+        .sd => "SID",
+        .syn => "DUST",
+        .dusk => "DUSK",
+    };
+}
+
 /// Which dialect a pattern channel speaks. All three masks are the
 /// rig's own (`sdMask`/`dustMask`/`duskMask`) and they can never
 /// overlap — the fixed homes tile 40..63 exactly — so the order of the
