@@ -3241,7 +3241,12 @@ fn bounceAudition(
         st.setStatus("AUDITION: out of memory");
         return;
     };
-    auditionPcmPlay(allocator, st, aud, jam_hold, p, slot, data, SAMPLE_RATE, 2, "the bounce", patedit.pianoNote(5, 0));
+    // C-5, the c5speed identity, BY VALUE: IT notes are 1-based
+    // ((v-1)/12 is the printed octave), so "C-5" is 61 — spelled as a
+    // number because pianoNote's own octave offset already turned this
+    // into a C-6 double-speed preview once (m64's ear, s104)
+    const c5: u8 = 61;
+    auditionPcmPlay(allocator, st, aud, jam_hold, p, slot, data, SAMPLE_RATE, 2, "the bounce", c5);
 }
 
 /// [WRITE WAV]: beside the song, never overwrites (the export
