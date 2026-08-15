@@ -239,6 +239,7 @@ const Mode = union(enum) {
     swi_dump,
     swm_trace: []const u8, // register-trace output path
     dust_trace, // XIII.f: DUST's attributed write stream (path rides dust_trace_path)
+    dusk_trace, // XIV.g: DUSK's attributed event stream (path rides dusk_trace_path)
     resave: []const u8, // load the .it, write it back out (M8b save path)
     save_proj: []const u8, // write <out>.zon + <out>.it from the session (M9)
     export_swm: []const u8, // the duet's SD columns as a real .swm
@@ -519,6 +520,9 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
     // attribution. A MODIFIER on --render (one job, both artifacts) and a
     // mode of its own without it (same job, the PCM into memory).
     var dust_trace_path: ?[]const u8 = null;
+    // --dusk-trace (XIV.g): the note engine's event stream, attributed —
+    // the same two roads (render modifier / mode of its own).
+    var dusk_trace_path: ?[]const u8 = null;
     var swi_dir: ?[]const u8 = null;
     var start_page: hud.Page = .pattern;
     // Did a FLAG name the first screen? A bare launch lands on the
@@ -654,6 +658,12 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             // --render given (before OR after) wins the mode; the path
             // then rides along as its modifier
             if (mode == .run) mode = .dust_trace;
+            i += 1;
+        } else if (std.mem.eql(u8, a, "--dusk-trace")) {
+            if (i + 1 >= args.len) return usageError("--dusk-trace <out.trace>");
+            dusk_trace_path = args[i + 1];
+            // same law as --dust-trace; both may ride one render
+            if (mode == .run) mode = .dusk_trace;
             i += 1;
         } else if (std.mem.eql(u8, a, "--export-state")) {
             // the popup twin's phase, for --page export dumps/shots
@@ -1478,7 +1488,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
         .dust_test => |maybe_wav| try runDustTest(allocator, maybe_wav, sid_quality orelse .interpolate),
         .dusk_test => |maybe_wav| try runDuskTest(allocator, maybe_wav),
         .swi_test => |maybe_wav| try runSwiTest(allocator, maybe_wav, &swi_pool, sid_model orelse .mos8580, sid_quality orelse .interpolate),
-        .render, .dust_trace => {
+        .render, .dust_trace, .dusk_trace => {
             // both loaded = M8 co-playback (IT is the timing master).
             // --bare is the honesty switch: the song files only, no
             // room, no saved SID mutes — exactly what a bare .it render
@@ -1534,11 +1544,11 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             if (sid_quality) |q| {
                 if (spec.rig) |*r| r.quality = q;
             }
-            if (mode == .dust_trace) {
+            if (mode == .dust_trace or mode == .dusk_trace) {
                 // trace only: the same job renders the same samples —
-                // they go to memory, and the trace is the artifact
+                // they go to memory, and the trace(s) are the artifact
                 spec.sink = .mem;
-                try runDustTraceCli(allocator, spec, dust_trace_path.?);
+                try runTraceCli(allocator, spec, dust_trace_path, dusk_trace_path);
             } else try runRenderCli(
                 allocator,
                 spec,
@@ -1546,6 +1556,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 sid_chan_count,
                 render_stems,
                 dust_trace_path,
+                dusk_trace_path,
             );
         },
         .run => {
@@ -1965,6 +1976,7 @@ fn runRenderCli(
     sid_chan_count: usize,
     stems: bool,
     dust_trace_path: ?[]const u8,
+    dusk_trace_path: ?[]const u8,
 ) !void {
     var spec = spec_in;
     spec.path = path;
@@ -1974,11 +1986,15 @@ fn runRenderCli(
         var sink = DustTraceSink{ .allocator = allocator };
         defer sink.deinit();
         if (dust_trace_path != null) try sink.install(job);
+        var ksink = DuskTraceSink{ .allocator = allocator };
+        defer ksink.deinit();
+        if (dusk_trace_path != null) try ksink.install(job);
         const st = try job.runToEnd();
         printRenderLine(&spec, st, sid_chan_count, path);
         // the MIX carries the trace; --stems' per-strip jobs re-render
         // and would tell the same story once per file
         if (dust_trace_path) |tp| try sink.finish(&spec, st, tp);
+        if (dusk_trace_path) |tp| try ksink.finish(&spec, st, tp);
     }
     if (!stems) return;
 
@@ -2195,21 +2211,193 @@ const DustTraceSink = struct {
     }
 };
 
-/// --dust-trace without --render: the SAME job renders the same samples
-/// (into memory — a trace must be what a render does, not a second
-/// engine), and the trace is the artifact.
-fn runDustTraceCli(
+/// XIV.g — THE DUSK TRACE. DUSK has no chip, so there is no register
+/// stream; what the trace records instead is the NOTE ENGINE'S DECISION
+/// STREAM — every discrete event that crosses the player→core seam or
+/// that the engine decides on its own — as one text line: absolute
+/// sample, the event in the dialect's own spelling, the road it came in
+/// on (`dusk.TraceSrc`). Everything continuous (scanners, LFOs,
+/// envelopes, the SVF) is a pure function of these events plus the
+/// patch, and the WAV pin covers it — so a moved wav with an identical
+/// trace says "the DSP side moved", and a moved trace names the event,
+/// the sample and the source. Same framing as DUST's: one block per
+/// armed slot, each in its own time order, budgets in the footer.
+const DuskTraceSink = struct {
+    allocator: std.mem.Allocator,
+    bufs: [duskrack.MAX]std.ArrayList(u8) = @splat(.{}),
+    counts: [duskrack.MAX][KIND_COUNT]u64 = @splat(@splat(0)),
+    oom: bool = false,
+
+    const KIND_COUNT = @typeInfo(duskm.TraceKind).@"enum".fields.len;
+    const legend = blk: {
+        var s: []const u8 = "# events:";
+        for (@typeInfo(duskm.TraceKind).@"enum".fields) |f| s = s ++ " " ++ f.name;
+        s = s ++ "\n# sources:";
+        for (@typeInfo(duskm.TraceSrc).@"enum".fields) |f| s = s ++ " " ++ f.name;
+        break :blk s ++ "\n";
+    };
+
+    fn hook(ctx: *anyopaque, t: u64, slot: u8, ev: duskm.TraceEv) void {
+        const self: *DuskTraceSink = @ptrCast(@alignCast(ctx));
+        if (slot >= duskrack.MAX) return;
+        var nb: [3]u8 = undefined;
+        var eb: [40]u8 = undefined;
+        // the dialect's own spellings: notes as the grid writes them,
+        // K##/M#/rates in hex (typed input follows the display, s48)
+        const etext = switch (ev.kind) {
+            .reset => std.fmt.bufPrint(&eb, "reset", .{}),
+            .note => std.fmt.bufPrint(&eb, "note {s} K{X:0>2} v{d} x{d}", .{
+                itf.noteText(ev.note, &nb), @as(u32, ev.a) + 1, ev.b, ev.c,
+            }),
+            .mute => std.fmt.bufPrint(&eb, "mute {s} K{X:0>2}", .{
+                itf.noteText(ev.note, &nb), @as(u32, ev.a) + 1,
+            }),
+            .rel => std.fmt.bufPrint(&eb, "rel  {s}", .{itf.noteText(ev.note, &nb)}),
+            .cut => std.fmt.bufPrint(&eb, "cut  {s}", .{itf.noteText(ev.note, &nb)}),
+            .steal => std.fmt.bufPrint(&eb, "steal {s} x{d}", .{
+                itf.noteText(ev.note, &nb), ev.c,
+            }),
+            .glide => std.fmt.bufPrint(&eb, "glide {s} ${X:0>2}", .{
+                itf.noteText(ev.note, &nb), ev.a,
+            }),
+            .gate => std.fmt.bufPrint(&eb, "gate {s}", .{
+                if (ev.a == 0) @as([]const u8, "keep") else "zero",
+            }),
+            .slide_dn => std.fmt.bufPrint(&eb, "slide dn ${X:0>2}", .{ev.a}),
+            .slide_up => std.fmt.bufPrint(&eb, "slide up ${X:0>2}", .{ev.a}),
+            .sfx => std.fmt.bufPrint(&eb, "sfx  M{X}", .{ev.a}),
+            .zxx => std.fmt.bufPrint(&eb, "zxx  M{X}=${X:0>2}", .{ ev.a, ev.b }),
+            .vel => std.fmt.bufPrint(&eb, "vel  {d}", .{ev.a}),
+            .patch => std.fmt.bufPrint(&eb, "patch K{X:0>2}", .{@as(u32, ev.a) + 1}),
+            .wait => std.fmt.bufPrint(&eb, "wait {d}t", .{ev.a}),
+        } catch return;
+        var line: [80]u8 = undefined;
+        const s = std.fmt.bufPrint(&line, "{d:>9}  {s:<20}  {s}\n", .{
+            t, etext, @tagName(ev.src),
+        }) catch return;
+        self.bufs[slot].appendSlice(self.allocator, s) catch {
+            self.oom = true;
+            return;
+        };
+        self.counts[slot][@intFromEnum(ev.kind)] += 1;
+    }
+
+    /// Between Job.create and the stepping — the only moment a trace
+    /// may attach (offline only; nothing live ever calls this).
+    fn install(self: *DuskTraceSink, job: *render.Job) !void {
+        const d = job.dusk orelse {
+            std.debug.print(
+                "dusk-trace: the file arms no DUSK slot — nothing to trace\n",
+                .{},
+            );
+            std.process.exit(1);
+        };
+        for (0..duskrack.MAX) |s| {
+            if (!d.on[s]) continue;
+            d.slots[s].trace_fn = DuskTraceSink.hook;
+            d.slots[s].trace_ctx = self;
+            d.slots[s].trace_slot = @intCast(s);
+        }
+    }
+
+    fn slotTotal(self: *const DuskTraceSink, s: usize) u64 {
+        var n: u64 = 0;
+        for (self.counts[s]) |c| n += c;
+        return n;
+    }
+
+    fn finish(
+        self: *DuskTraceSink,
+        spec: *const render.Spec,
+        st: render.Stats,
+        path: []const u8,
+    ) !void {
+        if (self.oom) {
+            std.debug.print("dusk-trace: out of memory, trace incomplete — not written\n", .{});
+            std.process.exit(1);
+        }
+        const a = self.allocator;
+        const secs = @as(f64, @floatFromInt(st.frames)) /
+            @as(f64, @floatFromInt(spec.sample_rate));
+        var out: std.ArrayList(u8) = .{};
+        defer out.deinit(a);
+        var buf: [160]u8 = undefined;
+        try out.appendSlice(a, "# duet --dusk-trace v1\n");
+        try out.appendSlice(a, try std.fmt.bufPrint(
+            &buf,
+            "# rendered {d:.2} s ({d} samples at {d} Hz); a line is: <sample>  <event>  <source>\n",
+            .{ secs, st.frames, spec.sample_rate },
+        ));
+        try out.appendSlice(a, legend);
+        var slots: u32 = 0;
+        var total: u64 = 0;
+        for (0..duskrack.MAX) |s| {
+            const armed = if (spec.rig) |r| r.dusk[s].on else false;
+            if (!armed) continue;
+            slots += 1;
+            const pi: usize = if (spec.rig) |r| @min(r.dusk[s].patch, duskm.PATCHES - 1) else 0;
+            const p = &spec.dusk_bank[pi];
+            try out.appendSlice(a, try std.fmt.bufPrint(
+                &buf,
+                "#\n# DUSK{d}  K{X:0>2} \"{s}\"\n",
+                .{ s + 1, pi + 1, p.nameTrim() },
+            ));
+            try out.appendSlice(a, self.bufs[s].items);
+            const n = self.slotTotal(s);
+            total += n;
+            try out.appendSlice(a, try std.fmt.bufPrint(
+                &buf,
+                "# DUSK{d} budget: {d} events over {d:.2} s ({d:.0}/s)\n",
+                .{ s + 1, n, secs, if (secs > 0) @as(f64, @floatFromInt(n)) / secs else 0 },
+            ));
+            // the attribution, summed by EVENT — the one-glance diff
+            // when a golden pin moves
+            try out.appendSlice(a, "#  ");
+            inline for (@typeInfo(duskm.TraceKind).@"enum".fields, 0..) |f, ki| {
+                if (self.counts[s][ki] > 0) try out.appendSlice(a, try std.fmt.bufPrint(
+                    &buf,
+                    "  {s} {d}",
+                    .{ f.name, self.counts[s][ki] },
+                ));
+            }
+            try out.appendSlice(a, "\n");
+        }
+        try out.appendSlice(a, try std.fmt.bufPrint(
+            &buf,
+            "#\n# total: {d} events, {d} slot(s)\n",
+            .{ total, slots },
+        ));
+        try std.fs.cwd().writeFile(.{ .sub_path = path, .data = out.items });
+        std.debug.print("dusk-trace: {d} events, {d} slot(s), {d:.2}s -> {s}\n", .{
+            total, slots, secs, path,
+        });
+    }
+
+    fn deinit(self: *DuskTraceSink) void {
+        for (&self.bufs) |*b| b.deinit(self.allocator);
+    }
+};
+
+/// --dust-trace / --dusk-trace without --render: the SAME job renders
+/// the same samples (into memory — a trace must be what a render does,
+/// not a second engine), and the trace(s) are the artifact.
+fn runTraceCli(
     allocator: std.mem.Allocator,
     spec: render.Spec,
-    trace_path: []const u8,
+    dust_path: ?[]const u8,
+    dusk_path: ?[]const u8,
 ) !void {
     const job = try render.Job.create(allocator, spec);
     defer job.destroy();
     var sink = DustTraceSink{ .allocator = allocator };
     defer sink.deinit();
-    try sink.install(job);
+    if (dust_path != null) try sink.install(job);
+    var ksink = DuskTraceSink{ .allocator = allocator };
+    defer ksink.deinit();
+    if (dusk_path != null) try ksink.install(job);
     const st = try job.runToEnd();
-    try sink.finish(&job.spec, st, trace_path);
+    if (dust_path) |tp| try sink.finish(&job.spec, st, tp);
+    if (dusk_path) |tp| try ksink.finish(&job.spec, st, tp);
 }
 
 /// "185" or "3:05" — the LENGTH flag's two spellings (M18).
@@ -2839,6 +3027,7 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\  --stems              also bounce every console strip -> <out>-stems/
         \\  --swm-trace <out>    dump the SWM SID-register stream
         \\  --dust-trace <out>   DUST's register stream, source-attributed
+        \\  --dusk-trace <out>   DUSK's note-engine event stream, source-attributed
         \\                       (alone or beside --render; same job either way)
         \\  --resave <out.it>    load the .it, write it back (save-path round-trip)
         \\  --resave <out.swm>   same for a .swm (byte-identical for SW saves)

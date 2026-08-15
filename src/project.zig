@@ -4127,6 +4127,45 @@ test "project: XIII.f — a too-new file refuses BY VERSION, whatever vocabulary
     try std.testing.expectEqual(@as(usize, 0), loadNote().len);
 }
 
+test "project: XIV.g — a foreign K## engine byte travels byte-verbatim" {
+    // XIII.f's pin, one bank over: LEFT ALONE means a v2 DUSK patch
+    // survives a v1 build's save byte for byte — the belt for a file
+    // that arrives without the version bump the DISCIPLINE demands.
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try tmp.dir.realpath(".", &buf);
+    var fpbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const fpath = try std.fmt.bufPrint(&fpbuf, "{s}/k.zon", .{dir});
+
+    var rig = sidrig.Rig.init();
+    try rig.setDusk(0, true);
+    var bank: [duskm.PATCHES]duskm.Patch = @splat(duskm.defaultPatch());
+    bank[0].engine = 2; // a patch from a DUSK we have not written yet
+    bank[0].setName("FROM THE FUTURE");
+    try save(gpa, fpath, .{ .name = "k", .it = "k.it", .rig = rig, .dusk_bank = &bank });
+    const written = try std.fs.cwd().readFileAlloc(gpa, fpath, 1 << 20);
+    defer gpa.free(written);
+    try std.testing.expect(std.mem.indexOf(u8, written, ".engine = 2") != null);
+
+    var p = try load(gpa, fpath);
+    defer p.deinit();
+    try std.testing.expectEqual(@as(u8, 2), p.dusk_bank[0].engine);
+
+    var p2buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path2 = try std.fmt.bufPrint(&p2buf, "{s}/k2.zon", .{dir});
+    try save(gpa, path2, .{
+        .name = "k",
+        .it = "k.it",
+        .rig = p.rig,
+        .dusk_bank = p.dusk_bank,
+    });
+    const w2 = try std.fs.cwd().readFileAlloc(gpa, path2, 1 << 20);
+    defer gpa.free(w2);
+    try std.testing.expectEqualStrings(written, w2);
+}
+
 test "project: XIII.f — a foreign engine byte travels byte-verbatim" {
     // The write half of `an unknown engine byte plays nothing at all`
     // (dust.zig): LEFT ALONE means the byte goes back out exactly as it

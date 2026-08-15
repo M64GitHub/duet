@@ -1554,6 +1554,72 @@ pub const Inst = struct {
     }
 };
 
+// ------------------------------------------------------------- the trace
+
+/// XIV.g — WHAT THE TRACE RECORDS. DUSK has no chip, so there is no
+/// register stream to attribute; what there is instead is the NOTE
+/// ENGINE'S DECISION STREAM — every discrete event that crosses the
+/// player→core seam or that the engine decides on its own (a steal, a
+/// re-gate, a glide's fallback retrigger). Everything CONTINUOUS
+/// (scanners, LFOs, envelopes, the SVF) is a pure function of these
+/// events plus the patch, and the WAV pin covers it — so a moved wav
+/// with an identical trace says "the DSP side moved", and a moved
+/// trace names the event, the sample and the road it came in on.
+pub const TraceKind = enum(u8) {
+    /// the world's reset (transport start/rewind) — takeReset fired
+    reset,
+    /// an instance born: note, patch (a), velocity (b), voices (c)
+    note,
+    /// a born-silent note: the K## names an empty S## (a = patch)
+    mute,
+    /// a held instance let go (its release nibble carries it out)
+    rel,
+    /// `^^^` — fast release, beats any tail
+    cut,
+    /// the 16-voice budget killed the oldest note whole (c = voices)
+    steal,
+    /// `Gxx` CONTINUES the newest live instance toward `note` (a = rate)
+    glide,
+    /// B21 — the glide re-gated a released tail (a: 0 = keep, 1 = zero)
+    gate,
+    /// `Exx` — cents down per tick (a = the resolved rate byte)
+    slide_dn,
+    /// `Fxx` — cents up per tick (a = the resolved rate byte)
+    slide_up,
+    /// `SFx` — the macro select (a = slot)
+    sfx,
+    /// `Zxx` — the macro write (a = slot, b = value)
+    zxx,
+    /// a vol cell without a note — the foreground note's swell (a)
+    vel,
+    /// the slot re-pointed at another K## with no note (a = patch)
+    patch,
+    /// `SDx` scheduled: the whole cell waits (a = ticks)
+    wait,
+};
+
+/// Which road an event came in on — the attribution: the same `note`
+/// can be the pattern's own (`row`), an `SDx` cell expiring (`sdx`),
+/// the keyboard's (`jam`), or a `Gxx` that could not glide and fell
+/// back to a plain retrigger (`glide` — B22, visible at last).
+/// `xport` is the transport (reset_request taken at a span head).
+pub const TraceSrc = enum(u8) { row, sdx, jam, glide, xport };
+
+pub const TraceEv = struct {
+    kind: TraceKind,
+    src: TraceSrc,
+    /// the note (1..120, or 0 where the event has none)
+    note: u8 = 0,
+    a: u8 = 0,
+    b: u8 = 0,
+    c: u8 = 0,
+};
+
+/// The sink (offline only; nothing live ever installs one — dust's
+/// XIII.f contract, one synth over). `t` is the absolute sample the
+/// event lands on.
+pub const TraceFn = *const fn (ctx: *anyopaque, t: u64, slot: u8, ev: TraceEv) void;
+
 // --------------------------------------------------------------- the slot
 
 pub const Slot = struct {
@@ -1665,6 +1731,27 @@ pub const Slot = struct {
     /// actually holds — the readout's honest denominator.
     voices_pub: std.atomic.Value(u8) = std.atomic.Value(u8).init(0),
 
+    // ---- XIV.g: the trace ----------------------------------------
+    //
+    // Armed by `--dusk-trace`'s sink between Job.create and the
+    // stepping, NEVER live (dust's XIII.f contract): with `trace_fn`
+    // null — the only live state — the cost is one branch per event
+    // and one per render call. The clock is the slot's own rendered
+    // sample count, so an event's stamp IS the sample it lands on
+    // (events fire at span heads and tick boundaries, before the span
+    // that hears them renders).
+
+    trace_fn: ?TraceFn = null,
+    trace_ctx: *anyopaque = undefined,
+    /// which DUSK1..8 this slot is, for the sink's per-slot blocks
+    trace_slot: u8 = 0,
+    /// samples rendered so far — the absolute clock events stamp
+    trace_pos: u64 = 0,
+    /// the road the CURRENT dispatch came in on — set at the three
+    /// entrances (`row`, `tickRow`'s fire, `drain`) and by the glide's
+    /// fallback, read by every event the dispatch causes
+    trace_src: TraceSrc = .jam,
+
     // ---- UI-thread producers -------------------------------------
 
     pub fn pushNoteOn(self: *Slot, note: u8, ins: u8) void {
@@ -1720,6 +1807,12 @@ pub const Slot = struct {
 
     // ---- audio-thread consumer -----------------------------------
 
+    /// One event into the sink — a null check while live (the only
+    /// state a session ever runs), a line while `--dusk-trace` reads.
+    inline fn trace(self: *Slot, ev: TraceEv) void {
+        if (self.trace_fn) |tf| tf(self.trace_ctx, self.trace_pos, self.trace_slot, ev);
+    }
+
     /// A PENDING RESET IS TAKEN BY WHOEVER REACHES IT FIRST, before
     /// their own event — dust's s82 lesson verbatim: the transport's
     /// restart and row 0's note-on land in the same render call.
@@ -1727,6 +1820,7 @@ pub const Slot = struct {
         if (!self.reset_request.swap(false, .acq_rel)) return;
         while (self.ring.pop()) |_| {} // stale intents die with the world
         self.silence();
+        self.trace(.{ .kind = .reset, .src = .xport });
     }
 
     pub fn drain(self: *Slot) void {
@@ -1736,6 +1830,7 @@ pub const Slot = struct {
             const a: u8 = @truncate(raw);
             const b: u8 = @truncate(raw >> 8);
             const c: u8 = @truncate(raw >> 16);
+            self.trace_src = .jam;
             switch (kind) {
                 .note_on => self.noteOnVel(a, b, c),
                 // a keyed release only answers a note actually held:
@@ -1744,7 +1839,10 @@ pub const Slot = struct {
                 // (dust's own rule, instance-shaped)
                 .note_off => if (a == 0) self.noteOff() else self.noteOffKey(a),
                 .all_off => self.releaseAll(),
-                .patch => self.selectPatch(a),
+                .patch => {
+                    self.selectPatch(a);
+                    self.trace(.{ .kind = .patch, .src = .jam, .a = a });
+                },
             }
         }
     }
@@ -1773,9 +1871,11 @@ pub const Slot = struct {
     /// anything else; `applyRow` below is the dialect proper.
     pub fn row(self: *Slot, c: Cell) void {
         self.takeReset();
+        self.trace_src = .row;
         if (c.fx == FX_S and (c.param >> 4) == S_DELAY and (c.param & 0xF) != 0) {
             self.del_cell = c;
             self.del_ticks = c.param & 0xF;
+            self.trace(.{ .kind = .wait, .src = .row, .a = self.del_ticks });
             return;
         }
         self.applyRow(c);
@@ -1808,6 +1908,12 @@ pub const Slot = struct {
                 if (rate != 0) {
                     self.fx_kind = kind;
                     self.fx_rate = @floatFromInt(rate);
+                    // the glide's own line carries the target (glideRow)
+                    if (kind != .glide) self.trace(.{
+                        .kind = if (kind == .down) .slide_dn else .slide_up,
+                        .src = self.trace_src,
+                        .a = rate,
+                    });
                 }
                 if (kind == .glide) {
                     // THE GLIDE OWNS THE NOTE: the cell's note is a
@@ -1819,7 +1925,10 @@ pub const Slot = struct {
             },
             FX_S => switch (c.param >> 4) {
                 // `SFx` — IT's own macro select, meaning IT's own thing.
-                S_MACRO => self.macro_sel = c.param & 0xF,
+                S_MACRO => {
+                    self.macro_sel = c.param & 0xF;
+                    self.trace(.{ .kind = .sfx, .src = self.trace_src, .a = self.macro_sel });
+                },
                 else => {},
             },
             FX_Z => {
@@ -1830,6 +1939,12 @@ pub const Slot = struct {
                 const i = @min(self.macro_sel, MACROS - 1);
                 self.macro_val[i] = @min(c.param, MACRO_MAX);
                 self.macro_set[i] = true;
+                self.trace(.{
+                    .kind = .zxx,
+                    .src = self.trace_src,
+                    .a = @intCast(i),
+                    .b = self.macro_val[i],
+                });
             },
             else => {},
         }
@@ -1841,14 +1956,20 @@ pub const Slot = struct {
         // velocity is an instance fact, so the newest live one takes it.
         const vel: u8 = @min(c.vel orelse VEL_MAX, VEL_MAX);
         if (c.vel != null and (c.note == 0 or c.note > 120 or glide_to != null)) {
-            if (self.newestLiveMut()) |inst| inst.vel = vel;
+            if (self.newestLiveMut()) |inst| {
+                inst.vel = vel;
+                self.trace(.{ .kind = .vel, .src = self.trace_src, .a = vel });
+            }
         }
 
         // ---- the note -----------------------------------------------
         if (glide_to) |target| {
             self.glideRow(target, c.ins, vel);
         } else switch (c.note) {
-            0 => if (c.ins != 0) self.selectPatch(c.ins - 1),
+            0 => if (c.ins != 0) {
+                self.selectPatch(c.ins - 1);
+                self.trace(.{ .kind = .patch, .src = self.trace_src, .a = c.ins - 1 });
+            },
             NOTE_OFF, NOTE_FADE => self.noteOff(),
             NOTE_CUT => self.cutAll(),
             else => if (c.note <= 120)
@@ -1867,6 +1988,7 @@ pub const Slot = struct {
         if (self.del_ticks != 0) return;
         const c = self.del_cell;
         self.del_cell = .{};
+        self.trace_src = .sdx; // the expiring cell's events wear the delay
         self.applyRow(c);
     }
 
@@ -1886,21 +2008,36 @@ pub const Slot = struct {
     fn glideRow(self: *Slot, target: u8, ins: u8, vel: u8) void {
         const inst = self.newestLiveMut() orelse {
             self.fx_kind = .none;
+            // B22's other half: nothing sounding plays the note — the
+            // fallback road wears its own source in the trace
+            self.trace_src = .glide;
             self.noteOnVel(target, ins, vel);
             return;
         };
         if (inst.n_voices > 1) {
             self.fx_kind = .none;
+            // B22: a poly instance retriggers as a plain chord —
+            // deterministic, never swallowed, and attributed
+            self.trace_src = .glide;
             self.noteOnVel(target, ins, vel);
             return;
         }
         // the ins byte re-points the SLOT (the next note's patch); the
         // continued instance keeps the K## it was born on — its frame
         // set was captured with it, and a mid-note swap is a click
-        if (ins != 0) self.selectPatch(ins - 1);
+        if (ins != 0) {
+            self.selectPatch(ins - 1);
+            self.trace(.{ .kind = .patch, .src = self.trace_src, .a = ins - 1 });
+        }
         // cents from the note that is SOUNDING — the origin never
         // moves, so a glide chain walks one accumulator
         self.fx_target = @floatFromInt((@as(i32, target) - @as(i32, inst.note)) * 100);
+        self.trace(.{
+            .kind = .glide,
+            .src = self.trace_src,
+            .note = target,
+            .a = self.fx_mem[@intFromEnum(PitchFx.glide)],
+        });
         if (!inst.held()) {
             if (self.instPatch(inst)) |p| self.regate(inst, p);
         }
@@ -1913,7 +2050,6 @@ pub const Slot = struct {
     /// moves — the glide touches no table, no LFO, and no envelope
     /// that is not carrying the amplitude.
     fn regate(self: *Slot, inst: *Inst, p: *const Patch) void {
-        _ = self;
         inst.gate = true;
         if (p.amp_trig == .zero) inst.env.level = 0;
         inst.env.stage = .attack;
@@ -1924,6 +2060,12 @@ pub const Slot = struct {
             const start: f32 = if (p.amp_trig == .keep) e.val else 0;
             e.* = .{ .stage = .delay, .val = start, .from = start };
         }
+        self.trace(.{
+            .kind = .gate,
+            .src = self.trace_src,
+            .note = inst.note,
+            .a = if (p.amp_trig == .zero) 1 else 0,
+        });
     }
 
     fn newestLiveMut(self: *Slot) ?*Inst {
@@ -1993,7 +2135,15 @@ pub const Slot = struct {
                 oldest = i;
             }
         }
-        if (oldest) |i| i.* = .{};
+        if (oldest) |i| {
+            self.trace(.{
+                .kind = .steal,
+                .src = self.trace_src,
+                .note = i.note,
+                .c = i.n_voices,
+            });
+            i.* = .{};
+        }
     }
 
     fn claim(self: *Slot, need: u8) *Inst {
@@ -2077,8 +2227,22 @@ pub const Slot = struct {
             // instance never starts, so the pool is not spent on it
             inst.env = .{};
             inst.gate = false;
+            self.trace(.{
+                .kind = .mute,
+                .src = self.trace_src,
+                .note = note,
+                .a = self.patch_idx,
+            });
             return;
         }
+        self.trace(.{
+            .kind = .note,
+            .src = self.trace_src,
+            .note = note,
+            .a = self.patch_idx,
+            .b = inst.vel,
+            .c = grid_n,
+        });
         // XIV.e — the voices past the first: the strum's stagger and
         // the start phase (§5). Voice 0 anchors at delay 0, phase 0 —
         // the note's own attack stays the letters a..d attack — and
@@ -2199,6 +2363,7 @@ pub const Slot = struct {
             i.env.stage = .release;
             i.env.fast = true;
             i.env.wait = 0;
+            self.trace(.{ .kind = .cut, .src = self.trace_src, .note = i.note });
         }
     }
 
@@ -2213,6 +2378,7 @@ pub const Slot = struct {
 
     fn release(self: *Slot, i: *Inst) void {
         i.gate = false;
+        self.trace(.{ .kind = .rel, .src = self.trace_src, .note = i.note });
         // XIV.d: every DAHDSR lets go WITH the note — their releases
         // shape the route tails (and, when one owns the amp, the
         // note's own end), each falling from where it actually stands
@@ -3166,6 +3332,12 @@ pub const Slot = struct {
     /// byte for byte (A18: nothing dialed schedules nothing).
     pub fn render(self: *Slot, l: []f32, r: []f32) void {
         std.debug.assert(l.len == r.len);
+        // XIV.g — the trace's clock: the slot's own rendered-sample
+        // count. Events fire at span heads and tick boundaries, before
+        // the span that hears them renders — so a stamp taken there IS
+        // the sample the event lands on. Advanced first thing, so every
+        // road out of this call (early or not) keeps the clock honest.
+        if (self.trace_fn != null) self.trace_pos += l.len;
         if (self.bank == null) return;
         // THE LIVE-BANK PROMISE at the matrix (A18's other half): a
         // route typed or re-aimed under a held note is picked up at
@@ -5151,4 +5323,118 @@ test "dusk dialect: silence clears the column's memories" {
     try t.expect(bed.slot.dialMacro(3) == null);
     try t.expectEqual(@as(u8, 0), bed.slot.del_ticks);
     try t.expect(bed.slot.macroT(3) == null);
+}
+
+// ---- XIV.g: the trace --------------------------------------------
+
+/// A sink for the pins below: every event with its stamp, in order.
+const TraceLog = struct {
+    ev: [32]TraceEv = undefined,
+    at: [32]u64 = undefined,
+    n: usize = 0,
+
+    fn hook(ctx: *anyopaque, t_: u64, slot: u8, ev: TraceEv) void {
+        _ = slot;
+        const self: *TraceLog = @ptrCast(@alignCast(ctx));
+        if (self.n >= self.ev.len) return;
+        self.ev[self.n] = ev;
+        self.at[self.n] = t_;
+        self.n += 1;
+    }
+
+    fn arm(self: *TraceLog, slot: *Slot) void {
+        slot.trace_fn = TraceLog.hook;
+        slot.trace_ctx = self;
+    }
+};
+
+test "dusk trace: events stamp the slot's own clock, sources name the road" {
+    var data: [64]f32 = undefined;
+    harmonicFrame(64, &data, &.{1});
+    var bed = TestBed{};
+    bed.wire(testSet(&data, 64));
+    var log = TraceLog{};
+    log.arm(&bed.slot);
+
+    // the pattern's own note at sample 0, its release 256 later
+    bed.slot.row(.{ .note = 70, .vel = 32 });
+    var buf: [256]f32 = @splat(0);
+    renderMono(&bed.slot, &buf);
+    bed.slot.row(.{ .note = NOTE_OFF });
+    // an SDx cell: the WAIT is stamped where it was typed, the cell's
+    // own events land on the expiring tick's sample, wearing `sdx`
+    bed.slot.row(.{ .note = 72, .fx = FX_S, .param = (S_DELAY << 4) | 2 });
+    renderMono(&bed.slot, &buf);
+    bed.slot.tickRow();
+    bed.slot.tickRow(); // the second tick fires the cell
+
+    try t.expectEqual(@as(usize, 4), log.n);
+    try t.expectEqual(TraceKind.note, log.ev[0].kind);
+    try t.expectEqual(TraceSrc.row, log.ev[0].src);
+    try t.expectEqual(@as(u64, 0), log.at[0]);
+    try t.expectEqual(@as(u8, 70), log.ev[0].note);
+    try t.expectEqual(@as(u8, 32), log.ev[0].b); // the velocity
+    try t.expectEqual(@as(u8, 1), log.ev[0].c); // one voice claimed
+    try t.expectEqual(TraceKind.rel, log.ev[1].kind);
+    try t.expectEqual(@as(u64, 256), log.at[1]); // the clock IS the render
+    try t.expectEqual(TraceKind.wait, log.ev[2].kind);
+    try t.expectEqual(@as(u8, 2), log.ev[2].a);
+    try t.expectEqual(@as(u64, 256), log.at[2]);
+    // 70's tail is ALREADY released (no second rel — the held-sweep
+    // only releases held instances); the delayed note is the 4th event
+    try t.expectEqual(TraceKind.note, log.ev[3].kind);
+    try t.expectEqual(TraceSrc.sdx, log.ev[3].src); // the delayed cell, attributed
+    try t.expectEqual(@as(u64, 512), log.at[3]);
+}
+
+test "dusk trace: B21's re-gate and B22's fallback wear their sources" {
+    var data: [64]f32 = undefined;
+    harmonicFrame(64, &data, &.{1});
+    var bed = TestBed{};
+    bed.wire(testSet(&data, 64));
+    var log = TraceLog{};
+    log.arm(&bed.slot);
+
+    // a mono note, released — then Gxx CONTINUES it: glide + gate keep
+    bed.slot.row(.{ .note = 60 });
+    bed.slot.row(.{ .note = NOTE_OFF });
+    bed.slot.row(.{ .note = 65, .fx = FX_G, .param = 0x20 });
+    try t.expectEqual(@as(usize, 4), log.n);
+    try t.expectEqual(TraceKind.glide, log.ev[2].kind);
+    try t.expectEqual(@as(u8, 65), log.ev[2].note);
+    try t.expectEqual(@as(u8, 0x20), log.ev[2].a);
+    try t.expectEqual(TraceKind.gate, log.ev[3].kind);
+    try t.expectEqual(@as(u8, 0), log.ev[3].a); // keep, the default
+
+    // a POLY instance cannot glide: the retrigger is a plain note
+    // wearing the glide's own source (B22, visible at last)
+    bed.slot.silence();
+    bed.bank[0].voices = 3;
+    log.n = 0;
+    bed.slot.row(.{ .note = 60 });
+    bed.slot.row(.{ .note = 65, .fx = FX_G, .param = 0x20 });
+    try t.expectEqual(@as(usize, 3), log.n);
+    try t.expectEqual(TraceKind.rel, log.ev[1].kind); // the chord tails out
+    try t.expectEqual(TraceSrc.glide, log.ev[1].src);
+    try t.expectEqual(TraceKind.note, log.ev[2].kind);
+    try t.expectEqual(TraceSrc.glide, log.ev[2].src);
+    try t.expectEqual(@as(u8, 3), log.ev[2].c);
+
+    // ... and the 16-voice budget's steal names the note it killed
+    bed.slot.silence();
+    bed.bank[0].voices = 8;
+    log.n = 0;
+    bed.slot.row(.{ .note = 60 });
+    bed.slot.row(.{ .note = 62 });
+    bed.slot.row(.{ .note = 64 }); // 8+8 live: the third claim steals 60
+    var stole = false;
+    for (log.ev[0..log.n]) |ev| {
+        if (ev.kind == .steal) {
+            try t.expectEqual(@as(u8, 60), ev.note);
+            try t.expectEqual(@as(u8, 8), ev.c);
+            try t.expectEqual(TraceSrc.row, ev.src);
+            stole = true;
+        }
+    }
+    try t.expect(stole);
 }

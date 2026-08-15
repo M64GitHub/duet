@@ -381,6 +381,17 @@ and the SOURCE (`wave_tab`, `mod_route`, `grain`, ...) that moved.
 
 ## dusk/ — DUSK, the wavetable synth (block XIV)
 
+**THE GOLDEN PINS (XIV.g, session 100):** every `.zon` below is
+pinned by `tools/dusk-ab.sh` against `tests/golden/dusk/` — wav
+sha256 + a byte-exact `--dusk-trace` golden (the note engine's
+decision stream, source-attributed), rendered at the song's own
+natural end (no `--seconds`). **The bar: 9/9 renders + 9/9 traces**;
+run it after touching `dusk.zig`/`duskrack.zig`. A moved pin is a
+regression or an EXPLICIT `bless` + a note here quoting the diff
+(+ the engine-version conversation if a v1 K## now sounds
+different). Blessed s100 from bytes the census proved identical to
+the s99 binary's own.
+
 `dusk-first.it` + `dusk-first.zon` (XIV.a, session 93) are **THE SLOT +
 THE VOICE's own demo** — two slots on the BUILT-IN morph table, so the
 letter is audible with an empty sample bank (`python3 tools/mkit.py
@@ -406,7 +417,7 @@ released tail at RMS ~2276, and the last 0.15 s reads **RMS 0** — the
 saw-solo law's second half, the note ENDS. `--dusk-test` renders the
 default patch alone (built-in table, a morph sweep over the arpeggio):
 **peak 0.345** (0.346 before XIV.b — mips shave what folded).
-Formal golden pins arrive with XIV.g, `dust-ab`'s twin.
+The formal golden pins landed with XIV.g (the section head above).
 
 **XIV.b moved this file's RENDER BYTES on purpose** (s94): `alias:
 clean` is the default, so the built-in table's high notes now read

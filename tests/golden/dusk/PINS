@@ -1,0 +1,13 @@
+# DUSK golden pins — blessed 2026-08-15 by tools/dusk-ab.sh bless
+# A re-bless is EXPLICIT: it ships with a MANIFEST/DESIGN-DUSK note
+# and, if a v1 patch now SOUNDS different, the engine-version bump.
+# name seconds wav-sha256 peak
+dusk-first 3.93 a0e088f3386bda8ed7a53ba6a7f2db87d3a2b31aa5971b1ec349cffec4a7671a 0.559
+dusk-tables 3.93 c7ceb0ba881047271467de5154b345beecc275da835f8a7f046de039df25b0d4 0.690
+dusk-strips 3.93 c847b9e695be2dd47ada2c934441c020e1c6e4ad8aea9b6a618349d2f9ad2c59 0.384
+dusk-filter 3.93 19df417607ea10d8b30196ff36522d76ce00d513bb7ced65d5ba690f94e9de57 0.541
+dusk-mod 3.93 7b1849f78cdf07f96e5a0bf7fa3fc40b637c1a87aa31704368f874ec8734f5be 0.453
+dusk-poly 3.93 ba66a03635d4ad6dc2b9e2e3df2eb1d07631abdb843dc62fa94f03f1377e57b9 0.528
+dusk-dialect 3.93 daf44bde33274781bbe84ebddb6f6d649db7289f0ab8e0e873359037b3b80487 0.355
+acid-demo 22.36 c8166a38aa532d49487b1b1d06e306be5a97a49ce8f37cc45a9bccbfa80dbe0e 0.478
+acid-demo2 25.77 aed7e3ebbc0ce08e79a7cc0f83ceed02b7be113779c2022ea81c5de22f466266 0.544
