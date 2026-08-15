@@ -1,15 +1,20 @@
-// XIV.c THE FILTER — the letter's corpus file.
+// XIV.c THE FILTER — the letter's corpus file (re-dialed in-session
+// for B14: the resonance BYTE, two zones around the $F0 edge).
 //
-// Four slots, one filter fact each. K01 ACID: the FILTER TABLE sweeps
-// the cutoff up across eight one-shot steps (2 steps/row, res D, LP) —
-// and because the scanners run PER NOTE INSTANCE, every note restarts
-// its own sweep from the bottom: the acid line. K02 VOWEL: two long BP
-// pads whose cutoff pingpongs slowly — the first pad's tail keeps
-// walking ITS OWN sweep under the second (the overlap fact, filter
-// edition). K03 AIRLINE: the BASE-ONLY road — a high-pass at ~5 kHz
-// from the VOICE-face knobs, no table anywhere; the line turns to air.
-// K04 HOLLOW: LP+HP summed at a mid cutoff — the chip family's notch
-// trick, one synth over.
+// Five slots, one filter fact each. K01 ACID: the FILTER TABLE sweeps
+// the cutoff up across eight one-shot steps (2 steps/row, res $C8 =
+// Q ~18, LP) — and because the scanners run PER NOTE INSTANCE, every
+// note restarts its own sweep from the bottom: the acid line. K02
+// VOWEL: two long BP pads (res $A0, Q ~4.5) whose cutoff pingpongs
+// slowly — the first pad's tail keeps walking ITS OWN sweep under the
+// second (the overlap fact, filter edition). K03 AIRLINE: the
+// BASE-ONLY road — a high-pass at ~2.5 kHz from the VOICE-face knobs,
+// no table anywhere; the line turns to air. K04 HOLLOW: LP+HP summed
+// at a mid cutoff — the chip family's notch trick, one synth over.
+// K05 WHISTLE (B14's own fact): res $FF — PAST the zero-damping edge,
+// the loop regenerates — BP over ONE held low note, and the FILTER
+// TABLE plays the melody: the self-oscillating filter IS the
+// oscillator, retuned live by the cutoff, the 303 party trick.
 //
 // The file is `.version = 7` on purpose: a pre-XIV.c build REFUSES it
 // with "written by a newer DUET (file v7, this build reads v6)" —
@@ -24,6 +29,7 @@
             .{ .slot = 2, .patch = 2 },
             .{ .slot = 3, .patch = 3 },
             .{ .slot = 4, .patch = 4 },
+            .{ .slot = 5, .patch = 5 },
         },
         .patches = .{
             .{
@@ -31,7 +37,9 @@
                 .name = "ACID",
                 .adsr = 0x0086,
                 .amp = 52,
-                .filter = .{ .cutoff = 400, .res = 13, .lp = true },
+                // drive 96 (×1.5): the line leans into the bite — the
+                // squelch half of B14's knob
+                .filter = .{ .cutoff = 400, .res = 200, .drive = 96, .lp = true },
                 .tables = .{
                     .filter = .{
                         .len = 8,
@@ -57,7 +65,7 @@
                 .adsr = 0x59C9,
                 .amp = 48,
                 .morph = 0.25,
-                .filter = .{ .cutoff = 800, .res = 10, .bp = true },
+                .filter = .{ .cutoff = 800, .res = 160, .bp = true },
                 .tables = .{
                     .filter = .{
                         .len = 4,
@@ -79,7 +87,7 @@
                 .adsr = 0x0086,
                 .amp = 52,
                 .morph = 0.6,
-                .filter = .{ .cutoff = 1426, .res = 8, .hp = true },
+                .filter = .{ .cutoff = 1426, .res = 128, .hp = true },
             },
             .{
                 .idx = 4,
@@ -87,7 +95,42 @@
                 .adsr = 0x0096,
                 .amp = 46,
                 .morph = 0.1,
-                .filter = .{ .cutoff = 1089, .res = 9, .lp = true, .hp = true },
+                .filter = .{ .cutoff = 1089, .res = 144, .lp = true, .hp = true },
+            },
+            .{
+                .idx = 5,
+                .name = "WHISTLE",
+                .adsr = 0x00F8,
+                .amp = 30,
+                // the driver is A-1 through the built-in table's SINE
+                // end (morph 1.0), at DRIVE 16 — quiet into the
+                // throat, so the regenerating loop owns the energy
+                // ball and the whistle sings ON the cutoff (a
+                // full-scale driver drags it flat — the measurement
+                // that bought the DRIVE knob its place). The melody
+                // sits on the driver's own harmonic grid (A4/C#5/E5/
+                // A5 = h8/h10/h12/h16 of 55 Hz), where the lock helps
+                // instead of fighting.
+                .morph = 1.0,
+                .filter = .{ .cutoff = 913, .res = 255, .drive = 16, .bp = true },
+                .tables = .{
+                    .filter = .{
+                        .len = 6,
+                        .rate_mode = .per_row,
+                        // two rows per pitch: the injection lock takes
+                        // most of a row to snap, and the glide between
+                        // locked pitches is the whistle's own phrasing
+                        .rate = 2.0,
+                        .steps = .{
+                            .{ .cutoff = 913, .set_cutoff = true },
+                            .{ .cutoff = 979, .set_cutoff = true },
+                            .{ .cutoff = 1033, .set_cutoff = true },
+                            .{ .cutoff = 1118, .set_cutoff = true },
+                            .{ .cutoff = 1033, .set_cutoff = true },
+                            .{ .cutoff = 979, .set_cutoff = true },
+                        },
+                    },
+                },
             },
         },
     },

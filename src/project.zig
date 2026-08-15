@@ -179,10 +179,12 @@ const RawDuskPatch = struct {
 };
 
 /// The filter base on disk (XIV.c) — DUST's `RawFilterBase` minus the
-/// route the SVF has no use for. Load-clamped onto the register rails.
+/// route the SVF has no use for, plus B14's byte-wide `res` and the
+/// `drive` (64 = unity). Load-clamped onto the register rails.
 const RawDuskFilter = struct {
     cutoff: u16 = 1024,
     res: u8 = 0,
+    drive: u8 = duskm.DRIVE_UNITY,
     lp: bool = false,
     bp: bool = false,
     hp: bool = false,
@@ -1281,10 +1283,12 @@ fn buildDuskBank(raw: *const Raw, a: std.mem.Allocator) Error![]const duskm.Patc
             0.0;
         p.alias = rp.alias;
         // v7 (XIV.c) — the SVF base, clamped onto the register rails
+        // (res is the FULL BYTE since B14 — the u8 is its own rail)
         if (rp.filter) |f| {
             p.filter = .{
                 .cutoff = @min(f.cutoff, duskm.FILTER_CUTOFF_MAX),
-                .resonance = @intCast(@min(f.res, 15)),
+                .resonance = f.res,
+                .drive = f.drive,
                 .lp = f.lp,
                 .bp = f.bp,
                 .hp = f.hp,
@@ -2166,6 +2170,7 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
             .filter = if (std.meta.eql(p.filter, duskm.FilterBase{})) null else .{
                 .cutoff = p.filter.cutoff,
                 .res = p.filter.resonance,
+                .drive = p.filter.drive,
                 .lp = p.filter.lp,
                 .bp = p.filter.bp,
                 .hp = p.filter.hp,
@@ -3046,10 +3051,10 @@ test "project: the DUSK filter base and table round-trip (v7)" {
     bank[0].setName("DRYONE");
     // K02: a base LP + a cutoff sweep whose step 1 also flips the mode
     bank[1].setName("WETONE");
-    bank[1].filter = .{ .cutoff = 0x180, .resonance = 0xC, .lp = true };
+    bank[1].filter = .{ .cutoff = 0x180, .resonance = 0xC0, .drive = 96, .lp = true };
     bank[1].filter_clock = .{ .len = 2, .rate_mode = .per_row, .rate = 1 };
     bank[1].filter_steps[0] = .{ .cutoff = 0x100, .set_cutoff = true };
-    bank[1].filter_steps[1] = .{ .lp = true, .hp = true, .set_mode = true, .res = 3, .set_res = true };
+    bank[1].filter_steps[1] = .{ .lp = true, .hp = true, .set_mode = true, .res = 0xFF, .set_res = true };
 
     try save(gpa, path, .{ .name = "kf", .it = "kf.it", .rig = rig, .dusk_bank = &bank });
     const written = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
@@ -3064,14 +3069,15 @@ test "project: the DUSK filter base and table round-trip (v7)" {
     defer p.deinit();
     const got = &p.dusk_bank[1];
     try std.testing.expectEqual(@as(u16, 0x180), got.filter.cutoff);
-    try std.testing.expectEqual(@as(u4, 0xC), got.filter.resonance);
+    try std.testing.expectEqual(@as(u8, 0xC0), got.filter.resonance);
+    try std.testing.expectEqual(@as(u8, 96), got.filter.drive);
     try std.testing.expect(got.filter.lp and !got.filter.bp and !got.filter.hp);
     try std.testing.expectEqual(@as(u8, 2), got.filter_clock.len);
     try std.testing.expectEqual(duskm.RateMode.per_row, got.filter_clock.rate_mode);
     try std.testing.expect(got.filter_steps[0].set_cutoff and !got.filter_steps[0].set_mode);
     try std.testing.expectEqual(@as(u16, 0x100), got.filter_steps[0].cutoff);
     try std.testing.expect(got.filter_steps[1].set_mode and got.filter_steps[1].lp and got.filter_steps[1].hp);
-    try std.testing.expectEqual(@as(u4, 3), got.filter_steps[1].res);
+    try std.testing.expectEqual(@as(u8, 0xFF), got.filter_steps[1].res); // self-osc survives the disk
     // save -> load -> save is byte-identical
     var p2buf: [std.fs.max_path_bytes]u8 = undefined;
     const path2 = try std.fmt.bufPrint(&p2buf, "{s}/kf2.zon", .{dir});
@@ -3090,7 +3096,9 @@ test "project: the DUSK filter base and table round-trip (v7)" {
     var q = try load(gpa, path);
     defer q.deinit();
     try std.testing.expectEqual(duskm.FILTER_CUTOFF_MAX, q.dusk_bank[0].filter.cutoff);
-    try std.testing.expectEqual(@as(u4, 15), q.dusk_bank[0].filter.resonance);
+    // res is the FULL BYTE (B14): 99 is a legal value, not an overflow —
+    // the u8 on disk is its own rail
+    try std.testing.expectEqual(@as(u8, 99), q.dusk_bank[0].filter.resonance);
     try std.testing.expectEqual(duskm.FILTER_CUTOFF_MAX, q.dusk_bank[0].filter_steps[0].cutoff);
 }
 

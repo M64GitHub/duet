@@ -90,6 +90,9 @@ pub const Field = enum {
     lp,
     bp,
     hp,
+    /// B14 — the oscillator's gain INTO the filter (64 = unity): low
+    /// lets a self-oscillating whistle sing true, high is the squelch
+    drive,
 
     /// The envelope nibble a digit field addresses: 0 A .. 3 R.
     pub fn adsrNib(self: Field) ?u2 {
@@ -147,10 +150,13 @@ pub const FIELDS = [_]Slot{
     // bits. No bit on = the SVF stands aside — the row's own honesty
     // dims cutoff and res while nothing can engage.
     .{ .f = .cutoff, .row = 3, .col = 0, .kind = .hex, .max = dusk.FILTER_CUTOFF_MAX, .nibbles = 3, .coarse = 128 },
-    .{ .f = .res, .row = 3, .col = 8, .kind = .hex, .max = 15, .nibbles = 1, .coarse = 4 },
+    .{ .f = .res, .row = 3, .col = 8, .kind = .hex, .max = dusk.FILTER_RES_MAX, .nibbles = 2, .coarse = 16 },
     .{ .f = .lp, .row = 3, .col = 16, .kind = .flag, .max = 1 },
     .{ .f = .bp, .row = 3, .col = 24, .kind = .flag, .max = 1 },
     .{ .f = .hp, .row = 3, .col = 32, .kind = .flag, .max = 1 },
+    // B14 — a gain is a QUANTITY (decimal, 64 = unity), beside the
+    // outputs it feeds
+    .{ .f = .drive, .row = 3, .col = 40, .kind = .dec, .max = dusk.DRIVE_MAX, .coarse = 16 },
 };
 
 /// Can the SVF ever engage on this patch as dialed? — a base output
@@ -195,6 +201,7 @@ pub fn value(p: *const Patch, f: Field) i32 {
         .lp => @intFromBool(p.filter.lp),
         .bp => @intFromBool(p.filter.bp),
         .hp => @intFromBool(p.filter.hp),
+        .drive => p.filter.drive,
     };
 }
 
@@ -219,6 +226,7 @@ pub fn store(p: *Patch, f: Field, raw: i32) void {
         .lp => p.filter.lp = v != 0,
         .bp => p.filter.bp = v != 0,
         .hp => p.filter.hp = v != 0,
+        .drive => p.filter.drive = @intCast(v),
     }
 }
 
@@ -745,14 +753,18 @@ fn filterKey(ed: *Editor, p: *const Patch, out: *Patch, ch: u8, grew: bool) bool
             ed.digits +|= 1;
             return true;
         },
-        1 => { // RESONANCE — one nibble
+        1 => { // RESONANCE — the full byte (B14), shift-entry hex
             if (ch == '.') {
                 s.set_res = false;
+                ed.typing = false;
                 return true;
             }
             const d = hexNibble(ch) orelse return false;
-            s.res = @intCast(d);
+            const base: u32 = if (ed.typing and old.set_res) old.res else 0;
+            s.res = @intCast(((base << 4) | @as(u32, d)) & 0xFF);
             s.set_res = true;
+            ed.typing = true;
+            ed.digits +|= 1;
             return true;
         },
         else => { // MODE — the three output bits as one digit
@@ -884,7 +896,12 @@ fn stepNudge(ed: *Editor, p: *const Patch, out: *Patch, delta: i32, coarse: bool
                     s.set_cutoff = true;
                 },
                 1 => {
-                    s.res = @intCast(std.math.clamp(@as(i32, s.res) + delta, 0, 15));
+                    const d: i32 = if (coarse) 16 else 1;
+                    s.res = @intCast(std.math.clamp(
+                        @as(i32, s.res) + delta * d,
+                        0,
+                        dusk.FILTER_RES_MAX,
+                    ));
                     s.set_res = true;
                 },
                 else => {
@@ -1060,10 +1077,11 @@ pub fn describe(p: *const Patch, ed: *const Editor, buf: []u8) []const u8 {
             @as(u32, @intFromFloat(@round(dusk.cutoffHz(p.filter.cutoff)))),
             @as([]const u8, if (filterCanEngage(p)) "" else " - dimmed: no LP/BP/HP output is on"),
         }) catch "CUTOFF",
-        .res => "RESONANCE 0-F: 0 is the plain 12 dB/oct slope, F rings the cutoff (Q 8)",
+        .res => "RESONANCE 00-FF: 00 plain slope, B4 rings (Q 8), F0 the edge - PAST it the loop SELF-OSCILLATES",
         .lp => "LOW-PASS output. The outputs SUM (LP+HP is a notch); ALL OFF = no filter in the path",
         .bp => "BAND-PASS output. The outputs SUM; ALL OFF = no filter in the path",
         .hp => "HIGH-PASS output. The outputs SUM (LP+HP is a notch); ALL OFF = no filter in the path",
+        .drive => std.fmt.bufPrint(buf, "DRIVE {d} into the filter (64 = unity): low sings a whistle TRUE, high bites - the squelch", .{p.filter.drive}) catch "DRIVE",
     };
 }
 
@@ -1117,9 +1135,9 @@ fn describeStep(p: *const Patch, ed: *const Editor, buf: []u8) []const u8 {
                 else
                     "'.' - this step leaves the cutoff alone (hex sets it; HOLD IS NOT BASE)",
                 1 => return if (s.set_res)
-                    std.fmt.bufPrint(buf, "set the resonance to {X} (F rings at Q 8)", .{s.res}) catch "the resonance"
+                    std.fmt.bufPrint(buf, "set the resonance to ${X:0>2} (C0 rings, FF self-oscillates)", .{s.res}) catch "the resonance"
                 else
-                    "'.' - this step leaves the resonance alone (a nibble sets it)",
+                    "'.' - this step leaves the resonance alone (hex 00-FF sets it)",
                 else => return if (s.set_mode)
                     std.fmt.bufPrint(buf, "filter outputs: {s}{s}{s}- they SUM; 0 = the filter stands aside", .{
                         @as([]const u8, if (s.lp) "LP " else ""),
@@ -1270,13 +1288,13 @@ test "duskedit: the filter step's three fields hold independently (XIV.c)" {
     _ = key(&ed, &p, &out, '.');
     try t.expect(!out.filter_steps[0].set_cutoff);
     try t.expect(out.filter_steps[0].set_mode);
-    // a nudge on the res column sets its flag and clamps at F
+    // a nudge on the res column sets its flag; coarse walks by $10
     p = out;
     ed.col = 1;
     var act = nudge(&ed, &p, &out, 1, true);
     try t.expect(act == .write);
     try t.expect(out.filter_steps[0].set_res);
-    try t.expectEqual(@as(u4, 1), out.filter_steps[0].res);
+    try t.expectEqual(@as(u8, 16), out.filter_steps[0].res);
     // the append row births a filter step too (s80's rule)
     p = out;
     ed.row = 2;
@@ -1293,8 +1311,10 @@ test "duskedit: the VOICE filter base round-trips and the flags toggle" {
     try t.expectEqual(@as(i32, 2047), value(&p, .cutoff));
     store(&p, .cutoff, 99999); // clamped onto the register rail
     try t.expectEqual(@as(i32, 2047), value(&p, .cutoff));
-    store(&p, .res, 0xF);
-    try t.expectEqual(@as(u4, 15), p.filter.resonance);
+    store(&p, .res, 0xFF);
+    try t.expectEqual(@as(u8, 255), p.filter.resonance);
+    store(&p, .res, 999); // clamped onto the byte rail
+    try t.expectEqual(@as(u8, 255), p.filter.resonance);
     try t.expect(!filterCanEngage(&p)); // knobs dialed, no output on
     store(&p, .lp, 1);
     try t.expect(p.filter.lp);

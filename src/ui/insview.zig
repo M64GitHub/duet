@@ -2347,7 +2347,7 @@ fn drawDuskVoice(c: *TextCanvas, st: *const hud.State, p: *const duskm.Patch, w:
         else
             theme.text;
         const bg = if (on) theme.cursor_bg else theme.bg;
-        const s = std.fmt.bufPrint(&buf, "{X}", .{p.filter.resonance}) catch "?";
+        const s = std.fmt.bufPrint(&buf, "{X:0>2}", .{p.filter.resonance}) catch "??";
         c.putStr(x + 23, yf, s, fg, bg);
     }
     {
@@ -2363,6 +2363,18 @@ fn drawDuskVoice(c: *TextCanvas, st: *const hud.State, p: *const duskm.Patch, w:
             const bg = if (on) theme.cursor_bg else theme.bg;
             c.putStr(x + fl.dx + 3, yf, if (fl.v) "on" else "--", fg, bg);
         }
+    }
+    // B14 — the DRIVE, beside the outputs it feeds (a quantity: decimal)
+    c.putStr(x + 47, yf, "DRV", theme.text_dim, theme.bg);
+    {
+        const on = focused and duskedit.slotOf(ed.cur).f == .drive;
+        const fg = if (on) theme.cursor_fg else if (parked or p.filter.drive == dflt.filter.drive)
+            theme.value_off
+        else
+            theme.text;
+        const bg = if (on) theme.cursor_bg else theme.bg;
+        const s = std.fmt.bufPrint(&buf, "{d: <3}", .{p.filter.drive}) catch "?";
+        c.putStr(x + 51, yf, s, fg, bg);
     }
 
     // the pool readout: instances sounding on the selected slot NOW
@@ -2540,7 +2552,7 @@ fn drawDuskStep(
     const lay: [3][2]usize = switch (tb) {
         .morph => .{ .{ 0, 1 }, .{ 1, 4 }, .{ 0, 0 } },
         .pitch => .{ .{ 0, 1 }, .{ 1, 5 }, .{ 0, 0 } },
-        .filter => .{ .{ 0, 3 }, .{ 4, 1 }, .{ 6, 1 } },
+        .filter => .{ .{ 0, 3 }, .{ 4, 2 }, .{ 7, 1 } },
     };
     var col: u8 = 0;
     while (col < cols) : (col += 1) {
@@ -2617,7 +2629,7 @@ fn duskStepText(
             const s = p.filter_steps[row];
             return switch (col) {
                 0 => std.fmt.bufPrint(buf, "{X:0>3}", .{s.cutoff}) catch "???",
-                1 => std.fmt.bufPrint(buf, "{X}", .{s.res}) catch "?",
+                1 => std.fmt.bufPrint(buf, "{X:0>2}", .{s.res}) catch "??",
                 else => blk: {
                     const bits: u8 = @as(u8, @intFromBool(s.lp)) |
                         (@as(u8, @intFromBool(s.bp)) << 1) |

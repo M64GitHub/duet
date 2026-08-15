@@ -201,17 +201,60 @@ pub const Alias = enum(u1) { clean, raw };
 // ---------------------------------------------------- the filter (XIV.c)
 //
 // The 2-pole SVF's PHYSICS, DUSK's own and FROZEN facts once XIV.g
-// pins them: the 11-bit cutoff register walks TEN EXPONENTIAL OCTAVES
+// pins them. The 11-bit cutoff register walks TEN EXPONENTIAL OCTAVES
 // (equal register steps are equal musical steps — 20 Hz at $000, 20.48
-// kHz at $7FF, clamped under Nyquist at coefficient time), and the
-// resonance nibble maps linearly onto the SVF's damping, k = 2 − res/8:
-// res 0 is the gentle 12 dB/oct rolloff (Q 0.5), res F rings at Q 8 —
-// strong enough for the acid sweep, deliberately short of
-// self-oscillation. The filter itself is the trapezoidal-integration
-// state-variable form (two integrator states, three coefficients) —
-// stable under audio-rate cutoff motion, which a table at 4 kHz is.
+// kHz at $7FF, clamped under Nyquist at coefficient time).
+//
+// THE RESONANCE IS A FULL BYTE AND IT SCREAMS (m64's s96 ruling, B14:
+// "this is a special synth, with its own filter — we can shape it as
+// we want, for our musical purposes"): res 00..FF maps onto the SVF's
+// damping in two zones around the ZERO-DAMPING LINE at $F0,
+//
+//     res ≤ $F0:  k = 2 · (1 − res/240)²      (quadratic taper)
+//     res > $F0:  k = −0.1 · (res − $F0)/15   (REGENERATION)
+//
+// so the knob spends its travel the way an acid line wants it — res 0
+// is the plain 12 dB/oct slope (Q 0.5), $80 a musical Q ~2, $B4 the
+// old nibble-F's Q 8, $E0 rings for seconds (Q ~100), $F0 is the
+// edge — and ABOVE the edge the damping goes NEGATIVE: the loop
+// REGENERATES, and the filter SELF-OSCILLATES like a 303. Zero
+// damping alone only preserves a ring it was handed; an analog
+// filter pushed past the edge has feedback gain over unity, so any
+// seed — the note's own attack — BLOOMS into a sine whistle at the
+// cutoff frequency, retuning live as the cutoff moves (play the
+// FILTER TABLE as a melody over one held note: the filter IS the
+// oscillator).
+//
+// Zero damping in a linear filter is an explosion, not a whistle —
+// what makes it MUSIC is THE BITE: nonlinear loss inside the
+// resonance loop. Its SHAPE was measured into place (s96, three
+// tries): a smooth per-state saturator eats the Q as damping, and a
+// piecewise CLIP on the states bounds the scream but DETUNES it —
+// clipping distorts the cycle's waveform, and the limit cycle rang
+// ~10% flat of the cutoff (14% clipping both states). The law that
+// works is the Van der Pol one: watch the STATE ENERGY (bp² + lp²),
+// dead zone up to unity — below it the filter is EXACTLY linear, Q
+// untouched — and above it shrink the WHOLE state vector uniformly.
+// A uniform scale cannot change the state's direction, so the pitch
+// cannot move: the whistle rings ON the cutoff, bounded just over
+// signal level, the way a real oscillator's amplitude settles where
+// its loop gain crosses unity. The bite is not a knob in v1 — it is
+// the filter's own throat.
+//
+// The filter itself is the trapezoidal-integration state-variable
+// form (two integrator states, three coefficients) — stable under
+// audio-rate cutoff motion, which a table at 4 kHz is.
 
 pub const FILTER_CUTOFF_MAX: u16 = 2047;
+pub const FILTER_RES_MAX: u8 = 255;
+/// $F0 — the zero-damping line: the quadratic taper lands on k = 0
+/// here, and every step above it is REGENERATION (negative damping).
+pub const FILTER_RES_EDGE: u8 = 240;
+/// The regeneration depth at $FF. Growth per sample is ~this times
+/// the cutoff's g, so a high whistle blooms in tens of milliseconds
+/// and a low one takes its analog time. 0.25 makes a mid whistle
+/// track a one-step-per-row filter melody without smearing.
+pub const FILTER_REGEN: f64 = 0.25;
 pub const FILTER_HZ_MIN: f64 = 20.0;
 pub const FILTER_OCTAVES: f64 = 10.0;
 /// How high a cutoff may reach as a fraction of the sample rate — the
@@ -225,6 +268,26 @@ pub fn cutoffHz(cut: u16) f64 {
     return FILTER_HZ_MIN * @exp2(n * FILTER_OCTAVES);
 }
 
+/// The resonance byte's damping — the two zones above. Exact zero at
+/// the $F0 edge; NEGATIVE above it (self-oscillation; the bite
+/// bounds what the regeneration grows).
+pub fn resDamping(res: u8) f64 {
+    if (res > FILTER_RES_EDGE) {
+        return -FILTER_REGEN *
+            @as(f64, @floatFromInt(res - FILTER_RES_EDGE)) /
+            @as(f64, @floatFromInt(FILTER_RES_MAX - FILTER_RES_EDGE));
+    }
+    const r = 1.0 - @as(f64, @floatFromInt(res)) /
+        @as(f64, @floatFromInt(FILTER_RES_EDGE));
+    return 2.0 * r * r;
+}
+
+/// THE BITE's hardness: how fast the energy ball leaks above the
+/// unity dead zone. Sets how far past unity the scream settles
+/// (barely, at this value) — the pitch is safe at ANY value, because
+/// the shrink is uniform over the state vector.
+pub const BITE_HARDNESS: f32 = 0.5;
+
 /// The filter as the patch seeds it at note-on — DUST's `FilterBase`
 /// MINUS `route`: there is no chip to route voices into, the SVF is the
 /// instance's own path. NO OUTPUT SELECTED = the filter stands aside
@@ -233,8 +296,18 @@ pub fn cutoffHz(cut: u16) f64 {
 pub const FilterBase = struct {
     /// the 11-bit dialect, 0..$7FF — ten octaves, 20 Hz .. 20 kHz
     cutoff: u16 = 1024,
-    /// one nibble: 0 gentle (Q 0.5) .. F ringing (Q 8)
-    resonance: u4 = 0,
+    /// the FULL BYTE (B14): 0 gentle .. $B4 the old Q 8 .. $F0 the
+    /// zero-damping edge .. above it the loop REGENERATES
+    /// (self-oscillation)
+    resonance: u8 = 0,
+    /// THE DRIVE (B14, m64's "bite parameter"): the oscillator's gain
+    /// INTO the filter's throat. 64 = unity (the plain road); LOW
+    /// starves the bite so a self-oscillating whistle sings true over
+    /// a quiet driver (a full-scale input fills the energy ball and
+    /// its pumping drags the pitch — measured ~12% flat at unity);
+    /// HIGH (up to 255 = ×4) shoves the line into the bite — the
+    /// squelch. A gain is a QUANTITY: decimal on screen.
+    drive: u8 = DRIVE_UNITY,
     lp: bool = false,
     bp: bool = false,
     hp: bool = false,
@@ -244,6 +317,9 @@ pub const FilterBase = struct {
     }
 };
 
+pub const DRIVE_UNITY: u8 = 64;
+pub const DRIVE_MAX: u8 = 255;
+
 /// One FILTER table step — DUST's `FilterStep` minus `route`/`set_route`
 /// (§7 said "identical to DUST's"; the missing chip fact is amendment
 /// B12). Every field holds unless its `set_` flag is on: a filter table
@@ -251,7 +327,7 @@ pub const FilterBase = struct {
 /// back to base — HOLD IS NOT BASE, the layering law's rule 3.
 pub const FilterStep = struct {
     cutoff: u16 = 1024,
-    res: u4 = 0,
+    res: u8 = 0,
     lp: bool = false,
     bp: bool = false,
     hp: bool = false,
@@ -754,7 +830,7 @@ pub const Inst = struct {
     /// `set_*` field. While the table stays silent the BASE is read
     /// live instead (`refreshFilter`, the morph knob's own road).
     h_cut: u16 = 1024,
-    h_res: u4 = 0,
+    h_res: u8 = 0,
     h_lp: bool = false,
     h_bp: bool = false,
     h_hp: bool = false,
@@ -773,6 +849,9 @@ pub const Inst = struct {
     f_a1: f32 = 0,
     f_a2: f32 = 0,
     f_a3: f32 = 0,
+    /// the DRIVE as a plain gain (drive/64) — a BASE knob, read live
+    /// per span even while the table owns the rest (B14)
+    f_drv: f32 = 1.0,
 
     // ---- the cached read state (recomputed on morph/pitch events) --
 
@@ -1280,12 +1359,14 @@ pub const Slot = struct {
         inst.f_lp = lp;
         inst.f_bp = bp;
         inst.f_hp = hp;
+        inst.f_drv = @as(f32, @floatFromInt(p.filter.drive)) /
+            @as(f32, @floatFromInt(DRIVE_UNITY));
         const cut: u16 = if (armed) inst.h_cut else @min(p.filter.cutoff, FILTER_CUTOFF_MAX);
-        const res: u4 = if (armed) inst.h_res else p.filter.resonance;
+        const res: u8 = if (armed) inst.h_res else p.filter.resonance;
         // coefficients in f64, stored f32 (the dsp.zig convention)
         const fc = @min(cutoffHz(cut), FILTER_FC_CAP * self.sample_rate);
         const g = @tan(std.math.pi * fc / self.sample_rate);
-        const k = 2.0 - @as(f64, @floatFromInt(res)) / 8.0;
+        const k = resDamping(res); // B14: exact 0 at $FF — the bite bounds it
         const a1 = 1.0 / (1.0 + g * (g + k));
         inst.f_k = @floatCast(k);
         inst.f_a1 = @floatCast(a1);
@@ -1295,13 +1376,26 @@ pub const Slot = struct {
 
     /// One sample through the instance's SVF (the trapezoidal form:
     /// two states, three coefficients) — the selected outputs SUM, the
-    /// chip's own convention (LP+HP is the notch).
+    /// chip's own convention (LP+HP is the notch). THE BITE (B14): the
+    /// state ENERGY is watched every sample; above the unity dead zone
+    /// the whole state vector shrinks uniformly (the Van der Pol
+    /// limiter — a uniform scale cannot detune, see the block comment
+    /// at `BITE_HARDNESS`), and that is the ONLY reason regeneration
+    /// is a whistle instead of an overflow.
     inline fn svf(inst: *Inst, x: f32) f32 {
         const v3 = x - inst.f_ic2;
         const v1 = inst.f_a1 * inst.f_ic1 + inst.f_a2 * v3;
         const v2 = inst.f_ic2 + inst.f_a2 * inst.f_ic1 + inst.f_a3 * v3;
-        inst.f_ic1 = 2.0 * v1 - inst.f_ic1;
-        inst.f_ic2 = 2.0 * v2 - inst.f_ic2;
+        var b1 = 2.0 * v1 - inst.f_ic1;
+        var b2 = 2.0 * v2 - inst.f_ic2;
+        const e = b1 * b1 + b2 * b2;
+        if (e > 1.0) {
+            const s = 1.0 / (1.0 + BITE_HARDNESS * (e - 1.0));
+            b1 *= s;
+            b2 *= s;
+        }
+        inst.f_ic1 = b1;
+        inst.f_ic2 = b2;
         var y: f32 = 0;
         if (inst.f_lp) y += v2;
         if (inst.f_bp) y += v1;
@@ -1472,9 +1566,10 @@ pub const Slot = struct {
                 }
                 // OSC > SVF > env x level (the subtractive order): the
                 // envelope's zero stays the note's zero, and the bypass
-                // spends nothing — the byte-identity pin
+                // spends nothing — the byte-identity pin. The DRIVE
+                // (B14) is the gain into the filter's throat.
                 var smp = s0 + (s1 - s0) * inst.r_ff;
-                if (inst.f_on) smp = svf(inst, smp);
+                if (inst.f_on) smp = svf(inst, smp * inst.f_drv);
                 o.* += smp * g * a;
                 inst.phase += inst.inc;
                 if (inst.phase >= flf) inst.phase -= flf;
@@ -2031,6 +2126,16 @@ test "dusk filter: the register map is 20 Hz to 20 kHz, exponential" {
     try t.expectApproxEqAbs(cutoffHz(1000) * 2.0, cutoffHz(1000 + 205), cutoffHz(1000) * 0.01); // ~205 steps per octave
 }
 
+test "dusk filter: the resonance byte's two zones (B14)" {
+    try t.expectApproxEqAbs(@as(f64, 2.0), resDamping(0), 1e-12); // Q 0.5
+    try t.expectApproxEqAbs(@as(f64, 0.435), resDamping(128), 0.001); // ~Q 2.3 mid-knob
+    try t.expectApproxEqAbs(@as(f64, 0.125), resDamping(0xB4), 0.001); // the old nibble-F's Q 8
+    try t.expectEqual(@as(f64, 0.0), resDamping(0xF0)); // the zero-damping EDGE
+    try t.expectApproxEqAbs(@as(f64, -0.25), resDamping(0xFF), 1e-12); // full regeneration
+    var r: u8 = 0;
+    while (r < 255) : (r += 1) try t.expect(resDamping(r) > resDamping(r + 1)); // monotonic
+}
+
 test "dusk filter: NO OUTPUT SELECTED is the bypass, byte for byte" {
     var data: [64]f32 = undefined;
     harmonicFrame(64, &data, &.{ 1, 20 });
@@ -2045,7 +2150,7 @@ test "dusk filter: NO OUTPUT SELECTED is the bypass, byte for byte" {
     // cutoff and resonance dialed hard — but no output selected, so
     // the filter must stand aside entirely (B13's law)
     b.bank[0].filter.cutoff = 100;
-    b.bank[0].filter.resonance = 15;
+    b.bank[0].filter.resonance = 255;
     b.slot.noteOn(70, 0);
     var buf_b: [512]f32 = @splat(0);
     b.slot.render(&buf_b);
@@ -2097,11 +2202,14 @@ test "dusk filter: LP kills the top, HP kills the bottom" {
     try t.expect(rmsOf(&wet2) < rmsOf(&dry2) * 0.05);
 }
 
-test "dusk filter: resonance rings the band - res F is ~16x res 0 at centre" {
+test "dusk filter: resonance rings the band - res B4 is ~16x res 0 at centre" {
     // the fundamental lands on the BP centre (440 Hz = register ~913);
-    // BP gain at centre is 1/k: res 0 -> 0.5, res F -> 8
+    // BP gain at centre is 1/k: res 0 -> 0.5, res $B4 -> 8 (the old
+    // nibble-F, relocated by B14's byte). The input is QUIET so the
+    // bite stays out of the linear measurement.
     var lo: [64]f32 = undefined;
     harmonicFrame(64, &lo, &.{1});
+    for (&lo) |*v| v.* *= 0.05;
     var bed = TestBed{};
     bed.wire(testSet(&lo, 64));
     bed.bank[0].adsr = 0x00F0;
@@ -2112,9 +2220,9 @@ test "dusk filter: resonance rings the band - res F is ~16x res 0 at centre" {
     var soft: [4096]f32 = @splat(0);
     bed.slot.render(&soft);
     bed.slot.silence();
-    bed.bank[0].filter.resonance = 15;
+    bed.bank[0].filter.resonance = 0xB4;
     bed.slot.noteOn(70, 0);
-    var warm2: [4096]f32 = @splat(0);
+    var warm2: [8192]f32 = @splat(0);
     bed.slot.render(&warm2);
     var loud: [4096]f32 = @splat(0);
     bed.slot.render(&loud);
@@ -2134,6 +2242,72 @@ test "dusk filter: resonance rings the band - res F is ~16x res 0 at centre" {
     var tail: [64]f32 = @splat(0);
     bed.slot.render(&tail);
     for (tail) |v| try t.expectEqual(@as(f32, 0), v);
+}
+
+test "dusk filter: res FF SELF-OSCILLATES - a whistle the input does not contain (B14)" {
+    // a 110 Hz saw-ish tone (harmonics at 110/220/330/440..) through an
+    // LP whose cutoff sits at ~385 Hz — BETWEEN harmonics. At res $FF
+    // (k = 0, zero damping) the filter's OWN tone must appear at the
+    // cutoff, sustained while the gate holds — energy at a frequency
+    // the input never played IS self-oscillation.
+    var saw: [64]f32 = undefined;
+    harmonicFrame(64, &saw, &.{ 1, 2, 3, 4, 5, 6 });
+    for (&saw) |*v| v.* *= 0.15;
+    var bed = TestBed{};
+    bed.wire(testSet(&saw, 64));
+    bed.bank[0].adsr = 0x00F0;
+    // drive 16 (×0.25): the driver seeds the loop without filling the
+    // energy ball — a loud driver's pumping drags the whistle flat
+    // (the fact that bought the DRIVE knob its place, B14)
+    bed.bank[0].filter = .{ .cutoff = 873, .resonance = 0xFF, .lp = true, .drive = 16 };
+    bed.slot.noteOn(46, 0); // 110 Hz
+    var warm: [8192]f32 = @splat(0);
+    bed.slot.render(&warm); // let the whistle build
+    var a: [8192]f32 = @splat(0);
+    bed.slot.render(&a);
+    var b: [8192]f32 = @splat(0);
+    bed.slot.render(&b);
+    const goertzel = struct {
+        fn mag(buf: []const f32, hz: f64) f64 {
+            const w = 2.0 * std.math.pi * hz / 44100.0;
+            var s0: f64 = 0;
+            var s1: f64 = 0;
+            var s2: f64 = 0;
+            const coef = 2.0 * @cos(w);
+            for (buf) |v| {
+                s0 = v + coef * s1 - s2;
+                s2 = s1;
+                s1 = s0;
+            }
+            const re = s1 - s2 * @cos(w);
+            const im = s2 * @sin(w);
+            return @sqrt(re * re + im * im) / @as(f64, @floatFromInt(buf.len / 2));
+        }
+    };
+    const fc_hz = cutoffHz(873); // ~384.6 Hz — between h3 (330) and h4 (440)
+    const whistle = goertzel.mag(&a, fc_hz);
+    const h3 = goertzel.mag(&a, 330.0);
+    const h4 = goertzel.mag(&a, 440.0);
+    // a STRONG tone at a frequency the input never played, and the
+    // loudest single component — its neighbours are legitimately
+    // resonance-boosted too, so dominance is >, not >>
+    try t.expect(whistle > 0.3);
+    try t.expect(whistle > h3 and whistle > h4);
+    // ... and ON PITCH: the s96 measurements found a full-scale driver
+    // dragging the limit cycle ~12% flat; at drive 16 the whistle must
+    // sit on the cutoff, not below it
+    try t.expect(whistle > goertzel.mag(&a, fc_hz * 0.88) * 1.5);
+    // sustained, not a transient: the second window still whistles
+    try t.expect(goertzel.mag(&b, fc_hz) > whistle * 0.5);
+    // res 0 control: the same note has NO tone between its harmonics
+    bed.slot.silence();
+    bed.bank[0].filter.resonance = 0;
+    bed.slot.noteOn(46, 0);
+    var w2: [8192]f32 = @splat(0);
+    bed.slot.render(&w2);
+    var c: [8192]f32 = @splat(0);
+    bed.slot.render(&c);
+    try t.expect(goertzel.mag(&c, fc_hz) < whistle * 0.1);
 }
 
 test "dusk filter: the table holds per field and scans PER INSTANCE" {
@@ -2188,6 +2362,38 @@ test "dusk filter: the base knobs are LIVE while the table is silent" {
     try t.expect(!bed.slot.pool[0].f_on);
     try t.expectEqual(@as(f32, 0), bed.slot.pool[0].f_ic1);
     try t.expectEqual(@as(f32, 0), bed.slot.pool[0].f_ic2);
+}
+
+test "dusk filter: DRIVE is the throat's own gain (B14)" {
+    // a quiet frame in the linear zone: drive 64 -> 16 is exactly -12 dB
+    var lo: [64]f32 = undefined;
+    harmonicFrame(64, &lo, &.{1});
+    for (&lo) |*v| v.* *= 0.3;
+    var bed = TestBed{};
+    bed.wire(testSet(&lo, 64));
+    bed.bank[0].adsr = 0x00F0;
+    bed.bank[0].filter = .{ .cutoff = 2047, .lp = true }; // wide open, drive 64
+    bed.slot.noteOn(70, 0);
+    var warm: [512]f32 = @splat(0);
+    bed.slot.render(&warm);
+    var unity: [2048]f32 = @splat(0);
+    bed.slot.render(&unity);
+    bed.slot.silence();
+    bed.bank[0].filter.drive = 16;
+    bed.slot.noteOn(70, 0);
+    var w2: [512]f32 = @splat(0);
+    bed.slot.render(&w2);
+    var quiet: [2048]f32 = @splat(0);
+    bed.slot.render(&quiet);
+    const ratio = rmsOf(&unity) / rmsOf(&quiet);
+    try t.expect(ratio > 3.5 and ratio < 4.5);
+    // ... and drive 0 starves an ENGAGED filter to exact silence
+    bed.slot.silence();
+    bed.bank[0].filter.drive = 0;
+    bed.slot.noteOn(70, 0);
+    var mute: [512]f32 = @splat(0);
+    bed.slot.render(&mute);
+    for (mute) |v| try t.expectEqual(@as(f32, 0), v);
 }
 
 test "dusk filter: a dialed filter is an authored fact, not a blank" {

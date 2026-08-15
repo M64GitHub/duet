@@ -661,21 +661,25 @@ def dusk_tables(path):
 
 
 def dusk_filter(path):
-    """XIV.c THE FILTER: the letter's corpus file — four slots, one
-    filter fact each, audible in one listen.
+    """XIV.c THE FILTER: the letter's corpus file — five slots, one
+    filter fact each, audible in one listen (re-cut in-session for
+    B14: the resonance BYTE and the self-oscillation zone).
 
     DUSK1 (channel 41, K01 ACID) plays a bass riff whose FILTER TABLE
     sweeps the cutoff up across eight one-shot steps at 2 steps/row,
-    resonance D — and because the scanners run PER NOTE INSTANCE, every
-    note restarts its own sweep from the bottom: the acid line. DUSK2
-    (channel 42, K02 VOWEL) holds two long BP pads whose cutoff
+    res $C8 (Q ~18) — and because the scanners run PER NOTE INSTANCE,
+    every note restarts its own sweep from the bottom: the acid line.
+    DUSK2 (channel 42, K02 VOWEL) holds two long BP pads whose cutoff
     pingpongs slowly; the first pad's tail keeps walking ITS OWN sweep
     under the second (the overlap fact, filter edition). DUSK3
-    (channel 43, K03 AIRLINE) is the BASE-ONLY road: a high-pass at ~5
-    kHz from the VOICE-face knobs, no table anywhere — the line turns
-    to air. DUSK4 (channel 44, K04 HOLLOW) sums LP+HP at a mid cutoff —
-    the chip family's notch trick, one synth over — so the melody goes
-    hollow in the middle.
+    (channel 43, K03 AIRLINE) is the BASE-ONLY road: a high-pass at
+    ~2.5 kHz from the VOICE-face knobs, no table anywhere — the line
+    turns to air. DUSK4 (channel 44, K04 HOLLOW) sums LP+HP at a mid
+    cutoff — the chip family's notch trick, one synth over. DUSK5
+    (channel 45, K05 WHISTLE) is B14's own fact: res $FF is PAST the
+    zero-damping edge, the loop REGENERATES, and over ONE held low
+    note the FILTER TABLE plays the melody — the self-oscillating
+    filter IS the oscillator, the 303 party trick.
 
     The `.zon` (tests/corpus/dusk/dusk-filter.zon) is v7: a pre-XIV.c
     build REFUSES it by version (A40's gate — the refusal IS the A/B).
@@ -684,7 +688,7 @@ def dusk_filter(path):
     """
     s = Song("xiv.c dusk filter", speed=6, tempo=125)
     p = s.pattern(rows=32)
-    DUSK1, DUSK2, DUSK3, DUSK4 = 40, 41, 42, 43  # THE FIXED HOME, 0-based
+    DUSK1, DUSK2, DUSK3, DUSK4, DUSK5 = 40, 41, 42, 43, 44  # THE FIXED HOME
 
     # the acid bass: every note restarts its OWN cutoff sweep
     riff = ["C-2", "C-2", "D#2", "F-2", "C-2", "G-2", "F-2", "D#2"]
@@ -709,6 +713,12 @@ def dusk_filter(path):
     for i, n in enumerate(["G-3", "A#3", "C-4", "D#4", "C-4"]):
         p.set(8 + i * 4, DUSK4, note=n, ins=4)
     p.set(29, DUSK4, note="===")
+
+    # the whistle: ONE held sub note (A-1 = 55 Hz); the melody is the
+    # FILTER's, written on the driver's own harmonic grid so the
+    # regenerating loop injection-locks pitch to pitch
+    p.set(0, DUSK5, note="A-1", ins=5)
+    p.set(28, DUSK5, note="===")
 
     s.orders = [0]
     n = s.write(path)

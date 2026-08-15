@@ -454,23 +454,31 @@ the same file EXACTLY centred (5179/5179). Peak **0.384** (bare
 0.488), ends in true silence. The A/B is the version gate a third
 time: `.version = 6`, refused by the s94 build in words.
 
-`dusk-filter.it` + `dusk-filter.zon` (XIV.c, session 96) are **THE
-FILTER's own demo** — four slots, one filter fact each (`python3
-tools/mkit.py dusk-filter` writes the `.it`): **K01 ACID** (bass,
-rows 0/4/..) runs a one-shot FILTER-TABLE cutoff sweep, 8 steps
-rising 400→1548 at 2 steps/row, res D, LP — and because the scanners
-run PER NOTE INSTANCE, every note restarts its own sweep from the
-bottom (the stem's spectral centroid rises ~101→161→227 Hz inside
-one note). **K02 VOWEL** (two long BP pads, res A) pingpongs its
-cutoff slowly; the first pad's release tail keeps walking ITS OWN
-sweep under the second — the overlap fact, filter edition. **K03
-AIRLINE** is the BASE-ONLY road: HP at register 1426 (~2.5 kHz) from
-the VOICE-face knobs, no table — the 523 Hz fundamental measures
-dead while the 2.6 kHz harmonic rings through. **K04 HOLLOW** sums
-LP+HP at a mid cutoff (the chip family's notch trick, one synth
-over). Peak **0.405**, ends in true silence; `--stems` writes 8 wavs
-summing to the mix within 3 LSB. The A/B is the version gate a
-FOURTH time: `.version = 7`, refused by the s95 build in words.
+`dusk-filter.it` + `dusk-filter.zon` (XIV.c, session 96; re-cut the
+same session for B14 — the resonance byte, the regeneration zone and
+the DRIVE) are **THE FILTER's own demo** — five slots, one filter
+fact each (`python3 tools/mkit.py dusk-filter` writes the `.it`):
+**K01 ACID** (bass, rows 0/4/..) runs a one-shot FILTER-TABLE cutoff
+sweep, 8 steps rising 400→1548 at 2 steps/row, res $C8 (Q ~18) with
+drive 96 leaning into the bite — and because the scanners run PER
+NOTE INSTANCE, every note restarts its own sweep from the bottom.
+**K02 VOWEL** (two long BP pads, res $A0) pingpongs its cutoff
+slowly; the first pad's release tail keeps walking ITS OWN sweep
+under the second — the overlap fact, filter edition. **K03 AIRLINE**
+is the BASE-ONLY road: HP at register 1426 (~2.5 kHz) from the
+VOICE-face knobs, no table — the fundamental measures dead while the
+2.6 kHz harmonic rings through. **K04 HOLLOW** sums LP+HP at a mid
+cutoff (the chip family's notch trick, one synth over). **K05
+WHISTLE** is B14's own fact: res $FF — PAST the $F0 zero-damping
+edge, the loop REGENERATES — at drive 16 (a starved throat sings ON
+the cutoff; full drive drags it flat), BP over ONE held A-1 sine,
+and the FILTER TABLE plays the melody at 2 rows/step: A4/C#5/E5/A5 =
+h8/h10/h12/h16 of the 27.5 Hz driver, ON the injection-locking grid,
+measured **12/12 steps on pitch** (~−20 cents of constant analog
+pull — measure at 48 kHz, the render rate). Peak **0.541**, the last
+80 ms exact-zero; `--stems` writes 9 wavs summing to the mix within
+4 LSB. The A/B is the version gate a FOURTH time: `.version = 7`,
+refused by the s95 build in words.
 
 ## swm/ — SID-Wizard modules, all four formats
 
