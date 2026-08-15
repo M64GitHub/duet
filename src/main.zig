@@ -11042,6 +11042,13 @@ fn jamPianoOn(
     //   the room. Passing the patch as the ins byte is the ins column's
     //   own gesture, so picking a D## and playing it also POINTS the
     //   slot at it, which is what the selector promises (§6.1).
+    //
+    // The column outranks the selection, but it does not REPLACE it
+    // (s102): JAM mode over a plain IT column with a D##/K## selected
+    // falls through the column checks and plays the selection on its
+    // dialed slot — the else-chain that used to skip these branches on
+    // the pattern page would have fallen to the SW tail with a rack
+    // index past the pool.
     if (st.page() == .pattern) {
         if (st.dustSlotOf(st.cursor_chan)) |slot| {
             if (sess.dust) |rack| {
@@ -11058,7 +11065,8 @@ fn jamPianoOn(
                 return;
             }
         }
-    } else if (st.dustSelIdx()) |di| {
+    }
+    if (st.dustSelIdx()) |di| {
         if (sess.dust) |rack| {
             const slot = st.dust_slot;
             if (slot < sidrig.MAX_DUST and rack.on[slot]) {
@@ -11071,7 +11079,8 @@ fn jamPianoOn(
         // swallowing the key (the receipt names the road that works)
         st.setStatus("no DUST slot armed - the PROJECT page's SETUP table arms one");
         return;
-    } else if (st.duskSelIdx()) |ki| {
+    }
+    if (st.duskSelIdx()) |ki| {
         // XIV: a K## row is playable the same way, on the DUSK selector
         if (sess.dusk) |rack| {
             const slot = st.dusk_slot;
@@ -19182,9 +19191,11 @@ fn runSession(
                     // table you are editing ON SCREEN: nudge a step, hit a
                     // key, hear it). Inside a face the letters are the
                     // field's (hex digits, the name), so the piano stays
-                    // out. The `< insCount()` half of the old guard was
-                    // "does the cursor name something playable" — a D##
-                    // lives ABOVE that number and is very much playable.
+                    // out. The playability half is `jamSelPlayable` (s102)
+                    // — the old raw `< insCount()` guard was patched for
+                    // D## in XIII.b and never for K##, which kept every
+                    // DUSK rack row (and the K## strip clause below, dead
+                    // on arrival) from ever reaching the piano.
                     if (st.page() == .instruments and
                         (st.ins_focus == .rack or
                             (st.itiSel() != null and st.iti_ed.on_strip) or
@@ -19193,7 +19204,7 @@ fn runSession(
                             (st.duskSelIdx() != null and
                                 (st.dusk_ed.zone == .strip or st.dusk_ed.zone == .syn))) and
                         k.type == .Char and
-                        (st.ins_sel < st.insCount() or st.dustSelIdx() != null) and
+                        st.jamSelPlayable() and
                         k.sequence.len > 0 and
                         jamSemitone(std.ascii.toLower(k.sequence[0])) != null)
                     {
@@ -19230,7 +19241,11 @@ fn runSession(
                             } else if (patternEditChar(&st, sess, rig, player_inst, &jam_hold, st.kitty, ch)) {
                                 continue;
                             }
-                        } else if (st.ins_sel < st.insCount()) {
+                        } else if (st.jamSelPlayable()) {
+                            // (s102: the raw `< insCount()` here was the
+                            // ins-page guard's stale twin — JAM mode went
+                            // mute whenever the rack selection was a D##
+                            // or K##, even over that synth's own column)
                             if (jamSemitone(std.ascii.toLower(ch))) |semi| {
                                 if (k.event != .Press) continue; // held note
                                 jamPianoOn(sess, &st, rig, player_inst, &jam_hold, st.kitty, semi);

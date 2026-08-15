@@ -1351,6 +1351,19 @@ pub const State = struct {
         return self.ins_sel - base;
     }
 
+    /// Does the rack selection name something the piano can PLAY — an
+    /// I##/P##/S##/W## entry, a D## or a K##? The jam gates' playability
+    /// half, said ONCE. The raw `< insCount()` guard went stale the day
+    /// the synth sections landed above that number: XIII.b patched the
+    /// D## case at one call site, and the K## twin stayed dead until
+    /// s102 — the same fixed-on-one-road disease the slot law's `>= cap`
+    /// guards had. The LOAD button row (== rackEnd) stays unplayable on
+    /// purpose, so 'i'/'o' keep reaching the keymap there.
+    pub fn jamSelPlayable(self: *const State) bool {
+        return self.ins_sel < self.insCount() or
+            self.dustSelIdx() != null or self.duskSelIdx() != null;
+    }
+
     /// Which section a global rack index belongs to (M27).
     pub fn secOf(self: *const State, idx: usize) RackSec {
         if (self.secExists(.dusk) and idx >= self.secBase(.dusk)) return .dusk;
@@ -4575,4 +4588,41 @@ test "XII.5: selGrid re-plots the rig's masks into COLUMN space" {
         try t.expectEqual(@as(usize, want[1]), run.lo);
         try t.expectEqual(@as(usize, want[2]), run.hi);
     }
+}
+
+test "s102: jamSelPlayable covers BOTH synth sections, and spares the button row" {
+    const t = std.testing;
+    var m = itf.Module{
+        .gpa = t.allocator,
+        .arena = std.heap.ArenaAllocator.init(t.allocator),
+    };
+    defer m.arena.deinit();
+
+    var st = State{};
+    st.module = &m; // zero instruments/samples: insCount() == 0
+    st.rig = sidrig.Rig.init();
+
+    // nothing armed, nothing loaded: the rack plays nothing (every key
+    // falls to the keymap)
+    st.ins_sel = 0;
+    try t.expect(!st.jamSelPlayable());
+
+    // arm one of each synth — their sections start AT insCount() (the
+    // empty IT side puts D01 at global index 0, which is exactly why
+    // the raw `< insCount()` guard can never stand in for this)
+    try st.rig.setDust(0, true);
+    try st.rig.setDusk(2, true);
+
+    // a D## and a K## both live ABOVE insCount() and are playable —
+    // the K## half is the s102 fix (XIII.b patched only the D## case,
+    // which kept every DUSK rack row from reaching the piano)
+    st.ins_sel = st.secBase(.dust);
+    try t.expect(st.dustSelIdx() != null and st.jamSelPlayable());
+    st.ins_sel = st.secBase(.dusk) + 3;
+    try t.expect(st.duskSelIdx() != null and st.jamSelPlayable());
+
+    // ... and one PAST each section is the button row: not playable,
+    // so 'i'/'o' keep reaching the keymap there
+    st.ins_sel = st.secBase(.dusk) + duskm.PATCHES;
+    try t.expect(!st.jamSelPlayable());
 }
