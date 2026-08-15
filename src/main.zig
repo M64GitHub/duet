@@ -69,6 +69,8 @@ const exportedit = @import("ui/exportedit.zig");
 const exportview = @import("ui/exportview.zig");
 const bounceedit = @import("ui/bounceedit.zig");
 const bounceview = @import("ui/bounceview.zig");
+const pcmedit = @import("ui/pcmedit.zig");
+const pcmview = @import("ui/pcmview.zig");
 
 comptime {
     // rig.zig stays reSID-free, so it carries its own Model enum. The two
@@ -563,6 +565,8 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
     var start_col_view: hud.ColView = .full;
     var start_swi = false; // --page swi: the instruments page, EDITOR focused
     var start_smp = false; // --page smp: ... with the SAMPLE editor focused
+    var start_pcm = false; // --page pcm: M40's SAMPLE SURGERY popup over the first P##
+    var pcm_edited = false; // --pcm-state edited: two real ops pre-applied
     var start_chords = false; // --page chords: ... the CHORD FACE (IV.4)
     var start_tempo = false; // --page tempo: the song face, TEMPO PANE focused (s80)
     var start_seed = false; // --page seed: ... +I##'s SAMPLE PICKER over it
@@ -708,6 +712,17 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 .failed
             else
                 return usageError("--bounce-state <running|preview|failed>");
+            i += 1;
+        } else if (std.mem.eql(u8, a, "--pcm-state")) {
+            // M40's popup twin state, for --page pcm dumps: `edited`
+            // runs two real ops (REVERSE + FADE OUT) over the loaded
+            // file's first P## so the op list has lines to read
+            if (i + 1 >= args.len) return usageError("--pcm-state <fresh|edited>");
+            const pn = args[i + 1];
+            if (std.mem.eql(u8, pn, "edited"))
+                pcm_edited = true
+            else if (!std.mem.eql(u8, pn, "fresh"))
+                return usageError("--pcm-state <fresh|edited>");
             i += 1;
         } else if (std.mem.eql(u8, a, "--shot")) {
             if (i + 2 >= args.len) return usageError("--shot <frames> <out.png>");
@@ -941,7 +956,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             grid = .swm; // alias for --view swm
             view_set = true;
         } else if (std.mem.eql(u8, a, "--page")) {
-            if (i + 1 >= args.len) return usageError("--page <pattern|ins|swi|smp|chords|tempo|seed|import|proj|song|swmsong|mixer|mixfx|viz|help|savereport>");
+            if (i + 1 >= args.len) return usageError("--page <pattern|ins|swi|smp|pcm|chords|tempo|seed|import|proj|song|swmsong|mixer|mixfx|viz|help|savereport>");
             const pg = args[i + 1];
             page_set = true;
             start_page = if (std.mem.eql(u8, pg, "ins"))
@@ -1002,6 +1017,9 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 break :blk .instruments;
             } else if (std.mem.eql(u8, pg, "smp")) blk: {
                 start_smp = true; // ... the SAMPLE editor's half of it
+                break :blk .instruments;
+            } else if (std.mem.eql(u8, pg, "pcm")) blk: {
+                start_pcm = true; // M40: THE SAMPLE SURGERY over the first P##
                 break :blk .instruments;
             } else if (std.mem.eql(u8, pg, "chords")) blk: {
                 start_chords = true; // ... the module's CHORD FACE (IV.4)
@@ -1290,7 +1308,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
         keymap.default();
 
     switch (mode) {
-        .shot => |s| try runShot(allocator, s.frames, s.path, start_page, start_viz, start_bars, start_logo, start_col_view, start_ins_page, if (start_export) export_state else null, if (start_bounce) bounce_state else null),
+        .shot => |s| try runShot(allocator, s.frames, s.path, start_page, start_viz, start_bars, start_logo, start_col_view, start_ins_page, if (start_export) export_state else null, if (start_bounce) bounce_state else null, start_pcm),
         .audio_test => try runAudioTest(),
         .bench => try runBench(allocator),
         .dump => {
@@ -1517,7 +1535,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 try dumpSwi(inst, fname);
             }
         },
-        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, if (wavs_pending) wav_files.items else &.{}, start_page, start_viz, start_bars, sid_channels, sid_chan_count, sid_model orelse .mos8580, cli_rig, grid, start_help, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, export_state, start_bounce, bounce_state, start_fx, start_swi, start_smp, start_chords, start_tempo, start_seed, start_import, start_ins_page, start_dust_face, start_dusk_face, start_split, start_col_view, start_fx_face, &km),
+        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, if (wavs_pending) wav_files.items else &.{}, start_page, start_viz, start_bars, sid_channels, sid_chan_count, sid_model orelse .mos8580, cli_rig, grid, start_help, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, export_state, start_bounce, bounce_state, start_fx, start_swi, start_smp, start_pcm, pcm_edited, start_chords, start_tempo, start_seed, start_import, start_ins_page, start_dust_face, start_dusk_face, start_split, start_col_view, start_fx_face, &km),
         .sid_test => |maybe_wav| try runSidTest(allocator, maybe_wav, sid_model orelse .mos6581, sid_quality orelse .interpolate),
         .dust_test => |maybe_wav| try runDustTest(allocator, maybe_wav, sid_quality orelse .interpolate),
         .dusk_test => |maybe_wav| try runDuskTest(allocator, maybe_wav),
@@ -1732,14 +1750,14 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                     std.process.exit(1);
                 };
                 defer fe.deinit(allocator);
-                try runSession(gui_fe.GuiFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, export_state, start_bounce, bounce_state, start_fx, start_swi, start_smp, start_chords, start_tempo, start_seed, start_import, start_ins_page, start_dust_face, start_dusk_face, start_split, start_col_view, start_fx_face);
+                try runSession(gui_fe.GuiFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, export_state, start_bounce, bounce_state, start_fx, start_swi, start_smp, start_pcm, pcm_edited, start_chords, start_tempo, start_seed, start_import, start_ins_page, start_dust_face, start_dusk_face, start_split, start_col_view, start_fx_face);
             } else {
                 var fe = term_fe.TermFrontend.init(allocator) catch |err| switch (err) {
                     error.TermTooSmall => return, // the message already printed
                     else => return err,
                 };
                 defer fe.deinit(allocator);
-                try runSession(term_fe.TermFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, export_state, start_bounce, bounce_state, start_fx, start_swi, start_smp, start_chords, start_tempo, start_seed, start_import, start_ins_page, start_dust_face, start_dusk_face, start_split, start_col_view, start_fx_face);
+                try runSession(term_fe.TermFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, export_state, start_bounce, bounce_state, start_fx, start_swi, start_smp, start_pcm, pcm_edited, start_chords, start_tempo, start_seed, start_import, start_ins_page, start_dust_face, start_dusk_face, start_split, start_col_view, start_fx_face);
             }
         },
     }
@@ -3246,7 +3264,7 @@ fn bounceAudition(
     // number because pianoNote's own octave offset already turned this
     // into a C-6 double-speed preview once (m64's ear, s104)
     const c5: u8 = 61;
-    auditionPcmPlay(allocator, st, aud, jam_hold, p, slot, data, SAMPLE_RATE, 2, "the bounce", c5, true);
+    auditionPcmPlay(allocator, st, aud, jam_hold, p, slot, data, SAMPLE_RATE, 2, "the bounce", c5, true, null);
 }
 
 /// [WRITE WAV]: beside the song, never overwrites (the export
@@ -3439,6 +3457,346 @@ fn bounceTwinOpen(st: *hud.State, m: ?*const itf.Module) void {
     st.bounce_popup = true;
 }
 
+// ------------------------------------------- M40 THE SAMPLE SURGERY
+// [EDIT] (or 'a') on a P##: the popup edits a COPY of the slot's PCM
+// through pcmedit's op engine — crop to loop, reverse, normalize, the
+// two fades — SPACE auditions the working state through the preview
+// slots, ^Z pops the newest op, [SAVE] commits through the
+// device-stopped liturgy and pushes ONE whole-struct undo record, ESC
+// leaves the slot exactly as it was. The transport is NOT stopped at
+// the door: the popup competes with nothing (the audition rides the
+// preview slots the way the file dialog's does), and editing against
+// the playing song is a feature.
+
+/// The surgery's working memory: PRISTINE (the slot's PCM as the popup
+/// found it) and WORK (the ops' target), both full-capacity slices the
+/// popup's whole life — no op grows the data, so only `work_sc.length`
+/// moves. UI-owned MORTAL memory (session allocator, never arena
+/// pointers): freed by pcmClose and the session-end defer.
+const PcmBufs = struct {
+    /// 0-based P## index the popup stands in
+    slot: usize,
+    pristine: []i16,
+    pristine_sc: pcmedit.Scalars,
+    work: []i16,
+    work_sc: pcmedit.Scalars,
+};
+
+/// The surgery's resting knobs — session-remembered (RAM only, the
+/// bounce_cfg class).
+const PcmCfg = struct {
+    fade_ms: u32 = 1000,
+    fade_shape: pcmedit.FadeShape = .lin,
+};
+
+/// The door: [EDIT] in the sample editor's button row, or 'a' anywhere
+/// on the instruments page with a P## selected. A blank slot refuses
+/// with the road in.
+fn pcmOpen(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) void {
+    const i = st.smpSelIdx() orelse return;
+    const smp = smpTarget(sess, st) orelse return;
+    var buf: [96]u8 = undefined;
+    const nframes = smpedit.frames(smp);
+    if (nframes == 0) {
+        st.setStatusImportant(std.fmt.bufPrint(&buf, "EDIT: P{X:0>2} is blank - LOAD a .wav or bounce something into it first", .{i + 1}) catch "EDIT: the slot is blank");
+        return;
+    }
+    var sc = pcmedit.Scalars.fromSample(smp);
+    sc.length = nframes; // the header may claim more than the data carries
+    const live = smp.data[0 .. @as(usize, nframes) * sc.nch()];
+    const pristine = allocator.dupe(i16, live) catch {
+        st.setStatus("EDIT: out of memory");
+        return;
+    };
+    const work = allocator.dupe(i16, live) catch {
+        allocator.free(pristine);
+        st.setStatus("EDIT: out of memory");
+        return;
+    };
+    const pb = allocator.create(PcmBufs) catch {
+        allocator.free(pristine);
+        allocator.free(work);
+        st.setStatus("EDIT: out of memory");
+        return;
+    };
+    pb.* = .{
+        .slot = i,
+        .pristine = pristine,
+        .pristine_sc = sc,
+        .work = work,
+        .work_sc = sc,
+    };
+    pcmFreeBufs(allocator, sess); // a popup can only be one deep, but belts
+    sess.pcm_bufs = pb;
+    st.pcm.open(.{
+        .slot = @intCast(@min(i + 1, 255)),
+        .name = std.mem.trim(u8, smp.name, " "),
+    }, .{
+        .fade_ms = sess.pcm_cfg.fade_ms,
+        .fade_shape = sess.pcm_cfg.fade_shape,
+    });
+    pcmedit.recomputeMirror(pb.work, &pb.work_sc, &st.pcm);
+    st.pcm_popup = true;
+}
+
+fn pcmFreeBufs(allocator: std.mem.Allocator, sess: *Session) void {
+    if (sess.pcm_bufs) |pb| {
+        allocator.free(pb.pristine);
+        allocator.free(pb.work);
+        allocator.destroy(pb);
+        sess.pcm_bufs = null;
+    }
+}
+
+/// The op-list line an applied op leaves behind — the op's own numbers
+/// (NORMALIZE measures its gain before the engine runs). Takes the
+/// PRE-op working state, so the dump twin can use it too.
+fn pcmOpLabel(buf: []u8, pcm: []const i16, sc: *const pcmedit.Scalars, op: pcmedit.Op) []const u8 {
+    return switch (op) {
+        .crop_loop => std.fmt.bufPrint(buf, "CROP TO LOOP {d}>{d}", .{
+            sc.loop_begin, sc.loop_end,
+        }) catch "CROP TO LOOP",
+        .reverse => "REVERSE",
+        .normalize => blk: {
+            const p = pcmedit.peakAbs(pcm, sc);
+            if (p == 0) break :blk "NORMALIZE";
+            const db = 20.0 * std.math.log10(32767.0 / @as(f64, @floatFromInt(p)));
+            break :blk std.fmt.bufPrint(buf, "NORMALIZE +{d:.1} dB", .{db}) catch "NORMALIZE";
+        },
+        .fade_in => |f| std.fmt.bufPrint(buf, "FADE IN {d:.3}s {s}", .{
+            @as(f64, @floatFromInt(f.ms)) / 1000.0, f.shape.label(),
+        }) catch "FADE IN",
+        .fade_out => |f| std.fmt.bufPrint(buf, "FADE OUT {d:.3}s {s}", .{
+            @as(f64, @floatFromInt(f.ms)) / 1000.0, f.shape.label(),
+        }) catch "FADE OUT",
+    };
+}
+
+/// One op onto the working state: refusals teach, an apply lands on
+/// the op list and redraws the mirror. The slot itself is untouched.
+fn pcmApplyOp(sess: *Session, st: *hud.State, op: pcmedit.Op) void {
+    const pb = sess.pcm_bufs orelse return;
+    const ps = &st.pcm;
+    if (ps.opsFull()) {
+        ps.setMessage("32 edits stacked - SAVE keeps them, ^Z takes them back");
+        return;
+    }
+    if (pcmedit.refusal(pb.work, &pb.work_sc, op)) |why| {
+        ps.setMessage(why);
+        return;
+    }
+    var lbuf: [pcmedit.LABEL_MAX]u8 = undefined;
+    const label = pcmOpLabel(&lbuf, pb.work, &pb.work_sc, op);
+    pcmedit.applyOp(pb.work, &pb.work_sc, op);
+    _ = ps.pushOp(op, label);
+    pcmedit.recomputeMirror(pb.work, &pb.work_sc, ps);
+    ps.setMessage("");
+}
+
+/// ^Z inside the popup: pop the newest op and REPLAY the rest from
+/// pristine — the in-editor undo (to turn a 1s fade into a 2s fade,
+/// take the 1s one back first).
+fn pcmUndoOp(sess: *Session, st: *hud.State) void {
+    const pb = sess.pcm_bufs orelse return;
+    const ps = &st.pcm;
+    if (ps.ops_len == 0) {
+        ps.setMessage("nothing to take back - the ops above edit the copy");
+        return;
+    }
+    var lbuf: [48]u8 = undefined;
+    const line = std.fmt.bufPrint(&lbuf, "took back {s}", .{ps.opLabel(ps.ops_len - 1)}) catch "took back the last op";
+    _ = ps.popOp();
+    pcmedit.replay(pb.pristine, &pb.pristine_sc, pb.work, &pb.work_sc, ps.ops[0..ps.ops_len]);
+    pcmedit.recomputeMirror(pb.work, &pb.work_sc, ps);
+    ps.setMessage(line);
+}
+
+/// SPACE: the working state through the preview slots — a COPY (the
+/// popup's buffers are mortal), at C-5 the c5speed identity, on the
+/// VOICE gain chain (this is raw sample data, not a mix — s104's
+/// rule), with the WORKING loop windows riding along so a cropped
+/// loop actually cycles under the ear.
+fn pcmAudition(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    aud: *Audition,
+    jam_hold: *[96]u64,
+) void {
+    const pb = sess.pcm_bufs orelse return;
+    const p = sess.player_inst orelse {
+        st.setStatus("AUDITION: no IT player in this session");
+        return;
+    };
+    const slot = auditionPcmSlot(p, aud) orelse {
+        st.setStatus("AUDITION: preview voices busy - try again");
+        return;
+    };
+    const sc = &pb.work_sc;
+    const nch = sc.nch();
+    const cap = @as(usize, sc.c5speed) * AUDITION_MAX_SECS * nch;
+    const live = pb.work[0..sc.samples()];
+    const src = if (live.len > cap) live[0..cap] else live;
+    const data = allocator.dupe(i16, src) catch {
+        st.setStatus("AUDITION: out of memory");
+        return;
+    };
+    const frames: u32 = @intCast(data.len / nch);
+    auditionPcmPlay(allocator, st, aud, jam_hold, p, slot, data, sc.c5speed, sc.channels, "the edit", 61, false, .{
+        .loop = sc.loop,
+        .pingpong = sc.pingpong,
+        .begin = @min(sc.loop_begin, frames),
+        .end = @min(sc.loop_end, frames),
+        .sustain = sc.sustain,
+        .pingpong_sus = sc.pingpong_sus,
+        .sus_begin = @min(sc.sus_begin, frames),
+        .sus_end = @min(sc.sus_end, frames),
+    });
+}
+
+/// [SAVE]: the device-stopped liturgy, then DIRECT field stores into
+/// the live slot (never appendSampleAt — that births a default struct
+/// and would wipe vol/pan/vib/name), and ONE whole-struct undo record.
+/// The push moves the save-point counter itself, so no sess.dirty and
+/// no clearScope here (II.4 — bounceWriteSlot does both only because
+/// it records nothing). The popup STAYS OPEN on the saved state.
+fn pcmSave(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    engine: *sid_eng.SidEngine,
+    rig: *swrig.SidRig,
+    sid_ok: bool,
+    audio_ok: *bool,
+) void {
+    const pb = sess.pcm_bufs orelse return;
+    const ps = &st.pcm;
+    const m = sess.module orelse return;
+    if (pb.slot >= m.samples.len) return;
+    if (ps.ops_len == 0) {
+        ps.setMessage("nothing changed yet - the ops above edit the copy first");
+        return;
+    }
+    const smp = &m.samples[pb.slot];
+    const before = smp.*; // the struct verbatim; its arena pointers never die
+    const sc = &pb.work_sc;
+    const live = pb.work[0..sc.samples()];
+    // the new PCM exists before the graph goes down — an arena failure
+    // costs nothing but the message
+    const data = m.arena.allocator().dupe(i16, live) catch {
+        ps.setMessage("out of memory - the slot is unchanged");
+        return;
+    };
+
+    transportStop(rig, sess.player_inst, sess.sw_player, sess.dust, sess.dusk);
+    if (audio_ok.*) audio.stop();
+    teardownGraph(allocator, sess, engine, rig, sid_ok);
+    smp.data = data;
+    smp.length = sc.length;
+    smp.loop_begin = sc.loop_begin;
+    smp.loop_end = sc.loop_end;
+    smp.sus_begin = sc.sus_begin;
+    smp.sus_end = sc.sus_end;
+    smp.flags.loop = sc.loop;
+    smp.flags.pingpong = sc.pingpong;
+    smp.flags.sustain = sc.sustain;
+    smp.flags.pingpong_sus = sc.pingpong_sus;
+    smp.flags.has_data = true;
+    smp.flags.bits16 = true; // the surgery's output is 16-bit whatever came in
+    buildGraph(allocator, sess, engine, rig, sid_ok) catch {
+        teardownGraph(allocator, sess, engine, rig, sid_ok);
+    };
+    if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
+        audio_ok.* = false;
+    };
+    st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
+
+    // ONE record for the whole gesture (the applyPatternLength belt
+    // around it): both blobs are the struct verbatim, cheap because
+    // the arena never frees the PCM they point into
+    const after = smp.*;
+    sess.undo.closeRun();
+    sess.undo.push(
+        .{ .sample = @intCast(pb.slot) },
+        .smp_data,
+        .{ .blob = std.mem.asBytes(&before) },
+        .{ .blob = std.mem.asBytes(&after) },
+        undoRun(st),
+    );
+    sess.undo.closeRun();
+    st.dirty = true;
+    smpedit.refocus(&st.smp_ed, smp);
+
+    // the popup stays open ON the saved state: what was work is the
+    // new pristine, the op list clears, the receipt lands inline
+    @memcpy(pb.pristine, pb.work);
+    pb.pristine_sc = pb.work_sc;
+    const n_ops = ps.ops_len;
+    ps.ops_len = 0;
+    var buf: [96]u8 = undefined;
+    const secs = if (sc.c5speed > 0)
+        @as(f64, @floatFromInt(sc.length)) / @as(f64, @floatFromInt(sc.c5speed))
+    else
+        0;
+    const line = std.fmt.bufPrint(&buf, "P{X:0>2} <- EDIT  {d} op{s}  ({d} frames {d:.3}s) - ^Z brings the old one back", .{
+        pb.slot + 1,
+        n_ops,
+        @as([]const u8, if (n_ops == 1) "" else "s"),
+        sc.length,
+        secs,
+    }) catch "P## <- EDIT";
+    ps.setMessage(line);
+    st.setStatus(line);
+}
+
+/// ESC / [CLOSE]: the buffers die, the knobs are remembered, the slot
+/// was never touched (only SAVE writes).
+fn pcmClose(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) void {
+    pcmFreeBufs(allocator, sess);
+    sess.pcm_cfg = .{
+        .fade_ms = st.pcm.fade_ms,
+        .fade_shape = st.pcm.fade_shape,
+    };
+    st.pcm_popup = false;
+}
+
+/// The dump twin (--page pcm): the popup over the loaded file's first
+/// P## carrying data, SESSION-LESS — the ops run on a throwaway dupe
+/// whose display mirror is all a one-frame dump needs, then the dupe
+/// dies. `edited` runs two real ops (REVERSE + FADE OUT — neither
+/// needs a loop) so the op list has lines to read.
+fn pcmTwinOpen(allocator: std.mem.Allocator, m: ?*const itf.Module, st: *hud.State, edited: bool) void {
+    const mm = m orelse return;
+    for (mm.samples, 0..) |*smp, i| {
+        const nframes = smpedit.frames(smp);
+        if (nframes == 0) continue;
+        var sc = pcmedit.Scalars.fromSample(smp);
+        sc.length = nframes;
+        const work = allocator.dupe(i16, smp.data[0 .. @as(usize, nframes) * sc.nch()]) catch return;
+        defer allocator.free(work);
+        st.pcm.open(.{
+            .slot = @intCast(@min(i + 1, 255)),
+            .name = std.mem.trim(u8, smp.name, " "),
+        }, .{});
+        if (edited) {
+            const ops = [_]pcmedit.Op{
+                .reverse,
+                .{ .fade_out = .{ .ms = 500, .shape = .lin } },
+            };
+            for (ops) |op| {
+                if (pcmedit.refusal(work, &sc, op) != null) continue;
+                var lbuf: [pcmedit.LABEL_MAX]u8 = undefined;
+                const label = pcmOpLabel(&lbuf, work, &sc, op);
+                pcmedit.applyOp(work, &sc, op);
+                _ = st.pcm.pushOp(op, label);
+            }
+        }
+        pcmedit.recomputeMirror(work, &sc, &st.pcm);
+        st.pcm_popup = true;
+        return;
+    }
+}
+
 /// Dump the transport's raw register writes (6-byte records:
 /// u32le player-call number, u8 reg, u8 val) for oracle replay through
 /// cRSID's SID (tools/regplay.c) — same-emulator A/B isolation.
@@ -3584,7 +3942,7 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\
         \\interactive:
         \\  --play               start playback on launch (a tracker loads stopped)
-        \\  --page <p>           start screen: pattern|ins|swi|smp|chords|tempo|seed|import|
+        \\  --page <p>           start screen: pattern|ins|swi|smp|pcm|chords|tempo|seed|import|
         \\                       proj|song|swmsong|mixer|mixfx|viz|help|logo
         \\                       (mixfx = the SENDS face; mixfx2 = the FX units
         \\                       and their return strips)
@@ -3647,6 +4005,7 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\  --shot <n> <o.png>   render pixel/glow frame n to PNG
         \\  --dump-screen        print the full UI text layer
         \\  --bounce-state <s>   with --page bounce: running|preview|failed
+        \\  --pcm-state <s>      with --page pcm: fresh|edited
         \\  --dump               print .it header / samples / instruments
         \\  --dump-pat <n>       print pattern n as text
         \\  --swi-dump           print parsed .swi headers + tables
@@ -3673,6 +4032,8 @@ fn runShot(
     iti_page: ?insedit.SubPage,
     export_phase: ?exportedit.Phase,
     bounce_phase: ?bounceedit.Phase,
+    /// --page pcm: M40's popup wave over the synthesized shot sample
+    pcm_shot: bool,
 ) !void {
     const frame = try movy.Frame.init(allocator, 120, 80);
     defer frame.deinit();
@@ -3917,6 +4278,14 @@ fn runShot(
         st.module = mod;
         selectFirstSample(&st);
         st.smp_ed.cur.idx = smpedit.indexOf(.loop_end);
+        if (pcm_shot) {
+            // M40's shot twin: THE SAMPLE SURGERY's wave (washes,
+            // markers, ramp ink) over the same synthesized sample
+            var psc = pcmedit.Scalars.fromSample(smp);
+            st.pcm.open(.{ .slot = 1, .name = "waveform" }, .{});
+            pcmedit.recomputeMirror(smp.data, &psc, &st.pcm);
+            st.pcm_popup = true;
+        }
         var i: u32 = 0;
         while (i < frames) : (i += 1) {
             st.frame_no = i;
@@ -3926,6 +4295,7 @@ fn runShot(
             // leaves those cells transparent for exactly this
             songview.drawPixels(frame, &st);
             insview.drawPixels(frame, &st);
+            pcmview.drawPixels(frame, &st);
             frame.composite();
         }
     } else {
@@ -4047,6 +4417,10 @@ fn runDumpScreen(
     fx_list: ?fxpick.Kind,
     swi_edit: bool,
     smp_edit: bool,
+    /// --page pcm: M40's popup twin over the first P## carrying data
+    pcm_twin: bool,
+    /// --pcm-state edited: two real ops pre-applied for the dump
+    pcm_edited: bool,
     chords_face: bool,
     tempo_pane: bool,
     seed_pick: bool,
@@ -4201,6 +4575,10 @@ fn runDumpScreen(
         swiedit.refocus(&st.swi_ed, st.swiSel().?);
     }
     if (smp_edit) selectFirstSample(&st); // --page smp: ... the sample's
+    if (pcm_twin) { // --page pcm: M40's popup over the first P## with data
+        selectFirstSample(&st);
+        pcmTwinOpen(allocator, mod, &st, pcm_edited);
+    }
     if (iti_page) |sub| selectFirstInstrument(&st, sub); // --ins-page: I##'s
     // XIII.b — the dump's own DUST mirror (the live road syncs it once a
     // frame; this path never runs a frame)
@@ -4327,6 +4705,7 @@ fn drawPage(canvas: *canvas_mod.TextCanvas, st: *hud.State, km: *const keymap.Ke
     if (st.help_open) helpview.draw(canvas, st, km);
     if (st.export_popup) exportview.draw(canvas, st);
     if (st.bounce_popup) bounceview.draw(canvas, st);
+    if (st.pcm_popup) pcmview.draw(canvas, st);
     // VIII.5: last, because it arrives AFTER a save — whatever was on
     // screen when ^S landed is what it should sit on top of
     if (st.save_popup) hud.drawSaveReportPopup(canvas, st);
@@ -11324,6 +11703,10 @@ fn slotVerb(
             if (st.ins_sel >= base and st.ins_sel < st.insCount())
                 openSwiSaveDialog(sess, st, dlg, cfg, st.ins_sel - base);
         },
+        // M40: only a P## carries this button, but the gate stays —
+        // the verb road is shared and a stray fire must do nothing
+        .edit => if (st.smpSelIdx() != null)
+            pcmOpen(allocator, sess, st),
     }
 }
 
@@ -12267,6 +12650,20 @@ fn applyUndoRecord(
                     smp.name = m.arena.allocator().dupe(u8, bytes) catch return;
                     smpedit.refocus(&st.smp_ed, smp);
                 },
+                // M40: the whole struct back, verbatim — the blob's
+                // name/PCM pointers aim into the arena, which never
+                // frees. The CALLER holds the graph torn down
+                // (groupNeedsCycle): this memcpy moves the PCM pointer
+                // the voices walk.
+                .smp_data => {
+                    const bytes = switch (v) {
+                        .blob => |b| b,
+                        else => return,
+                    };
+                    if (bytes.len != @sizeOf(itf.Sample)) return;
+                    @memcpy(std.mem.asBytes(smp), bytes);
+                    smpedit.refocus(&st.smp_ed, smp);
+                },
                 else => return,
             }
         },
@@ -13028,6 +13425,7 @@ fn groupNeedsCycle(recs: []const undo.Record) bool {
         if (r.addr == .pat_len or r.addr == .rack_del) return true;
         if (r.addr == .pat_clear) return true; // VIII.5, the same swap
         if (r.addr == .pat_block) return true; // XII, the same swap again
+        if (r.addr == .smp_data) return true; // M40, the PCM pointer swap
     }
     return false;
 }
@@ -14041,6 +14439,12 @@ const Session = struct {
     /// The block bounce's resting knobs — session-remembered (RAM
     /// only; a .zon block is a rider).
     bounce_cfg: BounceCfg = .{},
+    /// M40 THE SAMPLE SURGERY's working memory: the pristine + work
+    /// copies the popup edits. Mortal (session allocator); freed by
+    /// pcmClose and the session-end defer.
+    pcm_bufs: ?*PcmBufs = null,
+    /// ... and its resting knobs (the bounce_cfg class).
+    pcm_cfg: PcmCfg = .{},
     /// THE LIVE RIG: one driver + write sink per active chip (session 17;
     /// was a single ?*HybridSid). Empty = pure IT or an SWM session.
     live: LiveRig = .{},
@@ -14888,7 +15292,7 @@ fn auditionTry(
     const cap = @as(usize, pcm.rate) * AUDITION_MAX_SECS * pcm.channels;
     if (data.len > cap) data = allocator.realloc(data, cap) catch data[0..cap];
 
-    auditionPcmPlay(allocator, st, aud, jam_hold, p, slot, data, pcm.rate, pcm.channels, base, patedit.pianoNote(st.jam_octave, 0), false);
+    auditionPcmPlay(allocator, st, aud, jam_hold, p, slot, data, pcm.rate, pcm.channels, base, patedit.pianoNote(st.jam_octave, 0), false, null);
 }
 
 /// The preview slot handshake every PCM audition shares: stop whatever
@@ -14904,6 +15308,20 @@ fn auditionPcmSlot(p: *pl.Player, aud: *Audition) ?usize {
     if (p.previewBusy() & (@as(u8, 1) << @intCast(slot)) != 0) return null;
     return slot;
 }
+
+/// The loop half of a preview Sample — auditionPcmPlay's optional
+/// rider (M40: the surgery passes its WORKING windows so a cropped
+/// loop cycles under SPACE; the dialogs pass null and stay one-shots).
+const AuditionLoop = struct {
+    loop: bool = false,
+    pingpong: bool = false,
+    begin: u32 = 0,
+    end: u32 = 0,
+    sustain: bool = false,
+    pingpong_sus: bool = false,
+    sus_begin: u32 = 0,
+    sus_end: u32 = 0,
+};
 
 /// Arm a preview slot with UI-OWNED PCM and play it at the jam octave's
 /// C. `data` is TRANSFERRED to the Audition: it is freed with the slot
@@ -14930,6 +15348,11 @@ fn auditionPcmPlay(
     /// time made the preview ~-20 dB quieter than F5 at MV 48. The
     /// dialogs stay false: a FILE auditions as an instrument would.
     unity: bool,
+    /// loop windows for the preview Sample (M40). They must ride THIS
+    /// struct write — the jam ring's release/acquire fence is what
+    /// makes the audio thread see a whole Sample, so a post-call poke
+    /// of the loop fields would race it.
+    loop: ?AuditionLoop,
 ) void {
     var buf: [128]u8 = undefined;
     const swn = swhy.mapNote(it_note);
@@ -14939,14 +15362,27 @@ fn auditionPcmPlay(
     if (aud.bufs[slot]) |old| allocator.free(old); // unreferenced: busy said so
     aud.bufs[slot] = data;
     p.preview_unity[slot] = unity; // same safety window as the header below
+    const lp = loop orelse AuditionLoop{};
     p.preview_smp[slot] = .{
         .name = "",
         .filename = "",
-        .flags = .{ .has_data = true, .bits16 = true, .stereo = channels == 2 },
+        .flags = .{
+            .has_data = true,
+            .bits16 = true,
+            .stereo = channels == 2,
+            .loop = lp.loop,
+            .pingpong = lp.pingpong,
+            .sustain = lp.sustain,
+            .pingpong_sus = lp.pingpong_sus,
+        },
         .length = @intCast(data.len / channels),
         .c5speed = rate,
         .channels = channels,
         .data = data,
+        .loop_begin = lp.begin,
+        .loop_end = lp.end,
+        .sus_begin = lp.sus_begin,
+        .sus_end = lp.sus_end,
     };
     p.jamPush(true, it_note, pl.JAM_RAW_SAMPLE | (pl.JAM_PREVIEW_BASE + @as(u8, @intCast(slot))));
     aud.slot = slot;
@@ -14983,7 +15419,7 @@ fn auditionPcmPreview(
         st.setStatus("AUDITION: out of memory");
         return;
     };
-    auditionPcmPlay(allocator, st, aud, jam_hold, p, slot, data, smp.c5speed, smp.channels, label, patedit.pianoNote(st.jam_octave, 0), false);
+    auditionPcmPlay(allocator, st, aud, jam_hold, p, slot, data, smp.c5speed, smp.channels, label, patedit.pianoNote(st.jam_octave, 0), false, null);
 }
 
 /// Leaving the dialog releases the audition's gate — a SID pad would
@@ -18747,6 +19183,8 @@ fn runSession(
     start_fx: ?fxpick.Kind,
     start_swi: bool,
     start_smp: bool,
+    start_pcm: bool,
+    pcm_edited: bool,
     start_chords: bool,
     start_tempo: bool,
     start_seed: bool,
@@ -18896,6 +19334,14 @@ fn runSession(
         swiedit.refocus(&st.swi_ed, st.swiSel().?);
     }
     if (start_smp) selectFirstSample(&st); // --page smp: inside the sample
+    if (start_pcm) { // --page pcm: M40's popup, REAL — ptydrive drives it
+        selectFirstSample(&st);
+        pcmOpen(allocator, sess, &st);
+        if (pcm_edited and st.pcm_popup) {
+            pcmApplyOp(sess, &st, .reverse);
+            pcmApplyOp(sess, &st, .{ .fade_out = .{ .ms = 500, .shape = .lin } });
+        }
+    }
     if (start_ins_page) |sub| selectFirstInstrument(&st, sub); // --ins-page
     if (start_dust_face) |face| { // --dust-face (XIII.b)
         syncDustToState(&st, sess);
@@ -18931,6 +19377,9 @@ fn runSession(
     // session (the run first — its job owns the bigger graph)
     defer bounceFreeBufs(allocator, sess);
     defer bounceFreeRun(allocator, sess);
+    // M40: the surgery's copies die with the session too — .quit and
+    // Ctrl+C end the loop without any close handler running
+    defer pcmFreeBufs(allocator, sess);
     if (start_open) dlg.openFor(.any, sessFileMode(sess), &cfg);
 
     // a tracker loads stopped; --play restores the player behavior
@@ -19258,6 +19707,36 @@ fn runSession(
                                 },
                             };
                             bounceSyncSlotName(sess, &st);
+                        }
+                        continue;
+                    }
+                    // M40 THE SAMPLE SURGERY's popup — fully modal.
+                    // ^Z is ROUTED INSIDE (GOTCHAS s54: any key a popup
+                    // advertises has to be) and means the popup's own
+                    // undo: pop the newest op, replay the rest.
+                    if (st.pcm_popup) {
+                        if (k.event == .Release) continue;
+                        // repeats sweep the ms number; buttons and the
+                        // shape ring are decisions, not drags
+                        if (k.event != .Press and st.pcm.form.focused().kind != .num)
+                            continue;
+                        if (k.type == .CtrlChar and k.sequence.len == 1 and k.sequence[0] == 'z') {
+                            pcmUndoOp(sess, &st);
+                            continue;
+                        }
+                        if (movyToFormKey(k)) |fk| {
+                            const fr: u32 = @truncate(st.frame_no);
+                            if (st.pcm.key(fk, fr)) |eff| switch (eff) {
+                                .close => pcmClose(allocator, sess, &st),
+                                .apply_op => |op| pcmApplyOp(sess, &st, op),
+                                .undo_op => pcmUndoOp(sess, &st),
+                                .audition => pcmAudition(allocator, sess, &st, &aud, &jam_hold),
+                                .save => {
+                                    pcmSave(allocator, sess, &st, engine, rig, sid_ok, &audio_ok);
+                                    player_inst = sess.player_inst;
+                                    sw_player = sess.sw_player;
+                                },
+                            };
                         }
                         continue;
                     }
@@ -19802,6 +20281,22 @@ fn runSession(
                         if (k.event != .Press) continue; // Repeat = held note
                         const semi = jamSemitone(std.ascii.toLower(k.sequence[0])).?;
                         jamPianoOn(sess, &st, rig, player_inst, &jam_hold, st.kitty, semi);
+                        continue;
+                    }
+                    // M40 THE SAMPLE SURGERY's direct key: 'a' with a
+                    // P## selected opens the PCM ops popup from ANY
+                    // focus — 'a' is no piano key, so it lands here in
+                    // JAM mode too, and in EDIT mode the editor chain
+                    // above only keeps it from us inside the NAME
+                    // field, where typing wins. [EDIT] in the button
+                    // row is the same door wearing a label.
+                    if (st.page() == .instruments and
+                        k.event == .Press and k.type == .Char and
+                        k.sequence.len == 1 and
+                        (k.sequence[0] == 'a' or k.sequence[0] == 'A') and
+                        st.smpSelIdx() != null)
+                    {
+                        pcmOpen(allocator, sess, &st);
                         continue;
                     }
                     // pattern page (the editor, m64's session-11 model):
@@ -21387,6 +21882,7 @@ fn runSession(
             fxview.drawPixels(frame, &st);
             exportview.drawPixels(frame, &st);
             bounceview.drawPixels(frame, &st);
+            pcmview.drawPixels(frame, &st);
             // ... and the cockpit's WORDMARK in whatever room its
             // chapters left over (s60 — the first screen signs itself)
             projview.drawPixels(frame, &st);

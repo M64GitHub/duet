@@ -212,6 +212,13 @@ pub const Addr = union(enum) {
     /// the coordinates of every reference the delete emptied — and
     /// `after` is `.none`. STRUCTURAL (the apply tears the graph down).
     rack_del,
+    /// THE SAMPLE SURGERY's save (M40, `.sample` scope): the whole
+    /// `itf.Sample` struct verbatim as a blob BOTH ways — the arena
+    /// never frees, so the old PCM pointer inside stays valid and a
+    /// restore is a ~120-byte memcpy (`.rack_del`'s argument, on the
+    /// edit road). STRUCTURAL: the apply swaps the pointer the audio
+    /// thread's voices walk, so it rides the device-stopped cycle.
+    smp_data,
     /// The WHOLE packed chord table (IV.4, `.swm_chords` scope), as a
     /// blob both ways — every structural chord edit moves the bases,
     /// so there is no patch smaller than the table, and at ≤ 255
@@ -1108,6 +1115,7 @@ pub fn addrText(addr: Addr, buf: []u8) []const u8 {
         .ins_whole => "TABLE EDIT",
         .smp_field, .proj_field, .ii_field, .du_field => |f| std.fmt.bufPrint(buf, "FIELD {d}", .{f}) catch "field",
         .smp_name, .ii_name, .du_name => "NAME",
+        .smp_data => "PCM EDIT",
         .du_rate => "GRAIN RATE",
         // the four tables by name — a receipt that says "TABLE 2" makes
         // the reader count enum members
@@ -1369,6 +1377,16 @@ pub fn describeIn(scope: ?Scope, rec: Record, buf: []u8) []const u8 {
         .smp_field => std.fmt.bufPrint(buf, "{s}  {d} > {d}", .{
             where, wordOf(rec.before), wordOf(rec.after),
         }) catch where,
+        // M40: the whole sample went and came back — the frame count
+        // is the one number a history line can say (a reshape keeps it)
+        .smp_data => blk: {
+            const fa = smpBlobFrames(rec.before);
+            const fb = smpBlobFrames(rec.after);
+            if (fa != fb) break :blk std.fmt.bufPrint(buf, "{s}  {d} > {d} frames", .{
+                where, fa, fb,
+            }) catch where;
+            break :blk std.fmt.bufPrint(buf, "{s}  {d} frames reshaped", .{ where, fa }) catch where;
+        },
         // an I## field's word is an i32 in disguise (pitch-pan is
         // signed) — print it as one, or -7 reads as 4294967289
         .ii_field => std.fmt.bufPrint(buf, "{s}  {d} > {d}", .{
@@ -1629,6 +1647,15 @@ fn valText(v: Value) []const u8 {
         .blob => |b| b,
         else => "",
     };
+}
+/// M40: a `.smp_data` blob is the `itf.Sample` struct verbatim — its
+/// frame count is what the history line reads out of it.
+fn smpBlobFrames(v: Value) u32 {
+    const bytes = valText(v);
+    if (bytes.len != @sizeOf(itf.Sample)) return 0;
+    var s: itf.Sample = undefined;
+    @memcpy(std.mem.asBytes(&s), bytes);
+    return s.length;
 }
 /// A funktempo pair blob as its field text: left bit7 SET = a single
 /// tempo, CLEAR = the alternating two (the tempoedit.pairText dialect,
@@ -1922,6 +1949,45 @@ test "beginGroup: an ordered compound edit goes back as one step" {
     s.push(P, .{ .smp_field = 1 }, .{ .word = 0 }, .{ .word = 9 }, 2);
     try t.expectEqual(@as(usize, 2), s.steps(P, .undo));
     try t.expectEqual(@as(usize, 1), s.step(P, .undo).?.len);
+}
+
+// M40: a save's record is the whole Sample struct twice over — the
+// blob survives the caller's stack frame, and the history line reads
+// the frame counts back out of it.
+test "smp_data: the struct blob rides the store, and the line reads frames" {
+    var s = Store.init(t.allocator);
+    defer s.deinit();
+    var before = itf.Sample{ .length = 23450 };
+    var after = itf.Sample{ .length = 12340 };
+    s.push(
+        .{ .sample = 3 },
+        .smp_data,
+        .{ .blob = std.mem.asBytes(&before) },
+        .{ .blob = std.mem.asBytes(&after) },
+        1,
+    );
+    const v = s.view(.{ .sample = 3 });
+    try t.expectEqual(@as(usize, 1), v.recs.len);
+    var buf: [96]u8 = undefined;
+    const line = describeIn(v.scope, v.recs[0], &buf);
+    try t.expect(std.mem.indexOf(u8, line, "PCM EDIT") != null);
+    try t.expect(std.mem.indexOf(u8, line, "23450 > 12340 frames") != null);
+    // a same-length edit (reverse, a fade) still says something true
+    after.length = 23450;
+    s.push(
+        .{ .sample = 3 },
+        .smp_data,
+        .{ .blob = std.mem.asBytes(&before) },
+        .{ .blob = std.mem.asBytes(&after) },
+        2,
+    );
+    const v2 = s.view(.{ .sample = 3 });
+    const line2 = describeIn(v2.scope, v2.recs[1], &buf);
+    try t.expect(std.mem.indexOf(u8, line2, "23450 frames reshaped") != null);
+    // ... and the blob really is the struct verbatim, pointer and all
+    var back: itf.Sample = undefined;
+    @memcpy(std.mem.asBytes(&back), v2.recs[0].before.blob);
+    try t.expectEqual(@as(u32, 23450), back.length);
 }
 
 test "blobs are owned, copied in and freed with the record" {

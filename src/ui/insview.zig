@@ -1602,7 +1602,7 @@ fn markColor(focused: bool, loop: bool) Rgb {
 fn smpRectOf(f: smpedit.Field) Rect {
     return switch (f) {
         .name => .{ .dx = 0, .row = 0, .w = 25 },
-        .b_clear, .b_clear_notes, .b_load, .b_save => .{ .dx = 0, .row = 0, .w = 0 },
+        .b_clear, .b_clear_notes, .b_load, .b_save, .b_edit => .{ .dx = 0, .row = 0, .w = 0 },
 
         .c5speed => .{ .dx = 3, .row = 1, .w = 6 },
         .vol => .{ .dx = 18, .row = 1, .w = 2 },
@@ -1635,7 +1635,9 @@ fn sfield(
     buf: []u8,
 ) void {
     if (btnIdx(smpedit.SLOT_BTN_FIELDS[0..], f)) |bi| {
-        const BTNS: []const screens.SlotBtn = &screens.SLOT_BTNS_FILE;
+        // the sample pane's OWN set (M40's [EDIT] rides here; the SWI
+        // pane keeps drawing SLOT_BTNS_FILE — never grow the shared one)
+        const BTNS: []const screens.SlotBtn = &screens.SLOT_BTNS_SMP;
         // past "PCM SAMPLE" (dx 27, 10 wide); the free row is 5
         return drawSlotBtn(c, slotBtnRect(BTNS, bi, 39, 3, 5, c.w), BTNS[bi], st.ins_focus == .editor and
             smpedit.slotOf(st.smp_ed.cur.idx).f == f);
@@ -1646,7 +1648,7 @@ fn sfield(
     const v = smpedit.value(smp, f);
     const text: []const u8 = switch (f) {
         .name => smp.name,
-        .b_clear, .b_clear_notes, .b_load, .b_save => "",
+        .b_clear, .b_clear_notes, .b_load, .b_save, .b_edit => "",
         .pan_on => if (v == 1) "ON" else "--",
         .loop_mode, .sus_mode => switch (v) {
             0 => "OFF",

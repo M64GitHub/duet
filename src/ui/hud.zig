@@ -6,6 +6,7 @@
 const std = @import("std");
 const exportedit = @import("exportedit.zig");
 const bounceedit = @import("bounceedit.zig");
+const pcmedit = @import("pcmedit.zig");
 const movy = @import("movy");
 const theme = @import("theme.zig");
 const itf = @import("../it/format.zig");
@@ -498,6 +499,11 @@ pub const State = struct {
     /// M39 THE BLOCK BOUNCE: ^B's popup on the pattern page
     bounce_popup: bool = false,
     bnc: bounceedit.State = .{},
+    /// M40 THE SAMPLE SURGERY: [EDIT]/'a' on a P## — the PCM ops
+    /// popup. Fully modal; the working buffers live in the Session,
+    /// this is the reducer state + the display mirror.
+    pcm_popup: bool = false,
+    pcm: pcmedit.State = .{},
     /// the popup auto-marked the cursor's side (opsOpen's rule): ESC
     /// takes the mark away again
     bounce_marked: bool = false,

@@ -496,6 +496,9 @@ pub const SlotBtn = enum {
     clear_notes,
     load,
     save,
+    /// M40: open THE SAMPLE SURGERY on this P## — the sample pane's
+    /// own fifth verb (only PCM has data ops to run).
+    edit,
 
     pub fn label(self: SlotBtn) []const u8 {
         return switch (self) {
@@ -503,6 +506,7 @@ pub const SlotBtn = enum {
             .clear_notes => "CLR+NOTES",
             .load => "LOAD",
             .save => "SAVE",
+            .edit => "EDIT",
         };
     }
 
@@ -513,8 +517,11 @@ pub const SlotBtn = enum {
 };
 
 /// The slot kinds that HAVE a file of their own (a `P##` is a `.wav`,
-/// an `S##`/`W##` is a `.swi`), and the one that does not.
+/// an `S##`/`W##` is a `.swi`), and the one that does not. The sample
+/// pane's own set adds [EDIT] — do NOT grow SLOT_BTNS_FILE for it,
+/// the SWI header pane draws that same array (M40's shared-array trap).
 pub const SLOT_BTNS_FILE = [_]SlotBtn{ .clear, .clear_notes, .load, .save };
+pub const SLOT_BTNS_SMP = [_]SlotBtn{ .clear, .clear_notes, .load, .save, .edit };
 pub const SLOT_BTNS_PLAIN = [_]SlotBtn{ .clear, .clear_notes };
 
 /// Total width of a button block, for the "does it fit beside the

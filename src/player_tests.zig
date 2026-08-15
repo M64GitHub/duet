@@ -55,6 +55,7 @@ test {
     _ = @import("ui/fxedit.zig"); // ... and the SEND FX page (M32)
     _ = @import("ui/exportedit.zig"); // ... and THE BOUNCE's popup (M18, I.4b)
     _ = @import("ui/bounceedit.zig"); // ... and THE BLOCK BOUNCE's (M39)
+    _ = @import("ui/pcmedit.zig"); // ... and THE SAMPLE SURGERY's op engine (M40)
     _ = @import("ui/chordedit.zig"); // ... and the SWM chord table (IV.4)
     _ = @import("ui/tempoedit.zig"); // ... and the SWM tempo programs (s80)
     _ = @import("ui/dustedit.zig"); // ... and DUST's patch faces (XIII.b)
