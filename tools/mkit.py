@@ -254,16 +254,24 @@ class Song:
         self.message = b""
 
     def add_sample(self, name, data, c5speed=8363, vol=64, loop=None,
-                   dfp=0, vib=None, gvl=64):
-        # data: iterable of signed ints -128..127 (converted at write
-        # time). dfp: sample default pan — bit 7 SET = use (the inverse
-        # of the instrument byte), value 0..64. vib: sample AUTO-VIBRATO
-        # (ViS speed 0-64, ViD depth 0-32 in FINE slide units = 1/64
-        # semitone each, ViR sweep — 1/256th-depth units added per tick
-        # until full, ViT type 0=sine 1=rampdown 2=square 3=random).
+                   dfp=0, vib=None, gvl=64, bits=8):
+        # data: iterable of signed ints — -128..127 at bits=8 (the
+        # default, what every caller before s107 wrote), -32768..32767
+        # at bits=16. dfp: sample default pan — bit 7 SET = use (the
+        # inverse of the instrument byte), value 0..64. vib: sample
+        # AUTO-VIBRATO (ViS speed 0-64, ViD depth 0-32 in FINE slide
+        # units = 1/64 semitone each, ViR sweep — 1/256th-depth units
+        # added per tick until full, ViT type 0=sine 1=rampdown
+        # 2=square 3=random).
+        #
+        # 16-BIT IS FOR WAVETABLES (s107). A DUSK table is read as
+        # frames of an oscillator, so 8-bit quantization is not tape
+        # hiss down at -48 dB — it is a step pattern that repeats every
+        # cycle, which the ear hears as a fixed buzz riding the note.
+        assert bits in (8, 16)
         self.samples.append(
             (name.encode()[:25], list(data), c5speed, vol, loop, dfp,
-             vib or (0, 0, 0, 0), gvl))
+             vib or (0, 0, 0, 0), gvl, bits))
         return len(self.samples)  # 1-based
 
     def add_instrument(self, ins):
@@ -307,13 +315,15 @@ class Song:
             body += ins.pack()
 
         smp_data_offsets = []
-        for name, data, c5, vol, loop, dfp, vib, gvl in self.samples:
+        for name, data, c5, vol, loop, dfp, vib, gvl, bits in self.samples:
             smp_offsets.append(pos + len(body))
             sh = bytearray(0x50)
             sh[0:4] = b"IMPS"
             sh[4:12] = b"mkit.smp"
             sh[0x11] = gvl  # global vol
-            flg = 1  # has data, 8-bit, uncompressed
+            flg = 1  # has data, uncompressed
+            if bits == 16:
+                flg |= 2
             if loop:
                 flg |= 16
             sh[0x12] = flg
@@ -335,9 +345,12 @@ class Song:
             body += struct.pack("<HH4x", len(packed), p.rows)
             body += packed
 
-        for i, (name, data, c5, vol, loop, dfp, vib, gvl) in enumerate(self.samples):
+        for i, (name, data, c5, vol, loop, dfp, vib, gvl, bits) in enumerate(self.samples):
             struct.pack_into("<I", body, smp_data_offsets[i], pos + len(body))
-            body += bytes((b + 256) % 256 for b in data)  # signed -> raw
+            if bits == 16:
+                body += b"".join(struct.pack("<h", v) for v in data)
+            else:
+                body += bytes((b + 256) % 256 for b in data)  # signed -> raw
 
         out = bytearray()
         out += hdr
@@ -1481,6 +1494,79 @@ def patch_import(path):
     print(f"wrote {path} ({n} bytes)")
 
 
+def wavetables(path):
+    """s107 — the sample-backed DUSK source, `tests/corpus/import/
+    wavetables.it`: the `.it` half of a preset shelf whose K##
+    patches read REAL P## wavetables (`wavetables.zon` beside it).
+
+    It exists because the corpus had none. Every DUSK patch in
+    tests/corpus/dusk/ rides the BUILT-IN morph table, so the whole
+    `sample != 0` road — the mip chain over authored frames, and
+    s107's "the wavetable travels" import — had no musical fixture,
+    only the 4-frame synthetic blip in patches.it.
+
+    TWO TABLES, 16-bit (8-bit quantization on a wavetable is not hiss
+    at -48 dB — it repeats every cycle, so the ear hears a fixed buzz
+    riding the note), 256 samples per frame, which mips cleanly down
+    to 16:
+
+    P01 "harmonix" — 16 frames, the PPG ladder: frame k sums
+    harmonics 1..k+1 at 1/n, so morph 0 is a pure sine and morph 1 a
+    band-limited saw. Sweeping the morph IS the wavetable sound.
+    P02 "vowels" — 8 frames walking five vowel formants (a-e-i-o-u
+    and back), each frame a sum of three formant partials over a
+    quiet fundamental. A morph sweep talks.
+    """
+    import math
+    s = Song("dusk wavetables", speed=6, tempo=125)
+    FLEN = 256
+
+    def norm(frame, peak=30000):
+        m = max(abs(v) for v in frame) or 1
+        return [int(round(v * peak / m)) for v in frame]
+
+    harmonix = []
+    for k in range(16):
+        f = []
+        for i in range(FLEN):
+            t = 2 * math.pi * i / FLEN
+            v = sum(math.sin(n * t) / n for n in range(1, k + 2))
+            f.append(v)
+        harmonix += norm(f)
+    s.add_sample("harmonix", harmonix, c5speed=8363, bits=16)
+
+    # (formant Hz, weight) triples per vowel, then walked a-e-i-o-u-o-i-e
+    VOWELS = {
+        "a": ((730, 1.0), (1090, 0.5), (2440, 0.25)),
+        "e": ((530, 1.0), (1840, 0.45), (2480, 0.3)),
+        "i": ((270, 1.0), (2290, 0.4), (3010, 0.3)),
+        "o": ((570, 1.0), (840, 0.55), (2410, 0.15)),
+        "u": ((300, 1.0), (870, 0.4), (2240, 0.1)),
+    }
+    vox = []
+    for name in ("a", "e", "i", "o", "u", "o", "i", "e"):
+        f = []
+        for i in range(FLEN):
+            t = 2 * math.pi * i / FLEN
+            v = 0.30 * math.sin(t)  # the fundamental under the formants
+            for hz, w in VOWELS[name]:
+                # the partial nearest that formant, at ~110 Hz spacing
+                n = max(1, int(round(hz / 110.0)))
+                v += w * math.sin(n * t)
+            f.append(v)
+        vox += norm(f)
+    s.add_sample("vowels", vox, c5speed=8363, bits=16)
+
+    # a phrase so the file plays on its own (P## SAMPLES mode); the
+    # patches that READ these tables live in wavetables.zon
+    p = s.pattern(rows=16)
+    p.set(0, 0, note="C-5", ins=1)
+    p.set(8, 0, note="C-5", ins=2)
+    s.orders = [0]
+    n = s.write(path)
+    print(f"wrote {path} ({n} bytes)")
+
+
 def patch_target(path):
     """s107 THE PATCH IMPORT's other half: the `.it` of the TARGET
     session `tests/corpus/import/target.zon` — a duet with one DUST
@@ -1490,10 +1576,23 @@ def patch_target(path):
 
     Deliberately EMPTY of samples: the K## import must have a free
     P01 to bring its wavetable into, so the matrix pins the BRING
-    path and not the dedupe. One empty pattern, so it is a song.
+    path and not the dedupe.
+
+    IT CARRIES NOTES, on both armed slots (DUSK1 = channel 41, DUST1
+    = channel 49, the fixed homes), because the point of importing a
+    patch is to hear it: open this, press F5, and the DEFAULT
+    patches play; import over K01/D01 and press F5 again, and the
+    same phrase plays the imported sound. That A/B is the hand test.
     """
     s = Song("patch import target", speed=6, tempo=125)
-    s.pattern(rows=16)
+    p = s.pattern(rows=32)
+    DUSK1, DUST1 = 40, 48  # THE FIXED HOMES, 0-based
+    for i, n in enumerate(["C-4", "D#4", "G-4", "A#4"]):
+        p.set(i * 8, DUSK1, note=n, ins=1)  # K01
+    p.set(30, DUSK1, note="===")
+    for i, n in enumerate(["C-2", "C-2", "G-2", "F-2"]):
+        p.set(i * 8 + 4, DUST1, note=n, ins=1)  # D01
+    p.set(30, DUST1, note="===")
     s.orders = [0]
     n = s.write(path)
     print(f"wrote {path} ({n} bytes)")
@@ -2215,6 +2314,9 @@ def main():
         return
     if len(sys.argv) == 3 and sys.argv[1] == "patch-target":
         patch_target(sys.argv[2])
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "wavetables":
+        wavetables(sys.argv[2])
         return
     if len(sys.argv) == 3 and sys.argv[1] == "inst-corpus":
         inst_corpus(sys.argv[2])

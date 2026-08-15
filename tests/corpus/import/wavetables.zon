@@ -1,0 +1,91 @@
+// s107 — THE SAMPLE-BACKED DUSK SHELF, the import's musical fixture
+// (and the corpus's first DUSK patches that read a REAL P## table:
+// every file in tests/corpus/dusk/ rides the built-in morph table).
+//
+// Its `.it` (mkit.py wavetables) carries two 16-bit tables at 256
+// samples per frame — P01 "harmonix", the 16-frame PPG ladder from
+// pure sine to band-limited saw, and P02 "vowels", eight frames
+// walking a-e-i-o-u formants. The three patches here read them, so
+// importing one must BRING the table along: that is the whole road
+// under test, and the sound is the receipt you can hear.
+//
+// Nothing is armed: this is a shelf, not a song. Open a session that
+// HAS a DUSK slot (target.zon beside this) and import into it.
+.{
+    .version = 10,
+    .name = "dusk wavetables",
+    .it = "wavetables.it",
+    .dusk = .{
+        .patches = .{
+            // the sweep itself: the morph table walks the ladder from
+            // sine to saw and back at two rows a step, which is the
+            // sound the whole wavetable idea is named for
+            .{
+                .idx = 1,
+                .name = "PPG SWEEP",
+                .sample = 1,
+                .frame_len = 256,
+                .adsr = 0x69A8,
+                .amp = 56,
+                .tables = .{
+                    .morph = .{
+                        .len = 8,
+                        .dir = .pingpong,
+                        .rate_mode = .per_row,
+                        .rate = 2.0,
+                        .steps = .{
+                            .{ .mode = .absolute, .value = 0 },
+                            .{ .mode = .absolute, .value = 14 },
+                            .{ .mode = .absolute, .value = 28 },
+                            .{ .mode = .absolute, .value = 43 },
+                            .{ .mode = .absolute, .value = 57 },
+                            .{ .mode = .absolute, .value = 71 },
+                            .{ .mode = .absolute, .value = 86 },
+                            .{ .mode = .absolute, .value = 100 },
+                        },
+                    },
+                },
+            },
+            // the same table parked LOW and plucked: a hollow digital
+            // bass, and the A/B that proves the morph knob is live
+            // even while the table above is silent
+            .{
+                .idx = 2,
+                .name = "GLASS BASS",
+                .sample = 1,
+                .frame_len = 256,
+                .adsr = 0x08A7,
+                .morph = 0.22,
+                .amp = 60,
+            },
+            // the talker: eight vowel frames, one per row, so a held
+            // note says a-e-i-o-u and walks back
+            .{
+                .idx = 3,
+                .name = "VOX PAD",
+                .sample = 2,
+                .frame_len = 256,
+                .adsr = 0xA9C7,
+                .amp = 52,
+                .tables = .{
+                    .morph = .{
+                        .len = 8,
+                        .dir = .pingpong,
+                        .rate_mode = .per_row,
+                        .rate = 1.0,
+                        .steps = .{
+                            .{ .mode = .absolute, .value = 0 },
+                            .{ .mode = .absolute, .value = 14 },
+                            .{ .mode = .absolute, .value = 28 },
+                            .{ .mode = .absolute, .value = 43 },
+                            .{ .mode = .absolute, .value = 57 },
+                            .{ .mode = .absolute, .value = 71 },
+                            .{ .mode = .absolute, .value = 86 },
+                            .{ .mode = .absolute, .value = 100 },
+                        },
+                    },
+                },
+            },
+        },
+    },
+}
