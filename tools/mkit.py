@@ -787,6 +787,58 @@ def dusk_mod(path):
     print(f"wrote {path} ({n} bytes)")
 
 
+def dusk_poly(path):
+    """XIV.e THE POLYPHONY: the letter's corpus file — four slots, one
+    voice-grid fact each, audible in one listen; the patches live in
+    tests/corpus/dusk/dusk-poly.zon (v9 — a pre-XIV.e build REFUSES it
+    by version, A40's gate, the refusal IS the A/B).
+
+    DUSK1 (K01 SUPERSAW): 7 voices on the detune ladder, width 64,
+    spread phase — the poster pad, one cell wide. Two long pads, the
+    first tail still spread under the second (16 voices of budget).
+    DUSK2 (K02 CHORD): a REAL CHORD from one cell — voices 4, intervals
+    0/3/7/10 (a minor 7th), no strum: stabs, each cell a whole chord.
+    DUSK3 (K03 STRUM): the rake — 6 voices voiced 0/7/12/16/19/24
+    like an open guitar chord, strum 35 ms, width 48: each string
+    lands left to right across the field.
+    DUSK4 (K04 PUNCH): phase ALIGNED at width 0 — five detuned saws
+    starting coherent (the punch), and the whole patch stays exact
+    dual-mono: the file's own proof that width 0 spreads nothing.
+
+    Play with:  duet tests/corpus/dusk/dusk-poly.zon
+    """
+    s = Song("xiv.e dusk poly", speed=6, tempo=125)
+    p = s.pattern(rows=32)
+    DUSK1, DUSK2, DUSK3, DUSK4 = 40, 41, 42, 43  # THE FIXED HOME
+
+    # the supersaw pads: the second starts while the first tail rings
+    p.set(0, DUSK1, note="C-3", ins=1)
+    p.set(14, DUSK1, note="===")
+    p.set(16, DUSK1, note="A-2", ins=1)
+    p.set(28, DUSK1, note="===")
+
+    # the chord stabs: one CELL each, a whole minor 7th
+    for r, n in ((0, "A-3"), (6, "A-3"), (12, "G-3"), (20, "F-3"), (26, "G-3")):
+        p.set(r, DUSK2, note=n, ins=2)
+        p.set(r + 3, DUSK2, note="===")
+
+    # the strummed chord: long holds so the 175 ms rake reads
+    p.set(2, DUSK3, note="D-3", ins=3)
+    p.set(14, DUSK3, note="===")
+    p.set(18, DUSK3, note="C-3", ins=3)
+    p.set(27, DUSK3, note="===")
+
+    # the aligned punch bass: staccato eighths, dual-mono on purpose
+    # (the last release must die inside the render - the end pin)
+    for i, n in enumerate(["C-2", "C-2", "C-2", "D#2", "C-2", "C-2", "G-1", "A#1"]):
+        p.set(i * 4, DUSK4, note=n, ins=4)
+        p.set(i * 4 + 2, DUSK4, note="===")
+
+    s.orders = [0]
+    n = s.write(path)
+    print(f"wrote {path} ({n} bytes)")
+
+
 def acid_demo(path):
     """THE ACID DEMO (s96, B14's victory lap): a real 303-style line on
     DUSK1, riding a four-on-the-floor kit on the IT side — the duet in
@@ -1779,6 +1831,9 @@ def main():
         return
     if len(sys.argv) == 3 and sys.argv[1] == "dusk-mod":
         dusk_mod(sys.argv[2])
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "dusk-poly":
+        dusk_poly(sys.argv[2])
         return
     if len(sys.argv) == 3 and sys.argv[1] == "acid-demo":
         acid_demo(sys.argv[2])

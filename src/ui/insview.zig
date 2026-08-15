@@ -2227,7 +2227,7 @@ fn drawDuskDetail(c: *TextCanvas, st: *const hud.State, ki: usize, w: usize) voi
 /// contiguous, the s92 digit idiom), the LEVEL, and the pool readout.
 fn drawDuskVoice(c: *TextCanvas, st: *const hud.State, p: *const duskm.Patch, w: usize) void {
     const x = DETAIL_X;
-    var buf: [64]u8 = undefined;
+    var buf: [160]u8 = undefined;
     const ed = &st.dusk_ed;
     const dflt = duskm.Patch{};
     const focused = st.ins_focus == .editor and ed.zone == .fields;
@@ -2393,11 +2393,75 @@ fn drawDuskVoice(c: *TextCanvas, st: *const hud.State, p: *const duskm.Patch, w:
         c.putStr(x + 51, yf, s, fg, bg);
     }
 
+    // XIV.e — THE VOICE GRID (§8's second half): the count row, then
+    // eight interval and eight detune cells. THE DIMMING HONESTY: at
+    // one voice the strum/width/phase gate nothing; a cell past the
+    // VOICES count waits for the count to grow over it.
+    const yv = yf + 2;
+    const pdim = duskedit.polyDim(p);
+    c.putStr(x, yv, "VOICES", theme.text_dim, theme.bg);
+    {
+        const on = focused and duskedit.slotOf(ed.cur).f == .voices;
+        const fg = if (on) theme.cursor_fg else if (p.voices == dflt.voices) theme.value_off else theme.note_col;
+        const bg = if (on) theme.cursor_bg else theme.bg;
+        const s = std.fmt.bufPrint(&buf, "{d}", .{p.voices}) catch "?";
+        c.putStr(x + 7, yv, s, fg, bg);
+    }
+    c.putStr(x + 17, yv, "STRUM", theme.text_dim, theme.bg);
+    {
+        const on = focused and duskedit.slotOf(ed.cur).f == .strum;
+        const fg = if (on) theme.cursor_fg else if (pdim or p.strum_ms == dflt.strum_ms) theme.value_off else theme.text;
+        const bg = if (on) theme.cursor_bg else theme.bg;
+        const s = std.fmt.bufPrint(&buf, "{d}ms  ", .{p.strum_ms}) catch "?";
+        c.putStr(x + 23, yv, s[0..@min(s.len, 6)], fg, bg);
+    }
+    c.putStr(x + 29, yv, "WIDTH", theme.text_dim, theme.bg);
+    {
+        const on = focused and duskedit.slotOf(ed.cur).f == .width;
+        const fg = if (on) theme.cursor_fg else if (pdim or p.width == dflt.width) theme.value_off else theme.text;
+        const bg = if (on) theme.cursor_bg else theme.bg;
+        const s = std.fmt.bufPrint(&buf, "{d: <2}", .{p.width}) catch "?";
+        c.putStr(x + 35, yv, s, fg, bg);
+    }
+    c.putStr(x + 41, yv, "PHASE", theme.text_dim, theme.bg);
+    {
+        const on = focused and duskedit.slotOf(ed.cur).f == .phase;
+        const fg = if (on) theme.cursor_fg else if (pdim or p.phase == dflt.phase) theme.value_off else theme.text;
+        const bg = if (on) theme.cursor_bg else theme.bg;
+        c.putStr(x + 47, yv, duskedit.phaseLabel(p.phase), fg, bg);
+    }
+    // the two grid rows: voice 1 leftmost .. voice 8 rightmost (the
+    // strum's own rake order; WIDTH spreads them the same way)
+    const ints = [8]duskedit.Field{ .int1, .int2, .int3, .int4, .int5, .int6, .int7, .int8 };
+    const dets = [8]duskedit.Field{ .det1, .det2, .det3, .det4, .det5, .det6, .det7, .det8 };
+    c.putStr(x, yv + 1, "INT", theme.text_dim, theme.bg);
+    c.putStr(x, yv + 2, "DET", theme.text_dim, theme.bg);
+    for (0..duskm.MAX_VOICES) |vi| {
+        const dx = x + 7 + vi * 5;
+        inline for (.{ ints, dets }, .{ @as(usize, 0), 1 }) |fields, row| {
+            const f = fields[vi];
+            const v: i32 = duskedit.value(p, f);
+            const dv: i32 = duskedit.value(&dflt, f);
+            const on = focused and duskedit.slotOf(ed.cur).f == f;
+            const fg = if (on) theme.cursor_fg else if (duskedit.voiceCellDim(p, f) or v == dv)
+                theme.value_off
+            else
+                theme.text;
+            const bg = if (on) theme.cursor_bg else theme.bg;
+            const s = std.fmt.bufPrint(&buf, "{s}{d}", .{
+                @as([]const u8, if (v > 0) "+" else ""), v,
+            }) catch "?";
+            c.putRepeat(dx, yv + 1 + row, 4, ' ', fg, bg);
+            c.putStr(dx, yv + 1 + row, s[0..@min(s.len, 4)], fg, bg);
+        }
+    }
+
     // the pool readout: instances sounding on the selected slot NOW
-    const y3 = yf + 2;
-    const s = std.fmt.bufPrint(&buf, "pool {d}/{d} sounding" ++ widgets.DOT ++
-        "a new note sends the last into its RELEASE", .{
-        st.dusk_live, duskm.POOL,
+    const y3 = yv + 4;
+    const s = std.fmt.bufPrint(&buf, "pool {d} notes / {d} of {d} voices" ++ widgets.DOT ++
+        "a new note RELEASES the last" ++ widgets.DOT ++
+        "steal takes the oldest WHOLE", .{
+        st.dusk_live, st.dusk_voices, duskm.POOL,
     }) catch "";
     c.putStr(x, y3, s[0..@min(s.len, w -| x)], theme.text_dim, theme.bg);
 }

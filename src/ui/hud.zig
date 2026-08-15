@@ -705,6 +705,8 @@ pub const State = struct {
     /// Sounding note instances on the selected slot (the pool readout),
     /// published from the audio thread.
     dusk_live: u8 = 0,
+    /// ... and its oscillator count of the 16-voice budget (XIV.e)
+    dusk_voices: u8 = 0,
     /// XIV.b — where the NEWEST live note's scanners stand on the
     /// selected slot, per table (the TABLES face's playheads).
     dusk_scan: [duskm.TABLES]?u8 = @splat(null),

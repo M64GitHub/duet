@@ -97,6 +97,29 @@ pub const Field = enum {
     /// XIV.d (§9) — who shapes the note: the SID nibbles, or one of
     /// the four envelopes as a VCA. APPENDED (the undo-ordinal law).
     amp_src,
+    // XIV.e — THE VOICE GRID (§8's second half): the count, the rake,
+    // the spread, the start phase, then eight interval and eight
+    // detune cells (DUST's chord/det idiom, more rows). APPENDED.
+    voices,
+    strum,
+    width,
+    phase,
+    int1,
+    int2,
+    int3,
+    int4,
+    int5,
+    int6,
+    int7,
+    int8,
+    det1,
+    det2,
+    det3,
+    det4,
+    det5,
+    det6,
+    det7,
+    det8,
 
     /// The envelope nibble a digit field addresses: 0 A .. 3 R.
     pub fn adsrNib(self: Field) ?u2 {
@@ -105,6 +128,22 @@ pub const Field = enum {
             .dec => 1,
             .sus => 2,
             .rel => 3,
+            else => null,
+        };
+    }
+
+    /// The grid voice a per-voice field addresses, 0-based (DUST's
+    /// own helper, more rows).
+    pub fn voice(self: Field) ?usize {
+        return switch (self) {
+            .int1, .det1 => 0,
+            .int2, .det2 => 1,
+            .int3, .det3 => 2,
+            .int4, .det4 => 3,
+            .int5, .det5 => 4,
+            .int6, .det6 => 5,
+            .int7, .det7 => 6,
+            .int8, .det8 => 7,
             else => null,
         };
     }
@@ -164,7 +203,46 @@ pub const FIELDS = [_]Slot{
     // B14 — a gain is a QUANTITY (decimal, 64 = unity), beside the
     // outputs it feeds
     .{ .f = .drive, .row = 3, .col = 40, .kind = .dec, .max = dusk.DRIVE_MAX, .coarse = 16 },
+
+    // XIV.e — THE VOICE GRID: the count (a quantity), the strum in ms,
+    // the width across the slot's own field, the start-phase switch —
+    // then the eight-cell interval and detune rows (DUST's chord/det
+    // units and coarse steps, more columns).
+    .{ .f = .voices, .row = 4, .col = 0, .kind = .dec, .min = 1, .max = @intCast(dusk.MAX_VOICES), .coarse = 1 },
+    .{ .f = .strum, .row = 4, .col = 8, .kind = .dec, .max = dusk.STRUM_MAX_MS, .coarse = 10 },
+    .{ .f = .width, .row = 4, .col = 16, .kind = .dec, .max = dusk.WIDTH_MAX, .coarse = 8 },
+    .{ .f = .phase, .row = 4, .col = 24, .kind = .cycle, .max = 1, .coarse = 1 },
+    .{ .f = .int1, .row = 5, .col = 0, .kind = .sdec, .min = -dusk.CHORD_MAX, .max = dusk.CHORD_MAX, .coarse = 12 },
+    .{ .f = .int2, .row = 5, .col = 8, .kind = .sdec, .min = -dusk.CHORD_MAX, .max = dusk.CHORD_MAX, .coarse = 12 },
+    .{ .f = .int3, .row = 5, .col = 16, .kind = .sdec, .min = -dusk.CHORD_MAX, .max = dusk.CHORD_MAX, .coarse = 12 },
+    .{ .f = .int4, .row = 5, .col = 24, .kind = .sdec, .min = -dusk.CHORD_MAX, .max = dusk.CHORD_MAX, .coarse = 12 },
+    .{ .f = .int5, .row = 5, .col = 32, .kind = .sdec, .min = -dusk.CHORD_MAX, .max = dusk.CHORD_MAX, .coarse = 12 },
+    .{ .f = .int6, .row = 5, .col = 40, .kind = .sdec, .min = -dusk.CHORD_MAX, .max = dusk.CHORD_MAX, .coarse = 12 },
+    .{ .f = .int7, .row = 5, .col = 48, .kind = .sdec, .min = -dusk.CHORD_MAX, .max = dusk.CHORD_MAX, .coarse = 12 },
+    .{ .f = .int8, .row = 5, .col = 56, .kind = .sdec, .min = -dusk.CHORD_MAX, .max = dusk.CHORD_MAX, .coarse = 12 },
+    .{ .f = .det1, .row = 6, .col = 0, .kind = .sdec, .min = -128, .max = 127, .coarse = 12 },
+    .{ .f = .det2, .row = 6, .col = 8, .kind = .sdec, .min = -128, .max = 127, .coarse = 12 },
+    .{ .f = .det3, .row = 6, .col = 16, .kind = .sdec, .min = -128, .max = 127, .coarse = 12 },
+    .{ .f = .det4, .row = 6, .col = 24, .kind = .sdec, .min = -128, .max = 127, .coarse = 12 },
+    .{ .f = .det5, .row = 6, .col = 32, .kind = .sdec, .min = -128, .max = 127, .coarse = 12 },
+    .{ .f = .det6, .row = 6, .col = 40, .kind = .sdec, .min = -128, .max = 127, .coarse = 12 },
+    .{ .f = .det7, .row = 6, .col = 48, .kind = .sdec, .min = -128, .max = 127, .coarse = 12 },
+    .{ .f = .det8, .row = 6, .col = 56, .kind = .sdec, .min = -128, .max = 127, .coarse = 12 },
 };
+
+/// XIV.e's dimming honesty: at ONE voice the strum has nothing to
+/// stagger, the width nothing to spread, the phase nothing to scatter
+/// — the fields stay editable, the grey says they gate nothing yet.
+pub fn polyDim(p: *const Patch) bool {
+    return p.voices <= 1;
+}
+
+/// ... and a grid cell past the VOICES count reaches nothing (yet):
+/// its numbers wait for the count to grow over them.
+pub fn voiceCellDim(p: *const Patch, f: Field) bool {
+    const vi = f.voice() orelse return false;
+    return vi >= @max(p.voices, 1);
+}
 
 /// Can the SVF ever engage on this patch as dialed? — a base output
 /// bit, or a filter-table step that could switch one on. The VOICE
@@ -210,6 +288,12 @@ pub fn value(p: *const Patch, f: Field) i32 {
         .hp => @intFromBool(p.filter.hp),
         .drive => p.filter.drive,
         .amp_src => @intFromEnum(p.amp_src),
+        .voices => p.voices,
+        .strum => p.strum_ms,
+        .width => p.width,
+        .phase => @intFromEnum(p.phase),
+        .int1, .int2, .int3, .int4, .int5, .int6, .int7, .int8 => p.interval[f.voice().?],
+        .det1, .det2, .det3, .det4, .det5, .det6, .det7, .det8 => p.detune[f.voice().?],
     };
 }
 
@@ -236,7 +320,20 @@ pub fn store(p: *Patch, f: Field, raw: i32) void {
         .hp => p.filter.hp = v != 0,
         .drive => p.filter.drive = @intCast(v),
         .amp_src => p.amp_src = @enumFromInt(@as(u3, @intCast(@min(v, 4)))),
+        .voices => p.voices = @intCast(v),
+        .strum => p.strum_ms = @intCast(v),
+        .width => p.width = @intCast(v),
+        .phase => p.phase = @enumFromInt(@as(u1, @intCast(v))),
+        .int1, .int2, .int3, .int4, .int5, .int6, .int7, .int8 => p.interval[f.voice().?] = @intCast(v),
+        .det1, .det2, .det3, .det4, .det5, .det6, .det7, .det8 => p.detune[f.voice().?] = @intCast(v),
     }
+}
+
+pub fn phaseLabel(m: dusk.PhaseMode) []const u8 {
+    return switch (m) {
+        .spread => "spread",
+        .aligned => "align ",
+    };
 }
 
 /// §9's dimming honesty: while an envelope owns the amp the four
@@ -892,8 +989,30 @@ pub fn key(ed: *Editor, p: *const Patch, out: *Patch, ch: u8) Action {
             ed.digits +|= 1;
             return .{ .write = .{ .field = s.f } };
         },
-        // no VOICE field speaks these; they are the MOD face's kinds
-        .rate, .sdec => return .pass,
+        // XIV.e — the grid's interval/detune cells: dustedit's signed
+        // decimal, '-' flips, '.' zeroes, store clamps onto the rail
+        .sdec => {
+            if (ch == '.') {
+                store(out, s.f, 0);
+                ed.typing = false;
+                return .{ .write = .{ .field = s.f } };
+            }
+            if (ch == '-') {
+                store(out, s.f, -value(p, s.f));
+                return .{ .write = .{ .field = s.f } };
+            }
+            if (ch < '0' or ch > '9') return .pass;
+            const d: i32 = ch - '0';
+            const old: i32 = if (ed.typing) value(p, s.f) else 0;
+            const neg = old < 0;
+            const mag = @as(i32, @intCast(@abs(old))) * 10 + d;
+            store(out, s.f, if (neg) -mag else mag);
+            ed.typing = true;
+            ed.digits +|= 1;
+            return .{ .write = .{ .field = s.f } };
+        },
+        // no VOICE field speaks this one; it is the MOD face's kind
+        .rate => return .pass,
     }
 }
 
@@ -1533,6 +1652,37 @@ pub fn describe(p: *const Patch, ed: *const Editor, buf: []u8) []const u8 {
             std.fmt.bufPrint(buf, "AMP SRC {s}: this ENVELOPE shapes the note (the nibbles dim) - gate held until it ends", .{
                 ampSrcLabel(p.amp_src),
             }) catch "AMP SRC",
+        .voices => std.fmt.bufPrint(buf, "VOICES {d} of 8 oscillators per note - a NEW note picks the count up; the rows below shape them", .{
+            p.voices,
+        }) catch "VOICES",
+        .strum => std.fmt.bufPrint(buf, "each voice starts {d} ms after the one before - the rake, left to right{s}", .{
+            p.strum_ms,
+            @as([]const u8, if (polyDim(p)) " - dimmed: one voice has nothing to stagger" else ""),
+        }) catch "STRUM",
+        .width => std.fmt.bufPrint(buf, "WIDTH {d} of 64 across the slot's own stereo - the far side only attenuates{s}", .{
+            p.width,
+            @as([]const u8, if (polyDim(p)) " - dimmed: one voice stays centred" else ""),
+        }) catch "WIDTH",
+        .phase => if (p.phase == .spread)
+            "SPREAD: voices 2..n start at per-note random phases (voice 1 anchors) - no aligned-start comb"
+        else
+            "ALIGN: every oscillator starts at phase 0 - the coherent punch, on purpose",
+        .int1, .int2, .int3, .int4, .int5, .int6, .int7, .int8 => std.fmt.bufPrint(
+            buf,
+            "voice {d}'s interval from the played note, SEMITONES - the chord from one cell{s}",
+            .{
+                slotOf(ed.cur).f.voice().? + 1,
+                @as([]const u8, if (voiceCellDim(p, slotOf(ed.cur).f)) " - dimmed: past the VOICES count" else ""),
+            },
+        ) catch "INTERVAL",
+        .det1, .det2, .det3, .det4, .det5, .det6, .det7, .det8 => std.fmt.bufPrint(
+            buf,
+            "voice {d}'s detune in CENTS - the fat; the default ladder is DUST's own, grown outward{s}",
+            .{
+                slotOf(ed.cur).f.voice().? + 1,
+                @as([]const u8, if (voiceCellDim(p, slotOf(ed.cur).f)) " - dimmed: past the VOICES count" else ""),
+            },
+        ) catch "DETUNE",
     };
 }
 
@@ -2099,4 +2249,100 @@ test "duskedit: AMP SRC cycles the five owners and the nibbles dim honestly" {
     try t.expectEqual(dusk.AmpSrc.adsr, out.amp_src); // env_d wrapped around
     // ... and it is NOT structural: no rebuild for an amp owner swap
     try t.expect(!structural(.amp_src));
+}
+
+test "duskedit: XIV.e - the voice grid dials, clamps and dims honestly" {
+    var p = dusk.defaultPatch();
+    // the defaults: one voice, half width, spread phase, DUST's ladder
+    try t.expectEqual(@as(i32, 1), value(&p, .voices));
+    try t.expectEqual(@as(i32, dusk.WIDTH_DEFAULT), value(&p, .width));
+    try t.expectEqual(@as(i32, 0), value(&p, .phase));
+    try t.expectEqual(@as(i32, -9), value(&p, .det2));
+    try t.expect(polyDim(&p)); // one voice: strum/width/phase gate nothing
+    try t.expect(voiceCellDim(&p, .int2)); // ... and cell 2 waits
+    try t.expect(!voiceCellDim(&p, .int1));
+
+    // typed digits on VOICES land clamped (the store's rail is 1..8)
+    store(&p, .voices, 7);
+    try t.expectEqual(@as(u8, 7), p.voices);
+    try t.expect(!polyDim(&p));
+    try t.expect(!voiceCellDim(&p, .int7));
+    try t.expect(voiceCellDim(&p, .int8));
+    store(&p, .voices, 99);
+    try t.expectEqual(@as(u8, 8), p.voices);
+    store(&p, .voices, 0);
+    try t.expectEqual(@as(u8, 1), p.voices); // never zero oscillators
+
+    // the grid cells: signed, clamped onto DUST's own rails
+    store(&p, .int3, 12);
+    try t.expectEqual(@as(i8, 12), p.interval[2]);
+    store(&p, .int3, 99);
+    try t.expectEqual(dusk.CHORD_MAX, p.interval[2]);
+    store(&p, .det4, -300);
+    try t.expectEqual(@as(i8, -128), p.detune[3]);
+    store(&p, .strum, 9999);
+    try t.expectEqual(dusk.STRUM_MAX_MS, p.strum_ms);
+    store(&p, .width, 200);
+    try t.expectEqual(dusk.WIDTH_MAX, p.width);
+    store(&p, .phase, 1);
+    try t.expectEqual(dusk.PhaseMode.aligned, p.phase);
+
+    // none of the grid is structural: no rebuild for a chord dial
+    try t.expect(!structural(.voices));
+    try t.expect(!structural(.int5));
+    try t.expect(!structural(.width));
+}
+
+test "duskedit: XIV.e - the grid types through key() (sdec: digits, '-', '.')" {
+    var p = dusk.defaultPatch();
+    p.voices = 3;
+    var out = dusk.defaultPatch();
+    var ed = Editor{ .face = .voice, .zone = .fields };
+    ed.cur = indexOf(.int2);
+    // type "7": +7 semitones
+    try t.expect(key(&ed, &p, &out, '7') == .write);
+    try t.expectEqual(@as(i8, 7), out.interval[1]);
+    p = out;
+    // '-' flips it
+    _ = key(&ed, &p, &out, '-');
+    try t.expectEqual(@as(i8, -7), out.interval[1]);
+    p = out;
+    // typing continues the session: "-7" then '2' grows to -72, clamped
+    _ = key(&ed, &p, &out, '2');
+    try t.expectEqual(-dusk.CHORD_MAX, out.interval[1]);
+    p = out;
+    // '.' clears
+    _ = key(&ed, &p, &out, '.');
+    try t.expectEqual(@as(i8, 0), out.interval[1]);
+
+    // the nudge walks a detune cell by DUST's coarse dozen
+    p = dusk.defaultPatch();
+    ed.cur = indexOf(.det1);
+    _ = nudge(&ed, &p, &out, 1, true);
+    try t.expectEqual(@as(i8, 12), out.detune[0]);
+
+    // VOICES walks by one and clamps at the ends (never 0)
+    p = dusk.defaultPatch();
+    ed.cur = indexOf(.voices);
+    _ = nudge(&ed, &p, &out, -1, false);
+    try t.expectEqual(@as(u8, 1), out.voices);
+    _ = nudge(&ed, &p, &out, 1, false);
+    try t.expectEqual(@as(u8, 2), out.voices);
+}
+
+test "duskedit: XIV.e - the grid walks: WIDTH down lands on the nearest INT cell" {
+    var p = dusk.defaultPatch();
+    var ed = Editor{ .face = .voice, .zone = .fields };
+    ed.cur = indexOf(.width); // row 4, col 16
+    try t.expect(moveVert(&ed, &p, 1));
+    try t.expectEqual(Field.int3, slotOf(ed.cur).f); // col 16 aligns
+    try t.expect(moveVert(&ed, &p, 1));
+    try t.expectEqual(Field.det3, slotOf(ed.cur).f);
+    // DOWN off the last row holds (no wrap)
+    try t.expect(moveVert(&ed, &p, 1));
+    try t.expectEqual(Field.det3, slotOf(ed.cur).f);
+    // LEFT walks the row; LEFT off cell 1 leaves for the rack
+    ed.cur = indexOf(.det1);
+    try t.expect(moveHoriz(&ed, &p, 1));
+    try t.expectEqual(Field.det2, slotOf(ed.cur).f);
 }

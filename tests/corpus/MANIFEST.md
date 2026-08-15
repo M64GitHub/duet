@@ -534,6 +534,28 @@ darken its top. Peak **0.444**, ends exact-zero; `--stems` writes 8
 wavs summing to the mix within 3 LSB. The A/B is the version gate a
 FIFTH time: `.version = 8`, refused by the s96 build in words.
 
+`dusk-poly.it` + `dusk-poly.zon` (XIV.e, session 98) are **THE
+POLYPHONY's demo**: four slots, one VOICE-GRID fact each (`python3
+tools/mkit.py dusk-poly` writes the `.it`) — and nothing else is
+dialed: no tables, no routes; every sound here is the grid's. **K01
+SUPERSAW** is the poster: 7 voices on the default DETUNE LADDER
+(DUST's `.{0,-9,9}` grown outward), width 64, spread phase — one
+cell is the whole pad, and the file's L/R genuinely differ where
+every pre-e corpus render measures side-energy EXACTLY ZERO
+(side/mid here ≈ 2.8 %). **K02 CHORD** is a real chord from ONE
+CELL — voices 4, intervals 0/3/7/10 (a minor 7th), width 24: stabs.
+**K03 STRUM** is the rake — 6 voices voiced 0/7/12/16/19/24 like an
+open guitar shape, strum 35 ms (each string lands 35 ms after the
+one before, left to right across width 48). **K04 PUNCH** is
+`phase = aligned` at width 0 — five tight saws starting coherent
+(the attack `spread` deliberately avoids, kept reachable on
+purpose), and width 0 stays EXACT dual-mono: the file's own proof of
+the balance law's centre. Peak **0.528**, ends exact-zero (the last
+`===` leaves its release room to die — the tail lesson); `--stems`
+writes 8 wavs summing to the mix within 3 LSB. The A/B is the
+version gate a SIXTH time: `.version = 9`, refused by the s97 build
+in words ("written by a newer DUET (file v9, this build reads v8)").
+
 ## swm/ — SID-Wizard modules, all four formats
 
 The SWM corpus is vendored from `../SID-Wizard-1.97-sources-examples`

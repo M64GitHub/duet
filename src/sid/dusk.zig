@@ -80,6 +80,45 @@ pub const PAL_CLOCK: f64 = 985248.0;
 pub const AMP_MAX: u8 = 64;
 pub const VEL_MAX: u8 = 64;
 
+// ------------------------------------------------ the voice grid (XIV.e)
+//
+// THE POLYPHONY's second half (DESIGN-DUSK §8): one note instance owns
+// up to eight OSCILLATORS — DUST's voice grid with more rows, same
+// units, same editor idiom. All intervals 0 + detunes spread = a
+// supersaw; intervals set = a real chord from ONE CELL; both = a
+// detuned chord. The strum staggers the voices in time, the WIDTH
+// spreads them across the slot's own stereo field — timbre, not
+// placement (the strip still places the whole slot in the room).
+
+pub const MAX_VOICES: usize = 8;
+/// DUST's own rails, one bank over: the strum stagger between one
+/// voice and the next (ms), and a chord interval's reach (semitones).
+pub const STRUM_MAX_MS: u16 = 500;
+pub const CHORD_MAX: i8 = 36;
+/// The spread of the voices across the slot's stereo field, 0..64 —
+/// 64 puts the outer voices hard on the rails. The default is HALF
+/// OPEN, like the detune ladder is pre-dialed: turning VOICES up is
+/// meant to sound like the poster the first time (width gates nothing
+/// at one voice, so every pre-e file and the blank patch are exact).
+pub const WIDTH_MAX: u8 = 64;
+pub const WIDTH_DEFAULT: u8 = 32;
+
+/// THE DETUNE LADDER — the default per-voice cents, DUST's own
+/// `.{0, -9, 9}` grown outward: dial VOICES to 3 and you are holding
+/// DUST's default chorus, dial it to 7 and it is a supersaw. Voice 0
+/// stays at 0 (the played pitch), which is also the byte-identity pin:
+/// a one-voice patch renders the letters a..d road exactly.
+pub const DETUNE_LADDER: [MAX_VOICES]i8 = .{ 0, -9, 9, -18, 18, -27, 27, -36 };
+
+/// Where a voice's oscillator STARTS (§5). `spread` seeds voices 1..n
+/// with a per-note random phase (voice 0 stays at 0 — the note's own
+/// attack is deterministic and the byte pin holds) — supersaw width
+/// without the aligned start's comb, and the family echo: real SID
+/// oscillators free-run, so DUST's three voices never start aligned
+/// either. `aligned` resets every voice to 0 — the coherent punch,
+/// kept reachable on purpose (a choice, not a discovery).
+pub const PhaseMode = enum(u1) { spread, aligned };
+
 /// Frame-length rails. 2048 is the Polyend/Serum standard and the
 /// default; 8 is where a "frame" stops being a waveform.
 pub const FRAME_LEN_MIN: u16 = 8;
@@ -830,6 +869,35 @@ pub const Patch = struct {
     mod_envs: [MOD_ENVS]ModEnv = @splat(.{}),
     routes: [MOD_ROUTES]ModRoute = @splat(.{}),
 
+    // XIV.e — THE VOICE GRID (§8's second half). `voices` is captured
+    // at NOTE-ON (it is how many oscillators the instance claims);
+    // interval/detune/width are read LIVE per span — dial the spread
+    // under a held supersaw and hear it move. One voice is the
+    // letters a..d road byte for byte, whatever the other knobs say.
+    /// 1..8 oscillators per note. A new note picks the count up; a
+    /// sounding one keeps the voices it was born with.
+    voices: u8 = 1,
+    /// Per voice, SEMITONES off the played note — the chord from one
+    /// cell. All zero = unison.
+    interval: [MAX_VOICES]i8 = @splat(0),
+    /// Per voice, CENTS — the fat. Defaults to THE DETUNE LADDER
+    /// (DUST's `.{0,-9,9}` grown outward), so dialing VOICES alone
+    /// already sounds; voice 0 stays 0, the played pitch.
+    detune: [MAX_VOICES]i8 = DETUNE_LADDER,
+    /// Voice v's oscillator starts `v * strum_ms` after the note — the
+    /// rake. The amp envelope is the NOTE's and starts at note-on.
+    strum_ms: u16 = 0,
+    /// The stereo spread of the voices across the slot's own field,
+    /// 0..64, BEFORE the strip (§8: timbre, not placement). Each
+    /// voice's position obeys THE BALANCE LAW per voice: the near side
+    /// stays at unity, the far side attenuates — width 0 is exact
+    /// dual-mono, the letters a..d bytes.
+    width: u8 = WIDTH_DEFAULT,
+    /// Where the oscillators start (§5): `spread` = voices 1..n at a
+    /// seeded per-note random phase (voice 0 anchored at 0), `aligned`
+    /// = all at 0, the coherent punch.
+    phase: PhaseMode = .spread,
+
     pub fn nameTrim(self: *const Patch) []const u8 {
         var end: usize = NAME_LEN;
         while (end > 0 and (self.name[end - 1] == ' ' or self.name[end - 1] == 0)) end -= 1;
@@ -1177,9 +1245,38 @@ fn cmd(kind: CmdKind, a: u8, b: u8, c: u8) u32 {
 
 // ------------------------------------------------------- the note instance
 
-/// One sounding note: its own oscillator phase, its own envelope, its
-/// own table scanners. THE SCOPE SPLIT (DESIGN-DUSK §8): everything
-/// here is note-scoped; the slot owns only what every note shares.
+/// One OSCILLATOR of a note instance (XIV.e): its phase, its own pitch
+/// (the instance's cents + this voice's interval/detune), its strum
+/// delay, its width gains, and the cached read state its own pitch
+/// asks for — two voices an octave apart read two different mips.
+pub const Voice = struct {
+    /// phase in samples through the LEVEL-0 frame, 0..frame_len — mip
+    /// levels read it through an exact 2^-k scale
+    phase: f64 = 0,
+    /// phase increment per output sample at level-0 scale — the ONE
+    /// place a pitch becomes a rate, recomputed only on pitch EVENTS
+    inc: f64 = 0,
+    /// THE STRUM: samples until this voice starts (0 = sounding).
+    /// Counted down inside the render loop, so a rake is sample-exact.
+    delay: f64 = 0,
+    /// THE WIDTH's gains — the balance law PER VOICE: the near side
+    /// stays at unity, the far side attenuates. Both 1.0 at centre.
+    gl: f32 = 1.0,
+    gr: f32 = 1.0,
+    // -- the cached read state (recomputed on morph/pitch events) --
+    /// the mip in use (0 with `alias: raw` or a set with no mips)
+    level: u8 = 0,
+    /// level's frame length and the EXACT 2^-level phase scale
+    flen: u32 = 0,
+    scale: f64 = 1.0,
+    /// the two frames the morph blends, at THIS voice's level
+    lo: []const f32 = &.{},
+    hi: []const f32 = &.{},
+};
+
+/// One sounding note: its own oscillators, its own envelope, its own
+/// table scanners. THE SCOPE SPLIT (DESIGN-DUSK §8): everything here
+/// is note-scoped; the slot owns only what every note shares.
 pub const Inst = struct {
     env: EnvRun = .{},
     /// which K## this note plays — captured at note-on, read LIVE from
@@ -1190,12 +1287,19 @@ pub const Inst = struct {
     /// steal order: the oldest NOTE goes whole, never a voice out of a
     /// chord (DESIGN-DUSK §8)
     born: u32 = 0,
-    /// oscillator phase in samples through the LEVEL-0 frame,
-    /// 0..frame_len — mip levels read it through an exact 2^-k scale
-    phase: f64 = 0,
-    /// phase increment per output sample at level-0 scale — the ONE
-    /// place a pitch becomes a rate, recomputed only on pitch EVENTS
-    inc: f64 = 0,
+    /// XIV.e — the oscillators. `n_voices` is captured at note-on (it
+    /// is what this note claimed out of the pool budget); the voice
+    /// facts inside are re-read live per span.
+    v: [MAX_VOICES]Voice = @splat(.{}),
+    n_voices: u8 = 1,
+    /// claimed at note-on: more than one voice renders on the STEREO
+    /// pair (its own SVF pair); one voice runs the letters a..d mono
+    /// road byte for byte
+    stereo: bool = false,
+    /// 1/sqrt(n): the spread stays at the patch's level instead of
+    /// growing 8x — VOICES is a timbre knob, LEVEL stays the loudness
+    /// one (exact 1.0 at one voice)
+    vnorm: f32 = 1.0,
     /// the frames this note reads — captured at note-on; any road that
     /// swaps sets rides the device-stopped cycle and resets the pool
     set: FrameSet = .{},
@@ -1260,9 +1364,14 @@ pub const Inst = struct {
     h_bp: bool = false,
     h_hp: bool = false,
     /// The SVF's two integrator states — zeroed while bypassed, so an
-    /// engage mid-note starts clean and deterministic.
+    /// engage mid-note starts clean and deterministic. XIV.e: a STEREO
+    /// instance runs the same filter on its own R pair (`f_ic1r`) —
+    /// the instance's SVF, on a stereo lane; a mono one never touches
+    /// the R states.
     f_ic1: f32 = 0,
     f_ic2: f32 = 0,
+    f_ic1r: f32 = 0,
+    f_ic2r: f32 = 0,
     /// The cached coefficients + mode (recomputed on filter EVENTS
     /// only: span heads and table steps). `f_on` false = the bypass —
     /// the sample path spends NOTHING, which is the byte-identity pin.
@@ -1279,15 +1388,9 @@ pub const Inst = struct {
     f_drv: f32 = 1.0,
 
     // ---- the cached read state (recomputed on morph/pitch events) --
-
-    /// the mip in use (0 with `alias: raw` or a set with no mips)
-    level: u8 = 0,
-    /// level's frame length and the EXACT 2^-level phase scale
-    r_flen: u32 = 0,
-    r_scale: f64 = 1.0,
-    /// the two frames the morph blends, at the current level
-    r_lo: []const f32 = &.{},
-    r_hi: []const f32 = &.{},
+    // XIV.e moved the per-pitch half (level/flen/scale/lo/hi) onto the
+    // VOICE — each voice's own pitch asks for its own mip. The morph
+    // fraction stays here: the morph is the NOTE's, shared.
     r_ff: f32 = 0,
 
     pub fn live(self: *const Inst) bool {
@@ -1369,6 +1472,9 @@ pub const Slot = struct {
     patch_pub: std.atomic.Value(u8) = std.atomic.Value(u8).init(0),
     /// Sounding instances right now — the VOICE face's pool readout.
     live_pub: std.atomic.Value(u8) = std.atomic.Value(u8).init(0),
+    /// ... and their OSCILLATORS (XIV.e): what the 16-voice budget
+    /// actually holds — the readout's honest denominator.
+    voices_pub: std.atomic.Value(u8) = std.atomic.Value(u8).init(0),
 
     // ---- UI-thread producers -------------------------------------
 
@@ -1486,17 +1592,49 @@ pub const Slot = struct {
         }
     }
 
-    fn claim(self: *Slot) *Inst {
-        // an idle instance first; else STEAL THE OLDEST NOTE WHOLE — a
-        // chord losing one finger mid-tail sounds broken in a way nobody
-        // can diagnose (DESIGN-DUSK §8)
+    /// Sounding oscillators right now — what the POOL budget counts
+    /// since XIV.e (§8: "16 voices per slot"): a 4-voice chord over
+    /// its predecessor's 4-voice tail is 8 of the 16.
+    fn liveVoices(self: *const Slot) u32 {
+        var n: u32 = 0;
+        for (&self.pool) |*i| {
+            if (i.live()) n += i.n_voices;
+        }
+        return n;
+    }
+
+    /// The steal: the OLDEST NOTE goes WHOLE — a chord losing one
+    /// finger mid-tail sounds broken in a way nobody can diagnose
+    /// (DESIGN-DUSK §8). A hard kill, like the pre-e full-pool steal:
+    /// sixteen voices deep, the ear has moved on.
+    fn stealOldest(self: *Slot) void {
+        var oldest: ?*Inst = null;
+        var best_age: u32 = 0;
+        for (&self.pool) |*i| {
+            if (!i.live()) continue;
+            const age = self.births -% i.born; // wrap-safe ordering
+            if (oldest == null or age >= best_age) {
+                best_age = age;
+                oldest = i;
+            }
+        }
+        if (oldest) |i| i.* = .{};
+    }
+
+    fn claim(self: *Slot, need: u8) *Inst {
+        // XIV.e: the budget is VOICES, not instances — steal oldest
+        // notes whole until the newcomer's oscillators fit
+        while (self.liveVoices() + need > POOL and self.anyLive())
+            self.stealOldest();
         for (&self.pool) |*i| {
             if (!i.live()) return i;
         }
+        // unreachable while POOL >= MAX_VOICES (the budget freed one);
+        // kept as the pre-e fallback rather than an assert
         var oldest: *Inst = &self.pool[0];
         var best_age: u32 = 0;
         for (&self.pool) |*i| {
-            const age = self.births -% i.born; // wrap-safe ordering
+            const age = self.births -% i.born;
             if (age >= best_age) {
                 best_age = age;
                 oldest = i;
@@ -1513,7 +1651,9 @@ pub const Slot = struct {
 
     /// A note-on: the held instance goes into RELEASE (its tail sings
     /// under the newcomer — the overlap that IS the polyphony's first
-    /// half), and a fresh instance starts from silence.
+    /// half), and a fresh instance starts from silence. XIV.e: the
+    /// instance claims the patch's VOICES out of the pool budget —
+    /// one cell can be a whole chord.
     pub fn noteOnVel(self: *Slot, note: u8, ins: u8, vel: u8) void {
         if (ins != 0) self.selectPatch(ins - 1);
         const p = self.patch() orelse return;
@@ -1523,13 +1663,25 @@ pub const Slot = struct {
         for (&self.pool) |*i| {
             if (i.held()) self.release(i);
         }
-        const inst = self.claim();
+        // the count is CAPTURED here (it is what this note claims);
+        // interval/detune/width stay live per span
+        const grid_n: u8 = @intCast(std.math.clamp(
+            @as(i32, p.voices),
+            1,
+            @as(i32, @intCast(MAX_VOICES)),
+        ));
+        const inst = self.claim(grid_n);
         self.births +%= 1;
         inst.* = .{
             .patch_idx = self.patch_idx,
             .note = note,
             .born = self.births,
-            .phase = 0,
+            .n_voices = grid_n,
+            .stereo = grid_n > 1,
+            .vnorm = if (grid_n > 1)
+                1.0 / @sqrt(@as(f32, @floatFromInt(grid_n)))
+            else
+                1.0,
             .set = set.*,
             .amp_cur = @as(f32, @floatFromInt(@min(p.amp, AMP_MAX))) / AMP_MAX,
             .env = .{ .stage = .attack, .level = 0, .wait = 0 },
@@ -1552,6 +1704,24 @@ pub const Slot = struct {
             inst.gate = false;
             return;
         }
+        // XIV.e — the voices past the first: the strum's stagger and
+        // the start phase (§5). Voice 0 anchors at delay 0, phase 0 —
+        // the note's own attack stays the letters a..d attack — and
+        // `spread` seeds the stack from the note's own rng (§3: a
+        // render is a pure function of the file, forever).
+        if (grid_n > 1) {
+            const strum = self.msSamples(@min(p.strum_ms, STRUM_MAX_MS));
+            const flf = @as(f64, @floatFromInt(set.frame_len));
+            var rng = self.seed ^ (@as(u32, inst.note) << 7) ^
+                (@as(u32, inst.patch_idx) << 21) ^ (inst.born *% 0xB529_7A4D);
+            if (rng == 0) rng = 1;
+            for (inst.v[1..grid_n], 1..) |*vc, vi| {
+                vc.delay = strum * @as(f64, @floatFromInt(vi));
+                if (p.phase == .spread)
+                    vc.phase = @as(f64, @floatFromInt(xorshift(&rng) >> 8)) /
+                        16777216.0 * flf;
+            }
+        }
         // XIV.d — the modulators start WITH the note (XIII.c's
         // startMods, split by scope): the envelopes and the random
         // draw on the INSTANCE, the shared LFOs restarted on the slot.
@@ -1562,7 +1732,8 @@ pub const Slot = struct {
         // first sample already carries it.
         self.startTables(inst, p);
         // then the ONE conversion, with everything step 0 said summed in
-        self.updateInc(inst);
+        self.updateInc(inst, p);
+        self.refreshSpread(inst, p);
         self.refreshRead(inst, p);
         self.refreshFilter(inst, p);
         _ = self.note_trig.fetchAdd(1, .monotonic);
@@ -1703,6 +1874,7 @@ pub const Slot = struct {
         }
         self.res_live.store(false, .monotonic);
         self.live_pub.store(0, .monotonic);
+        self.voices_pub.store(0, .monotonic);
     }
 
     pub fn anyLive(self: *const Slot) bool {
@@ -1868,13 +2040,51 @@ pub const Slot = struct {
     }
 
     /// The ONE conversion (I.3d++): note + the pitch table's cents +
-    /// the resolver's cents -> a level-0 phase increment. Called on
-    /// pitch EVENTS only (span heads are pitch events now that a route
-    /// can move cents); a glide rides its precomputed ratio between
-    /// events. `h_cents + 0.0` is `h_cents` to the bit.
-    fn updateInc(self: *Slot, inst: *Inst) void {
-        inst.inc = noteHz(inst.note, inst.h_cents + @as(f64, inst.mods.cents)) *
-            @as(f64, @floatFromInt(inst.set.frame_len)) / self.sample_rate;
+    /// the resolver's cents + THIS VOICE's interval/detune (XIV.e) ->
+    /// a level-0 phase increment, one per voice. Called on pitch
+    /// EVENTS only (span heads are pitch events now that a route can
+    /// move cents); a glide rides its precomputed ratio between
+    /// events. Voice 0 at the default grid is `(h_cents + mods) + 0.0`
+    /// — `h_cents` to the bit, the letters a..d pin. The grid is read
+    /// LIVE: dial a detune under a held supersaw and hear it open.
+    fn updateInc(self: *Slot, inst: *Inst, p: *const Patch) void {
+        const base = inst.h_cents + @as(f64, inst.mods.cents);
+        for (inst.v[0..inst.n_voices], 0..) |*vc, i| {
+            const vcents: f64 = @floatFromInt(@as(i32, p.interval[i]) * 100 +
+                @as(i32, p.detune[i]));
+            vc.inc = noteHz(inst.note, base + vcents) *
+                @as(f64, @floatFromInt(inst.set.frame_len)) / self.sample_rate;
+        }
+    }
+
+    /// XIV.e — the WIDTH's gains, THE BALANCE LAW PER VOICE (§8): the
+    /// voices stand at even positions across ±width/64 of the slot's
+    /// own field, voice 1 leftmost through voice N rightmost (a strum
+    /// rakes left to right); each position attenuates its FAR side by
+    /// cos(|pos|·π/2) and never moves the near one — width 0 is exact
+    /// dual-mono, and no side is ever louder than the voice played
+    /// (the strip pot's own law, one stage earlier). Live per span.
+    fn refreshSpread(self: *Slot, inst: *Inst, p: *const Patch) void {
+        _ = self;
+        const n = inst.n_voices;
+        if (!inst.stereo or n <= 1) return;
+        const wn = @as(f32, @floatFromInt(@min(p.width, WIDTH_MAX))) /
+            @as(f32, @floatFromInt(WIDTH_MAX));
+        const span = @as(f32, @floatFromInt(n - 1));
+        for (inst.v[0..n], 0..) |*vc, i| {
+            const pos = wn * (@as(f32, @floatFromInt(i)) * 2.0 - span) / span;
+            const far = @cos(@abs(pos) * (std.math.pi / 2.0));
+            if (pos > 0) {
+                vc.gl = far;
+                vc.gr = 1.0;
+            } else if (pos < 0) {
+                vc.gl = 1.0;
+                vc.gr = far;
+            } else {
+                vc.gl = 1.0;
+                vc.gr = 1.0;
+            }
+        }
     }
 
     /// What the morph IS right now: an armed table's held value, or the
@@ -1885,18 +2095,14 @@ pub const Slot = struct {
         return std.math.clamp(p.morph, 0.0, 1.0);
     }
 
-    /// Recompute the cached read state: the mip level the pitch asks
-    /// for (unless `alias: raw`), and the two frames the morph blends
-    /// at that level. Cheap — a handful of index arithmetic — and run
-    /// only at span heads and on morph/pitch events.
+    /// Recompute the cached read state: the mip level each VOICE's own
+    /// pitch asks for (unless `alias: raw` — XIV.e: two voices an
+    /// octave apart read two different mips), and the two frames the
+    /// morph blends. Cheap — index arithmetic per voice — and run only
+    /// at span heads and on morph/pitch events.
     fn refreshRead(self: *Slot, inst: *Inst, p: *const Patch) void {
         _ = self;
         const set = &inst.set;
-        inst.level = mipLevel(set, inst.inc, p.alias);
-        const fl = set.levelLen(inst.level);
-        inst.r_flen = fl;
-        inst.r_scale = 1.0 / @as(f64, @floatFromInt(@as(u32, 1) << @intCast(inst.level)));
-        const off = set.levelOff(inst.level);
         // the layering law: the table (or the knob) produced the value,
         // the matrix OFFSETS it here and never writes it back — an LFO
         // on `morph` oscillates around the centre instead of walking
@@ -1905,8 +2111,15 @@ pub const Slot = struct {
         const f0: u32 = @intFromFloat(mpos);
         const f1: u32 = @min(f0 + 1, set.frames - 1);
         inst.r_ff = mpos - @as(f32, @floatFromInt(f0));
-        inst.r_lo = set.data[off + @as(usize, f0) * fl ..][0..fl];
-        inst.r_hi = set.data[off + @as(usize, f1) * fl ..][0..fl];
+        for (inst.v[0..inst.n_voices]) |*vc| {
+            vc.level = mipLevel(set, vc.inc, p.alias);
+            const fl = set.levelLen(vc.level);
+            vc.flen = fl;
+            vc.scale = 1.0 / @as(f64, @floatFromInt(@as(u32, 1) << @intCast(vc.level)));
+            const off = set.levelOff(vc.level);
+            vc.lo = set.data[off + @as(usize, f0) * fl ..][0..fl];
+            vc.hi = set.data[off + @as(usize, f1) * fl ..][0..fl];
+        }
     }
 
     /// XIV.c — recompute the cached SVF coefficients from what the
@@ -1927,6 +2140,8 @@ pub const Slot = struct {
             // starts from zero — deterministic, and nothing lingers
             inst.f_ic1 = 0;
             inst.f_ic2 = 0;
+            inst.f_ic1r = 0;
+            inst.f_ic2r = 0;
             return;
         }
         inst.f_lp = lp;
@@ -1972,26 +2187,32 @@ pub const Slot = struct {
     /// the whole state vector shrinks uniformly (the Van der Pol
     /// limiter — a uniform scale cannot detune, see the block comment
     /// at `BITE_HARDNESS`), and that is the ONLY reason regeneration
-    /// is a whistle instead of an overflow.
-    inline fn svf(inst: *Inst, x: f32) f32 {
-        const v3 = x - inst.f_ic2;
-        const v1 = inst.f_a1 * inst.f_ic1 + inst.f_a2 * v3;
-        const v2 = inst.f_ic2 + inst.f_a2 * inst.f_ic1 + inst.f_a3 * v3;
-        var b1 = 2.0 * v1 - inst.f_ic1;
-        var b2 = 2.0 * v2 - inst.f_ic2;
+    /// is a whistle instead of an overflow. XIV.e: the state comes in
+    /// by pointer so a STEREO instance runs the same filter on its own
+    /// R pair — one filter per instance, on a stereo lane.
+    inline fn svfState(inst: *const Inst, x: f32, ic1: *f32, ic2: *f32) f32 {
+        const v3 = x - ic2.*;
+        const v1 = inst.f_a1 * ic1.* + inst.f_a2 * v3;
+        const v2 = ic2.* + inst.f_a2 * ic1.* + inst.f_a3 * v3;
+        var b1 = 2.0 * v1 - ic1.*;
+        var b2 = 2.0 * v2 - ic2.*;
         const e = b1 * b1 + b2 * b2;
         if (e > 1.0) {
             const s = 1.0 / (1.0 + BITE_HARDNESS * (e - 1.0));
             b1 *= s;
             b2 *= s;
         }
-        inst.f_ic1 = b1;
-        inst.f_ic2 = b2;
+        ic1.* = b1;
+        ic2.* = b2;
         var y: f32 = 0;
         if (inst.f_lp) y += v2;
         if (inst.f_bp) y += v1;
         if (inst.f_hp) y += x - inst.f_k * v1 - v2;
         return y;
+    }
+
+    inline fn svf(inst: *Inst, x: f32) f32 {
+        return svfState(inst, x, &inst.f_ic1, &inst.f_ic2);
     }
 
     // ---- XIV.d: the mod matrix engine ----------------------------
@@ -2468,7 +2689,10 @@ pub const Slot = struct {
 
     // ---- the oscillator ------------------------------------------
 
-    /// Render `out.len` mono samples, ADDING into `out`.
+    /// Render `l.len` samples onto a STEREO PAIR of planar lanes,
+    /// ADDING into both (XIV.e — the slot is a stereo source: a mono
+    /// instance lands identically on both lanes, a spread one differs;
+    /// the rack's strip runs on the pair from here out, B11's promise).
     ///
     /// XIV.d: the span is sliced at CONTROL-GRID edges (1 kHz, the
     /// accumulator persistent so the grid is absolute and a render is
@@ -2476,7 +2700,8 @@ pub const Slot = struct {
     /// continuous is dialed. A patch with no route and the nibble amp
     /// takes the single-span road below, which is the letter-c render
     /// byte for byte (A18: nothing dialed schedules nothing).
-    pub fn render(self: *Slot, out: []f32) void {
+    pub fn render(self: *Slot, l: []f32, r: []f32) void {
+        std.debug.assert(l.len == r.len);
         if (self.bank == null) return;
         // THE LIVE-BANK PROMISE at the matrix (A18's other half): a
         // route typed or re-aimed under a held note is picked up at
@@ -2492,19 +2717,19 @@ pub const Slot = struct {
         }
         if (!self.modsLive()) {
             self.ctrl_acc = 0; // idle: due the instant something arms
-            self.renderSpan(out);
+            self.renderSpan(l, r);
         } else {
             var off: usize = 0;
-            while (off < out.len) {
+            while (off < l.len) {
                 if (self.ctrl_acc <= 0) {
                     self.ctrlTick();
                     self.ctrl_acc += self.ctrlSamples();
                 }
                 const n: usize = @min(
-                    out.len - off,
+                    l.len - off,
                     @as(usize, @intFromFloat(@ceil(@max(self.ctrl_acc, 1.0)))),
                 );
-                self.renderSpan(out[off..][0..n]);
+                self.renderSpan(l[off..][0..n], r[off..][0..n]);
                 self.ctrl_acc -= @as(f64, @floatFromInt(n));
                 off += n;
             }
@@ -2518,9 +2743,16 @@ pub const Slot = struct {
     /// XIII.b promise, with no span sub-slicing needed. The one-sample
     /// step floor bounds the catch-up while; a table cannot spin the
     /// audio thread.
-    fn renderSpan(self: *Slot, out: []f32) void {
+    ///
+    /// XIV.e: TWO ROADS inside the sample body. A one-voice instance
+    /// runs the letters a..d ops verbatim and lands the SAME value on
+    /// both lanes (dual-mono, the byte-identity pin); a spread one
+    /// walks its voices — each panned by the balance law, the sum
+    /// through the instance's stereo SVF pair — and lands a pair.
+    fn renderSpan(self: *Slot, l_out: []f32, r_out: []f32) void {
         const bank = self.bank orelse return;
         var live: u8 = 0;
+        var lv_sum: u32 = 0;
         for (&self.pool) |*inst| {
             if (!inst.live()) continue;
             const p = &bank[@min(inst.patch_idx, PATCHES - 1)];
@@ -2536,6 +2768,7 @@ pub const Slot = struct {
                 continue;
             }
             live += 1;
+            lv_sum += inst.n_voices;
             // SPAN HEAD: a table that gained its first row under a held
             // note arms on the spot; the knob, the alias switch and any
             // step edit are re-read — the live-bank promise. With the
@@ -2547,7 +2780,8 @@ pub const Slot = struct {
                     self.armTable(inst, p, tb);
             }
             ampEnvLifecycle(inst, p);
-            self.updateInc(inst);
+            self.updateInc(inst, p);
+            self.refreshSpread(inst, p);
             self.refreshRead(inst, p);
             self.refreshFilter(inst, p);
             const fl0 = set.frame_len;
@@ -2564,7 +2798,7 @@ pub const Slot = struct {
                 64.0,
             ) / AMP_MAX * ampEnvVal(inst, p);
             const amp_d: f32 = 1000.0 / @as(f32, @floatCast(self.sample_rate));
-            for (out) |*o| {
+            for (l_out, r_out) |*ol, *orr| {
                 const g = self.envAdvance(inst, p);
                 if (inst.env.stage == .idle) break;
                 // the scanners: each spends the samples its clock owes.
@@ -2588,34 +2822,36 @@ pub const Slot = struct {
                     }
                 }
                 if (inst.gl_on) {
-                    // the ramp: one add, one multiply — exact at landing
+                    // the ramp: one add, one multiply per voice — exact
+                    // at landing. The whole chord glides as ONE (the
+                    // cents are the instance's; the intervals ride).
                     inst.h_cents += inst.gl_d;
-                    inst.inc *= inst.gl_ratio;
+                    for (inst.v[0..inst.n_voices]) |*vc| vc.inc *= inst.gl_ratio;
                     inst.gl_left -= 1.0;
                     if (inst.gl_left <= 0) {
                         inst.h_cents = inst.gl_to;
                         inst.gl_on = false;
                         dirty = true; // snap: recompute inc exactly
                     } else {
-                        // a glide can cross a mip boundary mid-flight
-                        const lv = mipLevel(set, inst.inc, p.alias);
-                        if (lv != inst.level) dirty = true;
+                        // a glide can cross a mip boundary mid-flight —
+                        // any voice's, each rides its own level
+                        for (inst.v[0..inst.n_voices]) |*vc| {
+                            const lv = mipLevel(set, vc.inc, p.alias);
+                            if (lv != vc.level) {
+                                dirty = true;
+                                break;
+                            }
+                        }
                     }
                 }
                 if (dirty) {
-                    self.updateInc(inst);
+                    self.updateInc(inst, p);
                     self.refreshRead(inst, p);
                 }
                 if (fdirty) {
                     self.refreshFilter(inst, p);
                     fdirty = false;
                 }
-                const ps = inst.phase * inst.r_scale; // exact ×1.0 at level 0
-                const ia: u32 = @intFromFloat(ps);
-                const ib: u32 = if (ia + 1 >= inst.r_flen) 0 else ia + 1;
-                const pf: f32 = @floatCast(ps - @as(f64, @floatFromInt(ia)));
-                const s0 = inst.r_lo[ia] + (inst.r_lo[ib] - inst.r_lo[ia]) * pf;
-                const s1 = inst.r_hi[ia] + (inst.r_hi[ib] - inst.r_hi[ia]) * pf;
                 var a = inst.amp_cur;
                 if (a != amp_tgt) {
                     a = if (a < amp_tgt)
@@ -2628,15 +2864,63 @@ pub const Slot = struct {
                 // envelope's zero stays the note's zero, and the bypass
                 // spends nothing — the byte-identity pin. The DRIVE
                 // (B14) is the gain into the filter's throat.
-                var smp = s0 + (s1 - s0) * inst.r_ff;
-                if (inst.f_on) smp = svf(inst, smp * inst.f_drv);
-                o.* += smp * g * a;
-                inst.phase += inst.inc;
-                if (inst.phase >= flf) inst.phase -= flf;
-                if (inst.phase >= flf or inst.phase < 0) inst.phase = 0; // rail: absurd inc
+                if (inst.n_voices <= 1) {
+                    // THE MONO ROAD — the letters a..d ops, verbatim
+                    // (voice 0 never waits: its strum delay is 0 by
+                    // construction), landing dual-mono at unity.
+                    const vc = &inst.v[0];
+                    var smp = readVoice(inst, vc);
+                    if (inst.f_on) smp = svf(inst, smp * inst.f_drv);
+                    const o = smp * g * a;
+                    ol.* += o;
+                    orr.* += o;
+                    vc.phase += vc.inc;
+                    if (vc.phase >= flf) vc.phase -= flf;
+                    if (vc.phase >= flf or vc.phase < 0) vc.phase = 0; // rail: absurd inc
+                } else {
+                    // THE SPREAD ROAD — every sounding voice panned by
+                    // the balance law into the pair, the pair through
+                    // the instance's own stereo SVF, 1/sqrt(n) keeping
+                    // VOICES a timbre knob instead of a loudness one.
+                    var sl: f32 = 0;
+                    var sr: f32 = 0;
+                    for (inst.v[0..inst.n_voices]) |*vc| {
+                        if (vc.delay > 0) {
+                            vc.delay -= 1.0; // the strum: not yet
+                            continue;
+                        }
+                        const smp = readVoice(inst, vc);
+                        sl += smp * vc.gl;
+                        sr += smp * vc.gr;
+                        vc.phase += vc.inc;
+                        if (vc.phase >= flf) vc.phase -= flf;
+                        if (vc.phase >= flf or vc.phase < 0) vc.phase = 0;
+                    }
+                    if (inst.f_on) {
+                        sl = svfState(inst, sl * inst.f_drv, &inst.f_ic1, &inst.f_ic2);
+                        sr = svfState(inst, sr * inst.f_drv, &inst.f_ic1r, &inst.f_ic2r);
+                    }
+                    const ga = g * a * inst.vnorm;
+                    ol.* += sl * ga;
+                    orr.* += sr * ga;
+                }
             }
         }
         self.live_pub.store(live, .monotonic);
+        self.voices_pub.store(@intCast(@min(lv_sum, 255)), .monotonic);
+    }
+
+    /// One voice's oscillator read: phase through THIS voice's mip,
+    /// linear inside the frame, the morph's crossfade between the two
+    /// cached frames — the letters a..b arithmetic, per voice.
+    inline fn readVoice(inst: *const Inst, vc: *const Voice) f32 {
+        const ps = vc.phase * vc.scale; // exact ×1.0 at level 0
+        const ia: u32 = @intFromFloat(ps);
+        const ib: u32 = if (ia + 1 >= vc.flen) 0 else ia + 1;
+        const pf: f32 = @floatCast(ps - @as(f64, @floatFromInt(ia)));
+        const s0 = vc.lo[ia] + (vc.lo[ib] - vc.lo[ia]) * pf;
+        const s1 = vc.hi[ia] + (vc.hi[ib] - vc.hi[ia]) * pf;
+        return s0 + (s1 - s0) * inst.r_ff;
     }
 };
 
@@ -2688,6 +2972,22 @@ fn testSet(data: []const f32, frame_len: u32) FrameSet {
     };
 }
 
+/// Test shim over the stereo pair (XIV.e): render both lanes, assert
+/// on L — every pre-e pin is a one-voice patch, which lands DUAL-MONO
+/// (the L lane IS the letters a..d mono lane, to the bit; the R-lane
+/// equality has its own pin below). Chunking is legal: renders are
+/// split-invariant by design (B16), and one pin proves it.
+fn renderMono(slot: *Slot, buf: []f32) void {
+    var r: [4096]f32 = undefined;
+    var off: usize = 0;
+    while (off < buf.len) {
+        const n = @min(buf.len - off, r.len);
+        @memset(r[0..n], 0);
+        slot.render(buf[off..][0..n], r[0..n]);
+        off += n;
+    }
+}
+
 /// A slot wired to a bank and a one-patch set, for the pins below.
 const TestBed = struct {
     bank: [PATCHES]Patch = @splat(defaultPatch()),
@@ -2730,7 +3030,7 @@ test "dusk: the default patch SOUNDS and ENDS (the saw-solo law, both halves)" {
     bed.wire(testSet(&flat, 64));
     bed.slot.noteOn(70, 0);
     var buf: [512]f32 = @splat(0);
-    bed.slot.render(&buf);
+    renderMono(&bed.slot, &buf);
     var peak: f32 = 0;
     for (buf) |v| peak = @max(peak, @abs(v));
     try t.expect(peak > 0.05); // sounds (2 ms attack is done inside 512 samples)
@@ -2740,12 +3040,12 @@ test "dusk: the default patch SOUNDS and ENDS (the saw-solo law, both halves)" {
     while (left > 0) {
         var chunk: [256]f32 = @splat(0);
         const n = @min(left, chunk.len);
-        bed.slot.render(chunk[0..n]);
+        renderMono(&bed.slot, chunk[0..n]);
         left -= n;
     }
     try t.expect(!bed.slot.anyLive());
     var tail: [64]f32 = @splat(0);
-    bed.slot.render(&tail);
+    renderMono(&bed.slot, &tail);
     for (tail) |v| try t.expectEqual(@as(f32, 0), v);
 }
 
@@ -2757,7 +3057,7 @@ test "dusk: attack 0 reaches full in ~2.3 ms and level tracks the ladder" {
     bed.slot.noteOn(70, 0);
     // 2.34 ms at 44.1k is ~103 samples; by 150 the attack must be done
     var buf: [150]f32 = @splat(0);
-    bed.slot.render(&buf);
+    renderMono(&bed.slot, &buf);
     try t.expectEqual(@as(u8, 255), bed.slot.pool[0].env.level);
     try t.expectEqual(EnvStage.sustain, bed.slot.pool[0].env.stage);
 }
@@ -2768,7 +3068,7 @@ test "dusk: a release tail SINGS UNDER the next note (two live instances)" {
     bed.wire(testSet(&flat, 8));
     bed.slot.noteOn(70, 0);
     var buf: [256]f32 = @splat(0);
-    bed.slot.render(&buf);
+    renderMono(&bed.slot, &buf);
     bed.slot.noteOn(74, 0); // sends the first into release, starts the second
     var n: usize = 0;
     for (&bed.slot.pool) |*i| {
@@ -2789,14 +3089,14 @@ test "dusk: ^^^ beats a 24-second tail in milliseconds" {
     bed.bank[0].adsr = 0x00FF; // R=F: 24 s of ladder
     bed.slot.noteOn(70, 0);
     var buf: [256]f32 = @splat(0);
-    bed.slot.render(&buf);
+    renderMono(&bed.slot, &buf);
     bed.slot.cutAll();
     // the fast release is nibble 0: ~18 ms of ladder, give it 30 ms
     var left: usize = 44100 * 3 / 100;
     while (left > 0) {
         var chunk: [256]f32 = @splat(0);
         const n = @min(left, chunk.len);
-        bed.slot.render(chunk[0..n]);
+        renderMono(&bed.slot, chunk[0..n]);
         left -= n;
     }
     try t.expect(!bed.slot.anyLive());
@@ -2811,7 +3111,7 @@ test "dusk: the pool steals the OLDEST note whole" {
     while (k < POOL + 2) : (k += 1) {
         bed.slot.noteOn(40 + k, 0);
         var buf: [16]f32 = @splat(0);
-        bed.slot.render(&buf);
+        renderMono(&bed.slot, &buf);
     }
     var lowest_note: u8 = 255;
     var live: usize = 0;
@@ -2837,13 +3137,13 @@ test "dusk: the morph knob blends adjacent frames" {
     bed.slot.noteOn(70, 0);
     // run the attack out, then look at the raw blend
     var warm: [256]f32 = @splat(0);
-    bed.slot.render(&warm);
+    renderMono(&bed.slot, &warm);
     var buf: [32]f32 = @splat(0);
-    bed.slot.render(&buf);
+    renderMono(&bed.slot, &buf);
     for (buf) |v| try t.expectApproxEqAbs(@as(f32, 0.0), v, 1e-5);
     bed.bank[0].morph = 1.0; // live knob: the same note now reads frame 1
     var buf2: [32]f32 = @splat(0);
-    bed.slot.render(&buf2);
+    renderMono(&bed.slot, &buf2);
     for (buf2) |v| try t.expectApproxEqAbs(@as(f32, 1.0), v, 1e-5);
 }
 
@@ -2855,7 +3155,7 @@ test "dusk: a foreign engine byte is LEFT ALONE - no sound, ever" {
     bed.slot.noteOn(70, 0);
     try t.expect(!bed.slot.anyLive());
     var buf: [64]f32 = @splat(0);
-    bed.slot.render(&buf);
+    renderMono(&bed.slot, &buf);
     for (buf) |v| try t.expectEqual(@as(f32, 0), v);
 }
 
@@ -2872,7 +3172,7 @@ test "dusk: a reset drains stale intents BEFORE the event (the s82 law)" {
     bed.wire(testSet(&flat, 8));
     bed.slot.noteOn(70, 0);
     var buf: [64]f32 = @splat(0);
-    bed.slot.render(&buf);
+    renderMono(&bed.slot, &buf);
     bed.slot.pushNoteOn(60, 0); // a stale intent from the old world
     bed.slot.reset_request.store(true, .release);
     bed.slot.row(.{ .note = 72 }); // the row dispatch reaches it first
@@ -2947,9 +3247,9 @@ test "dusk tables: absolute writes the held value and HOLD IS NOT BASE" {
     bed.bank[0].morph_steps[1] = .{ .mode = .hold };
     bed.slot.noteOn(70, 0);
     var warm: [512]f32 = @splat(0);
-    bed.slot.render(&warm);
+    renderMono(&bed.slot, &warm);
     var buf: [64]f32 = @splat(0);
-    bed.slot.render(&buf);
+    renderMono(&bed.slot, &buf);
     // held at 100%: reads frame 1 (+1), not the knob's frame 0
     for (buf) |v| try t.expectApproxEqAbs(@as(f32, 1.0), v, 1e-5);
 }
@@ -2964,10 +3264,10 @@ test "dusk tables: a disabled morph table leaves the KNOB live (letter a's road)
     bed.bank[0].morph = 0.0;
     bed.slot.noteOn(70, 0);
     var warm: [256]f32 = @splat(0);
-    bed.slot.render(&warm);
+    renderMono(&bed.slot, &warm);
     bed.bank[0].morph = 1.0; // nudged mid-note, no table anywhere
     var buf: [32]f32 = @splat(0);
-    bed.slot.render(&buf);
+    renderMono(&bed.slot, &buf);
     for (buf) |v| try t.expectApproxEqAbs(@as(f32, 1.0), v, 1e-5);
 }
 
@@ -2983,7 +3283,7 @@ test "dusk tables: delta accumulates and clamps on the axis rails" {
     try t.expectApproxEqAbs(@as(f32, 0.3), bed.slot.pool[0].h_morph, 1e-5);
     // ~11 samples per step at 4 kHz: run 500 samples = ~45 steps -> rail
     var buf: [500]f32 = @splat(0);
-    bed.slot.render(&buf);
+    renderMono(&bed.slot, &buf);
     try t.expectApproxEqAbs(@as(f32, 1.0), bed.slot.pool[0].h_morph, 1e-5);
 }
 
@@ -2999,7 +3299,7 @@ test "dusk tables: scanners are PER INSTANCE - a tail keeps its own scan" {
     p.morph_steps[3] = .{ .mode = .absolute, .value = 90 };
     bed.slot.noteOn(60, 0);
     var warm: [2048]f32 = @splat(0); // plenty for 4 steps at 4 kHz
-    bed.slot.render(&warm);
+    renderMono(&bed.slot, &warm);
     const first = &bed.slot.pool[0];
     try t.expectEqual(@as(u8, 3), first.runs[0].pos); // parked on the one-shot's end
     try t.expectApproxEqAbs(@as(f32, 0.9), first.h_morph, 1e-5);
@@ -3022,22 +3322,22 @@ test "dusk tables: the pitch table's four modes land in cents exactly" {
     // rel_semitone: +12 doubles the increment
     p.pitch_steps[0] = .{ .mode = .rel_semitone, .value = 12 };
     bed.slot.noteOn(70, 0);
-    const inc_up = bed.slot.pool[0].inc;
+    const inc_up = bed.slot.pool[0].v[0].inc;
     bed.slot.silence();
     p.pitch_steps[0] = .{ .mode = .rel_semitone, .value = 0 };
     bed.slot.noteOn(70, 0);
-    const inc_base = bed.slot.pool[0].inc;
+    const inc_base = bed.slot.pool[0].v[0].inc;
     try t.expectApproxEqAbs(inc_base * 2.0, inc_up, 1e-9);
     // abs_note: play 82 instead of 70 — the same doubling
     bed.slot.silence();
     p.pitch_steps[0] = .{ .mode = .abs_note, .value = 82 };
     bed.slot.noteOn(70, 0);
-    try t.expectApproxEqAbs(inc_base * 2.0, bed.slot.pool[0].inc, 1e-9);
+    try t.expectApproxEqAbs(inc_base * 2.0, bed.slot.pool[0].v[0].inc, 1e-9);
     // detune_cents: +1200 is the octave spelled fine
     bed.slot.silence();
     p.pitch_steps[0] = .{ .mode = .detune_cents, .value = 1200 };
     bed.slot.noteOn(70, 0);
-    try t.expectApproxEqAbs(inc_base * 2.0, bed.slot.pool[0].inc, 1e-9);
+    try t.expectApproxEqAbs(inc_base * 2.0, bed.slot.pool[0].v[0].inc, 1e-9);
 }
 
 test "dusk tables: glide_to ramps across its own step and LANDS exactly" {
@@ -3055,13 +3355,13 @@ test "dusk tables: glide_to ramps across its own step and LANDS exactly" {
     const inc0 = noteHz(70, 0) * 64.0 / 44100.0;
     // half way: the pitch is BETWEEN the ends (a ramp, not a jump)
     var half: [220]f32 = @splat(0);
-    bed.slot.render(&half);
-    try t.expect(inst.inc > inc0 * 1.1 and inst.inc < inc0 * 1.9);
+    renderMono(&bed.slot, &half);
+    try t.expect(inst.v[0].inc > inc0 * 1.1 and inst.v[0].inc < inc0 * 1.9);
     // past the step: landed on exactly +1200 cents
     var rest: [400]f32 = @splat(0);
-    bed.slot.render(&rest);
+    renderMono(&bed.slot, &rest);
     try t.expectApproxEqAbs(@as(f64, 1200.0), inst.h_cents, 1e-9);
-    try t.expectApproxEqAbs(inc0 * 2.0, inst.inc, 1e-9);
+    try t.expectApproxEqAbs(inc0 * 2.0, inst.v[0].inc, 1e-9);
 }
 
 test "dusk tables: a song-locked rate follows setClock" {
@@ -3203,7 +3503,7 @@ test "dusk filter: NO OUTPUT SELECTED is the bypass, byte for byte" {
     a.wire(testSet(&data, 64));
     a.slot.noteOn(70, 0);
     var buf_a: [512]f32 = @splat(0);
-    a.slot.render(&buf_a);
+    renderMono(&a.slot, &buf_a);
 
     var b = TestBed{};
     b.wire(testSet(&data, 64));
@@ -3213,7 +3513,7 @@ test "dusk filter: NO OUTPUT SELECTED is the bypass, byte for byte" {
     b.bank[0].filter.resonance = 255;
     b.slot.noteOn(70, 0);
     var buf_b: [512]f32 = @splat(0);
-    b.slot.render(&buf_b);
+    renderMono(&b.slot, &buf_b);
     try t.expectEqualSlices(f32, &buf_a, &buf_b);
     try t.expect(!b.slot.pool[0].f_on);
 }
@@ -3231,16 +3531,16 @@ test "dusk filter: LP kills the top, HP kills the bottom" {
     bed.bank[0].adsr = 0x00F0;
     bed.slot.noteOn(70, 0);
     var warm: [512]f32 = @splat(0);
-    bed.slot.render(&warm);
+    renderMono(&bed.slot, &warm);
     var dry: [2048]f32 = @splat(0);
-    bed.slot.render(&dry);
+    renderMono(&bed.slot, &dry);
     bed.slot.silence();
     bed.bank[0].filter = .{ .cutoff = 1155, .lp = true };
     bed.slot.noteOn(70, 0);
     var warm2: [512]f32 = @splat(0);
-    bed.slot.render(&warm2);
+    renderMono(&bed.slot, &warm2);
     var wet: [2048]f32 = @splat(0);
-    bed.slot.render(&wet);
+    renderMono(&bed.slot, &wet);
     try t.expect(rmsOf(&wet) < rmsOf(&dry) * 0.1);
 
     // HP at ~10 kHz (register 1842): the 440 Hz line all but vanishes
@@ -3249,16 +3549,16 @@ test "dusk filter: LP kills the top, HP kills the bottom" {
     bed2.bank[0].adsr = 0x00F0;
     bed2.slot.noteOn(70, 0);
     var w3: [512]f32 = @splat(0);
-    bed2.slot.render(&w3);
+    renderMono(&bed2.slot, &w3);
     var dry2: [2048]f32 = @splat(0);
-    bed2.slot.render(&dry2);
+    renderMono(&bed2.slot, &dry2);
     bed2.slot.silence();
     bed2.bank[0].filter = .{ .cutoff = 1842, .hp = true };
     bed2.slot.noteOn(70, 0);
     var w4: [512]f32 = @splat(0);
-    bed2.slot.render(&w4);
+    renderMono(&bed2.slot, &w4);
     var wet2: [2048]f32 = @splat(0);
-    bed2.slot.render(&wet2);
+    renderMono(&bed2.slot, &wet2);
     try t.expect(rmsOf(&wet2) < rmsOf(&dry2) * 0.05);
 }
 
@@ -3276,16 +3576,16 @@ test "dusk filter: resonance rings the band - res B4 is ~16x res 0 at centre" {
     bed.bank[0].filter = .{ .cutoff = 913, .resonance = 0, .bp = true };
     bed.slot.noteOn(70, 0);
     var warm: [2048]f32 = @splat(0);
-    bed.slot.render(&warm); // let the resonance build up
+    renderMono(&bed.slot, &warm); // let the resonance build up
     var soft: [4096]f32 = @splat(0);
-    bed.slot.render(&soft);
+    renderMono(&bed.slot, &soft);
     bed.slot.silence();
     bed.bank[0].filter.resonance = 0xB4;
     bed.slot.noteOn(70, 0);
     var warm2: [8192]f32 = @splat(0);
-    bed.slot.render(&warm2);
+    renderMono(&bed.slot, &warm2);
     var loud: [4096]f32 = @splat(0);
-    bed.slot.render(&loud);
+    renderMono(&bed.slot, &loud);
     const ratio = rmsOf(&loud) / rmsOf(&soft);
     try t.expect(ratio > 8.0 and ratio < 24.0);
     // ... and the note still ENDS in exact silence: the envelope's zero
@@ -3295,12 +3595,12 @@ test "dusk filter: resonance rings the band - res B4 is ~16x res 0 at centre" {
     while (left > 0) {
         var chunk: [256]f32 = @splat(0);
         const n = @min(left, chunk.len);
-        bed.slot.render(chunk[0..n]);
+        renderMono(&bed.slot, chunk[0..n]);
         left -= n;
     }
     try t.expect(!bed.slot.anyLive());
     var tail: [64]f32 = @splat(0);
-    bed.slot.render(&tail);
+    renderMono(&bed.slot, &tail);
     for (tail) |v| try t.expectEqual(@as(f32, 0), v);
 }
 
@@ -3322,11 +3622,11 @@ test "dusk filter: res FF SELF-OSCILLATES - a whistle the input does not contain
     bed.bank[0].filter = .{ .cutoff = 873, .resonance = 0xFF, .lp = true, .drive = 16 };
     bed.slot.noteOn(46, 0); // 110 Hz
     var warm: [8192]f32 = @splat(0);
-    bed.slot.render(&warm); // let the whistle build
+    renderMono(&bed.slot, &warm); // let the whistle build
     var a: [8192]f32 = @splat(0);
-    bed.slot.render(&a);
+    renderMono(&bed.slot, &a);
     var b: [8192]f32 = @splat(0);
-    bed.slot.render(&b);
+    renderMono(&bed.slot, &b);
     const goertzel = struct {
         fn mag(buf: []const f32, hz: f64) f64 {
             const w = 2.0 * std.math.pi * hz / 44100.0;
@@ -3364,9 +3664,9 @@ test "dusk filter: res FF SELF-OSCILLATES - a whistle the input does not contain
     bed.bank[0].filter.resonance = 0;
     bed.slot.noteOn(46, 0);
     var w2: [8192]f32 = @splat(0);
-    bed.slot.render(&w2);
+    renderMono(&bed.slot, &w2);
     var c: [8192]f32 = @splat(0);
-    bed.slot.render(&c);
+    renderMono(&bed.slot, &c);
     try t.expect(goertzel.mag(&c, fc_hz) < whistle * 0.1);
 }
 
@@ -3386,7 +3686,7 @@ test "dusk filter: the table holds per field and scans PER INSTANCE" {
     try t.expectEqual(@as(u16, 0x100), bed.slot.pool[0].h_cut);
     try t.expect(bed.slot.pool[0].h_lp); // mode seeded from base, no set_mode step touches it
     var warm: [256]f32 = @splat(0); // ~11 samples per step: parks on step 1
-    bed.slot.render(&warm);
+    renderMono(&bed.slot, &warm);
     const first = &bed.slot.pool[0];
     try t.expectEqual(@as(u16, 0x200), first.h_cut); // parked, HELD - never reverts to base
     bed.slot.noteOn(72, 0); // the tail sings under this one
@@ -3404,21 +3704,21 @@ test "dusk filter: the base knobs are LIVE while the table is silent" {
     bed.bank[0].filter = .{ .cutoff = 2047, .lp = true };
     bed.slot.noteOn(70, 0);
     var warm: [512]f32 = @splat(0);
-    bed.slot.render(&warm);
+    renderMono(&bed.slot, &warm);
     var open: [1024]f32 = @splat(0);
-    bed.slot.render(&open);
+    renderMono(&bed.slot, &open);
     // the knob turned mid-note: the sounding note darkens (no table
     // armed, the base is read at the span head - the morph knob's law)
     bed.bank[0].filter.cutoff = 700;
     var w2: [512]f32 = @splat(0);
-    bed.slot.render(&w2);
+    renderMono(&bed.slot, &w2);
     var dark: [1024]f32 = @splat(0);
-    bed.slot.render(&dark);
+    renderMono(&bed.slot, &dark);
     try t.expect(rmsOf(&dark) < rmsOf(&open) * 0.7);
     // ... and switching the last output off BYPASSES and zeroes state
     bed.bank[0].filter.lp = false;
     var w3: [64]f32 = @splat(0);
-    bed.slot.render(&w3);
+    renderMono(&bed.slot, &w3);
     try t.expect(!bed.slot.pool[0].f_on);
     try t.expectEqual(@as(f32, 0), bed.slot.pool[0].f_ic1);
     try t.expectEqual(@as(f32, 0), bed.slot.pool[0].f_ic2);
@@ -3435,16 +3735,16 @@ test "dusk filter: DRIVE is the throat's own gain (B14)" {
     bed.bank[0].filter = .{ .cutoff = 2047, .lp = true }; // wide open, drive 64
     bed.slot.noteOn(70, 0);
     var warm: [512]f32 = @splat(0);
-    bed.slot.render(&warm);
+    renderMono(&bed.slot, &warm);
     var unity: [2048]f32 = @splat(0);
-    bed.slot.render(&unity);
+    renderMono(&bed.slot, &unity);
     bed.slot.silence();
     bed.bank[0].filter.drive = 16;
     bed.slot.noteOn(70, 0);
     var w2: [512]f32 = @splat(0);
-    bed.slot.render(&w2);
+    renderMono(&bed.slot, &w2);
     var quiet: [2048]f32 = @splat(0);
-    bed.slot.render(&quiet);
+    renderMono(&bed.slot, &quiet);
     const ratio = rmsOf(&unity) / rmsOf(&quiet);
     try t.expect(ratio > 3.5 and ratio < 4.5);
     // ... and drive 0 starves an ENGAGED filter to exact silence
@@ -3452,7 +3752,7 @@ test "dusk filter: DRIVE is the throat's own gain (B14)" {
     bed.bank[0].filter.drive = 0;
     bed.slot.noteOn(70, 0);
     var mute: [512]f32 = @splat(0);
-    bed.slot.render(&mute);
+    renderMono(&bed.slot, &mute);
     for (mute) |v| try t.expectEqual(@as(f32, 0), v);
 }
 
@@ -3486,15 +3786,15 @@ test "dusk mips: a high note reads a deeper level and still renders" {
     // inc ~6.4 -> level capped at 1
     bed.slot.noteOn(110, 0);
     var buf: [256]f32 = @splat(0);
-    bed.slot.render(&buf);
-    try t.expectEqual(@as(u8, 1), bed.slot.pool[0].level);
+    renderMono(&bed.slot, &buf);
+    try t.expectEqual(@as(u8, 1), bed.slot.pool[0].v[0].level);
     var peak: f32 = 0;
     for (buf) |v| peak = @max(peak, @abs(v));
     try t.expect(peak > 0.1); // the deeper level is audible material
     bed.bank[0].alias = .raw; // the live switch pins the raw read
     var buf2: [64]f32 = @splat(0);
-    bed.slot.render(&buf2);
-    try t.expectEqual(@as(u8, 0), bed.slot.pool[0].level);
+    renderMono(&bed.slot, &buf2);
+    try t.expectEqual(@as(u8, 0), bed.slot.pool[0].v[0].level);
 }
 
 // ------------------------------------------------ XIV.d: the mod matrix
@@ -3513,7 +3813,7 @@ test "dusk mod: an LFO on morph oscillates around the centre - held untouched" {
     bed.bank[0].routes[0] = .{ .src = .lfo_a, .dst = .morph, .amount = 40 };
     bed.slot.noteOn(70, 0);
     var buf: [44100]f32 = @splat(0);
-    bed.slot.render(&buf);
+    renderMono(&bed.slot, &buf);
     // THE LAYERING LAW rule 4: a second of modulation never wrote back
     try t.expectApproxEqAbs(@as(f32, 0.5), bed.slot.pool[0].h_morph, 1e-6);
     // ... and the offset is real: the read swings both sides of centre
@@ -3543,8 +3843,8 @@ test "dusk mod: zero routes render the letter-c road byte for byte" {
     b.slot.noteOn(70, 0);
     var out_a: [4096]f32 = @splat(0);
     var out_b: [4096]f32 = @splat(0);
-    a.slot.render(&out_a);
-    b.slot.render(&out_b);
+    renderMono(&a.slot, &out_a);
+    renderMono(&b.slot, &out_b);
     try t.expectEqualSlices(f32, &out_a, &out_b);
 }
 
@@ -3565,7 +3865,7 @@ test "dusk mod: the control grid is absolute - a render is split-invariant" {
     }
     var out_a: [8192]f32 = @splat(0);
     var out_b: [8192]f32 = @splat(0);
-    a.slot.render(&out_a);
+    renderMono(&a.slot, &out_a);
     // b renders the same second in ragged chunks: the persistent
     // accumulator must land every control tick on the same sample
     var off: usize = 0;
@@ -3573,7 +3873,7 @@ test "dusk mod: the control grid is absolute - a render is split-invariant" {
     var ci: usize = 0;
     while (off < out_b.len) {
         const n = @min(cuts[ci % cuts.len], out_b.len - off);
-        b.slot.render(out_b[off..][0..n]);
+        renderMono(&b.slot, out_b[off..][0..n]);
         off += n;
         ci += 1;
     }
@@ -3591,13 +3891,13 @@ test "dusk mod: an envelope on cutoff closes the filter - the acid squelch as a 
     bed.bank[0].routes[0] = .{ .src = .env_a, .dst = .cutoff, .amount = 1500 };
     bed.slot.noteOn(58, 0);
     var early: [4410]f32 = @splat(0);
-    bed.slot.render(&early); // the first 100 ms: envelope high, filter open
+    renderMono(&bed.slot, &early); // the first 100 ms: envelope high, filter open
     // the offset is on the panel's own word too
     try t.expect(bed.slot.pool[0].mods.cutoff > 100.0);
     var mid: [8820]f32 = @splat(0);
-    bed.slot.render(&mid); // 100..300 ms: the decay has closed it
+    renderMono(&bed.slot, &mid); // 100..300 ms: the decay has closed it
     var late: [4410]f32 = @splat(0);
-    bed.slot.render(&late);
+    renderMono(&bed.slot, &late);
     try t.expect(bed.slot.pool[0].mods.cutoff < 20.0);
     try t.expect(rmsOf(&late) < rmsOf(&early) * 0.8); // audibly darker
     // the held seat never moved: the base is still the patch's own
@@ -3620,8 +3920,8 @@ test "dusk mod: velocity into drive IS the 303 accent (m64's s96 ask)" {
     hard.slot.noteOnVel(58, 0, VEL_MAX);
     var out_s: [8192]f32 = @splat(0);
     var out_h: [8192]f32 = @splat(0);
-    soft.slot.render(&out_s);
-    hard.slot.render(&out_h);
+    renderMono(&soft.slot, &out_s);
+    renderMono(&hard.slot, &out_h);
     // the accented note drives the throat harder: the coefficients
     // say so directly, and the WAVEFORM changes (the squelch) — the
     // LEVEL half is deliberately not asserted, because THE BITE's
@@ -3639,14 +3939,14 @@ test "dusk mod: a route on pitch is summed before the ONE conversion" {
     bed.bank[0].adsr = 0x00F0;
     bed.slot.noteOn(70, 0);
     var warm: [128]f32 = @splat(0);
-    bed.slot.render(&warm);
-    const base_inc = bed.slot.pool[0].inc;
+    renderMono(&bed.slot, &warm);
+    const base_inc = bed.slot.pool[0].v[0].inc;
     // a virgin envelope is a CONSTANT 1.0 - so this route is +1200
     // cents flat: one octave, exactly double the increment
     bed.bank[0].routes[0] = .{ .src = .env_a, .dst = .pitch, .amount = 1200 };
     var buf: [256]f32 = @splat(0);
-    bed.slot.render(&buf);
-    try t.expectApproxEqAbs(base_inc * 2.0, bed.slot.pool[0].inc, base_inc * 0.001);
+    renderMono(&bed.slot, &buf);
+    try t.expectApproxEqAbs(base_inc * 2.0, bed.slot.pool[0].v[0].inc, base_inc * 0.001);
     // h_cents never absorbed it (the layering law)
     try t.expectApproxEqAbs(@as(f64, 0), bed.slot.pool[0].h_cents, 1e-9);
 }
@@ -3659,11 +3959,11 @@ test "dusk mod: note as a source key-tracks (centred on C-5)" {
     bed.bank[0].routes[0] = .{ .src = .note, .dst = .cutoff, .amount = 800 };
     bed.slot.noteOn(37, 0); // two octaves under C-5
     var buf: [64]f32 = @splat(0);
-    bed.slot.render(&buf);
+    renderMono(&bed.slot, &buf);
     const low = bed.slot.pool[0].mods.cutoff;
     bed.slot.noteOn(85, 0); // two octaves over
     var buf2: [64]f32 = @splat(0);
-    bed.slot.render(&buf2);
+    renderMono(&bed.slot, &buf2);
     var high: f32 = 0;
     for (&bed.slot.pool) |*i| {
         if (i.live() and i.note == 85) high = i.mods.cutoff;
@@ -3684,13 +3984,13 @@ test "dusk mod: rand_per_note is seeded - deterministic, and fresh per instance"
     }
     var out_a: [512]f32 = @splat(0);
     var out_b: [512]f32 = @splat(0);
-    a.slot.render(&out_a);
-    b.slot.render(&out_b);
+    renderMono(&a.slot, &out_a);
+    renderMono(&b.slot, &out_b);
     try t.expectEqualSlices(f32, &out_a, &out_b); // same file, same render
     const first = a.slot.pool[0].note_rand;
     a.slot.noteOn(70, 0); // the SAME note again: its own draw
     var out_c: [64]f32 = @splat(0);
-    a.slot.render(&out_c);
+    renderMono(&a.slot, &out_c);
     var second: f32 = first;
     for (&a.slot.pool) |*i| {
         if (i.held()) second = i.note_rand;
@@ -3708,14 +4008,14 @@ test "dusk mod: amp_src env - a virgin envelope is an organ, and the nibbles are
     bed.bank[0].amp_src = .env_a;
     bed.slot.noteOn(70, 0);
     var buf: [4410]f32 = @splat(0);
-    bed.slot.render(&buf);
+    renderMono(&bed.slot, &buf);
     try t.expect(rmsOf(buf[2205..]) > 0.2); // held: the constant 1.0 organ
     bed.slot.noteOff();
     var left: usize = 4410; // 100 ms is plenty: env release 0 + ~6 ms carrier
     while (left > 0) {
         var chunk: [441]f32 = @splat(0);
         const n = @min(left, chunk.len);
-        bed.slot.render(chunk[0..n]);
+        renderMono(&bed.slot, chunk[0..n]);
         left -= n;
     }
     try t.expect(!bed.slot.anyLive());
@@ -3729,11 +4029,11 @@ test "dusk mod: amp_src env holds the gate through the envelope's OWN release" {
     bed.bank[0].mod_envs[1] = .{ .release_ms = 300, .sustain = 100 };
     bed.slot.noteOn(70, 0);
     var warm: [2205]f32 = @splat(0);
-    bed.slot.render(&warm);
+    renderMono(&bed.slot, &warm);
     bed.slot.noteOff();
     // 150 ms in: the tail is still singing on the envelope's release
     var mid: [6615]f32 = @splat(0);
-    bed.slot.render(&mid);
+    renderMono(&bed.slot, &mid);
     try t.expect(bed.slot.anyLive());
     try t.expect(rmsOf(mid[4410..]) > 0.05);
     // by 600 ms it has reached idle and the carrier ran out
@@ -3741,12 +4041,12 @@ test "dusk mod: amp_src env holds the gate through the envelope's OWN release" {
     while (left > 0) {
         var chunk: [441]f32 = @splat(0);
         const n = @min(left, chunk.len);
-        bed.slot.render(chunk[0..n]);
+        renderMono(&bed.slot, chunk[0..n]);
         left -= n;
     }
     try t.expect(!bed.slot.anyLive());
     var tail: [64]f32 = @splat(0);
-    bed.slot.render(&tail);
+    renderMono(&bed.slot, &tail);
     for (tail) |v| try t.expectEqual(@as(f32, 0), v);
 }
 
@@ -3758,13 +4058,13 @@ test "dusk mod: ^^^ beats the envelope-owned tail" {
     bed.bank[0].mod_envs[0] = .{ .release_ms = 60000, .sustain = 100 };
     bed.slot.noteOn(70, 0);
     var warm: [2205]f32 = @splat(0);
-    bed.slot.render(&warm);
+    renderMono(&bed.slot, &warm);
     bed.slot.cutAll();
     var left: usize = 2205; // 50 ms >> the ~6 ms fast fade
     while (left > 0) {
         var chunk: [441]f32 = @splat(0);
         const n = @min(left, chunk.len);
-        bed.slot.render(chunk[0..n]);
+        renderMono(&bed.slot, chunk[0..n]);
         left -= n;
     }
     try t.expect(!bed.slot.anyLive());
@@ -3779,7 +4079,7 @@ test "dusk mod: the resolution panel publishes the NEWEST instance" {
     bed.bank[0].routes[0] = .{ .src = .note, .dst = .cutoff, .amount = 800 };
     bed.slot.noteOn(85, 0); // +2 oct: mods.cutoff = +400
     var buf: [256]f32 = @splat(0);
-    bed.slot.render(&buf);
+    renderMono(&bed.slot, &buf);
     try t.expect(bed.slot.resLive());
     const cut = bed.slot.resRow(.cutoff);
     try t.expectEqual(@as(i16, 0x200), cut.base);
@@ -3792,7 +4092,7 @@ test "dusk mod: the resolution panel publishes the NEWEST instance" {
     // silence drops the panel back to "nothing sounding"
     bed.slot.silence();
     var quiet: [64]f32 = @splat(0);
-    bed.slot.render(&quiet);
+    renderMono(&bed.slot, &quiet);
     try t.expect(!bed.slot.resLive());
 }
 
@@ -3804,11 +4104,263 @@ test "dusk mod: modI survives a NaN and an absurd offset (the s85 guard)" {
     bed.bank[0].filter = .{ .cutoff = 0x200, .lp = true };
     bed.slot.noteOn(70, 0);
     var buf: [64]f32 = @splat(0);
-    bed.slot.render(&buf);
+    renderMono(&bed.slot, &buf);
     // reach in the way a broken source would
     bed.slot.pool[0].mods.cutoff = std.math.nan(f32);
     bed.slot.pool[0].mods.drive = 1.0e30;
     var buf2: [64]f32 = @splat(0);
-    bed.slot.render(&buf2); // must not crash; NaN reads as zero
+    renderMono(&bed.slot, &buf2); // must not crash; NaN reads as zero
     for (buf2) |v| try t.expect(std.math.isFinite(v));
+}
+
+// ---- XIV.e THE POLYPHONY -------------------------------------------
+
+test "dusk poly: one cell is a CHORD - the grid's intervals land per voice" {
+    var data: [64]f32 = undefined;
+    harmonicFrame(64, &data, &.{1});
+    var bed = TestBed{};
+    bed.wire(testSet(&data, 64));
+    var p = &bed.bank[0];
+    p.voices = 3;
+    p.interval = .{ 0, 4, 7, 0, 0, 0, 0, 0 }; // a major triad from one cell
+    p.detune = @splat(0);
+    p.width = 0;
+    p.phase = .aligned;
+    bed.slot.noteOn(70, 0);
+    const inst = &bed.slot.pool[0];
+    try t.expectEqual(@as(u8, 3), inst.n_voices);
+    try t.expect(inst.stereo);
+    // each voice's inc carries its own interval, off ONE conversion
+    const r1 = inst.v[1].inc / inst.v[0].inc;
+    const r2 = inst.v[2].inc / inst.v[0].inc;
+    try t.expectApproxEqAbs(std.math.pow(f64, 2.0, 4.0 / 12.0), r1, 1e-9);
+    try t.expectApproxEqAbs(std.math.pow(f64, 2.0, 7.0 / 12.0), r2, 1e-9);
+    var l: [512]f32 = @splat(0);
+    var r: [512]f32 = @splat(0);
+    bed.slot.render(&l, &r);
+    var peak: f32 = 0;
+    for (l) |v| peak = @max(peak, @abs(v));
+    try t.expect(peak > 0.05); // the chord sounds
+}
+
+test "dusk poly: a one-voice patch lands DUAL-MONO - R is L to the bit" {
+    var data: [64]f32 = undefined;
+    harmonicFrame(64, &data, &.{ 1, 3, 5 });
+    var bed = TestBed{};
+    bed.wire(testSet(&data, 64));
+    // width dialed wide on ONE voice must still be exact dual-mono:
+    // a single voice has no spread to spend it on
+    bed.bank[0].width = 64;
+    bed.slot.noteOn(70, 0);
+    var l: [512]f32 = @splat(0);
+    var r: [512]f32 = @splat(0);
+    bed.slot.render(&l, &r);
+    try t.expectEqualSlices(f32, &l, &r);
+    try t.expect(l[100] != 0);
+}
+
+test "dusk poly: WIDTH spreads by the balance law - near side unity, far side dies" {
+    var data: [64]f32 = undefined;
+    harmonicFrame(64, &data, &.{1});
+    var bed = TestBed{};
+    bed.wire(testSet(&data, 64));
+    var p = &bed.bank[0];
+    p.voices = 2;
+    p.detune = @splat(0);
+    p.phase = .aligned;
+    p.width = WIDTH_MAX;
+    bed.slot.noteOn(70, 0);
+    const inst = &bed.slot.pool[0];
+    // voice 1 of 2 stands hard left, voice 2 hard right (v1 left ->
+    // vN right, the strum's own rake order)
+    try t.expectApproxEqAbs(@as(f32, 1.0), inst.v[0].gl, 1e-6);
+    try t.expect(@abs(inst.v[0].gr) < 1e-6);
+    try t.expect(@abs(inst.v[1].gl) < 1e-6);
+    try t.expectApproxEqAbs(@as(f32, 1.0), inst.v[1].gr, 1e-6);
+    // ... and at width 0 the same grid collapses to exact centre
+    p.width = 0;
+    var l: [64]f32 = @splat(0);
+    var r: [64]f32 = @splat(0);
+    bed.slot.render(&l, &r); // span head re-reads the knob (live)
+    try t.expectEqual(@as(f32, 1.0), inst.v[0].gl);
+    try t.expectEqual(@as(f32, 1.0), inst.v[0].gr);
+    try t.expectEqual(@as(f32, 1.0), inst.v[1].gl);
+    try t.expectEqual(@as(f32, 1.0), inst.v[1].gr);
+}
+
+test "dusk poly: the STRUM staggers voice starts sample-exactly" {
+    var data: [64]f32 = undefined;
+    harmonicFrame(64, &data, &.{1});
+    var bed = TestBed{};
+    bed.wire(testSet(&data, 64));
+    var p = &bed.bank[0];
+    p.voices = 2;
+    p.detune = @splat(0);
+    p.phase = .aligned;
+    p.width = 0;
+    p.strum_ms = 10; // 441 samples at 44.1k
+    bed.slot.noteOn(70, 0);
+    const inst = &bed.slot.pool[0];
+    try t.expectApproxEqAbs(@as(f64, 441.0), inst.v[1].delay, 1e-9);
+    // 400 samples in: voice 1 still waiting, its phase unmoved
+    var l: [400]f32 = @splat(0);
+    var r: [400]f32 = @splat(0);
+    bed.slot.render(&l, &r);
+    try t.expectApproxEqAbs(@as(f64, 41.0), inst.v[1].delay, 1e-9);
+    try t.expectEqual(@as(f64, 0), inst.v[1].phase);
+    // 100 more: it has started and its phase moves
+    var l2: [100]f32 = @splat(0);
+    var r2: [100]f32 = @splat(0);
+    bed.slot.render(&l2, &r2);
+    try t.expect(inst.v[1].delay <= 0);
+    try t.expect(inst.v[1].phase != 0);
+}
+
+test "dusk poly: the pool budget counts VOICES and steals the oldest note WHOLE" {
+    var data: [64]f32 = undefined;
+    harmonicFrame(64, &data, &.{1});
+    var bed = TestBed{};
+    bed.wire(testSet(&data, 64));
+    var p = &bed.bank[0];
+    p.voices = 8;
+    p.adsr = 0x00FF; // long tails so nothing idles on its own
+    bed.slot.noteOn(60, 0);
+    bed.slot.noteOn(64, 0); // 16/16 voices live (the first is a tail)
+    try t.expectEqual(@as(u32, 16), bed.slot.liveVoices());
+    bed.slot.noteOn(67, 0); // needs 8: the OLDEST note dies whole
+    try t.expectEqual(@as(u32, 16), bed.slot.liveVoices());
+    var found60 = false;
+    var found64 = false;
+    var found67 = false;
+    for (&bed.slot.pool) |*i| {
+        if (!i.live()) continue;
+        if (i.note == 60) found60 = true;
+        if (i.note == 64) found64 = true;
+        if (i.note == 67) found67 = true;
+    }
+    try t.expect(!found60); // gone WHOLE
+    try t.expect(found64 and found67);
+}
+
+test "dusk poly: spread phases are per-note seeded - deterministic, voice 0 anchored" {
+    var data: [64]f32 = undefined;
+    harmonicFrame(64, &data, &.{1});
+    var bed_a = TestBed{};
+    bed_a.wire(testSet(&data, 64));
+    var bed_b = TestBed{};
+    bed_b.wire(testSet(&data, 64));
+    for ([_]*TestBed{ &bed_a, &bed_b }) |bed| {
+        var p = &bed.bank[0];
+        p.voices = 4;
+        p.width = 0;
+    }
+    bed_a.slot.noteOn(70, 0);
+    bed_b.slot.noteOn(70, 0);
+    const ia = &bed_a.slot.pool[0];
+    const ib = &bed_b.slot.pool[0];
+    try t.expectEqual(@as(f64, 0), ia.v[0].phase); // the anchor
+    try t.expect(ia.v[1].phase != 0); // the stack is spread
+    try t.expect(ia.v[1].phase != ia.v[2].phase);
+    // the same file renders the same, forever (§3)
+    for (0..4) |k| try t.expectEqual(ib.v[k].phase, ia.v[k].phase);
+    // ... and `aligned` puts every oscillator at zero
+    bed_a.bank[0].phase = .aligned;
+    bed_a.slot.noteOn(72, 0);
+    const inst2 = blk: {
+        for (&bed_a.slot.pool) |*i| {
+            if (i.held()) break :blk i;
+        }
+        unreachable;
+    };
+    for (0..4) |k| try t.expectEqual(@as(f64, 0), inst2.v[k].phase);
+}
+
+test "dusk poly: a glide moves the WHOLE chord - the intervals ride the ramp" {
+    var data: [64]f32 = undefined;
+    harmonicFrame(64, &data, &.{1});
+    var bed = TestBed{};
+    bed.wire(testSet(&data, 64));
+    var p = &bed.bank[0];
+    p.voices = 2;
+    p.interval = .{ 0, 12, 0, 0, 0, 0, 0, 0 };
+    p.detune = @splat(0);
+    p.phase = .aligned;
+    p.adsr = 0x00F0;
+    p.pitch_clock = .{ .len = 1, .loop_start = 0, .rate = 100.0 };
+    p.pitch_steps[0] = .{ .mode = .glide_to, .value = 12 };
+    bed.slot.noteOn(70, 0);
+    const inst = &bed.slot.pool[0];
+    var l: [700]f32 = @splat(0);
+    var r: [700]f32 = @splat(0);
+    bed.slot.render(&l, &r); // past the step: landed
+    try t.expectApproxEqAbs(@as(f64, 1200.0), inst.h_cents, 1e-9);
+    // voice 2 still stands +12 st over voice 1 - the chord glid WHOLE
+    try t.expectApproxEqAbs(inst.v[0].inc * 2.0, inst.v[1].inc, 1e-9);
+}
+
+test "dusk poly: a spread instance runs its own STEREO SVF pair" {
+    var data: [64]f32 = undefined;
+    harmonicFrame(64, &data, &.{ 1, 3, 5, 7 });
+    var bed = TestBed{};
+    bed.wire(testSet(&data, 64));
+    var p = &bed.bank[0];
+    p.voices = 2;
+    p.detune = .{ 0, 9, 0, 0, 0, 0, 0, 0 }; // decorrelate the sides
+    p.phase = .aligned;
+    p.width = WIDTH_MAX;
+    p.filter = .{ .cutoff = 0x300, .resonance = 0xB0, .lp = true };
+    bed.slot.noteOn(70, 0);
+    var l: [512]f32 = @splat(0);
+    var r: [512]f32 = @splat(0);
+    bed.slot.render(&l, &r);
+    const inst = &bed.slot.pool[0];
+    // the R pair holds real state of its own...
+    try t.expect(inst.f_ic1r != 0 or inst.f_ic2r != 0);
+    // ... and the lanes genuinely differ (each side its own voice)
+    var differ = false;
+    for (l, r) |vl, vr| {
+        if (vl != vr) {
+            differ = true;
+            break;
+        }
+    }
+    try t.expect(differ);
+}
+
+test "dusk poly: interval and detune are LIVE per span (the live-bank promise)" {
+    var data: [64]f32 = undefined;
+    harmonicFrame(64, &data, &.{1});
+    var bed = TestBed{};
+    bed.wire(testSet(&data, 64));
+    var p = &bed.bank[0];
+    p.voices = 2;
+    p.interval = @splat(0);
+    p.detune = @splat(0);
+    p.phase = .aligned;
+    bed.slot.noteOn(70, 0);
+    const inst = &bed.slot.pool[0];
+    try t.expectApproxEqAbs(inst.v[0].inc, inst.v[1].inc, 1e-12);
+    p.interval[1] = 12; // dialed under the held note
+    var l: [64]f32 = @splat(0);
+    var r: [64]f32 = @splat(0);
+    bed.slot.render(&l, &r); // the span head re-reads the grid
+    try t.expectApproxEqAbs(inst.v[0].inc * 2.0, inst.v[1].inc, 1e-9);
+}
+
+test "dusk poly: vnorm is 1/sqrt(voices) - exact 1.0 at one voice" {
+    var data: [64]f32 = undefined;
+    harmonicFrame(64, &data, &.{1});
+    var bed = TestBed{};
+    bed.wire(testSet(&data, 64));
+    bed.slot.noteOn(70, 0);
+    try t.expectEqual(@as(f32, 1.0), bed.slot.pool[0].vnorm);
+    bed.bank[0].voices = 7;
+    bed.slot.noteOn(72, 0);
+    const inst = blk: {
+        for (&bed.slot.pool) |*i| {
+            if (i.held()) break :blk i;
+        }
+        unreachable;
+    };
+    try t.expectApproxEqAbs(1.0 / @sqrt(@as(f32, 7.0)), inst.vnorm, 1e-9);
 }

@@ -47,7 +47,10 @@ const duskm = @import("sid/dusk.zig"); // DUSK (XIV) — the K## bank lives here
 /// v8 (s97, XIV.d): a K## patch may carry `.amp_src` and a `.mod` block
 /// (4 LFOs, 4 DAHDSR envelopes, 8 routes — DUSK's own enums) — an older
 /// build would strip the whole matrix and render the patch inert.
-pub const VERSION = 8;
+/// v9 (s98, XIV.e): a K## patch may carry the VOICE GRID —
+/// `.voices`/`.interval`/`.detune`/`.strum_ms`/`.width`/`.phase` — an
+/// older build would collapse every chord to its root note.
+pub const VERSION = 9;
 
 /// The pattern editor's channel hop can be big, but not so big that one
 /// press crosses the whole song — 16 is two full duets' worth of columns.
@@ -182,6 +185,15 @@ const RawDuskPatch = struct {
     amp_src: duskm.AmpSrc = .adsr,
     /// v8 (XIV.d): the mod matrix, sparse — only what a hand has moved.
     mod: ?RawDuskMod = null,
+    /// v9 (XIV.e): THE VOICE GRID (§8's second half). Every default is
+    /// the runtime's own — absence carries a one-voice patch exactly,
+    /// which is every pre-e file.
+    voices: u8 = 1,
+    interval: [duskm.MAX_VOICES]i8 = @splat(0),
+    detune: [duskm.MAX_VOICES]i8 = duskm.DETUNE_LADDER,
+    strum_ms: u16 = 0,
+    width: u8 = duskm.WIDTH_DEFAULT,
+    phase: duskm.PhaseMode = .spread,
     /// v5 (XIV.b): the tables (+ FILTER since v7). Absent = all empty.
     tables: ?RawDuskTables = null,
 };
@@ -1316,6 +1328,22 @@ fn buildDuskBank(raw: *const Raw, a: std.mem.Allocator) Error![]const duskm.Patc
         // everything else here: a hand-written `.zon` can say anything
         p.amp_src = rp.amp_src;
         if (rp.mod) |md| loadDuskMod(md, p);
+        // v9 (XIV.e) — the voice grid, load-clamped onto the editor's
+        // own rails (a hand-written `.zon` can say anything)
+        p.voices = @intCast(std.math.clamp(
+            @as(i32, rp.voices),
+            1,
+            @as(i32, @intCast(duskm.MAX_VOICES)),
+        ));
+        for (rp.interval, 0..) |iv, k| p.interval[k] = @intCast(std.math.clamp(
+            @as(i32, iv),
+            -@as(i32, duskm.CHORD_MAX),
+            @as(i32, duskm.CHORD_MAX),
+        ));
+        p.detune = rp.detune;
+        p.strum_ms = @min(rp.strum_ms, duskm.STRUM_MAX_MS);
+        p.width = @min(rp.width, duskm.WIDTH_MAX);
+        p.phase = rp.phase;
         // v7 (XIV.c) — the SVF base, clamped onto the register rails
         // (res is the FULL BYTE since B14 — the u8 is its own rail)
         if (rp.filter) |f| {
@@ -2298,6 +2326,13 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
                 .envs = kenvs[n_kpatch][0..ne],
                 .routes = krts[n_kpatch][0..nr],
             },
+            // v9 (XIV.e) — the voice grid (defaults omit themselves)
+            .voices = p.voices,
+            .interval = p.interval,
+            .detune = p.detune,
+            .strum_ms = p.strum_ms,
+            .width = p.width,
+            .phase = p.phase,
             // v7 (XIV.c) — the filter base, only when a hand moved it
             .filter = if (std.meta.eql(p.filter, duskm.FilterBase{})) null else .{
                 .cutoff = p.filter.cutoff,
@@ -3123,7 +3158,7 @@ test "project: the DUSK tables and alias round-trip, and virgin tables write not
     const written = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
     defer gpa.free(written);
     // the virgin patch stays quiet about what nobody wrote
-    try std.testing.expect(std.mem.indexOf(u8, written, ".version = 8") != null);
+    try std.testing.expect(std.mem.indexOf(u8, written, ".version = 9") != null);
     try std.testing.expect(std.mem.indexOf(u8, written, "PLAIN") != null);
     const plain_at = std.mem.indexOf(u8, written, "PLAIN").?;
     const swept_at = std.mem.indexOf(u8, written, "SWEPT").?;
@@ -3305,6 +3340,75 @@ test "project: the DUSK mod matrix and amp_src round-trip (v8)" {
     defer q.deinit();
     try std.testing.expectEqual(@as(i16, 9600), q.dusk_bank[0].routes[0].amount); // the cents rail
     try std.testing.expectEqual(duskm.ModDest.none, q.dusk_bank[0].routes[7].dst); // idx 9 dropped
+}
+
+test "project: the DUSK voice grid round-trips (v9), a one-voice patch writes none" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try tmp.dir.realpath(".", &buf);
+    var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = try std.fmt.bufPrint(&pbuf, "{s}/kp.zon", .{dir});
+
+    var rig = sidrig.Rig.init();
+    try rig.setDusk(0, true);
+    var bank: [duskm.PATCHES]duskm.Patch = @splat(duskm.defaultPatch());
+    // K01: a name and nothing of the grid — no `.voices` line at all
+    bank[0].setName("ONEVOICE");
+    // K02: the whole grid dialed — a strummed wide minor7 chord
+    bank[1].setName("POLY");
+    bank[1].voices = 4;
+    bank[1].interval = .{ 0, 3, 7, 10, 0, 0, 0, 0 };
+    bank[1].detune = .{ 0, -5, 5, -11, 18, -27, 27, -36 };
+    bank[1].strum_ms = 35;
+    bank[1].width = 64;
+    bank[1].phase = .aligned;
+
+    try save(gpa, path, .{ .name = "kp", .it = "kp.it", .rig = rig, .dusk_bank = &bank });
+    const written = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
+    defer gpa.free(written);
+    // omit-when-virgin: the one-voice patch says nothing of the grid
+    const one_at = std.mem.indexOf(u8, written, "ONEVOICE").?;
+    const poly_at = std.mem.indexOf(u8, written, "POLY").?;
+    try std.testing.expect(std.mem.indexOf(u8, written[one_at..poly_at], ".voices") == null);
+    try std.testing.expect(std.mem.indexOf(u8, written[one_at..poly_at], ".width") == null);
+    try std.testing.expect(std.mem.indexOf(u8, written[poly_at..], ".voices = 4") != null);
+    try std.testing.expect(std.mem.indexOf(u8, written[poly_at..], ".phase = .aligned") != null);
+
+    var p = try load(gpa, path);
+    defer p.deinit();
+    try std.testing.expectEqual(@as(u8, 1), p.dusk_bank[0].voices);
+    const got = &p.dusk_bank[1];
+    try std.testing.expectEqual(@as(u8, 4), got.voices);
+    try std.testing.expectEqual(@as(i8, 10), got.interval[3]);
+    try std.testing.expectEqual(@as(i8, -11), got.detune[3]);
+    try std.testing.expectEqual(@as(u16, 35), got.strum_ms);
+    try std.testing.expectEqual(@as(u8, 64), got.width);
+    try std.testing.expectEqual(duskm.PhaseMode.aligned, got.phase);
+    // save -> load -> save is byte-identical
+    var p2buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path2 = try std.fmt.bufPrint(&p2buf, "{s}/kp2.zon", .{dir});
+    try save(gpa, path2, .{ .name = "kp", .it = "kp.it", .rig = p.rig, .dusk_bank = p.dusk_bank });
+    const w2 = try std.fs.cwd().readFileAlloc(gpa, path2, 1 << 20);
+    defer gpa.free(w2);
+    try std.testing.expectEqualStrings(written, w2);
+
+    // hand-authored garbage lands on the rails: voices clamps to 8,
+    // an interval to +-36, the strum to 500, the width to 64
+    try std.fs.cwd().writeFile(.{
+        .sub_path = path,
+        .data = ".{ .it = \"kp.it\", .dusk = .{ .slots = .{ .{ .slot = 1 } }, .patches = .{ " ++
+            ".{ .idx = 1, .voices = 99, .interval = .{ 90, -90, 0, 0, 0, 0, 0, 0 }, " ++
+            ".strum_ms = 9999, .width = 200 } } } }",
+    });
+    var q = try load(gpa, path);
+    defer q.deinit();
+    try std.testing.expectEqual(@as(u8, duskm.MAX_VOICES), q.dusk_bank[0].voices);
+    try std.testing.expectEqual(duskm.CHORD_MAX, q.dusk_bank[0].interval[0]);
+    try std.testing.expectEqual(-duskm.CHORD_MAX, q.dusk_bank[0].interval[1]);
+    try std.testing.expectEqual(duskm.STRUM_MAX_MS, q.dusk_bank[0].strum_ms);
+    try std.testing.expectEqual(duskm.WIDTH_MAX, q.dusk_bank[0].width);
 }
 
 // XIII.b — THE BANK. The same three laws one level down: a bank of
@@ -3841,15 +3945,17 @@ test "project: XIII.f — a too-new file refuses BY VERSION, whatever vocabulary
     // engine-version discipline: a future DUET bumps `.version` when
     // it writes vocabulary we cannot parse, and we refuse the file AS
     // a newer file, in words.
+    // (the version in the file is VERSION + 1, spelled out — bump it
+    // when VERSION moves, or this test rots into testing nothing)
     try std.testing.expectError(error.ProjectVersionTooNew, parseInline(gpa,
         \\.{
-        \\    .version = 9,
+        \\    .version = 10,
         \\    .it = "x.it",
         \\    .dust = .{ .patches = .{.{ .idx = 1, .amp_src = .env_from_the_future }} },
         \\}
     ));
     try std.testing.expect(std.mem.indexOf(u8, loadNote(), "newer DUET") != null);
-    try std.testing.expect(std.mem.indexOf(u8, loadNote(), "v9") != null);
+    try std.testing.expect(std.mem.indexOf(u8, loadNote(), "v10") != null);
 
     // vocabulary alone — the file that slips through without a bump —
     // still refuses, and the note NAMES the literal: never a shrug

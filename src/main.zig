@@ -12689,6 +12689,20 @@ fn openFxPicker(sess: *Session, st: *hud.State) bool {
         fxPickShow(st, kind, fxpick.itCur(kind, cell));
         return true;
     }
+    // XIV.e — a DUSK column CONSUMES the picker key with the reason
+    // (the s82 law: a key that falls through lands somewhere, and
+    // before this branch it landed in the SWM list's namespace). The
+    // FX dialect itself is THE DIALECT letter's; today the honest
+    // answer is what the columns already speak.
+    if (col_kind == .dusk) {
+        st.setStatus(switch (field) {
+            .vol => "a DUSK cell's volume IS velocity, 0-64 - route velocity in the K##'s MOD matrix (the accent)",
+            .ins => "a DUSK ins is a PATCH ADDRESS (K01-K20) - the patch is where its knobs live",
+            .note => "the DUSK note column plays notes - one cell is a whole CHORD when the patch's VOICES say so",
+            else => "a DUSK FX dialect (glide, sends) is still to come - notes, K## and velocity are the columns that play",
+        });
+        return true;
+    }
     const pick: fxpick.Kind = switch (field) {
         .fx, .param => .fx,
         .ins => fxpick.insKind(col_kind) orelse return false,
@@ -15659,6 +15673,7 @@ fn syncDuskToState(st: *hud.State, sess: *const Session) void {
         }
     }
     st.dusk_live = 0;
+    st.dusk_voices = 0;
     st.dusk_scan = @splat(null);
     st.dusk_res = @splat(.{});
     st.dusk_res_live = false;
@@ -15666,6 +15681,7 @@ fn syncDuskToState(st: *hud.State, sess: *const Session) void {
     const slot = st.dusk_slot;
     if (slot >= sidrig.MAX_DUSK or !rack.on[slot]) return;
     st.dusk_live = rack.slots[slot].live_pub.load(.monotonic);
+    st.dusk_voices = rack.slots[slot].voices_pub.load(.monotonic);
     // XIV.b — the TABLES face's playheads: where the NEWEST live note's
     // scanners stand (the Resolution-panel law, one bank over)
     for (0..duskm.TABLES) |i| {

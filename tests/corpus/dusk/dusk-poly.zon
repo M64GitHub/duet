@@ -1,0 +1,75 @@
+// XIV.e THE POLYPHONY — the letter's corpus file: four slots, one
+// voice-grid fact each, and nothing else dialed — every sound here is
+// the GRID's (no tables, no routes; dusk-mod.zon owns the matrix).
+//
+// K01 SUPERSAW: the poster — 7 voices on the default detune ladder
+// (DUST's .{0,-9,9} grown outward), width 64, spread phase: one cell
+// is the whole pad, and the two sides genuinely differ (the file's
+// side-energy is real where every pre-e corpus render measures ZERO).
+// K02 CHORD: a real chord from ONE CELL — voices 4, intervals
+// 0/3/7/10 (a minor 7th), width 24, no strum: stabs.
+// K03 STRUM: the rake — 6 voices voiced 0/7/12/16/19/24 (an open
+// guitar shape), strum 35 ms, width 48: the strings land left to
+// right, 175 ms across the field.
+// K04 PUNCH: phase ALIGNED, width 0 — five tight saws starting
+// coherent: the attack the spread deliberately avoids, kept
+// reachable on purpose; and width 0 stays EXACT dual-mono, which is
+// this file's own proof of the balance law's centre.
+//
+// The file is `.version = 9` on purpose: a pre-XIV.e build REFUSES it
+// with "written by a newer DUET (file v9, this build reads v8)" —
+// A40's gate, and the refusal IS this file's A/B.
+.{
+    .version = 9,
+    .name = "xiv.e dusk poly",
+    .it = "dusk-poly.it",
+    .dusk = .{
+        .slots = .{
+            .{ .slot = 1 },
+            .{ .slot = 2, .patch = 2 },
+            .{ .slot = 3, .patch = 3 },
+            .{ .slot = 4, .patch = 4 },
+        },
+        .patches = .{
+            .{
+                .idx = 1,
+                .name = "SUPERSAW",
+                .adsr = 0x2086,
+                .amp = 40,
+                .voices = 7,
+                .width = 64,
+            },
+            .{
+                .idx = 2,
+                .name = "CHORD",
+                .adsr = 0x0085,
+                .amp = 44,
+                .voices = 4,
+                .interval = .{ 0, 3, 7, 10, 0, 0, 0, 0 },
+                .detune = .{ 0, -4, 4, -7, 18, -27, 27, -36 },
+                .width = 24,
+            },
+            .{
+                .idx = 3,
+                .name = "STRUM",
+                .adsr = 0x1096,
+                .amp = 40,
+                .voices = 6,
+                .interval = .{ 0, 7, 12, 16, 19, 24, 0, 0 },
+                .detune = .{ 0, -3, 3, -5, 5, -8, 27, -36 },
+                .strum_ms = 35,
+                .width = 48,
+            },
+            .{
+                .idx = 4,
+                .name = "PUNCH",
+                .adsr = 0x0064,
+                .amp = 48,
+                .voices = 5,
+                .detune = .{ 0, -5, 5, -11, 11, -27, 27, -36 },
+                .width = 0,
+                .phase = .aligned,
+            },
+        },
+    },
+}

@@ -31,11 +31,14 @@
 //! sample for sample what it rendered before the strips existed. The
 //! knobs ride `dsp.Room.dusk[]`/`dusk_bal[]`/`dusk_send[]` and travel
 //! by GENERATION (the SidEngine's contract — no device stop for a
-//! fader). Until XIV.e's `width`, the source is DUAL-MONO (every voice
-//! sums to one lane, L = R), so the EQ and fader legally run MONO
-//! before the per-side balance gains — linear stages on identical
-//! sides are the stereo chain's own arithmetic at half the state; the
-//! letter that makes L differ from R moves them onto the pair.
+//! fader).
+//!
+//! XIV.e KEPT B11's PROMISE: `width` can make L differ from R, so the
+//! whole interior now runs on the PAIR — the slot renders two planar
+//! lanes, and DC / EQ / fader each carry per-side state. On dual-mono
+//! content (every one-voice patch) the two sides run the identical
+//! arithmetic on identical samples, so each lane IS the old mono
+//! lane's bytes — the transparency pin holds without a mode switch.
 //!
 //! BORN UNARMED. Nothing here allocates per note, renders or arrives
 //! until a slot is armed; a session with no slot on is byte-for-byte
@@ -64,7 +67,8 @@ pub const DuskRack = struct {
     /// the UI pushes notes into their rings — dust's contract, one
     /// synth over.
     slots: [MAX]dusk.Slot = @splat(.{}),
-    dc: [MAX]dusk.DcBlock = @splat(.{}),
+    /// XIV.e: one blocker per SIDE — the slot is a stereo pair now
+    dc: [MAX][2]dusk.DcBlock = @splat(@splat(.{})),
     on: [MAX]bool = @splat(false),
     /// Nothing renders until this is true — the SidEngine's own switch.
     enabled: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
@@ -97,9 +101,10 @@ pub const DuskRack = struct {
     fader_on: [MAX]bool = @splat(false),
     fader_tgt: [MAX]f32 = @splat(1.0),
     ramp: [MAX]dsp.GainRamp = @splat(.{}),
-    /// MONO while the source is dual-mono (see the header) — the same
-    /// legality the DUST strip has for its genuinely mono source.
-    eq: [MAX]dsp.Eq3 = @splat(.{}),
+    /// XIV.e — ON THE PAIR (B11's promise kept): one Eq3 per side,
+    /// both configured from the same knobs; identical sides run
+    /// identical arithmetic, which is the transparency pin's proof.
+    eq: [MAX][2]dsp.Eq3 = @splat(@splat(.{})),
     bal: [MAX]i8 = @splat(0),
     send_g: [MAX][dsp.fx.N_UNITS]f32 = @splat(@splat(0)),
     sending: [MAX]bool = @splat(false),
@@ -116,11 +121,15 @@ pub const DuskRack = struct {
     /// column VU and the coming strip meter. f32 bits; the UI swaps to 0.
     peak_pub: [MAX]std.atomic.Value(u32) = @splat(std.atomic.Value(u32).init(0)),
 
+    /// the slot's planar PAIR (XIV.e) — L and R lanes through the strip
     scratch: [4096]f32 = undefined,
+    scratch_r: [4096]f32 = undefined,
 
     pub fn init(sample_rate: u32, a: std.mem.Allocator) DuskRack {
         var r = DuskRack{ .sample_rate = sample_rate, .a = a };
-        for (&r.dc) |*d| d.config(sample_rate);
+        for (&r.dc) |*pair| {
+            for (pair) |*d| d.config(sample_rate);
+        }
         return r;
     }
 
@@ -146,7 +155,9 @@ pub const DuskRack = struct {
             self.fader_on[s] = r.dusk[s].fader.on;
             self.fader_tgt[s] = dsp.dbToLin(r.dusk[s].fader.db);
             if (!was_on and self.fader_on[s]) self.ramp[s].snap(self.fader_tgt[s]);
-            self.eq[s].config(self.sample_rate, &r.dusk[s].eq);
+            // both sides read the same knobs (XIV.e: the pair)
+            self.eq[s][0].config(self.sample_rate, &r.dusk[s].eq);
+            self.eq[s][1].config(self.sample_rate, &r.dusk[s].eq);
             self.bal[s] = r.dusk_bal[s];
             self.send_g[s] = dsp.fx.gainsOf(r.dusk_send[s], &r.fx);
             self.sending[s] = dsp.fx.anyGain(self.send_g[s]);
@@ -245,8 +256,10 @@ pub const DuskRack = struct {
             // fixed per slot, never from a clock: THE DETERMINISM LAW
             .seed = 0x5EED_D05C ^ (@as(u32, @intCast(slot)) *% 0x9E37_79B9),
         };
-        self.dc[slot].config(self.sample_rate);
-        self.dc[slot].reset();
+        for (&self.dc[slot]) |*d| {
+            d.config(self.sample_rate);
+            d.reset();
+        }
         self.on[slot] = true;
     }
 
@@ -259,7 +272,7 @@ pub const DuskRack = struct {
         self.env_pub[slot].store(0, .monotonic);
         // the strip's own memory goes with the pool: a re-armed slot
         // starts from its knobs, never from the last one's ring
-        self.eq[slot].resetState();
+        for (&self.eq[slot]) |*e| e.resetState();
         self.room_seen = std.math.maxInt(u32); // ... and re-reads them
     }
 
@@ -288,10 +301,10 @@ pub const DuskRack = struct {
         for (0..MAX) |s| {
             if (!self.on[s]) continue;
             self.slots[s].silence();
-            self.dc[s].reset();
+            for (&self.dc[s]) |*d| d.reset();
             // biquad ring state zeroes where its host resets (M17):
             // offline renders start deterministic, nothing rings across
-            self.eq[s].resetState();
+            for (&self.eq[s]) |*e| e.resetState();
         }
     }
 
@@ -309,13 +322,13 @@ pub const DuskRack = struct {
     }
 
     /// Add into an interleaved stereo f32 buffer — the player calls this
-    /// once per span. XIV.b+: each slot renders THROUGH ITS STRIP — DC,
-    /// EQ, fader (all in place on the mono lane, see the header), then
+    /// once per span. XIV.b+ built the strip; XIV.e moved its interior
+    /// ONTO THE PAIR (B11's promise: `width` can make L differ from R):
+    /// the slot renders two planar lanes, then DC, EQ and fader run per
+    /// side — identical arithmetic per side, so dual-mono content (every
+    /// one-voice patch) still renders the letter-a loop's bytes — then
     /// the balance gains at the add, with the placed stereo tapped into
-    /// the send buses when a send is dialed. Every stage bypassed +
-    /// balance centred is the letter-a loop, sample for sample: the
-    /// GAIN scale runs in its own pass but computes the very same
-    /// products the old add loop did.
+    /// the send buses when a send is dialed.
     pub fn render(self: *DuskRack, out: []f32, taps: dsp.fx.Taps) void {
         if (!self.enabled.load(.acquire)) return;
         const total = out.len / 2;
@@ -341,47 +354,58 @@ pub const DuskRack = struct {
             var peak: f32 = 0;
             while (done < total) {
                 const n: usize = @min(total - done, @as(usize, self.scratch.len));
-                const f = self.scratch[0..n];
-                @memset(f, 0);
-                self.slots[s].render(f);
-                self.dc[s].process(f);
+                const fl = self.scratch[0..n];
+                const fr = self.scratch_r[0..n];
+                @memset(fl, 0);
+                @memset(fr, 0);
+                self.slots[s].render(fl, fr);
+                self.dc[s][0].process(fl);
+                self.dc[s][1].process(fr);
                 // the mixer normalisation, in place — the strip stages
                 // below see the level the bus will
-                for (f) |*v| v.* *= GAIN;
-                // THE STRIP: EQ mono, then the fader ramped per frame.
-                // Every stage is born bypassed, and a bypassed one does
-                // not touch a sample.
-                if (self.eq[s].on) self.eq[s].processMono(f);
+                for (fl) |*v| v.* *= GAIN;
+                for (fr) |*v| v.* *= GAIN;
+                // THE STRIP on the pair: EQ per side (same knobs, own
+                // state), then the fader ramped per FRAME — one ramp,
+                // both lanes, or a dialed fader would tilt the image.
+                // Every stage is born bypassed and does not touch a
+                // sample while it is.
+                if (self.eq[s][0].on) {
+                    self.eq[s][0].processMono(fl);
+                    self.eq[s][1].processMono(fr);
+                }
                 if (self.fader_on[s]) {
                     const tgt = self.fader_tgt[s];
                     const ramp_frames: f32 =
                         @floatFromInt(@max(self.sample_rate / 1000, 1));
                     const d = (tgt - self.ramp[s].cur) / ramp_frames;
                     var fg = self.ramp[s].cur;
-                    for (f) |*v| {
+                    for (fl, fr) |*vl, *vr| {
                         if (fg != tgt) {
                             fg += d;
                             if ((d > 0 and fg > tgt) or (d < 0 and fg < tgt)) fg = tgt;
                         }
-                        v.* *= fg;
+                        vl.* *= fg;
+                        vr.* *= fg;
                     }
                     self.ramp[s].cur = fg;
                 }
                 // the meter is post-fader PRE-BALANCE: the strip you
-                // hear (the DUST strip's own rule, pre-pan there)
-                for (f) |v| peak = @max(peak, @abs(v));
+                // hear (the DUST strip's own rule, pre-pan there) —
+                // the pair's louder side
+                for (fl, fr) |vl, vr| peak = @max(peak, @max(@abs(vl), @abs(vr)));
                 const span = out[(done + 0) * 2 .. (done + n) * 2];
                 if (!muted) {
                     if (centred) {
                         // the letter-a loop, sample for sample
-                        for (f, 0..) |v, i| {
-                            span[i * 2] += v;
-                            span[i * 2 + 1] += v;
+                        for (fl, fr, 0..) |vl, vr, i| {
+                            span[i * 2] += vl;
+                            span[i * 2 + 1] += vr;
                         }
                     } else {
-                        for (f, 0..) |v, i| {
-                            span[i * 2] += v * g[0];
-                            span[i * 2 + 1] += v * g[1];
+                        for (fl, fr, 0..) |vl, vr, i| {
+                            span[i * 2] += vl * g[0];
+                            span[i * 2 + 1] += vr * g[1];
                         }
                     }
                 }
@@ -389,9 +413,9 @@ pub const DuskRack = struct {
                     // the placed stereo contribution, so the tap and the
                     // mix add read the same samples
                     const st = self.stmp[0 .. n * 2];
-                    for (f, 0..) |v, i| {
-                        st[i * 2] = v * g[0];
-                        st[i * 2 + 1] = v * g[1];
+                    for (fl, fr, 0..) |vl, vr, i| {
+                        st[i * 2] = vl * g[0];
+                        st[i * 2 + 1] = vr * g[1];
                     }
                     taps.sub(done, n).addStrip(st, self.send_g[s]);
                 }
@@ -518,4 +542,35 @@ test "duskrack: a rebuild resets the pools (no instance survives a set swap)" {
     try t.expect(rack.slots[0].anyLive());
     rack.buildSets(&bank, &.{}); // the stopped road's swap
     try t.expect(!rack.slots[0].anyLive());
+}
+
+test "duskrack: XIV.e - width reaches the BUS as real stereo, through the strip" {
+    var bank: [dusk.PATCHES]dusk.Patch = @splat(dusk.defaultPatch());
+    bank[0].voices = 2;
+    bank[0].detune = .{ 0, 9, 0, 0, 0, 0, 0, 0 };
+    bank[0].phase = .aligned;
+    bank[0].width = dusk.WIDTH_MAX;
+    var rack = DuskRack.init(44100, t.allocator);
+    defer rack.deinit();
+    // the strip fully dialed: EQ + fader run ON THE PAIR (B11 kept)
+    var room = dsp.Room{};
+    room.dusk[0].fader = .{ .on = true, .db = -3.0 };
+    room.dusk[0].eq = .{ .on = true, .lo_db = 2.0, .mid_db = 0, .hi_db = -2.0 };
+    var gen = std.atomic.Value(u32).init(1);
+    rack.wireRoom(&room, &gen);
+    rack.buildSets(&bank, &.{});
+    try rack.arm(0, &bank, 0);
+    rack.enabled.store(true, .release);
+    rack.slots[0].noteOn(70, 0);
+    var out: [512 * 2]f32 = @splat(0);
+    rack.render(&out, .{});
+    var differ = false;
+    var any: f32 = 0;
+    var i: usize = 0;
+    while (i < 512) : (i += 1) {
+        any = @max(any, @abs(out[i * 2]));
+        if (out[i * 2] != out[i * 2 + 1]) differ = true;
+    }
+    try t.expect(any > 0.001); // it sounds, through EQ + fader
+    try t.expect(differ); // and L is NOT R - the pair is real
 }
