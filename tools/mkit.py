@@ -384,7 +384,9 @@ def snare(length=5200, rate=8363, seed=0x5EED):
     return out
 
 
-def hat(length=1700, rate=8363, seed=0xC10):
+def hat(length=1700, rate=8363, seed=0xC10, decay=55):
+    """decay 55 = the closed tick; a small decay + a longer buffer is
+    the open hat (the acid demo rides both off one generator)."""
     rng = random.Random(seed)
     out, prev = [], 0.0
     for i in range(length):
@@ -392,7 +394,7 @@ def hat(length=1700, rate=8363, seed=0xC10):
         n = rng.random() * 2 - 1
         hp = n - prev  # cheap high-pass
         prev = n
-        out.append(int(95 * max(-1.0, min(1.0, hp)) * _env(t, 55)))
+        out.append(int(95 * max(-1.0, min(1.0, hp)) * _env(t, decay)))
     return out
 
 
@@ -721,6 +723,118 @@ def dusk_filter(path):
     p.set(28, DUSK5, note="===")
 
     s.orders = [0]
+    n = s.write(path)
+    print(f"wrote {path} ({n} bytes)")
+
+
+def acid_demo(path):
+    """THE ACID DEMO (s96, B14's victory lap): a real 303-style line on
+    DUSK1, riding a four-on-the-floor kit on the IT side — the duet in
+    one file, and the whole 303 idiom said in DUET's own words:
+
+    - the INS COLUMN is the 303's modifier lane: K01 AC1D is the
+      workhorse, K02 ACCENT (louder, brighter sweep, more drive), K03
+      SLIDE (a pitch table that starts -300 cents and glides in — the
+      up-slide), K04 OPEN (the square-ish lifted section), K05 SCREAM
+      (res $E8, the peak);
+    - the per-NOTE FILTER TABLE is the 303's envelope mod: a one-shot
+      cutoff decay parked on its last step, restarted by every note —
+      the squelch;
+    - the DELAY SEND is the classic dub echo (dotted-8th: rows2 3).
+
+    Four patterns at 140 BPM (a row is a 16th): INTRO (drums, then the
+    root pumping eighths), THE LINE (the full riff, accents + slides),
+    THE OPEN (K04 lift, open hats), THE PEAK (K05 scream, then the
+    floor drops out and the tails + delay die into true silence).
+
+    The `.zon` (tests/corpus/dusk/acid-demo.zon) is v7 and carries the
+    five patches + the delay wiring.
+
+    Play with:  duet tests/corpus/dusk/acid-demo.zon --play
+    """
+    s = Song("badda bam acid", speed=6, tempo=140)
+    k = s.add_sample("kick", kick())
+    sn = s.add_sample("snare", snare())
+    h = s.add_sample("hat", hat())
+    oh = s.add_sample("openhat", hat(length=6200, seed=0xC11, decay=9))
+    KICK, SNARE, HAT = 0, 1, 2
+    ACID = 40  # DUSK1's fixed home, 0-based
+
+    def four_floor(p, snares=True, ohats=False):
+        for r in range(0, 32, 4):
+            p.set(r, KICK, note="C-5", ins=k)
+        for r in range(0, 32, 2):
+            if ohats and r % 8 == 6:
+                p.set(r, HAT, note="C-6", ins=oh, vol=44)
+            else:
+                p.set(r, HAT, note="C-6", ins=h, vol=52 if r % 4 == 2 else 24)
+        if snares:
+            for r in (4, 12, 20, 28):
+                p.set(r, SNARE, note="C-5", ins=sn, vol=52)
+
+    # one riff, three wardrobes: (row, note, role) with role n=work,
+    # a=accent, s=slide, None=note-off
+    RIFF = [
+        (0, "A-2", "a"), (1, "A-2", "n"), (2, None, None), (3, "A-3", "n"),
+        (4, "A-2", "n"), (6, "C-3", "s"), (7, "A-2", "n"),
+        (8, "A-3", "a"), (9, None, None), (10, "G-2", "n"), (11, "A-2", "n"),
+        (12, "E-3", "s"), (13, None, None), (14, "D-3", "n"), (15, "C-3", "n"),
+        (16, "A-2", "a"), (17, "A-2", "n"), (18, None, None), (19, "A-3", "n"),
+        (20, "A-2", "n"), (21, "A-3", "n"), (22, None, None), (23, "G-2", "s"),
+        (24, "A-2", "a"), (25, None, None), (26, "C-3", "n"), (27, "A-3", "n"),
+        (28, "G-3", "a"), (29, "E-3", "n"), (30, "D-3", "s"), (31, "B-2", "n"),
+    ]
+
+    def riff(p, work, accent, slide):
+        ins_of = {"n": work, "a": accent, "s": slide}
+        for row, note, role in RIFF:
+            if note is None:
+                p.set(row, ACID, note="OFF")
+            else:
+                p.set(row, ACID, note=note, ins=ins_of[role])
+
+    # P0 — INTRO: the kit alone, then the root pumping eighths
+    p0 = s.pattern(rows=32)
+    four_floor(p0, snares=False)
+    for r in range(16, 32, 2):
+        p0.set(r, ACID, note="A-2", ins=1 if r == 16 else 0)
+        p0.set(r + 1, ACID, note="OFF")
+
+    # P1 — THE LINE
+    p1 = s.pattern(rows=32)
+    four_floor(p1)
+    riff(p1, work=1, accent=2, slide=3)
+
+    # P2 — THE OPEN: the square-ish lift, open hats breathing
+    p2 = s.pattern(rows=32)
+    four_floor(p2, ohats=True)
+    riff(p2, work=4, accent=2, slide=3)
+
+    # P3 — THE PEAK, then the drop: bar 1 screams, the rest lets the
+    # tails and the delay die (the corpus ends in true silence — a
+    # demo whose payoff is a tail needs empty rows under it, the s89
+    # GOTCHA)
+    p3 = s.pattern(rows=48)
+    for r in range(0, 16, 4):
+        p3.set(r, KICK, note="C-5", ins=k)
+    for r in range(0, 16, 2):
+        p3.set(r, HAT, note="C-6", ins=h, vol=52 if r % 4 == 2 else 24)
+    for r in (4, 12):
+        p3.set(r, SNARE, note="C-5", ins=sn, vol=52)
+    for row, note, role in RIFF:
+        if row >= 16:
+            break
+        if note is None:
+            p3.set(row, ACID, note="OFF")
+        else:
+            p3.set(row, ACID, note=note, ins={"n": 5, "a": 5, "s": 3}[role])
+    p3.set(16, KICK, note="C-5", ins=k)
+    p3.set(16, ACID, note="A-2", ins=5)
+    p3.set(18, ACID, note="A-3", ins=3)
+    p3.set(20, ACID, note="A-2", ins=1)
+    p3.set(22, ACID, note="OFF")
+
+    s.orders = [0, 1, 1, 2, 2, 3]
     n = s.write(path)
     print(f"wrote {path} ({n} bytes)")
 
@@ -1602,6 +1716,9 @@ def main():
         return
     if len(sys.argv) == 3 and sys.argv[1] == "dusk-filter":
         dusk_filter(sys.argv[2])
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "acid-demo":
+        acid_demo(sys.argv[2])
         return
     if len(sys.argv) == 3 and sys.argv[1] == "dust-topos":
         dust_topos(sys.argv[2])

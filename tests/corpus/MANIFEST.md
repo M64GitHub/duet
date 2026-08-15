@@ -480,6 +480,31 @@ pull — measure at 48 kHz, the render rate). Peak **0.541**, the last
 4 LSB. The A/B is the version gate a FOURTH time: `.version = 7`,
 refused by the s95 build in words.
 
+`acid-demo.it` + `acid-demo.zon` (s96, B14's victory lap — m64's
+ask: *"not just filter demo zon, but really ACID demo… a real 303
+style ACID pattern"*) are **THE ACID DEMO**: a 22-second 303-style
+track — DUSK1's line over a four-on-the-floor kit (mkit's
+kick/snare/hat + an open hat, the `hat(decay=)` knob) on the IT side,
+the duet in one file (`python3 tools/mkit.py acid-demo` writes the
+`.it`). The whole 303 idiom said in DUET's own words: **the ins
+column is the modifier lane** — K01 `AC1D` the workhorse, K02
+`ACCENT` (louder, brighter, drive 128, a 1.5×-wider sweep), K03
+`SLIDE` (a pitch table entering −300 cents and gliding in — B10's
+continue-guard parks it landed), K04 `OPEN` (morph 0.45, the
+square-ish lift), K05 `SCREAM` (res $E8, drive 140, the widest
+sweep); **the per-note FILTER TABLE is the envelope mod** (a
+one-shot cutoff decay parked on its last step, restarted by every
+note — measured: the 400–1600 Hz harmonic band falls ~4 dB across
+each note, the squelch); the DELAY send is the dotted-8th dub echo
+(`rows2 = 3`, fdbk 35, DUSK1 sending 22); the console balances the
+room (`it_sum` +9 dB, DUSK1 −4 dB — kick 0.221 / acid 0.274 stem
+peaks). Four patterns at 140 BPM (a row is a 16th), orders
+0,1,1,2,2,3: INTRO (the kit, then the root pumping eighths), THE
+LINE ×2, THE OPEN ×2 (open hats breathing), THE PEAK (bar one
+screams, then the floor drops and the tails + delay die). Peak
+**0.478**, ends exact-zero. `.version = 7` — the s95 build refuses
+it in words.
+
 ## swm/ — SID-Wizard modules, all four formats
 
 The SWM corpus is vendored from `../SID-Wizard-1.97-sources-examples`
