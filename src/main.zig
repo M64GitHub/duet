@@ -67,6 +67,8 @@ const wireHybrid = render.wireHybrid;
 const addSwmSids = render.addSwmSids;
 const exportedit = @import("ui/exportedit.zig");
 const exportview = @import("ui/exportview.zig");
+const bounceedit = @import("ui/bounceedit.zig");
+const bounceview = @import("ui/bounceview.zig");
 
 comptime {
     // rig.zig stays reSID-free, so it carries its own Model enum. The two
@@ -516,6 +518,8 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
     var render_fade: u32 = 0; // --fade N: cos^2 tail over the last N s
     var render_bare = false; // --bare: the honesty switch, headless
     var render_stems = false; // --stems: one wav per console strip
+    var bounce_block_arg: ?[]const u8 = null; // M39: --bounce-block spec
+    var bounce_tail_secs: f32 = 0; // M39: --tail ring-out seconds
     // --dust-trace (XIII.f): the write funnel's stream on disk, with its
     // attribution. A MODIFIER on --render (one job, both artifacts) and a
     // mode of its own without it (same job, the PCM into memory).
@@ -542,6 +546,8 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
     var start_fx_face: u8 = 0; // --page mixfx2: the FX + returns face
     var start_savereport = false; // --page savereport: VIII.5's popup up
     var export_state: exportedit.Phase = .setup; // --export-state twin
+    var start_bounce = false; // --page bounce: M39's popup twin
+    var bounce_state: bounceedit.Phase = .preview; // --bounce-state
     // --page fx / --fx-list: THE FX PICKER up over the grid. A popup a
     // key can reach needs a headless twin or it cannot be verified at
     // all (the --chan-view rule) — and s37's picker never had one.
@@ -652,6 +658,18 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             render_bare = true;
         } else if (std.mem.eql(u8, a, "--stems")) {
             render_stems = true;
+        } else if (std.mem.eql(u8, a, "--bounce-block")) {
+            // M39: scope --render to a block — the CLI twin of the ^B
+            // popup. Validated against the module in the .render arm.
+            if (i + 1 >= args.len)
+                return usageError("--bounce-block <P:R0-R1[:C0-C1]>");
+            bounce_block_arg = args[i + 1];
+            i += 1;
+        } else if (std.mem.eql(u8, a, "--tail")) {
+            if (i + 1 >= args.len) return usageError("--tail <seconds>");
+            bounce_tail_secs = std.fmt.parseFloat(f32, args[i + 1]) catch
+                return usageError("--tail <seconds>");
+            i += 1;
         } else if (std.mem.eql(u8, a, "--dust-trace")) {
             if (i + 1 >= args.len) return usageError("--dust-trace <out.trace>");
             dust_trace_path = args[i + 1];
@@ -677,6 +695,19 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 .setup
             else
                 return usageError("--export-state <setup|running|done>");
+            i += 1;
+        } else if (std.mem.eql(u8, a, "--bounce-state")) {
+            // M39's popup twin phase, for --page bounce dumps/shots
+            if (i + 1 >= args.len) return usageError("--bounce-state <running|preview|failed>");
+            const bsn = args[i + 1];
+            bounce_state = if (std.mem.eql(u8, bsn, "running"))
+                .running
+            else if (std.mem.eql(u8, bsn, "preview"))
+                .preview
+            else if (std.mem.eql(u8, bsn, "failed"))
+                .failed
+            else
+                return usageError("--bounce-state <running|preview|failed>");
             i += 1;
         } else if (std.mem.eql(u8, a, "--shot")) {
             if (i + 2 >= args.len) return usageError("--shot <frames> <out.png>");
@@ -952,6 +983,9 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 break :blk .pattern;
             } else if (std.mem.eql(u8, pg, "export")) blk: {
                 start_export = true; // THE BOUNCE popup over the pattern grid
+                break :blk .pattern;
+            } else if (std.mem.eql(u8, pg, "bounce")) blk: {
+                start_bounce = true; // M39's popup over the pattern grid
                 break :blk .pattern;
             } else if (std.mem.eql(u8, pg, "savereport")) blk: {
                 // VIII.5's boot twin, and it needs NO synthesis: the
@@ -1256,7 +1290,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
         keymap.default();
 
     switch (mode) {
-        .shot => |s| try runShot(allocator, s.frames, s.path, start_page, start_viz, start_bars, start_logo, start_col_view, start_ins_page, if (start_export) export_state else null),
+        .shot => |s| try runShot(allocator, s.frames, s.path, start_page, start_viz, start_bars, start_logo, start_col_view, start_ins_page, if (start_export) export_state else null, if (start_bounce) bounce_state else null),
         .audio_test => try runAudioTest(),
         .bench => try runBench(allocator),
         .dump => {
@@ -1483,7 +1517,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 try dumpSwi(inst, fname);
             }
         },
-        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, if (wavs_pending) wav_files.items else &.{}, start_page, start_viz, start_bars, sid_channels, sid_chan_count, sid_model orelse .mos8580, cli_rig, grid, start_help, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, export_state, start_fx, start_swi, start_smp, start_chords, start_tempo, start_seed, start_import, start_ins_page, start_dust_face, start_dusk_face, start_split, start_col_view, start_fx_face, &km),
+        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, if (wavs_pending) wav_files.items else &.{}, start_page, start_viz, start_bars, sid_channels, sid_chan_count, sid_model orelse .mos8580, cli_rig, grid, start_help, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, export_state, start_bounce, bounce_state, start_fx, start_swi, start_smp, start_chords, start_tempo, start_seed, start_import, start_ins_page, start_dust_face, start_dusk_face, start_split, start_col_view, start_fx_face, &km),
         .sid_test => |maybe_wav| try runSidTest(allocator, maybe_wav, sid_model orelse .mos6581, sid_quality orelse .interpolate),
         .dust_test => |maybe_wav| try runDustTest(allocator, maybe_wav, sid_quality orelse .interpolate),
         .dusk_test => |maybe_wav| try runDuskTest(allocator, maybe_wav),
@@ -1543,6 +1577,23 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             // has no chip to sample, so there is nothing to override.
             if (sid_quality) |q| {
                 if (spec.rig) |*r| r.quality = q;
+            }
+            // M39: --bounce-block scopes this render to a row strip +
+            // channel range. Masks are composed against the FINAL rig
+            // (after adoptFileChips/quality), so a chip the file armed
+            // is gated exactly like the popup would gate it.
+            if (bounce_block_arg) |barg| {
+                const m = module orelse return usageError(
+                    "--bounce-block needs an IT-side module (.it/.zon) - the IT transport is the clock");
+                const bb = parseBounceBlock(barg, m) catch return usageError(
+                    "--bounce-block <P:R0-R1[:C0-C1]> - pattern+rows hex, channels decimal 1-based");
+                var sc = render.bounceMasks(spec.rig, bb.lo, bb.hi);
+                sc.pattern = bb.pat;
+                sc.row0 = bb.r0;
+                sc.row1 = bb.r1;
+                sc.tail_frames = @intFromFloat(@max(0.0, bounce_tail_secs) *
+                    @as(f32, @floatFromInt(SAMPLE_RATE)));
+                spec.scope = sc;
             }
             if (mode == .dust_trace or mode == .dusk_trace) {
                 // trace only: the same job renders the same samples —
@@ -1681,14 +1732,14 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                     std.process.exit(1);
                 };
                 defer fe.deinit(allocator);
-                try runSession(gui_fe.GuiFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, export_state, start_fx, start_swi, start_smp, start_chords, start_tempo, start_seed, start_import, start_ins_page, start_dust_face, start_dusk_face, start_split, start_col_view, start_fx_face);
+                try runSession(gui_fe.GuiFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, export_state, start_bounce, bounce_state, start_fx, start_swi, start_smp, start_chords, start_tempo, start_seed, start_import, start_ins_page, start_dust_face, start_dusk_face, start_split, start_col_view, start_fx_face);
             } else {
                 var fe = term_fe.TermFrontend.init(allocator) catch |err| switch (err) {
                     error.TermTooSmall => return, // the message already printed
                     else => return err,
                 };
                 defer fe.deinit(allocator);
-                try runSession(term_fe.TermFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, export_state, start_fx, start_swi, start_smp, start_chords, start_tempo, start_seed, start_import, start_ins_page, start_dust_face, start_dusk_face, start_split, start_col_view, start_fx_face);
+                try runSession(term_fe.TermFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, export_state, start_bounce, bounce_state, start_fx, start_swi, start_smp, start_chords, start_tempo, start_seed, start_import, start_ins_page, start_dust_face, start_dusk_face, start_split, start_col_view, start_fx_face);
             }
         },
     }
@@ -2400,6 +2451,47 @@ fn runTraceCli(
     if (dusk_path) |tp| try ksink.finish(&job.spec, st, tp);
 }
 
+/// M39: the --bounce-block spec, parsed against the loaded module.
+/// Pattern + rows are HEX (the grid's own addresses, s48's law);
+/// channels are DECIMAL 1-based (the console's numbering); channels
+/// omitted = all 64. Rows are inclusive and clamp to the pattern's
+/// end; a backwards range is an error, never a silent swap.
+const BounceBlockArg = struct { pat: u16, r0: u16, r1: u16, lo: usize, hi: usize };
+
+fn parseBounceBlock(arg: []const u8, m: *const itf.Module) !BounceBlockArg {
+    var it = std.mem.splitScalar(u8, arg, ':');
+    const p_s = it.next() orelse return error.BadSpec;
+    const r_s = it.next() orelse return error.BadSpec;
+    const c_s = it.next();
+    if (it.next() != null) return error.BadSpec;
+    const pat = std.fmt.parseUnsigned(u16, p_s, 16) catch return error.BadSpec;
+    if (pat >= m.patterns.len) return error.BadSpec;
+    var rit = std.mem.splitScalar(u8, r_s, '-');
+    const r0s = rit.next() orelse return error.BadSpec;
+    const r1s = rit.next() orelse return error.BadSpec;
+    if (rit.next() != null) return error.BadSpec;
+    const r0 = std.fmt.parseUnsigned(u16, r0s, 16) catch return error.BadSpec;
+    var r1 = std.fmt.parseUnsigned(u16, r1s, 16) catch return error.BadSpec;
+    if (r1 < r0) return error.BadSpec;
+    const rows: u16 = @intCast(m.patterns[pat].rows);
+    if (r0 >= rows) return error.BadSpec;
+    if (r1 >= rows) r1 = rows - 1;
+    var lo: usize = 0;
+    var hi: usize = sidrig.MAX_CHANNELS - 1;
+    if (c_s) |cs| {
+        var cit = std.mem.splitScalar(u8, cs, '-');
+        const c0s = cit.next() orelse return error.BadSpec;
+        const c1s = cit.next() orelse return error.BadSpec;
+        if (cit.next() != null) return error.BadSpec;
+        const c0 = std.fmt.parseUnsigned(u8, c0s, 10) catch return error.BadSpec;
+        const c1 = std.fmt.parseUnsigned(u8, c1s, 10) catch return error.BadSpec;
+        if (c0 == 0 or c1 < c0 or c1 > sidrig.MAX_CHANNELS) return error.BadSpec;
+        lo = c0 - 1;
+        hi = c1 - 1;
+    }
+    return .{ .pat = pat, .r0 = r0, .r1 = r1, .lo = lo, .hi = hi };
+}
+
 /// "185" or "3:05" — the LENGTH flag's two spellings (M18).
 fn parseSeconds(s: []const u8) !u32 {
     if (std.mem.indexOfScalar(u8, s, ':')) |k| {
@@ -2837,6 +2929,511 @@ fn abortExport(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) voi
     st.exp.phase = .done;
 }
 
+// ---------------------------------------------- M39 THE BLOCK BOUNCE
+// ^B on the pattern page: render the mark to a preview buffer, SPACE
+// auditions it, [WRITE WAV] lands it beside the song, [WRITE P##] in
+// an IT sample slot. The render is export's own machinery scoped by
+// render.BlockScope; the popup auto-renders (open and every render
+// knob change), so there is never a stale preview to explain.
+
+const BounceRun = struct {
+    job: *render.Job,
+    est_frames: u64,
+    t0: i128,
+};
+
+/// The resting knobs — session-remembered (a .zon block is a rider).
+const BounceCfg = struct {
+    with_room: bool = true,
+    tail: bounceedit.Tail = .off,
+    format: wav.Format = .pcm16,
+    chans: bounceedit.Chans = .stereo,
+    loop: bool = false,
+};
+
+/// ^B with the pattern page up. Needs the IT-side transport (it is
+/// the block's clock); an SWM-only session bounces whole with ^E.
+/// No mark = the cursor's side, auto-marked (the ^P picker's rule).
+fn bounceOpen(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    rig: *swrig.SidRig,
+) void {
+    const m = sess.module orelse {
+        st.setStatus("BOUNCE: no IT-side transport here - an SWM-only session bounces whole with ^E");
+        return;
+    };
+    st.bounce_marked = false;
+    if (!st.sel.on) {
+        st.sel.markColumn(st.selGrid(), st.selCursor());
+        st.sel.markColumn(st.selGrid(), st.selCursor());
+        st.sel.pat = st.pattern_idx;
+        st.bounce_marked = true;
+    }
+    const g = st.selGrid();
+    const r = st.sel.rect(g) orelse {
+        st.setStatus("BOUNCE: no block - ALT+B marks one, ALT+D ladders one");
+        return;
+    };
+    // THE COLUMN MAP: the mark lives in view COLUMNS; the masks live
+    // in pattern CHANNELS (chanLo/chanHi are still columns — colChan
+    // is the one lawful crossing). An SW-track column has no channel:
+    // that block belongs to the SWM transport, which the IT clock
+    // cannot bounce.
+    const c_lo = st.colChan(r.chanLo()) orelse {
+        st.setStatus("BOUNCE: that block is the SWM side's - it bounces whole with ^E");
+        return;
+    };
+    const c_hi = st.colChan(r.chanHi()) orelse {
+        st.setStatus("BOUNCE: that block is the SWM side's - it bounces whole with ^E");
+        return;
+    };
+    const pat: u16 = @intCast(@min(st.sel.pat, m.patterns.len - 1));
+    const rows: u16 = @intCast(m.patterns[pat].rows);
+    const row0: u16 = @intCast(@min(r.row0, rows - 1));
+    const row1: u16 = @intCast(@min(r.row1, rows - 1));
+
+    // the default name: "<song>-p<pat>", the export anchor's stem
+    const name_src: []const u8 = if (sess.proj_path) |p|
+        std.fs.path.stem(p)
+    else if (sess.module_path) |p|
+        std.fs.path.stem(p)
+    else
+        "bounce";
+    var nbuf: [40]u8 = undefined;
+    const name = std.fmt.bufPrint(&nbuf, "{s}-p{x:0>2}", .{ name_src, pat }) catch "bounce";
+
+    var ctx = bounceedit.OpenCtx{
+        .name = name,
+        .pattern = pat,
+        .row0 = row0,
+        .row1 = row1,
+        .ch_lo = @intCast(c_lo),
+        .ch_hi = @intCast(c_hi),
+        // the mark's own dialect names the family — the wall law
+        // guarantees one kind per run, and a free-form rig can bind
+        // SD to ANY channel, so channel-number heuristics would lie
+        .fam = switch (g.kindOf(r.chanLo())) {
+            .it => .it,
+            .sd => .sd,
+            .syn => .syn,
+            .dusk => .dusk,
+        },
+        .has_module = true,
+        .first_blank = if (m.firstBlankSample()) |i| @intCast(i + 1) else 0,
+        .est_frames = @max(1, @as(u64, row1 - row0 + 1) * m.speed *
+            (@as(u64, SAMPLE_RATE) * 5) / (@as(u64, @max(m.tempo, 1)) * 2)),
+    };
+    for (m.samples, 0..) |*smp, i| {
+        if (i >= 255) break;
+        if (!smp.isBlank()) ctx.occ[i / 64] |= @as(u64, 1) << @intCast(i % 64);
+    }
+    st.bnc.open(ctx, .{
+        .with_room = sess.bounce_cfg.with_room,
+        .tail = sess.bounce_cfg.tail,
+        .format = sess.bounce_cfg.format,
+        .chans = sess.bounce_cfg.chans,
+        .loop = sess.bounce_cfg.loop,
+    });
+    bounceSyncSlotName(sess, st);
+    st.bounce_popup = true;
+    // the popup is a listening room: the band stops at the door
+    transportStop(rig, sess.player_inst, sess.sw_player, sess.dust, sess.dusk);
+    startBounceJob(allocator, sess, st);
+}
+
+/// Build and launch the scoped job — at open and at every render-knob
+/// change (ROOM/TAIL). The masks are the mark's; the saved sid_mute
+/// stays out entirely: a SELECTED channel always sounds (the mark is
+/// an explicit gesture), a non-selected one never does.
+fn startBounceJob(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) void {
+    const bs = &st.bnc;
+    bounceFreeRun(allocator, sess);
+    var sc = render.bounceMasks(sess.rig, bs.ctx.ch_lo, bs.ctx.ch_hi);
+    sc.pattern = bs.ctx.pattern;
+    sc.row0 = bs.ctx.row0;
+    sc.row1 = bs.ctx.row1;
+    sc.tail_frames = bs.tail.frames(SAMPLE_RATE);
+    const est = bs.ctx.est_frames;
+    // the belt behind the row law: 4x the row math + the tail, capped
+    // at the 10:00 safety cap every render carries
+    const cap: u64 = @min(
+        @max(est * 4, SAMPLE_RATE) + sc.tail_frames + SAMPLE_RATE,
+        @as(u64, 600) * SAMPLE_RATE + sc.tail_frames,
+    );
+    const spec = render.Spec{
+        .sample_rate = SAMPLE_RATE,
+        .sink = .mem,
+        .max_frames = cap,
+        .module = sess.module,
+        .swm = sess.sw_module,
+        .subtune = sess.subtune,
+        .pool = sess.swi_pool.insts,
+        .rig = sess.rig,
+        .model = sess.sid_model,
+        .sid_mute = 0, // the mark IS the mute law here
+        .room = if (bs.with_room) sess.room else .{},
+        .chords = sess.chords,
+        .dust_bank = sess.dust_bank,
+        .dusk_bank = sess.dusk_bank,
+        .scope = sc,
+    };
+    const br = allocator.create(BounceRun) catch {
+        bs.phase = .failed;
+        bs.setMessage("out of memory");
+        return;
+    };
+    br.* = .{ .job = undefined, .est_frames = est, .t0 = std.time.nanoTimestamp() };
+    br.job = render.Job.create(allocator, spec) catch |e| {
+        allocator.destroy(br);
+        bs.phase = .failed;
+        var ebuf: [48]u8 = undefined;
+        bs.setMessage(std.fmt.bufPrint(&ebuf, "{}", .{e}) catch "render failed");
+        return;
+    };
+    sess.bounce_run = br;
+    bs.phase = .running;
+    bs.run = .{};
+}
+
+fn bounceFreeRun(allocator: std.mem.Allocator, sess: *Session) void {
+    if (sess.bounce_run) |br| {
+        br.job.destroy();
+        allocator.destroy(br);
+        sess.bounce_run = null;
+    }
+}
+
+fn bounceFreeBufs(allocator: std.mem.Allocator, sess: *Session) void {
+    if (sess.bounce_pcm.len > 0) allocator.free(sess.bounce_pcm);
+    sess.bounce_pcm = &.{};
+    if (sess.bounce_f32.len > 0) allocator.free(sess.bounce_f32);
+    sess.bounce_f32 = &.{};
+}
+
+/// The job finished: keep the PCM both-faced (f32 verbatim, i16 by
+/// the wav writer's own conversion — so the popup's wav, the P##
+/// commit and a --bounce-block render of the same block are the same
+/// samples), downsample the wave for the popup, land in PREVIEW.
+fn bounceFinish(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    stats: render.Stats,
+) void {
+    const bs = &st.bnc;
+    const br = sess.bounce_run orelse return;
+    const mem = br.job.mem.items;
+    bounceFreeBufs(allocator, sess);
+    const f32buf = allocator.dupe(f32, mem) catch {
+        bounceFreeRun(allocator, sess);
+        bs.phase = .failed;
+        bs.setMessage("out of memory");
+        return;
+    };
+    const pcm = allocator.alloc(i16, mem.len) catch {
+        allocator.free(f32buf);
+        bounceFreeRun(allocator, sess);
+        bs.phase = .failed;
+        bs.setMessage("out of memory");
+        return;
+    };
+    for (mem, 0..) |s, i| {
+        const cl = std.math.clamp(s, -1.0, 1.0);
+        pcm[i] = @intFromFloat(cl * 32767.0);
+    }
+    sess.bounce_f32 = f32buf;
+    sess.bounce_pcm = pcm;
+    bounceFreeRun(allocator, sess);
+
+    bs.frames = stats.frames;
+    bs.peak = stats.peak;
+    bs.clips = stats.clips;
+    bs.wave_lo = @splat(0);
+    bs.wave_hi = @splat(0);
+    const frames = pcm.len / 2;
+    if (frames > 0) {
+        var raw_lo: [bounceedit.ENV_W]i32 = @splat(0);
+        var raw_hi: [bounceedit.ENV_W]i32 = @splat(0);
+        var mx: i32 = 0;
+        for (0..bounceedit.ENV_W) |i| {
+            const a = i * frames / bounceedit.ENV_W;
+            const b = @max((i + 1) * frames / bounceedit.ENV_W, a + 1);
+            var lo: i32 = 0;
+            var hi: i32 = 0;
+            var f = a;
+            while (f < @min(b, frames)) : (f += 1) {
+                const mono = (@as(i32, pcm[f * 2]) + pcm[f * 2 + 1]) >> 1;
+                if (mono < lo) lo = mono;
+                if (mono > hi) hi = mono;
+            }
+            raw_lo[i] = lo;
+            raw_hi[i] = hi;
+            mx = @max(mx, @max(hi, -lo));
+        }
+        // the drawn wave is DISPLAY-normalized to its own peak — a
+        // quiet block still draws a shape in six pixels of height; the
+        // PEAK dB number beside it keeps the truth
+        if (mx > 0) {
+            for (0..bounceedit.ENV_W) |i| {
+                bs.wave_lo[i] = @intCast(@divTrunc(raw_lo[i] * 127, mx));
+                bs.wave_hi[i] = @intCast(@divTrunc(raw_hi[i] * 127, mx));
+            }
+        }
+    }
+    bs.phase = .preview;
+}
+
+/// ESC / CLOSE: the buffers die, the knobs are remembered, an
+/// auto-mark is taken away again (the ^P picker's rule).
+fn bounceClose(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) void {
+    bounceFreeRun(allocator, sess);
+    bounceFreeBufs(allocator, sess);
+    sess.bounce_cfg = .{
+        .with_room = st.bnc.with_room,
+        .tail = st.bnc.tail,
+        .format = st.bnc.format,
+        .chans = st.bnc.chans,
+        .loop = st.bnc.loop,
+    };
+    if (st.bounce_marked) {
+        st.sel.clear();
+        st.bounce_marked = false;
+    }
+    st.bounce_popup = false;
+}
+
+/// The SLOT chip's one mirror: the occupant's name (the module's own
+/// fact, refreshed at the verb — the s103 mirror rule).
+fn bounceSyncSlotName(sess: *Session, st: *hud.State) void {
+    const bs = &st.bnc;
+    bs.slot_name_len = 0;
+    const m = sess.module orelse return;
+    if (bs.slot == 0 or bs.slot > m.samples.len) return;
+    const smp = &m.samples[bs.slot - 1];
+    const nm = std.mem.trim(u8, smp.name, " ");
+    bs.setSlotName(if (nm.len > 0) nm else "(unnamed)");
+}
+
+/// SPACE: the preview through the player's own audition road — a COPY
+/// (the buffer dies with the popup; a copy is right when the source
+/// is mortal), played at C-5 so 48 k PCM runs at true speed.
+fn bounceAudition(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    aud: *Audition,
+    jam_hold: *[96]u64,
+) void {
+    if (sess.bounce_pcm.len == 0) return;
+    const p = sess.player_inst orelse {
+        st.setStatus("AUDITION: no IT player in this session");
+        return;
+    };
+    const slot = auditionPcmSlot(p, aud) orelse {
+        st.setStatus("AUDITION: preview voices busy - try again");
+        return;
+    };
+    const cap = @as(usize, SAMPLE_RATE) * AUDITION_MAX_SECS * 2;
+    const src = if (sess.bounce_pcm.len > cap) sess.bounce_pcm[0..cap] else sess.bounce_pcm;
+    const data = allocator.dupe(i16, src) catch {
+        st.setStatus("AUDITION: out of memory");
+        return;
+    };
+    auditionPcmPlay(allocator, st, aud, jam_hold, p, slot, data, SAMPLE_RATE, 2, "the bounce", patedit.pianoNote(5, 0));
+}
+
+/// [WRITE WAV]: beside the song, never overwrites (the export
+/// recipe); PCM16 from the i16 face, FLOAT32 from the f32 twin.
+fn bounceWriteWav(sess: *Session, st: *hud.State) void {
+    const bs = &st.bnc;
+    if (sess.bounce_pcm.len == 0) return;
+    var buf: [96]u8 = undefined;
+    const anchor: ?[]const u8 = sess.proj_path orelse sess.module_path orelse sess.swm_path;
+    const dir: []const u8 = if (anchor) |a| (std.fs.path.dirname(a) orelse ".") else ".";
+    var nbuf: [1024]u8 = undefined;
+    const want = std.fmt.bufPrint(&nbuf, "{s}/{s}.wav", .{
+        dir, std.mem.trim(u8, bs.nameSlice(), " "),
+    }) catch {
+        bs.setMessage("the path is too long");
+        return;
+    };
+    var ubuf: [1024]u8 = undefined;
+    const path = render.uniquePath(&ubuf, want) catch {
+        bs.setMessage("could not name the file");
+        return;
+    };
+    var w = wav.streamBegin(path, SAMPLE_RATE, bs.format, 2) catch {
+        bs.setMessage("could not open the file");
+        return;
+    };
+    const ok = blk: {
+        switch (bs.format) {
+            .pcm16 => w.appendRaw16(sess.bounce_pcm) catch break :blk false,
+            .float32 => w.append(sess.bounce_f32) catch break :blk false,
+        }
+        w.finish() catch break :blk false;
+        break :blk true;
+    };
+    if (!ok) {
+        w.discard();
+        std.fs.cwd().deleteFile(path) catch {};
+        bs.setMessage("write error - nothing was written");
+        return;
+    }
+    const secs = @as(f64, @floatFromInt(bs.frames)) / @as(f64, @floatFromInt(SAMPLE_RATE));
+    const line = std.fmt.bufPrint(&buf, "WROTE {s}  ({d:.2}s {s})", .{
+        std.fs.path.basename(path),
+        secs,
+        switch (bs.format) {
+            .pcm16 => @as([]const u8, "PCM16"),
+            .float32 => "FLOAT32",
+        },
+    }) catch "WROTE the wav";
+    bs.setMessage(line);
+    st.setStatus(line);
+}
+
+/// [WRITE P##]: the device-stopped liturgy, then an appendSampleAt
+/// BIRTH — c5speed 48000, 16-bit, stereo or the MONO fold, the LOOP
+/// knob's whole-length loop. The confirm dance already happened in
+/// the reducer; stale per-slot undo dies with the occupant.
+fn bounceWriteSlot(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    engine: *sid_eng.SidEngine,
+    rig: *swrig.SidRig,
+    sid_ok: bool,
+    audio_ok: *bool,
+) void {
+    const bs = &st.bnc;
+    const m = sess.module orelse return;
+    if (bs.slot == 0 or sess.bounce_pcm.len == 0) return;
+    var buf: [128]u8 = undefined;
+
+    var frames: []const i16 = sess.bounce_pcm;
+    var channels: u8 = 2;
+    var mono: []i16 = &.{};
+    defer if (mono.len > 0) allocator.free(mono);
+    if (bs.chans == .mono) {
+        mono = allocator.alloc(i16, sess.bounce_pcm.len / 2) catch {
+            bs.setMessage("out of memory");
+            return;
+        };
+        for (mono, 0..) |*s, i| {
+            const v = (@as(i32, sess.bounce_pcm[i * 2]) + sess.bounce_pcm[i * 2 + 1]) >> 1;
+            s.* = @intCast(v);
+        }
+        frames = mono;
+        channels = 1;
+    }
+    const nm = std.mem.trim(u8, bs.nameSlice(), " ");
+    var fnbuf: [32]u8 = undefined;
+    const fname = std.fmt.bufPrint(&fnbuf, "{s}.wav", .{nm[0..@min(nm.len, 27)]}) catch "bounce.wav";
+
+    transportStop(rig, sess.player_inst, sess.sw_player, sess.dust, sess.dusk);
+    if (audio_ok.*) audio.stop();
+    teardownGraph(allocator, sess, engine, rig, sid_ok);
+    const n = m.appendSampleAt(bs.slot - 1, nm, fname, SAMPLE_RATE, channels, frames) catch 0;
+    if (n != 0 and bs.loop) {
+        m.samples[n - 1].flags.loop = true;
+        m.samples[n - 1].loop_begin = 0;
+        m.samples[n - 1].loop_end = m.samples[n - 1].length;
+    }
+    buildGraph(allocator, sess, engine, rig, sid_ok) catch {
+        teardownGraph(allocator, sess, engine, rig, sid_ok);
+    };
+    if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
+        audio_ok.* = false;
+    };
+    st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
+    if (n == 0) {
+        bs.setMessage("the write failed - the slot is unchanged");
+        return;
+    }
+    // the displaced occupant's per-slot undo is history now
+    sess.undo.clearScope(.{ .sample = @intCast(n - 1) });
+    sess.dirty = true;
+    st.dirty = true;
+    const ni: usize = n - 1;
+    bs.ctx.occ[ni / 64] |= @as(u64, 1) << @intCast(ni % 64);
+    bounceSyncSlotName(sess, st);
+    const secs = @as(f64, @floatFromInt(bs.frames)) / @as(f64, @floatFromInt(SAMPLE_RATE));
+    const line = std.fmt.bufPrint(&buf, "P{X:0>2} <- BOUNCE p{x:0>2} r{x:0>2}-{x:0>2}  ({d:.2}s {s}{s}){s}", .{
+        n,
+        bs.ctx.pattern,
+        bs.ctx.row0,
+        bs.ctx.row1,
+        secs,
+        @as([]const u8, if (channels == 2) "stereo" else "mono"),
+        @as([]const u8, if (bs.loop) ", looped" else ""),
+        @as([]const u8, if (m.flags.instruments) " - +I## wires an instrument" else ""),
+    }) catch "P## <- BOUNCE";
+    bs.setMessage(line);
+    st.setStatus(line);
+}
+
+/// The synthesized faces for --dump-screen/--shot (the exportTwinPhase
+/// precedent): deterministic numbers, a shaped wave.
+fn bounceTwinPhase(st: *hud.State, phase: bounceedit.Phase) void {
+    const bs = &st.bnc;
+    switch (phase) {
+        .running => {
+            bs.phase = .running;
+            bs.run.frames = bs.ctx.est_frames * 38 / 100;
+            bs.run.xrt = 41.5;
+            for (0..bounceedit.ENV_W) |i| {
+                if (i * 100 < 38 * bounceedit.ENV_W)
+                    bs.run.env[i] = @intCast(40 + (i * 53) % 180);
+            }
+        },
+        .preview => {
+            bs.phase = .preview;
+            bs.frames = bs.ctx.est_frames;
+            bs.peak = 0.63;
+            bs.clips = 0;
+            for (0..bounceedit.ENV_W) |i| {
+                const ph = @as(f32, @floatFromInt(i)) / bounceedit.ENV_W;
+                const a = @sin(ph * 6.28318) * (0.9 - 0.5 * ph);
+                bs.wave_hi[i] = @intFromFloat(@max(a, 0.08) * 110.0);
+                bs.wave_lo[i] = @intFromFloat(@min(-a, -0.08) * 110.0);
+            }
+        },
+        .failed => {
+            bs.phase = .failed;
+            bs.setMessage("OutOfMemory");
+        },
+    }
+}
+
+/// The twins' OPEN: a synthesized block (pattern 0, rows 0-F, the
+/// first four channels) over whatever module is loaded — no job runs.
+fn bounceTwinOpen(st: *hud.State, m: ?*const itf.Module) void {
+    var ctx = bounceedit.OpenCtx{
+        .name = "bounce-p00",
+        .pattern = 0,
+        .row0 = 0,
+        .row1 = 15,
+        .ch_lo = 0,
+        .ch_hi = 3,
+        .fam = .it,
+        .has_module = m != null,
+        .first_blank = 0,
+        .est_frames = 92_160,
+    };
+    if (m) |mm| {
+        ctx.first_blank = if (mm.firstBlankSample()) |i| @intCast(i + 1) else 0;
+        for (mm.samples, 0..) |*smp, i| {
+            if (i >= 255) break;
+            if (!smp.isBlank()) ctx.occ[i / 64] |= @as(u64, 1) << @intCast(i % 64);
+        }
+    }
+    st.bnc.open(ctx, .{});
+    st.bounce_popup = true;
+}
+
 /// Dump the transport's raw register writes (6-byte records:
 /// u32le player-call number, u8 reg, u8 val) for oracle replay through
 /// cRSID's SID (tools/regplay.c) — same-emulator A/B isolation.
@@ -3025,6 +3622,12 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\  --fade <n>           cos^2 fade over the render's last n seconds
         \\  --bare               the honesty switch: no room, no saved SID mutes
         \\  --stems              also bounce every console strip -> <out>-stems/
+        \\  --bounce-block <P:R0-R1[:C0-C1]>  scope --render to a block (M39):
+        \\                       pattern+rows HEX (the grid's addresses), channels
+        \\                       DECIMAL 1-based (the console's), all when omitted.
+        \\                       Unselected channels are silent by the mute law.
+        \\  --tail <secs>        with --bounce-block: === sweep at the strip's edge,
+        \\                       then this much release/room ring-out (0 = exact cut)
         \\  --swm-trace <out>    dump the SWM SID-register stream
         \\  --dust-trace <out>   DUST's register stream, source-attributed
         \\  --dusk-trace <out>   DUSK's note-engine event stream, source-attributed
@@ -3038,6 +3641,7 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\                       (bare/wav/swi args = one-command project creation)
         \\  --shot <n> <o.png>   render pixel/glow frame n to PNG
         \\  --dump-screen        print the full UI text layer
+        \\  --bounce-state <s>   with --page bounce: running|preview|failed
         \\  --dump               print .it header / samples / instruments
         \\  --dump-pat <n>       print pattern n as text
         \\  --swi-dump           print parsed .swi headers + tables
@@ -3063,6 +3667,7 @@ fn runShot(
     col_view: hud.ColView,
     iti_page: ?insedit.SubPage,
     export_phase: ?exportedit.Phase,
+    bounce_phase: ?bounceedit.Phase,
 ) !void {
     const frame = try movy.Frame.init(allocator, 120, 80);
     defer frame.deinit();
@@ -3075,6 +3680,11 @@ fn runShot(
         st.exp.open(.{ .name = "moog", .est_secs = 204 });
         st.export_popup = true;
         exportTwinPhase(&st, ph);
+    }
+    if (bounce_phase) |ph| {
+        // M39's shot twin: the wave face over a synthesized block
+        bounceTwinOpen(&st, null);
+        bounceTwinPhase(&st, ph);
     }
     st.col_view = col_view; // the pattern glow spans the columns' width
     st.setPage(page);
@@ -3102,6 +3712,7 @@ fn runShot(
             frame.beginFrame();
             hud.drawPixels(frame, &st);
             exportview.drawPixels(frame, &st);
+            bounceview.drawPixels(frame, &st);
             frame.composite();
         }
     } else if (page == .visualizer) {
@@ -3276,6 +3887,7 @@ fn runShot(
             mixerview.drawPixels(frame, &st);
             fxview.drawPixels(frame, &st);
             exportview.drawPixels(frame, &st);
+            bounceview.drawPixels(frame, &st);
             frame.composite();
         }
     } else if (page == .instruments) {
@@ -3425,6 +4037,8 @@ fn runDumpScreen(
     export_popup: bool,
     save_popup: bool,
     export_phase: exportedit.Phase,
+    bounce_popup: bool,
+    bounce_phase: bounceedit.Phase,
     fx_list: ?fxpick.Kind,
     swi_edit: bool,
     smp_edit: bool,
@@ -3501,6 +4115,12 @@ fn runDumpScreen(
         st.exp.open(.{ .name = nm, .est_secs = est, .swm_only = module == null });
         st.export_popup = true;
         exportTwinPhase(&st, export_phase);
+    }
+    // M39's boot twin: a synthesized block over the loaded module —
+    // no job runs, bounceTwinPhase fabricates the face
+    if (bounce_popup) {
+        bounceTwinOpen(&st, module);
+        bounceTwinPhase(&st, bounce_phase);
     }
     // VIII.5's boot twin — and the one popup that needs NO synthesis:
     // the report is a pure function of what is loaded, so this is
@@ -3701,6 +4321,7 @@ fn drawPage(canvas: *canvas_mod.TextCanvas, st: *hud.State, km: *const keymap.Ke
     if (st.seed_popup) insview.drawSeedPopup(canvas, st);
     if (st.help_open) helpview.draw(canvas, st, km);
     if (st.export_popup) exportview.draw(canvas, st);
+    if (st.bounce_popup) bounceview.draw(canvas, st);
     // VIII.5: last, because it arrives AFTER a save — whatever was on
     // screen when ^S landed is what it should sit on top of
     if (st.save_popup) hud.drawSaveReportPopup(canvas, st);
@@ -5367,6 +5988,7 @@ fn opsRun(
     allocator: std.mem.Allocator,
     sess: *Session,
     st: *hud.State,
+    rig: *swrig.SidRig,
     op: opspick.Op,
 ) void {
     switch (op) {
@@ -5393,6 +6015,7 @@ fn opsRun(
         .reverse => _ = blockShapeOp(sess, st, .reverse),
         .roll_up => _ = blockShapeOp(sess, st, .roll_up),
         .roll_down => _ = blockShapeOp(sess, st, .roll_down),
+        .bounce => bounceOpen(allocator, sess, st, rig),
     }
 }
 
@@ -5403,6 +6026,7 @@ fn opsKey(
     allocator: std.mem.Allocator,
     sess: *Session,
     st: *hud.State,
+    rig: *swrig.SidRig,
     k: anytype,
 ) bool {
     if (!st.ops_popup) return false;
@@ -5419,7 +6043,7 @@ fn opsKey(
         .Enter => {
             const sel = st.ops.selected() orelse return true;
             opsClose(st, false);
-            opsRun(allocator, sess, st, sel.op);
+            opsRun(allocator, sess, st, rig, sel.op);
         },
         .Char => if (k.sequence.len == 1) st.ops.type_(k.sequence[0]),
         else => {},
@@ -13400,6 +14024,18 @@ const Session = struct {
     /// rendered are the ones worth keeping). The chan_hop class:
     /// saved, dirties, no undo scope.
     export_cfg: project.ExportCfg = .{},
+    /// M39 THE BLOCK BOUNCE in flight: the scoped job, stepped in the
+    /// same frame-loop engine room as export_run (never both — the
+    /// popups are mutually modal).
+    bounce_run: ?*BounceRun = null,
+    /// The block bounce's preview: interleaved-stereo PCM at 48 k —
+    /// the i16 face auditions and commits, the f32 twin writes
+    /// FLOAT32 wavs. Freed when the popup closes.
+    bounce_pcm: []i16 = &.{},
+    bounce_f32: []f32 = &.{},
+    /// The block bounce's resting knobs — session-remembered (RAM
+    /// only; a .zon block is a rider).
+    bounce_cfg: BounceCfg = .{},
     /// THE LIVE RIG: one driver + write sink per active chip (session 17;
     /// was a single ?*HybridSid). Empty = pure IT or an SWM session.
     live: LiveRig = .{},
@@ -14232,7 +14868,7 @@ fn auditionTry(
     const cap = @as(usize, pcm.rate) * AUDITION_MAX_SECS * pcm.channels;
     if (data.len > cap) data = allocator.realloc(data, cap) catch data[0..cap];
 
-    auditionPcmPlay(allocator, st, aud, jam_hold, p, slot, data, pcm.rate, pcm.channels, base);
+    auditionPcmPlay(allocator, st, aud, jam_hold, p, slot, data, pcm.rate, pcm.channels, base, patedit.pianoNote(st.jam_octave, 0));
 }
 
 /// The preview slot handshake every PCM audition shares: stop whatever
@@ -14265,9 +14901,12 @@ fn auditionPcmPlay(
     rate: u32,
     channels: u8,
     label: []const u8,
+    /// the note the preview plays at: the dialogs pass the jam
+    /// octave's C ("what pressing z would play"); the block bounce
+    /// passes C-5, the c5speed identity, so the preview runs 1:1
+    it_note: u8,
 ) void {
     var buf: [128]u8 = undefined;
-    const it_note = patedit.pianoNote(st.jam_octave, 0); // C at the jam octave
     const swn = swhy.mapNote(it_note);
     var nb: [3]u8 = undefined;
     const note_name = itf.noteText(it_note, &nb);
@@ -14318,7 +14957,7 @@ fn auditionPcmPreview(
         st.setStatus("AUDITION: out of memory");
         return;
     };
-    auditionPcmPlay(allocator, st, aud, jam_hold, p, slot, data, smp.c5speed, smp.channels, label);
+    auditionPcmPlay(allocator, st, aud, jam_hold, p, slot, data, smp.c5speed, smp.channels, label, patedit.pianoNote(st.jam_octave, 0));
 }
 
 /// Leaving the dialog releases the audition's gate — a SID pad would
@@ -18072,6 +18711,8 @@ fn runSession(
     start_export: bool,
     start_savereport: bool,
     export_state: exportedit.Phase,
+    start_bounce: bool,
+    bounce_state: bounceedit.Phase,
     start_fx: ?fxpick.Kind,
     start_swi: bool,
     start_smp: bool,
@@ -18188,6 +18829,12 @@ fn runSession(
         openExportPopup(sess, &st);
         exportTwinPhase(&st, export_state);
     }
+    // M39's twin (--page bounce): the synthesized face — ptydrive
+    // drives the REAL popup with real keys (alt+b, ^b) instead
+    if (start_bounce) {
+        bounceTwinOpen(&st, sess.module);
+        bounceTwinPhase(&st, bounce_state);
+    }
     // VIII.5: the report a save of THIS file would have put up — the
     // interactive twin of `--dump-screen --page savereport`, so ptydrive
     // can drive CLEAR ALL without saving anything first
@@ -18249,6 +18896,10 @@ fn runSession(
     // outlives every graph rebuild — it belongs to the UI, not a player)
     var aud = Audition{};
     defer aud.deinit(allocator);
+    // M39: a bounce in flight or a preview held at quit dies with the
+    // session (the run first — its job owns the bigger graph)
+    defer bounceFreeBufs(allocator, sess);
+    defer bounceFreeRun(allocator, sess);
     if (start_open) dlg.openFor(.any, sessFileMode(sess), &cfg);
 
     // a tracker loads stopped; --play restores the player behavior
@@ -18553,6 +19204,32 @@ fn runSession(
                         }
                         continue;
                     }
+                    // THE BLOCK BOUNCE popup (M39): the same modal law.
+                    // Repeats flow only into SLOT (walking 255 slots is
+                    // a cursor move); the small rings are decisions.
+                    if (st.bounce_popup) {
+                        if (k.event == .Release) continue;
+                        if (k.event != .Press and st.bnc.phase == .preview and
+                            st.bnc.form.focused().kind == .cycle and
+                            @as(bounceedit.Wid, @enumFromInt(st.bnc.form.focused().id)) != .slot)
+                            continue;
+                        if (movyToFormKey(k)) |fk| {
+                            const fr: u32 = @truncate(st.frame_no);
+                            if (st.bnc.key(fk, fr)) |eff| switch (eff) {
+                                .close => bounceClose(allocator, sess, &st),
+                                .rerender => startBounceJob(allocator, sess, &st),
+                                .audition => bounceAudition(allocator, sess, &st, &aud, &jam_hold),
+                                .write_wav => bounceWriteWav(sess, &st),
+                                .write_slot => {
+                                    bounceWriteSlot(allocator, sess, &st, engine, rig, sid_ok, &audio_ok);
+                                    player_inst = sess.player_inst;
+                                    sw_player = sess.sw_player;
+                                },
+                            };
+                            bounceSyncSlotName(sess, &st);
+                        }
+                        continue;
+                    }
                     // the help popup swallows input; help key / ESC close
                     if (st.help_open) {
                         if (k.type == .Escape or k.type == .CtrlC) {
@@ -18742,7 +19419,7 @@ fn runSession(
                     // it takes the WHOLE keyboard, which is what lets it
                     // spend bare letters on a filter while the grid
                     // underneath keeps every letter it owns
-                    if (opsKey(allocator, sess, &st, k)) continue;
+                    if (opsKey(allocator, sess, &st, rig, k)) continue;
                     // ... and its twin on the SWM song face (s72)
                     if (seqPickKey(sess, &st, k)) continue;
                     // pattern-length popup (modal): digit entry, ENTER
@@ -19557,7 +20234,14 @@ fn runSession(
                                 sw_player = sess.sw_player;
                             },
                             .export_audio => openExportPopup(sess, &st),
-                            .export_sample => exportSampleWav(sess, &st),
+                            // ^B is one action, two targets (the ^P
+                            // precedent): the pattern page bounces the
+                            // BLOCK (M39), every other page the
+                            // selected P## as a wav
+                            .export_sample => if (st.page() == .pattern)
+                                bounceOpen(allocator, sess, &st, rig)
+                            else
+                                exportSampleWav(sess, &st),
                             // the four ALT-arrow actions are dispatched
                             // ahead of the nav switch (the flag would
                             // otherwise be eaten as a plain arrow), but
@@ -20064,6 +20748,53 @@ fn runSession(
                     allocator.destroy(er);
                     sess.export_run = null;
                 }
+            }
+        }
+
+        // THE BLOCK BOUNCE in flight (M39): the same engine room, the
+        // same 8 ms budget — blocks usually land inside a frame or two.
+        if (sess.bounce_run) |br| {
+            var timer: ?std.time.Timer = std.time.Timer.start() catch null;
+            var finished: ?render.Stats = null;
+            var failed: ?anyerror = null;
+            while (true) {
+                const r = br.job.step(1) catch |e| {
+                    failed = e;
+                    break;
+                };
+                const pk = br.job.ui_peak;
+                br.job.ui_peak = 0;
+                const slot: usize = @intCast(@min(
+                    @as(u64, bounceedit.ENV_W - 1),
+                    br.job.total * bounceedit.ENV_W / @max(1, br.est_frames),
+                ));
+                const v: u8 = @intFromFloat(std.math.clamp(pk, 0.0, 1.0) * 255.0);
+                if (v > st.bnc.run.env[slot]) st.bnc.run.env[slot] = v;
+                switch (r) {
+                    .running => {},
+                    .done => |sr| {
+                        finished = sr;
+                        break;
+                    },
+                }
+                if (timer) |*tm| {
+                    if (tm.read() > 8_000_000) break;
+                } else break;
+            }
+            st.bnc.run.frames = br.job.total;
+            const el_ns = std.time.nanoTimestamp() - br.t0;
+            if (el_ns > 0) {
+                const el_s = @as(f32, @floatFromInt(@as(i64, @intCast(el_ns)))) / 1e9;
+                st.bnc.run.xrt = (@as(f32, @floatFromInt(st.bnc.run.frames)) /
+                    @as(f32, @floatFromInt(SAMPLE_RATE))) / @max(el_s, 1e-6);
+            }
+            if (failed) |e| {
+                bounceFreeRun(allocator, sess);
+                st.bnc.phase = .failed;
+                var ebuf: [48]u8 = undefined;
+                st.bnc.setMessage(std.fmt.bufPrint(&ebuf, "{}", .{e}) catch "render failed");
+            } else if (finished) |sr| {
+                bounceFinish(allocator, sess, &st, sr);
             }
         }
 
@@ -20624,6 +21355,7 @@ fn runSession(
             mixerview.drawPixels(frame, &st);
             fxview.drawPixels(frame, &st);
             exportview.drawPixels(frame, &st);
+            bounceview.drawPixels(frame, &st);
             // ... and the cockpit's WORDMARK in whatever room its
             // chapters left over (s60 — the first screen signs itself)
             projview.drawPixels(frame, &st);

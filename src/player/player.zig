@@ -334,6 +334,25 @@ pub const VisitedMap = struct {
 
 // --------------------------------------------------------------- player
 
+/// M39 THE BLOCK BOUNCE: the scoped render's row strip + its end law.
+/// `expect` walks first..last; a row entry that is not the expected
+/// next row of `pat` (a wrap, a Bxx/Cxx departure — anything) ends the
+/// strip at that exact tick and stamps `limit_hit` in the
+/// `frames_done` clock. `tail_frames == 0` is CUT: the render ends on
+/// the stamp. `> 0` is RING: one `===` sweep across every column
+/// family (IT key-off, the hybrid's SW release road, DUST/DUSK
+/// noteOff), then the row machine freezes while ticks keep breathing —
+/// envelopes release, tables scan, the room rings — for exactly that
+/// many frames.
+pub const RowLimit = struct {
+    pat: u32,
+    last: u32,
+    expect: u32,
+    tail_frames: u64 = 0,
+    tail_left: ?u64 = null,
+    limit_hit: ?u64 = null,
+};
+
 /// "no envelope position" in `env_pos_pub` — see THE ENVELOPE DOT.
 pub const ENV_POS_NONE: u32 = 0xFFFF_FFFF;
 
@@ -481,6 +500,16 @@ pub const Player = struct {
     /// land on their target row there), the order list never advances.
     /// Cleared by restart() — F1 returns to normal song playback.
     loop_pattern: bool = false,
+    /// M39 THE BLOCK BOUNCE: the row strip a scoped offline render may
+    /// play. JOB-OWNED PLAYERS ONLY (single thread, set after
+    /// startPatternAt — restart() wipes it); the live road never sets
+    /// it. Rows are PATTERN rows of `pat`; the channel scope lives in
+    /// the four mute masks, not here. Checked in processTick at row
+    /// entry, exactly where the VisitedMap checks.
+    row_limit: ?RowLimit = null,
+    /// Frames mixed since init/restart (audio-thread/job clock). The
+    /// strip's exact cut point `RowLimit.limit_hit` is stamped in it.
+    frames_done: u64 = 0,
     cur_order: u32 = 0,
     cur_pattern: u32 = 0,
     row: u32 = 0,
@@ -543,6 +572,10 @@ pub const Player = struct {
     sid_render_ctx: *anyopaque = undefined,
     sid_fetch_armed: bool = false, // stage A done for the upcoming row
     tick_was_new_row: bool = false,
+    /// M39: bounceReleaseAll armed an === row for the chips; sidTick
+    /// delivers it on its natural call so the boundary gets exactly ONE
+    /// hybrid tick (a direct hs.tick here would double-step the tables).
+    sweep_sd_off: bool = false,
 
     // ---- XIII: DUST, the DUET-native SID synth (all null/0 = no DUST).
     //
@@ -1046,11 +1079,7 @@ pub const Player = struct {
         const pat_req = self.pattern_request.swap(0, .acq_rel);
         if (pat_req != 0) {
             // F3: fresh transport, then loop pattern pat_req-1 from row 0
-            self.restart();
-            self.loop_pattern = true;
-            if (pat_req - 1 < self.mod.patterns.len) self.cur_pattern = pat_req - 1;
-            self.process_row = SENTINEL_ROW;
-            self.break_row = 0;
+            self.startPatternAt(pat_req - 1, 0);
         }
         const ord_req = self.order_request.swap(0, .acq_rel);
         if (ord_req != 0) {
@@ -1126,9 +1155,21 @@ pub const Player = struct {
                 const off = self.swm_tick_len * self.swm_sub_idx / self.swm_fspeed;
                 n = @min(n, @as(usize, off - self.swm_elapsed));
             }
+            if (self.row_limit) |*rl| if (rl.tail_left) |tl| {
+                // M39 RING: never mix past the tail's exact last frame
+                n = @min(n, @as(usize, @intCast(tl)));
+            };
             self.mixSpan(out[frame * 2 .. (frame + n) * 2], frame);
             frame += n;
+            self.frames_done += n;
             self.samples_until_tick -= @intCast(n);
+            if (self.row_limit) |*rl| if (rl.tail_left) |*tl| {
+                tl.* -= n;
+                if (tl.* == 0) {
+                    self.endSong();
+                    break;
+                }
+            };
             if (self.swm_call_fn) |f| {
                 self.swm_elapsed += @intCast(n);
                 while (self.swm_sub_idx < self.swm_fspeed and
@@ -1149,6 +1190,22 @@ pub const Player = struct {
         );
     }
 
+    /// F3's body: a fresh transport, then loop `pat` from `row` (the
+    /// first row of the walk — jumps land through wrapInPattern, so an
+    /// out-of-range row lands on 0). The live road reaches this only
+    /// through pattern_request (row 0, audio thread); callers off the
+    /// audio thread may use it ONLY on a player they own exclusively —
+    /// an offline render job (M39's scoped bounce). restart() wipes
+    /// glance_mute and row_limit: a job writes its masks and its
+    /// RowLimit AFTER this call.
+    pub fn startPatternAt(self: *Player, pat: u32, row: u32) void {
+        self.restart();
+        self.loop_pattern = true;
+        if (pat < self.mod.patterns.len) self.cur_pattern = pat;
+        self.process_row = SENTINEL_ROW;
+        self.break_row = row;
+    }
+
     /// samples per tick = rate * 2.5 / tempo, exact via remainder carry
     fn nextTickSamples(self: *Player) u32 {
         const num = self.rate * 5 + self.tick_frac;
@@ -1161,6 +1218,13 @@ pub const Player = struct {
 
     fn processTick(self: *Player) void {
         self.tick_was_new_row = false;
+        if (self.row_limit) |*rl| if (rl.tail_left != null) {
+            // M39 RING: the strip is over — ticks keep breathing
+            // (updateVoices/sidTick/dustTick/duskTick still run, so
+            // releases and tables ring), the row machine never moves
+            // again. render()'s frame loop counts the tail down.
+            return;
+        };
         self.tick_count -= 1;
         if (self.tick_count == 0) {
             // every play of a row (original or SEx repeat) starts from base
@@ -1183,6 +1247,31 @@ pub const Player = struct {
                 }
                 if (self.ended) return;
                 self.row = self.process_row;
+                // M39: the block bounce's row strip — checked exactly
+                // where the VisitedMap checks, at row entry. This IS
+                // loop_pattern's end law (the map is bypassed there).
+                if (self.row_limit) |*rl| {
+                    if (self.cur_pattern != rl.pat or
+                        self.process_row != rl.expect or rl.expect > rl.last)
+                    {
+                        rl.limit_hit = self.frames_done;
+                        if (rl.tail_frames == 0) {
+                            self.endSong();
+                            return;
+                        }
+                        rl.tail_left = rl.tail_frames;
+                        // the sweep: === on every column family, once
+                        self.bounceReleaseAll();
+                        // park the stage clocks so sidTick never sees a
+                        // "row coming" shape again (a fetch/HR in the
+                        // tail would hard-restart the very release the
+                        // tail exists to record)
+                        self.tick_count = std.math.maxInt(u32);
+                        self.row_count = std.math.maxInt(i32);
+                        return;
+                    }
+                    rl.expect +%= 1;
+                }
                 // render-mode song end: the visited-map law (I.3d+).
                 // Checked at row entry, with the counts as they stand —
                 // openmpt Visits before the row's effects run. Live
@@ -1205,6 +1294,30 @@ pub const Player = struct {
             self.ticks_since_row += 1;
             self.processLaterTick();
         }
+    }
+
+    /// M39: the tail's one `===` sweep — every column family releases
+    /// through its own road. IT voices take the key-off path (identical
+    /// to a `===` cell: envelopes release, no-envelope voices fade/cut
+    /// by the same law), DUST/DUSK slots their own noteOff (the racks
+    /// render after the tick, so the release lands on this boundary),
+    /// and the chips get an === row via sidTick's next call (the SW
+    /// instrument's own release road — gate-off incl. release
+    /// pointers). Job-owned players only, like row_limit itself.
+    fn bounceReleaseAll(self: *Player) void {
+        for (&self.channels) |*ch| {
+            if (ch.v.active) self.voiceKeyOff(&ch.v);
+        }
+        for (&self.bg) |*v| {
+            if (v.active) self.voiceKeyOff(v);
+        }
+        for (self.dust) |maybe| {
+            if (maybe) |sl| sl.noteOff();
+        }
+        for (self.dusk) |maybe| {
+            if (maybe) |sl| sl.releaseAll();
+        }
+        self.sweep_sd_off = true;
     }
 
     fn patternRows(self: *const Player) u32 {
@@ -1446,6 +1559,18 @@ pub const Player = struct {
     /// chip 2's note start lands on the identical sample boundary as
     /// chip 1's, because there is only one clock in the building.
     fn sidTick(self: *Player) void {
+        if (self.sweep_sd_off) {
+            // M39: the tail's === row rides this tick's one hybrid call
+            self.sweep_sd_off = false;
+            for (self.sids) |maybe| {
+                if (maybe) |hs| {
+                    var in = swhy.TickIn{ .new_row = true };
+                    in.row = @splat(.{ .note = swhy.NOTE_OFF });
+                    hs.tick(&in);
+                }
+            }
+            return;
+        }
         // stage scheduling: fetch 2 ticks before the next NEW row (SEx
         // repeat boundaries don't retrigger), HR again 1 tick before.
         // Short rows (speed <= 2) compress the spread into what exists.

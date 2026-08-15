@@ -123,6 +123,18 @@ pub const Rect = struct {
         const c1 = self.col1 / self.nf;
         return c1 - c0 + 1;
     }
+
+    /// The block's first/last CHANNEL — grid channel numbers, the
+    /// space the mute masks live in. NOT `lo`/`hi` (those are the
+    /// RUN's bounds); the block's own span lives in the flattened
+    /// columns (GOTCHAS: the mark measures columns, masks are
+    /// channels). M39's bounce reads these.
+    pub fn chanLo(self: Rect) usize {
+        return self.lo + self.col0 / self.nf;
+    }
+    pub fn chanHi(self: Rect) usize {
+        return self.lo + self.col1 / self.nf;
+    }
 };
 
 /// Which rung of the ladder the mark stands on. `free` means it was
@@ -751,4 +763,17 @@ test "XII: a clip remembers which fields it holds" {
     try t.expect(c.holds(1, 1)); // ch1 ins — the end
     try t.expect(!c.holds(1, 2)); // ch1 vol — past it
     try t.expect((Clip{}).empty());
+}
+
+test "Rect.chanLo/chanHi: the block's channels, never the run's (M39)" {
+    // a one-channel block inside a wide run: lo/hi span the RUN,
+    // the block's own channel comes from the flattened columns
+    const r = Rect{ .row0 = 0, .row1 = 3, .col0 = 4, .col1 = 7, .lo = 2, .hi = 9, .nf = 4 };
+    try t.expectEqual(@as(usize, 3), r.chanLo());
+    try t.expectEqual(@as(usize, 3), r.chanHi());
+    try t.expectEqual(@as(usize, 1), r.chans());
+    // a three-channel block starting mid-run
+    const r2 = Rect{ .row0 = 0, .row1 = 0, .col0 = 5, .col1 = 14, .lo = 1, .hi = 9, .nf = 5 };
+    try t.expectEqual(@as(usize, 2), r2.chanLo());
+    try t.expectEqual(@as(usize, 3), r2.chanHi());
 }

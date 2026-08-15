@@ -755,7 +755,9 @@ pub fn describe(a: Action) []const u8 {
         // a 12-character label leaves 19 for the description, and the
         // old one was 21 — so the help printed "EXPORT AUDIO (bounc"
         .export_audio => "EXPORT AUDIO (wav)",
-        .export_sample => "export P## as WAV",
+        // one action, two targets (M39): the pattern page bounces the
+        // BLOCK, every other page the selected P## as a wav
+        .export_sample => "bounce block / P## wav",
         // the ZONES are named by the PAGE (the grid's two halves, the
         // console's three sections), so the describe stays neutral and
         // each help page adds the nouns on the line below it

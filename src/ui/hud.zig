@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const exportedit = @import("exportedit.zig");
+const bounceedit = @import("bounceedit.zig");
 const movy = @import("movy");
 const theme = @import("theme.zig");
 const itf = @import("../it/format.zig");
@@ -494,6 +495,12 @@ pub const State = struct {
     /// reducer state (form, run mirror, receipt) lives in `exp`.
     export_popup: bool = false,
     exp: exportedit.State = .{},
+    /// M39 THE BLOCK BOUNCE: ^B's popup on the pattern page
+    bounce_popup: bool = false,
+    bnc: bounceedit.State = .{},
+    /// the popup auto-marked the cursor's side (opsOpen's rule): ESC
+    /// takes the mark away again
+    bounce_marked: bool = false,
     /// THE SAVE REPORT (VIII.5): m64's ruling — every save that kept
     /// content nothing plays opens this, both formats. The report is a
     /// SNAPSHOT of the file just written, so it cannot move under the

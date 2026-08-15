@@ -41,6 +41,7 @@ pub const Op = enum {
     reverse,
     roll_up,
     roll_down,
+    bounce,
 };
 
 pub const Entry = struct {
@@ -70,6 +71,7 @@ pub const ENTRIES = [_]Entry{
     .{ .op = .reverse, .name = "REVERSE ROWS", .desc = "last row first, first row last" },
     .{ .op = .roll_up, .name = "ROLL UP", .desc = "rotate the rows up inside the block; the top wraps to the bottom" },
     .{ .op = .roll_down, .name = "ROLL DOWN", .desc = "rotate the rows down; the bottom wraps to the top" },
+    .{ .op = .bounce, .name = "BOUNCE TO AUDIO", .act = .export_sample, .desc = "render the block - listen, save a wav, or fill a P## sample" },
     // NO DOUBLE/HALVE LENGTH. They shipped in s68 and came straight
     // back out: our "stretch inside the block's own rows" dropped every
     // second note off the block's end, which is a delete wearing a

@@ -262,6 +262,71 @@ pub const Solo = union(enum) {
 
 pub const Sink = enum { file, mem };
 
+/// M39 THE BLOCK BOUNCE: a row strip of ONE pattern plus the four mute
+/// masks that ARE the channel selection (selected channels sound,
+/// everything else is silent — the s103 mute law's own masks, composed
+/// by the caller). Needs a module: the IT transport is the clock.
+/// Rows are inclusive and pre-clamped to the pattern by the caller.
+pub const BlockScope = struct {
+    pattern: u16,
+    row0: u16,
+    row1: u16,
+    /// 0 = CUT at the strip's edge; > 0 = RING (the === sweep + this
+    /// many frames of releases/room, see pl.RowLimit).
+    tail_frames: u64 = 0,
+    /// PCM channels to SILENCE — glance space, bit per pattern channel.
+    /// SID-bound channels keep 0 here (their silence is the gate's).
+    glance: u64 = 0,
+    /// chip*3+voice gate-suppression bits — engine space (12 bits).
+    gate: u16 = 0,
+    /// DUST slots to mute — slot space, bit per slot 0..3.
+    dust: u8 = 0,
+    /// DUSK slots to mute — slot space, bit per slot 0..7.
+    dusk: u8 = 0,
+};
+
+/// M39: turn a channel range (grid channels `lo..hi` INCLUSIVE — the
+/// MARK's `Rect.lo/hi` are already channels, not columns) into the
+/// four silence masks: selected channels sound, everything else is
+/// silent. Each mask lives in its own space (see BlockScope). A null
+/// rig (co-play: the chips belong to the SWM transport, never to a
+/// pattern channel) gates every chip — the selection is IT-side by
+/// construction there. The row fields are left zero for the caller.
+pub fn bounceMasks(r: ?sidrig.Rig, lo: usize, hi: usize) BlockScope {
+    var sc = BlockScope{ .pattern = 0, .row0 = 0, .row1 = 0 };
+    const sd: u64 = if (r) |rg| rg.sdMask() else 0;
+    var glance: u64 = 0;
+    for (0..sidrig.MAX_CHANNELS) |c| {
+        if (c < lo or c > hi) glance |= @as(u64, 1) << @intCast(c);
+    }
+    // SID-bound channels keep glance 0: their silence is the gate's
+    sc.glance = glance & ~sd;
+    if (r) |rg| {
+        var gate: u16 = 0;
+        for (0..sidrig.MAX_SIDS) |chip| {
+            for (0..sidrig.VOICES) |v| {
+                const ch = rg.chips[chip].chans[v];
+                if (ch == sidrig.UNBOUND or ch < lo or ch > hi)
+                    gate |= @as(u16, 1) << @intCast(chip * sidrig.VOICES + v);
+            }
+        }
+        sc.gate = gate;
+    } else sc.gate = 0xFFF;
+    var dust: u8 = 0;
+    for (0..sidrig.MAX_DUST) |s| {
+        const ch = sidrig.DUST_BASE + s;
+        if (ch < lo or ch > hi) dust |= @as(u8, 1) << @intCast(s);
+    }
+    sc.dust = dust;
+    var dusk: u8 = 0;
+    for (0..sidrig.MAX_DUSK) |s| {
+        const ch = sidrig.DUSK_BASE + s;
+        if (ch < lo or ch > hi) dusk |= @as(u8, 1) << @intCast(s);
+    }
+    sc.dusk = dusk;
+    return sc;
+}
+
 pub const Spec = struct {
     sample_rate: u32,
     /// The output path (.file sink). The job never overwrites checks —
@@ -303,6 +368,9 @@ pub const Spec = struct {
     /// XIV — DUSK's K## bank, the same rule.
     dusk_bank: [duskm.PATCHES]duskm.Patch = @splat(duskm.defaultPatch()),
     solo: ?Solo = null,
+    /// M39: the block bounce's strip — either/or with `solo` in
+    /// practice (the bounce is its own kind of solo).
+    scope: ?BlockScope = null,
 };
 
 pub const Stats = struct {
@@ -633,6 +701,27 @@ pub const Job = struct {
             }
         }
 
+        // M39 THE BLOCK BOUNCE: F3 of the strip with everything
+        // unselected muted. The masks land exactly as the stem road
+        // above lands its solo; the row strip is the player's own
+        // RowLimit law (set AFTER startPatternAt — restart wipes it).
+        if (spec.scope) |sc| {
+            if (self.p) |p| {
+                p.startPatternAt(sc.pattern, sc.row0);
+                p.row_limit = .{
+                    .pat = sc.pattern,
+                    .last = sc.row1,
+                    .expect = sc.row0,
+                    .tail_frames = sc.tail_frames,
+                };
+                p.glance_mute.store(sc.glance, .monotonic);
+                _ = p.chan_setup_gen.fetchAdd(1, .release);
+            }
+            if (self.engine) |e| e.gate_mask.store(sc.gate, .release);
+            if (self.dust) |d| d.mute.store(sc.dust, .release);
+            if (self.dusk) |d| d.mute.store(sc.dusk, .release);
+        }
+
         switch (spec.sink) {
             .file => self.writer = try wav.streamBegin(spec.path, spec.sample_rate, spec.format, 2),
             .mem => {},
@@ -669,7 +758,18 @@ pub const Job = struct {
             if (self.fx) |f| f.process(buf[0..]);
             self.mc.process(buf[0..]);
             const remain = self.spec.max_frames - self.total;
-            const take: usize = @intCast(@min(@as(u64, CHUNK), remain));
+            var take: usize = @intCast(@min(@as(u64, CHUNK), remain));
+            if (self.spec.scope != null) {
+                if (self.p) |p| {
+                    // M39: the strip ends at an exact frame — never
+                    // push the chunk's silence past the cut (a bounce
+                    // with trailing zeros is not loopable). frames_done
+                    // counts what the player actually mixed; total is
+                    // what we pushed, 1:1 until the cap.
+                    const mixed: u64 = p.frames_done - self.total;
+                    take = @min(take, @as(usize, @intCast(mixed)));
+                }
+            }
             try self.push(buf[0 .. take * 2]);
             self.total += take;
         }
@@ -945,6 +1045,99 @@ test "render job: stems sum to the mix (virgin room, the linear law)" {
     for (a.data) |v| pa = @max(pa, @abs(v));
     for (b.data) |v| pb = @max(pb, @abs(v));
     try t.expect(pa > 0.01 and pb > 0.01);
+}
+
+test "M39 scoped job: CUT is sample-exact row math, deterministic" {
+    const gpa = t.allocator;
+    const m = try testModule(gpa);
+    defer m.deinit();
+    // 16 rows at speed 6 / tempo 125 / 48k: 16 * 6 * 960 frames, exact
+    var spec = Spec{ .sample_rate = 48000, .max_frames = 500_000, .module = m };
+    spec.scope = .{ .pattern = 0, .row0 = 0, .row1 = 15 };
+    const a = try runMem(gpa, spec);
+    defer gpa.free(a.data);
+    try t.expectEqual(@as(u64, 16 * 6 * 960), a.stats.frames);
+    try t.expectEqual(@as(usize, 16 * 6 * 960 * 2), a.data.len);
+    const b = try runMem(gpa, spec);
+    defer gpa.free(b.data);
+    try t.expect(std.mem.eql(f32, a.data, b.data));
+}
+
+test "M39 scoped job: the channel masks are the stem law (linear sum)" {
+    const gpa = t.allocator;
+    const m = try testModule(gpa);
+    defer m.deinit();
+    var base = Spec{ .sample_rate = 48000, .max_frames = 500_000, .module = m };
+    base.scope = .{ .pattern = 0, .row0 = 0, .row1 = 7 };
+    const mix = try runMem(gpa, base);
+    defer gpa.free(mix.data);
+    var s0 = base;
+    s0.scope.?.glance = ~@as(u64, 1); // ch0 only
+    const a = try runMem(gpa, s0);
+    defer gpa.free(a.data);
+    var s1 = base;
+    s1.scope.?.glance = ~@as(u64, 2); // ch1 only
+    const b = try runMem(gpa, s1);
+    defer gpa.free(b.data);
+    try t.expectEqual(mix.data.len, a.data.len);
+    var worst: f32 = 0;
+    for (mix.data, a.data, b.data) |mv, av, bv| {
+        const d = @abs(mv - (av + bv));
+        if (d > worst) worst = d;
+    }
+    try t.expect(worst < 1e-5);
+    var pa: f32 = 0;
+    var pb: f32 = 0;
+    for (a.data) |v| pa = @max(pa, @abs(v));
+    for (b.data) |v| pb = @max(pb, @abs(v));
+    try t.expect(pa > 0.01 and pb > 0.01);
+}
+
+test "M39 scoped job: RING adds exactly tail_frames after the sweep" {
+    const gpa = t.allocator;
+    const m = try testModule(gpa);
+    defer m.deinit();
+    var spec = Spec{ .sample_rate = 48000, .max_frames = 500_000, .module = m };
+    spec.scope = .{ .pattern = 0, .row0 = 0, .row1 = 15, .tail_frames = 1234 };
+    const a = try runMem(gpa, spec);
+    defer gpa.free(a.data);
+    try t.expectEqual(@as(u64, 16 * 6 * 960 + 1234), a.stats.frames);
+}
+
+test "M39 scoped job: a Cxx departure ends the strip at the jump tick" {
+    const gpa = t.allocator;
+    const m = try testModule(gpa);
+    defer m.deinit();
+    // C00 on row 8: row 8 still plays whole, then the wrap to row 0 is
+    // a departure — 9 rows, not 16
+    m.patterns[0].cells[8 * itf.MAX_CHANNELS + 0] = .{ .fx = 3, .fxparam = 0 };
+    var spec = Spec{ .sample_rate = 48000, .max_frames = 500_000, .module = m };
+    spec.scope = .{ .pattern = 0, .row0 = 0, .row1 = 15 };
+    const a = try runMem(gpa, spec);
+    defer gpa.free(a.data);
+    try t.expectEqual(@as(u64, 9 * 6 * 960), a.stats.frames);
+}
+
+test "M39 bounceMasks: each family's silence lives in its own space" {
+    var r = sidrig.Rig.init();
+    r.chips[0].model = .mos8580;
+    // an SD selection: chip 0's home channels 52..54
+    var sc = bounceMasks(r, 52, 54);
+    try t.expectEqual(@as(u16, 0xFF8), sc.gate); // voices 0..2 kept
+    try t.expectEqual(@as(u8, 0xF), sc.dust);
+    try t.expectEqual(@as(u8, 0xFF), sc.dusk);
+    // SID-bound channels keep glance 0 (their silence is the gate's)
+    try t.expect(sc.glance & r.sdMask() == 0);
+    // every plain PCM channel is glanced off
+    try t.expect(sc.glance & 1 == 1);
+    // a DUST slot-1 selection (channel 49): slot bit 1 kept, chip gated
+    sc = bounceMasks(r, 49, 49);
+    try t.expectEqual(@as(u8, 0xD), sc.dust);
+    try t.expectEqual(@as(u16, 0xFFF), sc.gate);
+    // no rig (co-play): every chip is gated
+    sc = bounceMasks(null, 0, 3);
+    try t.expectEqual(@as(u16, 0xFFF), sc.gate);
+    try t.expect(sc.glance & 0xF == 0);
 }
 
 test "uniquePath: the first spelling is kept, collisions count up" {

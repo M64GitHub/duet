@@ -200,6 +200,22 @@ def cases():
                 re.compile(r"IMPORTED kick\.wav -> P[0-9A-F]{2}"))
             add("import-it", G_IMP_IT,
                 re.compile(r"P[0-9A-F]{2} IMPORTED wobbletone"))
+
+        # M39 THE BLOCK BOUNCE — the newest road that ADDRESSES a slot:
+        # ^B on the pattern page auto-marks the cursor's side, renders
+        # it, and [WRITE P##] commits into a sample slot through the
+        # device-stopped cycle. Same charter, same two assertions. The
+        # `f8` after ^b buys the auto-render a key's beat; the walk is
+        # NAME -> MIXER -> FMT -> SLOT -> [WRITE WAV] -> [WRITE P##].
+        if LANDS["wav"][m]:
+            add("bounce-p", ["f2", "^b", "f8", "down", "down", "down",
+                             "down", "right", "enter"],
+                re.compile(r"P[0-9A-F]{2} <- BOUNCE"))
+        else:
+            # an SWM-only session has no IT transport to clock a block:
+            # the road must refuse with a sentence, never half-open
+            add("bounce-refuse", ["f2", "^b"],
+                re.compile(r"BOUNCE: no IT-side transport"))
     return out
 
 
