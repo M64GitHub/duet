@@ -52,10 +52,16 @@ const dsp = @import("../audio/dsp.zig");
 
 pub const MAX = sidrig.MAX_DUSK;
 
-/// The mixer normalisation: a full-level DUSK voice arrives at the bus
-/// at a level comparable to one reSID's (dust-test peaks 0.373; one
-/// voice of the built-in saw at this gain reads in the same third).
-const GAIN: f32 = 0.30;
+/// The mixer normalisation — THE FAMILY ALIGNMENT (s105, m64's
+/// ruling): all four families land ~-13 dBFS on their probes at ZERO
+/// faders, anchored to the IT side's openmpt parity (PCM_MASTER,
+/// BATTERY's parity row). 0.196 puts --dusk-test at 0.224 peak
+/// (-13.0 dBFS), where it used to chase one reSID's chip level
+/// (0.30 -> dusk-test 0.345, ~4 dB over the IT reference — the gap
+/// m64 kept fading away by hand). A single voice at -13 is HEADROOM,
+/// not taste: a full arrangement sums to -6..-2 dBFS and the MASTER
+/// is the loudness knob.
+const GAIN: f32 = 0.196;
 
 pub const DuskRack = struct {
     sample_rate: u32,

@@ -665,6 +665,31 @@ did not move (no other corpus tune pairs a send letter with a note
 row). The law is unit-pinned in player_tests ("s104: a synth note
 sharing its row with a SEND letter still fires").
 
+### The s105 re-bless (all 18 render pins, ruled by m64's ear)
+
+Every DUSK and DUST golden RENDER was re-frozen in s105 for THE
+LEVEL LAW, in two ruled steps. First THE PCM MASTER: the IT voice
+chain's fixed scale moved 0.5 → 1.2 (`player.zig PCM_MASTER`,
+openmpt parity, +7.6 dB) after m64 heard the IT family "extremely
+silent" against the synths — that step moved only the two acid tunes
+(the ones with IT drums; bless quoted acid-demo peak 0.478 → 0.947,
+acid-demo2 0.544 → 0.659). Then THE FAMILY ALIGNMENT, m64's ruling
+("align all IT, SID, DUST, DUSK"): the three synth bus gains came
+down to meet the IT reference at ZERO faders — duskrack GAIN
+0.30 → 0.196, dustrack 0.55 → 0.33, SidEngine 0.55 → 0.27 — landing
+all four family probes at −13.0 dBFS (−13.0/−12.9/−13.0/−13.0),
+which re-froze all nine pins in both racks. **All eighteen traces
+are byte-identical throughout** — the note engines and the DSP
+voices make the same sound at a different arrival level, so this is
+MIXER law, NOT an ENGINE_DUSK_V2/ENGINE_DUST_V2 event. Both acid
+pins also absorb m64's s105 re-saves of the pairs (writer-canonical
+.zon, faders explicitly at 0 dB — acid-demo carried it_sum +9/DUSK1
+−4 from s96 and acid-demo2 it_sum +9/DUSK −4/−2/−4 from s99, the
+by-hand compensation this law retires; the .its' samples now stored
+16-bit). The anchor is BATTERY's parity-probe row (ours −13.0 dBFS
+peak vs openmpt's −13.0 on the identical file) and the three
+self-test peaks beside it.
+
 ## swm/ — SID-Wizard modules, all four formats
 
 The SWM corpus is vendored from `../SID-Wizard-1.97-sources-examples`

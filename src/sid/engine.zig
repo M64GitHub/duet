@@ -122,7 +122,11 @@ pub const SidEngine = struct {
     frame_fn: ?FrameFn = null,
     frame_ctx: ?*anyopaque = null,
     enabled: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
-    gain: f32 = 0.55,
+    /// THE FAMILY ALIGNMENT (s105, m64's ruling; duskrack.zig's GAIN
+    /// tells the whole law): 0.27 puts --sid-test at 0.224 peak
+    /// (-13.0 dBFS) beside the IT side's openmpt parity. 0.55 before —
+    /// chip level, ~6 dB over the IT reference at zero faders.
+    gain: f32 = 0.27,
     /// Per-chip stereo placement, -100 (hard left) .. +100 (hard right).
     /// Atomic since M17: the mixer's pan pot edits it LIVE (a single
     /// byte, read once per span — no device stop for a knob).

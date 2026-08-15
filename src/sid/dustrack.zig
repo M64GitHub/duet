@@ -40,9 +40,12 @@ const dsp = @import("../audio/dsp.zig"); // THE ROOM — the strips' knobs
 
 pub const MAX = sidrig.MAX_DUST;
 
-/// The same normalisation `SidEngine` uses, so a SYN column and a SID
-/// chip arrive at the mixer at comparable level.
-const GAIN: f32 = 0.55;
+/// The mixer normalisation — THE FAMILY ALIGNMENT (s105, m64's
+/// ruling; duskrack.zig's GAIN tells the whole law): 0.33 puts
+/// --dust-test at 0.224 peak (-13.0 dBFS) beside the IT side's
+/// openmpt parity. It rode `SidEngine`'s 0.55 before (chip level,
+/// dust-test 0.373 — ~4.4 dB over the IT reference).
+const GAIN: f32 = 0.33;
 
 /// The engine's own pan normaliser (`SidEngine.panGains`, same law and
 /// the same reason): constant power, and CENTRE RETURNS UNITY EXACTLY

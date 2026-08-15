@@ -24,6 +24,21 @@ const fxm = @import("../audio/fx.zig"); // THE SEND FX (M32) — the buses a str
 
 const SENTINEL_ROW: u32 = 0xFFFE; // "advance to next order" (schism PROCESS_NEXT_ORDER)
 const MAX_VOL: i32 = 64;
+
+/// THE PCM MASTER (s105) — the IT voice chain's fixed scale, the one
+/// knob that says how loud the sample side is against the world. It
+/// was 0.5 ("headroom") from the first mixer, which left the whole IT
+/// family 7.6 dB under openmpt on IDENTICAL files and 11-14 dB under
+/// the synth buses at their defaults (reSID-normalized, center-unity
+/// pan) — m64 was hand-compensating with +6/+9 dB IT-SUM faders in
+/// every project. 1.2 is OPENMPT PARITY, measured on the level probe
+/// (full-scale square, MV 48, all volumes max): ours -20.6 dBFS peak
+/// vs openmpt's -13.0 at center, -14.5 vs -7.0 hard-panned — one flat
+/// x2.4 both places, so the pan LAW (IT semantics) is untouched and
+/// this single factor closes it. Pearson-based oracles are
+/// scale-blind, which is why no A/B ever saw it; the room's master
+/// limiter is the headroom story now.
+const PCM_MASTER: f32 = 1.2;
 const BG_VOICES: usize = 192;
 
 // PCM jam encodings
@@ -3076,14 +3091,14 @@ pub const Player = struct {
         if (v.unity) {
             // M39's audition: L is L, R is R, at exactly the level the
             // render put in the buffer — the chain below would apply
-            // the whole voice scale (0.5 x GV x MV x pan) a SECOND
-            // time to an already-mixed signal (~-20 dB at MV 48).
+            // the whole voice scale (PCM_MASTER x GV x MV x pan) a
+            // SECOND time to an already-mixed signal (~-13 dB at MV 48).
             v.tgt_l = 1.0;
             v.tgt_r = 1.0;
             return;
         }
 
-        const master: f32 = 0.5 *
+        const master: f32 = PCM_MASTER *
             (@as(f32, @floatFromInt(self.global_vol)) / 128.0) *
             (@as(f32, @floatFromInt(self.mod.mix_vol)) / 128.0);
         var amp: f32 = @as(f32, @floatFromInt(std.math.clamp(note_vol, 0, 64))) / 64.0;
@@ -3182,7 +3197,7 @@ pub const Player = struct {
         // m64's bam1 catch. Multiplying in src_peak, the loudest |sample|
         // the voice actually read since the last tick, makes the meter
         // follow the SOUND: the kick's tail decays, the next hit jumps.
-        const master: f32 = 0.5 *
+        const master: f32 = PCM_MASTER *
             (@as(f32, @floatFromInt(self.global_vol)) / 128.0) *
             (@as(f32, @floatFromInt(self.mod.mix_vol)) / 128.0);
         if (master > 0.0001) {
