@@ -9003,6 +9003,7 @@ fn duskTableImage(p: *const duskm.Patch, tb: duskm.Table, buf: []u8) []const u8 
     const steps: []const u8 = switch (tb) {
         .morph => std.mem.sliceAsBytes(p.morph_steps[0..]),
         .pitch => std.mem.sliceAsBytes(p.pitch_steps[0..]),
+        .filter => std.mem.sliceAsBytes(p.filter_steps[0..]),
     };
     if (clock.len + steps.len > buf.len) return "";
     @memcpy(buf[0..clock.len], clock);
@@ -9015,6 +9016,7 @@ fn duskTableRestore(p: *duskm.Patch, tb: duskm.Table, img: []const u8) void {
     const steps: []u8 = switch (tb) {
         .morph => std.mem.sliceAsBytes(p.morph_steps[0..]),
         .pitch => std.mem.sliceAsBytes(p.pitch_steps[0..]),
+        .filter => std.mem.sliceAsBytes(p.filter_steps[0..]),
     };
     if (img.len != clock.len + steps.len) return;
     @memcpy(clock, img[0..clock.len]);
@@ -9026,6 +9028,7 @@ fn duskStepImage(p: *const duskm.Patch, tb: duskm.Table, row: u8) []const u8 {
     return switch (tb) {
         .morph => std.mem.asBytes(&p.morph_steps[row]),
         .pitch => std.mem.asBytes(&p.pitch_steps[row]),
+        .filter => std.mem.asBytes(&p.filter_steps[row]),
     };
 }
 
@@ -9034,6 +9037,7 @@ fn duskStepRestore(p: *duskm.Patch, tb: duskm.Table, row: u8, img: []const u8) v
     const dst: []u8 = switch (tb) {
         .morph => std.mem.asBytes(&p.morph_steps[row]),
         .pitch => std.mem.asBytes(&p.pitch_steps[row]),
+        .filter => std.mem.asBytes(&p.filter_steps[row]),
     };
     if (img.len != dst.len) return;
     @memcpy(dst, img);
@@ -9300,6 +9304,13 @@ fn dustEditChar(
         } else st.setStatus("the DUST slots are 1-4");
         return true;
     }
+    const c = if (shift and ch >= 'a' and ch <= 'z') ch - 32 else ch;
+    // THE REDUCER FIRST: a cell's own alphabet outranks the glance.
+    // The filter table's hex cells accept 'f' as a DIGIT, and the
+    // follow toggle used to eat it — $7FF was untypeable on this face
+    // from XIII.b until DUSK's own filter column exposed it (s96).
+    if (dustAct(sess, st, &dust_scratch, dustedit.key(&st.dust_ed, patch, &dust_scratch, c)))
+        return true;
     // 'f' follows the playhead on the cursor's column (§6.2), and it is
     // a GLANCE — nothing saves it and nothing records it
     if ((ch == 'f' or ch == 'F') and st.dust_ed.face == .tables and
@@ -9312,9 +9323,6 @@ fn dustEditChar(
             "FOLLOW off");
         return true;
     }
-    const c = if (shift and ch >= 'a' and ch <= 'z') ch - 32 else ch;
-    if (dustAct(sess, st, &dust_scratch, dustedit.key(&st.dust_ed, patch, &dust_scratch, c)))
-        return true;
     if (ch == ' ') {
         dustTestNote(sess, st, jam_hold);
         return true;
@@ -9638,6 +9646,16 @@ fn duskEditChar(
         } else st.setStatus("the DUSK slots are 1-8");
         return true;
     }
+    if (ch == ' ') {
+        duskTestNote(sess, st, jam_hold);
+        return true;
+    }
+    // THE REDUCER FIRST: a cell's own alphabet outranks the glance —
+    // XIV.c's FILTER column is the face's first HEX alphabet, and a
+    // follow toggle that eats 'f' would make $7FF untypeable (s96;
+    // the same reorder landed on DUST's twin).
+    if (duskAct(allocator, sess, st, engine, rig, sid_ok, audio_ok, &dusk_scratch, duskedit.key(&st.dusk_ed, patch, &dusk_scratch, ch)))
+        return true;
     // 'f' follows the playhead on the cursor's column (the XIII.b
     // glance, one bank over) — nothing saves it, nothing records it
     if ((ch == 'f' or ch == 'F') and st.dusk_ed.face == .tables and
@@ -9650,11 +9668,7 @@ fn duskEditChar(
             "FOLLOW off");
         return true;
     }
-    if (ch == ' ') {
-        duskTestNote(sess, st, jam_hold);
-        return true;
-    }
-    return duskAct(allocator, sess, st, engine, rig, sid_ok, audio_ok, &dusk_scratch, duskedit.key(&st.dusk_ed, patch, &dusk_scratch, ch));
+    return false;
 }
 
 /// The K## editor's navigation and value keys.
@@ -15508,7 +15522,7 @@ fn syncDuskToState(st: *hud.State, sess: *const Session) void {
     // XIV.b — the TABLES face's playheads: where the NEWEST live note's
     // scanners stand (the Resolution-panel law, one bank over)
     for (0..duskm.TABLES) |i| {
-        const tb: duskm.Table = @enumFromInt(@as(u1, @intCast(i)));
+        const tb: duskm.Table = @enumFromInt(i);
         st.dusk_scan[i] = rack.slots[slot].scanPos(tb);
     }
     // FOLLOW (off by default): the cursor's own column rides the

@@ -30,14 +30,30 @@
 //! units — but the SCANNERS RUN PER NOTE INSTANCE (DESIGN-DUSK §7):
 //! every note gets the table from the top, correct under overlap, and
 //! a release tail keeps walking ITS OWN scan while the next note
-//! starts another. The FILTER table waits for its filter (XIV.c) — a
-//! table whose output nothing consumes would be a knob that lies.
+//! starts another.
 //! MIPS answer the one real DSP problem: a 2048-sample frame two
 //! octaves up aliases audibly, so `buildMips` halves each frame
 //! through a half-band FIR per octave (built on the device-stopped
 //! road, DUSK-owned memory) and the oscillator picks the level whose
 //! content fits under Nyquist. `alias: raw` keeps the unfiltered read
 //! reachable ON PURPOSE — crunch is a choice, not a discovery.
+//!
+//! XIV.c — THE FILTER. A 2-pole state-variable filter PER NOTE
+//! INSTANCE (DESIGN-DUSK §6), sitting BETWEEN the oscillator and the
+//! amp envelope — the subtractive order (OSC > SVF > env x level), not
+//! the SID's voice-env-into-shared-filter: the envelope's zero is the
+//! note's zero, so an instance ends in exact silence whatever the
+//! resonance is still ringing. The dialect is the chip's — cutoff is
+//! the 11-bit register walked as ten exponential octaves (20 Hz .. 20
+//! kHz), resonance one nibble, and LP/BP/HP are three SUMMABLE output
+//! bits (LP+HP is the notch trick, one synth over) — but NO OUTPUT
+//! SELECTED means the filter STANDS ASIDE, byte for byte: DUST
+//! bypasses by route (no voice sent in); DUSK has no route, so the
+//! empty mode is the bypass, and a blank patch renders letter-b's
+//! bytes forever. The FILTER table (B9 parked it here, WITH its
+//! consumer) scans per instance like the other two; its steps hold
+//! per field (`set_*`), and while it stays silent the three base
+//! knobs are LIVE per span, the morph knob's own road.
 
 const std = @import("std");
 const rig = @import("rig.zig");
@@ -96,8 +112,8 @@ pub const PitchMode = dust.PitchMode;
 pub const TABLE_LEN: usize = 64;
 
 /// Which table. The order is the one the TABLES face draws in; the
-/// FILTER table appends here when XIV.c gives it a filter to feed.
-pub const Table = enum { morph, pitch };
+/// FILTER table appended at XIV.c, WITH the filter it feeds.
+pub const Table = enum { morph, pitch, filter };
 pub const TABLES: usize = @typeInfo(Table).@"enum".fields.len;
 
 /// One table's clock and shape — XIII.b's `TableClock` minus the
@@ -181,6 +197,73 @@ pub const MorphStep = struct {
 /// asks for; `raw` always reads level 0 — the unfiltered frames, kept
 /// reachable on purpose.
 pub const Alias = enum(u1) { clean, raw };
+
+// ---------------------------------------------------- the filter (XIV.c)
+//
+// The 2-pole SVF's PHYSICS, DUSK's own and FROZEN facts once XIV.g
+// pins them: the 11-bit cutoff register walks TEN EXPONENTIAL OCTAVES
+// (equal register steps are equal musical steps — 20 Hz at $000, 20.48
+// kHz at $7FF, clamped under Nyquist at coefficient time), and the
+// resonance nibble maps linearly onto the SVF's damping, k = 2 − res/8:
+// res 0 is the gentle 12 dB/oct rolloff (Q 0.5), res F rings at Q 8 —
+// strong enough for the acid sweep, deliberately short of
+// self-oscillation. The filter itself is the trapezoidal-integration
+// state-variable form (two integrator states, three coefficients) —
+// stable under audio-rate cutoff motion, which a table at 4 kHz is.
+
+pub const FILTER_CUTOFF_MAX: u16 = 2047;
+pub const FILTER_HZ_MIN: f64 = 20.0;
+pub const FILTER_OCTAVES: f64 = 10.0;
+/// How high a cutoff may reach as a fraction of the sample rate — the
+/// tan() prewarp needs air under Nyquist.
+pub const FILTER_FC_CAP: f64 = 0.45;
+
+/// The register's Hz, before the Nyquist cap.
+pub fn cutoffHz(cut: u16) f64 {
+    const n = @as(f64, @floatFromInt(@min(cut, FILTER_CUTOFF_MAX))) /
+        @as(f64, @floatFromInt(FILTER_CUTOFF_MAX));
+    return FILTER_HZ_MIN * @exp2(n * FILTER_OCTAVES);
+}
+
+/// The filter as the patch seeds it at note-on — DUST's `FilterBase`
+/// MINUS `route`: there is no chip to route voices into, the SVF is the
+/// instance's own path. NO OUTPUT SELECTED = the filter stands aside
+/// (DUST bypasses by route; DUSK's empty mode is the same door), which
+/// is why the default patch renders letter-b's bytes.
+pub const FilterBase = struct {
+    /// the 11-bit dialect, 0..$7FF — ten octaves, 20 Hz .. 20 kHz
+    cutoff: u16 = 1024,
+    /// one nibble: 0 gentle (Q 0.5) .. F ringing (Q 8)
+    resonance: u4 = 0,
+    lp: bool = false,
+    bp: bool = false,
+    hp: bool = false,
+
+    pub fn engaged(self: *const FilterBase) bool {
+        return self.lp or self.bp or self.hp;
+    }
+};
+
+/// One FILTER table step — DUST's `FilterStep` minus `route`/`set_route`
+/// (§7 said "identical to DUST's"; the missing chip fact is amendment
+/// B12). Every field holds unless its `set_` flag is on: a filter table
+/// written the normal way (one cutoff, then dots) must not saw-jitter
+/// back to base — HOLD IS NOT BASE, the layering law's rule 3.
+pub const FilterStep = struct {
+    cutoff: u16 = 1024,
+    res: u4 = 0,
+    lp: bool = false,
+    bp: bool = false,
+    hp: bool = false,
+    set_cutoff: bool = false,
+    set_res: bool = false,
+    set_mode: bool = false,
+
+    /// Does this step say anything at all? (`···` on screen.)
+    pub fn silent(self: *const FilterStep) bool {
+        return !(self.set_cutoff or self.set_res or self.set_mode);
+    }
+};
 
 /// XIII.b's table walk, per-instance (the one piece that could not be
 /// imported: dust's takes its own clock type). All four directions,
@@ -266,6 +349,14 @@ pub const Patch = struct {
     pitch_clock: TableClock = .{},
     pitch_steps: [TABLE_LEN]PitchStep = @splat(.{}),
 
+    /// XIV.c — the filter a note STARTS from. The default mode is EMPTY
+    /// = the SVF stands aside entirely (the bypass, B13), so a blank
+    /// patch never spends a filter it did not ask for. While the FILTER
+    /// table is silent these three knobs are LIVE per span.
+    filter: FilterBase = .{},
+    filter_clock: TableClock = .{},
+    filter_steps: [TABLE_LEN]FilterStep = @splat(.{}),
+
     pub fn nameTrim(self: *const Patch) []const u8 {
         var end: usize = NAME_LEN;
         while (end > 0 and (self.name[end - 1] == ' ' or self.name[end - 1] == 0)) end -= 1;
@@ -290,6 +381,7 @@ pub const Patch = struct {
         return switch (tb) {
             .morph => &self.morph_clock,
             .pitch => &self.pitch_clock,
+            .filter => &self.filter_clock,
         };
     }
 
@@ -297,6 +389,7 @@ pub const Patch = struct {
         return switch (tb) {
             .morph => &self.morph_clock,
             .pitch => &self.pitch_clock,
+            .filter => &self.filter_clock,
         };
     }
 
@@ -654,6 +747,33 @@ pub const Inst = struct {
     gl_to: f64 = 0,
     gl_left: f64 = 0,
 
+    // ---- XIV.c: the filter, per instance --------------------------
+
+    /// The held filter values (the layering law): seeded from the
+    /// patch base at note-on; an armed FILTER table writes them per
+    /// `set_*` field. While the table stays silent the BASE is read
+    /// live instead (`refreshFilter`, the morph knob's own road).
+    h_cut: u16 = 1024,
+    h_res: u4 = 0,
+    h_lp: bool = false,
+    h_bp: bool = false,
+    h_hp: bool = false,
+    /// The SVF's two integrator states — zeroed while bypassed, so an
+    /// engage mid-note starts clean and deterministic.
+    f_ic1: f32 = 0,
+    f_ic2: f32 = 0,
+    /// The cached coefficients + mode (recomputed on filter EVENTS
+    /// only: span heads and table steps). `f_on` false = the bypass —
+    /// the sample path spends NOTHING, which is the byte-identity pin.
+    f_on: bool = false,
+    f_lp: bool = false,
+    f_bp: bool = false,
+    f_hp: bool = false,
+    f_k: f32 = 0,
+    f_a1: f32 = 0,
+    f_a2: f32 = 0,
+    f_a3: f32 = 0,
+
     // ---- the cached read state (recomputed on morph/pitch events) --
 
     /// the mip in use (0 with `alias: raw` or a set with no mips)
@@ -874,6 +994,12 @@ pub const Slot = struct {
             // the knob seeds the held value; an armed table writes over
             // it from its own step 0 below
             .h_morph = std.math.clamp(p.morph, 0.0, 1.0),
+            // XIV.c — the filter base seeds the held filter the same way
+            .h_cut = @min(p.filter.cutoff, FILTER_CUTOFF_MAX),
+            .h_res = p.filter.resonance,
+            .h_lp = p.filter.lp,
+            .h_bp = p.filter.bp,
+            .h_hp = p.filter.hp,
         };
         if (!inst.set.ok()) {
             // an empty S## renders SILENCE (the face says why) — the
@@ -889,6 +1015,7 @@ pub const Slot = struct {
         // then the ONE conversion, with everything step 0 said summed in
         self.updateInc(inst);
         self.refreshRead(inst, p);
+        self.refreshFilter(inst, p);
         _ = self.note_trig.fetchAdd(1, .monotonic);
         self.patch_pub.store(self.patch_idx, .monotonic);
     }
@@ -1077,6 +1204,19 @@ pub const Slot = struct {
                     },
                 }
             },
+            .filter => {
+                // XIV.c — every field holds unless its set_ flag is on
+                // (the layering law's rule 3, DUST's filter table
+                // verbatim, one chip fact fewer)
+                const s = p.filter_steps[idx];
+                if (s.set_cutoff) inst.h_cut = @min(s.cutoff, FILTER_CUTOFF_MAX);
+                if (s.set_res) inst.h_res = s.res;
+                if (s.set_mode) {
+                    inst.h_lp = s.lp;
+                    inst.h_bp = s.bp;
+                    inst.h_hp = s.hp;
+                }
+            },
         }
     }
 
@@ -1115,6 +1255,58 @@ pub const Slot = struct {
         inst.r_ff = mpos - @as(f32, @floatFromInt(f0));
         inst.r_lo = set.data[off + @as(usize, f0) * fl ..][0..fl];
         inst.r_hi = set.data[off + @as(usize, f1) * fl ..][0..fl];
+    }
+
+    /// XIV.c — recompute the cached SVF coefficients from what the
+    /// filter IS right now: the held values while the FILTER table is
+    /// armed, the LIVE base knobs while it is silent (the morph knob's
+    /// own two roads). Run on filter EVENTS only — span heads and table
+    /// steps — and the empty mode early-outs before any arithmetic: a
+    /// patch with no filter dialed costs zero and renders letter-b's
+    /// bytes.
+    fn refreshFilter(self: *Slot, inst: *Inst, p: *const Patch) void {
+        const armed = inst.runs[@intFromEnum(Table.filter)].armed;
+        const lp = if (armed) inst.h_lp else p.filter.lp;
+        const bp = if (armed) inst.h_bp else p.filter.bp;
+        const hp = if (armed) inst.h_hp else p.filter.hp;
+        inst.f_on = lp or bp or hp;
+        if (!inst.f_on) {
+            // bypassed: the state dies with the mode, so a later engage
+            // starts from zero — deterministic, and nothing lingers
+            inst.f_ic1 = 0;
+            inst.f_ic2 = 0;
+            return;
+        }
+        inst.f_lp = lp;
+        inst.f_bp = bp;
+        inst.f_hp = hp;
+        const cut: u16 = if (armed) inst.h_cut else @min(p.filter.cutoff, FILTER_CUTOFF_MAX);
+        const res: u4 = if (armed) inst.h_res else p.filter.resonance;
+        // coefficients in f64, stored f32 (the dsp.zig convention)
+        const fc = @min(cutoffHz(cut), FILTER_FC_CAP * self.sample_rate);
+        const g = @tan(std.math.pi * fc / self.sample_rate);
+        const k = 2.0 - @as(f64, @floatFromInt(res)) / 8.0;
+        const a1 = 1.0 / (1.0 + g * (g + k));
+        inst.f_k = @floatCast(k);
+        inst.f_a1 = @floatCast(a1);
+        inst.f_a2 = @floatCast(g * a1);
+        inst.f_a3 = @floatCast(g * g * a1);
+    }
+
+    /// One sample through the instance's SVF (the trapezoidal form:
+    /// two states, three coefficients) — the selected outputs SUM, the
+    /// chip's own convention (LP+HP is the notch).
+    inline fn svf(inst: *Inst, x: f32) f32 {
+        const v3 = x - inst.f_ic2;
+        const v1 = inst.f_a1 * inst.f_ic1 + inst.f_a2 * v3;
+        const v2 = inst.f_ic2 + inst.f_a2 * inst.f_ic1 + inst.f_a3 * v3;
+        inst.f_ic1 = 2.0 * v1 - inst.f_ic1;
+        inst.f_ic2 = 2.0 * v2 - inst.f_ic2;
+        var y: f32 = 0;
+        if (inst.f_lp) y += v2;
+        if (inst.f_bp) y += v1;
+        if (inst.f_hp) y += x - inst.f_k * v1 - v2;
+        return y;
     }
 
     // ---- the envelope, per sample --------------------------------
@@ -1211,6 +1403,7 @@ pub const Slot = struct {
             }
             self.updateInc(inst);
             self.refreshRead(inst, p);
+            self.refreshFilter(inst, p);
             const fl0 = set.frame_len;
             const flf = @as(f64, @floatFromInt(fl0));
             // the patch's LEVEL, ramped over ~1 ms (XIII.e+'s law): a
@@ -1222,7 +1415,10 @@ pub const Slot = struct {
                 if (inst.env.stage == .idle) break;
                 // the scanners: each spends the samples its clock owes.
                 // stepSamples >= 1 bounds the while by the span itself.
+                // A filter step dirties only the filter (its own cheap
+                // recompute); the other two share the pitch/read path.
                 var dirty = false;
+                var fdirty = false;
                 inline for (0..TABLES) |ti| {
                     const tb: Table = @enumFromInt(ti);
                     const r = &inst.runs[ti];
@@ -1233,7 +1429,7 @@ pub const Slot = struct {
                             self.applyStep(inst, p, tb);
                             r.acc += p.clockAt(tb).stepSamples(self.clock);
                             r.steps +%= 1;
-                            dirty = true;
+                            if (tb == .filter) fdirty = true else dirty = true;
                         }
                     }
                 }
@@ -1256,6 +1452,10 @@ pub const Slot = struct {
                     self.updateInc(inst);
                     self.refreshRead(inst, p);
                 }
+                if (fdirty) {
+                    self.refreshFilter(inst, p);
+                    fdirty = false;
+                }
                 const ps = inst.phase * inst.r_scale; // exact ×1.0 at level 0
                 const ia: u32 = @intFromFloat(ps);
                 const ib: u32 = if (ia + 1 >= inst.r_flen) 0 else ia + 1;
@@ -1270,7 +1470,12 @@ pub const Slot = struct {
                         @max(a - amp_d, amp_tgt);
                     inst.amp_cur = a;
                 }
-                o.* += (s0 + (s1 - s0) * inst.r_ff) * g * a;
+                // OSC > SVF > env x level (the subtractive order): the
+                // envelope's zero stays the note's zero, and the bypass
+                // spends nothing — the byte-identity pin
+                var smp = s0 + (s1 - s0) * inst.r_ff;
+                if (inst.f_on) smp = svf(inst, smp);
+                o.* += smp * g * a;
                 inst.phase += inst.inc;
                 if (inst.phase >= flf) inst.phase -= flf;
                 if (inst.phase >= flf or inst.phase < 0) inst.phase = 0; // rail: absurd inc
@@ -1797,6 +2002,208 @@ test "dusk mips: the level follows the pitch and alias:raw pins level 0" {
     try t.expectEqual(@as(usize, 64), set.levelOff(1));
     try t.expectEqual(@as(usize, 96), set.levelOff(2));
     try t.expectEqual(@as(u32, 16), set.levelLen(2));
+}
+
+// ---------------------------------------------------- XIV.c: the filter
+
+/// RMS of a buffer — the filter tests judge energy, not phase.
+fn rmsOf(buf: []const f32) f64 {
+    var acc: f64 = 0;
+    for (buf) |v| acc += @as(f64, v) * @as(f64, v);
+    return @sqrt(acc / @as(f64, @floatFromInt(buf.len)));
+}
+
+/// One frame carrying the named harmonics at amplitude 1 each.
+fn harmonicFrame(comptime FL: usize, data: *[FL]f32, harmonics: []const usize) void {
+    for (data, 0..) |*v, i| {
+        const x = @as(f64, @floatFromInt(i)) / FL;
+        var acc: f64 = 0;
+        for (harmonics) |h| acc += @sin(2.0 * std.math.pi * @as(f64, @floatFromInt(h)) * x);
+        v.* = @floatCast(acc);
+    }
+}
+
+test "dusk filter: the register map is 20 Hz to 20 kHz, exponential" {
+    try t.expectApproxEqAbs(@as(f64, 20.0), cutoffHz(0), 1e-9);
+    try t.expectApproxEqAbs(@as(f64, 20480.0), cutoffHz(2047), 1e-6);
+    try t.expectApproxEqAbs(@as(f64, 641.1), cutoffHz(1024), 0.5);
+    try t.expect(cutoffHz(500) < cutoffHz(501)); // monotonic
+    try t.expectApproxEqAbs(cutoffHz(1000) * 2.0, cutoffHz(1000 + 205), cutoffHz(1000) * 0.01); // ~205 steps per octave
+}
+
+test "dusk filter: NO OUTPUT SELECTED is the bypass, byte for byte" {
+    var data: [64]f32 = undefined;
+    harmonicFrame(64, &data, &.{ 1, 20 });
+    var a = TestBed{};
+    a.wire(testSet(&data, 64));
+    a.slot.noteOn(70, 0);
+    var buf_a: [512]f32 = @splat(0);
+    a.slot.render(&buf_a);
+
+    var b = TestBed{};
+    b.wire(testSet(&data, 64));
+    // cutoff and resonance dialed hard — but no output selected, so
+    // the filter must stand aside entirely (B13's law)
+    b.bank[0].filter.cutoff = 100;
+    b.bank[0].filter.resonance = 15;
+    b.slot.noteOn(70, 0);
+    var buf_b: [512]f32 = @splat(0);
+    b.slot.render(&buf_b);
+    try t.expectEqualSlices(f32, &buf_a, &buf_b);
+    try t.expect(!b.slot.pool[0].f_on);
+}
+
+test "dusk filter: LP kills the top, HP kills the bottom" {
+    // harmonic 20 on note 70 sits at 8.8 kHz; the fundamental at 440
+    var hi: [64]f32 = undefined;
+    harmonicFrame(64, &hi, &.{20});
+    var lo: [64]f32 = undefined;
+    harmonicFrame(64, &lo, &.{1});
+
+    // LP at ~1 kHz (register 1155): the 8.8 kHz line loses > 20 dB
+    var bed = TestBed{};
+    bed.wire(testSet(&hi, 64));
+    bed.bank[0].adsr = 0x00F0;
+    bed.slot.noteOn(70, 0);
+    var warm: [512]f32 = @splat(0);
+    bed.slot.render(&warm);
+    var dry: [2048]f32 = @splat(0);
+    bed.slot.render(&dry);
+    bed.slot.silence();
+    bed.bank[0].filter = .{ .cutoff = 1155, .lp = true };
+    bed.slot.noteOn(70, 0);
+    var warm2: [512]f32 = @splat(0);
+    bed.slot.render(&warm2);
+    var wet: [2048]f32 = @splat(0);
+    bed.slot.render(&wet);
+    try t.expect(rmsOf(&wet) < rmsOf(&dry) * 0.1);
+
+    // HP at ~10 kHz (register 1842): the 440 Hz line all but vanishes
+    var bed2 = TestBed{};
+    bed2.wire(testSet(&lo, 64));
+    bed2.bank[0].adsr = 0x00F0;
+    bed2.slot.noteOn(70, 0);
+    var w3: [512]f32 = @splat(0);
+    bed2.slot.render(&w3);
+    var dry2: [2048]f32 = @splat(0);
+    bed2.slot.render(&dry2);
+    bed2.slot.silence();
+    bed2.bank[0].filter = .{ .cutoff = 1842, .hp = true };
+    bed2.slot.noteOn(70, 0);
+    var w4: [512]f32 = @splat(0);
+    bed2.slot.render(&w4);
+    var wet2: [2048]f32 = @splat(0);
+    bed2.slot.render(&wet2);
+    try t.expect(rmsOf(&wet2) < rmsOf(&dry2) * 0.05);
+}
+
+test "dusk filter: resonance rings the band - res F is ~16x res 0 at centre" {
+    // the fundamental lands on the BP centre (440 Hz = register ~913);
+    // BP gain at centre is 1/k: res 0 -> 0.5, res F -> 8
+    var lo: [64]f32 = undefined;
+    harmonicFrame(64, &lo, &.{1});
+    var bed = TestBed{};
+    bed.wire(testSet(&lo, 64));
+    bed.bank[0].adsr = 0x00F0;
+    bed.bank[0].filter = .{ .cutoff = 913, .resonance = 0, .bp = true };
+    bed.slot.noteOn(70, 0);
+    var warm: [2048]f32 = @splat(0);
+    bed.slot.render(&warm); // let the resonance build up
+    var soft: [4096]f32 = @splat(0);
+    bed.slot.render(&soft);
+    bed.slot.silence();
+    bed.bank[0].filter.resonance = 15;
+    bed.slot.noteOn(70, 0);
+    var warm2: [4096]f32 = @splat(0);
+    bed.slot.render(&warm2);
+    var loud: [4096]f32 = @splat(0);
+    bed.slot.render(&loud);
+    const ratio = rmsOf(&loud) / rmsOf(&soft);
+    try t.expect(ratio > 8.0 and ratio < 24.0);
+    // ... and the note still ENDS in exact silence: the envelope's zero
+    // is the note's zero, whatever the resonance was doing
+    bed.slot.cutAll();
+    var left: usize = 44100 / 10;
+    while (left > 0) {
+        var chunk: [256]f32 = @splat(0);
+        const n = @min(left, chunk.len);
+        bed.slot.render(chunk[0..n]);
+        left -= n;
+    }
+    try t.expect(!bed.slot.anyLive());
+    var tail: [64]f32 = @splat(0);
+    bed.slot.render(&tail);
+    for (tail) |v| try t.expectEqual(@as(f32, 0), v);
+}
+
+test "dusk filter: the table holds per field and scans PER INSTANCE" {
+    const flat: [8]f32 = @splat(0.5);
+    var bed = TestBed{};
+    bed.wire(testSet(&flat, 8));
+    var p = &bed.bank[0];
+    p.adsr = 0x00FF; // long tail: the first instance stays live
+    p.filter = .{ .cutoff = 0x700, .lp = true };
+    // a one-shot: step 0 sets $100, step 1 sets $200 and parks
+    p.filter_clock = .{ .len = 2, .loop_start = 1, .rate = 4000.0 };
+    p.filter_steps[0] = .{ .cutoff = 0x100, .set_cutoff = true };
+    p.filter_steps[1] = .{ .cutoff = 0x200, .set_cutoff = true };
+    bed.slot.noteOn(60, 0);
+    // step 0 lands at note-on; the seed came from the base
+    try t.expectEqual(@as(u16, 0x100), bed.slot.pool[0].h_cut);
+    try t.expect(bed.slot.pool[0].h_lp); // mode seeded from base, no set_mode step touches it
+    var warm: [256]f32 = @splat(0); // ~11 samples per step: parks on step 1
+    bed.slot.render(&warm);
+    const first = &bed.slot.pool[0];
+    try t.expectEqual(@as(u16, 0x200), first.h_cut); // parked, HELD - never reverts to base
+    bed.slot.noteOn(72, 0); // the tail sings under this one
+    const second = bed.slot.newestLive().?;
+    try t.expectEqual(@as(u16, 0x100), second.h_cut); // its OWN scan, from the top
+    try t.expectEqual(@as(u16, 0x200), first.h_cut); // the tail's untouched
+}
+
+test "dusk filter: the base knobs are LIVE while the table is silent" {
+    var data: [64]f32 = undefined;
+    harmonicFrame(64, &data, &.{ 1, 20 });
+    var bed = TestBed{};
+    bed.wire(testSet(&data, 64));
+    bed.bank[0].adsr = 0x00F0;
+    bed.bank[0].filter = .{ .cutoff = 2047, .lp = true };
+    bed.slot.noteOn(70, 0);
+    var warm: [512]f32 = @splat(0);
+    bed.slot.render(&warm);
+    var open: [1024]f32 = @splat(0);
+    bed.slot.render(&open);
+    // the knob turned mid-note: the sounding note darkens (no table
+    // armed, the base is read at the span head - the morph knob's law)
+    bed.bank[0].filter.cutoff = 700;
+    var w2: [512]f32 = @splat(0);
+    bed.slot.render(&w2);
+    var dark: [1024]f32 = @splat(0);
+    bed.slot.render(&dark);
+    try t.expect(rmsOf(&dark) < rmsOf(&open) * 0.7);
+    // ... and switching the last output off BYPASSES and zeroes state
+    bed.bank[0].filter.lp = false;
+    var w3: [64]f32 = @splat(0);
+    bed.slot.render(&w3);
+    try t.expect(!bed.slot.pool[0].f_on);
+    try t.expectEqual(@as(f32, 0), bed.slot.pool[0].f_ic1);
+    try t.expectEqual(@as(f32, 0), bed.slot.pool[0].f_ic2);
+}
+
+test "dusk filter: a dialed filter is an authored fact, not a blank" {
+    var p = defaultPatch();
+    try t.expect(p.isBlank());
+    p.filter.lp = true;
+    try t.expect(!p.isBlank());
+    var q = defaultPatch();
+    q.filter_clock.len = 1;
+    try t.expect(!q.isBlank());
+    var r = defaultPatch();
+    r.filter_steps[3] = .{ .cutoff = 0x300, .set_cutoff = true };
+    try t.expect(!r.isBlank());
+    // ... and the step's own emptiness predicate reads the flags
+    try t.expect((FilterStep{}).silent());
+    try t.expect(!(FilterStep{ .set_res = true }).silent());
 }
 
 test "dusk mips: a high note reads a deeper level and still renders" {

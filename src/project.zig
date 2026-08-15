@@ -41,7 +41,10 @@ const duskm = @import("sid/dusk.zig"); // DUSK (XIV) — the K## bank lives here
 /// file it would otherwise silently strip the wavetable synth from.
 /// v6 (s95, XIV.b+): the `.mixer` block's `.dusk` strips + `.dusk_send`
 /// — an older build would silently strip a DUSK mix instead.
-pub const VERSION = 6;
+/// v7 (s96, XIV.c): a K## patch may carry `.filter` (the SVF base) and
+/// its `.tables` block a `.filter` table — an older build would strip
+/// the filter and render the raw oscillator as if nothing was lost.
+pub const VERSION = 7;
 
 /// The pattern editor's channel hop can be big, but not so big that one
 /// press crosses the whole song — 16 is two full duets' worth of columns.
@@ -168,8 +171,21 @@ const RawDuskPatch = struct {
     /// v5 (XIV.b): `clean` reads the band-limited mips, `raw` the
     /// unfiltered frames. Absent = clean, which is every pre-b file.
     alias: duskm.Alias = .clean,
-    /// v5 (XIV.b): the MORPH + PITCH tables. Absent = both empty.
+    /// v7 (XIV.c): the SVF base a note starts from. Absent = no output
+    /// selected = the filter stands aside (every pre-c file).
+    filter: ?RawDuskFilter = null,
+    /// v5 (XIV.b): the tables (+ FILTER since v7). Absent = all empty.
     tables: ?RawDuskTables = null,
+};
+
+/// The filter base on disk (XIV.c) — DUST's `RawFilterBase` minus the
+/// route the SVF has no use for. Load-clamped onto the register rails.
+const RawDuskFilter = struct {
+    cutoff: u16 = 1024,
+    res: u8 = 0,
+    lp: bool = false,
+    bp: bool = false,
+    hp: bool = false,
 };
 
 /// One DUSK table on disk — the DUST `RawTable` minus the per-voice
@@ -190,6 +206,9 @@ fn RawDuskTable(comptime Step: type) type {
 const RawDuskTables = struct {
     morph: ?RawDuskTable(duskm.MorphStep) = null,
     pitch: ?RawDuskTable(duskm.PitchStep) = null,
+    /// v7 (XIV.c) — the step type is DUSK's own `FilterStep` (DUST's
+    /// minus route), plain ints and bools with runtime defaults.
+    filter: ?RawDuskTable(duskm.FilterStep) = null,
 };
 
 /// One table's clock and its steps. The step types are DUST's own — they
@@ -1261,10 +1280,25 @@ fn buildDuskBank(raw: *const Raw, a: std.mem.Allocator) Error![]const duskm.Patc
         else
             0.0;
         p.alias = rp.alias;
-        // v5 (XIV.b) — the two tables, load-clamped like DUST's
+        // v7 (XIV.c) — the SVF base, clamped onto the register rails
+        if (rp.filter) |f| {
+            p.filter = .{
+                .cutoff = @min(f.cutoff, duskm.FILTER_CUTOFF_MAX),
+                .resonance = @intCast(@min(f.res, 15)),
+                .lp = f.lp,
+                .bp = f.bp,
+                .hp = f.hp,
+            };
+        }
+        // v5 (XIV.b) — the tables (+ FILTER since v7), load-clamped
         const tabs = rp.tables orelse continue;
         if (tabs.morph) |tb| loadDuskTable(tb, &p.morph_clock, &p.morph_steps);
         if (tabs.pitch) |tb| loadDuskTable(tb, &p.pitch_clock, &p.pitch_steps);
+        if (tabs.filter) |tb| {
+            loadDuskTable(tb, &p.filter_clock, &p.filter_steps);
+            // the step's own rails: a hand-written cutoff can say anything
+            for (&p.filter_steps) |*s| s.cutoff = @min(s.cutoff, duskm.FILTER_CUTOFF_MAX);
+        }
     }
     return bank;
 }
@@ -1292,14 +1326,16 @@ fn loadDuskTable(
     }
 }
 
-/// Has either DUSK table been touched? (A patch whose tables are all
+/// Has any DUSK table been touched? (A patch whose tables are all
 /// default writes no `.tables` block at all — omit-when-virgin.)
 fn duskTablesVirgin(p: *const duskm.Patch) bool {
     const blank = duskm.Patch{};
     return std.meta.eql(p.morph_clock, blank.morph_clock) and
         std.meta.eql(p.pitch_clock, blank.pitch_clock) and
+        std.meta.eql(p.filter_clock, blank.filter_clock) and
         std.meta.eql(p.morph_steps, blank.morph_steps) and
-        std.meta.eql(p.pitch_steps, blank.pitch_steps);
+        std.meta.eql(p.pitch_steps, blank.pitch_steps) and
+        std.meta.eql(p.filter_steps, blank.filter_steps);
 }
 
 /// One DUSK table, out — DUST's `outTable` rule: the steps written run
@@ -2126,10 +2162,19 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
             .amp = p.amp,
             .morph = p.morph,
             .alias = p.alias,
+            // v7 (XIV.c) — the filter base, only when a hand moved it
+            .filter = if (std.meta.eql(p.filter, duskm.FilterBase{})) null else .{
+                .cutoff = p.filter.cutoff,
+                .res = p.filter.resonance,
+                .lp = p.filter.lp,
+                .bp = p.filter.bp,
+                .hp = p.filter.hp,
+            },
             // v5 (XIV.b) — only what a hand has moved
             .tables = if (duskTablesVirgin(p)) null else .{
                 .morph = outDuskTable(p.morph_clock, p.morph_steps[0..]),
                 .pitch = outDuskTable(p.pitch_clock, p.pitch_steps[0..]),
+                .filter = outDuskTable(p.filter_clock, p.filter_steps[0..]),
             },
         };
         n_kpatch += 1;
@@ -2941,7 +2986,7 @@ test "project: the DUSK tables and alias round-trip, and virgin tables write not
     const written = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
     defer gpa.free(written);
     // the virgin patch stays quiet about what nobody wrote
-    try std.testing.expect(std.mem.indexOf(u8, written, ".version = 6") != null);
+    try std.testing.expect(std.mem.indexOf(u8, written, ".version = 7") != null);
     try std.testing.expect(std.mem.indexOf(u8, written, "PLAIN") != null);
     const plain_at = std.mem.indexOf(u8, written, "PLAIN").?;
     const swept_at = std.mem.indexOf(u8, written, "SWEPT").?;
@@ -2982,6 +3027,71 @@ test "project: the DUSK tables and alias round-trip, and virgin tables write not
     try std.testing.expectEqual(@as(u8, duskm.TABLE_LEN), q.dusk_bank[0].morph_clock.len);
     try std.testing.expectEqual(@as(u8, duskm.TABLE_LEN - 1), q.dusk_bank[0].morph_clock.loop_start);
     try std.testing.expect(std.math.isFinite(q.dusk_bank[0].morph_clock.rate));
+}
+
+// XIV.c — the filter: v7's vocabulary under the same three laws.
+test "project: the DUSK filter base and table round-trip (v7)" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try tmp.dir.realpath(".", &buf);
+    var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = try std.fmt.bufPrint(&pbuf, "{s}/kf.zon", .{dir});
+
+    var rig = sidrig.Rig.init();
+    try rig.setDusk(0, true);
+    var bank: [duskm.PATCHES]duskm.Patch = @splat(duskm.defaultPatch());
+    // K01: only the name — no `.filter` line, no `.tables` block
+    bank[0].setName("DRYONE");
+    // K02: a base LP + a cutoff sweep whose step 1 also flips the mode
+    bank[1].setName("WETONE");
+    bank[1].filter = .{ .cutoff = 0x180, .resonance = 0xC, .lp = true };
+    bank[1].filter_clock = .{ .len = 2, .rate_mode = .per_row, .rate = 1 };
+    bank[1].filter_steps[0] = .{ .cutoff = 0x100, .set_cutoff = true };
+    bank[1].filter_steps[1] = .{ .lp = true, .hp = true, .set_mode = true, .res = 3, .set_res = true };
+
+    try save(gpa, path, .{ .name = "kf", .it = "kf.it", .rig = rig, .dusk_bank = &bank });
+    const written = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
+    defer gpa.free(written);
+    // the dry patch stays quiet about the filter nobody dialed
+    const dry_at = std.mem.indexOf(u8, written, "DRYONE").?;
+    const wet_at = std.mem.indexOf(u8, written, "WETONE").?;
+    try std.testing.expect(std.mem.indexOf(u8, written[dry_at..wet_at], ".filter") == null);
+    try std.testing.expect(std.mem.indexOf(u8, written[wet_at..], ".filter") != null);
+
+    var p = try load(gpa, path);
+    defer p.deinit();
+    const got = &p.dusk_bank[1];
+    try std.testing.expectEqual(@as(u16, 0x180), got.filter.cutoff);
+    try std.testing.expectEqual(@as(u4, 0xC), got.filter.resonance);
+    try std.testing.expect(got.filter.lp and !got.filter.bp and !got.filter.hp);
+    try std.testing.expectEqual(@as(u8, 2), got.filter_clock.len);
+    try std.testing.expectEqual(duskm.RateMode.per_row, got.filter_clock.rate_mode);
+    try std.testing.expect(got.filter_steps[0].set_cutoff and !got.filter_steps[0].set_mode);
+    try std.testing.expectEqual(@as(u16, 0x100), got.filter_steps[0].cutoff);
+    try std.testing.expect(got.filter_steps[1].set_mode and got.filter_steps[1].lp and got.filter_steps[1].hp);
+    try std.testing.expectEqual(@as(u4, 3), got.filter_steps[1].res);
+    // save -> load -> save is byte-identical
+    var p2buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path2 = try std.fmt.bufPrint(&p2buf, "{s}/kf2.zon", .{dir});
+    try save(gpa, path2, .{ .name = "kf", .it = "kf.it", .rig = p.rig, .dusk_bank = p.dusk_bank });
+    const w2 = try std.fs.cwd().readFileAlloc(gpa, path2, 1 << 20);
+    defer gpa.free(w2);
+    try std.testing.expectEqualStrings(written, w2);
+
+    // a hand-edited filter is CLAMPED onto the register rails
+    try std.fs.cwd().writeFile(.{
+        .sub_path = path,
+        .data = ".{ .it = \"kf.it\", .dusk = .{ .slots = .{ .{ .slot = 1 } }, .patches = .{ " ++
+            ".{ .idx = 1, .filter = .{ .cutoff = 60000, .res = 99, .lp = true }, " ++
+            ".tables = .{ .filter = .{ .len = 1, .steps = .{ .{ .cutoff = 60000, .set_cutoff = true } } } } } } } }",
+    });
+    var q = try load(gpa, path);
+    defer q.deinit();
+    try std.testing.expectEqual(duskm.FILTER_CUTOFF_MAX, q.dusk_bank[0].filter.cutoff);
+    try std.testing.expectEqual(@as(u4, 15), q.dusk_bank[0].filter.resonance);
+    try std.testing.expectEqual(duskm.FILTER_CUTOFF_MAX, q.dusk_bank[0].filter_steps[0].cutoff);
 }
 
 // XIII.b — THE BANK. The same three laws one level down: a bank of

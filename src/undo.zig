@@ -1050,7 +1050,8 @@ fn dustTableName(tb: u8) []const u8 {
 fn duskTableName(tb: u8) []const u8 {
     return switch (tb) {
         0 => "MORPH",
-        else => "PITCH",
+        1 => "PITCH",
+        else => "FILTER",
     };
 }
 

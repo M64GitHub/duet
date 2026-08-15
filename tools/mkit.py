@@ -660,6 +660,61 @@ def dusk_tables(path):
     print(f"wrote {path} ({n} bytes)")
 
 
+def dusk_filter(path):
+    """XIV.c THE FILTER: the letter's corpus file — four slots, one
+    filter fact each, audible in one listen.
+
+    DUSK1 (channel 41, K01 ACID) plays a bass riff whose FILTER TABLE
+    sweeps the cutoff up across eight one-shot steps at 2 steps/row,
+    resonance D — and because the scanners run PER NOTE INSTANCE, every
+    note restarts its own sweep from the bottom: the acid line. DUSK2
+    (channel 42, K02 VOWEL) holds two long BP pads whose cutoff
+    pingpongs slowly; the first pad's tail keeps walking ITS OWN sweep
+    under the second (the overlap fact, filter edition). DUSK3
+    (channel 43, K03 AIRLINE) is the BASE-ONLY road: a high-pass at ~5
+    kHz from the VOICE-face knobs, no table anywhere — the line turns
+    to air. DUSK4 (channel 44, K04 HOLLOW) sums LP+HP at a mid cutoff —
+    the chip family's notch trick, one synth over — so the melody goes
+    hollow in the middle.
+
+    The `.zon` (tests/corpus/dusk/dusk-filter.zon) is v7: a pre-XIV.c
+    build REFUSES it by version (A40's gate — the refusal IS the A/B).
+
+    Play with:  duet tests/corpus/dusk/dusk-filter.zon
+    """
+    s = Song("xiv.c dusk filter", speed=6, tempo=125)
+    p = s.pattern(rows=32)
+    DUSK1, DUSK2, DUSK3, DUSK4 = 40, 41, 42, 43  # THE FIXED HOME, 0-based
+
+    # the acid bass: every note restarts its OWN cutoff sweep
+    riff = ["C-2", "C-2", "D#2", "F-2", "C-2", "G-2", "F-2", "D#2"]
+    for i, n in enumerate(riff):
+        p.set(i * 4, DUSK1, note=n, ins=1)
+    p.set(30, DUSK1, note="===")
+
+    # the vowel pads: the second starts while the first tail sweeps on
+    # (release nibble 9 = 750 ms - the tail must also die before the
+    # file does, the corpus ends in true silence)
+    p.set(0, DUSK2, note="C-4", ins=2)
+    p.set(12, DUSK2, note="===")
+    p.set(16, DUSK2, note="F-4", ins=2)
+    p.set(24, DUSK2, note="===")
+
+    # the air line: high-pass from the base knobs alone
+    for i, n in enumerate(["C-5", "G-5", "E-5", "C-6", "G-5", "E-5", "C-5"]):
+        p.set(2 + i * 4, DUSK3, note=n, ins=3)
+    p.set(29, DUSK3, note="===")
+
+    # the hollow melody: LP+HP summed = the notch
+    for i, n in enumerate(["G-3", "A#3", "C-4", "D#4", "C-4"]):
+        p.set(8 + i * 4, DUSK4, note=n, ins=4)
+    p.set(29, DUSK4, note="===")
+
+    s.orders = [0]
+    n = s.write(path)
+    print(f"wrote {path} ({n} bytes)")
+
+
 def dust_topos(path):
     """XIII.d THE TOPOLOGIES: three DUST slots, one topology each, so the
     letter is audible in one listen.
@@ -1534,6 +1589,9 @@ def main():
         return
     if len(sys.argv) == 3 and sys.argv[1] == "dusk-tables":
         dusk_tables(sys.argv[2])
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "dusk-filter":
+        dusk_filter(sys.argv[2])
         return
     if len(sys.argv) == 3 and sys.argv[1] == "dust-topos":
         dust_topos(sys.argv[2])

@@ -2322,8 +2322,51 @@ fn drawDuskVoice(c: *TextCanvas, st: *const hud.State, p: *const duskm.Patch, w:
         c.putStr(x + 23, y2, s, fg, bg);
     }
 
+    // XIV.c — row 3: THE FILTER BASE. Cutoff and res dim while no
+    // output bit (base or table) can engage the SVF — the dimming
+    // honesty: the knobs stay editable, the grey says they reach
+    // nothing yet.
+    const yf = y2 + 2;
+    const parked = !duskedit.filterCanEngage(p);
+    c.putStr(x, yf, "FILTER", theme.text_dim, theme.bg);
+    {
+        const on = focused and duskedit.slotOf(ed.cur).f == .cutoff;
+        const fg = if (on) theme.cursor_fg else if (parked or p.filter.cutoff == dflt.filter.cutoff)
+            theme.value_off
+        else
+            theme.text;
+        const bg = if (on) theme.cursor_bg else theme.bg;
+        const s = std.fmt.bufPrint(&buf, "{X:0>3}", .{@min(p.filter.cutoff, duskm.FILTER_CUTOFF_MAX)}) catch "???";
+        c.putStr(x + 7, yf, s, fg, bg);
+    }
+    c.putStr(x + 17, yf, "RES", theme.text_dim, theme.bg);
+    {
+        const on = focused and duskedit.slotOf(ed.cur).f == .res;
+        const fg = if (on) theme.cursor_fg else if (parked or p.filter.resonance == dflt.filter.resonance)
+            theme.value_off
+        else
+            theme.text;
+        const bg = if (on) theme.cursor_bg else theme.bg;
+        const s = std.fmt.bufPrint(&buf, "{X}", .{p.filter.resonance}) catch "?";
+        c.putStr(x + 23, yf, s, fg, bg);
+    }
+    {
+        const flags = [_]struct { f: duskedit.Field, lbl: []const u8, v: bool, dx: usize }{
+            .{ .f = .lp, .lbl = "LP", .v = p.filter.lp, .dx = 29 },
+            .{ .f = .bp, .lbl = "BP", .v = p.filter.bp, .dx = 35 },
+            .{ .f = .hp, .lbl = "HP", .v = p.filter.hp, .dx = 41 },
+        };
+        for (flags) |fl| {
+            c.putStr(x + fl.dx, yf, fl.lbl, theme.text_dim, theme.bg);
+            const on = focused and duskedit.slotOf(ed.cur).f == fl.f;
+            const fg = if (on) theme.cursor_fg else if (fl.v) theme.note_col else theme.value_off;
+            const bg = if (on) theme.cursor_bg else theme.bg;
+            c.putStr(x + fl.dx + 3, yf, if (fl.v) "on" else "--", fg, bg);
+        }
+    }
+
     // the pool readout: instances sounding on the selected slot NOW
-    const y3 = y2 + 2;
+    const y3 = yf + 2;
     const s = std.fmt.bufPrint(&buf, "pool {d}/{d} sounding" ++ widgets.DOT ++
         "a new note sends the last into its RELEASE", .{
         st.dusk_live, duskm.POOL,
@@ -2333,17 +2376,15 @@ fn drawDuskVoice(c: *TextCanvas, st: *const hud.State, p: *const duskm.Patch, w:
 
 // ---------------------------------------------------- the DUSK TABLES face
 //
-// XIV.b — XIII.b's face one bank over: MORPH and PITCH live, and a
-// third column that is a CARD naming the letter that builds it (the
-// filter table lands WITH its filter, XIV.c — a table whose output
-// nothing consumes would be a knob that lies). The playhead is the
-// NEWEST live note's own scan (the Resolution-panel law): DUSK's
-// scanners run per note instance, so the lit row is that note's.
+// XIV.b — XIII.b's face one bank over; XIV.c made the third column
+// REAL: MORPH, PITCH and FILTER, each scanned per note instance. The
+// playhead is the NEWEST live note's own scan (the Resolution-panel
+// law): DUSK's scanners run per note instance, so the lit row is that
+// note's.
 
 fn duskTabW(w: usize) usize {
     const pane = w -| DETAIL_X;
-    // three columns: the two live tables plus the filter card
-    return if (pane >= DTAB_W_WIDE * 3) DTAB_W_WIDE else DTAB_W_NARROW;
+    return if (pane >= DTAB_W_WIDE * duskm.TABLES) DTAB_W_WIDE else DTAB_W_NARROW;
 }
 
 /// How many step rows the DUSK tables can show at this height.
@@ -2367,11 +2408,11 @@ fn drawDuskTables(c: *TextCanvas, st: *const hud.State, p: *const duskm.Patch, w
     const x = DETAIL_X;
     const ed = &st.dusk_ed;
     const vis = duskRowsVisible(c.h);
-    const names = [_][]const u8{ "MORPH", "PITCH" };
+    const names = [_][]const u8{ "MORPH", "PITCH", "FILTER" };
     const stride = duskTabW(w);
 
     for (0..duskm.TABLES) |ti| {
-        const tb: duskm.Table = @enumFromInt(@as(u1, @intCast(ti)));
+        const tb: duskm.Table = @enumFromInt(ti);
         const tx = x + ti * stride;
         if (tx + 4 >= w) break;
         const clock = p.clockAt(tb);
@@ -2404,23 +2445,15 @@ fn drawDuskTables(c: *TextCanvas, st: *const hud.State, p: *const duskm.Patch, w
         }
     }
 
-    // ---- the third column: the filter's card (XIV.c) ----------------
-    const fx_col = x + duskm.TABLES * stride;
-    if (fx_col + 6 < w) {
-        c.putStr(fx_col, DTAB_TOP - 1, "FILTER", theme.text_dim, theme.bg);
-        c.putStr(fx_col, DTAB_TOP, "XIV.c", theme.value_off, theme.bg);
-        c.putStr(fx_col, DTAB_TOP + 1, "with the", theme.value_off, theme.bg);
-        c.putStr(fx_col, DTAB_TOP + 2, "SVF", theme.value_off, theme.bg);
-    }
-
     // the footer: what the scanners cost is arithmetic, so the row
     // reports the SPEED each clock resolves to — a number must say
     // what it is relative to, and Hz is the shared floor
     const by = c.h - 4;
     const clk = duskm.Clock{}; // the nominal 125/6 — the engine follows the song's
-    const foot = std.fmt.bufPrint(&buf, "morph {d:.1}/s  pitch {d:.1}/s  per NOTE - each note scans from the top  DUSK{d}", .{
+    const foot = std.fmt.bufPrint(&buf, "morph {d:.1}/s  pitch {d:.1}/s  filt {d:.1}/s  per NOTE - each note scans from the top  DUSK{d}", .{
         p.clockAt(.morph).stepsPerSec(clk),
         p.clockAt(.pitch).stepsPerSec(clk),
+        p.clockAt(.filter).stepsPerSec(clk),
         @as(usize, st.dusk_slot) + 1,
     }) catch "";
     c.putStr(x, by, foot[0..@min(foot.len, w -| x)], theme.text_dim, theme.bg);
@@ -2502,10 +2535,12 @@ fn drawDuskStep(
         ed.zone == .fields and ed.tab == tb and ed.row == row;
     const append = row >= p.clockAt(tb).len;
     const cols = duskedit.stepCols(tb);
-    // each table's cell layout inside its column, as (offset, width)
-    const lay: [2][2]usize = switch (tb) {
-        .morph => .{ .{ 0, 1 }, .{ 1, 4 } },
-        .pitch => .{ .{ 0, 1 }, .{ 1, 5 } },
+    // each table's cell layout inside its column, as (offset, width) —
+    // the filter's three cells are DUST's own (cutoff, res, mode)
+    const lay: [3][2]usize = switch (tb) {
+        .morph => .{ .{ 0, 1 }, .{ 1, 4 }, .{ 0, 0 } },
+        .pitch => .{ .{ 0, 1 }, .{ 1, 5 }, .{ 0, 0 } },
+        .filter => .{ .{ 0, 3 }, .{ 4, 1 }, .{ 6, 1 } },
     };
     var col: u8 = 0;
     while (col < cols) : (col += 1) {
@@ -2529,11 +2564,17 @@ fn drawDuskStep(
     }
 }
 
-/// Does this cell say NOTHING? (A morph hold's value cell.)
+/// Does this cell say NOTHING? (A morph hold's value cell, or a filter
+/// field whose `set_` flag is off — the hold rule, on screen.)
 fn duskStepEmpty(p: *const duskm.Patch, tb: duskm.Table, row: u8, col: u8) bool {
     return switch (tb) {
         .morph => p.morph_steps[row].mode == .hold and col == 1,
         .pitch => false, // every pitch step says something (00 IS the root)
+        .filter => switch (col) {
+            0 => !p.filter_steps[row].set_cutoff,
+            1 => !p.filter_steps[row].set_res,
+            else => !p.filter_steps[row].set_mode,
+        },
     };
 }
 
@@ -2541,6 +2582,7 @@ fn duskStepColor(tb: duskm.Table, col: u8) theme.Rgb {
     return switch (tb) {
         .morph => if (col == 0) theme.fx_col else theme.vol_col,
         .pitch => if (col == 0) theme.fx_col else theme.ins_col,
+        .filter => theme.text,
     };
 }
 
@@ -2570,6 +2612,19 @@ fn duskStepText(
                 .glide_to => ">",
             };
             return std.fmt.bufPrint(buf, "{d}", .{s.value}) catch "?";
+        },
+        .filter => {
+            const s = p.filter_steps[row];
+            return switch (col) {
+                0 => std.fmt.bufPrint(buf, "{X:0>3}", .{s.cutoff}) catch "???",
+                1 => std.fmt.bufPrint(buf, "{X}", .{s.res}) catch "?",
+                else => blk: {
+                    const bits: u8 = @as(u8, @intFromBool(s.lp)) |
+                        (@as(u8, @intFromBool(s.bp)) << 1) |
+                        (@as(u8, @intFromBool(s.hp)) << 2);
+                    break :blk std.fmt.bufPrint(buf, "{X}", .{bits}) catch "?";
+                },
+            };
         },
     }
 }

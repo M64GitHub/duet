@@ -3,17 +3,19 @@
 //! over: state lives with the caller (hud.State embeds an Editor),
 //! stores are pure, and the unit tests run from the player test root.
 //!
-//! XIV.a shipped the VOICE face; XIV.b makes TABLES real — the MORPH
+//! XIV.a shipped the VOICE face; XIV.b made TABLES real — the MORPH
 //! and PITCH tables through XIII.b's scan-engine idiom (same clocks,
 //! same directions, same entry gestures), plus the `alias` switch on
-//! the VOICE face. The FILTER column stays a card naming XIV.c, and
-//! MOD/MACRO keep naming their letters (a card that says which letter
+//! the VOICE face. XIV.c lands THE FILTER: the third table column
+//! (cutoff/res/mode, DUST's filter-cell idiom minus the route the SVF
+//! has no use for) and the FILTER BASE row on the VOICE face. MOD and
+//! MACRO keep naming their letters (a card that says which letter
 //! builds it, instead of pretending to be an editor):
 //!
 //!   VOICE   name · SAMPLE/FRAME/MORPH/ALIAS · the amp ADSR (the s92
-//!           digit idiom: four one-nibble stops drawn contiguous) · LEVEL
-//!   TABLES  MORPH + PITCH live (per-NOTE-INSTANCE scanners); FILTER
-//!           arrives with its filter, XIV.c
+//!           digit idiom: four one-nibble stops drawn contiguous) ·
+//!           LEVEL · the FILTER base (cutoff/res + the LP/BP/HP bits)
+//!   TABLES  MORPH + PITCH + FILTER live (per-NOTE-INSTANCE scanners)
 //!   MOD     XIV.d — 4 LFOs, 4 envelopes, 8 routes
 //!   MACRO   XIV.f — velocity + the sixteen SFx slots
 //!
@@ -80,6 +82,14 @@ pub const Field = enum {
     /// XIV.b — clean follows the pitch into the mips; raw reads the
     /// unfiltered frames on purpose
     alias,
+    // XIV.c — the filter a note starts from. APPENDED (the undo-ordinal
+    // law, dustedit's own comment): `du_field` records address a field
+    // by its enum ordinal, so the existing ones keep their numbers.
+    cutoff,
+    res,
+    lp,
+    bp,
+    hp,
 
     /// The envelope nibble a digit field addresses: 0 A .. 3 R.
     pub fn adsrNib(self: Field) ?u2 {
@@ -95,8 +105,9 @@ pub const Field = enum {
 
 /// How a field takes input (dustedit's kinds, the ones these faces
 /// need). `.cycle` is a value whose label IS its state: a digit picks,
-/// SHIFT+arrows walk it (the s59 form-kit kind).
-pub const Kind = enum { text, hex, dec, cycle };
+/// SHIFT+arrows walk it (the s59 form-kit kind); `.flag` is a switch
+/// ('0'/'1' set it, a nudge toggles).
+pub const Kind = enum { text, hex, dec, cycle, flag };
 
 pub const Slot = struct {
     f: Field,
@@ -130,7 +141,30 @@ pub const FIELDS = [_]Slot{
     .{ .f = .sus, .row = 2, .col = 2, .kind = .hex, .max = 15, .nibbles = 1, .coarse = 4 },
     .{ .f = .rel, .row = 2, .col = 3, .kind = .hex, .max = 15, .nibbles = 1, .coarse = 4 },
     .{ .f = .amp, .row = 2, .col = 8, .kind = .dec, .max = dusk.AMP_MAX, .coarse = 8 },
+
+    // XIV.c — THE FILTER BASE (DUST's row 10, minus the route): the
+    // cutoff a note starts from, its resonance, and the three output
+    // bits. No bit on = the SVF stands aside — the row's own honesty
+    // dims cutoff and res while nothing can engage.
+    .{ .f = .cutoff, .row = 3, .col = 0, .kind = .hex, .max = dusk.FILTER_CUTOFF_MAX, .nibbles = 3, .coarse = 128 },
+    .{ .f = .res, .row = 3, .col = 8, .kind = .hex, .max = 15, .nibbles = 1, .coarse = 4 },
+    .{ .f = .lp, .row = 3, .col = 16, .kind = .flag, .max = 1 },
+    .{ .f = .bp, .row = 3, .col = 24, .kind = .flag, .max = 1 },
+    .{ .f = .hp, .row = 3, .col = 32, .kind = .flag, .max = 1 },
 };
+
+/// Can the SVF ever engage on this patch as dialed? — a base output
+/// bit, or a filter-table step that could switch one on. The VOICE
+/// face dims cutoff/res while this is false (the dimming honesty:
+/// the knobs stay editable, the grey says they reach nothing yet).
+pub fn filterCanEngage(p: *const Patch) bool {
+    if (p.filter.engaged()) return true;
+    const len = @min(p.filter_clock.len, dusk.TABLE_LEN);
+    for (p.filter_steps[0..len]) |s| {
+        if (s.set_mode and (s.lp or s.bp or s.hp)) return true;
+    }
+    return false;
+}
 
 pub fn slotOf(idx: usize) Slot {
     return FIELDS[@min(idx, FIELDS.len - 1)];
@@ -156,6 +190,11 @@ pub fn value(p: *const Patch, f: Field) i32 {
         .rel => p.nibR(),
         .amp => p.amp,
         .alias => @intFromEnum(p.alias),
+        .cutoff => p.filter.cutoff,
+        .res => p.filter.resonance,
+        .lp => @intFromBool(p.filter.lp),
+        .bp => @intFromBool(p.filter.bp),
+        .hp => @intFromBool(p.filter.hp),
     };
 }
 
@@ -175,6 +214,11 @@ pub fn store(p: *Patch, f: Field, raw: i32) void {
         .rel => p.adsr = (p.adsr & 0xFFF0) | @as(u16, @intCast(v)),
         .amp => p.amp = @intCast(v),
         .alias => p.alias = @enumFromInt(@as(u1, @intCast(v))),
+        .cutoff => p.filter.cutoff = @intCast(v),
+        .res => p.filter.resonance = @intCast(v),
+        .lp => p.filter.lp = v != 0,
+        .bp => p.filter.bp = v != 0,
+        .hp => p.filter.hp = v != 0,
     }
 }
 
@@ -190,12 +234,14 @@ pub fn structural(f: Field) bool {
 
 // -------------------------------------------------------- the TABLES face
 
-/// A table column's own cursor columns: mode beside the number, for
-/// both (the pitch column is DUST's own dialect, the morph column its
-/// percent twin).
+/// A table column's own cursor columns: mode beside the number for the
+/// first two (the pitch column is DUST's own dialect, the morph column
+/// its percent twin); the filter column is DUST's three — cutoff, res,
+/// mode — each holding on its own `set_` flag.
 pub fn stepCols(tb: Table) u8 {
     return switch (tb) {
         .morph, .pitch => 2,
+        .filter => 3,
     };
 }
 
@@ -389,7 +435,7 @@ pub fn moveHoriz(ed: *Editor, p: *const Patch, dx: i8) bool {
         const nt: i32 = @intFromEnum(ed.tab) + dx;
         if (nt < 0) return false; // out of the face, back to the rack
         if (nt >= dusk.TABLES) return true; // the last table's right edge holds
-        ed.tab = @enumFromInt(@as(u1, @intCast(nt)));
+        ed.tab = @enumFromInt(@as(u2, @intCast(nt)));
         const nw = if (ed.zone == .head) HEAD_COLS else stepCols(ed.tab);
         if (ed.zone == .head) {
             ed.head_col = if (dx > 0) 0 else nw - 1;
@@ -468,6 +514,15 @@ pub fn key(ed: *Editor, p: *const Patch, out: *Patch, ch: u8) Action {
             const d = hexNibble(ch) orelse return .pass;
             if (d > s.max) return .pass;
             store(out, s.f, d);
+            return .{ .write = .{ .field = s.f } };
+        },
+        .flag => {
+            const v: i32 = switch (ch) {
+                '0' => 0,
+                '1' => 1,
+                else => return .pass,
+            };
+            store(out, s.f, v);
             return .{ .write = .{ .field = s.f } };
         },
         .hex => {
@@ -588,6 +643,7 @@ fn stepKey(ed: *Editor, p: *const Patch, out: *Patch, ch: u8) Action {
     const applied = switch (ed.tab) {
         .morph => morphKey(ed, p, out, ch, grew),
         .pitch => pitchKey(ed, p, out, ch, grew),
+        .filter => filterKey(ed, p, out, ch, grew),
     };
     if (!applied) {
         out.* = p.*; // the growth was speculative; take it back
@@ -666,6 +722,55 @@ fn pitchMax(m: dusk.PitchMode) i32 {
     };
 }
 
+/// XIV.c — DUST's filter-cell alphabet minus the route: cutoff types
+/// hex (shift-entry, 3 nibbles), res one nibble, mode one digit whose
+/// bits are the outputs (1 LP, 2 BP, 4 HP). '.' clears a field's own
+/// `set_` flag — the step stops saying that thing, and the held value
+/// stays where the table last put it.
+fn filterKey(ed: *Editor, p: *const Patch, out: *Patch, ch: u8, grew: bool) bool {
+    const s = &out.filter_steps[ed.row];
+    const old = if (grew) dusk.FilterStep{} else p.filter_steps[ed.row];
+    switch (ed.col) {
+        0 => { // CUTOFF — the 11-bit dialect, hex
+            if (ch == '.') {
+                s.set_cutoff = false;
+                ed.typing = false;
+                return true;
+            }
+            const d = hexNibble(ch) orelse return false;
+            const base: u32 = if (ed.typing and old.set_cutoff) old.cutoff else 0;
+            s.cutoff = @intCast(@min((base << 4) | @as(u32, d), dusk.FILTER_CUTOFF_MAX));
+            s.set_cutoff = true;
+            ed.typing = true;
+            ed.digits +|= 1;
+            return true;
+        },
+        1 => { // RESONANCE — one nibble
+            if (ch == '.') {
+                s.set_res = false;
+                return true;
+            }
+            const d = hexNibble(ch) orelse return false;
+            s.res = @intCast(d);
+            s.set_res = true;
+            return true;
+        },
+        else => { // MODE — the three output bits as one digit
+            if (ch == '.') {
+                s.set_mode = false;
+                return true;
+            }
+            const d = hexNibble(ch) orelse return false;
+            if (d > 7) return false;
+            s.lp = d & 1 != 0;
+            s.bp = d & 2 != 0;
+            s.hp = d & 4 != 0;
+            s.set_mode = true;
+            return true;
+        },
+    }
+}
+
 // -------------------------------------------------------------- the nudge
 
 /// LSDJ nudge (the s59 law): SHIFT+LEFT/RIGHT fine, SHIFT+UP/DOWN
@@ -686,7 +791,7 @@ pub fn nudge(ed: *Editor, p: *const Patch, out: *Patch, dir: i8, coarse: bool) A
     if (s.kind == .text) return .pass;
     const step: i32 = if (coarse) s.coarse else 1;
     const v = value(p, s.f) + step * delta;
-    const wrapped = if (s.kind == .cycle)
+    const wrapped = if (s.kind == .cycle or s.kind == .flag)
         @mod(v, s.max + 1)
     else
         std.math.clamp(v, s.min, s.max);
@@ -766,6 +871,34 @@ fn stepNudge(ed: *Editor, p: *const Patch, out: *Patch, delta: i32, coarse: bool
                 ));
             }
         },
+        .filter => {
+            const s = &out.filter_steps[ed.row];
+            switch (ed.col) {
+                0 => {
+                    const d: i32 = if (coarse) 128 else 8;
+                    s.cutoff = @intCast(std.math.clamp(
+                        @as(i32, s.cutoff) + delta * d,
+                        0,
+                        dusk.FILTER_CUTOFF_MAX,
+                    ));
+                    s.set_cutoff = true;
+                },
+                1 => {
+                    s.res = @intCast(std.math.clamp(@as(i32, s.res) + delta, 0, 15));
+                    s.set_res = true;
+                },
+                else => {
+                    var bits: i32 = @as(i32, @intFromBool(s.lp)) |
+                        (@as(i32, @intFromBool(s.bp)) << 1) |
+                        (@as(i32, @intFromBool(s.hp)) << 2);
+                    bits = @mod(bits + delta, 8);
+                    s.lp = bits & 1 != 0;
+                    s.bp = bits & 2 != 0;
+                    s.hp = bits & 4 != 0;
+                    s.set_mode = true;
+                },
+            }
+        },
     }
     return .{ .write = if (grew)
         .{ .table = ed.tab }
@@ -840,6 +973,7 @@ pub fn insertStep(p: *Patch, tb: Table, at: u8) void {
     switch (tb) {
         .morph => shiftUp(dusk.MorphStep, &p.morph_steps, n, c.len),
         .pitch => shiftUp(dusk.PitchStep, &p.pitch_steps, n, c.len),
+        .filter => shiftUp(dusk.FilterStep, &p.filter_steps, n, c.len),
     }
     c.len += 1;
     if (c.loop_start >= n) c.loop_start +|= 1;
@@ -852,6 +986,7 @@ pub fn deleteStep(p: *Patch, tb: Table, at: u8) void {
     switch (tb) {
         .morph => shiftDown(dusk.MorphStep, &p.morph_steps, at, c.len),
         .pitch => shiftDown(dusk.PitchStep, &p.pitch_steps, at, c.len),
+        .filter => shiftDown(dusk.FilterStep, &p.filter_steps, at, c.len),
     }
     c.len -= 1;
     if (c.loop_start > at) c.loop_start -= 1;
@@ -864,6 +999,7 @@ pub fn clearStep(p: *Patch, tb: Table, at: u8) void {
     switch (tb) {
         .morph => p.morph_steps[at] = .{},
         .pitch => p.pitch_steps[at] = .{},
+        .filter => p.filter_steps[at] = .{},
     }
 }
 
@@ -891,8 +1027,8 @@ pub fn describe(p: *const Patch, ed: *const Editor, buf: []u8) []const u8 {
                 ed.face.label(), letter,
             }) catch "a later letter's face"
         else switch (ed.face) {
-            .voice => "VOICE - the patch: what it reads, how it opens and ends, how loud",
-            .tables => "TABLES - MORPH and PITCH scanned per NOTE: every note reads them from the top",
+            .voice => "VOICE - the patch: what it reads, how it opens and ends, how loud, how filtered",
+            .tables => "TABLES - MORPH, PITCH and FILTER scanned per NOTE: every note reads them from the top",
             else => "the face selector",
         };
     }
@@ -920,6 +1056,14 @@ pub fn describe(p: *const Patch, ed: *const Editor, buf: []u8) []const u8 {
             "CLEAN: high notes read band-limited copies (mips) - no fizz two octaves up"
         else
             "RAW: every note reads the unfiltered frames - the aliasing IS the sound, on purpose",
+        .cutoff => std.fmt.bufPrint(buf, "the CUTOFF a note starts from: hex 000-7FF = 20 Hz-20 kHz ({d} Hz here){s}", .{
+            @as(u32, @intFromFloat(@round(dusk.cutoffHz(p.filter.cutoff)))),
+            @as([]const u8, if (filterCanEngage(p)) "" else " - dimmed: no LP/BP/HP output is on"),
+        }) catch "CUTOFF",
+        .res => "RESONANCE 0-F: 0 is the plain 12 dB/oct slope, F rings the cutoff (Q 8)",
+        .lp => "LOW-PASS output. The outputs SUM (LP+HP is a notch); ALL OFF = no filter in the path",
+        .bp => "BAND-PASS output. The outputs SUM; ALL OFF = no filter in the path",
+        .hp => "HIGH-PASS output. The outputs SUM (LP+HP is a notch); ALL OFF = no filter in the path",
     };
 }
 
@@ -962,6 +1106,29 @@ fn describeStep(p: *const Patch, ed: *const Editor, buf: []u8) []const u8 {
                 .detune_cents => std.fmt.bufPrint(buf, "{d} cents off the played note", .{s.value}) catch "cents",
                 .glide_to => std.fmt.bufPrint(buf, "slide to {d} semitones across THIS step's own duration", .{s.value}) catch "a glide",
             };
+        },
+        .filter => {
+            const s = p.filter_steps[ed.row];
+            switch (ed.col) {
+                0 => return if (s.set_cutoff)
+                    std.fmt.bufPrint(buf, "set the cutoff to ${X:0>3} (~{d} Hz); '.' = leave it where the table put it", .{
+                        s.cutoff, @as(u32, @intFromFloat(@round(dusk.cutoffHz(s.cutoff)))),
+                    }) catch "the cutoff"
+                else
+                    "'.' - this step leaves the cutoff alone (hex sets it; HOLD IS NOT BASE)",
+                1 => return if (s.set_res)
+                    std.fmt.bufPrint(buf, "set the resonance to {X} (F rings at Q 8)", .{s.res}) catch "the resonance"
+                else
+                    "'.' - this step leaves the resonance alone (a nibble sets it)",
+                else => return if (s.set_mode)
+                    std.fmt.bufPrint(buf, "filter outputs: {s}{s}{s}- they SUM; 0 = the filter stands aside", .{
+                        @as([]const u8, if (s.lp) "LP " else ""),
+                        @as([]const u8, if (s.bp) "BP " else ""),
+                        @as([]const u8, if (s.hp) "HP " else ""),
+                    }) catch "the filter mode"
+                else
+                    "'.' - this step leaves the outputs alone (1 LP, 2 BP, 4 HP - bits, they sum)",
+            }
         },
     }
 }
@@ -1052,21 +1219,101 @@ test "duskedit: the TABLES face walks head, steps, and across tables" {
     try t.expect(moveVert(&ed, &p, -1));
     try t.expectEqual(Zone.head, ed.zone);
     try t.expectEqual(HEAD_ROWS - 1, ed.head_row);
-    // RIGHT off the head's edge crosses to the PITCH table
+    // RIGHT off the head's edge crosses to the PITCH table, then FILTER
     ed.head_col = HEAD_COLS - 1;
     try t.expect(moveHoriz(&ed, &p, 1));
     try t.expectEqual(Table.pitch, ed.tab);
     try t.expectEqual(@as(u8, 0), ed.head_col);
+    ed.head_col = HEAD_COLS - 1;
+    try t.expect(moveHoriz(&ed, &p, 1));
+    try t.expectEqual(Table.filter, ed.tab); // XIV.c: the third table is real
     // the last table's right edge HOLDS; LEFT walks back
     ed.head_col = HEAD_COLS - 1;
     try t.expect(moveHoriz(&ed, &p, 1));
+    try t.expectEqual(Table.filter, ed.tab);
+    ed.head_col = 0;
+    try t.expect(moveHoriz(&ed, &p, -1));
     try t.expectEqual(Table.pitch, ed.tab);
+    try t.expect(moveHoriz(&ed, &p, -1));
     ed.head_col = 0;
     try t.expect(moveHoriz(&ed, &p, -1));
     try t.expectEqual(Table.morph, ed.tab);
     // LEFT off MORPH's edge leaves for the rack
     ed.head_col = 0;
     try t.expect(!moveHoriz(&ed, &p, -1));
+}
+
+test "duskedit: the filter step's three fields hold independently (XIV.c)" {
+    var p = dusk.defaultPatch();
+    var out = dusk.defaultPatch();
+    var ed = Editor{ .face = .tables, .zone = .fields, .tab = .filter, .row = 0, .col = 0 };
+    p.filter_clock.len = 2;
+    // cutoff types hex, sets ONLY its own flag
+    _ = key(&ed, &p, &out, '4');
+    p = out;
+    _ = key(&ed, &p, &out, '0');
+    p = out;
+    _ = key(&ed, &p, &out, '0');
+    try t.expectEqual(@as(u16, 0x400), out.filter_steps[0].cutoff);
+    try t.expect(out.filter_steps[0].set_cutoff);
+    try t.expect(!out.filter_steps[0].set_res);
+    try t.expect(!out.filter_steps[0].set_mode);
+    // mode digit: 5 = LP+HP (the notch trick)
+    p = out;
+    ed.col = 2;
+    _ = key(&ed, &p, &out, '5');
+    try t.expect(out.filter_steps[0].lp and out.filter_steps[0].hp and !out.filter_steps[0].bp);
+    try t.expect(out.filter_steps[0].set_mode);
+    // '.' clears ONLY the cursor's field
+    p = out;
+    ed.col = 0;
+    _ = key(&ed, &p, &out, '.');
+    try t.expect(!out.filter_steps[0].set_cutoff);
+    try t.expect(out.filter_steps[0].set_mode);
+    // a nudge on the res column sets its flag and clamps at F
+    p = out;
+    ed.col = 1;
+    var act = nudge(&ed, &p, &out, 1, true);
+    try t.expect(act == .write);
+    try t.expect(out.filter_steps[0].set_res);
+    try t.expectEqual(@as(u4, 1), out.filter_steps[0].res);
+    // the append row births a filter step too (s80's rule)
+    p = out;
+    ed.row = 2;
+    ed.col = 0;
+    act = nudge(&ed, &p, &out, 1, false);
+    try t.expect(act == .write);
+    try t.expectEqual(@as(u8, 3), out.filter_clock.len);
+    try t.expect(out.filter_steps[2].set_cutoff);
+}
+
+test "duskedit: the VOICE filter base round-trips and the flags toggle" {
+    var p = dusk.defaultPatch();
+    store(&p, .cutoff, 0x7FF);
+    try t.expectEqual(@as(i32, 2047), value(&p, .cutoff));
+    store(&p, .cutoff, 99999); // clamped onto the register rail
+    try t.expectEqual(@as(i32, 2047), value(&p, .cutoff));
+    store(&p, .res, 0xF);
+    try t.expectEqual(@as(u4, 15), p.filter.resonance);
+    try t.expect(!filterCanEngage(&p)); // knobs dialed, no output on
+    store(&p, .lp, 1);
+    try t.expect(p.filter.lp);
+    try t.expect(filterCanEngage(&p));
+    // a flag NUDGE toggles 0/1 (the s59 law: everything answers)
+    var out = dusk.defaultPatch();
+    var ed = Editor{ .face = .voice, .zone = .fields };
+    ed.cur = indexOf(.hp);
+    _ = nudge(&ed, &p, &out, 1, false);
+    try t.expect(out.filter.hp);
+    p = out;
+    _ = nudge(&ed, &p, &out, 1, false);
+    try t.expect(!out.filter.hp); // wrapped around
+    // ... and a table step that could switch a mode on counts as
+    // engageable even when the base is all off
+    var q = dusk.defaultPatch();
+    q.filter_clock.len = 1;
+    q.filter_steps[0] = .{ .lp = true, .set_mode = true };
+    try t.expect(filterCanEngage(&q));
 }
 
 test "duskedit: typing on the append row BIRTHS the step (s80's rule)" {
