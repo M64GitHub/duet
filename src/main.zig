@@ -8038,35 +8038,12 @@ fn swiAct(sess: *Session, st: *hud.State, act: swiedit.Action) bool {
     }
 }
 
-/// How long a test note is held before it gates off by itself. It is
-/// NOT a held key, so nothing else would ever release it — and an
-/// instrument whose table never gates off would ring forever (m64's
-/// catch). Shift+SPACE cuts it early.
-const TEST_NOTE_FRAMES: u64 = 120; // ~2 s at the 60 Hz UI clock
-
-/// SPACE: play what you are shaping, at the jam octave ([ and ] move
-/// it). The song owns the SID voices while it plays — but then the
-/// song IS the preview, since it reads the edited bytes on its next
-/// note, so the refusal says exactly that.
-fn swiTestNote(st: *hud.State, rig: *swrig.SidRig, jam_hold: *[96]u64) void {
-    if (!st.jam_ready) {
-        st.setStatus(if (st.playing)
-            "the song is playing - what you hear already has your edits in it"
-        else
-            "no SID engine in this session");
-        return;
-    }
-    const swn = jamNoteVal(st.jam_octave, 0); // C of the jam octave
-    rig.jam.pushNoteOn(swn, st.ins_sel - st.sidBase());
-    jam_hold[swn] = st.frame_no + TEST_NOTE_FRAMES;
-}
-
-/// Shift+SPACE: silence, now. Cuts the test note AND anything the
-/// rack's piano left ringing — an instrument that never gates off has
-/// no other way to stop (m64). Terminals speaking the kitty protocol
-/// report Shift+SPACE as its own key; a legacy one physically cannot
-/// (both are a single 0x20 byte), which is why the test note also
-/// gates off on its own after TEST_NOTE_FRAMES.
+/// Shift+SPACE: silence, now. Cuts anything the piano left ringing —
+/// an instrument that never gates off has no other way to stop (m64).
+/// Terminals speaking the kitty protocol report Shift+SPACE as its own
+/// key; a legacy one physically cannot (both are a single 0x20 byte),
+/// which is why a legacy terminal's piano notes also gate off on their
+/// own timer.
 ///
 /// It kills BOTH engines: the same key over a sample has to stop a
 /// looping PCM note, which rings just as forever as a table that never
@@ -8445,29 +8422,14 @@ fn applySwiSaveAs(
 
 /// One printable key inside the editor. The field takes its own
 /// alphabet first (patedit's rule), then the editor's own letters.
-fn swiEditChar(
-    sess: *Session,
-    st: *hud.State,
-    rig: *swrig.SidRig,
-    player_inst: ?*pl.Player,
-    jam_hold: *[96]u64,
-    ch: u8,
-    shift: bool,
-) bool {
+fn swiEditChar(sess: *Session, st: *hud.State, ch: u8) bool {
     const slot = swiTarget(sess, st) orelse return false;
-    if (ch == ' ' and shift) {
-        insKillNotes(sess, st, rig, player_inst, jam_hold);
-        return true;
-    }
     if (swiAct(sess, st, swiedit.key(&st.swi_ed, slot, ch))) return true;
-    // 'g' is not a hex digit and no piano plays here, so the gate-off
-    // marker gets a letter of its own (SID-Wizard spells it Shift+SPACE)
+    // 'g' is not a hex digit, so the gate-off marker gets a letter of
+    // its own (SID-Wizard spells it Shift+SPACE). In JAM mode 'g' is a
+    // piano key and this chain never runs — marking gates is EDIT work.
     if (ch == 'g' or ch == 'G')
         return swiAct(sess, st, swiedit.command(&st.swi_ed, slot, .gate_off));
-    if (ch == ' ') {
-        swiTestNote(st, rig, jam_hold);
-        return true;
-    }
     return false;
 }
 
@@ -8692,20 +8654,17 @@ fn chordNav(sess: *Session, st: *hud.State, k: anytype) bool {
 }
 
 /// ... and its alphabet: hex types semitones ('+'/'-' jump octaves
-/// too), SPACE auditions the selected SID instrument — whose default
-/// chord may be the very one on screen: nudge, hit SPACE, hear it.
+/// too). SPACE passes through — it is the JAM switch (s102), and the
+/// piano is the audition now: JAM ON, hit a key, hear it against the
+/// selected SID instrument, whose default chord may be the very one
+/// on screen.
 fn chordChar(
     sess: *Session,
     st: *hud.State,
-    rig: *swrig.SidRig,
-    jam_hold: *[96]u64,
     ch: u8,
 ) bool {
     if (!chordFaceAvail(sess, st)) return false;
-    if (ch == ' ') {
-        swiTestNote(st, rig, jam_hold);
-        return true;
-    }
+    if (ch == ' ') return false; // the JAM switch — the keymap takes it
     if (st.chord_ed.on_sel) return true; // the selector has no alphabet
     if (ch == '+') return chordApply(sess, st, .{ .adjust = 12 });
     if (ch == '-') return chordApply(sess, st, .{ .adjust = -12 });
@@ -8895,41 +8854,10 @@ fn smpAct(sess: *Session, st: *hud.State, act: smpedit.Action) bool {
     }
 }
 
-/// SPACE in the sample editor: play what you are shaping, at the jam
-/// octave. PCM jams on background voices, so unlike the SID side this
-/// works while the song plays — there is nothing to take away.
-fn smpTestNote(st: *hud.State, player_inst: ?*pl.Player, jam_hold: *[96]u64) void {
-    const p = player_inst orelse {
-        st.setStatus("no PCM engine in this session");
-        return;
-    };
-    const code = itJamIns(st) orelse return;
-    const swn = jamNoteVal(st.jam_octave, 0); // C of the jam octave
-    p.jamPush(true, itJamNote(swn), code);
-    jam_hold[swn] = st.frame_no + TEST_NOTE_FRAMES;
-}
-
 /// One printable key inside the sample editor.
-fn smpEditChar(
-    sess: *Session,
-    st: *hud.State,
-    rig: *swrig.SidRig,
-    player_inst: ?*pl.Player,
-    jam_hold: *[96]u64,
-    ch: u8,
-    shift: bool,
-) bool {
+fn smpEditChar(sess: *Session, st: *hud.State, ch: u8) bool {
     const smp = smpTarget(sess, st) orelse return false;
-    if (ch == ' ' and shift) {
-        insKillNotes(sess, st, rig, player_inst, jam_hold);
-        return true;
-    }
-    if (smpAct(sess, st, smpedit.key(&st.smp_ed, smp, ch))) return true;
-    if (ch == ' ') {
-        smpTestNote(st, player_inst, jam_hold);
-        return true;
-    }
-    return false;
+    return smpAct(sess, st, smpedit.key(&st.smp_ed, smp, ch));
 }
 
 /// The sample editor's non-printable keys — the SWI editor's list, with
@@ -9112,20 +9040,8 @@ fn itiAct(sess: *Session, st: *hud.State, act: insedit.Action) bool {
 }
 
 /// One printable key inside the I## editor.
-fn itiEditChar(
-    sess: *Session,
-    st: *hud.State,
-    rig: *swrig.SidRig,
-    player_inst: ?*pl.Player,
-    jam_hold: *[96]u64,
-    ch: u8,
-    shift: bool,
-) bool {
+fn itiEditChar(sess: *Session, st: *hud.State, ch: u8, shift: bool) bool {
     const ins = itiTarget(sess, st) orelse return false;
-    if (ch == ' ' and shift) {
-        insKillNotes(sess, st, rig, player_inst, jam_hold);
-        return true;
-    }
     // kitty reports shift+letter as the BASE letter + a flag (movy
     // synthesizes the sequence from the unshifted code); a legacy
     // terminal sends the capital byte. Fold both spellings into the
@@ -9133,14 +9049,7 @@ fn itiEditChar(
     // whole alphabet — so the envelope pages' 'S'/'L' EXTEND verbs
     // fire on kitty too, and a NAME can take capital letters.
     const c = if (shift and ch >= 'a' and ch <= 'z') ch - 32 else ch;
-    if (itiAct(sess, st, insedit.key(&st.iti_ed, ins, itiCtx(sess), c))) return true;
-    if (ch == ' ') {
-        // the test note rides the jam path, which resolves the note map
-        // and the envelopes exactly like a pattern trigger
-        smpTestNote(st, player_inst, jam_hold);
-        return true;
-    }
-    return false;
+    return itiAct(sess, st, insedit.key(&st.iti_ed, ins, itiCtx(sess), c));
 }
 
 /// The I## editor's non-printable keys — smpEditNav's list plus the
@@ -9502,20 +9411,8 @@ fn dustAct(sess: *Session, st: *hud.State, out: *const dustm.Patch, act: dustedi
 }
 
 /// One printable key inside the D## editor.
-fn dustEditChar(
-    sess: *Session,
-    st: *hud.State,
-    rig: *swrig.SidRig,
-    player_inst: ?*pl.Player,
-    jam_hold: *[96]u64,
-    ch: u8,
-    shift: bool,
-) bool {
+fn dustEditChar(sess: *Session, st: *hud.State, ch: u8, shift: bool) bool {
     const patch = dustTarget(sess, st) orelse return false;
-    if (ch == ' ' and shift) {
-        insKillNotes(sess, st, rig, player_inst, jam_hold);
-        return true;
-    }
     // THE CHIP TAKES ITS NUMBER TYPED (s92 — typed input follows the
     // display, and the chip reads decimal 1..4): a digit picks that
     // slot if it is armed; one that names nothing is CONSUMED with the
@@ -9548,10 +9445,6 @@ fn dustEditChar(
             "FOLLOW on - the table scrolls with its own playhead"
         else
             "FOLLOW off");
-        return true;
-    }
-    if (ch == ' ') {
-        dustTestNote(sess, st, jam_hold);
         return true;
     }
     return false;
@@ -9663,32 +9556,12 @@ fn dustSlotSet(sess: *Session, st: *hud.State, slot: usize) void {
     if (st.secExists(.dust)) st.selectSlot(st.secBase(.dust) + pi);
     st.ins_focus = .editor; // the faces stay under the cursor
     const nm = sess.dust_bank[pi].nameTrim();
-    st.setStatus(std.fmt.bufPrint(&sbuf, "DUST{d} - the faces show D{X:0>2}{s}{s}, SPACE sounds this slot", .{
+    st.setStatus(std.fmt.bufPrint(&sbuf, "DUST{d} - the faces show D{X:0>2}{s}{s}, the piano plays this slot (SPACE = JAM)", .{
         @as(usize, st.dust_slot) + 1,
         pi + 1,
         @as([]const u8, if (nm.len > 0) " " else ""),
         nm,
     }) catch "the DUST slot");
-}
-
-/// SPACE on the D## editor: play the patch ON THE SELECTED SLOT. There
-/// is no jam instance anywhere in DUST (§6.1) — the slot selector IS
-/// the answer, so what you hear is the real thing: that instance, its
-/// strip, its place in the room.
-fn dustTestNote(sess: *Session, st: *hud.State, jam_hold: *[96]u64) void {
-    const di = st.dustSelIdx() orelse return;
-    const rack = sess.dust orelse {
-        st.setStatus("no DUST slot is armed - the PROJECT page's SETUP table arms one");
-        return;
-    };
-    const slot = st.dust_slot;
-    if (slot >= sidrig.MAX_DUST or !rack.on[slot]) {
-        st.setStatus("DUST slot parked - arm one in SETUP to hear a patch");
-        return;
-    }
-    const swn = jamNoteVal(st.jam_octave, 0);
-    rack.slots[slot].pushNoteOn(itJamNote(swn), @intCast(di + 1));
-    jam_hold[swn] = st.frame_no + TEST_NOTE_FRAMES;
 }
 
 /// The scratch patch every reducer call writes into (1.4 KB — too big
@@ -9928,18 +9801,9 @@ fn duskEditChar(
     rig: *swrig.SidRig,
     sid_ok: bool,
     audio_ok: *bool,
-    player_inst: ?*pl.Player,
-    jam_hold: *[96]u64,
     ch: u8,
-    shift: bool,
 ) bool {
-    _ = player_inst;
     const patch = duskTarget(sess, st) orelse return false;
-    if (ch == ' ' and shift) {
-        // handled by the caller's insKillNotes road via the rack chain;
-        // consumed here so the piano never sees SHIFT+SPACE
-        return false;
-    }
     // THE CHIP TAKES ITS NUMBER TYPED (the DUST rule): a digit picks
     // the armed slot; one that names nothing is CONSUMED with the
     // reason.
@@ -9952,10 +9816,6 @@ fn duskEditChar(
             } else st.setStatus(std.fmt.bufPrint(&sbuf, "DUSK{d} is parked - " ++
                 "SETUP on the project page arms it", .{n}) catch "parked");
         } else st.setStatus("the DUSK slots are 1-8");
-        return true;
-    }
-    if (ch == ' ') {
-        duskTestNote(sess, st, jam_hold);
         return true;
     }
     // THE REDUCER FIRST: a cell's own alphabet outranks the glance —
@@ -10083,30 +9943,12 @@ fn duskSlotSet(sess: *Session, st: *hud.State, slot: usize) void {
     if (st.secExists(.dusk)) st.selectSlot(st.secBase(.dusk) + pi);
     st.ins_focus = .editor; // the faces stay under the cursor
     const nm = sess.dusk_bank[pi].nameTrim();
-    st.setStatus(std.fmt.bufPrint(&sbuf, "DUSK{d} - the faces show K{X:0>2}{s}{s}, SPACE sounds this slot", .{
+    st.setStatus(std.fmt.bufPrint(&sbuf, "DUSK{d} - the faces show K{X:0>2}{s}{s}, the piano plays this slot (SPACE = JAM)", .{
         @as(usize, st.dusk_slot) + 1,
         pi + 1,
         @as([]const u8, if (nm.len > 0) " " else ""),
         nm,
     }) catch "the DUSK slot");
-}
-
-/// SPACE on the K## editor: play the patch ON THE SELECTED SLOT — the
-/// slot selector IS the jam (the §6.1 law, one bank over).
-fn duskTestNote(sess: *Session, st: *hud.State, jam_hold: *[96]u64) void {
-    const ki = st.duskSelIdx() orelse return;
-    const rack = sess.dusk orelse {
-        st.setStatus("no DUSK slot is armed - the PROJECT page's SETUP table arms one");
-        return;
-    };
-    const slot = st.dusk_slot;
-    if (slot >= sidrig.MAX_DUSK or !rack.on[slot]) {
-        st.setStatus("DUSK slot parked - arm one in SETUP to hear a patch");
-        return;
-    }
-    const swn = jamNoteVal(st.jam_octave, 0);
-    rack.slots[slot].pushNoteOn(itJamNote(swn), @intCast(ki + 1));
-    jam_hold[swn] = st.frame_no + TEST_NOTE_FRAMES;
 }
 
 /// The rack's `[+I##]` button, first half: OPEN THE PICKER (m64, the
@@ -11015,6 +10857,21 @@ fn itJamInsAt(st: *const hud.State, idx: usize) ?u8 {
 /// The selected TAB entry as a PCM jam code.
 fn itJamIns(st: *const hud.State) ?u8 {
     return itJamInsAt(st, st.ins_sel);
+}
+
+/// s102 — THE TEXT EXCEPTION: is the instruments page's cursor parked
+/// on a text field (a name, a macro label)? Text keeps its whole
+/// alphabet in BOTH modes — the one place JAM's piano yields. WHICH
+/// editor answers is decided by what the rack names, exactly like the
+/// editor chain itself.
+fn insTextFocus(sess: *Session, st: *hud.State) bool {
+    if (st.ins_focus != .editor) return false;
+    if (swiTarget(sess, st) != null) return swiedit.onTextField(&st.swi_ed);
+    if (smpTarget(sess, st) != null) return smpedit.onTextField(&st.smp_ed);
+    if (itiTarget(sess, st) != null) return insedit.onTextField(&st.iti_ed);
+    if (dustTarget(sess, st)) |patch| return dustedit.onTextField(&st.dust_ed, patch);
+    if (duskTarget(sess, st)) |patch| return duskedit.onTextField(&st.dusk_ed, patch);
+    return false;
 }
 
 /// One piano key into the jam engines, playing the SELECTED rack entry
@@ -19145,13 +19002,17 @@ fn runSession(
                         insKillNotes(sess, &st, rig, player_inst, &jam_hold);
                         continue;
                     }
-                    // editor focus: the FIELD takes its alphabet (hex or
-                    // digits, the name's text, 'g'/'z', SPACE) — no piano
-                    // reaches here, which is the whole point of moving
-                    // the cursor instead of toggling a mode. WHICH editor
-                    // is decided by what the rack names, never by a mode.
+                    // editor focus: in EDIT the FIELD takes its alphabet
+                    // (hex or digits, the name's text, 'g'/'z') — WHICH
+                    // editor is decided by what the rack names. In JAM
+                    // (s102) the chain runs ONLY while the cursor is on
+                    // a TEXT field — m64's exception: a name or a macro
+                    // label keeps its whole alphabet in both modes,
+                    // SPACE included. Everywhere else JAM's piano takes
+                    // the printables, one block down.
                     if (st.page() == .instruments and st.ins_focus == .editor and
-                        k.type == .Char and k.sequence.len == 1)
+                        k.type == .Char and k.sequence.len == 1 and
+                        (st.edit_mode or insTextFocus(sess, &st)))
                     {
                         if (k.event != .Press) {
                             // held keys: swallow what would type
@@ -19160,49 +19021,43 @@ fn runSession(
                                 itiTarget(sess, &st) != null or
                                 dustTarget(sess, &st) != null or
                                 duskTarget(sess, &st) != null) continue;
-                        } else if (swiEditChar(sess, &st, rig, player_inst, &jam_hold, k.sequence[0], k.shift) or
-                            smpEditChar(sess, &st, rig, player_inst, &jam_hold, k.sequence[0], k.shift) or
-                            itiEditChar(sess, &st, rig, player_inst, &jam_hold, k.sequence[0], k.shift) or
-                            dustEditChar(sess, &st, rig, player_inst, &jam_hold, k.sequence[0], k.shift) or
-                            duskEditChar(allocator, sess, &st, engine, rig, sid_ok, &audio_ok, player_inst, &jam_hold, k.sequence[0], k.shift))
+                        } else if (swiEditChar(sess, &st, k.sequence[0]) or
+                            smpEditChar(sess, &st, k.sequence[0]) or
+                            itiEditChar(sess, &st, k.sequence[0], k.shift) or
+                            dustEditChar(sess, &st, k.sequence[0], k.shift) or
+                            duskEditChar(allocator, sess, &st, engine, rig, sid_ok, &audio_ok, k.sequence[0]))
                         {
                             continue;
                         }
                     }
-                    // ... and THE CHORD FACE's own alphabet (IV.4)
+                    // ... and THE CHORD FACE's own alphabet (IV.4) —
+                    // EDIT only: in JAM the hex keys are piano keys
                     if (st.page() == .instruments and st.ins_focus == .chords and
-                        k.type == .Char and k.sequence.len == 1)
+                        k.type == .Char and k.sequence.len == 1 and st.edit_mode)
                     {
                         if (k.event != .Press) continue; // no held typing
-                        if (chordChar(sess, &st, rig, &jam_hold, k.sequence[0])) continue;
+                        if (chordChar(sess, &st, k.sequence[0])) continue;
                     }
-                    // instruments screen: Char presses are the piano first
-                    // — but only while a REAL instrument is selected; the
-                    // LOAD button slot (and the empty rack) lets 'i'/'o'
-                    // reach the keymap (m64). The I## editor's SELECTOR
-                    // STRIP jams too (m64, s28): the strip has no
-                    // alphabet, and jamming from it keeps the envelope
-                    // page ON SCREEN — nudge a node, hit a key, watch
-                    // the dot ride the curve. Inside the pages letters
-                    // stay verbs ('c' carry, 's' sustain...).
-                    // XIII.b: a D## row jams too, and so does its FACE
-                    // STRIP — the I## precedent exactly (the strip has no
-                    // alphabet of its own, and jamming from it keeps the
-                    // table you are editing ON SCREEN: nudge a step, hit a
-                    // key, hear it). Inside a face the letters are the
-                    // field's (hex digits, the name), so the piano stays
-                    // out. The playability half is `jamSelPlayable` (s102)
-                    // — the old raw `< insCount()` guard was patched for
-                    // D## in XIII.b and never for K##, which kept every
-                    // DUSK rack row (and the K## strip clause below, dead
-                    // on arrival) from ever reaching the piano.
-                    if (st.page() == .instruments and
-                        (st.ins_focus == .rack or
-                            (st.itiSel() != null and st.iti_ed.on_strip) or
-                            (st.dustSelIdx() != null and
-                                (st.dust_ed.zone == .strip or st.dust_ed.zone == .syn)) or
-                            (st.duskSelIdx() != null and
-                                (st.dusk_ed.zone == .strip or st.dusk_ed.zone == .syn))) and
+                    // THE JAM SWITCH (s102, m64's strict ruling): SPACE
+                    // arms and disarms the piano on the WORK pages, and
+                    // while JAM is ON every printable key on this page
+                    // is the piano's — any focus, any face, any zone
+                    // (the one exception was consumed above: a TEXT
+                    // field under the cursor keeps its whole alphabet
+                    // in both modes, SPACE included). JAM OFF is just
+                    // as absolute: the keys are the page's own — the
+                    // fields their hex, the keymap its verbs, so
+                    // 'i'/'o' reach the dialogs from EVERY row, because
+                    // the piano no longer shadows them. The old
+                    // always-on rack piano and the strip/syn jam
+                    // islands (s28, XIII.b) died into this one law; the
+                    // LOAD button row and the empty rack still let
+                    // every key through, exactly as before
+                    // (`jamSelPlayable` keeps them out). A printable
+                    // that is no piano key falls through to the keymap
+                    // — SPACE toggles back, ;/' walk the rack, [ ]
+                    // move the octave.
+                    if (st.page() == .instruments and !st.edit_mode and
                         k.type == .Char and
                         st.jamSelPlayable() and
                         k.sequence.len > 0 and
@@ -19418,6 +19273,20 @@ fn runSession(
                     // m64 hit: held '+' did nothing at all.
                     if (k.event != .Press and !browse_repeat) continue;
                     if (movyToInKey(k)) |ik| {
+                        // the strict law's receipt (s102): a piano key
+                        // pressed with JAM off, owning no keymap verb,
+                        // would otherwise die in silence — the one
+                        // thing the screen may not do. Keys the keymap
+                        // owns ('i'/'o'/';'/'\'') keep their verbs,
+                        // receipt-free.
+                        if (km.action(ik) == null and st.page() == .instruments and
+                            st.edit_mode and k.type == .Char and k.sequence.len > 0 and
+                            jamSemitone(std.ascii.toLower(k.sequence[0])) != null and
+                            st.jamSelPlayable())
+                        {
+                            st.setStatus("the piano is off - SPACE turns JAM on");
+                            continue;
+                        }
                         if (km.action(ik)) |act| switch (act) {
                             .play_start => {
                                 // VIII.4: an empty orderlist has no song
@@ -19998,7 +19867,11 @@ fn runSession(
                                 }
                             },
                             .jam_toggle => {
-                                if (st.page() == .pattern) {
+                                // ONE flag, BOTH work pages (s102): the
+                                // mode survives the TAB between them,
+                                // so "I am jamming" carries from the
+                                // rack to the grid and back.
+                                if (st.page() == .pattern or st.page() == .instruments) {
                                     st.edit_mode = !st.edit_mode;
                                     if (st.edit_mode) {
                                         st.setStatus("EDIT MODE");
@@ -20006,7 +19879,7 @@ fn runSession(
                                         rig.jam.reset_request.store(true, .release);
                                         st.setStatus("JAM MODE - piano plays, SPACE returns");
                                     }
-                                } else st.setStatus("EDIT/JAM lives on the pattern page");
+                                } else st.setStatus("EDIT/JAM lives on the pattern and instrument pages");
                             },
                             .octave_down => st.jam_octave = if (st.jam_octave > 0) st.jam_octave - 1 else 0,
                             .octave_up => st.jam_octave = @min(st.jam_octave + 1, 7),

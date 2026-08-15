@@ -141,6 +141,13 @@ pub fn slotOf(idx: usize) Slot {
     return FIELDS[@min(idx, FIELDS.len - 1)];
 }
 
+/// s102 — is the cursor ON A TEXT FIELD (the NAME)? The one spot the
+/// JAM-mode piano yields: text keeps its whole alphabet in both
+/// modes, SPACE included.
+pub fn onTextField(ed: *const Editor) bool {
+    return slotOf(ed.cur.idx).kind == .name;
+}
+
 pub fn indexOf(f: Field) usize {
     for (FIELDS, 0..) |s, i| {
         if (s.f == f) return i;
@@ -1087,4 +1094,12 @@ fn apply(smp: *Smp, p: Patch) void {
         .set => |s| for (s.items[0..s.n]) |it| store(smp, it.f, it.v),
         .name => {},
     }
+}
+
+test "s102: onTextField — the NAME yields to text, a value slot does not" {
+    var ed = Editor{};
+    ed.cur.idx = indexOf(.name);
+    try t.expect(onTextField(&ed));
+    ed.cur.idx = indexOf(.c5speed);
+    try t.expect(!onTextField(&ed));
 }

@@ -93,7 +93,7 @@ pub const Action = enum {
     octave_up,
     ins_prev, // select previous jam/entry instrument (IT: ; or <)
     ins_next, // select next jam/entry instrument (IT: ' or >)
-    jam_toggle, // pattern page: EDIT <-> JAM (the SW-flavored deviation)
+    jam_toggle, // the work pages: EDIT <-> JAM (s102 — one flag, both)
     jam_all_off, // panic: release all jam voices
     reload_keys, // re-read the key layout file
     open_file, // file dialog (.zon/.it/.swm/.swi/.wav)
@@ -606,20 +606,22 @@ const DEFAULT_BINDINGS = [_]struct { Action, []const u8 }{
     .{ .ins_prev, ";,<" },
     .{ .ins_next, "',>" },
     // the one deliberate IT deviation (m64): SPACE toggles EDIT/JAM
-    // on the pattern page (IT's SPACE = write-mask; our mask spirit
-    // lives in SHIFT+arrows' last-note insert)
+    // on BOTH work pages — pattern and instruments (s102; IT's SPACE
+    // = write-mask; our mask spirit lives in SHIFT+arrows' last-note
+    // insert)
     .{ .jam_toggle, "space" },
     .{ .jam_all_off, "enter" },
     // ^K for KEYS: the F12 it used to sit on is IT's song-setup page,
     // and re-reading a layout file is a DUET verb IT has no key for
     .{ .reload_keys, "ctrl+k" },
-    // 'o' is a jam piano key on the instruments screen (piano wins
-    // there) — F9 opens everywhere, straight IT tradition
+    // 'o' is a piano key while JAM is ON (the piano wins there; with
+    // JAM off it opens from every row, s102) — F9 opens everywhere,
+    // straight IT tradition
     .{ .open_file, "o,f9,ctrl+o" },
-    // same shadow story: 'i' is jam piano on the instruments screen.
-    // ^F4 is IT's Instrument Library — the key that loads a sound into
-    // the list F4 shows, which is exactly this dialog (it took over
-    // from the F11 that now goes to the order list).
+    // same shadow story: 'i' is a piano key while JAM is ON. ^F4 is
+    // IT's Instrument Library — the key that loads a sound into the
+    // list F4 shows, which is exactly this dialog (it took over from
+    // the F11 that now goes to the order list).
     .{ .open_instrument, "i,ctrl+f4" },
     .{ .project_save, "f10,ctrl+s" },
     .{ .project_new, "ctrl+n" },

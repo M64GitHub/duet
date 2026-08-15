@@ -1057,6 +1057,18 @@ fn clampTo(v: i32, s: Slot) i32 {
 
 /// One printable key. `out` starts as a copy of `p` and ends as the
 /// patch to store.
+/// s102 — is the cursor ON A TEXT FIELD (the NAME, a macro LABEL)?
+/// The one spot the JAM-mode piano yields: text keeps its whole
+/// alphabet in both modes, SPACE included. Mirrors key()'s routing —
+/// a cell answers true here exactly when key() would type into text.
+pub fn onTextField(ed: *const Editor, p: *const Patch) bool {
+    if (ed.zone == .strip or ed.zone == .syn) return false;
+    if (ed.face == .macro)
+        return macroSpec(p, @min(ed.mac_row, MACRO_ROWS - 1), @min(ed.mac_col, MACRO_COLS - 1)).kind == .text;
+    if (ed.face == .voice) return slotOf(ed.cur).kind == .text;
+    return false; // MOD and the tables speak hex/dec only
+}
+
 pub fn key(ed: *Editor, p: *const Patch, out: *Patch, ch: u8) Action {
     out.* = p.*;
     if (ed.zone == .strip or ed.zone == .syn) return .pass;
@@ -3163,4 +3175,30 @@ test "dustedit: a macro LABEL types, backspaces and clears" {
     ed.label_len = dust.BIND_LABEL;
     const a = key(&ed, &p, &out, 'X');
     try t.expect(a == .refuse);
+}
+
+test "s102: onTextField — NAME and the macro LABEL are text, the rest is the piano's" {
+    var p = dust.defaultPatch();
+    var ed = Editor{}; // VOICE face, cur 0 = the NAME slot
+    try t.expect(slotOf(0).kind == .text);
+    try t.expect(onTextField(&ed, &p));
+    ed.cur = 1; // a value slot: JAM's piano may take these keys
+    try t.expect(!onTextField(&ed, &p));
+    ed.zone = .strip; // the strip never types
+    try t.expect(!onTextField(&ed, &p));
+    // the MACRO face: exactly the label cells answer true
+    ed = .{ .face = .macro, .zone = .steps };
+    var found_text = false;
+    var r: u8 = 0;
+    while (r < MACRO_ROWS) : (r += 1) {
+        var c: u8 = 0;
+        while (c < MACRO_COLS) : (c += 1) {
+            ed.mac_row = r;
+            ed.mac_col = c;
+            const is_text = macroSpec(&p, r, c).kind == .text;
+            if (is_text) found_text = true;
+            try t.expectEqual(is_text, onTextField(&ed, &p));
+        }
+    }
+    try t.expect(found_text);
 }

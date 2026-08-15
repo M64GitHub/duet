@@ -160,6 +160,15 @@ pub fn slotOf(idx: usize) Slot {
     return FIELDS[@min(idx, FIELDS.len - 1)];
 }
 
+/// s102 — is the cursor ON A TEXT FIELD (the NAME)? The one spot the
+/// JAM-mode piano yields: text keeps its whole alphabet in both
+/// modes, SPACE included. The map, the envelopes and the strip hold
+/// no text.
+pub fn onTextField(ed: *const Editor) bool {
+    return !ed.on_strip and ed.sub == .general and
+        slotOf(ed.cur.idx).kind == .name;
+}
+
 pub fn indexOf(f: Field) usize {
     for (FIELDS, 0..) |s, i| {
         if (s.f == f) return i;
@@ -1152,4 +1161,18 @@ test "the env pages delegate: a key comes back as a whole-envelope patch" {
         },
         else => return error.NotWritten,
     }
+}
+
+test "s102: onTextField — the NAME yields to text; strip, map and envelopes do not" {
+    var ed = Editor{};
+    ed.cur.idx = indexOf(.name);
+    try t.expect(onTextField(&ed));
+    ed.cur.idx = indexOf(.nna);
+    try t.expect(!onTextField(&ed));
+    ed.cur.idx = indexOf(.name);
+    ed.on_strip = true;
+    try t.expect(!onTextField(&ed));
+    ed.on_strip = false;
+    ed.sub = .map;
+    try t.expect(!onTextField(&ed));
 }

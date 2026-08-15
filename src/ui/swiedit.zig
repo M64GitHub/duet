@@ -203,6 +203,13 @@ pub fn slotOf(idx: usize) HSlot {
     return HEADER[@min(idx, HEADER.len - 1)];
 }
 
+/// s102 — is the cursor ON A TEXT FIELD (the NAME)? The one spot the
+/// JAM-mode piano yields: text keeps its whole alphabet in both
+/// modes, SPACE included. The table pane speaks hex only.
+pub fn onTextField(ed: *const Editor) bool {
+    return ed.cur.pane == .header and slotOf(ed.cur.idx).kind == .name;
+}
+
 pub fn indexOf(f: HField) usize {
     for (HEADER, 0..) |s, i| {
         if (s.f == f) return i;
@@ -1570,4 +1577,14 @@ test "corpus: the walker and the hint line survive all 324 instruments" {
         count += 1;
     }
     try t.expectEqual(@as(usize, 324), count);
+}
+
+test "s102: onTextField — the NAME yields to text, the header values and tables do not" {
+    var ed = Editor{};
+    ed.cur = .{ .pane = .header, .idx = indexOf(.name) };
+    try t.expect(onTextField(&ed));
+    ed.cur.idx = indexOf(.ad_a); // a nibble pair: the piano may take it
+    try t.expect(!onTextField(&ed));
+    ed.cur = .{ .pane = .wf, .idx = indexOf(.name) };
+    try t.expect(!onTextField(&ed)); // the tables speak hex only
 }

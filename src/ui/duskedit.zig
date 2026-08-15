@@ -1091,6 +1091,18 @@ fn hexNibble(ch: u8) ?u8 {
 
 /// One printable key. `out` starts as a copy of `p` and ends as the
 /// patch to store (dustedit's contract, one bank over).
+/// s102 — is the cursor ON A TEXT FIELD (the NAME, a macro LABEL)?
+/// The one spot the JAM-mode piano yields: text keeps its whole
+/// alphabet in both modes, SPACE included. Mirrors key()'s routing —
+/// a cell answers true here exactly when key() would type into text.
+pub fn onTextField(ed: *const Editor, p: *const Patch) bool {
+    if (ed.zone == .strip or ed.zone == .syn) return false;
+    if (ed.face == .macro)
+        return macroSpec(p, @min(ed.mac_row, MACRO_ROWS - 1), @min(ed.mac_col, MACRO_COLS - 1)).kind == .text;
+    if (ed.face == .mod or ed.face == .tables) return false;
+    return slotOf(ed.cur).kind == .text; // the VOICE face
+}
+
 pub fn key(ed: *Editor, p: *const Patch, out: *Patch, ch: u8) Action {
     out.* = p.*;
     if (ed.zone == .strip or ed.zone == .syn) return .pass;
@@ -2726,4 +2738,31 @@ test "duskedit: AMP TRIG cycles keep|zero (B7's field, on the face)" {
     try t.expect(!structural(.amp_trig));
     // the appended enum keeps every older ordinal (the undo law)
     try t.expectEqual(@as(usize, @intFromEnum(Field.det8) + 1), @intFromEnum(Field.amp_trig));
+}
+
+test "s102: onTextField — NAME and the macro LABEL are text, the rest is the piano's" {
+    var p = dusk.defaultPatch();
+    var ed = Editor{}; // VOICE face, .fields, cur 0 = the NAME slot
+    try t.expect(slotOf(0).kind == .text);
+    try t.expect(onTextField(&ed, &p));
+    ed.cur = 1; // the S## address: hex — JAM's piano may take these keys
+    try t.expect(!onTextField(&ed, &p));
+    ed.zone = .strip; // the strip never types
+    try t.expect(!onTextField(&ed, &p));
+    // the MACRO face: exactly the label cells answer true — the
+    // predicate must mirror macroSpec cell for cell
+    ed = .{ .face = .macro };
+    var found_text = false;
+    var r: u8 = 0;
+    while (r < MACRO_ROWS) : (r += 1) {
+        var c: u8 = 0;
+        while (c < MACRO_COLS) : (c += 1) {
+            ed.mac_row = r;
+            ed.mac_col = c;
+            const is_text = macroSpec(&p, r, c).kind == .text;
+            if (is_text) found_text = true;
+            try t.expectEqual(is_text, onTextField(&ed, &p));
+        }
+    }
+    try t.expect(found_text); // the face HAS a label cell to protect
 }

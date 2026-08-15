@@ -920,7 +920,7 @@ fn drawInstruments(
     y += 1;
     fixed(p, rx, y, "LEFT", "... off the 1st field");
     y += 1;
-    fixed(p, rx, y, "SPACE", "test note");
+    fixed(p, rx, y, "SPACE", "JAM on/off (piano)");
     y += 1;
     fixed(p, rx, y, "[ ]", "its octave");
     y += 1;

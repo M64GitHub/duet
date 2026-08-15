@@ -676,19 +676,19 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         else if (st.dust_ed.face == .tables)
             "arrows  digits type  SH+arrows nudge  ENTER +step  BKSP -step  f follow"
         else
-            "arrows move  digits type  SH+arrows nudge  SPACE test  ESC back")
+            "arrows move  digits type  SH+arrows nudge  SPACE jam  ESC back")
     else if (st.ins_focus == .editor and st.duskSelIdx() != null)
         (if (st.dusk_ed.zone == .strip)
             "LEFT/RIGHT turn the face  DOWN edits  ESC back"
         else if (st.dusk_ed.zone == .syn)
             "SHIFT+LEFT/RIGHT pick the slot  DOWN edits  ESC back"
         else
-            "arrows move  digits type  SH+arrows nudge  SPACE test  ESC back")
+            "arrows move  digits type  SH+arrows nudge  SPACE jam  ESC back")
     else if (st.ins_focus == .editor and st.smpSel() != null)
         (if (smpedit.slotOf(st.smp_ed.cur.idx).kind == .frames)
-            "arrows move  digits type  z zero-cross  SPACE test  ESC back"
+            "arrows move  digits type  z zero-cross  SPACE jam  ESC back"
         else
-            "arrows move  digits type  ENTER switch  SPACE test  ESC back")
+            "arrows move  digits type  ENTER switch  SPACE jam  ESC back")
     else if (st.ins_focus == .editor and st.itiSel() != null)
         (if (st.iti_ed.on_strip)
             "LEFT/RIGHT turn the page  DOWN edits  ESC back"
@@ -697,23 +697,23 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         else if (st.iti_ed.sub.kind() != null)
             "arrows  digits type  SH+arrows drag  ENTER +node  BKSP -node"
         else
-            "arrows move  digits type  ENTER switch  SPACE test  ESC back")
+            "arrows move  digits type  ENTER switch  SPACE jam  ESC back")
     else if (st.ins_focus == .editor)
         (if (st.swi_ed.cur.pane == .header)
-            "arrows move  hex types  ENTER toggle  SPACE test  ESC back"
+            "arrows move  hex types  ENTER toggle  SPACE jam  ESC back"
         else
-            "arrows  hex types  ENTER +row  BKSP -row  g gate-off  SPACE test")
+            "arrows  hex types  ENTER +row  BKSP -row  g gate-off  SPACE jam")
     else
         std.fmt.bufPrint(
             &obuf,
-            "TAB/F4 next list  UP/DN select  RIGHT edit  Z..M Q2W3.. jam (oct {d})  [ ] octave  ESC quit",
+            "TAB/F4 next list  UP/DN select  RIGHT edit  SPACE jam: Z..M Q2W3.. (oct {d})  [ ] octave",
             .{st.jam_octave},
         ) catch "";
     c.putStr(1, h - 1, foot, theme.text, theme.header_bg);
     var tbuf: [24]u8 = undefined;
     const on_it_entry = st.ins_sel < st.sidBase() and st.module != null;
     const tag: []const u8 = if (st.ins_focus == .editor)
-        std.fmt.bufPrint(&tbuf, "[test oct {d}]", .{st.jam_octave}) catch "[test]"
+        std.fmt.bufPrint(&tbuf, "[jam oct {d}]", .{st.jam_octave}) catch "[jam oct]"
     else if (st.dustSelIdx() != null)
         // XIII.b: a D## row is PLAYABLE — the piano sounds it on the
         // selected slot, so the tag must not read as the button row's
@@ -729,8 +729,15 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     else if (st.jam_ready)
         std.fmt.bufPrint(&tbuf, "[jam: SID {s}]", .{st.sid_model_name}) catch "[jam]"
     else
-        "[jam off]";
-    const tw = hud.drawTimeChip(c, st);
+        "[no SID engine]";
+    var tw = hud.drawTimeChip(c, st);
+    // THE MODE IS NEVER A GUESS (s62; s102): the same pink JAM flag
+    // the pattern footer wears — the only inverted thing on the bar —
+    // slides in left of the clock while the piano owns the keys.
+    if (!st.edit_mode and c.w > tw + 7) {
+        c.putStr(c.w -| 1 -| tw -| 5, h - 1, " JAM ", theme.bg, theme.accent_pink);
+        tw += 6;
+    }
     // s62's rule, which this footer was left out of: a right-aligned tag
     // guarded only by "does it fit on the row" MEETS the hint on its
     // left — at 80 columns the jam chip was printing over the tail of
@@ -2130,7 +2137,7 @@ fn drawDustDetail(c: *TextCanvas, st: *const hud.State, di: usize, w: usize) voi
         c.putStr(x + 2, c.h - 3, text[0..@min(text.len, w -| (x + 2))], theme.text, theme.bg);
     } else {
         c.putStr(x, c.h - 3, "RIGHT edits", theme.text, theme.bg);
-        c.putStr(x + 14, c.h - 3, "SPACE jams this patch on the selected slot", theme.text_dim, theme.bg);
+        c.putStr(x + 14, c.h - 3, "SPACE = JAM: the piano plays this patch on the selected slot", theme.text_dim, theme.bg);
     }
 }
 
@@ -2215,7 +2222,7 @@ fn drawDuskDetail(c: *TextCanvas, st: *const hud.State, ki: usize, w: usize) voi
         c.putStr(x + 2, c.h - 3, text[0..@min(text.len, w -| (x + 2))], theme.text, theme.bg);
     } else {
         c.putStr(x, c.h - 3, "RIGHT edits", theme.text, theme.bg);
-        c.putStr(x + 14, c.h - 3, "SPACE jams this patch on the selected slot", theme.text_dim, theme.bg);
+        c.putStr(x + 14, c.h - 3, "SPACE = JAM: the piano plays this patch on the selected slot", theme.text_dim, theme.bg);
     }
 }
 
