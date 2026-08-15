@@ -1031,6 +1031,193 @@ def acid_demo(path):
     print(f"wrote {path} ({n} bytes)")
 
 
+def acid_demo2(path):
+    """THE ACID DEMO II (s99, XIV.f's victory lap): the s96 jam's own
+    riff, RE-SAID — where acid-demo needed FIVE patches as its
+    modifier lane (the pattern could not speak), this file plays ONE
+    workhorse patch and types everything else:
+
+    - `Gxx` IS the slide (glide from the sounding note, legato — the
+      real 303 tie, including the re-gate onto a released tail);
+    - the VOL COLUMN is the accent, THREE WAYS off one number: a
+      RANGED velocity binding into `amp` (-26..0, §5.4's point),
+      `velocity -> drive` exp (the growl) and `velocity -> cutoff`
+      exp (the accent's filter kick);
+    - `Zxx` IS the cutoff knob (M01 CUTOFF, 0..1500) — the acid
+      build is a typed staircase across the patterns — and M02
+      SCREAM pushes the res byte toward the $F0 edge for the peak;
+    - `SDx` is the ghost-note shuffle; the STAB throws itself into
+      the DELAY with typed `a` letters (dry again one letter later);
+    - the squelch is `env_b -> cutoff` (no filter table at all), and
+      a slow LFO drifts the morph — the wavetable breathing under
+      the line.
+
+    Plus the letters since s96: K02 STAB is a REAL Am7 from one cell
+    (XIV.e — voices 4, width, spread), and K03 WSTL is B14's
+    self-oscillating filter as the LEAD, its melody TYPED AS Zxx
+    (the cutoff register is exponential, ~205 steps/octave, so a
+    macro at cutoff is a pitch lane — ~1.8 cents per Z unit).
+
+    Six patterns at 140 BPM: INTRO (closed, pumping) -> THE LINE
+    (slides + accents) x2 -> THE BUILD (the staircase opens, stabs
+    enter) -> THE PEAK (res over the edge) -> THE WHISTLE (the lead
+    over sparse roots) -> THE DROP (res back, the knob walks down,
+    one last dub throw, the tails die).
+
+    The `.zon` (tests/corpus/dusk/acid-demo2.zon) is v10 and carries
+    the three patches + the delay wiring.
+
+    Play with:  duet tests/corpus/dusk/acid-demo2.zon --play
+    """
+    s = Song("badda bam acid II", speed=6, tempo=140)
+    k = s.add_sample("kick", kick())
+    sn = s.add_sample("snare", snare())
+    h = s.add_sample("hat", hat())
+    oh = s.add_sample("openhat", hat(length=6200, seed=0xC11, decay=9))
+    KICK, SNARE, HAT = 0, 1, 2
+    ACID, STAB, WSTL = 40, 41, 42  # DUSK1..3, the fixed home
+
+    def four_floor(p, snares=True, ohats=False, rows=32):
+        for r in range(0, rows, 4):
+            p.set(r, KICK, note="C-5", ins=k)
+        for r in range(0, rows, 2):
+            if ohats and r % 8 == 6:
+                p.set(r, HAT, note="C-6", ins=oh, vol=44)
+            else:
+                p.set(r, HAT, note="C-6", ins=h, vol=52 if r % 4 == 2 else 24)
+        if snares:
+            for r in range(4, rows, 8):
+                p.set(r, SNARE, note="C-5", ins=sn, vol=52)
+
+    # the s96 riff, verbatim — same rows, same notes; only the
+    # WARDROBE changed: n=work (vol 42), a=accent (vol 64), s=slide
+    # (Gxx + vol 42, the glide FROM the sounding note)
+    RIFF = [
+        (0, "A-2", "a"), (1, "A-2", "n"), (2, None, None), (3, "A-3", "n"),
+        (4, "A-2", "n"), (6, "C-3", "s"), (7, "A-2", "n"),
+        (8, "A-3", "a"), (9, None, None), (10, "G-2", "n"), (11, "A-2", "n"),
+        (12, "E-3", "s"), (13, None, None), (14, "D-3", "n"), (15, "C-3", "n"),
+        (16, "A-2", "a"), (17, "A-2", "n"), (18, None, None), (19, "A-3", "n"),
+        (20, "A-2", "n"), (21, "A-3", "n"), (22, None, None), (23, "G-2", "s"),
+        (24, "A-2", "a"), (25, None, None), (26, "C-3", "n"), (27, "A-3", "n"),
+        (28, "A-2", "a"), (29, "E-3", "n"), (30, "D-3", "s"), (31, "B-2", "n"),
+    ]
+
+    def riff(p, z_steps=None, fx_extra=None):
+        """The riff in the DIALECT. z_steps: {row: zval} rides the
+        accent rows' fx column (they carry no Gxx); fx_extra:
+        {row: fxstring} wins over everything on that row."""
+        fx_extra = fx_extra or {}
+        z_steps = z_steps or {}
+        for row, note, role in RIFF:
+            fx = fx_extra.get(row)
+            if fx is None and row in z_steps:
+                fx = "Z%02X" % z_steps[row]
+            if note is None:
+                p.set(row, ACID, note="OFF", fx=fx)
+            elif role == "a":
+                p.set(row, ACID, note=note, vol=64, fx=fx)
+            elif role == "s":
+                p.set(row, ACID, note=note, vol=42, fx=fx or "G38")
+            else:
+                p.set(row, ACID, note=note, vol=42, fx=fx)
+        # the ghost: a shuffled 16th, three ticks late, barely there
+        p.set(5, ACID, note="A-2", vol=16, fx="SD3")
+
+    # the WHISTLE's pitch lane: the cutoff register is exponential
+    # (10 octaves over $000..$7FF), so a target frequency maps to a
+    # Z value through the patch's base (700) and macro span (+400)
+    def wz(hz):
+        cut = 204.7 * math.log2(hz / 20.0)
+        z = round((cut - 700.0) / 400.0 * 127.0)
+        assert 0 <= z <= 127, hz
+        return "Z%02X" % z
+
+    # P0 — INTRO: kit without snares; the acid enters CLOSED, pumping
+    # eighths; SF0 said once (the channel's macro select is state)
+    p0 = s.pattern(rows=32)
+    four_floor(p0, snares=False)
+    for i, r in enumerate(range(16, 32, 2)):
+        fx = "SF0" if r == 16 else ("Z14" if r == 18 else None)
+        p0.set(r, ACID, note="A-2", ins=1 if r == 16 else 0,
+               vol=64 if r == 24 else 42, fx=fx)
+        p0.set(r + 1, ACID, note="OFF")
+
+    # P1 — THE LINE: the riff with slides + accents; the knob creeps
+    p1 = s.pattern(rows=32)
+    four_floor(p1)
+    riff(p1, z_steps={0: 0x18, 8: 0x1A, 16: 0x1D, 24: 0x20})
+
+    # P2 — THE BUILD: open hats; the staircase opens; the STAB enters
+    p2 = s.pattern(rows=32)
+    four_floor(p2, ohats=True)
+    riff(p2, z_steps={0: 0x28, 8: 0x30, 16: 0x38, 24: 0x40})
+    p2.set(6, STAB, note="A-3", ins=2, vol=64, fx="a3C")  # thrown into the delay
+    p2.set(7, STAB, note="OFF")
+    p2.set(22, STAB, note="A-3", ins=0, vol=52, fx="a00")  # ... and dry again
+    p2.set(23, STAB, note="OFF")
+
+    # P3 — THE PEAK: SF1 lifts the RES toward the edge (the scream),
+    # SF0 hands the knob back; stabs answer on the off-beats
+    p3 = s.pattern(rows=32)
+    four_floor(p3, ohats=True)
+    riff(p3, z_steps={0: 0x48, 8: 0x50, 16: 0x58, 24: 0x60},
+         fx_extra={1: "SF1", 2: "Z2C", 3: "SF0"})
+    for r, v, throw in ((6, 64, "a3C"), (14, 52, None), (22, 64, "a00"), (30, 52, None)):
+        p3.set(r, STAB, note="A-3", ins=2 if r == 6 else 0, vol=v, fx=throw)
+        p3.set(r + 1, STAB, note="OFF")
+
+    # P4 — THE WHISTLE: the floor thins, the acid holds sparse roots,
+    # and B14's self-oscillating filter plays the hook AS Zxx
+    p4 = s.pattern(rows=32)
+    for r in range(0, 32, 4):
+        p4.set(r, KICK, note="C-5", ins=k)
+    for r in range(0, 32, 2):
+        p4.set(r, HAT, note="C-6", ins=h, vol=40 if r % 4 == 2 else 18)
+    for r in (0, 8, 16, 24):
+        p4.set(r, ACID, note="A-2", vol=64 if r == 0 else 42,
+               fx="Z30" if r == 0 else None)
+        p4.set(r + 2, ACID, note="OFF")
+    p4.set(0, WSTL, note="A-1", ins=3, fx="SF0")
+    HOOK = [(1, 440.0), (4, 523.25), (6, 440.0), (8, 329.63),
+            (12, 392.0), (14, 440.0), (18, 523.25), (20, 659.26),
+            (22, 523.25), (24, 440.0), (28, 392.0), (30, 329.63)]
+    for r, hz in HOOK:
+        p4.set(r, WSTL, fx=wz(hz))
+
+    # P5 — THE DROP: the res walks back, the knob closes, one last
+    # slide up and a DUB THROW on the dying tail; then 24 empty rows
+    # so the tails and the delay die to silence (the s89 rule)
+    p5 = s.pattern(rows=48)
+    for r in range(0, 16, 4):
+        p5.set(r, KICK, note="C-5", ins=k)
+    for r in range(0, 16, 2):
+        p5.set(r, HAT, note="C-6", ins=h, vol=44 if r % 4 == 2 else 20)
+    for row, note, role in RIFF:
+        if row >= 16:
+            break
+        fx = {1: "SF1", 2: "Z0A", 3: "SF0", 8: "Z30"}.get(row)
+        if note is None:
+            p5.set(row, ACID, note="OFF", fx=fx)
+        else:
+            p5.set(row, ACID, note=note, vol=64 if role == "a" else 40,
+                   fx=fx or ("G38" if role == "s" else None))
+    p5.set(0, WSTL, note="OFF")
+    p5.set(16, KICK, note="C-5", ins=k)
+    p5.set(16, ACID, note="A-2", vol=64, fx="Z20")
+    p5.set(16, STAB, note="A-3", vol=60, fx="a45")
+    p5.set(17, STAB, note="OFF")
+    p5.set(18, ACID, note="A-3", vol=42, fx="G28")
+    p5.set(19, ACID, fx="Z12")
+    p5.set(20, ACID, note="A-2", vol=40, fx="G28")  # ... and back down
+    p5.set(21, ACID, fx="a50")  # the dub throw, on the dying tail
+    p5.set(22, ACID, note="OFF")
+
+    s.orders = [0, 1, 1, 2, 3, 4, 5]
+    n = s.write(path)
+    print(f"wrote {path} ({n} bytes)")
+
+
 def dust_topos(path):
     """XIII.d THE TOPOLOGIES: three DUST slots, one topology each, so the
     letter is audible in one listen.
@@ -1917,6 +2104,9 @@ def main():
         return
     if len(sys.argv) == 3 and sys.argv[1] == "dusk-dialect":
         dusk_dialect(sys.argv[2])
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "acid-demo2":
+        acid_demo2(sys.argv[2])
         return
     if len(sys.argv) == 3 and sys.argv[1] == "acid-demo":
         acid_demo(sys.argv[2])

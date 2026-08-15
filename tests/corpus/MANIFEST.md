@@ -580,6 +580,36 @@ than dusk-strips'). The A/B is the version gate a SEVENTH time:
 `.version = 10`, refused by the s98 build in words — met organically
 this session, when a stale s98 `zig-out` refused the fresh file.
 
+`acid-demo2.it` + `acid-demo2.zon` (s99, XIV.f's victory lap —
+commissioned by m64 the moment the dialect passed his ear) are **THE
+ACID DEMO II**: the s96 jam's own riff RE-SAID. Where `acid-demo`
+needed FIVE patches as its modifier lane (the pattern could not
+speak), this file plays ONE workhorse patch and TYPES everything
+else: `Gxx` is the slide (legato glide chains, the re-gate onto
+released tails), the VOL COLUMN is the accent THREE WAYS off one
+number (a RANGED velocity binding into amp −26..0 — §5.4's point —
+plus `velocity→drive` exp and `velocity→cutoff` exp), `Zxx` is the
+CUTOFF KNOB (M01, 0..1500 — the acid build is a typed staircase:
+the line's HF energy measures 54 → 118 → 140 → 160 across
+INTRO/LINE/BUILD/PEAK, dips for the whistle, walks down in the
+drop), M02 SCREAM pushes the res byte toward the $F0 edge for the
+peak, `SDx` is the ghost shuffle, and the squelch is `env_b→cutoff`
+— no filter table anywhere. Plus the letters since s96: **K02 STAB**
+is a real Am7 from ONE CELL (XIV.e — voices 4, width 44, spread)
+throwing ITSELF into the delay with typed `a` letters (`a3C` wet,
+`a00` dry — the dub alternation), and **K03 WSTL** is B14's
+self-oscillating filter as the LEAD, its melody TYPED AS `Zxx`: the
+cutoff register is exponential (~205 steps/octave), so a macro at
+cutoff is a pitch lane at ~1.8 cents per Z unit — `wav_pitch` reads
+the hook A→C→A→E→G→A→C→E→C→A→G→E, every note within the −20-cent
+analog pull B14 documents. Six patterns at 140 BPM (INTRO → LINE ×2
+→ BUILD → PEAK → WHISTLE → DROP, one last dub throw on the dying
+tail); 25.77 s, peak **0.544**, ends TRUE ZERO (the drop leaves 24
+empty rows — the s89 rule — and the delay's ring-out measures
+0.032 → 0.006 → 0.000 RMS across the outro). `.version = 10`, the
+same seventh gate. **The jam file** — like `acid-demo`, this is a
+PLAY file first: `duet tests/corpus/dusk/acid-demo2.zon --play`.
+
 ## swm/ — SID-Wizard modules, all four formats
 
 The SWM corpus is vendored from `../SID-Wizard-1.97-sources-examples`
