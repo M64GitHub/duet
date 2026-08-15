@@ -14404,14 +14404,29 @@ fn buildGraph(
         if (sess.player_inst) |p| p.wireFx(rack);
         audio.active_fx = rack;
     }
-    // A graph rebuild replaces the content — glances (solo, strip
-    // mutes) are performance state over the OLD content and reset with
-    // it; the masks then re-derive from the new module's saved bits.
+    // THE GLANCES SURVIVE A REBUILD (s105). Most rebuilds are
+    // device-stopped cycles over the SAME content — a pattern length,
+    // a .swi load, a sample import, a bounce commit, an undo replay —
+    // and this tail used to zero the user's live solo on every one of
+    // them (s104's synth-solo hole: SOLO still on the glass, the IT
+    // kick back in the room). Only the roads that REPLACE the content
+    // clear them, via clearGlances, because a glance aims at THIS
+    // song's channels. publishMixMasks below is what re-arms the
+    // fresh player/engine/racks — a newborn Player reads glance_mute
+    // as 0 until it lands.
     sess.engine_inst = engine;
+    publishMixMasks(sess);
+}
+
+/// The content-replacing roads' own step (open / new session / guest
+/// drop): a glance — solo or strip mute — aims at THIS song's
+/// channels, so replacing the song clears it. Editing roads never
+/// call this; their device-stopped rebuilds keep the live solo (s105,
+/// the synth-solo hole). Callers sync the mirrors in their own tails.
+fn clearGlances(sess: *Session) void {
     sess.strip_mute = @splat(false);
     sess.solo_chans = 0;
     sess.solo_strips = 0;
-    publishMixMasks(sess);
 }
 
 /// XIII — ARM THE DUST SLOTS the rig asks for, and park the rest. Runs
@@ -15439,6 +15454,7 @@ fn dropCoplayGuest(
     transportStop(rig, sess.player_inst, sess.sw_player, sess.dust, sess.dusk);
     if (audio_ok.*) audio.stop();
     teardownGraph(allocator, sess, engine, rig, sid_ok);
+    clearGlances(sess); // half the channel map changes meaning
     if (drop_it) dropItHalf(allocator, sess) else dropSwmHalf(allocator, sess);
     buildGraph(allocator, sess, engine, rig, sid_ok) catch {
         teardownGraph(allocator, sess, engine, rig, sid_ok);
@@ -15647,6 +15663,7 @@ fn applyOpen(
     transportStop(rig, sess.player_inst, sess.sw_player, sess.dust, sess.dusk);
     if (audio_ok.*) audio.stop();
     teardownGraph(allocator, sess, engine, rig, sid_ok);
+    clearGlances(sess); // a new song's channels, a clean slate
 
     switch (kind) {
         .it => {
@@ -17459,6 +17476,7 @@ fn newProject(
     transportStop(rig, sess.player_inst, sess.sw_player, sess.dust, sess.dusk);
     if (audio_ok.*) audio.stop();
     teardownGraph(allocator, sess, engine, rig, sid_ok);
+    clearGlances(sess); // a new song's channels, a clean slate
     sess.deinitContent(allocator);
     sess.module = itf.Module.createEmpty(allocator, "untitled") catch null;
     freshSwiPool(allocator, sess); // the S## slots are a SESSION fact
@@ -17526,6 +17544,7 @@ fn newItSession(
     transportStop(rig, sess.player_inst, sess.sw_player, sess.dust, sess.dusk);
     if (audio_ok.*) audio.stop();
     teardownGraph(allocator, sess, engine, rig, sid_ok);
+    clearGlances(sess); // a new song's channels, a clean slate
     sess.deinitContent(allocator);
     sess.module = itf.Module.createEmpty(allocator, "untitled") catch null;
     // ... in a pure-IT session too: the rack HIDES the S## section
@@ -17589,6 +17608,7 @@ fn newSwmSession(
     transportStop(rig, sess.player_inst, sess.sw_player, sess.dust, sess.dusk);
     if (audio_ok.*) audio.stop();
     teardownGraph(allocator, sess, engine, rig, sid_ok);
+    clearGlances(sess); // a new song's channels, a clean slate
     sess.deinitContent(allocator);
     sess.sw_module = sm;
     freshSwiPool(allocator, sess); // ... and exactly as `duet song.swm` boots
