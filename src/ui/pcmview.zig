@@ -59,8 +59,15 @@ pub fn draw(c: *canvas_mod.TextCanvas, st: *const hud.State) void {
     else
         std.fmt.bufPrint(&buf, "P{X:0>2}", .{ps.slot})) catch "P??";
     putClipped(c, o.x + PAD, o.y + 1, line, theme.text_bright, W - 2 * PAD - 15);
-    const sp = "SPACE plays it";
-    c.putStr(o.x + W - PAD - sp.len, o.y + 1, sp, theme.text_dim, theme.bg);
+    // the mode wears the footer's own pink badge (s102): ON says so
+    // loudly and names the octave the keys play in; OFF teaches the key
+    if (ps.jam) {
+        const b = std.fmt.bufPrint(&buf, " JAM O{d} ", .{st.jam_octave}) catch " JAM ";
+        c.putStr(o.x + W - PAD - b.len, o.y + 1, b, theme.bg, theme.accent_pink);
+    } else {
+        const sp = "SPACE = JAM";
+        c.putStr(o.x + W - PAD - sp.len, o.y + 1, sp, theme.text_dim, theme.bg);
+    }
 
     // punch the wave zone transparent so the pixel layer shows through
     var r: usize = 0;
@@ -139,6 +146,8 @@ pub fn draw(c: *canvas_mod.TextCanvas, st: *const hud.State) void {
 
     widgets.button(c, o.x + PAD, o.y + H - 2, "SAVE", focus == .save);
     widgets.button(c, o.x + PAD + 9, o.y + H - 2, "CLOSE", focus == .close);
+    label(c, o.x + PAD + 20, o.y + H - 2, "JAM");
+    widgets.button(c, o.x + PAD + 24, o.y + H - 2, if (ps.jam) "ON" else "OFF", focus == .jam);
 }
 
 /// The op list: a labelled window over the newest OPS_SHOWN entries.
@@ -190,6 +199,10 @@ fn fieldHint(ps: *const pcmedit.State, focus: pcmedit.Wid, buf: []u8) []const u8
             "ESC closes too - the slot was never touched"
         else
             "ESC/ENTER twice discards the edits - SAVE keeps them",
+        .jam => if (ps.jam)
+            "the piano plays the EDIT at pitch - [ ] octave, SPACE off"
+        else
+            "SPACE/ENTER: the piano keys play the edit while JAM is on",
     };
 }
 

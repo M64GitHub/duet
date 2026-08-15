@@ -3611,17 +3611,19 @@ fn pcmUndoOp(sess: *Session, st: *hud.State) void {
     ps.setMessage(line);
 }
 
-/// SPACE: the working state through the preview slots — a COPY (the
-/// popup's buffers are mortal), at C-5 the c5speed identity, on the
-/// VOICE gain chain (this is raw sample data, not a mix — s104's
-/// rule), with the WORKING loop windows riding along so a cropped
-/// loop actually cycles under the ear.
+/// A JAM key: the working state through the preview slots — a COPY
+/// (the popup's buffers are mortal), at the pressed key's own pitch
+/// (C-5 is the c5speed identity), on the VOICE gain chain (this is
+/// raw sample data, not a mix — s104's rule), with the WORKING loop
+/// windows riding along so a cropped loop actually cycles under the
+/// ear. Mono, last note wins: each press cuts the one before.
 fn pcmAudition(
     allocator: std.mem.Allocator,
     sess: *Session,
     st: *hud.State,
     aud: *Audition,
     jam_hold: *[96]u64,
+    it_note: u8,
 ) void {
     const pb = sess.pcm_bufs orelse return;
     const p = sess.player_inst orelse {
@@ -3642,7 +3644,7 @@ fn pcmAudition(
         return;
     };
     const frames: u32 = @intCast(data.len / nch);
-    auditionPcmPlay(allocator, st, aud, jam_hold, p, slot, data, sc.c5speed, sc.channels, "the edit", 61, false, .{
+    auditionPcmPlay(allocator, st, aud, jam_hold, p, slot, data, sc.c5speed, sc.channels, "the edit", it_note, false, .{
         .loop = sc.loop,
         .pingpong = sc.pingpong,
         .begin = @min(sc.loop_begin, frames),
@@ -19715,10 +19717,24 @@ fn runSession(
                     // advertises has to be) and means the popup's own
                     // undo: pop the newest op, replay the rest.
                     if (st.pcm_popup) {
-                        if (k.event == .Release) continue;
-                        // repeats sweep the ms number; buttons and the
-                        // shape ring are decisions, not drags
-                        if (k.event != .Press and st.pcm.form.focused().kind != .num)
+                        if (k.event == .Release) {
+                            // JAM's true holds (kitty): releasing the
+                            // key that started the RINGING note lets it
+                            // go — an older key's late release must not
+                            // kill the newer note (mono, last wins)
+                            if (st.pcm.jam and k.type == .Char and k.sequence.len == 1) {
+                                if (jamSemitone(std.ascii.toLower(k.sequence[0]))) |semi| {
+                                    const note = patedit.pianoNote(st.jam_octave, semi);
+                                    if (aud.sw_note != 0 and swhy.mapNote(note) == aud.sw_note)
+                                        auditionRelease(sess, &st, rig, &aud, &jam_hold);
+                                }
+                            }
+                            continue;
+                        }
+                        // repeats sweep the ms number; in JAM a held
+                        // key is a held note, not a retrigger drum roll
+                        if (k.event != .Press and
+                            (st.pcm.jam or st.pcm.form.focused().kind != .num))
                             continue;
                         if (k.type == .CtrlChar and k.sequence.len == 1 and k.sequence[0] == 'z') {
                             pcmUndoOp(sess, &st);
@@ -19730,7 +19746,13 @@ fn runSession(
                                 .close => pcmClose(allocator, sess, &st),
                                 .apply_op => |op| pcmApplyOp(sess, &st, op),
                                 .undo_op => pcmUndoOp(sess, &st),
-                                .audition => pcmAudition(allocator, sess, &st, &aud, &jam_hold),
+                                .jam_note => |semi| pcmAudition(allocator, sess, &st, &aud, &jam_hold, patedit.pianoNote(st.jam_octave, semi)),
+                                .jam_cut => if (sess.player_inst) |p|
+                                    p.jamPush(false, pl.JAM_CUT_PREVIEW, 0),
+                                .octave => |d| st.jam_octave = if (d < 0)
+                                    (if (st.jam_octave > 0) st.jam_octave - 1 else 0)
+                                else
+                                    @min(st.jam_octave + 1, 7),
                                 .save => {
                                     pcmSave(allocator, sess, &st, engine, rig, sid_ok, &audio_ok);
                                     player_inst = sess.player_inst;

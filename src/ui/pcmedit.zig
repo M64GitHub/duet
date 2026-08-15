@@ -24,6 +24,7 @@
 
 const std = @import("std");
 const widgets = @import("widgets.zig");
+const patedit = @import("patedit.zig");
 const itf = @import("../it/format.zig");
 
 /// The popup's inner wave width — the bounce popup's own.
@@ -283,7 +284,7 @@ pub fn replay(
 
 // ------------------------------------------------------------ the form
 
-pub const Wid = enum(u8) { crop, reverse, normalize, fade_ms, fade_shape, fade_in, fade_out, save, close };
+pub const Wid = enum(u8) { crop, reverse, normalize, fade_ms, fade_shape, fade_in, fade_out, save, close, jam };
 
 pub const FORM_WIDGETS = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.crop), .kind = .button, .row = 0, .col = 0 },
@@ -295,6 +296,7 @@ pub const FORM_WIDGETS = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.fade_out), .kind = .button, .row = 1, .col = 3 },
     .{ .id = @intFromEnum(Wid.save), .kind = .button, .row = 2, .col = 0 },
     .{ .id = @intFromEnum(Wid.close), .kind = .button, .row = 2, .col = 1 },
+    .{ .id = @intFromEnum(Wid.jam), .kind = .cycle, .row = 2, .col = 2 },
 };
 
 /// What the apply site must do. `apply_op` carries the op VALUE — the
@@ -303,7 +305,14 @@ pub const FORM_WIDGETS = [_]widgets.FormWidget{
 pub const Effect = union(enum) {
     apply_op: Op,
     undo_op, // ^Z routed by the apply site — pop + replay
-    audition,
+    /// a piano key while JAM is on: play the WORKING copy at this
+    /// SEMITONE of the session's jam octave (the site owns the octave)
+    jam_note: u8,
+    /// JAM toggled OFF: cut the ringing preview (brisk fade, never a
+    /// hard stop)
+    jam_cut,
+    /// '['/']' while jamming: move the session's jam octave
+    octave: i8,
     save,
     close,
 };
@@ -322,6 +331,12 @@ pub const State = struct {
     slot: u8 = 1,
     name: [NAME_MAX]u8 = @splat(' '),
     name_len: usize = 0,
+
+    /// THE JAM SWITCH, the popup's own (s102's law walked in): while
+    /// ON, every printable is the piano's and the keys play the
+    /// WORKING copy at pitch. Starts OFF — the keys are the form's
+    /// own until asked, both halves absolute.
+    jam: bool = false,
 
     // ---- the knobs (session-remembered across opens) ----
     fade_ms: u32 = 1000,
@@ -409,10 +424,25 @@ pub const State = struct {
         // must still find it armed
         const on_close = st.form.focused().id == @intFromEnum(Wid.close);
         if (!(k == .esc or (k == .enter and on_close))) st.esc_armed = 0;
-        // SPACE auditions — this form has no text field, so SPACE is
-        // free on every focus
+        // THE JAM SWITCH (m64's ask, the s102 law walked in): SPACE
+        // toggles — this form has no text field, so SPACE is never
+        // typing — and while JAM is ON every printable is the
+        // piano's: the keys play the WORKING copy at pitch, '['/']'
+        // move the octave, the rest stay quiet. The one-shot C-5
+        // audition retired into this, exactly the way the pages' test
+        // notes did. Arrows/ENTER stay the form's, so ops apply
+        // MID-JAM — the instant A/B the popup exists for.
         switch (k) {
-            .char => |ch| if (ch == ' ') return .audition,
+            .char => |ch| {
+                if (ch == ' ') return st.toggleJam();
+                if (st.jam) {
+                    if (ch == '[') return .{ .octave = -1 };
+                    if (ch == ']') return .{ .octave = 1 };
+                    if (patedit.pianoSemitone(std.ascii.toLower(ch))) |semi|
+                        return .{ .jam_note = semi };
+                    return null; // JAM owns the printables, both halves absolute
+                }
+            },
             else => {},
         }
         switch (st.form.key(k)) {
@@ -428,10 +458,14 @@ pub const State = struct {
                 .save => return .save,
                 // [CLOSE] is ESC wearing a button: same discard arm
                 .close => return st.escape(frame),
+                .jam => return st.toggleJam(),
                 .fade_ms => {},
             },
-            .cycled => |cy| if (@as(Wid, @enumFromInt(cy.id)) == .fade_shape)
-                st.flipShape(),
+            .cycled => |cy| switch (@as(Wid, @enumFromInt(cy.id))) {
+                .fade_shape => st.flipShape(),
+                .jam => return st.toggleJam(),
+                else => {},
+            },
             .num_commit => |nc| if (@as(Wid, @enumFromInt(nc.id)) == .fade_ms) {
                 st.fade_ms = @min(nc.val, FADE_MS_MAX);
             },
@@ -457,6 +491,13 @@ pub const State = struct {
 
     fn flipShape(st: *State) void {
         st.fade_shape = if (st.fade_shape == .lin) .cos else .lin;
+    }
+
+    /// SPACE / the [JAM] switch: ON is silent (the next piano key
+    /// speaks), OFF cuts whatever is still ringing.
+    fn toggleJam(st: *State) ?Effect {
+        st.jam = !st.jam;
+        return if (st.jam) null else .jam_cut;
     }
 
     /// ESC (and [CLOSE]): free to leave when nothing is stacked; with
@@ -707,7 +748,7 @@ test "the op stack pushes, pops and refuses past the cap" {
     try t.expectEqual(@as(?Op, null), st.popOp());
 }
 
-test "the form: buttons carry their ops, SPACE auditions everywhere" {
+test "the form: buttons carry their ops from any focus" {
     var st = State{};
     st.open(.{ .slot = 1, .name = "x" }, .{ .fade_ms = 500, .fade_shape = .cos });
     // CROP is the landing focus
@@ -722,8 +763,49 @@ test "the form: buttons carry their ops, SPACE auditions everywhere" {
     const fi = (st.key(.enter, 0) orelse return error.NoEffect).apply_op;
     try t.expectEqual(@as(u32, 500), fi.fade_in.ms);
     try t.expectEqual(FadeShape.cos, fi.fade_in.shape);
-    // SPACE auditions from any focus
-    try t.expect((st.key(.{ .char = ' ' }, 0) orelse return error.NoEffect) == .audition);
+}
+
+// m64's ask on the hand pass ("a toggle button jam in the preview,
+// instead of SPACE"): s102's law inside the popup — SPACE toggles,
+// the piano plays the EDIT, the one-shot audition is retired.
+test "the JAM switch: SPACE toggles, the piano owns the printables" {
+    var st = State{};
+    st.open(.{ .slot = 1, .name = "x" }, .{});
+    try t.expect(!st.jam);
+    // OFF: a digit is the num field's (walk to FADE ms first)
+    _ = st.key(.down, 0);
+    _ = st.key(.{ .char = '5' }, 0);
+    _ = st.key(.enter, 0);
+    try t.expectEqual(@as(u32, 5), st.fade_ms);
+    // SPACE arms — silently (the next piano key speaks)
+    try t.expectEqual(@as(?Effect, null), st.key(.{ .char = ' ' }, 0));
+    try t.expect(st.jam);
+    // a piano key plays the edit at its semitone ('q' = the upper C)
+    const q = st.key(.{ .char = 'q' }, 0) orelse return error.NoEffect;
+    try t.expectEqual(patedit.pianoSemitone('q').?, q.jam_note);
+    // a piano DIGIT is the piano's too — the num field never sees it
+    const d5 = st.key(.{ .char = '5' }, 0) orelse return error.NoEffect;
+    try t.expectEqual(patedit.pianoSemitone('5').?, d5.jam_note);
+    try t.expectEqual(@as(u32, 5), st.fade_ms); // unmoved
+    // a printable that is no piano key stays quiet (both halves absolute)
+    try t.expectEqual(@as(?Effect, null), st.key(.{ .char = '1' }, 0));
+    // '[' / ']' move the octave (the session owns the number)
+    try t.expectEqual(@as(i8, -1), (st.key(.{ .char = '[' }, 0) orelse return error.NoEffect).octave);
+    try t.expectEqual(@as(i8, 1), (st.key(.{ .char = ']' }, 0) orelse return error.NoEffect).octave);
+    // the form still answers the non-printables: ENTER applies MID-JAM
+    _ = st.key(.up, 0); // back to row 0
+    _ = st.key(.left, 0);
+    _ = st.key(.right, 0); // REVERSE
+    try t.expect((st.key(.enter, 0) orelse return error.NoEffect).apply_op == .reverse);
+    // SPACE off CUTS the ringing note
+    try t.expectEqual(@as(?Effect, Effect.jam_cut), st.key(.{ .char = ' ' }, 0));
+    try t.expect(!st.jam);
+    // ... and the [JAM] switch is the same toggle wearing a chip
+    st.form.focus = 9; // jam
+    try t.expectEqual(@as(?Effect, null), st.key(.enter, 0));
+    try t.expect(st.jam);
+    try t.expectEqual(@as(?Effect, Effect.jam_cut), st.key(.{ .adjust = 1 }, 0));
+    try t.expect(!st.jam);
 }
 
 test "the FADE knob: digits commit, the LSDJ hand steps 10/100" {
