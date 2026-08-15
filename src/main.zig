@@ -6042,6 +6042,20 @@ fn soloCount(sess: *const Session) usize {
     return @popCount(sess.solo_chans) + @popCount(sess.solo_strips);
 }
 
+/// The mute/solo GLANCE MIRRORS, synced NOW (s103). `chanSilent` dims
+/// the grid by the `st.mix_*` copies, and those used to refresh only
+/// at the console's own dispatch tails and on a graph rebuild — so a
+/// verb fired from the PATTERN page flipped the fact and left the
+/// glass a frame (or a page visit) behind. Every road that mutates a
+/// glance calls this before it returns: the value you just flipped is
+/// the value the grid dims by.
+fn syncGlanceMirrors(sess: *const Session, st: *hud.State) void {
+    st.mix_sid_mute = sess.sid_mute;
+    st.mix_strip_mute = sess.strip_mute;
+    st.mix_solo_chans = sess.solo_chans;
+    st.mix_solo_strips = sess.solo_strips;
+}
+
 fn glanceChanSolo(sess: *Session, st: *hud.State, ch: u8) void {
     sess.solo_chans ^= @as(u64, 1) << @intCast(ch);
     publishMixMasks(sess);
@@ -6138,9 +6152,7 @@ fn consoleMuteSolo(
         },
         else => return false,
     }
-    st.mix_strip_mute = sess.strip_mute;
-    st.mix_solo_chans = sess.solo_chans;
-    st.mix_solo_strips = sess.solo_strips;
+    syncGlanceMirrors(sess, st);
     return true;
 }
 
@@ -6445,9 +6457,7 @@ fn fxNav(sess: *Session, st: *hud.State, player_inst: ?*pl.Player, k: anytype) b
         .strip_solo => |i| glanceStripSolo(sess, st, i),
     }
     mixMirror(st, sess);
-    st.mix_strip_mute = sess.strip_mute;
-    st.mix_solo_chans = sess.solo_chans;
-    st.mix_solo_strips = sess.solo_strips;
+    syncGlanceMirrors(sess, st);
     return true;
 }
 
@@ -6677,10 +6687,7 @@ fn mixerNav(
     // the console's mirrors must not wait a frame for the sync pass —
     // the value you just dialed is the value you see
     mixMirror(st, sess);
-    st.mix_sid_mute = sess.sid_mute;
-    st.mix_strip_mute = sess.strip_mute;
-    st.mix_solo_chans = sess.solo_chans;
-    st.mix_solo_strips = sess.solo_strips;
+    syncGlanceMirrors(sess, st);
     for (0..sidrig.MAX_SIDS) |ci| st.mix_chip_pan[ci] = sess.rig.chips[ci].pan;
     return true;
 }
@@ -6866,11 +6873,32 @@ fn toggleChanMute(
 ) void {
     const m = sess.module orelse return;
     if (chan >= itf.MAX_CHANNELS) return;
+    // s103 — A SYNTH COLUMN'S MUTE IS ITS CONSOLE STRIP'S (M31, one
+    // fact per widget): a DUST/DUSK slot never rides the .it's
+    // chan_pan byte, so the old fallback below flipped a bit nothing
+    // on the synth bus reads — the song went dirty, no sound changed,
+    // and the receipt said "saved in the song" about it.
+    // glanceStripMute is the same verb the mixer's own [M] fires, so
+    // the pattern's ^M and the console cannot disagree; chanSilent
+    // has dimmed by the strip glance since XIII.b+/XIV.b+ — only the
+    // VERB had never learned the synths.
+    if (st.duskSlotOf(chan)) |sl| {
+        glanceStripMute(sess, st, mixedit.duskStripIndex(@intCast(sl)));
+        syncGlanceMirrors(sess, st);
+        return;
+    }
+    if (st.dustSlotOf(chan)) |sl| {
+        glanceStripMute(sess, st, mixedit.synStripIndex(@intCast(sl)));
+        syncGlanceMirrors(sess, st);
+        return;
+    }
     const was = if (sess.rig.locOf(@intCast(chan))) |loc|
         sess.sid_mute >> @intCast(@as(usize, loc.chip) * 3 + loc.voice) & 1 == 1
     else
         m.chan_pan[chan] & 128 != 0;
     applyChanFieldByChan(sess, st, player_inst, chan, .mute, if (was) 0 else 1);
+    syncGlanceMirrors(sess, st); // the SD arm's sid_mute mirror must
+    // not wait for a console visit — the grid dims NOW
     const sd = sess.rig.locOf(@intCast(chan)) != null;
     var lb: [5]u8 = undefined;
     var msg: [72]u8 = undefined;
@@ -19628,6 +19656,7 @@ fn runSession(
                                 if (chan < itf.MAX_CHANNELS) {
                                     sess.solo_chans ^= @as(u64, 1) << @intCast(chan);
                                     publishMixMasks(sess);
+                                    syncGlanceMirrors(sess, &st);
                                     const n = @popCount(sess.solo_chans) + @popCount(sess.solo_strips);
                                     var lb: [5]u8 = undefined;
                                     var msg: [64]u8 = undefined;
