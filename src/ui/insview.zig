@@ -112,6 +112,31 @@ pub fn drawImportPopup(c: *TextCanvas, st: *const hud.State) void {
             m.instrumentCount(),  plural(m.instrumentCount()),
             m.name[0..@min(m.name.len, 24)],
         }) catch "",
+        // s107: the project's two banks in one list, D rows first —
+        // the split says what is in it before you scroll. A family
+        // with no INSTANCE is not in the list at all (the arms law),
+        // so it is not named either: "0 DUST" would be a number about
+        // a road this session does not have.
+        .zon => |z| blk: {
+            var nd: usize = 0;
+            for (z.rows[0..z.rows_len]) |ref| {
+                if (ref.fam == .dust) nd += 1;
+            }
+            const nk = n - nd;
+            const head = std.fmt.bufPrint(&buf, "{d} patch{s}", .{
+                n, @as([]const u8, if (n == 1) "" else "es"),
+            }) catch "";
+            var at = head.len;
+            if (nd > 0) {
+                const s = std.fmt.bufPrint(buf[at..], "  {d} DUST", .{nd}) catch "";
+                at += s.len;
+            }
+            if (nk > 0) {
+                const s = std.fmt.bufPrint(buf[at..], "  {d} DUSK", .{nk}) catch "";
+                at += s.len;
+            }
+            break :blk buf[0..at];
+        },
     };
     c.putStr(x0 + 3, y0 + 1, sub[0..@min(sub.len, SUB_W)], theme.text_dim, theme.bg);
     // the audition's octave, the file dialog's own chip in the same row
@@ -119,10 +144,14 @@ pub fn drawImportPopup(c: *TextCanvas, st: *const hud.State) void {
     // beside it. Written `[/]` and not the pattern footer's `[ ]`
     // because THIS popup already uses `[ ]`/`[x]` for the +CHORDS
     // switch, and one glyph pair cannot mean two things in one box.
-    var obuf: [8]u8 = undefined;
-    c.putStr(x0 + w - 14, y0 + 1, "[/]", theme.text_dim, theme.bg);
-    c.putStr(x0 + w - 10, y0 + 1, "OCT", theme.text_dim, theme.bg);
-    c.putStr(x0 + w - 6, y0 + 1, std.fmt.bufPrint(&obuf, "{d}", .{st.jam_octave}) catch "?", theme.accent, theme.bg);
+    // Patch rows audition nothing (s107), so the chip would name keys
+    // that do nothing — it stays off the frame there.
+    if (src != .zon) {
+        var obuf: [8]u8 = undefined;
+        c.putStr(x0 + w - 14, y0 + 1, "[/]", theme.text_dim, theme.bg);
+        c.putStr(x0 + w - 10, y0 + 1, "OCT", theme.text_dim, theme.bg);
+        c.putStr(x0 + w - 6, y0 + 1, std.fmt.bufPrint(&obuf, "{d}", .{st.jam_octave}) catch "?", theme.accent, theme.bg);
+    }
 
     const scroll = @min(st.import.scroll, n -| vis);
     var i: usize = 0;
@@ -137,6 +166,7 @@ pub fn drawImportPopup(c: *TextCanvas, st: *const hud.State) void {
         switch (src) {
             .swm => |m| drawImportInsRow(c, m, idx, x0, y, on, fg, bg),
             .it => |m| drawImportSmpRow(c, m, idx, x0, y, on, fg, bg, false),
+            .zon => |z| drawImportPatchRow(c, z, idx, x0, y, on, fg, bg),
         }
     }
     widgets.scrollbar(c, x0 + w - 2, y0 + 2, vis, n, vis, scroll);
@@ -163,9 +193,41 @@ pub fn drawImportPopup(c: *TextCanvas, st: *const hud.State) void {
                 c.putStr(x0 + 16, sw_y, importRides(s, buf[0..RIDES_W]), theme.text_dim, theme.bg);
             }
         },
+        // s107: the same sentence for a patch — what ENTER will drag
+        // along (the wavetable), or that it cannot and will refuse
+        .zon => |z| {
+            if (st.import.sel < z.rows_len) {
+                const r = insimport.patchRow(z, st.import.sel);
+                c.putStr(x0 + 3, sw_y, "COMES WITH:", theme.accent, theme.bg);
+                var rb: [96]u8 = undefined;
+                var cue: []const u8 = undefined;
+                var warm = false;
+                switch (r.fam) {
+                    .dust => cue = "everything - a D## patch is self-contained",
+                    .dusk => if (r.sample == 0) {
+                        cue = "the built-in morph table - no sample needed";
+                    } else if (r.smp_ok) {
+                        const snm = if (r.smp_name.len > 0) r.smp_name else "(unnamed)";
+                        cue = std.fmt.bufPrint(&rb, "wavetable {s} - {d} KB into a free P## slot", .{
+                            snm[0..@min(snm.len, 15)], r.smp_kb,
+                        }) catch "the wavetable, into a free P## slot";
+                        warm = true;
+                    } else {
+                        cue = std.fmt.bufPrint(&rb, "NOTHING - sample {X:0>2} is not in the source's .it", .{
+                            r.sample,
+                        }) catch "NOTHING - the wavetable is missing";
+                        warm = true;
+                    },
+                }
+                c.putStr(x0 + 16, sw_y, cue[0..@min(cue.len, RIDES_W)], if (warm) theme.accent_hot else theme.text_dim, theme.bg);
+            }
+        },
     }
 
-    const hint = " SPACE plays  ENTER imports  ESC ";
+    const hint: []const u8 = if (src == .zon)
+        " ENTER imports  ESC "
+    else
+        " SPACE plays  ENTER imports  ESC ";
     if (hint.len + 4 < w)
         c.putStr(x0 + w - hint.len - 3, y0 + h - 1, hint, theme.text_dim, theme.header_bg);
 }
@@ -335,6 +397,43 @@ fn drawImportSmpRow(
         c.putStr(x0 + 45, y, lb[0..ln], if (on) fg else theme.accent_hot, bg);
     if (r.vib)
         c.putStr(x0 + 54, y, "vib", if (on) fg else theme.accent_hot, bg);
+}
+
+/// A patch's line (s107): bank letter + number — the letter IS half
+/// the address here, two banks share one list — the name, and for a
+/// K## the wavetable cue: what rides along, in the hot colour (the
+/// chord cue's rule: the thing that travels is the thing to see), or
+/// that the source cannot supply it.
+fn drawImportPatchRow(
+    c: *TextCanvas,
+    z: *const insimport.ZonSrc,
+    idx: usize,
+    x0: usize,
+    y: usize,
+    on: bool,
+    fg: Rgb,
+    bg: Rgb,
+) void {
+    var buf: [96]u8 = undefined;
+    const r = insimport.patchRow(z, idx);
+    const tag = std.fmt.bufPrint(&buf, "{c}{X:0>2} ", .{ r.fam.letter(), r.num }) catch "??? ";
+    c.putStr(x0 + 2, y, tag, if (on) fg else theme.sid_hdr, bg);
+    c.putStr(x0 + 6, y, r.name[0..@min(r.name.len, 15)], fg, bg);
+    switch (r.fam) {
+        .dust => c.putStr(x0 + 22, y, "SID patch", if (on) fg else theme.text_dim, bg),
+        .dusk => if (r.sample == 0) {
+            c.putStr(x0 + 22, y, "built-in table", if (on) fg else theme.text_dim, bg);
+        } else if (r.smp_ok) {
+            const snm = if (r.smp_name.len > 0) r.smp_name else "(unnamed)";
+            const cue = std.fmt.bufPrint(&buf, "+ wavetable {s} {d} KB", .{
+                snm[0..@min(snm.len, 15)], r.smp_kb,
+            }) catch "+ wavetable";
+            c.putStr(x0 + 22, y, cue[0..@min(cue.len, 36)], if (on) fg else theme.accent_hot, bg);
+        } else {
+            const cue = std.fmt.bufPrint(&buf, "wavetable {X:0>2} MISSING", .{r.sample}) catch "wavetable MISSING";
+            c.putStr(x0 + 22, y, cue, if (on) fg else theme.accent_hot, bg);
+        },
+    }
 }
 
 /// The bottom line for a sample: everything self-contained that the
@@ -569,7 +668,15 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
             // [CO] and [DUET] have BOTH homes, so both source kinds land
             // here — the whole of V.3's "the source file picks the kind",
             // said on the card that offers the button
-            .co, .zon => c.putStr(DETAIL_X, 7, "IMPORT  a SID instrument (.swm) or a sample (.it)", theme.text, theme.bg),
+            .co => c.putStr(DETAIL_X, 7, "IMPORT  a SID instrument (.swm) or a sample (.it)", theme.text, theme.bg),
+            // ... and a [DUET] with a synth slot armed has a third home
+            // (s107): the D##/K## banks of any project ever saved. The
+            // line names it only when it is TRUE — with nothing armed
+            // the dialog does not list a .zon either
+            .zon => c.putStr(DETAIL_X, 7, if (st.synthArms().any())
+                "IMPORT  a SID instrument (.swm), a sample (.it) or a patch (.zon)"
+            else
+                "IMPORT  a SID instrument (.swm) or a sample (.it)", theme.text, theme.bg),
             // V.3 gave [IT] its first IMPORT: samples travel where SID
             // instruments cannot
             .it => c.putStr(DETAIL_X, 7, "IMPORT  a sample out of another .it song", theme.text, theme.bg),

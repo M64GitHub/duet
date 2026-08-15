@@ -4639,11 +4639,26 @@ fn runDumpScreen(
                 const m = loadSwmFile(allocator, ipath) catch break :blk null;
                 break :blk insimport.Owned{ .swm = m };
             },
+            .zon => blk: {
+                // the dump's own arms, off the same mirror the live
+                // session's gate reads — so `--page import` over a
+                // `.zon` shows exactly the rows a real session with
+                // this rig would be offered, empty list included
+                const z = loadZonSrc(allocator, ipath, st.synthArms()) catch break :blk null;
+                break :blk insimport.Owned{ .zon = z };
+            },
         };
         if (imp_mod) |m| {
-            st.import_src = m.view();
-            st.import_name = std.fs.path.basename(ipath);
-            st.import_popup = true;
+            // an EMPTY source never opens the picker live ("has no
+            // patches/samples/instruments" — openImportPicker), so the
+            // twin must not draw one either: with no synth slot armed
+            // a `.zon`'s rows are all filtered away, and a popup here
+            // would show a session shape that cannot happen (s107)
+            if (m.view().count() > 0) {
+                st.import_src = m.view();
+                st.import_name = std.fs.path.basename(ipath);
+                st.import_popup = true;
+            }
         }
     }
     st.seedChordSel(); // the column shows what $7F runs (the live twin)
@@ -4673,7 +4688,7 @@ fn runDumpScreen(
         defer dlg.deinit();
         const pin = "tests/corpus";
         const dir_ok = if (std.fs.cwd().access(pin, .{})) true else |_| false;
-        if (dir_ok) dlg.openAt(.any, st.fileMode(), pin) else dlg.openFor(.any, st.fileMode(), &cfg);
+        if (dir_ok) dlg.openAt(.any, st.fileMode(), st.synthArms(), pin) else dlg.openFor(.any, st.fileMode(), st.synthArms(), &cfg);
         filedialog.FileDialog.setDrawConfig(&cfg);
         dlg.draw(&canvas, &st);
     }
@@ -8753,7 +8768,7 @@ fn insNav(
                 var bbuf: [hud.State.MAX_RACK_BTNS]hud.State.RackBtn = undefined;
                 const btns = st.rackButtons(&bbuf);
                 switch (btns[@min(st.rack_btn, btns.len - 1)]) {
-                    .import => dlg.openFor(.import, st.fileMode(), cfg),
+                    .import => dlg.openFor(.import, st.fileMode(), st.synthArms(), cfg),
                     .iti => itiSeedOpen(st),
                     .expand => rackExpandVerb(st),
                     .shrink => rackShrinkVerb(st),
@@ -11694,7 +11709,7 @@ fn slotVerb(
             // as the rack's own LOAD button narrows it (s46) — only the
             // DESTINATION differs, and it rides `load_into`
             sess.load_into = st.ins_sel;
-            dlg.openFor(.swi, st.fileMode(), cfg);
+            dlg.openFor(.swi, st.fileMode(), st.synthArms(), cfg);
         },
         .save => {
             if (st.smpSelIdx() != null) {
@@ -13555,6 +13570,17 @@ fn sessFileMode(sess: *const Session) hud.FileMode {
     );
 }
 
+/// ... and its per-family twin (s107): which synth racks this session
+/// HAS. `hud.State.synthArms` is the mirror's copy of this formula —
+/// same pair of counts, same question `secExists` asks, so the import
+/// gate and the rack section cannot disagree.
+fn sessArms(sess: *const Session) hud.Arms {
+    return .{
+        .dust = sess.rig.dustCount() > 0,
+        .dusk = sess.rig.duskCount() > 0,
+    };
+}
+
 /// X.7 — WHICH OF THE FOUR NAMES THIS SESSION'S SID HALF WEARS (s59).
 /// A module names its own chips; a duet's rig names them for the
 /// exporter. Both roads end in the same sentence — *the chip count
@@ -14640,6 +14666,40 @@ fn loadSwmFile(allocator: std.mem.Allocator, path: []const u8) !*swmod.SwModule 
     return try swmod.load(allocator, bytes);
 }
 
+/// s107 — a `.zon` read as an IMPORT SOURCE: the project's two synth
+/// banks BY VALUE (the Project's arena dies right here — the mortality
+/// rule), plus the sibling `.it` it references, loaded read-only so a
+/// K##'s wavetable can travel. A sibling that is missing or unreadable
+/// is TOLERATED (`it = null`): built-in-table patches still import,
+/// and the rows that need the sample read MISSING instead.
+fn loadZonSrc(allocator: std.mem.Allocator, path: []const u8, arms: hud.Arms) !*insimport.ZonSrc {
+    var proj = try project.load(allocator, path);
+    defer proj.deinit();
+    const zs = try allocator.create(insimport.ZonSrc);
+    errdefer allocator.destroy(zs);
+    zs.* = .{
+        .alloc = allocator,
+        .dust = @splat(dustm.defaultPatch()),
+        .dusk = @splat(duskm.defaultPatch()),
+        .it = null,
+        // the list shows only families this session can receive
+        .arms = arms,
+    };
+    // absence IS the default (the slot law): an absent bank arrives as
+    // `&.{}` and the overlay below simply copies nothing
+    for (proj.dust_bank, 0..) |p, i| {
+        if (i >= dustm.PATCHES) break;
+        zs.dust[i] = p;
+    }
+    for (proj.dusk_bank, 0..) |p, i| {
+        if (i >= duskm.PATCHES) break;
+        zs.dusk[i] = p;
+    }
+    if (proj.it) |itp| zs.it = loadItFile(allocator, itp) catch null;
+    zs.reindex();
+    return zs;
+}
+
 /// A hybrid .it on disk carries its SID columns pan-DISABLED (bit 7)
 /// so foreign trackers play silence there instead of garbage. Our own
 /// player honors that bit as a mute — clear it for the bound channels
@@ -15481,7 +15541,8 @@ fn openImportPicker(
     // home for what that file holds, and a list you can take nothing
     // from is a tease. Nothing has been read yet, so it costs nothing.
     const kind = insimport.kindOf(path);
-    if (insimport.refusal(kind, sessFileMode(sess))) |why| {
+    const arms = sessArms(sess);
+    if (insimport.refusal(kind, sessFileMode(sess), arms)) |why| {
         st.setStatusImportant(why);
         return;
     }
@@ -15499,6 +15560,20 @@ fn openImportPicker(
                 return;
             };
             break :blk .{ .swm = m };
+        },
+        .zon => blk: {
+            const z = loadZonSrc(allocator, path, arms) catch |err| {
+                // the version gate's own sentence (or the parse
+                // diagnostic's first line) beats a bare error name
+                const note = project.loadNote();
+                if (note.len > 0) {
+                    st.setStatusImportant(std.fmt.bufPrint(&buf, "IMPORT FAILED: {s} - {s}", .{ base, note }) catch "IMPORT FAILED");
+                } else {
+                    st.setStatusImportant(std.fmt.bufPrint(&buf, "IMPORT FAILED: {s} ({})", .{ base, err }) catch "IMPORT FAILED");
+                }
+                return;
+            };
+            break :blk .{ .zon = z };
         },
     };
     const view = owned.view();
@@ -15523,6 +15598,7 @@ fn openImportPicker(
     if (sid_ok) switch (owned) {
         .swm => |m| rig.jam.setPreviewChords(m.chords),
         .it => {},
+        .zon => {}, // a patch row auditions nothing (s107) — no lending
     };
 }
 
@@ -15615,6 +15691,11 @@ fn importAudition(
                 (std.fmt.bufPrint(&buf, "P{X:0>2}", .{st.import.sel + 1}) catch "??");
             auditionPcmPreview(allocator, sess, st, aud, jam_hold, smp, label);
         },
+        // s107: no patch preview — a K## would need its wavetable's
+        // frame memory built (a device-stopped cycle) and a D## a
+        // reSID of its own, both too heavy for a browse. Import it,
+        // then jam it on its own editor page.
+        .zon => st.setStatus("AUDITION: no preview for patches - import, then jam it on its page"),
     }
 }
 
@@ -15642,13 +15723,17 @@ fn applyImport(
     // the gate again, defensively: openImportPicker refuses this kind
     // before it ever opens, but the rule holds on every road in (the
     // s41/s42 shape — one rule, checked wherever it can be reached)
-    if (insimport.refusal(owned.view().kind(), sessFileMode(sess))) |why| {
+    if (insimport.refusal(owned.view().kind(), sessFileMode(sess), sessArms(sess))) |why| {
         st.setStatusImportant(why);
         return;
     }
     const src = switch (owned) {
         .it => |m| {
             applyImportSample(allocator, sess, st, engine, rig, sid_ok, audio_ok, m);
+            return;
+        },
+        .zon => |z| {
+            applyImportPatch(allocator, sess, st, engine, rig, sid_ok, audio_ok, z);
             return;
         },
         .swm => |m| m,
@@ -15834,6 +15919,180 @@ fn applyImportSample(
     const line = std.fmt.bufPrint(&buf, "P{X:0>2} IMPORTED {s} - {d} KB, {d} Hz{s}{s}", .{
         n, nm, kb, from.c5speed, wide, looped,
     }) catch "IMPORTED";
+    st.setStatus(line);
+}
+
+/// The slot law's question for the two synth banks (s107): the first
+/// D##/K## that IS the default patch. Asked of the bank itself, never
+/// of a cached length — a capacity guard duplicated above the bank is
+/// the copy that rots (s55's lesson, and s69's twice more).
+fn firstBlankDustPatch(sess: *const Session) ?usize {
+    for (&sess.dust_bank, 0..) |*p, i| {
+        if (p.isBlank()) return i;
+    }
+    return null;
+}
+
+fn firstBlankDuskPatch(sess: *const Session) ?usize {
+    for (&sess.dusk_bank, 0..) |*p, i| {
+        if (p.isBlank()) return i;
+    }
+    return null;
+}
+
+/// ENTER on a PATCH row (s107): a D##/K## lands in this session's own
+/// bank, and a K##'s wavetable comes with it — ALWAYS (m64's ruling:
+/// the sample is the patch's body, not a rider, so there is no
+/// switch; an identical sample already here is reused instead of
+/// copied).
+///
+/// DECIDE, THEN MOVE (applyImportSample's shape): every refusal — a
+/// full patch bank, a wavetable the source cannot supply, no free P##
+/// slot — is spoken BEFORE the device stops, so a refused import
+/// costs nothing. The landing runs the whole device-stopped liturgy
+/// even for a self-contained patch: an armed slot may be pointing at
+/// the blank number this fills (jamming a fresh default is a real
+/// gesture), and a whole-struct copy under a live read is a torn
+/// patch. buildGraph's wireDusk rebuilds the frame memory on the way
+/// back up, so a brought wavetable is scannable the moment the
+/// receipt shows.
+fn applyImportPatch(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    engine: *sid_eng.SidEngine,
+    rig: *swrig.SidRig,
+    sid_ok: bool,
+    audio_ok: *bool,
+    zs: *const insimport.ZonSrc,
+) void {
+    var buf: [224]u8 = undefined;
+    if (st.import.sel >= zs.rows_len) return;
+    const ref = zs.rows[st.import.sel];
+    const row = insimport.patchRow(zs, st.import.sel);
+    const nm = if (row.name.len > 0) row.name else "(unnamed)";
+
+    // THE ARMED INSTANCE IS THE GATE (m64's ruling, s107), asked again
+    // here: the picker never lists a family with no slot armed, so
+    // this is the defensive twin — one rule, checked wherever it can
+    // be reached (the s41/s42 shape). It is not decoration: the rig
+    // is the session's and the rack section follows it, so a patch
+    // landing in an unarmed family would be invisible, unplayable and
+    // unreachable by the very cursor this road moves.
+    if (insimport.famRefusal(ref.fam, sessArms(sess))) |why| {
+        st.setStatusImportant(why);
+        return;
+    }
+
+    // WHERE IT LANDS: the first blank slot of the row's own bank
+    const dest: usize = switch (ref.fam) {
+        .dust => firstBlankDustPatch(sess) orelse {
+            st.setStatusImportant("IMPORT REFUSED: all 32 D## patches are in use");
+            return;
+        },
+        .dusk => firstBlankDuskPatch(sess) orelse {
+            st.setStatusImportant("IMPORT REFUSED: all 32 K## patches are in use");
+            return;
+        },
+    };
+
+    // THE WAVETABLE, decided before anything moves
+    const act = insimport.patchAction(zs, st.import.sel, if (sess.module) |m| m.samples else &.{});
+    switch (act) {
+        .missing => {
+            st.setStatusImportant(std.fmt.bufPrint(&buf, "IMPORT REFUSED: {s} reads sample {X:0>2}, which the source .zon's .it does not have", .{
+                nm, row.sample,
+            }) catch "IMPORT REFUSED: the source cannot supply the wavetable");
+            return;
+        },
+        .bring => {
+            const m = sess.module orelse {
+                st.setStatusImportant("IMPORT REFUSED: no IT song to hold the wavetable in this session");
+                return;
+            };
+            // m64's rule (s107): a free P## slot is the PRECONDITION —
+            // a K## silently downgraded to the built-in table is not
+            // the instrument that was picked
+            if (m.firstBlankSample() == null) {
+                st.setStatusImportant(std.fmt.bufPrint(&buf, "IMPORT REFUSED: the wavetable needs a free P## slot - all {d} are in use", .{
+                    m.samples.len,
+                }) catch "IMPORT REFUSED: no free P## slot for the wavetable");
+                return;
+            }
+        },
+        .none, .reuse => {},
+    }
+
+    transportStop(rig, sess.player_inst, sess.sw_player, sess.dust, sess.dusk);
+    if (audio_ok.*) audio.stop();
+    teardownGraph(allocator, sess, engine, rig, sid_ok);
+    var landed_smp: u8 = 0;
+    var failed = false;
+    switch (ref.fam) {
+        .dust => sess.dust_bank[dest] = zs.dust[ref.idx],
+        .dusk => {
+            var patch = zs.dusk[ref.idx];
+            switch (act) {
+                .reuse => |n| patch.sample = n,
+                .bring => {
+                    // patchAction proved the source slot exists
+                    const n = sess.module.?.importSample(&zs.it.?.samples[row.sample - 1]) catch 0;
+                    if (n == 0) {
+                        failed = true; // out of memory: land nothing at all
+                    } else {
+                        landed_smp = @intCast(n);
+                        patch.sample = landed_smp;
+                    }
+                },
+                else => {},
+            }
+            if (!failed) sess.dusk_bank[dest] = patch;
+        },
+    }
+    buildGraph(allocator, sess, engine, rig, sid_ok) catch {
+        teardownGraph(allocator, sess, engine, rig, sid_ok);
+    };
+    if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
+        audio_ok.* = false;
+    };
+    st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
+    if (failed) {
+        st.setStatusImportant("IMPORT: out of memory - nothing landed");
+        return;
+    }
+
+    sess.dirty = true; // imports are STICKY (the II.4 list)
+    st.dirty = true;
+    // the landed patch is the selection, editor open — the sample
+    // road's own tail, one bank over. The gate above is what makes
+    // this safe: the family is armed, so the rack section exists and
+    // `secBase` addresses a row that is really there.
+    st.selectSlot(switch (ref.fam) {
+        .dust => st.secBase(.dust) + dest,
+        .dusk => st.secBase(.dusk) + dest,
+    });
+    st.ins_focus = .editor;
+    switch (ref.fam) {
+        .dust => {
+            st.dust_ed = .{};
+            dustedit.refocus(&st.dust_ed, &sess.dust_bank[dest]);
+        },
+        .dusk => {
+            st.dusk_ed = .{};
+            duskedit.refocus(&st.dusk_ed, &sess.dusk_bank[dest]);
+        },
+    }
+
+    // the receipt: what landed, and what came with it
+    const line = switch (ref.fam) {
+        .dust => std.fmt.bufPrint(&buf, "D{X:0>2} IMPORTED {s}", .{ dest + 1, nm }) catch "IMPORTED",
+        .dusk => switch (act) {
+            .none => std.fmt.bufPrint(&buf, "K{X:0>2} IMPORTED {s} - built-in table", .{ dest + 1, nm }) catch "IMPORTED",
+            .reuse => |n| std.fmt.bufPrint(&buf, "K{X:0>2} IMPORTED {s} - wavetable = P{X:0>2} already here", .{ dest + 1, nm, n }) catch "IMPORTED",
+            .bring => std.fmt.bufPrint(&buf, "K{X:0>2} IMPORTED {s} + wavetable -> P{X:0>2} ({d} KB)", .{ dest + 1, nm, landed_smp, row.smp_kb }) catch "IMPORTED",
+            .missing => unreachable, // refused above, before the device stopped
+        },
+    };
     st.setStatus(line);
 }
 
@@ -18940,7 +19199,7 @@ fn projNav(
             },
             // the 'o' key's twin (m64, s39): the button opens ANY
             // supported file, not just .zon — one OPEN, one meaning
-            .open => dlg.openFor(.any, sessFileMode(sess), cfg),
+            .open => dlg.openFor(.any, sessFileMode(sess), sessArms(sess), cfg),
             // X.5 — THE PAIRING VERB, and its inverse in the same cell.
             // OPEN replaces since X.4, so this is the only road into
             // co-play: the dialog opens narrowed to the half this
@@ -18951,7 +19210,7 @@ fn projNav(
                     dropCoplayGuest(allocator, sess, st, engine, rig, sid_ok, audio_ok);
                 } else if (sess.sw_module != null) {
                     sess.add_coplay = true;
-                    dlg.openFor(.module, sessFileMode(sess), cfg);
+                    dlg.openFor(.module, sessFileMode(sess), sessArms(sess), cfg);
                     st.setStatus("CO-PLAY: pick the IT song - it will set the tempo for both");
                 } else if (sess.rig.activeCount() > 0) {
                     // either/or, said where the gesture is, not after
@@ -18962,7 +19221,7 @@ fn projNav(
                     st.setStatus("CO-PLAY needs a song first - NEW IT, or OPEN one");
                 } else {
                     sess.add_coplay = true;
-                    dlg.openFor(.swm, sessFileMode(sess), cfg);
+                    dlg.openFor(.swm, sessFileMode(sess), sessArms(sess), cfg);
                     st.setStatus("CO-PLAY: pick the SID module - .swm .sws .swt .swq");
                 }
             },
@@ -19382,7 +19641,7 @@ fn runSession(
     // M40: the surgery's copies die with the session too — .quit and
     // Ctrl+C end the loop without any close handler running
     defer pcmFreeBufs(allocator, sess);
-    if (start_open) dlg.openFor(.any, sessFileMode(sess), &cfg);
+    if (start_open) dlg.openFor(.any, sessFileMode(sess), sessArms(sess), &cfg);
 
     // a tracker loads stopped; --play restores the player behavior
     // (autostart on launch) — F1/F2 are always one key away
@@ -20034,6 +20293,7 @@ fn runSession(
                                 'c', 'C' => if (sess.import_src) |m| switch (m) {
                                     .swm => st.import.with_chords = !st.import.with_chords,
                                     .it => {},
+                                    .zon => {}, // the wavetable is not a switch (s107)
                                 },
                                 else => {},
                             },
@@ -20735,8 +20995,8 @@ fn runSession(
                                 // GLOBAL sits one LEFT away
                                 st.help_page = helpview.pageIndexForState(&st);
                             },
-                            .open_file => dlg.openFor(.any, sessFileMode(sess), &cfg),
-                            .open_instrument => dlg.openFor(.swi, sessFileMode(sess), &cfg),
+                            .open_file => dlg.openFor(.any, sessFileMode(sess), sessArms(sess), &cfg),
+                            .open_instrument => dlg.openFor(.swi, sessFileMode(sess), sessArms(sess), &cfg),
                             .project_save => saveAction(allocator, sess, &st, &dlg, &cfg),
                             .project_new => {
                                 // the cockpit NEW's press-twice gate, global

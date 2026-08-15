@@ -68,6 +68,11 @@ PICKS = {
     "agogo.swi": os.path.join(CORPUS, "swi", "agogo.swi"),
     "chord-demo.swm": os.path.join(CORPUS, "swm", "chord-demo.swm"),
     "autovib.it": os.path.join(CORPUS, "inst", "autovib.it"),
+    # s107 THE PATCH IMPORT's pair — BOTH halves travel together,
+    # because the .zon resolves its sibling .it relative to itself
+    # (that .it is where K02 IMPWAVE's wavetable lives)
+    "patches.zon": os.path.join(CORPUS, "import", "patches.zon"),
+    "patches.it": os.path.join(CORPUS, "import", "patches.it"),
 }
 
 
@@ -130,6 +135,15 @@ SESSIONS = [
     dict(name="coplay", mode="CO",
          args=[os.path.join(CORPUS, "coplay", "co-demo.zon"), "--page", "ins"],
          pre=[]),
+    # s107 — THE SYNTH-ARMED DUET: the only shape whose rack HAS the
+    # D##/K## sections, and therefore the only one a patch may be
+    # imported into (m64's ruling: no instance, no import). No other
+    # corpus .zon arms both families, so the fixture carries its own
+    # target session; `synth` is what tells the tables that this shape
+    # is offered a .zon and can land a patch.
+    dict(name="synth-duet", mode="DUET", synth=True,
+         args=[os.path.join(CORPUS, "import", "target.zon"), "--page", "ins"],
+         pre=[]),
 ]
 
 # WHAT EACH MODE'S TWO DIALOGS OFFER (s46's narrowing, and the only
@@ -140,6 +154,12 @@ OFFERS = {
     "DUET": dict(ins=".swi .wav", imp=".swm .sws .swt .swq .it"),
     "CO":   dict(ins=".swi .wav", imp=".swm .sws .swt .swq .it"),
 }
+
+# s107: a `.zon` joins the IMPORT dialog's list ONLY where a patch can
+# actually land — a DUET session with a DUST/DUSK slot armed. Every
+# other row above pins its ABSENCE, which is the whole of s46's
+# narrowing: what a session cannot take, it declines by not offering.
+ZON_EXT = " .zon"
 
 # WHERE A KIND LANDS, per mode. None = this mode is not offered the kind
 # at all, and the dialog row above is what pins that.
@@ -173,12 +193,13 @@ def cases():
                             keys=s["pre"] + keys, want=want,
                             refusal=forbid_refusal))
 
-        # the two dialogs say what this mode will take
+        # the two dialogs say what this session will take
+        imp = off["imp"] + (ZON_EXT if s.get("synth") else "")
         add("dialog-ins", ["cf4"],
             re.compile(r"OPEN: INSTRUMENT \(" + re.escape(off["ins"]) + r"\)"),
             forbid_refusal=False)
         add("dialog-import", ["end", "enter"],
-            re.compile(r"OPEN: IMPORT FROM \(" + re.escape(off["imp"]) + r"\)"),
+            re.compile(r"OPEN: IMPORT FROM \(" + re.escape(imp) + r"\)"),
             forbid_refusal=False)
 
         # ... and then the gestures that mode actually has a home for
@@ -200,6 +221,21 @@ def cases():
                 re.compile(r"IMPORTED kick\.wav -> P[0-9A-F]{2}"))
             add("import-it", G_IMP_IT,
                 re.compile(r"P[0-9A-F]{2} IMPORTED wobbletone"))
+
+        # s107 THE PATCH IMPORT — a .zon read for its D##/K## banks,
+        # in the ONE shape that has somewhere to put one. The filter
+        # is "patches.z" and not "patches": the fixture's sibling .it
+        # is in the same folder and is itself a legal import source.
+        # The K row is the loaded one — its receipt proves the
+        # WAVETABLE travelled into a P## slot beside the patch.
+        if s.get("synth"):
+            add("import-zon-d",
+                ["end", "enter", "patches.z", "enter", "enter"],
+                re.compile(r"D[0-9A-F]{2} IMPORTED IMPBASS"))
+            add("import-zon-k",
+                ["end", "enter", "patches.z", "enter", "down", "down", "enter"],
+                re.compile(r"K[0-9A-F]{2} IMPORTED IMPWAVE"
+                           r" \+ wavetable -> P[0-9A-F]{2}"))
 
         # M39 THE BLOCK BOUNCE — the newest road that ADDRESSES a slot:
         # ^B on the pattern page auto-marks the cursor's side, renders

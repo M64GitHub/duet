@@ -104,6 +104,7 @@ pub fn secTag(sec: RackSec) []const u8 {
 }
 
 pub const FileMode = screens.FileMode;
+pub const Arms = screens.Arms;
 pub const deriveFileMode = screens.deriveFileMode;
 pub const SCREEN_ROWS = screens.ROWS;
 pub const WORK_ROW = screens.WORK_ROW;
@@ -1606,6 +1607,17 @@ pub const State = struct {
             // XIII/XIV: an armed synth slot IS a duet, either engine
             self.rig.dustCount() > 0 or self.rig.duskCount() > 0,
         );
+    }
+
+    /// ... and the same question per FAMILY (s107): which synth racks
+    /// this session actually has. The formula IS `secExists`'s, asked
+    /// off the same mirror, so the import gate and the rack section
+    /// can never disagree about whether there is somewhere to land.
+    pub fn synthArms(self: *const State) Arms {
+        return .{
+            .dust = self.rig.dustCount() > 0,
+            .dusk = self.rig.duskCount() > 0,
+        };
     }
 
     /// The rack's button row (s42) — ONE list for the draw AND the key

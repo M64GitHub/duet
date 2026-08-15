@@ -67,6 +67,13 @@ pub const FileDialog = struct {
     /// see `exts()`. Carried on the dialog rather than read per frame
     /// because the FIRST listing happens at open time, before any key.
     mode: hud.FileMode = .zon,
+    /// ... and WHICH SYNTH FAMILIES it had an instance of (s107). The
+    /// mode alone cannot answer the patch question: every duet saves a
+    /// bank, but only an ARMED family has a rack section to land one
+    /// in — so a duet with nothing armed is not offered a `.zon` here
+    /// at all. Carried beside the mode for the same reason, and taken
+    /// at the same moment (a dialog cannot arm a slot).
+    arms: hud.Arms = .{},
 
     dir_buf: [std.fs.max_path_bytes]u8 = undefined,
     dir_len: usize = 0,
@@ -125,14 +132,15 @@ pub const FileDialog = struct {
     /// session's FILE MODE — it narrows the listing (s46), and it is a
     /// PARAMETER rather than a setter so no future open road can forget
     /// it (the compiler asks).
-    pub fn openFor(self: *FileDialog, ctx: Context, mode: hud.FileMode, cfg: *const config.Config) void {
-        self.openAt(ctx, mode, cfg.lastDir(ctx) orelse cwdOrRoot(&self.dir_buf));
+    pub fn openFor(self: *FileDialog, ctx: Context, mode: hud.FileMode, arms: hud.Arms, cfg: *const config.Config) void {
+        self.openAt(ctx, mode, arms, cfg.lastDir(ctx) orelse cwdOrRoot(&self.dir_buf));
     }
 
     /// Open pinned to a directory (dump-screen verification, tests).
-    pub fn openAt(self: *FileDialog, ctx: Context, mode: hud.FileMode, dir_path: []const u8) void {
+    pub fn openAt(self: *FileDialog, ctx: Context, mode: hud.FileMode, arms: hud.Arms, dir_path: []const u8) void {
         self.ctx = ctx;
         self.mode = mode;
+        self.arms = arms;
         self.open = true;
         self.drop_open = false;
         self.save_mode = false;
@@ -157,7 +165,9 @@ pub const FileDialog = struct {
         default_name: []const u8,
         swm_ext: ?[]const u8,
     ) void {
-        self.openFor(ctx, mode, cfg);
+        // a SAVE never narrows (`exts()` short-circuits on save_mode),
+        // so the arms are nothing this road has to know
+        self.openFor(ctx, mode, .{}, cfg);
         self.swm_ext = swm_ext orelse ".swm";
         self.save_mode = true;
         // openAt listed with save_mode still false, and the mode
@@ -235,7 +245,16 @@ pub const FileDialog = struct {
             .import => switch (m) {
                 .it => &.{".it"}, // samples only
                 .swm => &.{ ".swm", ".sws", ".swt", ".swq" }, // instruments only
-                else => &.{ ".swm", ".sws", ".swt", ".swq", ".it" },
+                // s107: a `.zon` is a PATCH source, and it is listed
+                // only where a patch can actually land — the [DUET]
+                // shape AND an armed DUST/DUSK slot (m64's ruling: no
+                // instance, no import). Co-play has no synth banks at
+                // all, so its list stands as it was.
+                .zon => if (self.arms.any())
+                    &.{ ".swm", ".sws", ".swt", ".swq", ".it", ".zon" }
+                else
+                    &.{ ".swm", ".sws", ".swt", ".swq", ".it" },
+                .co => &.{ ".swm", ".sws", ".swt", ".swq", ".it" },
             },
         };
     }

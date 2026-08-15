@@ -1,0 +1,40 @@
+// s107 THE PATCH IMPORT's fixture — the import picker's source
+// project: one D## and two K## patches, every wavetable case in one
+// file. D01 IMPBASS is self-contained (every DUST patch is); K01
+// IMPGLASS rides the built-in morph table (sample $00 — imports into
+// any duet, sample bank or none); K02 IMPWAVE reads P01 of the
+// sibling `patches.it` (mkit.py patch-import), so importing it must
+// bring the sample along — or refuse when it cannot. Nothing is
+// armed on purpose: this file is a preset shelf, not a song.
+.{
+    .version = 10,
+    .name = "patch import fixture",
+    .it = "patches.it",
+    .dust = .{
+        .patches = .{
+            .{
+                .idx = 1,
+                .name = "IMPBASS",
+                .pw = .{ 1200, 2048, 2048 },
+                .adsr = .{ 0x0AC9, 0x08C8, 0x08C8 },
+            },
+        },
+    },
+    .dusk = .{
+        .patches = .{
+            .{
+                .idx = 1,
+                .name = "IMPGLASS",
+                .morph = 0.4,
+                .adsr = 0x19A6,
+            },
+            .{
+                .idx = 2,
+                .name = "IMPWAVE",
+                .sample = 1,
+                .frame_len = 64,
+                .adsr = 0x08B6,
+            },
+        },
+    },
+}

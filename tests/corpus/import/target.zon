@@ -1,0 +1,20 @@
+// s107 THE PATCH IMPORT's TARGET session — a duet with ONE DUST and
+// ONE DUSK slot armed, which is exactly what the import gate asks for
+// (m64's ruling: a patch may only be imported where an INSTANCE
+// exists, because the rack section is arm-driven). No other corpus
+// `.zon` arms both families, and the matrix needs one session that
+// can receive both kinds of row.
+//
+// Its `.it` (mkit.py patch-target) carries NO samples on purpose: the
+// K## import must find a free P01 to bring its wavetable into, so the
+// matrix pins the BRING path rather than the dedupe. Both banks are
+// left at their defaults, so the first blank slot is D01/K01 and the
+// receipts read the same numbers every run.
+.{
+    .version = 10,
+    .name = "patch import target",
+    .it = "target.it",
+    .it_channels = 8,
+    .dust = .{ .slots = .{.{ .slot = 1 }} },
+    .dusk = .{ .slots = .{.{ .slot = 1 }} },
+}

@@ -5,13 +5,15 @@
 //! table when one travels with it), and the unit tests judge the BYTES
 //! the import stores.
 //!
-//! TWO SOURCE KINDS, ONE PICKER (V.3). **The source file picks the
-//! kind** — the repo's own "the output extension picks the writer",
-//! read backwards. An `.swm/.sws/.swt/.swq` is a SID-Wizard bank and
-//! the list is its instruments; an `.it` is an Impulse song and the
-//! list is its `P##` samples. Same button, same list, same ESC; what
-//! differs is what a row IS, and where it may land (see `refusal` —
-//! the gate INVERTS between the two).
+//! THREE SOURCE KINDS, ONE PICKER (V.3; the third s107). **The source
+//! file picks the kind** — the repo's own "the output extension picks
+//! the writer", read backwards. An `.swm/.sws/.swt/.swq` is a
+//! SID-Wizard bank and the list is its instruments; an `.it` is an
+//! Impulse song and the list is its `P##` samples; a `.zon` is a DUET
+//! project and the list is its D##/K## SYNTH PATCHES — every project
+//! ever saved doubles as a preset bank, and no new format is invented
+//! for it. Same button, same list, same ESC; what differs is what a
+//! row IS, and where it may land (see `refusal` — the gate FORKS).
 //!
 //! WHY THIS IS SMALL. A SID-Wizard instrument's only reference to
 //! anything outside itself is byte $08, the default chord number:
@@ -31,6 +33,20 @@
 //! inside the scan: a `[$FE xx yy]` jump row's second byte is a table
 //! POSITION, not an arp — a jump to $7F would false-positive.
 //!
+//! THE WAVETABLE TRAVELS (m64's ruling, s107). A D## patch references
+//! nothing — tables, LFOs, matrix and chord intervals all live inside
+//! the struct ("stored now so the patch is self-contained", its own
+//! words). A K## patch references exactly ONE thing: `sample`, the P##
+//! slot its oscillator reads frames from ($00 = the built-in morph
+//! table). Unlike the chord — shared furniture an instrument VISITS —
+//! the wavetable is the patch's BODY, so there is no switch: it always
+//! comes along. An identical sample already in the destination is
+//! REUSED (content equality, the name excluded — a copy is a copy);
+//! otherwise it needs a free P## slot, and WITHOUT ONE THE IMPORT
+//! REFUSES — a K## landed on the wrong table is not the instrument
+//! that was picked, and a patch silently downgraded to the built-in
+//! table is not it either.
+//!
 //! WHERE IT LANDS. An identical chord already in our table is REUSED
 //! (m64: dedupe) — the SID-Wizard way, where the table is shared song
 //! furniture and two instruments naming one chord is normal. Otherwise
@@ -44,6 +60,8 @@ const std = @import("std");
 const swinst = @import("../sid/swinst.zig");
 const swmod = @import("../sid/swmod.zig");
 const itf = @import("../it/format.zig");
+const dustm = @import("../sid/dust.zig"); // the D## bank's Patch (s107)
+const duskm = @import("../sid/dusk.zig"); // ... and the K## bank's
 const screens = @import("screens.zig");
 const chordedit = @import("chordedit.zig");
 
@@ -52,13 +70,14 @@ pub const Smp = itf.Sample;
 
 // -------------------------------------------------------- the source
 
-/// The two source kinds. **The extension decides**, which is the whole
-/// of "the source file picks the kind" — and it is decided BEFORE the
-/// file is read, so a session that could not take this kind refuses
+/// The three source kinds. **The extension decides**, which is the
+/// whole of "the source file picks the kind" — and it is decided BEFORE
+/// the file is read, so a session that could not take this kind refuses
 /// without loading anything (see `refusal`).
 pub const Kind = enum {
     swm,
     it,
+    zon,
 
     /// What the list is a list OF. The subtitle, the empty-file
     /// refusal and the receipts all say it in these words.
@@ -66,15 +85,20 @@ pub const Kind = enum {
         return switch (self) {
             .swm => "instruments",
             .it => "samples",
+            .zon => "patches",
         };
     }
 };
 
-/// An `.it` is an Impulse song read for its samples; anything else the
-/// IMPORT dialog lists is one of the four SID-Wizard containers, read
-/// for its bank. (A file that is neither still gets here from the CLI —
-/// it fails in the loader, with the loader's own reason.)
+/// A `.zon` is a DUET project read for its D##/K## banks — tested
+/// FIRST, because the fallthrough below calls everything else a
+/// SID-Wizard container. An `.it` is an Impulse song read for its
+/// samples; anything else the IMPORT dialog lists is one of the four
+/// SW containers, read for its bank. (A file that is none of these
+/// still gets here from the CLI — it fails in the loader, with the
+/// loader's own reason.)
 pub fn kindOf(path: []const u8) Kind {
+    if (std.ascii.endsWithIgnoreCase(path, ".zon")) return .zon;
     return if (std.ascii.endsWithIgnoreCase(path, ".it")) .it else .swm;
 }
 
@@ -84,24 +108,29 @@ pub fn kindOf(path: []const u8) Kind {
 pub const Src = union(enum) {
     swm: *const swmod.SwModule,
     it: *const itf.Module,
+    zon: *const ZonSrc,
 
     pub fn kind(self: Src) Kind {
         return switch (self) {
             .swm => .swm,
             .it => .it,
+            .zon => .zon,
         };
     }
 
     /// How many rows the picker lists — THE SOURCE'S CONTENT, not its
-    /// address space (VIII.3b). Both loaders preallocate now, so `.len`
-    /// would offer 36 W## / 255 P## rows out of a six-instrument tune;
-    /// the derived count still SHOWS the empties BELOW the last filled
-    /// slot (M25's rule — hiding one would renumber the list against
-    /// the file) and simply stops where the file does.
+    /// address space (VIII.3b). Both module loaders preallocate now, so
+    /// `.len` would offer 36 W## / 255 P## rows out of a six-instrument
+    /// tune; the derived count still SHOWS the empties BELOW the last
+    /// filled slot (M25's rule — hiding one would renumber the list
+    /// against the file) and simply stops where the file does. The
+    /// `.zon` rows are already filtered (`patchRows` — a blank patch IS
+    /// the default patch, which is not content).
     pub fn count(self: Src) usize {
         return switch (self) {
             .swm => |m| m.instrumentCount(),
             .it => |m| m.sampleCount(),
+            .zon => |z| z.rows_len,
         };
     }
 };
@@ -112,11 +141,13 @@ pub const Src = union(enum) {
 pub const Owned = union(enum) {
     swm: *swmod.SwModule,
     it: *itf.Module,
+    zon: *ZonSrc,
 
     pub fn view(self: Owned) Src {
         return switch (self) {
             .swm => |m| .{ .swm = m },
             .it => |m| .{ .it = m },
+            .zon => |z| .{ .zon = z },
         };
     }
 
@@ -124,32 +155,62 @@ pub const Owned = union(enum) {
         switch (self) {
             .swm => |m| m.deinit(),
             .it => |m| m.deinit(),
+            .zon => |z| z.deinit(),
         }
     }
 };
 
 /// Whether this kind can land in this session, and if not, WHY — in
 /// one place, because the answer is the whole difference between the
-/// two kinds. **THE GATE INVERTS**: a SID instrument needs somewhere
-/// SID instruments live, so [IT] has no road for it; a sample needs an
-/// `.it` to live in, so [SWM] has none. Both sentences are the ones
-/// the session already speaks on its other roads in (`swiAddInstrument`
-/// and `applyOpen`'s `.wav` arm), because a refusal that words itself
-/// differently in two places reads as two different rules.
+/// kinds. **THE GATE FORKS**: a SID instrument needs somewhere SID
+/// instruments live, so [IT] has no road for it; a sample needs an
+/// `.it` to live in, so [SWM] has none; a synth patch needs a rack
+/// SECTION to land in, and those exist only where a slot is ARMED
+/// (m64's ruling, s107 — `screens.Arms`). The patch gate is therefore
+/// two-part: the [DUET] shape (nothing else SAVES a bank, so anywhere
+/// else the next ^S drops the patch) AND an instance of at least one
+/// family. Per family, `famRefusal` asks the second half again for the
+/// row under the cursor.
 ///
 /// It takes the KIND, not a loaded module, so the picker can refuse
 /// before it opens: a list you can take nothing from — and, in [SWM],
 /// cannot even audition — is a tease, not a browser.
-pub fn refusal(kind: Kind, mode: screens.FileMode) ?[]const u8 {
+pub fn refusal(kind: Kind, mode: screens.FileMode, arms: screens.Arms) ?[]const u8 {
     return switch (kind) {
         .swm => if (mode == .it)
-            "no SID instruments in [IT] - a SID chip on the PROJECT page makes this a duet (.zon)"
+            "no SID instrument slots in [IT] - add a SID chip on the PROJECT page first"
         else
             null,
         .it => if (mode == .swm)
-            "no IT song to hold samples (SWM-only session) - NEW IT, or a .zon duet, gives them a home"
+            "no P## sample slots in [SWM] - samples need an IT song (NEW IT makes one)"
         else
             null,
+        .zon => switch (mode) {
+            .it => "D##/K## patches need a [DUET] session - arm a DUST or DUSK slot on the PROJECT page",
+            .swm => "D##/K## patches need a [DUET] session - an SWM song has no synth banks",
+            .co => "D##/K## patches need a [DUET] session - co-play has no synth banks",
+            .zon => if (arms.any())
+                null
+            else
+                "no DUST or DUSK slot is armed - arm one on the PROJECT page, then import a patch into it",
+        },
+    };
+}
+
+/// The per-family half of the patch gate, for the row under the
+/// cursor. The picker never LISTS a family with no instance (see
+/// `patchRows`), so this is the defensive twin — the s41/s42 shape:
+/// one rule, checked wherever it can be reached.
+pub fn famRefusal(fam: Fam, arms: screens.Arms) ?[]const u8 {
+    return switch (fam) {
+        .dust => if (arms.dust)
+            null
+        else
+            "no DUST slot is armed - arm one on the PROJECT page to hold a D## patch",
+        .dusk => if (arms.dusk)
+            null
+        else
+            "no DUSK slot is armed - arm one on the PROJECT page to hold a K## patch",
     };
 }
 
@@ -288,6 +349,204 @@ pub fn smpRow(src: *const itf.Module, idx: usize) SmpRow {
         .vib = s.vib_depth > 0,
         .kb = (s.data.len * @sizeOf(i16) + 1023) / 1024,
     };
+}
+
+// ---------------------------------------------- the patch rows (s107)
+
+/// Which bank a row comes from. Two banks share one list, so a bare
+/// number would not say which rack it lands in — the family letter is
+/// part of the address, exactly as the ins page prints it.
+pub const Fam = enum {
+    dust,
+    dusk,
+
+    pub fn letter(self: Fam) u8 {
+        return switch (self) {
+            .dust => 'D',
+            .dusk => 'K',
+        };
+    }
+};
+
+pub const PatchRef = struct {
+    fam: Fam,
+    /// 0-based bank index; rows print it 1-based hex, as the rack does.
+    idx: u8,
+};
+
+/// What the picker READS out of a foreign `.zon`: both banks BY VALUE
+/// (the source project's arena is freed the moment the copy is made —
+/// s45's mortality rule), the sibling `.it` the project references
+/// (the sample bank its K## wavetables resolve against; null when the
+/// project names none, or naming one that would not load), and the
+/// filtered row list.
+pub const ZonSrc = struct {
+    alloc: std.mem.Allocator,
+    dust: [dustm.PATCHES]dustm.Patch,
+    dusk: [duskm.PATCHES]duskm.Patch,
+    it: ?*itf.Module,
+    /// THE SESSION's armed families, taken when the picker opened —
+    /// the list shows only what this session can actually receive
+    /// (m64's ruling, s107). A dialog cannot change the rig, so this
+    /// cannot go stale while the picker stands.
+    arms: screens.Arms = .{},
+    rows: [dustm.PATCHES + duskm.PATCHES]PatchRef = undefined,
+    rows_len: usize = 0,
+
+    pub fn reindex(self: *ZonSrc) void {
+        self.rows_len = patchRows(&self.dust, &self.dusk, self.arms, &self.rows);
+    }
+
+    pub fn deinit(self: *ZonSrc) void {
+        if (self.it) |m| m.deinit();
+        const a = self.alloc;
+        a.destroy(self);
+    }
+};
+
+/// The row list: D bank first, then K — the ins page's own section
+/// order.
+///
+/// TWO FILTERS, both m64's (s107). **A family with no INSTANCE is not
+/// listed at all**: the rack section exists only where a slot is
+/// armed, so a patch of that family has nowhere to land, nothing to
+/// open and nothing to play it — and s46's own rule is that what a
+/// session cannot take, it declines by NOT OFFERING IT. Arm DUSK
+/// alone and the list is K## rows only. **And only NON-BLANK patches
+/// are listed**: blank = the default patch field for field, NAME
+/// INCLUDED (`isBlank`), so a renamed-but-untouched default still
+/// shows — it is somebody's patch now. That second one is a
+/// deliberate step off M25's "show the empties" rule: every row
+/// carries its true bank number, so hiding a blank renumbers nothing
+/// against the file — and a list where 30 of 32 rows say AFTERGLOW
+/// says nothing. A patch whose `engine` byte this build does not know
+/// is skipped too: it could only come from a newer DUET, and
+/// `project.load`'s version gate refuses such files whole before one
+/// can reach here — this is the belt to that suspender.
+pub fn patchRows(
+    dust: []const dustm.Patch,
+    dusk: []const duskm.Patch,
+    arms: screens.Arms,
+    out: []PatchRef,
+) usize {
+    var n: usize = 0;
+    if (arms.dust) for (dust, 0..) |*p, i| {
+        if (p.isBlank() or p.engine != dustm.ENGINE_DUST_V1) continue;
+        if (n >= out.len) break;
+        out[n] = .{ .fam = .dust, .idx = @intCast(i) };
+        n += 1;
+    };
+    if (arms.dusk) for (dusk, 0..) |*p, i| {
+        if (p.isBlank() or p.engine != duskm.ENGINE_DUSK_V1) continue;
+        if (n >= out.len) break;
+        out[n] = .{ .fam = .dusk, .idx = @intCast(i) };
+        n += 1;
+    };
+    return n;
+}
+
+/// One picker line. The K## half answers the import's one question —
+/// *what will it drag along* — before ENTER asks it for real
+/// (`patchAction`): the wavetable's name and cost when the source can
+/// supply it, and MISSING when it cannot.
+pub const PatchRow = struct {
+    fam: Fam,
+    num: u8, // 1-based, as the rack prints it
+    name: []const u8,
+    /// K## only: the patch's own `sample` byte ($00 = built-in table).
+    sample: u8 = 0,
+    smp_name: []const u8 = "",
+    smp_kb: usize = 0,
+    /// The source can hand the wavetable over (meaningless at $00).
+    smp_ok: bool = true,
+};
+
+pub fn patchRow(zs: *const ZonSrc, i: usize) PatchRow {
+    const ref = zs.rows[i];
+    switch (ref.fam) {
+        .dust => {
+            const p = &zs.dust[ref.idx];
+            return .{ .fam = .dust, .num = ref.idx + 1, .name = p.nameTrim() };
+        },
+        .dusk => {
+            const p = &zs.dusk[ref.idx];
+            var r = PatchRow{
+                .fam = .dusk,
+                .num = ref.idx + 1,
+                .name = p.nameTrim(),
+                .sample = p.sample,
+            };
+            if (p.sample != 0) {
+                r.smp_ok = false;
+                if (zs.it) |m| {
+                    const si: usize = p.sample - 1;
+                    if (si < m.samples.len and m.samples[si].data.len > 0) {
+                        const s = &m.samples[si];
+                        r.smp_ok = true;
+                        r.smp_name = s.name;
+                        r.smp_kb = (s.data.len * @sizeOf(i16) + 1023) / 1024;
+                    }
+                }
+            }
+            return r;
+        },
+    }
+}
+
+/// Two samples hold the SAME CONTENT: every field that plays — PCM,
+/// tuning, both loops, the auto-vibrato, the three volumes and the
+/// pan — with the NAME (and filename) excluded: a copy is a copy
+/// whatever somebody typed over it. Storage facts (8/16-bit on disk,
+/// compression) are excluded too — the loader normalized both sides
+/// to i16 before either could get here.
+pub fn sampleEqlContent(a: *const Smp, b: *const Smp) bool {
+    return a.length == b.length and
+        a.channels == b.channels and
+        a.c5speed == b.c5speed and
+        a.global_vol == b.global_vol and
+        a.vol == b.vol and
+        a.default_pan == b.default_pan and
+        a.flags.loop == b.flags.loop and
+        a.flags.sustain == b.flags.sustain and
+        a.flags.pingpong == b.flags.pingpong and
+        a.flags.pingpong_sus == b.flags.pingpong_sus and
+        a.loop_begin == b.loop_begin and a.loop_end == b.loop_end and
+        a.sus_begin == b.sus_begin and a.sus_end == b.sus_end and
+        a.vib_speed == b.vib_speed and a.vib_depth == b.vib_depth and
+        a.vib_rate == b.vib_rate and a.vib_type == b.vib_type and
+        std.mem.eql(i16, a.data, b.data);
+}
+
+/// What ENTER on a patch row must do about the wavetable, decided
+/// before anything moves (the `plan` shape, one kind over).
+pub const PatchAction = union(enum) {
+    /// Self-contained: a D##, or a K## on the built-in table.
+    none,
+    /// An identical sample is already in the destination — the patch's
+    /// byte is rewritten to this 1-based P## and nothing is copied.
+    reuse: u8,
+    /// The wavetable must land in a free P## slot. The caller asks
+    /// `firstBlankSample` and refuses without one (m64's rule, s107:
+    /// a free sample slot is the PRECONDITION, not a nicety).
+    bring,
+    /// The source cannot supply it (no sibling `.it`, or the slot the
+    /// patch names is empty/absent there) — the import refuses.
+    missing,
+};
+
+pub fn patchAction(zs: *const ZonSrc, i: usize, ours: []const Smp) PatchAction {
+    const ref = zs.rows[i];
+    if (ref.fam == .dust) return .none;
+    const p = &zs.dusk[ref.idx];
+    if (p.sample == 0) return .none;
+    const m = zs.it orelse return .missing;
+    const si: usize = p.sample - 1;
+    if (si >= m.samples.len or m.samples[si].data.len == 0) return .missing;
+    const from = &m.samples[si];
+    for (ours, 0..) |*s, oi| {
+        if (sampleEqlContent(s, from)) return .{ .reuse = @intCast(oi + 1) };
+    }
+    return .bring;
 }
 
 // ------------------------------------------------------------- the plan
@@ -680,16 +939,17 @@ test "THE SOURCE FILE PICKS THE KIND, and the mode gate INVERTS" {
     try t.expectEqual(Kind.swm, kindOf("childhood.sws"));
 
     // an instrument needs somewhere SID instruments live: [IT] has none
-    try t.expect(refusal(.swm, .it) != null);
-    try t.expectEqual(@as(?[]const u8, null), refusal(.swm, .swm));
-    try t.expectEqual(@as(?[]const u8, null), refusal(.swm, .zon));
-    try t.expectEqual(@as(?[]const u8, null), refusal(.swm, .co));
+    const none = screens.Arms{};
+    try t.expect(refusal(.swm, .it, none) != null);
+    try t.expectEqual(@as(?[]const u8, null), refusal(.swm, .swm, none));
+    try t.expectEqual(@as(?[]const u8, null), refusal(.swm, .zon, none));
+    try t.expectEqual(@as(?[]const u8, null), refusal(.swm, .co, none));
 
     // a sample needs an .it to live in: [SWM] is the one without one
-    try t.expect(refusal(.it, .swm) != null);
-    try t.expectEqual(@as(?[]const u8, null), refusal(.it, .it));
-    try t.expectEqual(@as(?[]const u8, null), refusal(.it, .zon));
-    try t.expectEqual(@as(?[]const u8, null), refusal(.it, .co));
+    try t.expect(refusal(.it, .swm, none) != null);
+    try t.expectEqual(@as(?[]const u8, null), refusal(.it, .it, none));
+    try t.expectEqual(@as(?[]const u8, null), refusal(.it, .zon, none));
+    try t.expectEqual(@as(?[]const u8, null), refusal(.it, .co, none));
 }
 
 test "the picker's list movement" {
@@ -709,4 +969,165 @@ test "the picker's list movement" {
     move(&q, 1, 8, .down);
     try t.expectEqual(@as(usize, 0), q.sel);
     try t.expectEqual(@as(usize, 0), q.scroll);
+}
+
+// -------------------------------------------------- the third kind (s107)
+
+test "THE ARMED INSTANCE IS THE PATCH GATE (m64, s107)" {
+    // the [DUET] shape is only half of it: with nothing armed there is
+    // no rack section to land in, so the picker never opens
+    const both = screens.Arms{ .dust = true, .dusk = true };
+    try t.expect(refusal(.zon, .zon, .{}) != null);
+    try t.expectEqual(@as(?[]const u8, null), refusal(.zon, .zon, both));
+    try t.expectEqual(@as(?[]const u8, null), refusal(.zon, .zon, .{ .dusk = true }));
+    // ... and no arm rescues a session whose file mode cannot save one
+    try t.expect(refusal(.zon, .it, both) != null);
+    try t.expect(refusal(.zon, .swm, both) != null);
+    try t.expect(refusal(.zon, .co, both) != null);
+
+    // per family, for the row under the cursor
+    try t.expect(famRefusal(.dust, .{ .dusk = true }) != null);
+    try t.expectEqual(@as(?[]const u8, null), famRefusal(.dusk, .{ .dusk = true }));
+    try t.expect(famRefusal(.dusk, .{ .dust = true }) != null);
+    try t.expectEqual(@as(?[]const u8, null), famRefusal(.dust, .{ .dust = true }));
+
+    // THE LIST SHOWS ONLY WHAT CAN LAND (s46's narrowing, one road on)
+    var dust: [dustm.PATCHES]dustm.Patch = @splat(dustm.defaultPatch());
+    var dusk: [duskm.PATCHES]duskm.Patch = @splat(duskm.defaultPatch());
+    dust[0].pw = .{ 1, 2048, 2048 };
+    dusk[0].morph = 0.5;
+    var out: [dustm.PATCHES + duskm.PATCHES]PatchRef = undefined;
+    try t.expectEqual(@as(usize, 2), patchRows(&dust, &dusk, both, &out));
+    try t.expectEqual(@as(usize, 0), patchRows(&dust, &dusk, .{}, &out));
+    // DUSK armed alone: the K row only, and it is row 0
+    try t.expectEqual(@as(usize, 1), patchRows(&dust, &dusk, .{ .dusk = true }, &out));
+    try t.expectEqual(Fam.dusk, out[0].fam);
+    try t.expectEqual(@as(usize, 1), patchRows(&dust, &dusk, .{ .dust = true }, &out));
+    try t.expectEqual(Fam.dust, out[0].fam);
+}
+
+test "a .zon is patches, and only the [DUET] shape takes them" {
+    // the extension decides, case included — and BEFORE the swm
+    // fallthrough, which calls everything else a SID-Wizard container
+    try t.expectEqual(Kind.zon, kindOf("somebody/set.zon"));
+    try t.expectEqual(Kind.zon, kindOf("SHOUTY.ZON"));
+    try t.expectEqual(Kind.it, kindOf("song.it"));
+    try t.expectEqual(Kind.swm, kindOf("tune.swm"));
+    try t.expectEqualStrings("patches", Kind.zon.noun());
+
+    // the banks only persist in a .zon: everywhere else the next ^S
+    // would drop the patch on the floor, so the gate refuses up front
+    // (the ARMED half of the same gate is the test above)
+    const both = screens.Arms{ .dust = true, .dusk = true };
+    try t.expectEqual(@as(?[]const u8, null), refusal(.zon, .zon, both));
+    try t.expect(refusal(.zon, .it, both) != null);
+    try t.expect(refusal(.zon, .swm, both) != null);
+    try t.expect(refusal(.zon, .co, both) != null);
+}
+
+test "patch rows: blank = default INCLUDING the name, and D leads K" {
+    var dust: [dustm.PATCHES]dustm.Patch = @splat(dustm.defaultPatch());
+    var dusk: [duskm.PATCHES]duskm.Patch = @splat(duskm.defaultPatch());
+    var out: [dustm.PATCHES + duskm.PATCHES]PatchRef = undefined;
+    const both = screens.Arms{ .dust = true, .dusk = true };
+    // a fresh bank pair lists NOTHING — 64 defaults are 64 empty slots
+    try t.expectEqual(@as(usize, 0), patchRows(&dust, &dusk, both, &out));
+
+    dust[2].pw = .{ 1000, 2048, 2048 }; // a hand moved a knob
+    dusk[0].morph = 0.5;
+    dusk[4].setName("MINE"); // an untouched default RENAMED is content
+    const n = patchRows(&dust, &dusk, both, &out);
+    try t.expectEqual(@as(usize, 3), n);
+    try t.expectEqual(Fam.dust, out[0].fam);
+    try t.expectEqual(@as(u8, 2), out[0].idx);
+    try t.expectEqual(Fam.dusk, out[1].fam);
+    try t.expectEqual(@as(u8, 0), out[1].idx);
+    try t.expectEqual(@as(u8, 4), out[2].idx);
+
+    // an engine byte from a later DUET is skipped (the version gate's
+    // belt — load() refuses such files whole before one can get here)
+    dusk[4].engine = duskm.ENGINE_DUSK_V1 + 1;
+    try t.expectEqual(@as(usize, 2), patchRows(&dust, &dusk, both, &out));
+}
+
+test "sample content equality: the name is not content" {
+    var pcm = [_]i16{ 0, 100, -100, 50 };
+    const a = Smp{
+        .name = "one",
+        .length = 4,
+        .c5speed = 8363,
+        .channels = 1,
+        .flags = .{ .has_data = true, .bits16 = true },
+        .data = &pcm,
+    };
+    var b = a;
+    b.name = "two";
+    b.filename = "other.wav";
+    try t.expect(sampleEqlContent(&a, &b)); // a copy is a copy
+    b.flags.loop = true;
+    try t.expect(!sampleEqlContent(&a, &b)); // ... but a loop plays
+    b = a;
+    var pcm2 = [_]i16{ 0, 100, -100, 51 };
+    b.data = &pcm2;
+    try t.expect(!sampleEqlContent(&a, &b)); // one sample point off
+    b = a;
+    b.c5speed = 44100;
+    try t.expect(!sampleEqlContent(&a, &b)); // tuning plays too
+}
+
+test "the wavetable plan: none / missing / bring / reuse" {
+    var zs = ZonSrc{
+        .alloc = t.allocator, // never deinit'd: this one lives on the stack
+        .dust = @splat(dustm.defaultPatch()),
+        .dusk = @splat(duskm.defaultPatch()),
+        .it = null,
+        .arms = .{ .dust = true, .dusk = true },
+    };
+    zs.dust[0].pw = .{ 1, 2048, 2048 };
+    zs.dusk[0].morph = 0.25; // stays on the built-in table
+    zs.dusk[1].adsr = 0x1234;
+    zs.dusk[1].sample = 1; // reads the sibling's P01
+    zs.reindex();
+    try t.expectEqual(@as(usize, 3), zs.rows_len);
+
+    // a D## and a built-in K## are self-contained
+    try t.expect(patchAction(&zs, 0, &.{}) == .none);
+    try t.expect(patchAction(&zs, 1, &.{}) == .none);
+    // no sibling .it: the wavetable cannot travel, and the row says so
+    try t.expect(patchAction(&zs, 2, &.{}) == .missing);
+    try t.expect(!patchRow(&zs, 2).smp_ok);
+
+    var pcm = [_]i16{ 10, 20, 30, 40 };
+    var mod = itf.Module{ .gpa = t.allocator, .arena = std.heap.ArenaAllocator.init(t.allocator) };
+    defer mod.arena.deinit();
+    var smps = [_]Smp{
+        .{
+            .name = "wavetable",
+            .length = 4,
+            .c5speed = 8363,
+            .flags = .{ .has_data = true, .bits16 = true },
+            .data = &pcm,
+        },
+    };
+    mod.samples = &smps;
+    zs.it = &mod;
+
+    // nothing identical in the destination: it must be brought
+    try t.expect(patchAction(&zs, 2, &.{}) == .bring);
+    // ... and the row carries the cue ENTER will act on
+    const r = patchRow(&zs, 2);
+    try t.expectEqual(Fam.dusk, r.fam);
+    try t.expect(r.smp_ok);
+    try t.expectEqualStrings("wavetable", r.smp_name);
+
+    // an identical sample under ANOTHER NAME is reused, 1-based
+    var mine = smps[0];
+    mine.name = "already-here";
+    const act = patchAction(&zs, 2, &.{ .{}, .{}, mine });
+    try t.expect(act == .reuse);
+    try t.expectEqual(@as(u8, 3), act.reuse);
+
+    // a K## naming a slot the source does not have refuses
+    zs.dusk[1].sample = 9;
+    try t.expect(patchAction(&zs, 2, &.{}) == .missing);
 }

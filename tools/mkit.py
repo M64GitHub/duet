@@ -1446,6 +1446,59 @@ def co_demo(path):
     print(f"wrote {path} ({n} bytes)")
 
 
+def patch_import(path):
+    """s107 THE PATCH IMPORT's fixture: the `.it` half of the corpus
+    pair `tests/corpus/import/patches.{zon,it}` — the import picker's
+    source project (the `.zon` beside it is hand-written; this song is
+    only its sample bank and a token pattern).
+
+    ONE sample, "impwave": 4 frames x 64 samples morphing saw -> square
+    — a real wavetable for K02 IMPWAVE (`.sample = 1, .frame_len = 64`)
+    to drag along, small enough that content-equality dedupe is tested
+    in a blink. The pattern is a single C-5 so the file is a playable
+    song, not a bare container.
+    """
+    s = Song("patch import fixture", speed=6, tempo=125)
+
+    def frame(k):
+        out = []
+        for i in range(64):
+            saw = -100 + round(200 * i / 63)
+            sq = 100 if i < 32 else -100
+            out.append(round(saw * (1 - k / 3) + sq * (k / 3)))
+        return out
+
+    data = []
+    for k in range(4):
+        data += frame(k)
+    s.add_sample("impwave", data, c5speed=8363)
+
+    p = s.pattern(rows=16)
+    p.set(0, 0, note="C-5", ins=1)
+    p.set(8, 0, note="===")
+    s.orders = [0]
+    n = s.write(path)
+    print(f"wrote {path} ({n} bytes)")
+
+
+def patch_target(path):
+    """s107 THE PATCH IMPORT's other half: the `.it` of the TARGET
+    session `tests/corpus/import/target.zon` — a duet with one DUST
+    and one DUSK slot armed, which is what the import gate requires
+    (m64's ruling: no instance, no import) and what no other corpus
+    `.zon` provides (they arm one family or the other, never both).
+
+    Deliberately EMPTY of samples: the K## import must have a free
+    P01 to bring its wavetable into, so the matrix pins the BRING
+    path and not the dedupe. One empty pattern, so it is a song.
+    """
+    s = Song("patch import target", speed=6, tempo=125)
+    s.pattern(rows=16)
+    s.orders = [0]
+    n = s.write(path)
+    print(f"wrote {path} ({n} bytes)")
+
+
 def co3_demo(path):
     """The session-12 demo: the DUET shape with SD FX EXECUTING — the
     third 'both worlds together' demo (co-demo/co2 = co-play with an
@@ -2156,6 +2209,12 @@ def main():
         return
     if len(sys.argv) == 3 and sys.argv[1] == "co3-demo":
         co3_demo(sys.argv[2])
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "patch-import":
+        patch_import(sys.argv[2])
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "patch-target":
+        patch_target(sys.argv[2])
         return
     if len(sys.argv) == 3 and sys.argv[1] == "inst-corpus":
         inst_corpus(sys.argv[2])

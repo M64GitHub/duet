@@ -211,6 +211,24 @@ pub const FileMode = enum {
     }
 };
 
+/// WHICH SYNTH FAMILIES HAVE AN INSTANCE (s107, m64's ruling). A
+/// second session-shape fact beside the FILE MODE, and for the same
+/// reason: some roads may only be walked where the thing they act on
+/// EXISTS. The rack's D##/K## sections are arm-driven (`secExists`:
+/// *wherever the DUST editor exists, an INSTANCE exists — no armed
+/// slot, no section*), so a patch may only be imported into a family
+/// that is armed: without one there is no section to land in, no
+/// editor to open and nothing to play it. Kept per family, because
+/// arming DUSK must not open the door to D## patches.
+pub const Arms = struct {
+    dust: bool = false,
+    dusk: bool = false,
+
+    pub fn any(self: Arms) bool {
+        return self.dust or self.dusk;
+    }
+};
+
 /// The one derivation, pure so the session side and the UI mirrors ask
 /// the same formula. CONTENT decides, not the file on disk: an .swm
 /// wrapped by a .zon still EDITS as [SWM] (bank instruments, SW

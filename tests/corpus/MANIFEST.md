@@ -630,6 +630,15 @@ always starts from a fresh transport, so the pinned numbers above
 are pass-1 numbers. Hearing pass 2 differ is the file working, not
 a bug.
 
+## import/ — THE PATCH IMPORT's fixture pair (s107, M41)
+
+| file | bytes | what it pins |
+|---|---|---|
+| patches.zon | ~1 KB | The import picker's `.zon` source: **one patch per wavetable case**. D01 IMPBASS (pw + adsr moved) is the self-contained DUST row; K01 IMPGLASS (morph 0.4) rides the built-in table (`sample $00` — imports into any duet, sample bank or none); K02 IMPWAVE (`.sample = 1, .frame_len = 64`) reads P01 of the sibling `.it`, so importing it must BRING the sample — first import lands it in a free P## slot, the second REUSES it (content dedupe), and a copy of this `.zon` without its sibling shows `wavetable 01 MISSING` and refuses on ENTER. Nothing is armed on purpose: the file is a preset shelf, not a song. Hand-written (v10); `--resave` round-trips it. |
+| patches.it | 569 | The sibling sample bank, `tools/mkit.py patch-import`: ONE sample "impwave", 4 frames x 64 samples morphing saw -> square — a real wavetable small enough that byte-equality dedupe is tested in a blink — plus a token C-5 pattern so the file is a playable song, not a bare container. Both halves travel together everywhere (the matrix copies the PAIR into its pick dir), because the `.zon` resolves the `.it` relative to itself. |
+| target.zon | ~1 KB | **The TARGET session**, and the reason it exists: m64's gate says a patch may only be imported where an INSTANCE is running, and **no other corpus `.zon` arms both families** (the dust/ files arm DUST, the dusk/ files arm DUSK). This one arms DUST1 + DUSK1 over a bank of defaults, so the first blank slot is D01/K01 and the matrix's receipts read the same numbers every run. It is the `synth-duet` shape in `tools/ins-matrix.py` — the only shape whose rack HAS the D##/K## sections, which is also what makes its dialog row the one that pins `.zon` as OFFERED while every other row pins it absent. |
+| target.it | 222 | Its song, `tools/mkit.py patch-target`: one empty pattern and **NO samples** — deliberately, so a K## import must find a free P01 to bring its wavetable into and the matrix pins the BRING path rather than the dedupe. |
+
 ## hybrid/ — the M7 hybrid's fixtures
 
 `hybrid-demo.it/.zon` and `twosid-demo.zon` are M7/M29-era demos
