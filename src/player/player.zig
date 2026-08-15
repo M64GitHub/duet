@@ -1386,14 +1386,20 @@ pub const Player = struct {
             const slot = maybe orelse continue;
             const ci = @as(usize, rig.DUSK_BASE) + s;
             if (ci >= itf.MAX_CHANNELS) continue;
-            const cell = self.channels[ci].cell;
+            var cell = self.channels[ci].cell;
             // XIV.f — the STRIP's own four sends (M33's letters past
             // `Z`): a DUSK slot is a strip (XIV.b+) and the letters are
             // strip-level, so they are read here and never reach the
-            // synth's own vocabulary below.
+            // synth's own vocabulary below. ONLY the letter is the
+            // strip's — the rest of the cell is still the synth's: a
+            // note sharing its row with a send must not die with the
+            // letter (s104, m64's DUSK2 — the s99 `continue` ate
+            // acid-demo2's delay-sent stabs and the golden froze the
+            // loss).
             if (fxm.sendUnitOf(.it, cell.fx, cell.fxparam)) |u| {
                 self.writeSend(ci, u, fxm.sendAmount(cell.fxparam));
-                continue;
+                cell.fx = 0;
+                cell.fxparam = 0;
             }
             if (cell.note == 0 and cell.ins == 0 and
                 cell.fx == 0 and cell.volcmd == .none) continue;
@@ -1454,14 +1460,18 @@ pub const Player = struct {
             const slot = maybe orelse continue;
             const ci = @as(usize, rig.DUST_BASE) + s;
             if (ci >= itf.MAX_CHANNELS) continue;
-            const cell = self.channels[ci].cell;
+            var cell = self.channels[ci].cell;
             // XIII.e — the STRIP's own four sends, on a SYN column at
             // last (M33's letters past `Z`). They are strip-level and
             // dialect-independent, so they are read here and never
-            // reach the synth's own vocabulary below.
+            // reach the synth's own vocabulary below. ONLY the letter
+            // is the strip's — the rest of the cell still dispatches
+            // (s104: the DUSK twin of this `continue` ate every note
+            // that shared its row with a send letter).
             if (fxm.sendUnitOf(.it, cell.fx, cell.fxparam)) |u| {
                 self.writeSend(ci, u, fxm.sendAmount(cell.fxparam));
-                continue;
+                cell.fx = 0;
+                cell.fxparam = 0;
             }
             if (cell.note == 0 and cell.ins == 0 and
                 cell.fx == 0 and cell.volcmd == .none) continue;

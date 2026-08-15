@@ -794,3 +794,56 @@ test "DUST: SDx delays the whole cell, and a glide is not an arrival" {
     try std.testing.expect(rack.slots[0].gate);
     try std.testing.expect(rack.slots[0].fx_cents > 0);
 }
+
+// s104's DUSK2 catch (m64's ear on acid-demo2): a synth cell whose fx
+// column holds a SEND letter lost its NOTE — dustTick/duskTick took
+// the letter for the strip and `continue`d past the rest of the cell.
+// The law: only the LETTER is the strip's; the note beside it is
+// still the synth's. IT channels and SD columns never had this bug
+// (their notes ride other machinery), which is why only the two
+// synth families are pinned here.
+test "s104: a synth note sharing its row with a SEND letter still fires" {
+    const std2 = @import("std");
+    const itf = @import("it/format.zig");
+    const pl = @import("player/player.zig");
+    const rig = @import("sid/rig.zig");
+    const dustm = @import("sid/dust.zig");
+    const duskm = @import("sid/dusk.zig");
+    const fxm = @import("audio/fx.zig");
+    const gpa = std2.testing.allocator;
+
+    const m = try itf.Module.createSeeded(gpa, "send-row");
+    defer m.deinit();
+    const send_fx = fxm.sendFxByte(.it, @enumFromInt(0)); // unit A's letter
+    m.patterns[0].cells[rig.DUSK_BASE] =
+        .{ .note = 70, .ins = 1, .fx = send_fx, .fxparam = 0x28 };
+    m.patterns[0].cells[rig.DUST_BASE] =
+        .{ .note = 70, .ins = 1, .fx = send_fx, .fxparam = 0x28 };
+
+    var kbank: [duskm.PATCHES]duskm.Patch = @splat(duskm.defaultPatch());
+    const flat: [8]f32 = @splat(1.0);
+    var ksets: [duskm.PATCHES]duskm.FrameSet =
+        @splat(.{ .data = &flat, .frame_len = 8, .frames = 1 });
+    var kslot = duskm.Slot{ .bank = &kbank, .sets = &ksets, .sample_rate = 48000.0 };
+    var dbank: [dustm.PATCHES]dustm.Patch = @splat(dustm.defaultPatch());
+    var dslot = dustm.Slot{ .bank = &dbank };
+
+    var p = pl.Player.init(m, 48000);
+    p.dusk[0] = &kslot;
+    p.dusk_mask = @as(u64, 1) << @intCast(rig.DUSK_BASE);
+    p.dust[0] = &dslot;
+    p.dust_mask = @as(u64, 1) << @intCast(rig.DUST_BASE);
+    p.playing.store(true, .release);
+    var buf: [1024]f32 = @splat(0);
+    p.render(&buf);
+
+    // the DUSK note fired (an instance is live in the pool)...
+    var live: usize = 0;
+    for (&kslot.pool) |*i| {
+        if (i.live()) live += 1;
+    }
+    try std2.testing.expectEqual(@as(usize, 1), live);
+    // ... and the DUST note too (gate up on the held note)
+    try std2.testing.expect(dslot.gate);
+    try std2.testing.expectEqual(@as(u8, 70), dslot.note);
+}

@@ -649,6 +649,22 @@ shape). From s104:
   row math the render.zig unit pins carry. BATTERY § s104 holds the
   expected numbers per voice.
 
+### The s104 re-bless (one pin moved, ruled by m64's own report)
+
+`acid-demo2`'s golden render + trace were re-frozen in s104: XIV.f's
+send-letter dispatch (`duskTick`) took the letter for the strip and
+`continue`d past the REST of the cell, so every DUSK note sharing its
+row with a send letter died — acid-demo2's delay-sent DUSK2 stabs
+among them, eaten since the tune was re-said in the dialect (s99) and
+frozen into the golden the same sitting. m64's hand pass caught it
+("I can not hear DUSK2 anymore"); the fix dispatches the rest of the
+cell (the letter still never reaches the synth's vocabulary), the
+same for DUST's twin (`dustTick`), and the new golden carries the
+resurrected stabs. The other eight DUSK pins and all nine DUST pins
+did not move (no other corpus tune pairs a send letter with a note
+row). The law is unit-pinned in player_tests ("s104: a synth note
+sharing its row with a SEND letter still fires").
+
 ## swm/ — SID-Wizard modules, all four formats
 
 The SWM corpus is vendored from `../SID-Wizard-1.97-sources-examples`
