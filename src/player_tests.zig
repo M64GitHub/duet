@@ -847,3 +847,59 @@ test "s104: a synth note sharing its row with a SEND letter still fires" {
     try std2.testing.expect(dslot.gate);
     try std2.testing.expectEqual(@as(u8, 70), dslot.note);
 }
+
+// s104: the bounce audition plays at UNITY — its buffer is a finished
+// MIX, and the voice chain scaling it a second time made the preview
+// ~-20 dB quieter than F5 at MV 48 (m64: "sounds less loud than when
+// I press F5 or F6"). The dialogs' auditions stay on the voice chain
+// by design: a FILE auditions as an instrument would play.
+test "s104: a unity preview reproduces the buffer's level; dialogs stay scaled" {
+    const std2 = @import("std");
+    const itf = @import("it/format.zig");
+    const pl = @import("player/player.zig");
+    const gpa = std2.testing.allocator;
+    const m = try itf.Module.createEmpty(gpa, "t");
+    defer m.deinit();
+    m.mix_vol = 48; // the corpus songs' own MV — the loudest tell
+    const p = try gpa.create(pl.Player);
+    defer gpa.destroy(p);
+    p.* = pl.Player.init(m, 48000);
+
+    var sq: [16000]i16 = undefined; // stereo interleaved square
+    for (&sq, 0..) |*s, i| s.* = if (((i / 2) / 40) % 2 == 0) 20000 else -20000;
+    p.preview_smp[0] = .{
+        .flags = .{ .has_data = true, .bits16 = true, .stereo = true },
+        .length = sq.len / 2,
+        .c5speed = 48000,
+        .channels = 2,
+        .data = &sq,
+    };
+    p.preview_unity[0] = true;
+    p.jamPush(true, 61, pl.JAM_RAW_SAMPLE | pl.JAM_PREVIEW_BASE);
+    var out: [2048]f32 = @splat(0);
+    p.render(&out); // ramp-in span
+    @memset(&out, 0);
+    p.render(&out); // steady
+    var pk: f32 = 0;
+    for (&out) |v| pk = @max(pk, @abs(v));
+    // 20000/32768 = 0.610 — unity hands the mix back 1:1
+    try std2.testing.expectApproxEqAbs(@as(f32, 20000.0 / 32768.0), pk, 0.03);
+
+    // the same buffer WITHOUT unity: the voice chain applies
+    p.jamPush(false, pl.JAM_KILL_ALL, 0);
+    var i: usize = 0;
+    while (i < 8) : (i += 1) {
+        @memset(&out, 0);
+        p.render(&out); // the kill's brisk fade dies out
+    }
+    p.preview_unity[0] = false;
+    p.jamPush(true, 61, pl.JAM_RAW_SAMPLE | pl.JAM_PREVIEW_BASE);
+    @memset(&out, 0);
+    p.render(&out);
+    @memset(&out, 0);
+    p.render(&out);
+    var pk2: f32 = 0;
+    for (&out) |v| pk2 = @max(pk2, @abs(v));
+    try std2.testing.expect(pk2 > 0.001); // it still sounds...
+    try std2.testing.expect(pk2 < pk * 0.25); // ... on the scaled road
+}

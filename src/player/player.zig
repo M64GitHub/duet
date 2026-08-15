@@ -134,6 +134,11 @@ const Voice = struct {
     serial: u32 = 0,
 
     // per-tick computed gains (declick ramp targets)
+    /// M39's audition (s104): the preview buffer is an already-MIXED
+    /// render — the voice gain chain (vol/env/GV/MV/pan) must not
+    /// scale it a second time. Only jamNoteOn ever sets this, and only
+    /// for a preview slot the UI marked unity.
+    unity: bool = false,
     tgt_l: f32 = 0,
     tgt_r: f32 = 0,
     cur_l: f32 = 0,
@@ -397,6 +402,12 @@ pub const Player = struct {
     /// slot only when its bit is clear AND it is not the slot it used
     /// last (a queued note-on has not reached a voice yet).
     preview_smp: [N_PREVIEW]itf.Sample = @splat(.{}),
+    /// Play slot i at UNITY (M39's bounce audition): the UI writes it
+    /// with the same safety as preview_smp itself — only while the
+    /// slot is provably unreferenced. The dialogs leave it false
+    /// ("what pressing 'z' would play"); the bounce sets it, because
+    /// its buffer is a finished mix.
+    preview_unity: [N_PREVIEW]bool = @splat(false),
     preview_busy: std.atomic.Value(u8) = std.atomic.Value(u8).init(0),
     /// I.2e randomness (RV/RP swings): xorshift32 with a FIXED seed,
     /// audio-thread only, reset by restart() (via init's defaults) — so
@@ -903,6 +914,8 @@ pub const Player = struct {
         v.* = .{};
         v.active = true;
         v.smp = smp;
+        if (smp_num >= JAM_PREVIEW_BASE and ins_code & JAM_RAW_SAMPLE != 0)
+            v.unity = self.preview_unity[smp_num - JAM_PREVIEW_BASE];
         v.ins = inst;
         v.ins_idx = ins_code;
         v.note = use_note;
@@ -3058,6 +3071,15 @@ pub const Player = struct {
         if (!v.active or v.muted) {
             v.tgt_l = 0;
             v.tgt_r = 0;
+            return;
+        }
+        if (v.unity) {
+            // M39's audition: L is L, R is R, at exactly the level the
+            // render put in the buffer — the chain below would apply
+            // the whole voice scale (0.5 x GV x MV x pan) a SECOND
+            // time to an already-mixed signal (~-20 dB at MV 48).
+            v.tgt_l = 1.0;
+            v.tgt_r = 1.0;
             return;
         }
 

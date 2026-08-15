@@ -3246,7 +3246,7 @@ fn bounceAudition(
     // number because pianoNote's own octave offset already turned this
     // into a C-6 double-speed preview once (m64's ear, s104)
     const c5: u8 = 61;
-    auditionPcmPlay(allocator, st, aud, jam_hold, p, slot, data, SAMPLE_RATE, 2, "the bounce", c5);
+    auditionPcmPlay(allocator, st, aud, jam_hold, p, slot, data, SAMPLE_RATE, 2, "the bounce", c5, true);
 }
 
 /// [WRITE WAV]: beside the song, never overwrites (the export
@@ -14873,7 +14873,7 @@ fn auditionTry(
     const cap = @as(usize, pcm.rate) * AUDITION_MAX_SECS * pcm.channels;
     if (data.len > cap) data = allocator.realloc(data, cap) catch data[0..cap];
 
-    auditionPcmPlay(allocator, st, aud, jam_hold, p, slot, data, pcm.rate, pcm.channels, base, patedit.pianoNote(st.jam_octave, 0));
+    auditionPcmPlay(allocator, st, aud, jam_hold, p, slot, data, pcm.rate, pcm.channels, base, patedit.pianoNote(st.jam_octave, 0), false);
 }
 
 /// The preview slot handshake every PCM audition shares: stop whatever
@@ -14910,6 +14910,11 @@ fn auditionPcmPlay(
     /// octave's C ("what pressing z would play"); the block bounce
     /// passes C-5, the c5speed identity, so the preview runs 1:1
     it_note: u8,
+    /// unity gain (s104): true ONLY for the bounce — its buffer is an
+    /// already-mixed render, and the voice chain scaling it a second
+    /// time made the preview ~-20 dB quieter than F5 at MV 48. The
+    /// dialogs stay false: a FILE auditions as an instrument would.
+    unity: bool,
 ) void {
     var buf: [128]u8 = undefined;
     const swn = swhy.mapNote(it_note);
@@ -14918,6 +14923,7 @@ fn auditionPcmPlay(
 
     if (aud.bufs[slot]) |old| allocator.free(old); // unreferenced: busy said so
     aud.bufs[slot] = data;
+    p.preview_unity[slot] = unity; // same safety window as the header below
     p.preview_smp[slot] = .{
         .name = "",
         .filename = "",
@@ -14962,7 +14968,7 @@ fn auditionPcmPreview(
         st.setStatus("AUDITION: out of memory");
         return;
     };
-    auditionPcmPlay(allocator, st, aud, jam_hold, p, slot, data, smp.c5speed, smp.channels, label, patedit.pianoNote(st.jam_octave, 0));
+    auditionPcmPlay(allocator, st, aud, jam_hold, p, slot, data, smp.c5speed, smp.channels, label, patedit.pianoNote(st.jam_octave, 0), false);
 }
 
 /// Leaving the dialog releases the audition's gate — a SID pad would
