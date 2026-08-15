@@ -2197,16 +2197,12 @@ fn drawDuskDetail(c: *TextCanvas, st: *const hud.State, ki: usize, w: usize) voi
         return;
     }
 
-    if (ed.face.pending()) |letter| {
-        // a read-only card naming its letter (the XIII.b precedent)
-        const y = DUST_STRIP_Y + 2;
-        const m1 = std.fmt.bufPrint(&buf, "{s} arrives with {s}", .{ ed.face.label(), letter }) catch "";
-        c.putStr(x, y, m1[0..@min(m1.len, w -| x)], theme.text, theme.bg);
-        c.putStr(x, y + 1, "VOICE, TABLES and MOD are whole today", theme.text_dim, theme.bg);
-    } else if (ed.face == .tables) {
+    if (ed.face == .tables) {
         drawDuskTables(c, st, p, w);
     } else if (ed.face == .mod) {
         drawDuskMod(c, st, p, w);
+    } else if (ed.face == .macro) {
+        drawDuskMacro(c, st, p, w);
     } else {
         drawDuskVoice(c, st, p, w);
     }
@@ -2336,6 +2332,16 @@ fn drawDuskVoice(c: *TextCanvas, st: *const hud.State, p: *const duskm.Patch, w:
         const bg = if (on) theme.cursor_bg else theme.bg;
         c.putRepeat(x + 37, y2, 5, ' ', fg, bg);
         c.putStr(x + 37, y2, duskedit.ampSrcLabel(p.amp_src), fg, bg);
+    }
+    // XIV.f (B7) — the glide's re-gate answer: what a Gxx onto a
+    // released tail does to the amp (keep resumes, zero re-articulates).
+    c.putStr(x + 44, y2, "TRIG", theme.text_dim, theme.bg);
+    {
+        const on = focused and duskedit.slotOf(ed.cur).f == .amp_trig;
+        const fg = if (on) theme.cursor_fg else if (p.amp_trig == dflt.amp_trig) theme.value_off else theme.note_col;
+        const bg = if (on) theme.cursor_bg else theme.bg;
+        c.putRepeat(x + 49, y2, 4, ' ', fg, bg);
+        c.putStr(x + 49, y2, duskedit.ampTrigLabel(p.amp_trig), fg, bg);
     }
 
     // XIV.c — row 3: THE FILTER BASE. Cutoff and res dim while no
@@ -2491,11 +2497,26 @@ pub fn duskRowsVisible(h: usize) usize {
 pub fn duskScrollFollow(ed: *duskedit.Editor, p: *const duskm.Patch, st: *const hud.State, h: usize) void {
     duskedit.clamp(ed, p);
     if (ed.face == .mod) return duskModScrollFollow(ed, p, st, h);
+    if (ed.face == .macro) return duskMacScrollFollow(ed, h);
     if (ed.face != .tables or ed.zone != .fields) return;
     const vis = duskRowsVisible(h);
     const i = @intFromEnum(ed.tab);
     if (ed.row < ed.scroll[i]) ed.scroll[i] = ed.row;
     if (ed.row >= ed.scroll[i] + vis) ed.scroll[i] = @intCast(ed.row + 1 - vis);
+}
+
+/// XIV.f — the MACRO stack's viewport (dust's follow one bank over).
+pub fn duskMacScrollFollow(ed: *duskedit.Editor, h: usize) void {
+    if (ed.zone != .fields) return;
+    const vis = macVisible(h);
+    if (vis == 0) return;
+    const at: usize = @as(usize, ed.mac_row) + 1; // the header is line 0
+    var s: usize = ed.mac_scroll;
+    if (at < s) s = at;
+    if (at >= s + vis) s = at + 1 - vis;
+    if (s == 1) s = 0; // take the header when it is one line away
+    if (s + vis > KMAC_LINES) s = KMAC_LINES -| vis;
+    ed.mac_scroll = @intCast(@min(s, 255));
 }
 
 // ------------------------------------------------ THE DUSK MOD FACE (XIV.d)
@@ -2905,6 +2926,128 @@ fn kresFrom(
     }
     if (n == 0) return "the patch";
     return buf[0..n];
+}
+
+// ---------------------------------------------- THE DUSK MACRO FACE (XIV.f)
+//
+// dust's page one bank over: seventeen rows of one grid (VEL, then
+// M01..M10 hex), the five binding columns, the NOW column read off the
+// audio thread, and the two teaching lines. Same geometry — the two
+// faces should read as one page in two banks.
+
+/// header + the seventeen rows
+const KMAC_LINES: usize = 1 + duskedit.MACRO_ROWS;
+
+fn drawDuskMacro(c: *TextCanvas, st: *const hud.State, p: *const duskm.Patch, w: usize) void {
+    var buf: [96]u8 = undefined;
+    const x = DETAIL_X;
+    const ed = &st.dusk_ed;
+    const vis = macVisible(c.h);
+    const scroll: usize = ed.mac_scroll;
+
+    var ln: usize = scroll;
+    while (ln < scroll + vis and ln < KMAC_LINES) : (ln += 1) {
+        const y = DTAB_TOP + (ln - scroll);
+        if (ln == 0) {
+            const hdr = [duskedit.MACRO_COLS][]const u8{ "LABEL", "DESTINATION", "MIN", "MAX", "CRV" };
+            for (hdr, 0..) |t, i| c.putStr(x + MAC_X[i], y, t, theme.table_hdr, theme.bg);
+            if (x + MAC_NOW_X + 4 < w)
+                c.putStr(x + MAC_NOW_X, y, "NOW", theme.table_hdr, theme.bg);
+            continue;
+        }
+        drawDuskMacRow(c, st, p, @intCast(ln - 1), y, w, &buf);
+    }
+    if (scroll > 0) c.putStr(x + 46, DTAB_TOP, "^", theme.text_dim, theme.bg);
+    if (scroll + vis < KMAC_LINES)
+        c.putStr(x + 46, DTAB_TOP + vis - 1, "v", theme.text_dim, theme.bg);
+
+    // ---- the two lines that teach the pair ---------------------------
+    const ty = c.h -| 5;
+    const sel = std.fmt.bufPrint(&buf, "SF{X:0>1} picks the slot   Z00-Z7F sends into it   the selected slot is M{X:0>2}", .{
+        @as(usize, st.dusk_macro_sel) & 0xF,
+        @as(usize, st.dusk_macro_sel) + 1,
+    }) catch "";
+    c.putStr(x, ty, sel[0..@min(sel.len, w -| x)], theme.text_dim, theme.bg);
+    const vel = "the vol column is VELOCITY 0-64 (empty = 64) and lands on the VEL row";
+    c.putStr(x, ty + 1, vel[0..@min(vel.len, w -| x)], theme.text_dim, theme.bg);
+}
+
+fn drawDuskMacRow(
+    c: *TextCanvas,
+    st: *const hud.State,
+    p: *const duskm.Patch,
+    row: u8,
+    y: usize,
+    w: usize,
+    buf: []u8,
+) void {
+    const x = DETAIL_X;
+    const b = duskedit.bindAt(p, row);
+    const live = b.live();
+    // the row's own identity, which is not the label: the label is a
+    // name you choose, `VEL`/`M01` is where the pattern addresses it
+    const tag = if (row == 0)
+        "VEL"
+    else
+        std.fmt.bufPrint(buf[0..4], "M{X:0>2}", .{@as(usize, row)}) catch "M??";
+    c.putStr(x, y, tag, if (live) theme.accent_hot else theme.rownum, theme.bg);
+    const texts = [duskedit.MACRO_COLS][]const u8{
+        if (b.labelTrim().len > 0)
+            b.labelTrim()
+        else if (row == 0) "velocity" else "",
+        if (b.dest == .none) "" else b.dest.label(),
+        if (b.dest == .none) "" else std.fmt.bufPrint(buf[8..20], "{s}{d}", .{
+            @as([]const u8, if (b.min > 0) "+" else ""),
+            b.min,
+        }) catch "?",
+        if (b.dest == .none) "" else std.fmt.bufPrint(buf[20..32], "{s}{d}", .{
+            @as([]const u8, if (b.max > 0) "+" else ""),
+            b.max,
+        }) catch "?",
+        shortBindCurve(b.curve),
+    };
+    for (texts, 0..) |t, i|
+        kmacCell(c, st, row, @intCast(i), x + MAC_X[i], y, MAC_W[i], t, live);
+
+    // THE NOW COLUMN is what the COLUMN is holding this instant, read
+    // off the audio thread — the newest note's velocity and the last
+    // `Zxx` each macro was sent. A macro nobody has sent anything to
+    // shows nothing at all, because that is the difference that decides
+    // whether its range applies (§5.4).
+    if (x + MAC_NOW_X + 4 >= w) return;
+    const now: []const u8 = if (row == 0)
+        std.fmt.bufPrint(buf[32..44], "{d}", .{st.dusk_vel}) catch ""
+    else if (st.dusk_macro[@min(row - 1, duskm.MACROS - 1)]) |v|
+        std.fmt.bufPrint(buf[32..44], "z{X:0>2}", .{v}) catch ""
+    else
+        "";
+    c.putRepeat(x + MAC_NOW_X, y, @min(w -| (x + MAC_NOW_X), 5), ' ', theme.text_dim, theme.bg);
+    c.putStr(x + MAC_NOW_X, y, now, theme.accent_hot, theme.bg);
+}
+
+fn kmacCell(
+    c: *TextCanvas,
+    st: *const hud.State,
+    row: u8,
+    col: u8,
+    dx: usize,
+    y: usize,
+    wid: usize,
+    text: []const u8,
+    hi: bool,
+) void {
+    const ed = &st.dusk_ed;
+    const on = st.ins_focus == .editor and ed.face == .macro and ed.zone == .fields and
+        ed.mac_row == row and ed.mac_col == col;
+    // an unbound macro's cells are grey, not the label's blue (s92)
+    const fg = if (on) theme.bg else if (hi) theme.text else theme.value_off;
+    const bg = if (on) theme.accent_pink else theme.bg;
+    c.putRepeat(dx, y, wid, ' ', fg, bg);
+    if (text.len == 0) {
+        c.put(dx, y, 0x00B7, if (on) fg else theme.dots, bg);
+        return;
+    }
+    c.putStr(dx, y, text[0..@min(text.len, wid)], fg, bg);
 }
 
 fn drawDuskTables(c: *TextCanvas, st: *const hud.State, p: *const duskm.Patch, w: usize) void {

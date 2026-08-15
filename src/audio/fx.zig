@@ -342,6 +342,7 @@ pub const AUTO_NONE: u8 = 0xFF;
 pub const AUTO_CHANNELS: usize = 64; // mirrors itf.MAX_CHANNELS
 pub const AUTO_CHIPS: usize = 4; // mirrors engine.MAX_SIDS
 pub const AUTO_DUST: usize = 4; // mirrors rig.MAX_DUST — DUST's four slots
+pub const AUTO_DUSK: usize = 8; // mirrors rig.MAX_DUSK — DUSK's eight (XIV.f)
 
 pub const Auto = struct {
     /// per IT channel — the strip a PCM column pours into
@@ -356,6 +357,8 @@ pub const Auto = struct {
     /// (A chip needs the sharing rule above because three SD columns
     /// pour into one output; a slot has no such crowd.)
     dust: [AUTO_DUST][N_UNITS]u8 = @splat(@splat(AUTO_NONE)),
+    /// XIV.f — per DUSK SLOT, the same simple answer one bank over.
+    dusk: [AUTO_DUSK][N_UNITS]u8 = @splat(@splat(AUTO_NONE)),
     /// bumped by every write, so a consumer that CACHES gains (the SID
     /// engine does) knows to re-read without polling 16 bytes a span.
     gen: std.atomic.Value(u32) = std.atomic.Value(u32).init(1),
@@ -367,6 +370,7 @@ pub const Auto = struct {
         self.chan = @splat(@splat(AUTO_NONE));
         self.chip = @splat(@splat(AUTO_NONE));
         self.dust = @splat(@splat(AUTO_NONE));
+        self.dusk = @splat(@splat(AUTO_NONE));
         self.any = false;
         _ = self.gen.fetchAdd(1, .release);
     }
@@ -392,6 +396,13 @@ pub const Auto = struct {
         _ = self.gen.fetchAdd(1, .release);
     }
 
+    pub fn setDusk(self: *Auto, slot: usize, u: Unit, val: u8) void {
+        if (slot >= AUTO_DUSK) return;
+        self.dusk[slot][@intFromEnum(u)] = @min(val, SEND_MAX);
+        self.any = true;
+        _ = self.gen.fetchAdd(1, .release);
+    }
+
     /// The amounts a strip actually plays: the grid's where it wrote
     /// one, the console's everywhere else. THE one derivation — the
     /// mixer, the engine and the page all go through it.
@@ -408,6 +419,11 @@ pub const Auto = struct {
     pub fn amountsDust(self: *const Auto, slot: usize, room: [N_UNITS]u8) [N_UNITS]u8 {
         if (slot >= AUTO_DUST) return room;
         return merge(self.dust[slot], room);
+    }
+
+    pub fn amountsDusk(self: *const Auto, slot: usize, room: [N_UNITS]u8) [N_UNITS]u8 {
+        if (slot >= AUTO_DUSK) return room;
+        return merge(self.dusk[slot], room);
     }
 
     fn merge(over: [N_UNITS]u8, room: [N_UNITS]u8) [N_UNITS]u8 {
@@ -438,6 +454,12 @@ pub fn autoDust(a: ?*const Auto, slot: usize, room: [N_UNITS]u8) [N_UNITS]u8 {
     const auto = a orelse return room;
     if (!auto.any) return room;
     return auto.amountsDust(slot, room);
+}
+
+pub fn autoDusk(a: ?*const Auto, slot: usize, room: [N_UNITS]u8) [N_UNITS]u8 {
+    const auto = a orelse return room;
+    if (!auto.any) return room;
+    return auto.amountsDusk(slot, room);
 }
 
 /// A strip's four send amounts as GAINS, with the units that are not

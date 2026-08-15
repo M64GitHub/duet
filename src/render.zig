@@ -552,6 +552,7 @@ pub const Job = struct {
                 // name, dust's wiring one bank over). `--bare` hands
                 // this job a virgin room, which is the bypassed strip.
                 d.wireRoom(&self.room, &self.room_gen);
+                d.wireAuto(&self.auto); // XIV.f: ... and the grid's sends
                 self.dusk_bank = spec.dusk_bank;
                 d.buildSets(&self.dusk_bank, m.samples);
                 for (0..sidrig.MAX_DUSK) |i| {

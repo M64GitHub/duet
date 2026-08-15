@@ -839,6 +839,86 @@ def dusk_poly(path):
     print(f"wrote {path} ({n} bytes)")
 
 
+
+
+def dusk_dialect(path):
+    """XIV.f THE DIALECT: the letter's corpus file — four slots, one
+    dialect fact each, audible in one listen; the patches live in
+    tests/corpus/dusk/dusk-dialect.zon (v10 — a pre-XIV.f build
+    REFUSES it by version, A40's gate, the refusal IS the A/B).
+
+    DUSK1 (K01 SLIDE303): the GLIDE — a mono acid line where `Gxx`
+    bends the sounding note to the cell's note with NO retrigger (the
+    303 slide), a glide chain walking one accumulator — and at row 18
+    a `Gxx` lands ON THE RELEASED TAIL: B7's re-gate, `amp_trig keep`
+    resuming the attack from where the release stands.
+    DUSK2 (K02 MACRO): `SF0` selects M01 (bound 0..1400 at `cutoff` on
+    the MACRO face) and a `Zxx` staircase sweeps the pad open; the
+    value PERSISTS across the next note (channel state) and steps back
+    down under the held note.
+    DUSK3 (K03 VELO): the DEFAULT velocity binding — the vol column at
+    12/28/44/empty is a four-step swell (empty IS full velocity, and
+    full velocity is arithmetically INERT); two vol-only cells then
+    swell a HELD note down and back up.
+    DUSK4 (K04 SPACE): `SDx` holds whole stabs back onto the off-beat,
+    `Exx`/`Fxx` slide the tails in the pattern's own time, and at row
+    16 the strip's own SEND letter (`a40`, M33) pours the column into
+    the DELAY from the grid.
+
+    Play with:  duet tests/corpus/dusk/dusk-dialect.zon
+    """
+    s = Song("xiv.f dusk dialect", speed=6, tempo=125)
+    p = s.pattern(rows=32)
+    DUSK1, DUSK2, DUSK3, DUSK4 = 40, 41, 42, 43  # THE FIXED HOME
+
+    # the 303 line: plain notes retrigger, Gxx bends — the glide at r18
+    # lands on the RELEASED tail (=== at r16) and re-gates it (B7 keep)
+    p.set(0, DUSK1, note="C-2", ins=1)
+    p.set(4, DUSK1, note="D#2", fx="G30")
+    p.set(8, DUSK1, note="C-2")
+    p.set(12, DUSK1, note="G-2", fx="G20")
+    p.set(16, DUSK1, note="===")
+    p.set(18, DUSK1, note="C-3", fx="G40")
+    p.set(24, DUSK1, note="===")
+
+    # the macro staircase: SF0 with the note, then Zxx rows (no notes);
+    # G-2 at r16 proves the value persists; Z20 dials it down held
+    p.set(0, DUSK2, note="C-3", ins=2, fx="SF0")
+    for i, z in enumerate((0x10, 0x28, 0x40, 0x58, 0x70, 0x7F)):
+        p.set(2 + i * 2, DUSK2, fx="Z%02X" % z)
+    p.set(16, DUSK2, note="G-2")
+    p.set(20, DUSK2, fx="Z20")
+    p.set(28, DUSK2, note="===")
+
+    # the velocity ladder (the DEFAULT binding, inert at full), then a
+    # held note swelled by vol-only cells
+    p.set(0, DUSK3, note="A-2", ins=3, vol=12)
+    p.set(4, DUSK3, note="A-2", vol=28)
+    p.set(8, DUSK3, note="A-2", vol=44)
+    p.set(12, DUSK3, note="A-2")
+    p.set(16, DUSK3, note="C-3", vol=56)
+    p.set(20, DUSK3, vol=24)
+    p.set(24, DUSK3, vol=56)
+    p.set(26, DUSK3, note="===")
+
+    # the space column: SDx off-beats, slides on the tails, and the
+    # send letter arming the DELAY from the grid at r16
+    p.set(4, DUSK4, note="E-4", ins=4, fx="SD3")
+    p.set(6, DUSK4, fx="E18")
+    p.set(8, DUSK4, note="B-3", fx="SD3")
+    p.set(10, DUSK4, fx="E10")
+    p.set(12, DUSK4, note="G-4", fx="SD2")
+    p.set(14, DUSK4, fx="F30")
+    p.set(16, DUSK4, fx="a40")
+    p.set(18, DUSK4, note="E-4", fx="SD3")
+    p.set(20, DUSK4, fx="E20")
+    p.set(24, DUSK4, note="===")
+
+    s.orders = [0]
+    n = s.write(path)
+    print(f"wrote {path} ({n} bytes)")
+
+
 def acid_demo(path):
     """THE ACID DEMO (s96, B14's victory lap): a real 303-style line on
     DUSK1, riding a four-on-the-floor kit on the IT side — the duet in
@@ -1834,6 +1914,9 @@ def main():
         return
     if len(sys.argv) == 3 and sys.argv[1] == "dusk-poly":
         dusk_poly(sys.argv[2])
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "dusk-dialect":
+        dusk_dialect(sys.argv[2])
         return
     if len(sys.argv) == 3 and sys.argv[1] == "acid-demo":
         acid_demo(sys.argv[2])

@@ -50,7 +50,11 @@ const duskm = @import("sid/dusk.zig"); // DUSK (XIV) — the K## bank lives here
 /// v9 (s98, XIV.e): a K## patch may carry the VOICE GRID —
 /// `.voices`/`.interval`/`.detune`/`.strum_ms`/`.width`/`.phase` — an
 /// older build would collapse every chord to its root note.
-pub const VERSION = 9;
+/// v10 (s99, XIV.f): a K## patch may carry `.vel` (the vol column's
+/// binding), sparse `.macros` (the sixteen `SFx` slots) and
+/// `.amp_trig` (the glide's re-gate answer) — an older build would
+/// strip the dialect's bindings and render every velocity flat.
+pub const VERSION = 10;
 
 /// The pattern editor's channel hop can be big, but not so big that one
 /// press crosses the whole song — 16 is two full duets' worth of columns.
@@ -194,8 +198,30 @@ const RawDuskPatch = struct {
     strum_ms: u16 = 0,
     width: u8 = duskm.WIDTH_DEFAULT,
     phase: duskm.PhaseMode = .spread,
+    /// v10 (XIV.f): THE DIALECT's bindings. `vel` ABSENT is the binding
+    /// a fresh patch carries (amp, −64..0, inert at full velocity);
+    /// `macros` is sparse — an unbound slot is not written at all; and
+    /// `amp_trig` is B7's glide re-gate answer (absent = keep).
+    vel: ?RawDuskBind = null,
+    macros: ?[]const RawDuskBind = null,
+    amp_trig: duskm.AmpTrig = .keep,
     /// v5 (XIV.b): the tables (+ FILTER since v7). Absent = all empty.
     tables: ?RawDuskTables = null,
+};
+
+/// XIV.f — one DUSK binding on disk (`RawBind` one bank over: DUSK's
+/// own destination enum). Sparse and 1-based; the velocity binding
+/// writes its own field and leaves `idx` alone.
+const RawDuskBind = struct {
+    /// 1-based, M01..M10 (hex) on the MACRO face.
+    idx: u8 = 0,
+    /// null = unnamed (the RawBind rule)
+    label: ?[]const u8 = null,
+    dest: duskm.ModDest = .none,
+    /// where the input's 0 and its top land, in `dest`'s own units
+    min: i16 = 0,
+    max: i16 = 0,
+    curve: duskm.BindCurve = .lin,
 };
 
 /// XIV.d — DUSK's modulation on disk. The LFO and envelope SHAPES are
@@ -346,7 +372,9 @@ const RawMod = struct {
 const RawBind = struct {
     /// 1-based, M01..M16 on the MACRO face.
     idx: u8 = 0,
-    label: []const u8 = "",
+    /// null = unnamed (an empty label writes nothing — the slice-default
+    /// lesson: a zero-length slice field always serializes)
+    label: ?[]const u8 = null,
     dest: dustm.ModDest = .none,
     /// where the input's 0 and its top land, in `dest`'s own units
     min: i16 = 0,
@@ -404,9 +432,11 @@ const RawPatch = struct {
     /// XIII.e — THE DIALECT. `vel` ABSENT is the binding a fresh patch
     /// carries (master volume, −15..0, inert at full velocity), so a
     /// file that never touched it says nothing and reads back the same;
-    /// `macros` is sparse, and an unbound slot is not written at all.
+    /// `macros` is sparse, and an unbound slot is not written at all
+    /// (null, not an empty list — a zero-length slice field always
+    /// serializes, the XIV.f discovery; optional is the omission).
     vel: ?RawBind = null,
-    macros: []const RawBind = &.{},
+    macros: ?[]const RawBind = null,
 };
 
 /// One fader / one EQ, as the file spells them. `on` is the BYPASS
@@ -1328,6 +1358,15 @@ fn buildDuskBank(raw: *const Raw, a: std.mem.Allocator) Error![]const duskm.Patc
         // everything else here: a hand-written `.zon` can say anything
         p.amp_src = rp.amp_src;
         if (rp.mod) |md| loadDuskMod(md, p);
+        // v10 (XIV.f) — the dialect's bindings. Absent `vel` keeps the
+        // default (inert at full — a file that never touched it says
+        // nothing and reads back the same); the macros are sparse.
+        p.amp_trig = rp.amp_trig;
+        if (rp.vel) |rb| p.vel = loadDuskBind(rb);
+        for (rp.macros orelse &.{}) |rb| {
+            if (rb.idx < 1 or rb.idx > duskm.MACROS) continue;
+            p.macros[@as(usize, rb.idx) - 1] = loadDuskBind(rb);
+        }
         // v9 (XIV.e) — the voice grid, load-clamped onto the editor's
         // own rails (a hand-written `.zon` can say anything)
         p.voices = @intCast(std.math.clamp(
@@ -1409,6 +1448,30 @@ fn loadDuskMod(md: RawDuskMod, p: *duskm.Patch) void {
             .curve = rr.curve,
         };
     }
+}
+
+/// XIV.f — one DUSK binding out (dust's `outBind` one bank over).
+/// BY POINTER: `labelTrim` returns a slice INTO the binding (the
+/// GOTCHAS round-trip lesson — a by-value copy dies at the return).
+fn outDuskBind(b: *const duskm.Bind, idx: u8) RawDuskBind {
+    return .{
+        .idx = idx,
+        .label = if (b.labelTrim().len == 0) null else b.labelTrim(),
+        .dest = b.dest,
+        .min = b.min,
+        .max = b.max,
+        .curve = b.curve,
+    };
+}
+
+/// ... and back in, clamped onto its destination's own rail.
+fn loadDuskBind(rb: RawDuskBind) duskm.Bind {
+    var b = duskm.Bind{ .dest = rb.dest, .curve = rb.curve };
+    b.setLabel(rb.label orelse "");
+    const max = rb.dest.amountMax();
+    b.min = @intCast(std.math.clamp(@as(i32, rb.min), -max, max));
+    b.max = @intCast(std.math.clamp(@as(i32, rb.max), -max, max));
+    return b;
 }
 
 /// One DUSK table off the file (XIV.b): the clock, then as many steps
@@ -1526,7 +1589,7 @@ fn buildDustBank(raw: *const Raw, a: std.mem.Allocator) Error![]const dustm.Patc
         // the patch was born with (a file says nothing about what it
         // never touched); the macros are sparse and 1-based.
         if (rp.vel) |rb| p.vel = loadBind(rb);
-        for (rp.macros) |rb| {
+        for (rp.macros orelse &.{}) |rb| {
             if (rb.idx < 1 or rb.idx > dustm.MACROS) continue;
             p.macros[@as(usize, rb.idx) - 1] = loadBind(rb);
         }
@@ -1591,7 +1654,7 @@ fn loadMod(md: RawMod, p: *dustm.Patch) void {
 fn outBind(b: *const dustm.Bind, idx: u8) RawBind {
     return .{
         .idx = idx,
-        .label = b.labelTrim(),
+        .label = if (b.labelTrim().len == 0) null else b.labelTrim(),
         .dest = b.dest,
         .min = b.min,
         .max = b.max,
@@ -1602,7 +1665,7 @@ fn outBind(b: *const dustm.Bind, idx: u8) RawBind {
 /// XIII.e — one binding in, clamped onto its destination's own rail.
 fn loadBind(rb: RawBind) dustm.Bind {
     var b = dustm.Bind{ .dest = rb.dest, .curve = rb.curve };
-    b.setLabel(rb.label);
+    b.setLabel(rb.label orelse "");
     const max = rb.dest.amountMax();
     b.min = @intCast(std.math.clamp(@as(i32, rb.min), -max, max));
     b.max = @intCast(std.math.clamp(@as(i32, rb.max), -max, max));
@@ -2242,7 +2305,7 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
                 null
             else
                 outBind(&p.vel, 0),
-            .macros = dmac[n_patch][0..nm],
+            .macros = if (nm == 0) null else dmac[n_patch][0..nm],
         };
         n_patch += 1;
     }
@@ -2263,6 +2326,8 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
     var klfos: [duskm.PATCHES][duskm.LFOS]RawLfo = undefined;
     var kenvs: [duskm.PATCHES][duskm.MOD_ENVS]RawModEnv = undefined;
     var krts: [duskm.PATCHES][duskm.MOD_ROUTES]RawDuskRoute = undefined;
+    // v10 (XIV.f) — the sixteen `SFx` bindings, sparse like the routes
+    var kmac: [duskm.PATCHES][duskm.MACROS]RawDuskBind = undefined;
     for (spec.dusk_bank, 0..) |*p, i| {
         if (i >= duskm.PATCHES or p.isBlank()) continue;
         var nl: usize = 0;
@@ -2309,6 +2374,13 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
             };
             nr += 1;
         }
+        // v10 (XIV.f) — the sixteen, sparse: an unbound slot is an absence
+        var nm: usize = 0;
+        for (&p.macros, 0..) |*b, k| {
+            if (std.meta.eql(b.*, duskm.Bind{})) continue;
+            kmac[n_kpatch][nm] = outDuskBind(b, @intCast(k + 1));
+            nm += 1;
+        }
         kpatches[n_kpatch] = .{
             .idx = @intCast(i + 1),
             .engine = p.engine,
@@ -2333,6 +2405,13 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
             .strum_ms = p.strum_ms,
             .width = p.width,
             .phase = p.phase,
+            // v10 (XIV.f) — the dialect's bindings, only what a hand moved
+            .vel = if (std.meta.eql(p.vel, duskm.defaultVelBind()))
+                null
+            else
+                outDuskBind(&p.vel, 0),
+            .macros = if (nm == 0) null else kmac[n_kpatch][0..nm],
+            .amp_trig = p.amp_trig,
             // v7 (XIV.c) — the filter base, only when a hand moved it
             .filter = if (std.meta.eql(p.filter, duskm.FilterBase{})) null else .{
                 .cutoff = p.filter.cutoff,
@@ -3158,7 +3237,7 @@ test "project: the DUSK tables and alias round-trip, and virgin tables write not
     const written = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
     defer gpa.free(written);
     // the virgin patch stays quiet about what nobody wrote
-    try std.testing.expect(std.mem.indexOf(u8, written, ".version = 9") != null);
+    try std.testing.expect(std.mem.indexOf(u8, written, ".version = 10") != null);
     try std.testing.expect(std.mem.indexOf(u8, written, "PLAIN") != null);
     const plain_at = std.mem.indexOf(u8, written, "PLAIN").?;
     const swept_at = std.mem.indexOf(u8, written, "SWEPT").?;
@@ -3409,6 +3488,78 @@ test "project: the DUSK voice grid round-trips (v9), a one-voice patch writes no
     try std.testing.expectEqual(-duskm.CHORD_MAX, q.dusk_bank[0].interval[1]);
     try std.testing.expectEqual(duskm.STRUM_MAX_MS, q.dusk_bank[0].strum_ms);
     try std.testing.expectEqual(duskm.WIDTH_MAX, q.dusk_bank[0].width);
+}
+
+// XIV.f — THE DIALECT's bindings on disk: the untouched velocity
+// binding and unbound macros write NOTHING, a dialed set round-trips
+// to the byte, and a hand-written range lands clamped on its
+// destination's rail.
+test "project: the DUSK dialect bindings round-trip (v10), untouched ones write none" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try tmp.dir.realpath(".", &buf);
+    var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+    var p2buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path1 = try std.fmt.bufPrint(&pbuf, "{s}/kd.zon", .{dir});
+    const path2 = try std.fmt.bufPrint(&p2buf, "{s}/kd2.zon", .{dir});
+
+    var rig = sidrig.Rig.init();
+    try rig.setDusk(0, true);
+    var bank: [duskm.PATCHES]duskm.Patch = @splat(duskm.defaultPatch());
+    // K01: a name only — no `.vel`, no `.macros`, no `.amp_trig` line
+    bank[0].setName("QUIET");
+    // K02: the dialect dialed — a re-pointed velocity, two macros, zero trig
+    bank[1].setName("SPEAKS");
+    bank[1].vel = .{ .dest = .cutoff, .min = -600, .max = 0 };
+    bank[1].macros[0] = .{ .dest = .morph, .min = 0, .max = 100 };
+    bank[1].macros[0].setLabel("SWEEP");
+    bank[1].macros[15] = .{ .dest = .drive, .min = 16, .max = 200, .curve = .exp };
+    bank[1].amp_trig = .zero;
+
+    try save(gpa, path1, .{ .name = "kd", .it = "kd.it", .rig = rig, .dusk_bank = &bank });
+    const written = try std.fs.cwd().readFileAlloc(gpa, path1, 1 << 20);
+    defer gpa.free(written);
+    const quiet_at = std.mem.indexOf(u8, written, "QUIET").?;
+    const speaks_at = std.mem.indexOf(u8, written, "SPEAKS").?;
+    try std.testing.expect(std.mem.indexOf(u8, written[quiet_at..speaks_at], ".vel") == null);
+    try std.testing.expect(std.mem.indexOf(u8, written[quiet_at..speaks_at], ".macros") == null);
+    try std.testing.expect(std.mem.indexOf(u8, written[quiet_at..speaks_at], ".amp_trig") == null);
+    // enums travel BY NAME (A21): the file is readable prose
+    try std.testing.expect(std.mem.indexOf(u8, written[speaks_at..], ".dest = .cutoff") != null);
+    try std.testing.expect(std.mem.indexOf(u8, written[speaks_at..], "SWEEP") != null);
+    try std.testing.expect(std.mem.indexOf(u8, written[speaks_at..], ".amp_trig = .zero") != null);
+
+    var p = try load(gpa, path1);
+    defer p.deinit();
+    try std.testing.expect(std.meta.eql(p.dusk_bank[0].vel, duskm.defaultVelBind()));
+    const got = &p.dusk_bank[1];
+    try std.testing.expectEqual(duskm.ModDest.cutoff, got.vel.dest);
+    try std.testing.expectEqual(@as(i16, -600), got.vel.min);
+    try std.testing.expectEqualStrings("SWEEP", got.macros[0].labelTrim());
+    try std.testing.expectEqual(duskm.ModDest.drive, got.macros[15].dest);
+    try std.testing.expectEqual(duskm.BindCurve.exp, got.macros[15].curve);
+    try std.testing.expectEqual(duskm.AmpTrig.zero, got.amp_trig);
+    // save -> load -> save is byte-identical
+    try save(gpa, path2, .{ .name = "kd", .it = "kd.it", .rig = p.rig, .dusk_bank = p.dusk_bank });
+    const w2 = try std.fs.cwd().readFileAlloc(gpa, path2, 1 << 20);
+    defer gpa.free(w2);
+    try std.testing.expectEqualStrings(written, w2);
+
+    // a hand-written range lands clamped on its destination's rail
+    try std.fs.cwd().writeFile(.{
+        .sub_path = path1,
+        .data = ".{ .it = \"kd.it\", .dusk = .{ .slots = .{ .{ .slot = 1 } }, .patches = .{ " ++
+            ".{ .idx = 1, .vel = .{ .dest = .pitch, .min = -30000, .max = 30000 }, " ++
+            ".macros = .{ .{ .idx = 99, .dest = .amp, .max = 64 } } } } } }",
+    });
+    var q = try load(gpa, path1);
+    defer q.deinit();
+    try std.testing.expectEqual(@as(i16, -9600), q.dusk_bank[0].vel.min);
+    try std.testing.expectEqual(@as(i16, 9600), q.dusk_bank[0].vel.max);
+    // idx 99 is out of the sixteen: dropped, not wrapped
+    for (q.dusk_bank[0].macros) |b| try std.testing.expect(b.dest == .none);
 }
 
 // XIII.b — THE BANK. The same three laws one level down: a bank of
@@ -3949,13 +4100,13 @@ test "project: XIII.f — a too-new file refuses BY VERSION, whatever vocabulary
     // when VERSION moves, or this test rots into testing nothing)
     try std.testing.expectError(error.ProjectVersionTooNew, parseInline(gpa,
         \\.{
-        \\    .version = 10,
+        \\    .version = 11,
         \\    .it = "x.it",
         \\    .dust = .{ .patches = .{.{ .idx = 1, .amp_src = .env_from_the_future }} },
         \\}
     ));
     try std.testing.expect(std.mem.indexOf(u8, loadNote(), "newer DUET") != null);
-    try std.testing.expect(std.mem.indexOf(u8, loadNote(), "v10") != null);
+    try std.testing.expect(std.mem.indexOf(u8, loadNote(), "v11") != null);
 
     // vocabulary alone — the file that slips through without a bump —
     // still refuses, and the note NAMES the literal: never a shrug

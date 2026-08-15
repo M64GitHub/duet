@@ -838,7 +838,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             page_set = true;
             i += 1;
         } else if (std.mem.eql(u8, a, "--fx-list")) {
-            if (i + 1 >= args.len) return usageError("--fx-list <letters|s|vol|duet|sw|swnote|swins|swvib|modsrc|moddst|dust|dusts|dusksrc|duskdst>");
+            if (i + 1 >= args.len) return usageError("--fx-list <letters|s|vol|duet|sw|swnote|swins|swvib|modsrc|moddst|dust|dusts|dusksrc|duskdst|dusk|dusks>");
             const fl = args[i + 1];
             start_fx = if (std.mem.eql(u8, fl, "letters"))
                 .it_fx
@@ -876,8 +876,14 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 .dusk_src
             else if (std.mem.eql(u8, fl, "duskdst"))
                 .dusk_dst
+            // XIV.f — the DUSK column's own vocabulary, over the grid
+            // like every other cell list.
+            else if (std.mem.eql(u8, fl, "dusk"))
+                .dusk_fx
+            else if (std.mem.eql(u8, fl, "dusks"))
+                .dusk_sxx
             else
-                return usageError("--fx-list <letters|s|vol|duet|sw|swnote|swins|swvib|modsrc|moddst|dust|dusts|dusksrc|duskdst>");
+                return usageError("--fx-list <letters|s|vol|duet|sw|swnote|swins|swvib|modsrc|moddst|dust|dusts|dusksrc|duskdst|dusk|dusks>");
             start_page = if (fxpick.isEnumList(start_fx.?))
                 .instruments // the synths' lists open over the patch editors
             else
@@ -2802,6 +2808,8 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\  --fx-list <l>        boot with THE FX PICKER up (implies --page fx):
         \\                       letters|s|vol (IT) - sw|swnote|swins|swvib (SW)
         \\                       duet (DUET's own four sends, a-d)
+        \\                       dust|dusts (the SYN column's own vocabulary)
+        \\                       dusk|dusks (the DUSK column's - XIV.f)
         \\                       modsrc|moddst (DUST's mod matrix, over the D##)
         \\                       dusksrc|duskdst (DUSK's, over the K##)
         \\  --import-src <m>     boot with THE IMPORT's picker up over that
@@ -9636,6 +9644,29 @@ fn duskApply(sess: *Session, st: *hud.State, out: *const duskm.Patch, what: dusk
             st.dirty = true;
             return false;
         },
+        // XIV.f — one whole BINDING, dust's shape: velocity's is row 0
+        // and the sixteen macro slots follow it. LIVE: the resolver
+        // reads the bank at span heads.
+        .bind => |i| {
+            if (i >= duskedit.MACRO_ROWS) return false;
+            const lb = duskedit.bindOf(live, i);
+            const ob = duskedit.bindAt(out, i);
+            const b = std.mem.asBytes(lb);
+            @memcpy(before_buf[0..b.len], b);
+            const a = std.mem.asBytes(ob);
+            @memcpy(after_buf[0..a.len], a);
+            sess.undo.push(
+                sc,
+                .{ .du_bind = i },
+                .{ .blob = before_buf[0..b.len] },
+                .{ .blob = after_buf[0..a.len] },
+                undoRun(st),
+            );
+            lb.* = ob.*;
+            sess.dirty = true;
+            st.dirty = true;
+            return false;
+        },
     }
 }
 
@@ -12056,6 +12087,21 @@ fn applyUndoRecord(
                     st.dusk_ed.zone = .fields;
                     st.dusk_ed.mod_row = duskedit.modRowOf(.route, i);
                 },
+                // XIV.f — a binding, restored whole, the cursor walking
+                // to the row that moved (dust's arm one bank over).
+                .du_bind => |i| {
+                    const bytes = switch (v) {
+                        .blob => |b| b,
+                        else => return,
+                    };
+                    if (i >= duskedit.MACRO_ROWS) return;
+                    const dst = std.mem.asBytes(duskedit.bindOf(patch, i));
+                    if (bytes.len != dst.len) return;
+                    @memcpy(dst, bytes);
+                    st.dusk_ed.face = .macro;
+                    st.dusk_ed.zone = .fields;
+                    st.dusk_ed.mac_row = i;
+                },
                 else => return,
             }
             st.dirty = true;
@@ -12689,18 +12735,35 @@ fn openFxPicker(sess: *Session, st: *hud.State) bool {
         fxPickShow(st, kind, fxpick.itCur(kind, cell));
         return true;
     }
-    // XIV.e — a DUSK column CONSUMES the picker key with the reason
-    // (the s82 law: a key that falls through lands somewhere, and
-    // before this branch it landed in the SWM list's namespace). The
-    // FX dialect itself is THE DIALECT letter's; today the honest
-    // answer is what the columns already speak.
+    // XIV.f — THE DUSK COLUMN'S OWN DOOR (it consumed with a promise
+    // since letter e; the dialect letter keeps it). IT-letter shaped,
+    // so it walks the IT road with its own short lists — and the open
+    // road is the one place that knows the slot's patch, so §8's
+    // ruling lands HERE: the glide row DIMS on a poly patch.
     if (col_kind == .dusk) {
-        st.setStatus(switch (field) {
-            .vol => "a DUSK cell's volume IS velocity, 0-64 - route velocity in the K##'s MOD matrix (the accent)",
-            .ins => "a DUSK ins is a PATCH ADDRESS (K01-K20) - the patch is where its knobs live",
-            .note => "the DUSK note column plays notes - one cell is a whole CHORD when the patch's VOICES say so",
-            else => "a DUSK FX dialect (glide, sends) is still to come - notes, K## and velocity are the columns that play",
-        });
+        const cell = itCellAt(sess, st, tgt.cell.row);
+        const kind = fxpick.duskKind(field, cell) orelse {
+            st.setStatus(switch (field) {
+                .vol => "a DUSK cell's volume IS velocity, 0-64 - the VEL binding on the MACRO face ranges it",
+                .ins => "a DUSK ins is a PATCH ADDRESS (K01-K20) - the patch is where its knobs live",
+                else => "the DUSK note column plays notes - one cell is a whole CHORD when the patch's VOICES say so",
+            });
+            return true;
+        };
+        fxPickShow(st, kind, fxpick.itCur(kind, cell));
+        // the patch the CELL would play: its own ins byte, else the
+        // slot's current — the honest read for the dim
+        const slot = @as(usize, st.cursor_chan) -| sidrig.DUSK_BASE;
+        const ki: usize = if (cell.ins != 0 and cell.ins <= duskm.PATCHES)
+            cell.ins - 1
+        else if (slot < sidrig.MAX_DUSK)
+            @min(sess.rig.dusk[slot].patch, duskm.PATCHES - 1)
+        else
+            0;
+        if (sess.dusk_bank[ki].voices > 1) {
+            st.fxpick.dim_code = duskm.FX_G;
+            st.fxpick.dim_reason = "the glide is MONO-ONLY - this K## is a CHORD: Gxx retrigs";
+        }
         return true;
     }
     const pick: fxpick.Kind = switch (field) {
@@ -12757,6 +12820,10 @@ fn itCellAt(sess: *const Session, st: *const hud.State, row: usize) itf.Cell {
 fn fxPickShow(st: *hud.State, kind: fxpick.Kind, cur: u8) void {
     st.fxpick.kind = kind;
     st.fxpick.back = null; // a fresh open has nowhere to go back to
+    // XIV.f: the dim is the OPEN road's fact — it re-decides per open
+    // (the drill saves and restores it around this call)
+    st.fxpick.dim_code = null;
+    st.fxpick.dim_reason = "";
     fxpick.preselect(&st.fxpick, cur);
     st.fxpick.scroll = st.fxpick.sel -| (FX_VIS / 2);
     st.fx_popup = true;
@@ -12786,7 +12853,13 @@ fn fxPickDrill(sess: *Session, st: *hud.State, sub: fxpick.Kind) void {
         };
         break :blk fxpick.itCur(sub, cell);
     } else fxPickCur(sess, st, tgt, sub);
+    // the dim survives the walk down and back (it belongs to the open,
+    // and the sub-lists' codes cannot collide with it)
+    const dim_code = st.fxpick.dim_code;
+    const dim_reason = st.fxpick.dim_reason;
     fxPickShow(st, sub, cur);
+    st.fxpick.dim_code = dim_code;
+    st.fxpick.dim_reason = dim_reason;
     st.fxpick.back = from;
     st.fxpick.back_sel = from_sel;
 }
@@ -12933,10 +13006,11 @@ fn fxPickCommit(
                     fxedit.SEND_DEFAULT;
                 cell.fx = fx.sendFxByte(if (t.kind == .sd) .sd else .it, unit);
                 cell.fxparam = fx.sendParam(unit, amt);
-            } else if ((t.kind == .it or t.kind == .syn) and !st.fxpick.kind.isIns()) {
+            } else if ((t.kind == .it or t.kind == .syn or t.kind == .dusk) and !st.fxpick.kind.isIns()) {
                 // THE IT DIALECT — the reducer owns the byte rules, and
                 // XIII.e's SYN lists are the same shape (IT letters, a
                 // parameter in its own byte), so they take this road too
+                // — XIV.f: and DUSK's, the fourth speaker of it
                 cell = fxpick.applyIt(st.fxpick.kind, cell, e);
             } else {
                 byte = fxpick.applySw(fxPickCur(sess, st, tgt, st.fxpick.kind), e);
@@ -13644,6 +13718,7 @@ fn wireDusk(allocator: std.mem.Allocator, sess: *Session) !void {
     // and never again (wireDust's contract, one bank over); the mask
     // composer publishes the strip glances over it.
     rack.wireRoom(&sess.room, &sess.room_gen);
+    rack.wireAuto(&sess.auto); // XIV.f: ... and the grid's own sends
     // the frames: every K## resolved against the LIVE sample bank, on
     // the one road where the swap is safe. A session with no module
     // still gets the built-in table (sample $00 needs no bank).
@@ -15677,6 +15752,9 @@ fn syncDuskToState(st: *hud.State, sess: *const Session) void {
     st.dusk_scan = @splat(null);
     st.dusk_res = @splat(.{});
     st.dusk_res_live = false;
+    st.dusk_vel = duskm.VEL_MAX;
+    st.dusk_macro_sel = 0;
+    st.dusk_macro = @splat(null);
     const rack = sess.dusk orelse return;
     const slot = st.dusk_slot;
     if (slot >= sidrig.MAX_DUSK or !rack.on[slot]) return;
@@ -15695,6 +15773,11 @@ fn syncDuskToState(st: *hud.State, sess: *const Session) void {
         st.dusk_res[i] = rack.slots[slot].resRow(rr);
     }
     st.dusk_res_live = rack.slots[slot].resLive();
+    // XIV.f — and what the COLUMN is holding, for the MACRO face's NOW
+    // column (dust's poll one bank over)
+    st.dusk_vel = rack.slots[slot].dialVel();
+    st.dusk_macro_sel = rack.slots[slot].dialSel();
+    for (0..duskm.MACROS) |i| st.dusk_macro[i] = rack.slots[slot].dialMacro(i);
     // FOLLOW (off by default): the cursor's own column rides the
     // newest note's playhead
     if (st.dusk_ed.follow and st.dusk_ed.face == .tables) {

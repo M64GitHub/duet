@@ -54,6 +54,24 @@
 //! consumer) scans per instance like the other two; its steps hold
 //! per field (`set_*`), and while it stays silent the three base
 //! knobs are LIVE per span, the morph knob's own road.
+//!
+//! XIV.f — THE DIALECT (DESIGN-DUSK §12's f letter; XIII.e one bank
+//! over). The fx column carries THE FOUR GESTURES A ROUTE CANNOT MAKE
+//! (`Gxx`/`Exx`/`Fxx`/`SDx`) plus IT's macro pair (`SFx` selects,
+//! `Zxx` sends), and the vol column's VELOCITY lands on a default
+//! binding at `amp` that is arithmetically INERT at full — a file with
+//! no vol column renders as it always did. The instance pool bends the
+//! DUST shapes where a note is an instance: the pattern's pitch layer
+//! (`fx_cents`) lives PER INSTANCE so a released tail keeps the bend
+//! it had while the new note starts unbent; the slide letters drive
+//! the NEWEST LIVE instance (the column's foreground note, IT's own
+//! model); and `Gxx` CONTINUES that instance — no retrigger, no table
+//! restart — which is where B7's `amp_trig` finally switches
+//! something: a glide onto a RELEASED tail re-gates it, attacking from
+//! where the release stands (`keep`, the 6581's own re-gate behaviour)
+//! or from silence (`zero`). THE GLIDE IS MONO-ONLY (§8's ruling): a
+//! poly instance retriggers as a plain chord and the FX picker dims
+//! the letter — the honest answer, said before the cell is typed.
 
 const std = @import("std");
 const rig = @import("rig.zig");
@@ -441,9 +459,9 @@ pub const CTRL_HZ: f64 = 1000.0;
 
 /// WHERE A ROUTE READS FROM — DUSK's own list. Every source lands in
 /// −1..+1; the unipolar ones only ever produce 0..+1 (that is what the
-/// `bipolar` route curve re-centres). `chan_fx` joins at XIV.f with
-/// the dialect (ZON serialises enums BY NAME — appending costs
-/// nothing, the A21 lesson).
+/// `bipolar` route curve re-centres). `chan_fx` joined at XIV.f with
+/// the dialect, APPENDED (ZON serialises enums BY NAME — appending
+/// costs nothing, the A21 lesson).
 pub const ModSource = enum(u5) {
     lfo_a,
     lfo_b,
@@ -469,6 +487,10 @@ pub const ModSource = enum(u5) {
     /// one number drawn per note instance, seeded (§3) — a render is
     /// still a pure function of the file
     rand_per_note,
+    /// XIV.f — the last `Zxx` this column sent, 0..1, whichever macro
+    /// slot `SFx` has selected. SLOT state (the scope split §8: the
+    /// column is the slot's), read by every instance alike.
+    chan_fx,
 
     pub fn label(self: ModSource) []const u8 {
         return switch (self) {
@@ -484,13 +506,14 @@ pub const ModSource = enum(u5) {
             .note => "note",
             .velocity => "velocity",
             .rand_per_note => "random",
+            .chan_fx => "chan_fx",
         };
     }
 
     /// Does it only ever swing one way? (`bipolar` re-centres these.)
     pub fn unipolar(self: ModSource) bool {
         return switch (self) {
-            .env_a, .env_b, .env_c, .env_d, .morph_pos, .velocity => true,
+            .env_a, .env_b, .env_c, .env_d, .morph_pos, .velocity, .chan_fx => true,
             else => false,
         };
     }
@@ -514,6 +537,7 @@ pub const ModSource = enum(u5) {
             .note => "the played note, centred on C-5: +1 is four octaves up - key-tracking",
             .velocity => "the vol column, 0-64 as 0-1: an empty cell is full velocity - route at drive for the 303 accent",
             .rand_per_note => "one number per note, seeded - the same file renders the same",
+            .chan_fx => "the last Zxx this column sent, 0-1 - the macro SFx selected",
         };
     }
 };
@@ -898,6 +922,20 @@ pub const Patch = struct {
     /// = all at 0, the coherent punch.
     phase: PhaseMode = .spread,
 
+    // XIV.f — THE DIALECT's patch-side half. APPENDED (the undo-ordinal
+    // law): the vol column's binding (inert at full velocity — the
+    // default moves no byte), the sixteen `SFx` slots (born addressing
+    // nothing), and B7's glide re-gate answer.
+    /// what a vol cell moves, and how far — `defaultVelBind()`
+    vel: Bind = defaultVelBind(),
+    /// THE SIXTEEN `SFx` SLOTS. Born addressing nothing at all — a
+    /// macro is what you bind, and an unbound one is not a knob that
+    /// lies, it is a slot on the shelf.
+    macros: [MACROS]Bind = @splat(.{}),
+    /// B7 — what a `Gxx` that CONTINUES a released instance does to
+    /// the amp: attack from where the release stands, or from silence.
+    amp_trig: AmpTrig = .keep,
+
     pub fn nameTrim(self: *const Patch) []const u8 {
         var end: usize = NAME_LEN;
         while (end > 0 and (self.name[end - 1] == ' ' or self.name[end - 1] == 0)) end -= 1;
@@ -1155,15 +1193,120 @@ pub const NOTE_FADE: u8 = 253; // ~~~
 pub const NOTE_CUT: u8 = 254; // ^^^
 pub const NOTE_OFF: u8 = 255; // ===
 
+// ---------------------------------------------------- the dialect (XIV.f)
+//
+// XIII.e's vocabulary, one bank over: the macro pair plus THE FOUR
+// GESTURES A ROUTE CANNOT MAKE (m64's s87 test — a glide needs the
+// note before it AND after it, a slide runs in the pattern's own time,
+// a delay moves the note off its row; vibrato is an LFO and DUSK has
+// four). The letters, the S sub-commands and the rails are IMPORTED
+// from the frozen engine — they are the same commands, spelled the
+// same way, and two spellings of one dialect would drift.
+
+pub const PitchFx = dust.PitchFx;
+pub const FX_E = dust.FX_E;
+pub const FX_F = dust.FX_F;
+pub const FX_G = dust.FX_G;
+pub const FX_S = dust.FX_S;
+pub const FX_Z = dust.FX_Z;
+pub const S_DELAY = dust.S_DELAY;
+pub const S_MACRO = dust.S_MACRO;
+pub const FX_CENTS_MAX = dust.FX_CENTS_MAX;
+pub const MACROS = dust.MACROS;
+pub const BIND_LABEL = dust.BIND_LABEL;
+pub const MACRO_MAX = dust.MACRO_MAX;
+pub const NOT_SENT = dust.NOT_SENT;
+pub const BindCurve = dust.BindCurve;
+/// B7, landed with the glide it waited for: what a note that CONTINUES
+/// an instance (a `Gxx` onto a released tail) does to the amp — attack
+/// from where the release stands (`keep`, the chip's own re-gate
+/// behaviour) or from silence (`zero`). A PLAIN note-on never reads it:
+/// a new note is a NEW instance attacking from zero while the old one
+/// tails out.
+pub const AmpTrig = dust.AmpTrig;
+
+/// XIV.f — A BINDING (dust's `Bind`, DUSK's own `ModDest`): one
+/// incoming 0..1 value scaled into a range of the destination's own
+/// units. The sixteen `SFx` macro slots are these, and so is VELOCITY —
+/// the same sentence with different inputs. It is a ROUTE by another
+/// name: the output lands in the same per-instance `Mods` sum, so the
+/// layering law holds without an exception. THE PER-SLOT RANGES ARE
+/// THE POINT (§5.4 one bank over): a full-span cutoff sweep is almost
+/// never musical, so a macro says where its 0 and its 127 land and the
+/// pattern only says how far between them it is.
+pub const Bind = struct {
+    /// What it is called on the MACRO face and in a receipt. The
+    /// velocity binding leaves this empty — it has one name and the
+    /// face prints it.
+    label: [BIND_LABEL]u8 = @splat(0),
+    dest: ModDest = .none,
+    /// Where the input's 0 and its top land, in `dest`'s own units.
+    /// Either sign, either order — a macro that runs DOWNWARD is `min`
+    /// above `max`, and nothing else changes.
+    min: i16 = 0,
+    max: i16 = 0,
+    curve: BindCurve = .lin,
+
+    /// A binding that addresses nothing, or whose range is a single
+    /// point at zero, contributes nothing and costs nothing.
+    pub fn live(self: *const Bind) bool {
+        return self.dest != .none and (self.min != 0 or self.max != 0);
+    }
+
+    /// The offset this binding contributes for an input of `t` (0..1).
+    /// At `t == 1` the answer is exactly `max`, which is what lets the
+    /// default velocity binding (−64..0) be arithmetically INERT on a
+    /// full-velocity note: the file renders as though it were not there.
+    pub fn value(self: *const Bind, input: f32) f32 {
+        const k = std.math.clamp(input, 0.0, 1.0);
+        const bent = switch (self.curve) {
+            .lin => k,
+            .exp => k * k,
+            .log => @sqrt(k),
+        };
+        const lo: f32 = @floatFromInt(self.min);
+        const hi: f32 = @floatFromInt(self.max);
+        return lo + (hi - lo) * bent;
+    }
+
+    pub fn labelTrim(self: *const Bind) []const u8 {
+        var n: usize = 0;
+        while (n < self.label.len and self.label[n] != 0) n += 1;
+        return self.label[0..n];
+    }
+
+    pub fn setLabel(self: *Bind, s: []const u8) void {
+        self.label = @splat(0);
+        const n = @min(s.len, self.label.len);
+        @memcpy(self.label[0..n], s[0..n]);
+    }
+};
+
+/// THE VELOCITY BINDING as a fresh patch carries it: the patch's own
+/// level, spanning the whole of it (−64..0 on a base of 64 — velocity 0
+/// is silence, velocity 64 unity, and the vol column's 0..64 maps
+/// one-for-one with nothing to convert). DUST learned this the loud way
+/// (XIII.e+: the chip's 4-bit volume clicked under every note); DUSK is
+/// born on the smooth road — `amp` is software, 64 steps, ramped.
+/// Full velocity offsets by EXACTLY ZERO, which is what keeps a file
+/// with no vol column rendering as it always did.
+pub fn defaultVelBind() Bind {
+    return .{ .dest = .amp, .min = -@as(i16, AMP_MAX), .max = 0 };
+}
+
 /// One DUSK cell, as the synth reads it — the player converts from the
-/// IT cell (this module stays pure, no `itf` import). Letter a reads
-/// note and ins; vel/fx/param are carried so XIV.f can land without
-/// reshaping the player's hand-over.
+/// IT cell (this module stays pure, no `itf` import). All five fields
+/// read since XIV.f: the note and the K## address (letter a), the vol
+/// column as VELOCITY and the fx column in DUSK's own short vocabulary
+/// (the dialect above).
 pub const Cell = struct {
     note: u8 = 0,
     /// the PATCH ADDRESS, K01..K20 as $01..$20; 0 = keep the current
     ins: u8 = 0,
+    /// null = the cell had no volume at all, which IS full velocity
     vel: ?u8 = null,
+    /// IT's own letter numbering, 1 = A: the DUSK vocabulary spells its
+    /// commands with the letters IT spells the same ideas with.
     fx: u8 = 0,
     param: u8 = 0,
 };
@@ -1326,6 +1469,12 @@ pub const Inst = struct {
     gl_ratio: f64 = 1.0,
     gl_to: f64 = 0,
     gl_left: f64 = 0,
+    /// XIV.f — THE PATTERN'S OWN pitch layer (`Exx`/`Fxx`/`Gxx`), PER
+    /// INSTANCE where DUST keeps one per slot: a released tail keeps
+    /// the bend it had while the new note starts unbent. Summed in
+    /// `updateInc` beside the pitch table's held value — a slide under
+    /// a running table moves the table's output instead of fighting it.
+    fx_cents: f64 = 0,
 
     // ---- XIV.d: the mod matrix's note-scoped half -----------------
 
@@ -1433,6 +1582,46 @@ pub const Slot = struct {
     /// seeds the per-note scan rng — fixed per slot, never from a
     /// clock (THE DETERMINISM LAW)
     seed: u32 = 0x5EED_D05C,
+
+    // ---- XIV.f: the dialect's slot-scoped half -------------------
+    //
+    // The COLUMN's own state (the scope split §8: macros and the
+    // pattern's commands are the slot's, shared by every sounding
+    // note): the running slide/glide, IT's per-letter memories, the
+    // sixteen macro values and the `SFx` selection, and the one cell
+    // an `SDx` is holding back.
+
+    /// The running pattern command — reset at every row (a row without
+    /// a slide stops the slide, IT's own model); it drives the NEWEST
+    /// LIVE instance's `fx_cents` on the control grid.
+    fx_kind: PitchFx = .none,
+    /// cents per TICK, the dialect's own unit
+    fx_rate: f32 = 0,
+    /// where the glide lands, in cents on the DRIVEN instance's origin
+    /// note — computed at row time, walked to on the grid
+    fx_target: f64 = 0,
+    /// IT's memory rule: `00` repeats what that letter last used on
+    /// this column. Indexed by `PitchFx`.
+    fx_mem: [4]u8 = @splat(0),
+    /// The sixteen macro values, 0..127 — and whether each has ever
+    /// been SENT on this column. An unsent macro contributes NOTHING
+    /// (its binding's range is a promise, not a number).
+    macro_val: [MACROS]u8 = @splat(0),
+    macro_set: [MACROS]bool = @splat(false),
+    /// Which slot `Zxx` writes — `SFx` picks it.
+    macro_sel: u8 = 0,
+    /// `SDx` — the whole cell waits, and nothing in it takes effect
+    /// until it does (`tickRow` counts the ticks down).
+    del_cell: Cell = .{},
+    del_ticks: u8 = 0,
+
+    /// What the MACRO face's NOW column reads back, off the audio
+    /// thread: the newest note's velocity, the selected slot, and each
+    /// macro's last value (`NOT_SENT` until a `Zxx` has reached it —
+    /// the difference that decides whether its range applies).
+    vel_pub: std.atomic.Value(u8) = std.atomic.Value(u8).init(VEL_MAX),
+    macro_sel_pub: std.atomic.Value(u8) = std.atomic.Value(u8).init(0),
+    macro_pub: [MACROS]std.atomic.Value(u8) = @splat(std.atomic.Value(u8).init(NOT_SENT)),
 
     // ---- XIV.d: the mod matrix's slot-scoped half ----------------
 
@@ -1578,18 +1767,204 @@ pub const Slot = struct {
 
     /// The row dispatch — the player hands the cell over at the row's
     /// own tick boundary. `takeReset` runs FIRST (the other road).
+    ///
+    /// XIV.f: `SDx` decides whether this cell happens at all right now
+    /// (the whole cell waits, dust's own gate), so it is read before
+    /// anything else; `applyRow` below is the dialect proper.
     pub fn row(self: *Slot, c: Cell) void {
         self.takeReset();
-        switch (c.note) {
+        if (c.fx == FX_S and (c.param >> 4) == S_DELAY and (c.param & 0xF) != 0) {
+            self.del_cell = c;
+            self.del_ticks = c.param & 0xF;
+            return;
+        }
+        self.applyRow(c);
+    }
+
+    /// A cell, applied. `row` and the note delay's countdown both land
+    /// here, so a delayed cell is the SAME cell one tick later and not
+    /// a second dialect. THE ORDER IS THE ROW'S OWN (dust's rule): the
+    /// effect first (`Gxx` decides whether the note retriggers or is a
+    /// destination), then velocity, then the note.
+    fn applyRow(self: *Slot, c: Cell) void {
+        var glide_to: ?u8 = null;
+        // A ROW WITHOUT A SLIDE STOPS THE SLIDE. IT's own model: these
+        // commands run for the row that carries them, and the pitch
+        // they reached is where it stays (each instance keeps its own
+        // `fx_cents`).
+        self.fx_kind = .none;
+        switch (c.fx) {
+            FX_E, FX_F, FX_G => {
+                const kind: PitchFx = switch (c.fx) {
+                    FX_E => .down,
+                    FX_F => .up,
+                    else => .glide,
+                };
+                // IT's memory rule: 00 repeats what this letter last
+                // used on this column.
+                const k = @intFromEnum(kind);
+                if (c.param != 0) self.fx_mem[k] = c.param;
+                const rate = self.fx_mem[k];
+                if (rate != 0) {
+                    self.fx_kind = kind;
+                    self.fx_rate = @floatFromInt(rate);
+                }
+                if (kind == .glide) {
+                    // THE GLIDE OWNS THE NOTE: the cell's note is a
+                    // DESTINATION, not a trigger — the one thing a
+                    // route cannot make, and the reason the letter is
+                    // in the dialect at all.
+                    if (c.note != 0 and c.note <= 120) glide_to = c.note;
+                }
+            },
+            FX_S => switch (c.param >> 4) {
+                // `SFx` — IT's own macro select, meaning IT's own thing.
+                S_MACRO => self.macro_sel = c.param & 0xF,
+                else => {},
+            },
+            FX_Z => {
+                // `Zxx` — the value, into whichever slot `SFx` chose.
+                // The FIRST one a column sends is what wakes the macro
+                // up: before it, the binding's range is a promise and
+                // not a number (see `macroT`).
+                const i = @min(self.macro_sel, MACROS - 1);
+                self.macro_val[i] = @min(c.param, MACRO_MAX);
+                self.macro_set[i] = true;
+            },
+            else => {},
+        }
+
+        // ---- velocity: the note's own dynamic ------------------------
+        // A note captures its velocity at note-on (`noteOnVel`); a vol
+        // cell WITHOUT a note — or on a glide row, where the note is a
+        // destination — swells the column's foreground note instead:
+        // velocity is an instance fact, so the newest live one takes it.
+        const vel: u8 = @min(c.vel orelse VEL_MAX, VEL_MAX);
+        if (c.vel != null and (c.note == 0 or c.note > 120 or glide_to != null)) {
+            if (self.newestLiveMut()) |inst| inst.vel = vel;
+        }
+
+        // ---- the note -----------------------------------------------
+        if (glide_to) |target| {
+            self.glideRow(target, c.ins, vel);
+        } else switch (c.note) {
             0 => if (c.ins != 0) self.selectPatch(c.ins - 1),
             NOTE_OFF, NOTE_FADE => self.noteOff(),
             NOTE_CUT => self.cutAll(),
-            // XIV.d: the vol column rides along — an empty cell IS
-            // full velocity, so a file that types none renders as it
-            // always did (the source is unread without a route)
             else => if (c.note <= 120)
-                self.noteOnVel(c.note, c.ins, @min(c.vel orelse VEL_MAX, VEL_MAX)),
+                self.noteOnVel(c.note, c.ins, vel),
         }
+        self.publishDialect();
+    }
+
+    /// ONE TICK OF THE ROW, for the one command that counts them
+    /// (`SDx`). The player calls this every tick on every armed slot;
+    /// it does nothing unless a delay is waiting, and the expiring cell
+    /// lands on that tick's own sample boundary.
+    pub fn tickRow(self: *Slot) void {
+        if (self.del_ticks == 0) return;
+        self.del_ticks -= 1;
+        if (self.del_ticks != 0) return;
+        const c = self.del_cell;
+        self.del_cell = .{};
+        self.applyRow(c);
+    }
+
+    /// `Gxx`'s row half. THE GLIDE IS MONO-ONLY (§8's ruling): it
+    /// CONTINUES the newest live instance when that instance is one
+    /// voice — no retrigger, no table restart, the pattern layer walks
+    /// toward the target. A POLY instance retriggers as a plain chord
+    /// (the FX picker dims the letter — the honest answer, given where
+    /// the cell is typed); nothing sounding plays the note (IT's own
+    /// rule, dust's too).
+    ///
+    /// B7's field fires here and only here: a glide onto a RELEASED
+    /// tail re-gates it — the note CONTINUES the instance — attacking
+    /// from where the release stands (`keep`, the 6581's own re-gate
+    /// behaviour: the counter attacks from wherever it is) or from
+    /// silence (`zero`).
+    fn glideRow(self: *Slot, target: u8, ins: u8, vel: u8) void {
+        const inst = self.newestLiveMut() orelse {
+            self.fx_kind = .none;
+            self.noteOnVel(target, ins, vel);
+            return;
+        };
+        if (inst.n_voices > 1) {
+            self.fx_kind = .none;
+            self.noteOnVel(target, ins, vel);
+            return;
+        }
+        // the ins byte re-points the SLOT (the next note's patch); the
+        // continued instance keeps the K## it was born on — its frame
+        // set was captured with it, and a mid-note swap is a click
+        if (ins != 0) self.selectPatch(ins - 1);
+        // cents from the note that is SOUNDING — the origin never
+        // moves, so a glide chain walks one accumulator
+        self.fx_target = @floatFromInt((@as(i32, target) - @as(i32, inst.note)) * 100);
+        if (!inst.held()) {
+            if (self.instPatch(inst)) |p| self.regate(inst, p);
+        }
+    }
+
+    /// The re-gate (B7): the amp machinery re-attacks on the continued
+    /// instance. `keep` rises from the standing level (the chip's own
+    /// behaviour — no click, the tail folds into the new attack);
+    /// `zero` articulates from silence. Only the amp's own machinery
+    /// moves — the glide touches no table, no LFO, and no envelope
+    /// that is not carrying the amplitude.
+    fn regate(self: *Slot, inst: *Inst, p: *const Patch) void {
+        _ = self;
+        inst.gate = true;
+        if (p.amp_trig == .zero) inst.env.level = 0;
+        inst.env.stage = .attack;
+        inst.env.fast = false;
+        inst.env.wait = 0;
+        if (p.amp_src.envIndex()) |ai| {
+            const e = &inst.menv[ai];
+            const start: f32 = if (p.amp_trig == .keep) e.val else 0;
+            e.* = .{ .stage = .delay, .val = start, .from = start };
+        }
+    }
+
+    fn newestLiveMut(self: *Slot) ?*Inst {
+        var best: ?*Inst = null;
+        var best_age: u32 = std.math.maxInt(u32);
+        for (&self.pool) |*i| {
+            if (!i.live()) continue;
+            const age = self.births -% i.born;
+            if (age < best_age) {
+                best_age = age;
+                best = i;
+            }
+        }
+        return best;
+    }
+
+    /// What the MACRO face reads back, published after every row (and
+    /// cleared by `silence` — the world's reset takes the readout too).
+    fn publishDialect(self: *Slot) void {
+        const v: u8 = if (self.newestLive()) |i| i.vel else VEL_MAX;
+        self.vel_pub.store(v, .monotonic);
+        self.macro_sel_pub.store(self.macro_sel, .monotonic);
+        for (0..MACROS) |i| self.macro_pub[i].store(
+            if (self.macro_set[i]) self.macro_val[i] else NOT_SENT,
+            .monotonic,
+        );
+    }
+
+    /// The NOW column's three reads (UI thread; racy and benign).
+    pub fn dialVel(self: *const Slot) u8 {
+        return self.vel_pub.load(.monotonic);
+    }
+
+    pub fn dialSel(self: *const Slot) u8 {
+        return self.macro_sel_pub.load(.monotonic);
+    }
+
+    pub fn dialMacro(self: *const Slot, i: usize) ?u8 {
+        if (i >= MACROS) return null;
+        const v = self.macro_pub[i].load(.monotonic);
+        return if (v == NOT_SENT) null else v;
     }
 
     /// Sounding oscillators right now — what the POOL budget counts
@@ -1738,6 +2113,9 @@ pub const Slot = struct {
         self.refreshFilter(inst, p);
         _ = self.note_trig.fetchAdd(1, .monotonic);
         self.patch_pub.store(self.patch_idx, .monotonic);
+        // XIV.f: the NOW column follows the jam road too — a keyed
+        // note's velocity is a fact the MACRO face shows.
+        self.vel_pub.store(inst.vel, .monotonic);
     }
 
     /// THE MODULATORS START WITH THE NOTE (§3's determinism included:
@@ -1868,6 +2246,20 @@ pub const Slot = struct {
         for (&self.pool) |*i| i.* = .{};
         self.lfo = @splat(.{});
         self.ctrl_acc = 0;
+        // XIV.f: the COLUMN's memories die with the world too (dust's
+        // rule) — a macro value is a performance, and an offline render
+        // must start from exactly this state to be a pure function of
+        // the file.
+        self.fx_kind = .none;
+        self.fx_rate = 0;
+        self.fx_target = 0;
+        self.fx_mem = @splat(0);
+        self.macro_val = @splat(0);
+        self.macro_set = @splat(false);
+        self.macro_sel = 0;
+        self.del_cell = .{};
+        self.del_ticks = 0;
+        self.publishDialect();
         for (0..N_RES) |i| {
             self.res_pub[i].store(0, .monotonic);
             self.res_from[i].store(0, .monotonic);
@@ -2048,7 +2440,12 @@ pub const Slot = struct {
     /// — `h_cents` to the bit, the letters a..d pin. The grid is read
     /// LIVE: dial a detune under a held supersaw and hear it open.
     fn updateInc(self: *Slot, inst: *Inst, p: *const Patch) void {
-        const base = inst.h_cents + @as(f64, inst.mods.cents);
+        // XIV.f: `fx_cents` is THE PATTERN'S layer, summed beside the
+        // table's held value and the resolver's — a slide under a
+        // running pitch table moves the table's output instead of
+        // fighting it (the layering law; +0.0 exact while no command
+        // has run, the byte-identity pin).
+        const base = inst.h_cents + inst.fx_cents + @as(f64, inst.mods.cents);
         for (inst.v[0..inst.n_voices], 0..) |*vc, i| {
             const vcents: f64 = @floatFromInt(@as(i32, p.interval[i]) * 100 +
                 @as(i32, p.detune[i]));
@@ -2391,7 +2788,18 @@ pub const Slot = struct {
             .velocity => @as(f32, @floatFromInt(inst.vel)) /
                 @as(f32, @floatFromInt(VEL_MAX)),
             .rand_per_note => inst.note_rand,
+            .chan_fx => self.macroT(self.macro_sel) orelse 0,
         };
+    }
+
+    /// A macro slot's value as 0..1, or null when nothing has ever been
+    /// sent to it. The difference matters: an unsent macro is not a
+    /// zero, it is an ABSENCE — a binding whose range starts at −800
+    /// must not offset by −800 on a file that types no `Zxx`.
+    fn macroT(self: *const Slot, i: usize) ?f32 {
+        if (i >= MACROS or !self.macro_set[i]) return null;
+        return @as(f32, @floatFromInt(self.macro_val[i])) /
+            @as(f32, @floatFromInt(MACRO_MAX));
     }
 
     /// The curve, applied to the source before the amount scales it.
@@ -2421,6 +2829,14 @@ pub const Slot = struct {
     /// THE MATRIX, resolved for ONE instance: every live route's
     /// contribution summed into that instance's own offsets. Never
     /// written back into a held value (§4.3 rule 4).
+    ///
+    /// XIV.f: the two dialect BINDINGS land in the very same sum, so
+    /// the layering law needs no exception — a macro (and velocity) is
+    /// an OFFSET on whatever the table produced. The default velocity
+    /// binding contributes EXACTLY ZERO at full velocity (`Bind.value`
+    /// at t = 1 is exactly `max`), which is the byte-identity pin for
+    /// every file with no vol column; an unsent macro is an ABSENCE
+    /// and contributes nothing at all.
     fn resolveInst(self: *const Slot, inst: *const Inst, p: *const Patch) Mods {
         var m = Mods{};
         for (p.routes) |rt| {
@@ -2428,6 +2844,16 @@ pub const Slot = struct {
             const v = curved(self.srcValue(inst, p, rt.src), rt.curve, rt.src.unipolar()) *
                 @as(f32, @floatFromInt(rt.amount));
             addDest(&m, rt.dst, v);
+        }
+        if (p.vel.live()) {
+            const vt = @as(f32, @floatFromInt(inst.vel)) /
+                @as(f32, @floatFromInt(VEL_MAX));
+            addDest(&m, p.vel.dest, p.vel.value(vt));
+        }
+        for (&p.macros, 0..) |*b, i| {
+            if (!b.live()) continue;
+            const sent = self.macroT(i) orelse continue; // never sent = absent
+            addDest(&m, b.dest, b.value(sent));
         }
         return m;
     }
@@ -2479,7 +2905,10 @@ pub const Slot = struct {
     /// render call from the LIVE bank (A18): a route typed under a
     /// held note starts moving on the spot, and a patch with nothing
     /// dialed schedules nothing — the letter-c road, byte for byte.
+    /// XIV.f: a running pattern slide is the dialect's one command
+    /// that costs a clock (dust's own gating, one bank over).
     fn modsLive(self: *const Slot) bool {
+        if (self.fx_kind != .none) return true;
         // silence keeps a FREE lfo breathing when routes are dialed
         if (self.patch()) |p| {
             if (self.patchModLive(null, p)) return true;
@@ -2492,10 +2921,45 @@ pub const Slot = struct {
         return false;
     }
 
-    /// One control tick: the slot's LFOs by the CURRENT patch, then
-    /// every live instance's envelopes + resolve by ITS OWN patch.
+    /// XIV.f — THE PATTERN'S SLIDE, one control period on (dust's
+    /// `fxTick`, instance-shaped). The rate is dialed in CENTS PER
+    /// TICK (a tracker's own arithmetic, so it follows `Axx`/`Txx`
+    /// without being told) and spent CONTINUOUSLY on the grid; it
+    /// drives the newest live instance — the column's foreground note
+    /// — and the span head's `updateInc` reads the result.
+    fn fxTick(self: *Slot, period: f64) void {
+        if (self.fx_kind == .none) return;
+        const inst = self.newestLiveMut() orelse return;
+        const tick = @max(self.clock.tick_samples, 1.0);
+        const d = @as(f64, self.fx_rate) * period / tick;
+        switch (self.fx_kind) {
+            .none => unreachable,
+            .down => inst.fx_cents -= d,
+            .up => inst.fx_cents += d,
+            .glide => {
+                if (inst.fx_cents < self.fx_target) {
+                    inst.fx_cents = @min(inst.fx_cents + d, self.fx_target);
+                } else {
+                    inst.fx_cents = @max(inst.fx_cents - d, self.fx_target);
+                }
+                // ARRIVED: the glide stops asking for the clock, and
+                // the pitch stays exactly where it was aimed.
+                if (inst.fx_cents == self.fx_target) self.fx_kind = .none;
+            },
+        }
+        inst.fx_cents = std.math.clamp(
+            inst.fx_cents,
+            -@as(f64, FX_CENTS_MAX),
+            @as(f64, FX_CENTS_MAX),
+        );
+    }
+
+    /// One control tick: the pattern's slide, the slot's LFOs by the
+    /// CURRENT patch, then every live instance's envelopes + resolve
+    /// by ITS OWN patch.
     fn ctrlTick(self: *Slot) void {
         const period = self.ctrlSamples();
+        self.fxTick(period);
         if (self.patch()) |p| {
             for (0..LFOS) |i| self.lfoTick(p, i, period);
         }
@@ -4363,4 +4827,328 @@ test "dusk poly: vnorm is 1/sqrt(voices) - exact 1.0 at one voice" {
         unreachable;
     };
     try t.expectApproxEqAbs(1.0 / @sqrt(@as(f32, 7.0)), inst.vnorm, 1e-9);
+}
+
+// ---- XIV.f THE DIALECT ---------------------------------------------
+
+test "dusk dialect: no command typed is the letter-e road, byte for byte" {
+    var data: [64]f32 = undefined;
+    harmonicFrame(64, &data, &.{ 1, 2 });
+    // the default velocity binding IS live (dest amp, -64..0) — the pin
+    // is that at full velocity it contributes EXACTLY zero: a bed whose
+    // binding is dead renders the same bytes.
+    var with = TestBed{};
+    with.wire(testSet(&data, 64));
+    var without = TestBed{};
+    without.wire(testSet(&data, 64));
+    without.bank[0].vel = .{}; // dead binding: resolves to nothing at all
+    with.slot.row(.{ .note = 70 });
+    without.slot.row(.{ .note = 70 });
+    var a: [4096]f32 = @splat(0);
+    var b: [4096]f32 = @splat(0);
+    renderMono(&with.slot, &a);
+    renderMono(&without.slot, &b);
+    try t.expectEqualSlices(f32, &b, &a);
+    // and the resolver says so in numbers: +0.0 exact on every axis
+    try t.expect(!with.slot.pool[0].mods.any());
+}
+
+test "dusk dialect: velocity's default binding is inert at full, audible below" {
+    var data: [64]f32 = undefined;
+    harmonicFrame(64, &data, &.{1});
+    var bed = TestBed{};
+    bed.wire(testSet(&data, 64));
+    bed.bank[0].adsr = 0x00F0;
+    bed.slot.row(.{ .note = 70, .vel = VEL_MAX });
+    var full: [2048]f32 = @splat(0);
+    renderMono(&bed.slot, &full);
+    try t.expectApproxEqAbs(@as(f32, 0.0), bed.slot.pool[0].mods.amp, 1e-9);
+    bed.slot.silence();
+    bed.slot.row(.{ .note = 70, .vel = 32 });
+    var half: [2048]f32 = @splat(0);
+    renderMono(&bed.slot, &half);
+    // -32 level steps on a base of 64: half the gain, the whole span
+    var pf: f32 = 0;
+    var ph: f32 = 0;
+    for (full[1024..], half[1024..]) |f, h| {
+        pf = @max(pf, @abs(f));
+        ph = @max(ph, @abs(h));
+    }
+    try t.expectApproxEqAbs(pf * 0.5, ph, pf * 0.02);
+    // and vel 0 is silence
+    bed.slot.silence();
+    bed.slot.row(.{ .note = 70, .vel = 0 });
+    var mute: [2048]f32 = @splat(0);
+    renderMono(&bed.slot, &mute);
+    var pm: f32 = 0;
+    for (mute[1024..]) |v| pm = @max(pm, @abs(v));
+    try t.expect(pm < 1e-4);
+}
+
+test "dusk dialect: a vol cell without a note swells the held note" {
+    var data: [64]f32 = undefined;
+    harmonicFrame(64, &data, &.{1});
+    var bed = TestBed{};
+    bed.wire(testSet(&data, 64));
+    bed.slot.row(.{ .note = 70 });
+    try t.expectEqual(@as(u8, VEL_MAX), bed.slot.pool[0].vel);
+    bed.slot.row(.{ .vel = 16 }); // no note: the foreground note takes it
+    try t.expectEqual(@as(u8, 16), bed.slot.pool[0].vel);
+    var buf: [256]f32 = @splat(0);
+    renderMono(&bed.slot, &buf);
+    try t.expectApproxEqAbs(@as(f32, -48.0), bed.slot.pool[0].mods.amp, 1e-4);
+}
+
+test "dusk dialect: the velocity binding re-points like any route" {
+    var data: [64]f32 = undefined;
+    harmonicFrame(64, &data, &.{1});
+    var bed = TestBed{};
+    bed.wire(testSet(&data, 64));
+    bed.bank[0].filter = .{ .cutoff = 0x400, .lp = true };
+    bed.bank[0].vel = .{ .dest = .cutoff, .min = -600, .max = 0 };
+    bed.slot.row(.{ .note = 70, .vel = 32 });
+    var buf: [64]f32 = @splat(0);
+    renderMono(&bed.slot, &buf);
+    try t.expectApproxEqAbs(@as(f32, -300.0), bed.slot.pool[0].mods.cutoff, 1.0);
+    try t.expectApproxEqAbs(@as(f32, 0.0), bed.slot.pool[0].mods.amp, 1e-9);
+}
+
+test "dusk dialect: SFx selects, Zxx sends, the binding ranges it" {
+    var data: [64]f32 = undefined;
+    harmonicFrame(64, &data, &.{1});
+    var bed = TestBed{};
+    bed.wire(testSet(&data, 64));
+    bed.bank[0].filter = .{ .cutoff = 0x100, .lp = true };
+    bed.bank[0].macros[1] = .{ .dest = .cutoff, .min = 0, .max = 800 };
+    bed.slot.row(.{ .note = 70 });
+    var buf: [64]f32 = @splat(0);
+    renderMono(&bed.slot, &buf);
+    // bound but never SENT: an absence, not a zero
+    try t.expectApproxEqAbs(@as(f32, 0.0), bed.slot.pool[0].mods.cutoff, 1e-9);
+    bed.slot.row(.{ .fx = FX_S, .param = 0xF1 }); // SF1 -> M02
+    try t.expectEqual(@as(u8, 1), bed.slot.macro_sel);
+    bed.slot.row(.{ .fx = FX_Z, .param = 0x7F }); // full span
+    var buf2: [64]f32 = @splat(0);
+    renderMono(&bed.slot, &buf2);
+    try t.expectApproxEqAbs(@as(f32, 800.0), bed.slot.pool[0].mods.cutoff, 0.5);
+    // an UNBOUND macro swallows its value without moving anything
+    bed.slot.row(.{ .fx = FX_S, .param = 0xF0 });
+    bed.slot.row(.{ .fx = FX_Z, .param = 0x40 });
+    var buf3: [64]f32 = @splat(0);
+    renderMono(&bed.slot, &buf3);
+    try t.expectApproxEqAbs(@as(f32, 800.0), bed.slot.pool[0].mods.cutoff, 0.5);
+    // the NOW column can tell sent from never-sent
+    try t.expectEqual(@as(u8, 0x40), bed.slot.dialMacro(0).?);
+    try t.expect(bed.slot.dialMacro(2) == null);
+}
+
+test "dusk dialect: chan_fx reads whichever macro SFx selected" {
+    var data: [64]f32 = undefined;
+    harmonicFrame(64, &data, &.{1});
+    var bed = TestBed{};
+    bed.wire(testSet(&data, 64));
+    bed.bank[0].routes[0] = .{ .src = .chan_fx, .dst = .pitch, .amount = 1200 };
+    bed.slot.row(.{ .note = 70 });
+    var buf: [64]f32 = @splat(0);
+    renderMono(&bed.slot, &buf);
+    try t.expectApproxEqAbs(@as(f32, 0.0), bed.slot.pool[0].mods.cents, 1e-9);
+    bed.slot.row(.{ .fx = FX_Z, .param = MACRO_MAX }); // SF0's slot, full
+    var buf2: [64]f32 = @splat(0);
+    renderMono(&bed.slot, &buf2);
+    try t.expectApproxEqAbs(@as(f32, 1200.0), bed.slot.pool[0].mods.cents, 0.5);
+}
+
+test "dusk dialect: a slide walks cents per tick and 00 repeats the memory" {
+    var data: [64]f32 = undefined;
+    harmonicFrame(64, &data, &.{1});
+    var bed = TestBed{};
+    bed.wire(testSet(&data, 64));
+    bed.slot.setClock(44100.0, 4410.0, 6.0); // 10 ticks/s: F40 = 640 c/s
+    bed.slot.row(.{ .note = 70, .fx = FX_F, .param = 0x40 });
+    var buf: [4410]f32 = @splat(0);
+    renderMono(&bed.slot, &buf); // one tick's worth of samples
+    const one_tick = bed.slot.pool[0].fx_cents;
+    try t.expectApproxEqAbs(@as(f64, 64.0), one_tick, 2.0);
+    // 00 repeats the letter's memory on this column
+    bed.slot.row(.{ .fx = FX_F, .param = 0 });
+    var buf2: [4410]f32 = @splat(0);
+    renderMono(&bed.slot, &buf2);
+    try t.expectApproxEqAbs(one_tick * 2.0, bed.slot.pool[0].fx_cents, 4.0);
+    // a row WITHOUT the command stops the slide where it stands
+    bed.slot.row(.{});
+    const parked = bed.slot.pool[0].fx_cents;
+    var buf3: [4410]f32 = @splat(0);
+    renderMono(&bed.slot, &buf3);
+    try t.expectEqual(parked, bed.slot.pool[0].fx_cents);
+    try t.expectEqual(PitchFx.none, bed.slot.fx_kind);
+}
+
+test "dusk dialect: the pattern layer is PER INSTANCE - a tail keeps its bend" {
+    var data: [64]f32 = undefined;
+    harmonicFrame(64, &data, &.{1});
+    var bed = TestBed{};
+    bed.wire(testSet(&data, 64));
+    bed.slot.setClock(44100.0, 4410.0, 6.0);
+    bed.slot.row(.{ .note = 70, .fx = FX_E, .param = 0x20 });
+    var buf: [8820]f32 = @splat(0);
+    renderMono(&bed.slot, &buf);
+    const bent = bed.slot.pool[0].fx_cents;
+    try t.expect(bent < -30.0);
+    // the next note: a fresh instance starts UNBENT, the tail keeps its
+    bed.slot.row(.{ .note = 74 });
+    var held: ?*Inst = null;
+    var tail: ?*Inst = null;
+    for (&bed.slot.pool) |*i| {
+        if (!i.live()) continue;
+        if (i.held()) held = i else tail = i;
+    }
+    try t.expectEqual(bent, tail.?.fx_cents);
+    try t.expectEqual(@as(f64, 0), held.?.fx_cents);
+    var buf2: [4410]f32 = @splat(0);
+    renderMono(&bed.slot, &buf2);
+    // no command on that row: BOTH stand still
+    try t.expectEqual(bent, tail.?.fx_cents);
+    try t.expectEqual(@as(f64, 0), held.?.fx_cents);
+}
+
+test "dusk dialect: Gxx continues the instance and LANDS exactly" {
+    var data: [64]f32 = undefined;
+    harmonicFrame(64, &data, &.{1});
+    var bed = TestBed{};
+    bed.wire(testSet(&data, 64));
+    bed.slot.setClock(44100.0, 441.0, 6.0); // fast ticks: 100/s
+    bed.slot.row(.{ .note = 70 });
+    const born = bed.slot.pool[0].born;
+    var warm: [64]f32 = @splat(0);
+    renderMono(&bed.slot, &warm);
+    // glide UP an octave at 40 cents/tick = 4000 c/s: lands in ~0.3 s
+    bed.slot.row(.{ .note = 82, .fx = FX_G, .param = 0x28 });
+    // NO RETRIGGER: same instance, still the first note's birth
+    try t.expectEqual(born, bed.slot.pool[0].born);
+    try t.expectEqual(@as(u8, 70), bed.slot.pool[0].note);
+    var buf: [22050]f32 = @splat(0);
+    renderMono(&bed.slot, &buf);
+    try t.expectApproxEqAbs(@as(f64, 1200.0), bed.slot.pool[0].fx_cents, 1e-9);
+    try t.expectEqual(PitchFx.none, bed.slot.fx_kind); // arrived: clock free
+    // the pitch IS the octave: the inc doubled
+    const base = noteHz(70, 0) * 64.0 / 44100.0;
+    try t.expectApproxEqAbs(base * 2.0, bed.slot.pool[0].v[0].inc, base * 0.001);
+}
+
+test "dusk dialect: Gxx onto a released tail re-gates - keep resumes, zero re-articulates" {
+    var data: [64]f32 = undefined;
+    harmonicFrame(64, &data, &.{1});
+    for ([_]AmpTrig{ .keep, .zero }) |trig| {
+        var bed = TestBed{};
+        bed.wire(testSet(&data, 64));
+        bed.bank[0].adsr = 0x00FA; // a long tail to glide into
+        bed.bank[0].amp_trig = trig;
+        bed.slot.setClock(44100.0, 441.0, 6.0);
+        bed.slot.row(.{ .note = 70 });
+        var warm: [4096]f32 = @splat(0);
+        renderMono(&bed.slot, &warm);
+        bed.slot.row(.{ .note = NOTE_OFF });
+        var rel: [8192]f32 = @splat(0);
+        renderMono(&bed.slot, &rel);
+        const standing = bed.slot.pool[0].env.level;
+        try t.expect(standing > 0 and standing < 255);
+        try t.expect(!bed.slot.pool[0].held());
+        bed.slot.row(.{ .note = 74, .fx = FX_G, .param = 0x30 });
+        const inst = &bed.slot.pool[0];
+        // the note CONTINUES the instance: re-gated, attacking again
+        try t.expect(inst.held());
+        try t.expectEqual(EnvStage.attack, inst.env.stage);
+        if (trig == .keep) {
+            // from where the release stands - the chip's own re-gate
+            try t.expectEqual(standing, inst.env.level);
+        } else {
+            try t.expectEqual(@as(u8, 0), inst.env.level);
+        }
+    }
+}
+
+test "dusk dialect: the glide is MONO-ONLY - a poly instance retriggers as a chord" {
+    var data: [64]f32 = undefined;
+    harmonicFrame(64, &data, &.{1});
+    var bed = TestBed{};
+    bed.wire(testSet(&data, 64));
+    bed.bank[0].voices = 3;
+    bed.slot.row(.{ .note = 70 });
+    const born = blk: {
+        for (&bed.slot.pool) |*i| {
+            if (i.held()) break :blk i.born;
+        }
+        unreachable;
+    };
+    bed.slot.row(.{ .note = 74, .fx = FX_G, .param = 0x20 });
+    // a NEW instance holds the target: the glide letter did not glide
+    var newest: ?*Inst = null;
+    for (&bed.slot.pool) |*i| {
+        if (i.held()) newest = i;
+    }
+    try t.expect(newest.?.born != born);
+    try t.expectEqual(@as(u8, 74), newest.?.note);
+    try t.expectEqual(PitchFx.none, bed.slot.fx_kind);
+}
+
+test "dusk dialect: SDx holds the whole cell back x ticks" {
+    var data: [64]f32 = undefined;
+    harmonicFrame(64, &data, &.{1});
+    var bed = TestBed{};
+    bed.wire(testSet(&data, 64));
+    bed.slot.row(.{ .note = 70, .vel = 20, .fx = FX_S, .param = 0xD2 });
+    try t.expect(!bed.slot.anyLive()); // the cell is waiting
+    bed.slot.tickRow();
+    try t.expect(!bed.slot.anyLive());
+    bed.slot.tickRow(); // the second tick: the cell lands whole
+    try t.expect(bed.slot.anyLive());
+    try t.expectEqual(@as(u8, 20), bed.slot.pool[0].vel);
+    // ... and an idle slot's tickRow does nothing at all
+    bed.slot.tickRow();
+    try t.expectEqual(@as(u8, 1), blk: {
+        var n: u8 = 0;
+        for (&bed.slot.pool) |*i| {
+            if (i.live()) n += 1;
+        }
+        break :blk n;
+    });
+}
+
+test "dusk dialect: a render with a slide is still split-invariant" {
+    var data: [64]f32 = undefined;
+    harmonicFrame(64, &data, &.{ 1, 3 });
+    var whole = TestBed{};
+    whole.wire(testSet(&data, 64));
+    var ragged = TestBed{};
+    ragged.wire(testSet(&data, 64));
+    for ([_]*TestBed{ &whole, &ragged }) |bed| {
+        bed.slot.setClock(44100.0, 441.0, 6.0);
+        bed.slot.row(.{ .note = 70, .fx = FX_F, .param = 0x18 });
+    }
+    var a: [4410]f32 = @splat(0);
+    var ar: [4410]f32 = @splat(0);
+    whole.slot.render(&a, &ar);
+    var b: [4410]f32 = @splat(0);
+    var br: [4410]f32 = @splat(0);
+    const cuts = [_]usize{ 0, 7, 512, 513, 1000, 2222, 4410 };
+    for (cuts[0 .. cuts.len - 1], cuts[1..]) |from, to| {
+        ragged.slot.render(b[from..to], br[from..to]);
+    }
+    try t.expectEqualSlices(f32, &a, &b);
+}
+
+test "dusk dialect: silence clears the column's memories" {
+    var data: [64]f32 = undefined;
+    harmonicFrame(64, &data, &.{1});
+    var bed = TestBed{};
+    bed.wire(testSet(&data, 64));
+    bed.slot.row(.{ .fx = FX_S, .param = 0xF3 });
+    bed.slot.row(.{ .fx = FX_Z, .param = 0x22 });
+    bed.slot.row(.{ .note = 70, .fx = FX_F, .param = 0x10 });
+    bed.slot.silence();
+    try t.expectEqual(PitchFx.none, bed.slot.fx_kind);
+    try t.expectEqual(@as(u8, 0), bed.slot.macro_sel);
+    try t.expect(bed.slot.dialMacro(3) == null);
+    try t.expectEqual(@as(u8, 0), bed.slot.del_ticks);
+    try t.expect(bed.slot.macroT(3) == null);
 }

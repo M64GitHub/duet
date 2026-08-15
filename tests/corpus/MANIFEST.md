@@ -556,6 +556,30 @@ writes 8 wavs summing to the mix within 3 LSB. The A/B is the
 version gate a SIXTH time: `.version = 9`, refused by the s97 build
 in words ("written by a newer DUET (file v9, this build reads v8)").
 
+`dusk-dialect.it` + `dusk-dialect.zon` (XIV.f, session 99) are **THE
+DIALECT's demo**: four slots, one dialect fact each (`python3
+tools/mkit.py dusk-dialect` writes the `.it`) — and THE PATTERN IS
+THE INSTRUMENT: everything here is typed in a cell, not dialed on a
+face. **K01 SLIDE303** is the GLIDE: `Gxx` bends the sounding note
+with no retrigger (`wav_pitch` on the stem: the G20 glide lands G-2
+at −0.1c, holds, and the row-18 `Gxx` onto the RELEASED tail
+re-gates it — B21's `keep` — and lands C-3 at +0.0c). **K02 MACRO**
+is `SF0`+`Zxx` sweeping M01 (bound 0..1400 at `cutoff` on the MACRO
+face): HF energy 9.8 → 35.4 → 72.2 across the staircase, and the
+value PERSISTS over the next note (a macro is channel state). **K03
+VELO** is the DEFAULT velocity binding, ABSENT from the file on
+purpose: the vol ladder 12/28/44/empty measures 0.15/0.41/0.68/1.0
+of full (empty IS full velocity, arithmetically inert — and LEVEL
+stays 64 on purpose: a lowered base clips the quiet rungs to
+silence). **K04 SPACE** is `SDx` + the send letters: the `SD3` stab
+lands EXACTLY 3 ticks (60 ms) late, `Exx`/`Fxx` slide the held
+tails, and echoes exist ONLY after row 16's typed `a40` — the strip
+send from the grid, M33's letters on a DUSK column at last. Peak
+**0.355**, tail under −56 dB (the delay's own ring-out — quieter
+than dusk-strips'). The A/B is the version gate a SEVENTH time:
+`.version = 10`, refused by the s98 build in words — met organically
+this session, when a stale s98 `zig-out` refused the fresh file.
+
 ## swm/ — SID-Wizard modules, all four formats
 
 The SWM corpus is vendored from `../SID-Wizard-1.97-sources-examples`

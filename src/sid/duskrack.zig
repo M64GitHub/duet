@@ -92,12 +92,14 @@ pub const DuskRack = struct {
     //
     // The room, read by GENERATION at a span boundary (dustrack's copy
     // of the SidEngine contract, one bank over). null = no console
-    // wired = the letter-a loop. No `auto` here yet: the grid's send
-    // letters reach a DUSK column at XIV.f (the dialect letter), so
-    // until then the console's amounts are the whole truth.
+    // wired = the letter-a loop. XIV.f: the AUTO layer joined — the
+    // grid's send letters land there (M33: a performance, not an
+    // edit) and `loadRoom` folds them over the console's amounts.
     room: ?*const dsp.Room = null,
     room_gen: ?*const std.atomic.Value(u32) = null,
     room_seen: u32 = std.math.maxInt(u32),
+    auto: ?*const dsp.fx.Auto = null,
+    auto_seen: u32 = std.math.maxInt(u32),
     fader_on: [MAX]bool = @splat(false),
     fader_tgt: [MAX]f32 = @splat(1.0),
     ramp: [MAX]dsp.GainRamp = @splat(.{}),
@@ -145,6 +147,13 @@ pub const DuskRack = struct {
         self.room_seen = std.math.maxInt(u32);
     }
 
+    /// UI thread, before the device runs: the layer the GRID's sends
+    /// land in (`DustRack.wireAuto`'s twin, same contract).
+    pub fn wireAuto(self: *DuskRack, auto: *const dsp.fx.Auto) void {
+        self.auto = auto;
+        self.auto_seen = std.math.maxInt(u32);
+    }
+
     /// The room changed: copy each slot's strip stages (loadRoom's
     /// shape, span boundary, coefficients recomputed only where a knob
     /// moved).
@@ -159,7 +168,12 @@ pub const DuskRack = struct {
             self.eq[s][0].config(self.sample_rate, &r.dusk[s].eq);
             self.eq[s][1].config(self.sample_rate, &r.dusk[s].eq);
             self.bal[s] = r.dusk_bal[s];
-            self.send_g[s] = dsp.fx.gainsOf(r.dusk_send[s], &r.fx);
+            // XIV.f: the grid's send letters override the console's
+            // amounts (the AUTO layer, dustrack's line one bank over)
+            self.send_g[s] = dsp.fx.gainsOf(
+                dsp.fx.autoDusk(self.auto, s, r.dusk_send[s]),
+                &r.fx,
+            );
             self.sending[s] = dsp.fx.anyGain(self.send_g[s]);
         }
     }
@@ -334,11 +348,14 @@ pub const DuskRack = struct {
         const total = out.len / 2;
         if (total == 0) return;
         // the console's knobs travel by generation (M17's contract),
-        // read once per call = at a span boundary = sample-accurate
+        // read once per call = at a span boundary = sample-accurate;
+        // XIV.f: a grid send bumps the AUTO generation the same way
         if (self.room_gen) |rg| {
             const rgen = rg.load(.acquire);
-            if (rgen != self.room_seen) {
+            const agen = if (self.auto) |a| a.gen.load(.acquire) else self.auto_seen;
+            if (rgen != self.room_seen or agen != self.auto_seen) {
                 self.room_seen = rgen;
+                self.auto_seen = agen;
                 self.loadRoom();
             }
         }

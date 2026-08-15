@@ -1,7 +1,7 @@
-//! DUSK's K## patch faces (block XIV, letters a..b) — the movy-free
-//! reducer behind the rack's sixth section, dustedit's mold one bank
-//! over: state lives with the caller (hud.State embeds an Editor),
-//! stores are pure, and the unit tests run from the player test root.
+//! DUSK's K## patch faces (block XIV) — the movy-free reducer behind
+//! the rack's sixth section, dustedit's mold one bank over: state
+//! lives with the caller (hud.State embeds an Editor), stores are
+//! pure, and the unit tests run from the player test root.
 //!
 //! XIV.a shipped the VOICE face; XIV.b made TABLES real — the MORPH
 //! and PITCH tables through XIII.b's scan-engine idiom (same clocks,
@@ -9,17 +9,21 @@
 //! the VOICE face. XIV.c landed THE FILTER: the third table column
 //! (cutoff/res/mode, DUST's filter-cell idiom minus the route the SVF
 //! has no use for) and the FILTER BASE row on the VOICE face. XIV.d
-//! lands THE MOD MATRIX — XIII.c's stacked page one bank over: four
+//! landed THE MOD MATRIX — XIII.c's stacked page one bank over: four
 //! LFOs, FOUR envelopes (c and d exist here, ruling 6), eight routes
 //! on DUSK's own enums, plus AMP SRC on the VOICE face (§9 — an
-//! envelope as the VCA, and then the nibble row dims). MACRO still
-//! names its letter:
+//! envelope as the VCA, and then the nibble row dims). XIV.f made
+//! MACRO real (the last card): the seventeen bindings, plus AMP TRIG
+//! on the VOICE face (B7 — the glide's re-gate answer). All four
+//! faces are whole:
 //!
 //!   VOICE   name · SAMPLE/FRAME/MORPH/ALIAS · the amp ADSR (the s92
-//!           digit idiom) + AMP SRC · LEVEL · the FILTER base
+//!           digit idiom) + AMP SRC + AMP TRIG · LEVEL · the FILTER
+//!           base · the voice grid
 //!   TABLES  MORPH + PITCH + FILTER live (per-NOTE-INSTANCE scanners)
 //!   MOD     LFO A-D · ENV A-D · ROUTE 1-8, the RESOLUTION panel pinned
-//!   MACRO   XIV.f — velocity + the sixteen SFx slots
+//!   MACRO   VEL + M01..M10 (hex): label · dest · min · max · curve,
+//!           the NOW column reading the column's own state live
 //!
 //! THE SLOT SELECTOR IS THE JAM (the §6.1 law, one bank over): the
 //! strip row wears `K01  DUSK ◀ n/8 ▶`, a cursor stop of its own, and
@@ -50,11 +54,11 @@ pub const Face = enum {
     }
 
     /// Which letter builds it — what a read-only card says instead of
-    /// pretending to be an editor (the XIII.b rule).
+    /// pretending to be an editor (the XIII.b rule). Every face is
+    /// real since XIV.f; the hook stays for whatever grows next.
     pub fn pending(self: Face) ?[]const u8 {
         return switch (self) {
-            .voice, .tables, .mod => null,
-            .macro => "XIV.f - THE DIALECT",
+            .voice, .tables, .mod, .macro => null,
         };
     }
 };
@@ -120,6 +124,10 @@ pub const Field = enum {
     det6,
     det7,
     det8,
+    /// XIV.f (B7) — what a `Gxx` that CONTINUES a released instance
+    /// does to the amp: `keep` resumes from where the release stands,
+    /// `zero` re-articulates. APPENDED (the undo-ordinal law).
+    amp_trig,
 
     /// The envelope nibble a digit field addresses: 0 A .. 3 R.
     pub fn adsrNib(self: Field) ?u2 {
@@ -190,6 +198,8 @@ pub const FIELDS = [_]Slot{
     .{ .f = .rel, .row = 2, .col = 3, .kind = .hex, .max = 15, .nibbles = 1, .coarse = 4 },
     .{ .f = .amp, .row = 2, .col = 8, .kind = .dec, .max = dusk.AMP_MAX, .coarse = 8 },
     .{ .f = .amp_src, .row = 2, .col = 16, .kind = .cycle, .max = 4, .coarse = 1 },
+    // XIV.f — the glide's re-gate answer, beside the SRC it retriggers
+    .{ .f = .amp_trig, .row = 2, .col = 24, .kind = .cycle, .max = 1, .coarse = 1 },
 
     // XIV.c — THE FILTER BASE (DUST's row 10, minus the route): the
     // cutoff a note starts from, its resonance, and the three output
@@ -294,6 +304,7 @@ pub fn value(p: *const Patch, f: Field) i32 {
         .phase => @intFromEnum(p.phase),
         .int1, .int2, .int3, .int4, .int5, .int6, .int7, .int8 => p.interval[f.voice().?],
         .det1, .det2, .det3, .det4, .det5, .det6, .det7, .det8 => p.detune[f.voice().?],
+        .amp_trig => @intFromEnum(p.amp_trig),
     };
 }
 
@@ -326,6 +337,7 @@ pub fn store(p: *Patch, f: Field, raw: i32) void {
         .phase => p.phase = @enumFromInt(@as(u1, @intCast(v))),
         .int1, .int2, .int3, .int4, .int5, .int6, .int7, .int8 => p.interval[f.voice().?] = @intCast(v),
         .det1, .det2, .det3, .det4, .det5, .det6, .det7, .det8 => p.detune[f.voice().?] = @intCast(v),
+        .amp_trig => p.amp_trig = @enumFromInt(@as(u1, @intCast(v))),
     }
 }
 
@@ -350,6 +362,13 @@ pub fn ampSrcLabel(s: dusk.AmpSrc) []const u8 {
         .env_b => "env b",
         .env_c => "env c",
         .env_d => "env d",
+    };
+}
+
+pub fn ampTrigLabel(a: dusk.AmpTrig) []const u8 {
+    return switch (a) {
+        .keep => "keep",
+        .zero => "zero",
     };
 }
 
@@ -638,6 +657,103 @@ fn modWhat(c: ModCell) What {
     };
 }
 
+// --------------------------------------------------------- the MACRO face
+//
+// XIV.f — dustedit's page one bank over: what the pattern can say to
+// this patch, and where each thing it says lands. Seventeen rows of
+// one uniform grid (VEL, then M01..M10 hex — the sixteen `SFx`
+// slots), one `Bind` per row: label · dest · min · max · curve. The
+// RANGES are the whole point (§5.4): a full-span cutoff sweep is
+// almost never musical, so a macro says where its 0 and its 127 land
+// and the pattern only says how far between them it is.
+
+pub const MACRO_ROWS: u8 = 1 + @as(u8, @intCast(dusk.MACROS));
+pub const MACRO_COLS: u8 = 5;
+pub const MacroCol = enum(u8) { label, dest, min, max, curve };
+
+/// Row 0 is VELOCITY's binding; rows 1.. are the sixteen macro slots.
+/// One accessor, so nothing downstream has to remember the offset.
+pub fn bindAt(p: *const Patch, row: u8) *const dusk.Bind {
+    if (row == 0) return &p.vel;
+    return &p.macros[@min(row - 1, dusk.MACROS - 1)];
+}
+
+pub fn bindOf(p: *Patch, row: u8) *dusk.Bind {
+    if (row == 0) return &p.vel;
+    return &p.macros[@min(row - 1, dusk.MACROS - 1)];
+}
+
+/// One MACRO cell's alphabet and rails. MIN and MAX are in the
+/// DESTINATION's own units, exactly as a route's amount is — the rail
+/// comes off the destination and moves with it.
+pub fn macroSpec(p: *const Patch, row: u8, col: u8) Slot {
+    const dummy: Field = .name; // this face has no `Field` either
+    const b = bindAt(p, row);
+    return switch (@as(MacroCol, @enumFromInt(@min(col, MACRO_COLS - 1)))) {
+        .label => .{ .f = dummy, .row = 0, .col = 0, .kind = .text },
+        .dest => .{ .f = dummy, .row = 0, .col = 0, .kind = .cycle, .max = @intCast(N_DESTS - 1), .coarse = 1 },
+        .min, .max => .{
+            .f = dummy,
+            .row = 0,
+            .col = 0,
+            .kind = .sdec,
+            .min = -b.dest.amountMax(),
+            .max = b.dest.amountMax(),
+            .coarse = b.dest.coarse(),
+        },
+        .curve => .{ .f = dummy, .row = 0, .col = 0, .kind = .cycle, .max = 2, .coarse = 1 },
+    };
+}
+
+pub fn macroValue(p: *const Patch, row: u8, col: u8) i32 {
+    const b = bindAt(p, row);
+    return switch (@as(MacroCol, @enumFromInt(@min(col, MACRO_COLS - 1)))) {
+        .label => 0,
+        .dest => @intFromEnum(b.dest),
+        .min => b.min,
+        .max => b.max,
+        .curve => @intFromEnum(b.curve),
+    };
+}
+
+/// ... and back in. ADDRESSING A DESTINATION SEEDS THE RANGE (the
+/// route's own rule, one face over): a macro that points somewhere and
+/// spans nothing is a knob that does nothing, so the first pick fills
+/// 0..the destination's default amount and the binding is live.
+pub fn macroStore(p: *Patch, row: u8, col: u8, raw: i32) void {
+    const s = macroSpec(p, row, col);
+    const v = std.math.clamp(raw, s.min, s.max);
+    const b = bindOf(p, row);
+    switch (@as(MacroCol, @enumFromInt(@min(col, MACRO_COLS - 1)))) {
+        .label => {},
+        .dest => {
+            const to: dusk.ModDest = @enumFromInt(@as(u6, @intCast(v)));
+            if (to == b.dest) return;
+            if (b.min == 0 and b.max == 0) {
+                // VELOCITY's own seeding is the other way up: full
+                // velocity must stay INERT, so a fresh velocity binding
+                // runs from −default to 0 and a macro from 0 to +default.
+                if (row == 0) {
+                    b.min = -to.defaultAmount();
+                    b.max = 0;
+                } else {
+                    b.min = 0;
+                    b.max = to.defaultAmount();
+                }
+            } else {
+                // already dialed for somebody else: re-rail rather than
+                // carry a number that means nothing here
+                b.min = @intCast(std.math.clamp(@as(i32, b.min), -to.amountMax(), to.amountMax()));
+                b.max = @intCast(std.math.clamp(@as(i32, b.max), -to.amountMax(), to.amountMax()));
+            }
+            b.dest = to;
+        },
+        .min => b.min = @intCast(v),
+        .max => b.max = @intCast(v),
+        .curve => b.curve = @enumFromInt(@as(u2, @intCast(v))),
+    }
+}
+
 // ------------------------------------------------------------ the picker
 //
 // THE PICKER IS THE TEACHER (§6.1, one bank over): twelve sources and
@@ -648,6 +764,14 @@ pub const Pick = enum { src, dst };
 
 pub fn pickAt(ed: *const Editor) ?Pick {
     if (ed.zone == .strip or ed.zone == .syn) return null;
+    // XIV.f — the MACRO face addresses the SAME vocabulary, so it
+    // opens the same list: a binding is a route the pattern turns.
+    if (ed.face == .macro) {
+        return if (@as(MacroCol, @enumFromInt(@min(ed.mac_col, MACRO_COLS - 1))) == .dest)
+            .dst
+        else
+            null;
+    }
     if (ed.face != .mod) return null;
     const c = modAt(ed.mod_row, ed.mod_col);
     if (c.zone != .route) return null;
@@ -660,6 +784,8 @@ pub fn pickAt(ed: *const Editor) ?Pick {
 
 /// What the cell already holds, so reopening the picker starts there.
 pub fn pickCur(p: *const Patch, ed: *const Editor) u8 {
+    if (ed.face == .macro)
+        return @intCast(@max(macroValue(p, ed.mac_row, ed.mac_col), 0));
     const c = modAt(ed.mod_row, ed.mod_col);
     return @intCast(@max(modValue(p, c), 0));
 }
@@ -669,6 +795,10 @@ pub fn pickCur(p: *const Patch, ed: *const Editor) u8 {
 /// whichever road the value came in on.
 pub fn applyPick(ed: *const Editor, p: *const Patch, out: *Patch, code: u8) Action {
     out.* = p.*;
+    if (ed.face == .macro) {
+        macroStore(out, @min(ed.mac_row, MACRO_ROWS - 1), ed.mac_col, code);
+        return .{ .write = .{ .bind = @min(ed.mac_row, MACRO_ROWS - 1) } };
+    }
     const c = modAt(ed.mod_row, ed.mod_col);
     if (c.zone != .route) return .pass;
     modStore(out, c, code);
@@ -704,6 +834,14 @@ pub const Editor = struct {
     mod_row: u8 = 0,
     mod_col: u8 = 0,
     mod_scroll: u8 = 0,
+    /// MACRO (XIV.f): the seventeen-row stack — VELOCITY, then the
+    /// sixteen `SFx` slots — and how far it has scrolled.
+    mac_row: u8 = 0,
+    mac_col: u8 = 0,
+    mac_scroll: u8 = 0,
+    /// How many characters of the cursor row's LABEL have been typed
+    /// (the patch name's own rule, one field over).
+    label_len: u8 = 0,
     /// Follow the playhead on the cursor's column ('f'), off by default.
     follow: bool = false,
     /// The typing session (smpedit's rules): the first digit REPLACES.
@@ -723,6 +861,7 @@ pub fn refocus(ed: *Editor, p: *const Patch) void {
     ed.digits = 0;
     ed.cur = @min(ed.cur, FIELDS.len - 1);
     ed.name_len = @intCast(p.nameTrim().len);
+    ed.label_len = @intCast(bindAt(p, @min(ed.mac_row, MACRO_ROWS - 1)).labelTrim().len);
     clamp(ed, p);
 }
 
@@ -733,6 +872,8 @@ pub fn clamp(ed: *Editor, p: *const Patch) void {
     ed.row = @min(ed.row, appendRow(p, ed.tab));
     ed.mod_row = @min(ed.mod_row, MOD_ROWS - 1);
     ed.mod_col = @min(ed.mod_col, modCols(ed.mod_row) - 1);
+    ed.mac_row = @min(ed.mac_row, MACRO_ROWS - 1);
+    ed.mac_col = @min(ed.mac_col, MACRO_COLS - 1);
     if (ed.face != .tables and ed.zone == .head) ed.zone = .fields;
 }
 
@@ -767,6 +908,19 @@ pub fn moveVert(ed: *Editor, p: *const Patch, dy: i8) bool {
             ed.mod_row = @min(ed.mod_row + 1, MOD_ROWS - 1);
         }
         ed.mod_col = @min(ed.mod_col, modCols(ed.mod_row) - 1);
+        return true;
+    }
+    if (ed.face == .macro) {
+        if (dy < 0) {
+            if (ed.mac_row == 0) {
+                ed.zone = .strip;
+                return true;
+            }
+            ed.mac_row -= 1;
+        } else {
+            ed.mac_row = @min(ed.mac_row + 1, MACRO_ROWS - 1);
+        }
+        ed.label_len = @intCast(bindAt(p, ed.mac_row).labelTrim().len);
         return true;
     }
     if (ed.face == .tables) {
@@ -850,6 +1004,13 @@ pub fn moveHoriz(ed: *Editor, p: *const Patch, dx: i8) bool {
         ed.mod_col = @intCast(@min(want, @as(i32, modCols(ed.mod_row)) - 1));
         return true;
     }
+    if (ed.face == .macro) {
+        const want: i32 = @as(i32, ed.mac_col) + dx;
+        if (want < 0) return false; // out of the face, back to the rack
+        ed.mac_col = @intCast(@min(want, @as(i32, MACRO_COLS) - 1));
+        ed.label_len = @intCast(bindAt(p, @min(ed.mac_row, MACRO_ROWS - 1)).labelTrim().len);
+        return true;
+    }
     if (ed.face == .tables) {
         const wide = if (ed.zone == .head) HEAD_COLS else stepCols(ed.tab);
         const at: i32 = if (ed.zone == .head) ed.head_col else ed.col;
@@ -905,6 +1066,10 @@ pub const What = union(enum) {
     lfo: u8,
     env: u8,
     route: u8,
+    /// XIV.f — one whole BINDING per record, for the same reason: a
+    /// macro is addressed and then ranged, which is three presses on
+    /// one object. Row 0 is VELOCITY's.
+    bind: u8,
 };
 
 pub const Action = union(enum) {
@@ -929,7 +1094,7 @@ fn hexNibble(ch: u8) ?u8 {
 pub fn key(ed: *Editor, p: *const Patch, out: *Patch, ch: u8) Action {
     out.* = p.*;
     if (ed.zone == .strip or ed.zone == .syn) return .pass;
-    if (ed.face == .macro) return .pass; // XIV.f's card today
+    if (ed.face == .macro) return macroKey(ed, p, out, ch);
     if (ed.face == .mod) return modKey(ed, p, out, ch);
     if (ed.face == .tables) {
         if (ed.zone == .head) return headKey(ed, p, out, ch);
@@ -1080,6 +1245,79 @@ fn modKey(ed: *Editor, p: *const Patch, out: *Patch, ch: u8) Action {
             return .{ .write = what };
         },
     }
+}
+
+/// One printable key on the MACRO face (dustedit's own, one bank
+/// over). The LABEL takes text (the patch name's rule); the rest take
+/// the dialect their number is in, which for MIN and MAX is the
+/// DESTINATION's own units.
+fn macroKey(ed: *Editor, p: *const Patch, out: *Patch, ch: u8) Action {
+    const row = @min(ed.mac_row, MACRO_ROWS - 1);
+    const col = @min(ed.mac_col, MACRO_COLS - 1);
+    const s = macroSpec(p, row, col);
+    const what = What{ .bind = row };
+    switch (s.kind) {
+        .text => {
+            if (ch == '.') {
+                bindOf(out, row).setLabel("");
+                ed.label_len = 0;
+                return .{ .write = what };
+            }
+            if (ch < 0x20 or ch > 0x7E) return .pass;
+            if (ed.label_len >= dusk.BIND_LABEL)
+                return .{ .refuse = "a macro label is full (12 characters)" };
+            var lb = bindAt(p, row).label;
+            lb[ed.label_len] = std.ascii.toUpper(ch);
+            var i: usize = @as(usize, ed.label_len) + 1;
+            while (i < dusk.BIND_LABEL) : (i += 1) lb[i] = 0;
+            bindOf(out, row).label = lb;
+            ed.label_len += 1;
+            return .{ .write = what };
+        },
+        .cycle => {
+            const d = hexNibble(ch) orelse return .pass;
+            if (d > s.max) return .pass;
+            macroStore(out, row, col, d);
+            return .{ .write = what };
+        },
+        else => {
+            if (ch == '.') {
+                macroStore(out, row, col, 0);
+                ed.typing = false;
+                return .{ .write = what };
+            }
+            if (ch == '-') {
+                macroStore(out, row, col, -macroValue(p, row, col));
+                return .{ .write = what };
+            }
+            if (ch < '0' or ch > '9') return .pass;
+            const d: i32 = ch - '0';
+            const old: i32 = if (ed.typing) macroValue(p, row, col) else 0;
+            const neg = old < 0;
+            const mag = @as(i32, @intCast(@abs(old))) * 10 + d;
+            macroStore(out, row, col, if (neg) -mag else mag);
+            ed.typing = true;
+            ed.digits +|= 1;
+            return .{ .write = what };
+        },
+    }
+}
+
+/// SHIFT+arrows on the MACRO face. The LABEL has nothing to nudge, so
+/// it says so by passing instead of moving something else.
+fn macroNudge(ed: *Editor, p: *const Patch, out: *Patch, delta: i32, coarse: bool) Action {
+    const row = @min(ed.mac_row, MACRO_ROWS - 1);
+    const col = @min(ed.mac_col, MACRO_COLS - 1);
+    const s = macroSpec(p, row, col);
+    if (s.kind == .text) return .pass;
+    const step: i32 = if (coarse) s.coarse else 1;
+    const v = macroValue(p, row, col) + delta * step;
+    const wrapped = if (s.kind == .cycle)
+        @mod(v, s.max + 1)
+    else
+        std.math.clamp(v, s.min, s.max);
+    macroStore(out, row, col, wrapped);
+    return .{ .write = .{ .bind = row } };
 }
 
 /// The table header's own alphabet: hex for the row addresses (len and
@@ -1307,10 +1545,10 @@ fn filterKey(ed: *Editor, p: *const Patch, out: *Patch, ch: u8, grew: bool) bool
 pub fn nudge(ed: *Editor, p: *const Patch, out: *Patch, dir: i8, coarse: bool) Action {
     out.* = p.*;
     if (ed.zone == .strip or ed.zone == .syn) return .pass;
-    if (ed.face == .macro) return .pass;
     ed.typing = false;
     ed.digits = 0;
     const delta: i32 = dir;
+    if (ed.face == .macro) return macroNudge(ed, p, out, delta, coarse);
     if (ed.face == .mod) return modNudge(ed, p, out, delta, coarse);
     if (ed.face == .tables) {
         if (ed.zone == .head) return headNudge(ed, p, out, delta, coarse);
@@ -1609,12 +1847,13 @@ pub fn describe(p: *const Patch, ed: *const Editor, buf: []u8) []const u8 {
             .voice => "VOICE - the patch: what it reads, how it opens and ends, how loud, how filtered",
             .tables => "TABLES - MORPH, PITCH and FILTER scanned per NOTE: every note reads them from the top",
             .mod => "MOD - 4 LFOs (slot-wide) + 4 envelopes (per note) + 8 routes; the panel below says which layer did what",
-            else => "the face selector",
+            .macro => "MACRO - what the PATTERN can say to this patch: the vol column's binding + the 16 SFx slots",
         };
     }
     if (ed.zone == .syn) {
         return "THE SLOT SELECTOR - SHIFT+LEFT/RIGHT pick the armed slot the keys play; a digit 1-8 picks directly";
     }
+    if (ed.face == .macro) return describeMacro(p, ed, buf);
     if (ed.face == .mod) return describeMod(p, ed, buf);
     if (ed.face == .tables) {
         if (ed.zone == .head) return describeHead(p, ed, buf);
@@ -1683,6 +1922,41 @@ pub fn describe(p: *const Patch, ed: *const Editor, buf: []u8) []const u8 {
                 @as([]const u8, if (voiceCellDim(p, slotOf(ed.cur).f)) " - dimmed: past the VOICES count" else ""),
             },
         ) catch "DETUNE",
+        .amp_trig => if (p.amp_trig == .keep)
+            "TRIG keep: a Gxx onto a released tail re-attacks from where the release STANDS - no click"
+        else
+            "TRIG zero: a Gxx onto a released tail re-articulates from SILENCE",
+    };
+}
+
+/// The MACRO face's hint lines (dustedit's teacher, one bank over).
+fn describeMacro(p: *const Patch, ed: *const Editor, buf: []u8) []const u8 {
+    const row = @min(ed.mac_row, MACRO_ROWS - 1);
+    const b = bindAt(p, row);
+    const who: []const u8 = if (row == 0) "the vol column" else "Zxx";
+    return switch (@as(MacroCol, @enumFromInt(@min(ed.mac_col, MACRO_COLS - 1)))) {
+        .label => if (row == 0)
+            "a name for the velocity binding - it is fed by the vol column whatever you call it"
+        else
+            std.fmt.bufPrint(buf, "a name for macro {X:0>2} - SF{X:0>1} selects it, Zxx sends into it", .{
+                @as(usize, row), @as(usize, row - 1) & 0xF,
+            }) catch "the macro's name",
+        .dest => if (b.dest == .none)
+            std.fmt.bufPrint(buf, "what {s} moves - ENTER picks from the list, and nothing is bound yet", .{who}) catch "the destination"
+        else
+            std.fmt.bufPrint(buf, "{s} moves {s} ({s})", .{
+                who, b.dest.label(), b.dest.target(),
+            }) catch "the destination",
+        .min => std.fmt.bufPrint(buf, "where {s} at ZERO lands, in {s}", .{
+            who, b.dest.unit(),
+        }) catch "the bottom of the range",
+        .max => if (row == 0)
+            std.fmt.bufPrint(buf, "where FULL velocity lands, in {s} - keep it at 0 and a full note is untouched", .{
+                b.dest.unit(),
+            }) catch "the top of the range"
+        else
+            std.fmt.bufPrint(buf, "where Z7F lands, in {s}", .{b.dest.unit()}) catch "the top of the range",
+        .curve => "how the range is walked: lin even, exp slow at the bottom, log fast at the bottom",
     };
 }
 
@@ -2345,4 +2619,111 @@ test "duskedit: XIV.e - the grid walks: WIDTH down lands on the nearest INT cell
     ed.cur = indexOf(.det1);
     try t.expect(moveHoriz(&ed, &p, 1));
     try t.expectEqual(Field.det2, slotOf(ed.cur).f);
+}
+
+// ---- XIV.f THE DIALECT ---------------------------------------------
+
+test "duskedit macro: a dest pick seeds the range - velocity's the inert way up" {
+    var p = dusk.defaultPatch();
+    // a macro seeds 0..+default: it DOES something the moment it is aimed
+    macroStore(&p, 1, @intFromEnum(MacroCol.dest), @intFromEnum(dusk.ModDest.cutoff));
+    try t.expectEqual(dusk.ModDest.cutoff, p.macros[0].dest);
+    try t.expectEqual(@as(i16, 0), p.macros[0].min);
+    try t.expectEqual(dusk.ModDest.cutoff.defaultAmount(), p.macros[0].max);
+    try t.expect(p.macros[0].live());
+    // VELOCITY's default range (-64..0) is already dialed, so a re-aim
+    // RE-RAILS it (drive's rail holds -64); a zeroed one re-SEEDS the
+    // inert way up: -default..0, full velocity untouched either way
+    macroStore(&p, 0, @intFromEnum(MacroCol.dest), @intFromEnum(dusk.ModDest.drive));
+    try t.expectEqual(dusk.ModDest.drive, p.vel.dest);
+    try t.expectEqual(@as(i16, -64), p.vel.min);
+    try t.expectEqual(@as(i16, 0), p.vel.max);
+    p.vel = .{}; // range zeroed: the next aim seeds fresh
+    macroStore(&p, 0, @intFromEnum(MacroCol.dest), @intFromEnum(dusk.ModDest.drive));
+    try t.expectEqual(-dusk.ModDest.drive.defaultAmount(), p.vel.min);
+    try t.expectEqual(@as(i16, 0), p.vel.max);
+    // a re-aim of a DIALED range re-rails instead of re-seeding
+    p.macros[0].min = -1200;
+    p.macros[0].max = 1500;
+    macroStore(&p, 1, @intFromEnum(MacroCol.dest), @intFromEnum(dusk.ModDest.morph));
+    try t.expectEqual(@as(i16, -100), p.macros[0].min); // morph's rail
+    try t.expectEqual(@as(i16, 100), p.macros[0].max);
+}
+
+test "duskedit macro: key() types the range and the label, one bind per record" {
+    var p = dusk.defaultPatch();
+    p.macros[2] = .{ .dest = .pitch, .min = 0, .max = 100 };
+    var out = dusk.defaultPatch();
+    var ed = Editor{ .face = .macro, .zone = .fields };
+    ed.mac_row = 3; // M03
+    ed.mac_col = @intFromEnum(MacroCol.max);
+    // digits accumulate; '-' flips; the record names the BIND
+    var act = key(&ed, &p, &out, '2');
+    try t.expectEqual(duskedit_bind_tag(act), @as(?u8, 3));
+    try t.expectEqual(@as(i16, 2), out.macros[2].max);
+    p = out;
+    act = key(&ed, &p, &out, '5');
+    try t.expectEqual(@as(i16, 25), out.macros[2].max);
+    p = out;
+    act = key(&ed, &p, &out, '-');
+    try t.expectEqual(@as(i16, -25), out.macros[2].max);
+    // the label takes text, upper-cased, and full says so
+    ed.mac_col = @intFromEnum(MacroCol.label);
+    ed.label_len = 0;
+    p = out;
+    act = key(&ed, &p, &out, 'a');
+    try t.expectEqualStrings("A", out.macros[2].labelTrim());
+    // the nudge answers on every value cell (the s59 law)
+    ed.mac_col = @intFromEnum(MacroCol.min);
+    p = out;
+    _ = nudge(&ed, &p, &out, 1, true);
+    try t.expectEqual(dusk.ModDest.pitch.coarse(), @as(i32, out.macros[2].min));
+}
+
+fn duskedit_bind_tag(act: Action) ?u8 {
+    return switch (act) {
+        .write => |w| switch (w) {
+            .bind => |i| i,
+            else => null,
+        },
+        else => null,
+    };
+}
+
+test "duskedit macro: pickAt opens the dest list, the face walks and scrolls" {
+    var p = dusk.defaultPatch();
+    var ed = Editor{ .face = .macro, .zone = .fields };
+    ed.mac_row = 2;
+    ed.mac_col = @intFromEnum(MacroCol.dest);
+    try t.expectEqual(Pick.dst, pickAt(&ed).?);
+    ed.mac_col = @intFromEnum(MacroCol.min);
+    try t.expect(pickAt(&ed) == null);
+    // the pick commits through the same store a digit uses
+    var out = dusk.defaultPatch();
+    ed.mac_col = @intFromEnum(MacroCol.dest);
+    const act = applyPick(&ed, &p, &out, @intFromEnum(dusk.ModDest.amp));
+    try t.expectEqual(@as(?u8, 2), duskedit_bind_tag(act));
+    try t.expectEqual(dusk.ModDest.amp, out.macros[1].dest);
+    // UP off row 0 leaves for the strip; DOWN walks the seventeen
+    ed.mac_row = 0;
+    try t.expect(moveVert(&ed, &p, -1));
+    try t.expectEqual(Zone.strip, ed.zone);
+    ed.zone = .fields;
+    ed.mac_row = MACRO_ROWS - 1;
+    try t.expect(moveVert(&ed, &p, 1));
+    try t.expectEqual(MACRO_ROWS - 1, ed.mac_row); // the last row holds
+    // LEFT off the label leaves for the rack (the I## clamp)
+    ed.mac_col = 0;
+    try t.expect(!moveHoriz(&ed, &p, -1));
+}
+
+test "duskedit: AMP TRIG cycles keep|zero (B7's field, on the face)" {
+    var p = dusk.defaultPatch();
+    try t.expectEqual(dusk.AmpTrig.keep, p.amp_trig);
+    store(&p, .amp_trig, 1);
+    try t.expectEqual(dusk.AmpTrig.zero, p.amp_trig);
+    try t.expectEqualStrings("zero", ampTrigLabel(p.amp_trig));
+    try t.expect(!structural(.amp_trig));
+    // the appended enum keeps every older ordinal (the undo law)
+    try t.expectEqual(@as(usize, @intFromEnum(Field.det8) + 1), @intFromEnum(Field.amp_trig));
 }

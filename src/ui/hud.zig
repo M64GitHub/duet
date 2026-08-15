@@ -716,6 +716,11 @@ pub const State = struct {
     /// (one oscillator per note until XIV.e).
     dusk_res: [duskm.N_RES]duskm.ResView = @splat(.{}),
     dusk_res_live: bool = false,
+    /// XIV.f — the MACRO face's NOW column, DUSK's own: what the COLUMN
+    /// is holding on the selected slot (`null` = never sent, §5.4).
+    dusk_vel: u8 = duskm.VEL_MAX,
+    dusk_macro_sel: u8 = 0,
+    dusk_macro: [duskm.MACROS]?u8 = @splat(null),
     jam_octave: u8 = 3, // keyboard base octave (0..7)
     jam_ready: bool = false,
     sid_model_name: []const u8 = "8580",
@@ -3906,6 +3911,9 @@ pub fn drawFxPopup(c: *TextCanvas, st: *const State) void {
         // XIV.d — DUSK's twins, its own enums (two types, no overlap)
         .dusk_src => " MOD SOURCE (what moves it) ",
         .dusk_dst => " MOD DESTINATION (what it moves) ",
+        // XIV.f — and the DUSK column's own, which DO land in a cell
+        .dusk_fx => " THE DUSK COLUMN'S EFFECTS ",
+        .dusk_sxx => " Sxx - DUSK'S TWO ",
     });
     const scroll = @min(st.fxpick.scroll, es.len -| vis);
     var i: usize = 0;
@@ -3915,7 +3923,11 @@ pub fn drawFxPopup(c: *TextCanvas, st: *const State) void {
         const e = es[idx];
         const y = y0 + 1 + i;
         const on = idx == st.fxpick.sel;
-        const fg = if (on) theme.bg else theme.text;
+        // XIV.f — a DIMMED row (§8's Gxx ruling): grey, still landable
+        // (the cell is data; the patch it plays through can change)
+        const dim = !e.marker and st.fxpick.dim_code != null and
+            e.code == st.fxpick.dim_code.?;
+        const fg = if (on) theme.bg else if (dim) theme.text_dim else theme.text;
         const bg = if (on) theme.accent_pink else theme.bg;
         // the enum-addressed lists (DUST's two, DUSK's two) have no
         // code column at all: their `code` is an enum ordinal, which
@@ -3939,10 +3951,15 @@ pub fn drawFxPopup(c: *TextCanvas, st: *const State) void {
         c.putStr(x0 + 7, y, e.name, fg, bg);
     }
     widgets.scrollbar(c, x0 + w - 2, y0 + 1, vis, es.len, vis, scroll);
-    // the selected effect's parameter line — the teaching half
+    // the selected effect's parameter line — the teaching half. A
+    // dimmed row teaches the DIM'S REASON instead: the line is what
+    // the honesty is for.
     const sel = fxpick.selected(&st.fxpick);
+    const sel_dim = !sel.marker and st.fxpick.dim_code != null and
+        sel.code == st.fxpick.dim_code.?;
+    const desc = if (sel_dim) st.fxpick.dim_reason else sel.desc;
     const room = w - 6;
-    c.putStr(x0 + 3, y0 + h - 3, sel.desc[0..@min(sel.desc.len, room)], theme.text_dim, theme.bg);
+    c.putStr(x0 + 3, y0 + h - 3, desc[0..@min(desc.len, room)], theme.text_dim, theme.bg);
     // a DRILL row says so (ENTER walks in there, it does not enter a
     // byte); one level down, ESC is the way back up
     const hint = if (sel.drill != null)

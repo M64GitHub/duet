@@ -37,6 +37,7 @@ const itf = @import("it/format.zig");
 const swmod = @import("sid/swmod.zig");
 const fx = @import("audio/fx.zig"); // THE SEND FX (M32) — a unit's knobs
 const dustm = @import("sid/dust.zig"); // DUST (XIII.c) — a route reads back
+const duskm = @import("sid/dusk.zig"); // DUSK (XIV.f) — its routes/binds read back in ITS enums
 
 pub const CAP_RECORDS: usize = 256;
 pub const CAP_SCOPES: usize = 64;
@@ -1005,8 +1006,22 @@ pub fn rowText(r: swmod.Row, out: *[13]u8) []const u8 {
 /// A route's blob, read back as the sentence the matrix draws — the
 /// record IS the struct, so the line can say where the route points
 /// instead of just naming its row (XIII.c).
-fn describeRoute(where: []const u8, blob: []const u8, buf: []u8) []const u8 {
+/// A route reads back in ITS OWN enums — the `du_*` classes are
+/// SCOPE-RELATIVE, and the two synths' route structs are the same
+/// SIZE with diverging ordinals, so decoding a DUSK blob as a DUST
+/// route prints the wrong words without failing (found by XIV.f's
+/// review of these arms: a dusk route at `drive` read back "pw_1").
+fn describeRoute(scope: ?Scope, where: []const u8, blob: []const u8, buf: []u8) []const u8 {
     const fallback = std.fmt.bufPrint(buf, "{s}", .{where}) catch where;
+    if (scope != null and scope.? == .dusk) {
+        if (blob.len != @sizeOf(duskm.ModRoute)) return fallback;
+        var rt: duskm.ModRoute = undefined;
+        @memcpy(std.mem.asBytes(&rt), blob);
+        if (rt.dst == .none) return std.fmt.bufPrint(buf, "{s}  off", .{where}) catch fallback;
+        return std.fmt.bufPrint(buf, "{s}  {s} > {s} {d}", .{
+            where, rt.src.label(), rt.dst.label(), rt.amount,
+        }) catch fallback;
+    }
     if (blob.len != @sizeOf(dustm.ModRoute)) return fallback;
     var rt: dustm.ModRoute = undefined;
     @memcpy(std.mem.asBytes(&rt), blob);
@@ -1020,9 +1035,19 @@ fn describeRoute(where: []const u8, blob: []const u8, buf: []u8) []const u8 {
 }
 
 /// XIII.e — one binding, as the history reads it: what it points at
-/// and the range the pattern moves it across.
-fn describeBind(where: []const u8, blob: []const u8, buf: []u8) []const u8 {
+/// and the range the pattern moves it across. Scope-relative like the
+/// route above (XIV.f's binds live under `.dusk`).
+fn describeBind(scope: ?Scope, where: []const u8, blob: []const u8, buf: []u8) []const u8 {
     const fallback = std.fmt.bufPrint(buf, "{s}", .{where}) catch where;
+    if (scope != null and scope.? == .dusk) {
+        if (blob.len != @sizeOf(duskm.Bind)) return fallback;
+        var b: duskm.Bind = undefined;
+        @memcpy(std.mem.asBytes(&b), blob);
+        if (b.dest == .none) return std.fmt.bufPrint(buf, "{s}  off", .{where}) catch fallback;
+        return std.fmt.bufPrint(buf, "{s}  {s} {d}..{d}", .{
+            where, b.dest.label(), b.min, b.max,
+        }) catch fallback;
+    }
     if (blob.len != @sizeOf(dustm.Bind)) return fallback;
     var b: dustm.Bind = undefined;
     @memcpy(std.mem.asBytes(&b), blob);
@@ -1386,8 +1411,8 @@ pub fn describeIn(scope: ?Scope, rec: Record, buf: []u8) []const u8 {
         // ... but a ROUTE is small enough to read back as a sentence,
         // and "ROUTE 1  lfo_a -> pw_all" is the line that says what the
         // press actually did
-        .du_route => describeRoute(where, valText(rec.after), buf),
-        .du_bind => describeBind(where, valText(rec.after), buf),
+        .du_route => describeRoute(scope, where, valText(rec.after), buf),
+        .du_bind => describeBind(scope, where, valText(rec.after), buf),
         // the record is the whole sequence twice over, so the line can
         // be the DIFF: the one entry that changed, appeared or went —
         // in the matrix's own glyphs, jump operands as row numbers

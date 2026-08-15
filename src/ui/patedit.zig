@@ -225,12 +225,12 @@ pub fn duetSend(kind: ColKind, cell: itf.Cell) ?struct { unit: fxm.Unit, val: u8
         // the letters are IT's own — M33's two bytes past `Z` — because
         // a SYN cell IS an IT cell: same bytes, same colour, same
         // meaning, one strip over.
-        .it, .syn => .it,
+        //
+        // XIV.f — and the DUSK column too: its strips landed at b+ and
+        // the dialect letter claims the byte (the deferral's promise
+        // kept, one synth over).
+        .it, .syn, .dusk => .it,
         .sd => .sd,
-        // XIV letter a: a DUSK column has NO strip yet, so it draws no
-        // send letter until XIV.b+ claims the byte (patedit.duetSend
-        // says so — the XIII.b+ deferral, one synth over).
-        .dusk => return null,
     };
     const u = fxm.sendUnitOf(d, cell.fx, cell.fxparam) orelse return null;
     return .{ .unit = u, .val = fxm.sendAmount(cell.fxparam) };

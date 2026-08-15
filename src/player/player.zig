@@ -658,6 +658,10 @@ pub const Player = struct {
             // column, one slot, one instance: unlike a chip, there is
             // nothing here for three columns to share.
             auto.setDust(ci - rig.DUST_BASE, unit, val);
+        } else if (self.isDuskChan(ci)) {
+            // XIV.f — a DUSK column, the same law one bank over: one
+            // column, one slot, one strip.
+            auto.setDusk(ci - rig.DUSK_BASE, unit, val);
         } else {
             auto.setChan(ci, unit, val);
             const r = self.room orelse return;
@@ -1236,11 +1240,15 @@ pub const Player = struct {
         return (self.dusk_mask >> @intCast(chan)) & 1 != 0;
     }
 
-    /// One tracker tick for the DUSK slots (letter a: the note and the
-    /// K## address; the dialect's own letters are XIV.f's). A note lands
-    /// ON the row boundary — the same sample as the PCM note beside it.
+    /// One tracker tick for the DUSK slots. A note lands ON the row
+    /// boundary — the same sample as the PCM note beside it.
     /// Runs right after `processTick`, so the row is latched and every
-    /// transport decision is already made.
+    /// transport decision is already made. XIV.f: the whole dialect
+    /// dispatches now — the send letters peel off to the strip first
+    /// (they are strip-level, never the synth's), `tickRow` counts the
+    /// one command that counts ticks (`SDx`), and a row with ONLY an
+    /// fx or vol cell reaches the slot too (a `Zxx` line and a vol
+    /// swell are rows without notes).
     fn duskTick(self: *Player) void {
         // XIV.b — THE SONG'S OWN CLOCK, published every tick (dust's
         // road, one synth over): a table in `per_tick`/`per_row` mode
@@ -1255,20 +1263,35 @@ pub const Player = struct {
                 @floatFromInt(@max(self.speed, 1)),
             );
         }
+        // XIV.f — `SDx` counts EVERY tick, including the row's own, and
+        // before the new row is handed over: a delay that expires on
+        // the tick a new row latches belongs to the row that armed it
+        // (dust's rule, one synth over).
+        for (self.dusk) |maybe| (maybe orelse continue).tickRow();
         if (!self.tick_was_new_row) return;
         for (self.dusk, 0..) |maybe, s| {
             const slot = maybe orelse continue;
             const ci = @as(usize, rig.DUSK_BASE) + s;
             if (ci >= itf.MAX_CHANNELS) continue;
             const cell = self.channels[ci].cell;
-            if (cell.note == 0 and cell.ins == 0) continue;
+            // XIV.f — the STRIP's own four sends (M33's letters past
+            // `Z`): a DUSK slot is a strip (XIV.b+) and the letters are
+            // strip-level, so they are read here and never reach the
+            // synth's own vocabulary below.
+            if (fxm.sendUnitOf(.it, cell.fx, cell.fxparam)) |u| {
+                self.writeSend(ci, u, fxm.sendAmount(cell.fxparam));
+                continue;
+            }
+            if (cell.note == 0 and cell.ins == 0 and
+                cell.fx == 0 and cell.volcmd == .none) continue;
             slot.row(duskCell(cell));
         }
     }
 
     /// An IT cell as DUSK reads it — the conversion lives HERE because
-    /// `dusk.zig` is pure (the `synCell` rule, one synth over). vel/fx
-    /// ride along for XIV.f; letter a's `row` reads note and ins.
+    /// `dusk.zig` is pure (the `synCell` rule, one synth over). THE VOL
+    /// COLUMN IS VELOCITY, and only the plain `v` command is one (the
+    /// `synCell` doc says why).
     fn duskCell(cell: itf.Cell) duskm.Cell {
         return .{
             .note = cell.note,
