@@ -630,6 +630,25 @@ always starts from a fresh transport, so the pinned numbers above
 are pass-1 numbers. Hearing pass 2 differ is the file working, not
 a bug.
 
+## hybrid/ — the M7 hybrid's fixtures
+
+`hybrid-demo.it/.zon` and `twosid-demo.zon` are M7/M29-era demos
+(PCM drums + free-form SID channels; the ins-matrix's [DUET] loaded
+shape). From s104:
+
+- **bounce-voices.it + .zon** — M39's bounce fixture
+  (`python3 tools/mkit.py bounce-voices <out.it>`; the `.zon` is
+  three lines of rig by hand). One home-channel chip on the std-plain
+  `bass-31nofil` patch, voices a listener cannot confuse: SD 1:1
+  plays LOW C-4s (~92 Hz out), 1:2 HIGH C-7s on the off-beats
+  (~697 Hz), **1:3 is EMPTY on purpose** — its solo bounce is the
+  BORN-GATED silence pin (RMS 0.0; before s104's gate-latch prime
+  the other two voices sang a whole render chunk + release tails
+  into it). A kick walks CH01 for the IT-mask contrast. 16 rows at
+  6/125, so a full-pattern bounce is exactly 92160 frames — the same
+  row math the render.zig unit pins carry. BATTERY § s104 holds the
+  expected numbers per voice.
+
 ## swm/ — SID-Wizard modules, all four formats
 
 The SWM corpus is vendored from `../SID-Wizard-1.97-sources-examples`

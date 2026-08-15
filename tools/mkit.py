@@ -481,6 +481,34 @@ def hybrid_demo(path):
     print(f"wrote {path} ({n} bytes)")
 
 
+def bounce_voices(path):
+    """M39's bounce fixture: three SD voices a listener cannot confuse.
+
+    duet tests/corpus/hybrid/bounce-voices.zon — home-channel chip
+    (SD 1:1..1:3), one plain patch on every voice: 1:1 plays LOW C-4s,
+    1:2 HIGH C-7s on the off-beats, 1:3 stays EMPTY, and a kick walks
+    CH01. Mark one voice and ^B: the bounce must carry that voice
+    alone — and a 1:3 solo must be SILENCE (the s104 born-gated pin:
+    before the gate-latch prime, the other two voices sang a whole
+    render chunk plus their release tails into it).
+    """
+    s = Song("m39 bounce voices", speed=6, tempo=125)
+    k = s.add_sample("kick", kick())
+
+    p = s.pattern(rows=16)
+    for r in range(0, 16, 4):
+        p.set(r, 0, note="C-5", ins=k)  # CH01 — the IT side's own mask
+    for r in (0, 8):
+        p.set(r, 52, note="C-4", ins=1)  # SD 1:1 — the LOW voice
+    for r in (2, 6, 10, 14):
+        p.set(r, 53, note="C-7", ins=1)  # SD 1:2 — the HIGH voice
+    # SD 1:3 (channel 55) stays EMPTY on purpose — the silence pin
+
+    s.orders = [0]
+    n = s.write(path)
+    print(f"wrote {path} ({n} bytes)")
+
+
 def send_demo(path):
     """M33 THE SENDS FROM THE GRID: one voice, one send, written twice.
 
@@ -2077,6 +2105,9 @@ def patloop_corpus(dirpath):
 def main():
     if len(sys.argv) == 3 and sys.argv[1] == "hybrid-demo":
         hybrid_demo(sys.argv[2])
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "bounce-voices":
+        bounce_voices(sys.argv[2])
         return
     if len(sys.argv) == 3 and sys.argv[1] == "send-demo":
         send_demo(sys.argv[2])

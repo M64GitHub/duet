@@ -279,6 +279,34 @@ pub const SidEngine = struct {
         };
     }
 
+    /// Latch the gate mask: RISEN voices get their shadowed control
+    /// byte forced through with GATE cleared (a sustained note
+    /// closes); falls do nothing — the next real gate-on passes on
+    /// its own. Called at every render span head (= the mask lands
+    /// sample-accurately), and ONCE at offline wire time (M39's s104
+    /// find): a job stores its masks BEFORE the first render, but the
+    /// first TICK's writes come before the first span head too — so
+    /// without priming, every masked voice got one real gate-on and
+    /// sang a whole chunk before the latch closed it. Priming makes a
+    /// masked voice BORN gated (fresh shadows are 0, so the forced
+    /// write is a no-op on a fresh chip).
+    pub fn applyGateMask(self: *SidEngine) void {
+        const gm = self.gate_mask.load(.acquire);
+        if (gm == self.gate_applied) return;
+        const risen = gm & ~self.gate_applied;
+        self.gate_applied = gm;
+        var vi: u4 = 0;
+        while (vi < 12) : (vi += 1) {
+            if (risen & (@as(u16, 1) << vi) == 0) continue;
+            const ci: usize = vi / 3;
+            const voice: usize = vi % 3;
+            if (self.sids[ci]) |*s| s.write(
+                @intCast(voice * 7 + 4),
+                self.ctrl_shadow[ci][voice] & 0xFE,
+            );
+        }
+    }
+
     pub fn write(self: *SidEngine, sid_idx: usize, addr: u8, value: u8) void {
         var v = value;
         // the ONE register funnel: control registers (4, 11, 18) are
@@ -347,24 +375,7 @@ pub const SidEngine = struct {
             }
         }
         // the gate mask lands at the span boundary = sample-accurate.
-        // RISEN voices get their shadowed control byte forced through
-        // with GATE cleared (a sustained note closes); falls do
-        // nothing — the next real gate-on passes on its own.
-        const gm = self.gate_mask.load(.acquire);
-        if (gm != self.gate_applied) {
-            const risen = gm & ~self.gate_applied;
-            self.gate_applied = gm;
-            var vi: u4 = 0;
-            while (vi < 12) : (vi += 1) {
-                if (risen & (@as(u16, 1) << vi) == 0) continue;
-                const ci: usize = vi / 3;
-                const voice: usize = vi % 3;
-                if (self.sids[ci]) |*s| s.write(
-                    @intCast(voice * 7 + 4),
-                    self.ctrl_shadow[ci][voice] & 0xFE,
-                );
-            }
-        }
+        self.applyGateMask();
         const total = out.len / 2;
         var frame: usize = 0;
         while (frame < total) {

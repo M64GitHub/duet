@@ -721,6 +721,12 @@ pub const Job = struct {
             if (self.dust) |d| d.mute.store(sc.dust, .release);
             if (self.dusk) |d| d.mute.store(sc.dusk, .release);
         }
+        // PRIME the gate latch (s104): the job's masks — the scope's,
+        // a stem's, the saved sid_mute — are all stored before the
+        // first render span, but the first TICK's note-ons land
+        // before the first span head. Latching now means a masked
+        // voice is BORN gated instead of singing one chunk first.
+        if (self.engine) |e| e.applyGateMask();
 
         switch (spec.sink) {
             .file => self.writer = try wav.streamBegin(spec.path, spec.sample_rate, spec.format, 2),
@@ -1138,6 +1144,52 @@ test "M39 bounceMasks: each family's silence lives in its own space" {
     sc = bounceMasks(null, 0, 3);
     try t.expectEqual(@as(u16, 0xFFF), sc.gate);
     try t.expect(sc.glance & 0xF == 0);
+}
+
+test "M39 scoped job: a masked SD voice is BORN gated (the s104 leak)" {
+    // m64's ear, mid hand-pass: a one-voice mark still carried the
+    // OTHER voices. The masks were stored before the first render
+    // span, but the first TICK's gate-ons landed before the first
+    // span-head latch — every masked voice sang a whole chunk plus
+    // its release. wireUp primes the latch now; this is the pin.
+    // The chip plays SW's own default patch (the std patch) so the
+    // test needs no fixture file and no pool road.
+    const gpa = t.allocator;
+    const m = try itf.Module.createSeeded(gpa, "bounce-sd");
+    defer m.deinit();
+    // chip 0's home columns: voice 1 low, voice 2 high, voice 3 EMPTY
+    m.patterns[0].cells[0 * itf.MAX_CHANNELS + 52] = .{ .note = 49, .ins = 1 };
+    m.patterns[0].cells[0 * itf.MAX_CHANNELS + 53] = .{ .note = 85, .ins = 1 };
+    var rig = sidrig.Rig.init();
+    rig.chips[0].model = .mos8580;
+    const pool = [_]swinst.SwInstrument{swinst.defaultInstrument()};
+    var rms: [3]f64 = undefined;
+    for (0..3) |v| {
+        var sp = Spec{
+            .sample_rate = 48000,
+            .max_frames = 500_000,
+            .module = m,
+            .rig = rig,
+            .pool = &pool,
+        };
+        var sc = bounceMasks(rig, 52 + v, 52 + v);
+        sc.pattern = 0;
+        sc.row0 = 0;
+        sc.row1 = 7;
+        sp.scope = sc;
+        const r = try runMem(gpa, sp);
+        defer gpa.free(r.data);
+        var acc: f64 = 0;
+        for (r.data) |x| acc += @as(f64, x) * x;
+        rms[v] = @sqrt(acc / @as(f64, @floatFromInt(@max(r.data.len, 1))));
+    }
+    // the two sounding voices sound alone...
+    try t.expect(rms[0] > 0.005);
+    try t.expect(rms[1] > 0.005);
+    // ... and the EMPTY voice's solo is SILENCE. Before the prime it
+    // held both neighbours for a chunk + tails (rms near the mix's).
+    try t.expect(rms[2] < 0.0005);
+    try t.expect(rms[2] * 50.0 < rms[0]);
 }
 
 test "uniquePath: the first spelling is kept, collisions count up" {
