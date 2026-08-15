@@ -609,6 +609,15 @@ empty rows — the s89 rule — and the delay's ring-out measures
 0.032 → 0.006 → 0.000 RMS across the outro). `.version = 10`, the
 same seventh gate. **The jam file** — like `acid-demo`, this is a
 PLAY file first: `duet tests/corpus/dusk/acid-demo2.zon --play`.
+**AND IT LOOPS DIFFERENT ON PURPOSE** (m64's s99 ruling, SETTLED:
+the loop is a continuation, not a re-start): the drop's final `a50`
+dub throw and the macros' last values RIDE THROUGH the wrap, so
+pass 2's line enters brighter and swimming in the delay — pass 1 is
+the virgin pass, passes 2+ are identical to each other (the
+patterns re-type their values; the state converges). A render
+always starts from a fresh transport, so the pinned numbers above
+are pass-1 numbers. Hearing pass 2 differ is the file working, not
+a bug.
 
 ## swm/ — SID-Wizard modules, all four formats
 

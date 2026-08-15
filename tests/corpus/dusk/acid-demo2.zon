@@ -20,6 +20,14 @@
 // (~205 steps/octave), so a macro at cutoff is a pitch lane at ~1.8
 // cents per Z unit.
 //
+// AND IT LOOPS DIFFERENT ON PURPOSE (m64's s99 ruling — the loop is
+// a CONTINUATION, not a re-start): the drop's final `a50` dub throw
+// and the macros' last values ride through the wrap, so pass 2's
+// line enters brighter and swimming in the delay; passes 2+ are
+// identical to each other. Want a dry loop instead? The dialect is
+// the tool: re-type the send at the top (an `a0C` cell on the acid
+// column in the intro re-says the console's 12).
+//
 // `.version = 10`: a pre-XIV.f build refuses this file in words.
 .{
     .version = 10,
