@@ -838,7 +838,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             page_set = true;
             i += 1;
         } else if (std.mem.eql(u8, a, "--fx-list")) {
-            if (i + 1 >= args.len) return usageError("--fx-list <letters|s|vol|duet|sw|swnote|swins|swvib|modsrc|moddst|dust|dusts>");
+            if (i + 1 >= args.len) return usageError("--fx-list <letters|s|vol|duet|sw|swnote|swins|swvib|modsrc|moddst|dust|dusts|dusksrc|duskdst>");
             const fl = args[i + 1];
             start_fx = if (std.mem.eql(u8, fl, "letters"))
                 .it_fx
@@ -871,10 +871,15 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 .dust_fx
             else if (std.mem.eql(u8, fl, "dusts"))
                 .dust_sxx
+            // XIV.d — DUSK's twins, over the K## editor's MOD face.
+            else if (std.mem.eql(u8, fl, "dusksrc"))
+                .dusk_src
+            else if (std.mem.eql(u8, fl, "duskdst"))
+                .dusk_dst
             else
-                return usageError("--fx-list <letters|s|vol|duet|sw|swnote|swins|swvib|modsrc|moddst|dust|dusts>");
-            start_page = if (start_fx.? == .dust_src or start_fx.? == .dust_dst)
-                .instruments // DUST's two open over the D## editor
+                return usageError("--fx-list <letters|s|vol|duet|sw|swnote|swins|swvib|modsrc|moddst|dust|dusts|dusksrc|duskdst>");
+            start_page = if (fxpick.isEnumList(start_fx.?))
+                .instruments // the synths' lists open over the patch editors
             else
                 .pattern; // every other list lives over the grid
             page_set = true;
@@ -2798,6 +2803,7 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\                       letters|s|vol (IT) - sw|swnote|swins|swvib (SW)
         \\                       duet (DUET's own four sends, a-d)
         \\                       modsrc|moddst (DUST's mod matrix, over the D##)
+        \\                       dusksrc|duskdst (DUSK's, over the K##)
         \\  --import-src <m>     boot with THE IMPORT's picker up over that
         \\                       .swm/.sws/.swt/.swq's bank - or an .it's
         \\                       samples (implies --page ins)
@@ -9572,6 +9578,64 @@ fn duskApply(sess: *Session, st: *hud.State, out: *const duskm.Patch, what: dusk
             st.dirty = true;
             return false;
         },
+        // XIV.d — one whole modulator per record (XIII.c's rule, the
+        // scope-relative du_* classes reused under `.dusk{K##}`). All
+        // LIVE: the resolver reads the bank at span heads, so a route
+        // typed under a held note starts moving with no rebuild.
+        .lfo => |i| {
+            if (i >= duskm.LFOS) return false;
+            const b = std.mem.asBytes(&live.lfos[i]);
+            @memcpy(before_buf[0..b.len], b);
+            const a = std.mem.asBytes(&out.lfos[i]);
+            @memcpy(after_buf[0..a.len], a);
+            sess.undo.push(
+                sc,
+                .{ .du_lfo = i },
+                .{ .blob = before_buf[0..b.len] },
+                .{ .blob = after_buf[0..a.len] },
+                undoRun(st),
+            );
+            live.lfos[i] = out.lfos[i];
+            sess.dirty = true;
+            st.dirty = true;
+            return false;
+        },
+        .env => |i| {
+            if (i >= duskm.MOD_ENVS) return false;
+            const b = std.mem.asBytes(&live.mod_envs[i]);
+            @memcpy(before_buf[0..b.len], b);
+            const a = std.mem.asBytes(&out.mod_envs[i]);
+            @memcpy(after_buf[0..a.len], a);
+            sess.undo.push(
+                sc,
+                .{ .du_env = i },
+                .{ .blob = before_buf[0..b.len] },
+                .{ .blob = after_buf[0..a.len] },
+                undoRun(st),
+            );
+            live.mod_envs[i] = out.mod_envs[i];
+            sess.dirty = true;
+            st.dirty = true;
+            return false;
+        },
+        .route => |i| {
+            if (i >= duskm.MOD_ROUTES) return false;
+            const b = std.mem.asBytes(&live.routes[i]);
+            @memcpy(before_buf[0..b.len], b);
+            const a = std.mem.asBytes(&out.routes[i]);
+            @memcpy(after_buf[0..a.len], a);
+            sess.undo.push(
+                sc,
+                .{ .du_route = i },
+                .{ .blob = before_buf[0..b.len] },
+                .{ .blob = after_buf[0..a.len] },
+                undoRun(st),
+            );
+            live.routes[i] = out.routes[i];
+            sess.dirty = true;
+            st.dirty = true;
+            return false;
+        },
     }
 }
 
@@ -9712,6 +9776,13 @@ fn duskEditNav(
                 _ = duskedit.moveVert(&st.dusk_ed, patch, 1); // step into the face
                 return true;
             }
+            // XIV.d — THE PICKER IS THE TEACHER (the XIII.c ruling, one
+            // bank over): twelve sources and seven destinations are a
+            // vocabulary, so ENTER opens the list with a line per entry.
+            if (duskedit.pickAt(&st.dusk_ed)) |what| {
+                fxPickShow(st, if (what == .src) .dusk_src else .dusk_dst, duskedit.pickCur(patch, &st.dusk_ed));
+                return true;
+            }
             // s80's sentence, one editor over: ENTER inserts BELOW
             return duskAct(allocator, sess, st, engine, rig, sid_ok, audio_ok, &dusk_scratch, duskedit.command(&st.dusk_ed, patch, &dusk_scratch, .insert_below));
         },
@@ -9726,6 +9797,8 @@ fn duskEditNav(
         .Home => {
             st.dusk_ed.cur = 0;
             st.dusk_ed.row = 0;
+            st.dusk_ed.mod_row = 0;
+            st.dusk_ed.mod_col = 0;
             duskedit.refocus(&st.dusk_ed, patch);
         },
         else => return false,
@@ -11897,13 +11970,17 @@ fn applyUndoRecord(
                 // XIV.b — the tables, restored whole into the LIVE bank
                 // (the per-instance scanners re-read it every span, so
                 // no cycle follows); the cursor walks to what moved.
+                // the tag is u2, NOT u1: XIV.c's third table outgrew the
+                // narrower cast and a FILTER-table `^Z` would have been
+                // safety-checked illegal behaviour (found in XIV.d's
+                // review of these arms; the cast now matches the enum)
                 .du_clock => |tbi| {
                     const bytes = switch (v) {
                         .blob => |b| b,
                         else => return,
                     };
                     if (tbi >= duskm.TABLES) return;
-                    const tb: duskm.Table = @enumFromInt(@as(u1, @intCast(tbi)));
+                    const tb: duskm.Table = @enumFromInt(@as(u2, @intCast(tbi)));
                     const dst = std.mem.asBytes(patch.clockOf(tb));
                     if (bytes.len != dst.len) return;
                     @memcpy(dst, bytes);
@@ -11917,7 +11994,7 @@ fn applyUndoRecord(
                         else => return,
                     };
                     if (sp.tab >= duskm.TABLES) return;
-                    const tb: duskm.Table = @enumFromInt(@as(u1, @intCast(sp.tab)));
+                    const tb: duskm.Table = @enumFromInt(@as(u2, @intCast(sp.tab)));
                     duskStepRestore(patch, tb, sp.row, bytes);
                     st.dusk_ed.face = .tables;
                     st.dusk_ed.tab = tb;
@@ -11930,12 +12007,54 @@ fn applyUndoRecord(
                         else => return,
                     };
                     if (tbi >= duskm.TABLES) return;
-                    const tb: duskm.Table = @enumFromInt(@as(u1, @intCast(tbi)));
+                    const tb: duskm.Table = @enumFromInt(@as(u2, @intCast(tbi)));
                     duskTableRestore(patch, tb, bytes);
                     st.dusk_ed.face = .tables;
                     st.dusk_ed.tab = tb;
                     st.dusk_ed.zone = .fields;
                     st.dusk_ed.row = @min(st.dusk_ed.row, duskedit.appendRow(patch, tb));
+                },
+                // XIV.d — the three modulators, each restored whole into
+                // the LIVE bank, the cursor walking to what moved (`^Z`
+                // is something you can SEE as well as hear — XIII.c).
+                .du_lfo => |i| {
+                    const bytes = switch (v) {
+                        .blob => |b| b,
+                        else => return,
+                    };
+                    if (i >= duskm.LFOS) return;
+                    const dst = std.mem.asBytes(&patch.lfos[i]);
+                    if (bytes.len != dst.len) return;
+                    @memcpy(dst, bytes);
+                    st.dusk_ed.face = .mod;
+                    st.dusk_ed.zone = .fields;
+                    st.dusk_ed.mod_row = duskedit.modRowOf(.lfo, i);
+                },
+                .du_env => |i| {
+                    const bytes = switch (v) {
+                        .blob => |b| b,
+                        else => return,
+                    };
+                    if (i >= duskm.MOD_ENVS) return;
+                    const dst = std.mem.asBytes(&patch.mod_envs[i]);
+                    if (bytes.len != dst.len) return;
+                    @memcpy(dst, bytes);
+                    st.dusk_ed.face = .mod;
+                    st.dusk_ed.zone = .fields;
+                    st.dusk_ed.mod_row = duskedit.modRowOf(.env, i);
+                },
+                .du_route => |i| {
+                    const bytes = switch (v) {
+                        .blob => |b| b,
+                        else => return,
+                    };
+                    if (i >= duskm.MOD_ROUTES) return;
+                    const dst = std.mem.asBytes(&patch.routes[i]);
+                    if (bytes.len != dst.len) return;
+                    @memcpy(dst, bytes);
+                    st.dusk_ed.face = .mod;
+                    st.dusk_ed.zone = .fields;
+                    st.dusk_ed.mod_row = duskedit.modRowOf(.route, i);
                 },
                 else => return,
             }
@@ -12685,6 +12804,32 @@ fn fxPickCommit(
     e: fxpick.Entry,
 ) void {
     var buf: [96]u8 = undefined;
+    // XIV.d — DUSK's two lists, the same fork one bank over: the pick
+    // commits through `duskedit.applyPick` (the store a typed digit
+    // uses), and a mod edit is never structural, so no rebuild follows.
+    if (fxpick.isDusk(st.fxpick.kind)) {
+        const patch = duskTarget(sess, st) orelse return;
+        const act = duskedit.applyPick(&st.dusk_ed, patch, &dusk_scratch, e.code);
+        switch (act) {
+            .write => |what| _ = duskApply(sess, st, &dusk_scratch, what),
+            else => {},
+        }
+        const tail: []const u8 = if (st.fxpick.kind != .dusk_dst)
+            ""
+        else blk: {
+            const rt = &patch.routes[@min(
+                duskedit.modAt(st.dusk_ed.mod_row, 0).idx,
+                duskm.MOD_ROUTES - 1,
+            )];
+            break :blk if (rt.dst == .none) "" else std.fmt.bufPrint(
+                buf[64..],
+                " ({d} {s})",
+                .{ rt.amount, rt.dst.unit() },
+            ) catch "";
+        };
+        st.setStatus(std.fmt.bufPrint(&buf, "{s}: {s}{s}", .{ e.name, e.desc, tail }) catch e.name);
+        return;
+    }
     // XIII.c — DUST'S TWO LISTS address an ENUM, not a pattern cell, so
     // they fork before the target is even asked for. The commit goes
     // through `dustedit.applyPick`, which is the same store a typed
@@ -15515,6 +15660,8 @@ fn syncDuskToState(st: *hud.State, sess: *const Session) void {
     }
     st.dusk_live = 0;
     st.dusk_scan = @splat(null);
+    st.dusk_res = @splat(.{});
+    st.dusk_res_live = false;
     const rack = sess.dusk orelse return;
     const slot = st.dusk_slot;
     if (slot >= sidrig.MAX_DUSK or !rack.on[slot]) return;
@@ -15525,6 +15672,13 @@ fn syncDuskToState(st: *hud.State, sess: *const Session) void {
         const tb: duskm.Table = @enumFromInt(i);
         st.dusk_scan[i] = rack.slots[slot].scanPos(tb);
     }
+    // XIV.d — THE RESOLUTION PANEL: the layers off the audio thread's
+    // own publication, once a frame (display decimation is a UI fact)
+    for (0..duskm.N_RES) |i| {
+        const rr: duskm.ResRow = @enumFromInt(@as(u8, @intCast(i)));
+        st.dusk_res[i] = rack.slots[slot].resRow(rr);
+    }
+    st.dusk_res_live = rack.slots[slot].resLive();
     // FOLLOW (off by default): the cursor's own column rides the
     // newest note's playhead
     if (st.dusk_ed.follow and st.dusk_ed.face == .tables) {
@@ -20076,7 +20230,7 @@ fn runSession(
                     // s83 twin: the chain's else hands every editor it
                     // does not know back to the list, forever)
                     duskedit.clamp(&st.dusk_ed, patch);
-                    insview.duskScrollFollow(&st.dusk_ed, patch, rows);
+                    insview.duskScrollFollow(&st.dusk_ed, patch, &st, rows);
                 } else st.ins_focus = .rack;
             }
         }

@@ -505,6 +505,35 @@ screams, then the floor drops and the tails + delay die). Peak
 **0.478**, ends exact-zero. `.version = 7` — the s95 build refuses
 it in words.
 
+`dusk-mod.it` + `dusk-mod.zon` (XIV.d, session 97) are **THE MOD
+MATRIX's demo**: four slots, one matrix fact each (`python3
+tools/mkit.py dusk-mod` writes the `.it`) — and nothing here moves
+through a table the resolver could hide behind; everything that
+breathes is a ROUTE. **K01 BREATHE** is the layering law's headline
+(a DISABLED morph table + lfo_a sine 0.35 Hz on `morph` ±30 % IS the
+classic slow wavetable sweep) under §9's amp road: `amp_src =
+env_a` (attack 350 ms / sustain 70 / release 700 ms), so the pad
+SWELLS on the DAHDSR while its timbre breathes, the second pad
+starting while the first tail swells down its OWN envelope — and the
+nibble row is dim on the face because it cannot apply. **K02
+SQUELCH** is the acid squelch as a route — env_b (decay 160 ms to
+0) into `cutoff` +1350 over a dark base ($17C, res $C8, LP), NO
+filter table anywhere — plus m64's s96 ask made columnar:
+`velocity → drive` +200 exp, so the VOL COLUMN is the 303's accent
+lane (the v64 rows measure ~+22 % HF over the v20 rows; exp keeps
+the soft rows near unity drive). **K03 VIBWL** is B14's payoff:
+res $FF self-oscillation (BP, drive 16, one held quiet A-1) with
+lfo_b sine 5.5 Hz on `cutoff` ±12 through a 400 ms fade — VIBRATO ON
+THE WHISTLE, the filter being the oscillator and the matrix bending
+its pitch; the whistle measures ~500 Hz where the register maths
+says 499 (cutoff 950 — parked OFF the driver's harmonic grid so it
+sings free instead of injection-locking; measure at 48 kHz, the
+render rate). **K04 KEYTRAK** routes `note → cutoff` +700: the
+three-octave arp stays uniformly bright where a fixed cutoff would
+darken its top. Peak **0.444**, ends exact-zero; `--stems` writes 8
+wavs summing to the mix within 3 LSB. The A/B is the version gate a
+FIFTH time: `.version = 8`, refused by the s96 build in words.
+
 ## swm/ — SID-Wizard modules, all four formats
 
 The SWM corpus is vendored from `../SID-Wizard-1.97-sources-examples`

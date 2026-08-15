@@ -2202,9 +2202,11 @@ fn drawDuskDetail(c: *TextCanvas, st: *const hud.State, ki: usize, w: usize) voi
         const y = DUST_STRIP_Y + 2;
         const m1 = std.fmt.bufPrint(&buf, "{s} arrives with {s}", .{ ed.face.label(), letter }) catch "";
         c.putStr(x, y, m1[0..@min(m1.len, w -| x)], theme.text, theme.bg);
-        c.putStr(x, y + 1, "VOICE and TABLES are whole today", theme.text_dim, theme.bg);
+        c.putStr(x, y + 1, "VOICE, TABLES and MOD are whole today", theme.text_dim, theme.bg);
     } else if (ed.face == .tables) {
         drawDuskTables(c, st, p, w);
+    } else if (ed.face == .mod) {
+        drawDuskMod(c, st, p, w);
     } else {
         drawDuskVoice(c, st, p, w);
     }
@@ -2298,12 +2300,16 @@ fn drawDuskVoice(c: *TextCanvas, st: *const hud.State, p: *const duskm.Patch, w:
         }
     }
 
-    // row 2: the amp ADSR (contiguous nibbles) and the LEVEL
+    // row 2: the amp ADSR (contiguous nibbles), the LEVEL, and XIV.d's
+    // AMP SRC. THE DIMMING HONESTY (§9): while an envelope owns the
+    // amp the four nibbles reach nothing (the machine runs CALC), so
+    // they grey — editable, but the grey says they cannot apply.
     const y2 = y1 + 3;
+    const nib_dim = duskedit.ampNibblesDim(p);
     c.putStr(x, y2, "ADSR", theme.text_dim, theme.bg);
     {
         const nibs = [4]duskedit.Field{ .atk, .dec, .sus, .rel };
-        const adsr_dim = p.adsr == dflt.adsr;
+        const adsr_dim = nib_dim or p.adsr == dflt.adsr;
         for (nibs, 0..) |f, i| {
             const on = focused and duskedit.slotOf(ed.cur).f == f;
             const fg = if (on) theme.cursor_fg else if (adsr_dim) theme.value_off else theme.text;
@@ -2320,6 +2326,16 @@ fn drawDuskVoice(c: *TextCanvas, st: *const hud.State, p: *const duskm.Patch, w:
         const bg = if (on) theme.cursor_bg else theme.bg;
         const s = std.fmt.bufPrint(&buf, "{d: >2}", .{p.amp}) catch "?";
         c.putStr(x + 23, y2, s, fg, bg);
+    }
+    // XIV.d — who shapes the note (§9): the nibbles, or an envelope as
+    // the VCA. The MOD face is where that envelope gets its shape.
+    c.putStr(x + 29, y2, "AMP SRC", theme.text_dim, theme.bg);
+    {
+        const on = focused and duskedit.slotOf(ed.cur).f == .amp_src;
+        const fg = if (on) theme.cursor_fg else if (p.amp_src == dflt.amp_src) theme.value_off else theme.note_col;
+        const bg = if (on) theme.cursor_bg else theme.bg;
+        c.putRepeat(x + 37, y2, 5, ' ', fg, bg);
+        c.putStr(x + 37, y2, duskedit.ampSrcLabel(p.amp_src), fg, bg);
     }
 
     // XIV.c — row 3: THE FILTER BASE. Cutoff and res dim while no
@@ -2406,13 +2422,425 @@ pub fn duskRowsVisible(h: usize) usize {
 }
 
 /// Keep the cursor's step on screen — per table, each its own viewport.
-pub fn duskScrollFollow(ed: *duskedit.Editor, p: *const duskm.Patch, h: usize) void {
+/// The MOD half reads the live layers too (its pinned panel's height
+/// depends on how many lines have something to say — the dust rule).
+pub fn duskScrollFollow(ed: *duskedit.Editor, p: *const duskm.Patch, st: *const hud.State, h: usize) void {
     duskedit.clamp(ed, p);
+    if (ed.face == .mod) return duskModScrollFollow(ed, p, st, h);
     if (ed.face != .tables or ed.zone != .fields) return;
     const vis = duskRowsVisible(h);
     const i = @intFromEnum(ed.tab);
     if (ed.row < ed.scroll[i]) ed.scroll[i] = ed.row;
     if (ed.row >= ed.scroll[i] + vis) ed.scroll[i] = @intCast(ed.row + 1 - vis);
+}
+
+// ------------------------------------------------ THE DUSK MOD FACE (XIV.d)
+//
+// XIII.c's stacked page one bank over: LFO A-D · ENV A-D · ROUTE 1-8
+// scrolling over the pinned RESOLUTION panel. Sixteen cursor rows
+// (four envelopes here — ruling 6); the panel is VOICE-LESS (one
+// oscillator per note until XIV.e) and shows the NEWEST instance.
+
+const KMOD_HDR_LFO: usize = 0;
+const KMOD_HDR_ENV: usize = duskm.LFOS + 2;
+const KMOD_HDR_RTE: usize = duskm.LFOS + duskm.MOD_ENVS + 4;
+const KMOD_LINES: usize = duskm.LFOS + duskm.MOD_ENVS + duskm.MOD_ROUTES + 5;
+
+fn kmodLineOf(row: u8) usize {
+    const cell = duskedit.modAt(row, 0);
+    return switch (cell.zone) {
+        .lfo => KMOD_HDR_LFO + 1 + cell.idx,
+        .env => KMOD_HDR_ENV + 1 + cell.idx,
+        .route => KMOD_HDR_RTE + 1 + cell.idx,
+    };
+}
+
+fn kmodHeaderOf(row: u8) usize {
+    return switch (duskedit.modAt(row, 0).zone) {
+        .lfo => KMOD_HDR_LFO,
+        .env => KMOD_HDR_ENV,
+        .route => KMOD_HDR_RTE,
+    };
+}
+
+/// How many RESOLUTION rows are worth drawing (the dust cap).
+const KMOD_RES_MAX: usize = 5;
+
+const KModResLine = struct {
+    row: duskm.ResRow,
+    view: duskm.ResView,
+    /// bit per ROUTE reaching this row — while nothing is sounding the
+    /// numbers are dashes, so the contributors are the row's own tell
+    routes: u8,
+};
+
+fn kresRoutes(p: *const duskm.Patch, rr: duskm.ResRow) u8 {
+    var m: u8 = 0;
+    for (p.routes, 0..) |rt, i| {
+        if (rt.live() and rr.wants(rt.dst)) m |= @as(u8, 1) << @intCast(i);
+    }
+    return m;
+}
+
+/// A row's BASE, straight off the patch (§4.3 rule 1) — the panel is
+/// right before a note has ever played.
+fn kresBase(p: *const duskm.Patch, rr: duskm.ResRow) i16 {
+    return switch (rr) {
+        .cutoff => @intCast(@min(p.filter.cutoff, duskm.FILTER_CUTOFF_MAX)),
+        .res => p.filter.resonance,
+        .drive => p.filter.drive,
+        .morph => @intCast(@as(i32, @intFromFloat(@round(std.math.clamp(p.morph, 0.0, 1.0) * 100.0)))),
+        .pitch => 0, // the played note itself
+        .amp => p.amp,
+    };
+}
+
+fn kresViewOf(p: *const duskm.Patch, st: *const hud.State, rr: duskm.ResRow) duskm.ResView {
+    var v = st.dusk_res[@intFromEnum(rr)];
+    v.base = kresBase(p, rr);
+    if (!st.dusk_res_live) {
+        v.held = 0;
+        v.mod = 0;
+        v.final = 0;
+    }
+    return v;
+}
+
+/// The panel's rows: only parameters a table or a route is actually
+/// contributing to (§6.2's rule, one bank over). Voice-less, so the
+/// dust collapse machinery dissolves into a plain filter.
+fn kmodResLines(
+    p: *const duskm.Patch,
+    st: *const hud.State,
+    out: *[KMOD_RES_MAX]KModResLine,
+) usize {
+    var n: usize = 0;
+    for (std.enums.values(duskm.ResRow)) |rr| {
+        var live = false;
+        if (rr.table()) |tb| live = p.clockAt(tb).on();
+        if (!live) live = kresRoutes(p, rr) != 0;
+        if (!live) continue;
+        if (n < KMOD_RES_MAX)
+            out[n] = .{ .row = rr, .view = kresViewOf(p, st, rr), .routes = kresRoutes(p, rr) };
+        n += 1;
+    }
+    return n;
+}
+
+/// The scrolling half's height, and where the pinned panel starts.
+fn kmodPanelTop(p: *const duskm.Patch, st: *const hud.State, h: usize) usize {
+    var rows: [KMOD_RES_MAX]KModResLine = undefined;
+    const n = @min(kmodResLines(p, st, &rows), KMOD_RES_MAX);
+    const panel = n + 1; // its own header, always
+    const bottom = h -| 4;
+    const pinned = bottom -| (panel -| 1);
+    // PINNED means never scrolled off, not "always at the floor"
+    return @min(pinned, DTAB_TOP + KMOD_LINES + 1);
+}
+
+pub fn duskModScrollFollow(
+    ed: *duskedit.Editor,
+    p: *const duskm.Patch,
+    st: *const hud.State,
+    h: usize,
+) void {
+    if (ed.zone != .fields) return;
+    const top = kmodPanelTop(p, st, h);
+    const vis = (top -| 1) -| DTAB_TOP;
+    if (vis == 0) return;
+    const at = kmodLineOf(ed.mod_row);
+    var s: usize = ed.mod_scroll;
+    if (at < s) s = at;
+    if (at >= s + vis) s = at + 1 - vis;
+    // take the block's own header when it sits one line over the edge
+    const hdr = kmodHeaderOf(ed.mod_row);
+    if (s == hdr + 1) s = hdr;
+    if (s + vis > KMOD_LINES) s = KMOD_LINES -| vis;
+    ed.mod_scroll = @intCast(@min(s, 255));
+}
+
+/// One MOD cell — the dust cell's colours, DUSK's cursor state.
+fn kmodCell(
+    c: *TextCanvas,
+    st: *const hud.State,
+    row: u8,
+    col: u8,
+    dx: usize,
+    y: usize,
+    wid: usize,
+    text: []const u8,
+    hi: bool,
+) void {
+    const ed = &st.dusk_ed;
+    const on = st.ins_focus == .editor and ed.face == .mod and ed.zone == .fields and
+        ed.mod_row == row and ed.mod_col == col;
+    const fg = if (on) theme.bg else if (hi) theme.text else theme.value_off;
+    const bg = if (on) theme.accent_pink else theme.bg;
+    c.putRepeat(dx, y, wid, ' ', fg, bg);
+    // an EMPTY cell is one middle dot, as a CODEPOINT (`putStr` is
+    // byte-wise — the s83/s85 gotcha, twice bitten)
+    if (text.len == 0) {
+        c.put(dx, y, 0x00B7, if (on) fg else theme.dots, bg);
+        return;
+    }
+    c.putStr(dx, y, text[0..@min(text.len, wid)], fg, bg);
+}
+
+fn drawDuskMod(c: *TextCanvas, st: *const hud.State, p: *const duskm.Patch, w: usize) void {
+    var buf: [96]u8 = undefined;
+    const x = DETAIL_X;
+    const ed = &st.dusk_ed;
+    const top = kmodPanelTop(p, st, c.h);
+    const vis = (top -| 1) -| DTAB_TOP;
+    const scroll: usize = ed.mod_scroll;
+
+    var ln: usize = scroll;
+    while (ln < scroll + vis and ln < KMOD_LINES) : (ln += 1) {
+        const y = DTAB_TOP + (ln - scroll);
+        if (ln == KMOD_HDR_LFO) {
+            c.putStr(x, y, "LFO", theme.table_hdr, theme.bg);
+            const hdr = [duskedit.LFO_COLS][]const u8{ "SHAPE", "RATE", "UNI", "DPTH", "RTRG", "QNT", "PH", "FADE" };
+            for (hdr, 0..) |t, i| c.putStr(x + MOD_LFO_X[i], y, t, theme.table_hdr, theme.bg);
+            continue;
+        }
+        if (ln == KMOD_HDR_ENV) {
+            c.putStr(x, y, "ENV", theme.table_hdr, theme.bg);
+            const hdr = [duskedit.ENV_COLS][]const u8{ "DLY", "ATK", "HLD", "DEC", "SUS%", "REL", "CRV", "LOOP" };
+            for (hdr, 0..) |t, i| c.putStr(x + MOD_ENV_X[i], y, t, theme.table_hdr, theme.bg);
+            continue;
+        }
+        if (ln == KMOD_HDR_RTE) {
+            c.putStr(x, y, "RTE", theme.table_hdr, theme.bg);
+            const hdr = [duskedit.ROUTE_COLS][]const u8{ "SOURCE", "DESTINATION", "AMOUNT", "CRV" };
+            for (hdr, 0..) |t, i| c.putStr(x + MOD_RTE_X[i], y, t, theme.table_hdr, theme.bg);
+            if (x + 38 + 6 < w) c.putStr(x + 38, y, "TARGET", theme.table_hdr, theme.bg);
+            continue;
+        }
+        if (ln < KMOD_HDR_ENV) {
+            const idx = ln - KMOD_HDR_LFO - 1;
+            if (idx < duskm.LFOS) drawKModLfo(c, st, p, @intCast(idx), y, &buf);
+        } else if (ln < KMOD_HDR_RTE) {
+            const idx = ln - KMOD_HDR_ENV - 1;
+            if (idx < duskm.MOD_ENVS) drawKModEnv(c, st, p, @intCast(idx), y, &buf);
+        } else {
+            drawKModRoute(c, st, p, @intCast(ln - KMOD_HDR_RTE - 1), y, w, &buf);
+        }
+    }
+    if (scroll > 0) c.putStr(x + 50, DTAB_TOP, "^", theme.text_dim, theme.bg);
+    if (scroll + vis < KMOD_LINES)
+        c.putStr(x + 50, DTAB_TOP + vis - 1, "v", theme.text_dim, theme.bg);
+
+    drawDuskRes(c, st, p, top, w, &buf);
+}
+
+fn drawKModLfo(
+    c: *TextCanvas,
+    st: *const hud.State,
+    p: *const duskm.Patch,
+    idx: u8,
+    y: usize,
+    buf: []u8,
+) void {
+    const x = DETAIL_X;
+    const l = &p.lfos[idx];
+    const on = l.on();
+    const row = duskedit.modRowOf(.lfo, idx);
+    const name = std.fmt.bufPrint(buf[0..4], " {c}", .{@as(u8, 'A') + idx}) catch " ?";
+    c.putStr(x, y, name, if (on) theme.accent_hot else theme.text_dim, theme.bg);
+    const texts = [duskedit.LFO_COLS][]const u8{
+        shortShape(l.shape),
+        std.fmt.bufPrint(buf[4..16], "{d:.2}", .{l.rate}) catch "?",
+        switch (l.rate_mode) {
+            .hz => "Hz",
+            .per_tick => "/tk",
+            .per_row => "/rw",
+        },
+        std.fmt.bufPrint(buf[16..24], "{s}{d}", .{
+            @as([]const u8, if (l.depth > 0) "+" else ""),
+            l.depth,
+        }) catch "?",
+        switch (l.retrig) {
+            .free => "free",
+            // the shared run restarts at every note-on (the slot-scope
+            // limitation, §8); DUSK has no grain, so `grn` never draws
+            .on_note, .on_grain => "note",
+        },
+        std.fmt.bufPrint(buf[24..32], "{d}", .{l.quantize}) catch "?",
+        std.fmt.bufPrint(buf[32..40], "{X:0>2}", .{l.phase}) catch "??",
+        std.fmt.bufPrint(buf[40..52], "{d}", .{l.fade_ms}) catch "?",
+    };
+    for (texts, 0..) |t, i|
+        kmodCell(c, st, row, @intCast(i), x + MOD_LFO_X[i], y, MOD_LFO_W[i], t, on);
+}
+
+fn drawKModEnv(
+    c: *TextCanvas,
+    st: *const hud.State,
+    p: *const duskm.Patch,
+    idx: u8,
+    y: usize,
+    buf: []u8,
+) void {
+    const x = DETAIL_X;
+    const e = &p.mod_envs[idx];
+    const shaped = !std.meta.eql(e.*, duskm.ModEnv{});
+    const row = duskedit.modRowOf(.env, idx);
+    const name = std.fmt.bufPrint(buf[0..4], " {c}", .{@as(u8, 'A') + idx}) catch " ?";
+    // the envelope that OWNS the amp wears the note colour: the VOICE
+    // face's AMP SRC points here, and the tie should read both ways
+    const owns = p.amp_src.envIndex() == @as(?usize, idx);
+    c.putStr(x, y, name, if (owns) theme.note_col else if (shaped) theme.accent_hot else theme.text_dim, theme.bg);
+    const texts = [duskedit.ENV_COLS][]const u8{
+        std.fmt.bufPrint(buf[4..12], "{d}", .{e.delay_ms}) catch "?",
+        std.fmt.bufPrint(buf[12..20], "{d}", .{e.attack_ms}) catch "?",
+        std.fmt.bufPrint(buf[20..28], "{d}", .{e.hold_ms}) catch "?",
+        std.fmt.bufPrint(buf[28..36], "{d}", .{e.decay_ms}) catch "?",
+        std.fmt.bufPrint(buf[36..44], "{d}", .{e.sustain}) catch "?",
+        std.fmt.bufPrint(buf[44..52], "{d}", .{e.release_ms}) catch "?",
+        shortCurve(e.curve),
+        if (e.loop) "on" else "--",
+    };
+    for (texts, 0..) |t, i|
+        kmodCell(c, st, row, @intCast(i), x + MOD_ENV_X[i], y, MOD_ENV_W[i], t, shaped or owns);
+}
+
+fn drawKModRoute(
+    c: *TextCanvas,
+    st: *const hud.State,
+    p: *const duskm.Patch,
+    idx: u8,
+    y: usize,
+    w: usize,
+    buf: []u8,
+) void {
+    const x = DETAIL_X;
+    const rt = &p.routes[idx];
+    const live = rt.live();
+    const row = duskedit.modRowOf(.route, idx);
+    const name = std.fmt.bufPrint(buf[0..4], " {d}", .{idx + 1}) catch " ?";
+    c.putStr(x, y, name, if (live) theme.accent_hot else theme.rownum, theme.bg);
+    const texts = [duskedit.ROUTE_COLS][]const u8{
+        rt.src.label(),
+        if (rt.dst == .none) "" else rt.dst.label(),
+        if (rt.dst == .none) "" else std.fmt.bufPrint(buf[4..16], "{s}{d}", .{
+            @as([]const u8, if (rt.amount > 0) "+" else ""),
+            rt.amount,
+        }) catch "?",
+        shortRouteCurve(rt.curve),
+    };
+    for (texts, 0..) |t, i|
+        kmodCell(c, st, row, @intCast(i), x + MOD_RTE_X[i], y, MOD_RTE_W[i], t, live);
+    // THE TARGET COLUMN, derived and never editable (the dust rule)
+    if (x + 38 + 11 < w) {
+        const tgt = rt.dst.target();
+        const tfg = if (live) theme.text_dim else theme.value_off;
+        c.putRepeat(x + 38, y, @min(w -| (x + 38), 12), ' ', tfg, theme.bg);
+        c.putStr(x + 38, y, tgt, tfg, theme.bg);
+    }
+}
+
+/// THE RESOLUTION PANEL, DUSK's own — §4.3 made visible for the NEWEST
+/// note instance, voice-less, pinned at the bottom.
+fn drawDuskRes(
+    c: *TextCanvas,
+    st: *const hud.State,
+    p: *const duskm.Patch,
+    top: usize,
+    w: usize,
+    buf: []u8,
+) void {
+    const x = DETAIL_X;
+    var rows: [KMOD_RES_MAX]KModResLine = undefined;
+    const total = kmodResLines(p, st, &rows);
+    const n = @min(total, KMOD_RES_MAX);
+    const live = st.dusk_res_live;
+    c.putStr(x, top, "RESOLUTION", theme.table_hdr, theme.bg);
+    for ([_][]const u8{ "BASE", "HELD", "MOD", "FINAL" }, 0..) |t, i| {
+        const cx = x + 12 + i * 6;
+        if (cx + t.len < w) c.putStr(cx, top, t, theme.table_hdr, theme.bg);
+    }
+    if (x + 37 + 4 < w) {
+        var hb: [40]u8 = undefined;
+        const tail: []const u8 = if (total > n)
+            std.fmt.bufPrint(&hb, "FROM  +{d} more", .{total - n}) catch "FROM"
+        else if (!live)
+            "(nothing sounding)"
+        else
+            "FROM";
+        c.putStr(x + 37, top, tail, theme.text_dim, theme.bg);
+    }
+    if (n == 0) {
+        c.putStr(x + 12, top, "- no table and no route is moving anything yet", theme.text_dim, theme.bg);
+        return;
+    }
+    for (rows[0..n], 0..) |ln, i| {
+        const y = top + 1 + i;
+        if (y >= c.h -| 3) break;
+        const rr = ln.row;
+        const v = ln.view;
+        c.putStr(x + 1, y, rr.label(), theme.text, theme.bg);
+        // A REGISTER READS HEX, a quantity decimal (the house rule):
+        // cutoff and res are the register dialect; drive, morph %,
+        // pitch cents and level are quantities.
+        const hex = rr == .cutoff or rr == .res;
+        const cells = [4]i32{ v.base, v.held, v.mod, v.final };
+        for (cells, 0..) |raw, k| {
+            const cx = x + 12 + k * 6;
+            if (cx + 5 >= w) break;
+            const text: []const u8 = if (!live)
+                (if (k == 0) fmtRes(buf, raw, hex, false) else "-")
+            else if (k == 2)
+                fmtRes(buf, raw, hex, true) // the MOD column is signed
+            else
+                fmtRes(buf, raw, hex, false);
+            const col = if (k == 3) theme.accent_hot else if (k == 2 and raw != 0)
+                theme.note_col
+            else
+                theme.text;
+            c.putRepeat(cx, y, 5, ' ', col, theme.bg);
+            c.putStr(cx, y, text[0..@min(text.len, 5)], col, theme.bg);
+        }
+        if (x + 37 < w) {
+            var fb: [64]u8 = undefined;
+            const from = kresFrom(p, rr, ln.routes, v.from, &fb);
+            c.putRepeat(x + 37, y, w -| (x + 37), ' ', theme.text_dim, theme.bg);
+            c.putStr(x + 37, y, from[0..@min(from.len, w -| (x + 37))], theme.text_dim, theme.bg);
+        }
+    }
+}
+
+/// The `from` column: the table step that wrote the held value, then
+/// every route adding to it — "filter 03 + env_a" is the sentence the
+/// panel exists to write.
+fn kresFrom(
+    p: *const duskm.Patch,
+    rr: duskm.ResRow,
+    routes: u8,
+    from: u16,
+    buf: []u8,
+) []const u8 {
+    var n: usize = 0;
+    if (from > 0) {
+        if (rr.table()) |tb| {
+            const nm: []const u8 = switch (tb) {
+                .morph => "morph",
+                .pitch => "pitch",
+                .filter => "filter",
+            };
+            const s = std.fmt.bufPrint(buf[n..], "{s} {X:0>2}", .{ nm, from - 1 }) catch "";
+            n += s.len;
+        }
+    }
+    for (p.routes, 0..) |rt, i| {
+        if (routes & (@as(u8, 1) << @intCast(i)) == 0) continue;
+        const s = std.fmt.bufPrint(buf[n..], "{s}{s}", .{
+            @as([]const u8, if (n > 0) " + " else ""),
+            rt.src.label(),
+        }) catch break;
+        n += s.len;
+    }
+    if (n == 0) return "the patch";
+    return buf[0..n];
 }
 
 fn drawDuskTables(c: *TextCanvas, st: *const hud.State, p: *const duskm.Patch, w: usize) void {

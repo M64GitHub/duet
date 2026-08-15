@@ -708,6 +708,12 @@ pub const State = struct {
     /// XIV.b — where the NEWEST live note's scanners stand on the
     /// selected slot, per table (the TABLES face's playheads).
     dusk_scan: [duskm.TABLES]?u8 = @splat(null),
+    /// XIV.d — THE RESOLUTION PANEL, DUSK's own: base | held | mod |
+    /// final per parameter for the NEWEST instance on the selected
+    /// slot, plus the table step that wrote each held value. Voice-less
+    /// (one oscillator per note until XIV.e).
+    dusk_res: [duskm.N_RES]duskm.ResView = @splat(.{}),
+    dusk_res_live: bool = false,
     jam_octave: u8 = 3, // keyboard base octave (0..7)
     jam_ready: bool = false,
     sid_model_name: []const u8 = "8580",
@@ -3888,13 +3894,16 @@ pub fn drawFxPopup(c: *TextCanvas, st: *const State) void {
         .it_sxx => " Sxx - THE S FAMILY ",
         .it_vol => " THE VOLUME COLUMN ",
         .duet => " DUET FX - THE SENDS (a-d) ",
-        // XIII.c — DUST's two vocabularies, the only lists here that
+        // XIII.c — DUST's two vocabularies, the lists here that
         // address a synth's own enum instead of a pattern byte
         .dust_src => " MOD SOURCE (what moves it) ",
         .dust_dst => " MOD DESTINATION (what it moves) ",
         // XIII.e — and the SYN column's own, which DO land in a cell
         .dust_fx => " THE SYN COLUMN'S EFFECTS ",
         .dust_sxx => " Sxx - DUST'S TWO ",
+        // XIV.d — DUSK's twins, its own enums (two types, no overlap)
+        .dusk_src => " MOD SOURCE (what moves it) ",
+        .dusk_dst => " MOD DESTINATION (what it moves) ",
     });
     const scroll = @min(st.fxpick.scroll, es.len -| vis);
     var i: usize = 0;
@@ -3906,10 +3915,11 @@ pub fn drawFxPopup(c: *TextCanvas, st: *const State) void {
         const on = idx == st.fxpick.sel;
         const fg = if (on) theme.bg else theme.text;
         const bg = if (on) theme.accent_pink else theme.bg;
-        // DUST's two lists have no code column at all: their `code` is
-        // an enum ordinal, which is a fact about our storage and not
-        // something a reader should be shown (XIII.c)
-        if (fxpick.isDust(st.fxpick.kind)) {
+        // the enum-addressed lists (DUST's two, DUSK's two) have no
+        // code column at all: their `code` is an enum ordinal, which
+        // is a fact about our storage and not something a reader
+        // should be shown (XIII.c; XIV.d one bank over)
+        if (fxpick.isEnumList(st.fxpick.kind)) {
             c.putRepeat(x0 + 2, y, w - 4, ' ', fg, bg);
             c.putStr(x0 + 3, y, e.name, fg, bg);
             continue;

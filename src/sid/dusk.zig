@@ -341,6 +341,386 @@ pub const FilterStep = struct {
     }
 };
 
+// ------------------------------------------------- the mod matrix (XIV.d)
+//
+// XIII.c's machinery, DUSK's own enums (DESIGN-DUSK §4): four LFOs,
+// FOUR DAHDSR envelopes (ruling 6 — env_c/env_d exist here), eight
+// routes, amounts in the DESTINATION'S OWN UNITS (A20's law, one bank
+// over). The LAYERING LAW is verbatim: the table produces a value, by
+// whatever means suits that table; modulation is an OFFSET on whatever
+// the table produced, summed at the instant of use and NEVER written
+// back into a held value.
+//
+// THE SCOPE SPLIT (§8) is the one structural difference from DUST:
+// the four LFOs are SLOT-scoped — one set, shared by every sounding
+// note, their definitions read from the slot's CURRENT patch, and
+// `on_note` retrig restarts the shared run on EVERY note-on (the
+// standard cheap-poly answer, named as a limitation) — while the four
+// envelopes, the per-note random draw, the velocity and the resolved
+// offsets all live PER NOTE INSTANCE: a release tail keeps riding its
+// own envelope under the next note, which is the polyphonic half the
+// design paid for.
+//
+// THE CONTROL CLOCK is DUSK's own answer to dust's `control_hz`: a
+// fixed 1 kHz grid (`CTRL_HZ`), counted down on a PERSISTENT sample
+// accumulator so the grid is absolute — a render sliced into any span
+// sizes lands every control tick on the same sample, which is what
+// lets a golden render exist. While nothing is live (`modsLive`
+// false) the clock is not consulted at all and `render` runs the
+// letter-c road byte for byte (A18: a patch with nothing dialed
+// schedules nothing).
+
+/// The LFO and DAHDSR-envelope SHAPES are dust's own structs, imported
+/// as data (§4: sharing is by import, never by editing the frozen
+/// engine) — same rates, same units, same fade/quantize dialect; a
+/// DUST hand lands knowing every column.
+pub const Lfo = dust.Lfo;
+pub const LfoShape = dust.LfoShape;
+pub const LfoRetrig = dust.LfoRetrig;
+pub const ModEnv = dust.ModEnv;
+pub const Curve = dust.Curve;
+pub const RouteCurve = dust.RouteCurve;
+pub const LfoRun = dust.LfoRun;
+/// dust's mod-envelope run (stage/t/val/from) — DUSK's nibble-ADSR
+/// `EnvRun` keeps its own name; this one is the DAHDSR's.
+pub const ModEnvRun = dust.EnvRun;
+pub const ModEnvStage = dust.EnvStage;
+
+pub const LFOS: usize = 4;
+/// FOUR, not DUST's two (m64's s93 ruling 6; amendment B2): the amp
+/// ADSR is the SID nibble machine, so all four stay free for
+/// filter/morph/pitch — and one of them may be PICKED as the amp
+/// source instead (§9, `AmpSrc`).
+pub const MOD_ENVS: usize = 4;
+pub const MOD_ROUTES: usize = 8;
+
+/// The control grid the LFOs and envelopes advance on, Hz. Fixed —
+/// DUSK's tables are already sample-accurate (the letters b/c road),
+/// so the knob DUST spends on `control_hz` buys nothing here; 1 kHz
+/// is dust's own default and ten times the LFO ceiling.
+pub const CTRL_HZ: f64 = 1000.0;
+
+/// WHERE A ROUTE READS FROM — DUSK's own list. Every source lands in
+/// −1..+1; the unipolar ones only ever produce 0..+1 (that is what the
+/// `bipolar` route curve re-centres). `chan_fx` joins at XIV.f with
+/// the dialect (ZON serialises enums BY NAME — appending costs
+/// nothing, the A21 lesson).
+pub const ModSource = enum(u5) {
+    lfo_a,
+    lfo_b,
+    lfo_c,
+    lfo_d,
+    env_a,
+    env_b,
+    env_c,
+    env_d,
+    /// the MORPH table's read position on THIS note, 0 at its head and
+    /// 1 at its end — the table modulating something else while it
+    /// plays (dust's `wave_pos`, one axis over)
+    morph_pos,
+    /// the played note, centred on C-5: ±1 is four octaves either way —
+    /// key-tracking a cutoff is made of this
+    note,
+    /// the vol column, 0..64 as 0..1, captured PER INSTANCE at note-on
+    /// — an empty cell IS full velocity (dust's §5.2 law), so a file
+    /// with no vol column renders as though this source did not exist.
+    /// Route it at `drive` and the 303 ACCENT is a line in the grid
+    /// (m64's s96 ask, the reason this letter carries it).
+    velocity,
+    /// one number drawn per note instance, seeded (§3) — a render is
+    /// still a pure function of the file
+    rand_per_note,
+
+    pub fn label(self: ModSource) []const u8 {
+        return switch (self) {
+            .lfo_a => "lfo_a",
+            .lfo_b => "lfo_b",
+            .lfo_c => "lfo_c",
+            .lfo_d => "lfo_d",
+            .env_a => "env_a",
+            .env_b => "env_b",
+            .env_c => "env_c",
+            .env_d => "env_d",
+            .morph_pos => "morph_pos",
+            .note => "note",
+            .velocity => "velocity",
+            .rand_per_note => "random",
+        };
+    }
+
+    /// Does it only ever swing one way? (`bipolar` re-centres these.)
+    pub fn unipolar(self: ModSource) bool {
+        return switch (self) {
+            .env_a, .env_b, .env_c, .env_d, .morph_pos, .velocity => true,
+            else => false,
+        };
+    }
+
+    /// Which envelope run this source reads, or null.
+    pub fn envIndex(self: ModSource) ?usize {
+        return switch (self) {
+            .env_a => 0,
+            .env_b => 1,
+            .env_c => 2,
+            .env_d => 3,
+            else => null,
+        };
+    }
+
+    pub fn desc(self: ModSource) []const u8 {
+        return switch (self) {
+            .lfo_a, .lfo_b, .lfo_c, .lfo_d => "this LFO's output, -1..+1 through its own depth - SLOT-wide, restarted per note-on",
+            .env_a, .env_b, .env_c, .env_d => "this envelope's level, 0..1 - runs PER NOTE, a tail keeps its own",
+            .morph_pos => "the MORPH table's read position on this note, 0 at its head, 1 at its end",
+            .note => "the played note, centred on C-5: +1 is four octaves up - key-tracking",
+            .velocity => "the vol column, 0-64 as 0-1: an empty cell is full velocity - route at drive for the 303 accent",
+            .rand_per_note => "one number per note, seeded - the same file renders the same",
+        };
+    }
+};
+
+/// WHERE A ROUTE WRITES — DUSK's own list, and every entry has a live
+/// consumer TODAY (the B9 law: a destination that gates nothing is a
+/// knob that lies). THE AMOUNT IS IN THE DESTINATION'S OWN UNITS
+/// (m64's s85 ruling, one bank over): cutoff units, res byte steps,
+/// drive steps, per cent of the frame axis, CENTS, level steps.
+pub const ModDest = enum(u6) {
+    none,
+    cutoff,
+    /// the FULL BYTE (B14) — a route can push a ringing filter over
+    /// the $F0 edge and back: self-oscillation as modulation
+    resonance,
+    /// B14's throat gain (64 = unity) — m64's s96 ask, made while the
+    /// filter was still warm: velocity or an envelope riding the drive
+    /// IS the 303 accent, as a route instead of a patch swap
+    drive,
+    /// the frame axis, in PERCENT of it — the one gesture IT cannot
+    /// make, now a destination as well as a knob and a table
+    morph,
+    /// cents on the played note, summed before the ONE conversion
+    pitch,
+    /// the patch's own level, 0..64, ramped — smooth, no clicks
+    amp,
+
+    pub fn label(self: ModDest) []const u8 {
+        return switch (self) {
+            .none => "-",
+            .cutoff => "cutoff",
+            .resonance => "resonance",
+            .drive => "drive",
+            .morph => "morph",
+            .pitch => "pitch",
+            .amp => "amp",
+        };
+    }
+
+    /// The derived TARGET column (the matrix's own glance).
+    pub fn target(self: ModDest) []const u8 {
+        return switch (self) {
+            .none => "",
+            .cutoff, .resonance, .drive => "the filter",
+            .morph => "the frames",
+            .pitch => "the pitch",
+            .amp => "the patch out",
+        };
+    }
+
+    /// What the AMOUNT is counted in — half of what the number means.
+    pub fn unit(self: ModDest) []const u8 {
+        return switch (self) {
+            .none => "",
+            .cutoff => "cutoff units (0-2047)",
+            .resonance => "res steps (00-FF)",
+            .drive => "drive steps (64 = unity)",
+            .morph => "% of the frame axis",
+            .pitch => "cents",
+            .amp => "level steps (0-64), 64 being the patch at full",
+        };
+    }
+
+    /// What a route is worth the moment it is ADDRESSED (the M32
+    /// SEND_DEFAULT precedent): picking a destination seeds the
+    /// amount, so the route DOES something.
+    pub fn defaultAmount(self: ModDest) i16 {
+        return switch (self) {
+            .none => 0,
+            .cutoff => 400,
+            .resonance => 32,
+            .drive => 32,
+            .morph => 25,
+            .pitch => 50,
+            .amp => 16,
+        };
+    }
+
+    /// The rail the amount clamps to, in those units.
+    pub fn amountMax(self: ModDest) i32 {
+        return switch (self) {
+            .none => 0,
+            .cutoff => FILTER_CUTOFF_MAX,
+            .resonance => FILTER_RES_MAX,
+            .drive => DRIVE_MAX,
+            .morph => 100,
+            .pitch => 9600,
+            .amp => AMP_MAX,
+        };
+    }
+
+    /// A NUDGE's coarse step (SHIFT+UP/DOWN), in the same units.
+    pub fn coarse(self: ModDest) i32 {
+        return switch (self) {
+            .none => 1,
+            .cutoff => 128,
+            .resonance => 16,
+            .drive => 16,
+            .morph => 10,
+            .pitch => 100,
+            .amp => 8,
+        };
+    }
+
+    pub fn desc(self: ModDest) []const u8 {
+        return switch (self) {
+            .none => "nothing - this route is off",
+            .cutoff => "the filter's cutoff, on top of whatever the FILTER table held",
+            .resonance => "the res BYTE - push a ring past $F0 and the loop self-oscillates",
+            .drive => "the gain into the filter's throat (64 = unity) - the 303 accent lives here",
+            .morph => "the frame position in % - a slow LFO here is the classic wavetable sweep",
+            .pitch => "cents on the played note, summed before the one conversion - vibrato",
+            .amp => "the patch's own level before the mixer - smooth, no clicks",
+        };
+    }
+};
+
+pub const ModRoute = struct {
+    src: ModSource = .lfo_a,
+    dst: ModDest = .none,
+    /// In the DESTINATION'S own units, signed (see `ModDest.unit`).
+    amount: i16 = 0,
+    curve: RouteCurve = .lin,
+
+    /// A route that addresses nothing, or moves it by nothing, is off —
+    /// and off means it costs no control tick (A18).
+    pub fn live(self: *const ModRoute) bool {
+        return self.dst != .none and self.amount != 0;
+    }
+};
+
+/// §9 — WHO SHAPES THE NOTE. `adsr` is the SID nibble machine, exactly
+/// as letters a..c shipped it. Picking an envelope means it OWNS this
+/// patch's amplitude: the gain becomes `level × envelope` (the VCA
+/// convention), the nibble row DIMS (the dimming honesty — it cannot
+/// apply), and the gate is HELD past note-off until the envelope
+/// reaches idle — per INSTANCE, because that is where envelopes run
+/// here. A virgin envelope is a CONSTANT 1.0 (the XIII.e++ arming
+/// rule), so picking one before shaping it is an organ, not silence.
+pub const AmpSrc = enum(u3) {
+    adsr,
+    env_a,
+    env_b,
+    env_c,
+    env_d,
+
+    /// Which envelope run owns the amplitude, or null for the nibbles.
+    pub fn envIndex(self: AmpSrc) ?usize {
+        return switch (self) {
+            .adsr => null,
+            .env_a => 0,
+            .env_b => 1,
+            .env_c => 2,
+            .env_d => 3,
+        };
+    }
+};
+
+/// THE RESOLVED OFFSETS — §4.3's `Σ routes(dst)`, one set PER NOTE
+/// INSTANCE, recomputed on the control grid and summed onto the held
+/// values at the moment of use. NEVER written back into a held value:
+/// that is the difference between an LFO that oscillates around a
+/// centre and one that walks away from it.
+pub const Mods = struct {
+    cutoff: f32 = 0,
+    res: f32 = 0,
+    drive: f32 = 0,
+    /// percent of the frame axis
+    morph: f32 = 0,
+    /// cents on the played note
+    cents: f32 = 0,
+    /// level steps, 64 being unity
+    amp: f32 = 0,
+
+    pub fn any(self: *const Mods) bool {
+        return !std.meta.eql(self.*, Mods{});
+    }
+};
+
+/// THE RESOLUTION PANEL's rows (§4 — "shows the newest instance"):
+/// the parameters a DUSK patch can argue about. Voice-less — one
+/// oscillator per note until XIV.e — so the pack is one column wide.
+pub const ResRow = enum(u8) {
+    cutoff,
+    res,
+    drive,
+    morph,
+    pitch,
+    amp,
+
+    pub fn label(self: ResRow) []const u8 {
+        return switch (self) {
+            .cutoff => "CUTOFF",
+            .res => "RESON",
+            .drive => "DRIVE",
+            .morph => "MORPH %", // ... and its unit: a position is a quantity (s48)
+            .pitch => "PITCH ct",
+            .amp => "LEVEL",
+        };
+    }
+
+    /// Which TABLE writes this row's held value (the `from` column
+    /// names its step), or null when only the patch and routes can.
+    pub fn table(self: ResRow) ?Table {
+        return switch (self) {
+            .cutoff, .res => .filter,
+            .morph => .morph,
+            .pitch => .pitch,
+            .drive, .amp => null,
+        };
+    }
+
+    /// Does a route point at this parameter?
+    pub fn wants(self: ResRow, d: ModDest) bool {
+        return switch (self) {
+            .cutoff => d == .cutoff,
+            .res => d == .resonance,
+            .drive => d == .drive,
+            .morph => d == .morph,
+            .pitch => d == .pitch,
+            .amp => d == .amp,
+        };
+    }
+};
+
+pub const N_RES: usize = @typeInfo(ResRow).@"enum".fields.len;
+
+/// One published panel row — dust's `ResView`, the same four layers.
+pub const ResView = dust.ResView;
+
+fn packRes(v: ResView) u64 {
+    return (@as(u64, @as(u16, @bitCast(v.base)))) |
+        (@as(u64, @as(u16, @bitCast(v.held))) << 16) |
+        (@as(u64, @as(u16, @bitCast(v.mod))) << 32) |
+        (@as(u64, @as(u16, @bitCast(v.final))) << 48);
+}
+
+fn unpackRes(w: u64) ResView {
+    return .{
+        .base = @bitCast(@as(u16, @truncate(w))),
+        .held = @bitCast(@as(u16, @truncate(w >> 16))),
+        .mod = @bitCast(@as(u16, @truncate(w >> 32))),
+        .final = @bitCast(@as(u16, @truncate(w >> 48))),
+    };
+}
+
 /// XIII.b's table walk, per-instance (the one piece that could not be
 /// imported: dust's takes its own clock type). All four directions,
 /// and the loop walked is `[loopA .. loopB]` — a scan that starts
@@ -380,6 +760,13 @@ fn xorshift(s: *u32) u32 {
     x ^= x << 5;
     s.* = x;
     return x;
+}
+
+/// One draw in −1..+1 (dust's own scaling, mirrored — the frozen
+/// engine is imported, never edited).
+fn randBipolar(s: *u32) f32 {
+    const r = xorshift(s) >> 8; // 24 bits
+    return @as(f32, @floatFromInt(r)) / 8388607.5 - 1.0;
 }
 
 // ------------------------------------------------------------ the patch
@@ -432,6 +819,16 @@ pub const Patch = struct {
     filter: FilterBase = .{},
     filter_clock: TableClock = .{},
     filter_steps: [TABLE_LEN]FilterStep = @splat(.{}),
+
+    // XIV.d — THE MOD MATRIX, born quiet: every LFO off, every
+    // envelope a constant, every route addressing nothing — a blank
+    // patch schedules no control tick and renders letter-c's bytes.
+    /// §9 — who shapes the note: the SID nibbles (default), or one of
+    /// the four envelopes as a VCA (then the nibble row dims).
+    amp_src: AmpSrc = .adsr,
+    lfos: [LFOS]Lfo = @splat(.{}),
+    mod_envs: [MOD_ENVS]ModEnv = @splat(.{}),
+    routes: [MOD_ROUTES]ModRoute = @splat(.{}),
 
     pub fn nameTrim(self: *const Patch) []const u8 {
         var end: usize = NAME_LEN;
@@ -771,8 +1168,11 @@ const Ring = struct {
     }
 };
 
-fn cmd(kind: CmdKind, a: u8, b: u8) u32 {
-    return (@as(u32, @intFromEnum(kind)) << 24) | (@as(u32, b) << 8) | a;
+/// XIV.d: bits 16..23 carry the VELOCITY (0..64; the jam pushes
+/// VEL_MAX — an empty vol cell IS full velocity, dust's §5.2 law).
+fn cmd(kind: CmdKind, a: u8, b: u8, c: u8) u32 {
+    return (@as(u32, @intFromEnum(kind)) << 24) | (@as(u32, c) << 16) |
+        (@as(u32, b) << 8) | a;
 }
 
 // ------------------------------------------------------- the note instance
@@ -823,6 +1223,31 @@ pub const Inst = struct {
     gl_to: f64 = 0,
     gl_left: f64 = 0,
 
+    // ---- XIV.d: the mod matrix's note-scoped half -----------------
+
+    /// THE GATE, held per instance: true from note-on until `===`,
+    /// `^^^` or the next note lets it go. With `amp_src = adsr` it
+    /// shadows the nibble stage exactly (release() drops both); with
+    /// an ENVELOPE owning the amp it is the fact the nibble machine
+    /// can no longer carry — the carrier PARKS on sustain while the
+    /// envelope releases (§9's held gate).
+    gate: bool = false,
+    /// The vol column at note-on, 0..64 — an empty cell IS 64 (dust's
+    /// §5.2). Unread until a route names `velocity`, which is what
+    /// keeps every pre-d file byte-identical.
+    vel: u8 = VEL_MAX,
+    /// The four DAHDSR runs, PER INSTANCE (the scope split §8): a
+    /// release tail keeps riding its own envelopes under the next note.
+    menv: [MOD_ENVS]ModEnvRun = @splat(.{}),
+    /// `ModSource.rand_per_note`, drawn seeded at note-on (§3).
+    note_rand: f32 = 0,
+    /// The resolved offsets, recomputed on the control grid and read
+    /// at the consumption points — never stored into a held value.
+    mods: Mods = .{},
+    /// Which table step (1-based) last wrote each panel row's held
+    /// value; 0 = the patch's own base. The `from` column reads it.
+    h_from: [N_RES]u8 = @splat(0),
+
     // ---- XIV.c: the filter, per instance --------------------------
 
     /// The held filter values (the layering law): seeded from the
@@ -868,12 +1293,12 @@ pub const Inst = struct {
     pub fn live(self: *const Inst) bool {
         return self.env.stage != .idle;
     }
-    /// still held: gate up, not yet released
+    /// still held: gate up, not yet released. XIV.d moved this onto
+    /// the explicit `gate` flag — with an ENVELOPE owning the amp the
+    /// nibble machine parks on sustain through the release (§9's held
+    /// gate), so its stage can no longer answer the question alone.
     pub fn held(self: *const Inst) bool {
-        return switch (self.env.stage) {
-            .attack, .decay, .sustain => true,
-            else => false,
-        };
+        return self.gate and self.live();
     }
 };
 
@@ -906,6 +1331,32 @@ pub const Slot = struct {
     /// clock (THE DETERMINISM LAW)
     seed: u32 = 0x5EED_D05C,
 
+    // ---- XIV.d: the mod matrix's slot-scoped half ----------------
+
+    /// The four LFO runs — ONE set, shared by every sounding note (the
+    /// scope split §8). Their DEFINITIONS are read from the slot's
+    /// CURRENT patch: a tail riding another K## reads these outs
+    /// shaped by the patch the slot points at now — the slot-scope
+    /// limitation, named and accepted.
+    lfo: [LFOS]LfoRun = @splat(.{}),
+    /// Samples until the next control tick, PERSISTENT across render
+    /// calls — the grid is absolute, so a render sliced into any span
+    /// sizes lands every tick on the same sample (the determinism
+    /// law's own requirement). 0 while nothing is live: the first
+    /// thing that needs the clock gets a tick on the spot (A18).
+    ctrl_acc: f64 = 0,
+
+    /// THE RESOLUTION PANEL's publication (§4: the NEWEST instance) —
+    /// one packed word per row, voice-less, written once per render
+    /// call. One word = the UI can never read a `held` from this tick
+    /// beside a `final` from the last.
+    res_pub: [N_RES]std.atomic.Value(u64) = @splat(std.atomic.Value(u64).init(0)),
+    /// ... and which table step wrote each row's held value, 1-based.
+    res_from: [N_RES]std.atomic.Value(u16) = @splat(std.atomic.Value(u16).init(0)),
+    /// Is a note sounding at all? The panel shows LAYERS while it is,
+    /// and the patch's bare bases when it is not.
+    res_live: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+
     ring: Ring = .{},
     /// UI sets it on arm/park/stop; the audio thread silences the pool
     /// at the next span head. Taken BEFORE the event on BOTH roads (the
@@ -923,18 +1374,19 @@ pub const Slot = struct {
 
     pub fn pushNoteOn(self: *Slot, note: u8, ins: u8) void {
         if (note == 0 or note > 120) return;
-        _ = self.ring.push(cmd(.note_on, note, ins));
+        // the jam has no vol column: full velocity (dust's §5.2 law)
+        _ = self.ring.push(cmd(.note_on, note, ins, VEL_MAX));
     }
     pub fn pushNoteOff(self: *Slot, note: u8) void {
-        _ = self.ring.push(cmd(.note_off, note, 0));
+        _ = self.ring.push(cmd(.note_off, note, 0, 0));
     }
     pub fn pushAllOff(self: *Slot) void {
-        _ = self.ring.push(cmd(.all_off, 0, 0));
+        _ = self.ring.push(cmd(.all_off, 0, 0, 0));
     }
     /// Point the slot at another K## without playing anything (the
     /// editor's selector, and a `.zon` reopening a project).
     pub fn pushPatch(self: *Slot, idx: u8) void {
-        _ = self.ring.push(cmd(.patch, idx, 0));
+        _ = self.ring.push(cmd(.patch, idx, 0, 0));
     }
 
     /// The song's clock, published by the player every tick (dust's
@@ -988,8 +1440,9 @@ pub const Slot = struct {
             const kind: CmdKind = @enumFromInt(@as(u8, @truncate(raw >> 24)));
             const a: u8 = @truncate(raw);
             const b: u8 = @truncate(raw >> 8);
+            const c: u8 = @truncate(raw >> 16);
             switch (kind) {
-                .note_on => self.noteOn(a, b),
+                .note_on => self.noteOnVel(a, b, c),
                 // a keyed release only answers a note actually held:
                 // the jam fan-out sends the lifted key to every slot,
                 // and lifting an old key must not cut the new one
@@ -1025,7 +1478,11 @@ pub const Slot = struct {
             0 => if (c.ins != 0) self.selectPatch(c.ins - 1),
             NOTE_OFF, NOTE_FADE => self.noteOff(),
             NOTE_CUT => self.cutAll(),
-            else => if (c.note <= 120) self.noteOn(c.note, c.ins),
+            // XIV.d: the vol column rides along — an empty cell IS
+            // full velocity, so a file that types none renders as it
+            // always did (the source is unread without a route)
+            else => if (c.note <= 120)
+                self.noteOnVel(c.note, c.ins, @min(c.vel orelse VEL_MAX, VEL_MAX)),
         }
     }
 
@@ -1048,10 +1505,16 @@ pub const Slot = struct {
         return oldest;
     }
 
+    /// A note-on at FULL velocity — the jam's own door (an empty vol
+    /// cell IS full velocity, dust's §5.2 law).
+    pub fn noteOn(self: *Slot, note: u8, ins: u8) void {
+        self.noteOnVel(note, ins, VEL_MAX);
+    }
+
     /// A note-on: the held instance goes into RELEASE (its tail sings
     /// under the newcomer — the overlap that IS the polyphony's first
     /// half), and a fresh instance starts from silence.
-    pub fn noteOn(self: *Slot, note: u8, ins: u8) void {
+    pub fn noteOnVel(self: *Slot, note: u8, ins: u8, vel: u8) void {
         if (ins != 0) self.selectPatch(ins - 1);
         const p = self.patch() orelse return;
         const sets = self.sets orelse return;
@@ -1070,6 +1533,8 @@ pub const Slot = struct {
             .set = set.*,
             .amp_cur = @as(f32, @floatFromInt(@min(p.amp, AMP_MAX))) / AMP_MAX,
             .env = .{ .stage = .attack, .level = 0, .wait = 0 },
+            .gate = true,
+            .vel = @min(vel, VEL_MAX),
             // the knob seeds the held value; an armed table writes over
             // it from its own step 0 below
             .h_morph = std.math.clamp(p.morph, 0.0, 1.0),
@@ -1084,8 +1549,13 @@ pub const Slot = struct {
             // an empty S## renders SILENCE (the face says why) — the
             // instance never starts, so the pool is not spent on it
             inst.env = .{};
+            inst.gate = false;
             return;
         }
+        // XIV.d — the modulators start WITH the note (XIII.c's
+        // startMods, split by scope): the envelopes and the random
+        // draw on the INSTANCE, the shared LFOs restarted on the slot.
+        self.startMods(inst, p);
         // XIV.b — start the scanners (XIII.b's startTables, instance-
         // scoped): position at the head (or the TAIL for a reverse
         // scan), rng seeded per note, step 0 applied so the note's
@@ -1097,6 +1567,42 @@ pub const Slot = struct {
         self.refreshFilter(inst, p);
         _ = self.note_trig.fetchAdd(1, .monotonic);
         self.patch_pub.store(self.patch_idx, .monotonic);
+    }
+
+    /// THE MODULATORS START WITH THE NOTE (§3's determinism included:
+    /// every random draw is seeded from the slot seed, the note, the
+    /// patch and the BIRTH — two overlapping repeats of one note each
+    /// draw their own numbers, deterministically, forever).
+    fn startMods(self: *Slot, inst: *Inst, p: *const Patch) void {
+        var rng = self.seed ^ (@as(u32, inst.note) *% 0x9E37_79B9) ^
+            (@as(u32, inst.patch_idx) << 19) ^ (inst.born *% 0x85EB_CA6B);
+        if (rng == 0) rng = 1;
+        inst.note_rand = randBipolar(&rng);
+        // the SLOT's LFOs: `on_note` restarts the SHARED run on every
+        // note-on — the cheap-poly answer, named as a limitation (§8).
+        // FREE carries its phase across the note; the FADE still keys
+        // off the note, because a fade is a per-note articulation.
+        for (&self.lfo, 0..) |*r, i| {
+            if (p.lfos[i].retrig == .free) {
+                r.t = 0;
+                continue;
+            }
+            r.* = .{};
+            r.rng = self.seed ^ (@as(u32, inst.note) << 5) ^
+                (@as(u32, inst.patch_idx) << 13) ^
+                (@as(u32, @intCast(i)) << 27) ^ (inst.born *% 0x9E37_79B9);
+            if (r.rng == 0) r.rng = 1;
+            r.held = randBipolar(&r.rng);
+            r.next = randBipolar(&r.rng);
+        }
+        for (&inst.menv) |*e| e.* = .{ .stage = .delay };
+        // the zero-dt settle: zero-length stages are passed through on
+        // the spot, so a VIRGIN envelope is a constant 1.0 from the
+        // note's first sample (the XIII.e++ arming rule — picking one
+        // as amp_src before shaping it is an organ, not silence)
+        for (0..LFOS) |i| self.lfoTick(p, i, 0);
+        for (0..MOD_ENVS) |i| self.menvTick(inst, p, i, 0);
+        inst.mods = self.resolveInst(inst, p);
     }
 
     /// `===` — the newest held instance lets go; its own release nibble
@@ -1133,27 +1639,69 @@ pub const Slot = struct {
 
     /// `^^^` — every instance runs its release at the FASTEST nibble
     /// (~6 ms): beats any tail, and cannot click the way a hard zero
-    /// would.
+    /// would. XIV.d: it beats the ENVELOPE-owned tail too — the fast
+    /// carrier fade multiplies whatever the envelope still holds, so
+    /// the gain reaches zero in the same ~6 ms whoever owns the amp
+    /// (§9's list: everything that silences a slot beats the tail).
     pub fn cutAll(self: *Slot) void {
         for (&self.pool) |*i| {
             if (!i.live()) continue;
+            i.gate = false;
             i.env.stage = .release;
             i.env.fast = true;
             i.env.wait = 0;
         }
     }
 
+    /// The instance's OWN patch (a tail can ride another K## than the
+    /// slot points at) — null means "left alone": no sound, no edit.
+    fn instPatch(self: *const Slot, i: *const Inst) ?*const Patch {
+        const bank = self.bank orelse return null;
+        const p = &bank[@min(i.patch_idx, PATCHES - 1)];
+        if (p.engine != ENGINE_DUSK_V1) return null;
+        return p;
+    }
+
     fn release(self: *Slot, i: *Inst) void {
-        _ = self;
+        i.gate = false;
+        // XIV.d: every DAHDSR lets go WITH the note — their releases
+        // shape the route tails (and, when one owns the amp, the
+        // note's own end), each falling from where it actually stands
+        for (&i.menv) |*e| {
+            if (e.stage != .idle and e.stage != .release) {
+                e.from = e.val;
+                e.t = 0;
+                e.stage = .release;
+            }
+        }
+        if (self.instPatch(i)) |p| {
+            if (p.amp_src != .adsr) {
+                // §9's HELD GATE: the envelope owns the ending — the
+                // nibble carrier PARKS until the envelope reaches idle
+                // (ampEnvLifecycle then runs it out at CALC R=0, ~6 ms
+                // at zero gain: DUST's calc-mode arithmetic, inaudible)
+                return;
+            }
+        }
         i.env.stage = .release;
         i.env.wait = 0;
     }
 
     /// Everything gone NOW — arm, park, transport reset. The hard stop
     /// (a restart is about to retrigger over it; the audible case is
-    /// covered by the s82 ordering, not by a fade).
+    /// covered by the s82 ordering, not by a fade). XIV.d: the shared
+    /// LFO runs and the control grid die with the world too — an
+    /// offline render starts from exactly this state, which is what
+    /// makes a golden render a pure function of the file.
     pub fn silence(self: *Slot) void {
         for (&self.pool) |*i| i.* = .{};
+        self.lfo = @splat(.{});
+        self.ctrl_acc = 0;
+        for (0..N_RES) |i| {
+            self.res_pub[i].store(0, .monotonic);
+            self.res_from[i].store(0, .monotonic);
+        }
+        self.res_live.store(false, .monotonic);
         self.live_pub.store(0, .monotonic);
     }
 
@@ -1239,6 +1787,8 @@ pub const Slot = struct {
                         1.0,
                     ),
                 }
+                if (s.mode != .hold)
+                    inst.h_from[@intFromEnum(ResRow.morph)] = @intCast(idx + 1);
             },
             .pitch => {
                 const s = p.pitch_steps[idx];
@@ -1282,14 +1832,21 @@ pub const Slot = struct {
                         }
                     },
                 }
+                inst.h_from[@intFromEnum(ResRow.pitch)] = @intCast(idx + 1);
             },
             .filter => {
                 // XIV.c — every field holds unless its set_ flag is on
                 // (the layering law's rule 3, DUST's filter table
                 // verbatim, one chip fact fewer)
                 const s = p.filter_steps[idx];
-                if (s.set_cutoff) inst.h_cut = @min(s.cutoff, FILTER_CUTOFF_MAX);
-                if (s.set_res) inst.h_res = s.res;
+                if (s.set_cutoff) {
+                    inst.h_cut = @min(s.cutoff, FILTER_CUTOFF_MAX);
+                    inst.h_from[@intFromEnum(ResRow.cutoff)] = @intCast(idx + 1);
+                }
+                if (s.set_res) {
+                    inst.h_res = s.res;
+                    inst.h_from[@intFromEnum(ResRow.res)] = @intCast(idx + 1);
+                }
                 if (s.set_mode) {
                     inst.h_lp = s.lp;
                     inst.h_bp = s.bp;
@@ -1299,11 +1856,24 @@ pub const Slot = struct {
         }
     }
 
-    /// The ONE conversion (I.3d++): note + the pitch table's cents ->
-    /// a level-0 phase increment. Called on pitch EVENTS only; a glide
-    /// rides its precomputed ratio between events.
+    /// Every float that becomes a register value goes through here:
+    /// zero AND NaN return 0, the rest clamps before the conversion —
+    /// a route's amount times a curve times a depth is three multiplies
+    /// away from anything the UI railed, and one Inf in a debug build
+    /// is a crash rather than a wrong note (dust's s85 lesson, GOTCHAS
+    /// carries it). `held + modI(0)` IS `held`: the byte-identity pin.
+    fn modI(x: f32) i32 {
+        if (!(x > 0) and !(x < 0)) return 0; // zero, and NaN with it
+        return @intFromFloat(@round(std.math.clamp(x, -1.0e6, 1.0e6)));
+    }
+
+    /// The ONE conversion (I.3d++): note + the pitch table's cents +
+    /// the resolver's cents -> a level-0 phase increment. Called on
+    /// pitch EVENTS only (span heads are pitch events now that a route
+    /// can move cents); a glide rides its precomputed ratio between
+    /// events. `h_cents + 0.0` is `h_cents` to the bit.
     fn updateInc(self: *Slot, inst: *Inst) void {
-        inst.inc = noteHz(inst.note, inst.h_cents) *
+        inst.inc = noteHz(inst.note, inst.h_cents + @as(f64, inst.mods.cents)) *
             @as(f64, @floatFromInt(inst.set.frame_len)) / self.sample_rate;
     }
 
@@ -1327,7 +1897,10 @@ pub const Slot = struct {
         inst.r_flen = fl;
         inst.r_scale = 1.0 / @as(f64, @floatFromInt(@as(u32, 1) << @intCast(inst.level)));
         const off = set.levelOff(inst.level);
-        const m = morphOf(inst, p);
+        // the layering law: the table (or the knob) produced the value,
+        // the matrix OFFSETS it here and never writes it back — an LFO
+        // on `morph` oscillates around the centre instead of walking
+        const m = std.math.clamp(morphOf(inst, p) + inst.mods.morph / 100.0, 0.0, 1.0);
         const mpos = m * @as(f32, @floatFromInt(set.frames - 1));
         const f0: u32 = @intFromFloat(mpos);
         const f1: u32 = @min(f0 + 1, set.frames - 1);
@@ -1359,10 +1932,28 @@ pub const Slot = struct {
         inst.f_lp = lp;
         inst.f_bp = bp;
         inst.f_hp = hp;
-        inst.f_drv = @as(f32, @floatFromInt(p.filter.drive)) /
+        // XIV.d — the routes SUM onto the held values here (the seats
+        // §19 built), clamped once onto the register rails; a zero
+        // offset is arithmetically the value itself.
+        const drv: i32 = std.math.clamp(
+            @as(i32, p.filter.drive) + modI(inst.mods.drive),
+            0,
+            @as(i32, DRIVE_MAX),
+        );
+        inst.f_drv = @as(f32, @floatFromInt(drv)) /
             @as(f32, @floatFromInt(DRIVE_UNITY));
-        const cut: u16 = if (armed) inst.h_cut else @min(p.filter.cutoff, FILTER_CUTOFF_MAX);
-        const res: u8 = if (armed) inst.h_res else p.filter.resonance;
+        const held_cut: u16 = if (armed) inst.h_cut else @min(p.filter.cutoff, FILTER_CUTOFF_MAX);
+        const held_res: u8 = if (armed) inst.h_res else p.filter.resonance;
+        const cut: u16 = @intCast(std.math.clamp(
+            @as(i32, held_cut) + modI(inst.mods.cutoff),
+            0,
+            @as(i32, FILTER_CUTOFF_MAX),
+        ));
+        const res: u8 = @intCast(std.math.clamp(
+            @as(i32, held_res) + modI(inst.mods.res),
+            0,
+            @as(i32, FILTER_RES_MAX),
+        ));
         // coefficients in f64, stored f32 (the dsp.zig convention)
         const fc = @min(cutoffHz(cut), FILTER_FC_CAP * self.sample_rate);
         const g = @tan(std.math.pi * fc / self.sample_rate);
@@ -1403,6 +1994,409 @@ pub const Slot = struct {
         return y;
     }
 
+    // ---- XIV.d: the mod matrix engine ----------------------------
+    //
+    // XIII.c's resolver, split by the scope law (§8): `lfoTick` moves
+    // the SLOT's four shared runs, `menvTick` one INSTANCE's DAHDSR,
+    // and `resolveInst` sums one instance's routes into its own
+    // offsets. Everything advances on the 1 kHz control grid inside
+    // `render`; while `modsLive` is false none of it is consulted and
+    // the letter-c render road runs byte for byte (A18).
+
+    fn msSamples(self: *const Slot, ms: u16) f64 {
+        return @as(f64, @floatFromInt(ms)) * self.sample_rate / 1000.0;
+    }
+
+    fn ctrlSamples(self: *const Slot) f64 {
+        return @max(self.sample_rate / CTRL_HZ, 1.0);
+    }
+
+    /// A ramp, bent (dust's own three words).
+    fn bend(k: f32, c: Curve) f32 {
+        const x = std.math.clamp(k, 0.0, 1.0);
+        return switch (c) {
+            .lin => x,
+            .exp => x * x,
+            .log => @sqrt(x),
+        };
+    }
+
+    /// A triangle that STARTS AT ZERO and rises: a vibrato has to
+    /// begin at the note's own pitch, not a semitone under it.
+    fn triWave(ph: f64) f32 {
+        const x: f32 = @floatCast(ph);
+        if (x < 0.25) return x * 4.0;
+        if (x < 0.75) return 2.0 - x * 4.0;
+        return x * 4.0 - 4.0;
+    }
+
+    /// One LFO, one control tick — dust's own arithmetic, the slot's
+    /// current patch supplying the shape (the slot-scope limitation).
+    fn lfoTick(self: *Slot, p: *const Patch, i: usize, dt: f64) void {
+        const l = &p.lfos[i];
+        const r = &self.lfo[i];
+        if (!l.on()) {
+            r.out = 0;
+            return;
+        }
+        const cyc = l.cycleSamples(self.clock);
+        r.t += dt;
+        r.phase += dt / cyc;
+        var guard: usize = 0;
+        while (r.phase >= 1.0 and guard < 64) : (guard += 1) {
+            r.phase -= 1.0;
+            // a cycle boundary is where the two random shapes draw
+            r.held = r.next;
+            r.next = randBipolar(&r.rng);
+        }
+        if (r.phase >= 1.0) r.phase = @mod(r.phase, 1.0);
+        // THE START PHASE OFFSETS THE READ, never the cycle boundaries
+        const ph = @mod(r.phase + @as(f64, @floatFromInt(l.phase)) / 256.0, 1.0);
+        var v: f32 = switch (l.shape) {
+            .off => 0,
+            .tri => triWave(ph),
+            .saw_up => @floatCast(ph * 2.0 - 1.0),
+            .saw_dn => @floatCast(1.0 - ph * 2.0),
+            .pulse => if (ph < 0.5) 1.0 else -1.0,
+            .sine => @floatCast(@sin(ph * 2.0 * std.math.pi)),
+            .s_and_h => r.held,
+            .rand_smooth => r.held + (r.next - r.held) * @as(f32, @floatCast(r.phase)),
+        };
+        if (l.quantize > 1) {
+            const n: f32 = @floatFromInt(@as(u32, l.quantize) - 1);
+            v = @round((v + 1.0) * 0.5 * n) / n * 2.0 - 1.0;
+        }
+        var g = @as(f32, @floatFromInt(l.depth)) / 100.0;
+        if (l.fade_ms > 0) {
+            const fs = self.msSamples(l.fade_ms);
+            if (r.t < fs) g *= @floatCast(r.t / @max(fs, 1.0));
+        }
+        r.out = std.math.clamp(v * g, -2.0, 2.0);
+    }
+
+    fn stageLen(self: *const Slot, e: *const ModEnv, st: ModEnvStage) f64 {
+        return switch (st) {
+            .delay => self.msSamples(e.delay_ms),
+            .attack => self.msSamples(e.attack_ms),
+            .hold => self.msSamples(e.hold_ms),
+            .decay => self.msSamples(e.decay_ms),
+            .release => self.msSamples(e.release_ms),
+            .idle, .sustain => 0,
+        };
+    }
+
+    /// One DAHDSR, one control tick, ONE INSTANCE's run (the scope
+    /// split). A stage dialed to 0 ms passes straight through, so a
+    /// fresh envelope (all times zero, sustain 100 %) is a CONSTANT —
+    /// the honest reading of "nothing has been shaped yet", and the
+    /// arming rule §9 leans on (a virgin `amp_src = env` is an organ).
+    fn menvTick(self: *Slot, inst: *Inst, p: *const Patch, i: usize, dt: f64) void {
+        const e = &p.mod_envs[i];
+        const r = &inst.menv[i];
+        if (r.stage == .idle) {
+            r.val = 0;
+            return;
+        }
+        r.t += dt;
+        const sus: f32 = @as(f32, @floatFromInt(@min(e.sustain, 100))) / 100.0;
+        var guard: usize = 0;
+        while (guard < 8) : (guard += 1) {
+            if (r.stage == .sustain) {
+                r.val = sus;
+                return;
+            }
+            if (r.stage == .idle) {
+                r.val = 0;
+                return;
+            }
+            const len = self.stageLen(e, r.stage);
+            if (r.t < len) break;
+            r.t -= len;
+            const leaving = r.stage;
+            r.stage = switch (r.stage) {
+                .delay => .attack,
+                .attack => .hold,
+                .hold => .decay,
+                // LOOP takes the decay's end back to the delay instead
+                // of parking on sustain: a shape you drew, on repeat.
+                .decay => if (e.loop) .delay else .sustain,
+                else => .idle,
+            };
+            // the release's carried floor is absorbed by the attack
+            // that follows it, so a looping shape dips to its drawn zero
+            if (leaving == .attack) r.from = 0;
+            if (r.stage == .idle) {
+                r.val = 0;
+                r.from = 0;
+                return;
+            }
+        }
+        const len = self.stageLen(e, r.stage);
+        const k: f32 = if (len <= 0) 1.0 else @floatCast(r.t / len);
+        r.val = switch (r.stage) {
+            .delay => r.from,
+            .attack => r.from + (1.0 - r.from) * bend(k, e.curve),
+            .hold => 1,
+            .decay => 1.0 + (sus - 1.0) * bend(k, e.curve),
+            .sustain => sus,
+            .release => r.from * (1.0 - bend(k, e.curve)),
+            .idle => 0,
+        };
+    }
+
+    /// The MORPH table's read position on THIS note, 0..1 — the table
+    /// modulating something else while it plays.
+    fn posOf(inst: *const Inst, p: *const Patch) f32 {
+        const r = &inst.runs[@intFromEnum(Table.morph)];
+        if (!r.armed) return 0;
+        const c = p.clockAt(.morph);
+        if (c.len <= 1) return 0;
+        return @as(f32, @floatFromInt(@min(r.pos, c.len - 1))) /
+            @as(f32, @floatFromInt(c.len - 1));
+    }
+
+    /// What a source reads, right now, for one instance, in −1..+1.
+    fn srcValue(self: *const Slot, inst: *const Inst, p: *const Patch, s: ModSource) f32 {
+        return switch (s) {
+            // the four LFOs are the enum's first four, deliberately
+            .lfo_a, .lfo_b, .lfo_c, .lfo_d => self.lfo[@intFromEnum(s)].out,
+            .env_a, .env_b, .env_c, .env_d => inst.menv[s.envIndex().?].val,
+            .morph_pos => posOf(inst, p),
+            .note => std.math.clamp(
+                @as(f32, @floatFromInt(@as(i32, inst.note) - 61)) / 48.0,
+                -1.0,
+                1.0,
+            ),
+            .velocity => @as(f32, @floatFromInt(inst.vel)) /
+                @as(f32, @floatFromInt(VEL_MAX)),
+            .rand_per_note => inst.note_rand,
+        };
+    }
+
+    /// The curve, applied to the source before the amount scales it.
+    /// `bipolar` RE-CENTRES a unipolar source and leaves a bipolar one
+    /// alone, so the word means one thing wherever it is dialed.
+    fn curved(v: f32, c: RouteCurve, unipolar: bool) f32 {
+        return switch (c) {
+            .lin => v,
+            .exp => if (v < 0) -(v * v) else v * v,
+            .log => if (v < 0) -@sqrt(-v) else @sqrt(v),
+            .bipolar => if (unipolar) v * 2.0 - 1.0 else v,
+        };
+    }
+
+    fn addDest(m: *Mods, d: ModDest, v: f32) void {
+        switch (d) {
+            .none => {},
+            .cutoff => m.cutoff += v,
+            .resonance => m.res += v,
+            .drive => m.drive += v,
+            .morph => m.morph += v,
+            .pitch => m.cents += v,
+            .amp => m.amp += v,
+        }
+    }
+
+    /// THE MATRIX, resolved for ONE instance: every live route's
+    /// contribution summed into that instance's own offsets. Never
+    /// written back into a held value (§4.3 rule 4).
+    fn resolveInst(self: *const Slot, inst: *const Inst, p: *const Patch) Mods {
+        var m = Mods{};
+        for (p.routes) |rt| {
+            if (!rt.live()) continue;
+            const v = curved(self.srcValue(inst, p, rt.src), rt.curve, rt.src.unipolar()) *
+                @as(f32, @floatFromInt(rt.amount));
+            addDest(&m, rt.dst, v);
+        }
+        return m;
+    }
+
+    /// Is anything CONTINUOUS alive on this patch, seen from one
+    /// instance (or from silence — `inst` null asks for the slot's
+    /// own patch with no note, which is how a FREE LFO keeps walking
+    /// between notes, dust's own behaviour)?
+    fn patchModLive(self: *const Slot, inst: ?*const Inst, p: *const Patch) bool {
+        _ = self;
+        if (inst) |i| {
+            if (p.amp_src.envIndex()) |ai| {
+                const e = &i.menv[ai];
+                // the envelope IS the gain: motion in any stage but
+                // idle/sustain — and parked on sustain it is a constant,
+                // so it stops asking for the clock (dust's refinement)
+                if (e.stage != .idle and e.stage != .sustain) return true;
+            }
+        }
+        for (p.routes) |rt| {
+            if (!rt.live()) continue;
+            switch (rt.src) {
+                .lfo_a, .lfo_b, .lfo_c, .lfo_d => {
+                    if (p.lfos[@intFromEnum(rt.src)].on()) return true;
+                },
+                .env_a, .env_b, .env_c, .env_d => {
+                    if (inst) |i| {
+                        const e = &i.menv[rt.src.envIndex().?];
+                        if (e.stage != .idle and e.stage != .sustain) return true;
+                    }
+                },
+                .morph_pos => {
+                    // moves with the table: 1 kHz resolution of a
+                    // position the scan updates sample-accurately
+                    if (inst) |i| {
+                        if (i.runs[@intFromEnum(Table.morph)].armed and
+                            p.morph_clock.on()) return true;
+                    }
+                },
+                // note / velocity / random move only when a note does,
+                // and a note-on resolves the matrix on its own edge
+                else => {},
+            }
+        }
+        return false;
+    }
+
+    /// Does the control clock need to run at all? Re-derived at every
+    /// render call from the LIVE bank (A18): a route typed under a
+    /// held note starts moving on the spot, and a patch with nothing
+    /// dialed schedules nothing — the letter-c road, byte for byte.
+    fn modsLive(self: *const Slot) bool {
+        // silence keeps a FREE lfo breathing when routes are dialed
+        if (self.patch()) |p| {
+            if (self.patchModLive(null, p)) return true;
+        }
+        for (&self.pool) |*i| {
+            if (!i.live()) continue;
+            const p = self.instPatch(i) orelse continue;
+            if (self.patchModLive(i, p)) return true;
+        }
+        return false;
+    }
+
+    /// One control tick: the slot's LFOs by the CURRENT patch, then
+    /// every live instance's envelopes + resolve by ITS OWN patch.
+    fn ctrlTick(self: *Slot) void {
+        const period = self.ctrlSamples();
+        if (self.patch()) |p| {
+            for (0..LFOS) |i| self.lfoTick(p, i, period);
+        }
+        for (&self.pool) |*inst| {
+            if (!inst.live()) continue;
+            const p = self.instPatch(inst) orelse continue;
+            for (0..MOD_ENVS) |i| self.menvTick(inst, p, i, period);
+            inst.mods = self.resolveInst(inst, p);
+        }
+    }
+
+    /// §9's held gate, the closing half: the note let go, the OWNING
+    /// envelope reached idle — run the carrier out (CALC R=0, ~6 ms at
+    /// zero gain: inaudible, DUST's calc arithmetic). Checked at every
+    /// per-instance span head, so it runs whether or not the clock is.
+    fn ampEnvLifecycle(inst: *Inst, p: *const Patch) void {
+        if (inst.gate or inst.env.stage == .release or inst.env.stage == .idle) return;
+        const ai = p.amp_src.envIndex() orelse return;
+        if (inst.menv[ai].stage == .idle) {
+            inst.env.stage = .release;
+            inst.env.wait = 0;
+        }
+    }
+
+    /// The ×envelope factor of the gain — 1.0 exactly under the nibble
+    /// machine (the identity that keeps every pre-d file byte-still).
+    fn ampEnvVal(inst: *const Inst, p: *const Patch) f32 {
+        const ai = p.amp_src.envIndex() orelse return 1.0;
+        return std.math.clamp(inst.menv[ai].val, 0.0, 1.0);
+    }
+
+    // ---- what the RESOLUTION panel reads (XIV.d, §4: NEWEST note) --
+
+    fn setRes(self: *Slot, rr: ResRow, v: ResView, from: u8) void {
+        const i = @intFromEnum(rr);
+        self.res_pub[i].store(packRes(v), .monotonic);
+        self.res_from[i].store(from, .monotonic);
+    }
+
+    fn clamp16(v: i32) i16 {
+        return @intCast(std.math.clamp(v, -32768, 32767));
+    }
+
+    /// §4.3 made visible, one bank over: the three layers and what
+    /// came out, for the NEWEST live instance, written once per render
+    /// call. The morph row speaks PERCENT (a position is a quantity).
+    fn publishRes(self: *Slot) void {
+        const inst = self.newestLive() orelse {
+            for (0..N_RES) |i| {
+                self.res_pub[i].store(0, .monotonic);
+                self.res_from[i].store(0, .monotonic);
+            }
+            self.res_live.store(false, .monotonic);
+            return;
+        };
+        const p = self.instPatch(inst) orelse return;
+        const armed = inst.runs[@intFromEnum(Table.filter)].armed;
+        const held_cut: i32 = if (armed) inst.h_cut else @min(p.filter.cutoff, FILTER_CUTOFF_MAX);
+        const held_res: i32 = if (armed) inst.h_res else p.filter.resonance;
+        self.setRes(.cutoff, .{
+            .base = clamp16(@min(p.filter.cutoff, FILTER_CUTOFF_MAX)),
+            .held = clamp16(held_cut),
+            .mod = clamp16(modI(inst.mods.cutoff)),
+            .final = clamp16(std.math.clamp(held_cut + modI(inst.mods.cutoff), 0, @as(i32, FILTER_CUTOFF_MAX))),
+        }, inst.h_from[@intFromEnum(ResRow.cutoff)]);
+        self.setRes(.res, .{
+            .base = p.filter.resonance,
+            .held = clamp16(held_res),
+            .mod = clamp16(modI(inst.mods.res)),
+            .final = clamp16(std.math.clamp(held_res + modI(inst.mods.res), 0, @as(i32, FILTER_RES_MAX))),
+        }, inst.h_from[@intFromEnum(ResRow.res)]);
+        // drive has no table: held IS base, the layers are the patch's
+        // number and what the routes make of it (the accent, visible)
+        self.setRes(.drive, .{
+            .base = p.filter.drive,
+            .held = p.filter.drive,
+            .mod = clamp16(modI(inst.mods.drive)),
+            .final = clamp16(std.math.clamp(@as(i32, p.filter.drive) + modI(inst.mods.drive), 0, @as(i32, DRIVE_MAX))),
+        }, 0);
+        // the morph row, in the knob's own PERCENT
+        const held_m = morphOf(inst, p);
+        const fin_m = std.math.clamp(held_m + inst.mods.morph / 100.0, 0.0, 1.0);
+        self.setRes(.morph, .{
+            .base = clamp16(@intFromFloat(@round(std.math.clamp(p.morph, 0.0, 1.0) * 100.0))),
+            .held = clamp16(@intFromFloat(@round(held_m * 100.0))),
+            .mod = clamp16(modI(inst.mods.morph)),
+            .final = clamp16(@intFromFloat(@round(fin_m * 100.0))),
+        }, inst.h_from[@intFromEnum(ResRow.morph)]);
+        // the pitch row is the OFFSET the resolver produced (cents):
+        // base 0 is the played note itself
+        self.setRes(.pitch, .{
+            .base = 0,
+            .held = clamp16(@intFromFloat(@round(inst.h_cents))),
+            .mod = clamp16(modI(inst.mods.cents)),
+            .final = clamp16(@as(i32, @intFromFloat(@round(inst.h_cents))) + modI(inst.mods.cents)),
+        }, inst.h_from[@intFromEnum(ResRow.pitch)]);
+        // LEVEL: final is the value AFTER the envelope's multiply —
+        // the one place you watch §9's VCA working in level units
+        const amp_fin: i32 = std.math.clamp(@as(i32, @min(p.amp, AMP_MAX)) + modI(inst.mods.amp), 0, @as(i32, AMP_MAX));
+        self.setRes(.amp, .{
+            .base = p.amp,
+            .held = p.amp,
+            .mod = clamp16(modI(inst.mods.amp)),
+            .final = clamp16(@intFromFloat(@round(
+                @as(f32, @floatFromInt(amp_fin)) * ampEnvVal(inst, p),
+            ))),
+        }, 0);
+        self.res_live.store(true, .monotonic);
+    }
+
+    /// One published row, for the UI thread.
+    pub fn resRow(self: *const Slot, rr: ResRow) ResView {
+        const i = @intFromEnum(rr);
+        var v = unpackRes(self.res_pub[i].load(.monotonic));
+        v.from = self.res_from[i].load(.monotonic);
+        return v;
+    }
+
+    pub fn resLive(self: *const Slot) bool {
+        return self.res_live.load(.monotonic);
+    }
+
     // ---- the envelope, per sample --------------------------------
 
     /// Samples per envelope counter step for a nibble, at this slot's
@@ -1414,9 +2408,21 @@ pub const Slot = struct {
     /// Advance one instance's envelope by one sample; returns the gain
     /// AFTER the step. Fractional accumulator: a fast attack steps more
     /// than once per output sample and the while spends them all.
+    ///
+    /// XIV.d (§9): while a MOD ENVELOPE owns the amp, the nibbles are
+    /// forced to CALC — attack 0 (a 2 ms de-click rise), sustain F,
+    /// release 0 — so the machine is a pure LIFECYCLE carrier that
+    /// contributes ×1 or ×0 and nothing else (DUST's `CALC_ADSR`, one
+    /// engine over); the envelope's value rides the amp ramp instead,
+    /// and the nibble row dims on the face because it cannot apply.
     fn envAdvance(self: *Slot, i: *Inst, p: *const Patch) f32 {
         var e = &i.env;
         if (e.stage == .idle) return 0;
+        const calc = p.amp_src != .adsr;
+        const nib_a: u4 = if (calc) 0 else p.nibA();
+        const nib_d: u4 = if (calc) 0 else p.nibD();
+        const sus: u8 = if (calc) 255 else @as(u8, p.nibS()) * 17;
+        const nib_r: u4 = if (calc) 0 else p.nibR();
         e.wait -= 1.0;
         while (e.wait <= 0) {
             switch (e.stage) {
@@ -1424,20 +2430,19 @@ pub const Slot = struct {
                 .attack => {
                     if (e.level == 255) {
                         e.stage = .decay;
-                        e.wait += self.stepSamplesEnv(p.nibD()) * @as(f64, @floatFromInt(ladderDiv(e.level)));
+                        e.wait += self.stepSamplesEnv(nib_d) * @as(f64, @floatFromInt(ladderDiv(e.level)));
                     } else {
                         e.level += 1;
-                        e.wait += self.stepSamplesEnv(p.nibA());
+                        e.wait += self.stepSamplesEnv(nib_a);
                     }
                 },
                 .decay => {
-                    const sus: u8 = @as(u8, p.nibS()) * 17;
                     if (e.level <= sus) {
                         e.stage = .sustain;
                         break;
                     }
                     e.level -= 1;
-                    e.wait += self.stepSamplesEnv(p.nibD()) * @as(f64, @floatFromInt(ladderDiv(e.level)));
+                    e.wait += self.stepSamplesEnv(nib_d) * @as(f64, @floatFromInt(ladderDiv(e.level)));
                 },
                 .sustain => break, // holds until noteOff; costs nothing
                 .release => {
@@ -1446,17 +2451,16 @@ pub const Slot = struct {
                         break;
                     }
                     e.level -= 1;
-                    const nib: u4 = if (e.fast) 0 else p.nibR();
+                    const nib: u4 = if (e.fast) 0 else nib_r;
                     e.wait += self.stepSamplesEnv(nib) * @as(f64, @floatFromInt(ladderDiv(e.level)));
                 },
             }
         }
         if (e.stage == .sustain) {
             // a live sustain EDIT can only lower it, the chip's own way
-            const sus: u8 = @as(u8, p.nibS()) * 17;
             if (e.level > sus) {
                 e.stage = .decay;
-                e.wait = self.stepSamplesEnv(p.nibD()) * @as(f64, @floatFromInt(ladderDiv(e.level)));
+                e.wait = self.stepSamplesEnv(nib_d) * @as(f64, @floatFromInt(ladderDiv(e.level)));
             }
         }
         return @as(f32, @floatFromInt(e.level)) / 255.0;
@@ -1464,12 +2468,57 @@ pub const Slot = struct {
 
     // ---- the oscillator ------------------------------------------
 
-    /// Render `out.len` mono samples, ADDING into `out`. The scanners
-    /// advance INSIDE the sample loop on their own accumulators, so a
-    /// table step lands on its exact sample — the XIII.b promise, with
-    /// no span sub-slicing needed. The one-sample step floor bounds the
-    /// catch-up while; a table cannot spin the audio thread.
+    /// Render `out.len` mono samples, ADDING into `out`.
+    ///
+    /// XIV.d: the span is sliced at CONTROL-GRID edges (1 kHz, the
+    /// accumulator persistent so the grid is absolute and a render is
+    /// split-invariant) — but ONLY while `modsLive` says something
+    /// continuous is dialed. A patch with no route and the nibble amp
+    /// takes the single-span road below, which is the letter-c render
+    /// byte for byte (A18: nothing dialed schedules nothing).
     pub fn render(self: *Slot, out: []f32) void {
+        if (self.bank == null) return;
+        // THE LIVE-BANK PROMISE at the matrix (A18's other half): a
+        // route typed or re-aimed under a held note is picked up at
+        // the very next span head — and a route from a CONSTANT
+        // source (an envelope parked on sustain, the note, the
+        // velocity, the per-note draw) lands as a standing offset
+        // without ever asking for the control clock. Zero routes
+        // resolve to zero offsets, which consume as `held + 0`.
+        for (&self.pool) |*inst| {
+            if (!inst.live()) continue;
+            const p = self.instPatch(inst) orelse continue;
+            inst.mods = self.resolveInst(inst, p);
+        }
+        if (!self.modsLive()) {
+            self.ctrl_acc = 0; // idle: due the instant something arms
+            self.renderSpan(out);
+        } else {
+            var off: usize = 0;
+            while (off < out.len) {
+                if (self.ctrl_acc <= 0) {
+                    self.ctrlTick();
+                    self.ctrl_acc += self.ctrlSamples();
+                }
+                const n: usize = @min(
+                    out.len - off,
+                    @as(usize, @intFromFloat(@ceil(@max(self.ctrl_acc, 1.0)))),
+                );
+                self.renderSpan(out[off..][0..n]);
+                self.ctrl_acc -= @as(f64, @floatFromInt(n));
+                off += n;
+            }
+        }
+        self.publishRes();
+    }
+
+    /// One sub-span (the whole span while the matrix is idle). The
+    /// scanners advance INSIDE the sample loop on their own
+    /// accumulators, so a table step lands on its exact sample — the
+    /// XIII.b promise, with no span sub-slicing needed. The one-sample
+    /// step floor bounds the catch-up while; a table cannot spin the
+    /// audio thread.
+    fn renderSpan(self: *Slot, out: []f32) void {
         const bank = self.bank orelse return;
         var live: u8 = 0;
         for (&self.pool) |*inst| {
@@ -1489,20 +2538,31 @@ pub const Slot = struct {
             live += 1;
             // SPAN HEAD: a table that gained its first row under a held
             // note arms on the spot; the knob, the alias switch and any
-            // step edit are re-read — the live-bank promise.
+            // step edit are re-read — the live-bank promise. With the
+            // matrix live these heads land on the control grid, which
+            // is exactly where the offsets are consumed.
             inline for (0..TABLES) |ti| {
                 const tb: Table = @enumFromInt(ti);
                 if (!inst.runs[ti].armed and p.clockAt(tb).on())
                     self.armTable(inst, p, tb);
             }
+            ampEnvLifecycle(inst, p);
             self.updateInc(inst);
             self.refreshRead(inst, p);
             self.refreshFilter(inst, p);
             const fl0 = set.frame_len;
             const flf = @as(f64, @floatFromInt(fl0));
             // the patch's LEVEL, ramped over ~1 ms (XIII.e+'s law): a
-            // knob that jumps is a click
-            const amp_tgt = @as(f32, @floatFromInt(@min(p.amp, AMP_MAX))) / AMP_MAX;
+            // knob that jumps is a click. XIV.d folds the amp routes
+            // AND §9's envelope factor into the same target — the ramp
+            // is what keeps a 1 kHz-updated gain click-free, and both
+            // factors are exact identities on a patch that dialed
+            // neither (`+0.0` and `×1.0`, the byte-identity pin).
+            const amp_tgt = std.math.clamp(
+                @as(f32, @floatFromInt(@min(p.amp, AMP_MAX))) + inst.mods.amp,
+                0.0,
+                64.0,
+            ) / AMP_MAX * ampEnvVal(inst, p);
             const amp_d: f32 = 1000.0 / @as(f32, @floatCast(self.sample_rate));
             for (out) |*o| {
                 const g = self.envAdvance(inst, p);
@@ -2435,4 +3495,320 @@ test "dusk mips: a high note reads a deeper level and still renders" {
     var buf2: [64]f32 = @splat(0);
     bed.slot.render(&buf2);
     try t.expectEqual(@as(u8, 0), bed.slot.pool[0].level);
+}
+
+// ------------------------------------------------ XIV.d: the mod matrix
+
+test "dusk mod: an LFO on morph oscillates around the centre - held untouched" {
+    // two frames, DC 0 and DC 1: the morph IS the output level, so the
+    // LFO's motion is readable straight off the buffer
+    var data: [128]f32 = undefined;
+    for (data[0..64]) |*v| v.* = 0.0;
+    for (data[64..128]) |*v| v.* = 1.0;
+    var bed = TestBed{};
+    bed.wire(testSet(&data, 64));
+    bed.bank[0].adsr = 0x00F0;
+    bed.bank[0].morph = 0.5;
+    bed.bank[0].lfos[0] = .{ .shape = .sine, .rate = 20.0, .retrig = .on_note };
+    bed.bank[0].routes[0] = .{ .src = .lfo_a, .dst = .morph, .amount = 40 };
+    bed.slot.noteOn(70, 0);
+    var buf: [44100]f32 = @splat(0);
+    bed.slot.render(&buf);
+    // THE LAYERING LAW rule 4: a second of modulation never wrote back
+    try t.expectApproxEqAbs(@as(f32, 0.5), bed.slot.pool[0].h_morph, 1e-6);
+    // ... and the offset is real: the read swings both sides of centre
+    var lo: f32 = 10;
+    var hi: f32 = -10;
+    for (buf[6000..]) |v| {
+        lo = @min(lo, v);
+        hi = @max(hi, v);
+    }
+    try t.expect(hi > 0.75); // morph pushed toward frame 1
+    try t.expect(lo < 0.25); // ... and back toward frame 0
+}
+
+test "dusk mod: zero routes render the letter-c road byte for byte" {
+    var data: [64]f32 = undefined;
+    harmonicFrame(64, &data, &.{ 1, 3, 5 });
+    var a = TestBed{};
+    a.wire(testSet(&data, 64));
+    var b = TestBed{};
+    b.wire(testSet(&data, 64));
+    // b carries a POINTED but zero-amount route and a shaped LFO that
+    // nothing reads: both are OFF by the live() law and must not move
+    // one bit (A18 - and the reason the census can hold)
+    b.bank[0].lfos[2] = .{ .shape = .tri, .rate = 3.0 };
+    b.bank[0].routes[5] = .{ .src = .lfo_c, .dst = .cutoff, .amount = 0 };
+    a.slot.noteOn(70, 0);
+    b.slot.noteOn(70, 0);
+    var out_a: [4096]f32 = @splat(0);
+    var out_b: [4096]f32 = @splat(0);
+    a.slot.render(&out_a);
+    b.slot.render(&out_b);
+    try t.expectEqualSlices(f32, &out_a, &out_b);
+}
+
+test "dusk mod: the control grid is absolute - a render is split-invariant" {
+    var data: [64]f32 = undefined;
+    harmonicFrame(64, &data, &.{ 1, 2, 3, 7 });
+    var a = TestBed{};
+    a.wire(testSet(&data, 64));
+    var b = TestBed{};
+    b.wire(testSet(&data, 64));
+    for ([_]*TestBed{ &a, &b }) |bed| {
+        bed.bank[0].filter = .{ .cutoff = 0x300, .resonance = 0xB0, .lp = true };
+        bed.bank[0].lfos[0] = .{ .shape = .sine, .rate = 7.0 };
+        bed.bank[0].mod_envs[1] = .{ .decay_ms = 120, .sustain = 10 };
+        bed.bank[0].routes[0] = .{ .src = .lfo_a, .dst = .cutoff, .amount = 500 };
+        bed.bank[0].routes[1] = .{ .src = .env_b, .dst = .pitch, .amount = 300 };
+        bed.slot.noteOn(58, 0);
+    }
+    var out_a: [8192]f32 = @splat(0);
+    var out_b: [8192]f32 = @splat(0);
+    a.slot.render(&out_a);
+    // b renders the same second in ragged chunks: the persistent
+    // accumulator must land every control tick on the same sample
+    var off: usize = 0;
+    const cuts = [_]usize{ 1, 63, 100, 7, 450, 1024, 333, 2048 };
+    var ci: usize = 0;
+    while (off < out_b.len) {
+        const n = @min(cuts[ci % cuts.len], out_b.len - off);
+        b.slot.render(out_b[off..][0..n]);
+        off += n;
+        ci += 1;
+    }
+    try t.expectEqualSlices(f32, &out_a, &out_b);
+}
+
+test "dusk mod: an envelope on cutoff closes the filter - the acid squelch as a route" {
+    var data: [64]f32 = undefined;
+    harmonicFrame(64, &data, &.{ 1, 2, 3, 4, 5, 6, 7, 8 });
+    var bed = TestBed{};
+    bed.wire(testSet(&data, 64));
+    bed.bank[0].adsr = 0x00F0;
+    bed.bank[0].filter = .{ .cutoff = 0x180, .resonance = 0x80, .lp = true };
+    bed.bank[0].mod_envs[0] = .{ .decay_ms = 150, .sustain = 0 };
+    bed.bank[0].routes[0] = .{ .src = .env_a, .dst = .cutoff, .amount = 1500 };
+    bed.slot.noteOn(58, 0);
+    var early: [4410]f32 = @splat(0);
+    bed.slot.render(&early); // the first 100 ms: envelope high, filter open
+    // the offset is on the panel's own word too
+    try t.expect(bed.slot.pool[0].mods.cutoff > 100.0);
+    var mid: [8820]f32 = @splat(0);
+    bed.slot.render(&mid); // 100..300 ms: the decay has closed it
+    var late: [4410]f32 = @splat(0);
+    bed.slot.render(&late);
+    try t.expect(bed.slot.pool[0].mods.cutoff < 20.0);
+    try t.expect(rmsOf(&late) < rmsOf(&early) * 0.8); // audibly darker
+    // the held seat never moved: the base is still the patch's own
+    try t.expectEqual(@as(u16, 0x180), bed.slot.pool[0].h_cut);
+}
+
+test "dusk mod: velocity into drive IS the 303 accent (m64's s96 ask)" {
+    var data: [64]f32 = undefined;
+    harmonicFrame(64, &data, &.{ 1, 3 });
+    var soft = TestBed{};
+    soft.wire(testSet(&data, 64));
+    var hard = TestBed{};
+    hard.wire(testSet(&data, 64));
+    for ([_]*TestBed{ &soft, &hard }) |bed| {
+        bed.bank[0].adsr = 0x00F0;
+        bed.bank[0].filter = .{ .cutoff = 0x400, .resonance = 0xC0, .drive = 32, .lp = true };
+        bed.bank[0].routes[0] = .{ .src = .velocity, .dst = .drive, .amount = 200 };
+    }
+    soft.slot.noteOnVel(58, 0, 8);
+    hard.slot.noteOnVel(58, 0, VEL_MAX);
+    var out_s: [8192]f32 = @splat(0);
+    var out_h: [8192]f32 = @splat(0);
+    soft.slot.render(&out_s);
+    hard.slot.render(&out_h);
+    // the accented note drives the throat harder: the coefficients
+    // say so directly, and the WAVEFORM changes (the squelch) — the
+    // LEVEL half is deliberately not asserted, because THE BITE's
+    // whole job is to bound it (B14)
+    try t.expect(hard.slot.pool[0].f_drv > soft.slot.pool[0].f_drv * 2.0);
+    var maxd: f32 = 0;
+    for (out_h, out_s) |h, s| maxd = @max(maxd, @abs(h - s));
+    try t.expect(maxd > 0.05);
+}
+
+test "dusk mod: a route on pitch is summed before the ONE conversion" {
+    const flat: [64]f32 = @splat(0.25);
+    var bed = TestBed{};
+    bed.wire(testSet(&flat, 64));
+    bed.bank[0].adsr = 0x00F0;
+    bed.slot.noteOn(70, 0);
+    var warm: [128]f32 = @splat(0);
+    bed.slot.render(&warm);
+    const base_inc = bed.slot.pool[0].inc;
+    // a virgin envelope is a CONSTANT 1.0 - so this route is +1200
+    // cents flat: one octave, exactly double the increment
+    bed.bank[0].routes[0] = .{ .src = .env_a, .dst = .pitch, .amount = 1200 };
+    var buf: [256]f32 = @splat(0);
+    bed.slot.render(&buf);
+    try t.expectApproxEqAbs(base_inc * 2.0, bed.slot.pool[0].inc, base_inc * 0.001);
+    // h_cents never absorbed it (the layering law)
+    try t.expectApproxEqAbs(@as(f64, 0), bed.slot.pool[0].h_cents, 1e-9);
+}
+
+test "dusk mod: note as a source key-tracks (centred on C-5)" {
+    const flat: [64]f32 = @splat(0.25);
+    var bed = TestBed{};
+    bed.wire(testSet(&flat, 64));
+    bed.bank[0].filter = .{ .cutoff = 0x400, .lp = true };
+    bed.bank[0].routes[0] = .{ .src = .note, .dst = .cutoff, .amount = 800 };
+    bed.slot.noteOn(37, 0); // two octaves under C-5
+    var buf: [64]f32 = @splat(0);
+    bed.slot.render(&buf);
+    const low = bed.slot.pool[0].mods.cutoff;
+    bed.slot.noteOn(85, 0); // two octaves over
+    var buf2: [64]f32 = @splat(0);
+    bed.slot.render(&buf2);
+    var high: f32 = 0;
+    for (&bed.slot.pool) |*i| {
+        if (i.live() and i.note == 85) high = i.mods.cutoff;
+    }
+    try t.expectApproxEqAbs(@as(f32, -400.0), low, 1.0);
+    try t.expectApproxEqAbs(@as(f32, 400.0), high, 1.0);
+}
+
+test "dusk mod: rand_per_note is seeded - deterministic, and fresh per instance" {
+    const flat: [64]f32 = @splat(0.25);
+    var a = TestBed{};
+    a.wire(testSet(&flat, 64));
+    var b = TestBed{};
+    b.wire(testSet(&flat, 64));
+    for ([_]*TestBed{ &a, &b }) |bed| {
+        bed.bank[0].routes[0] = .{ .src = .rand_per_note, .dst = .morph, .amount = 50 };
+        bed.slot.noteOn(70, 0);
+    }
+    var out_a: [512]f32 = @splat(0);
+    var out_b: [512]f32 = @splat(0);
+    a.slot.render(&out_a);
+    b.slot.render(&out_b);
+    try t.expectEqualSlices(f32, &out_a, &out_b); // same file, same render
+    const first = a.slot.pool[0].note_rand;
+    a.slot.noteOn(70, 0); // the SAME note again: its own draw
+    var out_c: [64]f32 = @splat(0);
+    a.slot.render(&out_c);
+    var second: f32 = first;
+    for (&a.slot.pool) |*i| {
+        if (i.held()) second = i.note_rand;
+    }
+    try t.expect(first != second);
+}
+
+test "dusk mod: amp_src env - a virgin envelope is an organ, and the nibbles are dim" {
+    const flat: [64]f32 = @splat(0.5);
+    var bed = TestBed{};
+    bed.wire(testSet(&flat, 64));
+    // the nibble row says 24 s of release; the envelope says NONE. If
+    // the note dies fast, the row is provably dim (CALC carried it).
+    bed.bank[0].adsr = 0x00FF;
+    bed.bank[0].amp_src = .env_a;
+    bed.slot.noteOn(70, 0);
+    var buf: [4410]f32 = @splat(0);
+    bed.slot.render(&buf);
+    try t.expect(rmsOf(buf[2205..]) > 0.2); // held: the constant 1.0 organ
+    bed.slot.noteOff();
+    var left: usize = 4410; // 100 ms is plenty: env release 0 + ~6 ms carrier
+    while (left > 0) {
+        var chunk: [441]f32 = @splat(0);
+        const n = @min(left, chunk.len);
+        bed.slot.render(chunk[0..n]);
+        left -= n;
+    }
+    try t.expect(!bed.slot.anyLive());
+}
+
+test "dusk mod: amp_src env holds the gate through the envelope's OWN release" {
+    const flat: [64]f32 = @splat(0.5);
+    var bed = TestBed{};
+    bed.wire(testSet(&flat, 64));
+    bed.bank[0].amp_src = .env_b;
+    bed.bank[0].mod_envs[1] = .{ .release_ms = 300, .sustain = 100 };
+    bed.slot.noteOn(70, 0);
+    var warm: [2205]f32 = @splat(0);
+    bed.slot.render(&warm);
+    bed.slot.noteOff();
+    // 150 ms in: the tail is still singing on the envelope's release
+    var mid: [6615]f32 = @splat(0);
+    bed.slot.render(&mid);
+    try t.expect(bed.slot.anyLive());
+    try t.expect(rmsOf(mid[4410..]) > 0.05);
+    // by 600 ms it has reached idle and the carrier ran out
+    var left: usize = 44100 * 45 / 100;
+    while (left > 0) {
+        var chunk: [441]f32 = @splat(0);
+        const n = @min(left, chunk.len);
+        bed.slot.render(chunk[0..n]);
+        left -= n;
+    }
+    try t.expect(!bed.slot.anyLive());
+    var tail: [64]f32 = @splat(0);
+    bed.slot.render(&tail);
+    for (tail) |v| try t.expectEqual(@as(f32, 0), v);
+}
+
+test "dusk mod: ^^^ beats the envelope-owned tail" {
+    const flat: [64]f32 = @splat(0.5);
+    var bed = TestBed{};
+    bed.wire(testSet(&flat, 64));
+    bed.bank[0].amp_src = .env_a;
+    bed.bank[0].mod_envs[0] = .{ .release_ms = 60000, .sustain = 100 };
+    bed.slot.noteOn(70, 0);
+    var warm: [2205]f32 = @splat(0);
+    bed.slot.render(&warm);
+    bed.slot.cutAll();
+    var left: usize = 2205; // 50 ms >> the ~6 ms fast fade
+    while (left > 0) {
+        var chunk: [441]f32 = @splat(0);
+        const n = @min(left, chunk.len);
+        bed.slot.render(chunk[0..n]);
+        left -= n;
+    }
+    try t.expect(!bed.slot.anyLive());
+}
+
+test "dusk mod: the resolution panel publishes the NEWEST instance" {
+    var data: [64]f32 = undefined;
+    harmonicFrame(64, &data, &.{1});
+    var bed = TestBed{};
+    bed.wire(testSet(&data, 64));
+    bed.bank[0].filter = .{ .cutoff = 0x200, .resonance = 0x40, .drive = 96, .lp = true };
+    bed.bank[0].routes[0] = .{ .src = .note, .dst = .cutoff, .amount = 800 };
+    bed.slot.noteOn(85, 0); // +2 oct: mods.cutoff = +400
+    var buf: [256]f32 = @splat(0);
+    bed.slot.render(&buf);
+    try t.expect(bed.slot.resLive());
+    const cut = bed.slot.resRow(.cutoff);
+    try t.expectEqual(@as(i16, 0x200), cut.base);
+    try t.expectEqual(@as(i16, 0x200), cut.held);
+    try t.expectEqual(@as(i16, 400), cut.mod);
+    try t.expectEqual(@as(i16, 0x200 + 400), cut.final);
+    const drv = bed.slot.resRow(.drive);
+    try t.expectEqual(@as(i16, 96), drv.base);
+    try t.expectEqual(@as(i16, 96), drv.final);
+    // silence drops the panel back to "nothing sounding"
+    bed.slot.silence();
+    var quiet: [64]f32 = @splat(0);
+    bed.slot.render(&quiet);
+    try t.expect(!bed.slot.resLive());
+}
+
+test "dusk mod: modI survives a NaN and an absurd offset (the s85 guard)" {
+    var data: [64]f32 = undefined;
+    harmonicFrame(64, &data, &.{1});
+    var bed = TestBed{};
+    bed.wire(testSet(&data, 64));
+    bed.bank[0].filter = .{ .cutoff = 0x200, .lp = true };
+    bed.slot.noteOn(70, 0);
+    var buf: [64]f32 = @splat(0);
+    bed.slot.render(&buf);
+    // reach in the way a broken source would
+    bed.slot.pool[0].mods.cutoff = std.math.nan(f32);
+    bed.slot.pool[0].mods.drive = 1.0e30;
+    var buf2: [64]f32 = @splat(0);
+    bed.slot.render(&buf2); // must not crash; NaN reads as zero
+    for (buf2) |v| try t.expect(std.math.isFinite(v));
 }

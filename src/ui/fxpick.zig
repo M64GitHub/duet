@@ -37,6 +37,7 @@ const itf = @import("../it/format.zig");
 const patedit = @import("patedit.zig");
 const fxm = @import("../audio/fx.zig");
 const dustm = @import("../sid/dust.zig"); // XIII.c — the two mod lists
+const duskm = @import("../sid/dusk.zig"); // XIV.d — DUSK's own two
 
 pub const Entry = struct {
     /// The byte the pick enters: the big-FX code, a small-FX family
@@ -346,6 +347,25 @@ pub const DUST_DST = blk: {
     break :blk out;
 };
 
+/// DUSK's two (XIV.d) — its OWN enums (two types, no overlap: ruling
+/// 2), the same no-code-column drawing, committed through
+/// `duskedit.applyPick`.
+pub const DUSK_SRC = blk: {
+    var out: [@typeInfo(duskm.ModSource).@"enum".fields.len]Entry = undefined;
+    for (std.enums.values(duskm.ModSource), 0..) |s, i| {
+        out[i] = .{ .code = @intFromEnum(s), .name = s.label(), .desc = s.desc() };
+    }
+    break :blk out;
+};
+
+pub const DUSK_DST = blk: {
+    var out: [@typeInfo(duskm.ModDest).@"enum".fields.len]Entry = undefined;
+    for (std.enums.values(duskm.ModDest), 0..) |d, i| {
+        out[i] = .{ .code = @intFromEnum(d), .name = d.label(), .desc = d.desc() };
+    }
+    break :blk out;
+};
+
 /// Which list the popup shows — decided by the FIELD the cursor stood
 /// on when ENTER opened it (and, one level down, by the S row).
 pub const Kind = enum {
@@ -361,14 +381,16 @@ pub const Kind = enum {
     dust_dst, // ... and its destinations
     dust_fx, // XIII.e: the SYN column's own vocabulary
     dust_sxx, // ... and the S family behind it
+    dusk_src, // XIV.d: DUSK's modulation SOURCES (its own enum)
+    dusk_dst, // ... and its destinations (drive included — the accent)
     /// The IT lists spell their codes and want the wider popup.
     pub fn isIt(self: Kind) bool {
         return switch (self) {
             .fx, .note, .note_vib, .ins_fx => false,
             // the sends spell their codes as LETTERS and want the wide
-            // popup, whichever dialect's list opened them — and DUST's
-            // two spell theirs as WORDS, which want it more
-            .it_fx, .it_sxx, .it_vol, .duet, .dust_src, .dust_dst, .dust_fx, .dust_sxx => true,
+            // popup, whichever dialect's list opened them — and the
+            // synths' four spell theirs as WORDS, which want it more
+            .it_fx, .it_sxx, .it_vol, .duet, .dust_src, .dust_dst, .dust_fx, .dust_sxx, .dusk_src, .dusk_dst => true,
         };
     }
 
@@ -399,6 +421,8 @@ pub fn list(kind: Kind) []const Entry {
         .dust_dst => &DUST_DST,
         .dust_fx => &DUST_FX,
         .dust_sxx => &DUST_SXX,
+        .dusk_src => &DUSK_SRC,
+        .dusk_dst => &DUSK_DST,
     };
 }
 
@@ -406,6 +430,18 @@ pub fn list(kind: Kind) []const Entry {
 /// cell, a family or a nibble applies to them.
 pub fn isDust(kind: Kind) bool {
     return kind == .dust_src or kind == .dust_dst;
+}
+
+/// XIV.d — DUSK's twins: the same enum-list drawing (no code column),
+/// their own commit road (`duskedit.applyPick`).
+pub fn isDusk(kind: Kind) bool {
+    return kind == .dusk_src or kind == .dusk_dst;
+}
+
+/// Any enum-addressed list (the drawing's own question: these never
+/// print a code column, because an ordinal teaches nothing).
+pub fn isEnumList(kind: Kind) bool {
+    return isDust(kind) or isDusk(kind);
 }
 
 /// ... and which ones DO land in a pattern cell, in the SYN dialect.

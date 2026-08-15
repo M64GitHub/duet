@@ -44,7 +44,10 @@ const duskm = @import("sid/dusk.zig"); // DUSK (XIV) — the K## bank lives here
 /// v7 (s96, XIV.c): a K## patch may carry `.filter` (the SVF base) and
 /// its `.tables` block a `.filter` table — an older build would strip
 /// the filter and render the raw oscillator as if nothing was lost.
-pub const VERSION = 7;
+/// v8 (s97, XIV.d): a K## patch may carry `.amp_src` and a `.mod` block
+/// (4 LFOs, 4 DAHDSR envelopes, 8 routes — DUSK's own enums) — an older
+/// build would strip the whole matrix and render the patch inert.
+pub const VERSION = 8;
 
 /// The pattern editor's channel hop can be big, but not so big that one
 /// press crosses the whole song — 16 is two full duets' worth of columns.
@@ -174,8 +177,35 @@ const RawDuskPatch = struct {
     /// v7 (XIV.c): the SVF base a note starts from. Absent = no output
     /// selected = the filter stands aside (every pre-c file).
     filter: ?RawDuskFilter = null,
+    /// v8 (XIV.d): who shapes the note — the SID nibbles, or one of
+    /// the four envelopes as a VCA (§9). Absent = adsr, every pre-d file.
+    amp_src: duskm.AmpSrc = .adsr,
+    /// v8 (XIV.d): the mod matrix, sparse — only what a hand has moved.
+    mod: ?RawDuskMod = null,
     /// v5 (XIV.b): the tables (+ FILTER since v7). Absent = all empty.
     tables: ?RawDuskTables = null,
+};
+
+/// XIV.d — DUSK's modulation on disk. The LFO and envelope SHAPES are
+/// dust's own structs (imported as data), so their raw mirrors are
+/// REUSED verbatim (`RawLfo`/`RawModEnv` below); the ROUTE speaks
+/// DUSK's own source/destination enums, serialized BY NAME (A21's law:
+/// a `.zon` written by any build opens in any other).
+const RawDuskRoute = struct {
+    /// 1-based, the matrix's own row number
+    idx: u8,
+    src: duskm.ModSource = .lfo_a,
+    dst: duskm.ModDest = .none,
+    /// in the DESTINATION's own units (cutoff units, res steps, drive
+    /// steps, % of the frame axis, cents, level steps)
+    amount: i16 = 0,
+    curve: duskm.RouteCurve = .lin,
+};
+
+const RawDuskMod = struct {
+    lfos: []const RawLfo = &.{},
+    envs: []const RawModEnv = &.{},
+    routes: []const RawDuskRoute = &.{},
 };
 
 /// The filter base on disk (XIV.c) — DUST's `RawFilterBase` minus the
@@ -1282,6 +1312,10 @@ fn buildDuskBank(raw: *const Raw, a: std.mem.Allocator) Error![]const duskm.Patc
         else
             0.0;
         p.alias = rp.alias;
+        // v8 (XIV.d) — the amp owner and the matrix, load-clamped like
+        // everything else here: a hand-written `.zon` can say anything
+        p.amp_src = rp.amp_src;
+        if (rp.mod) |md| loadDuskMod(md, p);
         // v7 (XIV.c) — the SVF base, clamped onto the register rails
         // (res is the FULL BYTE since B14 — the u8 is its own rail)
         if (rp.filter) |f| {
@@ -1305,6 +1339,48 @@ fn buildDuskBank(raw: *const Raw, a: std.mem.Allocator) Error![]const duskm.Patc
         }
     }
     return bank;
+}
+
+/// XIV.d — DUSK's modulation off the file, every number LOAD-CLAMPED
+/// onto the rail its editor uses (dust's `loadMod`, one bank over —
+/// the routes on DUSK's own enums and rails).
+fn loadDuskMod(md: RawDuskMod, p: *duskm.Patch) void {
+    for (md.lfos) |rl| {
+        if (rl.idx < 1 or rl.idx > duskm.LFOS) continue;
+        p.lfos[@as(usize, rl.idx) - 1] = .{
+            .shape = rl.shape,
+            .rate_mode = rl.rate_mode,
+            .rate = if (std.math.isFinite(rl.rate)) rl.rate else 5.0,
+            .phase = rl.phase,
+            .retrig = rl.retrig,
+            .quantize = rl.quantize,
+            .fade_ms = rl.fade_ms,
+            .depth = @intCast(std.math.clamp(@as(i32, rl.depth), -100, 100)),
+        };
+    }
+    for (md.envs) |re| {
+        if (re.idx < 1 or re.idx > duskm.MOD_ENVS) continue;
+        p.mod_envs[@as(usize, re.idx) - 1] = .{
+            .delay_ms = re.delay_ms,
+            .attack_ms = re.attack_ms,
+            .hold_ms = re.hold_ms,
+            .decay_ms = re.decay_ms,
+            .sustain = @min(re.sustain, 100),
+            .release_ms = re.release_ms,
+            .curve = re.curve,
+            .loop = re.loop,
+        };
+    }
+    for (md.routes) |rr| {
+        if (rr.idx < 1 or rr.idx > duskm.MOD_ROUTES) continue;
+        const max = rr.dst.amountMax();
+        p.routes[@as(usize, rr.idx) - 1] = .{
+            .src = rr.src,
+            .dst = rr.dst,
+            .amount = @intCast(std.math.clamp(@as(i32, rr.amount), -max, max)),
+            .curve = rr.curve,
+        };
+    }
 }
 
 /// One DUSK table off the file (XIV.b): the clock, then as many steps
@@ -2154,8 +2230,57 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
     }
     var kpatches: [duskm.PATCHES]RawDuskPatch = undefined;
     var n_kpatch: usize = 0;
+    // v8 (XIV.d) — the matrix, sparse: an LFO still shaped `off` is the
+    // default, so absence carries it exactly (the dust writer's law)
+    var klfos: [duskm.PATCHES][duskm.LFOS]RawLfo = undefined;
+    var kenvs: [duskm.PATCHES][duskm.MOD_ENVS]RawModEnv = undefined;
+    var krts: [duskm.PATCHES][duskm.MOD_ROUTES]RawDuskRoute = undefined;
     for (spec.dusk_bank, 0..) |*p, i| {
         if (i >= duskm.PATCHES or p.isBlank()) continue;
+        var nl: usize = 0;
+        for (p.lfos, 0..) |l, k| {
+            if (std.meta.eql(l, duskm.Lfo{})) continue;
+            klfos[n_kpatch][nl] = .{
+                .idx = @intCast(k + 1),
+                .shape = l.shape,
+                .rate_mode = l.rate_mode,
+                .rate = l.rate,
+                .phase = l.phase,
+                .retrig = l.retrig,
+                .quantize = l.quantize,
+                .fade_ms = l.fade_ms,
+                .depth = l.depth,
+            };
+            nl += 1;
+        }
+        var ne: usize = 0;
+        for (p.mod_envs, 0..) |e, k| {
+            if (std.meta.eql(e, duskm.ModEnv{})) continue;
+            kenvs[n_kpatch][ne] = .{
+                .idx = @intCast(k + 1),
+                .delay_ms = e.delay_ms,
+                .attack_ms = e.attack_ms,
+                .hold_ms = e.hold_ms,
+                .decay_ms = e.decay_ms,
+                .sustain = e.sustain,
+                .release_ms = e.release_ms,
+                .curve = e.curve,
+                .loop = e.loop,
+            };
+            ne += 1;
+        }
+        var nr: usize = 0;
+        for (p.routes, 0..) |rt, k| {
+            if (std.meta.eql(rt, duskm.ModRoute{})) continue;
+            krts[n_kpatch][nr] = .{
+                .idx = @intCast(k + 1),
+                .src = rt.src,
+                .dst = rt.dst,
+                .amount = rt.amount,
+                .curve = rt.curve,
+            };
+            nr += 1;
+        }
         kpatches[n_kpatch] = .{
             .idx = @intCast(i + 1),
             .engine = p.engine,
@@ -2166,6 +2291,13 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
             .amp = p.amp,
             .morph = p.morph,
             .alias = p.alias,
+            // v8 (XIV.d) — who shapes the note, and the matrix
+            .amp_src = p.amp_src,
+            .mod = if (nl == 0 and ne == 0 and nr == 0) null else .{
+                .lfos = klfos[n_kpatch][0..nl],
+                .envs = kenvs[n_kpatch][0..ne],
+                .routes = krts[n_kpatch][0..nr],
+            },
             // v7 (XIV.c) — the filter base, only when a hand moved it
             .filter = if (std.meta.eql(p.filter, duskm.FilterBase{})) null else .{
                 .cutoff = p.filter.cutoff,
@@ -2991,7 +3123,7 @@ test "project: the DUSK tables and alias round-trip, and virgin tables write not
     const written = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
     defer gpa.free(written);
     // the virgin patch stays quiet about what nobody wrote
-    try std.testing.expect(std.mem.indexOf(u8, written, ".version = 7") != null);
+    try std.testing.expect(std.mem.indexOf(u8, written, ".version = 8") != null);
     try std.testing.expect(std.mem.indexOf(u8, written, "PLAIN") != null);
     const plain_at = std.mem.indexOf(u8, written, "PLAIN").?;
     const swept_at = std.mem.indexOf(u8, written, "SWEPT").?;
@@ -3100,6 +3232,79 @@ test "project: the DUSK filter base and table round-trip (v7)" {
     // the u8 on disk is its own rail
     try std.testing.expectEqual(@as(u8, 99), q.dusk_bank[0].filter.resonance);
     try std.testing.expectEqual(duskm.FILTER_CUTOFF_MAX, q.dusk_bank[0].filter_steps[0].cutoff);
+}
+
+test "project: the DUSK mod matrix and amp_src round-trip (v8)" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try tmp.dir.realpath(".", &buf);
+    var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = try std.fmt.bufPrint(&pbuf, "{s}/km.zon", .{dir});
+
+    var rig = sidrig.Rig.init();
+    try rig.setDusk(0, true);
+    var bank: [duskm.PATCHES]duskm.Patch = @splat(duskm.defaultPatch());
+    // K01: only a name — no `.mod` block, no `.amp_src` line at all
+    bank[0].setName("QUIETONE");
+    // K02: an LFO into the morph, envelope D (c/d EXIST here, ruling 6)
+    // owning the amp, and the accent route on the DRIVE (m64's s96 ask)
+    bank[1].setName("MOVING");
+    bank[1].amp_src = .env_d;
+    bank[1].lfos[0] = .{ .shape = .sine, .rate = 0.4, .fade_ms = 250, .depth = 80 };
+    bank[1].mod_envs[3] = .{ .attack_ms = 5, .decay_ms = 900, .sustain = 30, .release_ms = 400 };
+    bank[1].routes[0] = .{ .src = .lfo_a, .dst = .morph, .amount = 40 };
+    bank[1].routes[7] = .{ .src = .velocity, .dst = .drive, .amount = 191, .curve = .exp };
+
+    try save(gpa, path, .{ .name = "km", .it = "km.it", .rig = rig, .dusk_bank = &bank });
+    const written = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
+    defer gpa.free(written);
+    // omit-when-virgin: the quiet patch says nothing about the matrix
+    const quiet_at = std.mem.indexOf(u8, written, "QUIETONE").?;
+    const moving_at = std.mem.indexOf(u8, written, "MOVING").?;
+    try std.testing.expect(std.mem.indexOf(u8, written[quiet_at..moving_at], ".mod") == null);
+    try std.testing.expect(std.mem.indexOf(u8, written[quiet_at..moving_at], ".amp_src") == null);
+    try std.testing.expect(std.mem.indexOf(u8, written[moving_at..], ".amp_src = .env_d") != null);
+    // enums travel BY NAME (A21): the file is readable prose
+    try std.testing.expect(std.mem.indexOf(u8, written[moving_at..], ".src = .velocity") != null);
+    try std.testing.expect(std.mem.indexOf(u8, written[moving_at..], ".dst = .drive") != null);
+
+    var p = try load(gpa, path);
+    defer p.deinit();
+    const got = &p.dusk_bank[1];
+    try std.testing.expectEqual(duskm.AmpSrc.env_d, got.amp_src);
+    try std.testing.expectEqual(duskm.LfoShape.sine, got.lfos[0].shape);
+    try std.testing.expectEqual(@as(u16, 250), got.lfos[0].fade_ms);
+    try std.testing.expectEqual(@as(i8, 80), got.lfos[0].depth);
+    try std.testing.expectEqual(@as(u16, 900), got.mod_envs[3].decay_ms);
+    try std.testing.expectEqual(@as(u8, 30), got.mod_envs[3].sustain);
+    try std.testing.expectEqual(duskm.ModDest.morph, got.routes[0].dst);
+    try std.testing.expectEqual(@as(i16, 40), got.routes[0].amount);
+    try std.testing.expectEqual(duskm.ModSource.velocity, got.routes[7].src);
+    try std.testing.expectEqual(duskm.ModDest.drive, got.routes[7].dst);
+    try std.testing.expectEqual(duskm.RouteCurve.exp, got.routes[7].curve);
+    // save -> load -> save is byte-identical
+    var p2buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path2 = try std.fmt.bufPrint(&p2buf, "{s}/km2.zon", .{dir});
+    try save(gpa, path2, .{ .name = "km", .it = "km.it", .rig = p.rig, .dusk_bank = p.dusk_bank });
+    const w2 = try std.fs.cwd().readFileAlloc(gpa, path2, 1 << 20);
+    defer gpa.free(w2);
+    try std.testing.expectEqualStrings(written, w2);
+
+    // a hand-edited route lands on the DESTINATION's own rail, and an
+    // out-of-range index is dropped rather than trusted
+    try std.fs.cwd().writeFile(.{
+        .sub_path = path,
+        .data = ".{ .it = \"km.it\", .dusk = .{ .slots = .{ .{ .slot = 1 } }, .patches = .{ " ++
+            ".{ .idx = 1, .mod = .{ .routes = .{ " ++
+            ".{ .idx = 1, .src = .note, .dst = .pitch, .amount = 30000 }, " ++
+            ".{ .idx = 9, .src = .lfo_a, .dst = .cutoff, .amount = 5 } } } } } } }",
+    });
+    var q = try load(gpa, path);
+    defer q.deinit();
+    try std.testing.expectEqual(@as(i16, 9600), q.dusk_bank[0].routes[0].amount); // the cents rail
+    try std.testing.expectEqual(duskm.ModDest.none, q.dusk_bank[0].routes[7].dst); // idx 9 dropped
 }
 
 // XIII.b — THE BANK. The same three laws one level down: a bank of

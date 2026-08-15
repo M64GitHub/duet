@@ -727,6 +727,66 @@ def dusk_filter(path):
     print(f"wrote {path} ({n} bytes)")
 
 
+def dusk_mod(path):
+    """XIV.d THE MOD MATRIX: the letter's corpus file — four slots, one
+    matrix fact each, audible in one listen; the patches live in
+    tests/corpus/dusk/dusk-mod.zon (v8 — a pre-XIV.d build REFUSES it
+    by version, A40's gate, the refusal IS the A/B).
+
+    DUSK1 (ch 41 on screen, K01 BREATHE): the layering law's headline —
+    a DISABLED morph table plus an LFO on `morph` is the classic slow
+    wavetable sweep; and the patch's amp_src is ENV A (§9): the pad
+    SWELLS on a DAHDSR while its timbre breathes. Two long pads, the
+    first tail singing (and breathing) under the second.
+    DUSK2 (K02 SQUELCH): the acid squelch as a ROUTE — env_b (decay
+    160 ms to 0) into `cutoff`, NO filter table — and m64's s96 ask
+    made columnar: `velocity` into `drive` (exp), so the VOL COLUMN is
+    the 303 accent lane: v64 rows scream, v20 rows sit.
+    DUSK3 (K03 VIBWL): B14's payoff — res $FF self-oscillation (BP,
+    drive 16) with an LFO on `cutoff` (5.5 Hz, 400 ms fade): VIBRATO
+    on the whistle. The filter is the oscillator and the matrix bends
+    its pitch; the cutoff sits OFF the driver's harmonic grid so the
+    whistle sings free instead of locking.
+    DUSK4 (K04 KEYTRAK): `note` into `cutoff` (+700 over four octaves)
+    — key tracking: a three-octave arp stays uniformly bright where a
+    fixed cutoff would darken its top.
+
+    Play with:  duet tests/corpus/dusk/dusk-mod.zon
+    """
+    s = Song("xiv.d dusk mod", speed=6, tempo=125)
+    p = s.pattern(rows=32)
+    DUSK1, DUSK2, DUSK3, DUSK4 = 40, 41, 42, 43  # THE FIXED HOME
+
+    # the breathing pad: the second starts while the first tail swells
+    # down its OWN envelope (amp_src env_a, release 700 ms)
+    p.set(0, DUSK1, note="C-4", ins=1)
+    p.set(14, DUSK1, note="===")
+    p.set(16, DUSK1, note="F-4", ins=1)
+    p.set(26, DUSK1, note="===")
+
+    # the squelch riff: the VOL COLUMN is the accent lane (vel->drive)
+    riff = [("C-2", 20), ("C-2", 64), ("D#2", 20), ("C-2", 20),
+            ("G-2", 64), ("F-2", 20), ("D#2", 64), ("C-2", 20)]
+    for i, (n, v) in enumerate(riff):
+        p.set(i * 4, DUSK2, note=n, ins=2, vol=v)
+    p.set(30, DUSK2, note="===")
+
+    # the whistle: ONE held quiet sub; the LFO bends the self-osc pitch
+    p.set(0, DUSK3, note="A-1", ins=3)
+    p.set(26, DUSK3, note="===")
+
+    # the key-tracked arp: three octaves, uniformly bright
+    arp = ["C-3", "G-3", "C-4", "E-4", "G-4", "C-5", "G-4", "E-4",
+           "C-4", "G-3", "C-3", "E-4", "G-4", "C-5"]
+    for i, n in enumerate(arp):
+        p.set(2 + i * 2, DUSK4, note=n, ins=4)
+    p.set(30, DUSK4, note="===")
+
+    s.orders = [0]
+    n = s.write(path)
+    print(f"wrote {path} ({n} bytes)")
+
+
 def acid_demo(path):
     """THE ACID DEMO (s96, B14's victory lap): a real 303-style line on
     DUSK1, riding a four-on-the-floor kit on the IT side — the duet in
@@ -1716,6 +1776,9 @@ def main():
         return
     if len(sys.argv) == 3 and sys.argv[1] == "dusk-filter":
         dusk_filter(sys.argv[2])
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "dusk-mod":
+        dusk_mod(sys.argv[2])
         return
     if len(sys.argv) == 3 and sys.argv[1] == "acid-demo":
         acid_demo(sys.argv[2])

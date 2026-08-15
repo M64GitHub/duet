@@ -6,17 +6,19 @@
 //! XIV.a shipped the VOICE face; XIV.b made TABLES real — the MORPH
 //! and PITCH tables through XIII.b's scan-engine idiom (same clocks,
 //! same directions, same entry gestures), plus the `alias` switch on
-//! the VOICE face. XIV.c lands THE FILTER: the third table column
+//! the VOICE face. XIV.c landed THE FILTER: the third table column
 //! (cutoff/res/mode, DUST's filter-cell idiom minus the route the SVF
-//! has no use for) and the FILTER BASE row on the VOICE face. MOD and
-//! MACRO keep naming their letters (a card that says which letter
-//! builds it, instead of pretending to be an editor):
+//! has no use for) and the FILTER BASE row on the VOICE face. XIV.d
+//! lands THE MOD MATRIX — XIII.c's stacked page one bank over: four
+//! LFOs, FOUR envelopes (c and d exist here, ruling 6), eight routes
+//! on DUSK's own enums, plus AMP SRC on the VOICE face (§9 — an
+//! envelope as the VCA, and then the nibble row dims). MACRO still
+//! names its letter:
 //!
 //!   VOICE   name · SAMPLE/FRAME/MORPH/ALIAS · the amp ADSR (the s92
-//!           digit idiom: four one-nibble stops drawn contiguous) ·
-//!           LEVEL · the FILTER base (cutoff/res + the LP/BP/HP bits)
+//!           digit idiom) + AMP SRC · LEVEL · the FILTER base
 //!   TABLES  MORPH + PITCH + FILTER live (per-NOTE-INSTANCE scanners)
-//!   MOD     XIV.d — 4 LFOs, 4 envelopes, 8 routes
+//!   MOD     LFO A-D · ENV A-D · ROUTE 1-8, the RESOLUTION panel pinned
 //!   MACRO   XIV.f — velocity + the sixteen SFx slots
 //!
 //! THE SLOT SELECTOR IS THE JAM (the §6.1 law, one bank over): the
@@ -51,8 +53,7 @@ pub const Face = enum {
     /// pretending to be an editor (the XIII.b rule).
     pub fn pending(self: Face) ?[]const u8 {
         return switch (self) {
-            .voice, .tables => null,
-            .mod => "XIV.d - THE MOD MATRIX",
+            .voice, .tables, .mod => null,
             .macro => "XIV.f - THE DIALECT",
         };
     }
@@ -93,6 +94,9 @@ pub const Field = enum {
     /// B14 — the oscillator's gain INTO the filter (64 = unity): low
     /// lets a self-oscillating whistle sing true, high is the squelch
     drive,
+    /// XIV.d (§9) — who shapes the note: the SID nibbles, or one of
+    /// the four envelopes as a VCA. APPENDED (the undo-ordinal law).
+    amp_src,
 
     /// The envelope nibble a digit field addresses: 0 A .. 3 R.
     pub fn adsrNib(self: Field) ?u2 {
@@ -109,8 +113,9 @@ pub const Field = enum {
 /// How a field takes input (dustedit's kinds, the ones these faces
 /// need). `.cycle` is a value whose label IS its state: a digit picks,
 /// SHIFT+arrows walk it (the s59 form-kit kind); `.flag` is a switch
-/// ('0'/'1' set it, a nudge toggles).
-pub const Kind = enum { text, hex, dec, cycle, flag };
+/// ('0'/'1' set it, a nudge toggles); `.rate` is the LFO's f32 clock
+/// (decimal, unit-clamped); `.sdec` a signed decimal ('-' flips).
+pub const Kind = enum { text, hex, dec, cycle, flag, rate, sdec };
 
 pub const Slot = struct {
     f: Field,
@@ -138,12 +143,14 @@ pub const FIELDS = [_]Slot{
     .{ .f = .alias, .row = 1, .col = 24, .kind = .cycle, .max = 1, .coarse = 1 },
 
     // THE AMP ADSR (m64's s93 ruling: DUST's cool ADSR, in software) —
-    // four one-nibble stops, drawn contiguous, beside the LEVEL.
+    // four one-nibble stops, drawn contiguous, beside the LEVEL — and
+    // XIV.d's AMP SRC (§9): pick an envelope and the nibbles dim.
     .{ .f = .atk, .row = 2, .col = 0, .kind = .hex, .max = 15, .nibbles = 1, .coarse = 4 },
     .{ .f = .dec, .row = 2, .col = 1, .kind = .hex, .max = 15, .nibbles = 1, .coarse = 4 },
     .{ .f = .sus, .row = 2, .col = 2, .kind = .hex, .max = 15, .nibbles = 1, .coarse = 4 },
     .{ .f = .rel, .row = 2, .col = 3, .kind = .hex, .max = 15, .nibbles = 1, .coarse = 4 },
     .{ .f = .amp, .row = 2, .col = 8, .kind = .dec, .max = dusk.AMP_MAX, .coarse = 8 },
+    .{ .f = .amp_src, .row = 2, .col = 16, .kind = .cycle, .max = 4, .coarse = 1 },
 
     // XIV.c — THE FILTER BASE (DUST's row 10, minus the route): the
     // cutoff a note starts from, its resonance, and the three output
@@ -202,6 +209,7 @@ pub fn value(p: *const Patch, f: Field) i32 {
         .bp => @intFromBool(p.filter.bp),
         .hp => @intFromBool(p.filter.hp),
         .drive => p.filter.drive,
+        .amp_src => @intFromEnum(p.amp_src),
     };
 }
 
@@ -227,7 +235,25 @@ pub fn store(p: *Patch, f: Field, raw: i32) void {
         .bp => p.filter.bp = v != 0,
         .hp => p.filter.hp = v != 0,
         .drive => p.filter.drive = @intCast(v),
+        .amp_src => p.amp_src = @enumFromInt(@as(u3, @intCast(@min(v, 4)))),
     }
+}
+
+/// §9's dimming honesty: while an envelope owns the amp the four
+/// nibble digits reach nothing (the machine runs CALC) — the VOICE
+/// face greys them, the fields stay editable.
+pub fn ampNibblesDim(p: *const Patch) bool {
+    return p.amp_src != .adsr;
+}
+
+pub fn ampSrcLabel(s: dusk.AmpSrc) []const u8 {
+    return switch (s) {
+        .adsr => "adsr",
+        .env_a => "env a",
+        .env_b => "env b",
+        .env_c => "env c",
+        .env_d => "env d",
+    };
 }
 
 /// Does storing this field change WHAT THE FRAME MEMORY HOLDS? The
@@ -282,6 +308,276 @@ pub fn rateText(c: *const dusk.TableClock, buf: []u8) []const u8 {
     };
 }
 
+// ----------------------------------------------------------- the MOD face
+//
+// XIV.d — XIII.c's ruling one bank over: ONE STACKED PAGE THAT SCROLLS
+// with the RESOLUTION panel pinned at the bottom. The stack is three
+// small tables on a uniform (row, column) grid:
+//
+//     LFO A..D    shape · rate · unit · depth · retrig · quant · phase · fade
+//     ENV A..D    delay · attack · hold · decay · sustain · release · curve · loop
+//     ROUTE 1..8  source · destination · amount · curve
+//
+// Sixteen cursor rows (DUSK carries FOUR envelopes — ruling 6). The
+// LFO/envelope columns are dust's to the letter (the shapes are dust's
+// own structs, imported); the route columns speak DUSK's enums.
+
+pub const ModZone = enum(u2) { lfo, env, route };
+
+pub const LFO_COLS: u8 = 8;
+pub const ENV_COLS: u8 = 8;
+pub const ROUTE_COLS: u8 = 4;
+pub const MOD_ROWS: u8 = @intCast(dusk.LFOS + dusk.MOD_ENVS + dusk.MOD_ROUTES);
+
+pub const LfoCol = enum(u8) { shape, rate, unit, depth, retrig, quant, phase, fade };
+pub const EnvCol = enum(u8) { delay, attack, hold, decay, sustain, release, curve, loop };
+pub const RouteCol = enum(u8) { src, dst, amount, curve };
+
+pub const ModCell = struct {
+    zone: ModZone,
+    /// which LFO / envelope / route, 0-based
+    idx: u8,
+    col: u8,
+};
+
+pub fn modAt(row: u8, col: u8) ModCell {
+    const r = @min(row, MOD_ROWS - 1);
+    if (r < dusk.LFOS)
+        return .{ .zone = .lfo, .idx = r, .col = @min(col, LFO_COLS - 1) };
+    if (r < dusk.LFOS + dusk.MOD_ENVS)
+        return .{ .zone = .env, .idx = r - @as(u8, @intCast(dusk.LFOS)), .col = @min(col, ENV_COLS - 1) };
+    return .{
+        .zone = .route,
+        .idx = r - @as(u8, @intCast(dusk.LFOS + dusk.MOD_ENVS)),
+        .col = @min(col, ROUTE_COLS - 1),
+    };
+}
+
+pub fn modRowOf(zone: ModZone, idx: u8) u8 {
+    return switch (zone) {
+        .lfo => idx,
+        .env => @as(u8, @intCast(dusk.LFOS)) + idx,
+        .route => @as(u8, @intCast(dusk.LFOS + dusk.MOD_ENVS)) + idx,
+    };
+}
+
+pub fn modCols(row: u8) u8 {
+    return switch (modAt(row, 0).zone) {
+        .lfo => LFO_COLS,
+        .env => ENV_COLS,
+        .route => ROUTE_COLS,
+    };
+}
+
+pub const N_SOURCES: usize = @typeInfo(dusk.ModSource).@"enum".fields.len;
+pub const N_DESTS: usize = @typeInfo(dusk.ModDest).@"enum".fields.len;
+
+/// One MOD cell's alphabet and rails. The route AMOUNT's rail is the
+/// DESTINATION's own (the A20 law), which is why this needs the patch.
+pub fn modSpec(p: *const Patch, c: ModCell) Slot {
+    const dummy: Field = .name; // the MOD face has no `Field`; `f` is unused
+    return switch (c.zone) {
+        .lfo => switch (@as(LfoCol, @enumFromInt(c.col))) {
+            .shape => .{ .f = dummy, .row = 0, .col = 0, .kind = .cycle, .max = 7, .coarse = 1 },
+            .rate => .{ .f = dummy, .row = 0, .col = 0, .kind = .rate },
+            .unit => .{ .f = dummy, .row = 0, .col = 0, .kind = .cycle, .max = 2, .coarse = 1 },
+            .depth => .{ .f = dummy, .row = 0, .col = 0, .kind = .sdec, .min = -100, .max = 100, .coarse = 10 },
+            .retrig => .{ .f = dummy, .row = 0, .col = 0, .kind = .cycle, .max = 1, .coarse = 1 },
+            .quant => .{ .f = dummy, .row = 0, .col = 0, .kind = .dec, .max = 64, .coarse = 8 },
+            .phase => .{ .f = dummy, .row = 0, .col = 0, .kind = .hex, .max = 255, .nibbles = 2, .coarse = 16 },
+            .fade => .{ .f = dummy, .row = 0, .col = 0, .kind = .dec, .max = 60000, .coarse = 100 },
+        },
+        .env => switch (@as(EnvCol, @enumFromInt(c.col))) {
+            .delay, .attack, .hold, .decay, .release => .{
+                .f = dummy,
+                .row = 0,
+                .col = 0,
+                .kind = .dec,
+                .max = 60000,
+                .coarse = 100,
+            },
+            .sustain => .{ .f = dummy, .row = 0, .col = 0, .kind = .dec, .max = 100, .coarse = 10 },
+            .curve => .{ .f = dummy, .row = 0, .col = 0, .kind = .cycle, .max = 2, .coarse = 1 },
+            .loop => .{ .f = dummy, .row = 0, .col = 0, .kind = .flag, .max = 1, .coarse = 1 },
+        },
+        .route => switch (@as(RouteCol, @enumFromInt(c.col))) {
+            .src => .{ .f = dummy, .row = 0, .col = 0, .kind = .cycle, .max = @intCast(N_SOURCES - 1), .coarse = 1 },
+            .dst => .{ .f = dummy, .row = 0, .col = 0, .kind = .cycle, .max = @intCast(N_DESTS - 1), .coarse = 1 },
+            .amount => blk: {
+                const d = p.routes[@min(c.idx, dusk.MOD_ROUTES - 1)].dst;
+                break :blk .{
+                    .f = dummy,
+                    .row = 0,
+                    .col = 0,
+                    .kind = .sdec,
+                    .min = -d.amountMax(),
+                    .max = d.amountMax(),
+                    .coarse = d.coarse(),
+                };
+            },
+            .curve => .{ .f = dummy, .row = 0, .col = 0, .kind = .cycle, .max = 3, .coarse = 1 },
+        },
+    };
+}
+
+/// The cell's value as the editor's own integer (the rate is the one
+/// exception — an f32 in `p.lfos[i].rate`).
+pub fn modValue(p: *const Patch, c: ModCell) i32 {
+    switch (c.zone) {
+        .lfo => {
+            const l = &p.lfos[@min(c.idx, dusk.LFOS - 1)];
+            return switch (@as(LfoCol, @enumFromInt(c.col))) {
+                .shape => @intFromEnum(l.shape),
+                .rate => 0,
+                .unit => @intFromEnum(l.rate_mode),
+                .depth => l.depth,
+                .retrig => @intFromEnum(l.retrig),
+                .quant => l.quantize,
+                .phase => l.phase,
+                .fade => l.fade_ms,
+            };
+        },
+        .env => {
+            const e = &p.mod_envs[@min(c.idx, dusk.MOD_ENVS - 1)];
+            return switch (@as(EnvCol, @enumFromInt(c.col))) {
+                .delay => e.delay_ms,
+                .attack => e.attack_ms,
+                .hold => e.hold_ms,
+                .decay => e.decay_ms,
+                .sustain => e.sustain,
+                .release => e.release_ms,
+                .curve => @intFromEnum(e.curve),
+                .loop => @intFromBool(e.loop),
+            };
+        },
+        .route => {
+            const rt = &p.routes[@min(c.idx, dusk.MOD_ROUTES - 1)];
+            return switch (@as(RouteCol, @enumFromInt(c.col))) {
+                .src => @intFromEnum(rt.src),
+                .dst => @intFromEnum(rt.dst),
+                .amount => rt.amount,
+                .curve => @intFromEnum(rt.curve),
+            };
+        },
+    }
+}
+
+/// ... and back in, clamped onto the cell's own rail. Picking a
+/// DESTINATION on a route nobody has dialed SEEDS its amount (the M32
+/// SEND_DEFAULT precedent) — a route that points somewhere and does
+/// nothing is a knob that lies.
+pub fn modStore(p: *Patch, c: ModCell, raw: i32) void {
+    const s = modSpec(p, c);
+    const v = std.math.clamp(raw, s.min, s.max);
+    switch (c.zone) {
+        .lfo => {
+            const l = &p.lfos[@min(c.idx, dusk.LFOS - 1)];
+            switch (@as(LfoCol, @enumFromInt(c.col))) {
+                .shape => l.shape = @enumFromInt(@as(u4, @intCast(v))),
+                .rate => {},
+                .unit => {
+                    const to: dusk.RateMode = @enumFromInt(@as(u2, @intCast(v)));
+                    // THE UNIT CHANGES, THE SPEED DOES NOT (the tables'
+                    // own law): the number converts.
+                    if (to != l.rate_mode) {
+                        l.rate = dustedit.convertRate(l.rate, l.rate_mode, to);
+                        l.rate_mode = to;
+                    }
+                },
+                .depth => l.depth = @intCast(v),
+                // DUSK has no grain, so `on_grain` does not exist here:
+                // the cycle is free (0) / on_note (1)
+                .retrig => l.retrig = @enumFromInt(@as(u2, @intCast(@min(v, 1)))),
+                .quant => l.quantize = @intCast(v),
+                .phase => l.phase = @intCast(v),
+                .fade => l.fade_ms = @intCast(v),
+            }
+        },
+        .env => {
+            const e = &p.mod_envs[@min(c.idx, dusk.MOD_ENVS - 1)];
+            switch (@as(EnvCol, @enumFromInt(c.col))) {
+                .delay => e.delay_ms = @intCast(v),
+                .attack => e.attack_ms = @intCast(v),
+                .hold => e.hold_ms = @intCast(v),
+                .decay => e.decay_ms = @intCast(v),
+                .sustain => e.sustain = @intCast(v),
+                .release => e.release_ms = @intCast(v),
+                .curve => e.curve = @enumFromInt(@as(u2, @intCast(v))),
+                .loop => e.loop = v != 0,
+            }
+        },
+        .route => {
+            const rt = &p.routes[@min(c.idx, dusk.MOD_ROUTES - 1)];
+            switch (@as(RouteCol, @enumFromInt(c.col))) {
+                .src => rt.src = @enumFromInt(@as(u5, @intCast(v))),
+                .dst => {
+                    const to: dusk.ModDest = @enumFromInt(@as(u6, @intCast(v)));
+                    if (to != rt.dst) {
+                        // the amount is in the DESTINATION's units: seed
+                        // a fresh one, re-rail a dialed one
+                        rt.amount = if (rt.amount == 0)
+                            to.defaultAmount()
+                        else
+                            @intCast(std.math.clamp(
+                                @as(i32, rt.amount),
+                                -to.amountMax(),
+                                to.amountMax(),
+                            ));
+                        rt.dst = to;
+                    }
+                },
+                .amount => rt.amount = @intCast(v),
+                .curve => rt.curve = @enumFromInt(@as(u2, @intCast(v))),
+            }
+        },
+    }
+}
+
+fn modWhat(c: ModCell) What {
+    return switch (c.zone) {
+        .lfo => .{ .lfo = c.idx },
+        .env => .{ .env = c.idx },
+        .route => .{ .route = c.idx },
+    };
+}
+
+// ------------------------------------------------------------ the picker
+//
+// THE PICKER IS THE TEACHER (§6.1, one bank over): twelve sources and
+// seven destinations are a vocabulary, so ENTER opens the fx-picker's
+// popup with a teaching line per entry. The lists live in `fxpick`.
+
+pub const Pick = enum { src, dst };
+
+pub fn pickAt(ed: *const Editor) ?Pick {
+    if (ed.zone == .strip or ed.zone == .syn) return null;
+    if (ed.face != .mod) return null;
+    const c = modAt(ed.mod_row, ed.mod_col);
+    if (c.zone != .route) return null;
+    return switch (@as(RouteCol, @enumFromInt(c.col))) {
+        .src => .src,
+        .dst => .dst,
+        else => null,
+    };
+}
+
+/// What the cell already holds, so reopening the picker starts there.
+pub fn pickCur(p: *const Patch, ed: *const Editor) u8 {
+    const c = modAt(ed.mod_row, ed.mod_col);
+    return @intCast(@max(modValue(p, c), 0));
+}
+
+/// The pick, committed through the SAME store a typed digit uses — so
+/// the seeded amount, the undo record and the receipt are identical
+/// whichever road the value came in on.
+pub fn applyPick(ed: *const Editor, p: *const Patch, out: *Patch, code: u8) Action {
+    out.* = p.*;
+    const c = modAt(ed.mod_row, ed.mod_col);
+    if (c.zone != .route) return .pass;
+    modStore(out, c, code);
+    return .{ .write = modWhat(c) };
+}
+
 // ---------------------------------------------------------------- editor
 
 /// `strip` = the face selector row; `syn` = the SLOT SELECTOR chip one
@@ -306,6 +602,11 @@ pub const Editor = struct {
     /// its own, so a long morph table does not drag the pitch one off
     /// the screen.
     scroll: [dusk.TABLES]u8 = @splat(0),
+    /// MOD (XIV.d): where the cursor stands on the sixteen-row stack,
+    /// and how far it has scrolled under the pinned RESOLUTION panel.
+    mod_row: u8 = 0,
+    mod_col: u8 = 0,
+    mod_scroll: u8 = 0,
     /// Follow the playhead on the cursor's column ('f'), off by default.
     follow: bool = false,
     /// The typing session (smpedit's rules): the first digit REPLACES.
@@ -333,6 +634,8 @@ pub fn clamp(ed: *Editor, p: *const Patch) void {
     ed.head_col = @min(ed.head_col, HEAD_COLS - 1);
     ed.col = @min(ed.col, stepCols(ed.tab) - 1);
     ed.row = @min(ed.row, appendRow(p, ed.tab));
+    ed.mod_row = @min(ed.mod_row, MOD_ROWS - 1);
+    ed.mod_col = @min(ed.mod_col, modCols(ed.mod_row) - 1);
     if (ed.face != .tables and ed.zone == .head) ed.zone = .fields;
 }
 
@@ -354,6 +657,19 @@ pub fn moveVert(ed: *Editor, p: *const Patch, dy: i8) bool {
     if (ed.zone == .strip or ed.zone == .syn) {
         if (dy < 0) return false; // UP off the strip row: back to the rack
         ed.zone = if (ed.face == .tables) .head else .fields;
+        return true;
+    }
+    if (ed.face == .mod) {
+        if (dy < 0) {
+            if (ed.mod_row == 0) {
+                ed.zone = .strip;
+                return true;
+            }
+            ed.mod_row -= 1;
+        } else {
+            ed.mod_row = @min(ed.mod_row + 1, MOD_ROWS - 1);
+        }
+        ed.mod_col = @min(ed.mod_col, modCols(ed.mod_row) - 1);
         return true;
     }
     if (ed.face == .tables) {
@@ -431,6 +747,12 @@ pub fn moveHoriz(ed: *Editor, p: *const Patch, dx: i8) bool {
         clamp(ed, p);
         return true;
     }
+    if (ed.face == .mod) {
+        const want: i32 = @as(i32, ed.mod_col) + dx;
+        if (want < 0) return false; // out of the face, back to the rack
+        ed.mod_col = @intCast(@min(want, @as(i32, modCols(ed.mod_row)) - 1));
+        return true;
+    }
     if (ed.face == .tables) {
         const wide = if (ed.zone == .head) HEAD_COLS else stepCols(ed.tab);
         const at: i32 = if (ed.zone == .head) ed.head_col else ed.col;
@@ -480,6 +802,12 @@ pub const What = union(enum) {
     step: struct { tab: Table, row: u8 },
     /// A structural row op: the whole table AND its clock moved.
     table: Table,
+    // XIV.d — one whole modulator per record (the XIII.c rule: each is
+    // a small fixed struct, so the store is a plain assignment and the
+    // undo blob is the object).
+    lfo: u8,
+    env: u8,
+    route: u8,
 };
 
 pub const Action = union(enum) {
@@ -504,7 +832,8 @@ fn hexNibble(ch: u8) ?u8 {
 pub fn key(ed: *Editor, p: *const Patch, out: *Patch, ch: u8) Action {
     out.* = p.*;
     if (ed.zone == .strip or ed.zone == .syn) return .pass;
-    if (ed.face == .mod or ed.face == .macro) return .pass; // cards today
+    if (ed.face == .macro) return .pass; // XIV.f's card today
+    if (ed.face == .mod) return modKey(ed, p, out, ch);
     if (ed.face == .tables) {
         if (ed.zone == .head) return headKey(ed, p, out, ch);
         return stepKey(ed, p, out, ch);
@@ -562,6 +891,74 @@ pub fn key(ed: *Editor, p: *const Patch, out: *Patch, ch: u8) Action {
             ed.typing = true;
             ed.digits +|= 1;
             return .{ .write = .{ .field = s.f } };
+        },
+        // no VOICE field speaks these; they are the MOD face's kinds
+        .rate, .sdec => return .pass,
+    }
+}
+
+/// One printable key on the MOD face — dust's own reducer, one bank
+/// over: every cell takes the dialect its kind names.
+fn modKey(ed: *Editor, p: *const Patch, out: *Patch, ch: u8) Action {
+    const c = modAt(ed.mod_row, ed.mod_col);
+    const s = modSpec(p, c);
+    const what = modWhat(c);
+    if (s.kind == .rate) {
+        const l = &out.lfos[@min(c.idx, dusk.LFOS - 1)];
+        const old = p.lfos[@min(c.idx, dusk.LFOS - 1)];
+        if (ch == '.') {
+            l.rate = dustedit.clampLfoRate(0, old.rate_mode);
+            ed.typing = false;
+            return .{ .write = what };
+        }
+        if (ch < '0' or ch > '9') return .pass;
+        const d: f32 = @floatFromInt(ch - '0');
+        const base: f32 = if (ed.typing) old.rate else 0;
+        l.rate = dustedit.clampLfoRate(base * 10 + d, old.rate_mode);
+        ed.typing = true;
+        ed.digits +|= 1;
+        return .{ .write = what };
+    }
+    switch (s.kind) {
+        .cycle, .flag => {
+            const d = hexNibble(ch) orelse return .pass;
+            if (d > s.max) return .pass;
+            modStore(out, c, d);
+            return .{ .write = what };
+        },
+        .hex => {
+            if (ch == '.') {
+                modStore(out, c, 0);
+                ed.typing = false;
+                return .{ .write = what };
+            }
+            const d = hexNibble(ch) orelse return .pass;
+            const old: i32 = if (ed.typing) modValue(p, c) else 0;
+            const mask: i32 = (@as(i32, 1) << @intCast(@as(u8, s.nibbles) * 4)) - 1;
+            modStore(out, c, ((old << 4) | @as(i32, d)) & mask);
+            ed.typing = true;
+            ed.digits +|= 1;
+            return .{ .write = what };
+        },
+        else => {
+            if (ch == '.') {
+                modStore(out, c, 0);
+                ed.typing = false;
+                return .{ .write = what };
+            }
+            if (ch == '-' and s.kind == .sdec) {
+                modStore(out, c, -modValue(p, c));
+                return .{ .write = what };
+            }
+            if (ch < '0' or ch > '9') return .pass;
+            const d: i32 = ch - '0';
+            const old: i32 = if (ed.typing) modValue(p, c) else 0;
+            const neg = old < 0;
+            const mag = @as(i32, @intCast(@abs(old))) * 10 + d;
+            modStore(out, c, if (neg) -mag else mag);
+            ed.typing = true;
+            ed.digits +|= 1;
+            return .{ .write = what };
         },
     }
 }
@@ -791,10 +1188,11 @@ fn filterKey(ed: *Editor, p: *const Patch, out: *Patch, ch: u8, grew: bool) bool
 pub fn nudge(ed: *Editor, p: *const Patch, out: *Patch, dir: i8, coarse: bool) Action {
     out.* = p.*;
     if (ed.zone == .strip or ed.zone == .syn) return .pass;
-    if (ed.face == .mod or ed.face == .macro) return .pass;
+    if (ed.face == .macro) return .pass;
     ed.typing = false;
     ed.digits = 0;
     const delta: i32 = dir;
+    if (ed.face == .mod) return modNudge(ed, p, out, delta, coarse);
     if (ed.face == .tables) {
         if (ed.zone == .head) return headNudge(ed, p, out, delta, coarse);
         return stepNudge(ed, p, out, delta, coarse);
@@ -809,6 +1207,38 @@ pub fn nudge(ed: *Editor, p: *const Patch, out: *Patch, dir: i8, coarse: bool) A
         std.math.clamp(v, s.min, s.max);
     store(out, s.f, wrapped);
     return .{ .write = .{ .field = s.f } };
+}
+
+/// The MOD face's nudge — dust's own (the s59 law: everything holding
+/// a value answers; the enums cycle, the numbers clamp, the rate is
+/// multiplicative to the ear on coarse).
+fn modNudge(ed: *Editor, p: *const Patch, out: *Patch, delta: i32, coarse: bool) Action {
+    const c = modAt(ed.mod_row, ed.mod_col);
+    const s = modSpec(p, c);
+    const what = modWhat(c);
+    if (s.kind == .rate) {
+        const old = p.lfos[@min(c.idx, dusk.LFOS - 1)];
+        const l = &out.lfos[@min(c.idx, dusk.LFOS - 1)];
+        if (coarse) {
+            const f: f32 = if (delta > 0) 2.0 else 0.5;
+            l.rate = dustedit.clampLfoRate(old.rate * f, old.rate_mode);
+        } else {
+            const step: f32 = if (old.rate_mode == .hz) 0.5 else 0.25;
+            l.rate = dustedit.clampLfoRate(
+                old.rate + @as(f32, @floatFromInt(delta)) * step,
+                old.rate_mode,
+            );
+        }
+        return .{ .write = what };
+    }
+    const step: i32 = if (coarse) s.coarse else 1;
+    const v = modValue(p, c) + delta * step;
+    const wrapped = if (s.kind == .cycle or s.kind == .flag)
+        @mod(v, s.max + 1)
+    else
+        std.math.clamp(v, s.min, s.max);
+    modStore(out, c, wrapped);
+    return .{ .write = what };
 }
 
 fn headNudge(ed: *Editor, p: *const Patch, out: *Patch, delta: i32, coarse: bool) Action {
@@ -933,7 +1363,20 @@ pub const Cmd = enum { insert_below, insert_above, delete, backspace, clear, tog
 pub fn command(ed: *Editor, p: *const Patch, out: *Patch, cmd: Cmd) Action {
     out.* = p.*;
     if (ed.zone == .strip or ed.zone == .syn) return .pass;
-    if (ed.face == .mod or ed.face == .macro) return .pass;
+    if (ed.face == .macro) return .pass;
+    if (ed.face == .mod) {
+        // BACKSPACE / DELETE clears the cell under the cursor — and on
+        // a route's DESTINATION that is how a route is switched off,
+        // since `none` is what an unaddressed route says (dust's rule).
+        if (cmd != .clear and cmd != .delete and cmd != .backspace) return .pass;
+        const c = modAt(ed.mod_row, ed.mod_col);
+        if (modSpec(p, c).kind == .rate) {
+            out.lfos[@min(c.idx, dusk.LFOS - 1)].rate = 5.0;
+        } else {
+            modStore(out, c, 0);
+        }
+        return .{ .write = modWhat(c) };
+    }
     if (cmd == .toggle_follow) {
         if (ed.face != .tables) return .pass;
         ed.follow = !ed.follow;
@@ -1040,18 +1483,20 @@ fn shiftDown(comptime T: type, arr: *[dusk.TABLE_LEN]T, at: u8, len: u8) void {
 pub fn describe(p: *const Patch, ed: *const Editor, buf: []u8) []const u8 {
     if (ed.zone == .strip) {
         return if (ed.face.pending()) |letter|
-            std.fmt.bufPrint(buf, "{s} arrives with {s} - VOICE and TABLES are whole today", .{
+            std.fmt.bufPrint(buf, "{s} arrives with {s} - the other faces are whole today", .{
                 ed.face.label(), letter,
             }) catch "a later letter's face"
         else switch (ed.face) {
             .voice => "VOICE - the patch: what it reads, how it opens and ends, how loud, how filtered",
             .tables => "TABLES - MORPH, PITCH and FILTER scanned per NOTE: every note reads them from the top",
+            .mod => "MOD - 4 LFOs (slot-wide) + 4 envelopes (per note) + 8 routes; the panel below says which layer did what",
             else => "the face selector",
         };
     }
     if (ed.zone == .syn) {
         return "THE SLOT SELECTOR - SHIFT+LEFT/RIGHT pick the armed slot the keys play; a digit 1-8 picks directly";
     }
+    if (ed.face == .mod) return describeMod(p, ed, buf);
     if (ed.face == .tables) {
         if (ed.zone == .head) return describeHead(p, ed, buf);
         return describeStep(p, ed, buf);
@@ -1082,7 +1527,87 @@ pub fn describe(p: *const Patch, ed: *const Editor, buf: []u8) []const u8 {
         .bp => "BAND-PASS output. The outputs SUM; ALL OFF = no filter in the path",
         .hp => "HIGH-PASS output. The outputs SUM (LP+HP is a notch); ALL OFF = no filter in the path",
         .drive => std.fmt.bufPrint(buf, "DRIVE {d} into the filter (64 = unity): low sings a whistle TRUE, high bites - the squelch", .{p.filter.drive}) catch "DRIVE",
+        .amp_src => if (p.amp_src == .adsr)
+            "AMP SRC adsr: the four nibbles shape the note - pick an envelope and IT becomes the VCA"
+        else
+            std.fmt.bufPrint(buf, "AMP SRC {s}: this ENVELOPE shapes the note (the nibbles dim) - gate held until it ends", .{
+                ampSrcLabel(p.amp_src),
+            }) catch "AMP SRC",
     };
+}
+
+/// The MOD face's hint lines — dust's teacher, one bank over; the
+/// scope split is said out loud where it matters.
+fn describeMod(p: *const Patch, ed: *const Editor, buf: []u8) []const u8 {
+    const c = modAt(ed.mod_row, ed.mod_col);
+    switch (c.zone) {
+        .lfo => {
+            const l = &p.lfos[@min(c.idx, dusk.LFOS - 1)];
+            return switch (@as(LfoCol, @enumFromInt(c.col))) {
+                .shape => if (l.shape == .off)
+                    "this LFO is OFF - give it a shape and it costs a control tick, not before"
+                else
+                    std.fmt.bufPrint(buf, "the LFO's own waveform: {s} - ONE per slot, shared by every sounding note", .{
+                        dustedit.lfoShapeName(l.shape),
+                    }) catch "the shape",
+                .rate => std.fmt.bufPrint(buf, "THE LFO'S CLOCK: {s} - one whole cycle", .{
+                    dustedit.lfoRateText(l, buf[80..]),
+                }) catch "the LFO's own rate",
+                .unit => "what the rate NUMBER means: Hz, ticks per CYCLE, or rows per CYCLE",
+                .depth => "the LFO's own level, % of full swing - the route's AMOUNT says how much of it lands",
+                .retrig => "free breathes across the notes; on note RESTARTS the shared run at every note-on",
+                .quant => if (l.quantize == 0)
+                    "0 is smooth; N quantises the output into N steps - chip character, dialed"
+                else
+                    std.fmt.bufPrint(buf, "the output steps in {d} levels instead of gliding", .{l.quantize}) catch "quantise",
+                .phase => "where in the cycle it STARTS, 00-FF - two LFOs half a cycle apart",
+                .fade => "the depth ramps in over this many ms from the note - vibrato after the attack",
+            };
+        },
+        .env => {
+            const e = &p.mod_envs[@min(c.idx, dusk.MOD_ENVS - 1)];
+            return switch (@as(EnvCol, @enumFromInt(c.col))) {
+                .delay => "milliseconds before the envelope starts - it runs PER NOTE, a tail keeps its own",
+                .attack => "milliseconds from 0 to the top",
+                .hold => "milliseconds held at the top before the decay",
+                .decay => "milliseconds from the top down to SUSTAIN",
+                .sustain => "the level the note holds at, PERCENT - a fresh envelope is a CONSTANT 100",
+                .release => "milliseconds from where it stood when the note let go, down to 0",
+                .curve => "how the ramps bend: lin walks, exp starts slow, log arrives slow",
+                .loop => if (e.loop)
+                    "LOOP on: the decay's end goes back to the delay - a shape on repeat"
+                else
+                    "loop off: the decay lands on SUSTAIN and holds there",
+            };
+        },
+        .route => {
+            const rt = &p.routes[@min(c.idx, dusk.MOD_ROUTES - 1)];
+            return switch (@as(RouteCol, @enumFromInt(c.col))) {
+                .src => std.fmt.bufPrint(buf, "{s}: {s} (ENTER picks from the list)", .{
+                    rt.src.label(), rt.src.desc(),
+                }) catch rt.src.desc(),
+                .dst => if (rt.dst == .none)
+                    "this route is OFF - ENTER opens the destinations, SHIFT+arrows cycle them"
+                else
+                    std.fmt.bufPrint(buf, "{s}: {s}", .{ rt.dst.label(), rt.dst.desc() }) catch rt.dst.desc(),
+                .amount => if (rt.dst == .none)
+                    "an amount needs a destination first - the number is in ITS units"
+                else
+                    std.fmt.bufPrint(buf, "how far the source moves {s}, in {s} (max {d})", .{
+                        rt.dst.label(), rt.dst.unit(), rt.dst.amountMax(),
+                    }) catch "the amount",
+                .curve => switch (rt.curve) {
+                    .lin => "lin: the source lands as it is",
+                    .exp => "exp: squared - small moves stay small, big ones arrive",
+                    .log => "log: rooted - it leaves the centre fast and flattens",
+                    .bipolar => if (rt.src.unipolar())
+                        "bipolar: re-centres this source so its middle is ZERO and it swings both ways"
+                    else
+                        "bipolar: this source already swings both ways, so it passes through",
+                },
+            };
+        },
+    }
 }
 
 fn describeHead(p: *const Patch, ed: *const Editor, buf: []u8) []const u8 {
@@ -1421,4 +1946,157 @@ test "duskedit: nudge births on the dots row and cycles the mode column" {
     ed.col = 0;
     _ = nudge(&ed, &p, &out, 1, false); // absolute -> delta
     try t.expectEqual(dusk.MorphMode.delta, out.morph_steps[0].mode);
+}
+
+test "duskedit mod: the stack is sixteen rows - and env c/d EXIST here" {
+    try t.expectEqual(@as(u8, 16), MOD_ROWS);
+    try t.expectEqual(ModZone.lfo, modAt(0, 0).zone);
+    try t.expectEqual(ModZone.env, modAt(4, 0).zone);
+    try t.expectEqual(@as(u8, 2), modAt(6, 0).idx); // ENV C (ruling 6)
+    try t.expectEqual(@as(u8, 3), modAt(7, 0).idx); // ENV D
+    try t.expectEqual(ModZone.route, modAt(8, 0).zone);
+    try t.expectEqual(@as(u8, 7), modAt(15, 3).idx);
+    try t.expectEqual(@as(u8, 8), modRowOf(.route, 0));
+}
+
+test "duskedit mod: picking a destination SEEDS the amount, re-pointing re-rails" {
+    var p = dusk.defaultPatch();
+    var out = dusk.defaultPatch();
+    var ed = Editor{ .face = .mod, .zone = .fields, .mod_row = modRowOf(.route, 0), .mod_col = 1 };
+    // the picker's road commits through the same store a digit uses
+    const act = applyPick(&ed, &p, &out, @intFromEnum(dusk.ModDest.cutoff));
+    try t.expect(act == .write);
+    try t.expectEqual(dusk.ModDest.cutoff, out.routes[0].dst);
+    try t.expectEqual(@as(i16, 400), out.routes[0].amount); // seeded, musical
+    // re-point at the morph: 400 is over its 100 rail - re-railed
+    p = out;
+    _ = applyPick(&ed, &p, &out, @intFromEnum(dusk.ModDest.morph));
+    try t.expectEqual(dusk.ModDest.morph, out.routes[0].dst);
+    try t.expectEqual(@as(i16, 100), out.routes[0].amount);
+    // drive is a destination (m64's s96 ask): seeded at 32
+    var q = dusk.defaultPatch();
+    var qout = dusk.defaultPatch();
+    _ = applyPick(&ed, &q, &qout, @intFromEnum(dusk.ModDest.drive));
+    try t.expectEqual(@as(i16, 32), qout.routes[0].amount);
+}
+
+test "duskedit mod: the route amount types signed decimal and clamps to the dst rail" {
+    var p = dusk.defaultPatch();
+    var out = dusk.defaultPatch();
+    p.routes[2] = .{ .src = .env_a, .dst = .pitch, .amount = 0 };
+    var ed = Editor{ .face = .mod, .zone = .fields, .mod_row = modRowOf(.route, 2), .mod_col = 2 };
+    _ = key(&ed, &p, &out, '9');
+    p = out;
+    _ = key(&ed, &p, &out, '9');
+    p = out;
+    _ = key(&ed, &p, &out, '9');
+    p = out;
+    _ = key(&ed, &p, &out, '9'); // 9999 > the 9600-cent rail: clamped
+    try t.expectEqual(@as(i16, 9600), out.routes[2].amount);
+    p = out;
+    _ = key(&ed, &p, &out, '-');
+    try t.expectEqual(@as(i16, -9600), out.routes[2].amount);
+}
+
+test "duskedit mod: the LFO row cycles, nudges, and the rate doubles on coarse" {
+    var p = dusk.defaultPatch();
+    var out = dusk.defaultPatch();
+    var ed = Editor{ .face = .mod, .zone = .fields, .mod_row = 1, .mod_col = 0 };
+    _ = key(&ed, &p, &out, '5'); // shape 5 = sine
+    try t.expectEqual(dusk.LfoShape.sine, out.lfos[1].shape);
+    p = out;
+    ed.mod_col = 1; // the rate
+    var act = nudge(&ed, &p, &out, 1, true);
+    try t.expect(act == .write);
+    try t.expectApproxEqAbs(@as(f32, 10.0), out.lfos[1].rate, 1e-5); // 5 doubled
+    p = out;
+    ed.mod_col = 4; // retrig: free <-> on_note (no grain in DUSK)
+    act = nudge(&ed, &p, &out, 1, false);
+    try t.expectEqual(dusk.LfoRetrig.free, out.lfos[1].retrig); // on_note wrapped to free
+    p = out;
+    act = nudge(&ed, &p, &out, 1, false);
+    try t.expectEqual(dusk.LfoRetrig.on_note, out.lfos[1].retrig);
+}
+
+test "duskedit mod: BACKSPACE on the destination switches the route off" {
+    var p = dusk.defaultPatch();
+    var out = dusk.defaultPatch();
+    p.routes[0] = .{ .src = .lfo_a, .dst = .cutoff, .amount = 400 };
+    var ed = Editor{ .face = .mod, .zone = .fields, .mod_row = modRowOf(.route, 0), .mod_col = 1 };
+    const act = command(&ed, &p, &out, .backspace);
+    try t.expect(act == .write);
+    try t.expectEqual(dusk.ModDest.none, out.routes[0].dst);
+    try t.expect(!out.routes[0].live());
+}
+
+test "duskedit mod: the envelope row edits per instance's shape" {
+    var p = dusk.defaultPatch();
+    var out = dusk.defaultPatch();
+    var ed = Editor{ .face = .mod, .zone = .fields, .mod_row = modRowOf(.env, 3), .mod_col = 3 };
+    _ = key(&ed, &p, &out, '2');
+    p = out;
+    _ = key(&ed, &p, &out, '5');
+    p = out;
+    _ = key(&ed, &p, &out, '0');
+    try t.expectEqual(@as(u16, 250), out.mod_envs[3].decay_ms); // ENV D is real
+    p = out;
+    ed.mod_col = 7; // loop
+    _ = nudge(&ed, &p, &out, 1, false);
+    try t.expect(out.mod_envs[3].loop);
+}
+
+test "duskedit mod: pickAt answers only a route's src/dst cells" {
+    var ed = Editor{ .face = .mod, .zone = .fields, .mod_row = 0, .mod_col = 0 };
+    try t.expectEqual(@as(?Pick, null), pickAt(&ed)); // an LFO cell
+    ed.mod_row = modRowOf(.route, 4);
+    ed.mod_col = 0;
+    try t.expectEqual(@as(?Pick, .src), pickAt(&ed));
+    ed.mod_col = 1;
+    try t.expectEqual(@as(?Pick, .dst), pickAt(&ed));
+    ed.mod_col = 2;
+    try t.expectEqual(@as(?Pick, null), pickAt(&ed));
+    ed.zone = .strip;
+    try t.expectEqual(@as(?Pick, null), pickAt(&ed));
+}
+
+test "duskedit mod: the face walks - strip down onto the stack, LEFT leaves" {
+    var p = dusk.defaultPatch();
+    var ed = Editor{ .face = .mod, .zone = .strip };
+    try t.expect(moveVert(&ed, &p, 1));
+    try t.expectEqual(Zone.fields, ed.zone);
+    try t.expectEqual(@as(u8, 0), ed.mod_row);
+    ed.mod_row = MOD_ROWS - 1;
+    try t.expect(moveVert(&ed, &p, 1)); // the last row holds
+    try t.expectEqual(MOD_ROWS - 1, ed.mod_row);
+    // the column clamps per block (a route has 4, an LFO 8)
+    ed.mod_row = 0;
+    ed.mod_col = 7;
+    ed.mod_row = modRowOf(.route, 0);
+    _ = moveVert(&ed, &p, 0);
+    try t.expect(moveVert(&ed, &p, 1));
+    try t.expect(ed.mod_col < ROUTE_COLS);
+    try t.expect(!moveHoriz(&ed, &p, -1) or ed.mod_col > 0); // LEFT off col 0 leaves
+    ed.mod_col = 0;
+    try t.expect(!moveHoriz(&ed, &p, -1)); // ... for the rack
+    ed.mod_row = 0;
+    try t.expect(moveVert(&ed, &p, -1));
+    try t.expectEqual(Zone.strip, ed.zone); // UP off row 0: the strip
+}
+
+test "duskedit: AMP SRC cycles the five owners and the nibbles dim honestly" {
+    var p = dusk.defaultPatch();
+    try t.expectEqual(@as(i32, 0), value(&p, .amp_src));
+    try t.expect(!ampNibblesDim(&p));
+    store(&p, .amp_src, 4);
+    try t.expectEqual(dusk.AmpSrc.env_d, p.amp_src);
+    try t.expect(ampNibblesDim(&p));
+    try t.expectEqualStrings("env d", ampSrcLabel(p.amp_src));
+    // the nudge wraps the cycle (the s59 law)
+    var out = dusk.defaultPatch();
+    var ed = Editor{ .face = .voice, .zone = .fields };
+    ed.cur = indexOf(.amp_src);
+    _ = nudge(&ed, &p, &out, 1, false);
+    try t.expectEqual(dusk.AmpSrc.adsr, out.amp_src); // env_d wrapped around
+    // ... and it is NOT structural: no rebuild for an amp owner swap
+    try t.expect(!structural(.amp_src));
 }
