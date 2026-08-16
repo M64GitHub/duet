@@ -350,7 +350,7 @@ test "DUST: an armed slot renders, an unarmed rack writes nothing at all" {
 
     // armed + a note: the default patch sounds, and it keeps sounding
     // across spans (the chip's envelope is state, not a one-shot)
-    try rack.arm(0, &bank, 0, .interpolate);
+    try rack.arm(0, &bank, 0, .mos6581, .interpolate);
     rack.slots[0].pushNoteOn(61, 1); // C-5 through D01
     var peak: f32 = 0;
     for (0..6) |_| {
@@ -370,6 +370,207 @@ test "DUST: an armed slot renders, an unarmed rack writes nothing at all" {
         for (out) |s| last = @max(last, @abs(s));
     }
     try std.testing.expect(last < peak / 4);
+}
+
+// XV THE LIVE KNOBS — the three things a knob has to prove, through a
+// REAL reSID: that it reaches the chip at all, that it reaches it while
+// a note is sounding, and that what comes out is actually different.
+//
+// This is the answer to "how do we verify a live change, since --render
+// takes no keys and ptydrive renders no audio": drive the rack directly
+// and ASK THE CHIP (`curModel`/`curSampling` — the shim remembers what
+// it was told, because reSID hands neither back).
+test "XV: a DUST slot's chip model swaps LIVE, mid-note, and is audible" {
+    const std = @import("std");
+    const dustm = @import("sid/dust.zig");
+    const dustrack = @import("sid/dustrack.zig");
+    const sidrig = @import("sid/rig.zig");
+    const sidm = @import("sid/engine.zig"); // curModel speaks the ENGINE's enum
+    const gpa = std.testing.allocator;
+
+    // the filter ON, because that is where the two chips genuinely part
+    // company: a bare sawtooth is the same accumulator on both, but the
+    // 6581's and 8580's cutoff curves are nothing like each other
+    var bank: [dustm.PATCHES]dustm.Patch = @splat(dustm.defaultPatch());
+    bank[0].filter_base = .{ .cutoff = 400, .resonance = 8, .route = 7, .lp = true };
+
+    // render the same note twice, once per chip, holding everything else
+    var peaks: [2]f32 = @splat(0);
+    var tail: [2][64]f32 = undefined;
+    for ([_]sidrig.Model{ .mos6581, .mos8580 }, 0..) |m, i| {
+        const rack = try gpa.create(dustrack.DustRack);
+        defer gpa.destroy(rack);
+        rack.* = dustrack.DustRack.init(48000);
+        defer rack.deinit();
+        rack.enabled.store(true, .release);
+        try rack.arm(0, &bank, 0, m, .interpolate);
+        try std.testing.expectEqual(@intFromEnum(m), @intFromEnum(rack.sids[0].?.curModel()));
+        rack.slots[0].pushNoteOn(61, 1);
+        var out: [4800]f32 = @splat(0);
+        for (0..6) |_| {
+            @memset(out[0..], 0);
+            rack.render(out[0..], .{});
+            for (out) |s| peaks[i] = @max(peaks[i], @abs(s));
+        }
+        @memcpy(&tail[i], out[0..64]);
+    }
+    try std.testing.expect(peaks[0] > 0.01 and peaks[1] > 0.01);
+    // the two chips do not render the same thing
+    var differs = false;
+    for (tail[0], tail[1]) |a, b| {
+        if (a != b) differs = true;
+    }
+    try std.testing.expect(differs);
+
+    // ... and now the LIVE half: one rack, armed on 6581, sounding, and
+    // the model published WHILE the note is held. Nothing is re-armed,
+    // nothing is reset — the swap lands at the next span head.
+    const rack = try gpa.create(dustrack.DustRack);
+    defer gpa.destroy(rack);
+    rack.* = dustrack.DustRack.init(48000);
+    defer rack.deinit();
+    rack.enabled.store(true, .release);
+    try rack.arm(0, &bank, 0, .mos6581, .interpolate);
+    rack.slots[0].pushNoteOn(61, 1);
+    var out: [4800]f32 = @splat(0);
+    for (0..3) |_| rack.render(out[0..], .{});
+    try std.testing.expectEqual(sidm.Model.mos6581, rack.sids[0].?.curModel());
+
+    rack.setModelAt(0, .mos8580); // the cockpit's ring, one stop
+    // published, not applied: the chip only turns at a span head
+    try std.testing.expectEqual(sidm.Model.mos6581, rack.sids[0].?.curModel());
+    rack.render(out[0..], .{});
+    try std.testing.expectEqual(sidm.Model.mos8580, rack.sids[0].?.curModel());
+
+    // the note SURVIVED the swap — a live model change is not a retrigger
+    var still: f32 = 0;
+    for (0..3) |_| {
+        @memset(out[0..], 0);
+        rack.render(out[0..], .{});
+        for (out) |s| still = @max(still, @abs(s));
+    }
+    try std.testing.expect(still > 0.01);
+}
+
+// XV.1 — THE DEFECT THAT OPENED THE BLOCK: `stepQuality` re-sampled the
+// SidEngine's chips and nothing else, so a rig-wide switch left DUST's
+// four on the old method with nothing on screen to say so.
+test "XV.1: the SAMPLING knob reaches DUST's own rack" {
+    const std = @import("std");
+    const dustm = @import("sid/dust.zig");
+    const dustrack = @import("sid/dustrack.zig");
+    const sidm = @import("sid/engine.zig"); // curModel speaks the ENGINE's enum
+    const gpa = std.testing.allocator;
+
+    var bank: [dustm.PATCHES]dustm.Patch = @splat(dustm.defaultPatch());
+    const rack = try gpa.create(dustrack.DustRack);
+    defer gpa.destroy(rack);
+    rack.* = dustrack.DustRack.init(48000);
+    defer rack.deinit();
+    rack.enabled.store(true, .release);
+    try rack.arm(0, &bank, 0, .mos6581, .interpolate);
+    try rack.arm(2, &bank, 0, .mos8580, .interpolate);
+    try std.testing.expectEqual(.interpolate, rack.sids[0].?.curSampling());
+
+    // every armed slot moves, and the parked ones are simply not there
+    try std.testing.expect(rack.setSamplingAll(.resample));
+    try std.testing.expectEqual(.resample, rack.sids[0].?.curSampling());
+    try std.testing.expectEqual(.resample, rack.sids[2].?.curSampling());
+    try std.testing.expect(rack.sids[1] == null);
+
+    // ... and the models did NOT come along for the ride: quality is
+    // rig-wide, the chip is each slot's own (m64's ruling, s109)
+    try std.testing.expectEqual(sidm.Model.mos6581, rack.sids[0].?.curModel());
+    try std.testing.expectEqual(sidm.Model.mos8580, rack.sids[2].?.curModel());
+
+    // a re-sampled chip still plays: registers, envelope and oscillator
+    // all survive `set_sampling_parameters` — only the tables were rebuilt
+    rack.slots[0].pushNoteOn(61, 1);
+    var out: [4800]f32 = @splat(0);
+    var peak: f32 = 0;
+    for (0..6) |_| {
+        @memset(out[0..], 0);
+        rack.render(out[0..], .{});
+        for (out) |s| peak = @max(peak, @abs(s));
+    }
+    try std.testing.expect(peak > 0.01);
+}
+
+// XV — THE HUSH, the audio-thread half of the rack-silence handshake.
+// While it is up the rack must contribute NOTHING and touch no chip;
+// when it drops, the note that was playing is still there.
+test "XV: the hush silences the rack without disturbing what it holds" {
+    const std = @import("std");
+    const dustm = @import("sid/dust.zig");
+    const dustrack = @import("sid/dustrack.zig");
+    const gpa = std.testing.allocator;
+
+    var bank: [dustm.PATCHES]dustm.Patch = @splat(dustm.defaultPatch());
+    const rack = try gpa.create(dustrack.DustRack);
+    defer gpa.destroy(rack);
+    rack.* = dustrack.DustRack.init(48000);
+    defer rack.deinit();
+    rack.enabled.store(true, .release);
+    try rack.arm(0, &bank, 0, .mos6581, .interpolate);
+    rack.slots[0].pushNoteOn(61, 1);
+    var out: [4800]f32 = @splat(0);
+    var peak: f32 = 0;
+    for (0..6) |_| {
+        @memset(out[0..], 0);
+        rack.render(out[0..], .{});
+        for (out) |s| peak = @max(peak, @abs(s));
+    }
+    try std.testing.expect(peak > 0.05);
+
+    // hushed: the buffer comes back exactly as it went in (this rack
+    // ADDS, so writing nothing IS its silence)
+    rack.hush.store(true, .release);
+    @memset(out[0..], 0);
+    rack.render(out[0..], .{});
+    for (out) |s| try std.testing.expectEqual(@as(f32, 0), s);
+
+    // ... and letting go does not cost the note
+    rack.hush.store(false, .release);
+    var after: f32 = 0;
+    for (0..3) |_| {
+        @memset(out[0..], 0);
+        rack.render(out[0..], .{});
+        for (out) |s| after = @max(after, @abs(s));
+    }
+    try std.testing.expect(after > 0.05);
+}
+
+// XV — the SidEngine's own half: the four chips publish and swap on the
+// same law, so the cockpit's MODEL switch is heard without a device stop.
+test "XV: a SID chip's model swaps at the span head, no device cycle" {
+    const std = @import("std");
+    const sidm = @import("sid/engine.zig");
+    const gpa = std.testing.allocator;
+
+    const eng = try gpa.create(sidm.SidEngine);
+    defer gpa.destroy(eng);
+    eng.* = .{ .sample_rate = 48000 };
+    defer eng.deinit();
+    try eng.setSid(0, .mos6581, .interpolate);
+    eng.enabled.store(true, .release);
+    // a fresh chip IS what it was built as — no first-render surprise
+    try std.testing.expectEqual(sidm.Model.mos6581, eng.sids[0].?.curModel());
+
+    eng.setModelAt(0, .mos8580);
+    try std.testing.expectEqual(sidm.Model.mos6581, eng.sids[0].?.curModel());
+    var out: [512]f32 = @splat(0);
+    eng.render(out[0..], .{});
+    try std.testing.expectEqual(sidm.Model.mos8580, eng.sids[0].?.curModel());
+
+    // hushed, the engine touches nothing at all — including the want it
+    // has not applied yet, which is still waiting when the hush drops
+    eng.setModelAt(0, .mos6581);
+    eng.hush.store(true, .release);
+    eng.render(out[0..], .{});
+    try std.testing.expectEqual(sidm.Model.mos8580, eng.sids[0].?.curModel());
+    eng.hush.store(false, .release);
+    eng.render(out[0..], .{});
+    try std.testing.expectEqual(sidm.Model.mos6581, eng.sids[0].?.curModel());
 }
 
 // XIII.b+ — THE SYN STRIP, through the real thing. Three laws: a room
@@ -398,7 +599,7 @@ test "DUST: the strip is transparent until it is dialed, then it is not" {
         defer rack.deinit();
         rack.enabled.store(true, .release);
         if (wired) rack.wireRoom(&room, &gen);
-        try rack.arm(0, &bank, 0, .interpolate);
+        try rack.arm(0, &bank, 0, .mos6581, .interpolate);
         rack.slots[0].pushNoteOn(61, 1);
         const out = if (wired) &got else &ref;
         @memset(out[0..], 0);
@@ -414,7 +615,7 @@ test "DUST: the strip is transparent until it is dialed, then it is not" {
     defer rack.deinit();
     rack.enabled.store(true, .release);
     rack.wireRoom(&room, &gen);
-    try rack.arm(0, &bank, 0, .interpolate);
+    try rack.arm(0, &bank, 0, .mos6581, .interpolate);
     rack.slots[0].pushNoteOn(61, 1);
     room.dust_pan[0] = -100;
     room.dust[0].fader = .{ .on = true, .db = -6.0 };
@@ -479,7 +680,7 @@ test "DUST: a restart does not eat the note on the row it restarts into" {
     defer gpa.destroy(rack);
     rack.* = dustrack.DustRack.init(48000);
     defer rack.deinit();
-    try rack.arm(0, &bank, 0, .interpolate);
+    try rack.arm(0, &bank, 0, .mos6581, .interpolate);
     rack.enabled.store(true, .release);
 
     const p = try gpa.create(pl.Player);
@@ -532,7 +733,7 @@ test "DUST: a SYN column's note plays, and the IT side never sees it" {
     defer gpa.destroy(rack);
     rack.* = dustrack.DustRack.init(48000);
     defer rack.deinit();
-    try rack.arm(0, &bank, 0, .interpolate);
+    try rack.arm(0, &bank, 0, .mos6581, .interpolate);
     rack.enabled.store(true, .release);
 
     const p = try gpa.create(pl.Player);
@@ -694,7 +895,7 @@ test "DUST: the SYN column's vol and fx reach the synth, and only it" {
     defer gpa.destroy(rack);
     rack.* = dustrack.DustRack.init(48000);
     defer rack.deinit();
-    try rack.arm(0, &bank, 0, .interpolate);
+    try rack.arm(0, &bank, 0, .mos6581, .interpolate);
     rack.enabled.store(true, .release);
 
     const p = try gpa.create(pl.Player);
@@ -746,7 +947,7 @@ test "DUST: SDx delays the whole cell, and a glide is not an arrival" {
     defer gpa.destroy(rack);
     rack.* = dustrack.DustRack.init(48000);
     defer rack.deinit();
-    try rack.arm(0, &bank, 0, .interpolate);
+    try rack.arm(0, &bank, 0, .mos6581, .interpolate);
     rack.enabled.store(true, .release);
 
     const p = try gpa.create(pl.Player);

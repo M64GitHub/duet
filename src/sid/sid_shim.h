@@ -21,6 +21,12 @@ void sm_sid_set_model(SmSid *s, int model);
 /* method: 0 fast, 1 interpolate, 2 resample-interpolate, 3 resample-fast.
  * Returns 0 on success. */
 int sm_sid_set_sampling(SmSid *s, double clock_hz, int method, int sample_rate);
+/* What the chip is CURRENTLY on, in the same spellings the setters take
+ * (XV THE LIVE KNOBS). reSID keeps neither as a readable member, so the
+ * shim remembers what it was last told — which is exactly the question a
+ * test asks: did the knob REACH the chip? */
+int sm_sid_get_model(const SmSid *s);
+int sm_sid_get_sampling(const SmSid *s);
 void sm_sid_write(SmSid *s, unsigned char addr, unsigned char value);
 unsigned char sm_sid_read(SmSid *s, unsigned char addr);
 /* Clock the chip for up to *cycles_inout cycles, writing at most buflen

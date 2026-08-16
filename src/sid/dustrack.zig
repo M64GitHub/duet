@@ -98,6 +98,23 @@ pub const DustRack = struct {
     on: [MAX]bool = @splat(false),
     /// Nothing renders until this is true — the SidEngine's own switch.
     enabled: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+    /// XV THE LIVE KNOBS — the rack-silence handshake, the SidEngine's
+    /// field verbatim and for the same reason: SAMPLING QUALITY rebuilds
+    /// reSID's FIR tables and that allocates, so the UI thread raises
+    /// this, waits for the audio thread to leave, re-samples all four
+    /// slots and drops it. `hushedResample` in main.zig owns the protocol.
+    hush: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+    /// XV — the chip each SLOT should be on, as `@intFromEnum(Model)`.
+    ///
+    /// A SLOT FACT, NEVER A PATCH FACT (m64's ruling, s109). The cockpit
+    /// ring writes it, the span head applies it, and the SYN column's
+    /// mid-song patch switch cannot touch it — which is why re-pointing
+    /// a live slot at another D## can no longer move its hardware.
+    model_want: [MAX]std.atomic.Value(u8) =
+        @splat(std.atomic.Value(u8).init(0)),
+    /// ... and what each instance IS on. AUDIO THREAD ONLY; null = no
+    /// instance, so the next arm lands its want on the first render.
+    model_have: [MAX]?sidrig.Model = @splat(null),
 
     // ---- XIII.b+: THE STRIP ------------------------------------------
     //
@@ -243,23 +260,27 @@ pub const DustRack = struct {
         slot: usize,
         bank: *const [dust.PATCHES]dust.Patch,
         patch: u8,
+        model: sidrig.Model,
         quality: sidrig.Quality,
     ) !void {
         if (slot >= MAX) return error.DustSlotOutOfRange;
-        const p = &bank[@min(patch, dust.PATCHES - 1)];
+        // XV — THE MODEL COMES FROM THE SLOT, handed in by the rig. The
+        // patch is asked only what it SOUNDS like; what it sounds like
+        // ON is the slot's own switch.
         if (self.sids[slot]) |*old| old.deinit();
         self.sids[slot] = try engine.Sid.init(
-            @enumFromInt(@intFromEnum(p.model)),
+            @enumFromInt(@intFromEnum(model)),
             @enumFromInt(@intFromEnum(quality)),
             self.sample_rate,
         );
+        self.model_want[slot].store(@intCast(@intFromEnum(model)), .release);
+        self.model_have[slot] = model;
         self.wires[slot] = .{ .rack = self, .slot = @intCast(slot) };
         self.slots[slot] = .{
             .bank = bank,
             .patch_idx = @min(patch, dust.PATCHES - 1),
             .write_fn = Wire.write,
             .write_ctx = &self.wires[slot],
-            .model = p.model,
             // the scan engine measures its Hz against THIS rate, and its
             // per-tick/per-row modes against the clock the player
             // publishes each tick (`setClock`)
@@ -282,6 +303,7 @@ pub const DustRack = struct {
         self.on[slot] = false;
         if (self.sids[slot]) |*s| s.deinit();
         self.sids[slot] = null;
+        self.model_have[slot] = null; // the next arm re-lands its want
         self.slots[slot] = .{};
         self.amp_ramp[slot].snap(1.0);
         self.peak_pub[slot].store(0, .monotonic);
@@ -302,6 +324,50 @@ pub const DustRack = struct {
     pub fn deinit(self: *DustRack) void {
         for (0..MAX) |s| self.park(s);
         self.enabled.store(false, .release);
+    }
+
+    /// XV — THE SLOT'S CHIP, LIVE. The cockpit's `off > 8580 > 6581`
+    /// ring calls this; the swap itself happens at the next render span
+    /// head, mid-note, for free (see `engine.Sid.setModel`). Safe on a
+    /// parked slot: the want is kept and the next arm builds with it.
+    pub fn setModelAt(self: *DustRack, slot: usize, model: sidrig.Model) void {
+        if (slot >= MAX) return;
+        self.model_want[slot].store(@intCast(@intFromEnum(model)), .release);
+    }
+
+    /// XV.1 — THE SAMPLING KNOB REACHES DUST. `stepQuality` walked
+    /// `SidEngine.sids[]` and nothing else for four sessions, so the
+    /// cockpit's QUALITY switch said one thing while up to four DUST
+    /// chips did another — the exact defect that function's own comment
+    /// warns about. Rig-wide means rig-wide: this rack is the other half.
+    ///
+    /// ALLOCATES (the FIR rebuild, 0.344 ms a slot). Call it inside the
+    /// rack-silence handshake (`hush`), never against a running render.
+    /// False if any slot refused, and then the caller puts the rig back.
+    pub fn setSamplingAll(self: *DustRack, sampling: engine.Sampling) bool {
+        var ok = true;
+        for (&self.sids) |*slot| {
+            if (slot.*) |*s| ok = s.setSampling(sampling, self.sample_rate) and ok;
+        }
+        return ok;
+    }
+
+    /// XV — the model swap, at a span head, on the audio thread. One
+    /// atomic load per armed slot per span when nothing moved.
+    fn applyModels(self: *DustRack) void {
+        for (0..MAX) |s| {
+            if (!self.on[s]) continue;
+            const sid = &(self.sids[s] orelse continue);
+            // never @enumFromInt a byte from another thread (see the
+            // SidEngine's twin): a bad one would panic on this thread
+            const want: sidrig.Model =
+                if (self.model_want[s].load(.acquire) == 1) .mos8580 else .mos6581;
+            if (self.model_have[s]) |have| {
+                if (have == want) continue;
+            }
+            sid.setModel(@enumFromInt(@intFromEnum(want)));
+            self.model_have[s] = want;
+        }
     }
 
     pub fn anyOn(self: *const DustRack) bool {
@@ -347,8 +413,17 @@ pub const DustRack = struct {
     /// there as well as into the mix.
     pub fn render(self: *DustRack, out: []f32, taps: dsp.fx.Taps) void {
         if (!self.enabled.load(.acquire)) return;
+        // XV — THE HUSH: the UI thread is rebuilding these chips' FIR
+        // tables right now. Touch nothing — no drain, no register, no
+        // clock. This rack ADDS into `out`, so returning early is its
+        // silence, and the player around us keeps time (the SidEngine's
+        // twin comment has the whole law).
+        if (self.hush.load(.acquire)) return;
         const total = out.len / 2;
         if (total == 0) return;
+        // ... and the chip each slot should be on, at the span head
+        // where every register write already lands (free, mid-note).
+        self.applyModels();
         // the console's knobs travel by generation (M17's contract), read
         // once per call = at a span boundary = sample-accurate
         if (self.room_gen) |rg| {

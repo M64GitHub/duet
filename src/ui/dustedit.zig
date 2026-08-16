@@ -75,7 +75,9 @@ pub const N_FACES: usize = @typeInfo(Face).@"enum".fields.len;
 
 pub const Field = enum {
     name,
-    model,
+    // XV (m64's ruling, s109): no `model`. The chip a patch plays on is
+    // the SLOT's fact — the cockpit's DUST ring — so this page has no
+    // cell for it and the bank has no field for it.
     control_hz,
     volume,
     amp,
@@ -184,7 +186,6 @@ pub const Slot = struct {
 /// distance, and a digit column one step wide broke that at spacing 1.
 pub const FIELDS = [_]Slot{
     .{ .f = .name, .row = 0, .col = 0, .kind = .text },
-    .{ .f = .model, .row = 0, .col = 8, .kind = .cycle, .max = 1 },
 
     .{ .f = .control_hz, .row = 1, .col = 0, .kind = .dec, .min = 250, .max = 4000, .coarse = 250 },
     .{ .f = .volume, .row = 1, .col = 8, .kind = .hex, .max = 15, .nibbles = 1, .coarse = 4 },
@@ -275,7 +276,6 @@ pub fn indexOf(f: Field) usize {
 pub fn value(p: *const Patch, f: Field) i32 {
     return switch (f) {
         .name => 0,
-        .model => @intFromEnum(p.model),
         .control_hz => p.control_hz,
         .volume => p.volume,
         .amp => p.amp,
@@ -340,7 +340,6 @@ pub fn store(p: *Patch, f: Field, raw: i32) void {
     const v = std.math.clamp(raw, s.min, s.max);
     switch (f) {
         .name => {},
-        .model => p.model = @enumFromInt(@as(u1, @intCast(@min(v, 1)))),
         .control_hz => p.control_hz = @intCast(v),
         .volume => p.volume = @intCast(v),
         .amp => p.amp = @intCast(v),
@@ -1939,7 +1938,7 @@ pub fn describe(p: *const Patch, ed: *const Editor, buf: []u8) []const u8 {
         return "the SYN slot - SHIFT+LEFT/RIGHT picks the armed one";
     if (ed.face == .mod) return describeMod(p, ed, buf);
     if (ed.face == .macro) return describeMacro(p, ed, buf);
-    if (ed.face == .voice) return describeField(p, slotOf(ed.cur).f, buf);
+    if (ed.face == .voice) return describeField(p, slotOf(ed.cur).f);
     if (ed.zone == .head) return describeHead(p, ed, buf);
     return describeStep(p, ed, buf);
 }
@@ -1977,12 +1976,11 @@ fn describeMacro(p: *const Patch, ed: *const Editor, buf: []u8) []const u8 {
     };
 }
 
-fn describeField(p: *const Patch, f: Field, buf: []u8) []const u8 {
+/// XV — no `buf` any more: the CHIP cell was the only field whose line
+/// had a value formatted into it, and that cell is the cockpit's now.
+fn describeField(p: *const Patch, f: Field) []const u8 {
     return switch (f) {
         .name => "the patch's name - what the rack and the ins column call it",
-        .model => std.fmt.bufPrint(buf, "the chip THIS PATCH plays on: {s} (applied at note-on)", .{
-            p.model.name(),
-        }) catch "the patch's own chip model",
         .control_hz => "the CONTROL clock, Hz: how often modulation is resolved (250-4000)",
         .volume => "$D418's low nibble, 0-F - the CHIP's volume, and it CLICKS when it moves (that is the digi trick)",
         .amp => "THIS PATCH's own level, 0-64, before the mixer - smooth, ramped, and where VELOCITY lands",
@@ -2429,14 +2427,15 @@ test "dustedit: the VOICE grid types hex, nudges LSDJ, and clamps" {
         p = out;
     }
     try t.expectEqual(@as(u16, 250), p.control_hz);
-    // an enum cycles instead of clamping
-    ed.cur = indexOf(.model);
+    // an enum cycles instead of clamping (this rode `.model` until XV
+    // took that cell off the page — any two-stop `.cycle` proves it)
+    ed.cur = indexOf(.mode);
     _ = nudge(&ed, &p, &out, 1, false);
     p = out;
-    try t.expectEqual(@as(u32, 1), @intFromEnum(p.model));
+    try t.expectEqual(@as(u32, 1), @intFromEnum(p.voice_mode));
     _ = nudge(&ed, &p, &out, 1, false);
     p = out;
-    try t.expectEqual(@as(u32, 0), @intFromEnum(p.model));
+    try t.expectEqual(@as(u32, 0), @intFromEnum(p.voice_mode));
 }
 
 test "dustedit: typing on the append row births the step" {

@@ -4942,6 +4942,11 @@ fn runSwiTest(
 /// note-off — because that is the whole of XIII.a's engine: dispatch,
 /// retrigger (gate down, gate up, inside one span) and release through
 /// the chip's own envelope.
+/// XV — `--dust-test` has no rig to ask, so it names the slot's chip
+/// here. 6581 is the fresh-slot default (m64's ruling), which is what
+/// every golden this test pins was rendered on.
+const DUST_TEST_MODEL: sidrig.Model = .mos6581;
+
 fn runDustTest(
     allocator: std.mem.Allocator,
     maybe_wav: ?[]const u8,
@@ -4952,7 +4957,7 @@ fn runDustTest(
     defer allocator.destroy(rack);
     rack.* = dustrack.DustRack.init(SAMPLE_RATE);
     defer rack.deinit();
-    try rack.arm(0, &bank, 0, quality);
+    try rack.arm(0, &bank, 0, DUST_TEST_MODEL, quality);
     rack.enabled.store(true, .release);
 
     // C-4 E-4 G-4 C-5, then let the last one ring out
@@ -4989,10 +4994,12 @@ fn runDustTest(
         try wav.writeStereo16(path, SAMPLE_RATE, out.items);
         const p = &bank[0];
         std.debug.print(
-            "dust-test: SYN1 = D01 \"{s}\" ({s}, {d} voices, detune {d}/{d}/{d} c)\n" ++
+            // XV — the chip is the SLOT's now, so the receipt names what
+            // this test armed the slot with, not something in the patch
+            "dust-test: SYN1 = D01 \"{s}\" (MOS {s}, {d} voices, detune {d}/{d}/{d} c)\n" ++
                 "dust-test: rendered {d:.1}s  peak {d:.3}  -> {s}\n",
             .{
-                p.nameTrim(),         p.model.name(),        @as(usize, 3),
+                p.nameTrim(),         DUST_TEST_MODEL.name(), @as(usize, 3),
                 p.detune_cents[0],    p.detune_cents[1],     p.detune_cents[2],
                 @as(f32, @floatFromInt(total)) / @as(f32, @floatFromInt(SAMPLE_RATE)),
                 peak,                 path,
@@ -5430,7 +5437,7 @@ fn runBench(allocator: std.mem.Allocator) !void {
                 return t.read();
             }
         };
-        try drack.arm(0, &bank, 0, .interpolate);
+        try drack.arm(0, &bank, 0, .mos6581, .interpolate);
         drack.enabled.store(true, .release);
         drack.slots[0].pushNoteOn(61, 1);
         Stage.line("DUST: 1 slot (3 voices)", Dust.run(drack, frames_total, &buf), frames_total);
@@ -5495,7 +5502,7 @@ fn runBench(allocator: std.mem.Allocator) !void {
             bank[0] = dustm.defaultPatch();
         }
         for (1..sidrig.MAX_DUST) |i| {
-            try drack.arm(i, &bank, 0, .interpolate);
+            try drack.arm(i, &bank, 0, .mos6581, .interpolate);
             drack.slots[i].pushNoteOn(@intCast(49 + i * 4), 1);
         }
         Stage.line("DUST: 4 slots (12 voices)", Dust.run(drack, frames_total, &buf), frames_total);
@@ -6736,16 +6743,16 @@ fn swPatternLoopRequest(st: *const hud.State, sp: *swplayer.SwPlayer) void {
 /// SONG SCREEN keys. The reducer (ordedit.zig) owns the walk and hands
 /// back effects as values; this applies them, records them, and tells
 /// the transport when a write changed something it is already playing.
+/// XV — the allocator, the SW rig and the device flag left this list
+/// when the PAN effect stopped needing a device-stopped cycle: the song
+/// screen's L/M/R now writes one atomic byte like every other live knob.
 fn songNav(
-    allocator: std.mem.Allocator,
     sess: *Session,
     st: *hud.State,
     player_inst: ?*pl.Player,
     sw_player: ?*swplayer.SwPlayer,
     engine: *sid_eng.SidEngine,
-    rig: *swrig.SidRig,
     sid_ok: bool,
-    audio_ok: *bool,
     k: anytype,
     cols: usize,
 ) bool {
@@ -6830,12 +6837,8 @@ fn songNav(
         // cockpit's own functions, which is what keeps one meaning for
         // "a stop" and one place that rebuilds the graph.
         .set_chip_pan => |w| if (liveChipIndex(sess, w.chip)) |ci| switch (w.how) {
-            .step => |sp| stepChipPan(
-                allocator, sess, st, engine, rig, sid_ok, audio_ok, ci, sp.dir, sp.coarse,
-            ),
-            .set => |v| applyChipPan(
-                allocator, sess, st, engine, rig, sid_ok, audio_ok, ci, v,
-            ),
+            .step => |sp| stepChipPan(sess, st, engine, sid_ok, ci, sp.dir, sp.coarse),
+            .set => |v| applyChipPan(sess, st, engine, sid_ok, ci, v),
         },
         .show_pattern => |idx| {
             const o = m.orders[@min(idx, m.orders.len - 1)];
@@ -14995,6 +14998,7 @@ fn wireDust(allocator: std.mem.Allocator, sess: *Session) !void {
                 s,
                 &sess.dust_bank,
                 sess.rig.dust[s].patch,
+                sess.rig.dust[s].model, // XV — the SLOT's chip, not the patch's
                 sess.rig.quality,
             ) catch rack.park(s);
         } else rack.park(s);
@@ -17726,6 +17730,53 @@ fn moveRigHome(
     }) catch "moved home");
 }
 
+/// XV — PUBLISH EVERY CHIP MODEL, both racks, from a rig. The UI thread
+/// only ever stores a byte here; the swap itself happens at the next
+/// render span head, where every register write already lands. Free and
+/// allocation-free (reSID's `set_chip_model` rebinds table pointers and
+/// nothing else), so it needs no device stop and no handshake.
+fn publishRigModels(
+    sess: *Session,
+    engine: *sid_eng.SidEngine,
+    sid_ok: bool,
+    r: sidrig.Rig,
+) void {
+    if (sid_ok) for (r.chips, 0..) |c, i| {
+        if (c.model) |m| engine.setModelAt(i, @enumFromInt(@intFromEnum(m)));
+    };
+    // ... and DUST's four, whose model is the SLOT's (m64's s109 ruling)
+    if (sess.dust) |d| for (r.dust, 0..) |ds, i| {
+        d.setModelAt(i, ds.model);
+    };
+}
+
+/// XV THE LIVE KNOBS — apply a rig change that moves NO POINTERS: a chip
+/// model, a DUST slot's model, a pan. Every one of those is a byte the
+/// audio thread reads through an atomic, so there is nothing here for a
+/// device teardown to protect — and the teardown was expensive in the
+/// one way that matters to an A/B: ~125 ms measured, during which the
+/// transport does not advance, because the player only runs inside the
+/// callback. Now the song keeps playing and the switch is simply heard.
+///
+/// STRICTLY FOR NON-STRUCTURAL CHANGES. If which chips or slots are LIVE
+/// differs, the graph must be rebuilt and `applyRig` is the road.
+fn publishRigLive(
+    sess: *Session,
+    st: *hud.State,
+    engine: *sid_eng.SidEngine,
+    sid_ok: bool,
+    new: sidrig.Rig,
+) void {
+    sess.setRig(new);
+    publishRigModels(sess, engine, sid_ok, new);
+    if (sid_ok) for (new.chips, 0..) |c, i| {
+        engine.pan[i].store(c.pan, .monotonic);
+    };
+    sess.dirty = true;
+    st.dirty = true;
+    syncRigToState(st, sess);
+}
+
 /// Apply an edited rig — the cockpit's chip switches and IT-column
 /// count. Which chips are LIVE decides how much has to move: a change
 /// there re-allocates drivers and reSID instances, so it goes through
@@ -17779,6 +17830,12 @@ fn applyRig(
             "no SID columns in the IT grid");
         return;
     }
+    // THE DEVICE-STOPPED CYCLE STAYS HERE, unconditionally. Two of this
+    // function's callers stop the device THEMSELVES before mutating
+    // pattern cells (MOVE SIDS HOME, IT CHANNELS) and rely on the start
+    // below to bring it back — so making the cycle conditional here
+    // would leave those roads silent. The knobs that CAN be live got
+    // their own road instead: `publishRigLive` (XV).
     if (audio_ok.*) audio.stop();
     sess.setRig(new);
     if (structural) {
@@ -17786,11 +17843,12 @@ fn applyRig(
         buildGraph(allocator, sess, engine, rig, sid_ok) catch {
             teardownGraph(allocator, sess, engine, rig, sid_ok);
         };
-    } else if (sid_ok) {
-        for (new.chips, 0..) |c, i| {
-            if (c.model) |m| engine.setModelAt(i, @enumFromInt(@intFromEnum(m)));
-        }
     }
+    // ... and the models, on BOTH racks: published, applied at the next
+    // render span head. A structural pass just built its chips from
+    // these same bytes, so publishing again is a no-op — and publishing
+    // unconditionally means no road through here can forget.
+    publishRigModels(sess, engine, sid_ok, new);
     if (sid_ok) for (new.chips, 0..) |c, i| {
         engine.pan[i].store(c.pan, .monotonic);
     };
@@ -18584,7 +18642,9 @@ fn cycleChipModel(
         const flip: sidrig.Model =
             if (new.chips[ci].model == .mos8580) .mos6581 else .mos8580;
         new.chips[ci].model = flip;
-        applyRig(allocator, sess, st, engine, rig, sid_ok, audio_ok, new);
+        // XV — the chip stays ON, so nothing structural moves: published
+        // here, swapped at the next span head, heard mid-note.
+        publishRigLive(sess, st, engine, sid_ok, new);
         st.setStatus(std.fmt.bufPrint(&sbuf, "SID {d}: MOS {s} - " ++
             "DUET's choice, the .swm carries no chip type", .{
             ci + 1, flip.name(),
@@ -18592,14 +18652,10 @@ fn cycleChipModel(
         return;
     }
     // the duet's own ring: off > 8580 > 6581 > off, and backwards too
+    // (XV moved the six transitions into rig.zig, where a test can see
+    // them — DUST's switch walks the same three stops now)
     const was = sess.rig.chips[ci].model;
-    const next: ?sidrig.Model = blk: {
-        const m = was orelse break :blk if (dir >= 0) .mos8580 else .mos6581;
-        break :blk switch (m) {
-            .mos8580 => if (dir >= 0) .mos6581 else null,
-            .mos6581 => if (dir >= 0) null else .mos8580,
-        };
-    };
+    const next = sidrig.ringStep(was, dir);
     new.setModel(ci, next) catch {
         st.setStatus(std.fmt.bufPrint(&sbuf, "SID {d}: needs " ++
             "IT CHANNELS <= {d} (the SD block lives at 53-64)", .{
@@ -18607,7 +18663,15 @@ fn cycleChipModel(
         }) catch "refused");
         return;
     };
-    applyRig(allocator, sess, st, engine, rig, sid_ok, audio_ok, new);
+    // XV — ON to ON is a MODEL FLIP and nothing else: no chip appears or
+    // goes, no column moves, no cap changes. It rides the live road and
+    // the song never stops. Any stop that crosses `off` builds or tears
+    // a graph, which is the device-stopped cycle's own business.
+    if (was != null and next != null) {
+        publishRigLive(sess, st, engine, sid_ok, new);
+    } else {
+        applyRig(allocator, sess, st, engine, rig, sid_ok, audio_ok, new);
+    }
     const mm = next orelse {
         st.setStatus(std.fmt.bufPrint(&sbuf, "SID {d} OFF - its columns " ++
             "are parked, not deleted (switch on to get them back)", .{
@@ -18633,9 +18697,16 @@ fn cycleChipModel(
     }
 }
 
-/// XIII — ARM OR PARK A DUST SLOT. The chips' own switch, one kind of
-/// inventory over: reversible in both directions (a parked slot's
-/// column keeps every byte), so it needs a receipt and never a gate.
+/// XIII — ARM OR PARK A DUST SLOT... and XV, CHOOSE ITS CHIP, in the
+/// SAME gesture. The switch is the chips' own three-stop ring now
+/// (`off > 8580 > 6581 > off`, and backwards too), because m64's s109
+/// ruling put the model where the hardware is: on the SLOT. Reversible
+/// at every stop — a parked slot keeps every byte of its column — so it
+/// needs a receipt and never a gate.
+///
+/// A pure MODEL flip on an armed slot changes no structure and rebuilds
+/// nothing: `applyRig` publishes it and the rack swaps the chip at the
+/// next span head, mid-note, while the song plays.
 ///
 /// STRICT DUET, BOTH DOORS (DESIGN-DUST ruling 4). Every refusal names
 /// the shape that works, because a switch that says nothing is a bug
@@ -18658,10 +18729,29 @@ fn cycleDustSlot(
     sid_ok: bool,
     audio_ok: *bool,
     slot: usize,
+    dir: i8,
 ) void {
     var sbuf: [128]u8 = undefined;
     if (slot >= sidrig.MAX_DUST) return;
     const on = sess.rig.dust[slot].on;
+    // the ring, in the cockpit's own vocabulary: a parked slot is the
+    // `null` stop, an armed one is its model (cycleChipModel's block,
+    // verbatim — one law, two blocks of the page)
+    const was: ?sidrig.Model = if (on) sess.rig.dust[slot].model else null;
+    const next = sidrig.ringStep(was, dir);
+    // A MODEL FLIP IS NOT AN ARM. Both stops are already on, so no
+    // shape refusal applies, no channel moves and nothing is rebuilt —
+    // it is the one road in this function that keeps playing.
+    if (was != null and next != null) {
+        var flip = sess.rig;
+        flip.dust[slot].model = next.?;
+        publishRigLive(sess, st, engine, sid_ok, flip);
+        st.setStatus(std.fmt.bufPrint(&sbuf, "DUST{d}: MOS {s} - the SLOT's chip, " ++
+            "live (its patch carries no model)", .{
+            slot + 1, next.?.name(),
+        }) catch "model");
+        return;
+    }
     if (!on) {
         // the two shape refusals, in the order a session can hit them
         if (sess.sw_module != null) {
@@ -18680,7 +18770,9 @@ fn cycleDustSlot(
         }
     }
     var new = sess.rig;
-    new.setDust(slot, !on) catch |e| {
+    // arming picks the chip the ring landed on; parking keeps the byte
+    if (next) |m| new.dust[slot].model = m;
+    new.setDust(slot, next != null) catch |e| {
         st.setStatus(switch (e) {
             error.ItChannelsOverCap => std.fmt.bufPrint(&sbuf, "DUST{d}: needs " ++
                 "IT CHANNELS <= {d} (DUST1-4 live on CH49-CH52)", .{
@@ -18707,9 +18799,10 @@ fn cycleDustSlot(
             }) catch "DUST: no chip");
             return;
         }
-        st.setStatus(std.fmt.bufPrint(&sbuf, "DUST{d} ON - a whole SID for one " ++
-            "voice, on CH{d}" ++ widgets.DOT ++ "patch D{X:0>2}" ++ widgets.DOT ++ "IT cap {d}", .{
+        st.setStatus(std.fmt.bufPrint(&sbuf, "DUST{d} ON (MOS {s}) - a whole SID " ++
+            "for one voice, on CH{d}" ++ widgets.DOT ++ "patch D{X:0>2}" ++ widgets.DOT ++ "IT cap {d}", .{
             slot + 1,
+            sess.rig.dust[slot].model.name(),
             sidrig.DUST_BASE + slot + 1,
             @as(usize, sess.rig.dust[slot].patch) + 1,
             sess.rig.itCap(),
@@ -18787,38 +18880,76 @@ fn cycleDuskSlot(
     }
 }
 
-/// THE SAMPLING KNOB, one step (s64, m64's ask). Rig-wide, and the
-/// cheapest switch on the page to apply: reSID keeps every register,
-/// envelope and oscillator across `set_sampling_parameters` — only its
-/// resampling tables are rebuilt — so this can be walked mid-note and
-/// the note carries on in the new voice. It still rides the
-/// device-stopped cycle, because that rebuild ALLOCATES and the audio
-/// thread may never see a chip mid-swap.
+/// XV THE LIVE KNOBS — THE RACK-SILENCE HANDSHAKE, and the only place
+/// DUET needs one. The UI thread cannot touch a chip the audio thread is
+/// clocking, so it asks the racks to stand still, waits for the audio
+/// thread to confirm it has left them, does its work, and lets go.
 ///
-/// No graph teardown: the chips, the drivers and the columns are all
-/// exactly as they were. Only the way their MHz becomes the device's
-/// kHz changed.
+///   * `hush` up on BOTH racks (the SID chips and DUST's slots)
+///   * wait for two callback turnovers — the proof, see awaitCallbacks
+///   * mutate: every chip in both racks, ~0.34 ms each at RESAMPLE and
+///     literally free at FAST/INTERP (reSID returns early there)
+///   * `hush` down
+///
+/// WHAT IT COSTS, MEASURED: ~10 ms in which the CHIPS are silent while
+/// the player, the PCM channels and DUSK carry straight on — the
+/// transport never stops, so an A/B keeps its place in the song. The
+/// road this replaced tore the miniaudio device down and built it again:
+/// 125 ms during which NOTHING advanced, to protect 2.8 ms of work.
+///
+/// Returns false if any chip refused (reSID validates the clock/rate
+/// ratio), having already put every chip back the way it sounded.
+fn hushedResample(
+    sess: *Session,
+    engine: *sid_eng.SidEngine,
+    sid_ok: bool,
+    want: sidrig.Quality,
+) bool {
+    if (sid_ok) engine.hush.store(true, .release);
+    if (sess.dust) |d| d.hush.store(true, .release);
+    defer {
+        if (sid_ok) engine.hush.store(false, .release);
+        if (sess.dust) |d| d.hush.store(false, .release);
+    }
+    // ... and the audio thread's own word that it is out of both racks
+    _ = audio.awaitCallbacks(2, 200);
+    var ok = true;
+    if (sid_ok) ok = engine.setSamplingAll(@enumFromInt(@intFromEnum(want)));
+    // XV.1 — AND DUST'S OWN RACK. `stepQuality` walked the SidEngine
+    // alone for four sessions, so a rig-wide switch left up to four DUST
+    // chips on the old method with nothing on screen to say so.
+    if (sess.dust) |d| ok = d.setSamplingAll(@enumFromInt(@intFromEnum(want))) and ok;
+    if (!ok) {
+        // put BOTH racks back rather than leave a switch saying one
+        // thing and eight chips doing another
+        if (sid_ok) _ = engine.setSamplingAll(@enumFromInt(@intFromEnum(sess.rig.quality)));
+        if (sess.dust) |d| _ = d.setSamplingAll(@enumFromInt(@intFromEnum(sess.rig.quality)));
+    }
+    return ok;
+}
+
+/// THE SAMPLING KNOB, one step (s64, m64's ask). Rig-wide — and rig-wide
+/// means the SID chips AND DUST's slots, which is the half XV.1 was
+/// written to fix. reSID keeps every register, envelope and oscillator
+/// across `set_sampling_parameters` (only its resampling tables are
+/// rebuilt), so the switch can be walked mid-note and each note carries
+/// on in the new voice.
+///
+/// No device stop and no graph teardown: the chips, the drivers and the
+/// columns are all exactly as they were, and the song does not pause to
+/// hear this. Only the way their MHz becomes the device's kHz changed.
 fn stepQuality(
     sess: *Session,
     st: *hud.State,
     engine: *sid_eng.SidEngine,
     sid_ok: bool,
-    audio_ok: *bool,
     dir: i8,
 ) void {
+    // XV — no `audio_ok` here any more: this road does not touch the
+    // device at all, which is the whole point of the block.
     var sbuf: [112]u8 = undefined;
     const want = sess.rig.quality.step(dir);
-    if (audio_ok.*) audio.stop();
-    var applied = true;
-    if (sid_ok) applied = engine.setSamplingAll(@enumFromInt(@intFromEnum(want)));
-    if (!applied) {
-        // reSID validates the clock/rate ratio and can refuse. Put the
-        // rig back the way it sounded rather than leave a switch saying
-        // one thing and four chips doing another.
-        _ = engine.setSamplingAll(@enumFromInt(@intFromEnum(sess.rig.quality)));
-        if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
-            audio_ok.* = false;
-        };
+    if (!hushedResample(sess, engine, sid_ok, want)) {
         st.setStatus(std.fmt.bufPrint(&sbuf, "SID QUALITY: reSID refused " ++
             "{s} at {d} Hz - staying on {s}", .{
             want.name(), SAMPLE_RATE, sess.rig.quality.name(),
@@ -18828,9 +18959,6 @@ fn stepQuality(
     var new = sess.rig;
     new.quality = want;
     sess.setRig(new);
-    if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
-        audio_ok.* = false;
-    };
     sess.dirty = true;
     st.dirty = true;
     syncRigToState(st, sess);
@@ -18862,13 +18990,10 @@ fn liveChipIndex(sess: *const Session, nth: usize) ?usize {
 /// the units a stereo field is read in. A .swm carries no stereo field,
 /// so this is DUET's number in every session shape and rides the .zon.
 fn stepChipPan(
-    allocator: std.mem.Allocator,
     sess: *Session,
     st: *hud.State,
     engine: *sid_eng.SidEngine,
-    rig: *swrig.SidRig,
     sid_ok: bool,
-    audio_ok: *bool,
     ci: usize,
     dir: i8,
     coarse: bool,
@@ -18884,19 +19009,20 @@ fn stepChipPan(
         (if (dir >= 0) projview.nextPan(cur) else projview.prevPan(cur))
     else
         @as(i32, cur) + @as(i32, dir) * 5;
-    applyChipPan(allocator, sess, st, engine, rig, sid_ok, audio_ok, ci, want);
+    applyChipPan(sess, st, engine, sid_ok, ci, want);
 }
 
 /// ... and the place itself, once the caller has decided on one. The
 /// song screen's L/M/R name it outright; the switch walks to it.
+///
+/// XV — it takes no allocator, no SW rig and no device flag any more,
+/// because a pan needs none of them: it is one atomic byte, and the
+/// short parameter list is the proof that this road cannot stop audio.
 fn applyChipPan(
-    allocator: std.mem.Allocator,
     sess: *Session,
     st: *hud.State,
     engine: *sid_eng.SidEngine,
-    rig: *swrig.SidRig,
     sid_ok: bool,
-    audio_ok: *bool,
     ci: usize,
     want: i32,
 ) void {
@@ -18906,7 +19032,10 @@ fn applyChipPan(
     }
     var new = sess.rig;
     new.setPan(ci, @intCast(std.math.clamp(want, -100, 100))) catch return;
-    applyRig(allocator, sess, st, engine, rig, sid_ok, audio_ok, new);
+    // XV — a pan has been "a single byte, read once per span, no device
+    // stop for a knob" since M17 (engine.zig says so on the field
+    // itself); it just never had a road that believed it. Now it does.
+    publishRigLive(sess, st, engine, sid_ok, new);
     var sbuf: [96]u8 = undefined;
     var pbuf: [5]u8 = undefined;
     // the receipt says the PLACE; the parenthetical only exists for the
@@ -19132,13 +19261,10 @@ fn projNav(
                 1,
             ),
             .pan0, .pan1, .pan2, .pan3 => stepChipPan(
-                allocator,
                 sess,
                 st,
                 engine,
-                rig,
                 sid_ok,
-                audio_ok,
                 projview.widChip(id).?,
                 1,
                 true, // ENTER walks whole stops, as it always has
@@ -19152,6 +19278,7 @@ fn projNav(
                 sid_ok,
                 audio_ok,
                 projview.widSyn(id).?,
+                1, // ENTER walks the ring forward, like the chips' switch
             ),
             .dusk0, .dusk1, .dusk2, .dusk3, .dusk4, .dusk5, .dusk6, .dusk7 => cycleDuskSlot(
                 allocator,
@@ -19163,7 +19290,7 @@ fn projNav(
                 audio_ok,
                 projview.widDusk(id).?,
             ),
-            .quality => stepQuality(sess, st, engine, sid_ok, audio_ok, 1),
+            .quality => stepQuality(sess, st, engine, sid_ok, 1),
             .export_wav => openExportPopup(sess, st),
             .export_swm => switch (swmVerb(sess)) {
                 // no SID half at all — say what would make one
@@ -19365,13 +19492,10 @@ fn projNav(
                 if (cy.delta >= 0) 1 else -1,
             ),
             .pan0, .pan1, .pan2, .pan3 => stepChipPan(
-                allocator,
                 sess,
                 st,
                 engine,
-                rig,
                 sid_ok,
-                audio_ok,
                 projview.widChip(cy.id).?,
                 if (cy.delta >= 0) 1 else -1,
                 @abs(cy.delta) >= 10,
@@ -19381,12 +19505,12 @@ fn projNav(
                 st,
                 engine,
                 sid_ok,
-                audio_ok,
                 if (cy.delta >= 0) 1 else -1,
             ),
-            // XIII: an ARM switch has two stops, so either direction is
-            // the same flip — the LSDJ rule (s59) says it must answer
-            // SHIFT+arrows all the same, and it does.
+            // XV: the DUST switch is a THREE-stop ring now (off > 8580 >
+            // 6581 > off), so SHIFT+arrows walk it both ways exactly as
+            // they walk a chip's — the LSDJ rule (s59) with something
+            // more than a flip to answer with.
             .syn0, .syn1, .syn2, .syn3 => cycleDustSlot(
                 allocator,
                 sess,
@@ -19396,6 +19520,7 @@ fn projNav(
                 sid_ok,
                 audio_ok,
                 projview.widSyn(cy.id).?,
+                if (cy.delta >= 0) 1 else -1,
             ),
             .dusk0, .dusk1, .dusk2, .dusk3, .dusk4, .dusk5, .dusk6, .dusk7 => cycleDuskSlot(
                 allocator,
@@ -20749,7 +20874,7 @@ fn runSession(
                         .pattern => patternShiftEdit(&st, sess, rig, player_inst, &jam_hold, k) or
                             patternRowVerbs(sess, &st, k) or
                             patternNav(&st, k),
-                        .song => songNav(allocator, sess, &st, player_inst, sw_player, engine, rig, sid_ok, &audio_ok, k, cols),
+                        .song => songNav(sess, &st, player_inst, sw_player, engine, sid_ok, k, cols),
                         .song_swm => swmSongNav(sess, &st, k),
                         .instruments => (st.ins_focus == .editor and
                             (swiEditNav(allocator, sess, &st, engine, rig, sid_ok, &audio_ok, &dlg, &cfg, k) or

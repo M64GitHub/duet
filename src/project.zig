@@ -148,6 +148,14 @@ const RawDustSlot = struct {
     slot: u8,
     /// 1-based, D01..D20 hex on screen. Absent = D01.
     patch: u8 = 1,
+    /// XV (m64's ruling, s109) — THE CHIP THIS SLOT PLAYS ON, in the
+    /// `.sids[]` spelling. Absent = 6581, which is what every DUST patch
+    /// ever saved already sounded like, so no older file changes.
+    ///
+    /// It lives HERE and not in the patch because the model is hardware
+    /// and a patch is sound. Files written before s109 may still spell
+    /// `.model` inside a D## block; `ignore_unknown_fields` drops it.
+    model: ?[]const u8 = null,
 };
 
 /// DUSK's `.zon` block (XIV) — RawDust's law one bank over: only ARMED
@@ -388,7 +396,11 @@ const RawPatch = struct {
     /// The TYPE + VERSION dispatch key, first (§4.2).
     engine: u8 = dustm.ENGINE_DUST_V1,
     name: []const u8 = "",
-    /// "6581" | "8580", the `.sids[]` spelling. Absent = 6581.
+    /// XV (s109) — A VESTIGE, READ AND IGNORED. Patches carried a chip
+    /// model until m64 ruled they never should have: hardware is the
+    /// SLOT's (`RawDustSlot.model`), sound is the patch's. The field
+    /// stays declared so an older `.zon` keeps parsing where it stands;
+    /// nothing reads it into the bank and nothing ever writes it again.
     model: ?[]const u8 = null,
     control_hz: u16 = 1000,
     volume: u8 = 15,
@@ -1192,6 +1204,11 @@ fn buildRig(raw: *const Raw) sidrig.Rig {
             const i = @as(usize, sl.slot) - 1;
             r.dust[i].on = true;
             r.dust[i].patch = if (sl.patch == 0) 0 else @min(sl.patch - 1, 31);
+            // XV — the slot's own chip; absent (every file before s109)
+            // is 6581, the default the field already carries
+            if (sl.model) |m| {
+                r.dust[i].model = sidrig.Model.parse(m) orelse .mos6581;
+            }
         }
     }
 
@@ -1546,7 +1563,9 @@ fn buildDustBank(raw: *const Raw, a: std.mem.Allocator) Error![]const dustm.Patc
         const p = &bank[@as(usize, rp.idx) - 1];
         p.engine = rp.engine;
         p.setName(rp.name);
-        if (rp.model) |m| p.model = sidrig.Model.parse(m) orelse .mos6581;
+        // XV — `rp.model` is READ AND DROPPED (m64's ruling, s109). A
+        // patch never owned a chip; the SLOT does. Older files may still
+        // spell one and this is where it stops.
         p.control_hz = std.math.clamp(rp.control_hz, 250, 4000);
         p.volume = @intCast(@min(rp.volume, 15));
         p.amp = @min(rp.amp, dustm.AMP_MAX);
@@ -1858,7 +1877,10 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
         // lesson) — the parser accepts the int list into u8 fine
         stems: ?[]const u16 = null,
     };
-    const OutDustSlot = struct { slot: u8, patch: u8 = 1 };
+    // XV — `model` written only when it is NOT the default, the whole
+    // file's own rule: a 6581 slot spells nothing and every project
+    // saved before s109 re-reads byte for byte.
+    const OutDustSlot = struct { slot: u8, patch: u8 = 1, model: ?[]const u8 = null };
     // the bank is written in the SAME shape it is read (RawPatch), so
     // there is exactly one description of a patch on disk
     const OutDust = struct {
@@ -2189,7 +2211,11 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
     var n_dust: usize = 0;
     for (spec.rig.dust, 0..) |d, i| {
         if (!d.on) continue;
-        dslots[n_dust] = .{ .slot = @intCast(i + 1), .patch = d.patch +| 1 };
+        dslots[n_dust] = .{
+            .slot = @intCast(i + 1),
+            .patch = d.patch +| 1,
+            .model = if (d.model != .mos6581) d.model.name() else null,
+        };
         n_dust += 1;
     }
     // THE BANK (XIII.b). The step slices point straight INTO the caller's
@@ -2262,7 +2288,6 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
             .idx = @intCast(i + 1),
             .engine = p.engine,
             .name = p.nameTrim(),
-            .model = if (p.model != .mos6581) p.model.name() else null,
             .control_hz = p.control_hz,
             .volume = p.volume,
             .amp = p.amp,
@@ -3560,6 +3585,63 @@ test "project: the DUSK dialect bindings round-trip (v10), untouched ones write 
     try std.testing.expectEqual(@as(i16, 9600), q.dusk_bank[0].vel.max);
     // idx 99 is out of the sixteen: dropped, not wrapped
     for (q.dusk_bank[0].macros) |b| try std.testing.expect(b.dest == .none);
+}
+
+// XV (m64's ruling, s109) — THE CHIP IS THE SLOT'S. It round-trips on
+// the slot row, it is written only when it is not the 6581 default (so
+// every project saved before s109 re-reads byte for byte), and a `.model`
+// left inside an old D## patch block is read and DROPPED.
+test "project: a DUST slot's chip round-trips; a patch's old one is ignored" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try tmp.dir.realpath(".", &buf);
+    var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = try std.fmt.bufPrint(&pbuf, "{s}/m.zon", .{dir});
+
+    var rig = sidrig.Rig.init();
+    try rig.setDust(0, true); // 6581, the fresh default
+    try rig.setDust(2, true);
+    rig.dust[2].model = .mos8580;
+    var bank: [dustm.PATCHES]dustm.Patch = @splat(dustm.defaultPatch());
+    try save(gpa, path, .{ .name = "m", .it = "m.it", .rig = rig, .dust_bank = &bank });
+    {
+        const w = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
+        defer gpa.free(w);
+        // exactly ONE model spelling: the default is silence, as ever
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, w, ".model = \"8580\""));
+        try std.testing.expect(std.mem.indexOf(u8, w, "\"6581\"") == null);
+        var p = try load(gpa, path);
+        defer p.deinit();
+        try std.testing.expectEqual(sidrig.Model.mos6581, p.rig.dust[0].model);
+        try std.testing.expectEqual(sidrig.Model.mos8580, p.rig.dust[2].model);
+    }
+
+    // a pre-s109 file: the chip sat inside the D## block. It parses (the
+    // reader ignores unknown and vestigial fields alike) and lands
+    // NOWHERE — the slot keeps its own default, which is what that file
+    // played on anyway, because nothing ever read the patch's copy.
+    const old =
+        \\.{
+        \\    .version = 10,
+        \\    .name = "old",
+        \\    .it = "old.it",
+        \\    .dust = .{
+        \\        .slots = .{ .{ .slot = 1, .patch = 2 } },
+        \\        .patches = .{ .{ .idx = 2, .name = "WAS 8580", .model = "8580" } },
+        \\    },
+        \\}
+    ;
+    const opath = try std.fmt.bufPrint(&pbuf, "{s}/old.zon", .{dir});
+    try std.fs.cwd().writeFile(.{ .sub_path = opath, .data = old });
+    var q = try load(gpa, opath);
+    defer q.deinit();
+    try std.testing.expect(q.rig.dust[0].on);
+    try std.testing.expectEqual(sidrig.Model.mos6581, q.rig.dust[0].model);
+    // the patch itself still loaded — only its chip went
+    try std.testing.expectEqual(dustm.PATCHES, q.dust_bank.len);
+    try std.testing.expectEqualStrings("WAS 8580", q.dust_bank[1].nameTrim());
 }
 
 // XIII.b — THE BANK. The same three laws one level down: a bank of

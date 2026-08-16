@@ -84,13 +84,63 @@ pub fn dustChan(slot: usize) u8 {
     return @intCast(DUST_BASE + slot);
 }
 
-/// One DUST slot. `on` is armed/parked and `patch` is the slot's
-/// CURRENT PATCH pointer (D01..D20, 0-based) — the two facts the SLOT
-/// owns. Everything about the SOUND lives in the patch bank, everything
-/// about the MIX lives in the strip.
+/// THE MODEL RING, one stop — `off > 8580 > 6581 > off`, and backwards
+/// too. `null` IS the off stop, which is why the ring is written over an
+/// optional: a chip that is parked and a slot that is unarmed are the
+/// same fact one block apart, and both cells wear the same word.
+///
+/// XV — it lives here because TWO switches walk it now: the SIDS rows'
+/// per-chip MODEL and (m64's s109 ruling) DUST's per-slot one. It was
+/// written twice in main.zig behind a keypress, where no test can see
+/// it; here it is six transitions and they are all pinned below.
+pub fn ringStep(cur: ?Model, dir: i8) ?Model {
+    const m = cur orelse return if (dir >= 0) .mos8580 else .mos6581;
+    return switch (m) {
+        .mos8580 => if (dir >= 0) Model.mos6581 else null,
+        .mos6581 => if (dir >= 0) null else Model.mos8580,
+    };
+}
+
+test "ringStep: off > 8580 > 6581 > off, and every step is reversible" {
+    // forward, a full lap
+    try t.expectEqual(Model.mos8580, ringStep(null, 1).?);
+    try t.expectEqual(Model.mos6581, ringStep(.mos8580, 1).?);
+    try t.expect(ringStep(.mos6581, 1) == null);
+    // ... and backwards, the same three stops the other way round
+    try t.expectEqual(Model.mos6581, ringStep(null, -1).?);
+    try t.expectEqual(Model.mos8580, ringStep(.mos6581, -1).?);
+    try t.expect(ringStep(.mos8580, -1) == null);
+    // every stop walked one way and back is where it started (the
+    // reversibility that lets these switches need a receipt, not a gate)
+    for ([_]?Model{ null, .mos6581, .mos8580 }) |s| {
+        try t.expectEqual(s, ringStep(ringStep(s, 1), -1));
+        try t.expectEqual(s, ringStep(ringStep(s, -1), 1));
+    }
+}
+
+/// One DUST slot. `on` is armed/parked, `patch` is the slot's CURRENT
+/// PATCH pointer (D01..D20, 0-based), and `model` is THE CHIP IT PLAYS
+/// ON — the three facts the SLOT owns. Everything about the SOUND lives
+/// in the patch bank, everything about the MIX lives in the strip.
+///
+/// XV (m64's ruling, s109): THE MODEL IS THE SLOT'S, exactly as it is a
+/// SID chip's on the row above. A patch never carried one and never
+/// should have — a D## says what to play, a slot says what to play it
+/// on. Two consequences worth having in one place:
+///
+///   * the cockpit's DUST cell is the chips' own ring, `off > 8580 >
+///     6581 > off`, so arming a slot and choosing its chip is ONE
+///     gesture;
+///   * the SYN column re-pointing a live slot at another D## mid-song
+///     can no longer move hardware, because there is no hardware in a
+///     patch to move.
+///
+/// 6581 is the fresh default (m64's ruling) — what every DUST patch
+/// ever saved already sounds like, so no pin moves.
 pub const DustSlot = struct {
     on: bool = false,
     patch: u8 = 0,
+    model: Model = .mos6581,
 };
 
 /// THE FIXED HOME, EXTENDED AGAIN (block XIV, `docs/DESIGN-DUSK.md` §3).

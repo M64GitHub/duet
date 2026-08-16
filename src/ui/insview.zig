@@ -3568,7 +3568,6 @@ fn dfield(
     const text: []const u8 = switch (s.kind) {
         .text => p.nameTrim(),
         .cycle => switch (f) {
-            .model => p.model.name(),
             .mode => if (p.voice_mode == .chord) "chord" else "unison",
             .gate_src => if (p.gate_source == .grain) "grain" else "wave tbl",
             .hard_restart => switch (p.hard_restart) {
@@ -3671,8 +3670,9 @@ fn drawDustVoice(c: *TextCanvas, st: *const hud.State, p: *const dustm.Patch, w:
 
     c.putStr(x, row0, "NAME", theme.chan_hdr, theme.bg);
     dfield(c, st, p, .name, x + 8, row0, 24, &buf, false);
-    c.putStr(x + 34, row0, "CHIP", theme.chan_hdr, theme.bg);
-    dfield(c, st, p, .model, x + 39, row0, 4, &buf, false);
+    // XV — NO CHIP CELL HERE (m64's ruling, s109). The model is the
+    // SLOT's, switched on the cockpit's DUST ring beside the arm; a
+    // patch says what to play, never what to play it on.
 
     c.putStr(x, row0 + 1, "CLOCK", theme.chan_hdr, theme.bg);
     dfield(c, st, p, .control_hz, x + 8, row0 + 1, 4, &buf, false);

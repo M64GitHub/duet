@@ -870,7 +870,17 @@ fn drawSids(c: *TextCanvas, st: *const hud.State, buf: []u8, y0: usize, syn_n: u
             const on = st.rig.dust[i].on;
             // the s93 rename: the tracks wear the synth's own name
             c.putStr(x, y, std.fmt.bufPrint(&sbuf, "DUST{d}", .{i + 1}) catch "DUST?", if (on) theme.chan_hdr else theme.text_dim, theme.bg);
-            widgets.button(c, x + 6, y, if (on) "ON  " else "off ", fw == synWid(i));
+            // XV — THE SAME CELL, THE SAME RING as a SID chip four rows
+            // up: the model is the SLOT's fact, so arming a slot and
+            // choosing its chip is one gesture and one width (both
+            // labels are four columns, so nothing on this grid moved).
+            widgets.button(
+                c,
+                x + 6,
+                y,
+                if (on) st.rig.dust[i].model.name() else "off ",
+                fw == synWid(i),
+            );
         }
     }
     if (dusk_n_rows > 0) {
@@ -1188,16 +1198,23 @@ fn drawFieldHint(c: *TextCanvas, st: *const hud.State, buf: []u8) void {
 
 /// XIII — the ARM switch's own line: what a DUST slot is, which
 /// column it takes, and (while it is off) what it will cost.
+///
+/// XV — and which CHIP it plays on, because the switch chooses that too
+/// now. An armed slot's line names the model and says it is the SLOT's,
+/// since the D## patch page no longer has a chip cell to look for.
 fn synHint(st: *const hud.State, buf: []u8) []const u8 {
     const i = widSyn(@intFromEnum(focusedWid(st) orelse return "")) orelse return "";
     if (st.rig.dust[i].on) {
-        return std.fmt.bufPrint(buf, "DUST{d}: a whole SID driven by software, " ++
-            "playing patch D{X:0>2} on CH{d} - off parks the column, keeps the notes", .{
-            i + 1, @as(usize, st.rig.dust[i].patch) + 1, sidrig.DUST_BASE + i + 1,
+        return std.fmt.bufPrint(buf, "DUST{d}: MOS {s}, the SLOT's chip, playing " ++
+            "patch D{X:0>2} on CH{d} - SHIFT+Left/Right walks off > 8580 > 6581", .{
+            i + 1,
+            st.rig.dust[i].model.name(),
+            @as(usize, st.rig.dust[i].patch) + 1,
+            sidrig.DUST_BASE + i + 1,
         }) catch "DUST's own column";
     }
-    return std.fmt.bufPrint(buf, "DUST{d}: arm DUST here - one whole SID for one " ++
-        "voice, on CH{d}; the IT side then caps at {d}", .{
+    return std.fmt.bufPrint(buf, "DUST{d}: arm DUST here and pick its chip - one " ++
+        "whole SID for one voice, on CH{d}; the IT side then caps at {d}", .{
         i + 1, sidrig.DUST_BASE + i + 1, sidrig.IT_CAP_DUST,
     }) catch "arm a DUST slot";
 }

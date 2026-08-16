@@ -841,10 +841,13 @@ pub const ModRoute = struct {
 pub const Patch = struct {
     engine: u8 = ENGINE_DUST_V1,
     name: [NAME_LEN]u8 = @splat(0),
-    /// PER PATCH (§5.2): a 6581 patch is a 6581 sound. Applied at
-    /// note-on — reSID's `set_chip_model` swaps static table pointers
-    /// and allocates nothing (vendor/resid/sid.cc:58).
-    model: rig.Model = .mos6581,
+    // XV (m64's ruling, s109): THERE IS NO MODEL HERE. The chip a patch
+    // plays on is the SLOT's fact, never the patch's — `rig.DustSlot.model`,
+    // switched on the cockpit's own ring exactly like a SID chip's. The
+    // field that used to sit here (and the §5.2 paragraph that described
+    // it) was documentation of something m64 never wanted; a patch
+    // carries SOUND, a slot carries HARDWARE. Old `.zon` files may still
+    // spell `.model` inside a D## block — the reader ignores it.
     /// The control clock, Hz — 250..4000, the rate the scan engine will
     /// run at from XIII.b. Stored now so the patch is self-contained.
     control_hz: u16 = 1000,
@@ -1492,9 +1495,11 @@ pub const Slot = struct {
     /// The held note (IT encoding) and whether its gate is up.
     note: u8 = 0,
     gate: bool = false,
-    /// The chip model the instance is currently built/switched to —
-    /// the rack compares it against the patch at note-on.
-    model: rig.Model = .mos6581,
+    // XV — no model here either. This field promised for six sessions
+    // that "the rack compares it against the patch at note-on" and
+    // nothing ever read it. The comparison is real now, but it belongs
+    // where the reSID does: `DustRack.model_want`/`model_have`, at the
+    // span head. The note engine is pure and has no chip to name.
 
     /// Last value written per register, and whether it was ever
     /// written. WRITE-ON-CHANGE (§4.3): a register write is emitted

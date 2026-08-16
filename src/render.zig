@@ -593,7 +593,7 @@ pub const Job = struct {
                 self.dust_bank = spec.dust_bank;
                 for (0..sidrig.MAX_DUST) |i| {
                     if (!r.dust[i].on) continue;
-                    d.arm(i, &self.dust_bank, r.dust[i].patch, r.quality) catch
+                    d.arm(i, &self.dust_bank, r.dust[i].patch, r.dust[i].model, r.quality) catch
                         d.park(i);
                 }
                 d.enabled.store(d.anyOn(), .release);

@@ -47,18 +47,48 @@ pub const Sid = struct {
     }
 
     /// Swap the chip model in place (reSID rebinds wave/filter tables;
-    /// register + envelope state carries over). NOT safe against a
-    /// concurrent render — callers use the device-stopped cycle.
+    /// register + envelope state carries over).
+    ///
+    /// XV — SAFE FROM THE AUDIO THREAD, and measured: reSID's
+    /// `set_chip_model` (vendor/resid/sid.cc:58) only rebinds static
+    /// table pointers, sets mixer_DC and recomputes w0/Q. No allocation,
+    /// no state reset, no lock — it times BELOW this machine's timer
+    /// resolution. So the racks apply it at a render span head, where
+    /// every register write already lands, and a held note simply
+    /// carries on in the new chip's voice.
     pub fn setModel(self: *Sid, model: Model) void {
         c.sm_sid_set_model(self.ptr, @intFromEnum(model));
+    }
+
+    /// What this chip is CURRENTLY on (XV's proof — the shim remembers,
+    /// reSID does not). The UI never needs these; the tests do. Named
+    /// `cur*` because `model`/`sampling` are what the SETTERS call their
+    /// arguments, and a getter that shadows them reads worse than both.
+    pub fn curModel(self: *const Sid) Model {
+        return if (c.sm_sid_get_model(self.ptr) == 1) .mos8580 else .mos6581;
+    }
+
+    pub fn curSampling(self: *const Sid) Sampling {
+        return switch (c.sm_sid_get_sampling(self.ptr)) {
+            0 => .fast,
+            2 => .resample,
+            3 => .resample_fast,
+            else => .interpolate,
+        };
     }
 
     /// Swap the SAMPLING METHOD in place (s64). Like setModel this keeps
     /// every register, envelope and oscillator where it was — reSID only
     /// rebuilds its resampling tables — so the switch can be flicked
-    /// mid-note and the note carries on. ALLOCATES (the FIR table), so:
-    /// device-stopped cycle only, never the audio thread. Returns false
-    /// if reSID refuses the combination, and then NOTHING changed.
+    /// mid-note and the note carries on.
+    ///
+    /// ALLOCATES (the FIR table), so the audio thread may never be
+    /// inside this chip while it runs. XV: that no longer means stopping
+    /// the DEVICE — it means the rack `hush`, which costs ~10 ms of
+    /// silent chips instead of ~125 ms of silent everything. Measured:
+    /// 0.344 ms at RESAMPLE, ~0 at FAST/INTERP (reSID returns early and
+    /// only frees). Returns false if reSID refuses the combination —
+    /// and then NOTHING changed, mirror included.
     pub fn setSampling(self: *Sid, sampling: Sampling, sample_rate: u32) bool {
         return c.sm_sid_set_sampling(
             self.ptr,
@@ -122,6 +152,27 @@ pub const SidEngine = struct {
     frame_fn: ?FrameFn = null,
     frame_ctx: ?*anyopaque = null,
     enabled: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+    /// XV THE LIVE KNOBS — THE RACK-SILENCE HANDSHAKE. The one knob that
+    /// cannot land on the audio thread is SAMPLING QUALITY: reSID
+    /// rebuilds its FIR tables there and that ALLOCATES (0.344 ms per
+    /// chip, measured, and the only allocating knob we have). So the UI
+    /// thread raises this, waits for the audio thread to leave the rack,
+    /// re-samples every chip, and drops it again — a ~10 ms hole in the
+    /// CHIPS instead of the ~125 ms hole in EVERYTHING that a miniaudio
+    /// device teardown used to cost. `hushedResample` in main.zig owns the
+    /// protocol; this flag is its whole audio-thread half.
+    hush: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+    /// XV — the model each chip SHOULD be on, as `@intFromEnum(Model)`.
+    /// The UI thread stores; the audio thread applies at the next span
+    /// head. Free and allocation-free (see Sid.setModel), so unlike
+    /// quality this needs no handshake at all: the switch is heard
+    /// mid-note, which is what an A/B wants.
+    model_want: [MAX_SIDS]std.atomic.Value(u8) =
+        @splat(std.atomic.Value(u8).init(0)),
+    /// ... and what each chip IS on. AUDIO THREAD ONLY. null = never
+    /// applied, so the first render after a chip appears always lands
+    /// the want, whatever `Sid.init` happened to build it with.
+    model_have: [MAX_SIDS]?Model = @splat(null),
     /// THE FAMILY ALIGNMENT (s105, m64's ruling; duskrack.zig's GAIN
     /// tells the whole law): 0.27 puts --sid-test at 0.224 peak
     /// (-13.0 dBFS) beside the IT side's openmpt parity. 0.55 before —
@@ -259,19 +310,49 @@ pub const SidEngine = struct {
         if (idx >= MAX_SIDS) return error.NoFreeSidSlot;
         if (self.sids[idx]) |*old| old.deinit();
         self.sids[idx] = try Sid.init(model, sampling, self.sample_rate);
+        // XV — a NEW instance is what it was built as, and the want it
+        // will be compared against is that same thing: a chip appearing
+        // must not inherit the last chip's pending switch.
+        self.model_want[idx].store(@intCast(@intFromEnum(model)), .release);
+        self.model_have[idx] = model;
     }
 
     pub fn clearSid(self: *SidEngine, idx: usize) void {
         if (idx >= MAX_SIDS) return;
         if (self.sids[idx]) |*old| old.deinit();
         self.sids[idx] = null;
+        self.model_have[idx] = null; // the next chip here re-lands its want
     }
 
     /// Swap ONE chip's model — the cockpit's per-row 6581/8580 switch.
-    /// Device-stopped only, like setModelAll.
+    ///
+    /// XV — LIVE. This only PUBLISHES; the swap itself happens at the
+    /// next render span head (`applyModels`), so the switch may be
+    /// flicked while the song plays and the note under it changes chip
+    /// without a gap. Safe from either thread, and safe with no chip in
+    /// the slot at all — a chip that appears later reads the want on its
+    /// first render.
     pub fn setModelAt(self: *SidEngine, idx: usize, model: Model) void {
         if (idx >= MAX_SIDS) return;
-        if (self.sids[idx]) |*s| s.setModel(model);
+        self.model_want[idx].store(@intCast(@intFromEnum(model)), .release);
+    }
+
+    /// XV — the model swap itself, at a span head, on the audio thread.
+    /// One atomic load per chip per span when nothing moved.
+    fn applyModels(self: *SidEngine) void {
+        for (&self.sids, 0..) |*slot, i| {
+            const s = &(slot.* orelse continue);
+            // never @enumFromInt a byte another thread wrote: the want is
+            // ours and can only be 0/1, but a bad byte would PANIC in a
+            // Debug build on the audio thread, which is no place for it
+            const want: Model =
+                if (self.model_want[i].load(.acquire) == 1) .mos8580 else .mos6581;
+            if (self.model_have[i]) |have| {
+                if (have == want) continue;
+            }
+            s.setModel(want);
+            self.model_have[i] = want;
+        }
     }
 
     /// Configure a frame lane at an absolute rate (e.g. 50/100/200 Hz).
@@ -325,18 +406,19 @@ pub const SidEngine = struct {
         if (self.sids[sid_idx]) |*s| s.write(addr, v);
     }
 
-    /// Swap every live SID's model (the cockpit's 6581/8580 switch).
-    /// Device-stopped only — see Sid.setModel.
+    /// Swap every live SID's model (the boot road and the fresh-song
+    /// roads, which hand the whole rig one chip). XV — publishes, like
+    /// setModelAt; the span head does the work.
     pub fn setModelAll(self: *SidEngine, model: Model) void {
-        for (&self.sids) |*slot| {
-            if (slot.*) |*s| s.setModel(model);
-        }
+        for (0..MAX_SIDS) |i| self.setModelAt(i, model);
     }
 
     /// THE SAMPLING KNOB (s64), rig-wide: every live chip, one method.
     /// False if any chip refused — reSID validates the ratio, and a rig
     /// half-switched would be the one state nothing on screen can say.
-    /// Device-stopped only — see Sid.setSampling.
+    ///
+    /// ALLOCATES (the FIR rebuild). XV: call it inside the rack-silence
+    /// handshake (`hush`), never bare against a running render.
     pub fn setSamplingAll(self: *SidEngine, sampling: Sampling) bool {
         var ok = true;
         for (&self.sids) |*slot| {
@@ -366,6 +448,17 @@ pub const SidEngine = struct {
             for (&self.chip_peak_pub) |*p| p.store(0, .monotonic);
             return;
         }
+        // XV — THE HUSH. The UI thread is inside a chip right now
+        // (rebuilding FIR tables, which allocate), so this rack touches
+        // NOTHING: no lane advance, no register write, no clock. It adds
+        // into `out`, so returning early IS its silence, and the player
+        // around us keeps running — the transport never notices. The VU
+        // pubs deliberately keep their last values: ~10 ms of held bars
+        // reads as steady, ~10 ms of zeroed ones reads as a glitch.
+        if (self.hush.load(.acquire)) return;
+        // ... and the model each chip should be on, at the span head
+        // where every register write already lands (XV: free, mid-note).
+        self.applyModels();
         // the room's chip faders travel by generation (M17) — and the
         // grid's sends over them by their own (M33), which moves at row
         // rate while the room's moves at edit rate.

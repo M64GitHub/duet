@@ -93,6 +93,40 @@ pub fn stop() void {
     c.sm_audio_stop();
 }
 
+/// Is the device actually open? (0 = not running — the shim's own answer.)
+pub fn running() bool {
+    return c.sm_audio_sample_rate() != 0;
+}
+
+/// XV THE LIVE KNOBS — the UI thread's proof that the audio thread has
+/// LEFT the racks. Waits for the callback to be entered `n` more times,
+/// or gives up after `timeout_ms`; returns true if it really saw them.
+///
+/// WHY THE COUNT PROVES IT. `state.callbacks` is bumped as the FIRST
+/// thing in the callback, and the audio thread is serial: observing it
+/// reach g0+1 means the callback that owned g0 has returned. Any
+/// callback that starts after the caller raised its `hush` flag reads
+/// that flag as true (the store happens-before the read in real time),
+/// so once one full callback has turned over, nothing is inside a rack
+/// that did not agree to stay out of it. One turn is the proof; we wait
+/// for two, because one extra buffer is ~5 ms and a wrong answer here
+/// is a crash on somebody's audio thread.
+///
+/// A STOPPED DEVICE NEVER TURNS OVER, and that is not a failure: there
+/// is no callback to be inside anything. The caller proceeds either way
+/// — `false` only means "nobody was rendering", which is exactly when
+/// mutating a chip was always safe.
+pub fn awaitCallbacks(n: u64, timeout_ms: u64) bool {
+    if (!running()) return false;
+    const g0 = state.callbacks.load(.acquire);
+    var waited: u64 = 0;
+    while (waited < timeout_ms) : (waited += 1) {
+        if (state.callbacks.load(.acquire) -% g0 >= n) return true;
+        std.Thread.sleep(std.time.ns_per_ms);
+    }
+    return false;
+}
+
 
 pub fn actualRate() u32 {
     return state.sample_rate.load(.monotonic);
