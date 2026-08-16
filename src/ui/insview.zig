@@ -2235,6 +2235,28 @@ const DTAB_W_NARROW: usize = 13;
 const DTAB_W_WIDE: usize = 19;
 const DTAB_TOP: usize = 5; // the first header line
 
+/// THE HEADER GRID's own column anchors (s108, m64's ask: *"in general
+/// we want that ui elements are more horizontally aligned"*). A table's
+/// header is a GRID — three stops per line — so its lines share a left
+/// edge, a middle stop and a right edge instead of each ending wherever
+/// its own text happened to run out. Twelve columns, in both banks:
+///
+///     50   Hz  fwd
+///     L03  02 - 02
+///     OFS 00 00 00      (DUST only — three voices, three offsets)
+///
+/// `HEAD_W` stays one short of `DTAB_W_NARROW` so the 80-column floor
+/// keeps a gap between one table column and the next.
+const HEAD_C1: usize = 5; // the unit / the loop's first number
+const HEAD_C2: usize = 9; // the direction
+const HEAD_W: usize = 12; // ... and the block's right edge
+
+/// The shortest window that can afford the D## VOICE face's three
+/// blank lines (s108). The tight page is fourteen rows from `DTAB_TOP`;
+/// the airy one is seventeen, and it must still leave a line of air
+/// above the hint at `h - 3` — so 5 + 16 + 2 <= h - 3.
+const DUST_VOICE_AIR_H: usize = 26;
+
 fn dtabW(w: usize) usize {
     const pane = w -| DETAIL_X;
     return if (pane >= DTAB_W_WIDE * dustm.TABLES) DTAB_W_WIDE else DTAB_W_NARROW;
@@ -2695,8 +2717,13 @@ fn drawDuskVoice(c: *TextCanvas, st: *const hud.State, p: *const duskm.Patch, w:
             const s = std.fmt.bufPrint(&buf, "{s}{d}", .{
                 @as([]const u8, if (v > 0) "+" else ""), v,
             }) catch "?";
+            // RIGHT-ALIGNED in the cell (s108, m64's ask): sixteen signed
+            // numbers of one, two and three digits left a ragged right
+            // edge down the grid; ending them all on the same column is
+            // what makes the two rows read as a table of eight voices.
+            const t = s[0..@min(s.len, 4)];
             c.putRepeat(dx, yv + 1 + row, 4, ' ', fg, bg);
-            c.putStr(dx, yv + 1 + row, s[0..@min(s.len, 4)], fg, bg);
+            c.putStr(dx + 4 - t.len, yv + 1 + row, t, fg, bg);
         }
     }
 
@@ -3384,23 +3411,24 @@ fn drawDuskHead(
         .per_tick => "/tk",
         .per_row => "/rw",
     };
-    duskHeadCell(c, st, tb, 0, 1, tx + 5, DTAB_TOP, 3, unit, off);
+    duskHeadCell(c, st, tb, 0, 1, tx + HEAD_C1, DTAB_TOP, 3, unit, off);
     const dir: []const u8 = switch (clock.dir) {
         .fwd => "fwd",
         .rev => "rev",
         .pingpong => "png",
         .random => "rnd",
     };
-    duskHeadCell(c, st, tb, 0, 2, tx + 9, DTAB_TOP, 3, dir, off);
+    duskHeadCell(c, st, tb, 0, 2, tx + HEAD_C2, DTAB_TOP, 3, dir, off);
 
-    // line 1: LEN and the loop it walks
+    // line 1: LEN and the loop it walks — on DUST's own grid (s108),
+    // the loop's numbers under the UNIT and flush with `fwd`'s end
     const len = std.fmt.bufPrint(buf[24..40], "L{X:0>2}", .{clock.len}) catch "L??";
     duskHeadCell(c, st, tb, 1, 0, tx, DTAB_TOP + 1, 3, len, off);
     const la = std.fmt.bufPrint(buf[40..48], "{X:0>2}", .{clock.loopA()}) catch "??";
-    duskHeadCell(c, st, tb, 1, 1, tx + 4, DTAB_TOP + 1, 2, la, off);
-    c.putStr(tx + 6, DTAB_TOP + 1, "-", theme.text_dim, theme.bg);
+    duskHeadCell(c, st, tb, 1, 1, tx + HEAD_C1, DTAB_TOP + 1, 2, la, off);
+    c.putStr(tx + HEAD_C1 + 3, DTAB_TOP + 1, "-", theme.text_dim, theme.bg);
     const lb = std.fmt.bufPrint(buf[48..56], "{X:0>2}", .{clock.loopB()}) catch "??";
-    duskHeadCell(c, st, tb, 1, 2, tx + 7, DTAB_TOP + 1, 2, lb, off);
+    duskHeadCell(c, st, tb, 1, 2, tx + HEAD_W - 2, DTAB_TOP + 1, 2, lb, off);
 }
 
 /// One step cell, in its table's own dialect. Past `len` it is the
@@ -3625,6 +3653,16 @@ fn drawDustVoice(c: *TextCanvas, st: *const hud.State, p: *const dustm.Patch, w:
     var buf: [64]u8 = undefined;
     const x = DETAIL_X;
     const row0 = DTAB_TOP;
+    // s108 — THE AIR (m64: *"when we HAVE the vertical space ... add
+    // blank lines after MODE, after PW, and after ON"*). The page is
+    // three blocks — what the PATCH is (name, clock, topology), what
+    // the OSCILLATOR is (the wave and its width, per voice), and what
+    // the NOTE is (envelope, tuning, on/off) — over the chip-wide
+    // GRAIN/FILTER pair. One blank line between them, bought only where
+    // the window can afford it: at the 80x24 floor the page draws
+    // exactly as tight as it did before, because the hint line is the
+    // thing it would otherwise walk into.
+    const air: usize = if (c.h >= DUST_VOICE_AIR_H) 1 else 0;
     const V: [3]usize = .{ x + 8, x + 18, x + 28 }; // the three voice columns
     const grain = p.gate_source == .grain;
     // XIII.e++ — an ENV owns the level: the chip's envelope is out of
@@ -3662,13 +3700,16 @@ fn drawDustVoice(c: *TextCanvas, st: *const hud.State, p: *const dustm.Patch, w:
     c.putStr(x + 48, ty, "ms", theme.text_dim, theme.bg);
 
     // ---- the three-voice grid
+    const vy = ty + 1 + air; // V1 V2 V3
+    const wy = vy + 1; // WAVE, then its eight bits under it
+    const py = wy + 2; // PW — the oscillator block's last row
     for (0..3) |v| {
         const hdr = std.fmt.bufPrint(&buf, "V{d}", .{v + 1}) catch "V?";
-        c.putStr(V[v], row0 + 3, hdr, theme.sid_hdr, theme.bg);
+        c.putStr(V[v], vy, hdr, theme.sid_hdr, theme.bg);
     }
-    c.putStr(x, row0 + 4, "WAVE", theme.chan_hdr, theme.bg);
+    c.putStr(x, wy, "WAVE", theme.chan_hdr, theme.bg);
     for (0..3) |v| {
-        dfield(c, st, p, ([3]dustedit.Field{ .wave1, .wave2, .wave3 })[v], V[v], row0 + 4, 2, &buf, false);
+        dfield(c, st, p, ([3]dustedit.Field{ .wave1, .wave2, .wave3 })[v], V[v], wy, 2, &buf, false);
         // ... and the byte SPELLED OUT under it, set bits bright: sync
         // and ring are bits of this byte (m64's ruling, s86 — one fact,
         // one owner), so this is where they are taught. The gate slot
@@ -3677,7 +3718,7 @@ fn drawDustVoice(c: *TextCanvas, st: *const hud.State, p: *const dustm.Patch, w:
             const set = (p.wave_base[v] >> @intCast(7 - b)) & 1 != 0;
             const gate = b == 7;
             const ch: u8 = if (set and !gate) dustedit.WAVE_BITS[b] else '.';
-            c.put(V[v] + b, row0 + 5, ch, if (set and !gate)
+            c.put(V[v] + b, wy + 1, ch, if (set and !gate)
                 theme.note_col
             else
                 theme.dots, theme.bg);
@@ -3706,8 +3747,10 @@ fn drawDustVoice(c: *TextCanvas, st: *const hud.State, p: *const dustm.Patch, w:
         .{ .atk2, .dec2, .sus2, .rel2 },
         .{ .atk3, .dec3, .sus3, .rel3 },
     };
+    // PW closes the oscillator block; ADSR opens the note's, one line
+    // of air later
     for (rows, 0..) |r, i| {
-        const y = row0 + 6 + i;
+        const y = py + i + if (i == 0) 0 else air;
         c.putStr(x, y, r.label, if (r.dim) theme.text_dim else theme.chan_hdr, theme.bg);
         if (r.f[0] == .atk1) {
             // one cell per NIBBLE, adjacent, so the cursor (and the
@@ -3719,8 +3762,14 @@ fn drawDustVoice(c: *TextCanvas, st: *const hud.State, p: *const dustm.Patch, w:
         }
         for (0..3) |v| dfield(c, st, p, r.f[v], V[v], y, r.wid, &buf, r.dim);
     }
-    c.putStr(x + 33, row0 + 8, "cents", theme.text_dim, theme.bg);
-    c.putStr(x + 33, row0 + 9, "semis", theme.text_dim, theme.bg);
+    // the note block's own rows, named so the trailing units and the
+    // two cells that ride them cannot drift off their line
+    const ady = py + 1 + air; // ADSR
+    const dty = ady + 1; // DETUNE
+    const chy = ady + 2; // CHORD
+    const ony = ady + 3; // ON
+    c.putStr(x + 33, dty, "cents", theme.text_dim, theme.bg);
+    c.putStr(x + 33, chy, "semis", theme.text_dim, theme.bg);
 
     // XIII.e++ — WHO SHAPES THE NOTE, on the ADSR row where the answer
     // belongs (§8j): `chip` is the pair to its left, an ENV owns the
@@ -3728,20 +3777,20 @@ fn drawDustVoice(c: *TextCanvas, st: *const hud.State, p: *const dustm.Patch, w:
     // restart question, one cell away; in chip mode it is the dim one.
     // (The grain gate's release-only nuance moved into the ADSR cursor
     // hint — this row's width now carries cells, not a parenthesis.)
-    c.putStr(x + 33, row0 + 7, "SRC", theme.chan_hdr, theme.bg);
-    dfield(c, st, p, .amp_src, x + 37, row0 + 7, 5, &buf, false);
-    c.putStr(x + 43, row0 + 7, "RETRIG", if (calc) theme.chan_hdr else theme.text_dim, theme.bg);
-    dfield(c, st, p, .amp_trig, x + 50, row0 + 7, 4, &buf, !calc);
+    c.putStr(x + 33, ady, "SRC", theme.chan_hdr, theme.bg);
+    dfield(c, st, p, .amp_src, x + 37, ady, 5, &buf, false);
+    c.putStr(x + 43, ady, "RETRIG", if (calc) theme.chan_hdr else theme.text_dim, theme.bg);
+    dfield(c, st, p, .amp_trig, x + 50, ady, 4, &buf, !calc);
 
     // THE STRUM rides the chord's row: both are how a note ARRIVES, and
     // it applies in every mode - a flam on three detuned saws is free.
-    c.putStr(x + 39, row0 + 9, "STRUM", theme.chan_hdr, theme.bg);
-    dfield(c, st, p, .strum, x + 45, row0 + 9, 3, &buf, false);
-    c.putStr(x + 49, row0 + 9, "ms", theme.text_dim, theme.bg);
+    c.putStr(x + 39, chy, "STRUM", theme.chan_hdr, theme.bg);
+    dfield(c, st, p, .strum, x + 45, chy, 3, &buf, false);
+    c.putStr(x + 49, chy, "ms", theme.text_dim, theme.bg);
 
     // ---- THE GRAIN WINDOW (§4.4), keyed to the GATE SOURCE and not to
     // the mode: rhythmic gating in unison is a thing you may want.
-    const gy = row0 + 11;
+    const gy = ony + 1 + air;
     c.putStr(x, gy, "GRAIN", if (grain) theme.chan_hdr else theme.text_dim, theme.bg);
     c.putStr(x + 8, gy, "RATE", theme.text_dim, theme.bg);
     dfield(c, st, p, .grain_hz, x + 13, gy, 6, &buf, !grain);
@@ -3756,7 +3805,7 @@ fn drawDustVoice(c: *TextCanvas, st: *const hud.State, p: *const dustm.Patch, w:
     dfield(c, st, p, .grain_adsr, x + 45, gy, 4, &buf, !grain);
 
     // ---- the filter the note STARTS from (the table writes over it)
-    const fy = row0 + 12;
+    const fy = gy + 1;
     c.putStr(x, fy, "FILTER", theme.chan_hdr, theme.bg);
     c.putStr(x + 8, fy, "CUT", theme.text_dim, theme.bg);
     dfield(c, st, p, .cutoff, x + 12, fy, 3, &buf, dustFilterWritten(p, .cutoff));
@@ -4631,28 +4680,33 @@ fn drawDustHead(
         .per_tick => "/tk",
         .per_row => "/rw",
     };
-    dustHeadCell(c, st, tb, 0, 1, tx + 5, DTAB_TOP, 3, unit, off);
+    dustHeadCell(c, st, tb, 0, 1, tx + HEAD_C1, DTAB_TOP, 3, unit, off);
     const dir: []const u8 = switch (clock.dir) {
         .fwd => "fwd",
         .rev => "rev",
         .pingpong => "png",
         .random => "rnd",
     };
-    dustHeadCell(c, st, tb, 0, 2, tx + 9, DTAB_TOP, 3, dir, off);
+    dustHeadCell(c, st, tb, 0, 2, tx + HEAD_C2, DTAB_TOP, 3, dir, off);
 
-    // line 1: LEN and the loop it walks
+    // line 1: LEN and the loop it walks — the loop's two numbers sit
+    // under the UNIT and end where `fwd` ends (s108: the header is a
+    // GRID, so its three lines share a left and a right edge)
     const len = std.fmt.bufPrint(buf[24..40], "L{X:0>2}", .{clock.len}) catch "L??";
     dustHeadCell(c, st, tb, 1, 0, tx, DTAB_TOP + 1, 3, len, off);
     const la = std.fmt.bufPrint(buf[40..48], "{X:0>2}", .{clock.loopA()}) catch "??";
-    dustHeadCell(c, st, tb, 1, 1, tx + 4, DTAB_TOP + 1, 2, la, off);
-    c.putStr(tx + 6, DTAB_TOP + 1, "-", theme.text_dim, theme.bg);
+    dustHeadCell(c, st, tb, 1, 1, tx + HEAD_C1, DTAB_TOP + 1, 2, la, off);
+    c.putStr(tx + HEAD_C1 + 3, DTAB_TOP + 1, "-", theme.text_dim, theme.bg);
     const lb = std.fmt.bufPrint(buf[48..56], "{X:0>2}", .{clock.loopB()}) catch "??";
-    dustHeadCell(c, st, tb, 1, 2, tx + 7, DTAB_TOP + 1, 2, lb, off);
+    dustHeadCell(c, st, tb, 1, 2, tx + HEAD_W - 2, DTAB_TOP + 1, 2, lb, off);
 
-    // line 2: the three per-voice read offsets
+    // line 2: the three per-voice read offsets, NAMED (s108 — a bare
+    // `00 00 00` row says nothing about what it counts) and evenly
+    // spread so the last one lands on the line's right edge too
+    c.putStr(tx, DTAB_TOP + 2, "OFS", theme.text_dim, theme.bg);
     for (0..3) |v| {
         const ph = std.fmt.bufPrint(buf[56 + v * 8 ..][0..8], "{X:0>2}", .{clock.phase[v]}) catch "??";
-        dustHeadCell(c, st, tb, 2, @intCast(v), tx + v * 4, DTAB_TOP + 2, 2, ph, off or clock.phase[v] == 0);
+        dustHeadCell(c, st, tb, 2, @intCast(v), tx + 4 + v * 3, DTAB_TOP + 2, 2, ph, off or clock.phase[v] == 0);
     }
 }
 

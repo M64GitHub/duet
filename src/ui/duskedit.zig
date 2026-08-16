@@ -2052,8 +2052,8 @@ fn describeHead(p: *const Patch, ed: *const Editor, buf: []u8) []const u8 {
         .rate => std.fmt.bufPrint(buf, "THE CLOCK: {s} - this table's own speed, per sounding note", .{
             rateText(c, buf[64..]),
         }) catch "this table's own clock",
-        .unit => "what the rate NUMBER means: Hz (free-running), ticks per step, or rows per step",
-        .dir => "which way the scan walks: forward, reverse, ping-pong, or random inside the loop",
+        .unit => "Hz free-running  /tk ticks/step  /rw rows/step",
+        .dir => "fwd forward  rev reverse  png ping-pong  rnd random",
         .len => std.fmt.bufPrint(buf, "how many steps this table has ({d}) - 0 disables it entirely", .{
             c.len,
         }) catch "the table's length",
@@ -2069,7 +2069,7 @@ fn describeStep(p: *const Patch, ed: *const Editor, buf: []u8) []const u8 {
     switch (ed.tab) {
         .morph => {
             const s = p.morph_steps[ed.row];
-            if (ed.col == 0) return "hold, set the morph, or add to it every step (a sweep)";
+            if (ed.col == 0) return "- hold  = set the morph  + add every step (a sweep)";
             return switch (s.mode) {
                 .hold => "a HOLD: the morph stays where the table left it (the knob seeded it at note-on)",
                 .absolute => std.fmt.bufPrint(buf, "set the morph to {d}%% of the frame axis", .{s.value}) catch "a position",
@@ -2078,7 +2078,7 @@ fn describeStep(p: *const Patch, ed: *const Editor, buf: []u8) []const u8 {
         },
         .pitch => {
             const s = p.pitch_steps[ed.row];
-            if (ed.col == 0) return "how this step reads: semitones, an absolute note, cents, or a glide to";
+            if (ed.col == 0) return "+ semitones  = absolute note  ~ cents  > glide to";
             return switch (s.mode) {
                 .rel_semitone => std.fmt.bufPrint(buf, "{d} semitones off the played note", .{s.value}) catch "semitones",
                 .abs_note => std.fmt.bufPrint(buf, "play IT note {d} instead of the one in the pattern", .{s.value}) catch "an absolute note",
