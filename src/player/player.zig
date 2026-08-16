@@ -827,7 +827,27 @@ pub const Player = struct {
         const fx = self.fx;
         const auto = self.auto;
         const visited = self.visited;
+        // THE IT SIDE'S GLANCE SURVIVES A REWIND (m64's s109 report).
+        // `glance_mute` is where the SOLO set and the IT-SUM strip mute
+        // land for PCM channels — and it is the ONLY one of the four
+        // mute masks that lives on the Player, so it was the only one
+        // this wholesale re-init could lose. The SID gate mask is the
+        // engine's, DUST's and DUSK's are their racks', and none of
+        // those are rebuilt here; that is exactly why m64 saw the IT
+        // half misbehave while the synth halves were fine.
+        //
+        // What it looked like: solo a channel, STOP, F6 — and the grid
+        // still drew the others dimmed (the UI reads its own mirror,
+        // `st.mix_solo_chans`) while every one of them played. The
+        // SAVED mutes never showed it, because they ride the module's
+        // `chan_pan` bit 7 and `loadChannelSetup` re-reads them.
+        const glance = self.glance_mute.load(.monotonic);
         self.* = Player.init(mod, rate);
+        // ... before anything reads it: `init` already ran
+        // loadChannelSetup with a zero glance, so put the mask back and
+        // derive `ch.muted` again from BOTH halves.
+        self.glance_mute.store(glance, .monotonic);
+        self.loadChannelSetup();
         self.loop_song = loop_song;
         // a fresh transport is a fresh walk: the map restarts with it
         self.visited = visited;
@@ -4715,6 +4735,66 @@ test "song screen: order_request starts there (+++ skipped), chan setup is live"
     try std.testing.expectEqual(@as(i32, 17), p.channels[0].chan_vol);
     try std.testing.expectEqual(@as(i32, 32), p.channels[0].pan); // surround centres
     try std.testing.expect(p.channels[0].muted);
+}
+
+// m64's s109 report, reproduced from his own recipe: mute a channel,
+// unmute it, SOLO another, then STOP and F6 — and the soloed channel
+// played WITH the ones the grid was drawing dimmed.
+//
+// `restart` re-inits the whole Player and hand-restores what must
+// survive; `glance_mute` was not on that list, so every rewind zeroed
+// the IT side's SOLO while the UI kept its own mirror of it. It is the
+// only one of the four mute masks that lives on the Player — the SID
+// gate mask is the engine's and DUST's/DUSK's are their racks' — which
+// is why the synth halves never showed this and the IT half did.
+test "a rewind keeps the IT side's SOLO glance (m64's s109 report)" {
+    const gpa = std.testing.allocator;
+    const m = try itf.Module.createSeeded(gpa, "t");
+    defer m.deinit();
+
+    const p = try gpa.create(Player);
+    defer gpa.destroy(p);
+    p.* = Player.init(m, 48000);
+
+    // SOLO channel 2: every other PCM channel gets a glance bit, which
+    // is exactly what publishMixMasks composes for a channel solo.
+    var glance: u64 = 0;
+    for (0..itf.MAX_CHANNELS) |i| {
+        if (i != 2) glance |= @as(u64, 1) << @intCast(i);
+    }
+    p.glance_mute.store(glance, .monotonic);
+    _ = p.chan_setup_gen.fetchAdd(1, .release);
+    var out: [960]f32 = @splat(0);
+    p.playing.store(true, .release);
+    p.render(out[0..]);
+    try std.testing.expect(!p.channels[2].muted); // the soloed one plays
+    try std.testing.expect(p.channels[0].muted); // ... and no other does
+    try std.testing.expect(p.channels[3].muted);
+
+    // STOP, then F6: the transport rewinds. The solo must still be here
+    // — before the fix, all four channels came back audible while the
+    // grid went on drawing three of them dimmed.
+    p.playing.store(false, .release);
+    p.restart();
+    try std.testing.expectEqual(glance, p.glance_mute.load(.monotonic));
+    try std.testing.expect(!p.channels[2].muted);
+    try std.testing.expect(p.channels[0].muted);
+    try std.testing.expect(p.channels[3].muted);
+
+    // ... and it is still live afterwards: rendering does not undo it
+    p.playing.store(true, .release);
+    p.render(out[0..]);
+    try std.testing.expect(p.channels[0].muted);
+    try std.testing.expect(!p.channels[2].muted);
+
+    // a SAVED mute composes with it rather than replacing it (the two
+    // halves of `ch.muted`), and survives the same rewind
+    m.chan_pan[2] |= 128;
+    _ = p.chan_setup_gen.fetchAdd(1, .release);
+    p.render(out[0..]);
+    try std.testing.expect(p.channels[2].muted); // soloed BUT muted
+    p.restart();
+    try std.testing.expect(p.channels[2].muted);
 }
 
 test "M8 oracle: tick-locked SWM transport == absolute 50 Hz lane (fspeed 1)" {
