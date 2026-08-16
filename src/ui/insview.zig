@@ -885,18 +885,25 @@ fn drawItDetail(c: *TextCanvas, st: *const hud.State, idx: usize) void {
     drawItStrip(c, st, inst);
 
     // ---- the name row below it: the name IS a field ------------------
+    // ... and it says so since s108 (m64: *"the pink name field: we
+    // should give it the label NAME"*) — every other value on every
+    // pane wears its label, and the one field you type prose into was
+    // the one you had to recognise by its colour.
+    c.putStr(x, 4, "NAME", theme.text_dim, theme.bg);
     ifield(c, st, .name, inst, &buf);
     // in sample mode the tag says PARKED: the editor still edits and
     // the writer still saves, but no pattern reaches an I## until the
     // cockpit's SOUNDS switch says INSTRUMENTS (I.2d)
     if (m.flags.instruments)
-        c.putStr(x + 27, 4, "IMPULSE INSTRUMENT", theme.text_dim, theme.bg)
+        c.putStr(x + ITI_KIND_DX, 4, "IMPULSE INSTRUMENT", theme.text_dim, theme.bg)
     else
-        c.putStr(x + 27, 4, "PARKED (sample mode)", theme.pink_dim, theme.bg);
-    if (inst.filename.len > 0 and x + 40 + inst.filename.len < w) {
-        c.putStr(w - inst.filename.len - 1, 4, inst.filename, theme.text_dim, theme.bg);
-        if (st.dirty) c.put(w - inst.filename.len - 2, 4, '*', theme.accent_pink, theme.bg);
-    }
+        c.putStr(x + ITI_KIND_DX, 4, "PARKED (sample mode)", theme.pink_dim, theme.bg);
+    drawSlotSource(c, 4, slotSrcX(
+        &screens.SLOT_BTNS_PLAIN,
+        ITI_BTN_DX,
+        w,
+        srcTail(inst.filename, st.dirty),
+    ), inst.filename, st.dirty);
 
     switch (st.iti_ed.sub) {
         .general => drawItGeneral(c, st, inst, &buf),
@@ -967,6 +974,16 @@ fn drawItStrip(c: *TextCanvas, st: *const hud.State, inst: *const itf.Instrument
 /// title is at a different y in each of the three.
 const BtnRect = struct { dx: usize, y: usize, w: usize };
 
+/// s108 — DO THE BUTTONS KEEP THE TITLE ROW? `tail` is what the row's
+/// RIGHT EDGE has asked for (the source name, `srcTail`), and the
+/// buttons yield to it: they have a free row of their own to drop to,
+/// the name has nowhere else to go. m64's own call, from the screenshot
+/// where the two collided — the name was drawn first and the buttons
+/// painted straight over it (`[SAVE]A[EDIT]for Me, a Toot to You.wav`).
+fn slotBtnsFit(btns: []const screens.SlotBtn, anchor: usize, w: usize, tail: usize) bool {
+    return anchor + screens.slotBtnWidth(btns) + tail <= w -| DETAIL_X;
+}
+
 fn slotBtnRect(
     btns: []const screens.SlotBtn,
     i: usize,
@@ -974,8 +991,9 @@ fn slotBtnRect(
     title_y: usize,
     wrap_y: usize, // the free row below it
     w: usize,
+    tail: usize, // what the source name wants on the same row
 ) BtnRect {
-    const fits = anchor + screens.slotBtnWidth(btns) <= w -| DETAIL_X;
+    const fits = slotBtnsFit(btns, anchor, w, tail);
     var dx: usize = if (fits) anchor else 0;
     for (btns[0..@min(i, btns.len)]) |b| dx += b.width();
     return .{
@@ -983,6 +1001,56 @@ fn slotBtnRect(
         .y = if (fits) title_y else wrap_y,
         .w = btns[@min(i, btns.len - 1)].label().len + 2,
     };
+}
+
+/// How many columns the SOURCE NAME asks of the title row: itself, the
+/// dirty star's column in front of it, one column of air off whatever
+/// sits to its left, and the page's own right margin (which every row
+/// keeps). Those three spare columns are what make the promise exact —
+/// a row the buttons KEEP is a row the name is drawn WHOLE on, never a
+/// name one letter short of fitting and ellipsized anyway. THE STAR'S
+/// COLUMN IS KEPT WHETHER OR NOT IT IS LIT: it appears the moment you
+/// type, and a row that reflowed under your hands as it lit would be a
+/// worse bargain than the column it saves. Zero when the slot came from
+/// nowhere: a pane with no file to name pushes no button anywhere.
+fn srcTail(src: []const u8, _: bool) usize {
+    if (src.len == 0) return 0;
+    return src.len + 3;
+}
+
+/// The first column the source name may use: past the buttons when they
+/// kept the title row, or where they would have started when they gave
+/// it up. One arithmetic for both, so the two can never disagree again.
+fn slotSrcX(btns: []const screens.SlotBtn, anchor: usize, w: usize, tail: usize) usize {
+    return DETAIL_X + anchor +
+        if (slotBtnsFit(btns, anchor, w, tail)) screens.slotBtnWidth(btns) else 0;
+}
+
+/// THE SOURCE NAME on a detail pane's title row — the file this slot
+/// came from, right-aligned at the page's edge, dim, with the session's
+/// dirty star in front of it. It takes the room `left` leaves and
+/// ELLIPSIZES into it: a long name on a narrow window reads
+/// `A Blow for Me, a…` rather than overwriting the row, and a name that
+/// cannot show four letters is not drawn at all (a stub of a filename
+/// teaches nothing, and the LOAD dialog names the file in full).
+fn drawSlotSource(c: *TextCanvas, y: usize, left: usize, src: []const u8, dirty: bool) void {
+    if (src.len == 0) return;
+    const right = c.w -| 1; // one past the last column the name may use
+    const star: usize = 1; // the mark's column, kept lit or not
+    // one column of air off whatever is to the left — the same column
+    // `srcTail` reserved, so the fit test and the drawing agree
+    const avail = (right -| left) -| 1;
+    if (avail < star + 4) return;
+    var n = @min(src.len, avail - star);
+    const cut = n < src.len;
+    if (cut) {
+        n -= 1; // ... the ellipsis takes the last column
+        while (n > 0 and src[n] & 0xC0 == 0x80) n -= 1; // never mid-codepoint
+    }
+    const x = right - (star + n + @intFromBool(cut));
+    if (dirty) c.put(x, y, '*', theme.accent_pink, theme.bg);
+    c.putStr(x + star, y, src[0..n], theme.text_dim, theme.bg);
+    if (cut) c.put(x + star + n, y, 0x2026, theme.text_dim, theme.bg); // …
 }
 
 /// Which button in the pane's list a field is (null = not one).
@@ -1011,9 +1079,17 @@ fn drawSlotBtn(c: *TextCanvas, r: BtnRect, b: screens.SlotBtn, active: bool) voi
 /// THE COLUMN GRID (s40): two label columns (0 and 22), two value
 /// columns (11 and 34) — every row lands its first value on the same
 /// anchor, which is the whole difference between a card and a scatter.
+/// THE TITLE ROW'S OWN COLUMNS (s108). The NAME label opens the row, so
+/// the field and everything past it sit `LABEL_DX` over — one constant
+/// per landmark, because the buttons, the kind tag and the source name
+/// all have to move together or they land on each other.
+const LABEL_DX: usize = 6; // "NAME" + two columns of air
+const ITI_KIND_DX: usize = LABEL_DX + 27;
+const ITI_BTN_DX: usize = ITI_KIND_DX + 20; // past "PARKED (sample mode)"
+
 fn itiRectOf(f: insedit.Field) Rect {
     return switch (f) {
-        .name => .{ .dx = 0, .row = 0, .w = 25 },
+        .name => .{ .dx = LABEL_DX, .row = 0, .w = 25 },
         .b_clear, .b_clear_notes => .{ .dx = 0, .row = 0, .w = 0 }, // drawn by drawSlotBtn
 
         .nna => .{ .dx = 11, .row = 1, .w = 8 },
@@ -1090,8 +1166,12 @@ fn ifield(
     // has no y for that, so they draw before the rect table is asked
     if (btnIdx(insedit.SLOT_BTN_FIELDS[0..], f)) |bi| {
         const BTNS: []const screens.SlotBtn = &screens.SLOT_BTNS_PLAIN;
-        // past "IMPULSE INSTRUMENT" (dx 27, 18 wide); the free row is 5
-        return drawSlotBtn(c, slotBtnRect(BTNS, bi, 47, 4, 5, c.w), BTNS[bi], st.ins_focus == .editor and
+        // past "PARKED (sample mode)", the longer of the two kind tags;
+        // the free row is 5
+        return drawSlotBtn(c, slotBtnRect(BTNS, bi, ITI_BTN_DX, 4, 5, c.w, srcTail(
+            inst.filename,
+            st.dirty,
+        )), BTNS[bi], st.ins_focus == .editor and
             !st.iti_ed.on_strip and st.iti_ed.sub == .general and
             insedit.slotOf(st.iti_ed.cur.idx).f == f);
     }
@@ -1578,13 +1658,16 @@ fn drawSmpDetail(c: *TextCanvas, st: *const hud.State, idx: usize) void {
     const h = c.h;
     const focused = st.ins_focus == .editor;
 
-    // ---- title row: the name IS a field ------------------------------
+    // ---- title row: the name IS a field, and says so (s108) ----------
+    c.putStr(x, 3, "NAME", theme.text_dim, theme.bg);
     sfield(c, st, .name, smp, &buf);
-    c.putStr(x + 27, 3, "PCM SAMPLE", theme.text_dim, theme.bg);
-    if (smp.filename.len > 0 and x + 40 + smp.filename.len < w) {
-        c.putStr(w - smp.filename.len - 1, 3, smp.filename, theme.text_dim, theme.bg);
-        if (st.dirty) c.put(w - smp.filename.len - 2, 3, '*', theme.accent_pink, theme.bg);
-    }
+    c.putStr(x + SMP_KIND_DX, 3, "PCM SAMPLE", theme.text_dim, theme.bg);
+    drawSlotSource(c, 3, slotSrcX(
+        &screens.SLOT_BTNS_SMP,
+        SMP_BTN_DX,
+        w,
+        srcTail(smp.filename, st.dirty),
+    ), smp.filename, st.dirty);
     const len = smpedit.frames(smp);
     line(c, x, 4, &buf, "{d} frames  {d:.3}s  {s}-BIT {s}{s}", .{
         len,
@@ -1706,9 +1789,12 @@ fn markColor(focused: bool, loop: bool) Rgb {
 
 /// Where a sample field draws, relative to the detail pane's left edge.
 /// One table drives the pixels and the cursor, as on the SID side.
+const SMP_KIND_DX: usize = LABEL_DX + 27; // past the 25-wide name field
+const SMP_BTN_DX: usize = SMP_KIND_DX + 12; // ... and past "PCM SAMPLE"
+
 fn smpRectOf(f: smpedit.Field) Rect {
     return switch (f) {
-        .name => .{ .dx = 0, .row = 0, .w = 25 },
+        .name => .{ .dx = LABEL_DX, .row = 0, .w = 25 },
         .b_clear, .b_clear_notes, .b_load, .b_save, .b_edit => .{ .dx = 0, .row = 0, .w = 0 },
 
         .c5speed => .{ .dx = 3, .row = 1, .w = 6 },
@@ -1745,8 +1831,11 @@ fn sfield(
         // the sample pane's OWN set (M40's [EDIT] rides here; the SWI
         // pane keeps drawing SLOT_BTNS_FILE — never grow the shared one)
         const BTNS: []const screens.SlotBtn = &screens.SLOT_BTNS_SMP;
-        // past "PCM SAMPLE" (dx 27, 10 wide); the free row is 5
-        return drawSlotBtn(c, slotBtnRect(BTNS, bi, 39, 3, 5, c.w), BTNS[bi], st.ins_focus == .editor and
+        // past "PCM SAMPLE"; the free row is 5 (the waveform starts at 6)
+        return drawSlotBtn(c, slotBtnRect(BTNS, bi, SMP_BTN_DX, 3, 5, c.w, srcTail(
+            smp.filename,
+            st.dirty,
+        )), BTNS[bi], st.ins_focus == .editor and
             smpedit.slotOf(st.smp_ed.cur.idx).f == f);
     }
     const r = smpRectOf(f);
@@ -2151,6 +2240,29 @@ fn dtabW(w: usize) usize {
     return if (pane >= DTAB_W_WIDE * dustm.TABLES) DTAB_W_WIDE else DTAB_W_NARROW;
 }
 
+/// XIII/XIV — THE SYNTH BANNER (s108, m64's ask: *"can we write DUST or
+/// DUSK on their instrument detail page in pink ... so it is very clear
+/// what this page shows"*). The two banks wear the same furniture, the
+/// same four faces and the same grids: the word left of the face strip
+/// is the one thing on the pane that says WHICH SYNTH you are dialling.
+/// Pink, because that is this UI's colour for "you are here".
+/// ... and it is THE FIRST THING TO GO when the row runs out: the slot
+/// chip beside it is a CONTROL and a cursor stop (`Zone.syn`), and a
+/// stop you can reach but not see is the defect s92 fixed. At the
+/// 80-column floor the strip row is exactly the pre-s108 one.
+const BANNER_DX: usize = 6; // "DUST" + two columns of air
+const STRIP_W: usize = 32; // VOICE TABLES MOD MACRO + its padding
+
+/// How far the face strip is pushed over on THIS width: the banner's
+/// columns when the chip still fits after them, else none at all.
+fn synthBannerDx(x: usize, chip: usize, w: usize) usize {
+    return if (x + BANNER_DX + STRIP_W + chip + 1 < w) BANNER_DX else 0;
+}
+
+fn drawSynthBanner(c: *TextCanvas, x: usize, name: []const u8) void {
+    c.putStr(x, DUST_STRIP_Y, name, theme.accent_pink, theme.bg);
+}
+
 fn dustFaceStrip(c: *TextCanvas, st: *const hud.State, x: usize) void {
     const ed = &st.dust_ed;
     const on = st.ins_focus == .editor and ed.zone == .strip;
@@ -2178,7 +2290,6 @@ fn drawDustDetail(c: *TextCanvas, st: *const hud.State, di: usize, w: usize) voi
         &dustm.defaultPatch();
     const ed = &st.dust_ed;
 
-    dustFaceStrip(c, st, x);
     // THE SLOT SELECTOR (§6.1) wears the SUBTUNE PICKER's look (s92,
     // m64's ask): the pane's patch on its left, the armed slot the
     // editor looks through inside the chip. SHIFT+LEFT/RIGHT pick it
@@ -2193,14 +2304,21 @@ fn drawDustDetail(c: *TextCanvas, st: *const hud.State, di: usize, w: usize) voi
     }) catch "?";
     const tag = std.fmt.bufPrint(&buf, "D{X:0>2}", .{di + 1}) catch "";
     const chip_w = pick.len + 4;
-    const total = tag.len + 2 + 4 + chip_w; // "D01  SYN ◀ n/N ▶"
-    const strip_end = x + 32; // VOICE TABLES MOD MACRO + its padding
+    const total = tag.len + 2 + 5 + chip_w; // "D01  SLOT ◀ n/N ▶"
+    // ... and the BANNER only when the chip still has its seat after it
+    const banner = synthBannerDx(x, total, w);
+    if (banner > 0) drawSynthBanner(c, x, "DUST");
+    dustFaceStrip(c, st, x + banner);
+    const strip_end = x + banner + STRIP_W;
     if (strip_end + total + 1 < w) {
         var cx = w - total - 1;
         c.putStr(cx, DUST_STRIP_Y, tag, theme.text_dim, theme.bg);
         cx += tag.len + 2;
-        c.putStr(cx, DUST_STRIP_Y, "SYN", theme.chan_hdr, theme.bg);
-        cx += 4;
+        // SLOT, not the synth's name (s108): the banner on the left
+        // already says which synth this is, and what these arrows pick
+        // is WHICH ARMED INSTANCE the pane looks through
+        c.putStr(cx, DUST_STRIP_Y, "SLOT", theme.chan_hdr, theme.bg);
+        cx += 5;
         // a cursor STOP of its own (s92): one RIGHT past the last face
         // — lit exactly like the subtune picker's chip when stood on
         const on_chip = st.ins_focus == .editor and ed.zone == .syn;
@@ -2261,10 +2379,22 @@ fn drawDuskDetail(c: *TextCanvas, st: *const hud.State, ki: usize, w: usize) voi
         &duskm.defaultPatch();
     const ed = &st.dusk_ed;
 
-    // the face strip (VOICE · TABLES · MOD · MACRO)
+    // THE SLOT SELECTOR — the subtune picker's chip, DUSK's own
+    var pb: [8]u8 = undefined;
+    const pick = std.fmt.bufPrint(&pb, "{d}/{d}", .{
+        @as(usize, st.dusk_slot) + 1, st.rig.dusk.len,
+    }) catch "?";
+    const tag = std.fmt.bufPrint(&buf, "K{X:0>2}", .{ki + 1}) catch "";
+    const chip_w = pick.len + 4;
+    const total = tag.len + 2 + 5 + chip_w; // "K01  SLOT ◀ n/N ▶"
+
+    // the banner (when the chip keeps its seat after it), then the face
+    // strip (VOICE · TABLES · MOD · MACRO)
+    const banner = synthBannerDx(x, total, w);
+    if (banner > 0) drawSynthBanner(c, x, "DUSK");
     {
         const on = st.ins_focus == .editor and ed.zone == .strip;
-        var dx = x;
+        var dx = x + banner;
         for (std.enums.values(duskedit.Face)) |f| {
             const here = f == ed.face;
             const fg = if (here and on)
@@ -2277,20 +2407,12 @@ fn drawDuskDetail(c: *TextCanvas, st: *const hud.State, ki: usize, w: usize) voi
             dx += lbl.len + 3;
         }
     }
-    // THE SLOT SELECTOR — the subtune picker's chip, DUSK's own
-    var pb: [8]u8 = undefined;
-    const pick = std.fmt.bufPrint(&pb, "{d}/{d}", .{
-        @as(usize, st.dusk_slot) + 1, st.rig.dusk.len,
-    }) catch "?";
-    const tag = std.fmt.bufPrint(&buf, "K{X:0>2}", .{ki + 1}) catch "";
-    const chip_w = pick.len + 4;
-    const total = tag.len + 2 + 5 + chip_w; // "K01  DUSK ◀ n/N ▶"
-    const strip_end = x + 32;
+    const strip_end = x + banner + STRIP_W;
     if (strip_end + total + 1 < w) {
         var cx = w - total - 1;
         c.putStr(cx, DUST_STRIP_Y, tag, theme.text_dim, theme.bg);
         cx += tag.len + 2;
-        c.putStr(cx, DUST_STRIP_Y, "DUSK", theme.chan_hdr, theme.bg);
+        c.putStr(cx, DUST_STRIP_Y, "SLOT", theme.chan_hdr, theme.bg); // s108
         cx += 5;
         const on_chip = st.ins_focus == .editor and ed.zone == .syn;
         const sfg = if (on_chip)
@@ -4685,9 +4807,13 @@ const Rect = struct { dx: usize, row: usize, w: usize };
 // ADSR and HARD-RST print as ADJACENT hex nibbles (the pattern grid's
 // own idiom — the cursor is the colour, the byte reads as a byte), and
 // the vibrato row is the same: amp/rate ARE one byte's nibbles.
+const SWI_KIND_DX: usize = LABEL_DX + 10; // past the 8-wide SW name
+const SWI_GAUGE_DX: usize = SWI_KIND_DX + 12; // ... and "SID-WIZARD"
+const SWI_BTN_DX: usize = SWI_GAUGE_DX + 13; // ... and "SIZE nnn/120"
+
 fn rectOf(f: swiedit.HField) Rect {
     return switch (f) {
-        .name => .{ .dx = 0, .row = 0, .w = 8 },
+        .name => .{ .dx = LABEL_DX, .row = 0, .w = 8 },
         .clear, .clear_notes, .load, .save => .{ .dx = 0, .row = 0, .w = 0 },
 
         .ad_a => .{ .dx = 6, .row = 1, .w = 1 },
@@ -4763,17 +4889,20 @@ fn drawSwiDetail(
     const cur: ?swiedit.Cursor = if (focused) ed.cur else null;
 
     // ---- title row: the name IS a field, plus the size gauge --------
-    hfield(c, st, .name, inst, &buf);
-    c.putStr(x + 10, 3, "SID-WIZARD", theme.text_dim, theme.bg);
+    c.putStr(x, 3, "NAME", theme.text_dim, theme.bg); // s108: it says so now
+    hfield(c, st, .name, inst, &buf, src);
+    c.putStr(x + SWI_KIND_DX, 3, "SID-WIZARD", theme.text_dim, theme.bg);
     const gauge = std.fmt.bufPrint(&buf, "SIZE {d}/{d}", .{
         @as(usize, inst.size) + 1, swiedit.MAX_BODY,
     }) catch "";
     const tight = @as(usize, inst.size) + 4 > swiedit.MAX_INST_SIZE;
-    c.putStr(x + 22, 3, gauge, if (tight) theme.accent_hot else theme.text_dim, theme.bg);
-    if (src.len > 0 and x + 34 + src.len < w) {
-        c.putStr(w - src.len - 1, 3, src, theme.text_dim, theme.bg);
-        if (st.swiSelDirty()) c.put(w - src.len - 2, 3, '*', theme.accent_pink, theme.bg);
-    }
+    c.putStr(x + SWI_GAUGE_DX, 3, gauge, if (tight) theme.accent_hot else theme.text_dim, theme.bg);
+    drawSlotSource(c, 3, slotSrcX(
+        &screens.SLOT_BTNS_FILE,
+        SWI_BTN_DX,
+        w,
+        srcTail(src, st.swiSelDirty()),
+    ), src, st.swiSelDirty());
 
     // ---- the parameter grid: four anchors, every row (see rectOf) ---
     c.putStr(x, rowY(1), "ADSR", theme.chan_hdr, theme.bg);
@@ -4791,7 +4920,7 @@ fn drawSwiDetail(
     c.putStr(x + 32, rowY(4), "pw", theme.text_dim, theme.bg);
     c.putStr(x + 38, rowY(4), "flt", theme.text_dim, theme.bg);
     inline for (comptime std.enums.values(swiedit.HField)) |f| {
-        if (f != .name) hfield(c, st, f, inst, &buf);
+        if (f != .name) hfield(c, st, f, inst, &buf, src);
     }
     // the divider the sample editor's pane already wears: parameters
     // above, the programs below
@@ -4999,12 +5128,17 @@ fn hfield(
     f: swiedit.HField,
     inst: *const swinst.SwInstrument,
     buf: []u8,
+    src: []const u8, // the file this S##/W## came from — the buttons
+    //                  yield the title row to it (s108)
 ) void {
     if (btnIdx(swiedit.SLOT_BTN_FIELDS[0..], f)) |bi| {
         const BTNS: []const screens.SlotBtn = &screens.SLOT_BTNS_FILE;
         // where s39's lone [SAVE] sat, past the SIZE gauge; the free
         // row is 4 (rowY skips it — row 1 lands at 5)
-        return drawSlotBtn(c, slotBtnRect(BTNS, bi, 35, 3, 4, c.w), BTNS[bi], st.ins_focus == .editor and
+        return drawSlotBtn(c, slotBtnRect(BTNS, bi, SWI_BTN_DX, 3, 4, c.w, srcTail(
+            src,
+            st.swiSelDirty(),
+        )), BTNS[bi], st.ins_focus == .editor and
             st.swi_ed.cur.pane == .header and
             swiedit.slotOf(st.swi_ed.cur.idx).f == f);
     }
@@ -5154,4 +5288,159 @@ fn line(
 ) void {
     const s = std.fmt.bufPrint(buf, fmt, args) catch return;
     c.putStr(x, y, s, theme.text, theme.bg);
+}
+
+// ---------------------------------------------------------------- tests
+//
+// The detail panes themselves need a whole session to draw, so what is
+// tested here is the one piece of arithmetic three of them share: THE
+// TITLE ROW'S RIGHT EDGE. It is where s108's bug lived, and the bug was
+// invisible to every reducer test because both halves were correct on
+// their own — they simply did not know about each other.
+
+const tst = std.testing;
+
+/// The row as text — what the eye would read. An untouched cell reads
+/// as the blank it looks like; anything past ASCII (the ellipsis) as a
+/// dot, because that is the one glyph these rows can carry.
+fn rowText(c: *const TextCanvas, y: usize, out: []u8) []const u8 {
+    const n = @min(c.w, out.len);
+    for (out[0..n], 0..) |*o, x| {
+        const ch = c.cells[y * c.w + x].ch;
+        o.* = if (ch == 0) ' ' else if (ch > 127) '.' else @intCast(ch);
+    }
+    return out[0..n];
+}
+
+test "the title row: the buttons yield to the source name, never overlap it" {
+    // m64's screenshot, s108: "[SAVE]A[EDIT]for Me, a Toot to You.wav" —
+    // the name drew at full length and the button block painted over it.
+    // The two are seated by ONE rule now, so sweep every width they
+    // could ever share and prove the seam holds at all of them.
+    const btns: []const screens.SlotBtn = &screens.SLOT_BTNS_SMP;
+    const name = "A Blow for Me, a Toot to You.wav";
+    var seen_row = false; // the wide case really is exercised ...
+    var seen_wrap = false; // ... and so is the narrow one
+    // from the 80-column floor the tracker supports up to a wall of a
+    // window: the block's own row is only wide enough at 80 because the
+    // pane's left margin is where it wraps to
+    var w: usize = 80;
+    while (w <= 200) : (w += 1) {
+        var c = try TextCanvas.init(tst.allocator, w, 8);
+        defer c.deinit();
+        const tail = srcTail(name, true);
+        for (btns, 0..) |b, i|
+            drawSlotBtn(&c, slotBtnRect(btns, i, SMP_BTN_DX, 3, 5, w, tail), b, false);
+        drawSlotSource(&c, 3, slotSrcX(btns, SMP_BTN_DX, w, tail), name, true);
+
+        var rbuf: [256]u8 = undefined;
+        const row = rowText(&c, 3, &rbuf);
+        const wrapped = slotBtnRect(btns, 0, SMP_BTN_DX, 3, 5, w, tail).y != 3;
+        if (wrapped) seen_wrap = true else seen_row = true;
+        // THE PROMISE: a row the buttons KEPT is a row the name is
+        // drawn WHOLE on. `srcTail` and `drawSlotSource` count the same
+        // columns, so "it fits" and "you can read it" are one fact.
+        if (!wrapped) try tst.expect(std.mem.indexOf(u8, row, name) != null);
+        // THE BUTTONS ARE WHOLE wherever they landed: the name never
+        // reached them (this is the assertion the bug fails)
+        const by: usize = if (wrapped) 5 else 3;
+        var bbuf: [256]u8 = undefined;
+        const brow = rowText(&c, by, &bbuf);
+        try tst.expect(std.mem.indexOf(u8, brow, "[CLEAR]") != null);
+        try tst.expect(std.mem.indexOf(u8, brow, "[EDIT]") != null);
+        // ... and THE NAME IS WHOLE OR ELLIPSIZED, never cut silently
+        const star = std.mem.indexOfScalar(u8, row, '*');
+        if (std.mem.indexOf(u8, row, name)) |at| {
+            // the full name, right-aligned one column off the page's edge
+            try tst.expectEqual(w - 1 - name.len, at);
+        } else if (star != null) {
+            // a cut name ALWAYS wears the mark (the '.' is the ellipsis,
+            // which rowText cannot spell)
+            try tst.expect(row[w - 2] == '.');
+        }
+        // the column left of whatever the right edge drew stays blank —
+        // the gap `srcTail` reserved, which is what keeps the name off
+        // the last `]` when the two share the row
+        if (star) |s| try tst.expect(s > 0 and row[s - 1] == ' ');
+    }
+    try tst.expect(seen_row);
+    try tst.expect(seen_wrap);
+}
+
+test "the source name: whole when it fits, ellipsized when it does not" {
+    const name = "A Blow for Me, a Toot to You.wav";
+    // ROOMY: the whole name, right-aligned one column off the edge
+    {
+        var c = try TextCanvas.init(tst.allocator, 100, 8);
+        defer c.deinit();
+        drawSlotSource(&c, 3, 40, name, false);
+        var rbuf: [128]u8 = undefined;
+        const row = rowText(&c, 3, &rbuf);
+        try tst.expectEqual(@as(?usize, 100 - 1 - name.len), std.mem.indexOf(u8, row, name));
+        try tst.expectEqual(@as(u8, ' '), row[99]); // the last column is the page's
+    }
+    // TIGHT: the head plus the ellipsis, and nothing past the edge
+    {
+        var c = try TextCanvas.init(tst.allocator, 60, 8);
+        defer c.deinit();
+        drawSlotSource(&c, 3, 40, name, true);
+        var rbuf: [128]u8 = undefined;
+        const row = rowText(&c, 3, &rbuf);
+        // room = 59 - 40 - 1 = 18, less the star = 17, less the … = 16
+        try tst.expectEqual(@as(?usize, 42), std.mem.indexOf(u8, row, name[0..16]));
+        try tst.expectEqual(@as(u8, '*'), row[41]);
+        try tst.expectEqual(@as(u21, 0x2026), c.cells[3 * 60 + 58].ch); // …
+        try tst.expectEqual(@as(u8, ' '), row[59]); // the page keeps its edge
+    }
+    // NO ROOM AT ALL: nothing is drawn — a two-letter stub of a filename
+    // teaches nothing, and half a word reads as another file
+    {
+        var c = try TextCanvas.init(tst.allocator, 46, 8);
+        defer c.deinit();
+        drawSlotSource(&c, 3, 40, name, true);
+        var rbuf: [64]u8 = undefined;
+        const row = rowText(&c, 3, &rbuf);
+        try tst.expectEqual(@as(?usize, null), std.mem.indexOfScalar(u8, row, '*'));
+    }
+    // A SLOT WITH NO FILE never pushes a button anywhere
+    try tst.expectEqual(@as(usize, 0), srcTail("", true));
+    try tst.expect(slotBtnsFit(&screens.SLOT_BTNS_SMP, SMP_BTN_DX, 120, srcTail("", false)));
+}
+
+test "the three panes' title rows are laid out from ONE label column" {
+    // s108: the NAME label opens every detail pane's title row, so the
+    // field and every landmark past it sit LABEL_DX over. If a pane ever
+    // hard-codes one of these again, its buttons land on its kind tag.
+    try tst.expectEqual(LABEL_DX, itiRectOf(.name).dx);
+    try tst.expectEqual(LABEL_DX, smpRectOf(.name).dx);
+    try tst.expectEqual(LABEL_DX, rectOf(.name).dx);
+    // ... and each pane's buttons start past its own kind tag
+    try tst.expect(ITI_BTN_DX >= ITI_KIND_DX + "PARKED (sample mode)".len);
+    try tst.expect(SMP_BTN_DX >= SMP_KIND_DX + "PCM SAMPLE".len);
+    try tst.expect(SWI_BTN_DX >= SWI_GAUGE_DX + "SIZE 120/120".len);
+    // the 80-column floor still wraps all three (the pane is 55 wide)
+    const floor = 80;
+    try tst.expect(!slotBtnsFit(&screens.SLOT_BTNS_SMP, SMP_BTN_DX, floor, 0));
+    try tst.expect(!slotBtnsFit(&screens.SLOT_BTNS_FILE, SWI_BTN_DX, floor, 0));
+    // ... and a 120-column window keeps them up when no file is named
+    try tst.expect(slotBtnsFit(&screens.SLOT_BTNS_SMP, SMP_BTN_DX, 120, 0));
+    try tst.expect(slotBtnsFit(&screens.SLOT_BTNS_FILE, SWI_BTN_DX, 120, 0));
+    try tst.expect(slotBtnsFit(&screens.SLOT_BTNS_PLAIN, ITI_BTN_DX, 120, 0));
+}
+
+test "the synth banner steps aside before the slot chip does" {
+    // s108. The pink DUST/DUSK word is a LABEL; the chip beside it is a
+    // control AND a cursor stop (`Zone.syn`, s92's own fix). So the
+    // banner is what the row gives up first, and at the 80-column floor
+    // the strip row is exactly the one it was before the banner existed.
+    const chip = "D01  SLOT ◀ 1/4 ▶".len - 4; // the arrows are one cell each
+    try tst.expectEqual(@as(usize, 0), synthBannerDx(DETAIL_X, chip, 80));
+    try tst.expectEqual(BANNER_DX, synthBannerDx(DETAIL_X, chip, 120));
+    // ... and wherever it IS drawn, the chip still clears the strip
+    var w: usize = 80;
+    while (w <= 200) : (w += 1) {
+        const b = synthBannerDx(DETAIL_X, chip, w);
+        if (b == 0) continue;
+        try tst.expect(DETAIL_X + b + STRIP_W + chip + 1 < w);
+    }
 }

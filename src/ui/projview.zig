@@ -25,6 +25,12 @@ const VAL_X: usize = 13;
 const NAME_W: usize = widgets.TEXT_MAX; // 26, the IT song-name width
 const NUM_W: usize = 4;
 
+/// THE SLOT CELL — a synth slot's name plus its ARM switch, the pitch
+/// DUST's row has always used and DUSK's two rows share since s108. Four
+/// of them end at column 72, so the grid survives the 80-column floor.
+const SLOT_W: usize = 15;
+const SLOTS_PER_ROW: usize = 4;
+
 pub const Wid = enum(u8) {
     name,
     author,
@@ -312,16 +318,18 @@ pub const FORM_WIDGETS = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.syn1), .kind = .cycle, .row = 11, .col = 1 },
     .{ .id = @intFromEnum(Wid.syn2), .kind = .cycle, .row = 11, .col = 2 },
     .{ .id = @intFromEnum(Wid.syn3), .kind = .cycle, .row = 11, .col = 3 },
-    // ... and DUSK's eight under them (XIV), one row of eight compact
-    // switches — the wavetable synth is light enough to afford them.
+    // ... and DUSK's eight under them (XIV), TWO ROWS OF FOUR since
+    // s108 — the DUST row's own grid, one block down. The form rows are
+    // the DRAWN rows, so DOWN from DUSK1 lands on DUSK5, which is the
+    // cell directly under it.
     .{ .id = @intFromEnum(Wid.dusk0), .kind = .cycle, .row = 12, .col = 0 },
     .{ .id = @intFromEnum(Wid.dusk1), .kind = .cycle, .row = 12, .col = 1 },
     .{ .id = @intFromEnum(Wid.dusk2), .kind = .cycle, .row = 12, .col = 2 },
     .{ .id = @intFromEnum(Wid.dusk3), .kind = .cycle, .row = 12, .col = 3 },
-    .{ .id = @intFromEnum(Wid.dusk4), .kind = .cycle, .row = 12, .col = 4 },
-    .{ .id = @intFromEnum(Wid.dusk5), .kind = .cycle, .row = 12, .col = 5 },
-    .{ .id = @intFromEnum(Wid.dusk6), .kind = .cycle, .row = 12, .col = 6 },
-    .{ .id = @intFromEnum(Wid.dusk7), .kind = .cycle, .row = 12, .col = 7 },
+    .{ .id = @intFromEnum(Wid.dusk4), .kind = .cycle, .row = 13, .col = 0 },
+    .{ .id = @intFromEnum(Wid.dusk5), .kind = .cycle, .row = 13, .col = 1 },
+    .{ .id = @intFromEnum(Wid.dusk6), .kind = .cycle, .row = 13, .col = 2 },
+    .{ .id = @intFromEnum(Wid.dusk7), .kind = .cycle, .row = 13, .col = 3 },
 };
 
 /// SWM-only sessions: no IT fields to edit — the cockpit is the same
@@ -414,11 +422,34 @@ pub fn layout(h: usize, shape: Shape, chip_rows: usize) Layout {
 /// in every shape that cannot arm a slot, which is what keeps the
 /// pre-DUST page exactly where it was on every height.
 pub fn layoutRows(h: usize, shape: Shape, chip_rows: usize, syn_rows: usize) Layout {
+    // the TALLEST inventory each shape has (the duet's is co-play's four
+    // rows), so a caller that does not know the session still gets a
+    // page that fits the room it asks for
+    return layoutInv(h, shape, chip_rows, syn_rows, invRows(shape, true));
+}
+
+/// HOW MANY ROWS THE FILES CHAPTER LISTS (s108). A duet's inventory is
+/// IT SONG + SWI POOL + PROJECT, with the module's own row between the
+/// pool and the project ONLY in co-play; the `[SWM]` page lists the
+/// module and the project. Until s108 the duet always paid for four,
+/// holding the module's row blank when there was no module — and a
+/// blank row INSIDE a chapter reads as a hole, not as air. Giving it
+/// back is what buys DUSK its second switch row at the same height.
+pub fn invRows(shape: Shape, has_swm: bool) usize {
+    if (shape == .swm) return 2;
+    return if (has_swm) 4 else 3;
+}
+
+/// ... and with the FILES chapter's true height. The ladder has to walk
+/// the page the drawing will actually paint: a rung that fits only
+/// because it counted a row nobody draws is a rung that overwrites the
+/// hint line.
+pub fn layoutInv(h: usize, shape: Shape, chip_rows: usize, syn_rows: usize, inv_rows: usize) Layout {
     var chapters = true; // the SONG rule
     var air: usize = 1; // the blank BELOW a rule (m64's s60 ask)
     var lead: usize = 1; // ... and the one ABOVE it (m64's s40 ask)
     while (true) {
-        const l = build(shape, chip_rows + syn_rows, chapters, lead, air);
+        const l = build(shape, chip_rows + syn_rows, chapters, lead, air, inv_rows);
         if (l.last + 4 <= h) return l;
         if (chapters) {
             chapters = false;
@@ -430,7 +461,7 @@ pub fn layoutRows(h: usize, shape: Shape, chip_rows: usize, syn_rows: usize) Lay
     }
 }
 
-fn build(shape: Shape, chip_rows: usize, chapters: bool, lead: usize, air: usize) Layout {
+fn build(shape: Shape, chip_rows: usize, chapters: bool, lead: usize, air: usize, inv_rows: usize) Layout {
     var l = Layout{};
     var y: usize = 3; // under the header's own rule
     // BOTH SHAPES OPEN ON THE SONG BLOCK since s79 — a `.swm` has a
@@ -461,9 +492,9 @@ fn build(shape: Shape, chip_rows: usize, chapters: bool, lead: usize, air: usize
     l.files_rule = y;
     y += 1 + air;
     l.files = y;
-    // the duet's inventory is four rows (the SWM one may be blank and
-    // still holds its place); the [SWM] page's is the module + PROJECT
-    l.last = y + @as(usize, if (shape == .duet) 3 else 1);
+    // ... and the last row is the last row of that inventory — the
+    // PROJECT line, in both shapes
+    l.last = y + inv_rows -| 1;
     return l;
 }
 
@@ -472,12 +503,19 @@ fn build(shape: Shape, chip_rows: usize, chapters: bool, lead: usize, air: usize
 /// disagree about where the page ends.
 pub fn layoutFor(st: *const hud.State, h: usize) Layout {
     if (st.module == null) return layout(h, .swm, fileOwnedChips(st) orelse 1);
-    return layoutRows(
+    return layoutInv(
         h,
         .duet,
         fileOwnedChips(st) orelse sidrig.MAX_SIDS,
         synRowsFor(st, h) + duskRowsFor(st, h),
+        invFor(st),
     );
+}
+
+/// The FILES height THIS session draws — the one number the layout, the
+/// two synth ladders and the drawing all have to agree on.
+fn invFor(st: *const hud.State) usize {
+    return invRows(if (st.module == null) .swm else .duet, st.swm != null);
 }
 
 /// HOW MANY SYN ROWS THIS SESSION'S SETUP TABLE WANTS (XIII): one for
@@ -493,16 +531,17 @@ fn synWant(st: *const hud.State) usize {
 
 /// ... and how many it can AFFORD at this height. THE LADDER, one rung
 /// longer (s60's own philosophy: the page is laid out RICH and
-/// DEGRADES): the sentence goes first, then the switch row, and at the
-/// 80x24 floor — which m64 ruled is a floor we survive, not one we
-/// design for — the cockpit is exactly the page it was before DUST.
-/// `hiddenMask` reads the same number, so a switch that is not DRAWN
-/// can never be FOCUSED either.
+/// DEGRADES): the sentence goes first, then the switch row. Since s108
+/// the switch row survives even the 80x24 floor — the blank FILES row
+/// an unpaired session used to hold went back to the ladder, and this
+/// is what it bought. `hiddenMask` reads the same number, so a switch
+/// that is not DRAWN can never be FOCUSED either.
 pub fn synRowsFor(st: *const hud.State, h: usize) usize {
     var want = synWant(st);
     const chips = fileOwnedChips(st) orelse sidrig.MAX_SIDS;
+    const inv = invFor(st);
     while (want > 0) : (want -= 1) {
-        if (layoutRows(h, .duet, chips, want).last + 4 <= h) return want;
+        if (layoutInv(h, .duet, chips, want, inv).last + 4 <= h) return want;
     }
     return 0;
 }
@@ -513,19 +552,27 @@ pub fn synRows(st: *const hud.State) usize {
 
 /// XIV — DUSK's own rows: the SYN ladder one block down. The younger
 /// block gives way first (its rows are computed with the SYN rows
-/// already seated), so at the 80x24 floor the cockpit is exactly the
-/// page it was before either synth.
+/// already seated), so the 80x24 floor is the one height that still
+/// draws no DUSK at all.
+///
+/// s108 — THREE RUNGS NOW, because the switches take TWO rows of four
+/// (the DUST row's shape) instead of one row of eight: both rows and
+/// the armed sentence, both rows alone, and at the tightest rung a
+/// single line of eight compact cells. That last one is not the pretty
+/// page, but every slot still has a switch you can reach — the
+/// alternative is four slots this height cannot arm at all.
 fn duskWant(st: *const hud.State) usize {
     if (st.module == null or st.swm != null) return 0;
-    return if (st.rig.duskCount() > 0) 2 else 1;
+    return if (st.rig.duskCount() > 0) 3 else 2;
 }
 
 pub fn duskRowsFor(st: *const hud.State, h: usize) usize {
     var want = duskWant(st);
     const chips = fileOwnedChips(st) orelse sidrig.MAX_SIDS;
     const syn = synRowsFor(st, h);
+    const inv = invFor(st);
     while (want > 0) : (want -= 1) {
-        if (layoutRows(h, .duet, chips, syn + want).last + 4 <= h) return want;
+        if (layoutInv(h, .duet, chips, syn + want, inv).last + 4 <= h) return want;
     }
     return 0;
 }
@@ -819,7 +866,7 @@ fn drawSids(c: *TextCanvas, st: *const hud.State, buf: []u8, y0: usize, syn_n: u
         c.putStr(X, y, "DUST", theme.sid_hdr, theme.bg);
         var sbuf: [8]u8 = undefined;
         for (0..sidrig.MAX_DUST) |i| {
-            const x = VAL_X + i * 15;
+            const x = VAL_X + i * SLOT_W;
             const on = st.rig.dust[i].on;
             // the s93 rename: the tracks wear the synth's own name
             c.putStr(x, y, std.fmt.bufPrint(&sbuf, "DUST{d}", .{i + 1}) catch "DUST?", if (on) theme.chan_hdr else theme.text_dim, theme.bg);
@@ -827,17 +874,34 @@ fn drawSids(c: *TextCanvas, st: *const hud.State, buf: []u8, y0: usize, syn_n: u
         }
     }
     if (dusk_n_rows > 0) {
-        // XIV — DUSK's eight, one row of compact cells (a digit and a
-        // switch each: the row label carries the name, so the cells can
-        // afford to be narrow enough for eight to fit the 80 floor).
+        // XIV — DUSK's eight. TWO ROWS OF FOUR since s108 (m64's ask),
+        // on the DUST row's own grid: eight cells to a line had to
+        // shrink the name off every one of them, leaving a strip of
+        // switches you had to COUNT along to know which slot you were
+        // arming. Four to a row is the same cell the block above uses,
+        // so the two synths read as one table with one column rhythm.
         const y = y0 + 1 + sidrig.MAX_SIDS + syn_n;
         c.putStr(X, y, "DUSK", theme.sid_hdr, theme.bg);
-        var dbuf2: [4]u8 = undefined;
-        for (0..sidrig.MAX_DUSK) |i| {
-            const x = VAL_X + i * 8;
-            const on = st.rig.dusk[i].on;
-            c.putStr(x, y, std.fmt.bufPrint(&dbuf2, "{d}", .{i + 1}) catch "?", if (on) theme.chan_hdr else theme.text_dim, theme.bg);
-            widgets.button(c, x + 1, y, if (on) "ON " else "off", fw == duskWid(i));
+        var dbuf2: [8]u8 = undefined;
+        if (dusk_n_rows >= 2) {
+            for (0..sidrig.MAX_DUSK) |i| {
+                const x = VAL_X + (i % SLOTS_PER_ROW) * SLOT_W;
+                const ry = y + i / SLOTS_PER_ROW;
+                const on = st.rig.dusk[i].on;
+                c.putStr(x, ry, std.fmt.bufPrint(&dbuf2, "DUSK{d}", .{i + 1}) catch "DUSK?", if (on) theme.chan_hdr else theme.text_dim, theme.bg);
+                widgets.button(c, x + 6, ry, if (on) "ON  " else "off ", fw == duskWid(i));
+            }
+        } else {
+            // THE TIGHT RUNG: one line of compact cells (a digit and a
+            // switch each), which is the row DUSK shipped with. The
+            // label at the head of the line carries the name here, and
+            // the digit says which slot.
+            for (0..sidrig.MAX_DUSK) |i| {
+                const x = VAL_X + i * 8;
+                const on = st.rig.dusk[i].on;
+                c.putStr(x, y, std.fmt.bufPrint(&dbuf2, "{d}", .{i + 1}) catch "?", if (on) theme.chan_hdr else theme.text_dim, theme.bg);
+                widgets.button(c, x + 1, y, if (on) "ON " else "off", fw == duskWid(i));
+            }
         }
     }
 
@@ -903,15 +967,16 @@ fn drawSids(c: *TextCanvas, st: *const hud.State, buf: []u8, y0: usize, syn_n: u
         }) catch "";
         putJoined(c, X + 2, y0 + 2 + sidrig.MAX_SIDS, ds, theme.text_dim);
     }
-    // XIV — DUSK's own sentence, when its ladder kept the row
-    if (dusk_n_rows >= 2 and st.rig.duskCount() > 0) {
+    // XIV — DUSK's own sentence, when its ladder kept the row: under
+    // BOTH switch rows since s108, which is the only rung that has it
+    if (dusk_n_rows >= 3 and st.rig.duskCount() > 0) {
         var kbuf: [160]u8 = undefined;
         const kn = st.rig.duskCount();
         const ks = std.fmt.bufPrint(&kbuf, "{d} DUSK column{s}" ++ DOT ++
             "IT's samples as morphing wavetables" ++ DOT ++ "IT cap {d}", .{
             kn, plural(kn), st.rig.itCap(),
         }) catch "";
-        putJoined(c, X + 2, y0 + 1 + sidrig.MAX_SIDS + syn_n + 1, ks, theme.text_dim);
+        putJoined(c, X + 2, y0 + 1 + sidrig.MAX_SIDS + syn_n + 2, ks, theme.text_dim);
     }
     putJoined(c, X + 2, y0 + 1 + sidrig.MAX_SIDS + syn_n + dusk_n_rows, s, theme.text_dim);
 }
@@ -1083,9 +1148,16 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         line(c, VAL_X, fy + 1, &buf, "(empty - i or ^F4 loads .swi/.wav)", .{});
     }
 
-    if (st.swm != null) drawSwmInfo(c, st, &buf, fy + 2);
-
-    drawProject(c, st, fy + 3);
+    // ... the module's own row ONLY when there is a module (s108): a
+    // duet used to hold this line blank, and a blank line INSIDE a
+    // chapter reads as a hole in the list rather than as air. Closing
+    // it is what pays for DUSK's second switch row at the same height.
+    if (st.swm != null) {
+        drawSwmInfo(c, st, &buf, fy + 2);
+        drawProject(c, st, fy + 3);
+    } else {
+        drawProject(c, st, fy + 2);
+    }
 
     drawFieldHint(c, st, &buf);
     footer(c, st);
@@ -1494,16 +1566,67 @@ test "layout: the DUST rows degrade, and the floor is the pre-DUST page" {
             }
         }
     }
-    // at the floor the block is exactly the pre-DUST one...
+    // at the floor a FOUR-ROW inventory (co-play's) still has room for
+    // neither rung, which is the page DUST shipped against...
     const floor = layoutRows(24, .duet, sidrig.MAX_SIDS, 0);
     try tst.expectEqual(layout(24, .duet, sidrig.MAX_SIDS).last, floor.last);
-    // ... and it is the only rung that fits there, both rows over it
     try tst.expect(layoutRows(24, .duet, sidrig.MAX_SIDS, 1).last + 4 > 24);
     try tst.expect(layoutRows(24, .duet, sidrig.MAX_SIDS, 2).last + 4 > 24);
+    // ... and s108's THREE-row one buys DUST's switches AT THE FLOOR:
+    // 80x24 can arm a slot now. The sentence still cannot fit there,
+    // and neither can DUSK's rows over it.
+    try tst.expect(layoutInv(24, .duet, sidrig.MAX_SIDS, 1, 3).last + 4 <= 24);
+    try tst.expect(layoutInv(24, .duet, sidrig.MAX_SIDS, 2, 3).last + 4 > 24);
     // a roomy terminal keeps both, and every row still clears FILES
     const roomy = layoutRows(40, .duet, sidrig.MAX_SIDS, 2);
     try tst.expect(roomy.last + 4 <= 40);
     try tst.expect(roomy.sids + sidrig.MAX_SIDS + 2 + 1 < roomy.files_rule);
+}
+
+// s108 — THE COLLAPSED FILES ROW PAYS FOR DUSK'S SECOND SWITCH ROW.
+// An unpaired session lists three files (IT SONG, SWI POOL, PROJECT),
+// not four: the module's row was being held blank, which is a hole in a
+// chapter, and giving it back is EXACTLY the row DUSK's two-row grid
+// costs. So every height that showed both synths before still shows
+// them — the page ends on the same line it always did.
+test "layout: the collapsed FILES row buys DUSK's second switch row" {
+    var syn: usize = 0;
+    while (syn <= 2) : (syn += 1) {
+        var h: usize = 24;
+        while (h <= 80) : (h += 1) {
+            // s107's page: one DUSK row, four FILES rows ...
+            const before = layoutInv(h, .duet, sidrig.MAX_SIDS, syn + 1, 4);
+            // ... and this one: two DUSK rows, three FILES rows
+            const after = layoutInv(h, .duet, sidrig.MAX_SIDS, syn + 2, 3);
+            try tst.expectEqual(before.last, after.last);
+        }
+    }
+}
+
+// XIV/s108 — THE DUSK RUNGS. Three of them now (both switch rows plus
+// the armed sentence, both rows alone, one compact row of eight), and
+// whichever the ladder resolves, the SETUP table's last line still
+// clears the FILES rule and the chapter still ends on `last`.
+test "layout: the DUSK rows degrade without ever reaching FILES" {
+    var syn: usize = 0;
+    while (syn <= 2) : (syn += 1) {
+        var dusk: usize = 0;
+        while (dusk <= 3) : (dusk += 1) {
+            var h: usize = 24;
+            while (h <= 80) : (h += 1) {
+                const l = layoutInv(h, .duet, sidrig.MAX_SIDS, syn + dusk, 3);
+                if (l.last + 4 > h) continue; // below the floor: it clips
+                // the SIDS header, the chips, both synth blocks and the
+                // arithmetic line all land above the next chapter
+                try tst.expect(l.sids + 1 + sidrig.MAX_SIDS + syn + dusk < l.files_rule);
+                // ... and the three FILES rows end on the page's last
+                try tst.expectEqual(l.files + 2, l.last);
+            }
+        }
+    }
+    // the [SWM] page lists two files, and says so
+    const sw = layoutInv(40, .swm, 1, 0, invRows(.swm, true));
+    try tst.expectEqual(sw.files + 1, sw.last);
 }
 
 // m64's s60 ruling: a modern terminal is 30+ rows, so the page is laid
@@ -1616,6 +1739,66 @@ test "the sampling switch is never hidden - the rig can always be re-sampled" {
     st.rig.chips[0].chans = .{ 4, 5, 6 }; // free-form: away from home
     try tst.expect(rigIsAway(&st.rig));
     try tst.expect((hiddenMask(&st) >> @intCast(qi)) & 1 == 0);
+}
+
+// s108 — DUSK'S SWITCHES ARE A GRID, not a strip. m64's ask: the eight
+// compact cells go to two rows of four in the DUST row's shape, so each
+// switch can wear its slot's NAME instead of a digit you had to count
+// along to. The FORM has to be the same grid the drawing paints, or
+// DOWN from DUSK1 lands somewhere the eye did not point at.
+test "the DUSK switches walk two rows of four, column-aligned" {
+    for (0..sidrig.MAX_DUSK) |i| {
+        const w = FORM_WIDGETS[focusOf(&FORM_WIDGETS, duskWid(i))];
+        const first = FORM_WIDGETS[focusOf(&FORM_WIDGETS, duskWid(0))];
+        try tst.expectEqual(first.row + @as(u8, @intCast(i / SLOTS_PER_ROW)), w.row);
+        try tst.expectEqual(@as(u8, @intCast(i % SLOTS_PER_ROW)), w.col);
+        // ... and every one of them is a value, so SHIFT+arrows step it
+        try tst.expectEqual(widgets.FormKind.cycle, w.kind);
+    }
+    // the block sits UNDER DUST's row, which is the order SETUP draws
+    const syn = FORM_WIDGETS[focusOf(&FORM_WIDGETS, synWid(0))];
+    try tst.expectEqual(syn.row + 1, FORM_WIDGETS[focusOf(&FORM_WIDGETS, duskWid(0))].row);
+}
+
+// ... and the DRAWING agrees: DUSK's cells land on DUST's own column
+// grid, DUSK5 directly under DUSK1 — and at the tight rung all eight
+// are still on screen, because a switch you can reach beats a name you
+// can read (the sampling knob's own rule, one table over).
+test "drawSids: DUSK's two rows share DUST's grid, and the tight rung keeps all eight" {
+    var c = try TextCanvas.init(tst.allocator, 100, 30);
+    defer c.deinit();
+    var st = hud.State{};
+    var buf: [160]u8 = undefined;
+    const dust_y = 1 + sidrig.MAX_SIDS; // drawSids' own arithmetic, y0 = 0
+
+    drawSids(&c, &st, &buf, 0, 1, 2);
+    try tst.expect(rowHas(&c, dust_y, VAL_X, "DUST1"));
+    try tst.expect(rowHas(&c, dust_y + 1, VAL_X, "DUSK1"));
+    try tst.expect(rowHas(&c, dust_y + 2, VAL_X, "DUSK5")); // under DUSK1
+    // the fourth cell of each row sits on the same column
+    const x4 = VAL_X + (SLOTS_PER_ROW - 1) * SLOT_W;
+    try tst.expect(rowHas(&c, dust_y, x4, "DUST4"));
+    try tst.expect(rowHas(&c, dust_y + 1, x4, "DUSK4"));
+    try tst.expect(rowHas(&c, dust_y + 2, x4, "DUSK8"));
+    // ... and four cells clear the 80-column floor: the last switch ends
+    // at 72, which is why the grid is four wide and not five
+    try tst.expect(x4 + 6 + 8 <= 80);
+
+    c.clear();
+    drawSids(&c, &st, &buf, 0, 1, 1); // the tight rung: one compact line
+    try tst.expect(rowHas(&c, dust_y + 1, VAL_X, "1"));
+    try tst.expect(rowHas(&c, dust_y + 1, VAL_X + 7 * 8, "8"));
+    try tst.expect(!rowHas(&c, dust_y + 2, VAL_X, "DUSK5")); // no second row
+}
+
+/// Is `want` written at (x, y)? The canvas is the only place the
+/// drawing's arithmetic is visible.
+fn rowHas(c: *const TextCanvas, y: usize, x: usize, want: []const u8) bool {
+    for (want, 0..) |ch, i| {
+        if (x + i >= c.w or y >= c.h) return false;
+        if (c.cells[y * c.w + x + i].ch != ch) return false;
+    }
+    return true;
 }
 
 test "focusOf: the bare launch's cursor finds OPEN in either table" {
