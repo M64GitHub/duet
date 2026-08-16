@@ -5991,6 +5991,32 @@ fn blockCopy(sess: *Session, st: *hud.State, allocator: std.mem.Allocator) bool 
 /// top-left at the CURSOR, on the fields it was cut from — the cursor
 /// supplies the row and the column, never the field, which is what
 /// keeps a volume column out of an effect column.
+///
+/// **THE SEAM IS A DOOR NOW (XII.6).** Until here this refused twice: a
+/// clip could not land on another KIND of column, nor in another
+/// DOCUMENT. Porting a tune between the two sides — the whole reason
+/// one grid shows both — was exactly what those walls stood in front
+/// of, so the paste crosses them and SAYS what it dropped:
+///
+///   * a destination column of the clip's own kind AND document takes
+///     every field it was cut with, exactly as before;
+///   * any OTHER column takes the NOTE and nothing else — the one
+///     field all five dialects agree about (the ins byte names a
+///     different bank in each of them, the fx byte a different
+///     language, and SD has no volume column at all);
+///   * crossing the DOCUMENT converts the byte on the way
+///     (`patsel.noteAcross`) — the only real conversion in the matrix,
+///     since IT, DUST, DUSK and a hybrid's SD columns already hold the
+///     same note byte.
+///
+/// The instrument deliberately does not travel: five banks, no honest
+/// correspondence. ALT+S stamps the destination column's OWN bank
+/// (`blockStampAt`), so paste-then-ALT+S is the port gesture and
+/// neither key had to learn anything.
+///
+/// What a paste still cannot cross is the destination's DOCUMENT: a
+/// `BlockBuf` is one file's working copy, so the walk is bounded by
+/// `docSpan` and stops dead where a co-played SWM's tracks begin.
 fn blockPaste(sess: *Session, st: *hud.State, mix: bool) bool {
     if (st.page() != .pattern) return false;
     const clip = sess.clip;
@@ -6000,41 +6026,52 @@ fn blockPaste(sess: *Session, st: *hud.State, mix: bool) bool {
     }
     const g = st.selGrid();
     const at_col = st.cursorCol();
-    if (g.kindOf(at_col) != clip.kind) {
-        // FIVE dialects meet on this grid since the synths (XII.5), and
-        // the refusal names both sides in the channel header's own
-        // words — a DUST clip on a DUSK column is the same wall as an
-        // IT clip on a SID one: the bytes would copy, the meaning
-        // would not.
-        var kb: [96]u8 = undefined;
-        st.setStatus(std.fmt.bufPrint(&kb, "the clipboard holds {s} columns - the cursor is on {s} one", .{
-            patedit.kindWord(clip.kind),
-            kindPhrase(g.kindOf(at_col)),
-        }) catch "the clipboard holds another dialect - it cannot land here");
-        return true;
-    }
-    // ... and the same question one level down: an SD cell and a phrase
-    // row have the same four fields but spell them differently (an IT
-    // note and a pool number here, an SW note byte and a W## number
-    // there), so a clip only ever lands back in the document it came
-    // from. Converting between them is a named op the plan calls
-    // CROSS-SEAM TRANSLATE, and it is not this key.
-    const doc = blockDoc(st, at_col);
-    if ((doc == .sw) != clip.sw) {
-        st.setStatus(if (clip.sw)
-            "the clipboard holds SID-Wizard phrase rows - paste it on an SW track"
-        else
-            "the clipboard holds IT song cells - paste it on an IT channel");
-        return true;
-    }
-    var bb: BlockBuf = undefined;
-    const run = patsel.runBounds(g, at_col);
-    // exactly the columns the clip can reach: its own width, stopped at
-    // the run's edge (so the receipt's phrase count is about what was
-    // pasted and not about the tracks beside it)
-    if (!blockBegin(sess, st, &bb, at_col, @min(at_col + clip.chans - 1, run.hi)))
-        return true;
+    const span = docSpan(st, at_col);
+    const to_sw = blockDoc(st, at_col) == .sw;
+
+    // THE PRE-PASS, before a byte moves: which columns take the clip
+    // whole, which take only its notes, and where the width runs out.
+    // ONE walk answers all three — the refusal below, the loop's
+    // per-column rule and the receipt's counts read the SAME numbers,
+    // so the sentence at the end cannot disagree with what happened.
+    var n_full: usize = 0;
+    var n_notes: usize = 0;
     var clipped = false;
+    {
+        var c: usize = 0;
+        while (c < clip.chans) : (c += 1) {
+            const col = at_col + c;
+            if (col > span.hi) {
+                clipped = true;
+                break;
+            }
+            if (patsel.landsWhole(clip, g.kindOf(col), st.colSwTrack(col) != null)) {
+                n_full += 1;
+            } else if (clip.holds(c, patsel.NOTE_FIELD)) {
+                n_notes += 1;
+            }
+        }
+    }
+    // The ONE refusal left, and it is the honest kind: a clip with no
+    // note column in it, onto columns that can take nothing else. Mark
+    // just the volume column, paste it on a DUSK track, and there is no
+    // answer to give — which is worth saying out loud, where a silent
+    // no-op would read as a bug.
+    if (n_full == 0 and n_notes == 0) {
+        var kb: [96]u8 = undefined;
+        st.setStatus(std.fmt.bufPrint(&kb, "the clipboard holds no note column - only notes cross into {s}", .{
+            if (to_sw) @as([]const u8, "SW") else patedit.kindWord(g.kindOf(at_col)),
+        }) catch "the clipboard holds no note column - only notes cross a seam");
+        return true;
+    }
+
+    var bb: BlockBuf = undefined;
+    // exactly the columns the clip can reach: its own width, stopped at
+    // the DOCUMENT's edge (so the receipt's phrase count is about what
+    // was pasted and not about the tracks beside it)
+    if (!blockBegin(sess, st, &bb, at_col, @min(at_col + clip.chans - 1, span.hi)))
+        return true;
+    var folds: usize = 0;
     var r: usize = 0;
     while (r < clip.rows) : (r += 1) {
         const row = st.cursor_row + r;
@@ -6045,9 +6082,9 @@ fn blockPaste(sess: *Session, st: *hud.State, mix: bool) bool {
         var c: usize = 0;
         while (c < clip.chans) : (c += 1) {
             const col = at_col + c;
-            // the seam again: a paste stops at the run's edge for the
-            // same reason a block never spans it
-            if (col > run.hi) {
+            // the one wall that stayed: two songs on one grid are two
+            // working copies, and this buffer is one of them
+            if (col > span.hi) {
                 clipped = true;
                 break;
             }
@@ -6058,14 +6095,24 @@ fn blockPaste(sess: *Session, st: *hud.State, mix: bool) bool {
                 if (row >= blockColRows(&bb, col)) clipped = true;
                 continue;
             };
+            const whole = patsel.landsWhole(clip, g.kindOf(col), st.colSwTrack(col) != null);
             const src = sess.clip_buf[r * clip.chans + c];
             var f: usize = 0;
             while (f < clip.nf) : (f += 1) {
                 if (!clip.holds(c, f)) continue;
                 const fld = patedit.fieldAt(clip.kind, f);
+                if (!whole and fld != .note) continue; // only the note crosses
                 // MIX fills the gaps and leaves what is playing alone
                 if (mix and !patsel.fieldEmpty(dst.*, fld)) continue;
-                dst.* = patsel.copyField(dst.*, src, fld);
+                if (whole) {
+                    dst.* = patsel.copyField(dst.*, src, fld);
+                } else {
+                    // same document = the identity, so this ONE call
+                    // covers the kind walls and the document seam both
+                    const x = patsel.noteAcross(src.note, clip.sw, to_sw);
+                    if (x.folded) folds += 1;
+                    dst.note = x.note;
+                }
             }
         }
     }
@@ -6082,27 +6129,37 @@ fn blockPaste(sess: *Session, st: *hud.State, mix: bool) bool {
             "PASTE: those cells already hold this");
         return true;
     }
-    var buf: [96]u8 = undefined;
+    const landed = n_full + n_notes;
+    var buf: [120]u8 = undefined;
     var pnb: [32]u8 = undefined;
-    st.setStatus(std.fmt.bufPrint(&buf, "{s} {d} ROWS x {d} CH{s}{s}", .{
+    var mnb: [32]u8 = undefined;
+    var fnb: [32]u8 = undefined;
+    st.setStatus(std.fmt.bufPrint(&buf, "{s}{s} {d} ROWS x {d} CH{s}{s}{s}{s}{s}", .{
         if (mix) "MIXED" else "PASTED",
+        // a paste that crossed EVERYWHERE says so in the verb, which
+        // leaves the common case the sentence it has always had
+        if (n_full == 0) @as([]const u8, " NOTES") else "",
         @min(clip.rows, st.n_rows - @min(st.cursor_row, st.n_rows - 1)),
-        clip.chans,
-        blockPhraseNote(&bb, clip.chans, &pnb),
+        landed,
+        blockPhraseNote(&bb, landed, &pnb),
+        // ... and a paste that crossed PART WAY names the columns that
+        // took less, because the grid cannot show it afterwards
+        if (n_full != 0 and n_notes != 0)
+            (std.fmt.bufPrint(&mnb, " - {d} CH TOOK NOTES ONLY", .{n_notes}) catch "")
+        else
+            "",
+        // THE OCTAVE IS THE LOUD LOSS: a folded note is still there and
+        // still in tune, in the wrong register. Nothing on the page can
+        // show that, so the receipt has to.
+        if (folds != 0)
+            (std.fmt.bufPrint(&fnb, " - {d} FOLDED INTO SW RANGE", .{folds}) catch "")
+        else
+            "",
         if (clipped) @as([]const u8, " - clipped at the end") else "",
+        // the other half of the port gesture, named where it is wanted
+        if (n_notes != 0) @as([]const u8, " - ALT+S SETS THE INSTRUMENT") else "",
     }) catch "PASTED");
     return true;
-}
-
-/// The kind with its own article — for the refusals that put a dialect
-/// in the middle of a sentence.
-fn kindPhrase(kind: patedit.ColKind) []const u8 {
-    return switch (kind) {
-        .it => "an IT",
-        .sd => "a SID",
-        .syn => "a DUST",
-        .dusk => "a DUSK",
-    };
 }
 
 /// WHICH INSTRUMENT NUMBER "the current one" is (ALT+S, and the

@@ -30,6 +30,7 @@
 const std = @import("std");
 const itf = @import("../it/format.zig");
 const swmod = @import("../sid/swmod.zig");
+const swhy = @import("../sid/swhybrid.zig");
 const patedit = @import("patedit.zig");
 
 pub const ColKind = patedit.ColKind;
@@ -685,6 +686,94 @@ pub fn transposeNote(c: itf.Cell, top: u8, delta: i16) ?itf.Cell {
     return if (o.note == c.note) null else o;
 }
 
+// ------------------------------------ THE SEAM CROSSING (XII.6)
+//
+// PASTE lands a clip on whatever columns the cursor points at, and the
+// five dialects do not agree about what a NOTE is. FOUR of them do:
+// `.it`, `.syn` (DUST), `.dusk` and an `.sd` column inside an IT
+// document all store the same byte — IT's 1..120, with 253/254/255
+// above it — so IT -> DUSK is a copy and not a conversion at all. The
+// one real seam is the DOCUMENT: a SID-Wizard PHRASE row spells a note
+// 1..$5F, with $6x note-FX and $7E gate-off stacked above the pitches.
+//
+// Which is why everything here asks about the DOCUMENT and never about
+// a `ColKind`: an `.sd` column in an M7 hybrid answers "SID" to the
+// kind question and "IT notes" to the spelling one. Reading the
+// COLUMN's kind instead of the FILE's is the same mistake the
+// transpose rail above was written to pin.
+
+/// The phrase row's gate-off byte — IT's `===` one document over.
+/// (`swmod.noteText` draws it, `patedit.swKey` types it.)
+const SW_GATE_OFF: u8 = 0x7E;
+
+/// One note byte after the crossing.
+///
+/// `folded` is the honest half. SW's range is narrower than IT's at
+/// BOTH ends — C-1..A#8 against C-0..B-9 — and `swhybrid.mapNote`
+/// wraps by OCTAVES rather than clamping, so an out-of-range note
+/// keeps its pitch class and changes register. That is the one outcome
+/// that is silently wrong to the EAR rather than visibly missing on
+/// the page, so the paste counts them and the receipt says so.
+pub const Crossed = struct {
+    note: u8,
+    folded: bool = false,
+};
+
+/// A note byte from one document's spelling into the other's. Same
+/// document (which includes every IT-side kind wall — IT/DUST/DUSK/SD
+/// all hold IT notes) is the identity, empty included.
+///
+/// A byte with no note meaning on the far side — SW's $6x note-FX, its
+/// $7F, an IT byte outside 1..120 — lands EMPTY rather than as itself.
+/// A paste replaces a block: a row the seam cannot carry must read
+/// blank, not keep whatever happened to be underneath it.
+pub fn noteAcross(note: u8, from_sw: bool, to_sw: bool) Crossed {
+    if (from_sw == to_sw or note == 0) return .{ .note = note };
+    if (to_sw) {
+        // IT -> a phrase row
+        return switch (note) {
+            1...120 => blk: {
+                const n = swhy.mapNote(note);
+                // what it WOULD have been with no wrapping: the two
+                // disagree exactly when an octave was borrowed
+                const straight: i16 = @as(i16, note) - 12;
+                break :blk .{ .note = n, .folded = straight != @as(i16, n) };
+            },
+            // all three IT stops are one gate-off here: a SID voice has
+            // no NNA to fade into and no sample to cut (swhybrid's own
+            // NOTE_FADE/CUT/OFF ruling)
+            itf.NOTE_FADE, itf.NOTE_CUT, itf.NOTE_OFF => .{ .note = SW_GATE_OFF },
+            else => .{ .note = 0 },
+        };
+    }
+    // ... and a phrase row -> IT. Never folds: 1..$5F maps inside
+    // 13..107, which IT holds whole.
+    return switch (note) {
+        1...0x5F => .{ .note = note + 12 },
+        SW_GATE_OFF => .{ .note = itf.NOTE_OFF },
+        else => .{ .note = 0 }, // $6x vibrato, $7F, anything else
+    };
+}
+
+/// Does a destination column take the clip WHOLE, or only its notes?
+/// THE PASTE's own question (XII.6) — and it lives here, alone, because
+/// two readers ask it: the paste asks per destination column, and the
+/// header's CLIP chip asks about the column under the cursor so the
+/// answer is on screen while there is still time to move.
+///
+/// The KIND decides which FIELDS can travel (five dialects, five
+/// meanings for the ins and fx bytes); the DOCUMENT decides how the
+/// note is SPELLED. Both must agree, or the note field crosses alone.
+pub fn landsWhole(clip: Clip, kind: ColKind, col_sw: bool) bool {
+    return kind == clip.kind and col_sw == clip.sw;
+}
+
+/// Where the note sits in a column's field list — 0 in BOTH of them,
+/// which is what makes a notes-only paste safe across kinds whose
+/// field COUNTS differ (IT has five, SD has four). Pinned by the test
+/// below, because the notes-only path indexes with it.
+pub const NOTE_FIELD: usize = 0;
+
 test "XII.4: a phrase row and a cell are the same four bytes" {
     const r = swmod.Row{ .note = 0x25, .ins = 0x0C, .fx = 0x11, .val = 0x40 };
     const c = swCell(r);
@@ -717,6 +806,111 @@ test "XII.4: each document transposes inside its OWN note space" {
     // pair pins — ALT+Q used to read the COLUMN's kind, not the file's)
     try t.expect(transposeNote(.{ .note = 96 }, 0x5F, 1) == null);
     try t.expect(transposeNote(.{ .note = 96 }, 120, 1) != null);
+}
+
+test "XII.6: the note is field 0 in EVERY dialect" {
+    // what makes a notes-only paste legal across kinds whose field
+    // COUNTS differ — the loop indexes with NOTE_FIELD and never has to
+    // ask which list it is walking
+    for ([_]ColKind{ .it, .sd, .syn, .dusk }) |k| {
+        try t.expectEqual(patedit.Field.note, patedit.fields(k)[NOTE_FIELD]);
+        try t.expectEqual(patedit.Field.note, patedit.fieldAt(k, NOTE_FIELD));
+    }
+    // ... and the two lists really are different lengths
+    try t.expectEqual(@as(usize, 5), patedit.fields(.it).len);
+    try t.expectEqual(@as(usize, 4), patedit.fields(.sd).len);
+}
+
+test "XII.6: inside ONE document a note byte does not convert at all" {
+    // IT / DUST / DUSK / hybrid-SD are four kinds and ONE spelling, so
+    // the crossing between them is the identity — markers, note-FX
+    // bytes and empties included. This is why an IT block lands on a
+    // DUSK column with nothing lost but the fields.
+    for ([_]u8{ 0, 1, 49, 61, 120, itf.NOTE_FADE, itf.NOTE_CUT, itf.NOTE_OFF }) |n| {
+        try t.expectEqual(n, noteAcross(n, false, false).note);
+        try t.expect(!noteAcross(n, false, false).folded);
+    }
+    for ([_]u8{ 0, 1, 0x5F, 0x6A, SW_GATE_OFF, 0x7F }) |n| {
+        try t.expectEqual(n, noteAcross(n, true, true).note);
+        try t.expect(!noteAcross(n, true, true).folded);
+    }
+}
+
+test "XII.6: across the document seam the NOTE NAME survives, or it FOLDS" {
+    // The -12 offset is exactly the two octave bases (IT note 1 = C-0,
+    // SW note 1 = C-1), so inside SW's window the crossing is
+    // name-preserving both ways — C-5 stays C-5.
+    var ib: [3]u8 = undefined;
+    var sb: [3]u8 = undefined;
+    for ([_]u8{ 13, 49, 61, 96, 107 }) |it_n| {
+        const x = noteAcross(it_n, false, true);
+        try t.expect(!x.folded);
+        try t.expectEqualStrings(itf.noteText(it_n, &ib), swmod.noteText(x.note, &sb));
+        // ... and back again, exactly
+        try t.expectEqual(it_n, noteAcross(x.note, true, false).note);
+    }
+
+    // THE RAILS: C-1 (13) and A#8 (107) are the last notes that fit.
+    try t.expectEqual(@as(u8, 1), noteAcross(13, false, true).note);
+    try t.expectEqual(@as(u8, 0x5F), noteAcross(107, false, true).note);
+
+    // BELOW the window IT's C-0..B-0 borrow an octave UP...
+    try t.expect(noteAcross(1, false, true).folded);
+    try t.expectEqual(@as(u8, 1), noteAcross(1, false, true).note); // C-0 -> C-1
+    try t.expect(noteAcross(12, false, true).folded);
+    try t.expectEqual(@as(u8, 12), noteAcross(12, false, true).note); // B-0 -> B-1
+
+    // ... and ABOVE it B-8/B-9 borrow one and two octaves DOWN, both
+    // landing on B-7: the fold keeps the pitch CLASS and moves the
+    // register, which is why the receipt has to speak it.
+    try t.expect(noteAcross(108, false, true).folded);
+    try t.expectEqual(@as(u8, 84), noteAcross(108, false, true).note);
+    try t.expect(noteAcross(120, false, true).folded);
+    try t.expectEqual(@as(u8, 84), noteAcross(120, false, true).note);
+    try t.expectEqualStrings("B-7", swmod.noteText(84, &sb));
+
+    // the other direction NEVER folds — 1..$5F lands inside 13..107
+    for ([_]u8{ 1, 0x30, 0x5F }) |sw_n|
+        try t.expect(!noteAcross(sw_n, true, false).folded);
+}
+
+test "XII.6: the stops cross the seam, the note-FX bytes do not" {
+    // IT has three ways to stop a note and a SID voice has one: all
+    // three become the phrase row's gate-off.
+    for ([_]u8{ itf.NOTE_FADE, itf.NOTE_CUT, itf.NOTE_OFF }) |n|
+        try t.expectEqual(SW_GATE_OFF, noteAcross(n, false, true).note);
+    try t.expectEqual(itf.NOTE_OFF, noteAcross(SW_GATE_OFF, true, false).note);
+
+    // SW's note column also holds things that are not notes at all.
+    // They land EMPTY, never as themselves and never as a leftover:
+    // a paste replaces a block.
+    for ([_]u8{ 0x60, 0x6A, 0x6F, 0x78, 0x7D, 0x7F }) |n|
+        try t.expectEqual(@as(u8, 0), noteAcross(n, true, false).note);
+    // ... and the same rule for an IT byte that is not a note either
+    for ([_]u8{ 121, 200, 252 }) |n|
+        try t.expectEqual(@as(u8, 0), noteAcross(n, false, true).note);
+    // an empty stays empty in both directions
+    try t.expectEqual(@as(u8, 0), noteAcross(0, false, true).note);
+    try t.expectEqual(@as(u8, 0), noteAcross(0, true, false).note);
+}
+
+test "XII.6: landsWhole asks the KIND and the DOCUMENT, and needs both" {
+    const it_clip = Clip{ .rows = 1, .chans = 1, .nf = 5, .col1 = 4, .kind = .it, .sw = false };
+    try t.expect(landsWhole(it_clip, .it, false)); // home
+    try t.expect(!landsWhole(it_clip, .dusk, false)); // another kind
+    try t.expect(!landsWhole(it_clip, .syn, false));
+    try t.expect(!landsWhole(it_clip, .sd, false));
+
+    // THE HYBRID's trap: an .sd column inside an IT song and an .sd
+    // column inside an SWM answer the KIND question identically and
+    // the DOCUMENT question differently — a clip cut from one takes
+    // every field on the first and only the note on the second.
+    const sd_it = Clip{ .rows = 1, .chans = 1, .nf = 4, .col1 = 3, .kind = .sd, .sw = false };
+    const sd_sw = Clip{ .rows = 1, .chans = 1, .nf = 4, .col1 = 3, .kind = .sd, .sw = true };
+    try t.expect(landsWhole(sd_it, .sd, false));
+    try t.expect(!landsWhole(sd_it, .sd, true));
+    try t.expect(landsWhole(sd_sw, .sd, true));
+    try t.expect(!landsWhole(sd_sw, .sd, false));
 }
 
 test "XII: paste is a per-field merge, and vol moves as a pair" {

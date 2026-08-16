@@ -2314,13 +2314,25 @@ fn headerInfo(st: *const State, buf: []u8) []const u8 {
             // is showing you its size, so the clipboard takes the seat
             // only when there is nothing marked to contradict it.
             // The DIALECT leads (XII.5): five kinds of column can feed
-            // this clipboard now and a clip only lands back on its own
-            // kind, so the chip says which one it is holding — the
-            // block's columns are visible, a clip's are not.
-            const s = std.fmt.bufPrint(buf[end..], "  {s} CLIP {d} ROWS x {d} CH", .{
+            // this clipboard, so the chip says which one it is holding —
+            // the block's columns are visible, a clip's are not.
+            //
+            // ... and since XII.6 the paste CROSSES a kind wall instead
+            // of refusing at it, the chip also answers the paste's own
+            // question one key early: on a column that will not take
+            // this clip whole, ALT+P lands the notes and drops
+            // everything else, and there is still time to move.
+            const col = st.cursorCol();
+            const whole = patsel.landsWhole(
+                st.clip,
+                st.selGrid().kindOf(col),
+                st.colSwTrack(col) != null,
+            );
+            const s = std.fmt.bufPrint(buf[end..], "  {s} CLIP {d} ROWS x {d} CH{s}", .{
                 if (st.clip.sw) "SW" else patedit.kindWord(st.clip.kind),
                 st.clip.rows,
                 st.clip.chans,
+                if (whole) @as([]const u8, "") else " -> NOTES ONLY",
             }) catch "";
             end += s.len;
         }
