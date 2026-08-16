@@ -701,6 +701,57 @@ by-hand compensation this law retires; the .its' samples now stored
 peak vs openmpt's −13.0 on the identical file) and the three
 self-test peaks beside it.
 
+## fx/ — the FX TRANSLATE's reference tunes (opened s110)
+
+m64 chose `class05.it` at the s110 wrap as the reference for the next
+block: *"It does a lot of effects. I wonder if we can translate
+corresponding FX IT<->SID - with a special paste operation?"* XII.6
+crosses the seam with the NOTE; this is the file the second field will
+be argued over. Copied here out of `tests/save-files/` because it had
+become load-bearing for a session while still untracked.
+
+**What it is.** `class05` by **maktone** (`maktone@chipmusic.nu`) — a
+demo soundtrack, its credits carried in the sample names in the old
+scene way (`class & superstars`, `code: atm`, `gfx: antibody`, `for
+class "snickers"`). IT 2.00, `cwtv=0214`, stereo, sample mode, Amiga
+slides. **4 channels**, 13 patterns, 14 orders, 31 samples, 0
+instruments. 1:39.9, GV 128 / MV 64 / SPD 6 / BPM 125. The samples are
+CHIP waveforms — 8287 Hz, lengths of 40 to 470 bytes, most of them
+looping over a dozen frames.
+
+**Why a chiptune is the right reference, and not an accident.** With
+40-byte samples there is nothing in the sample to express with, so
+every bit of the music's motion lives in the EFFECT COLUMN — which is
+exactly the constraint SID music composes under. The whole file is
+five effects and one volume command:
+
+| effect | count | what the translate has to answer |
+|---|---:|---|
+| `Jxy` arpeggio | 464 | SW's chord tables (`swmod` chords, `$7E`/`$7F` returns) |
+| `SCx` note cut | 456 | `$7E` gate-off — XII.6 already maps IT's three stops onto it |
+| `Hxx` vibrato | 250 | the note column's `$6x`, amplitude in the LOW nibble, drawn `vbX` |
+| `Gxx` porta-to | 38 | `$78` `prt` |
+| `Qxy` retrigger | 8 | the tail — no obvious SW counterpart |
+| `Kxy` volsl+vib | 5 | the tail — a compound, and IT-only |
+| vol col `vNN` | 166 | the SW volume road |
+
+Every `Sxx` in the file is an `SCx`; there is no other S sub-command in
+it. Note the shape of that table: **four effects carry 1208 of the
+1221 cells, and all four have a plausible SID counterpart** — the
+long tail that has no answer is thirteen cells. Verify every
+correspondence against `docs/RESEARCH-SIDWIZARD.md` before writing
+one; SW semantics are never guessed here.
+
+**Oracle (s110, before any of that work).** `openmpt123 --info` says
+01:39.840, we render 99.93 s. RMS-envelope correlation vs
+`openmpt123 --render` is **+0.993** (lag 0 ms, per-quarter +0.996
+/+0.994/+0.988/+0.989) — so we already play this tune's effects
+correctly, which is the precondition for translating them. Not yet a
+`tools/it-ab.sh` row; make it one if the FX work wants a pin.
+
+**Provenance.** Came out of m64's own `tests/save-files/`, so the
+download source is not recorded. If a URL turns up, add it here.
+
 ## swm/ — SID-Wizard modules, all four formats
 
 The SWM corpus is vendored from `../SID-Wizard-1.97-sources-examples`
