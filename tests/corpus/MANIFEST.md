@@ -725,20 +725,26 @@ every bit of the music's motion lives in the EFFECT COLUMN — which is
 exactly the constraint SID music composes under. The whole file is
 five effects and one volume command:
 
-| effect | count | what the translate has to answer |
+**THE COUNTS WERE RECOUNTED IN s111, and they roughly DOUBLED.** The
+first pass read the STORED effect bytes; IT's per-channel effect memory
+means a repeated command is not stored at all, so that count says what
+the FILE holds and not what the SONG plays. These are from our own
+loader (`--dump-pat` over all 13 patterns = 3328 cells), which is the
+number the translate actually sees:
+
+| effect | cells | what the translate answered (M42) |
 |---|---:|---|
-| `Jxy` arpeggio | 464 | SW's chord tables (`swmod` chords, `$7E`/`$7F` returns) |
-| `SCx` note cut | 456 | `$7E` gate-off — XII.6 already maps IT's three stops onto it |
-| `Hxx` vibrato | 250 | the note column's `$6x`, amplitude in the LOW nibble, drawn `vbX` |
-| `Gxx` porta-to | 38 | `$78` `prt` |
-| `Qxy` retrigger | 8 | the tail — no obvious SW counterpart |
-| `Kxy` volsl+vib | 5 | the tail — a compound, and IT-only |
-| vol col `vNN` | 166 | the SW volume road |
+| `Jxy` arpeggio | 912 | `$07 nn` + a chord — and only **9 distinct** shapes in the whole tune, against a table that holds 32 |
+| `SCx` note cut | 732 | **nothing**, on a row that carries a note: a SID note's length is the instrument's. All 732 carry one |
+| `Hxx` vibrato | 590 | `$08 vv` — but **553 are `H00`**, which reads the effect MEMORY the translate keeps per column |
+| `Kxy` vib+volsl | 343 | its vibrato half; a SID has no per-voice volume ramp |
+| `Gxx` porta-to | 72 | `$03 vv`, exact — same column, same meaning, converted speed (`G0F` → `$03 71`) |
+| `Qxy` / `Bxx` | 9 | nothing — retrigger is a sample gesture, a jump is the orderlist's |
+| vol col `vNN` | 288 | the `$5x` SUSTAIN family — Hermit's own *"sustain = the note's volume"*. **Never co-occurs with an fx here**, so the fx column is free on every one of those rows |
 
 Every `Sxx` in the file is an `SCx`; there is no other S sub-command in
-it. Note the shape of that table: **four effects carry 1208 of the
-1221 cells, and all four have a plausible SID counterpart** — the
-long tail that has no answer is thirteen cells. Verify every
+it. The shape that matters: **a handful of commands carry everything,
+and the ones with a SID answer carry most of it.** Verify every
 correspondence against `docs/RESEARCH-SIDWIZARD.md` before writing
 one; SW semantics are never guessed here.
 

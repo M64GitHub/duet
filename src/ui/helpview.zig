@@ -558,13 +558,21 @@ fn drawBlock(p: *Pane, km: *const kb.Keymap, lx: usize, rx: usize, top: usize) v
     p.str(rx, y, "  side, marked so you see it.", theme.text_dim, theme.bg);
     y += 1;
     for ([_]kb.Action{
-        .block_copy,  .block_cut,
-        .block_paste, .block_mix,
-        .block_set_ins,
+        .block_copy,      .block_cut,
+        .block_paste,     .block_mix,
+        .block_translate, .block_set_ins,
     }) |a| {
         kv(p, rx, y, 30, km, a);
         y += 1;
     }
+    // XII.7 — the one line that says what TRANSLATE is FOR, next to the
+    // key. The verb's own name does not tell you it crosses a seam.
+    p.str(rx, y, "  paste onto another kind of", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(rx, y, "  column and the effects come", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(rx, y, "  too, in its own language.", theme.text_dim, theme.bg);
+    y += 1;
     fixed(p, rx, y, "ALT+Q/A", "semitone +/-");
     y += 1;
     fixed(p, rx, y, "+SHIFT", "... an octave");

@@ -197,7 +197,8 @@ const filedialog = @import("ui/filedialog.zig");
 const screens = @import("ui/screens.zig");
 const widgets = @import("ui/widgets.zig");
 const patedit = @import("ui/patedit.zig");
-const patsel = @import("ui/patsel.zig"); // THE MARK (XII)
+const patsel = @import("ui/patsel.zig");
+const fxacross = @import("ui/fxacross.zig"); // ... and THE FX TRANSLATE (XII.7)
 const opspick = @import("ui/opspick.zig"); // ... and its ops picker (XII.3)
 const swiedit = @import("ui/swiedit.zig");
 const smpedit = @import("ui/smpedit.zig");
@@ -547,6 +548,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
     var start_export = false; // --page export: THE BOUNCE popup up
     var start_fx_face: u8 = 0; // --page mixfx2: the FX + returns face
     var start_savereport = false; // --page savereport: VIII.5's popup up
+    var start_fxreport = false; // --page fxreport: XII.7's TRANSLATE REPORT
     var export_state: exportedit.Phase = .setup; // --export-state twin
     var start_bounce = false; // --page bounce: M39's popup twin
     var bounce_state: bounceedit.Phase = .preview; // --bounce-state
@@ -956,7 +958,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             grid = .swm; // alias for --view swm
             view_set = true;
         } else if (std.mem.eql(u8, a, "--page")) {
-            if (i + 1 >= args.len) return usageError("--page <pattern|ins|swi|smp|pcm|chords|tempo|seed|import|proj|song|swmsong|mixer|mixfx|viz|help|savereport>");
+            if (i + 1 >= args.len) return usageError("--page <pattern|ins|swi|smp|pcm|chords|tempo|seed|import|proj|song|swmsong|mixer|mixfx|viz|help|savereport|fxreport>");
             const pg = args[i + 1];
             page_set = true;
             start_page = if (std.mem.eql(u8, pg, "ins"))
@@ -1007,6 +1009,14 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 // report is a function of the loaded file, so this is
                 // exactly what a save of it would have put up
                 start_savereport = true;
+                break :blk .pattern;
+            } else if (std.mem.eql(u8, pg, "fxreport")) blk: {
+                // XII.7's boot twin. The dump path owns no Session, so
+                // it cannot run a PASTE — but it runs the TRANSLATE
+                // itself over a handful of cells, so the popup it draws
+                // is made of real decode/encode answers and cannot
+                // drift from the verb.
+                start_fxreport = true;
                 break :blk .pattern;
             } else if (std.mem.eql(u8, pg, "fx")) blk: {
                 // THE FX PICKER over the grid; --fx-list picks WHICH
@@ -1535,7 +1545,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 try dumpSwi(inst, fname);
             }
         },
-        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, if (wavs_pending) wav_files.items else &.{}, start_page, start_viz, start_bars, sid_channels, sid_chan_count, sid_model orelse .mos8580, cli_rig, grid, start_help, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, export_state, start_bounce, bounce_state, start_fx, start_swi, start_smp, start_pcm, pcm_edited, start_chords, start_tempo, start_seed, start_import, start_ins_page, start_dust_face, start_dusk_face, start_split, start_col_view, start_fx_face, &km),
+        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, if (wavs_pending) wav_files.items else &.{}, start_page, start_viz, start_bars, sid_channels, sid_chan_count, sid_model orelse .mos8580, cli_rig, grid, start_help, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, start_fxreport, export_state, start_bounce, bounce_state, start_fx, start_swi, start_smp, start_pcm, pcm_edited, start_chords, start_tempo, start_seed, start_import, start_ins_page, start_dust_face, start_dusk_face, start_split, start_col_view, start_fx_face, &km),
         .sid_test => |maybe_wav| try runSidTest(allocator, maybe_wav, sid_model orelse .mos6581, sid_quality orelse .interpolate),
         .dust_test => |maybe_wav| try runDustTest(allocator, maybe_wav, sid_quality orelse .interpolate),
         .dusk_test => |maybe_wav| try runDuskTest(allocator, maybe_wav),
@@ -1750,14 +1760,14 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                     std.process.exit(1);
                 };
                 defer fe.deinit(allocator);
-                try runSession(gui_fe.GuiFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, export_state, start_bounce, bounce_state, start_fx, start_swi, start_smp, start_pcm, pcm_edited, start_chords, start_tempo, start_seed, start_import, start_ins_page, start_dust_face, start_dusk_face, start_split, start_col_view, start_fx_face);
+                try runSession(gui_fe.GuiFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, start_fxreport, export_state, start_bounce, bounce_state, start_fx, start_swi, start_smp, start_pcm, pcm_edited, start_chords, start_tempo, start_seed, start_import, start_ins_page, start_dust_face, start_dusk_face, start_split, start_col_view, start_fx_face);
             } else {
                 var fe = term_fe.TermFrontend.init(allocator) catch |err| switch (err) {
                     error.TermTooSmall => return, // the message already printed
                     else => return err,
                 };
                 defer fe.deinit(allocator);
-                try runSession(term_fe.TermFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, export_state, start_bounce, bounce_state, start_fx, start_swi, start_smp, start_pcm, pcm_edited, start_chords, start_tempo, start_seed, start_import, start_ins_page, start_dust_face, start_dusk_face, start_split, start_col_view, start_fx_face);
+                try runSession(term_fe.TermFrontend, &fe, allocator, &sess, start_page, start_viz, start_bars, sid_model orelse .mos8580, grid, km, keys_path, start_help, start_logo or fully_bare, start_play, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, start_fxreport, export_state, start_bounce, bounce_state, start_fx, start_swi, start_smp, start_pcm, pcm_edited, start_chords, start_tempo, start_seed, start_import, start_ins_page, start_dust_face, start_dusk_face, start_split, start_col_view, start_fx_face);
             }
         },
     }
@@ -3400,6 +3410,58 @@ fn bounceWriteSlot(
 
 /// The synthesized faces for --dump-screen/--shot (the exportTwinPhase
 /// precedent): deterministic numbers, a shaped wave.
+/// XII.7's boot twin (`--dump-screen --page fxreport`). Everything the
+/// popup shows comes back through the SAME `fxacross.decode`/`encode`
+/// the paste calls, over a row of cells taken from the reference tune
+/// (`tests/corpus/fx/class05.it`) — so this draws the layout AND
+/// re-checks the correspondences every time the dumps run. The one
+/// invention is the chord NUMBER, which only a Session can allocate.
+fn fxReportTwin(st: *hud.State) void {
+    const CELLS = [_]itf.Cell{
+        .{ .note = 60, .fx = 10, .fxparam = 0x47 }, // J47 arpeggio
+        .{ .note = 62, .fx = 10, .fxparam = 0x74 }, // J74
+        .{ .note = 64, .fx = 7, .fxparam = 0x0F }, // G0F porta
+        .{ .note = 65, .fx = 8, .fxparam = 0xA4 }, // HA4 vibrato
+        .{ .note = 67, .fx = 8, .fxparam = 0x00 }, // H00 - the memory
+        .{ .fx = 11, .fxparam = 0x04 }, // K04 vib + volume slide
+        .{ .note = 69, .fx = 19, .fxparam = 0xC4 }, // SC4 note cut
+        .{ .note = 71, .volcmd = .vol, .volparam = 0x30 }, // v30
+        .{ .note = 72, .fx = 17, .fxparam = 0x04 }, // Q04 retrigger
+    };
+    var rep = fxacross.Report{ .from = .it, .to = .sd };
+    var mem = fxacross.Mem{};
+    for (CELLS) |cell| {
+        const reading = fxacross.decode(.it, cell, &mem, &.{});
+        for (reading.r[0..reading.n]) |rd| {
+            const gest = switch (rd.out) {
+                .drop => |why| {
+                    rep.add(rd.label, .{ .drop = why }, rd.partial, .{});
+                    continue;
+                },
+                .g => |gg| gg,
+            };
+            switch (fxacross.encode(.sd, gest)) {
+                .drop => |why| rep.add(rd.label, .{ .drop = why }, rd.partial, .{}),
+                .land => |l0| {
+                    var l = l0;
+                    // the ONE thing a Session would have done: hand the
+                    // chord its number. Filling it here keeps the twin's
+                    // middle column identical to a real paste's.
+                    if (l.chord != null) {
+                        rep.noteChord(rep.chords_new + 1, true);
+                        l.fx = .{ .fx = 0x07, .param = rep.chords_new };
+                        l.chord = null;
+                    }
+                    rep.add(rd.label, .{ .g = gest }, rd.partial orelse l.partial, fxacross.dstLabel(.sd, l));
+                },
+            }
+        }
+    }
+    st.fxr_report = rep;
+    st.fxr_scroll = 0;
+    st.fxr_popup = true;
+}
+
 fn bounceTwinPhase(st: *hud.State, phase: bounceedit.Phase) void {
     const bs = &st.bnc;
     switch (phase) {
@@ -3945,9 +4007,11 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\interactive:
         \\  --play               start playback on launch (a tracker loads stopped)
         \\  --page <p>           start screen: pattern|ins|swi|smp|pcm|chords|tempo|seed|import|
-        \\                       proj|song|swmsong|mixer|mixfx|viz|help|logo
+        \\                       proj|song|swmsong|mixer|mixfx|viz|help|logo|
+        \\                       savereport|fxreport
         \\                       (mixfx = the SENDS face; mixfx2 = the FX units
-        \\                       and their return strips)
+        \\                       and their return strips; fxreport = XII.7's
+        \\                       TRANSLATE REPORT over the grid)
         \\  --view <g>           co-play pattern grid: it|unity|poly|swm ('v' cycles)
         \\  --chan-view <c>      channel width: full|ins|note (^W cycles) - the
         \\                       narrow faces drop the vol/fx pieces and fit more song
@@ -4413,6 +4477,7 @@ fn runDumpScreen(
     undo_popup: bool,
     export_popup: bool,
     save_popup: bool,
+    fxreport_popup: bool,
     export_phase: exportedit.Phase,
     bounce_popup: bool,
     bounce_phase: bounceedit.Phase,
@@ -4514,6 +4579,7 @@ fn runDumpScreen(
         else if (swm_path) |p| std.fs.path.basename(p) else "untitled";
         openSaveReportDump(allocator, &st, mod, sw_module, nm);
     }
+    if (fxreport_popup) fxReportTwin(&st);
     // --page fx / --fx-list: the picker's list, headless (see runSession)
     if (fx_list) |k| {
         st.fxpick = .{ .kind = k };
@@ -4726,6 +4792,7 @@ fn drawPage(canvas: *canvas_mod.TextCanvas, st: *hud.State, km: *const keymap.Ke
     // VIII.5: last, because it arrives AFTER a save — whatever was on
     // screen when ^S landed is what it should sit on top of
     if (st.save_popup) hud.drawSaveReportPopup(canvas, st);
+    if (st.fxr_popup) hud.drawFxReportPopup(canvas, st);
 }
 
 /// SWM module info dump (headless verification vs SID-Wizard's editor).
@@ -5987,10 +6054,105 @@ fn blockCopy(sess: *Session, st: *hud.State, allocator: std.mem.Allocator) bool 
     return true;
 }
 
-/// PASTE (Alt-P) and MIX PASTE (Alt-M). The clip lands with its
-/// top-left at the CURSOR, on the fields it was cut from — the cursor
-/// supplies the row and the column, never the field, which is what
-/// keeps a volume column out of an effect column.
+/// The paste family's three verbs (XII.2, XII.6, XII.7).
+const PasteMode = enum { paste, mix, translate };
+
+/// Does the clip carry this FIELD of this clip-local column? The
+/// window is stored in the clip's OWN kind's field list, so the answer
+/// is an index lookup away — and it is the question THE TRANSLATE asks
+/// before it decodes anything, because a gesture may only come out of a
+/// field the user actually marked.
+fn clipHoldsAt(clip: patsel.Clip, c: usize, f: patedit.Field) bool {
+    const fs = patedit.fields(clip.kind);
+    for (fs, 0..) |x, i| {
+        if (x == f) return clip.holds(c, i);
+    }
+    return false;
+}
+
+/// The EFFECT column is a PAIR — the letter and its parameter — and
+/// half of one is not a command. Marking `Gxx`'s letter without its
+/// value has never meant anything and does not start to here.
+fn clipHoldsFx(clip: patsel.Clip, c: usize) bool {
+    return clipHoldsAt(clip, c, .fx) and clipHoldsAt(clip, c, .param);
+}
+
+fn clipHoldsAny(clip: patsel.Clip, f: patedit.Field) bool {
+    var c: usize = 0;
+    while (c < clip.chans) : (c += 1) {
+        if (clipHoldsAt(clip, c, f)) return true;
+    }
+    return false;
+}
+
+/// The chord table of ONE document. `activeChords` picks by "is there a
+/// module", which is the right question on the instruments screen and
+/// the wrong one here: in a co-play session both tables are live at
+/// once and the paste must read the clip's own and write the cursor's.
+fn chordsFor(sess: *const Session, doc_sw: bool) []const u8 {
+    if (doc_sw) {
+        if (sess.sw_module) |sm| return sm.chords;
+        return &.{};
+    }
+    return sess.chords;
+}
+
+fn setChordsFor(sess: *Session, doc_sw: bool, bytes: []const u8) bool {
+    if (doc_sw) {
+        const sm = sess.sw_module orelse return false;
+        if (!sm.setChords(bytes)) return false;
+        sess.swm_dirty = true;
+        return true;
+    }
+    if (bytes.len > swmod.CHORDS_CAP) return false;
+    if (bytes.len >= sess.chords.len) {
+        @memcpy(sess.chords_buf[0..bytes.len], bytes);
+        sess.chords = sess.chords_buf[0..bytes.len];
+    } else {
+        sess.chords = sess.chords_buf[0..bytes.len];
+        @memcpy(sess.chords_buf[0..bytes.len], bytes);
+    }
+    swmod.computeChordBases(sess.chords, &sess.chord_bases);
+    return true;
+}
+
+/// **THE ARPEGGIO BUILDS THE CHORD BANK** (XII.7, m64's ruling). IT's
+/// `Jxy` has exactly one SID answer — SID-Wizard's chord table — so the
+/// translate FINDS the chord `[0 x y]` if the destination already has
+/// it and MAKES it if it does not. Additive: an existing chord is
+/// reused, never overwritten, and the table's own 32 is the only cap.
+///
+/// The reference tune wants nine chords for nine hundred cells, which
+/// is the shape this exploits: a tune arpeggiates a handful of shapes
+/// over and over, so what looks like the biggest translation in the
+/// file is nine table rows.
+///
+/// null = the table is full and the caller says so.
+fn chordFor(sess: *Session, doc_sw: bool, rep: *fxacross.Report, x: u8, y: u8) ?u8 {
+    const want = [3]u8{ 0, x, y };
+    const cur = chordsFor(sess, doc_sw);
+    var first_free: u8 = 0;
+    var n: u8 = 1;
+    while (n <= chordedit.MAX_CHORD) : (n += 1) {
+        const v = chordedit.view(cur, n);
+        if (v.exists and v.term == chordedit.LOOP and std.mem.eql(u8, v.entries, &want)) {
+            rep.noteChord(n, false);
+            return n;
+        }
+        if (first_free == 0 and (!v.exists or v.entries.len == 0)) first_free = n;
+    }
+    if (first_free == 0) return null;
+    var out: [swmod.CHORDS_CAP]u8 = undefined;
+    const bytes = chordedit.rebuild(cur, first_free, &want, chordedit.LOOP, &out) orelse return null;
+    if (!setChordsFor(sess, doc_sw, bytes)) return null;
+    rep.noteChord(first_free, true);
+    return first_free;
+}
+
+/// PASTE (Alt-P), MIX PASTE (Alt-M) and TRANSLATE PASTE (Alt-Shift-P).
+/// The clip lands with its top-left at the CURSOR, on the fields it was
+/// cut from — the cursor supplies the row and the column, never the
+/// field, which is what keeps a volume column out of an effect column.
 ///
 /// **THE SEAM IS A DOOR NOW (XII.6).** Until here this refused twice: a
 /// clip could not land on another KIND of column, nor in another
@@ -6017,7 +6179,16 @@ fn blockCopy(sess: *Session, st: *hud.State, allocator: std.mem.Allocator) bool 
 /// What a paste still cannot cross is the destination's DOCUMENT: a
 /// `BlockBuf` is one file's working copy, so the walk is bounded by
 /// `docSpan` and stops dead where a co-played SWM's tracks begin.
-fn blockPaste(sess: *Session, st: *hud.State, mix: bool) bool {
+///
+/// **AND SINCE XII.7, ALT+SHIFT+P CARRIES THE EFFECTS TOO.** The
+/// TRANSLATE is the same walk with one thing added at the seam: every
+/// cell the notes-only path was about to strip is first read into
+/// GESTURES (`fxacross`) and written back in the destination's own
+/// language — `Jxy` into a chord, `Gxx` into `$03`, a volume into a
+/// sustain. What has no counterpart is COUNTED WITH ITS REASON, and the
+/// report popup is where those reasons go, because a status line cannot
+/// carry a thousand cells' worth of honesty.
+fn blockPaste(sess: *Session, st: *hud.State, mode: PasteMode) bool {
     if (st.page() != .pattern) return false;
     const clip = sess.clip;
     if (clip.empty()) {
@@ -6028,6 +6199,9 @@ fn blockPaste(sess: *Session, st: *hud.State, mix: bool) bool {
     const at_col = st.cursorCol();
     const span = docSpan(st, at_col);
     const to_sw = blockDoc(st, at_col) == .sw;
+    const mix = mode == .mix;
+    const xlat = mode == .translate;
+    const from = fxacross.dialectOf(clip.kind, clip.sw);
 
     // THE PRE-PASS, before a byte moves: which columns take the clip
     // whole, which take only its notes, and where the width runs out.
@@ -6057,7 +6231,14 @@ fn blockPaste(sess: *Session, st: *hud.State, mix: bool) bool {
     // just the volume column, paste it on a DUSK track, and there is no
     // answer to give — which is worth saying out loud, where a silent
     // no-op would read as a bug.
-    if (n_full == 0 and n_notes == 0) {
+    //
+    // A TRANSLATE clears the same bar with more room: it carries the
+    // effect columns too, so a volume-only clip has somewhere to go
+    // after all, and only a clip made of nothing BUT instrument numbers
+    // still has nothing to say.
+    const carries = n_full != 0 or n_notes != 0 or
+        (xlat and (clipHoldsAny(clip, .param) or clipHoldsAny(clip, .vol)));
+    if (!carries) {
         var kb: [96]u8 = undefined;
         st.setStatus(std.fmt.bufPrint(&kb, "the clipboard holds no note column - only notes cross into {s}", .{
             if (to_sw) @as([]const u8, "SW") else patedit.kindWord(g.kindOf(at_col)),
@@ -6071,6 +6252,31 @@ fn blockPaste(sess: *Session, st: *hud.State, mix: bool) bool {
     // was pasted and not about the tracks beside it)
     if (!blockBegin(sess, st, &bb, at_col, @min(at_col + clip.chans - 1, span.hi)))
         return true;
+
+    // THE TRANSLATE's own state, all of it dead weight on the two older
+    // verbs: the report it fills, one effect MEMORY per source column
+    // (so `H00` can read the depth the block's own first row set), and a
+    // snapshot of the source document's chord table — snapshotted
+    // because the destination's may be rewritten under us while chords
+    // are being allocated, and a copy costs 255 bytes.
+    var rep = fxacross.Report{
+        .from = from,
+        .to = fxacross.dialectOf(g.kindOf(at_col), to_sw),
+    };
+    var mem: [itf.MAX_CHANNELS]fxacross.Mem = @splat(.{});
+    var src_chords_buf: [swmod.CHORDS_CAP]u8 = undefined;
+    var src_chords: []const u8 = &.{};
+    var ch_before_buf: [swmod.CHORDS_CAP]u8 = undefined;
+    var ch_before: []const u8 = &.{};
+    if (xlat) {
+        const sc = chordsFor(sess, clip.sw);
+        @memcpy(src_chords_buf[0..sc.len], sc);
+        src_chords = src_chords_buf[0..sc.len];
+        const dc = chordsFor(sess, to_sw);
+        @memcpy(ch_before_buf[0..dc.len], dc);
+        ch_before = ch_before_buf[0..dc.len];
+    }
+
     var folds: usize = 0;
     var r: usize = 0;
     while (r < clip.rows) : (r += 1) {
@@ -6114,9 +6320,45 @@ fn blockPaste(sess: *Session, st: *hud.State, mix: bool) bool {
                     dst.note = x.note;
                 }
             }
+            if (xlat and !whole)
+                translateCell(sess, dst, src, clip, c, from, fxacross.dialectOf(g.kindOf(col), to_sw), to_sw, &mem[c], src_chords, &rep);
         }
     }
-    if (!blockCommit(sess, st, &bb, if (mix) .mix else .paste)) {
+
+    // ONE record for every chord the arpeggios wrote, in the chord
+    // table's own scope. Two documents were edited and they undo apart:
+    // ^Z on the grid puts the pattern back, ^Z on the chord face puts
+    // the bank back. The receipt names the chords so neither half is a
+    // surprise (and a bank left standing plays nothing on its own —
+    // it is a table of shapes nothing refers to).
+    if (xlat and rep.chords_new > 0) {
+        sess.undo.push(
+            .swm_chords,
+            .chords_all,
+            .{ .blob = ch_before },
+            .{ .blob = chordsFor(sess, to_sw) },
+            undoRun(st),
+        );
+    }
+
+    if (!blockCommit(sess, st, &bb, switch (mode) {
+        .mix => .mix,
+        .translate => .translate,
+        .paste => .paste,
+    })) {
+        // A TRANSLATE that moved no BYTES may still have plenty to say —
+        // "every one of these has no counterpart" is exactly the answer
+        // the report exists to give, so it opens anyway.
+        if (xlat and rep.any()) {
+            st.fxr_report = rep;
+            st.fxr_popup = true;
+            st.fxr_scroll = 0;
+            var nb: [96]u8 = undefined;
+            st.setStatus(std.fmt.bufPrint(&nb, "TRANSLATE: nothing landed - {d} cells have no counterpart in {s}", .{
+                rep.dropped, rep.to.word(),
+            }) catch "TRANSLATE: nothing landed");
+            return true;
+        }
         // ... and WHY it changed nothing, since there are two reasons and
         // only one of them is a mistake: the clip fell off the end, or
         // the cells already held exactly this (paste a block back over
@@ -6130,21 +6372,28 @@ fn blockPaste(sess: *Session, st: *hud.State, mix: bool) bool {
         return true;
     }
     const landed = n_full + n_notes;
-    var buf: [120]u8 = undefined;
+    var buf: [160]u8 = undefined;
     var pnb: [32]u8 = undefined;
     var mnb: [32]u8 = undefined;
     var fnb: [32]u8 = undefined;
-    st.setStatus(std.fmt.bufPrint(&buf, "{s}{s} {d} ROWS x {d} CH{s}{s}{s}{s}{s}", .{
-        if (mix) "MIXED" else "PASTED",
+    var xnb: [64]u8 = undefined;
+    st.setStatus(std.fmt.bufPrint(&buf, "{s}{s} {d} ROWS x {d} CH{s}{s}{s}{s}{s}{s}", .{
+        switch (mode) {
+            .mix => @as([]const u8, "MIXED"),
+            .translate => "TRANSLATED",
+            .paste => "PASTED",
+        },
         // a paste that crossed EVERYWHERE says so in the verb, which
-        // leaves the common case the sentence it has always had
-        if (n_full == 0) @as([]const u8, " NOTES") else "",
+        // leaves the common case the sentence it has always had. A
+        // TRANSLATE never says NOTES: carrying more than the note is
+        // the whole of what it is.
+        if (n_full == 0 and !xlat) @as([]const u8, " NOTES") else "",
         @min(clip.rows, st.n_rows - @min(st.cursor_row, st.n_rows - 1)),
         landed,
         blockPhraseNote(&bb, landed, &pnb),
         // ... and a paste that crossed PART WAY names the columns that
         // took less, because the grid cannot show it afterwards
-        if (n_full != 0 and n_notes != 0)
+        if (n_full != 0 and n_notes != 0 and !xlat)
             (std.fmt.bufPrint(&mnb, " - {d} CH TOOK NOTES ONLY", .{n_notes}) catch "")
         else
             "",
@@ -6155,11 +6404,155 @@ fn blockPaste(sess: *Session, st: *hud.State, mix: bool) bool {
             (std.fmt.bufPrint(&fnb, " - {d} FOLDED INTO SW RANGE", .{folds}) catch "")
         else
             "",
+        // the translate's own three numbers. The REPORT has the detail;
+        // this is the headline, and it always names the popup that
+        // holds the rest so nothing is lost by looking away.
+        if (xlat and rep.any())
+            (std.fmt.bufPrint(&xnb, " - {d} FX ACROSS, {d} DROPPED{s}", .{
+                rep.translated,
+                rep.dropped,
+                if (rep.chords_new > 0)
+                    (std.fmt.bufPrint(xnb[40..], ", {d} CHORDS", .{rep.chords_new}) catch "")
+                else
+                    "",
+            }) catch "")
+        else
+            "",
         if (clipped) @as([]const u8, " - clipped at the end") else "",
-        // the other half of the port gesture, named where it is wanted
-        if (n_notes != 0) @as([]const u8, " - ALT+S SETS THE INSTRUMENT") else "",
+        // the other half of the port gesture, named where it is
+        // wanted. A PLAIN paste that crossed a seam also names the
+        // verb that would have kept the effects: this is the exact
+        // moment somebody wanted it and did not know it was there.
+        if (n_notes != 0 and !xlat)
+            @as([]const u8, " - ALT+S SETS THE INSTRUMENT, ALT+SHIFT+P TRANSLATES THE FX")
+        else if (n_notes != 0)
+            " - ALT+S SETS THE INSTRUMENT"
+        else
+            "",
     }) catch "PASTED");
+    // THE REPORT OPENS ITSELF (m64's ruling): a translate that dropped
+    // anything has a reason for every cell, and a reason nobody sees is
+    // a reason nobody has.
+    if (xlat and rep.any()) {
+        st.fxr_report = rep;
+        st.fxr_popup = true;
+        st.fxr_scroll = 0;
+    }
     return true;
+}
+
+/// ONE CELL ACROSS A SEAM, effects and all (XII.7). The note has
+/// already crossed above; this is everything else, and it works in
+/// three steps that are worth keeping apart:
+///
+///  1. **READ** the source cell in its own language, but only out of
+///     the fields the clip actually holds — a gesture must never come
+///     from a column the user did not mark.
+///  2. **PLACE** what came back. The destination cell has ONE effect
+///     column and the dialects do not agree about which column a
+///     gesture lives in (IT keeps note cut in the fx column, SID-Wizard
+///     in the note column), so the fx slot goes to the highest-priority
+///     reading and the rest is counted with a reason.
+///  3. **CLEAR** what the block replaced and nothing crossed into —
+///     a paste replaces, so a cell whose effect did not survive the
+///     seam must read blank rather than keep the old song's byte.
+fn translateCell(
+    sess: *Session,
+    dst: *itf.Cell,
+    src: itf.Cell,
+    clip: patsel.Clip,
+    c: usize,
+    from: fxacross.Dialect,
+    to: fxacross.Dialect,
+    to_sw: bool,
+    mem: *fxacross.Mem,
+    src_chords: []const u8,
+    rep: *fxacross.Report,
+) void {
+    // (1) READ — masked to the clip's own window
+    var masked = src;
+    if (!clipHoldsFx(clip, c)) {
+        masked.fx = 0;
+        masked.fxparam = 0;
+    }
+    if (!clipHoldsAt(clip, c, .vol)) masked.volcmd = .none;
+    if (!clipHoldsAt(clip, c, .ins)) masked.ins = 0;
+    if (!clipHoldsAt(clip, c, .note)) masked.note = 0;
+    const reading = fxacross.decode(from, masked, mem, src_chords);
+
+    // (3, first half) THE EFFECT COLUMNS ARE IN PLAY. Clearing here and
+    // filling below is what makes the result a REPLACEMENT and not a
+    // merge with whatever the destination happened to hold.
+    if (clipHoldsFx(clip, c)) {
+        dst.fx = 0;
+        dst.fxparam = 0;
+    }
+    if (clipHoldsAt(clip, c, .vol)) {
+        dst.volcmd = .none;
+        dst.volparam = 0;
+    }
+
+    // (2) PLACE. The fx slot is single: the reading that came out of
+    // the source's OWN fx column wins it, then a note-column FX, then
+    // the ins column's, then the volume — most deliberate first.
+    var fx_taken = false;
+    for ([_]fxacross.Field{ .fx, .note, .ins, .vol }) |want| {
+        for (reading.r[0..reading.n]) |rd| {
+            if (rd.field != want) continue;
+            const gest = switch (rd.out) {
+                .drop => |why| {
+                    rep.add(rd.label, .{ .drop = why }, rd.partial, .{});
+                    continue;
+                },
+                .g => |gg| gg,
+            };
+            var land = switch (fxacross.encode(to, gest)) {
+                .drop => |why| {
+                    rep.add(rd.label, .{ .drop = why }, rd.partial, .{});
+                    continue;
+                },
+                .land => |l| l,
+            };
+            // an arpeggio asks for a chord and the SESSION owns the
+            // table, so the number is filled in here
+            if (land.chord) |sem| {
+                const n = chordFor(sess, to_sw, rep, sem[0], sem[1]) orelse {
+                    rep.add(rd.label, .{ .drop = .chords_full }, null, .{});
+                    continue;
+                };
+                land.fx = .{ .fx = 0x07, .param = n };
+                land.chord = null;
+            }
+            if (land.fx) |p| {
+                if (fx_taken) {
+                    rep.add(rd.label, .{ .drop = .one_fx_column }, rd.partial, .{});
+                    continue;
+                }
+                dst.fx = p.fx;
+                dst.fxparam = p.param;
+                fx_taken = true;
+            }
+            if (land.vol) |v| {
+                dst.volcmd = v.cmd;
+                dst.volparam = v.param;
+            }
+            if (land.note_if_free) |n| {
+                // a note-column landing is the one that could surprise:
+                // it only happens where the clip carries notes AND the
+                // row has none of its own after the crossing
+                if (!clipHoldsAt(clip, c, .note)) {
+                    rep.add(rd.label, .{ .drop = .field_not_cut }, rd.partial, .{});
+                    continue;
+                }
+                if (dst.note != 0) {
+                    rep.add(rd.label, .{ .drop = .instrument_owns }, rd.partial, .{});
+                    continue;
+                }
+                dst.note = n;
+            }
+            rep.add(rd.label, .{ .g = gest }, rd.partial orelse land.partial, fxacross.dstLabel(to, land));
+        }
+    }
 }
 
 /// WHICH INSTRUMENT NUMBER "the current one" is (ALT+S, and the
@@ -6468,8 +6861,9 @@ fn opsRun(
         .cut => {
             if (blockCopy(sess, st, allocator)) _ = blockRun(sess, st, .cut, 0);
         },
-        .paste => _ = blockPaste(sess, st, false),
-        .mix => _ = blockPaste(sess, st, true),
+        .paste => _ = blockPaste(sess, st, .paste),
+        .mix => _ = blockPaste(sess, st, .mix),
+        .translate => _ = blockPaste(sess, st, .translate),
         .clear => _ = blockRun(sess, st, .clear, 0),
         .semi_up => _ = blockRun(sess, st, .transpose, 1),
         .semi_down => _ = blockRun(sess, st, .transpose, -1),
@@ -19620,6 +20014,7 @@ fn runSession(
     start_undo: bool,
     start_export: bool,
     start_savereport: bool,
+    start_fxreport: bool,
     export_state: exportedit.Phase,
     start_bounce: bool,
     bounce_state: bounceedit.Phase,
@@ -19756,6 +20151,9 @@ fn runSession(
         else if (sess.swm_path) |p| std.fs.path.basename(p) else "untitled";
         openSaveReport(allocator, sess, &st, nm);
     }
+    // ... and XII.7's, the interactive half of `--dump-screen --page
+    // fxreport`, so ptydrive can walk the popup's keys with it up
+    if (start_fxreport) fxReportTwin(&st);
     // --page fx: the picker's own twin. It shows the LIST (the cell
     // under a fresh boot's cursor is empty, so the live ENTER lands on
     // the same top row); the keypress road itself is ptydrive's job.
@@ -20054,6 +20452,26 @@ fn runSession(
                                     st.setStatusImportant("CLEAR ALL: ENTER again empties them (^Z takes it back)");
                                 }
                             },
+                            else => {},
+                        }
+                        continue;
+                    }
+                    // XII.7 — THE TRANSLATE REPORT: modal, read-only,
+                    // and it holds NO verb of its own. It arrives on
+                    // top of the grid the paste just landed on, so ESC
+                    // is the whole contract and the keys under it stay
+                    // covered while it is up.
+                    if (st.fxr_popup) {
+                        if (k.event == .Release) continue;
+                        const last = st.fxr_report.n -| 1;
+                        switch (k.type) {
+                            .Escape, .CtrlC, .Enter => st.fxr_popup = false,
+                            .Up => st.fxr_scroll -|= 1,
+                            .Down => st.fxr_scroll = @min(st.fxr_scroll + 1, last),
+                            .PageUp => st.fxr_scroll -|= 8,
+                            .PageDown => st.fxr_scroll = @min(st.fxr_scroll + 8, last),
+                            .Home => st.fxr_scroll = 0,
+                            .End => st.fxr_scroll = last,
                             else => {},
                         }
                         continue;
@@ -21275,8 +21693,9 @@ fn runSession(
                                 seqPickHere(&st)
                             else
                                 opsOpen(&st),
-                            .block_paste => _ = blockPaste(sess, &st, false),
-                            .block_mix => _ = blockPaste(sess, &st, true),
+                            .block_paste => _ = blockPaste(sess, &st, .paste),
+                            .block_mix => _ = blockPaste(sess, &st, .mix),
+                            .block_translate => _ = blockPaste(sess, &st, .translate),
                             .block_semi_up => _ = blockRun(sess, &st, .transpose, 1),
                             .block_semi_down => _ = blockRun(sess, &st, .transpose, -1),
                             .block_oct_up => _ = blockRun(sess, &st, .octave, 12),

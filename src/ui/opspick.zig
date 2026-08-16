@@ -31,6 +31,7 @@ pub const Op = enum {
     cut,
     paste,
     mix,
+    translate,
     clear,
     semi_up,
     semi_down,
@@ -61,6 +62,7 @@ pub const ENTRIES = [_]Entry{
     .{ .op = .cut, .name = "CUT", .act = .block_cut, .desc = "copy it, then empty it" },
     .{ .op = .paste, .name = "PASTE", .act = .block_paste, .desc = "the clipboard at the cursor, on the fields it was cut from" },
     .{ .op = .mix, .name = "MIX PASTE", .act = .block_mix, .desc = "paste into the GAPS only - what is already playing stays" },
+    .{ .op = .translate, .name = "TRANSLATE PASTE", .act = .block_translate, .desc = "paste across a seam with the EFFECTS translated - a report says what crossed" },
     .{ .op = .clear, .name = "CLEAR", .desc = "empty every field the block covers (DEL does it too)" },
     .{ .op = .semi_up, .name = "TRANSPOSE +1", .act = .block_semi_up, .desc = "every note up a semitone" },
     .{ .op = .semi_down, .name = "TRANSPOSE -1", .act = .block_semi_down, .desc = "every note down a semitone" },
@@ -207,18 +209,25 @@ test "XII: the filter narrows, and the cursor stays inside the list" {
     st.move(8, -5);
     try t.expectEqual(Op.roll_up, st.selected().?.op);
 
-    // case does not matter, and the match is a SUBSTRING
+    // case does not matter, and the match is a SUBSTRING. Since XII.7
+    // there are THREE `tra` rows — TRANSLATE PASTE joined the two
+    // TRANSPOSEs — and the list order decides which one is under the
+    // cursor, which is the whole reason `nth` exists.
     var up = State{};
     up.type_('T');
     up.type_('r');
     up.type_('A');
-    try t.expectEqual(@as(usize, 2), count(up.filter())); // the two TRANSPOSEs
+    try t.expectEqual(@as(usize, 3), count(up.filter()));
+    try t.expectEqual(Op.translate, up.selected().?.op);
+    // ... and one more letter still isolates the pair
+    up.type_('n');
+    up.type_('s');
+    up.type_('p');
+    try t.expectEqual(@as(usize, 2), count(up.filter()));
     try t.expectEqual(Op.semi_up, up.selected().?.op);
 
     // backspace widens it again
-    up.backspace();
-    up.backspace();
-    up.backspace();
+    for (0..6) |_| up.backspace();
     try t.expectEqual(ENTRIES.len, count(up.filter()));
 
     // a filter nothing matches leaves the picker with no selection —

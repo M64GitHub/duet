@@ -156,6 +156,15 @@ pub const Action = enum {
     block_cut, // Alt-Z
     block_paste, // Alt-P
     block_mix, // Alt-M: only into empty fields
+    /// XII.7 — THE FX TRANSLATE. Alt-Shift-P: the paste, with the
+    /// EFFECTS carried across the seam too. It is the second verb and
+    /// not a wider Alt-P on purpose (m64's ruling): a plain paste is
+    /// still how you land bare notes under effects you mean to write
+    /// yourself. IT owns all twenty-six alt letters in its own pattern
+    /// editor, so alt+shift is the only free real estate — and it
+    /// already reads here as "the bigger version of the same verb",
+    /// which is exactly what Alt-Shift-Q/A are to Alt-Q/A.
+    block_translate,
     block_semi_up, // Alt-Q / SHIFT+RIGHT
     block_semi_down, // Alt-A / SHIFT+LEFT
     block_oct_up, // Alt-Shift-Q / SHIFT+UP
@@ -675,6 +684,7 @@ const DEFAULT_BINDINGS = [_]struct { Action, []const u8 }{
     .{ .block_cut, "alt+z" },
     .{ .block_paste, "alt+p" },
     .{ .block_mix, "alt+m" },
+    .{ .block_translate, "alt+shift+p" },
     .{ .block_semi_up, "alt+q" },
     .{ .block_semi_down, "alt+a" },
     .{ .block_oct_up, "alt+shift+q" },
@@ -782,6 +792,7 @@ pub fn describe(a: Action) []const u8 {
         .block_oct_up => "block +1 octave",
         .block_oct_down => "block -1 octave",
         .block_set_ins => "block: set instrument",
+        .block_translate => "TRANSLATE PASTE",
         .pattern_ops => "the command list",
     };
 }
@@ -862,6 +873,7 @@ const Raw = struct {
     block_cut: ?[]const u8 = null,
     block_paste: ?[]const u8 = null,
     block_mix: ?[]const u8 = null,
+    block_translate: ?[]const u8 = null,
     block_semi_up: ?[]const u8 = null,
     block_semi_down: ?[]const u8 = null,
     block_oct_up: ?[]const u8 = null,

@@ -37,6 +37,7 @@ const version = @import("../version.zig");
 const fxpick = @import("fxpick.zig");
 const insimport = @import("insimport.zig");
 const savereport = @import("savereport.zig");
+const fxacross = @import("fxacross.zig");
 const insedit = @import("insedit.zig");
 const ordedit = @import("ordedit.zig");
 const screens = @import("screens.zig");
@@ -513,6 +514,15 @@ pub const State = struct {
     /// SNAPSHOT of the file just written, so it cannot move under the
     /// reader; `save_cleared` flips the popup to its receipt face after
     /// CLEAR ALL, which is the one thing that can change it.
+    /// THE FX TRANSLATE's REPORT (XII.7). A snapshot, taken at the
+    /// paste and never re-derived — like the save report it explains a
+    /// gesture that has already happened, so it must not move under
+    /// the reader. It opens itself: a translate that dropped anything
+    /// has a reason for every cell, and a reason nobody sees is a
+    /// reason nobody has.
+    fxr_popup: bool = false,
+    fxr_report: fxacross.Report = .{},
+    fxr_scroll: usize = 0,
     save_popup: bool = false,
     save_report: savereport.Report = .{},
     save_scroll: usize = 0,
@@ -2328,11 +2338,15 @@ fn headerInfo(st: *const State, buf: []u8) []const u8 {
                 st.selGrid().kindOf(col),
                 st.colSwTrack(col) != null,
             );
+            // ... and since XII.7 the chip names the OTHER verb in the
+            // same breath, because that is the moment the choice is
+            // still open: ALT+P lands the notes, ALT+SHIFT+P brings the
+            // effects across translated.
             const s = std.fmt.bufPrint(buf[end..], "  {s} CLIP {d} ROWS x {d} CH{s}", .{
                 if (st.clip.sw) "SW" else patedit.kindWord(st.clip.kind),
                 st.clip.rows,
                 st.clip.chans,
-                if (whole) @as([]const u8, "") else " -> NOTES ONLY",
+                if (whole) @as([]const u8, "") else " -> NOTES ONLY, ALT+SHIFT+P TRANSLATES",
             }) catch "";
             end += s.len;
         }
@@ -3742,6 +3756,88 @@ pub fn drawSaveReportPopup(c: *TextCanvas, st: *const State) void {
     c.putStr(bx, y0 + h - 2, label, if (armed) theme.accent_pink else theme.accent, theme.bg);
 
     const hint = " UP/DN scroll  ENTER clears all  ESC ";
+    if (hint.len + 4 < w)
+        c.putStr(x0 + w - hint.len - 3, y0 + h - 1, hint, theme.text_dim, theme.header_bg);
+}
+
+/// THE TRANSLATE REPORT (XII.7) — what the last ALT+SHIFT+P did, one
+/// line per correspondence. m64's ruling: a status line cannot carry a
+/// thousand cells' worth of honesty, so the headline stays a sentence
+/// and the REASONS live here.
+///
+/// The list is in two halves separated by a rule, and the order is the
+/// order they were first met — which is the order the tune uses them,
+/// so the loudest effect is usually the top line. Nothing here is a
+/// verb: it reads, ESC closes, and the paste it describes has already
+/// happened (the save report's own discipline).
+pub fn drawFxReportPopup(c: *TextCanvas, st: *const State) void {
+    if (!st.fxr_popup) return;
+    const r = &st.fxr_report;
+    const w: usize = 70;
+    const rows: usize = 12;
+    var chb: [96]u8 = undefined;
+    const chord_line = fxacross.chordLine(r, &chb);
+    const h: usize = rows + 5 + @as(usize, if (chord_line != null) 1 else 0);
+    if (c.w < w + 2 or c.h < h + 2) return;
+    const x0 = (c.w - w) / 2;
+    const y0 = (c.h - h) / 2;
+    widgets.frame(c, x0, y0, w, h, " TRANSLATE REPORT ");
+
+    var buf: [96]u8 = undefined;
+    c.putStr(x0 + 3, y0 + 1, fxacross.headline(r, &buf), theme.text_bright, theme.bg);
+
+    // the two halves: what crossed, then what did not. Drawing them in
+    // one pass with a rule between keeps the counts in the order they
+    // were met while still saying which kind of line you are reading.
+    var line: usize = 0;
+    var drawn: usize = 0;
+    var seen_drop = false;
+    var i: usize = 0;
+    // ... and the crossings first, however they were met
+    for ([_]bool{ true, false }) |want_ok| {
+        i = 0;
+        while (i < r.n and line < rows) : (i += 1) {
+            const ok = r.rows[i].out == .g;
+            if (ok != want_ok) continue;
+            if (drawn < st.fxr_scroll) {
+                drawn += 1;
+                continue;
+            }
+            drawn += 1;
+            if (!ok and !seen_drop and line > 0) {
+                // ... and the rule only when there is something above
+                // it: a translate that carried nothing needs no divider
+                seen_drop = true;
+                if (line < rows) {
+                    var k: usize = 0;
+                    while (k < w - 6) : (k += 1) c.putStr(x0 + 3 + k, y0 + 3 + line, "-", theme.text_dim, theme.bg);
+                    line += 1;
+                }
+                if (line >= rows) break;
+            }
+            var lb: [96]u8 = undefined;
+            c.putStr(
+                x0 + 3,
+                y0 + 3 + line,
+                fxacross.rowText(r, i, &lb),
+                if (ok) theme.text else theme.text_dim,
+                theme.bg,
+            );
+            line += 1;
+        }
+    }
+    if (r.n > rows)
+        widgets.scrollbar(c, x0 + w - 2, y0 + 3, rows, r.n, rows, st.fxr_scroll);
+    // a silent cap reads as "that was all of them" (GOTCHAS)
+    if (r.n_over > 0 and line < rows)
+        c.putStr(x0 + 3, y0 + 3 + line, std.fmt.bufPrint(&buf, "... and {d} more kinds, all counted above", .{
+            r.n_over,
+        }) catch "...", theme.text_dim, theme.bg);
+
+    if (chord_line) |cl|
+        c.putStr(x0 + 3, y0 + h - 2, cl, theme.accent_hot, theme.bg);
+
+    const hint = " UP/DN scroll  ESC ";
     if (hint.len + 4 < w)
         c.putStr(x0 + w - hint.len - 3, y0 + h - 1, hint, theme.text_dim, theme.header_bg);
 }
