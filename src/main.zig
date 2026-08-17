@@ -1565,7 +1565,9 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             // are already in the pool); what gets written is the BANK
             const cli_bank = try bankFromPool(allocator, &swi_pool);
             defer freeSwiBank(allocator, cli_bank);
-            saveProjectFiles(allocator, m, author, cli_bank, save_rig, if (proj) |*p| p.chan_hop else project.DEFAULT_CHAN_HOP, if (proj) |*p| p.pat_hop else 4, if (proj) |*p| p.comment else "", if (proj) |*p| p.room else .{}, if (proj) |*p| p.sid_mute else 0, if (proj) |*p| p.bounce else .{}, if (proj) |*p| p.chords[0..p.chords_len] else &.{}, if (proj) |*p| p.dust_bank else &.{}, if (proj) |*p| p.dusk_bank else &.{}, zon_path, it_path) catch |err| {
+            // `--save-project` builds a DUET; a co-play is made in the
+            // session, where the adoption road runs
+            saveProjectFiles(allocator, m, author, cli_bank, null, save_rig, if (proj) |*p| p.chan_hop else project.DEFAULT_CHAN_HOP, if (proj) |*p| p.pat_hop else 4, if (proj) |*p| p.comment else "", if (proj) |*p| p.room else .{}, if (proj) |*p| p.sid_mute else 0, if (proj) |*p| p.bounce else .{}, if (proj) |*p| p.chords[0..p.chords_len] else &.{}, if (proj) |*p| p.dust_bank else &.{}, if (proj) |*p| p.dusk_bank else &.{}, zon_path, it_path) catch |err| {
                 std.debug.print("save-project failed: {}\n", .{err});
                 std.process.exit(1);
             };
@@ -17203,6 +17205,12 @@ fn saveProjectFiles(
     /// XVII — THE BANK, not a list of files. Built by `bankFromPool`
     /// and owned by the caller.
     swi_bank: []const project.SwiOut,
+    /// XVII.A2 — the co-play module's basename, or null for a duet.
+    /// It sits BESIDE the `.zon` by then (`adoptSessionSwm` put it
+    /// there), so a basename is the whole reference. Before A2 this
+    /// road did not carry the module at all, and every F10 over a
+    /// co-play project quietly turned it into an IT-only one.
+    swm_ref: ?[]const u8,
     r: sidrig.Rig,
     chan_hop: u8,
     pat_hop: u8,
@@ -17249,6 +17257,7 @@ fn saveProjectFiles(
         .name = m.name,
         .author = author,
         .it = std.fs.path.basename(it_path),
+        .swm = swm_ref,
         .swi_bank = swi_bank,
         .rig = r,
         // the width goes in the file only when the user moved it off
@@ -17499,9 +17508,14 @@ fn applySave(
             st.setStatus("SAVE: path too long");
             return;
         };
-    // an edited SWM persists to its own file FIRST — the .zon written
-    // below references it (co-play saves carry both halves)
-    if (sess.swm_dirty and !writeSessionSwm(allocator, sess, st)) return;
+    // XVII.A2 — THE MODULE IS ADOPTED, not written back. It goes beside
+    // the `.zon` under the project's own name; the file it was opened
+    // from is left exactly as it was. `adopted` names that file when
+    // this save is the one that moved it, so the receipt can say so.
+    var abuf: [96]u8 = undefined;
+    var adopted: []const u8 = "";
+    if (sess.sw_module != null and !adoptSessionSwm(allocator, sess, st, zon_path, &abuf, &adopted))
+        return;
     const m = sess.module orelse {
         // SWM-only session: the .zon wraps the SWM (it = null is a
         // valid project form) — no .it sibling is written
@@ -17527,10 +17541,18 @@ fn applySave(
         st.dirty = false;
         // the format keeps SWM instruments in the bank — loose .swi
         // can't ride an swm project (either/or, m64's rule)
-        st.setStatus(std.fmt.bufPrint(&buf, "SAVED {s} (SWM project{s})", .{
-            std.fs.path.basename(zon_path),
-            if (sess.swi_pool.count() > 0) "; loose .swi not referenced" else "",
-        }) catch "SAVED");
+        st.setStatus((if (adopted.len > 0)
+            std.fmt.bufPrint(&buf, "SAVED {s} + {s} - the module was copied here, {s} is untouched", .{
+                std.fs.path.basename(zon_path),
+                std.fs.path.basename(sess.swm_path orelse ""),
+                adopted,
+            })
+        else
+            std.fmt.bufPrint(&buf, "SAVED {s} + {s} (SWM project{s})", .{
+                std.fs.path.basename(zon_path),
+                std.fs.path.basename(sess.swm_path orelse ""),
+                if (sess.swi_pool.count() > 0) "; loose .swi not referenced" else "",
+            })) catch "SAVED");
         openSaveReport(allocator, sess, st, std.fs.path.basename(zon_path));
         return;
     };
@@ -17558,6 +17580,9 @@ fn applySave(
         // round trip. Collapsing the holes would renumber the pool under
         // the song's own typed ins bytes — the block's whole subject.
         bank,
+        // XVII.A2 — and the co-play module, which `adoptSessionSwm` has
+        // just written beside the `.zon` under this project's own name
+        if (sess.sw_module != null) if (sess.swm_path) |p| std.fs.path.basename(p) else null else null,
         sess.rig,
         sess.chan_hop,
         sess.pat_hop,
@@ -17592,11 +17617,23 @@ fn applySave(
     st.module_path = sess.module_path;
     st.author = sess.author_buf[0..sess.author_len];
     st.dirty = false;
-    // XVII — the receipt names the two files a save writes, and the
-    // instrument count says where the SID instruments went: into the
-    // .zon, not beside it
+    // XVII — the receipt names the files a save writes, and says where
+    // the things that are NOT files went: the SID instruments are inside
+    // the .zon now, and a co-play's module was copied in beside it
     const n_swi = sess.swi_pool.count();
-    st.setStatus((if (n_swi > 0)
+    const swm_name = if (sess.sw_module != null)
+        std.fs.path.basename(sess.swm_path orelse "")
+    else
+        "";
+    st.setStatus((if (adopted.len > 0)
+        std.fmt.bufPrint(&buf, "SAVED {s} + {s} + {s} - the module was copied here, {s} is untouched", .{
+            std.fs.path.basename(zon_path), std.fs.path.basename(it_path), swm_name, adopted,
+        })
+    else if (swm_name.len > 0)
+        std.fmt.bufPrint(&buf, "SAVED {s} + {s} + {s}", .{
+            std.fs.path.basename(zon_path), std.fs.path.basename(it_path), swm_name,
+        })
+    else if (n_swi > 0)
         std.fmt.bufPrint(&buf, "SAVED {s} + {s} ({d} SID instrument(s) inside the .zon)", .{
             std.fs.path.basename(zon_path), std.fs.path.basename(it_path), n_swi,
         })
@@ -18721,6 +18758,14 @@ fn applyItSaveAs(
     st.module_path = sess.module_path;
 }
 
+/// ^S on a BARE `.swm` session: write the module back to its own file.
+///
+/// This is NOT the write-through XVII deleted, and the difference is
+/// the whole distinction the block turns on: here the `.swm` is THE
+/// DOCUMENT THE USER OPENED and ^S is "save my file". The road that
+/// went is the one where a PROJECT save reached out and rewrote a
+/// module (or a `.swi`) that merely happened to be referenced —
+/// somebody else's file, edited by saving yours. See `adoptSessionSwm`.
 fn writeSessionSwm(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) bool {
     const sm = sess.sw_module orelse return false;
     const path = sess.swm_path orelse {
@@ -18728,12 +18773,71 @@ fn writeSessionSwm(allocator: std.mem.Allocator, sess: *Session, st: *hud.State)
         return false;
     };
     sww.writeFile(allocator, sm, path) catch |err| {
-        var buf: [64]u8 = undefined;
+        var buf: [96]u8 = undefined;
         st.setStatusImportant(std.fmt.bufPrint(&buf, "SWM SAVE FAILED: {s}", .{
             exportReason(err),
         }) catch "SWM SAVE FAILED");
         return false;
     };
+    sess.swm_dirty = false;
+    return true;
+}
+
+/// XVII.A2 — THE PROJECT ADOPTS ITS MODULE (m64's ruling).
+///
+/// A DOCUMENT STAYS A FILE: in a co-play project the `.swm` genuinely
+/// IS song data, so it does not become a bank — but it moves in beside
+/// the `.zon` under the project's own name, and the file it was opened
+/// from is never written to again. What stood here wrote the session's
+/// module back to wherever it came from, which is the `.swi`
+/// write-through's twin: open somebody's module, edit it, save your
+/// project, and their file changed.
+///
+/// It runs on EVERY project save, not only a dirty one, because the
+/// `.zon` must be able to name a sibling — that is what makes the
+/// project self-contained. `from` comes back holding the old file's
+/// basename when this save is the one that moved it, and empty on every
+/// re-save after that; `buf` backs it, since the string it names is
+/// freed here.
+fn adoptSessionSwm(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    zon_path: []const u8,
+    buf: *[96]u8,
+    from: *[]const u8,
+) bool {
+    const sm = sess.sw_module orelse return true;
+    var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const stem = if (std.ascii.endsWithIgnoreCase(zon_path, ".zon"))
+        zon_path[0 .. zon_path.len - 4]
+    else
+        zon_path;
+    // the EXTENSION is the chip count's, never the CLI's (X.7) — a 2SID
+    // module beside a project is a `.sws`, the same rule the export and
+    // the save dialog follow
+    const want = std.fmt.bufPrint(&pbuf, "{s}{s}", .{ stem, swmod.extForChips(sm.chips()) }) catch {
+        st.setStatus("SAVE: path too long");
+        return false;
+    };
+    const moved = if (sess.swm_path) |p| !std.mem.eql(u8, p, want) else true;
+    sww.writeFile(allocator, sm, want) catch |err| {
+        var ebuf: [96]u8 = undefined;
+        st.setStatusImportant(std.fmt.bufPrint(&ebuf, "SWM SAVE FAILED: {s}", .{
+            exportReason(err),
+        }) catch "SWM SAVE FAILED");
+        return false;
+    };
+    if (moved) {
+        if (sess.swm_path) |p| {
+            const old = std.fs.path.basename(p);
+            const n = @min(old.len, buf.len);
+            @memcpy(buf[0..n], old[0..n]);
+            from.* = buf[0..n];
+            allocator.free(p);
+        }
+        sess.swm_path = allocator.dupe(u8, want) catch null;
+    }
     sess.swm_dirty = false;
     return true;
 }
