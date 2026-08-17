@@ -854,7 +854,9 @@ fn drawInstruments(
     fixed(p, rx, y, "g", "gate-off marker");
     y += 1;
     const save = km.labelAll(.project_save);
-    fixed(p, rx, y, if (save.len > 0) save else "F10", "write the .swi");
+    // XVII — the instrument is IN the project, so the project's own
+    // save is what stores it; ^S here writes a .swi COPY for elsewhere
+    fixed(p, rx, y, if (save.len > 0) save else "F10", "save the project");
     y += 2;
     sec(p, rx, y, "THE SAMPLE EDITOR  (P##)");
     y += 1;

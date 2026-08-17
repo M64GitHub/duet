@@ -1,28 +1,45 @@
-//! Project file — the tracker's own format (v0: load + display only).
+//! Project file — DUET's own CONTAINER (block XVII, s113).
 //!
-//! A project is a small ZON text file that references the plain,
-//! standalone files being worked on and adds our own metadata. The
-//! referenced files stay valid in their home ecosystems — that is the
-//! export promise: saving always yields real .it / .swm / .swi files,
-//! the project just ties them together.
+//! A project is a ZON text file that holds the session's own data and
+//! names the DOCUMENTS it plays. **A container is not a format** (m64,
+//! s112): DUET has a container, and every artifact inside it that the
+//! world already has a format for *is* that format, unmodified — the
+//! song is a real `.it` that OpenMPT opens, an instrument written out
+//! is a real `.swi`, an export is a real `.swm`.
 //!
-//! The SID side is EITHER/OR by design (m64, session 5):
+//! THE PROJECT IS THE CONTAINER, AND NOTHING IT HOLDS IS A LINK
+//! (`docs/SETTLED.md`). The SW instrument bank is *inside* the file:
+//! `.swi_bank` carries each S## slot's `.swi` BODY as hex, positional,
+//! all 36 slots, holes spelled `.{}`. `.from` beside it is the origin
+//! LABEL — a basename with no directory part, so it cannot be resolved
+//! and therefore cannot be written to; the bug is unrepresentable, not
+//! merely forbidden. This is IT's own `filename` field exactly
+//! (`it/format.zig:126`): stored, displayed, written, byte-identity
+//! tested, and resolved by nothing.
+//!
+//! A DOCUMENT stays a FILE. `.it` and a co-play `.swm` sit beside the
+//! `.zon`, because in a co-play project the `.swm` genuinely IS song
+//! data. The SID side is EITHER/OR by design (m64, session 5):
 //!   .swm = "song.swm"            — SW songs: SID notes live in SWM
 //!                                  patterns (IT+SWM co-playback = M8,
 //!                                  IT is the timing master there)
-//!   .swi = .{ "a.swi", ... }     — hybrid: SID notes live in the IT
+//!   .swi_bank = .{ ... }         — hybrid: SID notes live in the IT
 //!     .sid_channels = .{ 4,5,6 }   pattern on these channels (M7)
 //! Never both, never auto-converted: where the SID notes live is the
 //! user's model of the song, not a side effect of loading a file.
-//! (An explicit "convert swi -> swm bank" action can come with M8.)
 //!
-//! Example (paths are relative to the project file):
+//! Example (the `.it` path is relative to the project file; the bank
+//! is not a path at all):
 //!   .{
-//!       .version = 1,
+//!       .version = 11,
 //!       .name = "Neon Skyline",
 //!       .author = "m64",
 //!       .it = "skyline.it",
-//!       .swi = .{ "bass.swi", "lead.swi" },
+//!       .swi_bank = .{
+//!           .{ .data = "a104...", .from = "bass.swi" },
+//!           .{},                  // S02 exists and holds nothing
+//!           ...                   // ... all 36, every time
+//!       },
 //!       .sid_channels = .{ 4, 5 },
 //!       .sid_model = "8580",
 //!   }
@@ -33,6 +50,13 @@ const dsp = @import("audio/dsp.zig");
 const fx = @import("audio/fx.zig"); // THE SEND FX (M32) — knobs the room saves
 const dustm = @import("sid/dust.zig"); // DUST (XIII) — the patch bank lives here
 const duskm = @import("sid/dusk.zig"); // DUSK (XIV) — the K## bank lives here
+/// XVII — the SW instrument bank travels INSIDE the container now, so
+/// the reader parses one. `swinst.zig` imports nothing but `std` (it is
+/// a pure format module, like `it/format.zig`), and the WRITE side takes
+/// bytes rather than instruments on purpose: `.data` is the `.swi`
+/// writer's own output, so there is exactly one encoding of an
+/// instrument in DUET and nothing here re-invents it.
+const swinst = @import("sid/swinst.zig");
 
 /// v4 (s93): the `.dusk` block — NEW VOCABULARY SHIPS WITH A VERSION
 /// BUMP. v5 (s94, XIV.b): a K## patch may carry `.alias` and a
@@ -54,7 +78,18 @@ const duskm = @import("sid/dusk.zig"); // DUSK (XIV) — the K## bank lives here
 /// binding), sparse `.macros` (the sixteen `SFx` slots) and
 /// `.amp_trig` (the glide's re-gate answer) — an older build would
 /// strip the dialect's bindings and render every velocity flat.
-pub const VERSION = 10;
+/// v11 (s113, XVII.A1): **THE CONTAINER** — `.swi_bank` carries the SW
+/// instruments' BODIES instead of `.swi` carrying paths to them. The
+/// bump is the same law as every one above it, from the other side: an
+/// s112-era build reading a v11 file would find no `.swi` and open the
+/// project with an empty instrument bank, silently.
+pub const VERSION = 11;
+
+/// THE S## ADDRESS SPACE, on disk. 36 = `swexport.MAX_SW_INSTRUMENTS` =
+/// `SwiPool.CAP` in main.zig; it is spelled here rather than imported
+/// because the FILE's shape must not move when a rig does (that is the
+/// slot law's whole point), and the two are pinned equal by a test.
+pub const SWI_SLOTS: usize = 36;
 
 /// The pattern editor's channel hop can be big, but not so big that one
 /// press crosses the whole song — 16 is two full duets' worth of columns.
@@ -83,6 +118,30 @@ const RawChip = struct {
     channels: []const u8 = &.{}, // 1-based, order = voice
 };
 
+/// ONE S## SLOT ON DISK (v11, XVII.A1) — read and written in the same
+/// shape, the OutDust rule: exactly one description of a slot on disk.
+///
+/// `data` IS the `.swi` file, hex-encoded: the exact bytes
+/// `--resave out.swi` writes, so `swinst.parseSwiFile` reads a slot and
+/// the writer's 324/324 byte-identity test is INHERITED rather than
+/// re-earned. Lowercase, no separators, even length.
+///
+/// A HOLE IS `.{}` — DECLARED, not inferred. A slot with no `.data` is
+/// empty; a slot with `.data` is occupied whatever its bytes say. The
+/// old form deduced emptiness from content; v11 has the FILE say it,
+/// which is strictly better for a block whose whole subject is that a
+/// slot's identity is its NUMBER.
+///
+/// `from` is the origin LABEL and never a path: a basename, kept
+/// because it identifies an instrument against the library on disk and
+/// prefills the save dialog. There is NO third name — the instrument's
+/// own 8-char SW name lives inside the body, where `.swi` and `.swm`
+/// both carry it.
+const RawSwiSlot = struct {
+    data: []const u8 = "",
+    from: []const u8 = "",
+};
+
 /// The on-disk shape (everything optional so v0 files stay minimal).
 const Raw = struct {
     version: u32 = VERSION,
@@ -91,6 +150,20 @@ const Raw = struct {
     comment: []const u8 = "",
     it: ?[]const u8 = null,
     swm: ?[]const u8 = null,
+    /// v11 (XVII.A1): THE SW INSTRUMENT BANK, bodies and all. Positional
+    /// and 36 long when it is written at all; a project with NO SW
+    /// instrument writes no bank, exactly as `.dust`/`.dusk` write
+    /// nothing when unarmed (m64's call, s113).
+    swi_bank: []const RawSwiSlot = &.{},
+    /// v10 and older: the bank as PATHS to `.swi` files elsewhere on
+    /// disk — the reference model block XVII exists to end, because a
+    /// save wrote through into every folder it pointed at.
+    ///
+    /// It stays DECLARED after the read road goes (XVII.A4) for one
+    /// reason: `ignore_unknown_fields` is on below, so DELETING it would
+    /// not raise anything — a v10 project would load cleanly, silently,
+    /// with its entire instrument bank dropped. Recognising it is what
+    /// makes the refusal possible at all.
     swi: []const []const u8 = &.{},
     /// v2: the chip inventory + how many PCM columns are live.
     sids: []const RawChip = &.{},
@@ -843,9 +916,23 @@ pub const Error = error{
     ProjectBadModel,
     /// `.sid_quality` spelled as something reSID has no method for.
     ProjectBadQuality,
+    /// XVII — a `.swi_bank` slot whose `.data` is not hex, or is hex
+    /// that is not a `.swi`. The bank is the instruments themselves now,
+    /// so this refuses instead of emptying the slot (`buildSwiBank`).
+    ProjectBadSwiBank,
     ProjectNothingReferenced,
     ProjectVersionTooNew,
     OutOfMemory,
+};
+
+/// ONE S## SLOT, resolved — what the session's pool is built from.
+/// A hole arrives as `swinst.blankInstrument()` with an empty label,
+/// which is exactly the resting state of a pool slot, so the container
+/// and the runtime agree without a second emptiness concept.
+pub const SwiSlot = struct {
+    inst: swinst.SwInstrument,
+    /// the origin LABEL: a basename, never a path (see RawSwiSlot)
+    from: []const u8 = "",
 };
 
 pub const Project = struct {
@@ -857,20 +944,23 @@ pub const Project = struct {
     comment: []const u8,
     it: ?[]const u8, // resolved paths
     swm: ?[]const u8,
-    swi: []const []const u8,
+    /// XVII — THE SW INSTRUMENT BANK, by value. Either EMPTY (this
+    /// project has no SW instruments, which is most of them) or exactly
+    /// `SWI_SLOTS` long: the address space, holes included, in the
+    /// arena. Nothing here is a path and nothing here is resolved.
+    swi_bank: []const SwiSlot,
     sid_channels: []const u8, // validated, 1-based — chip 0, v1 shape
     sid_model: ?[]const u8,
     /// The `.version` the FILE carried — what --resave reports migrating
     /// from. Everything else here is already version-agnostic.
     version_in: u32,
-    /// The path strings EXACTLY as the file spelled them. `it`/`swm`/
-    /// `swi` above are resolved against the project's directory, which
-    /// is what every consumer wants — but a round trip must write back
-    /// what it read, or "../swi/x.swi" comes out as
-    /// "tests/corpus/coplay/../swi/x.swi" and breaks on the next load.
+    /// The path strings EXACTLY as the file spelled them. `it`/`swm`
+    /// above are resolved against the project's directory, which is what
+    /// every consumer wants — but a round trip must write back what it
+    /// read, or "../song.it" comes out as
+    /// "tests/corpus/coplay/../song.it" and breaks on the next load.
     raw_it: ?[]const u8,
     raw_swm: ?[]const u8,
-    raw_swi: []const []const u8,
     /// THE RIG: the resolved chip inventory (channels here are 0-based,
     /// as everything below the file format is). A v1 project arrives
     /// here as a single chip, so nothing downstream has to know which
@@ -1026,15 +1116,21 @@ pub fn load(gpa: std.mem.Allocator, path: []const u8) Error!Project {
         noteSet("written by a newer DUET (file v{d}, this build reads v{d})", .{ raw.version, VERSION });
         return error.ProjectVersionTooNew;
     }
-    if (raw.swm != null and raw.swi.len > 0) return error.ProjectBothSwmAndSwi;
-    if (raw.it == null and raw.swm == null and raw.swi.len == 0)
+    // the SID side stays EITHER/OR whichever form the bank is in
+    const has_bank = raw.swi_bank.len > 0 or raw.swi.len > 0;
+    if (raw.swm != null and has_bank) return error.ProjectBothSwmAndSwi;
+    if (raw.it == null and raw.swm == null and !has_bank)
         return error.ProjectNothingReferenced;
-    // channels need somewhere for SID notes to live: an swi pool, or an
+    // channels need somewhere for SID notes to live: an swi bank, or an
     // IT song with RESERVED columns (the duet template — instruments
     // arrive later). Channels next to an .swm stay invalid (either/or).
     if (raw.sid_channels.len > 0 and (raw.swm != null or
-        (raw.swi.len == 0 and raw.it == null)))
+        (!has_bank and raw.it == null)))
         return error.ProjectChannelsWithoutSwi;
+    // v11's bank is THE ADDRESS SPACE: a file may spell fewer slots than
+    // 36 (a hand-edited one, or a future DUET with a smaller pool would
+    // be its own version), but never more than the pool can hold
+    if (raw.swi_bank.len > SWI_SLOTS) return error.ProjectBadSwiBank;
     if (raw.sid_channels.len > 3) return error.ProjectBadChannels;
     for (raw.sid_channels, 0..) |ch, i| {
         if (ch < 1 or ch > 64) return error.ProjectBadChannels;
@@ -1090,13 +1186,12 @@ pub fn load(gpa: std.mem.Allocator, path: []const u8) Error!Project {
         .comment = try a.dupe(u8, raw.comment),
         .it = null,
         .swm = null,
-        .swi = &.{},
+        .swi_bank = &.{},
         .sid_channels = try a.dupe(u8, raw.sid_channels),
         .sid_model = null,
         .version_in = raw.version,
         .raw_it = null,
         .raw_swm = null,
-        .raw_swi = &.{},
         .rig = buildRig(&raw),
         .it_channels_declared = raw.it_channels != null,
         .chan_hop = clampHop(raw.chan_hop orelse DEFAULT_CHAN_HOP),
@@ -1140,21 +1235,88 @@ pub fn load(gpa: std.mem.Allocator, path: []const u8) Error!Project {
         p.raw_swm = try a.dupe(u8, f);
     }
     if (raw.sid_model) |m| p.sid_model = try a.dupe(u8, m);
-    if (raw.swi.len > 0) {
-        const list = try a.alloc([]const u8, raw.swi.len);
-        const orig = try a.alloc([]const u8, raw.swi.len);
-        for (raw.swi, 0..) |f, i| {
-            // an EMPTY entry is a HOLE in the S## address space, not a
-            // path (VIII.3b): the slot exists and holds nothing, and it
-            // must not resolve against the project dir or the loader
-            // would try to read the directory itself as a `.swi`.
-            list[i] = if (f.len == 0) "" else try resolve(a, dir, f);
-            orig[i] = try a.dupe(u8, f);
-        }
-        p.swi = list;
-        p.raw_swi = orig;
+    if (raw.swi_bank.len > 0) {
+        p.swi_bank = try buildSwiBank(&raw, a);
+    } else if (raw.swi.len > 0) {
+        p.swi_bank = try absorbSwiPaths(&raw, a, dir);
     }
     return p;
+}
+
+/// Hex, lowercase, no separators — `.data`'s alphabet. Rejects an odd
+/// length and anything outside `[0-9a-fA-F]`; the body itself is judged
+/// by `parseSwiFile`, one floor down.
+fn hexDecode(a: std.mem.Allocator, hex: []const u8) !?[]u8 {
+    if (hex.len == 0 or hex.len % 2 != 0) return null;
+    const out = try a.alloc(u8, hex.len / 2);
+    for (out, 0..) |*b, i| {
+        const hi = std.fmt.charToDigit(hex[i * 2], 16) catch return null;
+        const lo = std.fmt.charToDigit(hex[i * 2 + 1], 16) catch return null;
+        b.* = hi << 4 | lo;
+    }
+    return out;
+}
+
+/// XVII.A1 — THE BANK, from the file. Always `SWI_SLOTS` long whatever
+/// the file spelled (a short list leaves the slots above it empty; the
+/// address space does not move with the document).
+///
+/// A BODY THAT WILL NOT READ IS A REFUSAL, not a silent hole. The old
+/// path form could afford "slot left empty" because the `.swi` was
+/// still sitting on disk untouched — here the body IS the instrument,
+/// and emptying the slot would hand the next save a file with the sound
+/// quietly gone. So the load stops and says which slot.
+fn buildSwiBank(raw: *const Raw, a: std.mem.Allocator) Error![]const SwiSlot {
+    const bank = try a.alloc(SwiSlot, SWI_SLOTS);
+    for (bank) |*s| s.* = .{ .inst = swinst.blankInstrument() };
+    for (raw.swi_bank, 0..) |slot, i| {
+        if (slot.data.len == 0) continue; // a DECLARED hole
+        const body = (hexDecode(a, slot.data) catch return error.OutOfMemory) orelse {
+            noteSet("S{X:0>2}: .data is not hex ({d} chars)", .{ i + 1, slot.data.len });
+            return error.ProjectBadSwiBank;
+        };
+        bank[i] = .{
+            .inst = swinst.parseSwiFile(body) catch |err| {
+                noteSet("S{X:0>2}: .data is not a .swi ({s})", .{ i + 1, @errorName(err) });
+                return error.ProjectBadSwiBank;
+            },
+            .from = try a.dupe(u8, std.fs.path.basename(slot.from)),
+        };
+    }
+    return bank;
+}
+
+/// THE v10 READ ROAD (deleted in XVII.A4, and it is deliberately the
+/// only thing left in DUET that reads a file some other folder owns):
+/// the legacy `.swi = .{ paths }` list is ABSORBED — read once, into
+/// the bank, and never written back. From here on the project holds the
+/// instrument, and the path it came from survives only as a label.
+///
+/// A file that will not read leaves a HOLE here rather than refusing,
+/// which is what this form has always done (`loadSwiFile`'s rule, and
+/// under the slot law a hole keeps its number). It is safe in exactly
+/// this direction: the `.swi` is still on disk, unchanged, for the user
+/// to point at again — which is the thing that stops being true the
+/// moment the bank is inside the container.
+fn absorbSwiPaths(raw: *const Raw, a: std.mem.Allocator, dir: []const u8) Error![]const SwiSlot {
+    const bank = try a.alloc(SwiSlot, SWI_SLOTS);
+    for (bank) |*s| s.* = .{ .inst = swinst.blankInstrument() };
+    for (raw.swi, 0..) |rel, i| {
+        if (i >= SWI_SLOTS or rel.len == 0) continue; // "" IS a hole
+        const full = try resolve(a, dir, rel);
+        const bytes = std.fs.cwd().readFileAlloc(a, full, 4096) catch |err| {
+            std.debug.print("swi: cannot read {s}: {} (slot left empty)\n", .{ full, err });
+            continue;
+        };
+        bank[i] = .{
+            .inst = swinst.parseSwiFile(bytes) catch |err| {
+                std.debug.print("swi: cannot parse {s}: {} (slot left empty)\n", .{ full, err });
+                continue;
+            },
+            .from = try a.dupe(u8, std.fs.path.basename(rel)),
+        };
+    }
+    return bank;
 }
 
 /// Resolve the file's SID side into a Rig, whichever version wrote it.
@@ -1284,6 +1446,19 @@ fn resolve(a: std.mem.Allocator, dir: []const u8, rel: []const u8) ![]const u8 {
 
 // ------------------------------------------------------------------ save
 
+/// ONE S## SLOT going OUT (XVII.A1). `body` is the real `.swi` file's
+/// bytes — `swiwriter.write`'s own output, hex-encoded here and nowhere
+/// else — and an EMPTY body is the hole. The writer takes BYTES rather
+/// than a `SwInstrument` on purpose: it is the `.swi` writer that owns
+/// how an instrument becomes a file, and its byte-identity test is what
+/// makes this field trustworthy.
+pub const SwiOut = struct {
+    body: []const u8 = "",
+    /// the origin label; a basename is all that is ever stored, and the
+    /// writer trims any directory part off whatever it is handed
+    from: []const u8 = "",
+};
+
 /// What a save writes. Paths must already be relative to the .zon's
 /// own directory (or absolute) — the caller decides that policy.
 pub const SaveSpec = struct {
@@ -1295,7 +1470,11 @@ pub const SaveSpec = struct {
     comment: []const u8 = "",
     it: ?[]const u8 = null,
     swm: ?[]const u8 = null,
-    swi: []const []const u8 = &.{},
+    /// XVII — THE SW BANK, positional. Pass the whole address space and
+    /// let the writer decide what to spell: a bank with nothing in it
+    /// writes no `.swi_bank` at all, and one with anything in it writes
+    /// all `SWI_SLOTS` entries, holes and all (m64, s113).
+    swi_bank: []const SwiOut = &.{},
     /// Raw text written ABOVE the ZON body — the leading `//` block a
     /// hand-authored project carries (the corpus demos explain
     /// themselves there). std.zon.stringify cannot emit comments, so a
@@ -1901,7 +2080,10 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
         comment: ?[]const u8 = null,
         it: ?[]const u8 = null,
         swm: ?[]const u8 = null,
-        swi: []const []const u8 = &.{},
+        /// XVII — written in the SAME shape it is read (RawSwiSlot), so
+        /// there is exactly one description of a slot on disk. Absent =
+        /// this project has no SW instruments; present = all 36.
+        swi_bank: ?[]const RawSwiSlot = null,
         it_channels: ?u8 = null,
         sids: ?[]const OutChip = null,
         /// Written only when it is NOT the default (s64) — a project
@@ -2049,6 +2231,30 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
             .channels = chans16[i][0..n],
         };
         if (c.model != null) n_chips = i + 1;
+    }
+
+    // XVII — THE SW BANK. One allocation holds every body's hex (the
+    // Out structs only borrow), sized to what is actually there rather
+    // than to a guessed ceiling.
+    var swi_slots: [SWI_SLOTS]RawSwiSlot = @splat(.{});
+    var n_swi: usize = 0; // the highest OCCUPIED slot + 1 — 0 = no bank
+    var hex_len: usize = 0;
+    for (spec.swi_bank) |s| hex_len += s.body.len * 2;
+    const hex_buf = try gpa.alloc(u8, hex_len);
+    defer gpa.free(hex_buf);
+    {
+        var at: usize = 0;
+        for (spec.swi_bank, 0..) |s, i| {
+            if (i >= SWI_SLOTS or s.body.len == 0) continue; // a hole
+            const hex = hex_buf[at..][0 .. s.body.len * 2];
+            at += hex.len;
+            for (s.body, 0..) |b, k| _ = std.fmt.bufPrint(hex[k * 2 ..][0..2], "{x:0>2}", .{b}) catch {};
+            // the label is a BASENAME by construction, not by trust:
+            // whatever a caller hands over loses its directory part here,
+            // which is what makes the write-through bug unrepresentable
+            swi_slots[i] = .{ .data = hex, .from = std.fs.path.basename(s.from) };
+            n_swi = i + 1;
+        }
     }
 
     // THE ROOM: sparse, omit-when-virgin (M17). Buffers live out here
@@ -2463,7 +2669,11 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
         .comment = if (spec.comment.len > 0) spec.comment else null,
         .it = spec.it,
         .swm = spec.swm,
-        .swi = spec.swi,
+        // ALL 36, or none at all (m64, s113): the moment one slot holds
+        // something the whole address space is spelled, holes included,
+        // because the slot law is the point — but a project with no SW
+        // instrument carries no bank, the way an unarmed `.dust` does.
+        .swi_bank = if (n_swi > 0) swi_slots[0..SWI_SLOTS] else null,
         .it_channels = if (n_chips > 0 or spec.declare_it_channels)
             spec.rig.it_channels
         else
@@ -2522,14 +2732,13 @@ fn parseInline(gpa: std.mem.Allocator, comptime zon: [:0]const u8) Error!Project
     return load(gpa, p);
 }
 
-test "project: hybrid swi form parses, paths resolve to the project dir" {
+test "project: hybrid form parses, the .it resolves to the project dir" {
     const gpa = std.testing.allocator;
     var p = try parseInline(gpa,
         \\.{
         \\    .name = "Test Song",
         \\    .author = "m64",
         \\    .it = "song.it",
-        \\    .swi = .{ "bass.swi", "lead.swi" },
         \\    .sid_channels = .{ 4, 5 },
         \\    .sid_model = "8580",
         \\}
@@ -2539,8 +2748,250 @@ test "project: hybrid swi form parses, paths resolve to the project dir" {
     try std.testing.expect(p.it != null);
     try std.testing.expect(std.mem.endsWith(u8, p.it.?, "song.it"));
     try std.testing.expect(std.fs.path.isAbsolute(p.it.?)); // joined to tmp dir
-    try std.testing.expectEqual(@as(usize, 2), p.swi.len);
     try std.testing.expectEqualSlices(u8, &.{ 4, 5 }, p.sid_channels);
+}
+
+// ------------------------------------------------- XVII, THE CONTAINER
+
+/// A project file written at runtime (the bank's hex cannot be a
+/// comptime literal), through load()'s full path.
+fn parseText(gpa: std.mem.Allocator, zon: []const u8) Error!Project {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    tmp.dir.writeFile(.{ .sub_path = "t.zon", .data = zon }) catch
+        return error.ProjectParse;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const p = tmp.dir.realpath("t.zon", &buf) catch return error.ProjectParse;
+    return load(gpa, p);
+}
+
+fn hexOf(gpa: std.mem.Allocator, bytes: []const u8) ![]u8 {
+    const out = try gpa.alloc(u8, bytes.len * 2);
+    for (bytes, 0..) |b, i| _ = try std.fmt.bufPrint(out[i * 2 ..][0..2], "{x:0>2}", .{b});
+    return out;
+}
+
+test "XVII: a v11 bank carries the instrument itself, positionally" {
+    const gpa = std.testing.allocator;
+    const body = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/swi/agogo.swi", 4096);
+    defer gpa.free(body);
+    const hex = try hexOf(gpa, body);
+    defer gpa.free(hex);
+
+    // S01 occupied, S02 a DECLARED hole, S03 occupied — the hole is the
+    // point: it must not close and renumber what sits above it
+    const src = try std.fmt.allocPrint(gpa,
+        \\.{{ .version = 11, .name = "bank", .it = "a.it", .swi_bank = .{{
+        \\    .{{ .data = "{s}", .from = "agogo.swi" }},
+        \\    .{{}},
+        \\    .{{ .data = "{s}" }},
+        \\}} }}
+    , .{ hex, hex });
+    defer gpa.free(src);
+
+    var p = try parseText(gpa, src);
+    defer p.deinit();
+    // ALWAYS the whole address space, however many slots the file spelled
+    try std.testing.expectEqual(SWI_SLOTS, p.swi_bank.len);
+    try std.testing.expect(std.mem.startsWith(u8, p.swi_bank[0].inst.nameTrim(), "AGOGO"));
+    try std.testing.expectEqualStrings("agogo.swi", p.swi_bank[0].from);
+    try std.testing.expect(p.swi_bank[1].inst.isBlank()); // the hole held
+    try std.testing.expect(std.mem.startsWith(u8, p.swi_bank[2].inst.nameTrim(), "AGOGO"));
+    try std.testing.expectEqualStrings("", p.swi_bank[2].from); // no label = fine
+    try std.testing.expect(p.swi_bank[35].inst.isBlank());
+}
+
+test "XVII: a body that will not read REFUSES, it does not empty the slot" {
+    const gpa = std.testing.allocator;
+    // odd length, then hex that is not a .swi — a silently emptied slot
+    // would hand the next save a project with the sound gone
+    try std.testing.expectError(error.ProjectBadSwiBank, parseText(gpa,
+        \\.{ .version = 11, .it = "a.it", .swi_bank = .{ .{ .data = "abc" } } }
+    ));
+    try std.testing.expectError(error.ProjectBadSwiBank, parseText(gpa,
+        \\.{ .version = 11, .it = "a.it", .swi_bank = .{ .{}, .{ .data = "0011" } } }
+    ));
+    // ... and the refusal SAYS WHICH SLOT (XIII.f's rule)
+    try std.testing.expect(std.mem.startsWith(u8, loadNote(), "S02:"));
+}
+
+test "XVII: `.from` is a LABEL — a directory part cannot survive a save" {
+    const gpa = std.testing.allocator;
+    const body = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/swi/agogo.swi", 4096);
+    defer gpa.free(body);
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try tmp.dir.realpath(".", &pbuf);
+    const out = try std.fs.path.join(gpa, &.{ dir, "p.zon" });
+    defer gpa.free(out);
+
+    var bank: [SWI_SLOTS]SwiOut = @splat(.{});
+    // the caller hands over a PATH; what lands in the file is a basename
+    bank[1] = .{ .body = body, .from = "../elsewhere/agogo.swi" };
+    try save(gpa, out, .{ .name = "b", .it = "a.it", .swi_bank = &bank });
+
+    const text = try std.fs.cwd().readFileAlloc(gpa, out, 1 << 20);
+    defer gpa.free(text);
+    try std.testing.expect(std.mem.indexOf(u8, text, "\"agogo.swi\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "elsewhere") == null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "..") == null);
+
+    // ... and it round-trips: same slot, same instrument, same label
+    var p = try load(gpa, out);
+    defer p.deinit();
+    try std.testing.expectEqual(SWI_SLOTS, p.swi_bank.len);
+    try std.testing.expect(p.swi_bank[0].inst.isBlank());
+    try std.testing.expect(std.mem.startsWith(u8, p.swi_bank[1].inst.nameTrim(), "AGOGO"));
+    try std.testing.expectEqualStrings("agogo.swi", p.swi_bank[1].from);
+}
+
+test "XVII: an empty bank writes NO .swi_bank, a used one writes all 36" {
+    const gpa = std.testing.allocator;
+    const body = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/swi/agogo.swi", 4096);
+    defer gpa.free(body);
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try tmp.dir.realpath(".", &pbuf);
+    const out = try std.fs.path.join(gpa, &.{ dir, "p.zon" });
+    defer gpa.free(out);
+
+    // no SW instrument at all: the field is absent, exactly as an
+    // unarmed `.dust` block is (m64's call, s113)
+    var bank: [SWI_SLOTS]SwiOut = @splat(.{});
+    try save(gpa, out, .{ .name = "b", .it = "a.it", .swi_bank = &bank });
+    {
+        const text = try std.fs.cwd().readFileAlloc(gpa, out, 1 << 20);
+        defer gpa.free(text);
+        try std.testing.expect(std.mem.indexOf(u8, text, "swi_bank") == null);
+    }
+
+    // one instrument in the LAST slot: all 36 entries, 35 of them holes
+    bank[SWI_SLOTS - 1] = .{ .body = body, .from = "agogo.swi" };
+    try save(gpa, out, .{ .name = "b", .it = "a.it", .swi_bank = &bank });
+    {
+        const text = try std.fs.cwd().readFileAlloc(gpa, out, 1 << 20);
+        defer gpa.free(text);
+        try std.testing.expect(std.mem.indexOf(u8, text, "swi_bank") != null);
+        try std.testing.expectEqual(@as(usize, SWI_SLOTS - 1), std.mem.count(u8, text, ".{},"));
+    }
+    var p = try load(gpa, out);
+    defer p.deinit();
+    try std.testing.expect(std.mem.startsWith(u8, p.swi_bank[SWI_SLOTS - 1].inst.nameTrim(), "AGOGO"));
+}
+
+test "XVII: the v10 path form is ABSORBED — bodies in, paths gone" {
+    const gpa = std.testing.allocator;
+    // a real v2 corpus project: four `../swi/*.swi` references
+    var p = try load(gpa, "tests/corpus/hybrid/bam1.zon");
+    defer p.deinit();
+    try std.testing.expectEqual(SWI_SLOTS, p.swi_bank.len);
+    try std.testing.expectEqualStrings("bass-stchoir.swi", p.swi_bank[0].from);
+    try std.testing.expectEqualStrings("arp-major.swi", p.swi_bank[1].from);
+    try std.testing.expectEqualStrings("kick-hardcor.swi", p.swi_bank[3].from);
+    try std.testing.expect(!p.swi_bank[3].inst.isBlank());
+    try std.testing.expect(p.swi_bank[4].inst.isBlank());
+    // the label is a BASENAME even though the file said "../swi/x.swi":
+    // what is absorbed cannot be resolved, and so cannot be written to
+    for (p.swi_bank) |s| try std.testing.expect(std.mem.indexOf(u8, s.from, "/") == null);
+}
+
+// XVII — THE MIGRATION'S OWN PROOF, and it keeps earning its keep long
+// after the migration is done: every corpus project that carries SW
+// instruments is loaded, written back out, and loaded again — and the
+// two banks must agree slot for slot, body AND label. Then it is
+// written a THIRD time and the bytes must be identical, so the writer
+// is its own fixed point and a resave can never drift.
+//
+// It ran once as a shell A/B (`--resave` + `--render` + `cmp`); m64
+// asked for it in the battery instead, where it runs every session.
+// The walk is deliberately over the DIRECTORY rather than a list, so a
+// corpus project added later is covered without anyone remembering —
+// and `seen` is asserted at the end, so the test cannot quietly cover
+// nothing if the walk ever stops finding files.
+test "XVII: every corpus project round-trips with its whole bank intact" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var dbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const tdir = try tmp.dir.realpath(".", &dbuf);
+    const out = try std.fs.path.join(gpa, &.{ tdir, "rt.zon" });
+    defer gpa.free(out);
+
+    var corpus = try std.fs.cwd().openDir("tests/corpus", .{ .iterate = true });
+    defer corpus.close();
+    var walk = try corpus.walk(gpa);
+    defer walk.deinit();
+
+    var seen: usize = 0;
+    while (try walk.next()) |e| {
+        if (e.kind != .file or !std.mem.endsWith(u8, e.basename, ".zon")) continue;
+        const path = try std.fs.path.join(gpa, &.{ "tests/corpus", e.path });
+        defer gpa.free(path);
+
+        var p = try load(gpa, path);
+        defer p.deinit();
+        if (p.swi_bank.len == 0) continue; // no SW instruments to lose
+        seen += 1;
+
+        // out and back
+        const bank = try gpa.alloc(SwiOut, p.swi_bank.len);
+        defer {
+            for (bank) |s| {
+                if (s.body.len > 0) gpa.free(s.body);
+            }
+            gpa.free(bank);
+        }
+        for (bank, p.swi_bank) |*o, s| o.* = if (s.inst.isBlank())
+            .{}
+        else
+            .{ .body = try swiBytes(gpa, &s.inst), .from = s.from };
+        try save(gpa, out, .{ .name = p.name, .it = p.raw_it, .rig = p.rig, .swi_bank = bank });
+
+        var q = try load(gpa, out);
+        defer q.deinit();
+        try std.testing.expectEqual(p.swi_bank.len, q.swi_bank.len);
+        for (p.swi_bank, q.swi_bank, 0..) |a, b, i| {
+            errdefer std.debug.print("{s}: S{X:0>2} did not survive\n", .{ path, i + 1 });
+            try std.testing.expectEqualStrings(a.from, b.from);
+            // the INSTRUMENT itself, byte for byte — not its name, which
+            // several corpus instruments share
+            try std.testing.expectEqualSlices(
+                u8,
+                std.mem.asBytes(&a.inst),
+                std.mem.asBytes(&b.inst),
+            );
+        }
+
+        // ... and the writer is a FIXED POINT: same bank in, same bytes
+        const once = try std.fs.cwd().readFileAlloc(gpa, out, 1 << 20);
+        defer gpa.free(once);
+        try save(gpa, out, .{ .name = q.name, .it = q.raw_it, .rig = q.rig, .swi_bank = bank });
+        const twice = try std.fs.cwd().readFileAlloc(gpa, out, 1 << 20);
+        defer gpa.free(twice);
+        try std.testing.expectEqualStrings(once, twice);
+    }
+    // the corpus holds five projects with SW instruments (hybrid x4 +
+    // coplay/co3); if this ever reads 0 the walk broke, not the format
+    try std.testing.expect(seen >= 5);
+}
+
+/// The `.swi` writer, inlined for the tests above — `swiwriter.zig` is
+/// not imported here on purpose (the write side of the container takes
+/// BYTES, so the exe hands them over), and a test that has an
+/// instrument still needs to turn one into a body.
+fn swiBytes(gpa: std.mem.Allocator, inst: *const swinst.SwInstrument) ![]u8 {
+    const size: usize = inst.size;
+    var out = try gpa.alloc(u8, 2 + size + 1 + swinst.NAME_LEN);
+    out[0] = 0xA1;
+    out[1] = 0x04;
+    @memcpy(out[2 .. 2 + size], inst.data[0..size]);
+    out[2 + size] = inst.size;
+    @memcpy(out[2 + size + 1 ..], &inst.name);
+    return out;
 }
 
 test "project: it+swm co-playback form (corpus co-demo.zon)" {
@@ -2551,7 +3002,7 @@ test "project: it+swm co-playback form (corpus co-demo.zon)" {
     try std.testing.expect(std.mem.endsWith(u8, p.it.?, "co-demo.it"));
     try std.testing.expect(p.swm != null);
     try std.testing.expect(std.mem.endsWith(u8, p.swm.?, "congabeat.swm"));
-    try std.testing.expectEqual(@as(usize, 0), p.swi.len);
+    try std.testing.expectEqual(@as(usize, 0), p.swi_bank.len);
     try std.testing.expectEqual(@as(usize, 0), p.sid_channels.len);
     // both referenced files exist relative to the project dir
     try std.fs.cwd().access(p.it.?, .{});
@@ -2565,10 +3016,14 @@ test "project: swm form; both-sources and orphan channels are rejected" {
     );
     defer p.deinit();
     try std.testing.expect(p.swm != null);
-    try std.testing.expectEqual(@as(usize, 0), p.swi.len);
+    try std.testing.expectEqual(@as(usize, 0), p.swi_bank.len);
 
+    // EITHER/OR holds in both spellings of the bank
     try std.testing.expectError(error.ProjectBothSwmAndSwi, parseInline(gpa,
         \\.{ .it = "a.it", .swm = "b.swm", .swi = .{ "c.swi" } }
+    ));
+    try std.testing.expectError(error.ProjectBothSwmAndSwi, parseInline(gpa,
+        \\.{ .it = "a.it", .swm = "b.swm", .swi_bank = .{ .{ .data = "00" } } }
     ));
     // reserved columns: channels on a plain .it are LEGAL since M9 (the
     // duet template saves before any .swi arrives)
@@ -2603,11 +3058,16 @@ test "project: save -> load round-trip (what we emit, we accept)" {
     var pbuf: [std.fs.max_path_bytes]u8 = undefined;
     const zon_path = try std.fmt.bufPrint(&pbuf, "{s}/jam.zon", .{dir});
 
+    const body = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/swi/agogo.swi", 4096);
+    defer gpa.free(body);
+    var bank: [SWI_SLOTS]SwiOut = @splat(.{});
+    bank[0] = .{ .body = body, .from = "bass.swi" };
+    bank[2] = .{ .body = body, .from = "/abs/lead.swi" };
     try save(gpa, zon_path, .{
         .name = "untitled",
         .author = "m64",
         .it = "jam.it",
-        .swi = &.{ "bass.swi", "/abs/lead.swi" },
+        .swi_bank = &bank,
         .rig = templateRig(),
     });
 
@@ -2617,9 +3077,10 @@ test "project: save -> load round-trip (what we emit, we accept)" {
     try std.testing.expectEqualStrings("m64", p.author);
     try std.testing.expect(std.mem.endsWith(u8, p.it.?, "jam.it"));
     try std.testing.expect(std.fs.path.isAbsolute(p.it.?));
-    try std.testing.expectEqual(@as(usize, 2), p.swi.len);
-    try std.testing.expect(std.mem.endsWith(u8, p.swi[0], "bass.swi"));
-    try std.testing.expectEqualStrings("/abs/lead.swi", p.swi[1]);
+    try std.testing.expectEqual(SWI_SLOTS, p.swi_bank.len);
+    try std.testing.expectEqualStrings("bass.swi", p.swi_bank[0].from);
+    try std.testing.expect(p.swi_bank[1].inst.isBlank());
+    try std.testing.expectEqualStrings("lead.swi", p.swi_bank[2].from); // no dir part
     try std.testing.expectEqual(@as(usize, 1), p.rig.activeCount());
     try std.testing.expectEqualSlices(u8, &.{ 4, 5, 6 }, &p.rig.chips[0].chans);
     try std.testing.expectEqual(@as(u8, 4), p.rig.it_channels);
@@ -2835,7 +3296,7 @@ test "project: reserved-columns save (no swi yet) loads back" {
     var p = try load(gpa, zon_path);
     defer p.deinit();
     try std.testing.expectEqual(@as(usize, 1), p.rig.activeCount());
-    try std.testing.expectEqual(@as(usize, 0), p.swi.len);
+    try std.testing.expectEqual(@as(usize, 0), p.swi_bank.len);
 }
 
 // A project written before session 17 has ONE chip spelled as a channel
@@ -2902,11 +3363,12 @@ test "project: a multi-chip rig round-trips with its models and pan" {
     try std.testing.expectEqual(@as(?usize, 11), p.rig.colOf(58));
 }
 
-// --resave over a project is the v1 -> v2 MIGRATION, so it has to be
-// lossless in the directions stringify cannot help with: the leading
-// `//` block (the corpus demos explain themselves there) and the
-// .comment field, which load() has always read and save() used to drop
-// on the floor — every F10 over a commented project quietly erased it.
+// --resave over a project is the MIGRATION (v1 -> v2 then, v10 -> v11
+// now), so it has to be lossless in the directions stringify cannot
+// help with: the leading `//` block (the corpus demos explain
+// themselves there) and the .comment field, which load() has always
+// read and save() used to drop on the floor — every F10 over a
+// commented project quietly erased it.
 test "project: a round trip keeps the header comment and the .comment" {
     const gpa = std.testing.allocator;
     const src =
@@ -2914,7 +3376,7 @@ test "project: a round trip keeps the header comment and the .comment" {
         \\// second line, kept verbatim
         \\
         \\.{ .version = 1, .name = "old", .comment = "a note to self",
-        \\   .it = "a.it", .swi = .{"../swi/b.swi"},
+        \\   .it = "a.it",
         \\   .sid_channels = .{ 5, 6, 7 }, .sid_model = "6581" }
     ;
     var tmp = std.testing.tmpDir(.{});
@@ -2938,7 +3400,6 @@ test "project: a round trip keeps the header comment and the .comment" {
         .author = p.author,
         .comment = p.comment,
         .it = p.raw_it, // the SPELLING travels, not the resolved path
-        .swi = p.raw_swi,
         .rig = p.rig,
         .header = head,
     });
@@ -2947,7 +3408,8 @@ test "project: a round trip keeps the header comment and the .comment" {
     defer gpa.free(written);
     try std.testing.expect(std.mem.startsWith(u8, written, "// duetracker project"));
     try std.testing.expect(std.mem.indexOf(u8, written, "second line, kept verbatim") != null);
-    try std.testing.expect(std.mem.indexOf(u8, written, "\"../swi/b.swi\"") != null);
+    // ... and a v11 write never emits the legacy field, whatever it read
+    try std.testing.expect(std.mem.indexOf(u8, written, ".swi =") == null);
 
     var q = try load(gpa, out_path);
     defer q.deinit();
@@ -3262,7 +3724,7 @@ test "project: the DUSK tables and alias round-trip, and virgin tables write not
     const written = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
     defer gpa.free(written);
     // the virgin patch stays quiet about what nobody wrote
-    try std.testing.expect(std.mem.indexOf(u8, written, ".version = 10") != null);
+    try std.testing.expect(std.mem.indexOf(u8, written, ".version = 11") != null);
     try std.testing.expect(std.mem.indexOf(u8, written, "PLAIN") != null);
     const plain_at = std.mem.indexOf(u8, written, "PLAIN").?;
     const swept_at = std.mem.indexOf(u8, written, "SWEPT").?;
@@ -4182,13 +4644,13 @@ test "project: XIII.f — a too-new file refuses BY VERSION, whatever vocabulary
     // when VERSION moves, or this test rots into testing nothing)
     try std.testing.expectError(error.ProjectVersionTooNew, parseInline(gpa,
         \\.{
-        \\    .version = 11,
+        \\    .version = 12,
         \\    .it = "x.it",
         \\    .dust = .{ .patches = .{.{ .idx = 1, .amp_src = .env_from_the_future }} },
         \\}
     ));
     try std.testing.expect(std.mem.indexOf(u8, loadNote(), "newer DUET") != null);
-    try std.testing.expect(std.mem.indexOf(u8, loadNote(), "v11") != null);
+    try std.testing.expect(std.mem.indexOf(u8, loadNote(), "v12") != null);
 
     // vocabulary alone — the file that slips through without a bump —
     // still refuses, and the note NAMES the literal: never a shrug

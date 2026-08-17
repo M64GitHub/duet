@@ -671,7 +671,6 @@ pub const State = struct {
     /// dialog targets — the SAVE button sits on the button row, so
     /// ins_sel cannot carry it (s37).
     swi_save_idx: ?u16 = null,
-    swi_dirty: []const bool = &.{}, // per pool slot, parallel to sid_pool
     /// THE SAMPLE EDITOR (session 16): the same focus shift over a P##
     /// entry. Which of the two reducers the keys reach is decided by
     /// what the rack cursor NAMES, never by a mode.
@@ -1467,13 +1466,16 @@ pub const State = struct {
         return &sm.instruments[i - self.sid_pool.len];
     }
 
-    /// Unsaved edits on the selected instrument: pool entries carry
-    /// their own flag, a W## rides the module's swm_dirty.
+    /// Is the FILE named on this pane's title row out of date with the
+    /// slot? Only a W## can be: it lives in the `.swm`, which a save
+    /// writes. An S## shows an ORIGIN LABEL (XVII) — the `.swi` it was
+    /// read out of once — and that file is a snapshot nothing writes
+    /// back to, so marking it stale would say something untrue about a
+    /// file this session no longer has any relationship with.
     pub fn swiSelDirty(self: *const State) bool {
         const base = self.sidBase();
         if (self.ins_sel < base or self.ins_sel >= self.insCount()) return false;
-        const i = self.ins_sel - base;
-        if (i < self.sid_pool.len) return i < self.swi_dirty.len and self.swi_dirty[i];
+        if (self.ins_sel - base < self.sid_pool.len) return false;
         return self.dirty;
     }
 

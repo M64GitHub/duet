@@ -212,6 +212,15 @@ pub const Addr = union(enum) {
     /// the coordinates of every reference the delete emptied — and
     /// `after` is `.none`. STRUCTURAL (the apply tears the graph down).
     rack_del,
+    /// A slot OVERWRITTEN (XVII.A1, `.rack` scope): both sides are a
+    /// packed `RackDel`, `before` what the slot held and `after` what it
+    /// holds now — so LOAD and IMPORT are undoable on a slot that was
+    /// already occupied, which is the one gesture in the rack that used
+    /// to destroy an instrument with no record at all. (`rack_del` is
+    /// the same package with nothing on the far side; this one just has
+    /// somewhere to go forwards to.) STRUCTURAL, for `rack_del`'s
+    /// reason: the apply writes bytes the audio thread reads.
+    rack_set,
     /// THE SAMPLE SURGERY's save (M40, `.sample` scope): the whole
     /// `itf.Sample` struct verbatim as a blob BOTH ways — the arena
     /// never frees, so the old PCM pointer inside stays valid and a
@@ -351,7 +360,6 @@ pub const RackKind = enum(u8) { sample, instrument, swi, swm_inst };
 pub const RackDel = struct {
     kind: RackKind,
     at: u16, // 0-based slot the object left
-    dirty: bool = false, // swi only: the pool's unsaved-edit flag
     /// Did pattern cells participate? Recorded, not derived: the SOUNDS
     /// mode can flip between the clear and its undo, and the ins
     /// column's namespace flips with it — the undo must mirror what
@@ -363,8 +371,11 @@ pub const RackDel = struct {
     with_notes: bool = false,
     name: []const u8 = "", // display name at delete time (the popup line)
     obj: []const u8 = "", // raw struct bytes
-    path: []const u8 = "", // swi only: the pool path
-    file: []const u8 = "", // swi only: the pool's file basename
+    /// swi only: the slot's ORIGIN LABEL, so a restore puts back where
+    /// the instrument came from as well as what it was. (The `path` and
+    /// `dirty` fields that sat beside it went with block XVII — a pool
+    /// slot has no file behind it to remember.)
+    file: []const u8 = "",
     /// n*CELL_ENT: (pat u16, row u16, chan u16) + the CELL's six bytes.
     /// M27 made the payload necessary — the old delete only zeroed the
     /// `ins` byte, which `at + 1` could restore on its own, while
@@ -424,18 +435,15 @@ pub const RackDel = struct {
         errdefer out.deinit(gpa);
         try out.append(gpa, @intFromEnum(self.kind));
         try appendInt(&out, gpa, self.at);
-        try out.append(gpa, @intFromBool(self.dirty));
         try out.append(gpa, @intFromBool(self.cells_on));
         try out.append(gpa, @intFromBool(self.with_notes));
         try appendInt(&out, gpa, @as(u16, @intCast(self.name.len)));
         try appendInt(&out, gpa, @as(u16, @intCast(self.obj.len)));
-        try appendInt(&out, gpa, @as(u16, @intCast(self.path.len)));
         try appendInt(&out, gpa, @as(u16, @intCast(self.file.len)));
         try appendInt(&out, gpa, @as(u32, @intCast(self.cells.len)));
         try appendInt(&out, gpa, @as(u32, @intCast(self.maps.len)));
         try out.appendSlice(gpa, self.name);
         try out.appendSlice(gpa, self.obj);
-        try out.appendSlice(gpa, self.path);
         try out.appendSlice(gpa, self.file);
         try out.appendSlice(gpa, self.cells);
         try out.appendSlice(gpa, self.maps);
@@ -449,29 +457,25 @@ pub const RackDel = struct {
     }
 
     pub fn unpack(bytes: []const u8) ?RackDel {
-        if (bytes.len < 22) return null; // the fixed header
+        if (bytes.len < 19) return null; // the fixed header
         var d = RackDel{
             .kind = std.meta.intToEnum(RackKind, bytes[0]) catch return null,
             .at = std.mem.readInt(u16, bytes[1..3], .little),
-            .dirty = bytes[3] != 0,
-            .cells_on = bytes[4] != 0,
-            .with_notes = bytes[5] != 0,
+            .cells_on = bytes[3] != 0,
+            .with_notes = bytes[4] != 0,
         };
-        const name_len = std.mem.readInt(u16, bytes[6..8], .little);
-        const obj_len = std.mem.readInt(u16, bytes[8..10], .little);
-        const path_len = std.mem.readInt(u16, bytes[10..12], .little);
-        const file_len = std.mem.readInt(u16, bytes[12..14], .little);
-        const cells_len = std.mem.readInt(u32, bytes[14..18], .little);
-        const maps_len = std.mem.readInt(u32, bytes[18..22], .little);
-        var o: usize = 22;
-        const total = @as(usize, name_len) + obj_len + path_len + file_len + cells_len + maps_len;
+        const name_len = std.mem.readInt(u16, bytes[5..7], .little);
+        const obj_len = std.mem.readInt(u16, bytes[7..9], .little);
+        const file_len = std.mem.readInt(u16, bytes[9..11], .little);
+        const cells_len = std.mem.readInt(u32, bytes[11..15], .little);
+        const maps_len = std.mem.readInt(u32, bytes[15..19], .little);
+        var o: usize = 19;
+        const total = @as(usize, name_len) + obj_len + file_len + cells_len + maps_len;
         if (bytes.len < o + total) return null;
         d.name = bytes[o..][0..name_len];
         o += name_len;
         d.obj = bytes[o..][0..obj_len];
         o += obj_len;
-        d.path = bytes[o..][0..path_len];
-        o += path_len;
         d.file = bytes[o..][0..file_len];
         o += file_len;
         d.cells = bytes[o..][0..cells_len];
@@ -1193,6 +1197,7 @@ pub fn addrText(addr: Addr, buf: []u8) []const u8 {
         },
         .pat_len, .swm_pat_len => "LENGTH",
         .rack_del => "DELETE",
+        .rack_set => "LOAD",
         .chords_all => "CHORDS",
         .tempo_all => "PROGRAMS",
         .tempo_pair => |s| std.fmt.bufPrint(buf, "SUBT {d}", .{s + 1}) catch "SUBTUNE",
@@ -1504,6 +1509,23 @@ pub fn describeIn(scope: ?Scope, rec: Record, buf: []u8) []const u8 {
             else
                 std.fmt.bufPrint(buf, "{s} {s} \"{s}\"", .{
                     where, d.slotText(&sb), d.name,
+                })) catch where;
+        },
+        // ... and an overwrite's names BOTH sounds, because what makes
+        // it worth a record is the one that was standing there
+        .rack_set => blk: {
+            const to = RackDel.unpack(valText(rec.after)) orelse
+                break :blk std.fmt.bufPrint(buf, "{s}", .{where}) catch where;
+            var sb: [4]u8 = undefined;
+            const from = RackDel.unpack(valText(rec.before));
+            const had: []const u8 = if (from) |f| f.name else "";
+            break :blk (if (had.len > 0)
+                std.fmt.bufPrint(buf, "{s} {s} \"{s}\"  (over \"{s}\")", .{
+                    where, to.slotText(&sb), to.name, had,
+                })
+            else
+                std.fmt.bufPrint(buf, "{s} {s} \"{s}\"", .{
+                    where, to.slotText(&sb), to.name,
                 })) catch where;
         },
     };

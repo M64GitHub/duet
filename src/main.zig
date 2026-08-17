@@ -270,12 +270,13 @@ const SwiPool = struct {
     pub const CAP: usize = swexport.MAX_SW_INSTRUMENTS;
 
     insts: []swinst.SwInstrument = &.{},
-    names: [][]const u8 = &.{}, // heap-duped basenames, parallel to insts
-    paths: [][]const u8 = &.{}, // heap-duped full paths (project save)
-    /// Unsaved editor changes, per slot (the SWI editor, session 15).
-    /// An instrument BORN in the session has no file yet and starts
-    /// dirty, so ^S offers to write it.
-    dirty: []bool = &.{},
+    /// XVII — the ORIGIN LABELS, parallel to `insts`: the basename an
+    /// instrument arrived under, heap-duped. Never a path, never
+    /// resolved, never written to. The `paths[]` and `dirty[]` arrays
+    /// that used to sit here are GONE with block XVII: an instrument
+    /// lives in the project now, so there is no file behind a slot to be
+    /// out of date with, and nothing here to write through to.
+    names: [][]const u8 = &.{},
 
     /// THE SLOT LAW's derivation, the pool's half: how many slots hold
     /// something = the highest non-blank + 1. `insts.len` is the
@@ -301,17 +302,7 @@ const SwiPool = struct {
     fn deinit(self: *SwiPool, allocator: std.mem.Allocator) void {
         for (self.names) |n| allocator.free(n);
         if (self.names.len > 0) allocator.free(self.names);
-        for (self.paths) |p| allocator.free(p);
-        if (self.paths.len > 0) allocator.free(self.paths);
         if (self.insts.len > 0) allocator.free(self.insts);
-        if (self.dirty.len > 0) allocator.free(self.dirty);
-    }
-
-    fn anyDirty(self: *const SwiPool) bool {
-        for (self.dirty) |d| {
-            if (d) return true;
-        }
-        return false;
     }
 };
 
@@ -324,24 +315,112 @@ fn initSwiPool(
     allocator: std.mem.Allocator,
     insts: []const swinst.SwInstrument,
     names: []const []const u8, // ownership MOVES
-    paths: []const []const u8, // ownership MOVES
 ) !SwiPool {
     const cap = @max(SwiPool.CAP, insts.len);
     const list = try allocator.alloc(swinst.SwInstrument, cap);
     errdefer allocator.free(list);
     const nm = try allocator.alloc([]const u8, cap);
-    errdefer allocator.free(nm);
-    const ph = try allocator.alloc([]const u8, cap);
-    errdefer allocator.free(ph);
-    const fl = try allocator.alloc(bool, cap);
     @memcpy(list[0..insts.len], insts);
     @memset(list[insts.len..], swinst.blankInstrument());
     @memcpy(nm[0..names.len], names);
     @memset(nm[names.len..], "");
-    @memcpy(ph[0..paths.len], paths);
-    @memset(ph[paths.len..], "");
-    @memset(fl, false); // straight off disk: nothing to save yet
-    return .{ .insts = list, .names = nm, .paths = ph, .dirty = fl };
+    return .{ .insts = list, .names = nm };
+}
+
+/// XVII.A1 — THE POOL, FROM THE CONTAINER. A `.zon` open no longer
+/// reads a single file outside itself: the bodies came in with the
+/// project and `project.load` already parsed them, so this is a copy.
+/// An empty bank is a session with no SW instruments, which still gets
+/// the full address space (THE ADDRESS SPACE BELONGS TO THE SESSION).
+fn poolFromBank(allocator: std.mem.Allocator, bank: []const project.SwiSlot) !SwiPool {
+    var pool = try initSwiPool(allocator, &.{}, &.{});
+    errdefer pool.deinit(allocator);
+    for (bank, 0..) |slot, i| {
+        if (i >= pool.insts.len) break;
+        pool.insts[i] = slot.inst;
+        allocator.free(pool.names[i]);
+        pool.names[i] = try allocator.dupe(u8, slot.from);
+    }
+    return pool;
+}
+
+/// ... and the direction a SAVE goes: the pool as the container's bank.
+/// Every slot that holds something becomes its own real `.swi` file's
+/// bytes — `swiw.write`, the one encoding of an instrument in DUET —
+/// and every other slot is a declared hole. The caller frees the bodies
+/// with `freeSwiBank`.
+fn bankFromPool(allocator: std.mem.Allocator, pool: *const SwiPool) ![]project.SwiOut {
+    const bank = try allocator.alloc(project.SwiOut, SwiPool.CAP);
+    errdefer allocator.free(bank);
+    @memset(bank, .{});
+    for (bank, 0..) |*out, i| {
+        if (i >= pool.insts.len or pool.insts[i].isBlank()) continue;
+        // an instrument the .swi writer refuses (bad table pointers)
+        // would not survive a round trip anyway: leave the slot a hole
+        // rather than write a body that cannot be read back
+        const body = swiw.write(allocator, &pool.insts[i]) catch |err| {
+            std.debug.print("swi: S{X:0>2} cannot be written: {} (slot left empty)\n", .{ i + 1, err });
+            continue;
+        };
+        out.* = .{ .body = body, .from = pool.names[i] };
+    }
+    return bank;
+}
+
+/// `bankFromPool` for a project that was never opened into a session —
+/// the `--resave` road, where the bank goes straight back out as it came
+/// in. Freed with `freeSwiBank`.
+fn bankFromProject(allocator: std.mem.Allocator, p: *const project.Project) ![]project.SwiOut {
+    const bank = try allocator.alloc(project.SwiOut, SwiPool.CAP);
+    errdefer allocator.free(bank);
+    @memset(bank, .{});
+    for (p.swi_bank, 0..) |slot, i| {
+        if (i >= bank.len or slot.inst.isBlank()) continue;
+        const body = swiw.write(allocator, &slot.inst) catch |err| {
+            std.debug.print("swi: S{X:0>2} cannot be written: {} (slot left empty)\n", .{ i + 1, err });
+            continue;
+        };
+        bank[i] = .{ .body = body, .from = slot.from };
+    }
+    return bank;
+}
+
+fn freeSwiBank(allocator: std.mem.Allocator, bank: []project.SwiOut) void {
+    for (bank) |s| {
+        if (s.body.len > 0) allocator.free(s.body);
+    }
+    allocator.free(bank);
+}
+
+/// THE BOOT POOL — the project's own bank FIRST, positionally, then any
+/// CLI `.swi` / `--swi-dir` instruments in the blanks above it.
+///
+/// The order is the point (XVII): the container spelled S01..S24 and
+/// every one of those numbers is already typed into the song's ins
+/// bytes, so a `duet proj.zon extra.swi` may only ever ADD. Before the
+/// bank moved inside, both lists were concatenated with the CLI's at the
+/// head, which pushed a project's whole pool up by one.
+fn bootSwiPool(
+    allocator: std.mem.Allocator,
+    bank: []const project.SwiSlot,
+    files: []const []const u8,
+    dir_path: ?[]const u8,
+) !SwiPool {
+    var cli = try loadSwiPool(allocator, files, dir_path);
+    if (bank.len == 0) return cli;
+    defer cli.deinit(allocator);
+    var pool = try poolFromBank(allocator, bank);
+    errdefer pool.deinit(allocator);
+    for (cli.insts, 0..) |inst, i| {
+        if (inst.isBlank()) continue;
+        const nm = try allocator.dupe(u8, cli.names[i]);
+        _ = poolAdd(&pool, allocator, inst, nm) catch {
+            allocator.free(nm);
+            std.debug.print("swi: the pool is full — {s} did not load\n", .{cli.names[i]});
+            break;
+        };
+    }
+    return pool;
 }
 
 /// THE ADDRESS SPACE BELONGS TO THE SESSION, NOT TO THE DOCUMENT
@@ -359,14 +438,15 @@ fn initSwiPool(
 /// arguments hands over: `CAP` blank slots.
 fn freshSwiPool(allocator: std.mem.Allocator, sess: *Session) void {
     sess.swi_pool.deinit(allocator);
-    sess.swi_pool = initSwiPool(allocator, &.{}, &.{}, &.{}) catch .{};
+    sess.swi_pool = initSwiPool(allocator, &.{}, &.{}) catch .{};
 }
 
-/// Load .swi files (explicit paths + optional directory), sorted by name
-/// within the directory. A file that cannot be read or parsed — and an
-/// EMPTY entry, which is how a `.zon` spells a slot the user cleared —
-/// leaves a BLANK slot rather than nothing, so every S## below it keeps
-/// its number (THE SLOT LAW at load time; before M27 a bad file
+/// Load .swi files (explicit CLI paths + optional `--swi-dir`), sorted
+/// by name within the directory. Since XVII this is a LOAD ROAD and
+/// nothing more: the bytes are absorbed into the session's bank and the
+/// files are never looked at again. A file that cannot be read or
+/// parsed leaves a BLANK slot rather than nothing, so every S## below it
+/// keeps its number (THE SLOT LAW at load time; before M27 a bad file
 /// renumbered the whole pool under the song's typed ins bytes).
 fn loadSwiPool(
     allocator: std.mem.Allocator,
@@ -377,10 +457,8 @@ fn loadSwiPool(
     errdefer insts.deinit(allocator);
     var names: std.ArrayList([]const u8) = .{};
     errdefer names.deinit(allocator);
-    var paths: std.ArrayList([]const u8) = .{};
-    errdefer paths.deinit(allocator);
 
-    for (files) |p| try loadSwiFile(allocator, &insts, &names, &paths, std.fs.cwd(), p, p);
+    for (files) |p| try loadSwiFile(allocator, &insts, &names, std.fs.cwd(), p);
 
     if (dir_path) |dp| {
         var dir = std.fs.cwd().openDir(dp, .{ .iterate = true }) catch |err| {
@@ -404,9 +482,7 @@ fn loadSwiPool(
             }
         }.lt);
         for (entries.items) |name| {
-            var jbuf: [std.fs.max_path_bytes]u8 = undefined;
-            const full = std.fmt.bufPrint(&jbuf, "{s}/{s}", .{ dp, name }) catch name;
-            try loadSwiFile(allocator, &insts, &names, &paths, dir, name, full);
+            try loadSwiFile(allocator, &insts, &names, dir, name);
         }
     }
 
@@ -416,9 +492,7 @@ fn loadSwiPool(
     defer allocator.free(owned);
     const nm = try names.toOwnedSlice(allocator);
     defer allocator.free(nm);
-    const ph = try paths.toOwnedSlice(allocator);
-    defer allocator.free(ph);
-    return initSwiPool(allocator, owned, nm, ph);
+    return initSwiPool(allocator, owned, nm);
 }
 
 /// Put an instrument in the FIRST BLANK SLOT, taking ownership of
@@ -434,16 +508,11 @@ fn poolAdd(
     allocator: std.mem.Allocator,
     inst: swinst.SwInstrument,
     name: []u8,
-    path: []u8,
-    dirty: bool,
 ) !usize {
     const idx = pool.firstBlank() orelse return error.PoolFull;
     pool.insts[idx] = inst;
     allocator.free(pool.names[idx]);
-    allocator.free(pool.paths[idx]);
     pool.names[idx] = name;
-    pool.paths[idx] = path;
-    pool.dirty[idx] = dirty;
     return idx;
 }
 
@@ -451,10 +520,8 @@ fn loadSwiFile(
     allocator: std.mem.Allocator,
     insts: *std.ArrayList(swinst.SwInstrument),
     names: *std.ArrayList([]const u8),
-    paths: *std.ArrayList([]const u8),
     dir: std.fs.Dir,
     path: []const u8,
-    full_path: []const u8, // as the project save should reference it
 ) !void {
     // the SLOT is taken either way — see loadSwiPool: a hole keeps its
     // address, it does not close it
@@ -463,26 +530,23 @@ fn loadSwiFile(
             a: std.mem.Allocator,
             i: *std.ArrayList(swinst.SwInstrument),
             n: *std.ArrayList([]const u8),
-            p: *std.ArrayList([]const u8),
         ) !void {
             try i.append(a, swinst.blankInstrument());
             try n.append(a, try a.dupe(u8, ""));
-            try p.append(a, try a.dupe(u8, ""));
         }
     }.push;
-    if (path.len == 0) return blank(allocator, insts, names, paths);
+    if (path.len == 0) return blank(allocator, insts, names);
     const bytes = dir.readFileAlloc(allocator, path, 4096) catch |err| {
         std.debug.print("swi: cannot read {s}: {} (slot left empty)\n", .{ path, err });
-        return blank(allocator, insts, names, paths);
+        return blank(allocator, insts, names);
     };
     defer allocator.free(bytes);
     const inst = swinst.parseSwiFile(bytes) catch |err| {
         std.debug.print("swi: cannot parse {s}: {} (slot left empty)\n", .{ path, err });
-        return blank(allocator, insts, names, paths);
+        return blank(allocator, insts, names);
     };
     try insts.append(allocator, inst);
     try names.append(allocator, try allocator.dupe(u8, std.fs.path.basename(path)));
-    try paths.append(allocator, try allocator.dupe(u8, full_path));
 }
 
 pub fn main() !void {
@@ -1137,7 +1201,8 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
         const p = &proj.?;
         if (module_path == null) module_path = p.it;
         if (swm_path == null) swm_path = p.swm;
-        for (p.swi) |f| try swi_files.append(allocator, f);
+        // XVII — the project's instruments are IN the project; nothing
+        // is appended to the file list, because there is no file
         // The rig comes from p.rig, whichever version wrote the file —
         // reading p.sid_channels here would see nothing in a v2 project,
         // which is exactly how the first v2 save came back as a plain
@@ -1183,7 +1248,12 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
     if (sid_chan_count > 0 and swm_path != null)
         return usageError("--sid-channels cannot combine with a .swm (SID notes are either-in-IT or in-SWM)");
 
-    var swi_pool = try loadSwiPool(allocator, swi_files.items, swi_dir);
+    var swi_pool = try bootSwiPool(
+        allocator,
+        if (proj) |*p| p.swi_bank else &.{},
+        swi_files.items,
+        swi_dir,
+    );
     defer swi_pool.deinit(allocator);
     // The FLAG needs instruments; a PROJECT does not. A duet reserves
     // its chip's columns before any instrument arrives (that is what the
@@ -1385,15 +1455,21 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                     return usageError("--resave: cannot re-read the project");
                 defer allocator.free(src);
                 const was = p.version_in;
-                // paths go back EXACTLY as they came in — a migration
-                // changes the format, never the song's references
+                // XVII — THE MIGRATION IS THIS LINE. load() resolved
+                // either form into one bank, and save() writes only v11,
+                // so `--resave x.zon x.zon` absorbs a v10 project's
+                // instruments into the container. The `.it`/`.swm` paths
+                // go back EXACTLY as they came in: a migration changes
+                // the format, never the song's references.
+                const rbank = try bankFromProject(allocator, p);
+                defer freeSwiBank(allocator, rbank);
                 project.save(allocator, out_path, .{
                     .name = p.name,
                     .author = p.author,
                     .comment = p.comment,
                     .it = p.raw_it,
                     .swm = p.raw_swm,
-                    .swi = p.raw_swi,
+                    .swi_bank = rbank,
                     .rig = p.rig,
                     // a migration changes the FORMAT, not what the file
                     // chose to say — so the field rides back exactly as
@@ -1485,7 +1561,11 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             var save_rig = cli_rig orelse
                 legacyRig(sid_channels, sid_chan_count, sid_model orelse .mos8580, m.usedChannels());
             if (sid_quality) |q| save_rig.quality = q; // s64, the built-here rig too
-            saveProjectFiles(allocator, m, author, swi_pool.paths[0..swi_pool.count()], save_rig, if (proj) |*p| p.chan_hop else project.DEFAULT_CHAN_HOP, if (proj) |*p| p.pat_hop else 4, if (proj) |*p| p.comment else "", if (proj) |*p| p.room else .{}, if (proj) |*p| p.sid_mute else 0, if (proj) |*p| p.bounce else .{}, if (proj) |*p| p.chords[0..p.chords_len] else &.{}, if (proj) |*p| p.dust_bank else &.{}, if (proj) |*p| p.dusk_bank else &.{}, zon_path, it_path) catch |err| {
+            // XVII — the CLI's `.swi` arguments are a LOAD ROAD (they
+            // are already in the pool); what gets written is the BANK
+            const cli_bank = try bankFromPool(allocator, &swi_pool);
+            defer freeSwiBank(allocator, cli_bank);
+            saveProjectFiles(allocator, m, author, cli_bank, save_rig, if (proj) |*p| p.chan_hop else project.DEFAULT_CHAN_HOP, if (proj) |*p| p.pat_hop else 4, if (proj) |*p| p.comment else "", if (proj) |*p| p.room else .{}, if (proj) |*p| p.sid_mute else 0, if (proj) |*p| p.bounce else .{}, if (proj) |*p| p.chords[0..p.chords_len] else &.{}, if (proj) |*p| p.dust_bank else &.{}, if (proj) |*p| p.dusk_bank else &.{}, zon_path, it_path) catch |err| {
                 std.debug.print("save-project failed: {}\n", .{err});
                 std.process.exit(1);
             };
@@ -3998,9 +4078,11 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\files, by extension, in any order:
         \\  song.it              Impulse Tracker module (IT is the only format)
         \\  tune.swm             SID-Wizard module — alone or co-playing with an .it
-        \\  inst.swi             SID-Wizard instrument (repeatable: the duet's jam/
-        \\                       hybrid pool - beside an .swm they IMPORT into its bank)
-        \\  project.zon          project file tying songs + instruments together
+        \\  inst.swi             SID-Wizard instrument (repeatable: COPIED into the
+        \\                       duet's S## pool - beside an .swm they IMPORT into
+        \\                       its bank; either way nothing stays linked to the file)
+        \\  project.zon          the project: its own song file plus every SID
+        \\                       instrument, chord table and synth patch, inside
         \\
         \\  bare `duet` (no files) plays the DUET splash into an empty song.
         \\
@@ -4626,7 +4708,6 @@ fn runDumpScreen(
     st.cursor_chan = 1;
     st.sid_pool = swi_pool.insts;
     st.sid_files = swi_pool.names;
-    st.swi_dirty = swi_pool.dirty;
     // land on the first SID instrument, IF this session HAS one. It
     // asks for CONTENT, not for the section: since VIII.3b a duet
     // template has 36 empty S## slots and a rig, so `secExists(.pool)`
@@ -9474,16 +9555,16 @@ fn swiTarget(sess: *Session, st: *const hud.State) ?*swinst.SwInstrument {
     return &sm.instruments[wi];
 }
 
-/// Note the edit in the home the instrument belongs to: a pool slot
-/// carries its own unsaved flag (^S writes the .swi), a bank entry
-/// rides the module's, so the project save rewrites the .swm.
+/// Note the edit in the home the instrument belongs to. XVII made both
+/// homes the same answer: an S## lives in the PROJECT, so editing one
+/// makes the project dirty — it used to set a per-slot flag instead, and
+/// the `.zon` never noticed, because the write-through wrote the `.swi`
+/// out from under whoever else was reading it. A W## lives in the
+/// `.swm`, which the save writes beside the project (XVII.A2).
 fn swiMarkDirty(sess: *Session, st: *hud.State) void {
     const i = st.ins_sel - st.sidBase();
-    if (i < sess.swi_pool.dirty.len) {
-        sess.swi_pool.dirty[i] = true;
-        return;
-    }
-    sess.swm_dirty = true;
+    if (i >= sess.swi_pool.insts.len) sess.swm_dirty = true;
+    sess.dirty = true;
     st.dirty = true;
 }
 
@@ -9676,21 +9757,14 @@ fn swiAddInstrument(
         return;
     }
     var name: []u8 = &.{};
-    var path: []u8 = &.{};
     if (!to_bank) {
-        // the pool's "source" string: copied here = blank, imported =
-        // the module it came out of (the detail pane and the cockpit's
-        // SWI POOL row both read it). The PATH stays empty either way —
-        // there is no .swi behind it yet, so the project save adopts one
-        // beside the .zon, as it does for anything born in a session.
+        // the pool's ORIGIN LABEL: copied here = blank (nothing outside
+        // this session made it), imported = the module it came out of.
+        // The detail pane reads it; nothing resolves it (XVII).
         name = allocator.dupe(u8, switch (src) {
             .import => |im| im.from,
             else => "",
         }) catch return;
-        path = allocator.dupe(u8, "") catch {
-            allocator.free(name);
-            return;
-        };
     }
 
     transportStop(rig, sess.player_inst, sess.sw_player, sess.dust, sess.dusk);
@@ -9699,13 +9773,17 @@ fn swiAddInstrument(
     // WHERE IT LANDED — the FIRST BLANK slot in either home (VIII.3b),
     // so clearing S02 and adding puts the newcomer back in S02
     var landed: ?usize = null;
+    // XVII — the S## arrival is RECORDED (the same package the LOAD
+    // road pushes): the slot it lands in is blank, so one ^Z takes it
+    // back to blank. Packaged before the add, like every other `before`.
+    var before: ?[]u8 = null;
+    defer if (before) |b| allocator.free(b);
     if (to_bank) {
         landed = sess.sw_module.?.addInstrument(inst);
     } else {
-        // born unsaved: it exists only in this session until ^S writes it
-        landed = poolAdd(&sess.swi_pool, allocator, inst, name, path, true) catch blk: {
+        if (sess.swi_pool.firstBlank()) |d| before = packPoolSlot(allocator, sess, d);
+        landed = poolAdd(&sess.swi_pool, allocator, inst, name) catch blk: {
             allocator.free(name);
-            allocator.free(path);
             break :blk null;
         };
     }
@@ -9718,7 +9796,6 @@ fn swiAddInstrument(
     st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
     st.sid_pool = sess.swi_pool.insts;
     st.sid_files = sess.swi_pool.names;
-    st.swi_dirty = sess.swi_pool.dirty;
     // THE MIXER's mirrors (M17) — the meters ride the frame loop
     mixMirror(st, sess);
     st.mix_sid_mute = sess.sid_mute;
@@ -9748,12 +9825,15 @@ fn swiAddInstrument(
         }) catch "new instrument");
         return;
     }
+    pushPoolSet(allocator, sess, st, at, before);
+    sess.dirty = true; // creates are STICKY (the II.4 list)
+    st.dirty = true;
     st.selectSlot(st.sidBase() + at);
     st.noteInsSelection();
     st.ins_focus = .editor;
     st.swi_ed = .{};
     swiedit.refocus(&st.swi_ed, &sess.swi_pool.insts[at]);
-    st.setStatus(std.fmt.bufPrint(&buf, "S{X:0>2} {s} - name it, then ^S saves the .swi", .{
+    st.setStatus(std.fmt.bufPrint(&buf, "S{X:0>2} {s} - name it; it is saved with the project", .{
         at + 1, src.verb(),
     }) catch "new instrument");
 }
@@ -9763,19 +9843,53 @@ fn swiAddInstrument(
 /// it changes number and every SD column's typed byte still means what
 /// it meant — which is the whole reason m64 asked for the block.
 ///
-/// The FILE IDENTITY goes with the body (VIII.3b): a cleared slot that
-/// kept its `.swi` name would advertise a file it no longer holds, and
-/// the project save would then write that stale path back into the
-/// `.zon` — where the next load would parse the instrument the user
-/// just cleared straight back into the slot.
+/// The ORIGIN LABEL goes with the body (VIII.3b): a cleared slot that
+/// kept its `.swi` name would advertise an instrument it no longer
+/// holds, on every screen that shows where a slot came from.
 fn poolClear(pool: *SwiPool, allocator: std.mem.Allocator, idx: usize) void {
     if (idx >= pool.insts.len) return;
     pool.insts[idx] = swinst.blankInstrument();
     allocator.free(pool.names[idx]);
-    allocator.free(pool.paths[idx]);
     pool.names[idx] = "";
-    pool.paths[idx] = "";
-    pool.dirty[idx] = false;
+}
+
+/// XVII.A1 — ONE S## SLOT, PACKAGED FOR THE HISTORY: what it holds
+/// right now, in `rackDelRevert`'s own argument. A BLANK slot packages
+/// as a blank instrument and an empty label, which is exactly what
+/// restoring it has to produce — so "there was nothing here" needs no
+/// second shape.
+///
+/// No cell coordinates ride along: a LOAD does not touch the song, it
+/// changes what a number already typed into it SOUNDS like.
+fn packPoolSlot(allocator: std.mem.Allocator, sess: *const Session, idx: usize) ?[]u8 {
+    if (idx >= sess.swi_pool.insts.len) return null;
+    const inst = &sess.swi_pool.insts[idx];
+    const d = undo.RackDel{
+        .kind = .swi,
+        .at = @intCast(idx),
+        .cells_on = true,
+        .name = inst.nameTrim(),
+        .file = sess.swi_pool.names[idx],
+        .obj = std.mem.asBytes(inst),
+    };
+    return d.pack(allocator) catch null;
+}
+
+/// ... and the record itself, once the slot has been written. `before`
+/// is what `packPoolSlot` saw beforehand; the caller owns it.
+fn pushPoolSet(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    idx: usize,
+    before: ?[]const u8,
+) void {
+    const b = before orelse return;
+    const after = packPoolSlot(allocator, sess, idx) orelse return;
+    defer allocator.free(after);
+    sess.undo.closeRun();
+    sess.undo.push(.rack, .rack_set, .{ .blob = b }, .{ .blob = after }, undoRun(st));
+    sess.undo.closeRun();
 }
 
 /// ... and its inverse: the object verbatim back at its own slot.
@@ -9785,19 +9899,12 @@ fn poolSet(
     idx: usize,
     inst: swinst.SwInstrument,
     name: []const u8,
-    path: []const u8,
-    dirty: bool,
 ) !void {
     if (idx >= pool.insts.len) return error.BadSlot;
     const name_d = try allocator.dupe(u8, name);
-    errdefer allocator.free(name_d);
-    const path_d = try allocator.dupe(u8, path);
     pool.insts[idx] = inst;
     allocator.free(pool.names[idx]);
-    allocator.free(pool.paths[idx]);
     pool.names[idx] = name_d;
-    pool.paths[idx] = path_d;
-    pool.dirty[idx] = dirty;
 }
 
 /// (Both `poolRemove` and `poolInsert` are GONE with VIII.3b — 143
@@ -9805,10 +9912,15 @@ fn poolSet(
 /// Under THE SLOT LAW a hole is a legal state of the pool, so the boot
 /// auto-import clears in place and the undo road sets in place.)
 
-/// ^S with the editor focused: write THIS instrument. A pool entry
-/// goes back to its own .swi (the save dialog picks one the first
-/// time); a bank instrument belongs to the .swm, so it falls through
-/// to the session's own save.
+/// ^S with the editor focused: write THIS instrument out as a `.swi`.
+///
+/// XVII — A SNAPSHOT, ALWAYS, so the dialog always opens (m64: *"it is
+/// like 'i want to have this as an SWI → I save it so i can open it in
+/// SID-Wizard'. Even when I later change the corresponding instrument in
+/// DUET, the saved SWI is just a snapshot."*). The slot lives in the
+/// project; there is no file behind it to write back to, and this road
+/// used to be exactly that write-back. A bank instrument belongs to the
+/// .swm, so it falls through to the session's own save.
 fn swiSaveAction(
     allocator: std.mem.Allocator,
     sess: *Session,
@@ -9816,15 +9928,12 @@ fn swiSaveAction(
     dlg: *filedialog.FileDialog,
     cfg: *configm.Config,
 ) bool {
+    _ = allocator;
     const base = st.sidBase();
     if (st.ins_sel < base or st.ins_sel >= st.insCount()) return false;
     const i = st.ins_sel - base;
     if (i >= sess.swi_pool.insts.len) return false; // a W##: the .swm's job
-    if (sess.swi_pool.paths[i].len == 0) {
-        openSwiSaveDialog(sess, st, dlg, cfg, i);
-        return true;
-    }
-    writeSwiSlot(allocator, sess, st, i, sess.swi_pool.paths[i]);
+    openSwiSaveDialog(sess, st, dlg, cfg, i);
     return true;
 }
 
@@ -9855,7 +9964,15 @@ fn openSwiSaveDialog(
     dlg.openForSave(.swi, sessFileMode(sess), cfg, if (n > 0) stem[0..n] else "instrument", null);
 }
 
-/// Write one pool instrument to `path` and adopt it as the slot's file.
+/// Write one pool instrument out as a `.swi` file.
+///
+/// XVII — A ONE-DIRECTIONAL SNAPSHOT. Nothing is adopted: the slot does
+/// not move, the origin label does not change, and the project is not
+/// made dirty, because nothing about the project changed. What this
+/// writes is a copy for SID-Wizard to open, and it goes out of date the
+/// moment the slot is edited again — which is fine, and is why there is
+/// no re-sync verb (m64: *"This will cause side-effects on other
+/// tunes."*).
 fn writeSwiSlot(
     allocator: std.mem.Allocator,
     sess: *Session,
@@ -9868,25 +9985,9 @@ fn writeSwiSlot(
         st.setStatusImportant(std.fmt.bufPrint(&buf, "SWI SAVE FAILED: {}", .{err}) catch "SWI SAVE FAILED");
         return;
     };
-    const base = std.fs.path.basename(path);
-    if (!std.mem.eql(u8, sess.swi_pool.paths[i], path)) {
-        const np = allocator.dupe(u8, path) catch return;
-        const nn = allocator.dupe(u8, base) catch {
-            allocator.free(np);
-            return;
-        };
-        allocator.free(sess.swi_pool.paths[i]);
-        allocator.free(sess.swi_pool.names[i]);
-        sess.swi_pool.paths[i] = np;
-        sess.swi_pool.names[i] = nn;
-        // a project that lists this pool now names a different file
-        if (sess.proj_path != null) {
-            sess.dirty = true;
-            st.dirty = true;
-        }
-    }
-    sess.swi_pool.dirty[i] = false;
-    st.setStatus(std.fmt.bufPrint(&buf, "SAVED {s}", .{base}) catch "SAVED");
+    st.setStatus(std.fmt.bufPrint(&buf, "SAVED {s} - a copy; S{X:0>2} stays in the project", .{
+        std.fs.path.basename(path), i + 1,
+    }) catch "SAVED");
 }
 
 /// The save dialog picked a .swi target for the selected instrument.
@@ -11787,8 +11888,6 @@ fn collectRackDel(
             // the basename rides along for the pool-slot restore
             d.name = sess.swi_pool.insts[idx].nameTrim();
             d.file = sess.swi_pool.names[idx];
-            d.path = sess.swi_pool.paths[idx];
-            d.dirty = sess.swi_pool.dirty[idx];
             const bytes = std.mem.asBytes(&sess.swi_pool.insts[idx]);
             if (bytes.len > obj_buf.len) return null;
             @memcpy(obj_buf[0..bytes.len], bytes);
@@ -11987,7 +12086,7 @@ fn rackDelRevert(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, d
         .swi => {
             if (d.obj.len != @sizeOf(swinst.SwInstrument)) return;
             const inst = std.mem.bytesToValue(swinst.SwInstrument, d.obj[0..@sizeOf(swinst.SwInstrument)]);
-            poolSet(allocator, &sess.swi_pool, d.at, inst, d.file, d.path, d.dirty) catch return;
+            poolSet(allocator, &sess.swi_pool, d.at, inst, d.file) catch return;
             if (sess.module) |m| restoreCoordCells(m, d);
             st.selectSlot(st.sidBase() + d.at);
         },
@@ -12241,7 +12340,6 @@ fn rackDeleteVerb(
 fn syncRackMirrors(sess: *Session, st: *hud.State, rig: *swrig.SidRig, sid_ok: bool) void {
     st.sid_pool = sess.swi_pool.insts;
     st.sid_files = sess.swi_pool.names;
-    st.swi_dirty = sess.swi_pool.dirty;
     mixMirror(st, sess);
     st.mix_sid_mute = sess.sid_mute;
     st.mix_strip_mute = sess.strip_mute;
@@ -12972,16 +13070,32 @@ fn applyUndoRecord(
         // the SAME body the live verb used. The CALLER holds the graph
         // torn down (groupNeedsCycle) and refreshes the rack mirrors.
         .rack => {
-            if (rec.addr != .rack_del) return;
-            const bytes = switch (rec.before) {
-                .blob => |b| b,
+            // XVII — a DELETE has nothing on the far side, so both
+            // directions read `before` and the ADDRESS says which way to
+            // read it; an OVERWRITE has a slot state on each side, so
+            // the direction picks the side and both are a restore.
+            switch (rec.addr) {
+                .rack_del => {
+                    const bytes = switch (rec.before) {
+                        .blob => |b| b,
+                        else => return,
+                    };
+                    const d = undo.RackDel.unpack(bytes) orelse return;
+                    if (dir == .undo)
+                        rackDelRevert(allocator, sess, st, &d)
+                    else
+                        _ = rackDelApply(allocator, sess, st, &d);
+                },
+                .rack_set => {
+                    const bytes = switch (v) {
+                        .blob => |b| b,
+                        else => return,
+                    };
+                    const d = undo.RackDel.unpack(bytes) orelse return;
+                    rackDelRevert(allocator, sess, st, &d);
+                },
                 else => return,
-            };
-            const d = undo.RackDel.unpack(bytes) orelse return;
-            if (dir == .undo)
-                rackDelRevert(allocator, sess, st, &d)
-            else
-                _ = rackDelApply(allocator, sess, st, &d);
+            }
         },
         .it_pattern => |p| {
             const m = sess.module orelse return;
@@ -13894,6 +14008,7 @@ fn applyUndoGroup(
 fn groupNeedsCycle(recs: []const undo.Record) bool {
     for (recs) |r| {
         if (r.addr == .pat_len or r.addr == .rack_del) return true;
+        if (r.addr == .rack_set) return true; // XVII, rack_del's argument
         if (r.addr == .pat_clear) return true; // VIII.5, the same swap
         if (r.addr == .pat_block) return true; // XII, the same swap again
         if (r.addr == .smp_data) return true; // M40, the PCM pointer swap
@@ -15554,7 +15669,6 @@ fn syncStateContent(
     st.project = if (sess.proj) |*p| p else null;
     st.sid_pool = sess.swi_pool.insts;
     st.sid_files = sess.swi_pool.names;
-    st.swi_dirty = sess.swi_pool.dirty;
     // THE MIXER's mirrors (M17) — the meters ride the frame loop
     mixMirror(st, sess);
     st.mix_sid_mute = sess.sid_mute;
@@ -16789,7 +16903,9 @@ fn applyOpen(
                 }
             }
             if (failed == null) {
-                new_pool = loadSwiPool(allocator, p.swi, null) catch |err| blk: {
+                // XVII — the instruments came WITH the project; this
+                // reads no file and can fail only on memory
+                new_pool = poolFromBank(allocator, p.swi_bank) catch |err| blk: {
                     failed = err;
                     break :blk .{};
                 };
@@ -16879,26 +16995,24 @@ fn applyOpen(
                 sess.dirty = true; // creates are STICKY (the II.4 list)
                 break :append;
             }
-            const new_path = allocator.dupe(u8, path) catch {
-                allocator.free(new_swi_name.?);
-                break :append;
-            };
-            if (slotDest(sess, st, .pool)) |d| {
-                poolSet(allocator, &sess.swi_pool, d, new_swi.?, new_swi_name.?, new_path, false) catch {
-                    allocator.free(new_swi_name.?);
-                    allocator.free(new_path);
-                    break :append;
-                };
-                allocator.free(new_swi_name.?);
-                allocator.free(new_path);
-                imported_s = d;
-                break :append;
-            }
-            imported_s = poolAdd(&sess.swi_pool, allocator, new_swi.?, new_swi_name.?, new_path, false) catch {
-                allocator.free(new_swi_name.?);
-                allocator.free(new_path);
-                break :append;
-            };
+            // THE PER-SLOT LOAD names its own destination (VIII.3b);
+            // without one the newcomer takes the first blank slot.
+            defer allocator.free(new_swi_name.?);
+            const dest = slotDest(sess, st, .pool) orelse
+                sess.swi_pool.firstBlank() orelse break :append;
+            // XVII — AND IT IS UNDOABLE. Loading onto an occupied S##
+            // used to destroy what stood there with no record at all;
+            // the old slot is the `before` side now, and one ^Z brings
+            // the instrument back with its origin label.
+            const before = packPoolSlot(allocator, sess, dest);
+            defer if (before) |b| allocator.free(b);
+            poolSet(allocator, &sess.swi_pool, dest, new_swi.?, new_swi_name.?) catch break :append;
+            pushPoolSet(allocator, sess, st, dest, before);
+            // the instrument lives in the project now, so the project
+            // has changed (before XVII the `.zon` only gained a path,
+            // and only when the pool grew)
+            sess.dirty = true;
+            imported_s = dest;
         },
         .wav => {
             var pcm = new_wav.?;
@@ -17086,7 +17200,9 @@ fn saveProjectFiles(
     allocator: std.mem.Allocator,
     m: *const itf.Module,
     author: []const u8,
-    swi_paths: []const []const u8,
+    /// XVII — THE BANK, not a list of files. Built by `bankFromPool`
+    /// and owned by the caller.
+    swi_bank: []const project.SwiOut,
     r: sidrig.Rig,
     chan_hop: u8,
     pat_hop: u8,
@@ -17116,36 +17232,11 @@ fn saveProjectFiles(
     defer allocator.free(bytes);
     try std.fs.cwd().writeFile(.{ .sub_path = it_path, .data = bytes });
 
-    const zdir = std.fs.path.dirname(zon_path) orelse ".";
-    var zreal_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const zreal = std.fs.cwd().realpath(zdir, &zreal_buf) catch zdir;
-    const refs = try allocator.alloc([]const u8, swi_paths.len);
-    var nrefs: usize = 0;
-    defer {
-        for (refs[0..nrefs]) |ref| allocator.free(ref);
-        allocator.free(refs);
-    }
-    for (swi_paths) |p| {
-        if (p.len == 0) {
-            // A HOLE KEEPS ITS ADDRESS (VIII.3b). This used to `continue`
-            // — which closed the gap and renumbered every S## above it
-            // on the next load, the exact thing the block exists to
-            // prevent: clear S02 and `bell-glassy` came back as S02.
-            // An empty entry is a slot that exists and holds nothing,
-            // and `loadSwiPool` reads it back as one.
-            refs[nrefs] = try allocator.dupe(u8, "");
-            nrefs += 1;
-            continue;
-        }
-        var rbuf: [std.fs.max_path_bytes]u8 = undefined;
-        const abs = std.fs.cwd().realpath(p, &rbuf) catch p;
-        const dir_of = std.fs.path.dirname(abs) orelse ".";
-        refs[nrefs] = if (std.mem.eql(u8, dir_of, zreal))
-            try allocator.dupe(u8, std.fs.path.basename(abs))
-        else
-            try allocator.dupe(u8, abs);
-        nrefs += 1;
-    }
+    // (XVII: the realpath dance that used to stand here — deciding
+    // whether each `.swi` sat beside the `.zon` and could be written as
+    // a basename — is gone with the paths themselves. A hole keeps its
+    // address because the bank IS the address space, positionally.)
+    //
     // A hand-authored project explains itself in a leading `//` block —
     // every corpus demo does — and std.zon.stringify cannot emit
     // comments. --resave carried it across; F10 did not, so saving over
@@ -17158,7 +17249,7 @@ fn saveProjectFiles(
         .name = m.name,
         .author = author,
         .it = std.fs.path.basename(it_path),
-        .swi = refs[0..nrefs],
+        .swi_bank = swi_bank,
         .rig = r,
         // the width goes in the file only when the user moved it off
         // what the song itself would answer (IX.1)
@@ -17202,7 +17293,6 @@ fn saveSwmProject(
         .author = author,
         .it = null,
         .swm = ref,
-        .swi = &.{},
         .bounce = bounce,
     });
 }
@@ -17449,40 +17539,25 @@ fn applySave(
         st.setStatus("SAVE: path too long");
         return;
     };
-    // edited instruments go back to their own files first — the same
-    // rule a dirty .swm follows. Ones BORN here have no file yet and
-    // GET one now, beside the .zon under their own name — a saved
-    // project must reopen COMPLETE (the old receipt-only road lost
-    // m64's chord-test instrument, and the chord face with it: no
-    // S## on reopen means no face to show the table on).
-    var born: usize = 0;
-    var born_name: []const u8 = "";
-    var homeless: usize = 0;
-    // ONLY the slots that hold something (M27's third trap): with the
-    // pool preallocated, "no path yet" is the resting state of 30-odd
-    // EMPTY slots, and adopting each of them would spray blank `.swi`
-    // files beside every project ever saved.
-    const n_pool = sess.swi_pool.count();
-    for (sess.swi_pool.paths[0..n_pool], 0..) |p, i| {
-        if (sess.swi_pool.insts[i].isBlank()) continue;
-        if (p.len == 0) {
-            if (adoptSwiBesideZon(allocator, sess, st, i, zon_path)) {
-                born += 1;
-                born_name = sess.swi_pool.names[i];
-            } else homeless += 1;
-        } else if (sess.swi_pool.dirty[i]) {
-            writeSwiSlot(allocator, sess, st, i, p);
-        }
-    }
+    // XVII — THE WRITE-THROUGH IS GONE. What stood here wrote every
+    // DIRTY slot back to its own source path and gave every BORN one a
+    // fresh `.swi` beside the `.zon` — designed behaviour that, because
+    // the source path could be anywhere, edited files other songs read.
+    // A save now emits the project, and the instruments are IN it.
+    const bank = bankFromPool(allocator, &sess.swi_pool) catch {
+        st.setStatus("SAVE FAILED: out of memory building the instrument bank");
+        return;
+    };
+    defer freeSwiBank(allocator, bank);
     saveProjectFiles(
         allocator,
         m,
         st.author,
-        // the list is SPARSE (VIII.3b): a cleared slot writes `""` and
-        // reads back as an empty slot, so S## numbers survive the round
-        // trip. Collapsing the holes would renumber the pool under the
-        // song's own typed ins bytes — the block's whole subject.
-        sess.swi_pool.paths[0..n_pool],
+        // the bank is POSITIONAL (VIII.3b): a cleared slot writes `.{}`
+        // and reads back as an empty slot, so S## numbers survive the
+        // round trip. Collapsing the holes would renumber the pool under
+        // the song's own typed ins bytes — the block's whole subject.
+        bank,
         sess.rig,
         sess.chan_hop,
         sess.pat_hop,
@@ -17517,17 +17592,13 @@ fn applySave(
     st.module_path = sess.module_path;
     st.author = sess.author_buf[0..sess.author_len];
     st.dirty = false;
-    st.setStatus((if (homeless > 0)
-        std.fmt.bufPrint(&buf, "SAVED {s} + {s} - {d} instrument(s) could not write a .swi", .{
-            std.fs.path.basename(zon_path), std.fs.path.basename(it_path), homeless,
-        })
-    else if (born == 1)
-        std.fmt.bufPrint(&buf, "SAVED {s} + {s} + {s}", .{
-            std.fs.path.basename(zon_path), std.fs.path.basename(it_path), born_name,
-        })
-    else if (born > 1)
-        std.fmt.bufPrint(&buf, "SAVED {s} + {s} + {d} new .swi", .{
-            std.fs.path.basename(zon_path), std.fs.path.basename(it_path), born,
+    // XVII — the receipt names the two files a save writes, and the
+    // instrument count says where the SID instruments went: into the
+    // .zon, not beside it
+    const n_swi = sess.swi_pool.count();
+    st.setStatus((if (n_swi > 0)
+        std.fmt.bufPrint(&buf, "SAVED {s} + {s} ({d} SID instrument(s) inside the .zon)", .{
+            std.fs.path.basename(zon_path), std.fs.path.basename(it_path), n_swi,
         })
     else
         std.fmt.bufPrint(&buf, "SAVED {s} + {s}", .{
