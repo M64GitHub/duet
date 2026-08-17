@@ -759,6 +759,60 @@ test "gate off with gate-off pointers redirects tables, keeps gate (Q-2)" {
     try std.testing.expect(found);
 }
 
+// The vibrato rate nibble is a PERIOD, not a speed: SETVIBR loads
+// VIBFREQU = 2*rate and DOVIBRA counts it down, so a BIGGER rate is a
+// LONGER cycle — a SLOWER vibrato, the opposite of every other "rate" on
+// the header. m64 caught the SWI editor's hint line claiming the reverse;
+// this is the arithmetic that hint now reports, driven straight through
+// VIBSLIDE with no tables in the way.
+test "vibrato rate is a PERIOD: 2*rate frames a cycle, so LOWER is faster" {
+    var rate: u8 = 1;
+    while (rate <= 15) : (rate += 1) {
+        var v = SwVoice{};
+        v.slidevib = 0x10; // vibrato type 1 (normal/delayed)...
+        v.videl_cnt = 0xFF; // ...with the delay already served
+        v.setVibr(rate); // amplitude nibble 0: FREQMOD set by hand below
+        v.freqmod_lo = 0x10; // small enough that 15 frames cannot wrap
+        v.setFreq16(0x8000);
+
+        // which way the pitch went, frame by frame
+        var dir: [64]bool = undefined;
+        var prev = v.freq16();
+        for (&dir) |*d| {
+            v.vibSlide();
+            const now = v.freq16();
+            d.* = now > prev;
+            prev = now;
+        }
+        // skip the partial run the phase seed lands us in, then measure a
+        // WHOLE one: that is the half-period, and it is `rate` frames
+        var i: usize = 1;
+        while (i < dir.len and dir[i] == dir[0]) : (i += 1) {}
+        try std.testing.expect(i < dir.len); // it does turn around
+        var run: usize = 1;
+        while (i + run < dir.len and dir[i + run] == dir[i]) : (run += 1) {}
+        try std.testing.expectEqual(@as(usize, rate), run);
+    }
+
+    // ... and rate 0 is not "infinitely fast": VIBFREQU 0 never reloads
+    // the counter, so DOVIBRA takes the subtract branch every frame and
+    // the pitch only walks down. No swing at all.
+    var v = SwVoice{};
+    v.slidevib = 0x10;
+    v.videl_cnt = 0xFF;
+    v.setVibr(0x00);
+    v.freqmod_lo = 0x10;
+    v.setFreq16(0x8000);
+    var prev = v.freq16();
+    var frame: usize = 0;
+    while (frame < 256) : (frame += 1) {
+        v.vibSlide();
+        const now = v.freq16();
+        try std.testing.expect(now < prev);
+        prev = now;
+    }
+}
+
 test "pulse sweep row: N adds over N+1 frames, then col3 loads" {
     // synthetic instrument: set-row then a 3-tick sweep, empty filter table
     var body: [64]u8 = @splat(0);

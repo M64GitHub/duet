@@ -106,7 +106,7 @@ pub const SMALL_FX = [_]Entry{
     .{ .code = 0x60, .name = "RELEASE x", .desc = "x = release nibble", .family = true },
     .{ .code = 0x70, .name = "CHORD x", .desc = "x = chord 01-0F - needs the arp column's $7F call", .family = true },
     .{ .code = 0x80, .name = "VIB AMPLITUDE x", .desc = "x = vibrato amplitude", .family = true },
-    .{ .code = 0x90, .name = "VIB RATE x", .desc = "x = vibrato rate", .family = true },
+    .{ .code = 0x90, .name = "VIB RATE x", .desc = "x = vibrato rate - LOWER is faster, 2x frames/cycle", .family = true },
     .{ .code = 0xA0, .name = "MAIN VOLUME x", .desc = "x = $D418 volume, every voice", .family = true },
     .{ .code = 0xB0, .name = "FILTER BAND x", .desc = "x = band bits: 1 low / 2 band / 4 high", .family = true },
     .{ .code = 0xC0, .name = "CHORD SPEED x", .desc = "x = arp speed, instant step", .family = true },
@@ -658,6 +658,9 @@ test "the lists carry the researched vocabulary, aliases excluded" {
     try t.expectEqual(@as(usize, 26), BIG_FX.len);
     try t.expectEqual(@as(usize, 14), SMALL_FX.len);
     try t.expectEqual(@as(usize, 8), NOTE_FX.len);
+    // ... and every row has to FIT the SW popup's teaching line (width
+    // 58 - 6), the same bar INS_FX is held to
+    for (FX_LIST) |e| try t.expect(e.desc.len <= 52);
 }
 
 // VII.5: the ins column carries a NARROWER vocabulary than the fx one —

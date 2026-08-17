@@ -1099,7 +1099,14 @@ fn describeHeader(inst: *const Ins, idx: usize, buf: []u8) []const u8 {
         else
             "NORMAL hard restart: gate cleared, tables keep running",
         .vib_amp => fmt(buf, "vibrato amplitude {X:0>1} (0 = off)", .{v}),
-        .vib_rate => fmt(buf, "vibrato rate {X:0>1} - higher is faster", .{v}),
+        // SETVIBR loads VIBFREQU = 2*rate and DOVIBRA counts it DOWN, so
+        // the nibble is a PERIOD: bigger is a longer cycle, not a quicker
+        // one. Rate 0 never reloads the counter at all — every frame takes
+        // the subtract branch and the pitch just walks away downwards.
+        .vib_rate => if (v == 0)
+            "vibrato rate 0 - no cycle: the pitch just drifts down (1 is fastest)"
+        else
+            fmt(buf, "vibrato rate {X:0>1} - {d} frames per cycle, so LOWER is faster", .{ v, @as(u16, v) * 2 }),
         .vib_delay => if (inst.ctrl().vib_type == 0)
             fmt(buf, "amplitude increment ${X:0>2} - how fast the swing grows (vibrato type INCREASING)", .{v})
         else
@@ -1502,6 +1509,15 @@ test "describe(): the hint line reads the bytes back as sentences" {
     try t.expect(std.mem.indexOf(u8, describe(&inst, .{ .pane = .flt, .idx = 99, .col = 0 }, &buf), "ENTER") != null);
     // and the header explains itself too
     try t.expect(std.mem.indexOf(u8, describe(&inst, .{ .pane = .header, .idx = indexOf(.sr_s) }, &buf), "SUSTAIN") != null);
+    // the vibrato rate is a PERIOD (VIBFREQU = 2*rate), so the hint has to
+    // say LOWER is faster and name the cycle it counts — it said the
+    // opposite until m64 heard it against SID-Wizard
+    inst.data[C.OFF_VIB] = 0x86; // amplitude 8, rate 6
+    const vr = describe(&inst, .{ .pane = .header, .idx = indexOf(.vib_rate) }, &buf);
+    try t.expect(std.mem.indexOf(u8, vr, "12 frames per cycle") != null);
+    try t.expect(std.mem.indexOf(u8, vr, "LOWER is faster") != null);
+    inst.data[C.OFF_VIB] = 0x80; // rate 0 is no cycle at all, not the fastest
+    try t.expect(std.mem.indexOf(u8, describe(&inst, .{ .pane = .header, .idx = indexOf(.vib_rate) }, &buf), "drifts down") != null);
 }
 
 // The point of the whole session: an edit must be AUDIBLE. This runs
