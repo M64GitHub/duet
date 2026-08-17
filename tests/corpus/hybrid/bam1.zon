@@ -1,0 +1,20 @@
+// duetracker project (v2) — run it:  duet tests/corpus/hybrid/bam1.zon
+.{
+    .version = 2,
+    .name = "bam1",
+    .author = "m64",
+    .comment = "the ORDERLIST rung's fixture — one pattern, one order entry",
+    .it = "bam1.it",
+    .swi = .{
+        "../swi/bass-stchoir.swi",
+        "../swi/arp-major.swi",
+        "../swi/clap-snare.swi",
+        "../swi/kick-hardcor.swi",
+    },
+    .it_channels = 4,
+    .sids = .{.{ .model = "8580", .channels = .{
+        5,
+        6,
+        7,
+    } }},
+}

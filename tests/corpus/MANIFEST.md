@@ -660,6 +660,28 @@ shape). From s104:
   row math the render.zig unit pins carry. BATTERY § s104 holds the
   expected numbers per voice.
 
+From s112:
+
+- **bam1.it + .zon** — **THE ORDERLIST RUNG'S FIXTURE**, and the only
+  reason it is in the corpus at all. Its shape is the whole point:
+  **one pattern (00) and one order entry**, which is the state every
+  `docs/BATTERY.md` § orderlist row measures against — `n` vs `N` are
+  not synonyms and each says which it was, `+` at the end of the song
+  ARMS before it grows (intent, not safety), a HELD `+` must not grow
+  a song once a frame, and the "unused" counter has to follow all of
+  it. A real tune cannot test any of that, because none of them is
+  the last pattern. Otherwise an ordinary M7-shaped hybrid: 4 IT
+  channels, one 8580 on channels 5-7, four `.swi` off `../swi/`.
+  **Provenance:** one of m64's own hand saves, and it lived in
+  `tests/save-files/` from s34 until that folder was cleared in s112 —
+  at which point it turned out `BATTERY` had been naming it eight
+  times, so it was restored and moved here, where a file the battery
+  depends on belongs. Its absolute `.swi` paths (the wart s56's rename
+  left standing on purpose) became `../swi/` relative on the way in,
+  matching `hybrid-demo.zon`. Still `.version = 2`, deliberately — it
+  is the oldest project form in the tree and exercises the load path
+  for it.
+
 ### The s104 re-bless (one pin moved, ruled by m64's own report)
 
 `acid-demo2`'s golden render + trace were re-frozen in s104: XIV.f's
