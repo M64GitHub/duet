@@ -159,11 +159,19 @@ const Raw = struct {
     /// disk — the reference model block XVII exists to end, because a
     /// save wrote through into every folder it pointed at.
     ///
-    /// It stays DECLARED after the read road goes (XVII.A4) for one
-    /// reason: `ignore_unknown_fields` is on below, so DELETING it would
-    /// not raise anything — a v10 project would load cleanly, silently,
-    /// with its entire instrument bank dropped. Recognising it is what
-    /// makes the refusal possible at all.
+    /// THE READ ROAD IS GONE (XVII.A4); this field is DECLARED so that
+    /// it can be REFUSED, and for no other reason. `ignore_unknown_
+    /// fields` is on below, so deleting it would not raise anything: a
+    /// v10 project would load cleanly, silently, with its entire
+    /// instrument bank dropped — the exact failure `docs/GOTCHAS.md`
+    /// records as *"a stale exe LOADS the new file cleanly and plays it
+    /// wrong, instead of refusing"*. It is the mirror of the too-new
+    /// version gate, pointing backwards.
+    ///
+    /// Nothing here resolves a path or opens a file any more, which
+    /// makes `load()` the last road that ever touched a file somewhere
+    /// else on disk — now closed. *A project is self-contained* stops
+    /// being a convention and becomes an invariant.
     swi: []const []const u8 = &.{},
     /// v2: the chip inventory + how many PCM columns are live.
     sids: []const RawChip = &.{},
@@ -920,6 +928,11 @@ pub const Error = error{
     /// that is not a `.swi`. The bank is the instruments themselves now,
     /// so this refuses instead of emptying the slot (`buildSwiBank`).
     ProjectBadSwiBank,
+    /// XVII.A4 — a v10-or-older project whose `.swi` LINKS instruments
+    /// rather than holding them. Refused rather than absorbed, and
+    /// refused rather than ignored: ignoring it would open the project
+    /// silently missing every SID instrument it names.
+    ProjectLegacySwiPaths,
     ProjectNothingReferenced,
     ProjectVersionTooNew,
     OutOfMemory,
@@ -1116,8 +1129,22 @@ pub fn load(gpa: std.mem.Allocator, path: []const u8) Error!Project {
         noteSet("written by a newer DUET (file v{d}, this build reads v{d})", .{ raw.version, VERSION });
         return error.ProjectVersionTooNew;
     }
-    // the SID side stays EITHER/OR whichever form the bank is in
-    const has_bank = raw.swi_bank.len > 0 or raw.swi.len > 0;
+    // XVII.A4 — THE LEGACY PATH FORM, ANSWERED. Before the grammar's
+    // own complaints, because "your instruments are not in this file"
+    // is the reason, and any other message would send someone hunting
+    // for a typo. It keys on the list being NON-EMPTY, never on the
+    // version: plenty of old projects wrote `.swi = .{}`, which links
+    // to nothing and must keep loading untouched.
+    if (raw.swi.len > 0) {
+        // ... and the sentence names the road back, because after this
+        // commit there is no converter left: open the `.it` and load
+        // the instruments into the S## slots the old file listed, in
+        // its order, then save once.
+        noteSet("pre-v11: links {d} .swi file(s) instead of holding them - open the .it and load them into S##", .{raw.swi.len});
+        return error.ProjectLegacySwiPaths;
+    }
+    // the SID side stays EITHER/OR
+    const has_bank = raw.swi_bank.len > 0;
     if (raw.swm != null and has_bank) return error.ProjectBothSwmAndSwi;
     if (raw.it == null and raw.swm == null and !has_bank)
         return error.ProjectNothingReferenced;
@@ -1235,11 +1262,7 @@ pub fn load(gpa: std.mem.Allocator, path: []const u8) Error!Project {
         p.raw_swm = try a.dupe(u8, f);
     }
     if (raw.sid_model) |m| p.sid_model = try a.dupe(u8, m);
-    if (raw.swi_bank.len > 0) {
-        p.swi_bank = try buildSwiBank(&raw, a);
-    } else if (raw.swi.len > 0) {
-        p.swi_bank = try absorbSwiPaths(&raw, a, dir);
-    }
+    if (raw.swi_bank.len > 0) p.swi_bank = try buildSwiBank(&raw, a);
     return p;
 }
 
@@ -1281,39 +1304,6 @@ fn buildSwiBank(raw: *const Raw, a: std.mem.Allocator) Error![]const SwiSlot {
                 return error.ProjectBadSwiBank;
             },
             .from = try a.dupe(u8, std.fs.path.basename(slot.from)),
-        };
-    }
-    return bank;
-}
-
-/// THE v10 READ ROAD (deleted in XVII.A4, and it is deliberately the
-/// only thing left in DUET that reads a file some other folder owns):
-/// the legacy `.swi = .{ paths }` list is ABSORBED — read once, into
-/// the bank, and never written back. From here on the project holds the
-/// instrument, and the path it came from survives only as a label.
-///
-/// A file that will not read leaves a HOLE here rather than refusing,
-/// which is what this form has always done (`loadSwiFile`'s rule, and
-/// under the slot law a hole keeps its number). It is safe in exactly
-/// this direction: the `.swi` is still on disk, unchanged, for the user
-/// to point at again — which is the thing that stops being true the
-/// moment the bank is inside the container.
-fn absorbSwiPaths(raw: *const Raw, a: std.mem.Allocator, dir: []const u8) Error![]const SwiSlot {
-    const bank = try a.alloc(SwiSlot, SWI_SLOTS);
-    for (bank) |*s| s.* = .{ .inst = swinst.blankInstrument() };
-    for (raw.swi, 0..) |rel, i| {
-        if (i >= SWI_SLOTS or rel.len == 0) continue; // "" IS a hole
-        const full = try resolve(a, dir, rel);
-        const bytes = std.fs.cwd().readFileAlloc(a, full, 4096) catch |err| {
-            std.debug.print("swi: cannot read {s}: {} (slot left empty)\n", .{ full, err });
-            continue;
-        };
-        bank[i] = .{
-            .inst = swinst.parseSwiFile(bytes) catch |err| {
-                std.debug.print("swi: cannot parse {s}: {} (slot left empty)\n", .{ full, err });
-                continue;
-            },
-            .from = try a.dupe(u8, std.fs.path.basename(rel)),
         };
     }
     return bank;
@@ -2883,9 +2873,9 @@ test "XVII: an empty bank writes NO .swi_bank, a used one writes all 36" {
     try std.testing.expect(std.mem.startsWith(u8, p.swi_bank[SWI_SLOTS - 1].inst.nameTrim(), "AGOGO"));
 }
 
-test "XVII: the v10 path form is ABSORBED — bodies in, paths gone" {
+test "XVII: a migrated corpus project holds its instruments, labels and all" {
     const gpa = std.testing.allocator;
-    // a real v2 corpus project: four `../swi/*.swi` references
+    // bam1 spelled four `../swi/*.swi` references until XVII.A4a
     var p = try load(gpa, "tests/corpus/hybrid/bam1.zon");
     defer p.deinit();
     try std.testing.expectEqual(SWI_SLOTS, p.swi_bank.len);
@@ -2894,9 +2884,64 @@ test "XVII: the v10 path form is ABSORBED — bodies in, paths gone" {
     try std.testing.expectEqualStrings("kick-hardcor.swi", p.swi_bank[3].from);
     try std.testing.expect(!p.swi_bank[3].inst.isBlank());
     try std.testing.expect(p.swi_bank[4].inst.isBlank());
-    // the label is a BASENAME even though the file said "../swi/x.swi":
-    // what is absorbed cannot be resolved, and so cannot be written to
+    // the label is a BASENAME even though the file used to say
+    // "../swi/x.swi": what is held cannot be resolved, and so cannot be
+    // written to. The bug is unrepresentable, not merely forbidden.
     for (p.swi_bank) |s| try std.testing.expect(std.mem.indexOf(u8, s.from, "/") == null);
+}
+
+test "XVII.A4: the legacy path form is REFUSED, and it says why" {
+    const gpa = std.testing.allocator;
+    // THE POINT OF KEEPING THE FIELD DECLARED. `ignore_unknown_fields`
+    // is on, so deleting `.swi` from Raw would make this file load
+    // CLEANLY with its whole instrument bank gone and nothing said.
+    try std.testing.expectError(error.ProjectLegacySwiPaths, parseInline(gpa,
+        \\.{ .version = 10, .it = "a.it", .swi = .{ "bass.swi", "lead.swi" } }
+    ));
+    try std.testing.expect(std.mem.indexOf(u8, loadNote(), "links 2 .swi file") != null);
+    // the sentence fits the status line WHOLE — a truncated reason is
+    // how you get someone hunting for a typo (the note buffer is 96)
+    try std.testing.expect(loadNote().len < 96);
+    try std.testing.expect(std.mem.indexOf(u8, loadNote(), "pre-v11") != null);
+
+    // it keys on the list being NON-EMPTY, never on the version: plenty
+    // of old projects wrote `.swi = .{}`, which links to nothing
+    {
+        var p = try parseInline(gpa,
+            \\.{ .version = 2, .it = "a.it", .swi = .{} }
+        );
+        defer p.deinit();
+        try std.testing.expectEqual(@as(usize, 0), p.swi_bank.len);
+    }
+    // ... which is exactly the four corpus files A4a left alone
+    for ([_][]const u8{
+        "tests/corpus/coplay/co-demo.zon",
+        "tests/corpus/dusk/acid-demo.zon",
+        "tests/corpus/dusk/acid-demo2.zon",
+        "tests/corpus/swm/congabeat.zon",
+    }) |f| {
+        var p = try load(gpa, f);
+        p.deinit();
+    }
+}
+
+test "XVII.A4: load() opens NO file but the .zon itself" {
+    const gpa = std.testing.allocator;
+    // THE INVARIANT, checked the only way a unit test can: a project
+    // whose siblings do not exist still loads completely. Before XVII
+    // the `.swi` list was read here, so this file could only ever load
+    // with holes in it — the last road that touched a file somewhere
+    // else on disk, now closed.
+    var p = try parseInline(gpa,
+        \\.{ .version = 11, .name = "orphan", .it = "nowhere.it",
+        \\   .swi_bank = .{ .{ .from = "gone.swi", .data = "a1041a0f000088000001010020270000000941fb00410000410400410700fe1000ff8d000020d000ff275049414e4f415232" } } }
+    );
+    defer p.deinit();
+    try std.testing.expectEqualStrings("PIANOAR2", p.swi_bank[0].inst.nameTrim()[0..8]);
+    try std.testing.expectEqualStrings("gone.swi", p.swi_bank[0].from);
+    // the `.it` is still a PATH — a document stays a file — but load()
+    // does not open it either; the caller does, and reports its own
+    try std.testing.expect(p.it != null);
 }
 
 // XVII — THE MIGRATION'S OWN PROOF, and it keeps earning its keep long
@@ -3018,10 +3063,6 @@ test "project: swm form; both-sources and orphan channels are rejected" {
     try std.testing.expect(p.swm != null);
     try std.testing.expectEqual(@as(usize, 0), p.swi_bank.len);
 
-    // EITHER/OR holds in both spellings of the bank
-    try std.testing.expectError(error.ProjectBothSwmAndSwi, parseInline(gpa,
-        \\.{ .it = "a.it", .swm = "b.swm", .swi = .{ "c.swi" } }
-    ));
     try std.testing.expectError(error.ProjectBothSwmAndSwi, parseInline(gpa,
         \\.{ .it = "a.it", .swm = "b.swm", .swi_bank = .{ .{ .data = "00" } } }
     ));
@@ -3039,7 +3080,7 @@ test "project: swm form; both-sources and orphan channels are rejected" {
         \\.{ .swm = "b.swm", .sid_channels = .{ 4 } }
     ));
     try std.testing.expectError(error.ProjectBadChannels, parseInline(gpa,
-        \\.{ .it = "a.it", .swi = .{ "c.swi" }, .sid_channels = .{ 4, 4 } }
+        \\.{ .it = "a.it", .swi_bank = .{ .{ .data = "00" } }, .sid_channels = .{ 4, 4 } }
     ));
     try std.testing.expectError(error.ProjectNothingReferenced, parseInline(gpa,
         \\.{ .name = "empty" }
@@ -3306,7 +3347,7 @@ test "project: reserved-columns save (no swi yet) loads back" {
 test "project: a v1 file migrates into chip 0, binding and all" {
     const gpa = std.testing.allocator;
     const src =
-        \\.{ .version = 1, .name = "old", .it = "a.it", .swi = .{"b.swi"},
+        \\.{ .version = 1, .name = "old", .it = "a.it",
         \\   .sid_channels = .{ 5, 6, 7 }, .sid_model = "6581" }
     ;
     var tmp = std.testing.tmpDir(.{});
