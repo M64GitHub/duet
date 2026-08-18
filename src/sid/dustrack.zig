@@ -37,7 +37,7 @@ const dust = @import("dust.zig");
 const engine = @import("engine.zig");
 const sidrig = @import("rig.zig");
 const dsp = @import("../audio/dsp.zig");
-const tapm = @import("../audio/tap.zig"); // XVIII THE SCOPE: the probe // THE ROOM — the strips' knobs
+const tapm = @import("../audio/tap.zig"); // XVIII THE SCOPE: the probe
 
 pub const MAX = sidrig.MAX_DUST;
 

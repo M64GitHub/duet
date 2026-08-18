@@ -23127,6 +23127,7 @@ fn runSession(
                 };
                 if (want.kind == .none) audio.tap.disarmProbe();
                 oscstate.seen = 0;
+                oscstate.primed = false; // a new source sizes itself
                 osc_live = true;
             }
             // XVIII.d THE MOD STRIP: the two synth families publish

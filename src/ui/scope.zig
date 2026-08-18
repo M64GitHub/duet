@@ -106,10 +106,37 @@ pub fn meanOf(mono: []const f32) f32 {
 /// THE VOLTS. Fill ~85% of the half-height at the window's peak, and
 /// approach it slowly so a decaying note does not pump. `cur` in, new
 /// value out (vizview's own constants, moved here unchanged).
-pub fn autoGain(cur: f32, peak: f32, half: f32) f32 {
-    const target = std.math.clamp(half * 0.85 / @max(peak, 0.03), 4.0, half * 24.0);
-    return cur + (target - cur) * 0.06;
+///
+/// `ceil_mul` is how far the climb may go, in half-heights per unit
+/// amplitude, and the two mounts want different answers. The
+/// VISUALIZER watches a master mix that is rarely quiet and has no
+/// silence floor, so 24x is right: past that it would be drawing
+/// dither. THE PANEL watches ONE source in a band a few rows tall,
+/// where a real note at -35 dBFS is a 3-pixel wiggle at 24x — and it
+/// HAS a floor, so it may climb until the floor itself would fill the
+/// box (`0.85 / oscview.SILENCE`), and anything below that is
+/// declared silence rather than amplified.
+pub fn autoGain(cur: f32, peak: f32, half: f32, ceil_mul: f32) f32 {
+    // the divisor's guard is only against 0 — the CEILING is what
+    // stops a quiet window from blowing up, and it used to be spelled
+    // twice (a `@max(peak, 0.03)` under a `half * 24` clamp, where the
+    // clamp already dominated everything the max could produce). Said
+    // once, the panel can raise the ceiling without inheriting a knee
+    // that was the visualizer's ceiling in disguise.
+    return cur + (gainTarget(peak, half, ceil_mul) - cur) * 0.06;
 }
+
+/// Where `autoGain` is walking to. Exposed because a mount that has
+/// just been SHOWN should start there rather than crawl to it: the
+/// panel opens on a note that may only last a moment, and a scope
+/// that spends a second growing into its box has missed it.
+pub fn gainTarget(peak: f32, half: f32, ceil_mul: f32) f32 {
+    return std.math.clamp(half * 0.85 / @max(peak, 1e-6), 4.0, half * ceil_mul);
+}
+
+/// The visualizer's own ceiling, and the constant this function was
+/// born with.
+pub const GAIN_CEIL_MIX: f32 = 24.0;
 
 /// One drawn column of the beam: the sample range that falls in it,
 /// reduced to the two values a vertical stroke needs. A column that
@@ -239,10 +266,23 @@ test "column: a wide column keeps the peaks a nearest-sample walk would drop" {
 
 test "autoGain: converges toward filling the half-height, and is bounded" {
     var g: f32 = 24;
-    for (0..200) |_| g = autoGain(g, 0.5, 20);
+    for (0..200) |_| g = autoGain(g, 0.5, 20, GAIN_CEIL_MIX);
     try t.expectApproxEqAbs(@as(f32, 20.0 * 0.85 / 0.5), g, 0.1);
     // silence does not divide by zero, it hits the 0.03 floor
     var q: f32 = 24;
-    for (0..400) |_| q = autoGain(q, 0, 20);
-    try t.expectApproxEqAbs(@as(f32, 20.0 * 24.0), q, 1.0);
+    for (0..400) |_| q = autoGain(q, 0, 20, GAIN_CEIL_MIX);
+    try t.expectApproxEqAbs(@as(f32, 20.0 * GAIN_CEIL_MIX), q, 1.0);
+    // ... and a quiet source in a SHORT box needs the taller ceiling:
+    // a real -35 dBFS note is a 3-pixel wiggle at 24x
+    var p: f32 = 24;
+    for (0..600) |_| p = autoGain(p, 0.018, 6, 1400);
+    try t.expectApproxEqAbs(@as(f32, 6.0 * 0.85 / 0.018), p, 1.0);
+    try t.expect(p * 0.018 > 4.0); // ... and it really fills the box
+}
+
+test "gainTarget: the snap value is what autoGain converges to" {
+    const tgt = gainTarget(0.018, 6, 1400);
+    var g: f32 = 24;
+    for (0..600) |_| g = autoGain(g, 0.018, 6, 1400);
+    try t.expectApproxEqAbs(tgt, g, 0.5);
 }

@@ -50,6 +50,12 @@ const INS_LIST_W: usize = 22;
 /// 48 kHz (docs/GOTCHAS.md — never measure a wav assuming 44100).
 const RATE: u32 = 48000;
 
+/// THE FLOOR: below this a window is residue, not signal (-64 dBFS).
+/// The auto-gain has 24x of climb in it for quiet material, which is
+/// what makes a scope readable — and what turns a dead note's last
+/// bit into a full-height smear if nothing says stop.
+pub const SILENCE: f32 = 0.0006;
+
 /// WHERE THE BAND SITS. Null = this screen has no room for it (the
 /// caller says so on the status line rather than drawing a sliver).
 pub fn band(st: *const hud.State, cw: usize, ch: usize) ?Box {
@@ -273,13 +279,36 @@ pub const OscState = struct {
     /// where the probe was armed: everything older belongs to whatever
     /// source was armed before this one
     floor: u64 = 0,
+    /// has this source been SEEN yet? The first window it makes sets
+    /// the gain outright — the panel opens on a note that may only
+    /// last a moment, and a scope that spends a second growing into
+    /// its box has missed it. Cleared when the probe is re-pointed.
+    primed: bool = false,
 
     /// UI thread, once a frame while the panel is up. `wpos` is the
     /// probe ring's write head, read by the host at the same moment it
     /// copied the window.
     pub fn update(self: *OscState, st: *hud.State, cw: usize, ch: usize, wpos: u64) void {
-        st.osc_still = wpos == self.seen;
+        const moved = wpos != self.seen;
         self.seen = wpos;
+        var pk: f32 = 0;
+        if (moved) {
+            for (0..scope.WIN) |i| {
+                const l = self.smp[i * 2];
+                const r = self.smp[i * 2 + 1];
+                self.mono[i] = (l + r) * 0.5;
+                pk = @max(pk, @max(@abs(l), @abs(r)));
+            }
+        }
+        // NOTHING TO LOOK AT has two causes and one picture. The source
+        // did not render at all (a stopped transport, an unarmed slot,
+        // no device) — or it rendered something below THE FLOOR, which
+        // is not sound but numerical residue. Both are the flat line:
+        // the auto-gain climbs while a window is quiet, so without the
+        // floor a dead note's last bit gets blown up to full height and
+        // drawn as a smear that looks exactly like signal. m64 would
+        // have seen a fat bar and believed it.
+        st.osc_still = !moved or pk < SILENCE;
         if (st.osc_still) {
             // let the trace fall away rather than hold a stale shape
             for (&self.mono) |*v| v.* *= 0.5;
@@ -287,13 +316,6 @@ pub const OscState = struct {
             st.osc_peak = 0;
             st.osc_cycles = 0;
             return;
-        }
-        var pk: f32 = 0;
-        for (0..scope.WIN) |i| {
-            const l = self.smp[i * 2];
-            const r = self.smp[i * 2 + 1];
-            self.mono[i] = (l + r) * 0.5;
-            pk = @max(pk, @max(@abs(l), @abs(r)));
         }
         self.peak = pk;
         st.osc_peak = pk;
@@ -306,7 +328,15 @@ pub const OscState = struct {
         // one text cell is one pixel across (the frame is cols x rows*2)
         const cols = beam.w;
         const half: f32 = @floatFromInt(@max(beam.h, 1));
-        self.gain = scope.autoGain(self.gain, pk, half);
+        // the panel's ceiling is its own silence floor's gain: it may
+        // climb until the quietest thing it will DRAW fills the box
+        const ceil = 0.85 / SILENCE;
+        if (self.primed) {
+            self.gain = scope.autoGain(self.gain, pk, half, ceil);
+        } else {
+            self.gain = scope.gainTarget(pk, half, ceil);
+            self.primed = true;
+        }
         // THE PERIOD LOCK: the note picks the window, a real crossing
         // picks the phase — so a patch that detunes away from the
         // written note drifts honestly instead of being nailed down.

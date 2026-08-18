@@ -586,7 +586,7 @@ fn drawScope(f: *movy.Frame, vs: *VizState) void {
     // scope engine now (src/ui/scope.zig): the master mix has no note
     // to lock to, so it free-runs and triggers on a rising crossing,
     // which is what this page always did.
-    vs.scope_gain = scope.autoGain(vs.scope_gain, vs.win_peak, @floatFromInt(half));
+    vs.scope_gain = scope.autoGain(vs.scope_gain, vs.win_peak, @floatFromInt(half), scope.GAIN_CEIL_MIX);
     const cols: usize = @intCast(@max(fw - 8, 8));
     const sweep = scope.timebase(null, cols, WIN);
     const start = scope.triggerStart(vs.mono[0..WIN], sweep, 0, 512);
