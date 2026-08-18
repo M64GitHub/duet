@@ -29,8 +29,11 @@ af1..af12 / sf1..sf12 (ctrl/alt/shift + an F-key: ^F4 loads an
 instrument, ALT+F1-F8 mute channels 1-8, SHIFT+F10 exports), ^x for
 a ctrl chord (^w ^s ^o ^n ^r ^f), alt+x / alt+shift+x for the block
 verbs (alt+b marks, alt+d ladders, alt+c copies), and bksp/sbksp/del/ins
-for the row verbs. Anything else is sent literally, so "abc" types three
-characters.
+for the row verbs. `rep<key>` is any key HELD (`rep+`, `repdown`,
+`repsup` — kitty event type 2, the only way to test auto-repeat
+headlessly). Anything else is sent literally, so "abc" types three
+characters — which is how a filename reaches the file dialog, and is
+announced on stderr so a mistyped key name cannot pass for intent.
 """
 import os
 import pty
@@ -81,10 +84,6 @@ KEYS = {
     # A legacy terminal has no encoding for these, which is exactly why
     # they are kitty-only in the tracker too.
     "c-": E + "[45;5u", "c=": E + "[61;5u",
-    # a HELD key: kitty reports repeats as event type 2. The only way to
-    # test auto-repeat headlessly — a legacy terminal just sends the key
-    # again, which is a different code path.
-    "rep=": E + "[61;1:2u", "rep-": E + "[45;1:2u",
     "f1": E + "OP", "f2": E + "OQ", "f3": E + "OR", "f4": E + "OS",
     "f5": E + "[15~", "f6": E + "[17~", "f7": E + "[18~", "f8": E + "[19~",
     "f9": E + "[20~", "f10": E + "[21~", "f11": E + "[23~", "f12": E + "[24~",
@@ -103,12 +102,55 @@ for _p, _m in _FMOD.items():
     for _n, _t in _FTAIL.items():
         KEYS[f"{_p}f{_n}"] = E + "[" + _t.format(_m)
 
+def repeatform(seq):
+    """The REPEAT spelling of a kitty key sequence: `mods:event` with
+    event 2, which is what movy's parseKittyKey reads (input.zig). All
+    three shapes take it -- CSI code;mods:2 u, CSI 1;mods:2 {ABCDHF},
+    CSI num;mods:2 ~ -- so an arrow can be HELD headlessly, not just
+    the two punctuation keys this used to hardcode. Returns None for a
+    sequence with no CSI parameter field to put an event type in (the
+    SS3 F1-F4 forms, and the bare control bytes)."""
+    if not seq.startswith(E + "["):
+        return None
+    body, final = seq[2:-1], seq[-1]
+    if final not in "uABCDHF~" or not all(c.isdigit() or c in ";:" for c in body):
+        return None
+    fields = body.split(";") if body else []
+    if final in "ABCDHF":                 # arrows/home/end: CSI 1;mods F
+        fields = fields or ["1"]
+    elif not fields:                      # nothing to hang an event off
+        return None
+    while len(fields) < 2:
+        fields.append("1")
+    fields[1] = fields[1].split(":")[0] + ":2"
+    return E + "[" + ";".join(fields) + final
+
 def keybytes(k):
     """A key name, a ^letter ctrl chord, an alt+x chord, or literal text."""
     if k in KEYS:
         return KEYS[k].encode()
     if len(k) == 2 and k[0] == "^" and k[1].isalpha():
         return bytes([ord(k[1].lower()) - 96])  # ^W -> 0x17, the legacy C0
+    # A HELD KEY, for ANY key (s114): kitty reports repeats as event
+    # type 2, and a legacy terminal just sends the key again, which is
+    # a different code path in the tracker (main.zig's cursor_repeat /
+    # nudge_repeat / browse_repeat). `rep=` and `rep-` used to be two
+    # hardcoded table entries, so `rep+` -- the spelling the auto-repeat
+    # shelf was written in -- fell through to the literal branch below
+    # and typed r, e, p, '+': three piano notes and a browse, which grew
+    # the song and read as a tracker bug for two sessions (s114 found
+    # it). The base must be PUNCTUATION or a key NAME, never a letter,
+    # so a filename beginning "rep" still types itself.
+    if k.startswith("rep") and len(k) > 3:
+        base = k[3:]
+        if len(base) == 1 and not base.isalnum():
+            return f"{E}[{ord(base)};1:2u".encode()
+        if base in KEYS:
+            rep = repeatform(KEYS[base])
+            if rep is None:
+                raise SystemExit(f"ptydrive: '{base}' has no repeat form "
+                                 f"(no CSI parameter field to carry one)")
+            return rep.encode()
     # THE ALT LETTERS (XII), spelled as the keymap spells them. mods
     # 3 = 1 + alt, 4 = 1 + shift + alt; the codepoint is the BASE
     # character, which is what the protocol reports while it is on.
@@ -116,6 +158,13 @@ def keybytes(k):
         return f"{E}[{ord(k[10].lower())};4u".encode()
     if k.startswith("alt+") and len(k) == 5:
         return f"{E}[{ord(k[4].lower())};3u".encode()
+    # ... and everything else TYPES ITSELF, which is a feature (filenames
+    # go into the file dialog this way) and was also the trap: a typo in
+    # a key name is silently indistinguishable from intent. Say so, so
+    # the next one is caught by reading the run instead of the tracker.
+    if len(k) > 1:
+        print(f"ptydrive: '{k}' is not a key name - typing {len(k)} characters",
+              file=sys.stderr)
     return k.encode()
 
 

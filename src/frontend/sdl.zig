@@ -823,11 +823,31 @@ pub const GuiFrontend = struct {
             .{ "zin", PushSpec{ .key = '=', .mod = c.SDL_KMOD_LCTRL | c.SDL_KMOD_LSHIFT } },
             .{ "zout", PushSpec{ .key = '-', .mod = c.SDL_KMOD_LCTRL | c.SDL_KMOD_LSHIFT } },
             .{ "zdef", PushSpec{ .key = '0', .mod = c.SDL_KMOD_LCTRL | c.SDL_KMOD_LSHIFT } },
-            .{ "rep-", PushSpec{ .key = '-', .repeat = true } },
-            .{ "rep=", PushSpec{ .key = '=', .repeat = true } },
         };
         inline for (named) |entry| {
             if (std.mem.eql(u8, tok, entry[0])) return entry[1];
+        }
+        // A HELD KEY, for ANY key (s114): `rep<key>`, the same
+        // generalization ptydrive got in the same sitting, so one key
+        // script still reads the same in both harnesses. It was two
+        // hardcoded entries — `rep-` and `rep=` — which is why `rep+`
+        // fell through to the literal branch at the bottom and TYPED
+        // r, e, p, '+' instead: three piano notes that grew the song,
+        // and a phantom "auto-repeat grows the song" defect that sat on
+        // the backlog for two sessions. The base must be PUNCTUATION or
+        // a token NAME, never a letter, so a literal beginning "rep"
+        // still types itself.
+        if (tok.len > 3 and std.mem.startsWith(u8, tok, "rep")) {
+            const base = tok[3..];
+            if (base.len == 1 and !std.ascii.isAlphanumeric(base[0]))
+                return .{ .key = base[0], .repeat = true };
+            inline for (named) |entry| {
+                if (std.mem.eql(u8, base, entry[0])) {
+                    var spec = entry[1];
+                    spec.repeat = true;
+                    return spec;
+                }
+            }
         }
         if (tok.len == 2 and tok[0] == '^') // ^x = ctrl chord
             return .{ .key = std.ascii.toLower(tok[1]), .mod = c.SDL_KMOD_LCTRL };
@@ -860,8 +880,15 @@ pub const GuiFrontend = struct {
                 };
             } else |_| {}
         }
-        // literal: type it out, one char per frame
+        // literal: type it out, one char per frame. A FEATURE (this is
+        // how a filename reaches the file dialog) and also the trap —
+        // a mistyped key name is silently indistinguishable from intent
+        // — so say it out loud, the way ptydrive does.
         if (tok.len > 1) {
+            std.debug.print(
+                "gui: '{s}' is not a key name - typing {d} characters\n",
+                .{ tok, tok.len },
+            );
             self.lit_rest = tok[1..];
             return charPush(tok[0]);
         }
