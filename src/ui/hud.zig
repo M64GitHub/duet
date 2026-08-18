@@ -472,16 +472,12 @@ pub const State = struct {
     /// confirm (IV.3, the three-NEW row).
     confirm_new_wid: u8 = 0,
     confirm_quit_until: u64 = 0,
-    /// '+' past the LAST pattern: make another one. Not a safety gate
-    /// like the other three — nothing is at risk — but an INTENT gate:
-    /// '+' is a navigation key, and a navigation key must not grow the
-    /// song as a side effect of walking off the end of it.
-    confirm_pat_until: u64 = 0,
     /// The cockpit's 1:1 SEED OFFER (I.2d): armed when the SOUNDS
     /// switch lands on INSTRUMENTS with zero I## and samples to seed
-    /// from; ENTER inside the window makes one I## per P##. An intent
-    /// gate like confirm_pat: the offer must never create data off the
-    /// press that merely flipped the mode.
+    /// from; ENTER inside the window makes one I## per P##. An INTENT
+    /// gate rather than a safety one — nothing is at risk; the offer
+    /// must simply never create data off the press that merely flipped
+    /// the mode.
     confirm_seed_until: u64 = 0,
     /// THE ENVELOPE DOT (I.2e): the selected I##'s LIVE envelope
     /// positions (0 vol, 1 pan, 2 pitch), mirrored each frame from the

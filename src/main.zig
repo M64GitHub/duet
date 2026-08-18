@@ -6043,6 +6043,10 @@ fn blockCommit(sess: *Session, st: *hud.State, buf: *BlockBuf, op: undo.BlockOp)
     );
     sess.undo.closeRun();
     st.dirty = true;
+    // ... and the header's count with it (s114): a paste into an empty
+    // slot MAKES that pattern part of the song, and this publish is the
+    // single door every IT block op goes through.
+    st.pat_used = m.patternCount();
     return true;
 }
 
@@ -12951,6 +12955,16 @@ fn applyCellWrite(
     const pat = &m.patterns[st.pattern_idx];
     const before = pat.at(row, st.cursor_chan);
     writeCell(pat, row, st.cursor_chan, w.cell);
+    // ... and THE HEADER'S COUNT IS A MIRROR (s114). `pat_used` is
+    // `patternCount()`, refreshed in syncPattern — and this is the one
+    // road that moves that number without changing `pattern_idx`, so
+    // without this line "PAT 01/01" goes on claiming the song has ONE
+    // pattern while you are typing into its second. It reads AFTER the
+    // cell lands, because materializing alone leaves the pattern blank
+    // and blank is exactly what patternCount() trims: the count moves
+    // on the CONTENT, in both directions (clearing the last cell of the
+    // last pattern takes it back down).
+    st.pat_used = m.patternCount();
     // RECORD IN THE APPLY FUNCTION, NEVER IN THE REDUCER: the routers
     // run patedit.key a second time as a DRY PROBE (patternCharCaptured)
     // to ask whether a field would consume a key, and a push in there
@@ -13115,6 +13129,13 @@ fn applyUndoRecord(
                     };
                     if (c.row >= pat.rows or c.chan >= itf.MAX_CHANNELS) return;
                     writeCell(pat, c.row, c.chan, cell);
+                    // ... and the header's mirror moves back with it
+                    // (s114): the two snapshot classes below reach
+                    // syncPattern, which recomputes the count; the cell
+                    // class never leaves the pattern it is standing in,
+                    // so it refreshes the one number by hand — exactly
+                    // as the edit road does.
+                    st.pat_used = m.patternCount();
                     st.cursor_row = @min(c.row, if (st.n_rows > 0) st.n_rows - 1 else 0);
                     st.cursor_chan = c.chan;
                     st.cursor_field = patedit.clampIdx(
@@ -21228,14 +21249,6 @@ fn runSession(
                     }
                     const quit_armed = st.frame_no < st.confirm_quit_until;
                     if (k.event == .Press) st.confirm_quit_until = 0;
-                    // any key that is not '+' disarms the MAKE-A-PATTERN
-                    // gate — what you SEE is what the next press does
-                    // (the ESC-ambush rule from session 10). '=' is '+'
-                    // unshifted, so both spellings of the key hold it.
-                    if (k.event == .Press and st.confirm_pat_until != 0 and
-                        !(k.type == .Char and k.sequence.len == 1 and
-                            (k.sequence[0] == '+' or k.sequence[0] == '=')))
-                        st.confirm_pat_until = 0;
                     if (k.type == .Escape) {
                         if (k.event != .Press) continue; // a held ESC never quits
                         // THE MARK (XII): ESC is always the way out of a
@@ -21460,9 +21473,13 @@ fn runSession(
                     // has to work the way holding an arrow does. It is
                     // the only COMMAND that repeats, so the test is on
                     // the resolved action rather than the key type — and
-                    // the pattern-MAKING gate below stays press-only, or
-                    // a held '+' at the end of the song would grow it
-                    // once a frame.
+                    // repeats reach the browse in full, because since
+                    // M27 there is nothing at the end of the list to
+                    // protect: '+' walks onto a pattern that already
+                    // exists, empty, and holding it walks further. Only
+                    // the "that is the last number" REPORT is press-only
+                    // (`.pattern_next`), so a held key at the edge goes
+                    // quiet instead of shouting once a frame.
                     const browse_repeat = k.event != .Press and
                         st.page() == .pattern and !st.help_open and
                         !st.len_popup and !st.goto_popup and !st.undo_popup and
