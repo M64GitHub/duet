@@ -273,6 +273,19 @@ pub const CONFIRM_FRAMES: u64 = 120;
 /// UI stays movy-free of player imports; the two constants must agree).
 pub const ENV_DOT_NONE: u32 = 0xFFFF_FFFF;
 
+/// XVIII THE SCOPE's band, in ROWS. The arithmetic lives here and not
+/// in `oscview` because the PIXEL passes need it too — the pattern
+/// grid's pulse layer and the sample editor's waveform are laid out
+/// from a height, and if they read the full screen while the text pass
+/// read the short one, the glow lands under the band (m64 caught
+/// exactly that on the playhead). One answer, three readers.
+pub const OSC_BAND_TALL: usize = 9;
+pub const OSC_BAND_SHORT: usize = 7;
+/// added for a DUST/DUSK source: a label row and two rows of tracks
+pub const OSC_MOD_ROWS: usize = 3;
+/// below this many content rows the band would leave no editor at all
+pub const OSC_MIN_CONTENT: usize = 12;
+
 /// XVIII THE SCOPE — the source the panel is showing. `kind`/`idx`
 /// are the probe's own word (audio/tap.zig); the two little strings
 /// are what the reader sees, filled where the source is resolved so
@@ -533,14 +546,18 @@ pub const State = struct {
     bnc: bounceedit.State = .{},
     // ---- XVIII THE SCOPE -------------------------------------------
     //
-    // ALT+O ARMS it, the first note SHOWS it, ESC puts it away — and
-    // in between it is a PANEL and not a popup: it takes no key but
+    // ALT+O SHOWS IT AND HIDES IT — one key, one fact, no waiting. It
+    // began as an ARM that a note revealed (the panel would appear
+    // when there was something to see), and m64 threw that out on
+    // first contact: *"practically - this is not so good user
+    // experience"*. A view you asked for should be there when you ask,
+    // and the instruments page gets an [OSC] button saying the same
+    // thing on screen. ESC still closes it, because it is a layer.
+    //
+    // In between it is a PANEL and not a popup: it takes no key but
     // ESC, so the cursor stays in the editor and SHIFT+arrows keeps
-    // dialing while the beam runs. That is the whole reason it needs
-    // an arming key of its own instead of living on a screen.
-    /// the arm: what ALT+O toggles, and what ESC puts back
-    osc_armed: bool = false,
-    /// ... and whether a sound has actually shown it yet
+    // dialing while the beam runs.
+    /// is the band on screen?
     osc_open: bool = false,
     /// WHAT THE BEAM IS: resolved every frame from the page, the
     /// cursor and the rack — the same answer the piano gets.
@@ -1720,6 +1737,12 @@ pub const State = struct {
     pub const RackBtn = enum {
         import,
         iti,
+        /// XVIII THE SCOPE (m64, s115): the same toggle ALT+O is,
+        /// said on screen — the instruments page has a button row and
+        /// a key that only the help popup mentions is half a feature.
+        /// The pattern page has no buttons, so there it is the key
+        /// alone.
+        osc,
         /// m64's ruling: one press opens the list by `RACK_EXTENT_STEP`
         /// more slots ...
         expand,
@@ -1732,6 +1755,9 @@ pub const State = struct {
             return switch (self) {
                 .import => "IMPORT",
                 .iti => "+I##",
+                // state as TEXT and not only colour (s61): the label
+                // says which way the next press goes
+                .osc => "OSC",
                 // the step is printed FROM the constant, so the button
                 // and the verb can never drift apart
                 .expand => std.fmt.comptimePrint("EXPAND +{X:0>2}", .{RACK_EXTENT_STEP}),
@@ -1745,7 +1771,7 @@ pub const State = struct {
         }
     };
 
-    pub const MAX_RACK_BTNS = 4;
+    pub const MAX_RACK_BTNS = 5;
 
     pub fn rackButtons(self: *const State, out: *[MAX_RACK_BTNS]RackBtn) []const RackBtn {
         var n: usize = 0;
@@ -1754,6 +1780,11 @@ pub const State = struct {
         // one, and it points the other way for each kind, so the
         // refusal belongs where the file is known, not here.
         out[n] = .import;
+        n += 1;
+        // the scope's toggle rides with the verbs: it acts on the
+        // SCREEN rather than on a slot, but it is the one thing you
+        // reach for while dialing one
+        out[n] = .osc;
         n += 1;
         if (self.module) |m| {
             if (m.flags.instruments and self.rackSec() == .iti) {
@@ -1786,6 +1817,7 @@ pub const State = struct {
     pub fn rackBtnLive(self: *const State, b: RackBtn) bool {
         return switch (b) {
             .import => true,
+            .osc => true,
             .iti => self.canSeedIti(),
             .expand => self.canExpand(self.rackSec()),
             .shrink => self.canShrink(self.rackSec()),
@@ -1870,6 +1902,32 @@ pub const State = struct {
         const slots = self.pcmSlots(&buf);
         if (slots.len == 0) return null;
         return slots[@min(self.seed.sel, slots.len - 1)];
+    }
+
+    /// XVIII: how many rows the scope's band claims at this size, 0
+    /// when it is closed or the screen cannot spare them.
+    pub fn oscBandRows(self: *const State, cw: usize, ch: usize) usize {
+        if (!self.osc_open) return 0;
+        if (cw < 40 or ch < 3 + OSC_MIN_CONTENT + 2) return 0;
+        const content_h = ch - 5;
+        const extra: usize = if (self.osc_mod_on) OSC_MOD_ROWS else 0;
+        if (content_h >= OSC_MIN_CONTENT + OSC_BAND_TALL + extra)
+            return OSC_BAND_TALL + extra;
+        if (content_h >= OSC_MIN_CONTENT + OSC_BAND_SHORT + extra)
+            return OSC_BAND_SHORT + extra;
+        // no room for the strip: the beam alone still fits
+        if (content_h >= OSC_MIN_CONTENT + OSC_BAND_SHORT) return OSC_BAND_SHORT;
+        return 0;
+    }
+
+    /// ... and the height a FACE may lay out in. A face draws its own
+    /// hairline at h-2 and its footer bar at h-1, so handing it the
+    /// band's top row as its height puts both right above the beam —
+    /// the per-field hint you dial against stays on screen, which is
+    /// the whole reason the pane shrinks at all (s92: SCROLL BEFORE
+    /// SACRIFICE, applied to a layer).
+    pub fn oscPaneH(self: *const State, cw: usize, ch: usize) usize {
+        return ch - self.oscBandRows(cw, ch);
     }
 
     pub fn rackBtnCount(self: *const State) usize {
@@ -3526,11 +3584,20 @@ pub fn drawPixels(f: *movy.Frame, st: *const State) void {
     const breathe = base + 0.02 * @sin(t * if (st.playing) @as(f32, 4.0) else 1.6);
     f.ghline(0, 5, fw, theme.GLOW_STRIP.scale(breathe));
 
+    // XVIII THE SCOPE's band takes the bottom rows, and every layer
+    // below this line is laid out in GRID rows — the focus glow, the
+    // beat thump, the note flashes. They read the same shortened pane
+    // the text pass drew into, or the light lands under the band while
+    // the playhead it belongs to is above it (m64, s115).
+    const cols_: usize = @intCast(fw);
+    const ph_rows = st.oscPaneH(cols_, @intCast(@divTrunc(fh, 2)));
+    const ph_px: i32 = @intCast(ph_rows * 2);
+
     // faint footer strip
-    f.ghline(0, fh - 4, fw, theme.GLOW_STRIP.scale(0.03));
+    f.ghline(0, ph_px - 4, fw, theme.GLOW_STRIP.scale(0.03));
 
     // soft glow behind the focus row (cursor, or playhead when following)
-    const rows: usize = @intCast(@divTrunc(fh, 2));
+    const rows: usize = ph_rows;
     const visible = patternHeight(rows);
     const first = firstVisibleRow(st, visible);
     const focus = focusRow(st);
@@ -3602,11 +3669,11 @@ pub fn drawPixels(f: *movy.Frame, st: *const State) void {
         }
     }
 
-    // ambient motes over the pattern area
+    // ambient motes over the pattern area (and never under the band)
     var i: i32 = 0;
     while (i < 40) : (i += 1) {
         const mx = @mod(i * 37, fw);
-        const my = 8 + @mod(i * 53, @max(fh - 14, 1));
+        const my = 8 + @mod(i * 53, @max(ph_px - 14, 1));
         f.gpx(mx, my, theme.MOTE.scale(0.05));
     }
 }
@@ -4501,26 +4568,30 @@ test "the rack's button row: what is on it, and in what groups" {
     // list. LOAD and NEW are GONE — they act on one slot, and the slot
     // has them (VIII.3b)
     st.rack_sec = .iti;
-    try t.expectEqualSlices(State.RackBtn, &.{ .import, .iti, .expand, .shrink }, st.rackButtons(&buf));
-    try t.expectEqual([2]usize{ 2, 2 }, st.rackBtnGroups());
-    // ... and +I## is the I## page's own: no other section can seed one
+    try t.expectEqualSlices(State.RackBtn, &.{ .import, .osc, .iti, .expand, .shrink }, st.rackButtons(&buf));
+    try t.expectEqual([2]usize{ 3, 2 }, st.rackBtnGroups());
+    // ... and +I## is the I## page's own: no other section can seed one.
+    // XVIII's [OSC] is on EVERY section, because the scope is not a
+    // property of the list you happen to be standing in.
     st.rack_sec = .smp;
-    try t.expectEqualSlices(State.RackBtn, &.{ .import, .expand, .shrink }, st.rackButtons(&buf));
-    try t.expectEqual([2]usize{ 1, 2 }, st.rackBtnGroups());
+    try t.expectEqualSlices(State.RackBtn, &.{ .import, .osc, .expand, .shrink }, st.rackButtons(&buf));
+    try t.expectEqual([2]usize{ 2, 2 }, st.rackBtnGroups());
 
     // the block is TWO rows in both, and the pair shares the second one
     var chips: [State.MAX_RACK_BTNS]screens.Chip = undefined;
     const lay = st.rackBtnLayout(21, &chips);
     try t.expectEqual(@as(usize, 2), lay.rows);
-    try t.expectEqual(@as(u8, 1), chips[1].row); // EXPAND
-    try t.expectEqual(@as(u8, 1), chips[2].row); // SHRINK, beside it
+    // [IMPORT] [OSC] share the first row — 11 + 6 = 17 of 21
+    try t.expectEqual(@as(u8, 0), chips[1].row); // OSC, beside IMPORT
+    try t.expectEqual(@as(u8, 1), chips[2].row); // EXPAND
+    try t.expectEqual(@as(u8, 1), chips[3].row); // SHRINK, beside it
     // `[EXPAND +10] [SHRINK]` is 21 columns to the character — the rack
     // pane's whole width, which is why V.2b's trailing space had to go.
     // The step is a two-digit hex number whatever it is set to, so this
     // geometry holds for every value of the knob
     try t.expectEqual(@as(usize, 13), State.RackBtn.expand.width());
     try t.expectEqual(@as(usize, 9), State.RackBtn.shrink.width());
-    try t.expectEqual(@as(u16, 13), chips[2].x);
+    try t.expectEqual(@as(u16, 13), chips[3].x);
     // the label prints the STEP, so the button cannot promise a number
     // the verb does not dial
     try t.expectEqualStrings("EXPAND +10", State.RackBtn.expand.label());

@@ -30,22 +30,6 @@ const TextCanvas = @import("canvas.zig").TextCanvas;
 
 pub const Box = struct { x: usize, y: usize, w: usize, h: usize };
 
-/// The band's height in text rows, tall or short. Row 0 is the rule
-/// that names the source, rows 1..h-2 the beam, row h-1 the readout.
-const BAND_TALL: usize = 9;
-const BAND_SHORT: usize = 7;
-/// XVIII.d THE MOD STRIP's own rows, added for a DUST/DUSK source: one
-/// label row and two rows of tracks. Only the two synth families have
-/// modulation to watch, so only they pay for it.
-const MOD_ROWS: usize = 3;
-/// Below this many content rows the band would leave no editor at all,
-/// and a scope you cannot dial against is not worth the rows.
-const MIN_CONTENT: usize = 12;
-
-/// The instruments page's list pane, in cells — the band starts right
-/// of it, so the rack stays readable while the beam runs.
-const INS_LIST_W: usize = 22;
-
 /// The device rate the timebase reasons in. Every DUET render road is
 /// 48 kHz (docs/GOTCHAS.md — never measure a wav assuming 44100).
 const RATE: u32 = 48000;
@@ -59,54 +43,35 @@ pub const SILENCE: f32 = 0.0006;
 /// WHERE THE BAND SITS. Null = this screen has no room for it (the
 /// caller says so on the status line rather than drawing a sliver).
 pub fn band(st: *const hud.State, cw: usize, ch: usize) ?Box {
-    if (cw < 40 or ch < 3 + MIN_CONTENT + 2) return null;
-    // rows 0..2 are the header, ch-2 the footer rule, ch-1 the hints:
-    // the content floor is ch-3.
-    const content_h = ch - 5;
-    const extra: usize = if (st.osc_mod_on) MOD_ROWS else 0;
-    const h: usize = if (content_h >= MIN_CONTENT + BAND_TALL + extra)
-        BAND_TALL + extra
-    else if (content_h >= MIN_CONTENT + BAND_SHORT + extra)
-        BAND_SHORT + extra
-    else if (content_h >= MIN_CONTENT + BAND_SHORT)
-        BAND_SHORT // no room for the strip: the beam alone still fits
-    else
-        return null;
-    // THE BAND OWNS THE BOTTOM. Its last row IS the footer bar while
-    // it is up — the readout ends the screen the way the transport
-    // hints do, so nothing above it has to move twice and no strip of
-    // empty rows appears under it.
-    const y = ch - h;
-    // the instruments page keeps its rack; the grid gets the full width
-    const x: usize = if (st.page() == .instruments) INS_LIST_W + 2 else 1;
-    if (cw <= x + 8) return null;
-    return .{ .x = x, .y = y, .w = cw - x - 1, .h = h };
+    const h = st.oscBandRows(cw, ch);
+    if (h == 0) return null;
+    // THE BAND OWNS THE BOTTOM, full width. Its last row IS the footer
+    // bar while it is up — the readout ends the screen the way the
+    // transport hints do, so nothing above it has to move twice and no
+    // strip of empty rows appears under it. It reaches under the rack
+    // list too (m64, s115): by the time the band starts, the list has
+    // already ended — the pane is SHORTER — so a narrower band would
+    // only leave a hole where a wider beam fits.
+    if (cw <= 10) return null;
+    return .{ .x = 1, .y = ch - h, .w = cw - 2, .h = h };
 }
 
-/// THE HEIGHT THE FACE MAY USE. With the band up the working pane is
-/// genuinely shorter — the face draws into a `canvas.viewH()` of this
-/// height, so its hint line lands one row above the band instead of
-/// under it, and nothing it anchors to the bottom is ever covered.
-/// s92's rule, applied to a layer: scroll before sacrifice.
+/// THE HEIGHT THE FACE MAY USE — `hud.State.oscPaneH`, re-exported
+/// here because this is where a reader looks for it. The row
+/// arithmetic lives on the State so the PIXEL passes can ask it too.
 pub fn paneH(st: *const hud.State, cw: usize, ch: usize) usize {
-    if (!st.osc_open) return ch;
-    const b = band(st, cw, ch) orelse return ch;
-    // a face draws its own hairline at h-2 and its footer bar at h-1,
-    // so handing it the band's top row as its height puts both right
-    // above the beam — the per-field hint you dial against stays on
-    // screen, which is the whole reason the pane shrinks at all.
-    return b.y;
+    return st.oscPaneH(cw, ch);
 }
 
 /// Does this band actually carry the strip? (It is dropped when the
 /// screen could not spare the rows — see `band`.)
 fn hasStrip(st: *const hud.State, b: Box) bool {
-    return st.osc_mod_on and b.h >= BAND_SHORT + MOD_ROWS;
+    return st.osc_mod_on and b.h >= hud.OSC_BAND_SHORT + hud.OSC_MOD_ROWS;
 }
 
 /// The beam's own box inside the band (text cells).
 fn beamBox(st: *const hud.State, b: Box) Box {
-    const taken: usize = 2 + (if (hasStrip(st, b)) MOD_ROWS else 0);
+    const taken: usize = 2 + (if (hasStrip(st, b)) hud.OSC_MOD_ROWS else 0);
     return .{ .x = b.x + 1, .y = b.y + 1, .w = b.w -| 2, .h = b.h -| taken };
 }
 

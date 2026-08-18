@@ -15,7 +15,6 @@ const std = @import("std");
 const movy = @import("movy");
 const theme = @import("theme.zig");
 const hud = @import("hud.zig");
-const oscview = @import("oscview.zig"); // XVIII: the band claims the pane's floor
 const widgets = @import("widgets.zig");
 const itf = @import("../it/format.zig");
 const swinst = @import("../sid/swinst.zig");
@@ -1914,7 +1913,7 @@ pub fn drawPixels(f: *movy.Frame, st: *const hud.State) void {
     const cw: usize = @intCast(f.w);
     // XVIII: the same shorter pane the TEXT pass drew into, or the
     // waveform and its own ruler would disagree by the band's height
-    const ch: usize = oscview.paneH(st, cw, @intCast(@divTrunc(f.h, 2)));
+    const ch: usize = st.oscPaneH(cw, @intCast(@divTrunc(f.h, 2)));
     // an I## on an envelope page: the graph editor's light (I.2c)
     if (st.itiSel()) |inst| {
         if (st.iti_ed.sub.env(inst)) |env| {

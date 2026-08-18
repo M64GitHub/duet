@@ -435,9 +435,9 @@ fn drawPattern(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, rx: usize, 
         kv(p, lx, y, lw, km, a);
         y += 1;
     }
-    p.str(lx, y, "the scope shows the note you", theme.text_dim, theme.bg);
+    p.str(lx, y, "the scope shows what the", theme.text_dim, theme.bg);
     y += 1;
-    p.str(lx, y, "play; ESC closes it", theme.text_dim, theme.bg);
+    p.str(lx, y, "keyboard plays; ESC closes", theme.text_dim, theme.bg);
     y += 1;
 
     // right column: the editor itself
@@ -940,10 +940,10 @@ fn drawInstruments(
     y += 1;
     kv(p, rx, y, 30, km, .osc_toggle);
     y += 1;
-    p.str(rx, y + 1, "the scope shows the note you", theme.text_dim, theme.bg);
-    p.str(rx, y + 2, "play, until ESC; the line", theme.text_dim, theme.bg);
-    p.str(rx, y + 3, "under the fields reads the", theme.text_dim, theme.bg);
-    p.str(rx, y + 4, "value back to you", theme.text_dim, theme.bg);
+    p.str(rx, y + 1, "... or the [OSC] button on", theme.text_dim, theme.bg);
+    p.str(rx, y + 2, "the list; the line under", theme.text_dim, theme.bg);
+    p.str(rx, y + 3, "the fields reads the value", theme.text_dim, theme.bg);
+    p.str(rx, y + 4, "back to you", theme.text_dim, theme.bg);
 }
 
 /// s62: this page listed TWO buttons on a page that has had eight since

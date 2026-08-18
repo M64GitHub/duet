@@ -4204,7 +4204,6 @@ fn printHelp(allocator: std.mem.Allocator) !void {
 /// `--osc-state` and the signal is synthesized — the same bargain
 /// `--shot` has always struck with the visualizer.
 fn oscTwin(st: *hud.State, kind: hud.OscSrc.Kind) void {
-    st.osc_armed = true;
     st.osc_open = true;
     st.osc = .{ .kind = kind, .idx = 0 };
     switch (kind) {
@@ -4964,7 +4963,7 @@ fn drawPage(canvas: *canvas_mod.TextCanvas, st: *hud.State, km: *const keymap.Ke
     // that is genuinely shorter while the band is up (oscview.paneH),
     // so nothing bottom-anchored gets covered — the view borrows the
     // same cells, it is only allowed to reach fewer rows.
-    var short = canvas.viewH(oscview.paneH(st, canvas.w, canvas.h));
+    var short = canvas.viewH(st.oscPaneH(canvas.w, canvas.h));
     switch (st.page()) {
         .pattern => hud.drawText(&short, st),
         .instruments => insview.drawText(&short, st),
@@ -9429,6 +9428,7 @@ fn insNav(
                 const btns = st.rackButtons(&bbuf);
                 switch (btns[@min(st.rack_btn, btns.len - 1)]) {
                     .import => dlg.openFor(.import, st.fileMode(), st.synthArms(), cfg),
+                    .osc => oscToggle(st),
                     .iti => itiSeedOpen(st),
                     .expand => rackExpandVerb(st),
                     .shrink => rackShrinkVerb(st),
@@ -12766,6 +12766,26 @@ fn oscSourceOf(sess: *Session, st: *const hud.State) hud.OscSrc {
     return src;
 }
 
+/// XVIII THE SCOPE's one verb. ALT+O and the instruments page's [OSC]
+/// button are the same gesture, so they are the same function — and
+/// the receipt names the road back, because a panel that appears
+/// without saying how to dismiss it is a trap.
+fn oscSetOpen(st: *hud.State, on: bool) void {
+    if (on and st.page() != .pattern and st.page() != .instruments) {
+        st.setStatus("the scope lives on the pattern and instrument pages");
+        return;
+    }
+    st.osc_open = on;
+    st.setStatus(if (on)
+        "OSC on - the scope shows what the keyboard plays; ESC or ALT+O closes"
+    else
+        "OSC off");
+}
+
+fn oscToggle(st: *hud.State) void {
+    oscSetOpen(st, !st.osc_open);
+}
+
 /// One piano key into the jam engines, playing the SELECTED rack entry
 /// (PCM through the player's lock-free ring, SID through the 50 Hz jam
 /// lane). Shared by the instruments page and the pattern page's JAM
@@ -12786,10 +12806,6 @@ fn jamPianoOn(
     // arming mid-hold does not draw a free-running trace of a note we
     // could have named.
     st.osc_note = it_note;
-    // ... and an ARMED scope is SHOWN by the first note: m64's own
-    // design — a panel that appears when there is something to see,
-    // and stays through the release tail until ESC.
-    if (st.osc_armed) st.osc_open = true;
     switch (resolveJamTarget(sess, st)) {
         .dust => |d| {
             if (sess.dust) |rack| {
@@ -21483,12 +21499,8 @@ fn runSession(
                     // on top. It is the ONLY key it takes: the editor
                     // keeps the cursor and SHIFT+arrows keeps dialing
                     // while the beam runs.
-                    if (k.type == .Escape and k.event == .Press and
-                        (st.osc_open or st.osc_armed))
-                    {
-                        st.osc_open = false;
-                        st.osc_armed = false;
-                        st.setStatus("OSC off");
+                    if (k.type == .Escape and k.event == .Press and st.osc_open) {
+                        oscSetOpen(&st, false);
                         continue;
                     }
                     // cockpit text editing claims ESC (revert) before the
@@ -22305,18 +22317,7 @@ fn runSession(
                             // XVIII THE SCOPE — ALT+O arms; the panel
                             // itself appears with the first sound, and
                             // takes no key but ESC once it is up.
-                            .osc_toggle => {
-                                if (st.page() != .pattern and st.page() != .instruments) {
-                                    st.setStatus("the scope lives on the pattern and instrument pages");
-                                } else if (st.osc_armed) {
-                                    st.osc_armed = false;
-                                    st.osc_open = false;
-                                    st.setStatus("OSC off");
-                                } else {
-                                    st.osc_armed = true;
-                                    st.setStatus("OSC armed - play a note to show the scope, ESC puts it away");
-                                }
-                            },
+                            .osc_toggle => oscToggle(&st),
                             .follow_toggle => {
                                 st.follow = !st.follow;
                                 st.setStatus(if (st.follow)

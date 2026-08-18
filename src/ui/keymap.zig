@@ -801,7 +801,7 @@ pub fn describe(a: Action) []const u8 {
         .block_set_ins => "block: set instrument",
         .block_translate => "TRANSLATE PASTE",
         .pattern_ops => "the command list",
-        .osc_toggle => "the scope panel: arm it, a note shows it",
+        .osc_toggle => "the scope panel on/off",
     };
 }
 
