@@ -944,14 +944,16 @@ pub fn moveVert(ed: *Editor, p: *const Patch, dy: i8) bool {
 pub fn moveHoriz(ed: *Editor, p: *const Patch, dx: i8) bool {
     ed.typing = false;
     ed.digits = 0;
-    if (ed.zone == .osc) {
-        // XVIII.h's button: the row's right edge, so only LEFT moves
-        if (dx < 0) ed.zone = .syn;
+    if (ed.zone == .syn) {
+        // the chip: the row's right edge, so only LEFT moves — back
+        // onto [OSC], which sits between it and the faces
+        if (dx < 0) ed.zone = .osc;
         return true;
     }
-    if (ed.zone == .syn) {
-        // the chip: LEFT walks back onto the faces, RIGHT onto [OSC]
-        if (dx < 0) ed.zone = .strip else ed.zone = .osc;
+    if (ed.zone == .osc) {
+        // XVIII.h's button, beside MACRO (s116b): the walk is the
+        // order the row READS, faces then [OSC] then the slot chip
+        if (dx < 0) ed.zone = .strip else ed.zone = .syn;
         return true;
     }
     if (ed.zone == .strip) {
@@ -959,12 +961,13 @@ pub fn moveHoriz(ed: *Editor, p: *const Patch, dx: i8) bool {
         // CLAMP, not a wrap (s92, m64's ask): LEFT off the first face
         // leaves for the patches list, the same left edge every face
         // body already has, so walking left always LANDS somewhere.
-        // RIGHT past the LAST face steps onto THE SLOT SELECTOR's chip.
+        // RIGHT past the LAST face steps onto [OSC], and one more onto
+        // THE SLOT SELECTOR's chip.
         const n: i32 = @intCast(N_FACES);
         const i: i32 = @intFromEnum(ed.face) + dx;
         if (i < 0) return false;
         if (i >= n) {
-            ed.zone = .syn;
+            ed.zone = .osc;
             return true;
         }
         ed.face = @enumFromInt(@as(u2, @intCast(i)));
@@ -2366,28 +2369,27 @@ test "dustedit: the faces, and the strip is a cursor stop" {
     try t.expectEqual(Face.voice, ed.face);
     try t.expect(!moveHoriz(&ed, &p, -1));
     try t.expectEqual(Face.voice, ed.face);
-    // ... and one RIGHT past the LAST face lands on THE SLOT
-    // SELECTOR's chip — a stop of its own (s92, m64: "I can not reach
-    // the instance switcher with the cursor"); UP leaves for the rack,
-    // LEFT walks back without turning the page
+    // ... and one RIGHT past the LAST face lands on XVIII.h's [OSC],
+    // which m64 put BESIDE MACRO (s116b) — so the cursor's walk is the
+    // order the row reads. It is on the strip row for every road that
+    // asks: no digit, no nudge, no picker, and UP leaves for the rack.
     for (0..4) |_| _ = moveHoriz(&ed, &p, 1);
     try t.expectEqual(Face.macro, ed.face);
-    try t.expectEqual(Zone.syn, ed.zone);
-    try t.expect(!moveVert(&ed, &p, -1));
-    try t.expectEqual(Zone.syn, ed.zone);
-    // XVIII.h — and one more RIGHT lands on [OSC], the row's third and
-    // LAST stop: its right edge holds, and it is on the strip row for
-    // every road that asks (no digit, no nudge, no picker)
-    _ = moveHoriz(&ed, &p, 1);
-    try t.expectEqual(Zone.osc, ed.zone);
-    _ = moveHoriz(&ed, &p, 1);
     try t.expectEqual(Zone.osc, ed.zone);
     try t.expect(onStrip(ed.zone));
     try t.expect(!moveVert(&ed, &p, -1));
     try t.expectEqual(Action.pass, key(&ed, &p, &out, '5'));
     try t.expectEqual(@as(?Pick, null), pickAt(&ed));
-    _ = moveHoriz(&ed, &p, -1);
+    // ... and one more RIGHT is THE SLOT SELECTOR's chip — a stop of
+    // its own (s92, m64: "I can not reach the instance switcher with
+    // the cursor"); the row's right edge holds there
+    _ = moveHoriz(&ed, &p, 1);
     try t.expectEqual(Zone.syn, ed.zone);
+    _ = moveHoriz(&ed, &p, 1);
+    try t.expectEqual(Zone.syn, ed.zone);
+    try t.expect(!moveVert(&ed, &p, -1));
+    _ = moveHoriz(&ed, &p, -1);
+    try t.expectEqual(Zone.osc, ed.zone);
     _ = moveHoriz(&ed, &p, -1);
     try t.expectEqual(Zone.strip, ed.zone);
     try t.expectEqual(Face.macro, ed.face);

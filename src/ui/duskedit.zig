@@ -984,16 +984,19 @@ pub fn moveVert(ed: *Editor, p: *const Patch, dy: i8) bool {
 pub fn moveHoriz(ed: *Editor, p: *const Patch, dx: i8) bool {
     ed.typing = false;
     ed.digits = 0;
-    if (ed.zone == .osc) {
-        // XVIII.h's button: the row's right edge, so only LEFT moves
-        if (dx < 0) ed.zone = .syn;
+    if (ed.zone == .syn) {
+        // the chip: the row's right edge, so only LEFT moves — back
+        // onto [OSC], which sits between it and the faces
+        if (dx < 0) ed.zone = .osc;
         return true;
     }
-    if (ed.zone == .syn) {
+    if (ed.zone == .osc) {
+        // XVIII.h's button, beside MACRO (s116b): the walk is the
+        // order the row READS, faces then [OSC] then the slot chip
         if (dx < 0) {
             ed.zone = .strip;
             ed.face = @enumFromInt(N_FACES - 1);
-        } else ed.zone = .osc; // one RIGHT past the chip: [OSC]
+        } else ed.zone = .syn;
         return true;
     }
     if (ed.zone == .strip) {
@@ -1006,7 +1009,7 @@ pub fn moveHoriz(ed: *Editor, p: *const Patch, dx: i8) bool {
             ed.face = @enumFromInt(cur - 1);
         } else {
             if (cur + 1 >= N_FACES) {
-                ed.zone = .syn; // one RIGHT past the last face: the chip
+                ed.zone = .osc; // one RIGHT past the last face: [OSC]
             } else ed.face = @enumFromInt(cur + 1);
         }
         clamp(ed, p);
@@ -2177,22 +2180,24 @@ test "duskedit: the strip clamps at VOICE and the selector sits past MACRO" {
     try t.expect(moveHoriz(&ed, &p, 1));
     try t.expectEqual(Face.tables, ed.face);
     ed.face = .macro;
-    try t.expect(moveHoriz(&ed, &p, 1)); // one RIGHT past the last face...
-    try t.expectEqual(Zone.syn, ed.zone); // ... is the SLOT SELECTOR
-    // XVIII.h — and one more is [OSC], the row's last stop: the right
-    // edge holds there, and it is on the strip row for every road that
-    // asks (no digit, no nudge, no picker)
+    // XVIII.h — one RIGHT past the last face is [OSC], which m64 put
+    // BESIDE MACRO (s116b) so the walk reads left to right. It is on
+    // the strip row for every road that asks: no digit, no nudge, no
+    // picker, and UP leaves for the rack.
     var out = dusk.defaultPatch();
-    try t.expect(moveHoriz(&ed, &p, 1));
-    try t.expectEqual(Zone.osc, ed.zone);
     try t.expect(moveHoriz(&ed, &p, 1));
     try t.expectEqual(Zone.osc, ed.zone);
     try t.expect(onStrip(ed.zone));
     try t.expect(!moveVert(&ed, &p, -1));
     try t.expectEqual(Action.pass, key(&ed, &p, &out, '5'));
     try t.expectEqual(@as(?Pick, null), pickAt(&ed));
-    try t.expect(moveHoriz(&ed, &p, -1));
+    // ... and one more is the SLOT SELECTOR, where the right edge holds
+    try t.expect(moveHoriz(&ed, &p, 1));
     try t.expectEqual(Zone.syn, ed.zone);
+    try t.expect(moveHoriz(&ed, &p, 1));
+    try t.expectEqual(Zone.syn, ed.zone);
+    try t.expect(moveHoriz(&ed, &p, -1));
+    try t.expectEqual(Zone.osc, ed.zone);
     try t.expect(moveHoriz(&ed, &p, -1));
     try t.expectEqual(Zone.strip, ed.zone);
     try t.expectEqual(Face.macro, ed.face);

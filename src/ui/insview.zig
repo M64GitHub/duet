@@ -2440,9 +2440,11 @@ const BANNER_DX: usize = 6; // "DUST" + two columns of air
 const STRIP_W: usize = 32; // VOICE TABLES MOD MACRO + its padding
 
 /// How far the face strip is pushed over on THIS width: the banner's
-/// columns when the chip still fits after them, else none at all.
-fn synthBannerDx(x: usize, chip: usize, w: usize) usize {
-    return if (x + BANNER_DX + STRIP_W + chip + 1 < w) BANNER_DX else 0;
+/// columns when the right-hand block still fits after them, else none
+/// at all. `strip` is everything the LEFT side takes — the four faces
+/// and [OSC] beside them.
+fn synthBannerDx(x: usize, strip: usize, chip: usize, w: usize) usize {
+    return if (x + BANNER_DX + strip + chip + 1 < w) BANNER_DX else 0;
 }
 
 fn drawSynthBanner(c: *TextCanvas, x: usize, name: []const u8) void {
@@ -2451,10 +2453,32 @@ fn drawSynthBanner(c: *TextCanvas, x: usize, name: []const u8) void {
 
 /// XVIII.h — the D##/K## pane's [OSC]. The two synth faces have no slot
 /// button row (their title row IS the face strip), so the scope's chip
-/// joins the strip as one more STOP: `Zone.osc`, one RIGHT past the
-/// slot selector. Same look as the chip beside it, because it is the
-/// same row and s83's rule is to orient on what is already there.
+/// joins the strip as one more STOP: `Zone.osc`, one RIGHT past MACRO
+/// — m64's placement (s116b), which puts it BESIDE the faces rather
+/// than out at the row's right edge, and makes the cursor's walk the
+/// order you read: the four faces, [OSC], then the slot chip. Same
+/// look as the chips either side of it, because it is the same row and
+/// s83's rule is to orient on what is already there.
 const OSC_CHIP: []const u8 = "[OSC]";
+
+/// Where [OSC] sits: one face-gap past MACRO, the same three columns
+/// of air the faces keep between themselves.
+const OSC_DX: usize = STRIP_W;
+
+/// ... so this is what the row's LEFT side costs, which is what the
+/// banner and the slot chip have to clear.
+const STRIP_FULL: usize = OSC_DX + OSC_CHIP.len + 1;
+
+/// The [OSC] chip itself, drawn where the strip ends.
+fn drawStripOsc(c: *TextCanvas, st: *const hud.State, x: usize, on: bool) void {
+    // the toggle says its state in the colour, like every other chip on
+    // this row: hot while the band is on screen
+    const fg = if (on)
+        theme.cursor_fg
+    else if (st.osc_open) theme.accent_hot else theme.text_bright;
+    const bg = if (on) theme.cursor_bg else theme.bg;
+    c.putStr(x + OSC_DX, DUST_STRIP_Y, OSC_CHIP, fg, bg);
+}
 
 /// What the strip row's right-hand block costs. WITH the `D##`/`K##`
 /// tag it is the whole sentence; without it, the two CONTROLS alone —
@@ -2463,22 +2487,19 @@ const OSC_CHIP: []const u8 = "[OSC]";
 /// the lit rack row both still say which patch this is).
 fn synthStripW(tag_len: usize, pick_len: usize, with_tag: bool) usize {
     const chip_w = pick_len + 4; // "◀ n/N ▶"
-    return (if (with_tag) tag_len + 2 else 0) + 5 + chip_w + 1 + OSC_CHIP.len;
+    return (if (with_tag) tag_len + 2 else 0) + 5 + chip_w;
 }
 
-/// ... and the block itself: `D01  SLOT ◀ 1/8 ▶ [OSC]`, right-aligned.
-/// ONE function for both banks (they drew the same block twice before
-/// [OSC] made it three things wide).
+/// ... and the block itself: `D01  SLOT ◀ 1/8 ▶`, right-aligned. ONE
+/// function for both banks, which drew the same block twice.
 fn drawSynthStripRight(
     c: *TextCanvas,
-    st: *const hud.State,
     w: usize,
     strip_end: usize,
     tag: []const u8,
     pick: []const u8,
     many: bool, // more than one armed slot: the chip has something to pick
     on_chip: bool,
-    on_osc: bool,
 ) void {
     const full = synthStripW(tag.len, pick.len, true);
     const with_tag = strip_end + full + 1 < w;
@@ -2506,14 +2527,6 @@ fn drawSynthStripRight(
     c.put(cx, DUST_STRIP_Y, '\u{25c0}', sfg, sbg); // putStr is byte-wise:
     c.putStr(cx + 2, DUST_STRIP_Y, pick, sfg, sbg); // codepoints go
     c.put(cx + 2 + pick.len + 1, DUST_STRIP_Y, '\u{25b6}', sfg, sbg); // through put()
-    cx += chip_w + 1;
-    // the toggle says its state in the colour, like every other chip on
-    // this row: hot while the band is on screen
-    const ofg = if (on_osc)
-        theme.cursor_fg
-    else if (st.osc_open) theme.accent_hot else theme.text_bright;
-    const obg = if (on_osc) theme.cursor_bg else theme.bg;
-    c.putStr(cx, DUST_STRIP_Y, OSC_CHIP, ofg, obg);
 }
 
 fn dustFaceStrip(c: *TextCanvas, st: *const hud.State, x: usize) void {
@@ -2557,21 +2570,20 @@ fn drawDustDetail(c: *TextCanvas, st: *const hud.State, di: usize, w: usize) voi
     }) catch "?";
     const tag = std.fmt.bufPrint(&buf, "D{X:0>2}", .{di + 1}) catch "";
     // ... and the BANNER only when the block still has its seat after it
-    const banner = synthBannerDx(x, synthStripW(tag.len, pick.len, true), w);
+    const banner = synthBannerDx(x, STRIP_FULL, synthStripW(tag.len, pick.len, true), w);
     if (banner > 0) drawSynthBanner(c, x, "DUST");
     dustFaceStrip(c, st, x + banner);
-    // a cursor STOP of its own (s92): one RIGHT past the last face —
+    drawStripOsc(c, st, x + banner, st.ins_focus == .editor and ed.zone == .osc);
+    // a cursor STOP of its own (s92): two RIGHTs past the last face —
     // lit exactly like the subtune picker's chip when stood on
     drawSynthStripRight(
         c,
-        st,
         w,
-        x + banner + STRIP_W,
+        x + banner + STRIP_FULL,
         tag,
         pick,
         st.rig.dustCount() > 1,
         st.ins_focus == .editor and ed.zone == .syn,
-        st.ins_focus == .editor and ed.zone == .osc,
     );
 
     // XIII.f — THE ENGINE BANNER. A patch whose engine byte this build
@@ -2631,7 +2643,7 @@ fn drawDuskDetail(c: *TextCanvas, st: *const hud.State, ki: usize, w: usize) voi
 
     // the banner (when the block keeps its seat after it), then the face
     // strip (VOICE · TABLES · MOD · MACRO)
-    const banner = synthBannerDx(x, synthStripW(tag.len, pick.len, true), w);
+    const banner = synthBannerDx(x, STRIP_FULL, synthStripW(tag.len, pick.len, true), w);
     if (banner > 0) drawSynthBanner(c, x, "DUSK");
     {
         const on = st.ins_focus == .editor and ed.zone == .strip;
@@ -2648,16 +2660,15 @@ fn drawDuskDetail(c: *TextCanvas, st: *const hud.State, ki: usize, w: usize) voi
             dx += lbl.len + 3;
         }
     }
+    drawStripOsc(c, st, x + banner, st.ins_focus == .editor and ed.zone == .osc);
     drawSynthStripRight(
         c,
-        st,
         w,
-        x + banner + STRIP_W,
+        x + banner + STRIP_FULL,
         tag,
         pick,
         st.rig.duskCount() > 1,
         st.ins_focus == .editor and ed.zone == .syn,
-        st.ins_focus == .editor and ed.zone == .osc,
     );
 
     // THE ENGINE BANNER — LEFT ALONE, the XIII.f discipline verbatim
@@ -5702,24 +5713,30 @@ test "the synth banner steps aside before the slot chip does" {
     // control AND a cursor stop (`Zone.syn`, s92's own fix). So the
     // banner is what the row gives up first, and at the 80-column floor
     // the strip row is exactly the one it was before the banner existed.
-    // XVIII.h put a SECOND control on that row, so the block it has to
-    // clear is the chip plus `[OSC]`.
+    // XVIII.h put a SECOND control on that row and s116b sat it BESIDE
+    // MACRO, so it rides with the faces: `STRIP_FULL` is what the left
+    // side costs and the chip has to clear it.
     const full = synthStripW(3, "1/4".len, true);
-    try tst.expectEqual(@as(usize, 0), synthBannerDx(DETAIL_X, full, 80));
-    try tst.expectEqual(BANNER_DX, synthBannerDx(DETAIL_X, full, 120));
+    try tst.expectEqual(@as(usize, 0), synthBannerDx(DETAIL_X, STRIP_FULL, full, 80));
+    try tst.expectEqual(BANNER_DX, synthBannerDx(DETAIL_X, STRIP_FULL, full, 120));
     // ... and wherever it IS drawn, the block still clears the strip
     var w: usize = 80;
     while (w <= 200) : (w += 1) {
-        const b = synthBannerDx(DETAIL_X, full, w);
+        const b = synthBannerDx(DETAIL_X, STRIP_FULL, full, w);
         if (b == 0) continue;
-        try tst.expect(DETAIL_X + b + STRIP_W + full + 1 < w);
+        try tst.expect(DETAIL_X + b + STRIP_FULL + full + 1 < w);
     }
+    // [OSC] SITS PAST MACRO AND NOTHING SITS ON IT: the faces end at
+    // `dx = 31` (four cells plus their gaps) and the chip opens at 32,
+    // the same three columns of air the faces keep between themselves
+    try tst.expectEqual(@as(usize, 32), OSC_DX);
+    try tst.expect(OSC_DX >= 5 + 3 + 6 + 3 + 3 + 3 + 5 + 2);
     // AND THE TWO CONTROLS SURVIVE THE 80-COLUMN FLOOR, which is what
     // dropping the `D##` tag buys: a stop you can reach but not see is
     // the defect s92 fixed, and XVIII.h added a stop to this row.
     const lean = synthStripW(3, "1/4".len, false);
-    try tst.expect(DETAIL_X + STRIP_W + lean + 1 < 80);
-    try tst.expect(DETAIL_X + STRIP_W + full + 1 >= 80); // ... it had to
+    try tst.expect(DETAIL_X + STRIP_FULL + lean + 1 < 80);
+    try tst.expect(DETAIL_X + STRIP_FULL + full + 1 >= 80); // ... it had to
 }
 
 // ------------------------------------------- XVIII.h THE PANE SCROLL
