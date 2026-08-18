@@ -21,6 +21,7 @@ const duskm = @import("../sid/dusk.zig"); // DUSK (XIV) — the wavetable synth'
 const patedit = @import("../ui/patedit.zig"); // movy-free: the SW-in-IT dialect decoder
 const dsp = @import("../audio/dsp.zig"); // THE ROOM (M17) — the IT-SUM stage lives here
 const fxm = @import("../audio/fx.zig"); // THE SEND FX (M32) — the buses a strip feeds
+const tapm = @import("../audio/tap.zig"); // XVIII THE SCOPE — the probe ring
 
 const SENTINEL_ROW: u32 = 0xFFFE; // "advance to next order" (schism PROCESS_NEXT_ORDER)
 const MAX_VOL: i32 = 64;
@@ -1065,6 +1066,9 @@ pub const Player = struct {
     /// local clock — song voices stay frozen, transport state untouched.
     fn renderIdleJam(self: *Player, out: []f32) void {
         const total = out.len / 2;
+        // XVIII: the stopped transport's jam IS the PCM probe's source
+        // — nothing else on this path makes a sample.
+        const probe_jam = tapm.codeIs(tapm.probeArmed(), .pcm_jam, 0);
         const tick_len = @max(self.rate * 5 / (@as(u32, self.tempo) * 2), 1);
         var frame: usize = 0;
         while (frame < total) {
@@ -1085,6 +1089,12 @@ pub const Player = struct {
                     if (v.active and v.host_chan == JAM_HOST) self.mixVoice(v, span);
                 }
                 self.scanSumPeak(span);
+                // XVIII THE SCOPE: on this path `span` holds the
+                // keyboard's voices and NOTHING else (the callback
+                // zeroed the bus, and the chips render after us), so
+                // the probe is a straight push — no scratch, no
+                // re-ordered addition, nothing the mix can feel.
+                if (probe_jam) tapm.probe.push(span);
                 if (jam_send) tp.addStrip(span, self.sum_send_g);
             } else {
                 // jam previews ride the IT-SUM strip like everything
@@ -1101,6 +1111,7 @@ pub const Player = struct {
                     if (self.sum_on)
                         self.sum_ramp.apply(sb, self.sum_tgt, self.rate);
                     self.scanSumPeak(sb);
+                    if (probe_jam) tapm.probe.push(sb);
                     if (jam_send) tp.sub(off / 2, m / 2).addStrip(sb, self.sum_send_g);
                     const sl = span[off .. off + m];
                     for (sb, 0..) |s, i| sl[i] += s;
@@ -3273,7 +3284,19 @@ pub const Player = struct {
     fn mixPcmSpan(self: *Player, out: []f32, taps: fxm.Taps) void {
         const sum_stage = self.sum_on or self.sum_eq.on;
         const sending = taps.any and (self.any_chan_send or self.any_sum_send);
-        if (!sum_stage and !self.any_chan_eq and !sending) {
+        // XVIII THE SCOPE — a probed channel (or the keyboard, while
+        // the song runs) needs its own samples alone, which is exactly
+        // what the EQ walk's scratch already does for a channel with a
+        // band dialed. So the probe is a THIRD reason to take that
+        // road, and the walk itself does not change. Note this puts a
+        // probed channel's addition in the scratch's order instead of
+        // the bus's: a last-bit difference the LIVE mix can have and a
+        // RENDER never sees, because no headless road arms a probe.
+        const pcode = tapm.probeArmed();
+        const probing = pcode != 0 and
+            (tapm.probeIndexOf(pcode, .it_chan) != null or
+                tapm.codeIs(pcode, .pcm_jam, 0));
+        if (!sum_stage and !self.any_chan_eq and !sending and !probing) {
             for (&self.channels) |*ch| self.mixVoice(&ch.v, out);
             for (&self.bg) |*v| self.mixVoice(v, out);
             self.scanSumPeak(out);
@@ -3289,11 +3312,11 @@ pub const Player = struct {
                 @memset(sb, 0);
                 break :d sb;
             } else span;
-            if (!self.any_chan_eq and !(sending and self.any_chan_send)) {
+            if (!self.any_chan_eq and !(sending and self.any_chan_send) and !probing) {
                 for (&self.channels) |*ch| self.mixVoice(&ch.v, dest);
                 for (&self.bg) |*v| self.mixVoice(v, dest);
             } else {
-                self.mixChannelsEq(dest, n, sub);
+                self.mixChannelsEq(dest, n, sub, pcode);
             }
             if (sum_stage) {
                 if (self.sum_eq.on) self.sum_eq.processStereo(dest);
@@ -3324,13 +3347,14 @@ pub const Player = struct {
     /// the trailing loop covers background voices whose host has none
     /// (jam previews included: JAM_HOST is no strip — they ride the
     /// IT-SUM like everything PCM).
-    fn mixChannelsEq(self: *Player, dest: []f32, n: usize, taps: fxm.Taps) void {
+    fn mixChannelsEq(self: *Player, dest: []f32, n: usize, taps: fxm.Taps, pcode: u32) void {
         for (&self.channels, 0..) |*ch, ci| {
             const eq = &self.chan_eqs[ci];
             const send = if (taps.any) self.chan_send_g[ci] else
                 [_]f32{0} ** fxm.N_UNITS;
             const sends = taps.any and fxm.anyGain(send);
-            if (!eq.on and !sends) {
+            const probe_this = tapm.codeIs(pcode, .it_chan, ci);
+            if (!eq.on and !sends and !probe_this) {
                 self.mixVoice(&ch.v, dest);
                 continue;
             }
@@ -3344,13 +3368,32 @@ pub const Player = struct {
             // the scratch IS the channel strip — post its own volume,
             // pan and EQ — so this is a POST-FADER send by construction
             if (sends) taps.addStrip(sc, send);
+            // ... and the probe's source law says the same words: the
+            // strip, alone, before the room (XVIII)
+            if (probe_this) tapm.probe.push(sc);
+            for (sc, 0..) |s, i| dest[i] += s;
+        }
+        // THE KEYBOARD'S OWN VOICES, while the song runs: JAM_HOST is
+        // no strip, so they always fall to the trailing walk — the
+        // probe gathers them there, in the same scratch, then hands
+        // them to the bus exactly as the walk would have.
+        if (tapm.codeIs(pcode, .pcm_jam, 0)) {
+            const sc = self.eq_scratch[0..n];
+            @memset(sc, 0);
+            for (&self.bg) |*v| {
+                if (v.active and v.host_chan == JAM_HOST) self.mixVoice(v, sc);
+            }
+            tapm.probe.push(sc);
             for (sc, 0..) |s, i| dest[i] += s;
         }
         for (&self.bg) |*v| {
             if (!v.active) continue;
+            if (v.host_chan == JAM_HOST and tapm.codeIs(pcode, .pcm_jam, 0))
+                continue; // taken by the probe's own pass above
             if (v.host_chan < self.chan_eqs.len and
                 (self.chan_eqs[v.host_chan].on or
-                    (taps.any and fxm.anyGain(self.chan_send_g[v.host_chan]))))
+                    (taps.any and fxm.anyGain(self.chan_send_g[v.host_chan])) or
+                    tapm.codeIs(pcode, .it_chan, v.host_chan)))
                 continue; // folded above
             self.mixVoice(v, dest);
         }
@@ -5240,6 +5283,53 @@ test "I.2e: RV/RP swings are bounded, deterministic, and vary across triggers" {
     p1.playing.store(false, .monotonic);
     p1.noteOn(&p1.channels[0], 61, 1);
     try std.testing.expectEqual(vols[0], p1.channels[0].v.swing_vol);
+}
+
+test "XVIII the probe: a jam-armed ring holds the keyboard's own samples" {
+    const gpa = std.testing.allocator;
+    // a sample impossible to confuse with silence: full-scale and
+    // alternating, so a zero in the ring would be a real hole
+    var smp_data: [64]i16 = undefined;
+    for (&smp_data, 0..) |*v, i| v.* = if (i % 2 == 0) 12000 else -12000;
+    var samples = [1]itf.Sample{.{ .length = 64, .data = &smp_data, .loop_end = 64 }};
+    var ins = itf.Instrument{};
+    for (&ins.note_map, 0..) |*e, n| e.* = .{ .note = @intCast(n), .sample = 1 };
+    var insts = [1]itf.Instrument{ins};
+    var mod = itf.Module{
+        .gpa = undefined,
+        .arena = undefined,
+        .flags = .{ .instruments = true },
+        .samples = &samples,
+        .instruments = &insts,
+    };
+    const p = try gpa.create(Player);
+    defer gpa.destroy(p);
+    p.* = Player.init(&mod, 48000);
+
+    var out: [128 * 2]f32 = @splat(0);
+    // ARMED, transport stopped: the keyboard is the only thing making
+    // a sample, so the ring must BE the mix — the source law, proven
+    // on the one road where the two are provably the same buffer.
+    const floor = tapm.armProbe(.pcm_jam, 0);
+    defer tapm.disarmProbe();
+    p.jamPush(true, 61, 1);
+    p.render(&out);
+
+    var ring: [128 * 2]f32 = @splat(0);
+    tapm.probe.copyLatestSince(&ring, floor);
+    var loud = false;
+    for (out) |v| {
+        if (@abs(v) > 0.01) loud = true;
+    }
+    try std.testing.expect(loud); // the note really sounded
+    try std.testing.expectEqualSlices(f32, &out, &ring);
+
+    // DISARMED: the ring stops moving, whatever the keyboard does
+    tapm.disarmProbe();
+    const held = tapm.probe.wpos.load(.acquire);
+    @memset(&out, 0);
+    p.render(&out);
+    try std.testing.expectEqual(held, tapm.probe.wpos.load(.acquire));
 }
 
 test "I.2e: the envelope dot follows the newest watched voice" {

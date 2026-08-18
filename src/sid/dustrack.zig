@@ -36,7 +36,8 @@ const std = @import("std");
 const dust = @import("dust.zig");
 const engine = @import("engine.zig");
 const sidrig = @import("rig.zig");
-const dsp = @import("../audio/dsp.zig"); // THE ROOM — the strips' knobs
+const dsp = @import("../audio/dsp.zig");
+const tapm = @import("../audio/tap.zig"); // XVIII THE SCOPE: the probe // THE ROOM — the strips' knobs
 
 pub const MAX = sidrig.MAX_DUST;
 
@@ -178,6 +179,13 @@ pub const DustRack = struct {
     /// read, so a SYN column's meter is the chip's truth and not a
     /// guess.
     env_pub: [MAX]std.atomic.Value(u8) = @splat(std.atomic.Value(u8).init(0)),
+    /// XVIII.d THE MOD STRIP — the four LFO outputs and the two mod
+    /// envelopes of this slot, one word (dust.packModStrip), published
+    /// with the meters. `mod_live_pub` says which of them are ARMED on
+    /// the patch: a stopped LFO reads zero and so does one sitting at
+    /// its centre, and the strip must not draw those the same.
+    mod_pub: [MAX]std.atomic.Value(u64) = @splat(std.atomic.Value(u64).init(0)),
+    mod_live_pub: [MAX]std.atomic.Value(u16) = @splat(std.atomic.Value(u16).init(0)),
 
     // ---- XIII.b: THE BUDGET, made visible ---------------------------
     //
@@ -308,6 +316,8 @@ pub const DustRack = struct {
         self.amp_ramp[slot].snap(1.0);
         self.peak_pub[slot].store(0, .monotonic);
         self.env_pub[slot].store(0, .monotonic);
+        self.mod_pub[slot].store(0, .monotonic);
+        self.mod_live_pub[slot].store(0, .monotonic);
         self.writes_pub[slot].store(0, .monotonic);
         self.steps_pub[slot].store(0, .monotonic);
         self.peak_writes_pub[slot].store(0, .monotonic);
@@ -438,6 +448,9 @@ pub const DustRack = struct {
             }
         }
         const mute_mask = self.mute.load(.acquire);
+        // XVIII — the SCOPE's armed source, read ONCE per call at the
+        // span head like every other knob (off = one relaxed load)
+        const pcode = tapm.probeArmed();
         for (0..MAX) |s| {
             if (!self.on[s]) continue;
             if (self.trace_fn != null) self.trace_now = self.trace_base;
@@ -447,6 +460,7 @@ pub const DustRack = struct {
             const g = self.panGains(s);
             const centred = g[0] == 1.0 and g[1] == 1.0;
             const tap_on = taps.any and self.sending[s] and !muted;
+            const probing = tapm.codeIs(pcode, .dust_slot, s);
             var done: usize = 0;
             var peak: f32 = 0;
             while (done < total) {
@@ -521,6 +535,10 @@ pub const DustRack = struct {
                 // the meter is post-fader PRE-PAN: the strip you hear,
                 // mono, the chip strip's own rule
                 for (f) |v| peak = @max(peak, @abs(v));
+                // ... and THE PROBE reads the very same samples, which
+                // is the whole of the source law: what the scope draws
+                // and what the strip meter says can never disagree.
+                if (probing) tapm.probe.pushMono(f);
                 const span = out[(done + 0) * 2 .. (done + n) * 2];
                 if (!muted) {
                     if (centred) {
@@ -554,9 +572,27 @@ pub const DustRack = struct {
             var e3: [3]u8 = @splat(0);
             sid.env(&e3);
             self.env_pub[s].store(@max(e3[0], @max(e3[1], e3[2])), .monotonic);
+            self.publishModStrip(s);
             self.publishBudget(s, total);
         }
         if (self.trace_fn != null) self.trace_base += @as(u64, total);
+    }
+
+    /// XVIII.d: the slot's live modulation, for the scope's strip. One
+    /// store of each, at the meters' own point.
+    fn publishModStrip(self: *DustRack, s: usize) void {
+        const sl = &self.slots[s];
+        self.mod_pub[s].store(dust.packModStrip(&sl.lfo, &sl.env), .monotonic);
+        var live: u16 = 0;
+        if (sl.patch()) |p| {
+            for (p.lfos, 0..) |l, i| {
+                if (l.on()) live |= @as(u16, 1) << @intCast(i);
+            }
+            for (p.mod_envs, 0..) |e, i| {
+                if (e.on()) live |= @as(u16, 1) << @intCast(dust.MOD_STRIP_LFOS + i);
+            }
+        }
+        self.mod_live_pub[s].store(live, .monotonic);
     }
 
     /// Roll the slot's own counters into a rate. The window is a quarter

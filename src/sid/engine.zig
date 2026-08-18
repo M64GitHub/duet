@@ -11,7 +11,8 @@
 
 const std = @import("std");
 const c = @cImport(@cInclude("sid_shim.h"));
-const dsp = @import("../audio/dsp.zig"); // THE ROOM (M17) — per-chip faders
+const dsp = @import("../audio/dsp.zig");
+const tapm = @import("../audio/tap.zig"); // XVIII THE SCOPE: the probe // THE ROOM (M17) — per-chip faders
 
 pub const PAL_CLOCK: f64 = 985248.0;
 
@@ -507,11 +508,18 @@ pub const SidEngine = struct {
 
     fn renderSpan(self: *SidEngine, out: []f32, n: usize, taps: dsp.fx.Taps) void {
         const scale: f32 = self.gain / 32768.0;
+        // XVIII THE SCOPE — the armed source, one relaxed load per span.
+        // A SID probe is the CHIP and not a voice on purpose: reSID's
+        // filter runs on the SUM of the selected voices, so a per-voice
+        // trace could only ever be the pre-filter oscillator — a
+        // picture of something you are not hearing (docs/SETTLED.md).
+        const pcode = tapm.probeArmed();
         for (&self.sids, 0..) |*slot, ci| {
             if (slot.*) |*s| {
                 s.render(self.tmp[0..n]);
                 const g = self.panGains(ci);
                 var peak: f32 = 0;
+                const probing = tapm.codeIs(pcode, .sid_chip, ci);
                 const eq = &self.chip_eq[ci];
                 if (taps.any and self.chip_sending[ci]) {
                     // THE SENDING PATH (M32) — one honest route: to
@@ -538,6 +546,7 @@ pub const SidEngine = struct {
                             v = fv * fg;
                         }
                         peak = @max(peak, @abs(v));
+                        if (probing) self.ftmp[i] = v; // read above, ours now
                         st[i * 2] = v * g[0];
                         st[i * 2 + 1] = v * g[1];
                     }
@@ -582,6 +591,7 @@ pub const SidEngine = struct {
                             out[i * 2] += v * g[0];
                             out[i * 2 + 1] += v * g[1];
                             peak = @max(peak, @abs(v));
+                            if (probing) self.ftmp[i] = v;
                         }
                         self.chip_ramp[ci].cur = fg;
                     }
@@ -593,6 +603,7 @@ pub const SidEngine = struct {
                         out[i * 2] += v * g[0];
                         out[i * 2 + 1] += v * g[1];
                         peak = @max(peak, @abs(v));
+                        if (probing) self.ftmp[i] = v;
                     }
                 } else {
                     // the chip's fader rides the MONO signal pre-pan
@@ -613,9 +624,14 @@ pub const SidEngine = struct {
                         out[i * 2] += v * g[0];
                         out[i * 2 + 1] += v * g[1];
                         peak = @max(peak, @abs(v));
+                        if (probing) self.ftmp[i] = v;
                     }
                     self.chip_ramp[ci].cur = fg;
                 }
+                // XVIII: every branch above left the chip's own MONO
+                // strip in ftmp (the EQ path already had it there) —
+                // post-EQ, post-fader, pre-pan, the meter's own point.
+                if (probing) tapm.probe.pushMono(self.ftmp[0..n]);
                 // max-accumulate; the UI swap(0)s per frame, so the
                 // meter is the exact peak since its last read
                 const prev: f32 =

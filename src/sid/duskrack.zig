@@ -46,9 +46,11 @@
 
 const std = @import("std");
 const dusk = @import("dusk.zig");
+const dust = @import("dust.zig"); // the shared LFO/DAHDSR shapes + XVIII.d's packing
 const sidrig = @import("rig.zig");
 const itf = @import("../it/format.zig");
 const dsp = @import("../audio/dsp.zig");
+const tapm = @import("../audio/tap.zig"); // XVIII THE SCOPE: the probe
 
 pub const MAX = sidrig.MAX_DUSK;
 
@@ -124,6 +126,12 @@ pub const DuskRack = struct {
     /// strip meter's second bar, `dust.env_pub`'s twin from the
     /// software ladder instead of a reSID.
     env_pub: [MAX]std.atomic.Value(u8) = @splat(std.atomic.Value(u8).init(0)),
+    /// XVIII.d THE MOD STRIP, DUSK's own: the four SLOT-scoped LFOs and
+    /// the four mod envelopes of the NEWEST sounding note (they are per
+    /// INSTANCE here — §8's scope split — so the strip watches the note
+    /// you just played, which is the one you are dialing against).
+    mod_pub: [MAX]std.atomic.Value(u64) = @splat(std.atomic.Value(u64).init(0)),
+    mod_live_pub: [MAX]std.atomic.Value(u16) = @splat(std.atomic.Value(u16).init(0)),
 
     /// Per-slot peak of the last span (post-DC, pre-bus) — the grid's
     /// column VU and the coming strip meter. f32 bits; the UI swaps to 0.
@@ -290,6 +298,8 @@ pub const DuskRack = struct {
         self.slots[slot] = .{};
         self.peak_pub[slot].store(0, .monotonic);
         self.env_pub[slot].store(0, .monotonic);
+        self.mod_pub[slot].store(0, .monotonic);
+        self.mod_live_pub[slot].store(0, .monotonic);
         // the strip's own memory goes with the pool: a re-armed slot
         // starts from its knobs, never from the last one's ring
         for (&self.eq[slot]) |*e| e.resetState();
@@ -366,6 +376,8 @@ pub const DuskRack = struct {
             }
         }
         const mute_mask = self.mute.load(.acquire);
+        // XVIII — the SCOPE's armed source, read once at the span head
+        const pcode = tapm.probeArmed();
         for (0..MAX) |s| {
             if (!self.on[s]) continue;
             self.slots[s].drain(); // the keyboard's notes, at the span head
@@ -373,6 +385,7 @@ pub const DuskRack = struct {
             const g = self.balGains(s);
             const centred = g[0] == 1.0 and g[1] == 1.0;
             const tap_on = taps.any and self.sending[s] and !muted;
+            const probing = tapm.codeIs(pcode, .dusk_slot, s);
             var done: usize = 0;
             var peak: f32 = 0;
             while (done < total) {
@@ -417,6 +430,11 @@ pub const DuskRack = struct {
                 // hear (the DUST strip's own rule, pre-pan there) —
                 // the pair's louder side
                 for (fl, fr) |vl, vr| peak = @max(peak, @max(@abs(vl), @abs(vr)));
+                // ... and THE PROBE (XVIII) takes the pair itself from
+                // the same point, both sides: DUSK is the one family
+                // whose source is genuinely stereo, so the scope keeps
+                // the two lanes instead of folding them here.
+                if (probing) tapm.probe.pushPair(fl, fr);
                 const span = out[(done + 0) * 2 .. (done + n) * 2];
                 if (!muted) {
                     if (centred) {
@@ -447,7 +465,28 @@ pub const DuskRack = struct {
             const prev: f32 = @bitCast(self.peak_pub[s].load(.monotonic));
             self.peak_pub[s].store(@bitCast(@max(peak, prev)), .monotonic);
             self.env_pub[s].store(self.slots[s].envPeak(), .monotonic);
+            self.publishModStrip(s);
         }
+    }
+
+    /// XVIII.d: the slot's live modulation, for the scope's strip.
+    fn publishModStrip(self: *DuskRack, s: usize) void {
+        const sl = &self.slots[s];
+        const envs: []const dust.EnvRun = if (sl.newestModEnvs()) |envs2|
+            envs2
+        else
+            &[_]dust.EnvRun{};
+        self.mod_pub[s].store(dust.packModStrip(&sl.lfo, envs), .monotonic);
+        var live: u16 = 0;
+        if (sl.patch()) |p| {
+            for (p.lfos, 0..) |l, i| {
+                if (l.on()) live |= @as(u16, 1) << @intCast(i);
+            }
+            for (p.mod_envs, 0..) |e, i| {
+                if (e.on()) live |= @as(u16, 1) << @intCast(dust.MOD_STRIP_LFOS + i);
+            }
+        }
+        self.mod_live_pub[s].store(live, .monotonic);
     }
 
     /// The render hook the player calls inside its spans.
