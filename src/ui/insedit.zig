@@ -90,6 +90,11 @@ pub const Field = enum {
     /// `screens.SLOT_BTNS_PLAIN`, which is what the pane draws.
     b_clear,
     b_clear_notes,
+    /// ... and XVIII.h's odd one out, which acts on the PAGE: [OSC]
+    /// shows and hides the scope band. Every detail pane's button row
+    /// ends with it (`screens.SLOT_BTNS_*`), so the walk that reaches
+    /// CLEAR reaches it too.
+    b_osc,
 
     nna,
     dct,
@@ -132,6 +137,7 @@ pub const FIELDS = [_]Slot{
     .{ .f = .name, .row = 0, .col = 0, .kind = .name },
     .{ .f = .b_clear, .row = 0, .col = 1, .kind = .button },
     .{ .f = .b_clear_notes, .row = 0, .col = 2, .kind = .button },
+    .{ .f = .b_osc, .row = 0, .col = 3, .kind = .button },
 
     .{ .f = .nna, .row = 1, .col = 0, .kind = .cycle, .states = 4 },
     .{ .f = .dct, .row = 1, .col = 1, .kind = .cycle, .states = 4 },
@@ -245,7 +251,7 @@ pub fn refocus(ed: *Editor, ins: *const Ins) void {
 
 pub fn value(ins: *const Ins, f: Field) i32 {
     return switch (f) {
-        .name, .b_clear, .b_clear_notes => 0,
+        .name, .b_clear, .b_clear_notes, .b_osc => 0,
         .nna => ins.nna,
         .dct => ins.dct,
         .dca => ins.dca,
@@ -273,7 +279,7 @@ pub fn value(ins: *const Ins, f: Field) i32 {
 pub fn store(ins: *Ins, f: Field, v: i32) void {
     const u: u32 = @intCast(@max(v, 0));
     switch (f) {
-        .name, .b_clear, .b_clear_notes => {},
+        .name, .b_clear, .b_clear_notes, .b_osc => {},
         .nna => ins.nna = @intCast(@min(u, 3)),
         .dct => ins.dct = @intCast(@min(u, 3)),
         .dca => ins.dca = @intCast(@min(u, 2)),
@@ -446,11 +452,15 @@ pub const Action = union(enum) {
 
 /// Which slot verb a BUTTON field is (the swiedit/smpedit twin).
 pub fn slotVerbOf(f: Field) screens.SlotBtn {
-    return if (f == .b_clear) .clear else .clear_notes;
+    return switch (f) {
+        .b_clear => .clear,
+        .b_osc => .osc,
+        else => .clear_notes,
+    };
 }
 
 /// The title row's buttons, in the order the arrows walk them.
-pub const SLOT_BTN_FIELDS = [_]Field{ .b_clear, .b_clear_notes };
+pub const SLOT_BTN_FIELDS = [_]Field{ .b_clear, .b_clear_notes, .b_osc };
 
 fn one(f: Field, v: i32) Action {
     return .{ .write = .{ .set = .{ .f = f, .v = v } } };
@@ -722,6 +732,7 @@ pub fn describe(ins: *const Ins, ed: *const Editor, buf: []u8) []const u8 {
         .name => "instrument name, 25 characters (BKSP deletes; SPACE types here)",
         .b_clear => "CLEAR: blank THIS slot and touch nothing else - every cell keeps the number it types",
         .b_clear_notes => "CLEAR+NOTES: blank the slot AND wipe every cell that used it - note, volume and effect",
+        .b_osc => "OSC: show or hide the scope band - it draws what the keyboard plays (ALT+O does the same)",
         .nna => switch (v) {
             0 => "NNA CUT: a new note on the channel stops this one dead",
             1 => "NNA CONTINUE: a new note moves this one to a background voice, still ringing",
@@ -871,6 +882,7 @@ pub fn fieldLabel(f: Field) []const u8 {
         .name => "NAME",
         .b_clear => "CLEAR",
         .b_clear_notes => "CLEAR+NOTES",
+        .b_osc => "OSC",
         .nna => "NEW NOTE ACTION",
         .dct => "DUPLICATE CHECK",
         .dca => "DUPLICATE ACTION",
@@ -899,8 +911,10 @@ test "THE SLOT'S BUTTONS: an I## gets the two that need no file" {
     for (SLOT_BTN_FIELDS, screens.SLOT_BTNS_PLAIN) |f, want|
         try t.expectEqual(want, slotVerbOf(f));
     // ... and NOT the file pair: DUET has no .iti format, so offering
-    // LOAD/SAVE here would be a button that could only ever refuse
-    try t.expectEqual(@as(usize, 2), SLOT_BTN_FIELDS.len);
+    // LOAD/SAVE here would be a button that could only ever refuse.
+    // Three, since XVIII.h: the two verbs plus the page's own [OSC].
+    try t.expectEqual(@as(usize, 3), SLOT_BTN_FIELDS.len);
+    try t.expectEqual(screens.SlotBtn.osc, slotVerbOf(.b_osc));
     var ed = Editor{};
     const ins = itf.blankInstrument();
     ed.cur.idx = indexOf(.b_clear);

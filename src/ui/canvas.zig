@@ -16,11 +16,74 @@ pub const Cell = struct {
     bg: Rgb = .{},
 };
 
+/// XVIII.h — WHAT A DRAW PUT WHERE. A pane that scrolls has to know two
+/// numbers about the thing it is scrolling: how far down the content
+/// reaches, and which row the CURSOR is on. Asking each face would be
+/// six answers that can drift from six draws (this repo's oldest bug
+/// shape), so nothing is asked: the probe WATCHES the draw. A cursor is
+/// a BLOCK — one of two background colours behind a cell, the same two
+/// in every pane of this program — and the caller names them, so the
+/// canvas stays a dumb surface with no idea what a theme is.
+pub const CursorProbe = struct {
+    /// the two backgrounds that mean "the cursor is here"
+    a: Rgb,
+    b: Rgb,
+    /// THE CONTENT ENDED. Every face closes with a hint line pinned to
+    /// the bottom of the pane, and that row is FURNITURE: counting it
+    /// as the deepest content would say the pane always has one more
+    /// row below, forever. It cannot be recognised by its ROW — a face
+    /// that does not know how tall it is draws its own last line
+    /// straight onto the same one, and THAT is content, the whole
+    /// reason the pane scrolls — so it is recognised by ORDER instead:
+    /// `endContent` before the hint, and everything after is chrome.
+    closed: bool = false,
+    /// the deepest row anything was drawn on (CONTENT rows, so the
+    /// answer does not move when the view scrolls)
+    reach: usize = 0,
+    /// ... and the rows the cursor block covered
+    top: usize = 0,
+    bot: usize = 0,
+    seen: bool = false,
+
+    fn saw(self: *CursorProbe, y: usize, bg: Rgb) void {
+        if (self.closed) return;
+        if (y > self.reach) self.reach = y;
+        if (!std.meta.eql(bg, self.a) and !std.meta.eql(bg, self.b)) return;
+        if (!self.seen) {
+            self.top = y;
+            self.bot = y;
+            self.seen = true;
+            return;
+        }
+        self.top = @min(self.top, y);
+        self.bot = @max(self.bot, y);
+    }
+};
+
 pub const TextCanvas = struct {
     w: usize,
     h: usize,
     cells: []Cell,
     allocator: std.mem.Allocator,
+
+    // ---- XVIII.h THE PANE VIEWPORT ---------------------------------
+    //
+    // `h` is the height the DRAWING code lays out in; these four say
+    // where that layout lands on the real screen. A plain canvas leaves
+    // them alone and every road below is the identity.
+    /// content rows scrolled off the top
+    off: usize = 0,
+    /// the first SCREEN row this view may write (the rows above belong
+    /// to the page header, which does not scroll)
+    top: usize = 0,
+    /// one past the last SCREEN row it may write; 0 means `h`
+    vis: usize = 0,
+    /// MEASURE ONLY: run the whole draw, store nothing, and let the
+    /// probe read the geometry back. The scroll is decided from this
+    /// and the real draw follows in the same frame, so a dump of one
+    /// frame is the same picture as a session's
+    dry: bool = false,
+    probe: ?*CursorProbe = null,
 
     pub fn init(allocator: std.mem.Allocator, w: usize, h: usize) !TextCanvas {
         const cells = try allocator.alloc(Cell, w * h);
@@ -50,13 +113,76 @@ pub const TextCanvas = struct {
         };
     }
 
+    /// XVIII.h — A SCROLLED WINDOW onto the same cells. The face lays
+    /// out in `h + off` rows, as tall as it wants to be, and this view
+    /// drops the result `off` rows higher on the real screen, keeping
+    /// only the band `[top, h)`.
+    ///
+    /// THE ARITHMETIC IS WHY IT IS THIS SHAPE: the content is exactly
+    /// `off` rows taller than the window, so the face's bottom-anchored
+    /// rows — its own hint at `h-3`, which s115 shortened the pane to
+    /// keep on screen — land back on the same screen rows they had
+    /// before. Nothing is pinned by hand; the scroll simply does not
+    /// reach them.
+    ///
+    /// The view BORROWS the cells: never deinit one.
+    pub fn viewScroll(self: *const TextCanvas, off: usize, top: usize) TextCanvas {
+        const vis = @min(self.h, if (self.vis == 0) self.h else self.vis);
+        return .{
+            .w = self.w,
+            .h = vis + off,
+            .cells = self.cells,
+            .allocator = self.allocator,
+            .off = off,
+            .top = top,
+            .vis = vis,
+        };
+    }
+
+    /// XVIII.h — EVERYTHING FROM HERE IS THE PANE'S FURNITURE, not
+    /// content the scroll has to be able to reach. Called once by each
+    /// face, immediately before its hint line. A no-op off a measuring
+    /// canvas, which is every canvas but one.
+    pub fn endContent(self: *TextCanvas) void {
+        if (self.probe) |pr| pr.closed = true;
+    }
+
+    /// ... and the MEASURING twin of `viewScroll`: the same layout
+    /// space, no cells at all, the probe reading what the draw asked
+    /// for. THE HEIGHT IS THE PANE'S OWN and never the scrolled one —
+    /// a face that hangs its block off the bottom must measure as
+    /// fitting, or the pane it is on could never scroll back.
+    pub fn measure(w: usize, h: usize, probe: *CursorProbe) TextCanvas {
+        return .{
+            .w = w,
+            .h = h,
+            .cells = &.{},
+            .allocator = undefined,
+            .dry = true,
+            .probe = probe,
+        };
+    }
+
     pub fn clear(self: *TextCanvas) void {
         @memset(self.cells, Cell{});
     }
 
     pub fn put(self: *TextCanvas, x: usize, y: usize, ch: u21, fg: Rgb, bg: Rgb) void {
-        if (x >= self.w or y >= self.h) return;
-        self.cells[y * self.w + x] = .{ .ch = ch, .fg = fg, .bg = bg };
+        if (x >= self.w) return;
+        // A MEASURING PASS TAKES ROWS THE REAL ONE WOULD DROP. A face
+        // with a fixed layout draws past the bottom of a short pane and
+        // those cells are simply lost on screen; if the measure lost
+        // them too, the pane could never learn there was anything down
+        // there to scroll to.
+        if (self.dry) {
+            if (self.probe) |pr| pr.saw(y, bg);
+            return;
+        }
+        if (y >= self.h) return;
+        if (y < self.off) return; // scrolled off the top
+        const sy = y - self.off;
+        if (sy < self.top or sy >= (if (self.vis == 0) self.h else self.vis)) return;
+        self.cells[sy * self.w + x] = .{ .ch = ch, .fg = fg, .bg = bg };
     }
 
     /// ASCII ONLY — byte-wise, like movy's putStrXY. That is the right

@@ -114,6 +114,9 @@ pub const HField = enum {
     clear_notes,
     load,
     save,
+    /// ... and XVIII.h's [OSC], which acts on the PAGE and not on the
+    /// slot: it shows and hides the scope band.
+    osc,
 };
 
 /// How a field takes input.
@@ -153,6 +156,7 @@ pub const HEADER = [_]HSlot{
     .{ .f = .clear_notes, .row = 0, .col = 2, .kind = .button },
     .{ .f = .load, .row = 0, .col = 3, .kind = .button },
     .{ .f = .save, .row = 0, .col = 4, .kind = .button },
+    .{ .f = .osc, .row = 0, .col = 5, .kind = .button },
 
     .{ .f = .ad_a, .row = 1, .col = 0, .kind = .nib_hi, .off = C.OFF_AD },
     .{ .f = .ad_d, .row = 1, .col = 1, .kind = .nib_lo, .off = C.OFF_AD },
@@ -192,12 +196,13 @@ pub fn slotVerbOf(f: HField) screens.SlotBtn {
         .clear => .clear,
         .clear_notes => .clear_notes,
         .load => .load,
+        .osc => .osc,
         else => .save,
     };
 }
 
 /// The title row's buttons, in the order the arrows walk them.
-pub const SLOT_BTN_FIELDS = [_]HField{ .clear, .clear_notes, .load, .save };
+pub const SLOT_BTN_FIELDS = [_]HField{ .clear, .clear_notes, .load, .save, .osc };
 
 pub fn slotOf(idx: usize) HSlot {
     return HEADER[@min(idx, HEADER.len - 1)];
@@ -1088,6 +1093,7 @@ fn describeHeader(inst: *const Ins, idx: usize, buf: []u8) []const u8 {
         .clear_notes => "CLEAR+NOTES: blank the slot AND wipe every cell that used it - note, volume and effect",
         .load => "LOAD: copy a .swi from disk INTO this slot - the instrument moves in, the file is not linked",
         .save => "SAVE: write a copy of THIS instrument out as a .swi - the slot keeps living in the project",
+        .osc => "OSC: show or hide the scope band - it draws what the keyboard plays (ALT+O does the same)",
         .ad_a => fmt(buf, "ATTACK {X:0>1} - how fast the note reaches full volume", .{v}),
         .ad_d => fmt(buf, "DECAY {X:0>1} - the fall from peak down to the sustain level", .{v}),
         .sr_s => fmt(buf, "SUSTAIN {X:0>1} - the level the note holds while gated (8 = MIDI velocity)", .{v}),
@@ -1140,7 +1146,7 @@ fn describeHeader(inst: *const Ins, idx: usize, buf: []u8) []const u8 {
 
 // ---------------------------------------------------------------- tests
 
-test "THE SLOT'S BUTTONS: the header's four, in the pane's own order" {
+test "THE SLOT'S BUTTONS: the header's four plus [OSC], in the pane's own order" {
     // the grid and the drawn block must name the same verbs in the
     // same order, or ENTER on `[LOAD]` would fire SAVE
     try t.expectEqual(SLOT_BTN_FIELDS.len, screens.SLOT_BTNS_FILE.len);

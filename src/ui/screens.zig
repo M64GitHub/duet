@@ -517,6 +517,13 @@ pub const SlotBtn = enum {
     /// M40: open THE SAMPLE SURGERY on this P## — the sample pane's
     /// own fifth verb (only PCM has data ops to run).
     edit,
+    /// XVIII.h: show or hide THE SCOPE. The odd one out — it acts on
+    /// the PAGE and not on the slot — and it is here because that is
+    /// where the hand already is: the band shows what the keyboard
+    /// plays, which is the slot this pane is standing on. m64 moved it
+    /// off the rack's button row for exactly the reason LOAD and SAVE
+    /// left it in VIII.3b: down there you are standing on no slot.
+    osc,
 
     pub fn label(self: SlotBtn) []const u8 {
         return switch (self) {
@@ -525,6 +532,7 @@ pub const SlotBtn = enum {
             .load => "LOAD",
             .save => "SAVE",
             .edit => "EDIT",
+            .osc => "OSC",
         };
     }
 
@@ -538,9 +546,13 @@ pub const SlotBtn = enum {
 /// an `S##`/`W##` is a `.swi`), and the one that does not. The sample
 /// pane's own set adds [EDIT] — do NOT grow SLOT_BTNS_FILE for it,
 /// the SWI header pane draws that same array (M40's shared-array trap).
-pub const SLOT_BTNS_FILE = [_]SlotBtn{ .clear, .clear_notes, .load, .save };
-pub const SLOT_BTNS_SMP = [_]SlotBtn{ .clear, .clear_notes, .load, .save, .edit };
-pub const SLOT_BTNS_PLAIN = [_]SlotBtn{ .clear, .clear_notes };
+/// [OSC] closes every one of them (XVIII.h): it is not a slot verb, so
+/// it never joins the kind's own set — it is APPENDED to whichever set
+/// the pane draws, which is why it is always the last chip on the row
+/// and why a pane that grows a verb does not have to think about it.
+pub const SLOT_BTNS_FILE = [_]SlotBtn{ .clear, .clear_notes, .load, .save, .osc };
+pub const SLOT_BTNS_SMP = [_]SlotBtn{ .clear, .clear_notes, .load, .save, .edit, .osc };
+pub const SLOT_BTNS_PLAIN = [_]SlotBtn{ .clear, .clear_notes, .osc };
 
 /// Total width of a button block, for the "does it fit beside the
 /// title text" question the detail panes ask.
@@ -648,12 +660,16 @@ test "THE ZONES: two halves on the grid, three on the console, and it wraps" {
 }
 
 test "THE SLOT'S VERBS: the two sets, and what they cost in columns" {
-    // the file kinds get all four, an I## the two that need no file
-    try t.expectEqual(@as(usize, 4), SLOT_BTNS_FILE.len);
-    try t.expectEqual(@as(usize, 2), SLOT_BTNS_PLAIN.len);
-    // [CLEAR] [CLR+NOTES] [LOAD] [SAVE] = 8+12+7+7 - the last space
-    try t.expectEqual(@as(usize, 33), slotBtnWidth(&SLOT_BTNS_FILE));
-    try t.expectEqual(@as(usize, 19), slotBtnWidth(&SLOT_BTNS_PLAIN));
+    // the file kinds get all four, an I## the two that need no file —
+    // plus [OSC], which every set ends with and no set counts as its own
+    try t.expectEqual(@as(usize, 5), SLOT_BTNS_FILE.len);
+    try t.expectEqual(@as(usize, 3), SLOT_BTNS_PLAIN.len);
+    try t.expectEqual(SlotBtn.osc, SLOT_BTNS_FILE[SLOT_BTNS_FILE.len - 1]);
+    try t.expectEqual(SlotBtn.osc, SLOT_BTNS_SMP[SLOT_BTNS_SMP.len - 1]);
+    try t.expectEqual(SlotBtn.osc, SLOT_BTNS_PLAIN[SLOT_BTNS_PLAIN.len - 1]);
+    // [CLEAR] [CLR+NOTES] [LOAD] [SAVE] [OSC] = 8+12+7+7+6 - the last space
+    try t.expectEqual(@as(usize, 39), slotBtnWidth(&SLOT_BTNS_FILE));
+    try t.expectEqual(@as(usize, 25), slotBtnWidth(&SLOT_BTNS_PLAIN));
     // ... which is why the block wraps at the 80-column floor: the
     // detail pane is 55 wide there and the SWI title text ends at 35
     try t.expect(35 + slotBtnWidth(&SLOT_BTNS_FILE) > 55);

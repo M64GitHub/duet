@@ -4919,11 +4919,6 @@ fn runDumpScreen(
     }
     st.seedChordSel(); // the column shows what $7F runs (the live twin)
     st.noteInsSelection(); // seed the LAST chip for headless dumps
-    // the rack's scroll is the SESSION's, once a frame — the dump has to
-    // run it too or `--page ins` is not a twin of the screen (s53: the
-    // page that drew nothing at all was invisible to every dump test,
-    // because the dump left `ins_scroll` at 0 and got lucky)
-    st.clampRackScroll(insview.listHeight(canvas.h, &st));
     // XIII: the cockpit's DUST rows degrade with the height, and the
     // key path resolves the same rung the draw path does
     st.proj_h = canvas.h;
@@ -4936,6 +4931,24 @@ fn runDumpScreen(
     // XVIII THE SCOPE's band, last: it is a layer over whatever page
     // the rest of this function set up
     if (osc_twin_kind) |kind| oscTwin(&st, kind);
+    // ... and the instruments page's two scrolls AFTER it, because the
+    // band is what decides how many rows they are counting in. Doing
+    // them any earlier measured a pane three rows taller than the one
+    // that then got drawn — the dump grew a scrollbar for content that
+    // was never off screen.
+    //
+    // the rack's scroll is the SESSION's, once a frame — the dump has
+    // to run it too or `--page ins` is not a twin of the screen (s53:
+    // the page that drew nothing at all was invisible to every dump
+    // test, because the dump left `ins_scroll` at 0 and got lucky)
+    const dump_pane_h = st.oscPaneH(canvas.w, canvas.h);
+    st.clampRackScroll(insview.listHeight(dump_pane_h, &st));
+    // XVIII.h — and the detail side's own. TWICE: the pass reads the
+    // cursor's row off a measuring draw, and an inner viewport can
+    // move under it, so the second pass is the fixed point a live
+    // session reaches on its next frame.
+    insview.followDetailScroll(&st, canvas.w, dump_pane_h);
+    insview.followDetailScroll(&st, canvas.w, dump_pane_h);
     drawPage(&canvas, &st, km);
     if (open_dlg) {
         // --page open: the file dialog over the pattern chrome, pinned
@@ -9428,7 +9441,6 @@ fn insNav(
                 const btns = st.rackButtons(&bbuf);
                 switch (btns[@min(st.rack_btn, btns.len - 1)]) {
                     .import => dlg.openFor(.import, st.fileMode(), st.synthArms(), cfg),
-                    .osc => oscToggle(st),
                     .iti => itiSeedOpen(st),
                     .expand => rackExpandVerb(st),
                     .shrink => rackShrinkVerb(st),
@@ -11171,7 +11183,7 @@ fn dustEditChar(sess: *Session, st: *hud.State, ch: u8, shift: bool) bool {
     // 'f' follows the playhead on the cursor's column (§6.2), and it is
     // a GLANCE — nothing saves it and nothing records it
     if ((ch == 'f' or ch == 'F') and st.dust_ed.face == .tables and
-        st.dust_ed.zone != .strip and st.dust_ed.zone != .syn)
+        !dustedit.onStrip(st.dust_ed.zone))
     {
         _ = dustedit.command(&st.dust_ed, patch, &dust_scratch, .toggle_follow);
         st.setStatus(if (st.dust_ed.follow)
@@ -11202,20 +11214,23 @@ fn dustEditNav(sess: *Session, st: *hud.State, k: anytype) bool {
         // SHIFT+LEFT/RIGHT is THE SLOT SELECTOR itself (s92, §6.1's
         // chip; `.syn` is the chip stood on, `.strip` the speed road)
         .ShiftLeft => {
-            if (st.dust_ed.zone == .strip or st.dust_ed.zone == .syn)
+            if (dustedit.onStrip(st.dust_ed.zone))
                 return dustSlotStep(sess, st, -1);
             return dustAct(sess, st, &dust_scratch, dustedit.nudge(&st.dust_ed, patch, &dust_scratch, -1, false));
         },
         .ShiftRight => {
-            if (st.dust_ed.zone == .strip or st.dust_ed.zone == .syn)
+            if (dustedit.onStrip(st.dust_ed.zone))
                 return dustSlotStep(sess, st, 1);
             return dustAct(sess, st, &dust_scratch, dustedit.nudge(&st.dust_ed, patch, &dust_scratch, 1, false));
         },
         .ShiftUp => return dustAct(sess, st, &dust_scratch, dustedit.nudge(&st.dust_ed, patch, &dust_scratch, 1, true)),
         .ShiftDown => return dustAct(sess, st, &dust_scratch, dustedit.nudge(&st.dust_ed, patch, &dust_scratch, -1, true)),
         .Enter => {
-            if (st.dust_ed.zone == .strip or st.dust_ed.zone == .syn) {
-                _ = dustedit.moveVert(&st.dust_ed, patch, 1); // step into the face
+            if (dustedit.onStrip(st.dust_ed.zone)) {
+                // XVIII.h: the row's third stop is a BUTTON, not a way
+                // in — ENTER on it does what the button says
+                if (st.dust_ed.zone == .osc) oscToggle(st) else _ =
+                    dustedit.moveVert(&st.dust_ed, patch, 1); // step into the face
                 return true;
             }
             // XIII.c — THE PICKER IS THE TEACHER (§6.1): ten sources and
@@ -11560,7 +11575,7 @@ fn duskEditChar(
     // 'f' follows the playhead on the cursor's column (the XIII.b
     // glance, one bank over) — nothing saves it, nothing records it
     if ((ch == 'f' or ch == 'F') and st.dusk_ed.face == .tables and
-        st.dusk_ed.zone != .strip and st.dusk_ed.zone != .syn)
+        !duskedit.onStrip(st.dusk_ed.zone))
     {
         _ = duskedit.command(&st.dusk_ed, patch, &dusk_scratch, .toggle_follow);
         st.setStatus(if (st.dusk_ed.follow)
@@ -11597,20 +11612,23 @@ fn duskEditNav(
         // LSDJ everywhere; on the strip SHIFT+LEFT/RIGHT is THE SLOT
         // SELECTOR itself (the DUST rule, one bank over)
         .ShiftLeft => {
-            if (st.dusk_ed.zone == .strip or st.dusk_ed.zone == .syn)
+            if (duskedit.onStrip(st.dusk_ed.zone))
                 return duskSlotStep(sess, st, -1);
             return duskAct(allocator, sess, st, engine, rig, sid_ok, audio_ok, &dusk_scratch, duskedit.nudge(&st.dusk_ed, patch, &dusk_scratch, -1, false));
         },
         .ShiftRight => {
-            if (st.dusk_ed.zone == .strip or st.dusk_ed.zone == .syn)
+            if (duskedit.onStrip(st.dusk_ed.zone))
                 return duskSlotStep(sess, st, 1);
             return duskAct(allocator, sess, st, engine, rig, sid_ok, audio_ok, &dusk_scratch, duskedit.nudge(&st.dusk_ed, patch, &dusk_scratch, 1, false));
         },
         .ShiftUp => return duskAct(allocator, sess, st, engine, rig, sid_ok, audio_ok, &dusk_scratch, duskedit.nudge(&st.dusk_ed, patch, &dusk_scratch, 1, true)),
         .ShiftDown => return duskAct(allocator, sess, st, engine, rig, sid_ok, audio_ok, &dusk_scratch, duskedit.nudge(&st.dusk_ed, patch, &dusk_scratch, -1, true)),
         .Enter => {
-            if (st.dusk_ed.zone == .strip or st.dusk_ed.zone == .syn) {
-                _ = duskedit.moveVert(&st.dusk_ed, patch, 1); // step into the face
+            if (duskedit.onStrip(st.dusk_ed.zone)) {
+                // XVIII.h: the row's third stop is a BUTTON, not a way
+                // in — ENTER on it does what the button says
+                if (st.dusk_ed.zone == .osc) oscToggle(st) else _ =
+                    duskedit.moveVert(&st.dusk_ed, patch, 1); // step into the face
                 return true;
             }
             // XIV.d — THE PICKER IS THE TEACHER (the XIII.c ruling, one
@@ -12402,6 +12420,8 @@ fn slotVerb(
         // the verb road is shared and a stray fire must do nothing
         .edit => if (st.smpSelIdx() != null)
             pcmOpen(allocator, sess, st),
+        // XVIII.h: the one chip on this row that is not about the slot
+        .osc => oscToggle(st),
     }
 }
 
@@ -23034,7 +23054,18 @@ fn runSession(
             // a card, and the key that had just worked read as broken.
             const rack_total = st.rackEnd();
             if (st.ins_sel > rack_total) st.ins_sel = rack_total;
-            st.clampRackScroll(insview.listHeight(rows, &st));
+            // XVIII: in the rows the pane REALLY has. The scope's band
+            // takes them off the BOTTOM, so a clamp counting the whole
+            // terminal let the selection walk under the beam — the
+            // list drew a shorter window than the scroll believed in
+            // (m64: *"the list view is not aware that the screen
+            // height has changed for it"*).
+            const pane_h = st.oscPaneH(cols, rows);
+            st.clampRackScroll(insview.listHeight(pane_h, &st));
+            // XVIII.h — and every viewport on the DETAIL side counts in
+            // the pane's OWN rows too. Not the scrolled ones: a face
+            // that fits is exactly a face the pane never scrolls, and
+            // sizing its list by the scroll would make that circular.
             // the editors: the selection can move under them (;/' pick
             // instruments from anywhere), so re-derive the cursor's
             // limits every frame, keep the SWI table row on screen, and
@@ -23043,7 +23074,7 @@ fn runSession(
             if (st.ins_focus == .editor) {
                 if (st.swiSel()) |inst| {
                     swiedit.clamp(&st.swi_ed, inst);
-                    insview.scrollFollow(&st.swi_ed, rows);
+                    insview.scrollFollow(&st.swi_ed, pane_h);
                 } else if (st.smpSel() != null) {
                     // the sample grid is fixed, so only the index needs
                     // holding — there is nothing under it that can shrink
@@ -23051,20 +23082,20 @@ fn runSession(
                 } else if (st.itiSel()) |inst| {
                     st.iti_ed.cur.idx = @min(st.iti_ed.cur.idx, insedit.FIELDS.len - 1);
                     st.iti_ed.map_row = @min(st.iti_ed.map_row, 119);
-                    insedit.scrollFollowMap(&st.iti_ed, insview.itiMapRowsVisible(rows));
+                    insedit.scrollFollowMap(&st.iti_ed, insview.itiMapRowsVisible(pane_h));
                     // ... and the envelope pages' node list (I.2c): the
                     // node count can shrink under the cursor via ^Z
                     if (st.iti_ed.sub.env(inst)) |env| {
                         const n: u8 = @max(env.nodes, 1);
                         if (st.iti_ed.env.node >= n) st.iti_ed.env.node = n - 1;
-                        envedit.scrollFollow(&st.iti_ed.env, insview.envListVisible(rows));
+                        envedit.scrollFollow(&st.iti_ed.env, insview.envListVisible(pane_h));
                     }
                 } else if (dustTarget(sess, &st)) |patch| {
                     // XIII.b: the same re-derivation for the D## faces —
                     // a table can shrink under the cursor via ^Z, and
                     // each of the four viewports follows its own row
                     dustedit.clamp(&st.dust_ed, patch);
-                    insview.dustScrollFollow(&st.dust_ed, patch, &st, rows);
+                    insview.dustScrollFollow(&st.dust_ed, patch, &st, pane_h);
                 } else if (duskTarget(sess, &st)) |patch| {
                     // XIV.b: the K## faces joined the chain the day
                     // their tables could shrink under ^Z — and joining
@@ -23072,9 +23103,15 @@ fn runSession(
                     // s83 twin: the chain's else hands every editor it
                     // does not know back to the list, forever)
                     duskedit.clamp(&st.dusk_ed, patch);
-                    insview.duskScrollFollow(&st.dusk_ed, patch, &st, rows);
+                    insview.duskScrollFollow(&st.dusk_ed, patch, &st, pane_h);
                 } else st.ins_focus = .rack;
             }
+            // XVIII.h — LAST, and once: it runs a measuring draw of the
+            // pane the clamps above just settled, reads the cursor's row
+            // off it and walks the window to it (m64's rule — the
+            // cursor position is the only thing that says when to
+            // scroll, so no face was told anything).
+            insview.followDetailScroll(&st, cols, pane_h);
         }
 
         st.frame_no += 1;

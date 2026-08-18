@@ -32,7 +32,8 @@ const duskedit = @import("duskedit.zig"); // ... and its faces
 const sidrig = @import("../sid/rig.zig"); // ... and MAX_DUST, for the slot selector
 const dustedit = @import("dustedit.zig"); // ... and its faces
 const envedit = @import("envedit.zig");
-const TextCanvas = @import("canvas.zig").TextCanvas;
+const canvas = @import("canvas.zig");
+const TextCanvas = canvas.TextCanvas;
 const Rgb = theme.Rgb;
 
 const LIST_W: usize = 22; // list pane incl. margin
@@ -51,6 +52,118 @@ pub fn listHeight(h: usize, st: *const hud.State) usize {
     const btn = st.rackBtnRows(LIST_W - 1);
     const chrome = LIST_TOP + 2 + btn;
     return if (h > chrome) h - chrome else 1;
+}
+
+// ---------------------------------------------- XVIII.h THE PANE SCROLL
+//
+// m64, after the scope band took rows off the bottom: *"the instrument
+// details pages are not aware that the screen height changed ... when
+// the cursor would go out of screen that should just scroll the whole
+// content ... no input table or field needs to know anything, just the
+// cursor position tells when to scroll."*
+//
+// So nothing on a detail page knows. The pane is drawn into a canvas
+// `det_scroll` rows TALLER than the room it has (`viewScroll`), which
+// lands the whole layout that much higher and leaves the face's own
+// bottom-anchored rows exactly where they were. Where the cursor IS
+// comes from watching a measuring draw (`canvas.CursorProbe`), so the
+// rule below is the only thing that had to be written down — and it is
+// pure, which makes it a test rather than a guess.
+
+/// The first row the detail pane owns: the face strip / title row. The
+/// page header above it never scrolls.
+pub const DETAIL_TOP: usize = 3;
+/// ... and what it keeps at the bottom: the face's own hint line, the
+/// page hairline and the footer bar. s115 shortened the pane precisely
+/// so the hint you are dialing against stays on screen; scrolling it
+/// away would give that back.
+pub const DETAIL_TAIL: usize = 3;
+/// m64: *"when ie 4 lines before it would go out of screen ... it
+/// would already scroll"* — the cursor is never parked on the edge.
+pub const DETAIL_MARGIN: usize = 4;
+
+/// How many rows of BODY the pane shows at this height.
+pub fn detailRows(h: usize) usize {
+    return (h -| DETAIL_TAIL) -| DETAIL_TOP;
+}
+
+/// WHERE THE PANE MAY STAND, given a cursor on content row `cur` and
+/// content reaching row `reach` — the whole rule, and pure.
+///
+/// It answers with a WINDOW and clamps into it rather than moving by
+/// steps: two absolute edges applied in turn can each undo the other
+/// and the pane flips between two positions forever. The margin gives
+/// way on a short pane for the same reason (it may never ask for more
+/// than half the window).
+///
+/// m64 wanted both ends: *"we can scroll down completely and scroll
+/// back up completely"*. Up is free — the top edge is a hard 0. Down
+/// needed the `reach` term: a card's last rows are usually TEXT under
+/// the last field, and a rule that only ever showed `cur + margin`
+/// would leave them one row out of sight for good. So when the content
+/// ends within reach of the cursor, the END is what the window is
+/// aimed at; when it does not (a long table), the plain margin is.
+pub fn followDetail(cur: usize, reach: usize, h: usize) usize {
+    const rows = detailRows(h);
+    if (rows == 0) return 0;
+    // `usize`, explicitly: @min narrows its result to the width of the
+    // smaller operand's range, and `2 * m` then overflows a u3 in
+    // Debug (GOTCHAS § Zig 0.15 — the @min-narrowing family)
+    const m: usize = @min(DETAIL_MARGIN, (rows - 1) / 2);
+    // the row that has to reach the BOTTOM of the window: the cursor
+    // plus m64's margin — or the content's LAST row when the tail is
+    // close enough to come up whole, which is his "scroll down
+    // completely" (a card's last lines are text under the last field,
+    // and a margin alone would leave them one row out of sight for
+    // good). A long table is nowhere near its end, so it keeps the
+    // plain margin.
+    var want = cur + m;
+    if (reach > want and reach <= cur + 2 * m) want = reach;
+    const need = (want + 1) -| (DETAIL_TOP + rows);
+    // ... against two ceilings: the cursor keeps its own margin from
+    // the TOP of the window, and the pane never walks past its last
+    // row of content into empty space
+    const keep = cur -| (DETAIL_TOP + m);
+    const end = (reach + 1) -| (DETAIL_TOP + rows);
+    return @min(need, @min(keep, end));
+}
+
+/// THE TWO NUMBERS THE PANE NEEDS, read off a draw that stores nothing:
+/// which row the cursor block landed on, and how far down the content
+/// reaches. Runs once a frame before the real draw, so the scroll the
+/// window uses and the picture in it are the same frame's — a
+/// `--dump-screen` of one frame shows what a session would.
+pub fn followDetailScroll(st: *hud.State, cw: usize, h: usize) void {
+    if (st.page() != .instruments or cw == 0 or h <= DETAIL_TOP + DETAIL_TAIL) {
+        st.det_scroll = 0;
+        st.det_reach = 0;
+        return;
+    }
+    // the layout space the REAL draw will use, seeded with the scroll
+    // already in hand: a face whose cursor row does not move with the
+    // pane (all of them but the two that bottom-anchor a panel) is
+    // exact on the first pass, and the rest settle on the next frame
+    // THE PANE'S OWN HEIGHT, never the scrolled one. A face that hangs
+    // its block off the bottom (the sample grid, the mod face's
+    // resolution panel) moves with whatever it is handed, so measuring
+    // it in a taller space would say it does not fit — and it always
+    // does, since the scroll leaves the bottom rows exactly where they
+    // were. Measured at `h` it reports the truth, which also makes
+    // this answer a pure function of the page and not of itself.
+    var probe = canvas.CursorProbe{ .a = theme.accent_pink, .b = theme.cursor_bg };
+    var mc = canvas.TextCanvas.measure(cw, h, &probe);
+    drawDetail(&mc, st);
+    st.det_reach = @max(probe.reach, DETAIL_TOP);
+    // NO CURSOR ON THIS PANE (the rack has it, or the list's button
+    // card is up): there is nothing to follow, so the pane shows its
+    // top — the answer that is never surprising
+    if (!probe.seen) {
+        st.det_scroll = 0;
+        return;
+    }
+    // the cursor can be a BLOCK several rows tall (a name field's
+    // caret, a chip): its LAST row is the edge it would fall off
+    st.det_scroll = followDetail(probe.bot, st.det_reach, h);
 }
 
 // ------------------------------------------------- THE IMPORT's picker
@@ -656,7 +769,135 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     var y: usize = 3;
     while (y < h - 2) : (y += 1) c.put(LIST_W + 1, y, '│', theme.sep, theme.bg);
 
-    // ---- right pane: detail -----------------------------------------
+    // ---- right pane: detail ------------------------------------------
+    //
+    // XVIII.h — THE PANE SCROLLS (m64: *"when the cursor would go out
+    // of screen ... that should just scroll the whole content"*). The
+    // face is handed a view that is `det_scroll` rows TALLER than the
+    // room it has and lands that much higher, so a card too long for
+    // the window walks up under the cursor instead of being cut off at
+    // the band. `followDetailScroll` decided the number before this
+    // draw, by watching a measuring one.
+    {
+        var view = c.viewScroll(st.det_scroll, DETAIL_TOP);
+        drawDetail(&view, st);
+    }
+    // ... and it says so, with the rack's own scrollbar (m64's ask):
+    // one column in from the page's right edge, over the band the body
+    // occupies. It no-ops while everything fits.
+    widgets.scrollbar(
+        c,
+        w -| 1,
+        DETAIL_TOP,
+        detailRows(h),
+        (st.det_reach + 1) -| DETAIL_TOP,
+        detailRows(h),
+        st.det_scroll,
+    );
+
+    // ---- footer ------------------------------------------------------
+    c.fillRow(h - 1, theme.text, theme.header_bg);
+    var obuf: [112]u8 = undefined;
+    // the editor's keys change with the pane the cursor is in, so the
+    // footer says what THIS field does, not what the screen can do
+    // (these stay inside 80 columns beside the [test oct N] chip — the
+    // help popup carries the rest)
+    const foot = if (st.ins_focus == .editor and st.dustSelIdx() != null)
+        (if (st.dust_ed.zone == .strip)
+            "LEFT/RIGHT turn the face  DOWN edits  ESC back"
+        else if (st.dust_ed.zone == .syn)
+            "SHIFT+LEFT/RIGHT pick the slot  DOWN edits  ESC back"
+        else if (st.dust_ed.face == .tables)
+            "arrows  digits type  SH+arrows nudge  ENTER +step  BKSP -step  f follow"
+        else
+            "arrows move  digits type  SH+arrows nudge  SPACE jam  ESC back")
+    else if (st.ins_focus == .editor and st.duskSelIdx() != null)
+        (if (st.dusk_ed.zone == .strip)
+            "LEFT/RIGHT turn the face  DOWN edits  ESC back"
+        else if (st.dusk_ed.zone == .syn)
+            "SHIFT+LEFT/RIGHT pick the slot  DOWN edits  ESC back"
+        else
+            "arrows move  digits type  SH+arrows nudge  SPACE jam  ESC back")
+    else if (st.ins_focus == .editor and st.smpSel() != null)
+        (if (smpedit.slotOf(st.smp_ed.cur.idx).kind == .frames)
+            "arrows move  digits type  z zero-cross  SPACE jam  ESC back"
+        else
+            "arrows move  digits type  ENTER switch  SPACE jam  ESC back")
+    else if (st.ins_focus == .editor and st.itiSel() != null)
+        (if (st.iti_ed.on_strip)
+            "LEFT/RIGHT turn the page  DOWN edits  ESC back"
+        else if (st.iti_ed.sub == .map)
+            "arrows  digits sample  SH+arrows transpose  a spread  ESC back"
+        else if (st.iti_ed.sub.kind() != null)
+            "arrows  digits type  SH+arrows drag  ENTER +node  BKSP -node"
+        else
+            "arrows move  digits type  ENTER switch  SPACE jam  ESC back")
+    else if (st.ins_focus == .editor)
+        (if (st.swi_ed.cur.pane == .header)
+            "arrows move  hex types  ENTER toggle  SPACE jam  ESC back"
+        else
+            "arrows  hex types  ENTER +row  BKSP -row  g gate-off  SPACE jam")
+    else
+        std.fmt.bufPrint(
+            &obuf,
+            "TAB/F4 next list  UP/DN select  RIGHT edit  SPACE jam: Z..M Q2W3.. (oct {d})  [ ] octave",
+            .{st.jam_octave},
+        ) catch "";
+    c.putStr(1, h - 1, foot, theme.text, theme.header_bg);
+    var tbuf: [24]u8 = undefined;
+    const on_it_entry = st.ins_sel < st.sidBase() and st.module != null;
+    const tag: []const u8 = if (st.ins_focus == .editor)
+        std.fmt.bufPrint(&tbuf, "[jam oct {d}]", .{st.jam_octave}) catch "[jam oct]"
+    else if (st.dustSelIdx() != null)
+        // XIII.b: a D## row is PLAYABLE — the piano sounds it on the
+        // selected slot, so the tag must not read as the button row's
+        // "keys fall through" (which is what `>= insCount()` used to
+        // mean, before a section lived above that number)
+        (if (st.rig.dustCount() > 0) "[jam: DUST]" else "[no DUST armed]")
+    else if (st.duskSelIdx() != null)
+        (if (st.rig.duskCount() > 0) "[jam: DUSK]" else "[no DUSK armed]")
+    else if (st.ins_sel >= st.insCount())
+        "[load]" // the button slot: keys fall through to the keymap
+    else if (on_it_entry)
+        "[jam: PCM]"
+    else if (st.jam_ready)
+        std.fmt.bufPrint(&tbuf, "[jam: SID {s}]", .{st.sid_model_name}) catch "[jam]"
+    else
+        "[no SID engine]";
+    var tw = hud.drawTimeChip(c, st);
+    // THE MODE IS NEVER A GUESS (s62; s102): the same pink JAM flag
+    // the pattern footer wears — the only inverted thing on the bar —
+    // slides in left of the clock while the piano owns the keys.
+    if (!st.edit_mode and c.w > tw + 7) {
+        c.putStr(c.w -| 1 -| tw -| 5, h - 1, " JAM ", theme.bg, theme.accent_pink);
+        tw += 6;
+    }
+    // s62's rule, which this footer was left out of: a right-aligned tag
+    // guarded only by "does it fit on the row" MEETS the hint on its
+    // left — at 80 columns the jam chip was printing over the tail of
+    // this line. `drawFooterTag` drops it instead of overlapping.
+    _ = hud.drawFooterTag(c, tag, 1 + foot.len, tw);
+}
+
+
+// ------------------------------------------------- THE DETAIL PANE
+//
+// One dispatch: which editor the right-hand pane holds is decided by
+// WHAT THE RACK NAMES and never by a mode (the s42 one-list rule). It
+// is its own function since XVIII.h, because the pane is drawn TWICE a
+// frame — once into a measuring canvas that reads the cursor's row and
+// how far the content reaches, then once for real into the scrolled
+// window that answer picked.
+fn drawDetail(c: *TextCanvas, st: *const hud.State) void {
+    const w = c.w;
+    const sec = st.rackSec();
+    const total = st.rackEnd();
+    const it_ins = st.itInsCount();
+    const it_smp = st.itSmpCount();
+    const chips = @max(st.rig.activeCount(), 1);
+    const cap = swexport.instCap(chips);
+    const pool_used = st.poolUsed();
+    const over = pool_used > cap;
     if (st.ins_sel >= total) {
         const lead = if (total == 0) "this list is empty" else "buttons for the whole list";
         c.putStr(DETAIL_X, 5, lead, theme.text_dim, theme.bg);
@@ -767,89 +1008,6 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         const src = if (st.swm_path) |p| std.fs.path.basename(p) else "(swm)";
         drawSwiDetail(c, st, &st.swm.?.instruments[wi], src, w);
     }
-
-    // ---- footer ------------------------------------------------------
-    c.fillRow(h - 1, theme.text, theme.header_bg);
-    var obuf: [112]u8 = undefined;
-    // the editor's keys change with the pane the cursor is in, so the
-    // footer says what THIS field does, not what the screen can do
-    // (these stay inside 80 columns beside the [test oct N] chip — the
-    // help popup carries the rest)
-    const foot = if (st.ins_focus == .editor and st.dustSelIdx() != null)
-        (if (st.dust_ed.zone == .strip)
-            "LEFT/RIGHT turn the face  DOWN edits  ESC back"
-        else if (st.dust_ed.zone == .syn)
-            "SHIFT+LEFT/RIGHT pick the slot  DOWN edits  ESC back"
-        else if (st.dust_ed.face == .tables)
-            "arrows  digits type  SH+arrows nudge  ENTER +step  BKSP -step  f follow"
-        else
-            "arrows move  digits type  SH+arrows nudge  SPACE jam  ESC back")
-    else if (st.ins_focus == .editor and st.duskSelIdx() != null)
-        (if (st.dusk_ed.zone == .strip)
-            "LEFT/RIGHT turn the face  DOWN edits  ESC back"
-        else if (st.dusk_ed.zone == .syn)
-            "SHIFT+LEFT/RIGHT pick the slot  DOWN edits  ESC back"
-        else
-            "arrows move  digits type  SH+arrows nudge  SPACE jam  ESC back")
-    else if (st.ins_focus == .editor and st.smpSel() != null)
-        (if (smpedit.slotOf(st.smp_ed.cur.idx).kind == .frames)
-            "arrows move  digits type  z zero-cross  SPACE jam  ESC back"
-        else
-            "arrows move  digits type  ENTER switch  SPACE jam  ESC back")
-    else if (st.ins_focus == .editor and st.itiSel() != null)
-        (if (st.iti_ed.on_strip)
-            "LEFT/RIGHT turn the page  DOWN edits  ESC back"
-        else if (st.iti_ed.sub == .map)
-            "arrows  digits sample  SH+arrows transpose  a spread  ESC back"
-        else if (st.iti_ed.sub.kind() != null)
-            "arrows  digits type  SH+arrows drag  ENTER +node  BKSP -node"
-        else
-            "arrows move  digits type  ENTER switch  SPACE jam  ESC back")
-    else if (st.ins_focus == .editor)
-        (if (st.swi_ed.cur.pane == .header)
-            "arrows move  hex types  ENTER toggle  SPACE jam  ESC back"
-        else
-            "arrows  hex types  ENTER +row  BKSP -row  g gate-off  SPACE jam")
-    else
-        std.fmt.bufPrint(
-            &obuf,
-            "TAB/F4 next list  UP/DN select  RIGHT edit  SPACE jam: Z..M Q2W3.. (oct {d})  [ ] octave",
-            .{st.jam_octave},
-        ) catch "";
-    c.putStr(1, h - 1, foot, theme.text, theme.header_bg);
-    var tbuf: [24]u8 = undefined;
-    const on_it_entry = st.ins_sel < st.sidBase() and st.module != null;
-    const tag: []const u8 = if (st.ins_focus == .editor)
-        std.fmt.bufPrint(&tbuf, "[jam oct {d}]", .{st.jam_octave}) catch "[jam oct]"
-    else if (st.dustSelIdx() != null)
-        // XIII.b: a D## row is PLAYABLE — the piano sounds it on the
-        // selected slot, so the tag must not read as the button row's
-        // "keys fall through" (which is what `>= insCount()` used to
-        // mean, before a section lived above that number)
-        (if (st.rig.dustCount() > 0) "[jam: DUST]" else "[no DUST armed]")
-    else if (st.duskSelIdx() != null)
-        (if (st.rig.duskCount() > 0) "[jam: DUSK]" else "[no DUSK armed]")
-    else if (st.ins_sel >= st.insCount())
-        "[load]" // the button slot: keys fall through to the keymap
-    else if (on_it_entry)
-        "[jam: PCM]"
-    else if (st.jam_ready)
-        std.fmt.bufPrint(&tbuf, "[jam: SID {s}]", .{st.sid_model_name}) catch "[jam]"
-    else
-        "[no SID engine]";
-    var tw = hud.drawTimeChip(c, st);
-    // THE MODE IS NEVER A GUESS (s62; s102): the same pink JAM flag
-    // the pattern footer wears — the only inverted thing on the bar —
-    // slides in left of the clock while the piano owns the keys.
-    if (!st.edit_mode and c.w > tw + 7) {
-        c.putStr(c.w -| 1 -| tw -| 5, h - 1, " JAM ", theme.bg, theme.accent_pink);
-        tw += 6;
-    }
-    // s62's rule, which this footer was left out of: a right-aligned tag
-    // guarded only by "does it fit on the row" MEETS the hint on its
-    // left — at 80 columns the jam chip was printing over the tail of
-    // this line. `drawFooterTag` drops it instead of overlapping.
-    _ = hud.drawFooterTag(c, tag, 1 + foot.len, tw);
 }
 
 // ------------------------------------------------------------- IT detail
@@ -912,6 +1070,7 @@ fn drawItDetail(c: *TextCanvas, st: *const hud.State, idx: usize) void {
     }
 
     // ---- what the field under the cursor DOES ------------------------
+    c.endContent(); // XVIII.h: the hint is furniture, not the pane's floor
     if (focused) {
         var hint: [200]u8 = undefined;
         const text = insedit.describe(inst, &st.iti_ed, &hint);
@@ -1062,11 +1221,13 @@ fn btnIdx(fields: anytype, f: anytype) ?usize {
 }
 
 /// `[LABEL]` in its rect, pink block when the cursor stands on it —
-/// the same cursor every other field in the pane wears.
-fn drawSlotBtn(c: *TextCanvas, r: BtnRect, b: screens.SlotBtn, active: bool) void {
+/// the same cursor every other field in the pane wears. A TOGGLE says
+/// its state in the colour too (XVIII.h's [OSC]): hot while the thing
+/// it shows is on screen, so the row reads back without being stood on.
+fn drawSlotBtn(c: *TextCanvas, r: BtnRect, b: screens.SlotBtn, active: bool, lit: bool) void {
     var buf: [24]u8 = undefined;
     const text = std.fmt.bufPrint(&buf, "[{s}]", .{b.label()}) catch b.label();
-    const fg = if (active) theme.bg else theme.text_bright;
+    const fg = if (active) theme.bg else if (lit) theme.accent_hot else theme.text_bright;
     const bg = if (active) theme.accent_pink else theme.bg;
     const x = DETAIL_X + r.dx;
     c.putRepeat(x, r.y, r.w, ' ', fg, bg);
@@ -1090,7 +1251,7 @@ const ITI_BTN_DX: usize = ITI_KIND_DX + 20; // past "PARKED (sample mode)"
 fn itiRectOf(f: insedit.Field) Rect {
     return switch (f) {
         .name => .{ .dx = LABEL_DX, .row = 0, .w = 25 },
-        .b_clear, .b_clear_notes => .{ .dx = 0, .row = 0, .w = 0 }, // drawn by drawSlotBtn
+        .b_clear, .b_clear_notes, .b_osc => .{ .dx = 0, .row = 0, .w = 0 }, // drawn by drawSlotBtn
 
         .nna => .{ .dx = 11, .row = 1, .w = 8 },
         .dct => .{ .dx = 34, .row = 1, .w = 5 },
@@ -1173,7 +1334,7 @@ fn ifield(
             st.dirty,
         )), BTNS[bi], st.ins_focus == .editor and
             !st.iti_ed.on_strip and st.iti_ed.sub == .general and
-            insedit.slotOf(st.iti_ed.cur.idx).f == f);
+            insedit.slotOf(st.iti_ed.cur.idx).f == f, f == .b_osc and st.osc_open);
     }
     const r = itiRectOf(f);
     const x = DETAIL_X + r.dx;
@@ -1705,6 +1866,7 @@ fn drawSmpDetail(c: *TextCanvas, st: *const hud.State, idx: usize) void {
     }
 
     // ---- what the value under the cursor DOES ------------------------
+    c.endContent(); // XVIII.h: the hint is furniture, not the pane's floor
     if (focused) {
         var hint: [200]u8 = undefined;
         const text = smpedit.describe(smp, &st.smp_ed, &hint);
@@ -1795,7 +1957,7 @@ const SMP_BTN_DX: usize = SMP_KIND_DX + 12; // ... and past "PCM SAMPLE"
 fn smpRectOf(f: smpedit.Field) Rect {
     return switch (f) {
         .name => .{ .dx = LABEL_DX, .row = 0, .w = 25 },
-        .b_clear, .b_clear_notes, .b_load, .b_save, .b_edit => .{ .dx = 0, .row = 0, .w = 0 },
+        .b_clear, .b_clear_notes, .b_load, .b_save, .b_edit, .b_osc => .{ .dx = 0, .row = 0, .w = 0 },
 
         .c5speed => .{ .dx = 3, .row = 1, .w = 6 },
         .vol => .{ .dx = 18, .row = 1, .w = 2 },
@@ -1836,7 +1998,7 @@ fn sfield(
             smp.filename,
             st.dirty,
         )), BTNS[bi], st.ins_focus == .editor and
-            smpedit.slotOf(st.smp_ed.cur.idx).f == f);
+            smpedit.slotOf(st.smp_ed.cur.idx).f == f, f == .b_osc and st.osc_open);
     }
     const r = smpRectOf(f);
     const x = DETAIL_X + r.dx;
@@ -2287,6 +2449,73 @@ fn drawSynthBanner(c: *TextCanvas, x: usize, name: []const u8) void {
     c.putStr(x, DUST_STRIP_Y, name, theme.accent_pink, theme.bg);
 }
 
+/// XVIII.h — the D##/K## pane's [OSC]. The two synth faces have no slot
+/// button row (their title row IS the face strip), so the scope's chip
+/// joins the strip as one more STOP: `Zone.osc`, one RIGHT past the
+/// slot selector. Same look as the chip beside it, because it is the
+/// same row and s83's rule is to orient on what is already there.
+const OSC_CHIP: []const u8 = "[OSC]";
+
+/// What the strip row's right-hand block costs. WITH the `D##`/`K##`
+/// tag it is the whole sentence; without it, the two CONTROLS alone —
+/// the tag is a label and the chips are cursor stops, so at the
+/// 80-column floor the label is what goes (the pane's NAME field and
+/// the lit rack row both still say which patch this is).
+fn synthStripW(tag_len: usize, pick_len: usize, with_tag: bool) usize {
+    const chip_w = pick_len + 4; // "◀ n/N ▶"
+    return (if (with_tag) tag_len + 2 else 0) + 5 + chip_w + 1 + OSC_CHIP.len;
+}
+
+/// ... and the block itself: `D01  SLOT ◀ 1/8 ▶ [OSC]`, right-aligned.
+/// ONE function for both banks (they drew the same block twice before
+/// [OSC] made it three things wide).
+fn drawSynthStripRight(
+    c: *TextCanvas,
+    st: *const hud.State,
+    w: usize,
+    strip_end: usize,
+    tag: []const u8,
+    pick: []const u8,
+    many: bool, // more than one armed slot: the chip has something to pick
+    on_chip: bool,
+    on_osc: bool,
+) void {
+    const full = synthStripW(tag.len, pick.len, true);
+    const with_tag = strip_end + full + 1 < w;
+    const total = if (with_tag) full else synthStripW(tag.len, pick.len, false);
+    // dropped rather than overlapped when even that does not fit (the
+    // footer tag's rule) — below the 80-column floor, where nothing on
+    // this row fits anyway
+    if (strip_end + total + 1 >= w) return;
+    var cx = w - total - 1;
+    if (with_tag) {
+        c.putStr(cx, DUST_STRIP_Y, tag, theme.text_dim, theme.bg);
+        cx += tag.len + 2;
+    }
+    // SLOT, not the synth's name (s108): the banner on the left already
+    // says which synth this is, and what these arrows pick is WHICH
+    // ARMED INSTANCE the pane looks through
+    c.putStr(cx, DUST_STRIP_Y, "SLOT", theme.chan_hdr, theme.bg);
+    cx += 5;
+    const sfg = if (on_chip)
+        theme.cursor_fg
+    else if (many) theme.accent_hot else theme.text_dim;
+    const sbg = if (on_chip) theme.cursor_bg else theme.bg;
+    const chip_w = pick.len + 4;
+    c.putRepeat(cx, DUST_STRIP_Y, chip_w, ' ', sfg, sbg);
+    c.put(cx, DUST_STRIP_Y, '\u{25c0}', sfg, sbg); // putStr is byte-wise:
+    c.putStr(cx + 2, DUST_STRIP_Y, pick, sfg, sbg); // codepoints go
+    c.put(cx + 2 + pick.len + 1, DUST_STRIP_Y, '\u{25b6}', sfg, sbg); // through put()
+    cx += chip_w + 1;
+    // the toggle says its state in the colour, like every other chip on
+    // this row: hot while the band is on screen
+    const ofg = if (on_osc)
+        theme.cursor_fg
+    else if (st.osc_open) theme.accent_hot else theme.text_bright;
+    const obg = if (on_osc) theme.cursor_bg else theme.bg;
+    c.putStr(cx, DUST_STRIP_Y, OSC_CHIP, ofg, obg);
+}
+
 fn dustFaceStrip(c: *TextCanvas, st: *const hud.State, x: usize) void {
     const ed = &st.dust_ed;
     const on = st.ins_focus == .editor and ed.zone == .strip;
@@ -2327,34 +2556,23 @@ fn drawDustDetail(c: *TextCanvas, st: *const hud.State, di: usize, w: usize) voi
         @as(usize, st.dust_slot) + 1, st.rig.dust.len,
     }) catch "?";
     const tag = std.fmt.bufPrint(&buf, "D{X:0>2}", .{di + 1}) catch "";
-    const chip_w = pick.len + 4;
-    const total = tag.len + 2 + 5 + chip_w; // "D01  SLOT ◀ n/N ▶"
-    // ... and the BANNER only when the chip still has its seat after it
-    const banner = synthBannerDx(x, total, w);
+    // ... and the BANNER only when the block still has its seat after it
+    const banner = synthBannerDx(x, synthStripW(tag.len, pick.len, true), w);
     if (banner > 0) drawSynthBanner(c, x, "DUST");
     dustFaceStrip(c, st, x + banner);
-    const strip_end = x + banner + STRIP_W;
-    if (strip_end + total + 1 < w) {
-        var cx = w - total - 1;
-        c.putStr(cx, DUST_STRIP_Y, tag, theme.text_dim, theme.bg);
-        cx += tag.len + 2;
-        // SLOT, not the synth's name (s108): the banner on the left
-        // already says which synth this is, and what these arrows pick
-        // is WHICH ARMED INSTANCE the pane looks through
-        c.putStr(cx, DUST_STRIP_Y, "SLOT", theme.chan_hdr, theme.bg);
-        cx += 5;
-        // a cursor STOP of its own (s92): one RIGHT past the last face
-        // — lit exactly like the subtune picker's chip when stood on
-        const on_chip = st.ins_focus == .editor and ed.zone == .syn;
-        const sfg = if (on_chip)
-            theme.cursor_fg
-        else if (st.rig.dustCount() > 1) theme.accent_hot else theme.text_dim;
-        const sbg = if (on_chip) theme.cursor_bg else theme.bg;
-        c.putRepeat(cx, DUST_STRIP_Y, chip_w, ' ', sfg, sbg);
-        c.put(cx, DUST_STRIP_Y, '\u{25c0}', sfg, sbg); // putStr is byte-wise:
-        c.putStr(cx + 2, DUST_STRIP_Y, pick, sfg, sbg); // codepoints go
-        c.put(cx + 2 + pick.len + 1, DUST_STRIP_Y, '\u{25b6}', sfg, sbg); // through put()
-    }
+    // a cursor STOP of its own (s92): one RIGHT past the last face —
+    // lit exactly like the subtune picker's chip when stood on
+    drawSynthStripRight(
+        c,
+        st,
+        w,
+        x + banner + STRIP_W,
+        tag,
+        pick,
+        st.rig.dustCount() > 1,
+        st.ins_focus == .editor and ed.zone == .syn,
+        st.ins_focus == .editor and ed.zone == .osc,
+    );
 
     // XIII.f — THE ENGINE BANNER. A patch whose engine byte this build
     // does not know is LEFT ALONE (§4.2): drawing v1 readings of bytes
@@ -2381,6 +2599,7 @@ fn drawDustDetail(c: *TextCanvas, st: *const hud.State, di: usize, w: usize) voi
     }
 
     // ---- the hint line: what the cursor is standing on ---------------
+    c.endContent(); // XVIII.h: the hint is furniture, not the pane's floor
     var hbuf: [192]u8 = undefined;
     if (st.ins_focus == .editor) {
         const text = dustedit.describe(p, ed, &hbuf);
@@ -2409,12 +2628,10 @@ fn drawDuskDetail(c: *TextCanvas, st: *const hud.State, ki: usize, w: usize) voi
         @as(usize, st.dusk_slot) + 1, st.rig.dusk.len,
     }) catch "?";
     const tag = std.fmt.bufPrint(&buf, "K{X:0>2}", .{ki + 1}) catch "";
-    const chip_w = pick.len + 4;
-    const total = tag.len + 2 + 5 + chip_w; // "K01  SLOT ◀ n/N ▶"
 
-    // the banner (when the chip keeps its seat after it), then the face
+    // the banner (when the block keeps its seat after it), then the face
     // strip (VOICE · TABLES · MOD · MACRO)
-    const banner = synthBannerDx(x, total, w);
+    const banner = synthBannerDx(x, synthStripW(tag.len, pick.len, true), w);
     if (banner > 0) drawSynthBanner(c, x, "DUSK");
     {
         const on = st.ins_focus == .editor and ed.zone == .strip;
@@ -2431,23 +2648,17 @@ fn drawDuskDetail(c: *TextCanvas, st: *const hud.State, ki: usize, w: usize) voi
             dx += lbl.len + 3;
         }
     }
-    const strip_end = x + banner + STRIP_W;
-    if (strip_end + total + 1 < w) {
-        var cx = w - total - 1;
-        c.putStr(cx, DUST_STRIP_Y, tag, theme.text_dim, theme.bg);
-        cx += tag.len + 2;
-        c.putStr(cx, DUST_STRIP_Y, "SLOT", theme.chan_hdr, theme.bg); // s108
-        cx += 5;
-        const on_chip = st.ins_focus == .editor and ed.zone == .syn;
-        const sfg = if (on_chip)
-            theme.cursor_fg
-        else if (st.rig.duskCount() > 1) theme.accent_hot else theme.text_dim;
-        const sbg = if (on_chip) theme.cursor_bg else theme.bg;
-        c.putRepeat(cx, DUST_STRIP_Y, chip_w, ' ', sfg, sbg);
-        c.put(cx, DUST_STRIP_Y, '\u{25c0}', sfg, sbg);
-        c.putStr(cx + 2, DUST_STRIP_Y, pick, sfg, sbg);
-        c.put(cx + 2 + pick.len + 1, DUST_STRIP_Y, '\u{25b6}', sfg, sbg);
-    }
+    drawSynthStripRight(
+        c,
+        st,
+        w,
+        x + banner + STRIP_W,
+        tag,
+        pick,
+        st.rig.duskCount() > 1,
+        st.ins_focus == .editor and ed.zone == .syn,
+        st.ins_focus == .editor and ed.zone == .osc,
+    );
 
     // THE ENGINE BANNER — LEFT ALONE, the XIII.f discipline verbatim
     if (p.engine != duskm.ENGINE_DUSK_V1) {
@@ -2470,6 +2681,7 @@ fn drawDuskDetail(c: *TextCanvas, st: *const hud.State, ki: usize, w: usize) voi
     }
 
     // ---- the hint line: what the cursor is standing on ---------------
+    c.endContent(); // XVIII.h: the hint is furniture, not the pane's floor
     var hbuf: [192]u8 = undefined;
     if (st.ins_focus == .editor) {
         const text = duskedit.describe(p, ed, &hbuf);
@@ -4870,7 +5082,7 @@ const SWI_BTN_DX: usize = SWI_GAUGE_DX + 13; // ... and "SIZE nnn/120"
 fn rectOf(f: swiedit.HField) Rect {
     return switch (f) {
         .name => .{ .dx = LABEL_DX, .row = 0, .w = 8 },
-        .clear, .clear_notes, .load, .save => .{ .dx = 0, .row = 0, .w = 0 },
+        .clear, .clear_notes, .load, .save, .osc => .{ .dx = 0, .row = 0, .w = 0 },
 
         .ad_a => .{ .dx = 6, .row = 1, .w = 1 },
         .ad_d => .{ .dx = 7, .row = 1, .w = 1 },
@@ -5003,6 +5215,7 @@ fn drawSwiDetail(
     if (wide) drawChordColumn(c, st);
 
     // ---- what the byte under the cursor DOES ------------------------
+    c.endContent(); // XVIII.h: the hint is furniture, not the pane's floor
     if (st.ins_focus == .chords) {
         // wide mode: the chord column holds the cursor — its hint line
         var hbuf: [8]u8 = undefined;
@@ -5196,7 +5409,7 @@ fn hfield(
             st.swiSelDirty(),
         )), BTNS[bi], st.ins_focus == .editor and
             st.swi_ed.cur.pane == .header and
-            swiedit.slotOf(st.swi_ed.cur.idx).f == f);
+            swiedit.slotOf(st.swi_ed.cur.idx).f == f, f == .osc and st.osc_open);
     }
     const r = rectOf(f);
     const x = DETAIL_X + r.dx;
@@ -5386,7 +5599,7 @@ test "the title row: the buttons yield to the source name, never overlap it" {
         defer c.deinit();
         const tail = srcTail(name, true);
         for (btns, 0..) |b, i|
-            drawSlotBtn(&c, slotBtnRect(btns, i, SMP_BTN_DX, 3, 5, w, tail), b, false);
+            drawSlotBtn(&c, slotBtnRect(btns, i, SMP_BTN_DX, 3, 5, w, tail), b, false, false);
         drawSlotSource(&c, 3, slotSrcX(btns, SMP_BTN_DX, w, tail), name, true);
 
         var rbuf: [256]u8 = undefined;
@@ -5489,14 +5702,76 @@ test "the synth banner steps aside before the slot chip does" {
     // control AND a cursor stop (`Zone.syn`, s92's own fix). So the
     // banner is what the row gives up first, and at the 80-column floor
     // the strip row is exactly the one it was before the banner existed.
-    const chip = "D01  SLOT ◀ 1/4 ▶".len - 4; // the arrows are one cell each
-    try tst.expectEqual(@as(usize, 0), synthBannerDx(DETAIL_X, chip, 80));
-    try tst.expectEqual(BANNER_DX, synthBannerDx(DETAIL_X, chip, 120));
-    // ... and wherever it IS drawn, the chip still clears the strip
+    // XVIII.h put a SECOND control on that row, so the block it has to
+    // clear is the chip plus `[OSC]`.
+    const full = synthStripW(3, "1/4".len, true);
+    try tst.expectEqual(@as(usize, 0), synthBannerDx(DETAIL_X, full, 80));
+    try tst.expectEqual(BANNER_DX, synthBannerDx(DETAIL_X, full, 120));
+    // ... and wherever it IS drawn, the block still clears the strip
     var w: usize = 80;
     while (w <= 200) : (w += 1) {
-        const b = synthBannerDx(DETAIL_X, chip, w);
+        const b = synthBannerDx(DETAIL_X, full, w);
         if (b == 0) continue;
-        try tst.expect(DETAIL_X + b + STRIP_W + chip + 1 < w);
+        try tst.expect(DETAIL_X + b + STRIP_W + full + 1 < w);
     }
+    // AND THE TWO CONTROLS SURVIVE THE 80-COLUMN FLOOR, which is what
+    // dropping the `D##` tag buys: a stop you can reach but not see is
+    // the defect s92 fixed, and XVIII.h added a stop to this row.
+    const lean = synthStripW(3, "1/4".len, false);
+    try tst.expect(DETAIL_X + STRIP_W + lean + 1 < 80);
+    try tst.expect(DETAIL_X + STRIP_W + full + 1 >= 80); // ... it had to
+}
+
+// ------------------------------------------- XVIII.h THE PANE SCROLL
+
+test "the pane scroll: the cursor is never on the edge, and both ends arrive" {
+    // A 17-row pane (a 26-row terminal with the band up): rows 3..13
+    // are body, 14 the face's hint, 15/16 the page's own two.
+    const h: usize = 17;
+    try tst.expectEqual(@as(usize, 11), detailRows(h));
+
+    // NOTHING TO SCROLL: content that ends inside the window holds the
+    // pane at 0 wherever the cursor is — the margin never invents room
+    // below the last row there is
+    try tst.expectEqual(@as(usize, 0), followDetail(3, 13, h));
+    try tst.expectEqual(@as(usize, 0), followDetail(13, 13, h));
+
+    // THE I## CARD, which is where m64 found this: the last field is on
+    // row 10 and the envelope glance runs to 14, one row past what the
+    // window shows. One row of scroll is the whole fix ...
+    try tst.expectEqual(@as(usize, 1), followDetail(10, 14, h));
+    // ... and with the card's trailing line at 16 the END comes up
+    // whole, because it is close enough to (m64: "scroll down
+    // completely")
+    try tst.expectEqual(@as(usize, 3), followDetail(10, 16, h));
+    // walking back up walks the pane back to the top, all the way
+    try tst.expectEqual(@as(usize, 0), followDetail(4, 16, h));
+    try tst.expectEqual(@as(usize, 0), followDetail(3, 16, h));
+
+    // A LONG TABLE: the end is nowhere near, so it is m64's plain
+    // margin — four rows of air under the cursor, never the edge
+    const deep: usize = 400;
+    const s = followDetail(60, deep, h);
+    try tst.expectEqual(@as(usize, 51), s);
+    try tst.expect(60 - s + DETAIL_MARGIN < DETAIL_TOP + detailRows(h));
+
+    // THE TWO LAWS, on every pane height from the floor up and every
+    // row of every content length: the cursor lands INSIDE the window,
+    // and the pane never walks past the last row there is to see.
+    for (DETAIL_TOP + DETAIL_TAIL + 1..40) |hh| {
+        const rows = detailRows(hh);
+        for ([_]usize{ DETAIL_TOP, DETAIL_TOP + 1, DETAIL_TOP + rows, DETAIL_TOP + rows + 5, 200 }) |reach| {
+            for (DETAIL_TOP..reach + 1) |cur| {
+                const sc = followDetail(cur, reach, hh);
+                try tst.expect(cur >= sc + DETAIL_TOP); // on screen ...
+                try tst.expect(cur - sc < DETAIL_TOP + rows); // ... and inside
+                try tst.expect(sc + DETAIL_TOP + rows <= reach + 1 or sc == 0);
+            }
+        }
+    }
+
+    // AND THE TOP IS ALWAYS REACHABLE: whatever the content, standing
+    // on the pane's first row puts the pane at 0
+    for (DETAIL_TOP + DETAIL_TAIL + 1..40) |hh|
+        try tst.expectEqual(@as(usize, 0), followDetail(DETAIL_TOP, 500, hh));
 }

@@ -584,6 +584,14 @@ pub const State = struct {
     /// flat line and never as a frozen waveform
     osc_still: bool = true,
 
+    /// XVIII.h THE PANE SCROLL — how far the instruments page's DETAIL
+    /// side has walked up under the cursor, and how far down its
+    /// content reaches (both in the pane's own rows). Derived once a
+    /// frame by `insview.followDetailScroll` from a measuring draw:
+    /// nothing sets them by hand, and no face knows they exist.
+    det_scroll: usize = 0,
+    det_reach: usize = 0,
+
     /// M40 THE SAMPLE SURGERY: [EDIT]/'a' on a P## — the PCM ops
     /// popup. Fully modal; the working buffers live in the Session,
     /// this is the reducer state + the display mirror.
@@ -1737,12 +1745,6 @@ pub const State = struct {
     pub const RackBtn = enum {
         import,
         iti,
-        /// XVIII THE SCOPE (m64, s115): the same toggle ALT+O is,
-        /// said on screen — the instruments page has a button row and
-        /// a key that only the help popup mentions is half a feature.
-        /// The pattern page has no buttons, so there it is the key
-        /// alone.
-        osc,
         /// m64's ruling: one press opens the list by `RACK_EXTENT_STEP`
         /// more slots ...
         expand,
@@ -1755,9 +1757,6 @@ pub const State = struct {
             return switch (self) {
                 .import => "IMPORT",
                 .iti => "+I##",
-                // state as TEXT and not only colour (s61): the label
-                // says which way the next press goes
-                .osc => "OSC",
                 // the step is printed FROM the constant, so the button
                 // and the verb can never drift apart
                 .expand => std.fmt.comptimePrint("EXPAND +{X:0>2}", .{RACK_EXTENT_STEP}),
@@ -1771,7 +1770,7 @@ pub const State = struct {
         }
     };
 
-    pub const MAX_RACK_BTNS = 5;
+    pub const MAX_RACK_BTNS = 4;
 
     pub fn rackButtons(self: *const State, out: *[MAX_RACK_BTNS]RackBtn) []const RackBtn {
         var n: usize = 0;
@@ -1781,11 +1780,11 @@ pub const State = struct {
         // refusal belongs where the file is known, not here.
         out[n] = .import;
         n += 1;
-        // the scope's toggle rides with the verbs: it acts on the
-        // SCREEN rather than on a slot, but it is the one thing you
-        // reach for while dialing one
-        out[n] = .osc;
-        n += 1;
+        // XVIII.h: [OSC] LEFT this row. It rode here for one session
+        // and m64 threw it out on the same ground the VIII.3b verbs
+        // left on — *"it is not well accessible there (need to scroll
+        // down whole list first)"* — so it lives on the DETAIL pane's
+        // button row now, beside the slot you are standing on.
         if (self.module) |m| {
             if (m.flags.instruments and self.rackSec() == .iti) {
                 out[n] = .iti;
@@ -1817,7 +1816,6 @@ pub const State = struct {
     pub fn rackBtnLive(self: *const State, b: RackBtn) bool {
         return switch (b) {
             .import => true,
-            .osc => true,
             .iti => self.canSeedIti(),
             .expand => self.canExpand(self.rackSec()),
             .shrink => self.canShrink(self.rackSec()),
@@ -4566,23 +4564,23 @@ test "the rack's button row: what is on it, and in what groups" {
 
     // the I## page: IMPORT and +I## fill slots, EXPAND/SHRINK open the
     // list. LOAD and NEW are GONE — they act on one slot, and the slot
-    // has them (VIII.3b)
+    // has them (VIII.3b); so is [OSC], which XVIII.h moved onto the
+    // DETAIL pane's button row for the same reason.
     st.rack_sec = .iti;
-    try t.expectEqualSlices(State.RackBtn, &.{ .import, .osc, .iti, .expand, .shrink }, st.rackButtons(&buf));
-    try t.expectEqual([2]usize{ 3, 2 }, st.rackBtnGroups());
-    // ... and +I## is the I## page's own: no other section can seed one.
-    // XVIII's [OSC] is on EVERY section, because the scope is not a
-    // property of the list you happen to be standing in.
-    st.rack_sec = .smp;
-    try t.expectEqualSlices(State.RackBtn, &.{ .import, .osc, .expand, .shrink }, st.rackButtons(&buf));
+    try t.expectEqualSlices(State.RackBtn, &.{ .import, .iti, .expand, .shrink }, st.rackButtons(&buf));
     try t.expectEqual([2]usize{ 2, 2 }, st.rackBtnGroups());
+    // ... and +I## is the I## page's own: no other section can seed one
+    st.rack_sec = .smp;
+    try t.expectEqualSlices(State.RackBtn, &.{ .import, .expand, .shrink }, st.rackButtons(&buf));
+    try t.expectEqual([2]usize{ 1, 2 }, st.rackBtnGroups());
 
     // the block is TWO rows in both, and the pair shares the second one
     var chips: [State.MAX_RACK_BTNS]screens.Chip = undefined;
+    st.rack_sec = .iti;
     const lay = st.rackBtnLayout(21, &chips);
     try t.expectEqual(@as(usize, 2), lay.rows);
-    // [IMPORT] [OSC] share the first row — 11 + 6 = 17 of 21
-    try t.expectEqual(@as(u8, 0), chips[1].row); // OSC, beside IMPORT
+    // [IMPORT] [+I##] share the first row — 9 + 7 = 16 of 21
+    try t.expectEqual(@as(u8, 0), chips[1].row); // +I##, beside IMPORT
     try t.expectEqual(@as(u8, 1), chips[2].row); // EXPAND
     try t.expectEqual(@as(u8, 1), chips[3].row); // SHRINK, beside it
     // `[EXPAND +10] [SHRINK]` is 21 columns to the character — the rack

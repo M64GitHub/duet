@@ -940,10 +940,10 @@ fn drawInstruments(
     y += 1;
     kv(p, rx, y, 30, km, .osc_toggle);
     y += 1;
-    p.str(rx, y + 1, "... or the [OSC] button on", theme.text_dim, theme.bg);
-    p.str(rx, y + 2, "the list; the line under", theme.text_dim, theme.bg);
-    p.str(rx, y + 3, "the fields reads the value", theme.text_dim, theme.bg);
-    p.str(rx, y + 4, "back to you", theme.text_dim, theme.bg);
+    p.str(rx, y + 1, "... or the [OSC] button in", theme.text_dim, theme.bg);
+    p.str(rx, y + 2, "the slot's own button row;", theme.text_dim, theme.bg);
+    p.str(rx, y + 3, "the line under the fields", theme.text_dim, theme.bg);
+    p.str(rx, y + 4, "reads the value back to you", theme.text_dim, theme.bg);
 }
 
 /// s62: this page listed TWO buttons on a page that has had eight since

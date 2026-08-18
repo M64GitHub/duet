@@ -763,7 +763,7 @@ pub fn macroStore(p: *Patch, row: u8, col: u8, raw: i32) void {
 pub const Pick = enum { src, dst };
 
 pub fn pickAt(ed: *const Editor) ?Pick {
-    if (ed.zone == .strip or ed.zone == .syn) return null;
+    if (onStrip(ed.zone)) return null;
     // XIV.f — the MACRO face addresses the SAME vocabulary, so it
     // opens the same list: a binding is a route the pattern turns.
     if (ed.face == .macro) {
@@ -812,7 +812,16 @@ pub fn applyPick(ed: *const Editor, p: *const Patch, out: *Patch, code: u8) Acti
 /// table's clock grid; `fields` = the VOICE grid, and on the TABLES
 /// face the STEPS area (dustedit's `.steps`, under this file's older
 /// name).
-pub const Zone = enum { strip, syn, head, fields };
+pub const Zone = enum { strip, syn, osc, head, fields };
+
+/// THE STRIP ROW's three stops: the face selector, the slot chip and
+/// XVIII.h's [OSC] button. None of them takes a digit, a nudge or a
+/// picker — they are one row of controls above the face — so the roads
+/// that ask "is the cursor in the grid" ask this instead, once, and a
+/// fourth stop cannot be forgotten on one of them.
+pub fn onStrip(z: Zone) bool {
+    return z == .strip or z == .syn or z == .osc;
+}
 
 pub const Editor = struct {
     face: Face = .voice,
@@ -892,7 +901,7 @@ pub fn appendRow(p: *const Patch, tb: Table) u8 {
 pub fn moveVert(ed: *Editor, p: *const Patch, dy: i8) bool {
     ed.typing = false;
     ed.digits = 0;
-    if (ed.zone == .strip or ed.zone == .syn) {
+    if (onStrip(ed.zone)) {
         if (dy < 0) return false; // UP off the strip row: back to the rack
         ed.zone = if (ed.face == .tables) .head else .fields;
         return true;
@@ -975,11 +984,16 @@ pub fn moveVert(ed: *Editor, p: *const Patch, dy: i8) bool {
 pub fn moveHoriz(ed: *Editor, p: *const Patch, dx: i8) bool {
     ed.typing = false;
     ed.digits = 0;
+    if (ed.zone == .osc) {
+        // XVIII.h's button: the row's right edge, so only LEFT moves
+        if (dx < 0) ed.zone = .syn;
+        return true;
+    }
     if (ed.zone == .syn) {
         if (dx < 0) {
             ed.zone = .strip;
             ed.face = @enumFromInt(N_FACES - 1);
-        }
+        } else ed.zone = .osc; // one RIGHT past the chip: [OSC]
         return true;
     }
     if (ed.zone == .strip) {
@@ -1096,7 +1110,7 @@ fn hexNibble(ch: u8) ?u8 {
 /// alphabet in both modes, SPACE included. Mirrors key()'s routing —
 /// a cell answers true here exactly when key() would type into text.
 pub fn onTextField(ed: *const Editor, p: *const Patch) bool {
-    if (ed.zone == .strip or ed.zone == .syn) return false;
+    if (onStrip(ed.zone)) return false;
     if (ed.face == .macro)
         return macroSpec(p, @min(ed.mac_row, MACRO_ROWS - 1), @min(ed.mac_col, MACRO_COLS - 1)).kind == .text;
     if (ed.face == .mod or ed.face == .tables) return false;
@@ -1105,7 +1119,7 @@ pub fn onTextField(ed: *const Editor, p: *const Patch) bool {
 
 pub fn key(ed: *Editor, p: *const Patch, out: *Patch, ch: u8) Action {
     out.* = p.*;
-    if (ed.zone == .strip or ed.zone == .syn) return .pass;
+    if (onStrip(ed.zone)) return .pass;
     if (ed.face == .macro) return macroKey(ed, p, out, ch);
     if (ed.face == .mod) return modKey(ed, p, out, ch);
     if (ed.face == .tables) {
@@ -1556,7 +1570,7 @@ fn filterKey(ed: *Editor, p: *const Patch, out: *Patch, ch: u8, grew: bool) bool
 /// append row births the step first (s80's rule).
 pub fn nudge(ed: *Editor, p: *const Patch, out: *Patch, dir: i8, coarse: bool) Action {
     out.* = p.*;
-    if (ed.zone == .strip or ed.zone == .syn) return .pass;
+    if (onStrip(ed.zone)) return .pass;
     ed.typing = false;
     ed.digits = 0;
     const delta: i32 = dir;
@@ -1731,7 +1745,7 @@ pub const Cmd = enum { insert_below, insert_above, delete, backspace, clear, tog
 
 pub fn command(ed: *Editor, p: *const Patch, out: *Patch, cmd: Cmd) Action {
     out.* = p.*;
-    if (ed.zone == .strip or ed.zone == .syn) return .pass;
+    if (onStrip(ed.zone)) return .pass;
     if (ed.face == .macro) return .pass;
     if (ed.face == .mod) {
         // BACKSPACE / DELETE clears the cell under the cursor — and on
@@ -1864,6 +1878,9 @@ pub fn describe(p: *const Patch, ed: *const Editor, buf: []u8) []const u8 {
     }
     if (ed.zone == .syn) {
         return "THE SLOT SELECTOR - SHIFT+LEFT/RIGHT pick the armed slot the keys play; a digit 1-8 picks directly";
+    }
+    if (ed.zone == .osc) {
+        return "OSC: show or hide the scope band - it draws what the keyboard plays (ALT+O does the same)";
     }
     if (ed.face == .macro) return describeMacro(p, ed, buf);
     if (ed.face == .mod) return describeMod(p, ed, buf);
@@ -2162,6 +2179,20 @@ test "duskedit: the strip clamps at VOICE and the selector sits past MACRO" {
     ed.face = .macro;
     try t.expect(moveHoriz(&ed, &p, 1)); // one RIGHT past the last face...
     try t.expectEqual(Zone.syn, ed.zone); // ... is the SLOT SELECTOR
+    // XVIII.h — and one more is [OSC], the row's last stop: the right
+    // edge holds there, and it is on the strip row for every road that
+    // asks (no digit, no nudge, no picker)
+    var out = dusk.defaultPatch();
+    try t.expect(moveHoriz(&ed, &p, 1));
+    try t.expectEqual(Zone.osc, ed.zone);
+    try t.expect(moveHoriz(&ed, &p, 1));
+    try t.expectEqual(Zone.osc, ed.zone);
+    try t.expect(onStrip(ed.zone));
+    try t.expect(!moveVert(&ed, &p, -1));
+    try t.expectEqual(Action.pass, key(&ed, &p, &out, '5'));
+    try t.expectEqual(@as(?Pick, null), pickAt(&ed));
+    try t.expect(moveHoriz(&ed, &p, -1));
+    try t.expectEqual(Zone.syn, ed.zone);
     try t.expect(moveHoriz(&ed, &p, -1));
     try t.expectEqual(Zone.strip, ed.zone);
     try t.expectEqual(Face.macro, ed.face);

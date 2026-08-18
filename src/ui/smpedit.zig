@@ -65,6 +65,9 @@ pub const Field = enum {
     b_load,
     b_save,
     b_edit,
+    /// ... and XVIII.h's [OSC], which acts on the PAGE and not on the
+    /// slot: it shows and hides the scope band.
+    b_osc,
 
     c5speed,
     vol,
@@ -117,6 +120,7 @@ pub const FIELDS = [_]Slot{
     .{ .f = .b_load, .row = 0, .col = 3, .kind = .button },
     .{ .f = .b_save, .row = 0, .col = 4, .kind = .button },
     .{ .f = .b_edit, .row = 0, .col = 5, .kind = .button },
+    .{ .f = .b_osc, .row = 0, .col = 6, .kind = .button },
 
     .{ .f = .c5speed, .row = 1, .col = 0, .kind = .hz },
     .{ .f = .vol, .row = 1, .col = 1, .kind = .num, .max = 64 },
@@ -208,7 +212,7 @@ pub fn refocus(ed: *Editor, smp: *const Smp) void {
 
 pub fn value(smp: *const Smp, f: Field) u32 {
     return switch (f) {
-        .name, .b_clear, .b_clear_notes, .b_load, .b_save, .b_edit => 0,
+        .name, .b_clear, .b_clear_notes, .b_load, .b_save, .b_edit, .b_osc => 0,
         .c5speed => smp.c5speed,
         .vol => smp.vol,
         .global_vol => smp.global_vol,
@@ -241,7 +245,7 @@ pub fn cursorValue(smp: *const Smp, ed: *const Editor) u32 {
 pub fn store(smp: *Smp, f: Field, v: u32) void {
     const len = smp.length;
     switch (f) {
-        .name, .b_clear, .b_clear_notes, .b_load, .b_save, .b_edit => {},
+        .name, .b_clear, .b_clear_notes, .b_load, .b_save, .b_edit, .b_osc => {},
         .c5speed => smp.c5speed = std.math.clamp(v, 1, MAX_C5),
         .vol => smp.vol = @intCast(@min(v, 64)),
         .global_vol => smp.global_vol = @intCast(@min(v, 64)),
@@ -358,12 +362,13 @@ pub fn slotVerbOf(f: Field) screens.SlotBtn {
         .b_load => .load,
         .b_save => .save,
         .b_edit => .edit,
+        .b_osc => .osc,
         else => .save,
     };
 }
 
 /// The title row's buttons, in the order the arrows walk them.
-pub const SLOT_BTN_FIELDS = [_]Field{ .b_clear, .b_clear_notes, .b_load, .b_save, .b_edit };
+pub const SLOT_BTN_FIELDS = [_]Field{ .b_clear, .b_clear_notes, .b_load, .b_save, .b_edit, .b_osc };
 
 fn one(f: Field, v: u32) Action {
     return .{ .write = .{ .set = .{ .items = .{
@@ -645,6 +650,7 @@ pub fn describe(smp: *const Smp, ed: *const Editor, buf: []u8) []const u8 {
         .b_load => "LOAD: read a .wav from disk INTO this slot - the part it plays comes straight back",
         .b_save => "SAVE: write THIS sample out as a .wav beside the song, at its own C5 rate",
         .b_edit => "EDIT: crop/reverse/normalize/fade the PCM on a copy - 'a' opens it too, ESC leaves the slot untouched",
+        .b_osc => "OSC: show or hide the scope band - it draws what the keyboard plays (ALT+O does the same)",
         .c5speed => describeC5(smp, buf),
         .vol => fmt(buf, "DEFAULT VOLUME {d}/64 - what a cell with no volume column plays", .{v}),
         .global_vol => fmt(buf, "SAMPLE VOLUME {d}/64 - scales every note of this sample, on top of the cell", .{v}),
@@ -689,6 +695,7 @@ pub fn fieldLabel(f: Field) []const u8 {
         .b_load => "LOAD",
         .b_save => "SAVE",
         .b_edit => "EDIT",
+        .b_osc => "OSC",
         .c5speed => "C5 SPEED",
         .vol => "DEFAULT VOLUME",
         .global_vol => "SAMPLE VOLUME",
@@ -797,7 +804,7 @@ fn describePoint(smp: *const Smp, f: Field, v: u32, buf: []u8) []const u8 {
 
 const t = std.testing;
 
-test "THE SLOT'S BUTTONS: the sample pane's five" {
+test "THE SLOT'S BUTTONS: the sample pane's five, plus the page's [OSC]" {
     try t.expectEqual(SLOT_BTN_FIELDS.len, screens.SLOT_BTNS_SMP.len);
     for (SLOT_BTN_FIELDS, screens.SLOT_BTNS_SMP) |f, want|
         try t.expectEqual(want, slotVerbOf(f));
