@@ -18,6 +18,7 @@ const logoview = @import("logoview.zig");
 const widgets = @import("widgets.zig");
 const swmod = @import("../sid/swmod.zig");
 const sidrig = @import("../sid/rig.zig");
+const chordedit = @import("chordedit.zig"); // XVII.A3 — the PROJECT row's chord count
 const TextCanvas = @import("canvas.zig").TextCanvas;
 
 const X: usize = 3;
@@ -428,16 +429,21 @@ pub fn layoutRows(h: usize, shape: Shape, chip_rows: usize, syn_rows: usize) Lay
     return layoutInv(h, shape, chip_rows, syn_rows, invRows(shape, true));
 }
 
-/// HOW MANY ROWS THE FILES CHAPTER LISTS (s108). A duet's inventory is
-/// IT SONG + SWI POOL + PROJECT, with the module's own row between the
-/// pool and the project ONLY in co-play; the `[SWM]` page lists the
-/// module and the project. Until s108 the duet always paid for four,
-/// holding the module's row blank when there was no module — and a
-/// blank row INSIDE a chapter reads as a hole, not as air. Giving it
-/// back is what buys DUSK its second switch row at the same height.
+/// HOW MANY ROWS THE FILES CHAPTER LISTS (s108, shortened by XVII.A3).
+/// A duet's inventory is IT SONG + PROJECT, with the module's own row
+/// between them ONLY in co-play; the `[SWM]` page lists the module and
+/// the project. Until s108 the duet always paid for four, holding the
+/// module's row blank when there was no module — and a blank row INSIDE
+/// a chapter reads as a hole, not as air. Giving it back is what buys
+/// DUSK its second switch row at the same height.
+///
+/// XVII.A3 took one more: the SWI POOL row was a FILES row for
+/// something that has no files any more, so its inventory moved onto
+/// the PROJECT line's own counts, where the chords and the two synth
+/// banks already needed saying.
 pub fn invRows(shape: Shape, has_swm: bool) usize {
     if (shape == .swm) return 2;
-    return if (has_swm) 4 else 3;
+    return if (has_swm) 3 else 2;
 }
 
 /// ... and with the FILES chapter's true height. The ladder has to walk
@@ -1136,37 +1142,22 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         m.instrumentCount(), plural(m.instrumentCount()),
     });
 
-    c.putStr(X, fy + 1, "SWI POOL", theme.sid_hdr, theme.bg);
-    // the CONTENT, not the address space (VIII.3b): all 36 S## slots
-    // exist in every session, so the row lists what is IN them — and
-    // a cleared slot in the middle keeps its number, dim and nameless,
-    // because that is the fact the block exists to preserve
-    const n_pool = st.poolUsed();
-    if (n_pool > 0) {
-        var pos: usize = 0;
-        var fbuf: [96]u8 = undefined;
-        for (st.sid_pool[0..n_pool], 0..) |*inst, i| {
-            const f = if (i < st.sid_files.len) st.sid_files[i] else "";
-            const nm: []const u8 = if (f.len > 0) f else if (inst.isBlank()) "-" else inst.nameTrim();
-            const seg = std.fmt.bufPrint(fbuf[pos..], "{s}S{X:0>2} {s}", .{
-                if (i == 0) "" else "  ", i + 1, nm,
-            }) catch break;
-            pos += seg.len;
-        }
-        c.putStr(VAL_X, fy + 1, fbuf[0..pos], theme.text, theme.bg);
-    } else {
-        line(c, VAL_X, fy + 1, &buf, "(empty - i or ^F4 loads .swi/.wav)", .{});
-    }
+    // XVII.A3 — THE SWI POOL ROW IS GONE. It listed the `.swi` files a
+    // project referenced, and a project references none: the
+    // instruments live inside it now. What it was really counting moved
+    // onto the PROJECT line below, beside the chords and the two synth
+    // banks — which is also where the truncation it did silently at
+    // `fbuf: [96]u8` stops mattering, because a count cannot overflow.
 
     // ... the module's own row ONLY when there is a module (s108): a
     // duet used to hold this line blank, and a blank line INSIDE a
     // chapter reads as a hole in the list rather than as air. Closing
     // it is what pays for DUSK's second switch row at the same height.
     if (st.swm != null) {
-        drawSwmInfo(c, st, &buf, fy + 2);
-        drawProject(c, st, fy + 3);
-    } else {
+        drawSwmInfo(c, st, &buf, fy + 1);
         drawProject(c, st, fy + 2);
+    } else {
+        drawProject(c, st, fy + 1);
     }
 
     drawFieldHint(c, st, &buf);
@@ -1182,6 +1173,38 @@ fn drawProject(c: *TextCanvas, st: *const hud.State, y: usize) void {
     } else {
         c.putStr(VAL_X, y, "(unsaved session)", theme.text_dim, theme.bg);
     }
+    drawProjectCounts(c, st, y);
+}
+
+/// XVII.A3 — WHAT THE PROJECT HOLDS THAT IS NOT A FILE, on the row that
+/// names it. The IT SONG line has carried its own counts since s60; the
+/// four things the `.zon` keeps INSIDE itself had no line at all, and
+/// the SWI POOL row above was standing in for one quarter of it by
+/// listing filenames.
+///
+/// Empty categories are left out rather than printed as `0` — a fresh
+/// duet says nothing here, and a count only appears once there is
+/// something to count (the omit-when-virgin rule the writer follows).
+/// The S## count is the CONTENT, not the address space (VIII.3b).
+fn drawProjectCounts(c: *TextCanvas, st: *const hud.State, y: usize) void {
+    var buf: [64]u8 = undefined;
+    var n: usize = 0;
+    const H = struct {
+        fn put(b: []u8, at: *usize, count: usize, comptime unit: []const u8) void {
+            if (count == 0) return;
+            const s = std.fmt.bufPrint(b[at.*..], "{s}{d} " ++ unit, .{
+                if (at.* == 0) "" else DOT, count,
+            }) catch return;
+            at.* += s.len;
+        }
+    };
+    H.put(&buf, &n, chordedit.count(st.chords_view), "chords");
+    H.put(&buf, &n, st.poolUsed(), "S##");
+    H.put(&buf, &n, st.dustUsed(), "D##");
+    H.put(&buf, &n, st.duskUsed(), "K##");
+    if (n == 0) return;
+    var line_buf: [64]u8 = undefined;
+    countsLine(c, y, &line_buf, "{s}", .{buf[0..n]});
 }
 
 /// The cockpit's hint on the HOUSE line (s39, m64's ask): what the
@@ -1583,17 +1606,19 @@ test "layout: the DUST rows degrade, and the floor is the pre-DUST page" {
             }
         }
     }
-    // at the floor a FOUR-ROW inventory (co-play's) still has room for
-    // neither rung, which is the page DUST shipped against...
+    // AT THE FLOOR, ROW BY ROW — the ladder each shortening bought.
+    // DUST shipped against a FOUR-row inventory, where 80x24 had room
+    // for neither synth rung; s108 gave the duet three and bought
+    // DUST's switch row; XVII.A3 gave it two (the SWI POOL line went)
+    // and bought DUSK's row over it. The four-row page is still the
+    // one a co-play with a module and a project has to fit.
     const floor = layoutRows(24, .duet, sidrig.MAX_SIDS, 0);
     try tst.expectEqual(layout(24, .duet, sidrig.MAX_SIDS).last, floor.last);
-    try tst.expect(layoutRows(24, .duet, sidrig.MAX_SIDS, 1).last + 4 > 24);
-    try tst.expect(layoutRows(24, .duet, sidrig.MAX_SIDS, 2).last + 4 > 24);
-    // ... and s108's THREE-row one buys DUST's switches AT THE FLOOR:
-    // 80x24 can arm a slot now. The sentence still cannot fit there,
-    // and neither can DUSK's rows over it.
+    try tst.expect(layoutInv(24, .duet, sidrig.MAX_SIDS, 1, 4).last + 4 > 24);
+    try tst.expect(layoutInv(24, .duet, sidrig.MAX_SIDS, 2, 4).last + 4 > 24);
     try tst.expect(layoutInv(24, .duet, sidrig.MAX_SIDS, 1, 3).last + 4 <= 24);
     try tst.expect(layoutInv(24, .duet, sidrig.MAX_SIDS, 2, 3).last + 4 > 24);
+    try tst.expect(layoutInv(24, .duet, sidrig.MAX_SIDS, 2, 2).last + 4 <= 24);
     // a roomy terminal keeps both, and every row still clears FILES
     const roomy = layoutRows(40, .duet, sidrig.MAX_SIDS, 2);
     try tst.expect(roomy.last + 4 <= 40);
@@ -1662,9 +1687,15 @@ test "layout: the rhythm degrades in m64's order" {
     try tst.expectEqual(@as(?usize, null), mid.song_rule);
     try tst.expectEqual(@as(usize, 2), mid.sids - mid.setup_rule);
 
-    const tight = layout(28, .duet, sidrig.MAX_SIDS); // ... then the air
+    // ... then the air. XVII.A3 gave the FILES chapter a row back (the
+    // SWI POOL line), so every rung below the top one now arrives ONE
+    // ROW LATER: what needed h=28 to stay roomy needs h=28 still, and
+    // the air is not spent until 27.
+    const tight = layout(27, .duet, sidrig.MAX_SIDS);
     try tst.expectEqual(@as(usize, 1), tight.sids - tight.setup_rule);
     try tst.expectEqual(@as(usize, 1), tight.verbs - (tight.nums + 1)); // s40's blank survives
+    try tst.expectEqual(@as(usize, 2), layout(28, .duet, sidrig.MAX_SIDS).sids -
+        layout(28, .duet, sidrig.MAX_SIDS).setup_rule);
 
     const floor = layout(24, .duet, sidrig.MAX_SIDS); // the pre-s60 packing
     try tst.expectEqual(@as(?usize, null), floor.song_rule);
@@ -1677,9 +1708,15 @@ test "layout: the rhythm degrades in m64's order" {
 // The wordmark stands in the room the page has to SPARE — never in a
 // row of facts, never on the hint line, and at the floor never at all.
 test "markBand: the wordmark's room clears both ends, and the floor has none" {
+    // THE FLOOR DRAWS NO MARK — pinned as what that MEANS rather than as
+    // "no band exists". XVII.A3 freed a FILES row, so the last rung now
+    // finds a one-row band at 24 where it used to find none, and nothing
+    // changed on screen: `markScale` will not take a box under
+    // `logo_mark_min_px` OUTPUT pixels, and a text row is two of them.
     const floor = layout(24, .duet, sidrig.MAX_SIDS);
     for (0..MARK_RUNGS) |rung| {
-        try tst.expectEqual(@as(?usize, null), if (markBand(24, floor, rung)) |b| b.top else null);
+        const px = if (markBand(24, floor, rung)) |b| (b.bot - b.top) * 2 else 0;
+        try tst.expect(px < @as(usize, @intCast(theme.logo_mark_min_px)));
     }
 
     const roomy = layout(40, .duet, sidrig.MAX_SIDS);
@@ -1707,11 +1744,14 @@ test "markBand: the rungs only ever spend AIR, and each gives more room" {
             prev_h = b.bot - b.top;
         }
     }
-    // the 36-row cockpit: rung 0 has one row, the last rung has four
+    // the 36-row cockpit: rung 0 has two rows, the last rung has five.
+    // Both are one MORE than before XVII.A3, which gave the wordmark the
+    // row the SWI POOL line used to stand on — a chapter that shortens
+    // hands its room straight to the band under it.
     const l36 = layout(36, .duet, sidrig.MAX_SIDS);
-    try tst.expectEqual(@as(usize, 1), markBand(36, l36, 0).?.bot - markBand(36, l36, 0).?.top);
+    try tst.expectEqual(@as(usize, 2), markBand(36, l36, 0).?.bot - markBand(36, l36, 0).?.top);
     const wide = markBand(36, l36, MARK_RUNGS - 1).?;
-    try tst.expectEqual(@as(usize, 4), wide.bot - wide.top);
+    try tst.expectEqual(@as(usize, 5), wide.bot - wide.top);
     try tst.expectEqual(l36.last + 1, wide.top);
 }
 
