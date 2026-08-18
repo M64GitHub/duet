@@ -400,6 +400,15 @@ pub const ModEnv = struct {
     /// of holding at sustain, which makes the envelope a one-shot shape
     /// on repeat — an LFO you drew by hand.
     loop: bool = false,
+
+    /// Is there anything to WATCH here? (XVIII.d's strip.) A born
+    /// envelope is 0/0/0/0 at 100 %, which is a constant — a route
+    /// from it is a static offset, and a track that never moves reads
+    /// better dim than lit.
+    pub fn on(self: *const ModEnv) bool {
+        return self.delay_ms != 0 or self.attack_ms != 0 or self.hold_ms != 0 or
+            self.decay_ms != 0 or self.release_ms != 0 or self.sustain != 100;
+    }
 };
 
 /// XIII.e++ — WHO SHAPES THE NOTE (§8j, amendment A35). `chip` is the
@@ -1254,6 +1263,54 @@ pub const LfoRun = struct {
     /// for a free-running LFO).
     t: f64 = 0,
 };
+
+/// XVIII THE SCOPE's MOD STRIP — the modulation state as ONE word, so
+/// the UI can watch the LFOs move without reading audio-thread structs.
+///
+/// Four LFO outputs and up to four mod envelopes, a byte each: an LFO
+/// is −1..+1 mapped onto 0..255 with 128 as its centre, an envelope is
+/// 0..1 over the same range. The `live` mask travels separately
+/// because a stopped LFO reads 0 and so does one sitting at its
+/// centre, and those are not the same thing to look at.
+pub const MOD_STRIP_LFOS: usize = 4;
+pub const MOD_STRIP_ENVS: usize = 4;
+
+pub fn packLfoByte(v: f32) u8 {
+    const q = std.math.clamp(v, -1.0, 1.0);
+    return @intFromFloat(@round((q + 1.0) * 127.5));
+}
+pub fn packEnvByte(v: f32) u8 {
+    const q = std.math.clamp(v, 0.0, 1.0);
+    return @intFromFloat(@round(q * 255.0));
+}
+pub fn unpackLfoByte(b: u8) f32 {
+    return @as(f32, @floatFromInt(b)) / 127.5 - 1.0;
+}
+pub fn unpackEnvByte(b: u8) f32 {
+    return @as(f32, @floatFromInt(b)) / 255.0;
+}
+
+/// Audio thread: the whole strip in one store. `lfo` and `env` are the
+/// live runs; the caller says which of them are ARMED on the patch.
+pub fn packModStrip(lfo: []const LfoRun, env: []const EnvRun) u64 {
+    var w: u64 = 0;
+    for (lfo, 0..) |r, i| {
+        if (i >= MOD_STRIP_LFOS) break;
+        w |= @as(u64, packLfoByte(r.out)) << @intCast(i * 8);
+    }
+    for (env, 0..) |r, i| {
+        if (i >= MOD_STRIP_ENVS) break;
+        w |= @as(u64, packEnvByte(r.val)) << @intCast((MOD_STRIP_LFOS + i) * 8);
+    }
+    return w;
+}
+
+pub fn stripLfo(w: u64, i: usize) f32 {
+    return unpackLfoByte(@truncate(w >> @intCast(i * 8)));
+}
+pub fn stripEnv(w: u64, i: usize) f32 {
+    return unpackEnvByte(@truncate(w >> @intCast((MOD_STRIP_LFOS + i) * 8)));
+}
 
 /// A DAHDSR mod envelope's stages, in the order it walks them.
 pub const EnvStage = enum(u3) { idle, delay, attack, hold, decay, sustain, release };
@@ -5640,4 +5697,27 @@ test "amp env: a virgin envelope is unity exactly, and the pair stays fixed" {
     try t.expect(s.mods.adsr[2] != 0);
     try t.expectEqual(@as(u8, 0x00), cap.regs[5]);
     try t.expectEqual(@as(u8, 0xF0), cap.regs[6]);
+}
+
+test "XVIII the mod strip: a packed word round-trips both scales" {
+    var lfo: [LFOS]LfoRun = @splat(.{});
+    var env: [MOD_ENVS]EnvRun = @splat(.{});
+    lfo[0].out = 1.0;
+    lfo[1].out = -1.0;
+    lfo[2].out = 0.0;
+    lfo[3].out = 0.5;
+    env[0].val = 1.0;
+    env[1].val = 0.25;
+    const w = packModStrip(&lfo, &env);
+    try std.testing.expectApproxEqAbs(@as(f32, 1.0), stripLfo(w, 0), 0.01);
+    try std.testing.expectApproxEqAbs(@as(f32, -1.0), stripLfo(w, 1), 0.01);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.0), stripLfo(w, 2), 0.01);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), stripLfo(w, 3), 0.01);
+    try std.testing.expectApproxEqAbs(@as(f32, 1.0), stripEnv(w, 0), 0.01);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.25), stripEnv(w, 1), 0.01);
+    // the two envelopes DUST does not have read as zero, never as noise
+    try std.testing.expectEqual(@as(f32, 0), stripEnv(w, 2));
+    // out of range is clamped, not wrapped (a route can overshoot)
+    lfo[0].out = 4.0;
+    try std.testing.expectApproxEqAbs(@as(f32, 1.0), stripLfo(packModStrip(&lfo, &env), 0), 0.01);
 }

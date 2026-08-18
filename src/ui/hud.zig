@@ -273,6 +273,40 @@ pub const CONFIRM_FRAMES: u64 = 120;
 /// UI stays movy-free of player imports; the two constants must agree).
 pub const ENV_DOT_NONE: u32 = 0xFFFF_FFFF;
 
+/// XVIII THE SCOPE — the source the panel is showing. `kind`/`idx`
+/// are the probe's own word (audio/tap.zig); the two little strings
+/// are what the reader sees, filled where the source is resolved so
+/// the drawing code never has to look a rack entry up again.
+pub const OscSrc = struct {
+    pub const Kind = enum { none, pcm_jam, it_chan, sid_chip, dust_slot, dusk_slot };
+    kind: Kind = .none,
+    idx: u8 = 0,
+    name_buf: [28]u8 = @splat(0),
+    name_n: u8 = 0,
+    where_buf: [12]u8 = @splat(0),
+    where_n: u8 = 0,
+
+    pub fn name(self: *const OscSrc) []const u8 {
+        return self.name_buf[0..self.name_n];
+    }
+    pub fn where(self: *const OscSrc) []const u8 {
+        return self.where_buf[0..self.where_n];
+    }
+    pub fn setName(self: *OscSrc, s: []const u8) void {
+        const n = @min(s.len, self.name_buf.len);
+        @memcpy(self.name_buf[0..n], s[0..n]);
+        self.name_n = @intCast(n);
+    }
+    pub fn setWhere(self: *OscSrc, s: []const u8) void {
+        const n = @min(s.len, self.where_buf.len);
+        @memcpy(self.where_buf[0..n], s[0..n]);
+        self.where_n = @intCast(n);
+    }
+    pub fn eql(self: *const OscSrc, o: *const OscSrc) bool {
+        return self.kind == o.kind and self.idx == o.idx;
+    }
+};
+
 pub const State = struct {
     module: ?*const itf.Module = null,
     swm: ?*const swmod.SwModule = null,
@@ -497,6 +531,42 @@ pub const State = struct {
     /// M39 THE BLOCK BOUNCE: ^B's popup on the pattern page
     bounce_popup: bool = false,
     bnc: bounceedit.State = .{},
+    // ---- XVIII THE SCOPE -------------------------------------------
+    //
+    // ALT+O ARMS it, the first note SHOWS it, ESC puts it away — and
+    // in between it is a PANEL and not a popup: it takes no key but
+    // ESC, so the cursor stays in the editor and SHIFT+arrows keeps
+    // dialing while the beam runs. That is the whole reason it needs
+    // an arming key of its own instead of living on a screen.
+    /// the arm: what ALT+O toggles, and what ESC puts back
+    osc_armed: bool = false,
+    /// ... and whether a sound has actually shown it yet
+    osc_open: bool = false,
+    /// WHAT THE BEAM IS: resolved every frame from the page, the
+    /// cursor and the rack — the same answer the piano gets.
+    osc: OscSrc = .{},
+    /// the last note the keyboard played, IT numbering (0 = none). The
+    /// TIMEBASE is locked to its period, which is the whole reason an
+    /// instrument scope can stand still where the mix scope cannot.
+    osc_note: u8 = 0,
+    /// whole cycles across the beam, for the readout (0 = free-running)
+    osc_cycles: u16 = 0,
+    /// the window's peak, 0..1 — the number the readout prints in dBFS
+    osc_peak: f32 = 0,
+    /// XVIII.d THE MOD STRIP — the armed DUST/DUSK slot's four LFOs
+    /// and its mod envelopes, packed (dust.packModStrip), plus the
+    /// mask of which are shaped. `osc_mod_on` is the whole question of
+    /// whether the band grows the strip at all: only the two synth
+    /// families have modulation to watch.
+    osc_mod: u64 = 0,
+    osc_mod_live: u16 = 0,
+    osc_mod_on: bool = false,
+
+    /// the probe did not move this frame: the source is not rendering
+    /// at all (a stopped transport, an unarmed slot), which reads as a
+    /// flat line and never as a frozen waveform
+    osc_still: bool = true,
+
     /// M40 THE SAMPLE SURGERY: [EDIT]/'a' on a P## — the PCM ops
     /// popup. Fully modal; the working buffers live in the Session,
     /// this is the reducer state + the display mirror.

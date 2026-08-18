@@ -21,6 +21,9 @@ test {
     _ = @import("ui/vizmath.zig"); // visualizer FFT/ballistics/geometry
 }
 test {
+    _ = @import("ui/scope.zig"); // XVIII THE SCOPE — trigger, timebase, volts
+}
+test {
     _ = @import("audio/tap.zig"); // the master-mix ring
 }
 test {

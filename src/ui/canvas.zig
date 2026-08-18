@@ -32,6 +32,24 @@ pub const TextCanvas = struct {
         self.allocator.free(self.cells);
     }
 
+    /// A SHORTER VIEW of the same cells — same buffer, same rows, a
+    /// smaller `h`. XVIII THE SCOPE's band docks to the bottom of the
+    /// working pane, and m64's layout rule is SCROLL BEFORE SACRIFICE
+    /// (s92): rather than teach every face where the band is, the face
+    /// is handed a screen that really IS that much shorter, so its
+    /// bottom-anchored rows (the sample editor's parameter block, every
+    /// page's hint line) move up instead of being covered.
+    ///
+    /// The view BORROWS the cells: never deinit one.
+    pub fn viewH(self: *const TextCanvas, h: usize) TextCanvas {
+        return .{
+            .w = self.w,
+            .h = @min(h, self.h),
+            .cells = self.cells,
+            .allocator = self.allocator,
+        };
+    }
+
     pub fn clear(self: *TextCanvas) void {
         @memset(self.cells, Cell{});
     }

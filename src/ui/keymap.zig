@@ -174,6 +174,7 @@ pub const Action = enum {
     /// block if there is one, and marks the side if there is not, so
     /// the scope is always something you can SEE before you pick.
     pattern_ops,
+    osc_toggle,
 };
 
 /// Non-character keys the layout can bind (mirrors the movy KeyTypes
@@ -693,6 +694,12 @@ const DEFAULT_BINDINGS = [_]struct { Action, []const u8 }{
     // ^P is free, and the one letter everybody already reads as
     // "the command list" (m64's own suggestion)
     .{ .pattern_ops, "ctrl+p" },
+    // XVIII THE SCOPE. ALT+O: free (the block ops took every other alt
+    // letter and stopped there), mnemonic, and ALT is not a piano
+    // modifier — so it arms while JAM is on, which is the only time it
+    // is any use. ^O is IT's own open-file and the bare letters are
+    // the piano.
+    .{ .osc_toggle, "alt+o" },
 };
 
 pub fn default() Keymap {
@@ -794,6 +801,7 @@ pub fn describe(a: Action) []const u8 {
         .block_set_ins => "block: set instrument",
         .block_translate => "TRANSLATE PASTE",
         .pattern_ops => "the command list",
+        .osc_toggle => "the scope panel: arm it, a note shows it",
     };
 }
 
@@ -880,6 +888,7 @@ const Raw = struct {
     block_oct_down: ?[]const u8 = null,
     block_set_ins: ?[]const u8 = null,
     pattern_ops: ?[]const u8 = null,
+    osc_toggle: ?[]const u8 = null,
 };
 
 pub const LoadError = error{ KeymapParse, BadKeyToken, OutOfMemory };

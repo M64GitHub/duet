@@ -18,6 +18,7 @@ const movy = @import("movy");
 const theme = @import("theme.zig");
 const hud = @import("hud.zig");
 const vm = @import("vizmath.zig");
+const scope = @import("scope.zig"); // XVIII: ONE scope engine, two mounts
 const sidrig = @import("../sid/rig.zig");
 const TextCanvas = @import("canvas.zig").TextCanvas;
 const V3 = theme.V3;
@@ -581,25 +582,15 @@ fn drawScope(f: *movy.Frame, vs: *VizState) void {
         f.px(gx, cy + half, theme.VIZ_SLOT.scale(2.2));
     }
 
-    // auto-gain: fill ~85% of the half-height at the window's peak
-    const target = std.math.clamp(
-        @as(f32, @floatFromInt(half)) * 0.85 / @max(vs.win_peak, 0.03),
-        4.0,
-        @as(f32, @floatFromInt(half)) * 24.0,
-    );
-    vs.scope_gain += (target - vs.scope_gain) * 0.06;
-
-    // stable phase: rising zero crossing ahead of the display span
-    const span: usize = @min(@as(usize, @intCast(@max(fw - 8, 8))) * 2, WIN - 8);
-    var start: usize = WIN - span - 1;
-    const s0 = if (start > 512) start - 512 else 0;
-    var i = s0;
-    while (i + 1 < start) : (i += 1) {
-        if (vs.mono[i] <= 0 and vs.mono[i + 1] > 0) {
-            start = i;
-            break;
-        }
-    }
+    // XVIII — the volts, the span and the phase all come from the one
+    // scope engine now (src/ui/scope.zig): the master mix has no note
+    // to lock to, so it free-runs and triggers on a rising crossing,
+    // which is what this page always did.
+    vs.scope_gain = scope.autoGain(vs.scope_gain, vs.win_peak, @floatFromInt(half));
+    const cols: usize = @intCast(@max(fw - 8, 8));
+    const sweep = scope.timebase(null, cols, WIN);
+    const start = scope.triggerStart(vs.mono[0..WIN], sweep, 0, 512);
+    const swept = scope.Sweep{ .start = start, .span = sweep.span, .cycles = 0 };
 
     // the beam: ice core + violet phosphor written along the whole
     // stroke; with the raised glow_decay, yesterday's waveforms linger
@@ -607,19 +598,20 @@ fn drawScope(f: *movy.Frame, vs: *VizState) void {
     var prev_y: i32 = cy;
     var x: i32 = 4;
     while (x < fw - 4) : (x += 1) {
-        const idx = start + @as(usize, @intCast(x - 4)) * 2;
-        const s = vs.mono[@min(idx, WIN - 1)];
-        var yy: i32 = @intFromFloat(cyf - s * vs.scope_gain);
-        yy = std.math.clamp(yy, PX_TOP + 1, base - 1);
+        const col = scope.column(vs.mono[0..WIN], swept, cols, @intCast(x - 4));
+        const yhi: i32 = @intFromFloat(cyf - col.hi * vs.scope_gain);
+        const ylo: i32 = @intFromFloat(cyf - col.lo * vs.scope_gain);
+        const yy = std.math.clamp(yhi, PX_TOP + 1, base - 1);
+        const yb = std.math.clamp(ylo, PX_TOP + 1, base - 1);
         var y0 = @min(prev_y, yy);
-        const y1 = @max(prev_y, yy);
+        const y1 = @max(prev_y, yb);
         while (y0 <= y1) : (y0 += 1) {
             f.px(x, y0, theme.VIZ_SCOPE.scale(0.8));
             f.gpx(x, y0, theme.VIZ_SCOPE_GLOW.scale(0.09));
         }
         f.px(x, yy, theme.VIZ_SCOPE);
         f.gpx(x, yy, theme.VIZ_SCOPE_GLOW.scale(0.30));
-        prev_y = yy;
+        prev_y = yb;
     }
     drawBaseline(f, base, vs.rms_smooth);
 }

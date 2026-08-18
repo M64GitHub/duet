@@ -431,10 +431,14 @@ fn drawPattern(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, rx: usize, 
     y += 1;
     sec(p, lx, y, "JAM INSTRUMENT");
     y += 1;
-    for ([_]kb.Action{ .ins_prev, .ins_next }) |a| {
+    for ([_]kb.Action{ .ins_prev, .ins_next, .osc_toggle }) |a| {
         kv(p, lx, y, lw, km, a);
         y += 1;
     }
+    p.str(lx, y, "the scope shows the note you", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(lx, y, "play; ESC closes it", theme.text_dim, theme.bg);
+    y += 1;
 
     // right column: the editor itself
     y = top;
@@ -934,8 +938,12 @@ fn drawInstruments(
     y += 1;
     fixed(p, rx, y, "[ ]", "its octave");
     y += 1;
-    p.str(rx, y + 1, "the line under the fields", theme.text_dim, theme.bg);
-    p.str(rx, y + 2, "reads the value back to you", theme.text_dim, theme.bg);
+    kv(p, rx, y, 30, km, .osc_toggle);
+    y += 1;
+    p.str(rx, y + 1, "the scope shows the note you", theme.text_dim, theme.bg);
+    p.str(rx, y + 2, "play, until ESC; the line", theme.text_dim, theme.bg);
+    p.str(rx, y + 3, "under the fields reads the", theme.text_dim, theme.bg);
+    p.str(rx, y + 4, "value back to you", theme.text_dim, theme.bg);
 }
 
 /// s62: this page listed TWO buttons on a page that has had eight since

@@ -1791,6 +1791,15 @@ pub const Slot = struct {
         return if (r.armed) r.pos else null;
     }
 
+    /// XVIII.d THE MOD STRIP: the newest live note's four DAHDSR runs,
+    /// or null with nothing sounding. Same racy-and-benign read as
+    /// `scanPos` — the strip is a glance, and a torn byte in it is one
+    /// pixel for one frame.
+    pub fn newestModEnvs(self: *const Slot) ?[]const dust.EnvRun {
+        const inst = self.newestLive() orelse return null;
+        return &inst.menv;
+    }
+
     fn newestLive(self: *const Slot) ?*const Inst {
         var best: ?*const Inst = null;
         var best_age: u32 = std.math.maxInt(u32);

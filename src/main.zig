@@ -190,6 +190,8 @@ const fxedit = @import("ui/fxedit.zig");
 const fx = @import("audio/fx.zig");
 const helpview = @import("ui/helpview.zig");
 const vizview = @import("ui/vizview.zig");
+const oscview = @import("ui/oscview.zig"); // XVIII THE SCOPE — the panel
+const scope_mod = @import("ui/scope.zig"); // ... and its engine
 const logoview = @import("ui/logoview.zig");
 const keymap = @import("ui/keymap.zig");
 const configm = @import("config.zig");
@@ -633,6 +635,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
     var start_smp = false; // --page smp: ... with the SAMPLE editor focused
     var start_pcm = false; // --page pcm: M40's SAMPLE SURGERY popup over the first P##
     var pcm_edited = false; // --pcm-state edited: two real ops pre-applied
+    var start_osc: ?hud.OscSrc.Kind = null; // --page osc / --osc-state
     var start_chords = false; // --page chords: ... the CHORD FACE (IV.4)
     var start_tempo = false; // --page tempo: the song face, TEMPO PANE focused (s80)
     var start_seed = false; // --page seed: ... +I##'s SAMPLE PICKER over it
@@ -779,6 +782,22 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             else
                 return usageError("--bounce-state <running|preview|failed>");
             i += 1;
+        } else if (std.mem.eql(u8, a, "--osc-state")) {
+            if (i + 1 >= args.len) return usageError("--osc-state <keys|chan|sid|dust|dusk>");
+            i += 1;
+            const v = args[i];
+            start_osc = if (std.mem.eql(u8, v, "keys"))
+                .pcm_jam
+            else if (std.mem.eql(u8, v, "chan"))
+                .it_chan
+            else if (std.mem.eql(u8, v, "sid"))
+                .sid_chip
+            else if (std.mem.eql(u8, v, "dust"))
+                .dust_slot
+            else if (std.mem.eql(u8, v, "dusk"))
+                .dusk_slot
+            else
+                return usageError("--osc-state <keys|chan|sid|dust|dusk>");
         } else if (std.mem.eql(u8, a, "--pcm-state")) {
             // M40's popup twin state, for --page pcm dumps: `edited`
             // runs two real ops (REVERSE + FADE OUT) over the loaded
@@ -1095,6 +1114,14 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             } else if (std.mem.eql(u8, pg, "pcm")) blk: {
                 start_pcm = true; // M40: THE SAMPLE SURGERY over the first P##
                 break :blk .instruments;
+            } else if (std.mem.eql(u8, pg, "osc")) blk: {
+                // XVIII THE SCOPE's band over the instruments page.
+                // --osc-state names the SOURCE FAMILY, because the two
+                // synth families need a live rack the dump path has no
+                // way to arm; the label, the readout and the geometry
+                // are the panel's own code either way.
+                if (start_osc == null) start_osc = .pcm_jam;
+                break :blk .instruments;
             } else if (std.mem.eql(u8, pg, "chords")) blk: {
                 start_chords = true; // ... the module's CHORD FACE (IV.4)
                 break :blk .instruments;
@@ -1388,7 +1415,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
         keymap.default();
 
     switch (mode) {
-        .shot => |s| try runShot(allocator, s.frames, s.path, start_page, start_viz, start_bars, start_logo, start_col_view, start_ins_page, if (start_export) export_state else null, if (start_bounce) bounce_state else null, start_pcm),
+        .shot => |s| try runShot(allocator, s.frames, s.path, start_page, start_viz, start_bars, start_logo, start_col_view, start_ins_page, if (start_export) export_state else null, if (start_bounce) bounce_state else null, start_pcm, start_osc),
         .audio_test => try runAudioTest(),
         .bench => try runBench(allocator),
         .dump => {
@@ -1627,7 +1654,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 try dumpSwi(inst, fname);
             }
         },
-        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, if (wavs_pending) wav_files.items else &.{}, start_page, start_viz, start_bars, sid_channels, sid_chan_count, sid_model orelse .mos8580, cli_rig, grid, start_help, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, start_fxreport, export_state, start_bounce, bounce_state, start_fx, start_swi, start_smp, start_pcm, pcm_edited, start_chords, start_tempo, start_seed, start_import, start_ins_page, start_dust_face, start_dusk_face, start_split, start_col_view, start_fx_face, &km),
+        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, if (wavs_pending) wav_files.items else &.{}, start_page, start_viz, start_bars, sid_channels, sid_chan_count, sid_model orelse .mos8580, cli_rig, grid, start_help, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, start_fxreport, export_state, start_bounce, bounce_state, start_fx, start_swi, start_smp, start_pcm, pcm_edited, start_osc, start_chords, start_tempo, start_seed, start_import, start_ins_page, start_dust_face, start_dusk_face, start_split, start_col_view, start_fx_face, &km),
         .sid_test => |maybe_wav| try runSidTest(allocator, maybe_wav, sid_model orelse .mos6581, sid_quality orelse .interpolate),
         .dust_test => |maybe_wav| try runDustTest(allocator, maybe_wav, sid_quality orelse .interpolate),
         .dusk_test => |maybe_wav| try runDuskTest(allocator, maybe_wav),
@@ -4156,6 +4183,7 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\  --dump-screen        print the full UI text layer
         \\  --bounce-state <s>   with --page bounce: running|preview|failed
         \\  --pcm-state <s>      with --page pcm: fresh|edited
+    \\  --osc-state <s>      with --page osc: keys|chan|sid|dust|dusk
         \\  --dump               print .it header / samples / instruments
         \\  --dump-pat <n>       print pattern n as text
         \\  --swi-dump           print parsed .swi headers + tables
@@ -4169,6 +4197,71 @@ fn printHelp(allocator: std.mem.Allocator) !void {
 }
 
 // ------------------------------------------------------------- headless
+
+/// XVIII THE SCOPE's headless twin. The panel's own geometry, labels
+/// and readout run for real; what a dump path cannot have is a live
+/// rack (and therefore a probe), so the SOURCE is named by
+/// `--osc-state` and the signal is synthesized — the same bargain
+/// `--shot` has always struck with the visualizer.
+fn oscTwin(st: *hud.State, kind: hud.OscSrc.Kind) void {
+    st.osc_armed = true;
+    st.osc_open = true;
+    st.osc = .{ .kind = kind, .idx = 0 };
+    switch (kind) {
+        .pcm_jam => {
+            st.osc.setName("P01 kick");
+            st.osc.setWhere("keys");
+        },
+        .it_chan => {
+            st.osc.idx = 4;
+            st.osc.setName("CHANNEL 05");
+            st.osc.setWhere("CH 05");
+        },
+        .sid_chip => {
+            st.osc.setName("S01 leadsyn");
+            st.osc.setWhere("chip 1");
+        },
+        .dust_slot => {
+            st.osc.setName("D01 MOD LAB");
+            st.osc.setWhere("slot 1");
+        },
+        .dusk_slot => {
+            st.osc.setName("K01 AFTERGLOW");
+            st.osc.setWhere("slot 1");
+        },
+        .none => {},
+    }
+    st.osc_note = 61; // C-5
+    st.osc_still = false;
+    st.osc_peak = 0.42;
+    st.osc_cycles = 2;
+    // XVIII.d: a synth source carries the MOD STRIP, and the twin
+    // packs it exactly the way the racks do — two LFOs running, two
+    // off, one envelope up, one flat.
+    st.osc_mod_on = kind == .dust_slot or kind == .dusk_slot;
+    if (st.osc_mod_on) {
+        var lfo: [dustm.LFOS]dustm.LfoRun = @splat(.{});
+        var env: [dustm.MOD_ENVS]dustm.EnvRun = @splat(.{});
+        lfo[0].out = -0.62;
+        lfo[1].out = 0.35;
+        env[0].val = 0.78;
+        st.osc_mod = dustm.packModStrip(&lfo, &env);
+        st.osc_mod_live = 0b0001_0011; // LFO A+B, ENV A
+    }
+}
+
+/// ... and its signal: two cycles of a fat pulse with a moving width,
+/// which is what a SID patch under the fingers actually looks like.
+fn oscTwinSignal(os: *oscview.OscState, frame_no: u32) void {
+    const period: f32 = scope_mod.periodSamples(61, 48000) orelse 100;
+    const duty = 0.30 + 0.18 * @sin(@as(f32, @floatFromInt(frame_no)) * 0.05);
+    for (0..scope_mod.WIN) |i| {
+        const ph = @mod(@as(f32, @floatFromInt(i)), period) / period;
+        const v: f32 = if (ph < duty) 0.42 else -0.42;
+        os.smp[i * 2] = v;
+        os.smp[i * 2 + 1] = v;
+    }
+}
 
 fn runShot(
     allocator: std.mem.Allocator,
@@ -4184,6 +4277,8 @@ fn runShot(
     bounce_phase: ?bounceedit.Phase,
     /// --page pcm: M40's popup wave over the synthesized shot sample
     pcm_shot: bool,
+    /// --page osc: XVIII's band, with this source family named
+    osc_shot: ?hud.OscSrc.Kind,
 ) !void {
     const frame = try movy.Frame.init(allocator, 120, 80);
     defer frame.deinit();
@@ -4436,9 +4531,19 @@ fn runShot(
             pcmedit.recomputeMirror(smp.data, &psc, &st.pcm);
             st.pcm_popup = true;
         }
+        const os = try allocator.create(oscview.OscState);
+        defer allocator.destroy(os);
+        os.* = .{};
+        if (osc_shot) |kind| oscTwin(&st, kind);
         var i: u32 = 0;
         while (i < frames) : (i += 1) {
             st.frame_no = i;
+            if (osc_shot != null) {
+                // the twin's signal moves like a patch under the
+                // fingers, so the beam is a MOVING picture headless
+                oscTwinSignal(os, i);
+                os.update(&st, 120, 40, @as(u64, i + 1) * 512);
+            }
             frame.beginFrame();
             hud.drawPixels(frame, &st);
             // the song screen's density strip is PIXELS: the text pass
@@ -4446,6 +4551,7 @@ fn runShot(
             songview.drawPixels(frame, &st);
             insview.drawPixels(frame, &st);
             pcmview.drawPixels(frame, &st);
+            oscview.drawPixels(frame, &st, os);
             frame.composite();
         }
     } else {
@@ -4572,6 +4678,8 @@ fn runDumpScreen(
     pcm_twin: bool,
     /// --pcm-state edited: two real ops pre-applied for the dump
     pcm_edited: bool,
+    /// --page osc: XVIII's band, with this source family named
+    osc_twin_kind: ?hud.OscSrc.Kind,
     chords_face: bool,
     tempo_pane: bool,
     seed_pick: bool,
@@ -4826,6 +4934,9 @@ fn runDumpScreen(
     st.tempo_pane_fits = if (st.swm) |tsm| swmsongview.paneFits(tsm, canvas.w) else false;
     syncPattern(&st);
 
+    // XVIII THE SCOPE's band, last: it is a layer over whatever page
+    // the rest of this function set up
+    if (osc_twin_kind) |kind| oscTwin(&st, kind);
     drawPage(&canvas, &st, km);
     if (open_dlg) {
         // --page open: the file dialog over the pattern chrome, pinned
@@ -4849,9 +4960,14 @@ fn runDumpScreen(
 /// The one page-draw dispatcher (terminal + dump share it); the help
 /// popup overlays whatever screen is active.
 fn drawPage(canvas: *canvas_mod.TextCanvas, st: *hud.State, km: *const keymap.Keymap) void {
+    // XVIII THE SCOPE: the two WORK pages hand their face a canvas
+    // that is genuinely shorter while the band is up (oscview.paneH),
+    // so nothing bottom-anchored gets covered — the view borrows the
+    // same cells, it is only allowed to reach fewer rows.
+    var short = canvas.viewH(oscview.paneH(st, canvas.w, canvas.h));
     switch (st.page()) {
-        .pattern => hud.drawText(canvas, st),
-        .instruments => insview.drawText(canvas, st),
+        .pattern => hud.drawText(&short, st),
+        .instruments => insview.drawText(&short, st),
         .project => projview.drawText(canvas, st),
         .song => songview.drawText(canvas, st),
         .song_swm => swmsongview.drawText(canvas, st),
@@ -4859,6 +4975,9 @@ fn drawPage(canvas: *canvas_mod.TextCanvas, st: *hud.State, km: *const keymap.Ke
         .mixer_fx => fxview.drawText(canvas, st),
         .visualizer => vizview.drawText(canvas, st),
     }
+    // XVIII THE SCOPE's band sits over the page and under every modal
+    // popup: it is a layer on the work surface, not a dialog.
+    if (st.osc_open) oscview.drawText(canvas, st);
     if (st.len_popup) hud.drawLenPopup(canvas, st);
     if (st.newsw_popup) hud.drawNewSwPopup(canvas, st);
     if (st.goto_popup) hud.drawGotoPopup(canvas, st);
@@ -12489,6 +12608,164 @@ fn insTextFocus(sess: *Session, st: *hud.State) bool {
     return false;
 }
 
+/// WHAT THE PIANO PLAYS — the one answer, and THE SCOPE's too (XVIII).
+///
+/// This used to live inside `jamPianoOn` as a chain of early returns.
+/// It was lifted out the moment a second reader appeared, because a
+/// scope that draws a different voice than the one you hear is worse
+/// than no scope: two copies of this order would drift on the first
+/// ruling that moved a branch, and the branches here are all rulings
+/// (the column outranks the selection but does not REPLACE it — s102).
+const JamTarget = union(enum) {
+    /// `patch` 0 = the COLUMN named this instance and whatever it is
+    /// holding plays; non-zero = the rack's D##/K## going to its slot
+    dust: struct { slot: u8, patch: u8 },
+    dusk: struct { slot: u8, patch: u8 },
+    /// an I##/P## as the player's own jam code
+    pcm: u8,
+    /// a .swi at this index in the jam pool (it always plays on chip 0)
+    sw: u16,
+    /// a D##/K## is selected but no slot is armed to play it on
+    dust_unarmed,
+    dusk_unarmed,
+    none,
+};
+
+/// The SW jam's chip. swjam.zig writes its registers through a sink
+/// pinned at `sid = 0`, so this is a fact and not a choice.
+const SW_JAM_CHIP: usize = 0;
+
+fn resolveJamTarget(sess: *Session, st: *const hud.State) JamTarget {
+    // XIII — THE SLOT SELECTOR IS THE JAM (DESIGN-DUST §6.1), and it
+    // answers on BOTH pages because both name an instance. On the GRID
+    // the cursor's COLUMN is the slot; the column outranks the rack's
+    // selection, but a column whose rack does not exist falls THROUGH
+    // to it rather than swallowing the key.
+    if (st.page() == .pattern) {
+        if (st.dustSlotOf(st.cursor_chan)) |slot| {
+            if (sess.dust != null)
+                return .{ .dust = .{ .slot = @intCast(slot), .patch = 0 } };
+        }
+        if (st.duskSlotOf(st.cursor_chan)) |slot| {
+            if (sess.dusk != null)
+                return .{ .dusk = .{ .slot = @intCast(slot), .patch = 0 } };
+        }
+    }
+    // the RACK: the D## under the cursor is the PATCH, and the SLOT
+    // SELECTOR names the instance it plays on — so the piano sounds
+    // the real thing: that slot, that patch, its strip, its place in
+    // the room. Passing the patch as the ins byte is the ins column's
+    // own gesture, so picking a D## and playing it also POINTS the
+    // slot at it, which is what the selector promises (§6.1).
+    if (st.dustSelIdx()) |di| {
+        if (sess.dust) |rack| {
+            const slot = st.dust_slot;
+            if (slot < sidrig.MAX_DUST and rack.on[slot])
+                return .{ .dust = .{ .slot = @intCast(slot), .patch = @intCast(di + 1) } };
+        }
+        return .dust_unarmed;
+    }
+    if (st.duskSelIdx()) |ki| {
+        if (sess.dusk) |rack| {
+            const slot = st.dusk_slot;
+            if (slot < sidrig.MAX_DUSK and rack.on[slot])
+                return .{ .dusk = .{ .slot = @intCast(slot), .patch = @intCast(ki + 1) } };
+        }
+        return .dusk_unarmed;
+    }
+    if (itJamIns(st)) |ins_code| return .{ .pcm = ins_code };
+    if (st.jam_ready) return .{ .sw = @intCast(st.ins_sel - st.sidBase()) };
+    return .none;
+}
+
+/// XVIII THE SCOPE — WHAT THE BEAM SHOWS, from the same answer.
+///
+/// THE SOURCE LAW: the scope shows what the keyboard plays. Two rules
+/// ride on top of it, and both only ever fire where the keyboard has
+/// nothing better to offer — on the GRID, with the song RUNNING, an
+/// IT or SD column under the cursor shows ITS OWN channel instead of
+/// the keyboard's voices, because that is what that column sounds
+/// like right now. The readout says which, always.
+fn oscSourceOf(sess: *Session, st: *const hud.State) hud.OscSrc {
+    var src: hud.OscSrc = .{};
+    var nb: [24]u8 = undefined;
+    var wb: [16]u8 = undefined;
+    // The rack's own words for what is selected. `insSlotLabel` speaks
+    // I/P/S/W — the two SYNTH banks live above `insCount()` and have
+    // their own numbering (secBase), so they say their own names here.
+    const rackName = struct {
+        fn f(s2: *const hud.State, out: *hud.OscSrc, lb: *[24]u8) void {
+            if (s2.ins_sel >= s2.insCount()) return;
+            var tmp: [40]u8 = undefined;
+            const lab = insSlotLabel(s2, s2.ins_sel, lb);
+            const nm = insSlotName(s2, s2.ins_sel);
+            out.setName(std.fmt.bufPrint(&tmp, "{s} {s}", .{ lab, nm }) catch lab);
+        }
+    }.f;
+    const patchName = struct {
+        fn f(out: *hud.OscSrc, letter: u8, idx1: usize, nm: []const u8) void {
+            var tmp: [40]u8 = undefined;
+            out.setName(std.fmt.bufPrint(&tmp, "{c}{X:0>2} {s}", .{
+                letter, idx1, nm,
+            }) catch "patch");
+        }
+    }.f;
+    switch (resolveJamTarget(sess, st)) {
+        .dust => |d| {
+            src.kind = .dust_slot;
+            src.idx = d.slot;
+            if (d.patch != 0 and d.patch - 1 < st.dust_bank.len)
+                patchName(&src, 'D', d.patch, st.dust_bank[d.patch - 1].nameTrim())
+            else
+                src.setName(std.fmt.bufPrint(&nb, "DUST slot {d}", .{d.slot + 1}) catch "DUST");
+            src.setWhere(std.fmt.bufPrint(&wb, "slot {d}", .{d.slot + 1}) catch "slot");
+        },
+        .dusk => |d| {
+            src.kind = .dusk_slot;
+            src.idx = d.slot;
+            if (d.patch != 0 and d.patch - 1 < st.dusk_bank.len)
+                patchName(&src, 'K', d.patch, st.dusk_bank[d.patch - 1].nameTrim())
+            else
+                src.setName(std.fmt.bufPrint(&nb, "DUSK slot {d}", .{d.slot + 1}) catch "DUSK");
+            src.setWhere(std.fmt.bufPrint(&wb, "slot {d}", .{d.slot + 1}) catch "slot");
+        },
+        .sw => {
+            // the grid, mid-song: the column's own chip beats the jam's
+            if (st.page() == .pattern and st.playing) {
+                if (st.sidLocOf(st.cursor_chan)) |loc| {
+                    src.kind = .sid_chip;
+                    src.idx = @intCast(loc.chip);
+                    src.setName(std.fmt.bufPrint(&nb, "SID {d} voice {d}", .{
+                        loc.chip + 1, loc.voice + 1,
+                    }) catch "SID");
+                    src.setWhere(std.fmt.bufPrint(&wb, "chip {d}", .{loc.chip + 1}) catch "chip");
+                    return src;
+                }
+            }
+            src.kind = .sid_chip;
+            src.idx = SW_JAM_CHIP;
+            rackName(st, &src, &nb);
+            src.setWhere(std.fmt.bufPrint(&wb, "chip {d}", .{SW_JAM_CHIP + 1}) catch "chip");
+        },
+        .pcm => {
+            if (st.page() == .pattern and st.playing and
+                st.colKindOf(st.cursor_chan) == .it)
+            {
+                src.kind = .it_chan;
+                src.idx = @intCast(@min(st.cursor_chan, 63));
+                src.setName(std.fmt.bufPrint(&nb, "CHANNEL {d:0>2}", .{st.cursor_chan + 1}) catch "CH");
+                src.setWhere(std.fmt.bufPrint(&wb, "CH {d:0>2}", .{st.cursor_chan + 1}) catch "CH");
+                return src;
+            }
+            src.kind = .pcm_jam;
+            rackName(st, &src, &nb);
+            src.setWhere("keys");
+        },
+        .dust_unarmed, .dusk_unarmed, .none => {},
+    }
+    return src;
+}
+
 /// One piano key into the jam engines, playing the SELECTED rack entry
 /// (PCM through the player's lock-free ring, SID through the 50 Hz jam
 /// lane). Shared by the instruments page and the pattern page's JAM
@@ -12503,76 +12780,44 @@ fn jamPianoOn(
     semi: u8,
 ) void {
     const swn = jamNoteVal(st.jam_octave, semi);
-    // XIII — THE SLOT SELECTOR IS THE JAM (DESIGN-DUST §6.1), and it
-    // answers on BOTH pages because both name an instance:
-    //
-    //   the GRID: the cursor's COLUMN is the slot. JAM mode over a SYN
-    //   column plays THAT one and not the rack's selection.
-    //   the RACK: the D## under the cursor is the PATCH, and the SLOT
-    //   SELECTOR names the instance it plays on — so the piano sounds
-    //   the real thing: that slot, that patch, its strip, its place in
-    //   the room. Passing the patch as the ins byte is the ins column's
-    //   own gesture, so picking a D## and playing it also POINTS the
-    //   slot at it, which is what the selector promises (§6.1).
-    //
-    // The column outranks the selection, but it does not REPLACE it
-    // (s102): JAM mode over a plain IT column with a D##/K## selected
-    // falls through the column checks and plays the selection on its
-    // dialed slot — the else-chain that used to skip these branches on
-    // the pattern page would have fallen to the SW tail with a rack
-    // index past the pool.
-    if (st.page() == .pattern) {
-        if (st.dustSlotOf(st.cursor_chan)) |slot| {
+    const it_note = itJamNote(swn);
+    // XVIII THE SCOPE: the note the timebase locks to is the note the
+    // keyboard just played — set it whether or not the panel is up, so
+    // arming mid-hold does not draw a free-running trace of a note we
+    // could have named.
+    st.osc_note = it_note;
+    // ... and an ARMED scope is SHOWN by the first note: m64's own
+    // design — a panel that appears when there is something to see,
+    // and stays through the release tail until ESC.
+    if (st.osc_armed) st.osc_open = true;
+    switch (resolveJamTarget(sess, st)) {
+        .dust => |d| {
             if (sess.dust) |rack| {
-                rack.slots[slot].pushNoteOn(itJamNote(swn), 0);
+                rack.slots[d.slot].pushNoteOn(it_note, d.patch);
                 if (!kitty) jam_hold[swn] = st.frame_no + 20;
-                return;
             }
-        }
-        // XIV: a DUSK column's jam plays ITS slot, the same law
-        if (st.duskSlotOf(st.cursor_chan)) |slot| {
+        },
+        .dusk => |d| {
             if (sess.dusk) |rack| {
-                rack.slots[slot].pushNoteOn(itJamNote(swn), 0);
+                rack.slots[d.slot].pushNoteOn(it_note, d.patch);
                 if (!kitty) jam_hold[swn] = st.frame_no + 20;
-                return;
             }
-        }
-    }
-    if (st.dustSelIdx()) |di| {
-        if (sess.dust) |rack| {
-            const slot = st.dust_slot;
-            if (slot < sidrig.MAX_DUST and rack.on[slot]) {
-                rack.slots[slot].pushNoteOn(itJamNote(swn), @intCast(di + 1));
+        },
+        .pcm => |ins_code| {
+            if (player_inst) |p| {
+                p.jamPush(true, it_note, ins_code);
                 if (!kitty) jam_hold[swn] = st.frame_no + 20;
-                return;
             }
-        }
-        // a D## with no armed slot behind it: say so rather than
-        // swallowing the key (the receipt names the road that works)
-        st.setStatus("no DUST slot armed - the PROJECT page's SETUP table arms one");
-        return;
-    }
-    if (st.duskSelIdx()) |ki| {
-        // XIV: a K## row is playable the same way, on the DUSK selector
-        if (sess.dusk) |rack| {
-            const slot = st.dusk_slot;
-            if (slot < sidrig.MAX_DUSK and rack.on[slot]) {
-                rack.slots[slot].pushNoteOn(itJamNote(swn), @intCast(ki + 1));
-                if (!kitty) jam_hold[swn] = st.frame_no + 20;
-                return;
-            }
-        }
-        st.setStatus("no DUSK slot armed - the PROJECT page's SETUP table arms one");
-        return;
-    }
-    if (itJamIns(st)) |ins_code| {
-        if (player_inst) |p| {
-            p.jamPush(true, itJamNote(swn), ins_code);
+        },
+        .sw => |idx| {
+            rig.jam.pushNoteOn(swn, idx);
             if (!kitty) jam_hold[swn] = st.frame_no + 20;
-        }
-    } else if (st.jam_ready) {
-        rig.jam.pushNoteOn(swn, st.ins_sel - st.sidBase());
-        if (!kitty) jam_hold[swn] = st.frame_no + 20;
+        },
+        // a D##/K## with no armed slot behind it: say so rather than
+        // swallowing the key (the receipt names the road that works)
+        .dust_unarmed => st.setStatus("no DUST slot armed - the PROJECT page's SETUP table arms one"),
+        .dusk_unarmed => st.setStatus("no DUSK slot armed - the PROJECT page's SETUP table arms one"),
+        .none => {},
     }
 }
 
@@ -20315,6 +20560,15 @@ fn runSession(
     const vstate = try allocator.create(vizview.VizState);
     defer allocator.destroy(vstate);
     vstate.* = .{};
+    // XVIII THE SCOPE's own window, the same deal one bank over
+    const oscstate = try allocator.create(oscview.OscState);
+    defer allocator.destroy(oscstate);
+    oscstate.* = .{};
+    // is the probe pointed at anything right now? (the UI's mirror of
+    // the audio thread's armed word — disarming is what turns the whole
+    // feature back off, cost included)
+    var osc_live = false;
+    defer audio.tap.disarmProbe();
     st.help_open = start_help;
     if (start_help) st.help_page = helpview.pageIndexFor(st.page());
     st.newsw_popup = start_newsw;
@@ -21223,6 +21477,20 @@ fn runSession(
                         }
                         continue;
                     }
+                    // XVIII THE SCOPE takes ESC before anything else on
+                    // the page does — the ESC-ambush rule (what you SEE
+                    // is what the key does) and the panel is the layer
+                    // on top. It is the ONLY key it takes: the editor
+                    // keeps the cursor and SHIFT+arrows keeps dialing
+                    // while the beam runs.
+                    if (k.type == .Escape and k.event == .Press and
+                        (st.osc_open or st.osc_armed))
+                    {
+                        st.osc_open = false;
+                        st.osc_armed = false;
+                        st.setStatus("OSC off");
+                        continue;
+                    }
                     // cockpit text editing claims ESC (revert) before the
                     // global quit — Ctrl+C always quits
                     if (k.type == .Escape and st.page() == .project and
@@ -22034,6 +22302,21 @@ fn runSession(
                                     },
                                 ) catch "CHANNELS");
                             },
+                            // XVIII THE SCOPE — ALT+O arms; the panel
+                            // itself appears with the first sound, and
+                            // takes no key but ESC once it is up.
+                            .osc_toggle => {
+                                if (st.page() != .pattern and st.page() != .instruments) {
+                                    st.setStatus("the scope lives on the pattern and instrument pages");
+                                } else if (st.osc_armed) {
+                                    st.osc_armed = false;
+                                    st.osc_open = false;
+                                    st.setStatus("OSC off");
+                                } else {
+                                    st.osc_armed = true;
+                                    st.setStatus("OSC armed - play a note to show the scope, ESC puts it away");
+                                }
+                            },
                             .follow_toggle => {
                                 st.follow = !st.follow;
                                 st.setStatus(if (st.follow)
@@ -22826,6 +23109,62 @@ fn runSession(
             vstate.update(&st);
         }
 
+        // ---- XVIII THE SCOPE: the probe follows the panel and nothing
+        // else. Armed only while the band is up, re-pointed the moment
+        // the source under the cursor changes, disarmed on the way out
+        // — which is the whole of "no CPU unless you are looking".
+        if (st.osc_open) {
+            const want = oscSourceOf(sess, &st);
+            if (!osc_live or !want.eql(&st.osc)) {
+                st.osc = want;
+                oscstate.floor = switch (want.kind) {
+                    .none => 0,
+                    .pcm_jam => audio.tap.armProbe(.pcm_jam, 0),
+                    .it_chan => audio.tap.armProbe(.it_chan, want.idx),
+                    .sid_chip => audio.tap.armProbe(.sid_chip, want.idx),
+                    .dust_slot => audio.tap.armProbe(.dust_slot, want.idx),
+                    .dusk_slot => audio.tap.armProbe(.dusk_slot, want.idx),
+                };
+                if (want.kind == .none) audio.tap.disarmProbe();
+                oscstate.seen = 0;
+                osc_live = true;
+            }
+            // XVIII.d THE MOD STRIP: the two synth families publish
+            // their LFOs and envelopes with their meters, so the strip
+            // is one atomic read per frame and nothing more.
+            st.osc_mod_on = false;
+            st.osc_mod = 0;
+            st.osc_mod_live = 0;
+            switch (st.osc.kind) {
+                .dust_slot => if (sess.dust) |rack| {
+                    if (st.osc.idx < sidrig.MAX_DUST and rack.on[st.osc.idx]) {
+                        st.osc_mod_on = true;
+                        st.osc_mod = rack.mod_pub[st.osc.idx].load(.monotonic);
+                        st.osc_mod_live = rack.mod_live_pub[st.osc.idx].load(.monotonic);
+                    }
+                },
+                .dusk_slot => if (sess.dusk) |rack| {
+                    if (st.osc.idx < sidrig.MAX_DUSK and rack.on[st.osc.idx]) {
+                        st.osc_mod_on = true;
+                        st.osc_mod = rack.mod_pub[st.osc.idx].load(.monotonic);
+                        st.osc_mod_live = rack.mod_live_pub[st.osc.idx].load(.monotonic);
+                    }
+                },
+                else => {},
+            }
+            audio.tap.probe.copyLatestSince(&oscstate.smp, oscstate.floor);
+            oscstate.update(
+                &st,
+                canvas.w,
+                canvas.h,
+                audio.tap.probe.wpos.load(.acquire),
+            );
+        } else if (osc_live) {
+            audio.tap.disarmProbe();
+            osc_live = false;
+            st.osc = .{};
+        }
+
         // ---- THE MIXER's per-frame sync (M17): the mirrors follow
         // EVERY path that edits the room (undo replay included) on
         // EVERY page — the pattern grid dims silenced columns off
@@ -22961,6 +23300,9 @@ fn runSession(
             // ... and the cockpit's WORDMARK in whatever room its
             // chapters left over (s60 — the first screen signs itself)
             projview.drawPixels(frame, &st);
+            // XVIII THE SCOPE's beam, over all of it (it shades its own
+            // rows down first, so the face underneath recedes)
+            oscview.drawPixels(frame, &st, oscstate);
         }
         if (dlg.open) {
             // dim a soft margin around the popup: the glow bleeding
