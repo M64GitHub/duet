@@ -2668,7 +2668,8 @@ fn openExportPopup(sess: *Session, st: *hud.State) void {
         .est_secs = est,
         .swm_only = sess.module == null,
         .room_armed = !sess.room.virgin(),
-        .glances_live = sess.solo_chans != 0 or sess.solo_strips != 0 or any_strip,
+        .glances_live = sess.solo_chans != 0 or sess.solo_strips != 0 or
+            sess.solo_voices != 0 or any_strip,
     };
     // the console's strip list, the checklist's rows (mixerview.ctxOf's
     // derivation): CH strips, then the chips
@@ -7736,7 +7737,8 @@ fn stripName5(i: u8) []const u8 {
 }
 
 fn soloCount(sess: *const Session) usize {
-    return @popCount(sess.solo_chans) + @popCount(sess.solo_strips);
+    return @popCount(sess.solo_chans) + @popCount(sess.solo_strips) +
+        @popCount(sess.solo_voices);
 }
 
 /// The mute/solo GLANCE MIRRORS, synced NOW (s103). `chanSilent` dims
@@ -7751,6 +7753,7 @@ fn syncGlanceMirrors(sess: *const Session, st: *hud.State) void {
     st.mix_strip_mute = sess.strip_mute;
     st.mix_solo_chans = sess.solo_chans;
     st.mix_solo_strips = sess.solo_strips;
+    st.mix_solo_voices = sess.solo_voices;
 }
 
 fn glanceChanSolo(sess: *Session, st: *hud.State, ch: u8) void {
@@ -8396,7 +8399,8 @@ fn mixerNav(
 /// every mute edit, solo flip, undo replay and graph rebuild lands
 /// here, so the masks can never drift from the facts they derive from.
 fn publishMixMasks(sess: *Session) void {
-    const solo_any = sess.solo_chans != 0 or sess.solo_strips != 0;
+    const solo_any = sess.solo_chans != 0 or sess.solo_strips != 0 or
+        sess.solo_voices != 0;
     // PCM channels = everything the rig does NOT bind to a chip (the
     // sdMask) — free-form rigs put voices below SD_BASE, so the mask
     // is the truth, never the home arithmetic
@@ -8426,7 +8430,11 @@ fn publishMixMasks(sess: *Session) void {
                     (sess.solo_chans >> @intCast(ch)) & 1 == 1;
                 const strip_solo =
                     (sess.solo_strips >> @intCast(1 + c)) & 1 == 1;
-                if (!chan_solo and !strip_solo) sup = true;
+                // ... and the voice's OWN bit (s118): how an SW track
+                // solos, its chip being file-owned and `ch` UNBOUND
+                const voice_solo =
+                    (sess.solo_voices >> @intCast(c * 3 + v)) & 1 == 1;
+                if (!chan_solo and !strip_solo and !voice_solo) sup = true;
             }
             if (sup) gate |= @as(u16, 1) << @intCast(c * 3 + v);
         }
@@ -8603,6 +8611,96 @@ fn toggleChanMute(
         st.rig.label(@intCast(chan), &lb),
         if (was) "unmuted" else "MUTED",
         if (sd) "saved in the project" else "saved in the song",
+    }) catch "");
+}
+
+/// THE PATTERN PAGE'S OWN MUTE/SOLO (`^M`/ALT+F9 and ALT+F10): the
+/// CURSOR'S COLUMN, whatever kind it is. An SW-TRACK column — every
+/// column of the pure SWM grid, the appended tracks of the unity/poly
+/// grids — is a chip:voice with NO pattern channel behind it (M29: the
+/// file owns the chips and binds none), so it is addressed by TRACK
+/// and lands on the per-VOICE words: `sid_mute` for the mute,
+/// `solo_voices` for the solo. Before s118 the verb read the cursor's
+/// CHANNEL number whatever the column was: the pure SWM grid answered
+/// with a refusal naming the page it stood on, and the unity grid
+/// muted the PARKED IT channel that shared the column's number — "CH07
+/// MUTED (saved in the song)" on a column no song has. Returns false
+/// off the pattern page (the caller tries the console next).
+fn patternMuteSolo(
+    sess: *Session,
+    st: *hud.State,
+    player_inst: ?*pl.Player,
+    solo: bool,
+) bool {
+    if (st.page() != .pattern) return false;
+    if (st.colSwTrack(st.cursorCol())) |trk| {
+        if (solo) glanceVoiceSolo(sess, st, trk) else toggleVoiceMute(sess, st, trk);
+        syncGlanceMirrors(sess, st);
+        return true;
+    }
+    if (sess.module == null) return false;
+    const chan = st.cursor_chan;
+    if (chan >= itf.MAX_CHANNELS) return true;
+    if (solo) {
+        glanceChanSolo(sess, st, @intCast(chan));
+        syncGlanceMirrors(sess, st);
+    } else toggleChanMute(sess, st, player_inst, chan);
+    return true;
+}
+
+/// FLIP ONE SW TRACK'S MUTE — the per-VOICE word (`sid_mute`, bit
+/// chip*3+voice), the same bit an SD column's ^M flips: an SWM track
+/// and an SD voice mute the same way, at the register funnel (the
+/// engine's gate mask covers every drive source). Where the bit is
+/// KEPT depends on the shape: a co-play's `.zon` pair carries
+/// `sid_mute` (undo scope .mixer, dirties — the SD road's law), while
+/// the bare SWM session writes a `.swm`, a format with no mute, so
+/// there it is a GLANCE and says so — no undo record and no dirty flag
+/// for a byte no save would write (s103's lesson, one shape over).
+fn toggleVoiceMute(sess: *Session, st: *hud.State, trk: usize) void {
+    const sm = st.swm orelse return;
+    if (trk >= @min(sm.tracks(), swmod.MAX_TRACKS)) return;
+    const idx: u4 = @intCast(trk);
+    const bit = @as(u16, 1) << idx;
+    const was = sess.sid_mute & bit != 0;
+    sess.sid_mute ^= bit;
+    const saved = sess.module != null; // the `.zon` pair carries the room
+    if (saved) {
+        sess.undo.push(
+            .mixer,
+            .{ .sid_mute = idx },
+            .{ .byte = @intFromBool(was) },
+            .{ .byte = @intFromBool(!was) },
+            undoRun(st),
+        );
+        st.dirty = true;
+    }
+    publishMixMasks(sess);
+    var lb: [8]u8 = undefined;
+    var msg: [72]u8 = undefined;
+    st.setStatus(std.fmt.bufPrint(&msg, "{s} {s} ({s})", .{
+        swColLabel(sm, trk, &lb),
+        if (was) "unmuted" else "MUTED",
+        if (saved) "saved in the project" else "a glance - never saved",
+    }) catch "");
+}
+
+/// SOLO ONE SW TRACK — the voice's own bit in `solo_voices`, the
+/// third solo word. A glance like `solo_chans` and `solo_strips`:
+/// never saved, never dirties, and one count across all three.
+fn glanceVoiceSolo(sess: *Session, st: *hud.State, trk: usize) void {
+    const sm = st.swm orelse return;
+    if (trk >= @min(sm.tracks(), swmod.MAX_TRACKS)) return;
+    sess.solo_voices ^= @as(u16, 1) << @intCast(trk);
+    publishMixMasks(sess);
+    var lb: [8]u8 = undefined;
+    var msg: [72]u8 = undefined;
+    const n = soloCount(sess);
+    st.setStatus(std.fmt.bufPrint(&msg, "SOLO {s} {s} ({d} soloed{s})", .{
+        swColLabel(sm, trk, &lb),
+        if (sess.solo_voices >> @intCast(trk) & 1 == 1) "on" else "off",
+        n,
+        if (n == 0) " - all play" else "",
     }) catch "");
 }
 
@@ -9935,10 +10033,7 @@ fn swiAddInstrument(
     st.sid_files = sess.swi_pool.names;
     // THE MIXER's mirrors (M17) — the meters ride the frame loop
     mixMirror(st, sess);
-    st.mix_sid_mute = sess.sid_mute;
-    st.mix_strip_mute = sess.strip_mute;
-    st.mix_solo_chans = sess.solo_chans;
-    st.mix_solo_strips = sess.solo_strips;
+    syncGlanceMirrors(sess, st);
     publishFxGlances(sess, st); // the return strips' glances (XI.2)
     for (0..sidrig.MAX_SIDS) |mci| st.mix_chip_pan[mci] = sess.rig.chips[mci].pan;
     st.jam_ready = sid_ok and rig.jam.count() > 0;
@@ -12486,10 +12581,7 @@ fn syncRackMirrors(sess: *Session, st: *hud.State, rig: *swrig.SidRig, sid_ok: b
     st.sid_pool = sess.swi_pool.insts;
     st.sid_files = sess.swi_pool.names;
     mixMirror(st, sess);
-    st.mix_sid_mute = sess.sid_mute;
-    st.mix_strip_mute = sess.strip_mute;
-    st.mix_solo_chans = sess.solo_chans;
-    st.mix_solo_strips = sess.solo_strips;
+    syncGlanceMirrors(sess, st);
     publishFxGlances(sess, st); // the return strips' glances (XI.2)
     for (0..sidrig.MAX_SIDS) |mci| st.mix_chip_pan[mci] = sess.rig.chips[mci].pan;
     st.jam_ready = sid_ok and rig.jam.count() > 0;
@@ -15367,6 +15459,13 @@ const Session = struct {
     strip_mute: [mixedit.N_STRIP_GLANCES]bool = @splat(false),
     solo_chans: u64 = 0,
     solo_strips: u32 = 0,
+    /// SOLO by VOICE (bit chip*3+voice — `sid_mute`'s own index), the
+    /// third solo word (s118): an SW-TRACK column is a chip:voice with
+    /// NO pattern channel behind it (M29 — the file owns the chips and
+    /// binds none), so `solo_chans` cannot name it and the console's
+    /// strip solo is the whole chip. A glance like the other two —
+    /// never saved, never dirties, cleared with them.
+    solo_voices: u16 = 0,
     /// Per-SID-voice MUTE (bit chip*3+voice) — a SAVED room fact that
     /// rides the `.zon` (M17 amendment, found in I.3b: the `.it`'s
     /// bit 7 on SID-BOUND channels is the pan-disable interchange
@@ -15766,6 +15865,7 @@ fn clearGlances(sess: *Session) void {
     sess.strip_mute = @splat(false);
     sess.solo_chans = 0;
     sess.solo_strips = 0;
+    sess.solo_voices = 0;
 }
 
 /// XIII — ARM THE DUST SLOTS the rig asks for, and park the rest. Runs
@@ -15975,10 +16075,7 @@ fn syncStateContent(
     st.sid_files = sess.swi_pool.names;
     // THE MIXER's mirrors (M17) — the meters ride the frame loop
     mixMirror(st, sess);
-    st.mix_sid_mute = sess.sid_mute;
-    st.mix_strip_mute = sess.strip_mute;
-    st.mix_solo_chans = sess.solo_chans;
-    st.mix_solo_strips = sess.solo_strips;
+    syncGlanceMirrors(sess, st);
     publishFxGlances(sess, st); // the return strips' glances (XI.2)
     for (0..sidrig.MAX_SIDS) |mci| st.mix_chip_pan[mci] = sess.rig.chips[mci].pan;
     // reserved SID columns show even before instruments arrive (the
@@ -22235,10 +22332,12 @@ fn runSession(
                             // channel is that chip:voice, the engine's
                             // gate mask derives from it); SOLO is a
                             // glance mask, never saved, never dirties.
-                            .chan_mute => if (st.page() == .pattern and sess.module != null) {
-                                toggleChanMute(sess, &st, player_inst, st.cursor_chan);
-                            } else if (!consoleMuteSolo(sess, &st, player_inst, false))
-                                st.setStatus("MUTE: the cursor's channel on the pattern page, or a console strip"),
+                            // s118: the pattern page answers by COLUMN
+                            // KIND (patternMuteSolo) — an SW track is a
+                            // voice, not a channel.
+                            .chan_mute => if (!patternMuteSolo(sess, &st, player_inst, false) and
+                                !consoleMuteSolo(sess, &st, player_inst, false))
+                                st.setStatus("MUTE: the cursor's column on the pattern page, or a console strip"),
                             // ... and IT's numbered row (s63). The KEY
                             // names the channel, so there is no cursor
                             // to be on the right page for: these work
@@ -22254,7 +22353,22 @@ fn runSession(
                             => {
                                 const n: usize = @intFromEnum(act) - @intFromEnum(keymap.Action.chan_mute_1);
                                 if (sess.module == null) {
-                                    st.setStatus("MUTE: this session has no IT song");
+                                    // the bare SWM session (s118): its
+                                    // columns ARE the SW tracks, so the
+                                    // numbered key names track N
+                                    if (st.swm) |sm| {
+                                        if (n >= sm.tracks()) {
+                                            var msg: [72]u8 = undefined;
+                                            st.setStatus(std.fmt.bufPrint(
+                                                &msg,
+                                                "MUTE track {d}: this module is {d} tracks wide",
+                                                .{ n + 1, sm.tracks() },
+                                            ) catch "");
+                                        } else {
+                                            toggleVoiceMute(sess, &st, n);
+                                            syncGlanceMirrors(sess, &st);
+                                        }
+                                    } else st.setStatus("MUTE: this session has no song");
                                 } else if (n >= sess.rig.it_channels) {
                                     var msg: [72]u8 = undefined;
                                     st.setStatus(std.fmt.bufPrint(
@@ -22264,24 +22378,9 @@ fn runSession(
                                     ) catch "");
                                 } else toggleChanMute(sess, &st, player_inst, n);
                             },
-                            .chan_solo => if (st.page() == .pattern and sess.module != null) {
-                                const chan = st.cursor_chan;
-                                if (chan < itf.MAX_CHANNELS) {
-                                    sess.solo_chans ^= @as(u64, 1) << @intCast(chan);
-                                    publishMixMasks(sess);
-                                    syncGlanceMirrors(sess, &st);
-                                    const n = @popCount(sess.solo_chans) + @popCount(sess.solo_strips);
-                                    var lb: [5]u8 = undefined;
-                                    var msg: [64]u8 = undefined;
-                                    st.setStatus(std.fmt.bufPrint(&msg, "SOLO {s} {s} ({d} soloed{s})", .{
-                                        st.rig.label(@intCast(chan), &lb),
-                                        if (sess.solo_chans >> @intCast(chan) & 1 == 1) "on" else "off",
-                                        n,
-                                        if (n == 0) " - all play" else "",
-                                    }) catch "");
-                                }
-                            } else if (!consoleMuteSolo(sess, &st, player_inst, true))
-                                st.setStatus("SOLO: the cursor's channel on the pattern page, or a console strip"),
+                            .chan_solo => if (!patternMuteSolo(sess, &st, player_inst, true) and
+                                !consoleMuteSolo(sess, &st, player_inst, true))
+                                st.setStatus("SOLO: the cursor's column on the pattern page, or a console strip"),
                             .quit => {
                                 if (quit_armed) {
                                     quit = true;
@@ -23253,10 +23352,7 @@ fn runSession(
         // swap-read keep max-accumulating, so the first frame back
         // would have shown a spike that was minutes old.
         mixMirror(&st, sess);
-        st.mix_sid_mute = sess.sid_mute;
-        st.mix_strip_mute = sess.strip_mute;
-        st.mix_solo_chans = sess.solo_chans;
-        st.mix_solo_strips = sess.solo_strips;
+        syncGlanceMirrors(sess, &st);
         for (0..sidrig.MAX_SIDS) |mci| st.mix_chip_pan[mci] = sess.rig.chips[mci].pan;
         if (st.page() == .mixer or st.page() == .mixer_fx) {
             const fall = theme.mix_meter_fall;

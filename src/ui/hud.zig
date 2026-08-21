@@ -376,6 +376,10 @@ pub const State = struct {
     mix_strip_mute: [mixedit.N_STRIP_GLANCES]bool = @splat(false),
     mix_solo_chans: u64 = 0,
     mix_solo_strips: u32 = 0,
+    /// ... and the SOLO by VOICE (bit chip*3+voice, `sid_mute`'s
+    /// index): how an SW-TRACK column solos, since a file-owned chip
+    /// binds no pattern channel for `mix_solo_chans` to name (s118).
+    mix_solo_voices: u16 = 0,
     mix_chip_pan: [4]i8 = @splat(0),
     mix_sum_level: f32 = 0,
     mix_chip_level: [4]f32 = @splat(0),
@@ -1142,14 +1146,18 @@ pub const State = struct {
     /// mute is visible where you WRITE, not just on the console. (M17)
     pub fn chanSilent(self: *const State, chan: usize) bool {
         if (chan >= itf.MAX_CHANNELS) return false;
-        const solo_any = self.mix_solo_chans != 0 or self.mix_solo_strips != 0;
+        const solo_any = self.soloAny();
         const chan_solo = self.mix_solo_chans >> @intCast(chan) & 1 == 1;
         if (self.rig.locOf(@intCast(chan))) |loc| {
             const bit = @as(u16, 1) <<
                 @intCast(@as(usize, loc.chip) * 3 + loc.voice);
             if (self.mix_sid_mute & bit != 0) return true;
             if (self.mix_strip_mute[1 + loc.chip]) return true;
+            // a bound voice survives a solo by its CHANNEL, its CHIP's
+            // strip, or its own VOICE bit — publishMixMasks' law, the
+            // same three doors (s118)
             if (solo_any and !chan_solo and
+                self.mix_solo_voices & bit == 0 and
                 self.mix_solo_strips >> @intCast(1 + loc.chip) & 1 == 0)
                 return true;
             return false;
@@ -1182,18 +1190,39 @@ pub const State = struct {
         return false;
     }
 
+    /// Is chip `c`'s voice `v` soloed BY ITSELF — its own bit in
+    /// `mix_solo_voices` (an SW track's solo, s118), or the channel
+    /// solo of the SD column bound to it? The console's SID strip
+    /// draws the three answers as dots under SOLO.
+    pub fn voiceSoloed(self: *const State, c: usize, v: usize) bool {
+        if (c >= sidrig.MAX_SIDS or v >= sidrig.VOICES) return false;
+        if (self.mix_solo_voices >> @intCast(c * 3 + v) & 1 == 1) return true;
+        const ch = self.rig.chips[c].chans[v];
+        return ch < itf.MAX_CHANNELS and
+            self.mix_solo_chans >> @intCast(ch) & 1 == 1;
+    }
+
+    /// Is ANY solo live? The three solo words are one set — a solo in
+    /// any of them silences everything the others do not name.
+    pub fn soloAny(self: *const State) bool {
+        return self.mix_solo_chans != 0 or self.mix_solo_strips != 0 or
+            self.mix_solo_voices != 0;
+    }
+
     /// ... and the COLUMN form: SW-track columns map trk = chip*3+voice
     /// onto the same room facts (an SWM track and an SD voice mute the
     /// same way — the gate mask covers both at the register funnel).
+    /// A track solos by its VOICE bit (`mix_solo_voices`, s118) or its
+    /// chip's strip; it has no pattern channel, so `mix_solo_chans`
+    /// can never name it.
     pub fn colSilent(self: *const State, col: usize) bool {
         if (self.colSwTrack(col)) |trk| {
             if (trk >= 12) return false;
             const chip = trk / 3;
             if (self.mix_sid_mute >> @intCast(trk) & 1 == 1) return true;
             if (self.mix_strip_mute[1 + chip]) return true;
-            const solo_any = self.mix_solo_chans != 0 or
-                self.mix_solo_strips != 0;
-            if (solo_any and
+            if (self.soloAny() and
+                self.mix_solo_voices >> @intCast(trk) & 1 == 0 and
                 self.mix_solo_strips >> @intCast(1 + chip) & 1 == 0)
                 return true;
             return false;
@@ -4815,6 +4844,91 @@ test "XII.4: the SW field mask counts the module's TRACKS, not three" {
         try t.expectEqual(@as(usize, 0), run.lo);
         try t.expectEqual(sm.tracks() - 1, run.hi);
     }
+}
+
+test "s118: the SWM grid dims by VOICE — sid_mute, the chip strip, and the three solo words" {
+    const t = std.testing;
+    // a 2SID module: six tracks, chips 0 and 1 — the shape where "the
+    // other chip" exists, so a solo's reach across chips is visible
+    const sm = try swmod.createTemplate(t.allocator, 2);
+    defer sm.deinit();
+    var st = State{};
+    st.swm = sm;
+    st.used_chans = sm.tracks();
+    // every column of the pure SWM grid is an SW track, none a channel
+    for (0..6) |c| {
+        try t.expectEqual(@as(?usize, c), st.colSwTrack(c));
+        try t.expectEqual(@as(?usize, null), st.colChan(c));
+        try t.expect(!st.colSilent(c));
+    }
+    // THE MUTE is the per-voice word (bit chip*3+voice = the track):
+    // track 4 (2:2) dims alone
+    st.mix_sid_mute = @as(u16, 1) << 4;
+    for (0..6) |c| try t.expectEqual(c == 4, st.colSilent(c));
+    st.mix_sid_mute = 0;
+    // a chip STRIP mute dims its three and no other
+    st.mix_strip_mute[1 + 1] = true;
+    for (0..6) |c| try t.expectEqual(c >= 3, st.colSilent(c));
+    st.mix_strip_mute[1 + 1] = false;
+    // THE SOLO by voice: track 1 soloed keeps ONLY track 1 lit — its
+    // chip-mates and the other chip both go dark
+    st.mix_solo_voices = @as(u16, 1) << 1;
+    try t.expect(st.soloAny());
+    for (0..6) |c| try t.expectEqual(c != 1, st.colSilent(c));
+    // ... and a voice solo on the other chip joins the set, one count
+    st.mix_solo_voices |= @as(u16, 1) << 5;
+    for (0..6) |c| try t.expectEqual(c != 1 and c != 5, st.colSilent(c));
+    st.mix_solo_voices = 0;
+    try t.expect(!st.soloAny());
+    // a chip STRIP solo keeps its three lit (the console's own verb)
+    st.mix_solo_strips = @as(u32, 1) << (1 + 0);
+    for (0..6) |c| try t.expectEqual(c >= 3, st.colSilent(c));
+    // a channel solo elsewhere (solo_chans, an IT channel's) still
+    // silences every SW track: no track is a channel, so none is named
+    st.mix_solo_strips = 0;
+    st.mix_solo_chans = 1;
+    for (0..6) |c| try t.expect(st.colSilent(c));
+    // the CONSOLE's dots: voice 2:3 soloed by its own bit
+    st.mix_solo_chans = 0;
+    st.mix_solo_voices = @as(u16, 1) << 5;
+    try t.expect(st.voiceSoloed(1, 2));
+    try t.expect(!st.voiceSoloed(1, 1));
+    try t.expect(!st.voiceSoloed(0, 2));
+    try t.expect(!st.voiceSoloed(4, 0)); // no fifth chip
+}
+
+test "s118: a BOUND SD voice answers the voice word too — chanSilent and the console's dots" {
+    const t = std.testing;
+    var m = itf.Module{
+        .gpa = t.allocator,
+        .arena = std.heap.ArenaAllocator.init(t.allocator),
+    };
+    defer m.arena.deinit();
+    var st = State{};
+    st.module = &m;
+    st.rig = sidrig.Rig.init(); // chip 0's home: channels 52..54
+    try st.rig.setModel(0, .mos8580);
+    st.sid_mask = st.rig.sdMask();
+    st.used_chans = st.rig.colCount();
+    // a voice solo elsewhere silences the bound SD channels (the
+    // solo set is ONE set across the three words)...
+    st.mix_solo_voices = @as(u16, 1) << 4; // 2:2, nobody's column here
+    try t.expect(st.chanSilent(52));
+    try t.expect(st.chanSilent(0)); // ... and the PCM channels
+    // ... and a bound voice survives by its own bit, exactly as by
+    // its channel's — publishMixMasks' three doors
+    st.mix_solo_voices = @as(u16, 1) << 1; // 1:2 = channel 53
+    try t.expect(st.chanSilent(52));
+    try t.expect(!st.chanSilent(53));
+    try t.expect(st.chanSilent(54));
+    try t.expect(st.voiceSoloed(0, 1));
+    st.mix_solo_voices = 0;
+    st.mix_solo_chans = @as(u64, 1) << 53; // the SD column's own solo
+    try t.expect(!st.chanSilent(53));
+    try t.expect(st.chanSilent(52));
+    // the console's dots read the bound channel's solo through the rig
+    try t.expect(st.voiceSoloed(0, 1));
+    try t.expect(!st.voiceSoloed(0, 0));
 }
 
 test "XII.5: selGrid re-plots the rig's masks into COLUMN space" {

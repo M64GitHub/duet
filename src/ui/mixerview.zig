@@ -247,10 +247,19 @@ fn slotText(
                 "SOLO"
             else
                 "-",
-            .chip => |c| return if (st.mix_solo_strips >> @intCast(1 + c) & 1 == 1)
-                "SOLO"
-            else
-                "-",
+            .chip => |c| {
+                if (st.mix_solo_strips >> @intCast(1 + c) & 1 == 1) return "SOLO";
+                // a VOICE solo (s118) — an SW track's own bit, or a
+                // bound SD column's channel solo: the three voices as
+                // dots, 's' where the solo is, the NAME row's idiom
+                var any = false;
+                for (0..3) |v| {
+                    const on = st.voiceSoloed(c, v);
+                    buf[v] = if (on) 's' else '.';
+                    any = any or on;
+                }
+                return if (any) buf[0..3] else "-";
+            },
             .syn => |s| return if (st.mix_solo_strips >>
                 @intCast(mixedit.synStripIndex(s)) & 1 == 1)
                 "SOLO"
