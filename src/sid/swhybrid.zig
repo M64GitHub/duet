@@ -316,6 +316,12 @@ pub const HybridSid = struct {
                 // real note: DPITCH first — it is also the porta target
                 const swn = mapNote(cell.note);
                 v.dpitch = swn +% inst_.byte(swinst.OFF_OCTAVE);
+                // the UI's note flash counts NOTES, not gates (s117):
+                // the porta row, the glide, the L= legato and the plain
+                // start all play this note, so the tick is here, before
+                // the roads part (swplayer's own placement)
+                const nt = &self.note_trig[vi];
+                nt.store(nt.load(.monotonic) +% 1, .monotonic);
                 if (cell.fx == 0x03) { // tone portamento row: no sound init
                     self.insPtFx(vi, cell, sink); // (big-FX $03 sets slidevib/speed)
                     v.writeWaveOnly(sink, vi);
@@ -335,8 +341,6 @@ pub const HybridSid = struct {
                     return .none;
                 }
                 v.noteStart(&self.chip, sink, vi, swn, 0, inst_, ins_selected);
-                const t = &self.note_trig[vi]; // the UI's note flash
-                t.store(t.load(.monotonic) +% 1, .monotonic);
                 self.insPtFx(vi, cell, sink);
                 v.writeWaveOnly(sink, vi);
                 return .none; // no tables on the note-start frame
@@ -548,6 +552,46 @@ test "hybrid spread mirrors SW: cold start, then fetch/HR/HR/start" {
     try std.testing.expectEqual(inst_.byte(swinst.OFF_SR), cap.regs[6]);
     h.tick(&.{});
     try std.testing.expect(cap.regs[4] & 1 != 0);
+}
+
+// s117 (m64: "we often see no note flashes on notes ... in SID/SWM
+// columns with instrument effect L="). The UI's note counter counts
+// NOTES, not gate starts: a legato tie ($3F) and a tone-portamento row
+// ($03) both put a note in the column without re-triggering the
+// envelope, and both must flash. A bare row, a note-column FX and a
+// gate-off must not.
+test "note_trig counts notes, not gates: L= and a porta row tick it" {
+    const gpa = std.testing.allocator;
+    var pool = [_]swinst.SwInstrument{try loadBassDrum(gpa)};
+    var cap = CaptureSink{};
+    var h = HybridSid{ .pool = &pool };
+    h.write_fn = CaptureSink.writeFn;
+    h.write_ctx = &cap;
+    const trig = &h.note_trig[0];
+
+    var in = TickIn{ .new_row = true };
+    in.row[0] = .{ .note = 61, .ins = 1 }; // a plain start
+    h.tick(&in);
+    try std.testing.expectEqual(@as(u8, 1), trig.load(.monotonic));
+
+    in = TickIn{ .new_row = true };
+    in.row[0] = .{ .note = 63, .ins = 0x3F }; // L= legato: no retrigger, a note
+    h.tick(&in);
+    try std.testing.expectEqual(@as(u8, 2), trig.load(.monotonic));
+
+    in = TickIn{ .new_row = true };
+    in.row[0] = .{ .note = 65, .fx = 0x03, .val = 0x10 }; // porta row: slides there, a note
+    h.tick(&in);
+    try std.testing.expectEqual(@as(u8, 3), trig.load(.monotonic));
+
+    in = TickIn{ .new_row = true }; // an empty row: nothing
+    h.tick(&in);
+    try std.testing.expectEqual(@as(u8, 3), trig.load(.monotonic));
+
+    in = TickIn{ .new_row = true };
+    in.row[0] = .{ .note = NOTE_OFF }; // a gate-off: not a note
+    h.tick(&in);
+    try std.testing.expectEqual(@as(u8, 3), trig.load(.monotonic));
 }
 
 test "CNTPLAY guard: no chain, no ADSR before the first instrument" {

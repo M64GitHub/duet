@@ -730,6 +730,14 @@ pub const SwPlayer = struct {
 
         // real note: DPITCH set first (also the portamento target)
         v.dpitch = t.cur_not +% inst_.byte(swinst.OFF_OCTAVE) +% t.transp;
+        // THE UI'S NOTE FLASH counts NOTES, not gates (s117, m64: a
+        // column tied with L= or slid into by a porta showed no flash
+        // where a note plainly stood). Every road below plays this
+        // row's note — the porta row, the pending glide, the $3F
+        // legato and the plain start — so the tick lands here, before
+        // they part. The chip never sees this byte.
+        const nt = &self.note_trig[ti];
+        nt.store(nt.load(.monotonic) +% 1, .monotonic);
 
         if (t.cur_fx2 == 0x03) { // tone portamento row: no sound init
             self.insPtFx(t, v, sink, ti); // (BIGFX03 sets slidevib/speed)
@@ -751,8 +759,6 @@ pub const SwPlayer = struct {
         }
 
         v.noteStart(chip, sink, vi, t.cur_not, t.transp, inst_, ins_selected);
-        const nt = &self.note_trig[ti]; // the UI's note flash
-        nt.store(nt.load(.monotonic) +% 1, .monotonic);
         self.insPtFx(t, v, sink, ti);
         v.writeWaveOnly(sink, vi);
         return .none; // no tables on the note-start frame
@@ -1122,6 +1128,47 @@ test "demo-example plays: notes trigger, registers move" {
     try std.testing.expect(gates > 50); // notes are playing with gates on
     try std.testing.expect(freq_changes > 10); // pitches move
     try std.testing.expect(fe.regs[0x18] & 0x0F != 0); // volume audible
+}
+
+// s117 (m64: "no note flashes on notes ... in SID/SWM columns with
+// instrument effect L="). The UI's note counter counts NOTES, not gate
+// starts. congabeat's first pattern ties every track at row $0A with
+// L= ($3F, no retrigger) — walking the tune row by row, the counter
+// must tick on THAT row exactly as on a plain note row, and must NOT
+// tick on row $08 (=== gate-offs) or an empty row.
+test "note_trig counts notes, not gates: congabeat's L= row ticks it" {
+    const gpa = std.testing.allocator;
+    const bytes = try std.fs.cwd().readFileAlloc(gpa, "tests/corpus/swm/congabeat.swm", 1 << 20);
+    defer gpa.free(bytes);
+    const mod = try swmod.load(gpa, bytes);
+    defer mod.deinit();
+
+    var p = SwPlayer.init(mod, 0);
+    p.playing.store(true, .release);
+    var fe = FakeEngine{};
+    // per row of the first pattern on track 0: did the counter move?
+    var ticked: [12]bool = @splat(false);
+    var last = p.note_trig[0].load(.monotonic);
+    var last_row: u8 = 0xFF;
+    var calls: u32 = 0;
+    while (calls < 200 and p.tracks[0].ui_row < 12) : (calls += 1) {
+        p.playerCall(&fe);
+        const row = p.tracks[0].ui_row;
+        const now = p.note_trig[0].load(.monotonic);
+        if (now != last) {
+            ticked[row] = true;
+            last = now;
+        }
+        last_row = row;
+    }
+    try std.testing.expect(ticked[0x00]); // D-5 01: a plain start
+    try std.testing.expect(!ticked[0x01]); // an empty row
+    try std.testing.expect(ticked[0x04]); // D#5 with no instrument column
+    try std.testing.expect(ticked[0x07]); // E-5 02
+    try std.testing.expect(!ticked[0x08]); // ===: a gate-off is not a note
+    try std.testing.expect(ticked[0x09]); // E-5
+    try std.testing.expect(ticked[0x0A]); // D-5 L=: THE TIE — a note, no retrigger
+    try std.testing.expect(ticked[0x0B]); // B-4 58
 }
 
 // F6's PATTERN TRANSPORT: the requested combination loops — each track

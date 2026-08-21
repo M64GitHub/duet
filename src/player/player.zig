@@ -2320,6 +2320,14 @@ pub const Player = struct {
             ch.target_freq = freq; // glide, no retrigger
             ch.v.note = mapped.note;
             ch.note_ok = true;
+            // ... but a NOTE all the same, so the UI's flash counts it
+            // (s117 — ONE law on both sides of the seam: the SW L= tie
+            // and porta rows count too; s14's "glides don't count" was
+            // the gate's view, and m64 asked for the note's)
+            if (chan_idx < itf.MAX_CHANNELS) {
+                const t = &self.note_trig[chan_idx];
+                t.store(t.load(.monotonic) +% 1, .monotonic);
+            }
             return;
         }
 

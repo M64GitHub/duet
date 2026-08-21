@@ -152,6 +152,48 @@ test "VU follows the sound of a retriggered long sample; triggers count" {
     try std.testing.expectEqual(@as(usize, 3), trigs); // rows 0, 4, 8
 }
 
+// s117 — THE FLASH COUNTS NOTES, NOT GATES, on the IT side too: a Gxx
+// row with a note glides there without retriggering (s14's rule kept
+// it off the counter), but a note stands in the column and m64 asked
+// for the note's view — the same law the SW L= tie and porta rows
+// got. A Gxx row WITHOUT a note (a bare slide) still does not count.
+test "note_trig: a Gxx glide row with a note counts, a bare Gxx does not" {
+    const std = @import("std");
+    const itf = @import("it/format.zig");
+    const pl = @import("player/player.zig");
+    const gpa = std.testing.allocator;
+    const m = try itf.Module.createSeeded(gpa, "glide");
+    defer m.deinit();
+    m.speed = 6;
+    m.tempo = 125;
+    var data: [48000]i16 = undefined; // a second of tone, loud and steady
+    for (&data, 0..) |*s, i| s.* = @intFromFloat(20000.0 * @sin(@as(f32, @floatFromInt(i)) * 0.05));
+    _ = try m.appendSample("tone", "tone.wav", 44100, 1, data[0..]);
+    const g: u8 = 'G' - 'A' + 1; // the cell's fx byte: 1..26 = A..Z
+    m.patterns[0].cells[0 * itf.MAX_CHANNELS] = .{ .note = 61, .ins = 1 }; // C-5: a start
+    m.patterns[0].cells[4 * itf.MAX_CHANNELS] = .{ .note = 68, .fx = g, .fxparam = 0x20 }; // G-5 G20: a glide, a NOTE
+    m.patterns[0].cells[8 * itf.MAX_CHANNELS] = .{ .fx = g, .fxparam = 0x20 }; // bare G20: no note
+
+    const p = try gpa.create(pl.Player);
+    defer gpa.destroy(p);
+    p.* = pl.Player.init(m, 48000);
+    p.playing.store(true, .release);
+    var out: [1920]f32 = undefined;
+    var trigs: usize = 0;
+    var last = p.note_trig[0].load(.monotonic);
+    var chunk: usize = 0;
+    while (chunk < 60) : (chunk += 1) { // 1.2 s: rows 0..9 at 6/125
+        @memset(&out, 0);
+        p.render(out[0..]);
+        const t = p.note_trig[0].load(.monotonic);
+        if (t != last) {
+            trigs += 1;
+            last = t;
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 2), trigs); // row 0 and the glide at row 4
+}
+
 // The file dialog's AUDITION (SPACE): PCM that lives in no module at
 // all must sound, and the slot must come back when the preview is cut —
 // that handshake is what makes the UI-owned buffer safe to free.

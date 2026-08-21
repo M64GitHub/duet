@@ -22980,7 +22980,15 @@ fn runSession(
                     // SID/SW columns with no trigger signal: their real
                     // envelope jumping up IS the note start
                     lvl > prev_lvl[c] + 0.10;
-                if (lit) {
+                // A SILENT COLUMN DOES NOT FLASH (s117, m64: "they are
+                // grayed out, which is fine, but still we do see the
+                // note pulse flashes"). The engines keep counting notes
+                // on a muted column — the mute is a gate at the funnel,
+                // not a skipped note — so the grid's own dimming fact,
+                // colSilent (saved mute, strip glance, solo exclusion,
+                // the SID gate mask), decides here too. prev_trig still
+                // advances above, so un-muting does not replay a backlog.
+                if (lit and !st.colSilent(c)) {
                     // full brightness on the row it fired on, held there
                     // for FLASH_HOLD_FRAMES before the decay starts
                     st.chan_flash[c] = hud.FLASH_PEAK;
