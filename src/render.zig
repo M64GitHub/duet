@@ -50,9 +50,9 @@ pub const CHUNK = 4096;
 /// the player's span renderer -> engine audio (no lanes; the tracker tick
 /// IS the SID frame clock).
 pub const HybridWiring = struct {
-    pub fn render(ctx: *anyopaque, out: []f32, taps: fxm.Taps) void {
+    pub fn render(ctx: *anyopaque, out: []f32, taps: fxm.Taps, level: f32) void {
         const e: *sid_eng.SidEngine = @ptrCast(@alignCast(ctx));
-        e.render(out, taps); // renders EVERY live chip and sums them
+        e.renderAt(out, taps, level); // renders EVERY live chip and sums them
     }
 };
 
@@ -106,10 +106,12 @@ pub const CoPlay = struct {
         self.drainReset();
         self.sw.playerCall(self.engine);
     }
-    pub fn render(ctx: *anyopaque, out: []f32, taps: fxm.Taps) void {
+    pub fn render(ctx: *anyopaque, out: []f32, taps: fxm.Taps, level: f32) void {
         const self: *CoPlay = @ptrCast(@alignCast(ctx));
         self.drainReset();
-        self.engine.render(out, taps);
+        // the IT is the clock AND the conductor: its GV/MV level the
+        // co-played module too (XIX — a Vxx fades the whole duet)
+        self.engine.renderAt(out, taps, level);
     }
     fn drainReset(self: *CoPlay) void {
         if (self.sw.reset_request.swap(false, .acq_rel)) {

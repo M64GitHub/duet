@@ -55,15 +55,19 @@ const tapm = @import("../audio/tap.zig"); // XVIII THE SCOPE: the probe
 pub const MAX = sidrig.MAX_DUSK;
 
 /// The mixer normalisation — THE FAMILY ALIGNMENT (s105, m64's
-/// ruling): all four families land ~-13 dBFS on their probes at ZERO
-/// faders, anchored to the IT side's openmpt parity (PCM_MASTER,
-/// BATTERY's parity row). 0.196 puts --dusk-test at 0.224 peak
-/// (-13.0 dBFS), where it used to chase one reSID's chip level
-/// (0.30 -> dusk-test 0.345, ~4 dB over the IT reference — the gap
-/// m64 kept fading away by hand). A single voice at -13 is HEADROOM,
-/// not taste: a full arrangement sums to -6..-2 dBFS and the MASTER
-/// is the loudness knob.
-const GAIN: f32 = 0.196;
+/// ruling): all four families land on the SAME level on their probes
+/// at ZERO faders, anchored to the IT side's openmpt parity
+/// (PCM_MASTER, BATTERY's parity row). 0.196 put --dusk-test at 0.224
+/// peak beside s105's `PCM_MASTER` 1.2, where it used to chase one
+/// reSID's chip level (0.30 -> dusk-test 0.345, ~4 dB over the IT
+/// reference — the gap m64 kept fading away by hand). XIX.c (s117)
+/// found that 1.2 was openmpt's sinc ringing, not its level, and took
+/// it off every family: 0.196/1.2 = 0.1633 puts --dusk-test at 0.188
+/// = -14.5 dBFS, the IT law's 0.1875 (= 0.5 x 48/128, a centred
+/// full-volume voice at MV 48). A single voice at -14.5 is HEADROOM,
+/// not taste: a full arrangement sums to -6..-2 dBFS, and since XIX
+/// the song's own MV is the loudness knob — every family follows it.
+const GAIN: f32 = 0.1633;
 
 pub const DuskRack = struct {
     sample_rate: u32,
@@ -358,8 +362,18 @@ pub const DuskRack = struct {
     /// side — identical arithmetic per side, so dual-mono content (every
     /// one-voice patch) still renders the letter-a loop's bytes — then
     /// the balance gains at the add, with the placed stereo tapped into
-    /// the send buses when a send is dialed.
+    /// the send buses when a send is dialed. This is the rack at THE
+    /// DEFAULT SONG LEVEL (XIX) — `--dusk-test`, the unit tests; the
+    /// player's hook calls `renderAt` with the song's own.
     pub fn render(self: *DuskRack, out: []f32, taps: dsp.fx.Taps) void {
+        self.renderAt(out, taps, 1.0);
+    }
+
+    /// ... at `level`, THE SONG LEVEL (XIX): IT's GV x MV, handed in per
+    /// span by `Player.songLevel` and folded into GAIN at the source,
+    /// where the strip stages already read the level the bus will.
+    /// 1.0 to the bit.
+    pub fn renderAt(self: *DuskRack, out: []f32, taps: dsp.fx.Taps, level: f32) void {
         if (!self.enabled.load(.acquire)) return;
         const total = out.len / 2;
         if (total == 0) return;
@@ -398,9 +412,10 @@ pub const DuskRack = struct {
                 self.dc[s][0].process(fl);
                 self.dc[s][1].process(fr);
                 // the mixer normalisation, in place — the strip stages
-                // below see the level the bus will
-                for (fl) |*v| v.* *= GAIN;
-                for (fr) |*v| v.* *= GAIN;
+                // below see the level the bus will (and the song's, XIX)
+                const norm = GAIN * level;
+                for (fl) |*v| v.* *= norm;
+                for (fr) |*v| v.* *= norm;
                 // THE STRIP on the pair: EQ per side (same knobs, own
                 // state), then the fader ramped per FRAME — one ramp,
                 // both lanes, or a dialed fader would tilt the image.
@@ -490,9 +505,9 @@ pub const DuskRack = struct {
     }
 
     /// The render hook the player calls inside its spans.
-    pub fn renderFn(ctx: *anyopaque, out: []f32, taps: dsp.fx.Taps) void {
+    pub fn renderFn(ctx: *anyopaque, out: []f32, taps: dsp.fx.Taps, level: f32) void {
         const self: *DuskRack = @ptrCast(@alignCast(ctx));
-        self.render(out, taps);
+        self.renderAt(out, taps, level);
     }
 };
 

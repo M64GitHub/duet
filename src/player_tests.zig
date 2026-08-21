@@ -1110,3 +1110,103 @@ test "s104: a unity preview reproduces the buffer's level; dialogs stay scaled" 
     try std2.testing.expect(pk2 > 0.001); // it still sounds...
     try std2.testing.expect(pk2 < pk * 0.25); // ... on the scaled road
 }
+
+// XIX THE SONG LEVEL (s117) — IT's GV and MV are the WHOLE song's.
+// The law's three facts: exactly 1.0 at the fresh-duet defaults (so
+// every pre-XIX render is byte-identical — dust-ab/dusk-ab are the
+// proof at scale), the same +8.5 dB at MV 128 the voice chain's own
+// MV/128 term gives a sample, and GV halves it at 64.
+test "XIX: the song level is 1.0 to the bit at GV 128 / MV 48" {
+    const std2 = @import("std");
+    const pl = @import("player/player.zig");
+    try std2.testing.expectEqual(@as(f32, 1.0), pl.songLevelOf(128, 48));
+    try std2.testing.expectApproxEqAbs(@as(f32, 128.0 / 48.0), pl.songLevelOf(128, 128), 1e-6);
+    try std2.testing.expectApproxEqAbs(@as(f32, 0.5), pl.songLevelOf(64, 48), 1e-6);
+    try std2.testing.expectEqual(@as(f32, 0.0), pl.songLevelOf(0, 48));
+    try std2.testing.expectEqual(@as(f32, 0.0), pl.songLevelOf(128, 0));
+    // a Vxx past 128 is clamped like the effect itself is
+    try std2.testing.expectEqual(@as(f32, 1.0), pl.songLevelOf(200, 48));
+}
+
+// ... and a rack takes it at the SOURCE: two identical DUST racks, one
+// rendered at unity and one at x2, and every sample of the second is
+// twice the first (the DC blocker and a bypassed strip are linear).
+test "XIX: a rack renders at the song level, sample for sample" {
+    const std2 = @import("std");
+    const dustm = @import("sid/dust.zig");
+    const dustrack = @import("sid/dustrack.zig");
+    const gpa = std2.testing.allocator;
+    var bank: [dustm.PATCHES]dustm.Patch = @splat(dustm.defaultPatch());
+    const a = try gpa.create(dustrack.DustRack);
+    defer gpa.destroy(a);
+    const b = try gpa.create(dustrack.DustRack);
+    defer gpa.destroy(b);
+    a.* = dustrack.DustRack.init(48000);
+    defer a.deinit();
+    b.* = dustrack.DustRack.init(48000);
+    defer b.deinit();
+    for ([_]*dustrack.DustRack{ a, b }) |r| {
+        r.enabled.store(true, .release);
+        try r.arm(0, &bank, 0, .mos6581, .interpolate);
+        r.slots[0].pushNoteOn(61, 1);
+    }
+    var oa: [4800]f32 = @splat(0);
+    var ob: [4800]f32 = @splat(0);
+    var peak: f32 = 0;
+    for (0..4) |_| {
+        @memset(oa[0..], 0);
+        @memset(ob[0..], 0);
+        a.render(oa[0..], .{}); // the default level = 1.0
+        b.renderAt(ob[0..], .{}, 2.0);
+        for (oa, ob) |x, y| {
+            peak = @max(peak, @abs(x));
+            try std2.testing.expectApproxEqAbs(x * 2.0, y, 1e-5);
+        }
+    }
+    try std2.testing.expect(peak > 0.05); // and it was sounding
+}
+
+// ... and the player HANDS it over: the hook sees GV x MV, the MV from
+// the module and the GV live — the cockpit's want lands at the next
+// render head exactly as a Vxx would, so a knob never waits for F5.
+test "XIX: the render hook carries the song level, GV live through the want" {
+    const std2 = @import("std");
+    const itf = @import("it/format.zig");
+    const pl = @import("player/player.zig");
+    const fxm = @import("audio/fx.zig");
+    const gpa = std2.testing.allocator;
+    const m = try itf.Module.createSeeded(gpa, "t"); // one pattern, so it PLAYS
+    defer m.deinit();
+    m.mix_vol = 128;
+    const p = try gpa.create(pl.Player);
+    defer gpa.destroy(p);
+    p.* = pl.Player.init(m, 48000);
+    const Seen = struct {
+        var level: f32 = -1;
+        fn hook(_: *anyopaque, _: []f32, _: fxm.Taps, level_in: f32) void {
+            level = level_in;
+        }
+    };
+    var dummy: u8 = 0;
+    p.sid_render_fn = Seen.hook;
+    p.sid_render_ctx = @ptrCast(&dummy);
+    var out: [512]f32 = @splat(0);
+    p.render(&out); // stopped: the idle road renders the racks too
+    try std2.testing.expectApproxEqAbs(@as(f32, 128.0 / 48.0), Seen.level, 1e-6);
+    // the cockpit turns GV down to 64 while nothing is playing
+    p.gv_want.store(64, .release);
+    p.render(&out);
+    try std2.testing.expectApproxEqAbs(@as(f32, 0.5 * 128.0 / 48.0), Seen.level, 1e-6);
+    // ... and the want is consumed, not re-applied
+    try std2.testing.expectEqual(pl.NO_GV_WANT, p.gv_want.load(.acquire));
+    // playing: mixSpan's road hands the same number over
+    p.playing.store(true, .release);
+    Seen.level = -1;
+    p.render(&out);
+    try std2.testing.expectApproxEqAbs(@as(f32, 0.5 * 128.0 / 48.0), Seen.level, 1e-6);
+    // restart re-reads the header's GV (128): a rewind forgets a Vxx, as IT does
+    p.reset_request.store(true, .release);
+    Seen.level = -1;
+    p.render(&out);
+    try std2.testing.expectApproxEqAbs(@as(f32, 128.0 / 48.0), Seen.level, 1e-6);
+}

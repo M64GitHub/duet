@@ -61,6 +61,17 @@ pub const Wid = enum(u8) {
     open,
     speed,
     tempo,
+    /// XIX THE SONG LEVEL — IT's own two, on the page at last (neither
+    /// was reachable before s117). GLOBAL VOLUME, 0-128: the song's
+    /// volume, LIVE (`Vxx`/`Wxx` move the same number) and since XIX
+    /// every family's, not the PCM voices' alone.
+    gv,
+    /// ... and MIXING VOLUME, 0-128: the header's headroom — 48 is IT's
+    /// default (-8.5 dB), 128 unity — the one knob that makes the whole
+    /// duet louder and travels in the `.it`. They share the AUTHOR row
+    /// because the numbers row is full at 80 columns and a row of
+    /// their own would cost the 80x24 ladder a DUSK rung.
+    mv,
     export_swm,
     /// NEW IT (IV.3, the drop-in-replacement pair): a fresh bare
     /// Impulse Tracker song — pure PCM, no chips armed, SAVE writes
@@ -281,6 +292,8 @@ pub const FORM_WIDGETS = [_]widgets.FormWidget{
     .{ .id = @intFromEnum(Wid.name), .kind = .text, .row = 0, .col = 0 },
     .{ .id = @intFromEnum(Wid.ins_mode), .kind = .button, .row = 0, .col = 1 },
     .{ .id = @intFromEnum(Wid.author), .kind = .text, .row = 1, .col = 0 },
+    .{ .id = @intFromEnum(Wid.gv), .kind = .num, .row = 1, .col = 1 },
+    .{ .id = @intFromEnum(Wid.mv), .kind = .num, .row = 1, .col = 2 },
     .{ .id = @intFromEnum(Wid.speed), .kind = .num, .row = 2, .col = 0 },
     .{ .id = @intFromEnum(Wid.tempo), .kind = .num, .row = 2, .col = 1 },
     .{ .id = @intFromEnum(Wid.it_chans), .kind = .num, .row = 2, .col = 2 },
@@ -1083,6 +1096,12 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     c.putStr(X, L.author, "AUTHOR", theme.chan_hdr, theme.bg);
     const author_val = if (editing and fw == .author) st.proj_form.editText() else st.author;
     widgets.valueChip(c, VAL_X, L.author, NAME_W, author_val, fw == .author, editing and fw == .author);
+    // THE SONG LEVEL (XIX): IT's GLOBAL and MIXING volume, under the
+    // SOUNDS column — the song's two level knobs, every family's now
+    c.putStr(VAL_X + 30, L.author, "GLOBAL VOL", theme.chan_hdr, theme.bg);
+    numChip(c, VAL_X + 41, L.author, st, .gv, m.global_vol);
+    c.putStr(VAL_X + 48, L.author, "MIX VOL", theme.chan_hdr, theme.bg);
+    numChip(c, VAL_X + 56, L.author, st, .mv, m.mix_vol);
 
     // the song's numbers, on one even rhythm (label, chip, two-cell gap).
     // They sit with the fields since s60 — they ARE fields, and the verb
@@ -1267,6 +1286,7 @@ fn hasSidHalf(st: *const hud.State) bool {
 /// What the focused field MEANS, in one line. Only the fields whose
 /// four-character label cannot carry it — the rest say it themselves.
 fn fieldHint(st: *const hud.State, buf: []u8) ?[]const u8 {
+    var dbb: [8]u8 = undefined; // XIX: the level hints' dB text
     return switch (focusedWid(st) orelse return null) {
         .open => "OPEN: a project, song, module, instrument or sample - 'o' here, F9 anywhere",
         .export_wav => "EXPORT WAV: render the song to a .wav - length, fade and stems next (^E)",
@@ -1383,8 +1403,28 @@ fn fieldHint(st: *const hud.State, buf: []u8) ?[]const u8 {
             "TEMPO: BPM  -  Axx/Txx in the pattern bend both halves while it plays"
         else
             "TEMPO: BPM  -  Axx/Txx in the pattern bend it while it plays",
+        // XIX: the number says what it is relative to (s64's rule) —
+        // 128 is unity for both, and the dB is of THIS value
+        .gv => if (st.module) |m| std.fmt.bufPrint(
+            buf,
+            "GLOBAL VOL: the whole song's volume, 0-128  -  {d} = {s} dB, Vxx/Wxx in the pattern move it live",
+            .{ m.global_vol, levelDb(m.global_vol, &dbb) },
+        ) catch null else null,
+        .mv => if (st.module) |m| std.fmt.bufPrint(
+            buf,
+            "MIX VOL: the whole song's level, 0-128  -  {d} = {s} dB, 48 is IT's default, 128 is unity",
+            .{ m.mix_vol, levelDb(m.mix_vol, &dbb) },
+        ) catch null else null,
         else => null,
     };
+}
+
+/// A song level (GV or MV, 0-128) as dB relative to 128 = unity, one
+/// decimal, "-inf" at 0 — what the ▸ hint prints beside the number.
+pub fn levelDb(v: u8, buf: []u8) []const u8 {
+    if (v == 0) return "-inf";
+    const db = 20.0 * @log10(@as(f32, @floatFromInt(v)) / 128.0);
+    return std.fmt.bufPrint(buf, "{d:.1}", .{db}) catch "?";
 }
 
 fn numChip(c: *TextCanvas, x: usize, y: usize, st: *const hud.State, which: Wid, val: u8) void {

@@ -20047,6 +20047,30 @@ fn swmDirtyReceipt(sess: *Session, st: *hud.State, field: []const u8) void {
     }) catch "");
 }
 
+/// XIX THE SONG LEVEL — the cockpit's GLOBAL VOL. The header byte is
+/// what the writer saves and what a restart re-reads; the LIVE value is
+/// the player's own (a `Vxx` may be holding something else), so the
+/// edit also lands there through `gv_want`, at the next render head —
+/// the song-screen pan's lesson: a knob that waits for F5 is a lie.
+fn setSongGv(sess: *Session, st: *hud.State, v: u8) void {
+    const m = sess.module orelse return;
+    m.global_vol = v;
+    if (sess.player_inst) |p| p.gv_want.store(v, .release);
+    sess.dirty = true;
+    st.dirty = true;
+}
+
+/// ... and MIX VOL. One u8 store: the voice chain reads it every tick
+/// and the racks every span (`Player.songLevel`), so it is live by
+/// construction — and it is the byte the `.it` carries, so openmpt
+/// plays the PCM side at exactly this level too.
+fn setSongMv(sess: *Session, st: *hud.State, v: u8) void {
+    const m = sess.module orelse return;
+    m.mix_vol = v;
+    sess.dirty = true;
+    st.dirty = true;
+}
+
 fn projNav(
     allocator: std.mem.Allocator,
     st: *hud.State,
@@ -20343,6 +20367,8 @@ fn projNav(
                 sess.dirty = true;
                 st.dirty = true;
             },
+            .gv => setSongGv(sess, st, @intCast(@min(nc.val, 128))),
+            .mv => setSongMv(sess, st, @intCast(@min(nc.val, 128))),
             .it_chans => setItCols(allocator, sess, st, engine, rig, sid_ok, audio_ok, @intCast(@min(nc.val, 255))),
             .chan_hop => setChanHop(sess, st, @intCast(@min(nc.val, 255))),
             .pat_hop => setPatHop(sess, st, @intCast(@min(nc.val, 255))),
@@ -20364,6 +20390,8 @@ fn projNav(
                 sess.dirty = true;
                 st.dirty = true;
             },
+            .gv => setSongGv(sess, st, @intCast(std.math.clamp(@as(i32, sess.module.?.global_vol) + na.delta, 0, 128))),
+            .mv => setSongMv(sess, st, @intCast(std.math.clamp(@as(i32, sess.module.?.mix_vol) + na.delta, 0, 128))),
             .it_chans => setItCols(
                 allocator,
                 sess,

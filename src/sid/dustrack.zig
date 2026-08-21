@@ -42,11 +42,13 @@ const tapm = @import("../audio/tap.zig"); // XVIII THE SCOPE: the probe
 pub const MAX = sidrig.MAX_DUST;
 
 /// The mixer normalisation — THE FAMILY ALIGNMENT (s105, m64's
-/// ruling; duskrack.zig's GAIN tells the whole law): 0.33 puts
-/// --dust-test at 0.224 peak (-13.0 dBFS) beside the IT side's
-/// openmpt parity. It rode `SidEngine`'s 0.55 before (chip level,
-/// dust-test 0.373 — ~4.4 dB over the IT reference).
-const GAIN: f32 = 0.33;
+/// ruling; duskrack.zig's GAIN tells the whole law): 0.33 put
+/// --dust-test at 0.224 peak beside s105's `PCM_MASTER` 1.2 (it rode
+/// `SidEngine`'s 0.55 before — chip level, dust-test 0.373, ~4.4 dB
+/// over the IT reference). XIX.c (s117) took that 1.2 off every
+/// family: 0.33/1.2 = 0.275 puts --dust-test at 0.186 = -14.6 dBFS,
+/// the IT law's 0.1875 at MV 48 within 0.05 dB.
+const GAIN: f32 = 0.275;
 
 /// The engine's own pan normaliser (`SidEngine.panGains`, same law and
 /// the same reason): constant power, and CENTRE RETURNS UNITY EXACTLY
@@ -420,8 +422,18 @@ pub const DustRack = struct {
     /// Add into an interleaved stereo f32 buffer. The player calls this
     /// once per span; `out.len/2` frames. `taps` (M32) runs parallel to
     /// `out`: a slot with a dialed send writes its own placed signal
-    /// there as well as into the mix.
+    /// there as well as into the mix. This is the rack at THE DEFAULT
+    /// SONG LEVEL (XIX) — `--dust-test`, the unit tests; the player's
+    /// hook calls `renderAt` with the song's own.
     pub fn render(self: *DustRack, out: []f32, taps: dsp.fx.Taps) void {
+        self.renderAt(out, taps, 1.0);
+    }
+
+    /// ... at `level`, THE SONG LEVEL (XIX): IT's GV x MV, handed in per
+    /// span by `Player.songLevel` and folded into GAIN at the source —
+    /// before the DC blocker, the patch's own level, the strip — so
+    /// everything downstream sees what the mix will. 1.0 to the bit.
+    pub fn renderAt(self: *DustRack, out: []f32, taps: dsp.fx.Taps, level: f32) void {
         if (!self.enabled.load(.acquire)) return;
         // XV — THE HUSH: the UI thread is rebuilding these chips' FIR
         // tables right now. Touch nothing — no drain, no register, no
@@ -482,7 +494,7 @@ pub const DustRack = struct {
                 sid.render(self.tmp[0..n]);
                 const f = self.ftmp[0..n];
                 for (self.tmp[0..n], 0..) |smp, i|
-                    f[i] = @as(f32, @floatFromInt(smp)) * (GAIN / 32768.0);
+                    f[i] = @as(f32, @floatFromInt(smp)) * ((GAIN * level) / 32768.0);
                 self.dc[s].process(f);
                 // XIII.e+ — THE PATCH'S OWN LEVEL, and the whole reason
                 // it exists: velocity used to drive $D418's four-bit
@@ -619,8 +631,8 @@ pub const DustRack = struct {
     }
 
     /// The render hook the player calls inside its spans.
-    pub fn renderFn(ctx: *anyopaque, out: []f32, taps: dsp.fx.Taps) void {
+    pub fn renderFn(ctx: *anyopaque, out: []f32, taps: dsp.fx.Taps, level: f32) void {
         const self: *DustRack = @ptrCast(@alignCast(ctx));
-        self.render(out, taps);
+        self.renderAt(out, taps, level);
     }
 };

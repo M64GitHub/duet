@@ -723,6 +723,29 @@ by-hand compensation this law retires; the .its' samples now stored
 peak vs openmpt's −13.0 on the identical file) and the three
 self-test peaks beside it.
 
+### The s117 re-bless (all 18 render pins, XIX.c TRUE PARITY)
+
+Every DUSK and DUST golden RENDER was re-frozen in s117 for XIX.c,
+the correction of s105's anchor. s105 had measured `PCM_MASTER` 1.2
+as "openmpt parity" by comparing PEAKS of the full-scale square
+probe — and openmpt123's default 8-tap sinc interpolation RINGS on a
+square's edges, so the peak it matched was overshoot (its plateau
+sits at 0.187 = 48/128 x 0.5, ours sat at 0.225). A real 16-bit kick,
+which has no edges, read DUET +1.6 dB over openmpt on every number
+(`docs/GOTCHAS.md` § the probe's peak lies). So the 1.2 came off
+every family at once, m64's XIX ruling standing (the four families
+stay aligned, and IT's GV/MV now level all of them): `PCM_MASTER`
+1.2 -> 1.0, duskrack GAIN 0.196 -> 0.1633, dustrack 0.33 -> 0.275,
+SidEngine 0.27 -> 0.225 — the four probes land at 0.188/0.186/0.186/
+0.188 = -14.5 dBFS, and the kick reads DUET = openmpt to 0.01 dB at
+centre, hard-left, MV 48 and MV 128. Every pin moved by that one flat
+x0.833 (bless quoted dust-wobble 0.287 -> 0.239, dust-dialect
+0.341 -> 0.284, dusk-poly 0.345 -> 0.287, acid-demo 0.448 -> 0.374,
+acid-demo2 0.512 -> 0.427). **All eighteen traces are byte-identical
+throughout** — MIXER law again, NOT an ENGINE_DUSK_V2/ENGINE_DUST_V2
+event. The anchor is BATTERY's parity-probe row, which compares
+PLATEAU and RMS now, never a peak.
+
 ## fx/ — the FX TRANSLATE's reference tunes (opened s110)
 
 m64 chose `class05.it` at the s110 wrap as the reference for the next

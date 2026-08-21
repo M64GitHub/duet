@@ -149,7 +149,7 @@ corr env-decay      tests/corpus/inst/env-decay.it      +1.000
 corr env-sustain    tests/corpus/inst/env-sustain.it    +1.000
 corr env-loop       tests/corpus/inst/env-loop.it       +0.992
 corr env-carry      tests/corpus/inst/env-carry.it      +1.000
-corr env-pitch      tests/corpus/inst/env-pitch.it      +0.986
+corr env-pitch      tests/corpus/inst/env-pitch.it      +0.987
 corr nna-modes      tests/corpus/inst/nna-modes.it      +0.995
 corr fadeout-rates  tests/corpus/inst/fadeout-rates.it  +1.000
 corr notemap-split  tests/corpus/inst/notemap-split.it  +0.999

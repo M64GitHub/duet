@@ -175,10 +175,14 @@ pub const SidEngine = struct {
     /// the want, whatever `Sid.init` happened to build it with.
     model_have: [MAX_SIDS]?Model = @splat(null),
     /// THE FAMILY ALIGNMENT (s105, m64's ruling; duskrack.zig's GAIN
-    /// tells the whole law): 0.27 puts --sid-test at 0.224 peak
-    /// (-13.0 dBFS) beside the IT side's openmpt parity. 0.55 before —
-    /// chip level, ~6 dB over the IT reference at zero faders.
-    gain: f32 = 0.27,
+    /// tells the whole law): the chips' probe lands where the IT side's
+    /// does. 0.55 before s105 — chip level, ~6 dB over the IT reference
+    /// at zero faders; 0.27 put --sid-test at 0.224 beside s105's
+    /// `PCM_MASTER` 1.2; XIX.c (s117) took that 1.2 off every family —
+    /// 0.27/1.2 = 0.225 puts --sid-test at 0.186 peak = -14.6 dBFS, the
+    /// IT law's 0.1875 at MV 48 within 0.05 dB. The song's MV (XIX)
+    /// scales it from here, like everything else.
+    gain: f32 = 0.225,
     /// Per-chip stereo placement, -100 (hard left) .. +100 (hard right).
     /// Atomic since M17: the mixer's pan pot edits it LIVE (a single
     /// byte, read once per span — no device stop for a knob).
@@ -441,7 +445,19 @@ pub const SidEngine = struct {
     /// Add into an interleaved stereo f32 buffer, slicing at lane frames.
     /// `taps` (M32) runs parallel to `out`: a chip with a dialed send
     /// writes its own placed signal there as well as into the mix.
+    /// This is the rack at THE DEFAULT SONG LEVEL (XIX): the self-tests,
+    /// the pure-`.swm` roads and the unit tests — every session with no
+    /// IT player to say otherwise. The player's hook calls `renderAt`.
     pub fn render(self: *SidEngine, out: []f32, taps: dsp.fx.Taps) void {
+        self.renderAt(out, taps, 1.0);
+    }
+
+    /// ... at `level`, THE SONG LEVEL (XIX): IT's GV x MV as the player
+    /// hands it in per span (`Player.songLevel`), folded into `gain` at
+    /// the source so every strip stage, send, stem and meter downstream
+    /// sees the level the mix will — the way the PCM voices' own
+    /// `master` has always worked. 1.0 multiplies to the bit.
+    pub fn renderAt(self: *SidEngine, out: []f32, taps: dsp.fx.Taps, level: f32) void {
         if (!self.enabled.load(.acquire)) {
             for (&self.env_pub) |*chip| {
                 for (chip) |*e| e.store(0, .monotonic);
@@ -492,7 +508,7 @@ pub const SidEngine = struct {
                 const c_left: usize = @intFromFloat(@ceil(ln.countdown));
                 n = @min(n, @max(c_left, 1));
             }
-            self.renderSpan(out[frame * 2 .. (frame + n) * 2], n, taps.sub(frame, n));
+            self.renderSpan(out[frame * 2 .. (frame + n) * 2], n, taps.sub(frame, n), level);
             for (&self.lanes) |*ln| {
                 if (ln.active) ln.countdown -= @floatFromInt(n);
             }
@@ -506,8 +522,8 @@ pub const SidEngine = struct {
         }
     }
 
-    fn renderSpan(self: *SidEngine, out: []f32, n: usize, taps: dsp.fx.Taps) void {
-        const scale: f32 = self.gain / 32768.0;
+    fn renderSpan(self: *SidEngine, out: []f32, n: usize, taps: dsp.fx.Taps, level: f32) void {
+        const scale: f32 = (self.gain * level) / 32768.0;
         // XVIII THE SCOPE — the armed source, one relaxed load per span.
         // A SID probe is the CHIP and not a voice on purpose: reSID's
         // filter runs on the SUM of the selected voices, so a per-voice

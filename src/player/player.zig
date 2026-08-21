@@ -26,21 +26,48 @@ const tapm = @import("../audio/tap.zig"); // XVIII THE SCOPE — the probe ring
 const SENTINEL_ROW: u32 = 0xFFFE; // "advance to next order" (schism PROCESS_NEXT_ORDER)
 const MAX_VOL: i32 = 64;
 
-/// THE PCM MASTER (s105) — the IT voice chain's fixed scale, the one
-/// knob that says how loud the sample side is against the world. It
-/// was 0.5 ("headroom") from the first mixer, which left the whole IT
-/// family 7.6 dB under openmpt on IDENTICAL files and 11-14 dB under
-/// the synth buses at their defaults (reSID-normalized, center-unity
-/// pan) — m64 was hand-compensating with +6/+9 dB IT-SUM faders in
-/// every project. 1.2 is OPENMPT PARITY, measured on the level probe
-/// (full-scale square, MV 48, all volumes max): ours -20.6 dBFS peak
-/// vs openmpt's -13.0 at center, -14.5 vs -7.0 hard-panned — one flat
-/// x2.4 both places, so the pan LAW (IT semantics) is untouched and
-/// this single factor closes it. Pearson-based oracles are
-/// scale-blind, which is why no A/B ever saw it; the room's master
-/// limiter is the headroom story now.
-const PCM_MASTER: f32 = 1.2;
+/// THE PCM MASTER — the IT voice chain's fixed scale, the one knob that
+/// says how loud the sample side is against the world. It was 0.5
+/// ("headroom") from the first mixer, which left the whole IT family
+/// 7.6 dB under openmpt on IDENTICAL files and 11-14 dB under the synth
+/// buses at their defaults — m64 was hand-compensating with +6/+9 dB
+/// IT-SUM faders in every project. s105 measured 1.2 as "openmpt
+/// parity" on the level probe (full-scale square, MV 48) by comparing
+/// PEAKS — and openmpt123's default 8-tap sinc interpolation RINGS on a
+/// square's edges, so that peak was its overshoot, not its level. s117
+/// read the PLATEAU (and a real 16-bit kick, which has no edges): openmpt
+/// plays a centred full-volume voice at exactly `MV/128 x 0.5`, and so
+/// do we at 1.0. TRUE PARITY (XIX.c): the square's plateau is 0.1875 =
+/// -14.5 dBFS at MV 48 in both players, the three synth buses dropped
+/// the same 1.2 to stay aligned, and MV — the whole song's knob since
+/// XIX — is where loudness is dialed, not here. Pearson-based oracles
+/// are scale-blind, which is why no A/B ever saw any of it; BATTERY's
+/// parity row is the one absolute pin, and it compares RMS now.
+const PCM_MASTER: f32 = 1.0;
 const BG_VOICES: usize = 192;
+
+/// XIX THE SONG LEVEL (s117, m64's ruling: *"let IT's GV/MV apply to
+/// the overall sound, including SIDs and synths"*). IT has two level
+/// knobs of its own — GLOBAL VOLUME (live: `Vxx` sets it, `Wxx` slides
+/// it) and the header's MIXING VOLUME (the mix's headroom; 48 is IT's
+/// and our fresh-duet default = -8.5 dB, 128 is unity) — and until
+/// XIX only the PCM voice chain read them (`voiceTick`'s `master`), so
+/// raising MV pulled the IT side away from the three synth buses s105
+/// had aligned to it at MV 48. Now EVERY family takes them: this is the
+/// factor the render hook hands the racks, normalized to the defaults
+/// the synth gains were tuned at — EXACTLY 1.0 at GV 128 / MV 48 (the
+/// divisions are 1.0 to the bit, so every pre-XIX render is
+/// byte-identical), x2.667 (+8.5 dB) at MV 128, which is the same +8.5
+/// dB a sample gets from the chain's `MV/128`. A session with no IT
+/// player (a pure `.swm`, the self-tests) renders at the defaults.
+pub const MV_DEFAULT: u8 = 48;
+pub const GV_DEFAULT: u8 = 128;
+pub fn songLevelOf(global_vol: i32, mix_vol: u8) f32 {
+    return (@as(f32, @floatFromInt(std.math.clamp(global_vol, 0, 128))) / @as(f32, GV_DEFAULT)) *
+        (@as(f32, @floatFromInt(mix_vol)) / @as(f32, MV_DEFAULT));
+}
+/// `gv_want`'s "nothing pending" (a GV is 0..128).
+pub const NO_GV_WANT: u8 = 255;
 
 // PCM jam encodings
 pub const JAM_OFF_ALL: u8 = 0xFF; // note value: release every jam voice
@@ -403,6 +430,11 @@ pub const Player = struct {
     /// Live Mxx/Sxx state is deliberately clobbered: "the module's
     /// channel setup changed" is exactly what the user just said.
     chan_setup_gen: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
+    /// XIX: the PROJECT page's GLOBAL VOL edit, LIVE. The header byte
+    /// it also writes is only read at restart, and a knob that waits
+    /// for F5 is a lie (the song-screen pan's own lesson). 0..128 =
+    /// take it at the next render head; NO_GV_WANT = nothing pending.
+    gv_want: std.atomic.Value(u8) = std.atomic.Value(u8).init(NO_GV_WANT),
     /// PCM jam (UI -> audio SPSC ring): the piano keys play IT
     /// instruments/samples on background voices — while the song runs
     /// (jam along) AND while stopped (the idle path ticks/mixes them).
@@ -594,8 +626,9 @@ pub const Player = struct {
     /// Renders the SID engine into a span; called inside mixSpan so chip
     /// audio follows the register writes at tick-boundary precision, and
     /// on the idle path so jam lanes / release tails keep sounding. The
-    /// `Taps` run parallel to `out` (M32) — the chips' own sends.
-    sid_render_fn: ?*const fn (ctx: *anyopaque, out: []f32, taps: fxm.Taps) void = null,
+    /// `Taps` run parallel to `out` (M32) — the chips' own sends; `level`
+    /// is THE SONG LEVEL (XIX, `songLevel`), GV x MV for every family.
+    sid_render_fn: ?*const fn (ctx: *anyopaque, out: []f32, taps: fxm.Taps, level: f32) void = null,
     sid_render_ctx: *anyopaque = undefined,
     sid_fetch_armed: bool = false, // stage A done for the upcoming row
     tick_was_new_row: bool = false,
@@ -619,7 +652,7 @@ pub const Player = struct {
     /// engine's own hook is, so held notes ring while the transport is
     /// stopped and the keyboard's jam is heard at the span head. `Taps`
     /// run parallel to `out` (M32) — a SYN strip's own sends (XIII.b+).
-    dust_render_fn: ?*const fn (ctx: *anyopaque, out: []f32, taps: fxm.Taps) void = null,
+    dust_render_fn: ?*const fn (ctx: *anyopaque, out: []f32, taps: fxm.Taps, level: f32) void = null,
     dust_render_ctx: *anyopaque = undefined,
 
     // ---- XIV: DUSK, the wavetable synth (all null/0 = no DUSK).
@@ -630,7 +663,7 @@ pub const Player = struct {
     // rack that owns the frame memory lives behind the render hook.
     dusk: [rig.MAX_DUSK]?*duskm.Slot = @splat(null),
     dusk_mask: u64 = 0, // bit per pattern channel that is an armed slot
-    dusk_render_fn: ?*const fn (ctx: *anyopaque, out: []f32, taps: fxm.Taps) void = null,
+    dusk_render_fn: ?*const fn (ctx: *anyopaque, out: []f32, taps: fxm.Taps, level: f32) void = null,
     dusk_render_ctx: *anyopaque = undefined,
 
     // ---- M8 co-playback: the SWM transport fired from tracker ticks
@@ -800,6 +833,12 @@ pub const Player = struct {
         self.any_chan_send = any_cs;
         self.sum_send_g = fxm.gainsOf(r.sum_send, &r.fx);
         self.any_sum_send = fxm.anyGain(self.sum_send_g);
+    }
+
+    /// THE SONG LEVEL this span renders at (XIX): the live GV (a Vxx
+    /// may have moved it) and the module's MV, as `songLevelOf`.
+    pub fn songLevel(self: *const Player) f32 {
+        return songLevelOf(self.global_vol, self.mod.mix_vol);
     }
 
     pub fn restart(self: *Player) void {
@@ -1118,9 +1157,10 @@ pub const Player = struct {
                     off += m;
                 }
             }
-            if (self.sid_render_fn) |f| f(self.sid_render_ctx, span, tp);
-            if (self.dust_render_fn) |f| f(self.dust_render_ctx, span, tp);
-            if (self.dusk_render_fn) |f| f(self.dusk_render_ctx, span, tp);
+            const lvl = self.songLevel();
+            if (self.sid_render_fn) |f| f(self.sid_render_ctx, span, tp, lvl);
+            if (self.dust_render_fn) |f| f(self.dust_render_ctx, span, tp, lvl);
+            if (self.dusk_render_fn) |f| f(self.dusk_render_ctx, span, tp, lvl);
             frame += n;
             self.jam_tick_left -= @intCast(n);
         }
@@ -1152,6 +1192,9 @@ pub const Player = struct {
             self.process_row = SENTINEL_ROW;
             self.break_row = 0;
         }
+        // XIX: the cockpit's GLOBAL VOL, live — the same road a Vxx takes
+        const gvw = self.gv_want.swap(NO_GV_WANT, .acq_rel);
+        if (gvw != NO_GV_WANT) self.global_vol = @min(@as(i32, gvw), 128);
         // the module's channel setup changed under us (the song screen's
         // pan/volume/mute): re-read it, live, no device stop
         const gen = self.chan_setup_gen.load(.acquire);
@@ -1176,13 +1219,14 @@ pub const Player = struct {
                 self.renderIdleJam(out);
             } else {
                 const tp = self.tapsAt(0, out.len / 2);
-                if (self.sid_render_fn) |f| f(self.sid_render_ctx, out, tp);
+                const lvl = self.songLevel(); // stopped or not, the song's level (XIX)
+                if (self.sid_render_fn) |f| f(self.sid_render_ctx, out, tp, lvl);
                 // DUST rings on through a stop, and the keyboard plays
                 // it there: the SLOT SELECTOR IS THE JAM (DESIGN-DUST
                 // §6.1), so this path is the jam's whole audio road.
-                if (self.dust_render_fn) |f| f(self.dust_render_ctx, out, tp);
+                if (self.dust_render_fn) |f| f(self.dust_render_ctx, out, tp, lvl);
                 // ... and DUSK's tails and jam, the same road (XIV).
-                if (self.dusk_render_fn) |f| f(self.dusk_render_ctx, out, tp);
+                if (self.dusk_render_fn) |f| f(self.dusk_render_ctx, out, tp, lvl);
             }
             return;
         }
@@ -3262,12 +3306,15 @@ pub const Player = struct {
         const tp = self.tapsAt(base, out.len / 2);
         self.mixPcmSpan(out, tp);
         // SID chips render the same span: register writes from this tick
-        // boundary land sample-accurately, like the engine's own lanes
-        if (self.sid_render_fn) |f| f(self.sid_render_ctx, out, tp);
+        // boundary land sample-accurately, like the engine's own lanes —
+        // at THE SONG LEVEL (XIX), read once per span like the PCM
+        // side's own `master`, so a Vxx fades the whole duet
+        const lvl = self.songLevel();
+        if (self.sid_render_fn) |f| f(self.sid_render_ctx, out, tp, lvl);
         // ... and DUST's own instances, on the same boundary (XIII)
-        if (self.dust_render_fn) |f| f(self.dust_render_ctx, out, tp);
+        if (self.dust_render_fn) |f| f(self.dust_render_ctx, out, tp, lvl);
         // ... and DUSK's, one block over (XIV)
-        if (self.dusk_render_fn) |f| f(self.dusk_render_ctx, out, tp);
+        if (self.dusk_render_fn) |f| f(self.dusk_render_ctx, out, tp, lvl);
     }
 
     /// The PCM half of a span: every channel voice + the background

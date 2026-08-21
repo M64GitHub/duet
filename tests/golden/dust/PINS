@@ -1,13 +1,13 @@
-# DUST golden pins — blessed 2026-08-15 by tools/dust-ab.sh bless
+# DUST golden pins — blessed 2026-08-21 by tools/dust-ab.sh bless
 # A re-bless is EXPLICIT: it ships with a MANIFEST/DESIGN-DUST note
 # and, if a v1 patch now SOUNDS different, the engine-version bump.
 # name seconds wav-sha256 peak
-dust-demo 5 32d89f37f8e101e3a046cedd9dc2de3b63f8a2ce9f3da997a9dfb52423913e40 0.224
-dust-tables 5 dd03e83367d0f4433ee0d70d914afa20c17ca74519fa2f19f348bf5a1b8cc4f1 0.321
-dust-strips 5 61c8226890b5318f153729fc4f83bc667b71cdaa58f3299703bae14d32c5604b 0.443
-dust-mod 5 c27ae11ab4231e41b7b966788df01e5e66975eb7ae1ada067650236decd6ab3f 0.314
-dust-topos 7 423a2879203371bb862b59ea23b077b3760dbce8fbacd86f3ba5372d7edc5786 0.385
-dust-wobble 6 1b63c084d68f0a7fce6d84ed9403915ca4b7087d0c6e77066a3f5a75437b66e3 0.287
-dust-cloud 6 e48dba267ffb97d65a43e4cf79f8a1f5fa96de968f6eb811509109146a524605 0.257
-dust-dialect 6 78faf22adec9bbac51643dad906b92163ae5d27933f7ffb9969681eda80f930d 0.341
-dust-ampenv 6 cef3e040282dc87787a90ca59843ba31fad738972b406f0b8f94caf3b0bfc690 0.244
+dust-demo 5 122f585f4aec97145408bb668a82e62b2d9a5396a76dc16db374ee0466faad22 0.186
+dust-tables 5 7b2db730e3e46789d8ec09b593fb9967c8cf7d6a6b267ecd8ce1f4d28284948f 0.268
+dust-strips 5 1b81d5391b74f071795a8597624f42874b0555d14c224cfb35f99fab835933d7 0.369
+dust-mod 5 0c004ea2cdf2d19e2b579c295df91a0d6c5d725079184bc1b2a7bb05e0c909e3 0.261
+dust-topos 7 2151b2303d7cd07bed636417e86e8198e1cb8c8415a23de51affc264abdde013 0.321
+dust-wobble 6 98d602ba01fea337a39fa9ed12b1e91cb7c683ebe6ea991ffb6dacfaf078cede 0.239
+dust-cloud 6 d07d2601ca52cf56abb6fae5cdbfa210cc3ab1ce7cf04d5b949a78e3cfba24aa 0.214
+dust-dialect 6 f539526180e8b8e673b9c9a6b4fdf23c8dc827ce6e277363f5d40e64accea378 0.284
+dust-ampenv 6 f34cf84eb114611088d9e150f06668fe1974d8c497b6e3b4048e9b762cc01b39 0.204

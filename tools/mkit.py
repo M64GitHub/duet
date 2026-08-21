@@ -1434,7 +1434,11 @@ def co_demo(path):
 
       duet tests/corpus/coplay/co-demo.zon
     """
-    # mixvol 112: the drums sit next to a full-level 3-voice SID tune
+    # mixvol 112: the drums sit next to a full-level 3-voice SID tune —
+    # an s20-era trick: back then MV levelled only the PCM side. Since
+    # XIX (s117) IT's MV is the WHOLE song's, chips included, so this
+    # no longer balances the halves (docs/BACKLOG.md, m64's ear); the
+    # file is kept as it is because its bytes are pinned.
     s = Song("m8 co-play drums", speed=6, tempo=125, mixvol=112)
     k = s.add_sample("kick", kick())
     sn = s.add_sample("snare", snare())
@@ -1614,6 +1618,8 @@ def co3_demo(path):
     the sanctioned time-family crossover). ins column: $3F = legato,
     $5x = sustain small-FX (the echo trick), plain = pool select.
     """
+    # mixvol 96: the same pre-XIX balancing trick as co-demo's 112 (see
+    # there) — since s117 MV moves the SD chips with the drums.
     s = Song("co3 sd fx duet", speed=6, tempo=125, mixvol=96)
     k = s.add_sample("kick", kick())
     sn = s.add_sample("snare", snare())
