@@ -569,6 +569,15 @@ pub const SidEngine = struct {
                     if (self.chip_on[ci]) self.chip_ramp[ci].cur = fg;
                     for (st, 0..) |v, i| out[i] += v;
                     taps.addStrip(st, self.chip_send[ci]);
+                    // XVIII: THE PROBE, on this path too. This block
+                    // `continue`s past the push at the loop's foot, so
+                    // the probe must be fed HERE — the s115a wiring
+                    // wrote `ftmp` above and then never shipped it, and
+                    // every chip with a send dialed scoped "silent"
+                    // (m64, s119: his test1.zon sends both chips to the
+                    // reverb). Same samples as the meter: post-EQ,
+                    // post-fader, pre-pan.
+                    if (probing) tapm.probe.pushMono(self.ftmp[0..n]);
                     const prev0: f32 =
                         @bitCast(self.chip_peak_pub[ci].load(.monotonic));
                     self.chip_peak_pub[ci].store(

@@ -1252,3 +1252,108 @@ test "XIX: the render hook carries the song level, GV live through the want" {
     p.render(&out);
     try std2.testing.expectApproxEqAbs(@as(f32, 128.0 / 48.0), Seen.level, 1e-6);
 }
+
+// XVIII THE PROBE through THE SID ENGINE, on EVERY strip path. The chip
+// renderer walks one of four roads per chip — bypass, fader, EQ, and
+// M32's SENDING path, which `continue`s out of the loop before its foot
+// — and s115a wired the probe's push AT THE FOOT. So a chip with a send
+// dialed never fed the scope: "chip 1  C-4  free run  silent" while the
+// note sounded (m64, s119, a .zon sending both chips to the reverb),
+// and nothing in `zig build test` could see it because no test ever
+// armed the probe at a chip. This one does, on all four roads, through
+// a real reSID: the ring must advance by exactly the rendered frames,
+// and carry the strip the meter sees (the same peak, non-silent).
+test "s119: the SID probe feeds the scope on every strip path, the SENDING one included" {
+    const std2 = @import("std");
+    const sidm = @import("sid/engine.zig");
+    const tapm = @import("audio/tap.zig");
+    const fxm = @import("audio/fx.zig");
+    const gpa = std2.testing.allocator;
+
+    const eng = try gpa.create(sidm.SidEngine);
+    defer gpa.destroy(eng);
+    eng.* = sidm.SidEngine.init(48000);
+    defer eng.deinit();
+    eng.enabled.store(true, .release);
+    try eng.setSid(0, .mos6581, .fast);
+    // a sounding voice on chip 0: pulse, gate on, instant attack, full
+    // sustain — the same note the whole way through the four roads
+    eng.write(0, 0x18, 0x0F); // volume
+    eng.write(0, 0x00, 0x00);
+    eng.write(0, 0x01, 0x20); // freq
+    eng.write(0, 0x02, 0x00);
+    eng.write(0, 0x03, 0x08); // pulse width
+    eng.write(0, 0x05, 0x00);
+    eng.write(0, 0x06, 0xF0); // AD / SR
+    eng.write(0, 0x04, 0x41); // pulse + gate
+
+    _ = tapm.armProbe(.sid_chip, 0);
+    defer tapm.disarmProbe();
+
+    const FRAMES = 480;
+    var out: [FRAMES * 2]f32 = undefined;
+    var bus: [FRAMES * 2]f32 = undefined;
+    var ring: [FRAMES * 2]f32 = undefined;
+    const Road = enum { bypass, fader, eq, sending };
+    for ([_]Road{ .bypass, .fader, .eq, .sending }) |road| {
+        // dial the road — every other stage at its born (bypassed) state
+        eng.chip_on[0] = false;
+        eng.chip_eq[0].config(48000, &.{ .on = false });
+        eng.chip_sending[0] = false;
+        eng.chip_send[0] = @splat(0);
+        var taps: fxm.Taps = .{};
+        switch (road) {
+            .bypass => {},
+            .fader => {
+                eng.chip_on[0] = true;
+                eng.chip_tgt[0] = 0.5;
+                eng.chip_ramp[0].snap(0.5);
+            },
+            .eq => eng.chip_eq[0].config(48000, &.{ .on = true, .lo_db = 3 }),
+            .sending => {
+                // M32's road: a live bus, a dialed send — THE path that
+                // skipped the probe until s119
+                eng.chip_sending[0] = true;
+                eng.chip_send[0][0] = 0.5;
+                @memset(bus[0..], 0);
+                taps = .{ .any = true };
+                taps.bus[0] = bus[0..];
+            },
+        }
+        // let the road's state settle (ramps, biquads) before measuring
+        @memset(out[0..], 0);
+        eng.render(out[0..], taps);
+        const before = tapm.probe.wpos.load(.acquire);
+        _ = eng.chip_peak_pub[0].swap(0, .monotonic);
+        @memset(out[0..], 0);
+        if (road == .sending) @memset(bus[0..], 0);
+        eng.render(out[0..], taps);
+        // THE PIN: the ring moved by exactly this span, on this road
+        const after = tapm.probe.wpos.load(.acquire);
+        if (after - before != FRAMES) {
+            std2.debug.print("road {s}: the probe advanced {d} frames, expected {d}\n", .{
+                @tagName(road), after - before, FRAMES,
+            });
+            return error.ProbeDidNotMove;
+        }
+        // ... and what it carries is the STRIP the meter scanned: the
+        // chip's mono signal post-EQ post-fader pre-pan, so its peak is
+        // the meter's own number, and it is not silence
+        tapm.probe.copyLatestSince(ring[0..], before);
+        var ring_peak: f32 = 0;
+        for (ring) |s| ring_peak = @max(ring_peak, @abs(s));
+        const meter: f32 = @bitCast(eng.chip_peak_pub[0].load(.monotonic));
+        try std2.testing.expect(ring_peak > 0.01);
+        try std2.testing.expectApproxEqAbs(meter, ring_peak, 1e-6);
+        // the mix still got the chip (the probe is a READ, never a detour)
+        var mix_peak: f32 = 0;
+        for (out) |s| mix_peak = @max(mix_peak, @abs(s));
+        try std2.testing.expect(mix_peak > 0.01);
+        if (road == .sending) {
+            // ... and so did the bus: the sending road really ran
+            var bus_peak: f32 = 0;
+            for (bus) |s| bus_peak = @max(bus_peak, @abs(s));
+            try std2.testing.expect(bus_peak > 0.005);
+        }
+    }
+}

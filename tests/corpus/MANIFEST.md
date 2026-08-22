@@ -682,6 +682,26 @@ From s112:
   is the oldest project form in the tree and exercises the load path
   for it.
 
+From s119:
+
+- **sending-demo.zon** — **THE SENDING CHIP**, hybrid-demo's rig
+  (same `.it`, same three `.swi`) with the room's REVERB live and chip
+  1 sent to it at 30. That one knob is the whole reason it exists: the
+  SID engine renders a chip down one of FOUR roads — bypass, fader,
+  EQ, and M32's SENDING path through `stmp` when the chip feeds a live
+  unit — and no other corpus `.zon` dials a chip send, so the fourth
+  road had no fixture at all. XVIII's probe skipped it from the day it
+  was born (s115a put the push at the loop's foot; the sending block
+  `continue`s before it), and every BATTERY scope row was green on the
+  other three. m64's own `.zon`, sending both chips to the reverb, was
+  the first file to walk it with the scope up: *"oscilloscope on SD
+  channels does NOT work on pattern playback … also … when jamming."*
+  `docs/BATTERY.md` § THE SCOPE holds its two rows (the SD column
+  mid-song, the S02 jam — S01 BASSGUIT at C-4 is sub-audio and reads
+  "silent" on any build). Its `--render` is byte-identical to
+  hybrid-demo's plus the reverb; the probe is pre-send and a render
+  never arms one. **Keep the send.**
+
 ### The s104 re-bless (one pin moved, ruled by m64's own report)
 
 `acid-demo2`'s golden render + trace were re-frozen in s104: XIV.f's

@@ -1,0 +1,30 @@
+// duetracker project (v11) — run it:  duet tests/corpus/hybrid/sending-demo.zon
+//
+// THE SENDING CHIP (s119): hybrid-demo's rig with the room's REVERB live
+// and chip 1 pouring into it. That one knob puts the chip on the SID
+// engine's SENDING render path (M32's `stmp` road), which is a different
+// loop from the three every other corpus .zon walks — and the one XVIII's
+// probe skipped for four sessions. Keep the send: the file is the fixture
+// for "a chip with a send dialed still feeds the scope".
+.{
+    .version = 11,
+    .name = "M7 Hybrid Demo, chip 1 SENDING",
+    .author = "m64 + claude",
+    .comment = "hybrid-demo with the reverb live and chip 1 sent to it - the SID engine's SENDING render path",
+    .it = "hybrid-demo.it",
+    .swi_bank = .{
+        .{ .data = "a1042e0f000c0064060001dc141500000009310000ffffefc000bf04041001041e4241535347554954", .from = "bass-funkfil.swi" },
+        .{ .data = "a104190f0040ca8309000100172700000079110000510000ff8800f81cc8f80670f80590f8fe1d00ff2753594e4252415353", .from = "brass-synth.swi" },
+        .{ .data = "a1041e0000048800000001001d2119000009410c00400000fed000100000ff880000ff21474c415342454c4c", .from = "bell-glassy.swi" },
+    },
+    .it_channels = 3,
+    .sids = .{.{ .model = "8580", .channels = .{
+        4,
+        5,
+        6,
+    } }},
+    .mixer = .{
+        .chip_send = .{.{ .idx = 1, .rev = 30 }},
+        .fx = .{ .reverb = .{ .on = true, .space = "room" } },
+    },
+}
