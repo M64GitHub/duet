@@ -1231,6 +1231,61 @@ pub const State = struct {
         return false;
     }
 
+    /// XVIII THE SCOPE — the MID-SONG GRID RULE, pure and testable.
+    /// On the pattern page with the song RUNNING, the cursor's COLUMN
+    /// shows ITSELF on the scope: an SD voice → its chip, an SW track →
+    /// its chip (`trk/VOICES`, the module's own chip, which the jam's
+    /// fixed chip 0 could never show), an IT column → its channel.
+    /// Returns null when the rule does not apply — off the grid,
+    /// stopped, or a DUST/DUSK column, which the caller answers through
+    /// the jam target (the slot selector) instead.
+    ///
+    /// This is the half that REGRESSED TWICE (s118b): it lived nested
+    /// inside a rack-selection branch of `main.zig`'s `oscSourceOf`, so
+    /// an SD column scoped only when the rack happened to hold an S##.
+    /// Lifted here it is one fact `zig build test` holds, and the
+    /// caller consults it FIRST — a running column's own source can
+    /// never again depend on what the rack has selected. It is a simple
+    /// sibling of `colSilent`: both switch on the column's KIND, and
+    /// the flash driver switches on the same facts, so the three read
+    /// one column-kind vocabulary and cannot drift.
+    pub fn gridScopeSource(self: *const State) ?OscSrc {
+        if (self.page() != .pattern or !self.playing) return null;
+        var src: OscSrc = .{};
+        var nb: [28]u8 = undefined;
+        var wb: [12]u8 = undefined;
+        if (self.sidLocOf(self.cursor_chan)) |loc| {
+            src.kind = .sid_chip;
+            src.idx = @intCast(loc.chip);
+            src.setName(std.fmt.bufPrint(&nb, "SID {d} voice {d}", .{
+                loc.chip + 1, loc.voice + 1,
+            }) catch "SID");
+            src.setWhere(std.fmt.bufPrint(&wb, "chip {d}", .{loc.chip + 1}) catch "chip");
+            return src;
+        }
+        if (self.colSwTrack(self.cursorCol())) |trk| {
+            if (trk < swmod.MAX_TRACKS) {
+                var lb: [8]u8 = undefined;
+                const chip = trk / swmod.VOICES;
+                src.kind = .sid_chip;
+                src.idx = @intCast(chip);
+                src.setName(std.fmt.bufPrint(&nb, "SW track {s}", .{
+                    swTrackLabel(self, trk, &lb),
+                }) catch "SW");
+                src.setWhere(std.fmt.bufPrint(&wb, "chip {d}", .{chip + 1}) catch "chip");
+                return src;
+            }
+        }
+        if (self.colKindOf(self.cursor_chan) == .it and self.module != null) {
+            src.kind = .it_chan;
+            src.idx = @intCast(@min(self.cursor_chan, 63));
+            src.setName(std.fmt.bufPrint(&nb, "CHANNEL {d:0>2}", .{self.cursor_chan + 1}) catch "CH");
+            src.setWhere(std.fmt.bufPrint(&wb, "CH {d:0>2}", .{self.cursor_chan + 1}) catch "CH");
+            return src;
+        }
+        return null;
+    }
+
     /// THE GRID'S ZONES (IX.4): where the KIND of column changes, as the
     /// first column of each run. What counts as a change depends on the
     /// grid — the pure IT page splits at the SD block, the co-play grids
@@ -4929,6 +4984,96 @@ test "s118: a BOUND SD voice answers the voice word too — chanSilent and the c
     // the console's dots read the bound channel's solo through the rig
     try t.expect(st.voiceSoloed(0, 1));
     try t.expect(!st.voiceSoloed(0, 0));
+}
+
+test "s118c: THE SCOPE mid-song rule — the cursor's COLUMN shows itself, whatever the rack holds" {
+    const t = std.testing;
+    // This pins the decision that regressed TWICE (s118b): a duet's SD
+    // column scoping to its CHIP while the song runs, independent of
+    // the rack's selection. It lives here, in `zig build test`, because
+    // it lived in main.zig behind a keypress before and every fix was
+    // verified by a one-off GUI shot that never re-ran.
+    var m = itf.Module{
+        .gpa = t.allocator,
+        .arena = std.heap.ArenaAllocator.init(t.allocator),
+    };
+    defer m.arena.deinit();
+
+    // --- a DUET: 4 IT channels + chip 0's three SD voices at 52..54 ---
+    var st = State{};
+    st.module = &m;
+    st.rig = sidrig.Rig.init(); // it_channels = 4, chip 0 home 52..54
+    try st.rig.setModel(0, .mos8580);
+    st.sid_mask = st.rig.sdMask();
+    st.sid_voice_chan[0] = st.rig.chips[0].chans; // sidLocOf reads THIS
+    st.used_chans = st.rig.colCount();
+    // State{} defaults to the pattern rung; the rule needs the song RUNNING
+    try t.expect(st.page() == .pattern);
+
+    // STOPPED: no rule — the caller shows the jam/keyboard instead
+    st.playing = false;
+    st.cursor_chan = 52; // chip 0 voice 0
+    try t.expectEqual(@as(?OscSrc, null), st.gridScopeSource());
+
+    // PLAYING, on the SD column: its CHIP (never the voice — the SID
+    // filter runs on the sum, the source law's one wall)
+    st.playing = true;
+    {
+        const gs = st.gridScopeSource() orelse return error.NoSource;
+        try t.expectEqual(OscSrc.Kind.sid_chip, gs.kind);
+        try t.expectEqual(@as(u8, 0), gs.idx); // chip 0
+        try t.expectEqualStrings("chip 1", gs.where());
+    }
+    // the THIRD voice (54) is the same chip — the probe is the chip
+    st.cursor_chan = 54;
+    try t.expectEqual(@as(u8, 0), (st.gridScopeSource() orelse return error.NoSource).idx);
+
+    // an IT column: its own CHANNEL
+    st.cursor_chan = 0;
+    {
+        const gs = st.gridScopeSource() orelse return error.NoSource;
+        try t.expectEqual(OscSrc.Kind.it_chan, gs.kind);
+        try t.expectEqual(@as(u8, 0), gs.idx);
+        try t.expectEqualStrings("CHANNEL 01", gs.name());
+    }
+
+    // off the pattern page: no rule (the scope is on the ins page too,
+    // but the mid-song column rule is the GRID's)
+    st.setPage(.instruments);
+    try t.expectEqual(@as(?OscSrc, null), st.gridScopeSource());
+    st.setPage(.pattern);
+
+    // --- a pure SWM: every column is an SW track, addressed by chip ---
+    const sm = try swmod.createTemplate(t.allocator, 2); // a .sws: 6 tracks
+    defer sm.deinit();
+    var sw = State{};
+    sw.swm = sm;
+    sw.used_chans = sm.tracks();
+    sw.playing = true;
+    // track 0 → chip 0
+    sw.cursor_chan = 0;
+    {
+        const gs = sw.gridScopeSource() orelse return error.NoSource;
+        try t.expectEqual(OscSrc.Kind.sid_chip, gs.kind);
+        try t.expectEqual(@as(u8, 0), gs.idx);
+    }
+    // track 4 → chip 1 (trk/VOICES) — the SECOND SID, which the jam's
+    // fixed chip 0 could never show: the whole reason SW tracks joined
+    sw.cursor_chan = 4;
+    try t.expectEqual(@as(u8, 1), (sw.gridScopeSource() orelse return error.NoSource).idx);
+
+    // --- a DUST column defers to the jam target (slot selector), so the
+    // grid rule returns null and the caller resolves it there ---
+    var du = State{};
+    du.module = &m;
+    du.rig = sidrig.Rig.init();
+    try du.rig.setDust(0, true); // slot 0 at channel 48
+    du.syn_mask = du.rig.dustMask();
+    du.used_chans = du.rig.colCount();
+    du.playing = true;
+    du.cursor_chan = sidrig.DUST_BASE; // the DUST column
+    try t.expect(du.isDustChan(du.cursor_chan));
+    try t.expectEqual(@as(?OscSrc, null), du.gridScopeSource());
 }
 
 test "XII.5: selGrid re-plots the rig's masks into COLUMN space" {

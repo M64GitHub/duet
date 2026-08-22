@@ -12825,50 +12825,16 @@ fn oscSourceOf(sess: *Session, st: *const hud.State) hud.OscSrc {
         }
     }.f;
     // THE GRID, MID-SONG: the cursor's COLUMN shows ITSELF, whatever
-    // the rack has selected — an SD column its chip, an SW track its
-    // chip, an IT column its channel (the DUST/DUSK columns already
-    // answer through resolveJamTarget, which names the slot on the
-    // grid in every state). s118b, m64's report *"the oscilloscope
-    // view for SD columns does not work anymore"*: these two rules
-    // used to live INSIDE the `.sw` and `.pcm` arms of the jam switch
-    // below, so an SD column showed its chip only while the rack
-    // happened to point at an S## — a fresh duet points at P01, and
-    // every SD column read "P01 kick / keys --- silent". An .swm
-    // session never showed it because its rack is all W##.
-    if (st.page() == .pattern and st.playing) {
-        if (st.sidLocOf(st.cursor_chan)) |loc| {
-            src.kind = .sid_chip;
-            src.idx = @intCast(loc.chip);
-            src.setName(std.fmt.bufPrint(&nb, "SID {d} voice {d}", .{
-                loc.chip + 1, loc.voice + 1,
-            }) catch "SID");
-            src.setWhere(std.fmt.bufPrint(&wb, "chip {d}", .{loc.chip + 1}) catch "chip");
-            return src;
-        }
-        if (st.colSwTrack(st.cursorCol())) |trk| {
-            if (trk < swmod.MAX_TRACKS) {
-                // the module's chips are the engine's slots 0..n-1
-                // (addSwmSids) — a .sws's track 4 is chip 2, which
-                // the jam's fixed chip 0 could never show
-                var lb: [8]u8 = undefined;
-                const chip = trk / swmod.VOICES;
-                src.kind = .sid_chip;
-                src.idx = @intCast(chip);
-                src.setName(std.fmt.bufPrint(&nb, "SW track {s}", .{
-                    if (st.swm) |sm| swColLabel(sm, trk, &lb) else "?",
-                }) catch "SW");
-                src.setWhere(std.fmt.bufPrint(&wb, "chip {d}", .{chip + 1}) catch "chip");
-                return src;
-            }
-        }
-        if (st.colKindOf(st.cursor_chan) == .it and st.module != null) {
-            src.kind = .it_chan;
-            src.idx = @intCast(@min(st.cursor_chan, 63));
-            src.setName(std.fmt.bufPrint(&nb, "CHANNEL {d:0>2}", .{st.cursor_chan + 1}) catch "CH");
-            src.setWhere(std.fmt.bufPrint(&wb, "CH {d:0>2}", .{st.cursor_chan + 1}) catch "CH");
-            return src;
-        }
-    }
+    // the rack has selected. The decision is `hud.State.gridScopeSource`
+    // — PURE and unit-tested (s118b's fix, pinned s118c after it
+    // regressed a second time): an SD voice → its chip, an SW track →
+    // its chip, an IT column → its channel; null for a DUST/DUSK column
+    // (they answer through resolveJamTarget's slot selector below) and
+    // off the grid or stopped. Consulted FIRST, so a running column's
+    // own source can never depend on what the rack has selected — the
+    // bug that read "P01 kick / silent" on every SD column of a duet
+    // whose rack held a P##.
+    if (st.gridScopeSource()) |gs| return gs;
     switch (resolveJamTarget(sess, st)) {
         .dust => |d| {
             src.kind = .dust_slot;
