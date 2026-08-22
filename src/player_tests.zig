@@ -69,6 +69,7 @@ test {
     _ = @import("ui/projview.zig"); // ... and THE COCKPIT's height-driven rhythm (s60)
     _ = @import("ui/insview.zig"); // ... and THE DETAIL PANE's title row (s108)
     _ = @import("ui/hud.zig"); // THE RACK'S ADDRESS SPACES — insSlotOf (VII.3)
+    _ = @import("ui/vizview.zig"); // THE VU PAGE's column map (s119c)
 }
 test {
     _ = @import("sid/swexport.zig"); // EXPORT SID -> .SWM (crosses it/ui/sid)

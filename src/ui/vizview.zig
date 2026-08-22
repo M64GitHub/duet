@@ -31,7 +31,7 @@ pub const WIN: usize = 2048;
 pub const FFT_N = vm.FFT_N;
 pub const MAX_CHAN: usize = 64;
 const N_SPEC: usize = 30;
-const MAX_BARS: usize = MAX_CHAN + 3; // IT channels + the 3 SW voices
+const MAX_BARS: usize = MAX_CHAN + 12; // the grid's columns + a 4SID module's tracks
 const TAU: f32 = std.math.tau;
 const RATE: f32 = 48000.0;
 
@@ -51,6 +51,13 @@ pub const VizState = struct {
     /// Per-chip, per-voice envelope 0..1 (engine env_pub / 255). Chip 0
     /// also carries the SWM transport's three tracks when a .swm plays.
     sid_env: [sidrig.MAX_SIDS][3]f32 = @splat(@splat(0)),
+    /// Per-slot envelope 0..1 for the two synth racks (their env_pub /
+    /// 255: DUST's loudest of the slot's three ADSR counters, DUSK's
+    /// loudest live instance) — the same family of number as a SID
+    /// voice's, so a DUST/DUSK column's bar breathes like its neighbours
+    /// (s119c).
+    syn_env: [sidrig.MAX_DUST]f32 = @splat(0),
+    dusk_env: [sidrig.MAX_DUSK]f32 = @splat(0),
 
     // ---- derived each update()
     mono: [WIN]f32 = @splat(0),
@@ -181,32 +188,83 @@ pub const VizState = struct {
 
 pub const BarCounts = struct { n_it: usize, total: usize };
 
-/// How many bars the VU page shows: IT channels (+3 SW voices in
-/// co-play), just the 3 SW voices for standalone SWM, the empty song's
+/// How many bars the VU page shows. A bar is a COLUMN of the grid —
+/// the same columns the pattern page draws, in the same order — so
+/// `n_it` is the grid's own column count (`used_chans`: the live IT
+/// channels, then the armed DUSK/DUST slots, then every chip's voices;
+/// on the unity grid the SW tracks are already appended inside it).
+/// A co-play on the plain IT grid adds the SW module's tracks after
+/// them; a standalone SWM is just its tracks; the empty song's
 /// channels otherwise (they meter the --shot demo feed headlessly).
 pub fn barCounts(st: *const hud.State) BarCounts {
     if (st.module != null) {
-        const extra: usize = if (st.swm != null) 3 else 0;
+        const extra: usize = if (st.unityOn()) 0 else st.swTracks();
         return .{ .n_it = st.used_chans, .total = st.used_chans + extra };
     }
-    if (st.swm != null) return .{ .n_it = 0, .total = 3 };
+    if (st.swm != null) return .{ .n_it = 0, .total = @max(st.swTracks(), 3) };
     return .{ .n_it = st.used_chans, .total = st.used_chans };
 }
 
-fn barTarget(vs: *const VizState, st: *const hud.State, i: usize, n_it: usize) f32 {
-    if (i >= n_it) return vs.sid_env[0][@min(i - n_it, 2)]; // SW voices
-    if (st.module != null and st.isSidChan(i)) {
-        // M7 hybrid channel: ITS chip's envelope for its bound voice
-        const l = st.sidLocOf(i) orelse return 0;
-        return vs.sid_env[l.chip][l.voice];
+/// WHAT IS BEHIND BAR i — the one place the VU page turns a bar into
+/// a source, and it walks THE COLUMN MAP (`hud.State.colChan`, s17's
+/// rule that everything on the pattern page walks view COLUMNS). The
+/// bars used to index channels 0..used_chans directly, which was the
+/// same number only while a chip's voices sat on channels 4-6: since
+/// the SD block got its fixed home at 52..63 (and DUST/DUSK theirs at
+/// 48/40), a duet's SID bars looked up channels that hold nothing and
+/// stood empty while the console's meters moved (m64, s119c: *"the
+/// VU-Bars do not show anything on the SID channels (the mixer
+/// does)"*). `hybrid-demo.zon` binds 4-6 and coincided by luck.
+pub const BarSrc = union(enum) {
+    /// an IT channel (0-based)
+    it: usize,
+    /// a SID voice — the chip's own ADSR counter for that voice
+    sd: struct { chip: usize, voice: usize },
+    /// an armed DUST slot
+    syn: usize,
+    /// an armed DUSK slot
+    dusk: usize,
+    /// an SW track of the co-played / standalone module (0-based):
+    /// chip trk/3, voice trk%3 of the module's own chips, which are the
+    /// engine's slots 0..n-1 (the .sws's track 4 is chip 2)
+    sw: usize,
+};
+
+pub fn barSrc(st: *const hud.State, i: usize, n_it: usize) BarSrc {
+    if (i >= n_it) return .{ .sw = i - n_it };
+    if (st.colSwTrack(i)) |trk| return .{ .sw = trk }; // unity's appended columns
+    // no column map (no module — the --shot feed): the bar IS the channel
+    const ch = st.colChan(i) orelse i;
+    if (st.module != null) {
+        if (st.sidLocOf(ch)) |l| return .{ .sd = .{ .chip = l.chip, .voice = l.voice } };
+        if (st.dustSlotOf(ch)) |sl| return .{ .syn = sl };
+        if (st.duskSlotOf(ch)) |sl| return .{ .dusk = sl };
     }
-    // PCM: player levels go stale when the transport stops — gate them
-    if (st.module != null and !st.playing) return 0;
-    return vs.chan_levels[i];
+    return .{ .it = ch };
 }
 
+fn barTarget(vs: *const VizState, st: *const hud.State, i: usize, n_it: usize) f32 {
+    switch (barSrc(st, i, n_it)) {
+        .sd => |l| return vs.sid_env[@min(l.chip, sidrig.MAX_SIDS - 1)][@min(l.voice, 2)],
+        .sw => |trk| return vs.sid_env[@min(trk / 3, sidrig.MAX_SIDS - 1)][trk % 3],
+        .syn => |sl| return vs.syn_env[@min(sl, sidrig.MAX_DUST - 1)],
+        .dusk => |sl| return vs.dusk_env[@min(sl, sidrig.MAX_DUSK - 1)],
+        .it => |ch| {
+            // PCM: player levels go stale when the transport stops — gate them
+            if (st.module != null and !st.playing) return 0;
+            return vs.chan_levels[@min(ch, MAX_CHAN - 1)];
+        },
+    }
+}
+
+/// The amber badge: a chip's voice, wherever it is driven from (an SD
+/// column or an SW track). The synth columns keep the grid's own
+/// header colour, as on the pattern page.
 pub fn barIsSid(st: *const hud.State, i: usize, n_it: usize) bool {
-    return i >= n_it or st.isSidChan(i);
+    return switch (barSrc(st, i, n_it)) {
+        .sd, .sw => true,
+        .it, .syn, .dusk => false,
+    };
 }
 
 /// A bar's name, in the widest form the bar has room for. `room` is the
@@ -218,33 +276,65 @@ pub fn barIsSid(st: *const hud.State, i: usize, n_it: usize) bool {
 /// two-char form read `21 22 23` for chip 2, which is consistent with
 /// nothing). Under three columns there is no room for the colon and the
 /// short form comes back: chip 1 keeps the familiar S1/S2/S3, chips 2-4
-/// spend the letter's place on their number.
-pub fn barLabel(st: *const hud.State, i: usize, n_it: usize, room: i32, out: *[3]u8) []const u8 {
-    if (i >= n_it) {
-        out[0] = 'W';
-        out[1] = '1' + @as(u8, @intCast(@min(i - n_it, 2)));
-        return out[0..2];
-    }
-    if (st.isSidChan(i)) {
-        const l = st.sidLocOf(i) orelse {
-            out[0] = 'S';
-            out[1] = '?';
+/// spend the letter's place on their number. The synth columns wear the
+/// grid's own DUST1/DUSK1 when five columns exist, else the bank's
+/// letter and the slot (D1 / K1); an SW track SW01 (a multi-SID module
+/// its CHIP:VOICE face, as the grid's header does), else W1.
+pub fn barLabel(st: *const hud.State, i: usize, n_it: usize, room: i32, out: *[5]u8) []const u8 {
+    switch (barSrc(st, i, n_it)) {
+        .sw => |trk| {
+            const chips: usize = if (st.swm) |sm| sm.chips() else 1;
+            if (room >= 4 and chips <= 1) {
+                return std.fmt.bufPrint(out, "SW{d:0>2}", .{trk + 1}) catch "SW";
+            }
+            if (room >= 3 and chips > 1) {
+                out[0] = '1' + @as(u8, @intCast(@min(trk / 3, 8)));
+                out[1] = ':';
+                out[2] = '1' + @as(u8, @intCast(trk % 3));
+                return out[0..3];
+            }
+            out[0] = 'W';
+            out[1] = if (trk < 9) '1' + @as(u8, @intCast(trk)) else '+';
             return out[0..2];
-        };
-        if (room >= 3) {
-            out[0] = '1' + @as(u8, @intCast(l.chip));
-            out[1] = ':';
-            out[2] = '1' + @as(u8, @intCast(l.voice));
-            return out[0..3];
-        }
-        out[0] = if (l.chip == 0) 'S' else '1' + @as(u8, @intCast(l.chip));
-        out[1] = '1' + @as(u8, @intCast(l.voice));
-        return out[0..2];
+        },
+        .sd => |l| {
+            if (room >= 3) {
+                out[0] = '1' + @as(u8, @intCast(l.chip));
+                out[1] = ':';
+                out[2] = '1' + @as(u8, @intCast(l.voice));
+                return out[0..3];
+            }
+            out[0] = if (l.chip == 0) 'S' else '1' + @as(u8, @intCast(l.chip));
+            out[1] = '1' + @as(u8, @intCast(l.voice));
+            return out[0..2];
+        },
+        .syn => |sl| {
+            if (room >= 5) {
+                @memcpy(out[0..4], "DUST");
+                out[4] = '1' + @as(u8, @intCast(sl));
+                return out[0..5];
+            }
+            out[0] = 'D';
+            out[1] = '1' + @as(u8, @intCast(sl));
+            return out[0..2];
+        },
+        .dusk => |sl| {
+            if (room >= 5) {
+                @memcpy(out[0..4], "DUSK");
+                out[4] = '1' + @as(u8, @intCast(sl));
+                return out[0..5];
+            }
+            out[0] = 'K';
+            out[1] = '1' + @as(u8, @intCast(sl));
+            return out[0..2];
+        },
+        .it => |ch| {
+            const n = ch + 1;
+            out[0] = '0' + @as(u8, @intCast((n / 10) % 10));
+            out[1] = '0' + @as(u8, @intCast(n % 10));
+            return out[0..2];
+        },
     }
-    const n = i + 1;
-    out[0] = '0' + @as(u8, @intCast((n / 10) % 10));
-    out[1] = '0' + @as(u8, @intCast(n % 10));
-    return out[0..2];
 }
 
 pub const barLayout = vm.barLayout;
@@ -315,7 +405,7 @@ fn drawVuLabels(c: *TextCanvas, st: *const hud.State) void {
     const lay = barLayout(c.w, bc.total, true);
     const ly = c.h - 3;
     for (0..lay.n) |i| {
-        var lb: [3]u8 = undefined;
+        var lb: [5]u8 = undefined;
         const txt = barLabel(st, i, bc.n_it, lay.bw, &lb);
         const bx = lay.x0 + @as(i32, @intCast(i)) * (lay.bw + lay.gap);
         const cx: usize = @intCast(bx + @divTrunc(@max(lay.bw - @as(i32, @intCast(txt.len)), 0), 2));
@@ -665,4 +755,78 @@ fn drawPlasma(f: *movy.Frame, vs: *VizState) void {
             if (p > 0.985) f.gpx(x, y, theme.VIZ_BAR_HI.scale(0.012));
         }
     }
+}
+
+// s119c — THE VU PAGE WALKS THE COLUMN MAP. m64: "the VU-Bars do not show
+// anything on the SID channels (the mixer does)". The bars indexed
+// channels 0..used_chans directly, a number the grid's columns stopped
+// being when the SD block got its fixed home (s17); on a duet saved from
+// a fresh session every SID bar looked up an empty channel. This pins
+// the mapping on test1.zon's shape: 4 IT columns, a DUSK slot, two chips.
+test "s119c: a VU bar is a grid COLUMN — the column map names its source" {
+    const std2 = @import("std");
+    const itf = @import("../it/format.zig");
+    const t = std2.testing;
+    var m = itf.Module{
+        .gpa = t.allocator,
+        .arena = std2.heap.ArenaAllocator.init(t.allocator),
+    };
+    defer m.arena.deinit();
+    const st = try t.allocator.create(hud.State);
+    defer t.allocator.destroy(st);
+    st.* = .{};
+    st.module = &m;
+    st.rig = sidrig.Rig.init(); // it_channels = 4, chip 0 home 52..54
+    try st.rig.setModel(0, .mos8580);
+    try st.rig.setModel(1, .mos8580); // chip 1 home 55..57
+    try st.rig.setDusk(0, true); // DUSK1 at channel 40
+    st.sid_mask = st.rig.sdMask();
+    st.dusk_mask = st.rig.duskMask();
+    st.syn_mask = st.rig.dustMask();
+    for (st.rig.chips, 0..) |c, ci| st.sid_voice_chan[ci] = c.chans;
+    st.used_chans = st.rig.colCount();
+    try t.expectEqual(@as(usize, 11), st.used_chans); // 4 + 1 + 6
+
+    const bc = barCounts(st);
+    try t.expectEqual(@as(usize, 11), bc.n_it);
+    try t.expectEqual(@as(usize, 11), bc.total);
+
+    // the grid's order: CH01-04, DUSK1, 1:1 1:2 1:3, 2:1 2:2 2:3
+    try t.expectEqual(BarSrc{ .it = 0 }, barSrc(st, 0, bc.n_it));
+    try t.expectEqual(BarSrc{ .it = 3 }, barSrc(st, 3, bc.n_it));
+    try t.expectEqual(BarSrc{ .dusk = 0 }, barSrc(st, 4, bc.n_it));
+    try t.expectEqual(BarSrc{ .sd = .{ .chip = 0, .voice = 0 } }, barSrc(st, 5, bc.n_it));
+    try t.expectEqual(BarSrc{ .sd = .{ .chip = 0, .voice = 2 } }, barSrc(st, 7, bc.n_it));
+    try t.expectEqual(BarSrc{ .sd = .{ .chip = 1, .voice = 0 } }, barSrc(st, 8, bc.n_it));
+    try t.expectEqual(BarSrc{ .sd = .{ .chip = 1, .voice = 2 } }, barSrc(st, 10, bc.n_it));
+
+    // ... and the levels follow: chip 1 voice 3's envelope lands on bar 10,
+    // the DUSK slot's on bar 4, nothing on the IT bars while stopped
+    var vs = VizState{};
+    vs.sid_env[1][2] = 0.75;
+    vs.dusk_env[0] = 0.5;
+    vs.chan_levels[0] = 0.9; // stale while the transport is stopped
+    try t.expectEqual(@as(f32, 0.75), barTarget(&vs, st, 10, bc.n_it));
+    try t.expectEqual(@as(f32, 0.5), barTarget(&vs, st, 4, bc.n_it));
+    try t.expectEqual(@as(f32, 0), barTarget(&vs, st, 0, bc.n_it));
+    st.playing = true;
+    try t.expectEqual(@as(f32, 0.9), barTarget(&vs, st, 0, bc.n_it));
+
+    // the badge and the names: the grid's own vocabulary
+    try t.expect(!barIsSid(st, 4, bc.n_it));
+    try t.expect(barIsSid(st, 8, bc.n_it));
+    var lb: [5]u8 = undefined;
+    try t.expectEqualStrings("01", barLabel(st, 0, bc.n_it, 5, &lb));
+    try t.expectEqualStrings("DUSK1", barLabel(st, 4, bc.n_it, 5, &lb));
+    try t.expectEqualStrings("K1", barLabel(st, 4, bc.n_it, 3, &lb));
+    try t.expectEqualStrings("2:3", barLabel(st, 10, bc.n_it, 3, &lb));
+    try t.expectEqualStrings("23", barLabel(st, 10, bc.n_it, 2, &lb));
+
+    // no module (the --shot feed): the bar IS the channel, as before
+    st.module = null;
+    st.swm = null;
+    st.used_chans = 8;
+    const bc0 = barCounts(st);
+    try t.expectEqual(@as(usize, 8), bc0.total);
+    try t.expectEqual(BarSrc{ .it = 5 }, barSrc(st, 5, bc0.n_it));
 }

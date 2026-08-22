@@ -4810,6 +4810,12 @@ fn runDumpScreen(
     for (st.rig.chips, 0..) |c, ci| st.sid_voice_chan[ci] = c.chans;
     buildKeyHint(&st, km);
     st.sid_mask = st.rig.sdMask();
+    // ... and the two synth masks the live road's syncRigToState sets
+    // beside it (s119c): without them the twin's DUST/DUSK columns have
+    // no KIND — the grid never showed it (a SYN cell draws like an IT
+    // cell), the VU page's labels did ("41" for DUSK1)
+    st.syn_mask = st.rig.dustMask();
+    st.dusk_mask = st.rig.duskMask();
     if (st.swmView()) |sm| initSwmView(&st, sm) else if (st.swm) |sm| initSwmPtns(&st, sm);
     st.used_chans = if (mod != null)
         st.rig.colCount()
@@ -23272,6 +23278,25 @@ fn runSession(
                 for (0..3) |v| {
                     vstate.sid_env[ci][v] = @as(f32, @floatFromInt(
                         engine.env_pub[ci][v].load(.monotonic),
+                    )) / 255.0;
+                }
+            }
+            // s119c — the two synth racks' slot envelopes, the same
+            // publishes the console's SYN/DUSK strips read, so a
+            // DUST/DUSK column's bar is live like its neighbours'
+            vstate.syn_env = @splat(0);
+            vstate.dusk_env = @splat(0);
+            if (sess.dust) |d| {
+                for (0..sidrig.MAX_DUST) |sl| {
+                    vstate.syn_env[sl] = @as(f32, @floatFromInt(
+                        d.env_pub[sl].load(.monotonic),
+                    )) / 255.0;
+                }
+            }
+            if (sess.dusk) |d| {
+                for (0..sidrig.MAX_DUSK) |sl| {
+                    vstate.dusk_env[sl] = @as(f32, @floatFromInt(
+                        d.env_pub[sl].load(.monotonic),
                     )) / 255.0;
                 }
             }
