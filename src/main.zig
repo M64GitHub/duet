@@ -4989,7 +4989,9 @@ fn drawPage(canvas: *canvas_mod.TextCanvas, st: *hud.State, km: *const keymap.Ke
         .visualizer => vizview.drawText(canvas, st),
     }
     // XVIII THE SCOPE's band sits over the page and under every modal
-    // popup: it is a layer on the work surface, not a dialog.
+    // popup: it is a layer on the work surface, not a dialog — and only
+    // on the pages it lives on (oscBandRows is 0 elsewhere, so the
+    // draw is a no-op there and the page above got its full height).
     if (st.osc_open) oscview.drawText(canvas, st);
     if (st.len_popup) hud.drawLenPopup(canvas, st);
     if (st.newsw_popup) hud.drawNewSwPopup(canvas, st);
@@ -12875,7 +12877,7 @@ fn oscSourceOf(sess: *Session, st: *const hud.State) hud.OscSrc {
 /// the receipt names the road back, because a panel that appears
 /// without saying how to dismiss it is a trap.
 fn oscSetOpen(st: *hud.State, on: bool) void {
-    if (on and st.page() != .pattern and st.page() != .instruments) {
+    if (on and !st.oscLivesHere()) {
         st.setStatus("the scope lives on the pattern and instrument pages");
         return;
     }
@@ -21636,7 +21638,9 @@ fn runSession(
                     // on top. It is the ONLY key it takes: the editor
                     // keeps the cursor and SHIFT+arrows keeps dialing
                     // while the beam runs.
-                    if (k.type == .Escape and k.event == .Press and st.osc_open) {
+                    if (k.type == .Escape and k.event == .Press and st.osc_open and
+                        st.oscLivesHere())
+                    {
                         oscSetOpen(&st, false);
                         continue;
                     }
@@ -23277,8 +23281,11 @@ fn runSession(
         // ---- XVIII THE SCOPE: the probe follows the panel and nothing
         // else. Armed only while the band is up, re-pointed the moment
         // the source under the cursor changes, disarmed on the way out
-        // — which is the whole of "no CPU unless you are looking".
-        if (st.osc_open) {
+        // — which is the whole of "no CPU unless you are looking". Off
+        // the scope's own pages the band is not up (oscLivesHere), so
+        // a trip to the console parks the probe and the way back
+        // re-arms it with a fresh floor (s119b).
+        if (st.osc_open and st.oscLivesHere()) {
             const want = oscSourceOf(sess, &st);
             // eql compares the SOURCE (kind+idx), not the display name —
             // so re-arm/re-size only when the probe's real target moves.

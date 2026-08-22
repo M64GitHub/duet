@@ -1986,10 +1986,26 @@ pub const State = struct {
         return slots[@min(self.seed.sel, slots.len - 1)];
     }
 
+    /// XVIII: the pages THE SCOPE lives on — the two WORK pages TAB and
+    /// F4 circle. Anywhere else (the song, the console, the cockpit,
+    /// the visualizer) the band has no rows, draws nothing, takes no
+    /// ESC and the probe sleeps; it comes BACK with the page, because
+    /// ALT+O is a fact about the work surface, not about where the
+    /// cursor happens to be this second (s119b, m64: *"it is stealing
+    /// screen space there"*). One predicate, so the rows, the draw,
+    /// the open verb and the key all answer the same question.
+    pub fn oscLivesHere(self: *const State) bool {
+        return self.page() == .pattern or self.page() == .instruments;
+    }
+
     /// XVIII: how many rows the scope's band claims at this size, 0
-    /// when it is closed or the screen cannot spare them.
+    /// when it is closed, off its pages, or the screen cannot spare
+    /// them. Every reader of the band's height goes through here —
+    /// the text pass, the grid's pixel layer, the sample editor's
+    /// waveform — so a page the scope does not live on is full height
+    /// for all of them at once.
     pub fn oscBandRows(self: *const State, cw: usize, ch: usize) usize {
-        if (!self.osc_open) return 0;
+        if (!self.osc_open or !self.oscLivesHere()) return 0;
         if (cw < 40 or ch < 3 + OSC_MIN_CONTENT + 2) return 0;
         const content_h = ch - 5;
         const extra: usize = if (self.osc_mod_on) OSC_MOD_ROWS else 0;
@@ -5074,6 +5090,41 @@ test "s118c: THE SCOPE mid-song rule — the cursor's COLUMN shows itself, whate
     du.cursor_chan = sidrig.DUST_BASE; // the DUST column
     try t.expect(du.isDustChan(du.cursor_chan));
     try t.expectEqual(@as(?OscSrc, null), du.gridScopeSource());
+}
+
+// XVIII THE SCOPE lives on the two WORK pages and nowhere else (s119b,
+// m64: *"when we go via CTRL+UP/DOWN to the song arrange page or mixer
+// page … it is stealing screen space there"*). The band's rows are the
+// ONE number every height reader takes, so this is the whole of it: on
+// its pages the open band has rows, off them it has none — and it is
+// still OPEN, so the way back finds it where it was left.
+test "s119b: the scope's band has rows on its own pages only, and stays open across the trip" {
+    const t = std.testing;
+    const st = try t.allocator.create(State);
+    defer t.allocator.destroy(st);
+    st.* = .{};
+    try t.expect(st.page() == .pattern);
+    try t.expect(st.oscLivesHere());
+    // closed: no rows anywhere
+    try t.expectEqual(@as(usize, 0), st.oscBandRows(120, 40));
+    st.osc_open = true;
+    // the two work pages: the tall band at the dump size
+    try t.expectEqual(OSC_BAND_TALL, st.oscBandRows(120, 40));
+    try t.expectEqual(40 - OSC_BAND_TALL, st.oscPaneH(120, 40));
+    st.setPage(.instruments);
+    try t.expect(st.oscLivesHere());
+    try t.expectEqual(OSC_BAND_TALL, st.oscBandRows(120, 40));
+    // everywhere the screen list can take you: full height, band open
+    for ([_]Page{ .song, .mixer, .mixer_fx, .project, .visualizer, .song_swm }) |p| {
+        st.setPage(p);
+        try t.expect(!st.oscLivesHere());
+        try t.expectEqual(@as(usize, 0), st.oscBandRows(120, 40));
+        try t.expectEqual(@as(usize, 40), st.oscPaneH(120, 40));
+        try t.expect(st.osc_open); // parked, not closed
+    }
+    // ... and back: the band is where it was
+    st.setPage(.pattern);
+    try t.expectEqual(OSC_BAND_TALL, st.oscBandRows(120, 40));
 }
 
 test "XII.5: selGrid re-plots the rig's masks into COLUMN space" {
