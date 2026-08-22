@@ -12792,12 +12792,14 @@ fn resolveJamTarget(sess: *Session, st: *const hud.State) JamTarget {
 
 /// XVIII THE SCOPE — WHAT THE BEAM SHOWS, from the same answer.
 ///
-/// THE SOURCE LAW: the scope shows what the keyboard plays. Two rules
-/// ride on top of it, and both only ever fire where the keyboard has
-/// nothing better to offer — on the GRID, with the song RUNNING, an
-/// IT or SD column under the cursor shows ITS OWN channel instead of
-/// the keyboard's voices, because that is what that column sounds
-/// like right now. The readout says which, always.
+/// THE SOURCE LAW: the scope shows what the keyboard plays. One rule
+/// rides on top of it, and it only ever fires where the keyboard has
+/// nothing better to offer — on the GRID, with the song RUNNING, the
+/// column under the cursor shows ITSELF (an IT channel, an SD voice's
+/// chip, an SW track's chip) instead of the keyboard's voices, because
+/// that is what that column sounds like right now — and it fires
+/// BEFORE the jam target is consulted, whatever the rack has selected
+/// (s118b). The readout says which, always.
 fn oscSourceOf(sess: *Session, st: *const hud.State) hud.OscSrc {
     var src: hud.OscSrc = .{};
     var nb: [24]u8 = undefined;
@@ -12822,6 +12824,51 @@ fn oscSourceOf(sess: *Session, st: *const hud.State) hud.OscSrc {
             }) catch "patch");
         }
     }.f;
+    // THE GRID, MID-SONG: the cursor's COLUMN shows ITSELF, whatever
+    // the rack has selected — an SD column its chip, an SW track its
+    // chip, an IT column its channel (the DUST/DUSK columns already
+    // answer through resolveJamTarget, which names the slot on the
+    // grid in every state). s118b, m64's report *"the oscilloscope
+    // view for SD columns does not work anymore"*: these two rules
+    // used to live INSIDE the `.sw` and `.pcm` arms of the jam switch
+    // below, so an SD column showed its chip only while the rack
+    // happened to point at an S## — a fresh duet points at P01, and
+    // every SD column read "P01 kick / keys --- silent". An .swm
+    // session never showed it because its rack is all W##.
+    if (st.page() == .pattern and st.playing) {
+        if (st.sidLocOf(st.cursor_chan)) |loc| {
+            src.kind = .sid_chip;
+            src.idx = @intCast(loc.chip);
+            src.setName(std.fmt.bufPrint(&nb, "SID {d} voice {d}", .{
+                loc.chip + 1, loc.voice + 1,
+            }) catch "SID");
+            src.setWhere(std.fmt.bufPrint(&wb, "chip {d}", .{loc.chip + 1}) catch "chip");
+            return src;
+        }
+        if (st.colSwTrack(st.cursorCol())) |trk| {
+            if (trk < swmod.MAX_TRACKS) {
+                // the module's chips are the engine's slots 0..n-1
+                // (addSwmSids) — a .sws's track 4 is chip 2, which
+                // the jam's fixed chip 0 could never show
+                var lb: [8]u8 = undefined;
+                const chip = trk / swmod.VOICES;
+                src.kind = .sid_chip;
+                src.idx = @intCast(chip);
+                src.setName(std.fmt.bufPrint(&nb, "SW track {s}", .{
+                    if (st.swm) |sm| swColLabel(sm, trk, &lb) else "?",
+                }) catch "SW");
+                src.setWhere(std.fmt.bufPrint(&wb, "chip {d}", .{chip + 1}) catch "chip");
+                return src;
+            }
+        }
+        if (st.colKindOf(st.cursor_chan) == .it and st.module != null) {
+            src.kind = .it_chan;
+            src.idx = @intCast(@min(st.cursor_chan, 63));
+            src.setName(std.fmt.bufPrint(&nb, "CHANNEL {d:0>2}", .{st.cursor_chan + 1}) catch "CH");
+            src.setWhere(std.fmt.bufPrint(&wb, "CH {d:0>2}", .{st.cursor_chan + 1}) catch "CH");
+            return src;
+        }
+    }
     switch (resolveJamTarget(sess, st)) {
         .dust => |d| {
             src.kind = .dust_slot;
@@ -12842,33 +12889,12 @@ fn oscSourceOf(sess: *Session, st: *const hud.State) hud.OscSrc {
             src.setWhere(std.fmt.bufPrint(&wb, "slot {d}", .{d.slot + 1}) catch "slot");
         },
         .sw => {
-            // the grid, mid-song: the column's own chip beats the jam's
-            if (st.page() == .pattern and st.playing) {
-                if (st.sidLocOf(st.cursor_chan)) |loc| {
-                    src.kind = .sid_chip;
-                    src.idx = @intCast(loc.chip);
-                    src.setName(std.fmt.bufPrint(&nb, "SID {d} voice {d}", .{
-                        loc.chip + 1, loc.voice + 1,
-                    }) catch "SID");
-                    src.setWhere(std.fmt.bufPrint(&wb, "chip {d}", .{loc.chip + 1}) catch "chip");
-                    return src;
-                }
-            }
             src.kind = .sid_chip;
             src.idx = SW_JAM_CHIP;
             rackName(st, &src, &nb);
             src.setWhere(std.fmt.bufPrint(&wb, "chip {d}", .{SW_JAM_CHIP + 1}) catch "chip");
         },
         .pcm => {
-            if (st.page() == .pattern and st.playing and
-                st.colKindOf(st.cursor_chan) == .it)
-            {
-                src.kind = .it_chan;
-                src.idx = @intCast(@min(st.cursor_chan, 63));
-                src.setName(std.fmt.bufPrint(&nb, "CHANNEL {d:0>2}", .{st.cursor_chan + 1}) catch "CH");
-                src.setWhere(std.fmt.bufPrint(&wb, "CH {d:0>2}", .{st.cursor_chan + 1}) catch "CH");
-                return src;
-            }
             src.kind = .pcm_jam;
             rackName(st, &src, &nb);
             src.setWhere("keys");
@@ -23288,8 +23314,15 @@ fn runSession(
         // — which is the whole of "no CPU unless you are looking".
         if (st.osc_open) {
             const want = oscSourceOf(sess, &st);
-            if (!osc_live or !want.eql(&st.osc)) {
-                st.osc = want;
+            // eql compares the SOURCE (kind+idx), not the display name —
+            // so re-arm/re-size only when the probe's real target moves.
+            // But the NAME and WHERE are display-only and always refresh
+            // (s118b): the stopped SW jam and a playing SW track are both
+            // sid_chip/0, so without this the readout kept the jam's
+            // "W01 KICK" over the running track's "SW track SW01".
+            const src_changed = !osc_live or !want.eql(&st.osc);
+            st.osc = want;
+            if (src_changed) {
                 oscstate.floor = switch (want.kind) {
                     .none => 0,
                     .pcm_jam => audio.tap.armProbe(.pcm_jam, 0),
