@@ -3,8 +3,10 @@ zig-out/
 .DS_Store
 *.png
 # assets/duet.png is a BUILD INPUT (the embedded logo mask) and the
-# README screenshots ship with the docs — stray renders stay ignored.
+# documentation's screenshots ship with the docs — stray renders stay
+# ignored. docs/img/ is regenerated whole by tools/shots.sh.
 !assets/*.png
+!docs/img/*.png
 *.wav
 # the 40 Polyend wavetables (~40 MB) are m64's working material, kept
 # OUT of the repo by his s94 ruling — corpus tests use tiny mkit tables
@@ -13,3 +15,6 @@ tests/corpus/samples/wavetables/
 __pycache__/
 # session tooling worktrees (Claude Code), never sources
 .claude/worktrees/
+# ... and the local settings file, so a stray `git add -A` can never
+# commit it
+.claude/settings.local.json
