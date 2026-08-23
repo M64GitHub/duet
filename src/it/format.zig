@@ -816,14 +816,26 @@ pub const Module = struct {
     /// inheriting a floor that was only ever meant to keep a one-channel
     /// tune from drawing one column.
     pub fn contentChannels(self: *const Module) ?usize {
+        return self.contentChannelsBelow(MAX_CHANNELS);
+    }
+
+    /// The same walk over channels `0..limit` only. The PCM width of a
+    /// duet is measured with this: a SID column, a DUST column or a
+    /// DUSK column keeps its cells in the `.it` too, at the channel it
+    /// stands on (40+ for DUSK, 48+ for DUST, 52+ for a chip), and an
+    /// unbounded walk counted them as PCM content — a four-channel song
+    /// with one DUSK slot armed opened at "40 PCM columns", the cap,
+    /// while its dump twin said four.
+    pub fn contentChannelsBelow(self: *const Module, limit: usize) ?usize {
         var max_chan: usize = 0;
         var any = false;
+        const stop = @min(limit, MAX_CHANNELS);
         for (self.patterns) |*pat| {
             if (!pat.live()) continue; // M27: most slots are addressable, not typed in
             var row: usize = 0;
             while (row < pat.rows) : (row += 1) {
                 var chan: usize = 0;
-                while (chan < MAX_CHANNELS) : (chan += 1) {
+                while (chan < stop) : (chan += 1) {
                     if (!pat.at(row, chan).isEmpty()) {
                         any = true;
                         if (chan > max_chan) max_chan = chan;
@@ -1211,6 +1223,17 @@ test "contentChannels: no content is NULL, not four (IX.1)" {
     m.patterns[0].cells[3 * MAX_CHANNELS + 9] = .{ .note = 61 };
     try t.expectEqual(@as(?usize, 10), m.contentChannels());
     try t.expectEqual(@as(usize, 10), m.usedChannels());
+
+    // a DUSK column's cells live in the .it at its home (40+): the
+    // PCM width is measured BELOW the rig's cap, so they do not count
+    m.patterns[0].cells[5 * MAX_CHANNELS + 41] = .{ .note = 61 };
+    try t.expectEqual(@as(?usize, 42), m.contentChannels());
+    try t.expectEqual(@as(?usize, 10), m.contentChannelsBelow(40));
+    try t.expectEqual(@as(?usize, 42), m.contentChannelsBelow(48));
+    // ... and a song whose only cells sit above the cap has no PCM width
+    m.patterns[0].cells[0 * MAX_CHANNELS + 0] = .{};
+    m.patterns[0].cells[3 * MAX_CHANNELS + 9] = .{};
+    try t.expectEqual(@as(?usize, null), m.contentChannelsBelow(40));
 }
 
 test "slot law: the counts walk down from the top, and patterns floor at 1" {

@@ -2954,12 +2954,12 @@ fn drawDuskVoice(c: *TextCanvas, st: *const hud.State, p: *const duskm.Patch, w:
 
     // the pool readout: instances sounding on the selected slot NOW
     const y3 = yv + 4;
-    const s = std.fmt.bufPrint(&buf, "pool {d} notes / {d} of {d} voices" ++ widgets.DOT ++
-        "a new note RELEASES the last" ++ widgets.DOT ++
-        "steal takes the oldest WHOLE", .{
+    const s = std.fmt.bufPrint(&buf, "pool: {d} notes, {d} of {d} voices" ++ widgets.DOT ++
+        "a new note releases the last" ++ widgets.DOT ++
+        "when full, the oldest is stolen whole", .{
         st.dusk_live, st.dusk_voices, duskm.POOL,
     }) catch "";
-    c.putStr(x, y3, s[0..@min(s.len, w -| x)], theme.text_dim, theme.bg);
+    widgets.putJoined(c, x, y3, s[0..@min(s.len, w -| x)], theme.text_dim);
 }
 
 // ---------------------------------------------------- the DUSK TABLES face

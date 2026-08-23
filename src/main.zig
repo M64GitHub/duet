@@ -138,11 +138,30 @@ fn adoptSwmChips(sess: *Session) void {
 /// what the live rig leaves free — `IT_CAP` while a chip is on, the
 /// whole grid otherwise.
 fn itColsOf(m: *const itf.Module, cap: usize) u8 {
-    const want: usize = if (m.contentChannels()) |n|
+    // measured BELOW the cap: the cells above it are the SID, DUST and
+    // DUSK columns' own, kept in the `.it` at the channels they stand on
+    const want: usize = if (m.contentChannelsBelow(cap)) |n|
         @max(n, itf.MIN_CHANNELS)
     else
         sidrig.DEFAULT_IT_CHANNELS;
     return @intCast(@max(@as(usize, 1), @min(want, cap)));
+}
+
+/// THE MEASURED PCM WIDTH of a module under a rig (IX.1): the columns
+/// the song uses below the rig's cap, and below the lowest bound voice —
+/// legacyRig's own rule, because a free-form rig sits mid-grid. One
+/// function, because the live open and the `--dump-screen` twin must
+/// answer alike for a project that does not declare `.it_channels`
+/// (the twin used to keep the project reader's inference instead).
+fn measuredItChannels(r: *const sidrig.Rig, m: *const itf.Module) u8 {
+    var limit: usize = itColsOf(m, r.itCap());
+    for (r.chips) |c| {
+        if (c.model == null) continue;
+        for (c.chans) |ch| {
+            if (ch < sidrig.MAX_CHANNELS) limit = @min(limit, @as(usize, ch));
+        }
+    }
+    return @intCast(@max(@as(usize, 1), limit));
 }
 
 /// The legacy single-chip rig: `--sid-channels 4,5,6` and every
@@ -4858,6 +4877,10 @@ fn runDumpScreen(
     }
     st.rig = tmpl_rig orelse
         legacyRig(chans, chan_count, sid_model, if (mod) |m| m.usedChannels() else 4);
+    // IX.1's twin: a project that does not say its width gets the
+    // song MEASURED, the way the live open does
+    if (proj) |pp| if (!pp.it_channels_declared) if (mod) |m|
+        st.rig.setItChannels(measuredItChannels(&st.rig, m)) catch {};
     // X.2's twin (s53's rule: the dump takes the same road): a SW module
     // names its own chips here too, or the headless project page would
     // show four parked chips for a session that has two live ones
@@ -15628,17 +15651,8 @@ const Session = struct {
     /// re-sizes the PCM side, under whatever the live rig leaves free.
     fn adoptItChannels(self: *Session) void {
         const m = self.module orelse return;
-        // the PCM columns are the ones BELOW the lowest bound voice —
-        // legacyRig's own rule, because a free-form rig sits mid-grid
-        var limit: usize = itColsOf(m, self.rig.itCap());
-        for (self.rig.chips) |c| {
-            if (c.model == null) continue;
-            for (c.chans) |ch| {
-                if (ch < sidrig.MAX_CHANNELS) limit = @min(limit, @as(usize, ch));
-            }
-        }
         var r = self.rig;
-        r.setItChannels(@intCast(@max(@as(usize, 1), limit))) catch return;
+        r.setItChannels(measuredItChannels(&r, m)) catch return;
         self.setRig(r);
     }
 
