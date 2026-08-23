@@ -8,7 +8,7 @@
 //! families), and the SW NOTE column's own FX ($6x vibrato, $78
 //! portamento, sync/ring, the gates — the "no key yet" shelf item dies
 //! here: the picker IS the key). Descriptions come straight from the
-//! researched player (docs/RESEARCH-SIDWIZARD.md, credit Hermit) — the
+//! researched player (internal_docs/RESEARCH-SIDWIZARD.md, credit Hermit) — the
 //! UI-explains-itself rule made into a surface.
 //!
 //! THE IT DIALECT (s43) moved in behind the same widget, as the s37

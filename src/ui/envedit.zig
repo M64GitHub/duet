@@ -32,7 +32,7 @@
 //! LIVE-EDIT SAFETY: every Action carries the WHOLE new envelope as a
 //! value; the apply site publishes it through `storeSafe`, the one
 //! ordered store path both the editor and undo use — see its comment
-//! for the dance (and docs/GOTCHAS.md § Our own architecture).
+//! for the dance (and internal_docs/GOTCHAS.md § Our own architecture).
 
 const std = @import("std");
 const itf = @import("../it/format.zig");

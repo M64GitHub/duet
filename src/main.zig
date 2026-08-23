@@ -16,7 +16,7 @@
 //!                           a synthesized demo mix drives it)
 //!   duet --audio-test         init audio device, report callback stats
 //!
-//! Full mode list + oracle workflow: CLAUDE.md / docs/DESIGN.md.
+//! Full mode list + oracle workflow: CLAUDE.md / internal_docs/DESIGN.md.
 
 const std = @import("std");
 const movy = @import("movy");
@@ -47,7 +47,7 @@ const swhy = @import("sid/swhybrid.zig");
 const sidrig = @import("sid/rig.zig");
 // DUST (XIII) — the DUET-native SID synth: `dustm` is the pure core
 // (patches, the note engine, the write funnel), `dustrack` the reSID
-// side (one instance per armed slot). `docs/DESIGN-DUST.md` is the
+// side (one instance per armed slot). `internal_docs/DESIGN-DUST.md` is the
 // authority for both.
 const dustm = @import("sid/dust.zig");
 const dustrack = @import("sid/dustrack.zig");
@@ -13091,7 +13091,7 @@ fn writeSwRow(pat: *swmod.Pattern, row: usize, r: swmod.Row) void {
     cp.note = r.note;
 }
 
-/// THE SCOPE IS THE TARGET, NOT THE PAGE (docs/DESIGN.md — the undo
+/// THE SCOPE IS THE TARGET, NOT THE PAGE (internal_docs/DESIGN.md — the undo
 /// model). Sibling of editTarget(): the same cursor, one question
 /// later. editTarget asks WHAT a keystroke would edit; this asks whose
 /// HISTORY that edit belongs to. Deliberately more forgiving than
@@ -17592,7 +17592,7 @@ fn poolOverCap(sess: *const Session) bool {
 /// The SAVE core: write <stem>.it + <stem>.zon side by side. The
 /// WRITTEN .it carries its SID columns pan-disabled (bit 7) so foreign
 /// trackers play silence there instead of pool-index garbage (decided
-/// with the save path — docs/HISTORY.md's HANDOFF archive, item 5)
+/// with the save path — internal_docs/HISTORY.md's HANDOFF archive, item 5)
 /// — the live module is never
 /// touched; loads clear the bit again (clearSidPanMute). swi
 /// references become basenames when they sit in the .zon's directory,

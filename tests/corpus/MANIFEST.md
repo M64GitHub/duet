@@ -373,7 +373,7 @@ traces.** DUST has no external reference implementation, so this
 battery IS the oracle — a moved pin is a regression unless the session
 ruled the change, and a ruled change re-blesses EXPLICITLY
 (`bless` prints the diff it is blessing away; quote it in a note here
-or in `docs/DESIGN-DUST.md`, and if an existing v1 patch now SOUNDS
+or in `internal_docs/DESIGN-DUST.md`, and if an existing v1 patch now SOUNDS
 different, that is the engine-version conversation: v2 + explicit
 migration, never a quiet new truth). The trace's attribution makes a
 miss auditable at a glance: the diff names the register, the sample
@@ -665,7 +665,7 @@ From s112:
 - **bam1.it + .zon** — **THE ORDERLIST RUNG'S FIXTURE**, and the only
   reason it is in the corpus at all. Its shape is the whole point:
   **one pattern (00) and one order entry**, which is the state every
-  `docs/BATTERY.md` § orderlist row measures against — `n` vs `N` are
+  `internal_docs/BATTERY.md` § orderlist row measures against — `n` vs `N` are
   not synonyms and each says which it was, `+` at the end of the song
   ARMS before it grows (intent, not safety), a HELD `+` must not grow
   a song once a frame, and the "unused" counter has to follow all of
@@ -696,7 +696,7 @@ From s119:
   other three. m64's own `.zon`, sending both chips to the reverb, was
   the first file to walk it with the scope up: *"oscilloscope on SD
   channels does NOT work on pattern playback … also … when jamming."*
-  `docs/BATTERY.md` § THE SCOPE holds its two rows (the SD column
+  `internal_docs/BATTERY.md` § THE SCOPE holds its two rows (the SD column
   mid-song, the S02 jam — S01 BASSGUIT at C-4 is sub-audio and reads
   "silent" on any build). Its `--render` is byte-identical to
   hybrid-demo's plus the reverb; the probe is pre-send and a render
@@ -752,7 +752,7 @@ probe — and openmpt123's default 8-tap sinc interpolation RINGS on a
 square's edges, so the peak it matched was overshoot (its plateau
 sits at 0.187 = 48/128 x 0.5, ours sat at 0.225). A real 16-bit kick,
 which has no edges, read DUET +1.6 dB over openmpt on every number
-(`docs/GOTCHAS.md` § the probe's peak lies). So the 1.2 came off
+(`internal_docs/GOTCHAS.md` § the probe's peak lies). So the 1.2 came off
 every family at once, m64's XIX ruling standing (the four families
 stay aligned, and IT's GV/MV now level all of them): `PCM_MASTER`
 1.2 -> 1.0, duskrack GAIN 0.196 -> 0.1633, dustrack 0.33 -> 0.275,
@@ -810,7 +810,7 @@ number the translate actually sees:
 Every `Sxx` in the file is an `SCx`; there is no other S sub-command in
 it. The shape that matters: **a handful of commands carry everything,
 and the ones with a SID answer carry most of it.** Verify every
-correspondence against `docs/RESEARCH-SIDWIZARD.md` before writing
+correspondence against `internal_docs/RESEARCH-SIDWIZARD.md` before writing
 one; SW semantics are never guessed here.
 
 **Oracle (s110, before any of that work).** `openmpt123 --info` says
@@ -836,7 +836,7 @@ DUET-authored members: `chord-demo.swm` (s38, the chord-table demo) and
 `.swm/.sws/.swt/.swq` are ONE container — the chip count is the magic's
 fourth byte (1/S/T/Q) and it moves the header's field offsets around a
 mute/solo block that is one byte per channel. All four layouts are in
-docs/RESEARCH-SIDWIZARD.md, verified field-by-field against all 143 SW
+internal_docs/RESEARCH-SIDWIZARD.md, verified field-by-field against all 143 SW
 1.97 module files in the tree.
 
 | File | Bytes | Format | Why chosen |
@@ -863,5 +863,5 @@ deliberately left out of the corpus: `egblues.sws`, score 470, entirely
 own end, and SID-Wizard's editor and exporter disagree about what is
 there). `ramos.swt` was the other one — 1319 in session 19, 146 after
 session 20's bare-instrument fix, **0 since session 21** (the PW keyboard
-track reads 45 bytes past FREQTBL, `docs/DESIGN.md` M13d) — so it is now
+track reads 45 bytes past FREQTBL, `internal_docs/DESIGN.md` M13d) — so it is now
 a candidate for the corpus like any other exact tune.

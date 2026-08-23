@@ -61,7 +61,7 @@ pub const SD_BASE: usize = MAX_CHANNELS - MAX_SD_CHANS; // 52
 /// IT columns available while any chip is live.
 pub const IT_CAP: usize = SD_BASE; // 52
 
-/// THE FIXED HOME, EXTENDED (block XIII, `docs/DESIGN-DUST.md` §3).
+/// THE FIXED HOME, EXTENDED (block XIII, `internal_docs/DESIGN-DUST.md` §3).
 /// DUST is a DUET-native SID synth that owns a WHOLE reSID instance per
 /// slot, so a slot is one pattern column, not three — and its home sits
 /// directly below the SD block, by exactly the same argument that put
@@ -143,7 +143,7 @@ pub const DustSlot = struct {
     model: Model = .mos6581,
 };
 
-/// THE FIXED HOME, EXTENDED AGAIN (block XIV, `docs/DESIGN-DUSK.md` §3).
+/// THE FIXED HOME, EXTENDED AGAIN (block XIV, `internal_docs/DESIGN-DUSK.md` §3).
 /// DUSK is the wavetable synth — IT's own sample bank driven by DUST's
 /// modulation brain — and it is MUCH lighter than a reSID, so it gets
 /// EIGHT slots (m64's s93 ruling). Same derivation, one block lower:

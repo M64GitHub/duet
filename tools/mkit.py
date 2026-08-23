@@ -1437,7 +1437,7 @@ def co_demo(path):
     # mixvol 112: the drums sit next to a full-level 3-voice SID tune —
     # an s20-era trick: back then MV levelled only the PCM side. Since
     # XIX (s117) IT's MV is the WHOLE song's, chips included, so this
-    # no longer balances the halves (docs/BACKLOG.md, m64's ear); the
+    # no longer balances the halves (internal_docs/BACKLOG.md, m64's ear); the
     # file is kept as it is because its bytes are pinned.
     s = Song("m8 co-play drums", speed=6, tempo=125, mixvol=112)
     k = s.add_sample("kick", kick())

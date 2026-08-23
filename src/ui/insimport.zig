@@ -25,7 +25,7 @@
 //!
 //! WHEN A CHORD ACTUALLY TRAVELS (m64's ruling, s45). Byte $08 is only
 //! live when the instrument's WF-arp table CALLS it — an arp column of
-//! `$7F`, "run CURCHORD" (docs/RESEARCH-SIDWIZARD.md, credit Hermit).
+//! `$7F`, "run CURCHORD" (internal_docs/RESEARCH-SIDWIZARD.md, credit Hermit).
 //! Real modules set the byte on everything: in `clear-sky.swm` all 17
 //! instruments read `chord 1` and only FOUR contain a `$7F` row. So the
 //! trigger is the call, not the byte, or importing a kick drum would

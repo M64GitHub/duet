@@ -14,7 +14,7 @@
 //! encodes them back. A dialect that has no word for a gesture says so
 //! with a REASON, and the reason is what the report prints. Nothing
 //! here guesses: every SID correspondence below is quoted from
-//! `docs/RESEARCH-SIDWIZARD.md` or read out of `swvoice.zig`, which
+//! `internal_docs/RESEARCH-SIDWIZARD.md` or read out of `swvoice.zig`, which
 //! mirrors the 6502.
 //!
 //! **THE UNITS ARE THE HARD PART, and they are all integer.** Three

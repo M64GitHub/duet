@@ -1,7 +1,7 @@
 //! SID-Wizard instrument (.swi) — parse + typed access.
 //!
 //! Format fully validated against all 324 SW 1.97 example instruments and
-//! the SWMconvert.c loader (see docs/RESEARCH-SIDWIZARD.md). An instrument
+//! the SWMconvert.c loader (see internal_docs/RESEARCH-SIDWIZARD.md). An instrument
 //! is a self-referential byte block: every table pointer, jump target and
 //! gate-off pointer is an offset from the instrument base, exactly as the
 //! 6502 player indexes it. We therefore KEEP the raw bytes and let the

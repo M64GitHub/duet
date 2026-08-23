@@ -9,7 +9,7 @@
 //! foreground Voice; NNA moves voices into a background pool where their
 //! envelopes/fadeout keep running (IT's 256-voice model: 64 fg + 192 bg).
 //! Timing structure mirrors schismtracker's csf_process_tick trio
-//! (tick_count / row_count / frame_delay) — see docs/RESEARCH-NOTES.md.
+//! (tick_count / row_count / frame_delay) — see internal_docs/RESEARCH-NOTES.md.
 
 const std = @import("std");
 const itf = @import("../it/format.zig");
@@ -4634,7 +4634,7 @@ test "F3 pattern loop: rows wrap in-pattern, jumps land inside, peek mirrors" {
 
 // ---- I.3d+ THE TRANSPORT LAWS (SBx / Bxx / Cxx / the visited map).
 // Each test replays a probe whose position stream was traced against
-// libopenmpt (tools + traces: docs/HISTORY.md session 31; the corpus
+// libopenmpt (tools + traces: internal_docs/HISTORY.md session 31; the corpus
 // twins live in tests/corpus/patloop/). The latch sequences below ARE
 // the openmpt traces — if one of these fails, read the law comment at
 // processRowEffects' arbitration before "fixing" the player.

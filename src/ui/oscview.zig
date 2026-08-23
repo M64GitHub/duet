@@ -31,7 +31,7 @@ const TextCanvas = @import("canvas.zig").TextCanvas;
 pub const Box = struct { x: usize, y: usize, w: usize, h: usize };
 
 /// The device rate the timebase reasons in. Every DUET render road is
-/// 48 kHz (docs/GOTCHAS.md — never measure a wav assuming 44100).
+/// 48 kHz (internal_docs/GOTCHAS.md — never measure a wav assuming 44100).
 const RATE: u32 = 48000;
 
 /// THE FLOOR: below this a window is residue, not signal (-64 dBFS).

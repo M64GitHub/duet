@@ -36,7 +36,7 @@
 //! format is 1-based for patterns/instruments (orderlist $01 = first
 //! pattern); we store 0-based arrays and map (n-1) at runtime.
 //!
-//! Spec: docs/RESEARCH-SIDWIZARD.md. SID-Wizard is WTF-licensed
+//! Spec: internal_docs/RESEARCH-SIDWIZARD.md. SID-Wizard is WTF-licensed
 //! (Hermit / Mihaly Horvath) — ported with credit.
 
 const std = @import("std");

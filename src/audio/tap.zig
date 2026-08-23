@@ -139,7 +139,7 @@ test "tap zero-fills when the ring is young" {
 // is a SECOND ring, and exactly one source may fill it: the one the
 // panel names.
 //
-// THE SOURCE LAW (docs/SETTLED.md): the probe taps a source WHERE IT
+// THE SOURCE LAW (internal_docs/SETTLED.md): the probe taps a source WHERE IT
 // EXISTS ALONE — post its own strip, pre the room. That is the same
 // point every strip meter is already scanned at, which is why each
 // renderer needs three lines and not a new signal path, and why the

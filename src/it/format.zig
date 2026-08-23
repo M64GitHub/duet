@@ -1,7 +1,7 @@
 //! Impulse Tracker structures — in-memory model + display helpers.
 //!
 //! Format reference: ITTECH.TXT. schismtracker/OpenMPT are used as
-//! behavioral oracles only (docs/RESEARCH-NOTES.md has the landmark map).
+//! behavioral oracles only (internal_docs/RESEARCH-NOTES.md has the landmark map).
 
 const std = @import("std");
 

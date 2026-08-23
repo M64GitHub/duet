@@ -131,7 +131,7 @@ pub const Wid = enum(u8) {
     /// DUST (XIII) — one ARM switch per SYN slot, in slot order. The
     /// rows sit under the chips in SETUP because that is what they
     /// are: rig inventory, the second kind of chip this session can
-    /// own. `docs/DESIGN-DUST.md` §5.1.
+    /// own. `internal_docs/DESIGN-DUST.md` §5.1.
     syn0,
     syn1,
     syn2,

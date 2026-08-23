@@ -8,7 +8,7 @@
 //! is a real `.swi`, an export is a real `.swm`.
 //!
 //! THE PROJECT IS THE CONTAINER, AND NOTHING IT HOLDS IS A LINK
-//! (`docs/SETTLED.md`). The SW instrument bank is *inside* the file:
+//! (`internal_docs/SETTLED.md`). The SW instrument bank is *inside* the file:
 //! `.swi_bank` carries each S## slot's `.swi` BODY as hex, positional,
 //! all 36 slots, holes spelled `.{}`. `.from` beside it is the origin
 //! LABEL — a basename with no directory part, so it cannot be resolved
@@ -163,7 +163,7 @@ const Raw = struct {
     /// it can be REFUSED, and for no other reason. `ignore_unknown_
     /// fields` is on below, so deleting it would not raise anything: a
     /// v10 project would load cleanly, silently, with its entire
-    /// instrument bank dropped — the exact failure `docs/GOTCHAS.md`
+    /// instrument bank dropped — the exact failure `internal_docs/GOTCHAS.md`
     /// records as *"a stale exe LOADS the new file cleanly and plays it
     /// wrong, instead of refusing"*. It is the mirror of the too-new
     /// version gate, pointing backwards.
@@ -1107,7 +1107,7 @@ pub fn load(gpa: std.mem.Allocator, path: []const u8) Error!Project {
     // comptime, so the default 1000-branch quota is spent by the shape
     // of `Raw` itself: XIII.d's eight new patch fields were the ones
     // that crossed it, and the error names std's own parse.zig rather
-    // than anything here (docs/GOTCHAS.md § The .zon). The writer has
+    // than anything here (internal_docs/GOTCHAS.md § The .zon). The writer has
     // carried the same line since M18.
     @setEvalBranchQuota(20000);
     const raw = std.zon.parse.fromSlice(Raw, gpa, src, &diag, .{

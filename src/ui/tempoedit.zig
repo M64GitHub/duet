@@ -13,7 +13,7 @@
 //! own presentation (its `seltemp` selector walks 1..62 over a table
 //! where every program exists in RAM).
 //!
-//! THE FORMAT (docs/RESEARCH-SIDWIZARD.md § the tempo table, credit
+//! THE FORMAT (internal_docs/RESEARCH-SIDWIZARD.md § the tempo table, credit
 //! Hermit): the saved table is programs back to back; a program is a
 //! run of tempo bytes whose LAST byte has bit 7 set — that byte is
 //! both the last row's tempo and the loop-back marker, there is no

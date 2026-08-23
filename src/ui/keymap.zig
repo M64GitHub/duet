@@ -144,7 +144,7 @@ pub const Action = enum {
     /// THE MARK (XII) — IT's own block keys, on the alt letters DUET
     /// had never spent. A block is a STATE, not a mode: it is visible,
     /// it survives the cursor walking away, and ESC is always the way
-    /// out. See docs/DESIGN.md § M37 for the laws.
+    /// out. See internal_docs/DESIGN.md § M37 for the laws.
     mark_begin, // Alt-B: anchor here, the block follows the cursor
     mark_end, // Alt-E: close it at the cursor
     mark_ladder, // Alt-D: beat > bar > rest > channel > side

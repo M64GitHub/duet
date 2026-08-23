@@ -19,7 +19,7 @@ Test names live next to `test`, and `.zon` keys next to `.` fields.
 The rule this exists to serve (s61, m64): **a word the screen never
 teaches is a word the screen may not use.** "SWI POOL" is a row label on
 the project page, so *the pool* is fair; nothing anywhere on screen says
-"room", so every use of it was slang. See `docs/REFERENCE.md` § *The
+"room", so every use of it was slang. See `internal_docs/REFERENCE.md` § *The
 words on screen*.
 """
 import argparse

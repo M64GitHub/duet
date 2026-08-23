@@ -4,7 +4,7 @@
 //! root with no movy and no reSID in sight.
 //!
 //! WHAT IT EDITS. One `dust.Patch` out of the session's 32-patch bank.
-//! `docs/DESIGN-DUST.md` §6 is the authority; the shape is the I##
+//! `internal_docs/DESIGN-DUST.md` §6 is the authority; the shape is the I##
 //! editor's: FACES behind a selector strip that is a STOP ON THE SAME
 //! CURSOR (no key spent) —
 //!

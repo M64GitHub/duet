@@ -1,7 +1,7 @@
 //! SID-Wizard voice runtime — a faithful Zig port of the player's
 //! per-frame instrument machinery (NORMAL player semantics).
 //!
-//! Source of truth: docs/RESEARCH-SIDWIZARD.md + RESEARCH-SIDWIZARD-DEEP.md
+//! Source of truth: internal_docs/RESEARCH-SIDWIZARD.md + RESEARCH-SIDWIZARD-DEEP.md
 //! (6502-exact pseudocode with player.asm line refs). All counters are u8
 //! with wrapping arithmetic and bit7 sign tests, mirroring the 6502; the
 //! deliberate carry-flag quirks (WRPITCH detune carry, PW kb-track borrow

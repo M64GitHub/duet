@@ -7,7 +7,7 @@
 //!
 //! M5: lanes at absolute Hz driven by a callback (the hardcoded test
 //! player). M6 will drive SID instruments from tracker ticks through the
-//! same Lane mechanics (tick-locked binding, per docs/DESIGN.md).
+//! same Lane mechanics (tick-locked binding, per internal_docs/DESIGN.md).
 
 const std = @import("std");
 const c = @cImport(@cInclude("sid_shim.h"));
@@ -528,7 +528,7 @@ pub const SidEngine = struct {
         // A SID probe is the CHIP and not a voice on purpose: reSID's
         // filter runs on the SUM of the selected voices, so a per-voice
         // trace could only ever be the pre-filter oscillator — a
-        // picture of something you are not hearing (docs/SETTLED.md).
+        // picture of something you are not hearing (internal_docs/SETTLED.md).
         const pcode = tapm.probeArmed();
         for (&self.sids, 0..) |*slot, ci| {
             if (slot.*) |*s| {

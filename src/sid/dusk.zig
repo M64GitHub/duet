@@ -5,7 +5,7 @@
 //! table), a SID-nibble amp ADSR run in software, and a pool of NOTE
 //! INSTANCES so a release tail sings under the next note — IT's
 //! virtual-channel idea, rebuilt per slot. The authority is
-//! `docs/DESIGN-DUSK.md`; m64's s93 rulings are its §2.
+//! `internal_docs/DESIGN-DUSK.md`; m64's s93 rulings are its §2.
 //!
 //! PURE ZIG, like `dust.zig`: no cImport, no allocator, no clock —
 //! unit-tested from the sid test root. Unlike DUST this core RENDERS

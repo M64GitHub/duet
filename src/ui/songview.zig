@@ -172,7 +172,7 @@ pub fn firstUnusedPattern(m: *const itf.Module) ?u8 {
 /// changes them drifts a long way from the naive product. Following them
 /// turned `beyond_the_network`'s estimate from 45:07 into **41:32** —
 /// and 41 minutes is what the battery has always said that file is
-/// (docs/BATTERY.md; tools/it-ab.sh skips it for exactly this length).
+/// (internal_docs/BATTERY.md; tools/it-ab.sh skips it for exactly this length).
 /// `Cxx` ends its pattern early, the other common shortener.
 ///
 /// What it deliberately does NOT follow, and why: `Bxx` (the order walk

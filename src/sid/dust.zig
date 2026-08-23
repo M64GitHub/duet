@@ -1,6 +1,6 @@
 //! DUST — the DUET-native SID synth (block XIII). THE PURE CORE.
 //!
-//! `docs/DESIGN-DUST.md` is the authority; this file is §4 made real.
+//! `internal_docs/DESIGN-DUST.md` is the authority; this file is §4 made real.
 //! What DUST is, in one paragraph: a DUET-mode instrument that owns ONE
 //! FULL reSID INSTANCE — three voices, one filter — and drives it from
 //! software at rates no C64 player routine can reach. Every C64 player

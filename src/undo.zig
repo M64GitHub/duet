@@ -3,7 +3,7 @@
 //! atomics: the audio thread never sees this, the UI thread owns it
 //! outright. Tested from src/player_tests.zig with the other reducers.
 //!
-//! THE MODEL (docs/DESIGN.md — DECISION RECORD, the undo model):
+//! THE MODEL (internal_docs/DESIGN.md — DECISION RECORD, the undo model):
 //!
 //! - **THE SCOPE IS THE TARGET, NOT THE PAGE.** One logical stack per
 //!   thing-being-edited — per pattern, per instrument, per sample, the
@@ -835,7 +835,7 @@ pub const Store = struct {
 
     /// Every scope of one kind — what a verb that RENUMBERS a namespace
     /// owes the history when it cannot carry it along (see the contract
-    /// in docs/DESIGN.md).
+    /// in internal_docs/DESIGN.md).
     pub fn clearKind(self: *Store, tag: std.meta.Tag(Scope)) void {
         for (&self.stacks) |*slot| {
             const st = slot.* orelse continue;

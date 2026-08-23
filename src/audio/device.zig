@@ -3,7 +3,7 @@
 //! sm_audio_callback runs on miniaudio's realtime audio thread: lock-free,
 //! allocation-free, no I/O. In M0 it rendered silence or a test tone;
 //! from M2 on, the tracker player core renders here (PCM channels + SID
-//! instances on the sample-accurate event timeline — see docs/DESIGN.md).
+//! instances on the sample-accurate event timeline — see internal_docs/DESIGN.md).
 
 const std = @import("std");
 const c = @cImport(@cInclude("ma_shim.h"));

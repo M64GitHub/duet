@@ -1,4 +1,4 @@
-//! DUET's room DSP — the mixer's audio-side stages (docs/DESIGN.md M17).
+//! DUET's room DSP — the mixer's audio-side stages (internal_docs/DESIGN.md M17).
 //!
 //! THE OWNERSHIP LINE: the song's numbers (chan_vol/chan_pan/mute) never
 //! pass through here — the player applies them as it always has. This

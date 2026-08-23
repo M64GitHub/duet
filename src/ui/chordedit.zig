@@ -13,7 +13,7 @@
 //! departure from the house fine-nudge pair, by m64's own ask — the
 //! vertical Shift pair still nudges ±1/±12, a semitone and an octave).
 //!
-//! THE FORMAT (docs/RESEARCH-SIDWIZARD.md, credit Hermit): the packed
+//! THE FORMAT (internal_docs/RESEARCH-SIDWIZARD.md, credit Hermit): the packed
 //! table is chords back to back, chord n starting after the (n-1)th
 //! terminator; an entry is a SEMITONE offset $00-$5F above the played
 //! note; $7E ends the chord returning to the WF-arp table, $7F loops

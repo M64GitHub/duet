@@ -22,7 +22,7 @@
 //!
 //! THE BYTES ARE THE TRUTH. An instrument is self-referential: the two
 //! table pointers, the three gate-off pointers and every $FE jump target
-//! are INSTRUMENT-BASE-relative offsets (docs/RESEARCH-SIDWIZARD.md —
+//! are INSTRUMENT-BASE-relative offsets (internal_docs/RESEARCH-SIDWIZARD.md —
 //! "the 'relative to table' comments in SWM-spec.src are wrong; player
 //! is ground truth"). Inserting or deleting a row therefore relocates
 //! ALL of them under one rule — every stored pointer at or past the
