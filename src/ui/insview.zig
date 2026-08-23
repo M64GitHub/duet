@@ -804,7 +804,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     // help popup carries the rest)
     const foot = if (st.ins_focus == .editor and st.dustSelIdx() != null)
         (if (st.dust_ed.zone == .strip)
-            "LEFT/RIGHT turn the face  DOWN edits  ESC back"
+            "LEFT/RIGHT turn the tab  DOWN edits  ESC back"
         else if (st.dust_ed.zone == .syn)
             "SHIFT+LEFT/RIGHT pick the slot  DOWN edits  ESC back"
         else if (st.dust_ed.face == .tables)
@@ -813,7 +813,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
             "arrows move  digits type  SH+arrows nudge  SPACE jam  ESC back")
     else if (st.ins_focus == .editor and st.duskSelIdx() != null)
         (if (st.dusk_ed.zone == .strip)
-            "LEFT/RIGHT turn the face  DOWN edits  ESC back"
+            "LEFT/RIGHT turn the tab  DOWN edits  ESC back"
         else if (st.dusk_ed.zone == .syn)
             "SHIFT+LEFT/RIGHT pick the slot  DOWN edits  ESC back"
         else
@@ -4859,7 +4859,7 @@ fn drawDustTables(c: *TextCanvas, st: *const hud.State, p: *const dustm.Patch, w
     // the write budget made visible: push a scan toward 4 kHz and the
     // number climbs BEFORE you hear it.
     const by = c.h - 4;
-    const budget = std.fmt.bufPrint(&buf, "{d} writes/s  {d} steps/s  peak {d}/block  SYN{d}", .{
+    const budget = std.fmt.bufPrint(&buf, "{d} writes/s  {d} steps/s  peak {d}/block  DUST{d}", .{
         st.dust_writes, st.dust_steps, st.dust_peak_writes, @as(usize, st.dust_slot) + 1,
     }) catch "";
     c.putStr(x, by, budget[0..@min(budget.len, w -| x)], theme.text_dim, theme.bg);

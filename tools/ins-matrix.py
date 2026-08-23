@@ -251,7 +251,7 @@ def cases():
             # an SWM-only session has no IT transport to clock a block:
             # the road must refuse with a sentence, never half-open
             add("bounce-refuse", ["f2", "^b"],
-                re.compile(r"BOUNCE: no IT-side transport"))
+                re.compile(r"BOUNCE: no IT clock"))
     return out
 
 

@@ -4319,7 +4319,7 @@ pub fn drawFxPopup(c: *TextCanvas, st: *const State) void {
         .dust_src => " MOD SOURCE (what moves it) ",
         .dust_dst => " MOD DESTINATION (what it moves) ",
         // XIII.e — and the SYN column's own, which DO land in a cell
-        .dust_fx => " THE SYN COLUMN'S EFFECTS ",
+        .dust_fx => " THE DUST COLUMN'S EFFECTS ",
         .dust_sxx => " Sxx - DUST'S TWO ",
         // XIV.d — DUSK's twins, its own enums (two types, no overlap)
         .dusk_src => " MOD SOURCE (what moves it) ",

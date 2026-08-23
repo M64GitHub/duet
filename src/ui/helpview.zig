@@ -414,7 +414,7 @@ fn drawPattern(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, rx: usize, 
     // IX.4/IX.3: the two keys the wide IT side made necessary
     kv(p, lx, y, lw, km, .zone_next);
     y += 1;
-    fixed(p, lx, y, "", "IT / SYN / SID blocks");
+    fixed(p, lx, y, "", "IT / SYNTH / SID blocks");
     y += 1;
     for ([_]kb.Action{ .it_chans_more, .it_chans_less }) |a| {
         kv(p, lx, y, lw, km, a);
@@ -784,7 +784,7 @@ fn drawInstruments(
     var y = top;
     sec(p, lx, y, "THE INSTRUMENT LIST");
     y += 1;
-    fixed(p, lx, y, "UP/DOWN", "pick I## P## S## W## D##");
+    fixed(p, lx, y, "UP/DOWN", "pick a slot: I## .. K##");
     y += 1;
     fixed(p, lx, y, "ZSXDCV..", "jam it - lower octave");
     y += 1;
@@ -805,7 +805,7 @@ fn drawInstruments(
     y += 1;
     fixed(p, lx, y, "DEL", "CLEAR + wipe its notes");
     y += 1;
-    fixed(p, lx, y, "TAB", "next section (I P S W)");
+    fixed(p, lx, y, "TAB", "next list (I P S W D K)");
     y += 1;
     // the same walk on IT's instrument-list key, and the difference is
     // the whole reason both exist: TAB's cycle leaves for the pattern
@@ -1055,7 +1055,7 @@ fn drawProject(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, top: usize)
     y += 1;
     p.str(lx + 9, y, "RESAMPLE band-limits it away for 16% more than", theme.text_dim, theme.bg);
     y += 1;
-    p.str(lx + 9, y, "INTERP. One knob, every chip in the rig.", theme.text_dim, theme.bg);
+    p.str(lx + 9, y, "INTERP. One knob, every chip.", theme.text_dim, theme.bg);
     y += 1;
     p.str(lx + 9, y, "CPU % (top right) is what PLAYBACK costs: the audio", theme.text_dim, theme.bg);
     y += 1;
@@ -1108,7 +1108,7 @@ fn drawVolfx(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, rx: usize, to
     y += 1;
     // XIII.b+ — the SYN strips only exist while a slot is armed, so the
     // page says what they ARE rather than where they went
-    p.str(lx, y, "SYN strips (one per armed DUST", theme.text_dim, theme.bg);
+    p.str(lx, y, "DUST strips (one per armed", theme.text_dim, theme.bg);
     y += 1;
     p.str(lx, y, "slot) carry their own PAN here.", theme.text_dim, theme.bg);
 

@@ -1299,7 +1299,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
     // co-playback) — never both at once. Projects validate this too;
     // this catches CLI mixes.
     if (sid_chan_count > 0 and swm_path != null)
-        return usageError("--sid-channels cannot combine with a .swm (SID notes are either-in-IT or in-SWM)");
+        return usageError("--sid-channels cannot combine with a .swm (SID notes live in the IT pattern or in the .swm, never both)");
 
     var swi_pool = try bootSwiPool(
         allocator,
@@ -1380,8 +1380,8 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             if (swi_pool.insts[k].isBlank()) continue; // a hole keeps its number
             if (sm.addInstrument(swi_pool.insts[k]) == null) {
                 std.debug.print(
-                    "swi import: bank full - a {d}SID SID-Wizard holds {d} instruments and {s} is there\n",
-                    .{ sm.chips(), cap, std.fs.path.basename(swm_path.?) },
+                    "swi import: {s}'s bank is full - a {d}SID SID-Wizard holds {d} instruments\n",
+                    .{ std.fs.path.basename(swm_path.?), sm.chips(), cap },
                 );
                 std.process.exit(1);
             }
@@ -2188,7 +2188,7 @@ fn printRenderLine(
         std.debug.print("rendered {d:.2}s  peak {d:.3}  -> {s}\n", .{ secs, st.peak, path });
     }
     if (st.clips > 0)
-        std.debug.print("  {d} clipped samples — the limiter is the honest fix\n", .{st.clips});
+        std.debug.print("  {d} samples clipped — the mixer's DYN limiter would prevent this\n", .{st.clips});
 }
 
 /// The CLI bounce: the mix, then (--stems) one fresh job per console
@@ -2348,7 +2348,7 @@ const DustTraceSink = struct {
     fn install(self: *DustTraceSink, job: *render.Job) !void {
         const d = job.dust orelse {
             std.debug.print(
-                "dust-trace: the file arms no SYN slot — nothing DUST would write\n",
+                "dust-trace: the file arms no DUST slot — nothing DUST would write\n",
                 .{},
             );
             std.process.exit(1);
@@ -3135,7 +3135,7 @@ fn bounceOpen(
     rig: *swrig.SidRig,
 ) void {
     const m = sess.module orelse {
-        st.setStatus("BOUNCE: no IT-side transport here - an SWM-only session bounces whole with ^E");
+        st.setStatus("BOUNCE: no IT clock here - an SWM-only session exports the whole tune with ^E");
         return;
     };
     st.bounce_marked = false;
@@ -3156,11 +3156,11 @@ fn bounceOpen(
     // that block belongs to the SWM transport, which the IT clock
     // cannot bounce.
     const c_lo = st.colChan(r.chanLo()) orelse {
-        st.setStatus("BOUNCE: that block is the SWM side's - it bounces whole with ^E");
+        st.setStatus("BOUNCE: that block is the SWM side's - the whole tune exports with ^E");
         return;
     };
     const c_hi = st.colChan(r.chanHi()) orelse {
-        st.setStatus("BOUNCE: that block is the SWM side's - it bounces whole with ^E");
+        st.setStatus("BOUNCE: that block is the SWM side's - the whole tune exports with ^E");
         return;
     };
     const pat: u16 = @intCast(@min(st.sel.pat, m.patterns.len - 1));
@@ -3548,7 +3548,7 @@ fn bounceWriteSlot(
         secs,
         @as([]const u8, if (channels == 2) "stereo" else "mono"),
         @as([]const u8, if (bs.loop) ", looped" else ""),
-        @as([]const u8, if (m.flags.instruments) " - +I## wires an instrument" else ""),
+        @as([]const u8, if (m.flags.instruments) " - +I## makes an instrument for it" else ""),
     }) catch "P## <- BOUNCE";
     bs.setMessage(line);
     st.setStatus(line);
@@ -5365,7 +5365,7 @@ fn runDustTest(
         std.debug.print(
             // XV — the chip is the SLOT's now, so the receipt names what
             // this test armed the slot with, not something in the patch
-            "dust-test: SYN1 = D01 \"{s}\" (MOS {s}, {d} voices, detune {d}/{d}/{d} c)\n" ++
+            "dust-test: DUST1 = D01 \"{s}\" (MOS {s}, {d} voices, detune {d}/{d}/{d} c)\n" ++
                 "dust-test: rendered {d:.1}s  peak {d:.3}  -> {s}\n",
             .{
                 p.nameTrim(),         DUST_TEST_MODEL.name(), @as(usize, 3),
@@ -7956,7 +7956,7 @@ fn muteChanStrip(
     applyChanFieldByChan(sess, st, player_inst, chan, .mute, @intFromBool(on));
     var lb: [5]u8 = undefined;
     var msg: [72]u8 = undefined;
-    st.setStatus(std.fmt.bufPrint(&msg, "{s} {s} (the .it's own bit)", .{
+    st.setStatus(std.fmt.bufPrint(&msg, "{s} {s} (saved in the .it)", .{
         st.rig.label(chan, &lb),
         if (on) "MUTED" else "unmuted",
     }) catch "");
@@ -8355,7 +8355,7 @@ fn mixerNav(
                 st.rig.label(cf.chan, &lb),
                 ordedit.fieldLabel(cf.field),
                 cf.val,
-                if (cf.field == .mute) " (the .it's own bit)" else "",
+                if (cf.field == .mute) " (saved in the .it)" else "",
             }) catch "");
         },
         .chan_solo => |ch| glanceChanSolo(sess, st, ch),
@@ -11176,7 +11176,7 @@ fn dustApply(sess: *Session, st: *hud.State, out: *const dustm.Patch, what: dust
         var ebuf: [96]u8 = undefined;
         st.setStatus(std.fmt.bufPrint(
             &ebuf,
-            "D{X:0>2} RIDES ENGINE v{d} - THIS DUET PLAYS v1: PATCH KEPT AS-IS, NOT EDITED",
+            "D{X:0>2} IS ENGINE v{d} - THIS DUET PLAYS v1: PATCH KEPT AS-IS, NOT EDITED",
             .{ di + 1, live.engine },
         ) catch "UNKNOWN ENGINE - PATCH KEPT AS-IS, NOT EDITED");
         return;
@@ -11486,7 +11486,7 @@ fn dustSlotSet(sess: *Session, st: *hud.State, slot: usize) void {
     if (st.secExists(.dust)) st.selectSlot(st.secBase(.dust) + pi);
     st.ins_focus = .editor; // the faces stay under the cursor
     const nm = sess.dust_bank[pi].nameTrim();
-    st.setStatus(std.fmt.bufPrint(&sbuf, "DUST{d} - the faces show D{X:0>2}{s}{s}, the piano plays this slot (SPACE = JAM)", .{
+    st.setStatus(std.fmt.bufPrint(&sbuf, "DUST{d} - the tabs show D{X:0>2}{s}{s}, the piano plays this slot (SPACE = JAM)", .{
         @as(usize, st.dust_slot) + 1,
         pi + 1,
         @as([]const u8, if (nm.len > 0) " " else ""),
@@ -11517,7 +11517,7 @@ fn duskApply(sess: *Session, st: *hud.State, out: *const duskm.Patch, what: dusk
         var ebuf: [96]u8 = undefined;
         st.setStatus(std.fmt.bufPrint(
             &ebuf,
-            "K{X:0>2} RIDES ENGINE v{d} - THIS DUET PLAYS v1: PATCH KEPT AS-IS, NOT EDITED",
+            "K{X:0>2} IS ENGINE v{d} - THIS DUET PLAYS v1: PATCH KEPT AS-IS, NOT EDITED",
             .{ ki + 1, live.engine },
         ) catch "UNKNOWN ENGINE - PATCH KEPT AS-IS, NOT EDITED");
         return false;
@@ -11876,7 +11876,7 @@ fn duskSlotSet(sess: *Session, st: *hud.State, slot: usize) void {
     if (st.secExists(.dusk)) st.selectSlot(st.secBase(.dusk) + pi);
     st.ins_focus = .editor; // the faces stay under the cursor
     const nm = sess.dusk_bank[pi].nameTrim();
-    st.setStatus(std.fmt.bufPrint(&sbuf, "DUSK{d} - the faces show K{X:0>2}{s}{s}, the piano plays this slot (SPACE = JAM)", .{
+    st.setStatus(std.fmt.bufPrint(&sbuf, "DUSK{d} - the tabs show K{X:0>2}{s}{s}, the piano plays this slot (SPACE = JAM)", .{
         @as(usize, st.dusk_slot) + 1,
         pi + 1,
         @as([]const u8, if (nm.len > 0) " " else ""),
@@ -14931,11 +14931,11 @@ fn openFxPicker(sess: *Session, st: *hud.State) bool {
         const cell = itCellAt(sess, st, tgt.cell.row);
         const kind = fxpick.dustKind(field, cell) orelse {
             st.setStatus(if (field == .vol)
-                "a SYN cell's volume IS velocity, 0-64 - it has no commands, only the number"
+                "a DUST cell's volume IS velocity, 0-64 - it has no commands, only the number"
             else if (field == .ins)
-                "a SYN ins is a PATCH ADDRESS (D01-D20) - the patch is where its knobs live"
+                "a DUST ins is a PATCH ADDRESS (D01-D20) - the patch is where its knobs live"
                             else
-                "the SYN note column plays notes - the FX column carries DUST's own vocabulary");
+                "the DUST note column plays notes - the FX column carries DUST's own vocabulary");
             return true;
         };
         fxPickShow(st, kind, fxpick.itCur(kind, cell));
@@ -18597,7 +18597,7 @@ fn zoneJumpGrid(st: *hud.State, dir: i2, km: *const keymap.Keymap) bool {
                 km.labelAll(.grid_cycle),
             }) catch "ALT+L/R crosses IT <-> SW")
         else
-            "ALT+L/R crosses IT <-> SYN <-> SID - nothing is armed (see PROJECT)");
+            "ALT+L/R crosses IT <-> SYNTH <-> SID - nothing is armed (see PROJECT)");
         return true;
     };
     st.zone_home[screens.zoneOf(cur, starts)] = cur;
@@ -19354,7 +19354,7 @@ fn newProject(
     };
     st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
     syncStateContent(st, sess, rig, sid_ok);
-    st.setStatus("NEW SONG: untitled duet, CH01-04 + SD05-07 - ORDERLIST EMPTY");
+    st.setStatus("NEW SONG: untitled duet, CH01-04 + SID CH05-07 - ORDERLIST EMPTY");
 }
 
 /// VIII.4: does the IT half place ANY pattern? A fresh song's orderlist

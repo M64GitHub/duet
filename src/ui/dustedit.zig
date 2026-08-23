@@ -1952,7 +1952,7 @@ pub fn describe(p: *const Patch, ed: *const Editor, buf: []u8) []const u8 {
             ed.face.label(),
         }) catch "the tab strip";
     if (ed.zone == .syn)
-        return "the SYN slot - SHIFT+LEFT/RIGHT picks the armed one";
+        return "the DUST slot - SHIFT+LEFT/RIGHT picks the armed one";
     if (ed.zone == .osc)
         return "OSC: show or hide the scope band - it draws what the keyboard plays (ALT+O does the same)";
     if (ed.face == .mod) return describeMod(p, ed, buf);
@@ -2717,7 +2717,7 @@ test "dustedit: every cursor stop explains itself" {
     ed.zone = .strip;
     try t.expect(describe(&p, &ed, &buf).len > 10);
     ed.zone = .syn;
-    try t.expect(std.mem.indexOf(u8, describe(&p, &ed, &buf), "SYN slot") != null);
+    try t.expect(std.mem.indexOf(u8, describe(&p, &ed, &buf), "DUST slot") != null);
 }
 
 test "dustedit: the MOD face is one stacked page - 4 LFOs, 2 envs, 8 routes" {

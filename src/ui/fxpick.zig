@@ -319,7 +319,7 @@ pub const DUST_FX = [_]Entry{
 /// than two. IT's other nine are PCM voice behaviour a synth slot has
 /// no equivalent for — offering them would be a list of refusals.
 pub const DUST_SXX = [_]Entry{
-    .{ .code = 0xF0, .label = "SFx", .family = true, .name = "SELECT MACRO", .desc = "x = which of the sixteen Zxx sends into (SF0 = M01)" },
+    .{ .code = 0xF0, .label = "SFx", .family = true, .name = "SELECT MACRO", .desc = "x picks the macro Zxx sends into - SF0 = M01, sixteen slots" },
     .{ .code = 0xD0, .label = "SDx", .family = true, .name = "NOTE DELAY", .desc = "x = ticks the WHOLE cell waits; the restart follows it" },
 };
 
@@ -342,7 +342,7 @@ pub const DUSK_FX = [_]Entry{
 /// ... and its `S` family: the same two sub-commands (a DUSK slot has
 /// no hard restart, so `SDx` is the plain wait).
 pub const DUSK_SXX = [_]Entry{
-    .{ .code = 0xF0, .label = "SFx", .family = true, .name = "SELECT MACRO", .desc = "x = which of the sixteen Zxx sends into (SF0 = M01)" },
+    .{ .code = 0xF0, .label = "SFx", .family = true, .name = "SELECT MACRO", .desc = "x picks the macro Zxx sends into - SF0 = M01, sixteen slots" },
     .{ .code = 0xD0, .label = "SDx", .family = true, .name = "NOTE DELAY", .desc = "x = ticks the WHOLE cell waits before it lands" },
 };
 
