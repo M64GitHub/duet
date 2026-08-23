@@ -760,8 +760,8 @@ pub fn describe(a: Action) []const u8 {
         .undo_list => "undo history popup",
         // the cursor's COLUMN: an IT channel, a SID voice or an SW
         // track (s118) — the receipt says where the mute is kept
-        .chan_mute => "MUTE the cursor's column",
-        .chan_solo => "SOLO the cursor's column",
+        .chan_mute => "MUTE this column",
+        .chan_solo => "SOLO this column",
         .chan_mute_1 => "MUTE channel 1",
         .chan_mute_2 => "MUTE channel 2",
         .chan_mute_3 => "MUTE channel 3",

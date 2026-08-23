@@ -201,6 +201,40 @@ pub fn draw(c: *TextCanvas, st: *const hud.State, km: *const kb.Keymap) void {
     }
 }
 
+/// Every page, as plain text, unclipped — the `--dump-help` road.
+/// The popup's own drawers run at their own width (`BODY_W`) into a
+/// canvas tall enough that nothing scrolls, and the text layer is
+/// dumped page by page under a `## NAME` line: what `docs/keys.md`
+/// is generated from, so the key reference is the popup's own words
+/// rendered off the keymap it is asked about.
+pub fn dumpPages(allocator: std.mem.Allocator, st: *const hud.State, km: *const kb.Keymap) ![]u8 {
+    var out: std.ArrayList(u8) = .{};
+    errdefer out.deinit(allocator);
+    const H: usize = 64;
+    var c = try TextCanvas.init(allocator, BODY_W, H);
+    defer c.deinit();
+    for (0..N_PAGES) |i| {
+        const page: u8 = @intCast(i);
+        c.clear();
+        var pane = Pane{ .c = &c, .top = 0, .bot = H, .dy = 0 };
+        drawBody(&pane, st, km, page, BODY_W, 0);
+        std.debug.assert(!pane.overrun and pane.reach <= H);
+        const text = try c.dumpAlloc(allocator);
+        defer allocator.free(text);
+        try out.writer(allocator).print("## {s}\n", .{NAMES[i]});
+        var rows = std.mem.splitScalar(u8, text, '\n');
+        var n: usize = 0;
+        while (rows.next()) |row| : (n += 1) {
+            if (n >= pane.reach) break;
+            const trimmed = std.mem.trimRight(u8, row, " ");
+            try out.appendSlice(allocator, trimmed);
+            try out.append(allocator, '\n');
+        }
+        try out.append(allocator, '\n');
+    }
+    return out.toOwnedSlice(allocator);
+}
+
 /// The page bodies, numbered from row 0 — the Pane owns where row 0
 /// lands on the canvas and whether it lands at all.
 fn drawBody(
@@ -905,7 +939,7 @@ fn drawInstruments(
     y += 1;
     fixed(p, rx, y, "UP+strip", "VOICE TABLES MOD MACRO");
     y += 1;
-    fixed(p, rx, y, "arrows", "4 tables, one face");
+    fixed(p, rx, y, "arrows", "4 tables, one tab");
     y += 1;
     fixed(p, rx, y, "UP", "row 00 up: the CLOCK");
     y += 1;
@@ -938,7 +972,7 @@ fn drawInstruments(
     y += 1;
     fixed(p, rx, y, "[ ]", "its octave");
     y += 1;
-    kv(p, rx, y, 30, km, .osc_toggle);
+    kv(p, rx, y, 32, km, .osc_toggle); // 31 wide with its default key
     y += 1;
     p.str(rx, y + 1, "... or the [OSC] button in", theme.text_dim, theme.bg);
     p.str(rx, y + 2, "the slot's own button row;", theme.text_dim, theme.bg);
@@ -983,7 +1017,7 @@ fn drawProject(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, top: usize)
     y += 1;
     fixed(p, lx, y, "+CO-PLAY", "add the other half; once paired it DROPS it again");
     y += 1;
-    fixed(p, lx, y, "EXPORT", "WAV renders audio (^E) - SID writes the SD columns");
+    fixed(p, lx, y, "EXPORT", "WAV renders audio (^E) - SID writes the SID columns");
     y += 1;
     p.str(lx + 9, y, "out as a real SID-Wizard module", theme.text_dim, theme.bg);
     y += 2;

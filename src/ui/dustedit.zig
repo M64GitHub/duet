@@ -1948,9 +1948,9 @@ pub fn describe(p: *const Patch, ed: *const Editor, buf: []u8) []const u8 {
     // the strip's hint carries BOTH keys within the 80-column floor's
     // 53-character budget — DOWN is the footer's word, not repeated here
     if (ed.zone == .strip)
-        return std.fmt.bufPrint(buf, "{s} - LEFT/RIGHT face, SHIFT+LEFT/RIGHT SYN slot", .{
+        return std.fmt.bufPrint(buf, "{s} - LEFT/RIGHT tab, SHIFT+LEFT/RIGHT DUST slot", .{
             ed.face.label(),
-        }) catch "the face selector";
+        }) catch "the tab strip";
     if (ed.zone == .syn)
         return "the SYN slot - SHIFT+LEFT/RIGHT picks the armed one";
     if (ed.zone == .osc)
@@ -1999,7 +1999,7 @@ fn describeMacro(p: *const Patch, ed: *const Editor, buf: []u8) []const u8 {
 /// had a value formatted into it, and that cell is the cockpit's now.
 fn describeField(p: *const Patch, f: Field) []const u8 {
     return switch (f) {
-        .name => "the patch's name - what the rack and the ins column call it",
+        .name => "the patch's name - what the D## list and the ins column call it",
         .control_hz => "the CONTROL clock, Hz: how often modulation is resolved (250-4000)",
         .volume => "$D418's low nibble, 0-F - the CHIP's volume, and it CLICKS when it moves (that is the digi trick)",
         .amp => "THIS PATCH's own level, 0-64, before the mixer - smooth, ramped, and where VELOCITY lands",

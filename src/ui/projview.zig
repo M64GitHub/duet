@@ -1357,7 +1357,7 @@ fn fieldHint(st: *const hud.State, buf: []u8) ?[]const u8 {
             "SHIFT+Left/Right nudges 5, SHIFT+Up/Down jumps a stop - a .swm stores no pan, DUET does"
         else
             "SHIFT+Left/Right nudges 5, SHIFT+Up/Down jumps a stop - this chip's place in the stereo field",
-        .export_swm => "the SD columns become a REAL SID-Wizard module - the number of SID chips picks the format",
+        .export_swm => "the SID columns become a real SID-Wizard module - the number of SID chips picks the format",
         // THE HONEST LINE (IX.3): the count is a DISPLAY cap — the player
         // has never read it — so a parked column with notes in it still
         // sounds while nothing on screen draws it. Say so, permanently,

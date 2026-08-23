@@ -82,7 +82,7 @@ pub const Family = enum(u8) {
     pub fn label(self: Family) []const u8 {
         return switch (self) {
             .it => "[IT]",
-            .sd => "[SD]",
+            .sd => "[SID]",
             .syn => "[DUST]",
             .dusk => "[DUSK]",
             .mix => "[ALL]",

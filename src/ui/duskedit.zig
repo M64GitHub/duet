@@ -52,15 +52,6 @@ pub const Face = enum {
             .macro => "MACRO",
         };
     }
-
-    /// Which letter builds it — what a read-only card says instead of
-    /// pretending to be an editor (the XIII.b rule). Every face is
-    /// real since XIV.f; the hook stays for whatever grows next.
-    pub fn pending(self: Face) ?[]const u8 {
-        return switch (self) {
-            .voice, .tables, .mod, .macro => null,
-        };
-    }
 };
 
 pub const N_FACES: usize = @typeInfo(Face).@"enum".fields.len;
@@ -1868,11 +1859,7 @@ fn shiftDown(comptime T: type, arr: *[dusk.TABLE_LEN]T, at: u8, len: u8) void {
 /// relative to, and a mode must say what it costs).
 pub fn describe(p: *const Patch, ed: *const Editor, buf: []u8) []const u8 {
     if (ed.zone == .strip) {
-        return if (ed.face.pending()) |letter|
-            std.fmt.bufPrint(buf, "{s} arrives with {s} - the other faces are whole today", .{
-                ed.face.label(), letter,
-            }) catch "a later letter's face"
-        else switch (ed.face) {
+        return switch (ed.face) {
             .voice => "VOICE - the patch: what it reads, how it opens and ends, how loud, how filtered",
             .tables => "TABLES - MORPH, PITCH and FILTER scanned per NOTE: every note reads them from the top",
             .mod => "MOD - 4 LFOs (slot-wide) + 4 envelopes (per note) + 8 routes; the panel below says which layer did what",
@@ -1892,7 +1879,7 @@ pub fn describe(p: *const Patch, ed: *const Editor, buf: []u8) []const u8 {
         return describeStep(p, ed, buf);
     }
     return switch (slotOf(ed.cur).f) {
-        .name => "NAME - type to rename the patch; the rack lists it",
+        .name => "NAME - type to rename the patch; the K## list shows it",
         .sample => if (p.sample == 0)
             "SAMPLE $00 = the BUILT-IN morph table (saw>pulse>sine) - type an S## to play the bank"
         else

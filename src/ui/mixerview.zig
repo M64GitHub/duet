@@ -555,7 +555,7 @@ fn footer(
             },
             .fader => "mixer fader dB  +/- 0.5  SH+UP/DN 3.0  ENTER bypass  0 = 0dB  (nudge ARMS)",
             .mute => "ENTER/m toggle MUTE",
-            .solo => "ENTER/s toggle SOLO (a glance - never saved)",
+            .solo => "ENTER/s toggle SOLO (never saved)",
             .eq => "3-band EQ (the mixer's)  ENTER/b bypass  0 flat  nudge ARMS",
             .eq_lo => "LOW shelf 120 Hz  +/-1 dB  SH+UP/DN 3  0 flat  ENTER byp",
             .eq_mid => "MID peak 1.2 kHz  +/-1 dB  SH+UP/DN 3  0 flat  ENTER byp",

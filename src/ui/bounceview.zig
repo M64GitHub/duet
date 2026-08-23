@@ -155,7 +155,7 @@ fn drawPreview(c: *canvas_mod.TextCanvas, st: *const hud.State, o: Origin) void 
         // SLOT — its own row, wide enough for the occupant's name
         label(c, o.x + PAD, o.y + 11, "SLOT");
         const slot_txt: []const u8 = if (bs.slot == 0)
-            "FULL - BKSP on the rack clears one"
+            "FULL - BKSP on the P## list clears one"
         else if (bs.slotOccupied(bs.slot))
             std.fmt.bufPrint(&buf, "P{X:0>2} {s}", .{ bs.slot, bs.slotName() }) catch "P??"
         else

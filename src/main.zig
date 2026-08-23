@@ -234,6 +234,7 @@ const Mode = union(enum) {
     run,
     shot: struct { frames: u32, path: [:0]const u8 },
     dump_screen,
+    dump_help, // every help-popup page as text (docs/keys.md's source)
     audio_test,
     bench,
     dump,
@@ -824,6 +825,8 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             mode = .dump;
         } else if (std.mem.eql(u8, a, "--dump-screen")) {
             mode = .dump_screen;
+        } else if (std.mem.eql(u8, a, "--dump-help")) {
+            mode = .dump_help;
         } else if (std.mem.eql(u8, a, "--audio-test")) {
             mode = .audio_test;
         } else if (std.mem.eql(u8, a, "--bench")) {
@@ -866,7 +869,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             mode = .{ .swm_trace = args[i + 1] };
             i += 1;
         } else if (std.mem.eql(u8, a, "--resave")) {
-            if (i + 1 >= args.len) return usageError("--resave <out.it|out.swm>");
+            if (i + 1 >= args.len) return usageError("--resave <out.it|out.swm|out.swi|out.zon>");
             mode = .{ .resave = args[i + 1] };
             i += 1;
         } else if (std.mem.eql(u8, a, "--export-swm")) {
@@ -944,6 +947,8 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 .macro
             else
                 return usageError("--dust-face <voice|tables|mod|macro>");
+            start_page = .instruments; // the flag names a face OF a D##
+            page_set = true;
             i += 1;
         } else if (std.mem.eql(u8, a, "--dusk-face")) {
             // XIV: the K## editor's boot twin
@@ -959,6 +964,8 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 .macro
             else
                 return usageError("--dusk-face <voice|tables|mod|macro>");
+            start_page = .instruments; // ... and of a K##
+            page_set = true;
             i += 1;
         } else if (std.mem.eql(u8, a, "--ins-page")) {
             if (i + 1 >= args.len) return usageError("--ins-page <gen|map|vol|pan|pit>");
@@ -1041,7 +1048,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             grid = .swm; // alias for --view swm
             view_set = true;
         } else if (std.mem.eql(u8, a, "--page")) {
-            if (i + 1 >= args.len) return usageError("--page <pattern|ins|swi|smp|pcm|chords|tempo|seed|import|proj|song|swmsong|mixer|mixfx|viz|help|savereport|fxreport>");
+            if (i + 1 >= args.len) return usageError("--page <p> — `duet --help` lists every page and popup name");
             const pg = args[i + 1];
             page_set = true;
             start_page = if (std.mem.eql(u8, pg, "ins"))
@@ -1416,6 +1423,16 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
 
     switch (mode) {
         .shot => |s| try runShot(allocator, s.frames, s.path, start_page, start_viz, start_bars, start_logo, start_col_view, start_ins_page, if (start_export) export_state else null, if (start_bounce) bounce_state else null, start_pcm, start_osc),
+        .dump_help => {
+            // the built-in layout unless --keys named one: the pages
+            // are generated into docs/keys.md, and a user's own
+            // ~/.config/duet/keys.zon must not leak into them
+            const dkm = if (keys_path_arg != null) km else keymap.default();
+            var st = hud.State{};
+            const text = try helpview.dumpPages(allocator, &st, &dkm);
+            defer allocator.free(text);
+            try std.fs.File.stdout().writeAll(text);
+        },
         .audio_test => try runAudioTest(),
         .bench => try runBench(allocator),
         .dump => {
@@ -1614,7 +1631,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 }
             }
             const m = module orelse
-                return usageError("--export-swm exports SD columns from an IT song (a loaded .swm resaves via --resave)");
+                return usageError("--export-swm exports the SID columns of an IT song (a loaded .swm resaves via --resave)");
             if (sid_chan_count == 0)
                 return usageError("--export-swm needs SID chips (--sid-channels N,N,N or a project with them)");
             // The RIG picks the format: one chip writes .swm, two .sws,
@@ -4104,95 +4121,134 @@ fn printHelp(allocator: std.mem.Allocator) !void {
     try w.writeAll(
         \\
         \\usage: duet [files...] [options]
+        \\       duet-gui [files...] [options]     the same app in a window
         \\
         \\files, by extension, in any order:
-        \\  song.it              Impulse Tracker module (IT is the only format)
-        \\  tune.swm             SID-Wizard module — alone or co-playing with an .it
-        \\  inst.swi             SID-Wizard instrument (repeatable: COPIED into the
-        \\                       duet's S## pool - beside an .swm they IMPORT into
-        \\                       its bank; either way nothing stays linked to the file)
-        \\  project.zon          the project: its own song file plus every SID
+        \\  song.it              Impulse Tracker module (IT is the only sample format)
+        \\  tune.swm             SID-Wizard module — alone, or co-playing beside an .it
+        \\                       (.sws/.swt/.swq, the 2/3/4-chip variants, load alike)
+        \\  inst.swi             SID-Wizard instrument (repeatable): COPIED into the S##
+        \\                       pool — beside an .swm, IMPORTED into its bank; either
+        \\                       way nothing stays linked to the file
+        \\  project.zon          a DUET project: its own song file plus every SID
         \\                       instrument, chord table and synth patch, inside
         \\
-        \\  bare `duet` (no files) plays the DUET splash into an empty song.
+        \\  bare `duet` (no files) opens an empty song behind the DUET splash.
         \\
         \\interactive:
         \\  --play               start playback on launch (a tracker loads stopped)
-        \\  --page <p>           start screen: pattern|ins|swi|smp|pcm|chords|tempo|seed|import|
-        \\                       proj|song|swmsong|mixer|mixfx|viz|help|logo|
-        \\                       savereport|fxreport
-        \\                       (mixfx = the SENDS face; mixfx2 = the FX units
-        \\                       and their return strips; fxreport = XII.7's
-        \\                       TRANSLATE REPORT over the grid)
-        \\  --view <g>           co-play pattern grid: it|unity|poly|swm ('v' cycles)
-        \\  --chan-view <c>      channel width: full|ins|note (^W cycles) - the
-        \\                       narrow faces drop the vol/fx pieces and fit more song
+        \\  --page <p>           start screen. Pages: pattern|ins|swi|smp|chords|seed|
+        \\                       import|osc|proj|song|swmsong|tempo|mixer|mixfx|mixfx2|
+        \\                       viz|help|logo (swi/smp = the instrument/sample editor
+        \\                       focused; seed = the +I## picker; import = the
+        \\                       instrument lists, --import-src opens the picker over
+        \\                       them; osc = the scope band; tempo = the SWM SONG page
+        \\                       with the TEMPO pane focused; mixfx = the SENDS page,
+        \\                       mixfx2 = the FX units and their return strips).
+        \\                       Popups over a page, mostly for --dump-screen:
+        \\                       open|ptnlen|undo|export|bounce|pcm|newsw|savereport|
+        \\                       fxreport|fx (fx = THE FX PICKER; --fx-list picks which)
+        \\  --view <g>           co-play pattern grid: it|unity|poly|swm (^V cycles;
+        \\                       --swm-view = --view swm)
+        \\  --chan-view <c>      channel width: full|ins|note (^W cycles) — the narrow
+        \\                       views drop the volume/effect fields and fit more
+        \\                       channels on the screen
+        \\  --split / --no-split boot with the SID columns pinned / unpinned to the
+        \\                       right edge of the grid (pinned is the default; ^T
+        \\                       toggles)
         \\  --ins-page <p>       boot inside the I## editor's sub-page:
         \\                       gen|map|vol|pan|pit (implies --page ins)
-        \\  --dust-face <f>      boot inside a DUST patch's face (XIII):
-        \\                       voice|tables|mod|macro (needs an armed slot)
+        \\  --dust-face <f>      boot inside a D## (DUST) patch's page:
+        \\                       voice|tables|mod|macro (implies --page ins; needs an
+        \\                       armed DUST slot)
+        \\  --dusk-face <f>      boot inside a K## (DUSK) patch's page:
+        \\                       voice|tables|mod|macro (implies --page ins; needs an
+        \\                       armed DUSK slot)
         \\  --fx-list <l>        boot with THE FX PICKER up (implies --page fx):
-        \\                       letters|s|vol (IT) - sw|swnote|swins|swvib (SW)
-        \\                       duet (DUET's own four sends, a-d)
-        \\                       dust|dusts (the SYN column's own vocabulary)
-        \\                       dusk|dusks (the DUSK column's - XIV.f)
-        \\                       modsrc|moddst (DUST's mod matrix, over the D##)
-        \\                       dusksrc|duskdst (DUSK's, over the K##)
+        \\                       letters|s|vol (a channel) · sw|swnote|swins|swvib
+        \\                       (a SID column or track) · duet (the four sends, a-d) ·
+        \\                       dust|dusts (a DUST column) · dusk|dusks (a DUSK
+        \\                       column) · modsrc|moddst (DUST's mod matrix, over the
+        \\                       D## editor) · dusksrc|duskdst (DUSK's, over the K##)
         \\  --import-src <m>     boot with THE IMPORT's picker up over that
-        \\                       .swm/.sws/.swt/.swq's bank - or an .it's
-        \\                       samples (implies --page ins)
-        \\  --no-split           boot with the SID block UNpinned - it is pinned by
-        \\                       default since the IT side got wide (F4 toggles)
+        \\                       .swm/.sws/.swt/.swq's bank — or an .it's samples,
+        \\                       or a .zon's patches (implies --page ins)
         \\  --viz <m>            visualizer mode, implies --page viz:
         \\                       vu|spectrum|duo|scope|copper|plasma
         \\  --bars <s>           VU/SPECTRUM bar style: normal|scanlines|gap
-        \\  --keys <file.zon>    keymap overlay (default: the Impulse layout; also
-        \\                       auto-loads ~/.config/duet/keys.zon; ^K reloads)
+        \\  --keys <file.zon>    key layout (default: the Impulse Tracker layout;
+        \\                       ~/.config/duet/keys.zon loads on its own; ^K reloads)
         \\  --sid-channels <a[,b[,c]]>
-        \\                       hybrid mode: bind 1-based pattern channels to SID
-        \\                       voices; the ins column there picks a .swi (1-based)
+        \\                       bind pattern channels (1-based) to SID voices; the
+        \\                       instrument column there picks a loaded .swi by its
+        \\                       number (1-based)
         \\  --swi-dir <path>     load every .swi in a directory (name-sorted)
-        \\  --sid-model <m>      force the chip: 6581|8580 (default: content-driven)
+        \\  --sid-model <m>      force the chip: 6581|8580 (default: what the file says)
         \\  --sid-quality <q>    reSID sampling: fast|interpolate|resample
-        \\                         (default interpolate; the .zon may name one)
+        \\                       (default interpolate; a .zon may name one)
         \\  --subtune <n>        SWM subtune to play, 0-based
         \\
         \\headless:
         \\  --render <out.wav>   offline render of .it / .swm / .zon (no audio device)
         \\  --seconds <n|mm:ss>  length cap for --render and traces (default 600)
         \\  --fade <n>           cos^2 fade over the render's last n seconds
-        \\  --bare               the honesty switch: no room, no saved SID mutes
-        \\  --stems              also bounce every console strip -> <out>-stems/
-        \\  --bounce-block <P:R0-R1[:C0-C1]>  scope --render to a block (M39):
-        \\                       pattern+rows HEX (the grid's addresses), channels
-        \\                       DECIMAL 1-based (the console's), all when omitted.
-        \\                       Unselected channels are silent by the mute law.
-        \\  --tail <secs>        with --bounce-block: === sweep at the strip's edge,
-        \\                       then this much release/room ring-out (0 = exact cut)
-        \\  --swm-trace <out>    dump the SWM SID-register stream
-        \\  --dust-trace <out>   DUST's register stream, source-attributed
-        \\  --dusk-trace <out>   DUSK's note-engine event stream, source-attributed
-        \\                       (alone or beside --render; same job either way)
-        \\  --resave <out.it>    load the .it, write it back (save-path round-trip)
-        \\  --resave <out.swm>   same for a .swm (byte-identical for SW saves)
-        \\  --resave <out.swi>   same for a .swi instrument (324/324 identical)
-        \\  --export-swm <out.swm>  the duet's SD columns as a real SID-Wizard
-        \\                       module (SW ins/FX bytes travel verbatim)
-        \\  --save-project <out.zon>  write the session as <out>.zon + <out>.it
-        \\                       (bare/wav/swi args = one-command project creation)
-        \\  --shot <n> <o.png>   render pixel/glow frame n to PNG
-        \\  --dump-screen        print the full UI text layer
+        \\  --bare               render the engines alone: no mixer, no saved SID mutes
+        \\  --stems              also write every mixer strip -> <out>-stems/
+        \\  --bounce-block <P:R0-R1[:C0-C1]>
+        \\                       render one block only: pattern and rows in HEX (the
+        \\                       grid's numbers), channels DECIMAL, 1-based (the
+        \\                       mixer's), all channels when omitted. Channels left
+        \\                       out are silent, as if muted.
+        \\  --tail <secs>        with --bounce-block: a note-off (===) on every
+        \\                       column at the block's end, then this much release
+        \\                       and effect ring-out (0 = exact cut)
+        \\  --swm-trace <out>    dump the SID-Wizard player's SID-register stream
+        \\  --dust-trace <out>   DUST's register stream, every write attributed to
+        \\                       its source
+        \\  --dusk-trace <out>   DUSK's note-engine event stream, attributed the
+        \\                       same way (alone, or beside --render)
+        \\  --resave <out.it>    load the .it, write it back through the saver
+        \\  --resave <out.swm>   same for a .swm (byte-identical for files SID-Wizard
+        \\                       saved)
+        \\  --resave <out.swi>   same for a .swi instrument
+        \\  --resave <out.zon>   same for a project (an old file comes out upgraded)
+        \\  --export-swm <out.swm>
+        \\                       the SID columns as a real SID-Wizard module
+        \\                       (instrument and effect bytes travel verbatim; the
+        \\                       number of chips picks .swm/.sws/.swt/.swq)
+        \\  --save-project <out.zon>
+        \\                       write the session as <out>.zon + <out>.it (bare, or
+        \\                       with .wav/.swi args = one-command project creation)
+        \\  --shot <n> <o.png>   render pixel/glow frame n to PNG (the visualizer
+        \\                       and the scope draw a synthesized signal here)
+        \\  --dump-screen        print the full UI text layer, then quit
+        \\  --dump-help          print every page of the in-app key help as text
+        \\                       (the built-in layout, or the --keys file)
         \\  --bounce-state <s>   with --page bounce: running|preview|failed
+        \\  --export-state <s>   with --page export: setup|running|done
         \\  --pcm-state <s>      with --page pcm: fresh|edited
-    \\  --osc-state <s>      with --page osc: keys|chan|sid|dust|dusk
+        \\  --osc-state <s>      with --page osc: keys|chan|sid|dust|dusk (the source)
         \\  --dump               print .it header / samples / instruments
         \\  --dump-pat <n>       print pattern n as text
         \\  --swi-dump           print parsed .swi headers + tables
-        \\  --sid-test [o.wav]   SID engine check (1x/2x/4x lanes)
+        \\  --sid-test [o.wav]   SID engine check (1x/2x/4x clock lanes)
         \\  --dust-test [o.wav]  DUST: the default patch through a real slot
-        \\  --swi-test [o.wav]   SW instruments through the runtime
+        \\  --dusk-test [o.wav]  DUSK: the built-in patch through the built-in table
+        \\  --swi-test [o.wav]   SID-Wizard instruments through the player
         \\  --audio-test         audio device + callback stats
+        \\  --bench              times each mix stage offline, in multiples of
+        \\                       real time, on one core
         \\  -h, --help           this help
+        \\
+        \\duet-gui only (the window, headless):
+        \\  --gui-shot <n> <out.bmp>
+        \\                       run the real session in a hidden window, save
+        \\                       frame n as a BMP — text colors included — and quit
+        \\  --gui-keys "<tokens>"
+        \\                       keys to feed first, through the real SDL translate
+        \\                       (tools/ptydrive.py's names: down cdown tab f5 ...;
+        \\                       zin/zout/zdef are the font-zoom chords)
+        \\  --gui-log            print every translated key
         \\
     );
 }
@@ -7783,7 +7839,7 @@ fn glanceStripMute(sess: *Session, st: *hud.State, i: u8) void {
     sess.strip_mute[i] = !sess.strip_mute[i];
     publishMixMasks(sess);
     var msg: [72]u8 = undefined;
-    st.setStatus(std.fmt.bufPrint(&msg, "{s} {s} (a glance - never saved)", .{
+    st.setStatus(std.fmt.bufPrint(&msg, "{s} {s} (never saved)", .{
         stripName5(i),
         if (sess.strip_mute[i]) "MUTED" else "unmuted",
     }) catch "");
@@ -7834,7 +7890,7 @@ fn consoleMuteSolo(
                     if (solo) glanceStripSolo(sess, st, i) else glanceStripMute(sess, st, i);
                 },
                 .it_sum => if (solo) glanceStripSolo(sess, st, 0) else glanceStripMute(sess, st, 0),
-                .master, .dyn => st.setStatus("the output end has no mute - it is the room itself"),
+                .master, .dyn => st.setStatus("the output end has no mute - it is the mix itself"),
             }
         },
         .mixer_fx => {
@@ -8689,7 +8745,7 @@ fn toggleVoiceMute(sess: *Session, st: *hud.State, trk: usize) void {
     st.setStatus(std.fmt.bufPrint(&msg, "{s} {s} ({s})", .{
         swColLabel(sm, trk, &lb),
         if (was) "unmuted" else "MUTED",
-        if (saved) "saved in the project" else "a glance - never saved",
+        if (saved) "saved in the project" else "never saved",
     }) catch "");
 }
 
@@ -14871,7 +14927,7 @@ fn openFxPicker(sess: *Session, st: *hud.State) bool {
         const cell = itCellAt(sess, st, tgt.cell.row);
         const kind = fxpick.duskKind(field, cell) orelse {
             st.setStatus(switch (field) {
-                .vol => "a DUSK cell's volume IS velocity, 0-64 - the VEL binding on the MACRO face ranges it",
+                .vol => "a DUSK cell's volume IS velocity, 0-64 - the VEL binding on the MACRO tab ranges it",
                 .ins => "a DUSK ins is a PATCH ADDRESS (K01-K20) - the patch is where its knobs live",
                 else => "the DUSK note column plays notes - one cell is a whole CHORD when the patch's VOICES say so",
             });
@@ -17872,7 +17928,7 @@ fn printExportNotes(stats: *const swexport.Stats, tempo: u8, r: ?sidrig.Rig) voi
         .{stats.dropped_tempo_fx},
     );
     if (stats.dropped_duet_fx > 0) std.debug.print(
-        "  note: {d} DUET send FX dropped (a/b/c/d drive DUET's own room — a SID has no reverb to send to)\n",
+        "  note: {d} DUET send FX dropped (a/b/c/d drive DUET's own send FX — a SID has no reverb to send to)\n",
         .{stats.dropped_duet_fx},
     );
     if (stats.wrapped_notes > 0) std.debug.print(
@@ -18336,7 +18392,7 @@ fn setItCols(
         },
         error.ItChannelsOverCap => {
             st.setStatus(std.fmt.bufPrint(&buf, "IT CHANNELS 1-{d} while a chip is " ++
-                "live - the SD block's home is CH53-CH64", .{new.itCap()}) catch "refused");
+                "live - the SID columns' home is CH53-CH64", .{new.itCap()}) catch "refused");
             return;
         },
         // free-form voices in the way: move them home and try again
@@ -19683,7 +19739,7 @@ fn cycleChipModel(
     const next = sidrig.ringStep(was, dir);
     new.setModel(ci, next) catch {
         st.setStatus(std.fmt.bufPrint(&sbuf, "SID {d}: needs " ++
-            "IT CHANNELS <= {d} (the SD block lives at 53-64)", .{
+            "IT CHANNELS <= {d} (the SID columns live at 53-64)", .{
             ci + 1, sidrig.IT_CAP,
         }) catch "refused");
         return;
@@ -19887,9 +19943,9 @@ fn cycleDuskSlot(
         const wired = if (sess.dusk) |d| d.on[slot] else false;
         if (!wired) {
             st.setStatus(std.fmt.bufPrint(&sbuf, "DUSK{d}: the slot is armed but " ++
-                "no rack could be built for it - the column will be silent", .{
+                "its voices could not be built - the column will be silent", .{
                 slot + 1,
-            }) catch "DUSK: no rack");
+            }) catch "DUSK: voices not built");
             return;
         }
         st.setStatus(std.fmt.bufPrint(&sbuf, "DUSK{d} ON - a morphing wavetable " ++
