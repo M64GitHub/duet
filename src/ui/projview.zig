@@ -205,41 +205,44 @@ pub fn widIsPan(id: u8) bool {
 /// walking RIGHT onto it lost the cursor entirely, and stepping DOWN from
 /// a live chip's PAN landed on a field with no pixels. The rule lives
 /// here, next to the drawing that makes it true.
-pub fn hiddenMask(st: *const hud.State) u32 {
-    var m: u32 = 0;
+pub fn hiddenMask(st: *const hud.State) u64 {
+    // the form has 42 widgets; a 32-bit mask left DUST3/4 and every
+    // DUSK switch reachable in a co-play where they are not drawn (s122)
+    comptime std.debug.assert(FORM_WIDGETS.len <= 64);
+    var m: u64 = 0;
     const owned = fileOwnedChips(st);
     // over the LIVE table, so the bits line up with whichever form is
     // installed (the buttons-only SWM one owns no chip rows and gets 0)
     for (st.proj_form.widgets, 0..) |w, i| {
         // a file-owned chip has no columns, so it can never be "away"
         if (w.id == @intFromEnum(Wid.home_rig) and (owned != null or !rigIsAway(&st.rig)))
-            m |= @as(u32, 1) << @intCast(i);
+            m |= @as(u64, 1) << @intCast(i);
         // the sketch's parenthesized pair: each appears only when its
         // session shape exists (m64's three-row ruling)
         if (w.id == @intFromEnum(Wid.save_swm_as) and st.swm == null)
-            m |= @as(u32, 1) << @intCast(i);
+            m |= @as(u64, 1) << @intCast(i);
         if (w.id == @intFromEnum(Wid.export_swm) and
             !(st.module != null and st.sidChanCount() > 0))
-            m |= @as(u32, 1) << @intCast(i);
+            m |= @as(u64, 1) << @intCast(i);
         // XIII: DUST is STRICT DUET — the rows are not drawn in the
         // `[SWM]`/`[CO]` shapes, nor at a height the ladder could not
         // afford them at, so they must not be focusable there either
         if (widSyn(w.id) != null and synRows(st) == 0)
-            m |= @as(u32, 1) << @intCast(i);
+            m |= @as(u64, 1) << @intCast(i);
         // XIV: DUSK is strict duet too, and its row rides the same
         // ladder — not drawn means not focusable.
         if (widDusk(w.id) != null and duskRows(st) == 0)
-            m |= @as(u32, 1) << @intCast(i);
+            m |= @as(u64, 1) << @intCast(i);
         const ci = widChip(w.id) orelse continue;
         // X.3: the file's count is the rail — a row past it is not a
         // parked chip you could switch on, it is a chip this tune does
         // not have, and the cursor must not be able to stand on it
         if (owned) |n| {
-            if (ci >= n) m |= @as(u32, 1) << @intCast(i);
+            if (ci >= n) m |= @as(u64, 1) << @intCast(i);
             continue;
         }
         if (widIsPan(w.id) and st.rig.chips[ci].model == null)
-            m |= @as(u32, 1) << @intCast(i);
+            m |= @as(u64, 1) << @intCast(i);
     }
     return m;
 }
@@ -1836,6 +1839,26 @@ test "the sampling switch is never hidden - the rig can always be re-sampled" {
     st.rig.chips[0].chans = .{ 4, 5, 6 }; // free-form: away from home
     try tst.expect(rigIsAway(&st.rig));
     try tst.expect((hiddenMask(&st) >> @intCast(qi)) & 1 == 0);
+}
+
+test "s122: the mask reaches the WHOLE form - the synth switches past index 31 hide too" {
+    // hud.State{} has no module, so the SYN and DUSK rows are not drawn
+    // (synWant/duskWant = 0) and every one of their switches must be
+    // hidden. The mask was a u32 and this form has 42 widgets: DUST3/4
+    // and all eight DUSK switches sat past bit 31 and could never hide,
+    // so a co-play's cursor walked onto switches it could not see.
+    var st = hud.State{};
+    st.proj_form = .{ .widgets = &FORM_WIDGETS };
+    const m = hiddenMask(&st);
+    var seen: usize = 0;
+    for (FORM_WIDGETS, 0..) |w, i| {
+        if (widSyn(w.id) != null or widDusk(w.id) != null) {
+            try tst.expect((m >> @intCast(i)) & 1 == 1);
+            seen += 1;
+        }
+    }
+    try tst.expectEqual(@as(usize, sidrig.MAX_DUST + sidrig.MAX_DUSK), seen);
+    try tst.expect(FORM_WIDGETS.len > 32); // the case that bit
 }
 
 // s108 — DUSK'S SWITCHES ARE A GRID, not a strip. m64's ask: the eight

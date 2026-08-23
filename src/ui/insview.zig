@@ -808,7 +808,9 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         else if (st.dust_ed.zone == .syn)
             "SHIFT+LEFT/RIGHT pick the slot  DOWN edits  ESC back"
         else if (st.dust_ed.face == .tables)
-            "arrows  digits type  SH+arrows nudge  ENTER +step  BKSP -step  f follow"
+            // 'f' is a hex DIGIT on a step cell (s96), so follow is a
+            // header-cell key — the footer used to promise it everywhere
+            "arrows  SH+arrows nudge  ENTER +step  BKSP -step  header: f follow"
         else
             "arrows move  digits type  SH+arrows nudge  SPACE jam  ESC back")
     else if (st.ins_focus == .editor and st.duskSelIdx() != null)
@@ -944,8 +946,15 @@ fn drawDetail(c: *TextCanvas, st: *const hud.State) void {
         c.putStr(DETAIL_X, 12, "LEFT/RIGHT pick, ENTER fires", theme.text_dim, theme.bg);
         // where the verbs that are NOT here went (VIII.3b): onto the
         // slot, which is the only place they are unambiguous
-        c.putStr(DETAIL_X, 13, "(CLEAR, LOAD and SAVE live INSIDE a slot - walk RIGHT into one;", theme.text_dim, theme.bg);
-        c.putStr(DETAIL_X, 14, " ^D copies and BKSP clears the slot the cursor is ON)", theme.text_dim, theme.bg);
+        if (sec == .dust or sec == .dusk) {
+            // a patch list has neither verb (its slots are never empty)
+            // — the s122 doc pass read the promise below on a K## list
+            c.putStr(DETAIL_X, 13, "(a D##/K## is shaped on its faces - walk RIGHT into one;", theme.text_dim, theme.bg);
+            c.putStr(DETAIL_X, 14, " [IMPORT] brings patches out of a saved .zon)", theme.text_dim, theme.bg);
+        } else {
+            c.putStr(DETAIL_X, 13, "(CLEAR, LOAD and SAVE live INSIDE a slot - walk RIGHT into one;", theme.text_dim, theme.bg);
+            c.putStr(DETAIL_X, 14, " ^D copies and BKSP clears the slot the cursor is ON)", theme.text_dim, theme.bg);
+        }
         // the ceiling, on the card you are standing on when you add
         // one (HISTORY s20 — it used to bite only at export): the
         // BANK's when an SWM is present, the export pool's in the
@@ -2735,7 +2744,8 @@ fn drawDuskVoice(c: *TextCanvas, st: *const hud.State, p: *const duskm.Patch, w:
         if (p.sample == 0) {
             c.putStr(x + 7, y1, "BUILT-IN", fg, bg);
         } else {
-            const s = std.fmt.bufPrint(&buf, "S{X:0>2}     ", .{p.sample}) catch "S??";
+            // the P## list's own letter (s122: it read S##, the SID pool's)
+            const s = std.fmt.bufPrint(&buf, "P{X:0>2}     ", .{p.sample}) catch "P??";
             c.putStr(x + 7, y1, s, fg, bg);
         }
     }

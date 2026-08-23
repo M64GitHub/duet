@@ -1881,11 +1881,11 @@ pub fn describe(p: *const Patch, ed: *const Editor, buf: []u8) []const u8 {
     return switch (slotOf(ed.cur).f) {
         .name => "NAME - type to rename the patch; the K## list shows it",
         .sample => if (p.sample == 0)
-            "SAMPLE $00 = the BUILT-IN morph table (saw>pulse>sine) - type an S## to play the bank"
+            "SAMPLE $00 = the BUILT-IN morph table (saw>pulse>sine) - type a P## to play that sample"
         else
-            std.fmt.bufPrint(buf, "SAMPLE S{X:0>2} - the frames come from this sample slot; $00 = the built-in table", .{p.sample}) catch "SAMPLE",
+            std.fmt.bufPrint(buf, "SAMPLE P{X:0>2} - the frames come from this sample slot; $00 = the built-in table", .{p.sample}) catch "SAMPLE",
         .frame_len => std.fmt.bufPrint(buf, "FRAME LEN {d} samples per cycle - frames = sample len / this; 2048 is the Polyend standard", .{p.frame_len}) catch "FRAME LEN",
-        .morph => std.fmt.bufPrint(buf, "MORPH {d}%% across the frames - a blend of the two nearest, never a jump", .{value(p, .morph)}) catch "MORPH",
+        .morph => std.fmt.bufPrint(buf, "MORPH {d}% across the frames - a blend of the two nearest, never a jump", .{value(p, .morph)}) catch "MORPH",
         .atk => "ATTACK nibble - the 6581's own times: 0 = 2 ms .. F = 8 s",
         .dec => "DECAY nibble - falls to SUSTAIN on the chip's curve: 0 = 6 ms .. F = 24 s",
         .sus => "SUSTAIN nibble - the level the note holds: F = full",
@@ -2079,8 +2079,8 @@ fn describeStep(p: *const Patch, ed: *const Editor, buf: []u8) []const u8 {
             if (ed.col == 0) return "- hold  = set the morph  + add every step (a sweep)";
             return switch (s.mode) {
                 .hold => "a HOLD: the morph stays where the table left it (the knob seeded it at note-on)",
-                .absolute => std.fmt.bufPrint(buf, "set the morph to {d}%% of the frame axis", .{s.value}) catch "a position",
-                .delta => std.fmt.bufPrint(buf, "add {d}%% to the morph every step - the sweep IT cannot make", .{s.value}) catch "a sweep",
+                .absolute => std.fmt.bufPrint(buf, "set the morph to {d}% of the frame axis", .{s.value}) catch "a position",
+                .delta => std.fmt.bufPrint(buf, "add {d}% to the morph every step - the sweep IT cannot make", .{s.value}) catch "a sweep",
             };
         },
         .pitch => {

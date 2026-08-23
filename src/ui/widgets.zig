@@ -107,7 +107,11 @@ pub const Form = struct {
     /// under it is an invisible cursor — you press RIGHT, the highlight
     /// vanishes, and the next ENTER acts on a widget you cannot see. The
     /// caller owns the rule (setHidden); the reducer only skips.
-    hidden: u32 = 0,
+    /// 64 bits: the cockpit's duet form has 42 widgets, and while this
+    /// was a u32 every switch past index 31 — DUST3/4 and all eight
+    /// DUSK — could never be hidden, so a co-play's cursor walked onto
+    /// undrawn synth switches and pressed their refusal (s122).
+    hidden: u64 = 0,
     editing: bool = false,
     text_buf: [TEXT_MAX]u8 = @splat(' '),
     text_len: usize = 0,
@@ -125,7 +129,7 @@ pub const Form = struct {
     }
 
     pub fn isHidden(self: *const Form, i: usize) bool {
-        return i < 32 and (self.hidden >> @intCast(i)) & 1 != 0;
+        return i < 64 and (self.hidden >> @intCast(i)) & 1 != 0;
     }
 
     /// Publish which widgets are off screen. If the focus is standing on
@@ -134,7 +138,7 @@ pub const Form = struct {
     /// only then anywhere — so a chip switched off from another row
     /// leaves the cursor on that chip's own MODEL switch rather than
     /// somewhere else entirely.
-    pub fn setHidden(self: *Form, mask: u32) void {
+    pub fn setHidden(self: *Form, mask: u64) void {
         self.hidden = mask;
         if (self.widgets.len == 0 or !self.isHidden(self.focus)) return;
         const cur = self.focused();

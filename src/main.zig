@@ -4718,6 +4718,10 @@ fn synthVizDemo(vs: *vizview.VizState, frame_i: u32) void {
     }
 }
 
+/// The dump's stand-in banks when the project carries none (s122).
+var dump_dust_bank: [dustm.PATCHES]dustm.Patch = @splat(dustm.defaultPatch());
+var dump_dusk_bank: [duskm.PATCHES]duskm.Patch = @splat(duskm.defaultPatch());
+
 fn runDumpScreen(
     allocator: std.mem.Allocator,
     module: ?*itf.Module,
@@ -4926,11 +4930,15 @@ fn runDumpScreen(
     if (iti_page) |sub| selectFirstInstrument(&st, sub); // --ins-page: I##'s
     // XIII.b — the dump's own DUST mirror (the live road syncs it once a
     // frame; this path never runs a frame)
+    // ... and a project that carries no bank (a v3 file, or one saved
+    // with every slot at its default) shows the DEFAULT patches, the
+    // way the live road's Session does — until s122 the dump drew
+    // `D01` with no name where the live list read `D01 THREE SAWS`
     if (proj) |dp| {
-        if (dp.dust_bank.len >= dustm.PATCHES) st.dust_bank = dp.dust_bank[0..dustm.PATCHES];
+        st.dust_bank = if (dp.dust_bank.len >= dustm.PATCHES) dp.dust_bank[0..dustm.PATCHES] else dump_dust_bank[0..];
         // XIV — and DUSK's (the headless-dump gotcha: set in all three
         // state builders or the dump quietly shows a default)
-        if (dp.dusk_bank.len >= duskm.PATCHES) st.dusk_bank = dp.dusk_bank[0..duskm.PATCHES];
+        st.dusk_bank = if (dp.dusk_bank.len >= duskm.PATCHES) dp.dusk_bank[0..duskm.PATCHES] else dump_dusk_bank[0..];
     }
     if (dust_face) |face| selectFirstDust(&st, face); // --dust-face: D##'s
     if (dusk_face) |face| selectFirstDusk(&st, face); // --dusk-face: K##'s (XIV)
@@ -7956,7 +7964,9 @@ fn muteChanStrip(
     applyChanFieldByChan(sess, st, player_inst, chan, .mute, @intFromBool(on));
     var lb: [5]u8 = undefined;
     var msg: [72]u8 = undefined;
-    st.setStatus(std.fmt.bufPrint(&msg, "{s} {s} (saved in the .it)", .{
+    // the same receipt the pattern page prints (s122: three spellings of
+    // one fact — "saved in the .it" / "saved in the song" — made one)
+    st.setStatus(std.fmt.bufPrint(&msg, "{s} {s} (saved in the song)", .{
         st.rig.label(chan, &lb),
         if (on) "MUTED" else "unmuted",
     }) catch "");
@@ -8351,12 +8361,19 @@ fn mixerNav(
         .moved => {},
         .chan_field => |cf| {
             applyChanFieldByChan(sess, st, player_inst, cf.chan, cf.field, cf.val);
-            st.setStatus(std.fmt.bufPrint(&msg, "{s} {s} {d}{s}", .{
-                st.rig.label(cf.chan, &lb),
-                ordedit.fieldLabel(cf.field),
-                cf.val,
-                if (cf.field == .mute) " (saved in the .it)" else "",
-            }) catch "");
+            // a mute says MUTED/unmuted like the pattern page, not
+            // "MUTE 1" (s122: the mixer's third spelling of one receipt)
+            st.setStatus((if (cf.field == .mute)
+                std.fmt.bufPrint(&msg, "{s} {s} (saved in the song)", .{
+                    st.rig.label(cf.chan, &lb),
+                    @as([]const u8, if (cf.val != 0) "MUTED" else "unmuted"),
+                })
+            else
+                std.fmt.bufPrint(&msg, "{s} {s} {d}", .{
+                    st.rig.label(cf.chan, &lb),
+                    ordedit.fieldLabel(cf.field),
+                    cf.val,
+                })) catch "");
         },
         .chan_solo => |ch| glanceChanSolo(sess, st, ch),
         .sum_fader => |f| applyRoomFader(sess, st, 0, &sess.room.it_sum.fader, f),
@@ -9643,6 +9660,11 @@ fn insNav(
             itiDuplicate(allocator, sess, st, engine, rig, sid_ok, audio_ok)
         else if (st.smpSelIdx() != null)
             smpDuplicate(allocator, sess, st, engine, rig, sid_ok, audio_ok)
+        else if (st.dustSelIdx() != null or st.duskSelIdx() != null)
+            // the patch lists have no copy verb (s122: the refusal used
+            // to say "select a SID instrument first" on a K##) — say
+            // what the road is instead of naming the wrong list
+            st.setStatus("COPY: a D##/K## has no copy yet - shape the next slot on its faces, or [IMPORT] one from a saved .zon")
         else
             swiAddInstrument(allocator, sess, st, engine, rig, sid_ok, audio_ok, .{ .clone = st.ins_sel });
         return true;
@@ -12511,6 +12533,14 @@ fn rackClearVerb(
     audio_ok: *bool,
     with_notes: bool,
 ) void {
+    if (st.dustSelIdx() != null or st.duskSelIdx() != null) {
+        // a patch slot is never empty (it holds the default patch), so
+        // there is nothing to clear — and until s122 this returned
+        // WITHOUT A WORD (the patch lists sit outside insCount(), so
+        // the guard below ate them first)
+        st.setStatus("CLEAR: a D##/K## slot is never empty - it holds a patch; shape it on its faces, or [IMPORT] one from a saved .zon");
+        return;
+    }
     if (st.ins_sel >= st.insCount()) return; // the button row owns no slot
     if (st.itiSelIdx()) |i| {
         rackDeleteVerb(allocator, sess, st, engine, rig, sid_ok, audio_ok, .instrument, i, with_notes);
@@ -22502,15 +22532,23 @@ fn runSession(
                                     else
                                         "SPLIT: no SID chip to pin - the PROJECT page's SIDS table arms one");
                                 } else {
+                                    // the tail names THIS state's layout:
+                                    // pinned right with the channels
+                                    // scrolling under, or back in the
+                                    // grid's own flow (the s122 doc pass
+                                    // read the ON tail on an OFF receipt)
                                     var sb: [72]u8 = undefined;
                                     st.setStatus(std.fmt.bufPrint(
                                         &sb,
-                                        "SPLIT {s} - {d} SID column{s} pinned right, " ++
-                                            "IT columns scroll under",
+                                        "SPLIT {s} - {d} SID column{s} {s}",
                                         .{
                                             @as([]const u8, if (st.split) "ON" else "OFF"),
                                             st.rig.sdChanCount(),
                                             @as([]const u8, if (st.rig.sdChanCount() == 1) "" else "s"),
+                                            @as([]const u8, if (st.split)
+                                                "pinned right, IT columns scroll under"
+                                            else
+                                                "scroll with the grid, at its end"),
                                         },
                                     ) catch "SPLIT");
                                 }

@@ -301,8 +301,10 @@ fn drawDone(c: *canvas_mod.TextCanvas, st: *const hud.State, o: Origin) void {
         }) catch "";
         c.putStr(o.x + PAD, o.y + 6, l2, if (rc.clips > 0) theme.mute_red else theme.text, theme.bg);
 
+        // 42 chars: the file count is right-aligned on the same row of
+        // a 52-column box (s122: the old 50-char line ran into it)
         const room_line: []const u8 = if (rc.stems and ex.with_room)
-            "as you hear it - stems skip the master compressor"
+            "as you hear it - stems skip the master DYN"
         else if (rc.stems)
             "raw song - raw stems"
         else if (ex.with_room)

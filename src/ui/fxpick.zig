@@ -620,6 +620,25 @@ pub fn preselect(st: *State, cur: u8) void {
             return;
         }
     }
+    // A SEND is spelled behind the DUET FX door — the two IT-shaped fx
+    // codes past Z, or the SW dialect's $18/$19 — so a cell holding one
+    // lands ON the door: ENTER then walks into the sub-list (which
+    // preselects the unit from the cell) instead of committing entry 0
+    // over it. Until s122 a `b64` reopened on `A SET SPEED`, and ENTER
+    // ENTER wrote `AE4`.
+    const is_send = switch (st.kind) {
+        .it_fx, .dust_fx, .dusk_fx => itf.duetSendIndex(cur, 0) != null,
+        .fx => cur == 0x18 or cur == 0x19,
+        else => false,
+    };
+    if (is_send) {
+        for (es, 0..) |e, i| {
+            if (e.marker) if (e.drill) |d| if (d == .duet) {
+                st.sel = i;
+                return;
+            };
+        }
+    }
     st.sel = 0;
 }
 
@@ -787,6 +806,21 @@ test "M33: the DUET FX door stands in both dialects and addresses no byte" {
     // ... and on anything else, on the first
     preselect(&st, itCur(.duet, .{ .fx = 7, .fxparam = 40 }));
     try t.expectEqual(@as(usize, 0), st.sel);
+
+    // s122: the LETTERS list itself, reopened on a placed send, lands
+    // ON the door so ENTER walks in — it used to fall to A, and ENTER
+    // ENTER wrote `AE4` over a `b64`. Both dialects' lists.
+    st = .{ .kind = .it_fx };
+    preselect(&st, fxm.IT_SEND_FX[1]);
+    try t.expect(IT_FX[st.sel].marker);
+    st = .{ .kind = .fx };
+    preselect(&st, 0x19);
+    try t.expect(FX_LIST[st.sel].marker);
+    // ... while a plain letter still lands on its own row
+    st = .{ .kind = .it_fx };
+    preselect(&st, 2); // B
+    try t.expectEqual(@as(usize, 1), st.sel);
+    try t.expectEqual(@as(u8, 'B'), IT_FX[st.sel].label[0]);
 }
 
 test "the IT letters are the WHOLE alphabet, in the file's own order" {
