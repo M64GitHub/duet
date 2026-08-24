@@ -70,6 +70,28 @@ def wav(p):
     return open(p, "rb").read()
 
 
+def find_schism():
+    import glob
+    cands = (glob.glob("/opt/homebrew/Caskroom/schism-tracker/*/Schism Tracker.app"
+                       "/Contents/MacOS/schismtracker")
+             + glob.glob("/Applications/Schism Tracker.app/Contents/MacOS/schismtracker"))
+    env = os.environ.get("SCHISM")
+    if env:
+        cands.insert(0, env)
+    for c in cands:
+        if os.path.exists(c):
+            return c
+    return None
+
+
+def schism_render(exe, td, name):
+    out = os.path.join(td, "schism-" + name + ".wav")
+    subprocess.run([exe, "--headless", "--diskwrite=" + out,
+                    os.path.join(td, name + ".it")],
+                   check=True, capture_output=True, timeout=120)
+    return wav(out)
+
+
 def strip_past_z(src, dst):
     b = bytearray(open(src, "rb").read())
     n_ord, n_ins, n_smp, n_pat = struct.unpack_from("<HHHH", b, 0x20)
@@ -142,6 +164,21 @@ def main():
                   % (byte, kind, have, want, mark))
             if have != want:
                 fails.append("$%02X/%s" % (byte, kind))
+        # 3. SCHISM (s126): both send bytes must be ERASED at load —
+        # byte-identical renders with a sounding note, every range.
+        exe = find_schism()
+        if exe:
+            sref = schism_render(exe, td, "ref")
+            for byte in (0x1B, 0x1E):
+                for ri in range(len(RANGES)):
+                    nm = "p-%02X-sound-%d" % (byte, ri)
+                    if schism_render(exe, td, nm) != sref:
+                        print("  schism: $%02X range %d AUDIBLE" % (byte, ri))
+                        fails.append("schism $%02X/%d" % (byte, ri))
+            if not any(x.startswith("schism") for x in fails):
+                print("  schism: $1B/$1E inert (erased at load) — ok")
+        else:
+            print("  schism: not found — skipped (set SCHISM=/path/to/binary)")
     if fails:
         print("FXCOMPAT: FAIL —", ", ".join(fails))
         print("openmpt moved (or a writer did): re-measure, update EXPECTED")

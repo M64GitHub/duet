@@ -1,0 +1,168 @@
+#!/bin/sh
+# lib-ab — THE TRANSITION ORACLE (block XXI.0, s126).
+#
+# THE SOUND IS NOT A CONTRACT WE BREAK: every letter of block XXI ends
+# with this script ALL IDENTICAL. It builds the pre-transition tree
+# once (tag `pre-libduet`, cached in ~/.cache/duet-lib-ab — a git
+# worktree beside a movy symlink so the ../movy path dep resolves),
+# builds HEAD, then drives BOTH binaries through the same roads and
+# `cmp`s every artifact:
+#
+#   1. every corpus song under tests/corpus/ (.it/.swm/.sws/.swt/
+#      .swq/.zon), rendered at --seconds ${LIB_AB_SECONDS:-20}. A file
+#      both binaries refuse IDENTICALLY counts skipped-consistent;
+#      DIFFERING exit codes fail like differing bytes.
+#   2. the four self-tests (--sid-test --dust-test --dusk-test
+#      --swi-test) and the three trace streams (--swm-trace
+#      --dust-trace --dusk-trace)
+#   3. a --bounce-block, a --stems (the stems DIRECTORY compared,
+#      loudly — a missing dir is a failure, never a silent skip),
+#      a --fade
+#   4. the text layer: --dump, --dump-pat and --dump-screen for every
+#      page on three session shapes (.it / .zon / .swm)
+#   5. the pixel layer: one duet-gui --gui-shot
+#
+# Green = "FAILURES 0" + "ALL IDENTICAL", exit 0. Any BYTE-DIFF /
+# TEXT-DIFF / EXIT-DIFF line is a transition regression: stop, look.
+# First run builds the tag (~minutes); later runs reuse the cache.
+# POSIX sh on purpose — the battery spells `sh tools/lib-ab.sh`.
+set -u
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+CACHE=${LIB_AB_CACHE:-$HOME/.cache/duet-lib-ab}
+TAG=pre-libduet
+CAP=${LIB_AB_SECONDS:-20}
+cd "$ROOT" || exit 2
+command -v xcrun >/dev/null 2>&1 || { echo "lib-ab: xcrun shim not on PATH (~/m64/bin/zig-sdk-shim)"; exit 2; }
+TAG_SHA=$(git rev-parse --short "$TAG") || exit 2
+
+mkdir -p "$CACHE"
+ln -sfn "$ROOT/../movy" "$CACHE/movy"
+[ -d "$CACHE/tree" ] || git worktree add "$CACHE/tree" "$TAG" >/dev/null 2>&1
+STAMP="$CACHE/built-$TAG_SHA"
+if [ ! -f "$STAMP" ]; then
+    echo "lib-ab: building the tag ($TAG = $TAG_SHA) ..."
+    (cd "$CACHE/tree" && zig build) || { echo "lib-ab: tag build FAILED"; exit 2; }
+    touch "$STAMP"
+fi
+echo "lib-ab: building HEAD ..."
+zig build || { echo "lib-ab: HEAD build FAILED"; exit 2; }
+
+TAGBIN="$CACHE/tree/zig-out/bin"
+HEADBIN="$ROOT/zig-out/bin"
+OUT="$CACHE/out"
+rm -rf "$OUT"
+mkdir -p "$OUT/tag" "$OUT/head"
+n=0; fail=0; skipped=0
+: > "$OUT/skiplist"
+
+# run_sub BINDIR EXE OUTFILE ARGS...  — every @OUT@ in ARGS becomes OUTFILE
+run_sub() {
+    rs_bin=$1; rs_exe=$2; rs_out=$3; shift 3
+    rs_i=0; rs_n=$#
+    while [ "$rs_i" -lt "$rs_n" ]; do
+        rs_x=$1; shift
+        case $rs_x in
+        *@OUT@*) rs_x="${rs_x%%@OUT@*}$rs_out${rs_x#*@OUT@}" ;;
+        esac
+        set -- "$@" "$rs_x"
+        rs_i=$((rs_i + 1))
+    done
+    "$rs_bin/$rs_exe" "$@" >/dev/null 2>&1
+}
+
+# ab LABEL RELOUT EXE ARGS...   (file artifacts; @OUT@ = the side's file)
+ab() {
+    ab_label=$1; ab_rel=$2; ab_exe=$3; shift 3
+    t="$OUT/tag/$ab_rel"; h="$OUT/head/$ab_rel"
+    mkdir -p "$(dirname "$t")" "$(dirname "$h")"
+    run_sub "$TAGBIN" "$ab_exe" "$t" "$@"; et=$?
+    run_sub "$HEADBIN" "$ab_exe" "$h" "$@"; eh=$?
+    n=$((n + 1))
+    if [ "$et" -ne "$eh" ]; then echo "EXIT-DIFF  $ab_label  (tag=$et head=$eh)"; fail=$((fail + 1)); return; fi
+    if [ "$et" -ne 0 ]; then skipped=$((skipped + 1)); printf '%s(%s) ' "$ab_label" "$et" >> "$OUT/skiplist"; return; fi
+    if [ -e "$t" ] || [ -e "$h" ]; then
+        cmp -s "$t" "$h" || { echo "BYTE-DIFF  $ab_label"; fail=$((fail + 1)); }
+    fi
+}
+
+# abtxt LABEL RELOUT EXE ARGS...  (stdout+stderr captured; cmp when exit 0)
+abtxt() {
+    ax_label=$1; ax_rel=$2; ax_exe=$3; shift 3
+    t="$OUT/tag/$ax_rel"; h="$OUT/head/$ax_rel"
+    mkdir -p "$(dirname "$t")" "$(dirname "$h")"
+    "$TAGBIN/$ax_exe" "$@" > "$t" 2>&1; et=$?
+    "$HEADBIN/$ax_exe" "$@" > "$h" 2>&1; eh=$?
+    n=$((n + 1))
+    if [ "$et" -ne "$eh" ]; then echo "EXIT-DIFF  $ax_label  (tag=$et head=$eh)"; fail=$((fail + 1)); return; fi
+    if [ "$et" -ne 0 ]; then skipped=$((skipped + 1)); printf '%s(%s) ' "$ax_label" "$et" >> "$OUT/skiplist"; return; fi
+    cmp -s "$t" "$h" || { echo "TEXT-DIFF  $ax_label"; fail=$((fail + 1)); }
+}
+
+echo "lib-ab: HEAD vs $TAG ($TAG_SHA), corpus renders at --seconds $CAP"
+
+# ---- 1. every corpus song ----
+find tests/corpus -type f \( -name '*.it' -o -name '*.swm' -o -name '*.sws' \
+    -o -name '*.swt' -o -name '*.swq' -o -name '*.zon' \) | sort > "$OUT/list"
+while IFS= read -r f; do
+    ab "render:$f" "r/$(printf '%s' "$f" | tr '/' '_').wav" duet --render @OUT@ --seconds "$CAP" "$f"
+done < "$OUT/list"
+
+# ---- 2. self-tests + traces ----
+ab sid-test  s/sid.wav  duet --sid-test  @OUT@
+ab dust-test s/dust.wav duet --dust-test @OUT@
+ab dusk-test s/dusk.wav duet --dusk-test @OUT@
+SWI=$(find tests/corpus -name '*.swi' | sort | head -1)
+[ -n "$SWI" ] && ab swi-test s/swi.wav duet --swi-test @OUT@ "$SWI"
+SWM=$(find tests/corpus -name 'congabeat.swm' | head -1)
+[ -n "$SWM" ] && ab swm-trace t/swm.trace duet --swm-trace @OUT@ --seconds 30 "$SWM"
+DUSTZ=$(ls tests/corpus/dust/*.zon 2>/dev/null | sort | head -1)
+[ -n "$DUSTZ" ] && ab dust-trace t/dust.trace duet --dust-trace @OUT@ "$DUSTZ"
+DUSKZ=$(ls tests/corpus/dusk/*.zon 2>/dev/null | sort | head -1)
+[ -n "$DUSKZ" ] && ab dusk-trace t/dusk.trace duet --dusk-trace @OUT@ "$DUSKZ"
+
+# ---- 3. bounce / stems / fade ----
+BV=$(find tests/corpus -name 'bounce-voices.zon' | head -1)
+[ -n "$BV" ] && ab bounce-block b/bounce.wav duet --render @OUT@ --bounce-block 0:0-F "$BV"
+DS=$(find tests/corpus -name 'dust-strips.zon' | head -1)
+if [ -n "$DS" ]; then
+    ab stems b/stems.wav duet --render @OUT@ --stems --seconds 4 "$DS"
+    n=$((n + 1))
+    tdirs=$(find "$OUT/tag/b" -type d -name '*-stems*' | sort)
+    hdirs=$(find "$OUT/head/b" -type d -name '*-stems*' | sort | sed "s|$OUT/head|$OUT/tag|")
+    if [ -z "$tdirs" ]; then
+        echo "STEMS-DIR  missing — the --stems road produced no directory"; fail=$((fail + 1))
+    elif [ "$tdirs" != "$hdirs" ]; then
+        echo "STEMS-DIR  the two sides made different directories"; fail=$((fail + 1))
+    else
+        for d in $tdirs; do
+            diff -rq "$d" "$(printf '%s' "$d" | sed "s|$OUT/tag|$OUT/head|")" >/dev/null 2>&1 \
+                || { echo "BYTE-DIFF  stems-dir $d"; fail=$((fail + 1)); }
+        done
+    fi
+fi
+DK=$(find tests/corpus -name 'dk-tune.it' | head -1)
+[ -n "$DK" ] && ab fade b/fade.wav duet --render @OUT@ --fade 2 "$DK"
+
+# ---- 4. the text layer ----
+PAGES="pattern ins swi smp chords seed proj song swmsong mixer mixfx mixfx2 viz help open ptnlen undo fxreport osc pcm bounce tempo newsw export savereport fx"
+HZ=$(find tests/corpus -name 'hybrid-demo.zon' | head -1)
+for f in "$DK" "$HZ" "$SWM"; do
+    [ -n "$f" ] || continue
+    base=$(basename "$f")
+    abtxt "dump:$base" "d/$base.dump" duet --dump "$f"
+    abtxt "dumppat:$base" "d/$base.pat" duet --dump-pat 0 "$f"
+    for p in $PAGES; do
+        abtxt "page:$p:$base" "d/$base.$p.txt" duet --dump-screen --page "$p" "$f"
+    done
+done
+
+# ---- 5. the pixel layer ----
+[ -n "$DK" ] && ab gui-shot g/shot.bmp duet-gui --gui-shot 60 @OUT@ --gui-keys "down cdown tab" "$DK"
+
+echo "lib-ab: rows $n  skipped-consistent $skipped  FAILURES $fail"
+[ -s "$OUT/skiplist" ] && { printf 'lib-ab: skipped: '; cat "$OUT/skiplist"; echo; }
+if [ "$fail" -gt 0 ]; then
+    echo "lib-ab: NOT IDENTICAL — the transition moved the binary"
+    exit 1
+fi
+echo "lib-ab: ALL IDENTICAL"
