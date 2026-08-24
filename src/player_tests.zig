@@ -36,7 +36,8 @@ test {
     _ = @import("audio/wav.zig"); // the sample-import reader + the stream writer
 }
 test {
-    _ = @import("render.zig"); // THE BOUNCE (M18) — the stepping render job
+    _ = @import("graph.zig"); // THE GRAPH IS ONE (XXI.a) — the Engine, the one assembly
+    _ = @import("render.zig"); // THE BOUNCE (M18) — the stepping render job over it
 }
 test {
     _ = @import("ui/screens.zig"); // THE SCREEN LIST — rungs + the pair
@@ -1288,8 +1289,10 @@ test "s119: the SID probe feeds the scope on every strip path, the SENDING one i
     eng.write(0, 0x06, 0xF0); // AD / SR
     eng.write(0, 0x04, 0x41); // pulse + gate
 
-    _ = tapm.armProbe(.sid_chip, 0);
-    defer tapm.disarmProbe();
+    // XXI.a: the probe is an instance the Engine hands its renderers
+    var probe = tapm.Probe{};
+    eng.wireProbe(&probe);
+    _ = probe.arm(.sid_chip, 0);
 
     const FRAMES = 480;
     var out: [FRAMES * 2]f32 = undefined;
@@ -1324,13 +1327,13 @@ test "s119: the SID probe feeds the scope on every strip path, the SENDING one i
         // let the road's state settle (ramps, biquads) before measuring
         @memset(out[0..], 0);
         eng.render(out[0..], taps);
-        const before = tapm.probe.wpos.load(.acquire);
+        const before = probe.ring.wpos.load(.acquire);
         _ = eng.chip_peak_pub[0].swap(0, .monotonic);
         @memset(out[0..], 0);
         if (road == .sending) @memset(bus[0..], 0);
         eng.render(out[0..], taps);
         // THE PIN: the ring moved by exactly this span, on this road
-        const after = tapm.probe.wpos.load(.acquire);
+        const after = probe.ring.wpos.load(.acquire);
         if (after - before != FRAMES) {
             std2.debug.print("road {s}: the probe advanced {d} frames, expected {d}\n", .{
                 @tagName(road), after - before, FRAMES,
@@ -1340,7 +1343,7 @@ test "s119: the SID probe feeds the scope on every strip path, the SENDING one i
         // ... and what it carries is the STRIP the meter scanned: the
         // chip's mono signal post-EQ post-fader pre-pan, so its peak is
         // the meter's own number, and it is not silence
-        tapm.probe.copyLatestSince(ring[0..], before);
+        probe.ring.copyLatestSince(ring[0..], before);
         var ring_peak: f32 = 0;
         for (ring) |s| ring_peak = @max(ring_peak, @abs(s));
         const meter: f32 = @bitCast(eng.chip_peak_pub[0].load(.monotonic));

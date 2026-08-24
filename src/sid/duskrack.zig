@@ -112,6 +112,8 @@ pub const DuskRack = struct {
     room_seen: u32 = std.math.maxInt(u32),
     auto: ?*const dsp.fx.Auto = null,
     auto_seen: u32 = std.math.maxInt(u32),
+    /// XVIII THE SCOPE's probe — the Engine's own instance (XXI.a).
+    probe: ?*tapm.Probe = null,
     fader_on: [MAX]bool = @splat(false),
     fader_tgt: [MAX]f32 = @splat(1.0),
     ramp: [MAX]dsp.GainRamp = @splat(.{}),
@@ -170,6 +172,12 @@ pub const DuskRack = struct {
     pub fn wireAuto(self: *DuskRack, auto: *const dsp.fx.Auto) void {
         self.auto = auto;
         self.auto_seen = std.math.maxInt(u32);
+    }
+
+    /// UI thread, before the device runs: the SCOPE's probe (XVIII) a
+    /// slot's stereo pair is pushed into when it is the armed source.
+    pub fn wireProbe(self: *DuskRack, probe: *tapm.Probe) void {
+        self.probe = probe;
     }
 
     /// The room changed: copy each slot's strip stages (loadRoom's
@@ -391,7 +399,7 @@ pub const DuskRack = struct {
         }
         const mute_mask = self.mute.load(.acquire);
         // XVIII — the SCOPE's armed source, read once at the span head
-        const pcode = tapm.probeArmed();
+        const pcode: u32 = if (self.probe) |pr| pr.armed() else 0;
         for (0..MAX) |s| {
             if (!self.on[s]) continue;
             self.slots[s].drain(); // the keyboard's notes, at the span head
@@ -449,7 +457,7 @@ pub const DuskRack = struct {
                 // the same point, both sides: DUSK is the one family
                 // whose source is genuinely stereo, so the scope keeps
                 // the two lanes instead of folding them here.
-                if (probing) tapm.probe.pushPair(fl, fr);
+                if (probing) if (self.probe) |pr| pr.ring.pushPair(fl, fr);
                 const span = out[(done + 0) * 2 .. (done + n) * 2];
                 if (!muted) {
                     if (centred) {

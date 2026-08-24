@@ -4,16 +4,17 @@
 //! allocation-free, no I/O. In M0 it rendered silence or a test tone;
 //! from M2 on, the tracker player core renders here (PCM channels + SID
 //! instances on the sample-accurate event timeline — see internal_docs/DESIGN.md).
+//!
+//! XXI.a THE GRAPH IS ONE: the callback no longer knows the six stages
+//! by name (player, SID, DUST, DUSK, the FX rack, the master chain —
+//! the `active_*` globals of M2..M32). It drives ONE assembly, the
+//! Engine (graph.zig), the same `render` the bounce drives; only the
+//! CPU meter stays out here, because a clock in the callback is the
+//! host's business and not the library's.
 
 const std = @import("std");
 const c = @cImport(@cInclude("ma_shim.h"));
-const player_mod = @import("../player/player.zig");
-const sid_mod = @import("../sid/engine.zig");
-const dsp = @import("dsp.zig");
-const fx_mod = @import("fx.zig");
-const dust_mod = @import("../sid/dustrack.zig"); // DUST (XIII)
-const dusk_mod = @import("../sid/duskrack.zig"); // DUSK (XIV)
-pub const tap = @import("tap.zig");
+const graph = @import("../graph.zig");
 pub const load_mod = @import("load.zig");
 
 /// THE CPU METER (s64): the callback times itself and publishes the
@@ -21,27 +22,21 @@ pub const load_mod = @import("load.zig");
 /// number and not whole-process CPU%.
 pub var load: load_mod.Load = .{};
 
-/// Set on the main thread BEFORE start(); never changed while the device runs.
-pub var active_player: ?*player_mod.Player = null;
-pub var active_sid: ?*sid_mod.SidEngine = null;
-/// The MASTER chain (M17): runs in place on the final bus, after both
-/// renderers and BEFORE the tap — so the visualizer and the master
-/// meter see post-master audio. null (or a bypassed chain) = no pass
-/// at all, the pre-mixer callback byte for byte.
-pub var active_master: ?*dsp.MasterChain = null;
-/// THE SEND FX (M32): the rack whose buses the two renderers feed. It
-/// CLEARS before they run and RETURNS after them, so the wet lands in
-/// the mix ahead of the master chain. null (or nothing armed) = no
-/// clear, no taps, no pass — the pre-FX callback byte for byte.
-pub var active_fx: ?*fx_mod.FxRack = null;
-/// DUST (XIII), the PLAYER-LESS road only. In a session the synth
-/// renders inside the player's spans (a note dispatched at a tick
-/// boundary must be heard from that boundary's sample), so this stays
-/// null there. `--dust-test` has no song and no player, and this is how
-/// it reaches the device.
-pub var active_dust: ?*dust_mod.DustRack = null;
-/// DUSK (XIV), the same player-less road — `--dusk-test` only.
-pub var active_dusk: ?*dusk_mod.DuskRack = null;
+/// The tracker's Engine. Set on the main thread BEFORE start(); never
+/// changed while the device runs. Its graph is torn down and rebuilt
+/// through the device-stopped cycle (a stopped device never calls
+/// back), so the pointer itself stands for the whole session.
+pub var active_engine: ?*graph.Engine = null;
+
+/// A render thunk in place of an Engine: the four self-test roads
+/// (`--sid-test`, `--dust-test`, `--dusk-test`, `--swi-test`) have no
+/// song and no graph, only one rack driven by a script, and this is how
+/// they reach the device. The bus arrives zeroed; the thunk ADDS.
+pub const Thunk = struct {
+    ctx: *anyopaque,
+    render: *const fn (ctx: *anyopaque, out: []f32) void,
+};
+pub var active_thunk: ?Thunk = null;
 
 pub const State = struct {
     callbacks: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
@@ -62,23 +57,14 @@ export fn sm_audio_callback(out: [*]f32, frame_count: u32, channels: u32) void {
     _ = state.frames.fetchAdd(frame_count, .monotonic);
 
     const n: usize = @as(usize, frame_count) * channels;
-    @memset(out[0..n], 0);
-
-    // the tracker player and the SID engine render (add) into the buffer
     if (channels == 2) {
-        var taps = fx_mod.Taps{};
-        if (active_fx) |f| {
-            if (f.begin(frame_count)) taps = f.taps(0, frame_count);
-        }
-        if (active_player) |p| p.render(out[0..n]);
-        if (active_sid) |s| s.render(out[0..n], taps);
-        if (active_dust) |d| d.render(out[0..n], taps);
-        if (active_dusk) |d| d.render(out[0..n], taps);
-        if (active_fx) |f| f.process(out[0..n]);
-        if (active_master) |m| m.process(out[0..n]);
-        // final mix -> the visualizer's lock-free tap (PCM + SID alike)
-        tap.master.push(out[0..n]);
-    }
+        if (active_engine) |e| {
+            e.render(out[0..n]); // zeroes, mixes, taps — the one assembly
+        } else if (active_thunk) |t| {
+            @memset(out[0..n], 0);
+            t.render(t.ctx, out[0..n]);
+        } else @memset(out[0..n], 0);
+    } else @memset(out[0..n], 0);
 
     load.end(t0, frame_count, state.sample_rate.load(.monotonic));
 }

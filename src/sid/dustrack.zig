@@ -132,6 +132,8 @@ pub const DustRack = struct {
     /// one. Null = no transport = the console's amounts alone.
     auto: ?*const dsp.fx.Auto = null,
     auto_seen: u32 = std.math.maxInt(u32),
+    /// XVIII THE SCOPE's probe — the Engine's own instance (XXI.a).
+    probe: ?*tapm.Probe = null,
     /// Per-slot MUTE, bit per slot — the console's glance composed with
     /// SOLO by `publishMixMasks`, exactly like the engine's gate mask.
     /// A muted slot renders and advances; only the arrival is dropped.
@@ -233,6 +235,12 @@ pub const DustRack = struct {
     pub fn wireAuto(self: *DustRack, auto: *const dsp.fx.Auto) void {
         self.auto = auto;
         self.auto_seen = std.math.maxInt(u32);
+    }
+
+    /// UI thread, before the device runs: the SCOPE's probe (XVIII) a
+    /// slot's strip is pushed into when it is the armed source.
+    pub fn wireProbe(self: *DustRack, probe: *tapm.Probe) void {
+        self.probe = probe;
     }
 
     /// The room changed: copy each slot's strip stages (loadRoom's twin,
@@ -462,7 +470,7 @@ pub const DustRack = struct {
         const mute_mask = self.mute.load(.acquire);
         // XVIII — the SCOPE's armed source, read ONCE per call at the
         // span head like every other knob (off = one relaxed load)
-        const pcode = tapm.probeArmed();
+        const pcode: u32 = if (self.probe) |pr| pr.armed() else 0;
         for (0..MAX) |s| {
             if (!self.on[s]) continue;
             if (self.trace_fn != null) self.trace_now = self.trace_base;
@@ -550,7 +558,7 @@ pub const DustRack = struct {
                 // ... and THE PROBE reads the very same samples, which
                 // is the whole of the source law: what the scope draws
                 // and what the strip meter says can never disagree.
-                if (probing) tapm.probe.pushMono(f);
+                if (probing) if (self.probe) |pr| pr.ring.pushMono(f);
                 const span = out[(done + 0) * 2 .. (done + n) * 2];
                 if (!muted) {
                     if (centred) {

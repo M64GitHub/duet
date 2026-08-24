@@ -208,6 +208,9 @@ pub const SidEngine = struct {
     /// compare.
     auto: ?*const dsp.fx.Auto = null,
     auto_seen: u32 = std.math.maxInt(u32),
+    /// XVIII THE SCOPE's probe — the Engine's own instance (XXI.a).
+    /// Wired before the device runs; null = nothing pushes.
+    probe: ?*tapm.Probe = null,
     chip_on: [MAX_SIDS]bool = @splat(false),
     chip_tgt: [MAX_SIDS]f32 = @splat(1.0),
     chip_ramp: [MAX_SIDS]dsp.GainRamp = @splat(.{}),
@@ -270,6 +273,12 @@ pub const SidEngine = struct {
     pub fn wireAuto(self: *SidEngine, auto: *const dsp.fx.Auto) void {
         self.auto = auto;
         self.auto_seen = std.math.maxInt(u32);
+    }
+
+    /// UI thread, before the device runs: the SCOPE's probe (XVIII) a
+    /// chip's own strip is pushed into when it is the armed source.
+    pub fn wireProbe(self: *SidEngine, probe: *tapm.Probe) void {
+        self.probe = probe;
     }
 
     /// The room changed: copy the chip fader + EQ stages (loadRoom's
@@ -531,7 +540,7 @@ pub const SidEngine = struct {
         // filter runs on the SUM of the selected voices, so a per-voice
         // trace could only ever be the pre-filter oscillator — a
         // picture of something you are not hearing (internal_docs/SETTLED.md).
-        const pcode = tapm.probeArmed();
+        const pcode: u32 = if (self.probe) |pr| pr.armed() else 0;
         for (&self.sids, 0..) |*slot, ci| {
             if (slot.*) |*s| {
                 s.render(self.tmp[0..n]);
@@ -579,7 +588,7 @@ pub const SidEngine = struct {
                     // (m64, s119: his test1.zon sends both chips to the
                     // reverb). Same samples as the meter: post-EQ,
                     // post-fader, pre-pan.
-                    if (probing) tapm.probe.pushMono(self.ftmp[0..n]);
+                    if (probing) if (self.probe) |pr| pr.ring.pushMono(self.ftmp[0..n]);
                     const prev0: f32 =
                         @bitCast(self.chip_peak_pub[ci].load(.monotonic));
                     self.chip_peak_pub[ci].store(
@@ -658,7 +667,7 @@ pub const SidEngine = struct {
                 // XVIII: every branch above left the chip's own MONO
                 // strip in ftmp (the EQ path already had it there) —
                 // post-EQ, post-fader, pre-pan, the meter's own point.
-                if (probing) tapm.probe.pushMono(self.ftmp[0..n]);
+                if (probing) if (self.probe) |pr| pr.ring.pushMono(self.ftmp[0..n]);
                 // max-accumulate; the UI swap(0)s per frame, so the
                 // meter is the exact peak since its last read
                 const prev: f32 =

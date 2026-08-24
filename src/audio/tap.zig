@@ -8,6 +8,13 @@
 //! loop). The write head is an atomic frame counter; the buffer itself is
 //! read racily — a torn float at the seam is one cosmetic pixel for one
 //! frame, never unsafety. No locks, no allocations (audio-thread rules).
+//!
+//! XXI.a: NO PROCESS GLOBALS. The master ring and the probe used to be
+//! three `pub var`s the callback and every renderer reached for by name;
+//! they are a `Feed` now — one per Engine (graph.zig), handed to each
+//! renderer as a pointer (`wireProbe`) — so two Engines in one process
+//! never share a ring. The pure helpers (`probeCode`, `codeIs`,
+//! `probeIndexOf`) stay module-level: they decode a word, not a place.
 
 const std = @import("std");
 
@@ -92,9 +99,6 @@ pub const Tap = struct {
     }
 };
 
-/// The one global tap the callback feeds (UI reads it directly).
-pub var master: Tap = .{};
-
 test "tap round-trips the latest window with wraparound" {
     var t: Tap = .{};
     // push 3 rings' worth of an identifiable ramp
@@ -162,21 +166,48 @@ pub const ProbeKind = enum(u8) {
     dusk_slot = 5,
 };
 
-/// The armed source, packed `kind << 8 | index`. UI thread arms it,
-/// every renderer reads it. 0 = off, and off is a whole state: nothing
-/// pushes, nothing copies, nothing draws.
-pub var probe_src: std.atomic.Value(u32) = std.atomic.Value(u32).init(0);
+/// THE PROBE: the armed source (packed `kind << 8 | index`; 0 = off,
+/// and off is a whole state: nothing pushes, nothing copies, nothing
+/// draws) beside the scope's own ring — same lock-free contract as the
+/// master tap. The UI thread arms it, every renderer that holds a
+/// pointer to it reads the word once per span.
+pub const Probe = struct {
+    src: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
+    ring: Tap = .{},
 
-/// The scope's own ring. Same lock-free contract as `master`.
-pub var probe: Tap = .{};
+    /// Audio thread: the armed source word — read ONCE per render call,
+    /// then ask `codeIs` about each of your slots/chips/channels.
+    pub inline fn armed(self: *const Probe) u32 {
+        return self.src.load(.monotonic);
+    }
+
+    /// UI thread: point the probe at a source. Returns the ring position
+    /// it was armed at — everything older than that belongs to whatever
+    /// was armed before, and `copyLatestSince` refuses to show it.
+    pub fn arm(self: *Probe, kind: ProbeKind, idx: usize) u64 {
+        self.src.store(probeCode(kind, idx), .release);
+        return self.ring.wpos.load(.acquire);
+    }
+
+    pub fn disarm(self: *Probe) void {
+        self.src.store(0, .release);
+    }
+};
+
+/// What an Engine feeds and the UI reads: the master ring (the
+/// visualizer, the master meter, the beat pulse) and the SCOPE's probe.
+pub const Feed = struct {
+    master: Tap = .{},
+    probe: Probe = .{},
+};
 
 pub inline fn probeCode(kind: ProbeKind, idx: usize) u32 {
     return (@as(u32, @intFromEnum(kind)) << 8) | @as(u32, @intCast(idx & 0xFF));
 }
 
-/// Audio thread: read the armed source ONCE per render call, then ask
-/// this about each of your slots/chips/channels — no repeated loads in
-/// the span loop.
+/// Audio thread: with the word read once per render call, ask this
+/// about each of your slots/chips/channels — no repeated loads in the
+/// span loop.
 pub inline fn codeIs(code: u32, kind: ProbeKind, idx: usize) bool {
     return code != 0 and code == probeCode(kind, idx);
 }
@@ -189,38 +220,25 @@ pub inline fn probeIndexOf(code: u32, kind: ProbeKind) ?usize {
     return @as(usize, code & 0xFF);
 }
 
-/// Audio thread: the armed source word.
-pub inline fn probeArmed() u32 {
-    return probe_src.load(.monotonic);
-}
-
-/// UI thread: point the probe at a source. Returns the ring position
-/// it was armed at — everything older than that belongs to whatever
-/// was armed before, and `copyLatestSince` refuses to show it.
-pub fn armProbe(kind: ProbeKind, idx: usize) u64 {
-    probe_src.store(probeCode(kind, idx), .release);
-    return probe.wpos.load(.acquire);
-}
-
-pub fn disarmProbe() void {
-    probe_src.store(0, .release);
-}
-
 test "probe: the armed word names exactly one source" {
-    defer disarmProbe();
-    try std.testing.expectEqual(@as(u32, 0), probeArmed());
-    try std.testing.expect(!codeIs(probeArmed(), .dust_slot, 0));
-    _ = armProbe(.dust_slot, 2);
-    const code = probeArmed();
+    var pr = Probe{};
+    try std.testing.expectEqual(@as(u32, 0), pr.armed());
+    try std.testing.expect(!codeIs(pr.armed(), .dust_slot, 0));
+    _ = pr.arm(.dust_slot, 2);
+    const code = pr.armed();
     try std.testing.expect(codeIs(code, .dust_slot, 2));
     try std.testing.expect(!codeIs(code, .dust_slot, 1));
     try std.testing.expect(!codeIs(code, .dusk_slot, 2));
     // slot 0 of a kind is a REAL source, never "off" — the kind is in
     // the high byte precisely so index 0 stays addressable
-    _ = armProbe(.dusk_slot, 0);
-    try std.testing.expect(codeIs(probeArmed(), .dusk_slot, 0));
-    disarmProbe();
-    try std.testing.expect(!codeIs(probeArmed(), .dusk_slot, 0));
+    _ = pr.arm(.dusk_slot, 0);
+    try std.testing.expect(codeIs(pr.armed(), .dusk_slot, 0));
+    pr.disarm();
+    try std.testing.expect(!codeIs(pr.armed(), .dusk_slot, 0));
+    // ... and two probes are two: arming one says nothing about the other
+    var other = Probe{};
+    _ = pr.arm(.sid_chip, 1);
+    try std.testing.expectEqual(@as(u32, 0), other.armed());
 }
 
 test "probe: mono and pair pushes land in both lanes" {

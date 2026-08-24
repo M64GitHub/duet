@@ -533,6 +533,11 @@ pub const Player = struct {
     /// the rack; null = no automation = M32's code exactly. The player
     /// is its only WRITER (row time, audio thread).
     auto: ?*fxm.Auto = null,
+    /// XVIII THE SCOPE's probe — the Engine's own instance since XXI.a
+    /// (no process globals). Wired beside the room, before the device
+    /// runs, and carried across `restart`. null = no scope = nothing
+    /// pushes; armed off = one relaxed load per span and nothing more.
+    probe: ?*tapm.Probe = null,
     /// Audio-side copies of the send AMOUNTS as gains, zeroed wherever
     /// the unit is bypassed (`loadRoom`) — so the mix loop asks "does
     /// this channel feed anything" and never "is the delay armed".
@@ -734,6 +739,18 @@ pub const Player = struct {
         self.room_seen = std.math.maxInt(u32); // re-read the amounts
     }
 
+    /// UI thread, before the device runs: the SCOPE's probe (XVIII) this
+    /// player pushes a channel's or the keyboard's own samples into.
+    pub fn wireProbe(self: *Player, probe: *tapm.Probe) void {
+        self.probe = probe;
+    }
+
+    /// Audio thread: the probe's armed word, read ONCE per render call
+    /// (0 = no probe wired, or nothing armed).
+    inline fn probeArmed(self: *const Player) u32 {
+        return if (self.probe) |pr| pr.armed() else 0;
+    }
+
     /// A send written from the grid, on the strip this COLUMN pours
     /// into: an IT channel is its own strip, an SD column is its CHIP's
     /// (reSID sums three voices into one output — see fx.Auto). The
@@ -866,6 +883,7 @@ pub const Player = struct {
         const room_gen = self.room_gen;
         const fx = self.fx;
         const auto = self.auto;
+        const probe = self.probe; // XXI.a: the Engine's pointer joins the list
         const visited = self.visited;
         // THE IT SIDE'S GLANCE SURVIVES A REWIND (m64's s109 report).
         // `glance_mute` is where the SOLO set and the IT-SUM strip mute
@@ -909,6 +927,7 @@ pub const Player = struct {
         self.room = room;
         self.room_gen = room_gen;
         self.fx = fx;
+        self.probe = probe;
         // A fresh transport is a fresh performance (M33): the grid's
         // sends start clear, which is what makes an offline render of
         // the same song the same bytes every time.
@@ -1107,7 +1126,7 @@ pub const Player = struct {
         const total = out.len / 2;
         // XVIII: the stopped transport's jam IS the PCM probe's source
         // — nothing else on this path makes a sample.
-        const probe_jam = tapm.codeIs(tapm.probeArmed(), .pcm_jam, 0);
+        const probe_jam = tapm.codeIs(self.probeArmed(), .pcm_jam, 0);
         const tick_len = @max(self.rate * 5 / (@as(u32, self.tempo) * 2), 1);
         var frame: usize = 0;
         while (frame < total) {
@@ -1133,7 +1152,7 @@ pub const Player = struct {
                 // zeroed the bus, and the chips render after us), so
                 // the probe is a straight push — no scratch, no
                 // re-ordered addition, nothing the mix can feel.
-                if (probe_jam) tapm.probe.push(span);
+                if (probe_jam) if (self.probe) |pr| pr.ring.push(span);
                 if (jam_send) tp.addStrip(span, self.sum_send_g);
             } else {
                 // jam previews ride the IT-SUM strip like everything
@@ -1150,7 +1169,7 @@ pub const Player = struct {
                     if (self.sum_on)
                         self.sum_ramp.apply(sb, self.sum_tgt, self.rate);
                     self.scanSumPeak(sb);
-                    if (probe_jam) tapm.probe.push(sb);
+                    if (probe_jam) if (self.probe) |pr| pr.ring.push(sb);
                     if (jam_send) tp.sub(off / 2, m / 2).addStrip(sb, self.sum_send_g);
                     const sl = span[off .. off + m];
                     for (sb, 0..) |s, i| sl[i] += s;
@@ -3347,7 +3366,7 @@ pub const Player = struct {
         // probed channel's addition in the scratch's order instead of
         // the bus's: a last-bit difference the LIVE mix can have and a
         // RENDER never sees, because no headless road arms a probe.
-        const pcode = tapm.probeArmed();
+        const pcode = self.probeArmed();
         const probing = pcode != 0 and
             (tapm.probeIndexOf(pcode, .it_chan) != null or
                 tapm.codeIs(pcode, .pcm_jam, 0));
@@ -3425,7 +3444,7 @@ pub const Player = struct {
             if (sends) taps.addStrip(sc, send);
             // ... and the probe's source law says the same words: the
             // strip, alone, before the room (XVIII)
-            if (probe_this) tapm.probe.push(sc);
+            if (probe_this) if (self.probe) |pr| pr.ring.push(sc);
             for (sc, 0..) |s, i| dest[i] += s;
         }
         // THE KEYBOARD'S OWN VOICES, while the song runs: JAM_HOST is
@@ -3438,7 +3457,7 @@ pub const Player = struct {
             for (&self.bg) |*v| {
                 if (v.active and v.host_chan == JAM_HOST) self.mixVoice(v, sc);
             }
-            tapm.probe.push(sc);
+            if (self.probe) |pr| pr.ring.push(sc);
             for (sc, 0..) |s, i| dest[i] += s;
         }
         for (&self.bg) |*v| {
@@ -5365,13 +5384,14 @@ test "XVIII the probe: a jam-armed ring holds the keyboard's own samples" {
     // ARMED, transport stopped: the keyboard is the only thing making
     // a sample, so the ring must BE the mix — the source law, proven
     // on the one road where the two are provably the same buffer.
-    const floor = tapm.armProbe(.pcm_jam, 0);
-    defer tapm.disarmProbe();
+    var probe = tapm.Probe{}; // XXI.a: the Engine's instance, wired here
+    p.wireProbe(&probe);
+    const floor = probe.arm(.pcm_jam, 0);
     p.jamPush(true, 61, 1);
     p.render(&out);
 
     var ring: [128 * 2]f32 = @splat(0);
-    tapm.probe.copyLatestSince(&ring, floor);
+    probe.ring.copyLatestSince(&ring, floor);
     var loud = false;
     for (out) |v| {
         if (@abs(v) > 0.01) loud = true;
@@ -5380,11 +5400,11 @@ test "XVIII the probe: a jam-armed ring holds the keyboard's own samples" {
     try std.testing.expectEqualSlices(f32, &out, &ring);
 
     // DISARMED: the ring stops moving, whatever the keyboard does
-    tapm.disarmProbe();
-    const held = tapm.probe.wpos.load(.acquire);
+    probe.disarm();
+    const held = probe.ring.wpos.load(.acquire);
     @memset(&out, 0);
     p.render(&out);
-    try std.testing.expectEqual(held, tapm.probe.wpos.load(.acquire));
+    try std.testing.expectEqual(held, probe.ring.wpos.load(.acquire));
 }
 
 test "I.2e: the envelope dot follows the newest watched voice" {
