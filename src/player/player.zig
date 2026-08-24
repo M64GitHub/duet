@@ -5503,9 +5503,9 @@ test "M33: the grid's sends move the strip's gains, and only while playing" {
     const cells = m.patterns[0].cells;
     // channel 0: SEND B (reverb) 40 at row 0, then 0 at row 4.
     // channel 1: SEND A (delay) $64 = the full 100 at row 0.
-    cells[0 * W + 0] = .{ .fx = fxm.IT_SEND_FX[1], .fxparam = fxm.sendParam(.reverb, 40) };
-    cells[4 * W + 0] = .{ .fx = fxm.IT_SEND_FX[1], .fxparam = fxm.sendParam(.reverb, 0) };
-    cells[0 * W + 1] = .{ .fx = fxm.IT_SEND_FX[0], .fxparam = fxm.sendParam(.delay, 100) };
+    cells[0 * W + 0] = .{ .fx = fxm.IT_SEND_FX[1], .fxparam = fxm.sendParam(.it, .reverb, 40) };
+    cells[4 * W + 0] = .{ .fx = fxm.IT_SEND_FX[1], .fxparam = fxm.sendParam(.it, .reverb, 0) };
+    cells[0 * W + 1] = .{ .fx = fxm.IT_SEND_FX[0], .fxparam = fxm.sendParam(.it, .delay, 100) };
 
     var room = dsp.Room{};
     room.fx.delay.on = true;
@@ -5552,7 +5552,7 @@ test "M33: an SD column's send is its CHIP's, and never reaches the chip" {
     const cells = m.patterns[0].cells;
     // chip 0 owns channels 0-2, chip 1 owns 3-5. The send is written on
     // VOICE 2 of chip 1 — it must land on chip 1's strip, not chip 0's.
-    cells[0 * W + 5] = .{ .fx = fxm.SD_SEND_FX[2], .fxparam = fxm.sendParam(.chorus, 55) };
+    cells[0 * W + 5] = .{ .fx = fxm.SD_SEND_FX[2], .fxparam = fxm.sendParam(.sd, .chorus, 55) };
 
     const Cap = struct {
         var n: usize = 0;

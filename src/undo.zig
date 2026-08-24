@@ -349,7 +349,10 @@ pub const BlockOp = enum {
 /// Which rack list a delete package belongs to. `.swi` is the loose
 /// pool (S##); `.swm_inst` the module's own bank (W##, IV.1) — its
 /// references are SWM pattern ROWS, not IT cells.
-pub const RackKind = enum(u8) { sample, instrument, swi, swm_inst };
+/// `.dust`/`.dusk` (s123) are the two patch banks: the object is the
+/// patch struct verbatim, and a delete puts the DEFAULT patch back —
+/// a patch slot is never empty, so "cleared" means "at its default".
+pub const RackKind = enum(u8) { sample, instrument, swi, swm_inst, dust, dusk };
 
 /// II.3's delete package — everything a rack delete owes the history.
 /// `pack` writes explicit little-endian bytes; `unpack` returns views
@@ -426,6 +429,8 @@ pub const RackDel = struct {
             .instrument => 'I',
             .swi => 'S',
             .swm_inst => 'W',
+            .dust => 'D',
+            .dusk => 'K',
         };
         return std.fmt.bufPrint(buf, "{c}{X:0>2}", .{ c, self.at + 1 }) catch "?";
     }

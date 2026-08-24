@@ -301,20 +301,32 @@ fn drawDone(c: *canvas_mod.TextCanvas, st: *const hud.State, o: Origin) void {
         }) catch "";
         c.putStr(o.x + PAD, o.y + 6, l2, if (rc.clips > 0) theme.mute_red else theme.text, theme.bg);
 
-        // 42 chars: the file count is right-aligned on the same row of
-        // a 52-column box (s122: the old 50-char line ran into it)
+        // THE STEMS LAW, said whole (s123): a stem pass silences every
+        // nonlinear stage — the master DYN, the DRIVE and every DUCK
+        // (render.zig) — and the box used to name the first alone. Two
+        // rows; the file count is right-aligned on the LAST of them,
+        // in a 52-column box (s122: a 50-char line once ran into it)
         const room_line: []const u8 = if (rc.stems and ex.with_room)
-            "as you hear it - stems skip the master DYN"
+            "as you hear it - the stems skip the master DYN,"
         else if (rc.stems)
             "raw song - raw stems"
         else if (ex.with_room)
             "as you hear it"
         else
             "raw song";
+        const room_line2: ?[]const u8 = if (rc.stems and ex.with_room)
+            "the DRIVE and every DUCK (nonlinear stages)"
+        else
+            null;
         c.putStr(o.x + PAD, o.y + 8, room_line, theme.text_dim, theme.bg);
+        var count_y = o.y + 8;
+        if (room_line2) |second| {
+            c.putStr(o.x + PAD, o.y + 9, second, theme.text_dim, theme.bg);
+            count_y = o.y + 9;
+        }
         if (rc.files > 1) {
             const l3 = std.fmt.bufPrint(&buf, "{d} files", .{rc.files}) catch "";
-            c.putStr(o.x + W - PAD - l3.len, o.y + 8, l3, theme.text_dim, theme.bg);
+            c.putStr(o.x + W - PAD - l3.len, count_y, l3, theme.text_dim, theme.bg);
         }
     }
     widgets.button(c, o.x + VAL_X, o.y + o.h - 3, "OK", true);

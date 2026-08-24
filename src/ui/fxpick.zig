@@ -183,7 +183,7 @@ pub const NOTE_VIB = [_]Entry{
     .{ .code = 0x6F, .name = "AMPLITUDE F", .desc = "the deepest - merges with the instrument's rate" },
 };
 
-pub const FX_LIST = BIG_FX ++ SMALL_FX ++ [_]Entry{DUET_ROW};
+pub const FX_LIST = BIG_FX ++ SMALL_FX ++ [_]Entry{DUET_ROW_SD};
 
 // ------------------------------------------------------- the IT dialect
 
@@ -249,6 +249,18 @@ pub const DUET_ROW = Entry{
     .label = "a-d",
     .name = "DUET FX (the SEND FX)",
     .desc = "ENTER opens DUET's own four - the mixer's SEND units",
+    .drill = .duet,
+};
+
+/// The same door on the SW list, where the four also have a HAND
+/// spelling (s123): an SD column types its commands as hex, and the
+/// sends are one byte each there — `18 19 1A 1B` + the amount.
+pub const DUET_ROW_SD = Entry{
+    .code = 0,
+    .marker = true,
+    .label = "a-d",
+    .name = "DUET FX (the SEND FX)",
+    .desc = "ENTER opens DUET's four sends; typed: 18-1B vv = a-d",
     .drill = .duet,
 };
 
@@ -628,7 +640,7 @@ pub fn preselect(st: *State, cur: u8) void {
     // ENTER wrote `AE4`.
     const is_send = switch (st.kind) {
         .it_fx, .dust_fx, .dusk_fx => itf.duetSendIndex(cur, 0) != null,
-        .fx => cur == 0x18 or cur == 0x19,
+        .fx => fxm.sendUnitOf(.sd, cur, 0) != null,
         else => false,
     };
     if (is_send) {
@@ -801,7 +813,7 @@ test "M33: the DUET FX door stands in both dialects and addresses no byte" {
 
     // reopening ON a placed send lands on its own row
     st = .{ .kind = .duet };
-    preselect(&st, itCur(.duet, .{ .fx = fxm.IT_SEND_FX[2], .fxparam = fxm.sendParam(.chorus, 40) }));
+    preselect(&st, itCur(.duet, .{ .fx = fxm.IT_SEND_FX[2], .fxparam = fxm.sendParam(.it, .chorus, 40) }));
     try t.expectEqual(@as(usize, 2), st.sel); // SEND C
     // ... and on anything else, on the first
     preselect(&st, itCur(.duet, .{ .fx = 7, .fxparam = 40 }));
@@ -816,6 +828,12 @@ test "M33: the DUET FX door stands in both dialects and addresses no byte" {
     st = .{ .kind = .fx };
     preselect(&st, 0x19);
     try t.expect(FX_LIST[st.sel].marker);
+    // ... all four SD bytes since s123 (`1A`/`1B` are c/d by hand)
+    for (fxm.SD_SEND_FX) |b| {
+        st = .{ .kind = .fx };
+        preselect(&st, b);
+        try t.expect(FX_LIST[st.sel].marker);
+    }
     // ... while a plain letter still lands on its own row
     st = .{ .kind = .it_fx };
     preselect(&st, 2); // B

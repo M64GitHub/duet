@@ -256,8 +256,15 @@ pub const IT_SEND_FX = [N_UNITS]u8{
 };
 
 /// ... and on an SD column, where the free bytes are the SW player's
-/// dead aliases instead.
-pub const SD_SEND_FX = [N_UNITS]u8{ 0x18, 0x18, 0x19, 0x19 };
+/// dead aliases instead — ONE BYTE PER UNIT there (s123): the SD
+/// dialect is typed as hex numbers, so `18`/`19`/`1A`/`1B` + the amount
+/// are `a`/`b`/`c`/`d` by hand, the way every other SW command is
+/// typed. (Until s123 SD borrowed IT's pair trick — two bytes and the
+/// parameter's bit 7 — which no hand could set, so `b` and `d` had no
+/// road on a SID column but the picker's door.) `$17-$1B` all alias
+/// `$1C` FLSHIFT in the real player and the picker lists none of them;
+/// `decodeSdFx` forks them off before the big-FX road.
+pub const SD_SEND_FX = [N_UNITS]u8{ 0x18, 0x19, 0x1A, 0x1B };
 
 /// The parameter's bit 7 = the second unit of the pair; bits 0-6 the
 /// amount. Never drawn, never typed — see `it/format.zig`.
@@ -278,10 +285,11 @@ pub fn sendFxByte(d: Dialect, u: Unit) u8 {
     return sendTable(d)[@intFromEnum(u)];
 }
 
-/// The parameter a send stores: the pair bit for `b`/`d`, and the
-/// amount railed at the 0..100 the console shows.
-pub fn sendParam(u: Unit, amount: u8) u8 {
-    const pair: u8 = if (@intFromEnum(u) & 1 != 0) SEND_PAIR else 0;
+/// The parameter a send stores: the amount railed at the 0..100 the
+/// console shows — and on an IT column the pair bit for `b`/`d`. An SD
+/// parameter IS the amount, nothing else (the byte names the unit).
+pub fn sendParam(d: Dialect, u: Unit, amount: u8) u8 {
+    const pair: u8 = if (d == .it and @intFromEnum(u) & 1 != 0) SEND_PAIR else 0;
     return pair | @min(amount, SEND_MAX);
 }
 
@@ -291,13 +299,15 @@ pub fn sendAmount(param: u8) u8 {
 
 /// The unit this cell drives in this dialect, or null for "not one of
 /// ours" — the one question the player, the grid, the picker and the
-/// dumps all ask. BOTH bytes are needed: the effect names the pair and
-/// the parameter picks the half.
+/// dumps all ask. On an IT column BOTH bytes are needed: the effect
+/// names the pair and the parameter picks the half. On an SD column the
+/// byte alone answers, and the parameter's bit 7 means nothing.
 pub fn sendUnitOf(d: Dialect, fx_byte: u8, param: u8) ?Unit {
     if (fx_byte == 0) return null;
     const tbl = sendTable(d);
     for (tbl, 0..) |b, i| {
         if (b != fx_byte) continue;
+        if (d == .sd) return @enumFromInt(i);
         const second = param & SEND_PAIR != 0;
         return @enumFromInt((i & ~@as(usize, 1)) + @intFromBool(second));
     }
@@ -1332,19 +1342,27 @@ test "M33: the two dialects' bytes are free where they live, and the letters are
         try t.expect(b >= 0x18 and b <= 0x1B);
         try t.expect(b != 0x17);
     }
-    // a PAIR per byte, and four distinct letters
+    // IT: a PAIR per byte; SD: ONE BYTE PER UNIT, typeable by hand
+    // (s123) — `18 19 1A 1B` in order; and four distinct letters
     try t.expectEqual(IT_SEND_FX[0], IT_SEND_FX[1]);
     try t.expectEqual(IT_SEND_FX[2], IT_SEND_FX[3]);
     try t.expect(IT_SEND_FX[0] != IT_SEND_FX[2]);
-    try t.expectEqual(SD_SEND_FX[0], SD_SEND_FX[1]);
-    try t.expect(SD_SEND_FX[0] != SD_SEND_FX[2]);
+    try t.expectEqual([N_UNITS]u8{ 0x18, 0x19, 0x1A, 0x1B }, SD_SEND_FX);
+    for (0..N_UNITS) |i| {
+        // the SD byte alone names the unit, whatever bit 7 says — a
+        // hand-typed `19 40` is `b 40`, and no pair bit is written
+        try t.expectEqual(@as(Unit, @enumFromInt(i)), sendUnitOf(.sd, SD_SEND_FX[i], 0).?);
+        try t.expectEqual(@as(Unit, @enumFromInt(i)), sendUnitOf(.sd, SD_SEND_FX[i], 0x80).?);
+        try t.expectEqual(@as(u8, 40), sendParam(.sd, @enumFromInt(i), 40));
+    }
+    try t.expectEqual(@as(u8, 0x80 | 40), sendParam(.it, .reverb, 40)); // IT's b keeps the bit
     for (0..N_UNITS) |i| {
         for (i + 1..N_UNITS) |j| try t.expect(SEND_LETTERS[i] != SEND_LETTERS[j]);
     }
     // the round trip both ways, per dialect, amount and all
     inline for (.{ Dialect.it, Dialect.sd }) |d| {
         inline for (.{ Unit.delay, Unit.reverb, Unit.chorus, Unit.drive }) |u| {
-            const prm = sendParam(u, 40);
+            const prm = sendParam(d, u, 40);
             try t.expectEqual(u, sendUnitOf(d, sendFxByte(d, u), prm).?);
             try t.expectEqual(@as(u8, 40), sendAmount(prm));
         }

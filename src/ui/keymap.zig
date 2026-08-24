@@ -893,7 +893,7 @@ const Raw = struct {
     osc_toggle: ?[]const u8 = null,
 };
 
-pub const LoadError = error{ KeymapParse, BadKeyToken, OutOfMemory };
+pub const LoadError = error{ KeymapParse, KeymapNotFound, KeymapRead, BadKeyToken, OutOfMemory };
 
 /// Parse a layout from ZON text and overlay it on the built-in default.
 pub fn loadSlice(gpa: std.mem.Allocator, src: [:0]const u8) LoadError!Keymap {
@@ -935,7 +935,13 @@ pub fn loadFile(gpa: std.mem.Allocator, path: []const u8) LoadError!Keymap {
         null,
         .of(u8),
         0,
-    ) catch return error.KeymapParse;
+    ) catch |err| return switch (err) {
+        // a file that is not there is not a parse error (s123: `--keys
+        // missing.zon` used to report `error.KeymapParse`)
+        error.FileNotFound => error.KeymapNotFound,
+        error.OutOfMemory => error.OutOfMemory,
+        else => error.KeymapRead,
+    };
     defer gpa.free(src);
     return loadSlice(gpa, src);
 }

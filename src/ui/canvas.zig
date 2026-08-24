@@ -78,6 +78,10 @@ pub const TextCanvas = struct {
     top: usize = 0,
     /// one past the last SCREEN row it may write; 0 means `h`
     vis: usize = 0,
+    /// the pane's furniture rows at the foot of `vis` — content stops
+    /// short of them while `content` is set (`viewScroll` / `endContent`)
+    tail: usize = 0,
+    content: bool = false,
     /// MEASURE ONLY: run the whole draw, store nothing, and let the
     /// probe read the geometry back. The scroll is decided from this
     /// and the real draw follows in the same frame, so a dump of one
@@ -126,7 +130,14 @@ pub const TextCanvas = struct {
     /// reach them.
     ///
     /// The view BORROWS the cells: never deinit one.
-    pub fn viewScroll(self: *const TextCanvas, off: usize, top: usize) TextCanvas {
+    ///
+    /// `tail` is the pane's FURNITURE — the rows at its foot (the hint,
+    /// the page rule, the footer bar) that content may never reach.
+    /// Until `endContent` the view drops every content row that would
+    /// land there (s123): a face whose rows outran the window drew its
+    /// tail over the hint line and the rule whenever the cursor sat at
+    /// the top, where nothing had scrolled it.
+    pub fn viewScroll(self: *const TextCanvas, off: usize, top: usize, tail: usize) TextCanvas {
         const vis = @min(self.h, if (self.vis == 0) self.h else self.vis);
         return .{
             .w = self.w,
@@ -136,6 +147,8 @@ pub const TextCanvas = struct {
             .off = off,
             .top = top,
             .vis = vis,
+            .tail = tail,
+            .content = true,
         };
     }
 
@@ -145,6 +158,7 @@ pub const TextCanvas = struct {
     /// canvas, which is every canvas but one.
     pub fn endContent(self: *TextCanvas) void {
         if (self.probe) |pr| pr.closed = true;
+        self.content = false; // the furniture may reach the foot now
     }
 
     /// ... and the MEASURING twin of `viewScroll`: the same layout
@@ -181,7 +195,10 @@ pub const TextCanvas = struct {
         if (y >= self.h) return;
         if (y < self.off) return; // scrolled off the top
         const sy = y - self.off;
-        if (sy < self.top or sy >= (if (self.vis == 0) self.h else self.vis)) return;
+        const vis = if (self.vis == 0) self.h else self.vis;
+        if (sy < self.top or sy >= vis) return;
+        // content stops where the pane's furniture begins (viewScroll)
+        if (self.content and sy >= vis -| self.tail) return;
         self.cells[sy * self.w + x] = .{ .ch = ch, .fg = fg, .bg = bg };
     }
 

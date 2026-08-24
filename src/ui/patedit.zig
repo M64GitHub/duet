@@ -530,7 +530,7 @@ pub fn key(
                     // halfway through typing a number.
                     const nb: u16 = @as(u16, fxm.sendAmount(c.fxparam)) << 4 | nib;
                     const v: u8 = if (nb > fxm.SEND_MAX) nib else @intCast(nb);
-                    c.fxparam = fxm.sendParam(d.unit, v);
+                    c.fxparam = fxm.sendParam(if (kind == .sd) .sd else .it, d.unit, v);
                     return .{ .write = .{ .cell = c } };
                 }
                 c.fxparam = c.fxparam << 4 | nib;
@@ -698,7 +698,7 @@ const t = std.testing;
 test "M33: the sends decode on both dialects, and the value has a rail" {
     // the IT side: the four bytes past Z, spelled a-d
     for (fxm.IT_SEND_FX, 0..) |b, i| {
-        const cell = itf.Cell{ .fx = b, .fxparam = fxm.sendParam(@enumFromInt(i), 40) };
+        const cell = itf.Cell{ .fx = b, .fxparam = fxm.sendParam(.it, @enumFromInt(i), 40) };
         const d = duetSend(.it, cell).?;
         try t.expectEqual(@as(usize, i), @intFromEnum(d.unit));
         try t.expectEqual(@as(u8, 40), d.val);
@@ -708,7 +708,7 @@ test "M33: the sends decode on both dialects, and the value has a rail" {
     }
     // the SD side: the SW player's dead aliases, same letters
     for (fxm.SD_SEND_FX, 0..) |b, i| {
-        const cell = itf.Cell{ .fx = b, .fxparam = fxm.sendParam(@enumFromInt(i), 12) };
+        const cell = itf.Cell{ .fx = b, .fxparam = fxm.sendParam(.sd, @enumFromInt(i), 12) };
         switch (decodeSdFx(cell)) {
             .duet => |d| {
                 try t.expectEqual(@as(usize, i), @intFromEnum(d.unit));

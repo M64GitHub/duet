@@ -37,6 +37,19 @@ const TextCanvas = canvas.TextCanvas;
 const Rgb = theme.Rgb;
 
 const LIST_W: usize = 22; // list pane incl. margin
+
+/// A list row's name, cut to the column WITH A MARK that says so (s123:
+/// `P02 bounce-voices-p0` read as the whole name; the detail pane's NAME
+/// row has the rest).
+fn putListName(c: *TextCanvas, y: usize, nm: []const u8, fg: Rgb, bg: Rgb) void {
+    const room = LIST_W - 6;
+    if (nm.len <= room) {
+        c.putStr(5, y, nm, fg, bg);
+        return;
+    }
+    c.putStr(5, y, nm[0 .. room - 1], fg, bg);
+    c.put(5 + room - 1, y, 0x2026, theme.text_dim, bg); // …
+}
 /// What an untouched slot says (M27) — dim, and the same width as a
 /// short name, so a rack of them reads as a ruled page rather than a
 /// list of failures. The IMPORT picker's `- no PCM -` is the precedent.
@@ -647,7 +660,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
             const nm = if (blank) EMPTY_ROW else m.instruments[idx].name;
             const tag = std.fmt.bufPrint(&buf, "I{X:0>2}", .{idx + 1}) catch "I??";
             c.putStr(1, y, tag, if (selected) fg else if (blank) theme.text_dim else theme.ins_col, bg);
-            c.putStr(5, y, nm[0..@min(nm.len, LIST_W - 6)], if (selected) fg else if (blank) theme.text_dim else fg, bg);
+            putListName(c, y, nm, if (selected) fg else if (blank) theme.text_dim else fg, bg);
         } else if (idx < it_ins + it_smp) {
             const m = st.module.?;
             const si = idx - it_ins;
@@ -655,7 +668,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
             const nm = if (blank) EMPTY_ROW else m.samples[si].name;
             const tag = std.fmt.bufPrint(&buf, "P{X:0>2}", .{si + 1}) catch "P??";
             c.putStr(1, y, tag, if (selected) fg else if (blank) theme.text_dim else theme.vol_col, bg);
-            c.putStr(5, y, nm[0..@min(nm.len, LIST_W - 6)], if (selected) fg else if (blank) theme.text_dim else fg, bg);
+            putListName(c, y, nm, if (selected) fg else if (blank) theme.text_dim else fg, bg);
         } else if (idx < it_ins + it_smp + st.sid_pool.len) {
             const si = idx - it_ins - it_smp;
             const inst = &st.sid_pool[si];
@@ -668,7 +681,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
             const tag_fg = if (selected) fg else if (si >= cap) theme.accent_pink else if (blank) theme.text_dim else theme.sid_hdr;
             c.putStr(1, y, tag, tag_fg, bg);
             const nm = if (blank) EMPTY_ROW else inst.nameTrim();
-            c.putStr(5, y, nm[0..@min(nm.len, LIST_W - 6)], if (selected) fg else if (blank) theme.text_dim else fg, bg);
+            putListName(c, y, nm, if (selected) fg else if (blank) theme.text_dim else fg, bg);
         } else if (idx >= st.secBase(.dusk) and st.secExists(.dusk)) {
             // XIV — THE DUSK BANK: the D## row's law one bank over (a
             // blank K## IS the default patch, AFTERGLOW, and it sounds).
@@ -681,7 +694,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
             const tag = std.fmt.bufPrint(&buf, "K{X:0>2}", .{ki + 1}) catch "K??";
             c.putStr(1, y, tag, if (selected) fg else if (blank) theme.text_dim else theme.sid_hdr, bg);
             const nm = if (patch) |pp| pp.nameTrim() else "";
-            c.putStr(5, y, nm[0..@min(nm.len, LIST_W - 6)], if (selected) fg else if (blank) theme.text_dim else fg, bg);
+            putListName(c, y, nm, if (selected) fg else if (blank) theme.text_dim else fg, bg);
             if (patch) |pp| {
                 if (pp.engine != duskm.ENGINE_DUSK_V1) {
                     const vt = std.fmt.bufPrint(&buf, "v{d}", .{pp.engine}) catch "v?";
@@ -702,7 +715,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
             const tag = std.fmt.bufPrint(&buf, "D{X:0>2}", .{di + 1}) catch "D??";
             c.putStr(1, y, tag, if (selected) fg else if (blank) theme.text_dim else theme.sid_hdr, bg);
             const nm = if (patch) |pp| pp.nameTrim() else "";
-            c.putStr(5, y, nm[0..@min(nm.len, LIST_W - 6)], if (selected) fg else if (blank) theme.text_dim else fg, bg);
+            putListName(c, y, nm, if (selected) fg else if (blank) theme.text_dim else fg, bg);
             // XIII.f — a foreign engine byte wears its version on the
             // row (right edge, over the name's tail if it must); the
             // detail pane's banner explains it in words
@@ -720,7 +733,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
             const tag = std.fmt.bufPrint(&buf, "W{X:0>2}", .{wi + 1}) catch "W??";
             c.putStr(1, y, tag, if (selected) fg else if (blank) theme.text_dim else theme.sid_hdr, bg);
             const nm = if (blank) EMPTY_ROW else inst.nameTrim();
-            c.putStr(5, y, nm[0..@min(nm.len, LIST_W - 6)], if (selected) fg else if (blank) theme.text_dim else fg, bg);
+            putListName(c, y, nm, if (selected) fg else if (blank) theme.text_dim else fg, bg);
         }
     }
     // the help window's scrollbar, on the rack too (m64) — it no-ops
@@ -779,7 +792,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     // the band. `followDetailScroll` decided the number before this
     // draw, by watching a measuring one.
     {
-        var view = c.viewScroll(st.det_scroll, DETAIL_TOP);
+        var view = c.viewScroll(st.det_scroll, DETAIL_TOP, DETAIL_TAIL);
         drawDetail(&view, st);
     }
     // ... and it says so, with the rack's own scrollbar (m64's ask):
@@ -947,10 +960,10 @@ fn drawDetail(c: *TextCanvas, st: *const hud.State) void {
         // where the verbs that are NOT here went (VIII.3b): onto the
         // slot, which is the only place they are unambiguous
         if (sec == .dust or sec == .dusk) {
-            // a patch list has neither verb (its slots are never empty)
-            // — the s122 doc pass read the promise below on a K## list
+            // a patch slot is never EMPTY, so its CLEAR is "back to the
+            // default patch" (s123 gave the lists both verbs)
             c.putStr(DETAIL_X, 13, "(a D##/K## is shaped on its faces - walk RIGHT into one;", theme.text_dim, theme.bg);
-            c.putStr(DETAIL_X, 14, " [IMPORT] brings patches out of a saved .zon)", theme.text_dim, theme.bg);
+            c.putStr(DETAIL_X, 14, " ^D copies it to a free slot, BKSP puts the default patch back)", theme.text_dim, theme.bg);
         } else {
             c.putStr(DETAIL_X, 13, "(CLEAR, LOAD and SAVE live INSIDE a slot - walk RIGHT into one;", theme.text_dim, theme.bg);
             c.putStr(DETAIL_X, 14, " ^D copies and BKSP clears the slot the cursor is ON)", theme.text_dim, theme.bg);
@@ -2628,7 +2641,9 @@ fn drawDustDetail(c: *TextCanvas, st: *const hud.State, di: usize, w: usize) voi
         c.putStr(x + 2, c.h - 3, text[0..@min(text.len, w -| (x + 2))], theme.text, theme.bg);
     } else {
         c.putStr(x, c.h - 3, "RIGHT edits", theme.text, theme.bg);
-        c.putStr(x + 14, c.h - 3, "SPACE = JAM: the piano plays this patch on the selected slot", theme.text_dim, theme.bg);
+        c.putStr(x + 14, c.h - 3, "^D copies", theme.text, theme.bg);
+        c.putStr(x + 26, c.h - 3, "BKSP clears", theme.text, theme.bg);
+        c.putStr(x + 41, c.h - 3, "SPACE = JAM: the piano plays this patch on the selected slot", theme.text_dim, theme.bg);
     }
 }
 
@@ -2709,7 +2724,9 @@ fn drawDuskDetail(c: *TextCanvas, st: *const hud.State, ki: usize, w: usize) voi
         c.putStr(x + 2, c.h - 3, text[0..@min(text.len, w -| (x + 2))], theme.text, theme.bg);
     } else {
         c.putStr(x, c.h - 3, "RIGHT edits", theme.text, theme.bg);
-        c.putStr(x + 14, c.h - 3, "SPACE = JAM: the piano plays this patch on the selected slot", theme.text_dim, theme.bg);
+        c.putStr(x + 14, c.h - 3, "^D copies", theme.text, theme.bg);
+        c.putStr(x + 26, c.h - 3, "BKSP clears", theme.text, theme.bg);
+        c.putStr(x + 41, c.h - 3, "SPACE = JAM: the piano plays this patch on the selected slot", theme.text_dim, theme.bg);
     }
 }
 

@@ -833,7 +833,7 @@ fn encodeIt(g: Gesture) Encoded {
         .volume => |v| .{ .land = .{ .vol = .{ .cmd = .vol, .param = @min(v, 64) } } },
         .send => |s| .{ .land = .{ .fx = .{
             .fx = fxm.sendFxByte(.it, s.unit),
-            .param = fxm.sendParam(s.unit, s.val),
+            .param = fxm.sendParam(.it, s.unit, s.val),
         } } },
         .speed_ticks => |v| .{ .land = .{ .fx = .{ .fx = fxIdx('A'), .param = v } } },
         .main_vol => |v| .{ .land = .{ .fx = .{ .fx = fxIdx('V'), .param = @min(v, 128) } } },
@@ -881,7 +881,7 @@ fn encodeSw(d: Dialect, g: Gesture) Encoded {
         else
             Encoded{ .land = .{ .fx = .{
                 .fx = fxm.sendFxByte(.sd, s.unit),
-                .param = fxm.sendParam(s.unit, s.val),
+                .param = fxm.sendParam(.sd, s.unit, s.val),
             } } },
         .speed_ticks => |v| .{ .land = .{ .fx = .{ .fx = 0x10, .param = v } } },
         .main_vol => |v| small(0xA0 | @as(u8, @min(v, 128) / 8)),
@@ -911,7 +911,7 @@ fn encodeSyn(g: Gesture) Encoded {
         .volume => |v| .{ .land = .{ .vol = .{ .cmd = .vol, .param = @min(v, dustm.VEL_MAX) } } },
         .send => |s| .{ .land = .{ .fx = .{
             .fx = fxm.sendFxByte(.it, s.unit),
-            .param = fxm.sendParam(s.unit, s.val),
+            .param = fxm.sendParam(.it, s.unit, s.val),
         } } },
         .speed_ticks => .{ .drop = .it_owns_tempo },
         .main_vol => .{ .drop = .mixer_owns },
@@ -1026,7 +1026,7 @@ pub fn dstLabel(d: Dialect, land: Landing) Label {
             return lab("a-d");
         }
         if (f.fx == patedit.SMALL_FX_ESCAPE and f.param >= 0x20) return familyLabel(f.param);
-        if (f.fx == 0x18 or f.fx == 0x19) return lab("a-d");
+        if (fxm.sendUnitOf(.sd, f.fx, 0) != null) return lab("a-d");
         return hexLabel(null, f.fx);
     }
     if (land.vol != null) return lab("vNN");
@@ -1388,7 +1388,7 @@ test "XII.7: the synths take the letters they already spell" {
         var m3 = Mem{};
         const it_cell = itf.Cell{
             .fx = fxm.sendFxByte(.it, .reverb),
-            .fxparam = fxm.sendParam(.reverb, 40),
+            .fxparam = fxm.sendParam(.it, .reverb, 40),
         };
         const r = decode(.it, it_cell, &m3, &.{});
         const e = encode(.sd, r.r[0].out.g);

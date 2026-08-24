@@ -609,6 +609,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
     var render_stems = false; // --stems: one wav per console strip
     var bounce_block_arg: ?[]const u8 = null; // M39: --bounce-block spec
     var bounce_tail_secs: f32 = 0; // M39: --tail ring-out seconds
+    var bounce_tail_set = false; // ... and whether the flag was given at all
     // --dust-trace (XIII.f): the write funnel's stream on disk, with its
     // attribution. A MODIFIER on --render (one job, both artifacts) and a
     // mode of its own without it (same job, the PCM into memory).
@@ -713,6 +714,10 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             gui_opts.log_keys = true; // print every translated key
         } else if (std.mem.eql(u8, a, "--render")) {
             if (i + 1 >= args.len) return usageError("--render <out.wav>");
+            // the render writes a WAV whatever the name says, so the
+            // name has to say it (s123: `out.mp3` used to get a WAV)
+            if (!std.ascii.endsWithIgnoreCase(args[i + 1], ".wav"))
+                return usageError("--render <out.wav>: the render writes a WAV, so the name must end in .wav");
             render_path = args[i + 1];
             mode = .render;
             i += 1;
@@ -762,6 +767,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             if (i + 1 >= args.len) return usageError("--tail <seconds>");
             bounce_tail_secs = std.fmt.parseFloat(f32, args[i + 1]) catch
                 return usageError("--tail <seconds>");
+            bounce_tail_set = true;
             i += 1;
         } else if (std.mem.eql(u8, a, "--dust-trace")) {
             if (i + 1 >= args.len) return usageError("--dust-trace <out.trace>");
@@ -1164,7 +1170,12 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 // names the module it reads; without one the page is
                 // just the rack)
                 break :blk .instruments;
-            } else .pattern;
+            } else if (std.mem.eql(u8, pg, "pattern"))
+                .pattern
+            else
+                // a name that is not a page used to land on the pattern
+                // page without a word (s123)
+                return usageError("--page: not a page or popup name - `duet --help` lists every one");
             i += 1;
         } else if (std.mem.eql(u8, a, "--viz")) {
             // pick the visualization AND land on the visualizer screen
@@ -1210,15 +1221,29 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             try swi_files.append(allocator, a);
         } else if (swmod.isModuleName(a)) {
             // .swm/.sws/.swt/.swq — own slot: .it + a SW module co-load
+            if (swm_path) |prev| return secondFile("SID-Wizard modules", prev, a);
             swm_path = a;
         } else if (std.mem.endsWith(u8, a, ".zon")) {
+            if (project_path) |prev| return secondFile("projects", prev, a);
             project_path = a; // project file (src/project.zig)
         } else if (std.mem.endsWith(u8, a, ".wav")) {
             try wav_files.append(allocator, a); // sample imports (M9)
         } else {
+            if (module_path) |prev| return secondFile("IT songs", prev, a);
             module_path = a;
         }
     }
+    // the SID columns the COMMAND LINE bound, before the project adds
+    // its own below — the either/or refusal names the right road (s123)
+    const cli_sid_chans = sid_chan_count;
+
+    // M39's two render modifiers refuse to be ignored (s123): a --tail
+    // with no block to ring out, and a --bounce-block on a road that
+    // never reads it, both used to pass without a word
+    if (bounce_tail_set and bounce_block_arg == null)
+        return usageError("--tail needs --bounce-block (a whole-song render ends with --fade / --seconds)");
+    if (bounce_block_arg != null and mode != .render and mode != .dust_trace and mode != .dusk_trace)
+        return usageError("--bounce-block is a --render modifier (also --dust-trace / --dusk-trace) - the live twin is ^B on the pattern page");
 
     // where the CLI's own .swi args end — everything the PROJECT
     // references appends after this mark, and the two halves obey
@@ -1298,8 +1323,17 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
     // (--sid-channels + .swi, M7 hybrid) OR in SWM patterns (M8
     // co-playback) — never both at once. Projects validate this too;
     // this catches CLI mixes.
-    if (sid_chan_count > 0 and swm_path != null)
-        return usageError("--sid-channels cannot combine with a .swm (SID notes live in the IT pattern or in the .swm, never both)");
+    if (sid_chan_count > 0 and swm_path != null) {
+        // ... and the sentence names the road that bound the columns:
+        // a project's own SID columns trip this too, and s122's doc
+        // pass read `--sid-channels` on a command line that never said it
+        if (cli_sid_chans > 0)
+            return usageError("--sid-channels cannot combine with a .swm (SID notes live in the IT pattern or in the .swm, never both)");
+        var eb: [640]u8 = undefined;
+        return usageError(std.fmt.bufPrint(&eb, "{s} binds SID columns in its IT pattern, so a .swm cannot co-play beside it (SID notes live in the IT pattern or in the .swm, never both)", .{
+            project_path orelse "the project",
+        }) catch "the project binds SID columns, so a .swm cannot co-play beside it");
+    }
 
     var swi_pool = try bootSwiPool(
         allocator,
@@ -1434,7 +1468,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
     }
     const km = if (keys_path) |kp|
         keymap.loadFile(allocator, kp) catch |err| blk: {
-            std.debug.print("keys: {s}: {} — using the built-in layout\n", .{ kp, err });
+            std.debug.print("keys: {s}: {s} — using the built-in layout\n", .{ kp, keymapErrorText(err) });
             break :blk keymap.default();
         }
     else
@@ -1760,6 +1794,24 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                     "--bounce-block needs an IT-side module (.it/.zon) - the IT transport is the clock");
                 const bb = parseBounceBlock(barg, m) catch return usageError(
                     "--bounce-block <P:R0-R1[:C0-C1]> - pattern+rows hex, channels decimal 1-based");
+                // ... and a block that would render SILENCE says so
+                // instead of writing it (s123): channels past the
+                // song's width, or a block that holds nothing at all,
+                // used to come back as a wav with `peak 0.000` and no
+                // word about why
+                const used = m.usedChannels();
+                if (bb.lo >= used) {
+                    std.debug.print("bounce-block: channels {d}-{d} lie past the song's {d} used channel(s) - nothing there to bounce\n", .{
+                        bb.lo + 1, bb.hi + 1, used,
+                    });
+                    std.process.exit(1);
+                }
+                if (bounceBlockEmpty(m, bb)) {
+                    std.debug.print("bounce-block: P{X:0>2} rows {X:0>2}-{X:0>2} ch {d}-{d} hold no notes - the render would be silent\n", .{
+                        bb.pat, bb.r0, bb.r1, bb.lo + 1, bb.hi + 1,
+                    });
+                    std.process.exit(1);
+                }
                 var sc = render.bounceMasks(spec.rig, bb.lo, bb.hi);
                 sc.pattern = bb.pat;
                 sc.row0 = bb.r0;
@@ -2284,7 +2336,7 @@ fn runRenderCli(
             idx += 1;
         };
     }
-    std.debug.print("stems: {d} wavs -> {s}/ (master comp/limiter skipped)\n", .{ idx - 1, dir });
+    std.debug.print("stems: {d} wavs -> {s}/ (each stem skips the master DYN, the DRIVE and every DUCK - the nonlinear stages)\n", .{ idx - 1, dir });
 }
 
 fn runStemJob(
@@ -2663,6 +2715,22 @@ fn parseBounceBlock(arg: []const u8, m: *const itf.Module) !BounceBlockArg {
         hi = c1 - 1;
     }
     return .{ .pat = pat, .r0 = r0, .r1 = r1, .lo = lo, .hi = hi };
+}
+
+/// Does the block hold ANY cell content — a note, an instrument, a
+/// volume or an effect? A block that holds none renders silence, and
+/// the CLI says so rather than writing it (s123).
+fn bounceBlockEmpty(m: *const itf.Module, bb: BounceBlockArg) bool {
+    const pat = &m.patterns[bb.pat];
+    var r: usize = bb.r0;
+    while (r <= bb.r1 and r < pat.rows) : (r += 1) {
+        var ch: usize = bb.lo;
+        while (ch <= bb.hi and ch < itf.MAX_CHANNELS) : (ch += 1) {
+            const cell = pat.at(r, ch);
+            if (cell.note != 0 or cell.ins != 0 or cell.volcmd != .none or cell.fx != 0) return false;
+        }
+    }
+    return true;
 }
 
 /// "185" or "3:05" — the LENGTH flag's two spellings (M18).
@@ -3167,6 +3235,15 @@ fn bounceOpen(
     const rows: u16 = @intCast(m.patterns[pat].rows);
     const row0: u16 = @intCast(@min(r.row0, rows - 1));
     const row1: u16 = @intCast(@min(r.row1, rows - 1));
+    // the auto-mark SAYS so (s123): the popup opened on a block the
+    // user never drew, and its title row alone did not explain where
+    // the block came from
+    if (st.bounce_marked) {
+        var mb: [128]u8 = undefined;
+        st.setStatus(std.fmt.bufPrint(&mb, "BOUNCE: no block was marked - the cursor's whole side is the block (CH{d:0>2}-CH{d:0>2}); ALT+B marks a smaller one", .{
+            c_lo + 1, c_hi + 1,
+        }) catch "BOUNCE: no block was marked - the cursor's whole side is the block; ALT+B marks a smaller one");
+    }
 
     // the default name: "<song>-p<pat>", the export anchor's stem
     const name_src: []const u8 = if (sess.proj_path) |p|
@@ -4116,6 +4193,29 @@ fn runSwmTrace(
     std.debug.print("swm-trace: {d} calls ({d}s, fspeed {d}x), {d} writes -> {s}\n", .{
         calls, seconds, sm.header.fspeed, te.out.items.len / 6, path,
     });
+}
+
+/// What a key layout that failed to load has to say for itself — one
+/// sentence per error, in place of a bare `error.KeymapParse` for a
+/// file that simply was not there (s123).
+fn keymapErrorText(err: keymap.LoadError) []const u8 {
+    return switch (err) {
+        error.KeymapNotFound => "no such file",
+        error.KeymapRead => "cannot be read",
+        error.KeymapParse => "does not parse",
+        error.BadKeyToken => "names a key that does not exist",
+        error.OutOfMemory => "out of memory",
+    };
+}
+
+/// Two files of one kind on the command line (s123): a session holds
+/// ONE song, ONE SW module and ONE project — the old loop let the last
+/// one win without a word.
+fn secondFile(what: []const u8, first: []const u8, second: []const u8) void {
+    var buf: [640]u8 = undefined;
+    usageError(std.fmt.bufPrint(&buf, "two {s} on the command line ({s}, {s}) - a session holds one", .{
+        what, first, second,
+    }) catch what);
 }
 
 fn usageError(what: []const u8) void {
@@ -6399,6 +6499,17 @@ fn clipHoldsAny(clip: patsel.Clip, f: patedit.Field) bool {
     return false;
 }
 
+/// ... and does any column carry the effect PAIR — the only shape a
+/// translate can read a command out of (the pre-pass's question, so it
+/// cannot promise what `translateCell` will then refuse to read).
+fn clipHoldsFxAny(clip: patsel.Clip) bool {
+    var c: usize = 0;
+    while (c < clip.chans) : (c += 1) {
+        if (clipHoldsFx(clip, c)) return true;
+    }
+    return false;
+}
+
 /// The chord table of ONE document. `activeChords` picks by "is there a
 /// module", which is the right question on the instruments screen and
 /// the wrong one here: in a co-play session both tables are live at
@@ -6551,8 +6662,18 @@ fn blockPaste(sess: *Session, st: *hud.State, mode: PasteMode) bool {
     // after all, and only a clip made of nothing BUT instrument numbers
     // still has nothing to say.
     const carries = n_full != 0 or n_notes != 0 or
-        (xlat and (clipHoldsAny(clip, .param) or clipHoldsAny(clip, .vol)));
+        (xlat and (clipHoldsFxAny(clip) or clipHoldsAny(clip, .vol)));
     if (!carries) {
+        // THE HALF-EFFECT (s123): the effect field is TWO cursor stops,
+        // and a mark that begins on the value stop (or ends on the
+        // letter) holds half a command. This pre-check used to count
+        // that half as cargo, `translateCell` then masked it out (it
+        // wants the pair), and the walk ended in the "already hold
+        // this" sentence — a borrowed refusal for an honest reason.
+        if (xlat and (clipHoldsAny(clip, .fx) or clipHoldsAny(clip, .param))) {
+            st.setStatus("TRANSLATE: an effect is its letter AND its value - the mark holds only one stop of the pair");
+            return true;
+        }
         var kb: [96]u8 = undefined;
         st.setStatus(std.fmt.bufPrint(&kb, "the clipboard holds no note column - only notes cross into {s}", .{
             if (to_sw) @as([]const u8, "SW") else patedit.kindWord(g.kindOf(at_col)),
@@ -6681,6 +6802,11 @@ fn blockPaste(sess: *Session, st: *hud.State, mode: PasteMode) bool {
             "MIX PASTE: every field it would fill is already taken"
         else if (clipped)
             "PASTE: nothing landed - the cursor is past the end"
+        else if (xlat)
+            // a translate that moved nothing AND dropped nothing read
+            // empty cells, or wrote what was already standing there —
+            // either way the paste's sentence would be the wrong verb
+            "TRANSLATE: nothing changed - the mark holds no effect or volume, or the destination already holds it"
         else
             "PASTE: those cells already hold this");
         return true;
@@ -9660,11 +9786,10 @@ fn insNav(
             itiDuplicate(allocator, sess, st, engine, rig, sid_ok, audio_ok)
         else if (st.smpSelIdx() != null)
             smpDuplicate(allocator, sess, st, engine, rig, sid_ok, audio_ok)
-        else if (st.dustSelIdx() != null or st.duskSelIdx() != null)
-            // the patch lists have no copy verb (s122: the refusal used
-            // to say "select a SID instrument first" on a K##) — say
-            // what the road is instead of naming the wrong list
-            st.setStatus("COPY: a D##/K## has no copy yet - shape the next slot on its faces, or [IMPORT] one from a saved .zon")
+        else if (st.dustSelIdx()) |i|
+            patchDuplicate(allocator, sess, st, engine, rig, sid_ok, audio_ok, .dust, i)
+        else if (st.duskSelIdx()) |i|
+            patchDuplicate(allocator, sess, st, engine, rig, sid_ok, audio_ok, .dusk, i)
         else
             swiAddInstrument(allocator, sess, st, engine, rig, sid_ok, audio_ok, .{ .clone = st.ins_sel });
         return true;
@@ -12091,6 +12216,124 @@ fn itiDuplicate(
     }) catch "instrument copied");
 }
 
+/// The channels a synth family's columns occupy — DUST's four at
+/// 48..51, DUSK's eight at 40..47 — as the mask `collectCellRefs`
+/// walks: a patch's CLEAR+NOTES reaches exactly the cells whose ins
+/// byte names it on its own family's columns (s123).
+fn synthChanMask(kind: undo.RackKind) u64 {
+    const span: struct { lo: usize, n: usize } = switch (kind) {
+        .dust => .{ .lo = sidrig.DUST_BASE, .n = sidrig.MAX_DUST },
+        .dusk => .{ .lo = sidrig.DUSK_BASE, .n = sidrig.MAX_DUSK },
+        else => return 0,
+    };
+    var mask: u64 = 0;
+    for (span.lo..span.lo + span.n) |c| mask |= @as(u64, 1) << @intCast(c);
+    return mask;
+}
+
+/// ^D on a D##/K## row (s123): the patch, verbatim, into the next slot
+/// still holding the DEFAULT patch — searched downward from the cursor
+/// and then from the top. The slot it lands in is recorded like a LOAD
+/// over an occupied slot (`rack_set`: the default before, the copy
+/// after), so ^Z puts the default back. The bank is read live by the
+/// audio thread, so the write runs inside the device-stopped cycle —
+/// which is also what rebuilds a K##'s frame memory (its wavetable
+/// travels with the sample number the copy carries).
+fn patchDuplicate(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    engine: *sid_eng.SidEngine,
+    rig: *swrig.SidRig,
+    sid_ok: bool,
+    audio_ok: *bool,
+    kind: undo.RackKind,
+    idx: usize,
+) void {
+    var buf: [128]u8 = undefined;
+    const n: usize = switch (kind) {
+        .dust => dustm.PATCHES,
+        .dusk => duskm.PATCHES,
+        else => return,
+    };
+    if (idx >= n) return;
+    const letter: u8 = if (kind == .dust) 'D' else 'K';
+    // the destination: the next slot at its default, cursor-down first
+    var dest: ?usize = null;
+    var k: usize = 1;
+    while (k < n) : (k += 1) {
+        const j = (idx + k) % n;
+        const blank = switch (kind) {
+            .dust => sess.dust_bank[j].isBlank(),
+            .dusk => sess.dusk_bank[j].isBlank(),
+            else => false,
+        };
+        if (blank) {
+            dest = j;
+            break;
+        }
+    }
+    const to = dest orelse {
+        st.setStatus(std.fmt.bufPrint(&buf, "COPY: every {c}## slot holds a shaped patch - BKSP puts one back to the default", .{
+            letter,
+        }) catch "COPY: every slot holds a shaped patch - BKSP puts one back to the default");
+        return;
+    };
+    // the record's near side: the default the slot holds now
+    const before = collectRackDel(allocator, sess, kind, to, false);
+    defer if (before) |b| allocator.free(b);
+
+    transportStop(rig, sess.player_inst, sess.sw_player, sess.dust, sess.dusk);
+    if (audio_ok.*) audio.stop();
+    teardownGraph(allocator, sess, engine, rig, sid_ok);
+    switch (kind) {
+        .dust => sess.dust_bank[to] = sess.dust_bank[idx],
+        .dusk => sess.dusk_bank[to] = sess.dusk_bank[idx],
+        else => {},
+    }
+    buildGraph(allocator, sess, engine, rig, sid_ok) catch {
+        teardownGraph(allocator, sess, engine, rig, sid_ok);
+    };
+    if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
+        audio_ok.* = false;
+    };
+    st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
+    sess.dirty = true;
+    st.dirty = true;
+    // ... and the far side, once the slot holds the copy
+    if (before) |b| {
+        if (collectRackDel(allocator, sess, kind, to, false)) |after| {
+            defer allocator.free(after);
+            sess.undo.closeRun();
+            sess.undo.push(.rack, .rack_set, .{ .blob = b }, .{ .blob = after }, undoRun(st));
+            sess.undo.closeRun();
+        }
+    }
+    // the copy is the selection, its editor open on the NAME (the I##
+    // road's own tail, one bank over)
+    st.selectSlot(st.secBase(if (kind == .dust) .dust else .dusk) + to);
+    st.ins_focus = .editor;
+    const nm: []const u8 = switch (kind) {
+        .dust => blk: {
+            st.dust_ed = .{};
+            dustedit.refocus(&st.dust_ed, &sess.dust_bank[to]);
+            break :blk sess.dust_bank[idx].nameTrim();
+        },
+        .dusk => blk: {
+            st.dusk_ed = .{};
+            duskedit.refocus(&st.dusk_ed, &sess.dusk_bank[to]);
+            break :blk sess.dusk_bank[idx].nameTrim();
+        },
+        else => "",
+    };
+    // (^Z reads the LIST's history from the rack focus — `undoScopeFor`
+    // hands an empty slot down to `.rack` only there — so the receipt
+    // names the road)
+    st.setStatus(std.fmt.bufPrint(&buf, "{c}{X:0>2} COPY of {s} - name it; on the list, ^Z takes it back", .{
+        letter, to + 1, nm,
+    }) catch "patch copied; on the list, ^Z takes it back");
+}
+
 /// ^D on a P## entry: another slot with the same PCM and the same
 /// settings — the sample side of the rack's COPY. Loop points, tuning
 /// and volumes all come along; the two slots share nothing afterwards,
@@ -12191,10 +12434,12 @@ fn collectRackDel(
     // coordinates at all — the package is the object and its number.
     // CLEAR+NOTES is the verb that reaches into the song.
     var d = undo.RackDel{ .kind = kind, .at = @intCast(idx), .with_notes = with_notes };
-    var obj_buf: [1024]u8 = undefined;
-    comptime std.debug.assert(@sizeOf(itf.Sample) <= 1024);
-    comptime std.debug.assert(@sizeOf(itf.Instrument) <= 1024);
-    comptime std.debug.assert(@sizeOf(swinst.SwInstrument) <= 1024);
+    var obj_buf: [4096]u8 = undefined;
+    comptime std.debug.assert(@sizeOf(itf.Sample) <= obj_buf.len);
+    comptime std.debug.assert(@sizeOf(itf.Instrument) <= obj_buf.len);
+    comptime std.debug.assert(@sizeOf(swinst.SwInstrument) <= obj_buf.len);
+    comptime std.debug.assert(@sizeOf(dustm.Patch) <= obj_buf.len); // 1964 (s123)
+    comptime std.debug.assert(@sizeOf(duskm.Patch) <= obj_buf.len); // 1588
     switch (kind) {
         .sample => {
             const m = sess.module orelse return null;
@@ -12256,6 +12501,33 @@ fn collectRackDel(
             @memcpy(obj_buf[0..bytes.len], bytes);
             d.obj = obj_buf[0..bytes.len];
             if (with_notes) collectSwmRowRefs(allocator, sm, gone, &cells) catch return null;
+        },
+        // the patch banks (s123): the struct verbatim, and CLEAR+NOTES
+        // reaches the cells whose ins byte names the slot on the
+        // family's OWN columns (a D## number on a DUSK column is a K##)
+        .dust => {
+            if (idx >= dustm.PATCHES) return null;
+            d.cells_on = true;
+            d.name = sess.dust_bank[idx].nameTrim();
+            const bytes = std.mem.asBytes(&sess.dust_bank[idx]);
+            @memcpy(obj_buf[0..bytes.len], bytes);
+            d.obj = obj_buf[0..bytes.len];
+            if (with_notes) {
+                if (sess.module) |m|
+                    collectCellRefs(allocator, m, synthChanMask(.dust), 0xFF, gone, &cells) catch return null;
+            }
+        },
+        .dusk => {
+            if (idx >= duskm.PATCHES) return null;
+            d.cells_on = true;
+            d.name = sess.dusk_bank[idx].nameTrim();
+            const bytes = std.mem.asBytes(&sess.dusk_bank[idx]);
+            @memcpy(obj_buf[0..bytes.len], bytes);
+            d.obj = obj_buf[0..bytes.len];
+            if (with_notes) {
+                if (sess.module) |m|
+                    collectCellRefs(allocator, m, synthChanMask(.dusk), 0xFF, gone, &cells) catch return null;
+            }
         },
     }
     d.cells = cells.items;
@@ -12394,6 +12666,18 @@ fn rackDelApply(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, d:
             sess.undo.clearScope(.{ .swi = .{ .bank = .swm, .idx = d.at } });
             sess.swm_dirty = true;
         },
+        // a patch slot is never empty: CLEARED means the default patch
+        // is back (s123), and the slot's own edit history goes with it
+        .dust => {
+            if (sess.module) |m| if (d.with_notes) clearCoordCells(m, d);
+            if (d.at < dustm.PATCHES) sess.dust_bank[d.at] = dustm.defaultPatch();
+            sess.undo.clearScope(.{ .dust = d.at });
+        },
+        .dusk => {
+            if (sess.module) |m| if (d.with_notes) clearCoordCells(m, d);
+            if (d.at < duskm.PATCHES) sess.dusk_bank[d.at] = duskm.defaultPatch();
+            sess.undo.clearScope(.{ .dusk = d.at });
+        },
     }
     st.dirty = true;
     st.ins_focus = .rack;
@@ -12445,6 +12729,18 @@ fn rackDelRevert(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, d
             restoreSwmCoordRows(sm, d);
             sess.swm_dirty = true;
             st.selectSlot(st.sidBase() + sess.swi_pool.insts.len + d.at);
+        },
+        .dust => {
+            if (d.obj.len != @sizeOf(dustm.Patch) or d.at >= dustm.PATCHES) return;
+            sess.dust_bank[d.at] = std.mem.bytesToValue(dustm.Patch, d.obj[0..@sizeOf(dustm.Patch)]);
+            if (sess.module) |m| restoreCoordCells(m, d);
+            if (st.secExists(.dust)) st.selectSlot(st.secBase(.dust) + d.at);
+        },
+        .dusk => {
+            if (d.obj.len != @sizeOf(duskm.Patch) or d.at >= duskm.PATCHES) return;
+            sess.dusk_bank[d.at] = std.mem.bytesToValue(duskm.Patch, d.obj[0..@sizeOf(duskm.Patch)]);
+            if (sess.module) |m| restoreCoordCells(m, d);
+            if (st.secExists(.dusk)) st.selectSlot(st.secBase(.dusk) + d.at);
         },
     }
     st.dirty = true;
@@ -12533,12 +12829,25 @@ fn rackClearVerb(
     audio_ok: *bool,
     with_notes: bool,
 ) void {
-    if (st.dustSelIdx() != null or st.duskSelIdx() != null) {
-        // a patch slot is never empty (it holds the default patch), so
-        // there is nothing to clear — and until s122 this returned
-        // WITHOUT A WORD (the patch lists sit outside insCount(), so
-        // the guard below ate them first)
-        st.setStatus("CLEAR: a D##/K## slot is never empty - it holds a patch; shape it on its faces, or [IMPORT] one from a saved .zon");
+    // THE PATCH LISTS (s123): CLEAR puts the DEFAULT patch back (THREE
+    // SAWS / AFTERGLOW) and CLEAR+NOTES wipes the cells naming the slot
+    // on the family's own columns — the pair every other list has, the
+    // same `.rack` record, the same ^Z. They sit outside insCount(), so
+    // they answer BEFORE the guard below (s122's silent BKSP).
+    if (st.dustSelIdx()) |i| {
+        if (sess.dust_bank[i].isBlank()) {
+            st.setStatus("CLEAR: this D## already holds the default patch - nothing to clear");
+            return;
+        }
+        rackDeleteVerb(allocator, sess, st, engine, rig, sid_ok, audio_ok, .dust, i, with_notes);
+        return;
+    }
+    if (st.duskSelIdx()) |i| {
+        if (sess.dusk_bank[i].isBlank()) {
+            st.setStatus("CLEAR: this K## already holds the default patch - nothing to clear");
+            return;
+        }
+        rackDeleteVerb(allocator, sess, st, engine, rig, sid_ok, audio_ok, .dusk, i, with_notes);
         return;
     }
     if (st.ins_sel >= st.insCount()) return; // the button row owns no slot
@@ -12682,14 +12991,33 @@ fn rackDeleteVerb(
     // M27's receipt says the thing that changed about this verb: the
     // slot is EMPTY, not gone, and no other number moved.
     const refs = d.nCells() + d.nMaps();
-    st.setStatus((if (with_notes)
+    // a patch slot's receipt names what stands there now — the default
+    // patch, since the slot is never empty (s123)
+    const dd = dustm.defaultPatch();
+    const kd = duskm.defaultPatch();
+    const back: ?[]const u8 = switch (kind) {
+        .dust => dd.nameTrim(),
+        .dusk => kd.nameTrim(),
+        else => null,
+    };
+    const line: ?[]const u8 = if (back) |dflt|
+        (if (with_notes)
+            std.fmt.bufPrint(&buf, "CLEARED {s} \"{s}\" + {d} note(s) - back to {s} - ^Z takes it back", .{
+                d.slotText(&sb), d.name, refs, dflt,
+            })
+        else
+            std.fmt.bufPrint(&buf, "CLEARED {s} \"{s}\" - back to {s}, no other number moved - ^Z takes it back", .{
+                d.slotText(&sb), d.name, dflt,
+            })) catch null
+    else if (with_notes)
         std.fmt.bufPrint(&buf, "CLEARED {s} \"{s}\" + {d} note(s) - no other slot moved - ^Z takes it back", .{
             d.slotText(&sb), d.name, refs,
-        })
+        }) catch null
     else
         std.fmt.bufPrint(&buf, "CLEARED {s} \"{s}\" - the slot stays, no other number moved - ^Z takes it back", .{
             d.slotText(&sb), d.name,
-        })) catch "CLEARED - ^Z takes it back");
+        }) catch null;
+    st.setStatus(line orelse "CLEARED - ^Z takes it back");
 }
 
 /// The rack's live-view mirrors, shared by the delete verb and the
@@ -15038,7 +15366,13 @@ fn fxPickCur(sess: *const Session, st: *const hud.State, tgt: EditTarget, kind: 
         // the $17 escape — sdFxByte is the decode both speak
         .cell => |t| blk: {
             const cell = itCellAt(sess, st, t.row);
-            break :blk if (kind.isIns()) cell.ins else patedit.sdFxByte(cell);
+            if (kind.isIns()) break :blk cell.ins;
+            // a SEND has no hex face (`sdFxByte` says 0), but the
+            // picker must still land ON the door for it (s123: the SD
+            // twin of s122's `b64` -> `AE4` — reopened on `a 40`, the
+            // list sat on `01 SLIDE UP` and ENTER ENTER wrote it)
+            if (t.kind == .sd and patedit.duetSend(.sd, cell) != null) break :blk cell.fx;
+            break :blk patedit.sdFxByte(cell);
         },
     };
 }
@@ -15126,7 +15460,7 @@ fn fxPickCommit(
     jam_hold: *[96]u64,
     e: fxpick.Entry,
 ) void {
-    var buf: [96]u8 = undefined;
+    var buf: [192]u8 = undefined;
     // XIV.d — DUSK's two lists, the same fork one bank over: the pick
     // commits through `duskedit.applyPick` (the store a typed digit
     // uses), and a mod edit is never structural, so no rebuild follows.
@@ -15197,6 +15531,7 @@ fn fxPickCommit(
     // the dialed byte to the receipt, so a look that changed nothing
     // still says what it was looking at.
     var kept: ?u8 = null;
+    var send_default = false; // M33's landing took the console's default amount
     switch (tgt) {
         .none => return,
         .sw_cell => |t| {
@@ -15234,14 +15569,20 @@ fn fxPickCommit(
                 // was a send, whatever the old effect's parameter was
                 // otherwise (the picker's "big keeps its val" rule),
                 // and the console's default where there is nothing.
-                const amt: u8 = if (patedit.duetSend(t.kind, cell)) |d|
+                const was_send = patedit.duetSend(t.kind, cell);
+                const amt: u8 = if (was_send) |d|
                     d.val
                 else if (cell.fxparam != 0)
                     @min(cell.fxparam, fx.SEND_MAX)
                 else
                     fxedit.SEND_DEFAULT;
-                cell.fx = fx.sendFxByte(if (t.kind == .sd) .sd else .it, unit);
-                cell.fxparam = fx.sendParam(unit, amt);
+                // ... and the receipt names that default (s123: a
+                // fresh send landed at $23 and nothing on screen said
+                // where the number came from)
+                send_default = was_send == null and cell.fxparam == 0;
+                const dialect: fx.Dialect = if (t.kind == .sd) .sd else .it;
+                cell.fx = fx.sendFxByte(dialect, unit);
+                cell.fxparam = fx.sendParam(dialect, unit, amt);
             } else if ((t.kind == .it or t.kind == .syn or t.kind == .dusk) and !st.fxpick.kind.isIns()) {
                 // THE IT DIALECT — the reducer owns the byte rules, and
                 // XIII.e's SYN lists are the same shape (IT letters, a
@@ -15269,15 +15610,21 @@ fn fxPickCommit(
         },
     }
     // the receipt teaches: the effect's own spelling, name and parameter
-    var kbuf: [24]u8 = undefined;
+    var kbuf: [96]u8 = undefined;
     var tail: []const u8 = if (kept) |k|
         std.fmt.bufPrint(&kbuf, " - {X:0>2} kept", .{k}) catch ""
     else
         "";
     if (st.fxpick.kind == .duet) {
         const u: fx.Unit = @enumFromInt(e.code);
-        if (!fx_before.isOn(u) and sess.room.fx.isOn(u))
-            tail = std.fmt.bufPrint(&kbuf, " - {s} ARMED", .{fx.unitName(u)}) catch "";
+        const armed = !fx_before.isOn(u) and sess.room.fx.isOn(u);
+        if (armed or send_default) {
+            var abuf: [32]u8 = undefined;
+            tail = std.fmt.bufPrint(&kbuf, "{s}{s}", .{
+                if (armed) std.fmt.bufPrint(&abuf, " - {s} ARMED", .{fx.unitName(u)}) catch "" else "",
+                if (send_default) " - starts at $23 (35 of 100), type the amount over it" else "",
+            }) catch "";
+        }
     }
     st.setStatus(if (e.label.len != 0)
         std.fmt.bufPrint(&buf, "{s} {s}: {s}{s}", .{ e.label, e.name, e.desc, tail }) catch e.name
@@ -22764,7 +23111,12 @@ fn runSession(
                                         km = new_km;
                                         buildKeyHint(&st, &km);
                                         st.setStatus("KEYS RELOADED");
-                                    } else |_| st.setStatus("KEYS: PARSE ERROR (kept old)");
+                                    } else |err| {
+                                        var kb: [128]u8 = undefined;
+                                        st.setStatus(std.fmt.bufPrint(&kb, "KEYS: the file {s} - the old layout is kept", .{
+                                            keymapErrorText(err),
+                                        }) catch "KEYS: the file failed to load - the old layout is kept");
+                                    }
                                 } else st.setStatus("NO KEYS FILE (built-in layout)");
                             },
                         };
