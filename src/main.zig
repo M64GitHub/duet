@@ -168,6 +168,14 @@ fn measuredItChannels(r: *const sidrig.Rig, m: *const itf.Module) u8 {
 /// pre-session-17 project file. Chip 0 is bound free-form wherever the
 /// flag pointed it; chips 1-3 stay parked. `it_channels` is what the
 /// module actually uses, clamped under the SD home.
+/// `--sid-model`, TYPED: every live chip takes the model; a parked chip
+/// stays parked and a DUST slot keeps its own (`rig.DustSlot.model`).
+fn forceChipModels(r: *sidrig.Rig, model: sid_eng.Model) void {
+    for (&r.chips) |*c| {
+        if (c.model != null) c.model = @enumFromInt(@intFromEnum(model));
+    }
+}
+
 fn legacyRig(chans: [3]u8, count: usize, model: sid_eng.Model, it_chans: usize) sidrig.Rig {
     var r = sidrig.Rig.init();
     var limit = @min(it_chans, sidrig.IT_CAP);
@@ -596,6 +604,11 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
     // 8580, SID-Wizard's home chip; --sid-test stays 6581 = the M5
     // regression numbers).
     var sid_model: ?sid_eng.Model = null;
+    // TYPED on the command line — only then does it override a chip the
+    // file named. The value is also DERIVED below (a project's first
+    // chip, for the legacy single-chip view), and a derived default
+    // must never be written over chip 2's own model.
+    var sid_model_typed = false;
     // s64: the reSID sampling method, when the COMMAND LINE names one.
     // Null = whatever the project (or the default) says.
     var sid_quality: ?sidrig.Quality = null;
@@ -734,6 +747,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 .mos8580
             else
                 return usageError("--sid-model <6581|8580>");
+            sid_model_typed = true;
             i += 1;
         } else if (std.mem.eql(u8, a, "--sid-quality")) {
             // s64 — the rig-wide reSID sampling method. The FILE's own
@@ -1287,6 +1301,9 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
         // IT song. The CLI's own --sid-channels still wins.
         if (sid_chan_count == 0) {
             cli_rig = p.rig;
+            // an EXPLICIT --sid-model forces every chip on every road —
+            // render, dump and live alike, the way --sid-quality does
+            if (sid_model_typed) forceChipModels(&cli_rig.?, sid_model.?);
             boot_sid_mute = p.sid_mute; // the room rides the .zon (M17)
             boot_room = p.room;
             @memcpy(boot_chords[0..p.chords_len], p.chords[0..p.chords_len]);
@@ -1630,6 +1647,11 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             });
         },
         .save_proj => |out| {
+            // a co-play is PAIRED in the session (the adoption road);
+            // this road wrote the .zon + .it and dropped the .swm
+            // without a word — now it refuses
+            if (sw_module != null)
+                return usageError("--save-project takes an IT song, .wav and .swi files - a co-play is paired in the session (PROJECT page: + CO-PLAY (SWM...)), and SAVE writes the .swm beside the project");
             // songless launch = the duet template; wav/swi args land
             // inside first — one-command project creation:
             //   duet --save-project jam.zon kick.wav bass.swi
@@ -1785,6 +1807,9 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             if (sid_quality) |q| {
                 if (spec.rig) |*r| r.quality = q;
             }
+            if (sid_model_typed) {
+                if (spec.rig) |*r| forceChipModels(r, sid_model.?);
+            }
             // M39: --bounce-block scopes this render to a row strip +
             // channel range. Masks are composed against the FINAL rig
             // (after adoptFileChips/quality), so a chip the file armed
@@ -1902,9 +1927,11 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             // both of them the same way it reaches a duet's rig
             if (sess.sw_module != null) adoptSwmChips(&sess);
             if (sid_model) |m| {
-                for (&sess.rig.chips) |*c| {
-                    if (c.model != null) c.model = @enumFromInt(@intFromEnum(m));
-                }
+                // only a TYPED model overrides the chips: the derived
+                // one (the project's first chip) used to be written over
+                // every chip here, so a two-chip project lost chip 2's
+                // own model in the live session — and a SAVE kept it
+                if (sid_model_typed) forceChipModels(&sess.rig, m);
                 sess.sid_model = m;
             }
             // ... and --sid-quality wins over the .zon the same way, for
@@ -4218,13 +4245,18 @@ fn secondFile(what: []const u8, first: []const u8, second: []const u8) void {
     }) catch what);
 }
 
-fn usageError(what: []const u8) void {
+/// A refused command line EXITS 2 — a script can tell a bad flag from
+/// a run that worked (every one of these used to return 0, so a `&&`
+/// chain treated a refused export as success). 1 is the file road's
+/// code: a file that could not be read, loaded, written or rendered.
+fn usageError(what: []const u8) noreturn {
     std.debug.print(
         "duet: bad/missing argument: {s}\n" ++
             "usage: duet [song.it] [tune.swm] [inst.swi ...] [project.zon] [options]\n" ++
             "       `duet --help` lists all options\n",
         .{what},
     );
+    std.process.exit(2);
 }
 
 /// --help / -h: the logo masthead (1:1 half-blocks) + the option list.
@@ -4302,7 +4334,8 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\                       instrument column there picks a loaded .swi by its
         \\                       number (1-based)
         \\  --swi-dir <path>     load every .swi in a directory (name-sorted)
-        \\  --sid-model <m>      force the chip: 6581|8580 (default: what the file says)
+        \\  --sid-model <m>      force every chip's model: 6581|8580 (default: what
+        \\                       the file says; a DUST slot keeps its own)
         \\  --sid-quality <q>    reSID sampling: fast|interpolate|resample
         \\                       (default interpolate; a .zon may name one)
         \\  --subtune <n>        SWM subtune to play, 0-based
@@ -4323,7 +4356,7 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\                       and effect ring-out (0 = exact cut)
         \\  --swm-trace <out>    dump the SID-Wizard player's SID-register stream
         \\  --dust-trace <out>   DUST's register stream, every write attributed to
-        \\                       its source
+        \\                       its source (alone, or beside --render)
         \\  --dusk-trace <out>   DUSK's note-engine event stream, attributed the
         \\                       same way (alone, or beside --render)
         \\  --resave <out.it>    load the .it, write it back through the saver
@@ -4368,6 +4401,10 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\                       (tools/ptydrive.py's names: down cdown tab f5 ...;
         \\                       zin/zout/zdef are the font-zoom chords)
         \\  --gui-log            print every translated key
+        \\
+        \\exit status:
+        \\  0 done · 1 a file could not be read, loaded, written or rendered
+        \\  · 2 a bad or missing argument (the first line says which)
         \\
     );
 }
@@ -5211,8 +5248,8 @@ fn dumpSwm(sm: *const swmod.SwModule) !void {
     const w = &bw.interface;
     const h = &sm.header;
     try w.print(
-        "SWM \"{s}\"  fspeed {d}x  driver {d}  tuning {d}  hilite {d}\n",
-        .{ swmod.authorTrim(h), h.fspeed, h.driver_type, h.tuning_type, h.highlight },
+        "SWM \"{s}\"  fspeed {d}x  driver {d} ({s})  tuning {d}  hilite {d}\n",
+        .{ swmod.authorTrim(h), h.fspeed, h.driver_type, swmod.driverName(h.driver_type), h.tuning_type, h.highlight },
     );
     // M27: the DUMP describes a FILE, so it prints the SAVED counts —
     // the address space (127 phrases, always) is a fact about the

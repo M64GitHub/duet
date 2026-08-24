@@ -5,9 +5,11 @@
 //! boundaries (1x/2x/4x — 50/100/200 Hz — or any rate). Runs on the audio
 //! thread next to the IT player; both add into the same stereo bus.
 //!
-//! M5: lanes at absolute Hz driven by a callback (the hardcoded test
-//! player). M6 will drive SID instruments from tracker ticks through the
-//! same Lane mechanics (tick-locked binding, per internal_docs/DESIGN.md).
+//! Two clocks drive it: lanes at absolute Hz through a frame callback
+//! (the jam, a stand-alone SID-Wizard song, --sid-test), and — in a
+//! session with an IT song — the player's own tick spans, which render
+//! the engine from inside `Player.mixSpan` so a SID column's write lands
+//! on the tick's first sample.
 
 const std = @import("std");
 const c = @cImport(@cInclude("sid_shim.h"));

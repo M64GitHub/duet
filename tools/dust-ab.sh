@@ -77,7 +77,7 @@ if [ "$MODE" = bless ]; then
 fi
 
 [ -f "$PINS" ] || { echo "dust-ab: no pins yet — run: sh tools/dust-ab.sh bless"; exit 1; }
-echo "dust-ab (XIII.f): renders + traces vs $G"
+echo "dust-ab: renders + traces vs $G"
 for row in $ROWS; do
   name=${row%%:*}; secs=${row##*:}
   n=$((n + 1))

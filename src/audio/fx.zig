@@ -2,7 +2,8 @@
 //! feed them, and the returns that come back into the mix.
 //!
 //! THE SHAPE, in one paragraph: every MIXING strip (an IT channel, a
-//! chip, the IT-SUM) carries four SEND amounts, 0..100. A strip's send
+//! chip, a DUST or DUSK slot, the IT-SUM) carries four SEND amounts,
+//! 0..100. A strip's send
 //! taps the signal where the strip already exists — post its own fader,
 //! post its own pan — and adds it, scaled, into one of four BUSES. Each
 //! bus runs through its unit (DELAY · REVERB · CHORUS · DRIVE) and the

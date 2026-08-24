@@ -37,15 +37,15 @@
 #   env-pitch — RMS is nearly blind to pitch; the CORRELATION row only
 #     catches catastrophe. Its real judge exists now: the pitch row
 #     below (tools/wav_pitch.py, the I.3d++ vibrato comparator).
-#   EnvLoops/s77/dct — the M4 scores exactly (0.82/0.91/0.88 in
-#     DESIGN.md), now reproducible.
+#   EnvLoops/s77/dct — pinned where the rows below say (+0.825, +0.999,
+#     +0.883); the ceilings are measured, not targets.
 # Absolute RMS differs ~2x between the engines (gain conventions);
 # correlation is scale-invariant and wav_lr compares SIDE and SHAPE,
 # so neither check cares.
 #
 # THE PAN VERDICT (dpan-priority, pinned 2026-08-06): when both default
 # pans are set, the SAMPLE's wins — openmpt renders section 1 hard LEFT.
-# player.zig:1214 (sample pan applied last, unconditionally) is CORRECT;
+# player.zig's noteOn (the sample pan applied last, unconditionally) is CORRECT;
 # a schism reading once suggested the opposite. Do not "fix" it.
 set -e
 T="${IT_AB_DIR:-/tmp/it-ab}"

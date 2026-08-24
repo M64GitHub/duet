@@ -272,6 +272,9 @@ def screen(data):
 
 
 def main(argv):
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__.rstrip())
+        return 0
     if "--" in argv:
         cut = argv.index("--")
         args, keys = argv[:cut], argv[cut + 1:]

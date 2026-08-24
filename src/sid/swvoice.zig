@@ -12,9 +12,10 @@
 //! Register writes go through a duck-typed sink (`vwrite(voice,reg,val)` /
 //! `write(reg,val)`) so the audio engine and tests plug in equally.
 //!
-//! The pattern player (M6c) will drive hardRestart/noteStart/gateOff from
-//! row ticks; jam mode (swjam.zig) drives them from key events with the
-//! same tick spacing.
+//! The transport (swplayer.zig) and the SID columns of an IT song
+//! (swhybrid.zig) drive hardRestart/noteStart/gateOff from row ticks;
+//! jam mode (swjam.zig) drives them from key events with the same tick
+//! spacing.
 
 const std = @import("std");
 const tbl = @import("swtables.zig");

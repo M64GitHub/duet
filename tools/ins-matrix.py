@@ -13,7 +13,7 @@ So this is a keypress battery. For every session shape DUET can be in,
 it opens the real dialogs with the real keys and reads the real receipt
 back off the screen:
 
-    duet ins-matrix                  every case, ~30
+    python3 tools/ins-matrix.py      every case (50)
     tools/ins-matrix.py --only swm   just the rows whose name matches
     tools/ins-matrix.py --jobs 1     serially, when a failure needs watching
     tools/ins-matrix.py -v           print the status line of every case

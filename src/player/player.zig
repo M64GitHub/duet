@@ -413,7 +413,7 @@ pub const Player = struct {
     playing: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     reset_request: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     ended_atomic: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
-    /// F3 pattern play: pattern+1 to (re)start looping that pattern
+    /// F6 pattern play (`play_pattern`): pattern+1 to (re)start looping that pattern
     /// from row 0; consumed at the top of render. 0 = no request.
     pattern_request: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
     /// PLAY FROM HERE (the song screen's F7): order+1 to restart the

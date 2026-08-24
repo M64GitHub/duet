@@ -81,7 +81,7 @@ if [ "$MODE" = bless ]; then
 fi
 
 [ -f "$PINS" ] || { echo "dusk-ab: no pins yet — run: sh tools/dusk-ab.sh bless"; exit 1; }
-echo "dusk-ab (XIV.g): renders + traces vs $G"
+echo "dusk-ab: renders + traces vs $G"
 for name in $ROWS; do
   n=$((n + 1))
   render_one "$name"

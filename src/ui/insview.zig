@@ -858,7 +858,27 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
             "TAB/F4 next list  UP/DN select  RIGHT edit  SPACE jam: Z..M Q2W3.. (oct {d})  [ ] octave",
             .{st.jam_octave},
         ) catch "";
-    c.putStr(1, h - 1, foot, theme.text, theme.header_bg);
+    // THE FOOTER'S SPACE PROMISE FOLLOWS THE FIELD (s124): on a text
+    // field (a NAME, a macro label) SPACE types — the text exception —
+    // so the footer must not promise the jam there. Computed from `st`
+    // alone, the banks being mirrored into it, so the dump twin and the
+    // live road draw one line.
+    const on_text = st.ins_focus == .editor and
+        (if (st.dustSelIdx()) |di|
+            (di < st.dust_bank.len and dustedit.onTextField(&st.dust_ed, &st.dust_bank[di]))
+        else if (st.duskSelIdx()) |ki|
+            (ki < st.dusk_bank.len and duskedit.onTextField(&st.dusk_ed, &st.dusk_bank[ki]))
+        else if (st.smpSel() != null)
+            smpedit.onTextField(&st.smp_ed)
+        else if (st.itiSel() != null)
+            insedit.onTextField(&st.iti_ed)
+        else
+            swiedit.onTextField(&st.swi_ed));
+    const foot_line: []const u8 = if (on_text)
+        "arrows move  type the text  ESC back  (SPACE jams from any other field)"
+    else
+        foot;
+    c.putStr(1, h - 1, foot_line, theme.text, theme.header_bg);
     var tbuf: [24]u8 = undefined;
     const on_it_entry = st.ins_sel < st.sidBase() and st.module != null;
     const tag: []const u8 = if (st.ins_focus == .editor)

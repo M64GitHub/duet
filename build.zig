@@ -150,7 +150,7 @@ pub fn build(b: *std.Build) void {
     b.step("run-gui", "Run duet-gui").dependOn(&run_gui_cmd.step);
 
     // loader tests run against tests/corpus/, so cwd must be the project root
-    const test_step = b.step("test", "Run IT + SWI tests over the corpus");
+    const test_step = b.step("test", "Run the three test roots over the corpus");
     const test_roots = [_][]const u8{
         "src/it/tests.zig",
         "src/sid/tests.zig",

@@ -144,7 +144,7 @@ pub const Header = struct {
     fspeed: u8, // 1..8 player calls per PAL frame
     highlight: u8,
     default_pattern_len: u8,
-    driver_type: u8, // info only (light/medium/normal/extra/bare/demo)
+    driver_type: u8, // info only: 0 normal, 1 medium, 2 light, 3 extra, 4 bare, 5 demo (`driverName`)
     tuning_type: u8, // 0 = 440 Hz PAL (only one we implement for now)
     author: [40]u8,
 };
@@ -290,6 +290,22 @@ pub fn tempoBudget(chips: usize) usize {
 /// This is the ONE copy of the number — `swexport.instCap` delegates
 /// here, because swexport imports swmod and the address space has to be
 /// decidable by the LOADER, which sits below both.
+/// The player SID-Maker embeds for a tune's driver byte (header +$13);
+/// DUET implements NORMAL — the other rows of `tools/swm-ab.sh` document
+/// the gap. Measured off the example tree: normal 0, light 2, extra 3,
+/// bare 4, demo 5 (medium = 1 by elimination; no example carries it).
+pub fn driverName(driver_type: u8) []const u8 {
+    return switch (driver_type) {
+        0 => "normal",
+        1 => "medium",
+        2 => "light",
+        3 => "extra",
+        4 => "bare",
+        5 => "demo",
+        else => "unknown",
+    };
+}
+
 pub fn instBankCap(chips: usize) usize {
     return switch (chips) {
         0, 1 => 36,

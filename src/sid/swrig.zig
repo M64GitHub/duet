@@ -1,6 +1,6 @@
-//! Engine-facing SID rig: the single FrameFn dispatcher (M5 test player
-//! vs jam, switched by an atomic — no fn-pointer swapping while the
-//! audio thread runs) and the headless --swi-test script player.
+//! Engine-facing SID rig: the single FrameFn dispatcher (off / jam /
+//! song / hybrid, switched by an atomic — no fn-pointer swapping while
+//! the audio thread runs) and the headless --swi-test script player.
 //!
 //! Split from swjam.zig so the pure jam/voice code stays free of the
 //! engine's C imports (keeps `zig build test` free of reSID).

@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """mkit — minimal Impulse Tracker writer for authoring test/demo songs.
 
-DUET has a loader but no editor yet (that's M8); corpus songs that
-need exact, reproducible content are generated here. Uncompressed 8-bit
+Corpus songs that need exact, reproducible content are generated here —
+a second, independent implementation of the format, so a misreading
+shared by DUET's loader and writer cannot hide inside a round trip.
+Uncompressed 8-bit
 PCM, full-mask pattern packing (no RLE compression — loaders must accept
 it, ITTECH allows it). Since I.2a it also authors INSTRUMENT-MODE files:
 2.x IMPI blocks (554 bytes, ITTECH-nominal — 4 trailing wasted bytes),
@@ -293,7 +295,7 @@ class Song:
         hdr[4:4 + len(self.name)] = self.name
         struct.pack_into("<H", hdr, 0x1E, 4)  # pattern highlight
         struct.pack_into("<HHHH", hdr, 0x20, n_ord, n_ins, n_smp, n_pat)
-        struct.pack_into("<HH", hdr, 0x28, 0x1402, 0x0200)  # cwtv, cmwt
+        struct.pack_into("<HH", hdr, 0x28, 0x0214, 0x0200)  # cwtv, cmwt (IT 2.14)
         # flags: stereo | linear slides; any instrument = instrument mode
         flags = 0x0001 | 0x0008 | (0x0004 if n_ins else 0)
         struct.pack_into("<HH", hdr, 0x2C, flags, 0)
