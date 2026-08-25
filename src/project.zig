@@ -4787,7 +4787,6 @@ test "project: XIII.f — a too-new file refuses BY VERSION, whatever vocabulary
     try std.testing.expect(std.mem.indexOf(u8, test_diag.note(), "newer DUET") != null);
     try std.testing.expect(std.mem.indexOf(u8, test_diag.note(), "v13") != null);
 
-
     // vocabulary alone — the file that slips through without a bump —
     // still refuses, and the note NAMES the literal: never a shrug
     try std.testing.expectError(error.ProjectParse, parseInline(gpa,

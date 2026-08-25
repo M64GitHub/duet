@@ -651,3 +651,25 @@ test "uniquePath: the first spelling is kept, collisions count up" {
     const du = try uniquePath(&buf, d0);
     try t.expect(std.mem.endsWith(u8, du, "song-stems-2"));
 }
+
+test "XXI.d: duration() is what --render ends on — the job's mixed frames, its file span-rounded" {
+    const gpa = t.allocator;
+    const doc = try testSong(gpa);
+    defer doc.destroy();
+    var spec = Spec{ .sample_rate = 48000, .max_frames = 600 * 48000, .song = doc };
+    spec.sink = .mem;
+    const job = try Job.create(gpa, spec);
+    defer job.destroy();
+    const st = try job.runToEnd();
+    const mixed = job.eng.?.framesMixed();
+    const host = try graph.Engine.create(gpa, doc, .{}, .{ .sample_rate = 48000, .loop = .forever });
+    defer host.destroy();
+    const dur = try host.duration(600 * 48000);
+    try t.expectEqual(mixed, dur);
+    // the file is the render span-rounded — and a song whose end lands
+    // EXACTLY on a chunk edge (this one: 90 x 4096) is only seen ended
+    // by the next chunk's first tick, so that chunk (silence) is pushed
+    // too: `dur + CHUNK`, never less than `dur`
+    try t.expect(st.frames >= dur and st.frames <= dur + CHUNK);
+}
+

@@ -1207,6 +1207,33 @@ pub const Engine = struct {
         if (self.player) |p| p.loop_req.store(l.word(), .release);
     }
 
+    /// THE LENGTH (§ 5.1 `duration`, libopenmpt's own way): a dry run
+    /// of a PRIVATE Engine over the same Song — `.once`, no keyboard —
+    /// until the song-end oracle ends it or `cap_frames` is reached.
+    /// The answer is the exact frame the IT transport ended on: what
+    /// `--render` cuts at, up to its span rounding (§ 7.4's pin, the
+    /// bounce's test). A song that never ends reads the cap; an SWM has
+    /// no map — it ends when its tracks halt, and then the answer is
+    /// the dry run's own frame count (within a 1024-frame buffer).
+    /// STRUCTURAL-class: it builds a graph (a DUSK song rebuilds its
+    /// frame memory), so never from the render thread, and it costs the
+    /// render time of the song at the machine's speed. A host caches it.
+    pub fn duration(self: *const Engine, cap_frames: u64) !u64 {
+        const dry = try Engine.create(self.gpa, self.song, .{ .sid_mute = self.glances.sid_mute }, .{
+            .sample_rate = self.opts.sample_rate,
+            .loop = .once,
+            .jam = false,
+        });
+        defer dry.destroy();
+        dry.start();
+        var buf: [1024 * 2]f32 = undefined;
+        var done: u64 = 0;
+        while (!dry.ended() and done < cap_frames) : (done += 1024) dry.render(&buf);
+        if (!dry.ended()) return cap_frames;
+        if (dry.player != null) return dry.framesMixed();
+        return dry.frames.load(.monotonic);
+    }
+
     /// Is a transport running? (An ended IT transport has stopped
     /// itself; an SWM whose tracks all halted is still "playing" until
     /// stopped — its `ended` is the tracks' word.)
@@ -2192,4 +2219,65 @@ test "ring: a DUSK note_on's frame is the trace road's own stamp (§ 7.4 — the
     // ... and the delayed cell's event says which tick it dispatched on
     for (evs) |ev| if (ev.kind == .note_on and ev.dialect == .dusk and ev.row == 9)
         try t.expectEqual(@as(u8, 2), ev.tick);
+}
+
+test "host: duration() is the frame the transport ends on, whatever Engine asks (§ 7.4)" {
+    const gpa = t.allocator;
+    const doc = try testSong(gpa);
+    defer doc.destroy();
+    const live = try Engine.create(gpa, doc, .{}, .{ .sample_rate = 48000, .loop = .forever, .jam = true });
+    defer live.destroy();
+    try t.expectEqual(PASS_FRAMES, try live.duration(100 * PASS_FRAMES));
+    // the cap when the song does not end inside it
+    try t.expectEqual(@as(u64, 10 * ROW_FRAMES), try live.duration(10 * ROW_FRAMES));
+    // the dry run left the live Engine where it was: nothing rendered
+    try t.expectEqual(@as(u64, 0), live.frames.load(.monotonic));
+    try t.expect(live.events.pop() == null);
+}
+
+test "ring: a standalone SWM's rows ride the rack's lane clock, chunk-independently" {
+    const gpa = t.allocator;
+    const bytes = std.fs.cwd().readFileAlloc(gpa, "tests/corpus/swm/demo-example.swm", 1 << 20) catch return error.SkipZigTest;
+    defer gpa.free(bytes);
+    const doc = try song_mod.Song.open(gpa, bytes, .swm, null, null);
+    defer doc.destroy();
+    const big = try Engine.create(gpa, doc, .{}, .{ .sample_rate = 48000 });
+    defer big.destroy();
+    const small = try Engine.create(gpa, doc, .{}, .{ .sample_rate = 48000 });
+    defer small.destroy();
+    try t.expect(big.sw_player != null and big.player == null);
+    big.start();
+    small.start();
+    const a = try gpa.alloc(f32, 4096 * 2);
+    defer gpa.free(a);
+    // the same TOTAL for both roads (an extra chunk is an extra lane
+    // frame's rows); 128 does not divide the 480-frame lane
+    const total: u64 = 4096 * 47;
+    var done: u64 = 0;
+    while (done < total) : (done += 4096) big.render(a);
+    done = 0;
+    while (done < total) : (done += 128) small.render(a[0 .. 128 * 2]);
+
+    const ea = try drainEvents(gpa, big);
+    defer gpa.free(ea);
+    const eb = try drainEvents(gpa, small);
+    defer gpa.free(eb);
+    // the song lane runs at 50 Hz x fspeed (a multispeed tune calls the
+    // player fspeed times a frame; the full tick is the LAST call)
+    const call_frames: u64 = 48000 / (50 * @as(u64, doc.sw_module.?.header.fspeed));
+    var rows: usize = 0;
+    var last: u64 = 0;
+    for (ea) |ev| {
+        try t.expectEqual(events.Dialect.sw, ev.dialect);
+        if (ev.kind == .row) {
+            try t.expect(ev.frame >= last);
+            try t.expectEqual(@as(u64, 0), ev.frame % call_frames);
+
+            last = ev.frame;
+            rows += 1;
+        }
+    }
+    try t.expect(rows > 40); // three tracks, a few rows a second
+    try t.expectEqual(ea.len, eb.len);
+    for (ea, eb) |x, y| try t.expect(std.meta.eql(x, y));
 }

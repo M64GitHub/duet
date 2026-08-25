@@ -100,7 +100,6 @@ pub const events = @import("events.zig");
 pub const Event = events.Event;
 pub const Marker = events.Marker;
 
-
 /// One constant, three faces (s80) — and the C ABI's `duet_version()`.
 pub const version = @import("version.zig");
 
