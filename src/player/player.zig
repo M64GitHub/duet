@@ -18,7 +18,7 @@ const swhy = @import("../sid/swhybrid.zig");
 const rig = @import("../sid/rig.zig"); // MAX_SIDS — the chip inventory's cap
 const dustm = @import("../sid/dust.zig"); // DUST (XIII) — the synth's pure core
 const duskm = @import("../sid/dusk.zig"); // DUSK (XIV) — the wavetable synth's pure core
-const patedit = @import("../ui/patedit.zig"); // movy-free: the SW-in-IT dialect decoder
+const sdfx = @import("../sid/sdfx.zig"); // the SW-in-IT dialect decoder (XXI.c: an engine fact)
 const dsp = @import("../audio/dsp.zig"); // THE ROOM (M17) — the IT-SUM stage lives here
 const fxm = @import("../audio/fx.zig"); // THE SEND FX (M32) — the buses a strip feeds
 const tapm = @import("../audio/tap.zig"); // XVIII THE SCOPE — the probe ring
@@ -1756,14 +1756,14 @@ pub const Player = struct {
 
     /// An SD cell as the hybrid driver's RowIn: note/ins verbatim, the
     /// SW-in-IT dialect fx DECODED (fx=$17 escape -> the small-FX byte;
-    /// big-FX -> fx+param verbatim — patedit.decodeSdFx is the one
+    /// big-FX -> fx+param verbatim — sdfx.decodeSdFx is the one
     /// decoder display and playback share). The excluded tempo bytes
     /// ($10-$15, $1D/$1E) pass through verbatim too: the hybrid no-ops
     /// their EFFECT but the HR carry compare still reads the byte,
     /// exactly like the real player would.
     fn sdRowIn(cell: itf.Cell, delay: u8) swhy.RowIn {
         var r = swhy.RowIn{ .note = cell.note, .ins = cell.ins, .delay = delay };
-        switch (patedit.decodeSdFx(cell)) {
+        switch (sdfx.decodeSdFx(cell)) {
             // a DUET send is not a SW byte: the room hears it (M33,
             // processRowEffects), the chip never does
             .none, .duet => {},
@@ -4015,7 +4015,7 @@ fn sdfxFillCells(cells: []itf.Cell) void {
                     cell.fx = r.fx;
                     cell.fxparam = r.val;
                 } else {
-                    cell.fx = patedit.SMALL_FX_ESCAPE;
+                    cell.fx = sdfx.SMALL_FX_ESCAPE;
                     cell.fxparam = r.fx;
                 }
             }

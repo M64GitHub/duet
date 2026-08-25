@@ -41,6 +41,7 @@ const itf = @import("../it/format.zig");
 const swmod = @import("../sid/swmod.zig");
 const swhy = @import("../sid/swhybrid.zig");
 const fxm = @import("../audio/fx.zig");
+const sdfx = @import("../sid/sdfx.zig"); // the SD column's dialect — the engine's decoder (XXI.c)
 
 // --------------------------------------------------------------- fields
 
@@ -189,28 +190,14 @@ pub fn rowFace(row: usize, len: usize) RowFace {
 }
 
 // ------------------------------------------------------ SW-in-IT dialect
-
-/// fx=$17 carries an fx-column small-FX byte in fxparam (see header).
-pub const SMALL_FX_ESCAPE: u8 = 0x17;
-
-pub const SdFx = union(enum) {
-    none,
-    big: struct { fx: u8, val: u8 }, // $01-$1F + parameter
-    small: u8, // $20-$FF
-    /// M33: one of DUET's own four sends ($18-$1B here — the SW
-    /// player's dead aliases). It is NOT a SW byte: nothing about it
-    /// reaches the chip, so the decoder is where it forks off.
-    duet: struct { unit: fxm.Unit, val: u8 },
-};
-
-pub fn decodeSdFx(cell: itf.Cell) SdFx {
-    if (cell.fx == 0) return .none;
-    if (fxm.sendUnitOf(.sd, cell.fx, cell.fxparam)) |u|
-        return .{ .duet = .{ .unit = u, .val = fxm.sendAmount(cell.fxparam) } };
-    if (cell.fx == SMALL_FX_ESCAPE and cell.fxparam >= 0x20)
-        return .{ .small = cell.fxparam };
-    return .{ .big = .{ .fx = cell.fx, .val = cell.fxparam } };
-}
+//
+// The dialect's bytes and its decoder live in sid/sdfx.zig since XXI.c
+// (THE MODULE BOUNDARY): the player and the SWM export READ them, which
+// makes them an engine fact the library owns. The grid keeps the
+// spellings, so every caller still says `patedit.decodeSdFx`.
+pub const SMALL_FX_ESCAPE = sdfx.SMALL_FX_ESCAPE;
+pub const SdFx = sdfx.SdFx;
+pub const decodeSdFx = sdfx.decodeSdFx;
 
 /// The byte the SD FX field displays and shift-types through: the
 /// big-FX number, or the small-FX byte itself. A DUET send has no

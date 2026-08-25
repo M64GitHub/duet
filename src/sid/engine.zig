@@ -13,6 +13,64 @@
 
 const std = @import("std");
 const c = @cImport(@cInclude("sid_shim.h"));
+
+/// THE SID BACKEND SEAM (XXI.c, DESIGN-LIBDUET § 4.2). What the engine
+/// asks of a chip emulator, named ONCE: a chip, its model and sampling
+/// (set and read back), register writes and reads, clocked samples,
+/// the live envelopes — the functions of `sid_shim.h`. reSID 0.16
+/// behind that shim is the one implementation; a second (a permissive
+/// core for a target that cannot carry GPL, a wasm build without
+/// libc++) would be another struct with these names and NOTHING else
+/// in the tree changes. No second one is built in block XXI — the seam
+/// is here so the license conversation of § 2.1 has a place to land.
+pub const SidBackend = ReSid;
+
+/// reSID 0.16 through sid_shim.cpp — the tree's only reSID @cImport.
+const ReSid = struct {
+    pub const Chip = c.SmSid;
+
+    pub fn create() ?*Chip {
+        return c.sm_sid_create();
+    }
+    pub fn destroy(p: *Chip) void {
+        c.sm_sid_destroy(p);
+    }
+    pub fn reset(p: *Chip) void {
+        c.sm_sid_reset(p);
+    }
+    /// model: 0 = MOS6581, 1 = MOS8580 (the shim's own spelling)
+    pub fn setModel(p: *Chip, model: c_int) void {
+        c.sm_sid_set_model(p, model);
+    }
+    /// method: 0 fast, 1 interpolate, 2 resample, 3 resample-fast.
+    /// 0 on success — reSID refuses some rate/method combinations.
+    pub fn setSampling(p: *Chip, clock_hz: f64, method: c_int, sample_rate: c_int) c_int {
+        return c.sm_sid_set_sampling(p, clock_hz, method, sample_rate);
+    }
+    pub fn getModel(p: *const Chip) c_int {
+        return c.sm_sid_get_model(p);
+    }
+    pub fn getSampling(p: *const Chip) c_int {
+        return c.sm_sid_get_sampling(p);
+    }
+    pub fn write(p: *Chip, addr: u8, value: u8) void {
+        c.sm_sid_write(p, addr, value);
+    }
+    pub fn read(p: *Chip, addr: u8) u8 {
+        return c.sm_sid_read(p, addr);
+    }
+    /// Clock for up to `cycles_inout.*` cycles into at most `buflen`
+    /// mono i16 samples; returns samples written, the cycles NOT
+    /// consumed left in `cycles_inout`.
+    pub fn clock(p: *Chip, cycles_inout: *c_int, buf: [*]i16, buflen: c_int) c_int {
+        return c.sm_sid_clock(p, cycles_inout, buf, buflen);
+    }
+    /// The three voices' envelope counters (0-255), read on the
+    /// clocking thread.
+    pub fn env(p: *Chip, out3: *[3]u8) void {
+        c.sm_sid_env(p, out3);
+    }
+};
 const dsp = @import("../audio/dsp.zig");
 const tapm = @import("../audio/tap.zig"); // XVIII THE SCOPE: the probe // THE ROOM (M17) — per-chip faders
 
@@ -22,18 +80,18 @@ pub const Model = enum(c_int) { mos6581 = 0, mos8580 = 1 };
 pub const Sampling = enum(c_int) { fast = 0, interpolate = 1, resample = 2, resample_fast = 3 };
 
 pub const Sid = struct {
-    ptr: *c.SmSid,
+    ptr: *SidBackend.Chip,
     cycles_per_sample: f64,
     cycle_acc: f64 = 0,
 
     pub fn init(model: Model, sampling: Sampling, sample_rate: u32) !Sid {
-        const p = c.sm_sid_create() orelse return error.SidCreate;
-        c.sm_sid_set_model(p, @intFromEnum(model));
-        if (c.sm_sid_set_sampling(p, PAL_CLOCK, @intFromEnum(sampling), @intCast(sample_rate)) != 0) {
-            c.sm_sid_destroy(p);
+        const p = SidBackend.create() orelse return error.SidCreate;
+        SidBackend.setModel(p, @intFromEnum(model));
+        if (SidBackend.setSampling(p, PAL_CLOCK, @intFromEnum(sampling), @intCast(sample_rate)) != 0) {
+            SidBackend.destroy(p);
             return error.SidSampling;
         }
-        c.sm_sid_reset(p);
+        SidBackend.reset(p);
         return .{
             .ptr = p,
             .cycles_per_sample = PAL_CLOCK / @as(f64, @floatFromInt(sample_rate)),
@@ -41,11 +99,11 @@ pub const Sid = struct {
     }
 
     pub fn deinit(self: *Sid) void {
-        c.sm_sid_destroy(self.ptr);
+        SidBackend.destroy(self.ptr);
     }
 
     pub fn reset(self: *Sid) void {
-        c.sm_sid_reset(self.ptr);
+        SidBackend.reset(self.ptr);
         self.cycle_acc = 0;
     }
 
@@ -60,7 +118,7 @@ pub const Sid = struct {
     /// every register write already lands, and a held note simply
     /// carries on in the new chip's voice.
     pub fn setModel(self: *Sid, model: Model) void {
-        c.sm_sid_set_model(self.ptr, @intFromEnum(model));
+        SidBackend.setModel(self.ptr, @intFromEnum(model));
     }
 
     /// What this chip is CURRENTLY on (XV's proof — the shim remembers,
@@ -68,11 +126,11 @@ pub const Sid = struct {
     /// `cur*` because `model`/`sampling` are what the SETTERS call their
     /// arguments, and a getter that shadows them reads worse than both.
     pub fn curModel(self: *const Sid) Model {
-        return if (c.sm_sid_get_model(self.ptr) == 1) .mos8580 else .mos6581;
+        return if (SidBackend.getModel(self.ptr) == 1) .mos8580 else .mos6581;
     }
 
     pub fn curSampling(self: *const Sid) Sampling {
-        return switch (c.sm_sid_get_sampling(self.ptr)) {
+        return switch (SidBackend.getSampling(self.ptr)) {
             0 => .fast,
             2 => .resample,
             3 => .resample_fast,
@@ -93,7 +151,7 @@ pub const Sid = struct {
     /// only frees). Returns false if reSID refuses the combination —
     /// and then NOTHING changed, mirror included.
     pub fn setSampling(self: *Sid, sampling: Sampling, sample_rate: u32) bool {
-        return c.sm_sid_set_sampling(
+        return SidBackend.setSampling(
             self.ptr,
             PAL_CLOCK,
             @intFromEnum(sampling),
@@ -102,13 +160,13 @@ pub const Sid = struct {
     }
 
     pub fn write(self: *Sid, addr: u8, value: u8) void {
-        c.sm_sid_write(self.ptr, addr, value);
+        SidBackend.write(self.ptr, addr, value);
     }
 
     /// The chip's live per-voice envelope counters (0-255) — real ADSR
     /// levels for the visualizer's VU bars, not an approximation.
     pub fn env(self: *Sid, out3: *[3]u8) void {
-        c.sm_sid_env(self.ptr, out3);
+        SidBackend.env(self.ptr, out3);
     }
 
     /// Render exactly out.len mono samples (cycle remainder carried over).
@@ -119,7 +177,7 @@ pub const Sid = struct {
             self.cycle_acc += @as(f64, @floatFromInt(need)) * self.cycles_per_sample + 8.0;
             var cyc: c_int = @intFromFloat(self.cycle_acc);
             const before = cyc;
-            const m = c.sm_sid_clock(self.ptr, &cyc, out[written..].ptr, @intCast(need));
+            const m = SidBackend.clock(self.ptr, &cyc, out[written..].ptr, @intCast(need));
             self.cycle_acc -= @floatFromInt(before - cyc);
             written += @intCast(m);
             if (m == 0 and cyc == before) {

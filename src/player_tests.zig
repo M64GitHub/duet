@@ -75,7 +75,7 @@ test {
 }
 test {
     _ = @import("sid/swexport.zig"); // EXPORT SID -> .SWM (crosses it/ui/sid)
-    _ = @import("sid/swiwriter.zig"); // .swi save (its tests reach into ui/)
+    _ = @import("sid/swiwriter.zig"); // .swi save (the editor's round trips sit beside the editor since XXI.c)
     _ = @import("sid/rig.zig"); // THE RIG — chips, the fixed home, columns
     _ = @import("sid/dust.zig"); // DUST (XIII) — the synth's pure core
     _ = @import("sid/dusk.zig"); // DUSK (XIV) — the wavetable synth's pure core

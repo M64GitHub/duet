@@ -49,7 +49,7 @@ pub fn mapNote(it_note: u8) u8 {
 }
 
 /// One SID channel's slice of a pattern row, as the player hands it
-/// over — the SW-in-IT dialect already DECODED (patedit.decodeSdFx at
+/// over — the SW-in-IT dialect already DECODED (sdfx.decodeSdFx at
 /// the player boundary; the $17 small-FX escape is invisible here).
 pub const RowIn = struct {
     note: u8 = 0, // IT encoding: 0 empty, 1..120, 253/254/255 fade/cut/off

@@ -91,46 +91,8 @@ test "corpus: write(load(f)) is byte-identical for all 324 example .swi" {
     try t.expectEqual(@as(usize, 324), count);
 }
 
-test "the editor's own instruments survive the round trip too" {
-    const gpa = t.allocator;
-    const swiedit = @import("../ui/swiedit.zig");
-    // SID-Wizard's blank instrument, grown a row in every table — the
-    // shape a brand-new .swi actually has when it reaches disk
-    var inst = swiedit.blank();
-    inst = try swiedit.insertRow(&inst, .wf, 1);
-    inst = try swiedit.insertRow(&inst, .pw, 0);
-    inst = try swiedit.insertRow(&inst, .flt, 0);
-    inst.name = "NEWSOUND".*;
-
-    const bytes = try write(gpa, &inst);
-    defer gpa.free(bytes);
-    try t.expectEqualSlices(u8, &LOAD_ADDR, bytes[0..2]);
-    const back = try swinst.parseSwiFile(bytes);
-    try t.expectEqual(inst.size, back.size);
-    try t.expectEqualSlices(
-        u8,
-        inst.data[0 .. @as(usize, inst.size) + 1],
-        back.data[0 .. @as(usize, back.size) + 1],
-    );
-    try t.expectEqualStrings("NEWSOUND", back.nameTrim());
-    try t.expectEqual(@as(usize, 2), swiedit.rowCount(&back, .wf));
-    try t.expectEqual(@as(usize, 1), swiedit.rowCount(&back, .pw));
-    try t.expectEqual(@as(usize, 1), swiedit.rowCount(&back, .flt));
-}
-
-test "refusals: an oversized body and broken pointers, each by name" {
-    const gpa = t.allocator;
-    const swiedit = @import("../ui/swiedit.zig");
-    var big = swiedit.blank();
-    while (@as(usize, big.size) + 3 <= swiedit.MAX_INST_SIZE)
-        big = try swiedit.insertRow(&big, .wf, 0);
-    // the editor stops exactly at the line the writer would refuse
-    const ok = try write(gpa, &big);
-    gpa.free(ok);
-    big.size += 3; // ... forced past it
-    try t.expectError(Error.InstrumentTooBig, write(gpa, &big));
-
-    var bent = swiedit.blank();
-    bent.data[swinst.OFF_FLT_PTR] = bent.data[swinst.OFF_PW_PTR]; // flt <= pw
-    try t.expectError(Error.BadTablePointers, write(gpa, &bent));
-}
+// The two tests that fed the EDITOR's instruments through this writer
+// (SID-Wizard's blank grown a row per table; the size cap the editor
+// stops at) live beside the editor since XXI.c — ui/swiedit.zig § the
+// writer meets the editor: the library may not import the app, and a
+// test body is an import too.

@@ -1610,3 +1610,54 @@ test "s102: onTextField — the NAME yields to text, the header values and table
     ed.cur = .{ .pane = .wf, .idx = indexOf(.name) };
     try t.expect(!onTextField(&ed)); // the tables speak hex only
 }
+
+// ------------------------------------- the writer meets the editor (XXI.c)
+//
+// Moved here from sid/swiwriter.zig: the writer's corpus round trip
+// stays with the writer, but THESE two feed it the editor's own
+// instruments — and a test body that imports the editor is a library
+// file importing the app, which the module boundary forbids.
+
+test "the editor's own instruments survive the round trip too" {
+    const gpa = t.allocator;
+    const swiwriter = @import("../sid/swiwriter.zig");
+    // SID-Wizard's blank instrument, grown a row in every table — the
+    // shape a brand-new .swi actually has when it reaches disk
+    var inst = blank();
+    inst = try insertRow(&inst, .wf, 1);
+    inst = try insertRow(&inst, .pw, 0);
+    inst = try insertRow(&inst, .flt, 0);
+    inst.name = "NEWSOUND".*;
+
+    const bytes = try swiwriter.write(gpa, &inst);
+    defer gpa.free(bytes);
+    try t.expectEqualSlices(u8, &swiwriter.LOAD_ADDR, bytes[0..2]);
+    const back = try swinst.parseSwiFile(bytes);
+    try t.expectEqual(inst.size, back.size);
+    try t.expectEqualSlices(
+        u8,
+        inst.data[0 .. @as(usize, inst.size) + 1],
+        back.data[0 .. @as(usize, back.size) + 1],
+    );
+    try t.expectEqualStrings("NEWSOUND", back.nameTrim());
+    try t.expectEqual(@as(usize, 2), rowCount(&back, .wf));
+    try t.expectEqual(@as(usize, 1), rowCount(&back, .pw));
+    try t.expectEqual(@as(usize, 1), rowCount(&back, .flt));
+}
+
+test "refusals: an oversized body and broken pointers, each by name" {
+    const gpa = t.allocator;
+    const swiwriter = @import("../sid/swiwriter.zig");
+    var big = blank();
+    while (@as(usize, big.size) + 3 <= MAX_INST_SIZE)
+        big = try insertRow(&big, .wf, 0);
+    // the editor stops exactly at the line the writer would refuse
+    const ok = try swiwriter.write(gpa, &big);
+    gpa.free(ok);
+    big.size += 3; // ... forced past it
+    try t.expectError(swiwriter.Error.InstrumentTooBig, swiwriter.write(gpa, &big));
+
+    var bent = blank();
+    bent.data[swinst.OFF_FLT_PTR] = bent.data[swinst.OFF_PW_PTR]; // flt <= pw
+    try t.expectError(swiwriter.Error.BadTablePointers, swiwriter.write(gpa, &bent));
+}

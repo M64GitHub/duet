@@ -4,7 +4,7 @@
 //! authored in the IT grid (the SW-in-IT dialect on M7 hybrid channels)
 //! become a standalone SID-Wizard module. The mapping is the dialect
 //! read backwards — ins bytes and big/small-FX are ALREADY SW encoding
-//! (patedit.decodeSdFx unwraps the $17 escape), notes map through the
+//! (sdfx.decodeSdFx unwraps the $17 escape), notes map through the
 //! hybrid's own mapNote (sw = it - 12, octave-wrapped into range), so
 //! the exported module replays the exact register stream the duet's
 //! hybrid produced (pinned by the export oracle in the player tests).
@@ -28,7 +28,7 @@
 
 const std = @import("std");
 const itf = @import("../it/format.zig");
-const patedit = @import("../ui/patedit.zig");
+const sdfx = @import("sdfx.zig"); // the SD column's dialect (XXI.c)
 const fxm = @import("../audio/fx.zig");
 const swmod = @import("swmod.zig");
 const swinst = @import("swinst.zig");
@@ -287,7 +287,7 @@ fn convertPattern(
         row.ins = cell.ins & 0x7F;
         if (row.ins >= 1 and row.ins < 0x3F and row.ins > pool_len)
             st.dangling_ins += 1;
-        switch (patedit.decodeSdFx(cell)) {
+        switch (sdfx.decodeSdFx(cell)) {
             .none => {},
             .big => |b| {
                 if (tempoFamilyBigFx(b.fx)) {
@@ -380,7 +380,7 @@ test "export: dialect cells become SW rows, tempo family drops, dedup shares" {
     }.f;
     put(p, 0, 4, .{ .note = 49, .ins = 1 }); // C-4 -> SW $25
     put(p, 2, 4, .{ .fx = 0x03, .fxparam = 0x40 }); // big-FX porta
-    put(p, 4, 4, .{ .fx = patedit.SMALL_FX_ESCAPE, .fxparam = 0x9C }); // small vib rate
+    put(p, 4, 4, .{ .fx = sdfx.SMALL_FX_ESCAPE, .fxparam = 0x9C }); // small vib rate
     put(p, 6, 4, .{ .note = itf.NOTE_OFF }); // gate off
     put(p, 8, 4, .{ .note = 49, .ins = 0x3F }); // legato
     put(p, 10, 4, .{ .fx = 0x14, .fxparam = 0x80 }); // Txx: tempo family -> dropped
