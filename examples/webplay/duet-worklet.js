@@ -115,7 +115,7 @@ class DuetProcessor extends AudioWorkletProcessor {
     this.pos = this.E.duet_wasm_alloc(24);
     this.opts = this.E.duet_wasm_alloc(8);
     console.log('[duet-worklet] libduet', this.cstr(this.E.duet_version()), 'instantiated');
-    this.port.postMessage({ type: 'ready', version: this.cstr(this.E.duet_version()), sampleRate });
+    this.port.postMessage({ type: 'ready', version: this.cstr(this.E.duet_version()), mode: this.E.duet_wasm_mode ? this.cstr(this.E.duet_wasm_mode()) : 'unknown', bytes: bytes.byteLength, sampleRate });
   }
 
   // -------------------------------------------------------- the song

@@ -11,6 +11,7 @@
 //!                                      resolver is the table's lookup, so JS
 //!                                      never hands the library a C callback
 //!   duet_wasm_error                    the last open's duet_open_error
+//!   duet_wasm_mode                     the build mode ("ReleaseSmall"; a "Debug" module cannot keep up)
 //!
 //! The build is wasm32-wasi as a REACTOR (no _start; `_initialize` runs
 //! libc's constructors) and SINGLE-THREADED: an AudioWorklet renders and
@@ -19,9 +20,17 @@
 //! filestat_get — libc's stdio, never called on the render road); the
 //! page's stub answers them with ENOSYS. `tools/wasm-ab.sh` is the pin.
 const std = @import("std");
+const builtin = @import("builtin");
 
 comptime {
     _ = @import("capi.zig"); // the 53 duet_* exports
+}
+
+/// The module's build mode, for the page's header: a "Debug" module
+/// cannot keep up with a heavy song, and a browser may keep serving one
+/// it cached (s136d) — the page says which one it runs.
+export fn duet_wasm_mode() [*:0]const u8 {
+    return @tagName(builtin.mode).ptr;
 }
 
 /// The library's own allocator on this target (capi.zig's release choice).

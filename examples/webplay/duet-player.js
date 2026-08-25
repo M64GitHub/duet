@@ -274,7 +274,9 @@ async function boot() {
   S.ctx = ctx;
   window.duet = S; // the page's state, for the browser console and tools/webplay-smoke.mjs
   if (params.get('autotest')) { ctx.resume(); setTimeout(selfTest, Number(params.get('autotest')) > 1 ? Number(params.get('autotest')) : 4000); }
-  S.stage = 'context up'; await ctx.audioWorklet.addModule('duet-worklet.js'); S.stage = 'worklet added';
+  // the worklet script and the module are fetched fresh (revalidated) on every load: a browser once kept
+  // serving a Debug module a check had installed for a minute, and the page could not tell (s136d)
+  S.stage = 'context up'; await ctx.audioWorklet.addModule('duet-worklet.js?v=' + Date.now()); S.stage = 'worklet added';
   const node = new AudioWorkletNode(ctx, 'duet-processor', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2] });
   const gain = ctx.createGain(); gain.gain.value = 0.8;
   const analyser = ctx.createAnalyser(); analyser.fftSize = 2048; analyser.smoothingTimeConstant = 0.6;
@@ -282,7 +284,7 @@ async function boot() {
   node.connect(gain); gain.connect(ctx.destination); gain.connect(analyser); gain.connect(split); split.connect(anL, 0); split.connect(anR, 1);
   Object.assign(S, { node, gain, analyser, anL, anR });
   node.port.onmessage = (e) => onWorklet(e.data);
-  const bytes = await (await fetch('duet.wasm')).arrayBuffer(); // the worklet compiles it itself (see duet-worklet.js)
+  const bytes = await (await fetch('duet.wasm', { cache: 'no-cache' })).arrayBuffer(); // revalidated; the worklet compiles it itself
   S.stage = 'wasm fetched';
   node.port.postMessage({ type: 'module', bytes }, [bytes]);
   S.stage = 'module posted';
@@ -293,9 +295,14 @@ async function boot() {
 function send(m) { if (S.node) S.node.port.postMessage(m); }
 function onWorklet(m) {
   switch (m.type) {
-    case 'ready':
-      S.ready = true; S.version = m.version; $('#version').textContent = 'libduet ' + m.version + ' · web player';
-      setStatus('ready — drop a song, open files, or pick one from the gallery'); afterReady(); break;
+    case 'ready': {
+      S.ready = true; S.version = m.version; S.mode = m.mode; S.moduleBytes = m.bytes;
+      const mb = (m.bytes / 1048576).toFixed(1) + ' MB';
+      $('#version').textContent = 'libduet ' + m.version + ' · ' + m.mode + ' ' + mb + ' · web player';
+      if (m.mode === 'Debug') setStatus('this is a DEBUG module (' + mb + '): it cannot keep up with a heavy song — run `zig build wasm` for the fast one and reload', true);
+      else setStatus('ready (' + m.mode + ', ' + mb + ') — drop a song, open files, or pick one from the gallery');
+      afterReady(); break;
+    }
     case 'opened': {
       const info = m.info; S.info = info; S.ended = false; S.columns.clear(); S.queue.length = 0; S.badgeCo = false; S.rowsSeen = 0;
       $('#title').textContent = info.title || info.name; $('#author').textContent = info.author ? '(' + info.author + ')' : '';
@@ -418,7 +425,7 @@ async function afterReady() {
   else if (params.get('autotest') && S.gallery.length) { $('#gallery').value = S.gallery[0].main; openGallery(S.gallery[0], true); }
 }
 function selfTest() {
-  const p = S.position || {}, line = `SELFTEST ${S.info && S.frames > 0 && S.eventsSeen > 0 ? 'ok' : 'FAIL'} version=${S.version} title="${S.info ? S.info.title : ''}" kind=${S.info ? S.info.kind : '-'} frames=${S.frames} events=${S.eventsSeen} rows=${S.rowsSeen} columns=${S.columns.size} load=${Math.round(S.load * 100)}% ready=${S.ready} ctx=${S.ctx ? S.ctx.state : '-'} status="${$('#status').textContent}"`;
+  const p = S.position || {}, line = `SELFTEST ${S.info && S.frames > 0 && S.eventsSeen > 0 ? 'ok' : 'FAIL'} version=${S.version} mode=${S.mode} bytes=${S.moduleBytes} title="${S.info ? S.info.title : ''}" kind=${S.info ? S.info.kind : '-'} frames=${S.frames} events=${S.eventsSeen} rows=${S.rowsSeen} columns=${S.columns.size} load=${Math.round(S.load * 100)}% ready=${S.ready} ctx=${S.ctx ? S.ctx.state : '-'} status="${$('#status').textContent}"`;
   $('#selftest').textContent = line; console.log(line);
 }
 
