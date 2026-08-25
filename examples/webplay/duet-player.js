@@ -31,6 +31,7 @@ const S = {
   info: null, position: null, load: 0, dropped: 0, ended: false, loop: -1,
   columns: new Map(), queue: [], viz: 'scope', bars: 'normal', eventsSeen: 0, rowsSeen: 0,
   gallery: [], folder: [], folderTitle: '', rows: [], sel: 0, filter: '', panelOpen: false, pendingFolder: null, playing: '',
+  helpOpen: false, helpAt: 0,
   beat: 0, bar: 0, markerFlash: 0, lastOrder: -1, badgeCo: false, frames: 0, scale: 1,
   spec: new Float32Array(30), specPeak: new Float32Array(30), specVel: new Float32Array(30), specHold: new Float32Array(30),
   vu: [0, 0], vuPeak: [0, 0], vuVel: [0, 0], vuHold: [0, 0], time: 0,
@@ -584,6 +585,46 @@ $('#panel-list').addEventListener('click', (e) => {
 });
 $('#panel-filter').addEventListener('input', (e) => { S.filter = e.target.value; S.sel = 0; renderPanel(); });
 
+// ------------------------------------------------------------- the help
+// THE HELP (XXIII.j) — the tracker's own help box, in a page: a framed panel
+// whose title sits on the top border, a topic strip you page with ←/→, one
+// scrolling section at a time, `? or Esc closes` on the bottom border. The
+// prose lives in index.html, where prose belongs; this only pages it.
+const helpSections = [...document.querySelectorAll('#help section')];
+function showHelp(on, page) {
+  S.helpOpen = on;
+  document.body.classList.toggle('help', on);
+  $('#b-help').classList.toggle('on', on);
+  if (on) helpPage(page === undefined ? S.helpAt : page);
+}
+function helpPage(i) {
+  S.helpAt = (i + helpSections.length) % helpSections.length;
+  helpSections.forEach((s, k) => s.classList.toggle('on', k === S.helpAt));
+  $('#help-tabs').innerHTML = '<span class="arrow">◀</span>' +
+    helpSections.map((s, k) => `<span data-i="${k}"${k === S.helpAt ? ' class="on"' : ''}>${esc(s.dataset.title)}</span>`).join('<span class="arrow">·</span>') +
+    '<span class="arrow">▶</span>';
+  $('#help-body').scrollTop = 0;
+}
+$('#help-tabs').addEventListener('click', (e) => { const t = e.target.closest('[data-i]'); if (t) helpPage(Number(t.dataset.i)); });
+$('#b-help').addEventListener('click', () => showHelp(!S.helpOpen));
+// the keys the help box takes while it is up; everything else is refused so a
+// stray Space cannot pause the song you are reading about
+function helpKey(e) {
+  const body = $('#help-body'), step = body.clientHeight * 0.85;
+  switch (e.key) {
+    case 'ArrowRight': helpPage(S.helpAt + 1); return true;
+    case 'ArrowLeft': helpPage(S.helpAt - 1); return true;
+    case 'ArrowDown': body.scrollTop += 40; return true;
+    case 'ArrowUp': body.scrollTop -= 40; return true;
+    case 'PageDown': body.scrollTop += step; return true;
+    case 'PageUp': body.scrollTop -= step; return true;
+    case 'Home': body.scrollTop = 0; return true;
+    case 'End': body.scrollTop = body.scrollHeight; return true;
+    case 'Escape': case '?': case 'F1': showHelp(false); return true;
+  }
+  return false;
+}
+
 // ----------------------------------------------------------- the roads
 document.addEventListener('dragover', (e) => { e.preventDefault(); document.body.classList.add('dragging'); });
 document.addEventListener('dragleave', (e) => { if (!e.relatedTarget) document.body.classList.remove('dragging'); });
@@ -635,6 +676,7 @@ document.querySelectorAll('#modes span[data-viz]').forEach((el) => el.addEventLi
 function setViz(mode) { S.viz = mode; document.querySelectorAll('#modes span[data-viz]').forEach((el) => el.classList.toggle('on', el.dataset.viz === mode)); }
 document.addEventListener('keydown', (e) => {
   const inField = e.target.tagName === 'SELECT' || e.target.tagName === 'INPUT';
+  if (S.helpOpen) { if (helpKey(e)) e.preventDefault(); return; } // the help is on top: it takes its keys and swallows the rest
   if (S.panelOpen) { // the panel takes the four keys that move it; the filter box takes the rest
     switch (e.key) {
       case 'ArrowDown': e.preventDefault(); return moveSel(1);
@@ -651,6 +693,7 @@ document.addEventListener('keydown', (e) => {
     case 'Enter': $('#b-play').click(); break;
     case 'Escape': $('#b-stop').click(); break;
     case 'f': case 'F': e.preventDefault(); showPanel(true); break; // the panel takes the filter's focus: the f must not land in it
+    case '?': case 'F1': e.preventDefault(); showHelp(true); break;
     case 'l': case 'L': loopToggle(); break;
     case 'ArrowLeft': setViz(VIZ_MODES[(VIZ_MODES.indexOf(S.viz) + VIZ_MODES.length - 1) % VIZ_MODES.length]); break;
     case 'ArrowRight': setViz(VIZ_MODES[(VIZ_MODES.indexOf(S.viz) + 1) % VIZ_MODES.length]); break;
@@ -675,7 +718,7 @@ async function afterReady() {
   showPanel(true); // nothing named: the page opens on its files
 }
 function selfTest() {
-  const p = S.position || {}, line = `SELFTEST ${S.info && S.frames > 0 && S.eventsSeen > 0 ? 'ok' : 'FAIL'} version=${S.version} mode=${S.mode} bytes=${S.moduleBytes} title="${S.info ? S.info.title : ''}" kind=${S.info ? S.info.kind : '-'} frames=${S.frames} events=${S.eventsSeen} rows=${S.rowsSeen} columns=${S.columns.size} gallery=${S.gallery.length} files=${S.folder.length} folders=${window.showDirectoryPicker ? 'handle' : 'snapshot'} load=${Math.round(S.load * 100)}% ready=${S.ready} ctx=${S.ctx ? S.ctx.state : '-'} status="${$('#status').textContent}"`;
+  const p = S.position || {}, line = `SELFTEST ${S.info && S.frames > 0 && S.eventsSeen > 0 ? 'ok' : 'FAIL'} version=${S.version} mode=${S.mode} bytes=${S.moduleBytes} title="${S.info ? S.info.title : ''}" kind=${S.info ? S.info.kind : '-'} frames=${S.frames} events=${S.eventsSeen} rows=${S.rowsSeen} columns=${S.columns.size} gallery=${S.gallery.length} files=${S.folder.length} folders=${window.showDirectoryPicker ? 'handle' : 'snapshot'} help=${S.helpOpen ? 'p' + S.helpAt : 'closed'}/${helpSections.length} load=${Math.round(S.load * 100)}% ready=${S.ready} ctx=${S.ctx ? S.ctx.state : '-'} status="${$('#status').textContent}"`;
   $('#selftest').textContent = line; console.log(line);
 }
 
