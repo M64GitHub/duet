@@ -33,7 +33,7 @@
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 CACHE=${LIB_AB_CACHE:-$HOME/.cache/duet-lib-ab}
-TAG=${LIB_AB_TAG:-pre-libduet}
+TAG=${LIB_AB_TAG:-chunk-exact}
 CAP=${LIB_AB_SECONDS:-20}
 OPT=${LIB_AB_OPT:-}                                # HEAD's mode: the default (Debug) unless told — one flag
 TAG_OPT=${LIB_AB_TAG_OPT:--Doptimize=ReleaseFast}  # the tag's: built once, so the fast one
@@ -67,16 +67,12 @@ n=0; fail=0; skipped=0; known=0
 # the tag — reported, listed, never counted as a failure, and a row in
 # this list that happens to be identical costs nothing. Every entry
 # cites the session that moved it; an entry nobody can explain is a
-# regression wearing a label.
-#   sid-test  s129: the self-test's noise hat asked for 9 kHz, which the
-#             frequency register cannot hold; the cast wrapped it to
-#             ~1.3 kHz in ReleaseFast and panicked in Debug — clamped at
-#             the chip's ceiling now (src/sid/testplayer.zig freqReg)
-#   page:help:*  s134: the PATTERN help page grew a SYNC MARKER section
-#             (ALT+G had no line in the popup — the UI explains itself);
-#             the tag's help has no marker key at all. Text only, three
-#             session shapes, no audio row moved.
-KNOWN_DIFF=" sid-test page:help:dk-tune.it page:help:hybrid-demo.zon page:help:congabeat.swm "
+# regression wearing a label. EMPTY since s135: the tag moved to
+# `chunk-exact` (THE CHIP CLOCK SLACK, the one commit that moved the
+# sound on purpose), and s129's sid-test row and s134's three help
+# rows went inside it. The shape of an entry, for the next one:
+#   sid-test  s129: the self-test's noise hat asked for 9 kHz ... clamped
+KNOWN_DIFF=" "
 is_known() { case "$KNOWN_DIFF" in *" $1 "*) return 0 ;; esac; return 1; }
 
 # run_sub BINDIR EXE OUTFILE ARGS...  — every @OUT@ in ARGS becomes OUTFILE
