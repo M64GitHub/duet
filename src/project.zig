@@ -1216,19 +1216,24 @@ pub fn parse(gpa: std.mem.Allocator, bytes: []const u8, diag: ?*Diag) Error!Proj
     }
 
     // ---- resolve into the arena -------------------------------------
-    var arena = std.heap.ArenaAllocator.init(gpa);
-    errdefer arena.deinit();
-    const a = arena.allocator();
-
+    // THE ARENA IS THE PROJECT'S FROM THE FIRST BYTE (s128b). It used
+    // to be a local, copied INTO the struct literal ahead of the dupes
+    // that followed it — and an ArenaAllocator's `allocator()` points
+    // at the struct it was taken from, so every allocation landed on
+    // the local's list and `deinit` walked the copy's empty one: every
+    // project ever read leaked whole (both synth banks live in here),
+    // in the app and in every test, unseen because the test gate is
+    // ReleaseFast and `std.testing.allocator` only counts in Debug.
+    // Allocate THROUGH the field; the value returned carries the list.
     var p = Project{
-        .arena = arena,
-        .name = try a.dupe(u8, raw.name),
-        .author = try a.dupe(u8, raw.author),
-        .comment = try a.dupe(u8, raw.comment),
+        .arena = std.heap.ArenaAllocator.init(gpa),
+        .name = "",
+        .author = "",
+        .comment = "",
         .it = null,
         .swm = null,
         .swi_bank = &.{},
-        .sid_channels = try a.dupe(u8, raw.sid_channels),
+        .sid_channels = &.{},
         .sid_model = null,
         .version_in = raw.version,
         .rig = buildRig(&raw),
@@ -1240,9 +1245,17 @@ pub fn parse(gpa: std.mem.Allocator, bytes: []const u8, diag: ?*Diag) Error!Proj
         .bounce = .{},
         .chords = @splat(0),
         .chords_len = 0,
-        .dust_bank = try buildDustBank(&raw, a),
-        .dusk_bank = try buildDuskBank(&raw, a),
+        .dust_bank = &.{},
+        .dusk_bank = &.{},
     };
+    errdefer p.arena.deinit();
+    const a = p.arena.allocator();
+    p.name = try a.dupe(u8, raw.name);
+    p.author = try a.dupe(u8, raw.author);
+    p.comment = try a.dupe(u8, raw.comment);
+    p.sid_channels = try a.dupe(u8, raw.sid_channels);
+    p.dust_bank = try buildDustBank(&raw, a);
+    p.dusk_bank = try buildDuskBank(&raw, a);
     buildRoom(&raw, &p.room, &p.sid_mute);
     // the session chord table (s37): bytes load-clamped to the rail
     for (raw.chords) |cb| {
@@ -2733,6 +2746,20 @@ fn testSave(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
 
 fn parseInline(gpa: std.mem.Allocator, comptime zon: [:0]const u8) Error!Project {
     return parse(gpa, zon, &test_diag);
+}
+
+test "s128b: the arena the reader hands back OWNS what it allocated" {
+    // The copy-before-allocate leak (see parse): a Project whose arena
+    // never saw its own dupes reports a capacity of 0 and frees
+    // nothing on deinit. This pin holds in ReleaseFast too, where the
+    // testing allocator cannot count leaks.
+    const gpa = std.testing.allocator;
+    var p = try parseInline(gpa,
+        \\.{ .name = "owned", .author = "m64", .it = "song.it" }
+    );
+    defer p.deinit();
+    try std.testing.expect(p.arena.queryCapacity() > 0);
+    try std.testing.expectEqualStrings("owned", p.name);
 }
 
 test "project: hybrid form parses, the .it resolves to the project dir" {

@@ -363,7 +363,10 @@ fn testModule(gpa: std.mem.Allocator) !*itf.Module {
     for (&sq, 0..) |*s, i| s.* = if ((i / 40) % 2 == 0) 20000 else -20000;
     _ = try m.appendSample("beep", "beep.wav", 8363, 1, &sq);
     var saw: [2000]i16 = undefined;
-    for (&saw, 0..) |*s, i| s.* = @intCast((i % 200) * 250 - 25000);
+    // in i32: the usize form underflowed for the ramp's first half and
+    // was right only by two's-complement wrap in ReleaseFast (s128b —
+    // a checked overflow in Debug); the same samples either way
+    for (&saw, 0..) |*s, i| s.* = @intCast(@as(i32, @intCast(i % 200)) * 250 - 25000);
     _ = try m.appendSample("saw", "saw.wav", 8363, 1, &saw);
     // ch0 plays the beep, ch1 the saw — distinct stems by construction
     m.patterns[0].cells[0 * itf.MAX_CHANNELS + 0] = .{ .note = 61, .ins = 1 };

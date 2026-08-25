@@ -1156,7 +1156,11 @@ test "note_trig counts notes, not gates: congabeat's L= row ticks it" {
         const row = p.tracks[0].ui_row;
         const now = p.note_trig[0].load(.monotonic);
         if (now != last) {
-            ticked[row] = true;
+            // the call that carries the transport onto row 12 can tick
+            // there too — a row this table does not cover (s128b: the
+            // write past the array was a silent stack clobber in
+            // ReleaseFast and an index panic in Debug)
+            if (row < ticked.len) ticked[row] = true;
             last = now;
         }
         last_row = row;

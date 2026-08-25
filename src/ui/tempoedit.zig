@@ -306,12 +306,25 @@ fn applyRows(
 ///
 /// null means the buffer refused (caller turns that into the budget
 /// sentence).
+///
+/// `out` MUST NOT ALIAS `table`: the rebuild reads the old table
+/// program by program while writing the new one, and a program that
+/// grows would write over bytes not yet read (the app hands a fresh
+/// scratch — `tempoApply`'s local — and copies the result back). The
+/// tests used to chain edits through one buffer, which "worked" in
+/// ReleaseFast only because memcpy tolerated the overlap (s128b: an
+/// `@memcpy arguments alias` panic in Debug).
 pub fn rebuild(
     table: []const u8,
     num: u8,
     values: []const u8,
     out: *[swmod.TEMPO_CAP]u8,
 ) ?[]const u8 {
+    if (table.len > 0) {
+        const tb = @intFromPtr(table.ptr);
+        const ob = @intFromPtr(out);
+        std.debug.assert(tb + table.len <= ob or ob + out.len <= tb);
+    }
     const total = count(table);
     var w: usize = 0;
     var n: usize = 0; // programs fully written so far (source side)
@@ -501,11 +514,12 @@ test "the real corpus tables decode and rebuild identically" {
 
 test "digits type decimal with the orderlist's shift-entry" {
     var out: [swmod.TEMPO_CAP]u8 = undefined;
+    var out2: [swmod.TEMPO_CAP]u8 = undefined; // a chained edit reads the last result: never its own buffer
     // prog 1 row 0 holds 6; '3' shifts to 63
     const a = key(&TABLE, &Editor{ .prog = 1, .row = 0 }, .{ .char = '3' }, BUDGET, &out).set;
     try t.expectEqual(@as(u8, 63), a.bytes[0]);
     // 63 then '9' would be 639 -> restarts at 9
-    const b = key(a.bytes, &Editor{ .prog = 1, .row = 0 }, .{ .char = '9' }, BUDGET, &out).set;
+    const b = key(a.bytes, &Editor{ .prog = 1, .row = 0 }, .{ .char = '9' }, BUDGET, &out2).set;
     try t.expectEqual(@as(u8, 9), b.bytes[0]);
     // '.' zeroes; the terminator byte keeps its bit through an edit
     const z = key(&TABLE, &Editor{ .prog = 1, .row = 3 }, .{ .char = '.' }, BUDGET, &out).set;
@@ -578,27 +592,37 @@ test "SH+BKSP inserts a default-1 row ABOVE the cursor (m64, third notes)" {
 }
 
 test "deleting a program's last row drops it - embedded ones hold place" {
-    var out: [swmod.TEMPO_CAP]u8 = undefined;
+    // one buffer per step: a chained edit READS the last result while
+    // it writes, and `g` compares against `c` after four more edits —
+    // through one shared buffer that comparison was a slice against
+    // itself (s128b)
+    var o1: [swmod.TEMPO_CAP]u8 = undefined;
+    var o2: [swmod.TEMPO_CAP]u8 = undefined;
+    var o3: [swmod.TEMPO_CAP]u8 = undefined;
+    var o4: [swmod.TEMPO_CAP]u8 = undefined;
+    var o5: [swmod.TEMPO_CAP]u8 = undefined;
+    var o6: [swmod.TEMPO_CAP]u8 = undefined;
+    var o7: [swmod.TEMPO_CAP]u8 = undefined;
     // prog 3 = [3,4↺]: drop both rows -> the table ends after prog 2
-    const a = key(&TABLE, &Editor{ .prog = 3, .row = 1 }, .delete, BUDGET, &out).set;
-    const b = key(a.bytes, &Editor{ .prog = 3, .row = 0 }, .delete, BUDGET, &out).set;
+    const a = key(&TABLE, &Editor{ .prog = 3, .row = 1 }, .delete, BUDGET, &o1).set;
+    const b = key(a.bytes, &Editor{ .prog = 3, .row = 0 }, .delete, BUDGET, &o2).set;
     try t.expectEqualSlices(u8, &[_]u8{ 0x06, 0x06, 0x05, 0x86, 0x88 }, b.bytes);
     // prog 2's only row: EMBEDDED, so it stays as SW's $80 empty and
     // prog 3 keeps its number ($12/$15 operands in patterns point at it)
-    const c = key(&TABLE, &Editor{ .prog = 2, .row = 0 }, .delete, BUDGET, &out).set;
+    const c = key(&TABLE, &Editor{ .prog = 2, .row = 0 }, .delete, BUDGET, &o3).set;
     try t.expectEqualSlices(u8, &[_]u8{ 0x06, 0x06, 0x05, 0x86, 0x80, 0x03, 0x84 }, c.bytes);
     // dropping prog 3 behind it leaves the placeholder VISIBLE (no
     // silent cascade — what the hand made, only DEL takes away)...
-    const d = key(c.bytes, &Editor{ .prog = 3, .row = 1 }, .delete, BUDGET, &out).set;
-    const e2 = key(d.bytes, &Editor{ .prog = 3, .row = 0 }, .delete, BUDGET, &out).set;
+    const d = key(c.bytes, &Editor{ .prog = 3, .row = 1 }, .delete, BUDGET, &o4).set;
+    const e2 = key(d.bytes, &Editor{ .prog = 3, .row = 0 }, .delete, BUDGET, &o5).set;
     try t.expectEqualSlices(u8, &[_]u8{ 0x06, 0x06, 0x05, 0x86, 0x80 }, e2.bytes);
     // ... and DEL on ITS only row (now the last program) drops it too
-    const f = key(e2.bytes, &Editor{ .prog = 2, .row = 0 }, .delete, BUDGET, &out).set;
+    const f = key(e2.bytes, &Editor{ .prog = 2, .row = 0 }, .delete, BUDGET, &o6).set;
     try t.expectEqualSlices(u8, &[_]u8{ 0x06, 0x06, 0x05, 0x86 }, f.bytes);
     // DEL on an EMBEDDED placeholder's row rebuilds the same bytes —
     // the caller's identical-bytes check turns that into the teaching
     // receipt instead of a no-op undo record
-    const g = key(c.bytes, &Editor{ .prog = 2, .row = 0 }, .delete, BUDGET, &out).set;
+    const g = key(c.bytes, &Editor{ .prog = 2, .row = 0 }, .delete, BUDGET, &o7).set;
     try t.expectEqualSlices(u8, c.bytes, g.bytes);
 }
 
