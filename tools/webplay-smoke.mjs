@@ -6,7 +6,7 @@
 // wasm compiled, the worklet up, a gallery song opened, frames rendered,
 // ring events drawn. Node's own WebSocket (>= 22) is the client.
 //
-//   node tools/webplay-smoke.mjs [--song swm/congabeat.swm] [--seconds 8] [--shot page.png]
+//   node tools/webplay-smoke.mjs [--song swm/congabeat.swm | --files a.zon,a.it] [--seconds 8] [--shot page.png]
 //
 // Chrome is /Applications/Google Chrome.app's on macOS, `google-chrome`
 // elsewhere; CHROME=/path overrides. Prints "WEBPLAY OK" and exits 0.
@@ -16,11 +16,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 
 const args = process.argv.slice(2);
-let song = '', seconds = 8, shot = '';
+let song = '', seconds = 8, shot = '', files = '';
 for (let i = 0; i < args.length; i++) {
   if (args[i] === '--song') song = args[++i];
   else if (args[i] === '--seconds') seconds = Number(args[++i]);
   else if (args[i] === '--shot') shot = args[++i]; // a PNG of the page at the end: the only way to SEE it headlessly
+  else if (args[i] === '--files') files = args[++i]; // comma-separated paths handed to the page's file input — the drop's road, with your own files
 }
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 const WEB = path.join(ROOT, 'zig-out', 'web');
@@ -66,6 +67,12 @@ await call('Runtime.enable'); await call('Log.enable'); await call('Page.enable'
 await call('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
 const url = `http://127.0.0.1:${PORT}/?autotest=${seconds * 1000}${song ? '&song=' + encodeURIComponent(song) : ''}`;
 await call('Page.navigate', { url });
+if (files) { // the file input's road (what a drop does): the page opens them and plays
+  await sleep(2500);
+  const doc = await call('DOM.getDocument', { depth: 1 });
+  const input = await call('DOM.querySelector', { nodeId: doc.root.nodeId, selector: '#files' });
+  await call('DOM.setFileInputFiles', { nodeId: input.nodeId, files: files.split(',').map((f) => path.resolve(f)) });
+}
 await sleep(seconds * 1000 + 3000);
 const r = await call('Runtime.evaluate', {
   expression: "document.getElementById('selftest').textContent + '\\nstatus: ' + document.getElementById('status').textContent + '\\nstate: ' + (window.duet ? JSON.stringify({ ctx: window.duet.ctx && window.duet.ctx.state, ready: window.duet.ready, stage: window.duet.stage, lastError: window.duet.lastError, node: !!window.duet.node, frames: window.duet.frames, events: window.duet.eventsSeen }) : 'no window.duet')",

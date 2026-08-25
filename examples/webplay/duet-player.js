@@ -324,6 +324,7 @@ function openFiles(files, preferred, thenPlay) {
   const main = pickMain(files, preferred);
   if (!main) return setStatus('nothing to open: a .it, .swm/.sws/.swt/.swq or .zon (a .zon with its song files)', true);
   S.pendingPlay = !!thenPlay;
+  if (S.ctx && S.ctx.state !== 'running') S.ctx.resume(); // a drop or a file pick is a gesture too: a suspended context never runs the worklet
   setStatus('opening ' + main + ' …');
   const enc = new TextEncoder();
   const wire = files.map((f) => ({ nameBytes: enc.encode(f.name).buffer, bytes: f.bytes }));
@@ -411,7 +412,8 @@ document.addEventListener('keydown', (e) => {
 async function afterReady() {
   await loadGallery();
   const want = params.get('song');
-  const g = want ? S.gallery.find((g) => g.main === want || g.main.endsWith('/' + want)) : null;
+  // ?song= names a gallery entry, or any file under songs/ (a .zon fetches its song files beside it)
+  const g = want ? (S.gallery.find((g) => g.main === want || g.main.endsWith('/' + want)) || { main: want, title: want, by: '' }) : null;
   if (g) { $('#gallery').value = g.main; openGallery(g, !!params.get('autotest')); }
   else if (params.get('autotest') && S.gallery.length) { $('#gallery').value = S.gallery[0].main; openGallery(S.gallery[0], true); }
 }

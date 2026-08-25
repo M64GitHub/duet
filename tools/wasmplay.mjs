@@ -5,11 +5,12 @@
 // s16 in `duet --render`'s 4096-frame chunks under its law (check ENDED
 // before each chunk, write min(4096, cap - total)), the 44-byte header.
 //
-//   node tools/wasmplay.mjs [-s seconds] [-l loops] [-q 0|1|2] [-m 0|1] [-t subtune] [-e N] duet.wasm song out.wav
+//   node tools/wasmplay.mjs [-s seconds] [-l loops] [-q 0|1|2] [-m 0|1] [-t subtune] [-e N] [-c frames] duet.wasm song out.wav
 //
 //   -s   the cap in seconds (600, --render's own)     -l   the loop law: -1 forever, 0 once, n
 //   -q   reSID's sampling: 0 fast 1 interpolate 2 resample     -m   6581 (0) / 8580 (1)
 //   -t   a subtune (SID-Wizard modules)     -e N   print the first N ring events to stderr
+//   -c   frames per render call: 4096 (--render's, the default) or 128 (a worklet's quantum) — the speed knob
 //
 // tools/wasm-ab.sh runs this over the capi-ab eight against `duet --render`.
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -17,7 +18,7 @@ import { WASI } from 'node:wasi';
 import path from 'node:path';
 
 const args = process.argv.slice(2), pos = [];
-let seconds = 600, loops = 0, quality = -1, model = -1, subtune = -1, nEvents = 0;
+let seconds = 600, loops = 0, quality = -1, model = -1, subtune = -1, nEvents = 0, chunk = 4096;
 for (let i = 0; i < args.length; i++) {
   const a = args[i], v = args[i + 1];
   if (a === '-s') seconds = Number(v), i++;
@@ -26,10 +27,11 @@ for (let i = 0; i < args.length; i++) {
   else if (a === '-m') model = Number(v), i++;
   else if (a === '-t') subtune = Number(v), i++;
   else if (a === '-e') nEvents = Number(v), i++;
+  else if (a === '-c') chunk = Number(v), i++; // frames per render call (4096 = --render's; 128 = a worklet's quantum) — a timing knob, the bytes are the same
   else pos.push(a);
 }
 if (pos.length !== 3) {
-  console.error('usage: node tools/wasmplay.mjs [-s seconds] [-l loops] [-q 0|1|2] [-m 0|1] [-t subtune] [-e N] duet.wasm song out.wav');
+  console.error('usage: node tools/wasmplay.mjs [-s seconds] [-l loops] [-q 0|1|2] [-m 0|1] [-t subtune] [-e N] [-c frames] duet.wasm song out.wav');
   process.exit(2);
 }
 const [wasmPath, songPath, outPath] = pos;
@@ -61,7 +63,9 @@ if (base.endsWith('.zon')) {
   }
 }
 const nb = enc.encode(base); const np = E.duet_wasm_alloc(nb.length); mem().set(nb, np);
+const tOpen = performance.now();
 const song = E.duet_wasm_open(np, nb.length);
+const openMs = performance.now() - tOpen;
 E.duet_wasm_free(np, nb.length);
 if (!song) {
   const ep = E.duet_wasm_error();
@@ -77,13 +81,16 @@ if (subtune >= 0 && E.duet_song_select_subtune(song, subtune) !== 0)
 
 const rate = 48000;
 const opts = E.duet_wasm_alloc(8); new DataView(E.memory.buffer).setInt32(opts, loops, true); new DataView(E.memory.buffer).setInt32(opts + 4, 0, true);
+const tBuild = performance.now();
 const eng = E.duet_engine_new(song, rate, opts);
+const buildMs = performance.now() - tBuild;
 if (!eng) { console.error('wasmplay: could not build the engine'); process.exit(1); }
 console.log(`${cstr(E.duet_song_title(song))}  (${cstr(E.duet_song_author(song))})`);
 console.log(`  libduet ${cstr(E.duet_version())} wasm  ·  ${E.duet_song_num_channels(song)} channels  ${E.duet_song_num_orders(song)} orders  ${E.duet_song_num_patterns(song)} patterns  ${E.duet_song_num_chips(song)} chips  ${E.duet_song_num_markers(song)} marker(s)`);
+console.log(`  opened in ${openMs.toFixed(0)} ms, the engine built in ${buildMs.toFixed(0)} ms (${E.duet_song_num_chips(song)} chips at quality ${E.duet_song_sid_quality(song)})`);
 
 E.duet_engine_play(eng);
-const CH = 4096, cap = Math.floor(seconds * rate);
+const CH = chunk, cap = Math.floor(seconds * rate);
 const buf = E.duet_wasm_alloc(CH * 4), ev = E.duet_wasm_alloc(24);
 const KIND = ['ROW', 'ORDER', 'PATTERN_LOOP', 'SONG_LOOP', 'SONG_END', 'NOTE_ON', 'NOTE_OFF', 'EFFECT', 'VOLCOL', 'MARKER'];
 const DIALECT = ['IT', 'SD', 'DUST', 'DUSK', 'SW'];
