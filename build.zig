@@ -11,10 +11,10 @@ const std = @import("std");
 // + shared, over src/capi.zig — the C ABI, XXI.e).
 const resid_flags = [_][]const u8{"-DVERSION=\"0.16\""}; // version.cc will not compile without it
 const resid_sources = [_][]const u8{
-    "vendor/resid/envelope.cc",  "vendor/resid/extfilt.cc",
-    "vendor/resid/filter.cc",    "vendor/resid/pot.cc",
-    "vendor/resid/sid.cc",       "vendor/resid/version.cc",
-    "vendor/resid/voice.cc",     "vendor/resid/wave.cc",
+    "vendor/resid/envelope.cc",     "vendor/resid/extfilt.cc",
+    "vendor/resid/filter.cc",       "vendor/resid/pot.cc",
+    "vendor/resid/sid.cc",          "vendor/resid/version.cc",
+    "vendor/resid/voice.cc",        "vendor/resid/wave.cc",
     "vendor/resid/wave6581_PS_.cc", "vendor/resid/wave6581_PST.cc",
     "vendor/resid/wave6581_P_T.cc", "vendor/resid/wave6581__ST.cc",
     "vendor/resid/wave8580_PS_.cc", "vendor/resid/wave8580_PST.cc",
@@ -183,9 +183,11 @@ pub fn build(b: *std.Build) void {
     b.step("run-gui", "Run duet-gui").dependOn(&run_gui_cmd.step);
 
     // ---- libduet (the C ABI artifact) ------------------------------------
-    // Static + shared over src/capi.zig (a stub until XXI.e fills it):
-    // the artifact, its link line (reSID + libc++, no miniaudio, no
-    // movy) and the module boundary are proven by every `zig build`.
+    // Static + shared over src/capi.zig (THE C ABI, XXI.e: the exports
+    // behind include/duet.h, installed beside them as zig-out/include/
+    // duet.h): the artifact, its link line (reSID + libc++, no
+    // miniaudio, no movy) and the module boundary are proven by every
+    // `zig build`; the C example below is the header's compile test.
     const capi_mod = b.createModule(.{
         .root_source_file = b.path("src/capi.zig"),
         .target = target,
@@ -208,24 +210,78 @@ pub fn build(b: *std.Build) void {
         .root_module = capi_mod,
         .linkage = .dynamic,
     });
+    lib_static.installHeader(b.path("include/duet.h"), "duet.h");
     b.installArtifact(lib_static);
     b.installArtifact(lib_shared);
     const lib_step = b.step("lib", "Build only libduet (static + shared) over the C ABI");
     lib_step.dependOn(&b.addInstallArtifact(lib_static, .{}).step);
     lib_step.dependOn(&b.addInstallArtifact(lib_shared, .{}).step);
 
-    // ---- the tests: two roots ---------------------------------------------
+    // ---- the examples (XXI.e) --------------------------------------------
+    // Two clients of the library, one per surface, both installed by the
+    // default step so the surfaces cannot drift unnoticed: examples/
+    // cplay.c is a C player over include/duet.h + miniaudio, linked
+    // against libduet.a — COMPILING IT IS THE HEADER'S TEST; examples/
+    // zigplay.zig is the same program over the Zig module, with the
+    // app's four-function miniaudio shim for a device. Each bounces to
+    // a wav with -o, and tools/capi-ab.sh cmp's those against --render.
+    const examples_step = b.step("examples", "Build the two library examples (cplay over the C ABI, zigplay over the Zig module)");
+    {
+        const cplay_mod = b.createModule(.{
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+            .link_libcpp = true, // reSID rides inside libduet.a
+        });
+        cplay_mod.addIncludePath(b.path("include"));
+        cplay_mod.addIncludePath(b.path("vendor/miniaudio"));
+        cplay_mod.addCSourceFile(.{
+            .file = b.path("examples/cplay.c"),
+            .flags = &.{"-std=c99"},
+        });
+        cplay_mod.linkLibrary(lib_static);
+        const cplay = b.addExecutable(.{ .name = "cplay", .root_module = cplay_mod });
+        linkOsAudio(cplay, target.result.os.tag);
+        b.installArtifact(cplay);
+        examples_step.dependOn(&b.addInstallArtifact(cplay, .{}).step);
+    }
+    {
+        const zigplay_mod = b.createModule(.{
+            .root_source_file = b.path("examples/zigplay.zig"),
+            .target = target,
+            .optimize = optimize,
+        });
+        zigplay_mod.addImport("duet", mod_duet);
+        wireMiniaudio(b, zigplay_mod);
+        const zigplay = b.addExecutable(.{ .name = "zigplay", .root_module = zigplay_mod });
+        zigplay.linkLibC();
+        zigplay.linkLibCpp();
+        linkOsAudio(zigplay, target.result.os.tag);
+        b.installArtifact(zigplay);
+        examples_step.dependOn(&b.addInstallArtifact(zigplay, .{}).step);
+    }
+
+    // ---- the tests: three roots -------------------------------------------
     // THE LIBRARY TESTS ITSELF: src/duet.zig's `test` block reaches the
     // three library roots (it/tests.zig, sid/tests.zig, tests.zig), so
     // the very module the exes import is what runs — reSID linked
-    // through it, no miniaudio, no movy. THE APP'S ROOT (src/app/
-    // tests.zig) holds the movy-free reducers and the app's own pieces;
-    // it imports `duet` the way the app does. Both read tests/corpus/
-    // cwd-relative, so cwd is the project root.
-    const test_step = b.step("test", "Run the library's and the app's test roots over the corpus");
+    // through it, no miniaudio, no movy. THE C ABI TESTS ITSELF (XXI.e):
+    // src/capi.zig's own tests drive the REAL exports (a dependency
+    // module's tests never run from a consumer's root, so the library's
+    // are not counted twice). THE APP'S ROOT (src/app/tests.zig) holds
+    // the movy-free reducers and the app's own pieces; it imports `duet`
+    // the way the app does. All read tests/corpus/ cwd-relative, so cwd
+    // is the project root.
+    const test_step = b.step("test", "Run the library's, the C ABI's and the app's test roots over the corpus");
     {
         const lib_tests = b.addTest(.{ .root_module = mod_duet });
         const run = b.addRunArtifact(lib_tests);
+        run.setCwd(b.path("."));
+        test_step.dependOn(&run.step);
+    }
+    {
+        const capi_tests = b.addTest(.{ .root_module = capi_mod });
+        const run = b.addRunArtifact(capi_tests);
         run.setCwd(b.path("."));
         test_step.dependOn(&run.step);
     }

@@ -150,11 +150,7 @@ pub const StreamWriter = struct {
             const n: usize = @min(@as(usize, buf.len / bp), interleaved.len - i);
             for (0..n) |j| {
                 switch (self.format) {
-                    .pcm16 => {
-                        const s = std.math.clamp(interleaved[i + j], -1.0, 1.0);
-                        const v: i16 = @intFromFloat(s * 32767.0);
-                        std.mem.writeInt(i16, buf[j * 2 ..][0..2], v, .little);
-                    },
+                    .pcm16 => std.mem.writeInt(i16, buf[j * 2 ..][0..2], pcm16(interleaved[i + j]), .little),
                     .float32 => std.mem.writeInt(
                         u32,
                         buf[j * 4 ..][0..4],
@@ -213,24 +209,45 @@ pub const StreamWriter = struct {
 pub fn streamBegin(path: []const u8, rate: u32, format: Format, channels: u8) !StreamWriter {
     const file = try std.fs.cwd().createFile(path, .{});
     errdefer file.close();
+    const hdr = header(rate, format, channels, 0); // sizes patched on finish
+    try file.writeAll(&hdr);
+    return .{ .file = file, .format = format };
+}
+
+/// THE PCM16 LAW: what a 16-bit bounce holds for a float sample — clamp
+/// to [-1, 1], scale by 32767, truncate toward zero. ONE conversion for
+/// every road that leaves as 16-bit: the stream writer, the block
+/// bounce's preview and the C ABI's `duet_engine_render_s16` (XXI.e),
+/// so a wav written by any of them is byte-identical to any other.
+pub fn pcm16(v: f32) i16 {
+    const s = std.math.clamp(v, -1.0, 1.0);
+    return @intFromFloat(s * 32767.0);
+}
+
+/// The minimal 44-byte RIFF/WAVE header (no fact chunk for float —
+/// every reader we care about, our own included, accepts it), with
+/// `data_bytes` as the payload size: 0 for a stream whose sizes are
+/// patched at offsets 4 (36 + data) and 40 (data) when it finishes.
+/// Bytes out: the app's file writer and the examples' own wav roads
+/// (examples/zigplay.zig; examples/cplay.c spells the same 44 in C).
+pub fn header(rate: u32, format: Format, channels: u8, data_bytes: u32) [44]u8 {
     const bp = format.bytesPerSample();
     const ch: u32 = channels;
-    var header: [44]u8 = undefined;
-    @memcpy(header[0..4], "RIFF");
-    std.mem.writeInt(u32, header[4..8], 36, .little); // patched on finish
-    @memcpy(header[8..12], "WAVE");
-    @memcpy(header[12..16], "fmt ");
-    std.mem.writeInt(u32, header[16..20], 16, .little);
-    std.mem.writeInt(u16, header[20..22], format.tag(), .little);
-    std.mem.writeInt(u16, header[22..24], channels, .little);
-    std.mem.writeInt(u32, header[24..28], rate, .little);
-    std.mem.writeInt(u32, header[28..32], rate * ch * bp, .little); // byte rate
-    std.mem.writeInt(u16, header[32..34], @intCast(ch * bp), .little); // block align
-    std.mem.writeInt(u16, header[34..36], @intCast(bp * 8), .little); // bits
-    @memcpy(header[36..40], "data");
-    std.mem.writeInt(u32, header[40..44], 0, .little); // patched on finish
-    try file.writeAll(&header);
-    return .{ .file = file, .format = format };
+    var h: [44]u8 = undefined;
+    @memcpy(h[0..4], "RIFF");
+    std.mem.writeInt(u32, h[4..8], 36 + data_bytes, .little);
+    @memcpy(h[8..12], "WAVE");
+    @memcpy(h[12..16], "fmt ");
+    std.mem.writeInt(u32, h[16..20], 16, .little);
+    std.mem.writeInt(u16, h[20..22], format.tag(), .little);
+    std.mem.writeInt(u16, h[22..24], channels, .little);
+    std.mem.writeInt(u32, h[24..28], rate, .little);
+    std.mem.writeInt(u32, h[28..32], rate * ch * bp, .little); // byte rate
+    std.mem.writeInt(u16, h[32..34], @intCast(ch * bp), .little); // block align
+    std.mem.writeInt(u16, h[34..36], @intCast(bp * 8), .little); // bits
+    @memcpy(h[36..40], "data");
+    std.mem.writeInt(u32, h[40..44], data_bytes, .little);
+    return h;
 }
 
 pub fn writeStereo16(path: []const u8, rate: u32, interleaved: []const f32) !void {
