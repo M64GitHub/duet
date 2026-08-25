@@ -11,6 +11,7 @@
 //   -q   reSID's sampling: 0 fast 1 interpolate 2 resample     -m   6581 (0) / 8580 (1)
 //   -t   a subtune (SID-Wizard modules)     -e N   print the first N ring events to stderr
 //   -c   frames per render call: 4096 (--render's, the default) or 128 (a worklet's quantum) — the speed knob
+//   --stop N   duet_engine_stop at N seconds, rendering on to the cap: the last second's peak/rms says what a stop leaves
 //
 // tools/wasm-ab.sh runs this over the capi-ab eight against `duet --render`.
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -18,7 +19,7 @@ import { WASI } from 'node:wasi';
 import path from 'node:path';
 
 const args = process.argv.slice(2), pos = [];
-let seconds = 600, loops = 0, quality = -1, model = -1, subtune = -1, nEvents = 0, chunk = 4096;
+let seconds = 600, loops = 0, quality = -1, model = -1, subtune = -1, nEvents = 0, chunk = 4096, stopAt = -1;
 for (let i = 0; i < args.length; i++) {
   const a = args[i], v = args[i + 1];
   if (a === '-s') seconds = Number(v), i++;
@@ -28,6 +29,7 @@ for (let i = 0; i < args.length; i++) {
   else if (a === '-t') subtune = Number(v), i++;
   else if (a === '-e') nEvents = Number(v), i++;
   else if (a === '-c') chunk = Number(v), i++; // frames per render call (4096 = --render's; 128 = a worklet's quantum) — a timing knob, the bytes are the same
+  else if (a === '--stop') stopAt = Number(v), i++; // duet_engine_stop at N seconds, then keep rendering to the cap: the wav shows what a stop leaves (s136e)
   else pos.push(a);
 }
 if (pos.length !== 3) {
@@ -96,7 +98,9 @@ const KIND = ['ROW', 'ORDER', 'PATTERN_LOOP', 'SONG_LOOP', 'SONG_END', 'NOTE_ON'
 const DIALECT = ['IT', 'SD', 'DUST', 'DUSK', 'SW'];
 const chunks = []; let total = 0, printed = 0;
 const t0 = performance.now();
+let stopped = false;
 while (total < cap) {
+  if (stopAt >= 0 && !stopped && total >= stopAt * rate) { E.duet_engine_stop(eng); stopped = true; }
   const n = E.duet_engine_render_s16(eng, buf, CH);
   if (n === 0) break;
   const take = Math.min(CH, cap - total);
@@ -109,6 +113,11 @@ while (total < cap) {
   }
 }
 const dt = (performance.now() - t0) / 1000;
+if (stopAt >= 0) { // what the last second holds after the stop: peak and rms of the wav's tail
+  const tail = Buffer.concat(chunks.slice(-Math.ceil(rate / CH))); let peak = 0, acc = 0, n = 0;
+  for (let i = 0; i + 1 < tail.length; i += 2) { const v = tail.readInt16LE(i) / 32768; peak = Math.max(peak, Math.abs(v)); acc += v * v; n++; }
+  console.log(`  stopped at ${stopAt} s; the last second: peak ${peak.toFixed(4)}  rms ${Math.sqrt(acc / Math.max(1, n)).toFixed(4)}`);
+}
 const h = Buffer.alloc(44);
 h.write('RIFF', 0); h.writeUInt32LE(36 + total * 4, 4); h.write('WAVEfmt ', 8);
 h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(2, 22);

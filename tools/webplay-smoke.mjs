@@ -16,12 +16,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 
 const args = process.argv.slice(2);
-let song = '', seconds = 8, shot = '', files = '';
+let song = '', seconds = 8, shot = '', files = '', win = '1280,860';
 for (let i = 0; i < args.length; i++) {
   if (args[i] === '--song') song = args[++i];
   else if (args[i] === '--seconds') seconds = Number(args[++i]);
   else if (args[i] === '--shot') shot = args[++i]; // a PNG of the page at the end: the only way to SEE it headlessly
   else if (args[i] === '--files') files = args[++i]; // comma-separated paths handed to the page's file input — the drop's road, with your own files
+  else if (args[i] === '--window') win = args[++i].replace('x', ','); // WxH: the browser window (the page scales to it)
 }
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 const WEB = path.join(ROOT, 'zig-out', 'web');
@@ -35,7 +36,7 @@ const srv = spawn('python3', ['-m', 'http.server', '-b', '127.0.0.1', '-d', WEB,
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'duet-smoke-'));
 const chrome = spawn(CHROME, [
   '--headless=new', '--no-first-run', '--no-default-browser-check', '--disable-gpu', `--user-data-dir=${profile}`,
-  '--autoplay-policy=no-user-gesture-required', '--window-size=1280,860', '--hide-scrollbars', `--remote-debugging-port=${DBG}`, 'about:blank',
+  '--autoplay-policy=no-user-gesture-required', `--window-size=${win}`, '--hide-scrollbars', `--remote-debugging-port=${DBG}`, 'about:blank',
 ], { stdio: 'ignore' });
 process.on('exit', () => {
   chrome.kill(); srv.kill();

@@ -248,6 +248,18 @@ pub const SidEngine = struct {
     /// device teardown used to cost. `hushedResample` in main.zig owns the
     /// protocol; this flag is its whole audio-thread half.
     hush: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+    /// THE STOP'S SILENCE (s136e). A stopped player leaves the last
+    /// register state on the chip — a held gate sustains its oscillator
+    /// forever. The transport sets this (`Engine.stop`/`rewind`); the
+    /// next `renderAt` clears waveform+gate on every voice of EVERY chip
+    /// at its head, before any lane fires — span-aligned, on whichever
+    /// road renders the chips: standalone, hybrid, co-play. Whoever
+    /// plays next re-writes control from its own state, so nothing
+    /// desyncs. It lived in SidRig and was consumed on the JAM lane's
+    /// frame only: the tracker always arms the keyboard (and F8 stops
+    /// the device besides), but a PLAYER never does, has no jam lane,
+    /// and m64's web player held a SID tone after STOP forever.
+    silence_request: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     /// XV — the model each chip SHOULD be on, as `@intFromEnum(Model)`.
     /// The UI thread stores; the audio thread applies at the next span
     /// head. Free and allocation-free (see Sid.setModel), so unlike
@@ -491,6 +503,22 @@ pub const SidEngine = struct {
         }
     }
 
+    pub fn requestSilence(self: *SidEngine) void {
+        self.silence_request.store(true, .release);
+    }
+
+    /// EVERY chip, not just the first (session 19): a rig holds up to
+    /// four, and a stop that silences one of them is not a stop — m64's
+    /// instrument with no gate-off in its WF table kept playing on SID 2
+    /// forever. A write to a parked slot is a no-op in the engine, so a
+    /// 1SID render is unchanged.
+    fn silenceAll(self: *SidEngine) void {
+        for (0..MAX_SIDS) |chip| {
+            var v: u8 = 0;
+            while (v < 3) : (v += 1) self.write(chip, v * 7 + 4, 0); // wave+gate off
+        }
+    }
+
     pub fn write(self: *SidEngine, sid_idx: usize, addr: u8, value: u8) void {
         var v = value;
         // the ONE register funnel: control registers (4, 11, 18) are
@@ -570,6 +598,8 @@ pub const SidEngine = struct {
         // ... and the model each chip should be on, at the span head
         // where every register write already lands (XV: free, mid-note).
         self.applyModels();
+        // ... and the stop's silence, on the same head (s136e)
+        if (self.silence_request.swap(false, .acq_rel)) self.silenceAll();
         // the room's chip faders travel by generation (M17) — and the
         // grid's sends over them by their own (M33), which moves at row
         // rate while the room's moves at edit rate.

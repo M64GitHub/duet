@@ -72,13 +72,9 @@ pub const SidRig = struct {
     /// drives the SID from its tick spans, the rig only keeps jam alive
     /// on the 50 Hz lane while the song is stopped.
     it_playing: ?*const std.atomic.Value(bool) = null,
-    /// F8/stop: a stopped player leaves the last register state on the
-    /// chip — a held gate sustains its oscillator forever. The UI sets
-    /// this; the audio thread clears waveform+gate on every voice of
-    /// EVERY chip at the next 50 Hz frame (span-aligned, same sequence
-    /// as SwPlayer's reset silence). Whoever plays next re-writes
-    /// control from its own state, so nothing desyncs.
-    silence_request: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+    // F8/stop's chip silence lived here until s136e, consumed on the JAM
+    // lane's frame; it is `SidEngine.silence_request` now, consumed at the
+    // render head of every road — a player with no jam lane never took it.
 
     pub fn setMode(self: *SidRig, m: Mode) void {
         self.mode.store(@intFromEnum(m), .release);
@@ -86,23 +82,8 @@ pub const SidRig = struct {
     pub fn getMode(self: *const SidRig) Mode {
         return @enumFromInt(self.mode.load(.acquire));
     }
-    pub fn requestSilence(self: *SidRig) void {
-        self.silence_request.store(true, .release);
-    }
-
     pub fn frameFn(ctx: *anyopaque, e: *eng.SidEngine, lane: usize) void {
         const self: *SidRig = @ptrCast(@alignCast(ctx));
-        if (lane == LANE_JAM and self.silence_request.swap(false, .acq_rel)) {
-            // EVERY chip, not just the first (session 19): a rig holds up
-            // to four, and F8 that silences one of them is not a stop —
-            // m64's instrument with no gate-off in its WF table kept
-            // playing on SID 2 forever. A write to a parked slot is a
-            // no-op in the engine, so a 1SID render is unchanged.
-            for (0..eng.MAX_SIDS) |c| {
-                var v: u8 = 0;
-                while (v < 3) : (v += 1) e.write(c, v * 7 + 4, 0); // wave+gate off
-            }
-        }
         switch (self.getMode()) {
             .off => {},
             .jam => if (lane == LANE_JAM) self.jam.frame(e),

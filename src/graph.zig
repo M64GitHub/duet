@@ -1161,7 +1161,7 @@ pub const Engine = struct {
         if (self.player) |p| p.playing.store(false, .release);
         if (self.sw_player) |sp| sp.playing.store(false, .release);
         self.sw_rig.jam.pushAllOff();
-        self.sw_rig.requestSilence();
+        if (self.sid_ok) self.sid.requestSilence(); // every chip, at the next render head (s136e)
         if (self.player) |p| p.jamPush(false, pl.JAM_KILL_ALL, 0);
         if (self.dust) |d| d.requestReset();
         if (self.dusk) |d| d.requestReset();
@@ -1181,7 +1181,7 @@ pub const Engine = struct {
             sp.reset_request.store(true, .release);
         }
         self.sw_rig.jam.pushAllOff();
-        self.sw_rig.requestSilence();
+        if (self.sid_ok) self.sid.requestSilence(); // every chip, at the next render head (s136e)
         if (self.player) |p| p.jamPush(false, pl.JAM_KILL_ALL, 0);
         if (self.dust) |d| d.requestReset();
         if (self.dusk) |d| d.requestReset();
@@ -2275,6 +2275,38 @@ test "host: duration() is the frame the transport ends on, whatever Engine asks 
     // the dry run left the live Engine where it was: nothing rendered
     try t.expectEqual(@as(u64, 0), live.frames.load(.monotonic));
     try t.expect(live.events.pop() == null);
+}
+
+test "stop: a SID-Wizard module's chips go silent on a player with NO jam lane (s136e, the web player's road)" {
+    const gpa = t.allocator;
+    const bytes = std.fs.cwd().readFileAlloc(gpa, "tests/corpus/swm/congabeat.swm", 1 << 20) catch return error.SkipZigTest;
+    defer gpa.free(bytes);
+    const doc = try song_mod.Song.open(gpa, bytes, .swm, null, null);
+    defer doc.destroy();
+    // a PLAYER's engine: the keyboard never armed, so the 50 Hz jam lane
+    // does not exist — the frame the stop's silence used to ride
+    const eng = try Engine.create(gpa, doc, .{}, .{ .sample_rate = 48000, .jam = false });
+    defer eng.destroy();
+    try t.expect(!eng.sid.lanes[swrig.LANE_JAM].active);
+    eng.start();
+    const buf = try gpa.alloc(f32, 4096 * 2);
+    defer gpa.free(buf);
+    var loud: f32 = 0;
+    for (0..24) |_| { // two seconds: voices sounding
+        eng.render(buf);
+        for (buf) |x| loud = @max(loud, @abs(x));
+    }
+    try t.expect(loud > 0.01);
+    eng.stop();
+    // the silence lands at the next render's head; the chip's filter
+    // rings for a span at most — by the fourth chunk, nothing
+    var quiet: f32 = 0;
+    for (0..4) |_| {
+        eng.render(buf);
+        quiet = 0;
+        for (buf) |x| quiet = @max(quiet, @abs(x));
+    }
+    try t.expect(quiet < 0.001);
 }
 
 test "ring: a standalone SWM's rows ride the rack's lane clock, chunk-independently" {

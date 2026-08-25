@@ -20,13 +20,14 @@ const QUALITY = ['fast', 'interpolate', 'resample'];
 const VIZ_MODES = ['vu', 'spectrum', 'scope', 'plasma', 'copper'];
 const BAR_STYLES = ['normal', 'scanlines', 'gap'];
 const MAX_CELLS = 64, SONG_EXT = /\.(it|swm|sws|swt|swq|zon)$/i;
+const DESIGN_W = 1280, DESIGN_H = 720; // THE FIT: the page's design size; the window scales it uniformly
 const params = new URLSearchParams(location.search);
 
 const S = {
   ctx: null, node: null, gain: null, analyser: null, anL: null, anR: null, ready: false, version: '',
   info: null, position: null, load: 0, dropped: 0, ended: false, loop: -1,
   columns: new Map(), queue: [], viz: 'scope', bars: 'normal', gallery: [], eventsSeen: 0, rowsSeen: 0,
-  beat: 0, bar: 0, markerFlash: 0, lastOrder: -1, badgeCo: false, frames: 0,
+  beat: 0, bar: 0, markerFlash: 0, lastOrder: -1, badgeCo: false, frames: 0, scale: 1,
   spec: new Float32Array(30), specPeak: new Float32Array(30), specVel: new Float32Array(30), specHold: new Float32Array(30),
   vu: [0, 0], vuPeak: [0, 0], vuVel: [0, 0], vuHold: [0, 0], time: 0,
 };
@@ -117,19 +118,19 @@ function drawStrip() {
   sctx.fillStyle = T.bg; sctx.fillRect(0, 0, W, H);
   const cols = [...S.columns.values()];
   if (!cols.length) {
-    sctx.fillStyle = T.dim; sctx.font = '13px "JetBrains Mono", monospace';
-    sctx.fillText(S.info ? 'playing — the rows appear here as they sound' : 'drop a song here, open files, or pick one from the gallery', 12, 24);
+    sctx.fillStyle = T.dim; sctx.font = Math.round(13 * S.scale) + 'px "JetBrains Mono", monospace';
+    sctx.fillText(S.info ? 'playing — the rows appear here as they sound' : 'drop a song here, open files, or pick one from the gallery', 12 * S.scale, 24 * S.scale);
     return;
   }
   const CW = 15; // "rr C#5 01 5A70 " — the row, the note, the instrument, the effect (an IT letter + byte, or a dialect's two bytes)
-  const charW = Math.min(8, Math.max(5, (W - 8) / (cols.length * CW)));
+  const k = S.scale, charW = Math.min(8 * k, Math.max(5 * k, (W - 8 * k) / (cols.length * CW)));
   const font = Math.round(charW / 0.6), rowH = Math.round(font * 1.25);
   sctx.font = font + 'px "JetBrains Mono", monospace'; sctx.textBaseline = 'top';
   const rows = Math.floor((H - rowH) / rowH), playhead = rowH + (rows - 1) * rowH;
   cols.forEach((col, ci) => {
-    const x = 4 + ci * CW * charW;
+    const x = 4 * k + ci * CW * charW;
     sctx.fillStyle = col.muted ? T.mute : col.color;
-    sctx.fillText(col.muted ? col.label + ' MUTE' : col.label, x, 2);
+    sctx.fillText(col.muted ? col.label + ' MUTE' : col.label, x, 2 * k);
     const n = col.cells.length;
     for (let k = 0; k < rows && k < n; k++) {
       const cell = col.cells[n - 1 - k], y = playhead - k * rowH, age = k / rows;
@@ -148,8 +149,8 @@ function drawStrip() {
 }
 strip.addEventListener('click', (e) => {
   const charW = Number(strip.dataset.charW || 8), CW = Number(strip.dataset.cw || 15);
-  const ci = Math.floor((e.offsetX - 4) / (CW * charW)), cols = [...S.columns.values()];
-  if (e.offsetY > 18 || ci < 0 || ci >= cols.length || !S.node) return;
+  const ci = Math.floor((e.offsetX - 4 * S.scale) / (CW * charW)), cols = [...S.columns.values()];
+  if (e.offsetY > 18 * S.scale || ci < 0 || ci >= cols.length || !S.node) return;
   const col = cols[ci]; col.muted = !col.muted;
   const [target, index] = muteTarget(col);
   S.node.port.postMessage({ type: 'mute', target, index, on: col.muted });
@@ -429,6 +430,18 @@ function selfTest() {
   $('#selftest').textContent = line; console.log(line);
 }
 
+// THE FIT (m64, s136e): a bigger window scales the whole page — the same rows, the same
+// effects, larger — instead of showing more rows or blowing the effects up alone. The
+// design is 1280x720 CSS px at 13px; html's font-size carries the scale and every size
+// in the stylesheet is in em. ?scale=1 pins it (screenshots, a debug look).
+function fit() {
+  const pinned = Number(params.get('scale'));
+  const s = pinned > 0 ? pinned : Math.max(0.6, Math.min(3, Math.min(window.innerWidth / DESIGN_W, window.innerHeight / DESIGN_H)));
+  S.scale = s;
+  document.documentElement.style.fontSize = (13 * s).toFixed(3) + 'px';
+}
+window.addEventListener('resize', fit);
+fit();
 setViz('scope');
 requestAnimationFrame(frame);
 boot().catch((e) => { S.lastError = 'the page could not start: ' + e.message; setStatus(S.lastError, true); });
