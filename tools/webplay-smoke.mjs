@@ -8,7 +8,7 @@
 //
 //   node tools/webplay-smoke.mjs [--song swm/congabeat.swm | --files a.zon,a.it |
 //                                 --folder DIR] [--seconds 8] [--shot page.png]
-//                                [--keys "f ArrowDown Enter"] [--web DIR]
+//                                [--keys "f ArrowDown Enter"] [--click "#b-view"] [--web DIR]
 //
 // --web serves a directory other than zig-out/web: a check's build goes to
 // `zig build wasm --prefix DIR`, never into zig-out/web while m64's own
@@ -22,7 +22,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 
 const args = process.argv.slice(2);
-let song = '', seconds = 8, shot = '', files = '', win = '1280,860', folder = '', web = '', keys = '';
+let song = '', seconds = 8, shot = '', files = '', win = '1280,860', folder = '', web = '', keys = '', clicks = '';
 for (let i = 0; i < args.length; i++) {
   if (args[i] === '--song') song = args[++i];
   else if (args[i] === '--seconds') seconds = Number(args[++i]);
@@ -31,6 +31,7 @@ for (let i = 0; i < args.length; i++) {
   else if (args[i] === '--folder') folder = args[++i]; // a DIRECTORY handed to the page's folder input — XXIII.a's road
   else if (args[i] === '--web') web = args[++i]; // the directory to serve (default zig-out/web)
   else if (args[i] === '--keys') keys = args[++i]; // space-separated keys sent to the page: f ArrowDown Enter Escape Space l …
+  else if (args[i] === '--click') clicks = args[++i]; // space-separated CSS selectors CLICKED with a real mouse: "#b-view" "#b-loop" …
   else if (args[i] === '--window') win = args[++i].replace('x', ','); // WxH: the browser window (the page scales to it)
 }
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
@@ -107,6 +108,22 @@ if (keys) { // REAL key events through the browser, the only honest test of a ke
       : { key: k, text: k, unmodifiedText: k, code: 'Key' + k.toUpperCase(), windowsVirtualKeyCode: k.toUpperCase().charCodeAt(0), nativeVirtualKeyCode: k.toUpperCase().charCodeAt(0) };
     await call('Input.dispatchKeyEvent', Object.assign({ type: code ? 'rawKeyDown' : 'keyDown' }, p));
     await call('Input.dispatchKeyEvent', Object.assign({ type: 'keyUp' }, p));
+    await sleep(150);
+  }
+}
+if (clicks) { // A REAL MOUSE, at the element's own centre — the only honest
+  // test of a click road (s138: [VIEW GRID] shipped with the key bound and
+  // no listener on the button, which no assertion on the page could see)
+  if (!keys && !files && !folder) await sleep(3000);
+  for (const sel of clicks.split(/\s+/).filter(Boolean)) {
+    const box = await call('Runtime.evaluate', {
+      expression: `(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) return null; const r = e.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`,
+      returnByValue: true,
+    });
+    const at = box?.result?.value;
+    if (!at) { console.log('click: no element for', sel); continue; }
+    for (const type of ['mousePressed', 'mouseReleased'])
+      await call('Input.dispatchMouseEvent', { type, x: at.x, y: at.y, button: 'left', clickCount: 1 });
     await sleep(150);
   }
 }

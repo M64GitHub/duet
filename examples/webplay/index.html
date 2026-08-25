@@ -24,7 +24,10 @@
   header { background: var(--header); border-bottom: 1px solid var(--sep); padding: 0.3em 0.75em; display: flex; gap: 1.1em; align-items: baseline; flex-wrap: wrap; }
   header .mark { color: var(--pink); font-weight: bold; letter-spacing: 0.15em; }
   header .ver { color: var(--dim); }
-  header .badge { color: var(--sidhdr); margin-left: auto; }
+  header .badge { color: var(--sidhdr); }
+  /* the VIEW switch rides the top row beside the song's type, so the
+     transport line stays ONE line however wide the window is (m64, s138) */
+  header #b-view { margin-left: auto; padding: 0; }
   header .title { color: var(--bright); }
   header .author { color: var(--dim); }
   #hud { display: flex; gap: 1.4em; padding: 0.25em 0.75em; border-bottom: 1px solid var(--sep); color: var(--dim); flex-wrap: wrap; }
@@ -110,6 +113,7 @@
 <header>
   <span class="mark">DUET</span><span class="ver" id="version">web player</span>
   <span class="title" id="title">no song</span><span class="author" id="author"></span>
+  <button id="b-view" title="the note strip, or the pattern grid — click it, or press V">VIEW STRIP</button>
   <span class="badge" id="badge">[ — ]</span>
 </header>
 <div id="hud">
@@ -131,7 +135,6 @@
   <label for="files">·</label><button id="b-open">OPEN FILES…</button><input type="file" id="files" multiple class="hidden">
   <button id="b-folder" title="a whole folder — a project opens with its song files (F)">OPEN FOLDER…</button>
   <input type="file" id="folder" webkitdirectory class="hidden">
-  <button id="b-view" title="the note strip, or the pattern grid (V)">VIEW STRIP</button>
   <button id="b-files" title="the gallery and your folder (F)">FILES</button>
   <button id="b-help" title="what everything here does (? or F1)">HELP</button>
 </div>
@@ -226,7 +229,7 @@
       <div class="r"><span class="k">fast / interpolate / resample</span><span class="d">How reSID samples the chip. <b>fast</b> is cheapest, <b>interpolate</b> is the default and sounds right for almost everything, <b>resample</b> is the most accurate and the most expensive — watch <em>render</em> in the line above when you turn it on.</span></div>
       <h3>THE PAGE</h3>
       <div class="r"><span class="k">vol</span><span class="d">This page's own output level. It is not the song's volume and it changes nothing about the render — the numbers and the meters are the same wherever you put it.</span></div>
-      <div class="r"><span class="k">VIEW STRIP / GRID &nbsp;(V)</span><span class="d">Which view the song plays in: the note strip, or the pattern grid. Both are drawn from the same events at the same instant, so switching never loses your place.</span></div>
+      <div class="r"><span class="k">VIEW STRIP / GRID &nbsp;(V)</span><span class="d">On the top row, beside the song's type: which view the song plays in — the note strip, or the pattern grid. Click it or press <b>V</b>. Both are drawn from the same events at the same instant, so switching never loses your place.</span></div>
       <div class="r"><span class="k">[FILES] &nbsp;[HELP]</span><span class="d">The file list, and this.</span></div>
     </section>
 
@@ -298,6 +301,7 @@
       <h3>WITH THE MOUSE</h3>
       <div class="r"><span class="k">drop a file or folder</span><span class="d">anywhere on the page — it opens and plays</span></div>
       <div class="r"><span class="k">a column header</span><span class="d">mute · unmute that column — in the strip and in the grid</span></div>
+      <div class="r"><span class="k">[VIEW …] on the top row</span><span class="d">the note strip · the pattern grid</span></div>
       <div class="r"><span class="k">a visualiser name</span><span class="d">switch to it</span></div>
     </section>
 

@@ -847,6 +847,7 @@ $('#b-pause').addEventListener('click', () => { const p = S.position; if (!p) re
 $('#b-stop').addEventListener('click', () => { send({ type: 'stop' }); clockZero(); });                    // m64's ruling: STOP puts the time back to 0:00
 $('#b-rewind').addEventListener('click', () => { send({ type: 'rewind' }); clockZero(); });
 $('#b-loop').addEventListener('click', loopToggle);
+$('#b-view').addEventListener('click', toggleView);
 $('#b-sub-prev').addEventListener('click', () => S.info && send({ type: 'subtune', subtune: (S.info.subtune + S.info.subtunes - 1) % S.info.subtunes }));
 $('#b-sub-next').addEventListener('click', () => S.info && send({ type: 'subtune', subtune: (S.info.subtune + 1) % S.info.subtunes }));
 $('#b-model').addEventListener('click', () => S.info && send({ type: 'model', model: S.info.model === 1 ? 0 : 1 }));
