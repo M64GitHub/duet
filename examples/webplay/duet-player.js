@@ -533,7 +533,14 @@ function panelGroups() {
   if (S.folder.length) groups.push({ label: S.folderTitle, items: S.folder.filter(match) });
   const gal = S.gallery.filter(match), seen = [];
   for (const e of gal) if (!seen.includes(e.group)) seen.push(e.group);
-  for (const g of seen) groups.push({ label: g, items: gal.filter((e) => e.group === g) });
+  for (const g of seen) {
+    const items = gal.filter((e) => e.group === g);
+    // a licence every song in the group shares is the GROUP's, said once; where
+    // it differs song by song (the IT modules) each row carries its own
+    const one = items.every((e) => e.license === items[0].license) ? items[0].license : '';
+    for (const e of items) e.meta = one ? '' : e.license;
+    groups.push({ label: g, note: one, items });
+  }
   return groups;
 }
 function renderPanel() {
@@ -544,7 +551,7 @@ function renderPanel() {
   if (S.pendingFolder) html += `<div class="note">the folder <b>${esc(S.pendingFolder.name)}</b> is remembered — <button id="b-regrant">OPEN IT AGAIN</button></div>`;
   for (const g of groups) {
     if (!g.items.length) continue;
-    html += `<div class="group">${esc(g.label)} <span class="n">${g.items.length}</span></div>`;
+    html += `<div class="group">${esc(g.label)} <span class="n">${g.items.length}</span>${g.note ? ' <span class="src">· ' + esc(g.note) + '</span>' : ''}</div>`;
     for (const e of g.items) {
       const i = S.rows.push(e) - 1, cls = e.ext === 'zon' ? 'project' : e.ext === 'it' ? 'it' : 'sw';
       html += `<div class="row${i === S.sel ? ' sel' : ''}${S.playing === e.src + ':' + e.path ? ' on' : ''}" data-i="${i}">` +

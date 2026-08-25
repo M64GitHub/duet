@@ -54,34 +54,11 @@ fn duetModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
     return mod;
 }
 
-/// THE GALLERY (XXII.c): the corpus songs a public page may carry —
-/// DUET's own (m64 + Claude) and the SID-Wizard examples (Hermit's
-/// WTFPL folder, each credited by name). `tests/corpus/classics/` is
-/// other people's music and stays out. `main` is the file the page
-/// opens; `files` its siblings (a `.zon`'s song files by the `.zon`'s
-/// own spelling, resolved against its folder — the page fetches them
-/// the same way, so the tree keeps the corpus's layout under songs/).
-const Gallery = struct { title: []const u8, by: []const u8, main: []const u8, files: []const []const u8 = &.{} };
-const gallery = [_]Gallery{
-    .{ .title = "Feel the Conga Beat (cover)", .by = "Hermit - SID-Wizard example", .main = "swm/congabeat.swm" },
-    .{ .title = "A Childhood Dream (2SID)", .by = "G. Chiummo - SID-Wizard example", .main = "swm/childhood.sws" },
-    .{ .title = "Stickman (2SID)", .by = "Chabee - SID-Wizard example", .main = "swm/chb-stickman.sws" },
-    .{ .title = "Thiz Iz Da Gizda (3SID)", .by = "Hermit - SID-Wizard example", .main = "swm/thizizda.swt" },
-    .{ .title = "4SID example", .by = "Hermit - SID-Wizard example", .main = "swm/4sid-example.swq" },
-    .{ .title = "Fallout 4 Main Theme (cover; 2 subtunes)", .by = "Hermit - SID-Wizard example", .main = "swm/fallout-menu.swm" },
-    .{ .title = "Subtune Jumper (3 subtunes)", .by = "Necropolo - SID-Wizard example", .main = "swm/subjumper.swm" },
-    .{ .title = "M8 Co-Play Demo (an .it and an .swm on one clock)", .by = "DUET corpus; the SWM half is Hermit's", .main = "coplay/co-demo.zon", .files = &.{ "coplay/co-demo.it", "swm/congabeat.swm" } },
-    .{ .title = "CO3 SD FX Duet (3 chips)", .by = "DUET corpus", .main = "coplay/co3-demo.zon", .files = &.{"coplay/co3-demo.it"} },
-    .{ .title = "hybrid demo (SID columns in an .it)", .by = "DUET corpus", .main = "hybrid/hybrid-demo.it" },
-    .{ .title = "dust-demo (DUST)", .by = "DUET corpus", .main = "dust/dust-demo.zon", .files = &.{"dust/dust-demo.it"} },
-    .{ .title = "dust-topos (DUST)", .by = "DUET corpus", .main = "dust/dust-topos.zon", .files = &.{"dust/dust-topos.it"} },
-    .{ .title = "dust-cloud (DUST)", .by = "DUET corpus", .main = "dust/dust-cloud.zon", .files = &.{"dust/dust-topos.it"} },
-    .{ .title = "dust-wobble (DUST)", .by = "DUET corpus", .main = "dust/dust-wobble.zon", .files = &.{"dust/dust-topos.it"} },
-    .{ .title = "dusk first (DUSK)", .by = "DUET corpus", .main = "dusk/dusk-first.zon", .files = &.{"dusk/dusk-first.it"} },
-    .{ .title = "acid demo (DUSK, the 303 filter)", .by = "DUET corpus", .main = "dusk/acid-demo.zon", .files = &.{"dusk/acid-demo.it"} },
-    .{ .title = "acid demo 2 (DUSK)", .by = "DUET corpus", .main = "dusk/acid-demo2.zon", .files = &.{"dusk/acid-demo2.it"} },
-    .{ .title = "send automation (the room)", .by = "DUET corpus", .main = "sends.zon", .files = &.{"sends.it"} },
-};
+/// THE GALLERY moved OUT of this file in s137 (XXIII.b): it is `gallery/` in
+/// the tree now — the songs the web player ships, with `gallery/songs.json`
+/// (written by `tools/gallery-manifest.mjs` from the files' own headers) and
+/// `gallery/MANIFEST.md` for the provenance. The wasm step below installs the
+/// folder wholesale; nothing about the gallery is compiled in any more.
 
 /// miniaudio: the 4MB header never goes through translate-c — a tiny C
 /// shim (ma_shim.c) owns MA_IMPLEMENTATION and exposes a 4-function
@@ -351,7 +328,6 @@ pub fn build(b: *std.Build) void {
         wasm.wasi_exec_model = .reactor;
 
         const web: std.Build.InstallDir = .{ .custom = "web" };
-        const songs: std.Build.InstallDir = .{ .custom = "web/songs" };
         const wasm_step = b.step("wasm", "Build the web player into zig-out/web (duet.wasm + the page + the gallery)");
         wasm_step.dependOn(&b.addInstallArtifact(wasm, .{ .dest_dir = .{ .override = web } }).step);
         wasm_step.dependOn(&b.addInstallDirectory(.{
@@ -362,22 +338,26 @@ pub fn build(b: *std.Build) void {
         // the GUI's font, with its license beside it (OFL 1.1 asks for that)
         wasm_step.dependOn(&b.addInstallFileWithDir(b.path("src/app/gui/assets/JetBrainsMono-Regular.ttf"), web, "JetBrainsMono-Regular.ttf").step);
         wasm_step.dependOn(&b.addInstallFileWithDir(b.path("src/app/gui/assets/OFL.txt"), web, "OFL.txt").step);
-        // the gallery: the songs under web/songs/ in the corpus's layout, and
-        // songs.json — title, credit and the file the page opens
-        const json = comptime blk: {
-            var text: []const u8 = "[\n";
-            for (gallery, 0..) |g, i| {
-                text = text ++ (if (i > 0) ",\n" else "") ++ "  {\"title\": \"" ++ g.title ++ "\", \"by\": \"" ++ g.by ++ "\", \"main\": \"" ++ g.main ++ "\"}";
-            }
-            break :blk text ++ "\n]\n";
-        };
-        const wf = b.addWriteFiles();
-        _ = wf.add("songs.json", json);
-        wasm_step.dependOn(&b.addInstallDirectory(.{ .source_dir = wf.getDirectory(), .install_dir = web, .install_subdir = "" }).step);
-        for (gallery) |g| {
-            wasm_step.dependOn(&b.addInstallFileWithDir(b.path(b.fmt("tests/corpus/{s}", .{g.main})), songs, g.main).step);
-            for (g.files) |f| wasm_step.dependOn(&b.addInstallFileWithDir(b.path(b.fmt("tests/corpus/{s}", .{f})), songs, f).step);
-        }
+        // THE GALLERY (XXIII.b): `gallery/` is a FOLDER OF ITS OWN in the tree —
+        // a product, where tests/corpus/ is a fixture — and it ships wholesale
+        // as web/songs/, its layout intact (that layout is load-bearing:
+        // duet/co-demo.zon names "../swm/congabeat.swm", which is exactly where
+        // Hermit's examples live). Its manifest rides one level up, at
+        // web/songs.json, because the page fetches `songs.json` and then
+        // `songs/<main>`. gallery/MANIFEST.md travels with the songs: whoever
+        // serves the directory serves the provenance too.
+        wasm_step.dependOn(&b.addInstallDirectory(.{
+            .source_dir = b.path("gallery"),
+            .install_dir = web,
+            .install_subdir = "songs",
+            .exclude_extensions = &.{".json"},
+        }).step);
+        wasm_step.dependOn(&b.addInstallFileWithDir(b.path("gallery/songs.json"), web, "songs.json").step);
+        // THE LICENCES the page hands out (XXIII.b): the module is a distributed
+        // reSID build, so the GPL text travels with it; the font's OFL sits
+        // beside the font; the rest is named in LICENSES/README.txt with its URL.
+        wasm_step.dependOn(&b.addInstallFileWithDir(b.path("LICENSE"), web, "LICENSES/GPL-2.0.txt").step);
+        wasm_step.dependOn(&b.addInstallFileWithDir(b.path("src/app/gui/assets/OFL.txt"), web, "LICENSES/OFL-1.1.txt").step);
         // `zig build serve`: the page on http://127.0.0.1:8000 (a page with a
         // worklet and a .wasm needs http, not file://). Loopback ONLY: bound to
         // every interface, macOS asks for "local network access" (s136).
