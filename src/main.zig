@@ -61,6 +61,10 @@ const dsp = @import("audio/dsp.zig");
 // both drive; the wiring glue lives there now.
 const render = @import("render.zig");
 const graph = @import("graph.zig");
+// THE SONG IS ONE (XXI.b): the DOCUMENT — the Session's loadable and
+// savable half, with an owner; the Engine binds to it, the bounce
+// shadows it, the S## pool and the rig laws moved down with it.
+const song_mod = @import("song.zig");
 const exportedit = @import("ui/exportedit.zig");
 const exportview = @import("ui/exportview.zig");
 const bounceedit = @import("ui/bounceedit.zig");
@@ -93,106 +97,16 @@ comptime {
 /// the one thing that blocks widening the IT side (a voice sitting at
 /// channel 5 collides with PCM column 5). Old projects still arrive
 /// free-form and migrate on demand; new ones never have to.
-fn templateRig(model: sid_eng.Model) sidrig.Rig {
-    var r = sidrig.Rig.init(); // chans are already the fixed home
-    r.it_channels = sidrig.DEFAULT_IT_CHANNELS;
-    r.chips[0].model = @enumFromInt(@intFromEnum(model));
-    return r;
-}
-
-/// X.2 — THE FILE'S CHIPS, ADOPTED INTO THE RIG (s58, m64's ruling).
-///
-/// **A session HAS chips; who decides how many depends on the shape.**
-/// In a duet the USER decides, and arming a chip binds its three SD
-/// columns. An SW module NAMES its own count — `sm.chips()`, the number
-/// the mixer's strips and the bounce's stem list have derived from since
-/// M18 — and DUET still chooses what each chip SOUNDS like. So the rig
-/// carries them either way: a model and a pan per chip and NO channels,
-/// which `Rig.validate` has always tolerated (an UNBOUND voice has
-/// nothing to collide with) and which `project.save`/`buildRig` already
-/// round-trip, so the per-chip model and pan of a `.sws` ride the `.zon`
-/// with no format change at all.
-///
-/// Everything DERIVED stays honest by construction: `sdMask`,
-/// `sdChanCount` and `colCount` all skip unbound voices, so a file-owned
-/// chip draws no column, wires no hybrid (`sid_chan_count` is 0) and
-/// hides the SD-only buttons exactly as before.
-///
-/// A model a `.zon` already declared WINS — the file's will over the
-/// default — and every chip above the module's count parks.
-fn adoptSwmChips(sess: *Session) void {
-    const sm = sess.sw_module orelse return;
-    sess.setRig(sess.rig.adoptFileChips(
-        sm.chips(),
-        @enumFromInt(@intFromEnum(sess.sid_model)),
-    ));
-}
-
-/// A MODULE'S PCM WIDTH, and the one place the two answers live
-/// (IX.1, m64's ruling): a song **with** content opens at the columns
-/// it uses, a song **without** any opens at the fresh default. `cap` is
-/// what the live rig leaves free — `IT_CAP` while a chip is on, the
-/// whole grid otherwise.
-fn itColsOf(m: *const itf.Module, cap: usize) u8 {
-    // measured BELOW the cap: the cells above it are the SID, DUST and
-    // DUSK columns' own, kept in the `.it` at the channels they stand on
-    const want: usize = if (m.contentChannelsBelow(cap)) |n|
-        @max(n, itf.MIN_CHANNELS)
-    else
-        sidrig.DEFAULT_IT_CHANNELS;
-    return @intCast(@max(@as(usize, 1), @min(want, cap)));
-}
-
-/// THE MEASURED PCM WIDTH of a module under a rig (IX.1): the columns
-/// the song uses below the rig's cap, and below the lowest bound voice —
-/// legacyRig's own rule, because a free-form rig sits mid-grid. One
-/// function, because the live open and the `--dump-screen` twin must
-/// answer alike for a project that does not declare `.it_channels`
-/// (the twin used to keep the project reader's inference instead).
-fn measuredItChannels(r: *const sidrig.Rig, m: *const itf.Module) u8 {
-    var limit: usize = itColsOf(m, r.itCap());
-    for (r.chips) |c| {
-        if (c.model == null) continue;
-        for (c.chans) |ch| {
-            if (ch < sidrig.MAX_CHANNELS) limit = @min(limit, @as(usize, ch));
-        }
-    }
-    return @intCast(@max(@as(usize, 1), limit));
-}
-
-/// The legacy single-chip rig: `--sid-channels 4,5,6` and every
-/// pre-session-17 project file. Chip 0 is bound free-form wherever the
-/// flag pointed it; chips 1-3 stay parked. `it_channels` is what the
-/// module actually uses, clamped under the SD home.
-/// `--sid-model`, TYPED: every live chip takes the model; a parked chip
-/// stays parked and a DUST slot keeps its own (`rig.DustSlot.model`).
-fn forceChipModels(r: *sidrig.Rig, model: sid_eng.Model) void {
-    for (&r.chips) |*c| {
-        if (c.model != null) c.model = @enumFromInt(@intFromEnum(model));
-    }
-}
-
-fn legacyRig(chans: [3]u8, count: usize, model: sid_eng.Model, it_chans: usize) sidrig.Rig {
-    var r = sidrig.Rig.init();
-    var limit = @min(it_chans, sidrig.IT_CAP);
-    if (count > 0) {
-        // The PCM columns are the ones BELOW the SD block. A free-form
-        // rig puts its voices mid-grid (the template's own SD05-07 sit at
-        // 0-based 4,5,6 under four PCM columns), so the IT count is the
-        // first bound SID channel — not the module's used-channel count,
-        // which counts the SID columns too. An IT channel that somehow
-        // lives ABOVE the block parks: honest, and no rig has one.
-        var cs: [3]u8 = @splat(sidrig.UNBOUND);
-        for (0..@min(count, 3)) |v| {
-            cs[v] = chans[v];
-            limit = @min(limit, @as(usize, chans[v]));
-        }
-        r.chips[0].chans = cs;
-        r.chips[0].model = @enumFromInt(@intFromEnum(model));
-    }
-    r.it_channels = @intCast(@max(@as(usize, 1), limit));
-    return r;
-}
+// THE RIG LAWS — templateRig / legacyRig / forceChipModels / itColsOf /
+// measuredItChannels / clearSidPanMute — moved into song.zig with the
+// document they derive (XXI.b, DESIGN-LIBDUET § 6.4); the names stay
+// for the roads that spell them. `adoptSwmChips` is the Song's verb.
+const templateRig = song_mod.templateRig;
+const legacyRig = song_mod.legacyRig;
+const forceChipModels = song_mod.forceChipModels;
+const itColsOf = song_mod.itColsOf;
+const measuredItChannels = song_mod.measuredItChannels;
+const clearSidPanMute = song_mod.clearSidPanMute;
 const project = @import("project.zig");
 const undo = @import("undo.zig");
 const projview = @import("ui/projview.zig");
@@ -276,99 +190,11 @@ const Mode = union(enum) {
     export_swm: []const u8, // the duet's SD columns as a real .swm
 };
 
-/// THE S## POOL — and since M27/VIII.3b it is an ADDRESS SPACE, not a
-/// list: all `CAP` slots exist from the first frame, the ones nobody
-/// filled holding `swinst.blankInstrument()`. Shared read-only between
-/// the UI, the audio-thread jam and the hybrid.
-const SwiPool = struct {
-    /// THE S## ADDRESS SPACE (m64's ruling, VIII.3b). 36 =
-    /// `instCap(1)` = `MAX_SW_INSTRUMENTS`, and it does NOT move with
-    /// the rig. An S## number is a name the user typed into an SD
-    /// column, so the array must not shrink under a running session
-    /// when a chip is switched on — and the array is what the audio
-    /// thread holds a slice of. The EXPORT cap (36/29/26/22 by chip
-    /// count) stays exactly what it always was: a refusal at the door,
-    /// drawn per-slot in the rack and said again at export.
-    ///
-    /// It also fits comfortably inside what an SD column can NAME: the
-    /// SW dialect rails the ins byte at `$3E` (`$3F` legato, `$40+`
-    /// small-FX), so `$01-$24` is a pool the grid can always reach.
-    pub const CAP: usize = swexport.MAX_SW_INSTRUMENTS;
-
-    insts: []swinst.SwInstrument = &.{},
-    /// XVII — the ORIGIN LABELS, parallel to `insts`: the basename an
-    /// instrument arrived under, heap-duped. Never a path, never
-    /// resolved, never written to. The `paths[]` and `dirty[]` arrays
-    /// that used to sit here are GONE with block XVII: an instrument
-    /// lives in the project now, so there is no file behind a slot to be
-    /// out of date with, and nothing here to write through to.
-    names: [][]const u8 = &.{},
-
-    /// THE SLOT LAW's derivation, the pool's half: how many slots hold
-    /// something = the highest non-blank + 1. `insts.len` is the
-    /// ADDRESS SPACE and answers "what can a cell name"; this answers
-    /// "what does this session have" — the export cap, the file mode,
-    /// the receipts and every count on screen read THIS one.
-    fn count(self: *const SwiPool) usize {
-        var n = self.insts.len;
-        while (n > 0 and self.insts[n - 1].isBlank()) n -= 1;
-        return n;
-    }
-
-    /// Where an add LANDS (the `firstBlankSample` rule, s51): clearing
-    /// S01 and adding puts the newcomer back in S01 and leaves S02
-    /// alone. Null = every slot holds something.
-    fn firstBlank(self: *const SwiPool) ?usize {
-        for (self.insts, 0..) |*i, k| {
-            if (i.isBlank()) return k;
-        }
-        return null;
-    }
-
-    fn deinit(self: *SwiPool, allocator: std.mem.Allocator) void {
-        for (self.names) |n| allocator.free(n);
-        if (self.names.len > 0) allocator.free(self.names);
-        if (self.insts.len > 0) allocator.free(self.insts);
-    }
-};
-
-/// Build the pool's address space: `CAP` slots, blank, with `src`
-/// copied into the head (the loader hands them over packed, in the
-/// order the CLI named them). Every construction path goes through
-/// here, so "all 36 slots exist" is true by construction rather than by
-/// everyone remembering — `Module.initSamples`' rule, one file over.
-fn initSwiPool(
-    allocator: std.mem.Allocator,
-    insts: []const swinst.SwInstrument,
-    names: []const []const u8, // ownership MOVES
-) !SwiPool {
-    const cap = @max(SwiPool.CAP, insts.len);
-    const list = try allocator.alloc(swinst.SwInstrument, cap);
-    errdefer allocator.free(list);
-    const nm = try allocator.alloc([]const u8, cap);
-    @memcpy(list[0..insts.len], insts);
-    @memset(list[insts.len..], swinst.blankInstrument());
-    @memcpy(nm[0..names.len], names);
-    @memset(nm[names.len..], "");
-    return .{ .insts = list, .names = nm };
-}
-
-/// XVII.A1 — THE POOL, FROM THE CONTAINER. A `.zon` open no longer
-/// reads a single file outside itself: the bodies came in with the
-/// project and `project.load` already parsed them, so this is a copy.
-/// An empty bank is a session with no SW instruments, which still gets
-/// the full address space (THE ADDRESS SPACE BELONGS TO THE SESSION).
-fn poolFromBank(allocator: std.mem.Allocator, bank: []const project.SwiSlot) !SwiPool {
-    var pool = try initSwiPool(allocator, &.{}, &.{});
-    errdefer pool.deinit(allocator);
-    for (bank, 0..) |slot, i| {
-        if (i >= pool.insts.len) break;
-        pool.insts[i] = slot.inst;
-        allocator.free(pool.names[i]);
-        pool.names[i] = try allocator.dupe(u8, slot.from);
-    }
-    return pool;
-}
+/// THE S## POOL — an ADDRESS SPACE (M27/VIII.3b), the document's since
+/// XXI.b: `song.SwiPool`. What stays here is the app's side of it —
+/// the loaders that fill it from files and the writers that turn it
+/// into the container's bank.
+const SwiPool = song_mod.SwiPool;
 
 /// ... and the direction a SAVE goes: the pool as the container's bank.
 /// Every slot that holds something becomes its own real `.swi` file's
@@ -428,43 +254,28 @@ fn freeSwiBank(allocator: std.mem.Allocator, bank: []project.SwiOut) void {
 /// head, which pushed a project's whole pool up by one.
 fn bootSwiPool(
     allocator: std.mem.Allocator,
-    bank: []const project.SwiSlot,
+    song: *song_mod.Song,
     files: []const []const u8,
     dir_path: ?[]const u8,
-) !SwiPool {
+) !void {
     var cli = try loadSwiPool(allocator, files, dir_path);
-    if (bank.len == 0) return cli;
+    if (!song.zon) {
+        // no container: the CLI's list IS the pool, positionally (a
+        // file that would not read keeps its slot as a hole)
+        song.swi_pool.deinit(allocator);
+        song.swi_pool = cli;
+        return;
+    }
     defer cli.deinit(allocator);
-    var pool = try poolFromBank(allocator, bank);
-    errdefer pool.deinit(allocator);
     for (cli.insts, 0..) |inst, i| {
         if (inst.isBlank()) continue;
         const nm = try allocator.dupe(u8, cli.names[i]);
-        _ = poolAdd(&pool, allocator, inst, nm) catch {
+        _ = song.swi_pool.add(allocator, inst, nm) catch {
             allocator.free(nm);
             std.debug.print("swi: the pool is full — {s} did not load\n", .{cli.names[i]});
             break;
         };
     }
-    return pool;
-}
-
-/// THE ADDRESS SPACE BELONGS TO THE SESSION, NOT TO THE DOCUMENT
-/// (s58, m64's report: *"when I say NEW in the project screen and jump
-/// to the SID instruments screen: empty list, and I can not import or
-/// edit any of them"*).
-///
-/// `deinitContent` frees the pool along with the song, because a `.zon`
-/// open brings its own; every OTHER road in builds the next one through
-/// `initSwiPool`, so "all 36 slots exist" held everywhere except the
-/// three NEW verbs, which have no file to load and so left the session
-/// holding a ZERO-slot pool. The rack then drew the S## section with
-/// nothing in it — no slot to select, so no slot to edit or import
-/// into. A fresh session gets exactly what a launch with no `.swi`
-/// arguments hands over: `CAP` blank slots.
-fn freshSwiPool(allocator: std.mem.Allocator, sess: *Session) void {
-    sess.swi_pool.deinit(allocator);
-    sess.swi_pool = initSwiPool(allocator, &.{}, &.{}) catch .{};
 }
 
 /// Load .swi files (explicit CLI paths + optional `--swi-dir`), sorted
@@ -518,28 +329,7 @@ fn loadSwiPool(
     defer allocator.free(owned);
     const nm = try names.toOwnedSlice(allocator);
     defer allocator.free(nm);
-    return initSwiPool(allocator, owned, nm);
-}
-
-/// Put an instrument in the FIRST BLANK SLOT, taking ownership of
-/// `name`/`path` (heap-duped by the caller). Returns the slot.
-///
-/// Since M27 nothing grows: the address space was allocated once, so
-/// this is a store, not a realloc — which is also why the whole
-/// "run it inside the device-stopped window" dance no longer has an
-/// array to protect. The caller still does, for the graph.
-/// `error.PoolFull` is the address space's own ceiling ($24).
-fn poolAdd(
-    pool: *SwiPool,
-    allocator: std.mem.Allocator,
-    inst: swinst.SwInstrument,
-    name: []u8,
-) !usize {
-    const idx = pool.firstBlank() orelse return error.PoolFull;
-    pool.insts[idx] = inst;
-    allocator.free(pool.names[idx]);
-    pool.names[idx] = name;
-    return idx;
+    return SwiPool.init(allocator, owned, nm);
 }
 
 fn loadSwiFile(
@@ -1260,83 +1050,131 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
     // different file-mode rules at an SWM boot (s42, below)
     const n_cli_swi = swi_files.items.len;
 
-    // project file: fills every slot the CLI didn't set explicitly.
-    // cli_rig carries the FULL inventory to the non-interactive paths
-    // (--render, --dump-screen), which otherwise only ever saw one chip.
-    var cli_rig: ?sidrig.Rig = null;
-    // the project's saved room + per-voice SID mutes (the .zon .mixer
-    // block — M17); virgin until a project carries one
-    var boot_sid_mute: u16 = 0;
-    var boot_room: ?dsp.Room = null;
-    var boot_chords: [swmod.CHORDS_CAP]u8 = @splat(0);
-    var boot_chords_len: usize = 0;
-    // XIII.b — the project's DUST patches, for the OFFLINE roads. The
-    // I.4a lesson by name: a wiring gap on the offline path is a render
-    // that plays something other than the session does.
-    var boot_dust_bank: [dustm.PATCHES]dustm.Patch = @splat(dustm.defaultPatch());
-    var boot_dusk_bank: [duskm.PATCHES]duskm.Patch = @splat(duskm.defaultPatch());
-    var proj: ?project.Project = null;
-    defer if (proj) |*p| p.deinit();
+    // ---- THE SONG (XXI.b): ONE document, and every mode reads it ----
+    //
+    // A `.zon` opens THE CONTAINER through the resolver — its song
+    // files fetched by the spellings it carries, a CLI-named `.it`/
+    // `.swm` beside it taking the reference's place (the rule since
+    // M9); a bare `.it`/`.swm` opens the plain session it always did;
+    // no file at all is a blank document. Then the CLI's own will lands
+    // on top, in the order the roads always applied it: `--sid-channels`
+    // binds the legacy single-chip rig, a TYPED `--sid-model` forces
+    // every live chip, `--sid-quality` sets the rig's knob, and the
+    // `.swi` arguments fill the pool above the project's own bank.
+    // Before XXI.b the interactive road derived all this once for the
+    // Session and the offline roads once more for their Spec (main's
+    // `.run` branch against `cli_rig` + five boot_* locals), and the
+    // two disagreed at the edges (DESIGN-LIBDUET § 11 A2).
+    var diag: project.Diag = .{};
+    var res = FsResolver{ .allocator = allocator, .dir = "." };
+    defer res.deinit();
+    var song: *song_mod.Song = undefined;
+    var song_owned = false; // the `.run` road hands it to the Session
+    defer if (song_owned) song.destroy();
+    // the project's song files, joined to its directory (the reader
+    // keeps the spellings, the host resolves — XXI.b)
+    var proj_it_path: ?[]u8 = null;
+    defer if (proj_it_path) |x| allocator.free(x);
+    var proj_swm_path: ?[]u8 = null;
+    defer if (proj_swm_path) |x| allocator.free(x);
     if (project_path) |pp| {
-        proj = project.load(allocator, pp) catch |err| {
+        res.dir = std.fs.path.dirname(pp) orelse ".";
+        res.it_override = module_path;
+        res.swm_override = swm_path;
+        const src = std.fs.cwd().readFileAlloc(allocator, pp, 1 << 20) catch |err| {
             std.debug.print("project: failed to load {s}: {}\n", .{ pp, err });
-            // the reason in words, when load() had one (XIII.f) — the
-            // version gate's line, or the parse diagnostic's first
-            if (project.loadNote().len > 0)
-                std.debug.print("project: {s}\n", .{project.loadNote()});
             std.process.exit(1);
         };
-        const p = &proj.?;
-        if (module_path == null) module_path = p.it;
-        if (swm_path == null) swm_path = p.swm;
-        // XVII — the project's instruments are IN the project; nothing
-        // is appended to the file list, because there is no file
-        // The rig comes from p.rig, whichever version wrote the file —
-        // reading p.sid_channels here would see nothing in a v2 project,
-        // which is exactly how the first v2 save came back as a plain
-        // IT song. The CLI's own --sid-channels still wins.
-        if (sid_chan_count == 0) {
-            cli_rig = p.rig;
-            // an EXPLICIT --sid-model forces every chip on every road —
-            // render, dump and live alike, the way --sid-quality does
-            if (sid_model_typed) forceChipModels(&cli_rig.?, sid_model.?);
-            boot_sid_mute = p.sid_mute; // the room rides the .zon (M17)
-            boot_room = p.room;
-            @memcpy(boot_chords[0..p.chords_len], p.chords[0..p.chords_len]);
-            boot_chords_len = p.chords_len;
-            for (p.dust_bank, 0..) |dp, di| {
-                if (di >= dustm.PATCHES) break;
-                boot_dust_bank[di] = dp;
+        defer allocator.free(src);
+        song = song_mod.Song.open(allocator, src, .zon, res.resolver(), &diag) catch |err| {
+            // the reader's full report, the sibling the resolver could
+            // not read, or the reason in words (XIII.f) — the version
+            // gate's line, or the parse diagnostic's first
+            if (diag.full().len > 0) std.debug.print("project: {s}: {s}\n", .{ pp, diag.full() });
+            if (res.err) |re| {
+                std.debug.print("cannot read {s}: {}\n", .{ res.errPath(), re });
+                std.process.exit(1);
             }
-            for (p.dusk_bank, 0..) |dp, di| {
-                if (di >= duskm.PATCHES) break;
-                boot_dusk_bank[di] = dp;
-            }
-            for (p.rig.chips) |c| {
-                if (c.model == null) continue;
-                for (c.chans) |ch| {
-                    if (ch >= itf.MAX_CHANNELS) continue;
-                    sid_channels[sid_chan_count] = ch;
-                    sid_chan_count += 1;
-                }
-                break; // the legacy [3]u8 view holds the first live chip
-            }
-        }
-        if (sid_model == null) {
-            for (p.rig.chips) |c| {
-                if (c.model) |m| {
-                    sid_model = @enumFromInt(@intFromEnum(m));
-                    break;
-                }
-            }
-        }
+            std.debug.print("project: failed to load {s}: {}\n", .{ pp, err });
+            if (diag.note().len > 0) std.debug.print("project: {s}\n", .{diag.note()});
+            std.process.exit(1);
+        };
+        song_owned = true;
+        if (module_path == null) if (song.it_ref) |f| {
+            proj_it_path = try projectSibling(allocator, pp, f);
+            module_path = proj_it_path;
+        };
+        if (swm_path == null) if (song.swm_ref) |f| {
+            proj_swm_path = try projectSibling(allocator, pp, f);
+            swm_path = proj_swm_path;
+        };
+        // the project's chip, where the CLI named none: the first live
+        // one's model is what every road derived here before
+        if (sid_model == null) sid_model = song_mod.firstLiveModel(&song.rig);
+    } else {
+        song = try song_mod.Song.create(allocator);
+        song_owned = true;
     }
+    // the CLI's own song files, where the container did not bring them
+    // (beside a container that did, the resolver already took the CLI's
+    // file in the reference's place). An IT song and a SWM song can
+    // both be present — they co-play (M8): the IT player is the timing
+    // master and the SWM transport's player calls ride the tracker
+    // ticks (Txx bends both).
+    if (module_path) |mp| if (song.module == null) {
+        const bytes = std.fs.cwd().readFileAlloc(allocator, mp, 256 << 20) catch |err| {
+            std.debug.print("cannot read {s}: {}\n", .{ mp, err });
+            std.process.exit(1);
+        };
+        defer allocator.free(bytes);
+        if (song.zon) {
+            // a container without a song of its own: the CLI's `.it`
+            // is its song (M9), at the project's rig
+            const m = itl.load(allocator, bytes) catch |err| {
+                std.debug.print("failed to load {s}: {}\n", .{ mp, err });
+                std.process.exit(1);
+            };
+            song.setModule(m);
+            if (!song.it_channels_declared) song.adoptItChannels();
+            clearSidPanMute(m, song.sid_channels[0..song.sid_chan_count]);
+        } else {
+            const it_song = song_mod.Song.open(allocator, bytes, .it, null, null) catch |err| {
+                std.debug.print("failed to load {s}: {}\n", .{ mp, err });
+                std.process.exit(1);
+            };
+            song.destroy();
+            song = it_song;
+        }
+    };
+    if (swm_path) |sp| if (song.sw_module == null) {
+        const bytes = std.fs.cwd().readFileAlloc(allocator, sp, 256 << 20) catch |err| {
+            std.debug.print("cannot read {s}: {}\n", .{ sp, err });
+            std.process.exit(1);
+        };
+        defer allocator.free(bytes);
+        if (song.module != null or song.zon) {
+            const sm = swmod.load(allocator, bytes) catch |err| {
+                std.debug.print("failed to load {s}: {}\n", .{ sp, err });
+                std.process.exit(1);
+            };
+            song.setSwm(sm);
+            song.adoptSwmChips(); // X.2: the module names its own chips
+        } else {
+            const sw_song = song_mod.Song.open(allocator, bytes, .swm, null, null) catch |err| {
+                std.debug.print("failed to load {s}: {}\n", .{ sp, err });
+                std.process.exit(1);
+            };
+            song.destroy();
+            song = sw_song;
+        }
+    };
+    song.subtune = subtune;
 
     // either/or (m64, session 5): SID notes live EITHER in IT patterns
     // (--sid-channels + .swi, M7 hybrid) OR in SWM patterns (M8
     // co-playback) — never both at once. Projects validate this too;
     // this catches CLI mixes.
-    if (sid_chan_count > 0 and swm_path != null) {
+    if ((cli_sid_chans > 0 or song.sid_chan_count > 0) and song.sw_module != null) {
         // ... and the sentence names the road that bound the columns:
         // a project's own SID columns trip this too, and s122's doc
         // pass read `--sid-channels` on a command line that never said it
@@ -1348,84 +1186,63 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
         }) catch "the project binds SID columns, so a .swm cannot co-play beside it");
     }
 
-    var swi_pool = try bootSwiPool(
-        allocator,
-        if (proj) |*p| p.swi_bank else &.{},
-        swi_files.items,
-        swi_dir,
-    );
-    defer swi_pool.deinit(allocator);
+    // THE RIG the CLI asked for, over whatever the file said — the CLI
+    // has always won over the file, and it stays one flag for the whole
+    // rig: `--sid-channels` binds the legacy single-chip rig (v1's own
+    // shape) wherever it pointed; an EXPLICIT `--sid-model` overrides
+    // every live chip (a derived one is what the document already
+    // wears); `--sid-quality` wins over the .zon the same way, for the
+    // same reason: the CLI is where an A/B is run from (s64).
+    if (cli_sid_chans > 0) {
+        song.setRig(legacyRig(
+            sid_channels,
+            sid_chan_count,
+            sid_model orelse .mos8580,
+            if (song.module) |m| m.usedChannels() else 4,
+        ));
+        // saved hybrid songs carry their SID columns pan-disabled — re-enable
+        if (song.module) |m| clearSidPanMute(m, sid_channels[0..sid_chan_count]);
+    }
+    if (sid_model) |m| {
+        if (sid_model_typed) forceChipModels(&song.rig, m);
+        song.sid_model = m;
+    }
+    if (sid_quality) |q| song.rig.quality = q;
+
+    // THE BOOT POOL (XVII): the project's own bank FIRST, positionally
+    // (the container spelled S01..S24 and every one of those numbers is
+    // already typed into the song's ins bytes), then any CLI `.swi` /
+    // `--swi-dir` instruments in the blanks above it.
+    try bootSwiPool(allocator, song, swi_files.items, swi_dir);
     // The FLAG needs instruments; a PROJECT does not. A duet reserves
     // its chip's columns before any instrument arrives (that is what the
     // template is), and since session 17 the reservation reaches this
-    // point through p.rig — so refusing here would make every fresh duet
-    // project unloadable on the CLI paths.
-    if (sid_chan_count > 0 and swi_pool.count() == 0 and cli_rig == null)
+    // point through the project's rig — so refusing here would make
+    // every fresh duet project unloadable on the CLI paths.
+    if (cli_sid_chans > 0 and song.swi_pool.count() == 0)
         return usageError("--sid-channels needs SWI instruments (.swi args or --swi-dir)");
-
-    // s64 — THE SAMPLING KNOB IS A RIG FACT, so the CLI's override lands
-    // on the rig itself, once, before any mode reads it: the bounce, the
-    // save, the dump and the session all take it from there. (Each mode
-    // that BUILDS a fallback rig instead of finding one re-applies it —
-    // the interactive road on `sess.rig`, `--save-project` below.)
-    if (sid_quality) |q| {
-        if (cli_rig) |*r| r.quality = q;
-    }
-
-    // load the referenced modules before any terminal state exists;
-    // an IT song and a SWM song can both be present (project / CLI) —
-    // they co-play (M8): the IT player is the timing master and the SWM
-    // transport's player calls ride the tracker ticks (Txx bends both)
-    var module: ?*itf.Module = null;
-    defer if (module) |m| m.deinit();
-    var sw_module: ?*swmod.SwModule = null;
-    defer if (sw_module) |m| m.deinit();
-    if (module_path) |p| {
-        const bytes = std.fs.cwd().readFileAlloc(allocator, p, 256 << 20) catch |err| {
-            std.debug.print("cannot read {s}: {}\n", .{ p, err });
-            std.process.exit(1);
-        };
-        defer allocator.free(bytes);
-        module = itl.load(allocator, bytes) catch |err| {
-            std.debug.print("failed to load {s}: {}\n", .{ p, err });
-            std.process.exit(1);
-        };
-    }
-    if (swm_path) |p| {
-        const bytes = std.fs.cwd().readFileAlloc(allocator, p, 256 << 20) catch |err| {
-            std.debug.print("cannot read {s}: {}\n", .{ p, err });
-            std.process.exit(1);
-        };
-        defer allocator.free(bytes);
-        sw_module = swmod.load(allocator, bytes) catch |err| {
-            std.debug.print("failed to load {s}: {}\n", .{ p, err });
-            std.process.exit(1);
-        };
-    }
-    // saved hybrid songs carry their SID columns pan-disabled — re-enable
-    if (module) |m| clearSidPanMute(m, sid_channels[0..sid_chan_count]);
 
     // THE FILE MODE AT BOOT (s42, m64's ruling): loose .swi beside an
     // SWM AUTO-IMPORT into the module's own bank — an SWM pattern's
     // ins byte can reach nothing else, so a pool here would only ever
     // jam. CLI args and --swi-dir import (they are this launch's ask);
-    // .swi a PROJECT references stay pool, so an existing .zon keeps
-    // loading exactly as written. Import failure is FATAL ("if
-    // possible, else fail and exit"): half an import is worse than
-    // none. Every mode passes here, so --render/--resave/--dump see
-    // the same bank the session would.
+    // .swi a PROJECT holds stay pool, so an existing .zon keeps loading
+    // exactly as written. Import failure is FATAL ("if possible, else
+    // fail and exit"): half an import is worse than none. Every mode
+    // passes here, so --render/--resave/--dump see the same bank the
+    // session would.
     var boot_swm_dirty = false;
-    if (sw_module) |sm| {
+    if (song.sw_module) |sm| {
         const n_named = swi_files.items.len; // cli + proj files; --swi-dir's follow
         const cap = swexport.instCap(sm.chips());
         // each import lands in the bank's FIRST BLANK slot — existing
         // W## keep their numbers (the no-renumbering rule, at boot too)
         var k: usize = 0;
         var imported: usize = 0;
-        while (k < swi_pool.count()) : (k += 1) {
+        while (k < song.swi_pool.count()) : (k += 1) {
             if (k >= n_cli_swi and k < n_named) continue; // project-referenced
-            if (swi_pool.insts[k].isBlank()) continue; // a hole keeps its number
-            if (sm.addInstrument(swi_pool.insts[k]) == null) {
+            if (song.swi_pool.insts[k].isBlank()) continue; // a hole keeps its number
+            if (sm.addInstrument(song.swi_pool.insts[k]) == null) {
                 std.debug.print(
                     "swi import: {s}'s bank is full - a {d}SID SID-Wizard holds {d} instruments\n",
                     .{ std.fs.path.basename(swm_path.?), sm.chips(), cap },
@@ -1436,25 +1253,25 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
         }
         if (imported > 0) {
             boot_swm_dirty = true;
-            var d: usize = swi_pool.count();
+            var d: usize = song.swi_pool.count();
             while (d > 0) {
                 d -= 1;
                 if (d >= n_cli_swi and d < n_named) continue;
-                poolClear(&swi_pool, allocator, d);
+                song.swi_pool.clear(allocator, d);
             }
         }
     }
 
     // co-play sessions greet you as ONE grid (m64): unity by default,
     // an explicit --view still wins
-    if (!view_set and module != null and sw_module != null) grid = .unity;
+    if (!view_set and song.module != null and song.sw_module != null) grid = .unity;
 
     // .wav args import into the IT song at launch. With a loaded module
     // they land now (every mode sees them); a songless .run or
     // --dump-screen imports into its own fresh template instead.
-    const wavs_pending = wav_files.items.len > 0 and module == null;
+    const wavs_pending = wav_files.items.len > 0 and song.module == null;
     if (wav_files.items.len > 0) {
-        if (module) |m| {
+        if (song.module) |m| {
             importWavs(allocator, m, wav_files.items) catch |err| {
                 std.debug.print("wav import failed: {}\n", .{err});
                 std.process.exit(1);
@@ -1463,8 +1280,21 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             return usageError(".wav import needs an IT song (or an interactive launch)");
         }
     }
-
-    const proj_ptr: ?*const project.Project = if (proj) |*p| p else null;
+    // a launch that names NO song: the roads that build one (the
+    // session, the dump twin, the two authoring roads) get the duet
+    // template here, alike — and remember whether the rig was its
+    const songless = song.module == null and song.sw_module == null and !song.zon;
+    var template_rig = false;
+    if (songless and (mode == .run or mode == .dump_screen or mode == .save_proj or mode == .export_swm)) {
+        // --save-project refuses a co-play first; it cannot be songless
+        template_rig = try templateSong(allocator, song, song.sid_model);
+        if (wavs_pending) {
+            importWavs(allocator, song.module.?, wav_files.items) catch |err| {
+                std.debug.print("wav import failed: {}\n", .{err});
+                std.process.exit(1);
+            };
+        }
+    }
 
     // key layout: --keys wins; else ~/.config/duet/keys.zon; else the
     // built-in SID-Wizard layout. A broken file falls back loudly, but the
@@ -1503,25 +1333,25 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
         .bench => try runBench(allocator),
         .dump => {
             // IT first when both are loaded (IT is the timing master)
-            if (module) |m| {
+            if (song.module) |m| {
                 const text = try itd.infoText(allocator, m);
                 defer allocator.free(text);
                 try std.fs.File.stdout().writeAll(text);
-            } else if (sw_module) |sm| {
+            } else if (song.sw_module) |sm| {
                 try dumpSwm(sm);
             } else return usageError("--dump needs a module file");
         },
         .dump_pat => |idx| {
-            if (module) |m| {
+            if (song.module) |m| {
                 const text = try itd.patternText(allocator, m, idx);
                 defer allocator.free(text);
                 try std.fs.File.stdout().writeAll(text);
-            } else if (sw_module) |sm| {
+            } else if (song.sw_module) |sm| {
                 try dumpSwmPattern(sm, idx);
             } else return usageError("--dump-pat needs a module file");
         },
         .swm_trace => |path| {
-            const sm = sw_module orelse return usageError("--swm-trace needs a .swm file");
+            const sm = song.sw_module orelse return usageError("--swm-trace needs a .swm file");
             try runSwmTrace(allocator, sm, path, render_seconds, subtune);
         },
         .resave => |out_path| {
@@ -1531,7 +1361,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             // count: writing a 2SID module to `.swm` would name it a
             // 1SID file that no SID-Wizard build can open.
             if (swmod.isModuleName(out_path)) {
-                const sm = sw_module orelse
+                const sm = song.sw_module orelse
                     return usageError("--resave <out.swm|.sws|.swt|.swq> needs a SW module");
                 if (!std.ascii.endsWithIgnoreCase(out_path, sm.layout.ext)) {
                     std.debug.print(
@@ -1560,10 +1390,19 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             if (std.ascii.endsWithIgnoreCase(out_path, ".zon")) {
                 const pp = project_path orelse
                     return usageError("--resave <out.zon> needs a project .zon");
-                const p = &(proj orelse return usageError("--resave: project not loaded"));
                 const src = std.fs.cwd().readFileAlloc(allocator, pp, 1 << 20) catch
                     return usageError("--resave: cannot re-read the project");
                 defer allocator.free(src);
+                // THE PROJECT ROUND TRIP is parse -> serialize and never
+                // the Song: a migration changes the FORMAT, never what
+                // the file chose to say — the rig as spelled, the width
+                // declared or not, the paths as written (XXI.b: the
+                // Song would hand back a MEASURED width and adopted
+                // chips, which are the session's truth, not the file's)
+                var rdiag: project.Diag = .{};
+                var p = project.parse(allocator, src, &rdiag) catch
+                    return usageError("--resave: project not loaded");
+                defer p.deinit();
                 const was = p.version_in;
                 // XVII — THE MIGRATION IS THIS LINE. load() resolved
                 // either form into one bank, and save() writes only v11,
@@ -1571,14 +1410,14 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 // instruments into the container. The `.it`/`.swm` paths
                 // go back EXACTLY as they came in: a migration changes
                 // the format, never the song's references.
-                const rbank = try bankFromProject(allocator, p);
+                const rbank = try bankFromProject(allocator, &p);
                 defer freeSwiBank(allocator, rbank);
-                project.save(allocator, out_path, .{
+                writeProjectFile(allocator, out_path, .{
                     .name = p.name,
                     .author = p.author,
                     .comment = p.comment,
-                    .it = p.raw_it,
-                    .swm = p.raw_swm,
+                    .it = p.it,
+                    .swm = p.swm,
                     .swi_bank = rbank,
                     .rig = p.rig,
                     // a migration changes the FORMAT, not what the file
@@ -1606,16 +1445,16 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             // .swi out = the instrument writer (session 15): the same
             // round trip, one instrument wide — 324/324 byte-identical
             if (std.ascii.endsWithIgnoreCase(out_path, ".swi")) {
-                if (swi_pool.count() == 0)
+                if (song.swi_pool.count() == 0)
                     return usageError("--resave <out.swi> needs a .swi file");
-                const bytes = swiw.write(allocator, &swi_pool.insts[0]) catch |err| {
+                const bytes = swiw.write(allocator, &song.swi_pool.insts[0]) catch |err| {
                     std.debug.print("resave: swi write failed: {}\n", .{err});
                     std.process.exit(1);
                 };
                 defer allocator.free(bytes);
                 try std.fs.cwd().writeFile(.{ .sub_path = out_path, .data = bytes });
                 std.debug.print("resaved {s} ({d} bytes) -> {s}\n", .{
-                    swi_pool.names[0], bytes.len, out_path,
+                    song.swi_pool.names[0], bytes.len, out_path,
                 });
                 return;
             }
@@ -1630,8 +1469,8 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                     "(.it | .swm | .swi | .zon)");
             // no module = write a fresh duet-template song — the
             // headless check that a from-scratch "untitled" is IT-kosher
-            const m = module orelse try itf.Module.createEmpty(allocator, "untitled");
-            defer if (module == null) m.deinit();
+            const m = song.module orelse try itf.Module.createEmpty(allocator, "untitled");
+            defer if (song.module == null) m.deinit();
             const bytes = itw.write(allocator, m) catch |err| {
                 std.debug.print("resave: write failed: {}\n", .{err});
                 std.process.exit(1);
@@ -1646,24 +1485,12 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             // a co-play is PAIRED in the session (the adoption road);
             // this road wrote the .zon + .it and dropped the .swm
             // without a word — now it refuses
-            if (sw_module != null)
+            if (song.sw_module != null)
                 return usageError("--save-project takes an IT song, .wav and .swi files - a co-play is paired in the session (PROJECT page: + CO-PLAY (SWM...)), and SAVE writes the .swm beside the project");
-            // songless launch = the duet template; wav/swi args land
-            // inside first — one-command project creation:
+            // songless launch = the duet template (wav/swi args landed
+            // inside above) — one-command project creation:
             //   duet --save-project jam.zon kick.wav bass.swi
-            if (module == null and sw_module == null and proj == null) {
-                module = try itf.Module.createEmpty(allocator, "untitled");
-                if (sid_chan_count == 0) {
-                    cli_rig = templateRig(sid_model orelse .mos8580);
-                    for (sidrig.homeChans(0), 0..) |ch, v| sid_channels[v] = ch;
-                    sid_chan_count = 3;
-                }
-                if (wavs_pending) importWavs(allocator, module.?, wav_files.items) catch |err| {
-                    std.debug.print("wav import failed: {}\n", .{err});
-                    std.process.exit(1);
-                };
-            }
-            const m = module orelse
+            const m = song.module orelse
                 return usageError("--save-project needs an IT song (or a songless template launch)");
             var zbuf: [std.fs.max_path_bytes]u8 = undefined;
             const zon_path = if (std.ascii.endsWithIgnoreCase(out, ".zon"))
@@ -1672,38 +1499,26 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 try std.fmt.bufPrint(&zbuf, "{s}.zon", .{out});
             var ibuf: [std.fs.max_path_bytes]u8 = undefined;
             const it_path = try std.fmt.bufPrint(&ibuf, "{s}.it", .{zon_path[0 .. zon_path.len - 4]});
-            const author = if (proj) |*p| p.author else "";
-            var save_rig = cli_rig orelse
-                legacyRig(sid_channels, sid_chan_count, sid_model orelse .mos8580, m.usedChannels());
-            if (sid_quality) |q| save_rig.quality = q; // s64, the built-here rig too
             // XVII — the CLI's `.swi` arguments are a LOAD ROAD (they
             // are already in the pool); what gets written is the BANK
-            const cli_bank = try bankFromPool(allocator, &swi_pool);
+            const cli_bank = try bankFromPool(allocator, &song.swi_pool);
             defer freeSwiBank(allocator, cli_bank);
             // `--save-project` builds a DUET; a co-play is made in the
             // session, where the adoption road runs
-            saveProjectFiles(allocator, m, author, cli_bank, null, save_rig, if (proj) |*p| p.chan_hop else project.DEFAULT_CHAN_HOP, if (proj) |*p| p.pat_hop else 4, if (proj) |*p| p.comment else "", if (proj) |*p| p.room else .{}, if (proj) |*p| p.sid_mute else 0, if (proj) |*p| p.bounce else .{}, if (proj) |*p| p.chords[0..p.chords_len] else &.{}, if (proj) |*p| p.dust_bank else &.{}, if (proj) |*p| p.dusk_bank else &.{}, zon_path, it_path) catch |err| {
+            saveProjectFiles(allocator, song, m, song.author(), cli_bank, null, zon_path, it_path) catch |err| {
                 std.debug.print("save-project failed: {}\n", .{err});
                 std.process.exit(1);
             };
             std.debug.print("saved {s} + {s}  ({d} samples, {d} swi, sid-chans {d})\n", .{
-                zon_path, it_path, m.sampleCount(), swi_pool.count(), sid_chan_count,
+                zon_path, it_path, m.sampleCount(), song.swi_pool.count(), song.sid_chan_count,
             });
         },
         .export_swm => |out| {
             // songless launch = the duet template (bare .swi args land
             // in the pool first) — export an empty-but-valid rig
-            if (module == null and proj == null and sw_module == null) {
-                module = try itf.Module.createEmpty(allocator, "untitled");
-                if (sid_chan_count == 0) {
-                    cli_rig = templateRig(sid_model orelse .mos8580);
-                    for (sidrig.homeChans(0), 0..) |ch, v| sid_channels[v] = ch;
-                    sid_chan_count = 3;
-                }
-            }
-            const m = module orelse
+            const m = song.module orelse
                 return usageError("--export-swm exports the SID columns of an IT song (a loaded .swm resaves via --resave)");
-            if (sid_chan_count == 0)
+            if (song.sid_chan_count == 0)
                 return usageError("--export-swm needs SID chips (--sid-channels N,N,N or a project with them)");
             // The RIG picks the format: one chip writes .swm, two .sws,
             // three .swt, four .swq — same container, the magic's fourth
@@ -1711,11 +1526,8 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             // rig rather than the command line, so a two-chip duet can
             // never be handed out under a name that says 1SID.
             var cbuf: [swmod.MAX_TRACKS]u8 = undefined;
-            const chans: []const u8 = if (cli_rig) |r|
-                rigExportChannels(r, &cbuf)
-            else
-                sid_channels[0..sid_chan_count];
-            const chips = exportChipCount(cli_rig);
+            const chans: []const u8 = rigExportChannels(song.rig, &cbuf);
+            const chips = exportChipCount(song.rig);
             const ext = swmod.extForChips(chips);
             var obuf: [std.fs.max_path_bytes]u8 = undefined;
             const out_path = if (std.ascii.endsWithIgnoreCase(out, ext))
@@ -1723,95 +1535,55 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             else
                 try std.fmt.bufPrint(&obuf, "{s}{s}", .{ stripSwExt(out), ext });
             var ibuf: [40]u8 = undefined;
-            const info = exportInfoLine(&ibuf, m, if (proj) |*p| p.author else "");
+            const info = exportInfoLine(&ibuf, m, song.author());
             var stats = swexport.Stats{};
-            exportSwmFiles(allocator, m, chans, swi_pool.insts, info, if (proj) |*pp| pp.chords[0..pp.chords_len] else &.{}, out_path, &stats) catch |err| {
-                printExportError(err, m.speed, swi_pool.count(), chips);
+            exportSwmFiles(allocator, m, chans, song.swi_pool.insts, info, song.chords, out_path, &stats) catch |err| {
+                printExportError(err, m.speed, song.swi_pool.count(), chips);
                 std.process.exit(1);
             };
             std.debug.print("exported {s}  ({d}SID, {d} patterns, {d} instruments, tempo {d}, {d} notes)\n", .{
-                out_path, chips, stats.patterns, swi_pool.count(), m.speed, stats.notes,
+                out_path, chips, stats.patterns, song.swi_pool.count(), m.speed, stats.notes,
             });
-            printExportNotes(&stats, m.tempo, cli_rig);
+            printExportNotes(&stats, m.tempo, song.rig);
         },
         .swi_dump => {
-            if (swi_pool.count() == 0)
+            if (song.swi_pool.count() == 0)
                 return usageError("--swi-dump needs .swi files (args or --swi-dir)");
-            for (swi_pool.insts[0..swi_pool.count()], 0..) |*inst, idx| {
-                const fname = if (idx < swi_pool.names.len) swi_pool.names[idx] else "";
+            for (song.swi_pool.insts[0..song.swi_pool.count()], 0..) |*inst, idx| {
+                const fname = if (idx < song.swi_pool.names.len) song.swi_pool.names[idx] else "";
                 try dumpSwi(inst, fname);
             }
         },
-        .dump_screen => try runDumpScreen(allocator, module, sw_module, module_path, swm_path, proj_ptr, &swi_pool, if (wavs_pending) wav_files.items else &.{}, start_page, start_viz, start_bars, sid_channels, sid_chan_count, sid_model orelse .mos8580, cli_rig, grid, start_help, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, start_fxreport, export_state, start_bounce, bounce_state, start_fx, start_swi, start_smp, start_pcm, pcm_edited, start_osc, start_chords, start_tempo, start_seed, start_import, start_ins_page, start_dust_face, start_dusk_face, start_split, start_col_view, start_fx_face, &km),
+        .dump_screen => try runDumpScreen(allocator, song, module_path, swm_path, start_page, start_viz, start_bars, grid, start_help, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, start_fxreport, export_state, start_bounce, bounce_state, start_fx, start_swi, start_smp, start_pcm, pcm_edited, start_osc, start_chords, start_tempo, start_seed, start_import, start_ins_page, start_dust_face, start_dusk_face, start_split, start_col_view, start_fx_face, &km),
         .sid_test => |maybe_wav| try runSidTest(allocator, maybe_wav, sid_model orelse .mos6581, sid_quality orelse .interpolate),
         .dust_test => |maybe_wav| try runDustTest(allocator, maybe_wav, sid_quality orelse .interpolate),
         .dusk_test => |maybe_wav| try runDuskTest(allocator, maybe_wav),
-        .swi_test => |maybe_wav| try runSwiTest(allocator, maybe_wav, &swi_pool, sid_model orelse .mos8580, sid_quality orelse .interpolate),
+        .swi_test => |maybe_wav| try runSwiTest(allocator, maybe_wav, &song.swi_pool, sid_model orelse .mos8580, sid_quality orelse .interpolate),
         .render, .dust_trace, .dusk_trace => {
             // both loaded = M8 co-playback (IT is the timing master).
             // --bare is the honesty switch: the song files only, no
             // room, no saved SID mutes — exactly what a bare .it render
             // has always been (the oracle-pinned path).
-            if (module == null and sw_module == null)
+            if (song.module == null and song.sw_module == null)
                 return usageError("--render needs a module file");
+            // THE SONG is the whole document (XXI.b): the job shadows
+            // it — the rig the CLI and the file settled above, the
+            // chords and BOTH synth banks (song data: `--bare` keeps
+            // them), the room and the saved SID mutes unless `--bare`,
+            // the honesty switch, strips them.
             var spec = render.Spec{
                 .sample_rate = SAMPLE_RATE,
                 .max_frames = @as(u64, render_seconds) * SAMPLE_RATE,
                 .fade_frames = @as(u64, render_fade) * SAMPLE_RATE,
-                .subtune = subtune,
-                .model = sid_model orelse .mos8580,
-                .sid_mute = if (render_bare) 0 else boot_sid_mute,
-                .room = if (render_bare) dsp.Room{} else (boot_room orelse dsp.Room{}),
-                // chords are SONG data, not room: bare renders keep them
-                .chords = boot_chords[0..boot_chords_len],
-                // ... and so is DUST (--bare keeps it: the synth is the
-                // song, not the room)
-                .dust_bank = boot_dust_bank,
-                // ... and DUSK (XIV), by the same I.4a law
-                .dusk_bank = boot_dusk_bank,
+                .song = song,
+                .bare = render_bare,
             };
-            if (module) |m| {
-                spec.module = m;
-                spec.swm = sw_module;
-                if (sid_chan_count > 0) {
-                    spec.rig = cli_rig orelse
-                        legacyRig(sid_channels, sid_chan_count, sid_model orelse .mos8580, m.usedChannels());
-                    spec.pool = swi_pool.insts;
-                } else if (cli_rig) |r| {
-                    // XIII: a project can carry a rig with no CHIP in it
-                    // and still have something to play — DUST's slots are
-                    // inventory too, and `sid_chan_count` only ever
-                    // counted SID voices. Everything the job derives
-                    // from the rig skips an inactive chip already, so a
-                    // chipless rig changes no other road (the pool stays
-                    // out: with no chip there is no hybrid to feed).
-                    // XIV: DUSK slots are inventory by the same sentence.
-                    if (r.dustCount() > 0 or r.duskCount() > 0) spec.rig = r;
-                }
-            } else spec.swm = sw_module;
-            // X.2: a SW module's chips (model + pan, no channels) come
-            // from the project when it named them, defaults otherwise —
-            // so an offline bounce hears the same two chips the session
-            // does. The either/or law keeps this off the hybrid road.
-            if (sw_module) |sm| spec.rig = (cli_rig orelse sidrig.Rig.init())
-                .adoptFileChips(sm.chips(), @enumFromInt(@intFromEnum(sid_model orelse sid_eng.Model.mos8580)));
-            // THE SAMPLING KNOB reaches the bounce too (s64): the rig
-            // carries the project's choice, and --sid-quality overrides
-            // it — so an A/B of the three methods is two renders and a
-            // flag, with no file edited in between. A render with no rig
-            // has no chip to sample, so there is nothing to override.
-            if (sid_quality) |q| {
-                if (spec.rig) |*r| r.quality = q;
-            }
-            if (sid_model_typed) {
-                if (spec.rig) |*r| forceChipModels(r, sid_model.?);
-            }
             // M39: --bounce-block scopes this render to a row strip +
             // channel range. Masks are composed against the FINAL rig
             // (after adoptFileChips/quality), so a chip the file armed
             // is gated exactly like the popup would gate it.
             if (bounce_block_arg) |barg| {
-                const m = module orelse return usageError(
+                const m = song.module orelse return usageError(
                     "--bounce-block needs an IT-side module (.it/.zon) - the IT transport is the clock");
                 const bb = parseBounceBlock(barg, m) catch return usageError(
                     "--bounce-block <P:R0-R1[:C0-C1]> - pattern+rows hex, channels decimal 1-based");
@@ -1833,7 +1605,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                     });
                     std.process.exit(1);
                 }
-                var sc = render.bounceMasks(spec.rig, bb.lo, bb.hi);
+                var sc = render.bounceMasks(song.rig, bb.lo, bb.hi);
                 sc.pattern = bb.pat;
                 sc.row0 = bb.r0;
                 sc.row1 = bb.r1;
@@ -1850,33 +1622,22 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 allocator,
                 spec,
                 render_path.?,
-                sid_chan_count,
+                song.sid_chan_count,
                 render_stems,
                 dust_trace_path,
                 dusk_trace_path,
             );
         },
         .run => {
-            // the session OWNS the content from here on (the file
-            // dialog can swap every piece); main's defers are disarmed
-            // by nulling the locals after the move
+            // the session OWNS the document from here on (the file
+            // dialog can swap it whole); the boot road's defer is
+            // disarmed by the move
             var sess = Session{
-                .proj = proj,
-                .module = module,
-                .sw_module = sw_module,
-                .swi_pool = swi_pool,
-                .sid_channels = sid_channels,
-                .sid_chan_count = sid_chan_count,
-                .subtune = subtune,
+                .song = song,
+                .template_rig = template_rig,
                 .undo = undo.Store.init(allocator),
             };
-            proj = null;
-            module = null;
-            sw_module = null;
-            swi_pool = .{};
-            // the session chord slice points into its OWN buffer from
-            // the first frame (the audio-side re-read's contract)
-            sess.chords = sess.chords_buf[0..0];
+            song_owned = false;
             if (boot_swm_dirty) {
                 // the boot import mutated the module against its file:
                 // the star shows, quit warns, ^S persists the W## the
@@ -1884,65 +1645,13 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 sess.swm_dirty = true;
                 sess.dirty = true;
             }
-            if (module_path) |p| sess.module_path = try allocator.dupe(u8, p);
-            if (swm_path) |p| sess.swm_path = try allocator.dupe(u8, p);
-            if (project_path) |p| sess.proj_path = try allocator.dupe(u8, p);
-            if (sess.proj) |*p| sess.setAuthor(p.author);
-            // THE RIG: the project's inventory if a .zon was opened
-            // (v1 files arrive already migrated into chip 0), otherwise
-            // whatever --sid-channels bound. An EXPLICIT --sid-model
-            // then overrides every live chip — the CLI has always won
-            // over the file, and it stays one flag for the whole rig.
-            if (sess.proj) |*p| {
-                sess.setRig(p.rig);
-                // a file that did not spell the width out gets it
-                // MEASURED instead of inferred (IX.1)
-                if (!p.it_channels_declared) sess.adoptItChannels();
-                sess.chan_hop = p.chan_hop;
-                sess.pat_hop = p.pat_hop;
-                sess.room = p.room; // THE ROOM rides the .zon (M17)
-                sess.sid_mute = p.sid_mute;
-                sess.export_cfg = p.bounce; // ... and the bounce knobs (I.4d)
-                // ... and the session chord table (s37)
-                @memcpy(sess.chords_buf[0..p.chords_len], p.chords[0..p.chords_len]);
-                sess.chords = sess.chords_buf[0..p.chords_len];
-                swmod.computeChordBases(sess.chords, &sess.chord_bases);
-                // ... and DUST's patch bank (XIII.b). An absent bank is
-                // 32 default patches, which is what the session is born
-                // with, so nothing to do in that case.
-                adoptDustBank(&sess, p.dust_bank);
-                adoptDuskBank(&sess, p.dusk_bank); // XIV — same contract
-            } else sess.setRig(legacyRig(
-                sess.sid_channels,
-                sess.sid_chan_count,
-                sid_model orelse .mos8580,
-                if (sess.module) |m| m.usedChannels() else 4,
-            ));
-            // X.2: a SW module names its own chips — before the CLI's
-            // model override runs, so `--sid-model 6581 tune.sws` reaches
-            // both of them the same way it reaches a duet's rig
-            if (sess.sw_module != null) adoptSwmChips(&sess);
-            if (sid_model) |m| {
-                // only a TYPED model overrides the chips: the derived
-                // one (the project's first chip) used to be written over
-                // every chip here, so a two-chip project lost chip 2's
-                // own model in the live session — and a SAVE kept it
-                if (sid_model_typed) forceChipModels(&sess.rig, m);
-                sess.sid_model = m;
-            }
-            // ... and --sid-quality wins over the .zon the same way, for
-            // the same reason: the CLI is where an A/B is run from (s64)
-            if (sid_quality) |q| sess.rig.quality = q;
+            if (module_path) |mp| sess.module_path = try allocator.dupe(u8, mp);
+            if (swm_path) |sp| sess.swm_path = try allocator.dupe(u8, sp);
+            if (project_path) |pp| sess.proj_path = try allocator.dupe(u8, pp);
             defer sess.deinitContent(allocator);
             // the clipboard outlives every document in the session, so
             // it is freed with the SESSION and not with the content
             defer if (sess.clip_buf.len > 0) allocator.free(sess.clip_buf);
-            // a launch with no song gets the DUET TEMPLATE: an untitled
-            // module with channels 05-07 reserved as SID voices 1-3 —
-            // every new song is born a duet. Loose .swi args land in
-            // the pool of that fresh song (hybrid wires up immediately).
-            const fully_bare = sess.module == null and sess.sw_module == null and
-                sess.proj == null and sess.swi_pool.count() == 0;
             // THE FIRST SCREEN (s60, m64): a launch that names NO file
             // lands on the COCKPIT, not the grid. A fresh untitled
             // duet's pattern page is an empty grid with nothing to say;
@@ -1951,27 +1660,11 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             // the rig, the files — and the first thing most launches
             // want is to open something. Naming a file still lands you
             // on the grid, and `--page` always wins.
+            const fully_bare = songless and song.swi_pool.count() == 0;
             if (fully_bare and !page_set) start_page = .project;
-            if (sess.module == null and sess.sw_module == null and sess.proj == null) {
-                sess.module = try itf.Module.createEmpty(allocator, "untitled");
-                if (sess.sid_chan_count == 0) {
-                    sess.setRig(templateRig(sess.sid_model));
-                    sess.template_rig = true;
-                }
-                if (wavs_pending) {
-                    importWavs(allocator, sess.module.?, wav_files.items) catch |err| {
-                        std.debug.print("wav import failed: {}\n", .{err});
-                        std.process.exit(1);
-                    };
-                    sess.dirty = true;
-                }
-            } else if (wavs_pending) {
-                // .wav args with an SWM-only launch have nowhere to live
-                return usageError(".wav import needs an IT song (SWM-only launch)");
-            }
-            // imports into a CLI-loaded module happened before the mode
-            // switch — the in-memory song differs from its file now
-            if (wav_files.items.len > 0 and !wavs_pending) sess.dirty = true;
+            // the template's .wav imports (above) made the untitled song
+            // differ from nothing — so did imports into a loaded one
+            if (wav_files.items.len > 0) sess.dirty = true;
             // the ONLY comptime fork between the two exes: which
             // presenter carries the identical session
             if (comptime frontend == .gui) {
@@ -2246,12 +1939,12 @@ fn printRenderLine(
 ) void {
     const secs = @as(f64, @floatFromInt(st.frames)) /
         @as(f64, @floatFromInt(spec.sample_rate));
-    if (spec.module == null) {
-        const sm = spec.swm.?;
+    if (spec.song.module == null) {
+        const sm = spec.song.sw_module.?;
         std.debug.print("swm: rendered {d:.2}s  peak {d:.3}  fspeed {d}x  \"{s}\"  -> {s}\n", .{
             secs, st.peak, sm.header.fspeed, swmod.authorTrim(&sm.header), path,
         });
-    } else if (spec.swm) |sm| {
+    } else if (spec.song.sw_module) |sm| {
         std.debug.print("rendered {d:.2}s  peak {d:.3}  +swm \"{s}\" {d}x  -> {s}\n", .{
             secs, st.peak, swmod.authorTrim(&sm.header), sm.header.fspeed, path,
         });
@@ -2311,22 +2004,15 @@ fn runRenderCli(
 
     // the strip list in the console's own order — CH01..CHnn, then the
     // chips (mixerview.ctxOf's derivation, without the UI)
-    const it_ch: u8 = if (spec.module) |m|
-        (if (spec.rig) |r| r.it_channels else @intCast(@min(m.usedChannels(), 52)))
-    else
-        0;
+    const doc = spec.song;
+    const it_ch: u8 = if (doc.module != null) doc.rig.it_channels else 0;
     var chips: [4]bool = @splat(false);
-    if (spec.rig) |r| {
-        for (r.chips, 0..) |c, ci| chips[ci] = c.model != null;
-    } else if (spec.swm) |sm| {
-        for (0..@min(sm.chips(), 4)) |ci| chips[ci] = true;
-    }
+    for (doc.rig.chips, 0..) |c, ci| chips[ci] = c.model != null;
 
     // stems skip the master dynamics (m64's ruling: linear stages
-    // superpose back to the mix, nonlinear ones lie about it)
-    var stem_spec = spec;
-    stem_spec.room.comp.on = false;
-    stem_spec.room.lim.on = false;
+    // superpose back to the mix, nonlinear ones lie about it) — the
+    // job's own law now, applied to every solo it is handed
+    const stem_spec = spec;
 
     var idx: u32 = 1;
     var pbuf: [1200]u8 = undefined;
@@ -2347,21 +2033,21 @@ fn runRenderCli(
     // a whole strip, so it is a stem of its own — without this row the
     // synth would ride along inside every OTHER stem and the set would
     // no longer sum to the mix.
-    if (spec.rig) |r| {
-        if (spec.swm == null) for (r.dust, 0..) |d, k| {
+    if (doc.sw_module == null) {
+        for (doc.rig.dust, 0..) |d, k| {
             if (!d.on) continue;
             const label = try std.fmt.bufPrint(&lbuf, "DUST{d}", .{k + 1});
             try runStemJob(allocator, &stem_spec, dir, idx, label, .{ .syn = @intCast(k) }, &pbuf);
             idx += 1;
-        };
+        }
         // XIV.b+ — DUSK's armed slots, the same law: a stereo stem out
         // of the strip's balance.
-        if (spec.swm == null) for (r.dusk, 0..) |d, k| {
+        for (doc.rig.dusk, 0..) |d, k| {
             if (!d.on) continue;
             const label = try std.fmt.bufPrint(&lbuf, "DUSK{d}", .{k + 1});
             try runStemJob(allocator, &stem_spec, dir, idx, label, .{ .dusk = @intCast(k) }, &pbuf);
             idx += 1;
-        };
+        }
     }
     std.debug.print("stems: {d} wavs -> {s}/ (each stem skips the master DYN, the DRIVE and every DUCK - the nonlinear stages)\n", .{ idx - 1, dir });
 }
@@ -2468,11 +2154,11 @@ const DustTraceSink = struct {
         var slots: u32 = 0;
         var total: u64 = 0;
         for (0..dustrack.MAX) |s| {
-            const armed = if (spec.rig) |r| r.dust[s].on else false;
+            const armed = spec.song.rig.dust[s].on;
             if (!armed) continue;
             slots += 1;
-            const pi: usize = if (spec.rig) |r| @min(r.dust[s].patch, dustm.PATCHES - 1) else 0;
-            const p = &spec.dust_bank[pi];
+            const pi: usize = @min(spec.song.rig.dust[s].patch, dustm.PATCHES - 1);
+            const p = &spec.song.dust_bank[pi];
             try out.appendSlice(a, try std.fmt.bufPrint(
                 &buf,
                 "#\n# SYN{d}  D{X:0>2} \"{s}\"\n",
@@ -2635,11 +2321,11 @@ const DuskTraceSink = struct {
         var slots: u32 = 0;
         var total: u64 = 0;
         for (0..duskrack.MAX) |s| {
-            const armed = if (spec.rig) |r| r.dusk[s].on else false;
+            const armed = spec.song.rig.dusk[s].on;
             if (!armed) continue;
             slots += 1;
-            const pi: usize = if (spec.rig) |r| @min(r.dusk[s].patch, duskm.PATCHES - 1) else 0;
-            const p = &spec.dusk_bank[pi];
+            const pi: usize = @min(spec.song.rig.dusk[s].patch, duskm.PATCHES - 1);
+            const p = &spec.song.dusk_bank[pi];
             try out.appendSlice(a, try std.fmt.bufPrint(
                 &buf,
                 "#\n# DUSK{d}  K{X:0>2} \"{s}\"\n",
@@ -2780,8 +2466,8 @@ fn channelHasCells(m: *const itf.Module, chan: usize) bool {
 
 fn openExportPopup(sess: *Session, st: *hud.State) void {
     var est: u32 = 0;
-    if (sess.module) |m| {
-        const tl = songview.timelineOf(m, sess.rig.sdMask());
+    if (sess.song.module) |m| {
+        const tl = songview.timelineOf(m, sess.song.rig.sdMask());
         est = @intFromFloat(@max(0, tl.total));
     }
     var any_strip = false;
@@ -2797,15 +2483,15 @@ fn openExportPopup(sess: *Session, st: *hud.State) void {
     var ctx = exportedit.OpenCtx{
         .name = name_src,
         .est_secs = est,
-        .swm_only = sess.module == null,
-        .room_armed = !sess.room.virgin(),
+        .swm_only = sess.song.module == null,
+        .room_armed = !sess.song.room.virgin(),
         .glances_live = sess.solo_chans != 0 or sess.solo_strips != 0 or
             sess.solo_voices != 0 or any_strip,
     };
     // the console's strip list, the checklist's rows (mixerview.ctxOf's
     // derivation): CH strips, then the chips
-    if (sess.module) |m| {
-        const itch: usize = @min(sess.rig.it_channels, 52);
+    if (sess.song.module) |m| {
+        const itch: usize = @min(sess.song.rig.it_channels, 52);
         for (0..itch) |c| {
             ctx.strips[ctx.strip_count] = .{
                 .kind = .chan,
@@ -2815,8 +2501,8 @@ fn openExportPopup(sess: *Session, st: *hud.State) void {
             };
             ctx.strip_count += 1;
         }
-        if (sess.sw_module == null) {
-            for (sess.rig.chips, 0..) |ch, k| {
+        if (sess.song.sw_module == null) {
+            for (sess.song.rig.chips, 0..) |ch, k| {
                 if (ch.model == null) continue;
                 ctx.strips[ctx.strip_count] = .{ .kind = .chip, .idx = @intCast(k) };
                 ctx.strip_count += 1;
@@ -2825,7 +2511,7 @@ fn openExportPopup(sess: *Session, st: *hud.State) void {
             // row: a whole reSID cannot ride along inside somebody
             // else's file. Its column decides `empty` the way a PCM
             // channel's does, and its MUTE is the console's glance.
-            for (sess.rig.dust, 0..) |d, k| {
+            for (sess.song.rig.dust, 0..) |d, k| {
                 if (!d.on) continue;
                 const ch: usize = sidrig.DUST_BASE + k;
                 ctx.strips[ctx.strip_count] = .{
@@ -2838,7 +2524,7 @@ fn openExportPopup(sess: *Session, st: *hud.State) void {
             }
             // XIV.b+ — and DUSK's armed slots, the same law (B8's
             // birth-mask gets its rows at last).
-            for (sess.rig.dusk, 0..) |d, k| {
+            for (sess.song.rig.dusk, 0..) |d, k| {
                 if (!d.on) continue;
                 const ch: usize = sidrig.DUSK_BASE + k;
                 ctx.strips[ctx.strip_count] = .{
@@ -2849,13 +2535,13 @@ fn openExportPopup(sess: *Session, st: *hud.State) void {
                 };
                 ctx.strip_count += 1;
             }
-        } else if (sess.sw_module) |sm| {
+        } else if (sess.song.sw_module) |sm| {
             for (0..@min(sm.chips(), 4)) |k| {
                 ctx.strips[ctx.strip_count] = .{ .kind = .chip, .idx = @intCast(k) };
                 ctx.strip_count += 1;
             }
         }
-    } else if (sess.sw_module) |sm| {
+    } else if (sess.song.sw_module) |sm| {
         for (0..@min(sm.chips(), 4)) |k| {
             ctx.strips[ctx.strip_count] = .{ .kind = .chip, .idx = @intCast(k) };
             ctx.strip_count += 1;
@@ -2863,7 +2549,7 @@ fn openExportPopup(sess: *Session, st: *hud.State) void {
     }
     st.exp.open(ctx);
     // the resting knobs (I.4d): the .zon remembers the last bounce
-    const cfg = &sess.export_cfg;
+    const cfg = &sess.song.export_cfg;
     if (cfg.seconds != 0) {
         st.exp.len_secs = @min(cfg.seconds, 99 * 60 + 59);
         st.exp.len_auto = false;
@@ -2953,9 +2639,7 @@ fn partLabel(er: *const ExportRun, buf: *[8]u8) []const u8 {
 fn startPartJob(allocator: std.mem.Allocator, er: *ExportRun) !*render.Job {
     var spec = er.base_spec;
     if (er.queue[er.cur]) |solo| {
-        spec.solo = solo;
-        spec.room.comp.on = false;
-        spec.room.lim.on = false;
+        spec.solo = solo; // the job switches the master DYN off itself (the stems law)
         var lb: [8]u8 = undefined;
         const lab = partLabel(er, &lb);
         const stem_no: u8 = er.cur + 1 - @as(u8, if (er.queue[0] == null) 1 else 0);
@@ -2997,27 +2681,14 @@ fn startExport(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) voi
         .format = ex.format,
         .max_frames = cap,
         .fade_frames = @as(u64, ex.fade_secs) * SAMPLE_RATE,
-        .module = sess.module,
-        .swm = sess.sw_module,
-        .subtune = sess.subtune,
-        .pool = sess.swi_pool.insts,
-        // X.2: the rig is the session's chip INVENTORY in every shape,
-        // so it always rides — the job reads it as the hybrid's binding
-        // when there is no module, and as the module's models+pans when
-        // there is (the either/or law, restated in render.Job)
-        .rig = sess.rig,
-        .model = sess.sid_model,
-        .sid_mute = if (ex.with_room) sess.sid_mute else 0,
-        .room = if (ex.with_room) sess.room else .{},
-        .chords = sess.chords, // song data: the honesty switch keeps them
-        // XIII: DUST is the SONG, not the room — `--bare` keeps it, and
-        // the bank rides by value so a bounce is a pure function of it.
-        // BOTH banks, always as a pair (the s93 dustCount/duskCount
-        // lesson): this line missing was XIV.a's own I.4a — the popup
-        // bounce rendered every K## as the DEFAULT patch while the CLI
-        // road carried the real bank.
-        .dust_bank = sess.dust_bank,
-        .dusk_bank = sess.dusk_bank,
+        // THE SONG (XXI.b): the job shadows it — the rig is the
+        // session's chip INVENTORY in every shape (X.2), the chords
+        // and BOTH synth banks ride even bare (song data, not room —
+        // the s93 dustCount/duskCount lesson: XIV.a's own I.4a was
+        // one bank's line missing here)
+        .song = sess.song,
+        // the honesty switch: the room and the saved SID mutes go
+        .bare = !ex.with_room,
     };
     er.exact = !ex.len_auto;
     er.total_est = if (ex.len_auto and ex.ctx.est_secs > 0)
@@ -3096,8 +2767,8 @@ fn startExport(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) voi
             }
         }
     }
-    if (!std.meta.eql(ncfg, sess.export_cfg)) {
-        sess.export_cfg = ncfg;
+    if (!std.meta.eql(ncfg, sess.song.export_cfg)) {
+        sess.song.export_cfg = ncfg;
         sess.dirty = true;
         st.dirty = true;
     }
@@ -3122,7 +2793,7 @@ fn exportSampleWav(sess: *Session, st: *hud.State) void {
     const smp = smpTarget(sess, st) orelse {
         // an SWM-only session has no P## to select AT ALL, so "select
         // one first" pointed at a list that is not in this session
-        st.setStatus(if (sess.module == null)
+        st.setStatus(if (sess.song.module == null)
             "EXPORT SAMPLE: no IT song here - PCM samples live in an .it"
         else
             "EXPORT SAMPLE: select a P## on the instruments page first");
@@ -3229,7 +2900,7 @@ fn bounceOpen(
     st: *hud.State,
     rig: *swrig.SidRig,
 ) void {
-    const m = sess.module orelse {
+    const m = sess.song.module orelse {
         st.setStatus("BOUNCE: no IT clock here - an SWM-only session exports the whole tune with ^E");
         return;
     };
@@ -3328,7 +2999,7 @@ fn bounceOpen(
 fn startBounceJob(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) void {
     const bs = &st.bnc;
     bounceFreeRun(allocator, sess);
-    var sc = render.bounceMasks(sess.rig, bs.ctx.ch_lo, bs.ctx.ch_hi);
+    var sc = render.bounceMasks(sess.song.rig, bs.ctx.ch_lo, bs.ctx.ch_hi);
     sc.pattern = bs.ctx.pattern;
     sc.row0 = bs.ctx.row0;
     sc.row1 = bs.ctx.row1;
@@ -3344,17 +3015,11 @@ fn startBounceJob(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) 
         .sample_rate = SAMPLE_RATE,
         .sink = .mem,
         .max_frames = cap,
-        .module = sess.module,
-        .swm = sess.sw_module,
-        .subtune = sess.subtune,
-        .pool = sess.swi_pool.insts,
-        .rig = sess.rig,
-        .model = sess.sid_model,
-        .sid_mute = 0, // the mark IS the mute law here
-        .room = if (bs.with_room) sess.room else .{},
-        .chords = sess.chords,
-        .dust_bank = sess.dust_bank,
-        .dusk_bank = sess.dusk_bank,
+        // THE SONG (XXI.b), shadowed; the mark IS the mute law here —
+        // `setScope` replaces every mask whole, so the saved SID mutes
+        // a room-ful bounce carries are overwritten before a note sounds
+        .song = sess.song,
+        .bare = !bs.with_room,
         .scope = sc,
     };
     const br = allocator.create(BounceRun) catch {
@@ -3487,7 +3152,7 @@ fn bounceClose(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) voi
 fn bounceSyncSlotName(sess: *Session, st: *hud.State) void {
     const bs = &st.bnc;
     bs.slot_name_len = 0;
-    const m = sess.module orelse return;
+    const m = sess.song.module orelse return;
     if (bs.slot == 0 or bs.slot > m.samples.len) return;
     const smp = &m.samples[bs.slot - 1];
     const nm = std.mem.trim(u8, smp.name, " ");
@@ -3590,7 +3255,7 @@ fn bounceWriteSlot(
     audio_ok: *bool,
 ) void {
     const bs = &st.bnc;
-    const m = sess.module orelse return;
+    const m = sess.song.module orelse return;
     if (bs.slot == 0 or sess.bounce_pcm.len == 0) return;
     var buf: [128]u8 = undefined;
 
@@ -3978,7 +3643,7 @@ fn pcmSave(
 ) void {
     const pb = sess.pcm_bufs orelse return;
     const ps = &st.pcm;
-    const m = sess.module orelse return;
+    const m = sess.song.module orelse return;
     if (pb.slot >= m.samples.len) return;
     if (ps.ops_len == 0) {
         ps.setMessage("nothing changed yet - the ops above edit the copy first");
@@ -4846,26 +4511,17 @@ fn synthVizDemo(vs: *vizview.VizState, frame_i: u32) void {
     }
 }
 
-/// The dump's stand-in banks when the project carries none (s122).
-var dump_dust_bank: [dustm.PATCHES]dustm.Patch = @splat(dustm.defaultPatch());
-var dump_dusk_bank: [duskm.PATCHES]duskm.Patch = @splat(duskm.defaultPatch());
 
 fn runDumpScreen(
     allocator: std.mem.Allocator,
-    module: ?*itf.Module,
-    sw_module: ?*swmod.SwModule,
+    /// THE SONG (XXI.b) — the boot road's document, template applied:
+    /// the twin reads exactly what the live session would be given
+    song: *const song_mod.Song,
     module_path: ?[]const u8,
     swm_path: ?[]const u8,
-    proj: ?*const project.Project,
-    swi_pool: *const SwiPool,
-    wav_paths: []const []const u8,
     page: hud.Page,
     viz: hud.Viz,
     bars: hud.BarStyle,
-    sid_channels: [3]u8,
-    sid_chan_count: usize,
-    sid_model: sid_eng.Model,
-    rig_in: ?sidrig.Rig,
     grid: hud.Grid,
     help_open: bool,
     open_dlg: bool,
@@ -4906,32 +4562,18 @@ fn runDumpScreen(
     defer canvas.deinit();
 
     // a contentless dump mirrors the interactive bare launch: the duet
-    // template (untitled song, channels 05-07 = SID voices 1-3) — so
-    // --dump-screen pins show what the user actually sees
-    const template: ?*itf.Module = if (module == null and sw_module == null and proj == null)
-        try itf.Module.createEmpty(allocator, "untitled")
-    else
-        null;
-    defer if (template) |t| t.deinit();
-    const mod = if (template) |t| t else module;
-    if (template) |t| {
-        if (wav_paths.len > 0) try importWavs(allocator, t, wav_paths);
-    }
-    var chans = sid_channels;
-    var chan_count = sid_chan_count;
-    var tmpl_rig: ?sidrig.Rig = rig_in;
-    if (template != null and chan_count == 0) {
-        for (sidrig.homeChans(0), 0..) |ch, v| chans[v] = ch;
-        chan_count = 3;
-        if (tmpl_rig == null) tmpl_rig = templateRig(sid_model);
-    }
-
+    // template (untitled song, channels 05-07 = SID voices 1-3) — the
+    // boot road gave the Song exactly that, so --dump-screen pins show
+    // what the user actually sees
+    const module = song.module;
+    const sw_module = song.sw_module;
+    const mod = module;
     var st = hud.State{
         .module = mod,
         .swm = sw_module,
         .module_path = module_path,
         .swm_path = swm_path,
-        .project = proj,
+        .project = if (song.zon) song.name else null,
         .grid = grid,
         .help_open = help_open,
         .viz = viz,
@@ -4953,7 +4595,7 @@ fn runDumpScreen(
     if (export_popup) {
         var est: u32 = 0;
         if (module) |m| {
-            const tl = songview.timelineOf(m, if (rig_in) |r| r.sdMask() else 0);
+            const tl = songview.timelineOf(m, song.rig.sdMask());
             est = @intFromFloat(@max(0, tl.total));
         }
         const nm: []const u8 = if (module_path) |p| std.fs.path.stem(p) else "untitled";
@@ -5000,24 +4642,16 @@ fn runDumpScreen(
         &projview.FORM_WIDGETS_SWM
     else
         &projview.FORM_WIDGETS;
-    st.sid_model_name = modelName(sid_model);
-    if (proj) |p| st.chan_hop = p.chan_hop; // the cockpit dump shows it too
-    if (proj) |p| st.pat_hop = p.pat_hop;
-    if (proj) |pp| { // THE MIXER's dump face reads the .zon's room
-        st.mix_room = pp.room;
-        st.mix_sid_mute = pp.sid_mute;
-    }
-    st.rig = tmpl_rig orelse
-        legacyRig(chans, chan_count, sid_model, if (mod) |m| m.usedChannels() else 4);
-    // IX.1's twin: a project that does not say its width gets the
-    // song MEASURED, the way the live open does
-    if (proj) |pp| if (!pp.it_channels_declared) if (mod) |m|
-        st.rig.setItChannels(measuredItChannels(&st.rig, m)) catch {};
-    // X.2's twin (s53's rule: the dump takes the same road): a SW module
-    // names its own chips here too, or the headless project page would
-    // show four parked chips for a session that has two live ones
-    if (sw_module) |sm|
-        st.rig = st.rig.adoptFileChips(sm.chips(), @enumFromInt(@intFromEnum(sid_model)));
+    st.sid_model_name = modelName(song.sid_model);
+    st.chan_hop = song.chan_hop; // the cockpit dump shows it too
+    st.pat_hop = song.pat_hop;
+    st.mix_room = song.room; // THE MIXER's dump face reads the .zon's room
+    st.mix_sid_mute = song.sid_mute;
+    // THE RIG is the Song's (XXI.b): the width measured where the file
+    // did not say (IX.1), a SW module's own chips adopted (X.2), the
+    // CLI's flags applied — the same derivation the live open takes,
+    // because it IS the same code now (the twin used to redo it here)
+    st.rig = song.rig;
     for (st.rig.chips, 0..) |c, ci| st.sid_voice_chan[ci] = c.chans;
     buildKeyHint(&st, km);
     st.sid_mask = st.rig.sdMask();
@@ -5033,8 +4667,8 @@ fn runDumpScreen(
     else if (st.swmView()) |sm| sm.tracks() else 8;
     st.cursor_row = 4;
     st.cursor_chan = 1;
-    st.sid_pool = swi_pool.insts;
-    st.sid_files = swi_pool.names;
+    st.sid_pool = song.swi_pool.insts;
+    st.sid_files = song.swi_pool.names;
     // land on the first SID instrument, IF this session HAS one. It
     // asks for CONTENT, not for the section: since VIII.3b a duet
     // template has 36 empty S## slots and a rig, so `secExists(.pool)`
@@ -5062,20 +4696,18 @@ fn runDumpScreen(
     // with every slot at its default) shows the DEFAULT patches, the
     // way the live road's Session does — until s122 the dump drew
     // `D01` with no name where the live list read `D01 THREE SAWS`
-    if (proj) |dp| {
-        st.dust_bank = if (dp.dust_bank.len >= dustm.PATCHES) dp.dust_bank[0..dustm.PATCHES] else dump_dust_bank[0..];
-        // XIV — and DUSK's (the headless-dump gotcha: set in all three
-        // state builders or the dump quietly shows a default)
-        st.dusk_bank = if (dp.dusk_bank.len >= duskm.PATCHES) dp.dusk_bank[0..duskm.PATCHES] else dump_dusk_bank[0..];
-    }
+    st.dust_bank = song.dust_bank[0..];
+    // XIV — and DUSK's (the headless-dump gotcha: set in all three
+    // state builders or the dump quietly shows a default)
+    st.dusk_bank = song.dusk_bank[0..];
     if (dust_face) |face| selectFirstDust(&st, face); // --dust-face: D##'s
     if (dusk_face) |face| selectFirstDusk(&st, face); // --dusk-face: K##'s (XIV)
     // the dump's own mirror — the module's table, else the project's
     // session chords (the live road mirrors activeChords per frame)
     if (st.swm) |sm|
         st.chords_view = sm.chords
-    else if (proj) |p|
-        st.chords_view = p.chords[0..p.chords_len];
+    else
+        st.chords_view = song.chords;
     if (chords_face) {
         // --page chords: the first SID instrument, THE CHORD FACE focused
         // (the POOL when it holds something, else the module's bank —
@@ -5122,7 +4754,8 @@ fn runDumpScreen(
                 // session's gate reads — so `--page import` over a
                 // `.zon` shows exactly the rows a real session with
                 // this rig would be offered, empty list included
-                const z = loadZonSrc(allocator, ipath, st.synthArms()) catch break :blk null;
+                var zdiag: project.Diag = .{};
+                const z = loadZonSrc(allocator, ipath, st.synthArms(), &zdiag) catch break :blk null;
                 break :blk insimport.Owned{ .zon = z };
             },
         };
@@ -6290,7 +5923,7 @@ fn blockBegin(
 ) bool {
     buf.* = .{ .doc = blockDoc(st, col0), .col0 = col0 };
     if (buf.doc == .sw) {
-        const sm = sess.sw_module orelse return false;
+        const sm = sess.song.sw_module orelse return false;
         var col = col0;
         while (col <= col1 and buf.ncols < swmod.MAX_TRACKS) : (col += 1) {
             const i = buf.ncols;
@@ -6322,7 +5955,7 @@ fn blockBegin(
         }
         return buf.ncols > 0;
     }
-    const m = sess.module orelse return false;
+    const m = sess.song.module orelse return false;
     if (st.pattern_idx >= m.patterns.len) return false;
     m.materializePattern(st.pattern_idx) catch {
         st.setStatus("out of memory - the pattern could not be created");
@@ -6349,7 +5982,7 @@ fn blockCommit(sess: *Session, st: *hud.State, buf: *BlockBuf, op: undo.BlockOp)
     // (support bytes first, note LAST), because the transport is reading
     // this phrase while we write it.
     if (buf.doc == .sw) {
-        const sm = sess.sw_module orelse return false;
+        const sm = sess.song.sw_module orelse return false;
         var bbuf: [swmod.ROWS_CAP * 4]u8 = undefined;
         var abuf: [swmod.ROWS_CAP * 4]u8 = undefined;
         var changed: usize = 0;
@@ -6388,7 +6021,7 @@ fn blockCommit(sess: *Session, st: *hud.State, buf: *BlockBuf, op: undo.BlockOp)
         st.dirty = true;
         return true;
     }
-    const m = sess.module orelse return false;
+    const m = sess.song.module orelse return false;
     const pat = &m.patterns[st.pattern_idx];
     const cells = buf.cells;
     // A VERB THAT CHANGED NOTHING OWES NO RECORD. Transposing a block
@@ -6455,14 +6088,14 @@ fn blockColRows(buf: *const BlockBuf, col: usize) usize {
 /// arithmetic as `blockCell`, with no working copy in the way.
 fn blockCellRead(st: *const hud.State, sess: *const Session, row: usize, col: usize) itf.Cell {
     if (st.colSwTrack(col)) |trk| {
-        const sm = sess.sw_module orelse return .{};
+        const sm = sess.song.sw_module orelse return .{};
         if (trk >= swmod.MAX_TRACKS or trk >= sm.tracks()) return .{};
         const p = st.swm_ptns[trk];
         if (p >= sm.patterns.len) return .{};
         const pat = &sm.patterns[p];
         return if (row < pat.len()) patsel.swCell(pat.rows_data[row]) else .{};
     }
-    const m = sess.module orelse return .{};
+    const m = sess.song.module orelse return .{};
     if (st.pattern_idx >= m.patterns.len) return .{};
     const chan = st.colChan(col) orelse return .{};
     if (chan >= itf.MAX_CHANNELS) return .{};
@@ -6560,28 +6193,28 @@ fn clipHoldsFxAny(clip: patsel.Clip) bool {
 /// once and the paste must read the clip's own and write the cursor's.
 fn chordsFor(sess: *const Session, doc_sw: bool) []const u8 {
     if (doc_sw) {
-        if (sess.sw_module) |sm| return sm.chords;
+        if (sess.song.sw_module) |sm| return sm.chords;
         return &.{};
     }
-    return sess.chords;
+    return sess.song.chords;
 }
 
 fn setChordsFor(sess: *Session, doc_sw: bool, bytes: []const u8) bool {
     if (doc_sw) {
-        const sm = sess.sw_module orelse return false;
+        const sm = sess.song.sw_module orelse return false;
         if (!sm.setChords(bytes)) return false;
         sess.swm_dirty = true;
         return true;
     }
     if (bytes.len > swmod.CHORDS_CAP) return false;
-    if (bytes.len >= sess.chords.len) {
-        @memcpy(sess.chords_buf[0..bytes.len], bytes);
-        sess.chords = sess.chords_buf[0..bytes.len];
+    if (bytes.len >= sess.song.chords.len) {
+        @memcpy(sess.song.chords_buf[0..bytes.len], bytes);
+        sess.song.chords = sess.song.chords_buf[0..bytes.len];
     } else {
-        sess.chords = sess.chords_buf[0..bytes.len];
-        @memcpy(sess.chords_buf[0..bytes.len], bytes);
+        sess.song.chords = sess.song.chords_buf[0..bytes.len];
+        @memcpy(sess.song.chords_buf[0..bytes.len], bytes);
     }
-    swmod.computeChordBases(sess.chords, &sess.chord_bases);
+    swmod.computeChordBases(sess.song.chords, &sess.song.chord_bases);
     return true;
 }
 
@@ -7691,7 +7324,7 @@ fn songNav(
     k: anytype,
     cols: usize,
 ) bool {
-    const m = sess.module orelse return false;
+    const m = sess.song.module orelse return false;
     if (m.orders.len == 0) return false;
     const ctx = songview.ctxFor(st, m, cols);
     ordedit.clamp(&st.song, ctx);
@@ -7807,7 +7440,7 @@ fn applyOrderWrite(
     idx: usize,
     val: u8,
 ) void {
-    const m = sess.module orelse return;
+    const m = sess.song.module orelse return;
     if (idx >= m.orders.len) return;
     const before = m.orders[idx];
     if (before == val) return;
@@ -7840,7 +7473,7 @@ fn applyOrderStructural(
     player_inst: ?*pl.Player,
     op: OrderOp,
 ) void {
-    const m = sess.module orelse return;
+    const m = sess.song.module orelse return;
     var before_buf: [itf.ORDERS_CAP + 8]u8 = undefined;
     const n = @min(m.orders.len, before_buf.len);
     @memcpy(before_buf[0..n], m.orders[0..n]);
@@ -7900,7 +7533,7 @@ fn applyRoomFader(
         .{ .fader = .{ .on = new.on, .db = new.db } },
         undoRun(st),
     );
-    _ = sess.room_gen.fetchAdd(1, .release);
+    _ = sess.song.room_gen.fetchAdd(1, .release);
     st.dirty = true;
 }
 
@@ -7935,7 +7568,7 @@ fn applyRoomEq(
         } },
         undoRun(st),
     );
-    _ = sess.room_gen.fetchAdd(1, .release);
+    _ = sess.song.room_gen.fetchAdd(1, .release);
     st.dirty = true;
 }
 
@@ -7943,9 +7576,9 @@ fn applyRoomEq(
 /// state is one record (arm-by-nudge undoes as one gesture), then the
 /// generation bump — the chain reconfigures at the next span boundary.
 fn applyRoomComp(sess: *Session, st: *hud.State, new: dsp.Comp) void {
-    const before = sess.room.comp;
+    const before = sess.song.room.comp;
     if (std.meta.eql(before, new)) return;
-    sess.room.comp = new;
+    sess.song.room.comp = new;
     sess.undo.push(
         .mixer,
         .mix_comp,
@@ -7967,14 +7600,14 @@ fn applyRoomComp(sess: *Session, st: *hud.State, new: dsp.Comp) void {
         } },
         undoRun(st),
     );
-    _ = sess.room_gen.fetchAdd(1, .release);
+    _ = sess.song.room_gen.fetchAdd(1, .release);
     st.dirty = true;
 }
 
 fn applyRoomLim(sess: *Session, st: *hud.State, new: dsp.Lim) void {
-    const before = sess.room.lim;
+    const before = sess.song.room.lim;
     if (std.meta.eql(before, new)) return;
-    sess.room.lim = new;
+    sess.song.room.lim = new;
     sess.undo.push(
         .mixer,
         .mix_lim,
@@ -7982,7 +7615,7 @@ fn applyRoomLim(sess: *Session, st: *hud.State, new: dsp.Lim) void {
         .{ .lim = .{ .on = new.on, .ceil = new.ceil_db } },
         undoRun(st),
     );
-    _ = sess.room_gen.fetchAdd(1, .release);
+    _ = sess.song.room_gen.fetchAdd(1, .release);
     st.dirty = true;
 }
 
@@ -8014,7 +7647,7 @@ fn soloCount(sess: *const Session) usize {
 /// glance calls this before it returns: the value you just flipped is
 /// the value the grid dims by.
 fn syncGlanceMirrors(sess: *const Session, st: *hud.State) void {
-    st.mix_sid_mute = sess.sid_mute;
+    st.mix_sid_mute = sess.song.sid_mute;
     st.mix_strip_mute = sess.strip_mute;
     st.mix_solo_chans = sess.solo_chans;
     st.mix_solo_strips = sess.solo_strips;
@@ -8129,7 +7762,7 @@ fn muteChanStrip(
     player_inst: ?*pl.Player,
     chan: u8,
 ) void {
-    const m = sess.module orelse return;
+    const m = sess.song.module orelse return;
     const on = m.chan_pan[chan] & ordedit.PAN_MUTE_BIT == 0;
     applyChanFieldByChan(sess, st, player_inst, chan, .mute, @intFromBool(on));
     var lb: [5]u8 = undefined;
@@ -8160,7 +7793,7 @@ fn sendIndexOfRef(ref: dsp.SendRef) u8 {
 /// drift a frame apart — a send drawn from a stale layer would say a
 /// number nothing is playing.
 fn mixMirror(st: *hud.State, sess: *const Session) void {
-    st.mix_room = sess.room;
+    st.mix_room = sess.song.room;
     st.mix_auto.chan = sess.eng.auto.chan;
     st.mix_auto.chip = sess.eng.auto.chip;
     st.mix_auto.any = sess.eng.auto.any;
@@ -8193,9 +7826,9 @@ fn applySends(
     ref: dsp.SendRef,
     new: [fx.N_UNITS]u8,
 ) void {
-    const before = sess.room.sendsOf(ref);
+    const before = sess.song.room.sendsOf(ref);
     if (std.meta.eql(before, new)) return;
-    sess.room.setSends(ref, new);
+    sess.song.room.setSends(ref, new);
     sess.undo.push(
         .mixer,
         .{ .mix_send = sendIndexOfRef(ref) },
@@ -8203,15 +7836,15 @@ fn applySends(
         .{ .sends = new },
         undoRun(st),
     );
-    _ = sess.room_gen.fetchAdd(1, .release);
+    _ = sess.song.room_gen.fetchAdd(1, .release);
     st.dirty = true;
 }
 
 /// One FX unit's whole knob set lands, the dynamics' shape.
 fn applyFxUnit(sess: *Session, st: *hud.State, u: fx.Unit, new: fx.Knobs) void {
-    const before = sess.room.fx;
+    const before = sess.song.room.fx;
     if (std.meta.eql(before, new)) return;
-    sess.room.fx = new;
+    sess.song.room.fx = new;
     sess.undo.push(
         .mixer,
         .{ .mix_fx = @intFromEnum(u) },
@@ -8219,7 +7852,7 @@ fn applyFxUnit(sess: *Session, st: *hud.State, u: fx.Unit, new: fx.Knobs) void {
         .{ .fx_unit = new },
         undoRun(st),
     );
-    _ = sess.room_gen.fetchAdd(1, .release);
+    _ = sess.song.room_gen.fetchAdd(1, .release);
     st.dirty = true;
 }
 
@@ -8305,8 +7938,8 @@ fn fxNav(sess: *Session, st: *hud.State, player_inst: ?*pl.Player, k: anytype) b
     const zero64: [64]u8 = @splat(0);
     const ctx = fxview.ctxOf(st);
     const vals = fxedit.Vals{
-        .room = &sess.room,
-        .chan_pan = if (sess.module) |m| &m.chan_pan else &zero64,
+        .room = &sess.song.room,
+        .chan_pan = if (sess.song.module) |m| &m.chan_pan else &zero64,
     };
     const cur = fxview.cursorOf(st);
     const act = fxedit.key(cur, ctx, vals, ek) orelse return false;
@@ -8331,7 +7964,7 @@ fn fxNav(sess: *Session, st: *hud.State, player_inst: ?*pl.Player, k: anytype) b
             var buf: [fxedit.MAX_STRIPS]fxedit.Ref = undefined;
             for (fxedit.strips(ctx, &buf)) |ref| {
                 const sref = fxedit.sendRefOf(ref) orelse continue;
-                var v = sess.room.sendsOf(sref);
+                var v = sess.song.room.sendsOf(sref);
                 if (v[sa.unit] == sa.v) continue;
                 v[sa.unit] = sa.v;
                 applySends(sess, st, sref, v);
@@ -8344,22 +7977,22 @@ fn fxNav(sess: *Session, st: *hud.State, player_inst: ?*pl.Player, k: anytype) b
             }) catch "");
         },
         .delay => |d| {
-            var kn = sess.room.fx;
+            var kn = sess.song.room.fx;
             kn.delay = d;
             applyFxUnit(sess, st, .delay, kn);
         },
         .reverb => |r| {
-            var kn = sess.room.fx;
+            var kn = sess.song.room.fx;
             kn.reverb = r;
             applyFxUnit(sess, st, .reverb, kn);
         },
         .chorus => |c| {
-            var kn = sess.room.fx;
+            var kn = sess.song.room.fx;
             kn.chorus = c;
             applyFxUnit(sess, st, .chorus, kn);
         },
         .drive => |d| {
-            var kn = sess.room.fx;
+            var kn = sess.song.room.fx;
             kn.drive = d;
             applyFxUnit(sess, st, .drive, kn);
         },
@@ -8513,11 +8146,11 @@ fn mixerNav(
     };
     const ctx = mixerview.ctxOf(st);
     var pans: [4]i8 = @splat(0);
-    for (0..sidrig.MAX_SIDS) |ci| pans[ci] = sess.rig.chips[ci].pan;
+    for (0..sidrig.MAX_SIDS) |ci| pans[ci] = sess.song.rig.chips[ci].pan;
     const vals = mixedit.Vals{
-        .chan_vol = if (sess.module) |m| &m.chan_vol else &zero64,
-        .chan_pan = if (sess.module) |m| &m.chan_pan else &zero64,
-        .room = &sess.room,
+        .chan_vol = if (sess.song.module) |m| &m.chan_vol else &zero64,
+        .chan_pan = if (sess.song.module) |m| &m.chan_pan else &zero64,
+        .room = &sess.song.room,
         .chip_pan = pans,
     };
     const act = mixedit.key(&st.mix_cur, ctx, vals, ek) orelse return false;
@@ -8546,20 +8179,20 @@ fn mixerNav(
                 })) catch "");
         },
         .chan_solo => |ch| glanceChanSolo(sess, st, ch),
-        .sum_fader => |f| applyRoomFader(sess, st, 0, &sess.room.it_sum.fader, f),
+        .sum_fader => |f| applyRoomFader(sess, st, 0, &sess.song.room.it_sum.fader, f),
         .chip_fader => |cf| applyRoomFader(
             sess,
             st,
             1 + cf.chip,
-            &sess.room.chips[cf.chip].fader,
+            &sess.song.room.chips[cf.chip].fader,
             cf.f,
         ),
-        .master_fader => |f| applyRoomFader(sess, st, 5, &sess.room.master.fader, f),
+        .master_fader => |f| applyRoomFader(sess, st, 5, &sess.song.room.master.fader, f),
         .syn_fader => |sf| applyRoomFader(
             sess,
             st,
             6 + sf.slot,
-            &sess.room.dust[sf.slot].fader,
+            &sess.song.room.dust[sf.slot].fader,
             sf.f,
         ),
         // XIV.b+ — DUSK's eight take the next decade of the fader/EQ
@@ -8568,45 +8201,45 @@ fn mixerNav(
             sess,
             st,
             10 + df.slot,
-            &sess.room.dusk[df.slot].fader,
+            &sess.song.room.dusk[df.slot].fader,
             df.f,
         ),
         .chan_eq => |ce| applyRoomEq(
             sess,
             st,
             .{ .mix_chan_eq = ce.chan },
-            &sess.room.chan_eq[ce.chan],
+            &sess.song.room.chan_eq[ce.chan],
             ce.eq,
         ),
-        .sum_eq => |e| applyRoomEq(sess, st, .{ .mix_eq = 0 }, &sess.room.it_sum.eq, e),
+        .sum_eq => |e| applyRoomEq(sess, st, .{ .mix_eq = 0 }, &sess.song.room.it_sum.eq, e),
         .chip_eq => |ce| applyRoomEq(
             sess,
             st,
             .{ .mix_eq = 1 + ce.chip },
-            &sess.room.chips[ce.chip].eq,
+            &sess.song.room.chips[ce.chip].eq,
             ce.eq,
         ),
         .syn_eq => |se| applyRoomEq(
             sess,
             st,
             .{ .mix_eq = 6 + se.slot },
-            &sess.room.dust[se.slot].eq,
+            &sess.song.room.dust[se.slot].eq,
             se.eq,
         ),
         .dusk_eq => |de| applyRoomEq(
             sess,
             st,
             .{ .mix_eq = 10 + de.slot },
-            &sess.room.dusk[de.slot].eq,
+            &sess.song.room.dusk[de.slot].eq,
             de.eq,
         ),
-        .master_eq => |e| applyRoomEq(sess, st, .{ .mix_eq = 5 }, &sess.room.master.eq, e),
+        .master_eq => |e| applyRoomEq(sess, st, .{ .mix_eq = 5 }, &sess.song.room.master.eq, e),
         .master_comp => |cv| applyRoomComp(sess, st, cv),
         .master_lim => |lv| applyRoomLim(sess, st, lv),
         .chip_pan => |cp| {
-            const before = sess.rig.chips[cp.chip].pan;
+            const before = sess.song.rig.chips[cp.chip].pan;
             if (before != cp.pan) {
-                sess.rig.chips[cp.chip].pan = cp.pan;
+                sess.song.rig.chips[cp.chip].pan = cp.pan;
                 sess.eng.sid.pan[cp.chip].store(cp.pan, .monotonic);
                 sess.undo.push(
                     .mixer,
@@ -8623,9 +8256,9 @@ fn mixerNav(
         // travels the `.mixer` road every other console knob takes,
         // and the audio side hears it at the next span boundary
         .syn_pan => |sp| {
-            const before = sess.room.dust_pan[sp.slot];
+            const before = sess.song.room.dust_pan[sp.slot];
             if (before != sp.pan) {
-                sess.room.dust_pan[sp.slot] = sp.pan;
+                sess.song.room.dust_pan[sp.slot] = sp.pan;
                 sess.undo.push(
                     .mixer,
                     .{ .mix_syn_pan = sp.slot },
@@ -8633,7 +8266,7 @@ fn mixerNav(
                     .{ .word = @bitCast(@as(i32, sp.pan)) },
                     undoRun(st),
                 );
-                _ = sess.room_gen.fetchAdd(1, .release);
+                _ = sess.song.room_gen.fetchAdd(1, .release);
                 st.dirty = true;
             }
         },
@@ -8641,9 +8274,9 @@ fn mixerNav(
         // address — the record class keeps the pot's meaning readable
         // in the history popup
         .dusk_bal => |db| {
-            const before = sess.room.dusk_bal[db.slot];
+            const before = sess.song.room.dusk_bal[db.slot];
             if (before != db.bal) {
-                sess.room.dusk_bal[db.slot] = db.bal;
+                sess.song.room.dusk_bal[db.slot] = db.bal;
                 sess.undo.push(
                     .mixer,
                     .{ .mix_dusk_bal = db.slot },
@@ -8651,7 +8284,7 @@ fn mixerNav(
                     .{ .word = @bitCast(@as(i32, db.bal)) },
                     undoRun(st),
                 );
-                _ = sess.room_gen.fetchAdd(1, .release);
+                _ = sess.song.room_gen.fetchAdd(1, .release);
                 st.dirty = true;
             }
         },
@@ -8662,7 +8295,7 @@ fn mixerNav(
     // the value you just dialed is the value you see
     mixMirror(st, sess);
     syncGlanceMirrors(sess, st);
-    for (0..sidrig.MAX_SIDS) |ci| st.mix_chip_pan[ci] = sess.rig.chips[ci].pan;
+    for (0..sidrig.MAX_SIDS) |ci| st.mix_chip_pan[ci] = sess.song.rig.chips[ci].pan;
     return true;
 }
 
@@ -8682,7 +8315,7 @@ fn glancesOf(sess: *const Session) graph.Glances {
     var g = graph.Glances{
         .solo_chans = sess.solo_chans,
         .solo_voices = sess.solo_voices,
-        .sid_mute = sess.sid_mute,
+        .sid_mute = sess.song.sid_mute,
         .fx_solo = sess.fx_solo,
         .fx_mute = sess.fx_ret_mute,
     };
@@ -8733,7 +8366,7 @@ fn applyChanFieldByChan(
     field: ordedit.ChanField,
     val: u8,
 ) void {
-    const m = sess.module orelse return;
+    const m = sess.song.module orelse return;
     if (chan >= itf.MAX_CHANNELS) return;
     // an SD channel's MUTE is the ROOM's saved fact (M17 amendment:
     // the .it's bit 7 on SID-bound channels is the pan-disable
@@ -8741,14 +8374,14 @@ fn applyChanFieldByChan(
     // trackers, the loader strips it — so the user's mute rides the
     // .zon per voice, undo scope .mixer, and the register funnel)
     if (field == .mute) {
-        if (sess.rig.locOf(@intCast(chan))) |loc| {
+        if (sess.song.rig.locOf(@intCast(chan))) |loc| {
             const idx: u4 =
                 @intCast(@as(usize, loc.chip) * 3 + loc.voice);
             const bit = @as(u16, 1) << idx;
-            const was: u8 = @intFromBool(sess.sid_mute & bit != 0);
+            const was: u8 = @intFromBool(sess.song.sid_mute & bit != 0);
             const now: u8 = @intFromBool(val != 0);
             if (was == now) return;
-            sess.sid_mute ^= bit;
+            sess.song.sid_mute ^= bit;
             sess.undo.push(
                 .mixer,
                 .{ .sid_mute = idx },
@@ -8805,7 +8438,7 @@ fn toggleChanMute(
     player_inst: ?*pl.Player,
     chan: usize,
 ) void {
-    const m = sess.module orelse return;
+    const m = sess.song.module orelse return;
     if (chan >= itf.MAX_CHANNELS) return;
     // s103 — A SYNTH COLUMN'S MUTE IS ITS CONSOLE STRIP'S (M31, one
     // fact per widget): a DUST/DUSK slot never rides the .it's
@@ -8826,14 +8459,14 @@ fn toggleChanMute(
         syncGlanceMirrors(sess, st);
         return;
     }
-    const was = if (sess.rig.locOf(@intCast(chan))) |loc|
-        sess.sid_mute >> @intCast(@as(usize, loc.chip) * 3 + loc.voice) & 1 == 1
+    const was = if (sess.song.rig.locOf(@intCast(chan))) |loc|
+        sess.song.sid_mute >> @intCast(@as(usize, loc.chip) * 3 + loc.voice) & 1 == 1
     else
         m.chan_pan[chan] & 128 != 0;
     applyChanFieldByChan(sess, st, player_inst, chan, .mute, if (was) 0 else 1);
     syncGlanceMirrors(sess, st); // the SD arm's sid_mute mirror must
     // not wait for a console visit — the grid dims NOW
-    const sd = sess.rig.locOf(@intCast(chan)) != null;
+    const sd = sess.song.rig.locOf(@intCast(chan)) != null;
     var lb: [5]u8 = undefined;
     var msg: [72]u8 = undefined;
     st.setStatus(std.fmt.bufPrint(&msg, "{s} {s} ({s})", .{
@@ -8867,7 +8500,7 @@ fn patternMuteSolo(
         syncGlanceMirrors(sess, st);
         return true;
     }
-    if (sess.module == null) return false;
+    if (sess.song.module == null) return false;
     const chan = st.cursor_chan;
     if (chan >= itf.MAX_CHANNELS) return true;
     if (solo) {
@@ -8891,9 +8524,9 @@ fn toggleVoiceMute(sess: *Session, st: *hud.State, trk: usize) void {
     if (trk >= @min(sm.tracks(), swmod.MAX_TRACKS)) return;
     const idx: u4 = @intCast(trk);
     const bit = @as(u16, 1) << idx;
-    const was = sess.sid_mute & bit != 0;
-    sess.sid_mute ^= bit;
-    const saved = sess.module != null; // the `.zon` pair carries the room
+    const was = sess.song.sid_mute & bit != 0;
+    sess.song.sid_mute ^= bit;
+    const saved = sess.song.module != null; // the `.zon` pair carries the room
     if (saved) {
         sess.undo.push(
             .mixer,
@@ -9183,7 +8816,7 @@ fn seqRun(
 /// a file nothing but its `$FE`s.
 /// The shown subtune's funktempo pair — the TEMPO field's read half.
 fn pairOf(sess: *const Session, st: *const hud.State) [2]u8 {
-    const sm = sess.sw_module orelse return swmod.DEF_SUBTEMPO;
+    const sm = sess.song.sw_module orelse return swmod.DEF_SUBTEMPO;
     if (sm.subtune_tempos.len == 0) return swmod.DEF_SUBTEMPO;
     return sm.subtune_tempos[@min(st.sub_view, sm.subtune_tempos.len - 1)];
 }
@@ -9191,7 +8824,7 @@ fn pairOf(sess: *const Session, st: *const hud.State) [2]u8 {
 /// Step the cursor into THE TEMPO PANE (s80) — RIGHT off the last
 /// track, or the zone jump. The caller checked `tempo_pane_fits`.
 fn enterTempoPane(sess: *Session, st: *hud.State) void {
-    const sm = sess.sw_module orelse return;
+    const sm = sess.song.sw_module orelse return;
     st.seq_on_tempo = true;
     st.seq_on_subtune = false;
     st.seq_sub_stop = .pick;
@@ -9212,7 +8845,7 @@ fn leaveTempoPane(st: *hud.State) void {
 /// owns the key model) and land in tempoApply — the surgery, the
 /// record, the receipt, the player's re-arm.
 fn swmTempoNav(sess: *Session, st: *hud.State, k: anytype) bool {
-    const sm = sess.sw_module orelse return false;
+    const sm = sess.song.sw_module orelse return false;
     const v = tempoedit.view(sm.tempo_table, st.tempo_ed.prog);
     const n = v.rows.len;
     if (st.tempo_ed.on_sel) switch (k.type) {
@@ -9294,7 +8927,7 @@ fn swmTempoNav(sess: *Session, st: *hud.State, k: anytype) bool {
 /// (the chords road never needed that half: the chips re-read their
 /// slice per call, the tempo table is copied at setSubtune).
 fn tempoApply(sess: *Session, st: *hud.State, k: tempoedit.Key) bool {
-    const sm = sess.sw_module orelse return false;
+    const sm = sess.song.sw_module orelse return false;
     var out: [swmod.TEMPO_CAP]u8 = undefined;
     const table = sm.tempo_table;
     switch (tempoedit.key(table, &st.tempo_ed, k, swmod.tempoBudget(sm.chips()), &out)) {
@@ -9355,7 +8988,7 @@ fn tempoApply(sess: *Session, st: *hud.State, k: tempoedit.Key) bool {
 /// half. A nudge that moved nothing records nothing (the s50 keep
 /// rule's other face), and the player re-arms the PAIR half only.
 fn tempoPairApply(sess: *Session, st: *hud.State, pair: [2]u8) void {
-    const sm = sess.sw_module orelse return;
+    const sm = sess.song.sw_module orelse return;
     if (sm.subtune_tempos.len == 0) return;
     const sub = @min(st.sub_view, sm.subtune_tempos.len - 1);
     const before = sm.subtune_tempos[sub];
@@ -9382,7 +9015,7 @@ fn tempoPairApply(sess: *Session, st: *hud.State, pair: [2]u8) void {
 
 fn swmAddSubtune(sess: *Session, st: *hud.State) void {
     var buf: [120]u8 = undefined;
-    const sm = sess.sw_module orelse return;
+    const sm = sess.song.sw_module orelse return;
     const made = sm.addSubtune() orelse {
         // THE REFUSAL NAMES THE CAP AND WHOSE IT IS — a 3SID tune with
         // two subtunes is a file SID-Wizard could not open.
@@ -9484,7 +9117,7 @@ fn seqRowToPtns(st: *hud.State, sm: *const swmod.SwModule, sub: usize, pos: usiz
 /// and none of them may drift from the others:
 ///
 ///   1. `st.sub_view` — the matrix on screen, and the cursor with it.
-///   2. `sess.subtune` + the live `SwPlayer.subtune` — where the NEXT
+///   2. `sess.song.subtune` + the live `SwPlayer.subtune` — where the NEXT
 ///      reset starts. The player reads that field only inside
 ///      `setSubtune`, which runs on the reset drain, and every
 ///      `reset_request` is a release-store — so writing it here is
@@ -9494,10 +9127,10 @@ fn seqRowToPtns(st: *hud.State, sm: *const swmod.SwModule, sub: usize, pos: usiz
 ///   3. THE GRID — the columns show row 00 of the subtune you picked,
 ///      so the pattern view follows the arrangement you are looking at.
 fn swmSelectSubtune(sess: *Session, st: *hud.State, sub: usize) void {
-    const sm = sess.sw_module orelse return;
+    const sm = sess.song.sw_module orelse return;
     const n = @min(sub, sm.subtuneCount() -| 1);
     st.sub_view = n;
-    sess.subtune = @intCast(@min(n, 0xFF));
+    sess.song.subtune = @intCast(@min(n, 0xFF));
     if (sess.eng.sw_player) |p| p.subtune = @intCast(@min(n, 0x7F));
     st.seq_pos = @min(st.seq_pos, swmsongview.rowCount(sm, n) -| 1);
     // ... and the grid follows the pick. Only while the transport is
@@ -9623,7 +9256,7 @@ fn clampSwmPtns(st: *hud.State, sm: *const swmod.SwModule) void {
 /// No device stop anywhere: the sequence buffer never moves, and the
 /// transport re-reads and bounds-checks every byte it walks.
 fn applySeqEdit(sess: *Session, st: *hud.State, act: seqedit.Action, ek: seqedit.Key) void {
-    const sm = sess.sw_module orelse return;
+    const sm = sess.song.sw_module orelse return;
     const sub = @min(st.sub_view, sm.subtuneCount() -| 1);
     const seq_idx = sub * sm.tracks() + st.seq_track;
     if (seq_idx >= sm.sequences.len) return;
@@ -10015,9 +9648,9 @@ fn swiTarget(sess: *Session, st: *const hud.State) ?*swinst.SwInstrument {
     const base = st.sidBase();
     if (st.ins_sel < base or st.ins_sel >= st.insCount()) return null;
     const i = st.ins_sel - base;
-    if (i < sess.swi_pool.insts.len) return &sess.swi_pool.insts[i];
-    const sm = sess.sw_module orelse return null;
-    const wi = i - sess.swi_pool.insts.len;
+    if (i < sess.song.swi_pool.insts.len) return &sess.song.swi_pool.insts[i];
+    const sm = sess.song.sw_module orelse return null;
+    const wi = i - sess.song.swi_pool.insts.len;
     if (wi >= sm.instruments.len) return null;
     return &sm.instruments[wi];
 }
@@ -10030,7 +9663,7 @@ fn swiTarget(sess: *Session, st: *const hud.State) ?*swinst.SwInstrument {
 /// `.swm`, which the save writes beside the project (XVII.A2).
 fn swiMarkDirty(sess: *Session, st: *hud.State) void {
     const i = st.ins_sel - st.sidBase();
-    if (i >= sess.swi_pool.insts.len) sess.swm_dirty = true;
+    if (i >= sess.song.swi_pool.insts.len) sess.swm_dirty = true;
     sess.dirty = true;
     st.dirty = true;
 }
@@ -10192,10 +9825,10 @@ fn swiAddInstrument(
                 return;
             }
             const i = idx - base;
-            inst = if (i < sess.swi_pool.insts.len)
-                sess.swi_pool.insts[i]
+            inst = if (i < sess.song.swi_pool.insts.len)
+                sess.song.swi_pool.insts[i]
             else
-                (sess.sw_module orelse return).instruments[i - sess.swi_pool.insts.len];
+                (sess.song.sw_module orelse return).instruments[i - sess.song.swi_pool.insts.len];
         },
     }
     if (sessFileMode(sess) == .it) {
@@ -10204,21 +9837,21 @@ fn swiAddInstrument(
         st.setStatus("no SID instruments in [IT] - a SID chip on the PROJECT page makes this a duet (.zon)");
         return;
     }
-    const to_bank = sess.sw_module != null;
+    const to_bank = sess.song.sw_module != null;
     if (to_bank) {
         // decide, then move (GOTCHAS): the cap is SID-Wizard's own
         // per-chip instrument memory, and since VIII.3b it IS the
         // address space — "no blank slot left" is the same sentence
-        const sm = sess.sw_module.?;
+        const sm = sess.song.sw_module.?;
         if (sm.firstBlankInstrument() == null) {
             st.setStatus(std.fmt.bufPrint(&buf, "bank full: {d} of {d} - a {d}SID SID-Wizard holds no more", .{
                 sm.instrumentCount(), sm.instruments.len, sm.chips(),
             }) catch "bank full");
             return;
         }
-    } else if (sess.swi_pool.firstBlank() == null) {
+    } else if (sess.song.swi_pool.firstBlank() == null) {
         st.setStatus(std.fmt.bufPrint(&buf, "SID pool full: all {d} S## slots hold an instrument", .{
-            sess.swi_pool.insts.len,
+            sess.song.swi_pool.insts.len,
         }) catch "SID pool full");
         return;
     }
@@ -10245,10 +9878,10 @@ fn swiAddInstrument(
     var before: ?[]u8 = null;
     defer if (before) |b| allocator.free(b);
     if (to_bank) {
-        landed = sess.sw_module.?.addInstrument(inst);
+        landed = sess.song.sw_module.?.addInstrument(inst);
     } else {
-        if (sess.swi_pool.firstBlank()) |d| before = packPoolSlot(allocator, sess, d);
-        landed = poolAdd(&sess.swi_pool, allocator, inst, name) catch blk: {
+        if (sess.song.swi_pool.firstBlank()) |d| before = packPoolSlot(allocator, sess, d);
+        landed = sess.song.swi_pool.add(allocator, inst, name) catch blk: {
             allocator.free(name);
             break :blk null;
         };
@@ -10258,13 +9891,13 @@ fn swiAddInstrument(
         audio_ok.* = false;
     };
     st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
-    st.sid_pool = sess.swi_pool.insts;
-    st.sid_files = sess.swi_pool.names;
+    st.sid_pool = sess.song.swi_pool.insts;
+    st.sid_files = sess.song.swi_pool.names;
     // THE MIXER's mirrors (M17) — the meters ride the frame loop
     mixMirror(st, sess);
     syncGlanceMirrors(sess, st);
     publishFxGlances(sess, st); // the return strips' glances (XI.2)
-    for (0..sidrig.MAX_SIDS) |mci| st.mix_chip_pan[mci] = sess.rig.chips[mci].pan;
+    for (0..sidrig.MAX_SIDS) |mci| st.mix_chip_pan[mci] = sess.song.rig.chips[mci].pan;
     st.jam_ready = sid_ok and rig.jam.count() > 0;
 
     const at = landed orelse {
@@ -10272,11 +9905,11 @@ fn swiAddInstrument(
         return;
     };
     if (to_bank) {
-        const sm = sess.sw_module.?;
+        const sm = sess.song.sw_module.?;
         sess.swm_dirty = true;
         sess.dirty = true; // creates are STICKY (the II.4 list)
         st.dirty = true;
-        st.selectSlot(st.sidBase() + sess.swi_pool.insts.len + at);
+        st.selectSlot(st.sidBase() + sess.song.swi_pool.insts.len + at);
         st.noteInsSelection(); // the next typed note stamps the newcomer
         st.ins_focus = .editor;
         st.swi_ed = .{};
@@ -10293,7 +9926,7 @@ fn swiAddInstrument(
     st.noteInsSelection();
     st.ins_focus = .editor;
     st.swi_ed = .{};
-    swiedit.refocus(&st.swi_ed, &sess.swi_pool.insts[at]);
+    swiedit.refocus(&st.swi_ed, &sess.song.swi_pool.insts[at]);
     st.setStatus(std.fmt.bufPrint(&buf, "S{X:0>2} {s} - name it; it is saved with the project", .{
         at + 1, src.verb(),
     }) catch "new instrument");
@@ -10307,13 +9940,6 @@ fn swiAddInstrument(
 /// The ORIGIN LABEL goes with the body (VIII.3b): a cleared slot that
 /// kept its `.swi` name would advertise an instrument it no longer
 /// holds, on every screen that shows where a slot came from.
-fn poolClear(pool: *SwiPool, allocator: std.mem.Allocator, idx: usize) void {
-    if (idx >= pool.insts.len) return;
-    pool.insts[idx] = swinst.blankInstrument();
-    allocator.free(pool.names[idx]);
-    pool.names[idx] = "";
-}
-
 /// XVII.A1 — ONE S## SLOT, PACKAGED FOR THE HISTORY: what it holds
 /// right now, in `rackDelRevert`'s own argument. A BLANK slot packages
 /// as a blank instrument and an empty label, which is exactly what
@@ -10323,14 +9949,14 @@ fn poolClear(pool: *SwiPool, allocator: std.mem.Allocator, idx: usize) void {
 /// No cell coordinates ride along: a LOAD does not touch the song, it
 /// changes what a number already typed into it SOUNDS like.
 fn packPoolSlot(allocator: std.mem.Allocator, sess: *const Session, idx: usize) ?[]u8 {
-    if (idx >= sess.swi_pool.insts.len) return null;
-    const inst = &sess.swi_pool.insts[idx];
+    if (idx >= sess.song.swi_pool.insts.len) return null;
+    const inst = &sess.song.swi_pool.insts[idx];
     const d = undo.RackDel{
         .kind = .swi,
         .at = @intCast(idx),
         .cells_on = true,
         .name = inst.nameTrim(),
-        .file = sess.swi_pool.names[idx],
+        .file = sess.song.swi_pool.names[idx],
         .obj = std.mem.asBytes(inst),
     };
     return d.pack(allocator) catch null;
@@ -10354,20 +9980,6 @@ fn pushPoolSet(
 }
 
 /// ... and its inverse: the object verbatim back at its own slot.
-fn poolSet(
-    allocator: std.mem.Allocator,
-    pool: *SwiPool,
-    idx: usize,
-    inst: swinst.SwInstrument,
-    name: []const u8,
-) !void {
-    if (idx >= pool.insts.len) return error.BadSlot;
-    const name_d = try allocator.dupe(u8, name);
-    pool.insts[idx] = inst;
-    allocator.free(pool.names[idx]);
-    pool.names[idx] = name_d;
-}
-
 /// (Both `poolRemove` and `poolInsert` are GONE with VIII.3b — 143
 /// lines whose only job was to close and re-open a hole in the array.
 /// Under THE SLOT LAW a hole is a legal state of the pool, so the boot
@@ -10393,7 +10005,7 @@ fn swiSaveAction(
     const base = st.sidBase();
     if (st.ins_sel < base or st.ins_sel >= st.insCount()) return false;
     const i = st.ins_sel - base;
-    if (i >= sess.swi_pool.insts.len) return false; // a W##: the .swm's job
+    if (i >= sess.song.swi_pool.insts.len) return false; // a W##: the .swm's job
     openSwiSaveDialog(sess, st, dlg, cfg, i);
     return true;
 }
@@ -10409,11 +10021,11 @@ fn openSwiSaveDialog(
     cfg: *configm.Config,
     i: usize,
 ) void {
-    const inst: *const swinst.SwInstrument = if (i < sess.swi_pool.insts.len)
-        &sess.swi_pool.insts[i]
+    const inst: *const swinst.SwInstrument = if (i < sess.song.swi_pool.insts.len)
+        &sess.song.swi_pool.insts[i]
     else blk: {
-        const sm = sess.sw_module orelse return;
-        const wi = i - sess.swi_pool.insts.len;
+        const sm = sess.song.sw_module orelse return;
+        const wi = i - sess.song.swi_pool.insts.len;
         if (wi >= sm.instruments.len) return;
         break :blk &sm.instruments[wi];
     };
@@ -10442,7 +10054,7 @@ fn writeSwiSlot(
     path: []const u8,
 ) void {
     var buf: [96]u8 = undefined;
-    swiw.writeFile(allocator, &sess.swi_pool.insts[i], path) catch |err| {
+    swiw.writeFile(allocator, &sess.song.swi_pool.insts[i], path) catch |err| {
         st.setStatusImportant(std.fmt.bufPrint(&buf, "SWI SAVE FAILED: {}", .{err}) catch "SWI SAVE FAILED");
         return;
     };
@@ -10470,14 +10082,14 @@ fn applySwiSaveAs(
         return;
     };
     st.swi_save_idx = null;
-    if (i < sess.swi_pool.insts.len) {
+    if (i < sess.song.swi_pool.insts.len) {
         writeSwiSlot(allocator, sess, st, i, path);
         return;
     }
     // a W##: the instrument lives in the .swm — the .swi is a COPY
     // (the module keeps its own; nothing is adopted into the pool)
-    const sm = sess.sw_module orelse return;
-    const wi = i - sess.swi_pool.insts.len;
+    const sm = sess.song.sw_module orelse return;
+    const wi = i - sess.song.swi_pool.insts.len;
     if (wi >= sm.instruments.len) return;
     var buf: [96]u8 = undefined;
     swiw.writeFile(allocator, &sm.instruments[wi], path) catch |err| {
@@ -10506,8 +10118,8 @@ fn swiEditChar(sess: *Session, st: *hud.State, ch: u8) bool {
 /// (its file is the truth), else the SESSION's own — the duet table
 /// m64's "NEW instrument shows no chord editor" catch commissioned.
 fn activeChords(sess: *const Session) []const u8 {
-    if (sess.sw_module) |sm| return sm.chords;
-    return sess.chords;
+    if (sess.song.sw_module) |sm| return sm.chords;
+    return sess.song.chords;
 }
 
 /// Publish an edited chord table into the active home. The module goes
@@ -10515,20 +10127,20 @@ fn activeChords(sess: *const Session) []const u8 {
 /// buffer speaks the same publish discipline — the jam/hybrid chips
 /// re-read the slice every frame, so both are LIVE.
 fn setActiveChords(sess: *Session, bytes: []const u8) bool {
-    if (sess.sw_module) |sm| {
+    if (sess.song.sw_module) |sm| {
         if (!sm.setChords(bytes)) return false;
         sess.swm_dirty = true;
         return true;
     }
     if (bytes.len > swmod.CHORDS_CAP) return false;
-    if (bytes.len >= sess.chords.len) {
-        @memcpy(sess.chords_buf[0..bytes.len], bytes);
-        sess.chords = sess.chords_buf[0..bytes.len];
+    if (bytes.len >= sess.song.chords.len) {
+        @memcpy(sess.song.chords_buf[0..bytes.len], bytes);
+        sess.song.chords = sess.song.chords_buf[0..bytes.len];
     } else {
-        sess.chords = sess.chords_buf[0..bytes.len];
-        @memcpy(sess.chords_buf[0..bytes.len], bytes);
+        sess.song.chords = sess.song.chords_buf[0..bytes.len];
+        @memcpy(sess.song.chords_buf[0..bytes.len], bytes);
     }
-    swmod.computeChordBases(sess.chords, &sess.chord_bases);
+    swmod.computeChordBases(sess.song.chords, &sess.song.chord_bases);
     return true;
 }
 
@@ -10856,7 +10468,7 @@ fn selectFirstInstrument(st: *hud.State, sub: insedit.SubPage) void {
 /// The mutable sample the rack cursor names (P##).
 fn smpTarget(sess: *Session, st: *const hud.State) ?*itf.Sample {
     const i = st.smpSelIdx() orelse return null;
-    const m = sess.module orelse return null;
+    const m = sess.song.module orelse return null;
     if (i >= m.samples.len) return null;
     return &m.samples[i];
 }
@@ -10892,7 +10504,7 @@ fn smpApply(sess: *Session, st: *hud.State, patch: smpedit.Patch) void {
             // longer one needs new bytes. The arena outlives every
             // reader and is freed with the module; 25 bytes a keystroke
             // is nothing, and nothing in the mixer reads a name.
-            const m = sess.module orelse return;
+            const m = sess.song.module orelse return;
             const buf = m.arena.allocator().dupe(u8, n.buf[0..n.len]) catch return;
             if (scope) |sc| sess.undo.push(
                 sc,
@@ -10987,7 +10599,7 @@ fn smpEditNav(
 /// The mutable IT instrument the rack cursor names (I##).
 fn itiTarget(sess: *Session, st: *const hud.State) ?*itf.Instrument {
     const i = st.itiSelIdx() orelse return null;
-    const m = sess.module orelse return null;
+    const m = sess.song.module orelse return null;
     if (i >= m.instruments.len) return null;
     return &m.instruments[i];
 }
@@ -10995,7 +10607,7 @@ fn itiTarget(sess: *Session, st: *const hud.State) ?*itf.Instrument {
 /// What the map may point at — assembled HERE and nowhere else
 /// (ordedit's one-Ctx rule).
 fn itiCtx(sess: *Session) insedit.Ctx {
-    const m = sess.module orelse return .{};
+    const m = sess.song.module orelse return .{};
     // the map may point at any slot that EXISTS, and under THE SLOT LAW
     // they all do — the old `@min(.., 99)` was IT's editor ceiling and
     // it stranded every sample above P63 the moment VIII.3 made $FF of
@@ -11021,7 +10633,7 @@ fn itiApply(sess: *Session, st: *hud.State, patch: insedit.Patch) void {
         },
         .name => |n| {
             // same arena story as the sample's name (smpApply)
-            const m = sess.module orelse return;
+            const m = sess.song.module orelse return;
             const buf = m.arena.allocator().dupe(u8, n.buf[0..n.len]) catch return;
             if (scope) |sc| sess.undo.push(
                 sc,
@@ -11187,14 +10799,14 @@ fn itiEditNav(
 fn dustTarget(sess: *Session, st: *const hud.State) ?*dustm.Patch {
     const di = st.dustSelIdx() orelse return null;
     if (di >= dustm.PATCHES) return null;
-    return &sess.dust_bank[di];
+    return &sess.song.dust_bank[di];
 }
 
 /// XIV — the K## the rack cursor names, or null off the section.
 fn duskTarget(sess: *Session, st: *const hud.State) ?*duskm.Patch {
     const ki = st.duskSelIdx() orelse return null;
     if (ki >= duskm.PATCHES) return null;
-    return &sess.dusk_bank[ki];
+    return &sess.song.dusk_bank[ki];
 }
 
 /// XIV.b — a DUSK table's whole image (clock + steps) and one step's
@@ -11624,7 +11236,7 @@ fn dustSlotSet(sess: *Session, st: *hud.State, slot: usize) void {
     const pi: usize = @min(st.rig.dust[slot].patch, dustm.PATCHES - 1);
     if (st.secExists(.dust)) st.selectSlot(st.secBase(.dust) + pi);
     st.ins_focus = .editor; // the faces stay under the cursor
-    const nm = sess.dust_bank[pi].nameTrim();
+    const nm = sess.song.dust_bank[pi].nameTrim();
     st.setStatus(std.fmt.bufPrint(&sbuf, "DUST{d} - the tabs show D{X:0>2}{s}{s}, the piano plays this slot (SPACE = JAM)", .{
         @as(usize, st.dust_slot) + 1,
         pi + 1,
@@ -12000,7 +11612,7 @@ fn duskSlotSet(sess: *Session, st: *hud.State, slot: usize) void {
     const pi: usize = @min(st.rig.dusk[slot].patch, duskm.PATCHES - 1);
     if (st.secExists(.dusk)) st.selectSlot(st.secBase(.dusk) + pi);
     st.ins_focus = .editor; // the faces stay under the cursor
-    const nm = sess.dusk_bank[pi].nameTrim();
+    const nm = sess.song.dusk_bank[pi].nameTrim();
     st.setStatus(std.fmt.bufPrint(&sbuf, "DUSK{d} - the tabs show K{X:0>2}{s}{s}, the piano plays this slot (SPACE = JAM)", .{
         @as(usize, st.dusk_slot) + 1,
         pi + 1,
@@ -12059,7 +11671,7 @@ fn itiSeedCommit(
     smp: u8, // 1-based P##, already known to hold PCM
 ) void {
     var buf: [96]u8 = undefined;
-    const m = sess.module orelse {
+    const m = sess.song.module orelse {
         st.setStatus("+I##: no IT module in this session");
         return;
     };
@@ -12115,7 +11727,7 @@ fn seedInstruments(
     audio_ok: *bool,
 ) void {
     var buf: [96]u8 = undefined;
-    const m = sess.module orelse return;
+    const m = sess.song.module orelse return;
     if (m.sampleCount() == 0 or m.instrumentCount() != 0) return;
     transportStop(rig, sess.eng.player, sess.eng.sw_player, sess.eng.dust, sess.eng.dusk);
     if (audio_ok.*) audio.stop();
@@ -12151,7 +11763,7 @@ fn itiDuplicate(
 ) void {
     var buf: [96]u8 = undefined;
     const idx = st.itiSelIdx() orelse return;
-    const m = sess.module orelse return;
+    const m = sess.song.module orelse return;
     transportStop(rig, sess.eng.player, sess.eng.sw_player, sess.eng.dust, sess.eng.dusk);
     if (audio_ok.*) audio.stop();
     sess.eng.teardown();
@@ -12225,8 +11837,8 @@ fn patchDuplicate(
     while (k < n) : (k += 1) {
         const j = (idx + k) % n;
         const blank = switch (kind) {
-            .dust => sess.dust_bank[j].isBlank(),
-            .dusk => sess.dusk_bank[j].isBlank(),
+            .dust => sess.song.dust_bank[j].isBlank(),
+            .dusk => sess.song.dusk_bank[j].isBlank(),
             else => false,
         };
         if (blank) {
@@ -12248,8 +11860,8 @@ fn patchDuplicate(
     if (audio_ok.*) audio.stop();
     sess.eng.teardown();
     switch (kind) {
-        .dust => sess.dust_bank[to] = sess.dust_bank[idx],
-        .dusk => sess.dusk_bank[to] = sess.dusk_bank[idx],
+        .dust => sess.song.dust_bank[to] = sess.song.dust_bank[idx],
+        .dusk => sess.song.dusk_bank[to] = sess.song.dusk_bank[idx],
         else => {},
     }
     graphBuild(sess);
@@ -12275,13 +11887,13 @@ fn patchDuplicate(
     const nm: []const u8 = switch (kind) {
         .dust => blk: {
             st.dust_ed = .{};
-            dustedit.refocus(&st.dust_ed, &sess.dust_bank[to]);
-            break :blk sess.dust_bank[idx].nameTrim();
+            dustedit.refocus(&st.dust_ed, &sess.song.dust_bank[to]);
+            break :blk sess.song.dust_bank[idx].nameTrim();
         },
         .dusk => blk: {
             st.dusk_ed = .{};
-            duskedit.refocus(&st.dusk_ed, &sess.dusk_bank[to]);
-            break :blk sess.dusk_bank[idx].nameTrim();
+            duskedit.refocus(&st.dusk_ed, &sess.song.dusk_bank[to]);
+            break :blk sess.song.dusk_bank[idx].nameTrim();
         },
         else => "",
     };
@@ -12311,7 +11923,7 @@ fn smpDuplicate(
         st.setStatus("COPY: select a sample (P##) or a SID instrument (S##)");
         return;
     };
-    const m = sess.module orelse return;
+    const m = sess.song.module orelse return;
     if (m.samples[idx].data.len == 0) {
         st.setStatus("COPY: this slot carries no PCM");
         return;
@@ -12363,7 +11975,7 @@ fn smpDuplicate(
 /// byte speaks the .swi pool, not the sample/instrument list).
 fn sidChanMask(sess: *const Session) u64 {
     var mask: u64 = 0;
-    for (sess.sid_channels[0..sess.sid_chan_count]) |c| {
+    for (sess.song.sid_channels[0..sess.song.sid_chan_count]) |c| {
         if (c < 64) mask |= @as(u64, 1) << @intCast(c);
     }
     return mask;
@@ -12396,7 +12008,7 @@ fn collectRackDel(
     comptime std.debug.assert(@sizeOf(duskm.Patch) <= obj_buf.len); // 1588
     switch (kind) {
         .sample => {
-            const m = sess.module orelse return null;
+            const m = sess.song.module orelse return null;
             if (idx >= m.samples.len) return null;
             d.cells_on = !m.flags.instruments;
             d.name = m.samples[idx].name;
@@ -12415,7 +12027,7 @@ fn collectRackDel(
             }
         },
         .instrument => {
-            const m = sess.module orelse return null;
+            const m = sess.song.module orelse return null;
             if (idx >= m.instruments.len) return null;
             d.cells_on = m.flags.instruments;
             d.name = m.instruments[idx].name;
@@ -12427,26 +12039,26 @@ fn collectRackDel(
                 collectCellRefs(allocator, m, ~sidChanMask(sess), 0xFF, gone, &cells) catch return null;
         },
         .swi => {
-            if (idx >= sess.swi_pool.insts.len) return null;
+            if (idx >= sess.song.swi_pool.insts.len) return null;
             d.cells_on = true;
             // the name the RACK shows (the instrument's own), not the
             // pool's file basename — receipts speak the list's language;
             // the basename rides along for the pool-slot restore
-            d.name = sess.swi_pool.insts[idx].nameTrim();
-            d.file = sess.swi_pool.names[idx];
-            const bytes = std.mem.asBytes(&sess.swi_pool.insts[idx]);
+            d.name = sess.song.swi_pool.insts[idx].nameTrim();
+            d.file = sess.song.swi_pool.names[idx];
+            const bytes = std.mem.asBytes(&sess.song.swi_pool.insts[idx]);
             if (bytes.len > obj_buf.len) return null;
             @memcpy(obj_buf[0..bytes.len], bytes);
             d.obj = obj_buf[0..bytes.len];
             if (with_notes) {
-                if (sess.module) |m|
+                if (sess.song.module) |m|
                     collectCellRefs(allocator, m, sidChanMask(sess), 0x3E, gone, &cells) catch return null;
             }
         },
         // W## (IV.1): the references are the SWM's OWN pattern rows —
         // the coordinate triple is (pattern, row, 0), not an IT cell
         .swm_inst => {
-            const sm = sess.sw_module orelse return null;
+            const sm = sess.song.sw_module orelse return null;
             if (idx >= sm.instruments.len) return null;
             d.cells_on = true;
             d.name = sm.instruments[idx].nameTrim();
@@ -12462,24 +12074,24 @@ fn collectRackDel(
         .dust => {
             if (idx >= dustm.PATCHES) return null;
             d.cells_on = true;
-            d.name = sess.dust_bank[idx].nameTrim();
-            const bytes = std.mem.asBytes(&sess.dust_bank[idx]);
+            d.name = sess.song.dust_bank[idx].nameTrim();
+            const bytes = std.mem.asBytes(&sess.song.dust_bank[idx]);
             @memcpy(obj_buf[0..bytes.len], bytes);
             d.obj = obj_buf[0..bytes.len];
             if (with_notes) {
-                if (sess.module) |m|
+                if (sess.song.module) |m|
                     collectCellRefs(allocator, m, synthChanMask(.dust), 0xFF, gone, &cells) catch return null;
             }
         },
         .dusk => {
             if (idx >= duskm.PATCHES) return null;
             d.cells_on = true;
-            d.name = sess.dusk_bank[idx].nameTrim();
-            const bytes = std.mem.asBytes(&sess.dusk_bank[idx]);
+            d.name = sess.song.dusk_bank[idx].nameTrim();
+            const bytes = std.mem.asBytes(&sess.song.dusk_bank[idx]);
             @memcpy(obj_buf[0..bytes.len], bytes);
             d.obj = obj_buf[0..bytes.len];
             if (with_notes) {
-                if (sess.module) |m|
+                if (sess.song.module) |m|
                     collectCellRefs(allocator, m, synthChanMask(.dusk), 0xFF, gone, &cells) catch return null;
             }
         },
@@ -12586,7 +12198,7 @@ fn collectCellRefs(
 fn rackDelApply(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, d: *const undo.RackDel) usize {
     switch (d.kind) {
         .sample => {
-            const m = sess.module orelse return 0;
+            const m = sess.song.module orelse return 0;
             if (d.with_notes) {
                 clearCoordCells(m, d);
                 var i: usize = 0;
@@ -12600,20 +12212,20 @@ fn rackDelApply(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, d:
             sess.undo.clearScope(.{ .sample = d.at });
         },
         .instrument => {
-            const m = sess.module orelse return 0;
+            const m = sess.song.module orelse return 0;
             if (d.with_notes) clearCoordCells(m, d);
             m.clearInstrument(d.at) catch {};
             sess.undo.clearScope(.{ .it_instrument = d.at });
         },
         .swi => {
-            if (sess.module) |m| {
+            if (sess.song.module) |m| {
                 if (d.with_notes) clearCoordCells(m, d);
             }
-            poolClear(&sess.swi_pool, allocator, d.at);
+            sess.song.swi_pool.clear(allocator, d.at);
             sess.undo.clearScope(.{ .swi = .{ .bank = .pool, .idx = d.at } });
         },
         .swm_inst => {
-            const sm = sess.sw_module orelse return 0;
+            const sm = sess.song.sw_module orelse return 0;
             if (d.with_notes) clearSwmCoordRows(sm, d);
             if (d.at < sm.instruments.len)
                 sm.instruments[d.at] = swinst.blankInstrument();
@@ -12623,13 +12235,13 @@ fn rackDelApply(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, d:
         // a patch slot is never empty: CLEARED means the default patch
         // is back (s123), and the slot's own edit history goes with it
         .dust => {
-            if (sess.module) |m| if (d.with_notes) clearCoordCells(m, d);
-            if (d.at < dustm.PATCHES) sess.dust_bank[d.at] = dustm.defaultPatch();
+            if (sess.song.module) |m| if (d.with_notes) clearCoordCells(m, d);
+            if (d.at < dustm.PATCHES) sess.song.dust_bank[d.at] = dustm.defaultPatch();
             sess.undo.clearScope(.{ .dust = d.at });
         },
         .dusk => {
-            if (sess.module) |m| if (d.with_notes) clearCoordCells(m, d);
-            if (d.at < duskm.PATCHES) sess.dusk_bank[d.at] = duskm.defaultPatch();
+            if (sess.song.module) |m| if (d.with_notes) clearCoordCells(m, d);
+            if (d.at < duskm.PATCHES) sess.song.dusk_bank[d.at] = duskm.defaultPatch();
             sess.undo.clearScope(.{ .dusk = d.at });
         },
     }
@@ -12649,7 +12261,7 @@ fn rackDelRevert(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, d
     const slot: u8 = @intCast(d.at + 1);
     switch (d.kind) {
         .sample => {
-            const m = sess.module orelse return;
+            const m = sess.song.module orelse return;
             if (d.obj.len != @sizeOf(itf.Sample)) return;
             m.setSample(d.at, std.mem.bytesToValue(itf.Sample, d.obj[0..@sizeOf(itf.Sample)])) catch return;
             restoreCoordCells(m, d);
@@ -12662,7 +12274,7 @@ fn rackDelRevert(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, d
             st.selectSlot(st.itInsCount() + d.at);
         },
         .instrument => {
-            const m = sess.module orelse return;
+            const m = sess.song.module orelse return;
             if (d.obj.len != @sizeOf(itf.Instrument)) return;
             m.setInstrument(d.at, std.mem.bytesToValue(itf.Instrument, d.obj[0..@sizeOf(itf.Instrument)])) catch return;
             restoreCoordCells(m, d);
@@ -12671,29 +12283,29 @@ fn rackDelRevert(allocator: std.mem.Allocator, sess: *Session, st: *hud.State, d
         .swi => {
             if (d.obj.len != @sizeOf(swinst.SwInstrument)) return;
             const inst = std.mem.bytesToValue(swinst.SwInstrument, d.obj[0..@sizeOf(swinst.SwInstrument)]);
-            poolSet(allocator, &sess.swi_pool, d.at, inst, d.file) catch return;
-            if (sess.module) |m| restoreCoordCells(m, d);
+            sess.song.swi_pool.set(allocator, d.at, inst, d.file) catch return;
+            if (sess.song.module) |m| restoreCoordCells(m, d);
             st.selectSlot(st.sidBase() + d.at);
         },
         .swm_inst => {
-            const sm = sess.sw_module orelse return;
+            const sm = sess.song.sw_module orelse return;
             if (d.obj.len != @sizeOf(swinst.SwInstrument)) return;
             if (d.at >= sm.instruments.len) return;
             sm.instruments[d.at] = std.mem.bytesToValue(swinst.SwInstrument, d.obj[0..@sizeOf(swinst.SwInstrument)]);
             restoreSwmCoordRows(sm, d);
             sess.swm_dirty = true;
-            st.selectSlot(st.sidBase() + sess.swi_pool.insts.len + d.at);
+            st.selectSlot(st.sidBase() + sess.song.swi_pool.insts.len + d.at);
         },
         .dust => {
             if (d.obj.len != @sizeOf(dustm.Patch) or d.at >= dustm.PATCHES) return;
-            sess.dust_bank[d.at] = std.mem.bytesToValue(dustm.Patch, d.obj[0..@sizeOf(dustm.Patch)]);
-            if (sess.module) |m| restoreCoordCells(m, d);
+            sess.song.dust_bank[d.at] = std.mem.bytesToValue(dustm.Patch, d.obj[0..@sizeOf(dustm.Patch)]);
+            if (sess.song.module) |m| restoreCoordCells(m, d);
             if (st.secExists(.dust)) st.selectSlot(st.secBase(.dust) + d.at);
         },
         .dusk => {
             if (d.obj.len != @sizeOf(duskm.Patch) or d.at >= duskm.PATCHES) return;
-            sess.dusk_bank[d.at] = std.mem.bytesToValue(duskm.Patch, d.obj[0..@sizeOf(duskm.Patch)]);
-            if (sess.module) |m| restoreCoordCells(m, d);
+            sess.song.dusk_bank[d.at] = std.mem.bytesToValue(duskm.Patch, d.obj[0..@sizeOf(duskm.Patch)]);
+            if (sess.song.module) |m| restoreCoordCells(m, d);
             if (st.secExists(.dusk)) st.selectSlot(st.secBase(.dusk) + d.at);
         },
     }
@@ -12788,7 +12400,7 @@ fn rackClearVerb(
     // same `.rack` record, the same ^Z. They sit outside insCount(), so
     // they answer BEFORE the guard below (s122's silent BKSP).
     if (st.dustSelIdx()) |i| {
-        if (sess.dust_bank[i].isBlank()) {
+        if (sess.song.dust_bank[i].isBlank()) {
             st.setStatus("CLEAR: this D## already holds the default patch - nothing to clear");
             return;
         }
@@ -12796,7 +12408,7 @@ fn rackClearVerb(
         return;
     }
     if (st.duskSelIdx()) |i| {
-        if (sess.dusk_bank[i].isBlank()) {
+        if (sess.song.dusk_bank[i].isBlank()) {
             st.setStatus("CLEAR: this K## already holds the default patch - nothing to clear");
             return;
         }
@@ -12815,13 +12427,13 @@ fn rackClearVerb(
     const base = st.sidBase();
     if (st.ins_sel < base) return;
     const i = st.ins_sel - base;
-    if (i >= sess.swi_pool.insts.len) {
+    if (i >= sess.song.swi_pool.insts.len) {
         // a W##: the .swm's own bank (IV.1). One guard: SW's own files
         // always carry an instrument, so the LAST one stays — a bank
         // the format can't write refuses with the reason, not a crash
         // three saves later
-        const sm = sess.sw_module orelse return;
-        const wi = i - sess.swi_pool.insts.len;
+        const sm = sess.song.sw_module orelse return;
+        const wi = i - sess.song.swi_pool.insts.len;
         if (wi >= sm.instruments.len) return;
         if (sm.instrumentCount() <= 1 and wi == 0) {
             st.setStatusImportant("CLEAR: the bank keeps W01 - a .swm wants at least one instrument");
@@ -12972,12 +12584,12 @@ fn rackDeleteVerb(
 /// The rack's live-view mirrors, shared by the delete verb and the
 /// undo road (the pool slices move; the meters and jam must follow).
 fn syncRackMirrors(sess: *Session, st: *hud.State, rig: *swrig.SidRig, sid_ok: bool) void {
-    st.sid_pool = sess.swi_pool.insts;
-    st.sid_files = sess.swi_pool.names;
+    st.sid_pool = sess.song.swi_pool.insts;
+    st.sid_files = sess.song.swi_pool.names;
     mixMirror(st, sess);
     syncGlanceMirrors(sess, st);
     publishFxGlances(sess, st); // the return strips' glances (XI.2)
-    for (0..sidrig.MAX_SIDS) |mci| st.mix_chip_pan[mci] = sess.rig.chips[mci].pan;
+    for (0..sidrig.MAX_SIDS) |mci| st.mix_chip_pan[mci] = sess.song.rig.chips[mci].pan;
     st.jam_ready = sid_ok and rig.jam.count() > 0;
     // M27: the rack's cursor belongs to the section on screen, and
     // which section that IS depends on what just got mirrored (a
@@ -12988,7 +12600,7 @@ fn syncRackMirrors(sess: *Session, st: *hud.State, rig: *swrig.SidRig, sid_ok: b
 /// Is this pattern channel bound to a SID voice? (Its ins column speaks
 /// the .swi pool, not the sample list.)
 fn isSidChannel(sess: *const Session, ch: usize) bool {
-    for (sess.sid_channels[0..sess.sid_chan_count]) |c| {
+    for (sess.song.sid_channels[0..sess.song.sid_chan_count]) |c| {
         if (c == ch) return true;
     }
     return false;
@@ -13411,8 +13023,8 @@ const EditTarget = union(enum) {
 };
 
 fn editTarget(st: *const hud.State, sess: *const Session) EditTarget {
-    const m = sess.module orelse {
-        if (sess.sw_module != null) return swTarget(st, sess, st.cursor_chan);
+    const m = sess.song.module orelse {
+        if (sess.song.sw_module != null) return swTarget(st, sess, st.cursor_chan);
         return .none;
     };
     if (st.swmView() != null) return swTarget(st, sess, st.cursor_chan);
@@ -13433,7 +13045,7 @@ fn editTarget(st: *const hud.State, sess: *const Session) EditTarget {
 /// one pattern (session 8's rule, same as the IT block), rows past
 /// the pattern end are not cells.
 fn swTarget(st: *const hud.State, sess: *const Session, track: usize) EditTarget {
-    const sm = sess.sw_module orelse return .none;
+    const sm = sess.song.sw_module orelse return .none;
     // the module's OWN track count, not three (M26). This read `>= 3`
     // from the M7/M8 era, when a .swm was the only shape there was, and
     // it made columns 4 and up of every .sws/.swt/.swq silently
@@ -13703,7 +13315,7 @@ fn applyCellWrite(
     w: patedit.Write,
     hold: ?u64,
 ) void {
-    const m = sess.module orelse return;
+    const m = sess.song.module orelse return;
     // M27: the first keystroke in a slot PAYS FOR IT. Until then the
     // pattern borrows the shared silence, which is read-only, so this
     // is not an optimization — it is the road off .rodata.
@@ -13765,8 +13377,8 @@ fn applyCellWrite(
 /// does: reading the room, never writing it.
 fn armSendUnit(sess: *Session, st: *hud.State, kind: patedit.ColKind, cell: itf.Cell) void {
     const d = patedit.duetSend(kind, cell) orelse return;
-    if (sess.room.fx.isOn(d.unit)) return;
-    var k = sess.room.fx;
+    if (sess.song.room.fx.isOn(d.unit)) return;
+    var k = sess.song.room.fx;
     switch (d.unit) {
         .delay => k.delay.on = true,
         .reverb => k.reverb.on = true,
@@ -13795,7 +13407,7 @@ fn applySwCellWrite(
     w: patedit.SwWrite,
     hold: ?u64,
 ) void {
-    const sm = sess.sw_module orelse return;
+    const sm = sess.song.sw_module orelse return;
     const pidx = st.swm_ptns[@min(track, swmod.MAX_TRACKS - 1)];
     if (pidx >= sm.patterns.len) return;
     if (!sm.materializePattern(pidx)) {
@@ -13873,7 +13485,7 @@ fn applyUndoRecord(
             }
         },
         .it_pattern => |p| {
-            const m = sess.module orelse return;
+            const m = sess.song.module orelse return;
             if (p >= m.patterns.len) return;
             // M27: a REDO can be the first thing to write here (the edit
             // it replays may have been undone past a reload), so the
@@ -13935,7 +13547,7 @@ fn applyUndoRecord(
             }
         },
         .swm_pattern => |p| {
-            const sm = sess.sw_module orelse return;
+            const sm = sess.song.sw_module orelse return;
             if (p >= sm.patterns.len) return;
             if (!sm.materializePattern(p)) return; // M27, the restore road
             const pat = &sm.patterns[p];
@@ -13995,7 +13607,7 @@ fn applyUndoRecord(
             swiMarkDirty(sess, st);
         },
         .sample => |i| {
-            const m = sess.module orelse return;
+            const m = sess.song.module orelse return;
             if (i >= m.samples.len) return;
             const smp = &m.samples[i];
             switch (rec.addr) {
@@ -14044,7 +13656,7 @@ fn applyUndoRecord(
                     };
                     if (idx >= 12) return;
                     const bit = @as(u16, 1) << @intCast(idx);
-                    if (b != 0) sess.sid_mute |= bit else sess.sid_mute &= ~bit;
+                    if (b != 0) sess.song.sid_mute |= bit else sess.song.sid_mute &= ~bit;
                     publishMixMasks(sess);
                 },
                 .mix_fader => |which| {
@@ -14053,15 +13665,15 @@ fn applyUndoRecord(
                         else => return,
                     };
                     const slot: *dsp.Fader = switch (which) {
-                        0 => &sess.room.it_sum.fader,
-                        5 => &sess.room.master.fader,
-                        1, 2, 3, 4 => &sess.room.chips[which - 1].fader,
-                        6, 7, 8, 9 => &sess.room.dust[which - 6].fader,
-                        10...17 => &sess.room.dusk[which - 10].fader,
+                        0 => &sess.song.room.it_sum.fader,
+                        5 => &sess.song.room.master.fader,
+                        1, 2, 3, 4 => &sess.song.room.chips[which - 1].fader,
+                        6, 7, 8, 9 => &sess.song.room.dust[which - 6].fader,
+                        10...17 => &sess.song.room.dusk[which - 10].fader,
                         else => return,
                     };
                     slot.* = .{ .on = f.on, .db = f.db };
-                    _ = sess.room_gen.fetchAdd(1, .release);
+                    _ = sess.song.room_gen.fetchAdd(1, .release);
                 },
                 .mix_chip_pan => |chip| {
                     const w = switch (v) {
@@ -14074,7 +13686,7 @@ fn applyUndoRecord(
                         -100,
                         100,
                     ));
-                    sess.rig.chips[chip].pan = pan;
+                    sess.song.rig.chips[chip].pan = pan;
                     sess.eng.sid.pan[chip].store(pan, .monotonic);
                     syncRigToState(st, sess);
                 },
@@ -14086,12 +13698,12 @@ fn applyUndoRecord(
                         else => return,
                     };
                     if (slot >= sidrig.MAX_DUST) return;
-                    sess.room.dust_pan[slot] = @intCast(std.math.clamp(
+                    sess.song.room.dust_pan[slot] = @intCast(std.math.clamp(
                         @as(i32, @bitCast(w)),
                         -100,
                         100,
                     ));
-                    _ = sess.room_gen.fetchAdd(1, .release);
+                    _ = sess.song.room_gen.fetchAdd(1, .release);
                 },
                 // ... and DUSK's balance (XIV.b+), the same room road
                 .mix_dusk_bal => |slot| {
@@ -14100,12 +13712,12 @@ fn applyUndoRecord(
                         else => return,
                     };
                     if (slot >= sidrig.MAX_DUSK) return;
-                    sess.room.dusk_bal[slot] = @intCast(std.math.clamp(
+                    sess.song.room.dusk_bal[slot] = @intCast(std.math.clamp(
                         @as(i32, @bitCast(w)),
                         -100,
                         100,
                     ));
-                    _ = sess.room_gen.fetchAdd(1, .release);
+                    _ = sess.song.room_gen.fetchAdd(1, .release);
                 },
                 .mix_eq => |which| {
                     const e = switch (v) {
@@ -14113,15 +13725,15 @@ fn applyUndoRecord(
                         else => return,
                     };
                     const slot: *dsp.Eq = switch (which) {
-                        0 => &sess.room.it_sum.eq,
-                        5 => &sess.room.master.eq,
-                        1, 2, 3, 4 => &sess.room.chips[which - 1].eq,
-                        6, 7, 8, 9 => &sess.room.dust[which - 6].eq,
-                        10...17 => &sess.room.dusk[which - 10].eq,
+                        0 => &sess.song.room.it_sum.eq,
+                        5 => &sess.song.room.master.eq,
+                        1, 2, 3, 4 => &sess.song.room.chips[which - 1].eq,
+                        6, 7, 8, 9 => &sess.song.room.dust[which - 6].eq,
+                        10...17 => &sess.song.room.dusk[which - 10].eq,
                         else => return,
                     };
                     slot.* = .{ .on = e.on, .lo_db = e.lo, .mid_db = e.mid, .hi_db = e.hi };
-                    _ = sess.room_gen.fetchAdd(1, .release);
+                    _ = sess.song.room_gen.fetchAdd(1, .release);
                 },
                 .mix_chan_eq => |chan| {
                     const e = switch (v) {
@@ -14129,16 +13741,16 @@ fn applyUndoRecord(
                         else => return,
                     };
                     if (chan >= itf.MAX_CHANNELS) return;
-                    sess.room.chan_eq[chan] =
+                    sess.song.room.chan_eq[chan] =
                         .{ .on = e.on, .lo_db = e.lo, .mid_db = e.mid, .hi_db = e.hi };
-                    _ = sess.room_gen.fetchAdd(1, .release);
+                    _ = sess.song.room_gen.fetchAdd(1, .release);
                 },
                 .mix_comp => {
                     const cv = switch (v) {
                         .comp => |x| x,
                         else => return,
                     };
-                    sess.room.comp = .{
+                    sess.song.room.comp = .{
                         .on = cv.on,
                         .thr_db = cv.thr,
                         .ratio = cv.ratio,
@@ -14146,15 +13758,15 @@ fn applyUndoRecord(
                         .rel_ms = cv.rel,
                         .mk_db = cv.mk,
                     };
-                    _ = sess.room_gen.fetchAdd(1, .release);
+                    _ = sess.song.room_gen.fetchAdd(1, .release);
                 },
                 .mix_lim => {
                     const lv = switch (v) {
                         .lim => |x| x,
                         else => return,
                     };
-                    sess.room.lim = .{ .on = lv.on, .ceil_db = lv.ceil };
-                    _ = sess.room_gen.fetchAdd(1, .release);
+                    sess.song.room.lim = .{ .on = lv.on, .ceil_db = lv.ceil };
+                    _ = sess.song.room_gen.fetchAdd(1, .release);
                 },
                 // THE SENDS (M32): the address is the strip in the
                 // `.zon`'s own numbering — 0 the IT-SUM, 1..52 a
@@ -14165,8 +13777,8 @@ fn applyUndoRecord(
                         else => return,
                     };
                     const ref = sendRefOfIndex(which) orelse return;
-                    sess.room.setSends(ref, sv);
-                    _ = sess.room_gen.fetchAdd(1, .release);
+                    sess.song.room.setSends(ref, sv);
+                    _ = sess.song.room_gen.fetchAdd(1, .release);
                 },
                 .mix_fx => |u| {
                     const kv = switch (v) {
@@ -14175,12 +13787,12 @@ fn applyUndoRecord(
                     };
                     if (u > 3) return;
                     switch (@as(fx.Unit, @enumFromInt(u))) {
-                        .delay => sess.room.fx.delay = kv.delay,
-                        .reverb => sess.room.fx.reverb = kv.reverb,
-                        .chorus => sess.room.fx.chorus = kv.chorus,
-                        .drive => sess.room.fx.drive = kv.drive,
+                        .delay => sess.song.room.fx.delay = kv.delay,
+                        .reverb => sess.song.room.fx.reverb = kv.reverb,
+                        .chorus => sess.song.room.fx.chorus = kv.chorus,
+                        .drive => sess.song.room.fx.drive = kv.drive,
                     }
-                    _ = sess.room_gen.fetchAdd(1, .release);
+                    _ = sess.song.room_gen.fetchAdd(1, .release);
                 },
                 else => return,
             }
@@ -14191,7 +13803,7 @@ fn applyUndoRecord(
         // through the module's own helpers, so the buffer never moves
         // and the transport can be mid-song throughout.
         .orders => {
-            const m = sess.module orelse return;
+            const m = sess.song.module orelse return;
             switch (rec.addr) {
                 .order => |idx| {
                     if (idx >= m.orders.len) return;
@@ -14217,7 +13829,7 @@ fn applyUndoRecord(
         // the same generation bump — an undo you cannot HEAR is as bad
         // as one you cannot see.
         .channels => {
-            const m = sess.module orelse return;
+            const m = sess.song.module orelse return;
             const a = switch (rec.addr) {
                 .chan_field => |c| c,
                 else => return,
@@ -14246,7 +13858,7 @@ fn applyUndoRecord(
         // length-first), so an undo mid-playback is as safe as the edit
         // it takes back. The cursor follows to the list it touched.
         .swm_seq => |sq| {
-            const sm = sess.sw_module orelse return;
+            const sm = sess.song.sw_module orelse return;
             if (rec.addr != .seq_all) return;
             const bytes = switch (v) {
                 .blob => |b| b,
@@ -14264,7 +13876,7 @@ fn applyUndoRecord(
         // arena, the map row-wise or whole. The map records walk the
         // cursor to what they touched, so ^Z is visible.
         .it_instrument => |i| {
-            const m = sess.module orelse return;
+            const m = sess.song.module orelse return;
             if (i >= m.instruments.len) return;
             const ins = &m.instruments[i];
             switch (rec.addr) {
@@ -14336,7 +13948,7 @@ fn applyUndoRecord(
         // and the cursor follows what moved, so `^Z` is visible.
         .dust => |di| {
             if (di >= dustm.PATCHES) return;
-            const patch = &sess.dust_bank[di];
+            const patch = &sess.song.dust_bank[di];
             // walk the rack to the patch this record belongs to
             if (st.secExists(.dust)) st.selectSlot(st.secBase(.dust) + di);
             switch (rec.addr) {
@@ -14475,7 +14087,7 @@ fn applyUndoRecord(
         // CALLER's (duskGroupNeedsCycle holds the graph torn down).
         .dusk => |ki| {
             if (ki >= duskm.PATCHES) return;
-            const patch = &sess.dusk_bank[ki];
+            const patch = &sess.song.dusk_bank[ki];
             if (st.secExists(.dusk)) st.selectSlot(st.secBase(.dusk) + ki);
             switch (rec.addr) {
                 .du_field => |fi| {
@@ -14626,7 +14238,7 @@ fn applyUndoRecord(
         // player's re-arm flags. The cursor follows: clamp the pane
         // row into the restored program.
         .swm_tempo => {
-            const sm = sess.sw_module orelse return;
+            const sm = sess.song.sw_module orelse return;
             switch (rec.addr) {
                 .tempo_all => {
                     const bytes = switch (v) {
@@ -14657,7 +14269,7 @@ fn applyUndoRecord(
         // nothing here had to learn a new way to write a pattern.
         .patterns => switch (rec.addr) {
             .pat_clear => |idx| {
-                const m = sess.module orelse return;
+                const m = sess.song.module orelse return;
                 if (idx >= m.patterns.len) return;
                 const g = switch (v) {
                     .pat_geo => |g| g,
@@ -14668,7 +14280,7 @@ fn applyUndoRecord(
                 syncPattern(st);
             },
             .sw_pat_clear => |idx| {
-                const sm = sess.sw_module orelse return;
+                const sm = sess.song.sw_module orelse return;
                 if (idx >= sm.patterns.len) return;
                 const bytes = switch (v) {
                     .blob => |b| b,
@@ -14686,7 +14298,7 @@ fn applyUndoRecord(
             // edit uses (support bytes first, note LAST): the transport
             // may be playing this phrase while the undo lands.
             .sw_block => |idx| {
-                const sm = sess.sw_module orelse return;
+                const sm = sess.song.sw_module orelse return;
                 if (idx.pat >= sm.patterns.len) return;
                 const bytes = switch (v) {
                     .blob => |b| b,
@@ -14906,13 +14518,13 @@ fn undoTravel(
 /// places drifts; GOTCHAS).
 fn sessFileMode(sess: *const Session) hud.FileMode {
     return hud.deriveFileMode(
-        sess.module != null,
-        sess.sw_module != null,
-        sess.proj != null,
-        sess.rig.activeCount() > 0,
-        sess.swi_pool.count(),
+        sess.song.module != null,
+        sess.song.sw_module != null,
+        sess.song.zon,
+        sess.song.rig.activeCount() > 0,
+        sess.song.swi_pool.count(),
         // XIII/XIV: an armed synth slot IS a duet, either engine
-        sess.rig.dustCount() > 0 or sess.rig.duskCount() > 0,
+        sess.song.rig.dustCount() > 0 or sess.song.rig.duskCount() > 0,
     );
 }
 
@@ -14922,8 +14534,8 @@ fn sessFileMode(sess: *const Session) hud.FileMode {
 /// gate and the rack section cannot disagree.
 fn sessArms(sess: *const Session) hud.Arms {
     return .{
-        .dust = sess.rig.dustCount() > 0,
-        .dusk = sess.rig.duskCount() > 0,
+        .dust = sess.song.rig.dustCount() > 0,
+        .dusk = sess.song.rig.duskCount() > 0,
     };
 }
 
@@ -14936,8 +14548,8 @@ fn sessArms(sess: *const Session) hud.Arms {
 /// 2-4 chip sessions easy to CREATE, a `.sws` saved itself as `.swm`:
 /// a file whose name lied about the magic inside it.
 fn sessSwmExt(sess: *const Session) []const u8 {
-    if (sess.sw_module) |sm| return swmod.extForChips(sm.chips());
-    return swmod.extForChips(exportChipCount(sess.rig));
+    if (sess.song.sw_module) |sm| return swmod.extForChips(sm.chips());
+    return swmod.extForChips(exportChipCount(sess.song.rig));
 }
 
 fn sessionDirty(sess: *const Session) bool {
@@ -14959,7 +14571,7 @@ fn syncUndoView(sess: *Session, st: *hud.State) void {
     // sync (the dump path seeds its own)
     st.chords_view = activeChords(sess);
     // ... and the tempo pane's two mirrors (s80), same reason
-    if (sess.sw_module) |sm| {
+    if (sess.song.sw_module) |sm| {
         st.tempo_view = sm.tempo_table;
         if (sm.subtune_tempos.len > 0)
             st.tempo_pair_view = sm.subtune_tempos[@min(st.sub_view, sm.subtune_tempos.len - 1)];
@@ -15060,7 +14672,7 @@ fn insJump(sess: *Session, st: *hud.State) bool {
                 st.ins_focus = .rack;
                 st.rack_btn = 0;
                 st.toggleWork(.instruments);
-                const nm = sess.dust_bank[byte - 1].nameTrim();
+                const nm = sess.song.dust_bank[byte - 1].nameTrim();
                 st.setStatus(std.fmt.bufPrint(&sb, "D{X:0>2}{s}{s} on DUST{d} - TAB back to the pattern", .{
                     byte,
                     @as([]const u8, if (nm.len > 0) " " else ""),
@@ -15090,7 +14702,7 @@ fn insJump(sess: *Session, st: *hud.State) bool {
                 st.ins_focus = .rack;
                 st.rack_btn = 0;
                 st.toggleWork(.instruments);
-                const nm = sess.dusk_bank[byte - 1].nameTrim();
+                const nm = sess.song.dusk_bank[byte - 1].nameTrim();
                 st.setStatus(std.fmt.bufPrint(&sb, "K{X:0>2}{s}{s} on DUSK{d} - TAB back to the pattern", .{
                     byte,
                     @as([]const u8, if (nm.len > 0) " " else ""),
@@ -15109,7 +14721,7 @@ fn insJump(sess: *Session, st: *hud.State) bool {
         .none => 0,
         .cell => |t| itCellAt(sess, st, t.row).ins,
         .sw_cell => |t| blk: {
-            const sm = sess.sw_module orelse break :blk 0;
+            const sm = sess.song.sw_module orelse break :blk 0;
             const pidx = st.swm_ptns[@min(t.track, swmod.MAX_TRACKS - 1)];
             break :blk sm.patterns[pidx].rowAt(t.row).ins;
         },
@@ -15265,10 +14877,10 @@ fn openFxPicker(sess: *Session, st: *hud.State) bool {
         const ki: usize = if (cell.ins != 0 and cell.ins <= duskm.PATCHES)
             cell.ins - 1
         else if (slot < sidrig.MAX_DUSK)
-            @min(sess.rig.dusk[slot].patch, duskm.PATCHES - 1)
+            @min(sess.song.rig.dusk[slot].patch, duskm.PATCHES - 1)
         else
             0;
-        if (sess.dusk_bank[ki].voices > 1) {
+        if (sess.song.dusk_bank[ki].voices > 1) {
             st.fxpick.dim_code = duskm.FX_G;
             st.fxpick.dim_reason = "the glide is MONO-ONLY - this K## is a CHORD: Gxx retrigs";
         }
@@ -15298,7 +14910,7 @@ fn fxPickCur(sess: *const Session, st: *const hud.State, tgt: EditTarget, kind: 
     return switch (tgt) {
         .none => 0,
         .sw_cell => |t| blk: {
-            const sm = sess.sw_module orelse break :blk 0;
+            const sm = sess.song.sw_module orelse break :blk 0;
             const row = sm.patterns[st.swm_ptns[@min(t.track, swmod.MAX_TRACKS - 1)]].rowAt(t.row);
             break :blk switch (kind) {
                 .note, .note_vib => row.note,
@@ -15324,7 +14936,7 @@ fn fxPickCur(sess: *const Session, st: *const hud.State, tgt: EditTarget, kind: 
 /// The cell under the cursor on the shown IT pattern (the caller has
 /// already resolved the row through editTarget).
 fn itCellAt(sess: *const Session, st: *const hud.State, row: usize) itf.Cell {
-    const m = sess.module orelse return .{};
+    const m = sess.song.module orelse return .{};
     return m.patterns[st.pattern_idx].at(row, st.cursor_chan);
 }
 
@@ -15468,7 +15080,7 @@ fn fxPickCommit(
     // M33: which units were bypassed BEFORE this pick, so the receipt
     // can say that placing the cell armed one (`armSendUnit` sets its
     // own status, and this road's receipt lands after it)
-    const fx_before = sess.room.fx;
+    const fx_before = sess.song.room.fx;
     // THE KEEP RULE (m64, s50): when the pick resolves to the byte the
     // cell ALREADY holds, nothing is stored and nothing is recorded —
     // a no-op record would make the next ^Z look broken. `kept` carries
@@ -15479,7 +15091,7 @@ fn fxPickCommit(
     switch (tgt) {
         .none => return,
         .sw_cell => |t| {
-            const sm = sess.sw_module.?;
+            const sm = sess.song.sw_module.?;
             const before = sm.patterns[st.swm_ptns[@min(t.track, swmod.MAX_TRACKS - 1)]].rowAt(t.row);
             var row = before;
             const byte = fxpick.applySw(fxPickCur(sess, st, tgt, st.fxpick.kind), e);
@@ -15561,7 +15173,7 @@ fn fxPickCommit(
         "";
     if (st.fxpick.kind == .duet) {
         const u: fx.Unit = @enumFromInt(e.code);
-        const armed = !fx_before.isOn(u) and sess.room.fx.isOn(u);
+        const armed = !fx_before.isOn(u) and sess.song.room.fx.isOn(u);
         if (armed or send_default) {
             var abuf: [32]u8 = undefined;
             tail = std.fmt.bufPrint(&kbuf, "{s}{s}", .{
@@ -15597,7 +15209,7 @@ fn patternEditChar(
             return false;
         },
         .sw_cell => |t| {
-            const sm = sess.sw_module.?;
+            const sm = sess.song.sw_module.?;
             const row = sm.patterns[st.swm_ptns[@min(t.track, swmod.MAX_TRACKS - 1)]].rowAt(t.row);
             const field = patedit.fieldAt(.sd, st.cursor_field);
             switch (patedit.swmKey(&st.ed, field, row, ch, st.jam_octave, st.stampForSw())) {
@@ -15609,7 +15221,7 @@ fn patternEditChar(
             }
         },
         .cell => |t| {
-            const m = sess.module.?;
+            const m = sess.song.module.?;
             const pat = &m.patterns[st.pattern_idx];
             const field = patedit.fieldAt(t.kind, st.cursor_field);
             const cell = pat.at(t.row, st.cursor_chan);
@@ -15636,7 +15248,7 @@ fn patternEditChar(
 /// through without an explanation nobody asked for.
 fn swEndRefusal(st: *hud.State, sess: *const Session, ch: u8) void {
     const trk = swTrackOfCursor(st) orelse return;
-    const sm = sess.sw_module orelse return;
+    const sm = sess.song.sw_module orelse return;
     if (trk >= sm.tracks() or trk >= swmod.MAX_TRACKS) return;
     const pidx = st.swm_ptns[trk];
     if (pidx >= sm.patterns.len) return;
@@ -15669,7 +15281,7 @@ fn patternCharCaptured(st: *const hud.State, sess: *const Session, ch: u8) bool 
             };
         },
         .cell => |t| {
-            const m = sess.module.?;
+            const m = sess.song.module.?;
             const pat = &m.patterns[st.pattern_idx];
             const field = patedit.fieldAt(t.kind, st.cursor_field);
             return switch (patedit.key(&ed, t.kind, field, pat.at(t.row, st.cursor_chan), ch, st.jam_octave, 0)) {
@@ -15712,14 +15324,14 @@ fn patternShiftEdit(
     switch (editTarget(st, sess)) {
         .none => return false,
         .sw_cell => |t| {
-            const sm = sess.sw_module.?;
+            const sm = sess.song.sw_module.?;
             const row = sm.patterns[st.swm_ptns[@min(t.track, swmod.MAX_TRACKS - 1)]].rowAt(t.row);
             if (patedit.swmTranspose(&st.ed, row, delta, st.stampForSw())) |w|
                 applySwCellWrite(sess, st, rig, jam_hold, t.track, t.row, w, 15);
             return true;
         },
         .cell => |t| {
-            const m = sess.module.?;
+            const m = sess.song.module.?;
             const pat = &m.patterns[st.pattern_idx];
             const cell = pat.at(t.row, st.cursor_chan);
             if (patedit.transpose(&st.ed, cell, delta, st.stampForChan(st.cursor_chan))) |w|
@@ -15737,8 +15349,15 @@ fn patternShiftEdit(
 /// `eng.teardown()` -> mutate content -> `graphBuild` cycle, with the
 /// audio DEVICE STOPPED around it (the callback walks this graph).
 const Session = struct {
-    proj: ?project.Project = null,
-    module: ?*itf.Module = null,
+    /// THE DOCUMENT (XXI.b): everything loadable and savable — the two
+    /// modules, the S## pool, the rig, the room and its saved mutes,
+    /// the chord table, the two patch banks, the bounce knobs, the
+    /// labels — with an owner, `song.zig`. The Engine binds to it by
+    /// pointer, the bounce shadows it. Heap-stable for the life of a
+    /// document and REPLACED WHOLE by the content-replacing roads
+    /// (`replaceSong`: a `.zon` open, the three NEW verbs); the
+    /// half-replacing opens (`.it`/`.swm`) swap one module inside it.
+    song: *song_mod.Song,
     /// THE MARK's clipboard (XII). The shape lives in `clip`, the cells
     /// in a buffer allocated on the FIRST copy and kept for the session
     /// — a whole side of a 256-row pattern is 16k cells, which belongs
@@ -15768,12 +15387,6 @@ const Session = struct {
     module_path: ?[]u8 = null, // owned dupes — dialog paths are transient
     swm_path: ?[]u8 = null,
     proj_path: ?[]u8 = null, // the .zon this session saves to (F10)
-    sid_channels: [3]u8 = @splat(255),
-    sid_chan_count: usize = 0,
-    /// The session's chip — the cockpit MODEL switch edits it, saves
-    /// persist it in the .zon. Boot resolves CLI > .zon > 8580.
-    sid_model: sid_eng.Model = .mos8580,
-    subtune: u8 = 0,
     /// sid_channels came from the duet template (bare launch), not the
     /// user — released when real content replaces the untitled song
     template_rig: bool = false,
@@ -15781,19 +15394,6 @@ const Session = struct {
     dirty: bool = false,
     /// unsaved SWM-row edits — the save paths rewrite the .swm file
     swm_dirty: bool = false,
-    /// THE SESSION CHORD TABLE (s37 follow-up, m64's catch): the
-    /// duet/hybrid's own chords — what a session WITHOUT an .swm
-    /// edits, jams, plays through the hybrid, saves in the .zon and
-    /// hands the SWM export. With an .swm present the MODULE's table
-    /// is the truth and this one is shadowed. The buffer is inline
-    /// (the Session is heap-stable for the program's life), so the
-    /// jam/hybrid chips' per-frame slice re-read is torn-safe: the
-    /// pointer never moves, a torn read is one of two valid lengths
-    /// (the swplayer argument). `chords` MUST point into chords_buf
-    /// from init on (appMain seeds it; deinitContent re-seeds).
-    chords_buf: [swmod.CHORDS_CAP]u8 = @splat(0),
-    chords: []u8 = &.{},
-    chord_bases: [swmod.MAX_CHORDS]u8 = @splat(0),
     /// THE IMPORT's source module (s45; two kinds since V.3) — somebody
     /// else's `.swm` or `.it`, held open only while the picker stands,
     /// then freed. NOT content: it is never played, never saved, and no
@@ -15804,9 +15404,6 @@ const Session = struct {
     import_src: ?insimport.Owned = null,
     import_name_buf: [64]u8 = undefined,
     import_name_len: usize = 0,
-    /// project author (cockpit-editable; saved into the .zon)
-    author_buf: [26]u8 = undefined,
-    author_len: usize = 0,
     /// THE GRAPH (XXI.a): everything that renders — the players, the
     /// chips, the racks, the room's stages, the taps — ONE assembly the
     /// callback and the bounce both drive (graph.zig). Created by
@@ -15818,11 +15415,6 @@ const Session = struct {
     /// no thread, the frame loop is the engine room. Heap-pinned:
     /// job.spec.path aliases path_buf.
     export_run: ?*ExportRun = null,
-    /// THE BOUNCE's resting knobs (I.4d) — ride the .zon, seed the
-    /// popup, written back when a bounce STARTS (the settings that
-    /// rendered are the ones worth keeping). The chan_hop class:
-    /// saved, dirties, no undo scope.
-    export_cfg: project.ExportCfg = .{},
     /// M39 THE BLOCK BOUNCE in flight: the scoped job, stepped in the
     /// same frame-loop engine room as export_run (never both — the
     /// popups are mutually modal).
@@ -15841,13 +15433,6 @@ const Session = struct {
     pcm_bufs: ?*PcmBufs = null,
     /// ... and its resting knobs (the bounce_cfg class).
     pcm_cfg: PcmCfg = .{},
-    /// The project's chip inventory + channel map — the truth the cockpit
-    /// edits and buildGraph binds. Saved into the .zon.
-    rig: sidrig.Rig = sidrig.Rig.init(),
-    /// The pattern editor's channel hop (Ctrl+Left/Right), saved too:
-    /// the stride that fits a grid is a fact about that song's layout.
-    chan_hop: u8 = project.DEFAULT_CHAN_HOP,
-    pat_hop: u8 = 4,
     /// M17 GLANCES: strip mutes over {IT, SID1..4} and the SOLO set
     /// (channels by bit; strips bit 0 = IT, 1..4 = chips). Performance
     /// state — never saved, never dirties, reset when a graph rebuild
@@ -15866,21 +15451,6 @@ const Session = struct {
     /// strip solo is the whole chip. A glance like the other two —
     /// never saved, never dirties, cleared with them.
     solo_voices: u16 = 0,
-    /// Per-SID-voice MUTE (bit chip*3+voice) — a SAVED room fact that
-    /// rides the `.zon` (M17 amendment, found in I.3b: the `.it`'s
-    /// bit 7 on SID-BOUND channels is the pan-disable interchange
-    /// convention — the writer sets it for foreign trackers, the
-    /// loader strips it — so it cannot double as the user's mute).
-    /// Undo scope `.mixer`; dirties like any saved fact.
-    sid_mute: u16 = 0,
-    /// THE ROOM (M17): the mixer's UI-owned knobs — loaded from the
-    /// `.zon`, edited by the mixer, saved back omit-when-virgin. The
-    /// audio side (player IT-SUM, engine chips, the master chain)
-    /// reads it through `room_gen`, the chan_setup_gen pattern.
-    /// The Session must not MOVE once wired (it does not — one local
-    /// in main's .run branch, always passed by pointer).
-    room: dsp.Room = .{},
-    room_gen: std.atomic.Value(u32) = std.atomic.Value(u32).init(1),
     /// THE RETURN STRIPS' three glances (XI.2), none of them saved
     /// (the strip mutes' rule): which returns are soloed — one bit per
     /// unit, and the group audition is simply all four — which are
@@ -15888,16 +15458,6 @@ const Session = struct {
     fx_solo: u4 = 0,
     fx_ret_mute: u4 = 0,
     fx_meter_out: [fx.N_UNITS]bool = @splat(true),
-    /// DUST (XIII) — THE PATCH BANK. Thirty-two slots, all of them
-    /// existing from the first frame (the slot law), every blank one
-    /// the DEFAULT PATCH. The audio thread reads it LIVE through a
-    /// pointer, never a copy (THE STALE JAM, s44), which is why it
-    /// lives here and not inside the rack.
-    dust_bank: [dustm.PATCHES]dustm.Patch = @splat(dustm.defaultPatch()),
-    /// XIV — DUSK's K## bank, the same live-read contract as DUST's
-    /// bank one field up (THE STALE JAM: the audio thread reads THIS
-    /// array through a pointer, never a copy).
-    dusk_bank: [duskm.PATCHES]duskm.Patch = @splat(duskm.defaultPatch()),
     /// THE UNDO HISTORY (session 23), one logical stack per TARGET. It
     /// belongs to the session and not to hud.State because it is about
     /// the DOCUMENT, not the view — and because a headless dump builds
@@ -15908,75 +15468,22 @@ const Session = struct {
         return self.eng.hybridOn();
     }
 
-    /// THE RIG IS THE TRUTH (session 17). sid_channels/sid_chan_count
-    /// survive as a read-only VIEW of chip 0 for the things that still
-    /// only understand one chip — the SWM export's channel list and the
-    /// .it pan-disable — and are refreshed from here so no mutation site
-    /// has to keep two representations in step.
-    fn setRig(self: *Session, r: sidrig.Rig) void {
-        self.rig = r;
-        self.sid_channels = @splat(sidrig.UNBOUND);
-        self.sid_chan_count = 0;
-        for (r.chips) |c| {
-            if (c.model == null) continue;
-            for (c.chans) |ch| {
-                if (ch >= itf.MAX_CHANNELS) continue;
-                self.sid_channels[self.sid_chan_count] = ch;
-                self.sid_chan_count += 1;
-            }
-            break; // chip 0 (the first LIVE one) is all this view holds
-        }
-        if (r.chips[0].model) |m| self.sid_model = @enumFromInt(@intFromEnum(m));
-    }
-
-    /// Drop every chip: an .swm open, or an .it that brought its own
-    /// channel count. Parked columns keep their bytes as always.
-    fn clearRig(self: *Session) void {
-        var r = sidrig.Rig.init(); // no chips left, so the cap is the whole grid
-        r.it_channels = if (self.module) |m|
-            itColsOf(m, r.itCap())
-        else
-            sidrig.DEFAULT_IT_CHANNELS;
-        self.setRig(r);
-    }
-
-    /// THE NEW SONG'S OWN WIDTH (IX.0, m64's report: *"it does not
-    /// update to what is in the IT, when I open different IT files
-    /// after each other"*). The column count is a property of the
-    /// FILE, so it has to be re-derived on EVERY `.it` open — it used
-    /// to happen only while `template_rig` was still true, which is
-    /// the FIRST open of a session and no other. The CHIPS are a
-    /// different fact and stay exactly where they are: this only
-    /// re-sizes the PCM side, under whatever the live rig leaves free.
-    fn adoptItChannels(self: *Session) void {
-        const m = self.module orelse return;
-        var r = self.rig;
-        r.setItChannels(measuredItChannels(&r, m)) catch return;
-        self.setRig(r);
-    }
-
-    fn setAuthor(self: *Session, s: []const u8) void {
-        self.author_len = @min(s.len, self.author_buf.len);
-        @memcpy(self.author_buf[0..self.author_len], s[0..self.author_len]);
+    /// The content-replacing roads' swap (a `.zon` open, the three NEW
+    /// verbs): the old document and everything the session kept ABOUT
+    /// it go — every undo scope (a file operation does not EDIT the
+    /// document, it replaces it; the store stays usable and the next
+    /// document starts a fresh history), the paths, a borrowed import
+    /// source — and `new` is the document from here. The Engine is
+    /// torn down around this (the device-stopped cycle) and rebuilt
+    /// over `new` by `graphBuild`.
+    fn replaceSong(self: *Session, allocator: std.mem.Allocator, new: *song_mod.Song) void {
+        self.deinitContent(allocator);
+        self.song = new;
     }
 
     fn deinitContent(self: *Session, allocator: std.mem.Allocator) void {
-        // A file operation does not EDIT the document, it replaces it —
-        // so every scope goes with it. (The store stays usable: the
-        // next document starts a fresh history.)
         self.undo.clearAll();
-        // the session chord table starts over (and keeps pointing at
-        // its own buffer — the audio-side re-read depends on it)
-        self.chords = self.chords_buf[0..0];
-        self.chord_bases = @splat(0);
-        if (self.module) |m| m.deinit();
-        self.module = null;
-        if (self.sw_module) |m| m.deinit();
-        self.sw_module = null;
-        self.swi_pool.deinit(allocator);
-        self.swi_pool = .{};
-        if (self.proj) |*p| p.deinit();
-        self.proj = null;
+        self.song.destroy();
         if (self.module_path) |p| allocator.free(p);
         self.module_path = null;
         if (self.swm_path) |p| allocator.free(p);
@@ -16007,14 +15514,142 @@ fn loadSwmFile(allocator: std.mem.Allocator, path: []const u8) !*swmod.SwModule 
     return try swmod.load(allocator, bytes);
 }
 
+/// THE PROJECT FILE's read (XXI.b): the one `std.fs` the container's
+/// reader used to own. The library parses bytes; the app reads the
+/// file — and prints the parser's full report to stderr, the way the
+/// reader did, so the CLI's receipt is unchanged. `diag` keeps the
+/// short reason for the status line.
+fn loadProjectFile(
+    allocator: std.mem.Allocator,
+    path: []const u8,
+    diag: *project.Diag,
+) project.Error!project.Project {
+    diag.clear();
+    const src = std.fs.cwd().readFileAlloc(allocator, path, 1 << 20) catch return error.ProjectParse;
+    defer allocator.free(src);
+    return project.parse(allocator, src, diag) catch |err| {
+        if (diag.full().len > 0) std.debug.print("project: {s}: {s}\n", .{ path, diag.full() });
+        return err;
+    };
+}
+
+/// ... and its write: `serialize` hands the bytes over, the app writes
+/// the file the user named (SETTLED § the container).
+fn writeProjectFile(
+    allocator: std.mem.Allocator,
+    path: []const u8,
+    spec: project.SaveSpec,
+) project.SaveError!void {
+    const bytes = try project.serialize(allocator, spec);
+    defer allocator.free(bytes);
+    std.fs.cwd().writeFile(.{ .sub_path = path, .data = bytes }) catch return error.ProjectWrite;
+}
+
+/// THE SONG'S RESOLVER over the filesystem (XXI.b, DESIGN-LIBDUET
+/// § 4.1): the container spells its song files relative to its own
+/// directory, the library asks for them by that spelling, and this
+/// joins and reads. The bytes stay the resolver's (freed with it — the
+/// library never frees what a host handed it). At boot a CLI-named
+/// `.it`/`.swm` beside a `.zon` REPLACES the project's reference (the
+/// rule since M9), keyed by the spelling's extension; a read that
+/// fails is remembered for the receipt, with the path it tried.
+const FsResolver = struct {
+    allocator: std.mem.Allocator,
+    dir: []const u8,
+    it_override: ?[]const u8 = null,
+    swm_override: ?[]const u8 = null,
+    bufs: [2]?[]u8 = .{ null, null },
+    n: usize = 0,
+    err: ?anyerror = null,
+    err_path_buf: [std.fs.max_path_bytes]u8 = undefined,
+    err_path_len: usize = 0,
+
+    fn resolver(self: *FsResolver) song_mod.Resolver {
+        return .{ .ctx = self, .fetch = fetch };
+    }
+
+    fn errPath(self: *const FsResolver) []const u8 {
+        return self.err_path_buf[0..self.err_path_len];
+    }
+
+    fn fetch(ctx: *anyopaque, name: []const u8) ?[]const u8 {
+        const self: *FsResolver = @ptrCast(@alignCast(ctx));
+        if (self.n >= self.bufs.len) return null;
+        const over: ?[]const u8 = if (std.ascii.endsWithIgnoreCase(name, ".it"))
+            self.it_override
+        else if (swmod.isModuleName(name))
+            self.swm_override
+        else
+            null;
+        var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+        const path: []const u8 = over orelse blk: {
+            if (std.fs.path.isAbsolute(name)) break :blk name;
+            break :blk std.fmt.bufPrint(&pbuf, "{s}/{s}", .{ self.dir, name }) catch return null;
+        };
+        const bytes = std.fs.cwd().readFileAlloc(self.allocator, path, 256 << 20) catch |err| {
+            self.err = err;
+            const n = @min(path.len, self.err_path_buf.len);
+            @memcpy(self.err_path_buf[0..n], path[0..n]);
+            self.err_path_len = n;
+            return null;
+        };
+        self.bufs[self.n] = bytes;
+        self.n += 1;
+        return bytes;
+    }
+
+    fn deinit(self: *FsResolver) void {
+        for (self.bufs[0..self.n]) |b| if (b) |x| self.allocator.free(x);
+        self.n = 0;
+    }
+};
+
+/// Is `err` one of the container reader's own refusals (as opposed to
+/// a song file's loader saying no)? The status line words the two
+/// differently.
+fn isProjectError(err: anyerror) bool {
+    inline for (@typeInfo(project.Error).error_set.?) |e| {
+        if (std.mem.eql(u8, e.name, @errorName(err))) return true;
+    }
+    return false;
+}
+
+/// A launch with no song gets THE DUET TEMPLATE: an untitled module
+/// with channels 05-07 reserved as SID voices 1-3 — every new song is
+/// born a duet. Returns whether the rig was templated (a typed
+/// `--sid-channels` keeps its own binding; the Session's
+/// `template_rig` remembers). The four songless roads — the session,
+/// `--dump-screen`, `--save-project`, `--export-swm` — take it alike.
+fn templateSong(allocator: std.mem.Allocator, song: *song_mod.Song, model: sid_eng.Model) !bool {
+    song.setModule(try itf.Module.createEmpty(allocator, "untitled"));
+    if (song.sid_chan_count != 0) return false;
+    song.setRig(templateRig(model));
+    return true;
+}
+
+/// A song file the container names, as a path the app can open: the
+/// spelling joined to the `.zon`'s own directory (an absolute spelling
+/// stands alone). The join the library's reader used to do (XXI.b:
+/// it keeps the spelling, the host resolves). The caller frees it.
+fn projectSibling(allocator: std.mem.Allocator, zon_path: []const u8, spelled: []const u8) ![]u8 {
+    if (std.fs.path.isAbsolute(spelled)) return allocator.dupe(u8, spelled);
+    const dir = std.fs.path.dirname(zon_path) orelse ".";
+    return std.fs.path.join(allocator, &.{ dir, spelled });
+}
+
 /// s107 — a `.zon` read as an IMPORT SOURCE: the project's two synth
 /// banks BY VALUE (the Project's arena dies right here — the mortality
 /// rule), plus the sibling `.it` it references, loaded read-only so a
 /// K##'s wavetable can travel. A sibling that is missing or unreadable
 /// is TOLERATED (`it = null`): built-in-table patches still import,
 /// and the rows that need the sample read MISSING instead.
-fn loadZonSrc(allocator: std.mem.Allocator, path: []const u8, arms: hud.Arms) !*insimport.ZonSrc {
-    var proj = try project.load(allocator, path);
+fn loadZonSrc(
+    allocator: std.mem.Allocator,
+    path: []const u8,
+    arms: hud.Arms,
+    diag: *project.Diag,
+) !*insimport.ZonSrc {
+    var proj = try loadProjectFile(allocator, path, diag);
     defer proj.deinit();
     const zs = try allocator.create(insimport.ZonSrc);
     errdefer allocator.destroy(zs);
@@ -16036,19 +15671,13 @@ fn loadZonSrc(allocator: std.mem.Allocator, path: []const u8, arms: hud.Arms) !*
         if (i >= duskm.PATCHES) break;
         zs.dusk[i] = p;
     }
-    if (proj.it) |itp| zs.it = loadItFile(allocator, itp) catch null;
+    if (proj.it) |f| {
+        const itp = try projectSibling(allocator, path, f);
+        defer allocator.free(itp);
+        zs.it = loadItFile(allocator, itp) catch null;
+    }
     zs.reindex();
     return zs;
-}
-
-/// A hybrid .it on disk carries its SID columns pan-DISABLED (bit 7)
-/// so foreign trackers play silence there instead of garbage. Our own
-/// player honors that bit as a mute — clear it for the bound channels
-/// whenever a project declares them. Call BEFORE Player.init.
-fn clearSidPanMute(mod: *itf.Module, chans: []const u8) void {
-    for (chans) |ch| {
-        if (ch < itf.MAX_CHANNELS) mod.chan_pan[ch] &= 0x7f;
-    }
 }
 
 /// Import .wav files as new sample slots (P##) — launch-time module
@@ -16065,28 +15694,6 @@ fn importWavs(allocator: std.mem.Allocator, mod: *itf.Module, paths: []const []c
     }
 }
 
-/// THE GRAPH's view of the session's document (XXI.a): pointers into
-/// the Session — which never moves — read at build time and, for the
-/// module, the pool, the room, the chord slice and the two banks, by
-/// the audio thread forever after. XXI.b's `Song` is this struct with
-/// an owner.
-fn bindOf(sess: *const Session) graph.Bind {
-    return .{
-        .module = sess.module,
-        .swm = sess.sw_module,
-        .subtune = sess.subtune,
-        .pool = sess.swi_pool.insts,
-        .rig = &sess.rig,
-        .sid_model = sess.sid_model,
-        .room = &sess.room,
-        .room_gen = &sess.room_gen,
-        .chords = &sess.chords,
-        .chord_bases = &sess.chord_bases,
-        .dust_bank = &sess.dust_bank,
-        .dusk_bank = &sess.dusk_bank,
-    };
-}
-
 /// The device-stopped liturgy's bottom half (XXI.a): the graph rebuilt
 /// over the session's CURRENT content and glance words — `buildGraph`
 /// and its `catch teardownGraph` at every one of the twenty-two sites.
@@ -16095,7 +15702,7 @@ fn bindOf(sess: *const Session) graph.Bind {
 /// `sess.eng.teardown()`; between the two the device is stopped and
 /// the content may move.
 fn graphBuild(sess: *Session) void {
-    sess.eng.build(bindOf(sess), glancesOf(sess)) catch sess.eng.teardown();
+    sess.eng.build(sess.song, glancesOf(sess)) catch sess.eng.teardown();
 }
 
 /// The content-replacing roads' own step (open / new session / guest
@@ -16110,32 +15717,6 @@ fn clearGlances(sess: *Session) void {
     sess.solo_voices = 0;
 }
 
-/// XIII.b — TAKE A PROJECT'S PATCH BANK. An absent bank (`&.{}`, which
-/// is every file written before the tables existed and every one whose
-/// patches were all left blank) means 32 DEFAULT patches — exactly what
-/// a fresh session is born with, so absence is honoured by copying
-/// nothing over and NOT by clearing what is there... except that a file
-/// open replaces the session, so the reset is explicit here rather than
-/// implied. Never a pointer: the audio thread reads `sess.dust_bank`
-/// live, and a project's arena dies with the project (THE STALE JAM).
-fn adoptDustBank(sess: *Session, bank: []const dustm.Patch) void {
-    sess.dust_bank = @splat(dustm.defaultPatch());
-    for (bank, 0..) |p, i| {
-        if (i >= dustm.PATCHES) break;
-        sess.dust_bank[i] = p;
-    }
-}
-
-/// XIV — TAKE A PROJECT'S K## BANK (adoptDustBank's contract, one bank
-/// over: absence = 32 default patches, never a pointer into the arena).
-fn adoptDuskBank(sess: *Session, bank: []const duskm.Patch) void {
-    sess.dusk_bank = @splat(duskm.defaultPatch());
-    for (bank, 0..) |p, i| {
-        if (i >= duskm.PATCHES) break;
-        sess.dusk_bank[i] = p;
-    }
-}
-
 /// Point hud.State at the (re)loaded session content and reset the
 /// per-song UI state. Boot and every dialog open go through here.
 fn modelName(m: sid_eng.Model) []const u8 {
@@ -16148,28 +15729,28 @@ fn syncStateContent(
     rig: *const swrig.SidRig,
     sid_ok: bool,
 ) void {
-    st.module = sess.module;
-    st.swm = sess.sw_module;
+    st.module = sess.song.module;
+    st.swm = sess.song.sw_module;
     st.module_path = sess.module_path;
     st.swm_path = sess.swm_path;
-    st.project = if (sess.proj) |*p| p else null;
-    st.sid_pool = sess.swi_pool.insts;
-    st.sid_files = sess.swi_pool.names;
+    st.project = if (sess.song.zon) sess.song.name else null;
+    st.sid_pool = sess.song.swi_pool.insts;
+    st.sid_files = sess.song.swi_pool.names;
     // THE MIXER's mirrors (M17) — the meters ride the frame loop
     mixMirror(st, sess);
     syncGlanceMirrors(sess, st);
     publishFxGlances(sess, st); // the return strips' glances (XI.2)
-    for (0..sidrig.MAX_SIDS) |mci| st.mix_chip_pan[mci] = sess.rig.chips[mci].pan;
+    for (0..sidrig.MAX_SIDS) |mci| st.mix_chip_pan[mci] = sess.song.rig.chips[mci].pan;
     // reserved SID columns show even before instruments arrive (the
     // duet template) — the grid advertises the rig, hybrid wires up
     // when the pool is non-empty
     syncRigToState(st, sess);
     // co-play sessions land on the UNITY grid (m64: a duet greets you
     // as ONE grid); anything else collapses to IT. 'v'/F2 still cycle.
-    st.grid = if (sess.sw_module != null and sess.module != null) .unity else .it;
+    st.grid = if (sess.song.sw_module != null and sess.song.module != null) .unity else .it;
     // the cockpit's form follows the session kind: SWM-only sessions
     // get the buttons-only table (no IT fields to edit)
-    st.proj_form = .{ .widgets = if (sess.module == null and sess.sw_module != null)
+    st.proj_form = .{ .widgets = if (sess.song.module == null and sess.song.sw_module != null)
         &projview.FORM_WIDGETS_SWM
     else
         &projview.FORM_WIDGETS };
@@ -16187,9 +15768,9 @@ fn syncStateContent(
     // THE SELECTOR IS WHERE PLAYBACK STARTS (s77), so it opens on the
     // subtune the session will play — `--subtune 2` used to start the
     // transport on 2 while the matrix drew 1. Every load road resets
-    // `sess.subtune` to 0 first, so a fresh file still opens on its own.
-    st.sub_view = sess.subtune;
-    st.swm_subtune = sess.subtune;
+    // `sess.song.subtune` to 0 first, so a fresh file still opens on its own.
+    st.sub_view = sess.song.subtune;
+    st.swm_subtune = sess.song.subtune;
     st.swm_sub_pub = 0; // the fresh player has published nothing yet
     st.seq_pos = 0;
     st.seq_track = 0;
@@ -16199,17 +15780,17 @@ fn syncStateContent(
     st.seq_on_tempo = false;
     st.swm_ptns = @splat(0);
     st.swm_rows = @splat(0);
-    if (st.swmView()) |sm| initSwmView(st, sm) else if (sess.sw_module) |sm| initSwmPtns(st, sm);
+    if (st.swmView()) |sm| initSwmView(st, sm) else if (sess.song.sw_module) |sm| initSwmPtns(st, sm);
     st.jam_ready = sid_ok and rig.jam.count() > 0;
-    st.sid_model_name = modelName(sess.sid_model);
+    st.sid_model_name = modelName(sess.song.sid_model);
     st.chords_view = activeChords(sess);
     st.chord_ed = .{};
     st.tempo_ed = .{};
-    st.tempo_view = if (sess.sw_module) |sm| sm.tempo_table else &.{};
+    st.tempo_view = if (sess.song.sw_module) |sm| sm.tempo_table else &.{};
     st.tempo_pair_view = pairOf(sess, st);
-    st.chan_hop = sess.chan_hop; // the project's own pattern-grid stride
-    st.pat_hop = sess.pat_hop;
-    st.author = sess.author_buf[0..sess.author_len];
+    st.chan_hop = sess.song.chan_hop; // the project's own pattern-grid stride
+    st.pat_hop = sess.song.pat_hop;
+    st.author = sess.song.author_buf[0..sess.song.author_len];
     st.dirty = sessionDirty(sess);
     st.proj_form.editing = false;
     st.confirm_new_until = 0;
@@ -16614,10 +16195,11 @@ fn openImportPicker(
             break :blk .{ .swm = m };
         },
         .zon => blk: {
-            const z = loadZonSrc(allocator, path, arms) catch |err| {
+            var diag: project.Diag = .{};
+            const z = loadZonSrc(allocator, path, arms, &diag) catch |err| {
                 // the version gate's own sentence (or the parse
                 // diagnostic's first line) beats a bare error name
-                const note = project.loadNote();
+                const note = diag.note();
                 if (note.len > 0) {
                     st.setStatusImportant(std.fmt.bufPrint(&buf, "IMPORT FAILED: {s} - {s}", .{ base, note }) catch "IMPORT FAILED");
                 } else {
@@ -16790,7 +16372,7 @@ fn applyImport(
         .swm => |m| m,
     };
     const from = &src.instruments[st.import.sel];
-    if (sess.sw_module) |sm| { // the bank's own ceiling, before anything moves
+    if (sess.song.sw_module) |sm| { // the bank's own ceiling, before anything moves
         // THE `.len` TRIAGE, EIGHTH INSTANCE: this asked
         // `instruments.len >= instCap(chips)` — and since VIII.3b the
         // bank IS the address space, so the two numbers are the SAME
@@ -16859,8 +16441,8 @@ fn applyImport(
     // tag was never built and the chord clause below it never reached
     // the screen. The destination is the FIRST BLANK slot, which is
     // exactly what `addInstrument`/`poolAdd` pick.
-    const bank_dest = if (sess.sw_module) |sm| sm.firstBlankInstrument() else null;
-    const pool_dest = sess.swi_pool.firstBlank();
+    const bank_dest = if (sess.song.sw_module) |sm| sm.firstBlankInstrument() else null;
+    const pool_dest = sess.song.swi_pool.firstBlank();
     swiAddInstrument(allocator, sess, st, rig, sid_ok, audio_ok, .{
         .import = .{ .inst = plan.inst, .from = sess.importName() },
     });
@@ -16870,13 +16452,13 @@ fn applyImport(
     // which is why the slot is READ BACK instead of assumed)
     var tag: []const u8 = "";
     var tbuf: [8]u8 = undefined;
-    if (sess.sw_module) |sm| {
+    if (sess.song.sw_module) |sm| {
         if (bank_dest) |d| {
             if (!sm.instruments[d].isBlank())
                 tag = std.fmt.bufPrint(&tbuf, "W{X:0>2}", .{d + 1}) catch "";
         }
     } else if (pool_dest) |d| {
-        if (!sess.swi_pool.insts[d].isBlank())
+        if (!sess.song.swi_pool.insts[d].isBlank())
             tag = std.fmt.bufPrint(&tbuf, "S{X:0>2}", .{d + 1}) catch "";
     }
     if (tag.len == 0) return;
@@ -16909,7 +16491,7 @@ fn applyImportSample(
     src: *const itf.Module,
 ) void {
     var buf: [160]u8 = undefined;
-    const m = sess.module orelse return; // the gate already said why
+    const m = sess.song.module orelse return; // the gate already said why
     if (st.import.sel >= src.samples.len) return;
     const from = &src.samples[st.import.sel];
     if (from.data.len == 0) {
@@ -16973,14 +16555,14 @@ fn applyImportSample(
 /// of a cached length — a capacity guard duplicated above the bank is
 /// the copy that rots (s55's lesson, and s69's twice more).
 fn firstBlankDustPatch(sess: *const Session) ?usize {
-    for (&sess.dust_bank, 0..) |*p, i| {
+    for (&sess.song.dust_bank, 0..) |*p, i| {
         if (p.isBlank()) return i;
     }
     return null;
 }
 
 fn firstBlankDuskPatch(sess: *const Session) ?usize {
-    for (&sess.dusk_bank, 0..) |*p, i| {
+    for (&sess.song.dusk_bank, 0..) |*p, i| {
         if (p.isBlank()) return i;
     }
     return null;
@@ -17040,7 +16622,7 @@ fn applyImportPatch(
     };
 
     // THE WAVETABLE, decided before anything moves
-    const act = insimport.patchAction(zs, st.import.sel, if (sess.module) |m| m.samples else &.{});
+    const act = insimport.patchAction(zs, st.import.sel, if (sess.song.module) |m| m.samples else &.{});
     switch (act) {
         .missing => {
             st.setStatusImportant(std.fmt.bufPrint(&buf, "IMPORT REFUSED: {s} reads sample {X:0>2}, which the source .zon's .it does not have", .{
@@ -17049,7 +16631,7 @@ fn applyImportPatch(
             return;
         },
         .bring => {
-            const m = sess.module orelse {
+            const m = sess.song.module orelse {
                 st.setStatusImportant("IMPORT REFUSED: no IT song to hold the wavetable in this session");
                 return;
             };
@@ -17072,14 +16654,14 @@ fn applyImportPatch(
     var landed_smp: u8 = 0;
     var failed = false;
     switch (ref.fam) {
-        .dust => sess.dust_bank[dest] = zs.dust[ref.idx],
+        .dust => sess.song.dust_bank[dest] = zs.dust[ref.idx],
         .dusk => {
             var patch = zs.dusk[ref.idx];
             switch (act) {
                 .reuse => |n| patch.sample = n,
                 .bring => {
                     // patchAction proved the source slot exists
-                    const n = sess.module.?.importSample(&zs.it.?.samples[row.sample - 1]) catch 0;
+                    const n = sess.song.module.?.importSample(&zs.it.?.samples[row.sample - 1]) catch 0;
                     if (n == 0) {
                         failed = true; // out of memory: land nothing at all
                     } else {
@@ -17089,7 +16671,7 @@ fn applyImportPatch(
                 },
                 else => {},
             }
-            if (!failed) sess.dusk_bank[dest] = patch;
+            if (!failed) sess.song.dusk_bank[dest] = patch;
         },
     }
     graphBuild(sess);
@@ -17116,11 +16698,11 @@ fn applyImportPatch(
     switch (ref.fam) {
         .dust => {
             st.dust_ed = .{};
-            dustedit.refocus(&st.dust_ed, &sess.dust_bank[dest]);
+            dustedit.refocus(&st.dust_ed, &sess.song.dust_bank[dest]);
         },
         .dusk => {
             st.dusk_ed = .{};
-            duskedit.refocus(&st.dusk_ed, &sess.dusk_bank[dest]);
+            duskedit.refocus(&st.dusk_ed, &sess.song.dusk_bank[dest]);
         },
     }
 
@@ -17146,28 +16728,28 @@ fn applyImportPatch(
 /// `adoptFileChips`), leaving a plain IT session whose rig is free to be
 /// armed again. Call inside the device-stopped window, graph down.
 fn dropSwmHalf(allocator: std.mem.Allocator, sess: *Session) void {
-    if (sess.sw_module) |m| m.deinit();
-    sess.sw_module = null;
+    if (sess.song.sw_module) |m| m.deinit();
+    sess.song.sw_module = null;
     if (sess.swm_path) |p| allocator.free(p);
     sess.swm_path = null;
     sess.swm_dirty = false;
-    sess.subtune = 0;
+    sess.song.subtune = 0;
     sess.coplay_guest = null;
-    var r = sess.rig;
+    var r = sess.song.rig;
     for (&r.chips) |*c| {
         c.model = null;
         c.chans = @splat(sidrig.UNBOUND);
     }
-    sess.setRig(r);
-    if (sess.module != null) sess.adoptItChannels(); // the cap just lifted
+    sess.song.setRig(r);
+    if (sess.song.module != null) sess.song.adoptItChannels(); // the cap just lifted
 }
 
 /// ... and its twin: release the PCM half. The song, its path and the
 /// samples/instruments in it go; the module keeps its chips, because
 /// those were never the IT side's.
 fn dropItHalf(allocator: std.mem.Allocator, sess: *Session) void {
-    if (sess.module) |m| m.deinit();
-    sess.module = null;
+    if (sess.song.module) |m| m.deinit();
+    sess.song.module = null;
     if (sess.module_path) |p| allocator.free(p);
     sess.module_path = null;
     sess.template_rig = false;
@@ -17186,7 +16768,7 @@ fn dropCoplayGuest(
     sid_ok: bool,
     audio_ok: *bool,
 ) void {
-    if (sess.module == null or sess.sw_module == null) return;
+    if (sess.song.module == null or sess.song.sw_module == null) return;
     const drop_it = sess.coplay_guest == .it;
     transportStop(rig, sess.eng.player, sess.eng.sw_player, sess.eng.dust, sess.eng.dusk);
     if (audio_ok.*) audio.stop();
@@ -17245,7 +16827,7 @@ fn applyOpen(
         return;
     };
 
-    if (kind == .wav and sess.module == null) {
+    if (kind == .wav and sess.song.module == null) {
         st.setStatus("IMPORT: no IT song to hold samples (SWM-only session)");
         return;
     }
@@ -17260,8 +16842,8 @@ fn applyOpen(
     // `add_coplay` to say so; everything else replaces.
     const adding = sess.add_coplay;
     defer sess.add_coplay = false; // spent by THIS open, like load_into
-    if (adding and kind == .swm and sess.rig.activeCount() > 0 and
-        sess.sw_module == null)
+    if (adding and kind == .swm and sess.song.rig.activeCount() > 0 and
+        sess.song.sw_module == null)
     {
         // the duet's own SID half is its SD columns — either/or, said
         // before anything is read
@@ -17273,8 +16855,7 @@ fn applyOpen(
     // ---- validate first (old session untouched on failure)
     var new_mod: ?*itf.Module = null;
     var new_swm: ?*swmod.SwModule = null;
-    var new_proj: ?project.Project = null;
-    var new_pool: SwiPool = .{};
+    var new_song: ?*song_mod.Song = null;
     var new_swi: ?swinst.SwInstrument = null;
     var new_swi_name: ?[]u8 = null;
     var new_wav: ?wav.WavPcm = null;
@@ -17308,7 +16889,7 @@ fn applyOpen(
                 st.setStatus("OPEN REFUSED: no SID instruments in [IT] - a SID chip on the PROJECT page makes this a duet (.zon)");
                 return;
             }
-            if (sess.sw_module) |sm| {
+            if (sess.song.sw_module) |sm| {
                 // THE `.len` TRIAGE, NINTH INSTANCE — the IMPORT road's
                 // twin, broken the same way and reached by the button
                 // people actually press: `instruments.len >= instCap`
@@ -17341,52 +16922,37 @@ fn applyOpen(
             };
         },
         .zon => {
-            new_proj = project.load(allocator, path) catch {
-                // XIII.f — the refusal SPEAKS. The reason is the version
-                // words ("written by a newer DUET ...") or the parse
-                // diagnostic's first line — which is the one that NAMES
-                // an unknown enum literal, i.e. a newer build's
-                // vocabulary (GOTCHAS) — never a bare shrug.
-                const note = project.loadNote();
-                var nbuf: [192]u8 = undefined;
-                st.setStatus(if (note.len > 0)
-                    std.fmt.bufPrint(&nbuf, "OPEN FAILED: {s} - {s}", .{ base, note }) catch "OPEN FAILED"
-                else
-                    std.fmt.bufPrint(&buf, "OPEN FAILED: {s} (project)", .{base}) catch "OPEN FAILED");
+            // THE CONTAINER (XXI.b): the document opened whole — the
+            // project parsed, its song files fetched through the
+            // resolver by the spellings it carries, its bank, banks,
+            // rig, room, chords and labels taken by value — and the
+            // old session untouched until it has. XIII.f — a refusal
+            // SPEAKS: the version words ("written by a newer DUET
+            // ..."), the parse diagnostic's first line (the one that
+            // NAMES an unknown enum literal, a newer build's
+            // vocabulary — GOTCHAS), or the sibling that would not
+            // read — never a bare shrug.
+            const bytes = std.fs.cwd().readFileAlloc(allocator, path, 1 << 20) catch {
+                st.setStatus(std.fmt.bufPrint(&buf, "OPEN FAILED: {s} (project)", .{base}) catch "OPEN FAILED");
                 return;
             };
-            const p = &new_proj.?;
-            var failed: ?anyerror = null;
-            if (p.it) |ip| {
-                new_mod = loadItFile(allocator, ip) catch |err| blk: {
-                    failed = err;
-                    break :blk null;
-                };
-            }
-            if (failed == null) {
-                if (p.swm) |sp| {
-                    new_swm = loadSwmFile(allocator, sp) catch |err| blk: {
-                        failed = err;
-                        break :blk null;
-                    };
-                }
-            }
-            if (failed == null) {
-                // XVII — the instruments came WITH the project; this
-                // reads no file and can fail only on memory
-                new_pool = poolFromBank(allocator, p.swi_bank) catch |err| blk: {
-                    failed = err;
-                    break :blk .{};
-                };
-            }
-            if (failed) |err| {
-                if (new_mod) |m| m.deinit();
-                if (new_swm) |m| m.deinit();
-                new_pool.deinit(allocator);
-                new_proj.?.deinit();
-                st.setStatus(std.fmt.bufPrint(&buf, "OPEN FAILED: {s} ({})", .{ base, err }) catch "OPEN FAILED");
+            defer allocator.free(bytes);
+            var res = FsResolver{ .allocator = allocator, .dir = std.fs.path.dirname(path) orelse "." };
+            defer res.deinit();
+            var diag: project.Diag = .{};
+            new_song = song_mod.Song.open(allocator, bytes, .zon, res.resolver(), &diag) catch |err| {
+                if (diag.full().len > 0) std.debug.print("project: {s}: {s}\n", .{ path, diag.full() });
+                var nbuf: [192]u8 = undefined;
+                st.setStatus(if (res.err) |re|
+                    std.fmt.bufPrint(&nbuf, "OPEN FAILED: {s} ({})", .{ base, re }) catch "OPEN FAILED"
+                else if (diag.note().len > 0)
+                    std.fmt.bufPrint(&nbuf, "OPEN FAILED: {s} - {s}", .{ base, diag.note() }) catch "OPEN FAILED"
+                else if (isProjectError(err))
+                    std.fmt.bufPrint(&buf, "OPEN FAILED: {s} (project)", .{base}) catch "OPEN FAILED"
+                else
+                    std.fmt.bufPrint(&buf, "OPEN FAILED: {s} ({})", .{ base, err }) catch "OPEN FAILED");
                 return;
-            }
+            };
         },
     }
 
@@ -17406,12 +16972,12 @@ fn applyOpen(
         .it => {
             // X.4: unless this open was asked to PAIR, the other half
             // goes — an `.it` alone is an `.it` session
-            if (!adding and sess.sw_module != null) {
+            if (!adding and sess.song.sw_module != null) {
                 dropSwmHalf(allocator, sess);
                 released = "SID module";
             }
-            if (sess.module) |m| m.deinit();
-            sess.module = new_mod;
+            if (sess.song.module) |m| m.deinit();
+            sess.song.module = new_mod;
             if (sess.module_path) |p| allocator.free(p);
             sess.module_path = allocator.dupe(u8, path) catch null;
             if (adding) sess.coplay_guest = .it;
@@ -17419,7 +16985,7 @@ fn applyOpen(
                 // the reserved duet columns belong to the template song;
                 // a loaded .it plays as authored (bind via --sid-channels
                 // or the project rig)
-                sess.clearRig();
+                sess.song.clearRig();
                 sess.template_rig = false;
             } else {
                 // ... and EVERY other open takes the new song's width
@@ -17427,33 +16993,33 @@ fn applyOpen(
                 // alone, so only the first `.it` of a session was ever
                 // measured and every one after it wore the previous
                 // song's column count.
-                sess.adoptItChannels();
+                sess.song.adoptItChannels();
             }
         },
         .swm => {
             // X.4: the same law from the other side. A pristine bare
             // launch used to be the ONE case that released its untitled
             // song here; every open does now, and the receipt says so.
-            if (!adding and sess.module != null) {
+            if (!adding and sess.song.module != null) {
                 dropItHalf(allocator, sess);
                 released = "IT song";
             }
             if (adding) sess.coplay_guest = .swm;
-            if (sess.sw_module) |m| m.deinit();
-            sess.sw_module = new_swm;
+            if (sess.song.sw_module) |m| m.deinit();
+            sess.song.sw_module = new_swm;
             sess.swm_dirty = false; // fresh rows from disk
             if (sess.swm_path) |p| allocator.free(p);
             sess.swm_path = allocator.dupe(u8, path) catch null;
-            sess.subtune = 0;
-            adoptSwmChips(sess); // X.2: the module names its chips
+            sess.song.subtune = 0;
+            sess.song.adoptSwmChips(); // X.2: the module names its chips
         },
         .swi => append: {
-            if (sess.sw_module != null) {
+            if (sess.song.sw_module != null) {
                 // THE BANK RULE (s41; [CO] included since s42): into
                 // the FIRST BLANK slot, so no ins byte already typed
                 // moves — m64's no-renumbering rule. The per-slot LOAD
                 // names its own destination (VIII.3b).
-                const sm = sess.sw_module.?;
+                const sm = sess.song.sw_module.?;
                 const at = if (slotDest(sess, st, .bank)) |d| blk: {
                     if (d >= sm.instruments.len) break :append;
                     sm.instruments[d] = new_swi.?;
@@ -17468,14 +17034,14 @@ fn applyOpen(
             // without one the newcomer takes the first blank slot.
             defer allocator.free(new_swi_name.?);
             const dest = slotDest(sess, st, .pool) orelse
-                sess.swi_pool.firstBlank() orelse break :append;
+                sess.song.swi_pool.firstBlank() orelse break :append;
             // XVII — AND IT IS UNDOABLE. Loading onto an occupied S##
             // used to destroy what stood there with no record at all;
             // the old slot is the `before` side now, and one ^Z brings
             // the instrument back with its origin label.
             const before = packPoolSlot(allocator, sess, dest);
             defer if (before) |b| allocator.free(b);
-            poolSet(allocator, &sess.swi_pool, dest, new_swi.?, new_swi_name.?) catch break :append;
+            sess.song.swi_pool.set(allocator, dest, new_swi.?, new_swi_name.?) catch break :append;
             pushPoolSet(allocator, sess, st, dest, before);
             // the instrument lives in the project now, so the project
             // has changed (before XVII the `.zon` only gained a path,
@@ -17489,7 +17055,7 @@ fn applyOpen(
             const stem = base[0 .. base.len - 4]; // ".wav" matched above
             // THE PER-SLOT LOAD (VIII.3b): into the slot the button
             // was pressed on, else the first blank one
-            imported = sess.module.?.appendSampleAt(
+            imported = sess.song.module.?.appendSampleAt(
                 slotDest(sess, st, .smp),
                 stem,
                 base,
@@ -17502,62 +17068,24 @@ fn applyOpen(
             imp_stereo = pcm.channels == 2;
         },
         .zon => {
-            sess.deinitContent(allocator);
-            sess.proj = new_proj;
-            if (new_proj) |*np| {
-                sess.room = np.room; // the room rides the .zon (M17)
-                sess.sid_mute = np.sid_mute;
-                sess.export_cfg = np.bounce;
-                @memcpy(sess.chords_buf[0..np.chords_len], np.chords[0..np.chords_len]);
-                sess.chords = sess.chords_buf[0..np.chords_len];
-                swmod.computeChordBases(sess.chords, &sess.chord_bases);
-                adoptDustBank(sess, np.dust_bank); // XIII.b
-                adoptDuskBank(sess, np.dusk_bank); // XIV
-            } else {
-                sess.room = .{};
-                sess.sid_mute = 0;
-                sess.export_cfg = .{};
-                sess.dust_bank = @splat(dustm.defaultPatch());
-                sess.dusk_bank = @splat(duskm.defaultPatch());
-            }
-            _ = sess.room_gen.fetchAdd(1, .release);
-            sess.module = new_mod;
-            sess.sw_module = new_swm;
-            sess.swi_pool = new_pool;
-            const p = &sess.proj.?;
-            if (p.it) |ip| sess.module_path = allocator.dupe(u8, ip) catch null;
-            if (p.swm) |sp| sess.swm_path = allocator.dupe(u8, sp) catch null;
-            // THE PROJECT'S RIG, whichever version wrote the file: a v1
-            // project's sid_channels + sid_model arrived as chip 0 in
-            // project.buildRig, so nothing here has to know.
-            sess.setRig(p.rig);
-            if (!p.it_channels_declared) sess.adoptItChannels(); // IX.1
-            // X.2: ... and a module in the project names its own chips,
-            // keeping whatever models/pans the `.zon` declared for them
-            if (sess.sw_module != null) adoptSwmChips(sess);
-            sess.chan_hop = p.chan_hop;
-            sess.subtune = 0;
+            // the document REPLACED whole: the old one and everything
+            // the session kept about it go (undo, paths, a borrowed
+            // import), the new one's song files are named beside it
+            const ns = new_song.?;
+            sess.replaceSong(allocator, ns);
+            if (ns.it_ref) |f| sess.module_path = projectSibling(allocator, path, f) catch null;
+            if (ns.swm_ref) |f| sess.swm_path = projectSibling(allocator, path, f) catch null;
             sess.template_rig = false;
             sess.dirty = false;
             sess.swm_dirty = false;
-            sess.setAuthor(p.author);
-            // the project's chip, or the content default when it
-            // doesn't say (a mid-session open = the project's will;
-            // the CLI override was a boot-time thing)
-            sess.sid_model = if (p.sid_model) |mn|
-                (if (std.mem.eql(u8, mn, "6581")) sid_eng.Model.mos6581 else .mos8580)
-            else
-                .mos8580;
             sess.proj_path = allocator.dupe(u8, path) catch null;
-            if (sess.module) |m|
-                clearSidPanMute(m, sess.sid_channels[0..sess.sid_chan_count]);
         },
     }
 
     // the chip follows the session (idempotent for non-.zon opens);
     // we are inside the device-stopped window — the one place a
     // model swap may touch the live SIDs
-    engine.setModelAll(sess.sid_model);
+    engine.setModelAll(sess.song.sid_model);
     graphBuild(sess); // OOM mid-build: the half-built graph dropped, run silent
     if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
         audio_ok.* = false;
@@ -17574,12 +17102,12 @@ fn applyOpen(
     } else if (kind == .swi and imported_w > 0) {
         // THE BANK RULE's receipt: land ON the newcomer — the next
         // typed note stamps it, and the rack shows where it went
-        st.selectSlot(st.sidBase() + sess.swi_pool.insts.len + imported_w - 1);
+        st.selectSlot(st.sidBase() + sess.song.swi_pool.insts.len + imported_w - 1);
         st.noteInsSelection();
         st.setStatus(std.fmt.bufPrint(&buf, "OPENED {s} -> W{X:0>2} (this tune's own bank)", .{
             base, imported_w,
         }) catch "OPENED");
-    } else if (kind == .swi and sess.sw_module != null) {
+    } else if (kind == .swi and sess.song.sw_module != null) {
         // the bank road with nothing landed: every slot holds something
         st.setStatus("OPEN FAILED: this tune's instrument bank is full");
     } else if (kind == .swi and imported_s != null) {
@@ -17588,11 +17116,11 @@ fn applyOpen(
         st.selectSlot(st.sidBase() + imported_s.?);
         st.noteInsSelection();
         if (poolOverCap(sess)) {
-            const chips = exportChipCount(sess.rig);
+            const chips = exportChipCount(sess.song.rig);
             st.setStatusImportant(std.fmt.bufPrint(
                 &buf,
                 "OPENED {s} -> S{X:0>2} - pool is {d}, over a {d}SID SID-Wizard's cap of {d}: EXPORT WILL REFUSE",
-                .{ base, imported_s.? + 1, sess.swi_pool.count(), chips, swexport.instCap(chips) },
+                .{ base, imported_s.? + 1, sess.song.swi_pool.count(), chips, swexport.instCap(chips) },
             ) catch "OPENED (pool over the export cap)");
         } else {
             st.setStatus(std.fmt.bufPrint(&buf, "OPENED {s} -> S{X:0>2}", .{
@@ -17605,11 +17133,11 @@ fn applyOpen(
         // so the 30th .swi in a two-chip rig loads fine and then refuses
         // to export. Say it where the instrument arrives (HISTORY
         // s20); the rack's title carries the same count while it stands.
-        const chips = exportChipCount(sess.rig);
+        const chips = exportChipCount(sess.song.rig);
         st.setStatusImportant(std.fmt.bufPrint(
             &buf,
             "OPENED {s} - pool is {d}, over a {d}SID SID-Wizard's cap of {d}: EXPORT WILL REFUSE",
-            .{ base, sess.swi_pool.count(), chips, swexport.instCap(chips) },
+            .{ base, sess.song.swi_pool.count(), chips, swexport.instCap(chips) },
         ) catch "OPENED (pool over the export cap)");
     } else if (released) |half| {
         // X.4's receipt TEACHES the law at the one moment it applies:
@@ -17638,9 +17166,9 @@ fn applyOpen(
 /// Returns true when it owned the receipt.
 fn strandedByCap(sess: *const Session, st: *hud.State, ci: usize) bool {
     if (!poolOverCap(sess)) return false;
-    const cap = swexport.instCap(exportChipCount(sess.rig));
+    const cap = swexport.instCap(exportChipCount(sess.song.rig));
     var buf: [72]u8 = undefined;
-    const over = sess.swi_pool.count() - cap;
+    const over = sess.song.swi_pool.count() - cap;
     st.setStatusImportant(std.fmt.bufPrint(&buf, "SID {d} ON - cap {d}: {d} pool slot{s} can no longer EXPORT", .{
         ci + 1, cap, over, @as([]const u8, if (over == 1) "" else "s"),
     }) catch "SID ON - the pool is over the export cap");
@@ -17651,7 +17179,7 @@ fn strandedByCap(sess: *const Session, st: *hud.State, ci: usize) bool {
 /// export? One call, so the rack title, the load receipt and the export
 /// gate cannot drift apart.
 fn poolOverCap(sess: *const Session) bool {
-    return sess.swi_pool.count() > swexport.instCap(exportChipCount(sess.rig));
+    return sess.song.swi_pool.count() > swexport.instCap(exportChipCount(sess.song.rig));
 }
 
 /// The SAVE core: write <stem>.it + <stem>.zon side by side. The
@@ -17664,6 +17192,10 @@ fn poolOverCap(sess: *const Session) bool {
 /// absolute paths otherwise.
 fn saveProjectFiles(
     allocator: std.mem.Allocator,
+    /// THE DOCUMENT (XXI.b): the rig, the room, the saved mutes, the
+    /// chords, the knobs, the banks, the comment — its half of the
+    /// spec is `saveSpec`'s; this road adds what is POLICY here
+    song: *const song_mod.Song,
     m: *const itf.Module,
     author: []const u8,
     /// XVII — THE BANK, not a list of files. Built by `bankFromPool`
@@ -17675,19 +17207,6 @@ fn saveProjectFiles(
     /// road did not carry the module at all, and every F10 over a
     /// co-play project quietly turned it into an IT-only one.
     swm_ref: ?[]const u8,
-    r: sidrig.Rig,
-    chan_hop: u8,
-    pat_hop: u8,
-    comment: []const u8,
-    room: dsp.Room,
-    sid_mute: u16,
-    bounce: project.ExportCfg,
-    chords: []const u8,
-    /// XIII.b — DUST's patch bank. Only non-blank patches reach the
-    /// file; an empty slice writes nothing at all.
-    dust_bank: []const dustm.Patch,
-    /// XIV — DUSK's K## bank, the same contract.
-    dusk_bank: []const duskm.Patch,
     zon_path: []const u8,
     it_path: []const u8,
 ) !void {
@@ -17695,6 +17214,7 @@ fn saveProjectFiles(
     // every chip's columns go out pan-disabled — PARKED ones too, so a
     // chip switched off still reads as silence in a foreign tracker
     // instead of as whatever its dialect bytes happen to mean there
+    const r = &song.rig;
     for (r.chips) |c| {
         for (c.chans) |ch| {
             if (ch < itf.MAX_CHANNELS) wmod.chan_pan[ch] |= 128;
@@ -17717,27 +17237,43 @@ fn saveProjectFiles(
     // is right: the paragraph belongs to the file it describes).
     const old = std.fs.cwd().readFileAlloc(allocator, zon_path, 1 << 20) catch null;
     defer if (old) |o| allocator.free(o);
-    try project.save(allocator, zon_path, .{
-        .name = m.name,
-        .author = author,
-        .it = std.fs.path.basename(it_path),
-        .swm = swm_ref,
-        .swi_bank = swi_bank,
-        .rig = r,
-        // the width goes in the file only when the user moved it off
-        // what the song itself would answer (IX.1)
-        .declare_it_channels = r.it_channels != itColsOf(m, r.itCap()),
-        .chan_hop = chan_hop,
-        .pat_hop = pat_hop,
-        .comment = comment,
-        .room = room,
-        .sid_mute = sid_mute,
-        .bounce = bounce,
-        .chords = chords,
-        .dust_bank = dust_bank,
-        .dusk_bank = dusk_bank,
-        .header = if (old) |o| project.leadingComment(o) else "",
-    });
+    var spec = song.saveSpec(swi_bank);
+    spec.name = m.name;
+    spec.author = author;
+    spec.it = std.fs.path.basename(it_path);
+    spec.swm = swm_ref;
+    // the width goes in the file only when the user moved it off
+    // what the song itself would answer (IX.1)
+    spec.declare_it_channels = r.it_channels != itColsOf(m, r.itCap());
+    spec.header = if (old) |o| project.leadingComment(o) else "";
+    try writeProjectFile(allocator, zon_path, spec);
+}
+
+/// A SAVE's second half: the freshly written `.zon` is read back (the
+/// reader validates the writer immediately) and its labels — the
+/// container's name, the song files it names, the author as written —
+/// become the document's, so the FILES page and the next save agree
+/// with the file on disk. False (with the receipt set) when the read
+/// back failed. UI positions stay: a save is not a load.
+fn adoptWrittenProject(
+    allocator: std.mem.Allocator,
+    sess: *Session,
+    st: *hud.State,
+    zon_path: []const u8,
+) bool {
+    var rdiag: project.Diag = .{};
+    var np = loadProjectFile(allocator, zon_path, &rdiag) catch {
+        st.setStatus("SAVED, but reloading the .zon failed");
+        return false;
+    };
+    defer np.deinit();
+    sess.song.adoptSaved(np.name, np.it, np.swm) catch {
+        st.setStatus("SAVED, but out of memory adopting the project");
+        return false;
+    };
+    sess.song.setAuthor(np.author);
+    st.project = if (sess.song.zon) sess.song.name else null;
+    return true;
 }
 
 /// SAVE from the cockpit / F10: write both files, then ADOPT the
@@ -17761,7 +17297,7 @@ fn saveSwmProject(
     const abs = std.fs.cwd().realpath(swm_src, &rbuf) catch swm_src;
     const dir_of = std.fs.path.dirname(abs) orelse ".";
     const ref = if (std.mem.eql(u8, dir_of, zreal)) std.fs.path.basename(abs) else abs;
-    try project.save(allocator, zon_path, .{
+    try writeProjectFile(allocator, zon_path, .{
         .name = std.fs.path.stem(zon_path),
         .author = author,
         .it = null,
@@ -17824,16 +17360,16 @@ fn applyExportSwm(
     st: *hud.State,
     out_path: []const u8,
 ) void {
-    const m = sess.module orelse return;
+    const m = sess.song.module orelse return;
     var ibuf: [40]u8 = undefined;
-    const info = exportInfoLine(&ibuf, m, sess.author_buf[0..sess.author_len]);
+    const info = exportInfoLine(&ibuf, m, sess.song.author_buf[0..sess.song.author_len]);
     var stats = swexport.Stats{};
     var sbuf: [64]u8 = undefined;
     // the whole rig, and the extension the rig implies — the dialog
     // offers a name, the chip count decides what it really is
     var cbuf: [swmod.MAX_TRACKS]u8 = undefined;
-    const chans = rigExportChannels(sess.rig, &cbuf);
-    const ext = swmod.extForChips(exportChipCount(sess.rig));
+    const chans = rigExportChannels(sess.song.rig, &cbuf);
+    const ext = swmod.extForChips(exportChipCount(sess.song.rig));
     var pbuf: [std.fs.max_path_bytes]u8 = undefined;
     const real_path = if (std.ascii.endsWithIgnoreCase(out_path, ext))
         out_path
@@ -17843,9 +17379,9 @@ fn applyExportSwm(
         allocator,
         m,
         chans,
-        sess.swi_pool.insts,
+        sess.song.swi_pool.insts,
         info,
-        sess.chords,
+        sess.song.chords,
         real_path,
         &stats,
     ) catch |err| {
@@ -17978,30 +17514,27 @@ fn applySave(
     // this save is the one that moved it, so the receipt can say so.
     var abuf: [96]u8 = undefined;
     var adopted: []const u8 = "";
-    if (sess.sw_module != null and !adoptSessionSwm(allocator, sess, st, zon_path, &abuf, &adopted))
+    if (sess.song.sw_module != null and !adoptSessionSwm(allocator, sess, st, zon_path, &abuf, &adopted))
         return;
-    const m = sess.module orelse {
+    const m = sess.song.module orelse {
         // SWM-only session: the .zon wraps the SWM (it = null is a
         // valid project form) — no .it sibling is written
         const swm_src = sess.swm_path orelse {
             st.setStatus("SAVE: nothing to save in this session");
             return;
         };
-        saveSwmProject(allocator, st.author, swm_src, sess.export_cfg, zon_path) catch |err| {
+        saveSwmProject(allocator, st.author, swm_src, sess.song.export_cfg, zon_path) catch |err| {
             st.setStatus(std.fmt.bufPrint(&buf, "SAVE FAILED: {}", .{err}) catch "SAVE FAILED");
             return;
         };
-        const new_proj = project.load(allocator, zon_path) catch {
-            st.setStatus("SAVED, but reloading the .zon failed");
-            return;
-        };
-        if (sess.proj) |*p| p.deinit();
-        sess.proj = new_proj;
+        // the reader validates the writer immediately (XXI.b: the
+        // labels it read back become the document's — it IS a project
+        // now, named as the file names it)
+        if (!adoptWrittenProject(allocator, sess, st, zon_path)) return;
         if (sess.proj_path) |p| allocator.free(p);
         sess.proj_path = allocator.dupe(u8, zon_path) catch null;
         sess.dirty = false;
         sess.undo.markSaved(); // II.4: this document is the reference now
-        st.project = if (sess.proj) |*p| p else null;
         st.dirty = false;
         // the format keeps SWM instruments in the bank — loose .swi
         // can't ride an swm project (either/or, m64's rule)
@@ -18015,7 +17548,7 @@ fn applySave(
             std.fmt.bufPrint(&buf, "SAVED {s} + {s} (SWM project{s})", .{
                 std.fs.path.basename(zon_path),
                 std.fs.path.basename(sess.swm_path orelse ""),
-                if (sess.swi_pool.count() > 0) "; loose .swi not referenced" else "",
+                if (sess.song.swi_pool.count() > 0) "; loose .swi not referenced" else "",
             })) catch "SAVED");
         openSaveReport(allocator, sess, st, std.fs.path.basename(zon_path));
         return;
@@ -18030,13 +17563,14 @@ fn applySave(
     // fresh `.swi` beside the `.zon` — designed behaviour that, because
     // the source path could be anywhere, edited files other songs read.
     // A save now emits the project, and the instruments are IN it.
-    const bank = bankFromPool(allocator, &sess.swi_pool) catch {
+    const bank = bankFromPool(allocator, &sess.song.swi_pool) catch {
         st.setStatus("SAVE FAILED: out of memory building the instrument bank");
         return;
     };
     defer freeSwiBank(allocator, bank);
     saveProjectFiles(
         allocator,
+        sess.song,
         m,
         st.author,
         // the bank is POSITIONAL (VIII.3b): a cleared slot writes `.{}`
@@ -18046,29 +17580,16 @@ fn applySave(
         bank,
         // XVII.A2 — and the co-play module, which `adoptSessionSwm` has
         // just written beside the `.zon` under this project's own name
-        if (sess.sw_module != null) if (sess.swm_path) |p| std.fs.path.basename(p) else null else null,
-        sess.rig,
-        sess.chan_hop,
-        sess.pat_hop,
-        if (sess.proj) |*p| p.comment else "",
-        sess.room,
-        sess.sid_mute,
-        sess.export_cfg,
-        sess.chords,
-        &sess.dust_bank, // XIII.b — the patches, non-blank ones only
-        &sess.dusk_bank, // XIV — the K## bank, same contract
+        if (sess.song.sw_module != null) if (sess.swm_path) |p| std.fs.path.basename(p) else null else null,
         zon_path,
         it_path,
     ) catch |err| {
         st.setStatus(std.fmt.bufPrint(&buf, "SAVE FAILED: {}", .{err}) catch "SAVE FAILED");
         return;
     };
-    const new_proj = project.load(allocator, zon_path) catch {
-        st.setStatus("SAVED, but reloading the .zon failed");
-        return;
-    };
-    if (sess.proj) |*p| p.deinit();
-    sess.proj = new_proj;
+    // the reader validates the writer immediately (XXI.b: the labels
+    // it read back become the document's)
+    if (!adoptWrittenProject(allocator, sess, st, zon_path)) return;
     if (sess.proj_path) |p| allocator.free(p);
     sess.proj_path = allocator.dupe(u8, zon_path) catch null;
     if (sess.module_path) |p| allocator.free(p);
@@ -18076,16 +17597,14 @@ fn applySave(
     sess.dirty = false;
     sess.undo.markSaved(); // II.4
     sess.template_rig = false; // the rig is project-declared now
-    sess.setAuthor(sess.proj.?.author);
-    st.project = if (sess.proj) |*p| p else null;
     st.module_path = sess.module_path;
-    st.author = sess.author_buf[0..sess.author_len];
+    st.author = sess.song.author();
     st.dirty = false;
     // XVII — the receipt names the files a save writes, and says where
     // the things that are NOT files went: the SID instruments are inside
     // the .zon now, and a co-play's module was copied in beside it
-    const n_swi = sess.swi_pool.count();
-    const swm_name = if (sess.sw_module != null)
+    const n_swi = sess.song.swi_pool.count();
+    const swm_name = if (sess.song.sw_module != null)
         std.fs.path.basename(sess.swm_path orelse "")
     else
         "";
@@ -18122,7 +17641,7 @@ fn adoptSwiBesideZon(
 ) bool {
     const dir = std.fs.path.dirname(zon_path) orelse ".";
     var stem: [16]u8 = undefined;
-    const nm = sess.swi_pool.insts[i].nameTrim();
+    const nm = sess.song.swi_pool.insts[i].nameTrim();
     var n: usize = 0;
     for (nm) |c| {
         if (n >= stem.len) break;
@@ -18142,14 +17661,14 @@ fn adoptSwiBesideZon(
     }) catch return false;
     const path = render.uniquePath(&ubuf, want) catch return false;
     writeSwiSlot(allocator, sess, st, i, path);
-    return sess.swi_pool.paths[i].len != 0;
+    return sess.song.swi_pool.paths[i].len != 0;
 }
 
 /// Mirror the session's rig into the VIEW state.
 ///
 /// st.rig is a COPY — the pattern grid's column map, the cockpit's SIDS
 /// table, the field walker and the SD-dialect mask all read it, and none
-/// of them can see sess.rig. So every runtime rig change has to push it
+/// of them can see sess.song.rig. So every runtime rig change has to push it
 /// here, or the cockpit prints a receipt for something the screen never
 /// shows: m64 flipped SID 2 on, read "SID 2 ON (8580) - 6 voices", and
 /// the table and the grid both stayed exactly as they were.
@@ -18160,15 +17679,15 @@ fn syncRigToState(st: *hud.State, sess: *const Session) void {
     // do the hiding on their own: a file-owned chip has UNBOUND voices,
     // so `sdMask`/`sdChanCount`/`colCount` skip it and the grid is
     // exactly as it was.
-    st.rig = sess.rig;
+    st.rig = sess.song.rig;
     st.sid_mask = st.rig.sdMask();
     st.syn_mask = st.rig.dustMask(); // XIII: the armed DUST slots' columns
     st.dusk_mask = st.rig.duskMask(); // XIV: ... and the armed DUSK slots'
     st.sid_voice_chan = @splat(@splat(sidrig.UNBOUND));
-    if (sess.module != null) {
+    if (sess.song.module != null) {
         for (st.rig.chips, 0..) |c, ci| st.sid_voice_chan[ci] = c.chans;
     }
-    st.sid_model_name = modelName(sess.sid_model);
+    st.sid_model_name = modelName(sess.song.sid_model);
     st.coplay_guest_it = sess.coplay_guest == .it; // X.5: the button's face
     // used_chans is the COLUMN count and follows straight from the rig
     syncPattern(st);
@@ -18181,7 +17700,7 @@ fn syncRigToState(st: *hud.State, sess: *const Session) void {
 /// would name an instance that does not exist, and the jam would go
 /// nowhere with no way to see why.
 fn syncDustToState(st: *hud.State, sess: *const Session) void {
-    st.dust_bank = &sess.dust_bank;
+    st.dust_bank = &sess.song.dust_bank;
     if (!st.rig.dustOn(st.dust_slot)) {
         st.dust_slot = 0;
         for (0..sidrig.MAX_DUST) |i| {
@@ -18235,7 +17754,7 @@ fn syncDustToState(st: *hud.State, sess: *const Session) void {
 /// (a parked slot would name an instance that does not exist), and
 /// the pool readout off the audio thread.
 fn syncDuskToState(st: *hud.State, sess: *const Session) void {
-    st.dusk_bank = &sess.dusk_bank;
+    st.dusk_bank = &sess.song.dusk_bank;
     if (!st.rig.duskOn(st.dusk_slot)) {
         st.dusk_slot = 0;
         for (0..sidrig.MAX_DUSK) |i| {
@@ -18386,7 +17905,7 @@ fn setItCols(
     audio_ok: *bool,
     want: u8,
 ) void {
-    var new = sess.rig;
+    var new = sess.song.rig;
     const before = new.it_channels;
     var buf: [128]u8 = undefined;
     var moved: usize = 0;
@@ -18404,7 +17923,7 @@ fn setItCols(
         },
         // free-form voices in the way: move them home and try again
         error.ChannelCollision => {
-            const m = sess.module orelse return;
+            const m = sess.song.module orelse return;
             if (audio_ok.*) audio.stop(); // the cells are about to move
             for (new.chips, 0..) |c, ci| {
                 if (c.model == null) continue;
@@ -18467,7 +17986,7 @@ fn setItCols(
 /// How many channels between `from` and `to` (exclusive) hold notes the
 /// transport will still play while the grid no longer draws them (IX.3).
 fn parkedButPlaying(sess: *Session, from: u8, to: u8) usize {
-    const m = sess.module orelse return 0;
+    const m = sess.song.module orelse return 0;
     return m.channelsWithCells(from, to);
 }
 
@@ -18499,11 +18018,11 @@ fn parkedButPlaying(sess: *Session, from: u8, to: u8) usize {
 ///
 /// `lead` is the caller's own subject, so each key keeps its voice.
 fn oneHalfWhy(sess: *const Session, comptime lead: []const u8) []const u8 {
-    if (sess.module == null and sess.sw_module == null)
+    if (sess.song.module == null and sess.song.sw_module == null)
         return lead ++ "nothing is loaded - OPEN a song, or NEW IT / NEW SW TUNE";
-    if (sess.sw_module != null) // [SWM]: a module, no IT song beside it
+    if (sess.song.sw_module != null) // [SWM]: a module, no IT song beside it
         return lead ++ "no IT song here - '+ CO-PLAY' on the PROJECT page adds one";
-    if (sess.rig.activeCount() > 0) // [DUET]: the SD columns ARE the SID half
+    if (sess.song.rig.activeCount() > 0) // [DUET]: the SD columns ARE the SID half
         return lead ++ "a duet is ONE grid - its SID columns sit beside the PCM ones";
     return lead ++ "one song here - '+ CO-PLAY' on the PROJECT page adds a module";
 }
@@ -18528,13 +18047,13 @@ fn altArrow(
                 // per channel, which is what this key changes
                 else => if (!screens.isConsole(st.page())) return false,
             }
-            if (sess.module == null) {
+            if (sess.song.module == null) {
                 st.setStatus("IT CHANNELS: this session has no IT song");
                 return true;
             }
             const d: i32 = if (act == .it_chans_more) 1 else -1;
             setItCols( sess, st, engine, sid_ok, audio_ok, @intCast(
-                std.math.clamp(@as(i32, sess.rig.it_channels) + d, 1, 64),
+                std.math.clamp(@as(i32, sess.song.rig.it_channels) + d, 1, 64),
             ));
             return true;
         },
@@ -18714,15 +18233,15 @@ fn moveRigHome(
     audio_ok: *bool,
 ) void {
     var buf: [128]u8 = undefined;
-    if (!projview.rigIsAway(&sess.rig)) {
+    if (!projview.rigIsAway(&sess.song.rig)) {
         st.setStatus("MOVE SIDS HOME: every chip is already on CH53+");
         return;
     }
-    const m = sess.module orelse {
+    const m = sess.song.module orelse {
         st.setStatus("MOVE SIDS HOME: no song to move cells in");
         return;
     };
-    var new = sess.rig;
+    var new = sess.song.rig;
     var moved: usize = 0;
     var homed: usize = 0;
     if (audio_ok.*) audio.stop(); // the cells are about to move
@@ -18784,7 +18303,7 @@ fn publishRigLive(
     sid_ok: bool,
     new: sidrig.Rig,
 ) void {
-    sess.setRig(new);
+    sess.song.setRig(new);
     publishRigModels(sess, engine, sid_ok, new);
     if (sid_ok) for (new.chips, 0..) |c, i| {
         engine.pan[i].store(c.pan, .monotonic);
@@ -18811,7 +18330,7 @@ fn applyRig(
 ) void {
     var structural = false;
     for (new.chips, 0..) |c, i| {
-        if ((c.model != null) != (sess.rig.chips[i].model != null)) structural = true;
+        if ((c.model != null) != (sess.song.rig.chips[i].model != null)) structural = true;
     }
     // XIII — A DUST SLOT IS STRUCTURAL TOO. Arming one builds a reSID
     // instance and hands the PLAYER a pointer to the slot state, both of
@@ -18824,14 +18343,14 @@ fn applyRig(
     // through the graph build — which is exactly why no headless test saw
     // it. m64 found it in one press.
     for (new.dust, 0..) |d, i| {
-        if (d.on != sess.rig.dust[i].on) structural = true;
+        if (d.on != sess.song.rig.dust[i].on) structural = true;
     }
     // XIV — A DUSK SLOT IS STRUCTURAL TOO, by the same s82 lesson: the
     // frame memory is built and the player handed pointers only inside
     // the device-stopped cycle. Any new rig fact that owns hardware (or
     // heap the audio thread reads) must join this comparison.
     for (new.dusk, 0..) |d, i| {
-        if (d.on != sess.rig.dusk[i].on) structural = true;
+        if (d.on != sess.song.rig.dusk[i].on) structural = true;
     }
     // X.1b — EITHER/OR ON THE RIG ROAD TOO (s58). The law that SID notes
     // live either in IT patterns or in SWM ones was enforced at the OPEN
@@ -18840,7 +18359,7 @@ fn applyRig(
     // reSID chip 0. Adding or parking a chip is the MODULE's business
     // whenever there is one — the panel stopped offering the switch in
     // X.3, and this is the road it used to come in by.
-    if (structural and sess.sw_module != null) {
+    if (structural and sess.song.sw_module != null) {
         st.setStatus("a SID module is loaded and brings its own chips - " ++
             "no SID columns in the IT grid");
         return;
@@ -18852,7 +18371,7 @@ fn applyRig(
     // would leave those roads silent. The knobs that CAN be live got
     // their own road instead: `publishRigLive` (XV).
     if (audio_ok.*) audio.stop();
-    sess.setRig(new);
+    sess.song.setRig(new);
     if (structural) {
         sess.eng.teardown();
         graphBuild(sess);
@@ -18888,7 +18407,7 @@ fn applyPatternLength(
     rows: u16,
 ) void {
     var buf: [64]u8 = undefined;
-    const m = sess.module orelse {
+    const m = sess.song.module orelse {
         st.setStatus("PATTERN LENGTH: no IT song");
         return;
     };
@@ -18934,7 +18453,7 @@ fn applyPatternLength(
 /// bring back.
 fn applySwPatternLength(sess: *Session, st: *hud.State, trk: usize, new_rows: u16) void {
     var buf: [96]u8 = undefined;
-    const sm = sess.sw_module orelse {
+    const sm = sess.song.sw_module orelse {
         st.setStatus("PHRASE LENGTH: no SWM in this session");
         return;
     };
@@ -19055,7 +18574,7 @@ fn saveAction(
     // a bare SWM session saves the .swm ITSELF — the .swm editor's
     // save (the session-11 .zon-wrapper stopgap retired with the
     // writer; a wrapping project still saves via its .zon above)
-    if (sess.module == null and sess.sw_module != null) {
+    if (sess.song.module == null and sess.song.sw_module != null) {
         if (sess.swm_path == null) {
             // a session-born module (NEW SWM, IV.3): the first save
             // picks the file — the bare-.it precedent, ^S is SAVE-AS
@@ -19074,7 +18593,7 @@ fn saveAction(
         }
         return;
     }
-    if (sess.module == null) {
+    if (sess.song.module == null) {
         st.setStatus("SAVE: nothing to save in this session");
         return;
     }
@@ -19104,8 +18623,8 @@ fn saveAction(
 const SwmVerb = enum { export_sd, save_swm, none };
 
 fn swmVerb(sess: *const Session) SwmVerb {
-    if (sess.module != null and sess.sid_chan_count > 0) return .export_sd;
-    if (sess.sw_module != null) return .save_swm;
+    if (sess.song.module != null and sess.song.sid_chan_count > 0) return .export_sd;
+    if (sess.song.sw_module != null) return .save_swm;
     return .none;
 }
 
@@ -19117,7 +18636,7 @@ fn applySwmSaveAs(
     st: *hud.State,
     typed_path: []const u8,
 ) void {
-    const sm = sess.sw_module orelse return;
+    const sm = sess.song.sw_module orelse return;
     var buf: [96]u8 = undefined;
     // the module's OWN extension wins over whatever was typed: a 2SID
     // tune written as `.swm` would be a file whose name lies about its
@@ -19140,7 +18659,7 @@ fn applySwmSaveAs(
     // A project session's .zon still NAMES the old file while the
     // session now follows the new one — leave it dirty and say so,
     // rather than let the two disagree silently.
-    const in_project = sess.module != null or sess.proj_path != null;
+    const in_project = sess.song.module != null or sess.proj_path != null;
     sess.dirty = in_project;
     if (!in_project) sess.undo.markSaved(); // II.4: bare SWM, fully saved
     st.dirty = in_project;
@@ -19167,7 +18686,7 @@ fn writeSessionIt(
     st: *hud.State,
     path: []const u8,
 ) bool {
-    const m = sess.module orelse return false;
+    const m = sess.song.module orelse return false;
     var buf: [128]u8 = undefined;
     const bytes = itw.write(allocator, m) catch {
         st.setStatusImportant("IT SAVE FAILED: out of memory");
@@ -19181,7 +18700,7 @@ fn writeSessionIt(
     sess.dirty = false;
     sess.undo.markSaved(); // II.4: this document is the reference now
     st.dirty = false;
-    if (!sess.room.virgin() or sess.sid_mute != 0)
+    if (!sess.song.room.virgin() or sess.song.sid_mute != 0)
         st.setStatusImportant(std.fmt.bufPrint(&buf, "SAVED {s} - MIXER and FX settings are .zon-only, NOT written (a SID chip on the PROJECT page makes a project)", .{
             std.fs.path.basename(path),
         }) catch "SAVED (mixer settings not written)")
@@ -19216,7 +18735,7 @@ fn applyItSaveAs(
 /// module (or a `.swi`) that merely happened to be referenced —
 /// somebody else's file, edited by saving yours. See `adoptSessionSwm`.
 fn writeSessionSwm(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) bool {
-    const sm = sess.sw_module orelse return false;
+    const sm = sess.song.sw_module orelse return false;
     const path = sess.swm_path orelse {
         st.setStatus("SAVE: the SWM has no file path");
         return false;
@@ -19256,7 +18775,7 @@ fn adoptSessionSwm(
     buf: *[96]u8,
     from: *[]const u8,
 ) bool {
-    const sm = sess.sw_module orelse return true;
+    const sm = sess.song.sw_module orelse return true;
     var pbuf: [std.fs.max_path_bytes]u8 = undefined;
     const stem = if (std.ascii.endsWithIgnoreCase(zon_path, ".zon"))
         zon_path[0 .. zon_path.len - 4]
@@ -19303,28 +18822,26 @@ fn newProject(
     audio_ok: *bool,
     model: sid_eng.Model,
 ) void {
+    // a fresh DOCUMENT (XXI.b): the full S## address space (the slots
+    // are a SESSION fact), a virgin room, the default banks, the
+    // template rig at the boot-resolved chip (CLI override respected,
+    // else the template's 8580) — made before the old one goes
+    const ns = song_mod.Song.create(allocator) catch {
+        st.setStatus("NEW SONG: out of memory");
+        return;
+    };
+    ns.module = itf.Module.createEmpty(allocator, "untitled") catch null;
+    ns.setRig(templateRig(model));
+    ns.sid_model = model;
     transportStop(rig, sess.eng.player, sess.eng.sw_player, sess.eng.dust, sess.eng.dusk);
     if (audio_ok.*) audio.stop();
     sess.eng.teardown();
     clearGlances(sess); // a new song's channels, a clean slate
-    sess.deinitContent(allocator);
-    sess.module = itf.Module.createEmpty(allocator, "untitled") catch null;
-    freshSwiPool(allocator, sess); // the S## slots are a SESSION fact
-    sess.setRig(templateRig(sess.sid_model));
+    sess.replaceSong(allocator, ns);
     sess.template_rig = true;
     sess.dirty = false;
     sess.swm_dirty = false;
-    sess.subtune = 0;
-    sess.chan_hop = project.DEFAULT_CHAN_HOP; // IX.6: four, like the P-HOP
-    sess.pat_hop = 4;
-    sess.room = .{}; // a fresh duet gets a virgin room (M17)
-    sess.sid_mute = 0;
-    sess.export_cfg = .{};
-    _ = sess.room_gen.fetchAdd(1, .release);
-    sess.author_len = 0;
-    // a fresh duet returns to the boot-resolved chip (CLI override
-    // respected, else the template's 8580) — inside the stopped window
-    sess.sid_model = model;
+    // ... inside the stopped window
     engine.setModelAll(model);
     graphBuild(sess);
     if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
@@ -19346,7 +18863,7 @@ fn newProject(
 const EMPTY_ORDERS_MSG = "ORDERLIST EMPTY: F6 plays this pattern - N on SONG places it";
 
 fn itPlacesNothing(sess: *const Session) bool {
-    const m = sess.module orelse return false;
+    const m = sess.song.module orelse return false;
     for (m.orders) |o| if (o <= ordedit.MAX_PATTERN) return false;
     return true;
 }
@@ -19369,29 +18886,25 @@ fn newItSession(
     audio_ok: *bool,
     model: sid_eng.Model,
 ) void {
+    // a fresh DOCUMENT with no chip armed — and the full S## address
+    // space anyway: the rack HIDES the section while no chip is armed,
+    // and arming one on the cockpit turns this into a duet, which must
+    // find its slots waiting
+    const ns = song_mod.Song.create(allocator) catch {
+        st.setStatus("NEW IT SONG: out of memory");
+        return;
+    };
+    ns.module = itf.Module.createEmpty(allocator, "untitled") catch null;
+    ns.clearRig();
+    ns.sid_model = model;
     transportStop(rig, sess.eng.player, sess.eng.sw_player, sess.eng.dust, sess.eng.dusk);
     if (audio_ok.*) audio.stop();
     sess.eng.teardown();
     clearGlances(sess); // a new song's channels, a clean slate
-    sess.deinitContent(allocator);
-    sess.module = itf.Module.createEmpty(allocator, "untitled") catch null;
-    // ... in a pure-IT session too: the rack HIDES the S## section
-    // while no chip is armed, and arming one on the cockpit turns this
-    // into a duet — which must find its slots waiting
-    freshSwiPool(allocator, sess);
-    sess.clearRig();
+    sess.replaceSong(allocator, ns);
     sess.template_rig = false;
     sess.dirty = false;
     sess.swm_dirty = false;
-    sess.subtune = 0;
-    sess.chan_hop = project.DEFAULT_CHAN_HOP;
-    sess.pat_hop = 4;
-    sess.room = .{};
-    sess.sid_mute = 0;
-    sess.export_cfg = .{};
-    _ = sess.room_gen.fetchAdd(1, .release);
-    sess.author_len = 0;
-    sess.sid_model = model;
     engine.setModelAll(model);
     graphBuild(sess);
     if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
@@ -19431,27 +18944,26 @@ fn newSwmSession(
         st.setStatus("NEW SWM: out of memory");
         return;
     };
+    // a fresh DOCUMENT around the module — exactly as `duet song.swm`
+    // boots: the full S## space, no chip of its own, the module's chips
+    // adopted (X.2: a fresh 1SID tune owns one chip)
+    const ns = song_mod.Song.create(allocator) catch {
+        sm.deinit();
+        st.setStatus("NEW SWM: out of memory");
+        return;
+    };
+    ns.sw_module = sm;
+    ns.clearRig();
+    ns.sid_model = model;
+    ns.adoptSwmChips();
     transportStop(rig, sess.eng.player, sess.eng.sw_player, sess.eng.dust, sess.eng.dusk);
     if (audio_ok.*) audio.stop();
     sess.eng.teardown();
     clearGlances(sess); // a new song's channels, a clean slate
-    sess.deinitContent(allocator);
-    sess.sw_module = sm;
-    freshSwiPool(allocator, sess); // ... and exactly as `duet song.swm` boots
-    sess.clearRig();
-    adoptSwmChips(sess); // X.2: a fresh 1SID tune owns one chip
+    sess.replaceSong(allocator, ns);
     sess.template_rig = false;
     sess.dirty = false;
     sess.swm_dirty = false;
-    sess.subtune = 0;
-    sess.chan_hop = project.DEFAULT_CHAN_HOP;
-    sess.pat_hop = 4;
-    sess.room = .{};
-    sess.sid_mute = 0;
-    sess.export_cfg = .{};
-    _ = sess.room_gen.fetchAdd(1, .release);
-    sess.author_len = 0;
-    sess.sid_model = model;
     engine.setModelAll(model);
     graphBuild(sess);
     if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
@@ -19490,7 +19002,7 @@ fn openSaveReport(
     st: *hud.State,
     name: []const u8,
 ) void {
-    st.save_report = savereport.build(allocator, sess.module, sess.sw_module);
+    st.save_report = savereport.build(allocator, sess.song.module, sess.song.sw_module);
     st.save_scroll = 0;
     st.save_cleared = 0;
     st.save_bytes = 0;
@@ -19558,7 +19070,7 @@ fn clearAllUnplaced(
 
     sess.undo.closeRun();
     sess.undo.beginGroup();
-    if (sess.module) |m| {
+    if (sess.song.module) |m| {
         for (m.patterns, 0..) |*pat, i| {
             if (!savereport.itUnplaced(m, i)) continue;
             const before = pat.*; // {rows, cells}, the arena keeps them
@@ -19573,7 +19085,7 @@ fn clearAllUnplaced(
             cleared += 1;
         }
     }
-    if (sess.sw_module) |sm| {
+    if (sess.song.sw_module) |sm| {
         var zero: [swmod.ROWS_CAP]swmod.Row = @splat(.{});
         const dpl: usize = @max(@as(usize, sm.header.default_pattern_len), 1);
         var bbuf: [swmod.ROWS_CAP * 4]u8 = undefined;
@@ -19607,7 +19119,7 @@ fn clearAllUnplaced(
     st.dirty = true;
     // the popup keeps standing, wearing its receipt: the report it was
     // showing is now the thing that was done
-    st.save_report = savereport.build(allocator, sess.module, sess.sw_module);
+    st.save_report = savereport.build(allocator, sess.song.module, sess.song.sw_module);
     st.save_cleared = cleared;
     st.save_bytes = bytes;
     st.save_scroll = 0;
@@ -19623,8 +19135,8 @@ fn clearAllUnplaced(
 /// be a key that does nothing.
 fn setChanHop(sess: *Session, st: *hud.State, n: u8) void {
     const hop = project.clampHop(n);
-    if (hop != sess.chan_hop) {
-        sess.chan_hop = hop;
+    if (hop != sess.song.chan_hop) {
+        sess.song.chan_hop = hop;
         sess.dirty = true;
         st.dirty = true;
     }
@@ -19641,8 +19153,8 @@ fn setChanHop(sess: *Session, st: *hud.State, n: u8) void {
 /// about that song's shape, not a glance).
 fn setPatHop(sess: *Session, st: *hud.State, n: u8) void {
     const hop = project.clampHop(n);
-    if (hop != sess.pat_hop) {
-        sess.pat_hop = hop;
+    if (hop != sess.song.pat_hop) {
+        sess.song.pat_hop = hop;
         sess.dirty = true;
         st.dirty = true;
     }
@@ -19690,12 +19202,12 @@ fn cycleChipModel(
     dir: i8,
 ) void {
     var sbuf: [96]u8 = undefined;
-    var new = sess.rig;
+    var new = sess.song.rig;
     // X.3 — A FILE-OWNED CHIP CANNOT BE PARKED: the module needs exactly
     // its own count, so the switch is a MODEL flip and never an on/off.
     // (The rows past the count are hidden, so this is the belt.) A
     // two-stop ring reads the same walked either way, so `dir` is moot.
-    if (sess.sw_module) |sm| {
+    if (sess.song.sw_module) |sm| {
         if (ci >= sm.chips()) {
             st.setStatus(std.fmt.bufPrint(&sbuf, "this tune has {d} SID{s} - " ++
                 "the module names the count", .{
@@ -19718,7 +19230,7 @@ fn cycleChipModel(
     // the duet's own ring: off > 8580 > 6581 > off, and backwards too
     // (XV moved the six transitions into rig.zig, where a test can see
     // them — DUST's switch walks the same three stops now)
-    const was = sess.rig.chips[ci].model;
+    const was = sess.song.rig.chips[ci].model;
     const next = sidrig.ringStep(was, dir);
     new.setModel(ci, next) catch {
         st.setStatus(std.fmt.bufPrint(&sbuf, "SID {d}: needs " ++
@@ -19795,17 +19307,17 @@ fn cycleDustSlot(
 ) void {
     var sbuf: [128]u8 = undefined;
     if (slot >= sidrig.MAX_DUST) return;
-    const on = sess.rig.dust[slot].on;
+    const on = sess.song.rig.dust[slot].on;
     // the ring, in the cockpit's own vocabulary: a parked slot is the
     // `null` stop, an armed one is its model (cycleChipModel's block,
     // verbatim — one law, two blocks of the page)
-    const was: ?sidrig.Model = if (on) sess.rig.dust[slot].model else null;
+    const was: ?sidrig.Model = if (on) sess.song.rig.dust[slot].model else null;
     const next = sidrig.ringStep(was, dir);
     // A MODEL FLIP IS NOT AN ARM. Both stops are already on, so no
     // shape refusal applies, no channel moves and nothing is rebuilt —
     // it is the one road in this function that keeps playing.
     if (was != null and next != null) {
-        var flip = sess.rig;
+        var flip = sess.song.rig;
         flip.dust[slot].model = next.?;
         publishRigLive(sess, st, engine, sid_ok, flip);
         st.setStatus(std.fmt.bufPrint(&sbuf, "DUST{d}: MOS {s} - the SLOT's chip, " ++
@@ -19816,12 +19328,12 @@ fn cycleDustSlot(
     }
     if (!on) {
         // the two shape refusals, in the order a session can hit them
-        if (sess.sw_module != null) {
+        if (sess.song.sw_module != null) {
             st.setStatus("DUST is the duet's own synth - a SID-Wizard module " ++
                 "brings its own chips and has nowhere to keep a patch");
             return;
         }
-        if (sess.module == null) {
+        if (sess.song.module == null) {
             st.setStatus("DUST needs a song to put its notes in - NEW makes a duet");
             return;
         }
@@ -19831,7 +19343,7 @@ fn cycleDustSlot(
             return;
         }
     }
-    var new = sess.rig;
+    var new = sess.song.rig;
     // arming picks the chip the ring landed on; parking keeps the byte
     if (next) |m| new.dust[slot].model = m;
     new.setDust(slot, next != null) catch |e| {
@@ -19864,10 +19376,10 @@ fn cycleDustSlot(
         st.setStatus(std.fmt.bufPrint(&sbuf, "DUST{d} ON (MOS {s}) - a whole SID " ++
             "for one voice, on CH{d}" ++ widgets.DOT ++ "patch D{X:0>2}" ++ widgets.DOT ++ "IT cap {d}", .{
             slot + 1,
-            sess.rig.dust[slot].model.name(),
+            sess.song.rig.dust[slot].model.name(),
             sidrig.DUST_BASE + slot + 1,
-            @as(usize, sess.rig.dust[slot].patch) + 1,
-            sess.rig.itCap(),
+            @as(usize, sess.song.rig.dust[slot].patch) + 1,
+            sess.song.rig.itCap(),
         }) catch "DUST on");
     } else {
         st.setStatus(std.fmt.bufPrint(&sbuf, "DUST{d} OFF - its column is parked, " ++
@@ -19888,14 +19400,14 @@ fn cycleDuskSlot(
 ) void {
     var sbuf: [128]u8 = undefined;
     if (slot >= sidrig.MAX_DUSK) return;
-    const on = sess.rig.dusk[slot].on;
+    const on = sess.song.rig.dusk[slot].on;
     if (!on) {
-        if (sess.sw_module != null) {
+        if (sess.song.sw_module != null) {
             st.setStatus("DUSK is the duet's own synth - a SID-Wizard module " ++
                 "brings its own chips and has nowhere to keep a patch");
             return;
         }
-        if (sess.module == null) {
+        if (sess.song.module == null) {
             st.setStatus("DUSK needs a song to put its notes in - NEW makes a duet");
             return;
         }
@@ -19905,7 +19417,7 @@ fn cycleDuskSlot(
             return;
         }
     }
-    var new = sess.rig;
+    var new = sess.song.rig;
     new.setDusk(slot, !on) catch |e| {
         st.setStatus(switch (e) {
             error.ItChannelsOverCap => std.fmt.bufPrint(&sbuf, "DUSK{d}: needs " ++
@@ -19931,8 +19443,8 @@ fn cycleDuskSlot(
             "voice, on CH{d}" ++ widgets.DOT ++ "patch K{X:0>2}" ++ widgets.DOT ++ "IT cap {d}", .{
             slot + 1,
             sidrig.DUSK_BASE + slot + 1,
-            @as(usize, sess.rig.dusk[slot].patch) + 1,
-            sess.rig.itCap(),
+            @as(usize, sess.song.rig.dusk[slot].patch) + 1,
+            sess.song.rig.itCap(),
         }) catch "DUSK on");
     } else {
         st.setStatus(std.fmt.bufPrint(&sbuf, "DUSK{d} OFF - its column is parked, " ++
@@ -19982,8 +19494,8 @@ fn hushedResample(
     if (!ok) {
         // put BOTH racks back rather than leave a switch saying one
         // thing and eight chips doing another
-        if (sid_ok) _ = engine.setSamplingAll(@enumFromInt(@intFromEnum(sess.rig.quality)));
-        if (sess.eng.dust) |d| _ = d.setSamplingAll(@enumFromInt(@intFromEnum(sess.rig.quality)));
+        if (sid_ok) _ = engine.setSamplingAll(@enumFromInt(@intFromEnum(sess.song.rig.quality)));
+        if (sess.eng.dust) |d| _ = d.setSamplingAll(@enumFromInt(@intFromEnum(sess.song.rig.quality)));
     }
     return ok;
 }
@@ -20008,17 +19520,17 @@ fn stepQuality(
     // XV — no `audio_ok` here any more: this road does not touch the
     // device at all, which is the whole point of the block.
     var sbuf: [112]u8 = undefined;
-    const want = sess.rig.quality.step(dir);
+    const want = sess.song.rig.quality.step(dir);
     if (!hushedResample(sess, engine, sid_ok, want)) {
         st.setStatus(std.fmt.bufPrint(&sbuf, "SID QUALITY: reSID refused " ++
             "{s} at {d} Hz - staying on {s}", .{
-            want.name(), SAMPLE_RATE, sess.rig.quality.name(),
+            want.name(), SAMPLE_RATE, sess.song.rig.quality.name(),
         }) catch "SID QUALITY: reSID refused that method");
         return;
     }
-    var new = sess.rig;
+    var new = sess.song.rig;
     new.quality = want;
-    sess.setRig(new);
+    sess.song.setRig(new);
     sess.dirty = true;
     st.dirty = true;
     syncRigToState(st, sess);
@@ -20036,7 +19548,7 @@ fn stepQuality(
 /// disagreed for a frame (a chip parked under the cursor).
 fn liveChipIndex(sess: *const Session, nth: usize) ?usize {
     var seen: usize = 0;
-    for (sess.rig.chips, 0..) |chip, i| {
+    for (sess.song.rig.chips, 0..) |chip, i| {
         if (chip.model == null) continue;
         if (seen == nth) return i;
         seen += 1;
@@ -20060,11 +19572,11 @@ fn stepChipPan(
 ) void {
     // a parked chip draws no PAN switch at all (hiddenMask), so this is
     // the belt — reachable only from the [SWM] form, where nothing parks
-    if (sess.rig.chips[ci].model == null) {
+    if (sess.song.rig.chips[ci].model == null) {
         st.setStatus("that chip is off - switch its MODEL on first");
         return;
     }
-    const cur = sess.rig.chips[ci].pan;
+    const cur = sess.song.rig.chips[ci].pan;
     const want: i32 = if (coarse)
         (if (dir >= 0) projview.nextPan(cur) else projview.prevPan(cur))
     else
@@ -20086,11 +19598,11 @@ fn applyChipPan(
     ci: usize,
     want: i32,
 ) void {
-    if (sess.rig.chips[ci].model == null) {
+    if (sess.song.rig.chips[ci].model == null) {
         st.setStatus("that chip is off - switch its MODEL on first");
         return;
     }
-    var new = sess.rig;
+    var new = sess.song.rig;
     new.setPan(ci, @intCast(std.math.clamp(want, -100, 100))) catch return;
     // XV — a pan has been "a single byte, read once per span, no device
     // stop for a knob" since M17 (engine.zig says so on the field
@@ -20104,7 +19616,7 @@ fn applyChipPan(
     st.setStatus(std.fmt.bufPrint(&sbuf, "SID {d} pan {s}{s}", .{
         ci + 1,
         std.mem.trim(u8, projview.panLabel(new.chips[ci].pan, &pbuf), " "),
-        @as([]const u8, if (sess.sw_module != null)
+        @as([]const u8, if (sess.song.sw_module != null)
             " - a SID-Wizard file has no stereo field, so DUET keeps this one"
         else
             ""),
@@ -20134,7 +19646,7 @@ fn setSwHeaderNum(
     which: SwHeaderNum,
     raw: i32,
 ) void {
-    const sm = sess.sw_module orelse return;
+    const sm = sess.song.sw_module orelse return;
     var buf: [110]u8 = undefined;
     switch (which) {
         .fspeed => {
@@ -20170,7 +19682,7 @@ fn setSwHeaderNum(
 /// A typed [SWM] text field landed: mark the module dirty and say which
 /// half of SID-Wizard's one 40-character field just moved.
 fn swmDirtyReceipt(sess: *Session, st: *hud.State, field: []const u8) void {
-    const sm = sess.sw_module orelse return;
+    const sm = sess.song.sw_module orelse return;
     sess.swm_dirty = true;
     st.dirty = true;
     var buf: [110]u8 = undefined;
@@ -20185,7 +19697,7 @@ fn swmDirtyReceipt(sess: *Session, st: *hud.State, field: []const u8) void {
 /// edit also lands there through `gv_want`, at the next render head —
 /// the song-screen pan's lesson: a knob that waits for F5 is a lie.
 fn setSongGv(sess: *Session, st: *hud.State, v: u8) void {
-    const m = sess.module orelse return;
+    const m = sess.song.module orelse return;
     m.global_vol = v;
     if (sess.eng.player) |p| p.gv_want.store(v, .release);
     sess.dirty = true;
@@ -20197,7 +19709,7 @@ fn setSongGv(sess: *Session, st: *hud.State, v: u8) void {
 /// construction — and it is the byte the `.it` carries, so openmpt
 /// plays the PCM side at exactly this level too.
 fn setSongMv(sess: *Session, st: *hud.State, v: u8) void {
-    const m = sess.module orelse return;
+    const m = sess.song.module orelse return;
     m.mix_vol = v;
     sess.dirty = true;
     st.dirty = true;
@@ -20265,7 +19777,7 @@ fn projNav(
             },
             .save => saveAction(allocator, sess, st, dlg, cfg),
             .save_as => {
-                if (sess.module == null and sess.sw_module != null) {
+                if (sess.song.module == null and sess.song.sw_module != null) {
                     // the .swm editor's SAVE AS — a new .swm file
                     const def = if (sess.swm_path) |sp| std.fs.path.stem(sp) else "untitled";
                     dlg.openForSave(.swm, sessFileMode(sess), cfg, def, sessSwmExt(sess));
@@ -20293,7 +19805,7 @@ fn projNav(
             // instruments in the file). What it does need is receipts,
             // and one INTENT gate: landing on INSTRUMENTS with nothing
             // to name offers the 1:1 seed on a second ENTER.
-            .ins_mode => if (sess.module) |m| {
+            .ins_mode => if (sess.song.module) |m| {
                 var sbuf: [120]u8 = undefined;
                 if (was_seed and m.flags.instruments and m.instrumentCount() == 0 and
                     m.sampleCount() > 0)
@@ -20376,12 +19888,12 @@ fn projNav(
                 // DUET: the SD columns become a module (the gate that
                 // can still fail, with its reason)
                 .export_sd => {
-                    const chips = exportChipCount(sess.rig);
-                    if (sess.swi_pool.count() > swexport.instCap(chips)) {
+                    const chips = exportChipCount(sess.song.rig);
+                    if (sess.song.swi_pool.count() > swexport.instCap(chips)) {
                         var eb: [112]u8 = undefined;
                         st.setStatus(std.fmt.bufPrint(&eb, "EXPORT: pool is {d} " ++
                             "instruments - a {d}SID SID-Wizard caps at {d}", .{
-                            sess.swi_pool.count(), chips, swexport.instCap(chips),
+                            sess.song.swi_pool.count(), chips, swexport.instCap(chips),
                         }) catch "EXPORT: pool over SID-Wizard's cap");
                     } else {
                         const def = if (sess.proj_path) |pp|
@@ -20411,18 +19923,18 @@ fn projNav(
             // session lacks, and `add_coplay` tells `applyOpen` to KEEP
             // what is already loaded.
             .coplay => {
-                if (sess.module != null and sess.sw_module != null) {
+                if (sess.song.module != null and sess.song.sw_module != null) {
                     dropCoplayGuest(allocator, sess, st, rig, sid_ok, audio_ok);
-                } else if (sess.sw_module != null) {
+                } else if (sess.song.sw_module != null) {
                     sess.add_coplay = true;
                     dlg.openFor(.module, sessFileMode(sess), sessArms(sess), cfg);
                     st.setStatus("CO-PLAY: pick the IT song - it will set the tempo for both");
-                } else if (sess.rig.activeCount() > 0) {
+                } else if (sess.song.rig.activeCount() > 0) {
                     // either/or, said where the gesture is, not after
                     // the dialog has been navigated
                     st.setStatus("CO-PLAY: switch this project's own SID chips off first - " ++
                         "the SIDS table on the PROJECT page does it");
-                } else if (sess.module == null) {
+                } else if (sess.song.module == null) {
                     st.setStatus("CO-PLAY needs a song first - NEW IT, or OPEN one");
                 } else {
                     sess.add_coplay = true;
@@ -20434,27 +19946,27 @@ fn projNav(
             else => {},
         },
         .edit_begin => |id| switch (@as(projview.Wid, @enumFromInt(id))) {
-            .name => st.proj_form.startEdit(sess.module.?.name),
+            .name => st.proj_form.startEdit(sess.song.module.?.name),
             .author => st.proj_form.startEdit(st.author),
             // the [SWM] session's own pair — the 40-char info field's
-            // two halves (s79); they only exist where `sess.module` is
+            // two halves (s79); they only exist where `sess.song.module` is
             // null, which is why they are not the two above
-            .sw_name => if (sess.sw_module) |sm|
+            .sw_name => if (sess.song.sw_module) |sm|
                 st.proj_form.startEdit(swmod.infoTitle(&sm.header)),
-            .sw_author => if (sess.sw_module) |sm|
+            .sw_author => if (sess.song.sw_module) |sm|
                 st.proj_form.startEdit(swmod.infoAuthor(&sm.header)),
             else => {},
         },
         .text_commit => |id| switch (@as(projview.Wid, @enumFromInt(id))) {
             .name => {
-                const m = sess.module.?;
+                const m = sess.song.module.?;
                 m.name = m.arena.allocator().dupe(u8, st.proj_form.editText()) catch m.name;
                 sess.dirty = true;
                 st.dirty = true;
             },
             .author => {
-                sess.setAuthor(st.proj_form.editText());
-                st.author = sess.author_buf[0..sess.author_len];
+                sess.song.setAuthor(st.proj_form.editText());
+                st.author = sess.song.author_buf[0..sess.song.author_len];
                 sess.dirty = true;
                 st.dirty = true;
             },
@@ -20463,7 +19975,7 @@ fn projNav(
             // here, which is what keeps every file nobody edited
             // byte-identical (a field that is merely SPLIT for display
             // cannot change its own padding).
-            .sw_name => if (sess.sw_module) |sm| {
+            .sw_name => if (sess.song.sw_module) |sm| {
                 var ab: [40]u8 = undefined;
                 const a = swmod.infoAuthor(&sm.header);
                 const n = @min(a.len, ab.len);
@@ -20471,7 +19983,7 @@ fn projNav(
                 swmod.setInfo(&sm.header, ab[0..n], st.proj_form.editText());
                 swmDirtyReceipt(sess, st, "NAME");
             },
-            .sw_author => if (sess.sw_module) |sm| {
+            .sw_author => if (sess.song.sw_module) |sm| {
                 var tb: [40]u8 = undefined;
                 const t = swmod.infoTitle(&sm.header);
                 const n = @min(t.len, tb.len);
@@ -20484,12 +19996,12 @@ fn projNav(
         .num_commit => |nc| switch (@as(projview.Wid, @enumFromInt(nc.id))) {
             // u8 stores; the player re-reads them on the next play-start
             .speed => {
-                sess.module.?.speed = @intCast(std.math.clamp(nc.val, 1, 255));
+                sess.song.module.?.speed = @intCast(std.math.clamp(nc.val, 1, 255));
                 sess.dirty = true;
                 st.dirty = true;
             },
             .tempo => {
-                sess.module.?.tempo = @intCast(std.math.clamp(nc.val, 31, 255));
+                sess.song.module.?.tempo = @intCast(std.math.clamp(nc.val, 31, 255));
                 sess.dirty = true;
                 st.dirty = true;
             },
@@ -20505,40 +20017,40 @@ fn projNav(
         },
         .num_adjust => |na| switch (@as(projview.Wid, @enumFromInt(na.id))) {
             .speed => {
-                const m = sess.module.?;
+                const m = sess.song.module.?;
                 m.speed = @intCast(std.math.clamp(@as(i32, m.speed) + na.delta, 1, 255));
                 sess.dirty = true;
                 st.dirty = true;
             },
             .tempo => {
-                const m = sess.module.?;
+                const m = sess.song.module.?;
                 m.tempo = @intCast(std.math.clamp(@as(i32, m.tempo) + na.delta, 31, 255));
                 sess.dirty = true;
                 st.dirty = true;
             },
-            .gv => setSongGv(sess, st, @intCast(std.math.clamp(@as(i32, sess.module.?.global_vol) + na.delta, 0, 128))),
-            .mv => setSongMv(sess, st, @intCast(std.math.clamp(@as(i32, sess.module.?.mix_vol) + na.delta, 0, 128))),
+            .gv => setSongGv(sess, st, @intCast(std.math.clamp(@as(i32, sess.song.module.?.global_vol) + na.delta, 0, 128))),
+            .mv => setSongMv(sess, st, @intCast(std.math.clamp(@as(i32, sess.song.module.?.mix_vol) + na.delta, 0, 128))),
             .it_chans => setItCols(
                 sess,
                 st,
                 engine,
                 sid_ok,
                 audio_ok,
-                @intCast(std.math.clamp(@as(i32, sess.rig.it_channels) + na.delta, 1, 64)),
+                @intCast(std.math.clamp(@as(i32, sess.song.rig.it_channels) + na.delta, 1, 64)),
             ),
             .chan_hop => setChanHop(sess, st, @intCast(std.math.clamp(
-                @as(i32, sess.chan_hop) + na.delta,
+                @as(i32, sess.song.chan_hop) + na.delta,
                 1,
                 project.MAX_HOP,
             ))),
             .pat_hop => setPatHop(sess, st, @intCast(std.math.clamp(
-                @as(i32, sess.pat_hop) + na.delta,
+                @as(i32, sess.song.pat_hop) + na.delta,
                 1,
                 project.MAX_HOP,
             ))),
             // the SHIFT+arrow half of the module's three header numbers
             // (the LSDJ rule — every value on this page answers them)
-            .sw_speed, .sw_hilite, .sw_ptnlen => |_| if (sess.sw_module) |sm| {
+            .sw_speed, .sw_hilite, .sw_ptnlen => |_| if (sess.song.sw_module) |sm| {
                 const which: SwHeaderNum = switch (@as(projview.Wid, @enumFromInt(na.id))) {
                     .sw_speed => .fspeed,
                     .sw_hilite => .highlight,
@@ -20675,11 +20187,11 @@ fn runSession(
     // the players, the racks, the room's stages — built once here and
     // rebuilt around the persistent chip on every content swap (the
     // device-stopped cycle: applyOpen and the other twenty-one roads).
-    sess.sid_model = model; // boot-resolved (CLI > .zon > 8580)
+    sess.song.sid_model = model; // boot-resolved (CLI > .zon > 8580)
     // THE SAMPLING KNOB rides the rig (s64): it arrives carrying the
     // project's choice, or the default, or what --sid-quality said, and
     // every chip this session ever builds is built with it.
-    sess.eng = try graph.Engine.create(allocator, bindOf(sess), glancesOf(sess), .{
+    sess.eng = try graph.Engine.create(allocator, sess.song, glancesOf(sess), .{
         .sample_rate = SAMPLE_RATE,
         .loop = .forever,
         .jam = true,
@@ -20728,7 +20240,7 @@ fn runSession(
     // syncStateContent picked the content default (co-play -> unity);
     // the CLI's resolved choice (--view, or that same default) wins
     // at boot — but never a grid the content can't show
-    st.grid = if (sess.sw_module == null) .it else grid;
+    st.grid = if (sess.song.sw_module == null) .it else grid;
     syncPattern(&st);
 
     // visualizer scratch state (peaks, FFT, smoothing) — heap, it's chunky
@@ -20764,7 +20276,7 @@ fn runSession(
     // M39's twin (--page bounce): the synthesized face — ptydrive
     // drives the REAL popup with real keys (alt+b, ^b) instead
     if (start_bounce) {
-        bounceTwinOpen(&st, sess.module);
+        bounceTwinOpen(&st, sess.song.module);
         bounceTwinPhase(&st, bounce_state);
     }
     // VIII.5: the report a save of THIS file would have put up — the
@@ -21038,7 +20550,7 @@ fn runSession(
                                     undoStep(allocator, sess, &st, rig, sid_ok, &audio_ok, if (act == .undo) .undo else .redo);
                                     player_inst = sess.eng.player;
                                     sw_player = sess.eng.sw_player;
-                                    st.save_report = savereport.build(allocator, sess.module, sess.sw_module);
+                                    st.save_report = savereport.build(allocator, sess.song.module, sess.song.sw_module);
                                     st.save_cleared = 0;
                                     st.save_scroll = 0;
                                     continue;
@@ -21568,7 +21080,7 @@ fn runSession(
                             },
                             .Char => if (k.sequence.len == 1) switch (k.sequence[0]) {
                                 ' ' => if (st.seedSel()) |si| {
-                                    const m = sess.module.?;
+                                    const m = sess.song.module.?;
                                     var lb: [16]u8 = undefined;
                                     const nm = m.samples[si].name;
                                     auditionPcmPreview(
@@ -21598,7 +21110,7 @@ fn runSession(
                         // grid's 200 — and its "current" is that phrase
                         const sw_len_max: i32 = if (st.len_sw != null) @intCast(swmod.ROWS_CAP) else 200;
                         const cur_rows: i32 = if (st.len_sw) |trk| blk: {
-                            const sm = sess.sw_module orelse break :blk @intCast(st.n_rows);
+                            const sm = sess.song.sw_module orelse break :blk @intCast(st.n_rows);
                             const pidx = st.swm_ptns[@min(trk, swmod.MAX_TRACKS - 1)];
                             if (pidx >= sm.patterns.len) break :blk @intCast(st.n_rows);
                             break :blk @intCast(sm.patterns[pidx].len());
@@ -22250,14 +21762,14 @@ fn runSession(
                                     // pattern, so 'l' sizes ITS phrase
                                     // (II.2 — the SW face)
                                     if (swTrackOfCursor(&st)) |trk| {
-                                        if (sess.sw_module != null and trk < swmod.MAX_TRACKS) {
+                                        if (sess.song.sw_module != null and trk < swmod.MAX_TRACKS) {
                                             st.len_popup = true;
                                             st.len_sw = @intCast(trk);
                                             st.len_entry_n = 0;
                                             break :blk;
                                         }
                                     }
-                                    if (sess.module != null and st.grid == .it) {
+                                    if (sess.song.module != null and st.grid == .it) {
                                         st.len_popup = true;
                                         st.len_sw = null;
                                         st.len_entry_n = 0;
@@ -22365,7 +21877,7 @@ fn runSession(
                             .chan_mute_8,
                             => {
                                 const n: usize = @intFromEnum(act) - @intFromEnum(keymap.Action.chan_mute_1);
-                                if (sess.module == null) {
+                                if (sess.song.module == null) {
                                     // the bare SWM session (s118): its
                                     // columns ARE the SW tracks, so the
                                     // numbered key names track N
@@ -22382,12 +21894,12 @@ fn runSession(
                                             syncGlanceMirrors(sess, &st);
                                         }
                                     } else st.setStatus("MUTE: this session has no song");
-                                } else if (n >= sess.rig.it_channels) {
+                                } else if (n >= sess.song.rig.it_channels) {
                                     var msg: [72]u8 = undefined;
                                     st.setStatus(std.fmt.bufPrint(
                                         &msg,
                                         "MUTE CH{d:0>2}: this song is {d} channels wide",
-                                        .{ n + 1, sess.rig.it_channels },
+                                        .{ n + 1, sess.song.rig.it_channels },
                                     ) catch "");
                                 } else toggleChanMute(sess, &st, player_inst, n);
                             },
@@ -22438,7 +21950,7 @@ fn runSession(
                                     // [CO]/[SWM] there is nothing to pin AND
                                     // no chip may be armed, so "add one on
                                     // the project page" was a closed road
-                                    st.setStatus(if (sess.sw_module != null)
+                                    st.setStatus(if (sess.song.sw_module != null)
                                         "SPLIT: nothing to pin - a SID module owns its chips, not the IT grid"
                                     else
                                         "SPLIT: no SID chip to pin - the PROJECT page's SIDS table arms one");
@@ -22915,7 +22427,7 @@ fn runSession(
                 }
             }
             if (sw_running and !st.swm_split and sub_pub != st.swm_sub_pub) {
-                if (sess.sw_module) |sm| if (sub_pub < sm.subtuneCount()) {
+                if (sess.song.sw_module) |sm| if (sub_pub < sm.subtuneCount()) {
                     st.sub_view = sub_pub;
                     st.seq_pos = @min(st.seq_pos, swmsongview.rowCount(sm, sub_pub) -| 1);
                 };
@@ -22923,11 +22435,11 @@ fn runSession(
             st.swm_sub_pub = sub_pub;
             // ... AND THE JUMP IS ONLY BORROWED (s78, m64: *"only on
             // PLAYBACK you display the subtune jump, and on playback
-            // stopped you go back"*). `sess.subtune` is what the SELECTOR
+            // stopped you go back"*). `sess.song.subtune` is what the SELECTOR
             // picked and the two are equal by construction — only the
             // follow above can part them — so this is the whole rule.
-            if (!sw_running and st.sub_view != sess.subtune)
-                swmSelectSubtune(sess, &st, sess.subtune);
+            if (!sw_running and st.sub_view != sess.song.subtune)
+                swmSelectSubtune(sess, &st, sess.song.subtune);
             // the chip names what plays, or — stopped — what WOULD
             st.swm_subtune = if (sw_running) sub_pub else st.sub_view;
             if (swm_on_screen and player_inst == null) st.playing = sw_running;
@@ -23166,7 +22678,7 @@ fn runSession(
         // SID face without anyone routing around the IT one.
         st.syncFaces();
         if (st.page() == .song_swm) {
-            if (sess.sw_module) |sm| {
+            if (sess.song.sw_module) |sm| {
                 const n_vis = swmsongview.visibleTracks(sm, cols);
                 st.seq_track = @min(st.seq_track, sm.tracks() -| 1);
                 if (st.seq_track < st.seq_scroll) st.seq_scroll = st.seq_track;
@@ -23408,7 +22920,7 @@ fn runSession(
         // would have shown a spike that was minutes old.
         mixMirror(&st, sess);
         syncGlanceMirrors(sess, &st);
-        for (0..sidrig.MAX_SIDS) |mci| st.mix_chip_pan[mci] = sess.rig.chips[mci].pan;
+        for (0..sidrig.MAX_SIDS) |mci| st.mix_chip_pan[mci] = sess.song.rig.chips[mci].pan;
         if (st.page() == .mixer or st.page() == .mixer_fx) {
             const fall = theme.mix_meter_fall;
             if (player_inst) |p| {

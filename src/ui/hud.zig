@@ -325,7 +325,11 @@ pub const State = struct {
     swm: ?*const swmod.SwModule = null,
     module_path: ?[]const u8 = null,
     swm_path: ?[]const u8 = null,
-    project: ?*const proj_mod.Project = null,
+    /// The open project's NAME (the `.zon`'s own `.name`; "" when it
+    /// spelled none) — null when no `.zon` is open, which is what the
+    /// file mode asks. XXI.b: a label off the Song, not the reader's
+    /// struct (that one dies at open).
+    project: ?[]const u8 = null,
     pattern_idx: usize = 0,
     /// THE ADDRESS SPACE: how many pattern numbers this song HAS (M27
     /// — `itf.PATTERNS_MAX` / `swmod.PATTERNS_CAP`). Every clamp, hop

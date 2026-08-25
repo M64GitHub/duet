@@ -950,12 +950,16 @@ pub const SwiSlot = struct {
 
 pub const Project = struct {
     arena: std.heap.ArenaAllocator,
-    /// Directory of the project file; referenced paths resolve against it.
-    dir: []const u8,
     name: []const u8,
     author: []const u8,
     comment: []const u8,
-    it: ?[]const u8, // resolved paths
+    /// The song files the container names, EXACTLY as it spells them
+    /// ("song.it", "../x.swm"): relative to the `.zon`'s own directory
+    /// by convention, and it is the HOST that joins them — a library
+    /// has no filesystem to resolve against (XXI.b; before it the
+    /// reader resolved these and kept `raw_*` twins for the round trip,
+    /// the "../song.it" gotcha). A save writes them back as they came.
+    it: ?[]const u8,
     swm: ?[]const u8,
     /// XVII — THE SW INSTRUMENT BANK, by value. Either EMPTY (this
     /// project has no SW instruments, which is most of them) or exactly
@@ -967,13 +971,6 @@ pub const Project = struct {
     /// The `.version` the FILE carried — what --resave reports migrating
     /// from. Everything else here is already version-agnostic.
     version_in: u32,
-    /// The path strings EXACTLY as the file spelled them. `it`/`swm`
-    /// above are resolved against the project's directory, which is what
-    /// every consumer wants — but a round trip must write back what it
-    /// read, or "../song.it" comes out as
-    /// "tests/corpus/coplay/../song.it" and breaks on the next load.
-    raw_it: ?[]const u8,
-    raw_swm: ?[]const u8,
     /// THE RIG: the resolved chip inventory (channels here are 0-based,
     /// as everything below the file format is). A v1 project arrives
     /// here as a single chip, so nothing downstream has to know which
@@ -1022,37 +1019,61 @@ pub const Project = struct {
 // XIII.f — THE ENGINE-VERSION DISCIPLINE's reader half. A refusal must
 // SPEAK: the CLI prints the full diagnostic to stderr, but a running
 // session OWNS the terminal, so the status line is the only road the
-// reason has onto the screen. load() leaves its last failure here in
-// words short enough for that line; success clears it.
+// reason has onto the screen. `parse` leaves its failure here in words
+// short enough for that line, plus the parser's own full report for a
+// host that has a stderr. XXI.b: this used to be a process global
+// (`test_diag.note()`); a library has no globals, so the caller hands one in
+// — or passes null and takes the error code alone.
 
-var load_note_buf: [96]u8 = undefined;
-var load_note_len: usize = 0;
+pub const Diag = struct {
+    note_buf: [96]u8 = undefined,
+    note_len: usize = 0,
+    /// the ZON parser's whole report ("line:col: expected ..."), when
+    /// the refusal was the grammar's; "" otherwise
+    full_buf: [512]u8 = undefined,
+    full_len: usize = 0,
 
-/// Why the last load() refused — "" when it did not (or died before it
-/// had a reason, e.g. an unreadable file). UI thread only, like load().
-pub fn loadNote() []const u8 {
-    return load_note_buf[0..load_note_len];
-}
+    /// Why the last `parse` refused — "" when it did not (or died
+    /// before it had a reason). The status line's sentence.
+    pub fn note(self: *const Diag) []const u8 {
+        return self.note_buf[0..self.note_len];
+    }
 
-fn noteSet(comptime fmt: []const u8, args: anytype) void {
-    var w: std.Io.Writer = .fixed(&load_note_buf);
-    w.print(fmt, args) catch {}; // truncated is still the reason
-    load_note_len = w.buffered().len;
-}
+    /// The parser's full diagnostic, for a stderr.
+    pub fn full(self: *const Diag) []const u8 {
+        return self.full_buf[0..self.full_len];
+    }
 
-/// The parse diagnostic's FIRST LINE — which is the one that names an
-/// unknown enum literal, the trap GOTCHAS records: a future ModSource/
-/// ModDest name is a hard parse error to this build, and the name IS
-/// the story ("expected enum literal" + where).
-fn noteDiag(diag: *const std.zon.parse.Diagnostics) void {
-    var tmp: [256]u8 = undefined;
-    var w: std.Io.Writer = .fixed(&tmp);
-    w.print("{f}", .{diag.*}) catch {};
-    var line = w.buffered();
-    if (std.mem.indexOfScalar(u8, line, '\n')) |nl| line = line[0..nl];
-    const n = @min(line.len, load_note_buf.len);
-    @memcpy(load_note_buf[0..n], line[0..n]);
-    load_note_len = n;
+    pub fn clear(self: *Diag) void {
+        self.note_len = 0;
+        self.full_len = 0;
+    }
+
+    pub fn set(self: *Diag, comptime fmt: []const u8, args: anytype) void {
+        var w: std.Io.Writer = .fixed(&self.note_buf);
+        w.print(fmt, args) catch {}; // truncated is still the reason
+        self.note_len = w.buffered().len;
+    }
+
+    /// The parse diagnostic, whole — and its FIRST LINE as the note,
+    /// which is the one that names an unknown enum literal, the trap
+    /// GOTCHAS records: a future ModSource/ModDest name is a hard parse
+    /// error to this build, and the name IS the story ("expected enum
+    /// literal" + where).
+    fn setParse(self: *Diag, d: *const std.zon.parse.Diagnostics) void {
+        var w: std.Io.Writer = .fixed(&self.full_buf);
+        w.print("{f}", .{d.*}) catch {};
+        self.full_len = w.buffered().len;
+        var line = self.full();
+        if (std.mem.indexOfScalar(u8, line, '\n')) |nl| line = line[0..nl];
+        const n = @min(line.len, self.note_buf.len);
+        @memcpy(self.note_buf[0..n], line[0..n]);
+        self.note_len = n;
+    }
+};
+
+fn noteSet(diag: ?*Diag, comptime fmt: []const u8, args: anytype) void {
+    if (diag) |d| d.set(fmt, args);
 }
 
 /// The `.version = N` integer, found TEXTUALLY — only to order the
@@ -1078,31 +1099,27 @@ fn preScanVersion(src: []const u8) ?u32 {
     return null;
 }
 
-/// Load + validate a project file. All returned strings live in the
-/// project's arena.
-pub fn load(gpa: std.mem.Allocator, path: []const u8) Error!Project {
-    load_note_len = 0;
-    const src = std.fs.cwd().readFileAllocOptions(
-        gpa,
-        path,
-        1 << 20,
-        null,
-        .of(u8),
-        0,
-    ) catch return error.ProjectParse;
+/// Parse + validate a project file's BYTES. All returned strings live
+/// in the project's arena. XXI.b: the one read this used to do is the
+/// caller's (a library reads bytes, the tracker reads files); `diag`
+/// takes the refusal's words, or is null.
+pub fn parse(gpa: std.mem.Allocator, bytes: []const u8, diag: ?*Diag) Error!Project {
+    if (diag) |d| d.clear();
+    // the ZON parser wants a sentinel; the caller's bytes need not carry one
+    const src = gpa.dupeZ(u8, bytes) catch return error.OutOfMemory;
     defer gpa.free(src);
 
     // the version gate BEFORE the grammar (XIII.f): a too-new file
     // refuses AS a too-new file, whatever vocabulary it carries
     if (preScanVersion(src)) |v| {
         if (v > VERSION) {
-            noteSet("written by a newer DUET (file v{d}, this build reads v{d})", .{ v, VERSION });
+            noteSet(diag, "written by a newer DUET (file v{d}, this build reads v{d})", .{ v, VERSION });
             return error.ProjectVersionTooNew;
         }
     }
 
-    var diag: std.zon.parse.Diagnostics = .{};
-    defer diag.deinit(gpa);
+    var pdiag: std.zon.parse.Diagnostics = .{};
+    defer pdiag.deinit(gpa);
     // THE PARSER UNROLLS EVERY FIELD OF EVERY STRUCT IT MEETS at
     // comptime, so the default 1000-branch quota is spent by the shape
     // of `Raw` itself: XIII.d's eight new patch fields were the ones
@@ -1110,13 +1127,12 @@ pub fn load(gpa: std.mem.Allocator, path: []const u8) Error!Project {
     // than anything here (internal_docs/GOTCHAS.md § The .zon). The writer has
     // carried the same line since M18.
     @setEvalBranchQuota(20000);
-    const raw = std.zon.parse.fromSlice(Raw, gpa, src, &diag, .{
+    const raw = std.zon.parse.fromSlice(Raw, gpa, src, &pdiag, .{
         .ignore_unknown_fields = true, // forward compat: newer fields load
     }) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.ParseZon => {
-            std.debug.print("project: {s}: {f}\n", .{ path, diag });
-            noteDiag(&diag);
+            if (diag) |d| d.setParse(&pdiag);
             return error.ProjectParse;
         },
     };
@@ -1126,7 +1142,7 @@ pub fn load(gpa: std.mem.Allocator, path: []const u8) Error!Project {
     if (raw.version > VERSION) {
         // the pre-scan's belt has a suspender: a spelling the scan
         // missed still refuses with the same words
-        noteSet("written by a newer DUET (file v{d}, this build reads v{d})", .{ raw.version, VERSION });
+        noteSet(diag, "written by a newer DUET (file v{d}, this build reads v{d})", .{ raw.version, VERSION });
         return error.ProjectVersionTooNew;
     }
     // XVII.A4 — THE LEGACY PATH FORM, ANSWERED. Before the grammar's
@@ -1140,7 +1156,7 @@ pub fn load(gpa: std.mem.Allocator, path: []const u8) Error!Project {
         // commit there is no converter left: open the `.it` and load
         // the instruments into the S## slots the old file listed, in
         // its order, then save once.
-        noteSet("pre-v11: links {d} .swi file(s) instead of holding them - open the .it and load them into S##", .{raw.swi.len});
+        noteSet(diag, "pre-v11: links {d} .swi file(s) instead of holding them - open the .it and load them into S##", .{raw.swi.len});
         return error.ProjectLegacySwiPaths;
     }
     // the SID side stays EITHER/OR
@@ -1204,10 +1220,8 @@ pub fn load(gpa: std.mem.Allocator, path: []const u8) Error!Project {
     errdefer arena.deinit();
     const a = arena.allocator();
 
-    const dir = std.fs.path.dirname(path) orelse ".";
     var p = Project{
         .arena = arena,
-        .dir = try a.dupe(u8, dir),
         .name = try a.dupe(u8, raw.name),
         .author = try a.dupe(u8, raw.author),
         .comment = try a.dupe(u8, raw.comment),
@@ -1217,8 +1231,6 @@ pub fn load(gpa: std.mem.Allocator, path: []const u8) Error!Project {
         .sid_channels = try a.dupe(u8, raw.sid_channels),
         .sid_model = null,
         .version_in = raw.version,
-        .raw_it = null,
-        .raw_swm = null,
         .rig = buildRig(&raw),
         .it_channels_declared = raw.it_channels != null,
         .chan_hop = clampHop(raw.chan_hop orelse DEFAULT_CHAN_HOP),
@@ -1253,16 +1265,10 @@ pub fn load(gpa: std.mem.Allocator, path: []const u8) Error!Project {
             p.bounce.stems_len += 1;
         }
     }
-    if (raw.it) |f| {
-        p.it = try resolve(a, dir, f);
-        p.raw_it = try a.dupe(u8, f);
-    }
-    if (raw.swm) |f| {
-        p.swm = try resolve(a, dir, f);
-        p.raw_swm = try a.dupe(u8, f);
-    }
+    if (raw.it) |f| p.it = try a.dupe(u8, f);
+    if (raw.swm) |f| p.swm = try a.dupe(u8, f);
     if (raw.sid_model) |m| p.sid_model = try a.dupe(u8, m);
-    if (raw.swi_bank.len > 0) p.swi_bank = try buildSwiBank(&raw, a);
+    if (raw.swi_bank.len > 0) p.swi_bank = try buildSwiBank(&raw, a, diag);
     return p;
 }
 
@@ -1289,18 +1295,18 @@ fn hexDecode(a: std.mem.Allocator, hex: []const u8) !?[]u8 {
 /// still sitting on disk untouched — here the body IS the instrument,
 /// and emptying the slot would hand the next save a file with the sound
 /// quietly gone. So the load stops and says which slot.
-fn buildSwiBank(raw: *const Raw, a: std.mem.Allocator) Error![]const SwiSlot {
+fn buildSwiBank(raw: *const Raw, a: std.mem.Allocator, diag: ?*Diag) Error![]const SwiSlot {
     const bank = try a.alloc(SwiSlot, SWI_SLOTS);
     for (bank) |*s| s.* = .{ .inst = swinst.blankInstrument() };
     for (raw.swi_bank, 0..) |slot, i| {
         if (slot.data.len == 0) continue; // a DECLARED hole
         const body = (hexDecode(a, slot.data) catch return error.OutOfMemory) orelse {
-            noteSet("S{X:0>2}: .data is not hex ({d} chars)", .{ i + 1, slot.data.len });
+            noteSet(diag, "S{X:0>2}: .data is not hex ({d} chars)", .{ i + 1, slot.data.len });
             return error.ProjectBadSwiBank;
         };
         bank[i] = .{
             .inst = swinst.parseSwiFile(body) catch |err| {
-                noteSet("S{X:0>2}: .data is not a .swi ({s})", .{ i + 1, @errorName(err) });
+                noteSet(diag, "S{X:0>2}: .data is not a .swi ({s})", .{ i + 1, @errorName(err) });
                 return error.ProjectBadSwiBank;
             },
             .from = try a.dupe(u8, std.fs.path.basename(slot.from)),
@@ -1427,11 +1433,6 @@ pub fn leadingComment(src: []const u8) []const u8 {
         if (line.len != 0) end = i; // trailing blank lines are not header
     }
     return src[0..end];
-}
-
-fn resolve(a: std.mem.Allocator, dir: []const u8, rel: []const u8) ![]const u8 {
-    if (std.fs.path.isAbsolute(rel)) return a.dupe(u8, rel);
-    return std.fs.path.join(a, &.{ dir, rel });
 }
 
 // ------------------------------------------------------------------ save
@@ -1929,12 +1930,15 @@ fn loadTable(
 
 pub const SaveError = error{ ProjectWrite, OutOfMemory };
 
-/// Write a project file (the config.zig std.zon.stringify recipe).
-/// What load() accepts, save() emits — the round-trip test pins it.
-/// The on-disk mirror carries sid_channels as u16 so stringify emits
-/// the documented `.{ 5, 6, 7 }` container instead of a "\x05.."
+/// A project file's BYTES (the config.zig std.zon.stringify recipe).
+/// What parse() accepts, serialize() emits — the round-trip test pins
+/// it. The on-disk mirror carries sid_channels as u16 so stringify
+/// emits the documented `.{ 5, 6, 7 }` container instead of a "\x05.."
 /// string (u8 slices are strings to ZON); the parser accepts both.
-pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!void {
+/// XXI.b: the one write this used to do is the caller's — the app
+/// writes the file the user named (SETTLED § the container). The
+/// caller frees the slice.
+pub fn serialize(gpa: std.mem.Allocator, spec: SaveSpec) SaveError![]u8 {
     const OutChip = struct {
         model: ?[]const u8 = null,
         pan: i8 = 0,
@@ -2704,22 +2708,31 @@ pub fn save(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!
         .emit_default_optional_fields = false,
     }, &aw.writer) catch return error.OutOfMemory;
     aw.writer.writeByte('\n') catch return error.OutOfMemory;
-    std.fs.cwd().writeFile(.{ .sub_path = path, .data = aw.writer.buffered() }) catch
-        return error.ProjectWrite;
+    return aw.toOwnedSlice() catch return error.OutOfMemory;
 }
 
 // ------------------------------------------------------------------ tests
 
+/// The tests' own file roads (XXI.b): the library reads and writes
+/// BYTES, so a test that names a corpus file or a tmp path does the
+/// I/O itself — the app's two wrappers, in miniature — and keeps the
+/// diagnostic the app would have shown.
+var test_diag: Diag = .{};
+
+fn testLoad(gpa: std.mem.Allocator, path: []const u8) Error!Project {
+    const src = std.fs.cwd().readFileAlloc(gpa, path, 1 << 20) catch return error.ProjectParse;
+    defer gpa.free(src);
+    return parse(gpa, src, &test_diag);
+}
+
+fn testSave(gpa: std.mem.Allocator, path: []const u8, spec: SaveSpec) SaveError!void {
+    const bytes = try serialize(gpa, spec);
+    defer gpa.free(bytes);
+    std.fs.cwd().writeFile(.{ .sub_path = path, .data = bytes }) catch return error.ProjectWrite;
+}
+
 fn parseInline(gpa: std.mem.Allocator, comptime zon: [:0]const u8) Error!Project {
-    // route through a temp file so load()'s full path (incl. dir
-    // resolution) is exercised
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    tmp.dir.writeFile(.{ .sub_path = "t.zon", .data = zon }) catch
-        return error.ProjectParse;
-    var buf: [std.fs.max_path_bytes]u8 = undefined;
-    const p = tmp.dir.realpath("t.zon", &buf) catch return error.ProjectParse;
-    return load(gpa, p);
+    return parse(gpa, zon, &test_diag);
 }
 
 test "project: hybrid form parses, the .it resolves to the project dir" {
@@ -2736,23 +2749,17 @@ test "project: hybrid form parses, the .it resolves to the project dir" {
     defer p.deinit();
     try std.testing.expectEqualStrings("Test Song", p.name);
     try std.testing.expect(p.it != null);
-    try std.testing.expect(std.mem.endsWith(u8, p.it.?, "song.it"));
-    try std.testing.expect(std.fs.path.isAbsolute(p.it.?)); // joined to tmp dir
+    // the SPELLING, untouched: joining it to the file's directory is the host's job
+    try std.testing.expectEqualStrings("song.it", p.it.?);
     try std.testing.expectEqualSlices(u8, &.{ 4, 5 }, p.sid_channels);
 }
 
 // ------------------------------------------------- XVII, THE CONTAINER
 
 /// A project file written at runtime (the bank's hex cannot be a
-/// comptime literal), through load()'s full path.
+/// comptime literal).
 fn parseText(gpa: std.mem.Allocator, zon: []const u8) Error!Project {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    tmp.dir.writeFile(.{ .sub_path = "t.zon", .data = zon }) catch
-        return error.ProjectParse;
-    var buf: [std.fs.max_path_bytes]u8 = undefined;
-    const p = tmp.dir.realpath("t.zon", &buf) catch return error.ProjectParse;
-    return load(gpa, p);
+    return parse(gpa, zon, &test_diag);
 }
 
 fn hexOf(gpa: std.mem.Allocator, bytes: []const u8) ![]u8 {
@@ -2802,7 +2809,7 @@ test "XVII: a body that will not read REFUSES, it does not empty the slot" {
         \\.{ .version = 11, .it = "a.it", .swi_bank = .{ .{}, .{ .data = "0011" } } }
     ));
     // ... and the refusal SAYS WHICH SLOT (XIII.f's rule)
-    try std.testing.expect(std.mem.startsWith(u8, loadNote(), "S02:"));
+    try std.testing.expect(std.mem.startsWith(u8, test_diag.note(), "S02:"));
 }
 
 test "XVII: `.from` is a LABEL — a directory part cannot survive a save" {
@@ -2820,7 +2827,7 @@ test "XVII: `.from` is a LABEL — a directory part cannot survive a save" {
     var bank: [SWI_SLOTS]SwiOut = @splat(.{});
     // the caller hands over a PATH; what lands in the file is a basename
     bank[1] = .{ .body = body, .from = "../elsewhere/agogo.swi" };
-    try save(gpa, out, .{ .name = "b", .it = "a.it", .swi_bank = &bank });
+    try testSave(gpa, out, .{ .name = "b", .it = "a.it", .swi_bank = &bank });
 
     const text = try std.fs.cwd().readFileAlloc(gpa, out, 1 << 20);
     defer gpa.free(text);
@@ -2829,7 +2836,7 @@ test "XVII: `.from` is a LABEL — a directory part cannot survive a save" {
     try std.testing.expect(std.mem.indexOf(u8, text, "..") == null);
 
     // ... and it round-trips: same slot, same instrument, same label
-    var p = try load(gpa, out);
+    var p = try testLoad(gpa, out);
     defer p.deinit();
     try std.testing.expectEqual(SWI_SLOTS, p.swi_bank.len);
     try std.testing.expect(p.swi_bank[0].inst.isBlank());
@@ -2852,7 +2859,7 @@ test "XVII: an empty bank writes NO .swi_bank, a used one writes all 36" {
     // no SW instrument at all: the field is absent, exactly as an
     // unarmed `.dust` block is (m64's call, s113)
     var bank: [SWI_SLOTS]SwiOut = @splat(.{});
-    try save(gpa, out, .{ .name = "b", .it = "a.it", .swi_bank = &bank });
+    try testSave(gpa, out, .{ .name = "b", .it = "a.it", .swi_bank = &bank });
     {
         const text = try std.fs.cwd().readFileAlloc(gpa, out, 1 << 20);
         defer gpa.free(text);
@@ -2861,14 +2868,14 @@ test "XVII: an empty bank writes NO .swi_bank, a used one writes all 36" {
 
     // one instrument in the LAST slot: all 36 entries, 35 of them holes
     bank[SWI_SLOTS - 1] = .{ .body = body, .from = "agogo.swi" };
-    try save(gpa, out, .{ .name = "b", .it = "a.it", .swi_bank = &bank });
+    try testSave(gpa, out, .{ .name = "b", .it = "a.it", .swi_bank = &bank });
     {
         const text = try std.fs.cwd().readFileAlloc(gpa, out, 1 << 20);
         defer gpa.free(text);
         try std.testing.expect(std.mem.indexOf(u8, text, "swi_bank") != null);
         try std.testing.expectEqual(@as(usize, SWI_SLOTS - 1), std.mem.count(u8, text, ".{},"));
     }
-    var p = try load(gpa, out);
+    var p = try testLoad(gpa, out);
     defer p.deinit();
     try std.testing.expect(std.mem.startsWith(u8, p.swi_bank[SWI_SLOTS - 1].inst.nameTrim(), "AGOGO"));
 }
@@ -2876,7 +2883,7 @@ test "XVII: an empty bank writes NO .swi_bank, a used one writes all 36" {
 test "XVII: a migrated corpus project holds its instruments, labels and all" {
     const gpa = std.testing.allocator;
     // bam1 spelled four `../swi/*.swi` references until XVII.A4a
-    var p = try load(gpa, "tests/corpus/hybrid/bam1.zon");
+    var p = try testLoad(gpa, "tests/corpus/hybrid/bam1.zon");
     defer p.deinit();
     try std.testing.expectEqual(SWI_SLOTS, p.swi_bank.len);
     try std.testing.expectEqualStrings("bass-stchoir.swi", p.swi_bank[0].from);
@@ -2898,11 +2905,11 @@ test "XVII.A4: the legacy path form is REFUSED, and it says why" {
     try std.testing.expectError(error.ProjectLegacySwiPaths, parseInline(gpa,
         \\.{ .version = 10, .it = "a.it", .swi = .{ "bass.swi", "lead.swi" } }
     ));
-    try std.testing.expect(std.mem.indexOf(u8, loadNote(), "links 2 .swi file") != null);
+    try std.testing.expect(std.mem.indexOf(u8, test_diag.note(), "links 2 .swi file") != null);
     // the sentence fits the status line WHOLE — a truncated reason is
     // how you get someone hunting for a typo (the note buffer is 96)
-    try std.testing.expect(loadNote().len < 96);
-    try std.testing.expect(std.mem.indexOf(u8, loadNote(), "pre-v11") != null);
+    try std.testing.expect(test_diag.note().len < 96);
+    try std.testing.expect(std.mem.indexOf(u8, test_diag.note(), "pre-v11") != null);
 
     // it keys on the list being NON-EMPTY, never on the version: plenty
     // of old projects wrote `.swi = .{}`, which links to nothing
@@ -2920,7 +2927,7 @@ test "XVII.A4: the legacy path form is REFUSED, and it says why" {
         "tests/corpus/dusk/acid-demo2.zon",
         "tests/corpus/swm/congabeat.zon",
     }) |f| {
-        var p = try load(gpa, f);
+        var p = try testLoad(gpa, f);
         p.deinit();
     }
 }
@@ -2977,7 +2984,7 @@ test "XVII: every corpus project round-trips with its whole bank intact" {
         const path = try std.fs.path.join(gpa, &.{ "tests/corpus", e.path });
         defer gpa.free(path);
 
-        var p = try load(gpa, path);
+        var p = try testLoad(gpa, path);
         defer p.deinit();
         if (p.swi_bank.len == 0) continue; // no SW instruments to lose
         seen += 1;
@@ -2994,9 +3001,9 @@ test "XVII: every corpus project round-trips with its whole bank intact" {
             .{}
         else
             .{ .body = try swiBytes(gpa, &s.inst), .from = s.from };
-        try save(gpa, out, .{ .name = p.name, .it = p.raw_it, .rig = p.rig, .swi_bank = bank });
+        try testSave(gpa, out, .{ .name = p.name, .it = p.it, .rig = p.rig, .swi_bank = bank });
 
-        var q = try load(gpa, out);
+        var q = try testLoad(gpa, out);
         defer q.deinit();
         try std.testing.expectEqual(p.swi_bank.len, q.swi_bank.len);
         for (p.swi_bank, q.swi_bank, 0..) |a, b, i| {
@@ -3014,7 +3021,7 @@ test "XVII: every corpus project round-trips with its whole bank intact" {
         // ... and the writer is a FIXED POINT: same bank in, same bytes
         const once = try std.fs.cwd().readFileAlloc(gpa, out, 1 << 20);
         defer gpa.free(once);
-        try save(gpa, out, .{ .name = q.name, .it = q.raw_it, .rig = q.rig, .swi_bank = bank });
+        try testSave(gpa, out, .{ .name = q.name, .it = q.it, .rig = q.rig, .swi_bank = bank });
         const twice = try std.fs.cwd().readFileAlloc(gpa, out, 1 << 20);
         defer gpa.free(twice);
         try std.testing.expectEqualStrings(once, twice);
@@ -3041,7 +3048,7 @@ fn swiBytes(gpa: std.mem.Allocator, inst: *const swinst.SwInstrument) ![]u8 {
 
 test "project: it+swm co-playback form (corpus co-demo.zon)" {
     const gpa = std.testing.allocator;
-    var p = try load(gpa, "tests/corpus/coplay/co-demo.zon");
+    var p = try testLoad(gpa, "tests/corpus/coplay/co-demo.zon");
     defer p.deinit();
     try std.testing.expect(p.it != null);
     try std.testing.expect(std.mem.endsWith(u8, p.it.?, "co-demo.it"));
@@ -3049,9 +3056,14 @@ test "project: it+swm co-playback form (corpus co-demo.zon)" {
     try std.testing.expect(std.mem.endsWith(u8, p.swm.?, "congabeat.swm"));
     try std.testing.expectEqual(@as(usize, 0), p.swi_bank.len);
     try std.testing.expectEqual(@as(usize, 0), p.sid_channels.len);
-    // both referenced files exist relative to the project dir
-    try std.fs.cwd().access(p.it.?, .{});
-    try std.fs.cwd().access(p.swm.?, .{});
+    // both referenced files exist relative to the project dir — joined
+    // here the way the host joins them (the library never does)
+    const itp = try std.fs.path.join(gpa, &.{ "tests/corpus/coplay", p.it.? });
+    defer gpa.free(itp);
+    const swp = try std.fs.path.join(gpa, &.{ "tests/corpus/coplay", p.swm.? });
+    defer gpa.free(swp);
+    try std.fs.cwd().access(itp, .{});
+    try std.fs.cwd().access(swp, .{});
 }
 
 test "project: swm form; both-sources and orphan channels are rejected" {
@@ -3104,7 +3116,7 @@ test "project: save -> load round-trip (what we emit, we accept)" {
     var bank: [SWI_SLOTS]SwiOut = @splat(.{});
     bank[0] = .{ .body = body, .from = "bass.swi" };
     bank[2] = .{ .body = body, .from = "/abs/lead.swi" };
-    try save(gpa, zon_path, .{
+    try testSave(gpa, zon_path, .{
         .name = "untitled",
         .author = "m64",
         .it = "jam.it",
@@ -3112,12 +3124,11 @@ test "project: save -> load round-trip (what we emit, we accept)" {
         .rig = templateRig(),
     });
 
-    var p = try load(gpa, zon_path);
+    var p = try testLoad(gpa, zon_path);
     defer p.deinit();
     try std.testing.expectEqualStrings("untitled", p.name);
     try std.testing.expectEqualStrings("m64", p.author);
-    try std.testing.expect(std.mem.endsWith(u8, p.it.?, "jam.it"));
-    try std.testing.expect(std.fs.path.isAbsolute(p.it.?));
+    try std.testing.expectEqualStrings("jam.it", p.it.?);
     try std.testing.expectEqual(SWI_SLOTS, p.swi_bank.len);
     try std.testing.expectEqualStrings("bass.swi", p.swi_bank[0].from);
     try std.testing.expect(p.swi_bank[1].inst.isBlank());
@@ -3156,13 +3167,13 @@ test "project: the room round-trips — and a virgin room writes nothing" {
     // the dynamics (I.3e): a live comp, a dialed-but-bypassed limiter
     room.comp = .{ .on = true, .thr_db = -20, .ratio = 4, .atk_ms = 3, .rel_ms = 400, .mk_db = 2.5 };
     room.lim = .{ .on = false, .ceil_db = -1.0 };
-    try save(gpa, zon_path, .{
+    try testSave(gpa, zon_path, .{
         .name = "mixed",
         .it = "mix.it",
         .room = room,
         .sid_mute = 0b000_000_010, // chip 1 voice 2
     });
-    var p = try load(gpa, zon_path);
+    var p = try testLoad(gpa, zon_path);
     defer p.deinit();
     try std.testing.expectEqual(@as(u32, VERSION), p.version_in);
     try std.testing.expect(p.room.it_sum.fader.on);
@@ -3186,7 +3197,7 @@ test "project: the room round-trips — and a virgin room writes nothing" {
     // first byte for byte (the resave-losslessness the .zon lives by)
     var pbuf2: [std.fs.max_path_bytes]u8 = undefined;
     const zon2 = try std.fmt.bufPrint(&pbuf2, "{s}/mix2.zon", .{dir});
-    try save(gpa, zon2, .{
+    try testSave(gpa, zon2, .{
         .name = "mixed",
         .it = "mix.it",
         .room = p.room,
@@ -3201,11 +3212,11 @@ test "project: the room round-trips — and a virgin room writes nothing" {
     // a VIRGIN room writes no .mixer block at all
     var pbuf3: [std.fs.max_path_bytes]u8 = undefined;
     const zon3 = try std.fmt.bufPrint(&pbuf3, "{s}/plain.zon", .{dir});
-    try save(gpa, zon3, .{ .name = "plain", .it = "p.it" });
+    try testSave(gpa, zon3, .{ .name = "plain", .it = "p.it" });
     const c = try tmp.dir.readFileAlloc(gpa, "plain.zon", 1 << 16);
     defer gpa.free(c);
     try std.testing.expect(std.mem.indexOf(u8, c, "mixer") == null);
-    var q = try load(gpa, zon3);
+    var q = try testLoad(gpa, zon3);
     defer q.deinit();
     try std.testing.expect(q.room.virgin());
     try std.testing.expectEqual(@as(u16, 0), q.sid_mute);
@@ -3231,9 +3242,9 @@ test "project: DUST's strips round-trip, and an undialed slot writes nothing" {
     room.dust[2].fader = .{ .on = false, .db = 1.5 }; // dialed, bypassed
     room.dust_pan[3] = 65; // pan ONLY: still a dialed strip
     room.dust_send[0] = .{ 25, 0, 0, 0 };
-    try save(gpa, zon_path, .{ .name = "syn", .it = "syn.it", .room = room });
+    try testSave(gpa, zon_path, .{ .name = "syn", .it = "syn.it", .room = room });
 
-    var p = try load(gpa, zon_path);
+    var p = try testLoad(gpa, zon_path);
     defer p.deinit();
     try std.testing.expect(p.room.dust[0].fader.on);
     try std.testing.expectEqual(@as(f32, -4.5), p.room.dust[0].fader.db);
@@ -3249,7 +3260,7 @@ test "project: DUST's strips round-trip, and an undialed slot writes nothing" {
     // resave-losslessness: the second file is the first, byte for byte
     var pbuf2: [std.fs.max_path_bytes]u8 = undefined;
     const zon2 = try std.fmt.bufPrint(&pbuf2, "{s}/syn2.zon", .{dir});
-    try save(gpa, zon2, .{ .name = "syn", .it = "syn.it", .room = p.room });
+    try testSave(gpa, zon2, .{ .name = "syn", .it = "syn.it", .room = p.room });
     const a = try tmp.dir.readFileAlloc(gpa, "syn.zon", 1 << 16);
     defer gpa.free(a);
     const b = try tmp.dir.readFileAlloc(gpa, "syn2.zon", 1 << 16);
@@ -3265,7 +3276,7 @@ test "project: DUST's strips round-trip, and an undialed slot writes nothing" {
     room2.master.fader = .{ .on = true, .db = 1.0 };
     var pbuf3: [std.fs.max_path_bytes]u8 = undefined;
     const zon3 = try std.fmt.bufPrint(&pbuf3, "{s}/nosyn.zon", .{dir});
-    try save(gpa, zon3, .{ .name = "nosyn", .it = "n.it", .room = room2 });
+    try testSave(gpa, zon3, .{ .name = "nosyn", .it = "n.it", .room = room2 });
     const c = try tmp.dir.readFileAlloc(gpa, "nosyn.zon", 1 << 16);
     defer gpa.free(c);
     try std.testing.expect(std.mem.indexOf(u8, c, ".syn") == null);
@@ -3288,9 +3299,9 @@ test "project: DUSK's strips round-trip, and an undialed slot writes nothing" {
     room.dusk_bal[0] = -70;
     room.dusk_bal[7] = 70; // bal ONLY on the last slot: still a dialed strip
     room.dusk_send[1] = .{ 0, 30, 0, 0 };
-    try save(gpa, zon_path, .{ .name = "dk", .it = "dk.it", .room = room });
+    try testSave(gpa, zon_path, .{ .name = "dk", .it = "dk.it", .room = room });
 
-    var p = try load(gpa, zon_path);
+    var p = try testLoad(gpa, zon_path);
     defer p.deinit();
     try std.testing.expect(p.room.dusk[0].fader.on);
     try std.testing.expectEqual(@as(f32, -3.0), p.room.dusk[0].fader.db);
@@ -3303,7 +3314,7 @@ test "project: DUSK's strips round-trip, and an undialed slot writes nothing" {
     // resave-losslessness, byte for byte
     var pbuf2: [std.fs.max_path_bytes]u8 = undefined;
     const zon2 = try std.fmt.bufPrint(&pbuf2, "{s}/dk2.zon", .{dir});
-    try save(gpa, zon2, .{ .name = "dk", .it = "dk.it", .room = p.room });
+    try testSave(gpa, zon2, .{ .name = "dk", .it = "dk.it", .room = p.room });
     const a = try tmp.dir.readFileAlloc(gpa, "dk.zon", 1 << 16);
     defer gpa.free(a);
     const b = try tmp.dir.readFileAlloc(gpa, "dk2.zon", 1 << 16);
@@ -3319,7 +3330,7 @@ test "project: DUSK's strips round-trip, and an undialed slot writes nothing" {
     room2.dust_pan[0] = 10;
     var pbuf3: [std.fs.max_path_bytes]u8 = undefined;
     const zon3 = try std.fmt.bufPrint(&pbuf3, "{s}/nodk.zon", .{dir});
-    try save(gpa, zon3, .{ .name = "nodk", .it = "n.it", .room = room2 });
+    try testSave(gpa, zon3, .{ .name = "nodk", .it = "n.it", .room = room2 });
     const c = try tmp.dir.readFileAlloc(gpa, "nodk.zon", 1 << 16);
     defer gpa.free(c);
     try std.testing.expect(std.mem.indexOf(u8, c, ".dusk") == null);
@@ -3333,8 +3344,8 @@ test "project: reserved-columns save (no swi yet) loads back" {
     const dir = try tmp.dir.realpath(".", &buf);
     var pbuf: [std.fs.max_path_bytes]u8 = undefined;
     const zon_path = try std.fmt.bufPrint(&pbuf, "{s}/t.zon", .{dir});
-    try save(gpa, zon_path, .{ .name = "untitled", .it = "t.it", .rig = templateRig() });
-    var p = try load(gpa, zon_path);
+    try testSave(gpa, zon_path, .{ .name = "untitled", .it = "t.it", .rig = templateRig() });
+    var p = try testLoad(gpa, zon_path);
     defer p.deinit();
     try std.testing.expectEqual(@as(usize, 1), p.rig.activeCount());
     try std.testing.expectEqual(@as(usize, 0), p.swi_bank.len);
@@ -3358,7 +3369,7 @@ test "project: a v1 file migrates into chip 0, binding and all" {
     const zon_path = try std.fmt.bufPrint(&pbuf, "{s}/v1.zon", .{dir});
     try std.fs.cwd().writeFile(.{ .sub_path = zon_path, .data = src });
 
-    var p = try load(gpa, zon_path);
+    var p = try testLoad(gpa, zon_path);
     defer p.deinit();
     try std.testing.expectEqual(@as(usize, 1), p.rig.activeCount());
     try std.testing.expectEqual(@as(?sidrig.Model, .mos6581), p.rig.chips[0].model);
@@ -3385,9 +3396,9 @@ test "project: a multi-chip rig round-trips with its models and pan" {
     const dir = try tmp.dir.realpath(".", &buf);
     var pbuf: [std.fs.max_path_bytes]u8 = undefined;
     const zon_path = try std.fmt.bufPrint(&pbuf, "{s}/rig.zon", .{dir});
-    try save(gpa, zon_path, .{ .name = "rig", .it = "r.it", .rig = r });
+    try testSave(gpa, zon_path, .{ .name = "rig", .it = "r.it", .rig = r });
 
-    var p = try load(gpa, zon_path);
+    var p = try testLoad(gpa, zon_path);
     defer p.deinit();
     try std.testing.expectEqual(@as(usize, 2), p.rig.activeCount());
     try std.testing.expectEqual(@as(u8, 8), p.rig.it_channels);
@@ -3432,15 +3443,15 @@ test "project: a round trip keeps the header comment and the .comment" {
     try std.testing.expect(std.mem.startsWith(u8, head, "// duetracker"));
     try std.testing.expect(std.mem.endsWith(u8, head, "verbatim\n"));
 
-    var p = try load(gpa, in_path);
+    var p = try testLoad(gpa, in_path);
     defer p.deinit();
     var obuf: [std.fs.max_path_bytes]u8 = undefined;
     const out_path = try std.fmt.bufPrint(&obuf, "{s}/out.zon", .{dir});
-    try save(gpa, out_path, .{
+    try testSave(gpa, out_path, .{
         .name = p.name,
         .author = p.author,
         .comment = p.comment,
-        .it = p.raw_it, // the SPELLING travels, not the resolved path
+        .it = p.it, // the SPELLING travels — it is all the reader keeps now
         .rig = p.rig,
         .header = head,
     });
@@ -3452,7 +3463,7 @@ test "project: a round trip keeps the header comment and the .comment" {
     // ... and a v11 write never emits the legacy field, whatever it read
     try std.testing.expect(std.mem.indexOf(u8, written, ".swi =") == null);
 
-    var q = try load(gpa, out_path);
+    var q = try testLoad(gpa, out_path);
     defer q.deinit();
     try std.testing.expectEqual(@as(u32, VERSION), q.version_in);
     try std.testing.expectEqualStrings("a note to self", q.comment);
@@ -3475,30 +3486,30 @@ test "project: the channel hop round-trips, clamps, and stays silent at the defa
     var pbuf: [std.fs.max_path_bytes]u8 = undefined;
     const path = try std.fmt.bufPrint(&pbuf, "{s}/hop.zon", .{dir});
 
-    try save(gpa, path, .{ .name = "hop", .it = "h.it", .chan_hop = 3 });
+    try testSave(gpa, path, .{ .name = "hop", .it = "h.it", .chan_hop = 3 });
     {
-        var p = try load(gpa, path);
+        var p = try testLoad(gpa, path);
         defer p.deinit();
         try std.testing.expectEqual(@as(u8, 3), p.chan_hop);
     }
     // default: no line in the file, and it reads back as the default
-    try save(gpa, path, .{ .name = "hop", .it = "h.it" });
+    try testSave(gpa, path, .{ .name = "hop", .it = "h.it" });
     const written = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
     defer gpa.free(written);
     try std.testing.expect(std.mem.indexOf(u8, written, ".chan_hop") == null);
     {
-        var p = try load(gpa, path);
+        var p = try testLoad(gpa, path);
         defer p.deinit();
         try std.testing.expectEqual(DEFAULT_CHAN_HOP, p.chan_hop);
     }
     // ... and a DELIBERATE 1 now writes, which it could not while 1 was
     // the default: the stride a song wants is a decision either way
-    try save(gpa, path, .{ .name = "hop", .it = "h.it", .chan_hop = 1 });
+    try testSave(gpa, path, .{ .name = "hop", .it = "h.it", .chan_hop = 1 });
     {
         const w1 = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
         defer gpa.free(w1);
         try std.testing.expect(std.mem.indexOf(u8, w1, ".chan_hop = 1") != null);
-        var p = try load(gpa, path);
+        var p = try testLoad(gpa, path);
         defer p.deinit();
         try std.testing.expectEqual(@as(u8, 1), p.chan_hop);
     }
@@ -3509,7 +3520,7 @@ test "project: the channel hop round-trips, clamps, and stays silent at the defa
         .data = ".{ .it = \"h.it\", .chan_hop = 0 }",
     });
     {
-        var p = try load(gpa, path);
+        var p = try testLoad(gpa, path);
         defer p.deinit();
         try std.testing.expectEqual(@as(u8, 1), p.chan_hop);
     }
@@ -3518,7 +3529,7 @@ test "project: the channel hop round-trips, clamps, and stays silent at the defa
         .data = ".{ .it = \"h.it\", .chan_hop = 200 }",
     });
     {
-        var p = try load(gpa, path);
+        var p = try testLoad(gpa, path);
         defer p.deinit();
         try std.testing.expectEqual(MAX_HOP, p.chan_hop);
     }
@@ -3536,12 +3547,12 @@ test "project: the sampling knob round-trips, and the default writes nothing" {
     var rig = sidrig.Rig.init();
     try rig.setModel(0, .mos8580);
     rig.quality = .resample;
-    try save(gpa, path, .{ .name = "q", .it = "q.it", .rig = rig });
+    try testSave(gpa, path, .{ .name = "q", .it = "q.it", .rig = rig });
     {
         const w = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
         defer gpa.free(w);
         try std.testing.expect(std.mem.indexOf(u8, w, ".sid_quality = \"resample\"") != null);
-        var p = try load(gpa, path);
+        var p = try testLoad(gpa, path);
         defer p.deinit();
         try std.testing.expectEqual(sidrig.Quality.resample, p.rig.quality);
     }
@@ -3549,19 +3560,19 @@ test "project: the sampling knob round-trips, and the default writes nothing" {
     // line, and every one written after it that never touched the switch
     // must still not — that is what keeps the pinned round trips byte-identical
     rig.quality = .interpolate;
-    try save(gpa, path, .{ .name = "q", .it = "q.it", .rig = rig });
+    try testSave(gpa, path, .{ .name = "q", .it = "q.it", .rig = rig });
     {
         const w = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
         defer gpa.free(w);
         try std.testing.expect(std.mem.indexOf(u8, w, ".sid_quality") == null);
-        var p = try load(gpa, path);
+        var p = try testLoad(gpa, path);
         defer p.deinit();
         try std.testing.expectEqual(sidrig.Quality.interpolate, p.rig.quality);
     }
     // a file with no knob at all sounds like DUET always has
     try std.fs.cwd().writeFile(.{ .sub_path = path, .data = ".{ .it = \"q.it\" }" });
     {
-        var p = try load(gpa, path);
+        var p = try testLoad(gpa, path);
         defer p.deinit();
         try std.testing.expectEqual(sidrig.Quality.interpolate, p.rig.quality);
     }
@@ -3571,7 +3582,7 @@ test "project: the sampling knob round-trips, and the default writes nothing" {
         .sub_path = path,
         .data = ".{ .it = \"q.it\", .sid_quality = \"resample-fast\" }",
     });
-    try std.testing.expectError(Error.ProjectBadQuality, load(gpa, path));
+    try std.testing.expectError(Error.ProjectBadQuality, testLoad(gpa, path));
 }
 
 // XIII.a — the `.dust` block's first form. Three laws in one test:
@@ -3589,7 +3600,7 @@ test "project: the DUST block round-trips, and an unarmed rig writes nothing" {
 
     // BORN UNARMED: not one byte about DUST in a project that has none
     var rig = sidrig.Rig.init();
-    try save(gpa, path, .{ .name = "d", .it = "d.it", .rig = rig });
+    try testSave(gpa, path, .{ .name = "d", .it = "d.it", .rig = rig });
     {
         const w = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
         defer gpa.free(w);
@@ -3600,12 +3611,12 @@ test "project: the DUST block round-trips, and an unarmed rig writes nothing" {
     try rig.setDust(0, true);
     try rig.setDust(2, true);
     rig.setDustPatch(2, 2); // 0-based here, D03 on screen
-    try save(gpa, path, .{ .name = "d", .it = "d.it", .rig = rig });
+    try testSave(gpa, path, .{ .name = "d", .it = "d.it", .rig = rig });
     const written = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
     defer gpa.free(written);
     try std.testing.expect(std.mem.indexOf(u8, written, ".dust") != null);
     {
-        var p = try load(gpa, path);
+        var p = try testLoad(gpa, path);
         defer p.deinit();
         try std.testing.expectEqual(@as(usize, 2), p.rig.dustCount());
         try std.testing.expect(p.rig.dust[0].on);
@@ -3616,7 +3627,7 @@ test "project: the DUST block round-trips, and an unarmed rig writes nothing" {
         // save -> load -> save is byte-identical
         var p2: [std.fs.max_path_bytes]u8 = undefined;
         const path2 = try std.fmt.bufPrint(&p2, "{s}/d2.zon", .{dir});
-        try save(gpa, path2, .{ .name = "d", .it = "d.it", .rig = p.rig });
+        try testSave(gpa, path2, .{ .name = "d", .it = "d.it", .rig = p.rig });
         const w2 = try std.fs.cwd().readFileAlloc(gpa, path2, 1 << 20);
         defer gpa.free(w2);
         try std.testing.expectEqualStrings(written, w2);
@@ -3630,7 +3641,7 @@ test "project: the DUST block round-trips, and an unarmed rig writes nothing" {
             ".dust = .{ .slots = .{ .{ .slot = 1 } } } }",
     });
     {
-        var p = try load(gpa, path);
+        var p = try testLoad(gpa, path);
         defer p.deinit();
         try std.testing.expectEqual(@as(u8, sidrig.IT_CAP_DUST), p.rig.it_channels);
         try p.rig.validate();
@@ -3640,7 +3651,7 @@ test "project: the DUST block round-trips, and an unarmed rig writes nothing" {
         .sub_path = path,
         .data = ".{ .it = \"d.it\", .dust = .{ .slots = .{ .{ .slot = 9 } } } }",
     });
-    try std.testing.expectError(Error.ProjectBadChannels, load(gpa, path));
+    try std.testing.expectError(Error.ProjectBadChannels, testLoad(gpa, path));
 }
 
 // XIV.a — the `.dusk` block: the DUST block's three laws one bank over,
@@ -3656,7 +3667,7 @@ test "project: the DUSK block + K## bank round-trip, unarmed writes nothing" {
 
     // BORN UNARMED: not one byte about DUSK in a project that has none
     var rig = sidrig.Rig.init();
-    try save(gpa, path, .{ .name = "k", .it = "k.it", .rig = rig });
+    try testSave(gpa, path, .{ .name = "k", .it = "k.it", .rig = rig });
     {
         const w = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
         defer gpa.free(w);
@@ -3676,12 +3687,12 @@ test "project: the DUSK block + K## bank round-trip, unarmed writes nothing" {
     bank[1].adsr = 0x28C9;
     bank[1].amp = 48;
     bank[1].morph = 0.25;
-    try save(gpa, path, .{ .name = "k", .it = "k.it", .rig = rig, .dusk_bank = &bank });
+    try testSave(gpa, path, .{ .name = "k", .it = "k.it", .rig = rig, .dusk_bank = &bank });
     const written = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
     defer gpa.free(written);
     try std.testing.expect(std.mem.indexOf(u8, written, ".dusk") != null);
     {
-        var p = try load(gpa, path);
+        var p = try testLoad(gpa, path);
         defer p.deinit();
         try std.testing.expectEqual(@as(usize, 3), p.rig.duskCount());
         try std.testing.expect(p.rig.dusk[0].on);
@@ -3702,7 +3713,7 @@ test "project: the DUSK block + K## bank round-trip, unarmed writes nothing" {
         // save -> load -> save is byte-identical
         var p2buf: [std.fs.max_path_bytes]u8 = undefined;
         const path2 = try std.fmt.bufPrint(&p2buf, "{s}/k2.zon", .{dir});
-        try save(gpa, path2, .{ .name = "k", .it = "k.it", .rig = p.rig, .dusk_bank = p.dusk_bank });
+        try testSave(gpa, path2, .{ .name = "k", .it = "k.it", .rig = p.rig, .dusk_bank = p.dusk_bank });
         const w2 = try std.fs.cwd().readFileAlloc(gpa, path2, 1 << 20);
         defer gpa.free(w2);
         try std.testing.expectEqualStrings(written, w2);
@@ -3717,7 +3728,7 @@ test "project: the DUSK block + K## bank round-trip, unarmed writes nothing" {
             ".{ .idx = 1, .frame_len = 60000, .amp = 200, .morph = 7.5 } } } }",
     });
     {
-        var p = try load(gpa, path);
+        var p = try testLoad(gpa, path);
         defer p.deinit();
         try std.testing.expectEqual(@as(u8, sidrig.IT_CAP_DUSK), p.rig.it_channels);
         try p.rig.validate();
@@ -3730,7 +3741,7 @@ test "project: the DUSK block + K## bank round-trip, unarmed writes nothing" {
         .sub_path = path,
         .data = ".{ .it = \"k.it\", .dusk = .{ .slots = .{ .{ .slot = 9 } } } }",
     });
-    try std.testing.expectError(Error.ProjectBadChannels, load(gpa, path));
+    try std.testing.expectError(Error.ProjectBadChannels, testLoad(gpa, path));
 }
 
 // XIV.b — the K## tables + the alias switch: v5's vocabulary under
@@ -3761,7 +3772,7 @@ test "project: the DUSK tables and alias round-trip, and virgin tables write not
     bank[1].pitch_steps[1] = .{ .mode = .rel_semitone, .value = 12 };
     bank[1].pitch_steps[2] = .{ .mode = .glide_to, .value = -12 };
 
-    try save(gpa, path, .{ .name = "kt", .it = "kt.it", .rig = rig, .dusk_bank = &bank });
+    try testSave(gpa, path, .{ .name = "kt", .it = "kt.it", .rig = rig, .dusk_bank = &bank });
     const written = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
     defer gpa.free(written);
     // the virgin patch stays quiet about what nobody wrote
@@ -3773,7 +3784,7 @@ test "project: the DUSK tables and alias round-trip, and virgin tables write not
     try std.testing.expect(std.mem.indexOf(u8, between, ".tables") == null);
     try std.testing.expect(std.mem.indexOf(u8, between, ".alias") == null);
 
-    var p = try load(gpa, path);
+    var p = try testLoad(gpa, path);
     defer p.deinit();
     const got = &p.dusk_bank[1];
     try std.testing.expectEqual(duskm.Alias.raw, got.alias);
@@ -3790,7 +3801,7 @@ test "project: the DUSK tables and alias round-trip, and virgin tables write not
     // save -> load -> save is byte-identical
     var p2buf: [std.fs.max_path_bytes]u8 = undefined;
     const path2 = try std.fmt.bufPrint(&p2buf, "{s}/kt2.zon", .{dir});
-    try save(gpa, path2, .{ .name = "kt", .it = "kt.it", .rig = p.rig, .dusk_bank = p.dusk_bank });
+    try testSave(gpa, path2, .{ .name = "kt", .it = "kt.it", .rig = p.rig, .dusk_bank = p.dusk_bank });
     const w2 = try std.fs.cwd().readFileAlloc(gpa, path2, 1 << 20);
     defer gpa.free(w2);
     try std.testing.expectEqualStrings(written, w2);
@@ -3801,7 +3812,7 @@ test "project: the DUSK tables and alias round-trip, and virgin tables write not
         .data = ".{ .it = \"kt.it\", .dusk = .{ .slots = .{ .{ .slot = 1 } }, .patches = .{ " ++
             ".{ .idx = 1, .tables = .{ .morph = .{ .len = 200, .loop_start = 99, .rate = 1.0e30 } } } } } }",
     });
-    var q = try load(gpa, path);
+    var q = try testLoad(gpa, path);
     defer q.deinit();
     try std.testing.expectEqual(@as(u8, duskm.TABLE_LEN), q.dusk_bank[0].morph_clock.len);
     try std.testing.expectEqual(@as(u8, duskm.TABLE_LEN - 1), q.dusk_bank[0].morph_clock.loop_start);
@@ -3830,7 +3841,7 @@ test "project: the DUSK filter base and table round-trip (v7)" {
     bank[1].filter_steps[0] = .{ .cutoff = 0x100, .set_cutoff = true };
     bank[1].filter_steps[1] = .{ .lp = true, .hp = true, .set_mode = true, .res = 0xFF, .set_res = true };
 
-    try save(gpa, path, .{ .name = "kf", .it = "kf.it", .rig = rig, .dusk_bank = &bank });
+    try testSave(gpa, path, .{ .name = "kf", .it = "kf.it", .rig = rig, .dusk_bank = &bank });
     const written = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
     defer gpa.free(written);
     // the dry patch stays quiet about the filter nobody dialed
@@ -3839,7 +3850,7 @@ test "project: the DUSK filter base and table round-trip (v7)" {
     try std.testing.expect(std.mem.indexOf(u8, written[dry_at..wet_at], ".filter") == null);
     try std.testing.expect(std.mem.indexOf(u8, written[wet_at..], ".filter") != null);
 
-    var p = try load(gpa, path);
+    var p = try testLoad(gpa, path);
     defer p.deinit();
     const got = &p.dusk_bank[1];
     try std.testing.expectEqual(@as(u16, 0x180), got.filter.cutoff);
@@ -3855,7 +3866,7 @@ test "project: the DUSK filter base and table round-trip (v7)" {
     // save -> load -> save is byte-identical
     var p2buf: [std.fs.max_path_bytes]u8 = undefined;
     const path2 = try std.fmt.bufPrint(&p2buf, "{s}/kf2.zon", .{dir});
-    try save(gpa, path2, .{ .name = "kf", .it = "kf.it", .rig = p.rig, .dusk_bank = p.dusk_bank });
+    try testSave(gpa, path2, .{ .name = "kf", .it = "kf.it", .rig = p.rig, .dusk_bank = p.dusk_bank });
     const w2 = try std.fs.cwd().readFileAlloc(gpa, path2, 1 << 20);
     defer gpa.free(w2);
     try std.testing.expectEqualStrings(written, w2);
@@ -3867,7 +3878,7 @@ test "project: the DUSK filter base and table round-trip (v7)" {
             ".{ .idx = 1, .filter = .{ .cutoff = 60000, .res = 99, .lp = true }, " ++
             ".tables = .{ .filter = .{ .len = 1, .steps = .{ .{ .cutoff = 60000, .set_cutoff = true } } } } } } } }",
     });
-    var q = try load(gpa, path);
+    var q = try testLoad(gpa, path);
     defer q.deinit();
     try std.testing.expectEqual(duskm.FILTER_CUTOFF_MAX, q.dusk_bank[0].filter.cutoff);
     // res is the FULL BYTE (B14): 99 is a legal value, not an overflow —
@@ -3899,7 +3910,7 @@ test "project: the DUSK mod matrix and amp_src round-trip (v8)" {
     bank[1].routes[0] = .{ .src = .lfo_a, .dst = .morph, .amount = 40 };
     bank[1].routes[7] = .{ .src = .velocity, .dst = .drive, .amount = 191, .curve = .exp };
 
-    try save(gpa, path, .{ .name = "km", .it = "km.it", .rig = rig, .dusk_bank = &bank });
+    try testSave(gpa, path, .{ .name = "km", .it = "km.it", .rig = rig, .dusk_bank = &bank });
     const written = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
     defer gpa.free(written);
     // omit-when-virgin: the quiet patch says nothing about the matrix
@@ -3912,7 +3923,7 @@ test "project: the DUSK mod matrix and amp_src round-trip (v8)" {
     try std.testing.expect(std.mem.indexOf(u8, written[moving_at..], ".src = .velocity") != null);
     try std.testing.expect(std.mem.indexOf(u8, written[moving_at..], ".dst = .drive") != null);
 
-    var p = try load(gpa, path);
+    var p = try testLoad(gpa, path);
     defer p.deinit();
     const got = &p.dusk_bank[1];
     try std.testing.expectEqual(duskm.AmpSrc.env_d, got.amp_src);
@@ -3929,7 +3940,7 @@ test "project: the DUSK mod matrix and amp_src round-trip (v8)" {
     // save -> load -> save is byte-identical
     var p2buf: [std.fs.max_path_bytes]u8 = undefined;
     const path2 = try std.fmt.bufPrint(&p2buf, "{s}/km2.zon", .{dir});
-    try save(gpa, path2, .{ .name = "km", .it = "km.it", .rig = p.rig, .dusk_bank = p.dusk_bank });
+    try testSave(gpa, path2, .{ .name = "km", .it = "km.it", .rig = p.rig, .dusk_bank = p.dusk_bank });
     const w2 = try std.fs.cwd().readFileAlloc(gpa, path2, 1 << 20);
     defer gpa.free(w2);
     try std.testing.expectEqualStrings(written, w2);
@@ -3943,7 +3954,7 @@ test "project: the DUSK mod matrix and amp_src round-trip (v8)" {
             ".{ .idx = 1, .src = .note, .dst = .pitch, .amount = 30000 }, " ++
             ".{ .idx = 9, .src = .lfo_a, .dst = .cutoff, .amount = 5 } } } } } } }",
     });
-    var q = try load(gpa, path);
+    var q = try testLoad(gpa, path);
     defer q.deinit();
     try std.testing.expectEqual(@as(i16, 9600), q.dusk_bank[0].routes[0].amount); // the cents rail
     try std.testing.expectEqual(duskm.ModDest.none, q.dusk_bank[0].routes[7].dst); // idx 9 dropped
@@ -3972,7 +3983,7 @@ test "project: the DUSK voice grid round-trips (v9), a one-voice patch writes no
     bank[1].width = 64;
     bank[1].phase = .aligned;
 
-    try save(gpa, path, .{ .name = "kp", .it = "kp.it", .rig = rig, .dusk_bank = &bank });
+    try testSave(gpa, path, .{ .name = "kp", .it = "kp.it", .rig = rig, .dusk_bank = &bank });
     const written = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
     defer gpa.free(written);
     // omit-when-virgin: the one-voice patch says nothing of the grid
@@ -3983,7 +3994,7 @@ test "project: the DUSK voice grid round-trips (v9), a one-voice patch writes no
     try std.testing.expect(std.mem.indexOf(u8, written[poly_at..], ".voices = 4") != null);
     try std.testing.expect(std.mem.indexOf(u8, written[poly_at..], ".phase = .aligned") != null);
 
-    var p = try load(gpa, path);
+    var p = try testLoad(gpa, path);
     defer p.deinit();
     try std.testing.expectEqual(@as(u8, 1), p.dusk_bank[0].voices);
     const got = &p.dusk_bank[1];
@@ -3996,7 +4007,7 @@ test "project: the DUSK voice grid round-trips (v9), a one-voice patch writes no
     // save -> load -> save is byte-identical
     var p2buf: [std.fs.max_path_bytes]u8 = undefined;
     const path2 = try std.fmt.bufPrint(&p2buf, "{s}/kp2.zon", .{dir});
-    try save(gpa, path2, .{ .name = "kp", .it = "kp.it", .rig = p.rig, .dusk_bank = p.dusk_bank });
+    try testSave(gpa, path2, .{ .name = "kp", .it = "kp.it", .rig = p.rig, .dusk_bank = p.dusk_bank });
     const w2 = try std.fs.cwd().readFileAlloc(gpa, path2, 1 << 20);
     defer gpa.free(w2);
     try std.testing.expectEqualStrings(written, w2);
@@ -4009,7 +4020,7 @@ test "project: the DUSK voice grid round-trips (v9), a one-voice patch writes no
             ".{ .idx = 1, .voices = 99, .interval = .{ 90, -90, 0, 0, 0, 0, 0, 0 }, " ++
             ".strum_ms = 9999, .width = 200 } } } }",
     });
-    var q = try load(gpa, path);
+    var q = try testLoad(gpa, path);
     defer q.deinit();
     try std.testing.expectEqual(@as(u8, duskm.MAX_VOICES), q.dusk_bank[0].voices);
     try std.testing.expectEqual(duskm.CHORD_MAX, q.dusk_bank[0].interval[0]);
@@ -4046,7 +4057,7 @@ test "project: the DUSK dialect bindings round-trip (v10), untouched ones write 
     bank[1].macros[15] = .{ .dest = .drive, .min = 16, .max = 200, .curve = .exp };
     bank[1].amp_trig = .zero;
 
-    try save(gpa, path1, .{ .name = "kd", .it = "kd.it", .rig = rig, .dusk_bank = &bank });
+    try testSave(gpa, path1, .{ .name = "kd", .it = "kd.it", .rig = rig, .dusk_bank = &bank });
     const written = try std.fs.cwd().readFileAlloc(gpa, path1, 1 << 20);
     defer gpa.free(written);
     const quiet_at = std.mem.indexOf(u8, written, "QUIET").?;
@@ -4059,7 +4070,7 @@ test "project: the DUSK dialect bindings round-trip (v10), untouched ones write 
     try std.testing.expect(std.mem.indexOf(u8, written[speaks_at..], "SWEEP") != null);
     try std.testing.expect(std.mem.indexOf(u8, written[speaks_at..], ".amp_trig = .zero") != null);
 
-    var p = try load(gpa, path1);
+    var p = try testLoad(gpa, path1);
     defer p.deinit();
     try std.testing.expect(std.meta.eql(p.dusk_bank[0].vel, duskm.defaultVelBind()));
     const got = &p.dusk_bank[1];
@@ -4070,7 +4081,7 @@ test "project: the DUSK dialect bindings round-trip (v10), untouched ones write 
     try std.testing.expectEqual(duskm.BindCurve.exp, got.macros[15].curve);
     try std.testing.expectEqual(duskm.AmpTrig.zero, got.amp_trig);
     // save -> load -> save is byte-identical
-    try save(gpa, path2, .{ .name = "kd", .it = "kd.it", .rig = p.rig, .dusk_bank = p.dusk_bank });
+    try testSave(gpa, path2, .{ .name = "kd", .it = "kd.it", .rig = p.rig, .dusk_bank = p.dusk_bank });
     const w2 = try std.fs.cwd().readFileAlloc(gpa, path2, 1 << 20);
     defer gpa.free(w2);
     try std.testing.expectEqualStrings(written, w2);
@@ -4082,7 +4093,7 @@ test "project: the DUSK dialect bindings round-trip (v10), untouched ones write 
             ".{ .idx = 1, .vel = .{ .dest = .pitch, .min = -30000, .max = 30000 }, " ++
             ".macros = .{ .{ .idx = 99, .dest = .amp, .max = 64 } } } } } }",
     });
-    var q = try load(gpa, path1);
+    var q = try testLoad(gpa, path1);
     defer q.deinit();
     try std.testing.expectEqual(@as(i16, -9600), q.dusk_bank[0].vel.min);
     try std.testing.expectEqual(@as(i16, 9600), q.dusk_bank[0].vel.max);
@@ -4108,14 +4119,14 @@ test "project: a DUST slot's chip round-trips; a patch's old one is ignored" {
     try rig.setDust(2, true);
     rig.dust[2].model = .mos8580;
     var bank: [dustm.PATCHES]dustm.Patch = @splat(dustm.defaultPatch());
-    try save(gpa, path, .{ .name = "m", .it = "m.it", .rig = rig, .dust_bank = &bank });
+    try testSave(gpa, path, .{ .name = "m", .it = "m.it", .rig = rig, .dust_bank = &bank });
     {
         const w = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
         defer gpa.free(w);
         // exactly ONE model spelling: the default is silence, as ever
         try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, w, ".model = \"8580\""));
         try std.testing.expect(std.mem.indexOf(u8, w, "\"6581\"") == null);
-        var p = try load(gpa, path);
+        var p = try testLoad(gpa, path);
         defer p.deinit();
         try std.testing.expectEqual(sidrig.Model.mos6581, p.rig.dust[0].model);
         try std.testing.expectEqual(sidrig.Model.mos8580, p.rig.dust[2].model);
@@ -4138,7 +4149,7 @@ test "project: a DUST slot's chip round-trips; a patch's old one is ignored" {
     ;
     const opath = try std.fmt.bufPrint(&pbuf, "{s}/old.zon", .{dir});
     try std.fs.cwd().writeFile(.{ .sub_path = opath, .data = old });
-    var q = try load(gpa, opath);
+    var q = try testLoad(gpa, opath);
     defer q.deinit();
     try std.testing.expect(q.rig.dust[0].on);
     try std.testing.expectEqual(sidrig.Model.mos6581, q.rig.dust[0].model);
@@ -4166,13 +4177,13 @@ test "project: the DUST patch bank round-trips, and blank patches write nothing"
 
     // a bank nobody has touched: the slots go in the file, the patches
     // do not — 32 untouched patches say exactly what absence says
-    try save(gpa, path, .{ .name = "b", .it = "b.it", .rig = rig, .dust_bank = &bank });
+    try testSave(gpa, path, .{ .name = "b", .it = "b.it", .rig = rig, .dust_bank = &bank });
     {
         const w = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
         defer gpa.free(w);
         try std.testing.expect(std.mem.indexOf(u8, w, ".slots") != null);
         try std.testing.expect(std.mem.indexOf(u8, w, ".patches") == null);
-        var p = try load(gpa, path);
+        var p = try testLoad(gpa, path);
         defer p.deinit();
         try std.testing.expectEqual(@as(usize, 0), p.dust_bank.len);
     }
@@ -4187,7 +4198,7 @@ test "project: the DUST patch bank round-trips, and blank patches write nothing"
     bank[1].wave[2] = .{ .hold = false, .ctrl = 0x40 };
     bank[1].pitch_clock = .{ .len = 2, .dir = .pingpong };
     bank[1].pitch[1] = .{ .mode = .rel_semitone, .value = 7 };
-    try save(gpa, path, .{ .name = "b", .it = "b.it", .rig = rig, .dust_bank = &bank });
+    try testSave(gpa, path, .{ .name = "b", .it = "b.it", .rig = rig, .dust_bank = &bank });
     const written = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
     defer gpa.free(written);
     try std.testing.expect(std.mem.indexOf(u8, written, "PULSE CHATTER") != null);
@@ -4196,7 +4207,7 @@ test "project: the DUST patch bank round-trips, and blank patches write nothing"
     // ... and only the two tables that hold something
     try std.testing.expect(std.mem.indexOf(u8, written, ".pulse") == null);
 
-    var p = try load(gpa, path);
+    var p = try testLoad(gpa, path);
     defer p.deinit();
     try std.testing.expectEqual(dustm.PATCHES, p.dust_bank.len);
     const got = &p.dust_bank[1];
@@ -4217,7 +4228,7 @@ test "project: the DUST patch bank round-trips, and blank patches write nothing"
     // save -> load -> save is byte-identical
     var p2buf: [std.fs.max_path_bytes]u8 = undefined;
     const path2 = try std.fmt.bufPrint(&p2buf, "{s}/b2.zon", .{dir});
-    try save(gpa, path2, .{
+    try testSave(gpa, path2, .{
         .name = "b",
         .it = "b.it",
         .rig = p.rig,
@@ -4231,9 +4242,9 @@ test "project: the DUST patch bank round-trips, and blank patches write nothing"
     // rows past `len` keep their data through a save
     var short = bank;
     short[1].wave_clock.len = 1;
-    try save(gpa, path2, .{ .name = "b", .it = "b.it", .rig = rig, .dust_bank = &short });
+    try testSave(gpa, path2, .{ .name = "b", .it = "b.it", .rig = rig, .dust_bank = &short });
     {
-        var p3 = try load(gpa, path2);
+        var p3 = try testLoad(gpa, path2);
         defer p3.deinit();
         try std.testing.expectEqual(@as(u8, 1), p3.dust_bank[1].wave_clock.len);
         try std.testing.expectEqual(@as(u8, 0x40), p3.dust_bank[1].wave[2].ctrl);
@@ -4249,7 +4260,7 @@ test "project: the DUST patch bank round-trips, and blank patches write nothing"
         \\  .{ .idx = 99 } } } }
     });
     {
-        var p4 = try load(gpa, path);
+        var p4 = try testLoad(gpa, path);
         defer p4.deinit();
         const q = &p4.dust_bank[0];
         try std.testing.expectEqual(@as(u16, 4000), q.control_hz);
@@ -4277,7 +4288,7 @@ test "project: DUST's MODULATION round-trips, and a still patch writes none" {
     // a patch with a name but no modulation writes no `.mod` block:
     // BORN STILL is what absence means (XIII.c)
     bank[0].setName("QUIET");
-    try save(gpa, path, .{ .name = "m", .it = "m.it", .rig = rig, .dust_bank = &bank });
+    try testSave(gpa, path, .{ .name = "m", .it = "m.it", .rig = rig, .dust_bank = &bank });
     {
         const w = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
         defer gpa.free(w);
@@ -4306,7 +4317,7 @@ test "project: DUST's MODULATION round-trips, and a still patch writes none" {
     };
     bank[0].routes[0] = .{ .src = .lfo_b, .dst = .pw_all, .amount = 800, .curve = .bipolar };
     bank[0].routes[3] = .{ .src = .env_a, .dst = .detune_all, .amount = -150 };
-    try save(gpa, path, .{ .name = "m", .it = "m.it", .rig = rig, .dust_bank = &bank });
+    try testSave(gpa, path, .{ .name = "m", .it = "m.it", .rig = rig, .dust_bank = &bank });
     const written = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
     defer gpa.free(written);
     // SPARSE: one LFO of four, one envelope of two, two routes of eight
@@ -4315,7 +4326,7 @@ test "project: DUST's MODULATION round-trips, and a still patch writes none" {
     // the patch's own, plus one LFO, one envelope and two routes
     try std.testing.expectEqual(@as(usize, 5), std.mem.count(u8, written, ".idx ="));
 
-    var p = try load(gpa, path);
+    var p = try testLoad(gpa, path);
     defer p.deinit();
     const got = &p.dust_bank[0];
     try std.testing.expectEqual(dustm.LfoShape.s_and_h, got.lfos[1].shape);
@@ -4336,7 +4347,7 @@ test "project: DUST's MODULATION round-trips, and a still patch writes none" {
     // save -> load -> save is byte-identical
     var p2buf: [std.fs.max_path_bytes]u8 = undefined;
     const path2 = try std.fmt.bufPrint(&p2buf, "{s}/m2.zon", .{dir});
-    try save(gpa, path2, .{
+    try testSave(gpa, path2, .{
         .name = "m",
         .it = "m.it",
         .rig = p.rig,
@@ -4357,7 +4368,7 @@ test "project: DUST's MODULATION round-trips, and a still patch writes none" {
         \\                  .{ .idx = 9, .dst = .cutoff, .amount = 1 } } } } } } }
     });
     {
-        var p3 = try load(gpa, path);
+        var p3 = try testLoad(gpa, path);
         defer p3.deinit();
         const q = &p3.dust_bank[0];
         try std.testing.expectEqual(@as(i8, 100), q.lfos[0].depth);
@@ -4374,7 +4385,7 @@ test "project: an empty comment and an empty rig write nothing at all" {
     const dir = try tmp.dir.realpath(".", &buf);
     var pbuf: [std.fs.max_path_bytes]u8 = undefined;
     const path = try std.fmt.bufPrint(&pbuf, "{s}/plain.zon", .{dir});
-    try save(gpa, path, .{ .name = "plain", .it = "p.it" });
+    try testSave(gpa, path, .{ .name = "plain", .it = "p.it" });
     const written = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
     defer gpa.free(written);
     try std.testing.expect(std.mem.indexOf(u8, written, ".comment") == null);
@@ -4396,7 +4407,7 @@ test "project: a chipless project can declare its own IT CHANNELS (IX.1)" {
     // so a pure-IT project could never remember how wide it was.
     var r = sidrig.Rig.init();
     r.it_channels = 24;
-    try save(gpa, path, .{ .name = "wide", .it = "w.it", .rig = r, .declare_it_channels = true });
+    try testSave(gpa, path, .{ .name = "wide", .it = "w.it", .rig = r, .declare_it_channels = true });
     {
         const written = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
         defer gpa.free(written);
@@ -4406,21 +4417,21 @@ test "project: a chipless project can declare its own IT CHANNELS (IX.1)" {
     // ... and it comes back declared, so the loader hands it through
     // instead of letting the caller measure the song (IX.1)
     {
-        var p = try load(gpa, path);
+        var p = try testLoad(gpa, path);
         defer p.deinit();
         try std.testing.expect(p.it_channels_declared);
         try std.testing.expectEqual(@as(u8, 24), p.rig.it_channels);
     }
     // the same rig with the flag down writes nothing and loads
     // UNDECLARED — which is what tells the caller to measure
-    try save(gpa, path, .{ .name = "wide", .it = "w.it", .rig = r });
+    try testSave(gpa, path, .{ .name = "wide", .it = "w.it", .rig = r });
     {
         const written = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
         defer gpa.free(written);
         try std.testing.expect(std.mem.indexOf(u8, written, ".it_channels") == null);
     }
     {
-        var p = try load(gpa, path);
+        var p = try testLoad(gpa, path);
         defer p.deinit();
         try std.testing.expect(!p.it_channels_declared);
     }
@@ -4441,14 +4452,14 @@ test "project: the session chord table round-trips — empty writes nothing" {
 
     // chord 1 = [0C 10] RET · chord 2 = [] LOOP (chordedit's own fixture)
     const table = [_]u8{ 0x0C, 0x10, 0x7E, 0x7F };
-    try save(gpa, p1, .{ .name = "c", .it = "song.it", .chords = &table });
-    var pr = try load(gpa, p1);
+    try testSave(gpa, p1, .{ .name = "c", .it = "song.it", .chords = &table });
+    var pr = try testLoad(gpa, p1);
     defer pr.deinit();
     try std.testing.expectEqual(@as(usize, 4), pr.chords_len);
     try std.testing.expectEqualSlices(u8, &table, pr.chords[0..pr.chords_len]);
 
     // save -> load -> save = byte identity (the bounce block's bar)
-    try save(gpa, p2, .{ .name = "c", .it = pr.raw_it.?, .chords = pr.chords[0..pr.chords_len] });
+    try testSave(gpa, p2, .{ .name = "c", .it = pr.it.?, .chords = pr.chords[0..pr.chords_len] });
     const a = std.fs.cwd().readFileAlloc(gpa, p1, 1 << 20) catch unreachable;
     defer gpa.free(a);
     const b = std.fs.cwd().readFileAlloc(gpa, p2, 1 << 20) catch unreachable;
@@ -4456,7 +4467,7 @@ test "project: the session chord table round-trips — empty writes nothing" {
     try std.testing.expectEqualStrings(a, b);
 
     // an empty table writes NO key at all
-    try save(gpa, p3, .{ .name = "cv", .it = "song.it" });
+    try testSave(gpa, p3, .{ .name = "cv", .it = "song.it" });
     const v = std.fs.cwd().readFileAlloc(gpa, p3, 1 << 20) catch unreachable;
     defer gpa.free(v);
     try std.testing.expect(std.mem.indexOf(u8, v, "chords") == null);
@@ -4479,8 +4490,8 @@ test "project: the bounce block round-trips — and a virgin one writes nothing"
     cfg.stems[0] = 1;
     cfg.stems[1] = 4;
     cfg.stems_len = 2;
-    try save(gpa, p1, .{ .name = "b", .it = "song.it", .bounce = cfg });
-    var pr = try load(gpa, p1);
+    try testSave(gpa, p1, .{ .name = "b", .it = "song.it", .bounce = cfg });
+    var pr = try testLoad(gpa, p1);
     defer pr.deinit();
     try std.testing.expectEqual(@as(u32, 204), pr.bounce.seconds);
     try std.testing.expectEqual(@as(u32, 5), pr.bounce.fade);
@@ -4492,7 +4503,7 @@ test "project: the bounce block round-trips — and a virgin one writes nothing"
     try std.testing.expectEqual(@as(u8, 4), pr.bounce.stems[1]);
 
     // save -> load -> save = byte identity (the mixer block's own bar)
-    try save(gpa, p2, .{ .name = "b", .it = pr.raw_it.?, .bounce = pr.bounce });
+    try testSave(gpa, p2, .{ .name = "b", .it = pr.it.?, .bounce = pr.bounce });
     const a = std.fs.cwd().readFileAlloc(gpa, p1, 1 << 20) catch unreachable;
     defer gpa.free(a);
     const b = std.fs.cwd().readFileAlloc(gpa, p2, 1 << 20) catch unreachable;
@@ -4500,7 +4511,7 @@ test "project: the bounce block round-trips — and a virgin one writes nothing"
     try std.testing.expectEqualStrings(a, b);
 
     // a virgin bounce writes NO key at all
-    try save(gpa, p3, .{ .name = "v", .it = "song.it" });
+    try testSave(gpa, p3, .{ .name = "v", .it = "song.it" });
     const v = std.fs.cwd().readFileAlloc(gpa, p3, 1 << 20) catch unreachable;
     defer gpa.free(v);
     try std.testing.expect(std.mem.indexOf(u8, v, "bounce") == null);
@@ -4546,7 +4557,7 @@ test "project: XIII.d's TOPOLOGY round-trips, and a unison patch writes none" {
     // one topology line, so a file from the letter before opens as the
     // file it was
     bank[0].setName("PLAIN");
-    try save(gpa, path, .{ .name = "m", .it = "m.it", .rig = rig, .dust_bank = &bank });
+    try testSave(gpa, path, .{ .name = "m", .it = "m.it", .rig = rig, .dust_bank = &bank });
     {
         const w = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
         defer gpa.free(w);
@@ -4565,14 +4576,14 @@ test "project: XIII.d's TOPOLOGY round-trips, and a unison patch writes none" {
     bank[0].hr_ms = 12;
     bank[0].strum_ms = 40;
     bank[0].grain_spread = 33;
-    try save(gpa, path, .{ .name = "m", .it = "m.it", .rig = rig, .dust_bank = &bank });
+    try testSave(gpa, path, .{ .name = "m", .it = "m.it", .rig = rig, .dust_bank = &bank });
     const written = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
     defer gpa.free(written);
     try std.testing.expect(std.mem.indexOf(u8, written, ".voice_mode = .chord") != null);
     try std.testing.expect(std.mem.indexOf(u8, written, ".gate_source = .grain") != null);
     try std.testing.expect(std.mem.indexOf(u8, written, ".hard_restart = .full") != null);
 
-    var p = try load(gpa, path);
+    var p = try testLoad(gpa, path);
     defer p.deinit();
     const got = &p.dust_bank[0];
     try std.testing.expectEqual(dustm.VoiceMode.chord, got.voice_mode);
@@ -4588,7 +4599,7 @@ test "project: XIII.d's TOPOLOGY round-trips, and a unison patch writes none" {
     // save -> load -> save is byte-identical
     var p2buf: [std.fs.max_path_bytes]u8 = undefined;
     const path2 = try std.fmt.bufPrint(&p2buf, "{s}/m2.zon", .{dir});
-    try save(gpa, path2, .{
+    try testSave(gpa, path2, .{
         .name = "m",
         .it = "m.it",
         .rig = p.rig,
@@ -4607,7 +4618,7 @@ test "project: XIII.d's TOPOLOGY round-trips, and a unison patch writes none" {
         \\     .grain_hz = 4.0e3, .hr_ms = 9000, .grain_spread = 200 } } } }
     });
     {
-        var p3 = try load(gpa, path);
+        var p3 = try testLoad(gpa, path);
         defer p3.deinit();
         const q = &p3.dust_bank[0];
         try std.testing.expectEqual(dustm.CHORD_MAX, q.chord[0]);
@@ -4636,7 +4647,7 @@ test "project: XIII.e++'s AMP ENVELOPE round-trips, and .chip writes nothing" {
     // writes not one amp_src line, so every pre-§8j file reads back as
     // the file it was
     bank[0].setName("PLAIN");
-    try save(gpa, fpath, .{ .name = "m", .it = "m.it", .rig = rig, .dust_bank = &bank });
+    try testSave(gpa, fpath, .{ .name = "m", .it = "m.it", .rig = rig, .dust_bank = &bank });
     {
         const w = try std.fs.cwd().readFileAlloc(gpa, fpath, 1 << 20);
         defer gpa.free(w);
@@ -4647,13 +4658,13 @@ test "project: XIII.e++'s AMP ENVELOPE round-trips, and .chip writes nothing" {
     // ... and dialed, both travel by NAME
     bank[0].amp_src = .env_a;
     bank[0].amp_trig = .zero;
-    try save(gpa, fpath, .{ .name = "m", .it = "m.it", .rig = rig, .dust_bank = &bank });
+    try testSave(gpa, fpath, .{ .name = "m", .it = "m.it", .rig = rig, .dust_bank = &bank });
     const written = try std.fs.cwd().readFileAlloc(gpa, fpath, 1 << 20);
     defer gpa.free(written);
     try std.testing.expect(std.mem.indexOf(u8, written, ".amp_src = .env_a") != null);
     try std.testing.expect(std.mem.indexOf(u8, written, ".amp_trig = .zero") != null);
 
-    var p = try load(gpa, fpath);
+    var p = try testLoad(gpa, fpath);
     defer p.deinit();
     try std.testing.expectEqual(dustm.AmpSrc.env_a, p.dust_bank[0].amp_src);
     try std.testing.expectEqual(dustm.AmpTrig.zero, p.dust_bank[0].amp_trig);
@@ -4661,7 +4672,7 @@ test "project: XIII.e++'s AMP ENVELOPE round-trips, and .chip writes nothing" {
     // save -> load -> save is byte-identical
     var p2buf: [std.fs.max_path_bytes]u8 = undefined;
     const path2 = try std.fmt.bufPrint(&p2buf, "{s}/m2.zon", .{dir});
-    try save(gpa, path2, .{
+    try testSave(gpa, path2, .{
         .name = "m",
         .it = "m.it",
         .rig = p.rig,
@@ -4690,8 +4701,8 @@ test "project: XIII.f — a too-new file refuses BY VERSION, whatever vocabulary
         \\    .dust = .{ .patches = .{.{ .idx = 1, .amp_src = .env_from_the_future }} },
         \\}
     ));
-    try std.testing.expect(std.mem.indexOf(u8, loadNote(), "newer DUET") != null);
-    try std.testing.expect(std.mem.indexOf(u8, loadNote(), "v12") != null);
+    try std.testing.expect(std.mem.indexOf(u8, test_diag.note(), "newer DUET") != null);
+    try std.testing.expect(std.mem.indexOf(u8, test_diag.note(), "v12") != null);
 
     // vocabulary alone — the file that slips through without a bump —
     // still refuses, and the note NAMES the literal: never a shrug
@@ -4702,14 +4713,14 @@ test "project: XIII.f — a too-new file refuses BY VERSION, whatever vocabulary
         \\    .dust = .{ .patches = .{.{ .idx = 1, .amp_src = .env_from_the_future }} },
         \\}
     ));
-    try std.testing.expect(std.mem.indexOf(u8, loadNote(), "env_from_the_future") != null);
+    try std.testing.expect(std.mem.indexOf(u8, test_diag.note(), "env_from_the_future") != null);
 
     // a load that succeeds clears the note
     var p = try parseInline(gpa,
         \\.{ .version = 3, .it = "x.it" }
     );
     p.deinit();
-    try std.testing.expectEqual(@as(usize, 0), loadNote().len);
+    try std.testing.expectEqual(@as(usize, 0), test_diag.note().len);
 }
 
 test "project: XIV.g — a foreign K## engine byte travels byte-verbatim" {
@@ -4729,18 +4740,18 @@ test "project: XIV.g — a foreign K## engine byte travels byte-verbatim" {
     var bank: [duskm.PATCHES]duskm.Patch = @splat(duskm.defaultPatch());
     bank[0].engine = 2; // a patch from a DUSK we have not written yet
     bank[0].setName("FROM THE FUTURE");
-    try save(gpa, fpath, .{ .name = "k", .it = "k.it", .rig = rig, .dusk_bank = &bank });
+    try testSave(gpa, fpath, .{ .name = "k", .it = "k.it", .rig = rig, .dusk_bank = &bank });
     const written = try std.fs.cwd().readFileAlloc(gpa, fpath, 1 << 20);
     defer gpa.free(written);
     try std.testing.expect(std.mem.indexOf(u8, written, ".engine = 2") != null);
 
-    var p = try load(gpa, fpath);
+    var p = try testLoad(gpa, fpath);
     defer p.deinit();
     try std.testing.expectEqual(@as(u8, 2), p.dusk_bank[0].engine);
 
     var p2buf: [std.fs.max_path_bytes]u8 = undefined;
     const path2 = try std.fmt.bufPrint(&p2buf, "{s}/k2.zon", .{dir});
-    try save(gpa, path2, .{
+    try testSave(gpa, path2, .{
         .name = "k",
         .it = "k.it",
         .rig = p.rig,
@@ -4772,12 +4783,12 @@ test "project: XIII.f — a foreign engine byte travels byte-verbatim" {
     var bank: [dustm.PATCHES]dustm.Patch = @splat(dustm.defaultPatch());
     bank[0].engine = 2; // a patch from a DUST we have not written yet
     bank[0].setName("FROM THE FUTURE");
-    try save(gpa, fpath, .{ .name = "m", .it = "m.it", .rig = rig, .dust_bank = &bank });
+    try testSave(gpa, fpath, .{ .name = "m", .it = "m.it", .rig = rig, .dust_bank = &bank });
     const written = try std.fs.cwd().readFileAlloc(gpa, fpath, 1 << 20);
     defer gpa.free(written);
     try std.testing.expect(std.mem.indexOf(u8, written, ".engine = 2") != null);
 
-    var p = try load(gpa, fpath);
+    var p = try testLoad(gpa, fpath);
     defer p.deinit();
     try std.testing.expectEqual(@as(u8, 2), p.dust_bank[0].engine);
 
@@ -4785,7 +4796,7 @@ test "project: XIII.f — a foreign engine byte travels byte-verbatim" {
     // nor vanishes on a build that does not know it
     var p2buf: [std.fs.max_path_bytes]u8 = undefined;
     const path2 = try std.fmt.bufPrint(&p2buf, "{s}/m2.zon", .{dir});
-    try save(gpa, path2, .{
+    try testSave(gpa, path2, .{
         .name = "m",
         .it = "m.it",
         .rig = p.rig,

@@ -1190,8 +1190,8 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
 /// not one yet. Both cockpit shapes draw it at the foot of FILES.
 fn drawProject(c: *TextCanvas, st: *const hud.State, y: usize) void {
     c.putStr(X, y, "PROJECT", theme.chan_hdr, theme.bg);
-    if (st.project) |p| {
-        c.putStr(VAL_X, y, if (p.name.len > 0) p.name else "(unnamed)", theme.text_bright, theme.bg);
+    if (st.project) |name| {
+        c.putStr(VAL_X, y, if (name.len > 0) name else "(unnamed)", theme.text_bright, theme.bg);
     } else {
         c.putStr(VAL_X, y, "(unsaved session)", theme.text_dim, theme.bg);
     }

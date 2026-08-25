@@ -27,13 +27,11 @@ const std = @import("std");
 const itf = @import("it/format.zig");
 const wav = @import("audio/wav.zig");
 const dsp = @import("audio/dsp.zig");
-const sid_eng = @import("sid/engine.zig");
 const swinst = @import("sid/swinst.zig");
 const swmod = @import("sid/swmod.zig");
 const sidrig = @import("sid/rig.zig");
-const dustm = @import("sid/dust.zig"); // DUST (XIII) — the pure core
-const duskm = @import("sid/dusk.zig"); // DUSK (XIV) — the wavetable core
 const graph = @import("graph.zig"); // THE GRAPH IS ONE (XXI.a)
+const song_mod = @import("song.zig"); // THE SONG IS ONE (XXI.b)
 
 // the laws the Engine applies, re-said here for the callers that
 // spell them `render.Solo` / `render.BlockScope` / `render.bounceMasks`
@@ -65,30 +63,17 @@ pub const Spec = struct {
     /// ruling: fade is ALWAYS available).
     fade_frames: u64 = 0,
 
-    module: ?*itf.Module = null,
-    swm: ?*swmod.SwModule = null,
-    subtune: u8 = 0,
-    /// SWI pool for hybrid chips (module + rig present).
-    pool: []const swinst.SwInstrument = &.{},
-    /// The hybrid rig — pass null for no SID channels (and for co-play,
-    /// which is either/or with hybrid by the session-5 rule).
-    rig: ?sidrig.Rig = null,
-    /// Chip model for SWM chips (standalone and co-play).
-    model: sid_eng.Model = .mos8580,
-    /// The room, BY VALUE — the honesty switch is literally this field:
-    /// the session's snapshot (WITH THE ROOM) or `.{}` (BARE SONG).
-    room: dsp.Room = .{},
-    /// Saved per-voice SID mutes (a `.zon` room fact). BARE passes 0.
-    sid_mute: u16 = 0,
-    /// The session/project chord table (s37) — the hybrid chips play
-    /// it; the job copies it into its own pinned buffer.
-    chords: []const u8 = &.{},
-    /// XIII — DUST's patch bank, BY VALUE (the room's own rule): the
-    /// job copies it, so a render is a pure function of the file and
-    /// nothing the session edits mid-bounce can move a sample.
-    dust_bank: [dustm.PATCHES]dustm.Patch = @splat(dustm.defaultPatch()),
-    /// XIV — DUSK's K## bank, the same rule.
-    dusk_bank: [duskm.PATCHES]duskm.Patch = @splat(duskm.defaultPatch()),
+    /// THE SONG the job renders (XXI.b). The job takes a SHADOW of it at
+    /// `create` — the module pointers shared, every by-value part (the
+    /// rig, the room, the saved mutes, the chord table, the two patch
+    /// banks) COPIED — so a render is a pure function of the document
+    /// as it stood, and nothing the session edits mid-bounce can move a
+    /// sample. The Song must outlive the job (the modules are shared).
+    song: *const song_mod.Song,
+    /// `--bare`, the honesty switch (SETTLED § `bare` IS A RENDER FACT):
+    /// the song files only — the shadow gets a virgin room and no saved
+    /// SID mutes. Chords and the synth banks are SONG data and stay.
+    bare: bool = false,
     solo: ?Solo = null,
     /// M39: the block bounce's strip — either/or with `solo` in
     /// practice (the bounce is its own kind of solo).
@@ -111,27 +96,14 @@ pub const Job = struct {
     alloc: std.mem.Allocator,
     spec: Spec,
 
-    // The job's own document pieces — the Engine binds to THESE by
-    // pointer (graph.Bind), which is why a Job is heap-created and
-    // never moves.
-    room: dsp.Room,
-    room_gen: std.atomic.Value(u32),
-    /// The rig the graph binds: the spec's, or "no SID at all" — a rig
-    /// no chip of which has a model, which every road reads as none.
-    rig: sidrig.Rig,
-    // the job's own chord table (s37) — the hybrid chips point HERE
-    chords_buf: [swmod.CHORDS_CAP]u8 = @splat(0),
-    chords: []u8 = &.{},
-    chord_bases: [swmod.MAX_CHORDS]u8 = @splat(0),
-    /// The job's own copies of the two patch banks — pinned, like the
-    /// chords, because the slots hold a pointer into them (XIII/XIV:
-    /// a render is a pure function of the file and nothing the session
-    /// edits mid-bounce can move a sample).
-    dust_bank: [dustm.PATCHES]dustm.Patch = @splat(dustm.defaultPatch()),
-    dusk_bank: [duskm.PATCHES]duskm.Patch = @splat(duskm.defaultPatch()),
+    /// The job's own document (XXI.b): the spec's Song SHADOWED — its
+    /// by-value parts copied, the module pointers shared — which the
+    /// Engine binds to by pointer, which is why a shadow is heap-made
+    /// and never moves. `bare` was applied when it was taken.
+    shadow: *song_mod.Song,
     /// THE GRAPH (XXI.a): the players, the chips, the racks, the room's
     /// stages, the automation layer — the live session's own assembly,
-    /// bound to the pieces above, `loop = .once`, no keyboard.
+    /// bound to the shadow, `loop = .once`, no keyboard.
     eng: ?*graph.Engine = null,
 
     writer: ?wav.StreamWriter = null,
@@ -153,22 +125,15 @@ pub const Job = struct {
     stats: Stats = .{},
 
     pub fn create(alloc: std.mem.Allocator, spec: Spec) !*Job {
+        const shadow = try song_mod.Song.shadow(alloc, spec.song, spec.bare);
+        errdefer shadow.destroy();
         const self = try alloc.create(Job);
         self.* = .{
             .alloc = alloc,
             .spec = spec,
-            .room = spec.room,
-            .room_gen = std.atomic.Value(u32).init(1),
-            .rig = spec.rig orelse sidrig.Rig.init(),
-            .dust_bank = spec.dust_bank,
-            .dusk_bank = spec.dusk_bank,
+            .shadow = shadow,
         };
-        // the chord table into the job's own pinned buffer (s37)
-        const cn = @min(spec.chords.len, self.chords_buf.len);
-        @memcpy(self.chords_buf[0..cn], spec.chords[0..cn]);
-        self.chords = self.chords_buf[0..cn];
-        swmod.computeChordBases(self.chords, &self.chord_bases);
-        errdefer self.destroy();
+        errdefer alloc.destroy(self);
         try self.wireUp();
         return self;
     }
@@ -179,35 +144,28 @@ pub const Job = struct {
     /// of I.4a), then the stem law or the block scope, then the sink.
     fn wireUp(self: *Job) !void {
         const spec = &self.spec;
-        // THE STEMS LAW, one axis over (M18: stems carry linear stages
-        // only, so they still sum to the mix). Delay, reverb and chorus
-        // are linear and ride along; the DRIVE's waveshaper and every
-        // DUCK are not, so a stem pass silences them and the receipt
-        // says so. On the job's own room copy, before the graph reads it.
+        const doc = self.shadow;
+        // THE STEMS LAW (M18: stems carry linear stages only, so they
+        // still sum to the mix — m64's ruling: linear stages superpose,
+        // nonlinear ones lie about it). The master DYNAMICS go, the
+        // DRIVE's waveshaper and every DUCK go; delay, reverb and chorus
+        // are linear and ride along, and the receipt says so. On the
+        // job's own room copy, before the graph reads it. (The two
+        // stem roads — the CLI's walk and the popup's queue — used to
+        // switch the dynamics off themselves, the same two lines twice.)
         if (spec.solo != null) {
-            self.room.fx.drive.on = false;
-            self.room.fx.delay.duck = 0;
-            self.room.fx.reverb.duck = 0;
-            self.room.fx.chorus.duck = 0;
-            self.room.fx.drive.duck = 0;
+            doc.room.comp.on = false;
+            doc.room.lim.on = false;
+            doc.room.fx.drive.on = false;
+            doc.room.fx.delay.duck = 0;
+            doc.room.fx.reverb.duck = 0;
+            doc.room.fx.chorus.duck = 0;
+            doc.room.fx.drive.duck = 0;
         }
-        const eng = try graph.Engine.create(self.alloc, .{
-            .module = spec.module,
-            .swm = spec.swm,
-            .subtune = spec.subtune,
-            .pool = spec.pool,
-            .rig = &self.rig,
-            .sid_model = spec.model,
-            .room = &self.room,
-            .room_gen = &self.room_gen,
-            .chords = &self.chords,
-            .chord_bases = &self.chord_bases,
-            .dust_bank = &self.dust_bank,
-            .dusk_bank = &self.dusk_bank,
-        }, .{
+        const eng = try graph.Engine.create(self.alloc, doc, .{
             // the saved per-voice mutes (a `.zon` room fact); BARE
-            // passes 0 — no performance glances offline
-            .sid_mute = spec.sid_mute,
+            // passed 0 into the shadow — no performance glances offline
+            .sid_mute = doc.sid_mute,
         }, .{
             .sample_rate = spec.sample_rate,
             .loop = .once, // the song-end oracle ends it (the VisitedMap)
@@ -367,6 +325,7 @@ pub const Job = struct {
         if (self.tail.len > 0) self.alloc.free(self.tail);
         self.mem.deinit(self.alloc);
         if (self.eng) |e| e.destroy();
+        self.shadow.destroy(); // after the graph that read it
         self.alloc.destroy(self);
     }
 };
@@ -413,6 +372,15 @@ fn testModule(gpa: std.mem.Allocator) !*itf.Module {
     return m;
 }
 
+/// The test's document: a Song owning `testModule`.
+fn testSong(gpa: std.mem.Allocator) !*song_mod.Song {
+    const m = try testModule(gpa);
+    errdefer m.deinit();
+    const doc = try song_mod.Song.create(gpa);
+    doc.module = m;
+    return doc;
+}
+
 fn runMem(gpa: std.mem.Allocator, spec_in: Spec) !struct { data: []f32, stats: Stats } {
     var spec = spec_in;
     spec.sink = .mem;
@@ -424,9 +392,9 @@ fn runMem(gpa: std.mem.Allocator, spec_in: Spec) !struct { data: []f32, stats: S
 
 test "render job: deterministic, and the cap cuts at the exact frame" {
     const gpa = t.allocator;
-    const m = try testModule(gpa);
-    defer m.deinit();
-    const spec = Spec{ .sample_rate = 48000, .max_frames = 5000, .module = m };
+    const doc = try testSong(gpa);
+    defer doc.destroy();
+    const spec = Spec{ .sample_rate = 48000, .max_frames = 5000, .song = doc };
     const a = try runMem(gpa, spec);
     defer gpa.free(a.data);
     const b = try runMem(gpa, spec);
@@ -439,13 +407,13 @@ test "render job: deterministic, and the cap cuts at the exact frame" {
 
 test "render job: the VisitedMap ends a song that ends" {
     const gpa = t.allocator;
-    const m = try testModule(gpa);
-    defer m.deinit();
-    const r = try runMem(gpa, .{ .sample_rate = 48000, .max_frames = 600 * 48000, .module = m });
+    const doc = try testSong(gpa);
+    defer doc.destroy();
+    const r = try runMem(gpa, .{ .sample_rate = 48000, .max_frames = 600 * 48000, .song = doc });
     defer gpa.free(r.data);
     // one pass of pattern 0 at 6/125 (0.12 s/row); the map ends it, not
     // the cap — allow span rounding for the span the end fires inside
-    const expected: u64 = @as(u64, m.patterns[0].rows) * 5760; // rows * 0.12 s * 48 k
+    const expected: u64 = @as(u64, doc.module.?.patterns[0].rows) * 5760; // rows * 0.12 s * 48 k
     try t.expect(r.stats.frames >= expected -| CHUNK);
     try t.expect(r.stats.frames <= expected + 2 * CHUNK);
     try t.expectEqual(r.stats.frames * 2, r.data.len);
@@ -453,15 +421,15 @@ test "render job: the VisitedMap ends a song that ends" {
 
 test "render job: fade is the same render times the ramp, tail ~zero" {
     const gpa = t.allocator;
-    const m = try testModule(gpa);
-    defer m.deinit();
-    const dry = try runMem(gpa, .{ .sample_rate = 48000, .max_frames = 48000, .module = m });
+    const doc = try testSong(gpa);
+    defer doc.destroy();
+    const dry = try runMem(gpa, .{ .sample_rate = 48000, .max_frames = 48000, .song = doc });
     defer gpa.free(dry.data);
     const wet = try runMem(gpa, .{
         .sample_rate = 48000,
         .max_frames = 48000,
         .fade_frames = 24000,
-        .module = m,
+        .song = doc,
     });
     defer gpa.free(wet.data);
     try t.expectEqual(dry.data.len, wet.data.len);
@@ -488,9 +456,9 @@ test "render job: fade is the same render times the ramp, tail ~zero" {
 
 test "render job: stems sum to the mix (virgin room, the linear law)" {
     const gpa = t.allocator;
-    const m = try testModule(gpa);
-    defer m.deinit();
-    const base = Spec{ .sample_rate = 48000, .max_frames = 24000, .module = m };
+    const doc = try testSong(gpa);
+    defer doc.destroy();
+    const base = Spec{ .sample_rate = 48000, .max_frames = 24000, .song = doc };
     const mix = try runMem(gpa, base);
     defer gpa.free(mix.data);
     var s0 = base;
@@ -519,10 +487,10 @@ test "render job: stems sum to the mix (virgin room, the linear law)" {
 
 test "M39 scoped job: CUT is sample-exact row math, deterministic" {
     const gpa = t.allocator;
-    const m = try testModule(gpa);
-    defer m.deinit();
+    const doc = try testSong(gpa);
+    defer doc.destroy();
     // 16 rows at speed 6 / tempo 125 / 48k: 16 * 6 * 960 frames, exact
-    var spec = Spec{ .sample_rate = 48000, .max_frames = 500_000, .module = m };
+    var spec = Spec{ .sample_rate = 48000, .max_frames = 500_000, .song = doc };
     spec.scope = .{ .pattern = 0, .row0 = 0, .row1 = 15 };
     const a = try runMem(gpa, spec);
     defer gpa.free(a.data);
@@ -535,9 +503,9 @@ test "M39 scoped job: CUT is sample-exact row math, deterministic" {
 
 test "M39 scoped job: the channel masks are the stem law (linear sum)" {
     const gpa = t.allocator;
-    const m = try testModule(gpa);
-    defer m.deinit();
-    var base = Spec{ .sample_rate = 48000, .max_frames = 500_000, .module = m };
+    const doc = try testSong(gpa);
+    defer doc.destroy();
+    var base = Spec{ .sample_rate = 48000, .max_frames = 500_000, .song = doc };
     base.scope = .{ .pattern = 0, .row0 = 0, .row1 = 7 };
     const mix = try runMem(gpa, base);
     defer gpa.free(mix.data);
@@ -565,9 +533,9 @@ test "M39 scoped job: the channel masks are the stem law (linear sum)" {
 
 test "M39 scoped job: RING adds exactly tail_frames after the sweep" {
     const gpa = t.allocator;
-    const m = try testModule(gpa);
-    defer m.deinit();
-    var spec = Spec{ .sample_rate = 48000, .max_frames = 500_000, .module = m };
+    const doc = try testSong(gpa);
+    defer doc.destroy();
+    var spec = Spec{ .sample_rate = 48000, .max_frames = 500_000, .song = doc };
     spec.scope = .{ .pattern = 0, .row0 = 0, .row1 = 15, .tail_frames = 1234 };
     const a = try runMem(gpa, spec);
     defer gpa.free(a.data);
@@ -576,12 +544,12 @@ test "M39 scoped job: RING adds exactly tail_frames after the sweep" {
 
 test "M39 scoped job: a Cxx departure ends the strip at the jump tick" {
     const gpa = t.allocator;
-    const m = try testModule(gpa);
-    defer m.deinit();
+    const doc = try testSong(gpa);
+    defer doc.destroy();
     // C00 on row 8: row 8 still plays whole, then the wrap to row 0 is
     // a departure — 9 rows, not 16
-    m.patterns[0].cells[8 * itf.MAX_CHANNELS + 0] = .{ .fx = 3, .fxparam = 0 };
-    var spec = Spec{ .sample_rate = 48000, .max_frames = 500_000, .module = m };
+    doc.module.?.patterns[0].cells[8 * itf.MAX_CHANNELS + 0] = .{ .fx = 3, .fxparam = 0 };
+    var spec = Spec{ .sample_rate = 48000, .max_frames = 500_000, .song = doc };
     spec.scope = .{ .pattern = 0, .row0 = 0, .row1 = 15 };
     const a = try runMem(gpa, spec);
     defer gpa.free(a.data);
@@ -619,24 +587,23 @@ test "M39 scoped job: a masked SD voice is BORN gated (the s104 leak)" {
     // The chip plays SW's own default patch (the std patch) so the
     // test needs no fixture file and no pool road.
     const gpa = t.allocator;
+    const doc = try song_mod.Song.create(gpa);
+    defer doc.destroy();
     const m = try itf.Module.createSeeded(gpa, "bounce-sd");
-    defer m.deinit();
+    doc.module = m;
     // chip 0's home columns: voice 1 low, voice 2 high, voice 3 EMPTY
     m.patterns[0].cells[0 * itf.MAX_CHANNELS + 52] = .{ .note = 49, .ins = 1 };
     m.patterns[0].cells[0 * itf.MAX_CHANNELS + 53] = .{ .note = 85, .ins = 1 };
-    var rig = sidrig.Rig.init();
-    rig.chips[0].model = .mos8580;
-    const pool = [_]swinst.SwInstrument{swinst.defaultInstrument()};
+    doc.rig.chips[0].model = .mos8580;
+    doc.swi_pool.insts[0] = swinst.defaultInstrument();
     var rms: [3]f64 = undefined;
     for (0..3) |v| {
         var sp = Spec{
             .sample_rate = 48000,
             .max_frames = 500_000,
-            .module = m,
-            .rig = rig,
-            .pool = &pool,
+            .song = doc,
         };
-        var sc = bounceMasks(rig, 52 + v, 52 + v);
+        var sc = bounceMasks(doc.rig, 52 + v, 52 + v);
         sc.pattern = 0;
         sc.row0 = 0;
         sc.row1 = 7;

@@ -8,9 +8,8 @@
 //! the IT player, the SID-Wizard transport, the co-play/hybrid glue,
 //! the chips, the DUST and DUSK racks, the send-FX rack, the master
 //! chain, the grid's automation layer, the visualizer's and the scope's
-//! taps — bound to a document it does NOT own: `Bind` is pointers into
-//! whoever holds the song today (the Session live, a Job's own copies
-//! offline; XXI.b's `Song` replaces both).
+//! taps — bound to a document it does NOT own: a `*const song.Song`
+//! (XXI.b; the Session's live one, or a Job's shadow copy offline).
 //!
 //! The device callback and the bounce both drive `render`. The whole
 //! diff between the two old assemblies is `Opts` (DESIGN-LIBDUET
@@ -51,6 +50,7 @@ const dustm = @import("sid/dust.zig"); // DUST (XIII) — the pure core
 const dustrack = @import("sid/dustrack.zig"); // ... and its reSID side
 const duskm = @import("sid/dusk.zig"); // DUSK (XIV) — the wavetable core
 const duskrack = @import("sid/duskrack.zig"); // ... and its frame-memory side
+const song_mod = @import("song.zig"); // THE SONG IS ONE (XXI.b) — the document the Engine binds
 
 // ------------------------------------------------------------ the glue
 // Moved verbatim from render.zig (XXI.a), which had them verbatim from
@@ -364,36 +364,16 @@ pub const Opts = struct {
     jam: bool = false,
 };
 
-/// What the graph is bound to: POINTERS into whoever owns the document
-/// (the Session live, the Job's own pinned copies offline — a Job never
-/// moves, the Session never moves). Read at `build` time only, except
-/// what the audio thread reads through them forever after: the module
-/// (patterns, orders, the sample bank), the pool (the jam's voices hold
-/// pointers into it — GOTCHAS), the room and its generation, the chord
-/// table's slice (re-read every frame: the buffer never moves, a torn
-/// length is one of two valid lengths), the two patch banks (THE STALE
-/// JAM: never a copy). XXI.b's `Song` is this struct with an owner.
-pub const Bind = struct {
-    module: ?*itf.Module = null,
-    swm: ?*swmod.SwModule = null,
-    subtune: u8 = 0,
-    /// The S## address space — every slot, blank ones included (the
-    /// slot law: wiring an EMPTY pool costs nothing and every slot
-    /// filled later is live the moment it is filled — s58).
-    pool: []const swinst.SwInstrument = &.{},
-    /// The chip inventory + channel map + DUST/DUSK slots + quality.
-    /// "No SID at all" is `Rig.init()` — no chip has a model.
-    rig: *const sidrig.Rig,
-    /// The chip a SW module's chips are born as where the rig does not
-    /// say (boot: CLI > .zon > 8580), and the keyboard's chip 0.
-    sid_model: sid_eng.Model = .mos8580,
-    room: *const dsp.Room,
-    room_gen: *const std.atomic.Value(u32),
-    chords: *const []u8,
-    chord_bases: *const [swmod.MAX_CHORDS]u8,
-    dust_bank: *const [dustm.PATCHES]dustm.Patch,
-    dusk_bank: *const [duskm.PATCHES]duskm.Patch,
-};
+// What the graph is bound to is a `*const song.Song` (XXI.b): the
+// document with an owner. XXI.a's `Bind` was that struct as pointers
+// into whoever held the fields; the Song holds them now. Read at
+// `build` time, except what the audio thread reads through it forever
+// after: the module (patterns, orders, the sample bank), the pool (the
+// jam's voices hold pointers into it — GOTCHAS), the room and its
+// generation, the chord table's slice (re-read every frame: the buffer
+// never moves, a torn length is one of two valid lengths), the two
+// patch banks (THE STALE JAM: never a copy). A Song never moves while
+// an Engine is bound to it.
 
 /// THE MUTE LAW's inputs (M17 GLANCES + the saved per-voice mutes), in
 /// the ENGINE's own words: a strip is a chip, a DUST slot, a DUSK slot
@@ -437,7 +417,10 @@ pub const Glances = struct {
 pub const Engine = struct {
     gpa: std.mem.Allocator,
     opts: Opts,
-    bind: Bind,
+    /// THE DOCUMENT this graph plays — heap-stable for as long as the
+    /// graph is built over it (the Session's live Song, or a Job's
+    /// shadow copy).
+    song: *const song_mod.Song,
     glances: Glances,
 
     /// The chips (chip 0 permanent under `opts.jam`) + the frame lanes.
@@ -486,12 +469,12 @@ pub const Engine = struct {
     /// until this returns. Under `opts.jam` the keyboard's chip 0 is
     /// built first and outlives every content reload — the file dialog
     /// swap only rebuilds the players around the persistent chip.
-    pub fn create(gpa: std.mem.Allocator, bind: Bind, glances: Glances, opts: Opts) !*Engine {
+    pub fn create(gpa: std.mem.Allocator, song: *const song_mod.Song, glances: Glances, opts: Opts) !*Engine {
         const self = try gpa.create(Engine);
         self.* = .{
             .gpa = gpa,
             .opts = opts,
-            .bind = bind,
+            .song = song,
             .glances = glances,
             .sid = sid_eng.SidEngine.init(opts.sample_rate),
         };
@@ -501,14 +484,14 @@ pub const Engine = struct {
             // overrides) — built with THE SAMPLING KNOB the rig
             // carries (s64): every chip this Engine ever builds is
             _ = self.sid.addSid(
-                bind.sid_model,
-                @enumFromInt(@intFromEnum(bind.rig.quality)),
+                song.sid_model,
+                @enumFromInt(@intFromEnum(song.rig.quality)),
             ) catch {
                 self.sid_ok = false;
             };
         }
         if (opts.loop == .once) self.vmap = try gpa.create(pl.VisitedMap);
-        try self.build(bind, glances);
+        try self.build(song, glances);
         return self;
     }
 
@@ -541,29 +524,29 @@ pub const Engine = struct {
     /// `Job.wireUp`, line for line — the wiring ORDER is the live
     /// graph's, so every live byte survives; the offline road's order
     /// differed only in wires whose order cannot be heard). Precondition:
-    /// torn down (or fresh from `create`). `bind` and `glances` are the
+    /// torn down (or fresh from `create`). `song` and `glances` are the
     /// document and the performance state AS OF NOW — a rebuild after a
     /// content swap reads the swapped content, and the newborn player is
     /// armed with the glances that survive it (s105: a glance survives a
     /// device-stopped rebuild; only the content-replacing roads clear
     /// their words first).
-    pub fn build(self: *Engine, bind: Bind, glances: Glances) !void {
-        self.bind = bind;
+    pub fn build(self: *Engine, song: *const song_mod.Song, glances: Glances) !void {
+        self.song = song;
         self.glances = glances;
         const a = self.gpa;
         const rate = self.opts.sample_rate;
-        const rig = bind.rig;
+        const rig = &song.rig;
         const sw_rig = &self.sw_rig;
         const sid = &self.sid;
 
-        if (bind.module) |m| {
+        if (song.module) |m| {
             const p = try a.create(pl.Player);
             self.player = p;
             p.* = pl.Player.init(m, rate);
             p.loop_song = self.opts.loop == .forever;
             // the song-end oracle: (order,row,loop-state) repeats end it
             if (self.vmap) |vm| p.wireVisited(vm);
-            p.wireRoom(bind.room, bind.room_gen); // M17: before the device
+            p.wireRoom(&song.room, &song.room_gen); // M17: before the device
             p.wireAuto(&self.auto); // M33: ... and where the grid's sends land
             p.wireProbe(&self.tap.probe); // XVIII: ... and the scope's own ring
         }
@@ -573,30 +556,30 @@ pub const Engine = struct {
         // that copy is exactly how far behind the jam fell — an edit to a
         // W## was audible from the song on its next note and never from the
         // keyboard, in every session shape that carries an .swm.
-        sw_rig.jam.pool = bind.pool;
-        sw_rig.jam.bank = if (bind.swm) |sm| sm.instruments else &.{};
+        sw_rig.jam.pool = song.swi_pool.insts;
+        sw_rig.jam.bank = if (song.sw_module) |sm| sm.instruments else &.{};
         // the jam auditions the ACTIVE chord table (s37): the module's when
         // an .swm is present, else the session's own — so "nudge a chord,
         // hit a key, HEAR it" works in every session shape
-        if (bind.swm) |sm| {
+        if (song.sw_module) |sm| {
             sw_rig.jam.chords_src = &sm.chords;
             sw_rig.jam.chord_bases_src = &sm.chord_bases;
         } else {
-            sw_rig.jam.chords_src = bind.chords;
-            sw_rig.jam.chord_bases_src = bind.chord_bases;
+            sw_rig.jam.chords_src = &song.chords;
+            sw_rig.jam.chord_bases_src = &song.chord_bases;
         }
-        if (bind.swm) |sm| {
+        if (song.sw_module) |sm| {
             const p = try a.create(swplayer.SwPlayer);
             self.sw_player = p;
-            p.* = swplayer.SwPlayer.init(sm, bind.subtune);
-            if (bind.module == null) sw_rig.song = p; // lane-driven .song mode
+            p.* = swplayer.SwPlayer.init(sm, song.subtune);
+            if (song.module == null) sw_rig.song = p; // lane-driven .song mode
             // the module's chips: a .sws/.swt/.swq needs its OTHER chips
             // (boot only ever made one, and chip 2's writes would land on
             // a null slot in silence) — and ONE recipe gives chip 0 the
             // rig's model, pan and quality too, the way every render
             // always did (XXI.a: the live road kept its permanent chip
             // for a 1SID module and never published the .zon's pan on it)
-            if (self.sid_ok) try addSwmSids(sid, sm, bind.sid_model, rig);
+            if (self.sid_ok) try addSwmSids(sid, sm, song.sid_model, rig);
         }
         // M7 hybrid: the IT player clocks the SID from its tick spans.
         //
@@ -619,17 +602,17 @@ pub const Engine = struct {
         // word; the live road asked the chip-0 channel VIEW, which is
         // the same question on every rig the cockpit can build —
         // DESIGN-LIBDUET § 11).
-        if (bind.module != null and bind.swm == null and rig.activeCount() > 0 and self.sid_ok) {
+        if (song.module != null and song.sw_module == null and rig.activeCount() > 0 and self.sid_ok) {
             try wireHybrid(
                 a,
                 self.player.?,
                 &self.live,
                 sid,
-                bind.pool,
+                song.swi_pool.insts,
                 rig,
                 glances.sid_mute,
-                bind.chords,
-                bind.chord_bases,
+                &song.chords,
+                &song.chord_bases,
             );
             sw_rig.it_playing = &self.player.?.playing;
             sw_rig.setMode(.hybrid);
@@ -638,20 +621,20 @@ pub const Engine = struct {
         if (self.sid_ok) {
             if (self.opts.jam) sid.setLane(swrig.LANE_JAM, 50.0); // jam lane
             if (self.sw_player) |sp| {
-                if (bind.module != null) {
+                if (song.module != null) {
                     // M8 co-playback: NO song lane — the IT player fires the
                     // SWM calls from its tick spans and renders the engine
                     const cp = try a.create(CoPlay);
                     cp.* = .{ .sw = sp, .engine = sid };
                     self.coplay = cp;
-                    wireCoPlay(self.player.?, cp, bind.swm.?.header.fspeed);
+                    wireCoPlay(self.player.?, cp, song.sw_module.?.header.fspeed);
                     sw_rig.it_playing = &self.player.?.playing;
                     sw_rig.setMode(.hybrid);
                 } else {
                     // standalone SWM: the transport on lane 3 at fspeed x 50 Hz
                     sid.setLane(
                         swrig.LANE_SONG,
-                        50.0 * @as(f64, @floatFromInt(bind.swm.?.header.fspeed)),
+                        50.0 * @as(f64, @floatFromInt(song.sw_module.?.header.fspeed)),
                     );
                     sw_rig.setMode(.song);
                 }
@@ -680,10 +663,10 @@ pub const Engine = struct {
         // M17: the whole audio graph joins the room — the engine's chip
         // faders and the MASTER chain read the same Room the player does,
         // and `render` runs the chain after both renderers.
-        sid.wireRoom(bind.room, bind.room_gen);
+        sid.wireRoom(&song.room, &song.room_gen);
         sid.wireAuto(&self.auto);
         sid.wireProbe(&self.tap.probe);
-        self.master.wire(bind.room, bind.room_gen, rate);
+        self.master.wire(&song.room, &song.room_gen, rate);
         // M32: ... and the SEND FX rack, between the two. It is built ONCE
         // per Engine (a megabyte of delay lines is not worth rebuilding
         // for a file open) and re-wired here, because the PLAYER changes
@@ -697,7 +680,7 @@ pub const Engine = struct {
             } else |_| {}
         }
         if (self.fx) |rack| {
-            rack.wire(bind.room, bind.room_gen, rate);
+            rack.wire(&song.room, &song.room_gen, rate);
             rack.clock = if (self.player) |p| &p.snapshot else null;
             if (self.player) |p| p.wireFx(rack);
         }
@@ -798,7 +781,7 @@ pub const Engine = struct {
     /// pointer (a rig switch, a quality change on a host).
     pub fn rebuild(self: *Engine) !void {
         self.teardown();
-        self.build(self.bind, self.glances) catch |e| {
+        self.build(self.song, self.glances) catch |e| {
             self.teardown();
             return e;
         };
@@ -808,7 +791,7 @@ pub const Engine = struct {
     /// inside the device-stopped cycle (build's own), which is the one
     /// place a reSID instance may be constructed or destroyed.
     fn wireDust(self: *Engine) !void {
-        const rig = self.bind.rig;
+        const rig = &self.song.rig;
         const want = rig.dustCount() > 0;
         if (want and self.dust == null) {
             const r = self.gpa.create(dustrack.DustRack) catch return;
@@ -819,14 +802,14 @@ pub const Engine = struct {
         // XIII.b+ — the console: its knobs travel by generation, so this is
         // wired once and never again (the SidEngine's own contract), and the
         // mask composer publishes the strip glances over it.
-        rack.wireRoom(self.bind.room, self.bind.room_gen);
+        rack.wireRoom(&self.song.room, &self.song.room_gen);
         rack.wireAuto(&self.auto); // XIII.e: ... and the grid's own sends
         rack.wireProbe(&self.tap.probe);
         for (0..sidrig.MAX_DUST) |s| {
             if (rig.dust[s].on) {
                 rack.arm(
                     s,
-                    self.bind.dust_bank,
+                    &self.song.dust_bank,
                     rig.dust[s].patch,
                     rig.dust[s].model, // XV — the SLOT's chip, not the patch's
                     rig.quality,
@@ -854,7 +837,7 @@ pub const Engine = struct {
     /// `buildSets` allocates and swaps the descriptors sounding notes read,
     /// neither of which the audio thread may witness.
     fn wireDusk(self: *Engine) !void {
-        const rig = self.bind.rig;
+        const rig = &self.song.rig;
         const want = rig.duskCount() > 0;
         if (want and self.dusk == null) {
             const r = self.gpa.create(duskrack.DuskRack) catch return;
@@ -865,19 +848,19 @@ pub const Engine = struct {
         // XIV.b+ — the console: its knobs travel by generation, wired once
         // and never again (wireDust's contract, one bank over); the mask
         // composer publishes the strip glances over it.
-        rack.wireRoom(self.bind.room, self.bind.room_gen);
+        rack.wireRoom(&self.song.room, &self.song.room_gen);
         rack.wireAuto(&self.auto); // XIV.f: ... and the grid's own sends
         rack.wireProbe(&self.tap.probe);
         // the frames: every K## resolved against the LIVE sample bank, on
         // the one road where the swap is safe. A session with no module
         // still gets the built-in table (sample $00 needs no bank).
         rack.buildSets(
-            self.bind.dusk_bank,
-            if (self.bind.module) |m| m.samples else &.{},
+            &self.song.dusk_bank,
+            if (self.song.module) |m| m.samples else &.{},
         );
         for (0..sidrig.MAX_DUSK) |s| {
             if (rig.dusk[s].on) {
-                rack.arm(s, self.bind.dusk_bank, rig.dusk[s].patch) catch rack.park(s);
+                rack.arm(s, &self.song.dusk_bank, rig.dusk[s].patch) catch rack.park(s);
             } else rack.park(s);
         }
         rack.enabled.store(rack.anyOn(), .release);
@@ -945,7 +928,7 @@ pub const Engine = struct {
     /// register is touched here, so it is safe beside a running render.
     fn publishMasks(self: *Engine) void {
         const g = &self.glances;
-        const rig = self.bind.rig;
+        const rig = &self.song.rig;
         const solo_any = g.soloAny();
         // PCM channels = everything the rig does NOT bind to a chip (the
         // sdMask) — free-form rigs put voices below SD_BASE, so the mask
@@ -1166,40 +1149,23 @@ fn testModule(gpa: std.mem.Allocator) !*itf.Module {
     return m;
 }
 
-/// A Bind over a test's own pinned document pieces.
-const TestDoc = struct {
-    rig: sidrig.Rig = sidrig.Rig.init(),
-    room: dsp.Room = .{},
-    room_gen: std.atomic.Value(u32) = std.atomic.Value(u32).init(1),
-    chords: []u8 = &.{},
-    chord_bases: [swmod.MAX_CHORDS]u8 = @splat(0),
-    dust_bank: [dustm.PATCHES]dustm.Patch = @splat(dustm.defaultPatch()),
-    dusk_bank: [duskm.PATCHES]duskm.Patch = @splat(duskm.defaultPatch()),
-
-    fn bind(self: *const TestDoc, m: ?*itf.Module) Bind {
-        return .{
-            .module = m,
-            .rig = &self.rig,
-            .room = &self.room,
-            .room_gen = &self.room_gen,
-            .chords = &self.chords,
-            .chord_bases = &self.chord_bases,
-            .dust_bank = &self.dust_bank,
-            .dusk_bank = &self.dusk_bank,
-        };
-    }
-};
+/// A test's own document: a Song owning the module (XXI.b — the
+/// pinned pieces XXI.a's test doc carried are the Song's fields now).
+fn testSong(gpa: std.mem.Allocator) !*song_mod.Song {
+    const m = try testModule(gpa);
+    errdefer m.deinit();
+    const doc = try song_mod.Song.create(gpa);
+    doc.module = m;
+    return doc;
+}
 
 test "graph: two Engines in one process do not share a tap (DESIGN-LIBDUET § 7.4)" {
     const gpa = t.allocator;
-    const m = try testModule(gpa);
-    defer m.deinit();
-    const doc = try gpa.create(TestDoc);
-    defer gpa.destroy(doc);
-    doc.* = .{};
-    const a = try Engine.create(gpa, doc.bind(m), .{}, .{ .sample_rate = 48000 });
+    const doc = try testSong(gpa);
+    defer doc.destroy();
+    const a = try Engine.create(gpa, doc, .{}, .{ .sample_rate = 48000 });
     defer a.destroy();
-    const b = try Engine.create(gpa, doc.bind(m), .{}, .{ .sample_rate = 48000 });
+    const b = try Engine.create(gpa, doc, .{}, .{ .sample_rate = 48000 });
     defer b.destroy();
     a.start();
     var buf: [1024 * 2]f32 = undefined;
@@ -1221,14 +1187,11 @@ test "graph: render is the same bytes whether the host asks in one span or many"
     // for every road): a pure-PCM song rendered in 4096-frame spans and
     // in 64-frame spans lands the same samples
     const gpa = t.allocator;
-    const m = try testModule(gpa);
-    defer m.deinit();
-    const doc = try gpa.create(TestDoc);
-    defer gpa.destroy(doc);
-    doc.* = .{};
-    const big = try Engine.create(gpa, doc.bind(m), .{}, .{ .sample_rate = 48000 });
+    const doc = try testSong(gpa);
+    defer doc.destroy();
+    const big = try Engine.create(gpa, doc, .{}, .{ .sample_rate = 48000 });
     defer big.destroy();
-    const small = try Engine.create(gpa, doc.bind(m), .{}, .{ .sample_rate = 48000 });
+    const small = try Engine.create(gpa, doc, .{}, .{ .sample_rate = 48000 });
     defer small.destroy();
     big.start();
     small.start();
@@ -1244,13 +1207,10 @@ test "graph: render is the same bytes whether the host asks in one span or many"
 
 test "graph: the mute law composes the four masks in one place" {
     const gpa = t.allocator;
-    const m = try testModule(gpa);
-    defer m.deinit();
-    const doc = try gpa.create(TestDoc);
-    defer gpa.destroy(doc);
-    doc.* = .{};
+    const doc = try testSong(gpa);
+    defer doc.destroy();
     doc.rig.chips[0].model = .mos8580; // chip 0 at its home, 52..54
-    const eng = try Engine.create(gpa, doc.bind(m), .{}, .{ .sample_rate = 48000 });
+    const eng = try Engine.create(gpa, doc, .{}, .{ .sample_rate = 48000 });
     defer eng.destroy();
     try t.expect(eng.hybridOn());
     // nothing soloed, nothing muted: every mask clear
@@ -1285,27 +1245,23 @@ test "graph: the mute law composes the four masks in one place" {
 
 test "graph: the keyboard's chip is permanent under opts.jam and absent without" {
     const gpa = t.allocator;
-    const m = try testModule(gpa);
-    defer m.deinit();
-    const doc = try gpa.create(TestDoc);
-    defer gpa.destroy(doc);
-    doc.* = .{};
-    const bare = try Engine.create(gpa, doc.bind(m), .{}, .{ .sample_rate = 48000 });
+    const doc = try testSong(gpa);
+    defer doc.destroy();
+    const bare = try Engine.create(gpa, doc, .{}, .{ .sample_rate = 48000 });
     defer bare.destroy();
     try t.expect(bare.sid.sids[0] == null);
     try t.expectEqual(swrig.SidRig.Mode.off, bare.sw_rig.getMode());
     try t.expect(!bare.sid.enabled.load(.acquire));
-    const keys = try Engine.create(gpa, doc.bind(m), .{}, .{ .sample_rate = 48000, .loop = .forever, .jam = true });
+    const keys = try Engine.create(gpa, doc, .{}, .{ .sample_rate = 48000, .loop = .forever, .jam = true });
     defer keys.destroy();
     try t.expect(keys.sid.sids[0] != null);
     try t.expect(keys.sid.lanes[swrig.LANE_JAM].active);
     // the address space is 36 slots wide from the first frame, so a
     // chipless song sits in jam mode — the loose-pool session's warm lane
-    var pool: [2]swinst.SwInstrument = .{ swinst.defaultInstrument(), swinst.defaultInstrument() };
-    var b = doc.bind(m);
-    b.pool = &pool;
+    doc.swi_pool.insts[0] = swinst.defaultInstrument();
+    doc.swi_pool.insts[1] = swinst.defaultInstrument();
     keys.teardown();
-    try keys.build(b, .{});
+    try keys.build(doc, .{});
     try t.expectEqual(swrig.SidRig.Mode.jam, keys.sw_rig.getMode());
     try t.expect(keys.sid.sids[0] != null); // survived the cycle
 }

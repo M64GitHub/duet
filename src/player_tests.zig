@@ -36,6 +36,7 @@ test {
     _ = @import("audio/wav.zig"); // the sample-import reader + the stream writer
 }
 test {
+    _ = @import("song.zig"); // THE SONG IS ONE (XXI.b) — the document, the pool, the resolver
     _ = @import("graph.zig"); // THE GRAPH IS ONE (XXI.a) — the Engine, the one assembly
     _ = @import("render.zig"); // THE BOUNCE (M18) — the stepping render job over it
 }

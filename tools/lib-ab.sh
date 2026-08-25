@@ -143,6 +143,53 @@ fi
 DK=$(find tests/corpus -name 'dk-tune.it' | head -1)
 [ -n "$DK" ] && ab fade b/fade.wav duet --render @OUT@ --fade 2 "$DK"
 
+# ---- 3b. the flag roads (XXI.b: one boot road for every mode) ----
+# The CLI shapes the corpus walk above never spells: a typed
+# --sid-channels / --sid-model / --sid-quality / --subtune, --bare, a
+# CLI co-play (.it beside .swm), loose .swi beside an .it or an .swm,
+# the SWM export off a rig, the two small resaves, --swi-dump, --dump
+# of a .zon — and the page dumps of the same shapes. Byte-pinned here
+# so a letter that moves the boot road again (XXI.c, XXI.d) cannot
+# drift a flag corner the sound rows do not reach.
+HZ2=$(find tests/corpus -name 'hybrid-demo.zon' | head -1)
+SW1=$(find tests/corpus -name 'arp-major.swi' | head -1)
+SW2=$(find tests/corpus -name 'agogo.swi' | head -1)
+SENDS=$(find tests/corpus -name 'sends.zon' | head -1)
+LEN=$(find tests/corpus -name 'lenore.swq' | head -1)
+if [ -n "$DK" ] && [ -n "$SW1" ] && [ -n "$SW2" ]; then
+    ab flag:sidchans f/sidchans.wav duet --render @OUT@ --seconds 6 --sid-channels 5,6,7 "$DK" "$SW1" "$SW2"
+    ab flag:export-cli f/export-cli.swm duet --export-swm @OUT@ --sid-channels 5,6,7 "$DK" "$SW1"
+    for p in proj pattern ins swi mixer; do
+        abtxt "flag:sidchans:$p" "f/sidchans.$p.txt" duet --dump-screen --page "$p" --sid-channels 5,6,7 "$DK" "$SW1" "$SW2"
+        abtxt "flag:swi-only:$p" "f/swi-only.$p.txt" duet --dump-screen --page "$p" "$SW1"
+    done
+fi
+if [ -n "$DK" ] && [ -n "$SWM" ]; then
+    ab flag:cli-coplay f/cli-coplay.wav duet --render @OUT@ --seconds 6 "$DK" "$SWM"
+    for p in proj pattern ins; do
+        abtxt "flag:cli-coplay:$p" "f/cli-coplay.$p.txt" duet --dump-screen --page "$p" "$DK" "$SWM"
+        [ -n "$SW1" ] && abtxt "flag:swm-swi:$p" "f/swm-swi.$p.txt" duet --dump-screen --page "$p" "$SWM" "$SW1"
+    done
+fi
+if [ -n "$HZ2" ]; then
+    ab flag:sidmodel f/sidmodel.wav duet --render @OUT@ --seconds 6 --sid-model 6581 "$HZ2"
+    ab flag:quality f/quality.wav duet --render @OUT@ --seconds 6 --sid-quality fast "$HZ2"
+    ab flag:export-zon f/export-zon.swm duet --export-swm @OUT@ "$HZ2"
+    for p in proj ins mixer; do
+        abtxt "flag:sidmodel:$p" "f/sidmodel.$p.txt" duet --dump-screen --page "$p" --sid-model 6581 "$HZ2"
+    done
+fi
+[ -n "$SENDS" ] && ab flag:bare f/bare.wav duet --render @OUT@ --seconds 6 --bare "$SENDS"
+[ -n "$LEN" ] && ab flag:subtune f/subtune.wav duet --render @OUT@ --seconds 6 --subtune 1 "$LEN"
+[ -n "$DK" ] && ab flag:resave-it f/resave.it duet --resave @OUT@ "$DK"
+[ -n "$SW2" ] && ab flag:resave-swi f/resave.swi duet --resave @OUT@ "$SW2"
+[ -n "$SW1" ] && [ -n "$SW2" ] && abtxt flag:swi-dump f/swi-dump.txt duet --swi-dump "$SW2" "$SW1"
+CO=$(find tests/corpus -name 'co-demo.zon' | head -1)
+[ -n "$CO" ] && abtxt flag:dump-zon f/dump-zon.txt duet --dump "$CO"
+for p in proj pattern ins swi mixer; do
+    abtxt "flag:bare-launch:$p" "f/bare-launch.$p.txt" duet --dump-screen --page "$p"
+done
+
 # ---- 4. the text layer ----
 PAGES="pattern ins swi smp chords seed proj song swmsong mixer mixfx mixfx2 viz help open ptnlen undo fxreport osc pcm bounce tempo newsw export savereport fx"
 HZ=$(find tests/corpus -name 'hybrid-demo.zon' | head -1)
