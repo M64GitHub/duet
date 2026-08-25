@@ -1,9 +1,15 @@
 const std = @import("std");
 
-// Both exes carry the same C core — miniaudio (via ma_shim) and reSID +
-// its C ABI shim — wired in ONE place so the TUI and the GUI can never
-// drift apart.
-const resid_flags = [_][]const u8{"-DVERSION=\"0.16\""};
+// THE LIBRARY (XXI.c THE MODULE BOUNDARY, s130): the module `duet` IS
+// the engine — formats, players, synths, room, probe, bounce — rooted
+// at src/duet.zig. It CARRIES reSID (16 .cc + sid_shim.cpp, GPL-2+),
+// so anything that imports it gets the chips compiled and linked, and
+// it carries NO miniaudio: the device is the app's. A file belongs to
+// ONE module, so the app (src/app/) reaches every engine name through
+// `@import("duet")` and the compiler enforces the boundary. Three
+// artifacts leave `zig build`: `duet`, `duet-gui`, and libduet (static
+// + shared, over src/capi.zig — the C ABI, XXI.e).
+const resid_flags = [_][]const u8{"-DVERSION=\"0.16\""}; // version.cc will not compile without it
 const resid_sources = [_][]const u8{
     "vendor/resid/envelope.cc",  "vendor/resid/extfilt.cc",
     "vendor/resid/filter.cc",    "vendor/resid/pot.cc",
@@ -15,16 +21,16 @@ const resid_sources = [_][]const u8{
     "vendor/resid/wave8580_P_T.cc", "vendor/resid/wave8580__ST.cc",
 };
 
-/// miniaudio: the 4MB header never goes through translate-c — a tiny C
-/// shim (ma_shim.c) owns MA_IMPLEMENTATION and exposes a 4-function
-/// surface. reSID 0.16 (C++, GPL-2+) rides behind sid_shim.cpp.
-/// (.cc/.cpp are C++ to clang by extension; no -x needed)
-fn wireAudioSid(b: *std.Build, mod: *std.Build.Module) void {
-    mod.addIncludePath(b.path("vendor/miniaudio"));
-    mod.addIncludePath(b.path("src/audio"));
-    mod.addCSourceFile(.{
-        .file = b.path("src/audio/ma_shim.c"),
-        .flags = &.{"-std=c99"},
+/// The `duet` module: the engine's root plus the reSID core it wraps
+/// (engine.zig's `SidBackend` is the tree's only reSID @cImport, so the
+/// include path and the C++ sources ride the module, never a consumer).
+fn duetModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
+    const mod = b.addModule("duet", .{
+        .root_source_file = b.path("src/duet.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .link_libcpp = true, // reSID
     });
     mod.addIncludePath(b.path("vendor/resid"));
     mod.addIncludePath(b.path("src/sid"));
@@ -34,6 +40,21 @@ fn wireAudioSid(b: *std.Build, mod: *std.Build.Module) void {
     mod.addCSourceFile(.{
         .file = b.path("src/sid/sid_shim.cpp"),
         .flags = &resid_flags,
+    });
+    return mod;
+}
+
+/// miniaudio: the 4MB header never goes through translate-c — a tiny C
+/// shim (ma_shim.c) owns MA_IMPLEMENTATION and exposes a 4-function
+/// surface. The DEVICE is the app's (the library never opens one), so
+/// the shim rides the two exe modules and never `duet`.
+/// (.cc/.cpp are C++ to clang by extension; no -x needed)
+fn wireMiniaudio(b: *std.Build, mod: *std.Build.Module) void {
+    mod.addIncludePath(b.path("vendor/miniaudio"));
+    mod.addIncludePath(b.path("src/app"));
+    mod.addCSourceFile(.{
+        .file = b.path("src/app/ma_shim.c"),
+        .flags = &.{"-std=c99"},
     });
 }
 
@@ -72,9 +93,12 @@ pub fn build(b: *std.Build) void {
     const optimize = b.standardOptimizeOption(.{});
 
     // movy follows DUET's mode (it takes the standard options since its
-    // s129 commit): a Debug duet gets a Debug movy, a fast one a fast one
+    // s129 commit): a Debug duet gets a Debug movy, a fast one a fast one.
+    // movy stays OUT of the library: it is the presenters' dependency.
     const dep_movy = b.dependency("movy", .{ .target = target, .optimize = optimize });
     const mod_movy = dep_movy.module("movy");
+
+    const mod_duet = duetModule(b, target, optimize);
 
     // ---- duet (the terminal frontend) ------------------------------------
     // movy's terminal/input layer is termios-based, so this exe exists on
@@ -82,16 +106,17 @@ pub fn build(b: *std.Build) void {
     const tui_supported = target.result.os.tag != .windows;
     if (tui_supported) {
         const exe_mod = b.createModule(.{
-            .root_source_file = b.path("src/main.zig"),
+            .root_source_file = b.path("src/app/main.zig"),
             .target = target,
             .optimize = optimize,
         });
+        exe_mod.addImport("duet", mod_duet);
         exe_mod.addImport("movy", mod_movy);
         // the splash logo rides inside the binary: logoview @embedFile's it
         exe_mod.addAnonymousImport("duet_logo_png", .{
             .root_source_file = b.path("assets/duet.png"),
         });
-        wireAudioSid(b, exe_mod);
+        wireMiniaudio(b, exe_mod);
 
         const exe = b.addExecutable(.{
             .name = "duet",
@@ -99,7 +124,7 @@ pub fn build(b: *std.Build) void {
         });
         // movy compiles its own lodepng (C) into the module; miniaudio needs libc too.
         exe.linkLibC();
-        exe.linkLibCpp(); // reSID
+        exe.linkLibCpp(); // reSID, through the module
         linkOsAudio(exe, target.result.os.tag);
 
         b.installArtifact(exe);
@@ -121,15 +146,16 @@ pub fn build(b: *std.Build) void {
     // bumped to 0.16 — one zon line when DUET moves).
     const sdl_dep = b.dependency("sdl", .{ .target = target, .optimize = optimize });
     const gui_mod = b.createModule(.{
-        .root_source_file = b.path("src/gui_main.zig"),
+        .root_source_file = b.path("src/app/gui_main.zig"),
         .target = target,
         .optimize = optimize,
     });
+    gui_mod.addImport("duet", mod_duet);
     gui_mod.addImport("movy", mod_movy);
     gui_mod.addAnonymousImport("duet_logo_png", .{
         .root_source_file = b.path("assets/duet.png"),
     });
-    wireAudioSid(b, gui_mod);
+    wireMiniaudio(b, gui_mod);
     // stb_truetype bakes the embedded JetBrains Mono into the glyph atlas
     gui_mod.addIncludePath(b.path("vendor/stb"));
     gui_mod.addCSourceFile(.{
@@ -142,7 +168,7 @@ pub fn build(b: *std.Build) void {
         .root_module = gui_mod,
     });
     gui_exe.linkLibC();
-    gui_exe.linkLibCpp(); // reSID
+    gui_exe.linkLibCpp(); // reSID, through the module
     gui_exe.linkLibrary(sdl_dep.artifact("SDL3"));
     linkOsAudio(gui_exe, target.result.os.tag);
 
@@ -156,44 +182,70 @@ pub fn build(b: *std.Build) void {
     if (b.args) |args| run_gui_cmd.addArgs(args);
     b.step("run-gui", "Run duet-gui").dependOn(&run_gui_cmd.step);
 
-    // loader tests run against tests/corpus/, so cwd must be the project root
-    const test_step = b.step("test", "Run the three test roots over the corpus");
-    const test_roots = [_][]const u8{
-        "src/it/tests.zig",
-        "src/sid/tests.zig",
-        "src/player_tests.zig", // pitch math + M7 hybrid scheduling tests
-    };
-    for (test_roots) |root| {
-        const test_mod = b.createModule(.{
-            .root_source_file = b.path(root),
+    // ---- libduet (the C ABI artifact) ------------------------------------
+    // Static + shared over src/capi.zig (a stub until XXI.e fills it):
+    // the artifact, its link line (reSID + libc++, no miniaudio, no
+    // movy) and the module boundary are proven by every `zig build`.
+    const capi_mod = b.createModule(.{
+        .root_source_file = b.path("src/capi.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .link_libcpp = true,
+    });
+    capi_mod.addImport("duet", mod_duet);
+    const lib_static = b.addLibrary(.{
+        // windows spells a static lib AND a DLL's import lib `duet.lib`,
+        // so the static one takes the usual `_static` suffix there (the
+        // 1.5 KB import lib silently won the name in s130's first cross
+        // build); everywhere else it is libduet.a beside libduet.so|dylib
+        .name = if (target.result.os.tag == .windows) "duet_static" else "duet",
+        .root_module = capi_mod,
+        .linkage = .static,
+    });
+    const lib_shared = b.addLibrary(.{
+        .name = "duet",
+        .root_module = capi_mod,
+        .linkage = .dynamic,
+    });
+    b.installArtifact(lib_static);
+    b.installArtifact(lib_shared);
+    const lib_step = b.step("lib", "Build only libduet (static + shared) over the C ABI");
+    lib_step.dependOn(&b.addInstallArtifact(lib_static, .{}).step);
+    lib_step.dependOn(&b.addInstallArtifact(lib_shared, .{}).step);
+
+    // ---- the tests: two roots ---------------------------------------------
+    // THE LIBRARY TESTS ITSELF: src/duet.zig's `test` block reaches the
+    // three library roots (it/tests.zig, sid/tests.zig, tests.zig), so
+    // the very module the exes import is what runs — reSID linked
+    // through it, no miniaudio, no movy. THE APP'S ROOT (src/app/
+    // tests.zig) holds the movy-free reducers and the app's own pieces;
+    // it imports `duet` the way the app does. Both read tests/corpus/
+    // cwd-relative, so cwd is the project root.
+    const test_step = b.step("test", "Run the library's and the app's test roots over the corpus");
+    {
+        const lib_tests = b.addTest(.{ .root_module = mod_duet });
+        const run = b.addRunArtifact(lib_tests);
+        run.setCwd(b.path("."));
+        test_step.dependOn(&run.step);
+    }
+    {
+        const app_mod = b.createModule(.{
+            .root_source_file = b.path("src/app/tests.zig"),
             .target = target,
             .optimize = optimize,
+            .link_libc = true,
+            .link_libcpp = true,
         });
+        app_mod.addImport("duet", mod_duet);
         // The reducers are movy-free on purpose, but TextCanvas is not —
         // it borrows movy's Rgb — so any test that draws needs the
-        // module in scope. Zig analyses imports lazily, so the roots
+        // module in scope. Zig analyses imports lazily, so the tests
         // that never touch a canvas pay nothing for this.
-        test_mod.addImport("movy", mod_movy);
-        const unit_tests = b.addTest(.{ .root_module = test_mod });
-        // The player root carries render.zig (THE BOUNCE, M18), whose
-        // glue reaches sid/engine.zig -> the reSID C++ shim. Only this
-        // root pays for it; no miniaudio, no frameworks (the job never
-        // touches the device).
-        if (std.mem.eql(u8, root, "src/player_tests.zig")) {
-            test_mod.addIncludePath(b.path("vendor/resid"));
-            test_mod.addIncludePath(b.path("src/sid"));
-            inline for (resid_sources) |src| {
-                test_mod.addCSourceFile(.{ .file = b.path(src), .flags = &resid_flags });
-            }
-            test_mod.addCSourceFile(.{
-                .file = b.path("src/sid/sid_shim.cpp"),
-                .flags = &resid_flags,
-            });
-            unit_tests.linkLibC();
-            unit_tests.linkLibCpp();
-        }
-        const run_tests = b.addRunArtifact(unit_tests);
-        run_tests.setCwd(b.path("."));
-        test_step.dependOn(&run_tests.step);
+        app_mod.addImport("movy", mod_movy);
+        const app_tests = b.addTest(.{ .root_module = app_mod });
+        const run = b.addRunArtifact(app_tests);
+        run.setCwd(b.path("."));
+        test_step.dependOn(&run.step);
     }
 }

@@ -1,0 +1,45 @@
+//! THE APP'S TEST ROOT (XXI.c) — the movy-free reducers and the app's
+//! own pieces: the undo store, the CPU meter's ballistics, the keymap,
+//! THE SCOPE's engine, every editor. The library tests itself from
+//! src/duet.zig; a file belongs to ONE module, so nothing here reaches
+//! an engine file except through `@import("duet")` — which is how the
+//! reducers reach it too.
+
+test {
+    _ = @import("undo.zig"); // THE UNDO STORE — scopes, gestures, no branches
+    _ = @import("ui/keymap.zig");
+    _ = @import("ui/vizmath.zig"); // visualizer FFT/ballistics/geometry
+    _ = @import("ui/scope.zig"); // XVIII THE SCOPE — trigger, timebase, volts
+    _ = @import("load.zig"); // THE CPU METER (s64) — the callback's own load
+    _ = @import("ui/screens.zig"); // THE SCREEN LIST — rungs + the pair
+    _ = @import("ui/widgets.zig"); // the form kit reducer
+    _ = @import("ui/patedit.zig"); // the pattern editor reducer
+    _ = @import("ui/patsel.zig"); // THE MARK (XII) — the grid's selection
+    _ = @import("ui/fxacross.zig"); // THE FX TRANSLATE (XII.7) — the five dialects' gestures
+    _ = @import("ui/opspick.zig"); // ... and its ops picker (XII.3)
+    _ = @import("ui/fxpick.zig"); // ... and THE FX PICKER's lists + rules
+    _ = @import("ui/ordedit.zig"); // the song screen: orders + channels
+    _ = @import("ui/seqedit.zig"); // ... and the SWM face: the sequence keys
+    _ = @import("ui/seqpick.zig"); // ... and its kind picker (s72)
+    _ = @import("ui/helpview.zig"); // the help popup: the clipped, scrolling pane
+    _ = @import("ui/songview.zig"); // the song clock + the density strip
+    _ = @import("ui/swiedit.zig"); // the SWI instrument editor reducer
+    _ = @import("ui/smpedit.zig"); // ... and the IT sample editor reducer
+    _ = @import("ui/insedit.zig"); // ... and the IT instrument editor (I.2b)
+    _ = @import("ui/envedit.zig"); // ... and its envelope graph editor (I.2c)
+    _ = @import("ui/mixedit.zig"); // ... and THE MIXER's strips (M17, I.3b)
+    _ = @import("ui/fxedit.zig"); // ... and the SEND FX page (M32)
+    _ = @import("ui/exportedit.zig"); // ... and THE BOUNCE's popup (M18, I.4b)
+    _ = @import("ui/bounceedit.zig"); // ... and THE BLOCK BOUNCE's (M39)
+    _ = @import("ui/pcmedit.zig"); // ... and THE SAMPLE SURGERY's op engine (M40)
+    _ = @import("ui/chordedit.zig"); // ... and the SWM chord table (IV.4)
+    _ = @import("ui/tempoedit.zig"); // ... and the SWM tempo programs (s80)
+    _ = @import("ui/dustedit.zig"); // ... and DUST's patch faces (XIII.b)
+    _ = @import("ui/insimport.zig"); // ... and THE IMPORT's picker + chord plan
+    _ = @import("ui/filedialog.zig"); // ... and the file dialog: fuzzy + the mode's ext narrowing (s46)
+    _ = @import("ui/savereport.zig"); // ... and THE SAVE REPORT's derivation (VIII.5)
+    _ = @import("ui/projview.zig"); // ... and THE COCKPIT's height-driven rhythm (s60)
+    _ = @import("ui/insview.zig"); // ... and THE DETAIL PANE's title row (s108)
+    _ = @import("ui/hud.zig"); // THE RACK'S ADDRESS SPACES — insSlotOf (VII.3)
+    _ = @import("ui/vizview.zig"); // THE VU PAGE's column map (s119c)
+}

@@ -13,7 +13,7 @@
 
 const std = @import("std");
 const itf = @import("../it/format.zig");
-const tables = @import("tables.zig");
+pub const tables = @import("tables.zig"); // pub: the FX TRANSLATE searches them (duet.player.tables)
 const swhy = @import("../sid/swhybrid.zig");
 const rig = @import("../sid/rig.zig"); // MAX_SIDS — the chip inventory's cap
 const dustm = @import("../sid/dust.zig"); // DUST (XIII) — the synth's pure core
