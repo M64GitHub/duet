@@ -4,7 +4,7 @@
  * DUET is an Impulse Tracker–compatible tracker with real SID (reSID)
  * channels and two native SID synths; libduet is its engine — the
  * formats (.it, the SID-Wizard modules .swm/.sws/.swt/.swq, the .zon
- * project), the two players, the chips, the synths, the room, the
+ * project), the two players, the chips, the synths, the mixer, the
  * bounce. Bytes in, samples out: the library opens no file, creates no
  * thread, prints nothing.
  *
