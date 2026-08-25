@@ -31,7 +31,7 @@ const S = {
   info: null, position: null, load: 0, dropped: 0, ended: false, loop: -1,
   columns: new Map(), queue: [], viz: 'scope', bars: 'normal', eventsSeen: 0, rowsSeen: 0,
   gallery: [], folder: [], folderTitle: '', rows: [], sel: 0, filter: '', panelOpen: false, pendingFolder: null, playing: '',
-  helpOpen: false, helpAt: 0,
+  helpOpen: false, helpAt: 0, playFrames: 0, lastFrames: null,
   beat: 0, bar: 0, markerFlash: 0, lastOrder: -1, badgeCo: false, frames: 0, scale: 1,
   spec: new Float32Array(30), specPeak: new Float32Array(30), specVel: new Float32Array(30), specHold: new Float32Array(30),
   vu: [0, 0], vuPeak: [0, 0], vuVel: [0, 0], vuHold: [0, 0], time: 0,
@@ -107,6 +107,20 @@ function apply(ev) {
   }
   if (ev.dialect === 4 && S.info && S.info.kind === 2 && !S.badgeCo) { S.badgeCo = true; $('#badge').textContent = kindBadge(S.info); }
 }
+// ------------------------------------------------------- the playing time
+// THE POSITION'S `frames` IS THE ENGINE'S OUTPUT CLOCK, NOT A PLAYING TIME:
+// every frame it has rendered since it was built — "stopped, paused and
+// playing alike, never reset by a transport verb" (graph.zig) — because the
+// event ring's stamps live in that clock and the page re-stamps them into the
+// AudioContext's. Read as a time it runs on through a STOP, which is what m64
+// saw. So the page keeps its own clock: it advances only while the song is
+// really playing, halts of its own accord on PAUSE (and at the end), and goes
+// back to zero on PLAY, STOP, REWIND and every newly opened song.
+function clockTick(p) {
+  if (S.lastFrames !== null && p.playing && !p.paused && p.frames > S.lastFrames) S.playFrames += p.frames - S.lastFrames;
+  S.lastFrames = p.frames;
+}
+function clockZero() { S.playFrames = 0; S.lastFrames = null; }
 function heardTime() { const c = S.ctx; return c.currentTime - (c.outputLatency || c.baseLatency || 0); }
 function drainDue() {
   const now = heardTime(); let i = 0;
@@ -264,7 +278,7 @@ function drawHud() {
   const p = S.position; if (!p || !S.ctx) return;
   $('#p-order').textContent = hex2(p.order); $('#p-pattern').textContent = hex2(p.pattern); $('#p-row').textContent = hex2(p.row);
   $('#p-speed').textContent = p.speed || '—'; $('#p-tempo').textContent = p.tempo || '—';
-  $('#p-time').textContent = mmss(p.frames, S.ctx.sampleRate); $('#p-load').textContent = Math.round(S.load * 100) + '%' + (S.dropped ? ' (dropped ' + S.dropped + ')' : '');
+  $('#p-time').textContent = mmss(S.playFrames, S.ctx.sampleRate); $('#p-load').textContent = Math.round(S.load * 100) + '%' + (S.dropped ? ' (dropped ' + S.dropped + ')' : '');
   $('#b-pause').textContent = p.paused ? '‖ UNPAUSE' : '‖ PAUSE';
   $('#b-pause').classList.toggle('on', !!p.paused);
   $('#b-play').classList.toggle('on', !!p.playing && !p.paused);
@@ -310,7 +324,7 @@ function onWorklet(m) {
       afterReady(); break;
     }
     case 'opened': {
-      const info = m.info; S.info = info; S.ended = false; S.columns.clear(); S.queue.length = 0; S.badgeCo = false; S.rowsSeen = 0;
+      const info = m.info; S.info = info; S.ended = false; S.columns.clear(); S.queue.length = 0; S.badgeCo = false; S.rowsSeen = 0; clockZero();
       $('#title').textContent = info.title || info.name; $('#author').textContent = info.author ? '(' + info.author + ')' : '';
       $('#badge').textContent = kindBadge(info); $('#p-chips').textContent = info.chips;
       $('#p-subtune').textContent = (info.subtune + 1) + '/' + info.subtunes; $('#b-sub-prev').disabled = $('#b-sub-next').disabled = info.subtunes < 2;
@@ -323,7 +337,7 @@ function onWorklet(m) {
       break;
     }
     case 'error': S.lastError = (m.name ? m.name + ': ' : '') + m.message; setStatus(S.lastError, true); break;
-    case 'tick': S.position = m.position; S.load = m.load; S.dropped += m.dropped; S.frames = m.position.frames; for (const ev of m.events) S.queue.push(ev); break;
+    case 'tick': S.position = m.position; clockTick(m.position); S.load = m.load; S.dropped += m.dropped; S.frames = m.position.frames; for (const ev of m.events) S.queue.push(ev); break;
     case 'log': console.log('[libduet]', m.text); break;
   }
 }
@@ -662,10 +676,10 @@ async function loadGallery() {
 
 // ---------------------------------------------------------- controls
 function loopToggle() { S.loop = S.loop === -1 ? 0 : -1; send({ type: 'loop', times: S.loop }); $('#b-loop').textContent = S.loop === -1 ? 'LOOP ∞' : 'LOOP once'; $('#b-loop').classList.toggle('on', S.loop === -1); }
-$('#b-play').addEventListener('click', () => { send({ type: 'play' }); S.ended = false; });
+$('#b-play').addEventListener('click', () => { send({ type: 'play' }); S.ended = false; clockZero(); });   // from the top: the clock starts again
 $('#b-pause').addEventListener('click', () => { const p = S.position; if (!p) return; if (p.paused) send({ type: 'unpause' }); else if (p.playing) send({ type: 'pause' }); else send({ type: 'resume' }); });
-$('#b-stop').addEventListener('click', () => send({ type: 'stop' }));
-$('#b-rewind').addEventListener('click', () => send({ type: 'rewind' }));
+$('#b-stop').addEventListener('click', () => { send({ type: 'stop' }); clockZero(); });                    // m64's ruling: STOP puts the time back to 0:00
+$('#b-rewind').addEventListener('click', () => { send({ type: 'rewind' }); clockZero(); });
 $('#b-loop').addEventListener('click', loopToggle);
 $('#b-sub-prev').addEventListener('click', () => S.info && send({ type: 'subtune', subtune: (S.info.subtune + S.info.subtunes - 1) % S.info.subtunes }));
 $('#b-sub-next').addEventListener('click', () => S.info && send({ type: 'subtune', subtune: (S.info.subtune + 1) % S.info.subtunes }));
@@ -718,7 +732,7 @@ async function afterReady() {
   showPanel(true); // nothing named: the page opens on its files
 }
 function selfTest() {
-  const p = S.position || {}, line = `SELFTEST ${S.info && S.frames > 0 && S.eventsSeen > 0 ? 'ok' : 'FAIL'} version=${S.version} mode=${S.mode} bytes=${S.moduleBytes} title="${S.info ? S.info.title : ''}" kind=${S.info ? S.info.kind : '-'} frames=${S.frames} events=${S.eventsSeen} rows=${S.rowsSeen} columns=${S.columns.size} gallery=${S.gallery.length} files=${S.folder.length} folders=${window.showDirectoryPicker ? 'handle' : 'snapshot'} help=${S.helpOpen ? 'p' + S.helpAt : 'closed'}/${helpSections.length} load=${Math.round(S.load * 100)}% ready=${S.ready} ctx=${S.ctx ? S.ctx.state : '-'} status="${$('#status').textContent}"`;
+  const p = S.position || {}, line = `SELFTEST ${S.info && S.frames > 0 && S.eventsSeen > 0 ? 'ok' : 'FAIL'} version=${S.version} mode=${S.mode} bytes=${S.moduleBytes} title="${S.info ? S.info.title : ''}" kind=${S.info ? S.info.kind : '-'} frames=${S.frames} events=${S.eventsSeen} rows=${S.rowsSeen} columns=${S.columns.size} gallery=${S.gallery.length} files=${S.folder.length} folders=${window.showDirectoryPicker ? 'handle' : 'snapshot'} help=${S.helpOpen ? 'p' + S.helpAt : 'closed'}/${helpSections.length} time=${S.ctx ? (S.playFrames / S.ctx.sampleRate).toFixed(1) : '-'} load=${Math.round(S.load * 100)}% ready=${S.ready} ctx=${S.ctx ? S.ctx.state : '-'} status="${$('#status').textContent}"`;
   $('#selftest').textContent = line; console.log(line);
 }
 
