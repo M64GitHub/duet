@@ -38,11 +38,13 @@
   input[type=range] { width: 7em; accent-color: var(--accent); }
   label { color: var(--dim); }
   #strip { display: block; width: 100%; height: 23em; }
+  #grid { display: none; width: 100%; height: 23em; }
+  body.grid #strip { display: none; } body.grid #grid { display: block; }
   /* THE FILES PANEL (XXIII.a): the folder is the unit — one list over the gallery and
      the folder you picked. It stands where the strip does; picking a song hands the
      space back to the strip, and [FILES] brings it out again. */
   #panel { display: none; flex-direction: column; height: 23em; }
-  body.panel #panel { display: flex; } body.panel #strip { display: none; }
+  body.panel #panel { display: flex; } body.panel #strip, body.panel #grid { display: none; }
   #panel-head { display: flex; gap: 1em; align-items: baseline; padding: 0.25em 0.75em; border-bottom: 1px solid var(--sep); color: var(--dim); }
   #panel-head input { background: var(--bg); color: var(--bright); border: 1px solid var(--sep); font: inherit; width: 14em; padding: 0 0.3em; }
   #panel-head .hint { margin-left: auto; }
@@ -129,6 +131,7 @@
   <label for="files">·</label><button id="b-open">OPEN FILES…</button><input type="file" id="files" multiple class="hidden">
   <button id="b-folder" title="a whole folder — a project opens with its song files (F)">OPEN FOLDER…</button>
   <input type="file" id="folder" webkitdirectory class="hidden">
+  <button id="b-view" title="the note strip, or the pattern grid (V)">VIEW STRIP</button>
   <button id="b-files" title="the gallery and your folder (F)">FILES</button>
   <button id="b-help" title="what everything here does (? or F1)">HELP</button>
 </div>
@@ -141,10 +144,11 @@
   <div id="panel-list"></div>
 </section>
 <canvas id="strip"></canvas>
+<canvas id="grid"></canvas>
 <div id="modes">
   <span data-viz="vu">VU BARS</span><span data-viz="spectrum">SPECTRUM</span><span data-viz="scope" class="on">SCOPE</span>
   <span data-viz="plasma">PLASMA</span><span data-viz="copper">COPPER</span>
-  <span class="hint">←/→ mode · ↑/↓ bar style · click a column header to mute it · <b>? help</b></span>
+  <span class="hint">←/→ mode · ↑/↓ bar style · V strip / grid · click a column header to mute it · <b>? help</b></span>
 </div>
 <div id="vizbox"><canvas id="viz" width="320" height="120"></canvas></div>
 <div id="help">
@@ -222,6 +226,7 @@
       <div class="r"><span class="k">fast / interpolate / resample</span><span class="d">How reSID samples the chip. <b>fast</b> is cheapest, <b>interpolate</b> is the default and sounds right for almost everything, <b>resample</b> is the most accurate and the most expensive — watch <em>render</em> in the line above when you turn it on.</span></div>
       <h3>THE PAGE</h3>
       <div class="r"><span class="k">vol</span><span class="d">This page's own output level. It is not the song's volume and it changes nothing about the render — the numbers and the meters are the same wherever you put it.</span></div>
+      <div class="r"><span class="k">VIEW STRIP / GRID &nbsp;(V)</span><span class="d">Which view the song plays in: the note strip, or the pattern grid. Both are drawn from the same events at the same instant, so switching never loses your place.</span></div>
       <div class="r"><span class="k">[FILES] &nbsp;[HELP]</span><span class="d">The file list, and this.</span></div>
     </section>
 
@@ -243,6 +248,19 @@
         a SID-Wizard track has its own row count and scrolls at its own pace beside
         them, which is what a co-play looks like from inside.</p>
       <div class="r"><span class="k">click a column header</span><span class="d">Mutes that channel, voice or slot; the header turns red and says MUTE. Click it again to bring it back.</span></div>
+      <h3>THE PATTERN GRID</h3>
+      <p>The other view (<b>V</b>, or the VIEW button): the song's pattern as a
+        tracker draws it, the playing row on the bar near the middle, the rows
+        below it dim because they have not sounded yet. Row numbers are hex, and
+        each cell is spelled exactly as DUET spells it — the same characters the
+        tracker puts on screen, because the same library writes them.</p>
+      <p>An Impulse Tracker column shows note, instrument, volume and effect; a
+        SID column shows the SID-Wizard face instead — no volume column, and a
+        two-byte effect. A SID-Wizard track stands where <b>its</b> transport
+        stands, on its own pattern and its own row. Columns appear as the song
+        uses them, exactly as in the strip, and when there are more than fit the
+        view follows the ones that are sounding. Clicking a header mutes here
+        too.</p>
       <h3>THE VISUALISER</h3>
       <p>Five ways to watch the master mix, all drawn the way DUET draws them in a
         terminal — a glow buffer under everything, scanlines over it.</p>
@@ -264,6 +282,7 @@
       <div class="r"><span class="k">Esc</span><span class="d">stop — or close this help, or the file list, first</span></div>
       <div class="r"><span class="k">L</span><span class="d">loop forever · loop once</span></div>
       <div class="r"><span class="k">F</span><span class="d">the file list</span></div>
+      <div class="r"><span class="k">V</span><span class="d">the note strip · the pattern grid</span></div>
       <div class="r"><span class="k">? &nbsp;or&nbsp; F1</span><span class="d">this help</span></div>
       <div class="r"><span class="k">← →</span><span class="d">the visualiser's mode</span></div>
       <div class="r"><span class="k">↑ ↓</span><span class="d">the visualiser's bar style</span></div>
@@ -278,7 +297,7 @@
       <div class="r"><span class="k">? &nbsp;Esc &nbsp;F1</span><span class="d">close</span></div>
       <h3>WITH THE MOUSE</h3>
       <div class="r"><span class="k">drop a file or folder</span><span class="d">anywhere on the page — it opens and plays</span></div>
-      <div class="r"><span class="k">a strip column header</span><span class="d">mute · unmute that column</span></div>
+      <div class="r"><span class="k">a column header</span><span class="d">mute · unmute that column — in the strip and in the grid</span></div>
       <div class="r"><span class="k">a visualiser name</span><span class="d">switch to it</span></div>
     </section>
 

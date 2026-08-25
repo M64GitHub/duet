@@ -386,6 +386,158 @@ export fn duet_song_marker(h: ?*const Song, index: c_int, out: ?*events.Marker) 
     return 0;
 }
 
+// ---------------------------------------------------- the pattern data
+// XXIII.d THE GRID VIEW: four READS of the document — no state, no
+// lock, no atomic, nothing on the render road. A host fetches a
+// pattern once (the ring says when the pattern changed) and draws it.
+// The spelling is the library's (`duet.grid`), so a page's grid and
+// the tracker's own read the same characters.
+
+/// `duet_cell` — the header's struct, and the library's `grid.Cell`.
+pub const CellOut = duet.grid.Cell;
+
+/// THE PATTERN ADDRESS SPACE. An IT side's patterns are numbered as
+/// the file numbers them — 0-based; a SID-Wizard module's live above
+/// `DUET_SW_PATTERN` and keep SW's OWN 1-based numbering, which is the
+/// number the event ring carries (`duet_event.pattern` on a
+/// `DUET_DIALECT_SW` row) and the number its sequences hold. A co-play
+/// carries both modules and one number has to say which it means; a
+/// pure SWM song uses the same offset, so a host never has to ask what
+/// it opened.
+pub const SW_PATTERN_BASE: c_int = 256;
+
+/// Which module a pattern number addresses, and its index there.
+const PatRef = union(enum) { it: usize, sw: usize };
+
+fn patRef(pattern: c_int) ?PatRef {
+    if (pattern < 0) return null;
+    if (pattern >= SW_PATTERN_BASE) {
+        const n = pattern - SW_PATTERN_BASE;
+        if (n < 1) return null; // SW numbers its patterns from 1; 0 is "unused"
+        return .{ .sw = @intCast(n - 1) };
+    }
+    return .{ .it = @intCast(pattern) };
+}
+
+/// The dialect a pattern channel wears: an IT column, or the SW-in-IT
+/// face where the song's rig put a chip (the same `sdMask` the
+/// tracker's grid asks).
+fn cellDialect(s: *const Song, channel: usize) duet.grid.Dialect {
+    if (channel < 64 and (s.song.rig.sdMask() >> @intCast(channel)) & 1 != 0) return .sd;
+    return .it;
+}
+
+/// `duet_song_order_pattern`: what the order list plays at `index`.
+/// LIST 0 is an `.it`'s order list; a SID-Wizard module's TRACKS are
+/// its lists (list 1 = track 0, of the SELECTED subtune), and their
+/// pattern numbers come back offset by `DUET_SW_PATTERN`. 254 = a skip
+/// (IT's `+++`, and every SW sequence entry that is not a pattern —
+/// a transpose, a volume, a tempo, a separator), 255 = the end (IT's
+/// `---`, an SW `end` or `jump`), -1 = past the end or no such list.
+export fn duet_song_order_pattern(h: ?*const Song, list: c_int, index: c_int) c_int {
+    const s = h orelse return -1;
+    if (index < 0) return -1;
+    const i: usize = @intCast(index);
+    if (list == 0) {
+        const m = s.song.module orelse return -1;
+        if (i >= m.orders.len) return -1;
+        return m.orders[i]; // a pattern as the file numbers it, or 254 / 255
+    }
+    if (list < 1) return -1;
+    const sm = s.song.sw_module orelse return -1;
+    const track: usize = @intCast(list - 1);
+    if (track >= sm.tracks()) return -1;
+    const seq_idx = @as(usize, s.song.subtune) * sm.tracks() + track;
+    if (seq_idx >= sm.sequences.len) return -1;
+    var it = swmod.SeqIter{ .seq = sm.sequences[seq_idx] };
+    var n: usize = 0;
+    while (it.next()) |step| : (n += 1) {
+        if (n != i) continue;
+        return switch (step.entry) {
+            .pattern => |num| @as(c_int, num) + SW_PATTERN_BASE,
+            .end, .jump => 255,
+            else => 254,
+        };
+    }
+    return -1;
+}
+
+/// `duet_song_pattern_rows`: how many rows a pattern has, -1 for no
+/// such pattern. A SID-Wizard pattern is ONE track's phrase, so it has
+/// exactly one channel (0).
+export fn duet_song_pattern_rows(h: ?*const Song, pattern: c_int) c_int {
+    const s = h orelse return -1;
+    const ref = patRef(pattern) orelse return -1;
+    switch (ref) {
+        .it => |idx| {
+            const m = s.song.module orelse return -1;
+            if (idx >= m.patterns.len) return -1;
+            return @intCast(m.patterns[idx].rows);
+        },
+        .sw => |idx| {
+            const sm = s.song.sw_module orelse return -1;
+            if (idx >= sm.patterns.len) return -1;
+            return @intCast(sm.patterns[idx].len());
+        },
+    }
+}
+
+/// `duet_song_cell`: the cell's bytes, as its dialect stores them —
+/// never converted. 0, or -1 for no such pattern, row or channel.
+export fn duet_song_cell(
+    h: ?*const Song,
+    pattern: c_int,
+    row: c_int,
+    channel: c_int,
+    out: ?*CellOut,
+) c_int {
+    const s = h orelse return -1;
+    const o = out orelse return -1;
+    const ref = patRef(pattern) orelse return -1;
+    if (row < 0 or channel < 0) return -1;
+    const r: usize = @intCast(row);
+    const ch: usize = @intCast(channel);
+    switch (ref) {
+        .it => |idx| {
+            const m = s.song.module orelse return -1;
+            if (idx >= m.patterns.len) return -1;
+            const pat = &m.patterns[idx];
+            if (r >= pat.rows or ch >= duet.it.format.MAX_CHANNELS) return -1;
+            o.* = duet.grid.Cell.fromIt(pat.at(r, ch), cellDialect(s, ch));
+            return 0;
+        },
+        .sw => |idx| {
+            const sm = s.song.sw_module orelse return -1;
+            if (idx >= sm.patterns.len) return -1;
+            const pat = &sm.patterns[idx];
+            if (r >= pat.len() or ch != 0) return -1;
+            o.* = duet.grid.Cell.fromSw(pat.rowAt(r));
+            return 0;
+        },
+    }
+}
+
+/// `duet_song_format_cell`: that cell as the GRID DRAWS IT — UTF-8,
+/// the pieces in their places, `·` where a piece is empty. Returns the
+/// length written (without the NUL), or -1. `n` must be at least
+/// `DUET_CELL_TEXT_MAX`.
+export fn duet_song_format_cell(
+    h: ?*const Song,
+    pattern: c_int,
+    row: c_int,
+    channel: c_int,
+    buf: ?[*]u8,
+    n: usize,
+) c_int {
+    const b = buf orelse return -1;
+    if (n == 0) return -1;
+    var cell: CellOut = .{};
+    if (duet_song_cell(h, pattern, row, channel, &cell) != 0) return -1;
+    const text = duet.grid.format(cell, b[0 .. n - 1]) catch return -1;
+    b[text.len] = 0;
+    return @intCast(text.len);
+}
+
 // --------------------------------------------------------- the engine
 
 /// `duet_engine_opts` — NULL means the defaults: once, no keyboard.
@@ -754,6 +906,21 @@ comptime {
     std.debug.assert(@intFromEnum(events.Dialect.it) == 0);
     std.debug.assert(@intFromEnum(events.Dialect.sw) == 4);
 
+    // XXIII.d: `duet_cell`, the grid's own eight bytes
+    std.debug.assert(@sizeOf(CellOut) == 8);
+    std.debug.assert(@offsetOf(CellOut, "dialect") == 0);
+    std.debug.assert(@offsetOf(CellOut, "note") == 1);
+    std.debug.assert(@offsetOf(CellOut, "ins") == 2);
+    std.debug.assert(@offsetOf(CellOut, "volcmd") == 3);
+    std.debug.assert(@offsetOf(CellOut, "vol") == 4);
+    std.debug.assert(@offsetOf(CellOut, "effect") == 5);
+    std.debug.assert(@offsetOf(CellOut, "param") == 6);
+    std.debug.assert(@offsetOf(CellOut, "pad") == 7);
+    std.debug.assert(@intFromEnum(duet.grid.Dialect.it) == 0);
+    std.debug.assert(@intFromEnum(duet.grid.Dialect.sd) == 1);
+    std.debug.assert(@intFromEnum(duet.grid.Dialect.sw) == 2);
+    std.debug.assert(duet.grid.FORMAT_MAX <= 40);
+
     std.debug.assert(@sizeOf(events.Marker) == 6);
     std.debug.assert(@offsetOf(events.Marker, "pattern") == 0);
     std.debug.assert(@offsetOf(events.Marker, "chan") == 1);
@@ -1002,6 +1169,117 @@ test "the song's metadata reads off the handle" {
         try t.expectEqual(@as(c_int, -1), duet_song_set_sid_model(s, 7));
         try t.expectEqual(@as(c_int, 0), duet_song_set_sid_quality(s, 2));
         try t.expectEqual(@as(c_int, 2), duet_song_sid_quality(s));
+    }
+    try noLeaks();
+}
+
+/// The hybrid folder's own resolver — `hybrid-demo.zon` names its song
+/// file by bare name and it lives beside it, not at the corpus root.
+const HybridResolver = struct {
+    var buf: ?[]u8 = null;
+
+    fn fetch(ud: ?*anyopaque, name: [*:0]const u8, len: *usize) callconv(.c) ?[*]const u8 {
+        _ = ud;
+        var pbuf: [512]u8 = undefined;
+        const path = std.fmt.bufPrint(&pbuf, "tests/corpus/hybrid/{s}", .{std.mem.span(name)}) catch return null;
+        const bytes = std.fs.cwd().readFileAlloc(std.heap.page_allocator, path, 16 << 20) catch return null;
+        buf = bytes;
+        len.* = bytes.len;
+        return bytes.ptr;
+    }
+
+    fn release() void {
+        if (buf) |b| std.heap.page_allocator.free(b);
+        buf = null;
+    }
+};
+
+test "XXIII.d the pattern data: known cells out of an .it, and the two faces over one byte" {
+    {
+        const gpa = t.allocator;
+        const bytes = try readCorpus(gpa, "tests/corpus/classics/dk-tune.it");
+        defer gpa.free(bytes);
+        var err: OpenError = undefined;
+        const s = duet_song_open(bytes.ptr, bytes.len, "dk-tune.it", null, null, &err).?;
+        defer duet_song_free(s);
+        // the order list: list 0 is the .it's, and it starts on pattern 0
+        try t.expectEqual(@as(c_int, 0), duet_song_order_pattern(s, 0, 0));
+        try t.expectEqual(@as(c_int, -1), duet_song_order_pattern(s, 0, 9999));
+        try t.expectEqual(@as(c_int, -1), duet_song_order_pattern(s, 1, 0)); // no SW module
+        try t.expectEqual(@as(c_int, 64), duet_song_pattern_rows(s, 0));
+        try t.expectEqual(@as(c_int, -1), duet_song_pattern_rows(s, 9999));
+        // `--dump-pat 0` row 00: "E-4 02 v38 ..." on channel 0, "A03" on 3
+        var cell: CellOut = .{};
+        try t.expectEqual(@as(c_int, 0), duet_song_cell(s, 0, 0, 0, &cell));
+        try t.expectEqual(@intFromEnum(duet.grid.Dialect.it), cell.dialect);
+        try t.expectEqual(@as(u8, 53), cell.note); // E-4
+        try t.expectEqual(@as(u8, 2), cell.ins);
+        try t.expectEqual(@as(u8, 38), cell.vol);
+        var buf: [duet.grid.FORMAT_MAX]u8 = undefined;
+        // 14 CHARACTERS, 17 bytes — the three dots are two bytes each
+        const wrote = duet_song_format_cell(s, 0, 0, 0, &buf, buf.len);
+        try t.expectEqual(@as(c_int, 17), wrote);
+        try t.expectEqualStrings("E-4 02  38 ···", buf[0..@intCast(wrote)]);
+        try t.expectEqual(@as(u8, 0), buf[@intCast(wrote)]); // ... and it is NUL-terminated
+        const n = duet_song_format_cell(s, 0, 0, 3, &buf, buf.len);
+        try t.expectEqualStrings("··· ·· ··· A03", buf[0..@intCast(n)]);
+        // an empty cell is dots all the way across, and off the pattern is -1
+        try t.expectEqual(@as(c_int, -1), duet_song_cell(s, 0, 64, 0, &cell));
+        try t.expectEqual(@as(c_int, -1), duet_song_cell(s, 0, 0, 64, &cell));
+        try t.expectEqual(@as(c_int, -1), duet_song_format_cell(s, 0, 0, 0, &buf, 4));
+        try t.expectEqual(@as(c_int, -1), duet_song_cell(null, 0, 0, 0, &cell));
+        try t.expectEqual(@as(c_int, -1), duet_song_cell(s, 0, 0, 0, null));
+    }
+    {
+        // THE SAME BYTE, TWO FACES: hybrid-demo's channel 4 is a SID
+        // column (its rig says so), so its cells wear the SID-Wizard
+        // face — the note through `sw = it - 12` and SW's own octave
+        // base, which is one higher, so the PITCH reads the same and
+        // the vocabulary around it does not (no volume column, a
+        // two-byte effect).
+        const gpa = t.allocator;
+        const zon = try readCorpus(gpa, "tests/corpus/hybrid/hybrid-demo.zon");
+        defer gpa.free(zon);
+        var err: OpenError = undefined;
+        const s = duet_song_open(zon.ptr, zon.len, "hybrid-demo.zon", HybridResolver.fetch, null, &err).?;
+        defer duet_song_free(s);
+        HybridResolver.release();
+        var buf: [duet.grid.FORMAT_MAX]u8 = undefined;
+        var cell: CellOut = .{};
+        try t.expectEqual(@as(c_int, 0), duet_song_cell(s, 0, 4, 4, &cell));
+        try t.expectEqual(@intFromEnum(duet.grid.Dialect.sd), cell.dialect);
+        try t.expectEqual(@as(u8, 63), cell.note); // D-5, as the .it stores it
+        const n = duet_song_format_cell(s, 0, 4, 4, &buf, buf.len);
+        try t.expectEqualStrings("D-5 02 ····", buf[0..@intCast(n)]); // ... and the SD face
+        // channel 0 is a plain IT column of the same pattern
+        try t.expectEqual(@as(c_int, 0), duet_song_cell(s, 0, 0, 0, &cell));
+        try t.expectEqual(@intFromEnum(duet.grid.Dialect.it), cell.dialect);
+    }
+    {
+        // A SID-WIZARD MODULE: its TRACKS are the order lists, and its
+        // patterns live above DUET_SW_PATTERN.
+        const gpa = t.allocator;
+        const bytes = try readCorpus(gpa, "tests/corpus/swm/congabeat.swm");
+        defer gpa.free(bytes);
+        var err: OpenError = undefined;
+        const s = duet_song_open(bytes.ptr, bytes.len, "congabeat.swm", null, null, &err).?;
+        defer duet_song_free(s);
+        try t.expectEqual(@as(c_int, -1), duet_song_order_pattern(s, 0, 0)); // no .it side
+        // track 0's sequence opens with a TEMPO entry (B6) — a skip —
+        // and then pattern $01
+        try t.expectEqual(@as(c_int, 254), duet_song_order_pattern(s, 1, 0));
+        try t.expectEqual(@as(c_int, SW_PATTERN_BASE + 1), duet_song_order_pattern(s, 1, 1));
+        try t.expectEqual(@as(c_int, -1), duet_song_order_pattern(s, 99, 0)); // no such track
+        try t.expectEqual(@as(c_int, 40), duet_song_pattern_rows(s, SW_PATTERN_BASE + 1));
+        var cell: CellOut = .{};
+        try t.expectEqual(@as(c_int, 0), duet_song_cell(s, SW_PATTERN_BASE + 1, 0, 0, &cell));
+        try t.expectEqual(@intFromEnum(duet.grid.Dialect.sw), cell.dialect);
+        try t.expectEqual(@as(u8, 1), cell.ins);
+        // an SW pattern is ONE track's phrase: channel 0 is all it has
+        try t.expectEqual(@as(c_int, -1), duet_song_cell(s, SW_PATTERN_BASE + 1, 0, 1, &cell));
+        var buf: [duet.grid.FORMAT_MAX]u8 = undefined;
+        const n = duet_song_format_cell(s, SW_PATTERN_BASE + 1, 0, 0, &buf, buf.len);
+        try t.expectEqualStrings("D-5 01 ····", buf[0..@intCast(n)]);
     }
     try noLeaks();
 }

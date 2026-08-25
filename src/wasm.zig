@@ -1,5 +1,5 @@
 //! THE WASM ROOT (XXII.b, s136) — libduet for the browser: the C ABI's
-//! 53 exports ride along unchanged (`src/capi.zig` is imported, not
+//! 57 exports ride along unchanged (`src/capi.zig` is imported, not
 //! redesigned — SETTLED § THE C ABI SURFACE IS A CONTRACT), plus the
 //! six host verbs a page needs that a C host gets from libc and a
 //! function pointer:
@@ -23,7 +23,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 
 comptime {
-    _ = @import("capi.zig"); // the 53 duet_* exports
+    _ = @import("capi.zig"); // the 57 duet_* exports
 }
 
 /// The module's build mode, for the page's header: a "Debug" module

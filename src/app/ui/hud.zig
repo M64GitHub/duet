@@ -14,6 +14,7 @@ const itf = duet.it.format;
 const swinst = duet.sid.swinst;
 const swmod = duet.sid.swmod;
 const swhy = duet.sid.swhybrid;
+const gridm = duet.grid; // XXIII.d THE GRID SPELLING — the library spells a cell, the app colours it
 const sidrig = duet.sid.rig;
 const proj_mod = duet.project;
 const undo = @import("../undo.zig");
@@ -3465,36 +3466,24 @@ fn drawSwmCell(
         return;
     }
     const pat = &sm.patterns[pidx];
-    const cell: ?swmod.Row = if (row < pat.len()) pat.rows_data[row] else null;
-    var nb: [3]u8 = undefined;
-    var ib: [2]u8 = undefined;
+    const row_in: swmod.Row = if (row < pat.len()) pat.rows_data[row] else .{};
+    // XXIII.d: the library spells it, this file colours it
+    var sc: gridm.Scratch = .{};
+    const p = gridm.spell(gridm.Cell.fromSw(row_in), &sc);
     var fb: [4]u8 = undefined;
-    var note: []const u8 = "";
-    var insx: []const u8 = "";
-    var fx: []const u8 = "";
-    var ins_col = theme.ins_col;
-    if (cell) |cv| {
-        if (cv.note != 0) note = swmod.noteText(cv.note, &nb);
-        if (cv.ins != 0) {
-            if (cv.ins == 0x3F) {
-                insx = "L=";
-                ins_col = theme.accent_pink;
-            } else {
-                insx = std.fmt.bufPrint(&ib, "{X:0>2}", .{cv.ins}) catch "";
-                if (cv.ins >= 0x40) ins_col = theme.fx_col; // small-FX
-            }
-        }
-        if (cv.fx != 0) {
-            fx = if (cv.fx < 0x20)
-                std.fmt.bufPrint(&fb, "{X:0>2}{X:0>2}", .{ cv.fx, cv.val }) catch ""
-            else
-                std.fmt.bufPrint(&fb, "{X:0>2}", .{cv.fx}) catch "";
-        }
-    }
+    const note = p.note;
+    const insx = p.ins;
+    const fx = joinFx(&fb, p.fx, p.param);
+    const ins_col = if (p.ins_legato)
+        theme.accent_pink
+    else if (p.ins_smallfx)
+        theme.fx_col
+    else
+        theme.ins_col;
     // the field cursor rides SW cells like every other grid (they EDIT
     // now — the .swm editor); the fx piece splits 2+2 under the cursor
     // like the SD face
-    const nbase = if (std.mem.eql(u8, note, "===")) theme.pink_dim else theme.note_col;
+    const nbase = if (p.note_stop) theme.pink_dim else theme.note_col;
     const ln = pieceLook(isF(fsel, .note), cur, nbase, markBg(mask, 0, live, bg), bg);
     drawPiece(c, x, y, note, 3, ln.fg, ln.bg, isF(fsel, .note) or cur);
     if (fcap < 2) return; // NOTE face: the note IS the column
@@ -3509,6 +3498,19 @@ fn drawSwmCell(
     } else {
         drawPiece(c, x + 7, y, fx, 4, if (cur) theme.cursor_fg else theme.fx_col, markBg(mask, 2, live, bg), cur);
     }
+}
+
+/// XXIII.d: the library hands the effect over as two FIELDS (they are
+/// two on the grid — the cursor sits in one or the other); the faces
+/// draw them as ONE run when nothing splits them, exactly as they did
+/// when they built that run themselves. An empty effect stays empty,
+/// so the piece dots at its full width.
+fn joinFx(buf: []u8, fx: []const u8, param: []const u8) []const u8 {
+    if (fx.len == 0) return "";
+    @memcpy(buf[0..fx.len], fx);
+    if (param.len == 0) return buf[0..fx.len];
+    @memcpy(buf[fx.len..][0..param.len], param);
+    return buf[0 .. fx.len + param.len];
 }
 
 fn drawPiece(c: *TextCanvas, x: usize, y: usize, s: []const u8, width: usize, fg: Rgb, bg: Rgb, cur: bool) void {
@@ -3569,33 +3571,18 @@ fn drawItFace(
     live: bool,
     fcap: usize,
 ) void {
-    var nb: [3]u8 = undefined;
-    var vb: [3]u8 = undefined;
+    // XXIII.d: the library spells it, this file colours it
+    var sc: gridm.Scratch = .{};
+    const p = gridm.spell(gridm.Cell.fromIt(cell, .it), &sc);
     var fb: [3]u8 = undefined;
-    var ib: [2]u8 = undefined;
-    const note: []const u8 =
-        if (cell.note != 0) itf.noteText(cell.note, &nb) else "";
-    var ins: []const u8 = "";
-    if (cell.ins != 0) {
-        // VII.2: hex, like the SD/SW columns beside it and like the rack
-        // that names the slot. No clamp — two hex digits hold any byte a
-        // file can carry, so a corrupt one shows itself
-        ins = std.fmt.bufPrint(&ib, "{X:0>2}", .{cell.ins}) catch "";
-    }
-    var vol: []const u8 = "";
-    if (cell.volcmd != .none) {
-        vol = itf.volText(cell.volcmd, cell.volparam, &vb);
-        if (cell.volcmd == .vol) vb[0] = ' '; // 'v' is the default — digits only
-    }
-    const fx: []const u8 =
-        if (cell.fx != 0) itf.fxText(cell.fx, cell.fxparam, &fb) else "";
+    const note = p.note;
+    const ins = p.ins;
+    const vol = p.vol;
+    const fx = joinFx(&fb, p.fx, p.param);
     // M33: one of DUET's own four sends wears the DUET colour, letter
     // and value together — the cell is not an IT effect at all
-    const fx_base = if (itf.duetSendIndex(cell.fx, cell.fxparam) != null) theme.fx_duet else theme.fx_col;
-    const nbase = switch (cell.note) {
-        itf.NOTE_OFF, itf.NOTE_CUT, itf.NOTE_FADE => theme.pink_dim,
-        else => theme.note_col,
-    };
+    const fx_base = if (p.fx_duet) theme.fx_duet else theme.fx_col;
+    const nbase = if (p.note_stop) theme.pink_dim else theme.note_col;
     const ln = pieceLook(isF(fsel, .note), cur, nbase, markBg(mask, 0, live, bg), bg_cur);
     drawPiece(c, x, y, note, 3, ln.fg, ln.bg, isF(fsel, .note) or cur);
     if (fcap < 2) return; // ^W NOTE face
@@ -3632,49 +3619,24 @@ fn drawSdFace(
     live: bool,
     fcap: usize,
 ) void {
-    var nb: [3]u8 = undefined;
-    var ib: [2]u8 = undefined;
-    var fb: [2]u8 = undefined;
-    var vb: [2]u8 = undefined;
-    const note: []const u8 = switch (cell.note) {
-        0 => "",
-        1...120 => swmod.noteText(swhy.mapNote(cell.note), &nb),
-        else => itf.noteText(cell.note, &nb),
-    };
-    var ins: []const u8 = "";
-    var ins_base = theme.ins_col;
-    if (cell.ins != 0) {
-        if (cell.ins == 0x3F) {
-            ins = "L="; // legato, SW's own glyph
-            ins_base = theme.accent_pink;
-        } else {
-            ins = std.fmt.bufPrint(&ib, "{X:0>2}", .{cell.ins}) catch "";
-            if (cell.ins >= 0x40) ins_base = theme.fx_col; // ins small-FX
-        }
-    }
-    var fxs: []const u8 = "";
-    var vals: []const u8 = "";
-    var fx_base = theme.fx_col;
-    switch (patedit.decodeSdFx(cell)) {
-        .none => {},
-        .big => |b| {
-            fxs = std.fmt.bufPrint(&fb, "{X:0>2}", .{b.fx}) catch "";
-            vals = std.fmt.bufPrint(&vb, "{X:0>2}", .{b.val}) catch "";
-        },
-        .small => |s| fxs = std.fmt.bufPrint(&fb, "{X:0>2}", .{s}) catch "",
-        // M33: the same letter the IT columns show, in the same colour
-        // — this cell drives the ROOM, and a hex byte here would read
-        // as a SW command it is not
-        .duet => |d| {
-            fxs = std.fmt.bufPrint(&fb, "{c} ", .{patedit.duetFxLetter(d.unit)}) catch "";
-            vals = std.fmt.bufPrint(&vb, "{X:0>2}", .{d.val}) catch "";
-            fx_base = theme.fx_duet;
-        },
-    }
-    const nbase = switch (cell.note) {
-        itf.NOTE_OFF, itf.NOTE_CUT, itf.NOTE_FADE => theme.pink_dim,
-        else => theme.note_col,
-    };
+    // XXIII.d: the library spells it, this file colours it
+    var sc: gridm.Scratch = .{};
+    const p = gridm.spell(gridm.Cell.fromIt(cell, .sd), &sc);
+    const note = p.note;
+    const ins = p.ins;
+    const fxs = p.fx;
+    const vals = p.param;
+    const ins_base = if (p.ins_legato)
+        theme.accent_pink // legato, SW's own glyph
+    else if (p.ins_smallfx)
+        theme.fx_col // ins small-FX
+    else
+        theme.ins_col;
+    // M33: the same letter the IT columns show, in the same colour —
+    // this cell drives the mixer, and a hex byte here would read as a
+    // SW command it is not
+    const fx_base = if (p.fx_duet) theme.fx_duet else theme.fx_col;
+    const nbase = if (p.note_stop) theme.pink_dim else theme.note_col;
     const ln = pieceLook(isF(fsel, .note), cur, nbase, markBg(mask, 0, live, bg), bg_cur);
     drawPiece(c, x, y, note, 3, ln.fg, ln.bg, isF(fsel, .note) or cur);
     if (fcap < 2) return; // ^W NOTE face

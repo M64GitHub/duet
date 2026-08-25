@@ -93,6 +93,12 @@ pub const Engine = graph.Engine;
 pub const bounce = @import("bounce.zig");
 pub const Bounce = bounce.Job;
 
+/// THE GRID SPELLING (XXIII.d): `Cell` — a pattern cell in any of the
+/// three dialects — and `spell`/`format`, the ONE place it becomes the
+/// characters DUET draws. The tracker's grid and the C ABI's
+/// `duet_song_format_cell` read the same spelling.
+pub const grid = @import("grid.zig");
+
 /// THE EVENT RING (XXI.d): `Event` — what an Engine tells a host at
 /// every dispatch (rows, notes, effects, THE MARKERS), stamped in the
 /// output clock; `Marker` — the `.zon`'s sync table's entry.
@@ -110,4 +116,5 @@ test {
     _ = @import("sid/tests.zig");
     _ = @import("tests.zig");
     _ = @import("atomic.zig"); // THE 64-BIT ATOMIC's two pins (XXII.a)
+    _ = @import("grid.zig"); // THE GRID SPELLING's own pins (XXIII.d)
 }

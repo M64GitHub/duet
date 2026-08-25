@@ -299,7 +299,7 @@ pub fn build(b: *std.Build) void {
     // REACTOR (no _start — the exports are the surface) and SINGLE-
     // THREADED (the worklet renders and takes its verbs on one thread;
     // the u64 atomics are src/atomic.zig's plain words there), rooted at
-    // src/wasm.zig — the C ABI's 53 exports plus the six host verbs a
+    // src/wasm.zig — the C ABI's 57 exports plus the six host verbs a
     // browser needs (an allocator, THE FILE TABLE the .zon resolver
     // reads, the last error). Installed into zig-out/web/ beside the
     // page (examples/webplay/), the gallery, the font and its license,

@@ -147,6 +147,62 @@ typedef struct duet_marker {
 int duet_song_num_markers(const duet_song *song);
 int duet_song_marker(const duet_song *song, int index, duet_marker *out);   /* 0, or -1 past the table */
 
+/* -------------------------------------------------- the pattern data */
+
+/** THE GRID: a pattern cell as its own dialect stores it, never
+ *  converted. Reading one is a pure read of the document — no lock, no
+ *  atomic, safe beside a running render. */
+typedef enum duet_dialect_face {
+    DUET_FACE_IT = 0,   /* an Impulse Tracker column: NOTE INS VOL FX+PARAM */
+    DUET_FACE_SD = 1,   /* a SID channel of a hybrid: the SID-Wizard face */
+    DUET_FACE_SW = 2    /* a SID-Wizard module's own track */
+} duet_dialect_face;
+
+typedef struct duet_cell {
+    uint8_t dialect;    /* duet_dialect_face */
+    uint8_t note;       /* IT/SD: 0 empty, 1-120, 253/254/255 fade/cut/off.
+                           SW: 0 empty, 1-0x5F note, 0x60+ a note-FX */
+    uint8_t ins;        /* IT: the instrument. SD/SW: 0x3F legato, 0x40+ a small-FX */
+    uint8_t volcmd;     /* IT only: the volume column's command, 0 = none */
+    uint8_t vol;        /* IT only: its parameter */
+    uint8_t effect;     /* IT: 1 = A. SD: the stored byte, escape included. SW: <0x20 big-FX */
+    uint8_t param;
+    uint8_t pad;
+} duet_cell;
+
+/** A SID-Wizard module's patterns live above this in the pattern
+ *  numbering — a co-play carries an .it AND a module, and one number
+ *  has to say which it means. An .it's patterns are 0-based as the file
+ *  numbers them; SW keeps its OWN 1-based numbering above the offset,
+ *  which is the number duet_event.pattern carries on a DIALECT_SW row,
+ *  so a ring event addresses a pattern with no arithmetic. */
+#define DUET_SW_PATTERN 256
+/** The bytes duet_song_format_cell can write, NUL included. */
+#define DUET_CELL_TEXT_MAX 40
+
+/** What the order list plays at `index`. LIST 0 is an .it's order list;
+ *  a SID-Wizard module's TRACKS are its lists (list 1 = track 0, of the
+ *  selected subtune) and answer with DUET_SW_PATTERN + n. 254 = a skip
+ *  (IT's `+++`, and an SW entry that is not a pattern — a transpose, a
+ *  volume, a tempo, a separator), 255 = the end (IT's `---`, an SW end
+ *  or jump), -1 = past the end or no such list. */
+int duet_song_order_pattern(const duet_song *song, int list, int index);
+/** The pattern's rows, -1 for no such pattern. A SID-Wizard pattern is
+ *  ONE track's phrase, so channel 0 is its only channel. */
+int duet_song_pattern_rows(const duet_song *song, int pattern);
+/** The cell's bytes. 0, or -1 for no such pattern, row or channel. */
+int duet_song_cell(const duet_song *song, int pattern, int row, int channel, duet_cell *out);
+/** ... and that cell as THE GRID DRAWS IT: UTF-8, the pieces in their
+ *  places, `·` (U+00B7) where a piece is empty, single spaces between
+ *  the groups. Returns the bytes written (NUL not counted) or -1; `n`
+ *  must be at least DUET_CELL_TEXT_MAX. The CHARACTER layout is fixed
+ *  per face, so a host can slice the fields back out of it:
+ *    DUET_FACE_IT   3 note · 1 space · 2 ins · 1 space · 3 vol · 1 space · 1 fx · 2 param   = 14
+ *    DUET_FACE_SD   3 note · 1 space · 2 ins · 1 space · 2 fx · 2 param                     = 11
+ *    DUET_FACE_SW   the same 11 (its fx run is the byte and its parameter) */
+int duet_song_format_cell(const duet_song *song, int pattern, int row, int channel,
+                          char *buf, size_t n);
+
 /* ------------------------------------------------------- the engine */
 
 typedef struct duet_engine_opts {

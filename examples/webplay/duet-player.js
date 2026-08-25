@@ -21,6 +21,12 @@ const QUALITY = ['fast', 'interpolate', 'resample'];
 const VIZ_MODES = ['vu', 'spectrum', 'scope', 'plasma', 'copper'];
 const BAR_STYLES = ['normal', 'scanlines', 'gap'];
 const MAX_CELLS = 64, SONG_EXT = /\.(it|swm|sws|swt|swq|zon)$/i;
+const SW_PATTERN = 256, CELL_TEXT_MAX = 40;               // the C ABI's own two numbers (include/duet.h)
+const FACE = [                                            // the character layout per dialect face, XXIII.d
+  { w: 14, note: [0, 3], ins: [4, 6], vol: [7, 10], fx: [11, 14] },   // IT
+  { w: 11, note: [0, 3], ins: [4, 6], vol: null, fx: [7, 11] },       // SD
+  { w: 11, note: [0, 3], ins: [4, 6], vol: null, fx: [7, 11] },       // SW
+];
 const LOADABLE = /\.(it|swm|sws|swt|swq|zon|swi)$/i;      // what a folder listing keeps (a v10 project may still name a .swi)
 const FOLDER_MAX = 4096, FOLDER_DEPTH = 6, PEEK_MAX = 512; // a folder can be enormous: the walk and the header peek are bounded
 const DESIGN_W = 1280, DESIGN_H = 720; // THE FIT: the page's design size; the window scales it uniformly
@@ -31,6 +37,7 @@ const S = {
   info: null, position: null, load: 0, dropped: 0, ended: false, loop: -1,
   columns: new Map(), queue: [], viz: 'scope', bars: 'normal', eventsSeen: 0, rowsSeen: 0,
   gallery: [], folder: [], folderTitle: '', rows: [], sel: 0, filter: '', panelOpen: false, pendingFolder: null, playing: '',
+  view: 'strip', gridFrom: 0,
   helpOpen: false, helpAt: 0, playFrames: 0, lastFrames: null,
   beat: 0, bar: 0, markerFlash: 0, lastOrder: -1, badgeCo: false, frames: 0, scale: 1,
   spec: new Float32Array(30), specPeak: new Float32Array(30), specVel: new Float32Array(30), specHold: new Float32Array(30),
@@ -176,6 +183,164 @@ strip.addEventListener('click', (e) => {
   setStatus((col.muted ? 'muted ' : 'unmuted ') + col.label);
 });
 
+// ------------------------------------------------------------ the grid
+// XXIII.d THE GRID VIEW — the tracker's pattern view as a SECOND view
+// over the same columns the strip draws (m64's ruling: the strip stays
+// the default). Nothing is spelled here: the library formats every cell
+// (`duet_song_format_cell`, through the worklet), and this file slices
+// the fixed character layout back into fields to colour them.
+//
+// WHERE THE PLAYHEAD IS comes from the same due-event clock the strip
+// reads — each column's last cell carries its pattern and row — so the
+// two views are audio-synced to the same frame, and a SID-Wizard track
+// stands where ITS transport stands, not where the IT one does.
+const grid = $('#grid'), gctx = grid.getContext('2d');
+const PATS = new Map();       // pattern id -> { rows, channels, cells[], dialects[] } or null (no such pattern)
+const patAsked = new Set();
+const dec = new TextDecoder();
+
+function patternId(col) {
+  const c = col.cells[col.cells.length - 1];
+  if (!c) return -1;
+  return col.group === 'sw' ? SW_PATTERN + c.pattern : c.pattern;
+}
+function wantPattern(id) {
+  if (id < 0 || PATS.has(id) || patAsked.has(id)) return;
+  patAsked.add(id); send({ type: 'pattern', id });
+}
+function onPattern(m) {
+  patAsked.delete(m.id);
+  if (m.rows <= 0) { PATS.set(m.id, null); return; }
+  const cells = new Array(m.rows * m.channels), t = new Uint8Array(m.text);
+  for (let i = 0; i < cells.length; i++) {
+    const off = i * m.stride; let end = off;
+    while (end < off + m.stride && t[end]) end++;
+    cells[i] = dec.decode(t.subarray(off, end));
+  }
+  PATS.set(m.id, { rows: m.rows, channels: m.channels, cells, dialects: new Uint8Array(m.dialects) });
+}
+function forgetPatterns() { PATS.clear(); patAsked.clear(); }
+
+/// A field's colour: dots stay dots, a note that is a stop glyph goes
+/// dim, and the rest wear the column's own hues.
+function fieldColor(text, kind) {
+  if (!text || text[0] === '·' || text[0] === ' ') return T.dots;
+  if (kind === 'note') return '=^~'.includes(text[0]) ? T.pinkdim : T.note;
+  if (kind === 'ins') return T.ins;
+  if (kind === 'vol') return T.vol;
+  return T.fx;
+}
+
+function drawGrid() {
+  const dpr = window.devicePixelRatio || 1, W = grid.clientWidth, H = grid.clientHeight;
+  if (grid.width !== Math.floor(W * dpr) || grid.height !== Math.floor(H * dpr)) { grid.width = Math.floor(W * dpr); grid.height = Math.floor(H * dpr); }
+  gctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  gctx.fillStyle = T.bg; gctx.fillRect(0, 0, W, H);
+  const k = S.scale, cols = [...S.columns.values()];
+  if (!cols.length) {
+    gctx.fillStyle = T.dim; gctx.font = Math.round(13 * k) + 'px "JetBrains Mono", monospace';
+    gctx.fillText(S.info ? 'playing — the pattern appears here as it sounds' : 'drop a song here, or press F for your files and the gallery', 12 * k, 24 * k);
+    return;
+  }
+  // the widths every column asks for, and the ones that fit
+  const faceOf = (col) => FACE[col.group === 'sw' ? 2 : col.dialect === 1 ? 1 : 0];
+  const GUT = 3;                                   // the row number and its space
+  const want = cols.map((c) => faceOf(c).w + 1);   // a cell plus one column of air
+  const total = want.reduce((a, b) => a + b, GUT);
+  const charW = Math.min(8 * k, Math.max(4.2 * k, (W - 8 * k) / total));
+  const font = Math.round(charW / 0.6), rowH = Math.round(font * 1.25);
+  gctx.font = font + 'px "JetBrains Mono", monospace'; gctx.textBaseline = 'top';
+  const head = rowH, rows = Math.max(Math.floor((H - head) / rowH), 1);
+  // A CHANNEL WINDOW when they do not fit (58 of them is a real song):
+  // it follows the column that sounded last, and never scrolls past an end.
+  let fit = 0, used = GUT;
+  while (fit < cols.length && used + want[fit] <= (W - 8 * k) / charW) { used += want[fit]; fit++; }
+  if (fit < cols.length) {
+    const live = cols.reduce((best, c, i) => (c.level > cols[best].level ? i : best), 0);
+    if (live < S.gridFrom) S.gridFrom = live;
+    else if (live >= S.gridFrom + fit) S.gridFrom = live - fit + 1;
+    S.gridFrom = Math.max(0, Math.min(S.gridFrom, cols.length - fit));
+  } else S.gridFrom = 0;
+  const shown = cols.slice(S.gridFrom, S.gridFrom + Math.max(fit, 1));
+  // the row numbers ride the IT block's playhead (a pure SWM has none:
+  // track 0's own row stands in, which is what its transport counts)
+  const anchor = shown.find((c) => c.group === 'it') || shown[0];
+  const anchorRow = anchor.cells.length ? anchor.cells[anchor.cells.length - 1].row : 0;
+  const anchorPat = PATS.get(patternId(anchor));
+  // WHERE THE PLAYING ROW SITS: a pattern taller than the view scrolls
+  // under a fixed playhead just above the middle; a pattern that FITS
+  // is drawn whole from its first row and the playhead moves through it
+  // — anything else would park a short pattern under eight empty rows.
+  const whole = anchorPat && anchorPat.rows <= rows;
+  const mid = whole ? anchorRow : Math.floor((rows - 1) * 0.45);
+  gctx.fillStyle = T.dim;
+  for (let r = 0; r < rows; r++) {
+    const row = anchorRow - mid + r;
+    if (row < 0 || (anchorPat && row >= anchorPat.rows)) continue;
+    const y = head + r * rowH;
+    if (r === mid) { gctx.fillStyle = T.playhead; gctx.fillRect(0, y - 1, W, rowH); }
+    else if (row % 4 === 0) { gctx.fillStyle = T.rowbeatbg; gctx.fillRect(0, y - 1, W, rowH); }
+    gctx.globalAlpha = r > mid ? 0.5 : 1;
+    gctx.fillStyle = row % 4 === 0 ? T.rowbeat : T.rownum;
+    gctx.fillText(hex2(row), 4 * k, y);
+    gctx.globalAlpha = 1;
+  }
+  let x = 4 * k + GUT * charW;
+  for (const col of shown) {
+    const face = faceOf(col), id = patternId(col), pat = PATS.get(id);
+    wantPattern(id);
+    const cur = col.cells.length ? col.cells[col.cells.length - 1].row : 0;
+    gctx.fillStyle = col.muted ? T.mute : col.color;
+    gctx.fillText(col.muted ? col.label + ' MUTE' : col.label, x, 1 * k);
+    for (let r = 0; r < rows; r++) {
+      const row = cur - mid + r, y = head + r * rowH;
+      if (row < 0 || !pat || row >= pat.rows) continue;
+      const ch = col.group === 'sw' ? 0 : Math.min(col.channel, pat.channels - 1);
+      const text = pat.cells[row * pat.channels + ch] || '';
+      if (!text) continue;
+      gctx.globalAlpha = r > mid ? 0.5 : 1;
+      for (const [kind, span] of [['note', face.note], ['ins', face.ins], ['vol', face.vol], ['fx', face.fx]]) {
+        if (!span) continue;
+        const piece = text.slice(span[0], span[1]);
+        gctx.fillStyle = col.muted ? T.off : fieldColor(piece, kind);
+        gctx.fillText(piece, x + span[0] * charW, y);
+      }
+      gctx.globalAlpha = 1;
+    }
+    x += want[cols.indexOf(col)] * charW;
+  }
+  grid.dataset.charW = charW; grid.dataset.gut = GUT;
+  grid.dataset.cols = shown.map((c) => faceOf(c).w + 1).join(',');
+}
+/// The grid's headers mute like the strip's.
+grid.addEventListener('click', (e) => {
+  const charW = Number(grid.dataset.charW || 8), GUT = Number(grid.dataset.gut || 3);
+  const widths = String(grid.dataset.cols || '').split(',').filter(Boolean).map(Number);
+  const cols = [...S.columns.values()].slice(S.gridFrom);
+  if (e.offsetY > 18 * S.scale || !S.node) return;
+  let x = 4 * S.scale + GUT * charW;
+  for (let i = 0; i < widths.length; i++) {
+    const w = widths[i] * charW;
+    if (e.offsetX >= x && e.offsetX < x + w) {
+      const col = cols[i]; if (!col) return;
+      col.muted = !col.muted;
+      const [target, index] = muteTarget(col);
+      S.node.port.postMessage({ type: 'mute', target, index, on: col.muted });
+      setStatus((col.muted ? 'muted ' : 'unmuted ') + col.label);
+      return;
+    }
+    x += w;
+  }
+});
+
+function setView(v) {
+  S.view = v;
+  document.body.classList.toggle('grid', v === 'grid');
+  $('#b-view').textContent = v === 'grid' ? 'VIEW GRID' : 'VIEW STRIP';
+  $('#b-view').classList.toggle('on', v === 'grid');
+}
+function toggleView() { setView(S.view === 'grid' ? 'strip' : 'grid'); }
+
 // ------------------------------------------------------ the visualiser
 // vizmath.zig's ballistics: fast attack, exponential release; a peak cap
 // that rides up, holds ~0.7 s, then falls accelerating.
@@ -284,7 +449,7 @@ function drawHud() {
   $('#b-play').classList.toggle('on', !!p.playing && !p.paused);
 }
 function frame() {
-  if (S.ctx) { drainDue(); drawStrip(); drawViz(); drawHud(); }
+  if (S.ctx) { drainDue(); if (S.view === 'grid') drawGrid(); else drawStrip(); drawViz(); drawHud(); }
   requestAnimationFrame(frame);
 }
 
@@ -324,7 +489,7 @@ function onWorklet(m) {
       afterReady(); break;
     }
     case 'opened': {
-      const info = m.info; S.info = info; S.ended = false; S.columns.clear(); S.queue.length = 0; S.badgeCo = false; S.rowsSeen = 0; clockZero();
+      const info = m.info; S.info = info; S.ended = false; S.columns.clear(); S.queue.length = 0; S.badgeCo = false; S.rowsSeen = 0; clockZero(); forgetPatterns();
       $('#title').textContent = info.title || info.name; $('#author').textContent = info.author ? '(' + info.author + ')' : '';
       $('#badge').textContent = kindBadge(info); $('#p-chips').textContent = info.chips;
       $('#p-subtune').textContent = (info.subtune + 1) + '/' + info.subtunes; $('#b-sub-prev').disabled = $('#b-sub-next').disabled = info.subtunes < 2;
@@ -338,6 +503,7 @@ function onWorklet(m) {
     }
     case 'error': S.lastError = (m.name ? m.name + ': ' : '') + m.message; setStatus(S.lastError, true); break;
     case 'tick': S.position = m.position; clockTick(m.position); S.load = m.load; S.dropped += m.dropped; S.frames = m.position.frames; for (const ev of m.events) S.queue.push(ev); break;
+    case 'pattern': onPattern(m); break;
     case 'log': console.log('[libduet]', m.text); break;
   }
 }
@@ -709,6 +875,7 @@ document.addEventListener('keydown', (e) => {
     case 'f': case 'F': e.preventDefault(); showPanel(true); break; // the panel takes the filter's focus: the f must not land in it
     case '?': case 'F1': e.preventDefault(); showHelp(true); break;
     case 'l': case 'L': loopToggle(); break;
+    case 'v': case 'V': toggleView(); break;
     case 'ArrowLeft': setViz(VIZ_MODES[(VIZ_MODES.indexOf(S.viz) + VIZ_MODES.length - 1) % VIZ_MODES.length]); break;
     case 'ArrowRight': setViz(VIZ_MODES[(VIZ_MODES.indexOf(S.viz) + 1) % VIZ_MODES.length]); break;
     case 'ArrowUp': S.bars = BAR_STYLES[(BAR_STYLES.indexOf(S.bars) + BAR_STYLES.length - 1) % BAR_STYLES.length]; break;
@@ -732,7 +899,7 @@ async function afterReady() {
   showPanel(true); // nothing named: the page opens on its files
 }
 function selfTest() {
-  const p = S.position || {}, line = `SELFTEST ${S.info && S.frames > 0 && S.eventsSeen > 0 ? 'ok' : 'FAIL'} version=${S.version} mode=${S.mode} bytes=${S.moduleBytes} title="${S.info ? S.info.title : ''}" kind=${S.info ? S.info.kind : '-'} frames=${S.frames} events=${S.eventsSeen} rows=${S.rowsSeen} columns=${S.columns.size} gallery=${S.gallery.length} files=${S.folder.length} folders=${window.showDirectoryPicker ? 'handle' : 'snapshot'} help=${S.helpOpen ? 'p' + S.helpAt : 'closed'}/${helpSections.length} time=${S.ctx ? (S.playFrames / S.ctx.sampleRate).toFixed(1) : '-'} load=${Math.round(S.load * 100)}% ready=${S.ready} ctx=${S.ctx ? S.ctx.state : '-'} status="${$('#status').textContent}"`;
+  const p = S.position || {}, line = `SELFTEST ${S.info && S.frames > 0 && S.eventsSeen > 0 ? 'ok' : 'FAIL'} version=${S.version} mode=${S.mode} bytes=${S.moduleBytes} title="${S.info ? S.info.title : ''}" kind=${S.info ? S.info.kind : '-'} frames=${S.frames} events=${S.eventsSeen} rows=${S.rowsSeen} columns=${S.columns.size} view=${S.view} gallery=${S.gallery.length} files=${S.folder.length} folders=${window.showDirectoryPicker ? 'handle' : 'snapshot'} help=${S.helpOpen ? 'p' + S.helpAt : 'closed'}/${helpSections.length} time=${S.ctx ? (S.playFrames / S.ctx.sampleRate).toFixed(1) : '-'} load=${Math.round(S.load * 100)}% ready=${S.ready} ctx=${S.ctx ? S.ctx.state : '-'} status="${$('#status').textContent}"`;
   $('#selftest').textContent = line; console.log(line);
 }
 
