@@ -176,8 +176,9 @@ pub const Action = enum {
     pattern_ops,
     osc_toggle,
     /// XXI.d THE MARKERS: a sync marker at the cursor's cell (the value
-    /// popup — ENTER sets, DEL clears). ALT+K: free, and the nearest
-    /// letter to the thing; IT has no Alt-K on its pattern page.
+    /// popup — ENTER sets, DEL clears). ALT+G: it sits with the Alt mark
+    /// family (Alt+B/E/D/L/U). Was ALT+K until s132 — Option+K is a
+    /// macOS dead key (m64's hand pass), so a note never reached it.
     marker_set,
 };
 
@@ -753,8 +754,9 @@ const DEFAULT_BINDINGS = [_]struct { Action, []const u8 }{
     // is any use. ^O is IT's own open-file and the bare letters are
     // the piano.
     .{ .osc_toggle, "alt+o" },
-    // XXI.d THE MARKERS — ALT+K, the last free alt letter near the word
-    .{ .marker_set, "alt+k" },
+    // XXI.d THE MARKERS — ALT+G, beside the Alt mark family (s132: was
+    // alt+k, a macOS dead key — m64's hand pass)
+    .{ .marker_set, "alt+g" },
 };
 
 pub fn default() Keymap {

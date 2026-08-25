@@ -681,7 +681,7 @@ pub const State = struct {
     /// this SW track's column (a column IS a pattern), not the IT
     /// pattern. Set by the `l` key when the cursor stands on one.
     len_sw: ?u8 = null,
-    /// THE MARKERS (XXI.d): the popup ALT+K opens on the cursor's cell —
+    /// THE MARKERS (XXI.d): the popup ALT+G opens on the cursor's cell —
     /// a decimal value (a QUANTITY, s48), ENTER sets, DEL clears, ESC.
     marker_popup: bool = false,
     marker_entry: [5]u8 = undefined,
@@ -4135,7 +4135,7 @@ pub fn drawLenPopup(c: *TextCanvas, st: *const State) void {
         c.putStr(x0 + w - hint.len - 3, y0 + h - 1, hint, theme.text_dim, theme.header_bg);
 }
 
-/// XXI.d THE MARKERS' popup (ALT+K): the cursor's cell named, the value
+/// XXI.d THE MARKERS' popup (ALT+G): the cursor's cell named, the value
 /// typed in decimal (a QUANTITY — s48's rule), ENTER sets (a second one
 /// re-values), DEL clears, ESC leaves.
 pub fn drawMarkerPopup(c: *TextCanvas, st: *const State) void {
