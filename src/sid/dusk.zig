@@ -74,6 +74,7 @@
 //! the letter — the honest answer, said before the cell is typed.
 
 const std = @import("std");
+const atomic64 = @import("../atomic.zig"); // THE 64-BIT ATOMIC (XXII.a): a u64 the render thread shares is never std.atomic.Value on wasm32
 const rig = @import("rig.zig");
 const dust = @import("dust.zig");
 
@@ -1714,7 +1715,7 @@ pub const Slot = struct {
     /// one packed word per row, voice-less, written once per render
     /// call. One word = the UI can never read a `held` from this tick
     /// beside a `final` from the last.
-    res_pub: [N_RES]std.atomic.Value(u64) = @splat(std.atomic.Value(u64).init(0)),
+    res_pub: [N_RES]atomic64.Value(u64) = @splat(atomic64.Value(u64).init(0)),
     /// ... and which table step wrote each row's held value, 1-based.
     res_from: [N_RES]std.atomic.Value(u16) = @splat(std.atomic.Value(u16).init(0)),
     /// Is a note sounding at all? The panel shows LAYERS while it is,

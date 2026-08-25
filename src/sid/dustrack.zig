@@ -33,6 +33,7 @@
 //! still advances, it just does not arrive.
 
 const std = @import("std");
+const atomic64 = @import("../atomic.zig"); // THE 64-BIT ATOMIC (XXII.a): a u64 the render thread shares is never std.atomic.Value on wasm32
 const dust = @import("dust.zig");
 const engine = @import("engine.zig");
 const sidrig = @import("rig.zig");
@@ -188,7 +189,7 @@ pub const DustRack = struct {
     /// with the meters. `mod_live_pub` says which of them are ARMED on
     /// the patch: a stopped LFO reads zero and so does one sitting at
     /// its centre, and the strip must not draw those the same.
-    mod_pub: [MAX]std.atomic.Value(u64) = @splat(std.atomic.Value(u64).init(0)),
+    mod_pub: [MAX]atomic64.Value(u64) = @splat(atomic64.Value(u64).init(0)),
     mod_live_pub: [MAX]std.atomic.Value(u16) = @splat(std.atomic.Value(u16).init(0)),
 
     // ---- XIII.b: THE BUDGET, made visible ---------------------------

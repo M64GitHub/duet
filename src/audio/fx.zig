@@ -32,6 +32,7 @@
 //! and never lives on a stack.
 
 const std = @import("std");
+const atomic64 = @import("../atomic.zig"); // THE 64-BIT ATOMIC (XXII.a): a u64 the render thread shares is never std.atomic.Value on wasm32
 const dsp = @import("dsp.zig");
 /// M33 only: the four `.it` effect bytes the grid's sends ride, kept
 /// where the format spells them (a pure module — no cycle here).
@@ -1082,7 +1083,7 @@ pub const FxRack = struct {
     /// The player's `snapshot` word (tempo<<56 | speed<<48 | ...), or
     /// null when nothing with an IT clock is playing — then SYNC falls
     /// back to the tune-less default and the page says so.
-    clock: ?*const std.atomic.Value(u64) = null,
+    clock: ?*const atomic64.Value(u64) = null,
 
     bus: [N_UNITS][FX_SPAN * 2]f32 = @splat(@splat(0)),
     /// frames the buses currently hold (set by `begin`)

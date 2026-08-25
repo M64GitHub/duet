@@ -45,6 +45,7 @@
 //! the session DUET had before the synth existed.
 
 const std = @import("std");
+const atomic64 = @import("../atomic.zig"); // THE 64-BIT ATOMIC (XXII.a): a u64 the render thread shares is never std.atomic.Value on wasm32
 const dusk = @import("dusk.zig");
 const dust = @import("dust.zig"); // the shared LFO/DAHDSR shapes + XVIII.d's packing
 const sidrig = @import("rig.zig");
@@ -136,7 +137,7 @@ pub const DuskRack = struct {
     /// the four mod envelopes of the NEWEST sounding note (they are per
     /// INSTANCE here — §8's scope split — so the strip watches the note
     /// you just played, which is the one you are dialing against).
-    mod_pub: [MAX]std.atomic.Value(u64) = @splat(std.atomic.Value(u64).init(0)),
+    mod_pub: [MAX]atomic64.Value(u64) = @splat(atomic64.Value(u64).init(0)),
     mod_live_pub: [MAX]std.atomic.Value(u16) = @splat(std.atomic.Value(u16).init(0)),
 
     /// Per-slot peak of the last span (post-DC, pre-bus) — the grid's

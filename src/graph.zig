@@ -40,6 +40,7 @@
 //! setup, DUSK's frame memory, the FX rack's megabyte).
 
 const std = @import("std");
+const atomic64 = @import("atomic.zig"); // THE 64-BIT ATOMIC (XXII.a): a u64 the render thread shares is never std.atomic.Value on wasm32
 const itf = @import("it/format.zig");
 const pl = @import("player/player.zig");
 const dsp = @import("audio/dsp.zig");
@@ -547,7 +548,7 @@ pub const Engine = struct {
     /// `create` — stopped, paused and playing alike, never reset by a
     /// transport verb. `position().frames`; the event ring's stamps
     /// (§ 5.3) are in this clock.
-    frames: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
+    frames: atomic64.Value(u64) = atomic64.Value(u64).init(0),
     /// THE FREEZE (XXI.d `pause`, ruled s129 — a library verb, no
     /// tracker key): `render` emits silence and advances nothing; the
     /// chips keep their registers, an envelope resumes mid-flight.

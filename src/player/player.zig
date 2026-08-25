@@ -12,6 +12,7 @@
 //! (tick_count / row_count / frame_delay) — see internal_docs/RESEARCH-NOTES.md.
 
 const std = @import("std");
+const atomic64 = @import("../atomic.zig"); // THE 64-BIT ATOMIC (XXII.a): a u64 the render thread shares is never std.atomic.Value on wasm32
 const itf = @import("../it/format.zig");
 pub const tables = @import("tables.zig"); // pub: the FX TRANSLATE searches them (duet.player.tables)
 const swhy = @import("../sid/swhybrid.zig");
@@ -501,7 +502,7 @@ pub const Player = struct {
     /// tempo<<56 | speed<<48 | order<<32 | pattern<<16 | row — written
     /// by the audio thread for the UI (speed/tempo are the LIVE clock,
     /// so the header shows Axx/Txx breathing — session 12)
-    snapshot: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
+    snapshot: atomic64.Value(u64) = atomic64.Value(u64).init(0),
 
     /// The generation this player has already loaded (audio thread's).
     chan_setup_seen: u32 = 0,
@@ -512,7 +513,7 @@ pub const Player = struct {
     /// after storing. Bit i = channel i suppressed. Never saved, never
     /// dirties; SD channels' suppression goes to the ENGINE's gate
     /// mask instead (the register funnel covers every drive source).
-    glance_mute: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
+    glance_mute: atomic64.Value(u64) = atomic64.Value(u64).init(0),
 
     /// THE ROOM (M17): the mixer's UI-owned knobs, read by generation
     /// exactly like the channel setup above. null = no mixer wired

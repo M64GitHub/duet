@@ -30,6 +30,7 @@
 //!     and the audio thread drains it at a span head.
 
 const std = @import("std");
+const atomic64 = @import("../atomic.zig"); // THE 64-BIT ATOMIC (XXII.a): a u64 the render thread shares is never std.atomic.Value on wasm32
 const rig = @import("rig.zig"); // Model + MAX_DUST/DUST_BASE (pure too)
 
 /// Slots, patches, and how long a table is once XIII.b gives it one.
@@ -1779,7 +1780,7 @@ pub const Slot = struct {
     /// from this control tick beside a `final` from the last one; PER
     /// VOICE means a route aimed at one voice is visible on the panel,
     /// which is the whole reason the panel exists (m64, s85).
-    res_pub: [N_RES][3]std.atomic.Value(u64) = @splat(@splat(std.atomic.Value(u64).init(0))),
+    res_pub: [N_RES][3]atomic64.Value(u64) = @splat(@splat(atomic64.Value(u64).init(0))),
     /// ... and which step wrote each row's held value, 1-based.
     res_from: [N_RES][3]std.atomic.Value(u16) = @splat(@splat(std.atomic.Value(u16).init(0))),
     /// Is a note sounding at all? The panel shows LAYERS while it is,

@@ -17,6 +17,7 @@
 //! `probeIndexOf`) stay module-level: they decode a word, not a place.
 
 const std = @import("std");
+const atomic64 = @import("../atomic.zig"); // THE 64-BIT ATOMIC (XXII.a): a u64 the render thread shares is never std.atomic.Value on wasm32
 
 /// Ring capacity in stereo frames (power of two; ~170 ms at 48 kHz —
 /// enough for a full scope sweep + FFT window with slack).
@@ -25,7 +26,7 @@ pub const RING_FRAMES: usize = 8192;
 pub const Tap = struct {
     buf: [RING_FRAMES * 2]f32 = @splat(0),
     /// Total frames ever written (monotonic; ring index = pos % RING_FRAMES).
-    wpos: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
+    wpos: atomic64.Value(u64) = atomic64.Value(u64).init(0),
 
     /// Audio thread: append an interleaved stereo span.
     pub fn push(self: *Tap, interleaved: []const f32) void {
