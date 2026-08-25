@@ -243,8 +243,14 @@ def cases():
         # device-stopped cycle. Same charter, same two assertions. The
         # `f8` after ^b buys the auto-render a key's beat; the walk is
         # NAME -> MIXER -> FMT -> SLOT -> [WRITE WAV] -> [WRITE P##].
+        # EIGHT beats since s129: the default build is Debug, and a
+        # Debug render of a hybrid/synth block takes ~1 s of wall time
+        # where ReleaseFast took 40 ms — one beat left the walk landing
+        # on a popup still rendering, and `[WRITE P##]` on a running
+        # bounce does nothing (the four synth/SID shapes failed, the
+        # two pure-PCM ones passed).
         if LANDS["wav"][m]:
-            add("bounce-p", ["f2", "^b", "f8", "down", "down", "down",
+            add("bounce-p", ["f2", "^b"] + ["f8"] * 8 + ["down", "down", "down",
                              "down", "right", "enter"],
                 re.compile(r"P[0-9A-F]{2} <- BOUNCE"))
         else:

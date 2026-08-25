@@ -52,8 +52,20 @@ HEADBIN="$ROOT/zig-out/bin"
 OUT="$CACHE/out"
 rm -rf "$OUT"
 mkdir -p "$OUT/tag" "$OUT/head"
-n=0; fail=0; skipped=0
+n=0; fail=0; skipped=0; known=0
 : > "$OUT/skiplist"
+: > "$OUT/knownlist"
+# KNOWN DIFFS: rows the record has EXPLAINED as moved on purpose since
+# the tag — reported, listed, never counted as a failure, and a row in
+# this list that happens to be identical costs nothing. Every entry
+# cites the session that moved it; an entry nobody can explain is a
+# regression wearing a label.
+#   sid-test  s129: the self-test's noise hat asked for 9 kHz, which the
+#             frequency register cannot hold; the cast wrapped it to
+#             ~1.3 kHz in ReleaseFast and panicked in Debug — clamped at
+#             the chip's ceiling now (src/sid/testplayer.zig freqReg)
+KNOWN_DIFF=" sid-test "
+is_known() { case "$KNOWN_DIFF" in *" $1 "*) return 0 ;; esac; return 1; }
 
 # run_sub BINDIR EXE OUTFILE ARGS...  — every @OUT@ in ARGS becomes OUTFILE
 run_sub() {
@@ -81,7 +93,14 @@ ab() {
     if [ "$et" -ne "$eh" ]; then echo "EXIT-DIFF  $ab_label  (tag=$et head=$eh)"; fail=$((fail + 1)); return; fi
     if [ "$et" -ne 0 ]; then skipped=$((skipped + 1)); printf '%s(%s) ' "$ab_label" "$et" >> "$OUT/skiplist"; return; fi
     if [ -e "$t" ] || [ -e "$h" ]; then
-        cmp -s "$t" "$h" || { echo "BYTE-DIFF  $ab_label"; fail=$((fail + 1)); }
+        cmp -s "$t" "$h" || {
+            if is_known "$ab_label"; then
+                echo "KNOWN-DIFF $ab_label  (explained in tools/lib-ab.sh)"; known=$((known + 1))
+                printf '%s ' "$ab_label" >> "$OUT/knownlist"
+            else
+                echo "BYTE-DIFF  $ab_label"; fail=$((fail + 1))
+            fi
+        }
     fi
 }
 
@@ -95,7 +114,14 @@ abtxt() {
     n=$((n + 1))
     if [ "$et" -ne "$eh" ]; then echo "EXIT-DIFF  $ax_label  (tag=$et head=$eh)"; fail=$((fail + 1)); return; fi
     if [ "$et" -ne 0 ]; then skipped=$((skipped + 1)); printf '%s(%s) ' "$ax_label" "$et" >> "$OUT/skiplist"; return; fi
-    cmp -s "$t" "$h" || { echo "TEXT-DIFF  $ax_label"; fail=$((fail + 1)); }
+    cmp -s "$t" "$h" || {
+        if is_known "$ax_label"; then
+            echo "KNOWN-DIFF $ax_label  (explained in tools/lib-ab.sh)"; known=$((known + 1))
+            printf '%s ' "$ax_label" >> "$OUT/knownlist"
+        else
+            echo "TEXT-DIFF  $ax_label"; fail=$((fail + 1))
+        fi
+    }
 }
 
 echo "lib-ab: HEAD vs $TAG ($TAG_SHA), corpus renders at --seconds $CAP"
@@ -155,7 +181,6 @@ HZ2=$(find tests/corpus -name 'hybrid-demo.zon' | head -1)
 SW1=$(find tests/corpus -name 'arp-major.swi' | head -1)
 SW2=$(find tests/corpus -name 'agogo.swi' | head -1)
 SENDS=$(find tests/corpus -name 'sends.zon' | head -1)
-LEN=$(find tests/corpus -name 'lenore.swq' | head -1)
 if [ -n "$DK" ] && [ -n "$SW1" ] && [ -n "$SW2" ]; then
     ab flag:sidchans f/sidchans.wav duet --render @OUT@ --seconds 6 --sid-channels 5,6,7 "$DK" "$SW1" "$SW2"
     ab flag:export-cli f/export-cli.swm duet --export-swm @OUT@ --sid-channels 5,6,7 "$DK" "$SW1"
@@ -180,7 +205,7 @@ if [ -n "$HZ2" ]; then
     done
 fi
 [ -n "$SENDS" ] && ab flag:bare f/bare.wav duet --render @OUT@ --seconds 6 --bare "$SENDS"
-[ -n "$LEN" ] && ab flag:subtune f/subtune.wav duet --render @OUT@ --seconds 6 --subtune 1 "$LEN"
+# (no --subtune row: no corpus module carries a second subtune — s129)
 [ -n "$DK" ] && ab flag:resave-it f/resave.it duet --resave @OUT@ "$DK"
 [ -n "$SW2" ] && ab flag:resave-swi f/resave.swi duet --resave @OUT@ "$SW2"
 [ -n "$SW1" ] && [ -n "$SW2" ] && abtxt flag:swi-dump f/swi-dump.txt duet --swi-dump "$SW2" "$SW1"
@@ -206,8 +231,9 @@ done
 # ---- 5. the pixel layer ----
 [ -n "$DK" ] && ab gui-shot g/shot.bmp duet-gui --gui-shot 60 @OUT@ --gui-keys "down cdown tab" "$DK"
 
-echo "lib-ab: rows $n  skipped-consistent $skipped  FAILURES $fail"
+echo "lib-ab: rows $n  skipped-consistent $skipped  known-diff $known  FAILURES $fail"
 [ -s "$OUT/skiplist" ] && { printf 'lib-ab: skipped: '; cat "$OUT/skiplist"; echo; }
+[ -s "$OUT/knownlist" ] && { printf 'lib-ab: known-diff: '; cat "$OUT/knownlist"; echo; }
 if [ "$fail" -gt 0 ]; then
     echo "lib-ab: NOT IDENTICAL — the transition moved the binary"
     exit 1

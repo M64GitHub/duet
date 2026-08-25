@@ -11,8 +11,13 @@
 const std = @import("std");
 const eng = @import("engine.zig");
 
+/// The 16-bit frequency register for `hz`, CLAMPED at the chip's
+/// ceiling (0xFFFF ~ 3.85 kHz on PAL): the noise hats ask for 9 kHz,
+/// which no SID can play. The unclamped cast wrapped in ReleaseFast
+/// (9000 Hz became ~1.3 kHz — the hat this test played for years) and
+/// panics in Debug (s129, the first Debug run of the self-tests).
 fn freqReg(hz: f64) u16 {
-    return @intFromFloat(hz * 16777216.0 / eng.PAL_CLOCK);
+    return @intFromFloat(@min(hz * 16777216.0 / eng.PAL_CLOCK, 65535.0));
 }
 
 fn noteHz(midi: f64) f64 {

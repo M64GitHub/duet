@@ -1053,18 +1053,31 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
     // ---- THE SONG (XXI.b): ONE document, and every mode reads it ----
     //
     // A `.zon` opens THE CONTAINER through the resolver — its song
-    // files fetched by the spellings it carries, a CLI-named `.it`/
-    // `.swm` beside it taking the reference's place (the rule since
-    // M9); a bare `.it`/`.swm` opens the plain session it always did;
-    // no file at all is a blank document. Then the CLI's own will lands
-    // on top, in the order the roads always applied it: `--sid-channels`
-    // binds the legacy single-chip rig, a TYPED `--sid-model` forces
-    // every live chip, `--sid-quality` sets the rig's knob, and the
-    // `.swi` arguments fill the pool above the project's own bank.
-    // Before XXI.b the interactive road derived all this once for the
-    // Session and the offline roads once more for their Spec (main's
-    // `.run` branch against `cli_rig` + five boot_* locals), and the
-    // two disagreed at the edges (DESIGN-LIBDUET § 11 A2).
+    // files fetched by the spellings it carries; a bare `.it`/`.swm`
+    // opens the plain session it always did; no file at all is a
+    // blank document. Then the CLI's own will lands on top, in the
+    // order the roads always applied it: `--sid-channels` binds the
+    // legacy single-chip rig, a TYPED `--sid-model` forces every live
+    // chip, `--sid-quality` sets the rig's knob, and the `.swi`
+    // arguments fill the pool above the project's own bank. Before
+    // XXI.b the interactive road derived all this once for the Session
+    // and the offline roads once more for their Spec (main's `.run`
+    // branch against `cli_rig` + five boot_* locals), and the two
+    // disagreed at the edges (DESIGN-LIBDUET § 11 A2).
+    //
+    // THE MIX IS REFUSED (s129, m64's ruling: *"this is an unclear
+    // situation, so we better refuse it"*): a `.zon` brings its own
+    // song files and its own rig, so a loose `.it`/`.swm` beside one
+    // (which used to REPLACE the project's reference, silently, since
+    // M9) or a `--sid-channels` beside one (which used to replace the
+    // project's rig on the offline roads and be ignored by the live
+    // one) is a usage error at the door, before any file is read. A
+    // co-play is paired in the session; a chip is armed on the
+    // PROJECT page.
+    if (project_path != null and (module_path != null or swm_path != null))
+        return usageError("a .zon brings its own song files - name the project OR the song, not both (a co-play is paired in the session: PROJECT page, + CO-PLAY)");
+    if (project_path != null and cli_sid_chans > 0)
+        return usageError("--sid-channels beside a .zon: the project already owns its rig - arm a chip on the PROJECT page instead");
     var diag: project.Diag = .{};
     var res = FsResolver{ .allocator = allocator, .dir = "." };
     defer res.deinit();
@@ -1079,8 +1092,6 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
     defer if (proj_swm_path) |x| allocator.free(x);
     if (project_path) |pp| {
         res.dir = std.fs.path.dirname(pp) orelse ".";
-        res.it_override = module_path;
-        res.swm_override = swm_path;
         const src = std.fs.cwd().readFileAlloc(allocator, pp, 1 << 20) catch |err| {
             std.debug.print("project: failed to load {s}: {}\n", .{ pp, err });
             std.process.exit(1);
@@ -1115,36 +1126,22 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
         song = try song_mod.Song.create(allocator);
         song_owned = true;
     }
-    // the CLI's own song files, where the container did not bring them
-    // (beside a container that did, the resolver already took the CLI's
-    // file in the reference's place). An IT song and a SWM song can
-    // both be present — they co-play (M8): the IT player is the timing
-    // master and the SWM transport's player calls ride the tracker
-    // ticks (Txx bends both).
+    // the CLI's own song files (never beside a container — refused
+    // above). An IT song and a SWM song can both be present — they
+    // co-play (M8): the IT player is the timing master and the SWM
+    // transport's player calls ride the tracker ticks (Txx bends both).
     if (module_path) |mp| if (song.module == null) {
         const bytes = std.fs.cwd().readFileAlloc(allocator, mp, 256 << 20) catch |err| {
             std.debug.print("cannot read {s}: {}\n", .{ mp, err });
             std.process.exit(1);
         };
         defer allocator.free(bytes);
-        if (song.zon) {
-            // a container without a song of its own: the CLI's `.it`
-            // is its song (M9), at the project's rig
-            const m = itl.load(allocator, bytes) catch |err| {
-                std.debug.print("failed to load {s}: {}\n", .{ mp, err });
-                std.process.exit(1);
-            };
-            song.setModule(m);
-            if (!song.it_channels_declared) song.adoptItChannels();
-            clearSidPanMute(m, song.sid_channels[0..song.sid_chan_count]);
-        } else {
-            const it_song = song_mod.Song.open(allocator, bytes, .it, null, null) catch |err| {
-                std.debug.print("failed to load {s}: {}\n", .{ mp, err });
-                std.process.exit(1);
-            };
-            song.destroy();
-            song = it_song;
-        }
+        const it_song = song_mod.Song.open(allocator, bytes, .it, null, null) catch |err| {
+            std.debug.print("failed to load {s}: {}\n", .{ mp, err });
+            std.process.exit(1);
+        };
+        song.destroy();
+        song = it_song;
     };
     if (swm_path) |sp| if (song.sw_module == null) {
         const bytes = std.fs.cwd().readFileAlloc(allocator, sp, 256 << 20) catch |err| {
@@ -1152,7 +1149,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             std.process.exit(1);
         };
         defer allocator.free(bytes);
-        if (song.module != null or song.zon) {
+        if (song.module != null) {
             const sm = swmod.load(allocator, bytes) catch |err| {
                 std.debug.print("failed to load {s}: {}\n", .{ sp, err });
                 std.process.exit(1);
@@ -1186,13 +1183,13 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
         }) catch "the project binds SID columns, so a .swm cannot co-play beside it");
     }
 
-    // THE RIG the CLI asked for, over whatever the file said — the CLI
-    // has always won over the file, and it stays one flag for the whole
-    // rig: `--sid-channels` binds the legacy single-chip rig (v1's own
-    // shape) wherever it pointed; an EXPLICIT `--sid-model` overrides
-    // every live chip (a derived one is what the document already
-    // wears); `--sid-quality` wins over the .zon the same way, for the
-    // same reason: the CLI is where an A/B is run from (s64).
+    // THE RIG the CLI asked for: `--sid-channels` binds the legacy
+    // single-chip rig (v1's own shape) wherever it pointed — on a bare
+    // `.it`, never beside a `.zon` (refused above); an EXPLICIT
+    // `--sid-model` overrides every live chip (a derived one is what
+    // the document already wears); `--sid-quality` wins over the .zon
+    // the same way, for the same reason: the CLI is where an A/B is
+    // run from (s64).
     if (cli_sid_chans > 0) {
         song.setRig(legacyRig(
             sid_channels,
@@ -5423,7 +5420,12 @@ fn runBench(allocator: std.mem.Allocator) !void {
         var t = std.time.Timer.start() catch unreachable;
         var done: usize = 0;
         while (done < frames_total) {
-            const n = @min(buf.len / 2, frames_total - done);
+            // `usize` on purpose (s129): `@min` over the array's
+            // comptime length narrowed `n` to u13, so `n * 2` = 8192
+            // overflowed — a Debug panic, and in ReleaseFast a wrap to
+            // 0 that made this stage process an EMPTY slice: the
+            // battery's MASTER-chain number was the cost of nothing
+            const n: usize = @min(buf.len / 2, frames_total - done);
             mc.process(buf[0 .. n * 2]);
             done += n;
         }
@@ -5433,7 +5435,7 @@ fn runBench(allocator: std.mem.Allocator) !void {
         var t2 = std.time.Timer.start() catch unreachable;
         var done2: usize = 0;
         while (done2 < frames_total) {
-            const n = @min(buf.len / 2, frames_total - done2);
+            const n: usize = @min(buf.len / 2, frames_total - done2); // s129: see above
             mc.process(buf[0 .. n * 2]);
             done2 += n;
         }
@@ -5446,7 +5448,7 @@ fn runBench(allocator: std.mem.Allocator) !void {
         var t3 = std.time.Timer.start() catch unreachable;
         var done3: usize = 0;
         while (done3 < frames_total) {
-            const n = @min(buf.len / 2, frames_total - done3);
+            const n: usize = @min(buf.len / 2, frames_total - done3); // s129: see above
             for (buf[0 .. n * 2], 0..) |*s, bi| s.* = 0.9 *
                 @sin(@as(f32, @floatFromInt(done3 * 2 + bi)) * 0.01);
             mc.process(buf[0 .. n * 2]);
@@ -15549,15 +15551,13 @@ fn writeProjectFile(
 /// § 4.1): the container spells its song files relative to its own
 /// directory, the library asks for them by that spelling, and this
 /// joins and reads. The bytes stay the resolver's (freed with it — the
-/// library never frees what a host handed it). At boot a CLI-named
-/// `.it`/`.swm` beside a `.zon` REPLACES the project's reference (the
-/// rule since M9), keyed by the spelling's extension; a read that
-/// fails is remembered for the receipt, with the path it tried.
+/// library never frees what a host handed it); a read that fails is
+/// remembered for the receipt, with the path it tried. (A CLI-named
+/// song file beside a `.zon` used to take the reference's place here
+/// — REFUSED at the door since s129, m64's ruling: an unclear mix.)
 const FsResolver = struct {
     allocator: std.mem.Allocator,
     dir: []const u8,
-    it_override: ?[]const u8 = null,
-    swm_override: ?[]const u8 = null,
     bufs: [2]?[]u8 = .{ null, null },
     n: usize = 0,
     err: ?anyerror = null,
@@ -15575,17 +15575,11 @@ const FsResolver = struct {
     fn fetch(ctx: *anyopaque, name: []const u8) ?[]const u8 {
         const self: *FsResolver = @ptrCast(@alignCast(ctx));
         if (self.n >= self.bufs.len) return null;
-        const over: ?[]const u8 = if (std.ascii.endsWithIgnoreCase(name, ".it"))
-            self.it_override
-        else if (swmod.isModuleName(name))
-            self.swm_override
-        else
-            null;
         var pbuf: [std.fs.max_path_bytes]u8 = undefined;
-        const path: []const u8 = over orelse blk: {
-            if (std.fs.path.isAbsolute(name)) break :blk name;
-            break :blk std.fmt.bufPrint(&pbuf, "{s}/{s}", .{ self.dir, name }) catch return null;
-        };
+        const path: []const u8 = if (std.fs.path.isAbsolute(name))
+            name
+        else
+            std.fmt.bufPrint(&pbuf, "{s}/{s}", .{ self.dir, name }) catch return null;
         const bytes = std.fs.cwd().readFileAlloc(self.allocator, path, 256 << 20) catch |err| {
             self.err = err;
             const n = @min(path.len, self.err_path_buf.len);

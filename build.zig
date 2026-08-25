@@ -60,13 +60,20 @@ fn linkOsAudio(exe: *std.Build.Step.Compile, os_tag: std.Target.Os.Tag) void {
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
-    const optimize = b.option(
-        std.builtin.OptimizeMode,
-        "optimize",
-        "optimization mode (default: ReleaseFast)",
-    ) orelse .ReleaseFast;
+    // THE STANDARD OPTION (s129, m64's ruling): Debug unless
+    // `-Doptimize=...` says otherwise, like any Zig project — so the
+    // exes AND `zig build test` run with the safety checks and the
+    // leak counting that a ReleaseFast default hid for years (s128b:
+    // the container reader leaked every project it read, three test
+    // fixtures passed by luck). `zig build -Doptimize=ReleaseFast` is
+    // the fast build, for a live session with a heavy song and for a
+    // release. The option used to be DUET's own, defaulting to
+    // ReleaseFast; movy hard-coded the same for itself.
+    const optimize = b.standardOptimizeOption(.{});
 
-    const dep_movy = b.dependency("movy", .{});
+    // movy follows DUET's mode (it takes the standard options since its
+    // s129 commit): a Debug duet gets a Debug movy, a fast one a fast one
+    const dep_movy = b.dependency("movy", .{ .target = target, .optimize = optimize });
     const mod_movy = dep_movy.module("movy");
 
     // ---- duet (the terminal frontend) ------------------------------------
