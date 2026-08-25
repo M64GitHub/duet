@@ -6,7 +6,13 @@
 // wasm compiled, the worklet up, a gallery song opened, frames rendered,
 // ring events drawn. Node's own WebSocket (>= 22) is the client.
 //
-//   node tools/webplay-smoke.mjs [--song swm/congabeat.swm | --files a.zon,a.it] [--seconds 8] [--shot page.png]
+//   node tools/webplay-smoke.mjs [--song swm/congabeat.swm | --files a.zon,a.it |
+//                                 --folder DIR] [--seconds 8] [--shot page.png]
+//                                [--keys "f ArrowDown Enter"] [--web DIR]
+//
+// --web serves a directory other than zig-out/web: a check's build goes to
+// `zig build wasm --prefix DIR`, never into zig-out/web while m64's own
+// `zig build serve` is up (GOTCHAS § THE WEB PLAYER).
 //
 // Chrome is /Applications/Google Chrome.app's on macOS, `google-chrome`
 // elsewhere; CHROME=/path overrides. Prints "WEBPLAY OK" and exits 0.
@@ -16,17 +22,20 @@ import fs from 'node:fs';
 import os from 'node:os';
 
 const args = process.argv.slice(2);
-let song = '', seconds = 8, shot = '', files = '', win = '1280,860';
+let song = '', seconds = 8, shot = '', files = '', win = '1280,860', folder = '', web = '', keys = '';
 for (let i = 0; i < args.length; i++) {
   if (args[i] === '--song') song = args[++i];
   else if (args[i] === '--seconds') seconds = Number(args[++i]);
   else if (args[i] === '--shot') shot = args[++i]; // a PNG of the page at the end: the only way to SEE it headlessly
   else if (args[i] === '--files') files = args[++i]; // comma-separated paths handed to the page's file input — the drop's road, with your own files
+  else if (args[i] === '--folder') folder = args[++i]; // a DIRECTORY handed to the page's folder input — XXIII.a's road
+  else if (args[i] === '--web') web = args[++i]; // the directory to serve (default zig-out/web)
+  else if (args[i] === '--keys') keys = args[++i]; // space-separated keys sent to the page: f ArrowDown Enter Escape Space l …
   else if (args[i] === '--window') win = args[++i].replace('x', ','); // WxH: the browser window (the page scales to it)
 }
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
-const WEB = path.join(ROOT, 'zig-out', 'web');
-if (!fs.existsSync(path.join(WEB, 'duet.wasm'))) { console.error('webplay-smoke: zig-out/web/duet.wasm missing - run zig build wasm'); process.exit(2); }
+const WEB = web ? path.resolve(web) : path.join(ROOT, 'zig-out', 'web');
+if (!fs.existsSync(path.join(WEB, 'duet.wasm'))) { console.error(`webplay-smoke: ${path.join(WEB, 'duet.wasm')} missing - run zig build wasm`); process.exit(2); }
 const CHROME = process.env.CHROME || (process.platform === 'darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : 'google-chrome');
 const PORT = 8765 + Math.floor(Math.random() * 100), DBG = 9222 + Math.floor(Math.random() * 100);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -68,11 +77,38 @@ await call('Runtime.enable'); await call('Log.enable'); await call('Page.enable'
 await call('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
 const url = `http://127.0.0.1:${PORT}/?autotest=${seconds * 1000}${song ? '&song=' + encodeURIComponent(song) : ''}`;
 await call('Page.navigate', { url });
-if (files) { // the file input's road (what a drop does): the page opens them and plays
+if (files || folder) { // the input roads: #files is what a drop does, #folder is XXIII.a's whole folder
   await sleep(2500);
   const doc = await call('DOM.getDocument', { depth: 1 });
-  const input = await call('DOM.querySelector', { nodeId: doc.root.nodeId, selector: '#files' });
-  await call('DOM.setFileInputFiles', { nodeId: input.nodeId, files: files.split(',').map((f) => path.resolve(f)) });
+  const sel = folder ? '#folder' : '#files';
+  const input = await call('DOM.querySelector', { nodeId: doc.root.nodeId, selector: sel });
+  let paths = files ? files.split(',').map((f) => path.resolve(f)) : [path.resolve(folder)];
+  await call('DOM.setFileInputFiles', { nodeId: input.nodeId, files: paths });
+  // CDP may refuse a directory: hand it the files instead (the page reads a
+  // flat listing then — webkitRelativePath is empty and the names are bare)
+  if (folder) {
+    const probe = await call('Runtime.evaluate', { expression: "document.getElementById('folder').files.length", returnByValue: true });
+    if (!probe?.result?.value) {
+      paths = fs.readdirSync(path.resolve(folder), { recursive: true, withFileTypes: true })
+        .filter((d) => d.isFile() && /\.(it|swm|sws|swt|swq|zon|swi)$/i.test(d.name))
+        .map((d) => path.join(d.parentPath || d.path, d.name));
+      console.log('folder: CDP refused the directory; handed it', paths.length, 'files');
+      await call('DOM.setFileInputFiles', { nodeId: input.nodeId, files: paths });
+    }
+  }
+}
+if (keys) { // REAL key events through the browser, the only honest test of a keyboard road
+  const VK = { Enter: 13, Escape: 27, ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39, Space: 32 };
+  if (!files && !folder) await sleep(3000);
+  for (const k of keys.split(/\s+/).filter(Boolean)) {
+    const code = VK[k];
+    const p = code
+      ? { key: k === 'Space' ? ' ' : k, code: k, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code }
+      : { key: k, text: k, unmodifiedText: k, code: 'Key' + k.toUpperCase(), windowsVirtualKeyCode: k.toUpperCase().charCodeAt(0), nativeVirtualKeyCode: k.toUpperCase().charCodeAt(0) };
+    await call('Input.dispatchKeyEvent', Object.assign({ type: code ? 'rawKeyDown' : 'keyDown' }, p));
+    await call('Input.dispatchKeyEvent', Object.assign({ type: 'keyUp' }, p));
+    await sleep(150);
+  }
 }
 await sleep(seconds * 1000 + 3000);
 const r = await call('Runtime.evaluate', {

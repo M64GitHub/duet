@@ -38,6 +38,29 @@
   input[type=range] { width: 7em; accent-color: var(--accent); }
   label { color: var(--dim); }
   #strip { display: block; width: 100%; height: 23em; }
+  /* THE FILES PANEL (XXIII.a): the folder is the unit — one list over the gallery and
+     the folder you picked. It stands where the strip does; picking a song hands the
+     space back to the strip, and [FILES] brings it out again. */
+  #panel { display: none; flex-direction: column; height: 23em; }
+  body.panel #panel { display: flex; } body.panel #strip { display: none; }
+  #panel-head { display: flex; gap: 1em; align-items: baseline; padding: 0.25em 0.75em; border-bottom: 1px solid var(--sep); color: var(--dim); }
+  #panel-head input { background: var(--bg); color: var(--bright); border: 1px solid var(--sep); font: inherit; width: 14em; padding: 0 0.3em; }
+  #panel-head .hint { margin-left: auto; }
+  #panel-list { flex: 1; overflow-y: auto; overflow-x: hidden; }
+  #panel-list .group { color: var(--sidhdr); padding: 0.4em 0.75em 0.1em; position: sticky; top: 0; background: var(--bg); }
+  #panel-list .group .n, #panel-list .group .src { color: var(--dim); }
+  #panel-list .row { display: flex; gap: 0.7em; padding: 0.02em 0.75em; cursor: pointer; white-space: nowrap; }
+  #panel-list .row:hover { background: var(--rowbeatbg); }
+  #panel-list .row.sel { background: var(--playhead); }
+  #panel-list .row.on .name { color: var(--sidhdr); }
+  #panel-list .kind { width: 4.5em; color: var(--accent); }
+  #panel-list .kind.sw { color: var(--sidhdr); } #panel-list .kind.project { color: var(--fxduet); }
+  #panel-list .name { width: 17em; color: var(--bright); overflow: hidden; text-overflow: ellipsis; }
+  #panel-list .title { flex: 1 1 12em; overflow: hidden; text-overflow: ellipsis; }
+  #panel-list .by { width: 15em; color: var(--dim); overflow: hidden; text-overflow: ellipsis; }
+  #panel-list .meta { width: 11em; color: var(--dim); text-align: right; overflow: hidden; }
+  #panel-list .meta.bad { color: var(--mute); }
+  #panel-list .note { padding: 0.5em 0.75em; color: var(--dim); }
   #vizbox { position: relative; border-top: 1px solid var(--sep); }
   #viz { display: block; width: 100%; height: 18.5em; image-rendering: pixelated; background: #000; }
   #vizbox::after { /* the scanlines the terminal build draws with half-blocks */
@@ -49,7 +72,7 @@
   footer { margin-top: auto; padding: 0.3em 0.75em; border-top: 1px solid var(--sep); color: var(--dim); display: flex; gap: 1.2em; flex-wrap: wrap; }
   #status { color: var(--text); flex: 1 1 100%; min-height: 1.4em; }
   #status.bad { color: var(--mute); }
-  body.dragging::before { content: 'DROP TO OPEN — .it  .swm .sws .swt .swq  .zon (with its song files)'; position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+  body.dragging::before { content: 'DROP TO OPEN — a song (.it  .swm .sws .swt .swq), a project (.zon) with its song files, or a whole folder'; position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
     background: rgba(3,10,26,0.9); color: var(--hot); font-size: 1.4em; z-index: 9; border: 2px dashed var(--accent); }
   #selftest { color: var(--dim); white-space: pre; }
   .hidden { display: none; }
@@ -78,8 +101,18 @@
   <button id="b-quality" title="reSID's sampling">interpolate</button>
   <label>vol</label><input type="range" id="vol" min="0" max="100" value="80">
   <label for="files">·</label><button id="b-open">OPEN FILES…</button><input type="file" id="files" multiple class="hidden">
-  <select id="gallery"><option value="">— the gallery —</option></select>
+  <button id="b-folder" title="a whole folder — a project opens with its song files (F)">OPEN FOLDER…</button>
+  <input type="file" id="folder" webkitdirectory class="hidden">
+  <button id="b-files" title="the gallery and your folder (F)">FILES</button>
 </div>
+<section id="panel">
+  <div id="panel-head">
+    <span id="panel-count">the gallery</span>
+    <input id="panel-filter" type="text" placeholder="type to filter" spellcheck="false" autocomplete="off">
+    <span class="hint">↑↓ pick · Enter play · Esc close</span>
+  </div>
+  <div id="panel-list"></div>
+</section>
 <canvas id="strip"></canvas>
 <div id="modes">
   <span data-viz="vu">VU BARS</span><span data-viz="spectrum">SPECTRUM</span><span data-viz="scope" class="on">SCOPE</span>

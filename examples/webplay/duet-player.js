@@ -1,6 +1,7 @@
 // duet-player.js — THE PAGE (XXII.d): the main thread. Loads duet.wasm,
 // hosts it in the worklet (duet-worklet.js), feeds it FILES — a drop, the
-// file dialog, the gallery, ?song= — and draws what the event ring says:
+// file dialog, a whole FOLDER, the gallery, ?song= — and draws what the
+// event ring says:
 // the live note strip (a row appears the instant it is heard), the HUD,
 // and a movy-style glow visualiser over the master mix. Nothing here
 // knows a format; the page speaks include/duet.h's words. The palette
@@ -20,13 +21,16 @@ const QUALITY = ['fast', 'interpolate', 'resample'];
 const VIZ_MODES = ['vu', 'spectrum', 'scope', 'plasma', 'copper'];
 const BAR_STYLES = ['normal', 'scanlines', 'gap'];
 const MAX_CELLS = 64, SONG_EXT = /\.(it|swm|sws|swt|swq|zon)$/i;
+const LOADABLE = /\.(it|swm|sws|swt|swq|zon|swi)$/i;      // what a folder listing keeps (a v10 project may still name a .swi)
+const FOLDER_MAX = 4096, FOLDER_DEPTH = 6, PEEK_MAX = 512; // a folder can be enormous: the walk and the header peek are bounded
 const DESIGN_W = 1280, DESIGN_H = 720; // THE FIT: the page's design size; the window scales it uniformly
 const params = new URLSearchParams(location.search);
 
 const S = {
   ctx: null, node: null, gain: null, analyser: null, anL: null, anR: null, ready: false, version: '',
   info: null, position: null, load: 0, dropped: 0, ended: false, loop: -1,
-  columns: new Map(), queue: [], viz: 'scope', bars: 'normal', gallery: [], eventsSeen: 0, rowsSeen: 0,
+  columns: new Map(), queue: [], viz: 'scope', bars: 'normal', eventsSeen: 0, rowsSeen: 0,
+  gallery: [], folder: [], folderTitle: '', rows: [], sel: 0, filter: '', panelOpen: false, pendingFolder: null, playing: '',
   beat: 0, bar: 0, markerFlash: 0, lastOrder: -1, badgeCo: false, frames: 0, scale: 1,
   spec: new Float32Array(30), specPeak: new Float32Array(30), specVel: new Float32Array(30), specHold: new Float32Array(30),
   vu: [0, 0], vuPeak: [0, 0], vuVel: [0, 0], vuHold: [0, 0], time: 0,
@@ -119,7 +123,7 @@ function drawStrip() {
   const cols = [...S.columns.values()];
   if (!cols.length) {
     sctx.fillStyle = T.dim; sctx.font = Math.round(13 * S.scale) + 'px "JetBrains Mono", monospace';
-    sctx.fillText(S.info ? 'playing — the rows appear here as they sound' : 'drop a song here, open files, or pick one from the gallery', 12 * S.scale, 24 * S.scale);
+    sctx.fillText(S.info ? 'playing — the rows appear here as they sound' : 'drop a song here, or press F for your files and the gallery', 12 * S.scale, 24 * S.scale);
     return;
   }
   const CW = 15; // "rr C#5 01 5A70 " — the row, the note, the instrument, the effect (an IT letter + byte, or a dialect's two bytes)
@@ -301,7 +305,7 @@ function onWorklet(m) {
       const mb = (m.bytes / 1048576).toFixed(1) + ' MB';
       $('#version').textContent = 'libduet ' + m.version + ' · ' + m.mode + ' ' + mb + ' · web player';
       if (m.mode === 'Debug') setStatus('this is a DEBUG module (' + mb + '): it cannot keep up with a heavy song — run `zig build wasm` for the fast one and reload', true);
-      else setStatus('ready (' + m.mode + ', ' + mb + ') — drop a song, open files, or pick one from the gallery');
+      else setStatus('ready (' + m.mode + ', ' + mb + ') — pick a song below, drop one on the page, or open your own folder');
       afterReady(); break;
     }
     case 'opened': {
@@ -313,6 +317,7 @@ function onWorklet(m) {
       $('#p-marker').textContent = info.markers.length ? info.markers.length + ' marker(s)' : '';
       if (info.channels <= 16 && info.kind !== 1) for (let c = 0; c < info.channels; c++) columnFor(0, c, true);
       setStatus(`opened ${info.name}: ${info.channels} channels, ${info.orders} orders, ${info.patterns} patterns, ${info.chips} chip(s)` + (info.message ? ' — ' + info.message.split('\n')[0] : ''));
+      if (S.panelOpen) showPanel(false); // the song has the space now; [FILES] brings the list back
       if (S.pendingPlay) { S.pendingPlay = false; send({ type: 'play' }); }
       break;
     }
@@ -322,68 +327,289 @@ function onWorklet(m) {
   }
 }
 
-// ------------------------------------------------------------- files
-function pickMain(files, preferred) {
-  if (preferred) { const f = files.find((f) => f.name === preferred); if (f) return f.name; }
-  const zon = files.find((f) => /\.zon$/i.test(f.name)); if (zon) return zon.name;
-  const song = files.find((f) => SONG_EXT.test(f.name)); return song ? song.name : null;
+// ----------------------------------------------------------- the listing
+// THE FOLDER IS THE UNIT (XXIII.a). A browser never shows a picked file's
+// siblings, so no page can do what DUET's open dialog does from one project
+// pick: the unit is the FOLDER, and the page keeps a LISTING of it — entries,
+// never bytes. A song's bytes are read when you pick it; a project's song
+// files are read with it, resolved by the project's OWN spelling against its
+// folder, then by name anywhere in the listing (the file table's own law).
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const extOf = (name) => { const m = /\.([a-z0-9]+)$/i.exec(name); return m ? m[1].toLowerCase() : ''; };
+const dirOf = (path) => { const i = path.lastIndexOf('/'); return i < 0 ? '' : path.slice(0, i + 1); };
+const baseOf = (path) => path.slice(path.lastIndexOf('/') + 1);
+const normPath = (p) => { const out = []; for (const part of p.split('/')) { if (!part || part === '.') continue; if (part === '..') out.pop(); else out.push(part); } return out.join('/'); };
+function entryOf(path, src, extra) {
+  const name = baseOf(path), ext = extOf(name);
+  return Object.assign({ path, name, ext, kind: ext === 'zon' ? 'PROJECT' : ext.toUpperCase(), src, title: '', by: '', meta: '', bad: false }, extra);
 }
-function openFiles(files, preferred, thenPlay) {
-  const main = pickMain(files, preferred);
-  if (!main) return setStatus('nothing to open: a .it, .swm/.sws/.swt/.swq or .zon (a .zon with its song files)', true);
+async function entryBytes(e) {
+  if (e.file) return await e.file.arrayBuffer();
+  if (e.handle) return await (await e.handle.getFile()).arrayBuffer();
+  const r = await fetch(e.url); if (!r.ok) throw new Error('the server answered ' + r.status);
+  return await r.arrayBuffer();
+}
+function pickMainEntry(entries) { return entries.find((e) => e.ext === 'zon') || entries.find((e) => SONG_EXT.test(e.name)) || null; }
+// a project names its song files; each is looked for where the project came from
+function resolveSongFiles(entry, text) {
+  const rels = [...text.matchAll(/\.(it|swm)\s*=\s*"([^"]+)"/g)].map((m) => m[2]);
+  const dir = dirOf(entry.path);
+  return rels.map((rel) => {
+    if (entry.src === 'gallery') return { rel, found: entryOf(normPath(dir + rel), 'gallery', { url: new URL(rel, entry.url).href }) };
+    const full = normPath(dir + rel), base = baseOf(rel).toLowerCase();
+    return { rel, found: S.folder.find((e) => e.path === full) || S.folder.find((e) => e.name.toLowerCase() === base) || null };
+  });
+}
+function openEntry(e, thenPlay) {
+  if (!e) return;
+  setStatus('opening ' + e.name + ' …');
+  return (async () => {
+    const files = [];
+    try {
+      const bytes = await entryBytes(e);
+      files.push({ name: e.name, bytes });
+      if (e.ext === 'zon') { // the project's song files travel under the project's own spelling
+        const missing = [];
+        for (const s of resolveSongFiles(e, new TextDecoder().decode(new Uint8Array(bytes)))) {
+          if (!s.found) { missing.push(s.rel); continue; }
+          try { files.push({ name: s.rel, bytes: await entryBytes(s.found) }); } catch { missing.push(s.rel); }
+        }
+        if (missing.length) setStatus('this project names ' + missing.join(', ') + ' — ' + (e.src === 'gallery' ? 'not on the server' : 'not in the folder you opened'), true);
+      }
+    } catch (err) { return setStatus('cannot read ' + e.name + ': ' + err.message, true); }
+    S.playing = e.src + ':' + e.path;
+    sendOpen(files, e.name, thenPlay);
+  })();
+}
+function sendOpen(files, main, thenPlay) {
   S.pendingPlay = !!thenPlay;
-  if (S.ctx && S.ctx.state !== 'running') S.ctx.resume(); // a drop or a file pick is a gesture too: a suspended context never runs the worklet
-  setStatus('opening ' + main + ' …');
+  if (S.ctx && S.ctx.state !== 'running') S.ctx.resume(); // a drop or a pick is a gesture too: a suspended context never runs the worklet
   const enc = new TextEncoder();
   const wire = files.map((f) => ({ nameBytes: enc.encode(f.name).buffer, bytes: f.bytes }));
   send({ type: 'open', files: wire, main: { name: main, nameBytes: enc.encode(main).buffer } });
 }
-async function readFileList(list) {
-  const out = [];
-  for (const f of list) if (SONG_EXT.test(f.name) || /\.(swi)$/i.test(f.name)) out.push({ name: f.webkitRelativePath || f.name, bytes: await f.arrayBuffer() });
-  return out;
+
+// ------------------------------------------------------ your own folder
+function setFolder(entries, title) {
+  entries.sort((a, b) => a.path.localeCompare(b.path));
+  S.folder = entries; S.folderTitle = title; S.sel = 0;
+  peekFolder(entries);
+  renderPanel();
 }
-async function walkEntry(entry, out) {
-  if (entry.isFile) { const f = await new Promise((res, rej) => entry.file(res, rej)); if (SONG_EXT.test(f.name)) out.push({ name: entry.fullPath.replace(/^\//, ''), bytes: await f.arrayBuffer() }); }
-  else if (entry.isDirectory) {
+// WHAT EACH ROW SAYS, before you pick it. A song's title sits in the first
+// bytes of its header, so a 70-byte slice is all it takes: an .it spells its
+// title at 4, a SID-Wizard module its "AUTHOR:TITLE" at the offset its magic
+// picks (src/sid/swmod.zig's layout table). A project is read whole — a few
+// KB — for its name and to look its song files up in the listing. Bounded:
+// a folder may hold thousands.
+const SW_LOAD = 2, SW_AUTHOR = { SWM1: 24, SWMS: 24, SWMT: 25, SWMQ: 29 }; // the 40-char field, per magic; a module opens with its C64 load address
+const latin1 = (b) => { let s = ''; for (const c of b) s += String.fromCharCode(c); return s.replace(/[\0-\x1f]/g, ' ').trim(); };
+async function headOf(e, n) {
+  if (e.file) return new Uint8Array(await e.file.slice(0, n).arrayBuffer());
+  if (e.handle) return new Uint8Array(await (await e.handle.getFile()).slice(0, n).arrayBuffer());
+  return new Uint8Array(await entryBytes(e));
+}
+async function peekFolder(entries) {
+  let n = 0;
+  for (const e of entries) {
+    if (n++ >= PEEK_MAX) break;
+    try {
+      if (e.ext === 'zon') {
+        const text = new TextDecoder().decode(new Uint8Array(await entryBytes(e)));
+        const want = resolveSongFiles(e, text), miss = want.filter((s) => !s.found);
+        e.bad = miss.length > 0;
+        e.meta = miss.length ? 'missing ' + miss.map((s) => baseOf(s.rel)).join(' ') : want.length ? want.length + (want.length === 1 ? ' song file' : ' song files') : 'no song file';
+        const t = /\.name\s*=\s*"([^"]*)"/.exec(text); if (t) e.title = t[1];
+      } else if (e.ext === 'it') {
+        const h = await headOf(e, 32);
+        if (latin1(h.subarray(0, 4)) === 'IMPM') e.title = latin1(h.subarray(4, 30));
+      } else if (e.ext !== 'swi') {
+        const h = await headOf(e, 72), off = SW_AUTHOR[latin1(h.subarray(SW_LOAD, SW_LOAD + 4))];
+        if (off) { // "AUTHOR:TITLE", and a field with no colon is all title
+          const field = latin1(h.subarray(SW_LOAD + off, SW_LOAD + off + 40)), i = field.indexOf(':');
+          e.title = i < 0 ? field : field.slice(i + 1).trim();
+          e.by = i < 0 ? '' : field.slice(0, i).trim();
+        }
+      }
+    } catch { /* unreadable: the row still opens, and says why then */ }
+    if (entries === S.folder && n % 16 === 0) renderPanel();
+  }
+  if (entries === S.folder) renderPanel();
+}
+async function walkEntry(entry, out, depth) {
+  if (out.length >= FOLDER_MAX || depth > FOLDER_DEPTH) return;
+  if (entry.isFile) {
+    if (!LOADABLE.test(entry.name)) return;
+    out.push(entryOf(entry.fullPath.replace(/^\//, ''), 'folder', { file: await new Promise((res, rej) => entry.file(res, rej)) }));
+  } else if (entry.isDirectory) {
     const reader = entry.createReader(); let batch;
-    do { batch = await new Promise((res, rej) => reader.readEntries(res, rej)); for (const e of batch) await walkEntry(e, out); } while (batch.length);
+    do { batch = await new Promise((res, rej) => reader.readEntries(res, rej)); for (const e of batch) await walkEntry(e, out, depth + 1); } while (batch.length);
   }
 }
+function fromFileList(list, title) {
+  const files = [...list].filter((f) => LOADABLE.test(f.name));
+  if (!files.length) { setStatus('nothing to open there — a song (.it .swm .sws .swt .swq) or a project (.zon) with its song files', true); return null; }
+  // a folder pick spells every name under the folder itself; drop that first part
+  const root = files[0].webkitRelativePath ? files[0].webkitRelativePath.split('/')[0] + '/' : '';
+  const entries = files.map((f) => {
+    const p = f.webkitRelativePath || f.name;
+    return entryOf(root && p.startsWith(root) ? p.slice(root.length) : p, 'folder', { file: f });
+  });
+  setFolder(entries, title || (root ? 'YOUR FOLDER — ' + root.slice(0, -1) : 'THE FILES YOU PICKED'));
+  return entries;
+}
+// a folder that holds ONE song is the song you meant; a folder of many is a list
+function afterFolder(entries) {
+  const songs = entries.filter((e) => SONG_EXT.test(e.name) && (e.ext !== 'it' || !entries.some((z) => z.ext === 'zon')));
+  if (songs.length === 1) return openEntry(songs[0], true);
+  showPanel(true);
+  setStatus(entries.length + (entries.length === 1 ? ' file' : ' files') + ' — pick one and press Enter');
+}
+
+// THE FOLDER THE BROWSER REMEMBERS (Chrome/Edge): showDirectoryPicker hands
+// back a HANDLE, which survives in IndexedDB. On the next visit the folder is
+// one click away instead of one dialog — the permission is re-asked once, and
+// only on a gesture. Firefox/Safari have no handle: their folder is the
+// one-shot snapshot the <input webkitdirectory> makes.
+const IDB_DB = 'duet-web', IDB_STORE = 'folders';
+function idb(mode, fn) {
+  return new Promise((res, rej) => {
+    const rq = indexedDB.open(IDB_DB, 1);
+    rq.onupgradeneeded = () => rq.result.createObjectStore(IDB_STORE);
+    rq.onerror = () => rej(rq.error);
+    rq.onsuccess = () => {
+      const tx = rq.result.transaction(IDB_STORE, mode), r = fn(tx.objectStore(IDB_STORE));
+      r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+    };
+  });
+}
+async function listHandle(dir) {
+  setStatus('reading ' + dir.name + ' …');
+  const out = [];
+  await walkHandle(dir, '', out, 0);
+  S.pendingFolder = null;
+  setFolder(out, 'YOUR FOLDER — ' + dir.name);
+  if (!out.length) return setStatus('no songs in ' + dir.name + ' — DUET opens .it, .swm/.sws/.swt/.swq and .zon projects', true);
+  afterFolder(out);
+}
+async function walkHandle(dir, prefix, out, depth) {
+  if (depth > FOLDER_DEPTH || out.length >= FOLDER_MAX) return;
+  for await (const [name, h] of dir.entries()) {
+    if (out.length >= FOLDER_MAX) break;
+    if (h.kind === 'directory') await walkHandle(h, prefix + name + '/', out, depth + 1);
+    else if (LOADABLE.test(name)) out.push(entryOf(prefix + name, 'folder', { handle: h }));
+  }
+}
+async function pickFolder() {
+  if (!window.showDirectoryPicker) return $('#folder').click(); // Firefox, Safari: the input's snapshot
+  let dir;
+  try { dir = await window.showDirectoryPicker({ id: 'duet-songs', mode: 'read' }); } catch { return; } // closed the dialog
+  try { await idb('readwrite', (st) => st.put(dir, 'last')); } catch { /* private window: it just is not remembered */ }
+  await listHandle(dir);
+}
+// a handle's permission verbs are Chrome's own: if they are missing, try the
+// folder and let the walk say no
+const askPerm = async (dir, verb) => (dir[verb] ? await dir[verb]({ mode: 'read' }).catch(() => 'denied') : 'granted');
+async function restoreFolder() {
+  if (!window.showDirectoryPicker) return;
+  let dir; try { dir = await idb('readonly', (st) => st.get('last')); } catch { return; }
+  if (!dir) return;
+  const perm = await askPerm(dir, 'queryPermission');
+  if (perm === 'granted') return listHandle(dir).catch(() => { S.pendingFolder = dir; renderPanel(); });
+  if (perm === 'prompt') { S.pendingFolder = dir; renderPanel(); } // the browser asks once per visit, and only on a click
+}
+
+// ------------------------------------------------------ the files panel
+function showPanel(on) {
+  S.panelOpen = on;
+  document.body.classList.toggle('panel', on);
+  $('#b-files').classList.toggle('on', on);
+  if (on) { renderPanel(); $('#panel-filter').focus(); } else $('#panel-filter').blur();
+}
+function panelGroups() {
+  const f = S.filter.trim().toLowerCase();
+  const match = (e) => !f || (e.name + ' ' + e.title + ' ' + e.by).toLowerCase().includes(f);
+  const groups = [];
+  if (S.folder.length) groups.push({ label: S.folderTitle, items: S.folder.filter(match) });
+  const gal = S.gallery.filter(match), seen = [];
+  for (const e of gal) if (!seen.includes(e.group)) seen.push(e.group);
+  for (const g of seen) groups.push({ label: g, items: gal.filter((e) => e.group === g) });
+  return groups;
+}
+function renderPanel() {
+  if (!S.panelOpen) return;
+  const groups = panelGroups();
+  S.rows = [];
+  let html = '';
+  if (S.pendingFolder) html += `<div class="note">the folder <b>${esc(S.pendingFolder.name)}</b> is remembered — <button id="b-regrant">OPEN IT AGAIN</button></div>`;
+  for (const g of groups) {
+    if (!g.items.length) continue;
+    html += `<div class="group">${esc(g.label)} <span class="n">${g.items.length}</span></div>`;
+    for (const e of g.items) {
+      const i = S.rows.push(e) - 1, cls = e.ext === 'zon' ? 'project' : e.ext === 'it' ? 'it' : 'sw';
+      html += `<div class="row${i === S.sel ? ' sel' : ''}${S.playing === e.src + ':' + e.path ? ' on' : ''}" data-i="${i}">` +
+        `<span class="kind ${cls}">${esc(e.kind)}</span><span class="name">${esc(e.name)}</span>` +
+        `<span class="title">${esc(e.title)}</span><span class="by">${esc(e.by)}</span>` +
+        `<span class="meta${e.bad ? ' bad' : ''}">${esc(e.meta)}</span></div>`;
+    }
+  }
+  if (!S.rows.length) html += `<div class="note">${S.filter ? 'nothing here matches “' + esc(S.filter) + '”' : 'no songs yet — open a folder, or drop one on the page'}</div>`;
+  $('#panel-list').innerHTML = html;
+  const n = S.folder.length + S.gallery.length;
+  $('#panel-count').textContent = n + (n === 1 ? ' song' : ' songs') + (S.folder.length ? ' — your folder and the gallery' : ' — the gallery');
+  const sel = $('#panel-list .row.sel'); if (sel) sel.scrollIntoView({ block: 'nearest' });
+  const re = $('#b-regrant');
+  if (re) re.addEventListener('click', async () => {
+    const dir = S.pendingFolder;
+    if (await askPerm(dir, 'requestPermission') === 'granted') listHandle(dir).catch((err) => setStatus('cannot read ' + dir.name + ': ' + err.message, true));
+    else setStatus('the browser did not let the page read ' + dir.name + ' — open it again with [OPEN FOLDER…]', true);
+  });
+}
+function moveSel(d) {
+  if (!S.rows.length) return;
+  S.sel = Math.max(0, Math.min(S.rows.length - 1, S.sel + d));
+  renderPanel();
+}
+$('#panel-list').addEventListener('click', (e) => {
+  const row = e.target.closest('.row'); if (!row) return;
+  S.sel = Number(row.dataset.i);
+  openEntry(S.rows[S.sel], true);
+});
+$('#panel-filter').addEventListener('input', (e) => { S.filter = e.target.value; S.sel = 0; renderPanel(); });
+
+// ----------------------------------------------------------- the roads
 document.addEventListener('dragover', (e) => { e.preventDefault(); document.body.classList.add('dragging'); });
 document.addEventListener('dragleave', (e) => { if (!e.relatedTarget) document.body.classList.remove('dragging'); });
 document.addEventListener('drop', async (e) => {
   e.preventDefault(); document.body.classList.remove('dragging');
   const out = [], items = [...(e.dataTransfer.items || [])];
-  if (items.length && items[0].webkitGetAsEntry) { for (const it of items) { const en = it.webkitGetAsEntry(); if (en) await walkEntry(en, out); } }
-  else out.push(...await readFileList(e.dataTransfer.files));
-  // a dropped folder: names relative to the folder the song sits in, so the .zon's spellings resolve
-  const main = pickMain(out); if (main && main.includes('/')) { const dir = main.slice(0, main.lastIndexOf('/') + 1); for (const f of out) if (f.name.startsWith(dir)) f.name = f.name.slice(dir.length); }
-  openFiles(out, null, true);
+  if (items.length && items[0].webkitGetAsEntry) { for (const it of items) { const en = it.webkitGetAsEntry(); if (en) await walkEntry(en, out, 0); } }
+  else for (const f of e.dataTransfer.files) if (LOADABLE.test(f.name)) out.push(entryOf(f.name, 'folder', { file: f }));
+  if (!out.length) return setStatus('nothing to open there — a song (.it .swm .sws .swt .swq), a project (.zon) with its song files, or a folder', true);
+  // a dropped folder: the names go relative to the folder the song sits in, so a project's spellings resolve
+  const main = pickMainEntry(out), dir = main ? dirOf(main.path) : '';
+  if (dir) for (const en of out) if (en.path.startsWith(dir)) en.path = en.path.slice(dir.length);
+  setFolder(out, dir ? 'YOUR FOLDER — ' + dir.replace(/\/$/, '').split('/').pop() : 'THE FILES YOU DROPPED');
+  if (main) openEntry(main, true); else afterFolder(out);
 });
 $('#b-open').addEventListener('click', () => $('#files').click());
-$('#files').addEventListener('change', async (e) => openFiles(await readFileList(e.target.files), null, true));
+$('#files').addEventListener('change', (e) => { const en = fromFileList(e.target.files, 'THE FILES YOU PICKED'); if (en) { const m = pickMainEntry(en); if (m) openEntry(m, true); else afterFolder(en); } });
+$('#b-folder').addEventListener('click', pickFolder);
+$('#folder').addEventListener('change', (e) => { const en = fromFileList(e.target.files, null); if (en) afterFolder(en); });
+$('#b-files').addEventListener('click', () => showPanel(!S.panelOpen));
 
-// the gallery: songs.json + the files under songs/ in the corpus's layout
+// the gallery: songs.json names every song it ships, with who made it and
+// under what licence; the files sit under songs/ in the gallery's own layout
 async function loadGallery() {
-  try { S.gallery = await (await fetch('songs.json')).json(); } catch { S.gallery = []; return; }
-  const sel = $('#gallery');
-  for (const g of S.gallery) { const o = document.createElement('option'); o.value = g.main; o.textContent = g.title + ' — ' + g.by; sel.appendChild(o); }
-  sel.addEventListener('change', () => { const g = S.gallery.find((g) => g.main === sel.value); if (g) openGallery(g, true); });
-}
-async function openGallery(g, thenPlay) {
-  const base = new URL('songs/' + g.main, location.href), name = g.main.split('/').pop();
-  setStatus('fetching ' + g.main + ' …');
-  const r = await fetch(base); if (!r.ok) return setStatus('cannot fetch ' + g.main, true);
-  const files = [{ name, bytes: await r.arrayBuffer() }];
-  if (/\.zon$/i.test(name)) { // the .zon names its song files; fetch them by its spelling, against its folder
-    const text = new TextDecoder().decode(files[0].bytes);
-    for (const m of text.matchAll(/\.(it|swm)\s*=\s*"([^"]+)"/g)) {
-      const rel = m[2], rr = await fetch(new URL(rel, base));
-      if (rr.ok) files.push({ name: rel, bytes: await rr.arrayBuffer() }); else setStatus('missing ' + rel, true);
-    }
-  }
-  openFiles(files, name, thenPlay);
+  let list = [];
+  try { list = await (await fetch('songs.json')).json(); } catch { list = []; }
+  if (list && list.songs) list = list.songs;
+  S.gallery = (list || []).map((g) => entryOf(g.main, 'gallery', {
+    url: new URL('songs/' + g.main, location.href).href,
+    title: g.title || '', by: g.by || '', group: g.group || 'THE GALLERY',
+    license: g.license || '', source: g.source || '', meta: g.license || '',
+  }));
+  renderPanel();
 }
 
 // ---------------------------------------------------------- controls
@@ -401,12 +627,23 @@ $('#vol').addEventListener('input', (e) => { if (S.gain) S.gain.gain.value = e.t
 document.querySelectorAll('#modes span[data-viz]').forEach((el) => el.addEventListener('click', () => setViz(el.dataset.viz)));
 function setViz(mode) { S.viz = mode; document.querySelectorAll('#modes span[data-viz]').forEach((el) => el.classList.toggle('on', el.dataset.viz === mode)); }
 document.addEventListener('keydown', (e) => {
-  if (e.target.tagName === 'SELECT' || e.target.tagName === 'INPUT') return;
+  const inField = e.target.tagName === 'SELECT' || e.target.tagName === 'INPUT';
+  if (S.panelOpen) { // the panel takes the four keys that move it; the filter box takes the rest
+    switch (e.key) {
+      case 'ArrowDown': e.preventDefault(); return moveSel(1);
+      case 'ArrowUp': e.preventDefault(); return moveSel(-1);
+      case 'Enter': e.preventDefault(); return void openEntry(S.rows[S.sel], true);
+      case 'Escape': e.preventDefault(); return showPanel(false);
+    }
+    if (inField) return;
+  }
+  if (inField) return;
   const p = S.position || {};
   switch (e.key) {
     case ' ': e.preventDefault(); $('#b-pause').click(); break;
     case 'Enter': $('#b-play').click(); break;
     case 'Escape': $('#b-stop').click(); break;
+    case 'f': case 'F': e.preventDefault(); showPanel(true); break; // the panel takes the filter's focus: the f must not land in it
     case 'l': case 'L': loopToggle(); break;
     case 'ArrowLeft': setViz(VIZ_MODES[(VIZ_MODES.indexOf(S.viz) + VIZ_MODES.length - 1) % VIZ_MODES.length]); break;
     case 'ArrowRight': setViz(VIZ_MODES[(VIZ_MODES.indexOf(S.viz) + 1) % VIZ_MODES.length]); break;
@@ -419,14 +656,19 @@ document.addEventListener('keydown', (e) => {
 // ------------------------------------------------- ?song= and the self-test
 async function afterReady() {
   await loadGallery();
+  restoreFolder();
   const want = params.get('song');
-  // ?song= names a gallery entry, or any file under songs/ (a .zon fetches its song files beside it)
-  const g = want ? (S.gallery.find((g) => g.main === want || g.main.endsWith('/' + want)) || { main: want, title: want, by: '' }) : null;
-  if (g) { $('#gallery').value = g.main; openGallery(g, !!params.get('autotest')); }
-  else if (params.get('autotest') && S.gallery.length) { $('#gallery').value = S.gallery[0].main; openGallery(S.gallery[0], true); }
+  // ?song= names a gallery entry, or any file under songs/ (a project fetches its song files beside it)
+  const e = want
+    ? S.gallery.find((g) => g.path === want || g.path.endsWith('/' + want))
+      || entryOf(want, 'gallery', { url: new URL('songs/' + want, location.href).href, title: want, group: 'THE GALLERY' })
+    : null;
+  if (e) return void openEntry(e, !!params.get('autotest'));
+  if (params.get('autotest') && S.gallery.length) return void openEntry(S.gallery[0], true);
+  showPanel(true); // nothing named: the page opens on its files
 }
 function selfTest() {
-  const p = S.position || {}, line = `SELFTEST ${S.info && S.frames > 0 && S.eventsSeen > 0 ? 'ok' : 'FAIL'} version=${S.version} mode=${S.mode} bytes=${S.moduleBytes} title="${S.info ? S.info.title : ''}" kind=${S.info ? S.info.kind : '-'} frames=${S.frames} events=${S.eventsSeen} rows=${S.rowsSeen} columns=${S.columns.size} load=${Math.round(S.load * 100)}% ready=${S.ready} ctx=${S.ctx ? S.ctx.state : '-'} status="${$('#status').textContent}"`;
+  const p = S.position || {}, line = `SELFTEST ${S.info && S.frames > 0 && S.eventsSeen > 0 ? 'ok' : 'FAIL'} version=${S.version} mode=${S.mode} bytes=${S.moduleBytes} title="${S.info ? S.info.title : ''}" kind=${S.info ? S.info.kind : '-'} frames=${S.frames} events=${S.eventsSeen} rows=${S.rowsSeen} columns=${S.columns.size} gallery=${S.gallery.length} files=${S.folder.length} folders=${window.showDirectoryPicker ? 'handle' : 'snapshot'} load=${Math.round(S.load * 100)}% ready=${S.ready} ctx=${S.ctx ? S.ctx.state : '-'} status="${$('#status').textContent}"`;
   $('#selftest').textContent = line; console.log(line);
 }
 
