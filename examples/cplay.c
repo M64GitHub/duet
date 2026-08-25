@@ -13,6 +13,16 @@
  *   -m 6581|8580 force every SID chip's model (--sid-model)
  *   -q fast|interpolate|resample   reSID's sampling (--sid-quality)
  *   -t N         the SID-Wizard subtune (0-based)
+ *   -i           print the length first — a FULL DRY RENDER of the song
+ *                (duet_engine_duration_seconds's cost: seconds in a fast
+ *                build, minutes in Debug; an SWM never ends, so it runs
+ *                to the cap)
+ *
+ * The status line carries a render-load meter — the callback's render
+ * time over the audio time it produced, the tracker's own CPU meter.
+ * Over 100% the device starves and plays SILENCE while the counters
+ * keep moving: a Debug build on a heavy song (two chips at `resample`),
+ * not a silent song — build with -Doptimize=ReleaseFast.
  *
  * The library opens no file: this program reads the song, and hands a
  * .zon's song files over through the resolver callback, joined to the
@@ -116,14 +126,24 @@ static int bounce(duet_engine *e, const char *path, uint32_t rate, uint64_t cap)
 
 /* ----------------------------------------------------------- the play */
 
+/* THE LOAD METER: the callback's render time and the frames it made,
+ * summed on the audio thread, read on the host thread — 64-bit atomics,
+ * no lock, no allocation (the callback law). */
+static ma_timer g_timer;
+static volatile ma_uint64 g_render_ns, g_render_frames;
+
 static void data_callback(ma_device *dev, void *out, const void *in, ma_uint32 frames) {
     duet_engine *e = dev->pUserData;
+    double t0 = ma_timer_get_time_in_seconds(&g_timer);
     size_t n = duet_engine_render_f32(e, out, frames); /* 0 once the song ended */
     if (n < frames) memset((float *)out + n * 2, 0, (frames - n) * 2 * sizeof(float));
+    ma_atomic_fetch_add_64(&g_render_ns, (ma_uint64)((ma_timer_get_time_in_seconds(&g_timer) - t0) * 1e9));
+    ma_atomic_fetch_add_64(&g_render_frames, (ma_uint64)n);
     (void)in;
 }
 
 static int play(duet_engine *e, uint32_t rate) {
+    ma_timer_init(&g_timer);
     ma_device_config cfg = ma_device_config_init(ma_device_type_playback);
     cfg.playback.format = ma_format_f32;
     cfg.playback.channels = 2;
@@ -135,6 +155,7 @@ static int play(duet_engine *e, uint32_t rate) {
     if (ma_device_start(&dev) != MA_SUCCESS) { ma_device_uninit(&dev); fprintf(stderr, "cplay: the device would not start\n"); return 1; }
     duet_position pos;
     duet_event ev;
+    int warned = 0;
     for (;;) {
         ma_sleep(50);
         /* the host thread: the position word, and the ring drained —
@@ -145,8 +166,17 @@ static int play(duet_engine *e, uint32_t rate) {
                        (unsigned)(ev.a | ev.b << 8), ev.frame, ev.order, ev.pattern, ev.row, ev.channel);
         }
         duet_engine_position(e, &pos);
-        printf("\r  order %02X  pattern %02X  row %02X  %6.1f s  (speed %u tempo %u)   ",
-               pos.order, pos.pattern, pos.row, (double)pos.frames / rate, pos.speed, pos.tempo);
+        /* the meter: render seconds over audio seconds, since the start */
+        ma_uint64 ns = ma_atomic_load_64(&g_render_ns), fr = ma_atomic_load_64(&g_render_frames);
+        double load = fr ? ((double)ns / 1e9) / ((double)fr / rate) : 0;
+        printf("\r  order %02X  pattern %02X  row %02X  %6.1f s  (speed %u tempo %u)  render %3.0f%% of real time   ",
+               pos.order, pos.pattern, pos.row, (double)pos.frames / rate, pos.speed, pos.tempo, load * 100);
+        if (load > 1.0 && fr > rate && !warned) { /* a settled reading: a second of audio in */
+            warned = 1;
+            printf("\ncplay: rendering this song takes %.1fx real time here — the audio device starves and plays\n"
+                   "       silence while the counters keep moving. A Debug build? Build with: zig build -Doptimize=ReleaseFast\n",
+                   load);
+        }
         fflush(stdout);
         if (pos.ended) break;
     }
@@ -158,7 +188,7 @@ static int play(duet_engine *e, uint32_t rate) {
 /* ----------------------------------------------------------------- main */
 
 static void usage(void) {
-    fprintf(stderr, "usage: cplay [-o out.wav] [-r rate] [-s seconds] [-l loops] [-m 6581|8580] [-q fast|interpolate|resample] [-t subtune] song.(it|swm|sws|swt|swq|zon)\n");
+    fprintf(stderr, "usage: cplay [-o out.wav] [-r rate] [-s seconds] [-l loops] [-m 6581|8580] [-q fast|interpolate|resample] [-t subtune] [-i] song.(it|swm|sws|swt|swq|zon)\n");
 }
 
 int main(int argc, char **argv) {
@@ -166,7 +196,7 @@ int main(int argc, char **argv) {
     uint32_t rate = 48000;
     double seconds = 600;
     duet_engine_opts opts = { 0, 0 };
-    int model = -1, quality = -1, subtune = -1;
+    int model = -1, quality = -1, subtune = -1, info = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-o") && i + 1 < argc) out = argv[++i];
         else if (!strcmp(argv[i], "-r") && i + 1 < argc) rate = (uint32_t)atoi(argv[++i]);
@@ -177,6 +207,7 @@ int main(int argc, char **argv) {
             const char *q = argv[++i];
             quality = !strcmp(q, "fast") ? DUET_SID_FAST : !strcmp(q, "resample") ? DUET_SID_RESAMPLE : DUET_SID_INTERPOLATE;
         } else if (!strcmp(argv[i], "-t") && i + 1 < argc) subtune = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "-i")) info = 1;
         else if (argv[i][0] == '-') { usage(); return 2; }
         else song_path = argv[i];
     }
@@ -211,8 +242,11 @@ int main(int argc, char **argv) {
     printf("  libduet %s  ·  %d channels  %d orders  %d patterns  %d chips  %d marker(s)\n",
            duet_version(), duet_song_num_channels(song), duet_song_num_orders(song),
            duet_song_num_patterns(song), duet_song_num_chips(song), duet_song_num_markers(song));
-    if (!out)
+    if (info) { /* the dry run: the whole song rendered once, before the first sound */
+        printf("  measuring the length: a dry render of the whole song first (up to the cap) ...\n");
+        fflush(stdout);
         printf("  length %.2f s (cap %.0f s)\n", duet_engine_duration_seconds(eng, seconds), seconds);
+    }
 
     duet_engine_play(eng);
     int rc = out ? bounce(eng, out, rate, (uint64_t)(seconds * rate)) : play(eng, rate);
