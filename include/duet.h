@@ -25,11 +25,11 @@
  * setters — require that no render is running and none starts until
  * they return. The library is otherwise not thread-safe.
  *
- * THE CHUNK LAW: a pure-PCM song renders the same samples whatever the
- * buffer sizes; through a SID chip the samples are exact only when the
- * calls are tick-aligned (a measured tolerance otherwise). `duet
- * --render` uses 4096-frame chunks; render in those to reproduce a
- * bounce byte for byte (examples/cplay.c does).
+ * THE CHUNK LAW: a song renders the same samples whatever the buffer
+ * sizes — samples, SID chips, DUST and DUSK alike; a register write
+ * between two calls lands on the exact instant the calls met at. `duet
+ * --render` uses 4096-frame chunks, and a bounce in any chunking
+ * reproduces it byte for byte (examples/cplay.c does).
  *
  * License: GPL-2.0-or-later (reSID is vendored).
  */

@@ -81,8 +81,10 @@ pub const Sampling = enum(c_int) { fast = 0, interpolate = 1, resample = 2, resa
 
 pub const Sid = struct {
     ptr: *SidBackend.Chip,
+    /// PAL cycles per output sample, as a float — the BUDGET's unit only
+    /// (s135): the fraction of a sample between two calls is reSID's own
+    /// (`sample_offset`, fixed point), this side carries no accumulator.
     cycles_per_sample: f64,
-    cycle_acc: f64 = 0,
 
     pub fn init(model: Model, sampling: Sampling, sample_rate: u32) !Sid {
         const p = SidBackend.create() orelse return error.SidCreate;
@@ -104,7 +106,6 @@ pub const Sid = struct {
 
     pub fn reset(self: *Sid) void {
         SidBackend.reset(self.ptr);
-        self.cycle_acc = 0;
     }
 
     /// Swap the chip model in place (reSID rebinds wave/filter tables;
@@ -169,16 +170,33 @@ pub const Sid = struct {
         SidBackend.env(self.ptr, out3);
     }
 
-    /// Render exactly out.len mono samples (cycle remainder carried over).
+    /// Render exactly out.len mono samples — and leave the chip STANDING
+    /// ON THE LAST SAMPLE'S INSTANT, whatever the call sizes were (s135,
+    /// THE CHIP CLOCK SLACK). reSID's `clock(delta_t, buf, n)` has two
+    /// exits, tested in this order at the top of every turn: "the budget
+    /// will not reach the next sample" — which clocks the chip AHEAD by
+    /// the leftover and pre-compensates `sample_offset` — and then "the
+    /// buffer is full", which returns with the leftover untouched. The
+    /// audio grid survives the first road; a register write after it
+    /// does not: it lands late by the leftover, 0..20 cycles decided by
+    /// the sequence of call sizes (s131's measurement: RMS 0.061 between
+    /// 100-frame and tick-aligned buffers, the same waveform shifted
+    /// ~0.4 sample). So the budget is a MARGIN reSID never consumes: two
+    /// samples more than the buffer holds. It fills the buffer, hands the
+    /// rest back, and the rest is thrown away — the fraction of a sample
+    /// between two calls is reSID's own fixed-point `sample_offset`, and
+    /// an f64 accumulator beside it would DRIFT against that fixed point
+    /// (~1e-6 cycle a sample: a 64-cycle margin over an accumulator is
+    /// eaten in ~23 minutes and the ahead-clocking comes back once — the
+    /// scratch harness of s135 measured it). Chunk-exact at any size
+    /// (the graph pin "THE CHUNK LAW at a chip"), live == --render.
     pub fn render(self: *Sid, out: []i16) void {
         var written: usize = 0;
         while (written < out.len) {
             const need = out.len - written;
-            self.cycle_acc += @as(f64, @floatFromInt(need)) * self.cycles_per_sample + 8.0;
-            var cyc: c_int = @intFromFloat(self.cycle_acc);
+            var cyc: c_int = @intFromFloat(@ceil(@as(f64, @floatFromInt(need + 2)) * self.cycles_per_sample));
             const before = cyc;
             const m = SidBackend.clock(self.ptr, &cyc, out[written..].ptr, @intCast(need));
-            self.cycle_acc -= @floatFromInt(before - cyc);
             written += @intCast(m);
             if (m == 0 and cyc == before) {
                 @memset(out[written..], 0); // safety: no progress

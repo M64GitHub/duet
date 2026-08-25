@@ -69,10 +69,10 @@ const Song = struct {
 };
 
 /// `duet_engine`: the graph plus the s16 road's scratch — ONE FX span,
-/// the slice `Engine.render` cuts a longer buffer into anyway, so the
-/// f32 road and the s16 road hand the engine the same call sizes and
-/// render the same bytes (THE CHUNK LAW, § 11 A4.5: a chip's samples
-/// depend on the call pattern).
+/// the slice `Engine.render` cuts a longer buffer into anyway. The size
+/// is the scratch's, not the bytes': since s135 (THE CHIP CLOCK SLACK)
+/// a chip is chunk-exact, so the call pattern is no longer a property
+/// of the sound (THE CHUNK LAW, § 11 A4.5 — taken).
 const Engine = struct {
     eng: *duet.Engine,
     scratch: [FX_SPAN * 2]f32 = undefined,
@@ -463,8 +463,7 @@ export fn duet_engine_render_f32(h: ?*Engine, out: ?[*]f32, frames: usize) usize
 }
 
 /// The same render as 16-bit PCM through THE PCM16 LAW (`wav.pcm16` —
-/// what `--render` writes), one FX span at a time so the engine sees
-/// the call sizes the f32 road gives it.
+/// what `--render` writes), one FX span of scratch at a time.
 export fn duet_engine_render_s16(h: ?*Engine, out: ?[*]i16, frames: usize) usize {
     const e = h orelse return 0;
     const o = out orelse return 0;

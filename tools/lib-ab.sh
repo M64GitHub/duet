@@ -1,12 +1,16 @@
 #!/bin/sh
 # lib-ab — THE TRANSITION ORACLE (block XXI.0, s126).
 #
-# THE SOUND IS NOT A CONTRACT WE BREAK: every letter of block XXI ends
-# with this script ALL IDENTICAL. It builds the pre-transition tree
-# once (tag `pre-libduet`, cached in ~/.cache/duet-lib-ab — a git
-# worktree beside a movy symlink so the ../movy path dep resolves),
-# builds HEAD, then drives BOTH binaries through the same roads and
-# `cmp`s every artifact:
+# THE SOUND IS NOT A CONTRACT WE BREAK: every letter of block XXI ended
+# with this script ALL IDENTICAL, and it stands after the block as THE
+# SOUND'S STANDING PIN. It builds the baseline tree once (tag $TAG —
+# `LIB_AB_TAG` overrides; cached in ~/.cache/duet-lib-ab, a git
+# worktree per tag beside a movy symlink so the ../movy path dep
+# resolves; ReleaseFast, `LIB_AB_TAG_OPT` overrides), builds HEAD in
+# the default mode (Debug — the leak gate, and identical bytes across
+# the two modes is part of the proof; `LIB_AB_OPT=-Doptimize=ReleaseFast`
+# for a fast run or a mode A/B), then drives BOTH binaries through the
+# same roads and `cmp`s every artifact:
 #
 #   1. every corpus song under tests/corpus/ (.it/.swm/.sws/.swt/
 #      .swq/.zon), rendered at --seconds ${LIB_AB_SECONDS:-20}. A file
@@ -29,25 +33,29 @@
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 CACHE=${LIB_AB_CACHE:-$HOME/.cache/duet-lib-ab}
-TAG=pre-libduet
+TAG=${LIB_AB_TAG:-pre-libduet}
 CAP=${LIB_AB_SECONDS:-20}
+OPT=${LIB_AB_OPT:-}                                # HEAD's mode: the default (Debug) unless told — one flag
+TAG_OPT=${LIB_AB_TAG_OPT:--Doptimize=ReleaseFast}  # the tag's: built once, so the fast one
 cd "$ROOT" || exit 2
 command -v xcrun >/dev/null 2>&1 || { echo "lib-ab: xcrun shim not on PATH (~/m64/bin/zig-sdk-shim)"; exit 2; }
 TAG_SHA=$(git rev-parse --short "$TAG") || exit 2
 
 mkdir -p "$CACHE"
 ln -sfn "$ROOT/../movy" "$CACHE/movy"
-[ -d "$CACHE/tree" ] || git worktree add "$CACHE/tree" "$TAG" >/dev/null 2>&1
-STAMP="$CACHE/built-$TAG_SHA"
+TREE="$CACHE/tree-$TAG_SHA"
+git worktree prune >/dev/null 2>&1
+[ -d "$TREE" ] || git worktree add "$TREE" "$TAG" >/dev/null 2>&1 || { echo "lib-ab: worktree add FAILED ($TREE)"; exit 2; }
+STAMP="$CACHE/built-$TAG_SHA$(printf '%s' "$TAG_OPT" | tr -c 'A-Za-z0-9' '-')"
 if [ ! -f "$STAMP" ]; then
-    echo "lib-ab: building the tag ($TAG = $TAG_SHA) ..."
-    (cd "$CACHE/tree" && zig build) || { echo "lib-ab: tag build FAILED"; exit 2; }
+    echo "lib-ab: building the tag ($TAG = $TAG_SHA, $TAG_OPT) ..."
+    (cd "$TREE" && zig build $TAG_OPT) || { echo "lib-ab: tag build FAILED"; exit 2; }
     touch "$STAMP"
 fi
-echo "lib-ab: building HEAD ..."
-zig build || { echo "lib-ab: HEAD build FAILED"; exit 2; }
+echo "lib-ab: building HEAD ${OPT:-in the default mode} ..."
+zig build $OPT || { echo "lib-ab: HEAD build FAILED"; exit 2; }
 
-TAGBIN="$CACHE/tree/zig-out/bin"
+TAGBIN="$TREE/zig-out/bin"
 HEADBIN="$ROOT/zig-out/bin"
 OUT="$CACHE/out"
 rm -rf "$OUT"
@@ -128,7 +136,7 @@ abtxt() {
     }
 }
 
-echo "lib-ab: HEAD vs $TAG ($TAG_SHA), corpus renders at --seconds $CAP"
+echo "lib-ab: HEAD${OPT:+ ($OPT)} vs $TAG ($TAG_SHA, $TAG_OPT), corpus renders at --seconds $CAP"
 
 # ---- 1. every corpus song ----
 find tests/corpus -type f \( -name '*.it' -o -name '*.swm' -o -name '*.sws' \

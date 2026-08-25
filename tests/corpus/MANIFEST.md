@@ -379,6 +379,21 @@ migration, never a quiet new truth). The trace's attribution makes a
 miss auditable at a glance: the diff names the register, the sample
 and the SOURCE (`wave_tab`, `mod_route`, `grain`, ...) that moved.
 
+**Re-blessed session 135 — THE CHIP CLOCK SLACK.** Three wav pins moved
+(`dust-topos`, `dust-wobble`, `dust-dialect`: diff/signal RMS 0.0016 /
+0.0013 / 0.0016, correlation 1.00000, at most 84 LSB, the first diff at
+the second table step — `tools/wav_diff.py` against the previous
+binary), all nine traces byte-identical, six wavs untouched. What moved
+is UNDER every reSID in the tree, not in DUST: `Sid.render` used to
+hand reSID a budget it exhausted at the first two calls after a reset,
+clocking the chip 8 and then 16 cycles past the sample instant, so the
+register writes at those two boundaries landed late (a late frequency
+write is a permanent oscillator phase). The chip stands on the sample
+instant now, every call, every buffer size. The register stream — what
+the engine byte versions — did not move a byte, so this is NOT
+ENGINE_DUST_V2 (`internal_docs/DESIGN-DUST.md` § 9 A43): a v1 patch means
+exactly what it meant; the chip under it got exact.
+
 ## dusk/ — DUSK, the wavetable synth (block XIV)
 
 **THE GOLDEN PINS (XIV.g, session 100):** every `.zon` below is

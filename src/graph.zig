@@ -1988,22 +1988,41 @@ test "host: setMute/setSolo by target recompose the four masks" {
     try t.expectEqual(@as(u4, 0), eng.glances.fx_solo);
 }
 
-/// A hybrid song (the SW default instrument on chip 0's first column,
-/// the beeps beside it) rendered in one 16384-frame call and in
-/// `chunk`-frame calls: the diff/signal RMS ratio (0 = identical).
-fn chipChunkRatio(gpa: std.mem.Allocator, chunk: usize) !f64 {
+/// Which family sounds in the chunk-law song below.
+const ChunkFamily = enum { sw, dust, dusk };
+
+/// A one-family song — SW: the default instrument on chip 0's first
+/// column with the beeps beside it; DUST: D01 on SYN1 (a reSID of its
+/// own); DUSK: K01 on DUSK1 (software, the built-in morph table) —
+/// rendered in one 16384-frame call and in `chunk`-frame calls: the
+/// diff/signal RMS ratio (0 = identical).
+fn chunkRatio(gpa: std.mem.Allocator, family: ChunkFamily, chunk: usize) !f64 {
     const doc = try testSong(gpa);
     defer doc.destroy();
-    doc.rig.chips[0].model = .mos8580;
-    doc.swi_pool.insts[0] = swinst.defaultInstrument();
     const m = doc.module.?;
-    m.patterns[0].cells[0 * itf.MAX_CHANNELS + 52] = .{ .note = 49, .ins = 1 };
-    m.patterns[0].cells[8 * itf.MAX_CHANNELS + 53] = .{ .note = 61, .ins = 1 };
+    switch (family) {
+        .sw => {
+            doc.rig.chips[0].model = .mos8580;
+            doc.swi_pool.insts[0] = swinst.defaultInstrument();
+            m.patterns[0].cells[0 * itf.MAX_CHANNELS + 52] = .{ .note = 49, .ins = 1 };
+            m.patterns[0].cells[8 * itf.MAX_CHANNELS + 53] = .{ .note = 61, .ins = 1 };
+        },
+        .dust => {
+            doc.rig.dust[0] = .{ .on = true, .patch = 0 };
+            m.patterns[0].cells[0 * itf.MAX_CHANNELS + sidrig.DUST_BASE] = .{ .note = 49, .ins = 1 };
+            m.patterns[0].cells[8 * itf.MAX_CHANNELS + sidrig.DUST_BASE] = .{ .note = 61, .ins = 1 };
+        },
+        .dusk => {
+            doc.rig.dusk[0] = .{ .on = true, .patch = 0 };
+            m.patterns[0].cells[0 * itf.MAX_CHANNELS + sidrig.DUSK_BASE] = .{ .note = 49, .ins = 1 };
+            m.patterns[0].cells[8 * itf.MAX_CHANNELS + sidrig.DUSK_BASE] = .{ .note = 61, .ins = 1 };
+        },
+    }
     const big = try Engine.create(gpa, doc, .{}, .{ .sample_rate = 48000 });
     defer big.destroy();
     const small = try Engine.create(gpa, doc, .{}, .{ .sample_rate = 48000 });
     defer small.destroy();
-    try t.expect(big.hybridOn());
+    if (family == .sw) try t.expect(big.hybridOn());
     big.start();
     small.start();
     const a = try gpa.alloc(f32, 4096 * 4 * 2);
@@ -2019,29 +2038,44 @@ fn chipChunkRatio(gpa: std.mem.Allocator, chunk: usize) !f64 {
         e2 += @as(f64, x - y) * @as(f64, x - y);
         s2 += @as(f64, x) * @as(f64, x);
     }
-    try t.expect(s2 > 0); // the chip sounds
+    try t.expect(s2 > 0); // the family sounds
     return @sqrt(e2 / s2);
 }
 
-test "host: THE CHUNK LAW at a chip — exact on tick-aligned buffers; the +8 slack's lateness otherwise (measured, shelved)" {
-    // The bare chip and its rack are chunk-invariant (src/tests.zig's
-    // two pins). Through the PLAYER the chips are exact only when the
-    // host's buffer edges fall on tick edges: `Sid.render` hands reSID
-    // a +8-cycle budget slack per call, reSID spends it at the call's
-    // end (clocking the chip AHEAD of the sample instant), and the next
-    // tick's register writes therefore land ~8 cycles late by an amount
-    // the call pattern decides. Measured s131: 100/480/64-frame chunks
-    // diverge from the first tick on, diff/signal RMS 0.061 — the same
-    // waveform shifted ~0.4 sample; exact accounting (a margin reSID
-    // never consumes) makes every chunk size identical, and moves every
-    // SID pin in the tree. BACKLOG § THE CHIP CLOCK SLACK holds the
-    // ruling; when it lands, the second half of this pin tightens to 0.
+/// The six buffer sizes every family is pinned at: the tick at 6/125,
+/// two ticks, three host sizes that never fall on a tick, and
+/// --render's own 4096 — each against one 16384-frame call.
+const CHUNK_SIZES = [_]usize{ 960, 1920, 100, 480, 64, 4096 };
+
+test "host: THE CHUNK LAW at a chip — exact at ANY buffer size (s135, THE CHIP CLOCK SLACK taken)" {
+    // The bare chip and its rack were chunk-invariant already
+    // (src/tests.zig's two pins — no write between the calls, nothing
+    // to be late). Through the PLAYER the register writes land at the
+    // span boundaries, and since s135 the chip STANDS on that boundary
+    // at every call's end: `Sid.render` hands reSID a margin it never
+    // consumes, so the "budget exhausted" road that clocked the chip
+    // ahead by 8 and 16 cycles at the first two calls after a reset
+    // (s131's measurement: RMS 0.061 at 100/480/64 frames, exact only
+    // at a tick's 960/1920) is never taken. Identical to the bit.
     const gpa = t.allocator;
-    try t.expectEqual(@as(f64, 0), try chipChunkRatio(gpa, 960)); // a tick at 6/125
-    try t.expectEqual(@as(f64, 0), try chipChunkRatio(gpa, 1920));
-    const ratio = try chipChunkRatio(gpa, 100);
-    try t.expect(ratio > 0); // the shelf is real until it is taken
-    try t.expect(ratio < 0.1); // ... and a REGRESSION is not this (a dropped tick reads ~1)
+    for (CHUNK_SIZES) |chunk| try t.expectEqual(@as(f64, 0), try chunkRatio(gpa, .sw, chunk));
+}
+
+test "host: THE CHUNK LAW at a DUST slot — the same chip, the same law (s135)" {
+    // DUST's reSID renders through the same `Sid.render` (dustrack.zig),
+    // and its spans are cut by its 1 kHz tables, not by the tick — so the
+    // late boundaries used to be the first two table steps (dust-ab's
+    // three moved pins, first diff at frame 96). Exact now.
+    const gpa = t.allocator;
+    for (CHUNK_SIZES) |chunk| try t.expectEqual(@as(f64, 0), try chunkRatio(gpa, .dust, chunk));
+}
+
+test "host: THE CHUNK LAW at a DUSK slot — software, and pinned so the claim covers every family" {
+    // No chip under DUSK; its note engine, 1 kHz matrix and frame memory
+    // are per-sample state. This pin is what lets docs/dev/libduet.md
+    // say "every family" instead of inferring it.
+    const gpa = t.allocator;
+    for (CHUNK_SIZES) |chunk| try t.expectEqual(@as(f64, 0), try chunkRatio(gpa, .dusk, chunk));
 }
 
 // ------------------------------------------------- XXI.d THE EVENT RING's pins
