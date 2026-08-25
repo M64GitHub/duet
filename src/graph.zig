@@ -1045,10 +1045,17 @@ pub const Engine = struct {
     }
 
     /// Has the song ended (the `.once` law, or an SWM whose tracks all
-    /// halted)? An Engine with nothing to play has ended already.
+    /// halted) — and has nothing asked it to move since? A transport
+    /// verb after the end (`play`, `playOn`, `rewind`, `playFrom`,
+    /// `playPattern`, `seek`) is a REQUEST the render thread takes at
+    /// its next call, so until that call the Engine is not ended: a
+    /// host that asks before every render — the C ABI's road, and
+    /// zigplay's callback — could otherwise never render again (s134:
+    /// `duet_engine_resume` on an ended song left it dead for good).
+    /// An Engine with nothing to play has ended already.
     pub fn ended(self: *const Engine) bool {
-        if (self.player) |p| return p.ended;
-        if (self.sw_player) |sp| return sp.ended();
+        if (self.player) |p| return p.ended and !p.restartPending();
+        if (self.sw_player) |sp| return sp.ended() and !sp.reset_request.load(.acquire);
         return true;
     }
 

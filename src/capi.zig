@@ -896,6 +896,58 @@ test "a song that ENDS inside the cap: the render road returns 0 where the bounc
     try noLeaks();
 }
 
+fn runToEnd(e: *Engine, buf: []f32) usize {
+    var total: usize = 0;
+    while (true) {
+        const n = duet_engine_render_f32(e, buf.ptr, 4096);
+        if (n == 0) return total;
+        total += n;
+        if (total > 48000 * 60) return total;
+    }
+}
+
+test "a song that ENDED comes back: play, resume, rewind + resume, play_from render it again; seek parks it" {
+    {
+        const gpa = t.allocator;
+        const bytes = try readCorpus(gpa, "tests/corpus/inst/autovib.it");
+        defer gpa.free(bytes);
+        var err: OpenError = undefined;
+        const s = duet_song_open(bytes.ptr, bytes.len, "autovib.it", null, null, &err).?;
+        defer duet_song_free(s);
+        const e = duet_engine_new(s, 48000, null).?;
+        defer duet_engine_free(e);
+        var buf: [4096 * 2]f32 = undefined;
+        duet_engine_play(e);
+        const first = runToEnd(e, &buf);
+        try t.expect(first > 0);
+        try t.expectEqual(@as(usize, 0), duet_engine_render_f32(e, &buf, 4096));
+        var pos: Position = undefined;
+        duet_engine_position(e, &pos);
+        try t.expectEqual(@as(u8, 1), pos.ended);
+        // every transport verb after the end brings it back — the same
+        // length again, not a dead engine returning 0 forever
+        duet_engine_resume(e);
+        try t.expectEqual(first, runToEnd(e, &buf));
+        duet_engine_play(e);
+        try t.expectEqual(first, runToEnd(e, &buf));
+        duet_engine_rewind(e);
+        duet_engine_resume(e);
+        try t.expectEqual(first, runToEnd(e, &buf));
+        try t.expectEqual(@as(c_int, 0), duet_engine_play_from(e, 0, 0));
+        try t.expectEqual(first, runToEnd(e, &buf));
+        // a seek after the end parks the transport: the render is
+        // silence that still counts, and the position says parked
+        try t.expectEqual(@as(c_int, 0), duet_engine_seek(e, 0, 0));
+        try t.expectEqual(@as(usize, 4096), duet_engine_render_f32(e, &buf, 4096));
+        duet_engine_position(e, &pos);
+        try t.expectEqual(@as(u8, 0), pos.ended);
+        try t.expectEqual(@as(u8, 0), pos.playing);
+        duet_engine_resume(e);
+        try t.expect(runToEnd(e, &buf) > 0);
+    }
+    try noLeaks();
+}
+
 test "the f32 road and the s16 road render the same samples" {
     {
         const gpa = t.allocator;

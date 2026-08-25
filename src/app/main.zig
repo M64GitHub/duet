@@ -1430,6 +1430,9 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                     .chords = p.chords[0..p.chords_len],
                     .dust_bank = p.dust_bank,
                     .dusk_bank = p.dusk_bank,
+                    // XXI.d THE MARKERS ride the migration too (s134: a
+                    // v12 project resaved came back without its table)
+                    .markers = p.markers,
                     .header = project.leadingComment(src),
                 }) catch |err| {
                     std.debug.print("resave: project write failed: {}\n", .{err});
@@ -21625,6 +21628,15 @@ fn runSession(
                                 // the grid's dialects; an SW column has no
                                 // `.zon` row to stand on
                                 if (st.page() != .pattern) continue;
+                                // a marker is a `.zon` fact: a bare [IT]
+                                // session has nowhere to keep one (s134
+                                // — F10 wrote the .it and the marker was
+                                // gone; the DUST slots' refusal, same shape)
+                                if (sessFileMode(sess) == .it) {
+                                    st.setStatus("[IT] is a bare Impulse song - a SYNC MARKER lives in " ++
+                                        "the .zon, so SAVE AS a project (or NEW) first");
+                                    continue;
+                                }
                                 const cell = markerCell(&st, sess) orelse {
                                     st.setStatus("MARKER: only on the IT grid's columns - an SW column belongs to the module");
                                     continue;

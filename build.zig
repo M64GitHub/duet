@@ -205,6 +205,12 @@ pub fn build(b: *std.Build) void {
         .root_module = capi_mod,
         .linkage = .static,
     });
+    // The archive carries compiler-rt (s134): a foreign toolchain links
+    // it without Zig's runtime beside it — the `.zon` parser's f128
+    // arithmetic (`__divtf3`, `__eqtf2`) otherwise comes up undefined
+    // against a libc's builtins. A Zig-driven link (the examples, `zig
+    // cc`) never needed it; a shared library bundles it by default.
+    lib_static.bundle_compiler_rt = true;
     const lib_shared = b.addLibrary(.{
         .name = "duet",
         .root_module = capi_mod,

@@ -530,6 +530,17 @@ fn drawPattern(p: *Pane, km: *const kb.Keymap, lx: usize, lw: usize, rx: usize, 
     y += 1;
     p.str(rx, y, "'?' lands on it.", theme.text_dim, theme.bg);
     y += 2;
+    // XXI.d THE MARKERS (s134: the key had no line in the help — a
+    // value-carrying sync point a host program receives from the
+    // library when the row plays; a `.zon` fact, so [IT] refuses)
+    sec(p, rx, y, "SYNC MARKER (a project fact)");
+    y += 1;
+    kv(p, rx, y, 30, km, .marker_set);
+    y += 1;
+    p.str(rx, y, "a value a host program gets", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(rx, y, "when the row plays; DEL clears", theme.text_dim, theme.bg);
+    y += 2;
     sec(p, rx, y, "SW COLUMNS (.swm)");
     y += 1;
     fixed(p, rx, y, "+  -", "THIS column's phrase");

@@ -1242,6 +1242,16 @@ pub const Player = struct {
     // ---------------------------------------------------------- rendering
 
     /// out: interleaved stereo f32, ADDED into (caller clears/mixes).
+    /// Is a transport request waiting for the next `render` to take it
+    /// — a reset, a PLAY FROM HERE, a pattern loop? The Engine's
+    /// `ended()` reads it (XXI.d/s134): an ended transport with a
+    /// request pending is about to restart, not ended.
+    pub fn restartPending(self: *const Player) bool {
+        return self.reset_request.load(.acquire) or
+            self.order_request.load(.acquire) != 0 or
+            self.pattern_request.load(.acquire) != 0;
+    }
+
     pub fn render(self: *Player, out: []f32) void {
         // every exit republishes the audition handshake (voices only
         // change in here, so the UI's read is never stale by more than
@@ -1976,6 +1986,12 @@ pub const Player = struct {
     fn endSong(self: *Player) void {
         self.ended = true;
         self.ended_atomic.store(true, .release);
+        // an ended song is not playing — said HERE, not at the head of
+        // the next render: a host that asks `ended()` before every
+        // render (the C ABI) never makes that call, and a `seek` after
+        // the end would play from the parked row instead of parking
+        // (s134; the head's store below stays, harmless)
+        self.playing.store(false, .release);
         self.emit(.song_end, .it, 0, 0, 0);
     }
 

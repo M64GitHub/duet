@@ -64,7 +64,11 @@ n=0; fail=0; skipped=0; known=0
 #             frequency register cannot hold; the cast wrapped it to
 #             ~1.3 kHz in ReleaseFast and panicked in Debug — clamped at
 #             the chip's ceiling now (src/sid/testplayer.zig freqReg)
-KNOWN_DIFF=" sid-test "
+#   page:help:*  s134: the PATTERN help page grew a SYNC MARKER section
+#             (ALT+G had no line in the popup — the UI explains itself);
+#             the tag's help has no marker key at all. Text only, three
+#             session shapes, no audio row moved.
+KNOWN_DIFF=" sid-test page:help:dk-tune.it page:help:hybrid-demo.zon page:help:congabeat.swm "
 is_known() { case "$KNOWN_DIFF" in *" $1 "*) return 0 ;; esac; return 1; }
 
 # run_sub BINDIR EXE OUTFILE ARGS...  — every @OUT@ in ARGS becomes OUTFILE
