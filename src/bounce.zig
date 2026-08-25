@@ -176,7 +176,8 @@ pub const Job = struct {
         // The stem selection (M18) and M39's block scope: the Engine's
         // laws, each ending in the s104 gate prime — a masked voice is
         // BORN gated instead of singing one chunk first.
-        if (spec.solo) |so| eng.setSolo(so);
+        if (spec.solo) |so| eng.setStemSolo(so);
+
         if (spec.scope) |sc| eng.setScope(sc);
 
         switch (spec.sink) {

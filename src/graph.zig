@@ -21,13 +21,19 @@
 //!
 //! THE THREADING CONTRACT (SETTLED § XV, DESIGN-LIBDUET § 5.5): exactly
 //! ONE thread calls `render`. `create`, `build`, `teardown`, `destroy`,
-//! `setSolo` and `setScope` are STRUCTURAL: they require that `render`
-//! is not running and will not run until they return — the tracker's
-//! `audio.stop()`…`audio.start()` bracket is that guarantee, and a Job
-//! is single-threaded by construction. `setGlances` and `start` are
-//! VALUE verbs: atomics the render thread reads at its next span head,
-//! safe beside a running `render`. An Engine is heap-pinned and never
-//! moves — the players, the wires and the racks point INTO it.
+//! `rebuild`, `setStemSolo` and `setScope` are STRUCTURAL: they require
+//! that `render` is not running and will not run until they return —
+//! the tracker's `audio.stop()`…`audio.start()` bracket is that
+//! guarantee, and a Job is single-threaded by construction. Everything
+//! else the host may call is a VALUE verb — the transport (`play`,
+//! `playOn`, `playFrom`, `playPattern`, `stop`, `rewind`, `pause`,
+//! `seek`, `setLoop`), the glances (`setGlances`, `setMute`, `setSolo`),
+//! the knobs (`publishRig`, `setGlobalVol`), the keyboard (`noteOn`,
+//! `noteOff`, `allNotesOff`, `setJamArmed`) and `position()`: atomics
+//! the render thread reads at its next span head, safe beside a
+//! running `render` from ONE other thread (XXI.d THE HOST SURFACE).
+//! An Engine is heap-pinned and never moves — the players, the wires
+//! and the racks point INTO it.
 //!
 //! THE AUDIO CALLBACK LAW holds for `render`: no lock, no allocation,
 //! no I/O. Everything that allocates lives in `build` (reSID's FIR
@@ -344,8 +350,25 @@ pub fn bounceMasks(r: ?sidrig.Rig, lo: usize, hi: usize) BlockScope {
 /// How the song ends. `.forever` is the live session's law (the list
 /// end wraps, the song never ends — `Player.loop_song`); `.once` is a
 /// render's (the VisitedMap: a repeated (order, row, loop-state) ends
-/// it, openmpt's RowVisitor law, player.zig).
-pub const Loop = enum { forever, once };
+/// it, openmpt's RowVisitor law, player.zig); `.times(n)` is `.once`
+/// with n extra passes granted before the map's verdict counts —
+/// libopenmpt's repeat count (XXI.d). The library's default is `.once`
+/// (m64's s129 ruling); the tracker asks for `.forever`. An SWM has no
+/// map: it ends when every track halts, whatever the law says.
+pub const Loop = union(enum) {
+    forever,
+    once,
+    times: u16,
+
+    /// The player's `loop_req` word: mode | times << 8.
+    fn word(self: Loop) u32 {
+        return switch (self) {
+            .forever => 0,
+            .once => 1,
+            .times => |n| 1 | (@as(u32, n) << 8),
+        };
+    }
+};
 
 /// DESIGN-LIBDUET § 6.2's diff table, as parameters. Everything else in
 /// the two old recipes was the same lines twice.
@@ -404,6 +427,13 @@ pub const Glances = struct {
     /// THE RETURN STRIPS' glances (XI.2): one bit per unit.
     fx_solo: u4 = 0,
     fx_mute: u4 = 0,
+    /// A host's PERFORMANCE mutes by CHANNEL and by VOICE (XXI.d
+    /// `setMute`): OR'd over the glance mask / the gate mask like the
+    /// strip mutes, never saved. The tracker leaves both 0 — its
+    /// channel mute is the module's own byte (a document fact) and its
+    /// voice mute is `sid_mute`, the `.zon`'s.
+    chan_mute: u64 = 0,
+    voice_mute: u16 = 0,
 
     fn soloAny(self: *const Glances) bool {
         if (self.solo_chans != 0 or self.solo_voices != 0 or self.it_sum_solo) return true;
@@ -414,9 +444,53 @@ pub const Glances = struct {
     }
 };
 
+/// Where the transport stands (XXI.d, DESIGN-LIBDUET § 5.4): the IT
+/// player's published words, or a standalone SWM's track 0 (its
+/// `order` is the orderlist position, its `pattern` 1-based — the SW
+/// numbers), plus the Engine's output clock and the transport flags.
+pub const Position = struct {
+    order: u16 = 0,
+    pattern: u16 = 0,
+    row: u16 = 0,
+    tick: u8 = 0,
+    speed: u8 = 0,
+    tempo: u8 = 0,
+    /// Frames rendered since `create` — never reset (the output clock).
+    frames: u64 = 0,
+    playing: bool = false,
+    paused: bool = false,
+    ended: bool = false,
+};
+
+/// A keyboard note by family (XXI.d `noteOn`/`noteOff`): the IT jam
+/// ring (`ins` is the jam code — a 1-based I##/P##, or a sample number
+/// with `player.JAM_RAW_SAMPLE`), the SW jam lane (an SW note number,
+/// 1 = C-1, and a pool index), a DUST or DUSK slot (an IT note; `patch`
+/// 0 = the slot's own patch, else 1-based).
+pub const Jam = union(enum) {
+    pcm: struct { note: u8, ins: u8 },
+    sw: struct { note: u8, ins: usize },
+    dust: struct { slot: u8, note: u8, patch: u8 = 0 },
+    dusk: struct { slot: u8, note: u8, patch: u8 = 0 },
+};
+
+/// What a performance mute or solo aims at (XXI.d `setMute`/`setSolo`):
+/// a pattern channel, the IT-SUM strip, a chip strip, a DUST/DUSK slot
+/// strip, one chip voice (chip*3+voice), a return strip (the FX unit).
+pub const Target = union(enum) {
+    channel: u8,
+    it_sum,
+    chip: u8,
+    dust: u8,
+    dusk: u8,
+    voice: u8,
+    fx: u8,
+};
+
 pub const Engine = struct {
     gpa: std.mem.Allocator,
     opts: Opts,
+
     /// THE DOCUMENT this graph plays — heap-stable for as long as the
     /// graph is built over it (the Session's live Song, or a Job's
     /// shadow copy).
@@ -464,6 +538,15 @@ pub const Engine = struct {
     /// The visualizer's master ring + THE SCOPE's probe (XVIII) — one
     /// per Engine, so two Engines in one process never share a ring.
     tap: tapm.Feed = .{},
+    /// THE OUTPUT CLOCK (XXI.d): frames this Engine has rendered since
+    /// `create` — stopped, paused and playing alike, never reset by a
+    /// transport verb. `position().frames`; the event ring's stamps
+    /// (§ 5.3) are in this clock.
+    frames: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
+    /// THE FREEZE (XXI.d `pause`, ruled s129 — a library verb, no
+    /// tracker key): `render` emits silence and advances nothing; the
+    /// chips keep their registers, an envelope resumes mid-flight.
+    paused: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
 
     /// Build the whole graph over `bind`. STRUCTURAL: nothing renders
     /// until this returns. Under `opts.jam` the keyboard's chip 0 is
@@ -490,7 +573,10 @@ pub const Engine = struct {
                 self.sid_ok = false;
             };
         }
-        if (opts.loop == .once) self.vmap = try gpa.create(pl.VisitedMap);
+        // the song-end oracle, on EVERY Engine (~147 KB): `setLoop` may
+        // switch a live one to `.once` mid-song, and the map has to be
+        // there when it does — the player bypasses it under `.forever`
+        self.vmap = try gpa.create(pl.VisitedMap);
         try self.build(song, glances);
         return self;
     }
@@ -544,8 +630,14 @@ pub const Engine = struct {
             self.player = p;
             p.* = pl.Player.init(m, rate);
             p.loop_song = self.opts.loop == .forever;
+            p.loop_times = switch (self.opts.loop) {
+                .times => |n| n,
+                else => 0,
+            };
+            p.loops_left = p.loop_times;
             // the song-end oracle: (order,row,loop-state) repeats end it
             if (self.vmap) |vm| p.wireVisited(vm);
+
             p.wireRoom(&song.room, &song.room_gen); // M17: before the device
             p.wireAuto(&self.auto); // M33: ... and where the grid's sends land
             p.wireProbe(&self.tap.probe); // XVIII: ... and the scope's own ring
@@ -909,6 +1001,381 @@ pub const Engine = struct {
         return if (self.player) |p| p.frames_done else 0;
     }
 
+    // ------------------------------------------ the transport (XXI.d)
+    // DESIGN-LIBDUET § 5.1: one verb per thing the tracker already did,
+    // the mechanism unchanged — main.zig's `transportStart` /
+    // `transportResume` / `transportStop` / `transportRewind` and the
+    // two request keys, line for line. Every one is a VALUE verb: a
+    // request or a flag the render thread takes at its next span head.
+
+    /// From the top: both transports reset, then run (F5). Ends a
+    /// pause — every transport verb does.
+    pub fn play(self: *Engine) void {
+        if (self.player) |p| {
+            p.reset_request.store(true, .release);
+            p.playing.store(true, .release);
+        }
+        if (self.sw_player) |sp| {
+            sp.reset_request.store(true, .release);
+            sp.playing.store(true, .release);
+        }
+        self.paused.store(false, .release);
+    }
+
+    /// Carry on from where the transport stands (F7); a transport that
+    /// ENDED is reset first, so the key always makes sound. (§ 5.1
+    /// spells it `resume`, which is a Zig keyword; the C ABI's
+    /// `duet_engine_resume` keeps the design's word.)
+    pub fn playOn(self: *Engine) void {
+        if (self.player) |p| {
+            if (p.ended_atomic.load(.acquire)) p.reset_request.store(true, .release);
+            p.playing.store(true, .release);
+        }
+        if (self.sw_player) |sp| {
+            if (sp.ended()) sp.reset_request.store(true, .release);
+            sp.playing.store(true, .release);
+        }
+        self.paused.store(false, .release);
+    }
+
+    /// PLAY FROM HERE: a fresh IT transport whose first tick walks onto
+    /// `order` (through the normal path — a `+++` skips, a `---` there
+    /// ends the song as it would mid-song) and lands on `row` (XXI.d
+    /// packs the row; the tracker's song-page F7 asks for 0). The SWM
+    /// half of a co-play resets with it, so the duet stays
+    /// deterministic; a standalone SWM plays from its top.
+    pub fn playFrom(self: *Engine, order: u16, row: u16) void {
+        if (self.player) |p| {
+            p.order_request.store((@as(u32, order) + 1) | (@as(u32, row) << 16), .release);
+            p.playing.store(true, .release);
+        }
+        if (self.sw_player) |sp| {
+            sp.reset_request.store(true, .release);
+            sp.playing.store(true, .release);
+        }
+        self.paused.store(false, .release);
+    }
+
+    /// Loop ONE IT pattern from `row` (F6's IT half; `startPatternAt`
+    /// on the render thread). The SWM half of a co-play is its own
+    /// verb, `playSwPatterns` — its "pattern" is one phrase per track
+    /// and only the caller's view knows which.
+    pub fn playPattern(self: *Engine, pattern: u16, row: u16) void {
+        if (self.player) |p| {
+            p.pattern_request.store((@as(u32, pattern) + 1) | (@as(u32, row) << 16), .release);
+            p.playing.store(true, .release);
+        }
+        self.paused.store(false, .release);
+    }
+
+    /// Loop the SWM transport's phrases: one 1-based pattern number per
+    /// track (a short list leaves the rest at 1; a 0 reads as 1),
+    /// polymetric like the tracks themselves. Payload first, flag last
+    /// — the drain acquire-swaps before it reads (the s45 rule).
+    pub fn playSwPatterns(self: *Engine, ptns: []const u8) void {
+        const sp = self.sw_player orelse return;
+        for (0..sp.n_tracks) |ti| {
+            const n = if (ti < ptns.len) ptns[ti] else 1;
+            sp.pattern_req[ti] = @intCast(@min(@max(n, 1), 0x7F));
+        }
+        sp.pattern_request.store(true, .release);
+        sp.playing.store(true, .release);
+        self.paused.store(false, .release);
+    }
+
+    /// Silence, position KEPT (F8 — the tracker's only pause). THE STOP
+    /// KEY KILLS EVERYTHING THAT IS SOUNDING (m64, s83): the transports
+    /// stop calling the chips, but a held gate would sustain forever,
+    /// so the jam's own all-off, the rig's span-aligned register
+    /// silence, the PCM jam's kill and both synth racks' resets ride
+    /// along — each taken at its owner's next span head. M33: the
+    /// grid's sends live exactly as long as the transport does, so the
+    /// automation layer is handed back to the console here.
+    pub fn stop(self: *Engine) void {
+        self.auto.clear();
+        if (self.player) |p| p.playing.store(false, .release);
+        if (self.sw_player) |sp| sp.playing.store(false, .release);
+        self.sw_rig.jam.pushAllOff();
+        self.sw_rig.requestSilence();
+        if (self.player) |p| p.jamPush(false, pl.JAM_KILL_ALL, 0);
+        if (self.dust) |d| d.requestReset();
+        if (self.dusk) |d| d.requestReset();
+        self.paused.store(false, .release);
+    }
+
+    /// Stop AND go back to the top (the transports reset silent); the
+    /// same chip silence as `stop` — the SWM reset drain silences too,
+    /// but hybrid voices and jam tails need the rig's kill as well.
+    pub fn rewind(self: *Engine) void {
+        if (self.player) |p| {
+            p.playing.store(false, .release);
+            p.reset_request.store(true, .release);
+        }
+        if (self.sw_player) |sp| {
+            sp.playing.store(false, .release);
+            sp.reset_request.store(true, .release);
+        }
+        self.sw_rig.jam.pushAllOff();
+        self.sw_rig.requestSilence();
+        if (self.player) |p| p.jamPush(false, pl.JAM_KILL_ALL, 0);
+        if (self.dust) |d| d.requestReset();
+        if (self.dusk) |d| d.requestReset();
+        self.paused.store(false, .release);
+    }
+
+    /// THE FREEZE (s129's ruling: a library verb, no tracker key):
+    /// `render` emits silence and advances nothing — the chips keep
+    /// their registers, a PCM voice its position, an envelope resumes
+    /// mid-flight on `unpause`. A media player's pause; one flag.
+    pub fn pause(self: *Engine) void {
+        self.paused.store(true, .release);
+    }
+    pub fn unpause(self: *Engine) void {
+        self.paused.store(false, .release);
+    }
+
+    /// `playFrom` without `playing`: the IT transport parks on
+    /// (`order`, `row`) and `position()` says so at the next render
+    /// (a stopped Engine still renders — the idle path); `resume` or
+    /// `start` plays from there. A playing transport jumps.
+    pub fn seek(self: *Engine, order: u16, row: u16) void {
+        if (self.player) |p|
+            p.order_request.store((@as(u32, order) + 1) | (@as(u32, row) << 16), .release);
+    }
+
+    /// The loop law, live: the player takes the word at its next render
+    /// head, and the next `build` starts from it too.
+    pub fn setLoop(self: *Engine, l: Loop) void {
+        self.opts.loop = l;
+        if (self.player) |p| p.loop_req.store(l.word(), .release);
+    }
+
+    /// Is a transport running? (An ended IT transport has stopped
+    /// itself; an SWM whose tracks all halted is still "playing" until
+    /// stopped — its `ended` is the tracks' word.)
+    pub fn isPlaying(self: *const Engine) bool {
+        if (self.player) |p| if (p.playing.load(.acquire)) return true;
+        if (self.sw_player) |sp| if (sp.playing.load(.acquire)) return true;
+        return false;
+    }
+
+    /// Where the transport stands (§ 5.4): the IT player's snapshot
+    /// word (tempo/speed/order/pattern/row — the FX rack's clock too)
+    /// plus its tick word, or a standalone SWM's track 0, plus the
+    /// output clock and the three transport flags. Every field is one
+    /// atomic read; sub-buffer precision is the event ring's (§ 5.3).
+    pub fn position(self: *const Engine) Position {
+        var pos = Position{
+            .frames = self.frames.load(.monotonic),
+            .paused = self.paused.load(.monotonic),
+            .playing = self.isPlaying(),
+            .ended = if (self.player) |p|
+                p.ended_atomic.load(.acquire)
+            else if (self.sw_player) |sp|
+                sp.ended()
+            else
+                true,
+        };
+        if (self.player) |p| {
+            const w = p.snapshot.load(.acquire);
+            pos.tempo = @intCast(w >> 56);
+            pos.speed = @intCast((w >> 48) & 0xFF);
+            pos.order = @intCast((w >> 32) & 0xFFFF);
+            pos.pattern = @intCast((w >> 16) & 0xFFFF);
+            pos.row = @intCast(w & 0xFFFF);
+            pos.tick = p.tick_pub.load(.monotonic);
+        } else if (self.sw_player) |sp| {
+            const tp = sp.trackPub(0);
+            pos.order = tp.seq;
+            pos.pattern = tp.ptn;
+            pos.row = tp.row;
+        }
+        return pos;
+    }
+
+    // ---------------------------------------- the knobs and the keyboard
+
+    /// XV THE LIVE KNOBS' engine half (main.zig's `publishRigModels` +
+    /// the pan stores, moved): every chip's model and pan, and DUST's
+    /// slot models (the SLOT's chip, m64's s109 ruling) — atomic bytes
+    /// the render thread applies at its next span head. No device stop,
+    /// no handshake, heard mid-note. STRICTLY for a rig whose LIVE set
+    /// did not change: which chips and slots exist is `rebuild`'s.
+    pub fn publishRig(self: *Engine, r: *const sidrig.Rig) void {
+        if (self.sid_ok) for (r.chips, 0..) |c, i| {
+            if (c.model) |m| self.sid.setModelAt(i, @enumFromInt(@intFromEnum(m)));
+            self.sid.pan[i].store(c.pan, .monotonic);
+        };
+        if (self.dust) |d| for (r.dust, 0..) |ds, i| {
+            d.setModelAt(i, ds.model);
+        };
+    }
+
+    /// THE RACK-SILENCE HANDSHAKE's engine half (XV, `hushedResample`):
+    /// while hushed, neither rack touches a chip — the caller waits for
+    /// the render thread to turn over (the DEVICE's proof, so the
+    /// tracker's), then `resample`s, then lets go. A host with no
+    /// device treats quality as STRUCTURAL instead (s129: set the rig's
+    /// `quality`, `rebuild` between renders) and never calls these.
+    pub fn hush(self: *Engine, on: bool) void {
+        if (self.sid_ok) self.sid.hush.store(on, .release);
+        if (self.dust) |d| d.hush.store(on, .release);
+    }
+
+    /// Re-sample every chip on BOTH racks (XV.1: `stepQuality` walked
+    /// the SidEngine alone for four sessions) to `want`; false = a chip
+    /// refused (reSID validates the clock/rate ratio) and every chip
+    /// is back on `back` rather than eight chips half-switched.
+    pub fn resample(self: *Engine, want: sidrig.Quality, back: sidrig.Quality) bool {
+        var ok = true;
+        if (self.sid_ok) ok = self.sid.setSamplingAll(@enumFromInt(@intFromEnum(want)));
+        if (self.dust) |d| ok = d.setSamplingAll(@enumFromInt(@intFromEnum(want))) and ok;
+        if (!ok) {
+            if (self.sid_ok) _ = self.sid.setSamplingAll(@enumFromInt(@intFromEnum(back)));
+            if (self.dust) |d| _ = d.setSamplingAll(@enumFromInt(@intFromEnum(back)));
+        }
+        return ok;
+    }
+
+    /// XIX: the song's GLOBAL VOL, live — the road a `Vxx` takes
+    /// (`gv_want`, taken at the next render head). The module's own
+    /// byte — what a save writes and a restart re-reads — is the
+    /// document's, and the caller writes it (`Song`'s module).
+    pub fn setGlobalVol(self: *Engine, v: u8) void {
+        if (self.player) |p| p.gv_want.store(v, .release);
+    }
+
+    /// THE KEYBOARD's arming (main.zig's `pageTransitions`, the engine
+    /// half): on, the jam lane is warm — a chipless song sits in `.jam`
+    /// mode with the chip enabled; off, every jam voice is released and
+    /// a song with no transport of its own lets the chip sleep. The
+    /// hybrid and song modes are the graph's and stay.
+    pub fn setJamArmed(self: *Engine, on: bool) void {
+        if (!self.sid_ok) return;
+        const rig = &self.sw_rig;
+        if (on) {
+            rig.jam.reset_request.store(true, .release);
+            if (rig.song == null and rig.getMode() != .hybrid) rig.setMode(.jam);
+            self.sid.enabled.store(true, .release);
+        } else {
+            rig.jam.pushAllOff();
+            if (rig.song == null and rig.getMode() != .hybrid) {
+                rig.setMode(.off);
+                self.sid.enabled.store(false, .release);
+            }
+        }
+    }
+
+    /// A note through the keyboard's road of its family (§ 5.1's
+    /// `noteOn` — a game's "instruments as SFX"): the IT jam ring, the
+    /// SW jam lane, a DUST or DUSK slot's own queue. False = the family
+    /// has no rack or player in this graph (the receipt is the
+    /// caller's).
+    pub fn noteOn(self: *Engine, j: Jam) bool {
+        switch (j) {
+            .pcm => |n| {
+                const p = self.player orelse return false;
+                p.jamPush(true, n.note, n.ins);
+            },
+            .sw => |n| {
+                if (!self.sid_ok) return false;
+                self.sw_rig.jam.pushNoteOn(n.note, n.ins);
+            },
+            .dust => |n| {
+                const d = self.dust orelse return false;
+                if (n.slot >= sidrig.MAX_DUST) return false;
+                d.slots[n.slot].pushNoteOn(n.note, n.patch);
+            },
+            .dusk => |n| {
+                const d = self.dusk orelse return false;
+                if (n.slot >= sidrig.MAX_DUSK) return false;
+                d.slots[n.slot].pushNoteOn(n.note, n.patch);
+            },
+        }
+        return true;
+    }
+
+    /// ... and its release. A DUST/DUSK off reaches EVERY slot (the
+    /// tracker's road: a key does not remember which slot held it, and
+    /// a slot without the note ignores the off); `slot`/`patch`/`ins`
+    /// are not read.
+    pub fn noteOff(self: *Engine, j: Jam) void {
+        switch (j) {
+            .pcm => |n| if (self.player) |p| p.jamPush(false, n.note, 0),
+            .sw => |n| if (self.sid_ok) self.sw_rig.jam.pushNoteOff(n.note),
+            .dust => |n| if (self.dust) |d| {
+                for (&d.slots) |*sl| sl.pushNoteOff(n.note);
+            },
+            .dusk => |n| if (self.dusk) |d| {
+                for (&d.slots) |*sl| sl.pushNoteOff(n.note);
+            },
+        }
+    }
+
+    /// The panic: every jam voice of every family released (the
+    /// tracker's `insKillNotes`) — the transport is not touched.
+    pub fn allNotesOff(self: *Engine) void {
+        self.sw_rig.jam.pushAllOff();
+        if (self.player) |p| p.jamPush(false, pl.JAM_OFF_ALL, 0);
+        if (self.dust) |d| for (&d.slots) |*sl| sl.pushAllOff();
+        if (self.dusk) |d| for (&d.slots) |*sl| sl.pushAllOff();
+    }
+
+    /// A performance mute by target (§ 5.1's `setMute`): a channel, the
+    /// IT-SUM, a chip, a DUST/DUSK slot, a chip voice, a return strip —
+    /// the four masks recomposed in the one place. A host's door; the
+    /// tracker composes its own `Glances` (it also mutes channels in
+    /// the DOCUMENT, which this does not).
+    pub fn setMute(self: *Engine, target: Target, on: bool) void {
+        const g = &self.glances;
+        switch (target) {
+            .channel => |c| g.chan_mute = setBit(u64, g.chan_mute, c, on),
+            .it_sum => g.it_sum_mute = on,
+            .chip => |c| if (c < sidrig.MAX_SIDS) {
+                g.chip_mute[c] = on;
+            },
+            .dust => |s| if (s < sidrig.MAX_DUST) {
+                g.dust_mute[s] = on;
+            },
+            .dusk => |s| if (s < sidrig.MAX_DUSK) {
+                g.dusk_mute[s] = on;
+            },
+            .voice => |v| g.voice_mute = setBit(u16, g.voice_mute, v, on),
+            .fx => |u| g.fx_mute = setBit(u4, g.fx_mute, u, on),
+        }
+        self.publishMasks();
+    }
+
+    /// A performance solo by the same targets — the tracker's SOLO
+    /// set (`solo_chans`, the strip solos, `solo_voices`, `fx_solo`)
+    /// through one door. Any solo anywhere silences everything not
+    /// soloed (THE MUTE LAW's composition, `publishMasks`).
+    pub fn setSolo(self: *Engine, target: Target, on: bool) void {
+        const g = &self.glances;
+        switch (target) {
+            .channel => |c| g.solo_chans = setBit(u64, g.solo_chans, c, on),
+            .it_sum => g.it_sum_solo = on,
+            .chip => |c| if (c < sidrig.MAX_SIDS) {
+                g.chip_solo[c] = on;
+            },
+            .dust => |s| if (s < sidrig.MAX_DUST) {
+                g.dust_solo[s] = on;
+            },
+            .dusk => |s| if (s < sidrig.MAX_DUSK) {
+                g.dusk_solo[s] = on;
+            },
+            .voice => |v| g.solo_voices = setBit(u16, g.solo_voices, v, on),
+            .fx => |u| g.fx_solo = setBit(u4, g.fx_solo, u, on),
+        }
+        self.publishMasks();
+    }
+
+    fn setBit(comptime T: type, word: T, bit: u8, on: bool) T {
+        if (bit >= @bitSizeOf(T)) return word;
+        const m: T = @as(T, 1) << @intCast(bit);
+        return if (on) word | m else word & ~m;
+    }
+
     /// THE MUTE LAW's front door: remember the performance state and
     /// land it — four masks, one composer. VALUE verb: the audio thread
     /// takes each mask at its next span head (`chan_setup_gen` for the
@@ -938,7 +1405,7 @@ pub const Engine = struct {
         var chan: usize = 0;
         while (chan < itf.MAX_CHANNELS) : (chan += 1) {
             if ((sd >> @intCast(chan)) & 1 == 1) continue; // engine's job
-            var sup = g.it_sum_mute;
+            var sup = g.it_sum_mute or (g.chan_mute >> @intCast(chan)) & 1 == 1;
             if (solo_any and (g.solo_chans >> @intCast(chan)) & 1 == 0 and
                 !g.it_sum_solo) sup = true;
             if (sup) glance |= @as(u64, 1) << @intCast(chan);
@@ -952,7 +1419,7 @@ pub const Engine = struct {
                 // clearSidPanMute); solo still speaks CHANNELS, and the
                 // chip:voice -> channel truth is the RIG's binding
                 var sup = g.chip_mute[c] or
-                    (g.sid_mute >> @intCast(c * 3 + v)) & 1 == 1;
+                    ((g.sid_mute | g.voice_mute) >> @intCast(c * 3 + v)) & 1 == 1;
                 const ch: usize = rig.chips[c].chans[v];
                 if (solo_any) {
                     const chan_solo = ch < itf.MAX_CHANNELS and
@@ -1015,8 +1482,9 @@ pub const Engine = struct {
     /// glance bits 0 — their audio lives behind the gate mask, not the
     /// PCM path. STRUCTURAL and one-shot: a fresh Engine, before its
     /// first render (the gate latch is primed here — s104); a later
-    /// `setGlances` would recompose over it.
-    pub fn setSolo(self: *Engine, so: Solo) void {
+    /// `setGlances` would recompose over it. (Was `setSolo` until
+    /// XXI.d, when the performance solo by target took the name.)
+    pub fn setStemSolo(self: *Engine, so: Solo) void {
         const sd: u64 = if (self.player) |p| p.sid_mask else 0;
         const all: u64 = ~@as(u64, 0);
         // XIII.b+ — DUST is on its own stem rows, so every OTHER
@@ -1107,10 +1575,19 @@ pub const Engine = struct {
     /// buffer longer than the FX bus is sliced here, so the rack never
     /// has to refuse a span whole. ONE thread; no lock, no allocation.
     pub fn render(self: *Engine, out: []f32) void {
+        if (self.paused.load(.acquire)) {
+            // THE FREEZE: silence out, nothing advanced — the output
+            // clock alone moves (the device took these frames)
+            @memset(out, 0);
+            self.tap.master.push(out);
+            _ = self.frames.fetchAdd(out.len / 2, .monotonic);
+            return;
+        }
         var off: usize = 0;
         while (off < out.len) {
             const n: usize = @min(out.len - off, fxm.FX_SPAN * 2);
             self.renderSpan(out[off .. off + n]);
+            _ = self.frames.fetchAdd(n / 2, .monotonic);
             off += n;
         }
     }
@@ -1264,4 +1741,208 @@ test "graph: the keyboard's chip is permanent under opts.jam and absent without"
     try keys.build(doc, .{});
     try t.expectEqual(swrig.SidRig.Mode.jam, keys.sw_rig.getMode());
     try t.expect(keys.sid.sids[0] != null); // survived the cycle
+}
+
+// ------------------------------------------- XXI.d THE HOST SURFACE's pins
+
+/// The test song's row length at its 6/125 clock (frames), and one
+/// pass of its 64-row pattern.
+const ROW_FRAMES: u64 = 6 * 960;
+const PASS_FRAMES: u64 = 64 * ROW_FRAMES;
+
+fn renderUntilEnded(eng: *Engine, cap: u64) u64 {
+    var buf: [1024 * 2]f32 = undefined;
+    var done: u64 = 0;
+    while (!eng.ended() and done < cap) : (done += 1024) eng.render(&buf);
+    return eng.framesMixed();
+}
+
+test "host: playFrom(order, row) lands on the row; seek parks there and position says so (§ 7.4)" {
+    const gpa = t.allocator;
+    const doc = try testSong(gpa);
+    defer doc.destroy();
+    const eng = try Engine.create(gpa, doc, .{}, .{ .sample_rate = 48000, .loop = .forever });
+    defer eng.destroy();
+    var buf: [64 * 2]f32 = undefined;
+    eng.playFrom(0, 8);
+    eng.render(&buf);
+    var pos = eng.position();
+    try t.expect(pos.playing);
+    try t.expectEqual(@as(u16, 8), pos.row);
+    try t.expectEqual(@as(u16, 0), pos.order);
+    try t.expectEqual(@as(u64, 64), pos.frames);
+    // a row past the pattern's end is 0 (incrementOrder's own clamp)
+    eng.playFrom(0, 200);
+    eng.render(&buf);
+    try t.expectEqual(@as(u16, 0), eng.position().row);
+    // seek while STOPPED: the transport parks, the word says where,
+    // nothing plays — and playOn starts exactly there
+    eng.stop();
+    eng.seek(0, 16);
+    eng.render(&buf);
+    pos = eng.position();
+    try t.expect(!pos.playing);
+    try t.expectEqual(@as(u16, 16), pos.row);
+    try t.expectEqual(@as(u16, 0), pos.pattern);
+    eng.playOn();
+    eng.render(&buf);
+    pos = eng.position();
+    try t.expect(pos.playing);
+    try t.expectEqual(@as(u16, 16), pos.row);
+    // ... and a pattern loop from a row
+    eng.playPattern(0, 4);
+    eng.render(&buf);
+    try t.expectEqual(@as(u16, 4), eng.position().row);
+}
+
+test "host: pause is silence that advances nothing, and the continuation is the straight render" {
+    const gpa = t.allocator;
+    const doc = try testSong(gpa);
+    defer doc.destroy();
+    const a = try Engine.create(gpa, doc, .{}, .{ .sample_rate = 48000, .loop = .forever });
+    defer a.destroy();
+    const b = try Engine.create(gpa, doc, .{}, .{ .sample_rate = 48000, .loop = .forever });
+    defer b.destroy();
+    const N = 4096 * 2;
+    const straight = try gpa.alloc(f32, N * 2);
+    defer gpa.free(straight);
+    const paused = try gpa.alloc(f32, N);
+    defer gpa.free(paused);
+    const after = try gpa.alloc(f32, N);
+    defer gpa.free(after);
+    a.play();
+    b.play();
+    a.render(straight);
+    b.render(paused[0..N]); // the first half, playing
+    try t.expectEqualSlices(f32, straight[0..N], paused[0..N]);
+    const pos0 = b.position();
+    b.pause();
+    b.render(paused); // silence
+    for (paused) |v| try t.expectEqual(@as(f32, 0), v);
+    const pos1 = b.position();
+    try t.expect(pos1.paused);
+    try t.expectEqual(pos0.row, pos1.row);
+    try t.expectEqual(pos0.frames + N / 2, pos1.frames); // the output clock alone moved
+    b.unpause();
+    b.render(after);
+    try t.expectEqualSlices(f32, straight[N..], after); // mid-flight, byte for byte
+}
+
+test "host: the loop law — once ends on the pass, times(1) on the second, a live switch on the next repeat" {
+    const gpa = t.allocator;
+    const doc = try testSong(gpa);
+    defer doc.destroy();
+    const once = try Engine.create(gpa, doc, .{}, .{ .sample_rate = 48000 }); // the default: .once
+    defer once.destroy();
+    once.start();
+    try t.expectEqual(PASS_FRAMES, renderUntilEnded(once, 10 * PASS_FRAMES));
+    try t.expect(once.position().ended);
+    const twice = try Engine.create(gpa, doc, .{}, .{ .sample_rate = 48000, .loop = .{ .times = 1 } });
+    defer twice.destroy();
+    twice.start();
+    try t.expectEqual(2 * PASS_FRAMES, renderUntilEnded(twice, 10 * PASS_FRAMES));
+    // forever: no end inside three passes, then the switch — the map
+    // starts counting at the switch, so the song ends when the row it
+    // switched on comes round again
+    const live = try Engine.create(gpa, doc, .{}, .{ .sample_rate = 48000, .loop = .forever });
+    defer live.destroy();
+    live.start();
+    // 1440 divides a row (5760) and a pass, so the switch below lands
+    // EXACTLY on row 2's boundary — the tick that belongs to the next
+    // render call, which takes the loop word first
+    var buf: [1440 * 2]f32 = undefined;
+    var done: u64 = 0;
+    while (done < 3 * PASS_FRAMES) : (done += 1440) live.render(&buf);
+    try t.expect(!live.ended());
+    while (done < 3 * PASS_FRAMES + 2 * ROW_FRAMES) : (done += 1440) live.render(&buf);
+    live.setLoop(.once);
+    try t.expectEqual(4 * PASS_FRAMES + 2 * ROW_FRAMES, renderUntilEnded(live, 10 * PASS_FRAMES));
+    // ... and a restart re-arms the granted passes
+    twice.play();
+    try t.expectEqual(2 * PASS_FRAMES, renderUntilEnded(twice, 10 * PASS_FRAMES));
+}
+
+test "host: setMute/setSolo by target recompose the four masks" {
+    const gpa = t.allocator;
+    const doc = try testSong(gpa);
+    defer doc.destroy();
+    doc.rig.chips[0].model = .mos8580;
+    const eng = try Engine.create(gpa, doc, .{}, .{ .sample_rate = 48000 });
+    defer eng.destroy();
+    const p = eng.player.?;
+    eng.setMute(.{ .channel = 3 }, true);
+    try t.expect(p.glance_mute.load(.monotonic) & (1 << 3) != 0);
+    try t.expect(p.glance_mute.load(.monotonic) & (1 << 2) == 0);
+    eng.setMute(.{ .channel = 3 }, false);
+    try t.expectEqual(@as(u64, 0), p.glance_mute.load(.monotonic));
+    eng.setMute(.{ .voice = 1 }, true); // chip 0, voice 2
+    try t.expectEqual(@as(u16, 0b010), eng.sid.gate_mask.load(.acquire));
+    eng.setMute(.{ .voice = 1 }, false);
+    eng.setMute(.{ .dust = 2 }, true); // no rack: nothing to store into, no crash
+    eng.setSolo(.{ .chip = 0 }, true);
+    try t.expectEqual(@as(u16, 0xFF8), eng.sid.gate_mask.load(.acquire));
+    try t.expect(p.glance_mute.load(.monotonic) & 1 != 0);
+    eng.setSolo(.{ .chip = 0 }, false);
+    try t.expectEqual(@as(u16, 0), eng.sid.gate_mask.load(.acquire));
+    try t.expectEqual(@as(u64, 0), p.glance_mute.load(.monotonic));
+    // an out-of-range target is ignored, never a panic
+    eng.setMute(.{ .chip = 9 }, true);
+    eng.setSolo(.{ .fx = 7 }, true);
+    try t.expectEqual(@as(u4, 0), eng.glances.fx_solo);
+}
+
+/// A hybrid song (the SW default instrument on chip 0's first column,
+/// the beeps beside it) rendered in one 16384-frame call and in
+/// `chunk`-frame calls: the diff/signal RMS ratio (0 = identical).
+fn chipChunkRatio(gpa: std.mem.Allocator, chunk: usize) !f64 {
+    const doc = try testSong(gpa);
+    defer doc.destroy();
+    doc.rig.chips[0].model = .mos8580;
+    doc.swi_pool.insts[0] = swinst.defaultInstrument();
+    const m = doc.module.?;
+    m.patterns[0].cells[0 * itf.MAX_CHANNELS + 52] = .{ .note = 49, .ins = 1 };
+    m.patterns[0].cells[8 * itf.MAX_CHANNELS + 53] = .{ .note = 61, .ins = 1 };
+    const big = try Engine.create(gpa, doc, .{}, .{ .sample_rate = 48000 });
+    defer big.destroy();
+    const small = try Engine.create(gpa, doc, .{}, .{ .sample_rate = 48000 });
+    defer small.destroy();
+    try t.expect(big.hybridOn());
+    big.start();
+    small.start();
+    const a = try gpa.alloc(f32, 4096 * 4 * 2);
+    defer gpa.free(a);
+    const b = try gpa.alloc(f32, 4096 * 4 * 2);
+    defer gpa.free(b);
+    big.render(a);
+    var off: usize = 0;
+    while (off < b.len) : (off += chunk * 2) small.render(b[off..@min(off + chunk * 2, b.len)]);
+    var e2: f64 = 0;
+    var s2: f64 = 0;
+    for (a, b) |x, y| {
+        e2 += @as(f64, x - y) * @as(f64, x - y);
+        s2 += @as(f64, x) * @as(f64, x);
+    }
+    try t.expect(s2 > 0); // the chip sounds
+    return @sqrt(e2 / s2);
+}
+
+test "host: THE CHUNK LAW at a chip — exact on tick-aligned buffers; the +8 slack's lateness otherwise (measured, shelved)" {
+    // The bare chip and its rack are chunk-invariant (src/tests.zig's
+    // two pins). Through the PLAYER the chips are exact only when the
+    // host's buffer edges fall on tick edges: `Sid.render` hands reSID
+    // a +8-cycle budget slack per call, reSID spends it at the call's
+    // end (clocking the chip AHEAD of the sample instant), and the next
+    // tick's register writes therefore land ~8 cycles late by an amount
+    // the call pattern decides. Measured s131: 100/480/64-frame chunks
+    // diverge from the first tick on, diff/signal RMS 0.061 — the same
+    // waveform shifted ~0.4 sample; exact accounting (a margin reSID
+    // never consumes) makes every chunk size identical, and moves every
+    // SID pin in the tree. BACKLOG § THE CHIP CLOCK SLACK holds the
+    // ruling; when it lands, the second half of this pin tightens to 0.
+    const gpa = t.allocator;
+    try t.expectEqual(@as(f64, 0), try chipChunkRatio(gpa, 960)); // a tick at 6/125
+    try t.expectEqual(@as(f64, 0), try chipChunkRatio(gpa, 1920));
+    const ratio = try chipChunkRatio(gpa, 100);
+    try t.expect(ratio > 0); // the shelf is real until it is taken
+    try t.expect(ratio < 0.1); // ... and a REGRESSION is not this (a dropped tick reads ~1)
 }

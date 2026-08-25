@@ -1317,3 +1317,63 @@ test "s119: the SID probe feeds the scope on every strip path, the SENDING one i
         }
     }
 }
+
+// XXI.d — THE CHUNK-INDEPENDENCE LAW reaches the chips (DESIGN-LIBDUET
+// § 7.4): a host may render in any buffer size and get the same bytes.
+// Two bisect pins under the graph-level one: the bare chip, then the
+// rack around it.
+fn chipSaw(s: anytype) void {
+    s.write(24, 0x0F); // volume
+    s.write(0, 0x00);
+    s.write(1, 0x1C);
+    s.write(5, 0x22);
+    s.write(6, 0x8C);
+    s.write(4, 0x21); // saw, gate on
+}
+
+test "XXI.d: a bare reSID chip renders the same samples whatever the call size" {
+    const eng = @import("sid/engine.zig");
+    var a = try eng.Sid.init(.mos8580, .interpolate, 48000);
+    defer a.deinit();
+    var b = try eng.Sid.init(.mos8580, .interpolate, 48000);
+    defer b.deinit();
+    chipSaw(&a);
+    chipSaw(&b);
+    var big: [8192]i16 = undefined;
+    var small: [8192]i16 = undefined;
+    a.render(&big);
+    var off: usize = 0;
+    while (off < small.len) : (off += 100) b.render(small[off..@min(off + 100, small.len)]);
+    try @import("std").testing.expectEqualSlices(i16, &big, &small);
+}
+
+test "XXI.d: the SID rack renders the same samples whatever the span size" {
+    const std = @import("std");
+    const eng = @import("sid/engine.zig");
+    var a = eng.SidEngine.init(48000);
+    defer a.deinit();
+    var b = eng.SidEngine.init(48000);
+    defer b.deinit();
+    _ = try a.addSid(.mos8580, .interpolate);
+    _ = try b.addSid(.mos8580, .interpolate);
+    a.enabled.store(true, .release);
+    b.enabled.store(true, .release);
+    for (0..3) |v| {
+        const base: u8 = @intCast(v * 7);
+        for ([_]*eng.SidEngine{ &a, &b }) |e| {
+            e.write(0, base + 0, 0x00);
+            e.write(0, base + 1, @as(u8, 0x1C) >> @intCast(v));
+            e.write(0, base + 5, 0x22);
+            e.write(0, base + 6, 0x8C);
+            e.write(0, base + 4, 0x21);
+        }
+    }
+    a.write(0, 24, 0x0F);
+    b.write(0, 24, 0x0F);
+    var big: [8192 * 2]f32 = @splat(0);
+    var small: [8192 * 2]f32 = @splat(0);
+    a.renderAt(&big, .{}, 1.0);
+    var off: usize = 0;
+    while (off < small.len) : (off += 100 * 2) b.renderAt(small[off..@min(off + 100 * 2, small.len)], .{}, 1.0);
+    try std.testing.expectEqualSlices(f32, &big, &small);
+}

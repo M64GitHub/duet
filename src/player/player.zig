@@ -68,6 +68,9 @@ pub fn songLevelOf(global_vol: i32, mix_vol: u8) f32 {
 }
 /// `gv_want`'s "nothing pending" (a GV is 0..128).
 pub const NO_GV_WANT: u8 = 255;
+/// `loop_req`'s "nothing pending" (XXI.d) — a request is `mode | times << 8`.
+pub const LOOP_NONE: u32 = 0xFFFF_FFFF;
+
 
 // PCM jam encodings
 pub const JAM_OFF_ALL: u8 = 0xFF; // note value: release every jam voice
@@ -413,15 +416,35 @@ pub const Player = struct {
     playing: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     reset_request: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     ended_atomic: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
-    /// F6 pattern play (`play_pattern`): pattern+1 to (re)start looping that pattern
-    /// from row 0; consumed at the top of render. 0 = no request.
+    /// F6 pattern play (`play_pattern`): `(pattern+1) | row << 16` to
+    /// (re)start looping that pattern from `row` (XXI.d packs the row;
+    /// the tracker's F6 still asks for 0); consumed at the top of
+    /// render. 0 = no request.
     pattern_request: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
-    /// PLAY FROM HERE (the song screen's F7): order+1 to restart the
-    /// transport at that ORDER position, row 0. Same shape and the same
-    /// consumption point as pattern_request — the difference is that the
-    /// order walk stays live, so the song carries on into the next
+    /// PLAY FROM HERE (the song screen's F7, the host's `playFrom`):
+    /// `(order+1) | row << 16` to restart the transport at that ORDER
+    /// position, landing on `row` (XXI.d — `incrementOrder` lands on
+    /// `break_row`, which used to be 0 here). Same shape and the same
+    /// consumption point as pattern_request — the difference is that
+    /// the order walk stays live, so the song carries on into the next
     /// section instead of looping one pattern.
     order_request: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
+    /// THE LOOP LAW, LIVE (XXI.d `Engine.setLoop`): `LOOP_NONE` =
+    /// nothing pending, else `mode | times << 8` — mode 0 = forever
+    /// (the list end wraps, the map is bypassed: the tracker's law),
+    /// 1 = once (the VisitedMap ends the song — a render's law), with
+    /// `times` extra passes granted before the map's verdict counts
+    /// (libopenmpt's repeat count). Taken at the render head like
+    /// `gv_want`; `restart` re-arms the pass count from `loop_times`.
+    loop_req: std.atomic.Value(u32) = std.atomic.Value(u32).init(LOOP_NONE),
+    /// ... and the configured extra passes (kept across restart) and
+    /// the passes still granted this play (audio thread; reset by
+    /// restart to `loop_times`).
+    loop_times: u32 = 0,
+    loops_left: u32 = 0,
+    /// The tick inside the row the last render ended on — `position()`'s
+    /// `tick` beside the snapshot word (XXI.d; the word had no room).
+    tick_pub: std.atomic.Value(u8) = std.atomic.Value(u8).init(0),
     /// THE CHANNEL SETUP GENERATION. `chan_pan`/`chan_vol` are read out
     /// of the module ONCE, in init — so without this an edit on the song
     /// screen would be silent until the next restart, and a pan slider
@@ -885,6 +908,7 @@ pub const Player = struct {
         const auto = self.auto;
         const probe = self.probe; // XXI.a: the Engine's pointer joins the list
         const visited = self.visited;
+        const loop_times = self.loop_times; // XXI.d: the loop law's pass count
         // THE IT SIDE'S GLANCE SURVIVES A REWIND (m64's s109 report).
         // `glance_mute` is where the SOLO set and the IT-SUM strip mute
         // land for PCM channels — and it is the ONLY one of the four
@@ -907,6 +931,9 @@ pub const Player = struct {
         self.glance_mute.store(glance, .monotonic);
         self.loadChannelSetup();
         self.loop_song = loop_song;
+        // ... and its granted passes start over with the walk (XXI.d)
+        self.loop_times = loop_times;
+        self.loops_left = loop_times;
         // a fresh transport is a fresh walk: the map restarts with it
         self.visited = visited;
         if (visited) |vm| vm.reset();
@@ -1196,8 +1223,9 @@ pub const Player = struct {
         if (self.reset_request.swap(false, .acq_rel)) self.restart();
         const pat_req = self.pattern_request.swap(0, .acq_rel);
         if (pat_req != 0) {
-            // F3: fresh transport, then loop pattern pat_req-1 from row 0
-            self.startPatternAt(pat_req - 1, 0);
+            // F3: fresh transport, then loop pattern pat_req-1 from the
+            // packed row (0 from the tracker's key)
+            self.startPatternAt((pat_req & 0xFFFF) - 1, pat_req >> 16);
         }
         const ord_req = self.order_request.swap(0, .acq_rel);
         if (ord_req != 0) {
@@ -1205,11 +1233,19 @@ pub const Player = struct {
             // the target, so the first tick's incrementOrder walks onto it
             // through the normal path — +++ skips and a --- at the target
             // then behave exactly as they do mid-song, instead of needing
-            // their own copy of the walk here.
+            // their own copy of the walk here. The packed row is where the
+            // walk lands (`break_row`, XXI.d — 0 from the tracker's F7).
             self.restart();
-            self.process_order = @as(i32, @intCast(ord_req - 1)) - 1;
+            self.process_order = @as(i32, @intCast((ord_req & 0xFFFF) - 1)) - 1;
             self.process_row = SENTINEL_ROW;
-            self.break_row = 0;
+            self.break_row = ord_req >> 16;
+        }
+        // XXI.d: the loop law, live (the host's `setLoop`)
+        const lr = self.loop_req.swap(LOOP_NONE, .acq_rel);
+        if (lr != LOOP_NONE) {
+            self.loop_song = (lr & 0xFF) == 0;
+            self.loop_times = lr >> 8;
+            self.loops_left = self.loop_times;
         }
         // XIX: the cockpit's GLOBAL VOL, live — the same road a Vxx takes
         const gvw = self.gv_want.swap(NO_GV_WANT, .acq_rel);
@@ -1232,6 +1268,12 @@ pub const Player = struct {
         self.drainJam();
         if (self.ended) self.playing.store(false, .release);
         if (!self.playing.load(.acquire) or self.ended) {
+            // XXI.d `seek`: a request taken while STOPPED parks the
+            // transport, and the playhead must say where — the walk
+            // itself still happens on the first tick (so +++/--- behave
+            // as mid-song), but the word the UI reads is published now,
+            // from a read-only look at where that walk will land.
+            if (ord_req != 0 or pat_req != 0) self.publishParked();
             // stopped: PCM jam voices keep sounding on their own clock;
             // SID renders inside (jam lanes fire, release tails ring)
             if (self.anyJamVoice()) {
@@ -1302,12 +1344,49 @@ pub const Player = struct {
                 }
             }
         }
+        self.tick_pub.store(@intCast(@min(self.ticks_since_row, 255)), .monotonic);
         self.snapshot.store(
             (@as(u64, @min(self.tempo, 255)) << 56) |
                 (@as(u64, @min(self.speed, 255)) << 48) |
                 (@as(u64, self.cur_order) << 32) |
                 (@as(u64, self.cur_pattern) << 16) |
                 @as(u64, self.row),
+            .release,
+        );
+    }
+
+    /// XXI.d — the playhead of a PARKED transport (a `seek` or a
+    /// pattern request taken while stopped): the order and row the
+    /// first tick will land on, the pattern that order names (a
+    /// read-only walk past `+++`; a list end or `---` leaves the
+    /// pattern as it stands). Published so `position()` says where the
+    /// song will start, before it does.
+    fn publishParked(self: *Player) void {
+        var order: u32 = self.cur_order;
+        var pattern: u32 = self.cur_pattern;
+        var row: u32 = self.break_row;
+        if (self.loop_pattern) {
+            // a parked pattern request: cur_pattern is the target
+            if (row >= self.patternRows()) row = 0;
+        } else {
+            var o: i32 = self.process_order + 1;
+            while (o >= 0 and o < self.mod.orders.len) : (o += 1) {
+                const e = self.mod.orders[@intCast(o)];
+                if (e == 0xFE) continue;
+                if (e == 0xFF or e >= self.mod.patterns.len) break;
+                order = @intCast(o);
+                pattern = e;
+                if (row >= self.mod.patterns[e].rows) row = 0;
+                break;
+            }
+        }
+        self.tick_pub.store(0, .monotonic);
+        self.snapshot.store(
+            (@as(u64, @min(self.tempo, 255)) << 56) |
+                (@as(u64, @min(self.speed, 255)) << 48) |
+                (@as(u64, order) << 32) |
+                (@as(u64, pattern) << 16) |
+                @as(u64, row),
             .release,
         );
     }
@@ -1397,11 +1476,21 @@ pub const Player = struct {
                 // render-mode song end: the visited-map law (I.3d+).
                 // Checked at row entry, with the counts as they stand —
                 // openmpt Visits before the row's effects run. Live
-                // playback (map null) and F3 loop forever as ever.
-                if (!self.loop_pattern) if (self.visited) |vm| {
+                // playback (`loop_song`, the forever law — the map is
+                // wired on every Engine since XXI.d so `setLoop` can
+                // switch live, and BYPASSED here) and F3 loop forever
+                // as ever. `.times(n)` (XXI.d): the map's verdict is
+                // waived `loops_left` times — the map restarts and the
+                // repeated row plays on, libopenmpt's repeat count.
+                if (!self.loop_pattern and !self.loop_song) if (self.visited) |vm| {
                     if (vm.visit(self.cur_order, self.row, &self.channels)) {
-                        self.endSong();
-                        return;
+                        if (self.loops_left == 0) {
+                            self.endSong();
+                            return;
+                        }
+                        self.loops_left -= 1;
+                        vm.reset();
+                        _ = vm.visit(self.cur_order, self.row, &self.channels);
                     }
                 };
                 self.latchRow();
@@ -1787,10 +1876,14 @@ pub const Player = struct {
     /// null out a peeked position the visited map would refuse — the
     /// lookahead must never announce a row that will not play
     fn peekGuard(self: *const Player, order: u32, pos: NextPos) ?NextPos {
-        if (self.visited) |vm| {
-            if (vm.wouldEnd(order, pos.row, &self.channels)) return null;
-        }
+        // the map speaks only under the once/times law (XXI.d: it is
+        // wired on every Engine, bypassed while looping forever)
+        if (!self.loop_song) if (self.visited) |vm| {
+            // ... and a verdict `.times` will waive is not an end
+            if (self.loops_left == 0 and vm.wouldEnd(order, pos.row, &self.channels)) return null;
+        };
         return pos;
+
     }
 
     pub fn peekNextPosition(self: *const Player) ?NextPos {

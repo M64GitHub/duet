@@ -830,28 +830,28 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 .note_vib
             else if (std.mem.eql(u8, fl, "duet"))
                 .duet // M33: DUET's own four, off either dialect's list
-            // XIII.c — DUST's two mod vocabularies. They open on the D##
-            // editor, not the grid, so the twin lands on the INSTRUMENTS
-            // page (the list is what the twin is for; the page under it
-            // is where the key actually lives).
+                // XIII.c — DUST's two mod vocabularies. They open on the D##
+                // editor, not the grid, so the twin lands on the INSTRUMENTS
+                // page (the list is what the twin is for; the page under it
+                // is where the key actually lives).
             else if (std.mem.eql(u8, fl, "modsrc"))
                 .dust_src
             else if (std.mem.eql(u8, fl, "moddst"))
                 .dust_dst
-            // XIII.e — the SYN COLUMN's own vocabulary, which does land
-            // in a pattern cell: it opens over the grid like every
-            // other cell list.
+                // XIII.e — the SYN COLUMN's own vocabulary, which does land
+                // in a pattern cell: it opens over the grid like every
+                // other cell list.
             else if (std.mem.eql(u8, fl, "dust"))
                 .dust_fx
             else if (std.mem.eql(u8, fl, "dusts"))
                 .dust_sxx
-            // XIV.d — DUSK's twins, over the K## editor's MOD face.
+                // XIV.d — DUSK's twins, over the K## editor's MOD face.
             else if (std.mem.eql(u8, fl, "dusksrc"))
                 .dusk_src
             else if (std.mem.eql(u8, fl, "duskdst"))
                 .dusk_dst
-            // XIV.f — the DUSK column's own vocabulary, over the grid
-            // like every other cell list.
+                // XIV.f — the DUSK column's own vocabulary, over the grid
+                // like every other cell list.
             else if (std.mem.eql(u8, fl, "dusk"))
                 .dusk_fx
             else if (std.mem.eql(u8, fl, "dusks"))
@@ -893,8 +893,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             else if (std.mem.eql(u8, pg, "mixfx2")) blk: {
                 start_fx_face = 1; // the FX + returns face
                 break :blk .mixer_fx;
-            }
-            else if (std.mem.eql(u8, pg, "viz"))
+            } else if (std.mem.eql(u8, pg, "viz"))
                 .visualizer
             else if (std.mem.eql(u8, pg, "help")) blk: {
                 start_help = true;
@@ -1581,10 +1580,8 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             // (after adoptFileChips/quality), so a chip the file armed
             // is gated exactly like the popup would gate it.
             if (bounce_block_arg) |barg| {
-                const m = song.module orelse return usageError(
-                    "--bounce-block needs an IT-side module (.it/.zon) - the IT transport is the clock");
-                const bb = parseBounceBlock(barg, m) catch return usageError(
-                    "--bounce-block <P:R0-R1[:C0-C1]> - pattern+rows hex, channels decimal 1-based");
+                const m = song.module orelse return usageError("--bounce-block needs an IT-side module (.it/.zon) - the IT transport is the clock");
+                const bb = parseBounceBlock(barg, m) catch return usageError("--bounce-block <P:R0-R1[:C0-C1]> - pattern+rows hex, channels decimal 1-based");
                 // ... and a block that would render SILENCE says so
                 // instead of writing it (s123): channels past the
                 // song's width, or a block that holds nothing at all,
@@ -1813,84 +1810,11 @@ fn buildKeyHint(st: *hud.State, km: *const keymap.Keymap) void {
 
 // ------------------------------------------------------------ transport
 
-fn transportStart(it: ?*pl.Player, sw: ?*swplayer.SwPlayer) void {
-    if (it) |p| {
-        p.reset_request.store(true, .release);
-        p.playing.store(true, .release);
-    }
-    if (sw) |p| {
-        p.reset_request.store(true, .release);
-        p.playing.store(true, .release);
-    }
-}
-
-fn transportResume(it: ?*pl.Player, sw: ?*swplayer.SwPlayer) void {
-    if (it) |p| {
-        if (p.ended_atomic.load(.acquire)) p.reset_request.store(true, .release);
-        p.playing.store(true, .release);
-    }
-    if (sw) |p| {
-        if (p.ended()) p.reset_request.store(true, .release);
-        p.playing.store(true, .release);
-    }
-}
-
-fn transportStop(
-    rig: *swrig.SidRig,
-    it: ?*pl.Player,
-    sw: ?*swplayer.SwPlayer,
-    dust: ?*dustrack.DustRack,
-    dusk: ?*duskrack.DuskRack,
-) void {
-    // M33: the grid's sends live exactly as long as the transport does.
-    // Stopping hands the room back to the console — which is the whole
-    // ownership rule in one line, and it is why the page can show an
-    // automated number without ever saving one.
-    if (it) |p| if (p.auto) |a| a.clear();
-    if (it) |p| p.playing.store(false, .release);
-    if (sw) |p| p.playing.store(false, .release);
-    // the players stop calling the chip, but its last written state keeps
-    // sounding — a held gate sustains forever (m64's stuck oscillator).
-    // Kill it: jam voices through their own all-off (keeps the SW voice
-    // state honest), the raw registers via the rig's span-aligned silence.
-    rig.jam.pushAllOff();
-    rig.requestSilence();
-    // THE STOP KEY KILLS EVERYTHING THAT IS SOUNDING (m64, s83). Two
-    // roads were still ringing after F8: a PCM jam voice holding a long
-    // sample (a release lets a one-shot run to its END — you had to wait
-    // it out), and every armed DUST slot (its own chip, its own release
-    // tail, and a wave table that keeps scanning). Both are asked here,
-    // both take it at their next span head.
-    if (it) |p| p.jamPush(false, pl.JAM_KILL_ALL, 0);
-    if (dust) |d| d.requestReset();
-    // XIV: ... and every DUSK pool — a release tail must not outlive
-    // the stop key (the silence list, DESIGN-DUSK §9).
-    if (dusk) |d| d.requestReset();
-}
-
-fn transportRewind(
-    rig: *swrig.SidRig,
-    it: ?*pl.Player,
-    sw: ?*swplayer.SwPlayer,
-    dust: ?*dustrack.DustRack,
-    dusk: ?*duskrack.DuskRack,
-) void {
-    if (it) |p| {
-        p.playing.store(false, .release);
-        p.reset_request.store(true, .release);
-    }
-    if (sw) |p| {
-        p.playing.store(false, .release);
-        p.reset_request.store(true, .release);
-    }
-    // same chip-silence as stop (the SWM reset drain silences too, but
-    // hybrid SID voices and jam tails need the rig's kill as well)
-    rig.jam.pushAllOff();
-    rig.requestSilence();
-    if (it) |p| p.jamPush(false, pl.JAM_KILL_ALL, 0);
-    if (dust) |d| d.requestReset();
-    if (dusk) |d| d.requestReset();
-}
+// THE TRANSPORT (XXI.d): the four verbs that lived here — start,
+// resume, stop (THE ONLY PAUSE, position kept — and the panic key),
+// rewind — are the Engine's now (`graph.Engine.play` / `resume` /
+// `stop` / `rewind`, line for line, plus `playFrom` / `playPattern` /
+// `playSwPatterns` for the two request keys); the keymap calls them.
 
 // -------------------------------------------------------------- renderer
 // THE BOUNCE (M18): the render body lives in src/bounce.zig as the
@@ -2896,7 +2820,6 @@ fn bounceOpen(
     allocator: std.mem.Allocator,
     sess: *Session,
     st: *hud.State,
-    rig: *swrig.SidRig,
 ) void {
     const m = sess.song.module orelse {
         st.setStatus("BOUNCE: no IT clock here - an SWM-only session exports the whole tune with ^E");
@@ -2986,7 +2909,7 @@ fn bounceOpen(
     bounceSyncSlotName(sess, st);
     st.bounce_popup = true;
     // the popup is a listening room: the band stops at the door
-    transportStop(rig, sess.eng.player, sess.eng.sw_player, sess.eng.dust, sess.eng.dusk);
+    sess.eng.stop();
     startBounceJob(allocator, sess, st);
 }
 
@@ -3249,7 +3172,6 @@ fn bounceWriteSlot(
     allocator: std.mem.Allocator,
     sess: *Session,
     st: *hud.State,
-    rig: *swrig.SidRig,
     audio_ok: *bool,
 ) void {
     const bs = &st.bnc;
@@ -3277,7 +3199,7 @@ fn bounceWriteSlot(
     var fnbuf: [32]u8 = undefined;
     const fname = std.fmt.bufPrint(&fnbuf, "{s}.wav", .{nm[0..@min(nm.len, 27)]}) catch "bounce.wav";
 
-    transportStop(rig, sess.eng.player, sess.eng.sw_player, sess.eng.dust, sess.eng.dusk);
+    sess.eng.stop();
     if (audio_ok.*) audio.stop();
     sess.eng.teardown();
     const n = m.appendSampleAt(bs.slot - 1, nm, fname, SAMPLE_RATE, channels, frames) catch 0;
@@ -3636,7 +3558,6 @@ fn pcmAudition(
 fn pcmSave(
     sess: *Session,
     st: *hud.State,
-    rig: *swrig.SidRig,
     audio_ok: *bool,
 ) void {
     const pb = sess.pcm_bufs orelse return;
@@ -3658,7 +3579,7 @@ fn pcmSave(
         return;
     };
 
-    transportStop(rig, sess.eng.player, sess.eng.sw_player, sess.eng.dust, sess.eng.dusk);
+    sess.eng.stop();
     if (audio_ok.*) audio.stop();
     sess.eng.teardown();
     smp.data = data;
@@ -4509,7 +4430,6 @@ fn synthVizDemo(vs: *vizview.VizState, frame_i: u32) void {
     }
 }
 
-
 fn runDumpScreen(
     allocator: std.mem.Allocator,
     /// THE SONG (XXI.b) — the boot road's document, template applied:
@@ -4877,8 +4797,8 @@ fn dumpSwm(sm: *const swmod.SwModule) !void {
     // the address space (127 phrases, always) is a fact about the
     // editor, not about the module on disk.
     try w.print("subtunes {d}  patterns {d}  instruments {d}  chords {d}B  tempoprogs {d}B\n", .{
-        sm.subtuneCount(),    sm.patternCount(),  sm.instrumentCount(),
-        sm.chordsSavedLen(),  sm.tempo_table.len,
+        sm.subtuneCount(),   sm.patternCount(),  sm.instrumentCount(),
+        sm.chordsSavedLen(), sm.tempo_table.len,
     });
     for (sm.subtune_tempos, 0..) |pair, st| {
         try w.print("subtune {d} tempo pair {X:0>2} {X:0>2}\n", .{ st, pair[0], pair[1] });
@@ -5135,10 +5055,9 @@ fn runDustTest(
             "dust-test: DUST1 = D01 \"{s}\" (MOS {s}, {d} voices, detune {d}/{d}/{d} c)\n" ++
                 "dust-test: rendered {d:.1}s  peak {d:.3}  -> {s}\n",
             .{
-                p.nameTrim(),         DUST_TEST_MODEL.name(), @as(usize, 3),
-                p.detune_cents[0],    p.detune_cents[1],     p.detune_cents[2],
-                @as(f32, @floatFromInt(total)) / @as(f32, @floatFromInt(SAMPLE_RATE)),
-                peak,                 path,
+                p.nameTrim(),                                                          DUST_TEST_MODEL.name(), @as(usize, 3),
+                p.detune_cents[0],                                                     p.detune_cents[1],      p.detune_cents[2],
+                @as(f32, @floatFromInt(total)) / @as(f32, @floatFromInt(SAMPLE_RATE)), peak,                   path,
             },
         );
         if (peak < 0.01) return error.DustSilent;
@@ -5609,8 +5528,8 @@ fn runBench(allocator: std.mem.Allocator) !void {
                 .rate = 3.0 + @as(f32, @floatFromInt(i)),
             };
             const dsts = [_]dustm.ModDest{
-                .pw_all,   .cutoff,        .detune_all,    .resonance,
-                .adsr_r,   .master_vol,    .scan_rate_wave, .freq_1,
+                .pw_all, .cutoff,     .detune_all,     .resonance,
+                .adsr_r, .master_vol, .scan_rate_wave, .freq_1,
             };
             for (&bank[0].routes, 0..) |*rt, i| rt.* = .{
                 .src = @enumFromInt(@as(u5, @intCast(i % 6))),
@@ -5628,10 +5547,10 @@ fn runBench(allocator: std.mem.Allocator) !void {
         // difference, and it is a handful of multiply-adds per tick.
         {
             const dsts = [_]dustm.ModDest{
-                .pw_all,      .cutoff,     .detune_all,     .resonance,
-                .adsr_r,      .master_vol, .scan_rate_wave, .freq_1,
-                .freq_2,      .freq_3,     .pw_1,           .pw_2,
-                .adsr_a,      .adsr_d,     .adsr_s,         .grain_rate,
+                .pw_all, .cutoff,     .detune_all,     .resonance,
+                .adsr_r, .master_vol, .scan_rate_wave, .freq_1,
+                .freq_2, .freq_3,     .pw_1,           .pw_2,
+                .adsr_a, .adsr_d,     .adsr_s,         .grain_rate,
             };
             for (&bank[0].macros, 0..) |*b, i| b.* = .{
                 .dest = dsts[i],
@@ -6966,7 +6885,6 @@ fn opsRun(
     allocator: std.mem.Allocator,
     sess: *Session,
     st: *hud.State,
-    rig: *swrig.SidRig,
     op: opspick.Op,
 ) void {
     switch (op) {
@@ -6994,7 +6912,7 @@ fn opsRun(
         .reverse => _ = blockShapeOp(sess, st, .reverse),
         .roll_up => _ = blockShapeOp(sess, st, .roll_up),
         .roll_down => _ = blockShapeOp(sess, st, .roll_down),
-        .bounce => bounceOpen(allocator, sess, st, rig),
+        .bounce => bounceOpen(allocator, sess, st),
     }
 }
 
@@ -7005,7 +6923,6 @@ fn opsKey(
     allocator: std.mem.Allocator,
     sess: *Session,
     st: *hud.State,
-    rig: *swrig.SidRig,
     k: anytype,
 ) bool {
     if (!st.ops_popup) return false;
@@ -7022,7 +6939,7 @@ fn opsKey(
         .Enter => {
             const sel = st.ops.selected() orelse return true;
             opsClose(st, false);
-            opsRun(allocator, sess, st, rig, sel.op);
+            opsRun(allocator, sess, st, sel.op);
         },
         .Char => if (k.sequence.len == 1) st.ops.type_(k.sequence[0]),
         else => {},
@@ -7293,23 +7210,26 @@ fn swComboText(st: *const hud.State, prefix: []const u8, buf: []u8) []const u8 {
 
 /// F6 with a .swm in the session: loop THE COMBINATION ON SCREEN — each
 /// SW column plays its viewed phrase, wrapping at its own length
-/// (polymetric, like the tracks themselves). The request is the
-/// one-flag-plus-payload shape: write the patterns, then release-store;
-/// the player's drain acquire-swaps before it reads.
-fn swPatternLoopRequest(st: *const hud.State, sp: *swplayer.SwPlayer) void {
+/// (polymetric, like the tracks themselves). The VIEW's phrase per
+/// track becomes the Engine's `playSwPatterns` list (XXI.d) — the
+/// one-flag-plus-payload shape is the verb's.
+fn swPatternLoopRequest(sess: *Session, st: *const hud.State) void {
     const sm = st.swm orelse {
-        sp.reset_request.store(true, .release); // no view to loop: the song
-        sp.playing.store(true, .release);
+        // no view to loop: the song (the SW half alone — a co-play's
+        // IT clock is the caller's business)
+        if (sess.eng.sw_player) |sp| {
+            sp.reset_request.store(true, .release);
+            sp.playing.store(true, .release);
+        }
         return;
     };
-    for (0..sp.n_tracks) |t| {
-        const pidx = @min(st.swm_ptns[@min(t, swmod.MAX_TRACKS - 1)], sm.patterns.len -| 1);
-        sp.pattern_req[t] = @intCast(@min(pidx + 1, 0x7F));
+    var ptns: [swmod.MAX_TRACKS]u8 = @splat(1);
+    for (0..swmod.MAX_TRACKS) |t| {
+        const pidx = @min(st.swm_ptns[t], sm.patterns.len -| 1);
+        ptns[t] = @intCast(@min(pidx + 1, 0x7F));
     }
-    sp.pattern_request.store(true, .release);
-    sp.playing.store(true, .release);
+    sess.eng.playSwPatterns(&ptns);
 }
-
 
 /// SONG SCREEN keys. The reducer (ordedit.zig) owns the walk and hands
 /// back effects as values; this applies them, records them, and tells
@@ -7322,8 +7242,6 @@ fn songNav(
     st: *hud.State,
     player_inst: ?*pl.Player,
     sw_player: ?*swplayer.SwPlayer,
-    engine: *sid_eng.SidEngine,
-    sid_ok: bool,
     k: anytype,
     cols: usize,
 ) bool {
@@ -7408,8 +7326,8 @@ fn songNav(
         // cockpit's own functions, which is what keeps one meaning for
         // "a stop" and one place that rebuilds the graph.
         .set_chip_pan => |w| if (liveChipIndex(sess, w.chip)) |ci| switch (w.how) {
-            .step => |sp| stepChipPan(sess, st, engine, sid_ok, ci, sp.dir, sp.coarse),
-            .set => |v| applyChipPan(sess, st, engine, sid_ok, ci, v),
+            .step => |sp| stepChipPan(sess, st, ci, sp.dir, sp.coarse),
+            .set => |v| applyChipPan(sess, st, ci, v),
         },
         .show_pattern => |idx| {
             const o = m.orders[@min(idx, m.orders.len - 1)];
@@ -7511,7 +7429,6 @@ fn applyOrderStructural(
         st.song.order = m.orders.len - 1;
     _ = player_inst;
 }
-
 
 /// Channel volume / pan / mute. These are read out of the module ONCE
 /// by the player, so the write is only half the job: bumping
@@ -9372,8 +9289,6 @@ fn insNav(
     allocator: std.mem.Allocator,
     sess: *Session,
     st: *hud.State,
-    rig: *swrig.SidRig,
-    sid_ok: bool,
     audio_ok: *bool,
     k: anytype,
     dlg: *filedialog.FileDialog,
@@ -9417,15 +9332,15 @@ fn insNav(
     // keys the rack's piano does not want
     if (k.type == .CtrlChar and k.sequence.len == 1 and k.sequence[0] == 'd') {
         if (st.itiSelIdx() != null)
-            itiDuplicate( sess, st, rig, audio_ok)
+            itiDuplicate(sess, st, audio_ok)
         else if (st.smpSelIdx() != null)
-            smpDuplicate( sess, st, rig, audio_ok)
+            smpDuplicate(sess, st, audio_ok)
         else if (st.dustSelIdx()) |i|
-            patchDuplicate(allocator, sess, st, rig, audio_ok, .dust, i)
+            patchDuplicate(allocator, sess, st, audio_ok, .dust, i)
         else if (st.duskSelIdx()) |i|
-            patchDuplicate(allocator, sess, st, rig, audio_ok, .dusk, i)
+            patchDuplicate(allocator, sess, st, audio_ok, .dusk, i)
         else
-            swiAddInstrument(allocator, sess, st, rig, sid_ok, audio_ok, .{ .clone = st.ins_sel });
+            swiAddInstrument(allocator, sess, st, audio_ok, .{ .clone = st.ins_sel });
         return true;
     }
     if (k.type == .Backspace or k.type == .Delete) {
@@ -9439,7 +9354,7 @@ fn insNav(
         // reading of one gesture; the buttons in the detail pane are
         // VIII.3b's half. Both carry the same undo record, so the II.3
         // press-twice gate stays gone.
-        rackClearVerb(allocator, sess, st, rig, sid_ok, audio_ok, k.type == .Delete);
+        rackClearVerb(allocator, sess, st, audio_ok, k.type == .Delete);
         return true;
     }
     // ... and every editable entry opens ITS editor to the right
@@ -9558,7 +9473,6 @@ fn rackExtentReceipt(st: *hud.State, sec: hud.RackSec, verb: []const u8, on_butt
         verb, hud.secTag(sec), st.secShown(sec), st.secSlots(sec), st.secUsed(sec),
     }) catch "");
 }
-
 
 /// WHICH PAGE THE RACK JUST TURNED TO, and how full it is. Every arrival
 /// says it — the cycle's steps and the way back IN from the pattern grid
@@ -9742,22 +9656,14 @@ fn swiAct(sess: *Session, st: *hud.State, act: swiedit.Action) bool {
 fn insKillNotes(
     sess: *Session,
     st: *hud.State,
-    rig: *swrig.SidRig,
     player_inst: ?*pl.Player,
     jam_hold: *[96]u64,
 ) void {
-    rig.jam.pushAllOff();
-    if (player_inst) |p| p.jamPush(false, pl.JAM_OFF_ALL, 0);
-    // ... and every DUST slot (XIII.b): SH+SPACE is this page's "all
-    // notes off", and once the rack can JAM a D## the synth is one of
-    // the things holding a note
-    if (sess.eng.dust) |d| {
-        for (&d.slots) |*sl| sl.pushAllOff();
-    }
-    // ... and every DUSK slot (XIV), the same list
-    if (sess.eng.dusk) |d| {
-        for (&d.slots) |*sl| sl.pushAllOff();
-    }
+    // every family's jam voices, released (XXI.d `allNotesOff`: the SW
+    // lane, the PCM ring, every DUST and DUSK slot — SH+SPACE is this
+    // page's "all notes off")
+    _ = player_inst;
+    sess.eng.allNotesOff();
     @memset(jam_hold, 0);
     st.setStatus("notes off");
 }
@@ -9812,11 +9718,12 @@ fn swiAddInstrument(
     allocator: std.mem.Allocator,
     sess: *Session,
     st: *hud.State,
-    rig: *swrig.SidRig,
-    sid_ok: bool,
     audio_ok: *bool,
     src: AddSrc,
 ) void {
+    const rig: *swrig.SidRig = &sess.eng.sw_rig;
+    const sid_ok = sess.eng.sid_ok;
+    // (XXI.d: the Engine's, reached through the session — the parameter is gone)
     var buf: [96]u8 = undefined;
     var inst = swiedit.blank();
     switch (src) {
@@ -9869,7 +9776,7 @@ fn swiAddInstrument(
         }) catch return;
     }
 
-    transportStop(rig, sess.eng.player, sess.eng.sw_player, sess.eng.dust, sess.eng.dusk);
+    sess.eng.stop();
     if (audio_ok.*) audio.stop();
     sess.eng.teardown();
     // WHERE IT LANDED — the FIRST BLANK slot in either home (VIII.3b),
@@ -9987,7 +9894,6 @@ fn pushPoolSet(
 /// lines whose only job was to close and re-open a hole in the array.
 /// Under THE SLOT LAW a hole is a legal state of the pool, so the boot
 /// auto-import clears in place and the undo road sets in place.)
-
 /// ^S with the editor focused: write THIS instrument out as a `.swi`.
 ///
 /// XVII — A SNAPSHOT, ALWAYS, so the dialog always opens (m64: *"it is
@@ -10174,8 +10080,6 @@ fn swiEditNav(
     allocator: std.mem.Allocator,
     sess: *Session,
     st: *hud.State,
-    rig: *swrig.SidRig,
-    sid_ok: bool,
     audio_ok: *bool,
     dlg: *filedialog.FileDialog,
     cfg: *configm.Config,
@@ -10215,7 +10119,7 @@ fn swiEditNav(
             if (act == .slot) {
                 // the pane's own verbs (m64, s37 + VIII.3b): THIS
                 // instrument, no ambiguity about which
-                slotVerb(allocator, sess, st, rig, sid_ok, audio_ok, dlg, cfg, act.slot);
+                slotVerb(allocator, sess, st, audio_ok, dlg, cfg, act.slot);
                 return true;
             }
             if (act == .open_chords) {
@@ -10549,8 +10453,6 @@ fn smpEditNav(
     allocator: std.mem.Allocator,
     sess: *Session,
     st: *hud.State,
-    rig: *swrig.SidRig,
-    sid_ok: bool,
     audio_ok: *bool,
     dlg: *filedialog.FileDialog,
     cfg: *configm.Config,
@@ -10575,7 +10477,7 @@ fn smpEditNav(
         .Enter => {
             const act = smpedit.command(&st.smp_ed, smp, .activate);
             if (act == .slot) {
-                slotVerb(allocator, sess, st, rig, sid_ok, audio_ok, dlg, cfg, act.slot);
+                slotVerb(allocator, sess, st, audio_ok, dlg, cfg, act.slot);
                 return true;
             }
             return smpAct(sess, st, act);
@@ -10740,8 +10642,6 @@ fn itiEditNav(
     allocator: std.mem.Allocator,
     sess: *Session,
     st: *hud.State,
-    rig: *swrig.SidRig,
-    sid_ok: bool,
     audio_ok: *bool,
     dlg: *filedialog.FileDialog,
     cfg: *configm.Config,
@@ -10774,7 +10674,7 @@ fn itiEditNav(
             }
             const act = insedit.command(&st.iti_ed, ins, .activate);
             if (act == .slot) {
-                slotVerb(allocator, sess, st, rig, sid_ok, audio_ok, dlg, cfg, act.slot);
+                slotVerb(allocator, sess, st, audio_ok, dlg, cfg, act.slot);
                 return true;
             }
             return itiAct(sess, st, act);
@@ -11496,7 +11396,7 @@ fn duskEditChar(
     // XIV.c's FILTER column is the face's first HEX alphabet, and a
     // follow toggle that eats 'f' would make $7FF untypeable (s96;
     // the same reorder landed on DUST's twin).
-    if (duskAct( sess, st, audio_ok, &dusk_scratch, duskedit.key(&st.dusk_ed, patch, &dusk_scratch, ch)))
+    if (duskAct(sess, st, audio_ok, &dusk_scratch, duskedit.key(&st.dusk_ed, patch, &dusk_scratch, ch)))
         return true;
     // 'f' follows the playhead on the cursor's column (the XIII.b
     // glance, one bank over) — nothing saves it, nothing records it
@@ -11536,15 +11436,15 @@ fn duskEditNav(
         .ShiftLeft => {
             if (duskedit.onStrip(st.dusk_ed.zone))
                 return duskSlotStep(sess, st, -1);
-            return duskAct( sess, st, audio_ok, &dusk_scratch, duskedit.nudge(&st.dusk_ed, patch, &dusk_scratch, -1, false));
+            return duskAct(sess, st, audio_ok, &dusk_scratch, duskedit.nudge(&st.dusk_ed, patch, &dusk_scratch, -1, false));
         },
         .ShiftRight => {
             if (duskedit.onStrip(st.dusk_ed.zone))
                 return duskSlotStep(sess, st, 1);
-            return duskAct( sess, st, audio_ok, &dusk_scratch, duskedit.nudge(&st.dusk_ed, patch, &dusk_scratch, 1, false));
+            return duskAct(sess, st, audio_ok, &dusk_scratch, duskedit.nudge(&st.dusk_ed, patch, &dusk_scratch, 1, false));
         },
-        .ShiftUp => return duskAct( sess, st, audio_ok, &dusk_scratch, duskedit.nudge(&st.dusk_ed, patch, &dusk_scratch, 1, true)),
-        .ShiftDown => return duskAct( sess, st, audio_ok, &dusk_scratch, duskedit.nudge(&st.dusk_ed, patch, &dusk_scratch, -1, true)),
+        .ShiftUp => return duskAct(sess, st, audio_ok, &dusk_scratch, duskedit.nudge(&st.dusk_ed, patch, &dusk_scratch, 1, true)),
+        .ShiftDown => return duskAct(sess, st, audio_ok, &dusk_scratch, duskedit.nudge(&st.dusk_ed, patch, &dusk_scratch, -1, true)),
         .Enter => {
             if (duskedit.onStrip(st.dusk_ed.zone)) {
                 // XVIII.h: the row's third stop is a BUTTON, not a way
@@ -11561,11 +11461,11 @@ fn duskEditNav(
                 return true;
             }
             // s80's sentence, one editor over: ENTER inserts BELOW
-            return duskAct( sess, st, audio_ok, &dusk_scratch, duskedit.command(&st.dusk_ed, patch, &dusk_scratch, .insert_below));
+            return duskAct(sess, st, audio_ok, &dusk_scratch, duskedit.command(&st.dusk_ed, patch, &dusk_scratch, .insert_below));
         },
         // ... SHIFT+BACKSPACE inserts ABOVE, BACKSPACE deletes. (There
         // is no ShiftBackspace KeyType — the flag rides the plain one.)
-        .Backspace, .Delete => return duskAct( sess, st, audio_ok, &dusk_scratch, duskedit.command(
+        .Backspace, .Delete => return duskAct(sess, st, audio_ok, &dusk_scratch, duskedit.command(
             &st.dusk_ed,
             patch,
             &dusk_scratch,
@@ -11669,9 +11569,9 @@ fn itiSeedOpen(st: *hud.State) void {
 fn itiSeedCommit(
     sess: *Session,
     st: *hud.State,
-    rig: *swrig.SidRig,
     audio_ok: *bool,
-    smp: u8, // 1-based P##, already known to hold PCM
+    smp: u8,
+    // 1-based P##, already known to hold PCM,
 ) void {
     var buf: [96]u8 = undefined;
     const m = sess.song.module orelse {
@@ -11686,7 +11586,7 @@ fn itiSeedCommit(
         const cut = raw[0..@min(raw.len, 25)];
         break :blk if (itf.nameIsBlank(cut)) "" else cut;
     };
-    transportStop(rig, sess.eng.player, sess.eng.sw_player, sess.eng.dust, sess.eng.dusk);
+    sess.eng.stop();
     if (audio_ok.*) audio.stop();
     sess.eng.teardown();
     const n = m.appendInstrument(sname, smp) catch |err| blk: {
@@ -11712,7 +11612,7 @@ fn itiSeedCommit(
     // the cursor lands on the NAME field, and the receipt asks for the
     // one thing the pick could not supply
     st.setStatus(std.fmt.bufPrint(&buf, "I{X:0>2} created - every key plays P{X:0>2}{s}", .{
-        n, smp,
+        n,                                                         smp,
         @as([]const u8, if (sname.len == 0) " - name it" else ""),
     }) catch "instrument created");
 }
@@ -11726,13 +11626,12 @@ fn itiSeedCommit(
 fn seedInstruments(
     sess: *Session,
     st: *hud.State,
-    rig: *swrig.SidRig,
     audio_ok: *bool,
 ) void {
     var buf: [96]u8 = undefined;
     const m = sess.song.module orelse return;
     if (m.sampleCount() == 0 or m.instrumentCount() != 0) return;
-    transportStop(rig, sess.eng.player, sess.eng.sw_player, sess.eng.dust, sess.eng.dusk);
+    sess.eng.stop();
     if (audio_ok.*) audio.stop();
     sess.eng.teardown();
     var made: usize = 0;
@@ -11761,13 +11660,12 @@ fn seedInstruments(
 fn itiDuplicate(
     sess: *Session,
     st: *hud.State,
-    rig: *swrig.SidRig,
     audio_ok: *bool,
 ) void {
     var buf: [96]u8 = undefined;
     const idx = st.itiSelIdx() orelse return;
     const m = sess.song.module orelse return;
-    transportStop(rig, sess.eng.player, sess.eng.sw_player, sess.eng.dust, sess.eng.dusk);
+    sess.eng.stop();
     if (audio_ok.*) audio.stop();
     sess.eng.teardown();
     const n = m.duplicateInstrument(idx) catch |err| blk: {
@@ -11821,7 +11719,6 @@ fn patchDuplicate(
     allocator: std.mem.Allocator,
     sess: *Session,
     st: *hud.State,
-    rig: *swrig.SidRig,
     audio_ok: *bool,
     kind: undo.RackKind,
     idx: usize,
@@ -11859,7 +11756,7 @@ fn patchDuplicate(
     const before = collectRackDel(allocator, sess, kind, to, false);
     defer if (before) |b| allocator.free(b);
 
-    transportStop(rig, sess.eng.player, sess.eng.sw_player, sess.eng.dust, sess.eng.dusk);
+    sess.eng.stop();
     if (audio_ok.*) audio.stop();
     sess.eng.teardown();
     switch (kind) {
@@ -11918,7 +11815,6 @@ fn patchDuplicate(
 fn smpDuplicate(
     sess: *Session,
     st: *hud.State,
-    rig: *swrig.SidRig,
     audio_ok: *bool,
 ) void {
     var buf: [96]u8 = undefined;
@@ -11932,7 +11828,7 @@ fn smpDuplicate(
         return;
     }
 
-    transportStop(rig, sess.eng.player, sess.eng.sw_player, sess.eng.dust, sess.eng.dusk);
+    sess.eng.stop();
     if (audio_ok.*) audio.stop();
     sess.eng.teardown();
     const n = m.duplicateSample(idx) catch |err| blk: {
@@ -12382,8 +12278,6 @@ fn restoreSwmCoordRows(sm: *swmod.SwModule, d: *const undo.RackDel) void {
     }
 }
 
-
-
 /// CLEAR (and m64's CLEAR+NOTES) on whatever slot the rack cursor
 /// names — the one road BKSP/DEL and the detail pane's own buttons
 /// both take (VIII.3b). What it resolves is exactly the rack's four
@@ -12392,8 +12286,6 @@ fn rackClearVerb(
     allocator: std.mem.Allocator,
     sess: *Session,
     st: *hud.State,
-    rig: *swrig.SidRig,
-    sid_ok: bool,
     audio_ok: *bool,
     with_notes: bool,
 ) void {
@@ -12407,7 +12299,7 @@ fn rackClearVerb(
             st.setStatus("CLEAR: this D## already holds the default patch - nothing to clear");
             return;
         }
-        rackDeleteVerb(allocator, sess, st, rig, sid_ok, audio_ok, .dust, i, with_notes);
+        rackDeleteVerb(allocator, sess, st, audio_ok, .dust, i, with_notes);
         return;
     }
     if (st.duskSelIdx()) |i| {
@@ -12415,16 +12307,16 @@ fn rackClearVerb(
             st.setStatus("CLEAR: this K## already holds the default patch - nothing to clear");
             return;
         }
-        rackDeleteVerb(allocator, sess, st, rig, sid_ok, audio_ok, .dusk, i, with_notes);
+        rackDeleteVerb(allocator, sess, st, audio_ok, .dusk, i, with_notes);
         return;
     }
     if (st.ins_sel >= st.insCount()) return; // the button row owns no slot
     if (st.itiSelIdx()) |i| {
-        rackDeleteVerb(allocator, sess, st, rig, sid_ok, audio_ok, .instrument, i, with_notes);
+        rackDeleteVerb(allocator, sess, st, audio_ok, .instrument, i, with_notes);
         return;
     }
     if (st.smpSelIdx()) |i| {
-        rackDeleteVerb(allocator, sess, st, rig, sid_ok, audio_ok, .sample, i, with_notes);
+        rackDeleteVerb(allocator, sess, st, audio_ok, .sample, i, with_notes);
         return;
     }
     const base = st.sidBase();
@@ -12442,10 +12334,10 @@ fn rackClearVerb(
             st.setStatusImportant("CLEAR: the bank keeps W01 - a .swm wants at least one instrument");
             return;
         }
-        rackDeleteVerb(allocator, sess, st, rig, sid_ok, audio_ok, .swm_inst, wi, with_notes);
+        rackDeleteVerb(allocator, sess, st, audio_ok, .swm_inst, wi, with_notes);
         return;
     }
-    rackDeleteVerb(allocator, sess, st, rig, sid_ok, audio_ok, .swi, i, with_notes);
+    rackDeleteVerb(allocator, sess, st, audio_ok, .swi, i, with_notes);
 }
 
 /// Where a per-slot [LOAD] must land, IF the open it is answering came
@@ -12478,16 +12370,14 @@ fn slotVerb(
     allocator: std.mem.Allocator,
     sess: *Session,
     st: *hud.State,
-    rig: *swrig.SidRig,
-    sid_ok: bool,
     audio_ok: *bool,
     dlg: *filedialog.FileDialog,
     cfg: *configm.Config,
     verb: screens.SlotBtn,
 ) void {
     switch (verb) {
-        .clear => rackClearVerb(allocator, sess, st, rig, sid_ok, audio_ok, false),
-        .clear_notes => rackClearVerb(allocator, sess, st, rig, sid_ok, audio_ok, true),
+        .clear => rackClearVerb(allocator, sess, st, audio_ok, false),
+        .clear_notes => rackClearVerb(allocator, sess, st, audio_ok, true),
         .load => {
             // the INSTRUMENT dialog, narrowed by the file mode exactly
             // as the rack's own LOAD button narrows it (s46) — only the
@@ -12520,8 +12410,6 @@ fn rackDeleteVerb(
     allocator: std.mem.Allocator,
     sess: *Session,
     st: *hud.State,
-    rig: *swrig.SidRig,
-    sid_ok: bool,
     audio_ok: *bool,
     kind: undo.RackKind,
     idx: usize,
@@ -12535,7 +12423,7 @@ fn rackDeleteVerb(
     defer allocator.free(pkg);
     const d = undo.RackDel.unpack(pkg) orelse return;
 
-    transportStop(rig, sess.eng.player, sess.eng.sw_player, sess.eng.dust, sess.eng.dusk);
+    sess.eng.stop();
     if (audio_ok.*) audio.stop();
     sess.eng.teardown();
     const shifted = rackDelApply(allocator, sess, st, &d);
@@ -12544,7 +12432,7 @@ fn rackDeleteVerb(
         audio_ok.* = false;
     };
     st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
-    syncRackMirrors(sess, st, rig, sid_ok);
+    syncRackMirrors(sess, st);
 
     sess.undo.closeRun();
     sess.undo.push(.rack, .rack_del, .{ .blob = pkg }, .none, undoRun(st));
@@ -12586,7 +12474,10 @@ fn rackDeleteVerb(
 
 /// The rack's live-view mirrors, shared by the delete verb and the
 /// undo road (the pool slices move; the meters and jam must follow).
-fn syncRackMirrors(sess: *Session, st: *hud.State, rig: *swrig.SidRig, sid_ok: bool) void {
+fn syncRackMirrors(sess: *Session, st: *hud.State) void {
+    const rig: *swrig.SidRig = &sess.eng.sw_rig;
+    const sid_ok = sess.eng.sid_ok;
+    // (XXI.d: the Engine's, reached through the session — the parameter is gone)
     st.sid_pool = sess.song.swi_pool.insts;
     st.sid_files = sess.song.swi_pool.names;
     mixMirror(st, sess);
@@ -12646,31 +12537,16 @@ fn vizNav(st: *hud.State, k: anytype) bool {
 
 /// Screen-transition side effects (jam mode enters/leaves with the
 /// instruments screen); call AFTER the map cursor / page moved.
-fn pageTransitions(
-    st: *hud.State,
-    rig: *swrig.SidRig,
-    engine: *sid_eng.SidEngine,
-    sid_ok: bool,
-    old: hud.Page,
-) void {
+fn pageTransitions(sess: *Session, st: *hud.State, old: hud.Page) void {
     const new = st.page();
-    if (old == new or !sid_ok) return;
+    if (old == new) return;
     // the jam lane lives on BOTH the instruments page and the pattern
-    // page (JAM mode + the editor's note previews)
+    // page (JAM mode + the editor's note previews); the Engine's
+    // `setJamArmed` is the lane's arming (XXI.d)
     const was_jam = old == .instruments or old == .pattern;
     const is_jam = new == .instruments or new == .pattern;
-    if (was_jam and !is_jam) {
-        rig.jam.pushAllOff();
-        if (rig.song == null and rig.getMode() != .hybrid) {
-            rig.setMode(.off);
-            engine.enabled.store(false, .release);
-        }
-    }
-    if (is_jam and !was_jam) {
-        rig.jam.reset_request.store(true, .release);
-        if (rig.song == null and rig.getMode() != .hybrid) rig.setMode(.jam);
-        engine.enabled.store(true, .release);
-    }
+    if (was_jam and !is_jam) sess.eng.setJamArmed(false);
+    if (is_jam and !was_jam) sess.eng.setJamArmed(true);
 }
 
 /// Tracker-piano mapping — patedit owns the one table (the editor's
@@ -12906,12 +12782,12 @@ fn oscToggle(st: *hud.State) void {
 fn jamPianoOn(
     sess: *Session,
     st: *hud.State,
-    rig: *swrig.SidRig,
     player_inst: ?*pl.Player,
     jam_hold: *[96]u64,
     kitty: bool,
     semi: u8,
 ) void {
+    _ = player_inst;
     const swn = jamNoteVal(st.jam_octave, semi);
     const it_note = itJamNote(swn);
     // XVIII THE SCOPE: the note the timebase locks to is the note the
@@ -12919,35 +12795,40 @@ fn jamPianoOn(
     // arming mid-hold does not draw a free-running trace of a note we
     // could have named.
     st.osc_note = it_note;
-    switch (resolveJamTarget(sess, st)) {
-        .dust => |d| {
-            if (sess.eng.dust) |rack| {
-                rack.slots[d.slot].pushNoteOn(it_note, d.patch);
-                if (!kitty) jam_hold[swn] = st.frame_no + 20;
-            }
-        },
-        .dusk => |d| {
-            if (sess.eng.dusk) |rack| {
-                rack.slots[d.slot].pushNoteOn(it_note, d.patch);
-                if (!kitty) jam_hold[swn] = st.frame_no + 20;
-            }
-        },
-        .pcm => |ins_code| {
-            if (player_inst) |p| {
-                p.jamPush(true, it_note, ins_code);
-                if (!kitty) jam_hold[swn] = st.frame_no + 20;
-            }
-        },
-        .sw => |idx| {
-            rig.jam.pushNoteOn(swn, idx);
-            if (!kitty) jam_hold[swn] = st.frame_no + 20;
-        },
+    // the note through the Engine's keyboard road of its family (XXI.d
+    // `noteOn`); the hold deadline is the terminal's business
+    const held: ?graph.Jam = switch (resolveJamTarget(sess, st)) {
+        .dust => |d| .{ .dust = .{ .slot = @intCast(d.slot), .note = it_note, .patch = d.patch } },
+        .dusk => |d| .{ .dusk = .{ .slot = @intCast(d.slot), .note = it_note, .patch = d.patch } },
+        .pcm => |ins_code| .{ .pcm = .{ .note = it_note, .ins = ins_code } },
+        .sw => |idx| .{ .sw = .{ .note = swn, .ins = idx } },
         // a D##/K## with no armed slot behind it: say so rather than
         // swallowing the key (the receipt names the road that works)
-        .dust_unarmed => st.setStatus("no DUST slot armed - the PROJECT page's SETUP table arms one"),
-        .dusk_unarmed => st.setStatus("no DUSK slot armed - the PROJECT page's SETUP table arms one"),
-        .none => {},
+        .dust_unarmed => blk: {
+            st.setStatus("no DUST slot armed - the PROJECT page's SETUP table arms one");
+            break :blk null;
+        },
+        .dusk_unarmed => blk: {
+            st.setStatus("no DUSK slot armed - the PROJECT page's SETUP table arms one");
+            break :blk null;
+        },
+        .none => null,
+    };
+    if (held) |j| {
+        if (sess.eng.noteOn(j) and !kitty) jam_hold[swn] = st.frame_no + 20;
     }
+}
+
+/// XXI.d — a keyboard note-off fanned out to EVERY family (the kitty
+/// release, the hold expiry): the SW lane by its SW note, the PCM ring
+/// and both synth racks by the IT note — a no-op on every family not
+/// holding it (each ring compares the note against the one it holds).
+fn jamNoteOffAll(sess: *Session, swn: u8) void {
+    const it_note = itJamNote(swn);
+    sess.eng.noteOff(.{ .sw = .{ .note = swn, .ins = 0 } });
+    sess.eng.noteOff(.{ .pcm = .{ .note = it_note, .ins = 0 } });
+    sess.eng.noteOff(.{ .dust = .{ .slot = 0, .note = it_note } });
+    sess.eng.noteOff(.{ .dusk = .{ .slot = 0, .note = it_note } });
 }
 
 /// The editor's audible preview: a written note through the jam path
@@ -12957,7 +12838,6 @@ fn jamPianoOn(
 fn previewEntry(
     sess: *Session,
     st: *hud.State,
-    rig: *swrig.SidRig,
     player_inst: ?*pl.Player,
     jam_hold: *[96]u64,
     chan: usize,
@@ -12965,30 +12845,21 @@ fn previewEntry(
     it_note: u8,
     hold: ?u64,
 ) void {
+    _ = player_inst;
     const swn = swhy.mapNote(it_note); // jam_hold speaks SW note numbers
-    switch (kind) {
+    const j: graph.Jam = switch (kind) {
         // XIII — THE SLOT SELECTOR IS THE JAM (DESIGN-DUST §6.1): on
         // the grid the CURSOR'S COLUMN names the instance, so a typed
         // note is heard on the very slot that will play it, through its
         // own strip, in its own place in the room. There is no jam
         // instance anywhere in DUST, and this is why there needs to be
-        // none.
-        .syn => {
-            const rack = sess.eng.dust orelse return;
-            const slot = st.dustSlotOf(chan) orelse return;
-            rack.slots[slot].pushNoteOn(it_note, 0); // 0 = the slot's own patch
-            if (hold) |hf| jam_hold[swn] = st.frame_no + hf;
-        },
+        // none. (patch 0 = the slot's own patch)
+        .syn => .{ .dust = .{ .slot = @intCast(st.dustSlotOf(chan) orelse return), .note = it_note } },
         // XIV — the same law, one bank over: the cursor's DUSK column
         // names the slot, and the jam sounds it (release tails ring
         // through their own amp ADSR, so a held key is real).
-        .dusk => {
-            const rack = sess.eng.dusk orelse return;
-            const slot = st.duskSlotOf(chan) orelse return;
-            rack.slots[slot].pushNoteOn(it_note, 0); // 0 = the slot's own patch
-            if (hold) |hf| jam_hold[swn] = st.frame_no + hf;
-        },
-        .sd => {
+        .dusk => .{ .dusk = .{ .slot = @intCast(st.duskSlotOf(chan) orelse return), .note = it_note } },
+        .sd => blk: {
             const stamp = st.stampFor(.sd);
             if (stamp == 0) {
                 // A SID column with no instrument SELECTED can only be
@@ -13000,17 +12871,19 @@ fn previewEntry(
                 return;
             }
             if (!st.jam_ready) return;
-            rig.jam.pushNoteOn(swn, @as(usize, stamp) - 1);
-            if (hold) |hf| jam_hold[swn] = st.frame_no + hf;
+            break :blk .{ .sw = .{ .note = swn, .ins = @as(usize, stamp) - 1 } };
         },
-        .it => {
+        .it => blk: {
             const idx = st.last_pcm_sel orelse return;
             const code = itJamInsAt(st, idx) orelse return;
-            const p = player_inst orelse return;
-            p.jamPush(true, it_note, code);
-            if (hold) |hf| jam_hold[swn] = st.frame_no + hf;
+            break :blk .{ .pcm = .{ .note = it_note, .ins = code } };
         },
-    }
+    };
+    // the Engine's keyboard road of the family (XXI.d `noteOn`) — a
+    // family with no rack behind it plays nothing, and holds nothing
+    if (sess.eng.noteOn(j)) if (hold) |hf| {
+        jam_hold[swn] = st.frame_no + hf;
+    };
 }
 
 /// Where does the edit cursor point, grid-aware? The unity/poly IT
@@ -13310,7 +13183,6 @@ fn undoRun(st: *const hud.State) u64 {
 fn applyCellWrite(
     sess: *Session,
     st: *hud.State,
-    rig: *swrig.SidRig,
     player_inst: ?*pl.Player,
     jam_hold: *[96]u64,
     row: usize,
@@ -13365,7 +13237,7 @@ fn applyCellWrite(
     }
     armSendUnit(sess, st, kind, w.cell);
     if (w.preview) |n|
-        previewEntry(sess, st, rig, player_inst, jam_hold, st.cursor_chan, kind, n, hold);
+        previewEntry(sess, st, player_inst, jam_hold, st.cursor_chan, kind, n, hold);
 }
 
 /// M33 — WRITING A SEND ARMS ITS UNIT. The console's own rule (dialing
@@ -13403,7 +13275,6 @@ fn armSendUnit(sess: *Session, st: *hud.State, kind: patedit.ColKind, cell: itf.
 fn applySwCellWrite(
     sess: *Session,
     st: *hud.State,
-    rig: *swrig.SidRig,
     jam_hold: *[96]u64,
     track: usize,
     row: usize,
@@ -13438,7 +13309,7 @@ fn applySwCellWrite(
         const last: usize = if (st.polyOn()) st.n_rows -| 1 else pat.len() - 1;
         st.cursor_row = @min(st.cursor_row + w.advance, last);
     }
-    if (w.preview) |swn| previewSwEntry(st, rig, jam_hold, swn, hold);
+    if (w.preview) |swn| previewSwEntry(sess, st, jam_hold, swn, hold);
 }
 
 /// Put one record back — `before` going backwards, `after` going
@@ -14334,8 +14205,6 @@ fn undoStep(
     allocator: std.mem.Allocator,
     sess: *Session,
     st: *hud.State,
-    rig: *swrig.SidRig,
-    sid_ok: bool,
     audio_ok: *bool,
     dir: undo.Dir,
 ) void {
@@ -14361,7 +14230,7 @@ fn undoStep(
     // no dirty flags here (II.4): the step itself moved the save-point
     // counter, and setting the sticky would keep the `*` lit on the
     // very undo that walks back to the save
-    applyUndoGroupCycled(allocator, sess, st, rig, sid_ok, audio_ok, scope, recs, dir);
+    applyUndoGroupCycled(allocator, sess, st, audio_ok, scope, recs, dir);
     var abuf: [24]u8 = undefined;
     const left = sess.undo.steps(scope, dir); // PRESSES left, not records
     st.setStatus(std.fmt.bufPrint(&buf, "{s} {s} {s}  ({d} more)", .{
@@ -14437,8 +14306,6 @@ fn applyUndoGroupCycled(
     allocator: std.mem.Allocator,
     sess: *Session,
     st: *hud.State,
-    rig: *swrig.SidRig,
-    sid_ok: bool,
     audio_ok: *bool,
     scope: undo.Scope,
     recs: []const undo.Record,
@@ -14449,7 +14316,7 @@ fn applyUndoGroupCycled(
         applyUndoGroup(allocator, sess, st, scope, recs, dir);
         return;
     }
-    transportStop(rig, sess.eng.player, sess.eng.sw_player, sess.eng.dust, sess.eng.dusk);
+    sess.eng.stop();
     if (audio_ok.*) audio.stop();
     sess.eng.teardown();
     applyUndoGroup(allocator, sess, st, scope, recs, dir);
@@ -14459,7 +14326,7 @@ fn applyUndoGroupCycled(
     };
     st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
     // a rack delete moved the pool slices — the live view follows
-    syncRackMirrors(sess, st, rig, sid_ok);
+    syncRackMirrors(sess, st);
 }
 
 /// ENTER in the ^U popup (II.1): travel the HEAD to the selected entry.
@@ -14472,8 +14339,6 @@ fn undoTravel(
     allocator: std.mem.Allocator,
     sess: *Session,
     st: *hud.State,
-    rig: *swrig.SidRig,
-    sid_ok: bool,
     audio_ok: *bool,
     rec_idx: usize,
 ) void {
@@ -14494,7 +14359,7 @@ fn undoTravel(
         };
         if (done) break;
         const recs = sess.undo.step(scope, dir) orelse break;
-        applyUndoGroupCycled(allocator, sess, st, rig, sid_ok, audio_ok, scope, recs, dir);
+        applyUndoGroupCycled(allocator, sess, st, audio_ok, scope, recs, dir);
         moved += recs.len;
         steps += 1;
     }
@@ -14612,11 +14477,13 @@ fn syncUndoView(sess: *Session, st: *hud.State) void {
 
 /// Audition an SWM-cell entry through the SID jam lane with the W##
 /// stamp instrument (the concatenated jam pool: S## first, then W##).
-fn previewSwEntry(st: *hud.State, rig: *swrig.SidRig, jam_hold: *[96]u64, swn: u8, hold: ?u64) void {
+fn previewSwEntry(sess: *Session, st: *hud.State, jam_hold: *[96]u64, swn: u8, hold: ?u64) void {
     const stamp = st.stampForSw();
     if (stamp == 0 or !st.jam_ready) return;
-    rig.jam.pushNoteOn(swn, st.sid_pool.len + @as(usize, stamp) - 1);
-    if (hold) |hf| jam_hold[swn] = st.frame_no + hf;
+    if (sess.eng.noteOn(.{ .sw = .{ .note = swn, .ins = st.sid_pool.len + @as(usize, stamp) - 1 } }))
+        if (hold) |hf| {
+            jam_hold[swn] = st.frame_no + hf;
+        };
 }
 
 /// ENTER ON AN INS NUMBER JUMPS TO THAT INSTRUMENT (VII.3, m64's own
@@ -14851,7 +14718,7 @@ fn openFxPicker(sess: *Session, st: *hud.State) bool {
                 "a DUST cell's volume IS velocity, 0-64 - it has no commands, only the number"
             else if (field == .ins)
                 "a DUST ins is a PATCH ADDRESS (D01-D20) - the patch is where its knobs live"
-                            else
+            else
                 "the DUST note column plays notes - the FX column carries DUST's own vocabulary");
             return true;
         };
@@ -15014,7 +14881,6 @@ const FX_VIS: usize = 16;
 fn fxPickCommit(
     sess: *Session,
     st: *hud.State,
-    rig: *swrig.SidRig,
     player_inst: ?*pl.Player,
     jam_hold: *[96]u64,
     e: fxpick.Entry,
@@ -15033,10 +14899,12 @@ fn fxPickCommit(
         const tail: []const u8 = if (st.fxpick.kind != .dusk_dst)
             ""
         else blk: {
-            const rt = &patch.routes[@min(
-                duskedit.modAt(st.dusk_ed.mod_row, 0).idx,
-                duskm.MOD_ROUTES - 1,
-            )];
+            const rt = &patch.routes[
+                @min(
+                    duskedit.modAt(st.dusk_ed.mod_row, 0).idx,
+                    duskm.MOD_ROUTES - 1,
+                )
+            ];
             break :blk if (rt.dst == .none) "" else std.fmt.bufPrint(
                 buf[64..],
                 " ({d} {s})",
@@ -15066,10 +14934,12 @@ fn fxPickCommit(
                 .{ b.min, b.max, b.dest.unit() },
             ) catch "";
         } else blk: {
-            const rt = &patch.routes[@min(
-                dustedit.modAt(st.dust_ed.mod_row, 0).idx,
-                dustm.MOD_ROUTES - 1,
-            )];
+            const rt = &patch.routes[
+                @min(
+                    dustedit.modAt(st.dust_ed.mod_row, 0).idx,
+                    dustm.MOD_ROUTES - 1,
+                )
+            ];
             break :blk if (rt.dst == .none) "" else std.fmt.bufPrint(
                 buf[64..],
                 " ({d} {s})",
@@ -15108,7 +14978,7 @@ fn fxPickCommit(
             if (std.meta.eql(row, before))
                 kept = if (byte != e.code) byte else null
             else
-                applySwCellWrite(sess, st, rig, jam_hold, t.track, t.row, .{ .row = row }, null);
+                applySwCellWrite(sess, st, jam_hold, t.track, t.row, .{ .row = row }, null);
         },
         .cell => |t| {
             const before = itCellAt(sess, st, t.row);
@@ -15165,7 +15035,7 @@ fn fxPickCommit(
             if (std.meta.eql(cell, before))
                 kept = if (byte != e.code) byte else null
             else
-                applyCellWrite(sess, st, rig, player_inst, jam_hold, t.row, t.kind, .{ .cell = cell }, null);
+                applyCellWrite(sess, st, player_inst, jam_hold, t.row, t.kind, .{ .cell = cell }, null);
         },
     }
     // the receipt teaches: the effect's own spelling, name and parameter
@@ -15197,7 +15067,6 @@ fn fxPickCommit(
 fn patternEditChar(
     st: *hud.State,
     sess: *Session,
-    rig: *swrig.SidRig,
     player_inst: ?*pl.Player,
     jam_hold: *[96]u64,
     kitty: bool,
@@ -15218,7 +15087,7 @@ fn patternEditChar(
             switch (patedit.swmKey(&st.ed, field, row, ch, st.jam_octave, st.stampForSw())) {
                 .pass => return false,
                 .write => |w| {
-                    applySwCellWrite(sess, st, rig, jam_hold, t.track, t.row, w, if (kitty) null else 20);
+                    applySwCellWrite(sess, st, jam_hold, t.track, t.row, w, if (kitty) null else 20);
                     return true;
                 },
             }
@@ -15236,7 +15105,7 @@ fn patternEditChar(
             switch (patedit.key(&st.ed, t.kind, field, cell, ch, st.jam_octave, stamp)) {
                 .pass => return false,
                 .write => |w| {
-                    applyCellWrite(sess, st, rig, player_inst, jam_hold, t.row, t.kind, w, if (kitty) null else 20);
+                    applyCellWrite(sess, st, player_inst, jam_hold, t.row, t.kind, w, if (kitty) null else 20);
                     return true;
                 },
             }
@@ -15301,7 +15170,6 @@ fn patternCharCaptured(st: *const hud.State, sess: *const Session, ch: u8) bool 
 fn patternShiftEdit(
     st: *hud.State,
     sess: *Session,
-    rig: *swrig.SidRig,
     player_inst: ?*pl.Player,
     jam_hold: *[96]u64,
     k: anytype,
@@ -15330,7 +15198,7 @@ fn patternShiftEdit(
             const sm = sess.song.sw_module.?;
             const row = sm.patterns[st.swm_ptns[@min(t.track, swmod.MAX_TRACKS - 1)]].rowAt(t.row);
             if (patedit.swmTranspose(&st.ed, row, delta, st.stampForSw())) |w|
-                applySwCellWrite(sess, st, rig, jam_hold, t.track, t.row, w, 15);
+                applySwCellWrite(sess, st, jam_hold, t.track, t.row, w, 15);
             return true;
         },
         .cell => |t| {
@@ -15338,7 +15206,7 @@ fn patternShiftEdit(
             const pat = &m.patterns[st.pattern_idx];
             const cell = pat.at(t.row, st.cursor_chan);
             if (patedit.transpose(&st.ed, cell, delta, st.stampForChan(st.cursor_chan))) |w|
-                applyCellWrite(sess, st, rig, player_inst, jam_hold, t.row, t.kind, w, 15);
+                applyCellWrite(sess, st, player_inst, jam_hold, t.row, t.kind, w, 15);
             return true;
         },
     }
@@ -15718,12 +15586,11 @@ fn modelName(m: sid_eng.Model) []const u8 {
     return if (m == .mos6581) "6581" else "8580";
 }
 
-fn syncStateContent(
-    st: *hud.State,
-    sess: *Session,
-    rig: *const swrig.SidRig,
-    sid_ok: bool,
-) void {
+fn syncStateContent(st: *hud.State, sess: *Session) void {
+    const rig: *const swrig.SidRig = &sess.eng.sw_rig;
+    const sid_ok = sess.eng.sid_ok;
+    // (XXI.d: the Engine's, reached through the session — the parameters are gone)
+
     st.module = sess.song.module;
     st.swm = sess.song.sw_module;
     st.module_path = sess.module_path;
@@ -15858,9 +15725,6 @@ fn auditionRequest(
     allocator: std.mem.Allocator,
     sess: *Session,
     st: *hud.State,
-    engine: *sid_eng.SidEngine,
-    rig: *swrig.SidRig,
-    sid_ok: bool,
     aud: *Audition,
     jam_hold: *[96]u64,
     path: []const u8,
@@ -15869,7 +15733,7 @@ fn auditionRequest(
     @memcpy(aud.path_buf[0..aud.path_len], path[0..aud.path_len]);
     aud.pending = false;
     aud.waited = 0;
-    auditionTry(allocator, sess, st, engine, rig, sid_ok, aud, jam_hold);
+    auditionTry(allocator, sess, st, aud, jam_hold);
 }
 
 /// Play a SID instrument through the JAM lane's preview slot. The file
@@ -15915,12 +15779,13 @@ fn auditionTry(
     allocator: std.mem.Allocator,
     sess: *Session,
     st: *hud.State,
-    engine: *sid_eng.SidEngine,
-    rig: *swrig.SidRig,
-    sid_ok: bool,
     aud: *Audition,
     jam_hold: *[96]u64,
 ) void {
+    const engine: *sid_eng.SidEngine = &sess.eng.sid;
+    const rig: *swrig.SidRig = &sess.eng.sw_rig;
+    const sid_ok = sess.eng.sid_ok;
+    // (XXI.d: the Engine's, reached through the session — the parameter is gone)
     var buf: [128]u8 = undefined;
     const path = aud.path();
     const base = std.fs.path.basename(path);
@@ -16114,28 +15979,28 @@ fn auditionPcmPreview(
 
 /// Leaving the dialog releases the audition's gate — a SID pad would
 /// otherwise sustain forever; PCM one-shots ring out as they are.
-fn auditionRelease(sess: *Session, st: *const hud.State, rig: *swrig.SidRig, aud: *Audition, jam_hold: *[96]u64) void {
+fn auditionRelease(sess: *Session, st: *const hud.State, aud: *Audition, jam_hold: *[96]u64) void {
     aud.pending = false;
     if (aud.sw_note == 0) return;
-    rig.jam.pushNoteOff(aud.sw_note);
-    if (sess.eng.player) |p| p.jamPush(false, itJamNote(aud.sw_note), 0);
+    // the audition's two roads (an .swi through the SW lane, a .wav
+    // through the PCM ring) — released through the Engine's (XXI.d)
+    sess.eng.noteOff(.{ .sw = .{ .note = aud.sw_note, .ins = 0 } });
+    sess.eng.noteOff(.{ .pcm = .{ .note = itJamNote(aud.sw_note), .ins = 0 } });
     jam_hold[aud.sw_note] = 0;
     aud.sw_note = 0;
     // hand the jam lane back after the release tail (see lane_off_at);
     // pages that own a lane keep theirs
-    if (rig.getMode() == .jam) aud.lane_off_at = st.frame_no + 120;
+    if (sess.eng.sw_rig.getMode() == .jam) aud.lane_off_at = st.frame_no + 120;
 }
 
 /// The deferred half of the above: the lane goes quiet once the tail is
 /// gone — unless a jam page has since claimed it, or a song owns it.
-fn auditionLanePump(st: *const hud.State, engine: *sid_eng.SidEngine, rig: *swrig.SidRig, aud: *Audition) void {
+fn auditionLanePump(sess: *Session, st: *const hud.State, aud: *Audition) void {
     if (aud.lane_off_at == 0 or st.frame_no < aud.lane_off_at) return;
     aud.lane_off_at = 0;
     if (st.page() == .pattern or st.page() == .instruments) return; // the page owns it
-    if (rig.getMode() != .jam) return; // a song took over
-    rig.jam.pushAllOff();
-    rig.setMode(.off);
-    engine.enabled.store(false, .release);
+    if (sess.eng.sw_rig.getMode() != .jam) return; // a song took over
+    sess.eng.setJamArmed(false); // the jam's all-off, the lane asleep
 }
 
 // ------------------------------------------------------------ THE IMPORT
@@ -16159,10 +16024,11 @@ fn openImportPicker(
     allocator: std.mem.Allocator,
     sess: *Session,
     st: *hud.State,
-    rig: *swrig.SidRig,
-    sid_ok: bool,
     path: []const u8,
 ) void {
+    const rig: *swrig.SidRig = &sess.eng.sw_rig;
+    const sid_ok = sess.eng.sid_ok;
+    // (XXI.d: the Engine's, reached through the session — the parameter is gone)
     var buf: [128]u8 = undefined;
     const base = std.fs.path.basename(path);
     // THE GATE FIRST, off the extension alone: this session may have no
@@ -16238,11 +16104,12 @@ fn openImportPicker(
 fn closeImportPicker(
     sess: *Session,
     st: *hud.State,
-    rig: *swrig.SidRig,
     aud: *Audition,
     jam_hold: *[96]u64,
 ) void {
-    auditionRelease(sess, st, rig, aud, jam_hold);
+    const rig: *swrig.SidRig = &sess.eng.sw_rig;
+    // (XXI.d: the Engine's, reached through the session — the parameter is gone)
+    auditionRelease(sess, st, aud, jam_hold);
     rig.jam.clearPreviewChords();
     st.import_popup = false;
     st.import_src = null;
@@ -16279,12 +16146,13 @@ fn importAudition(
     allocator: std.mem.Allocator,
     sess: *Session,
     st: *hud.State,
-    engine: *sid_eng.SidEngine,
-    rig: *swrig.SidRig,
-    sid_ok: bool,
     aud: *Audition,
     jam_hold: *[96]u64,
 ) void {
+    const engine: *sid_eng.SidEngine = &sess.eng.sid;
+    const rig: *swrig.SidRig = &sess.eng.sw_rig;
+    const sid_ok = sess.eng.sid_ok;
+    // (XXI.d: the Engine's, reached through the session — the parameter is gone)
     const owned = sess.import_src orelse return;
     if (st.import.sel >= owned.view().count()) return;
     switch (owned) {
@@ -16341,8 +16209,6 @@ fn applyImport(
     allocator: std.mem.Allocator,
     sess: *Session,
     st: *hud.State,
-    rig: *swrig.SidRig,
-    sid_ok: bool,
     audio_ok: *bool,
 ) void {
     var buf: [160]u8 = undefined;
@@ -16357,11 +16223,11 @@ fn applyImport(
     }
     const src = switch (owned) {
         .it => |m| {
-            applyImportSample( sess, st, rig, audio_ok, m);
+            applyImportSample(sess, st, audio_ok, m);
             return;
         },
         .zon => |z| {
-            applyImportPatch( sess, st, rig, audio_ok, z);
+            applyImportPatch(sess, st, audio_ok, z);
             return;
         },
         .swm => |m| m,
@@ -16438,7 +16304,7 @@ fn applyImport(
     // exactly what `addInstrument`/`poolAdd` pick.
     const bank_dest = if (sess.song.sw_module) |sm| sm.firstBlankInstrument() else null;
     const pool_dest = sess.song.swi_pool.firstBlank();
-    swiAddInstrument(allocator, sess, st, rig, sid_ok, audio_ok, .{
+    swiAddInstrument(allocator, sess, st, audio_ok, .{
         .import = .{ .inst = plan.inst, .from = sess.importName() },
     });
     if (note.len == 0) return; // swiAddInstrument's own receipt stands
@@ -16481,7 +16347,6 @@ fn applyImport(
 fn applyImportSample(
     sess: *Session,
     st: *hud.State,
-    rig: *swrig.SidRig,
     audio_ok: *bool,
     src: *const itf.Module,
 ) void {
@@ -16509,7 +16374,7 @@ fn applyImportSample(
         return;
     }
 
-    transportStop(rig, sess.eng.player, sess.eng.sw_player, sess.eng.dust, sess.eng.dusk);
+    sess.eng.stop();
     if (audio_ok.*) audio.stop();
     sess.eng.teardown();
     const n = m.importSample(from) catch |err| blk: {
@@ -16582,7 +16447,6 @@ fn firstBlankDuskPatch(sess: *const Session) ?usize {
 fn applyImportPatch(
     sess: *Session,
     st: *hud.State,
-    rig: *swrig.SidRig,
     audio_ok: *bool,
     zs: *const insimport.ZonSrc,
 ) void {
@@ -16643,7 +16507,7 @@ fn applyImportPatch(
         .none, .reuse => {},
     }
 
-    transportStop(rig, sess.eng.player, sess.eng.sw_player, sess.eng.dust, sess.eng.dusk);
+    sess.eng.stop();
     if (audio_ok.*) audio.stop();
     sess.eng.teardown();
     var landed_smp: u8 = 0;
@@ -16759,13 +16623,11 @@ fn dropCoplayGuest(
     allocator: std.mem.Allocator,
     sess: *Session,
     st: *hud.State,
-    rig: *swrig.SidRig,
-    sid_ok: bool,
     audio_ok: *bool,
 ) void {
     if (sess.song.module == null or sess.song.sw_module == null) return;
     const drop_it = sess.coplay_guest == .it;
-    transportStop(rig, sess.eng.player, sess.eng.sw_player, sess.eng.dust, sess.eng.dusk);
+    sess.eng.stop();
     if (audio_ok.*) audio.stop();
     sess.eng.teardown();
     clearGlances(sess); // half the channel map changes meaning
@@ -16775,7 +16637,7 @@ fn dropCoplayGuest(
         audio_ok.* = false;
     };
     st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
-    syncStateContent(st, sess, rig, sid_ok);
+    syncStateContent(st, sess);
     sess.dirty = true;
     st.dirty = true;
     st.setStatus(if (drop_it)
@@ -16788,12 +16650,11 @@ fn applyOpen(
     allocator: std.mem.Allocator,
     sess: *Session,
     st: *hud.State,
-    engine: *sid_eng.SidEngine,
-    rig: *swrig.SidRig,
-    sid_ok: bool,
     audio_ok: *bool,
     path: []const u8,
 ) void {
+    const engine: *sid_eng.SidEngine = &sess.eng.sid;
+    // (XXI.d: the Engine's, reached through the session — the parameter is gone)
     var buf: [96]u8 = undefined;
     // THE PER-SLOT LOAD's destination is spent by THIS open, whatever
     // it turns out to be (VIII.3b) — a rider that outlived its dialog
@@ -16958,7 +16819,7 @@ fn applyOpen(
     var released: ?[]const u8 = null; // X.4: the half this open let go
     var imp_rate: u32 = 0;
     var imp_stereo = false;
-    transportStop(rig, sess.eng.player, sess.eng.sw_player, sess.eng.dust, sess.eng.dusk);
+    sess.eng.stop();
     if (audio_ok.*) audio.stop();
     sess.eng.teardown();
     clearGlances(sess); // a new song's channels, a clean slate
@@ -17086,7 +16947,7 @@ fn applyOpen(
         audio_ok.* = false;
     };
     st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
-    syncStateContent(st, sess, rig, sid_ok);
+    syncStateContent(st, sess);
     if (kind == .wav) {
         st.setStatus(if (imported > 0)
             std.fmt.bufPrint(&buf, "IMPORTED {s} -> P{X:0>2} ({d} Hz {s})", .{
@@ -17895,8 +17756,6 @@ fn migrateChipHome(m: *itf.Module, r: *sidrig.Rig, chip: usize) ?usize {
 fn setItCols(
     sess: *Session,
     st: *hud.State,
-    engine: *sid_eng.SidEngine,
-    sid_ok: bool,
     audio_ok: *bool,
     want: u8,
 ) void {
@@ -17945,7 +17804,7 @@ fn setItCols(
         else => return,
     }
     if (new.it_channels == before and homed == 0) return;
-    applyRig( sess, st, engine, sid_ok, audio_ok, new);
+    applyRig(sess, st, audio_ok, new);
     if (homed > 0) {
         st.setStatus(std.fmt.bufPrint(&buf, "IT CHANNELS {d} - {d} SID chip{s} moved to " ++
             "CH53+ ({d} cells), same place on screen", .{
@@ -18025,8 +17884,6 @@ fn oneHalfWhy(sess: *const Session, comptime lead: []const u8) []const u8 {
 fn altArrow(
     sess: *Session,
     st: *hud.State,
-    engine: *sid_eng.SidEngine,
-    sid_ok: bool,
     audio_ok: *bool,
     act: keymap.Action,
     km: *const keymap.Keymap,
@@ -18047,7 +17904,7 @@ fn altArrow(
                 return true;
             }
             const d: i32 = if (act == .it_chans_more) 1 else -1;
-            setItCols( sess, st, engine, sid_ok, audio_ok, @intCast(
+            setItCols(sess, st, audio_ok, @intCast(
                 std.math.clamp(@as(i32, sess.song.rig.it_channels) + d, 1, 64),
             ));
             return true;
@@ -18223,8 +18080,6 @@ fn zoneJumpFx(st: *hud.State, dir: i2) bool {
 fn moveRigHome(
     sess: *Session,
     st: *hud.State,
-    engine: *sid_eng.SidEngine,
-    sid_ok: bool,
     audio_ok: *bool,
 ) void {
     var buf: [128]u8 = undefined;
@@ -18252,33 +18107,13 @@ fn moveRigHome(
             return;
         }
     }
-    applyRig( sess, st, engine, sid_ok, audio_ok, new);
+    applyRig(sess, st, audio_ok, new);
     sess.dirty = true;
     st.dirty = true;
     st.setStatus(std.fmt.bufPrint(&buf, "MOVE SIDS HOME: {d} chip{s} now on CH53+ " ++
         "({d} cells travelled), same place on screen", .{
         homed, @as([]const u8, if (homed == 1) "" else "s"), moved,
     }) catch "moved home");
-}
-
-/// XV — PUBLISH EVERY CHIP MODEL, both racks, from a rig. The UI thread
-/// only ever stores a byte here; the swap itself happens at the next
-/// render span head, where every register write already lands. Free and
-/// allocation-free (reSID's `set_chip_model` rebinds table pointers and
-/// nothing else), so it needs no device stop and no handshake.
-fn publishRigModels(
-    sess: *Session,
-    engine: *sid_eng.SidEngine,
-    sid_ok: bool,
-    r: sidrig.Rig,
-) void {
-    if (sid_ok) for (r.chips, 0..) |c, i| {
-        if (c.model) |m| engine.setModelAt(i, @enumFromInt(@intFromEnum(m)));
-    };
-    // ... and DUST's four, whose model is the SLOT's (m64's s109 ruling)
-    if (sess.eng.dust) |d| for (r.dust, 0..) |ds, i| {
-        d.setModelAt(i, ds.model);
-    };
 }
 
 /// XV THE LIVE KNOBS — apply a rig change that moves NO POINTERS: a chip
@@ -18291,18 +18126,11 @@ fn publishRigModels(
 ///
 /// STRICTLY FOR NON-STRUCTURAL CHANGES. If which chips or slots are LIVE
 /// differs, the graph must be rebuilt and `applyRig` is the road.
-fn publishRigLive(
-    sess: *Session,
-    st: *hud.State,
-    engine: *sid_eng.SidEngine,
-    sid_ok: bool,
-    new: sidrig.Rig,
-) void {
+fn publishRigLive(sess: *Session, st: *hud.State, new: sidrig.Rig) void {
     sess.song.setRig(new);
-    publishRigModels(sess, engine, sid_ok, new);
-    if (sid_ok) for (new.chips, 0..) |c, i| {
-        engine.pan[i].store(c.pan, .monotonic);
-    };
+    // the models on BOTH racks and every chip's pan: atomic bytes,
+    // applied at the next render span head (XXI.d `publishRig`)
+    sess.eng.publishRig(&new);
     sess.dirty = true;
     st.dirty = true;
     syncRigToState(st, sess);
@@ -18318,8 +18146,6 @@ fn publishRigLive(
 fn applyRig(
     sess: *Session,
     st: *hud.State,
-    engine: *sid_eng.SidEngine,
-    sid_ok: bool,
     audio_ok: *bool,
     new: sidrig.Rig,
 ) void {
@@ -18371,14 +18197,12 @@ fn applyRig(
         sess.eng.teardown();
         graphBuild(sess);
     }
-    // ... and the models, on BOTH racks: published, applied at the next
-    // render span head. A structural pass just built its chips from
-    // these same bytes, so publishing again is a no-op — and publishing
-    // unconditionally means no road through here can forget.
-    publishRigModels(sess, engine, sid_ok, new);
-    if (sid_ok) for (new.chips, 0..) |c, i| {
-        engine.pan[i].store(c.pan, .monotonic);
-    };
+    // ... and the models, on BOTH racks, and the pans: published,
+    // applied at the next render span head. A structural pass just
+    // built its chips from these same bytes, so publishing again is a
+    // no-op — and publishing unconditionally means no road through
+    // here can forget.
+    sess.eng.publishRig(&new);
     if (audio_ok.*) audio.start(SAMPLE_RATE) catch {
         audio_ok.* = false;
     };
@@ -18397,7 +18221,6 @@ fn applyRig(
 fn applyPatternLength(
     sess: *Session,
     st: *hud.State,
-    rig: *swrig.SidRig,
     audio_ok: *bool,
     rows: u16,
 ) void {
@@ -18411,7 +18234,7 @@ fn applyPatternLength(
         return;
     }
     const before = m.patterns[st.pattern_idx]; // {rows, cells} by value
-    transportStop(rig, sess.eng.player, sess.eng.sw_player, sess.eng.dust, sess.eng.dusk);
+    sess.eng.stop();
     if (audio_ok.*) audio.stop();
     sess.eng.teardown();
     m.resizePattern(st.pattern_idx, rows) catch {};
@@ -18811,12 +18634,11 @@ fn newProject(
     allocator: std.mem.Allocator,
     sess: *Session,
     st: *hud.State,
-    engine: *sid_eng.SidEngine,
-    rig: *swrig.SidRig,
-    sid_ok: bool,
     audio_ok: *bool,
     model: sid_eng.Model,
 ) void {
+    const engine: *sid_eng.SidEngine = &sess.eng.sid;
+    // (XXI.d: the Engine's, reached through the session — the parameter is gone)
     // a fresh DOCUMENT (XXI.b): the full S## address space (the slots
     // are a SESSION fact), a virgin room, the default banks, the
     // template rig at the boot-resolved chip (CLI override respected,
@@ -18828,7 +18650,7 @@ fn newProject(
     ns.module = itf.Module.createEmpty(allocator, "untitled") catch null;
     ns.setRig(templateRig(model));
     ns.sid_model = model;
-    transportStop(rig, sess.eng.player, sess.eng.sw_player, sess.eng.dust, sess.eng.dusk);
+    sess.eng.stop();
     if (audio_ok.*) audio.stop();
     sess.eng.teardown();
     clearGlances(sess); // a new song's channels, a clean slate
@@ -18843,7 +18665,7 @@ fn newProject(
         audio_ok.* = false;
     };
     st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
-    syncStateContent(st, sess, rig, sid_ok);
+    syncStateContent(st, sess);
     st.setStatus("NEW SONG: untitled duet, CH01-04 + SID CH05-07 - ORDERLIST EMPTY");
 }
 
@@ -18875,12 +18697,11 @@ fn newItSession(
     allocator: std.mem.Allocator,
     sess: *Session,
     st: *hud.State,
-    engine: *sid_eng.SidEngine,
-    rig: *swrig.SidRig,
-    sid_ok: bool,
     audio_ok: *bool,
     model: sid_eng.Model,
 ) void {
+    const engine: *sid_eng.SidEngine = &sess.eng.sid;
+    // (XXI.d: the Engine's, reached through the session — the parameter is gone)
     // a fresh DOCUMENT with no chip armed — and the full S## address
     // space anyway: the rack HIDES the section while no chip is armed,
     // and arming one on the cockpit turns this into a duet, which must
@@ -18892,7 +18713,7 @@ fn newItSession(
     ns.module = itf.Module.createEmpty(allocator, "untitled") catch null;
     ns.clearRig();
     ns.sid_model = model;
-    transportStop(rig, sess.eng.player, sess.eng.sw_player, sess.eng.dust, sess.eng.dusk);
+    sess.eng.stop();
     if (audio_ok.*) audio.stop();
     sess.eng.teardown();
     clearGlances(sess); // a new song's channels, a clean slate
@@ -18906,7 +18727,7 @@ fn newItSession(
         audio_ok.* = false;
     };
     st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
-    syncStateContent(st, sess, rig, sid_ok);
+    syncStateContent(st, sess);
     st.setStatus("NEW IT SONG: untitled, pure PCM - ORDERLIST EMPTY (N on SONG)");
 }
 
@@ -18928,13 +18749,12 @@ fn newSwmSession(
     allocator: std.mem.Allocator,
     sess: *Session,
     st: *hud.State,
-    engine: *sid_eng.SidEngine,
-    rig: *swrig.SidRig,
-    sid_ok: bool,
     audio_ok: *bool,
     model: sid_eng.Model,
     chips: usize,
 ) void {
+    const engine: *sid_eng.SidEngine = &sess.eng.sid;
+    // (XXI.d: the Engine's, reached through the session — the parameter is gone)
     const sm = swmod.createTemplate(allocator, chips) catch {
         st.setStatus("NEW SWM: out of memory");
         return;
@@ -18951,7 +18771,7 @@ fn newSwmSession(
     ns.clearRig();
     ns.sid_model = model;
     ns.adoptSwmChips();
-    transportStop(rig, sess.eng.player, sess.eng.sw_player, sess.eng.dust, sess.eng.dusk);
+    sess.eng.stop();
     if (audio_ok.*) audio.stop();
     sess.eng.teardown();
     clearGlances(sess); // a new song's channels, a clean slate
@@ -18965,7 +18785,7 @@ fn newSwmSession(
         audio_ok.* = false;
     };
     st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
-    syncStateContent(st, sess, rig, sid_ok);
+    syncStateContent(st, sess);
     // the receipt names the three numbers this choice just fixed: what
     // it will save as, how many voices came with it, and the cap that
     // shrinks under a bigger rig (36 > 29 > 26 > 22)
@@ -19050,8 +18870,6 @@ fn clearAllUnplaced(
     allocator: std.mem.Allocator,
     sess: *Session,
     st: *hud.State,
-    rig: *swrig.SidRig,
-    sid_ok: bool,
     audio_ok: *bool,
 ) void {
     const r = st.save_report;
@@ -19059,7 +18877,7 @@ fn clearAllUnplaced(
     const bytes = r.bytes;
     var cleared: usize = 0;
 
-    transportStop(rig, sess.eng.player, sess.eng.sw_player, sess.eng.dust, sess.eng.dusk);
+    sess.eng.stop();
     if (audio_ok.*) audio.stop();
     sess.eng.teardown();
 
@@ -19109,7 +18927,7 @@ fn clearAllUnplaced(
         audio_ok.* = false;
     };
     st.audio_rate = if (audio_ok.*) audio.actualRate() else 0;
-    syncStateContent(st, sess, rig, sid_ok);
+    syncStateContent(st, sess);
 
     st.dirty = true;
     // the popup keeps standing, wearing its receipt: the report it was
@@ -19190,8 +19008,6 @@ fn newGateOk(
 fn cycleChipModel(
     sess: *Session,
     st: *hud.State,
-    engine: *sid_eng.SidEngine,
-    sid_ok: bool,
     audio_ok: *bool,
     ci: usize,
     dir: i8,
@@ -19215,7 +19031,7 @@ fn cycleChipModel(
         new.chips[ci].model = flip;
         // XV — the chip stays ON, so nothing structural moves: published
         // here, swapped at the next span head, heard mid-note.
-        publishRigLive(sess, st, engine, sid_ok, new);
+        publishRigLive(sess, st, new);
         st.setStatus(std.fmt.bufPrint(&sbuf, "SID {d}: MOS {s} - " ++
             "DUET's choice, the .swm carries no chip type", .{
             ci + 1, flip.name(),
@@ -19239,9 +19055,9 @@ fn cycleChipModel(
     // the song never stops. Any stop that crosses `off` builds or tears
     // a graph, which is the device-stopped cycle's own business.
     if (was != null and next != null) {
-        publishRigLive(sess, st, engine, sid_ok, new);
+        publishRigLive(sess, st, new);
     } else {
-        applyRig( sess, st, engine, sid_ok, audio_ok, new);
+        applyRig(sess, st, audio_ok, new);
     }
     const mm = next orelse {
         st.setStatus(std.fmt.bufPrint(&sbuf, "SID {d} OFF - its columns " ++
@@ -19294,8 +19110,6 @@ fn cycleChipModel(
 fn cycleDustSlot(
     sess: *Session,
     st: *hud.State,
-    engine: *sid_eng.SidEngine,
-    sid_ok: bool,
     audio_ok: *bool,
     slot: usize,
     dir: i8,
@@ -19314,7 +19128,7 @@ fn cycleDustSlot(
     if (was != null and next != null) {
         var flip = sess.song.rig;
         flip.dust[slot].model = next.?;
-        publishRigLive(sess, st, engine, sid_ok, flip);
+        publishRigLive(sess, st, flip);
         st.setStatus(std.fmt.bufPrint(&sbuf, "DUST{d}: MOS {s} - the SLOT's chip, " ++
             "live (its patch carries no model)", .{
             slot + 1, next.?.name(),
@@ -19352,7 +19166,7 @@ fn cycleDustSlot(
         });
         return;
     };
-    applyRig( sess, st, engine, sid_ok, audio_ok, new);
+    applyRig(sess, st, audio_ok, new);
     if (!on) {
         // THE RECEIPT SAYS WHAT HAPPENED, NOT WHAT WAS ASKED. A slot is
         // armed by the RIG and made audible by the RACK, and s82's first
@@ -19388,8 +19202,6 @@ fn cycleDustSlot(
 fn cycleDuskSlot(
     sess: *Session,
     st: *hud.State,
-    engine: *sid_eng.SidEngine,
-    sid_ok: bool,
     audio_ok: *bool,
     slot: usize,
 ) void {
@@ -19424,7 +19236,7 @@ fn cycleDuskSlot(
         });
         return;
     };
-    applyRig( sess, st, engine, sid_ok, audio_ok, new);
+    applyRig(sess, st, audio_ok, new);
     if (!on) {
         const wired = if (sess.eng.dusk) |d| d.on[slot] else false;
         if (!wired) {
@@ -19466,33 +19278,15 @@ fn cycleDuskSlot(
 ///
 /// Returns false if any chip refused (reSID validates the clock/rate
 /// ratio), having already put every chip back the way it sounded.
-fn hushedResample(
-    sess: *Session,
-    engine: *sid_eng.SidEngine,
-    sid_ok: bool,
-    want: sidrig.Quality,
-) bool {
-    if (sid_ok) engine.hush.store(true, .release);
-    if (sess.eng.dust) |d| d.hush.store(true, .release);
-    defer {
-        if (sid_ok) engine.hush.store(false, .release);
-        if (sess.eng.dust) |d| d.hush.store(false, .release);
-    }
+fn hushedResample(sess: *Session, want: sidrig.Quality) bool {
+    // the Engine's two halves of the handshake (XXI.d `hush` /
+    // `resample` — XV.1: BOTH racks, and a refusal puts both back);
+    // the wait between them is the DEVICE's proof, so it stays here
+    sess.eng.hush(true);
+    defer sess.eng.hush(false);
     // ... and the audio thread's own word that it is out of both racks
     _ = audio.awaitCallbacks(2, 200);
-    var ok = true;
-    if (sid_ok) ok = engine.setSamplingAll(@enumFromInt(@intFromEnum(want)));
-    // XV.1 — AND DUST'S OWN RACK. `stepQuality` walked the SidEngine
-    // alone for four sessions, so a rig-wide switch left up to four DUST
-    // chips on the old method with nothing on screen to say so.
-    if (sess.eng.dust) |d| ok = d.setSamplingAll(@enumFromInt(@intFromEnum(want))) and ok;
-    if (!ok) {
-        // put BOTH racks back rather than leave a switch saying one
-        // thing and eight chips doing another
-        if (sid_ok) _ = engine.setSamplingAll(@enumFromInt(@intFromEnum(sess.song.rig.quality)));
-        if (sess.eng.dust) |d| _ = d.setSamplingAll(@enumFromInt(@intFromEnum(sess.song.rig.quality)));
-    }
-    return ok;
+    return sess.eng.resample(want, sess.song.rig.quality);
 }
 
 /// THE SAMPLING KNOB, one step (s64, m64's ask). Rig-wide — and rig-wide
@@ -19508,15 +19302,13 @@ fn hushedResample(
 fn stepQuality(
     sess: *Session,
     st: *hud.State,
-    engine: *sid_eng.SidEngine,
-    sid_ok: bool,
     dir: i8,
 ) void {
     // XV — no `audio_ok` here any more: this road does not touch the
     // device at all, which is the whole point of the block.
     var sbuf: [112]u8 = undefined;
     const want = sess.song.rig.quality.step(dir);
-    if (!hushedResample(sess, engine, sid_ok, want)) {
+    if (!hushedResample(sess, want)) {
         st.setStatus(std.fmt.bufPrint(&sbuf, "SID QUALITY: reSID refused " ++
             "{s} at {d} Hz - staying on {s}", .{
             want.name(), SAMPLE_RATE, sess.song.rig.quality.name(),
@@ -19559,8 +19351,6 @@ fn liveChipIndex(sess: *const Session, nth: usize) ?usize {
 fn stepChipPan(
     sess: *Session,
     st: *hud.State,
-    engine: *sid_eng.SidEngine,
-    sid_ok: bool,
     ci: usize,
     dir: i8,
     coarse: bool,
@@ -19576,7 +19366,7 @@ fn stepChipPan(
         (if (dir >= 0) projview.nextPan(cur) else projview.prevPan(cur))
     else
         @as(i32, cur) + @as(i32, dir) * 5;
-    applyChipPan(sess, st, engine, sid_ok, ci, want);
+    applyChipPan(sess, st, ci, want);
 }
 
 /// ... and the place itself, once the caller has decided on one. The
@@ -19588,8 +19378,6 @@ fn stepChipPan(
 fn applyChipPan(
     sess: *Session,
     st: *hud.State,
-    engine: *sid_eng.SidEngine,
-    sid_ok: bool,
     ci: usize,
     want: i32,
 ) void {
@@ -19602,7 +19390,7 @@ fn applyChipPan(
     // XV — a pan has been "a single byte, read once per span, no device
     // stop for a knob" since M17 (engine.zig says so on the field
     // itself); it just never had a road that believed it. Now it does.
-    publishRigLive(sess, st, engine, sid_ok, new);
+    publishRigLive(sess, st, new);
     var sbuf: [96]u8 = undefined;
     var pbuf: [5]u8 = undefined;
     // the receipt says the PLACE; the parenthetical only exists for the
@@ -19637,10 +19425,11 @@ const SwHeaderNum = enum { fspeed, highlight, ptnlen };
 fn setSwHeaderNum(
     sess: *Session,
     st: *hud.State,
-    engine: *sid_eng.SidEngine,
     which: SwHeaderNum,
     raw: i32,
 ) void {
+    const engine: *sid_eng.SidEngine = &sess.eng.sid;
+    // (XXI.d: the Engine's, reached through the session — the parameter is gone)
     const sm = sess.song.sw_module orelse return;
     var buf: [110]u8 = undefined;
     switch (which) {
@@ -19694,7 +19483,7 @@ fn swmDirtyReceipt(sess: *Session, st: *hud.State, field: []const u8) void {
 fn setSongGv(sess: *Session, st: *hud.State, v: u8) void {
     const m = sess.song.module orelse return;
     m.global_vol = v;
-    if (sess.eng.player) |p| p.gv_want.store(v, .release);
+    sess.eng.setGlobalVol(v); // ... and live, at the next render head
     sess.dirty = true;
     st.dirty = true;
 }
@@ -19716,9 +19505,6 @@ fn projNav(
     sess: *Session,
     dlg: *filedialog.FileDialog,
     cfg: *configm.Config,
-    engine: *sid_eng.SidEngine,
-    rig: *swrig.SidRig,
-    sid_ok: bool,
     audio_ok: *bool,
     model: sid_eng.Model,
     k: anytype,
@@ -19752,9 +19538,9 @@ fn projNav(
             // arming NEW then pressing NEW SWM warns again instead of
             // discarding on the other button's confirm
             .new => if (newGateOk(sess, st, was_confirm, .new, "NEW: unsaved changes - ENTER again discards them"))
-                newProject(allocator, sess, st, engine, rig, sid_ok, audio_ok, model),
+                newProject(allocator, sess, st, audio_ok, model),
             .new_it => if (newGateOk(sess, st, was_confirm, .new_it, "NEW IT: unsaved changes - ENTER again discards them"))
-                newItSession(allocator, sess, st, engine, rig, sid_ok, audio_ok, model),
+                newItSession(allocator, sess, st, audio_ok, model),
             // ... except NEW SWM…, whose gate moved INTO the picker
             // (X.7): opening a chooser destroys nothing, and the ENTER
             // that names a format is the one that discards the session
@@ -19806,7 +19592,7 @@ fn projNav(
                     m.sampleCount() > 0)
                 {
                     // the offer's second ENTER: one I## per P##
-                    seedInstruments( sess, st, rig, audio_ok);
+                    seedInstruments(sess, st, audio_ok);
                 } else if (!m.flags.instruments) {
                     m.flags.instruments = true;
                     sess.dirty = true;
@@ -19843,8 +19629,6 @@ fn projNav(
             .chip0, .chip1, .chip2, .chip3 => cycleChipModel(
                 sess,
                 st,
-                engine,
-                sid_ok,
                 audio_ok,
                 projview.widChip(id).?,
                 1,
@@ -19852,30 +19636,26 @@ fn projNav(
             .pan0, .pan1, .pan2, .pan3 => stepChipPan(
                 sess,
                 st,
-                engine,
-                sid_ok,
                 projview.widChip(id).?,
                 1,
-                true, // ENTER walks whole stops, as it always has
+                true,
+                // ENTER walks whole stops, as it always has,
             ),
             .syn0, .syn1, .syn2, .syn3 => cycleDustSlot(
                 sess,
                 st,
-                engine,
-                sid_ok,
                 audio_ok,
                 projview.widSyn(id).?,
-                1, // ENTER walks the ring forward, like the chips' switch
+                1,
+                // ENTER walks the ring forward, like the chips' switch,
             ),
             .dusk0, .dusk1, .dusk2, .dusk3, .dusk4, .dusk5, .dusk6, .dusk7 => cycleDuskSlot(
                 sess,
                 st,
-                engine,
-                sid_ok,
                 audio_ok,
                 projview.widDusk(id).?,
             ),
-            .quality => stepQuality(sess, st, engine, sid_ok, 1),
+            .quality => stepQuality(sess, st, 1),
             .export_wav => openExportPopup(sess, st),
             .export_swm => switch (swmVerb(sess)) {
                 // no SID half at all — say what would make one
@@ -19919,7 +19699,7 @@ fn projNav(
             // what is already loaded.
             .coplay => {
                 if (sess.song.module != null and sess.song.sw_module != null) {
-                    dropCoplayGuest(allocator, sess, st, rig, sid_ok, audio_ok);
+                    dropCoplayGuest(allocator, sess, st, audio_ok);
                 } else if (sess.song.sw_module != null) {
                     sess.add_coplay = true;
                     dlg.openFor(.module, sessFileMode(sess), sessArms(sess), cfg);
@@ -19937,7 +19717,7 @@ fn projNav(
                     st.setStatus("CO-PLAY: pick the SID module - .swm .sws .swt .swq");
                 }
             },
-            .home_rig => moveRigHome( sess, st, engine, sid_ok, audio_ok),
+            .home_rig => moveRigHome(sess, st, audio_ok),
             else => {},
         },
         .edit_begin => |id| switch (@as(projview.Wid, @enumFromInt(id))) {
@@ -20002,12 +19782,12 @@ fn projNav(
             },
             .gv => setSongGv(sess, st, @intCast(@min(nc.val, 128))),
             .mv => setSongMv(sess, st, @intCast(@min(nc.val, 128))),
-            .it_chans => setItCols( sess, st, engine, sid_ok, audio_ok, @intCast(@min(nc.val, 255))),
+            .it_chans => setItCols(sess, st, audio_ok, @intCast(@min(nc.val, 255))),
             .chan_hop => setChanHop(sess, st, @intCast(@min(nc.val, 255))),
             .pat_hop => setPatHop(sess, st, @intCast(@min(nc.val, 255))),
-            .sw_speed => setSwHeaderNum(sess, st, engine, .fspeed, @intCast(@min(nc.val, 255))),
-            .sw_hilite => setSwHeaderNum(sess, st, engine, .highlight, @intCast(@min(nc.val, 255))),
-            .sw_ptnlen => setSwHeaderNum(sess, st, engine, .ptnlen, @intCast(@min(nc.val, 255))),
+            .sw_speed => setSwHeaderNum(sess, st, .fspeed, @intCast(@min(nc.val, 255))),
+            .sw_hilite => setSwHeaderNum(sess, st, .highlight, @intCast(@min(nc.val, 255))),
+            .sw_ptnlen => setSwHeaderNum(sess, st, .ptnlen, @intCast(@min(nc.val, 255))),
             else => {},
         },
         .num_adjust => |na| switch (@as(projview.Wid, @enumFromInt(na.id))) {
@@ -20028,8 +19808,6 @@ fn projNav(
             .it_chans => setItCols(
                 sess,
                 st,
-                engine,
-                sid_ok,
                 audio_ok,
                 @intCast(std.math.clamp(@as(i32, sess.song.rig.it_channels) + na.delta, 1, 64)),
             ),
@@ -20056,7 +19834,7 @@ fn projNav(
                     .highlight => sm.header.highlight,
                     .ptnlen => sm.header.default_pattern_len,
                 };
-                setSwHeaderNum(sess, st, engine, which, cur + na.delta);
+                setSwHeaderNum(sess, st, which, cur + na.delta);
             },
             else => {},
         },
@@ -20070,8 +19848,6 @@ fn projNav(
             .chip0, .chip1, .chip2, .chip3 => cycleChipModel(
                 sess,
                 st,
-                engine,
-                sid_ok,
                 audio_ok,
                 projview.widChip(cy.id).?,
                 if (cy.delta >= 0) 1 else -1,
@@ -20079,8 +19855,6 @@ fn projNav(
             .pan0, .pan1, .pan2, .pan3 => stepChipPan(
                 sess,
                 st,
-                engine,
-                sid_ok,
                 projview.widChip(cy.id).?,
                 if (cy.delta >= 0) 1 else -1,
                 @abs(cy.delta) >= 10,
@@ -20088,8 +19862,6 @@ fn projNav(
             .quality => stepQuality(
                 sess,
                 st,
-                engine,
-                sid_ok,
                 if (cy.delta >= 0) 1 else -1,
             ),
             // XV: the DUST switch is a THREE-stop ring now (off > 8580 >
@@ -20099,8 +19871,6 @@ fn projNav(
             .syn0, .syn1, .syn2, .syn3 => cycleDustSlot(
                 sess,
                 st,
-                engine,
-                sid_ok,
                 audio_ok,
                 projview.widSyn(cy.id).?,
                 if (cy.delta >= 0) 1 else -1,
@@ -20108,8 +19878,6 @@ fn projNav(
             .dusk0, .dusk1, .dusk2, .dusk3, .dusk4, .dusk5, .dusk6, .dusk7 => cycleDuskSlot(
                 sess,
                 st,
-                engine,
-                sid_ok,
                 audio_ok,
                 projview.widDusk(cy.id).?,
             ),
@@ -20192,11 +19960,11 @@ fn runSession(
         .jam = true,
     });
     defer sess.eng.destroy();
-    // the chips, the jam/song rig and "could a chip be built at all" —
-    // threaded through the roads below by the names they always had
+    // the chips — the frame loop's meters read their envelope words;
+    // every ROAD reaches the Engine's verbs through the session since
+    // XXI.d, this is the loop's own read-back
     const engine: *sid_eng.SidEngine = &sess.eng.sid;
-    const rig: *swrig.SidRig = &sess.eng.sw_rig;
-    const sid_ok = sess.eng.sid_ok;
+
     // the callback drives the Engine from here on (the players must be
     // registered before audio.start(), and every reload stops the device
     // before touching them — applyOpen); a stopped device never calls
@@ -20222,7 +19990,7 @@ fn runSession(
     st.viz = start_viz;
     st.bar_style = start_bars;
     st.proj_form.widgets = &projview.FORM_WIDGETS;
-    syncStateContent(&st, sess, rig, sid_ok);
+    syncStateContent(&st, sess);
     // ... and when the cockpit is the FIRST screen (a launch that named
     // no file — main's `page_set` rule), the cursor starts on OPEN
     // rather than on the untitled song's NAME: the ▸ hint under it is
@@ -20296,7 +20064,7 @@ fn runSession(
     // --import-src: THE IMPORT's picker, opened exactly the way the
     // button opens it — same loader, same borrow, same ESC frees it
     if (start_import) |ipath|
-        openImportPicker(allocator, sess, &st, rig, sid_ok, ipath);
+        openImportPicker(allocator, sess, &st, ipath);
     // --page seed: +I##'s own picker, live (ptydrive drives ENTER)
     if (start_seed) itiSeedOpen(&st);
     st.split = start_split;
@@ -20367,7 +20135,7 @@ fn runSession(
     if (start_page != st.page()) {
         const old = st.page();
         st.setPage(start_page);
-        pageTransitions(&st, rig, engine, sid_ok, old);
+        pageTransitions(sess, &st, old);
     }
 
     // non-kitty terminals never send key releases: auto gate-off deadlines
@@ -20446,26 +20214,12 @@ fn runSession(
                         {
                             if (jamSemitone(std.ascii.toLower(k.sequence[0]))) |semi| {
                                 const swn = jamNoteVal(st.jam_octave, semi);
-                                rig.jam.pushNoteOff(swn);
-                                if (player_inst) |p| p.jamPush(false, itJamNote(swn), 0);
-                                // ... and DUST (XIII), which this fan-out
-                                // had never included: under the kitty
-                                // protocol the RELEASE is the only thing
-                                // that ends a jammed note (the timeout
-                                // road is the legacy terminal's), so a
-                                // SYN note held its gate until the next
-                                // note or F8. Each slot's ring compares
-                                // the note against the one it holds, so a
-                                // release meant for another key is free.
-                                if (sess.eng.dust) |d| {
-                                    for (&d.slots) |*sl| sl.pushNoteOff(itJamNote(swn));
-                                }
-                                // ... and DUSK (XIV), the same fan-out:
-                                // a release ends the newest held
-                                // instance and its ADSR carries the tail
-                                if (sess.eng.dusk) |d| {
-                                    for (&d.slots) |*sl| sl.pushNoteOff(itJamNote(swn));
-                                }
+                                // every family, one fan-out (XXI.d):
+                                // the SW lane, the PCM ring, DUST
+                                // (XIII — under the kitty protocol
+                                // the RELEASE is the only thing that
+                                // ends a jammed note) and DUSK (XIV)
+                                jamNoteOffAll(sess, swn);
                             }
                         }
                         continue;
@@ -20480,13 +20234,13 @@ fn runSession(
                         const dlg_act = dlg.handleKey(k, &cfg, &st);
                         // SPACE: play the highlighted file where it lies
                         if (dlg_act == .audition)
-                            auditionRequest(allocator, sess, &st, engine, rig, sid_ok, &aud, &jam_hold, dlg.pickedPath());
+                            auditionRequest(allocator, sess, &st, &aud, &jam_hold, dlg.pickedPath());
                         if (dlg_act == .closed) {
-                            auditionRelease(sess, &st, rig, &aud, &jam_hold);
+                            auditionRelease(sess, &st, &aud, &jam_hold);
                             sess.load_into = null; // ESC spends the per-slot LOAD too
                         }
                         if (dlg_act == .picked) {
-                            auditionRelease(sess, &st, rig, &aud, &jam_hold);
+                            auditionRelease(sess, &st, &aud, &jam_hold);
                             if (dlg.save_mode) {
                                 if (dlg.ctx == .swm) {
                                     // .swm save mode serves both SWM verbs
@@ -20512,15 +20266,15 @@ fn runSession(
                                 // THE IMPORT (s45): this file is read for
                                 // parts, not opened — nothing about the
                                 // session changes until ENTER in the picker
-                                openImportPicker(allocator, sess, &st, rig, sid_ok, dlg.pickedPath());
+                                openImportPicker(allocator, sess, &st, dlg.pickedPath());
                             } else {
-                                applyOpen(allocator, sess, &st, engine, rig, sid_ok, &audio_ok, dlg.pickedPath());
+                                applyOpen(allocator, sess, &st, &audio_ok, dlg.pickedPath());
                                 player_inst = sess.eng.player;
                                 sw_player = sess.eng.sw_player;
                                 // a load while ON the instruments page must
                                 // re-enter jam mode (rig was rebuilt .off)
                                 if (st.page() == .instruments)
-                                    pageTransitions(&st, rig, engine, sid_ok, .pattern);
+                                    pageTransitions(sess, &st, .pattern);
                             }
                         }
                         continue;
@@ -20542,7 +20296,7 @@ fn runSession(
                         if (movyToInKey(k)) |ik| {
                             if (km.action(ik)) |act| switch (act) {
                                 .undo, .redo => {
-                                    undoStep(allocator, sess, &st, rig, sid_ok, &audio_ok, if (act == .undo) .undo else .redo);
+                                    undoStep(allocator, sess, &st, &audio_ok, if (act == .undo) .undo else .redo);
                                     player_inst = sess.eng.player;
                                     sw_player = sess.eng.sw_player;
                                     st.save_report = savereport.build(allocator, sess.song.module, sess.song.sw_module);
@@ -20576,7 +20330,7 @@ fn runSession(
                                 if (!st.save_report.any()) {
                                     st.save_popup = false;
                                 } else if (was_armed) {
-                                    clearAllUnplaced(allocator, sess, &st, rig, sid_ok, &audio_ok);
+                                    clearAllUnplaced(allocator, sess, &st, &audio_ok);
                                     player_inst = sess.eng.player;
                                     sw_player = sess.eng.sw_player;
                                 } else {
@@ -20638,7 +20392,7 @@ fn runSession(
                                 }) catch "NEW SW TUNE: unsaved changes - ENTER again discards them";
                                 if (newGateOk(sess, &st, was_confirm, .new_swm, msg)) {
                                     st.newsw_popup = false;
-                                    newSwmSession(allocator, sess, &st, engine, rig, sid_ok, &audio_ok, model, chips);
+                                    newSwmSession(allocator, sess, &st, &audio_ok, model, chips);
                                     // NEW rebuilds the whole graph: the
                                     // loop's mirrors must never outlive
                                     // it (the co-play NEW segfault)
@@ -20669,7 +20423,7 @@ fn runSession(
                                 .close => st.export_popup = false,
                                 .start => {
                                     // the moment of truth stops the band
-                                    transportStop(rig, player_inst, sw_player, sess.eng.dust, sess.eng.dusk);
+                                    sess.eng.stop();
                                     startExport(allocator, sess, &st);
                                 },
                                 .abort => abortExport(allocator, sess, &st),
@@ -20694,7 +20448,7 @@ fn runSession(
                                 .audition => bounceAudition(allocator, sess, &st, &aud, &jam_hold),
                                 .write_wav => bounceWriteWav(sess, &st),
                                 .write_slot => {
-                                    bounceWriteSlot(allocator, sess, &st, rig, &audio_ok);
+                                    bounceWriteSlot(allocator, sess, &st, &audio_ok);
                                     player_inst = sess.eng.player;
                                     sw_player = sess.eng.sw_player;
                                 },
@@ -20717,7 +20471,7 @@ fn runSession(
                                 if (jamSemitone(std.ascii.toLower(k.sequence[0]))) |semi| {
                                     const note = patedit.pianoNote(st.jam_octave, semi);
                                     if (aud.sw_note != 0 and swhy.mapNote(note) == aud.sw_note)
-                                        auditionRelease(sess, &st, rig, &aud, &jam_hold);
+                                        auditionRelease(sess, &st, &aud, &jam_hold);
                                 }
                             }
                             continue;
@@ -20745,7 +20499,7 @@ fn runSession(
                                 else
                                     @min(st.jam_octave + 1, 7),
                                 .save => {
-                                    pcmSave( sess, &st, rig, &audio_ok);
+                                    pcmSave(sess, &st, &audio_ok);
                                     player_inst = sess.eng.player;
                                     sw_player = sess.eng.sw_player;
                                 },
@@ -20811,14 +20565,14 @@ fn runSession(
                             // ENTER travels the HEAD to the line (II.1);
                             // the popup STAYS — watching it move is the point
                             .Enter => if (n > 0) {
-                                undoTravel(allocator, sess, &st, rig, sid_ok, &audio_ok, n - 1 - st.undo_sel);
+                                undoTravel(allocator, sess, &st, &audio_ok, n - 1 - st.undo_sel);
                                 player_inst = sess.eng.player;
                                 sw_player = sess.eng.sw_player;
                             },
                             else => if (movyToInKey(k)) |ik| {
                                 if (km.action(ik)) |act| switch (act) {
                                     .undo, .redo => {
-                                        undoStep(allocator, sess, &st, rig, sid_ok, &audio_ok, if (act == .undo) .undo else .redo);
+                                        undoStep(allocator, sess, &st, &audio_ok, if (act == .undo) .undo else .redo);
                                         player_inst = sess.eng.player;
                                         sw_player = sess.eng.sw_player;
                                     },
@@ -20942,7 +20696,7 @@ fn runSession(
                     // it takes the WHOLE keyboard, which is what lets it
                     // spend bare letters on a filter while the grid
                     // underneath keeps every letter it owns
-                    if (opsKey(allocator, sess, &st, rig, k)) continue;
+                    if (opsKey(allocator, sess, &st, k)) continue;
                     // ... and its twin on the SWM song face (s72)
                     if (seqPickKey(sess, &st, k)) continue;
                     // pattern-length popup (modal): digit entry, ENTER
@@ -20971,7 +20725,7 @@ fn runSession(
                                     fxPickDrill(sess, &st, sub);
                                 } else {
                                     st.fx_popup = false;
-                                    fxPickCommit(sess, &st, rig, player_inst, &jam_hold, sel);
+                                    fxPickCommit(sess, &st, player_inst, &jam_hold, sel);
                                 }
                             },
                             else => {},
@@ -20987,7 +20741,7 @@ fn runSession(
                         const n_ins = if (sess.import_src) |m| m.view().count() else 0;
                         const vis = insview.importVisible(rows);
                         switch (k.type) {
-                            .Escape, .CtrlC => closeImportPicker(sess, &st, rig, &aud, &jam_hold),
+                            .Escape, .CtrlC => closeImportPicker(sess, &st, &aud, &jam_hold),
                             .Up => insimport.move(&st.import, n_ins, vis, .up),
                             .Down => insimport.move(&st.import, n_ins, vis, .down),
                             .PageUp => insimport.move(&st.import, n_ins, vis, .page_up),
@@ -21003,7 +20757,7 @@ fn runSession(
                             .ShiftUp => auditionOctave(&st, 1),
                             .ShiftDown => auditionOctave(&st, -1),
                             .Enter => {
-                                applyImport(allocator, sess, &st, rig, sid_ok, &audio_ok);
+                                applyImport(allocator, sess, &st, &audio_ok);
                                 player_inst = sess.eng.player;
                                 sw_player = sess.eng.sw_player;
                             },
@@ -21012,7 +20766,7 @@ fn runSession(
                                 // dialog's own rule — every letter here
                                 // could have been a filter, and this list
                                 // has none, so the space bar stays free)
-                                ' ' => importAudition(allocator, sess, &st, engine, rig, sid_ok, &aud, &jam_hold),
+                                ' ' => importAudition(allocator, sess, &st, &aud, &jam_hold),
                                 // ... and the tracker's own octave keys
                                 // pick the pitch it plays at (m64, s46):
                                 // the list has no text entry, so the
@@ -21044,7 +20798,7 @@ fn runSession(
                         const vis = insview.importVisible(rows);
                         switch (k.type) {
                             .Escape, .CtrlC => {
-                                auditionRelease(sess, &st, rig, &aud, &jam_hold);
+                                auditionRelease(sess, &st, &aud, &jam_hold);
                                 st.seed_popup = false;
                                 st.setStatus("+I##: cancelled - nothing was created");
                             },
@@ -21058,12 +20812,11 @@ fn runSession(
                             .ShiftDown => auditionOctave(&st, -1),
                             .Enter => {
                                 if (st.seedSel()) |si| {
-                                    auditionRelease(sess, &st, rig, &aud, &jam_hold);
+                                    auditionRelease(sess, &st, &aud, &jam_hold);
                                     st.seed_popup = false;
                                     itiSeedCommit(
                                         sess,
                                         &st,
-                                        rig,
                                         &audio_ok,
                                         @intCast(si + 1),
                                     );
@@ -21119,7 +20872,7 @@ fn runSession(
                                     if (st.len_sw) |trk| {
                                         applySwPatternLength(sess, &st, trk, new_rows);
                                     } else {
-                                        applyPatternLength( sess, &st, rig, &audio_ok, new_rows);
+                                        applyPatternLength(sess, &st, &audio_ok, new_rows);
                                         player_inst = sess.eng.player;
                                         sw_player = sess.eng.sw_player;
                                     }
@@ -21229,7 +20982,7 @@ fn runSession(
                         k.event == .Press and k.sequence.len == 1 and
                         k.sequence[0] == ' ' and k.shift)
                     {
-                        insKillNotes(sess, &st, rig, player_inst, &jam_hold);
+                        insKillNotes(sess, &st, player_inst, &jam_hold);
                         continue;
                     }
                     // editor focus: in EDIT the FIELD takes its alphabet
@@ -21255,7 +21008,7 @@ fn runSession(
                             smpEditChar(sess, &st, k.sequence[0]) or
                             itiEditChar(sess, &st, k.sequence[0], k.shift) or
                             dustEditChar(sess, &st, k.sequence[0], k.shift) or
-                            duskEditChar( sess, &st, &audio_ok, k.sequence[0]))
+                            duskEditChar(sess, &st, &audio_ok, k.sequence[0]))
                         {
                             continue;
                         }
@@ -21295,7 +21048,7 @@ fn runSession(
                     {
                         if (k.event != .Press) continue; // Repeat = held note
                         const semi = jamSemitone(std.ascii.toLower(k.sequence[0])).?;
-                        jamPianoOn(sess, &st, rig, player_inst, &jam_hold, st.kitty, semi);
+                        jamPianoOn(sess, &st, player_inst, &jam_hold, st.kitty, semi);
                         continue;
                     }
                     // M40 THE SAMPLE SURGERY's direct key: 'a' with a
@@ -21339,7 +21092,7 @@ fn runSession(
                                 // type, let the rest fall through (the
                                 // command path blocks repeats itself)
                                 if (patternCharCaptured(&st, sess, ch)) continue;
-                            } else if (patternEditChar(&st, sess, rig, player_inst, &jam_hold, st.kitty, ch)) {
+                            } else if (patternEditChar(&st, sess, player_inst, &jam_hold, st.kitty, ch)) {
                                 continue;
                             }
                         } else if (st.jamSelPlayable()) {
@@ -21349,7 +21102,7 @@ fn runSession(
                             // or K##, even over that synth's own column)
                             if (jamSemitone(std.ascii.toLower(ch))) |semi| {
                                 if (k.event != .Press) continue; // held note
-                                jamPianoOn(sess, &st, rig, player_inst, &jam_hold, st.kitty, semi);
+                                jamPianoOn(sess, &st, player_inst, &jam_hold, st.kitty, semi);
                                 continue;
                             }
                         }
@@ -21476,29 +21229,29 @@ fn runSession(
                     if (k.alt and k.event == .Press) {
                         if (movyToInKey(k)) |ik| {
                             if (km.action(ik)) |act| {
-                                if (altArrow( sess, &st, engine, sid_ok, &audio_ok, act, &km))
+                                if (altArrow(sess, &st, &audio_ok, act, &km))
                                     continue;
                             }
                         }
                     }
                     // screen-local structural keys, then configurable actions
                     const consumed = switch (st.page()) {
-                        .pattern => patternShiftEdit(&st, sess, rig, player_inst, &jam_hold, k) or
+                        .pattern => patternShiftEdit(&st, sess, player_inst, &jam_hold, k) or
                             patternRowVerbs(sess, &st, k) or
                             patternNav(&st, k),
-                        .song => songNav(sess, &st, player_inst, sw_player, engine, sid_ok, k, cols),
+                        .song => songNav(sess, &st, player_inst, sw_player, k, cols),
                         .song_swm => swmSongNav(sess, &st, k),
                         .instruments => (st.ins_focus == .editor and
-                            (swiEditNav(allocator, sess, &st, rig, sid_ok, &audio_ok, &dlg, &cfg, k) or
-                                smpEditNav(allocator, sess, &st, rig, sid_ok, &audio_ok, &dlg, &cfg, k) or
-                                itiEditNav(allocator, sess, &st, rig, sid_ok, &audio_ok, &dlg, &cfg, k) or
+                            (swiEditNav(allocator, sess, &st, &audio_ok, &dlg, &cfg, k) or
+                                smpEditNav(allocator, sess, &st, &audio_ok, &dlg, &cfg, k) or
+                                itiEditNav(allocator, sess, &st, &audio_ok, &dlg, &cfg, k) or
                                 dustEditNav(sess, &st, k) or
-                                duskEditNav( sess, &st, &audio_ok, k))) or
+                                duskEditNav(sess, &st, &audio_ok, k))) or
                             (st.ins_focus == .chords and chordNav(sess, &st, k)) or
                             (st.ins_focus == .rack and
-                                insNav(allocator, sess, &st, rig, sid_ok, &audio_ok, k, &dlg, &cfg)),
+                                insNav(allocator, sess, &st, &audio_ok, k, &dlg, &cfg)),
                         .visualizer => vizNav(&st, k),
-                        .project => projNav(allocator, &st, sess, &dlg, &cfg, engine, rig, sid_ok, &audio_ok, model, k),
+                        .project => projNav(allocator, &st, sess, &dlg, &cfg, &audio_ok, model, k),
                         .mixer => mixerNav(sess, &st, player_inst, k),
                         .mixer_fx => fxNav(sess, &st, player_inst, k),
                     };
@@ -21551,7 +21304,7 @@ fn runSession(
                                 // clock to 0:00 even when already playing
                                 play_t_carry = 0;
                                 play_t_anchor = audio.state.frames.load(.monotonic);
-                                transportStart(player_inst, sw_player);
+                                sess.eng.play();
                             },
                             // IT's F7 = play from mark. On the SONG
                             // screen the mark is the selected order —
@@ -21568,37 +21321,33 @@ fn runSession(
                                 if (st.page() == .song and player_inst != null) {
                                     play_t_carry = 0;
                                     play_t_anchor = audio.state.frames.load(.monotonic);
-                                    const p = player_inst.?;
-                                    p.order_request.store(@intCast(st.song.order + 1), .release);
-                                    p.playing.store(true, .release);
-                                    if (sw_player) |sp| { // co-play stays deterministic
-                                        sp.reset_request.store(true, .release);
-                                        sp.playing.store(true, .release);
-                                    }
-                                } else transportResume(player_inst, sw_player);
+                                    // the verb resets a co-play's SW half
+                                    // with it — the duet stays deterministic
+                                    sess.eng.playFrom(@intCast(st.song.order), 0);
+                                } else sess.eng.playOn();
                             },
                             .play_pattern => {
                                 st.follow = true;
                                 play_t_carry = 0;
                                 play_t_anchor = audio.state.frames.load(.monotonic);
-                                if (player_inst) |p| {
-                                    p.pattern_request.store(@intCast(st.pattern_idx + 1), .release);
-                                    p.playing.store(true, .release);
+                                if (player_inst != null) {
+                                    sess.eng.playPattern(@intCast(st.pattern_idx), 0);
                                     // co-play: the SWM side loops ITS half
                                     // of the view too — F6 means "play
                                     // what I am looking at", both engines
                                     // (and it is exactly as deterministic
                                     // as the old restart-from-the-top)
-                                    if (sw_player) |sp| swPatternLoopRequest(&st, sp);
-                                } else if (sw_player) |sp| {
+                                    if (sw_player != null) swPatternLoopRequest(sess, &st);
+                                } else if (sw_player != null) {
                                     // pure SWM: loop the on-screen
                                     // combination — SID-Wizard's columns
                                     // ARE the patterns, so F6's unit is
                                     // the set of phrases you see
-                                    swPatternLoopRequest(&st, sp);
+                                    swPatternLoopRequest(sess, &st);
+
                                     var fb: [64]u8 = undefined;
                                     st.setStatus(swComboText(&st, "F6: looping", &fb));
-                                } else transportStart(null, sw_player);
+                                } else sess.eng.play();
                             },
                             .stop => {
                                 // F8 IS THE PANIC KEY (m64, s83): it
@@ -21611,14 +21360,14 @@ fn runSession(
                                 // or a key released afterwards would
                                 // send a note-off to a voice that is
                                 // already gone.
-                                transportStop(rig, player_inst, sw_player, sess.eng.dust, sess.eng.dusk);
+                                sess.eng.stop();
                                 @memset(&jam_hold, 0);
                                 st.setStatus("STOPPED - all sound off");
                             },
                             .rewind => {
                                 play_t_carry = 0;
                                 play_t_anchor = audio.state.frames.load(.monotonic);
-                                transportRewind(rig, player_inst, sw_player, sess.eng.dust, sess.eng.dusk);
+                                sess.eng.rewind();
                             },
                             // TAB = the NOTES, SHIFT+TAB = the SOUNDS —
                             // and standing on either one, both flip to
@@ -21660,7 +21409,7 @@ fn runSession(
                                         rackSecReceipt(&st, st.rackSec());
                                     }
                                 }
-                                pageTransitions(&st, rig, engine, sid_ok, old);
+                                pageTransitions(sess, &st, old);
                             },
                             // the screen LIST, walked vertically and only
                             // vertically (session 20). screen_left/right
@@ -21673,7 +21422,7 @@ fn runSession(
                                     .screen_up, .screen_left => -1,
                                     else => 1,
                                 });
-                                pageTransitions(&st, rig, engine, sid_ok, old);
+                                pageTransitions(sess, &st, old);
                             },
                             // F2, IT's own pattern-editor key (s62). A JUMP,
                             // not a toggle: TAB flips pattern<->instruments,
@@ -21682,7 +21431,7 @@ fn runSession(
                             .page_pattern => {
                                 const old = st.page();
                                 st.setPage(.pattern);
-                                pageTransitions(&st, rig, engine, sid_ok, old);
+                                pageTransitions(sess, &st, old);
                             },
                             // F4/F11/F12 — the other three IT jumps
                             // (s63). Same shape as F2: they LAND, they
@@ -21707,7 +21456,7 @@ fn runSession(
                                     st.ins_focus = .rack;
                                     rackSecReceipt(&st, st.rackSec());
                                 } else rackRotate(&st);
-                                pageTransitions(&st, rig, engine, sid_ok, old);
+                                pageTransitions(sess, &st, old);
                             },
                             .page_song => {
                                 const old = st.page();
@@ -21719,12 +21468,12 @@ fn runSession(
                                 // a session with no IT song lands there
                                 // by itself (the face correction).
                                 st.setPage(.song);
-                                pageTransitions(&st, rig, engine, sid_ok, old);
+                                pageTransitions(sess, &st, old);
                             },
                             .page_project => {
                                 const old = st.page();
                                 st.setPage(.project);
-                                pageTransitions(&st, rig, engine, sid_ok, old);
+                                pageTransitions(sess, &st, old);
                             },
                             .help => {
                                 st.help_open = true;
@@ -21744,7 +21493,7 @@ fn runSession(
                                     st.setStatusImportant("NEW: unsaved changes - ^N again discards them");
                                 } else {
                                     st.confirm_new_until = 0;
-                                    newProject(allocator, sess, &st, engine, rig, sid_ok, &audio_ok, model);
+                                    newProject(allocator, sess, &st, &audio_ok, model);
                                     // NEW rebuilds the graph: the loop
                                     // mirrors must never outlive it
                                     player_inst = sess.eng.player;
@@ -21774,7 +21523,7 @@ fn runSession(
                                 st.setStatus("PATTERN LENGTH: the IT grid, or the cursor on an SW column");
                             },
                             .undo, .redo => {
-                                undoStep(allocator, sess, &st, rig, sid_ok, &audio_ok, if (act == .undo) .undo else .redo);
+                                undoStep(allocator, sess, &st, &audio_ok, if (act == .undo) .undo else .redo);
                                 player_inst = sess.eng.player;
                                 sw_player = sess.eng.sw_player;
                             },
@@ -21784,7 +21533,7 @@ fn runSession(
                             // BLOCK (M39), every other page the
                             // selected P## as a wav
                             .export_sample => if (st.page() == .pattern)
-                                bounceOpen(allocator, sess, &st, rig)
+                                bounceOpen(allocator, sess, &st)
                             else
                                 exportSampleWav(sess, &st),
                             // the four ALT-arrow actions are dispatched
@@ -21794,7 +21543,7 @@ fn runSession(
                             // be moved to keys that reach this far —
                             // so the one implementation answers here too
                             .zone_prev, .zone_next, .it_chans_more, .it_chans_less => _ =
-                                altArrow( sess, &st, engine, sid_ok, &audio_ok, act, &km),
+                                altArrow(sess, &st, &audio_ok, act, &km),
                             // THE MARK (XII) — pattern page only; every
                             // other screen lets the chord fall through
                             // to nothing, which is what an unbound alt
@@ -22149,7 +21898,8 @@ fn runSession(
                                     if (st.edit_mode) {
                                         st.setStatus("EDIT MODE");
                                     } else {
-                                        rig.jam.reset_request.store(true, .release);
+                                        // (re)arm the lane: its queue starts clean (XXI.d)
+                                        sess.eng.setJamArmed(true);
                                         st.setStatus("JAM MODE - piano plays, SPACE returns");
                                     }
                                 } else st.setStatus("EDIT/JAM lives on the pattern and instrument pages");
@@ -22172,8 +21922,10 @@ fn runSession(
                                 }
                             },
                             .jam_all_off => {
-                                rig.jam.pushAllOff();
-                                if (player_inst) |p| p.jamPush(false, pl.JAM_OFF_ALL, 0);
+                                // every family's jam voices (XXI.d —
+                                // the synth slots too, as SH+SPACE on
+                                // the rack always did)
+                                sess.eng.allNotesOff();
                                 @memset(&jam_hold, 0);
                             },
                             .reload_keys => {
@@ -22199,22 +21951,18 @@ fn runSession(
         // an audition that found every preview slot busy retries while
         // the cut fades the previous one out (a couple of ticks)
         if (aud.pending)
-            auditionTry(allocator, sess, &st, engine, rig, sid_ok, &aud, &jam_hold);
-        auditionLanePump(&st, engine, rig, &aud);
+            auditionTry(allocator, sess, &st, &aud, &jam_hold);
+        auditionLanePump(sess, &st, &aud);
 
         // expire held jam notes, both engines (non-kitty holds + the
         // editor's transpose/entry previews — deadlines only exist
         // when something set them)
         for (&jam_hold, 0..) |*dl, note| {
             if (dl.* != 0 and st.frame_no >= dl.*) {
-                rig.jam.pushNoteOff(@intCast(note));
-                if (player_inst) |p| p.jamPush(false, itJamNote(@intCast(note)), 0);
-                // ... and every DUST slot (XIII): the ring compares the
-                // note against the one it is holding, so a release for
-                // somebody else's key is free and harmless
-                if (sess.eng.dust) |d| {
-                    for (&d.slots) |*sl| sl.pushNoteOff(itJamNote(@intCast(note)));
-                }
+                // every family (XXI.d's one fan-out — DUSK included: a
+                // held K## preview on the timeout road used to outlive
+                // its deadline, the expiry never reached its rack)
+                jamNoteOffAll(sess, @intCast(note));
                 dl.* = 0;
             }
         }
