@@ -125,6 +125,14 @@
   <span>libduet — the DUET engine in your browser · GPL-2.0-or-later (reSID by Dag Lem) · SID-Wizard examples by Hermit and friends (WTFPL) · font: JetBrains Mono (<a href="OFL.txt">OFL</a>)</span>
   <span id="selftest"></span>
 </footer>
-<script type="module" src="duet-player.js"></script>
+<!-- the page's own script is stamped like the worklet and the module are: a browser
+     that keeps an old duet-player.js beside a new index.html is a whole class of
+     ghost bug, and it has bitten once already (GOTCHAS, s136d) -->
+<script type="module">
+  import('./duet-player.js?v=' + Date.now()).catch((e) => {
+    document.getElementById('status').textContent = 'the page could not load duet-player.js: ' + e.message;
+    document.getElementById('status').classList.add('bad');
+  });
+</script>
 </body>
 </html>
