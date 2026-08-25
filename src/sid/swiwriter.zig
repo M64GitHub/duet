@@ -55,16 +55,6 @@ pub fn write(gpa: std.mem.Allocator, inst: *const swinst.SwInstrument) Error![]u
     return out;
 }
 
-pub fn writeFile(
-    gpa: std.mem.Allocator,
-    inst: *const swinst.SwInstrument,
-    path: []const u8,
-) !void {
-    const bytes = try write(gpa, inst);
-    defer gpa.free(bytes);
-    try std.fs.cwd().writeFile(.{ .sub_path = path, .data = bytes });
-}
-
 // ---------------------------------------------------------------- tests
 
 const t = std.testing;

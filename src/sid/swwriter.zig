@@ -183,12 +183,6 @@ pub fn write(gpa: std.mem.Allocator, mod: *const swmod.SwModule) Error![]u8 {
     return out.toOwnedSlice(gpa);
 }
 
-pub fn writeFile(gpa: std.mem.Allocator, mod: *const swmod.SwModule, path: []const u8) !void {
-    const bytes = try write(gpa, mod);
-    defer gpa.free(bytes);
-    try std.fs.cwd().writeFile(.{ .sub_path = path, .data = bytes });
-}
-
 fn rowEmpty(r: swmod.Row) bool {
     return r.note == 0 and r.ins == 0 and r.fx == 0;
 }

@@ -138,12 +138,6 @@ pub fn write(gpa: std.mem.Allocator, mod: *const itf.Module) Error![]u8 {
     return out.toOwnedSlice(gpa);
 }
 
-pub fn writeFile(gpa: std.mem.Allocator, mod: *const itf.Module, path: []const u8) !void {
-    const bytes = try write(gpa, mod);
-    defer gpa.free(bytes);
-    try std.fs.cwd().writeFile(.{ .sub_path = path, .data = bytes });
-}
-
 // ------------------------------------------------------------ instruments
 
 fn writeInstrument(gpa: std.mem.Allocator, out: *std.ArrayList(u8), ins: *const itf.Instrument) Error!void {

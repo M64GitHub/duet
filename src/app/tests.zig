@@ -11,6 +11,7 @@ test {
     _ = @import("ui/vizmath.zig"); // visualizer FFT/ballistics/geometry
     _ = @import("ui/scope.zig"); // XVIII THE SCOPE — trigger, timebase, volts
     _ = @import("load.zig"); // THE CPU METER (s64) — the callback's own load
+    _ = @import("wavfile.zig"); // XXI.e THE I/O PURGE — the wav writer, uniquePath, the sinks, the file writers
     _ = @import("ui/screens.zig"); // THE SCREEN LIST — rungs + the pair
     _ = @import("ui/widgets.zig"); // the form kit reducer
     _ = @import("ui/patedit.zig"); // the pattern editor reducer

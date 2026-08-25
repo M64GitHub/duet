@@ -20,12 +20,16 @@
 //! The wiring glue (LiveRig, CoPlay, wireHybrid, addSwmSids) and the
 //! stem laws (Solo, BlockScope, bounceMasks) live in graph.zig now, the
 //! Engine beside them — the one-chip-loop law: glue exists ONCE, or
-//! fixing one copy misses the other. What is left here is the SINK
-//! side: the chunk loop, the exact cut, the fade ring, the stats.
+//! fixing one copy misses the other. What is left here is the chunk
+//! loop, the exact cut, the fade ring, the stats — and NO I/O (XXI.e
+//! THE I/O PURGE, DESIGN-LIBDUET § 3): post-fade f32 chunks go to a
+//! caller `Sink` (`fn(ctx, []const f32)`), so the library never opens
+//! the file. The app's two sinks — the wav on disk, a buffer read back
+//! — are src/app/wavfile.zig's; the never-overwrite naming
+//! (`uniquePath`) went with them.
 
 const std = @import("std");
 const itf = @import("it/format.zig");
-const wav = @import("audio/wav.zig");
 const dsp = @import("audio/dsp.zig");
 const swinst = @import("sid/swinst.zig");
 const swmod = @import("sid/swmod.zig");
@@ -45,15 +49,28 @@ pub const CHUNK = 4096;
 
 // ------------------------------------------------------------- the job
 
-pub const Sink = enum { file, mem };
+/// WHERE THE SAMPLES GO (XXI.e § 4.3): the Job hands POST-FADE
+/// interleaved f32 chunks to `write`, in order, the last call possibly
+/// short — a store, never I/O the library owns. The app's `FileSink`
+/// (the wav on disk) and `MemSink` (a buffer) are src/app/wavfile.zig's;
+/// `discard` throws the samples away (a trace road wants only its
+/// stream, not the render). Hold the sink at a STABLE address once it
+/// is in a Spec — the Job keeps the pointer.
+pub const Sink = struct {
+    ctx: *anyopaque,
+    write: *const fn (ctx: *anyopaque, samples: []const f32) anyerror!void,
+};
+
+var discard_ctx: u8 = 0;
+fn discardWrite(_: *anyopaque, _: []const f32) anyerror!void {}
+/// The default sink: the samples are dropped (the stats still count).
+pub const discard: Sink = .{ .ctx = &discard_ctx, .write = discardWrite };
 
 pub const Spec = struct {
     sample_rate: u32,
-    /// The output path (.file sink). The job never overwrites checks —
-    /// uniquify BEFORE building the spec (uniquePath below).
-    path: []const u8 = "",
-    format: wav.Format = .pcm16,
-    sink: Sink = .file,
+    /// WHERE THE SAMPLES GO. Defaults to dropping them; a real bounce
+    /// sets a FileSink or a MemSink (src/app/wavfile.zig).
+    sink: Sink = discard,
     /// The cap, in frames — ALWAYS set (AUTO length backs itself with a
     /// safety cap). The VisitedMap end may fire first; the file is cut
     /// at the exact frame either way.
@@ -106,8 +123,6 @@ pub const Job = struct {
     /// bound to the shadow, `loop = .once`, no keyboard.
     eng: ?*graph.Engine = null,
 
-    writer: ?wav.StreamWriter = null,
-    mem: std.ArrayList(f32) = .{},
     /// the fade ring: the last fade_frames*2 samples in flight
     tail: []f32 = &.{},
     tail_fill: usize = 0,
@@ -180,10 +195,6 @@ pub const Job = struct {
 
         if (spec.scope) |sc| eng.setScope(sc);
 
-        switch (spec.sink) {
-            .file => self.writer = try wav.streamBegin(spec.path, spec.sample_rate, spec.format, 2),
-            .mem => {},
-        }
         if (spec.fade_frames > 0)
             self.tail = try self.alloc.alloc(f32, @intCast(spec.fade_frames * 2));
     }
@@ -244,7 +255,7 @@ pub const Job = struct {
             if (a > self.ui_peak) self.ui_peak = a;
             if (a > 1.0) self.clips += 1;
         }
-        if (self.writer) |*w| try w.append(s) else try self.mem.appendSlice(self.alloc, s);
+        try self.spec.sink.write(self.spec.sink.ctx, s);
     }
 
     /// Samples flow THROUGH the fade ring into the sink: the ring always
@@ -292,10 +303,6 @@ pub const Job = struct {
             }
             try self.emit(scratch);
         }
-        if (self.writer) |*w| {
-            try w.finish();
-            self.writer = null;
-        }
         const mc = &self.eng.?.master;
         self.stats = .{
             .frames = self.total,
@@ -308,50 +315,13 @@ pub const Job = struct {
         return self.stats;
     }
 
-    /// Abort mid-render: the partial file is discarded AND deleted —
-    /// an aborted bounce leaves nothing behind (M18's receipt culture).
-    pub fn abortDelete(self: *Job) void {
-        if (self.writer) |*w| {
-            w.discard();
-            self.writer = null;
-            std.fs.cwd().deleteFile(self.spec.path) catch {};
-        }
-    }
-
     pub fn destroy(self: *Job) void {
-        if (self.writer) |*w| {
-            w.discard();
-            self.writer = null;
-        }
         if (self.tail.len > 0) self.alloc.free(self.tail);
-        self.mem.deinit(self.alloc);
         if (self.eng) |e| e.destroy();
         self.shadow.destroy(); // after the graph that read it
         self.alloc.destroy(self);
     }
 };
-
-// ----------------------------------------------------------- the names
-
-/// If `path` exists, find the first free "-2", "-3", ... spelling
-/// (before the extension; a dir just gets the suffix). The bounce
-/// NEVER overwrites — this is the whole collision policy (M18).
-pub fn uniquePath(buf: []u8, path: []const u8) ![]const u8 {
-    if (!exists(path)) return path;
-    const ext = std.fs.path.extension(path);
-    const base = path[0 .. path.len - ext.len];
-    var n: u32 = 2;
-    while (n < 1000) : (n += 1) {
-        const cand = try std.fmt.bufPrint(buf, "{s}-{d}{s}", .{ base, n, ext });
-        if (!exists(cand)) return cand;
-    }
-    return error.TooManyBounces;
-}
-
-fn exists(p: []const u8) bool {
-    std.fs.cwd().access(p, .{}) catch return false;
-    return true;
-}
 
 // ------------------------------------------------------------- tests
 
@@ -385,13 +355,29 @@ fn testSong(gpa: std.mem.Allocator) !*song_mod.Song {
     return doc;
 }
 
+/// A MemSink in miniature (the app has the real one, wavfile.zig): the
+/// library's tests own their own conduit now the Job does no I/O.
+const Collect = struct {
+    data: std.ArrayList(f32) = .{},
+    gpa: std.mem.Allocator,
+    fn write(ctx: *anyopaque, x: []const f32) anyerror!void {
+        const self: *Collect = @ptrCast(@alignCast(ctx));
+        try self.data.appendSlice(self.gpa, x);
+    }
+    fn sink(self: *Collect) Sink {
+        return .{ .ctx = self, .write = write };
+    }
+};
+
 fn runMem(gpa: std.mem.Allocator, spec_in: Spec) !struct { data: []f32, stats: Stats } {
     var spec = spec_in;
-    spec.sink = .mem;
+    var col = Collect{ .gpa = gpa };
+    defer col.data.deinit(gpa);
+    spec.sink = col.sink();
     const job = try Job.create(gpa, spec);
     defer job.destroy();
     const st = try job.runToEnd();
-    return .{ .data = try gpa.dupe(f32, job.mem.items), .stats = st };
+    return .{ .data = try gpa.dupe(f32, col.data.items), .stats = st };
 }
 
 test "render job: deterministic, and the cap cuts at the exact frame" {
@@ -627,37 +613,14 @@ test "M39 scoped job: a masked SD voice is BORN gated (the s104 leak)" {
     try t.expect(rms[2] * 50.0 < rms[0]);
 }
 
-test "uniquePath: the first spelling is kept, collisions count up" {
-    const gpa = t.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(gpa, ".");
-    defer gpa.free(root);
-    const p0 = try std.fs.path.join(gpa, &.{ root, "song.wav" });
-    defer gpa.free(p0);
-    var buf: [1024]u8 = undefined;
-    try t.expectEqualStrings(p0, try uniquePath(&buf, p0));
-    try std.fs.cwd().writeFile(.{ .sub_path = p0, .data = "x" });
-    const q1 = try uniquePath(&buf, p0);
-    try t.expect(std.mem.endsWith(u8, q1, "song-2.wav"));
-    try std.fs.cwd().writeFile(.{ .sub_path = q1, .data = "x" });
-    var buf2: [1024]u8 = undefined;
-    const q2 = try uniquePath(&buf2, p0);
-    try t.expect(std.mem.endsWith(u8, q2, "song-3.wav"));
-    // a directory gets the same treatment (stems dirs)
-    const d0 = try std.fs.path.join(gpa, &.{ root, "song-stems" });
-    defer gpa.free(d0);
-    try std.fs.cwd().makeDir(d0);
-    const du = try uniquePath(&buf, d0);
-    try t.expect(std.mem.endsWith(u8, du, "song-stems-2"));
-}
-
 test "XXI.d: duration() is what --render ends on — the job's mixed frames, its file span-rounded" {
     const gpa = t.allocator;
     const doc = try testSong(gpa);
     defer doc.destroy();
     var spec = Spec{ .sample_rate = 48000, .max_frames = 600 * 48000, .song = doc };
-    spec.sink = .mem;
+    var col = Collect{ .gpa = gpa };
+    defer col.data.deinit(gpa);
+    spec.sink = col.sink();
     const job = try Job.create(gpa, spec);
     defer job.destroy();
     const st = try job.runToEnd();
@@ -672,4 +635,3 @@ test "XXI.d: duration() is what --render ends on — the job's mixed frames, its
     // too: `dur + CHUNK`, never less than `dur`
     try t.expect(st.frames >= dur and st.frames <= dur + CHUNK);
 }
-

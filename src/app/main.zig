@@ -22,6 +22,7 @@ const std = @import("std");
 const duet = @import("duet"); // THE LIBRARY (XXI.c) — every engine name comes through the module
 const movy = @import("movy");
 const audio = @import("device.zig");
+const wavfile = @import("wavfile.zig"); // XXI.e THE I/O PURGE — the wav writer, uniquePath, the bounce sinks, the file writers
 const hud = @import("ui/hud.zig");
 const theme = @import("ui/theme.zig");
 const insview = @import("ui/insview.zig");
@@ -1610,8 +1611,9 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             }
             if (mode == .dust_trace or mode == .dusk_trace) {
                 // trace only: the same job renders the same samples —
-                // they go to memory, and the trace(s) are the artifact
-                spec.sink = .mem;
+                // they are DROPPED (the library's discard sink, XXI.e)
+                // and the trace(s) are the artifact
+                spec.sink = render.discard;
                 try runTraceCli(allocator, spec, dust_trace_path, dusk_trace_path);
             } else try runRenderCli(
                 allocator,
@@ -1836,8 +1838,13 @@ const ExportRun = struct {
     queue: [exportedit.MAX_STRIPS + 1]?render.Solo = @splat(null),
     queue_len: u8 = 1,
     cur: u8 = 0,
-    /// the base spec every part patches (path/solo/room-dynamics)
+    /// the base spec every part patches (solo/room-dynamics); the SINK
+    /// and the FORMAT are the app's now (XXI.e — the Job does no I/O)
     base_spec: render.Spec = undefined,
+    format: wav.Format = .pcm16,
+    /// the wav on disk for the CURRENT part; finished on .done, aborted
+    /// on ESC or error. Heap-stable (the job's spec points at it).
+    sink: wavfile.FileSink = undefined,
     /// stems land here: <mix-path minus .wav>-stems/, uniquified once
     dir_buf: [1024]u8 = undefined,
     dir_len: usize = 0,
@@ -1893,7 +1900,6 @@ fn runRenderCli(
     dusk_trace_path: ?[]const u8,
 ) !void {
     var spec = spec_in;
-    spec.path = path;
     {
         // the sinks OUTLIVE the job (declared first, freed last): a
         // job's graph may write a register on its way down, and a
@@ -1903,11 +1909,22 @@ fn runRenderCli(
         defer sink.deinit();
         var ksink = DuskTraceSink{ .allocator = allocator };
         defer ksink.deinit();
+        // THE WAV (XXI.e): the library renders to a FileSink the app
+        // owns — --render is pcm16. A failed render deletes the partial.
+        var fs = try wavfile.FileSink.begin(path, spec.sample_rate, .pcm16, 2);
+        spec.sink = fs.sink();
         const job = try render.Job.create(allocator, spec);
         defer job.destroy();
         if (dust_trace_path != null) try sink.install(job);
         if (dusk_trace_path != null) try ksink.install(job);
-        const st = try job.runToEnd();
+        const st = job.runToEnd() catch |e| {
+            fs.abort();
+            return e;
+        };
+        fs.finish() catch |e| {
+            fs.abort();
+            return e;
+        };
         printRenderLine(&spec, st, sid_chan_count, path);
         // the MIX carries the trace; --stems' per-strip jobs re-render
         // and would tell the same story once per file
@@ -1921,7 +1938,7 @@ fn runRenderCli(
     var dbuf2: [1024]u8 = undefined;
     const ext = std.fs.path.extension(path);
     const d0 = try std.fmt.bufPrint(&dbuf, "{s}-stems", .{path[0 .. path.len - ext.len]});
-    const dir = try render.uniquePath(&dbuf2, d0);
+    const dir = try wavfile.uniquePath(&dbuf2, d0);
     try std.fs.cwd().makePath(dir);
 
     // the strip list in the console's own order — CH01..CHnn, then the
@@ -1985,10 +2002,19 @@ fn runStemJob(
 ) !void {
     var spec = base.*;
     spec.solo = solo;
-    spec.path = try std.fmt.bufPrint(pbuf, "{s}/{d:0>2}-{s}.wav", .{ dir, idx, label });
+    const path = try std.fmt.bufPrint(pbuf, "{s}/{d:0>2}-{s}.wav", .{ dir, idx, label });
+    var fs = try wavfile.FileSink.begin(path, spec.sample_rate, .pcm16, 2);
+    spec.sink = fs.sink();
     const job = try render.Job.create(allocator, spec);
     defer job.destroy();
-    const st = try job.runToEnd();
+    const st = job.runToEnd() catch |e| {
+        fs.abort();
+        return e;
+    };
+    fs.finish() catch |e| {
+        fs.abort();
+        return e;
+    };
     const secs = @as(f64, @floatFromInt(st.frames)) /
         @as(f64, @floatFromInt(spec.sample_rate));
     std.debug.print("  stem {d:0>2} {s}  {d:.2}s  peak {d:.3}\n", .{ idx, label, secs, st.peak });
@@ -2560,15 +2586,21 @@ fn partLabel(er: *const ExportRun, buf: *[8]u8) []const u8 {
 /// its numbered file inside the stems dir.
 fn startPartJob(allocator: std.mem.Allocator, er: *ExportRun) !*render.Job {
     var spec = er.base_spec;
+    // the MIX takes er.path_buf; a stem its numbered name inside the dir
+    var path: []const u8 = er.path_buf[0..er.path_len];
     if (er.queue[er.cur]) |solo| {
         spec.solo = solo; // the job switches the master DYN off itself (the stems law)
         var lb: [8]u8 = undefined;
         const lab = partLabel(er, &lb);
         const stem_no: u8 = er.cur + 1 - @as(u8, if (er.queue[0] == null) 1 else 0);
-        spec.path = try std.fmt.bufPrint(&er.stem_path, "{s}/{d:0>2}-{s}.wav", .{
+        path = try std.fmt.bufPrint(&er.stem_path, "{s}/{d:0>2}-{s}.wav", .{
             er.dir_buf[0..er.dir_len], stem_no, lab,
         });
     }
+    // THE WAV (XXI.e): the app opens the part's FileSink and hands the
+    // library the conduit; er.sink is heap-stable, so the pointer holds
+    er.sink = try wavfile.FileSink.begin(path, spec.sample_rate, er.format, 2);
+    spec.sink = er.sink.sink();
     return render.Job.create(allocator, spec);
 }
 
@@ -2589,7 +2621,7 @@ fn startExport(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) voi
         allocator.destroy(er);
         return failExport(st, error.NameTooLong);
     };
-    const uniq = render.uniquePath(&er.path_buf, want) catch |e| {
+    const uniq = wavfile.uniquePath(&er.path_buf, want) catch |e| {
         allocator.destroy(er);
         return failExport(st, e);
     };
@@ -2597,10 +2629,9 @@ fn startExport(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) voi
     er.path_len = uniq.len;
 
     const cap: u64 = @as(u64, ex.capSecs()) * SAMPLE_RATE;
+    er.format = ex.format;
     const spec = render.Spec{
         .sample_rate = SAMPLE_RATE,
-        .path = er.path_buf[0..er.path_len],
-        .format = ex.format,
         .max_frames = cap,
         .fade_frames = @as(u64, ex.fade_secs) * SAMPLE_RATE,
         // THE SONG (XXI.b): the job shadows it — the rig is the
@@ -2649,7 +2680,7 @@ fn startExport(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) voi
             allocator.destroy(er);
             return failExport(st, error.NameTooLong);
         };
-        const du = render.uniquePath(&er.dir_buf, d0) catch |e| {
+        const du = wavfile.uniquePath(&er.dir_buf, d0) catch |e| {
             allocator.destroy(er);
             return failExport(st, e);
         };
@@ -2748,11 +2779,11 @@ fn exportSampleWav(sess: *Session, st: *hud.State) void {
         return;
     };
     var ubuf: [1024]u8 = undefined;
-    const path = render.uniquePath(&ubuf, want) catch |e| {
+    const path = wavfile.uniquePath(&ubuf, want) catch |e| {
         st.setStatus(std.fmt.bufPrint(&buf, "EXPORT SAMPLE failed: {}", .{e}) catch "EXPORT SAMPLE failed");
         return;
     };
-    var w = wav.streamBegin(path, smp.c5speed, .pcm16, smp.channels) catch |e| {
+    var w = wavfile.streamBegin(path, smp.c5speed, .pcm16, smp.channels) catch |e| {
         st.setStatus(std.fmt.bufPrint(&buf, "EXPORT SAMPLE failed: {}", .{e}) catch "EXPORT SAMPLE failed");
         return;
     };
@@ -2781,7 +2812,7 @@ fn exportSampleWav(sess: *Session, st: *hud.State) void {
 /// receipt says so. Nothing half-written survives (M18).
 fn abortExport(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) void {
     if (sess.export_run) |er| {
-        er.job.abortDelete();
+        er.sink.abort(); // the partial wav dies (XXI.e: the sink owns the file)
         er.job.destroy();
         allocator.destroy(er);
         sess.export_run = null;
@@ -2800,6 +2831,9 @@ fn abortExport(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) voi
 
 const BounceRun = struct {
     job: *render.Job,
+    /// the preview's samples (XXI.e: the library renders to a MemSink
+    /// the app reads back — heap-stable, the job's spec points here)
+    mem: wavfile.MemSink,
     est_frames: u64,
     t0: i128,
 };
@@ -2932,9 +2966,17 @@ fn startBounceJob(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) 
         @max(est * 4, SAMPLE_RATE) + sc.tail_frames + SAMPLE_RATE,
         @as(u64, 600) * SAMPLE_RATE + sc.tail_frames,
     );
+    const br = allocator.create(BounceRun) catch {
+        bs.phase = .failed;
+        bs.setMessage("out of memory");
+        return;
+    };
+    // the MemSink lives in the heap-stable BounceRun, so the job's spec
+    // may point at it (XXI.e)
+    br.* = .{ .job = undefined, .mem = .{ .gpa = allocator }, .est_frames = est, .t0 = std.time.nanoTimestamp() };
     const spec = render.Spec{
         .sample_rate = SAMPLE_RATE,
-        .sink = .mem,
+        .sink = br.mem.sink(),
         .max_frames = cap,
         // THE SONG (XXI.b), shadowed; the mark IS the mute law here —
         // `setScope` replaces every mask whole, so the saved SID mutes
@@ -2943,13 +2985,8 @@ fn startBounceJob(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) 
         .bare = !bs.with_room,
         .scope = sc,
     };
-    const br = allocator.create(BounceRun) catch {
-        bs.phase = .failed;
-        bs.setMessage("out of memory");
-        return;
-    };
-    br.* = .{ .job = undefined, .est_frames = est, .t0 = std.time.nanoTimestamp() };
     br.job = render.Job.create(allocator, spec) catch |e| {
+        br.mem.deinit();
         allocator.destroy(br);
         bs.phase = .failed;
         var ebuf: [48]u8 = undefined;
@@ -2964,6 +3001,7 @@ fn startBounceJob(allocator: std.mem.Allocator, sess: *Session, st: *hud.State) 
 fn bounceFreeRun(allocator: std.mem.Allocator, sess: *Session) void {
     if (sess.bounce_run) |br| {
         br.job.destroy();
+        br.mem.deinit(); // after the job that fed it (XXI.e)
         allocator.destroy(br);
         sess.bounce_run = null;
     }
@@ -2988,7 +3026,7 @@ fn bounceFinish(
 ) void {
     const bs = &st.bnc;
     const br = sess.bounce_run orelse return;
-    const mem = br.job.mem.items;
+    const mem = br.mem.items();
     bounceFreeBufs(allocator, sess);
     const f32buf = allocator.dupe(f32, mem) catch {
         bounceFreeRun(allocator, sess);
@@ -3129,11 +3167,11 @@ fn bounceWriteWav(sess: *Session, st: *hud.State) void {
         return;
     };
     var ubuf: [1024]u8 = undefined;
-    const path = render.uniquePath(&ubuf, want) catch {
+    const path = wavfile.uniquePath(&ubuf, want) catch {
         bs.setMessage("could not name the file");
         return;
     };
-    var w = wav.streamBegin(path, SAMPLE_RATE, bs.format, 2) catch {
+    var w = wavfile.streamBegin(path, SAMPLE_RATE, bs.format, 2) catch {
         bs.setMessage("could not open the file");
         return;
     };
@@ -4962,7 +5000,7 @@ fn runSwiTest(
             }
             total += n;
         }
-        try wav.writeStereo16(path, SAMPLE_RATE, out.items);
+        try wavfile.writeStereo16(path, SAMPLE_RATE, out.items);
         var global_peak: f32 = 0;
         for (used_insts, peaks, 0..) |*inst, p, idx| {
             const fname = if (idx < swi_pool.names.len) swi_pool.names[idx] else "";
@@ -5050,7 +5088,7 @@ fn runDustTest(
             for (buf[0 .. n * 2]) |v| peak = @max(peak, @abs(v));
             done += n;
         }
-        try wav.writeStereo16(path, SAMPLE_RATE, out.items);
+        try wavfile.writeStereo16(path, SAMPLE_RATE, out.items);
         const p = &bank[0];
         std.debug.print(
             // XV — the chip is the SLOT's now, so the receipt names what
@@ -5131,7 +5169,7 @@ fn runDuskTest(allocator: std.mem.Allocator, maybe_wav: ?[]const u8) !void {
             for (buf[0 .. n * 2]) |v| peak = @max(peak, @abs(v));
             done += n;
         }
-        try wav.writeStereo16(path, SAMPLE_RATE, out.items);
+        try wavfile.writeStereo16(path, SAMPLE_RATE, out.items);
         const p = &bank[0];
         std.debug.print(
             "dusk-test: DUSK1 = K01 \"{s}\" (built-in table, {d} frames x {d}, ADSR {X:0>4})\n" ++
@@ -5222,7 +5260,7 @@ fn runSidTest(
             for (buf) |s| peak = @max(peak, @abs(s));
             total += 4096;
         }
-        try wav.writeStereo16(path, SAMPLE_RATE, out.items);
+        try wavfile.writeStereo16(path, SAMPLE_RATE, out.items);
         std.debug.print(
             "sid-test: rendered {d}s  peak {d:.3}  frames 1x={d} 2x={d} 4x={d}  -> {s}\n",
             .{ seconds, peak, tp.f50, tp.f100, tp.f200, path },
@@ -9966,7 +10004,7 @@ fn writeSwiSlot(
     path: []const u8,
 ) void {
     var buf: [96]u8 = undefined;
-    swiw.writeFile(allocator, &sess.song.swi_pool.insts[i], path) catch |err| {
+    wavfile.writeSwiFile(allocator, &sess.song.swi_pool.insts[i], path) catch |err| {
         st.setStatusImportant(std.fmt.bufPrint(&buf, "SWI SAVE FAILED: {}", .{err}) catch "SWI SAVE FAILED");
         return;
     };
@@ -10004,7 +10042,7 @@ fn applySwiSaveAs(
     const wi = i - sess.song.swi_pool.insts.len;
     if (wi >= sm.instruments.len) return;
     var buf: [96]u8 = undefined;
-    swiw.writeFile(allocator, &sm.instruments[wi], path) catch |err| {
+    wavfile.writeSwiFile(allocator, &sm.instruments[wi], path) catch |err| {
         st.setStatusImportant(std.fmt.bufPrint(&buf, "SWI SAVE FAILED: {}", .{err}) catch "SWI SAVE FAILED");
         return;
     };
@@ -17233,7 +17271,7 @@ fn exportSwmFiles(
         .chords = chords,
     }, stats);
     defer sm.deinit();
-    try sww.writeFile(allocator, sm, out_path);
+    try wavfile.writeSwmFile(allocator, sm, out_path);
 }
 
 /// The exported header's 40-char info line, SW convention:
@@ -17567,7 +17605,7 @@ fn adoptSwiBesideZon(
     const want = std.fmt.bufPrint(&pbuf, "{s}{c}{s}.swi", .{
         dir, std.fs.path.sep, name,
     }) catch return false;
-    const path = render.uniquePath(&ubuf, want) catch return false;
+    const path = wavfile.uniquePath(&ubuf, want) catch return false;
     writeSwiSlot(allocator, sess, st, i, path);
     return sess.song.swi_pool.paths[i].len != 0;
 }
@@ -18516,7 +18554,7 @@ fn applySwmSaveAs(
         typed_path
     else
         std.fmt.bufPrint(&pbuf, "{s}{s}", .{ stripSwExt(typed_path), sm.layout.ext }) catch typed_path;
-    sww.writeFile(allocator, sm, path) catch |err| {
+    wavfile.writeSwmFile(allocator, sm, path) catch |err| {
         st.setStatusImportant(std.fmt.bufPrint(&buf, "SWM SAVE FAILED: {s}", .{
             exportReason(err),
         }) catch "SWM SAVE FAILED");
@@ -18610,7 +18648,7 @@ fn writeSessionSwm(allocator: std.mem.Allocator, sess: *Session, st: *hud.State)
         st.setStatus("SAVE: the SWM has no file path");
         return false;
     };
-    sww.writeFile(allocator, sm, path) catch |err| {
+    wavfile.writeSwmFile(allocator, sm, path) catch |err| {
         var buf: [96]u8 = undefined;
         st.setStatusImportant(std.fmt.bufPrint(&buf, "SWM SAVE FAILED: {s}", .{
             exportReason(err),
@@ -18659,7 +18697,7 @@ fn adoptSessionSwm(
         return false;
     };
     const moved = if (sess.swm_path) |p| !std.mem.eql(u8, p, want) else true;
-    sww.writeFile(allocator, sm, want) catch |err| {
+    wavfile.writeSwmFile(allocator, sm, want) catch |err| {
         var ebuf: [96]u8 = undefined;
         st.setStatusImportant(std.fmt.bufPrint(&ebuf, "SWM SAVE FAILED: {s}", .{
             exportReason(err),
@@ -22103,8 +22141,19 @@ fn runSession(
                 st.exp.run.xrt = (@as(f32, @floatFromInt(st.exp.run.frames)) /
                     @as(f32, @floatFromInt(SAMPLE_RATE))) / @max(el_s, 1e-6);
             }
+            // THE WAV's sizes are patched when the part is done (XXI.e:
+            // the library's Job no longer owns the file — the old
+            // in-job writer.finish() failure surfaced as a step error,
+            // so a finish failure here routes to the same failed path)
+            if (finished != null) fs: {
+                er.sink.finish() catch |e| {
+                    failed = e;
+                    finished = null;
+                    break :fs;
+                };
+            }
             if (failed) |e| {
-                er.job.abortDelete();
+                er.sink.abort();
                 er.job.destroy();
                 allocator.destroy(er);
                 sess.export_run = null;

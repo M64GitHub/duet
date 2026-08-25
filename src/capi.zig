@@ -813,6 +813,20 @@ test "open refuses NULL, an unknown name and garbage — with a code and words" 
     try noLeaks();
 }
 
+/// A MemSink in miniature (the app has the real one): the C ABI's own
+/// tests capture the library's render through the Job's Sink callback.
+const Collect = struct {
+    data: std.ArrayList(f32) = .{},
+    gpa: std.mem.Allocator,
+    fn write(ctx: *anyopaque, x: []const f32) anyerror!void {
+        const self: *Collect = @ptrCast(@alignCast(ctx));
+        try self.data.appendSlice(self.gpa, x);
+    }
+    fn sink(self: *Collect) duet.bounce.Sink {
+        return .{ .ctx = self, .write = write };
+    }
+};
+
 /// The C road against the bounce's: the same bytes in, `--render`'s
 /// 4096-frame chunks, the s16 law — what tools/capi-ab.sh proves from
 /// the shell with the real binaries, pinned here in-process.
@@ -820,12 +834,15 @@ fn expectRenderParity(path: []const u8, name: [*:0]const u8, kind: song_mod.Kind
     const gpa = t.allocator;
     const bytes = try readCorpus(gpa, path);
     defer gpa.free(bytes);
-    // the library's own render: a bounce Job to memory
+    // the library's own render: a bounce Job to a collect sink (XXI.e —
+    // the Job does no I/O; the samples come back through the callback)
     const doc = try duet.Song.open(gpa, bytes, kind, null, null);
     defer doc.destroy();
+    var col = Collect{ .gpa = gpa };
+    defer col.data.deinit(gpa);
     const job = try duet.Bounce.create(gpa, .{
         .sample_rate = 48000,
-        .sink = .mem,
+        .sink = col.sink(),
         .max_frames = 20 * 48000,
         .song = doc,
     });
@@ -854,8 +871,8 @@ fn expectRenderParity(path: []const u8, name: [*:0]const u8, kind: song_mod.Kind
         total += take;
     }
     try t.expectEqual(st.frames, total);
-    try t.expectEqual(job.mem.items.len, out.items.len);
-    for (job.mem.items, out.items) |a, b| try t.expectEqual(wav.pcm16(a), b);
+    try t.expectEqual(col.data.items.len, out.items.len);
+    for (col.data.items, out.items) |a, b| try t.expectEqual(wav.pcm16(a), b);
     var pos: Position = undefined;
     duet_engine_position(e, &pos);
     // ended exactly when the render road said 0 before the cap
