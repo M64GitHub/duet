@@ -9,7 +9,7 @@
 // is HEARD, not the moment it was rendered.
 
 const KIND = ['row', 'order', 'pattern_loop', 'song_loop', 'song_end', 'note_on', 'note_off', 'effect', 'volcol', 'marker'];
-const ENOSYS = 52, EBADF = 8;
+const ENOSYS = 52, EBADF = 8, ENOENT = 44;
 
 // An AudioWorkletGlobalScope is a small world: no text codec is promised
 // there, so the page sends names as UTF-8 bytes and this decodes the
@@ -66,13 +66,31 @@ class DuetProcessor extends AudioWorkletProcessor {
   // before any song plays.
   instantiate(bytes) {
     try { this.instantiateOrThrow(bytes); }
-    catch (e) { console.error('[duet-worklet]', e); this.port.postMessage({ type: 'error', message: 'the wasm module could not start: ' + (e && e.message ? e.message : e) }); }
+    catch (e) {
+      this.E = null; // a module that did not finish starting is no module: every verb is refused from here
+      console.error('[duet-worklet]', e);
+      this.port.postMessage({ type: 'error', message: 'the wasm module could not start: ' + (e && e.message ? e.message : e) });
+    }
   }
   instantiateOrThrow(bytes) {
     const self = this;
-    // the four WASI imports libc's stdio brings along; nothing on the
-    // render road ever calls them. A write goes to the page's console.
+    // THE WASI STUB. Nothing on the render road calls any of these; libc's
+    // start-up does: `_initialize` walks the preopened directories with
+    // fd_prestat_get until EBADF — answer anything else (ENOSYS!) and
+    // wasi-libc _Exit(71)s (s136b: a Debug module imports twelve of
+    // these, a ReleaseSmall one four). A write goes to the page's console.
+    const zero32 = (ptr) => { self.view().setUint32(ptr, 0, true); return 0; };
     const wasi = {
+      fd_prestat_get: () => EBADF, fd_prestat_dir_name: () => EBADF,   // no preopens: the walk ends
+      fd_fdstat_get: () => EBADF, fd_filestat_get: () => EBADF, fd_close: () => EBADF, fd_seek: () => EBADF,
+      fd_read: () => EBADF, fd_pwrite: () => EBADF, fd_pread: () => EBADF, fd_sync: () => EBADF,
+      path_open: () => ENOENT, path_filestat_get: () => ENOENT, path_unlink_file: () => ENOENT,
+      environ_sizes_get: (count, size) => { zero32(count); zero32(size); return 0; }, environ_get: () => 0,
+      args_sizes_get: (count, size) => { zero32(count); zero32(size); return 0; }, args_get: () => 0,
+      clock_time_get: (id, precision, out) => { self.view().setBigUint64(out, BigInt(Math.round(Date.now() * 1e6)), true); return 0; },
+      clock_res_get: (id, out) => { self.view().setBigUint64(out, 1000000n, true); return 0; },
+      random_get: (ptr, len) => { const m = self.mem(); for (let i = 0; i < len; i++) m[ptr + i] = (Math.random() * 256) | 0; return 0; },
+      sched_yield: () => 0, poll_oneoff: () => ENOSYS,
       fd_write(fd, iovs, iovsLen, nwritten) {
         const v = self.view(); let total = 0, text = '';
         for (let i = 0; i < iovsLen; i++) {
@@ -159,7 +177,7 @@ class DuetProcessor extends AudioWorkletProcessor {
   dispatch(m) {
     const E = this.E;
     if (m.type === 'module') { this.instantiate(m.bytes); return; }
-    if (!E) return;
+    if (!E) { if (m.type === 'open') this.fail('the wasm module did not start — reload the page; the console has the reason'); return; }
     if (m.type === 'open') { this.open(m.files, m.main); return; }
     if (m.type === 'close') { this.close(); return; }
     if (!this.eng) return;

@@ -129,7 +129,18 @@ pub fn build(b: *std.Build) void {
     // the fast build, for a live session with a heavy song and for a
     // release. The option used to be DUET's own, defaulting to
     // ReleaseFast; movy hard-coded the same for itself.
-    const optimize = b.standardOptimizeOption(.{});
+    // The same option `standardOptimizeOption` declares, read by hand so
+    // its ABSENCE is visible (s136b): the web player's default is
+    // ReleaseSmall — `zig build serve` at Debug served an 11 MB module
+    // that could not keep up — while `-Doptimize=…` / `--release=…`,
+    // when given, still reach every artifact including the module.
+    const optimize_opt = b.option(std.builtin.OptimizeMode, "optimize", "Prioritize performance, safety, or binary size (-O flag)");
+    const optimize: std.builtin.OptimizeMode = optimize_opt orelse switch (b.release_mode) {
+        .off => .Debug,
+        .fast, .any => .ReleaseFast,
+        .safe => .ReleaseSafe,
+        .small => .ReleaseSmall,
+    };
 
     // movy follows DUET's mode (it takes the standard options since its
     // s129 commit): a Debug duet gets a Debug movy, a fast one a fast one.
@@ -317,16 +328,18 @@ pub fn build(b: *std.Build) void {
     // page (examples/webplay/), the gallery, the font and its license,
     // so the directory serves as-is (`zig build serve`). NOT in the
     // default step: it is the whole library compiled again, and
-    // tools/wasm-ab.sh is its pin. The mode follows -Doptimize like
-    // everything else; ReleaseSmall is the web's (2.4 MB, 253 KB
-    // gzipped, 22x real time on two chips), Debug is the leak gate's.
+    // tools/wasm-ab.sh is its pin. The mode: ReleaseSmall unless
+    // -Doptimize / --release says otherwise (s136b) — the web's mode is
+    // 2.4 MB, 253 KB gzipped, 22x real time on two chips; a Debug module
+    // (`-Doptimize=Debug`, the leak gate's) is 11 MB and cannot keep up.
     {
+        const wasm_optimize: std.builtin.OptimizeMode = if (optimize_opt != null or b.release_mode != .off) optimize else .ReleaseSmall;
         const wasm_target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .wasi });
-        const mod_duet_wasm = duetModule(b, wasm_target, optimize, .{ .public = false, .single_threaded = true });
+        const mod_duet_wasm = duetModule(b, wasm_target, wasm_optimize, .{ .public = false, .single_threaded = true });
         const wasm_mod = b.createModule(.{
             .root_source_file = b.path("src/wasm.zig"),
             .target = wasm_target,
-            .optimize = optimize,
+            .optimize = wasm_optimize,
             .link_libc = true,
             .link_libcpp = true,
             .single_threaded = true,
