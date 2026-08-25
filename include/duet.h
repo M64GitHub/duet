@@ -187,7 +187,7 @@ size_t duet_engine_render_s16(duet_engine *eng, int16_t *interleaved, size_t fra
 
 void duet_engine_play(duet_engine *eng);       /* from the top (every transport reset) */
 void duet_engine_resume(duet_engine *eng);     /* carry on where it stands; an ended one starts over */
-void duet_engine_stop(duet_engine *eng);       /* silence, position kept; every sounding voice killed */
+void duet_engine_stop(duet_engine *eng);       /* silence, position kept; every voice killed AND the mixer emptied */
 void duet_engine_rewind(duet_engine *eng);     /* stop AND back to the top */
 void duet_engine_pause(duet_engine *eng);      /* THE FREEZE: silence, nothing advances, envelopes resume mid-flight */
 void duet_engine_unpause(duet_engine *eng);

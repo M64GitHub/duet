@@ -414,6 +414,18 @@ pub const DustRack = struct {
         }
     }
 
+    /// XXIII.c THE MIXER FLUSH — the SLOT STRIPS' half. `requestReset`
+    /// is the note engine's silence; this is the mixer state a slot's
+    /// strip holds after it: the DC blocker and the 3-band's ring
+    /// memory. Called from the graph's flush at a render span head,
+    /// on the audio thread, which is why it touches no instance.
+    pub fn flushStrips(self: *DustRack) void {
+        for (0..MAX) |s| {
+            self.dc[s].reset();
+            self.eq[s].resetState();
+        }
+    }
+
     /// Ask every armed slot to silence itself at the next span head —
     /// the UI-thread-safe half (the jam's `reset_request` shape).
     pub fn requestReset(self: *DustRack) void {

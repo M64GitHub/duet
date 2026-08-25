@@ -553,6 +553,17 @@ pub const Engine = struct {
     /// tracker key): `render` emits silence and advances nothing; the
     /// chips keep their registers, an envelope resumes mid-flight.
     paused: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+    /// XXIII.c THE MIXER FLUSH (m64, DESIGN-WEB § 1: *stop is dead
+    /// silence, the mixer's tails too*). `stop` and `rewind` kill every
+    /// VOICE, but a delay line, a reverb tank and a chorus buffer hold
+    /// audio of their own and used to ring out over seconds after the
+    /// transport had gone (test1.zon: -12 dB/s). This is the request
+    /// that empties them, `silence_request`'s shape: set by the host
+    /// verb, taken at the next render span head — the one place the
+    /// audio thread owns the mixer's state — so the whole mixer is
+    /// dead within one span. A bounce never stops mid-way, so no
+    /// render moves.
+    flush_request: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     /// THE EVENT RING (XXI.d, § 5.3): every dispatch the graph makes —
     /// rows, orders, loops, the end, notes, effects, THE MARKERS —
     /// stamped in `frames`, for ONE host thread to `pop`. Fills and
@@ -1155,7 +1166,9 @@ pub const Engine = struct {
     /// silence, the PCM jam's kill and both synth racks' resets ride
     /// along — each taken at its owner's next span head. M33: the
     /// grid's sends live exactly as long as the transport does, so the
-    /// automation layer is handed back to the console here.
+    /// automation layer is handed back to the console here. XXIII.c:
+    /// and THE MIXER'S TAILS with them — the sends' delay lines and
+    /// tanks used to ring on for seconds after the last voice died.
     pub fn stop(self: *Engine) void {
         self.auto.clear();
         if (self.player) |p| p.playing.store(false, .release);
@@ -1165,6 +1178,7 @@ pub const Engine = struct {
         if (self.player) |p| p.jamPush(false, pl.JAM_KILL_ALL, 0);
         if (self.dust) |d| d.requestReset();
         if (self.dusk) |d| d.requestReset();
+        self.flush_request.store(true, .release); // ... and the mixer (XXIII.c)
         self.paused.store(false, .release);
     }
 
@@ -1185,7 +1199,26 @@ pub const Engine = struct {
         if (self.player) |p| p.jamPush(false, pl.JAM_KILL_ALL, 0);
         if (self.dust) |d| d.requestReset();
         if (self.dusk) |d| d.requestReset();
+        self.flush_request.store(true, .release); // ... and the mixer (XXIII.c)
         self.paused.store(false, .release);
+    }
+
+    /// XXIII.c THE MIXER FLUSH, the audio thread's half: every stage
+    /// that HOLDS audio forgets it. The send units and their return
+    /// strips (`FxRack.reset` — the offline start's own reset, so a
+    /// stopped engine stands exactly where a fresh one does), the
+    /// master chain's EQ and dynamics, and the ring memory of the PCM,
+    /// chip, DUST and DUSK strips. Called at a span head, before
+    /// anything renders into the buses, and the knobs are re-read on
+    /// the way out (both resets raise `seen`), so the next play starts
+    /// from the room as it stands and not from a ramp.
+    fn flushMixer(self: *Engine) void {
+        if (self.fx) |f| f.reset();
+        self.master.reset();
+        if (self.player) |p| p.flushStrips();
+        if (self.sid_ok) self.sid.flushStrips();
+        if (self.dust) |d| d.flushStrips();
+        if (self.dusk) |d| d.flushStrips();
     }
 
     /// THE FREEZE (s129's ruling: a library verb, no tracker key):
@@ -1686,6 +1719,9 @@ pub const Engine = struct {
 
     fn renderSpan(self: *Engine, out: []f32) void {
         @memset(out, 0);
+        // XXIII.c: a stop's mixer flush, taken here — before a single
+        // send is written and before the rack reads its knobs
+        if (self.flush_request.swap(false, .acq_rel)) self.flushMixer();
         const frames = out.len / 2;
         // the output clock at this span's head — the ring's stamps are
         // this plus the tick's offset inside the span (XXI.d)
@@ -1958,6 +1994,56 @@ test "host: the loop law — once ends on the pass, times(1) on the second, a li
     // ... and a restart re-arms the granted passes
     twice.play();
     try t.expectEqual(2 * PASS_FRAMES, renderUntilEnded(twice, 10 * PASS_FRAMES));
+}
+
+test "host: XXIII.c — a stop empties the mixer, and the next span is dead silence" {
+    const gpa = t.allocator;
+    const doc = try testSong(gpa);
+    defer doc.destroy();
+    // a delay at 95 % feedback on the two beeping channels: the tail
+    // this letter is about, in a song with nothing else that rings
+    doc.room.fx.delay.on = true;
+    doc.room.fx.delay.fdbk = 95;
+    doc.room.chan_send[0] = @splat(0);
+    doc.room.chan_send[0][@intFromEnum(fxm.Unit.delay)] = 100;
+    doc.room.chan_send[1] = doc.room.chan_send[0];
+    const eng = try Engine.create(gpa, doc, .{}, .{ .sample_rate = 48000, .loop = .forever });
+    defer eng.destroy();
+    eng.play();
+    var buf: [4096 * 2]f32 = undefined;
+    var i: usize = 0;
+    while (i < 12) : (i += 1) eng.render(&buf); // ~1 s of song
+    var peak: f32 = 0;
+    for (buf) |v| peak = @max(peak, @abs(v));
+    try t.expect(peak > 0.01); // it is sounding
+    // ... and the delay line is holding a second of echo
+    const line = &eng.fx.?.delay.buf;
+    var held: f32 = 0;
+    for (line) |*side| for (side) |v| {
+        held = @max(held, @abs(v));
+    };
+    try t.expect(held > 0.01);
+    // THE STOP: the transport goes, and so does everything the mixer
+    // was holding — one span, no tail
+    eng.stop();
+    eng.render(&buf);
+    for (buf) |v| try t.expectEqual(@as(f32, 0), v);
+    held = 0;
+    for (line) |*side| for (side) |v| {
+        held = @max(held, @abs(v));
+    };
+    try t.expectEqual(@as(f32, 0), held);
+    // the room is not forgotten with the tail: the same play sounds again
+    eng.play();
+    i = 0;
+    while (i < 12) : (i += 1) eng.render(&buf);
+    peak = 0;
+    for (buf) |v| peak = @max(peak, @abs(v));
+    try t.expect(peak > 0.01);
+    // ... and `rewind` flushes it too
+    eng.rewind();
+    eng.render(&buf);
+    for (buf) |v| try t.expectEqual(@as(f32, 0), v);
 }
 
 test "host: setMute/setSolo by target recompose the four masks" {

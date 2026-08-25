@@ -897,6 +897,17 @@ pub const Player = struct {
         self.any_sum_send = fxm.anyGain(self.sum_send_g);
     }
 
+    /// XXIII.c THE MIXER FLUSH — the PCM STRIPS' half: the ring memory
+    /// of the channel EQs and of the IT-SUM strip's, which is the only
+    /// audio the player's mixer stages HOLD (a fader's `cur` is where
+    /// the gain stands, not a tail — zeroing it would make the next
+    /// play fade in). Called from the graph's flush at a render span
+    /// head, on the audio thread.
+    pub fn flushStrips(self: *Player) void {
+        self.sum_eq.resetState();
+        for (&self.chan_eqs) |*eq| eq.resetState();
+    }
+
     /// THE SONG LEVEL this span renders at (XIX): the live GV (a Vxx
     /// may have moved it) and the module's MV, as `songLevelOf`.
     pub fn songLevel(self: *const Player) f32 {

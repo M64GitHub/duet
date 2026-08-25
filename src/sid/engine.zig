@@ -512,11 +512,31 @@ pub const SidEngine = struct {
     /// instrument with no gate-off in its WF table kept playing on SID 2
     /// forever. A write to a parked slot is a no-op in the engine, so a
     /// 1SID render is unchanged.
+    ///
+    /// XXIII.c measured what a silenced chip still puts out and did NOT
+    /// widen this: writing $18 (the main volume) to 0 as well makes it
+    /// WORSE, not better (test1.zon: a 0.012 offset becomes 0.030).
+    /// What is left is reSID's EXTERNAL FILTER, whose highpass steps by
+    /// `w0hp*delta_t*(Vlp - Vhp) >> 20` in integers — under about 10000
+    /// of a 734400 full scale that step TRUNCATES TO ZERO, so the DC it
+    /// is there to remove gets stuck at up to ~1.2 % and stays. It is
+    /// not a stop artifact: it rides every render, at every moment.
+    /// GOTCHAS § THE WEB PLAYER has the measurement.
     fn silenceAll(self: *SidEngine) void {
         for (0..MAX_SIDS) |chip| {
             var v: u8 = 0;
             while (v < 3) : (v += 1) self.write(chip, v * 7 + 4, 0); // wave+gate off
         }
+    }
+
+    /// XXIII.c THE MIXER FLUSH — the CHIP STRIPS' half. `silenceAll`
+    /// is the registers; this is the mixer state each chip's strip
+    /// holds: the 3-band's ring memory, which would keep sounding for
+    /// a few samples after the last register write. The graph calls it
+    /// at a render span head, on the audio thread, with the rest of
+    /// the flush.
+    pub fn flushStrips(self: *SidEngine) void {
+        for (&self.chip_eq) |*eq| eq.resetState();
     }
 
     pub fn write(self: *SidEngine, sid_idx: usize, addr: u8, value: u8) void {

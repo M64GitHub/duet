@@ -351,6 +351,17 @@ pub const DuskRack = struct {
         }
     }
 
+    /// XXIII.c THE MIXER FLUSH — the SLOT STRIPS' half, DUST's shape
+    /// one bank over: the pair of DC blockers and the pair of 3-bands
+    /// each slot's strip carries, flushed at a render span head on the
+    /// audio thread (no instance is touched).
+    pub fn flushStrips(self: *DuskRack) void {
+        for (0..MAX) |s| {
+            for (&self.dc[s]) |*d| d.reset();
+            for (&self.eq[s]) |*e| e.resetState();
+        }
+    }
+
     /// Ask every armed slot to silence itself at the next span head —
     /// the UI-thread-safe half (dust's shape).
     pub fn requestReset(self: *DuskRack) void {
