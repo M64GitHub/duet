@@ -1536,6 +1536,13 @@ fn advanceScan(c: *const TableClock, r: *TableRun) void {
 /// last wrote, and the ring the keyboard talks through. The reSID
 /// instance behind it belongs to `dustrack.zig`; this object only ever
 /// emits `(reg, val, src)`.
+/// XXI.d — what the ring hears from a SYN column: the cell's dispatch
+/// in the dialect's own bytes (the effect letter and its parameter, the
+/// velocity, the note — the player stamps and pushes).
+pub const EvKind = enum(u8) { note_on, note_off, effect, volcol };
+pub const Ev = struct { kind: EvKind, a: u8 = 0, b: u8 = 0 };
+pub const EventFn = *const fn (ctx: *anyopaque, slot: u8, ev: Ev) void;
+
 pub const Slot = struct {
     /// THE BANK, LIVE (s44): a pointer into the session's own array, so
     /// an edit is audible on the next note with no rebuild and no copy
@@ -1753,6 +1760,11 @@ pub const Slot = struct {
     blk_steps: u32 = 0,
 
     ring: Ring = .{},
+    /// XXI.d — THE EVENT RING's hook, installed by the graph after
+    /// `arm` (an arm rebuilds the slot); null = nobody listens.
+    event_fn: ?EventFn = null,
+    event_ctx: *anyopaque = undefined,
+    event_slot: u8 = 0,
     /// UI sets it on arm/park/stop; the audio thread silences the chip
     /// and forgets every held value at the next span head.
     reset_request: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
@@ -3505,7 +3517,16 @@ pub const Slot = struct {
     /// A cell, applied. `row` and the note delay's own countdown both
     /// land here, so a delayed cell is the SAME cell one tick later and
     /// not a second dialect.
+    inline fn event(self: *const Slot, ev: Ev) void {
+        if (self.event_fn) |f| f(self.event_ctx, self.event_slot, ev);
+    }
+
     fn applyRow(self: *Slot, c: SynCell) void {
+        // the ring hears the cell as the dialect spells it (XXI.d)
+        if (c.fx != 0) self.event(.{ .kind = .effect, .a = c.fx, .b = c.param });
+        if (c.vel) |v| self.event(.{ .kind = .volcol, .a = v });
+        if (c.note != 0 and c.fx != FX_G)
+            self.event(.{ .kind = if (c.note <= 120) .note_on else .note_off, .a = c.note, .b = c.ins });
         // ---- the effect column, which the note then answers to -------
         var glide_to: ?u8 = null;
         // A ROW WITHOUT A SLIDE STOPS THE SLIDE. IT's own model: these

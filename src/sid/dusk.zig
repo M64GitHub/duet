@@ -1317,8 +1317,8 @@ pub const Cell = struct {
 /// the datasheet's own table (attack times 2 ms..8 s = period * 256
 /// cycles; decay/release run the same periods ~3x through the ladder).
 pub const RATE_CYCLES: [16]u32 = .{
-    9,     32,    63,    95,    149,   220,  267,  313,
-    392,   977,   1954,  3126,  3907,  11720, 19532, 31251,
+    9,   32,  63,   95,   149,  220,   267,   313,
+    392, 977, 1954, 3126, 3907, 11720, 19532, 31251,
 };
 
 /// The exponential ladder: below each counter threshold the fall slows
@@ -1622,6 +1622,12 @@ pub const TraceFn = *const fn (ctx: *anyopaque, t: u64, slot: u8, ev: TraceEv) v
 
 // --------------------------------------------------------------- the slot
 
+/// XXI.d — what the ring hears from a DUSK column (dust's shape, one
+/// bank over): the cell's dispatch in the dialect's own bytes.
+pub const EvKind = enum(u8) { note_on, note_off, effect, volcol };
+pub const Ev = struct { kind: EvKind, a: u8 = 0, b: u8 = 0 };
+pub const EventFn = *const fn (ctx: *anyopaque, slot: u8, ev: Ev) void;
+
 pub const Slot = struct {
     /// THE BANK, LIVE (s44's law): a pointer into the session's own
     /// array, so an edit is audible on the sounding note. Null =
@@ -1751,6 +1757,13 @@ pub const Slot = struct {
     /// entrances (`row`, `tickRow`'s fire, `drain`) and by the glide's
     /// fallback, read by every event the dispatch causes
     trace_src: TraceSrc = .jam,
+    /// XXI.d — THE EVENT RING's hook, installed by the graph after
+    /// `arm` (an arm rebuilds the slot); null = nobody listens. The
+    /// trace above is the OFFLINE stream (the oracle); this is the
+    /// live one.
+    event_fn: ?EventFn = null,
+    event_ctx: *anyopaque = undefined,
+    event_slot: u8 = 0,
 
     // ---- UI-thread producers -------------------------------------
 
@@ -1820,6 +1833,10 @@ pub const Slot = struct {
     /// state a session ever runs), a line while `--dusk-trace` reads.
     inline fn trace(self: *Slot, ev: TraceEv) void {
         if (self.trace_fn) |tf| tf(self.trace_ctx, self.trace_pos, self.trace_slot, ev);
+    }
+
+    inline fn event(self: *const Slot, ev: Ev) void {
+        if (self.event_fn) |f| f(self.event_ctx, self.event_slot, ev);
     }
 
     /// A PENDING RESET IS TAKEN BY WHOEVER REACHES IT FIRST, before
@@ -1896,6 +1913,11 @@ pub const Slot = struct {
     /// effect first (`Gxx` decides whether the note retriggers or is a
     /// destination), then velocity, then the note.
     fn applyRow(self: *Slot, c: Cell) void {
+        // the ring hears the cell as the dialect spells it (XXI.d)
+        if (c.fx != 0) self.event(.{ .kind = .effect, .a = c.fx, .b = c.param });
+        if (c.vel) |v| self.event(.{ .kind = .volcol, .a = v });
+        if (c.note != 0 and c.fx != FX_G)
+            self.event(.{ .kind = if (c.note <= 120) .note_on else .note_off, .a = c.note, .b = c.ins });
         var glide_to: ?u8 = null;
         // A ROW WITHOUT A SLIDE STOPS THE SLIDE. IT's own model: these
         // commands run for the row that carries them, and the pitch

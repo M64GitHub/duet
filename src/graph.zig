@@ -57,6 +57,7 @@ const dustrack = @import("sid/dustrack.zig"); // ... and its reSID side
 const duskm = @import("sid/dusk.zig"); // DUSK (XIV) — the wavetable core
 const duskrack = @import("sid/duskrack.zig"); // ... and its frame-memory side
 const song_mod = @import("song.zig"); // THE SONG IS ONE (XXI.b) — the document the Engine binds
+const events = @import("events.zig"); // XXI.d THE EVENT RING
 
 // ------------------------------------------------------------ the glue
 // Moved verbatim from render.zig (XXI.a), which had them verbatim from
@@ -208,6 +209,10 @@ pub fn wireHybrid(
             .pool = pool,
             .write_fn = ChipWire.write,
             .write_ctx = &rc.wire,
+            // XXI.d: the ring hears this chip's cells through the player
+            .event_fn = pl.Player.sdEvent,
+            .event_ctx = p,
+            .event_idx = @intCast(ci),
             .sid_amount = @intCast(n), // the rig's export target (see swtables.SEQFX)
             // the session's (or the job's) chord table, live (s37)
             .chords_src = chords_src,
@@ -547,6 +552,12 @@ pub const Engine = struct {
     /// tracker key): `render` emits silence and advances nothing; the
     /// chips keep their registers, an envelope resumes mid-flight.
     paused: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+    /// THE EVENT RING (XXI.d, § 5.3): every dispatch the graph makes —
+    /// rows, orders, loops, the end, notes, effects, THE MARKERS —
+    /// stamped in `frames`, for ONE host thread to `pop`. Fills and
+    /// drops (counted) when nobody drains it — the tracker does not,
+    /// yet; a host reads `events.takeDropped()` beside its drain.
+    events: events.Ring = .{},
 
     /// Build the whole graph over `bind`. STRUCTURAL: nothing renders
     /// until this returns. Under `opts.jam` the keyboard's chip 0 is
@@ -641,6 +652,10 @@ pub const Engine = struct {
             p.wireRoom(&song.room, &song.room_gen); // M17: before the device
             p.wireAuto(&self.auto); // M33: ... and where the grid's sends land
             p.wireProbe(&self.tap.probe); // XVIII: ... and the scope's own ring
+            // XXI.d: ... the event ring, and the markers it fires
+            p.events = &self.events;
+            p.markers = &song.markers;
+            p.n_markers = &song.n_markers;
         }
         // THE JAM READS THE LIVE ARRAYS, both of them (s44): the loose pool
         // (S##) and the module's own bank (W##), in the rack's order. They
@@ -720,6 +735,9 @@ pub const Engine = struct {
                     cp.* = .{ .sw = sp, .engine = sid };
                     self.coplay = cp;
                     wireCoPlay(self.player.?, cp, song.sw_module.?.header.fspeed);
+                    // XXI.d: the SW rows ride the IT player's clock
+                    sp.event_fn = pl.Player.swEvent;
+                    sp.event_ctx = self.player.?;
                     sw_rig.it_playing = &self.player.?.playing;
                     sw_rig.setMode(.hybrid);
                 } else {
@@ -729,6 +747,9 @@ pub const Engine = struct {
                         50.0 * @as(f64, @floatFromInt(song.sw_module.?.header.fspeed)),
                     );
                     sw_rig.setMode(.song);
+                    // XXI.d: the lane fires the rows — the rack's clock stamps them
+                    sp.event_fn = Engine.swEventLane;
+                    sp.event_ctx = self;
                 }
                 sid.enabled.store(true, .release);
             }
@@ -906,6 +927,13 @@ pub const Engine = struct {
                     rig.dust[s].model, // XV — the SLOT's chip, not the patch's
                     rig.quality,
                 ) catch rack.park(s);
+                // XXI.d: the ring hears the slot's cells (an arm rebuilt
+                // the slot, so the hook lands after it)
+                if (self.player) |p| {
+                    rack.slots[s].event_fn = pl.Player.dustEvent;
+                    rack.slots[s].event_ctx = p;
+                    rack.slots[s].event_slot = @intCast(s);
+                }
             } else rack.park(s);
         }
         rack.enabled.store(rack.anyOn(), .release);
@@ -953,6 +981,11 @@ pub const Engine = struct {
         for (0..sidrig.MAX_DUSK) |s| {
             if (rig.dusk[s].on) {
                 rack.arm(s, &self.song.dusk_bank, rig.dusk[s].patch) catch rack.park(s);
+                if (self.player) |p| { // XXI.d, dust's road one bank over
+                    rack.slots[s].event_fn = pl.Player.duskEvent;
+                    rack.slots[s].event_ctx = p;
+                    rack.slots[s].event_slot = @intCast(s);
+                }
             } else rack.park(s);
         }
         rack.enabled.store(rack.anyOn(), .release);
@@ -974,6 +1007,30 @@ pub const Engine = struct {
     /// Is the IT player driving hybrid chips (the M7 road)?
     pub fn hybridOn(self: *const Engine) bool {
         return self.live.chips.len > 0;
+    }
+
+    /// THE LANE-ROAD SW HOOK (XXI.d): a standalone SWM's transport is
+    /// fired by the rack's song lane, so its rows are stamped with the
+    /// rack's output clock at the lane boundary (`SidEngine.clock`).
+    fn swEventLane(ctx: *anyopaque, ev: swplayer.Ev) void {
+        const self: *Engine = @ptrCast(@alignCast(ctx));
+        self.events.push(.{
+            .frame = self.sid.clock,
+            .kind = switch (ev.kind) {
+                .row => .row,
+                .note_on => .note_on,
+                .note_off => .note_off,
+                .effect => .effect,
+            },
+            .dialect = .sw,
+            .channel = ev.track,
+            .tick = 0,
+            .order = ev.seq,
+            .pattern = ev.ptn,
+            .row = ev.row,
+            .a = ev.a,
+            .b = ev.b,
+        });
     }
 
     // --------------------------------------------------------- the verbs
@@ -1595,7 +1652,13 @@ pub const Engine = struct {
     fn renderSpan(self: *Engine, out: []f32) void {
         @memset(out, 0);
         const frames = out.len / 2;
+        // the output clock at this span's head — the ring's stamps are
+        // this plus the tick's offset inside the span (XXI.d)
+        const base = self.frames.load(.monotonic);
+        if (self.player) |p| p.clock_base = base;
+        self.sid.clock_base = base;
         var taps = fxm.Taps{};
+
         if (self.fx) |f| {
             if (f.begin(frames)) taps = f.taps(0, frames);
         }
@@ -1945,4 +2008,188 @@ test "host: THE CHUNK LAW at a chip — exact on tick-aligned buffers; the +8 sl
     const ratio = try chipChunkRatio(gpa, 100);
     try t.expect(ratio > 0); // the shelf is real until it is taken
     try t.expect(ratio < 0.1); // ... and a REGRESSION is not this (a dropped tick reads ~1)
+}
+
+// ------------------------------------------------- XXI.d THE EVENT RING's pins
+
+/// Drain an Engine's ring into a list (the host's own loop).
+fn drainEvents(gpa: std.mem.Allocator, eng: *Engine) ![]events.Event {
+    var list: std.ArrayList(events.Event) = .{};
+    errdefer list.deinit(gpa);
+    while (eng.events.pop()) |ev| try list.append(gpa, ev);
+    return list.toOwnedSlice(gpa);
+}
+
+test "ring: rows land on the tick grid, notes/effects/volcol/markers carry their bytes, the loop and the end speak" {
+    const gpa = t.allocator;
+    const doc = try testSong(gpa);
+    defer doc.destroy();
+    const m = doc.module.?;
+    m.patterns[0].cells[4 * itf.MAX_CHANNELS + 0] = .{ .fx = 19, .fxparam = 0x30 }; // S30: inert, an effect byte
+    m.patterns[0].cells[8 * itf.MAX_CHANNELS + 1] = .{ .volcmd = .vol, .volparam = 32 };
+    m.patterns[0].cells[12 * itf.MAX_CHANNELS + 0] = .{ .note = itf.NOTE_OFF };
+    try t.expect(doc.setMarker(.{ .pattern = 0, .row = 16, .chan = 3, .value = 0x1234 }));
+    const eng = try Engine.create(gpa, doc, .{}, .{ .sample_rate = 48000, .loop = .{ .times = 1 } });
+    defer eng.destroy();
+    eng.start();
+    _ = renderUntilEnded(eng, 10 * PASS_FRAMES);
+    const evs = try drainEvents(gpa, eng);
+    defer gpa.free(evs);
+    try t.expectEqual(@as(u32, 0), eng.events.takeDropped());
+    // every row of the two passes, at k * ROW_FRAMES exactly, in order
+    var rows: usize = 0;
+    var saw_order = false;
+    var saw_note0 = false;
+    var saw_note1 = false;
+    var saw_fx = false;
+    var saw_vol = false;
+    var saw_off = false;
+    var saw_marker = false;
+    var saw_loop = false;
+    var saw_end = false;
+    for (evs) |ev| switch (ev.kind) {
+        .row => {
+            try t.expectEqual(rows * ROW_FRAMES, ev.frame);
+            try t.expectEqual(@as(u16, @intCast(rows % 64)), ev.row);
+            try t.expectEqual(@as(u16, 0), ev.pattern);
+            try t.expectEqual(@as(u8, 0), ev.tick);
+            rows += 1;
+        },
+        .order => {
+            try t.expectEqual(@as(u64, 0), ev.frame);
+            saw_order = true;
+        },
+        .note_on => {
+            try t.expectEqual(events.Dialect.it, ev.dialect);
+            if (ev.frame == 0 and ev.channel == 0) {
+                try t.expectEqual(@as(u8, 61), ev.a);
+                try t.expectEqual(@as(u8, 1), ev.b);
+                saw_note0 = true;
+            }
+            if (ev.frame == 0 and ev.channel == 1) saw_note1 = true;
+        },
+        .note_off => if (ev.frame == 12 * ROW_FRAMES and ev.channel == 0) {
+            try t.expectEqual(itf.NOTE_OFF, ev.a);
+            saw_off = true;
+        },
+        .effect => if (ev.frame == 4 * ROW_FRAMES) {
+            try t.expectEqual(@as(u8, 0), ev.channel);
+            try t.expectEqual(@as(u8, 19), ev.a);
+            try t.expectEqual(@as(u8, 0x30), ev.b);
+            try t.expectEqual(@as(u16, 4), ev.row);
+            saw_fx = true;
+        },
+        .volcol => if (ev.frame == 8 * ROW_FRAMES) {
+            try t.expectEqual(@as(u8, 1), ev.channel);
+            try t.expectEqual(@as(u8, 32), ev.b);
+            saw_vol = true;
+        },
+        .marker => {
+            try t.expectEqual(16 * ROW_FRAMES, ev.frame % PASS_FRAMES);
+            try t.expectEqual(@as(u8, 3), ev.channel);
+            try t.expectEqual(@as(u8, 0x34), ev.a);
+            try t.expectEqual(@as(u8, 0x12), ev.b);
+            try t.expectEqual(@as(u16, 16), ev.row);
+            saw_marker = true;
+        },
+        .song_loop => {
+            // .times(1): the list wraps at PASS (the granted pass) and
+            // again at 2*PASS, a tick before the map ends the song
+            try t.expectEqual(@as(u64, 0), ev.frame % PASS_FRAMES);
+            try t.expect(ev.frame == PASS_FRAMES or ev.frame == 2 * PASS_FRAMES);
+            saw_loop = true;
+        },
+
+        .song_end => {
+            try t.expectEqual(2 * PASS_FRAMES, ev.frame);
+            saw_end = true;
+        },
+        .pattern_loop => {},
+    };
+    try t.expectEqual(@as(usize, 128), rows); // two passes: .times(1)
+    try t.expect(saw_order and saw_note0 and saw_note1 and saw_fx and saw_vol and saw_off and saw_marker and saw_loop and saw_end);
+    // a stopped Engine (ended) emits nothing more
+    var buf: [256 * 2]f32 = undefined;
+    eng.render(&buf);
+    try t.expect(eng.events.pop() == null);
+}
+
+test "ring: the stream is the same whatever the host's buffer size (§ 7.4)" {
+    const gpa = t.allocator;
+    const doc = try testSong(gpa);
+    defer doc.destroy();
+    try t.expect(doc.setMarker(.{ .pattern = 0, .row = 3, .chan = 0, .value = 7 }));
+    const big = try Engine.create(gpa, doc, .{}, .{ .sample_rate = 48000, .loop = .forever });
+    defer big.destroy();
+    const small = try Engine.create(gpa, doc, .{}, .{ .sample_rate = 48000, .loop = .forever });
+    defer small.destroy();
+    big.start();
+    small.start();
+    const a = try gpa.alloc(f32, 4096 * 2);
+    defer gpa.free(a);
+    var done: u64 = 0;
+    while (done < 2 * PASS_FRAMES + 100) : (done += 4096) big.render(a);
+    done = 0;
+    while (done < 2 * PASS_FRAMES + 100) : (done += 64) small.render(a[0 .. 64 * 2]);
+    const ea = try drainEvents(gpa, big);
+    defer gpa.free(ea);
+    const eb = try drainEvents(gpa, small);
+    defer gpa.free(eb);
+    try t.expect(ea.len > 130); // two passes of rows, the notes, the markers, a loop
+    try t.expectEqual(ea.len, eb.len);
+    for (ea, eb) |x, y| try t.expect(std.meta.eql(x, y));
+}
+
+const DuskTraceCatch = struct {
+    frames: [8]u64 = @splat(0),
+    n: usize = 0,
+    fn hook(ctx: *anyopaque, tt: u64, slot: u8, ev: duskm.TraceEv) void {
+        const self: *DuskTraceCatch = @ptrCast(@alignCast(ctx));
+        _ = slot;
+        if (ev.kind != .note) return;
+        if (self.n < self.frames.len) self.frames[self.n] = tt;
+        self.n += 1;
+    }
+};
+
+test "ring: a DUSK note_on's frame is the trace road's own stamp (§ 7.4 — the two clocks agree)" {
+    const gpa = t.allocator;
+    const doc = try testSong(gpa);
+    defer doc.destroy();
+    doc.rig.dusk[0].on = true; // K01, the built-in table (sample $00 needs no bank)
+    const m = doc.module.?;
+    m.patterns[0].cells[0 * itf.MAX_CHANNELS + sidrig.DUSK_BASE] = .{ .note = 49, .ins = 1 };
+    m.patterns[0].cells[6 * itf.MAX_CHANNELS + sidrig.DUSK_BASE] = .{ .note = 61, .ins = 1 };
+    m.patterns[0].cells[9 * itf.MAX_CHANNELS + sidrig.DUSK_BASE] = .{ .note = 56, .ins = 1, .fx = 19, .fxparam = 0xD2 }; // SD2: two ticks late
+    const eng = try Engine.create(gpa, doc, .{}, .{ .sample_rate = 48000 });
+    defer eng.destroy();
+    const rack = eng.dusk orelse return error.NoDuskRack;
+    var caught = DuskTraceCatch{};
+    rack.slots[0].trace_fn = DuskTraceCatch.hook;
+    rack.slots[0].trace_ctx = &caught;
+    eng.start();
+    const buf = try gpa.alloc(f32, 1000 * 2); // an odd size: the ticks fall inside the buffers
+    defer gpa.free(buf);
+    var done: u64 = 0;
+    while (done < 12 * ROW_FRAMES) : (done += 1000) eng.render(buf);
+    const evs = try drainEvents(gpa, eng);
+    defer gpa.free(evs);
+    var ring_frames: [8]u64 = undefined;
+    var n: usize = 0;
+    for (evs) |ev| {
+        if (ev.kind == .note_on and ev.dialect == .dusk) {
+            try t.expectEqual(@as(u8, sidrig.DUSK_BASE), ev.channel);
+            if (n < 8) ring_frames[n] = ev.frame;
+            n += 1;
+        }
+    }
+    try t.expectEqual(@as(usize, 3), n);
+    try t.expectEqual(@as(usize, 3), caught.n);
+    try t.expectEqualSlices(u64, caught.frames[0..3], ring_frames[0..3]);
+    try t.expectEqual(@as(u64, 0), ring_frames[0]);
+    try t.expectEqual(6 * ROW_FRAMES, ring_frames[1]);
+    try t.expectEqual(9 * ROW_FRAMES + 2 * 960, ring_frames[2]); // the delayed cell's own tick
+    // ... and the delayed cell's event says which tick it dispatched on
+    for (evs) |ev| if (ev.kind == .note_on and ev.dialect == .dusk and ev.row == 9)
+        try t.expectEqual(@as(u8, 2), ev.tick);
 }

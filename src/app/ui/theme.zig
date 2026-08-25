@@ -73,6 +73,13 @@ pub const row_beat_bg = Rgb{ .r = 9, .g = 15, .b = 28 }; // the beat lift (the T
 pub const mark_bg = Rgb{ .r = 46, .g = 96, .b = 120 };
 pub const MARK_TINT: f32 = 0.42;
 pub const MARK_TINT_LIVE: f32 = 0.58;
+/// THE MARKERS (XXI.d): a sync marker is an OVERLAY on its cell — a
+/// wash over the row context like the mark's, in the amber of the SID
+/// badge, so it reads as "a fact about the song here" and never as a
+/// selection.
+pub const marker_bg = Rgb{ .r = 150, .g = 100, .b = 24 };
+pub const MARKER_TINT: f32 = 0.45;
+
 pub const lap_bg = Rgb{ .r = 24, .g = 13, .b = 36 }; // POLY lap start: violet wrap marker
 pub const chan_hdr = Rgb{ .r = 70, .g = 110, .b = 170 };
 pub const sid_hdr = Rgb{ .r = 255, .g = 196, .b = 96 }; // SID channel badge (warm amber vs the blue PCM scheme)

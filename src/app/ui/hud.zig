@@ -681,6 +681,15 @@ pub const State = struct {
     /// this SW track's column (a column IS a pattern), not the IT
     /// pattern. Set by the `l` key when the cursor stands on one.
     len_sw: ?u8 = null,
+    /// THE MARKERS (XXI.d): the popup ALT+K opens on the cursor's cell —
+    /// a decimal value (a QUANTITY, s48), ENTER sets, DEL clears, ESC.
+    marker_popup: bool = false,
+    marker_entry: [5]u8 = undefined,
+    marker_entry_n: usize = 0,
+    /// ... and the song's table, mirrored for the grid's overlay (a
+    /// slice into the Song's own array; the session refreshes it on
+    /// every edit and every load).
+    markers: []const duet.events.Marker = &.{},
 
     /// GO TO PATTERN (^G). A hundred-pattern song cannot be navigated by
     /// a browse key, and walking to the song screen to find one position
@@ -984,6 +993,15 @@ pub const State = struct {
         if (self.key_hint_len == 0)
             return "F5 play  F7 cont  F6 pattern  F8 stop  ? help  TAB pat/ins  ^UP/DN";
         return self.key_hint_buf[0..self.key_hint_len];
+    }
+
+    /// XXI.d THE MARKERS: the marker standing on (this pattern, row,
+    /// channel), if any — the grid's overlay and the popup ask.
+    pub fn markerAt(self: *const State, row: usize, chan: usize) ?u16 {
+        for (self.markers) |m| {
+            if (m.pattern == self.pattern_idx and m.row == row and m.chan == chan) return m.value;
+        }
+        return null;
     }
 
     pub fn setStatus(self: *State, msg: []const u8) void {
@@ -3370,7 +3388,10 @@ fn drawCell(
         theme.lap_bg
     else
         rowCtxBg(st, row, on_playhead, sid, sid);
-    const ctx = paperTint(st, col, row, on_playhead, base);
+    var ctx = paperTint(st, col, row, on_playhead, base);
+    // XXI.d THE MARKERS: a sync marker on this cell is an OVERLAY — a
+    // wash over the row context, like the mark's, in its own hue
+    if (st.markerAt(lr, chan) != null) ctx = theme.mix(ctx, theme.marker_bg, theme.MARKER_TINT);
     const bg = if (cur) bg_cur else haloTint(st, col, row, ctx);
     paintCellBg(c, cw, x, y, if (cur) bg_cur else ctx, ctx);
 
@@ -4110,6 +4131,38 @@ pub fn drawLenPopup(c: *TextCanvas, st: *const State) void {
     widgets.valueChip(c, x0 + 4 + cur.len, y0 + 2, 4, st.len_entry[0..st.len_entry_n], true, true);
     // the rails read in the base the field types in (s48)
     const hint = if (sw) " 1-F8  ENTER sets  ESC " else " 1-C8  ENTER sets  ESC ";
+    if (hint.len + 4 < w)
+        c.putStr(x0 + w - hint.len - 3, y0 + h - 1, hint, theme.text_dim, theme.header_bg);
+}
+
+/// XXI.d THE MARKERS' popup (ALT+K): the cursor's cell named, the value
+/// typed in decimal (a QUANTITY — s48's rule), ENTER sets (a second one
+/// re-values), DEL clears, ESC leaves.
+pub fn drawMarkerPopup(c: *TextCanvas, st: *const State) void {
+    if (!st.marker_popup) return;
+    const w: usize = 46;
+    const h: usize = 6;
+    if (c.w < w + 2 or c.h < h + 2) return;
+    const x0 = (c.w - w) / 2;
+    const y0 = (c.h - h) / 2;
+    widgets.frame(c, x0, y0, w, h, " SYNC MARKER ");
+    var buf: [48]u8 = undefined;
+    const have = st.markerAt(st.cursor_row, st.cursor_chan);
+    const head = std.fmt.bufPrint(&buf, "P{X:0>2} row {X:0>2} ch {d}: {s}", .{
+        st.pattern_idx,
+        st.cursor_row,
+        st.cursor_chan + 1,
+        @as([]const u8, if (have != null) "a marker stands here" else "no marker here"),
+    }) catch return;
+    c.putStr(x0 + 3, y0 + 1, head, theme.text, theme.bg);
+    var vb: [24]u8 = undefined;
+    const lbl: []const u8 = if (have) |v|
+        std.fmt.bufPrint(&vb, "value {d}  ->", .{v}) catch return
+    else
+        "value  ->";
+    c.putStr(x0 + 3, y0 + 3, lbl, theme.text, theme.bg);
+    widgets.valueChip(c, x0 + 4 + lbl.len, y0 + 3, 6, st.marker_entry[0..st.marker_entry_n], true, true);
+    const hint = " 0-65535  ENTER sets  DEL clears  ESC ";
     if (hint.len + 4 < w)
         c.putStr(x0 + w - hint.len - 3, y0 + h - 1, hint, theme.text_dim, theme.header_bg);
 }

@@ -22,6 +22,8 @@ const sdfx = @import("../sid/sdfx.zig"); // the SW-in-IT dialect decoder (XXI.c:
 const dsp = @import("../audio/dsp.zig"); // THE ROOM (M17) — the IT-SUM stage lives here
 const fxm = @import("../audio/fx.zig"); // THE SEND FX (M32) — the buses a strip feeds
 const tapm = @import("../audio/tap.zig"); // XVIII THE SCOPE — the probe ring
+const events = @import("../events.zig"); // XXI.d THE EVENT RING + THE MARKERS
+const swpl = @import("../sid/swplayer.zig"); // ... its SW hook's shape
 
 const SENTINEL_ROW: u32 = 0xFFFE; // "advance to next order" (schism PROCESS_NEXT_ORDER)
 const MAX_VOL: i32 = 64;
@@ -70,7 +72,6 @@ pub fn songLevelOf(global_vol: i32, mix_vol: u8) f32 {
 pub const NO_GV_WANT: u8 = 255;
 /// `loop_req`'s "nothing pending" (XXI.d) — a request is `mode | times << 8`.
 pub const LOOP_NONE: u32 = 0xFFFF_FFFF;
-
 
 // PCM jam encodings
 pub const JAM_OFF_ALL: u8 = 0xFF; // note value: release every jam voice
@@ -561,6 +562,26 @@ pub const Player = struct {
     /// runs, and carried across `restart`. null = no scope = nothing
     /// pushes; armed off = one relaxed load per span and nothing more.
     probe: ?*tapm.Probe = null,
+    /// XXI.d THE EVENT RING (DESIGN-LIBDUET § 5.3) — the Engine's, one
+    /// per graph; null = no host listens (a player built without a
+    /// graph). Written at every dispatch this transport makes, stamped
+    /// `clock_base + tick_frame` — the tick's own output frame, BEFORE
+    /// the tick's slice is mixed (DUSK's `trace_pos` reasoning). On
+    /// `restart`'s keep-list, like the probe.
+    events: ?*events.Ring = null,
+    /// The Engine's output clock at the head of the buffer this render
+    /// call was handed (the Engine sets it before each call)...
+    clock_base: u64 = 0,
+    /// ... and the offset of the tick being processed inside it (the
+    /// frame loop sets it before every tick and every SWM sub-call).
+    tick_frame: usize = 0,
+    /// The last order an `.order` event was emitted for (maxInt = none
+    /// yet — a fresh transport's first row emits one).
+    ev_order: u32 = std.math.maxInt(u32),
+    /// THE MARKERS (§ 5.3): the Song's table, read LIVE through the
+    /// count (the chord table's contract); scanned once per row entry.
+    markers: ?*const [events.MAX_MARKERS]events.Marker = null,
+    n_markers: ?*const std.atomic.Value(u16) = null,
     /// Audio-side copies of the send AMOUNTS as gains, zeroed wherever
     /// the unit is bypassed (`loadRoom`) — so the mix loop asks "does
     /// this channel feed anything" and never "is the delay armed".
@@ -907,6 +928,9 @@ pub const Player = struct {
         const fx = self.fx;
         const auto = self.auto;
         const probe = self.probe; // XXI.a: the Engine's pointer joins the list
+        const ring = self.events; // XXI.d: the ring and the markers too
+        const markers = self.markers;
+        const n_markers = self.n_markers;
         const visited = self.visited;
         const loop_times = self.loop_times; // XXI.d: the loop law's pass count
         // THE IT SIDE'S GLANCE SURVIVES A REWIND (m64's s109 report).
@@ -955,6 +979,9 @@ pub const Player = struct {
         self.room_gen = room_gen;
         self.fx = fx;
         self.probe = probe;
+        self.events = ring;
+        self.markers = markers;
+        self.n_markers = n_markers;
         // A fresh transport is a fresh performance (M33): the grid's
         // sends start clear, which is what makes an offline render of
         // the same song the same bytes every time.
@@ -1296,6 +1323,7 @@ pub const Player = struct {
         var frame: usize = 0;
         while (frame < total) {
             if (self.samples_until_tick == 0) {
+                self.tick_frame = frame; // the ring's stamp for this tick (XXI.d)
                 self.processTick();
                 if (self.ended) break;
                 self.updateVoices();
@@ -1339,6 +1367,7 @@ pub const Player = struct {
                 while (self.swm_sub_idx < self.swm_fspeed and
                     self.swm_elapsed >= self.swm_tick_len * self.swm_sub_idx / self.swm_fspeed)
                 {
+                    self.tick_frame = frame; // a sub-call's own frame (XXI.d)
                     f(self.swm_call_ctx); // fspeed sub-call at its sub-tick offset
                     self.swm_sub_idx += 1;
                 }
@@ -1495,6 +1524,15 @@ pub const Player = struct {
                 };
                 self.latchRow();
                 self.tick_was_new_row = true;
+                // THE RING (XXI.d): the order change, the row — the sync
+                // workhorse — and the markers standing on it, all at
+                // this tick's frame, before the row's cells dispatch
+                if (self.cur_order != self.ev_order) {
+                    self.ev_order = self.cur_order;
+                    self.emit(.order, .it, 0, 0, 0);
+                }
+                self.emit(.row, .it, 0, 0, 0);
+                self.emitMarkers();
                 self.processRowEffects(false);
             } else {
                 // -------- SEx pattern-delay repeat: same row again,
@@ -1883,7 +1921,6 @@ pub const Player = struct {
             if (self.loops_left == 0 and vm.wouldEnd(order, pos.row, &self.channels)) return null;
         };
         return pos;
-
     }
 
     pub fn peekNextPosition(self: *const Player) ?NextPos {
@@ -1939,6 +1976,105 @@ pub const Player = struct {
     fn endSong(self: *Player) void {
         self.ended = true;
         self.ended_atomic.store(true, .release);
+        self.emit(.song_end, .it, 0, 0, 0);
+    }
+
+    // ------------------------------------------------- THE EVENT RING (XXI.d)
+
+    inline fn stamp(self: *const Player) u64 {
+        return self.clock_base + self.tick_frame;
+    }
+
+    /// One event at the transport's current position and this tick's
+    /// frame. A null ring costs one load.
+    fn emit(self: *Player, kind: events.Kind, dialect: events.Dialect, chan: u8, a: u8, b: u8) void {
+        const r = self.events orelse return;
+        r.push(.{
+            .frame = self.stamp(),
+            .kind = kind,
+            .dialect = dialect,
+            .channel = chan,
+            .tick = @intCast(@min(self.ticks_since_row, 255)),
+            .order = @intCast(@min(self.cur_order, 0xFFFF)),
+            .pattern = @intCast(@min(self.cur_pattern, 0xFFFF)),
+            .row = @intCast(@min(self.row, 0xFFFF)),
+            .a = a,
+            .b = b,
+        });
+    }
+
+    /// THE MARKERS standing on the row just entered: the table read
+    /// live (the count once), each one a `.marker` event carrying its
+    /// column and its value.
+    fn emitMarkers(self: *Player) void {
+        if (self.events == null) return;
+        const table = self.markers orelse return;
+        const n = (self.n_markers orelse return).load(.acquire);
+        for (table[0..@min(n, events.MAX_MARKERS)]) |m| {
+            if (m.pattern == self.cur_pattern and m.row == self.row)
+                self.emit(.marker, .it, m.chan, @truncate(m.value), @truncate(m.value >> 8));
+        }
+    }
+
+    /// THE SD HOOK (swhybrid's `EventFn`): the driver's decision at a
+    /// cell, mapped back to its pattern channel through the voice map.
+    pub fn sdEvent(ctx: *anyopaque, chip: u8, voice: u8, ev: swhy.Ev) void {
+        const self: *Player = @ptrCast(@alignCast(ctx));
+        if (chip >= rig.MAX_SIDS or voice >= 3) return;
+        const ch = self.sid_voice_chan[chip][voice];
+        if (ch >= itf.MAX_CHANNELS) return;
+        self.emit(switch (ev.kind) {
+            .note_on => .note_on,
+            .note_off => .note_off,
+            .effect => .effect,
+        }, .sd, ch, ev.a, ev.b);
+    }
+
+    /// THE DUST HOOK (dust's `EventFn`): slot s IS channel DUST_BASE+s.
+    pub fn dustEvent(ctx: *anyopaque, slot: u8, ev: dustm.Ev) void {
+        const self: *Player = @ptrCast(@alignCast(ctx));
+        self.emit(switch (ev.kind) {
+            .note_on => .note_on,
+            .note_off => .note_off,
+            .effect => .effect,
+            .volcol => .volcol,
+        }, .dust, @intCast(rig.DUST_BASE + @as(usize, slot)), ev.a, ev.b);
+    }
+
+    /// THE DUSK HOOK, one bank over.
+    pub fn duskEvent(ctx: *anyopaque, slot: u8, ev: duskm.Ev) void {
+        const self: *Player = @ptrCast(@alignCast(ctx));
+        self.emit(switch (ev.kind) {
+            .note_on => .note_on,
+            .note_off => .note_off,
+            .effect => .effect,
+            .volcol => .volcol,
+        }, .dusk, @intCast(rig.DUSK_BASE + @as(usize, slot)), ev.a, ev.b);
+    }
+
+    /// THE CO-PLAY SW HOOK (swplayer's `EventFn`): the SWM transport
+    /// fires from this player's tick spans, so the stamp is this tick's
+    /// (or the sub-call's) — the SW numbers ride in the position fields.
+    pub fn swEvent(ctx: *anyopaque, ev: swpl.Ev) void {
+        const self: *Player = @ptrCast(@alignCast(ctx));
+        const r = self.events orelse return;
+        r.push(.{
+            .frame = self.stamp(),
+            .kind = switch (ev.kind) {
+                .row => .row,
+                .note_on => .note_on,
+                .note_off => .note_off,
+                .effect => .effect,
+            },
+            .dialect = .sw,
+            .channel = ev.track,
+            .tick = 0,
+            .order = ev.seq,
+            .pattern = ev.ptn,
+            .row = ev.row,
+            .a = ev.a,
+            .b = ev.b,
+        });
     }
 
     fn incrementOrder(self: *Player) void {
@@ -1961,6 +2097,7 @@ pub const Player = struct {
                     return;
                 }
                 self.loops += 1;
+                self.emit(.song_loop, .it, 0, @intCast(@min(self.loops, 255)), 0);
                 self.process_order = -1;
                 continue;
             }
@@ -1973,6 +2110,7 @@ pub const Player = struct {
                         return;
                     }
                     self.loops += 1;
+                    self.emit(.song_loop, .it, 0, @intCast(@min(self.loops, 255)), 0);
                     self.process_order = -1;
                     continue;
                 },
@@ -2076,6 +2214,7 @@ pub const Player = struct {
             self.process_row = SENTINEL_ROW;
         } else if (do_loop) {
             const target = self.pending_loop.?;
+            self.emit(.pattern_loop, .it, 0, @intCast(@min(target, 255)), 0);
             if (target >= self.patternRows()) {
                 // a target carried past this pattern's end means
                 // "continue with the next order, row 0"
@@ -2379,6 +2518,7 @@ pub const Player = struct {
             },
             itf.NOTE_OFF => {
                 ch.note_ok = false;
+                self.emit(.note_off, .it, chan_idx, cell.note, 0);
                 if (self.mod.flags.instruments) {
                     self.voiceKeyOff(&ch.v);
                 } else {
@@ -2390,6 +2530,7 @@ pub const Player = struct {
             },
             itf.NOTE_FADE => {
                 ch.note_ok = false;
+                self.emit(.note_off, .it, chan_idx, cell.note, 0);
                 if (self.mod.flags.instruments) {
                     ch.v.keyoff = true;
                     ch.v.fading = true;
@@ -2400,6 +2541,7 @@ pub const Player = struct {
             },
             itf.NOTE_CUT => {
                 ch.note_ok = false;
+                self.emit(.note_off, .it, chan_idx, cell.note, 0);
                 ch.v.active = false;
                 ch.v.vol = 0;
             },
@@ -2408,7 +2550,6 @@ pub const Player = struct {
                 self.noteOn(ch, cell.note, ins_idx);
             },
         }
-        _ = chan_idx;
     }
 
     fn noteOn(self: *Player, ch: *Channel, note_in: u8, ins_idx: u8) void {
@@ -2439,6 +2580,7 @@ pub const Player = struct {
             if (chan_idx < itf.MAX_CHANNELS) {
                 const t = &self.note_trig[chan_idx];
                 t.store(t.load(.monotonic) +% 1, .monotonic);
+                self.emit(.note_on, .it, chan_idx, mapped.note, ins_idx);
             }
             return;
         }
@@ -2481,6 +2623,7 @@ pub const Player = struct {
         if (chan_idx < itf.MAX_CHANNELS) { // the UI's note flash
             const t = &self.note_trig[chan_idx];
             t.store(t.load(.monotonic) +% 1, .monotonic);
+            self.emit(.note_on, .it, chan_idx, mapped.note, ins_idx); // ... and the ring's (XXI.d)
         }
 
         if (inst) |ip| {
@@ -2569,6 +2712,8 @@ pub const Player = struct {
 
     fn handleVolCol(self: *Player, ch: *Channel, tick0: bool) void {
         const cell = ch.cell;
+        if (tick0 and cell.volcmd != .none)
+            self.emit(.volcol, .it, @intCast(self.chanIndexOf(ch)), @intFromEnum(cell.volcmd), cell.volparam);
         switch (cell.volcmd) {
             .none => {},
             .vol => if (tick0) {
@@ -2624,6 +2769,9 @@ pub const Player = struct {
     fn handleEffect(self: *Player, ch: *Channel, tick0: bool) void {
         const cell = ch.cell;
         if (cell.fx == 0) return;
+        // the ring hears every effect byte ONCE, at its tick-0 dispatch
+        // (a delayed cell's is the delay tick; the send letters too)
+        if (tick0) self.emit(.effect, .it, @intCast(self.chanIndexOf(ch)), cell.fx, cell.fxparam);
         // M33 — THE FOUR LETTERS PAST Z. Ahead of the switch because
         // they are not IT's letters at all: `A..Z` spends $01-$1A and
         // these live in the space every loader keeps but no tracker
@@ -3517,8 +3665,7 @@ pub const Player = struct {
     fn mixChannelsEq(self: *Player, dest: []f32, n: usize, taps: fxm.Taps, pcode: u32) void {
         for (&self.channels, 0..) |*ch, ci| {
             const eq = &self.chan_eqs[ci];
-            const send = if (taps.any) self.chan_send_g[ci] else
-                [_]f32{0} ** fxm.N_UNITS;
+            const send = if (taps.any) self.chan_send_g[ci] else [_]f32{0} ** fxm.N_UNITS;
             const sends = taps.any and fxm.anyGain(send);
             const probe_this = tapm.codeIs(pcode, .it_chan, ci);
             if (!eq.on and !sends and !probe_this) {
@@ -4883,7 +5030,9 @@ test "I.3d+ SBx: a carried target past the pattern's end continues with the next
         .{ 0, 0 }, .{ 0, 1 }, .{ 0, 2 }, .{ 0, 3 }, .{ 0, 4 }, .{ 0, 5 }, .{ 0, 6 }, .{ 0, 7 },
         .{ 0, 0 }, .{ 0, 1 }, .{ 0, 2 }, .{ 0, 3 }, .{ 0, 4 }, .{ 0, 5 }, .{ 0, 6 }, .{ 0, 7 },
         .{ 1, 0 }, .{ 1, 1 }, // SB1 -> carried 8 >= 4 rows -> next order
-        .{ 2, 0 }, .{ 2, 1 }, .{ 2, 2 }, .{ 2, 3 },
+        .{ 2, 0 }, .{ 2, 1 },
+        .{ 2, 2 },
+        .{ 2, 3 },
         // wrap: (0,0) with count=1 was seen on pat0's loop return - end
     });
     try std.testing.expect(h.p.ended);

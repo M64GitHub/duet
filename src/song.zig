@@ -37,6 +37,7 @@ const dustm = @import("sid/dust.zig"); // DUST (XIII) — the pure core
 const duskm = @import("sid/dusk.zig"); // DUSK (XIV) — the wavetable core
 const dsp = @import("audio/dsp.zig");
 const project = @import("project.zig");
+const events = @import("events.zig"); // THE MARKERS' type (XXI.d)
 
 // ------------------------------------------------------------ the pool
 
@@ -379,6 +380,17 @@ pub const Song = struct {
     dust_bank: [dustm.PATCHES]dustm.Patch = @splat(dustm.defaultPatch()),
     /// XIV — DUSK's K## bank, the same live-read contract.
     dusk_bank: [duskm.PATCHES]duskm.Patch = @splat(duskm.defaultPatch()),
+    /// THE MARKERS (XXI.d; DESIGN-LIBDUET § 5.3, ruled s125b): the sync
+    /// table the event ring fires as `kind = .marker` at the row's
+    /// frame. Fixed capacity and a LIVE read (the chord table's
+    /// contract): the buffer never moves, the render thread reads the
+    /// count through the atomic, and the editing key writes the entry
+    /// FIRST and the count LAST (a torn count is one of two valid
+    /// tables; a value moved under a live read can pair an old row with
+    /// a new value for ONE render, which a sync marker survives). Never
+    /// sorted — the player scans the table once per row.
+    markers: [events.MAX_MARKERS]events.Marker = undefined,
+    n_markers: std.atomic.Value(u16) = std.atomic.Value(u16).init(0),
 
     // ---- THE CONTAINER's own facts (a `.zon` open) ----
     /// Did this document arrive as a project (or become one by a
@@ -544,6 +556,7 @@ pub const Song = struct {
         swmod.computeChordBases(self.chords, &self.chord_bases);
         self.adoptDustBank(p.dust_bank); // XIII.b
         self.adoptDuskBank(p.dusk_bank); // XIV
+        self.adoptMarkers(p.markers); // XXI.d — the sync table (v12)
         // THE PROJECT'S RIG, whichever version wrote the file: a v1
         // project's sid_channels + sid_model arrived as chip 0 in
         // project.buildRig, so nothing here has to know.
@@ -606,7 +619,62 @@ pub const Song = struct {
         // here), its bases derived from the bytes
         self.chords = self.chords_buf[0..src.chords.len];
         swmod.computeChordBases(self.chords, &self.chord_bases);
+        self.adoptMarkers(src.markerSlice()); // the sync table rides a bounce too (XXI.d)
         return self;
+    }
+
+    // ---- the markers (XXI.d) ----
+
+    /// The table as the host thread sees it (the count read once).
+    pub fn markerSlice(self: *const Song) []const events.Marker {
+        return self.markers[0..self.n_markers.load(.acquire)];
+    }
+
+    fn markerIndex(self: *const Song, pattern: u8, row: u16, chan: u8) ?usize {
+        for (self.markerSlice(), 0..) |m, i| {
+            if (m.pattern == pattern and m.row == row and m.chan == chan) return i;
+        }
+        return null;
+    }
+
+    /// The marker standing at a cell, if any (its value).
+    pub fn markerAt(self: *const Song, pattern: u8, row: u16, chan: u8) ?u16 {
+        const i = self.markerIndex(pattern, row, chan) orelse return null;
+        return self.markers[i].value;
+    }
+
+    /// Set a marker (a second one at the same cell re-values it). False
+    /// = the table is full. The entry lands before the count (the live
+    /// read's law).
+    pub fn setMarker(self: *Song, m: events.Marker) bool {
+        if (self.markerIndex(m.pattern, m.row, m.chan)) |i| {
+            self.markers[i] = m;
+            return true;
+        }
+        const n = self.n_markers.load(.acquire);
+        if (n >= events.MAX_MARKERS) return false;
+        self.markers[n] = m;
+        self.n_markers.store(n + 1, .release);
+        return true;
+    }
+
+    /// Clear the marker at a cell; false = there was none. The last
+    /// entry moves into the hole, then the count drops — one entry may
+    /// read torn for one render (documented above).
+    pub fn clearMarker(self: *Song, pattern: u8, row: u16, chan: u8) bool {
+        const i = self.markerIndex(pattern, row, chan) orelse return false;
+        const n = self.n_markers.load(.acquire);
+        if (i + 1 < n) self.markers[i] = self.markers[n - 1];
+        self.n_markers.store(n - 1, .release);
+        return true;
+    }
+
+    /// The whole table at once (a `.zon` open, a shadow): clamped to
+    /// the capacity, the count last.
+    pub fn adoptMarkers(self: *Song, table: []const events.Marker) void {
+        const n: u16 = @intCast(@min(table.len, events.MAX_MARKERS));
+        @memcpy(self.markers[0..n], table[0..n]);
+        self.n_markers.store(n, .release);
     }
 
     // ---- the rig ----
@@ -797,6 +865,7 @@ pub const Song = struct {
             .chords = self.chords,
             .dust_bank = &self.dust_bank, // XIII.b — the patches, non-blank ones only
             .dusk_bank = &self.dusk_bank, // XIV — the K## bank, same contract
+            .markers = self.markerSlice(), // XXI.d — the sync table, when any
         };
     }
 };
@@ -935,4 +1004,32 @@ test "song: setRig keeps the chip-0 view and the model in step" {
     s.clearRig();
     try t.expectEqual(@as(usize, 0), s.sid_chan_count);
     try t.expectEqual(sidrig.DEFAULT_IT_CHANNELS, s.rig.it_channels);
+}
+
+test "song: the markers — set re-values, clear moves the last down, the count lands last, a shadow copies the table" {
+    const gpa = t.allocator;
+    const s = try Song.create(gpa);
+    defer s.destroy();
+    try t.expectEqual(@as(usize, 0), s.markerSlice().len);
+    try t.expect(s.setMarker(.{ .pattern = 1, .row = 8, .chan = 2, .value = 100 }));
+    try t.expect(s.setMarker(.{ .pattern = 1, .row = 16, .chan = 2, .value = 200 }));
+    try t.expect(s.setMarker(.{ .pattern = 1, .row = 8, .chan = 2, .value = 111 })); // re-value
+    try t.expectEqual(@as(usize, 2), s.markerSlice().len);
+    try t.expectEqual(@as(?u16, 111), s.markerAt(1, 8, 2));
+    try t.expectEqual(@as(?u16, null), s.markerAt(1, 8, 3));
+    try t.expect(s.clearMarker(1, 8, 2));
+    try t.expect(!s.clearMarker(1, 8, 2));
+    try t.expectEqual(@as(usize, 1), s.markerSlice().len);
+    try t.expectEqual(@as(?u16, 200), s.markerAt(1, 16, 2));
+    // full: the 257th is refused, the table intact
+    var i: u16 = 0;
+    while (s.markerSlice().len < events.MAX_MARKERS) : (i += 1)
+        try t.expect(s.setMarker(.{ .pattern = 2, .row = i, .chan = 0, .value = i }));
+    try t.expect(!s.setMarker(.{ .pattern = 3, .row = 0, .chan = 0, .value = 1 }));
+    try t.expectEqual(events.MAX_MARKERS, s.markerSlice().len);
+    // a shadow carries the table by value
+    const sh = try Song.shadow(gpa, s, false);
+    defer sh.destroy();
+    try t.expectEqual(events.MAX_MARKERS, sh.markerSlice().len);
+    try t.expectEqual(@as(?u16, 200), sh.markerAt(1, 16, 2));
 }

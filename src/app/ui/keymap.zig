@@ -175,30 +175,83 @@ pub const Action = enum {
     /// the scope is always something you can SEE before you pick.
     pattern_ops,
     osc_toggle,
+    /// XXI.d THE MARKERS: a sync marker at the cursor's cell (the value
+    /// popup — ENTER sets, DEL clears). ALT+K: free, and the nearest
+    /// letter to the thing; IT has no Alt-K on its pattern page.
+    marker_set,
 };
 
 /// Non-character keys the layout can bind (mirrors the movy KeyTypes
 /// main.zig translates; extend both places together).
 pub const SpecialKey = enum {
-    f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12,
+    f1,
+    f2,
+    f3,
+    f4,
+    f5,
+    f6,
+    f7,
+    f8,
+    f9,
+    f10,
+    f11,
+    f12,
     // the Alt row (M17: movy carries alt on F-keys since s29) — kitty
     // and xterm both speak CSI num;mods~, so these are not kitty-only
-    alt_f1, alt_f2, alt_f3, alt_f4, alt_f5, alt_f6,
-    alt_f7, alt_f8, alt_f9, alt_f10, alt_f11, alt_f12,
+    alt_f1,
+    alt_f2,
+    alt_f3,
+    alt_f4,
+    alt_f5,
+    alt_f6,
+    alt_f7,
+    alt_f8,
+    alt_f9,
+    alt_f10,
+    alt_f11,
+    alt_f12,
     // ... and the other two modifier rows (s63, the IT F-row pass).
     // The whole family is here even though the default layout uses
     // five of them: a partial row would be a trap for anyone writing
     // a layout file ("why can I bind ^F2 but not ^F3?"), and the cost
     // is 24 bytes of table.
-    ctrl_f1, ctrl_f2, ctrl_f3, ctrl_f4, ctrl_f5, ctrl_f6,
-    ctrl_f7, ctrl_f8, ctrl_f9, ctrl_f10, ctrl_f11, ctrl_f12,
-    shift_f1, shift_f2, shift_f3, shift_f4, shift_f5, shift_f6,
-    shift_f7, shift_f8, shift_f9, shift_f10, shift_f11, shift_f12,
-    tab, shift_tab, enter,
-    ctrl_up, ctrl_down, ctrl_left, ctrl_right,
+    ctrl_f1,
+    ctrl_f2,
+    ctrl_f3,
+    ctrl_f4,
+    ctrl_f5,
+    ctrl_f6,
+    ctrl_f7,
+    ctrl_f8,
+    ctrl_f9,
+    ctrl_f10,
+    ctrl_f11,
+    ctrl_f12,
+    shift_f1,
+    shift_f2,
+    shift_f3,
+    shift_f4,
+    shift_f5,
+    shift_f6,
+    shift_f7,
+    shift_f8,
+    shift_f9,
+    shift_f10,
+    shift_f11,
+    shift_f12,
+    tab,
+    shift_tab,
+    enter,
+    ctrl_up,
+    ctrl_down,
+    ctrl_left,
+    ctrl_right,
     // the ALT arrows (IX.2) — movy had been throwing the flag away on
     // this whole family, so Alt+Up used to arrive as a bare Up
-    alt_up, alt_down, alt_left, alt_right,
+    alt_up,
+    alt_down,
+    alt_left,
+    alt_right,
 };
 
 /// One incoming key, as main.zig hands it over.
@@ -470,36 +523,36 @@ fn parseKey(tok: []const u8) Error!InKey {
     const lower = std.ascii.lowerString(&lower_buf, tok);
 
     const specials = [_]struct { []const u8, SpecialKey }{
-        .{ "f1", .f1 },       .{ "f2", .f2 },
-        .{ "f3", .f3 },       .{ "f4", .f4 },
-        .{ "f5", .f5 },       .{ "f6", .f6 },
-        .{ "f7", .f7 },       .{ "f8", .f8 },
-        .{ "f9", .f9 },       .{ "f10", .f10 },
-        .{ "f11", .f11 },     .{ "f12", .f12 },
-        .{ "alt+f1", .alt_f1 },   .{ "alt+f2", .alt_f2 },
-        .{ "alt+f3", .alt_f3 },   .{ "alt+f4", .alt_f4 },
-        .{ "alt+f5", .alt_f5 },   .{ "alt+f6", .alt_f6 },
-        .{ "alt+f7", .alt_f7 },   .{ "alt+f8", .alt_f8 },
-        .{ "alt+f9", .alt_f9 },   .{ "alt+f10", .alt_f10 },
-        .{ "alt+f11", .alt_f11 }, .{ "alt+f12", .alt_f12 },
-        .{ "ctrl+f1", .ctrl_f1 },   .{ "ctrl+f2", .ctrl_f2 },
-        .{ "ctrl+f3", .ctrl_f3 },   .{ "ctrl+f4", .ctrl_f4 },
-        .{ "ctrl+f5", .ctrl_f5 },   .{ "ctrl+f6", .ctrl_f6 },
-        .{ "ctrl+f7", .ctrl_f7 },   .{ "ctrl+f8", .ctrl_f8 },
-        .{ "ctrl+f9", .ctrl_f9 },   .{ "ctrl+f10", .ctrl_f10 },
-        .{ "ctrl+f11", .ctrl_f11 }, .{ "ctrl+f12", .ctrl_f12 },
-        .{ "shift+f1", .shift_f1 },   .{ "shift+f2", .shift_f2 },
-        .{ "shift+f3", .shift_f3 },   .{ "shift+f4", .shift_f4 },
-        .{ "shift+f5", .shift_f5 },   .{ "shift+f6", .shift_f6 },
-        .{ "shift+f7", .shift_f7 },   .{ "shift+f8", .shift_f8 },
-        .{ "shift+f9", .shift_f9 },   .{ "shift+f10", .shift_f10 },
-        .{ "shift+f11", .shift_f11 }, .{ "shift+f12", .shift_f12 },
-        .{ "tab", .tab },     .{ "shift+tab", .shift_tab },
-        .{ "enter", .enter }, .{ "ctrl+up", .ctrl_up },
-        .{ "ctrl+down", .ctrl_down }, .{ "ctrl+left", .ctrl_left },
-        .{ "ctrl+right", .ctrl_right },
-        .{ "alt+up", .alt_up },       .{ "alt+down", .alt_down },
-        .{ "alt+left", .alt_left },   .{ "alt+right", .alt_right },
+        .{ "f1", .f1 },                 .{ "f2", .f2 },
+        .{ "f3", .f3 },                 .{ "f4", .f4 },
+        .{ "f5", .f5 },                 .{ "f6", .f6 },
+        .{ "f7", .f7 },                 .{ "f8", .f8 },
+        .{ "f9", .f9 },                 .{ "f10", .f10 },
+        .{ "f11", .f11 },               .{ "f12", .f12 },
+        .{ "alt+f1", .alt_f1 },         .{ "alt+f2", .alt_f2 },
+        .{ "alt+f3", .alt_f3 },         .{ "alt+f4", .alt_f4 },
+        .{ "alt+f5", .alt_f5 },         .{ "alt+f6", .alt_f6 },
+        .{ "alt+f7", .alt_f7 },         .{ "alt+f8", .alt_f8 },
+        .{ "alt+f9", .alt_f9 },         .{ "alt+f10", .alt_f10 },
+        .{ "alt+f11", .alt_f11 },       .{ "alt+f12", .alt_f12 },
+        .{ "ctrl+f1", .ctrl_f1 },       .{ "ctrl+f2", .ctrl_f2 },
+        .{ "ctrl+f3", .ctrl_f3 },       .{ "ctrl+f4", .ctrl_f4 },
+        .{ "ctrl+f5", .ctrl_f5 },       .{ "ctrl+f6", .ctrl_f6 },
+        .{ "ctrl+f7", .ctrl_f7 },       .{ "ctrl+f8", .ctrl_f8 },
+        .{ "ctrl+f9", .ctrl_f9 },       .{ "ctrl+f10", .ctrl_f10 },
+        .{ "ctrl+f11", .ctrl_f11 },     .{ "ctrl+f12", .ctrl_f12 },
+        .{ "shift+f1", .shift_f1 },     .{ "shift+f2", .shift_f2 },
+        .{ "shift+f3", .shift_f3 },     .{ "shift+f4", .shift_f4 },
+        .{ "shift+f5", .shift_f5 },     .{ "shift+f6", .shift_f6 },
+        .{ "shift+f7", .shift_f7 },     .{ "shift+f8", .shift_f8 },
+        .{ "shift+f9", .shift_f9 },     .{ "shift+f10", .shift_f10 },
+        .{ "shift+f11", .shift_f11 },   .{ "shift+f12", .shift_f12 },
+        .{ "tab", .tab },               .{ "shift+tab", .shift_tab },
+        .{ "enter", .enter },           .{ "ctrl+up", .ctrl_up },
+        .{ "ctrl+down", .ctrl_down },   .{ "ctrl+left", .ctrl_left },
+        .{ "ctrl+right", .ctrl_right }, .{ "alt+up", .alt_up },
+        .{ "alt+down", .alt_down },     .{ "alt+left", .alt_left },
+        .{ "alt+right", .alt_right },
     };
     for (specials) |entry| {
         if (std.mem.eql(u8, lower, entry[0])) return .{ .special = entry[1] };
@@ -700,6 +753,8 @@ const DEFAULT_BINDINGS = [_]struct { Action, []const u8 }{
     // is any use. ^O is IT's own open-file and the bare letters are
     // the piano.
     .{ .osc_toggle, "alt+o" },
+    // XXI.d THE MARKERS — ALT+K, the last free alt letter near the word
+    .{ .marker_set, "alt+k" },
 };
 
 pub fn default() Keymap {
@@ -804,6 +859,7 @@ pub fn describe(a: Action) []const u8 {
         .block_translate => "TRANSLATE PASTE",
         .pattern_ops => "the command list",
         .osc_toggle => "the scope panel on/off",
+        .marker_set => "sync marker at the cursor",
     };
 }
 
@@ -891,6 +947,7 @@ const Raw = struct {
     block_set_ins: ?[]const u8 = null,
     pattern_ops: ?[]const u8 = null,
     osc_toggle: ?[]const u8 = null,
+    marker_set: ?[]const u8 = null,
 };
 
 pub const LoadError = error{ KeymapParse, KeymapNotFound, KeymapRead, BadKeyToken, OutOfMemory };

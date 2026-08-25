@@ -4586,6 +4586,8 @@ fn runDumpScreen(
     st.cursor_row = 4;
     st.cursor_chan = 1;
     st.sid_pool = song.swi_pool.insts;
+    st.markers = song.markerSlice(); // XXI.d — the overlay's table, the twin's copy of the live mirror
+
     st.sid_files = song.swi_pool.names;
     // land on the first SID instrument, IF this session HAS one. It
     // asks for CONTENT, not for the section: since VIII.3b a duet
@@ -4766,6 +4768,7 @@ fn drawPage(canvas: *canvas_mod.TextCanvas, st: *hud.State, km: *const keymap.Ke
     // draw is a no-op there and the page above got its full height).
     if (st.osc_open) oscview.drawText(canvas, st);
     if (st.len_popup) hud.drawLenPopup(canvas, st);
+    if (st.marker_popup) hud.drawMarkerPopup(canvas, st);
     if (st.newsw_popup) hud.drawNewSwPopup(canvas, st);
     if (st.goto_popup) hud.drawGotoPopup(canvas, st);
     if (st.undo_popup) hud.drawUndoPopup(canvas, st);
@@ -12819,6 +12822,54 @@ fn jamPianoOn(
     }
 }
 
+/// XXI.d THE MARKERS — the cursor's cell as a marker address: the IT
+/// pattern (poly's lap folded by `editTarget`), an IT column of any
+/// dialect; null on an SW column (the module's, not the `.zon`'s).
+const MarkerCell = struct { pattern: u8, row: u16, chan: u8 };
+fn markerCell(st: *const hud.State, sess: *const Session) ?MarkerCell {
+    return switch (editTarget(st, sess)) {
+        .cell => |c| .{
+            .pattern = @intCast(@min(st.pattern_idx, 255)),
+            .row = @intCast(@min(c.row, 0xFFFF)),
+            .chan = @intCast(@min(st.cursor_chan, 63)),
+        },
+        else => null,
+    };
+}
+
+/// ENTER in the popup: set (or re-value) the marker. Not undoable (a
+/// rider: the sync table is small and the key is its own inverse).
+fn markerSet(sess: *Session, st: *hud.State, value: u16) void {
+    const cell = markerCell(st, sess) orelse return;
+    var buf: [112]u8 = undefined;
+    if (!sess.song.setMarker(.{ .pattern = cell.pattern, .row = cell.row, .chan = cell.chan, .value = value })) {
+        st.setStatus("MARKER: the table is full (256) - clear one first");
+        return;
+    }
+    st.markers = sess.song.markerSlice();
+    sess.dirty = true;
+    st.dirty = true;
+    st.setStatus(std.fmt.bufPrint(&buf, "MARKER {d} at P{X:0>2} row {X:0>2} ch {d} - saved in the .zon, sent to a host when the row plays", .{
+        value, cell.pattern, cell.row, cell.chan + 1,
+    }) catch "MARKER set");
+}
+
+/// DEL in the popup: the marker at the cell goes.
+fn markerClear(sess: *Session, st: *hud.State) void {
+    const cell = markerCell(st, sess) orelse return;
+    var buf: [64]u8 = undefined;
+    if (!sess.song.clearMarker(cell.pattern, cell.row, cell.chan)) {
+        st.setStatus("no marker here");
+        return;
+    }
+    st.markers = sess.song.markerSlice();
+    sess.dirty = true;
+    st.dirty = true;
+    st.setStatus(std.fmt.bufPrint(&buf, "MARKER cleared at P{X:0>2} row {X:0>2} ch {d}", .{
+        cell.pattern, cell.row, cell.chan + 1,
+    }) catch "MARKER cleared");
+}
+
 /// XXI.d — a keyboard note-off fanned out to EVERY family (the kitty
 /// release, the hold expiry): the SW lane by its SW note, the PCM ring
 /// and both synth racks by the IT note — a no-op on every family not
@@ -15592,6 +15643,7 @@ fn syncStateContent(st: *hud.State, sess: *Session) void {
     // (XXI.d: the Engine's, reached through the session — the parameters are gone)
 
     st.module = sess.song.module;
+    st.markers = sess.song.markerSlice(); // XXI.d — the overlay's table
     st.swm = sess.song.sw_module;
     st.module_path = sess.module_path;
     st.swm_path = sess.swm_path;
@@ -20852,6 +20904,35 @@ fn runSession(
                         }
                         continue;
                     }
+                    if (st.marker_popup) {
+                        // XXI.d THE MARKERS' popup: decimal digits, ENTER
+                        // sets (a second one re-values), DEL clears, ESC
+                        switch (k.type) {
+                            .Escape => st.marker_popup = false,
+                            .Enter => {
+                                if (st.marker_entry_n > 0) {
+                                    const v = std.fmt.parseInt(u32, st.marker_entry[0..st.marker_entry_n], 10) catch 0;
+                                    markerSet(sess, &st, @intCast(@min(v, 65535)));
+                                }
+                                st.marker_popup = false;
+                            },
+                            .Delete => {
+                                markerClear(sess, &st);
+                                st.marker_popup = false;
+                            },
+                            .Backspace => st.marker_entry_n -|= 1,
+                            .Char => {
+                                if (k.sequence.len == 1 and st.marker_entry_n < st.marker_entry.len and
+                                    std.ascii.isDigit(k.sequence[0]))
+                                {
+                                    st.marker_entry[st.marker_entry_n] = k.sequence[0];
+                                    st.marker_entry_n += 1;
+                                }
+                            },
+                            else => {},
+                        }
+                        continue;
+                    }
                     if (st.len_popup) {
                         // the SW face targets the CURSOR COLUMN's phrase;
                         // its rails are the FORMAT's (248), not the IT
@@ -21180,7 +21261,7 @@ fn runSession(
                     // quiet instead of shouting once a frame.
                     const browse_repeat = k.event != .Press and
                         st.page() == .pattern and !st.help_open and
-                        !st.len_popup and !st.goto_popup and !st.undo_popup and
+                        !st.len_popup and !st.marker_popup and !st.goto_popup and !st.undo_popup and
                         if (movyToInKey(k)) |ik| blk: {
                             const a = km.action(ik) orelse break :blk false;
                             break :blk a == .pattern_next or a == .pattern_prev or
@@ -21498,6 +21579,23 @@ fn runSession(
                                     // mirrors must never outlive it
                                     player_inst = sess.eng.player;
                                     sw_player = sess.eng.sw_player;
+                                }
+                            },
+                            .marker_set => {
+                                // XXI.d THE MARKERS: a sync marker at the
+                                // cursor's cell — an IT column of any of
+                                // the grid's dialects; an SW column has no
+                                // `.zon` row to stand on
+                                if (st.page() != .pattern) continue;
+                                const cell = markerCell(&st, sess) orelse {
+                                    st.setStatus("MARKER: only on the IT grid's columns - an SW column belongs to the module");
+                                    continue;
+                                };
+                                st.marker_popup = true;
+                                st.marker_entry_n = 0;
+                                if (sess.song.markerAt(cell.pattern, cell.row, cell.chan)) |v| {
+                                    const txt = std.fmt.bufPrint(&st.marker_entry, "{d}", .{v}) catch "";
+                                    st.marker_entry_n = txt.len;
                                 }
                             },
                             .pattern_length => blk: {

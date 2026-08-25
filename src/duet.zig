@@ -93,6 +93,14 @@ pub const Engine = graph.Engine;
 pub const bounce = @import("bounce.zig");
 pub const Bounce = bounce.Job;
 
+/// THE EVENT RING (XXI.d): `Event` — what an Engine tells a host at
+/// every dispatch (rows, notes, effects, THE MARKERS), stamped in the
+/// output clock; `Marker` — the `.zon`'s sync table's entry.
+pub const events = @import("events.zig");
+pub const Event = events.Event;
+pub const Marker = events.Marker;
+
+
 /// One constant, three faces (s80) — and the C ABI's `duet_version()`.
 pub const version = @import("version.zig");
 

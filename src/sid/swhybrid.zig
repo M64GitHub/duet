@@ -91,6 +91,12 @@ const Pending = struct {
     row_cell: RowIn = .{}, // latched cell for a delayed dispatch
 };
 
+/// XXI.d — what the ring hears from an SD column: the driver's own
+/// decision at a cell's dispatch, in the dialect's bytes.
+pub const EvKind = enum(u8) { note_on, note_off, effect };
+pub const Ev = struct { kind: EvKind, a: u8 = 0, b: u8 = 0 };
+pub const EventFn = *const fn (ctx: *anyopaque, chip: u8, voice: u8, ev: Ev) void;
+
 pub const HybridSid = struct {
     chip: swv.SwChip = .{},
     /// LIVE chord source (s37 follow-up): the SESSION's chord table —
@@ -110,6 +116,14 @@ pub const HybridSid = struct {
 
     write_fn: WriteFn = nullWrite,
     write_ctx: *anyopaque = &null_ctx,
+    /// XXI.d — THE EVENT RING's SD hook: what this driver decided at a
+    /// cell's dispatch (a note start, a gate-off, an effect byte), told
+    /// to the player, which stamps it with the tick's frame and pushes
+    /// it. Null = nobody listens. `event_idx` is the chip's rig index
+    /// (the player maps chip:voice back to the pattern channel).
+    event_fn: ?EventFn = null,
+    event_ctx: *anyopaque = &null_ctx,
+    event_idx: u8 = 0,
 
     /// How many chips the RIG this one belongs to has live. Only the
     /// pitch lookup cares: an arp index past FREQTBL's 96 notes reads the
@@ -145,6 +159,7 @@ pub const HybridSid = struct {
         const keep_pool = self.pool;
         const keep_fn = self.write_fn;
         const keep_ctx = self.write_ctx;
+        // (the event hook is never touched here: only the chip state resets)
         self.chip = .{};
         for (&self.chip.voices) |*v| v.sid_amount = self.sid_amount;
         self.cur_ins = @splat(0);
@@ -160,6 +175,10 @@ pub const HybridSid = struct {
     fn instrument(self: *const HybridSid, num: u8) ?*const swinst.SwInstrument {
         if (num == 0 or num > self.pool.len) return null;
         return &self.pool[num - 1];
+    }
+
+    inline fn event(self: *const HybridSid, vi: u8, ev: Ev) void {
+        if (self.event_fn) |f| f(self.event_ctx, self.event_idx, vi, ev);
     }
 
     /// One tracker tick for the whole chip: per-voice transport role +
@@ -300,12 +319,14 @@ pub const HybridSid = struct {
                 return .full;
             },
             NOTE_OFF, NOTE_FADE => { // SW $7E: gate off, then the row FX
+                self.event(vi, .{ .kind = .note_off, .a = cell.note });
                 v.gateOff(&self.chip, vi);
                 self.insPtFx(vi, cell, sink);
                 return .full;
             },
             NOTE_CUT => {
                 // forced cut: mask the gate directly, release tables skipped
+                self.event(vi, .{ .kind = .note_off, .a = cell.note });
                 v.ptn_gate = 0xFE;
                 v.wf_ghost &= 0xFE;
                 self.insPtFx(vi, cell, sink);
@@ -319,9 +340,11 @@ pub const HybridSid = struct {
                 // the UI's note flash counts NOTES, not gates (s117):
                 // the porta row, the glide, the L= legato and the plain
                 // start all play this note, so the tick is here, before
-                // the roads part (swplayer's own placement)
+                // the roads part (swplayer's own placement) — and the
+                // ring's note_on with it (XXI.d), the same law
                 const nt = &self.note_trig[vi];
                 nt.store(nt.load(.monotonic) +% 1, .monotonic);
+                self.event(vi, .{ .kind = .note_on, .a = cell.note, .b = cell.ins });
                 if (cell.fx == 0x03) { // tone portamento row: no sound init
                     self.insPtFx(vi, cell, sink); // (big-FX $03 sets slidevib/speed)
                     v.writeWaveOnly(sink, vi);
@@ -359,9 +382,16 @@ pub const HybridSid = struct {
     //   chord table the default single-return data keeps them inert.
 
     /// INSPTFX mirror: instrument-column small-FX, then the FX column.
+    /// The ring hears each byte the driver runs (XXI.d): the ins
+    /// column's small-FX as itself, the FX column's byte with its value.
     fn insPtFx(self: *HybridSid, vi: u8, cell: RowIn, sink: *const Sink) void {
-        if (cell.ins >= 0x40) self.smallFx(vi, cell.ins, sink);
+        if (cell.ins >= 0x40) {
+            self.event(vi, .{ .kind = .effect, .a = cell.ins });
+            self.smallFx(vi, cell.ins, sink);
+        }
         if (cell.fx == 0) return;
+        self.event(vi, .{ .kind = .effect, .a = cell.fx, .b = cell.val });
+
         if (cell.fx >= 0x20) {
             self.smallFx(vi, cell.fx, sink);
         } else {

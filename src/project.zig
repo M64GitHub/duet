@@ -57,6 +57,7 @@ const duskm = @import("sid/dusk.zig"); // DUSK (XIV) — the K## bank lives here
 /// writer's own output, so there is exactly one encoding of an
 /// instrument in DUET and nothing here re-invents it.
 const swinst = @import("sid/swinst.zig");
+const events = @import("events.zig"); // THE MARKERS' type (XXI.d, v12)
 
 /// v4 (s93): the `.dusk` block — NEW VOCABULARY SHIPS WITH A VERSION
 /// BUMP. v5 (s94, XIV.b): a K## patch may carry `.alias` and a
@@ -83,7 +84,11 @@ const swinst = @import("sid/swinst.zig");
 /// bump is the same law as every one above it, from the other side: an
 /// s112-era build reading a v11 file would find no `.swi` and open the
 /// project with an empty instrument bank, silently.
-pub const VERSION = 11;
+/// v12 (s131, XXI.d): **THE MARKERS** — `.markers`, the sync table the
+/// event ring fires for a demo or a game (`.{ .pattern, .row, .chan,
+/// .value }`, ruled s125b). An older build would strip the table and
+/// play the song with its sync points gone, silently — the same law.
+pub const VERSION = 12;
 
 /// THE S## ADDRESS SPACE, on disk. 36 = `swexport.MAX_SW_INSTRUMENTS` =
 /// `SwiPool.CAP` in main.zig; it is spelled here rather than imported
@@ -208,6 +213,20 @@ const Raw = struct {
     /// v4 (XIV): DUSK — the wavetable synth's armed slots + K## bank.
     /// Absent = BORN UNARMED, the same law one block over.
     dusk: ?RawDusk = null,
+    /// v12 (XXI.d): THE MARKERS — the sync table. Absent = none. The
+    /// file speaks the grid's numbers: `.pattern` and `.row` as the
+    /// grid shows them (from 0), `.chan` 1-based like `.sid_channels`.
+    markers: []const RawMarker = &.{},
+};
+
+/// One sync marker on disk (v12). Every field defaults so a hand-written
+/// table can be sparse; the reader load-clamps and skips what no grid
+/// could show (a channel past 64, a pattern past the format's 200).
+const RawMarker = struct {
+    pattern: u8 = 0,
+    row: u16 = 0,
+    chan: u8 = 1,
+    value: u16 = 0,
 };
 
 /// DUST's `.zon` block. Only ARMED slots are written — absence IS
@@ -1008,6 +1027,9 @@ pub const Project = struct {
     dust_bank: []const dustm.Patch,
     /// XIV — DUSK's K## BANK, the same contract one bank over.
     dusk_bank: []const duskm.Patch,
+    /// XXI.d — THE MARKERS (v12), in the arena, 0-based like everything
+    /// below the file format; empty when the file carried none.
+    markers: []const events.Marker,
 
     pub fn deinit(self: *Project) void {
         self.arena.deinit();
@@ -1247,6 +1269,7 @@ pub fn parse(gpa: std.mem.Allocator, bytes: []const u8, diag: ?*Diag) Error!Proj
         .chords_len = 0,
         .dust_bank = &.{},
         .dusk_bank = &.{},
+        .markers = &.{},
     };
     errdefer p.arena.deinit();
     const a = p.arena.allocator();
@@ -1256,6 +1279,7 @@ pub fn parse(gpa: std.mem.Allocator, bytes: []const u8, diag: ?*Diag) Error!Proj
     p.sid_channels = try a.dupe(u8, raw.sid_channels);
     p.dust_bank = try buildDustBank(&raw, a);
     p.dusk_bank = try buildDuskBank(&raw, a);
+    p.markers = try buildMarkers(&raw, a);
     buildRoom(&raw, &p.room, &p.sid_mute);
     // the session chord table (s37): bytes load-clamped to the rail
     for (raw.chords) |cb| {
@@ -1519,7 +1543,25 @@ pub const SaveSpec = struct {
     dust_bank: []const dustm.Patch = &.{},
     /// XIV — DUSK's K## bank, the same contract.
     dusk_bank: []const duskm.Patch = &.{},
+    /// XXI.d — THE MARKERS. Empty writes nothing.
+    markers: []const events.Marker = &.{},
 };
+
+/// XXI.d — THE MARKERS, from the file: the grid's numbers made 0-based,
+/// load-clamped (a channel past 64 or a pattern past 200 is skipped —
+/// no grid could draw it), capped at the table's capacity.
+fn buildMarkers(raw: *const Raw, a: std.mem.Allocator) Error![]const events.Marker {
+    if (raw.markers.len == 0) return &.{};
+    const out = try a.alloc(events.Marker, @min(raw.markers.len, events.MAX_MARKERS));
+    var n: usize = 0;
+    for (raw.markers) |rm| {
+        if (n >= out.len) break;
+        if (rm.chan < 1 or rm.chan > 64 or rm.pattern >= 200 or rm.row >= 256) continue;
+        out[n] = .{ .pattern = rm.pattern, .row = rm.row, .chan = rm.chan - 1, .value = rm.value };
+        n += 1;
+    }
+    return out[0..n];
+}
 
 /// The DUST slots a save writes — read straight off the rig, so the
 /// caller never has to remember they exist. BORN UNARMED writes
@@ -2108,6 +2150,9 @@ pub fn serialize(gpa: std.mem.Allocator, spec: SaveSpec) SaveError![]u8 {
         // u16 on disk: a u8 slice is a STRING to ZON (the sid_channels
         // lesson, third application)
         chords: ?[]const u16 = null,
+        /// XXI.d (v12): the sync table, in the SAME shape it is read
+        /// (RawMarker) — absent when the song carries none.
+        markers: ?[]const RawMarker = null,
     };
     const H = struct {
         fn outFader(f: dsp.Fader) ?OutFader {
@@ -2384,6 +2429,15 @@ pub fn serialize(gpa: std.mem.Allocator, spec: SaveSpec) SaveError![]u8 {
     var chords16: [255]u16 = undefined;
     const n_chords = @min(spec.chords.len, chords16.len);
     for (spec.chords[0..n_chords], 0..) |v, i| chords16[i] = v;
+    // XXI.d — the markers, the grid's numbers again (the channel 1-based)
+    var mk: [events.MAX_MARKERS]RawMarker = undefined;
+    const n_mk = @min(spec.markers.len, mk.len);
+    for (spec.markers[0..n_mk], 0..) |m, i| mk[i] = .{
+        .pattern = m.pattern,
+        .row = m.row,
+        .chan = m.chan + 1,
+        .value = m.value,
+    };
     const out_bounce: ?OutBounce = if (spec.bounce.virgin()) null else .{
         .seconds = if (spec.bounce.seconds != 0) spec.bounce.seconds else null,
         .fade = if (spec.bounce.fade != 0) spec.bounce.fade else null,
@@ -2697,6 +2751,7 @@ pub fn serialize(gpa: std.mem.Allocator, spec: SaveSpec) SaveError![]u8 {
         .mixer = out_mixer,
         .bounce = out_bounce,
         .chords = if (n_chords > 0) chords16[0..n_chords] else null,
+        .markers = if (n_mk > 0) mk[0..n_mk] else null,
         .dust = if (dustVirgin(&spec.rig) and n_patch == 0) null else .{
             .slots = dslots[0..n_dust],
             .patches = if (n_patch > 0) dpatches[0..n_patch] else null,
@@ -3803,7 +3858,8 @@ test "project: the DUSK tables and alias round-trip, and virgin tables write not
     const written = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 20);
     defer gpa.free(written);
     // the virgin patch stays quiet about what nobody wrote
-    try std.testing.expect(std.mem.indexOf(u8, written, ".version = 11") != null);
+    try std.testing.expect(std.mem.indexOf(u8, written, ".version = 12") != null);
+
     try std.testing.expect(std.mem.indexOf(u8, written, "PLAIN") != null);
     const plain_at = std.mem.indexOf(u8, written, "PLAIN").?;
     const swept_at = std.mem.indexOf(u8, written, "SWEPT").?;
@@ -4279,7 +4335,7 @@ test "project: the DUST patch bank round-trips, and blank patches write nothing"
 
     // a hand-edited file is CLAMPED, never trusted: a length past the
     // table, a cutoff past 11 bits, a control clock out of its rails
-    try std.fs.cwd().writeFile(.{ .sub_path = path, .data =
+    try std.fs.cwd().writeFile(.{ .sub_path = path, .data = 
         \\.{ .it = "b.it", .dust = .{ .slots = .{ .{ .slot = 1 } }, .patches = .{
         \\  .{ .idx = 1, .control_hz = 9000, .volume = 200,
         \\     .filter = .{ .cutoff = 9999, .res = 99 },
@@ -4386,7 +4442,7 @@ test "project: DUST's MODULATION round-trips, and a still patch writes none" {
 
     // a hand-written file is CLAMPED: an amount past its destination's
     // own rail, a depth past 100 %, a sustain past 100
-    try std.fs.cwd().writeFile(.{ .sub_path = path, .data =
+    try std.fs.cwd().writeFile(.{ .sub_path = path, .data = 
         \\.{ .it = "m.it", .dust = .{ .slots = .{ .{ .slot = 1 } }, .patches = .{
         \\  .{ .idx = 1, .mod = .{
         \\     .lfos = .{ .{ .idx = 1, .shape = .tri, .depth = 120 } },
@@ -4639,7 +4695,7 @@ test "project: XIII.d's TOPOLOGY round-trips, and a unison patch writes none" {
     // a hand-written file is CLAMPED onto the rails the editor uses: an
     // interval past three octaves, a strum past half a second, a grain
     // rate past the engine's own ceiling
-    try std.fs.cwd().writeFile(.{ .sub_path = path, .data =
+    try std.fs.cwd().writeFile(.{ .sub_path = path, .data = 
         \\.{ .it = "m.it", .dust = .{ .slots = .{ .{ .slot = 1 } }, .patches = .{
         \\  .{ .idx = 1, .chord = .{ 99, -99, 0 }, .strum_ms = 9000,
         \\     .grain_hz = 4.0e3, .hr_ms = 9000, .grain_spread = 200 } } } }
@@ -4723,13 +4779,14 @@ test "project: XIII.f — a too-new file refuses BY VERSION, whatever vocabulary
     // when VERSION moves, or this test rots into testing nothing)
     try std.testing.expectError(error.ProjectVersionTooNew, parseInline(gpa,
         \\.{
-        \\    .version = 12,
+        \\    .version = 13,
         \\    .it = "x.it",
         \\    .dust = .{ .patches = .{.{ .idx = 1, .amp_src = .env_from_the_future }} },
         \\}
     ));
     try std.testing.expect(std.mem.indexOf(u8, test_diag.note(), "newer DUET") != null);
-    try std.testing.expect(std.mem.indexOf(u8, test_diag.note(), "v12") != null);
+    try std.testing.expect(std.mem.indexOf(u8, test_diag.note(), "v13") != null);
+
 
     // vocabulary alone — the file that slips through without a bump —
     // still refuses, and the note NAMES the literal: never a shrug
@@ -4832,4 +4889,37 @@ test "project: XIII.f — a foreign engine byte travels byte-verbatim" {
     const w2 = try std.fs.cwd().readFileAlloc(gpa, path2, 1 << 20);
     defer gpa.free(w2);
     try std.testing.expectEqualStrings(written, w2);
+}
+
+test "v12: the markers round-trip, the grid's numbers on disk, a table absent writes nothing" {
+    const gpa = std.testing.allocator;
+    const table = [_]events.Marker{
+        .{ .pattern = 2, .row = 16, .chan = 3, .value = 512 },
+        .{ .pattern = 0, .row = 0, .chan = 0, .value = 0 },
+        .{ .pattern = 5, .row = 255, .chan = 63, .value = 65535 },
+    };
+    const v = try serialize(gpa, .{ .name = "sync", .it = "song.it", .markers = &table });
+    defer gpa.free(v);
+    try std.testing.expect(std.mem.indexOf(u8, v, ".version = 12") != null);
+    try std.testing.expect(std.mem.indexOf(u8, v, ".markers = .{") != null);
+    try std.testing.expect(std.mem.indexOf(u8, v, ".chan = 4") != null); // 1-based on disk
+    try std.testing.expect(std.mem.indexOf(u8, v, ".value = 512") != null);
+    var pr = try parse(gpa, v, null);
+    defer pr.deinit();
+    try std.testing.expectEqual(@as(usize, 3), pr.markers.len);
+    try std.testing.expectEqual(table[0], pr.markers[0]);
+    try std.testing.expectEqual(table[2], pr.markers[2]);
+    // no markers: no table in the file at all
+    const w = try serialize(gpa, .{ .name = "quiet", .it = "song.it" });
+    defer gpa.free(w);
+    try std.testing.expect(std.mem.indexOf(u8, w, "markers") == null);
+    // load-clamp: a channel past 64 and a pattern past 200 are skipped
+    const bad =
+        \\.{ .version = 12, .it = "a.it", .markers = .{ .{ .chan = 65, .row = 1 }, .{ .pattern = 200 }, .{ .pattern = 1, .row = 2, .chan = 1, .value = 9 } } }
+    ;
+    var pb = try parse(gpa, bad, null);
+    defer pb.deinit();
+    try std.testing.expectEqual(@as(usize, 1), pb.markers.len);
+    try std.testing.expectEqual(@as(u16, 9), pb.markers[0].value);
+    try std.testing.expectEqual(@as(u8, 0), pb.markers[0].chan);
 }

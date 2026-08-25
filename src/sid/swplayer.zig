@@ -98,6 +98,12 @@ pub const TrackPub = packed struct(u32) {
     _pad: u2 = 0,
 };
 
+/// XXI.d — what the ring hears from a SID-Wizard track: the SW numbers
+/// (a 1-based phrase, the orderlist position) and the dialect's bytes.
+pub const EvKind = enum(u8) { row, note_on, note_off, effect };
+pub const Ev = struct { kind: EvKind, track: u8, ptn: u8, row: u8, seq: u8, a: u8 = 0, b: u8 = 0 };
+pub const EventFn = *const fn (ctx: *anyopaque, ev: Ev) void;
+
 pub const SwPlayer = struct {
     module: *const swmod.SwModule,
     /// One per SID the module names; chips past n_chips stay untouched.
@@ -163,6 +169,16 @@ pub const SwPlayer = struct {
     /// envelope that happened to swing upward.
     note_trig: [MAX_TRACKS]std.atomic.Value(u8) =
         @splat(std.atomic.Value(u8).init(0)),
+    /// XXI.d — THE EVENT RING's SW hook: a track's audible row, a note
+    /// start, a note-column gate-off, an effect byte — told to whoever
+    /// stamps it (the IT player under co-play, the Engine on the lane
+    /// road). Null = nobody listens; `setSubtune` never touches it.
+    event_fn: ?EventFn = null,
+    event_ctx: *anyopaque = undefined,
+
+    inline fn event(self: *const SwPlayer, ev: Ev) void {
+        if (self.event_fn) |f| f(self.event_ctx, ev);
+    }
 
     /// Which chip a track drives, and which of its three voices.
     pub inline fn chipOf(ti: usize) usize {
@@ -688,10 +704,12 @@ pub const SwPlayer = struct {
         const chip = &self.chips[chipOf(ti)];
         const vi = voiceOf(ti);
         // the fetched row becomes AUDIBLE now — promote the UI latch
-        // (before any early return; porta rows are this row too)
+        // (before any early return; porta rows are this row too) —
+        // and the ring's `row` for this track with it (XXI.d)
         t.ui_row = t.fetch_row;
         t.ui_ptn = t.fetch_ptn;
         t.ui_seq = t.fetch_seq;
+        self.event(.{ .kind = .row, .track = ti, .ptn = t.ui_ptn, .row = t.ui_row, .seq = t.ui_seq });
         var ins_selected = false;
         if (t.cur_ifx != 0 and t.cur_ifx < MAXINSTAMOUNT) {
             t.cur_ins = t.cur_ifx;
@@ -723,6 +741,7 @@ pub const SwPlayer = struct {
             return .full;
         }
         if (t.cur_not >= 0x60) { // note-column FX
+            self.event(.{ .kind = .note_off, .track = ti, .ptn = t.ui_ptn, .row = t.ui_row, .seq = t.ui_seq, .a = t.cur_not });
             self.noteFx(t, v, sink, ti);
             self.insPtFx(t, v, sink, ti);
             return .full;
@@ -738,6 +757,7 @@ pub const SwPlayer = struct {
         // they part. The chip never sees this byte.
         const nt = &self.note_trig[ti];
         nt.store(nt.load(.monotonic) +% 1, .monotonic);
+        self.event(.{ .kind = .note_on, .track = ti, .ptn = t.ui_ptn, .row = t.ui_row, .seq = t.ui_seq, .a = t.cur_not, .b = t.cur_ins });
 
         if (t.cur_fx2 == 0x03) { // tone portamento row: no sound init
             self.insPtFx(t, v, sink, ti); // (BIGFX03 sets slidevib/speed)
@@ -803,8 +823,13 @@ pub const SwPlayer = struct {
 
     /// INSPTFX (3179-3211): instrument-column small-FX then FX column.
     fn insPtFx(self: *SwPlayer, t: *Track, v: *swv.SwVoice, sink: anytype, ti: u8) void {
-        if (t.cur_ifx >= 0x40) self.smallFx(t, v, sink, ti, t.cur_ifx);
+        if (t.cur_ifx >= 0x40) {
+            self.event(.{ .kind = .effect, .track = ti, .ptn = t.ui_ptn, .row = t.ui_row, .seq = t.ui_seq, .a = t.cur_ifx });
+            self.smallFx(t, v, sink, ti, t.cur_ifx);
+        }
         if (t.cur_fx2 == 0) return;
+        self.event(.{ .kind = .effect, .track = ti, .ptn = t.ui_ptn, .row = t.ui_row, .seq = t.ui_seq, .a = t.cur_fx2, .b = t.cur_val });
+
         if (t.cur_fx2 >= 0x20) {
             self.smallFx(t, v, sink, ti, t.cur_fx2);
         } else {

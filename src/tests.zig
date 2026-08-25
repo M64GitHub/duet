@@ -27,7 +27,9 @@ test {
     _ = @import("song.zig"); // THE SONG IS ONE (XXI.b) — the document, the pool, the resolver
     _ = @import("graph.zig"); // THE GRAPH IS ONE (XXI.a) — the Engine, the one assembly
     _ = @import("bounce.zig"); // THE BOUNCE (M18) — the stepping render job over it
+    _ = @import("events.zig"); // THE EVENT RING (XXI.d) — the SPSC ring, the markers' type
 }
+
 test {
     _ = @import("sid/swexport.zig"); // EXPORT SID -> .SWM (crosses it/sid; the SD dialect is sid/sdfx.zig)
     _ = @import("sid/swiwriter.zig"); // .swi save (the editor's round trips sit beside the editor since XXI.c)

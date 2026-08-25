@@ -212,6 +212,13 @@ pub const SidEngine = struct {
     lanes: [MAX_LANES]Lane = @splat(.{}),
     frame_fn: ?FrameFn = null,
     frame_ctx: ?*anyopaque = null,
+    /// XXI.d — THE OUTPUT CLOCK for a lane-driven transport (the
+    /// standalone SWM): the Engine sets `clock_base` to its frame count
+    /// before `render`, and `clock` is the absolute output frame of
+    /// the lane boundary a `frame_fn` is being fired at — what the
+    /// event ring stamps an SW row with on that road.
+    clock_base: u64 = 0,
+    clock: u64 = 0,
     enabled: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     /// XV THE LIVE KNOBS — THE RACK-SILENCE HANDSHAKE. The one knob that
     /// cannot land on the audio thread is SAMPLING QUALITY: reSID
@@ -562,7 +569,9 @@ pub const SidEngine = struct {
         const total = out.len / 2;
         var frame: usize = 0;
         while (frame < total) {
-            // fire all due lane frames (register writes land here)
+            // fire all due lane frames (register writes land here) — at
+            // this absolute output frame (XXI.d, the ring's stamp)
+            self.clock = self.clock_base + frame;
             for (&self.lanes, 0..) |*ln, li| {
                 if (!ln.active) continue;
                 while (ln.countdown <= 0) {
