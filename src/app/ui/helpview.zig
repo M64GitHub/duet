@@ -622,6 +622,14 @@ fn drawBlock(p: *Pane, km: *const kb.Keymap, lx: usize, rx: usize, top: usize) v
     y += 1;
     p.str(rx, y, "  too, in its own language.", theme.text_dim, theme.bg);
     y += 1;
+    // XXIV — the same verbs through the SYSTEM clipboard, so two DUETs
+    // (or DUET and OpenMPT) trade blocks; the list prints its own keys
+    kv(p, rx, y, 30, km, .sysclip_menu);
+    y += 1;
+    p.str(rx, y, "  COPY/CUT/PASTE through the", theme.text_dim, theme.bg);
+    y += 1;
+    p.str(rx, y, "  OS, to another DUET/OpenMPT", theme.text_dim, theme.bg);
+    y += 1;
     fixed(p, rx, y, "ALT+Q/A", "semitone +/-");
     y += 1;
     fixed(p, rx, y, "+SHIFT", "... an octave");

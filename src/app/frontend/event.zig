@@ -15,7 +15,17 @@
 //!                                 put the finished TextCanvas + pixel
 //!                                 Frame on the glass
 //!
-//! plus init/deinit/hasReleases(). Everything here is plain data: a
+//! plus init/deinit/hasReleases() — and, since XXIV (s139), the two
+//! SYSTEM CLIPBOARD verbs, because the clipboard is the presenter's
+//! world and not the session's:
+//!
+//!   readClipboard(alloc) !?[]u8    the OS clipboard's text, null when
+//!                                 it holds none (the caller frees)
+//!   writeClipboard(alloc, text)   put text on it
+//!
+//! The terminal shells out to the OS tools (app/clipboard.zig), the
+//! window asks SDL; main.zig's `--clipboard-file` stands in for both
+//! when a test drives the keys. Everything here is plain data: a
 //! frontend never reaches into the session, and the session's key
 //! cascade consumes movy-SHAPED keys no matter who synthesized them.
 

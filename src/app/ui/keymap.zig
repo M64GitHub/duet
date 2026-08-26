@@ -180,6 +180,17 @@ pub const Action = enum {
     /// family (Alt+B/E/D/L/U). Was ALT+K until s132 — Option+K is a
     /// macOS dead key (m64's hand pass), so a note never reached it.
     marker_set,
+    /// XXIV THE SYSTEM CLIPBOARD (s139): the block verbs again, through
+    /// the operating system's clipboard — text OpenMPT and a second
+    /// DUET read. ALT+V is the picker; the four chords are its rows'
+    /// own keys (ALT+SHIFT+letter, the block verb's letter). The
+    /// internal ALT+C/ALT+P clipboard is untouched by all of them.
+    sysclip_menu,
+    sysclip_copy,
+    sysclip_cut,
+    sysclip_paste,
+    sysclip_mix,
+    sysclip_translate,
 };
 
 /// Non-character keys the layout can bind (mirrors the movy KeyTypes
@@ -757,6 +768,16 @@ const DEFAULT_BINDINGS = [_]struct { Action, []const u8 }{
     // XXI.d THE MARKERS — ALT+G, beside the Alt mark family (s132: was
     // alt+k, a macOS dead key — m64's hand pass)
     .{ .marker_set, "alt+g" },
+    // XXIV THE SYSTEM CLIPBOARD: ALT+V (free everywhere, not a macOS
+    // Option dead key, and the letter every OS reads as "paste") opens
+    // the picker; each row's chord is the block verb's letter with
+    // SHIFT added. TRANSLATE takes T.
+    .{ .sysclip_menu, "alt+v" },
+    .{ .sysclip_copy, "alt+shift+c" },
+    .{ .sysclip_cut, "alt+shift+z" },
+    .{ .sysclip_paste, "alt+shift+v" },
+    .{ .sysclip_mix, "alt+shift+m" },
+    .{ .sysclip_translate, "alt+shift+t" },
 };
 
 pub fn default() Keymap {
@@ -862,6 +883,12 @@ pub fn describe(a: Action) []const u8 {
         .pattern_ops => "the command list",
         .osc_toggle => "the scope panel on/off",
         .marker_set => "sync marker at the cursor",
+        .sysclip_menu => "system clipboard list",
+        .sysclip_copy => "copy to the system clipboard",
+        .sysclip_cut => "cut to the system clipboard",
+        .sysclip_paste => "paste the system clipboard",
+        .sysclip_mix => "system clipboard into the gaps",
+        .sysclip_translate => "system clipboard, translated",
     };
 }
 
@@ -950,6 +977,12 @@ const Raw = struct {
     pattern_ops: ?[]const u8 = null,
     osc_toggle: ?[]const u8 = null,
     marker_set: ?[]const u8 = null,
+    sysclip_menu: ?[]const u8 = null,
+    sysclip_copy: ?[]const u8 = null,
+    sysclip_cut: ?[]const u8 = null,
+    sysclip_paste: ?[]const u8 = null,
+    sysclip_mix: ?[]const u8 = null,
+    sysclip_translate: ?[]const u8 = null,
 };
 
 pub const LoadError = error{ KeymapParse, KeymapNotFound, KeymapRead, BadKeyToken, OutOfMemory };
