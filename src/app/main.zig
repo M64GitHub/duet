@@ -6490,6 +6490,7 @@ fn blockPasteFrom(sess: *Session, st: *hud.State, mode: PasteMode, clip: patsel.
     // per-column rule and the receipt's counts read the SAME numbers,
     // so the sentence at the end cannot disagree with what happened.
     var n_full: usize = 0;
+    var n_kin: usize = 0; // XXIV s139f: SD <-> SW, note + effect
     var n_notes: usize = 0;
     var clipped = false;
     {
@@ -6500,10 +6501,16 @@ fn blockPasteFrom(sess: *Session, st: *hud.State, mode: PasteMode, clip: patsel.
                 clipped = true;
                 break;
             }
-            if (patsel.landsWhole(clip, g.kindOf(col), st.colSwTrack(col) != null)) {
-                n_full += 1;
-            } else if (clip.holds(c, patsel.NOTE_FIELD)) {
-                n_notes += 1;
+            switch (patsel.landsOn(clip, g.kindOf(col), st.colSwTrack(col) != null)) {
+                .whole => n_full += 1,
+                // kin carries three fields, so ask about all three —
+                // an fx-only mark still has cargo for a SID column
+                .sid_kin => if (clipHoldsAt(clip, c, .note) or clipHoldsFx(clip, c)) {
+                    n_kin += 1;
+                },
+                .notes => if (clip.holds(c, patsel.NOTE_FIELD)) {
+                    n_notes += 1;
+                },
             }
         }
     }
@@ -6517,7 +6524,7 @@ fn blockPasteFrom(sess: *Session, st: *hud.State, mode: PasteMode, clip: patsel.
     // effect columns too, so a volume-only clip has somewhere to go
     // after all, and only a clip made of nothing BUT instrument numbers
     // still has nothing to say.
-    const carries = n_full != 0 or n_notes != 0 or
+    const carries = n_full != 0 or n_kin != 0 or n_notes != 0 or
         (xlat and (clipHoldsFxAny(clip) or clipHoldsAny(clip, .vol)));
     if (!carries) {
         // THE HALF-EFFECT (s123): the effect field is TWO cursor stops,
@@ -6592,16 +6599,19 @@ fn blockPasteFrom(sess: *Session, st: *hud.State, mode: PasteMode, clip: patsel.
                 if (row >= blockColRows(&bb, col)) clipped = true;
                 continue;
             };
-            const whole = patsel.landsWhole(clip, g.kindOf(col), st.colSwTrack(col) != null);
+            const lands = patsel.landsOn(clip, g.kindOf(col), st.colSwTrack(col) != null);
             const src = cells[r * clip.chans + c];
             var f: usize = 0;
             while (f < clip.nf) : (f += 1) {
                 if (!clip.holds(c, f)) continue;
                 const fld = patedit.fieldAt(clip.kind, f);
-                if (!whole and fld != .note) continue; // only the note crosses
+                if (!lands.carries(fld)) continue; // the ONE per-field question
                 // MIX fills the gaps and leaves what is playing alone
                 if (mix and !patsel.fieldEmpty(dst.*, fld)) continue;
-                if (whole) {
+                if (lands == .whole or fld != .note) {
+                    // verbatim: every field of a whole landing, and the
+                    // EFFECT of a kin landing — SD and SW spell it the
+                    // same, so there is nothing to convert (s139f)
                     dst.* = patsel.copyField(dst.*, src, fld);
                 } else {
                     // same document = the identity, so this ONE call
@@ -6611,7 +6621,11 @@ fn blockPasteFrom(sess: *Session, st: *hud.State, mode: PasteMode, clip: patsel.
                     dst.note = x.note;
                 }
             }
-            if (xlat and !whole)
+            // ... and TRANSLATE only where the effect did NOT already
+            // cross: between SD and SW it just landed, verbatim, which
+            // beats a round trip through the gesture tables ($4C stays
+            // $4C where the translate used to hand back $4B)
+            if (xlat and lands == .notes)
                 translateCell(sess, dst, src, clip, c, from, fxacross.dialectOf(g.kindOf(col), to_sw), to_sw, &mem[c], src_chords, &rep);
         }
     }
@@ -6667,7 +6681,7 @@ fn blockPasteFrom(sess: *Session, st: *hud.State, mode: PasteMode, clip: patsel.
             "PASTE: those cells already hold this");
         return true;
     }
-    const landed = n_full + n_notes;
+    const landed = n_full + n_kin + n_notes;
     var buf: [160]u8 = undefined;
     var pnb: [32]u8 = undefined;
     var mnb: [32]u8 = undefined;
@@ -6683,13 +6697,13 @@ fn blockPasteFrom(sess: *Session, st: *hud.State, mode: PasteMode, clip: patsel.
         // leaves the common case the sentence it has always had. A
         // TRANSLATE never says NOTES: carrying more than the note is
         // the whole of what it is.
-        if (n_full == 0 and !xlat) @as([]const u8, " NOTES") else "",
+        if (n_full == 0 and n_kin == 0 and !xlat) @as([]const u8, " NOTES") else "",
         @min(clip.rows, st.n_rows - @min(st.cursor_row, st.n_rows - 1)),
         landed,
         blockPhraseNote(&bb, landed, &pnb),
         // ... and a paste that crossed PART WAY names the columns that
         // took less, because the grid cannot show it afterwards
-        if (n_full != 0 and n_notes != 0 and !xlat)
+        if ((n_full != 0 or n_kin != 0) and n_notes != 0 and !xlat)
             (std.fmt.bufPrint(&mnb, " - {d} CH TOOK NOTES ONLY", .{n_notes}) catch "")
         else
             "",
@@ -6721,7 +6735,10 @@ fn blockPasteFrom(sess: *Session, st: *hud.State, mode: PasteMode, clip: patsel.
         // moment somebody wanted it and did not know it was there.
         if (n_notes != 0 and !xlat)
             @as([]const u8, " - ALT+S SETS THE INSTRUMENT, ALT+SHIFT+P TRANSLATES THE FX")
-        else if (n_notes != 0)
+        else if (n_notes != 0 or n_kin != 0)
+            // a KIN landing brought the notes AND the effects; only the
+            // instrument stayed behind, because the two sides number
+            // different banks (s139f)
             " - ALT+S SETS THE INSTRUMENT"
         else
             "",

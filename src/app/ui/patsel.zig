@@ -764,9 +764,93 @@ pub fn noteAcross(note: u8, from_sw: bool, to_sw: bool) Crossed {
 ///
 /// The KIND decides which FIELDS can travel (five dialects, five
 /// meanings for the ins and fx bytes); the DOCUMENT decides how the
-/// note is SPELLED. Both must agree, or the note field crosses alone.
+/// note is SPELLED.
+///
+/// **AND SD AND SW ARE KIN (XXIV, s139f — m64's ruling:** *"I would
+/// like to be able to paste from clipboard to SW or SD columns,
+/// regardless if the source was a SD or SW ... SD and SW are the same
+/// anyways"*). They are two DOCUMENTS — a hybrid's SID column holds an
+/// IT note byte, a module's track an SW one — so XII.6 sent the note
+/// across alone and dropped the effect with it. But the law's own
+/// reason does not hold for THIS pair: it drops the fx byte because it
+/// is "a different language", and between SD and SW it is the SAME
+/// language — `sid/sdfx.zig` is the one decoder the player, the SWM
+/// export and the grid all share, and `034C` is tone portamento speed
+/// $4C on both sides. So the EFFECT crosses verbatim now and the note
+/// crosses converted, exactly as it always did.
+///
+/// The INSTRUMENT still does not cross that seam, and that IS the
+/// law's reason standing: the same byte selects the S## pool on the
+/// hybrid's side and the module's own bank on the other, so it names a
+/// different instrument. `ALT+S` stamps the destination's own bank —
+/// the port gesture the receipt points at.
+pub const Lands = enum {
+    /// Same kind AND same document: every field the clip holds, verbatim.
+    whole,
+    /// Both sides are SID columns, across the two documents: the note
+    /// crosses CONVERTED and the effect VERBATIM; the instrument stays.
+    sid_kin,
+    /// Anything else: the note alone, converted.
+    notes,
+
+    /// Does this field travel? The paste's per-field question, asked in
+    /// ONE place so the pre-pass, the loop and the header chip cannot
+    /// disagree about it.
+    pub fn carries(self: Lands, f: patedit.Field) bool {
+        return switch (self) {
+            .whole => true,
+            .sid_kin => f == .note or f == .fx or f == .param,
+            .notes => f == .note,
+        };
+    }
+};
+
+pub fn landsOn(clip: Clip, kind: ColKind, col_sw: bool) Lands {
+    if (kind != clip.kind) return .notes;
+    if (col_sw == clip.sw) return .whole;
+    // the same kind across the two documents. Only the SID columns are
+    // kin: an IT channel, a DUST slot and a DUSK slot each live in one
+    // document only, so this can be reached by no other kind.
+    return if (kind == .sd) .sid_kin else .notes;
+}
+
+/// The old two-state question, kept for the readers that only ask
+/// "verbatim or not" (the header chip's colour, the receipt's verb).
 pub fn landsWhole(clip: Clip, kind: ColKind, col_sw: bool) bool {
-    return kind == clip.kind and col_sw == clip.sw;
+    return landsOn(clip, kind, col_sw) == .whole;
+}
+
+test "XXIV: SD and SW are kin - the effect crosses, the instrument does not" {
+    const sd: Clip = .{ .rows = 1, .chans = 1, .col0 = 0, .col1 = 3, .nf = 4, .kind = .sd, .sw = false };
+    const sw: Clip = .{ .rows = 1, .chans = 1, .col0 = 0, .col1 = 3, .nf = 4, .kind = .sd, .sw = true };
+
+    // each lands WHOLE on its own document
+    try t.expectEqual(Lands.whole, landsOn(sd, .sd, false));
+    try t.expectEqual(Lands.whole, landsOn(sw, .sd, true));
+    // ... and KIN on the other's, which is the s139f ruling
+    try t.expectEqual(Lands.sid_kin, landsOn(sd, .sd, true));
+    try t.expectEqual(Lands.sid_kin, landsOn(sw, .sd, false));
+    // what kin carries: the note and the effect PAIR, never the ins
+    try t.expect(Lands.sid_kin.carries(.note));
+    try t.expect(Lands.sid_kin.carries(.fx));
+    try t.expect(Lands.sid_kin.carries(.param));
+    try t.expect(!Lands.sid_kin.carries(.ins));
+    try t.expect(!Lands.sid_kin.carries(.vol));
+    // whole carries everything, notes only the note
+    for (patedit.fields(.it)) |f| try t.expect(Lands.whole.carries(f));
+    try t.expect(Lands.notes.carries(.note));
+    try t.expect(!Lands.notes.carries(.fx));
+
+    // NO OTHER KIND is kin: an IT channel, a DUST slot and a DUSK slot
+    // each live in one document, and a cross-KIND paste is notes-only
+    // exactly as XII.6 left it
+    for ([_]ColKind{ .it, .syn, .dusk }) |k| {
+        const c: Clip = .{ .rows = 1, .chans = 1, .col0 = 0, .col1 = 4, .nf = 5, .kind = k, .sw = false };
+        try t.expectEqual(Lands.whole, landsOn(c, k, false));
+        try t.expectEqual(Lands.notes, landsOn(c, k, true));
+        try t.expectEqual(Lands.notes, landsOn(c, .sd, false));
+        try t.expectEqual(Lands.notes, landsOn(sd, k, false));
+    }
 }
 
 /// Where the note sits in a column's field list — 0 in BOTH of them,

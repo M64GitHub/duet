@@ -2585,7 +2585,7 @@ fn headerInfo(st: *const State, buf: []u8) []const u8 {
             // this clip whole, ALT+P lands the notes and drops
             // everything else, and there is still time to move.
             const col = st.cursorCol();
-            const whole = patsel.landsWhole(
+            const lands = patsel.landsOn(
                 st.clip,
                 st.selGrid().kindOf(col),
                 st.colSwTrack(col) != null,
@@ -2598,7 +2598,13 @@ fn headerInfo(st: *const State, buf: []u8) []const u8 {
                 if (st.clip.sw) "SW" else patedit.kindWord(st.clip.kind),
                 st.clip.rows,
                 st.clip.chans,
-                if (whole) @as([]const u8, "") else " -> NOTES ONLY, ALT+SHIFT+P TRANSLATES",
+                switch (lands) {
+                    .whole => @as([]const u8, ""),
+                    // s139f: SD and SW are kin — the notes and the
+                    // effects land, the instrument does not
+                    .sid_kin => " -> NOTES + FX, ALT+S SETS THE INSTRUMENT",
+                    .notes => " -> NOTES ONLY, ALT+SHIFT+P TRANSLATES",
+                },
             }) catch "";
             end += s.len;
         }
