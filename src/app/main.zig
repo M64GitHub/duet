@@ -6223,22 +6223,29 @@ fn sysclipCopy(comptime FE: type, fe: *FE, allocator: std.mem.Allocator, sess: *
 
 /// PASTE / MIX PASTE / TRANSLATE PASTE from the system clipboard: the
 /// text read into a clip of its own, then the one paste walk.
-fn sysclipPaste(comptime FE: type, fe: *FE, allocator: std.mem.Allocator, sess: *Session, st: *hud.State, mode: PasteMode) bool {
+fn sysclipPaste(comptime FE: type, fe: *FE, allocator: std.mem.Allocator, sess: *Session, st: *hud.State, km: *const keymap.Keymap, mode: PasteMode) bool {
     if (st.page() != .pattern) return false;
+    // the list's key comes off the LIVE keymap: it moved twice before
+    // it settled (s139b/c), which is exactly the hard-coded-key lesson
+    var kb: [140]u8 = undefined;
     const text = (sysclipRead(FE, fe, allocator) catch |err| {
         st.setStatus(sysclipWhy(err));
         return true;
     }) orelse {
-        st.setStatus("the system clipboard is empty - COPY in the ALT+X list puts a block there");
+        st.setStatus(std.fmt.bufPrint(&kb, "the system clipboard is empty - COPY in the {s} list puts a block there", .{
+            km.label(.sysclip_menu),
+        }) catch "the system clipboard is empty");
         return true;
     };
     defer allocator.free(text);
     const parsed = sysclip.parse(allocator, text) catch |err| {
-        st.setStatus(switch (err) {
-            error.NotAPatternBlock => "the system clipboard holds no pattern block - ALT+X COPY puts one there; OpenMPT's copy works too",
-            error.EmptyBlock => "the system clipboard holds a block with nothing in it",
-            error.OutOfMemory => "out of memory - nothing was pasted",
-        });
+        switch (err) {
+            error.NotAPatternBlock => st.setStatus(std.fmt.bufPrint(&kb, "the system clipboard holds no pattern block - {s} COPY puts one there; OpenMPT's copy works too", .{
+                km.label(.sysclip_menu),
+            }) catch "the system clipboard holds no pattern block"),
+            error.EmptyBlock => st.setStatus("the system clipboard holds a block with nothing in it"),
+            error.OutOfMemory => st.setStatus("out of memory - nothing was pasted"),
+        }
         return true;
     };
     defer allocator.free(parsed.cells);
@@ -6278,19 +6285,19 @@ fn clipClose(st: *hud.State, unmark: bool) void {
     st.clippick.marked = false;
 }
 
-fn clipRun(comptime FE: type, fe: *FE, allocator: std.mem.Allocator, sess: *Session, st: *hud.State, op: clippick.Op) void {
+fn clipRun(comptime FE: type, fe: *FE, allocator: std.mem.Allocator, sess: *Session, st: *hud.State, km: *const keymap.Keymap, op: clippick.Op) void {
     switch (op) {
         .copy => _ = sysclipCopy(FE, fe, allocator, sess, st, false),
         .cut => _ = sysclipCopy(FE, fe, allocator, sess, st, true),
-        .paste => _ = sysclipPaste(FE, fe, allocator, sess, st, .paste),
-        .mix => _ = sysclipPaste(FE, fe, allocator, sess, st, .mix),
-        .translate => _ = sysclipPaste(FE, fe, allocator, sess, st, .translate),
+        .paste => _ = sysclipPaste(FE, fe, allocator, sess, st, km, .paste),
+        .mix => _ = sysclipPaste(FE, fe, allocator, sess, st, km, .mix),
+        .translate => _ = sysclipPaste(FE, fe, allocator, sess, st, km, .translate),
     }
 }
 
 /// The picker's keys while it is up; it owns the keyboard, like its
 /// siblings.
-fn clipKey(comptime FE: type, fe: *FE, allocator: std.mem.Allocator, sess: *Session, st: *hud.State, k: anytype) bool {
+fn clipKey(comptime FE: type, fe: *FE, allocator: std.mem.Allocator, sess: *Session, st: *hud.State, km: *const keymap.Keymap, k: anytype) bool {
     if (!st.clip_popup) return false;
     if (k.event != .Press and k.event != .Repeat) return true;
     switch (k.type) {
@@ -6305,7 +6312,7 @@ fn clipKey(comptime FE: type, fe: *FE, allocator: std.mem.Allocator, sess: *Sess
             // no use for it and should not leave it behind
             const is_paste = e.op == .paste or e.op == .mix or e.op == .translate;
             clipClose(st, is_paste);
-            clipRun(FE, fe, allocator, sess, st, e.op);
+            clipRun(FE, fe, allocator, sess, st, km, e.op);
         },
         else => {},
     }
@@ -20999,7 +21006,7 @@ fn runSession(
                     // underneath keeps every letter it owns
                     if (opsKey(allocator, sess, &st, k)) continue;
                     // ... and XXIV's SYSTEM CLIPBOARD picker, the same mold
-                    if (clipKey(FE, fe, allocator, sess, &st, k)) continue;
+                    if (clipKey(FE, fe, allocator, sess, &st, &km, k)) continue;
                     // ... and its twin on the SWM song face (s72)
                     if (seqPickKey(sess, &st, k)) continue;
                     // pattern-length popup (modal): digit entry, ENTER
@@ -21943,9 +21950,9 @@ fn runSession(
                             .sysclip_menu => clipOpen(&st),
                             .sysclip_copy => _ = sysclipCopy(FE, fe, allocator, sess, &st, false),
                             .sysclip_cut => _ = sysclipCopy(FE, fe, allocator, sess, &st, true),
-                            .sysclip_paste => _ = sysclipPaste(FE, fe, allocator, sess, &st, .paste),
-                            .sysclip_mix => _ = sysclipPaste(FE, fe, allocator, sess, &st, .mix),
-                            .sysclip_translate => _ = sysclipPaste(FE, fe, allocator, sess, &st, .translate),
+                            .sysclip_paste => _ = sysclipPaste(FE, fe, allocator, sess, &st, &km, .paste),
+                            .sysclip_mix => _ = sysclipPaste(FE, fe, allocator, sess, &st, &km, .mix),
+                            .sysclip_translate => _ = sysclipPaste(FE, fe, allocator, sess, &st, &km, .translate),
                             .block_paste => _ = blockPaste(sess, &st, .paste),
                             .block_mix => _ = blockPaste(sess, &st, .mix),
                             .block_translate => _ = blockPaste(sess, &st, .translate),

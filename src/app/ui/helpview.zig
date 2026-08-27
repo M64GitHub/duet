@@ -624,7 +624,10 @@ fn drawBlock(p: *Pane, km: *const kb.Keymap, lx: usize, rx: usize, top: usize) v
     y += 1;
     // XXIV — the same verbs through the SYSTEM clipboard, so two DUETs
     // (or DUET and OpenMPT) trade blocks; the list prints its own keys
-    kv(p, rx, y, 30, km, .sysclip_menu);
+    // the PRIMARY spelling only, off the live keymap — this key moved
+    // twice before it settled (s139b/c), and labelAll would spend the
+    // whole 30-column line on spellings and leave no room for words
+    fixed(p, rx, y, km.label(.sysclip_menu), "system clipboard");
     y += 1;
     p.str(rx, y, "  COPY/CUT/PASTE through the", theme.text_dim, theme.bg);
     y += 1;
