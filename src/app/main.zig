@@ -6229,13 +6229,13 @@ fn sysclipPaste(comptime FE: type, fe: *FE, allocator: std.mem.Allocator, sess: 
         st.setStatus(sysclipWhy(err));
         return true;
     }) orelse {
-        st.setStatus("the system clipboard is empty - COPY in the ALT+V list puts a block there");
+        st.setStatus("the system clipboard is empty - COPY in the ALT+X list puts a block there");
         return true;
     };
     defer allocator.free(text);
     const parsed = sysclip.parse(allocator, text) catch |err| {
         st.setStatus(switch (err) {
-            error.NotAPatternBlock => "the system clipboard holds no pattern block - ALT+V COPY puts one there; OpenMPT's copy works too",
+            error.NotAPatternBlock => "the system clipboard holds no pattern block - ALT+X COPY puts one there; OpenMPT's copy works too",
             error.EmptyBlock => "the system clipboard holds a block with nothing in it",
             error.OutOfMemory => "out of memory - nothing was pasted",
         });

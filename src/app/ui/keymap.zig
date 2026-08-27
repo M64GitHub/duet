@@ -768,11 +768,16 @@ const DEFAULT_BINDINGS = [_]struct { Action, []const u8 }{
     // XXI.d THE MARKERS — ALT+G, beside the Alt mark family (s132: was
     // alt+k, a macOS dead key — m64's hand pass)
     .{ .marker_set, "alt+g" },
-    // XXIV THE SYSTEM CLIPBOARD: ALT+V (free everywhere, not a macOS
-    // Option dead key, and the letter every OS reads as "paste") opens
-    // the picker; each row's chord is the block verb's letter with
-    // SHIFT added. TRANSLATE takes T.
-    .{ .sysclip_menu, "alt+v" },
+    // XXIV THE SYSTEM CLIPBOARD: ALT+X opens the picker — X sits in the
+    // clipboard cluster beside C and V, and IT spends Alt-X on a verb
+    // DUET does not have (slide effect value; the ALT+O precedent).
+    // ALT+V was the first choice and his hand pass killed it: on m64's
+    // Mac Option+V never reaches the terminal (the s132 Option+K
+    // disease — something upstream eats exactly that chord) while every
+    // other Option letter arrives. It stays as the second spelling for
+    // machines that do deliver it. Each row's chord is the block verb's
+    // letter with SHIFT added; TRANSLATE takes T.
+    .{ .sysclip_menu, "alt+x,alt+v" },
     .{ .sysclip_copy, "alt+shift+c" },
     .{ .sysclip_cut, "alt+shift+z" },
     .{ .sysclip_paste, "alt+shift+v" },
