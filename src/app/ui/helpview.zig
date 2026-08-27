@@ -587,13 +587,19 @@ fn drawBlock(p: *Pane, km: *const kb.Keymap, lx: usize, rx: usize, top: usize) v
     y += 1;
     p.str(lx, y, "column stops at its own", theme.text_dim, theme.bg);
     y += 1;
-    p.str(lx, y, "length. The clipboard never", theme.text_dim, theme.bg);
+    // s139e: this said "The clipboard never crosses between a song and
+    // a phrase" — true until XII.6 (s110) turned that refusal into a
+    // door. It has crossed for twenty-nine sessions: the NOTE lands,
+    // converted (patsel.noteAcross), and TRANSLATE PASTE carries the
+    // effects after it. m64 read the block help while the sentence
+    // still said the old thing.
+    p.str(lx, y, "length. A block DOES cross to", theme.text_dim, theme.bg);
     y += 1;
-    p.str(lx, y, "crosses between a song and a", theme.text_dim, theme.bg);
+    p.str(lx, y, "a song's columns - the note", theme.text_dim, theme.bg);
     y += 1;
-    p.str(lx, y, "phrase - the two spell a note", theme.text_dim, theme.bg);
+    p.str(lx, y, "lands converted, and TRANSLATE", theme.text_dim, theme.bg);
     y += 1;
-    p.str(lx, y, "and an instrument differently.", theme.text_dim, theme.bg);
+    p.str(lx, y, "PASTE carries the effects.", theme.text_dim, theme.bg);
     y += 2;
     y = top;
     sec(p, rx, y, "ON THE BLOCK");
@@ -622,17 +628,31 @@ fn drawBlock(p: *Pane, km: *const kb.Keymap, lx: usize, rx: usize, top: usize) v
     y += 1;
     p.str(rx, y, "  too, in its own language.", theme.text_dim, theme.bg);
     y += 1;
-    // XXIV — the same verbs through the SYSTEM clipboard, so two DUETs
-    // (or DUET and OpenMPT) trade blocks; the list prints its own keys
-    // the PRIMARY spelling only, off the live keymap — this key moved
-    // twice before it settled (s139b/c), and labelAll would spend the
-    // whole 30-column line on spellings and leave no room for words
+    // XXIV — the same five verbs through the SYSTEM clipboard, so two
+    // DUETs (or DUET and OpenMPT) trade blocks. EVERY CHORD IS PRINTED
+    // (m64, s139e: the list's key alone was here and he read the family
+    // as missing): the picker is the discovery road and these are the
+    // fast one — and on a machine whose OS eats the bare Option letters
+    // they are the ONLY road (s139c).
+    //
+    // `fixed`, not `kv`: an ALT+SHIFT label is 11 characters and kv's
+    // field is 7, so kv would push describe() past the 30-column
+    // column and clip it mid-word. The labels still come off the LIVE
+    // keymap — this family moved twice before it settled.
     fixed(p, rx, y, km.label(.sysclip_menu), "system clipboard");
     y += 1;
-    p.str(rx, y, "  COPY/CUT/PASTE through the", theme.text_dim, theme.bg);
+    p.str(rx, y, "  out to another DUET/OpenMPT", theme.text_dim, theme.bg);
     y += 1;
-    p.str(rx, y, "  OS, to another DUET/OpenMPT", theme.text_dim, theme.bg);
-    y += 1;
+    for ([_]struct { a: kb.Action, w: []const u8 }{
+        .{ .a = .sysclip_copy, .w = "copy out" },
+        .{ .a = .sysclip_cut, .w = "cut out" },
+        .{ .a = .sysclip_paste, .w = "paste in" },
+        .{ .a = .sysclip_mix, .w = "... into gaps" },
+        .{ .a = .sysclip_translate, .w = "... translated" },
+    }) |r| {
+        fixed(p, rx, y, km.label(r.a), r.w);
+        y += 1;
+    }
     fixed(p, rx, y, "ALT+Q/A", "semitone +/-");
     y += 1;
     fixed(p, rx, y, "+SHIFT", "... an octave");
