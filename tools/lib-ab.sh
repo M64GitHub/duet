@@ -5,8 +5,10 @@
 # with this script ALL IDENTICAL, and it stands after the block as THE
 # SOUND'S STANDING PIN. It builds the baseline tree once (tag $TAG —
 # `LIB_AB_TAG` overrides; cached in ~/.cache/duet-lib-ab, a git
-# worktree per tag beside a movy symlink so the ../movy path dep
-# resolves; ReleaseFast, `LIB_AB_TAG_OPT` overrides), builds HEAD in
+# worktree per tag beside a movy symlink so a tag OLDER THAN s140 —
+# whose zon still names ../movy as a PATH dep; HEAD fetches movy by
+# release tag since s140 — resolves; ReleaseFast, `LIB_AB_TAG_OPT`
+# overrides), builds HEAD in
 # the default mode (Debug — the leak gate, and identical bytes across
 # the two modes is part of the proof; `LIB_AB_OPT=-Doptimize=ReleaseFast`
 # for a fast run or a mode A/B), then drives BOTH binaries through the
@@ -42,7 +44,9 @@ command -v xcrun >/dev/null 2>&1 || { echo "lib-ab: xcrun shim not on PATH (~/m6
 TAG_SHA=$(git rev-parse --short "$TAG") || exit 2
 
 mkdir -p "$CACHE"
-ln -sfn "$ROOT/../movy" "$CACHE/movy"
+# a tag older than s140 (its zon: `.movy = .{ .path = "../movy" }`) needs
+# the sibling through this symlink; HEAD does not (movy is fetched by tag).
+if [ -d "$ROOT/../movy" ]; then ln -sfn "$ROOT/../movy" "$CACHE/movy"; else echo "lib-ab: no ../movy sibling — a baseline tag older than s140 cannot build"; fi
 TREE="$CACHE/tree-$TAG_SHA"
 git worktree prune >/dev/null 2>&1
 [ -d "$TREE" ] || git worktree add "$TREE" "$TAG" >/dev/null 2>&1 || { echo "lib-ab: worktree add FAILED ($TREE)"; exit 2; }

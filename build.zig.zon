@@ -5,8 +5,14 @@
     .fingerprint = 0x28b611e824bda375,
     .minimum_zig_version = "0.15.2",
     .dependencies = .{
-        // Local co-development: movy lives next door and its edits flow in live.
-        .movy = .{ .path = "../movy" },
+        // movy, the terminal render engine (M64GitHub/movy, MIT), pinned by
+        // release tag — fetched like SDL3, no sibling checkout needed (it was
+        // `.path = "../movy"` until v0.3.1 shipped, s140). To co-develop
+        // movy live again, point this back at a path for the session.
+        .movy = .{
+            .url = "https://github.com/M64GitHub/movy/archive/refs/tags/v0.3.1.tar.gz",
+            .hash = "movy-0.3.1-UtRV61KlDgCcAPuKtHhTsOXuNPwlQDGr-bXkq9JDkVRB",
+        },
         // SDL3, built from source (cross-compiles, including windows).
         // v0.4.2+3.4.4 is the newest castholm release supporting zig
         // 0.15.2; bump to v0.5.x when DUET moves to zig 0.16.
