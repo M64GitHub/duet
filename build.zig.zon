@@ -5,10 +5,9 @@
     .fingerprint = 0x28b611e824bda375,
     .minimum_zig_version = "0.15.2",
     .dependencies = .{
-        // movy, the terminal render engine (M64GitHub/movy, MIT), pinned by
-        // release tag — fetched like SDL3, no sibling checkout needed (it was
-        // `.path = "../movy"` until v0.3.1 shipped, s140). To co-develop
-        // movy live again, point this back at a path for the session.
+        // movy, the terminal render engine (M64GitHub/movy, MIT): a released
+        // package, fetched like SDL3. A new movy release = a new url + hash
+        // here (`zig fetch <tarball url>` prints the hash).
         .movy = .{
             .url = "https://github.com/M64GitHub/movy/archive/refs/tags/v0.3.1.tar.gz",
             .hash = "movy-0.3.1-UtRV61KlDgCcAPuKtHhTsOXuNPwlQDGr-bXkq9JDkVRB",
