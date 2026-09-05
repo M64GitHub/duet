@@ -1871,7 +1871,7 @@ pub fn describe(p: *const Patch, ed: *const Editor, buf: []u8) []const u8 {
         return "THE SLOT SELECTOR - SHIFT+LEFT/RIGHT pick the armed slot the keys play; a digit 1-8 picks directly";
     }
     if (ed.zone == .osc) {
-        return "OSC: show or hide the scope band - it draws what the keyboard plays (ALT+O does the same)";
+        return "OSC: the scope band - normal, large, off - it draws what the keyboard plays (ALT+O does the same)";
     }
     if (ed.face == .macro) return describeMacro(p, ed, buf);
     if (ed.face == .mod) return describeMod(p, ed, buf);

@@ -651,7 +651,7 @@ pub fn describe(smp: *const Smp, ed: *const Editor, buf: []u8) []const u8 {
         .b_load => "LOAD: read a .wav from disk INTO this slot - the part it plays comes straight back",
         .b_save => "SAVE: write THIS sample out as a .wav beside the song, at its own C5 rate",
         .b_edit => "EDIT: crop/reverse/normalize/fade the PCM on a copy - 'a' opens it too, ESC leaves the slot untouched",
-        .b_osc => "OSC: show or hide the scope band - it draws what the keyboard plays (ALT+O does the same)",
+        .b_osc => "OSC: the scope band - normal, large, off - it draws what the keyboard plays (ALT+O does the same)",
         .c5speed => describeC5(smp, buf),
         .vol => fmt(buf, "DEFAULT VOLUME {d}/64 - what a cell with no volume column plays", .{v}),
         .global_vol => fmt(buf, "SAMPLE VOLUME {d}/64 - scales every note of this sample, on top of the cell", .{v}),

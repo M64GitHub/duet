@@ -888,7 +888,7 @@ pub fn describe(a: Action) []const u8 {
         .block_set_ins => "block: set instrument",
         .block_translate => "TRANSLATE PASTE",
         .pattern_ops => "the command list",
-        .osc_toggle => "the scope panel on/off",
+        .osc_toggle => "scope normal/large/off",
         .marker_set => "sync marker at the cursor",
         .sysclip_menu => "system clipboard list",
         .sysclip_copy => "copy to the system clipboard",

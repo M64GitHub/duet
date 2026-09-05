@@ -462,6 +462,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
     var start_pcm = false; // --page pcm: M40's SAMPLE SURGERY popup over the first P##
     var pcm_edited = false; // --pcm-state edited: two real ops pre-applied
     var start_osc: ?hud.OscSrc.Kind = null; // --page osc / --osc-state
+    var start_osc_large = false; // --osc-size large (XVIII.i THE LARGE BAND)
     var start_chords = false; // --page chords: ... the CHORD FACE (IV.4)
     var start_tempo = false; // --page tempo: the song face, TEMPO PANE focused (s80)
     var start_seed = false; // --page seed: ... +I##'s SAMPLE PICKER over it
@@ -630,6 +631,18 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 .dusk_slot
             else
                 return usageError("--osc-state <keys|chan|sid|dust|dusk>");
+        } else if (std.mem.eql(u8, a, "--osc-size")) {
+            // XVIII.i THE LARGE BAND's twin: normal|large. `large`
+            // alone puts the band up, over the keyboard's source.
+            if (i + 1 >= args.len) return usageError("--osc-size <normal|large>");
+            i += 1;
+            const v = args[i];
+            start_osc_large = if (std.mem.eql(u8, v, "large"))
+                true
+            else if (std.mem.eql(u8, v, "normal"))
+                false
+            else
+                return usageError("--osc-size <normal|large>");
         } else if (std.mem.eql(u8, a, "--clipboard-file")) {
             // XXIV: the SYSTEM CLIPBOARD as a FILE — the headless twin's
             // clipboard, so ptydrive and --gui-keys can copy in one run
@@ -1048,6 +1061,8 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             module_path = a;
         }
     }
+    // XVIII.i: --osc-size large alone means the band, over the keyboard
+    if (start_osc_large and start_osc == null) start_osc = .pcm_jam;
     // the SID columns the COMMAND LINE bound, before the project adds
     // its own below — the either/or refusal names the right road (s123)
     const cli_sid_chans = sid_chan_count;
@@ -1330,7 +1345,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
         keymap.default();
 
     switch (mode) {
-        .shot => |s| try runShot(allocator, s.frames, s.path, start_page, start_viz, start_bars, start_logo, start_col_view, start_ins_page, if (start_export) export_state else null, if (start_bounce) bounce_state else null, start_pcm, start_osc),
+        .shot => |s| try runShot(allocator, s.frames, s.path, start_page, start_viz, start_bars, start_logo, start_col_view, start_ins_page, if (start_export) export_state else null, if (start_bounce) bounce_state else null, start_pcm, oscTwinArg(start_osc, start_osc_large)),
         .dump_help => {
             // the built-in layout unless --keys named one: the pages
             // are generated into docs/keys.md, and a user's own
@@ -1569,7 +1584,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 try dumpSwi(inst, fname);
             }
         },
-        .dump_screen => try runDumpScreen(allocator, song, module_path, swm_path, start_page, start_viz, start_bars, grid, start_help, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, start_fxreport, start_clip, export_state, start_bounce, bounce_state, start_fx, start_swi, start_smp, start_pcm, pcm_edited, start_osc, start_chords, start_tempo, start_seed, start_import, start_ins_page, start_dust_face, start_dusk_face, start_split, start_col_view, start_fx_face, &km),
+        .dump_screen => try runDumpScreen(allocator, song, module_path, swm_path, start_page, start_viz, start_bars, grid, start_help, start_open, start_len, start_newsw, start_undo, start_export, start_savereport, start_fxreport, start_clip, export_state, start_bounce, bounce_state, start_fx, start_swi, start_smp, start_pcm, pcm_edited, oscTwinArg(start_osc, start_osc_large), start_chords, start_tempo, start_seed, start_import, start_ins_page, start_dust_face, start_dusk_face, start_split, start_col_view, start_fx_face, &km),
         .sid_test => |maybe_wav| try runSidTest(allocator, maybe_wav, sid_model orelse .mos6581, sid_quality orelse .interpolate),
         .dust_test => |maybe_wav| try runDustTest(allocator, maybe_wav, sid_quality orelse .interpolate),
         .dusk_test => |maybe_wav| try runDuskTest(allocator, maybe_wav),
@@ -4014,6 +4029,7 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\                       it, PASTE reads it (a test's clipboard; the machine's
         \\                       own is untouched)
         \\  --osc-state <s>      with --page osc: keys|chan|sid|dust|dusk (the source)
+        \\  --osc-size <s>       with --page osc: normal|large (ALT+O's second press)
         \\  --dump               print .it header / samples / instruments
         \\  --dump-pat <n>       print pattern n as text
         \\  --swi-dump           print parsed .swi headers + tables
@@ -4050,8 +4066,14 @@ fn printHelp(allocator: std.mem.Allocator) !void {
 /// rack (and therefore a probe), so the SOURCE is named by
 /// `--osc-state` and the signal is synthesized — the same bargain
 /// `--shot` has always struck with the visualizer.
-fn oscTwin(st: *hud.State, kind: hud.OscSrc.Kind) void {
+const OscTwin = struct { kind: hud.OscSrc.Kind, large: bool = false };
+fn oscTwinArg(kind: ?hud.OscSrc.Kind, large: bool) ?OscTwin {
+    return if (kind) |k| .{ .kind = k, .large = large } else null;
+}
+fn oscTwin(st: *hud.State, tw: OscTwin) void {
+    const kind = tw.kind;
     st.osc_open = true;
+    st.osc_large = tw.large; // XVIII.i: --osc-size, the same flag the key sets
     st.osc = .{ .kind = kind, .idx = 0 };
     switch (kind) {
         .pcm_jam => {
@@ -4124,7 +4146,7 @@ fn runShot(
     /// --page pcm: M40's popup wave over the synthesized shot sample
     pcm_shot: bool,
     /// --page osc: XVIII's band, with this source family named
-    osc_shot: ?hud.OscSrc.Kind,
+    osc_shot: ?OscTwin,
 ) !void {
     const frame = try movy.Frame.init(allocator, 120, 80);
     defer frame.deinit();
@@ -4380,7 +4402,7 @@ fn runShot(
         const os = try allocator.create(oscview.OscState);
         defer allocator.destroy(os);
         os.* = .{};
-        if (osc_shot) |kind| oscTwin(&st, kind);
+        if (osc_shot) |tw| oscTwin(&st, tw);
         var i: u32 = 0;
         while (i < frames) : (i += 1) {
             st.frame_no = i;
@@ -4522,7 +4544,7 @@ fn runDumpScreen(
     /// --pcm-state edited: two real ops pre-applied for the dump
     pcm_edited: bool,
     /// --page osc: XVIII's band, with this source family named
-    osc_twin_kind: ?hud.OscSrc.Kind,
+    osc_twin_kind: ?OscTwin,
     chords_face: bool,
     tempo_pane: bool,
     seed_pick: bool,
@@ -4768,7 +4790,7 @@ fn runDumpScreen(
 
     // XVIII THE SCOPE's band, last: it is a layer over whatever page
     // the rest of this function set up
-    if (osc_twin_kind) |kind| oscTwin(&st, kind);
+    if (osc_twin_kind) |tw| oscTwin(&st, tw);
     // ... and the instruments page's two scrolls AFTER it, because the
     // band is what decides how many rows they are counting in. Doing
     // them any earlier measured a pane three rows taller than the one
@@ -13039,14 +13061,29 @@ fn oscSetOpen(st: *hud.State, on: bool) void {
         return;
     }
     st.osc_open = on;
+    st.osc_large = false; // a fresh open is the normal band; a close forgets the size
     st.setStatus(if (on)
-        "OSC on - the scope shows what the keyboard plays; ESC or ALT+O closes"
+        "OSC on - the scope shows what the keyboard plays; ALT+O again makes it large, ESC closes"
     else
         "OSC off");
 }
 
+/// ... and the KEY's road through it (XVIII.i THE LARGE BAND, s141):
+/// off, normal, large, off. The large band takes the rows the page's
+/// face does not use (hud.State.oscBandRows); ESC still closes from
+/// either size, and a band parked off its pages closes from there as
+/// it always did.
 fn oscToggle(st: *hud.State) void {
-    oscSetOpen(st, !st.osc_open);
+    if (!st.osc_open or !st.oscLivesHere()) {
+        oscSetOpen(st, !st.osc_open);
+        return;
+    }
+    if (!st.osc_large) {
+        st.osc_large = true;
+        st.setStatus("OSC large - the band takes the rows the editor leaves free; ALT+O again or ESC closes");
+        return;
+    }
+    oscSetOpen(st, false);
 }
 
 /// One piano key into the jam engines, playing the SELECTED rack entry

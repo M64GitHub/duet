@@ -71,12 +71,16 @@ n=0; fail=0; skipped=0; known=0
 # the tag — reported, listed, never counted as a failure, and a row in
 # this list that happens to be identical costs nothing. Every entry
 # cites the session that moved it; an entry nobody can explain is a
-# regression wearing a label. EMPTY since s135: the tag moved to
+# regression wearing a label. EMPTY from s135 to s140: the tag moved to
 # `chunk-exact` (THE CHIP CLOCK SLACK, the one commit that moved the
 # sound on purpose), and s129's sid-test row and s134's three help
-# rows went inside it. The shape of an entry, for the next one:
+# rows went inside it. The shape of an entry:
 #   sid-test  s129: the self-test's noise hat asked for 9 kHz ... clamped
-KNOWN_DIFF=" "
+#   page:osc:*  s141 (XVIII.i THE LARGE BAND): the band's readout hint
+#     reads "ALT+O large  ESC closes" — the way UP beside the way out.
+#     TEXT only; the pixels and every other page are identical. Goes
+#     inside the tag when m64 moves it.
+KNOWN_DIFF=" page:osc:dk-tune.it page:osc:hybrid-demo.zon page:osc:congabeat.swm "
 is_known() { case "$KNOWN_DIFF" in *" $1 "*) return 0 ;; esac; return 1; }
 
 # run_sub BINDIR EXE OUTFILE ARGS...  — every @OUT@ in ARGS becomes OUTFILE

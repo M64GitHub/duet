@@ -219,7 +219,8 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         }) catch "PEAK";
     c.putStr(x, ry, lv_s, theme.text, theme.header_bg);
 
-    const hint = "ESC closes";
+    // ... and the way out — with the way UP while there is one (XVIII.i)
+    const hint: []const u8 = if (st.osc_large) "ALT+O or ESC closes" else "ALT+O large  ESC closes";
     if (b.w > hint.len + 14)
         c.putStr(b.x + b.w - hint.len - 1, ry, hint, theme.text, theme.header_bg);
 }

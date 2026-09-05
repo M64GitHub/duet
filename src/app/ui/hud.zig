@@ -44,6 +44,7 @@ const fxacross = @import("fxacross.zig");
 const insedit = @import("insedit.zig");
 const ordedit = @import("ordedit.zig");
 const screens = @import("screens.zig");
+const insview = @import("insview.zig"); // XVIII.i: THE LARGE BAND asks the page's face what it uses
 const TextCanvas = @import("canvas.zig").TextCanvas;
 const Rgb = theme.Rgb;
 
@@ -573,6 +574,14 @@ pub const State = struct {
     // dialing while the beam runs.
     /// is the band on screen?
     osc_open: bool = false,
+    /// XVIII.i THE LARGE BAND (s141): ALT+O's SECOND press. The band
+    /// takes every row the page's face does not use — half the screen
+    /// where the face fills whatever it is given (the grid, a card),
+    /// more over an S## whose tables end early (m64's demo: a
+    /// SID-Wizard instrument dialed under a scope that fills the rest
+    /// of a 53-row window). Never saved: a fresh open is the normal
+    /// band, and the third press or ESC closes from either size.
+    osc_large: bool = false,
     /// WHAT THE BEAM IS: resolved every frame from the page, the
     /// cursor and the rack — the same answer the piano gets.
     osc: OscSrc = .{},
@@ -2037,6 +2046,18 @@ pub const State = struct {
         if (cw < 40 or ch < 3 + OSC_MIN_CONTENT + 2) return 0;
         const content_h = ch - 5;
         const extra: usize = if (self.osc_mod_on) OSC_MOD_ROWS else 0;
+        if (self.osc_large) {
+            // XVIII.i THE LARGE BAND: the face keeps the rows it USES
+            // (insview.paneRowsUsed — the S## face's tables end; a
+            // face that fills its pane answers null and keeps half),
+            // never fewer than the pane's own floor, and the band
+            // takes the rest. When that is no more than the tall band
+            // the ladder below answers: LARGE is never smaller than
+            // NORMAL, and a 24-row window has no half to give.
+            const half = ch - ch / 2;
+            const keep = @max(insview.paneRowsUsed(self, cw) orelse half, 5 + OSC_MIN_CONTENT);
+            if (ch > keep + OSC_BAND_TALL + extra) return ch - keep;
+        }
         if (content_h >= OSC_MIN_CONTENT + OSC_BAND_TALL + extra)
             return OSC_BAND_TALL + extra;
         if (content_h >= OSC_MIN_CONTENT + OSC_BAND_SHORT + extra)
@@ -5206,6 +5227,57 @@ test "s119b: the scope's band has rows on its own pages only, and stays open acr
     // ... and back: the band is where it was
     st.setPage(.pattern);
     try t.expectEqual(OSC_BAND_TALL, st.oscBandRows(120, 40));
+}
+
+// XVIII.i THE LARGE BAND (s141): ALT+O's second press. The face keeps
+// the rows it uses and the band takes the rest — half the screen where
+// the face fills its pane, more over an S## whose tables end early.
+test "s141: THE LARGE BAND takes the rows the face does not use, half the screen where it fills its pane" {
+    const t = std.testing;
+    const st = try t.allocator.create(State);
+    defer t.allocator.destroy(st);
+    st.* = .{};
+    st.osc_open = true;
+    st.osc_large = true;
+    // the grid fills its pane: half the screen (m64's 186x53 window: 26)
+    try t.expectEqual(@as(usize, 26), st.oscBandRows(186, 53));
+    try t.expectEqual(@as(usize, 20), st.oscBandRows(120, 40));
+    // a short window has no half to give: the ladder's own answer
+    try t.expectEqual(OSC_BAND_SHORT, st.oscBandRows(80, 24));
+    // the instruments page over an S##: SW's default instrument has
+    // ONE WF row, six more make seven, drawn as eight with the append
+    // slot — the face needs 11 + 8 + 4 = 23 rows, the band takes 30
+    var inst = swinst.blankInstrument();
+    for (0..6) |r| inst = try swiedit.insertRow(&inst, .wf, r);
+    try t.expectEqual(@as(usize, 7), swiedit.rowCount(&inst, .wf));
+    const pool = [_]swinst.SwInstrument{inst};
+    st.sid_pool = &pool;
+    st.setPage(.instruments);
+    st.ins_sel = st.sidBase();
+    try t.expect(st.swiSel() != null);
+    try t.expectEqual(@as(usize, 30), st.oscBandRows(186, 53));
+    try t.expectEqual(@as(usize, 23), st.oscPaneH(186, 53));
+    // one more row in the table: the face grows, the band yields it
+    inst = try swiedit.insertRow(&inst, .wf, 7);
+    const pool2 = [_]swinst.SwInstrument{inst};
+    st.sid_pool = &pool2;
+    try t.expectEqual(@as(usize, 29), st.oscBandRows(186, 53));
+    // ... and never under the pane's floor: a 31-row table leaves the
+    // normal band, not a sliver (the face scrolls, as it always did)
+    var long = inst;
+    for (8..31) |r| long = try swiedit.insertRow(&long, .wf, r);
+    try t.expectEqual(@as(usize, 31), swiedit.rowCount(&long, .wf));
+    const pool3 = [_]swinst.SwInstrument{long};
+    st.sid_pool = &pool3;
+    try t.expectEqual(OSC_BAND_TALL, st.oscBandRows(186, 53));
+    // the normal band is untouched by the flag's neighbour
+    st.sid_pool = &pool;
+    st.osc_large = false;
+    try t.expectEqual(OSC_BAND_TALL, st.oscBandRows(186, 53));
+    // parked off its pages: no rows, whatever the size
+    st.osc_large = true;
+    st.setPage(.mixer);
+    try t.expectEqual(@as(usize, 0), st.oscBandRows(186, 53));
 }
 
 test "XII.5: selGrid re-plots the rig's masks into COLUMN space" {

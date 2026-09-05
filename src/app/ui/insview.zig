@@ -5193,6 +5193,33 @@ pub fn tableRowsVisible(h: usize) usize {
     return if (h > TABLE_Y + 4) h - TABLE_Y - 4 else 1;
 }
 
+/// XVIII.i THE LARGE BAND (s141): the pane rows this page's face USES,
+/// or null when it fills whatever it is given. Only the S## face
+/// answers — its zone is three tables and the chord column, and they
+/// END: the row under the longest one is the first the band may take.
+/// The sample grid, the I## card and the D##/K## faces lay out to the
+/// pane they get, so they keep half. The arithmetic is
+/// `tableRowsVisible`'s run backwards: the rows, then the blank row,
+/// the hint, the hairline and the footer under them.
+pub fn paneRowsUsed(st: *const hud.State, cw: usize) ?usize {
+    if (st.page() != .instruments) return null;
+    const inst = st.swiSel() orelse return null;
+    const wide = cw >= CHORD_COL_MIN_W;
+    if (st.ins_focus == .chords and !wide) return null; // the chord FACE takes the zone
+    var rows: usize = 1; // the append slot is always a row
+    for (swiedit.TABLES) |p| rows = @max(rows, swiedit.rowCount(inst, p) + 1);
+    if (wide) {
+        // the chord column: its entries, the append slot and the end
+        // mark — plus a blank row and the three-line gauge under
+        // them while the column holds the cursor (drawChordColumn
+        // draws the gauge for the focused column only)
+        const v = chordedit.view(st.chords_view, st.chord_ed.chord);
+        const gauge: usize = if (st.ins_focus == .chords) 4 else 0;
+        rows = @max(rows, v.entries.len + 2 + gauge);
+    }
+    return TABLE_Y + rows + 4;
+}
+
 /// Keep the cursor's table row on screen (the caller owns the scroll —
 /// same contract as the rack's).
 pub fn scrollFollow(ed: *swiedit.Editor, h: usize) void {
