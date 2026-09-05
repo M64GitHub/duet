@@ -41,6 +41,12 @@ const RATE: u32 = 48000;
 /// bit into a full-height smear if nothing says stop.
 pub const SILENCE: f32 = 0.0006;
 
+/// THE HELD SCALE'S COLD START (s142): the level HOLD takes when no
+/// note has sounded since the probe woke — the level law's reference
+/// plateau, -14.5 dBFS, where a full song and a full chip land
+/// (internal_docs/SETTLED.md § THE LEVEL LAW). The readout says it.
+pub const HOLD_DEFAULT: f32 = 0.1875;
+
 /// WHERE THE BAND SITS. Null = this screen has no room for it (the
 /// caller says so on the status line rather than drawing a sliver).
 pub fn band(st: *const hud.State, cw: usize, ch: usize) ?Box {
@@ -218,9 +224,28 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
             20.0 * std.math.log10(@max(st.osc_peak, 0.0001)),
         }) catch "PEAK";
     c.putStr(x, ry, lv_s, theme.text, theme.header_bg);
+    x += lv_s.len + 2;
 
-    // ... and the way out — with the way UP while there is one (XVIII.i)
-    const hint: []const u8 = if (st.osc_large) "ALT+O or ESC closes" else "ALT+O large  ESC closes";
+    // XVIII.j THE HELD SCALE says what the box IS while the scale is
+    // held: the peak it was taken from, in the same dBFS — the number
+    // says its reference (m64's rule), and a talk's audience can read
+    // that a smaller wave IS quieter
+    if (st.osc_hold and st.osc_hold_peak > 0) {
+        var hb: [24]u8 = undefined;
+        const hs: []const u8 = std.fmt.bufPrint(&hb, "HOLD {d: >4.1} dBFS", .{
+            20.0 * std.math.log10(st.osc_hold_peak),
+        }) catch "HOLD";
+        c.putStr(x, ry, hs, theme.text, theme.header_bg);
+    }
+
+    // ... and the way out — with the way UP while there is one (XVIII.i),
+    // and the HOLD while there is that (XVIII.j)
+    const hint: []const u8 = if (st.osc_hold)
+        "ALT+O or ESC closes"
+    else if (st.osc_large)
+        "ALT+O hold scale  ESC closes"
+    else
+        "ALT+O large  ESC closes";
     if (b.w > hint.len + 14)
         c.putStr(b.x + b.w - hint.len - 1, ry, hint, theme.text, theme.header_bg);
 }
@@ -251,6 +276,19 @@ pub const OscState = struct {
     /// last a moment, and a scope that spends a second growing into
     /// its box has missed it. Cleared when the probe is re-pointed.
     primed: bool = false,
+    /// XVIII.j THE HELD SCALE's reference (s142): the loudest window of
+    /// the most recent note — reset at each onset (the first sounding
+    /// window after a still, or after the probe was re-pointed), a
+    /// running max while it sounds, KEPT through the silence after it.
+    /// HOLD takes this, never the gain of the moment: after a release
+    /// the auto-gain has followed the tail up toward the ceiling, and
+    /// holding that would clip every note that follows.
+    ref_peak: f32 = 0,
+    /// the scale HOLD is keeping, as the PEAK THAT FILLS THE BAND — a
+    /// level, not a gain, because the band's height moves under it (a
+    /// resize, an S## table growing) and the picture must not. 0 =
+    /// the scale is automatic.
+    hold_peak: f32 = 0,
 
     /// UI thread, once a frame while the panel is up. `wpos` is the
     /// probe ring's write head, read by the host at the same moment it
@@ -275,6 +313,18 @@ pub const OscState = struct {
         // floor a dead note's last bit gets blown up to full height and
         // drawn as a smear that looks exactly like signal. m64 would
         // have seen a fat bar and believed it.
+        // XVIII.j THE HELD SCALE (s142): the flag is the page's (ALT+O's
+        // third press), the reference is ours. The transition takes the
+        // last note's peak — and the level law's reference when no note
+        // has sounded since the probe woke — so a hold pressed in the
+        // silence after a release, or before anything played, still
+        // holds a scale a note can be seen at.
+        if (st.osc_hold) {
+            if (self.hold_peak == 0)
+                self.hold_peak = if (self.ref_peak >= SILENCE) self.ref_peak else HOLD_DEFAULT;
+        } else self.hold_peak = 0;
+        st.osc_hold_peak = self.hold_peak;
+
         st.osc_still = !moved or pk < SILENCE;
         if (st.osc_still) {
             // let the trace fall away rather than hold a stale shape
@@ -282,10 +332,19 @@ pub const OscState = struct {
             self.peak = 0;
             st.osc_peak = 0;
             st.osc_cycles = 0;
+            // s142: THE NEXT NOTE SIZES ITSELF. The first sounding window
+            // after a still snaps the scale — the same snap a fresh
+            // source gets — instead of easing down from wherever the
+            // last tail left it. Without this the gain a release had
+            // ratcheted up stayed through the silence, and m64's
+            // sawtooth was drawn clipped for ~300 ms after every key.
+            self.primed = false;
             return;
         }
         self.peak = pk;
         st.osc_peak = pk;
+        // the reference HOLD would take: this note's loudest window
+        self.ref_peak = if (self.primed) @max(self.ref_peak, pk) else pk;
 
         const b = band(st, cw, ch) orelse {
             st.osc_cycles = 0;
@@ -298,12 +357,16 @@ pub const OscState = struct {
         // the panel's ceiling is its own silence floor's gain: it may
         // climb until the quietest thing it will DRAW fills the box
         const ceil = 0.85 / SILENCE;
-        if (self.primed) {
+        if (self.hold_peak > 0) {
+            // held: the same box for every note — a quieter one is
+            // drawn smaller, a louder one clips at the edges
+            self.gain = scope.gainTarget(self.hold_peak, half, ceil);
+        } else if (self.primed) {
             self.gain = scope.autoGain(self.gain, pk, half, ceil);
         } else {
             self.gain = scope.gainTarget(pk, half, ceil);
-            self.primed = true;
         }
+        self.primed = true;
         // THE PERIOD LOCK: the note picks the window, a real crossing
         // picks the phase — so a patch that detunes away from the
         // written note drifts honestly instead of being nailed down.
@@ -415,4 +478,125 @@ fn drawStrip(f: *movy.Frame, st: *const hud.State, b: Box) void {
         }
         if (fill > 0) f.gpx(x, py + ph - fill, theme.VIZ_SCOPE_GLOW.scale(0.20));
     }
+}
+
+// ------------------------------------------------------------- the tests
+
+const t = std.testing;
+
+/// a square, both channels, ~100 samples a cycle
+fn fillSquare(os: *OscState, amp: f32) void {
+    for (0..scope.WIN) |i| {
+        const v: f32 = if ((i / 50) % 2 == 0) amp else -amp;
+        os.smp[i * 2] = v;
+        os.smp[i * 2 + 1] = v;
+    }
+}
+
+/// one UI frame: the ring moved by a frame's worth
+fn step(os: *OscState, st: *hud.State, wpos: *u64) void {
+    wpos.* += 512;
+    os.update(st, 120, 40, wpos.*);
+}
+
+test "s142: a note after silence SIZES ITSELF - the tail's gain is not eased down from" {
+    const st = try t.allocator.create(hud.State);
+    defer t.allocator.destroy(st);
+    st.* = .{};
+    st.osc_open = true;
+    st.osc_large = true;
+    const os = try t.allocator.create(OscState);
+    defer t.allocator.destroy(os);
+    os.* = .{};
+    var wpos: u64 = 0;
+    // a loud note: the fresh source snaps to its own scale
+    fillSquare(os, 0.4);
+    step(os, st, &wpos);
+    try t.expect(!st.osc_still);
+    const loud = os.gain;
+    // its release: the auto-gain follows the tail up
+    fillSquare(os, 0.04);
+    for (0..60) |_| step(os, st, &wpos);
+    try t.expect(os.gain > loud * 4);
+    // silence: the flat line, and the scale is forgotten with it
+    fillSquare(os, 0);
+    for (0..5) |_| step(os, st, &wpos);
+    try t.expect(st.osc_still);
+    // the same note again: ITS scale on ITS first frame (the old walk
+    // left the beam ~10x too tall here and clipped it for ~300 ms)
+    fillSquare(os, 0.4);
+    step(os, st, &wpos);
+    try t.expectApproxEqAbs(loud, os.gain, 1e-4);
+}
+
+test "s142: HOLD keeps the last note's peak - a quieter note draws smaller, a louder one clips" {
+    const st = try t.allocator.create(hud.State);
+    defer t.allocator.destroy(st);
+    st.* = .{};
+    st.osc_open = true;
+    st.osc_large = true;
+    const os = try t.allocator.create(OscState);
+    defer t.allocator.destroy(os);
+    os.* = .{};
+    var wpos: u64 = 0;
+    const b = band(st, 120, 40).?;
+    const half: f32 = @floatFromInt(beamBox(st, b).h);
+    const ceil = 0.85 / SILENCE;
+    // a note that grows while it sounds: the reference is its LOUDEST window
+    fillSquare(os, 0.3);
+    step(os, st, &wpos);
+    fillSquare(os, 0.5);
+    step(os, st, &wpos);
+    fillSquare(os, 0.3);
+    step(os, st, &wpos);
+    try t.expectEqual(@as(f32, 0.5), os.ref_peak);
+    // ... released, and held in the silence after it: the note's peak,
+    // NOT the ceiling the tail drove the gain to
+    fillSquare(os, 0);
+    for (0..5) |_| step(os, st, &wpos);
+    try t.expect(st.osc_still);
+    st.osc_hold = true;
+    step(os, st, &wpos);
+    try t.expectEqual(@as(f32, 0.5), os.hold_peak);
+    try t.expectEqual(@as(f32, 0.5), st.osc_hold_peak);
+    // a quieter note: the SAME gain, so it is drawn smaller
+    fillSquare(os, 0.1);
+    step(os, st, &wpos);
+    const held = scope.gainTarget(0.5, half, ceil);
+    try t.expectEqual(held, os.gain);
+    for (0..30) |_| step(os, st, &wpos);
+    try t.expectEqual(held, os.gain);
+    // a louder one: the same gain still (it clips at the edges)
+    fillSquare(os, 0.9);
+    step(os, st, &wpos);
+    try t.expectEqual(held, os.gain);
+    // let go: automatic again, and at the sounding note's own scale
+    st.osc_hold = false;
+    step(os, st, &wpos);
+    try t.expectEqual(@as(f32, 0), st.osc_hold_peak);
+    try t.expectApproxEqAbs(scope.gainTarget(0.9, half, ceil), os.gain, 1e-3);
+}
+
+test "s142: HOLD before any note takes the level law's reference, and says so" {
+    const st = try t.allocator.create(hud.State);
+    defer t.allocator.destroy(st);
+    st.* = .{};
+    st.osc_open = true;
+    st.osc_large = true;
+    st.osc_hold = true;
+    const os = try t.allocator.create(OscState);
+    defer t.allocator.destroy(os);
+    os.* = .{};
+    var wpos: u64 = 0;
+    fillSquare(os, 0);
+    step(os, st, &wpos);
+    try t.expectEqual(HOLD_DEFAULT, st.osc_hold_peak);
+    // and a note under it is drawn to THAT scale: a full-plateau
+    // signal fills the box, a -28 dBFS voice is a fifth of it
+    const b = band(st, 120, 40).?;
+    const half: f32 = @floatFromInt(beamBox(st, b).h);
+    fillSquare(os, 0.038);
+    step(os, st, &wpos);
+    try t.expectApproxEqAbs(half * 0.85 / HOLD_DEFAULT, os.gain, 1e-3);
+    try t.expect(os.gain * 0.038 < half * 0.25);
 }

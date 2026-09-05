@@ -79,7 +79,10 @@ n=0; fail=0; skipped=0; known=0
 #   page:osc:*  s141 (XVIII.i THE LARGE BAND): the band's readout hint
 #     reads "ALT+O large  ESC closes" — the way UP beside the way out.
 #     TEXT only; the pixels and every other page are identical. Goes
-#     inside the tag when m64 moves it.
+#     inside the tag when m64 moves it. (s142, XVIII.j THE HELD SCALE:
+#     the same three rows, the hint reads "ALT+O hold scale" on the
+#     large band; the gain law's fast attack moved NO shot — the
+#     twin's steady signal converges to the same frame either way.)
 KNOWN_DIFF=" page:osc:dk-tune.it page:osc:hybrid-demo.zon page:osc:congabeat.swm "
 is_known() { case "$KNOWN_DIFF" in *" $1 "*) return 0 ;; esac; return 1; }
 

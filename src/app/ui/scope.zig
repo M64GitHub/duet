@@ -103,9 +103,13 @@ pub fn meanOf(mono: []const f32) f32 {
     return @floatCast(sum / @as(f64, @floatFromInt(mono.len)));
 }
 
-/// THE VOLTS. Fill ~85% of the half-height at the window's peak, and
-/// approach it slowly so a decaying note does not pump. `cur` in, new
-/// value out (vizview's own constants, moved here unchanged).
+/// THE VOLTS. Fill ~85% of the half-height at the window's peak. The
+/// walk there is ASYMMETRIC (s142): a window LOUDER than the scale
+/// lands in ONE frame — eased, the beam is clipped at the box's edges
+/// for ~300 ms, a flat-topped shape that is not in the sound (m64's
+/// sawtooth, jammed after a release had ratcheted the gain up) — while
+/// a QUIETER window climbs at 6% a frame so a decaying note does not
+/// pump. `cur` in, new value out (the 6% is vizview's own constant).
 ///
 /// `ceil_mul` is how far the climb may go, in half-heights per unit
 /// amplitude, and the two mounts want different answers. The
@@ -123,7 +127,9 @@ pub fn autoGain(cur: f32, peak: f32, half: f32, ceil_mul: f32) f32 {
     // clamp already dominated everything the max could produce). Said
     // once, the panel can raise the ceiling without inheriting a knee
     // that was the visualizer's ceiling in disguise.
-    return cur + (gainTarget(peak, half, ceil_mul) - cur) * 0.06;
+    const tgt = gainTarget(peak, half, ceil_mul);
+    if (tgt < cur) return tgt; // louder: at its own scale from this frame
+    return cur + (tgt - cur) * 0.06; // quieter: ease up, no pumping
 }
 
 /// Where `autoGain` is walking to. Exposed because a mount that has
@@ -278,6 +284,23 @@ test "autoGain: converges toward filling the half-height, and is bounded" {
     for (0..600) |_| p = autoGain(p, 0.018, 6, 1400);
     try t.expectApproxEqAbs(@as(f32, 6.0 * 0.85 / 0.018), p, 1.0);
     try t.expect(p * 0.018 > 4.0); // ... and it really fills the box
+}
+
+test "s142: autoGain is FAST DOWN and slow up - a louder window is drawn at its own scale from its first frame" {
+    // the scale a released note leaves behind: the tail followed up to
+    // the panel's ceiling, and the silence after it changes nothing
+    const ceil = 0.85 / 0.0006;
+    var g: f32 = gainTarget(0.0006, 33, ceil);
+    // the next note is a full sawtooth at -28 dBFS: ONE frame, no clip
+    g = autoGain(g, 0.038, 33, ceil);
+    try t.expectEqual(gainTarget(0.038, 33, ceil), g);
+    try t.expect(g * 0.038 <= 33 * 0.85 + 0.01);
+    // a quieter window still eases up, and never snaps
+    const before = g;
+    const up = gainTarget(0.019, 33, ceil);
+    g = autoGain(g, 0.019, 33, ceil);
+    try t.expect(g > before and g < up);
+    try t.expectApproxEqAbs(before + (up - before) * 0.06, g, 1e-3);
 }
 
 test "gainTarget: the snap value is what autoGain converges to" {

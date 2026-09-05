@@ -582,6 +582,17 @@ pub const State = struct {
     /// of a 53-row window). Never saved: a fresh open is the normal
     /// band, and the third press or ESC closes from either size.
     osc_large: bool = false,
+    /// XVIII.j THE HELD SCALE (s142): ALT+O's THIRD press, on the
+    /// large band. The vertical scale stops following the sound: the
+    /// reader (oscview.OscState) keeps the last note's peak as the
+    /// level that fills the band, so a release, a filter closing and a
+    /// volume table read at their true relative size, and a louder
+    /// note clips at the band's edges the way a real scope's does.
+    /// Never saved; the fourth press or ESC closes. Implies `osc_large`.
+    osc_hold: bool = false,
+    /// the level the held scale was taken from, 0..1 — the readout's
+    /// `HOLD -28.3 dBFS`; 0 while the scale is automatic
+    osc_hold_peak: f32 = 0,
     /// WHAT THE BEAM IS: resolved every frame from the page, the
     /// cursor and the rack — the same answer the piano gets.
     osc: OscSrc = .{},

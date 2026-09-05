@@ -10,6 +10,7 @@ test {
     _ = @import("ui/keymap.zig");
     _ = @import("ui/vizmath.zig"); // visualizer FFT/ballistics/geometry
     _ = @import("ui/scope.zig"); // XVIII THE SCOPE — trigger, timebase, volts
+    _ = @import("ui/oscview.zig"); // XVIII.j THE HELD SCALE — the reader's gain law (s142)
     _ = @import("load.zig"); // THE CPU METER (s64) — the callback's own load
     _ = @import("wavfile.zig"); // XXI.e THE I/O PURGE — the wav writer, uniquePath, the sinks, the file writers
     _ = @import("ui/screens.zig"); // THE SCREEN LIST — rungs + the pair

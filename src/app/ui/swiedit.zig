@@ -1094,7 +1094,7 @@ fn describeHeader(inst: *const Ins, idx: usize, buf: []u8) []const u8 {
         .clear_notes => "CLEAR+NOTES: blank the slot AND wipe every cell that used it - note, volume and effect",
         .load => "LOAD: copy a .swi from disk INTO this slot - the instrument moves in, the file is not linked",
         .save => "SAVE: write a copy of THIS instrument out as a .swi - the slot stays as it is, nothing links to the file",
-        .osc => "OSC: the scope band - normal, large, off - it draws what the keyboard plays (ALT+O does the same)",
+        .osc => "OSC: the scope band - normal, large, held scale, off - it draws what the keyboard plays (ALT+O does the same)",
         .ad_a => fmt(buf, "ATTACK {X:0>1} - how fast the note reaches full volume", .{v}),
         .ad_d => fmt(buf, "DECAY {X:0>1} - the fall from peak down to the sustain level", .{v}),
         .sr_s => fmt(buf, "SUSTAIN {X:0>1} - the level the note holds while gated (8 = MIDI velocity)", .{v}),

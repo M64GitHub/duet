@@ -1955,7 +1955,7 @@ pub fn describe(p: *const Patch, ed: *const Editor, buf: []u8) []const u8 {
     if (ed.zone == .syn)
         return "the DUST slot - SHIFT+LEFT/RIGHT picks the armed one";
     if (ed.zone == .osc)
-        return "OSC: the scope band - normal, large, off - it draws what the keyboard plays (ALT+O does the same)";
+        return "OSC: the scope band - normal, large, held scale, off - it draws what the keyboard plays (ALT+O does the same)";
     if (ed.face == .mod) return describeMod(p, ed, buf);
     if (ed.face == .macro) return describeMacro(p, ed, buf);
     if (ed.face == .voice) return describeField(p, slotOf(ed.cur).f);

@@ -733,7 +733,7 @@ pub fn describe(ins: *const Ins, ed: *const Editor, buf: []u8) []const u8 {
         .name => "instrument name, 25 characters (BKSP deletes; SPACE types here)",
         .b_clear => "CLEAR: blank THIS slot and touch nothing else - every cell keeps the number it types",
         .b_clear_notes => "CLEAR+NOTES: blank the slot AND wipe every cell that used it - note, volume and effect",
-        .b_osc => "OSC: the scope band - normal, large, off - it draws what the keyboard plays (ALT+O does the same)",
+        .b_osc => "OSC: the scope band - normal, large, held scale, off - it draws what the keyboard plays (ALT+O does the same)",
         .nna => switch (v) {
             0 => "NNA CUT: a new note on the channel stops this one dead",
             1 => "NNA CONTINUE: a new note moves this one to a background voice, still ringing",
