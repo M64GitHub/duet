@@ -95,6 +95,35 @@ fn linkOsAudio(exe: *std.Build.Step.Compile, os_tag: std.Target.Os.Tag) void {
     }
 }
 
+/// THE WEB DIRECTORY (XXII.d, XXIII.e): everything that serves as the player
+/// — the module, the page (its index.html the STAMPED one), the font with its
+/// OFL beside it, THE GALLERY wholesale as songs/ (its layout is load-bearing:
+/// duet/co-demo.zon names "../swm/congabeat.swm", which is exactly where
+/// Hermit's examples live) with songs.json one level up because the page
+/// fetches `songs.json` then `songs/<main>`, and the licences the page hands
+/// out (the module is a distributed reSID build, so the GPL text travels
+/// with it). Installed twice: into zig-out/web for `zig build wasm` / `serve`
+/// (incremental — an install never prunes), and into the dist's staging dir,
+/// which `web-dist` empties first (`after`) so the zip and the deploy ship no
+/// ghost. `step` is what the installs hang on.
+fn installWeb(b: *std.Build, step: *std.Build.Step, dir: std.Build.InstallDir, wasm: *std.Build.Step.Compile, index: std.Build.LazyPath, after: ?*std.Build.Step) void {
+    const steps = [_]*std.Build.Step{
+        &b.addInstallArtifact(wasm, .{ .dest_dir = .{ .override = dir } }).step,
+        &b.addInstallFileWithDir(index, dir, "index.html").step,
+        &b.addInstallDirectory(.{ .source_dir = b.path("examples/webplay"), .install_dir = dir, .install_subdir = "", .exclude_extensions = &.{ "index.html", ".DS_Store" } }).step,
+        &b.addInstallFileWithDir(b.path("src/app/gui/assets/JetBrainsMono-Regular.ttf"), dir, "JetBrainsMono-Regular.ttf").step,
+        &b.addInstallFileWithDir(b.path("src/app/gui/assets/OFL.txt"), dir, "OFL.txt").step,
+        &b.addInstallDirectory(.{ .source_dir = b.path("gallery"), .install_dir = dir, .install_subdir = "songs", .exclude_extensions = &.{ ".json", ".DS_Store" } }).step,
+        &b.addInstallFileWithDir(b.path("gallery/songs.json"), dir, "songs.json").step,
+        &b.addInstallFileWithDir(b.path("LICENSE"), dir, "LICENSES/GPL-2.0.txt").step,
+        &b.addInstallFileWithDir(b.path("src/app/gui/assets/OFL.txt"), dir, "LICENSES/OFL-1.1.txt").step,
+    };
+    for (steps) |s| {
+        if (after) |a| s.dependOn(a);
+        step.dependOn(s);
+    }
+}
+
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     // THE STANDARD OPTION (s129, m64's ruling): Debug unless
@@ -329,35 +358,36 @@ pub fn build(b: *std.Build) void {
 
         const web: std.Build.InstallDir = .{ .custom = "web" };
         const wasm_step = b.step("wasm", "Build the web player into zig-out/web (duet.wasm + the page + the gallery)");
-        wasm_step.dependOn(&b.addInstallArtifact(wasm, .{ .dest_dir = .{ .override = web } }).step);
-        wasm_step.dependOn(&b.addInstallDirectory(.{
-            .source_dir = b.path("examples/webplay"),
-            .install_dir = web,
-            .install_subdir = "",
-        }).step);
-        // the GUI's font, with its license beside it (OFL 1.1 asks for that)
-        wasm_step.dependOn(&b.addInstallFileWithDir(b.path("src/app/gui/assets/JetBrainsMono-Regular.ttf"), web, "JetBrainsMono-Regular.ttf").step);
-        wasm_step.dependOn(&b.addInstallFileWithDir(b.path("src/app/gui/assets/OFL.txt"), web, "OFL.txt").step);
-        // THE GALLERY (XXIII.b): `gallery/` is a FOLDER OF ITS OWN in the tree —
-        // a product, where tests/corpus/ is a fixture — and it ships wholesale
-        // as web/songs/, its layout intact (that layout is load-bearing:
-        // duet/co-demo.zon names "../swm/congabeat.swm", which is exactly where
-        // Hermit's examples live). Its manifest rides one level up, at
-        // web/songs.json, because the page fetches `songs.json` and then
-        // `songs/<main>`. gallery/MANIFEST.md travels with the songs: whoever
-        // serves the directory serves the provenance too.
-        wasm_step.dependOn(&b.addInstallDirectory(.{
-            .source_dir = b.path("gallery"),
-            .install_dir = web,
-            .install_subdir = "songs",
-            .exclude_extensions = &.{".json"},
-        }).step);
-        wasm_step.dependOn(&b.addInstallFileWithDir(b.path("gallery/songs.json"), web, "songs.json").step);
-        // THE LICENCES the page hands out (XXIII.b): the module is a distributed
-        // reSID build, so the GPL text travels with it; the font's OFL sits
-        // beside the font; the rest is named in LICENSES/README.txt with its URL.
-        wasm_step.dependOn(&b.addInstallFileWithDir(b.path("LICENSE"), web, "LICENSES/GPL-2.0.txt").step);
-        wasm_step.dependOn(&b.addInstallFileWithDir(b.path("src/app/gui/assets/OFL.txt"), web, "LICENSES/OFL-1.1.txt").step);
+        // THE STAMP (XXIII.e): index.html goes out with __DUET_STAMP__ replaced
+        // by a hash of the engine's files — the module and the three scripts —
+        // and the page puts it on their URLs (`?v=`), so a script's URL changes
+        // exactly when its bytes do: cacheable for good on a public host, and
+        // never a new page over an old script (tools/webstamp.zig has the why).
+        // The source index.html is excluded from the wholesale install and
+        // this generated one takes its place.
+        const stamp_mod = b.createModule(.{ .root_source_file = b.path("tools/webstamp.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
+        const stamp_exe = b.addExecutable(.{ .name = "webstamp", .root_module = stamp_mod });
+        const stamp = b.addRunArtifact(stamp_exe);
+        stamp.addFileArg(b.path("examples/webplay/index.html"));
+        const stamped_index = stamp.addOutputFileArg("index.html");
+        stamp.addFileArg(wasm.getEmittedBin());
+        stamp.addFileArg(b.path("examples/webplay/duet-player.js"));
+        stamp.addFileArg(b.path("examples/webplay/duet-web.js"));
+        stamp.addFileArg(b.path("examples/webplay/duet-worklet.js"));
+        installWeb(b, wasm_step, web, wasm, stamped_index, null);
+        // THE DIST (XXIII.e): `zig build web-dist` — the same directory installed
+        // into a staging dir that is EMPTIED first (an install never prunes;
+        // zig-out/web once kept a dead gallery beside the live one), then
+        // tools/web-dist.py zips it as zig-out/duet-web-<version>.zip with the
+        // version folder on top. tools/web-deploy.sh copies the same staging dir
+        // into m64's Pages repo (his ruling: by hand, no workflow). Python
+        // because std.zip does not write in 0.15.2.
+        const dist_dir: std.Build.InstallDir = .{ .custom = "web-dist/duet-web" };
+        const dist_step = b.step("web-dist", "The web player as zig-out/duet-web-<version>.zip (a clean install into zig-out/web-dist/duet-web first)");
+        const clean = b.addRemoveDirTree(.{ .cwd_relative = b.getInstallPath(dist_dir, "") });
+        const zip = b.addSystemCommand(&.{ "python3", "tools/web-dist.py", b.getInstallPath(dist_dir, ""), b.install_path });
+        installWeb(b, &zip.step, dist_dir, wasm, stamped_index, &clean.step);
+        dist_step.dependOn(&zip.step);
         // `zig build serve`: the page on http://127.0.0.1:8000 (a page with a
         // worklet and a .wasm needs http, not file://). Loopback ONLY: bound to
         // every interface, macOS asks for "local network access" (s136).

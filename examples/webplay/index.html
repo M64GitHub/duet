@@ -106,6 +106,7 @@
   body.dragging::before { content: 'DROP TO OPEN — a song (.it  .swm .sws .swt .swq), a project (.zon) with its song files, or a whole folder'; position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
     background: rgba(3,10,26,0.9); color: var(--hot); font-size: 1.4em; z-index: 9; border: 2px dashed var(--accent); }
   #selftest { color: var(--dim); white-space: pre; }
+  footer .build { color: var(--off); }
   .hidden { display: none; }
 </style>
 </head>
@@ -380,9 +381,26 @@
         m64's and Claude's.</p>
       <p><b>If you wrote one of these and would rather it were not here, say so and
         it goes — no argument, no delay.</b></p>
+      <h3>THE ENGINE IN A PAGE OF YOUR OWN</h3>
+      <p>Three files are the engine: <span class="note">duet-web.js</span> (one
+        class, <b>DuetEngine</b>), <span class="note">duet-worklet.js</span> and
+        <span class="note">duet.wasm</span>. Put them beside your page, import the
+        class, and a demo or a game plays any of these formats and syncs to the
+        rows, the notes and the markers — <a href="embed.html">embed.html</a> is
+        the whole of it in thirty lines. This player is that class with a page
+        around it.</p>
+      <h3>THE SOURCE, AND HOSTING IT</h3>
+      <p>Everything here is in the DUET repository at
+        <a href="https://github.com/M64GitHub/duetracker">github.com/M64GitHub/duetracker</a>;
+        the build stamp in the footer names the exact files. To host the player
+        yourself, unzip <span class="note">duet-web-&lt;version&gt;.zip</span> (or
+        copy this directory) onto any static web server, under any path, and open
+        it over <b>https://</b> or from <b>localhost</b> — a page with an audio
+        worklet needs a secure context, and nothing else: no special headers, no
+        server-side code. The README in the directory says the same.</p>
       <h3>WHAT IS NOT HERE YET</h3>
-      <p>The pattern grid as the tracker draws it, a keyboard to play the
-        instruments, and a few things m64 has not thought of yet.</p>
+      <p>A keyboard to play the instruments, a shared <span class="note">.zip</span>
+        you can drop, and a few things m64 has not thought of yet.</p>
     </section>
 
   </div>
@@ -391,13 +409,19 @@
 <footer>
   <span id="status">loading duet.wasm …</span>
   <span>libduet — the DUET engine in your browser · GPL-2.0-or-later (reSID by Dag Lem) · SID-Wizard examples by Hermit and friends (WTFPL) · font: JetBrains Mono (<a href="OFL.txt">OFL</a>)</span>
+  <span><a href="https://github.com/M64GitHub/duetracker" title="DUET's source — the tracker, the library, this page">source</a> · <a href="embed.html" title="the engine in a page of your own: duet-web.js">embed it</a> · <a href="LICENSES/README.txt">licences</a> · <span class="build" title="the build stamp: a hash of the engine's files">build __DUET_STAMP__</span></span>
   <span id="selftest"></span>
 </footer>
-<!-- the page's own script is stamped like the worklet and the module are: a browser
-     that keeps an old duet-player.js beside a new index.html is a whole class of
-     ghost bug, and it has bitten once already (GOTCHAS, s136d) -->
+<!-- THE STAMP (XXIII.e): `zig build wasm` writes this page out with the placeholder
+     below replaced by a hash of the engine's files (tools/webstamp.zig), and the same
+     stamp rides every script and the module — so a browser can never pair a new
+     page with an old duet-player.js (it did once: GOTCHAS, s136d/s137), and a file
+     that did not change stays cached on a public host. Served straight from the
+     source tree the placeholder is still here, and the page falls back to a fresh
+     stamp per load. -->
 <script type="module">
-  import('./duet-player.js?v=' + Date.now()).catch((e) => {
+  const STAMP = '__DUET_STAMP__'.startsWith('__DUET_') ? String(Date.now()) : '__DUET_STAMP__';
+  import('./duet-player.js?v=' + STAMP).catch((e) => {
     document.getElementById('status').textContent = 'the page could not load duet-player.js: ' + e.message;
     document.getElementById('status').classList.add('bad');
   });

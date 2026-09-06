@@ -1,13 +1,24 @@
-// duet-player.js — THE PAGE (XXII.d): the main thread. Loads duet.wasm,
-// hosts it in the worklet (duet-worklet.js), feeds it FILES — a drop, the
-// file dialog, a whole FOLDER, the gallery, ?song= — and draws what the
-// event ring says:
-// the live note strip (a row appears the instant it is heard), the HUD,
-// and a movy-style glow visualiser over the master mix. Nothing here
-// knows a format; the page speaks include/duet.h's words. The palette
+// duet-player.js — THE PAGE (XXII.d): the main thread. Everything a PLAYER
+// is — the file roads (a drop, the file dialog, a whole FOLDER, the gallery,
+// ?song=), the live note strip (a row appears the instant it is heard), the
+// pattern grid, the HUD, the help box and a movy-style glow visualiser over
+// the master mix — drawn over the ENGINE, which is duet-web.js's DuetEngine
+// (XXIII.e): the AudioContext, the worklet that owns duet.wasm, the verbs,
+// the event ring re-stamped into the audio clock, the playing time. Nothing
+// here knows a format; the page speaks include/duet.h's words. The palette
 // is src/app/ui/theme.zig's; the meter ballistics are ui/vizmath.zig's.
+//
+// THE STAMP: index.html imports this file with `?v=<build stamp>` and the
+// engine's files are fetched with the same one (duet-web.js reads it off its
+// own URL) — a browser can never pair a new page with an old script, and an
+// unchanged file stays cached. Served straight from the source tree there is
+// no stamp, and every file is revalidated on each load instead.
+
+const STAMP = new URL(import.meta.url).searchParams.get('v') || '';
+const { DuetEngine, TARGET, QUALITY, SW_PATTERN } = await import('./duet-web.js' + (STAMP ? '?v=' + STAMP : ''));
 
 const $ = (s) => document.querySelector(s);
+if (!STAMP) $('footer .build').textContent = 'unstamped — served from the source tree';
 const T = {
   bg: '#000', header: '#030a1a', text: '#a8d0f8', dim: '#587eb4', bright: '#ecf6ff', off: '#4e525c', accent: '#56a8ff', hot: '#96e0ff',
   pink: '#e080ff', pinkdim: '#9e62c0', sep: '#2e5a94', note: '#ecf6ff', ins: '#78c8ff', vol: '#8cb4f0', fx: '#6496dc', fxduet: '#78e6aa',
@@ -15,13 +26,10 @@ const T = {
   chanhdr: '#466eaa', sidhdr: '#ffc460', mute: '#eb544a', solo: '#5ce080', marker: '#966418', paperbeat: '#5c1c68', papernote: '#164a8e', papersid: '#8a5214',
 };
 const DIALECT = ['IT', 'SD', 'DUST', 'DUSK', 'SW'];
-const TARGET = { CHANNEL: 0, IT_SUM: 1, CHIP: 2, DUST: 3, DUSK: 4, VOICE: 5, FX: 6 };
 const NOTE_NAMES = ['C-', 'C#', 'D-', 'D#', 'E-', 'F-', 'F#', 'G-', 'G#', 'A-', 'A#', 'B-'];
-const QUALITY = ['fast', 'interpolate', 'resample'];
 const VIZ_MODES = ['vu', 'spectrum', 'scope', 'plasma', 'copper'];
 const BAR_STYLES = ['normal', 'scanlines', 'gap'];
 const MAX_CELLS = 64, SONG_EXT = /\.(it|swm|sws|swt|swq|zon)$/i;
-const SW_PATTERN = 256, CELL_TEXT_MAX = 40;               // the C ABI's own two numbers (include/duet.h)
 const FACE = [                                            // the character layout per dialect face, XXIII.d
   { w: 14, note: [0, 3], ins: [4, 6], vol: [7, 10], fx: [11, 14] },   // IT
   { w: 11, note: [0, 3], ins: [4, 6], vol: null, fx: [7, 11] },       // SD
@@ -31,18 +39,23 @@ const LOADABLE = /\.(it|swm|sws|swt|swq|zon|swi)$/i;      // what a folder listi
 const FOLDER_MAX = 4096, FOLDER_DEPTH = 6, PEEK_MAX = 512; // a folder can be enormous: the walk and the header peek are bounded
 const DESIGN_W = 1280, DESIGN_H = 720; // THE FIT: the page's design size; the window scales it uniformly
 const params = new URLSearchParams(location.search);
-
+const duet = new DuetEngine({ sampleRate: 48000 });   // the tracker's rate: the render is --render's
 const S = {
-  ctx: null, node: null, gain: null, analyser: null, anL: null, anR: null, ready: false, version: '',
-  info: null, position: null, load: 0, dropped: 0, ended: false, loop: -1,
-  columns: new Map(), queue: [], viz: 'scope', bars: 'normal', eventsSeen: 0, rowsSeen: 0,
+  analyser: null, anL: null, anR: null,
+  columns: new Map(), viz: 'scope', bars: 'normal', rowsSeen: 0,
   gallery: [], folder: [], folderTitle: '', rows: [], sel: 0, filter: '', panelOpen: false, pendingFolder: null, playing: '',
   view: 'strip', gridFrom: 0,
-  helpOpen: false, helpAt: 0, playFrames: 0, lastFrames: null,
-  beat: 0, bar: 0, markerFlash: 0, lastOrder: -1, badgeCo: false, frames: 0, scale: 1,
+  helpOpen: false, helpAt: 0,
+  beat: 0, bar: 0, markerFlash: 0, badgeCo: false, scale: 1, pageError: '',
   spec: new Float32Array(30), specPeak: new Float32Array(30), specVel: new Float32Array(30), specHold: new Float32Array(30),
   vu: [0, 0], vuPeak: [0, 0], vuVel: [0, 0], vuHold: [0, 0], time: 0,
+  // the engine's state, read through: the browser console and tools/webplay-smoke.mjs look here
+  engine: duet, stamp: STAMP,
+  get ctx() { return duet.context; }, get node() { return duet.node; }, get ready() { return duet.isReady; }, get stage() { return duet.stage; },
+  get lastError() { return duet.lastError || S.pageError; }, get frames() { return duet.frames; }, get eventsSeen() { return duet.eventsSeen; },
+  get info() { return duet.info; }, get position() { return duet.position; }, get load() { return duet.load; },
 };
+window.duet = S; // the page's state, for the browser console and tools/webplay-smoke.mjs
 
 // ------------------------------------------------------------- words
 const hex2 = (n) => n.toString(16).toUpperCase().padStart(2, '0');
@@ -56,7 +69,6 @@ function fxText(dialect, a, b) {
 function setStatus(text, bad) { const el = $('#status'); el.textContent = text; el.classList.toggle('bad', !!bad); }
 function kindBadge(info) { return info.kind === 0 ? '[IT]' : info.kind === 1 ? '[SWM]' : S.badgeCo ? '[CO]' : '[DUET]'; }
 function mmss(frames, rate) { const s = Math.floor(frames / rate); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); }
-
 // ---------------------------------------------------------- columns
 // A column per (group, channel): the IT grid's columns share the IT
 // clock (IT, SD, DUST 48..51 and DUSK 40..47 all sit in the one pattern);
@@ -93,10 +105,10 @@ function pushCell(col, ev) {
   if (col.cells.length > MAX_CELLS) col.cells.shift();
 }
 function lastCell(col, ev) { if (!col.cells.length) pushCell(col, ev); return col.cells[col.cells.length - 1]; }
-
 // ------------------------------------------------------------ events
+// The engine fires each ring event the moment it is HEARD (duet-web.js re-stamps
+// the engine's output clock into the context's); this only draws what it says.
 function apply(ev) {
-  S.eventsSeen++;
   switch (ev.kind) {
     case 'row':
       if (ev.dialect === 4) { pushCell(columnFor(4, ev.channel, true), ev); }
@@ -110,30 +122,12 @@ function apply(ev) {
     case 'effect': { const col = columnFor(ev.dialect, ev.channel, true); lastCell(col, ev).fx = fxText(ev.dialect, ev.a, ev.b); break; }
     case 'volcol': { const col = columnFor(ev.dialect, ev.channel, true); const c = lastCell(col, ev); if (!c.fx) c.fx = 'v' + hex2(ev.b); break; }
     case 'marker': S.markerFlash = 1; $('#p-marker').textContent = 'marker ' + (ev.a | (ev.b << 8)) + ' (ch ' + (ev.channel + 1) + ')'; break;
-    case 'song_end': case 'ended': S.ended = true; setStatus('the song ended'); break;
+    case 'song_end': setStatus('the song ended'); break;
   }
-  if (ev.dialect === 4 && S.info && S.info.kind === 2 && !S.badgeCo) { S.badgeCo = true; $('#badge').textContent = kindBadge(S.info); }
+  if (ev.dialect === 4 && duet.info && duet.info.kind === 2 && !S.badgeCo) { S.badgeCo = true; $('#badge').textContent = kindBadge(duet.info); }
 }
-// ------------------------------------------------------- the playing time
-// THE POSITION'S `frames` IS THE ENGINE'S OUTPUT CLOCK, NOT A PLAYING TIME:
-// every frame it has rendered since it was built — "stopped, paused and
-// playing alike, never reset by a transport verb" (graph.zig) — because the
-// event ring's stamps live in that clock and the page re-stamps them into the
-// AudioContext's. Read as a time it runs on through a STOP, which is what m64
-// saw. So the page keeps its own clock: it advances only while the song is
-// really playing, halts of its own accord on PAUSE (and at the end), and goes
-// back to zero on PLAY, STOP, REWIND and every newly opened song.
-function clockTick(p) {
-  if (S.lastFrames !== null && p.playing && !p.paused && p.frames > S.lastFrames) S.playFrames += p.frames - S.lastFrames;
-  S.lastFrames = p.frames;
-}
-function clockZero() { S.playFrames = 0; S.lastFrames = null; }
-function heardTime() { const c = S.ctx; return c.currentTime - (c.outputLatency || c.baseLatency || 0); }
-function drainDue() {
-  const now = heardTime(); let i = 0;
-  while (i < S.queue.length && S.queue[i].t <= now) apply(S.queue[i++]);
-  if (i) S.queue.splice(0, i);
-}
+duet.on('event', apply);
+duet.on('ended', () => setStatus('the song ended'));
 
 // ---------------------------------------------------------- the strip
 const strip = $('#strip'), sctx = strip.getContext('2d');
@@ -145,7 +139,7 @@ function drawStrip() {
   const cols = [...S.columns.values()];
   if (!cols.length) {
     sctx.fillStyle = T.dim; sctx.font = Math.round(13 * S.scale) + 'px "JetBrains Mono", monospace';
-    sctx.fillText(S.info ? 'playing — the rows appear here as they sound' : 'drop a song here, or press F for your files and the gallery', 12 * S.scale, 24 * S.scale);
+    sctx.fillText(duet.info ? 'playing — the rows appear here as they sound' : 'drop a song here, or press F for your files and the gallery', 12 * S.scale, 24 * S.scale);
     return;
   }
   const CW = 15; // "rr C#5 01 5A70 " — the row, the note, the instrument, the effect (an IT letter + byte, or a dialect's two bytes)
@@ -176,10 +170,10 @@ function drawStrip() {
 strip.addEventListener('click', (e) => {
   const charW = Number(strip.dataset.charW || 8), CW = Number(strip.dataset.cw || 15);
   const ci = Math.floor((e.offsetX - 4 * S.scale) / (CW * charW)), cols = [...S.columns.values()];
-  if (e.offsetY > 18 * S.scale || ci < 0 || ci >= cols.length || !S.node) return;
+  if (e.offsetY > 18 * S.scale || ci < 0 || ci >= cols.length || !duet.info) return;
   const col = cols[ci]; col.muted = !col.muted;
   const [target, index] = muteTarget(col);
-  S.node.port.postMessage({ type: 'mute', target, index, on: col.muted });
+  duet.mute(target, index, col.muted);
   setStatus((col.muted ? 'muted ' : 'unmuted ') + col.label);
 });
 
@@ -195,31 +189,20 @@ strip.addEventListener('click', (e) => {
 // two views are audio-synced to the same frame, and a SID-Wizard track
 // stands where ITS transport stands, not where the IT one does.
 const grid = $('#grid'), gctx = grid.getContext('2d');
-const PATS = new Map();       // pattern id -> { rows, channels, cells[], dialects[] } or null (no such pattern)
-const patAsked = new Set();
-const dec = new TextDecoder();
 
 function patternId(col) {
   const c = col.cells[col.cells.length - 1];
   if (!c) return -1;
   return col.group === 'sw' ? SW_PATTERN + c.pattern : c.pattern;
 }
-function wantPattern(id) {
-  if (id < 0 || PATS.has(id) || patAsked.has(id)) return;
-  patAsked.add(id); send({ type: 'pattern', id });
+/// The pattern as the library spells it, if it has arrived — the engine keeps
+/// the cache and asks the worklet once per pattern; until then, nothing to draw.
+function patFor(id) {
+  if (id < 0) return null;
+  const p = duet.patternNow(id);
+  if (p === undefined) { duet.pattern(id); return null; }
+  return p;
 }
-function onPattern(m) {
-  patAsked.delete(m.id);
-  if (m.rows <= 0) { PATS.set(m.id, null); return; }
-  const cells = new Array(m.rows * m.channels), t = new Uint8Array(m.text);
-  for (let i = 0; i < cells.length; i++) {
-    const off = i * m.stride; let end = off;
-    while (end < off + m.stride && t[end]) end++;
-    cells[i] = dec.decode(t.subarray(off, end));
-  }
-  PATS.set(m.id, { rows: m.rows, channels: m.channels, cells, dialects: new Uint8Array(m.dialects) });
-}
-function forgetPatterns() { PATS.clear(); patAsked.clear(); }
 
 /// A field's colour: dots stay dots, a note that is a stop glyph goes
 /// dim, and the rest wear the column's own hues.
@@ -239,7 +222,7 @@ function drawGrid() {
   const k = S.scale, cols = [...S.columns.values()];
   if (!cols.length) {
     gctx.fillStyle = T.dim; gctx.font = Math.round(13 * k) + 'px "JetBrains Mono", monospace';
-    gctx.fillText(S.info ? 'playing — the pattern appears here as it sounds' : 'drop a song here, or press F for your files and the gallery', 12 * k, 24 * k);
+    gctx.fillText(duet.info ? 'playing — the pattern appears here as it sounds' : 'drop a song here, or press F for your files and the gallery', 12 * k, 24 * k);
     return;
   }
   // the widths every column asks for, and the ones that fit
@@ -266,7 +249,7 @@ function drawGrid() {
   // track 0's own row stands in, which is what its transport counts)
   const anchor = shown.find((c) => c.group === 'it') || shown[0];
   const anchorRow = anchor.cells.length ? anchor.cells[anchor.cells.length - 1].row : 0;
-  const anchorPat = PATS.get(patternId(anchor));
+  const anchorPat = patFor(patternId(anchor));
   // WHERE THE PLAYING ROW SITS: a pattern taller than the view scrolls
   // under a fixed playhead just above the middle; a pattern that FITS
   // is drawn whole from its first row and the playhead moves through it
@@ -287,8 +270,7 @@ function drawGrid() {
   }
   let x = 4 * k + GUT * charW;
   for (const col of shown) {
-    const face = faceOf(col), id = patternId(col), pat = PATS.get(id);
-    wantPattern(id);
+    const face = faceOf(col), id = patternId(col), pat = patFor(id);
     const cur = col.cells.length ? col.cells[col.cells.length - 1].row : 0;
     gctx.fillStyle = col.muted ? T.mute : col.color;
     gctx.fillText(col.muted ? col.label + ' MUTE' : col.label, x, 1 * k);
@@ -317,7 +299,7 @@ grid.addEventListener('click', (e) => {
   const charW = Number(grid.dataset.charW || 8), GUT = Number(grid.dataset.gut || 3);
   const widths = String(grid.dataset.cols || '').split(',').filter(Boolean).map(Number);
   const cols = [...S.columns.values()].slice(S.gridFrom);
-  if (e.offsetY > 18 * S.scale || !S.node) return;
+  if (e.offsetY > 18 * S.scale || !duet.info) return;
   let x = 4 * S.scale + GUT * charW;
   for (let i = 0; i < widths.length; i++) {
     const w = widths[i] * charW;
@@ -325,14 +307,13 @@ grid.addEventListener('click', (e) => {
       const col = cols[i]; if (!col) return;
       col.muted = !col.muted;
       const [target, index] = muteTarget(col);
-      S.node.port.postMessage({ type: 'mute', target, index, on: col.muted });
+      duet.mute(target, index, col.muted);
       setStatus((col.muted ? 'muted ' : 'unmuted ') + col.label);
       return;
     }
     x += w;
   }
 });
-
 function setView(v) {
   S.view = v;
   document.body.classList.toggle('grid', v === 'grid');
@@ -437,76 +418,53 @@ function drawViz() {
   vctx.globalCompositeOperation = 'lighter'; vctx.filter = 'blur(3px)'; vctx.drawImage(trail, 0, 0); vctx.drawImage(trail, 0, 0);
   vctx.filter = 'none'; vctx.drawImage(trail, 0, 0);
 }
-
 // --------------------------------------------------------------- HUD
 function drawHud() {
-  const p = S.position; if (!p || !S.ctx) return;
+  const p = duet.position; if (!p) return;
   $('#p-order').textContent = hex2(p.order); $('#p-pattern').textContent = hex2(p.pattern); $('#p-row').textContent = hex2(p.row);
   $('#p-speed').textContent = p.speed || '—'; $('#p-tempo').textContent = p.tempo || '—';
-  $('#p-time').textContent = mmss(S.playFrames, S.ctx.sampleRate); $('#p-load').textContent = Math.round(S.load * 100) + '%' + (S.dropped ? ' (dropped ' + S.dropped + ')' : '');
+  $('#p-time').textContent = mmss(duet.playFrames, duet.context.sampleRate); $('#p-load').textContent = Math.round(duet.load * 100) + '%' + (duet.dropped ? ' (dropped ' + duet.dropped + ')' : '');
   $('#b-pause').textContent = p.paused ? '‖ UNPAUSE' : '‖ PAUSE';
   $('#b-pause').classList.toggle('on', !!p.paused);
   $('#b-play').classList.toggle('on', !!p.playing && !p.paused);
 }
 function frame() {
-  if (S.ctx) { drainDue(); if (S.view === 'grid') drawGrid(); else drawStrip(); drawViz(); drawHud(); }
+  duet.drain(); // the events due this frame, before anything is drawn
+  if (S.view === 'grid') drawGrid(); else drawStrip();
+  drawViz(); drawHud();
   requestAnimationFrame(frame);
 }
 
 // ------------------------------------------------------------- audio
-async function boot() {
-  const ctx = new AudioContext({ sampleRate: 48000, latencyHint: 'playback' }); // the tracker's rate: the render is --render's
-  S.ctx = ctx;
-  window.duet = S; // the page's state, for the browser console and tools/webplay-smoke.mjs
-  if (params.get('autotest')) { ctx.resume(); setTimeout(selfTest, Number(params.get('autotest')) > 1 ? Number(params.get('autotest')) : 4000); }
-  // the worklet script and the module are fetched fresh (revalidated) on every load: a browser once kept
-  // serving a Debug module a check had installed for a minute, and the page could not tell (s136d)
-  S.stage = 'context up'; await ctx.audioWorklet.addModule('duet-worklet.js?v=' + Date.now()); S.stage = 'worklet added';
-  const node = new AudioWorkletNode(ctx, 'duet-processor', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2] });
-  const gain = ctx.createGain(); gain.gain.value = 0.8;
+// THE ENGINE IS duet-web.js's: it made the context, added the worklet and posted
+// the module; `ready` settles when the module is instantiated. The page hangs its
+// analysers off the engine's gain and reports what the module says it is.
+if (params.get('autotest')) { duet.context.resume(); setTimeout(selfTest, Number(params.get('autotest')) > 1 ? Number(params.get('autotest')) : 4000); }
+duet.ready.then((m) => {
+  const ctx = duet.context, gain = duet.gain;
   const analyser = ctx.createAnalyser(); analyser.fftSize = 2048; analyser.smoothingTimeConstant = 0.6;
   const split = ctx.createChannelSplitter(2), anL = ctx.createAnalyser(), anR = ctx.createAnalyser(); anL.fftSize = 1024; anR.fftSize = 1024;
-  node.connect(gain); gain.connect(ctx.destination); gain.connect(analyser); gain.connect(split); split.connect(anL, 0); split.connect(anR, 1);
-  Object.assign(S, { node, gain, analyser, anL, anR });
-  node.port.onmessage = (e) => onWorklet(e.data);
-  const bytes = await (await fetch('duet.wasm', { cache: 'no-cache' })).arrayBuffer(); // revalidated; the worklet compiles it itself
-  S.stage = 'wasm fetched';
-  node.port.postMessage({ type: 'module', bytes }, [bytes]);
-  S.stage = 'module posted';
-  setTimeout(() => { if (!S.ready && !S.lastError) setStatus('the worklet did not answer in 10 s — is this browser blocking AudioWorklet or WebAssembly?', true); }, 10000);
-  const resume = () => { if (ctx.state !== 'running') ctx.resume(); };
-  document.addEventListener('pointerdown', resume); document.addEventListener('keydown', resume);
-}
-function send(m) { if (S.node) S.node.port.postMessage(m); }
-function onWorklet(m) {
-  switch (m.type) {
-    case 'ready': {
-      S.ready = true; S.version = m.version; S.mode = m.mode; S.moduleBytes = m.bytes;
-      const mb = (m.bytes / 1048576).toFixed(1) + ' MB';
-      $('#version').textContent = 'libduet ' + m.version + ' · ' + m.mode + ' ' + mb + ' · web player';
-      if (m.mode === 'Debug') setStatus('this is a DEBUG module (' + mb + '): it cannot keep up with a heavy song — run `zig build wasm` for the fast one and reload', true);
-      else setStatus('ready (' + m.mode + ', ' + mb + ') — pick a song below, drop one on the page, or open your own folder');
-      afterReady(); break;
-    }
-    case 'opened': {
-      const info = m.info; S.info = info; S.ended = false; S.columns.clear(); S.queue.length = 0; S.badgeCo = false; S.rowsSeen = 0; clockZero(); forgetPatterns();
-      $('#title').textContent = info.title || info.name; $('#author').textContent = info.author ? '(' + info.author + ')' : '';
-      $('#badge').textContent = kindBadge(info); $('#p-chips').textContent = info.chips;
-      $('#p-subtune').textContent = (info.subtune + 1) + '/' + info.subtunes; $('#b-sub-prev').disabled = $('#b-sub-next').disabled = info.subtunes < 2;
-      $('#b-model').textContent = info.model === 1 ? '8580' : '6581'; $('#b-quality').textContent = QUALITY[info.quality] || 'interpolate';
-      $('#p-marker').textContent = info.markers.length ? info.markers.length + ' marker(s)' : '';
-      if (info.channels <= 16 && info.kind !== 1) for (let c = 0; c < info.channels; c++) columnFor(0, c, true);
-      setStatus(`opened ${info.name}: ${info.channels} channels, ${info.orders} orders, ${info.patterns} patterns, ${info.chips} chip(s)` + (info.message ? ' — ' + info.message.split('\n')[0] : ''));
-      if (S.panelOpen) showPanel(false); // the song has the space now; [FILES] brings the list back
-      if (S.pendingPlay) { S.pendingPlay = false; send({ type: 'play' }); }
-      break;
-    }
-    case 'error': S.lastError = (m.name ? m.name + ': ' : '') + m.message; setStatus(S.lastError, true); break;
-    case 'tick': S.position = m.position; clockTick(m.position); S.load = m.load; S.dropped += m.dropped; S.frames = m.position.frames; for (const ev of m.events) S.queue.push(ev); break;
-    case 'pattern': onPattern(m); break;
-    case 'log': console.log('[libduet]', m.text); break;
-  }
-}
+  gain.connect(analyser); gain.connect(split); split.connect(anL, 0); split.connect(anR, 1);
+  Object.assign(S, { analyser, anL, anR });
+  duet.volume = $('#vol').value / 100;
+  const mb = (m.bytes / 1048576).toFixed(1) + ' MB';
+  $('#version').textContent = 'libduet ' + m.version + ' · ' + m.mode + ' ' + mb + ' · web player';
+  if (m.mode === 'Debug') setStatus('this is a DEBUG module (' + mb + '): it cannot keep up with a heavy song — run `zig build wasm` for the fast one and reload', true);
+  else setStatus('ready (' + m.mode + ', ' + mb + ') — pick a song below, drop one on the page, or open your own folder');
+  afterReady();
+}).catch((e) => setStatus(e.message, true));
+duet.on('error', (message) => setStatus(message, true));
+duet.on('opened', (info) => {   // a fresh song, or the same one rebuilt for a subtune / model / quality change
+  S.columns.clear(); S.badgeCo = false; S.rowsSeen = 0;
+  $('#title').textContent = info.title || info.name; $('#author').textContent = info.author ? '(' + info.author + ')' : '';
+  $('#badge').textContent = kindBadge(info); $('#p-chips').textContent = info.chips;
+  $('#p-subtune').textContent = (info.subtune + 1) + '/' + info.subtunes; $('#b-sub-prev').disabled = $('#b-sub-next').disabled = info.subtunes < 2;
+  $('#b-model').textContent = info.model === 1 ? '8580' : '6581'; $('#b-quality').textContent = QUALITY[info.quality] || 'interpolate';
+  $('#p-marker').textContent = info.markers.length ? info.markers.length + ' marker(s)' : '';
+  if (info.channels <= 16 && info.kind !== 1) for (let c = 0; c < info.channels; c++) columnFor(0, c, true);
+  setStatus(`opened ${info.name}: ${info.channels} channels, ${info.orders} orders, ${info.patterns} patterns, ${info.chips} chip(s)` + (info.message ? ' — ' + info.message.split('\n')[0] : ''));
+  if (S.panelOpen) showPanel(false); // the song has the space now; [FILES] brings the list back
+});
 
 // ----------------------------------------------------------- the listing
 // THE FOLDER IS THE UNIT (XXIII.a). A browser never shows a picked file's
@@ -559,17 +517,10 @@ function openEntry(e, thenPlay) {
       }
     } catch (err) { return setStatus('cannot read ' + e.name + ': ' + err.message, true); }
     S.playing = e.src + ':' + e.path;
-    sendOpen(files, e.name, thenPlay);
+    // the engine takes the set under the project's own spellings; a newer pick resolves this one null
+    duet.open({ files, main: e.name }, { play: thenPlay }).catch((err) => setStatus(err.message, true));
   })();
 }
-function sendOpen(files, main, thenPlay) {
-  S.pendingPlay = !!thenPlay;
-  if (S.ctx && S.ctx.state !== 'running') S.ctx.resume(); // a drop or a pick is a gesture too: a suspended context never runs the worklet
-  const enc = new TextEncoder();
-  const wire = files.map((f) => ({ nameBytes: enc.encode(f.name).buffer, bytes: f.bytes }));
-  send({ type: 'open', files: wire, main: { name: main, nameBytes: enc.encode(main).buffer } });
-}
-
 // ------------------------------------------------------ your own folder
 function setFolder(entries, title) {
   entries.sort((a, b) => a.path.localeCompare(b.path));
@@ -839,20 +790,19 @@ async function loadGallery() {
   }));
   renderPanel();
 }
-
 // ---------------------------------------------------------- controls
-function loopToggle() { S.loop = S.loop === -1 ? 0 : -1; send({ type: 'loop', times: S.loop }); $('#b-loop').textContent = S.loop === -1 ? 'LOOP ∞' : 'LOOP once'; $('#b-loop').classList.toggle('on', S.loop === -1); }
-$('#b-play').addEventListener('click', () => { send({ type: 'play' }); S.ended = false; clockZero(); });   // from the top: the clock starts again
-$('#b-pause').addEventListener('click', () => { const p = S.position; if (!p) return; if (p.paused) send({ type: 'unpause' }); else if (p.playing) send({ type: 'pause' }); else send({ type: 'resume' }); });
-$('#b-stop').addEventListener('click', () => { send({ type: 'stop' }); clockZero(); });                    // m64's ruling: STOP puts the time back to 0:00
-$('#b-rewind').addEventListener('click', () => { send({ type: 'rewind' }); clockZero(); });
+function loopToggle() { duet.loop = duet.loop !== -1; $('#b-loop').textContent = duet.loop === -1 ? 'LOOP ∞' : 'LOOP once'; $('#b-loop').classList.toggle('on', duet.loop === -1); }
+$('#b-play').addEventListener('click', () => duet.play());            // from the top: the clock starts again
+$('#b-pause').addEventListener('click', () => duet.togglePause());
+$('#b-stop').addEventListener('click', () => duet.stop());            // m64's ruling: STOP puts the time back to 0:00
+$('#b-rewind').addEventListener('click', () => duet.rewind());
 $('#b-loop').addEventListener('click', loopToggle);
 $('#b-view').addEventListener('click', toggleView);
-$('#b-sub-prev').addEventListener('click', () => S.info && send({ type: 'subtune', subtune: (S.info.subtune + S.info.subtunes - 1) % S.info.subtunes }));
-$('#b-sub-next').addEventListener('click', () => S.info && send({ type: 'subtune', subtune: (S.info.subtune + 1) % S.info.subtunes }));
-$('#b-model').addEventListener('click', () => S.info && send({ type: 'model', model: S.info.model === 1 ? 0 : 1 }));
-$('#b-quality').addEventListener('click', () => S.info && send({ type: 'quality', quality: (S.info.quality + 1) % 3 }));
-$('#vol').addEventListener('input', (e) => { if (S.gain) S.gain.gain.value = e.target.value / 100; });
+$('#b-sub-prev').addEventListener('click', () => { const i = duet.info; if (i) duet.subtune = (i.subtune + i.subtunes - 1) % i.subtunes; });
+$('#b-sub-next').addEventListener('click', () => { const i = duet.info; if (i) duet.subtune = (i.subtune + 1) % i.subtunes; });
+$('#b-model').addEventListener('click', () => { const i = duet.info; if (i) duet.model = i.model === 1 ? 0 : 1; });
+$('#b-quality').addEventListener('click', () => { const i = duet.info; if (i) duet.quality = (i.quality + 1) % 3; });
+$('#vol').addEventListener('input', (e) => { duet.volume = e.target.value / 100; });
 document.querySelectorAll('#modes span[data-viz]').forEach((el) => el.addEventListener('click', () => setViz(el.dataset.viz)));
 function setViz(mode) { S.viz = mode; document.querySelectorAll('#modes span[data-viz]').forEach((el) => el.classList.toggle('on', el.dataset.viz === mode)); }
 document.addEventListener('keydown', (e) => {
@@ -868,7 +818,6 @@ document.addEventListener('keydown', (e) => {
     if (inField) return;
   }
   if (inField) return;
-  const p = S.position || {};
   switch (e.key) {
     case ' ': e.preventDefault(); $('#b-pause').click(); break;
     case 'Enter': $('#b-play').click(); break;
@@ -882,7 +831,6 @@ document.addEventListener('keydown', (e) => {
     case 'ArrowUp': S.bars = BAR_STYLES[(BAR_STYLES.indexOf(S.bars) + BAR_STYLES.length - 1) % BAR_STYLES.length]; break;
     case 'ArrowDown': S.bars = BAR_STYLES[(BAR_STYLES.indexOf(S.bars) + 1) % BAR_STYLES.length]; break;
   }
-  void p;
 });
 
 // ------------------------------------------------- ?song= and the self-test
@@ -900,7 +848,7 @@ async function afterReady() {
   showPanel(true); // nothing named: the page opens on its files
 }
 function selfTest() {
-  const p = S.position || {}, line = `SELFTEST ${S.info && S.frames > 0 && S.eventsSeen > 0 ? 'ok' : 'FAIL'} version=${S.version} mode=${S.mode} bytes=${S.moduleBytes} title="${S.info ? S.info.title : ''}" kind=${S.info ? S.info.kind : '-'} frames=${S.frames} events=${S.eventsSeen} rows=${S.rowsSeen} columns=${S.columns.size} view=${S.view} gallery=${S.gallery.length} files=${S.folder.length} folders=${window.showDirectoryPicker ? 'handle' : 'snapshot'} help=${S.helpOpen ? 'p' + S.helpAt : 'closed'}/${helpSections.length} time=${S.ctx ? (S.playFrames / S.ctx.sampleRate).toFixed(1) : '-'} load=${Math.round(S.load * 100)}% ready=${S.ready} ctx=${S.ctx ? S.ctx.state : '-'} status="${$('#status').textContent}"`;
+  const info = duet.info, line = `SELFTEST ${info && duet.frames > 0 && duet.eventsSeen > 0 ? 'ok' : 'FAIL'} version=${duet.version} mode=${duet.mode} bytes=${duet.moduleBytes} build=${STAMP || '-'} title="${info ? info.title : ''}" kind=${info ? info.kind : '-'} frames=${duet.frames} events=${duet.eventsSeen} rows=${S.rowsSeen} columns=${S.columns.size} view=${S.view} gallery=${S.gallery.length} files=${S.folder.length} folders=${window.showDirectoryPicker ? 'handle' : 'snapshot'} help=${S.helpOpen ? 'p' + S.helpAt : 'closed'}/${helpSections.length} time=${duet.time.toFixed(1)} load=${Math.round(duet.load * 100)}% ready=${duet.isReady} ctx=${duet.context.state} status="${$('#status').textContent}"`;
   $('#selftest').textContent = line; console.log(line);
 }
 
@@ -918,4 +866,3 @@ window.addEventListener('resize', fit);
 fit();
 setViz('scope');
 requestAnimationFrame(frame);
-boot().catch((e) => { S.lastError = 'the page could not start: ' + e.message; setStatus(S.lastError, true); });

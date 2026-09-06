@@ -9,10 +9,15 @@
 //   node tools/webplay-smoke.mjs [--song swm/congabeat.swm | --files a.zon,a.it |
 //                                 --folder DIR] [--seconds 8] [--shot page.png]
 //                                [--keys "f ArrowDown Enter"] [--click "#b-view"] [--web DIR]
+//                                [--page embed.html] [--path duet]
 //
 // --web serves a directory other than zig-out/web: a check's build goes to
 // `zig build wasm --prefix DIR`, never into zig-out/web while m64's own
-// `zig build serve` is up (GOTCHAS § THE WEB PLAYER).
+// `zig build serve` is up (GOTCHAS § THE WEB PLAYER). --page opens another
+// page of the directory (embed.html, THE DIST's thirty-line proof, writes the
+// same SELFTEST line); --path serves the directory UNDER a sub-path, the way
+// m64github.github.io/duet/ does, so every relative URL in the page is proven
+// from there (XXIII.e).
 //
 // Chrome is /Applications/Google Chrome.app's on macOS, `google-chrome`
 // elsewhere; CHROME=/path overrides. Prints "WEBPLAY OK" and exits 0.
@@ -22,7 +27,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 
 const args = process.argv.slice(2);
-let song = '', seconds = 8, shot = '', files = '', win = '1280,860', folder = '', web = '', keys = '', clicks = '';
+let song = '', seconds = 8, shot = '', files = '', win = '1280,860', folder = '', web = '', keys = '', clicks = '', pageFile = '', subpath = '';
 for (let i = 0; i < args.length; i++) {
   if (args[i] === '--song') song = args[++i];
   else if (args[i] === '--seconds') seconds = Number(args[++i]);
@@ -33,6 +38,8 @@ for (let i = 0; i < args.length; i++) {
   else if (args[i] === '--keys') keys = args[++i]; // space-separated keys sent to the page: f ArrowDown Enter Escape Space l …
   else if (args[i] === '--click') clicks = args[++i]; // space-separated CSS selectors CLICKED with a real mouse: "#b-view" "#b-loop" …
   else if (args[i] === '--window') win = args[++i].replace('x', ','); // WxH: the browser window (the page scales to it)
+  else if (args[i] === '--page') pageFile = args[++i]; // another page of the web dir: embed.html
+  else if (args[i] === '--path') subpath = args[++i].replace(/^\/+|\/+$/g, ''); // serve the dir under /NAME/ — the deploy's shape
 }
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 const WEB = web ? path.resolve(web) : path.join(ROOT, 'zig-out', 'web');
@@ -41,8 +48,12 @@ const CHROME = process.env.CHROME || (process.platform === 'darwin' ? '/Applicat
 const PORT = 8765 + Math.floor(Math.random() * 100), DBG = 9222 + Math.floor(Math.random() * 100);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// loopback ONLY: bound to every interface, macOS asks for "local network access"
-const srv = spawn('python3', ['-m', 'http.server', '-b', '127.0.0.1', '-d', WEB, String(PORT)], { stdio: 'ignore' });
+// loopback ONLY: bound to every interface, macOS asks for "local network access".
+// --path: a scratch root with ONE entry, a symlink to the web dir under that name,
+// so the page is fetched from /NAME/ and every relative URL has to hold from there
+let SERVE = WEB;
+if (subpath) { SERVE = fs.mkdtempSync(path.join(os.tmpdir(), 'duet-smoke-root-')); fs.mkdirSync(path.join(SERVE, path.dirname(subpath)), { recursive: true }); fs.symlinkSync(WEB, path.join(SERVE, subpath)); }
+const srv = spawn('python3', ['-m', 'http.server', '-b', '127.0.0.1', '-d', SERVE, String(PORT)], { stdio: 'ignore' });
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'duet-smoke-'));
 const chrome = spawn(CHROME, [
   '--headless=new', '--no-first-run', '--no-default-browser-check', '--disable-gpu', `--user-data-dir=${profile}`,
@@ -51,6 +62,7 @@ const chrome = spawn(CHROME, [
 process.on('exit', () => {
   chrome.kill(); srv.kill();
   try { fs.rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* Chrome still writing its profile: a stray tmp dir is harmless */ }
+  if (subpath) { try { fs.rmSync(SERVE, { recursive: true, force: true }); } catch { /* the symlink root */ } }
 });
 
 let targets = null;
@@ -76,7 +88,8 @@ ws.onmessage = (e) => {
 const call = (method, params = {}) => new Promise((res) => { const i = ++id; waiting.set(i, res); ws.send(JSON.stringify({ id: i, method, params })); });
 await call('Runtime.enable'); await call('Log.enable'); await call('Page.enable');
 await call('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
-const url = `http://127.0.0.1:${PORT}/?autotest=${seconds * 1000}${song ? '&song=' + encodeURIComponent(song) : ''}`;
+const url = `http://127.0.0.1:${PORT}/${subpath ? subpath + '/' : ''}${pageFile}?autotest=${seconds * 1000}${song ? '&song=' + encodeURIComponent(song) : ''}`;
+console.log('page:', url);
 await call('Page.navigate', { url });
 if (files || folder) { // the input roads: #files is what a drop does, #folder is XXIII.a's whole folder
   await sleep(2500);
