@@ -83,7 +83,13 @@ n=0; fail=0; skipped=0; known=0
 #     the same three rows, the hint reads "ALT+O hold scale" on the
 #     large band; the gain law's fast attack moved NO shot — the
 #     twin's steady signal converges to the same frame either way.)
-KNOWN_DIFF=" page:osc:dk-tune.it page:osc:hybrid-demo.zon page:osc:congabeat.swm "
+#   page:chords:*  s143 (THE SIGNED CHORD ENTRY): the chord face's hint
+#     reads "semitones 00-5F up, FF-80 down" (and the append slot's
+#     "type a semitone 00-5F up, FF-80 down, ..."). TEXT only, the hint
+#     line alone: no corpus chord holds a down byte, so no entry row
+#     moved; dk-tune.it has no chord face. Goes inside the tag when m64
+#     moves it.
+KNOWN_DIFF=" page:osc:dk-tune.it page:osc:hybrid-demo.zon page:osc:congabeat.swm page:chords:hybrid-demo.zon page:chords:congabeat.swm "
 is_known() { case "$KNOWN_DIFF" in *" $1 "*) return 0 ;; esac; return 1; }
 
 # run_sub BINDIR EXE OUTFILE ARGS...  — every @OUT@ in ARGS becomes OUTFILE

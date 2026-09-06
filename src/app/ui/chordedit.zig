@@ -15,9 +15,13 @@
 //!
 //! THE FORMAT (internal_docs/RESEARCH-SIDWIZARD.md, credit Hermit): the packed
 //! table is chords back to back, chord n starting after the (n-1)th
-//! terminator; an entry is a SEMITONE offset $00-$5F above the played
-//! note; $7E ends the chord returning to the WF-arp table, $7F loops
-//! it forever. A chord number past the packed count does not exist in
+//! terminator; an entry is a SIGNED SEMITONE offset from the played
+//! note — $00-$5F up, $80-$FF DOWN (two's complement: $FF = -1, $FB =
+//! -5 — SW's manual § 4 "Chord-table values", its editor's `=` key
+//! negates an entry, and the player ADDS the byte to the note's pitch
+//! index with 8-bit wrap; s143); $7E ends the chord returning to the
+//! WF-arp table, $7F loops it forever. A chord number past the packed
+//! count does not exist in
 //! the file — editing it MATERIALIZES the empties between (a bare $7E
 //! each), which is exactly what the packed format saves.
 
@@ -31,8 +35,33 @@ const swmod = duet.sid.swmod;
 /// instrument header's own CHORD field printed hex while the selector
 /// beside it printed decimal — the two disagreed above chord 9.
 pub const MAX_CHORD: u8 = swmod.MAX_CHORDS - 1;
-/// The highest semitone an entry can carry (the arp dialect's cap).
+/// The highest semitone an entry can carry UP (the arp dialect's cap:
+/// FREQTBL has 96 notes, past it the index reads the player's code).
 pub const MAX_SEMI: u8 = 0x5F;
+/// The lowest, DOWN: $80, the far end of the two's-complement half
+/// (SW's manual: `$FF..$80 Rel. pitch-shift downwards`; its editor
+/// takes every byte there — "in chordtable, more than $80 is allowed").
+pub const MIN_SEMI: i8 = -128;
+
+/// THE SIGNED READING of an entry byte (s143): the player adds the
+/// byte to the note's pitch index with 8-bit wrap, so $80-$FF are
+/// semitones DOWN — `warissavage.swm`'s chord 01 opens with $FB, which
+/// read `+251 st` until then. The marks never reach here.
+pub fn semitones(e: u8) i8 {
+    return @bitCast(e);
+}
+
+/// The byte an entry holds for a signed semitone count (the inverse).
+pub fn entryOf(s: i8) u8 {
+    return @bitCast(s);
+}
+
+/// Whether a byte is a chord ENTRY the editor accepts: the up range to
+/// the cap, or any byte of the down half. $60-$7D are legal to SW's
+/// manual but read past FREQTBL; $7E/$7F are the marks.
+pub fn isEntry(b: u8) bool {
+    return b <= MAX_SEMI or b >= 0x80;
+}
 pub const RETURN: u8 = 0x7E; // back to the WF-arp table
 pub const LOOP: u8 = 0x7F; // repeat the chord forever
 
@@ -144,19 +173,20 @@ pub fn key(
             if (ch != '.' and nib == null) return .pass;
             var buf: [swmod.CHORDS_CAP]u8 = undefined;
             if (row < n) {
-                // shift-entry hex over the entry, capped at $5F: an
-                // overflowing shift restarts at the digit (the house
-                // typeDigit feel, hex-flavoured)
+                // shift-entry hex over the entry: $00-$5F up, $80-$FF
+                // down — a shift landing outside both ($60-$7D past the
+                // table, $7E/$7F the marks) restarts at the digit (the
+                // house typeDigit feel, hex-flavoured)
                 const old = v.entries[row];
                 var nv: u8 = if (ch == '.') 0 else (old << 4) | nib.?;
-                if (ch != '.' and nv > MAX_SEMI) nv = nib.?;
+                if (ch != '.' and !isEntry(nv)) nv = nib.?;
                 const e = editedEntries(v.entries, &buf, .{ .set = .{ row, nv } });
                 return rebuilt(chords, ed.chord, e, v.term, row, out);
             }
             // the APPEND SLOT (and, generously, the mark): a digit
             // GROWS the chord a note — the SWI tables' own idiom
             if (ch == '.') return .pass;
-            if (nib.? > MAX_SEMI) return .{ .refuse = "a chord entry is 00-5F semitones" };
+            if (!isEntry(nib.?)) return .{ .refuse = "a chord entry is 00-5F up or FF-80 down" };
             const e = editedEntries(v.entries, &buf, .{ .append = nib.? });
             return rebuilt(chords, ed.chord, e, v.term, n, out);
         },
@@ -176,11 +206,14 @@ pub fn key(
                 const born = editedEntries(v.entries, &buf, .{ .append = bv });
                 return rebuilt(chords, ed.chord, born, v.term, n, out);
             }
-            const nv: u8 = @intCast(std.math.clamp(
-                @as(i16, v.entries[row]) + d,
-                0,
+            // the nudge walks the SIGNED value (s143): `+0 st` SH+LEFT
+            // is `-1 st` ($FF); the rail is -128..+95 — the format's
+            // down half and the table's up cap
+            const nv = entryOf(@intCast(std.math.clamp(
+                @as(i16, semitones(v.entries[row])) + d,
+                @as(i16, MIN_SEMI),
                 @as(i16, MAX_SEMI),
-            ));
+            )));
             const e = editedEntries(v.entries, &buf, .{ .set = .{ row, nv } });
             return rebuilt(chords, ed.chord, e, v.term, row, out);
         },
@@ -336,10 +369,12 @@ pub fn rowText(v: View, row: usize, buf: []u8) []const u8 {
     if (row < v.entries.len) {
         const e = v.entries[row];
         // the INDEX is an address (hex, VII.1 — and the SWI tables one
-        // column over have been hex since M13); `+DD st` is a COUNT of
-        // semitones, which is the other half of the same rule
-        return std.fmt.bufPrint(buf, "{X:0>2}  {X:0>2}  +{d} st", .{
-            row, e, e,
+        // column over have been hex since M13); `+DD st` / `-DD st` is
+        // a SIGNED COUNT of semitones (the byte's two's-complement
+        // reading, s143), which is the other half of the same rule
+        const s = semitones(e);
+        return std.fmt.bufPrint(buf, "{X:0>2}  {X:0>2}  {c}{d} st", .{
+            row, e, @as(u8, if (s < 0) '-' else '+'), @abs(s),
         }) catch "?";
     }
     if (row == v.entries.len) // ASCII dots: putStr is byte-wise
@@ -354,10 +389,10 @@ pub fn hint(v: View, row: usize, on_sel: bool, w: usize, buf: []u8) []const u8 {
     if (on_sel)
         return "CHORD SELECTOR: LEFT/RIGHT pick which chord (01-20) - DOWN edits its rows";
     if (row == v.entries.len)
-        return "type a semitone 00-5F or SH+arrows to set a value";
+        return "type a semitone 00-5F up, FF-80 down, or SH+arrows to set a value";
     if (row > v.entries.len)
         return "END MARK: SH+LEFT/RIGHT flips RETURN (back to WF-arp) / LOOP (repeat forever)";
-    return "semitones 00-5F - ENTER below - SH+BKSP above - DEL drops - SH arrows nudge";
+    return "semitones 00-5F up, FF-80 down - ENTER below - SH+BKSP above - DEL drops - SH arrows nudge";
 }
 
 // ------------------------------------------------------------------ tests
@@ -382,19 +417,58 @@ test "view/count decode the packed table" {
     try t.expect(!view(&.{}, 1).exists);
 }
 
-test "digits shift-entry with the $5F cap; '.' clears" {
+test "digits shift-entry: the up cap, the down half, the marks restart; '.' clears" {
     var out: [swmod.CHORDS_CAP]u8 = undefined;
     const ed = Editor{ .chord = 1, .row = 0 };
-    // 0C -> C? (0C<<4|C = CC > 5F) -> restart at 0C? no: restart at C
+    // 0C then 'c' -> CC: the DOWN half (-52 st) is an entry (s143)
     const a = key(&TABLE, &ed, .{ .char = 'c' }, &out).set;
-    try t.expectEqual(@as(u8, 0x0C), a.bytes[0]);
-    // 0C then '3' -> C3 > 5F -> restart 03
-    const b = key(&TABLE, &ed, .{ .char = '3' }, &out).set;
-    try t.expectEqual(@as(u8, 0x03), b.bytes[0]);
+    try t.expectEqual(@as(u8, 0xCC), a.bytes[0]);
+    try t.expectEqual(@as(i8, -52), semitones(a.bytes[0]));
+    // 06 then '7' -> 67: past the table -> restart at 07
+    const six = [_]u8{ 0x06, RETURN };
+    const b = key(&six, &ed, .{ .char = '7' }, &out).set;
+    try t.expectEqual(@as(u8, 0x07), b.bytes[0]);
+    // 07 then 'e' / 'f' would be the marks -> restart at the digit
+    const seven = [_]u8{ 0x07, RETURN };
+    try t.expectEqual(@as(u8, 0x0E), key(&seven, &ed, .{ .char = 'e' }, &out).set.bytes[0]);
+    try t.expectEqual(@as(u8, 0x0F), key(&seven, &ed, .{ .char = 'f' }, &out).set.bytes[0]);
+    // 08 then '0' -> 80: the far end of the down half, -128 st
+    const eight = [_]u8{ 0x08, RETURN };
+    try t.expectEqual(@as(u8, 0x80), key(&eight, &ed, .{ .char = '0' }, &out).set.bytes[0]);
+    // 0F then 'b' -> FB: warissavage's own -5 st
+    const fifteen = [_]u8{ 0x0F, RETURN };
+    try t.expectEqual(@as(u8, 0xFB), key(&fifteen, &ed, .{ .char = 'b' }, &out).set.bytes[0]);
     const z = key(&TABLE, &ed, .{ .char = '.' }, &out).set;
     try t.expectEqual(@as(u8, 0x00), z.bytes[0]);
     // the rest of the table rides along untouched
     try t.expectEqualSlices(u8, TABLE[1..], z.bytes[1..]);
+}
+
+test "the nudge walks the SIGNED value through zero, railed -128..+95 (s143)" {
+    var out: [swmod.CHORDS_CAP]u8 = undefined;
+    const ed = Editor{ .chord = 1, .row = 0 };
+    // +0 st SH+LEFT -> -1 st = $FF
+    const root = [_]u8{ 0x00, RETURN };
+    try t.expectEqual(@as(u8, 0xFF), key(&root, &ed, .{ .adjust = -1 }, &out).set.bytes[0]);
+    // +2 st SH+DOWN (an octave) -> -10 st = $F6
+    const two = [_]u8{ 0x02, RETURN };
+    try t.expectEqual(@as(u8, 0xF6), key(&two, &ed, .{ .adjust = -12 }, &out).set.bytes[0]);
+    // -5 st SH+UP -> +7 st; -5 st SH+RIGHT -> -4 st = $FC
+    const fb = [_]u8{ 0xFB, RETURN };
+    try t.expectEqual(@as(u8, 0x07), key(&fb, &ed, .{ .adjust = 12 }, &out).set.bytes[0]);
+    try t.expectEqual(@as(u8, 0xFC), key(&fb, &ed, .{ .adjust = 1 }, &out).set.bytes[0]);
+    // the rails: -128 st stays, +95 st stays
+    const low = [_]u8{ 0x80, RETURN };
+    try t.expectEqual(@as(u8, 0x80), key(&low, &ed, .{ .adjust = -12 }, &out).set.bytes[0]);
+    const high = [_]u8{ MAX_SEMI, RETURN };
+    try t.expectEqual(MAX_SEMI, key(&high, &ed, .{ .adjust = 1 }, &out).set.bytes[0]);
+    // semitones/entryOf are inverses over the whole entry range
+    var b: u16 = 0;
+    while (b < 256) : (b += 1) {
+        const e: u8 = @intCast(b);
+        try t.expectEqual(e, entryOf(semitones(e)));
+    }
+    try t.expect(!isEntry(RETURN) and !isEntry(LOOP) and !isEntry(0x60) and isEntry(0x80) and isEntry(0xFF));
 }
 
 test "the selector clamps at 1..32 and edits nothing" {
@@ -495,6 +569,13 @@ test "rowText and hint: the pane's text layer" {
     const v = view(&TABLE, 1);
     // the row INDEX reads hex (s50) — the SWI tables beside it always did
     try t.expectEqualStrings("00  0C  +12 st", rowText(v, 0, &buf));
+    // the down half reads SIGNED (s143): warissavage's $FB is -5 st,
+    // $80 the far end, and a byte past the cap still tells the truth
+    const down = [_]u8{ 0xFB, 0x80, 0x7D, LOOP };
+    const dv = view(&down, 1);
+    try t.expectEqualStrings("00  FB  -5 st", rowText(dv, 0, &buf));
+    try t.expectEqualStrings("01  80  -128 st", rowText(dv, 1, &buf));
+    try t.expectEqualStrings("02  7D  +125 st", rowText(dv, 2, &buf));
     try t.expectEqualStrings("02  ..", rowText(v, 2, &buf)); // the append slot
     try t.expect(std.mem.indexOf(u8, rowText(v, 3, &buf), "RET") != null);
     try t.expect(std.mem.indexOf(u8, hint(v, 0, false, 80, &buf), "SH+BKSP above") != null);
