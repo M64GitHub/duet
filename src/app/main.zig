@@ -850,7 +850,7 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
             page_set = true;
             i += 1;
         } else if (std.mem.eql(u8, a, "--fx-list")) {
-            if (i + 1 >= args.len) return usageError("--fx-list <letters|s|vol|duet|sw|swnote|swins|swvib|modsrc|moddst|dust|dusts|dusksrc|duskdst|dusk|dusks>");
+            if (i + 1 >= args.len) return usageError("--fx-list <letters|s|vol|duet|sw|swnote|swins|swvib|modsrc|moddst|dust|dusts|dusksrc|duskdst|dusk|dusks|swwf|swpw|swflt|chordmark>");
             const fl = args[i + 1];
             start_fx = if (std.mem.eql(u8, fl, "letters"))
                 .it_fx
@@ -894,9 +894,24 @@ pub fn appMain(comptime frontend: FrontendTag) !void {
                 .dusk_fx
             else if (std.mem.eql(u8, fl, "dusks"))
                 .dusk_sxx
+            else if (std.mem.eql(u8, fl, "swwf"))
+                .sw_wf
+            else if (std.mem.eql(u8, fl, "swpw"))
+                .sw_pw
+            else if (std.mem.eql(u8, fl, "swflt"))
+                .sw_flt
+            else if (std.mem.eql(u8, fl, "chordmark"))
+                .chord_mark
             else
-                return usageError("--fx-list <letters|s|vol|duet|sw|swnote|swins|swvib|modsrc|moddst|dust|dusts|dusksrc|duskdst|dusk|dusks>");
-            start_page = if (fxpick.isEnumList(start_fx.?))
+                return usageError("--fx-list <letters|s|vol|duet|sw|swnote|swins|swvib|modsrc|moddst|dust|dusts|dusksrc|duskdst|dusk|dusks|swwf|swpw|swflt|chordmark>");
+            if (fxpick.isSwTable(start_fx.?)) {
+                // s143c: THE SPECIAL-BYTE PICKER opens over the S## editor
+                start_page = .instruments;
+                start_swi = true;
+            } else if (start_fx.? == .chord_mark) {
+                start_page = .instruments; // ... THE MARK PICKER over the chord face
+                start_chords = true;
+            } else start_page = if (fxpick.isEnumList(start_fx.?))
                 .instruments // the synths' lists open over the patch editors
             else
                 .pattern; // every other list lives over the grid
@@ -3981,7 +3996,10 @@ fn printHelp(allocator: std.mem.Allocator) !void {
         \\                       (a SID column or track) · duet (the four sends, a-d) ·
         \\                       dust|dusts (a DUST column) · dusk|dusks (a DUSK
         \\                       column) · modsrc|moddst (DUST's mod matrix, over the
-        \\                       D## editor) · dusksrc|duskdst (DUSK's, over the K##)
+        \\                       D## editor) · dusksrc|duskdst (DUSK's, over the K##) ·
+        \\                       swwf|swpw|swflt (an S## table's special bytes: JUMP,
+        \\                       END, the chord call, the NOPs - over the S## editor) ·
+        \\                       chordmark (RETURN / LOOP, over the chord face)
         \\  --import-src <m>     boot with THE IMPORT's picker up over that
         \\                       .swm/.sws/.swt/.swq's bank — or an .it's samples,
         \\                       or a .zon's patches (implies --page ins)
@@ -9951,7 +9969,8 @@ fn swiAct(sess: *Session, st: *hud.State, act: swiedit.Action) bool {
         // dialog) and OPEN CHORDS the session's chord table —
         // swiEditNav intercepts both before this router; anything that
         // slips through is a no-op
-        .slot, .open_chords => return true,
+        // ... and `.pick_special` (s143c) opens the picker there too
+        .slot, .open_chords, .pick_special => return true,
         .refuse => |why| {
             st.setStatusImportant(why);
             return true;
@@ -10445,6 +10464,22 @@ fn swiEditNav(
                 enterChordZone(sess, st, slot.data[swinst.OFF_DEF_CHORD]);
                 return true;
             }
+            if (act == .pick_special) {
+                // s143c THE SPECIAL-BYTE PICKER: ENTER in a table opens
+                // the table's own list, landed on the cell's byte in ITS
+                // column (or on the column's first row)
+                const cur = st.swi_ed.cur;
+                const kind = fxpick.swTableKind(cur.pane) orelse return true;
+                const n = swiedit.rowCount(slot, cur.pane);
+                const byte: u8 = if (cur.idx < n)
+                    slot.data[swiedit.rowOffset(slot, cur.pane, cur.idx) + @as(u8, @intCast(cur.col))]
+                else
+                    0;
+                fxPickShow(st, kind, byte);
+                fxpick.preselectCol(&st.fxpick, @intCast(cur.col), byte);
+                st.fxpick.scroll = st.fxpick.sel -| (FX_VIS / 2);
+                return true;
+            }
             return swiAct(sess, st, act);
         },
         // ... and INS / SHIFT+BKSP insert ABOVE the cursor (s71 m64:
@@ -10584,6 +10619,11 @@ fn chordApply(sess: *Session, st: *hud.State, k: chordedit.Key) bool {
     switch (chordedit.key(table, &st.chord_ed, k, &out)) {
         .pass => return false,
         .refuse => |why| st.setStatusImportant(why),
+        .pick_mark => {
+            // s143c THE MARK PICKER: RETURN / LOOP as a list, landed on
+            // the chord's current mark; the commit comes back as `.mark`
+            fxPickShow(st, .chord_mark, chordedit.view(table, st.chord_ed.chord).term);
+        },
         .selected => |c| {
             st.chord_ed.chord = c;
             const v = chordedit.view(table, c);
@@ -15277,6 +15317,17 @@ fn fxPickCommit(
     e: fxpick.Entry,
 ) void {
     var buf: [192]u8 = undefined;
+    // s143c — THE MARK PICKER (the chord face) and THE SPECIAL-BYTE
+    // PICKER (the S## tables): neither lands in a pattern cell
+    if (st.fxpick.kind == .chord_mark) {
+        _ = chordApply(sess, st, .{ .mark = e.code });
+        return;
+    }
+    if (fxpick.isSwTable(st.fxpick.kind)) {
+        const slot = st.swiSel() orelse return;
+        _ = swiAct(sess, st, swiedit.pickSpecial(&st.swi_ed, slot, e.col, e.code));
+        return;
+    }
     // XIV.d — DUSK's two lists, the same fork one bank over: the pick
     // commits through `duskedit.applyPick` (the store a typed digit
     // uses), and a mod edit is never structural, so no rebuild follows.

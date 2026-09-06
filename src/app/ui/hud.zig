@@ -4440,6 +4440,12 @@ pub fn drawFxPopup(c: *TextCanvas, st: *const State) void {
         // XIV.f — and the DUSK column's own, which DO land in a cell
         .dusk_fx => " THE DUSK COLUMN'S EFFECTS ",
         .dusk_sxx => " Sxx - DUSK'S TWO ",
+        // s143c — THE SPECIAL-BYTE PICKER over the S## tables, and THE
+        // MARK PICKER over the chord face: bytes that are not values
+        .sw_wf => " WF-ARP-DETUNE: the special bytes ",
+        .sw_pw => " PULSE: the special bytes ",
+        .sw_flt => " FILTER: the special bytes ",
+        .chord_mark => " THE END MARK: RETURN / LOOP ",
     });
     const scroll = @min(st.fxpick.scroll, es.len -| vis);
     var i: usize = 0;

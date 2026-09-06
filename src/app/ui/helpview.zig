@@ -316,8 +316,8 @@ fn drawGlobal(
     sec(p, lx, y, "FILES");
     y += 1;
     for ([_]kb.Action{
-        .open_file,     .open_instrument, .project_save,
-        .project_new,   .export_audio,    .export_sample,
+        .open_file,   .open_instrument, .project_save,
+        .project_new, .export_audio,    .export_sample,
     }) |a| {
         kv(p, lx, y, lw, km, a);
         y += 1;
@@ -921,9 +921,9 @@ fn drawInstruments(
     y += 1;
     fixed(p, rx, y, "0-9 A-F", "type hex");
     y += 1;
-    fixed(p, rx, y, "ENTER", "toggle / add a row");
+    fixed(p, rx, y, "ENTER", "toggle / pick a special");
     y += 1;
-    fixed(p, rx, y, "INS", "add a row too, and so");
+    fixed(p, rx, y, "INS", "add a row above, and so");
     y += 1;
     fixed(p, rx, y, "SH+BKSP", "does SHIFT+BACKSPACE");
     y += 1;

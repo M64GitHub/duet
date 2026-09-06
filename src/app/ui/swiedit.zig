@@ -535,6 +535,12 @@ pub const Action = union(enum) {
     /// cursor into the chord table — the fx-picker idiom, ENTER on
     /// the field that NAMES a thing opens the thing.
     open_chords,
+    /// ENTER in a table (s143c, m64: *"such special values should be
+    /// pickable"*): the caller opens THE SPECIAL-BYTE PICKER for the
+    /// cursor's table — JUMP, END, the chord call, the NOPs — and
+    /// commits the pick through `pickSpecial`. ENTER inserted a row
+    /// below until then; INS / SH+BKSP still insert above.
+    pick_special,
 };
 
 fn hexNibble(ch: u8) ?u8 {
@@ -660,7 +666,7 @@ pub fn key(ed: *Editor, inst: *const Ins, ch: u8) Action {
 
 /// The non-printable editor commands.
 pub const Cmd = enum {
-    activate, // ENTER: toggle a flag / cycle an enum / append a row
+    activate, // ENTER: toggle a flag / cycle an enum / in a table, pick a special byte
     backspace, // NAME: drop the last character
     insert_row,
     delete_row,
@@ -696,8 +702,9 @@ pub fn command(ed: *Editor, inst: *const Ins, cmd: Cmd) Action {
                     else => return .pass,
                 }
             }
-            // in a table ENTER inserts below — the "one more row" key
-            return insertAt(inst, c.pane, @min(c.idx + 1, rowCount(inst, c.pane)));
+            // in a table ENTER PICKS (s143c): the special bytes are a
+            // list, not a row — the caller opens it, `pickSpecial` lands it
+            return .pick_special;
         },
         .backspace => {
             if (c.pane != .header or slotOf(c.idx).kind != .name) return .pass;
@@ -730,6 +737,38 @@ pub fn command(ed: *Editor, inst: *const Ins, cmd: Cmd) Action {
             } } } };
         },
     }
+}
+
+/// THE SPECIAL-BYTE PICKER's commit (s143c): land `byte` in column
+/// `col` of the cursor's row — growing the table first on the append
+/// slot, the way a typed digit does — and, for a JUMP, aim it at row 0
+/// (what typing $FE does: datawriter.inc's `cheatj1`) and put the
+/// cursor on the operand, so the target is the next thing typed. The
+/// cursor otherwise lands on the picked byte, so the hint reads it.
+pub fn pickSpecial(ed: *Editor, inst: *const Ins, col: u8, byte: u8) Action {
+    const c = &ed.cur;
+    if (c.pane == .header or col > 2) return .pass;
+    const n = rowCount(inst, c.pane);
+    var out = inst.*;
+    var restructured = false;
+    if (c.idx >= n) {
+        out = insertRow(inst, c.pane, n) catch |err| return .{ .refuse = reason(err) };
+        c.idx = n;
+        restructured = true;
+    }
+    const base_off = rowOffset(&out, c.pane, c.idx);
+    out.data[base_off + col] = byte;
+    if (col == 0 and byte == JUMP) {
+        out.data[base_off + 1] = tableBase(&out, c.pane); // row 0
+        c.col = 1; // the operand is what you type next
+        return .{ .write = .{ .inst = out, .patch = .whole, .restructured = restructured } };
+    }
+    c.col = col;
+    if (restructured) return .{ .write = .{ .inst = out, .patch = .whole, .restructured = true } };
+    return .{ .write = .{ .inst = out, .patch = .{ .byte = .{
+        .off = base_off + col,
+        .val = byte,
+    } } } };
 }
 
 fn insertAt(inst: *const Ins, p: Pane, row: usize) Action {
@@ -930,7 +969,7 @@ pub fn describe(inst: *const Ins, cur: Cursor, buf: []u8) []const u8 {
     if (cur.pane == .header) return describeHeader(inst, cur.idx, buf);
     const n = rowCount(inst, cur.pane);
     if (cur.idx >= n)
-        return "empty slot - type a hex digit or press ENTER to add a row";
+        return "empty slot - type a hex digit, or ENTER picks a special byte (JUMP, END ...)";
     const off = rowOffset(inst, cur.pane, cur.idx);
     const cmd = inst.data[off];
     const par = inst.data[off + 1];
@@ -1236,10 +1275,12 @@ test "insert/delete relocate every pointer: table ptrs, gate-offs, $FE targets" 
     );
 }
 
-test "INS inserts ABOVE the cursor, ENTER below (s80: m64's catch)" {
+test "INS inserts ABOVE the cursor; ENTER PICKS (s80's catch, s143c's turn)" {
     // the `.insert_row` verb existed since s71 and NOTHING called it —
-    // INS and SH+BKSP shipped wired to `.activate`, ENTER's
-    // insert-below. This is the routing pin the wiring never had.
+    // INS and SH+BKSP shipped wired to `.activate`, ENTER's then
+    // insert-below. This is the routing pin the wiring never had — and
+    // since s143c ENTER in a table opens THE SPECIAL-BYTE PICKER instead
+    // of inserting: `.activate` answers `.pick_special`, nothing moves.
     var inst = blank();
     inst.data[C.WF_TABLE] = 0x21; // row 0 wears a value to displace
     var ed = Editor{ .cur = .{ .pane = .wf, .idx = 0, .col = 0 } };
@@ -1247,10 +1288,47 @@ test "INS inserts ABOVE the cursor, ENTER below (s80: m64's catch)" {
     // the marked row slid DOWN: the new row 0 is blank, row 1 keeps $21
     try t.expectEqual(@as(u8, 0), above.data[rowOffset(&above, .wf, 0)]);
     try t.expectEqual(@as(u8, 0x21), above.data[rowOffset(&above, .wf, 1)]);
-    const below = command(&ed, &inst, .activate).write.inst;
-    // ENTER: row 0 keeps its value, the new row lands under it
-    try t.expectEqual(@as(u8, 0x21), below.data[rowOffset(&below, .wf, 0)]);
-    try t.expectEqual(@as(u8, 0), below.data[rowOffset(&below, .wf, 1)]);
+    try t.expectEqual(Action.pick_special, command(&ed, &inst, .activate));
+    ed.cur.idx = 1; // the append slot picks too
+    try t.expectEqual(Action.pick_special, command(&ed, &inst, .activate));
+}
+
+test "pickSpecial: the byte in ITS column, growth on the append slot, a JUMP aims at row 0 (s143c)" {
+    var inst = blank();
+    // the WF table's APPEND SLOT: the pick grows a row and lands there
+    const n0 = rowCount(&inst, .wf);
+    var ed = Editor{ .cur = .{ .pane = .wf, .idx = n0, .col = 0 } };
+    const a = pickSpecial(&ed, &inst, 1, 0x7F).write;
+    try t.expect(a.restructured);
+    inst = a.inst;
+    try t.expectEqual(n0 + 1, rowCount(&inst, .wf));
+    try t.expectEqual(@as(u8, 0x7F), inst.data[rowOffset(&inst, .wf, n0) + 1]);
+    try t.expectEqual(@as(usize, 1), ed.cur.col); // the cursor sits ON the picked byte
+    try t.expectEqual(n0, ed.cur.idx);
+    // a JUMP on the same row: the operand becomes row 0, the cursor the operand
+    ed.cur.col = 2;
+    const b = pickSpecial(&ed, &inst, 0, JUMP).write;
+    try t.expect(!b.restructured);
+    try t.expect(std.meta.activeTag(b.patch) == .whole); // two bytes moved
+    inst = b.inst;
+    try t.expectEqual(JUMP, inst.data[rowOffset(&inst, .wf, n0)]);
+    try t.expectEqual(tableBase(&inst, .wf), inst.data[rowOffset(&inst, .wf, n0) + 1]);
+    try t.expectEqual(@as(usize, 1), ed.cur.col);
+    // the detune NOP in the third column of an existing row: one byte
+    ed.cur.col = 0;
+    const c = pickSpecial(&ed, &inst, 2, 0xFF).write;
+    try t.expectEqual(@as(u8, 0xFF), c.patch.byte.val);
+    try t.expectEqual(@as(u8, 0xFF), c.inst.data[rowOffset(&c.inst, .wf, n0) + 2]);
+    try t.expectEqual(@as(usize, 2), ed.cur.col);
+    // the filter table's switch override, picked from ITS append slot
+    const nf = rowCount(&inst, .flt);
+    ed.cur = .{ .pane = .flt, .idx = nf, .col = 0 };
+    const d = pickSpecial(&ed, &inst, 2, 0x87).write;
+    try t.expect(d.restructured);
+    try t.expectEqual(@as(u8, 0x87), d.inst.data[rowOffset(&d.inst, .flt, nf) + 2]);
+    // the header picks nothing
+    ed.cur = .{};
+    try t.expectEqual(Action.pass, pickSpecial(&ed, &inst, 0, 0xFF));
 }
 
 test "insert refuses at the format's cap, delete refuses an empty table" {

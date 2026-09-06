@@ -130,7 +130,14 @@ pub const Key = union(enum) {
     /// (s80's LSDJ rule, third table to take it).
     adjust: i16,
     select: i8, // the ◀ ▶ selector: WHICH chord
-    enter, // entry row: one more row below (the SWI tables' ENTER)
+    /// ENTER (s143c, m64: *"use enter to open a picker for 7e and 7f"*):
+    /// on every row the caller opens THE MARK PICKER. It inserted a row
+    /// below until then (`.insert` still inserts above).
+    enter,
+    /// THE MARK PICKER's commit: RETURN or LOOP. On an entry row the
+    /// chord ends THERE (the typed `7F`/`7E` road); on the append slot
+    /// or the mark row the notes stay and the mark is set.
+    mark: u8,
     /// SH+BKSP / INS (s80): an "empty" note ABOVE the cursor — `+0
     /// semitones`, which is a chord's own neutral (the ROOT), where
     /// the tempo table's empty is a 1 because a 0-frame row is
@@ -149,6 +156,9 @@ pub const Action = union(enum) {
     set: struct { bytes: []const u8, row: usize, note: []const u8 = "" },
     /// The selector moved; no table change.
     selected: u8,
+    /// ENTER (s143c): the caller opens THE MARK PICKER — RETURN / LOOP
+    /// as a list, the fx-picker widget — and commits it through `.mark`.
+    pick_mark,
 };
 
 const FULL = "chord table full - 255 bytes is all a SID-Wizard module can hold";
@@ -184,28 +194,11 @@ pub fn key(
                 if (nv == RETURN or nv == LOOP) {
                     // SW's OWN GESTURE (s143b, m64's ask: "7f should be
                     // possible"): typing the mark ON a row ends the chord
-                    // THERE — this row becomes the mark, the notes below
-                    // it are no longer this chord's (SW would orphan them
-                    // into the next chord; we drop them, and the receipt
-                    // says so — undo brings them back). Typed on the
-                    // append slot or the mark row, the `7` births a `07`
-                    // that the `F`/`E` then turns into the mark: the
-                    // chord keeps its notes and takes the mark.
-                    const dropped_below = n - row - 1;
-                    const note: []const u8 = if (nv == LOOP)
-                        (if (dropped_below > 0)
-                            "7F typed: the chord ends here and LOOPS - the notes below are dropped, ^Z brings them back"
-                        else
-                            "7F typed: the chord ends here and LOOPS")
-                    else
-                        (if (dropped_below > 0)
-                            "7E typed: the chord ends here and RETURNS to the WF-arp table - the notes below are dropped, ^Z brings them back"
-                        else
-                            "7E typed: the chord ends here and RETURNS to the WF-arp table");
-                    const bytes = rebuild(chords, ed.chord, v.entries[0..row], nv, out) orelse
-                        return .{ .refuse = FULL };
-                    // the cursor lands ON the new mark row (row = its index)
-                    return .{ .set = .{ .bytes = bytes, .row = row + 1, .note = note } };
+                    // THERE. Typed on the append slot or the mark row,
+                    // the `7` births a `07` that the `F`/`E` then turns
+                    // into the mark: the chord keeps its notes and takes
+                    // the mark.
+                    return endHere(chords, ed.chord, v, row, nv, true, out);
                 }
                 if (ch != '.' and !isEntry(nv)) nv = nib.?;
                 const e = editedEntries(v.entries, &buf, .{ .set = .{ row, nv } });
@@ -246,17 +239,19 @@ pub fn key(
             const e = editedEntries(v.entries, &buf, .{ .set = .{ row, nv } });
             return rebuilt(chords, ed.chord, e, v.term, row, out);
         },
-        .enter => {
-            if (row == n + 1) return .{
-                .refuse = "END MARK: SH+LEFT/RIGHT flips RETURN / LOOP",
-            };
-            if (row == n) return .{
-                .refuse = "an empty slot - type a semitone and the chord grows a note, 7F / 7E types the end mark",
-            };
-            // one more row below (the SWI tables' ENTER)
-            var buf: [swmod.CHORDS_CAP]u8 = undefined;
-            const e = editedEntries(v.entries, &buf, .{ .insert = .{ row + 1, v.entries[row] } });
-            return rebuilt(chords, ed.chord, e, v.term, row + 1, out);
+        .enter => return .pick_mark,
+        .mark => |m| {
+            if (m != RETURN and m != LOOP) return .pass;
+            // an entry row: the chord ends THERE (the typed mark's road)
+            if (row < n) return endHere(chords, ed.chord, v, row, m, false, out);
+            // the append slot or the mark row: the notes stay, the mark is set
+            const note: []const u8 = if (m == LOOP)
+                "LOOP picked: the chord repeats forever"
+            else
+                "RETURN picked: the chord ends, the WF-arp table plays on";
+            const bytes = rebuild(chords, ed.chord, v.entries, m, out) orelse
+                return .{ .refuse = FULL };
+            return .{ .set = .{ .bytes = bytes, .row = n + 1, .note = note } };
         },
         .insert => {
             // the push-down: a `+0 st` note ABOVE the cursor. On the
@@ -281,6 +276,40 @@ pub fn key(
             return rebuilt(chords, ed.chord, e, v.term, @min(row, e.len), out);
         },
     }
+}
+
+/// A mark ON A ROW — typed `7F`/`7E` (s143b) or picked (s143c): the
+/// chord ends THERE. This row becomes the mark, the notes below it are
+/// no longer this chord's (SW would orphan them into the next chord; we
+/// drop them, and the receipt says so — undo brings them back). The
+/// cursor lands on the new mark row.
+fn endHere(chords: []const u8, num: u8, v: View, row: usize, mark: u8, typed: bool, out: *[swmod.CHORDS_CAP]u8) Action {
+    const dropped_below = v.entries.len - row - 1;
+    const note: []const u8 = if (mark == LOOP)
+        (if (typed)
+            (if (dropped_below > 0)
+                "7F typed: the chord ends here and LOOPS - the notes below are dropped, ^Z brings them back"
+            else
+                "7F typed: the chord ends here and LOOPS")
+        else
+            (if (dropped_below > 0)
+                "LOOP picked: the chord ends here - the notes below are dropped, ^Z brings them back"
+            else
+                "LOOP picked: the chord ends here and repeats"))
+    else
+        (if (typed)
+            (if (dropped_below > 0)
+                "7E typed: the chord ends here and RETURNS to the WF-arp table - the notes below are dropped, ^Z brings them back"
+            else
+                "7E typed: the chord ends here and RETURNS to the WF-arp table")
+        else
+            (if (dropped_below > 0)
+                "RETURN picked: the chord ends here - the notes below are dropped, ^Z brings them back"
+            else
+                "RETURN picked: the chord ends here, the WF-arp table plays on"));
+    const bytes = rebuild(chords, num, v.entries[0..row], mark, out) orelse
+        return .{ .refuse = FULL };
+    return .{ .set = .{ .bytes = bytes, .row = row + 1, .note = note } };
 }
 
 const EntryEdit = union(enum) {
@@ -420,10 +449,10 @@ pub fn hint(v: View, row: usize, on_sel: bool, avail: usize, buf: []u8) []const 
     if (on_sel)
         return "CHORD SELECTOR: LEFT/RIGHT pick which chord (01-20) - DOWN edits its rows";
     if (row == v.entries.len)
-        return fit(avail, "type a semitone 00-5F up, FF-80 down, or SH+arrows to set a value - 7F ends the chord looping, 7E returning", "type 00-5F up, FF-80 down, 7F loops, 7E returns - SH+arrows to set a value");
+        return fit(avail, "type a semitone 00-5F up, FF-80 down, or SH+arrows to set a value - ENTER picks the end mark (7F loop, 7E return)", "type 00-5F up, FF-80 down - ENTER picks the mark (7F loop, 7E return) - SH+arrows to set a value");
     if (row > v.entries.len)
-        return fit(avail, "END MARK: SH+LEFT/RIGHT flips RETURN (back to WF-arp) / LOOP (repeat forever) - or type 7E / 7F", "END MARK: SH+LEFT/RIGHT flips RETURN / LOOP - or type 7E / 7F");
-    return fit(avail, "semitones 00-5F up, FF-80 down, 7F or 7E ends the chord here - ENTER below - SH+BKSP above - DEL drops - SH arrows nudge", "00-5F up, FF-80 down, 7F/7E ends - ENTER below - SH+BKSP above - DEL drops - SH arrows nudge");
+        return fit(avail, "END MARK: ENTER picks RETURN (back to WF-arp) / LOOP (repeat forever) - SH+LEFT/RIGHT flips it - or type 7E / 7F", "END MARK: ENTER picks RETURN / LOOP - SH+LEFT/RIGHT flips - or type 7E / 7F");
+    return fit(avail, "semitones 00-5F up, FF-80 down, 7F or 7E ends the chord here - ENTER picks the mark - SH+BKSP above - DEL drops - SH arrows nudge", "00-5F up, FF-80 down, 7F/7E ends - ENTER picks - SH+BKSP above - DEL drops - SH arrows nudge");
 }
 
 fn fit(avail: usize, long: []const u8, compact: []const u8) []const u8 {
@@ -542,19 +571,38 @@ test "the selector clamps at 1..32 and edits nothing" {
     try t.expectEqual(MAX_CHORD, key(&TABLE, &ed, .{ .select = 1 }, &out).selected);
 }
 
-test "ENTER inserts below an entry; the APPEND SLOT takes digits" {
+test "ENTER opens THE MARK PICKER on every row (s143c); the APPEND SLOT takes digits" {
     var out: [swmod.CHORDS_CAP]u8 = undefined;
-    const a = key(&TABLE, &Editor{ .chord = 1, .row = 0 }, .enter, &out).set;
-    try t.expectEqualSlices(u8, &[_]u8{ 0x0C, 0x0C, 0x10, RETURN }, a.bytes[0..4]);
-    try t.expectEqual(@as(usize, 1), a.row);
+    for ([_]usize{ 0, 1, 2, 3 }) |row|
+        try t.expect(key(&TABLE, &Editor{ .chord = 1, .row = row }, .enter, &out) == .pick_mark);
     // chord 1 has 2 entries: row 2 = the append slot — a digit grows
     // a note there (the SWI tables' idiom), the cursor lands ON it
     const b = key(&TABLE, &Editor{ .chord = 1, .row = 2 }, .{ .char = '7' }, &out).set;
     try t.expectEqualSlices(u8, &[_]u8{ 0x0C, 0x10, 0x07, RETURN }, b.bytes[0..4]);
     try t.expectEqual(@as(usize, 2), b.row);
-    // ENTER on the append slot / the end mark: the reason, not silence
-    try t.expect(key(&TABLE, &Editor{ .chord = 1, .row = 2 }, .enter, &out) == .refuse);
-    try t.expect(key(&TABLE, &Editor{ .chord = 1, .row = 3 }, .enter, &out) == .refuse);
+}
+
+test "THE MARK PICKER's commit: the notes stay on the append slot and the mark row, an entry row ends there (s143c)" {
+    var out: [swmod.CHORDS_CAP]u8 = undefined;
+    // chord 1 = [0C 10] RET: LOOP picked on the append slot keeps both
+    // notes, the cursor lands on the mark row, the receipt says so
+    const a = key(&TABLE, &Editor{ .chord = 1, .row = 2 }, .{ .mark = LOOP }, &out).set;
+    try t.expectEqualSlices(u8, &[_]u8{ 0x0C, 0x10, LOOP, LOOP, 0x30, RETURN }, a.bytes);
+    try t.expectEqual(@as(usize, 3), a.row);
+    try t.expectEqualStrings("LOOP picked: the chord repeats forever", a.note);
+    // ... and on the mark row of chord 2 (empty, LOOP): RETURN
+    const b = key(&TABLE, &Editor{ .chord = 2, .row = 1 }, .{ .mark = RETURN }, &out).set;
+    try t.expectEqualSlices(u8, &[_]u8{ 0x0C, 0x10, RETURN, RETURN, 0x30, RETURN }, b.bytes);
+    try t.expect(std.mem.startsWith(u8, b.note, "RETURN picked"));
+    // on an entry row the chord ends THERE — the typed mark's road, the
+    // pick's own words
+    const c = key(&TABLE, &Editor{ .chord = 1, .row = 0 }, .{ .mark = RETURN }, &out).set;
+    try t.expectEqualSlices(u8, &[_]u8{ RETURN, LOOP, 0x30, RETURN }, c.bytes);
+    try t.expectEqual(@as(usize, 1), c.row);
+    try t.expect(std.mem.indexOf(u8, c.note, "notes below are dropped") != null);
+    try t.expect(std.mem.startsWith(u8, c.note, "RETURN picked"));
+    // a byte that is not a mark is not a pick
+    try t.expect(key(&TABLE, &Editor{ .chord = 1, .row = 0 }, .{ .mark = 0x05 }, &out) == .pass);
 }
 
 test "the END MARK nudges: any adjust flips RETURN <-> LOOP" {
@@ -622,7 +670,7 @@ test "the 255-byte rail refuses with the reason" {
     var big: [swmod.CHORDS_CAP]u8 = @splat(0x01);
     big[big.len - 1] = RETURN;
     var out: [swmod.CHORDS_CAP]u8 = undefined;
-    const a = key(&big, &Editor{ .chord = 1, .row = 0 }, .enter, &out);
+    const a = key(&big, &Editor{ .chord = 1, .row = 0 }, .insert, &out);
     try t.expect(a == .refuse);
 }
 

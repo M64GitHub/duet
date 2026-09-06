@@ -39,6 +39,8 @@ const patedit = @import("patedit.zig");
 const fxm = duet.audio.fx;
 const dustm = duet.sid.dust; // XIII.c — the two mod lists
 const duskm = duet.sid.dusk; // XIV.d — DUSK's own two
+const swiedit = @import("swiedit.zig"); // s143c — the S## tables' special bytes
+const chordedit = @import("chordedit.zig"); // ... and the chord face's two marks
 
 pub const Entry = struct {
     /// The byte the pick enters: the big-FX code, a small-FX family
@@ -63,6 +65,11 @@ pub const Entry = struct {
     /// must never land on it (M33's DUET FX row sits in two lists whose
     /// bytes it does not share).
     marker: bool = false,
+    /// s143c THE SPECIAL-BYTE PICKER: which byte of a 3-byte table row
+    /// this pick lands in (the SWI tables' lists — 0 the command
+    /// column, 1 the operand, 2 the third). Every other list is one
+    /// cell and leaves it 0.
+    col: u8 = 0,
 };
 
 /// Big-FX $01-$1F (one param byte follows in the pattern). $17-$1B are
@@ -402,6 +409,42 @@ pub const DUSK_DST = blk: {
     break :blk out;
 };
 
+/// THE SPECIAL-BYTE PICKER (s143c, m64: *"such special values should
+/// be pickable"*): ENTER in an S## table opens the table's own list —
+/// the bytes that are not a value (SW's manual § 1, the researched
+/// player): JUMP and END in every command column, the chord call and
+/// the NOP in the ARP column, the detune NOP, FILTER's switch
+/// override. The picker is one per TABLE, so a row names its COLUMN
+/// and `col` says where the byte lands — the cursor need not stand on
+/// the right byte. Committed through `swiedit.pickSpecial`.
+pub const SW_WF = [_]Entry{
+    .{ .code = swiedit.JUMP, .col = 0, .name = "WF   JUMP to a row", .desc = "the ARP column names the row - cursor lands there" },
+    .{ .code = 0xFF, .col = 0, .name = "WF   END - the table parks", .desc = "waveform, pitch and detune hold from here on" },
+    .{ .code = 0x7F, .col = 1, .name = "ARP  RUN THE CHORD", .desc = "the default chord, or the one FX $7x / 07 picked" },
+    .{ .code = 0x80, .col = 1, .name = "ARP  NOP - keep the pitch", .desc = "the previous pitch stays; slide and vibrato go on" },
+    .{ .code = 0xFF, .col = 2, .name = "DET  NOP - keep the detune", .desc = "the previous detune stays (a chord row stores +255)" },
+};
+pub const SW_PW = [_]Entry{
+    .{ .code = swiedit.JUMP, .col = 0, .name = "JUMP to a row", .desc = "the next column names the row - cursor lands there" },
+    .{ .code = 0xFF, .col = 0, .name = "END - the table parks", .desc = "the pulse width holds from here on" },
+};
+pub const SW_FLT = [_]Entry{
+    .{ .code = swiedit.JUMP, .col = 0, .name = "JUMP to a row", .desc = "the next column names the row - cursor lands there" },
+    .{ .code = 0xFF, .col = 0, .name = "END - the table parks", .desc = "cutoff and resonance hold from here on" },
+    .{ .code = 0x81, .col = 2, .name = "3rd  FILTER SWITCH: voice 1", .desc = "override: only voice 1 through the filter" },
+    .{ .code = 0x82, .col = 2, .name = "3rd  FILTER SWITCH: voice 2", .desc = "override: only voice 2 through the filter" },
+    .{ .code = 0x84, .col = 2, .name = "3rd  FILTER SWITCH: voice 3", .desc = "override: only voice 3 through the filter" },
+    .{ .code = 0x87, .col = 2, .name = "3rd  FILTER SWITCH: all three", .desc = "override: all three through the filter (8x = a mask)" },
+};
+
+/// THE MARK PICKER (s143c): the chord face's two END MARKS as a list,
+/// the same widget — committed through `chordedit.Key.mark`, which is
+/// the typed `7F`/`7E` road without the birth detour.
+pub const CHORD_MARK = [_]Entry{
+    .{ .code = chordedit.RETURN, .name = "RETURN - back to the WF-arp table", .desc = "the chord ends; the WF-arp table plays on from here" },
+    .{ .code = chordedit.LOOP, .name = "LOOP - repeat forever", .desc = "the chord repeats from its first note as it sounds" },
+};
+
 /// Which list the popup shows — decided by the FIELD the cursor stood
 /// on when ENTER opened it (and, one level down, by the S row).
 pub const Kind = enum {
@@ -421,10 +464,16 @@ pub const Kind = enum {
     dusk_dst, // ... and its destinations (drive included — the accent)
     dusk_fx, // XIV.f: the DUSK column's own vocabulary
     dusk_sxx, // ... and the S family behind it
+    sw_wf, // s143c: the WF-ARP-DETUNE table's special bytes (ENTER in the table)
+    sw_pw, // ... the PULSE table's
+    sw_flt, // ... the FILTER table's
+    chord_mark, // ... and the chord face's two END MARKS
     /// The IT lists spell their codes and want the wider popup.
     pub fn isIt(self: Kind) bool {
         return switch (self) {
             .fx, .note, .note_vib, .ins_fx => false,
+            // s143c: the tables' bytes are hex, like the SW dialect's
+            .sw_wf, .sw_pw, .sw_flt, .chord_mark => false,
             // the sends spell their codes as LETTERS and want the wide
             // popup, whichever dialect's list opened them — and the
             // synths' four spell theirs as WORDS, which want it more
@@ -463,6 +512,10 @@ pub fn list(kind: Kind) []const Entry {
         .dusk_dst => &DUSK_DST,
         .dusk_fx => &DUSK_FX,
         .dusk_sxx => &DUSK_SXX,
+        .sw_wf => &SW_WF,
+        .sw_pw => &SW_PW,
+        .sw_flt => &SW_FLT,
+        .chord_mark => &CHORD_MARK,
     };
 }
 
@@ -482,6 +535,43 @@ pub fn isDusk(kind: Kind) bool {
 /// print a code column, because an ordinal teaches nothing).
 pub fn isEnumList(kind: Kind) bool {
     return isDust(kind) or isDusk(kind);
+}
+
+/// s143c — the S## tables' lists: the pick lands in a TABLE ROW's byte
+/// (`Entry.col`), committed through `swiedit.pickSpecial`.
+pub fn isSwTable(kind: Kind) bool {
+    return kind == .sw_wf or kind == .sw_pw or kind == .sw_flt;
+}
+
+/// Which list ENTER opens in a table pane (the header opens nothing).
+pub fn swTableKind(pane: swiedit.Pane) ?Kind {
+    return switch (pane) {
+        .header => null,
+        .wf => .sw_wf,
+        .pw => .sw_pw,
+        .flt => .sw_flt,
+    };
+}
+
+/// Land on the row that IS the cell — the same column AND the same
+/// byte — or, failing that, on the cursor's column's first row, so
+/// ENTER on the ARP column opens at the chord call and not at a WF
+/// byte (`preselect` alone would take the first $FF it meets).
+pub fn preselectCol(st: *State, col: u8, cur: u8) void {
+    const es = list(st.kind);
+    for (es, 0..) |e, i| {
+        if (e.col == col and e.code == cur) {
+            st.sel = i;
+            return;
+        }
+    }
+    for (es, 0..) |e, i| {
+        if (e.col == col) {
+            st.sel = i;
+            return;
+        }
+    }
+    st.sel = 0;
 }
 
 /// ... and which ones DO land in a pattern cell, in a SYNTH dialect
@@ -990,4 +1080,45 @@ test "move clamps and the scroll follows the selection" {
     try t.expectEqual(@as(usize, 0), st.scroll);
     move(&st, 10, .page_down);
     try t.expectEqual(@as(usize, 10), st.sel);
+}
+
+test "s143c: the special-byte lists - columns, bytes, the teaching bar" {
+    for ([_][]const Entry{ &SW_WF, &SW_PW, &SW_FLT, &CHORD_MARK }) |es| {
+        for (es) |e| {
+            try t.expect(e.desc.len <= 52); // the SW popup's teaching line
+            try t.expect(!e.family and e.drill == null and !e.marker);
+            try t.expect(e.col <= 2);
+        }
+    }
+    // every command column offers JUMP and END; the ARP column the chord
+    // call and the NOP; the detune its NOP; FILTER's third its override
+    try t.expectEqual(swiedit.JUMP, SW_WF[0].code);
+    try t.expectEqual(@as(u8, 0xFF), SW_WF[1].code);
+    try t.expectEqual(@as(u8, 0x7F), SW_WF[2].code);
+    try t.expectEqual(@as(u8, 1), SW_WF[2].col);
+    try t.expectEqual(@as(u8, 0x80), SW_WF[3].code);
+    try t.expectEqual(@as(u8, 2), SW_WF[4].col);
+    for ([_][]const Entry{ &SW_PW, &SW_FLT }) |es| {
+        try t.expectEqual(swiedit.JUMP, es[0].code);
+        try t.expectEqual(@as(u8, 0), es[0].col);
+        try t.expectEqual(@as(u8, 0xFF), es[1].code);
+    }
+    for (SW_FLT[2..]) |e| try t.expect(e.col == 2 and (e.code & 0xF0) == 0x80);
+    try t.expectEqual(chordedit.RETURN, CHORD_MARK[0].code);
+    try t.expectEqual(chordedit.LOOP, CHORD_MARK[1].code);
+    // preselectCol: the cell's own row, else the column's first row
+    var st = State{ .kind = .sw_wf };
+    preselectCol(&st, 2, 0xFF); // a detune NOP, not the WF END
+    try t.expectEqual(@as(usize, 4), st.sel);
+    preselectCol(&st, 1, 0x0C); // an arp value: the column's first row
+    try t.expectEqual(@as(usize, 2), st.sel);
+    preselectCol(&st, 0, 0x21); // a waveform: the WF column's first
+    try t.expectEqual(@as(usize, 0), st.sel);
+    st = .{ .kind = .chord_mark };
+    preselect(&st, chordedit.LOOP);
+    try t.expectEqual(@as(usize, 1), st.sel);
+    try t.expectEqual(Kind.sw_pw, swTableKind(.pw).?);
+    try t.expect(swTableKind(.header) == null);
+    try t.expect(isSwTable(.sw_flt) and !isSwTable(.chord_mark) and !isSwTable(.fx));
+    try t.expect(!Kind.sw_wf.isIt() and !Kind.chord_mark.isIt());
 }

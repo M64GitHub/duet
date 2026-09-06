@@ -852,7 +852,7 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
         (if (st.swi_ed.cur.pane == .header)
             "arrows move  hex types  ENTER toggle  SPACE jam  ESC back"
         else
-            "arrows  hex types  ENTER +row  BKSP -row  g gate-off  SPACE jam")
+            "arrows  hex types  ENTER picks  INS +row  BKSP -row  g gate-off  SPACE jam")
     else
         std.fmt.bufPrint(
             &obuf,
