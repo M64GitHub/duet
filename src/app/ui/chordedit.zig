@@ -143,8 +143,10 @@ pub const Action = union(enum) {
     pass,
     refuse: []const u8,
     /// The whole packed table, rebuilt into the caller's buffer, and
-    /// where the cursor lands in the edited chord.
-    set: struct { bytes: []const u8, row: usize },
+    /// where the cursor lands in the edited chord. `note` is a receipt
+    /// for the edits that do more than the cursor shows (s143b: a
+    /// typed mark ends the chord and may drop the notes below).
+    set: struct { bytes: []const u8, row: usize, note: []const u8 = "" },
     /// The selector moved; no table change.
     selected: u8,
 };
@@ -179,12 +181,39 @@ pub fn key(
                 // house typeDigit feel, hex-flavoured)
                 const old = v.entries[row];
                 var nv: u8 = if (ch == '.') 0 else (old << 4) | nib.?;
+                if (nv == RETURN or nv == LOOP) {
+                    // SW's OWN GESTURE (s143b, m64's ask: "7f should be
+                    // possible"): typing the mark ON a row ends the chord
+                    // THERE — this row becomes the mark, the notes below
+                    // it are no longer this chord's (SW would orphan them
+                    // into the next chord; we drop them, and the receipt
+                    // says so — undo brings them back). Typed on the
+                    // append slot or the mark row, the `7` births a `07`
+                    // that the `F`/`E` then turns into the mark: the
+                    // chord keeps its notes and takes the mark.
+                    const dropped_below = n - row - 1;
+                    const note: []const u8 = if (nv == LOOP)
+                        (if (dropped_below > 0)
+                            "7F typed: the chord ends here and LOOPS - the notes below are dropped, ^Z brings them back"
+                        else
+                            "7F typed: the chord ends here and LOOPS")
+                    else
+                        (if (dropped_below > 0)
+                            "7E typed: the chord ends here and RETURNS to the WF-arp table - the notes below are dropped, ^Z brings them back"
+                        else
+                            "7E typed: the chord ends here and RETURNS to the WF-arp table");
+                    const bytes = rebuild(chords, ed.chord, v.entries[0..row], nv, out) orelse
+                        return .{ .refuse = FULL };
+                    // the cursor lands ON the new mark row (row = its index)
+                    return .{ .set = .{ .bytes = bytes, .row = row + 1, .note = note } };
+                }
                 if (ch != '.' and !isEntry(nv)) nv = nib.?;
                 const e = editedEntries(v.entries, &buf, .{ .set = .{ row, nv } });
                 return rebuilt(chords, ed.chord, e, v.term, row, out);
             }
             // the APPEND SLOT (and, generously, the mark): a digit
-            // GROWS the chord a note — the SWI tables' own idiom
+            // GROWS the chord a note — the SWI tables' own idiom (and
+            // the road to a typed mark: `7` then `F`/`E`, see above)
             if (ch == '.') return .pass;
             if (!isEntry(nib.?)) return .{ .refuse = "a chord entry is 00-5F up or FF-80 down" };
             const e = editedEntries(v.entries, &buf, .{ .append = nib.? });
@@ -222,7 +251,7 @@ pub fn key(
                 .refuse = "END MARK: SH+LEFT/RIGHT flips RETURN / LOOP",
             };
             if (row == n) return .{
-                .refuse = "an empty slot - type a semitone 00-5F and the chord grows a note",
+                .refuse = "an empty slot - type a semitone and the chord grows a note, 7F / 7E types the end mark",
             };
             // one more row below (the SWI tables' ENTER)
             var buf: [swmod.CHORDS_CAP]u8 = undefined;
@@ -383,16 +412,22 @@ pub fn rowText(v: View, row: usize, buf: []u8) []const u8 {
 }
 
 /// The hint line (the UI-explains-itself rule): what the keys do HERE.
-pub fn hint(v: View, row: usize, on_sel: bool, w: usize, buf: []u8) []const u8 {
+/// `avail` is the width the caller can show (s143b): the long form
+/// where it fits, the compact one where it does not — the caller
+/// still truncates, so the compact form leads with the value law.
+pub fn hint(v: View, row: usize, on_sel: bool, avail: usize, buf: []u8) []const u8 {
     _ = buf;
-    _ = w;
     if (on_sel)
         return "CHORD SELECTOR: LEFT/RIGHT pick which chord (01-20) - DOWN edits its rows";
     if (row == v.entries.len)
-        return "type a semitone 00-5F up, FF-80 down, or SH+arrows to set a value";
+        return fit(avail, "type a semitone 00-5F up, FF-80 down, or SH+arrows to set a value - 7F ends the chord looping, 7E returning", "type 00-5F up, FF-80 down, 7F loops, 7E returns - SH+arrows to set a value");
     if (row > v.entries.len)
-        return "END MARK: SH+LEFT/RIGHT flips RETURN (back to WF-arp) / LOOP (repeat forever)";
-    return "semitones 00-5F up, FF-80 down - ENTER below - SH+BKSP above - DEL drops - SH arrows nudge";
+        return fit(avail, "END MARK: SH+LEFT/RIGHT flips RETURN (back to WF-arp) / LOOP (repeat forever) - or type 7E / 7F", "END MARK: SH+LEFT/RIGHT flips RETURN / LOOP - or type 7E / 7F");
+    return fit(avail, "semitones 00-5F up, FF-80 down, 7F or 7E ends the chord here - ENTER below - SH+BKSP above - DEL drops - SH arrows nudge", "00-5F up, FF-80 down, 7F/7E ends - ENTER below - SH+BKSP above - DEL drops - SH arrows nudge");
+}
+
+fn fit(avail: usize, long: []const u8, compact: []const u8) []const u8 {
+    return if (long.len <= avail) long else compact;
 }
 
 // ------------------------------------------------------------------ tests
@@ -428,10 +463,8 @@ test "digits shift-entry: the up cap, the down half, the marks restart; '.' clea
     const six = [_]u8{ 0x06, RETURN };
     const b = key(&six, &ed, .{ .char = '7' }, &out).set;
     try t.expectEqual(@as(u8, 0x07), b.bytes[0]);
-    // 07 then 'e' / 'f' would be the marks -> restart at the digit
-    const seven = [_]u8{ 0x07, RETURN };
-    try t.expectEqual(@as(u8, 0x0E), key(&seven, &ed, .{ .char = 'e' }, &out).set.bytes[0]);
-    try t.expectEqual(@as(u8, 0x0F), key(&seven, &ed, .{ .char = 'f' }, &out).set.bytes[0]);
+    // 07 then 'e' / 'f' is the MARK — the chord ends here (s143b, its
+    // own test below)
     // 08 then '0' -> 80: the far end of the down half, -128 st
     const eight = [_]u8{ 0x08, RETURN };
     try t.expectEqual(@as(u8, 0x80), key(&eight, &ed, .{ .char = '0' }, &out).set.bytes[0]);
@@ -442,6 +475,35 @@ test "digits shift-entry: the up cap, the down half, the marks restart; '.' clea
     try t.expectEqual(@as(u8, 0x00), z.bytes[0]);
     // the rest of the table rides along untouched
     try t.expectEqualSlices(u8, TABLE[1..], z.bytes[1..]);
+}
+
+test "typing 7F / 7E ends the chord THERE (s143b, SW's own gesture)" {
+    var out: [swmod.CHORDS_CAP]u8 = undefined;
+    // chord 1 = [0C 10] RET. On the append slot (row 2): '7' births a
+    // 07, 'f' on it makes the mark — the chord keeps its two notes,
+    // LOOPS, the cursor lands on the mark row, nothing was dropped
+    const a = key(&TABLE, &Editor{ .chord = 1, .row = 2 }, .{ .char = '7' }, &out).set;
+    try t.expectEqualSlices(u8, &[_]u8{ 0x0C, 0x10, 0x07, RETURN }, a.bytes[0..4]);
+    var after7: [swmod.CHORDS_CAP]u8 = undefined;
+    @memcpy(after7[0..a.bytes.len], a.bytes);
+    const b = key(after7[0..a.bytes.len], &Editor{ .chord = 1, .row = 2 }, .{ .char = 'f' }, &out).set;
+    try t.expectEqualSlices(u8, &[_]u8{ 0x0C, 0x10, LOOP, LOOP, 0x30, RETURN }, b.bytes);
+    try t.expectEqual(@as(usize, 3), b.row);
+    try t.expectEqualStrings("7F typed: the chord ends here and LOOPS", b.note);
+    // 7E on the FIRST row of a three-note chord: the notes below are
+    // dropped, the receipt says so, the term is RETURN
+    const three = [_]u8{ 0x07, 0x04, 0x0C, LOOP };
+    const c = key(&three, &Editor{ .chord = 1, .row = 0 }, .{ .char = 'e' }, &out).set;
+    try t.expectEqualSlices(u8, &[_]u8{RETURN}, c.bytes);
+    try t.expectEqual(@as(usize, 1), c.row);
+    try t.expect(std.mem.indexOf(u8, c.note, "notes below are dropped") != null);
+    try t.expect(std.mem.startsWith(u8, c.note, "7E typed"));
+    // a lone 'f' on a +7 st LAST row is the same gesture: [07] -> LOOP
+    const seven = [_]u8{ 0x07, RETURN };
+    const d = key(&seven, &Editor{ .chord = 1, .row = 0 }, .{ .char = 'f' }, &out).set;
+    try t.expectEqualSlices(u8, &[_]u8{LOOP}, d.bytes);
+    // an ordinary set carries no note
+    try t.expectEqual(@as(usize, 0), key(&TABLE, &Editor{ .chord = 1, .row = 0 }, .{ .char = '3' }, &out).set.note.len);
 }
 
 test "the nudge walks the SIGNED value through zero, railed -128..+95 (s143)" {
@@ -582,4 +644,13 @@ test "rowText and hint: the pane's text layer" {
     try t.expect(std.mem.indexOf(u8, hint(v, 2, false, 80, &buf), "to set a value") != null);
     try t.expect(std.mem.indexOf(u8, hint(v, 3, false, 80, &buf), "SH+LEFT/RIGHT flips") != null);
     try t.expect(std.mem.indexOf(u8, hint(v, 0, true, 80, &buf), "LEFT/RIGHT pick") != null);
+    // s143b: the typed mark is on every hint, in both widths — the long
+    // form where it fits (m64's 186 columns), the compact one at 80
+    for ([_]usize{ 80, 160 }) |avail| {
+        try t.expect(std.mem.indexOf(u8, hint(v, 0, false, avail, &buf), "7F") != null);
+        try t.expect(std.mem.indexOf(u8, hint(v, 2, false, avail, &buf), "7F") != null);
+        try t.expect(std.mem.indexOf(u8, hint(v, 3, false, avail, &buf), "7E / 7F") != null);
+    }
+    try t.expect(hint(v, 0, false, 160, &buf).len > hint(v, 0, false, 80, &buf).len);
+    try t.expect(hint(v, 0, false, 80, &buf).len <= 93); // 120 columns' room
 }

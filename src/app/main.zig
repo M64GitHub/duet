@@ -10617,6 +10617,9 @@ fn chordApply(sess: *Session, st: *hud.State, k: chordedit.Key) bool {
             );
             st.dirty = true;
             st.chord_ed.row = s.row;
+            // s143b: a typed mark's receipt (the chord ended here; the
+            // notes below, if any, went with it)
+            if (s.note.len > 0) st.setStatus(s.note);
         },
     }
     return true;

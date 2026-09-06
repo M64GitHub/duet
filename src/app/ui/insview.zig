@@ -235,8 +235,8 @@ pub fn drawImportPopup(c: *TextCanvas, st: *const hud.State) void {
         // the instrument count is the cue for what this list does NOT
         // reach yet: an I## is a note map over these samples
         .it => |m| std.fmt.bufPrint(&buf, "{d} sample{s}  {d} instrument{s}  \"{s}\"", .{
-            n,                    plural(n),
-            m.instrumentCount(),  plural(m.instrumentCount()),
+            n,                               plural(n),
+            m.instrumentCount(),             plural(m.instrumentCount()),
             m.name[0..@min(m.name.len, 24)],
         }) catch "",
         // s107: the project's two banks in one list, D rows first —
@@ -578,7 +578,7 @@ fn importRides(s: *const itf.Sample, buf: []u8) []const u8 {
     }.f;
     n = put(buf, n, "C5 {d} Hz  vol {d}/64", .{ s.c5speed, s.vol }) orelse return buf[0..n];
     if (s.flags.loop) n = put(buf, n, "  loop {d}-{d}{s}", .{
-        s.loop_begin, s.loop_end,
+        s.loop_begin,                                           s.loop_end,
         @as([]const u8, if (s.flags.pingpong) " bidi" else ""),
     }) orelse return buf[0..n];
     if (s.flags.sustain)
@@ -915,7 +915,6 @@ pub fn drawText(c: *TextCanvas, st: *const hud.State) void {
     _ = hud.drawFooterTag(c, tag, 1 + foot.len, tw);
 }
 
-
 // ------------------------------------------------- THE DETAIL PANE
 //
 // One dispatch: which editor the right-hand pane holds is decided by
@@ -1156,7 +1155,6 @@ fn drawItStrip(c: *TextCanvas, st: *const hud.State, inst: *const itf.Instrument
         }
     }
 }
-
 
 // ------------------------------------------------- THE SLOT'S BUTTONS
 //
@@ -5307,7 +5305,9 @@ fn drawSwiDetail(
         var hbuf: [8]u8 = undefined;
         const v = chordedit.view(st.chords_view, st.chord_ed.chord);
         const row_cur = @min(st.chord_ed.row, v.entries.len + 1);
-        const text = chordedit.hint(v, row_cur, st.chord_ed.on_sel, w, &hbuf);
+        // the hint gets the room it has (s143b): the long form where
+        // it fits, the compact one where it does not
+        const text = chordedit.hint(v, row_cur, st.chord_ed.on_sel, w -| (x + 2), &hbuf);
         c.put(x, c.h - 3, 0x25B8, theme.accent_pink, theme.bg); // ▸
         c.putStr(x + 2, c.h - 3, text[0..@min(text.len, w -| (x + 2))], theme.text, theme.bg);
     } else if (focused) {
@@ -5399,7 +5399,7 @@ fn drawChordFace(c: *TextCanvas, st: *const hud.State, w: usize) void {
 
     var hbuf: [8]u8 = undefined;
     c.put(x, c.h - 3, 0x25B8, theme.accent_pink, theme.bg); // ▸
-    const text = chordedit.hint(v, row_cur, ed.on_sel, w, &hbuf);
+    const text = chordedit.hint(v, row_cur, ed.on_sel, w -| (x + 2), &hbuf); // s143b: the room it has
     c.putStr(x + 2, c.h - 3, text[0..@min(text.len, w -| (x + 2))], theme.text, theme.bg);
 }
 
