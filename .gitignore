@@ -18,3 +18,8 @@ __pycache__/
 # ... and the local settings file, so a stray `git add -A` can never
 # commit it
 .claude/settings.local.json
+# local/ is THE LOCAL GALLERY (s145): songs kept for m64's own machine —
+# scene modules with no licence deed, talk material — that play in duet
+# and in `zig build wasm-local`, and never ship. Only its README is tracked.
+local/*
+!local/README.md

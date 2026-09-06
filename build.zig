@@ -105,8 +105,10 @@ fn linkOsAudio(exe: *std.Build.Step.Compile, os_tag: std.Target.Os.Tag) void {
 /// with it). Installed twice: into zig-out/web for `zig build wasm` / `serve`
 /// (incremental — an install never prunes), and into the dist's staging dir,
 /// which `web-dist` empties first (`after`) so the zip and the deploy ship no
-/// ghost. `step` is what the installs hang on.
-fn installWeb(b: *std.Build, step: *std.Build.Step, dir: std.Build.InstallDir, wasm: *std.Build.Step.Compile, index: std.Build.LazyPath, after: ?*std.Build.Step) void {
+/// ghost — and a third time into zig-out/web-local for `wasm-local` (s145), where
+/// `songs` is the gallery's list MERGED with local/'s. `step` is what the
+/// installs hang on.
+fn installWeb(b: *std.Build, step: *std.Build.Step, dir: std.Build.InstallDir, wasm: *std.Build.Step.Compile, index: std.Build.LazyPath, songs: std.Build.LazyPath, after: ?*std.Build.Step) void {
     const steps = [_]*std.Build.Step{
         &b.addInstallArtifact(wasm, .{ .dest_dir = .{ .override = dir } }).step,
         &b.addInstallFileWithDir(index, dir, "index.html").step,
@@ -114,7 +116,7 @@ fn installWeb(b: *std.Build, step: *std.Build.Step, dir: std.Build.InstallDir, w
         &b.addInstallFileWithDir(b.path("src/app/gui/assets/JetBrainsMono-Regular.ttf"), dir, "JetBrainsMono-Regular.ttf").step,
         &b.addInstallFileWithDir(b.path("src/app/gui/assets/OFL.txt"), dir, "OFL.txt").step,
         &b.addInstallDirectory(.{ .source_dir = b.path("gallery"), .install_dir = dir, .install_subdir = "songs", .exclude_extensions = &.{ ".json", ".DS_Store" } }).step,
-        &b.addInstallFileWithDir(b.path("gallery/songs.json"), dir, "songs.json").step,
+        &b.addInstallFileWithDir(songs, dir, "songs.json").step,
         &b.addInstallFileWithDir(b.path("LICENSE"), dir, "LICENSES/GPL-2.0.txt").step,
         &b.addInstallFileWithDir(b.path("src/app/gui/assets/OFL.txt"), dir, "LICENSES/OFL-1.1.txt").step,
     };
@@ -374,7 +376,7 @@ pub fn build(b: *std.Build) void {
         stamp.addFileArg(b.path("examples/webplay/duet-player.js"));
         stamp.addFileArg(b.path("examples/webplay/duet-web.js"));
         stamp.addFileArg(b.path("examples/webplay/duet-worklet.js"));
-        installWeb(b, wasm_step, web, wasm, stamped_index, null);
+        installWeb(b, wasm_step, web, wasm, stamped_index, b.path("gallery/songs.json"), null);
         // THE DIST (XXIII.e): `zig build web-dist` — the same directory installed
         // into a staging dir that is EMPTIED first (an install never prunes;
         // zig-out/web once kept a dead gallery beside the live one), then
@@ -386,8 +388,28 @@ pub fn build(b: *std.Build) void {
         const dist_step = b.step("web-dist", "The web player as zig-out/duet-web-<version>.zip (a clean install into zig-out/web-dist/duet-web first)");
         const clean = b.addRemoveDirTree(.{ .cwd_relative = b.getInstallPath(dist_dir, "") });
         const zip = b.addSystemCommand(&.{ "python3", "tools/web-dist.py", b.getInstallPath(dist_dir, ""), b.install_path });
-        installWeb(b, &zip.step, dist_dir, wasm, stamped_index, &clean.step);
+        installWeb(b, &zip.step, dist_dir, wasm, stamped_index, b.path("gallery/songs.json"), &clean.step);
         dist_step.dependOn(&zip.step);
+        // THE LOCAL GALLERY (s145): `zig build wasm-local` — the same page a
+        // third time, into zig-out/web-local/, with local/ (git-ignored: the
+        // songs that play on THIS machine and never ship — no licence deed,
+        // talk material; local/README.md) installed beside the gallery as
+        // songs/local/ and the two song lists merged by tools/web-local.py
+        // (local/songs.json is `node tools/gallery-manifest.mjs --local`'s;
+        // absent, the page is the public one). Its own directory, so a local
+        // build never lands in the served zig-out/web, and never in the dist.
+        const local_dir: std.Build.InstallDir = .{ .custom = "web-local" };
+        const local_step = b.step("wasm-local", "The web player + the gallery + local/ (the songs that never ship) into zig-out/web-local");
+        const merge = b.addSystemCommand(&.{ "python3", "tools/web-local.py" });
+        merge.addFileArg(b.path("gallery/songs.json"));
+        merge.addArg("local/songs.json");
+        const merged = merge.addOutputFileArg("songs.json");
+        merge.has_side_effects = true; // local/songs.json is not a declared input
+        installWeb(b, local_step, local_dir, wasm, stamped_index, merged, null);
+        local_step.dependOn(&b.addInstallDirectory(.{ .source_dir = b.path("local"), .install_dir = local_dir, .install_subdir = "songs/local", .exclude_extensions = &.{ ".json", ".md", ".DS_Store" } }).step);
+        const serve_local = b.addSystemCommand(&.{ "python3", "-m", "http.server", "-b", "127.0.0.1", "-d", b.getInstallPath(local_dir, ""), "8001" });
+        serve_local.step.dependOn(local_step);
+        b.step("serve-local", "Serve zig-out/web-local on http://localhost:8001 (builds wasm-local first)").dependOn(&serve_local.step);
         // `zig build serve`: the page on http://127.0.0.1:8000 (a page with a
         // worklet and a .wasm needs http, not file://). Loopback ONLY: bound to
         // every interface, macOS asks for "local network access" (s136).

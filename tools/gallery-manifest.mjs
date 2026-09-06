@@ -12,6 +12,11 @@
 //   node tools/gallery-manifest.mjs --check    # fail if it is out of date (the wrap runs this)
 //   node tools/gallery-manifest.mjs --verify   # open and play EVERY gallery file
 //                                              #   through zig-out/web/duet.wasm (tools/wasmplay.mjs)
+//   node tools/gallery-manifest.mjs --local    # THE LOCAL GALLERY (s145): write local/songs.json
+//                                              #   from local/**, the git-ignored twin of gallery/
+//                                              #   (its README says what it is); `zig build
+//                                              #   wasm-local` installs both, tools/web-local.py
+//                                              #   merges the two lists
 //
 // `zig build wasm` installs gallery/ wholesale as zig-out/web/songs/ plus
 // songs.json at the top, so the page fetches `songs.json` and then
@@ -134,8 +139,49 @@ function build() {
   return out;
 }
 
+// ------------------------------------------------------- the local gallery
+// local/ is m64's own: songs that play here and never ship (no licence deed,
+// talk material, work in progress). Every subfolder is one group; a file's
+// credit comes from local/credits.json when there is one, the header's
+// AUTHOR:TITLE otherwise. No hand table here — nothing in local/ is ours to
+// list in a tracked file. A subfolder whose name starts with `_` is skipped
+// (local/_leads/: the files that play WRONG, kept for the engine, not for the
+// ear).
+const LOCAL = path.join(ROOT, 'local');
+function buildLocal() {
+  const credits = fs.existsSync(path.join(LOCAL, 'credits.json')) ? JSON.parse(fs.readFileSync(path.join(LOCAL, 'credits.json'), 'utf8')) : {};
+  const rows = [], notEntries = new Set();
+  const walk = (dir, rel) => {
+    for (const name of fs.readdirSync(dir).sort()) {
+      const full = path.join(dir, name), r = rel ? rel + '/' + name : name;
+      if (fs.statSync(full).isDirectory()) { if (!name.startsWith('_')) walk(full, r); continue; } // _leads/ and the like: kept, not listed
+      if (!rel || !/\.(it|swm|sws|swt|swq|zon)$/i.test(name)) continue; // the top level holds no songs
+      for (const sf of songFilesOf(full)) notEntries.add(path.posix.normalize(path.posix.dirname(r) + '/' + sf));
+      rows.push({ rel: r, file: full });
+    }
+  };
+  walk(LOCAL, '');
+  const out = [];
+  for (const r of rows) {
+    if (notEntries.has(r.rel)) continue;
+    const h = readHeader(r.file), c = credits[r.rel] || {};
+    const group = 'LOCAL · ' + r.rel.split('/')[0].toUpperCase();
+    out.push({ main: 'local/' + r.rel, title: c.title || h.title || path.basename(r.rel), by: c.by || h.by || '', group,
+      license: c.license || '© the author — a local copy, not redistributed', source: c.source || '', note: c.note || '' });
+  }
+  return out;
+}
+
 // ------------------------------------------------------------------ the modes
 const args = process.argv.slice(2);
+if (args.includes('--local')) {
+  const local = buildLocal(), outLocal = path.join(LOCAL, 'songs.json');
+  fs.writeFileSync(outLocal, JSON.stringify(local, null, 1) + '\n');
+  const byGroup = {};
+  for (const s of local) byGroup[s.group] = (byGroup[s.group] || 0) + 1;
+  console.log(`local/songs.json: ${local.length} songs  ` + (Object.entries(byGroup).map(([g, n]) => `${g} ${n}`).join('  ·  ') || '(local/ holds no songs)'));
+  process.exit(0);
+}
 const songs = build();
 const json = JSON.stringify(songs, null, 1) + '\n';
 
