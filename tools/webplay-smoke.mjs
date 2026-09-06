@@ -16,7 +16,7 @@
 // `zig build serve` is up (GOTCHAS § THE WEB PLAYER). --page opens another
 // page of the directory (embed.html, THE DIST's thirty-line proof, writes the
 // same SELFTEST line); --path serves the directory UNDER a sub-path, the way
-// m64github.github.io/duet/ does, so every relative URL in the page is proven
+// m64.io/duet-player/ does, so every relative URL in the page is proven
 // from there (XXIII.e).
 //
 // Chrome is /Applications/Google Chrome.app's on macOS, `google-chrome`
