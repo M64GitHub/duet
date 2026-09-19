@@ -195,6 +195,21 @@ corr flt-zxx        tests/corpus/inst/flt-zxx.it        +0.977
 # +1.000 at lag 0, a carry +0.704 at lag -50 ms. The arithmetic's own
 # half of the pin is the unit test in src/player/player.zig.
 corr tick-residue   tests/corpus/inst/tick-residue.it   +1.000
+# IT SURROUND (s147, T5) — the row that would have caught the pan value
+# that is not a position. ITTECH: "32 = central pan, 100 = Surround
+# sound"; IT.TXT gives it an effect too (S91) and its own reset rule
+# ("issuing either Xxx or S8x will cause the surround sound to be
+# reset"). It mixes dead centre with ONE SIDE INVERTED, so this file's
+# eight blocks alternate LOUD / SILENT in the MONO SUM and an engine
+# that centres it without the flip plays them all loud. Measured at
+# authoring: with surround +1.000, without it +0.478. Note the mono
+# sum is the right judge here and wav_lr is not — surround reads '='
+# on stereo thirds exactly like a centre pan, because only the SIGN
+# differs. The small residue in blocks 5 and 7 (one 10 ms declick
+# window each, ~1.3 % of the block) is the retrigger ramp starting
+# from the stale gains of the note before, player.zig:2679 — it is
+# not the surround law.
+corr surround       tests/corpus/inst/surround.it       +1.000
 
 echo "== the pitch rows (I.3d++ — tools/wav_pitch.py, cents not correlation) =="
 # pitch-scale.it is the UNIT-SCALE LADDER: plateaus of known envelope

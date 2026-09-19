@@ -17,7 +17,13 @@
 #   1. every corpus song under tests/corpus/ (.it/.swm/.sws/.swt/
 #      .swq/.zon), rendered at --seconds ${LIB_AB_SECONDS:-20}. A file
 #      both binaries refuse IDENTICALLY counts skipped-consistent;
-#      DIFFERING exit codes fail like differing bytes.
+#      DIFFERING exit codes fail like differing bytes. A file the TAG's
+#      tree does not have is counted NEW and not compared: the tag
+#      cannot be a baseline for a song it never rendered, and a corpus
+#      file authored to pin a fix differs BY CONSTRUCTION (s147, T5 —
+#      the alternative was a standing KNOWN_DIFF, which is exactly what
+#      the block below says a baseline must not carry). It joins the
+#      baseline by itself the next time the tag moves.
 #   2. the four self-tests (--sid-test --dust-test --dusk-test
 #      --swi-test) and the three trace streams (--swm-trace
 #      --dust-trace --dusk-trace)
@@ -64,7 +70,7 @@ HEADBIN="$ROOT/zig-out/bin"
 OUT="$CACHE/out"
 rm -rf "$OUT"
 mkdir -p "$OUT/tag" "$OUT/head"
-n=0; fail=0; skipped=0; known=0
+n=0; fail=0; skipped=0; known=0; newfiles=0
 : > "$OUT/skiplist"
 : > "$OUT/knownlist"
 # KNOWN DIFFS: rows the record has EXPLAINED as moved on purpose since
@@ -152,6 +158,9 @@ echo "lib-ab: HEAD${OPT:+ ($OPT)} vs $TAG ($TAG_SHA, $TAG_OPT), corpus renders a
 find tests/corpus -type f \( -name '*.it' -o -name '*.swm' -o -name '*.sws' \
     -o -name '*.swt' -o -name '*.swq' -o -name '*.zon' \) | sort > "$OUT/list"
 while IFS= read -r f; do
+    if [ ! -f "$TREE/$f" ]; then
+        newfiles=$((newfiles + 1)); printf '%s ' "$f" >> "$OUT/newlist"; continue
+    fi
     ab "render:$f" "r/$(printf '%s' "$f" | tr '/' '_').wav" duet --render @OUT@ --seconds "$CAP" "$f"
 done < "$OUT/list"
 
@@ -253,8 +262,9 @@ done
 # ---- 5. the pixel layer ----
 [ -n "$DK" ] && ab gui-shot g/shot.bmp duet-gui --gui-shot 60 @OUT@ --gui-keys "down cdown tab" "$DK"
 
-echo "lib-ab: rows $n  skipped-consistent $skipped  known-diff $known  FAILURES $fail"
+echo "lib-ab: rows $n  skipped-consistent $skipped  new-since-tag $newfiles  known-diff $known  FAILURES $fail"
 [ -s "$OUT/skiplist" ] && { printf 'lib-ab: skipped: '; cat "$OUT/skiplist"; echo; }
+[ -s "$OUT/newlist" ] && { printf 'lib-ab: new since the tag (no baseline to compare against): '; cat "$OUT/newlist"; echo; }
 [ -s "$OUT/knownlist" ] && { printf 'lib-ab: known-diff: '; cat "$OUT/knownlist"; echo; }
 if [ "$fail" -gt 0 ]; then
     echo "lib-ab: NOT IDENTICAL — the transition moved the binary"

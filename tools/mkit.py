@@ -249,6 +249,10 @@ class Song:
         self.tempo = tempo
         self.gvol = gvol
         self.mixvol = mixvol
+        # THE HEADER'S CHANNEL PAN (ITTECH, Chnl Pan): "0 (absolute
+        # left) to 64 (absolute right). 32 = central pan, 100 =
+        # Surround sound. +128 = disabled channel".
+        self.chan_pan = [32] * 64
         self.samples = []  # (name, bytes, c5speed, vol, loop, dfp)
         self.instruments = []  # Instrument objects; any -> flags |= 0x04
         self.patterns = []
@@ -305,7 +309,7 @@ class Song:
         hdr[0x33] = self.tempo
         hdr[0x34] = 128  # pan separation
         for i in range(64):
-            hdr[0x40 + i] = 32  # pan center
+            hdr[0x40 + i] = self.chan_pan[i]
             hdr[0x80 + i] = 64  # channel vol
 
         pos = 0xC0 + n_ord + 4 * (n_ins + n_smp + n_pat)
@@ -2192,6 +2196,64 @@ def inst_corpus(dirpath):
     beat(p, fx0=("TB0", "A06"))                # back to 176 / 6
     s.orders = [0, 1, 2, 3] * 3
     emit(s, "tick-residue.it")
+
+    # ---- surround (s147, T5) — IT SURROUND, THE PHASE-INVERTED CENTRE.
+    # ITTECH's channel-pan byte has a value that is not a position:
+    # "32 = central pan, 100 = Surround sound", and IT.TXT gives it an
+    # effect too (S91, "Set surround sound!"). It mixes DEAD CENTRE with
+    # one side's sign flipped, so a Pro Logic decoder steers it to the
+    # rear and a MONO FOLD-DOWN CANCELS IT TO NOTHING. DUET centred it
+    # and never flipped anything for 147 sessions; the synthetic corpus
+    # had no file that asked, while FORTY of the seventy-one leads in
+    # local/_leads/ use one road or the other.
+    #
+    # The mono sum is what this file is built for: the eight blocks
+    # alternate LOUD / SILENT by construction, and an engine that does
+    # not implement surround plays them ALL loud — a flat envelope, so
+    # the correlation collapses instead of drifting.
+    #
+    #   block 0 (r00) ch1, plain centre pan          LOUD
+    #   block 1 (r08) ch2, header pan 100            SILENT
+    #   block 2 (r16) ch3, S91 the row before        SILENT
+    #   block 3 (r24) ch3, S90 the row before        LOUD
+    #   block 4 (r32) ch2, X80 the row before        LOUD
+    #   block 5 (r40) ch2, S91 again                 SILENT
+    #   block 6 (r48) ch2, S88 the row before        LOUD
+    #   block 7 (r56) ch2, S91 again                 SILENT
+    #
+    # Blocks 4 and 6 are IT.TXT's own reset rule under S91 — "issuing
+    # either Xxx or S8x will cause the surround sound to be reset" —
+    # and they are the reason the pan command sits one row AHEAD of the
+    # note: a flag that survives a row is the thing being pinned, and
+    # no same-row ordering question can muddy the reading.
+    s, t = song("surround")
+    s.chan_pan[1] = 100  # channel 2 is surround from the header
+    s.add_instrument(Instrument("tone", sample=t))
+    p = s.pattern(rows=64)
+    p.set(0, 0, note="C-5", ins=1)          # centre control
+    p.set(7, 0, note="^^^")
+    p.set(8, 1, note="C-5", ins=1)          # header surround
+    p.set(15, 1, note="^^^")
+    p.set(16, 2, fx="S91")                  # arm by effect
+    p.set(17, 2, note="C-5", ins=1)
+    p.set(23, 2, note="^^^")
+    p.set(24, 2, fx="S90")                  # disarm by effect
+    p.set(25, 2, note="C-5", ins=1)
+    p.set(31, 2, note="^^^")
+    p.set(32, 1, fx="X80")                  # Xxx resets the header's
+    p.set(33, 1, note="C-5", ins=1)
+    p.set(39, 1, note="^^^")
+    p.set(40, 1, fx="S91")                  # re-arm
+    p.set(41, 1, note="C-5", ins=1)
+    p.set(47, 1, note="^^^")
+    p.set(48, 1, fx="S88")                  # S8x resets it too
+    p.set(49, 1, note="C-5", ins=1)
+    p.set(55, 1, note="^^^")
+    p.set(56, 1, fx="S91")                  # and it arms again after
+    p.set(57, 1, note="C-5", ins=1)
+    p.set(63, 1, note="^^^")
+    s.orders = [0]
+    emit(s, "surround.it")
 
 
 def patloop_corpus(dirpath):

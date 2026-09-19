@@ -136,6 +136,10 @@ const Voice = struct {
     ins_gbv: i32 = 128,
     chan_vol: i32 = 64, // live for fg (mirrored), frozen for bg
     pan: i32 = 32, // live for fg (mirrored), frozen for bg
+    /// IT SURROUND — mirrored from the channel like `pan`, and it
+    /// OVERRIDES it: the voice sits dead centre with one side's sign
+    /// flipped (see `voiceTick`), so no pan position describes it.
+    surround: bool = false,
     freq: i32 = 0, // persistent Hz
     out_freq: i32 = 0, // this tick, after modulation
 
@@ -203,6 +207,14 @@ const Channel = struct {
     // persistent channel config
     chan_vol: i32 = 64, // Mxx, 0-64
     pan: i32 = 32, // 0-64
+    /// IT SURROUND (s147): header pan 100 (ITTECH "100 = Surround
+    /// sound") or S91 (IT.TXT "Set surround sound!"). It is NOT a pan
+    /// position — `pan` stays centred under it and every command that
+    /// SETS a pan clears it, which is IT.TXT's own rule for S91:
+    /// "issuing either Xxx or S8x will cause the surround sound to be
+    /// reset". Both reference players clear it on the volume-column
+    /// pan and Pxx as well.
+    surround: bool = false,
     muted: bool = false,
 
     /// I.3d — the channel's persistent filter state: Zxx edits it,
@@ -749,6 +761,11 @@ pub const Player = struct {
             ch.muted = raw_pan & 128 != 0 or
                 (glance >> @intCast(i)) & 1 == 1;
             const pan7 = raw_pan & 127;
+            // ITTECH, Chnl Pan: "0 (absolute left) to 64 (absolute
+            // right). 32 = central pan, 100 = Surround sound." The
+            // surround channel keeps a CENTRED pan and carries the
+            // flag; the mix does the rest.
+            ch.surround = pan7 == 100;
             ch.pan = if (pan7 == 100) 32 else @min(@as(i32, pan7), 64);
             ch.chan_vol = @min(@as(i32, self.mod.chan_vol[i]), 64);
         }
@@ -2441,7 +2458,9 @@ pub const Player = struct {
         var quietest_gain: f32 = std.math.floatMax(f32);
         for (&self.bg) |*v| {
             if (!v.active) return v;
-            const g = v.tgt_l + v.tgt_r;
+            // |L| + |R|: a SURROUND voice's targets sum to zero, and
+            // the quietest voice is the one that gets stolen
+            const g = @abs(v.tgt_l) + @abs(v.tgt_r);
             if (g < quietest_gain) {
                 quietest_gain = g;
                 quietest = v;
@@ -2692,8 +2711,13 @@ pub const Player = struct {
                 if (ip.pitch_env.carry) ch.v.env_pitch.pos = old_env_pitch.pos;
                 if (ip.pitch_env.carry) ch.v.env_filt.pos = old_env_filt.pos;
             }
-            // instrument default pan (bit7 CLEAR = use)
-            if (ip.default_pan & 0x80 == 0) ch.pan = @min(@as(i32, ip.default_pan & 127), 64);
+            // instrument default pan (bit7 CLEAR = use). A default pan
+            // is a pan POSITION, so it ends surround (both references
+            // clear the flag wherever they set a panning).
+            if (ip.default_pan & 0x80 == 0) {
+                ch.pan = @min(@as(i32, ip.default_pan & 127), 64);
+                ch.surround = false;
+            }
 
             self.armVoiceExtras(&ch.v, ip, smp, mapped.note, ins_idx);
         }
@@ -2734,7 +2758,10 @@ pub const Player = struct {
 
         // sample default pan (bit7 SET = use) WINS over the instrument's
         // when both are set — oracle-pinned by inst/dpan-priority.it
-        if (smp.default_pan & 128 != 0) ch.pan = @min(@as(i32, smp.default_pan & 127), 64);
+        if (smp.default_pan & 128 != 0) {
+            ch.pan = @min(@as(i32, smp.default_pan & 127), 64);
+            ch.surround = false;
+        }
     }
 
     // ----------------------------------------------------------- effects
@@ -2762,6 +2789,7 @@ pub const Player = struct {
             },
             .pan => if (tick0) {
                 ch.pan = @min(@as(i32, cell.volparam), 64);
+                ch.surround = false;
             },
             // memories latched at row start (latchRowMemories)
             .fine_vol_up => if (tick0) {
@@ -2899,6 +2927,8 @@ pub const Player = struct {
             fxIdx('W') => self.globalVolSlide(param, tick0, ch),
             fxIdx('X') => if (tick0) {
                 ch.pan = @as(i32, param) >> 2; // 0-255 -> 0-63
+                ch.surround = false; // IT.TXT, S91: "issuing either
+                // Xxx or S8x will cause the surround sound to be reset"
             },
             fxIdx('Y') => {}, // panbrello: TODO (rare)
             fxIdx('Z') => if (tick0) {
@@ -2975,6 +3005,22 @@ pub const Player = struct {
             },
             0x8 => if (tick0) { // pan 0-15 -> 0-64
                 ch.pan = @divTrunc(@as(i32, y) * 64 + 7, 15);
+                ch.surround = false; // IT.TXT's own reset rule (see Xxx)
+            },
+            // S90 surround off / S91 surround ON (IT.TXT: "Set surround
+            // sound! ... This is a pseudo-panning command"). S91 centres
+            // the pan the way both references do — the flag, not the
+            // position, is what the mixer reads. The rest of S9x is
+            // ModPlug's extension block and DUET does not implement it.
+            0x9 => if (tick0) {
+                switch (y) {
+                    0 => ch.surround = false,
+                    1 => {
+                        ch.surround = true;
+                        ch.pan = 32;
+                    },
+                    else => {},
+                }
             },
             0xA => if (tick0) { // high offset
                 ch.high_offset = @as(u32, y) << 16;
@@ -3056,7 +3102,10 @@ pub const Player = struct {
         _ = self;
         // Pxy: x slides LEFT (decrease pan), y slides right; PxF/PFy fine
         const s = volSlideAmount(&ch.mem_pan_slide, param);
-        if (s.fine == tick0) ch.pan = std.math.clamp(ch.pan - s.delta, 0, 64);
+        if (s.fine == tick0) {
+            ch.pan = std.math.clamp(ch.pan - s.delta, 0, 64);
+            ch.surround = false; // a slide lands on a pan position
+        }
     }
 
     fn globalVolSlide(self: *Player, param: u8, tick0: bool, ch: *Channel) void {
@@ -3502,6 +3551,22 @@ pub const Player = struct {
         amp *= @as(f32, @floatFromInt(std.math.clamp(chan_vol, 0, 64))) / 64.0;
         amp *= master;
 
+        // IT SURROUND — the Dolby-style phase trick, not a pan
+        // position: the voice sits dead centre and one side is
+        // INVERTED, so a Pro Logic decoder steers it to the rear and a
+        // mono fold-down cancels it to nothing. openmpt keeps L and
+        // negates R (measured sample-exact: the same channel forced to
+        // pan 32 renders an IDENTICAL left side, 48000/48000 frames);
+        // schism negates the other side, which decodes the same. The
+        // oracle picks the sign. Separation and the pan envelope do not
+        // reach it — both references leave the panned branch entirely.
+        if (v.surround) {
+            const half = amp * 0.5;
+            v.tgt_l = half;
+            v.tgt_r = -half;
+            return;
+        }
+
         // pan separation; mono modules (header stereo flag clear) mix center
         const sep: i32 = self.mod.pan_sep;
         var p2 = 32 + @divTrunc((pan - 32) * sep, 128);
@@ -3524,6 +3589,7 @@ pub const Player = struct {
             v.muted = ch.muted;
             v.chan_vol = ch.chan_vol;
             v.pan = ch.pan;
+            v.surround = ch.surround;
 
             var f: i64 = v.freq;
 
@@ -3573,8 +3639,9 @@ pub const Player = struct {
             self.voiceTick(v, v.vol, v.chan_vol, v.pan);
         }
 
-        // Per-channel VU for the visualizer. tgt_l + tgt_r is exactly the
-        // voice's amp product (pan splits sum back to 1), but gain alone
+        // Per-channel VU for the visualizer. |tgt_l| + |tgt_r| is exactly
+        // the voice's amp product (pan splits sum back to 1; a SURROUND
+        // voice's halves cancel unless taken absolute), but gain alone
         // is NOT what you hear: a 1.7 s one-shot retriggered every 480 ms
         // holds full gain forever, so the meter pinned at maximum and the
         // note flashes (upward level jumps) died after the first hit —
@@ -3588,11 +3655,11 @@ pub const Player = struct {
             var lv: [itf.MAX_CHANNELS]f32 = @splat(0);
             for (&self.channels, 0..) |*ch, i| {
                 if (ch.v.active and !ch.v.muted)
-                    lv[i] = (ch.v.tgt_l + ch.v.tgt_r) * ch.v.src_peak;
+                    lv[i] = (@abs(ch.v.tgt_l) + @abs(ch.v.tgt_r)) * ch.v.src_peak;
             }
             for (&self.bg) |*v| {
                 if (v.active and v.host_chan < itf.MAX_CHANNELS) {
-                    const a = (v.tgt_l + v.tgt_r) * v.src_peak;
+                    const a = (@abs(v.tgt_l) + @abs(v.tgt_r)) * v.src_peak;
                     if (a > lv[v.host_chan]) lv[v.host_chan] = a;
                 }
             }
@@ -5962,4 +6029,105 @@ test "s147: a tick is floor(2.5*rate/tempo) on every tick, never a carry" {
     p.* = Player.init(m, 50);
     p.tempo = 255;
     try std.testing.expectEqual(@as(u32, 1), p.nextTickSamples());
+}
+
+// s147, T5 — IT SURROUND, the pan value that is not a pan POSITION.
+// ITTECH's channel-pan byte: "0 (absolute left) to 64 (absolute right).
+// 32 = central pan, 100 = Surround sound"; IT.TXT adds the effect (S91,
+// "Set surround sound!") and the reset rule ("issuing either Xxx or S8x
+// will cause the surround sound to be reset"). It mixes DEAD CENTRE
+// with one side inverted, which is why the corpus's own half of this
+// pin (tests/corpus/inst/surround.it) is read as a MONO SUM: get the
+// flip wrong and the fold-down stops cancelling. This half pins the
+// arithmetic and the flag's whole life, which no render can localize.
+test "s147: surround is a centred voice with an inverted right, and every pan command ends it" {
+    const gpa = std.testing.allocator;
+    var smp_data = [_]i16{0} ** 16;
+    var samples = [1]itf.Sample{.{ .length = 16, .data = &smp_data }};
+    var insts = [1]itf.Instrument{.{}};
+    for (&insts[0].note_map, 0..) |*e, n| e.* = .{ .note = @intCast(n), .sample = 1 };
+    var mod = itf.Module{
+        .gpa = undefined, // never deinit'd: all storage is test-local
+        .arena = undefined,
+        .flags = .{ .instruments = true, .stereo = true },
+        .samples = &samples,
+        .instruments = &insts,
+    };
+    mod.chan_pan[0] = 100; // channel 1 is surround from the header
+    mod.chan_pan[1] = 32; // channel 2 is the centred control
+
+    const p = try gpa.create(Player);
+    defer gpa.destroy(p);
+    p.* = Player.init(&mod, 48000);
+
+    // THE HEADER'S 100 arms the flag and leaves the pan CENTRED: no pan
+    // position describes surround, so the position must stay neutral
+    // for every command that later reads or slides it.
+    try std.testing.expect(p.channels[0].surround);
+    try std.testing.expectEqual(@as(i32, 32), p.channels[0].pan);
+    try std.testing.expect(!p.channels[1].surround);
+
+    // THE MIX. Both channels play the same note at the same volume; the
+    // surround voice must match the centred one in MAGNITUDE on both
+    // sides and differ only in the right side's SIGN. openmpt is the
+    // oracle for which side flips: it keeps L and negates R (measured
+    // sample-exact against the same channel forced to pan 32).
+    p.noteOn(&p.channels[0], 61, 1);
+    p.noteOn(&p.channels[1], 61, 1);
+    p.updateVoices();
+    const sur = &p.channels[0].v;
+    const mid = &p.channels[1].v;
+    try std.testing.expect(mid.tgt_l > 0.0);
+    try std.testing.expectEqual(mid.tgt_l, mid.tgt_r); // the control is centred
+    try std.testing.expectEqual(mid.tgt_l, sur.tgt_l); // same left, exactly
+    try std.testing.expectEqual(-mid.tgt_r, sur.tgt_r); // right inverted
+    try std.testing.expectEqual(@as(f32, 0.0), sur.tgt_l + sur.tgt_r); // folds down to silence
+
+    // S91 ARMS IT on a channel the header left alone, and centres the
+    // pan the way both reference players do.
+    p.channels[1].pan = 10;
+    p.doSpecial(&p.channels[1], 0x91, true);
+    try std.testing.expect(p.channels[1].surround);
+    try std.testing.expectEqual(@as(i32, 32), p.channels[1].pan);
+    // ... and S90 disarms it without moving the pan back
+    p.doSpecial(&p.channels[1], 0x90, true);
+    try std.testing.expect(!p.channels[1].surround);
+    try std.testing.expectEqual(@as(i32, 32), p.channels[1].pan);
+
+    // EVERY COMMAND THAT SETS A PAN ENDS IT. Xxx and S8x are IT.TXT's
+    // own rule; the volume column's pan and Pxx are the same verb in
+    // other spellings and both references clear the flag there too.
+    const ch = &p.channels[0];
+
+    ch.surround = true;
+    ch.cell = .{ .fx = Player.fxIdx('X'), .fxparam = 0x80 };
+    p.handleEffect(ch, true);
+    try std.testing.expect(!ch.surround); // Xxx
+    try std.testing.expectEqual(@as(i32, 32), ch.pan);
+
+    ch.surround = true;
+    p.doSpecial(ch, 0x88, true);
+    try std.testing.expect(!ch.surround); // S8x
+
+    ch.surround = true;
+    ch.cell = .{ .volcmd = .pan, .volparam = 20 };
+    p.handleVolCol(ch, true);
+    try std.testing.expect(!ch.surround); // the volume column's pan
+    try std.testing.expectEqual(@as(i32, 20), ch.pan);
+
+    ch.surround = true;
+    ch.mem_pan_slide = 0;
+    p.panSlide(ch, 0x10, false);
+    try std.testing.expect(!ch.surround); // Pxx
+
+    // A RELOAD of the channel setup re-reads the byte, so a UI edit that
+    // takes a channel out of surround reaches the live transport.
+    mod.chan_pan[0] = 32;
+    p.loadChannelSetup();
+    try std.testing.expect(!p.channels[0].surround);
+    mod.chan_pan[0] = 100 | 128; // surround AND muted: both bits land
+    p.loadChannelSetup();
+    try std.testing.expect(p.channels[0].surround);
+    try std.testing.expect(p.channels[0].muted);
+    try std.testing.expectEqual(@as(i32, 32), p.channels[0].pan);
 }
