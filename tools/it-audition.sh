@@ -9,6 +9,13 @@
 #
 #   sh tools/it-audition.sh [-s SECONDS] FILE.it ...     # default 60 s
 #
+# THE LOCATOR THAT FOLLOWS THE DETECTOR (s147): a DRIFT row says the file
+# plays wrong, not what KIND of wrong. `sh tools/it-locate.sh` re-scores the
+# same renders with a per-quarter lag search and splits them into CLOCK (a
+# small timing offset, which this script's single alignment cannot see and
+# scores as a wrong note) and VOICE (the notes really differ). Run it on
+# anything that lands here under 0.90 before chasing the file.
+#
 # A file that fails to load prints LOAD-FAIL and its reason. Needs a built
 # ./zig-out/bin/duet and openmpt123 (brew). Renders land in $IT_AB_DIR
 # (default /tmp/it-audition).

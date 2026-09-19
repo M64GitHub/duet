@@ -3,10 +3,20 @@
 tune's .sid export (the M6b oracle).
 
 Usage: swm_compare.py ours.wav ref.wav [--windows-ms 50]
+       swm_compare.py ours.wav ref.wav --per-quarter-lag [--windows-ms 10]
 
 Prints RMS-envelope Pearson correlation (scale-invariant), with a small
 lag search (+-1 s) to absorb init-time offsets, and per-quarter
 correlations to localize divergence.
+
+--per-quarter-lag (s147) is THE HONEST SCORE: one correlation cannot
+tell a small clock offset from a wrong note - a 20 ms drift is inaudible
+and wrecks an envelope correlation. So each quarter gets its OWN lag
+search (+-600 ms in window steps) and prints both numbers: corr@lag (what
+the music does once the clock is aligned) and corr@0 (what the plain
+per-quarter score saw). A lag that GROWS across the quarters is the tell
+for cumulative tick arithmetic; a flat lag with falling correlation means
+the notes themselves differ. tools/it-locate.sh drives this mode.
 """
 import sys, wave, array, math
 
@@ -44,9 +54,35 @@ def pearson(x, y):
     return sum((a - mx) * (b - my) for a, b in zip(x, y)) / (sx * sy)
 
 
+def per_quarter_lag(e1, e2, win_ms):
+    """Each quarter of OURS, best-aligned against REF on its own.
+
+    Returns [(best_lag_ms, corr_at_lag, corr_at_0)] * 4. A negative lag
+    means the matching stretch of REF starts earlier - ours runs late.
+    """
+    n = min(len(e1), len(e2))
+    q = n // 4
+    span = max(1, 600 // win_ms)          # +-600 ms, in whole windows
+    out = []
+    for k in range(4):
+        lo, hi = k * q, (k + 1) * q
+        xa = e1[lo:hi]
+        best_c, best_lag = -2.0, 0
+        for lag in range(-span, span + 1):
+            s, e = lo + lag, hi + lag
+            if s < 0 or e > len(e2):
+                continue
+            c = pearson(xa, e2[s:e])
+            if c > best_c:
+                best_c, best_lag = c, lag
+        out.append((best_lag * win_ms, best_c, pearson(xa, e2[lo:hi])))
+    return out
+
+
 def main():
     ours_p, ref_p = sys.argv[1], sys.argv[2]
-    win_ms = 50
+    lag_mode = '--per-quarter-lag' in sys.argv
+    win_ms = 10 if lag_mode else 50
     if '--windows-ms' in sys.argv:
         win_ms = int(sys.argv[sys.argv.index('--windows-ms') + 1])
     ours, sr1 = load_mono(ours_p)
@@ -54,6 +90,19 @@ def main():
     assert sr1 == sr2, f"sample rates differ: {sr1} vs {sr2}"
     e1 = envelope(ours, sr1, win_ms)
     e2 = envelope(ref, sr2, win_ms)
+
+    if lag_mode:
+        rows = per_quarter_lag(e1, e2, win_ms)
+        n = min(len(e1), len(e2))
+        print(f"{ours_p.split('/')[-1]}  vs  {ref_p.split('/')[-1]}"
+              f"   ({n * win_ms / 1000:.1f}s, {win_ms} ms windows)")
+        print(f"{'quarter':>8} {'best lag':>10} {'corr@lag':>9} {'corr@0':>8}")
+        for k, (lag, cl, c0) in enumerate(rows):
+            print(f"{k + 1:>8} {lag:>8} ms {cl:>+9.3f} {c0:>+8.3f}")
+        print("honest: " + " ".join(f"{c:+.3f}" for _, c, _ in rows)
+              + "  naive: " + " ".join(f"{c:+.3f}" for _, _, c in rows)
+              + "  lags: " + " ".join(str(l) for l, _, _ in rows))
+        return
 
     # lag search: shift ref by -20..+20 windows (about +-1 s at 50 ms)
     best, best_lag = -2.0, 0
