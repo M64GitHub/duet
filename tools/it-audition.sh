@@ -32,7 +32,8 @@ for f in "$@"; do
     printf "%-34s %8s  LOAD-FAIL  %s\n" "$name" "$dur" "$(tail -1 "$T/$name.log" | cut -c1-60)"; continue
   fi
   cp "$f" "$T/$name.it"
-  openmpt123 --render --no-float --samplerate 48000 --channels 2 --force --end-time "$secs" "$T/$name.it" >/dev/null 2>&1
+  # --dither 0: the oracle dithers by default and is then not reproducible (s147 F14)
+  openmpt123 --render --no-float --dither 0 --samplerate 48000 --channels 2 --force --end-time "$secs" "$T/$name.it" >/dev/null 2>&1
   out=$(python3 tools/swm_compare.py "$T/$name-ours.wav" "$T/$name.it.wav")
   c=$(echo "$out" | sed -n '1s/envelope correlation \([+-][0-9.]*\).*/\1/p')
   q=$(echo "$out" | sed -n '2s/per-quarter: //p')

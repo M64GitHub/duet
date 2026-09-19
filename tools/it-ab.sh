@@ -61,7 +61,13 @@ set -e
 T="${IT_AB_DIR:-/tmp/it-ab}"
 mkdir -p "$T"
 BIN=./zig-out/bin/duet
-OMP="openmpt123 --render --no-float --samplerate 48000 --channels 2 --force"
+# --dither 0 IS LOAD-BEARING (s147, T3 — plans/CORRECTIONS.md F14):
+# openmpt123 defaults to --dither 1 (auto), so a 16-bit --render is
+# dithered with a FRESH random sequence every run and two renders of the
+# same file cmp differently. That put ~0.01 dB of run-to-run noise into
+# every REF cell below (seen twice at s147) and makes no reference render
+# cmp-able. Off, the oracle is bit-reproducible. DO NOT REMOVE IT.
+OMP="openmpt123 --render --no-float --dither 0 --samplerate 48000 --channels 2 --force"
 
 corr() { # corr <name> <file> <expect> [seconds-cap]
   name=$1 file=$2 expect=$3 secs=${4:-0}
@@ -205,6 +211,11 @@ level nna-keepvol   tests/corpus/inst/nna-keepvol.it    1.5
 # the full moog's level trajectory, pinned flat (median 0.84 dB over
 # the 30 s window at pinning) — the lead-era +4..+7 dB bulge this
 # guards against is exactly what m64 heard as "too loud".
+# THE max CELL WOBBLES +-0.01 dB RUN TO RUN AND ALWAYS WILL (s147, T3):
+# instrument 3 of this module carries RP 12 (random panning) and the
+# oracle re-rolls its RNG every render, exactly like rand-vol's RV.
+# --dither 0 did NOT and cannot fix that one; median and p90 are steady,
+# and those are what the bar reads. Not a drift, never chase it.
 level moog          tests/corpus/classics/1_channel_moog.it 1.5 30
 
 echo "== the pan rows (stereo thirds — expect 1:L 2:R 3:L on dpan, 1:L 2:R 3:= on pps) =="

@@ -39,7 +39,8 @@ for f in "$@"; do
     printf "%-42s %-5s  LOAD-FAIL  %s\n" "$f" "-" "$(tail -1 "$T/$name.log" | cut -c1-60)"; continue
   fi
   cp "$f" "$T/$name.it"
-  openmpt123 --render --no-float --samplerate 48000 --channels 2 --force --end-time "$secs" "$T/$name.it" >/dev/null 2>&1
+  # --dither 0: the oracle dithers by default and is then not reproducible (s147 F14)
+  openmpt123 --render --no-float --dither 0 --samplerate 48000 --channels 2 --force --end-time "$secs" "$T/$name.it" >/dev/null 2>&1
   out=$(python3 tools/swm_compare.py "$T/$name-ours.wav" "$T/$name.it.wav" --per-quarter-lag)
   sum=$(echo "$out" | sed -n 's/^honest: //p')
   [ -n "$sum" ] || { printf "%-42s %-5s  COMPARE-FAIL\n" "$f" "-"; continue; }
