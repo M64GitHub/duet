@@ -2133,6 +2133,66 @@ def inst_corpus(dirpath):
     s.orders = [0]
     emit(s, "flt-zxx.it")
 
+    # ---- tick-residue (s147, T4) — THE ONE FILE WHOSE TICK DOES NOT
+    # DIVIDE. Every other file in this directory runs at tempo 125,
+    # where a tick at 48 kHz is 960 samples EXACTLY — so for 147
+    # sessions the synthetic corpus could not see how the engine
+    # resolves a fractional tick, and it did it differently from every
+    # other player (a remainder carry, average-exact; openmpt and
+    # schismtracker both floor per tick and discard the residue). The
+    # blindness was by construction, and this file is the cure: four
+    # tempos whose ticks are all fractional, so the two laws diverge
+    # from the first row and keep diverging.
+    #
+    #   tempo 176 speed  6 -> 681.818 samples/tick (residue .818)
+    #   tempo 110 speed  6 -> 1090.909            (.909)
+    #   tempo 241 speed 12 -> 497.925             (.925, the fattest
+    #                                              residue under 255)
+    #   tempo 176 speed  6 again, through a Txx/Axx round trip
+    #
+    # The tempo CHANGES are the second half of the law: a tick is
+    # floored at the tempo standing when it starts, so an engine that
+    # rounded, or that carried across a Txx, drifts differently again.
+    # Drum hits on every beat with silence between them is what makes
+    # an RMS envelope correlation able to see it at all: over the
+    # three passes the two laws end ~105 ms apart, which no global lag
+    # search can align away.
+    s = Song("tick residue", speed=6, tempo=176)
+    kd = s.add_sample("kick", kick())
+    sn = s.add_sample("snare", snare())
+    hh = s.add_sample("hat", hat())
+    s.add_instrument(Instrument("kick", sample=kd))
+    s.add_instrument(Instrument("snare", sample=sn))
+    s.add_instrument(Instrument("hat", sample=hh))
+
+    def beat(p, rows=64, fx0=()):
+        """One bar of the same figure, so every pattern differs only in
+        its CLOCK: kick on the beat, snare on 2 and 4, hat on eighths.
+        `fx0` rides row 0 of channels 0.. — the clock command sits ON a
+        cell that plays, the way a real module writes it."""
+        for r in range(rows):
+            for ch, kw in ((0, dict(ins=1)), (1, dict(ins=2)),
+                           (2, dict(ins=3, vol=40 if r % 4 else 56))):
+                hit = (ch == 0 and r % 4 == 0) or \
+                      (ch == 1 and r % 16 == 8) or \
+                      (ch == 2 and r % 2 == 0)
+                f = fx0[ch] if (r == 0 and ch < len(fx0)) else None
+                if not hit and not f:
+                    continue
+                p.set(r, ch, note="C-5" if hit else None,
+                      fx=f, **(kw if hit else {}))
+
+    p = s.pattern(rows=64)
+    beat(p)                                    # header tempo: 176 / 6
+    p = s.pattern(rows=64)
+    beat(p, fx0=("T6E",))                      # -> 110, still speed 6
+    p = s.pattern(rows=64)
+    beat(p, fx0=("TF1", "A0C"))                # -> 241, speed 12
+    p = s.pattern(rows=64)
+    beat(p, fx0=("TB0", "A06"))                # back to 176 / 6
+    s.orders = [0, 1, 2, 3] * 3
+    emit(s, "tick-residue.it")
+
 
 def patloop_corpus(dirpath):
     """tests/corpus/patloop/ — the IT pattern-loop TRANSPORT laws

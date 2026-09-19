@@ -599,7 +599,6 @@ pub const Player = struct {
     frame_delay: u32 = 0, // S6x extra ticks on this row
     ticks_since_row: u32 = 0,
     samples_until_tick: u32 = 0,
-    tick_frac: u32 = 0, // remainder accumulator (units of tempo*2)
 
     // song position
     process_order: i32 = -1,
@@ -1458,12 +1457,23 @@ pub const Player = struct {
         self.break_row = row;
     }
 
-    /// samples per tick = rate * 2.5 / tempo, exact via remainder carry
-    fn nextTickSamples(self: *Player) u32 {
-        const num = self.rate * 5 + self.tick_frac;
-        const den = self.tempo * 2;
-        self.tick_frac = num % den;
-        return @max(num / den, 1);
+    /// samples per tick = floor(rate * 2.5 / tempo), the REMAINDER
+    /// DISCARDED — THE TICK TRUNCATES (s147, T4; internal_docs/SETTLED.md).
+    /// The exact length is real-valued (IT.TXT under `Txx`: "Frames per
+    /// second = 0.4*Tempo") and a mixer must hand its buffer a whole
+    /// sample count, so every implementation resolves the residue
+    /// somehow. We used to CARRY it, which made our average tick exact
+    /// and made us the only player that does: openmpt floors per tick
+    /// (measured sample-exactly, 0.0 residual over 8 files / 7 BPMs)
+    /// and schismtracker's `csf_calculate_tick_length` is an integer
+    /// divide with no remainder state. A tick's length is an
+    /// INTEROPERABILITY contract, so we floor with them — at BPM 176
+    /// the carry ran 0.12% slower than the oracle, which read as a
+    /// 60 ms drift over 45 s and put a false ceiling on every
+    /// correlation. `nextTickSamples` is now pure: no accumulator, so
+    /// nothing here survives a restart() and nothing can drift.
+    fn nextTickSamples(self: *const Player) u32 {
+        return @max((self.rate * 5) / (self.tempo * 2), 1);
     }
 
     // ------------------------------------------------------- tick machine
@@ -1704,10 +1714,13 @@ pub const Player = struct {
     fn dustTick(self: *Player) void {
         // XIII.b — THE SONG'S OWN CLOCK, published every tick: a table in
         // `per_tick`/`per_row` mode is measured against it, so it follows
-        // an `Axx`/`Txx` without anything being dialed on the patch. The
-        // tick length is the same arithmetic `nextTickSamples` does, minus
-        // its fractional carry (which is a sample of jitter on a number
-        // that spans whole rows).
+        // an `Axx`/`Txx` without anything being dialed on the patch. This
+        // is the EXACT real-valued tick, not the transport's floored one
+        // (s147, THE TICK TRUNCATES): a rate handed to a table engine,
+        // never an accumulator, so the up-to-one-sample difference cannot
+        // build up inside a note. Aligning the two would move the DUST and
+        // DUSK baselines for something inaudible — SETTLED names it a
+        // shelf, and duskTick's clock is the same number.
         const tick_samples = @as(f64, @floatFromInt(self.rate)) * 5.0 /
             (@as(f64, @floatFromInt(@max(self.tempo, 1))) * 2.0);
         for (self.dust) |maybe| {
@@ -5885,4 +5898,68 @@ test "note frequencies" {
     // A-5 (internal 70) ~ 14063 Hz for 8363 (IT reference table value 14062-14064)
     const a5 = frequencyFromNote(70, 8363);
     try std.testing.expect(a5 >= 14060 and a5 <= 14066);
+}
+
+// s147 (T4) THE TICK TRUNCATES, AND NOTHING USED TO PIN IT. For 147
+// sessions `nextTickSamples` carried the remainder — `num = rate*5 +
+// tick_frac`, `tick_frac = num % den` — so our average tick was the
+// exact real-valued `2.5*rate/tempo` while openmpt and schismtracker
+// both floor per tick. The disagreement is 0.12% at BPM 176, which read
+// as a 60 ms drift over 45 s against the oracle and put a false ceiling
+// on `1_channel_moog`'s correlation for five sessions. The whole 938
+// tests passed with EITHER law (CORRECTIONS F12) — the arithmetic was
+// unpinned. This is the pin, and it is the ARITHMETIC's half: the
+// corpus's half is tests/corpus/inst/tick-residue.it, authored at a
+// tempo whose tick does NOT divide (mkit.py's standard 125 at 48 kHz is
+// 960 samples exactly, which is precisely why the synthetic corpus was
+// blind to this by construction).
+//
+// The assertion that a carry cannot pass: the length is the same on
+// EVERY tick. A carry returns `floor` on the first call and `floor + 1`
+// as soon as the residue crosses the denominator — at BPM 176 that is
+// the second call.
+test "s147: a tick is floor(2.5*rate/tempo) on every tick, never a carry" {
+    const gpa = std.testing.allocator;
+    const m = try itf.Module.createSeeded(gpa, "tick");
+    defer m.deinit();
+    const p = try gpa.create(Player);
+    defer gpa.destroy(p);
+
+    // rate, tempo, the expected whole tick — residues above .5, below
+    // .5, exactly .5, and exact. 48 kHz is the render rate; 44.1 kHz
+    // rides along because the law is the arithmetic's, not the device's.
+    const cases = [_]struct { rate: u32, tempo: u32, want: u32 }{
+        .{ .rate = 48000, .tempo = 176, .want = 681 }, // .818 — 1_channel_moog
+        .{ .rate = 48000, .tempo = 145, .want = 827 }, // .586 — eight leads
+        .{ .rate = 48000, .tempo = 135, .want = 888 }, // .889
+        .{ .rate = 48000, .tempo = 110, .want = 1090 }, // .909
+        .{ .rate = 48000, .tempo = 140, .want = 857 }, // .143 — below half
+        .{ .rate = 48000, .tempo = 132, .want = 909 }, // .090 — below half
+        .{ .rate = 48000, .tempo = 128, .want = 937 }, // .500 — beyond_the_network's T80
+        .{ .rate = 48000, .tempo = 125, .want = 960 }, // exact — mkit's own
+        .{ .rate = 44100, .tempo = 176, .want = 626 }, // .420
+        .{ .rate = 44100, .tempo = 125, .want = 882 }, // exact
+    };
+    for (cases) |c| {
+        p.* = Player.init(m, c.rate);
+        p.tempo = c.tempo;
+        // the floor the two reference players compute, restated here so
+        // a changed formula has to disagree with arithmetic, not with
+        // itself
+        const floored: u32 = @intCast((@as(u64, c.rate) * 5) / (@as(u64, c.tempo) * 2));
+        try std.testing.expectEqual(c.want, floored);
+        // ... on every tick of a bar and a half, not just the first
+        var i: usize = 0;
+        while (i < 100) : (i += 1) {
+            try std.testing.expectEqual(c.want, p.nextTickSamples());
+        }
+    }
+
+    // ... and the guard on the same expression: a rate so low the
+    // divide underflows still hands the mixer a whole sample, so the
+    // render loop can never spin on a zero-length tick. (No device runs
+    // at 50 Hz; the branch exists so nothing has to prove it cannot.)
+    p.* = Player.init(m, 50);
+    p.tempo = 255;
+    try std.testing.expectEqual(@as(u32, 1), p.nextTickSamples());
 }

@@ -26,29 +26,35 @@
 # "un-attributed residue" had been the halved scale all along). A
 # measured score more than 0.03 away prints DRIFT. Known ceilings:
 #   1_channel_moog — the FILTER plays since I.3d, the TRANSPORT is
-#     openmpt-law since I.3d+, and the pitch-envelope staircase LEAD is
+#     openmpt-law since I.3d+, the pitch-envelope staircase LEAD is
 #     interval-exact since I.3d++ (the solo probe's clean windows agree
-#     to a fraction of a cent — see the moog row's comment). What is
-#     left is the s31-characterized NNA-CONTINUE voice-level pileup
-#     divergence, which RMS correlation feels as beat placement.
-#     ^ UNDER REVIEW (s147, T2 — plans/CORRECTIONS.md F7/F10): both
-#     sentences of this paragraph are at best partial. moog's tick has a
-#     .818-sample residue, we CARRY it and openmpt TRUNCATES (measured
-#     with tools/omptick.c: floor(2.5*rate/BPM), 0.0 samples residual),
-#     so we run 0.12% slow and read 60 ms late over 45 s. Dropping the
-#     carry locally takes this row to +0.992 — the ceiling is mostly THE
-#     CLOCK, not the pileup. And the durations do NOT match to the
-#     sample: 3145728 frames vs openmpt's 3142848 at 48 kHz (F8 — a
-#     duration is not a render clock). Do not re-pin either number
-#     without m64's ruling on the residue.
-#     Durations: moog matches openmpt to the sample; razorbck/beyond
-#     only ever differed because openmpt123 CONCATENATES hidden
-#     subsongs while we play subsong 0, like Impulse Tracker itself.
+#     to a fraction of a cent) and THE CLOCK AGREES since s147.
+#     This paragraph used to say the residue was "the s31-characterized
+#     NNA-CONTINUE voice-level pileup divergence". It was not: it was
+#     mostly THE TICK (s147, T2/T4 — plans/CORRECTIONS.md F7/F10/F13).
+#     moog runs BPM 176, where a tick is 681.818 samples; we CARRIED
+#     that remainder and openmpt FLOORS it (measured sample-exactly with
+#     tools/omptick.c, 0.0 residual over 8 files / 7 BPMs), so we ran
+#     0.12% slow and read 60 ms late over 45 s and an RMS envelope
+#     correlation read that as beat placement. Dropping the carry —
+#     internal_docs/SETTLED.md, THE TICK TRUNCATES — took this row from
+#     +0.899 to +0.992 and its level row from median 0.85 dB to 0.26.
+#     WHAT IS LEFT, for whoever picks it up: about 0.008 of correlation,
+#     and a TRANSPORT-END difference of 1216 frames — our render is
+#     3141632 frames against openmpt's 3142848, ~1.8 ticks. That is not
+#     the clock (the clock now agrees per tick) and it is not the
+#     durations either: a duration is a row walk in exact arithmetic and
+#     both engines' agree, which is exactly the trap F8 names — this
+#     comment claimed "moog matches openmpt to the sample" for five
+#     sessions while the two RENDERS differed. razorbck/beyond differ
+#     for an unrelated reason: openmpt123 CONCATENATES hidden subsongs
+#     while we play subsong 0, like Impulse Tracker itself.
 #   env-pitch — RMS is nearly blind to pitch; the CORRELATION row only
 #     catches catastrophe. Its real judge exists now: the pitch row
 #     below (tools/wav_pitch.py, the I.3d++ vibrato comparator).
-#   EnvLoops/s77/dct — pinned where the rows below say (+0.825, +0.999,
-#     +0.883); the ceilings are measured, not targets.
+#   EnvLoops/dct — pinned where the rows below say (+0.825, +0.883);
+#     the ceilings are measured, not targets. s77 was one of them at
+#     +0.999 and reaches +1.000 with the tick (s147).
 # Absolute RMS differs ~2x between the engines (gain conventions);
 # correlation is scale-invariant and wav_lr compares SIDE and SHAPE,
 # so neither check cares.
@@ -181,6 +187,14 @@ corr flt-res        tests/corpus/inst/flt-res.it        +1.000
 # SetupChannelFilter, so ramp sweeps stop snapping to whole units.
 corr flt-env        tests/corpus/inst/flt-env.it        +0.968
 corr flt-zxx        tests/corpus/inst/flt-zxx.it        +0.977
+# THE TICK'S RESIDUE (s147, T4) — the row that would have caught the
+# clock. Every other file in this corpus runs at tempo 125, where a tick
+# at 48 kHz is 960 samples EXACTLY; this one walks 176/110/241 (residues
+# .818/.909/.925) through Txx+Axx over 82.8 s, so the per-tick floor and
+# a remainder carry end ~105 ms apart. Measured at authoring: the floor
+# +1.000 at lag 0, a carry +0.704 at lag -50 ms. The arithmetic's own
+# half of the pin is the unit test in src/player/player.zig.
+corr tick-residue   tests/corpus/inst/tick-residue.it   +1.000
 
 echo "== the pitch rows (I.3d++ — tools/wav_pitch.py, cents not correlation) =="
 # pitch-scale.it is the UNIT-SCALE LADDER: plateaus of known envelope
@@ -208,14 +222,17 @@ echo "== the level rows (s32 — tools/wav_level.py, dB not correlation) =="
 # assertion. The one-line fix moved moog +0.750 -> +0.899.
 corr  nna-keepvol   tests/corpus/inst/nna-keepvol.it    +1.000
 level nna-keepvol   tests/corpus/inst/nna-keepvol.it    1.5
-# the full moog's level trajectory, pinned flat (median 0.84 dB over
-# the 30 s window at pinning) — the lead-era +4..+7 dB bulge this
-# guards against is exactly what m64 heard as "too loud".
-# THE max CELL WOBBLES +-0.01 dB RUN TO RUN AND ALWAYS WILL (s147, T3):
-# instrument 3 of this module carries RP 12 (random panning) and the
-# oracle re-rolls its RNG every render, exactly like rand-vol's RV.
-# --dither 0 did NOT and cannot fix that one; median and p90 are steady,
-# and those are what the bar reads. Not a drift, never chase it.
+# the full moog's level trajectory, pinned flat — the lead-era +4..+7 dB
+# bulge this guards against is exactly what m64 heard as "too loud".
+# READ THE median AND THE p90; THE max CELL IS ADVISORY (s147, T3/T4 —
+# CORRECTIONS F15). Instrument 3 of this module carries RP 12 (random
+# panning) and the oracle re-rolls its RNG every render, exactly like
+# rand-vol's RV, so `max` wanders and no flag can fix it (--dither 0
+# does not: the randomness is the MODULE's). Measured over ten reference
+# renders after the tick fix: median 0.26-0.27 dB, p90 0.83 dB steady,
+# max 2.00-2.29. The bar reads the median, and that is the assertion.
+# (Before the tick fix: median 0.85, p90 2.46, max ~8.8 — the clock's
+# misalignment was most of this row too.)
 level moog          tests/corpus/classics/1_channel_moog.it 1.5 30
 
 echo "== the pan rows (stereo thirds — expect 1:L 2:R 3:L on dpan, 1:L 2:R 3:= on pps) =="
@@ -232,8 +249,12 @@ echo "== openmpt instrument tests =="
 # apply at pos-1) and S7x became a PAUSE — the frozen value keeps
 # applying, the counter stops — instead of a disable. s77's whole
 # ceiling since M4 was that disable snapping the volume to 64.
+# s77 +0.999 -> +1.000 in s147 (THE TICK TRUNCATES): its tick carries a
+# .143-sample residue, small but not zero. dk-tune and amber moved the
+# same way, and EnvLoops/dct (integral ticks) did not move at all —
+# which is the fix's blast radius stated as a scoreboard.
 corr EnvLoops tests/corpus/openmpt-tests/EnvLoops.it            +0.825
-corr s77      tests/corpus/openmpt-tests/s77.it                 +0.999
+corr s77      tests/corpus/openmpt-tests/s77.it                 +1.000
 corr dct      tests/corpus/openmpt-tests/dct_smp_note_test.it   +0.883
 
 echo "== the transport laws (I.3d+ — tests/corpus/patloop + the two openmpt loop tests) =="
@@ -256,8 +277,8 @@ corr sbx-priority  tests/corpus/openmpt-tests/sbx-priority.it   +0.999
 echo "== instrument-mode classics (30 s cap) =="
 # dk-tune +0.941 -> +0.952 with the s32 NNA volume law (it also
 # retriggers vol-columned notes over live NNA tails).
-corr dk-tune  tests/corpus/classics/dk-tune.it        +0.952 30
-corr amber    tests/corpus/classics/amber.it          +0.999 30
+corr dk-tune  tests/corpus/classics/dk-tune.it        +0.955 30
+corr amber    tests/corpus/classics/amber.it          +1.000 30
 # razorbck: +0.853 -> +0.831 when I.3d made its filters audible (s30),
 # +0.831 -> +0.989 when I.3d++ fixed the pitch-envelope UNIT SCALE,
 # then +0.989 -> +0.999 with the s32 NNA volume law. The whole
@@ -279,17 +300,27 @@ corr razorbck tests/corpus/classics/razorbck.it       +0.999 30
 # voice to the sample default 64 — +12.04 dB — so phrase 1 blasted
 # (m64: "too loud"), phrase 2 drowned ("too silent"), and the
 # blasted voice's envelope death at ~row 0x43 read as an
-# interruption. Diagnosed with tools/wav_level.py + tools/itsolo.py
+# interruption. Then **+0.899 -> +0.992 (s147, THE TICK TRUNCATES)**:
+# the remaining 0.10 was never "un-attributed spectral/timing fine
+# structure" — it was the 0.12% clock offset this module's BPM 176
+# makes, and the paragraph below is kept as written because its
+# diagnoses stand; only its last claim did not.
+# Diagnosed with tools/wav_level.py + tools/itsolo.py
 # (the gbv-solo audit: ins 01/03 sat exactly on the -6 dB engine
 # convention, the lead alone was +8.9 dB hot; the leadchain probe's
 # section D read the exact 64/16 ratio; vol column, interpolation,
 # IT215 decode and filter inheritance all probed CLEAN on the way).
 # The pitch fixes never moved this number because Pearson cannot
 # rank a right melody above a wrong one; the level rows above are
-# the guard that finally can. The remaining 0.10 is un-attributed
-# again — pitch flat (pitch rows), level flat (level rows, median
-# 0.76 dB): what's left is spectral/timing fine structure. The old
-# channel-cutoff-evolution lead was probed and DISPROVEN (disabling
-# ins 01's filter envelope changes the reference's lead by 0.00 dB;
-# both engines react identically to the IFC/IFR seed).
-corr moog     tests/corpus/classics/1_channel_moog.it +0.899 30
+# the guard that finally can. The old channel-cutoff-evolution lead
+# was probed and DISPROVEN (disabling ins 01's filter envelope
+# changes the reference's lead by 0.00 dB; both engines react
+# identically to the IFC/IFR seed). What the s32 board then called
+# "the remaining 0.10, un-attributed spectral/timing fine structure"
+# is now attributed too: THE TICK. This module runs BPM 176, its tick
+# is 681.818 samples, and we carried the .818 while openmpt floored
+# it — 0.12%, 60 ms over 45 s, which is the whole of it. s147 dropped
+# the carry and the row reads +0.992 with its level median at 0.26 dB.
+# What survives is ~0.008 of correlation and a 1216-frame transport-END
+# difference (3141632 vs 3142848), which is a lead, not a ceiling.
+corr moog     tests/corpus/classics/1_channel_moog.it +0.992 30

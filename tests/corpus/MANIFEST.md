@@ -52,12 +52,12 @@ Real-world scene modules from [The Mod Archive](https://modarchive.org/). Module
 - **Purple Motion**: his classics are S3M-format; the only .it found (`drop_mania_mobile.it`) is a later mobile-game track, not a canonical scene release — skipped.
 - `drozerix_-_perfect_pale.it` is musically a simple chiptune but 2.6 MB on disk (16-bit samples); the genuinely tiny simple files are `1_channel_moog.it` (5.6 KB) and `dk-tune.it` (4.1 KB).
 
-## inst/ (20 files, ~350 KB) — the instrument corpus (I.2a + I.2e + I.3d + I.3d++)
+## inst/ (21 files, ~424 KB) — the instrument corpus (I.2a + I.2e + I.3d + I.3d++ + s147)
 
 Authored by `python3 tools/mkit.py inst-corpus tests/corpus/inst`
 (session 26; the swing pair s28, the filter four s30, the pitch ladder,
-autovib and nna-keepvol s32 — deterministic, regenerate and `cmp` at
-will). mkit is a
+autovib and nna-keepvol s32, tick-residue s147 — deterministic,
+regenerate and `cmp` at will). mkit is a
 deliberate SECOND implementation of ITTECH's instrument block (the Zig
 loader/writer being the first), which is what makes `semantics.it` a
 real cross-check: Python authored it, Zig asserts it field-by-field
@@ -94,6 +94,7 @@ see a pan bug.
 | flt-res.it | 47,414 | **The resonance ladder (I.3d).** IFC 50 held, IFR 0/40/80/120 — the damping is `10^(−3·res/320)` and the resonant peak grows through 1_channel_moog's own register (it runs res 111). The filter feedback reads back clamped at ±2× full scale (schism FlitClip = openmpt ClipFilter), so silly resonance saturates instead of ringing off. Scored +1.000 at pinning. | corr +1.000 |
 | flt-env.it | 45,716 | **The filter envelope (I.3d).** The pitch envelope in its FILTER role (flag bit 7), node values SIGNED −32..+32 exactly like the pitch role (ITTECH; schism shifts +32 at load — the modifier is `value×8`, so +32 IS the no-envelope neutral and the sweep can only close from there). IFC 127 / res 40, envelope open → shut over 2 s → half-open. The first draft of this file was mis-authored 0..64 and openmpt's clamp quietly hid the player's mapping bug — the signed domain is the whole lesson. | corr +0.966 |
 | flt-zxx.it | 45,744 | **Zxx macros (I.3d).** A no-filter instrument driven entirely from the pattern: Z60/Z40/Z20/Z10 stepping the cutoff down through IT's default SF0 macro, Z30 back up, then Z88/Z8F — the fixed macros, resonance 64 then 120 (`(param−0x80)×8`; Z90+ produce bytes ≥ 0x80 that IT's own handler refuses). Zxx has NO effect memory: Z00 means cutoff 0. Zxx survives bare-note triggers; an ENABLED IFC/IFR half re-seeds at every trigger and a DISABLED half keeps the channel value (openmpt's law, probe-verified — schism deviates here). | corr +0.977 |
+| tick-residue.it | 14,509 | **THE TICK'S RESIDUE (s147, T4).** The one file here whose tick does NOT divide. Every other file in this directory runs at tempo 125, where a tick at 48 kHz is 960 samples EXACTLY — so for 147 sessions the corpus was blind BY CONSTRUCTION to how the engine resolves a fractional tick, and the engine resolved it differently from every other player (a remainder carry, average-exact, against openmpt's and schismtracker's per-tick `floor`). Four clocks, all fractional: **176/spd 6** (681.818 samples per tick, residue .818 — `1_channel_moog`'s own tempo), **110/spd 6** (1090.909, .909), **241/spd 12** (497.925, .925 — the fattest residue under BPM 255) and 176/6 again, reached through `Txx`+`Axx` on a cell that also plays. The tempo CHANGES are half the law: a tick is floored at the tempo standing when it starts, so an engine that rounded, or that carried a remainder across a `Txx`, drifts differently again. Drum hits on every beat with silence between them is what lets an RMS envelope correlation see it: over the twelve orders the two laws end ~105 ms apart, which no global lag search aligns away. **Measured at authoring: the truncation scores +1.000 (lag 0 ms, 82.8 s vs 82.8 s), the carry +0.704 (lag −50 ms, quarters .544/.915/.839/.498)** — ten times `it-ab`'s 0.03 DRIFT bar, which is the point of the file. | corr +1.000 |
 
 ## patloop/ (6 files, ~52 KB) — the transport laws (I.3d+)
 
@@ -780,6 +781,26 @@ acid-demo2 0.512 -> 0.427). **All eighteen traces are byte-identical
 throughout** — MIXER law again, NOT an ENGINE_DUSK_V2/ENGINE_DUST_V2
 event. The anchor is BATTERY's parity-probe row, which compares
 PLATEAU and RMS now, never a peak.
+
+### The s147 re-bless (two DUSK pins, the IT clock moved under them)
+
+`acid-demo` and `acid-demo2` are the only two golden `.zon`s whose IT
+side runs at a tempo whose tick is not a whole number of samples
+(tempo 140 at 48 kHz = 857.14). s147 ruled THE TICK TRUNCATES —
+`nextTickSamples` floors and discards the remainder, the way OpenMPT
+and Schism Tracker do, instead of carrying it
+(`internal_docs/SETTLED.md`) — so every row boundary in those two
+tunes arrives 0.0167 % earlier, 13 samples by the first note of
+`acid-demo`. **Both DECISION STREAMS are byte-identical with the
+sample stamps stripped**: same notes, same order, same sources, same
+`sfx`/`zxx`/`rel` lines — only the clock they are stamped in moved.
+Renders re-frozen with them (peak 0.374 -> 0.373 and 0.427 -> 0.419,
+which is where a percussive transient lands inside a sample, not a
+level change). The other seven DUSK pins and all nine DUST pins are
+untouched: their `.zon`s run at tempo 125, whose tick is exactly 960
+samples. NOT an `ENGINE_DUSK_V2` event — no patch, table, envelope or
+filter law moved; the SONG's clock did, and DUSK's own clock (the
+exact real-valued tick it hands its tables) did not move at all.
 
 ## fx/ — the FX TRANSLATE's reference tunes (opened s110)
 
