@@ -35,7 +35,7 @@
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 CACHE=${LIB_AB_CACHE:-$HOME/.cache/duet-lib-ab}
-TAG=${LIB_AB_TAG:-chunk-exact}
+TAG=${LIB_AB_TAG:-tick-truncate}
 CAP=${LIB_AB_SECONDS:-20}
 OPT=${LIB_AB_OPT:-}                                # HEAD's mode: the default (Debug) unless told — one flag
 TAG_OPT=${LIB_AB_TAG_OPT:--Doptimize=ReleaseFast}  # the tag's: built once, so the fast one
@@ -71,27 +71,22 @@ n=0; fail=0; skipped=0; known=0
 # the tag — reported, listed, never counted as a failure, and a row in
 # this list that happens to be identical costs nothing. Every entry
 # cites the session that moved it; an entry nobody can explain is a
-# regression wearing a label. EMPTY from s135 to s140: the tag moved to
-# `chunk-exact` (THE CHIP CLOCK SLACK, the one commit that moved the
-# sound on purpose), and s129's sid-test row and s134's three help
-# rows went inside it. The shape of an entry:
+# regression wearing a label.
+#
+# EMPTY SINCE s147, AND THAT IS THE POINT. The tag moved to
+# `tick-truncate` (THE TICK TRUNCATES — the tick is floored and the
+# remainder discarded, m64's ruling, internal_docs/SETTLED.md), and the
+# five rows that had been waiting outside the baseline went inside it
+# with the move: s141/s142's three `page:osc` dumps (the large band's
+# readout hint) and s143's two `page:chords` dumps (the signed chord
+# face's hint). A baseline with five standing exceptions cannot tell
+# anyone anything. This one means ALL IDENTICAL or a real regression,
+# and nothing else. It was empty from s135 to s140 for the same reason,
+# when the tag moved to `chunk-exact` (THE CHIP CLOCK SLACK).
+#
+# The shape of an entry, if one is ever needed again:
 #   sid-test  s129: the self-test's noise hat asked for 9 kHz ... clamped
-#   page:osc:*  s141 (XVIII.i THE LARGE BAND): the band's readout hint
-#     reads "ALT+O large  ESC closes" — the way UP beside the way out.
-#     TEXT only; the pixels and every other page are identical. Goes
-#     inside the tag when m64 moves it. (s142, XVIII.j THE HELD SCALE:
-#     the same three rows, the hint reads "ALT+O hold scale" on the
-#     large band; the gain law's fast attack moved NO shot — the
-#     twin's steady signal converges to the same frame either way.)
-#   page:chords:*  s143 (THE SIGNED CHORD ENTRY): the chord face's hint
-#     reads "00-5F up, FF-80 down, 7F/7E ends - ENTER below ..." at the
-#     dump's 120 columns (s143b added the typed mark; the long form
-#     shows where it fits) and the append slot's "type 00-5F up, FF-80
-#     down, 7F loops, 7E returns - ...". TEXT only, the hint line
-#     alone: no corpus chord holds a down byte, so no entry row moved;
-#     dk-tune.it has no chord face. Goes inside the tag when m64 moves
-#     it.
-KNOWN_DIFF=" page:osc:dk-tune.it page:osc:hybrid-demo.zon page:osc:congabeat.swm page:chords:hybrid-demo.zon page:chords:congabeat.swm "
+KNOWN_DIFF=" "
 is_known() { case "$KNOWN_DIFF" in *" $1 "*) return 0 ;; esac; return 1; }
 
 # run_sub BINDIR EXE OUTFILE ARGS...  — every @OUT@ in ARGS becomes OUTFILE
