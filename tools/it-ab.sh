@@ -31,6 +31,16 @@
 #     to a fraction of a cent — see the moog row's comment). What is
 #     left is the s31-characterized NNA-CONTINUE voice-level pileup
 #     divergence, which RMS correlation feels as beat placement.
+#     ^ UNDER REVIEW (s147, T2 — plans/CORRECTIONS.md F7/F10): both
+#     sentences of this paragraph are at best partial. moog's tick has a
+#     .818-sample residue, we CARRY it and openmpt TRUNCATES (measured
+#     with tools/omptick.c: floor(2.5*rate/BPM), 0.0 samples residual),
+#     so we run 0.12% slow and read 60 ms late over 45 s. Dropping the
+#     carry locally takes this row to +0.992 — the ceiling is mostly THE
+#     CLOCK, not the pileup. And the durations do NOT match to the
+#     sample: 3145728 frames vs openmpt's 3142848 at 48 kHz (F8 — a
+#     duration is not a render clock). Do not re-pin either number
+#     without m64's ruling on the residue.
 #     Durations: moog matches openmpt to the sample; razorbck/beyond
 #     only ever differed because openmpt123 CONCATENATES hidden
 #     subsongs while we play subsong 0, like Impulse Tracker itself.
