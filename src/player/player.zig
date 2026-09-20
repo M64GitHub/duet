@@ -5936,7 +5936,7 @@ test "C5a: an order past the pattern span is skipped like +++, a declared empty 
     // THE PARKED MIRROR agrees with the walk: peekNextPosition is a
     // second copy of it (the host's `position()` before the first
     // tick), and a split between the two is the class of defect
-    // plans/CORRECTIONS.md D2 exists for. Parked on order 0, the next
+    // BACKLOG's standing pool D2 exists for. Parked on order 0, the next
     // position is order 2's PATTERN 1 — the `5` is not a position, and
     // before C5a this returned null, i.e. "the song ends here".
     const p2 = try gpa.create(Player);

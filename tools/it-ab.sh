@@ -31,7 +31,8 @@
 #     to a fraction of a cent) and THE CLOCK AGREES since s147.
 #     This paragraph used to say the residue was "the s31-characterized
 #     NNA-CONTINUE voice-level pileup divergence". It was not: it was
-#     mostly THE TICK (s147, T2/T4 — plans/CORRECTIONS.md F7/F10/F13).
+#     mostly THE TICK (s147, T2/T4 — F7/F10/F13, archived in
+#     internal_docs/HISTORY.md: The old plans/CORRECTIONS.md).
 #     moog runs BPM 176, where a tick is 681.818 samples; we CARRIED
 #     that remainder and openmpt FLOORS it (measured sample-exactly with
 #     tools/omptick.c, 0.0 residual over 8 files / 7 BPMs), so we ran
@@ -81,7 +82,7 @@ set -e
 T="${IT_AB_DIR:-/tmp/it-ab}"
 mkdir -p "$T"
 BIN=./zig-out/bin/duet
-# --dither 0 IS LOAD-BEARING (s147, T3 — plans/CORRECTIONS.md F14):
+# --dither 0 IS LOAD-BEARING (s147, T3 — F14, archived in HISTORY):
 # openmpt123 defaults to --dither 1 (auto), so a 16-bit --render is
 # dithered with a FRESH random sequence every run and two renders of the
 # same file cmp differently. That put ~0.01 dB of run-to-run noise into
