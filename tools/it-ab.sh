@@ -52,7 +52,7 @@
 #   env-pitch — RMS is nearly blind to pitch; the CORRELATION row only
 #     catches catastrophe. Its real judge exists now: the pitch row
 #     below (tools/wav_pitch.py, the I.3d++ vibrato comparator).
-#   EnvLoops/dct — pinned where the rows below say (+0.825, +0.883);
+#   EnvLoops/dct — pinned where the rows below say (+0.994, +0.883);
 #     the ceilings are measured, not targets. s77 was one of them at
 #     +0.999 and reaches +1.000 with the tick (s147).
 # Absolute RMS differs ~2x between the engines (gain conventions);
@@ -336,7 +336,16 @@ echo "== openmpt instrument tests =="
 # .143-sample residue, small but not zero. dk-tune and amber moved the
 # same way, and EnvLoops/dct (integral ticks) did not move at all —
 # which is the fix's blast radius stated as a scoreboard.
-corr EnvLoops tests/corpus/openmpt-tests/EnvLoops.it            +0.825
+# EnvLoops +0.825 -> +0.994 in s149 (XXVI.a/4 THE KEY-OFF LAW): a
+# key-off on an instrument whose VOLUME ENVELOPE LOOPS and whose
+# fadeout is nonzero starts the fadeout, because a looping envelope
+# never reaches an end and the fadeout is the only thing left that can
+# finish the note (schism's fx_key_off, last line). This row had read
+# +0.825 since M4 and could not say which half of the file was wrong;
+# the conformance board's `sides` row could, and reads +0.723 -> +0.988
+# on the same fix. THE OTHER OLD PIN, `dct` +0.883, STILL CANNOT SEE
+# ITSELF — see the warning under it.
+corr EnvLoops tests/corpus/openmpt-tests/EnvLoops.it            +0.994
 corr s77      tests/corpus/openmpt-tests/s77.it                 +1.000
 corr dct      tests/corpus/openmpt-tests/dct_smp_note_test.it   +0.883
 # AND THE WARNING THAT ROW CARRIES (s147, XXV.j): +0.883 is NOT a near

@@ -170,7 +170,34 @@ n=0; fail=0; skipped=0; known=0; newfiles=0
 # envoff (+0.735 -> +1.000, PASSES), PanReset (-32.4 -> -68.1, PASSES),
 # PitchPanReset (-18.6 -> -56.8, PASSES), s7xinsnum (+0.962 -> +0.998),
 # PanbrelloHold (-0.006 -> +0.692) and InstrAfterMultisamplePorta.
+# s149, XXVI.a/4 -- THE KEY-OFF LAW. schism's fx_key_off has no road
+# that ends a voice: in SAMPLE MODE a `===` releases the sustain loop
+# and the sample plays ON, to its end or around its loop for ever (that
+# is what `^^^` and `SCx` are for), and in instrument mode a LOOPING
+# volume envelope with a nonzero fadeout starts the fadeout on the key,
+# because a looping envelope never reaches an end. Measured on the step
+# probe: openmpt renders a `===` bit-identically to no cell at all, on a
+# one-shot sample and on a looping one alike. THREE openmpt tests moved
+# (EnvLoops +0.723 -> +0.988 PASSES -- and its it-ab `corr` row, which
+# had read +0.825 since M4 and could not say which half was wrong, goes
+# +0.825 -> +0.994; SampleSustainAfterPorta +0.886 -> +0.996 PASSES;
+# SampleSustainAfterPortaCompatGxx +0.711 -> +0.798; plus
+# OffsetWithInstr -34.9 -> -58.5 PASSES, already listed above) -- AND
+# FOUR OF DUET'S OWN DEMO SONGS, all four sample mode, where a `===`
+# now lets the sample ring out instead of cutting it: `dusk/acid-demo`
+# (corr 0.947, +0.0 to +1.8 dB per second, +0.3 median),
+# `dusk/acid-demo2` (corr 0.935, +0.0 to +1.6 dB), `coplay/co3-demo`
+# and `hybrid/hybrid-demo` (corr 0.9997 / 0.9989, per-second level
+# UNCHANGED to 0.1 dB). Nothing runs away and no third-party module is
+# in the list.
 KNOWN_DIFF=" \
+render:tests/corpus/coplay/co3-demo.it \
+render:tests/corpus/dusk/acid-demo.it \
+render:tests/corpus/dusk/acid-demo2.it \
+render:tests/corpus/hybrid/hybrid-demo.it \
+render:tests/corpus/openmpt-tests/EnvLoops.it \
+render:tests/corpus/openmpt-tests/SampleSustainAfterPorta.it \
+render:tests/corpus/openmpt-tests/SampleSustainAfterPortaCompatGxx.it \
 render:tests/corpus/openmpt-tests/EnvReset.it \
 render:tests/corpus/openmpt-tests/envoff.it \
 render:tests/corpus/openmpt-tests/PanReset.it \

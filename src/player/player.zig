@@ -2625,6 +2625,14 @@ pub const Player = struct {
         v.keyoff = true;
         releaseSustain(v);
         if (!v.env_vol.enabled) v.fading = true;
+        // AND A LOOPING VOLUME ENVELOPE FADES TOO (s149, XXVI.a/4):
+        // schism's `fx_key_off` ends with
+        // `if (penv->fadeout && (penv->flags & ENV_VOLLOOP)) NOTEFADE`
+        // — an envelope that loops would never reach an end, so the
+        // fadeout is the only thing that can finish the note.
+        if (v.ins) |ip| {
+            if (ip.fadeout != 0 and ip.vol_env.loop) v.fading = true;
+        }
     }
 
     /// DCT/DCA duplicate check across this channel's voices (fg + bg).
@@ -2779,11 +2787,28 @@ pub const Player = struct {
                 if (self.mod.flags.instruments) {
                     self.voiceKeyOff(&ch.v);
                 } else {
+                    // IN SAMPLE MODE A KEY-OFF NEVER STOPS THE SAMPLE
+                    // (s149, XXVI.a/4). schism's `fx_key_off` raises
+                    // the key-off flag and, if the sample has a sustain
+                    // loop, hands the voice back its normal loop (or no
+                    // loop at all); with no instrument there is no
+                    // fadeout to start and no other road out. The
+                    // sample simply plays on — to its end, or around
+                    // its loop for ever. That is what `^^^` and `SCx`
+                    // are FOR.
+                    //
+                    // DUET cut every sample that had no sustain loop,
+                    // which is ITTECH's silence read the wrong way
+                    // round. Measured on the step probe against openmpt
+                    // 0.8.9 (internal_docs/BATTERY.md § THE STEP
+                    // PROBE): a `===` renders BIT-IDENTICALLY to no
+                    // cell at all on a one-shot sample AND on a looping
+                    // one, while `^^^` on the same row kills it; on a
+                    // sample with a sustain loop the `===` lets the
+                    // pointer out of the loop and the sample runs on.
                     ch.v.keyoff = true;
                     releaseSustain(&ch.v);
-                    if (ch.v.smp) |s| {
-                        if (!s.flags.sustain) ch.v.silence();
-                    } else ch.v.silence();
+                    if (ch.v.smp == null) ch.v.silence();
                 }
             },
             itf.NOTE_FADE => {
@@ -7716,6 +7741,113 @@ test "s149: a bare instrument number re-plays only what is not sounding, and Oxx
     p.triggerCell(ch);
     try std.testing.expect(!ch.note_ok);
     ch.cell = .{ .ins = 1, .fx = O, .fxparam = 0x10 };
+    p.triggerCell(ch);
+    try std.testing.expect(!ch.v.active);
+}
+
+test "s149: a key-off never stops a sample, and a looping envelope fades" {
+    // XXVI.a/4. schism's `fx_key_off` is the whole law and it has no
+    // road that ends a voice: it raises the key-off flag, starts the
+    // fadeout when the instrument has NO volume envelope, hands a
+    // sustain loop back the sample's normal loop (or no loop at all),
+    // and ends with `if (penv->fadeout && (penv->flags & ENV_VOLLOOP))
+    // NOTEFADE` — a looping envelope never reaches an end, so the
+    // fadeout is the only thing left that can finish the note. In
+    // SAMPLE MODE there is no instrument and therefore no fadeout, so
+    // the sample simply plays on. That is what `^^^` and `SCx` are for.
+    //
+    // DUET cut every sample-mode voice whose sample had no sustain
+    // loop. Measured against openmpt 0.8.9 on the step probe
+    // (internal_docs/BATTERY.md § THE STEP PROBE): a `===` renders
+    // BIT-IDENTICALLY to no cell at all on a one-shot sample and on a
+    // looping one alike, while a `^^^` on the same row kills it.
+    const gpa = std.testing.allocator;
+    var smp_data = [_]i16{0} ** 64;
+    var samples = [2]itf.Sample{
+        .{ .length = 64, .data = &smp_data }, // one-shot, no loops at all
+        .{ // a sustain loop over a plain loop: the key-off swaps them
+            .length = 64,
+            .data = &smp_data,
+            .flags = .{ .loop = true, .sustain = true },
+            .loop_begin = 0,
+            .loop_end = 64,
+            .sus_begin = 8,
+            .sus_end = 16,
+        },
+    };
+    var insts = [3]itf.Instrument{
+        itf.blankInstrument(), itf.blankInstrument(), itf.blankInstrument(),
+    };
+    for (&insts[0].note_map, 0..) |*e, n| e.* = .{ .note = @intCast(n), .sample = 1 };
+    for (&insts[1].note_map, 0..) |*e, n| e.* = .{ .note = @intCast(n), .sample = 1 };
+    for (&insts[2].note_map, 0..) |*e, n| e.* = .{ .note = @intCast(n), .sample = 1 };
+    // I01: a LOOPING volume envelope + a fadeout -> the key-off fades
+    insts[0].fadeout = 256;
+    insts[0].vol_env = .{ .on = true, .loop = true, .nodes = 2, .loop_end = 1 };
+    insts[0].vol_env.points[0] = .{ .value = 64, .tick = 0 };
+    insts[0].vol_env.points[1] = .{ .value = 64, .tick = 8 };
+    // I02: the same envelope with NO loop -> the envelope's own end
+    // finishes the note, and the key-off starts no fade
+    insts[1].fadeout = 256;
+    insts[1].vol_env = insts[0].vol_env;
+    insts[1].vol_env.loop = false;
+    // I03: a looping envelope with fadeout 0 -> nothing to fade with
+    insts[2].fadeout = 0;
+    insts[2].vol_env = insts[0].vol_env;
+
+    var mod = itf.Module{
+        .gpa = undefined, // never deinit'd: all storage is test-local
+        .arena = undefined,
+        .flags = .{ .instruments = true, .stereo = true },
+        .samples = &samples,
+        .instruments = &insts,
+    };
+    const p = try gpa.create(Player);
+    defer gpa.destroy(p);
+    p.* = Player.init(&mod, 48000);
+    const ch = &p.channels[0];
+
+    // ---- INSTRUMENT MODE: a LOOPING volume envelope fades on key-off.
+    p.noteOn(ch, 61, 1);
+    ch.cell = .{ .note = itf.NOTE_OFF };
+    p.triggerCell(ch);
+    try std.testing.expect(ch.v.keyoff);
+    try std.testing.expect(ch.v.fading);
+
+    // ---- ... a NON-looping one does not: its own end will do it.
+    p.noteOn(ch, 61, 2);
+    ch.cell = .{ .note = itf.NOTE_OFF };
+    p.triggerCell(ch);
+    try std.testing.expect(ch.v.keyoff);
+    try std.testing.expect(!ch.v.fading);
+
+    // ---- ... and neither does a looping one with no fadeout to use.
+    p.noteOn(ch, 61, 3);
+    ch.cell = .{ .note = itf.NOTE_OFF };
+    p.triggerCell(ch);
+    try std.testing.expect(!ch.v.fading);
+
+    // ---- SAMPLE MODE: the key-off stops NOTHING. A one-shot sample
+    // plays on to its end.
+    mod.flags.instruments = false;
+    p.noteOn(ch, 61, 1);
+    ch.cell = .{ .note = itf.NOTE_OFF };
+    p.triggerCell(ch);
+    try std.testing.expect(ch.v.active);
+    try std.testing.expect(!ch.v.fading);
+    try std.testing.expect(ch.v.keyoff);
+
+    // ---- ... and a sustain loop is handed back the sample's own loop.
+    p.noteOn(ch, 61, 2);
+    try std.testing.expectEqual(@as(u32, 8), Player.activeLoop(&ch.v).begin);
+    ch.cell = .{ .note = itf.NOTE_OFF };
+    p.triggerCell(ch);
+    try std.testing.expect(ch.v.active);
+    try std.testing.expectEqual(@as(u32, 0), Player.activeLoop(&ch.v).begin);
+    try std.testing.expectEqual(@as(u32, 64), Player.activeLoop(&ch.v).end);
+
+    // ---- `^^^` IS what ends a sample-mode voice.
+    ch.cell = .{ .note = itf.NOTE_CUT };
     p.triggerCell(ch);
     try std.testing.expect(!ch.v.active);
 }

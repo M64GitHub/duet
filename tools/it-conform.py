@@ -128,7 +128,7 @@ DNA-NoInstr                       level     -4.1    6.0  DNA/NNA checks with no 
 DoubleSlide                       sides   +1.000   0.95  the porta family's row-start memory order. PASSES the L/R assertion; its own `corr` row in it-ab.sh reads +0.744 against the oracle
 DoubleSlideCompatGxx              sides   +1.000   0.95  DoubleSlide with compatible Gxx
 EnvLoopEscape                     sides   +0.999   0.95  escaping an envelope loop on note-off
-EnvLoops                          sides   +0.723   0.95  every sustain/loop combination. GAP: ours 0.723 against the oracle's 0.999 — the `corr` row in it-ab.sh has read +0.825 since M4 and could not say which half was wrong
+EnvLoops                          sides   +0.988   0.95  every sustain/loop combination. PASSES since s149 (XXVI.a/4 THE KEY-OFF LAW): a key-off on an instrument whose volume envelope LOOPS and whose fadeout is nonzero starts the fadeout, because a looping envelope never reaches an end. +0.723 -> +0.988, and the `corr` row in it-ab.sh — which had read +0.825 since M4 and could not say which half was wrong — goes +0.825 -> +0.994
 EnvOffLength                      silent   -45.1  -52.5  an envelope turned off must not change the note's length. GAP: 13 dB over the oracle
 EnvReset                          sides   +0.997   0.95  envelopes reset on a new note. PASSES since s149 (XXVI.a/3 THE BARE INSTRUMENT NUMBER): its four bare `01`s must re-play the note on the two that land after it has died and on neither of the two that do not, and we re-played all four. +0.573 -> +0.997
 Fade-Porta                        corr    +1.000   0.95  a fading note picked up by a portamento
@@ -160,7 +160,7 @@ NoteFade-SmpMode                  corr    +0.997   0.95  in SAMPLE mode a note-f
 NoteOffInstr                      silent   -29.5  -46.5  a note-off beside an instrument number. GAP: 17 dB over the oracle (-28.7 -> -29.5 with s149's SCx law, XXVI.a/2)
 Off-Porta                         sides   +0.999   0.95  a note-off picked up by a portamento
 Off-Porta-CompatGxx               sides   +0.297   0.95  the same with compatible Gxx. GAP: ours 0.297 against the oracle's 0.969
-OffsetWithInstr                   silent   -34.9  -50.1  Oxx beside a lone instrument number. GAP: 15 dB over the oracle (-31.8 -> -34.9 with s149's note-fade law, XXVI.a/1)
+OffsetWithInstr                   silent   -58.5  -50.1  Oxx beside a lone instrument number. PASSES since s149: -31.8 -> -34.9 (XXVI.a/1 the note-fade law) -> -58.5 (XXVI.a/4 the sample-mode key-off, which is what its rows 0A-0B were asking for)
 PanReset                          silent   -68.1  -61.6  only a NOTE resets panning. PASSES since s149 (XXVI.a/3 THE BARE INSTRUMENT NUMBER): its row 04 is a bare sample number, and re-playing the note re-applied the sample's default pan. -32.4 -> -68.1 dBFS
 PanResetInstr                     silent   -55.1  -51.7  the same through an instrument
 PanbrelloHold                     corr    +0.692   0.95  the panbrello offset is HELD on the rows after the command — the law XXV.f implemented. GAP: the oracle renders this one nearly silent and we do not (-0.006 -> +0.692 with s149's bare instrument number, XXVI.a/3)
@@ -184,8 +184,8 @@ ResetEnvNoteOffOldFx2             corr    +0.076   0.95  the second half of the 
 S7B_StillAppliesFilter            silent   -19.7  -50.8  S7B before the filter envelope's first tick still applies the filter. GAP: 31 dB over the oracle
 SCx-Reset                         silent   -24.2  -50.0  a lone instrument number after SCx resets the pitch. GAP: 26 dB over the oracle (-22.8 -> -22.7 with s149's SCx law, XXVI.a/2, -> -24.2 with the bare instrument number, XXVI.a/3)
 SampleNumberChange                sides   +0.999   0.95  a bare sample number change mid-note
-SampleSustainAfterPorta           sides   +0.886   0.95  a sample's sustain loop after a portamento. GAP against the oracle's 0.993
-SampleSustainAfterPortaCompatGxx  sides   +0.711   0.95  the same with compatible Gxx. GAP against the oracle's 0.993
+SampleSustainAfterPorta           sides   +0.996   0.95  a sample's sustain loop after a portamento. PASSES since s149 (XXVI.a/4 THE SAMPLE-MODE KEY-OFF). +0.886 -> +0.996
+SampleSustainAfterPortaCompatGxx  sides   +0.798   0.95  the same with compatible Gxx. GAP against the oracle's 0.993 (+0.711 -> +0.798 with s149's sample-mode key-off, XXVI.a/4)
 SampleSustainAfterPortaInstrMode  sides   +0.826   0.95  the same in instrument mode. GAP against the oracle's 0.990. +0.825 -> +0.826 with XXV.k/3 (the retrigger ramp)
 SlideDelay                        silent   -18.4  -38.5  a slide under a tick delay. GAP: 20 dB over the oracle
 SmpInsPanSurround                 corr    +1.000   0.95  a sample's or instrument's pan turns SURROUND off — XXV.i's law, one clause over
