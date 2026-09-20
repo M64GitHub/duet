@@ -2440,6 +2440,60 @@ def inst_corpus(dirpath):
     block(6, "S53", [(r, "Y48") for r in range(1, 31)])
     emit(s, "panbrello.it")
 
+    # ---- dpan-restore (s147, XXV.i) — THE DEFAULT PAN IS THE NOTE'S,
+    # NOT THE CHANNEL'S. ITTECH's sample header gives DfP as "Default
+    # Pan. Bits 0->6 = Pan value, Bit 7 ON to USE" and says nothing
+    # about how long it lasts; DUET read it as a channel assignment
+    # and wrote it straight into the channel, so ONE default-panned
+    # note took the channel's pan — and its SURROUND flag — for the
+    # rest of the song. Measured on openmpt (and schism carries the
+    # rule under the quirk it names IT_DO_NOT_OVERRIDE_CHANNEL_PAN):
+    # the default pan lasts for THAT NOTE, the channel's own pan is
+    # parked, and the next NEW NOTE gets it back.
+    #
+    # SAMPLE MODE on purpose — tests/corpus/ is nearly all instrument
+    # mode, while the file that found this (techno/majestic.it, IT
+    # 2.14-stamped) is a sample-mode module whose two surround lead
+    # channels lost the flag at 1:08 to a centred default-pan sample
+    # and never got it back.
+    #
+    # Eight 8-row blocks, and BOTH judges are needed, because the
+    # defect has a mono face and a stereo face:
+    #
+    #   block 0 (r00) ch1 plain          SURROUND      mono SILENT  =
+    #   block 1 (r08) ch1 dfp centre     centre        mono LOUD    =
+    #   block 2 (r16) ch1 plain          SURROUND back mono SILENT  =
+    #   block 3 (r24) ch1 dfp hard R     right         mono LOUD    R
+    #   block 4 (r32) ch1 plain          SURROUND back mono SILENT  =
+    #   block 5 (r40) ch2 X00 the row before, plain    mono LOUD    L
+    #   block 6 (r48) ch2 dfp hard R     right         mono LOUD    R
+    #   block 7 (r56) ch2 plain          Xxx pan back  mono LOUD    L
+    #
+    # An engine that latches the default pan plays blocks 2 and 4 as
+    # plain centre and hard right — LOUD where the mono sum must
+    # cancel — and block 7 hard right instead of back at the Xxx pan.
+    # The side signature is the only judge that can see block 7 (a
+    # mono downmix is very nearly invariant to pan, F44); the mono
+    # correlation is the only one that can see blocks 2 and 4 (a
+    # surround voice reads '=' on stereo sides exactly like a centre
+    # pan — only the SIGN differs, the note under surround.it).
+    # The pan command sits one row AHEAD of the note, as surround.it's
+    # does, so no same-row ordering question can muddy the reading.
+    s = Song("dpan restore", speed=6, tempo=125)
+    plain = s.add_sample("plain", tone(), loop=LOOP, dfp=0)
+    ctr = s.add_sample("dfp ctr", tone(), loop=LOOP, dfp=0x80 | 32)
+    right = s.add_sample("dfp R", tone(), loop=LOOP, dfp=0x80 | 64)
+    s.chan_pan[0] = 100  # channel 1 is surround from the header
+    p = s.pattern(rows=64)
+    for blk, (chan, smp) in enumerate([(0, plain), (0, ctr), (0, plain),
+                                       (0, right), (0, plain), (1, plain),
+                                       (1, right), (1, plain)]):
+        p.set(blk * 8, chan, note="C-5", ins=smp)
+        p.set(blk * 8 + 7, chan, note="^^^")
+    p.set(39, 1, fx="X00")  # channel 2 hard LEFT, one row ahead
+    s.orders = [0]
+    emit(s, "dpan-restore.it")
+
 
 def patloop_corpus(dirpath):
     """tests/corpus/patloop/ — the IT pattern-loop TRANSPORT laws

@@ -226,6 +226,23 @@ corr surround       tests/corpus/inst/surround.it       +1.000
 # sustain loop of either kind, or any S9x past S91 — mkit could not
 # even write those flags until this session.
 corr play-backward  tests/corpus/inst/play-backward.it  +1.000
+# THE DEFAULT PAN IS THE NOTE'S, NOT THE CHANNEL'S (s147, XXV.i) — the
+# row that would have caught a default-panned sample TAKING the
+# channel's pan, and its surround flag, for the rest of the song.
+# ITTECH gives DfP as "Default Pan ... Bit 7 ON to USE" and is silent
+# on how long it lasts; measured on openmpt, and schism carries the
+# same rule under the quirk it names IT_DO_NOT_OVERRIDE_CHANNEL_PAN:
+# the default pan lasts for THAT NOTE and the channel's own pan comes
+# back at the next one. THIS FILE NEEDS BOTH JUDGES — the mono row
+# below sees blocks 2 and 4 (a surround voice restored, so the sum
+# cancels; an engine that latched the pan plays them LOUD) and the pan
+# row sees block 7 (an Xxx pan restored, which a mono downmix cannot
+# see at all, F44). Measured at authoring: with the restore +1.000,
+# without it +0.594 (quarters +1.000 +0.279 +0.315 +1.000), and the
+# side signature = = = R = L R L against a latching engine's
+# = = = R R L R R. Sample mode on purpose: the corpus is nearly all
+# instrument mode and the file that found this is not.
+corr dpan-restore   tests/corpus/inst/dpan-restore.it   +1.000
 
 echo "== the pitch rows (I.3d++ — tools/wav_pitch.py, cents not correlation) =="
 # pitch-scale.it is the UNIT-SCALE LADDER: plateaus of known envelope
@@ -266,13 +283,20 @@ level nna-keepvol   tests/corpus/inst/nna-keepvol.it    1.5
 # misalignment was most of this row too.)
 level moog          tests/corpus/classics/1_channel_moog.it 1.5 30
 
-echo "== the pan rows (stereo sections — expect 1:L 2:R 3:L on dpan, 1:L 2:R 3:= on pps, R L = R R = = on panbrello) =="
+echo "== the pan rows (stereo sections — expect 1:L 2:R 3:L on dpan, 1:L 2:R 3:= on pps, R L = R R = = on panbrello, = = = R = L R L on dpan-restore) =="
 pan env-pan       tests/corpus/inst/env-pan.it
 pan dpan-priority tests/corpus/inst/dpan-priority.it
 # pps-pan (I.2e): PPS 32 / PPC C-5 — C-4 hard L, C-6 hard R, C-5
 # centred; the side signature must MATCH openmpt's (it does: 1:L 2:R
 # 3:=, pinned session 28).
 pan pps-pan       tests/corpus/inst/pps-pan.it
+# dpan-restore (s147, XXV.i) — eight blocks, one per section, and the
+# two the correlation row cannot see are blocks 3 and 6-8: a default
+# pan borrows the channel's pan for its note and gives it back. The
+# pin is the LAST cell, L: block 7 plays a plain sample on a channel
+# whose pan an Xxx set two blocks earlier, and a latching engine
+# reads R there (block 6's default pan, never returned).
+pan dpan-restore  tests/corpus/inst/dpan-restore.it  8
 # PANBRELLO (s147, XXV.f) — the row that would have caught Yxy, and it
 # is a PAN row for a reason. Yxy is native IT (IT.TXT: "Panbrello with
 # speed x, depth y"; ITTECH: "a table 4 times larger (hence 4 times

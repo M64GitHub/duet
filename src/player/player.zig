@@ -226,6 +226,20 @@ const Channel = struct {
     /// reset". Both reference players clear it on the volume-column
     /// pan and Pxx as well.
     surround: bool = false,
+    /// THE DEFAULT PAN IS THE NOTE'S, NOT THE CHANNEL'S (s147, XXV.i).
+    /// A sample's `DfP` (bit 7 SET = use) or an instrument's (bit 7
+    /// CLEAR = use) pans THAT NOTE; the channel's own pan — the
+    /// header's, or whatever `Xxx`/`S8x`/`S91`/`Pxy`/the volume
+    /// column last set — is parked here and comes back on the next
+    /// NEW NOTE. ITTECH.TXT says only "Default Pan ... Bit 7 ON to
+    /// USE" and is silent on how long it lasts, so this was MEASURED:
+    /// openmpt plays block 2 of the XXV.i probe surround again after
+    /// a centred default-pan note, and schism carries the same rule
+    /// under the quirk it calls IT_DO_NOT_OVERRIDE_CHANNEL_PAN (a
+    /// saved pan with a surround bit, restored on a note). Latching
+    /// the default pan into the channel instead cost `majestic.it`
+    /// its two surround lead channels from 1:08 on.
+    saved_pan: ?struct { pan: i32, surround: bool } = null,
     muted: bool = false,
 
     /// I.3d — the channel's persistent filter state: Zxx edits it,
@@ -793,6 +807,7 @@ pub const Player = struct {
             // flag; the mix does the rest.
             ch.surround = pan7 == 100;
             ch.pan = if (pan7 == 100) 32 else @min(@as(i32, pan7), 64);
+            ch.saved_pan = null; // XXV.i: a hand-set pan is the channel's
             ch.chan_vol = @min(@as(i32, self.mod.chan_vol[i]), 64);
         }
     }
@@ -2653,6 +2668,16 @@ pub const Player = struct {
     }
 
     fn noteOn(self: *Player, ch: *Channel, note_in: u8, ins_idx: u8) void {
+        // A NEW NOTE GIVES THE CHANNEL ITS PAN BACK (s147, XXV.i).
+        // Whatever a previous note's default pan borrowed is returned
+        // here, BEFORE this trigger's own default pan may borrow it
+        // again — and before the tone-porta exit, because both
+        // references restore on any note, glide or not.
+        if (ch.saved_pan) |saved| {
+            ch.pan = saved.pan;
+            ch.surround = saved.surround;
+            ch.saved_pan = null;
+        }
         const cell = ch.cell;
         const chan_idx: u8 = @intCast((@intFromPtr(ch) - @intFromPtr(&self.channels[0])) / @sizeOf(Channel));
 
@@ -2752,9 +2777,12 @@ pub const Player = struct {
                 if (ip.pitch_env.carry) ch.v.env_filt.pos = old_env_filt.pos;
             }
             // instrument default pan (bit7 CLEAR = use). A default pan
-            // is a pan POSITION, so it ends surround (both references
-            // clear the flag wherever they set a panning).
+            // is a pan POSITION, so it ends surround for this note —
+            // but it BORROWS the channel's pan, it does not take it
+            // (s147, XXV.i: `saved_pan`, given back at the next note).
             if (ip.default_pan & 0x80 == 0) {
+                if (ch.saved_pan == null)
+                    ch.saved_pan = .{ .pan = ch.pan, .surround = ch.surround };
                 ch.pan = @min(@as(i32, ip.default_pan & 127), 64);
                 ch.surround = false;
             }
@@ -2797,8 +2825,11 @@ pub const Player = struct {
         ch.v.pos = start << 32;
 
         // sample default pan (bit7 SET = use) WINS over the instrument's
-        // when both are set — oracle-pinned by inst/dpan-priority.it
+        // when both are set — oracle-pinned by inst/dpan-priority.it —
+        // and BORROWS the channel's pan the same way (s147, XXV.i)
         if (smp.default_pan & 128 != 0) {
+            if (ch.saved_pan == null)
+                ch.saved_pan = .{ .pan = ch.pan, .surround = ch.surround };
             ch.pan = @min(@as(i32, smp.default_pan & 127), 64);
             ch.surround = false;
         }
@@ -2831,6 +2862,7 @@ pub const Player = struct {
                 ch.pan = @min(@as(i32, cell.volparam), 64);
                 ch.pan_brello = 0;
                 ch.surround = false;
+                ch.saved_pan = null; // XXV.i: this IS the channel's pan now
             },
             // memories latched at row start (latchRowMemories)
             .fine_vol_up => if (tick0) {
@@ -2971,6 +3003,7 @@ pub const Player = struct {
                 ch.pan_brello = 0; // a command that SETS a pan ends the hold
                 ch.surround = false; // IT.TXT, S91: "issuing either
                 // Xxx or S8x will cause the surround sound to be reset"
+                ch.saved_pan = null; // XXV.i: this IS the channel's pan now
             },
             fxIdx('Y') => { // panbrello (s147, XXV.f)
                 if (x != 0) ch.mem_pan_speed = @intCast(x);
@@ -3059,6 +3092,7 @@ pub const Player = struct {
                 ch.pan = @divTrunc(@as(i32, y) * 64 + 7, 15);
                 ch.pan_brello = 0; // and the panbrello hold with it
                 ch.surround = false; // IT.TXT's own reset rule (see Xxx)
+                ch.saved_pan = null; // XXV.i: this IS the channel's pan now
             },
             // S90 surround off / S91 surround ON (IT.TXT: "Set surround
             // sound! ... This is a pseudo-panning command"). S91 centres
@@ -3077,10 +3111,14 @@ pub const Player = struct {
             // S9A–S9D — is still unimplemented and reads as a no-op.
             0x9 => if (tick0) {
                 switch (y) {
-                    0 => ch.surround = false,
+                    0 => {
+                        ch.surround = false;
+                        ch.saved_pan = null; // XXV.i
+                    },
                     1 => {
                         ch.surround = true;
                         ch.pan = 32;
+                        ch.saved_pan = null; // XXV.i
                     },
                     0xE => ch.v.reverse = false,
                     0xF => playBackward(ch),
@@ -3170,6 +3208,7 @@ pub const Player = struct {
         if (s.fine == tick0) {
             ch.pan = std.math.clamp(ch.pan - s.delta, 0, 64);
             ch.surround = false; // a slide lands on a pan position
+            ch.saved_pan = null; // XXV.i: and the channel keeps it
         }
     }
 
@@ -6308,6 +6347,132 @@ test "s147: surround is a centred voice with an inverted right, and every pan co
     try std.testing.expect(p.channels[0].surround);
     try std.testing.expect(p.channels[0].muted);
     try std.testing.expectEqual(@as(i32, 32), p.channels[0].pan);
+}
+
+// s147, XXV.i — THE DEFAULT PAN IS THE NOTE'S, NOT THE CHANNEL'S.
+// ITTECH gives the sample's DfP as "Default Pan. Bits 0->6 = Pan
+// value, Bit 7 ON to USE (opposite of inst)" and says nothing about
+// how long it lasts. MEASURED on openmpt (the XXV.i DC probe,
+// internal_docs/BATTERY.md § THE DEFAULT PAN BORROWS): it lasts for
+// that NOTE. The channel's own pan — the header's, or whatever Xxx /
+// S8x / S91 / Pxy / the volume column last set — is parked and comes
+// back at the next new note, SURROUND INCLUDED; schism carries the
+// same rule under the quirk it names IT_DO_NOT_OVERRIDE_CHANNEL_PAN.
+// The corpus's half of this pin is tests/corpus/inst/dpan-restore.it
+// (+1.000 with the restore, +0.594 without); this half pins the
+// borrow's whole life, which no render can localize.
+test "s147: a default pan borrows the channel's pan and the next note gives it back" {
+    const gpa = std.testing.allocator;
+    var smp_data = [_]i16{0} ** 16;
+    // 1 = no default pan, 2 = DfP hard RIGHT (bit 7 SET = use)
+    var samples = [2]itf.Sample{
+        .{ .length = 16, .data = &smp_data },
+        .{ .length = 16, .data = &smp_data, .default_pan = 128 | 64 },
+    };
+    var mod = itf.Module{
+        .gpa = undefined, // never deinit'd: all storage is test-local
+        .arena = undefined,
+        .flags = .{ .instruments = false, .stereo = true }, // SAMPLE MODE
+        .samples = &samples,
+        .instruments = &.{},
+    };
+    mod.chan_pan[0] = 100; // channel 1 is surround from the header
+    mod.chan_pan[1] = 48; // channel 2 sits right of centre
+
+    const p = try gpa.create(Player);
+    defer gpa.destroy(p);
+    p.* = Player.init(&mod, 48000);
+    const sur = &p.channels[0];
+    const ch = &p.channels[1];
+
+    // THE SURROUND FACE. A default-panned sample pans ITS note and
+    // parks the flag; the next plain note gets the flag back.
+    p.noteOn(sur, 61, 2);
+    try std.testing.expect(!sur.surround);
+    try std.testing.expectEqual(@as(i32, 64), sur.pan);
+    try std.testing.expect(sur.saved_pan != null);
+    p.noteOn(sur, 61, 1);
+    try std.testing.expect(sur.surround);
+    try std.testing.expectEqual(@as(i32, 32), sur.pan);
+    try std.testing.expect(sur.saved_pan == null);
+
+    // THE PAN FACE, which no mono correlation can see (CORRECTIONS
+    // F44). TWO default-panned notes in a row still give back the
+    // ORIGINAL pan, not the one the note before borrowed.
+    try std.testing.expectEqual(@as(i32, 48), ch.pan);
+    p.noteOn(ch, 61, 2);
+    try std.testing.expectEqual(@as(i32, 64), ch.pan);
+    p.noteOn(ch, 61, 2);
+    try std.testing.expectEqual(@as(i32, 64), ch.pan);
+    p.noteOn(ch, 61, 1);
+    try std.testing.expectEqual(@as(i32, 48), ch.pan);
+
+    // A TONE PORTA IS STILL A NOTE. Both references restore before the
+    // glide's own exit, so a borrowed pan comes back there too.
+    p.noteOn(ch, 61, 2);
+    try std.testing.expectEqual(@as(i32, 64), ch.pan);
+    ch.toneporta = true;
+    p.noteOn(ch, 63, 2);
+    ch.toneporta = false;
+    try std.testing.expectEqual(@as(i32, 48), ch.pan);
+
+    // EVERY COMMAND THAT SETS A PAN TAKES IT FOR THE CHANNEL — the
+    // borrowed pan is FORGOTTEN, never handed back. Five spellings,
+    // the same five that end surround.
+    const Case = struct { name: []const u8, want: i32 };
+    for ([_]Case{
+        .{ .name = "X", .want = 32 },
+        .{ .name = "S8", .want = 34 }, // S88 = (8*64+7)/15, not 32
+        .{ .name = "vol", .want = 20 },
+        .{ .name = "P", .want = 60 },
+        .{ .name = "S91", .want = 32 },
+    }) |c| {
+        ch.pan = 48;
+        ch.surround = false;
+        ch.saved_pan = null;
+        p.noteOn(ch, 61, 2); // borrow: pan 64, saved 48
+        try std.testing.expectEqual(@as(i32, 64), ch.pan);
+        if (std.mem.eql(u8, c.name, "X")) {
+            ch.cell = .{ .fx = Player.fxIdx('X'), .fxparam = 0x80 };
+            p.handleEffect(ch, true);
+        } else if (std.mem.eql(u8, c.name, "S8")) {
+            p.doSpecial(ch, 0x88, true);
+        } else if (std.mem.eql(u8, c.name, "vol")) {
+            ch.cell = .{ .volcmd = .pan, .volparam = 20 };
+            p.handleVolCol(ch, true);
+        } else if (std.mem.eql(u8, c.name, "P")) {
+            ch.cell = .{};
+            ch.mem_pan_slide = 0;
+            p.panSlide(ch, 0x40, false); // slide RIGHT from 64 -> clamps
+            ch.pan = 60; // the slide's landing place is not the point
+        } else {
+            p.doSpecial(ch, 0x91, true);
+        }
+        try std.testing.expect(ch.saved_pan == null);
+        ch.cell = .{};
+        p.noteOn(ch, 61, 1); // a plain note must NOT bring 48 back
+        try std.testing.expectEqual(c.want, ch.pan);
+        if (std.mem.eql(u8, c.name, "S91")) try std.testing.expect(ch.surround);
+    }
+
+    // THE INSTRUMENT ROAD is the same law with the bit inverted (an
+    // instrument's DfP uses bit 7 CLEAR), and it runs BEFORE the
+    // sample's, which still wins when both are set (dpan-priority.it).
+    var insts = [2]itf.Instrument{ .{ .default_pan = 0x80 }, .{ .default_pan = 0 } };
+    for (&insts, 0..) |*ip, k| for (&ip.note_map, 0..) |*e, n| {
+        e.* = .{ .note = @intCast(n), .sample = if (k == 0) 1 else 1 };
+    };
+    mod.flags.instruments = true;
+    mod.instruments = &insts;
+    p.* = Player.init(&mod, 48000);
+    const isur = &p.channels[0];
+    try std.testing.expect(isur.surround);
+    p.noteOn(isur, 61, 2); // instrument 2: DfP 0 with bit 7 CLEAR = hard left
+    try std.testing.expect(!isur.surround);
+    try std.testing.expectEqual(@as(i32, 0), isur.pan);
+    p.noteOn(isur, 61, 1); // instrument 1: bit 7 SET = no default pan
+    try std.testing.expect(isur.surround);
+    try std.testing.expectEqual(@as(i32, 32), isur.pan);
 }
 
 // s147, T7 — S9E / S9F PLAY BACKWARD, the sample's DIRECTION.

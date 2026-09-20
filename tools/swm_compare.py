@@ -4,6 +4,7 @@ tune's .sid export (the M6b oracle).
 
 Usage: swm_compare.py ours.wav ref.wav [--windows-ms 50]
        swm_compare.py ours.wav ref.wav --per-quarter-lag [--windows-ms 10]
+       swm_compare.py ours.wav ref.wav --worst-window [-w 30] [--table]
 
 Prints RMS-envelope Pearson correlation (scale-invariant), with a small
 lag search (+-1 s) to absorb init-time offsets, and per-quarter
@@ -17,6 +18,18 @@ the music does once the clock is aligned) and corr@0 (what the plain
 per-quarter score saw). A lag that GROWS across the quarters is the tell
 for cumulative tick arithmetic; a flat lag with falling correlation means
 the notes themselves differ. tools/it-locate.sh drives this mode.
+
+--worst-window (s147, XXV.g) is THE LOCATING SCORE: a correlation over a
+whole song, or over its quarters, cannot say WHERE it went wrong. A
+quarter of a five-minute song is 75 s, so a local defect is diluted by
+the bulk that agrees; quarters of a 30 s head over-weight the opening.
+This mode scans the WHOLE file in fixed windows (default 30 s), SKIPS
+the windows where both renders are silent - correlating silence against
+silence has no variance and scores 0.000, which read as the worst file
+in the pool once (FINDINGS F51) - and reports the worst survivor WITH
+ITS TIMESTAMP, which is what a bisect needs. tools/it-worst.sh drives
+this mode over files; --from/--to narrow the scan when the window comes
+down from 30 s to the bar.
 """
 import sys, wave, array, math
 
@@ -79,9 +92,55 @@ def per_quarter_lag(e1, e2, win_ms):
     return out
 
 
+SILENCE_FLOOR = 25.0        # PCM16 LSB: a 50 ms window under this is silence
+
+
+def mmss(secs):
+    return f"{int(secs) // 60}:{int(secs) % 60:02d}"
+
+
+def worst_window(e1, e2, win_ms, secs, from_s=0.0, to_s=None):
+    """Fixed windows over the whole file, the silent ones skipped.
+
+    Returns (rows, dead): rows is [(start_seconds, corr)] for every
+    window that carried sound in at least one render, in order. A window
+    is DEAD only when NEITHER render clears SILENCE_FLOOR in it - a song
+    whose music ends before its reported duration would otherwise
+    correlate silence against silence, score 0.000 for having no
+    variance, and outrank every real defect (FINDINGS F51).
+
+    A window where exactly ONE side is flat scores -1.000, not dead: we
+    render silence where the oracle plays (or the reverse) and that is
+    the worst outcome there is, not a window to skip.
+    """
+    per = max(1, secs * 1000 // win_ms)
+    n = min(len(e1), len(e2))
+    first = int(from_s * 1000 // win_ms) // per
+    last = n // per
+    if to_s is not None:
+        last = min(last, -(-int(to_s * 1000 // win_ms) // per))
+    rows, dead = [], 0
+    for k in range(first, last):
+        x, y = e1[k * per:(k + 1) * per], e2[k * per:(k + 1) * per]
+        live_x, live_y = max(x) >= SILENCE_FLOOR, max(y) >= SILENCE_FLOOR
+        if not live_x and not live_y:
+            dead += 1
+            continue
+        if live_x != live_y:
+            rows.append((k * per * win_ms / 1000.0, -1.0))
+            continue
+        rows.append((k * per * win_ms / 1000.0, pearson(x, y)))
+    return rows, dead
+
+
+def opt(flag, default=None):
+    return sys.argv[sys.argv.index(flag) + 1] if flag in sys.argv else default
+
+
 def main():
     ours_p, ref_p = sys.argv[1], sys.argv[2]
     lag_mode = '--per-quarter-lag' in sys.argv
+    worst_mode = '--worst-window' in sys.argv
     win_ms = 10 if lag_mode else 50
     if '--windows-ms' in sys.argv:
         win_ms = int(sys.argv[sys.argv.index('--windows-ms') + 1])
@@ -90,6 +149,33 @@ def main():
     assert sr1 == sr2, f"sample rates differ: {sr1} vs {sr2}"
     e1 = envelope(ours, sr1, win_ms)
     e2 = envelope(ref, sr2, win_ms)
+
+    if worst_mode:
+        secs = int(opt('-w', 30))
+        from_s = float(opt('--from', 0))
+        to_s = float(opt('--to')) if '--to' in sys.argv else None
+        rows, dead = worst_window(e1, e2, win_ms, secs, from_s, to_s)
+        if not rows:
+            print(f"worst-window: no window carries sound "
+                  f"({dead} dead of {secs} s)")
+            return
+        bad = [t for t, c in rows if c < 0.90]
+        wc, wt = min(rows, key=lambda r: r[1])[::-1]
+        if '--brief' in sys.argv:
+            print(f"{wc:+.3f} {wt:.1f} {len(rows)} {dead} {len(bad)}")
+            return
+        print(f"{ours_p.split('/')[-1]}  vs  {ref_p.split('/')[-1]}"
+              f"   ({min(len(e1), len(e2)) * win_ms / 1000:.1f}s, "
+              f"{secs} s windows, {win_ms} ms envelope)")
+        if '--table' in sys.argv:
+            for t, c in rows:
+                mark = '  <-- worst' if t == wt else (' bad' if c < 0.90 else '')
+                print(f"{mmss(t):>8} {t:8.1f} s {c:>+8.3f}{mark}")
+        print(f"worst {wc:+.3f} at {mmss(wt)}  ({wt:.1f}-{wt + secs:.1f} s)"
+              f"  .  live {len(rows)} dead {dead} windows of {secs} s"
+              f"  .  under0.9 {len(bad)}"
+              + ("  .  bad " + " ".join(mmss(t) for t in bad) if bad else ""))
+        return
 
     if lag_mode:
         rows = per_quarter_lag(e1, e2, win_ms)
