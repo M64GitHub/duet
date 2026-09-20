@@ -2716,13 +2716,61 @@ pub const Player = struct {
 
         switch (cell.note) {
             0 => {
-                // instrument/sample number without a note retriggers the
-                // previous note — unless it ended by cut/off/fade
-                // (OffsetWithInstr.it; the test module is sample mode)
+                // A BARE INSTRUMENT NUMBER RETRIGGERS ONLY WHAT IS
+                // NOT ALREADY SOUNDING (s149, XXVI.a/3). IT re-plays
+                // the channel's last note on an instrument number alone
+                // in exactly two cases: the number names a DIFFERENT
+                // instrument (in sample mode, a different sample), or
+                // there is nothing left playing to keep. On a voice
+                // still sounding under the SAME one the cell does no
+                // more than reset the volume to the sample's default
+                // (done above) — no new sample position, no envelope
+                // reset, no NNA.
+                //
+                // schism's csf_process_effects is the statement:
+                // `if (instr && note == NOTE_NONE)` only promotes the
+                // cell to a note (`note = chan->new_note`) when
+                // `chan->ptr_instrument != csf->instruments[instr]`
+                // (sample mode: `chan->ptr_sample != &samples[instr]`)
+                // or `!chan->current_sample_data`. ITTECH.TXT does not
+                // carry it, so BOTH halves were measured against
+                // openmpt on a stepping probe sample whose level says
+                // where the sample pointer is (internal_docs/BATTERY.md
+                // § THE BARE INSTRUMENT NUMBER): a bare number alone is
+                // BIT-IDENTICAL to no cell at all, in sample mode and
+                // in instrument mode alike. openmpt's EnvReset.it says
+                // the same thing from the other side — one note and
+                // four bare `01`s against a baked recording, restarting
+                // on the two that land after the note has died and on
+                // neither of the two that do not.
+                //
+                // `Oxx` ON THE SAME ROW RE-PLAYS IT ANYWAY, at the
+                // offset, and that is the whole of what
+                // OffsetWithInstr.it is named for. Measured on the same
+                // probe, all four clauses: any other effect (`D01`) does
+                // NOT re-play it, `Oxx` with a zero parameter re-plays
+                // it at the command's own memory, an offset past the
+                // end still obeys the old-effects rule, and `Oxx`
+                // without an instrument number does nothing at all.
+                //
+                // `note_ok` stays the outer gate: after a `===`, `^^^`
+                // or `~~~` schism parks `chan->new_note = NOTE_OFF`
+                // ("hax: keep random sample numbers from triggering
+                // notes"), so a cell that ended a note leaves nothing
+                // for an instrument number to re-play — OffsetWithInstr
+                // rows 03, 04 and 0B are exactly that, `Oxx` included.
                 if (cell.ins != 0 and ch.note_ok and
                     ch.v.note >= 1 and ch.v.note <= 120)
                 {
-                    self.noteOn(ch, ch.v.note, cell.ins);
+                    const same = ch.v.active and if (self.mod.flags.instruments)
+                        self.instrumentFor(cell.ins) == ch.v.ins
+                    else blk: {
+                        const m = self.sampleForNote(cell.ins, ch.v.note);
+                        break :blk m.smp != 0 and m.smp <= self.mod.samples.len and
+                            &self.mod.samples[m.smp - 1] == ch.v.smp;
+                    };
+                    if (!same or cell.fx == fxIdx('O'))
+                        self.noteOn(ch, ch.v.note, cell.ins);
                 }
             },
             itf.NOTE_OFF => {
@@ -7588,5 +7636,86 @@ test "s149: SCx is ^^^ — it ends the voice, and the volume column's porta stay
     ch.cell = .{ .note = 61, .fx = S, .fxparam = 0xC2 };
     p.ticks_since_row = 2;
     p.handleEffect(ch, false);
+    try std.testing.expect(!ch.v.active);
+}
+
+test "s149: a bare instrument number re-plays only what is not sounding, and Oxx overrides that" {
+    // XXVI.a/3. ITTECH.TXT does not carry this cell at all, so both
+    // halves were MEASURED against openmpt 0.8.9 on a stepping probe
+    // sample — eight amplitude steps down its length, so the render's
+    // level says where the sample pointer is
+    // (internal_docs/BATTERY.md § THE BARE INSTRUMENT NUMBER). A bare
+    // number over a still-sounding voice of the SAME instrument is
+    // bit-identical to no cell at all, in sample mode and instrument
+    // mode alike; with an `Oxx` on the row it re-plays the note at the
+    // offset, which is what openmpt's OffsetWithInstr.it is named for.
+    const gpa = std.testing.allocator;
+    var smp_data = [_]i16{0} ** 64;
+    var samples = [2]itf.Sample{
+        .{ .length = 64, .data = &smp_data, .flags = .{ .loop = true }, .loop_end = 64 },
+        .{ .length = 64, .data = &smp_data, .flags = .{ .loop = true }, .loop_end = 64 },
+    };
+    var insts = [2]itf.Instrument{ itf.blankInstrument(), itf.blankInstrument() };
+    for (&insts[0].note_map, 0..) |*e, n| e.* = .{ .note = @intCast(n), .sample = 1 };
+    for (&insts[1].note_map, 0..) |*e, n| e.* = .{ .note = @intCast(n), .sample = 2 };
+    var mod = itf.Module{
+        .gpa = undefined, // never deinit'd: all storage is test-local
+        .arena = undefined,
+        .flags = .{ .instruments = true, .stereo = true },
+        .samples = &samples,
+        .instruments = &insts,
+    };
+    const p = try gpa.create(Player);
+    defer gpa.destroy(p);
+    p.* = Player.init(&mod, 48000);
+    const ch = &p.channels[0];
+    const O = Player.fxIdx('O');
+
+    // ---- THE SAME INSTRUMENT OVER A SOUNDING VOICE: nothing moves.
+    p.noteOn(ch, 61, 1);
+    ch.v.pos = @as(u64, 20) << 32;
+    ch.cell = .{ .ins = 1 };
+    p.triggerCell(ch);
+    try std.testing.expectEqual(@as(u64, 20) << 32, ch.v.pos);
+
+    // ---- ... BUT `Oxx` ON THE ROW RE-PLAYS IT, at the offset.
+    ch.cell = .{ .ins = 1, .fx = O, .fxparam = 0x00 }; // memory, still 0
+    p.triggerCell(ch);
+    try std.testing.expectEqual(@as(u64, 0), ch.v.pos);
+
+    // ---- A DIFFERENT INSTRUMENT RE-PLAYS IT: the voice swaps sample.
+    ch.v.pos = @as(u64, 20) << 32;
+    ch.cell = .{ .ins = 2 };
+    p.triggerCell(ch);
+    try std.testing.expectEqual(@as(u64, 0), ch.v.pos);
+    try std.testing.expectEqual(&samples[1], ch.v.smp.?);
+
+    // ---- AND SO DOES A CHANNEL WITH NOTHING LEFT PLAYING.
+    ch.v.silence();
+    ch.cell = .{ .ins = 2 };
+    p.triggerCell(ch);
+    try std.testing.expect(ch.v.active);
+
+    // ---- SAMPLE MODE ASKS THE SAME QUESTION OF THE SAMPLE. Measured:
+    // openmpt renders the probe bit-identically with and without the
+    // bare number, exactly as in instrument mode.
+    mod.flags.instruments = false;
+    p.noteOn(ch, 61, 1);
+    ch.v.pos = @as(u64, 20) << 32;
+    ch.cell = .{ .ins = 1 };
+    p.triggerCell(ch);
+    try std.testing.expectEqual(@as(u64, 20) << 32, ch.v.pos);
+    ch.cell = .{ .ins = 2 }; // a different SAMPLE re-plays it
+    p.triggerCell(ch);
+    try std.testing.expectEqual(@as(u64, 0), ch.v.pos);
+    try std.testing.expectEqual(&samples[1], ch.v.smp.?);
+
+    // ---- A CELL THAT ENDED A NOTE LEAVES NOTHING TO RE-PLAY, `Oxx`
+    // included (OffsetWithInstr rows 03, 04 and 0B).
+    ch.cell = .{ .note = itf.NOTE_CUT };
+    p.triggerCell(ch);
+    try std.testing.expect(!ch.note_ok);
+    ch.cell = .{ .ins = 1, .fx = O, .fxparam = 0x10 };
+    p.triggerCell(ch);
     try std.testing.expect(!ch.v.active);
 }

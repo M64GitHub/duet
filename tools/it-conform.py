@@ -122,7 +122,7 @@ Autovibrato-Reset                 sides   +0.499   0.95  the autovibrato sweep i
 Bidi-Loops                        corr    +1.000   0.95  IT's software mixer shortens a ping-pong loop by one sample
 BidiPrecision                     corr    +0.994   0.95  a ping-pong loop's length is exact: the two channels must not phase
 Carry0Vol                         corr    +1.000   0.95  envelope carry off a zero-volume envelope
-CarryCompatGxxPortaWithIns        corr    +0.125   0.95  compat-Gxx + envelope carry through IT's global last-NNA-channel variable. GAP: the pitch of the two channels must match at all times and ours do not (+0.097 -> +0.125 with s149's SCx law, XXVI.a/2)
+CarryCompatGxxPortaWithIns        corr    +0.231   0.95  compat-Gxx + envelope carry through IT's global last-NNA-channel variable. GAP: the pitch of the two channels must match at all times and ours do not (+0.097 -> +0.125 with s149's SCx law, XXVI.a/2, -> +0.231 with the bare instrument number, XXVI.a/3)
 CarryNNA                          corr    +0.990   0.95  envelope carry vs NNA: we follow IT's WAV writer, as the wiki recommends
 DNA-NoInstr                       level     -4.1    6.0  DNA/NNA checks with no instrument number. 0.26 s of audio, so a correlation has no windows
 DoubleSlide                       sides   +1.000   0.95  the porta family's row-start memory order. PASSES the L/R assertion; its own `corr` row in it-ab.sh reads +0.744 against the oracle
@@ -130,7 +130,7 @@ DoubleSlideCompatGxx              sides   +1.000   0.95  DoubleSlide with compat
 EnvLoopEscape                     sides   +0.999   0.95  escaping an envelope loop on note-off
 EnvLoops                          sides   +0.723   0.95  every sustain/loop combination. GAP: ours 0.723 against the oracle's 0.999 — the `corr` row in it-ab.sh has read +0.825 since M4 and could not say which half was wrong
 EnvOffLength                      silent   -45.1  -52.5  an envelope turned off must not change the note's length. GAP: 13 dB over the oracle
-EnvReset                          sides   +0.573   0.95  envelopes reset on a new note. GAP: ours 0.573 against the oracle's 0.989
+EnvReset                          sides   +0.997   0.95  envelopes reset on a new note. PASSES since s149 (XXVI.a/3 THE BARE INSTRUMENT NUMBER): its four bare `01`s must re-play the note on the two that land after it has died and on neither of the two that do not, and we re-played all four. +0.573 -> +0.997
 Fade-Porta                        corr    +1.000   0.95  a fading note picked up by a portamento
 FilterEnvReset                    corr    +0.969   0.95  the filter envelope resets with the note
 FilterPortaSmpChange              corr    +0.753   0.95  a filter reset when a portamento changes the sample. GAP
@@ -141,7 +141,7 @@ GlobalVolFirstTick                corr    +1.000   0.95  Vxx applies on the row'
 GlobalVolume-Macro                corr~   +0.650   0.95  the global/channel volume MIDI macros. GAP. RE-PINNED s147 XXV.k: OUR render never moved, the pin did -- +0.555 was one low roll of a `~` row whose oracle re-rolls a random MIDI macro every render. Six rolls measured +0.591 +0.654 +0.662 +0.666 +0.694 +0.695, so the CENTRE is +0.650 and every roll sits inside the 0.10 tolerance
 InitialNoteMemory                 silent   -21.5  -55.5  a channel's initial last-note memory is C-0. GAP: 34 dB over the oracle
 InitialNoteMemoryInstrMode        silent   -14.5  -51.7  the same in instrument mode. GAP: 37 dB over the oracle
-InstrAfterMultisamplePorta        silent   -24.5  -55.4  an instrument number after a portamento across a multisample map. GAP: 31 dB over the oracle
+InstrAfterMultisamplePorta        silent   -24.6  -55.4  an instrument number after a portamento across a multisample map. GAP: 31 dB over the oracle (-24.5 -> -24.6 with s149's bare instrument number, XXVI.a/3)
 InstrumentNumberChange            sides   +0.864   0.95  a lone instrument number on a playing note. GAP: ours 0.864 against the oracle's 0.996
 JxxTicks                          corr    +0.996   0.95  Jxx arpeggio tick assignment
 LinearSlides                      sides   +0.999   0.95  IT slides frequencies, not periods, so fine slides converge
@@ -161,13 +161,13 @@ NoteOffInstr                      silent   -29.5  -46.5  a note-off beside an in
 Off-Porta                         sides   +0.999   0.95  a note-off picked up by a portamento
 Off-Porta-CompatGxx               sides   +0.297   0.95  the same with compatible Gxx. GAP: ours 0.297 against the oracle's 0.969
 OffsetWithInstr                   silent   -34.9  -50.1  Oxx beside a lone instrument number. GAP: 15 dB over the oracle (-31.8 -> -34.9 with s149's note-fade law, XXVI.a/1)
-PanReset                          silent   -32.4  -61.6  only a NOTE resets panning. GAP: 29 dB over the oracle
+PanReset                          silent   -68.1  -61.6  only a NOTE resets panning. PASSES since s149 (XXVI.a/3 THE BARE INSTRUMENT NUMBER): its row 04 is a bare sample number, and re-playing the note re-applied the sample's default pan. -32.4 -> -68.1 dBFS
 PanResetInstr                     silent   -55.1  -51.7  the same through an instrument
-PanbrelloHold                     corr    -0.006   0.95  the panbrello offset is HELD on the rows after the command — the law XXV.f implemented. GAP: the oracle renders this one nearly silent and we do not
+PanbrelloHold                     corr    +0.692   0.95  the panbrello offset is HELD on the rows after the command — the law XXV.f implemented. GAP: the oracle renders this one nearly silent and we do not (-0.006 -> +0.692 with s149's bare instrument number, XXVI.a/3)
 PatternDelay-NoteDelay            sides   +0.332   0.95  SDx under SEx retriggers on every repetition. GAP: ours 0.332 against the oracle's 0.991 — the `corr` row in it-ab.sh reads +0.913 and called it borderline
 PatternDelays                     sides   +0.993   0.95  S6x adds up, only the FIRST SEx counts. +0.992 -> +0.993 with XXV.k/3 (the retrigger ramp)
 PatternDelaysRetrig               sides   +0.937   0.95  every multiple of speed+tickdelay is a first tick. GAP by 0.013 against the oracle's 0.986
-PitchPanReset                     silent   -18.6  -50.8  pitch/pan separation survives a note-off and yields to a pan command. GAP: 32 dB over the oracle
+PitchPanReset                     silent   -56.8  -50.8  pitch/pan separation survives a note-off and yields to a pan command. PASSES since s149 (XXVI.a/3 THE BARE INSTRUMENT NUMBER). -18.6 -> -56.8 dBFS
 PortaCutCompat                    level     +0.3    3.0  compat-Gxx does not apply when no note is playing. 0.34 s of audio
 PortaInsNum                       sides   +0.534   0.95  an instrument number beside a tone portamento. RE-PINNED s148 XXVI.b: +0.616 -> +0.534 AND THE RENDER IMPROVED -- the empty-map guard removed seven rows of wrong silence (E-5 is an empty slot in this file's I01), and taking them out left the REMAINING error dominating the envelope's variance. The honest instrument says so: the level residual against the oracle's left channel goes p90 106.75 dB -> 5.20 and 41 bad windows -> 26. The same trap as FINDINGS F44/F51, one board over
 PortaInsNumCompat                 sides   +0.426   0.95  the same with compatible Gxx. +0.403 -> +0.426 with s148's guard; level residual p90 111.42 dB -> 5.20, 66 bad windows -> 61. Still a GAP against the oracle's 0.959
@@ -182,7 +182,7 @@ RandomWaveform                    corr    +0.995   0.95  panbrello's random wave
 ResetEnvNoteOffOldFx              sides   -0.280   0.95  envelopes on note-off with Old Effects ON. GAP: ours -0.280 against the oracle's 0.987
 ResetEnvNoteOffOldFx2             corr    +0.076   0.95  the second half of the same law. GAP (+0.122 -> +0.076 with s149's note-fade law, XXVI.a/1 — this file's row 12 is a `~~~` and its envelope no longer releases there)
 S7B_StillAppliesFilter            silent   -19.7  -50.8  S7B before the filter envelope's first tick still applies the filter. GAP: 31 dB over the oracle
-SCx-Reset                         silent   -22.7  -50.0  a lone instrument number after SCx resets the pitch. GAP: 27 dB over the oracle (-22.8 -> -22.7 with s149's SCx law, XXVI.a/2)
+SCx-Reset                         silent   -24.2  -50.0  a lone instrument number after SCx resets the pitch. GAP: 26 dB over the oracle (-22.8 -> -22.7 with s149's SCx law, XXVI.a/2, -> -24.2 with the bare instrument number, XXVI.a/3)
 SampleNumberChange                sides   +0.999   0.95  a bare sample number change mid-note
 SampleSustainAfterPorta           sides   +0.886   0.95  a sample's sustain loop after a portamento. GAP against the oracle's 0.993
 SampleSustainAfterPortaCompatGxx  sides   +0.711   0.95  the same with compatible Gxx. GAP against the oracle's 0.993
@@ -206,7 +206,7 @@ emptyslot                         sides   +0.998   0.95  empty note-map slots do
 env-flt-max                       sides   +0.999   0.95  a filter envelope at maximum neither enables nor disables filtering
 envelope-ticks1                   corr    +0.995   0.95  the envelope tick counter
 envelope-ticks2                   corr    +0.994   0.95  the same, second shape
-envoff                            corr    +0.735   0.95  an instrument number beside a note-off. GAP
+envoff                            corr    +1.000   0.95  an instrument number beside a note-off. PASSES since s149 (XXVI.a/3 THE BARE INSTRUMENT NUMBER): 64 rows of bare `01`, every one of which we re-played. +0.735 -> +1.000
 extreme-filter-test-1             corr    +0.999   0.95  the filter at its extremes
 extreme-filter-test-2             corr    +0.903   0.95  the same, second shape. GAP
 exx-low                           corr    +0.999   0.95  Exx at the bottom of the frequency range
@@ -240,7 +240,7 @@ porta-offset                      sides   +0.549   0.95  the volume column's gx 
 retrig                            sides   +0.868   0.95  Qxy retrigger. GAP against the oracle's 0.999
 retrig-short                      corr    +0.144   0.95  the first note of a Qxy does not retrigger. GAP
 s77                               sides   +1.000   0.95  S77/S79/S7B PAUSE the envelopes, they do not turn them off
-s7xinsnum                         sides   +0.962   0.95  S7x beside an instrument number
+s7xinsnum                         sides   +0.998   0.95  S7x beside an instrument number (+0.962 -> +0.998 with s149's bare instrument number, XXVI.a/3)
 sbx-priority                      sides   +0.994   0.95  Bxx left of SBx lets the loop win. +0.993 -> +0.994 with XXV.k/3 (the retrigger ramp)
 scx                               silent   -48.9  -41.2  SCx beside an instrument number. PASSES since s149 (XXVI.a/2 THE SCx LAW). -37.7 -> -48.9 dBFS
 smallest                          level     -1.2    3.0  the smallest playing .IT — a LOADER probe, 0.17 s of audio

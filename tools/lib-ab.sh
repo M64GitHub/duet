@@ -159,7 +159,25 @@ n=0; fail=0; skipped=0; known=0; newfiles=0
 # (max step 13157 both sides, 41240 steps over 3000 both sides), so the
 # instant stop adds no click where the 10 ms ramp-out used to be. It
 # moved TOWARDS openmpt on every axis this tree can measure.
+# s149, XXVI.a/3 -- THE BARE INSTRUMENT NUMBER. A number alone re-plays
+# the channel's last note only when it names a DIFFERENT instrument (in
+# sample mode, a different sample), when nothing is still sounding, or
+# when the row carries an `Oxx`; we re-played it every time. ITTECH.TXT
+# does not describe the cell, so all five clauses were measured against
+# openmpt on a stepping probe (internal_docs/BATTERY.md § THE STEP
+# PROBE, § THE BARE INSTRUMENT NUMBER). SEVEN more renders moved, every
+# one an openmpt player test: EnvReset (+0.573 -> +0.997, PASSES),
+# envoff (+0.735 -> +1.000, PASSES), PanReset (-32.4 -> -68.1, PASSES),
+# PitchPanReset (-18.6 -> -56.8, PASSES), s7xinsnum (+0.962 -> +0.998),
+# PanbrelloHold (-0.006 -> +0.692) and InstrAfterMultisamplePorta.
 KNOWN_DIFF=" \
+render:tests/corpus/openmpt-tests/EnvReset.it \
+render:tests/corpus/openmpt-tests/envoff.it \
+render:tests/corpus/openmpt-tests/PanReset.it \
+render:tests/corpus/openmpt-tests/PitchPanReset.it \
+render:tests/corpus/openmpt-tests/PanbrelloHold.it \
+render:tests/corpus/openmpt-tests/s7xinsnum.it \
+render:tests/corpus/openmpt-tests/InstrAfterMultisamplePorta.it \
 render:tests/corpus/fx/class05.it \
 render:tests/corpus/openmpt-tests/cut-carry.it \
 render:tests/corpus/openmpt-tests/scx.it \
