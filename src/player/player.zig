@@ -3092,8 +3092,13 @@ pub const Player = struct {
         ch.v.resonance = ch.resonance;
         self.voiceFilterSetup(&ch.v, true, true, 256);
 
+        // A NEW NOTE RESETS THE VIBRATO POSITION AND NOT THE
+        // TREMOLO'S (s149, XXVI.a/7 — FINDINGS F73, measured in XXV.k
+        // and left). schism's csf_note_change resets `vibrato_position`
+        // (with `autovib_depth`/`autovib_position`) on a non-porta,
+        // non-retrigger note and never touches `tremolo_position`: the
+        // tremolo swing runs on across the notes of a phrase.
         ch.vib_pos = 0;
-        ch.trem_pos = 0;
         ch.tremor_count = 0;
         ch.tremor_on = true;
         ch.retrig_count = 0;
@@ -4138,8 +4143,16 @@ pub const Player = struct {
             // tremolo: temporary volume delta
             var nv: i32 = v.vol;
             if (ch.cell.fx == fxIdx('R') and ch.mem_trem != 0) {
-                ch.trem_pos +%= (ch.mem_trem >> 4) *% 4;
+                // READ THEN ADVANCE (s149, XXVI.a/7 — F73). schism's
+                // fx_tremolo reads `sine_table[trempos]` and only then
+                // writes `trempos + 4*speed` back, so a fresh `Rxy`
+                // applies entry 0 on its own first tick. DUET stepped
+                // first and was one `speed*4` ahead for the whole
+                // command: the sine probe read 4 11 17 where the oracle
+                // read 0 6 11. This is the same law XXV.f measured for
+                // panbrello with the DC probe.
                 const raw: i32 = waveValue(ch, ch.trem_waveform, ch.trem_pos);
+                ch.trem_pos +%= (ch.mem_trem >> 4) *% 4;
                 nv += @divTrunc(raw * @as(i32, ch.mem_trem & 0xF), 32);
             }
             // tremor gate
@@ -8134,4 +8147,50 @@ test "s149: the envelope carry is the instrument's own" {
     ch.v.silence();
     p.noteOn(ch, 61, 2);
     try std.testing.expectEqual(@as(i32, 0), ch.v.env_vol.pos);
+}
+
+test "s149: the tremolo reads before it steps, and a new note does not rewind it" {
+    // XXVI.a/7, the two defects FINDINGS F73 named in XXV.k and left
+    // deliberately. schism's fx_tremolo reads `sine_table[trempos]` and
+    // only THEN writes `trempos + 4*speed` back, so a fresh `Rxy`
+    // applies entry 0 on its own first tick — the same read-then-advance
+    // law XXV.f measured for panbrello with the DC probe. DUET stepped
+    // first and was one `speed*4` ahead for the whole command (the sine
+    // probe read 4 11 17 where the oracle read 0 6 11). And
+    // csf_note_change resets `vibrato_position` on a new note and never
+    // touches `tremolo_position`, so the tremolo swing runs on across
+    // the notes of a phrase; DUET rewound it at every trigger.
+    const gpa = std.testing.allocator;
+    var smp_data = [_]i16{0} ** 64;
+    var samples = [1]itf.Sample{.{ .length = 64, .data = &smp_data }};
+    var insts = [1]itf.Instrument{itf.blankInstrument()};
+    for (&insts[0].note_map, 0..) |*e, n| e.* = .{ .note = @intCast(n), .sample = 1 };
+    var mod = itf.Module{
+        .gpa = undefined, // never deinit'd: all storage is test-local
+        .arena = undefined,
+        .flags = .{ .instruments = true, .stereo = true },
+        .samples = &samples,
+        .instruments = &insts,
+    };
+    const p = try gpa.create(Player);
+    defer gpa.destroy(p);
+    p.* = Player.init(&mod, 48000);
+    const ch = &p.channels[0];
+    const R = Player.fxIdx('R');
+
+    // ---- THE FIRST TICK OF A FRESH `Rxy` APPLIES ENTRY 0, which is
+    // zero swing on the sine: the volume comes out untouched.
+    p.noteOn(ch, 61, 1);
+    ch.v.vol = 32;
+    ch.cell = .{ .fx = R, .fxparam = 0x18 };
+    p.handleEffect(ch, true);
+    p.updateVoices();
+    try std.testing.expectEqual(@as(i32, 32), ch.mod_vol);
+    try std.testing.expectEqual(@as(u8, 4), ch.trem_pos); // ... and THEN it steps
+
+    // ---- AND A NEW NOTE LEAVES IT WHERE IT IS.
+    ch.trem_pos = 100;
+    p.noteOn(ch, 61, 1);
+    try std.testing.expectEqual(@as(u8, 100), ch.trem_pos);
+    try std.testing.expectEqual(@as(u8, 0), ch.vib_pos); // the VIBRATO does rewind
 }

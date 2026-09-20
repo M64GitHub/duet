@@ -215,7 +215,16 @@ n=0; fail=0; skipped=0; known=0; newfiles=0
 # against openmpt goes +0.992 -> +0.995 and its level residual p90
 # 0.85 -> 0.80 dB, which is also the it-ab `moog` corr row +0.992 ->
 # +0.994 and its level p90 0.83 -> 0.68 dB (both re-pinned).
+# s149, XXVI.a/7 -- THE TWO TREMOLO DEFECTS, named and measured in
+# XXV.k (FINDINGS F73) and left deliberately: a fresh `Rxy` must read
+# the waveform at its CURRENT position and step afterwards (schism's
+# fx_tremolo, the same read-then-advance law XXV.f measured for
+# panbrello), and a new note must NOT rewind the tremolo position the
+# way it rewinds the vibrato's. ONE render moved, `tremolo.it` itself:
+# +0.908 -> +0.976, PASSES. Not one other file in the 378 carries an
+# `Rxy` where it could show.
 KNOWN_DIFF=" \
+render:tests/corpus/openmpt-tests/tremolo.it \
 render:tests/corpus/classics/1_channel_moog.it \
 render:tests/corpus/openmpt-tests/vol-env-carry.it \
 render:tests/corpus/openmpt-tests/flt-env-carry.it \
