@@ -41,7 +41,7 @@
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 CACHE=${LIB_AB_CACHE:-$HOME/.cache/duet-lib-ab}
-TAG=${LIB_AB_TAG:-tick-truncate}
+TAG=${LIB_AB_TAG:-dc-blocked}
 CAP=${LIB_AB_SECONDS:-20}
 OPT=${LIB_AB_OPT:-}                                # HEAD's mode: the default (Debug) unless told — one flag
 TAG_OPT=${LIB_AB_TAG_OPT:--Doptimize=ReleaseFast}  # the tag's: built once, so the fast one
@@ -79,50 +79,34 @@ n=0; fail=0; skipped=0; known=0; newfiles=0
 # cites the session that moved it; an entry nobody can explain is a
 # regression wearing a label.
 #
-# EMPTY SINCE s147, AND THAT IS THE POINT. The tag moved to
-# `tick-truncate` (THE TICK TRUNCATES — the tick is floored and the
-# remainder discarded, m64's ruling, internal_docs/SETTLED.md), and the
-# five rows that had been waiting outside the baseline went inside it
-# with the move: s141/s142's three `page:osc` dumps (the large band's
-# readout hint) and s143's two `page:chords` dumps (the signed chord
-# face's hint). A baseline with five standing exceptions cannot tell
+# EMPTY SINCE s147, AND THAT IS THE POINT. The tag is `dc-blocked`
+# (XXV.k THE BATCHED BASELINE MOVE, m64's ruling: five held fixes and
+# one tag step). The single entry that had been waiting here --
+# `render:tests/corpus/openmpt-tests/VibratoDouble.it`, XXV.j's own
+# doubled-vibrato test, the one file in 391 that could see the fix --
+# went INSIDE the tag with the move, exactly as s141/s142's three
+# `page:osc` dumps and s143's two `page:chords` dumps went inside
+# `tick-truncate`. A baseline with standing exceptions cannot tell
 # anyone anything. This one means ALL IDENTICAL or a real regression,
-# and nothing else. It was empty from s135 to s140 for the same reason,
-# when the tag moved to `chunk-exact` (THE CHIP CLOCK SLACK).
+# and nothing else. It was empty from s135 to s140 under `chunk-exact`
+# (THE CHIP CLOCK SLACK) and from s147's T4 to XXV.j under
+# `tick-truncate` (THE TICK TRUNCATES), for the same reason.
+#
+# WHAT `dc-blocked` CONTAINS, so a moved row can be read against it:
+#   XXV.k/1  ITTECH's `if (OldEffects) depth <<= 1` -- 0 rows here
+#            (12 of its 13 files live under local/, the 13th is new
+#            since `tick-truncate`)
+#   XXV.k/2  IT's own waveform tables, one pair -- 1 row, vibrato.it
+#   XXV.k/3  a voice that ENDS zeroes its declick gains -- 19 rows,
+#            every one a corpus file carrying a `^^^` or a `~~~`
+#   XXV.k/4  a DC blocker per chip strip -- 29 rows, every one with a
+#            chip in it, and dust-test/dusk-test byte-identical
+# plus the 129 files that were new since `tick-truncate` and join the
+# comparison for the first time under this one (F24).
 #
 # The shape of an entry, if one is ever needed again:
 #   sid-test  s129: the self-test's noise hat asked for 9 kHz ... clamped
-#
-# ONE ENTRY SINCE s147 (XXV.j THE CONFORMANCE SUITE), AND IT NEEDS m64's
-# RULING, NOT A STANDING EXCEPTION:
-#
-#   render:tests/corpus/openmpt-tests/VibratoDouble.it
-#     s147, XXV.j. VibratoDouble.it is openmpt's own test for IT's
-#     doubled vibrato: the volume column's Hx and the effect column's
-#     Hxy are SEPARATE commands sharing ONE depth memory, the volume
-#     column's parameter WINS when both sit on a row, and the two swings
-#     ADD. DUET let the effect column win and applied one swing, so it
-#     played the file's first four rows at depth 60 where IT plays 4 and
-#     its last four at 4 where IT plays 36. The module carries its own
-#     oracle -- channel 2 is a RECORDING of what channel 1 should sound
-#     like -- and our left channel now tracks that baked right channel
-#     to a median 2.5 cents where it was 60.4 (openmpt's own is 1.4).
-#     The row moved BY CONSTRUCTION and the file is the one that exists
-#     to catch it: ratio 0.9795, corr 0.52031, first diff at frame 216
-#     (tools/wav_diff.py), and NOTHING ELSE IN THE BASELINE MOVED --
-#     across tests/corpus/, gallery/ and local/ (391 modules, m64's 100
-#     talk songs and the 71 leads included) exactly TWO files put a
-#     vibrato in both columns of one cell, this one and
-#     local/_leads/jewels/spx-shuttledeparture.it.
-#     THE PASS FORBIDS BASELINE MOVES and m64 rules on them in a batch
-#     when the block closes (plans/CORRECTIONS.md, THE INVARIANTS), so
-#     this sits here with its citation until he moves the tag -- which
-#     is the right outcome, because a baseline carrying a KNOWN WRONG
-#     render is not a baseline either. The F47 waveform-table fix and
-#     ITTECH's OldEffects depth clause are the other two candidates for
-#     that same batch; both are MEASURED and UNCOMMITTED
-#     (internal_docs/BACKLOG.md, THE WAVEFORM TABLES).
-KNOWN_DIFF=" render:tests/corpus/openmpt-tests/VibratoDouble.it "
+KNOWN_DIFF=""
 is_known() { case "$KNOWN_DIFF" in *" $1 "*) return 0 ;; esac; return 1; }
 
 # run_sub BINDIR EXE OUTFILE ARGS...  — every @OUT@ in ARGS becomes OUTFILE
