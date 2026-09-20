@@ -90,6 +90,17 @@ BIN=./zig-out/bin/duet
 OMP="openmpt123 --render --no-float --dither 0 --samplerate 48000 --channels 2 --force"
 
 corr() { # corr <name> <file> <expect> [seconds-cap]
+  # THE LENGTH COLUMN IS PART OF THE ROW (s155, XXV C6/PART 0 — F119).
+  # Pearson runs over the OVERLAP, so a render that simply STOPS is
+  # very nearly invisible to it: s154's fixture is 42 % short and still
+  # scores +0.992 against a right render's +0.998, a fifth of this
+  # script's own DRIFT bar. `dur` was built as a separate judge for the
+  # one fixture that needed it; every `corr` row already renders BOTH
+  # sides, so the same check costs nothing here and no row can hide a
+  # transport that ends in the wrong place again. Same bar as `dur` and
+  # as tools/it-conform.py: max(0.15 s, 3 % of the oracle), and no
+  # pinned number to go stale. A CAPPED row caps both sides, so it
+  # measures only the two engines' end-time rounding (~0.016 s).
   name=$1 file=$2 expect=$3 secs=${4:-0}
   if [ "$secs" -gt 0 ]; then
     $BIN --render "$T/$name-ours.wav" --seconds "$secs" "$file" >/dev/null 2>&1
@@ -101,7 +112,16 @@ corr() { # corr <name> <file> <expect> [seconds-cap]
   c=$(python3 tools/swm_compare.py "$T/$name-ours.wav" "$T/$name.it.wav" \
       | sed -n '1s/envelope correlation \([+-][0-9.]*\).*/\1/p')
   flag=$(python3 -c "print('DRIFT' if abs($c - ($expect)) > 0.03 else '')")
-  printf "%-16s %s  expect %s  %s\n" "$name" "$c" "$expect" "$flag"
+  len=$(python3 - "$T/$name-ours.wav" "$T/$name.it.wav" <<'PYEOF'
+import sys, wave
+def secs(p):
+    with wave.open(p) as w: return w.getnframes() / float(w.getframerate())
+o, r = secs(sys.argv[1]), secs(sys.argv[2])
+d = o - r
+print("len %+6.2fs %s" % (d, "LEN-DIFF" if abs(d) > max(0.15, 0.03 * r) else ""))
+PYEOF
+)
+  printf "%-16s %s  expect %s  %-6s %s\n" "$name" "$c" "$expect" "$flag" "$len"
 }
 
 dur() { # dur <name> <file> — THE LENGTH JUDGE (s154, XXV C5b).
