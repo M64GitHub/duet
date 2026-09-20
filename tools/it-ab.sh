@@ -210,6 +210,20 @@ corr tick-residue   tests/corpus/inst/tick-residue.it   +1.000
 # from the stale gains of the note before, player.zig:2679 — it is
 # not the surround law.
 corr surround       tests/corpus/inst/surround.it       +1.000
+# S9E / S9F PLAY BACKWARD (s147, T7) — the row that would have caught
+# the SAMPLE'S DIRECTION. Neither command is in ITTECH.TXT or IT.TXT:
+# they are ModPlug's S9x extensions, and they are in because BOTH
+# reference players run them and real modules use them (7 of the 30
+# leads still under 0.90 carry S9F; 0 of the 41 now OK do). The file's
+# sample is three bursts at falling levels, so forward reads
+# LOUD-MID-QUIET and reversed reads QUIET-MID-LOUD; seven of its nine
+# blocks differ between an engine that plays the command and one that
+# ignores it. Measured at authoring: with the commands +1.000 at lag 0,
+# without them +0.375 at lag 250 ms (quarters +0.329 +0.037 +0.435
+# +0.737). It is also the corpus's FIRST file with a ping-pong loop, a
+# sustain loop of either kind, or any S9x past S91 — mkit could not
+# even write those flags until this session.
+corr play-backward  tests/corpus/inst/play-backward.it  +1.000
 
 echo "== the pitch rows (I.3d++ — tools/wav_pitch.py, cents not correlation) =="
 # pitch-scale.it is the UNIT-SCALE LADDER: plateaus of known envelope

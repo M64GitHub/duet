@@ -119,6 +119,12 @@ const Voice = struct {
     muted: bool = false,
 
     pos: u64 = 0, // 32.32 fixed
+    /// THE DIRECTION. A ping-pong loop's own state until s147, and
+    /// since then also what `S9F` PLAY BACKWARD sets and `S9E` PLAY
+    /// FORWARD clears — one flag for both, the way both references
+    /// keep it. A new note resets it (`ch.v = .{}` in `noteOn`), a
+    /// released sustain loop clears it (`releaseSustain`), and
+    /// nothing else touches it.
     reverse: bool = false,
     keyoff: bool = false,
     /// keyoff as the PREVIOUS tick's envelopes saw it — openmpt reads
@@ -1135,6 +1141,7 @@ pub const Player = struct {
             for (&self.bg) |*v| {
                 if (!v.active or v.host_chan != JAM_HOST) continue;
                 v.keyoff = true;
+                releaseSustain(v);
                 v.fading = true;
                 v.killing = true;
                 v.fadeout_vol = @min(v.fadeout_vol, 8192);
@@ -1147,6 +1154,7 @@ pub const Player = struct {
             for (&self.bg) |*v| {
                 if (!v.active or !self.isPreviewVoice(v)) continue;
                 v.keyoff = true;
+                releaseSustain(v);
                 v.fading = true;
                 v.fadeout_vol = @min(v.fadeout_vol, 8192);
             }
@@ -1156,6 +1164,7 @@ pub const Player = struct {
             if (!v.active or v.host_chan != JAM_HOST) continue;
             if (note != JAM_OFF_ALL and (v.note != note or v.keyoff)) continue;
             v.keyoff = true;
+            releaseSustain(v);
             // instrument mode: voiceTick runs the envelope release/fade.
             // sample mode: keyoff exits sustain loops; endless loops need
             // the brisk fixed-rate fade, one-shots just ring out.
@@ -2487,6 +2496,7 @@ pub const Player = struct {
     fn voiceKeyOff(self: *Player, v: *Voice) void {
         _ = self;
         v.keyoff = true;
+        releaseSustain(v);
         if (!v.env_vol.enabled) v.fading = true;
     }
 
@@ -2583,6 +2593,7 @@ pub const Player = struct {
                     self.voiceKeyOff(&ch.v);
                 } else {
                     ch.v.keyoff = true;
+                    releaseSustain(&ch.v);
                     if (ch.v.smp) |s| {
                         if (!s.flags.sustain) ch.v.active = false;
                     } else ch.v.active = false;
@@ -2593,6 +2604,7 @@ pub const Player = struct {
                 self.emit(.note_off, .it, chan_idx, cell.note, 0);
                 if (self.mod.flags.instruments) {
                     ch.v.keyoff = true;
+                    releaseSustain(&ch.v);
                     ch.v.fading = true;
                 } else {
                     // no instrument = no fadeout concept: ~~~ cuts (IT sample mode)
@@ -3010,8 +3022,18 @@ pub const Player = struct {
             // S90 surround off / S91 surround ON (IT.TXT: "Set surround
             // sound! ... This is a pseudo-panning command"). S91 centres
             // the pan the way both references do — the flag, not the
-            // position, is what the mixer reads. The rest of S9x is
-            // ModPlug's extension block and DUET does not implement it.
+            // position, is what the mixer reads.
+            //
+            // S9E PLAY FORWARD / S9F PLAY BACKWARD (s147, T7) are
+            // ModPlug's, not IT's: neither ITTECH.TXT nor IT.TXT has
+            // them. They are in because BOTH reference players run
+            // them — openmpt reverses the sample (measured, the ramp
+            // probes in internal_docs/BATTERY.md) and schism's
+            // player/effects.c does the same with the ping-pong
+            // direction flag — and real modules lean on them; that is
+            // exactly the s147 law (internal_docs/SETTLED.md, S9E/S9F
+            // PLAY BACKWARD). The REST of the block — S98/S99 reverb,
+            // S9A–S9D — is still unimplemented and reads as a no-op.
             0x9 => if (tick0) {
                 switch (y) {
                     0 => ch.surround = false,
@@ -3019,6 +3041,8 @@ pub const Player = struct {
                         ch.surround = true;
                         ch.pan = 32;
                     },
+                    0xE => ch.v.reverse = false,
+                    0xF => playBackward(ch),
                     else => {},
                 }
             },
@@ -3974,6 +3998,50 @@ pub const Player = struct {
         return .{ .begin = 0, .end = smp.length, .pingpong = false, .active = false };
     }
 
+    /// `S9F` PLAY BACKWARD — turn the voice round, and SEEK first if it
+    /// has not moved yet.
+    ///
+    /// MEASURED against openmpt 0.8.9 with ramp probes (s147, T7 — a
+    /// ramp sample decodes the rendered value straight back into a
+    /// sample position, so every case reads off one render): a voice
+    /// still sitting at position 0 jumps to the END of the window it is
+    /// about to run in — the ACTIVE LOOP's end when one is active, be
+    /// it normal, ping-pong, sustain or sustain ping-pong, and the last
+    /// frame otherwise — so `note` + `S9F` plays the whole sample, or
+    /// the whole loop, in reverse. A voice already under way simply
+    /// turns round where it stands, which is how a module sweeps a
+    /// held note backwards mid-row.
+    ///
+    /// The `!lp.active` half of the guard is schism's own condition and
+    /// it earns its keep: a backward voice that has just reached 0 and
+    /// has not been reaped yet gets sent round again instead of dying.
+    fn playBackward(ch: *Channel) void {
+        const v = &ch.v;
+        if (!v.active) return;
+        const smp = v.smp orelse return;
+        if (smp.length == 0) return;
+        const lp = activeLoop(v);
+        const note = ch.cell.note >= 1 and ch.cell.note <= 120;
+        if (v.pos == 0 and (note or !lp.active)) {
+            // the mixer clamps the index, so a loop that ends AT the
+            // sample's end needs no special case here
+            v.pos = @as(u64, if (lp.active) lp.end else smp.length - 1) << 32;
+        }
+        v.reverse = true;
+    }
+
+    /// A RELEASED sustain loop hands the voice to the normal loop, and
+    /// the direction goes with it: both references clear the backward
+    /// flag at that hand-off, so an `S9F` run inside a sustain loop
+    /// comes out FORWARD. A key-off on a voice with NO sustain loop
+    /// leaves the flag alone — the two probes that say so render
+    /// byte-identical data chunks (s147, T7).
+    fn releaseSustain(v: *Voice) void {
+        if (v.smp) |s| {
+            if (s.flags.sustain) v.reverse = false;
+        }
+    }
+
     /// Advance v.pos by inc (respecting loops). Returns false if the voice ended.
     fn advance(v: *Voice, inc: u64) bool {
         const smp = v.smp.?;
@@ -3985,10 +4053,29 @@ pub const Player = struct {
         if (v.reverse) {
             if (v.pos >= begin + inc) {
                 v.pos -= inc;
-            } else {
+            } else if (lp.active and lp.pingpong) {
+                // THE PING-PONG TURN: reflect off the loop's start.
                 v.pos = begin + (begin + inc - v.pos);
                 v.reverse = false;
                 if (v.pos >= end) v.pos = if (end > 0) end - 1 else 0;
+            } else if (lp.active) {
+                // A PLAIN LOOP RUN BACKWARDS (S9F) wraps the other way
+                // round: off the loop's start, back to its end. The
+                // forward branch below is this one mirrored.
+                const span = end - begin;
+                if (span == 0) {
+                    v.active = false;
+                    return false;
+                }
+                const under = (begin + inc) - v.pos; // 1..inc past begin
+                v.pos = end - 1 - ((under - 1) % span);
+            } else {
+                // NO LOOP: backward off the sample's start ENDS the
+                // voice. openmpt stops it — it does not bounce, and it
+                // does not wrap (measured, the ramp probe goes silent
+                // and stays silent).
+                v.active = false;
+                return false;
             }
         } else {
             v.pos += inc;
@@ -6130,4 +6217,158 @@ test "s147: surround is a centred voice with an inverted right, and every pan co
     try std.testing.expect(p.channels[0].surround);
     try std.testing.expect(p.channels[0].muted);
     try std.testing.expectEqual(@as(i32, 32), p.channels[0].pan);
+}
+
+// s147, T7 — S9E / S9F PLAY BACKWARD, the sample's DIRECTION.
+// ModPlug's two S9x extensions; neither ITTECH.TXT nor IT.TXT has
+// them, and DUET ignored both until this session. The corpus's half of
+// the pin (tests/corpus/inst/play-backward.it) proves the SOUND
+// against openmpt; this half pins the mechanism — the seek target, the
+// three loop kinds' backward ends, and the three roads that clear the
+// flag — which no correlation can localize.
+//
+// Every number here was measured on openmpt 0.8.9 with ramp probes: a
+// linear-ramp sample decodes each rendered frame straight back into a
+// sample position, so one render reads off a whole trajectory.
+test "s147: S9F plays backward — the seek, the three loop ends, and what clears it" {
+    const gpa = std.testing.allocator;
+    var smp_data = [_]i16{0} ** 4000;
+    var samples = [_]itf.Sample{
+        .{ .length = 4000, .data = &smp_data }, // 1: no loop
+        .{ // 2: a plain forward loop over the middle
+            .length = 4000,
+            .data = &smp_data,
+            .flags = .{ .loop = true },
+            .loop_begin = 1000,
+            .loop_end = 2000,
+        },
+        .{ // 3: the same window, ping-pong
+            .length = 4000,
+            .data = &smp_data,
+            .flags = .{ .loop = true, .pingpong = true },
+            .loop_begin = 1000,
+            .loop_end = 2000,
+        },
+        .{ // 4: a SUSTAIN loop over a different window, plus a normal one
+            .length = 4000,
+            .data = &smp_data,
+            .flags = .{ .loop = true, .sustain = true },
+            .loop_begin = 0,
+            .loop_end = 4000,
+            .sus_begin = 1000,
+            .sus_end = 2000,
+        },
+    };
+    var insts = [4]itf.Instrument{ .{}, .{}, .{}, .{} };
+    for (&insts, 1..) |*ins, n| {
+        for (&ins.note_map, 0..) |*e, k| e.* = .{ .note = @intCast(k), .sample = @intCast(n) };
+    }
+    var mod = itf.Module{
+        .gpa = undefined, // never deinit'd: all storage is test-local
+        .arena = undefined,
+        .flags = .{ .instruments = true, .stereo = true },
+        .samples = &samples,
+        .instruments = &insts,
+    };
+    const p = try gpa.create(Player);
+    defer gpa.destroy(p);
+    p.* = Player.init(&mod, 48000);
+    const one: u64 = 1 << 32; // one whole frame in 32.32
+
+    // ---- THE SEEK. A voice still at 0 with a NOTE on the row jumps to
+    // the end of the window it is about to run in: the sample's last
+    // frame when nothing loops, the ACTIVE LOOP's end when something
+    // does — the loop's, never the sample's, which is what separates
+    // this from schism's `length - 1` reading of the same rule.
+    const ch = &p.channels[0];
+    ch.cell = .{ .note = 61, .ins = 1, .fx = Player.fxIdx('S'), .fxparam = 0x9F };
+    p.noteOn(ch, 61, 1);
+    try std.testing.expectEqual(@as(u64, 0), ch.v.pos);
+    p.handleEffect(ch, true);
+    try std.testing.expect(ch.v.reverse);
+    try std.testing.expectEqual(@as(u64, 3999) << 32, ch.v.pos); // length - 1
+
+    ch.cell.ins = 2;
+    p.noteOn(ch, 61, 2);
+    p.handleEffect(ch, true);
+    try std.testing.expect(ch.v.reverse);
+    try std.testing.expectEqual(@as(u64, 2000) << 32, ch.v.pos); // the LOOP's end
+
+    ch.cell.ins = 4;
+    p.noteOn(ch, 61, 4);
+    p.handleEffect(ch, true);
+    try std.testing.expectEqual(@as(u64, 2000) << 32, ch.v.pos); // the SUSTAIN's
+
+    // ---- NO SEEK once it is under way. S9F on a later row (no note in
+    // the cell) turns the voice round where it stands, which is how a
+    // module sweeps a held note backwards mid-phrase.
+    ch.cell = .{ .note = 61, .ins = 1 };
+    p.noteOn(ch, 61, 1);
+    ch.v.pos = 1234 << 32;
+    ch.cell = .{ .fx = Player.fxIdx('S'), .fxparam = 0x9F };
+    p.handleEffect(ch, true);
+    try std.testing.expect(ch.v.reverse);
+    try std.testing.expectEqual(@as(u64, 1234) << 32, ch.v.pos);
+
+    // ---- S9E puts it forward again, also in place.
+    ch.cell = .{ .fx = Player.fxIdx('S'), .fxparam = 0x9E };
+    p.handleEffect(ch, true);
+    try std.testing.expect(!ch.v.reverse);
+    try std.testing.expectEqual(@as(u64, 1234) << 32, ch.v.pos);
+
+    // ---- A NEW NOTE resets the direction. (noteOn rebuilds the Voice,
+    // so this is structural — the assert is here because the LAW is
+    // openmpt's, not the struct's.)
+    ch.v.reverse = true;
+    ch.cell = .{ .note = 61, .ins = 1 };
+    p.noteOn(ch, 61, 1);
+    try std.testing.expect(!ch.v.reverse);
+
+    // ---- THE THREE BACKWARD ENDS, straight through `advance`.
+    // (a) NO LOOP: off the start is the END of the voice. openmpt goes
+    // silent and stays silent — it does not bounce and it does not wrap.
+    var v = Voice{ .active = true, .smp = &samples[0], .pos = 2 << 32, .reverse = true };
+    try std.testing.expect(Player.advance(&v, one));
+    try std.testing.expect(Player.advance(&v, one));
+    try std.testing.expectEqual(@as(u64, 0), v.pos);
+    try std.testing.expect(!Player.advance(&v, one));
+    try std.testing.expect(!v.active);
+
+    // (b) A PLAIN LOOP wraps the other way round: off loop_begin, back
+    // to loop_end, still backward. The forward wrap is this mirrored.
+    v = Voice{ .active = true, .smp = &samples[1], .pos = 1001 << 32, .reverse = true };
+    try std.testing.expect(Player.advance(&v, one));
+    try std.testing.expectEqual(@as(u64, 1000) << 32, v.pos);
+    try std.testing.expect(Player.advance(&v, one));
+    try std.testing.expectEqual(@as(u64, 1999) << 32, v.pos);
+    try std.testing.expect(v.reverse); // and it STAYS backward
+
+    // (c) A PING-PONG loop reflects instead — the turn it always had.
+    v = Voice{ .active = true, .smp = &samples[2], .pos = 1001 << 32, .reverse = true };
+    try std.testing.expect(Player.advance(&v, one));
+    try std.testing.expect(Player.advance(&v, one));
+    try std.testing.expect(!v.reverse);
+    try std.testing.expect(v.pos >= 1000 << 32 and v.pos < 1002 << 32);
+
+    // ---- A RELEASED SUSTAIN LOOP clears the direction, and a key-off
+    // with no sustain loop does NOT. The probe pair that says so
+    // renders byte-identical on the second case, so the asymmetry is
+    // the measurement, not a reading.
+    v = Voice{ .active = true, .smp = &samples[3], .reverse = true };
+    p.voiceKeyOff(&v);
+    try std.testing.expect(!v.reverse);
+
+    v = Voice{ .active = true, .smp = &samples[1], .reverse = true };
+    p.voiceKeyOff(&v);
+    try std.testing.expect(v.reverse);
+
+    // ---- AND NOTHING ELSE IN S9x MOVED. S98/S99 reverb and S9A-S9D
+    // are still unimplemented; they must stay no-ops rather than fall
+    // into a neighbour's case.
+    ch.v.reverse = false;
+    for ([_]u8{ 0x92, 0x93, 0x98, 0x99, 0x9A, 0x9B, 0x9C, 0x9D }) |param| {
+        p.doSpecial(ch, param, true);
+        try std.testing.expect(!ch.v.reverse);
+        try std.testing.expect(!ch.surround);
+    }
 }

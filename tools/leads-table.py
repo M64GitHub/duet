@@ -24,6 +24,7 @@ m64's own curation surface — this tool READS it and never writes it.
 Needs a built `./zig-out/bin/duet` and `openmpt123`; about 40 s at
 `-Doptimize=ReleaseFast` for the 71 files.
 """
+import importlib.util
 import os
 import re
 import subprocess
@@ -35,6 +36,45 @@ OUT = "local/LEADS.md"
 SHORTLIST = "local/SHORTLIST.md"
 
 CLASS_ORDER = ["CLOCK", "VOICE", "MIXED", "OK"]
+
+# THE CLASS BAR, and how close to it a score has to sit before a
+# RE-ROLLED reference render can push a row across it. 0.90 is
+# it-locate's own bar; 0.01 is three times the widest wobble measured
+# (spx-shuttledeparture, +0.899 / +0.899 / +0.898 over three runs).
+BAR, WOBBLE = 0.90, 0.01
+
+
+def features():
+    """tools/it-features.py, loaded by path — its name has a hyphen, so
+    `import` cannot reach it and every caller has to do this."""
+    spec = importlib.util.spec_from_file_location(
+        "it_features", os.path.join(ROOT, "tools", "it-features.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def stochastic(files):
+    """The files whose OWN BYTES make the reference render irreproducible.
+
+    RV (random volume) and RP (random panning) are re-rolled by openmpt
+    on EVERY render — measured at s147 T3/F15: `1_channel_moog.it` still
+    differs run to run with `--dither 0` because instrument 3 carries
+    RP 12, and zeroing every RV/RP byte in a copy makes it
+    byte-identical twice over. So a row whose file carries either is a
+    row whose score moves a little each time nobody touched anything,
+    and a class bar it sits on is not a measurement.
+    """
+    itf = features()
+    out = set()
+    for f in files:
+        try:
+            t = itf.tokens_of(itf.scan(f))
+        except Exception:
+            continue
+        if "ins:rand_vol" in t or "ins:rand_pan" in t:
+            out.add(f)
+    return out
 
 
 def lead_files(d):
@@ -155,9 +195,41 @@ def main():
     def short(p):
         return os.path.relpath(p, LEADS_DIR)
 
+    # THE STOCHASTIC ROWS, and the class counts they make a RANGE.
+    # A row whose file carries RV or RP is scored against a reference
+    # the oracle re-rolls every render; when such a row sits within
+    # WOBBLE of the class bar its class is not reproducible, and the
+    # counts must say so rather than move by one between two tasks
+    # that changed nothing.
+    stoch = stochastic(list(rows))
+    for f, r in rows.items():
+        r["stoch"] = f in stoch
+        r["wobbly"] = r["stoch"] and (abs(r["naive"] - BAR) <= WOBBLE
+                                      or abs(r["honest"] - BAR) <= WOBBLE)
+        # the class this row would take if the re-roll pushed it across
+        r["alt"] = None
+        if r["wobbly"]:
+            r["alt"] = ("OK" if r["cls"] != "OK" else
+                        ("CLOCK" if r["honest"] >= BAR else
+                         "MIXED" if r["maxlag"] >= 20 else "VOICE"))
+
     counts = {c: 0 for c in CLASS_ORDER}
+    spread = {c: 0 for c in CLASS_ORDER}  # rows that could land elsewhere
     for r in rows.values():
         counts[r["cls"]] = counts.get(r["cls"], 0) + 1
+        if r["alt"]:
+            spread[r["alt"]] = spread.get(r["alt"], 0) + 1
+            spread[r["cls"]] = spread.get(r["cls"], 0) - 1
+
+    def count_str(c):
+        lo = hi = counts.get(c, 0)
+        n = spread.get(c, 0)
+        if n > 0:
+            hi += n
+        elif n < 0:
+            lo += n
+        return "%d" % lo if lo == hi else "%d–%d" % (lo, hi)
+
     ordered = sorted(rows.items(), key=lambda kv: kv[1]["honest"])
     zero_lag = sum(1 for r in rows.values() if r["maxlag"] == 0)
     mono_yes = sum(1 for r in rows.values() if r["mono"] == "yes")
@@ -169,14 +241,27 @@ def main():
              "worst-first table, both quarter vectors and the lags, re-measured from the files "
              "themselves. Edit the tool, not this file. `local/SHORTLIST.md` is m64's own "
              "curation surface and is only ever READ here (for each file's author and source URL).\n")
-    L.append("**THE CLASSES.** " + " · ".join("**%s %d**" % (c, counts.get(c, 0)) for c in CLASS_ORDER)
+    L.append("**THE CLASSES.** " + " · ".join("**%s %s**" % (c, count_str(c)) for c in CLASS_ORDER)
              + " — over **%d** files under `%s`.%s\n" % (len(rows), LEADS_DIR,
                "  **%d unreadable:** %s" % (len(failed), ", ".join(short(f) for f in failed)) if failed else ""))
-    L.append("**THE SHAPE OF THE POOL.** %d of %d files want lag 0 in every quarter; %d still walk a "
+    nstoch = sum(1 for r in rows.values() if r["stoch"])
+    nwob = sum(1 for r in rows.values() if r["wobbly"])
+    L.append("**A COUNT GIVEN AS A RANGE IS A STOCHASTIC ROW.** %d of the %d files carry RV "
+             "(random volume) or RP (random panning), and `openmpt123` re-rolls those every "
+             "render — measured at s147 T3 (FINDINGS F15), where `1_channel_moog.it` stayed "
+             "irreproducible under `--dither 0` until every RV/RP byte in a copy was zeroed. "
+             "Such a row is marked **`~`** below, and a class that could go either way is "
+             "written `VOICE–OK`. **%d** of them %s within %.2f of the 0.90 class bar, so "
+             "the counts above are RANGES rather than numbers that move between two tasks "
+             "which changed nothing — `jewels/spx-shuttledeparture.it` scored +0.899, "
+             "+0.899, +0.898 over three consecutive runs (FINDINGS F35). A range is never a "
+             "regression.\n" % (nstoch, len(rows), nwob,
+                                 "sits" if nwob == 1 else "sit", WOBBLE))
+    L.append("**THE SHAPE OF THE POOL.** %d of %d files want lag 0 in every quarter; %d still walk%s a "
              "monotone lag ladder (`mono yes`, the tell for cumulative tick arithmetic); the mean gap "
              "between the honest and the naive score is **%.4f**. A pool whose lags have collapsed to "
              "zero is a pool whose scores are content numbers with nothing subtracted.\n"
-             % (zero_lag, len(rows), mono_yes, gap))
+             % (zero_lag, len(rows), mono_yes, "s" if mono_yes == 1 else "", gap))
     if rows:
         worst = ordered[0]
         L.append("**THE WORST FILE** is `%s` at **%+.3f** honest.  **THE SPREAD:** %d under 0.60, "
@@ -196,18 +281,19 @@ def main():
              "quarter wanting ≥ 20 ms · **OK** naive ≥ 0.90.\n" % secs)
     L.append("**RE-MEASURE:**\n\n```sh\npython3 tools/leads-table.py\n```\n")
     L.append("| file | class | honest | naive | was (class honest/naive) | honest quarters | "
-             "naive quarters | lags (ms) | maxlag | mono | by | source |")
-    L.append("|---|---|---|---|---|---|---|---|---|---|---|---|")
+             "naive quarters | lags (ms) | maxlag | mono | rnd | by | source |")
+    L.append("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     for path, r in ordered:
         s = short(path)
         by, src = meta.get(s, ("", ""))
-        L.append("| `%s` | **%s** | %+.3f | %+.3f | %s | %s | %s | %s | %d | %s | %s | %s |"
-                 % (s, r["cls"], r["honest"], r["naive"], prev.get(s, "—"),
+        L.append("| `%s` | **%s**%s | %+.3f | %+.3f | %s | %s | %s | %s | %d | %s | %s | %s | %s |"
+                 % (s, r["cls"], "–%s" % r["alt"] if r["alt"] else "",
+                    r["honest"], r["naive"], prev.get(s, "—"),
                     fmt(r["h"]), fmt(r["n"]), " ".join(str(x) for x in r["g"]),
-                    r["maxlag"], r["mono"], by,
+                    r["maxlag"], r["mono"], "~" if r["stoch"] else "", by,
                     "[%s](%s)" % (re.sub(r"^https?://(www\.)?([^/]+).*", r"\2", src), src) if src else ""))
     for path, why in sorted(failed.items()):
-        L.append("| `%s` | **FAIL** | | | | | | | | | | %s |" % (short(path), why))
+        L.append("| `%s` | **FAIL** | | | | | | | | | | | %s |" % (short(path), why))
     text = "\n".join(L) + "\n"
 
     if dry:
@@ -215,7 +301,7 @@ def main():
     else:
         open(OUT, "w", encoding="utf-8").write(text)
         print("leads-table: wrote %s — %d rows, %s" % (OUT, len(rows),
-              " ".join("%s %d" % (c, counts.get(c, 0)) for c in CLASS_ORDER)), file=sys.stderr)
+              " ".join("%s %s" % (c, count_str(c)) for c in CLASS_ORDER)), file=sys.stderr)
     if err.strip():
         print(err.strip(), file=sys.stderr)
     return 0

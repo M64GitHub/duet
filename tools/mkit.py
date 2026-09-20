@@ -260,7 +260,8 @@ class Song:
         self.message = b""
 
     def add_sample(self, name, data, c5speed=8363, vol=64, loop=None,
-                   dfp=0, vib=None, gvl=64, bits=8):
+                   dfp=0, vib=None, gvl=64, bits=8, pingpong=False,
+                   sus=None, sus_pingpong=False):
         # data: iterable of signed ints — -128..127 at bits=8 (the
         # default, what every caller before s107 wrote), -32768..32767
         # at bits=16. dfp: sample default pan — bit 7 SET = use (the
@@ -274,10 +275,19 @@ class Song:
         # frames of an oscillator, so 8-bit quantization is not tape
         # hiss down at -48 dB — it is a step pattern that repeats every
         # cycle, which the ear hears as a fixed buzz riding the note.
+        #
+        # THE OTHER THREE LOOP KINDS (s147, T7). ITTECH's sample Flg
+        # carries four loop bits, not one: 16 use loop, 32 use sustain
+        # loop, 64 ping-pong loop, 128 ping-pong sustain loop. mkit
+        # wrote only the first for 147 sessions, so tests/corpus/ had
+        # no file of any other kind — which is how S9E/S9F PLAY
+        # BACKWARD went unnoticed. `pingpong` makes `loop` bidi, `sus`
+        # is (begin, end) for the sustain loop and `sus_pingpong`
+        # makes THAT one bidi.
         assert bits in (8, 16)
         self.samples.append(
             (name.encode()[:25], list(data), c5speed, vol, loop, dfp,
-             vib or (0, 0, 0, 0), gvl, bits))
+             vib or (0, 0, 0, 0), gvl, bits, pingpong, sus, sus_pingpong))
         return len(self.samples)  # 1-based
 
     def add_instrument(self, ins):
@@ -321,7 +331,8 @@ class Song:
             body += ins.pack()
 
         smp_data_offsets = []
-        for name, data, c5, vol, loop, dfp, vib, gvl, bits in self.samples:
+        for (name, data, c5, vol, loop, dfp, vib, gvl, bits,
+             pingpong, sus, sus_pp) in self.samples:
             smp_offsets.append(pos + len(body))
             sh = bytearray(0x50)
             sh[0:4] = b"IMPS"
@@ -332,6 +343,12 @@ class Song:
                 flg |= 2
             if loop:
                 flg |= 16
+                if pingpong:
+                    flg |= 64
+            if sus:
+                flg |= 32
+                if sus_pp:
+                    flg |= 128
             sh[0x12] = flg
             sh[0x13] = vol
             sh[0x14:0x14 + len(name)] = name
@@ -340,6 +357,8 @@ class Song:
             struct.pack_into("<I", sh, 0x30, len(data))
             if loop:
                 struct.pack_into("<II", sh, 0x34, loop[0], loop[1])
+            if sus:
+                struct.pack_into("<II", sh, 0x40, sus[0], sus[1])
             struct.pack_into("<I", sh, 0x3C, c5)
             sh[0x4C], sh[0x4D], sh[0x4E], sh[0x4F] = vib
             smp_data_offsets.append(len(body) + 0x48)  # patch later
@@ -351,7 +370,8 @@ class Song:
             body += struct.pack("<HH4x", len(packed), p.rows)
             body += packed
 
-        for i, (name, data, c5, vol, loop, dfp, vib, gvl, bits) in enumerate(self.samples):
+        for i, smp in enumerate(self.samples):
+            data, bits = smp[1], smp[8]
             struct.pack_into("<I", body, smp_data_offsets[i], pos + len(body))
             if bits == 16:
                 body += b"".join(struct.pack("<h", v) for v in data)
@@ -2254,6 +2274,85 @@ def inst_corpus(dirpath):
     p.set(63, 1, note="^^^")
     s.orders = [0]
     emit(s, "surround.it")
+
+    # ---- play-backward (s147, T7) — S9E / S9F, THE DIRECTION.
+    # ModPlug's two S9x extensions: S9F plays the sample BACKWARD, S9E
+    # puts it forward again. Neither is in ITTECH.TXT or IT.TXT, and
+    # DUET ignored both until s147 — while SEVEN of the thirty leads
+    # still scoring under 0.90 carry S9F against NONE of the forty-one
+    # that came back OK, and tests/corpus/ had not one file with any
+    # S9x past S91.
+    #
+    # THE SIGNAL IS THE SAMPLE'S OWN ENVELOPE, not its waveform: three
+    # equal bursts at falling levels (110 / 48 / 14, a 17 dB range)
+    # with silent gaps. Forward it reads LOUD-MID-QUIET; reversed it
+    # reads QUIET-MID-LOUD, which an RMS-envelope correlation cannot
+    # miss. A ramp would have been blind here — reversing a sawtooth
+    # leaves its envelope flat.
+    #
+    #   block 0 (r00)  ins 1, plain note              FORWARD (control)
+    #   block 1 (r08)  ins 1, note + S9F              BACKWARD whole
+    #   block 2 (r16)  ins 1, note, S9F two rows on   turn in place, then
+    #                                                 backward off the
+    #                                                 start = SILENCE
+    #   block 3 (r24)  ins 1, note + S9E              FORWARD (a no-op)
+    #   block 4 (r32)  ins 1, note + S9F, S9E at r34  back, then forward
+    #   block 5 (r40)  ins 2, forward LOOP + S9F      loops BACKWARD
+    #   block 6 (r48)  ins 3, PING-PONG loop + S9F    starts backward,
+    #                                                 then bounces
+    #   block 7 (r56)  ins 4, SUSTAIN loop + S9F,     backward swells,
+    #                  === at r59                     then the release
+    #                                                 turns it FORWARD
+    #   block 8 (r64)  ins 5, SUSTAIN PING-PONG        backward, then it
+    #                  + S9F, === at r67               bounces; then the
+    #                                                  release turns it
+    #
+    # Blocks 0 and 3 are the two an engine with no S9x gets right; the
+    # other seven are what it gets wrong, which is why the file scores
+    # +1.000 with the command and far less without it. Blocks 5-8 are
+    # also the corpus's FIRST coverage of a ping-pong loop and of both
+    # sustain loop kinds — mkit could not write those flags before.
+    BURST = 1200
+    GAP = 200
+
+    def bursts():
+        out = []
+        for amp in (110, 48, 14):
+            if out:
+                out += [0] * GAP
+            for i in range(BURST):
+                out.append(int(round(amp * math.sin(2 * math.pi * i / 20))))
+        return out  # 4000 frames: 3 bursts, 2 gaps
+
+    s = Song("play backward", speed=6, tempo=125)
+    b = bursts()
+    FULL = (0, len(b))
+    one = s.add_sample("burst", b)                       # no loop
+    lp = s.add_sample("burst loop", b, loop=FULL)
+    pp = s.add_sample("burst bidi", b, loop=FULL, pingpong=True)
+    su = s.add_sample("burst sus", b, sus=FULL)
+    sp = s.add_sample("burst sus bidi", b, sus=FULL, sus_pingpong=True)
+    for n, smp in (("one", one), ("loop", lp), ("bidi", pp),
+                   ("sus", su), ("sus bidi", sp)):
+        s.add_instrument(Instrument(n, sample=smp))
+    p = s.pattern(rows=72)
+    p.set(0, 0, note="C-5", ins=1)                       # forward control
+    p.set(8, 0, note="C-5", ins=1, fx="S9F")             # backward whole
+    p.set(16, 0, note="C-5", ins=1)                      # turn in place...
+    p.set(18, 0, fx="S9F")                               # ...and run out
+    p.set(24, 0, note="C-5", ins=1, fx="S9E")            # S9E = no-op
+    p.set(32, 0, note="C-5", ins=1, fx="S9F")            # back...
+    p.set(34, 0, fx="S9E")                               # ...then forward
+    p.set(40, 0, note="C-5", ins=2, fx="S9F")            # a loop, backward
+    p.set(47, 0, note="^^^")
+    p.set(48, 0, note="C-5", ins=3, fx="S9F")            # ping-pong, backward
+    p.set(55, 0, note="^^^")
+    p.set(56, 0, note="C-5", ins=4, fx="S9F")            # sustain, backward
+    p.set(59, 0, note="===")                             # the release turns it
+    p.set(64, 0, note="C-5", ins=5, fx="S9F")            # sustain ping-pong
+    p.set(67, 0, note="===")
+    s.orders = [0]
+    emit(s, "play-backward.it")
 
 
 def patloop_corpus(dirpath):
