@@ -278,6 +278,16 @@ const Channel = struct {
     target_freq: i32 = 0, // tone portamento goal (fg voice)
     nna_override: u8 = 255, // S73-S76 (255 = none)
     note_ok: bool = false, // last trigger was a real note (not cut/off/fade)
+    /// THE CHANNEL'S LAST NOTE, as the PATTERN spelled it (s148,
+    /// XXVI.b) — not `v.note`, which is the note-map's translation and
+    /// belongs to the voice. It exists for one reader: the empty-map
+    /// guard in `processRowEffects`, which asks "and if this cell has
+    /// no note of its own, which slot does the instrument number land
+    /// in?". A fresh channel remembers **C-0**, not silence, which is
+    /// what makes a bare instrument number on row 0 of a song land in
+    /// slot 1 (openmpt's `InitialNoteMemory.it` states the rule;
+    /// schismtracker seeds a voice `note = new_note = 1`).
+    last_note: u8 = 1,
 
     // channel-level modulation of the fg voice
     mod_vol: i32 = 64, // after tremolo/tremor, before envelopes
@@ -2280,6 +2290,68 @@ pub const Player = struct {
             // XIV: a DUSK cell belongs to DUSK (duskTick), same law.
             if (self.isDuskChan(ci)) continue;
 
+            // AN EMPTY MAP SLOT EATS THE WHOLE CELL (s148, XXVI.b).
+            // In INSTRUMENT MODE, a cell that carries an instrument
+            // number whose note-map slot holds NO SAMPLE is ignored
+            // ENTIRELY — the note, the volume column and the effect
+            // column, jumps and tempo changes included. The slot asked
+            // for is the cell's own note, or, when the cell has no note
+            // of its own, the channel's LAST NOTE, which is why a bare
+            // instrument number keeps landing in the same hole row
+            // after row.
+            //
+            // ITTECH.TXT does not carry this: all it says of the
+            // Note-Sample/Keyboard Table is "sample ranges from 1-99,
+            // 0=no sample" (:159), and IT.TXT is silent too. It is IT's
+            // own replay behaviour, and schismtracker — the read-only
+            // tiebreaker — implements it with the comment "probably the
+            // single biggest WTF replayer bug in Impulse Tracker".
+            // openmpt's NoMapEffects.it is built to prove it: its row 0
+            // is a bare instrument number pointing at an all-empty map,
+            // plus a `B00`. Honouring that jump sent us to order 0, the
+            // loop detector saw a repeat and ENDED THE SONG — 0.5 s of
+            // the 9.375 s the file plays, and its own message says "The
+            // pattern should play all the way through, with no tempo
+            // changes".
+            if (!self.isSidChan(ci) and self.mod.flags.instruments and
+                cell.ins != 0 and cell.ins <= self.mod.instruments.len)
+            {
+                // The note column WINS whatever is in it: a note-off,
+                // a cut or a fade is not a NOTE, so a cell carrying one
+                // survives the guard even when the channel's remembered
+                // note would have fallen in a hole — NoMapEffects rows
+                // 09 (`=== 02`) and 0A (`~~~ 02`) are exactly that pair,
+                // and their `JCC` is meant to run.
+                const want: u8 = if (cell.note != 0) cell.note else ch.last_note;
+                const ins = &self.mod.instruments[cell.ins - 1];
+                const mapped_smp = if (want >= 1 and want <= 120)
+                    ins.note_map[want - 1].sample
+                else
+                    1; // not a note: the cell survives
+                // AND THE SLOT HAS TO BE ONE SOMEBODY FILLED IN. schism
+                // asks `instruments[instr] != NULL`; under DUET's SLOT
+                // LAW every slot exists and a born-blank one maps every
+                // note to sample 0, so without this an instrument
+                // number nobody has written yet would eat the effect
+                // column of the row it is typed on — and openmpt's
+                // InstrumentNumberChange.it, whose row 2 names slot 99
+                // of a three-instrument file, would lose that cell.
+                // `isBlank` is the scan, so it is asked LAST and only
+                // about a cell the map has already condemned.
+                if (mapped_smp == 0 and !ins.isBlank()) {
+                    ch.last_note = want; // remembered, per the rule above
+                    ch.pending_smp = cell.ins; // and so is the instrument
+                    // Later ticks re-read `ch.cell`, so the columns are
+                    // cleared here and not merely skipped — otherwise a
+                    // multi-tick effect would run from tick 1 on.
+                    ch.cell.volcmd = .none;
+                    ch.cell.volparam = 0;
+                    ch.cell.fx = 0;
+                    ch.cell.fxparam = 0;
+                    continue;
+                }
+            }
+
             // SDx note delay: defer everything about this cell
             if (cell.fx == fxIdx('S') and cell.fxparam >> 4 == 0xD and !repeat) {
                 const d = cell.fxparam & 0xF;
@@ -2612,6 +2684,10 @@ pub const Player = struct {
         // clear it (probe pair q-off). The POSITION and the WAVEFORM
         // survive a note — only the offset goes.
         if (cell.note >= 1 and cell.note <= 120) ch.pan_brello = 0;
+
+        // The channel remembers the note the PATTERN spelled, mapped or
+        // not — the empty-map guard's input (s148, XXVI.b).
+        if (cell.note >= 1 and cell.note <= 120) ch.last_note = cell.note;
 
         // instrument column: remember instrument, reset volume — but
         // ONLY when this cell cannot RETRIGGER: ins alone, or a
@@ -6709,6 +6785,125 @@ test "s147: S9F plays backward — the seek, the three loop ends, and what clear
         try std.testing.expect(!ch.v.reverse);
         try std.testing.expect(!ch.surround);
     }
+}
+
+// s148, XXVI.b — AN EMPTY MAP SLOT EATS THE WHOLE CELL.
+//
+// The severest class of defect the conformance suite can name is a
+// LEN-DIFF: not a wrong note but a render whose LENGTH disagrees with
+// the oracle's, which means we are not playing the file. openmpt's
+// `NoMapEffects.it` was one — 0.5 s against 9.4 s — because its row 0
+// is a bare instrument number whose note map holds no sample, beside a
+// `B00`. We honoured the jump, went back to order 0, and the loop
+// detector ended the song after ONE of the twenty rows.
+//
+// ITTECH.TXT does not carry the rule. All it says of the
+// Note-Sample/Keyboard Table is "sample ranges from 1-99, 0=no sample"
+// (:159, :231), and IT.TXT is silent. schismtracker — the read-only
+// tiebreaker — implements it beside the comment "probably the single
+// biggest WTF replayer bug in Impulse Tracker": in INSTRUMENT MODE, a
+// cell with an instrument number whose slot for the cell's note (or,
+// with no note in the cell, for the channel's LAST NOTE) is empty is
+// dropped ENTIRELY, "including potentially present global effects".
+// The note is remembered, so the bare instrument numbers on the rows
+// after it keep landing in the same hole.
+test "s148 an empty map slot eats the whole cell" {
+    const gpa = std.testing.allocator;
+    var smp_data = [_]i16{0} ** 64;
+    var samples = [_]itf.Sample{.{ .length = 64, .data = &smp_data }};
+    // I01 maps everything; I02 maps NOTHING but is an instrument
+    // somebody wrote (a fadeout makes it non-blank, which is DUET's
+    // twin of schism's `instruments[instr] != NULL` under THE SLOT
+    // LAW); I03 maps C-5 (61) alone, which is what proves the guard
+    // asks about ONE slot and not about the instrument as a whole; I04
+    // is left BORN BLANK, the slot nobody has filled in yet.
+    var insts = [4]itf.Instrument{
+        itf.blankInstrument(), itf.blankInstrument(),
+        itf.blankInstrument(), itf.blankInstrument(),
+    };
+    for (&insts[0].note_map, 0..) |*e, k| e.* = .{ .note = @intCast(k), .sample = 1 };
+    insts[1].fadeout = 256;
+    insts[2].note_map[60] = .{ .note = 60, .sample = 1 };
+    var mod = itf.Module{
+        .gpa = undefined, // never deinit'd: all storage is test-local
+        .arena = undefined,
+        .flags = .{ .instruments = true, .stereo = true },
+        .samples = &samples,
+        .instruments = &insts,
+    };
+    const p = try gpa.create(Player);
+    defer gpa.destroy(p);
+    p.* = Player.init(&mod, 48000);
+    const B = Player.fxIdx('B'); // position jump — what NoMapEffects drops
+
+    // ---- THE INITIAL MEMORY IS C-0, NOT SILENCE. A fresh channel
+    // remembers note 1, which is why row 0 of a song can fall in the
+    // hole at all (openmpt's InitialNoteMemory.it states the rule;
+    // schism seeds a voice `note = new_note = 1`).
+    try std.testing.expectEqual(@as(u8, 1), p.channels[0].last_note);
+
+    // ---- A BARE INSTRUMENT NUMBER, NO NOTE, AND A JUMP. Instrument 2
+    // maps nothing, so the cell dies and the jump never happens. This
+    // is NoMapEffects.it row 0, and honouring that jump was the whole
+    // of the LEN-DIFF.
+    p.channels[0].cell = .{ .ins = 2, .fx = B, .fxparam = 0x00 };
+    p.processRowEffects(false);
+    try std.testing.expect(p.pending_jump == null);
+    try std.testing.expectEqual(@as(u8, 0), p.channels[0].cell.fx); // and the
+    try std.testing.expectEqual(@as(u8, 0), p.channels[0].cell.fxparam); // columns die with it
+    try std.testing.expectEqual(@as(u8, 2), p.channels[0].pending_smp); // the ins IS kept
+
+    // ---- THE NOTE IS REMEMBERED. A note in the cell is what the guard
+    // asks about, and it stays the channel's memory afterwards — the
+    // reason the rows after NoMapEffects' first one keep falling in.
+    p.channels[0].cell = .{ .note = 72, .ins = 2, .fx = B, .fxparam = 0x05 };
+    p.processRowEffects(false);
+    try std.testing.expect(p.pending_jump == null);
+    try std.testing.expectEqual(@as(u8, 72), p.channels[0].last_note);
+
+    // ---- A CUT, AN OFF OR A FADE IS NOT A NOTE. The note column wins
+    // whatever is in it, so these cells survive the guard even though
+    // the remembered note would have sunk them (NoMapEffects rows 09
+    // and 0A are exactly this pair, and their arpeggio is meant to run).
+    for ([_]u8{ itf.NOTE_OFF, itf.NOTE_CUT, itf.NOTE_FADE }) |control| {
+        p.channels[0].cell = .{ .note = control, .ins = 2, .fx = B, .fxparam = 0x07 };
+        p.processRowEffects(false);
+        try std.testing.expectEqual(@as(?u8, 0x07), p.pending_jump);
+    }
+
+    // ---- ONE SLOT, NOT THE INSTRUMENT. I03 maps C-5 and nothing else:
+    // the cell lives on that note and dies one semitone up.
+    p.channels[0].cell = .{ .note = 61, .ins = 3, .fx = B, .fxparam = 0x09 };
+    p.processRowEffects(false);
+    try std.testing.expectEqual(@as(?u8, 0x09), p.pending_jump);
+    try std.testing.expect(p.channels[0].v.active); // and the note played
+
+    p.channels[0].cell = .{ .note = 62, .ins = 3, .fx = B, .fxparam = 0x0A };
+    p.processRowEffects(false);
+    try std.testing.expect(p.pending_jump == null);
+
+    // ---- A FULLY MAPPED INSTRUMENT IS UNTOUCHED, which is every cell
+    // in every module that never met this rule.
+    p.channels[0].cell = .{ .note = 62, .ins = 1, .fx = B, .fxparam = 0x0B };
+    p.processRowEffects(false);
+    try std.testing.expectEqual(@as(?u8, 0x0B), p.pending_jump);
+
+    // ---- A SLOT NOBODY FILLED IN IS NOT AN INSTRUMENT. I04 is born
+    // blank, so its map is empty everywhere — and the cell lives, or
+    // an instrument number typed ahead of its instrument would eat the
+    // effect column of the row it is typed on.
+    try std.testing.expect(insts[3].isBlank());
+    p.channels[0].cell = .{ .note = 61, .ins = 4, .fx = B, .fxparam = 0x0C };
+    p.processRowEffects(false);
+    try std.testing.expectEqual(@as(?u8, 0x0C), p.pending_jump);
+
+    // ---- SAMPLE MODE NEVER SEES THE RULE: with no instruments there
+    // is no note map to be empty, and the `ins` column addresses a
+    // SAMPLE. (schism's guard is inside `if (SONG_INSTRUMENTMODE)`.)
+    mod.flags.instruments = false;
+    p.channels[0].cell = .{ .ins = 2, .fx = B, .fxparam = 0x0D };
+    p.processRowEffects(false);
+    try std.testing.expectEqual(@as(?u8, 0x0D), p.pending_jump);
 }
 
 // s147, XXV.f — Yxy PANBRELLO and its S5x waveform selector.

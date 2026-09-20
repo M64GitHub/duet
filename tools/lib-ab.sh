@@ -79,7 +79,21 @@ n=0; fail=0; skipped=0; known=0; newfiles=0
 # cites the session that moved it; an entry nobody can explain is a
 # regression wearing a label.
 #
-# EMPTY SINCE s147, AND THAT IS THE POINT. The tag is `dc-blocked`
+# EIGHT ENTRIES SINCE s148, AND EVERY ONE OF THEM IS AN openmpt PLAYER
+# TEST. XXVI.b closed the empty-map-slot rule (a cell whose instrument
+# number lands in a note-map slot with no sample is ignored ENTIRELY --
+# `NoMapEffects.it` rendered 0.5 s where the file plays 9.4 s). A
+# conformance fix MOVES THE FILE THAT TESTS IT, and that is the point of
+# the file; what it must not move is real music. It did not: the whole
+# corpus outside `openmpt-tests/` was measured first -- 0 of its 62 IT
+# modules can even reach the rule -- and lib-ab then said the same thing
+# by rendering all 378 rows. So these eight stand here with their
+# session, and the baseline keeps meaning what it means for everything
+# else. (25 of the 189 real modules under gallery/ and local/ DO reach
+# the rule, including two named leads, `a-dtranc` and `msk-oxy`; none of
+# them is in the baseline.)
+#
+# EMPTY FROM s147 TO s148, AND THAT IS THE POINT. The tag is `dc-blocked`
 # (XXV.k THE BATCHED BASELINE MOVE, m64's ruling: five held fixes and
 # one tag step). The single entry that had been waiting here --
 # `render:tests/corpus/openmpt-tests/VibratoDouble.it`, XXV.j's own
@@ -106,7 +120,25 @@ n=0; fail=0; skipped=0; known=0; newfiles=0
 #
 # The shape of an entry, if one is ever needed again:
 #   sid-test  s129: the self-test's noise hat asked for 9 kHz ... clamped
-KNOWN_DIFF=""
+# s148, XXVI.b — THE EMPTY MAP SLOT EATS THE WHOLE CELL. Eight of the
+# 140 openmpt IT player tests build a cell on an empty note-map slot,
+# so eight renders moved and NOTHING else did. Six moved up, one closed
+# a LEN-DIFF, and one (`PortaInsNum`) reads LOWER on the conformance
+# board while its render got BETTER -- taking out seven rows of wrong
+# silence left the remaining error dominating a scale-invariant
+# correlation's variance; the level residual against the oracle's own
+# left channel goes p90 106.75 dB -> 5.20 and 41 bad windows -> 26.
+# Every one of the eight carries its before/after in tools/it-conform.py's
+# TABLE.
+KNOWN_DIFF=" \
+render:tests/corpus/openmpt-tests/NoMapEffects.it \
+render:tests/corpus/openmpt-tests/NoMap.it \
+render:tests/corpus/openmpt-tests/emptyslot.it \
+render:tests/corpus/openmpt-tests/empty_sample_offset.it \
+render:tests/corpus/openmpt-tests/gxsmp.it \
+render:tests/corpus/openmpt-tests/gxsmp2.it \
+render:tests/corpus/openmpt-tests/PortaInsNum.it \
+render:tests/corpus/openmpt-tests/PortaInsNumCompat.it "
 is_known() { case "$KNOWN_DIFF" in *" $1 "*) return 0 ;; esac; return 1; }
 
 # run_sub BINDIR EXE OUTFILE ARGS...  — every @OUT@ in ARGS becomes OUTFILE
