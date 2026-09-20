@@ -2887,7 +2887,20 @@ pub const Player = struct {
                 self.doTonePorta(ch, self.gParam(ch, 0));
             },
             .vibrato => {
-                if (cell.volparam != 0) ch.mem_vib_depth = cell.volparam * 4;
+                // THE DEPTH DOUBLES UNDER OLD EFFECTS, FROM EITHER
+                // COLUMN (s147, XXV.k). ITTECH.TXT:846 writes the
+                // clause inside `Hxy` alone -- `depth = y*4; if
+                // (OldEffects) depth <<= 1;` -- and :424 says only that
+                // the volume column shares that memory, so the volume
+                // column's own half was MEASURED, not read: at depth 8
+                // openmpt swings +-50 cents with the flag clear and
+                // +-100 with it set, from the volume column exactly as
+                // from the effect column (internal_docs/BATTERY.md
+                // § THE OLD EFFECTS VIBRATO DEPTH).
+                if (cell.volparam != 0) {
+                    ch.mem_vib_depth = cell.volparam * 4;
+                    if (self.mod.flags.old_effects) ch.mem_vib_depth *= 2;
+                }
                 self.doVibrato(ch, tick0);
             },
         }
@@ -2959,7 +2972,23 @@ pub const Player = struct {
                 // write here is exactly that order, because handleVolCol
                 // has already run this tick.
                 const vc_wins = cell.volcmd == .vibrato and cell.volparam != 0;
-                if (y != 0 and !vc_wins) ch.mem_vib_depth = @intCast(y * 4);
+                if (y != 0 and !vc_wins) {
+                    ch.mem_vib_depth = @intCast(y * 4);
+                    // ITTECH.TXT:846 (Hxy) and :889 (Uxy), verbatim:
+                    // "if (OldEffects) depth <<= 1". IT.TXT:1685 says
+                    // it in prose -- "Vibrato is two times 'deeper'
+                    // with Old Effects on" -- and DUET ran the flag's
+                    // other two vibrato clauses (no tick-0 advance, the
+                    // inverted swing) for 147 sessions without this
+                    // one. Uxy stores y*4 here and divides the delta by
+                    // 4 at apply, so ITTECH's `depth = y` for the fine
+                    // command is the same number one scale over and
+                    // doubles in the same place. All three roads
+                    // measured against openmpt at depth 8: H +-50 ->
+                    // +-100 cents, U +-12.5 -> +-25, the volume column
+                    // +-50 -> +-100.
+                    if (self.mod.flags.old_effects) ch.mem_vib_depth *= 2;
+                }
                 self.doVibrato(ch, tick0);
             },
             fxIdx('I') => { // tremor
@@ -6998,4 +7027,87 @@ test "s147: the volume column's vibrato wins the depth, and the two columns add 
     ch.cell = .{ .volcmd = .vibrato, .volparam = 1 };
     p.updateVoices();
     try std.testing.expectEqual(one, ch.v.out_freq);
+}
+
+test "s147: OLD EFFECTS doubles the vibrato depth, from every road" {
+    // ITTECH.TXT:846 (`Hxy`) and :889 (`Uxy`) both end their depth
+    // clause with `if (OldEffects) depth <<= 1;`, and IT.TXT:1685 says
+    // it in prose: "Vibrato is two times 'deeper' with Old Effects on".
+    // DUET ran the flag's OTHER two vibrato clauses -- the position
+    // does not advance on tick 0, and the swing is inverted -- and
+    // never this one, for 147 sessions.
+    //
+    // The volume column is not in either document, so it was MEASURED
+    // against openmpt 0.8.9 on three probes at depth 8 (a steady tone,
+    // pitch-tracked; internal_docs/BATTERY.md § THE OLD EFFECTS
+    // VIBRATO DEPTH): the effect column swings ±50 cents with the flag
+    // clear and ±100 with it set, the fine command ±12.5 -> ±25, and
+    // the VOLUME COLUMN ±50 -> ±100 exactly like the effect column.
+    // So the doubling rides the shared memory, whichever column wrote
+    // it.
+    const gpa = std.testing.allocator;
+    var smp_data = [_]i16{0} ** 64;
+    var samples = [1]itf.Sample{.{ .length = 64, .data = &smp_data }};
+    var insts = [1]itf.Instrument{.{}};
+    for (&insts[0].note_map, 0..) |*e, n| e.* = .{ .note = @intCast(n), .sample = 1 };
+    const H = Player.fxIdx('H');
+    const U = Player.fxIdx('U');
+
+    const tick = struct {
+        fn run(pl: *Player, c: *Channel, cell: itf.Cell) void {
+            c.cell = cell;
+            pl.handleVolCol(c, false);
+            pl.handleEffect(c, false);
+        }
+    }.run;
+
+    for ([2]bool{ false, true }) |old| {
+        var mod = itf.Module{
+            .gpa = undefined, // never deinit'd: all storage is test-local
+            .arena = undefined,
+            .flags = .{
+                .instruments = true,
+                .stereo = true,
+                .linear_slides = true,
+                .old_effects = old,
+            },
+            .samples = &samples,
+            .instruments = &insts,
+        };
+        const p = try gpa.create(Player);
+        defer gpa.destroy(p);
+        p.* = Player.init(&mod, 48000);
+        const ch = &p.channels[0];
+        const want: u8 = if (old) 2 else 1;
+
+        // the effect column, ITTECH's own `depth = y * 4`
+        tick(p, ch, .{ .fx = H, .fxparam = 0x1F });
+        try std.testing.expectEqual(@as(u8, 60) * want, ch.mem_vib_depth);
+        // the FINE command shares the store (the /4 happens at apply)
+        tick(p, ch, .{ .fx = U, .fxparam = 0x18 });
+        try std.testing.expectEqual(@as(u8, 32) * want, ch.mem_vib_depth);
+        // the volume column, measured
+        tick(p, ch, .{ .volcmd = .vibrato, .volparam = 9 });
+        try std.testing.expectEqual(@as(u8, 36) * want, ch.mem_vib_depth);
+        // and a zero parameter still means "keep", doubled or not: the
+        // memory must not double twice on the rows that only re-use it
+        tick(p, ch, .{ .fx = H, .fxparam = 0x20 });
+        try std.testing.expectEqual(@as(u8, 36) * want, ch.mem_vib_depth);
+
+        // THE SWING ITSELF, in cents, at the probes' depth 8. Park the
+        // position on the sine's peak and read what updateVoices hands
+        // the mixer. Old effects also INVERTS the swing (the flag's
+        // second clause, which DUET has always had), so the peak reads
+        // DOWN there -- the magnitude is what doubles.
+        ch.v.active = true;
+        ch.v.freq = 100000;
+        tick(p, ch, .{ .fx = H, .fxparam = 0x18 });
+        ch.vib_pos = 64;
+        ch.cell = .{ .fx = H, .fxparam = 0x00 };
+        p.updateVoices();
+        const r = @as(f64, @floatFromInt(ch.v.out_freq)) / 100000.0;
+        const cents = @abs(1200.0 * @log2(r));
+        const expect: f64 = if (old) 100.0 else 50.0;
+        try std.testing.expect(@abs(cents - expect) < 1.0);
+    }
 }
