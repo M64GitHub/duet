@@ -2354,6 +2354,92 @@ def inst_corpus(dirpath):
     s.orders = [0]
     emit(s, "play-backward.it")
 
+    # ---- panbrello (s147, XXV.f) — Yxy AND ITS S5x WAVEFORM SELECTOR.
+    # NATIVE IT, not a ModPlug extension: IT.TXT names it ("Panbrello
+    # with speed x, depth y" — Jeffrey Lim coined the word "late one
+    # night after a friend suggested that there should be a random pan
+    # position command") and ITTECH.TXT gives the two implementation
+    # facts, "a table 4 times larger (hence 4 times slower) than
+    # vibrato or tremelo" and "if the waveform is set to random, then
+    # the 'speed' part of the command is interpreted as a delay".
+    # DUET ran neither for 147 sessions, while ELEVEN of m64's hundred
+    # talk songs use Yxy and tests/corpus/ had not one file with it.
+    #
+    # THE SIGNAL IS STEREO, AND IT HAS TO BE. Every other row in
+    # tools/it-ab.sh scores an RMS-envelope correlation over a MONO
+    # DOWNMIX, and a mono sum is very nearly invariant to where a
+    # signal is panned — such a row would pass whether or not this file
+    # plays. So this one is judged by tools/wav_lr.py: SEVEN sections,
+    # one per block, each an unambiguous side. Each block lives on its
+    # OWN CHANNEL so its panbrello position starts at zero and nothing
+    # carries in from the block before.
+    #
+    #   ours    R  L  =  R  R  =  =
+    #   no Yxy  =  =  =  =  =  L  =
+    #
+    #   block 0 ch1  SINE, the positive half (Y1F, 120 ticks)       R
+    #   block 1 ch2  THE HOLD: three rows of YFF park it left       L
+    #   block 2 ch3  ... and X80 CLEARS the park                    =
+    #   block 3 ch4  SQUARE: UNIPOLAR, 64 then 0, never -64         R
+    #   block 4 ch5  RAMP DOWN, a slow right-to-centre fall         R
+    #   block 5 ch6  THE BASE: X00 hard left + a +120 swing         =
+    #   block 6 ch7  RANDOM (S53): the speed nibble is a DELAY      =
+    #
+    # Block 3 is the one that separates IT's square from the bipolar
+    # one this tree's vibrato/tremolo carry: unipolar it averages +64
+    # and reads RIGHT, bipolar it averages zero and reads CENTRE.
+    # Block 5 reads the other way round — CENTRE with panbrello, LEFT
+    # without — because Yxy rides the pan the channel already has.
+    # Block 6 is STOCHASTIC in both engines (ours draws from the
+    # channel LCG, openmpt from its own): only the '=' is claimed, its
+    # numbers are never pinned.
+    #
+    # SPEED 4, not the corpus's usual 6: a block has to be a whole
+    # number of rows AND a whole number of the waveform's half-cycles,
+    # and 128 ticks is 32 rows only at speed 4.
+    s = Song("panbrello", speed=4, tempo=125)
+    t = s.add_sample("tone", tone(), loop=LOOP)
+    s.add_instrument(Instrument("tone", sample=t))
+
+    def block(ch, head_fx, cells):
+        """one 32-row pattern: the note + a set-up effect on row 0, the
+        block's own cells after it, and a cut on the last row."""
+        q = s.pattern(rows=32)
+        q.set(0, ch, note="C-5", ins=1, fx=head_fx)
+        for r, fx in cells:
+            q.set(r, ch, fx=fx)
+        q.set(31, ch, note="^^^")
+        s.orders.append(len(s.patterns) - 1)
+
+    s.orders = []
+    # 0 — the plain oscillation: speed 1 walks entry 0 to 119 over the
+    # block, which is the sine's whole positive half. RIGHT throughout.
+    block(0, "S50", [(r, "Y1F") for r in range(1, 31)])
+    # 1 — THE HOLD. Three rows of YFF (12 ticks at speed 15) land the
+    # read on entry 165, the sine at -50, and then the effect column
+    # goes empty: the offset STAYS and the pan is parked at 35/256 for
+    # twenty-seven rows. An engine that drops the offset with the
+    # command plays this block dead centre.
+    block(1, "S50", [(r, "YFF") for r in (1, 2, 3)])
+    # 2 — ... and what ENDS the park: the same three rows, then an X80.
+    # A command that SETS a pan clears the hold; a key-off and a pan
+    # SLIDE do not (that half is the unit test's).
+    block(2, "S50", [(r, "YFF") for r in (1, 2, 3)] + [(5, "X80")])
+    # 3 — THE SQUARE IS UNIPOLAR. Speed 4 runs nearly two full cycles,
+    # so the block averages +64 of pan, not zero.
+    block(3, "S52", [(r, "Y4F") for r in range(1, 31)])
+    # 4 — THE RAMP falls 64 -> 4 over the block: one slow sweep from
+    # hard right back towards the middle, the shape you can hear.
+    block(4, "S51", [(r, "Y1F") for r in range(1, 31)])
+    # 5 — THE BASE. X00 puts the channel hard left; the +120 square
+    # swing lands it at 120/256, which is CENTRE. Without panbrello the
+    # block is hard left — the one block that reads the other way.
+    block(5, "X00", [(1, "S52")] + [(r, "Y1F") for r in range(2, 31)])
+    # 6 — RANDOM: a fresh value every `speed` ticks (ITTECH's delay),
+    # depth 8 so the swing is +-64 and the block cannot leave centre.
+    block(6, "S53", [(r, "Y48") for r in range(1, 31)])
+    emit(s, "panbrello.it")
+
 
 def patloop_corpus(dirpath):
     """tests/corpus/patloop/ — the IT pattern-loop TRANSPORT laws

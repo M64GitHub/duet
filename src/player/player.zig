@@ -146,6 +146,11 @@ const Voice = struct {
     /// OVERRIDES it: the voice sits dead centre with one side's sign
     /// flipped (see `voiceTick`), so no pan position describes it.
     surround: bool = false,
+    /// PANBRELLO's offset (`Yxy`, s147 XXV.f), mirrored from the
+    /// channel like `pan` and frozen for a background voice. It is on
+    /// IT's OWN 0..256 pan scale, not our 0..64 one, because that is
+    /// where its arithmetic is exact — see `voiceTick`.
+    pan_brello: i32 = 0,
     freq: i32 = 0, // persistent Hz
     out_freq: i32 = 0, // this tick, after modulation
 
@@ -272,6 +277,21 @@ const Channel = struct {
     trem_pos: u8 = 0,
     trem_waveform: u8 = 0, // S4x
     mem_trem: u8 = 0, // Rxy
+    /// PANBRELLO (`Yxy` + `S5x`, s147 XXV.f — IT.TXT's own word, "the
+    /// vibrato/tremelo equivalent of panning"). `pan_pos` walks the
+    /// 256-entry table by `mem_pan_speed` a tick (a QUARTER of what
+    /// vibrato walks: ITTECH's "a table 4 times larger"); `pan_brello`
+    /// is the resulting offset on IT's 0..256 pan scale and is HELD
+    /// while no `Yxy` is on the row — measured, and cleared only by a
+    /// note or by a command that SETS a pan. `pan_rnd_*` serve the
+    /// random waveform, whose speed nibble ITTECH calls a DELAY.
+    pan_pos: u8 = 0,
+    pan_waveform: u8 = 0, // S5x: 0 sine, 1 ramp down, 2 square, 3 random
+    mem_pan_speed: u8 = 0, // Yxy's x
+    mem_pan_depth: u8 = 0, // Yxy's y
+    pan_brello: i32 = 0, // the HELD offset, 0..256 scale
+    pan_rnd_val: i32 = 0, // the drawn random value, -64..63
+    pan_rnd_count: u8 = 0, // ticks left before the next draw
     tremor_count: u8 = 0,
     tremor_on: bool = true,
     retrig_count: u8 = 0,
@@ -2550,6 +2570,14 @@ pub const Player = struct {
         const cell = ch.cell;
         const chan_idx: u8 = @intCast((@intFromPtr(ch) - @intFromPtr(&self.channels[0])) / @sizeOf(Channel));
 
+        // PANBRELLO's HELD offset ends at the next NOTE (s147, XXV.f —
+        // openmpt's own wording, measured). Here and not in noteOn
+        // because a TONE PORTAMENTO note clears it too, and noteOn
+        // early-returns on a glide; a key-off, a cut and a fade do NOT
+        // clear it (probe pair q-off). The POSITION and the WAVEFORM
+        // survive a note — only the offset goes.
+        if (cell.note >= 1 and cell.note <= 120) ch.pan_brello = 0;
+
         // instrument column: remember instrument, reset volume — but
         // ONLY when this cell cannot RETRIGGER: ins alone, or a
         // toneporta glide (whose noteOn early-returns and needs the
@@ -2801,6 +2829,7 @@ pub const Player = struct {
             },
             .pan => if (tick0) {
                 ch.pan = @min(@as(i32, cell.volparam), 64);
+                ch.pan_brello = 0;
                 ch.surround = false;
             },
             // memories latched at row start (latchRowMemories)
@@ -2939,10 +2968,15 @@ pub const Player = struct {
             fxIdx('W') => self.globalVolSlide(param, tick0, ch),
             fxIdx('X') => if (tick0) {
                 ch.pan = @as(i32, param) >> 2; // 0-255 -> 0-63
+                ch.pan_brello = 0; // a command that SETS a pan ends the hold
                 ch.surround = false; // IT.TXT, S91: "issuing either
                 // Xxx or S8x will cause the surround sound to be reset"
             },
-            fxIdx('Y') => {}, // panbrello: TODO (rare)
+            fxIdx('Y') => { // panbrello (s147, XXV.f)
+                if (x != 0) ch.mem_pan_speed = @intCast(x);
+                if (y != 0) ch.mem_pan_depth = @intCast(y);
+                self.doPanbrello(ch);
+            },
             fxIdx('Z') => if (tick0) {
                 // I.3d — Zxx through IT's DEFAULT macro config, the
                 // filter-control subset (schism midi-core defaults +
@@ -2984,6 +3018,12 @@ pub const Player = struct {
             0x4 => if (tick0) { // tremolo waveform
                 ch.trem_waveform = y & 3;
             },
+            0x5 => if (tick0) { // S5x panbrello waveform (s147, XXV.f)
+                // NOT masked: openmpt IGNORES S54-S5F, measured — the
+                // waveform keeps whatever it had (S55 does not select
+                // the ramp the way `& 3` would make it).
+                if (y < 4) ch.pan_waveform = @intCast(y);
+            },
             0x6 => if (tick0) { // tick delay: extend this row
                 self.frame_delay += y;
                 self.tick_count += y;
@@ -3017,6 +3057,7 @@ pub const Player = struct {
             },
             0x8 => if (tick0) { // pan 0-15 -> 0-64
                 ch.pan = @divTrunc(@as(i32, y) * 64 + 7, 15);
+                ch.pan_brello = 0; // and the panbrello hold with it
                 ch.surround = false; // IT.TXT's own reset rule (see Xxx)
             },
             // S90 surround off / S91 surround ON (IT.TXT: "Set surround
@@ -3171,6 +3212,47 @@ pub const Player = struct {
         if (tick0 and self.mod.flags.old_effects) return;
         ch.vib_pos +%= ch.mem_vib_speed *% 4;
         // temporary delta applied in updateVoices (out_freq)
+    }
+
+    /// PANBRELLO, one tick (s147, XXV.f). MEASURED off openmpt 0.8.9
+    /// with the DC probe — `internal_docs/BATTERY.md` § Yxy PANBRELLO
+    /// carries every clause and the probe that settled it. READ THEN
+    /// ADVANCE: the value applied on a tick is the one AT the current
+    /// position, so a fresh `Yxy` applies entry 0 on its own first
+    /// tick; the step is `speed`, a quarter of vibrato's, which is
+    /// ITTECH's "table 4 times larger (hence 4 times slower)". Runs on
+    /// EVERY tick, tick 0 included.
+    fn doPanbrello(self: *Player, ch: *Channel) void {
+        _ = self;
+        const depth: i32 = ch.mem_pan_depth;
+        const raw: i32 = blk: {
+            if (ch.pan_waveform == 3) {
+                // RANDOM — ITTECH: "if the waveform is set to random,
+                // then the 'speed' part of the command is interpreted
+                // as a delay". Measured: one value drawn every `speed`
+                // ticks (the first on the very first tick), and every
+                // tick at speed 0. The range is -64..63.
+                if (ch.pan_rnd_count == 0) {
+                    ch.rng = ch.rng *% 1103515245 +% 12345;
+                    ch.pan_rnd_val = @as(i32, @intCast((ch.rng >> 16) % 128)) - 64;
+                    ch.pan_rnd_count = ch.mem_pan_speed;
+                }
+                if (ch.pan_rnd_count > 0) ch.pan_rnd_count -= 1;
+                break :blk ch.pan_rnd_val;
+            }
+            const v: i32 = switch (ch.pan_waveform) {
+                1 => tables.pan_ramp_down_table[ch.pan_pos],
+                2 => tables.pan_square_table[ch.pan_pos],
+                else => tables.sine_table[ch.pan_pos],
+            };
+            ch.pan_pos +%= ch.mem_pan_speed;
+            break :blk v;
+        };
+        // the depth scale, on IT's 0..256 pan scale: (wave*depth+2)/8
+        // TRUNCATED TOWARDS ZERO, which is why the negative half of a
+        // waveform lands one unit short of the positive one (measured
+        // at depth 8: the sine's -64 reads -63).
+        ch.pan_brello = @divTrunc(raw * depth + 2, 8);
     }
 
     fn doTremor(self: *Player, ch: *Channel) void {
@@ -3595,7 +3677,15 @@ pub const Player = struct {
         const sep: i32 = self.mod.pan_sep;
         var p2 = 32 + @divTrunc((pan - 32) * sep, 128);
         if (!self.mod.flags.stereo) p2 = 32;
-        const fpan: f32 = @as(f32, @floatFromInt(std.math.clamp(p2, 0, 64))) / 64.0;
+        // PANBRELLO (s147, XXV.f) rides IT's own 0..256 pan scale, so
+        // the sum is taken there: our 0..64 position times four, plus
+        // Yxy's offset, CLAMPED (never wrapped — measured: XFF + a
+        // +120 swing parks at hard right, X00 - 120 at hard left).
+        // p*4/256 == p/64 exactly in binary, so a song with no Yxy
+        // renders bit-identically to before this line existed.
+        var p256: i32 = std.math.clamp(p2, 0, 64) * 4;
+        if (v.pan_brello != 0) p256 = std.math.clamp(p256 + v.pan_brello, 0, 256);
+        const fpan: f32 = @as(f32, @floatFromInt(p256)) / 256.0;
         v.tgt_l = amp * (1.0 - fpan);
         v.tgt_r = amp * fpan;
     }
@@ -3614,6 +3704,7 @@ pub const Player = struct {
             v.chan_vol = ch.chan_vol;
             v.pan = ch.pan;
             v.surround = ch.surround;
+            v.pan_brello = ch.pan_brello;
 
             var f: i64 = v.freq;
 
@@ -6371,4 +6462,247 @@ test "s147: S9F plays backward — the seek, the three loop ends, and what clear
         try std.testing.expect(!ch.v.reverse);
         try std.testing.expect(!ch.surround);
     }
+}
+
+// s147, XXV.f — Yxy PANBRELLO and its S5x waveform selector.
+// NATIVE IT, not a ModPlug extension: IT.TXT names it ("Panbrello with
+// speed x, depth y" — Jeffrey Lim coined the word "late one night after
+// a friend suggested that there should be a random pan position
+// command") and ITTECH.TXT gives the two implementation facts, "a table
+// 4 times larger (hence 4 times slower) than vibrato or tremelo" and
+// "if the waveform is set to random, then the 'speed' part of the
+// command is interpreted as a delay". Everything BETWEEN those two
+// sentences was measured on openmpt 0.8.9 with the DC probe
+// (internal_docs/BATTERY.md § THE DC PROBE, § Yxy PANBRELLO), because a
+// constant sample makes L and R read the pan gains back directly.
+//
+// The corpus's half of the pin is tests/corpus/inst/panbrello.it, and
+// it is judged by STEREO THIRDS (tools/wav_lr.py): the mono-downmix
+// correlation every other row in tools/it-ab.sh uses is very nearly
+// blind to where a signal is panned, so a correlation row would pass
+// whether or not this code ran. This half pins the arithmetic, the
+// hold and the memory, which no render can localize.
+test "s147: panbrello oscillates the pan, holds its last value, and keeps its own memory" {
+    const gpa = std.testing.allocator;
+    var smp_data = [_]i16{0} ** 64;
+    var samples = [1]itf.Sample{.{ .length = 64, .data = &smp_data }};
+    var insts = [1]itf.Instrument{.{}};
+    for (&insts[0].note_map, 0..) |*e, n| e.* = .{ .note = @intCast(n), .sample = 1 };
+    var mod = itf.Module{
+        .gpa = undefined, // never deinit'd: all storage is test-local
+        .arena = undefined,
+        .flags = .{ .instruments = true, .stereo = true },
+        .samples = &samples,
+        .instruments = &insts,
+    };
+    const p = try gpa.create(Player);
+    defer gpa.destroy(p);
+    p.* = Player.init(&mod, 48000);
+    const ch = &p.channels[0];
+
+    const Y = Player.fxIdx('Y');
+    const tick = struct {
+        fn run(pl: *Player, c: *Channel, param: u8) i32 {
+            c.cell = .{ .fx = Y, .fxparam = param };
+            pl.handleEffect(c, false);
+            return c.pan_brello;
+        }
+    }.run;
+
+    // ---- THE STEP IS `speed`, A QUARTER OF VIBRATO'S. ITTECH's "table
+    // 4 times larger": the same 256-entry tables, walked one `speed`
+    // per tick where doVibrato walks `speed * 4`, so Y8y takes 32 ticks
+    // for a full cycle where H8y takes 8.
+    ch.pan_pos = 0;
+    _ = tick(p, ch, 0x8F);
+    try std.testing.expectEqual(@as(u8, 8), ch.pan_pos);
+    _ = tick(p, ch, 0x8F);
+    try std.testing.expectEqual(@as(u8, 16), ch.pan_pos);
+
+    // ---- READ THEN ADVANCE. The value a tick applies is the one AT
+    // the position it arrives with, so a fresh Yxy applies entry 0 (the
+    // sine's zero) on its own first tick and only then moves on.
+    ch.pan_pos = 0;
+    ch.pan_waveform = 0;
+    try std.testing.expectEqual(@as(i32, 0), tick(p, ch, 0x8F));
+    // entry 8 of the sine is 12; (12*15 + 2) / 8 = 22
+    try std.testing.expectEqual(@as(i32, 22), tick(p, ch, 0x8F));
+
+    // ---- THE DEPTH SCALE: (wave * depth + 2) / 8 on IT's 0..256 pan
+    // scale, TRUNCATED TOWARDS ZERO. That truncation is the reason the
+    // negative half of a waveform lands one unit shy of the positive —
+    // measured at depth 8, where the scale is otherwise exactly 1 and a
+    // render IS the table: the sine's -64 reads back as -63.
+    ch.pan_pos = 64; // sine peak, +64
+    try std.testing.expectEqual(@as(i32, 64), tick(p, ch, 0x18));
+    ch.pan_pos = 192; // sine trough, -64
+    try std.testing.expectEqual(@as(i32, -63), tick(p, ch, 0x18));
+    ch.pan_pos = 64;
+    try std.testing.expectEqual(@as(i32, 120), tick(p, ch, 0x1F)); // (64*15+2)/8
+    ch.pan_pos = 192;
+    try std.testing.expectEqual(@as(i32, -119), tick(p, ch, 0x1F)); // NOT -120
+
+    // ---- THE WAVEFORMS, S5x. Two of the three are NOT the vibrato
+    // tables this file carries: the ramp is one step ahead of theirs
+    // from entry 1 on, and the square is UNIPOLAR — 64 then 0, never
+    // -64 (tables.zig § THE PANBRELLO TABLES).
+    p.doSpecial(ch, 0x51, true); // ramp down
+    try std.testing.expectEqual(@as(u8, 1), ch.pan_waveform);
+    ch.pan_pos = 0;
+    try std.testing.expectEqual(@as(i32, 64), tick(p, ch, 0x18));
+    ch.pan_pos = 1;
+    try std.testing.expectEqual(@as(i32, 63), tick(p, ch, 0x18)); // 63, not 64
+    ch.pan_pos = 255;
+    try std.testing.expectEqual(@as(i32, -63), tick(p, ch, 0x18)); // the -64 entry
+
+    p.doSpecial(ch, 0x52, true); // square
+    ch.pan_pos = 127;
+    try std.testing.expectEqual(@as(i32, 64), tick(p, ch, 0x18));
+    ch.pan_pos = 128;
+    try std.testing.expectEqual(@as(i32, 0), tick(p, ch, 0x18)); // 0, NOT -64
+
+    // S54-S5F are IGNORED, not masked: openmpt keeps the waveform it
+    // had, so S55 does NOT select the ramp the way `& 3` would.
+    p.doSpecial(ch, 0x55, true);
+    try std.testing.expectEqual(@as(u8, 2), ch.pan_waveform);
+    p.doSpecial(ch, 0x5F, true);
+    try std.testing.expectEqual(@as(u8, 2), ch.pan_waveform);
+    p.doSpecial(ch, 0x50, true);
+    try std.testing.expectEqual(@as(u8, 0), ch.pan_waveform);
+
+    // ---- RANDOM IS A DELAY, which is ITTECH's own clause and the one
+    // place the speed nibble stops being a speed. A value is drawn on
+    // the first tick and every `speed` ticks after it; at speed 0 it is
+    // drawn every tick. The value itself is stochastic and is NOT
+    // pinned — only its range and the length of the hold are.
+    p.doSpecial(ch, 0x53, true);
+    ch.pan_rnd_count = 0;
+    const first = tick(p, ch, 0x4F);
+    try std.testing.expect(first >= -120 and first <= 118); // raw -64..63 at depth 15
+    var held: usize = 1;
+    while (held < 4) : (held += 1)
+        try std.testing.expectEqual(first, tick(p, ch, 0x4F));
+    // the fourth tick after the draw is where the next one lands; over
+    // a long run the values must actually change (a stuck draw would
+    // pass every assertion above)
+    var seen_change = false;
+    var i: usize = 0;
+    while (i < 64) : (i += 1) {
+        if (tick(p, ch, 0x4F) != first) seen_change = true;
+    }
+    try std.testing.expect(seen_change);
+    p.doSpecial(ch, 0x50, true); // back to the sine for the rest
+
+    // ---- THE MEMORY is Yxy's OWN, one nibble at a time. ITTECH:486
+    // warns that E/F/G share theirs; Y has no such neighbour — a
+    // vibrato between two panbrellos changes neither, measured.
+    ch.pan_pos = 64;
+    _ = tick(p, ch, 0x1F);
+    try std.testing.expectEqual(@as(u8, 1), ch.mem_pan_speed);
+    try std.testing.expectEqual(@as(u8, 15), ch.mem_pan_depth);
+    ch.cell = .{ .fx = Player.fxIdx('H'), .fxparam = 0x86 };
+    p.handleEffect(ch, false);
+    try std.testing.expectEqual(@as(u8, 1), ch.mem_pan_speed); // untouched
+    try std.testing.expectEqual(@as(u8, 15), ch.mem_pan_depth);
+    try std.testing.expectEqual(@as(u8, 8), ch.mem_vib_speed); // ... and vice versa
+    ch.pan_pos = 64;
+    try std.testing.expectEqual(@as(i32, 120), tick(p, ch, 0x00)); // Y00 = both remembered
+    ch.pan_pos = 64;
+    _ = tick(p, ch, 0x80); // Y80 = new speed, remembered depth
+    try std.testing.expectEqual(@as(u8, 8), ch.mem_pan_speed);
+    try std.testing.expectEqual(@as(u8, 15), ch.mem_pan_depth);
+
+    // ---- THE HOLD. When Yxy stops appearing the LAST offset stays —
+    // the pan is parked off-centre and the position freezes where it
+    // stood. This is the clause that makes panbrello audible in files
+    // that write it on one row in eight.
+    ch.pan_pos = 64;
+    _ = tick(p, ch, 0x8F);
+    try std.testing.expectEqual(@as(i32, 120), ch.pan_brello);
+    const frozen = ch.pan_pos;
+    ch.cell = .{}; // a row with nothing on it
+    p.handleEffect(ch, true);
+    try std.testing.expectEqual(@as(i32, 120), ch.pan_brello);
+    try std.testing.expectEqual(frozen, ch.pan_pos);
+    // a key-off does not clear it either (measured: the two probes
+    // render byte-identical data chunks)
+    ch.cell = .{ .note = itf.NOTE_OFF };
+    p.triggerCell(ch);
+    try std.testing.expectEqual(@as(i32, 120), ch.pan_brello);
+    // ... nor does a pan SLIDE, which moves the base UNDER the offset
+    ch.mem_pan_slide = 0;
+    p.panSlide(ch, 0x10, false);
+    try std.testing.expectEqual(@as(i32, 120), ch.pan_brello);
+
+    // ---- WHAT DOES CLEAR IT: a NOTE, and any command that SETS a pan.
+    ch.pan_brello = 120;
+    ch.cell = .{ .fx = Player.fxIdx('X'), .fxparam = 0x80 };
+    p.handleEffect(ch, true);
+    try std.testing.expectEqual(@as(i32, 0), ch.pan_brello); // Xxx
+
+    ch.pan_brello = 120;
+    p.doSpecial(ch, 0x88, true);
+    try std.testing.expectEqual(@as(i32, 0), ch.pan_brello); // S8x
+
+    ch.pan_brello = 120;
+    ch.cell = .{ .volcmd = .pan, .volparam = 20 };
+    p.handleVolCol(ch, true);
+    try std.testing.expectEqual(@as(i32, 0), ch.pan_brello); // the volume column's
+
+    // a NOTE — including a TONE PORTAMENTO note, which never reaches
+    // noteOn's re-seed, which is why the clear lives in triggerCell
+    ch.pan_brello = 120;
+    ch.pan_pos = 77;
+    ch.cell = .{ .note = 61, .ins = 1, .fx = Player.fxIdx('G'), .fxparam = 0x08 };
+    ch.toneporta = true;
+    p.triggerCell(ch);
+    try std.testing.expectEqual(@as(i32, 0), ch.pan_brello);
+    // ... and the POSITION and WAVEFORM survive that note untouched —
+    // the one place panbrello parts company with vibrato and tremolo,
+    // whose positions noteOn zeroes
+    try std.testing.expectEqual(@as(u8, 77), ch.pan_pos);
+    ch.toneporta = false;
+
+    // ---- THE MIX: the offset rides IT's 0..256 scale on top of the
+    // channel pan and CLAMPS there, never wraps. A centred voice with
+    // +120 lands at 248/256; hard right with +120 parks at 256; hard
+    // left with -119 parks at 0.
+    ch.cell = .{};
+    ch.surround = false;
+    ch.pan = 32; // centre on our 0..64 scale = 128 on IT's
+    ch.pan_brello = 120;
+    p.noteOn(ch, 61, 1);
+    p.updateVoices();
+    try std.testing.expectEqual(@as(i32, 120), ch.v.pan_brello); // mirrored like pan
+    const tot = ch.v.tgt_l + ch.v.tgt_r;
+    try std.testing.expect(@abs(ch.v.tgt_r / tot - 248.0 / 256.0) < 1e-6);
+
+    ch.pan = 64; // hard right
+    ch.pan_brello = 120;
+    p.updateVoices();
+    try std.testing.expectEqual(@as(f32, 0.0), ch.v.tgt_l); // clamped at 256
+    ch.pan = 0; // hard left
+    ch.pan_brello = -119;
+    p.updateVoices();
+    try std.testing.expectEqual(@as(f32, 0.0), ch.v.tgt_r); // clamped at 0
+
+    // ---- AND ZERO IS THE OLD PATH, EXACTLY. A song with no Yxy must
+    // render bit-identically to one built before this code existed:
+    // p*4/256 is p/64 in binary, so the two agree to the last bit.
+    ch.pan = 20;
+    ch.pan_brello = 0;
+    p.updateVoices();
+    const l0 = ch.v.tgt_l;
+    const r0 = ch.v.tgt_r;
+    try std.testing.expectEqual(l0 + r0, (l0 + r0)); // (no NaN from a zero total)
+    try std.testing.expectEqual(@as(f32, 20.0 / 64.0), r0 / (l0 + r0));
+
+    // ---- SURROUND EATS IT, and that is openmpt's behaviour too: the
+    // offset is still COMPUTED (S90 later in the song reveals it
+    // intact, measured), but a surround voice ignores pan entirely.
+    ch.surround = true;
+    ch.pan_brello = 120;
+    p.updateVoices();
+    try std.testing.expectEqual(-ch.v.tgt_r, ch.v.tgt_l); // still the fold-down
+    try std.testing.expectEqual(@as(f32, 0.0), ch.v.tgt_l + ch.v.tgt_r);
 }

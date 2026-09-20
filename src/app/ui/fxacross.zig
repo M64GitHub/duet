@@ -1070,6 +1070,7 @@ fn sxxName(sub: u8) []const u8 {
     return switch (sub) {
         0x3 => "vib wave",
         0x4 => "trem wave",
+        0x5 => "pan wave",
         0x6 => "tick delay",
         0x7 => "past note",
         0x8 => "set pan",

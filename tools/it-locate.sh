@@ -26,10 +26,15 @@
 # A file that fails to load prints LOAD-FAIL and its reason. Needs a built
 # ./zig-out/bin/duet and openmpt123 (brew). Renders land in $IT_AB_DIR
 # (default /tmp/it-locate). Filenames with spaces are fine — quote them.
+# $DUET_BIN names a DIFFERENT binary, which is how a task measures its own
+# payoff: build the tag into a --prefix, point DUET_BIN at it, run the same
+# files into a second $IT_AB_DIR, and diff the two boards (s147, XXV.f).
+# Remember what this board CANNOT see: it is a MONO correlation, so a pan
+# change moves nothing in it — read tools/wav_lr.py for that axis.
 secs=30
 [ "$1" = "-s" ] && { secs=$2; shift 2; }
 T="${IT_AB_DIR:-/tmp/it-locate}"; mkdir -p "$T"
-BIN=./zig-out/bin/duet
+BIN=${DUET_BIN:-./zig-out/bin/duet}
 [ -x "$BIN" ] || { echo "it-locate: $BIN missing - zig build first" >&2; exit 2; }
 printf "%-42s %-5s %7s %7s %7s %4s  %-30s %-30s %s\n" \
   "file" "class" "honest" "naive" "maxlag" "mono" "honest quarters" "naive quarters" "lags (ms)"

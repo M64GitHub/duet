@@ -234,7 +234,7 @@ pub const IT_FX = [_]Entry{
     .{ .code = 22, .label = "V", .name = "GLOBAL VOLUME", .desc = "xx = 0-128, the whole song at once" },
     .{ .code = 23, .label = "W", .name = "GLOBAL VOL SLIDE", .desc = "xy = up x / down y per tick; WxF WFy once, fine" },
     .{ .code = 24, .label = "X", .name = "SET PAN", .desc = "xx = $00 left .. $80 middle .. $FF right" },
-    .{ .code = 25, .label = "Y", .name = "PANBRELLO", .desc = "xy = speed x, depth y - stored, NOT PLAYED yet" },
+    .{ .code = 25, .label = "Y", .name = "PANBRELLO", .desc = "xy = speed x, depth y - the vibrato of the PAN" },
     .{ .code = 26, .label = "Z", .name = "MIDI MACRO / FILTER", .desc = "xx < $80 = cutoff (under SF0), $80-$8F = resonance" },
     DUET_ROW,
 };
@@ -284,11 +284,13 @@ pub const DUET_FX = [_]Entry{
 
 /// The S family: the sub-command is the parameter's HIGH nibble, so a
 /// pick keeps the low nibble the value already dialed. Only what this
-/// player runs is offered (the $17-$1B precedent) — S0/S1/S2/S5/S9 are
-/// IT's dead or unimplemented corners.
+/// player runs is offered (the $17-$1B precedent) — S0/S1/S2/S9 are
+/// IT's dead or unimplemented corners (S5x joined the list at s147,
+/// with Yxy).
 pub const IT_SXX = [_]Entry{
     .{ .code = 0x30, .label = "S3x", .family = true, .name = "SET VIBRATO WAVEFORM", .desc = "x = 0 sine, 1 ramp down, 2 square, 3 random" },
     .{ .code = 0x40, .label = "S4x", .family = true, .name = "SET TREMOLO WAVEFORM", .desc = "x = 0 sine, 1 ramp down, 2 square, 3 random" },
+    .{ .code = 0x50, .label = "S5x", .family = true, .name = "SET PANBRELLO WAVEFORM", .desc = "x = 0 sine, 1 ramp down, 2 square, 3 random - Yxy reads it" },
     .{ .code = 0x60, .label = "S6x", .family = true, .name = "TICK DELAY", .desc = "x = extra ticks added to THIS row" },
     .{ .code = 0x70, .label = "S7x", .family = true, .name = "PAST NOTE / ENVELOPE", .desc = "x = 0 cut 1 off 2 fade, 3-6 NNA, 7-C envelopes" },
     .{ .code = 0x80, .label = "S8x", .family = true, .name = "SET PAN", .desc = "x = 0 left .. F right (the coarse 16-step pan)" },
@@ -1002,8 +1004,14 @@ test "applyIt writes the dialect: fx keeps the param, S keeps the value, vol cla
     var out = applyIt(.it_fx, cell, IT_FX[6]); // G
     try t.expectEqual(@as(u8, 7), out.fx);
     try t.expectEqual(@as(u8, 0x24), out.fxparam);
-    // the S pick replaces ONLY the sub-command nibble
-    out = applyIt(.it_sxx, out, IT_SXX[7]); // SCx note cut
+    // the S pick replaces ONLY the sub-command nibble. Found by LABEL,
+    // not by index: s147's S5x row shifted every index below it and
+    // broke this line, which is the second time a list grew under it.
+    const scx = blk: {
+        for (&IT_SXX) |*e| if (std.mem.eql(u8, e.label, "SCx")) break :blk e.*;
+        unreachable;
+    };
+    out = applyIt(.it_sxx, out, scx); // SCx note cut
     try t.expectEqual(IT_S, out.fx);
     try t.expectEqual(@as(u8, 0xC4), out.fxparam); // the dialed 4 survives
     // a volume command inherits the parameter, clamped into its range

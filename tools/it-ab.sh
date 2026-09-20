@@ -150,14 +150,16 @@ level() { # level <name> <file> <bar-db> [secs] — THE LOUDNESS JUDGE (s32).
   printf "%-16s %s\n" "$name" "$v"
 }
 
-pan() { # pan <name> <file>  — stereo thirds; PAN-DIFF if the side
-        # signature (the L/R/= letters) disagrees between the renders
-  name=$1 file=$2
+pan() { # pan <name> <file> [sections=3]  — stereo sections; PAN-DIFF
+        # if the side signature (the L/R/= letters) disagrees between
+        # the renders. `sections` is 3 for the thirds rows and one per
+        # BLOCK for a file built in blocks (panbrello.it: 7).
+  name=$1 file=$2 secn=${3:-3}
   $BIN --render "$T/$name-ours.wav" "$file" >/dev/null 2>&1
   cp "$file" "$T/$name.it"
   $OMP "$T/$name.it" >/dev/null 2>&1
-  o=$(python3 tools/wav_lr.py "$T/$name-ours.wav" 3)
-  r=$(python3 tools/wav_lr.py "$T/$name.it.wav" 3)
+  o=$(python3 tools/wav_lr.py "$T/$name-ours.wav" "$secn")
+  r=$(python3 tools/wav_lr.py "$T/$name.it.wav" "$secn")
   osig=$(echo "$o" | grep -oE '[0-9]:[LR=]' | tr -d '\n')
   rsig=$(echo "$r" | grep -oE '[0-9]:[LR=]' | tr -d '\n')
   flag=""
@@ -264,13 +266,32 @@ level nna-keepvol   tests/corpus/inst/nna-keepvol.it    1.5
 # misalignment was most of this row too.)
 level moog          tests/corpus/classics/1_channel_moog.it 1.5 30
 
-echo "== the pan rows (stereo thirds — expect 1:L 2:R 3:L on dpan, 1:L 2:R 3:= on pps) =="
+echo "== the pan rows (stereo sections — expect 1:L 2:R 3:L on dpan, 1:L 2:R 3:= on pps, R L = R R = = on panbrello) =="
 pan env-pan       tests/corpus/inst/env-pan.it
 pan dpan-priority tests/corpus/inst/dpan-priority.it
 # pps-pan (I.2e): PPS 32 / PPC C-5 — C-4 hard L, C-6 hard R, C-5
 # centred; the side signature must MATCH openmpt's (it does: 1:L 2:R
 # 3:=, pinned session 28).
 pan pps-pan       tests/corpus/inst/pps-pan.it
+# PANBRELLO (s147, XXV.f) — the row that would have caught Yxy, and it
+# is a PAN row for a reason. Yxy is native IT (IT.TXT: "Panbrello with
+# speed x, depth y"; ITTECH: "a table 4 times larger (hence 4 times
+# slower) than vibrato or tremelo" and the random waveform's speed is
+# "interpreted as a delay"), DUET ran none of it until s147, and
+# ELEVEN of m64's hundred talk songs use it. A `corr` row here would
+# be WORTHLESS: measured at authoring, the mono-downmix correlation of
+# this very file is +0.999 WITH the feature AND +0.999 WITHOUT it —
+# summing L+R is very nearly invariant to where a signal is panned,
+# which is the same blind spot that made IT SURROUND read as silence.
+# Seven sections, one per block, and the SIDE SIGNATURE is the pin:
+#   ours / openmpt   R L = R R = =
+#   no panbrello     = = = = = L =
+# Block 4 separates IT's UNIPOLAR square (64 then 0) from the bipolar
+# one vibrato/tremolo carry here; block 6 is the one that reads the
+# other way, because Yxy rides the pan the channel already has. Block
+# 7 is RANDOM and therefore stochastic in BOTH engines: only its '='
+# is claimed, never its numbers.
+pan panbrello     tests/corpus/inst/panbrello.it 7
 
 echo "== openmpt instrument tests =="
 # EnvLoops +0.823 -> +0.825 and s77 +0.912 -> +0.999 in I.3d+ (s31):

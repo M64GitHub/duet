@@ -48,6 +48,34 @@ pub const square_table: [256]i8 = blk: {
     break :blk t;
 };
 
+/// THE PANBRELLO TABLES (s147, XXV.f) — IT's OWN waveform set, read
+/// off openmpt 0.8.9 entry by entry with the DC probe at depth 8, where
+/// the depth scale is exactly 1 and a render IS the table
+/// (`internal_docs/BATTERY.md` § THE DC PROBE). `Yxy` reads them with a
+/// position that steps by `speed`, not `speed*4` — ITTECH's "a table 4
+/// times larger (hence 4 times slower) than vibrato or tremelo".
+///
+/// TWO OF THE THREE DIFFER FROM THE PAIR ABOVE, which is why they are
+/// their own tables: the ramp is one step ahead of `ramp_down_table`
+/// from entry 1 on, and the square is UNIPOLAR — 64 then 0, never -64.
+/// The same measurement says openmpt's VIBRATO and TREMOLO read these
+/// two as well, so `ramp_down_table`/`square_table` above are the
+/// divergent ones; they are left alone because changing them moves the
+/// sound baseline of every module with an `S31`/`S41`/`S32`/`S42`
+/// (`internal_docs/GOTCHAS.md` § THE WAVEFORM TABLES).
+/// The sine is shared: `sine_table` above matched openmpt exactly.
+pub const pan_ramp_down_table: [256]i8 = blk: {
+    var t: [256]i8 = undefined;
+    for (&t, 0..) |*v, i| v.* = @intCast(64 - (@as(i32, @intCast(i)) + 1) / 2);
+    break :blk t;
+};
+
+pub const pan_square_table: [256]i8 = blk: {
+    var t: [256]i8 = undefined;
+    for (&t, 0..) |*v, i| v.* = if (i < 128) 64 else 0;
+    break :blk t;
+};
+
 /// volume-column g (tone portamento) parameter -> Gxx rate
 pub const vc_portamento = [10]u8{ 0, 1, 4, 8, 16, 32, 64, 96, 128, 255 };
 
@@ -59,4 +87,12 @@ test "table anchors" {
     try std.testing.expectEqual(@as(i8, 0), sine_table[0]);
     try std.testing.expectEqual(@as(i8, 64), sine_table[64]);
     try std.testing.expectEqual(@as(i8, -64), sine_table[192]);
+    // the panbrello pair, measured off openmpt (s147, XXV.f)
+    try std.testing.expectEqual(@as(i8, 64), pan_ramp_down_table[0]);
+    try std.testing.expectEqual(@as(i8, 63), pan_ramp_down_table[1]);
+    try std.testing.expectEqual(@as(i8, 63), pan_ramp_down_table[2]);
+    try std.testing.expectEqual(@as(i8, 0), pan_ramp_down_table[128]);
+    try std.testing.expectEqual(@as(i8, -64), pan_ramp_down_table[255]);
+    try std.testing.expectEqual(@as(i8, 64), pan_square_table[127]);
+    try std.testing.expectEqual(@as(i8, 0), pan_square_table[128]);
 }
