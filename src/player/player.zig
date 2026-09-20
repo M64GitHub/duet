@@ -3318,8 +3318,8 @@ pub const Player = struct {
                 break :blk ch.pan_rnd_val;
             }
             const v: i32 = switch (ch.pan_waveform) {
-                1 => tables.pan_ramp_down_table[ch.pan_pos],
-                2 => tables.pan_square_table[ch.pan_pos],
+                1 => tables.ramp_down_table[ch.pan_pos],
+                2 => tables.square_table[ch.pan_pos],
                 else => tables.sine_table[ch.pan_pos],
             };
             ch.pan_pos +%= ch.mem_pan_speed;
@@ -3386,6 +3386,10 @@ pub const Player = struct {
         }
     }
 
+    /// The vibrato/tremolo waveform at `pos` (s147, XXV.k: IT's own
+    /// tables, the same ones `Yxy` panbrello reads and the same shapes
+    /// the sample auto-vibrato block has had inline since I.3d). The
+    /// SQUARE is the one that moved: unipolar, 64 then 0, never -64.
     fn waveValue(ch: *Channel, waveform: u8, pos: u8) i32 {
         return switch (waveform) {
             1 => tables.ramp_down_table[pos],

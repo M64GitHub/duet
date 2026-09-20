@@ -33,48 +33,40 @@ pub const sine_table: [256]i8 = blk: {
     break :blk t;
 };
 
-pub const ramp_down_table: [256]i8 = blk: {
-    var t: [256]i8 = undefined;
-    for (&t, 0..) |*v, i| {
-        // 64 at 0 falling to -64 (sawtooth down)
-        v.* = @intCast(64 - @as(i32, @intCast(i)) / 2);
-    }
-    break :blk t;
-};
-
-pub const square_table: [256]i8 = blk: {
-    var t: [256]i8 = undefined;
-    for (&t, 0..) |*v, i| v.* = if (i < 128) 64 else -64;
-    break :blk t;
-};
-
-/// THE PANBRELLO TABLES (s147, XXV.f) — IT's OWN waveform set, read
-/// off openmpt 0.8.9 entry by entry with the DC probe at depth 8, where
-/// the depth scale is exactly 1 and a render IS the table
-/// (`internal_docs/BATTERY.md` § THE DC PROBE). `Yxy` reads them with a
-/// position that steps by `speed`, not `speed*4` — ITTECH's "a table 4
-/// times larger (hence 4 times slower) than vibrato or tremelo".
+/// IT'S WAVEFORM PAIR, AND IT IS ONE PAIR (s147, XXV.k). Vibrato
+/// (`S3x`), tremolo (`S4x`) and panbrello (`S5x`) all read THESE —
+/// measured off openmpt 0.8.9 entry by entry with the DC probe, at a
+/// depth whose scale is exactly 1 so a render IS the table
+/// (`internal_docs/BATTERY.md` § THE DC PROBE, § THE WAVEFORM TABLES).
+/// XXV.f read them for panbrello alone and kept a second, divergent
+/// copy here for the other two because changing those moved the sound
+/// baseline; XXV.k moved it, and the copies are gone.
 ///
-/// TWO OF THE THREE DIFFER FROM THE PAIR ABOVE, which is why they are
-/// their own tables: the ramp is one step ahead of `ramp_down_table`
-/// from entry 1 on, and the square is UNIPOLAR — 64 then 0, never -64.
-/// The same measurement says openmpt's VIBRATO and TREMOLO read these
-/// two as well, so `ramp_down_table`/`square_table` above are the
-/// divergent ones; they are left alone because changing them moves the
-/// sound baseline of every module with an `S31`/`S41`/`S32`/`S42`
-/// (`internal_docs/GOTCHAS.md` § THE WAVEFORM TABLES).
-/// The sine is shared: `sine_table` above matched openmpt exactly.
-pub const pan_ramp_down_table: [256]i8 = blk: {
+/// RAMP DOWN is `64 - ((i+1)>>1)`: 64, 63, 63, 62, 62 ... -64. The
+/// `+1` is INVISIBLE to vibrato and tremolo and load-bearing for
+/// panbrello — those two step the position by `speed*4`, so it is
+/// always a multiple of 4 and the two spellings agree on every EVEN
+/// index; panbrello steps by `speed` and lands on odd ones. The test
+/// below proves it, which is why this half of XXV.k moved no render.
+pub const ramp_down_table: [256]i8 = blk: {
     var t: [256]i8 = undefined;
     for (&t, 0..) |*v, i| v.* = @intCast(64 - (@as(i32, @intCast(i)) + 1) / 2);
     break :blk t;
 };
 
-pub const pan_square_table: [256]i8 = blk: {
+/// SQUARE is UNIPOLAR — 64 for the first half, 0 for the second, never
+/// -64. This is the whole audible content of XXV.k's table fix: the
+/// bipolar square this tree carried from M4 to s147 swung an `S32`
+/// vibrato and an `S42` tremolo twice as far as IT does and in the
+/// wrong direction for half of every cycle. `player.zig`'s sample
+/// AUTO-VIBRATO block has always had this shape inline (it was written
+/// from ITTECH directly); the channel commands now agree with it.
+pub const square_table: [256]i8 = blk: {
     var t: [256]i8 = undefined;
     for (&t, 0..) |*v, i| v.* = if (i < 128) 64 else 0;
     break :blk t;
 };
+
 
 /// volume-column g (tone portamento) parameter -> Gxx rate
 pub const vc_portamento = [10]u8{ 0, 1, 4, 8, 16, 32, 64, 96, 128, 255 };
@@ -87,12 +79,35 @@ test "table anchors" {
     try std.testing.expectEqual(@as(i8, 0), sine_table[0]);
     try std.testing.expectEqual(@as(i8, 64), sine_table[64]);
     try std.testing.expectEqual(@as(i8, -64), sine_table[192]);
-    // the panbrello pair, measured off openmpt (s147, XXV.f)
-    try std.testing.expectEqual(@as(i8, 64), pan_ramp_down_table[0]);
-    try std.testing.expectEqual(@as(i8, 63), pan_ramp_down_table[1]);
-    try std.testing.expectEqual(@as(i8, 63), pan_ramp_down_table[2]);
-    try std.testing.expectEqual(@as(i8, 0), pan_ramp_down_table[128]);
-    try std.testing.expectEqual(@as(i8, -64), pan_ramp_down_table[255]);
-    try std.testing.expectEqual(@as(i8, 64), pan_square_table[127]);
-    try std.testing.expectEqual(@as(i8, 0), pan_square_table[128]);
+    // IT's pair, measured off openmpt (s147, XXV.f for panbrello,
+    // XXV.k for vibrato and tremolo — one pair now, not two)
+    try std.testing.expectEqual(@as(i8, 64), ramp_down_table[0]);
+    try std.testing.expectEqual(@as(i8, 63), ramp_down_table[1]);
+    try std.testing.expectEqual(@as(i8, 63), ramp_down_table[2]);
+    try std.testing.expectEqual(@as(i8, 0), ramp_down_table[128]);
+    try std.testing.expectEqual(@as(i8, -64), ramp_down_table[255]);
+    try std.testing.expectEqual(@as(i8, 64), square_table[127]);
+    // UNIPOLAR: the second half is 0, never -64 (XXV.k)
+    try std.testing.expectEqual(@as(i8, 0), square_table[128]);
+    try std.testing.expectEqual(@as(i8, 0), square_table[255]);
+}
+
+test "s147: the ramp's +1 is invisible to vibrato and tremolo" {
+    // WHY XXV.k's RAMP HALF MOVED NO RENDER, proved rather than
+    // asserted. `waveValue` walks the table at `speed*4` per tick from
+    // a position that starts at 0, so a vibrato or tremolo can only
+    // ever land on a MULTIPLE OF 4 -- and `64 - (i>>1)` (this tree's
+    // table from M4 to s147) and `64 - ((i+1)>>1)` (IT's, above) agree
+    // on every even index, because `(i+1)>>1 == i>>1` when i is even.
+    // Panbrello steps by `speed`, lands on odd indices, and is the only
+    // command that can tell the two apart -- which is what XXV.f
+    // measured and why the second copy existed at all.
+    var i: usize = 0;
+    while (i < 256) : (i += 4) {
+        const old_form: i8 = @intCast(64 - @divTrunc(@as(i32, @intCast(i)), 2));
+        try std.testing.expectEqual(old_form, ramp_down_table[i]);
+    }
+    // ... and on an ODD index they differ by exactly one step
+    try std.testing.expectEqual(@as(i8, 63), ramp_down_table[1]); // old: 64
+    try std.testing.expectEqual(@as(i8, 62), ramp_down_table[3]); // old: 63
 }
