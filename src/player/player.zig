@@ -3310,7 +3310,26 @@ pub const Player = struct {
                 }
             },
             0xC => if (!tick0 and self.ticks_since_row == y) { // note cut
-                ch.v.vol = 0;
+                // `SCx` IS `^^^` (s149, XXVI.a/2). schism runs the very
+                // same `fx_note_cut` for the effect and for the note
+                // column's cut, and it does not merely zero the volume:
+                // it sets the fade flag with the fadeout ALREADY AT
+                // ZERO, which ends the channel on the next mix pass
+                // (`length = 0`, `current_sample_data = NULL`). DUET
+                // zeroed `vol` and left the voice sounding at gain 0,
+                // so everything that asks "is something still playing
+                // here?" answered yes for the rest of the song — a bare
+                // instrument number would not re-play the note
+                // (PortaResetAfterRetrigger.it, SCx-Reset.it), and an
+                // envelope carry would carry across a cut (cut-carry.it).
+                //
+                // The one exception is schism's own first line: a cut
+                // does not happen on a row whose note is carried by the
+                // VOLUME COLUMN's tone portamento.
+                if (!(ch.cell.note >= 1 and ch.cell.note <= 120 and ch.cell.volcmd == .tone_porta)) {
+                    ch.v.silence();
+                    ch.v.vol = 0;
+                }
             },
             // 0xD note delay is handled in processRowEffects
             0xE => if (tick0) { // pattern delay (first channel wins)
@@ -7514,4 +7533,60 @@ test "s149: a note fade is not a key-off, and in sample mode it is nothing" {
     try std.testing.expect(ch.v.active);
     try std.testing.expect(!ch.v.fading);
     try std.testing.expect(!ch.v.keyoff);
+}
+
+test "s149: SCx is ^^^ — it ends the voice, and the volume column's porta stays it" {
+    // XXVI.a/2. schism runs ONE function for both spellings —
+    // `fx_note_cut` is what `^^^` calls in csf_note_change and what the
+    // `SCx` arm calls — and it does not merely zero the volume: it sets
+    // the fade flag with the fadeout ALREADY AT ZERO, which the mixer
+    // turns into `length = 0` / `current_sample_data = NULL` on its
+    // next pass. DUET zeroed `vol` and left the voice sounding at gain
+    // 0, so every later question of the form "is something still
+    // playing on this channel?" got the wrong answer for the rest of
+    // the song.
+    const gpa = std.testing.allocator;
+    var smp_data = [_]i16{0} ** 64;
+    var samples = [1]itf.Sample{.{ .length = 64, .data = &smp_data }};
+    var insts = [1]itf.Instrument{itf.blankInstrument()};
+    for (&insts[0].note_map, 0..) |*e, n| e.* = .{ .note = @intCast(n), .sample = 1 };
+    var mod = itf.Module{
+        .gpa = undefined, // never deinit'd: all storage is test-local
+        .arena = undefined,
+        .flags = .{ .instruments = true, .stereo = true },
+        .samples = &samples,
+        .instruments = &insts,
+    };
+    const p = try gpa.create(Player);
+    defer gpa.destroy(p);
+    p.* = Player.init(&mod, 48000);
+    const ch = &p.channels[0];
+    const S = Player.fxIdx('S');
+
+    // ---- SC2 ENDS THE VOICE at tick 2, exactly as `^^^` would.
+    p.noteOn(ch, 61, 1);
+    ch.cell = .{ .fx = S, .fxparam = 0xC2 };
+    p.ticks_since_row = 1;
+    p.handleEffect(ch, false);
+    try std.testing.expect(ch.v.active); // not yet
+    p.ticks_since_row = 2;
+    p.handleEffect(ch, false);
+    try std.testing.expect(!ch.v.active); // ... and now it is over
+    try std.testing.expectEqual(@as(i32, 0), ch.v.vol);
+    try std.testing.expectEqual(@as(f32, 0), ch.v.cur_l); // silence() zeroes the ramp
+
+    // ---- A NOTE CARRIED BY THE VOLUME COLUMN'S TONE PORTAMENTO IS
+    // NOT CUT. schism's own first line in fx_note_cut, and the only
+    // exception in it.
+    p.noteOn(ch, 61, 1);
+    ch.cell = .{ .note = 61, .volcmd = .tone_porta, .volparam = 1, .fx = S, .fxparam = 0xC2 };
+    p.ticks_since_row = 2;
+    p.handleEffect(ch, false);
+    try std.testing.expect(ch.v.active);
+
+    // ... but the EFFECT column's Gxx is not that exception.
+    ch.cell = .{ .note = 61, .fx = S, .fxparam = 0xC2 };
+    p.ticks_since_row = 2;
+    p.handleEffect(ch, false);
+    try std.testing.expect(!ch.v.active);
 }

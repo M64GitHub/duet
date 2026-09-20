@@ -141,7 +141,34 @@ n=0; fail=0; skipped=0; known=0; newfiles=0
 # +0.891 -> +0.999, PASSES), OffsetWithInstr (-31.8 -> -34.9 dBFS),
 # ResetEnvNoteOffOldFx2 (+0.122 -> +0.076, still a GAP and XXVI.a/3's)
 # and test-notes1c (PASS both sides). No real module moved.
+# s149, XXVI.a/2 -- `SCx` IS `^^^`. schism runs one fx_note_cut for both
+# and it ENDS the channel (the fade flag with the fadeout already at
+# zero); DUET zeroed the volume and left the voice sounding at gain 0,
+# so everything downstream that asks "is something still playing here?"
+# answered yes for the rest of the song. NINE more renders moved:
+# cut-carry (+0.805 -> +0.998 corr, PASSES), scx (-37.7 -> -48.9 dBFS,
+# PASSES), filter-reset-carry (+0.705 -> +0.854), CarryCompatGxxPortaWithIns
+# (+0.097 -> +0.125), NoteOffInstr, SCx-Reset, StoppedInstrSwap,
+# PortaResetAfterRetrigger (PASS both sides) -- and ONE REAL MODULE,
+# tests/corpus/fx/class05.it (maktone, 700 `SC4` cells and 32 `SC5`).
+# THAT ONE WAS MEASURED AGAINST THE ORACLE BEFORE IT WAS COMMITTED,
+# because this is the class of move m64's batching ruling is about: its
+# worst 30 s window against openmpt goes +0.991 -> +0.994, its level
+# residual median 0.06 -> 0.05 dB and p90 0.27 -> 0.22, and its
+# sample-to-sample discontinuity histogram is UNCHANGED to the count
+# (max step 13157 both sides, 41240 steps over 3000 both sides), so the
+# instant stop adds no click where the 10 ms ramp-out used to be. It
+# moved TOWARDS openmpt on every axis this tree can measure.
 KNOWN_DIFF=" \
+render:tests/corpus/fx/class05.it \
+render:tests/corpus/openmpt-tests/cut-carry.it \
+render:tests/corpus/openmpt-tests/scx.it \
+render:tests/corpus/openmpt-tests/SCx-Reset.it \
+render:tests/corpus/openmpt-tests/filter-reset-carry.it \
+render:tests/corpus/openmpt-tests/CarryCompatGxxPortaWithIns.it \
+render:tests/corpus/openmpt-tests/NoteOffInstr.it \
+render:tests/corpus/openmpt-tests/StoppedInstrSwap.it \
+render:tests/corpus/openmpt-tests/PortaResetAfterRetrigger.it \
 render:tests/corpus/openmpt-tests/NoteFade-SmpMode.it \
 render:tests/corpus/openmpt-tests/OffsetWithInstr.it \
 render:tests/corpus/openmpt-tests/ResetEnvNoteOffOldFx2.it \
