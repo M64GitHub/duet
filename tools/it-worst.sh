@@ -30,6 +30,20 @@
 #   python3 tools/swm_compare.py $T/NAME-ours.wav $T/NAME.it.wav \
 #     --worst-window -w 2 --from 150 --to 180 --table
 #
+# THE CAP (s151, D8). `--render` stops at `--seconds`, whose DEFAULT IS 600,
+# so a tool that renders the WHOLE song has to pass one of its own or a song
+# over 10:00 is silently cut and the windows past 10:00 are never compared at
+# all (12 of the 171 real modules under local/ run longer). Without -s each
+# file is now rendered with the ORACLE's own duration + 5 s, which the song's
+# own end reaches first; -s still wins when it is given, on both sides.
+#
+# THE SUBSONG (s151, D8). The oracle renders `--subsong 0` now, because
+# openmpt123's default CONCATENATES every hidden subsong (s148, XXVI.b) and 8
+# of the 178 real modules here carry more than one. The `length` column is
+# still openmpt123's whole-FILE duration, which for such a file is all of its
+# subsongs and not what either side rendered — read the live-window count, not
+# that cell, when they disagree.
+#
 # A file that fails to load prints LOAD-FAIL and its reason. Needs a built
 # ./zig-out/bin/duet and openmpt123 (brew). Renders land in $IT_AB_DIR
 # (default /tmp/it-worst) — a directory of its OWN, because these renders are
@@ -55,12 +69,17 @@ printf "%-42s %8s %7s %7s %5s %5s %5s  %s\n" \
 for f in "$@"; do
   name=$(echo "$f" | tr '/ ' '__' | sed 's/\.it$//')
   dur=$(openmpt123 --info "$f" 2>/dev/null | sed -n 's/^Duration *\.*: *//p' | head -1)
-  if ! $BIN --render "$T/$name-ours.wav" ${secs:+--seconds "$secs"} "$f" >"$T/$name.log" 2>&1; then
+  cap=${secs:-$(printf '%s' "$dur" | awk -F: '{printf "%d", $1*60+$2+5}')}
+  [ -n "$cap" ] || cap=3600   # no duration from the oracle: cap out of the way
+  if ! $BIN --render "$T/$name-ours.wav" --seconds "$cap" "$f" >"$T/$name.log" 2>&1; then
     printf "%-42s %8s  LOAD-FAIL  %s\n" "$f" "$dur" "$(tail -1 "$T/$name.log" | cut -c1-60)"; continue
   fi
   cp "$f" "$T/$name.it"
   # --dither 0: the oracle dithers by default and is then not reproducible (s147 F14)
-  openmpt123 --render --no-float --dither 0 --samplerate 48000 --channels 2 --force \
+  # --subsong 0: it CONCATENATES hidden subsongs otherwise (s148 XXVI.b), which on
+  # real music means scoring our song against a different one - `codename silver`
+  # has ten and the oracle plays 15:49 of them against our 1:41 (s151 D8)
+  openmpt123 --render --no-float --dither 0 --subsong 0 --samplerate 48000 --channels 2 --force \
     ${secs:+--end-time "$secs"} "$T/$name.it" >/dev/null 2>&1
   out=$(python3 tools/swm_compare.py "$T/$name-ours.wav" "$T/$name.it.wav" --worst-window -w "$win")
   sum=$(echo "$out" | sed -n 's/^worst //p')
